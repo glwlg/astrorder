@@ -198,9 +198,9 @@ function isNoosphereWriteSegment(rawSegment: string): boolean {
     seg = seg.replace(/^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]+)\s+/, '').trim()
   }
 
-  // 1. Direct CLI invocation: [path/]astrorder-agent[.exe] [global-flags] mind <write-subcmd>
+  // 1. Direct CLI invocation: [path/]aoa[.exe] or legacy [path/]astrorder-agent[.exe] [global-flags] mind <write-subcmd>
   const agentMatch = seg.match(
-    /^(?:["'][^"']*astrorder-agent(?:\.exe)?["']|(?:[^\s"'`]*[\\/])?astrorder-agent(?:\.exe)?)\s+([\s\S]+)$/i,
+    /^(?:["'](?:[^"']*[\\/])?(?:aoa|astrorder-agent)(?:\.exe)?["']|(?:[^\s"'`]*[\\/])?(?:aoa|astrorder-agent)(?:\.exe)?)\s+([\s\S]+)$/i,
   )
   if (agentMatch) {
     let rest = agentMatch[1].trim()

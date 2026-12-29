@@ -155,3 +155,72 @@ it('still allows switching AGY accounts when probing the broken current account 
   fireEvent.click(await screen.findByRole('button', { name: '确认切换' }))
   await waitFor(() => expect(switchSpy).toHaveBeenCalledWith('debian', 'acc-1', false))
 })
+
+it('supports manual single-account refresh for inactive AGY accounts and account deletion on Linux/WSL targets', async () => {
+  HTMLDialogElement.prototype.showModal = function showModal() { this.setAttribute('open', '') }
+  HTMLDialogElement.prototype.close = function close() { this.removeAttribute('open') }
+
+  const user = userEvent.setup()
+  let saved = [
+    { id: 'acc-1', name: 'anixitesu' },
+    { id: 'acc-2', name: 'guojuzi1994' },
+  ]
+  localStorage.setItem('astrorder:agy-quota:v2:acc-2', JSON.stringify({
+    as_of: '2026-11-27T12:06:00Z',
+    plan: 'Google AI Pro',
+    groups: [{ name: 'Gemini Models', buckets: [{ id: '5h', name: '', window: 'five_hour', remaining_fraction: 1 }] }],
+  }))
+  vi.spyOn(agyAccountsApi, 'targets').mockResolvedValue({ items: [{ id: 'wsl', name: 'AGY · WSL' }] })
+  vi.spyOn(agyAccountsApi, 'accounts').mockImplementation(async () => ({ items: [...saved] }))
+  vi.spyOn(agyAccountsApi, 'targetState').mockResolvedValue({
+    current_account_id: 'acc-1',
+    quota_supported: true,
+    isolated_quota_supported: true,
+    quota_paused: false,
+    quota_current_only: true,
+  })
+  const quotaSpy = vi.spyOn(agyAccountsApi, 'quota').mockImplementation(async (_env, id) => ({
+    as_of: '2026-12-21T02:40:00Z',
+    plan: id === 'acc-2' ? 'Google AI Ultra' : 'Google AI Pro',
+    groups: [{ name: 'Gemini Models', buckets: [{ id: '5h', name: '', window: 'five_hour', remaining_fraction: id === 'acc-2' ? 0.64 : 0.95 }] }],
+  }))
+  const deleteSpy = vi.spyOn(agyAccountsApi, 'deleteAccount').mockImplementation(async id => {
+    saved = saved.filter(item => item.id !== id)
+    return { deleted: true, account_id: id }
+  })
+
+  render(<MantineProvider env="test"><MemoryRouter initialEntries={['/agent-accounts?environment=wsl']}>
+    <QueryClientProvider client={new QueryClient()}>
+      <AgyAccountsPage />
+    </QueryClientProvider>
+  </MemoryRouter></MantineProvider>)
+
+  const activeRow = within(await screen.findByRole('row', { name: /anixitesu/ }))
+  const inactiveRow = within(screen.getByRole('row', { name: /guojuzi1994/ }))
+
+  // Top toolbar bulk refresh still probes ONLY the active account.
+  await user.click(screen.getByRole('button', { name: '刷新当前额度' }))
+  expect(await activeRow.findByText('95%')).toBeVisible()
+  expect(quotaSpy.mock.calls.map(([env, id, , opts]) => [env, id, opts])).toEqual([
+    ['wsl', 'acc-1', { fresh: true }],
+  ])
+
+  // Inactive account row exposes individual refresh button when isolated_quota_supported=true.
+  const inactiveRefresh = inactiveRow.getByRole('button', { name: '刷新 guojuzi1994 的额度' })
+  expect(inactiveRefresh).toBeEnabled()
+  await user.click(inactiveRefresh)
+  expect(await inactiveRow.findByText('64%')).toBeVisible()
+  expect(inactiveRow.getByText('Google AI Ultra')).toBeVisible()
+  expect(quotaSpy.mock.calls.map(([env, id, , opts]) => [env, id, opts])).toEqual([
+    ['wsl', 'acc-1', { fresh: true }],
+    ['wsl', 'acc-2', { fresh: true, manual: true }],
+  ])
+
+  // Delete button works on AGY accounts and cleans up the cached localStorage snapshot.
+  await user.click(inactiveRow.getByRole('button', { name: '删除 guojuzi1994' }))
+  expect(await screen.findByRole('button', { name: '取消' })).toHaveFocus()
+  await user.click(screen.getByRole('button', { name: '确认删除' }))
+  await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith('acc-2'))
+  await waitFor(() => expect(screen.queryByRole('row', { name: /guojuzi1994/ })).not.toBeInTheDocument())
+  expect(localStorage.getItem('astrorder:agy-quota:v2:acc-2')).toBeNull()
+})

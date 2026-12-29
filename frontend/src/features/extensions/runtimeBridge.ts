@@ -180,6 +180,7 @@ import {
   resolveSessionDisplayTitle,
 } from '../../components/sessionRailModel'
 import * as workbenchIcons from '../../components/workbenchIcons'
+import * as audioCompanions from '../../domain/audioCompanions'
 import { newCommandId, scopeKey } from '../../domain/semantics'
 import * as swarmTopology from '../../domain/swarmTopology'
 import { useSessionResources } from '../../hooks/useAstrorderData'
@@ -432,6 +433,7 @@ const workspaceBridgeExports = Object.freeze({
   accountPlatforms,
   agentKindLabel,
   api,
+  audioCompanions,
   client: clientModule,
   commandActions,
   composerMedia,

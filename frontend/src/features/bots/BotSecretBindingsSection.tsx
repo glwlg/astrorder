@@ -228,7 +228,7 @@ export function BotSecretBindingsSection({ bot, active = true, onUpdated }: BotS
                     onChange={(e) => void handleToggleEnvExec(binding, e.currentTarget.checked)}
                   />
                   <span>
-                    允许 L2 受控子进程环境变量注入（仅通过 <code>astrorder-agent secrets exec</code> 注入目标脚本，不进入 Agent 自身环境，stdout/stderr 实时脱敏）
+                    允许 L2 受控子进程环境变量注入（仅通过 <code>aoa secrets exec</code> 注入目标脚本，不进入 Agent 自身环境，stdout/stderr 实时脱敏）
                   </span>
                 </label>
 
@@ -269,21 +269,21 @@ export function BotSecretBindingsSection({ bot, active = true, onUpdated }: BotS
                     {pluginUsage
                       ? `${pluginUsage}${
                           binding.allow_env_exec
-                            ? `\n\n# L2 受控子进程环境变量注入（不进 Agent 环境，实时输出脱敏）：\nastrorder-agent secrets exec --alias ${binding.alias} -- <your-sdk-command>`
+                            ? `\n\n# L2 受控子进程环境变量注入（不进 Agent 环境，实时输出脱敏）：\naoa secrets exec --alias ${binding.alias} -- <your-sdk-command>`
                             : ''
                         }`
                       : `# 方式 1（通用零明文占位符代理，支持任意白名单 HTTPS 接口）：
-astrorder-agent secrets http --alias ${binding.alias} --method POST \\
+aoa secrets http --alias ${binding.alias} --method POST \\
   --url https://${sampleHost}/v1/resource ${hasTokenRule ? '--auth token' : `-H "Authorization: Bearer {{secret:${sampleKey}}}"`} --body-file payload.json
 
 # 方式 2（本地反向代理基址，适配可配 base_url 的官方 SDK）：
-astrorder-agent secrets gateway-url --alias ${binding.alias}${hasTokenRule ? ' --auth token' : ''}${
+aoa secrets gateway-url --alias ${binding.alias}${hasTokenRule ? ' --auth token' : ''}${
                           hasTokenRule
-                            ? `\n\n# 方式 3（短期令牌代换，永久密钥永不离开星序）：\nastrorder-agent secrets token --alias ${binding.alias}`
+                            ? `\n\n# 方式 3（短期令牌代换，永久密钥永不离开星序）：\naoa secrets token --alias ${binding.alias}`
                             : ''
                         }${
                           binding.allow_env_exec
-                            ? `\n\n# L2 受控子进程环境变量注入（不进 Agent 环境，实时输出脱敏）：\nastrorder-agent secrets exec --alias ${binding.alias} -- <your-sdk-command>`
+                            ? `\n\n# L2 受控子进程环境变量注入（不进 Agent 环境，实时输出脱敏）：\naoa secrets exec --alias ${binding.alias} -- <your-sdk-command>`
                             : ''
                         }`}
                   </pre>

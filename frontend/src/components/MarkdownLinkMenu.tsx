@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom'
 import { Menu } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import { IconCode, IconCopy, IconDatabase, IconDownload, IconExternalLink, IconFileText, IconFiles, IconPlayerPlay } from '@tabler/icons-react'
@@ -22,8 +23,16 @@ export type MarkdownLinkMenuTarget = {
   value: string
 }
 
+const MOBILE_UA_RE = /Android|iPhone|iPad|iPod|Mobile|HarmonyOS|MicroMessenger/i
+
+function isMobileBrowserWithoutDesktop(): boolean {
+  if (fileDesktop()) return false
+  if (typeof navigator === 'undefined') return false
+  return MOBILE_UA_RE.test(navigator.userAgent || '')
+}
+
 async function openFile(path: string, session: Session | null | undefined) {
-  if (!fileDesktop()) throw new Error('请在星序桌面端打开文件')
+  if (isMobileBrowserWithoutDesktop()) throw new Error('请在桌面端浏览器或星序桌面端打开文件')
   if (!session) throw new Error('无法确定文件所在的会话')
 
   let localPath = path.replace(/:\d+(?::\d+)?$/, '')
@@ -107,12 +116,33 @@ export function MarkdownLinkMenu({
     })
   }
 
-  return (
-    <Menu opened={target !== null} onChange={(opened) => { if (!opened) onClose() }} position="bottom-start" withinPortal shadow="md">
+  if (!target) return null
+
+  const menu = (
+    <Menu
+      key={`${target.x}:${target.y}`}
+      opened
+      onChange={(opened) => { if (!opened) onClose() }}
+      position="bottom-start"
+      withinPortal
+      shadow="md"
+      middlewares={{ flip: true, shift: true }}
+    >
       <Menu.Target>
-        <span style={{ position: 'fixed', left: target?.x ?? 0, top: target?.y ?? 0, width: 1, height: 1, visibility: 'hidden', pointerEvents: 'none' }} />
+        <span
+          data-testid="markdown-link-menu-anchor"
+          style={{
+            position: 'fixed',
+            left: target.x,
+            top: target.y,
+            width: 1,
+            height: 1,
+            visibility: 'hidden',
+            pointerEvents: 'none',
+          }}
+        />
       </Menu.Target>
-      {target && <Menu.Dropdown>
+      <Menu.Dropdown>
         {target.kind === 'url' ? (
           <Menu.Item
             component="a"
@@ -195,7 +225,9 @@ export function MarkdownLinkMenu({
         }}>
           {target.kind === 'url' ? '复制链接' : '复制路径'}
         </Menu.Item>
-      </Menu.Dropdown>}
+      </Menu.Dropdown>
     </Menu>
   )
+
+  return typeof document !== 'undefined' ? createPortal(menu, document.body) : menu
 }

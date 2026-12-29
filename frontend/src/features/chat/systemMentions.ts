@@ -21,17 +21,17 @@ export function expandSystemMentions(text: string, sessionKey?: string): string 
     const slugList = uniqueBotSlugs.join(', ')
     directives.push(
       `【星序 · Bot 派单指令（目标 Bot：${slugList}）】`,
-      '1. 加载 astrorder-sessions 技能，使用技能目录内的 astrorder-agent CLI 派单，不手填或猜测当前会话身份：',
-      `   astrorder-agent bots invoke --bot ${uniqueBotSlugs[0]} --operation-id <唯一操作ID> --title "<任务标题>" --prompt "<自包含任务简报>" [--attach "<参考文件1>,<参考文件2>"]`,
+      '1. 加载 astrorder-sessions 技能，使用技能目录内的 aoa CLI 派单，不手填或猜测当前会话身份：',
+      `   aoa bots invoke --bot ${uniqueBotSlugs[0]} --operation-id <唯一操作ID> --title "<任务标题>" --prompt "<自包含任务简报>" [--attach "<参考文件1>,<参考文件2>"]`,
       '2. 请先把当前项目中的关键需求、核心卖点/参数整理为自包含简报，必要时通过 --attach 推送参考素材到目标 Bot 的 inbox 目录，这样 Bot 默认无需跨项目翻找；星序同时会附带当前会话上下文，如 Bot 执行中确需补充信息也可按需读取或回问。',
-      '3. 派单会派生干净的新任务会话；随后请使用 astrorder-agent sessions read --key <返回的session.key> 持续跟进直至拿到最终交付结果并向用户汇报。',
+      '3. 派单会派生干净的新任务会话；随后请使用 aoa sessions read --key <返回的session.key> 持续跟进直至拿到最终交付结果并向用户汇报。',
     )
   }
   if (swarm) {
     directives.push(
       '【星序 · 群星多 Agent 协同作战指令】',
       '你当前担任本次任务的“主星 (Lead Star)”。请遵循星序协同规范执行：',
-      '1. 加载已安装的 astrorder-sessions 与 astrorder-swarm 技能，通过技能目录内的 astrorder-agent CLI 调度星序。',
+      '1. 加载已安装的 astrorder-sessions 与 astrorder-swarm 技能，通过技能目录内的 aoa CLI 调度星序。',
       '2. 使用 sessions spawn --operation-id 创建真正的委派伴星；CLI 从当前运行时读取自身会话身份，服务端建立上下级关系，不手填或猜测自身 sessionid。',
       '3. 按任务需要创建伴星并读取其实际最终结果；创建请求已受理不代表任务完成。跨机器任务使用目标机器上的工作区路径。',
       '4. 共享契约与状态通过 invoke blackboard.set 发布；阶段依赖通过 invoke swarm.milestone.declare / swarm.milestone.resolve 协调。复杂 JSON 写入 UTF-8 文件并使用 --input-file 传入。',
@@ -44,7 +44,7 @@ export function expandSystemMentions(text: string, sessionKey?: string): string 
 
     directives.push(
       '【星序 · 作战黑板同步指令】',
-      '加载 astrorder-blackboard 技能，使用技能目录内的 astrorder-agent CLI：invoke blackboard.set（写入）或 invoke blackboard.get（读取）。',
+      '加载 astrorder-blackboard 技能，使用技能目录内的 aoa CLI：invoke blackboard.set（写入）或 invoke blackboard.get（读取）。',
       sessionKey ? `当前黑板作用域为“${sessionKey}”；个人会话身份由 CLI 自动解析，群聊或星图作用域通过 session_key 显式传入。` : '个人会话身份由 CLI 自动解析，不以最近或唯一活跃会话推断归属。',
       '复杂 JSON 通过 --input-file 传入 UTF-8 文件；直接使用 CLI，不通过读写源码或数据库模拟黑板操作。',
       isArch
@@ -59,7 +59,7 @@ export function expandSystemMentions(text: string, sessionKey?: string): string 
   if (browser) {
     directives.push(
       '【星序 · 浏览器自动执行指令】',
-      '加载 astrorder-browser 技能，使用技能目录内的 astrorder-agent CLI：invoke browser.run --input-file <任务.json> 完成浏览器任务。',
+      '加载 astrorder-browser 技能，使用技能目录内的 aoa CLI：invoke browser.run --input-file <任务.json> 完成浏览器任务。',
       '需要检查 DOM、控制台、网络、性能或调试页面时，使用 invoke browser.cdp --input-file <请求.json>；复杂多行 JavaScript 使用 browser eval --script-file <脚本.js>。',
       '若 browser.run 提示未配置 OpenAI 兼容 HTTP 模型（例如仅配置了「Agent 免 Key 直连」），直接自动改用 browser eval、browser.cdp 与 browser.screenshot 完成页面操作，无需停下要求用户配置网关或 API Key。',
       sessionKey?.startsWith('group::') || sessionKey?.startsWith('swarm::')

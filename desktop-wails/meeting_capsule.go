@@ -270,3 +270,29 @@ func (c *MeetingCapsuleService) Expand(ctx context.Context) error {
 	}
 	return c.shell.FocusMain("/meetings")
 }
+
+func (c *MeetingCapsuleService) Hide(ctx context.Context) error {
+	if err := c.authorize(ctx); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	if c.window != nil {
+		c.window.Hide()
+	}
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *MeetingCapsuleService) triggerQuickRecord() error {
+	if c.shell == nil {
+		return errors.New("desktop shell not available")
+	}
+	c.mu.Lock()
+	active := c.state.Active
+	win := c.window
+	c.mu.Unlock()
+	if active && win != nil && !win.IsVisible() {
+		win.Show()
+	}
+	return c.shell.FocusMain("/meetings?quickRecord=1")
+}

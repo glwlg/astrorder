@@ -5,6 +5,7 @@ export const shortcutActions = [
   { id: 'refresh', label: '刷新页面', group: '通用', defaultKey: 'Ctrl+R', description: '重新加载当前页面。' },
   { id: 'settings', label: '打开设置', group: '通用', defaultKey: 'Ctrl+,', description: '打开设置窗口。' },
   { id: 'sidebar', label: '展开或收起左侧栏', group: '通用', defaultKey: 'Ctrl+B', description: '切换左侧会话列表的固定展开或贴边收起状态。' },
+  { id: 'startMeetingRecording', label: '开始会议录音', group: '通用', defaultKey: 'Ctrl+Alt+R', description: '随时一键发起会议录音（桌面端支持全局呼出）；若正在录制则重新显示悬浮胶囊。' },
   { id: 'chat', label: '前往会话', group: '导航', defaultKey: 'Ctrl+Alt+1', description: '打开会话工作台。' },
   { id: 'monitor', label: '前往矩阵', group: '导航', defaultKey: 'Ctrl+Alt+2', description: '打开矩阵。' },
   { id: 'quickOpen', label: '快速打开文件', group: '当前会话', defaultKey: 'Ctrl+P', description: '搜索当前工作区中的文件。' },
@@ -60,6 +61,18 @@ export function loadShortcutBindings(): ShortcutBindings {
   return bindings
 }
 
+export function syncDesktopMeetingRecordingHotkey(binding: string | null) {
+  if (typeof window === 'undefined') return
+  const desktop = (
+    window as unknown as {
+      astrorderDesktop?: { setMeetingRecordingHotkey?: (spec: string) => Promise<void> }
+    }
+  ).astrorderDesktop
+  if (desktop?.setMeetingRecordingHotkey) {
+    void desktop.setMeetingRecordingHotkey(binding ?? '').catch(() => {})
+  }
+}
+
 type ShortcutState = {
   bindings: ShortcutBindings
   update: (id: ShortcutAction, binding: string | null) => string | null
@@ -70,6 +83,7 @@ export const useShortcutStore = create<ShortcutState>((set, get) => {
     try { localStorage.setItem(storageKey, JSON.stringify(bindings)) }
     catch { return '快捷键保存失败，请检查本机存储是否可用。' }
     set({ bindings })
+    syncDesktopMeetingRecordingHotkey(bindings.startMeetingRecording)
     return null
   }
   return {
@@ -83,6 +97,15 @@ export const useShortcutStore = create<ShortcutState>((set, get) => {
     reset: () => save({ ...defaultShortcutBindings }),
   }
 })
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event: StorageEvent) => {
+    if (event.key !== storageKey) return
+    const next = loadShortcutBindings()
+    useShortcutStore.setState({ bindings: next })
+    syncDesktopMeetingRecordingHotkey(next.startMeetingRecording)
+  })
+}
 
 export function useShortcutHandlers(handlers: Partial<Record<ShortcutAction, () => void>>, allowInDialog = false) {
   const latest = useRef(handlers)

@@ -19,7 +19,7 @@ import {
 import { api, type DocxBlock, type DocxPreviewResponse, type DocxRun } from '../../../../api/client'
 import { copyMarkdownAsRichText } from '../../../office/export/richClipboard'
 import { printMarkdownToPdf } from '../../../office/export/printPdf'
-import { downloadFile } from '../../fileTransfer'
+import { downloadFile, openFileWithSystemApp } from '../../fileTransfer'
 import type { ViewerContext } from '../../types'
 import { diffDocxParagraphs } from './docxDiff'
 import './docxViewer.css'
@@ -479,13 +479,19 @@ export function DocxViewer({ artifact, session, toolbarAction, surface = 'deskto
                 <IconFileTypePdf size={14} />
               </ActionIcon>
             </Tooltip>
-            {artifact.path && (!artifact.connectionId || artifact.connectionId === 'local') && (
-              <Tooltip label="用 Word / WPS 打开">
+            {artifact.path && (
+              <Tooltip label="用系统默认应用打开（Word / WPS）">
                 <ActionIcon
                   variant="subtle"
                   size="sm"
                   aria-label="系统应用打开"
-                  onClick={() => void api.openFile(artifact.path!, 'open')}
+                  onClick={() =>
+                    void openFileWithSystemApp(artifact.path!, {
+                      action: 'open',
+                      sessionId: session?.id || artifact.sessionId,
+                      connectionId: session?.connection_id || artifact.connectionId,
+                    })
+                  }
                 >
                   <IconExternalLink size={14} />
                 </ActionIcon>

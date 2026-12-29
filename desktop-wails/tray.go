@@ -9,6 +9,8 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
+
+	"astrorder.dev/desktop/internal/lifecycle"
 )
 
 const (
@@ -110,6 +112,12 @@ func describeTrayTooltip(appState, daemonState map[string]any) string {
 func (s *ShellService) installTray(tray *application.SystemTray, show func()) {
 	menu := s.app.NewMenu()
 	menu.Add("打开星序").OnClick(func(*application.Context) { show() })
+	menu.Add("开始 / 查看会议录音 (Ctrl+Alt+R)").OnClick(func(*application.Context) {
+		if s.meetingCapsule != nil {
+			_ = s.meetingCapsule.triggerQuickRecord()
+		}
+	})
+	menu.AddSeparator()
 	menu.Add("召唤 / 收起识海全息化身").OnClick(func(*application.Context) {
 		go func() {
 			if !isNoosphereAvatarPluginEnabled(s.config, s.tokenProvider) {
@@ -194,7 +202,7 @@ func (s *ShellService) installTray(tray *application.SystemTray, show func()) {
 	}
 	menu.Add("刷新服务状态").OnClick(func(*application.Context) { requestRefresh() })
 	menu.AddSeparator()
-	menu.Add("退出桌面窗口（后台任务继续运行）").OnClick(func(*application.Context) { go s.exitClient() })
+	menu.Add(lifecycle.TrayExitMenuLabel(s.currentExecutablePath())).OnClick(func(*application.Context) { go s.exitClient() })
 	tray.SetMenu(menu)
 	configureSystemTray(tray, show)
 	tray.OnMouseEnter(requestRefresh)

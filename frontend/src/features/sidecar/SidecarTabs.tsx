@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Menu, Tooltip } from '@mantine/core'
 import {
   IconArrowDown,
@@ -221,26 +222,30 @@ export function SidecarTabs({
       </div>
 
       {/* 右键上下文菜单 */}
-      <Menu
-        opened={menuOpened}
-        onChange={setMenuOpened}
-        withinPortal
-        shadow="md"
-        width={184}
-        position={isVertical ? 'right-start' : 'bottom-start'}
-      >
-        <Menu.Target>
-          <span
-            style={{
-              position: 'fixed',
-              left: menuPosition.x,
-              top: menuPosition.y,
-              width: 1,
-              height: 1,
-              pointerEvents: 'none',
-            }}
-          />
-        </Menu.Target>
+      {menuOpened && createPortal(
+        <Menu
+          key={`${menuPosition.x}:${menuPosition.y}`}
+          opened
+          onChange={setMenuOpened}
+          withinPortal
+          middlewares={{ flip: true, shift: true }}
+          shadow="md"
+          width={184}
+          position={isVertical ? 'right-start' : 'bottom-start'}
+        >
+          <Menu.Target>
+            <span
+              style={{
+                position: 'fixed',
+                left: menuPosition.x,
+                top: menuPosition.y,
+                width: 1,
+                height: 1,
+                visibility: 'hidden',
+                pointerEvents: 'none',
+              }}
+            />
+          </Menu.Target>
         <Menu.Dropdown>
           {onToggleLayout && (
             <>
@@ -314,7 +319,9 @@ export function SidecarTabs({
             关闭全部标签页
           </Menu.Item>
         </Menu.Dropdown>
-      </Menu>
+      </Menu>,
+        document.body,
+      )}
     </>
   )
 }

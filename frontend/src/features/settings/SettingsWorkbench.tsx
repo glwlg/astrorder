@@ -3,6 +3,7 @@ import { Button, Center, Group, Loader, Paper, SegmentedControl, Stack, Tabs, Te
 import {
   IconArrowLeft,
   IconChevronRight,
+  IconShieldLock,
 } from '@tabler/icons-react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { applyQueryParamPatch } from '../../hooks/useRouteQuerySync'
@@ -55,6 +56,7 @@ const NetworkSettingsPage = lazy(() => import('../network/NetworkSettingsPage').
 const ShortcutSettingsPage = lazy(() => import('../shortcuts/ShortcutSettingsPage').then((m) => ({ default: m.ShortcutSettingsPage })))
 const IntegrationsSettingsPage = lazy(() => import('../integrations/IntegrationsSettingsPage').then((m) => ({ default: m.IntegrationsSettingsPage })))
 const SecretsSettingsPage = lazy(() => import('../secrets/SecretsSettingsPage').then((m) => ({ default: m.SecretsSettingsPage })))
+const BrowserRedactionPage = lazy(() => import('../redaction/BrowserRedactionPage').then((m) => ({ default: m.BrowserRedactionPage })))
 const PluginsPage = lazy(() => import('../plugins/PluginsPage').then((m) => ({ default: m.PluginsPage })))
 const PerfTelemetryPanel = lazy(() => import('./PerfTelemetryPanel').then((m) => ({ default: m.PerfTelemetryPanel })))
 const AboutSettingsPage = lazy(() => import('./AboutSettingsPage').then((m) => ({ default: m.AboutSettingsPage })))
@@ -154,6 +156,8 @@ export function SettingsWorkbench({
           onTabChange('plugins')
         }
         forwardPluginConfigOpen(detail.pluginId)
+      } else if (detail?.tab) {
+        onTabChange(normalizeSettingsTab(detail.tab))
       }
     }
     window.addEventListener('astrorder:open-settings', onOpenSettings)
@@ -221,6 +225,9 @@ export function SettingsWorkbench({
             <Tabs.Tab value="secrets" leftSection={<ApprovalStrictIcon size={18} />}>
               密钥管理
             </Tabs.Tab>
+            <Tabs.Tab value="redaction" leftSection={<IconShieldLock size={18} />}>
+              隐私脱敏
+            </Tabs.Tab>
             {integrationsPluginEnabled && (
               <Tabs.Tab value="integrations" leftSection={<PlugConnectedIcon size={18} />}>
                 {isOfficeProfile ? '常用网站' : '常用集成'}
@@ -278,6 +285,9 @@ export function SettingsWorkbench({
           </Tabs.Panel>
           <Tabs.Panel value="secrets" className="settings-tab-panel" keepMounted={false}>
             <SecretsSettingsPage />
+          </Tabs.Panel>
+          <Tabs.Panel value="redaction" className="settings-tab-panel" keepMounted={false}>
+            <BrowserRedactionPage />
           </Tabs.Panel>
           {integrationsPluginEnabled && (
             <Tabs.Panel value="integrations" className="settings-tab-panel" keepMounted={false}>
@@ -375,6 +385,7 @@ export function StandaloneSettingsPage() {
   const navigate = useNavigate()
   const [, setSearchParams] = useSearchParams()
   const initialSearch = new URLSearchParams(location.search)
+  const isEmbedPane = initialSearch.get('embed') === '1' || initialSearch.get('embed') === 'true'
   const initialTab = normalizeSettingsTab(initialSearch.get('tab'))
   const [tab, setTab] = useState<string>(initialTab)
   const [targetPluginId, setTargetPluginId] = useState<string | undefined>(
@@ -401,11 +412,14 @@ export function StandaloneSettingsPage() {
   )
 
   useEffect(() => {
-    document.title = '星序 · 设置'
+    document.title = isEmbedPane && tab === 'redaction' ? '隐私脱敏' : '星序 · 设置'
+    if (isEmbedPane && tab === 'redaction') {
+      return
+    }
     void usePluginSettingsStore.getState().hydrate()
     void useIntegrationsStore.getState().hydrate()
     void useExtensionStore.getState().hydrate()
-  }, [])
+  }, [isEmbedPane, tab])
 
   useEffect(() => {
     const search = new URLSearchParams(location.search)
@@ -462,6 +476,31 @@ export function StandaloneSettingsPage() {
       return
     }
     navigate('/chat')
+  }
+
+  if (isEmbedPane && tab === 'redaction') {
+    return (
+      <SettingsDrawerScope>
+        {() => (
+          <div
+            className="settings-modal settings-standalone-window"
+            data-embed-settings-pane="redaction"
+            role="main"
+            aria-label="隐私脱敏"
+          >
+            <div className="settings-standalone-body" style={{ display: 'flex', height: '100%' }}>
+              <div className="settings-tab-panel" style={{ width: '100%', height: '100%' }}>
+                <SettingsErrorBoundary resetKey="redaction-embed">
+                  <Suspense fallback={<Center style={{ flex: 1, height: '100%' }}><Loader size="sm" color="var(--st-muted)" /></Center>}>
+                    <BrowserRedactionPage />
+                  </Suspense>
+                </SettingsErrorBoundary>
+              </div>
+            </div>
+          </div>
+        )}
+      </SettingsDrawerScope>
+    )
   }
 
   return (

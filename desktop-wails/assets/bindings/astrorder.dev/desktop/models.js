@@ -17,11 +17,12 @@
  * so users can forward research notes or generated images from Web AI pages
  * directly into an active Astrorder working Agent session.
  * @typedef {Object} ClipboardPayload
- * @property {string} kind - "text" | "image" | "empty"
+ * @property {string} kind - "text" | "image" | "files" | "empty"
  * @property {string} [text]
  * @property {string} [imageDataUrl]
  * @property {string} [mimeType]
  * @property {string} [fileName]
+ * @property {string[] | null} [files]
  */
 
 /**

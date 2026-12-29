@@ -1,6 +1,7 @@
 import { notifications } from '@mantine/notifications'
 import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query'
 import { accountPlatformMeta, accountsApiFor, type AccountPlatform } from './agyAccountsApi'
+import { removeQuotaSnapshot } from './agyQuotaSnapshots'
 import { platformLibraryOptions, platformTargetStateOptions } from './useAgyAccountOverview'
 
 export type AccountAction =
@@ -30,6 +31,7 @@ export function useAgyAccountMutation(environment: string, platform: AccountPlat
       if (action.kind === 'delete') {
         if (!api.deleteAccount) throw new Error(`${meta.label} 暂不支持删除已保存账号`)
         await api.deleteAccount(action.id)
+        removeQuotaSnapshot(client, action.id, platform)
         return { message: '已删除保存的账号', warning: false }
       }
       const result = await api.switch(target, action.id, action.force)

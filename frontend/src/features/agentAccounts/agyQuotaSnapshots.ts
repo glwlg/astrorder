@@ -69,6 +69,25 @@ export function storeQuotaSnapshot(
   client.setQueryData(key, newest)
 }
 
+export function removeQuotaSnapshot(
+  client: QueryClient,
+  id: string,
+  platform: AccountPlatform = 'antigravity',
+) {
+  if (!id || id === 'current') return
+  localStorage.removeItem(storageKey(id, platform))
+  if (platform === 'antigravity') {
+    const suffix = `:${encodeURIComponent(id)}`
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const key = localStorage.key(i)
+      if (key?.startsWith(legacyPrefix) && key.endsWith(suffix)) {
+        localStorage.removeItem(key)
+      }
+    }
+  }
+  client.removeQueries({ queryKey: snapshotKey('', id, platform), exact: true })
+}
+
 export function syncQuotaWindows(client: QueryClient) {
   function onStorage(event: StorageEvent) {
     if (event.storageArea !== localStorage || !event.key || !event.newValue) return

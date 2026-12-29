@@ -215,3 +215,136 @@ export async function startLocalVoiceStream(
     },
   }
 }
+
+/**
+ * Streams real-time voice dictation directly from a connected remote Audio Companion's
+ * native microphone (no local browser getUserMedia required).
+ */
+export async function startCompanionVoiceStream(
+  companionId: string,
+  callbacks: LocalVoiceStreamCallbacks,
+  options?: LocalVoiceStreamOptions,
+): Promise<LocalVoiceStreamController> {
+  if (typeof WebSocket === 'undefined') {
+    throw new Error('当前浏览器不支持实时音频流。')
+  }
+  const cleanId = companionId.trim()
+  if (!cleanId) {
+    throw new Error('未指定远程音频伴侣设备。')
+  }
+
+  let ready = false
+  let closed = false
+  let stopPending = false
+  let socket: WebSocket | null = null
+  let readyTimer: ReturnType<typeof setTimeout> | null = null
+
+  const clearReadyTimer = () => {
+    if (readyTimer !== null) {
+      clearTimeout(readyTimer)
+      readyTimer = null
+    }
+  }
+
+  const finish = () => {
+    if (closed) return
+    closed = true
+    clearReadyTimer()
+    try { socket?.close(1000) } catch {}
+  }
+
+  const fail = (message: string) => {
+    if (closed) return
+    finish()
+    callbacks.onError(message)
+  }
+
+  const wsToken =
+    options && 'preResolvedToken' in options
+      ? (options.preResolvedToken ?? null)
+      : await resolveWsAuthToken().catch(() => null)
+
+  await new Promise<void>((resolve, reject) => {
+    const ws = new WebSocket(
+      buildLocalVoiceStreamUrl(wsToken, {
+        companion_id: cleanId,
+        mode: 'mic',
+      }),
+    )
+    ws.binaryType = 'arraybuffer'
+    socket = ws
+
+    const timeoutMs = options?.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS
+    readyTimer = setTimeout(() => {
+      if (!ready && !closed) {
+        const msg = '连接远程音频伴侣麦克风超时，请确认伴侣在线。'
+        finish()
+        reject(new Error(msg))
+      }
+    }, timeoutMs)
+
+    ws.onerror = () => {
+      const msg = '无法连接远程音频伴侣听写服务。'
+      if (!ready) {
+        finish()
+        reject(new Error(msg))
+      } else {
+        fail(msg)
+      }
+    }
+    ws.onclose = () => {
+      if (!ready && !closed) {
+        finish()
+        reject(new Error('远程音频伴侣听写连接已关闭。'))
+      } else if (!closed) {
+        fail('远程音频伴侣听写连接已断开。')
+      }
+    }
+    ws.onmessage = event => {
+      let message: { type?: string; text?: string; message?: string }
+      try { message = JSON.parse(String(event.data)) as typeof message } catch { return }
+      if (message.type === 'ready') {
+        ready = true
+        clearReadyTimer()
+        if (stopPending && ws.readyState === WebSocket.OPEN) {
+          stopPending = false
+          try { ws.send(JSON.stringify({ type: 'stop' })) } catch {}
+        }
+        resolve()
+      } else if (message.type === 'transcript' && typeof message.text === 'string') {
+        callbacks.onTranscript(message.text)
+      } else if (message.type === 'done') {
+        finish()
+        callbacks.onDone(message.text || '')
+      } else if (message.type === 'error') {
+        const msg = message.message || '远程音频伴侣听写失败。'
+        if (!ready) {
+          finish()
+          reject(new Error(msg))
+        } else {
+          fail(msg)
+        }
+      }
+    }
+  })
+
+  return {
+    stop: () => {
+      if (closed) return
+      if (ready && socket && socket.readyState === WebSocket.OPEN) {
+        try { socket.send(JSON.stringify({ type: 'stop' })) } catch {}
+      } else {
+        stopPending = true
+      }
+    },
+    cancel: () => {
+      if (closed) return
+      const activeWs = socket
+      finish()
+      if (activeWs && activeWs.readyState === WebSocket.OPEN) {
+        try { activeWs.send(JSON.stringify({ type: 'cancel' })) } catch {}
+        try { activeWs.close(1000) } catch {}
+      }
+    },
+  }
+}

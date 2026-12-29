@@ -1,3 +1,4 @@
+import { optimizeImageForUpload } from './attachmentImage'
 import { getDeviceClientId, getDeviceLabel, type ActiveDeviceViewer } from '../domain/deviceHandoff'
 import type {
   Agent,
@@ -746,6 +747,211 @@ export interface BrowserSnapshot {
   error_count?: number
   adopted?: boolean
   skipped_navigation?: boolean
+  redaction?: BrowserRedactionSummary
+}
+
+export interface BrowserRedactionHitItem {
+  placeholder: string
+  compact_label?: string
+  category: string
+  category_group: 'custom' | 'secret' | 'pii' | 'selector' | string
+  category_label: string
+  rule_name: string
+  value_hash: string
+  value_preview: string
+  count: number
+}
+
+export interface BrowserRedactionSummary {
+  enabled: boolean
+  redacted: boolean
+  count: number
+  unique_values: number
+  categories?: Record<string, number>
+  placeholders?: string[]
+  notice?: string
+  items?: BrowserRedactionHitItem[]
+}
+
+export interface BrowserRedactionBuiltinRules {
+  password_inputs: boolean
+  secrets_and_tokens: boolean
+  vault_secrets: boolean
+  phone: boolean
+  id_card: boolean
+  bank_card: boolean
+  email: boolean
+  private_ip: boolean
+}
+
+export interface BrowserRedactionCustomTerm {
+  id: string
+  pattern: string
+  category: 'company' | 'project' | 'person' | 'domain' | 'custom'
+  label?: string
+  is_regex: boolean
+  case_sensitive: boolean
+  enabled: boolean
+  note?: string
+}
+
+export interface BrowserRedactionSiteRule {
+  id: string
+  host_pattern: string
+  selectors: string[]
+  full_page_mask: boolean
+  disabled: boolean
+  enabled: boolean
+  note?: string
+}
+
+export interface BrowserRedactionFileSandboxMount {
+  id: string
+  source_path: string
+  mount_path?: string
+  note?: string
+  enabled: boolean
+}
+
+export interface BrowserRedactionFileSandboxConfig {
+  enabled: boolean
+  extensions: string[]
+  max_file_mb: number
+  readonly_redacted: boolean
+  redact_filenames?: boolean
+  mounts: BrowserRedactionFileSandboxMount[]
+}
+
+export interface BrowserRedactionConfig {
+  config_version?: number
+  enabled: boolean
+  scope: 'model_only' | 'all'
+  render_mode: 'inline' | 'label' | 'mask'
+  show_banner: boolean
+  builtin_rules: BrowserRedactionBuiltinRules
+  custom_terms: BrowserRedactionCustomTerm[]
+  site_rules: BrowserRedactionSiteRule[]
+  file_sandbox?: BrowserRedactionFileSandboxConfig
+  updated_at?: string
+}
+
+export interface FileSandboxMountStatus {
+  id: string
+  source_path: string
+  posix_source_path: string
+  mount_path: string
+  windows_mount_unc?: string
+  note?: string
+  mounted: boolean
+  exec_command: string
+  error?: string
+}
+
+export interface FileSandboxStatus {
+  supported: boolean
+  runtime: string
+  wsl_distro?: string
+  binary_found: boolean
+  binary_path?: string
+  fuse_available: boolean
+  bwrap_available: boolean
+  config_file_path?: string
+  detail?: string
+  mounts: FileSandboxMountStatus[]
+}
+
+export interface BrowserRedactionEvent {
+  id: string
+  created_at: string
+  created_at_ms: number
+  agent_id: string
+  agent_name: string
+  session_key: string
+  channel: string
+  kind: string
+  url: string
+  domain: string
+  title: string
+  hit_count: number
+  unique_values: number
+  categories: Record<string, number>
+  items: BrowserRedactionHitItem[]
+}
+
+export interface BrowserRedactionDailyPoint {
+  date: string
+  label: string
+  redacted: number
+  checked: number
+}
+
+export interface BrowserRedactionFlowNode {
+  id: string
+  label: string
+  hits: number
+  checked: number
+  hit_requests: number
+}
+
+export interface BrowserRedactionFlowEdge {
+  source: string
+  target: string
+  hits: number
+}
+
+export interface BrowserRedactionSourceCard {
+  id: string
+  label: string
+  kind: string
+  checked: number
+  hit_requests: number
+  total_hits: number
+}
+
+export interface BrowserRedactionValueGroup {
+  placeholder: string
+  value_hash: string
+  value_preview: string
+  category: string
+  category_group: string
+  category_label: string
+  rule_name: string
+  total_hits: number
+  request_count: number
+  domains: string[]
+  last_seen_at: string
+}
+
+export interface BrowserRedactionStatsResponse {
+  days: number
+  enabled: boolean
+  scope: 'model_only' | 'all' | string
+  render_mode: 'label' | 'mask' | string
+  total_redacted: number
+  unique_values: number
+  total_checked: number
+  hit_requests: number
+  screenshot_hits: number
+  text_hits: number
+  file_hits?: number
+  protected_domains: number
+  daily_series: BrowserRedactionDailyPoint[]
+  flow_sources: BrowserRedactionFlowNode[]
+  flow_targets: BrowserRedactionFlowNode[]
+  flow_edges: BrowserRedactionFlowEdge[]
+  agent_cards: BrowserRedactionSourceCard[]
+  domain_cards: BrowserRedactionSourceCard[]
+  category_counts: Record<string, number>
+  agents: string[]
+  domains: string[]
+  events: BrowserRedactionEvent[]
+  value_groups: BrowserRedactionValueGroup[]
+}
+
+export interface BrowserRedactionTestResponse {
+  redacted_text: string
+  summary: BrowserRedactionSummary
+  preview_image: string
 }
 
 export interface RtkStatus {
@@ -903,6 +1109,58 @@ export interface VoiceprintPluginStatus {
   system_audio_supported: boolean
 }
 
+export interface AudioCompanionInfo {
+  id: string
+  name: string
+  hostname?: string
+  platform?: string
+  version?: string
+  system_audio_supported: boolean
+  mic_supported: boolean
+  connected_at: string
+  last_seen_at: string
+  capturing: boolean
+  capture_mode?: string
+}
+
+export interface AudioCompanionsResponse {
+  companions: AudioCompanionInfo[]
+  binary_available: boolean
+}
+
+export interface NativeRecordingSegmentDTO {
+  id: string
+  start_sec: number
+  end_sec: number
+  text: string
+  speaker?: string
+  cluster_id?: string
+  profile_id?: string
+  track?: string
+  bookmarked?: boolean
+}
+
+export interface NativeRecordingStatusResponse {
+  state: 'idle' | 'recording' | 'paused' | 'stopping'
+  session_id?: string
+  meeting_id?: string
+  title?: string
+  mode?: string
+  effective_mode?: string
+  companion_id?: string
+  companion_name?: string
+  vad_engine?: string
+  elapsed_seconds: number
+  rms: number
+  live_text?: string
+  live_start_sec?: number
+  segment_count: number
+  segments?: NativeRecordingSegmentDTO[]
+  notices?: string[]
+  completed?: boolean
+  last_error?: string
+}
+
 export interface SpeakerProfile {
   id: string
   name: string
@@ -971,6 +1229,12 @@ export const api = {
     jsonRequest<{ ok: boolean; status: BLERemoteVoiceStatus }>('/audio/ble-remote/trigger', { action }, 'POST'),
   getVoiceprintPlugin: () => request<VoiceprintPluginStatus>('/audio/voiceprint-plugin'),
   setVoiceprintPlugin: (enabled: boolean) => jsonRequest<VoiceprintPluginStatus>('/audio/voiceprint-plugin', { enabled }, 'PUT'),
+  getAudioCompanions: () => request<AudioCompanionsResponse>('/audio/companions'),
+  getNativeRecordingStatus: () => request<NativeRecordingStatusResponse>('/audio/native-recording/status'),
+  startNativeRecording: (payload: { mode?: string; companion_id?: string; meeting_id?: string; title?: string; offset_sec?: number }) =>
+    jsonRequest<NativeRecordingStatusResponse>('/audio/native-recording/start', payload, 'POST'),
+  controlNativeRecording: (action: 'pause' | 'resume' | 'bookmark' | 'stop') =>
+    jsonRequest<NativeRecordingStatusResponse>(`/audio/native-recording/${action}`, {}, 'POST'),
   listSpeakerProfiles: () => request<{ items: SpeakerProfile[] }>('/audio/speaker-profiles'),
   enrollSpeakerProfileFromSession: (payload: {
     name: string
@@ -1032,6 +1296,52 @@ export const api = {
     target_id?: string
     logs: BrowserLog[]
   }>(`/browser/diagnostics?agent_id=${encodeURIComponent(agentId)}&session_id=${encodeURIComponent(sessionId)}${targetId ? '&target_id=' + encodeURIComponent(targetId) : ''}`),
+  getBrowserRedactionConfig: () => request<BrowserRedactionConfig>('/browser/redaction/config'),
+  saveBrowserRedactionConfig: (config: BrowserRedactionConfig) =>
+    request<BrowserRedactionConfig>('/browser/redaction/config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(config),
+    }),
+  getBrowserRedactionStats: (params?: {
+    days?: number
+    agent_id?: string
+    category?: string
+    domain?: string
+    search?: string
+    limit?: number
+  }) => {
+    const qs = new URLSearchParams()
+    if (params?.days) qs.set('days', String(params.days))
+    if (params?.agent_id) qs.set('agent_id', params.agent_id)
+    if (params?.category && params.category !== 'all') qs.set('category', params.category)
+    if (params?.domain) qs.set('domain', params.domain)
+    if (params?.search) qs.set('search', params.search)
+    if (params?.limit) qs.set('limit', String(params.limit))
+    const query = qs.toString()
+    return request<BrowserRedactionStatsResponse>(`/browser/redaction/stats${query ? `?${query}` : ''}`)
+  },
+  testBrowserRedaction: (payload: { text: string; url?: string; config?: BrowserRedactionConfig }) =>
+    jsonRequest<BrowserRedactionTestResponse>('/browser/redaction/test', payload),
+  clearBrowserRedactionEvents: () =>
+    request<{ ok: boolean }>('/browser/redaction/events', { method: 'DELETE' }),
+  getBrowserRedactionSandboxStatus: () =>
+    request<FileSandboxStatus>('/browser/redaction/sandbox/status'),
+  mountBrowserRedactionSandbox: (payload: {
+    id?: string
+    source_path: string
+    mount_path?: string
+    note?: string
+  }) =>
+    jsonRequest<{ ok: boolean; status: FileSandboxStatus; config: BrowserRedactionConfig }>(
+      '/browser/redaction/sandbox/mount',
+      payload,
+    ),
+  unmountBrowserRedactionSandbox: (payload: { id: string; remove?: boolean }) =>
+    jsonRequest<{ ok: boolean; status: FileSandboxStatus; config: BrowserRedactionConfig }>(
+      '/browser/redaction/sandbox/unmount',
+      payload,
+    ),
   getPreferences: () => request<WorkspacePreferences>('/preferences'),
   importPreferences: (values: PreferencePatch) => jsonRequest<WorkspacePreferences>('/preferences/import', values),
   updatePreferences: (values: PreferencePatch) => jsonRequest<WorkspacePreferences>('/preferences', values, 'PATCH'),
@@ -1182,11 +1492,14 @@ export const api = {
     const form = new FormData()
     // WebView2's intercepted multipart stream can omit disk-backed File bytes.
     // Materialize them before fetch while resolving the path from the original.
-    const upload = await materializeUploadBlob(file)
-    form.append('file', upload, file.name)
+    const prepared = await optimizeImageForUpload(file)
+    const upload = await materializeUploadBlob(prepared.file)
+    form.append('file', upload, prepared.file.name)
     markFormDataMaterialized(form)
     const sourcePath = await sourcePathPromise
-    if (sourcePath) form.append('source_path', sourcePath)
+    if (sourcePath && (!prepared.optimized || prepared.file.name === file.name)) {
+      form.append('source_path', sourcePath)
+    }
     return request<Attachment>('/attachments', { method: 'POST', body: form })
   },
   createCommand: (payload: CommandPayload) => jsonRequest<Command>('/commands', payload),
@@ -1726,8 +2039,17 @@ export const api = {
   getModelQuota: (model: string, agentId?: string) => request<OcxModelQuotaResponse>(`/analytics/model-quota?model=${encodeURIComponent(model)}${agentId ? `&agent_id=${encodeURIComponent(agentId)}` : ''}`),
   writeFile: (payload: { path: string; content: string; session_id: string; connection_id?: string | null }) =>
     jsonRequest<{ status: string; path: string }>('/system/write-file', payload),
-  openFile: (path: string, action: 'open' | 'reveal' = 'open') =>
-    jsonRequest<{ status: string; opened: string }>('/system/open-file', { path, action }),
+  openFile: (
+    path: string,
+    action: 'open' | 'reveal' = 'open',
+    options?: { sessionId?: string | null; connectionId?: string | null },
+  ) =>
+    jsonRequest<{ status: string; opened: string; staged?: boolean }>('/system/open-file', {
+      path,
+      action,
+      ...(options?.sessionId ? { session_id: options.sessionId } : {}),
+      ...(options?.connectionId ? { connection_id: options.connectionId } : {}),
+    }),
   searchFiles: (params: { q?: string; sessionId?: string; connectionId?: string; limit?: number }) => {
     const query = new URLSearchParams()
     if (params.q) query.set('q', params.q)
@@ -4524,6 +4846,10 @@ export interface SelfFlow {
     'id' | 'title' | 'realm_id' | 'user' | 'follow' | 'due' | 'snoozed' | 'research' | 'note' | 'previous' |
     'question' | 'basis' | 'draft' | 'checked_at' | 'aside_only' | 'urgent' | 'deliverables'> & { realm: string; origin: string; contacted: boolean })[]
   released: { id: string; realm_id?: string; realm?: string; title: string; at: number; faded?: boolean }[]
+  latest_dream?: SelfDream | null
+  latest_postcard?: SelfPostcard | null
+  travel_running?: boolean
+  travel_dest?: string
 }
 
 export interface SelfMessage {
@@ -4562,6 +4888,90 @@ export interface StudyArtifact {
 }
 
 export type SelfSense = 'projects' | 'todos' | 'meetings' | 'calendar' | 'tools'
+
+export interface SelfSleepChange {
+  kind: 'merge_memories' | 'supersede_memories' | 'merge_principles' | 'merge_knowledge'
+  realm_id: string
+  keep_id?: string
+  keep_title?: string
+  absorbed_ids: string[]
+  absorbed_titles?: string[]
+  reason: string
+}
+
+export interface SelfSleepRun {
+  id: string
+  day: string
+  trigger: 'auto' | 'manual'
+  started_at: number
+  finished_at: number
+  summary: string
+  memories_before: number
+  memories_after: number
+  principles_before: number
+  principles_after: number
+  knowledge_before: number
+  knowledge_after: number
+  changes?: SelfSleepChange[]
+  undone?: boolean
+}
+
+export interface SelfDream {
+  id: string
+  day: string
+  created_at: number
+  title: string
+  scene: string
+  whisper?: string
+  seeds?: string[]
+  topic_idea?: string
+  image_url?: string
+  image_model?: string
+  image_status?: 'ready' | 'skipped' | 'failed'
+  kept_as_topic?: boolean
+}
+
+export interface SelfPostcard {
+  id: string
+  day: string
+  created_at: number
+  destination: string
+  country?: string
+  weather?: string
+  local_time?: string
+  happening?: string
+  title: string
+  note: string
+  souvenir?: string
+  image_url?: string
+  image_model?: string
+  image_status?: 'ready' | 'skipped' | 'failed'
+  bookmarked?: boolean
+  kept_as_topic?: boolean
+}
+
+export interface SelfTravelView {
+  enabled: boolean
+  running: boolean
+  current_dest?: string
+  last_at?: number
+  status?: string
+  postcards?: SelfPostcard[]
+}
+
+export interface SelfSleepView {
+  enabled: boolean
+  dream_enabled: boolean
+  start_hour: number
+  end_hour: number
+  running: boolean
+  last_day?: string
+  last_at?: number
+  status?: string
+  can_undo_id?: string
+  history?: SelfSleepRun[]
+  dreams?: SelfDream[]
+}
 
 export type SelfApprovalMode = 'read_only' | 'auto' | 'full_access'
 
@@ -4602,6 +5012,8 @@ export interface NoosphereSelf {
     last_run?: number
     trigger?: string
     status?: string
+    sleep?: SelfSleepView
+    travel?: SelfTravelView
     topics: {
       public_query?: string; agent_session?: string; signal_ref?: string; goal_ref?: string; realm_id?: string; follow?: boolean; aside_only?: boolean; correction?: string; feedback_at?: number
       basis?: string; checked_at?: number; previous?: string; question?: string; unchanged?: number; urgent?: boolean; deliverables?: SelfDeliverable[]
@@ -4654,6 +5066,13 @@ export type NoosphereSelfAction = { revision: number } & (
   | { action: 'allow_agent'; topic_id: string }
   | { action: 'stop_agent'; topic_id: string; agent_session: string }
   | { action: 'keep_artifact' | 'delete_artifact'; artifact_id: string }
+  | { action: 'sleep_config'; sleep_enabled?: boolean; dream_enabled?: boolean; sleep_start_hour?: number; sleep_end_hour?: number }
+  | { action: 'sleep_now' | 'dream_now' }
+  | { action: 'sleep_undo'; sleep_id?: string }
+  | { action: 'dream_keep' | 'dream_dismiss' | 'dream_forget'; dream_id: string }
+  | { action: 'travel_config'; travel_enabled?: boolean }
+  | { action: 'travel_now'; destination?: string }
+  | { action: 'travel_bookmark' | 'travel_keep' | 'travel_dismiss' | 'travel_delete'; postcard_id: string }
 )
 
 export interface NoosphereIdentity {
@@ -5407,9 +5826,21 @@ export interface NoosphereDecisionCase {
   created_at: string
 }
 
+export interface NoosphereFormFieldSpec {
+  key: string
+  label?: string
+  kind?: 'select' | string
+  selector?: string
+  options: string[]
+  current_value?: string
+  required?: boolean
+  placeholder?: string
+}
+
 export interface NoospherePreFlightActRequest {
   option_id?: string
   user_input?: string
+  form_values?: Record<string, string>
   user_reason?: string
   action?: 'approve' | 'reject' | 'defer' | 'wait' | 'dispatch_fix' | 'escalate_council' | 'dismiss' | string
   note?: string
@@ -5459,6 +5890,7 @@ export interface NoospherePreFlightPack {
   source_url?: string
   item_id?: string
   detail_fields?: Record<string, string>
+  form_fields?: NoosphereFormFieldSpec[]
   detail_body?: string
   detail_refreshed_at?: string
   detail_refresh_note?: string
@@ -5468,10 +5900,12 @@ export interface NoospherePreFlightPack {
   recommended_option_label?: string
   reasoning_tier?: 'fast' | 'flagship' | 'escalated' | 'local' | string
   draft_input?: string
+  draft_form_values?: Record<string, string>
   agreement_stats?: NoosphereAgreementStats
   chosen_option_id?: string
   chosen_option_label?: string
   user_input?: string
+  form_values?: Record<string, string>
   user_reason?: string
   agreed_with_brain?: boolean
   auto_executed?: boolean

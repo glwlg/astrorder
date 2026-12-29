@@ -420,5 +420,19 @@ describe('NoosphereSyncReceipt', () => {
     expect(pipedBatchReceipt).not.toBeNull()
     expect(pipedBatchReceipt?.entitiesCount).toBe(2)
     expect(pipedBatchReceipt?.memoriesCount).toBe(1)
+
+    const aoaBatchReceipt = extractNoosphereSyncReceipt([
+      makeToolMsg(
+        't-aoa-batch',
+        { ok: true, entities_upserted: 3, memories_upserted: 2, realm_id: 'realm_work' },
+        {
+          name: 'run_command',
+          input: { CommandLine: '/home/luwei/.gemini/config/plugins/astrorder-skills/scripts/aoa mind batch --file /tmp/payload.json' },
+        },
+      ),
+    ])
+    expect(aoaBatchReceipt).not.toBeNull()
+    expect(aoaBatchReceipt?.entitiesCount).toBe(3)
+    expect(aoaBatchReceipt?.memoriesCount).toBe(2)
   })
 })

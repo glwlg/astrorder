@@ -2787,6 +2787,29 @@ export function NoosphereUnifiedHome({
                 >
                   进入识海
                 </Menu.Item>
+                {typeof window !== 'undefined' &&
+                  Boolean(
+                    (
+                      window as unknown as {
+                        astrorderDesktop?: { toggleQuickHUD?: (mode?: string) => Promise<void> }
+                      }
+                    ).astrorderDesktop?.toggleQuickHUD,
+                  ) && (
+                    <Menu.Item
+                      leftSection={<IconSparkles size={15} />}
+                      onClick={() => {
+                        const desktop = (
+                          window as unknown as {
+                            astrorderDesktop?: { toggleQuickHUD?: (mode?: string) => Promise<void> }
+                          }
+                        ).astrorderDesktop
+                        void desktop?.toggleQuickHUD?.('commands')
+                      }}
+                      data-testid="nuh-open-quick-hud-btn"
+                    >
+                      快捷指挥 HUD (Alt+Space)
+                    </Menu.Item>
+                  )}
                 {onSwitchToClassic && (
                   <Menu.Item
                     leftSection={<IconLayoutDashboard size={15} />}

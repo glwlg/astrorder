@@ -141,8 +141,18 @@ func main() {
 	})
 
 	service.app = app
+	if *smoke == "" {
+		service.meetingHotkey = newGlobalHotkeyManager(defaultMeetingRecordingHotkey, func() {
+			if service.meetingCapsule != nil {
+				_ = service.meetingCapsule.triggerQuickRecord()
+			}
+		})
+	}
 	service.quit = func() {
 		quitting.Store(true)
+		if service.meetingHotkey != nil {
+			service.meetingHotkey.Stop()
+		}
 		app.Quit()
 	}
 	installPlatformMenus(app, service)
@@ -218,7 +228,7 @@ func main() {
 				defer cancel()
 				service.opMu.Lock()
 				err := startKernels(ctx, ctl.Run)
-				if err == nil {
+				if err == nil && service.exitDecision().StopAppKernel {
 					err = ensureAppVersionCurrent(ctx, cfg.Backend, appVersion, ctl.Run)
 				}
 				service.opMu.Unlock()
@@ -253,6 +263,11 @@ func main() {
 		})
 	}
 
+	defer func() {
+		if service.meetingHotkey != nil {
+			service.meetingHotkey.Stop()
+		}
+	}()
 	if err := app.Run(); err != nil {
 		log.Fatal(err)
 	}

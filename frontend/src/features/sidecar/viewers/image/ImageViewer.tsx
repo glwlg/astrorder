@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { ActionIcon, Button, Group, LoadingOverlay, Paper, Text, Tooltip } from '@mantine/core'
-import { IconDownload, IconMaximize, IconRefresh } from '@tabler/icons-react'
+import { IconDownload, IconExternalLink, IconMaximize, IconRefresh } from '@tabler/icons-react'
 import { authenticatedApiFetch } from '../../../../api/client'
 import { ImageLightbox } from '../../../../components/ImageLightbox'
 import { PanZoomCanvas, type IntrinsicSize, type PanZoomCanvasHandle } from '../../../../components/PanZoomCanvas'
-import { downloadFile } from '../../fileTransfer'
+import { downloadFile, openFileWithSystemApp } from '../../fileTransfer'
 import type { ViewerContext } from '../../types'
 import { imageMediaType } from './formats'
 
-export function ImageViewer({ artifact, toolbarAction }: ViewerContext) {
+export function ImageViewer({ artifact, session, toolbarAction }: ViewerContext) {
   const canvasRef = useRef<PanZoomCanvasHandle>(null)
   const [source, setSource] = useState('')
   const [loading, setLoading] = useState(true)
@@ -83,6 +83,23 @@ export function ImageViewer({ artifact, toolbarAction }: ViewerContext) {
                 <IconRefresh size={14} />
               </ActionIcon>
             </Tooltip>
+            {artifact.path && (
+              <Tooltip label="用系统默认应用打开">
+                <ActionIcon
+                  variant="subtle"
+                  aria-label="系统应用打开"
+                  onClick={() =>
+                    void openFileWithSystemApp(artifact.path!, {
+                      action: 'open',
+                      sessionId: session?.id || artifact.sessionId,
+                      connectionId: session?.connection_id || artifact.connectionId,
+                    })
+                  }
+                >
+                  <IconExternalLink size={14} />
+                </ActionIcon>
+              </Tooltip>
+            )}
             <Tooltip label="下载">
               <ActionIcon variant="subtle" aria-label="下载图片" onClick={() => void downloadFile(artifact.readUrl, artifact.name)}>
                 <IconDownload size={14} />

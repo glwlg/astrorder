@@ -70,10 +70,10 @@ export function AgyAccountDialog({ prompt, targetName, unsavedCurrent, onClose, 
         <h2 id={title}>{heading}</h2>
         {prompt.kind === 'save' ? <>
           <p id={description}>保存 {targetName} 当前登录的账号。</p>
-          <TextInput ref={nameInput} label="账号名称" placeholder="例如 工作账号" value={name} maxLength={64} onChange={event => setName(event.currentTarget.value)} required />
+          <TextInput ref={nameInput} autoFocus label="账号名称" placeholder="例如 工作账号" value={name} maxLength={64} onChange={event => setName(event.currentTarget.value)} required />
         </> : prompt.kind === 'delete' ? <>
           <p id={description}>
-            将从星序本地加密凭证库中删除「{prompt.account.name}」。不会修改目标机器上当前正在使用的登录文件。
+            将从星序本地加密凭证库中删除「{prompt.account.name}」。不会修改目标机器上当前正在使用的登录文件{prompt.account.current ? '，删除后该登录会显示为未保存账号' : ''}。
           </p>
         </> : <>
           <p id={description}>
@@ -84,7 +84,7 @@ export function AgyAccountDialog({ prompt, targetName, unsavedCurrent, onClose, 
           <Checkbox label="强制重启并中断活动会话" checked={force} onChange={event => setForce(event.currentTarget.checked)} />
         </>}
         <Group justify="flex-end" gap="xs" mt="lg">
-          <Button ref={cancelButton} type="button" variant="default" onClick={close}>取消</Button>
+          <Button ref={cancelButton} autoFocus={prompt.kind !== 'save'} type="button" variant="default" onClick={close}>取消</Button>
           <Button type="submit" color={prompt.kind === 'delete' ? 'red' : undefined} disabled={prompt.kind === 'save' && !name.trim()}>{submitLabel}</Button>
         </Group>
       </form>

@@ -18,7 +18,7 @@ import {
 } from '@tabler/icons-react'
 import { api, type SheetPreviewResponse } from '../../../../api/client'
 import { exportRowsToCsv, exportSheetsToXlsx } from '../../../office/export/exportService'
-import { downloadFile } from '../../fileTransfer'
+import { downloadFile, openFileWithSystemApp } from '../../fileTransfer'
 import type { ViewerContext } from '../../types'
 import { SheetChartStudio } from './SheetChartStudio'
 import './sheetViewer.css'
@@ -399,13 +399,19 @@ export function SheetViewer({ artifact, session, toolbarAction }: ViewerContext)
                 <Menu.Item onClick={() => void handleExportFiltered('csv')}>导出为 CSV (.csv)</Menu.Item>
               </Menu.Dropdown>
             </Menu>
-            {artifact.path && (!artifact.connectionId || artifact.connectionId === 'local') && (
+            {artifact.path && (
               <Tooltip label="用系统默认应用打开">
                 <ActionIcon
                   variant="subtle"
                   size="sm"
                   aria-label="系统应用打开"
-                  onClick={() => void api.openFile(artifact.path!, 'open')}
+                  onClick={() =>
+                    void openFileWithSystemApp(artifact.path!, {
+                      action: 'open',
+                      sessionId: session?.id || artifact.sessionId,
+                      connectionId: session?.connection_id || artifact.connectionId,
+                    })
+                  }
                 >
                   <IconExternalLink size={14} />
                 </ActionIcon>

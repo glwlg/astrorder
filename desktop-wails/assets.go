@@ -87,6 +87,7 @@ window.astrorderDesktop = Object.freeze({
   showMeetingCapsule: (state) => svc.ShowMeetingCapsule(state || {}),
   updateMeetingCapsule: (state) => svc.UpdateMeetingCapsule(state || {}),
   hideMeetingCapsule: () => svc.HideMeetingCapsule(),
+  setMeetingRecordingHotkey: (spec) => svc.SetMeetingRecordingHotkey(String(spec ?? '')),
   showNoosphereAvatar: () => svc.ShowNoosphereAvatar(),
   hideNoosphereAvatar: () => svc.HideNoosphereAvatar(),
   toggleNoosphereAvatar: () => svc.ToggleNoosphereAvatar(),

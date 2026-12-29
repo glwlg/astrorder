@@ -1,13 +1,15 @@
-﻿import { Suspense, lazy, useEffect, useMemo, type ComponentType } from 'react'
+﻿import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import { IconAlertTriangle, IconLoader2, IconPuzzle } from '@tabler/icons-react'
-import { Alert, Button, Center, Group, Loader, Paper, Stack, Text, Title } from '@mantine/core'
-import { Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
+import { Alert, Button, Center, Group, Loader, Paper, Stack, Text, Title, useMantineColorScheme } from '@mantine/core'
+import { Navigate, Outlet, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useMediaQuery } from '@mantine/hooks'
 import { useQueryClient } from '@tanstack/react-query'
-import { ApiError } from '../api/client'
+import { ApiError, api } from '../api/client'
 import { isDesktopEnvironment } from '../desktop/adapter'
 import { DesktopTitleBar } from '../components/DesktopTitleBar'
+import { ErrorBoundary } from '../components/ErrorBoundary'
 import { AppShellLayout } from './AppShellLayout'
+import './embedShell.css'
 import { useAuthSession, useBootstrap } from '../hooks/useAstrorderData'
 import { useServerOutboxSync } from '../hooks/useServerOutboxSync'
 import { useChatReturnPath } from '../hooks/useChatReturnPath'
@@ -15,13 +17,21 @@ import { useEventStream } from '../hooks/useEventStream'
 import { ChatPage } from '../features/chat/ChatPage'
 import { AstrorderLoader } from '../components/AnimatedStatus'
 import { ShinyText } from '../components/animations/ShinyText'
-import { useShortcutHandlers } from '../features/shortcuts/shortcuts'
+import {
+  syncDesktopMeetingRecordingHotkey,
+  useShortcutHandlers,
+  useShortcutStore,
+} from '../features/shortcuts/shortcuts'
+import {
+  ensureMeetingCapsuleActionListener,
+  useMeetingSessionStore,
+} from '../features/meetings/meetingSessionStore'
 import {
   SIDEBAR_INTEGRATIONS_PLUGIN_ID,
   WORKSPACE_NOOSPHERE_PLUGIN_ID,
 } from '../features/plugins/builtinPlugins'
 import { usePluginSettingsStore } from '../features/plugins/pluginSettingsStore'
-import { useAppProfile } from '../features/office/appProfile'
+import { APP_PROFILE_SYNC_KEY, useAppProfile } from '../features/office/appProfile'
 import { registerBuiltinWorkspacePages } from '../features/extensions/builtinWorkspacePages'
 import { extensionRegistry, useExtensionRegistryVersion } from '../features/extensions/extensionRegistry'
 import { useExtensionStore } from '../features/extensions/extensionStore'
@@ -50,6 +60,44 @@ const QrAuthorizePage = lazyNamed(() => import('../features/auth/QrAuthorizePage
 const QrScanPage = lazyNamed(() => import('../features/auth/QrScanPage'), 'QrScanPage')
 const StandaloneSettingsPage = lazyNamed(() => import('../features/settings/SettingsWorkbench'), 'StandaloneSettingsPage')
 const SidecarPopoutPage = lazyNamed(() => import('../features/sidecar/SidecarPopoutPage'), 'SidecarPopoutPage')
+const SidecarPreviewPage = lazyNamed(() => import('../features/sidecar/SidecarPreviewPage'), 'SidecarPreviewPage')
+const NoosphereAvatarPage = lazyNamed(
+  () => import('../features/mobile/noosphere/MobileNoospherePage'),
+  'MobileNoospherePage',
+)
+
+function EmbedShellLayout() {
+  useEffect(() => {
+    let lastHydratedAt = Date.now()
+    void usePluginSettingsStore.getState().hydrate()
+    const onFocus = () => {
+      const now = Date.now()
+      if (now - lastHydratedAt < 120_000) return
+      lastHydratedAt = now
+      void usePluginSettingsStore.getState().hydrate(true)
+    }
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === 'astrorder:plugin-settings:sync' || event.key === APP_PROFILE_SYNC_KEY) {
+        lastHydratedAt = Date.now()
+        void usePluginSettingsStore.getState().hydrate(true)
+      }
+    }
+    window.addEventListener('focus', onFocus)
+    window.addEventListener('storage', onStorage)
+    return () => {
+      window.removeEventListener('focus', onFocus)
+      window.removeEventListener('storage', onStorage)
+    }
+  }, [])
+
+  return (
+    <main className="embed-shell-main" data-embed-shell="true">
+      <ErrorBoundary fallbackTitle="插件页面加载异常">
+        <Outlet />
+      </ErrorBoundary>
+    </main>
+  )
+}
 
 function RouteSuspenseFallback() {
   return (
@@ -252,7 +300,7 @@ function toChildRoutePath(path: string): string {
   return path.replace(/^\/+/, '')
 }
 
-function AuthenticatedApp() {
+function AuthenticatedApp({ isEmbed = false }: { isEmbed?: boolean }) {
   const mobileViewport = useMediaQuery(MOBILE_MEDIA_QUERY, checkIsMobileViewport())
   const location = useLocation()
   const navigate = useNavigate()
@@ -287,22 +335,39 @@ function AuthenticatedApp() {
 
   const isStandaloneSettings =
     location.pathname === '/settings' || location.pathname.startsWith('/settings/')
+  const isEmbeddedRedaction =
+    isStandaloneSettings &&
+    isEmbed &&
+    (() => {
+      const tab = (new URLSearchParams(location.search).get('tab') || '').trim().toLowerCase()
+      return tab === 'redaction' || tab === 'privacy' || tab === 'browser-redaction'
+    })()
   const isStandalonePopout = location.pathname === '/popout'
-  const isStandaloneWindow = isStandaloneSettings || isStandalonePopout
+  const isSidecarPreview = location.pathname === '/sidecar-preview'
+  const isStandaloneWindow = isStandaloneSettings || isStandalonePopout || isSidecarPreview
+  const suppressShellChrome = isStandaloneWindow || isEmbed
   useShortcutHandlers(
-    isStandaloneWindow
+    suppressShellChrome
       ? {}
       : {
           chat: () => navigate(chatReturnPath),
           ...(monitorPageActive ? { monitor: () => navigate('/monitor') } : {}),
+          startMeetingRecording: () => {
+            void useMeetingSessionStore.getState().triggerQuickMeetingRecording()
+          },
         },
   )
-  useEventStream(Boolean(bootstrap.data) && !isStandaloneWindow, queryClient, navigate)
+  useEffect(() => {
+    if (suppressShellChrome) return
+    ensureMeetingCapsuleActionListener()
+    syncDesktopMeetingRecordingHotkey(useShortcutStore.getState().bindings.startMeetingRecording)
+  }, [suppressShellChrome])
+  useEventStream(Boolean(bootstrap.data) && (!isStandaloneWindow || isEmbeddedRedaction), queryClient, navigate)
   useServerOutboxSync(Boolean(bootstrap.data) && !isStandaloneWindow)
   useEffect(() => {
-    if (isStandaloneWindow) return
+    if (suppressShellChrome) return
     return subscribeCrossWindowComposerEvents()
-  }, [isStandaloneWindow])
+  }, [suppressShellChrome])
   useEffect(() => {
     if (!bootstrap.data) return
     void useExtensionStore.getState().hydrate()
@@ -350,14 +415,26 @@ function AuthenticatedApp() {
     )
   }
 
+  if (isSidecarPreview) {
+    return (
+      <main className="embed-shell-main" data-embed-shell="true">
+        <ErrorBoundary fallbackTitle="文件预览加载异常">
+          <Suspense fallback={<RouteSuspenseFallback />}>
+            <SidecarPreviewPage />
+          </Suspense>
+        </ErrorBoundary>
+      </main>
+    )
+  }
+
   const isMobilePath = location.pathname.startsWith('/mobile')
   const forceMobile = new URLSearchParams(location.search).get('view') === 'mobile'
-  const isMobile = mobileViewport || forceMobile
+  const isMobile = isEmbed ? forceMobile : (mobileViewport || forceMobile)
 
   if (isMobile) {
     return (
       <>
-        <ShareInboxModal />
+        {!isEmbed && <ShareInboxModal />}
         <Suspense fallback={<RouteSuspenseFallback />}>
           <PerfProfiler id="MobileWorkspace">
             <MobileWorkspace />
@@ -372,11 +449,64 @@ function AuthenticatedApp() {
     return <Navigate to={`${desktopPath}${location.search}${location.hash}`} replace />
   }
 
+  const shellElement = isEmbed ? <EmbedShellLayout /> : <AppShellLayout chatReturnPath={chatReturnPath} />
+
+  const handleEmbedAvatarExit = isEmbed
+    ? () => {
+        const w = window as Window & {
+          __astrorderCloseAvatar?: () => void
+          astrorderDesktop?: { hideNoosphereAvatar?: () => void }
+        }
+        if (typeof w.__astrorderCloseAvatar === 'function') {
+          w.__astrorderCloseAvatar()
+          return
+        }
+        if (typeof w.astrorderDesktop?.hideNoosphereAvatar === 'function') {
+          w.astrorderDesktop.hideNoosphereAvatar()
+          return
+        }
+        if (window.parent && window.parent !== window) {
+          try {
+            window.parent.postMessage({ type: 'astrorder:close-avatar' }, '*')
+            return
+          } catch {
+            // ignore cross-origin postMessage errors
+          }
+        }
+        try {
+          window.close()
+        } catch {
+          // ignore window.close errors
+        }
+      }
+    : undefined
+
+  const handleEmbedAvatarOpenNoosphere = isEmbed
+    ? (targetPath: string) => {
+        const w = window as Window & {
+          __astrorderOpenNoosphere?: (path?: string) => void
+        }
+        if (typeof w.__astrorderOpenNoosphere === 'function') {
+          w.__astrorderOpenNoosphere(targetPath)
+          return
+        }
+        if (window.parent && window.parent !== window) {
+          try {
+            window.parent.postMessage({ type: 'astrorder:open-noosphere', path: targetPath }, '*')
+            return
+          } catch {
+            // ignore cross-origin postMessage errors
+          }
+        }
+        navigate(targetPath)
+      }
+    : undefined
+
   return (
     <>
-      <ShareInboxModal />
+      {!isEmbed && <ShareInboxModal />}
       <Routes>
-        <Route element={<AppShellLayout chatReturnPath={chatReturnPath} />}>
+        <Route element={shellElement}>
           <Route index element={<Navigate to="/chat" replace />} />
           <Route path="chat" element={<ChatPage />} />
           <Route path="chat/:sessionId" element={<ChatPage />} />
@@ -385,6 +515,28 @@ function AuthenticatedApp() {
           <Route path="cockpit" element={<Navigate to={noosphereEnabled ? '/noosphere' : '/chat'} replace />} />
           <Route path="swarm" element={<Navigate to="/chat" replace />} />
           <Route path="plugins" element={<Suspense fallback={<RouteSuspenseFallback />}><PluginsPage /></Suspense>} />
+          <Route
+            path="noosphere/voice"
+            element={
+              <Suspense fallback={<RouteSuspenseFallback />}>
+                <NoosphereAvatarPage
+                  onExit={handleEmbedAvatarExit}
+                  onOpenNoosphere={handleEmbedAvatarOpenNoosphere}
+                />
+              </Suspense>
+            }
+          />
+          <Route
+            path="noosphere-avatar"
+            element={
+              <Suspense fallback={<RouteSuspenseFallback />}>
+                <NoosphereAvatarPage
+                  onExit={handleEmbedAvatarExit}
+                  onOpenNoosphere={handleEmbedAvatarOpenNoosphere}
+                />
+              </Suspense>
+            }
+          />
           <Route
             path="integrations/:integrationId"
             element={
@@ -415,6 +567,7 @@ function AuthenticatedApp() {
           )}
           <Route path="ext-page/:pluginId/:pageId" element={<DynamicExtensionPageRoute />} />
           <Route path="ext-page/:pluginId/:pageId/*" element={<DynamicExtensionPageRoute />} />
+          <Route path="sidecar-preview" element={<Suspense fallback={<RouteSuspenseFallback />}><SidecarPreviewPage /></Suspense>} />
           <Route path="*" element={<WorkspacePendingOrRedirect />} />
         </Route>
       </Routes>
@@ -427,10 +580,86 @@ export default function App() {
   const auth = useAuthSession()
   const location = useLocation()
   const navigate = useNavigate()
+  const { setColorScheme } = useMantineColorScheme()
+  const searchParams = useMemo(() => new URLSearchParams(location.search), [location.search])
+
+  // Sticky embed latch per App instance so intra-plugin navigation keeps shell-less
+  // mode active inside MyGo WebView2 while resetting cleanly across unmounts/tests.
+  const embedStickyRef = useRef(false)
+  const rawEmbed = searchParams.get('embed')?.trim().toLowerCase()
+  if (rawEmbed === '1' || rawEmbed === 'true') {
+    embedStickyRef.current = true
+  } else if (rawEmbed === '0' || rawEmbed === 'false') {
+    embedStickyRef.current = false
+  }
+  const isEmbed = embedStickyRef.current
+
+  const themeParam = searchParams.get('theme')?.trim().toLowerCase()
+  const urlToken = searchParams.get('token')?.trim() || ''
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    document.documentElement.classList.toggle('is-embed-mode', isEmbed)
+    return () => {
+      document.documentElement.classList.remove('is-embed-mode')
+    }
+  }, [isEmbed])
+
+  useEffect(() => {
+    if (themeParam !== 'dark' && themeParam !== 'light') return
+    setColorScheme(themeParam)
+    if (typeof document !== 'undefined') {
+      document.documentElement.setAttribute('data-mantine-color-scheme', themeParam)
+    }
+  }, [setColorScheme, themeParam])
+
+  const [exchangingToken, setExchangingToken] = useState(false)
+  const triedTokenRef = useRef('')
+
+  useEffect(() => {
+    if (!urlToken || auth.isLoading) return
+    const scrubTokenFromUrl = () => {
+      if (typeof window === 'undefined' || !window.history?.replaceState) return
+      try {
+        const nextUrl = new URL(window.location.href)
+        if (nextUrl.searchParams.has('token')) {
+          nextUrl.searchParams.delete('token')
+          window.history.replaceState(window.history.state, '', nextUrl.toString())
+        }
+      } catch {
+        // Ignore non-HTTP test environments
+      }
+    }
+    if (auth.data?.authenticated) {
+      scrubTokenFromUrl()
+      return
+    }
+    if (triedTokenRef.current === urlToken) return
+    triedTokenRef.current = urlToken
+    setExchangingToken(true)
+    let cancelled = false
+    void api
+      .login(urlToken)
+      .then(() => {
+        if (cancelled) return
+        scrubTokenFromUrl()
+        return queryClient.invalidateQueries({ queryKey: ['astrorder', 'auth-session'] })
+      })
+      .catch(() => {
+        // Fall through to standard AuthPage if the query token is rejected.
+      })
+      .finally(() => {
+        if (!cancelled) setExchangingToken(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [auth.data?.authenticated, auth.isLoading, queryClient, urlToken])
+
   useShortcutHandlers({ refresh: () => window.location.reload() }, true)
 
   const body = (() => {
-    if (auth.isLoading) {
+    if (auth.isLoading || exchangingToken) {
       return <LoadingPage label={isDesktopEnvironment() ? '正在启动本机星序服务…' : '正在检查登录状态…'} />
     }
 
@@ -470,7 +699,7 @@ export default function App() {
       )
     }
 
-    if (auth.data?.authenticated) return <AuthenticatedApp />
+    if (auth.data?.authenticated) return <AuthenticatedApp isEmbed={isEmbed} />
 
     return (
       <>
@@ -493,7 +722,7 @@ export default function App() {
 
   return (
     <>
-      <DesktopTitleBar />
+      {!isEmbed && <DesktopTitleBar />}
       {body}
     </>
   )

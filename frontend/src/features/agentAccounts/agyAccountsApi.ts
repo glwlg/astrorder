@@ -57,7 +57,7 @@ const platformMetaMap: Record<AccountPlatform, AccountPlatformMeta> = {
     emptyHint: '暂无已保存账号，可导入 AGY Token JSON 或保存当前账号。',
     targetEmptyHint: '接入 AGY Agent 后即可应用账号和查询当前账号额度。',
     notLoggedInHint: '目标 Agent 尚未登录 AGY',
-    canDelete: false,
+    canDelete: true,
   },
   codex: {
     platform: 'codex',
@@ -102,6 +102,8 @@ export type AgyQuota = {
   as_of: string
 }
 
+export type QuotaReadOptions = { fresh?: boolean; manual?: boolean }
+
 export type PlatformAccountsApi = {
   importPath: string
   targets: () => Promise<{ items: AgyTarget[] }>
@@ -109,10 +111,11 @@ export type PlatformAccountsApi = {
   targetState: (environment: string, signal?: AbortSignal) => Promise<{
     current_account_id: string
     quota_supported: boolean
+    isolated_quota_supported?: boolean
     quota_paused?: boolean
     quota_current_only?: boolean
   }>
-  quota: (environment: string, account: string, signal?: AbortSignal) => Promise<AgyQuota>
+  quota: (environment: string, account: string, signal?: AbortSignal, options?: QuotaReadOptions) => Promise<AgyQuota>
   importCredential: (name: string, credential: string) => Promise<{ account_id: string }>
   save: (environment: string, name: string) => Promise<{ account_id: string }>
   switch: (environment: string, account: string, force: boolean) => Promise<{ account_id: string; restarted: boolean }>
@@ -123,9 +126,11 @@ const accountsPath = '/agy-accounts'
 export const agyImportPath = `${accountsPath}/import`
 export const agyImportMaxBytes = 1024 * 1024
 
-function scopedPath(base: string, environment: string, account?: string) {
+function scopedPath(base: string, environment: string, account?: string, options?: QuotaReadOptions) {
   const params = new URLSearchParams({ environment_id: environment })
   if (account) params.set('account_id', account)
+  if (options?.fresh) params.set('fresh', '1')
+  if (options?.manual) params.set('manual', '1')
   return `${base}?${params}`
 }
 
@@ -144,11 +149,12 @@ function createPlatformAccountsApi(basePath: string, withDelete: boolean): Platf
       request<{
         current_account_id: string
         quota_supported: boolean
+        isolated_quota_supported?: boolean
         quota_paused?: boolean
         quota_current_only?: boolean
       }>(scopedPath(basePath, environment), { signal }),
-    quota: (environment: string, account: string, signal?: AbortSignal) =>
-      request<AgyQuota>(scopedPath(basePath, environment, account), { signal }),
+    quota: (environment: string, account: string, signal?: AbortSignal, options?: QuotaReadOptions) =>
+      request<AgyQuota>(scopedPath(basePath, environment, account, options), { signal }),
     importCredential: (name: string, credential: string) =>
       post<{ account_id: string }>(`${basePath}/import`, { name, credential }),
     save: (environment: string, name: string) =>
@@ -165,7 +171,7 @@ function createPlatformAccountsApi(basePath: string, withDelete: boolean): Platf
   return api
 }
 
-export const agyAccountsApi: PlatformAccountsApi = createPlatformAccountsApi(accountsPath, false)
+export const agyAccountsApi: PlatformAccountsApi = createPlatformAccountsApi(accountsPath, true)
 export const codexAccountsApi: PlatformAccountsApi = createPlatformAccountsApi('/agent-accounts/codex', true)
 export const grokAccountsApi: PlatformAccountsApi = createPlatformAccountsApi('/agent-accounts/grok', true)
 

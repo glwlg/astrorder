@@ -18,6 +18,13 @@ export function Expand() {
 }
 
 /**
+ * @returns {$CancellablePromise<void>}
+ */
+export function Hide() {
+    return $Call.ByName("main.MeetingCapsuleService.Hide");
+}
+
+/**
  * @returns {$CancellablePromise<$models.MeetingCapsuleState>}
  */
 export function State() {

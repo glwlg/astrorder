@@ -332,6 +332,15 @@ func (d *DesktopService) HideMeetingCapsule(ctx context.Context) error {
 	}
 	return nil
 }
+func (d *DesktopService) SetMeetingRecordingHotkey(ctx context.Context, spec string) error {
+	if err := d.requireAppWindow(ctx); err != nil {
+		return err
+	}
+	if d.shell.meetingHotkey != nil {
+		d.shell.meetingHotkey.SetSpec(spec)
+	}
+	return nil
+}
 func (d *DesktopService) ShowNoosphereAvatar(ctx context.Context) error {
 	if err := d.requireAppWindow(ctx); err != nil {
 		return err

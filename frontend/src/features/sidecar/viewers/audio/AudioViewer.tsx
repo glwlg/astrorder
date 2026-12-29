@@ -6,6 +6,7 @@ import {
   IconChevronLeft,
   IconChevronRight,
   IconDownload,
+  IconExternalLink,
   IconMessagePlus,
   IconMusic,
   IconPlayerTrackNext,
@@ -15,7 +16,7 @@ import {
   IconX,
 } from '@tabler/icons-react'
 import { authenticatedApiFetch } from '../../../../api/client'
-import { downloadFile } from '../../fileTransfer'
+import { downloadFile, openFileWithSystemApp } from '../../fileTransfer'
 import { resolveArtifactFromPath } from '../../resolver'
 import { useSidecarStore } from '../../sidecarStore'
 import type { ViewerContext } from '../../types'
@@ -250,6 +251,24 @@ export function AudioViewer({ artifact, session, toolbarAction }: ViewerContext)
                 <IconRefresh size={15} aria-hidden="true" />
               </ActionIcon>
             </Tooltip>
+            {artifact.path && (
+              <Tooltip label="用系统默认应用打开">
+                <ActionIcon
+                  variant="subtle"
+                  className="sidecar-audio-control-btn"
+                  aria-label="系统应用打开"
+                  onClick={() =>
+                    void openFileWithSystemApp(artifact.path!, {
+                      action: 'open',
+                      sessionId: session?.id || artifact.sessionId,
+                      connectionId: session?.connection_id || artifact.connectionId,
+                    })
+                  }
+                >
+                  <IconExternalLink size={15} aria-hidden="true" />
+                </ActionIcon>
+              </Tooltip>
+            )}
             <Tooltip label="下载音频">
               <ActionIcon
                 variant="subtle"

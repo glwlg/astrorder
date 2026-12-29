@@ -8,6 +8,8 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
+
+	"astrorder.dev/desktop/internal/lifecycle"
 )
 
 func desktopMacOptions() application.MacOptions {
@@ -39,7 +41,11 @@ func installPlatformMenus(app *application.App, service *ShellService) {
 	appSub.AddRole(application.HideOthers)
 	appSub.AddRole(application.UnHide)
 	appSub.AddSeparator()
-	appSub.Add("退出星序（后台任务继续运行）").SetAccelerator("CmdOrCtrl+Q").OnClick(func(*application.Context) {
+	appExitLabel := "退出星序（后台任务继续运行）"
+	if service != nil && lifecycle.IsClassicSecondaryBinary(service.currentExecutablePath()) {
+		appExitLabel = lifecycle.ClassicSecondaryTrayExitLabel
+	}
+	appSub.Add(appExitLabel).SetAccelerator("CmdOrCtrl+Q").OnClick(func(*application.Context) {
 		go service.exitClient()
 	})
 
@@ -53,13 +59,16 @@ func installPlatformMenus(app *application.App, service *ShellService) {
 	})
 
 	// When the user quits via Dock right-click -> Quit (bypassing exitClient),
-	// still stop the big kernel gracefully so Astrorder.app can be upgraded or
-	// moved to Trash cleanly without leaving an orphan astrorder-app process.
+	// stop the big kernel ONLY in standalone primary mode (never when running as
+	// classic secondary Astrorder-Wails or while native Astrorder is alive).
 	app.Event.OnApplicationEvent(events.Mac.ApplicationWillTerminate, func(_ *application.ApplicationEvent) {
 		if service == nil || service.ctl == nil {
 			return
 		}
 		if service.quitting != nil && service.quitting.Swap(true) {
+			return
+		}
+		if !service.exitDecision().StopAppKernel {
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

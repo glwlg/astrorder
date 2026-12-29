@@ -14,6 +14,8 @@ import {
   IconPointer,
   IconAdjustments,
   IconRefresh,
+  IconShieldCheck,
+  IconShieldOff,
   IconTerminal2,
   IconTrash,
   IconUnlink,
@@ -47,7 +49,26 @@ export function BrowserMirrorPanel({ agentId, sessionId, active = true }: { agen
   const [unownedTabs, setUnownedTabs] = useState<BrowserTab[]>([])
   const [loadingUnowned, setLoadingUnowned] = useState(false)
   const [statusNotice, setStatusNotice] = useState('')
+  const [redactionState, setRedactionState] = useState<{ enabled: boolean; scope: string } | null>(null)
   const wheelTimeoutRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    if (!active || typeof api.getBrowserRedactionConfig !== 'function') return
+    let cancelled = false
+    const fetchRedaction = () => {
+      void api.getBrowserRedactionConfig()
+        .then((cfg) => {
+          if (!cancelled && cfg) setRedactionState({ enabled: cfg.enabled, scope: cfg.scope })
+        })
+        .catch(() => {})
+    }
+    fetchRedaction()
+    window.addEventListener('astrorder:browser-redaction-updated', fetchRedaction)
+    return () => {
+      cancelled = true
+      window.removeEventListener('astrorder:browser-redaction-updated', fetchRedaction)
+    }
+  }, [active])
 
   const loadUnownedTabs = useCallback(async () => {
     setLoadingUnowned(true)
@@ -511,6 +532,27 @@ export function BrowserMirrorPanel({ agentId, sessionId, active = true }: { agen
               </Tooltip>
             </>
           )}
+          <Tooltip
+            label={
+              redactionState?.enabled === false
+                ? '模型截图脱敏已关闭 · 点击前往隐私脱敏设置'
+                : redactionState?.scope === 'all'
+                  ? '全局自动脱敏已开启（含镜像预览）· 点击查看脱敏统计与词库'
+                  : '模型截图自动脱敏已开启（本机镜像保持原图）· 点击查看脱敏统计与词库'
+            }
+          >
+            <ActionIcon
+              variant={redactionState?.enabled === false ? 'subtle' : 'light'}
+              color={redactionState?.enabled === false ? 'gray' : 'indigo'}
+              size="sm"
+              aria-label="隐私脱敏统计与设置"
+              onClick={() => {
+                window.dispatchEvent(new CustomEvent('astrorder:open-settings', { detail: { tab: 'redaction' } }))
+              }}
+            >
+              {redactionState?.enabled === false ? <IconShieldOff size={15} /> : <IconShieldCheck size={15} />}
+            </ActionIcon>
+          </Tooltip>
           <Tooltip label="刷新截图">
             <ActionIcon variant="subtle" size="sm" onClick={() => void load(true)} aria-label="刷新截图">
               <IconRefresh size={15} />

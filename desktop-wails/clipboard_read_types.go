@@ -15,11 +15,12 @@ import (
 // so users can forward research notes or generated images from Web AI pages
 // directly into an active Astrorder working Agent session.
 type ClipboardPayload struct {
-	Kind         string `json:"kind"` // "text" | "image" | "empty"
-	Text         string `json:"text,omitempty"`
-	ImageDataURL string `json:"imageDataUrl,omitempty"`
-	MimeType     string `json:"mimeType,omitempty"`
-	FileName     string `json:"fileName,omitempty"`
+	Kind         string   `json:"kind"` // "text" | "image" | "files" | "empty"
+	Text         string   `json:"text,omitempty"`
+	ImageDataURL string   `json:"imageDataUrl,omitempty"`
+	MimeType     string   `json:"mimeType,omitempty"`
+	FileName     string   `json:"fileName,omitempty"`
+	Files        []string `json:"files,omitempty"`
 }
 
 const (

@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { ActionIcon, Badge, Button, Group, LoadingOverlay, Menu, Modal, Paper, Stack, Text, TextInput, Tooltip } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import {
@@ -10,6 +11,7 @@ import {
   IconDatabase,
   IconDownload,
   IconEdit,
+  IconExternalLink,
   IconEye,
   IconFile,
   IconFilePlus,
@@ -34,7 +36,7 @@ import {
 } from '@tabler/icons-react'
 import { api, authenticatedApiFetch } from '../../../../api/client'
 import { useIsOfficeExperience } from '../../../office/appProfile'
-import { copyFilesToClipboard, downloadFile } from '../../fileTransfer'
+import { copyFilesToClipboard, downloadFile, openFileWithSystemApp } from '../../fileTransfer'
 import { ChannelShareMenuItems } from '../../../../components/ChannelShareMenu'
 import { resolveArtifactFromPath } from '../../resolver'
 import { useSidecarStore } from '../../sidecarStore'
@@ -1050,33 +1052,35 @@ export function FileTreeViewer({ artifact, session, isActive = true }: ViewerCon
         })()}
       </div>
 
-      <Menu
-        shadow="md"
-        width={220}
-        opened={contextMenu !== null}
-        onChange={(opened) => {
-          if (!opened) setContextMenu(null)
-        }}
-        position="bottom-start"
-        withinPortal
-        closeOnClickOutside
-        closeOnItemClick
-      >
-        <Menu.Target>
-          <div
-            style={{
-              position: 'fixed',
-              left: contextMenu?.x ?? 0,
-              top: contextMenu?.y ?? 0,
-              width: 1,
-              height: 1,
-              pointerEvents: 'none',
-              visibility: 'hidden',
-            }}
-          />
-        </Menu.Target>
+      {contextMenu && createPortal(
+        <Menu
+          key={`${contextMenu.x}:${contextMenu.y}`}
+          shadow="md"
+          width={220}
+          opened
+          onChange={(opened) => {
+            if (!opened) setContextMenu(null)
+          }}
+          position="bottom-start"
+          withinPortal
+          middlewares={{ flip: true, shift: true }}
+          closeOnClickOutside
+          closeOnItemClick
+        >
+          <Menu.Target>
+            <div
+              style={{
+                position: 'fixed',
+                left: contextMenu.x,
+                top: contextMenu.y,
+                width: 1,
+                height: 1,
+                pointerEvents: 'none',
+                visibility: 'hidden',
+              }}
+            />
+          </Menu.Target>
 
-        {contextMenu && (
           <Menu.Dropdown style={{ minWidth: 210 }}>
             {!contextMenu.node.is_dir ? (() => {
               const targetArtifact = resolveArtifactFromPath(contextMenu.node.path, {
@@ -1292,6 +1296,23 @@ export function FileTreeViewer({ artifact, session, isActive = true }: ViewerCon
                 onDone={() => setContextMenu(null)}
               />
             )}
+            {!contextMenu.node.is_dir && (
+              <Menu.Item
+                leftSection={<IconExternalLink size={14} />}
+                style={{ whiteSpace: 'nowrap' }}
+                onClick={() => {
+                  const node = contextMenu.node
+                  setContextMenu(null)
+                  void openFileWithSystemApp(node.path, {
+                    action: 'open',
+                    sessionId: artifact.sessionId || session?.id,
+                    connectionId: artifact.connectionId || session?.connection_id || null,
+                  })
+                }}
+              >
+                用系统默认应用打开
+              </Menu.Item>
+            )}
             {(!artifact.connectionId || artifact.connectionId === 'local') && (
               <Menu.Item
                 leftSection={<IconFolderOpen size={14} />}
@@ -1350,8 +1371,9 @@ export function FileTreeViewer({ artifact, session, isActive = true }: ViewerCon
               删除
             </Menu.Item>
           </Menu.Dropdown>
-        )}
-      </Menu>
+        </Menu>,
+        document.body,
+      )}
 
       <Modal
         opened={createDocModal !== null}

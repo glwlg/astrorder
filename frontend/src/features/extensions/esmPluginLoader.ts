@@ -68,7 +68,7 @@ const SHARED_SDK_PRELOAD_PATHS = [
   '/api/v1/ext/_sdk/jsx-runtime.js',
   '/api/v1/ext/_sdk/mantine-core.js',
   '/api/v1/ext/_sdk/sdk.js',
-  '/api/v1/ext/_sdk/workspace-bridge.js',
+  '/api/v1/ext/_sdk/workspace-bridge.js?v=2',
   '/api/v1/ext/_sdk/react-router-dom.js',
 ] as const
 

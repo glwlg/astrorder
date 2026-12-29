@@ -380,4 +380,61 @@ describe('PerfTelemetryPanel', () => {
       expect(screen.getByText('运行状态健康')).toBeInTheDocument()
     })
   })
+
+  it('renders native desktop window metrics section when native_ui telemetry is present', async () => {
+    mockedRequest.mockResolvedValueOnce(
+      makeDashboard({
+        health: { grade: 'healthy', reasons: [] },
+        native_ui: {
+          sample_count: 4,
+          repainted_frames: 240,
+          partial_frames: 45,
+          jank_16ms_count: 2,
+          severe_50ms_count: 0,
+          jank_rate_pct: 0.8,
+          frame_p50_ms: 1.1,
+          frame_p95_ms: 3.6,
+          frame_max_ms: 18.4,
+          render_count: 5,
+          render_p95_ms: 21.5,
+          render_max_ms: 26.0,
+          stream_flushes: 14,
+          working_set_p95_mb: 118.4,
+          working_set_max_mb: 132.0,
+          private_p95_mb: 129.0,
+          private_max_mb: 141.0,
+          go_heap_p95_mb: 44.2,
+          go_heap_max_mb: 52.0,
+          windows: [
+            {
+              window: 'noosphere-chat',
+              samples: 3,
+              repainted_frames: 210,
+              partial_frames: 40,
+              jank_16ms_count: 2,
+              severe_50ms_count: 0,
+              jank_rate_pct: 1.0,
+              frame_p50_ms: 1.1,
+              frame_p95_ms: 3.6,
+              frame_max_ms: 18.4,
+              render_count: 5,
+              render_p95_ms: 21.5,
+              render_max_ms: 26.0,
+              stream_flushes: 14,
+              working_set_p95_mb: 118.4,
+              working_set_max_mb: 132.0,
+            },
+          ],
+        },
+      }),
+    )
+
+    renderPanel()
+    await waitFor(() => {
+      expect(screen.getByText('原生桌面窗口指标')).toBeInTheDocument()
+      expect(screen.getByText('3.6 ms')).toBeInTheDocument()
+      expect(screen.getAllByText('118.4 MB').length).toBeGreaterThanOrEqual(2)
+      expect(screen.getByText('识海会话')).toBeInTheDocument()
+    })
+  })
 })

@@ -9,6 +9,7 @@ import {
   restorePushSubscription,
 } from "../domain/notifications";
 import { setActiveDeviceViewers } from "../domain/deviceHandoff";
+import { useAudioCompanionStore } from "../domain/audioCompanions";
 import { isIOSNativeShell, signalIOSReady, syncIOSBadge } from "../domain/iosBridge";
 import {
   hasIslandNotificationHost,
@@ -877,6 +878,9 @@ export function useEventStream(
         if (event.type === "browser.mirror.updated") {
           window.dispatchEvent(new CustomEvent("astrorder:browser-mirror-updated", { detail: event.data }));
         }
+        if (event.type === "browser.redaction.updated" || event.type === "browser.redaction.config_updated") {
+          window.dispatchEvent(new CustomEvent("astrorder:browser-redaction-updated", { detail: event.data }));
+        }
         if (event.type === "todos.changed") {
           void queryClient.invalidateQueries({ queryKey: ["astrorder", "office-todos"] });
           void queryClient.invalidateQueries({ queryKey: ["astrorder", "meeting-action-items"] });
@@ -1051,6 +1055,16 @@ export function useEventStream(
           window.dispatchEvent(
             new CustomEvent("astrorder:remote-voice", {
               detail: event.data,
+            }),
+          );
+        }
+        if (event.type === "audio.companions_changed" && event.data) {
+          useAudioCompanionStore.getState().applyEvent(event.data);
+        }
+        if (event.type.startsWith("audio.native_recording.") && event.data) {
+          window.dispatchEvent(
+            new CustomEvent("astrorder:native-recording-event", {
+              detail: { type: event.type, data: event.data },
             }),
           );
         }

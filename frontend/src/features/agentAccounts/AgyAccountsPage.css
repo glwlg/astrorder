@@ -35,6 +35,7 @@
   overflow: auto;
   container: agy-table / inline-size;
 }
+.agy-account-table-wrap:focus-visible { outline: 2px solid var(--astr-accent); outline-offset: 2px; }
 
 .agy-account-table {
   min-inline-size: 620px;
@@ -43,7 +44,7 @@
 
 .agy-account-name-col { inline-size: clamp(130px, 16%, 208px); }
 .agy-account-time-col { inline-size: 112px; }
-.agy-account-actions-col { inline-size: 196px; }
+.agy-account-actions-col { inline-size: 232px; }
 
 .agy-account-table thead {
   color: var(--astr-muted);

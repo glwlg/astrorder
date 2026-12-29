@@ -2,6 +2,7 @@ import { MantineProvider } from '@mantine/core'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api, type AppUpdateStatusResponse } from '../../api/client'
+import { useMeetingSessionStore } from '../meetings/meetingSessionStore'
 import { AppUpdateCard, parseReleaseNotes } from './AppUpdateCard'
 
 vi.mock('@mantine/notifications', () => ({
@@ -42,6 +43,7 @@ function mockStatus(overrides: Partial<AppUpdateStatusResponse> = {}): AppUpdate
 
 afterEach(() => {
   cleanup()
+  useMeetingSessionStore.getState()._resetForTests()
   vi.restoreAllMocks()
 })
 
@@ -158,5 +160,63 @@ describe('AppUpdateCard', () => {
       { timeout: 3000 },
     )
     expect(fetchSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('skips automatic reload after server upgrade when a meeting recording is active and allows manual refresh', async () => {
+    const applyingStatus = mockStatus({
+      update_available: true,
+      release: {
+        tag: 'v0.1.2',
+        version: '0.1.2',
+        name: 'Astrorder v0.1.2',
+        notes: '## 更新内容\n- 修复录音期间误刷新',
+        html_url: 'https://github.com/glwlg/astrorder/releases/tag/v0.1.2',
+        published_at: '2026-12-01T12:09:58Z',
+        prerelease: false,
+        asset: null,
+      },
+      download: {
+        state: 'applying',
+        version: '0.1.2',
+        downloaded_bytes: 100,
+        total_bytes: 100,
+        percent: 100,
+      },
+    })
+    vi.spyOn(api, 'getAppUpdateStatus').mockResolvedValueOnce(applyingStatus)
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ status: 'ok', version: '0.1.2' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+
+    useMeetingSessionStore.setState({ recordState: 'recording' })
+    const onTriggerReload = vi.fn().mockResolvedValue(undefined)
+
+    render(
+      <MantineProvider>
+        <AppUpdateCard
+          healthPollInitialDelayMs={10}
+          healthPollIntervalMs={10}
+          onTriggerReload={onTriggerReload}
+        />
+      </MantineProvider>,
+    )
+
+    await waitFor(
+      () => {
+        expect(screen.getByTestId('update-deferred-alert')).toBeInTheDocument()
+      },
+      { timeout: 3000 },
+    )
+    expect(screen.queryByTestId('update-restarting-alert')).toBeNull()
+    expect(onTriggerReload).not.toHaveBeenCalled()
+
+    // Explicit manual refresh click still reloads when user chooses to do so
+    fireEvent.click(screen.getByRole('button', { name: '立即刷新页面' }))
+    await waitFor(() => {
+      expect(onTriggerReload).toHaveBeenCalledTimes(1)
+    })
   })
 })

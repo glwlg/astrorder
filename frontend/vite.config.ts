@@ -59,6 +59,9 @@ export default defineConfig({
           '**/assets/chunk-*.js',
           '**/assets/BlackboardJsonRender-*.js',
           '**/assets/QrScanPage-*.js',
+          '**/assets/PptxViewer-*.js',
+          '**/assets/*pptx-renderer*.js',
+          '**/assets/*echarts*.js',
         ],
         runtimeCaching: [
           {

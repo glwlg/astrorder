@@ -955,4 +955,83 @@ describe('MobileNoospherePage (Full-Screen Holographic Sphere PWA)', () => {
       delete (window as unknown as { astrorderIOS?: unknown }).astrorderIOS
     }
   })
+
+  it('renders self-collapse 收起化身 button in ?embed=1&fullscreen=1 mode and signals host bridge / Escape', async () => {
+    const prevHref = window.location.href
+    window.history.replaceState({}, '', '/noosphere/voice?embed=1&fullscreen=1&theme=dark')
+    const closeSpy = vi.fn()
+    ;(window as unknown as { __astrorderCloseAvatar?: () => void }).__astrorderCloseAvatar = closeSpy
+
+    vi.spyOn(api, 'getConciergeMobileState').mockResolvedValue({
+      ok: true,
+      active_realm_id: 'realm_work',
+      realms: [],
+      preflight_packs: [],
+      battle_briefs: [],
+      due_decisions: [],
+      top_loops: [],
+      loop_counts: { owed_to_me: 0, my_commitments: 0, stalled_loops: 0, total: 0 },
+      decision_stats: {
+        total_decisions: 0,
+        calibrated_count: 0,
+        pending_due_count: 0,
+        accurate_count: 0,
+        partial_count: 0,
+        regret_count: 0,
+        accuracy_rate: 0,
+        has_real_calibration: false,
+        evolution: [],
+      },
+      generated_at: new Date().toISOString(),
+      state: {
+        avatar_state: 'idle',
+        bound_mode: true,
+        steward_busy: false,
+        last_reply: undefined,
+        settings: {
+          skin: 'orb',
+          voice_policy: 'muted',
+          tts_voice: 'male',
+          tts_rate: 1.0,
+          l1_auto_execute: true,
+          l2_auto_draft: true,
+          l3_always_confirm: true,
+          route_remote_to_concierge: true,
+          avatar_enabled: true,
+          voiceprint_gate_enabled: false,
+        },
+        active_jobs: [],
+        recent_jobs: [],
+        pending_decisions: [],
+        briefings: [],
+        counts: { active_jobs: 0, pending_decisions: 0, unread_briefings: 0 },
+        meeting_silent: false,
+        updated_at: new Date().toISOString(),
+      },
+    })
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    try {
+      render(
+        <QueryClientProvider client={qc}>
+          <MantineProvider>
+            <MobileNoospherePage />
+          </MantineProvider>
+        </QueryClientProvider>,
+      )
+
+      const collapseBtn = await screen.findByTestId('mnoo-collapse-avatar-btn')
+      expect(collapseBtn).toHaveTextContent('收起化身')
+      expect(collapseBtn).toHaveAttribute('aria-label', '收起化身')
+
+      fireEvent.click(collapseBtn)
+      expect(closeSpy).toHaveBeenCalledTimes(1)
+
+      fireEvent.keyDown(window, { key: 'Escape' })
+      expect(closeSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      delete (window as unknown as { __astrorderCloseAvatar?: () => void }).__astrorderCloseAvatar
+      window.history.replaceState({}, '', prevHref)
+    }
+  })
 })

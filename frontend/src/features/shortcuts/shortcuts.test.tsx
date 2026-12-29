@@ -87,3 +87,35 @@ it('ignores corrupt or unsafe stored preferences', () => {
   localStorage.setItem('astrorder:shortcuts:v1', '{broken')
   expect(loadShortcutBindings().refresh).toBe('Ctrl+R')
 })
+
+it('defaults startMeetingRecording to Ctrl+Alt+R, dispatches handler, and syncs desktop hotkey', () => {
+  const setMeetingRecordingHotkey = vi.fn().mockResolvedValue(undefined)
+  ;(window as unknown as { astrorderDesktop?: unknown }).astrorderDesktop = { setMeetingRecordingHotkey }
+  const startMeetingRecording = vi.fn()
+  function MeetingShortcutListener() {
+    useShortcutHandlers({ startMeetingRecording })
+    return null
+  }
+  render(
+    <MantineProvider>
+      <MeetingShortcutListener />
+      <ShortcutSettingsPage />
+    </MantineProvider>,
+  )
+  expect(loadShortcutBindings().startMeetingRecording).toBe('Ctrl+Alt+R')
+  fireEvent.keyDown(window, { key: 'r', ctrlKey: true, altKey: true })
+  expect(startMeetingRecording).toHaveBeenCalledTimes(1)
+
+  fireEvent.click(screen.getByRole('button', { name: '修改开始会议录音快捷键' }))
+  expect(setMeetingRecordingHotkey).toHaveBeenCalledWith('')
+  fireEvent.keyDown(screen.getByRole('textbox', { name: '录入开始会议录音快捷键' }), { key: 'F9' })
+  fireEvent.click(screen.getByRole('button', { name: '保存快捷键' }))
+  expect(setMeetingRecordingHotkey).toHaveBeenCalledWith('F9')
+
+  fireEvent.keyDown(window, { key: 'r', ctrlKey: true, altKey: true })
+  expect(startMeetingRecording).toHaveBeenCalledTimes(1)
+  fireEvent.keyDown(window, { key: 'F9' })
+  expect(startMeetingRecording).toHaveBeenCalledTimes(2)
+
+  delete (window as unknown as { astrorderDesktop?: unknown }).astrorderDesktop
+})

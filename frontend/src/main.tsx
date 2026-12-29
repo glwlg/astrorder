@@ -41,7 +41,7 @@ import {
 import { theme } from './theme'
 import { startClientPerf } from './perf/clientPerf'
 import { registerSW } from 'virtual:pwa-register'
-import { isAutoReloadOnPwaUpdatePending, registerPwaUpdateTrigger } from './desktop/pwaUpdate'
+import { createPwaUpdateHandlers, registerPwaUpdateTrigger } from './desktop/pwaUpdate'
 import { isIOSNativeShell } from './domain/iosBridge'
 
 installPluginRuntimeBridge()
@@ -140,17 +140,27 @@ if (import.meta.env.PROD && isNativeIOSShell && typeof navigator !== 'undefined'
 if (import.meta.env.PROD && !isDesktopShell && !isNativeIOSShell) {
   const hadController = typeof navigator !== 'undefined' && Boolean(navigator.serviceWorker?.controller)
   let updateNotified = false
-  const showUpdateNotification = (reloadAction: () => void) => {
-    if (updateNotified) return
-    updateNotified = true
-    notifications.show({
+  let updateDeferredNoticeShown = false
+  let reloading = false
+  const reloadOnce = () => {
+    if (reloading) return
+    reloading = true
+    window.location.reload()
+  }
+  const showUpdateNotification = (reloadAction: () => void, deferredByRecording = false) => {
+    if (updateNotified && (!deferredByRecording || updateDeferredNoticeShown)) return
+    const payload = {
       id: 'astrorder-pwa-update',
-      color: 'violet',
-      autoClose: false,
-      title: '发现新版本',
+      color: deferredByRecording ? 'orange' : 'violet',
+      autoClose: false as const,
+      title: deferredByRecording ? '发现新版本（已暂停自动刷新）' : '发现新版本',
       message: (
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginTop: 4 }}>
-          <span>新版本已就绪，刷新即可生效</span>
+          <span>
+            {deferredByRecording
+              ? '检测到当前有进行中的录音，已跳过自动刷新，录音结束后可手动刷新生效'
+              : '新版本已就绪，刷新即可生效'}
+          </span>
           <button
             type="button"
             onClick={reloadAction}
@@ -170,32 +180,36 @@ if (import.meta.env.PROD && !isDesktopShell && !isNativeIOSShell) {
           </button>
         </div>
       ),
-    })
+    }
+    if (updateNotified) {
+      notifications.update(payload)
+    } else {
+      notifications.show(payload)
+    }
+    updateNotified = true
+    if (deferredByRecording) {
+      updateDeferredNoticeShown = true
+    }
   }
-  if (hadController && navigator.serviceWorker) {
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (isAutoReloadOnPwaUpdatePending()) {
-        window.location.reload()
-        return
-      }
-      showUpdateNotification(() => window.location.reload())
-    })
-  }
-  const updateSW = registerSW({
-    immediate: true,
-    onNeedRefresh() {
-      if (isAutoReloadOnPwaUpdatePending()) {
-        void updateSW(true)
-        return
-      }
-      showUpdateNotification(() => {
-        void updateSW(true)
-      })
+
+  let updateSW: (reloadPage?: boolean) => Promise<void> = async () => {}
+  const pwaHandlers = createPwaUpdateHandlers({
+    reload: reloadOnce,
+    triggerUpdateSW: () => {
+      void updateSW(true)
     },
+    notifyUpdate: showUpdateNotification,
+  })
+
+  if (hadController && navigator.serviceWorker) {
+    navigator.serviceWorker.addEventListener('controllerchange', pwaHandlers.handleControllerChange)
+  }
+  updateSW = registerSW({
+    immediate: true,
+    onNeedReload: pwaHandlers.handleNeedReload,
+    onNeedRefresh: pwaHandlers.handleNeedRefresh,
     onRegisteredSW(_url, registration) {
-      const checkUpdate = () => {
-        void registration?.update()
-      }
+      const checkUpdate = () => pwaHandlers.checkForUpdate(registration)
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') checkUpdate()
       })

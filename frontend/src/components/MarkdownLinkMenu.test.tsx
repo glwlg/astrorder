@@ -219,16 +219,32 @@ describe('Markdown link context menu', () => {
     })))
   })
 
-  it('does not open a server-side file from a browser without the desktop bridge', async () => {
+  it('opens local and remote files directly from a desktop browser without the Wails bridge', async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ local_paths: ['C:\\Temp\\copy-456\\report.pptx'], clipboard_set: false }))
+      .mockResolvedValueOnce(jsonResponse({ status: 'ok' }))
+    vi.stubGlobal('fetch', fetch)
+    renderMarkdown('[远程汇报](/home/fixture/project/report.pptx)', remoteSession)
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: /远程汇报/ }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '用系统默认应用打开' }))
+
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+    expect(fetch.mock.calls[0][0]).toBe('/api/v1/files/stage')
+    expect(fetch.mock.calls[1][0]).toBe('/api/v1/system/open-file')
+  })
+
+  it('does not open a server-side file from a mobile browser without the desktop bridge', async () => {
     const fetch = vi.fn()
     vi.stubGlobal('fetch', fetch)
+    vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148')
     renderMarkdown('[本地文件](docs/design.md)')
 
     fireEvent.contextMenu(screen.getByRole('button', { name: /本地文件/ }))
     fireEvent.click(await screen.findByRole('menuitem', { name: '用系统默认应用打开' }))
 
     await waitFor(() => expect(notifications.update).toHaveBeenCalledWith(expect.objectContaining({
-      message: '请在星序桌面端打开文件',
+      message: '请在桌面端浏览器或星序桌面端打开文件',
     })))
     expect(fetch).not.toHaveBeenCalled()
   })
@@ -310,5 +326,25 @@ describe('Markdown link context menu', () => {
 
     fireEvent.click(copyFileBtn)
     await waitFor(() => expect(setClipboardFiles).toHaveBeenCalledWith(['C:\\Temp\\stage\\wave2-main-180f8a19.tar.gz']))
+  })
+
+  it('portals the fixed menu anchor directly to document.body so CSS containment ancestors never offset coordinates', async () => {
+    const view = render(
+      <MantineProvider>
+        <div data-testid="contained-transcript" style={{ contain: 'layout style paint', transform: 'translateY(120px)' }}>
+          <MarkdownContent value="[汇报](docs/report.pptx)" session={localSession} />
+        </div>
+      </MantineProvider>,
+    )
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: /汇报/ }), { clientX: 312, clientY: 248 })
+    await screen.findByRole('menuitem', { name: '复制文件' })
+
+    const anchor = screen.getByTestId('markdown-link-menu-anchor')
+    const contained = view.getByTestId('contained-transcript')
+    expect(contained.contains(anchor)).toBe(false)
+    expect(anchor.parentElement).toBe(document.body)
+    expect(anchor.style.left).toBe('312px')
+    expect(anchor.style.top).toBe('248px')
   })
 })

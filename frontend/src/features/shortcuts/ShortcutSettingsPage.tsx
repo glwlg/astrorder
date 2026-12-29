@@ -1,7 +1,13 @@
 import { Alert, Button, Card, Group, Kbd, Stack, Text, TextInput, Title } from '@mantine/core'
 import { IconChevronRight, IconInfoCircle, IconKeyboard } from '@tabler/icons-react'
-import { useState } from 'react'
-import { shortcutActions, shortcutFromEvent, useShortcutStore, type ShortcutAction } from './shortcuts'
+import { useEffect, useState } from 'react'
+import {
+  shortcutActions,
+  shortcutFromEvent,
+  syncDesktopMeetingRecordingHotkey,
+  useShortcutStore,
+  type ShortcutAction,
+} from './shortcuts'
 import { formatShortcutForDisplay } from '../../desktop/platform'
 import { useSettingsMode } from '../settings/settingsMode'
 
@@ -19,6 +25,13 @@ export function ShortcutSettingsPage() {
   const [editing, setEditing] = useState<ShortcutAction | null>(null)
   const [candidate, setCandidate] = useState('')
   const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    if (!editing) return
+    syncDesktopMeetingRecordingHotkey(null)
+    return () => {
+      syncDesktopMeetingRecordingHotkey(useShortcutStore.getState().bindings.startMeetingRecording)
+    }
+  }, [editing])
   const visibleActions = isBasicMode
     ? shortcutActions.filter((action) => !ADVANCED_ONLY_SHORTCUT_IDS.has(action.id))
     : shortcutActions

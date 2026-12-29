@@ -81,6 +81,16 @@ export const {
 } = workbenchIcons
 export default workbenchIcons
 `,
+  'domain/audioCompanions': `
+import { audioCompanions } from '@astrorder/workspace-bridge'
+export const {
+  useAudioCompanionStore,
+  resolveOnlineCompanion,
+  buildCompanionPairingCode,
+  buildCompanionDownloadUrl,
+} = audioCompanions
+export default audioCompanions
+`,
   'domain/semantics': `
 import { newCommandId, scopeKey } from '@astrorder/workspace-bridge'
 export { newCommandId, scopeKey }
@@ -162,6 +172,7 @@ export const {
   buildLocalVoiceStreamUrl,
   downsampleToPcm16,
   startLocalVoiceStream,
+  startCompanionVoiceStream,
 } = localVoiceStream
 `,
   'features/chat/toolPresentation': `

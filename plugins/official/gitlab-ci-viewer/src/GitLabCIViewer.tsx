@@ -535,7 +535,7 @@ export function GitLabCIViewer({
       const header = ['[GitLab CI 日志片段]', repoLabel, pipelinePart, jobPart].filter(Boolean).join(' · ')
       const suffix =
         truncated && selectedJob
-          ? `\n…（已截断，完整日志可通过 \`astrorder-agent ext call gitlab-ci-viewer log --param job_id=${selectedJob.id}\` 查看）`
+          ? `\n…（已截断，完整日志可通过 \`aoa ext call gitlab-ci-viewer log --param job_id=${selectedJob.id}\` 查看）`
           : ''
       const text = `${header}\n\`\`\`log\n${bodyText}${suffix}\n\`\`\`\n`
       ctx.api.quoteToComposer(
@@ -698,7 +698,7 @@ export function GitLabCIViewer({
                 </Text>
               )}
               <Text size="xs" c="dimmed">
-                配置完成后，星序会自动按主机名匹配仓库，Agent 也可直接使用 <Code>astrorder-agent ext call gitlab-ci-viewer pipeline</Code> 查询 CI。
+                配置完成后，星序会自动按主机名匹配仓库，Agent 也可直接使用 <Code>aoa ext call gitlab-ci-viewer pipeline</Code> 查询 CI。
               </Text>
               <Group gap="xs" mt={4}>
                 <Button size="xs" color="dark" leftSection={<SettingsIcon size={14} />} onClick={openGitLabSettings}>

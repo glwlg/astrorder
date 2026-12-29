@@ -66,7 +66,7 @@ function PlatformPreview({ platform, environment, machine, busy, error, onSwitch
     <header className="session-account-heading">
       <AgentBrandIcon kind={platform} size={22} />
       <strong>{quotaPaused ? `${meta.label} 账号` : `${meta.label} 额度`}</strong><small title={machine}>{machine}</small>
-      {!quotaPaused && <Button variant="subtle" size="compact-sm" loading={refreshing} disabled={busy} onClick={() => void refresh(quotaCurrentOnly ? 'current' : 'all')}>刷新额度</Button>}
+      {!quotaPaused && <Button variant="subtle" size="compact-sm" loading={refreshing} disabled={busy} onClick={() => void refresh(quotaCurrentOnly ? 'current' : 'all', { fresh: true })}>刷新额度</Button>}
     </header>
     <div className="session-account-scroll">
       {quotaPaused && <p className="agy-account-muted">AGY 额度查询已暂停，仍可快速切换账号。</p>}

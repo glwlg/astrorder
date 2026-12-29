@@ -1225,7 +1225,7 @@ export function BotsPage() {
   }
 
   const copyCliExample = (bot: BotSummary) => {
-    const cmd = `astrorder-agent bots invoke --bot ${bot.slug} --operation-id op-${bot.slug}-1 --title "新任务" --prompt "请完成任务描述"`
+    const cmd = `aoa bots invoke --bot ${bot.slug} --operation-id op-${bot.slug}-1 --title "新任务" --prompt "请完成任务描述"`
     void navigator.clipboard?.writeText(cmd)
     notifications.show({ color: 'teal', message: '已复制 CLI 调用命令' })
   }
@@ -1409,7 +1409,7 @@ export function BotsPage() {
             <p>
               每个 Bot 对应一个独立项目目录，原生沉淀 <code>AGENTS.md</code> 角色宪章与{' '}
               <code>.agents/skills/</code> 技能库。每次派单都会派生干净新会话，也可在其他会话通过{' '}
-              <code>@Bot</code> 或 <code>astrorder-agent bots invoke</code> 直接调用。
+              <code>@Bot</code> 或 <code>aoa bots invoke</code> 直接调用。
             </p>
             <div className="bot-empty-actions">
               <button type="button" className="bot-btn-primary" onClick={openDistillModal}>
@@ -2520,7 +2520,7 @@ export function BotsPage() {
                       <div className="bot-field">
                         <span className="bot-field-hint">或通过 CLI 自动化触发：</span>
                         <div className="bot-copy-box is-dark">
-                          <code>astrorder-agent bots invoke --bot {selectedBot.slug} …</code>
+                          <code>aoa bots invoke --bot {selectedBot.slug} …</code>
                           <button
                             type="button"
                             className="bot-icon-btn"
@@ -3186,7 +3186,7 @@ export function BotsPage() {
                         </p>
                       </div>
                       <pre className="bot-cli-snippet">
-                        {`astrorder-agent bots invoke \\\n  --bot ${selectedBot.slug} \\\n  --operation-id op-${selectedBot.slug}-1 \\\n  --title "新任务标题" \\\n  --prompt "自包含的任务说明与交付标准" \\\n  --attach "/path/to/reference.md"`}
+                        {`aoa bots invoke \\\n  --bot ${selectedBot.slug} \\\n  --operation-id op-${selectedBot.slug}-1 \\\n  --title "新任务标题" \\\n  --prompt "自包含的任务说明与交付标准" \\\n  --attach "/path/to/reference.md"`}
                       </pre>
                     </section>
 

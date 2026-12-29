@@ -284,4 +284,174 @@ describe('isolated browser API fixture scope — not production Agent data', () 
       for (const d of disposables) d.dispose()
     }
   })
+
+  it('hides DesktopTitleBar and Sidebar in ?embed=1&theme=dark mode while rendering the full plugin page', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (url.endsWith('/auth/session')) return json({ authenticated: true })
+      if (url.endsWith('/bootstrap')) return json({ protocol_version: 1, agents: [], sessions: [], cursor: 0 })
+      if (url.endsWith('/preferences')) return json(emptyPreferences)
+      return json({ items: [] })
+    })
+    vi.stubGlobal('WebSocket', class { close() {} })
+
+    const pageReg = extensionRegistry.registerPage({
+      pluginId: 'im-bridge',
+      id: 'imBridge',
+      title: '消息通道',
+      path: '/im-bridge',
+      component: () => <div data-testid="embed-im-bridge-page">Full IM Bridge Plugin UI</div>,
+      source: 'esm',
+    })
+
+    try {
+      const { container } = renderApp(['/im-bridge?embed=1&theme=dark'])
+      expect(await screen.findByTestId('embed-im-bridge-page', {}, { timeout: 3000 })).toHaveTextContent(
+        'Full IM Bridge Plugin UI',
+      )
+      expect(container.querySelector('[data-embed-shell="true"]')).not.toBeNull()
+      expect(container.querySelector('.desktop-navbar')).toBeNull()
+      expect(container.querySelector('.desktop-titlebar')).toBeNull()
+      expect(screen.queryByRole('link', { name: /矩阵/ })).not.toBeInTheDocument()
+      expect(document.documentElement.classList.contains('is-embed-mode')).toBe(true)
+      expect(document.documentElement.getAttribute('data-mantine-color-scheme')).toBe('dark')
+    } finally {
+      pageReg.dispose()
+      document.documentElement.removeAttribute('data-mantine-color-scheme')
+    }
+  })
+
+  it('mounts /noosphere/voice in shell-less ?embed=1&theme=light mode and supports query-token auth exchange', async () => {
+    let authed = false
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      const method = (init?.method || 'GET').toUpperCase()
+      const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (url.endsWith('/auth/session') && method === 'POST') {
+        const parsed = JSON.parse(String(init?.body || '{}')) as { token?: string }
+        if (parsed.token === 'embed-boot-token') {
+          authed = true
+          return json({ authenticated: true })
+        }
+        return new Response(JSON.stringify({ detail: 'Invalid authentication token' }), { status: 401 })
+      }
+      if (url.endsWith('/auth/session')) return json({ authenticated: authed })
+      if (url.endsWith('/bootstrap')) return json({ protocol_version: 1, agents: [], sessions: [], cursor: 0 })
+      if (url.endsWith('/preferences')) return json(emptyPreferences)
+      if (url.includes('/concierge/mobile-state')) {
+        return json({
+          ok: true,
+          active_realm_id: 'realm_work',
+          realms: [],
+          state: {
+            avatar_state: 'idle',
+            bound_mode: false,
+            settings: { avatar_enabled: true },
+            active_jobs: [],
+            recent_jobs: [],
+            pending_decisions: [],
+            briefings: [],
+            counts: { active_jobs: 0, pending_decisions: 0, unread_briefings: 0 },
+            meeting_silent: false,
+            updated_at: '2026-12-29T00:00:00Z',
+          },
+          preflight_packs: [],
+          battle_briefs: [],
+          due_decisions: [],
+          top_loops: [],
+          loop_counts: { owed_to_me: 0, my_commitments: 0, stalled_loops: 0, total: 0 },
+          decision_stats: { total_decisions: 0, calibrated_count: 0, pending_due_count: 0, accurate_count: 0, partial_count: 0, regret_count: 0, accuracy_rate: 0, has_real_calibration: false, evolution: [] },
+          generated_at: '2026-12-29T00:00:00Z',
+        })
+      }
+      return json({ items: [] })
+    })
+    vi.stubGlobal('WebSocket', class { close() {} })
+
+    const { container } = renderApp(['/noosphere/voice?embed=1&theme=light&token=embed-boot-token'])
+    expect(await screen.findByRole('button', { name: /识海语音球/ }, { timeout: 4000 })).toBeInTheDocument()
+    expect(container.querySelector('[data-embed-shell="true"]')).not.toBeNull()
+    expect(container.querySelector('.desktop-navbar')).toBeNull()
+    expect(document.documentElement.getAttribute('data-mantine-color-scheme')).toBe('light')
+  })
+
+  it('mounts /studio, /web-sentinel, and /colab-compute shell-less in ?embed=1 mode', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (url.endsWith('/auth/session')) return json({ authenticated: true })
+      if (url.endsWith('/bootstrap')) return json({ protocol_version: 1, agents: [], sessions: [], cursor: 0 })
+      if (url.endsWith('/preferences')) return json(emptyPreferences)
+      return json({ items: [] })
+    })
+    vi.stubGlobal('WebSocket', class { close() {} })
+
+    const regs = [
+      extensionRegistry.registerPage({
+        pluginId: 'web-sentinel',
+        id: 'webSentinel',
+        title: '网页哨兵',
+        path: '/web-sentinel',
+        component: () => <div data-testid="embed-sentinel-page">Web Sentinel UI</div>,
+        source: 'esm',
+      }),
+      extensionRegistry.registerPage({
+        pluginId: 'colab-compute',
+        id: 'colabCompute',
+        title: 'Colab 算力台',
+        path: '/colab-compute',
+        component: () => <div data-testid="embed-colab-page">Colab Compute UI</div>,
+        source: 'esm',
+      }),
+    ]
+
+    try {
+      for (const tc of [
+        { path: '/web-sentinel?embed=1&theme=light', testId: 'embed-sentinel-page', text: 'Web Sentinel UI' },
+        { path: '/colab-compute?embed=1&theme=dark', testId: 'embed-colab-page', text: 'Colab Compute UI' },
+      ]) {
+        const { container } = renderApp([tc.path])
+        expect(await screen.findByTestId(tc.testId, {}, { timeout: 3000 })).toHaveTextContent(tc.text)
+        expect(container.querySelector('[data-embed-shell="true"]')).not.toBeNull()
+        expect(container.querySelector('.desktop-navbar')).toBeNull()
+        expect(container.querySelector('.desktop-titlebar')).toBeNull()
+        cleanup()
+      }
+    } finally {
+      for (const r of regs) r.dispose()
+      document.documentElement.removeAttribute('data-mantine-color-scheme')
+    }
+  })
+
+  it('mounts /settings?tab=redaction&embed=1 with only BrowserRedactionPage and zero left settings rail', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (url.endsWith('/auth/session')) return json({ authenticated: true })
+      if (url.endsWith('/bootstrap')) return json({ protocol_version: 1, agents: [], sessions: [], cursor: 0 })
+      if (url.endsWith('/preferences')) return json(emptyPreferences)
+      if (url.includes('/api/v1/browser/redaction/config')) {
+        return json({ config_version: 2, enabled: true, scope: 'model_only', render_mode: 'inline', show_banner: false, builtin_rules: {}, custom_terms: [], site_rules: [] })
+      }
+      if (url.includes('/api/v1/browser/redaction/stats')) {
+        return json({ days: 7, summary: { total_redactions: 66, unique_values: 13, total_inspections: 43, hit_inspections: 23, screenshot_replacements: 49, snapshot_replacements: 4, sandbox_replacements: 13, protected_sources: 4 }, daily: [], agents: [], channels: [], domains: [], category_counts: { all: 66, custom: 54, secret: 0, pii: 12, selector: 0 }, events: [], values: [] })
+      }
+      return json({ items: [] })
+    })
+    vi.stubGlobal('WebSocket', class { close() {} })
+
+    try {
+      const { container } = renderApp(['/settings?tab=redaction&embed=1&theme=dark'])
+      expect(await screen.findByText('没让模型看到的', {}, { timeout: 4000 })).toBeInTheDocument()
+      expect(await screen.findByText('66')).toBeInTheDocument()
+      expect(container.querySelector('[data-embed-settings-pane="redaction"]')).not.toBeNull()
+      expect(container.querySelector('.settings-tabs')).toBeNull()
+      expect(container.querySelector('.desktop-navbar')).toBeNull()
+      expect(container.querySelector('.desktop-titlebar')).toBeNull()
+      expect(document.documentElement.getAttribute('data-mantine-color-scheme')).toBe('dark')
+    } finally {
+      document.documentElement.removeAttribute('data-mantine-color-scheme')
+    }
+  })
 })

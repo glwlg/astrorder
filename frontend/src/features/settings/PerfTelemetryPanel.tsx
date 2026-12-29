@@ -112,6 +112,45 @@ export interface PerfDashboardData {
     p95_ms: number
     max_ms: number
   }
+  native_ui?: {
+    sample_count: number
+    repainted_frames: number
+    partial_frames: number
+    jank_16ms_count: number
+    severe_50ms_count: number
+    jank_rate_pct: number
+    frame_p50_ms: number
+    frame_p95_ms: number
+    frame_max_ms: number
+    render_count: number
+    render_p95_ms: number
+    render_max_ms: number
+    stream_flushes: number
+    working_set_p95_mb: number
+    working_set_max_mb: number
+    private_p95_mb: number
+    private_max_mb: number
+    go_heap_p95_mb: number
+    go_heap_max_mb: number
+    windows?: Array<{
+      window: string
+      samples: number
+      repainted_frames: number
+      partial_frames: number
+      jank_16ms_count: number
+      severe_50ms_count: number
+      jank_rate_pct: number
+      frame_p50_ms: number
+      frame_p95_ms: number
+      frame_max_ms: number
+      render_count: number
+      render_p95_ms: number
+      render_max_ms: number
+      stream_flushes: number
+      working_set_p95_mb: number
+      working_set_max_mb: number
+    }>
+  }
   api: {
     source: 'app_log' | 'client_perf' | 'hybrid' | 'none' | string
     app_log_available: boolean
@@ -724,6 +763,44 @@ export function PerfTelemetryPanel() {
         ? 'warn'
         : 'ok'
 
+  const nativeUI = data?.native_ui
+  const nativeFrameTone: CardTone = !nativeUI || nativeUI.repainted_frames === 0
+    ? 'neutral'
+    : nativeUI.frame_p95_ms >= 33.4 || (nativeUI.repainted_frames >= 30 && nativeUI.jank_rate_pct >= 25) || nativeUI.severe_50ms_count >= 10
+      ? 'bad'
+      : nativeUI.frame_p95_ms >= 16.7 || (nativeUI.repainted_frames >= 30 && nativeUI.jank_rate_pct >= 10) || nativeUI.severe_50ms_count >= 3
+        ? 'warn'
+        : 'ok'
+
+  const nativeMemTone: CardTone = !nativeUI || nativeUI.working_set_max_mb <= 0
+    ? 'neutral'
+    : nativeUI.working_set_max_mb >= 1024 || nativeUI.working_set_p95_mb >= 768
+      ? 'bad'
+      : nativeUI.working_set_max_mb >= 512 || nativeUI.working_set_p95_mb >= 384
+        ? 'warn'
+        : 'ok'
+
+  const nativeRenderTone: CardTone = !nativeUI || nativeUI.render_count === 0
+    ? 'neutral'
+    : nativeUI.render_p95_ms >= 250
+      ? 'bad'
+      : nativeUI.render_p95_ms >= 80
+        ? 'warn'
+        : 'ok'
+
+  const nativeWindowLabel = (name: string) => {
+    switch (name) {
+      case 'noosphere-chat':
+        return '识海会话'
+      case 'quick-hud':
+        return '快捷指挥'
+      case 'meeting-capsule':
+        return '会议悬浮气泡'
+      default:
+        return name
+    }
+  }
+
   return (
     <div className="perf-telemetry-panel" style={{ maxWidth: 920, margin: '0 auto', paddingBottom: 28 }}>
       <div className="settings-page-heading">
@@ -975,6 +1052,89 @@ export function PerfTelemetryPanel() {
                 tone={api5xxTone}
               />
             </div>
+
+            {nativeUI && nativeUI.sample_count > 0 && (
+              <Paper
+                withBorder
+                radius="md"
+                p="md"
+                style={{ background: 'var(--st-paper)', borderColor: 'var(--st-hairline)' }}
+              >
+                <Group justify="space-between" align="center" gap="sm" mb="sm" wrap="wrap">
+                  <div>
+                    <Text fw={600} size="sm" style={{ color: 'var(--st-ink)' }}>
+                      原生桌面窗口指标
+                    </Text>
+                    <Text size="xs" c="dimmed">
+                      覆盖 {nativeUI.sample_count} 条原生采样 · 共重绘 {formatNumber(nativeUI.repainted_frames)} 帧
+                    </Text>
+                  </div>
+                </Group>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(215px, 1fr))',
+                    gap: 10,
+                    marginBottom: nativeUI.windows && nativeUI.windows.length > 0 ? 12 : 0,
+                  }}
+                >
+                  <KpiCard
+                    title="原生帧提交 P95"
+                    value={nativeUI.repainted_frames > 0 ? `${nativeUI.frame_p95_ms} ms` : '—'}
+                    sub={`P50 ${nativeUI.frame_p50_ms}ms · 峰值 ${nativeUI.frame_max_ms}ms · 掉帧 ${nativeUI.jank_rate_pct}%`}
+                    tone={nativeFrameTone}
+                  />
+                  <KpiCard
+                    title="原生排版/渲染 P95"
+                    value={nativeUI.render_count > 0 ? `${nativeUI.render_p95_ms} ms` : '—'}
+                    sub={`峰值 ${nativeUI.render_max_ms}ms · 排版 ${nativeUI.render_count} 次 · 流式刷新 ${nativeUI.stream_flushes} 次`}
+                    tone={nativeRenderTone}
+                  />
+                  <KpiCard
+                    title="桌面进程内存"
+                    value={nativeUI.working_set_max_mb > 0 ? `${nativeUI.working_set_p95_mb} MB` : '—'}
+                    sub={`峰值 ${nativeUI.working_set_max_mb}MB · Go Heap P95 ${nativeUI.go_heap_p95_mb}MB`}
+                    tone={nativeMemTone}
+                  />
+                </div>
+                {nativeUI.windows && nativeUI.windows.length > 0 && (
+                  <Table horizontalSpacing="sm" verticalSpacing={6} fz="xs">
+                    <Table.Thead>
+                      <Table.Tr>
+                        <Table.Th>窗口</Table.Th>
+                        <Table.Th style={{ textAlign: 'right' }}>重绘帧数</Table.Th>
+                        <Table.Th style={{ textAlign: 'right' }}>帧 P50 / P95 / Max</Table.Th>
+                        <Table.Th style={{ textAlign: 'right' }}>掉帧率</Table.Th>
+                        <Table.Th style={{ textAlign: 'right' }}>排版 P95</Table.Th>
+                        <Table.Th style={{ textAlign: 'right' }}>进程内存 P95</Table.Th>
+                      </Table.Tr>
+                    </Table.Thead>
+                    <Table.Tbody>
+                      {nativeUI.windows.map((win) => (
+                        <Table.Tr key={win.window}>
+                          <Table.Td>{nativeWindowLabel(win.window)}</Table.Td>
+                          <Table.Td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                            {formatNumber(win.repainted_frames)}
+                          </Table.Td>
+                          <Table.Td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                            {win.frame_p50_ms} / {win.frame_p95_ms} / {win.frame_max_ms} ms
+                          </Table.Td>
+                          <Table.Td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                            {win.jank_rate_pct}%
+                          </Table.Td>
+                          <Table.Td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                            {win.render_count > 0 ? `${win.render_p95_ms} ms` : '—'}
+                          </Table.Td>
+                          <Table.Td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                            {win.working_set_max_mb > 0 ? `${win.working_set_p95_mb} MB` : '—'}
+                          </Table.Td>
+                        </Table.Tr>
+                      ))}
+                    </Table.Tbody>
+                  </Table>
+                )}
+              </Paper>
+            )}
 
             {/* Lightweight Pure-SVG Trend Section */}
             <Paper

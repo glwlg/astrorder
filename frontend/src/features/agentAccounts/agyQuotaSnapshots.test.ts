@@ -1,7 +1,7 @@
 import { QueryClient } from '@tanstack/react-query'
 import { afterEach, expect, it } from 'vitest'
 import type { AgyQuota } from './agyAccountsApi'
-import { snapshotOptions, storeQuotaSnapshot, syncQuotaWindows } from './agyQuotaSnapshots'
+import { removeQuotaSnapshot, snapshotOptions, storeQuotaSnapshot, syncQuotaWindows } from './agyQuotaSnapshots'
 
 const old: AgyQuota = { as_of: '2026-11-21T14:00:00Z', plan: 'Free', groups: [] }
 const fresh: AgyQuota = { as_of: '2026-11-21T15:00:00Z', plan: 'Pro', groups: [] }
@@ -33,4 +33,16 @@ it('shares saved snapshots between windows, rejects older events and isolates un
   } finally {
     stop()
   }
+})
+
+it('removes saved v2 and legacy quota snapshots when an account is deleted', () => {
+  const client = new QueryClient()
+  localStorage.setItem('astrorder:agy-quota:v1:wsl:a', JSON.stringify(old))
+  storeQuotaSnapshot(client, 'wsl', 'a', fresh)
+  expect(localStorage.getItem('astrorder:agy-quota:v2:a')).not.toBeNull()
+
+  removeQuotaSnapshot(client, 'a', 'antigravity')
+  expect(localStorage.getItem('astrorder:agy-quota:v2:a')).toBeNull()
+  expect(localStorage.getItem('astrorder:agy-quota:v1:wsl:a')).toBeNull()
+  expect(client.getQueryData(snapshotOptions('wsl', 'a').queryKey)).toBeUndefined()
 })

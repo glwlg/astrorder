@@ -1,6 +1,6 @@
 import { notifications } from '@mantine/notifications'
 import { isMacPlatform } from '../../desktop/platform'
-import { authenticatedApiFetch } from '../../api/client'
+import { api, authenticatedApiFetch } from '../../api/client'
 
 type FileDesktop = {
   setClipboardFiles?: (paths: string[]) => Promise<boolean>
@@ -111,5 +111,61 @@ export async function downloadFile(url: string, filename: string): Promise<void>
     notifications.update({ id, loading: false, title: '已开始保存文件', message: filename, color: 'teal', autoClose: 3000 })
   } catch (error) {
     notifications.update({ id, loading: false, title: '下载文件失败', message: error instanceof Error ? error.message : '未知错误', color: 'red', autoClose: 5000 })
+  }
+}
+
+export async function openFileWithSystemApp(
+  path: string,
+  options: {
+    action?: 'open' | 'reveal'
+    sessionId?: string | null
+    connectionId?: string | null
+  } = {},
+): Promise<boolean> {
+  const cleanPath = path.trim().replace(/:\d+(?::\d+)?$/, '')
+  if (!cleanPath) return false
+  const action = options.action ?? 'open'
+  const isRemote = Boolean(options.connectionId && options.connectionId !== 'local')
+  const filename = cleanPath.split(/[/\\]/).filter(Boolean).pop() || cleanPath
+  const toastId = isRemote
+    ? notifications.show({
+        loading: true,
+        title: '正在准备本机打开',
+        message: `正在拉取远程文件 ${filename} 并调用系统默认应用…`,
+        autoClose: false,
+      })
+    : undefined
+
+  try {
+    await api.openFile(cleanPath, action, {
+      sessionId: options.sessionId,
+      connectionId: options.connectionId,
+    })
+    if (toastId) {
+      notifications.update({
+        id: toastId,
+        loading: false,
+        color: 'teal',
+        title: '已调用系统默认应用打开',
+        message: filename,
+        autoClose: 2500,
+      })
+    }
+    return true
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : '调用系统默认应用打开失败'
+    if (toastId) {
+      notifications.update({
+        id: toastId,
+        loading: false,
+        color: 'red',
+        title: '打开文件失败',
+        message,
+        autoClose: 5000,
+      })
+    } else {
+      notifications.show({ color: 'red', title: '打开文件失败', message })
+    }
+    return false
   }
 }

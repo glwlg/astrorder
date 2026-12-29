@@ -2566,7 +2566,7 @@ function ImBridgePageContent({
                 <div className="imb-card-footer">
                   <span className="imb-footer-hint">
                     <span>Agent 命令：</span>
-                    <code className="imb-cli-code">astrorder-agent ext call im-bridge send_image / send_file</code>
+                    <code className="imb-cli-code">aoa ext call im-bridge send_image / send_file</code>
                   </span>
                   <button
                     type="button"

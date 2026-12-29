@@ -154,7 +154,8 @@
     background: #ff5252;
   }
 
-  .expand-icon {
+  .expand-icon,
+  .hide-icon {
     width: 15px;
     height: 15px;
     stroke: #52525b;
@@ -162,6 +163,11 @@
     stroke-linecap: round;
     stroke-linejoin: round;
     fill: none;
+  }
+
+  .circle-btn:hover:not(:disabled) .expand-icon,
+  .circle-btn:hover:not(:disabled) .hide-icon {
+    stroke: #18181b;
   }
 </style>
 </head>
@@ -191,6 +197,11 @@
             <line x1="2.8" y1="13.2" x2="7.2" y2="8.8"></line>
           </svg>
         </button>
+        <button id="hideBtn" type="button" class="circle-btn" aria-label="隐藏悬浮胶囊" title="隐藏悬浮胶囊（录音继续进行，可按 Ctrl+Alt+R 重新显示）">
+          <svg class="hide-icon" viewBox="0 0 16 16" aria-hidden="true">
+            <line x1="3.5" y1="8" x2="12.5" y2="8"></line>
+          </svg>
+        </button>
       </div>
     </div>
   </div>
@@ -202,6 +213,7 @@
     const timerEl = document.getElementById('timer');
     const stopBtn = document.getElementById('stopBtn');
     const expandBtn = document.getElementById('expandBtn');
+    const hideBtn = document.getElementById('hideBtn');
     const barEls = Array.from(document.querySelectorAll('.wave-bar'));
     const DEFAULT_BARS = [0.72, 0.34, 0.66, 0.44, 0.6];
 
@@ -242,6 +254,11 @@
     expandBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       void svc.Expand();
+    });
+
+    hideBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void svc.Hide();
     });
 
     capsuleEl.addEventListener('dblclick', (e) => {

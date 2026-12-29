@@ -151,18 +151,31 @@ func (s *ShellService) exitClient() {
 		return
 	}
 	defer s.opMu.Unlock()
-	if s.ctl != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		result, err := s.ctl.Run(ctx, "app", "stop", false)
-		cancel()
-		if err != nil {
-			log.Printf("warning: failed to stop app-server on client exit: %v", err)
-		} else if result["ok"] != true {
-			log.Printf("warning: app-server stop returned non-ok on client exit: %v", result)
+	decision := s.exitDecision()
+	if decision.StopAppKernel {
+		stopFn := s.stopAppKernelFn
+		if stopFn == nil && s.ctl != nil {
+			stopFn = func(ctx context.Context) (map[string]any, error) {
+				return s.ctl.Run(ctx, "app", "stop", false)
+			}
 		}
+		if stopFn != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			result, err := stopFn(ctx)
+			cancel()
+			if err != nil {
+				log.Printf("warning: failed to stop app-server on client exit: %v", err)
+			} else if result["ok"] != true {
+				log.Printf("warning: app-server stop returned non-ok on client exit: %v", result)
+			}
+		}
+	} else {
+		log.Printf("preserving shared app-server on Wails client exit (%s)", decision.Reason)
 	}
 	if s.preview != nil {
 		s.preview.close()
 	}
-	s.quit()
+	if s.quit != nil {
+		s.quit()
+	}
 }

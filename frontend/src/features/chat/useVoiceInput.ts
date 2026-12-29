@@ -1,9 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, resolveWsAuthToken, type LocalVoicePluginStatus } from '../../api/client'
+import { resolveOnlineCompanion, useAudioCompanionStore } from '../../domain/audioCompanions'
 import { acquireMicrophoneStream, isIOSNativeShell, setIOSAudioKeepAlive } from '../../domain/iosBridge'
+import { acquireRecordingLock } from '../../domain/recordingGuard'
 import { VOICE_INPUT_PLUGIN_ID } from '../plugins/builtinPlugins'
 import { usePluginSettingsStore } from '../plugins/pluginSettingsStore'
-import { startLocalVoiceStream, type LocalVoiceStreamController } from './localVoiceStream'
+import {
+  startCompanionVoiceStream,
+  startLocalVoiceStream,
+  type LocalVoiceStreamController,
+} from './localVoiceStream'
 
 const LOCAL_VOICE_STATUS_CACHE_TTL_MS = 20_000
 let cachedLocalVoiceStatus: { value: LocalVoicePluginStatus | null; expiresAt: number } | null = null
@@ -86,6 +92,11 @@ export function useVoiceInput(scope: string, onText: (text: string, event: Voice
   }
   const cancel = () => { dispose(true); setTranscript(''); setStatus('idle') }
   useEffect(() => {
+    if (status === 'idle') return
+    return acquireRecordingLock(`voice-input:${scope}`)
+  }, [scope, status])
+
+  useEffect(() => {
     setStatus('idle')
     setError(null)
     setTranscript('')
@@ -111,7 +122,6 @@ export function useVoiceInput(scope: string, onText: (text: string, event: Voice
     setError(null)
     setStatus('requesting')
     try {
-      if (!navigator.mediaDevices?.getUserMedia) throw new Error('当前浏览器无法录音，请使用 HTTPS 并允许麦克风权限。')
       const voiceProvider = usePluginSettingsStore
         .getState()
         .getPluginConfig<string>(VOICE_INPUT_PLUGIN_ID, 'provider', 'local-r2t2')
@@ -124,10 +134,99 @@ export function useVoiceInput(scope: string, onText: (text: string, event: Voice
           ? Promise.resolve<string | null>(null)
           : resolveWsAuthToken().catch(() => null)
 
+      const makeStreamCallbacks = () => ({
+        onTranscript: (text: string) => {
+          if (!valid() || text === localTranscript.current) return
+          const previous = localTranscript.current
+          localTranscript.current = text
+          setTranscript(text)
+          if (!previewOnly.current) current.current.onText(text, { kind: 'stream', previous })
+        },
+        onDone: (text: string) => {
+          if (!valid()) return
+          if (previewOnly.current) {
+            const finalText = text || localTranscript.current
+            if (finalText) current.current.onText(finalText, submitOnComplete.current ? { kind: 'final', submit: true } : { kind: 'final' })
+          } else if (text && text !== localTranscript.current) {
+            const previous = localTranscript.current
+            current.current.onText(text, { kind: 'stream', previous })
+          }
+          if (!text && !localTranscript.current) setError('未识别到语音，请重试。')
+          localTranscript.current = ''
+          localStream.current = null
+          stream.current = null
+          active.current = false
+          releaseIOSAudioIfOwned()
+          generation.current++
+          setStatus('idle')
+        },
+        onError: (message: string) => {
+          if (!valid()) return
+          cachedLocalVoiceStatus = null
+          localStream.current = null
+          stream.current = null
+          active.current = false
+          releaseIOSAudioIfOwned()
+          setError(message)
+          setStatus('idle')
+        },
+      })
+
+      const tryStartCompanion = async (preferredId?: string): Promise<boolean> => {
+        if (voiceProvider === 'cloud-whisper' || isIOSNativeShell()) return false
+        const compStore = useAudioCompanionStore.getState()
+        let list = compStore.companions
+        if (!compStore.loaded && !import.meta.env.VITEST) {
+          list = await compStore.refresh()
+        }
+        const target = preferredId
+          ? list.find((c) => c.id === preferredId) || null
+          : resolveOnlineCompanion(list, compStore.preferredVoiceCompanionId)
+        if (!target) return false
+        const [localStatus, wsToken] = await Promise.all([localStatusPromise, wsTokenPromise])
+        if (!valid()) return true
+        if (localStatus?.state !== 'running') {
+          throw new Error('远程音频伴侣需要开启本地语音转写引擎，请先在会议或设置中启动。')
+        }
+        const controller = await startCompanionVoiceStream(target.id, makeStreamCallbacks(), {
+          preResolvedToken: wsToken,
+        })
+        if (!valid()) {
+          controller.cancel()
+          return true
+        }
+        localStream.current = controller
+        setStatus('recording')
+        return true
+      }
+
+      // If user explicitly pinned an online Audio Companion for voice input, connect directly.
+      const pinnedCompanionId = useAudioCompanionStore.getState().preferredVoiceCompanionId
+      if (pinnedCompanionId && (await tryStartCompanion(pinnedCompanionId))) {
+        return
+      }
+
+      if (!navigator.mediaDevices?.getUserMedia) {
+        if (await tryStartCompanion()) return
+        throw new Error('当前浏览器无法录音，请使用 HTTPS 并允许麦克风权限。')
+      }
+
       if (isIOSNativeShell() && !previewOnly.current) {
         ownsIOSAudioSession.current = true
       }
-      const media = await acquireMicrophoneStream({ audio: true })
+      let media: MediaStream
+      try {
+        media = await acquireMicrophoneStream({ audio: true })
+      } catch (micErr) {
+        const micErrName = micErr instanceof DOMException ? micErr.name : ''
+        if (
+          (micErrName === 'NotFoundError' || micErrName === 'DevicesNotFoundError') &&
+          (await tryStartCompanion())
+        ) {
+          return
+        }
+        throw micErr
+      }
       micAuthorizedBefore = true
       if (!valid()) { media.getTracks().forEach(track => track.stop()); return }
       stream.current = media
@@ -135,43 +234,7 @@ export function useVoiceInput(scope: string, onText: (text: string, event: Voice
       const [localStatus, wsToken] = await Promise.all([localStatusPromise, wsTokenPromise])
       if (!valid()) { media.getTracks().forEach(track => track.stop()); return }
       if (localStatus?.state === 'running') {
-        const controller = await startLocalVoiceStream(media, {
-          onTranscript: text => {
-            if (!valid() || text === localTranscript.current) return
-            const previous = localTranscript.current
-            localTranscript.current = text
-            setTranscript(text)
-            if (!previewOnly.current) current.current.onText(text, { kind: 'stream', previous })
-          },
-          onDone: text => {
-            if (!valid()) return
-            if (previewOnly.current) {
-              const finalText = text || localTranscript.current
-              if (finalText) current.current.onText(finalText, submitOnComplete.current ? { kind: 'final', submit: true } : { kind: 'final' })
-            } else if (text && text !== localTranscript.current) {
-              const previous = localTranscript.current
-              current.current.onText(text, { kind: 'stream', previous })
-            }
-            if (!text && !localTranscript.current) setError('未识别到语音，请重试。')
-            localTranscript.current = ''
-            localStream.current = null
-            stream.current = null
-            active.current = false
-            releaseIOSAudioIfOwned()
-            generation.current++
-            setStatus('idle')
-          },
-          onError: message => {
-            if (!valid()) return
-            cachedLocalVoiceStatus = null
-            localStream.current = null
-            stream.current = null
-            active.current = false
-            releaseIOSAudioIfOwned()
-            setError(message)
-            setStatus('idle')
-          },
-        }, { preResolvedToken: wsToken })
+        const controller = await startLocalVoiceStream(media, makeStreamCallbacks(), { preResolvedToken: wsToken })
         if (!valid()) { controller.cancel(); return }
         localStream.current = controller
         setStatus('recording')
@@ -299,6 +362,11 @@ export function useBLERemoteVoice(options: {
   const prevTextRef = useRef('')
   const activeSessionRef = useRef<string | null>(null)
   const errorTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    if (status === 'idle') return
+    return acquireRecordingLock('ble-remote-voice')
+  }, [status])
 
   useEffect(() => {
     const id = nextRemoteVoiceTargetId++

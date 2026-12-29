@@ -269,7 +269,7 @@ export function GitLabSettingsSection({
             <Text size="xs" c="dimmed" maw={520}>
               添加公司自建 GitLab（如 <Code>https://gitlab.company.com</Code>）和 Personal Access Token 后，星序会按工作区
               <Code>.git/config</Code> 自动匹配仓库并在对话栏实时显示最新 CI 流水线；Agent 可直接运行
-              <Code>astrorder-agent gitlab status</Code> / <Code>pipelines</Code> / <Code>log</Code> 查询。
+              <Code>aoa gitlab status</Code> / <Code>pipelines</Code> / <Code>log</Code> 查询。
             </Text>
             <Button
               mt="xs"

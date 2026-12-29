@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+
+	"astrorder.dev/desktop/internal/lifecycle"
 )
 
 // daemonStopNeedsConfirmation guards the desktop action: active sessions or
@@ -49,7 +51,7 @@ type ShellInfo struct {
 	KernelManagement  bool   `json:"kernelManagement"`
 }
 
-const desktopFramework = "Wails v3.0.0"
+const desktopFramework = "Wails v3.2.0"
 
 type ShellService struct {
 	app            *application.App
@@ -66,6 +68,7 @@ type ShellService struct {
 	quit           func()
 	preview         *PreviewService
 	meetingCapsule  *MeetingCapsuleService
+	meetingHotkey   *globalHotkeyManager
 	noosphereAvatar *NoosphereAvatarService
 	statistics      *StatisticsView
 	webAI          *WebAIViewPool
@@ -73,8 +76,28 @@ type ShellService struct {
 	displayMu          sync.Mutex
 	displayTimerFast   *time.Timer
 	displayTimerSettle *time.Timer
-	isPackaged         bool
-	refreshTray        func()
+	isPackaged          bool
+	refreshTray         func()
+	exePathFn           func() (string, error)
+	nativePeerRunningFn func() bool
+	stopAppKernelFn     func(context.Context) (map[string]any, error)
+}
+
+func (s *ShellService) currentExecutablePath() string {
+	if s != nil && s.exePathFn != nil {
+		p, _ := s.exePathFn()
+		return p
+	}
+	p, _ := os.Executable()
+	return p
+}
+
+func (s *ShellService) exitDecision() lifecycle.ExitDecision {
+	probe := isNativeAstrorderPeerRunning
+	if s != nil && s.nativePeerRunningFn != nil {
+		probe = s.nativePeerRunningFn
+	}
+	return lifecycle.DecideExitAction(s.currentExecutablePath(), probe)
 }
 
 func (s *ShellService) Info() ShellInfo {

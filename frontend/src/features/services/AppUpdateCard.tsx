@@ -32,6 +32,7 @@ import {
 } from '../../api/client'
 import { getDesktopPid, platformDisplayName } from '../../desktop/platform'
 import { refreshAndReloadAfterAppUpdate } from '../../desktop/pwaUpdate'
+import { hasActiveRecording } from '../../domain/recordingGuard'
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
@@ -178,7 +179,7 @@ function ReleaseNotesBox({ notes, publishedAt }: { notes?: string; publishedAt?:
   )
 }
 
-type ReloadPhase = 'idle' | 'waiting' | 'reloading' | 'timeout'
+type ReloadPhase = 'idle' | 'waiting' | 'reloading' | 'deferred' | 'timeout'
 
 export interface AppUpdateCardProps {
   onStatusChange?: (status: AppUpdateStatusResponse | null) => void
@@ -275,13 +276,23 @@ export function AppUpdateCard({
     }
   }, [dlState, reloadPhase, status?.current_version, status?.download.version, status?.release?.version])
 
-  const triggerReload = useCallback(async () => {
-    if (onTriggerReload) {
-      await onTriggerReload()
-      return
-    }
-    await refreshAndReloadAfterAppUpdate()
-  }, [onTriggerReload])
+  const triggerReload = useCallback(
+    async (force = false) => {
+      if (!force && hasActiveRecording()) {
+        setReloadPhase('deferred')
+        return
+      }
+      if (onTriggerReload) {
+        await onTriggerReload()
+        return
+      }
+      const res = await refreshAndReloadAfterAppUpdate({ force })
+      if (!res.reloaded && res.deferredReason === 'recording') {
+        setReloadPhase('deferred')
+      }
+    },
+    [onTriggerReload],
+  )
 
   // After applying an update, wait for the server to restart onto the new version,
   // refresh the PWA Service Worker cache, and reload the page automatically.
@@ -325,7 +336,7 @@ export function AppUpdateCard({
           if (cancelled) return
           const nextVer = liveVersion || meta.targetVersion
           setReloadedVersion(nextVer)
-          setReloadPhase('reloading')
+          setReloadPhase(hasActiveRecording() ? 'deferred' : 'reloading')
           return
         }
       } catch {
@@ -342,7 +353,23 @@ export function AppUpdateCard({
   }, [healthPollInitialDelayMs, healthPollIntervalMs, maxWaitForRestartMs, reloadPhase])
 
   useEffect(() => {
+    if (reloadPhase === 'deferred') {
+      notifications.show({
+        id: 'astrorder-app-update-deferred',
+        color: 'orange',
+        title: '更新已完成（已暂停自动刷新）',
+        message: reloadedVersion
+          ? `主服务已升级至 v${reloadedVersion}，检测到当前有进行中的录音，已跳过自动刷新，请在录音结束后手动刷新页面。`
+          : '主服务已重启完成，检测到当前有进行中的录音，已跳过自动刷新，请在录音结束后手动刷新页面。',
+        autoClose: false,
+      })
+      return
+    }
     if (reloadPhase !== 'reloading') return
+    if (hasActiveRecording()) {
+      setReloadPhase('deferred')
+      return
+    }
     notifications.show({
       color: 'teal',
       title: '更新已完成',
@@ -354,7 +381,7 @@ export function AppUpdateCard({
     let cancelled = false
     const timer = window.setTimeout(() => {
       if (!cancelled) {
-        void triggerReload()
+        void triggerReload(false)
       }
     }, 350)
     return () => {
@@ -465,7 +492,10 @@ export function AppUpdateCard({
   const download = status?.download
   const isDownloading = download?.state === 'downloading' || download?.state === 'verifying'
   const isReady = download?.state === 'ready' && Boolean(download.file_path)
-  const isApplying = download?.state === 'applying' || reloadPhase === 'waiting' || reloadPhase === 'reloading'
+  const isApplying =
+    reloadPhase !== 'deferred' &&
+    reloadPhase !== 'timeout' &&
+    (download?.state === 'applying' || reloadPhase === 'waiting' || reloadPhase === 'reloading')
   const activeTargetVersion = download?.version || release?.version || reloadedVersion
 
   return (
@@ -610,7 +640,28 @@ export function AppUpdateCard({
                         size="compact-xs"
                         variant="subtle"
                         leftSection={<IconRefresh size={12} />}
-                        onClick={() => void triggerReload()}
+                        onClick={() => void triggerReload(true)}
+                      >
+                        立即刷新页面
+                      </Button>
+                    </Group>
+                  </Stack>
+                </Alert>
+              )}
+
+              {reloadPhase === 'deferred' && (
+                <Alert color="orange" variant="light" title="更新已完成（已暂停自动刷新）" data-testid="update-deferred-alert">
+                  <Stack gap="xs">
+                    <Text size="xs">
+                      {reloadedVersion
+                        ? `主服务已升级至 v${reloadedVersion}，但检测到当前有进行中的录音，已跳过自动刷新以免中断录音。请在录音结束后手动点击下方按钮刷新页面。`
+                        : '主服务已重启完成，但检测到当前有进行中的录音，已跳过自动刷新以免中断录音。请在录音结束后手动点击下方按钮刷新页面。'}
+                    </Text>
+                    <Group gap="xs">
+                      <Button
+                        size="xs"
+                        leftSection={<IconRefresh size={14} />}
+                        onClick={() => void triggerReload(true)}
                       >
                         立即刷新页面
                       </Button>
@@ -629,7 +680,7 @@ export function AppUpdateCard({
                       <Button
                         size="xs"
                         leftSection={<IconRefresh size={14} />}
-                        onClick={() => void triggerReload()}
+                        onClick={() => void triggerReload(true)}
                       >
                         立即刷新页面
                       </Button>
@@ -673,7 +724,7 @@ export function AppUpdateCard({
                 </Alert>
               ) : (
                 <Group gap="xs" wrap="wrap">
-                  {!isReady && !isApplying && reloadPhase !== 'timeout' && (
+                  {!isReady && !isApplying && reloadPhase !== 'timeout' && reloadPhase !== 'deferred' && (
                     <Button
                       size="xs"
                       leftSection={<IconCloudDownload size={14} />}

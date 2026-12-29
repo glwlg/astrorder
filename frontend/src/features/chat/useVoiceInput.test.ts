@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { api } from '../../api/client'
+import { hasActiveRecording } from '../../domain/recordingGuard'
 import * as localVoiceStream from './localVoiceStream'
 import { applyVoiceTranscript, useVoiceInput } from './useVoiceInput'
 
@@ -90,8 +91,10 @@ it('uses the local stream while the plugin is running and emits growing transcri
   })
   const onText = vi.fn()
   const { result } = renderHook(() => useVoiceInput('a', onText))
+  expect(hasActiveRecording()).toBe(false)
   await act(async () => result.current.start())
   expect(result.current.status).toBe('recording')
+  expect(hasActiveRecording()).toBe(true)
   act(() => callbacks.onTranscript('甚至。'))
   act(() => callbacks.onTranscript('甚至出现交易。'))
   expect(onText).toHaveBeenNthCalledWith(1, '甚至。', { kind: 'stream', previous: '' })
@@ -99,8 +102,10 @@ it('uses the local stream while the plugin is running and emits growing transcri
   act(() => result.current.stop())
   expect(controller.stop).toHaveBeenCalledOnce()
   expect(result.current.status).toBe('transcribing')
+  expect(hasActiveRecording()).toBe(true)
   act(() => callbacks.onDone('甚至出现交易。'))
   expect(result.current.status).toBe('idle')
+  expect(hasActiveRecording()).toBe(false)
   onText.mockClear()
   await act(async () => result.current.start({ previewOnly: true }))
   act(() => callbacks.onTranscript('模板里的文字。'))

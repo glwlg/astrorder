@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ActionIcon, Button, Group, LoadingOverlay, Menu, Paper, SegmentedControl, Select, Stack, Text, Tooltip } from '@mantine/core'
 import { IconBook2, IconCode, IconDatabase, IconDeviceFloppy, IconDots, IconDownload, IconExternalLink, IconFileText, IconFolderSearch, IconQuote, IconRefresh, IconSparkles } from '@tabler/icons-react'
-import { notifications } from '@mantine/notifications'
 import { BlackboardItemRenderer } from '../../../monitor/BlackboardJsonRender'
 import Editor from '@monaco-editor/react'
-import { downloadFile } from '../../fileTransfer'
+import { downloadFile, openFileWithSystemApp } from '../../fileTransfer'
 import type { ViewerContext } from '../../types'
-import { api, authenticatedApiFetch } from '../../../../api/client'
+import { authenticatedApiFetch } from '../../../../api/client'
 import { scopeKey } from '../../../../domain/semantics'
 import { useAstrorderStore } from '../../../../state/store'
 import { isSqlFilePath, openSqlFileInDatabaseTool, useHasDatabaseTool } from '../../databaseTool'
@@ -525,6 +524,24 @@ export function MonacoViewer({ artifact, session: sourceSession, onSave, onDirty
             >
               <IconRefresh size={14} />
             </ActionIcon>
+            {artifact.path && (
+              <Tooltip label="用系统默认应用打开">
+                <ActionIcon
+                  variant="subtle"
+                  size="sm"
+                  aria-label="系统应用打开"
+                  onClick={() =>
+                    void openFileWithSystemApp(artifact.path!, {
+                      action: 'open',
+                      sessionId: session?.id || artifact.sessionId,
+                      connectionId: session?.connection_id || artifact.connectionId,
+                    })
+                  }
+                >
+                  <IconExternalLink size={14} />
+                </ActionIcon>
+              </Tooltip>
+            )}
             <ActionIcon
               variant="subtle"
               size="sm"
@@ -548,21 +565,20 @@ export function MonacoViewer({ artifact, session: sourceSession, onSave, onDirty
               传统二进制 Office/WPS 格式（.doc / .xls / .ppt / .wps）暂不支持直接内嵌预览，可使用本机已安装的办公软件打开，或下载后查看。
             </Text>
             <Group gap="xs" mt={4}>
-              {artifact.path && (!artifact.connectionId || artifact.connectionId === 'local') && (
+              {artifact.path && (
                 <Button
                   size="xs"
                   color="dark"
                   leftSection={<IconExternalLink size={14} />}
-                  onClick={() => {
-                    void api.openFile(artifact.path!, 'open').catch((err) => {
-                      notifications.show({
-                        color: 'red',
-                        message: err instanceof Error ? err.message : '用本机应用打开失败',
-                      })
+                  onClick={() =>
+                    void openFileWithSystemApp(artifact.path!, {
+                      action: 'open',
+                      sessionId: session?.id || artifact.sessionId,
+                      connectionId: session?.connection_id || artifact.connectionId,
                     })
-                  }}
+                  }
                 >
-                  用本机应用打开
+                  用本机默认应用打开
                 </Button>
               )}
               <Button

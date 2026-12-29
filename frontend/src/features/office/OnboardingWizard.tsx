@@ -1800,7 +1800,7 @@ export function OnboardingWizard({
                   <Text size="sm" fw={550}>注入星序 CLI 与官方技能 (Skills)</Text>
                   {configResult && (
                     <Text size="xs" c="dimmed">
-                      {configResult.cli_ready ? 'astrorder-agent CLI 已就绪' : 'CLI 已准备'}
+                      {configResult.cli_ready ? 'aoa CLI 已就绪' : 'CLI 已准备'}
                       {configResult.injected_skills.length > 0
                         ? ` · 已注入 ${configResult.injected_skills.join('、')}`
                         : ''}

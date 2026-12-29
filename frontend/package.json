@@ -16,6 +16,7 @@
     "build:sync": "tsc -b && vite build && node ../scripts/verify-frontend-dist.mjs --mode browser dist && astrorderctl sync --dev-root .."
   },
   "dependencies": {
+    "@aiden0z/pptx-renderer": "^1.4.0",
     "@json-render/core": "0.21.0",
     "@json-render/react": "0.21.0",
     "@mantine/core": "9.7.2",

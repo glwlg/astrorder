@@ -30,6 +30,7 @@ import { buildLocalVoiceStreamUrl } from '../../chat/localVoiceStream'
 import { ChunkedTTSPlayer, splitTTSSentences } from '../../../utils/ttsPlayer'
 import { HolographicCoreCanvas, type HoloCoreMood } from './HolographicCoreCanvas'
 import { acquireMicrophoneStream, setIOSAudioKeepAlive, setIOSIdleTimerDisabled } from '../../../domain/iosBridge'
+import { acquireRecordingLock } from '../../../domain/recordingGuard'
 import './mobileNoosphere.css'
 
 const DUPLEX_TOOL_LABELS: Record<string, string> = {
@@ -64,6 +65,22 @@ type SheetTab = 'cards' | 'radar'
 const EXIT_HOLD_DELAY_MS = 120
 const EXIT_HOLD_DURATION_MS = 650
 const PROGRESS_CUE_MAX_AGE_MS = 12_000
+
+type AstrorderAvatarHostWindow = Window & {
+  __astrorderCloseAvatar?: () => void
+  __astrorderOpenNoosphere?: (path?: string) => void
+  astrorderDesktop?: {
+    hideNoosphereAvatar?: () => void
+  }
+}
+
+function isEmbedFullscreenAvatar(): boolean {
+  if (typeof window === 'undefined') return false
+  const params = new URLSearchParams(window.location.search)
+  const embed = params.get('embed')?.trim().toLowerCase()
+  const fs = params.get('fullscreen')?.trim().toLowerCase()
+  return embed === '1' || embed === 'true' || fs === '1' || fs === 'true'
+}
 
 function readBearerHeaders(): Record<string, string> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
@@ -233,6 +250,12 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
   const triggerPulse = useCallback(() => {
     setPulseSeq((n) => n + 1)
   }, [])
+
+  const isVoiceCaptureActive = micState === 'starting' || micState === 'live' || duplexConnected
+  useEffect(() => {
+    if (!isVoiceCaptureActive) return
+    return acquireRecordingLock('mobile-noosphere-voice')
+  }, [isVoiceCaptureActive])
 
   const mobileStateQuery = useQuery({
     queryKey: ['astrorder', 'concierge', 'mobile-state', realmId],
@@ -1376,10 +1399,58 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
     stopTTS()
     if (onExitRef.current) {
       onExitRef.current()
-    } else if (typeof window !== 'undefined' && window.history.length > 1) {
-      window.history.back()
+      return
+    }
+    if (typeof window !== 'undefined') {
+      const w = window as AstrorderAvatarHostWindow
+      if (typeof w.__astrorderCloseAvatar === 'function') {
+        w.__astrorderCloseAvatar()
+        return
+      }
+      if (typeof w.astrorderDesktop?.hideNoosphereAvatar === 'function') {
+        w.astrorderDesktop.hideNoosphereAvatar()
+        return
+      }
+      if (isEmbedFullscreenAvatar()) {
+        try {
+          if (window.parent && window.parent !== window) {
+            window.parent.postMessage({ type: 'astrorder:close-avatar' }, '*')
+            return
+          }
+        } catch {
+          // ignore cross-origin postMessage errors
+        }
+        try {
+          window.close()
+        } catch {
+          // ignore window.close errors
+        }
+        return
+      }
+      if (window.history.length > 1) {
+        window.history.back()
+      }
     }
   }, [cancelExitHold, stopLiveMic, stopTTS])
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      if (sheetOpen) {
+        e.preventDefault()
+        setSheetOpen(false)
+        return
+      }
+      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase()
+      if (tag === 'input' || tag === 'textarea') return
+      if (onExitRef.current || isEmbedFullscreenAvatar()) {
+        e.preventDefault()
+        triggerExitFullscreen()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [sheetOpen, triggerExitFullscreen])
 
   const handleSphereTap = useCallback(() => {
     triggerPulse()
@@ -1593,6 +1664,21 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
         onOpenNoosphere(targetPath)
         return
       }
+      if (typeof window !== 'undefined') {
+        const w = window as AstrorderAvatarHostWindow
+        if (typeof w.__astrorderOpenNoosphere === 'function') {
+          w.__astrorderOpenNoosphere(targetPath)
+          return
+        }
+        if (isEmbedFullscreenAvatar() && window.parent && window.parent !== window) {
+          try {
+            window.parent.postMessage({ type: 'astrorder:open-noosphere', path: targetPath }, '*')
+            return
+          } catch {
+            // ignore cross-origin postMessage errors
+          }
+        }
+      }
       if (navRef.current) {
         navRef.current(targetPath)
       } else if (typeof window !== 'undefined') {
@@ -1666,26 +1752,30 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
     </div>
   )
 
+  const embedFullscreen = isEmbedFullscreenAvatar()
+
   return (
     <div
       className={`mnoo-holo-screen is-${sphereMood}`}
       data-mobile-noosphere="true"
+      data-embed-fullscreen={embedFullscreen ? 'true' : undefined}
       onContextMenu={(e) => e.preventDefault()}
     >
       <div className="mnoo-sr-only sr-only" role="status" aria-live="polite" aria-atomic="true">
         {liveProgressText}
       </div>
-      {/* Accessible Top Bar: Visible Exit, Compact Realm Switcher, Full Noosphere Link */}
+      {/* Accessible Top Bar: Visible Exit / Self-Collapse, Compact Realm Switcher, Full Noosphere Link */}
       {inRouter && <VoiceRouterNavigateBridge onBind={bindNavigate} />}
       <div className="mnoo-top-bar" role="navigation" aria-label="识海语音导航">
         <button
           type="button"
           className="mnoo-top-btn"
-          aria-label="返回"
+          aria-label={embedFullscreen ? '收起化身' : '返回'}
+          data-testid="mnoo-collapse-avatar-btn"
           onClick={triggerExitFullscreen}
         >
-          <IconArrowLeft size={16} aria-hidden="true" />
-          <span>返回</span>
+          {embedFullscreen ? <IconX size={16} aria-hidden="true" /> : <IconArrowLeft size={16} aria-hidden="true" />}
+          <span>{embedFullscreen ? '收起化身' : '返回'}</span>
         </button>
         {renderRealmSwitcher}
         <button

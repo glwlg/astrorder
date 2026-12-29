@@ -92,4 +92,16 @@ describe('Artifact & Drawio Viewer Integration', () => {
     const withPercent = resolveArtifactFromPath('/home/luwei/workspace/OpsCore/100% pass.png', session)
     expect(withPercent.path).toBe('/home/luwei/workspace/OpsCore/100% pass.png')
   })
+
+  it('resolves uploaded /api/v1/attachments video URLs directly as attachment artifacts for the video viewer', () => {
+    const artifact = resolveArtifactFromPath('/api/v1/attachments/vid123', mockSession, {
+      name: 'Fancun_Rec_20261222_155207.mp4',
+      mediaType: 'video/mp4',
+    })
+    expect(artifact.kind).toBe('attachment')
+    expect(artifact.path).toBeUndefined()
+    expect(artifact.readUrl).toBe('/api/v1/attachments/vid123')
+    expect(artifact.writable).toBe(false)
+    expect(artifactViewerRegistry.findViewer(artifact)?.id).toBe('video-viewer')
+  })
 })

@@ -59,8 +59,13 @@ const EXTENSION_MEDIA_TYPES: Record<string, string> = {
   '.gif': 'image/gif',
   '.svg': 'image/svg+xml',
   '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
   '.webm': 'video/webm',
   '.mov': 'video/quicktime',
+  '.mkv': 'video/x-matroska',
+  '.avi': 'video/x-msvideo',
+  '.ogv': 'video/ogg',
+  '.3gp': 'video/3gpp',
   '.mp3': 'audio/mpeg',
   '.wav': 'audio/wav',
   '.ogg': 'audio/ogg',
@@ -81,6 +86,30 @@ export function resolveArtifactFromLocalPath(
   session: Session,
   options?: { name?: string; mediaType?: string },
 ): ArtifactRef {
+  const trimmedRaw = rawPath.trim().replace(/^[<"']|[>"']$/g, '')
+  if (trimmedRaw.startsWith('/api/v1/attachments/')) {
+    const fileName = options?.name
+      ? safeDecodeURIComponent(options.name)
+      : trimmedRaw.split(/[?#]/)[0].split('/').pop() || 'attachment'
+    const inferredMediaType = options?.mediaType || inferMediaTypeFromFileName(fileName)
+    const dummyArtifact: ArtifactRef = {
+      id: `attachment:${session.id}:${trimmedRaw}`,
+      sessionId: session.id,
+      agentId: session.agent_id,
+      connectionId: session.connection_id || undefined,
+      name: fileName,
+      kind: 'attachment',
+      readUrl: trimmedRaw,
+      mediaType: inferredMediaType || 'application/octet-stream',
+      writable: false,
+    }
+    const matchedViewer = artifactViewerRegistry.findViewer(dummyArtifact)
+    return {
+      ...dummyArtifact,
+      mediaType: inferredMediaType || matchedViewer?.mimeTypes?.[0] || 'application/octet-stream',
+    }
+  }
+
   const { path: baseCleaned, line } = splitPathAndLine(rawPath)
   let cleaned = baseCleaned
 

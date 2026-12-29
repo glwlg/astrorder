@@ -32,7 +32,7 @@ export const blackboardViewer: ArtifactViewer = {
       },
       {
         title: 'Agent CLI 调用规范',
-        content: '加载 astrorder-blackboard 技能，使用技能目录内的 astrorder-agent CLI。\n1. invoke blackboard.set --input-file 请求.json：写入或更新 key、value。\n2. invoke blackboard.get --input-file 请求.json：按 key 或全量读取。\n3. invoke blackboard.delete --input-file 请求.json：删除指定 key；清空使用 key: "*"。\nCLI 自动携带当前会话身份；群聊或星图作用域在请求中显式指定 session_key。',
+        content: '加载 astrorder-blackboard 技能，使用技能目录内的 aoa CLI。\n1. invoke blackboard.set --input-file 请求.json：写入或更新 key、value。\n2. invoke blackboard.get --input-file 请求.json：按 key 或全量读取。\n3. invoke blackboard.delete --input-file 请求.json：删除指定 key；清空使用 key: "*"。\nCLI 自动携带当前会话身份；群聊或星图作用域在请求中显式指定 session_key。',
       },
       {
         title: '双模态呈现与即时切换',

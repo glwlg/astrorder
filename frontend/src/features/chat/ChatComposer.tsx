@@ -204,7 +204,7 @@ function composeOutgoingText(text: string, refs: SessionRef[], sessionKey: strin
 
   if (!refs.length) return processed
   const lines = refs.map((ref) => `- ${ref.title || '未命名会话'} (${ref.key})`)
-  const block = `星序会话引用：\n${lines.join('\n')}\n需要这些会话的内容时，加载 astrorder-sessions 技能，通过技能目录内的 astrorder-agent sessions read --key <会话键> 读取上列会话。`
+  const block = `星序会话引用：\n${lines.join('\n')}\n需要这些会话的内容时，加载 astrorder-sessions 技能，通过技能目录内的 aoa sessions read --key <会话键> 读取上列会话。`
   return processed.trim() ? `${block}\n\n${processed}` : block
 }
 function hasCapability(agent: Agent | undefined, capability: string): boolean {

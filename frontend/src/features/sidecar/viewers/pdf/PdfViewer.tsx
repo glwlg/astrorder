@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react'
 import { ActionIcon, Button, Group, LoadingOverlay, Paper, Text, TextInput, Tooltip } from '@mantine/core'
-import { notifications } from '@mantine/notifications'
 import { IconDownload, IconExternalLink, IconMessageForward, IconRefresh } from '@tabler/icons-react'
-import { api, authenticatedApiFetch } from '../../../../api/client'
-import { downloadFile } from '../../fileTransfer'
+import { authenticatedApiFetch } from '../../../../api/client'
+import { downloadFile, openFileWithSystemApp } from '../../fileTransfer'
 import { dispatchQuoteToComposer } from '../../../chat/composerEvents'
 import type { ViewerContext } from '../../types'
 
@@ -67,14 +66,11 @@ export function PdfViewer({ artifact, session, toolbarAction }: ViewerContext) {
 
   const handleOpenExternal = async () => {
     if (!artifact.path) return
-    try {
-      await api.openFile(artifact.path, 'open')
-    } catch (cause) {
-      notifications.show({
-        color: 'red',
-        message: cause instanceof Error ? cause.message : '调用系统应用打开失败',
-      })
-    }
+    await openFileWithSystemApp(artifact.path, {
+      action: 'open',
+      sessionId: session?.id || artifact.sessionId,
+      connectionId: session?.connection_id || artifact.connectionId,
+    })
   }
 
   return (
@@ -95,7 +91,7 @@ export function PdfViewer({ artifact, session, toolbarAction }: ViewerContext) {
             >
               引用到对话
             </Button>
-            {artifact.path && (!artifact.connectionId || artifact.connectionId === 'local') && (
+            {artifact.path && (
               <Tooltip label="用系统默认应用打开">
                 <ActionIcon variant="subtle" size="sm" aria-label="系统应用打开" onClick={() => void handleOpenExternal()}>
                   <IconExternalLink size={14} />

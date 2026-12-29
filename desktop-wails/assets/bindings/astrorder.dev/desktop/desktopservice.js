@@ -254,6 +254,14 @@ export function SetClipboardFiles(paths) {
 }
 
 /**
+ * @param {string} spec
+ * @returns {$CancellablePromise<void>}
+ */
+export function SetMeetingRecordingHotkey(spec) {
+    return $Call.ByName("main.DesktopService.SetMeetingRecordingHotkey", spec);
+}
+
+/**
  * @param {boolean} enabled
  * @returns {$CancellablePromise<$models.StartupSettings>}
  */

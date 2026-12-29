@@ -57,7 +57,7 @@ export function MobileAccountsPanel({
     ?? targetList[0]
   const environment = target?.id ?? ''
 
-  const { accounts, state: targetState, currentID, quotaPaused, quotaCurrentOnly, rows, quotas, refreshing, refresh, refreshLibrary } = useAgyAccountOverview(environment, platform)
+  const { accounts, state: targetState, currentID, quotaPaused, quotaCurrentOnly, isolatedQuotaSupported, rows, quotas, refreshing, refresh, refreshLibrary } = useAgyAccountOverview(environment, platform)
   const quotaSupported = quotaPaused ? false : targetState.data?.quota_supported
   const prompt = dialog?.environment === environment && dialog?.platform === platform ? dialog.prompt : null
 
@@ -152,7 +152,7 @@ export function MobileAccountsPanel({
               void targets.refetch()
               if (target) {
                 if (quotaCurrentOnly) void accounts.refetch()
-                void refresh(quotaCurrentOnly ? 'current' : 'all')
+                void refresh(quotaCurrentOnly ? 'current' : 'all', { fresh: true })
               } else {
                 void accounts.refetch()
               }
@@ -300,17 +300,17 @@ export function MobileAccountsPanel({
                             ? '请选择目标 Agent'
                             : quotaSupported === false
                               ? '此系统暂不支持隔离查询'
-                              : quotaCurrentOnly && !account.current
-                                ? '仅探测当前在用账号，切换后可查看额度'
-                                : quota.isFetching
-                                  ? '正在读取额度…'
+                              : quota.isFetching
+                                ? '正在读取额度…'
+                                : quotaCurrentOnly && !account.current
+                                  ? (isolatedQuotaSupported ? '未自动刷新，点击下方刷新获取最新额度' : '仅探测当前在用账号，切换后可查看额度')
                                   : '尚未刷新，点击下方刷新获取最新额度'}
                       </span>
                     )}
                   </div>
 
                   <footer className="m-account-card-actions">
-                    {target && quotaSupported !== false && (!quotaCurrentOnly || account.current) && (
+                    {target && quotaSupported !== false && (!quotaCurrentOnly || account.current || isolatedQuotaSupported) && (
                       <Button
                         size="compact-sm"
                         variant="default"
@@ -318,7 +318,7 @@ export function MobileAccountsPanel({
                         aria-label={`刷新 ${account.name} 的额度`}
                         loading={quota.isFetching}
                         disabled={mutation.isPending || refreshing}
-                        onClick={() => void refresh({ id: account.id })}
+                        onClick={() => void refresh({ id: account.id, manual: true }, { fresh: true })}
                       >
                         刷新额度
                       </Button>

@@ -152,7 +152,7 @@ describe('Host Runtime Bridge (__ASTRORDER_PLUGIN_RUNTIME_V1__)', () => {
     ])
     expect(Object.keys(bridge.reactRouterDom).sort()).toHaveLength(12)
     expect(Object.keys(bridge.reactQuery).sort()).toHaveLength(12)
-    expect(Object.keys(bridge.workspaceBridge).sort()).toHaveLength(58)
+    expect(Object.keys(bridge.workspaceBridge).sort()).toHaveLength(59)
     expect('tablerIcons' in bridge).toBe(false)
 
     // Ensure zero undefined exports across every shared runtime namespace

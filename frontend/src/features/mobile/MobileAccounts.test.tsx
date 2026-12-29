@@ -217,4 +217,91 @@ describe('Mobile account switching', () => {
     fireEvent.click(await screen.findByRole('button', { name: '确认切换' }))
     await waitFor(() => expect(switchSpy).toHaveBeenCalledWith('debian', 'acc-1', false))
   })
+
+  it('supports manual single-account refresh for inactive AGY cards and account deletion on mobile', async () => {
+    const wslAgent: Agent = {
+      id: 'agy-wsl',
+      kind: 'antigravity-ssh',
+      name: 'WSL · Antigravity',
+      connection_id: 'wsl',
+      status: 'ready',
+      capabilities: ['chat', 'stop'],
+      limitation: null,
+    }
+    const wslSession: Session = {
+      id: 'sess-2',
+      agent_id: wslAgent.id,
+      connection_id: 'wsl',
+      title: '移动端单刷与删除',
+      status: 'idle',
+      workspace: '/home/luwei/workspace',
+      updated_at: '2026-12-21T02:00:00Z',
+    }
+    useAstrorderStore.getState().resetRuntime()
+    useAstrorderStore.setState({
+      agents: { [wslAgent.id]: wslAgent },
+      sessions: { [`${wslAgent.id}::${wslSession.id}`]: wslSession },
+      connection: 'connected',
+    })
+
+    vi.spyOn(api, 'getOpenSessions').mockResolvedValue({ known_agent_ids: [wslAgent.id], items: [] })
+    vi.spyOn(api, 'getMessages').mockResolvedValue({ items: [], next_cursor: null })
+    vi.spyOn(api, 'getCommands').mockResolvedValue({ items: [] })
+    vi.spyOn(api, 'getTasks').mockResolvedValue({ items: [] })
+    vi.spyOn(api, 'getSessionModel').mockResolvedValue({ provider: 'antigravity', model: 'gemini-4', label: 'gemini-4' } as never)
+    vi.spyOn(api, 'getSessionUsage').mockResolvedValue({ context_available: false, context_window: 0, last_input_tokens: 0 } as never)
+
+    let saved = [
+      { id: 'acc-1', name: 'anixitesu' },
+      { id: 'acc-2', name: 'guojuzi1994' },
+    ]
+    vi.spyOn(agyAccountsApi, 'targets').mockResolvedValue({ items: [{ id: 'wsl', name: 'AGY · WSL' }] })
+    vi.spyOn(agyAccountsApi, 'accounts').mockImplementation(async () => ({ items: [...saved] }))
+    vi.spyOn(agyAccountsApi, 'targetState').mockResolvedValue({
+      current_account_id: 'acc-1',
+      quota_supported: true,
+      isolated_quota_supported: true,
+      quota_paused: false,
+      quota_current_only: true,
+    })
+    const quotaSpy = vi.spyOn(agyAccountsApi, 'quota').mockResolvedValue({
+      as_of: '2026-12-21T02:40:00Z',
+      plan: 'Google AI Ultra',
+      groups: [{ name: 'Gemini Models', buckets: [{ id: '5h', name: '5 小时', window: '5h', remaining_fraction: 0.71 }] }],
+    })
+    const deleteSpy = vi.spyOn(agyAccountsApi, 'deleteAccount').mockImplementation(async id => {
+      saved = saved.filter(item => item.id !== id)
+      return { deleted: true, account_id: id }
+    })
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    clients.push(client)
+
+    render(
+      <MantineProvider>
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={[`/mobile/chat/${wslSession.id}?agent_id=${wslAgent.id}`]}>
+            <MobileWorkspace />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </MantineProvider>,
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: '应用设置' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '账号切换' }))
+
+    const sheet = (await screen.findByRole('dialog', { name: '账号切换' })) as HTMLElement
+    const list = await within(sheet).findByRole('list', { name: 'AGY 账号列表' })
+    const refreshInactive = await within(list).findByRole('button', { name: '刷新 guojuzi1994 的额度' })
+    fireEvent.click(refreshInactive)
+    expect(await within(list).findByText('71%')).toBeVisible()
+    expect(quotaSpy.mock.calls.map(([env, id, , opts]) => [env, id, opts])).toEqual([
+      ['wsl', 'acc-2', { fresh: true, manual: true }],
+    ])
+
+    fireEvent.click(within(list).getByRole('button', { name: '删除 guojuzi1994' }))
+    fireEvent.click(await screen.findByRole('button', { name: '确认删除' }))
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith('acc-2'))
+    await waitFor(() => expect(within(list).queryByText('guojuzi1994')).not.toBeInTheDocument())
+  })
 })

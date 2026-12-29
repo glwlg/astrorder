@@ -1,0 +1,44 @@
+/* Shell-less embedded mode (?embed=1) for hosting Astrorder React/ESM plugin
+ * pages inside MyGo's on-demand WebView2 / WASM RoutePluginPage with zero
+ * duplicate DesktopTitleBar, AppHeader, NavRail, or Sidebar chrome. */
+
+html.is-embed-mode {
+  --astr-desktop-titlebar-height: 0px !important;
+}
+
+.embed-shell-main {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100dvh;
+  max-height: 100dvh;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--astr-bg);
+  color: var(--astr-text);
+  box-sizing: border-box;
+}
+
+.embed-shell-main > * {
+  min-height: 0;
+}
+
+.embed-shell-main > :not(.route-page) {
+  flex: 1 1 0;
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.embed-shell-main > .route-page {
+  height: 100dvh;
+}
+
+/* Web Sentinel normally adds top padding to clear the web AttentionIsland;
+ * in embed mode the host shell owns AttentionIsland so keep top spacing crisp. */
+.embed-shell-main .ws-page {
+  padding-top: 24px;
+}
