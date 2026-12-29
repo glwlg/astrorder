@@ -156,6 +156,7 @@ export function createEmptyScrapeTask(partial?: Partial<ScrapeTask>): ScrapeTask
     id: `scrape_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     name: '网页结构化采集任务',
     urlPattern: '',
+    targetUrl: '',
     mode: 'list',
     itemSelector: '',
     fields: [],
@@ -182,6 +183,118 @@ export function createEmptyScrapeTask(partial?: Partial<ScrapeTask>): ScrapeTask
     updatedAt: now,
     ...partial,
   }
+}
+
+export function resolveTaskTargetUrl(task: Pick<ScrapeTask, 'targetUrl' | 'urlPattern'>): string {
+  const direct = (task.targetUrl || '').trim()
+  if (/^https?:\/\//i.test(direct)) return direct
+  const pat = (task.urlPattern || '').trim()
+  if (/^https?:\/\//i.test(pat) && !pat.includes('*')) return pat
+  return ''
+}
+
+export function cloneScrapeTask(
+  task: ScrapeTask,
+  existingNames: string[] = [],
+): ScrapeTask {
+  const now = new Date().toISOString()
+  const baseName = (task.name || '采集方案').replace(/\s*\(副本(?:\s*\d+)?\)\s*$/, '').trim() || '采集方案'
+  const existingSet = new Set(existingNames.map((n) => n.trim()))
+  let nextName = `${baseName} (副本)`
+  let idx = 2
+  while (existingSet.has(nextName)) {
+    nextName = `${baseName} (副本 ${idx++})`
+  }
+  const suffix = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`
+  const deepCopy: ScrapeTask = JSON.parse(JSON.stringify(task)) as ScrapeTask
+  return {
+    ...deepCopy,
+    id: `scrape_${suffix}`,
+    name: nextName,
+    fields: (deepCopy.fields || []).map((f, i) => ({ ...f, id: `fld_${suffix}_${i}` })),
+    inputParams: (deepCopy.inputParams || []).map((p, i) => ({ ...p, id: `prm_${suffix}_${i}` })),
+    preSteps: (deepCopy.preSteps || []).map((s, i) => ({ ...s, id: `stp_${suffix}_${i}` })),
+    ...(deepCopy.detailEnrich
+      ? {
+          detailEnrich: {
+            ...deepCopy.detailEnrich,
+            fields: (deepCopy.detailEnrich.fields || []).map((f, i) => ({ ...f, id: `dfld_${suffix}_${i}` })),
+            drawerPreSteps: (deepCopy.detailEnrich.drawerPreSteps || []).map((s, i) => ({
+              ...s,
+              id: `dstp_${suffix}_${i}`,
+            })),
+          },
+        }
+      : {}),
+    createdAt: now,
+    updatedAt: now,
+  }
+}
+
+export function buildAgentSchedulePrompt(
+  task: ScrapeTask,
+  currentParams?: Record<string, string>,
+): string {
+  const targetUrl = resolveTaskTargetUrl(task)
+  const resolved = resolveRuntimeParams(task, currentParams)
+  const paramDefs = (task.inputParams || []).filter((p) => (p.key || '').trim())
+
+  const lines: string[] = [
+    `请使用星序网页哨兵执行已保存的采集方案「${task.name}」（task_id: ${task.id}）完成今日数据采集与分析：`,
+  ]
+  if (targetUrl) {
+    lines.push(`- 目标页面：${targetUrl}（执行时自动新建标签页并在采集完成后关闭）`)
+  }
+  lines.push(`- 导出规则：每一组入参单独执行一次采集，导出为一份独立的 CSV 文件保存到今日目录（如 ./exports/<今日日期>/），不要把多组入参混在一个文件里。`)
+
+  if (paramDefs.length > 0) {
+    const headerLabels = paramDefs.map((p) => `${p.label || p.key} (${p.key})`)
+    const row1 = paramDefs.map((p) => resolved[p.key.trim()] || p.defaultValue || `<填写${p.label || p.key}>`)
+    const row2 = paramDefs.map((p, idx) =>
+      idx === paramDefs.length - 1 ? `<填写第2个${p.label || p.key}>` : row1[idx],
+    )
+    lines.push('')
+    lines.push('### 待采集入参清单（按需增删修改以下行，每行对应一个独立 CSV 文件）')
+    lines.push(`| # | ${headerLabels.join(' | ')} |`)
+    lines.push(`| --- | ${paramDefs.map(() => '---').join(' | ')} |`)
+    lines.push(`| 1 | ${row1.join(' | ')} |`)
+    lines.push(`| 2 | ${row2.join(' | ')} |`)
+
+    const exampleParamsObj: Record<string, string> = {}
+    for (const p of paramDefs) {
+      const k = p.key.trim()
+      exampleParamsObj[k] = resolved[k] || p.defaultValue || `<${k}>`
+    }
+    const samplePayload = JSON.stringify({
+      task_id: task.id,
+      open_new_tab: true,
+      output_dir: './exports/<今日日期>',
+      params: exampleParamsObj,
+    })
+    lines.push('')
+    lines.push('### 执行方式')
+    lines.push('1. 按上表逐行串行调用以下命令（每行一组 `params`，自动产出一份对应 CSV 文件，返回结果中的 `csv_path` 即为该组入参导出的完整 CSV 路径）：')
+    lines.push('```bash')
+    lines.push(`aoa ext call web-sentinel remote_scrape --json '${samplePayload}'`)
+    lines.push('```')
+    lines.push('2. 若某组入参提示登录态过期或验证码拦截，请记录失败项并提醒我处理，其余已成功导出的文件正常保留。')
+    lines.push('3. 全部采集完成后，依次读取每次返回的 `csv_path` 对应 CSV 文件，输出清晰的数据汇总表、核心指标变化与异常波动分析，并列出各导出文件路径。')
+  } else {
+    const samplePayload = JSON.stringify({
+      task_id: task.id,
+      open_new_tab: true,
+      output_dir: './exports/<今日日期>',
+    })
+    lines.push('')
+    lines.push('### 执行方式')
+    lines.push('1. 调用以下命令执行采集并导出 CSV 文件：')
+    lines.push('```bash')
+    lines.push(`aoa ext call web-sentinel remote_scrape --json '${samplePayload}'`)
+    lines.push('```')
+    lines.push('2. 读取导出的完整 CSV 文件，输出结构化汇总表、关键趋势分析与异常项提醒。')
+  }
+
+  return lines.join('\n')
 }
 
 export function extractCleanPrice(raw: string): string {
@@ -290,6 +403,7 @@ export const SCRAPE_PRESETS: ScrapePreset[] = [
       createEmptyScrapeTask({
         name: activeTitle ? `${activeTitle.slice(0, 16)} 商品采集` : '电商商品列表采集',
         urlPattern: activeUrl ? activeUrl.split('#')[0] : '',
+        targetUrl: activeUrl ? activeUrl.split('#')[0] : '',
         mode: 'list',
         paginationMode: 'click_next',
         maxPages: 5,
@@ -312,6 +426,7 @@ export const SCRAPE_PRESETS: ScrapePreset[] = [
       createEmptyScrapeTask({
         name: activeTitle ? `${activeTitle.slice(0, 18)} 采集` : '表格翻页采集',
         urlPattern: activeUrl ? activeUrl.split('#')[0] : '',
+        targetUrl: activeUrl ? activeUrl.split('#')[0] : '',
         mode: 'list',
         paginationMode: 'click_next',
         maxPages: 10,
@@ -364,6 +479,7 @@ export const SCRAPE_PRESETS: ScrapePreset[] = [
       createEmptyScrapeTask({
         name: activeTitle ? `${activeTitle.slice(0, 14)} 抽屉明细采集` : '抽屉明细表格采集',
         urlPattern: activeUrl ? activeUrl.split('#')[0] : '',
+        targetUrl: activeUrl ? activeUrl.split('#')[0] : '',
         mode: 'list',
         paginationMode: 'click_next',
         maxPages: 5,

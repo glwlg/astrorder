@@ -137,6 +137,11 @@ func (s *Service) Manifest() pluginhost.Manifest {
 					Summary:  "List open browser tabs reported by the user's connected Chrome/Edge Web Sentinel extension.",
 				},
 				{
+					ID:       "list_tasks",
+					CLIAlias: []string{"sentinel", "tasks"},
+					Summary:  "List saved parameterized scrape tasks (with task IDs, target URLs, and runtime input parameter definitions) configured in Web Sentinel.",
+				},
+				{
 					ID:       "sniff_tab",
 					CLIAlias: []string{"sentinel", "sniff"},
 					Summary:  "Ask the connected Chrome/Edge browser extension to inspect the active (or specified) tab and return detected tables, product card grids, pagination buttons, and recorded JSON APIs.",
@@ -147,17 +152,24 @@ func (s *Service) Manifest() pluginhost.Manifest {
 				{
 					ID:       "remote_scrape",
 					CLIAlias: []string{"sentinel", "scrape"},
-					Summary:  "Remotely command the user's logged-in Chrome/Edge Web Sentinel extension to auto-configure (via AI goal) or execute a multi-page structured scrape and return the harvested rows directly.",
+					Summary:  "Remotely command the user's logged-in Chrome/Edge Web Sentinel extension to run a saved parameterized scrape task (auto-opening a fresh tab and exporting one CSV file per parameter set) or an ad-hoc AI scrape.",
 					InputSchema: map[string]any{
-						"goal":        "plain-language scraping goal (e.g. '抓取前5页商品标题、价格、销量和店铺')",
-						"task_id":     "optional saved scrape task ID to execute directly (supports pre-configured inputParams, preSteps & drawer table extraction)",
-						"task_name":   "optional saved scrape task name to execute directly",
-						"params":      "optional key-value map of runtime input parameters injected into preSteps / API templates (e.g. {\"shop\":\"Lakora Garden\",\"region\":\"欧区\",\"spu_id\":\"9957673282\"})",
-						"tab_id":      "optional target browser tab ID (defaults to active tab)",
-						"max_pages":   "optional max pages to paginate (default 5)",
-						"max_items":   "optional max rows (default 200)",
-						"auto_clean":  "optional boolean to run AI dirty-data column splitting after scraping",
-						"track_price": "optional boolean to also record harvested prices into historical trend tracker",
+						"goal":            "plain-language scraping goal (for ad-hoc mode when task_id/task_name is omitted)",
+						"task_id":         "optional saved scrape task ID to execute directly (supports inputParams, preSteps & drawer table extraction)",
+						"task_name":       "optional saved scrape task name to execute directly",
+						"params":          "optional key-value map of runtime input parameters injected into preSteps / API templates (e.g. {\"shop\":\"Lakora Garden\",\"region\":\"欧区\",\"spu_id\":\"9957673282\"})",
+						"target_url":      "optional override URL to open for this scrape run",
+						"open_new_tab":    "optional boolean (default true when task has target_url and tab_id is omitted): open a clean dedicated tab and auto-close after scraping",
+						"keep_tab":        "optional boolean (default false): keep the temporary tab open after scraping finishes",
+						"output_dir":      "optional directory to save this run's dedicated UTF-8 BOM CSV file (one parameter set -> one file)",
+						"output_path":     "optional explicit CSV file path for this run's exported file",
+						"return_all_rows": "optional boolean (default false): inline all rows instead of 50-row preview (full dataset is always saved to csv_path)",
+						"timeout_sec":     "optional timeout in seconds (default 180, max 600)",
+						"tab_id":          "optional target browser tab ID (overrides open_new_tab)",
+						"max_pages":       "optional max pages to paginate (default from task or 5)",
+						"max_items":       "optional max rows (default from task or 200)",
+						"auto_clean":      "optional boolean to run AI dirty-data column splitting after scraping",
+						"track_price":     "optional boolean to also record harvested prices into historical trend tracker",
 					},
 				},
 				{
@@ -252,6 +264,9 @@ func (s *Service) InvokeCapability(ctx context.Context, capID string, payload ma
 			"tabs":      cachedTabs,
 		}, nil
 
+	case "list_tasks":
+		return s.ListSavedScrapeTasks(ctx)
+
 	case "sniff_tab":
 		res, err := s.DispatchRemoteCommand(ctx, "sniff_page", payload, 25*time.Second)
 		if err != nil {
@@ -263,13 +278,38 @@ func (s *Service) InvokeCapability(ctx context.Context, capID string, payload ma
 		return res.Data, nil
 
 	case "remote_scrape":
-		res, err := s.DispatchRemoteCommand(ctx, "run_scrape", payload, 120*time.Second)
+		scrapeTimeout := 180 * time.Second
+		if payload != nil {
+			if rawSec, ok := payload["timeout_sec"]; ok {
+				sec := 0
+				switch v := rawSec.(type) {
+				case float64:
+					sec = int(v)
+				case int:
+					sec = v
+				case string:
+					if parsed, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+						sec = parsed
+					}
+				}
+				if sec > 0 {
+					if sec < 15 {
+						sec = 15
+					} else if sec > 600 {
+						sec = 600
+					}
+					scrapeTimeout = time.Duration(sec) * time.Second
+				}
+			}
+		}
+		res, err := s.DispatchRemoteCommand(ctx, "run_scrape", payload, scrapeTimeout)
 		if err != nil {
 			return nil, err
 		}
 		if !res.OK {
 			return nil, errors.New(nonEmpty(res.Error, "远程浏览器采集失败"))
 		}
+		s.exportRemoteScrapeResult(ctx, payload, res.Data)
 		return res.Data, nil
 
 	case "price_history":

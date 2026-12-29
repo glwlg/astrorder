@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { detectPaginationParam } from '../shared/api_replay'
 import { ingestPriceSeries, requestAIClean, requestAIPlan, sendEventToAstrorder } from '../shared/client'
 import {
+  buildAgentSchedulePrompt,
+  cloneScrapeTask,
   createEmptyActionStep,
   createEmptyInputParam,
   createEmptyScrapeField,
@@ -10,6 +12,7 @@ import {
   formatRowsAsJSON,
   formatRowsAsMarkdown,
   resolveRuntimeParams,
+  resolveTaskTargetUrl,
   SCRAPE_PRESETS,
 } from '../shared/scrape'
 import {
@@ -699,6 +702,7 @@ export function ScrapePanel({
       const task = createEmptyScrapeTask({
         name: plan.task_name || plan.name || `${sniff.pageTitle.slice(0, 16)} 采集`,
         urlPattern: sniff.pageUrl.split('#')[0],
+        targetUrl: sniff.pageUrl.split('#')[0],
         mode: plan.mode === 'single' ? 'single' : 'list',
         itemSelector: plan.item_selector,
         fields: (plan.fields || []).map((f) =>
@@ -797,6 +801,7 @@ export function ScrapePanel({
     const task = createEmptyScrapeTask({
       name: `${sniffResult.pageTitle.slice(0, 16)} · ${cand.kind === 'ecommerce_grid' ? '商品采集' : '列表采集'}`,
       urlPattern: sniffResult.pageUrl.split('#')[0],
+      targetUrl: sniffResult.pageUrl.split('#')[0],
       mode: 'list',
       itemSelector: cand.itemSelector,
       fields: cand.fields.map((f) =>
@@ -903,6 +908,7 @@ export function ScrapePanel({
       createEmptyScrapeTask({
         name: title,
         urlPattern: url.split('#')[0],
+        targetUrl: url.split('#')[0],
         mode,
         paginationMode: mode === 'list' ? 'click_next' : 'none',
         ...preferredAgentDefaults(),
@@ -911,15 +917,57 @@ export function ScrapePanel({
   }
 
   const handleSaveTask = async (task: ScrapeTask): Promise<ScrapeTask> => {
+    const cleanTargetUrl = (task.targetUrl || '').trim() || resolveTaskTargetUrl(task)
     const cleaned: ScrapeTask = {
       ...task,
       name: task.name.trim() || '未命名采集任务',
+      targetUrl: cleanTargetUrl,
+      urlPattern: task.urlPattern.trim() || cleanTargetUrl,
       fields: task.fields.filter((f) => f.name.trim()),
     }
     const next = await upsertScrapeTask(cleaned)
     setTasks(next)
     onFlash('ok', `已保存采集方案「${cleaned.name}」`)
     return cleaned
+  }
+
+  const handleDuplicateTask = async (task: ScrapeTask) => {
+    const copy = cloneScrapeTask(
+      task,
+      tasks.map((x) => x.name),
+    )
+    const next = await upsertScrapeTask(copy)
+    setTasks(next)
+    onFlash('ok', `已复制采集方案「${copy.name}」`)
+  }
+
+  const handleCopyAgentPrompt = async (task: ScrapeTask) => {
+    const prompt = buildAgentSchedulePrompt(task, collectTaskRuntimeParams(task))
+    try {
+      await navigator.clipboard.writeText(prompt)
+      onFlash('ok', '已复制 Agent / 定时任务提示词（粘贴到星序定时任务后修改入参列表即可每天自动跑）')
+    } catch {
+      onFlash('err', '复制失败，请检查浏览器剪贴板权限')
+    }
+  }
+
+  const handleFillCurrentTabUrl = async () => {
+    const tab = await queryActiveHttpTab()
+    if (!tab?.url) {
+      onFlash('err', '请先切到目标网页（http/https）')
+      return
+    }
+    const cleanUrl = tab.url.split('#')[0]
+    setEditing((prev) =>
+      prev
+        ? {
+            ...prev,
+            targetUrl: cleanUrl,
+            urlPattern: prev.paginationMode === 'all_matching_tabs' ? prev.urlPattern || cleanUrl : cleanUrl,
+          }
+        : prev,
+    )
+    onFlash('ok', `已绑定目标网页：${cleanUrl}`)
   }
 
   const getTaskParamValue = (task: ScrapeTask, param: ScrapeInputParam): string => {
@@ -1545,6 +1593,34 @@ export function ScrapePanel({
                 onChange={(e) => setEditing({ ...editing, name: e.target.value })}
                 placeholder="例如：商品价格采集 / 工单台账采集"
               />
+            </div>
+
+            <div className="sp-field">
+              <label className="sp-label">目标网页 URL（Agent 定时执行时自动新建标签页打开此地址）</label>
+              <div className="sp-row">
+                <input
+                  className="sp-input"
+                  style={{ flex: 1 }}
+                  value={editing.targetUrl ?? resolveTaskTargetUrl(editing)}
+                  onChange={(e) => {
+                    const val = e.target.value
+                    setEditing({
+                      ...editing,
+                      targetUrl: val,
+                      ...(editing.paginationMode !== 'all_matching_tabs' ? { urlPattern: val } : {}),
+                    })
+                  }}
+                  placeholder="https://agentseller-eu.temu.com/main/flux-analysis"
+                />
+                <button
+                  type="button"
+                  className="sp-btn sm"
+                  title="读取左侧当前活动标签页地址"
+                  onClick={() => void handleFillCurrentTabUrl()}
+                >
+                  读当前页
+                </button>
+              </div>
             </div>
 
             <div className="sp-field">
@@ -3075,6 +3151,17 @@ export function ScrapePanel({
                   保存方案
                 </button>
               </div>
+              <button
+                type="button"
+                className="sp-btn ghost full sm"
+                onClick={async () => {
+                  const saved = await handleSaveTask(editing)
+                  setEditing(saved)
+                  await handleCopyAgentPrompt(saved)
+                }}
+              >
+                <CopyIcon size={11} /> 保存并复制 Agent / 定时任务提示词
+              </button>
             </div>
           </div>
         </>
@@ -3128,7 +3215,9 @@ export function ScrapePanel({
                   <span className="sp-count-box">{tasks.length}</span>
                 </div>
               </div>
-              {tasks.map((t) => (
+              {tasks.map((t) => {
+                const boundUrl = resolveTaskTargetUrl(t)
+                return (
                 <article key={t.id} className="sp-rule-card">
                   <div className="sp-rule-head">
                     <span className="sp-rule-name">{t.name}</span>
@@ -3154,6 +3243,15 @@ export function ScrapePanel({
                         : ''}
                     </span>
                   </div>
+                  <div
+                    className="sp-rule-meta"
+                    style={{ fontSize: 11, color: boundUrl ? 'var(--muted)' : 'var(--amber)' }}
+                    title={boundUrl || '未绑定目标网页 URL'}
+                  >
+                    {boundUrl
+                      ? `页面：${boundUrl.replace(/^https?:\/\//i, '')}`
+                      : '⚠ 未绑定目标 URL（点「编辑」补充后，定时任务可自动新建标签页执行）'}
+                  </div>
                   {renderRuntimeParamsForm(t)}
                   <div className="sp-rule-foot">
                     <button
@@ -3164,7 +3262,7 @@ export function ScrapePanel({
                     >
                       <PlayIcon size={10} /> 采集并投递
                     </button>
-                    <div className="sp-row" style={{ gap: 8 }}>
+                    <div className="sp-row" style={{ gap: 6 }}>
                       <button
                         type="button"
                         className="sp-flat-act"
@@ -3178,6 +3276,14 @@ export function ScrapePanel({
                       </button>
                       <button
                         type="button"
+                        className="sp-flat-act"
+                        title="复制此采集方案为新副本"
+                        onClick={() => void handleDuplicateTask(t)}
+                      >
+                        复制
+                      </button>
+                      <button
+                        type="button"
                         className="sp-flat-act is-danger"
                         onClick={async () => {
                           setTasks(await deleteScrapeTask(t.id))
@@ -3188,8 +3294,18 @@ export function ScrapePanel({
                       </button>
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    className="sp-btn ghost full sm"
+                    style={{ marginTop: 2, fontSize: 11.5 }}
+                    title="复制带入参清单与 aoa 命令的提示词，直接粘贴到星序定时任务即可每天自动采集并分析"
+                    onClick={() => void handleCopyAgentPrompt(t)}
+                  >
+                    <CopyIcon size={11} /> 复制 Agent / 定时任务提示词
+                  </button>
                 </article>
-              ))}
+                )
+              })}
             </>
           )}
         </>

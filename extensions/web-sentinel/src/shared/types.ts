@@ -631,6 +631,7 @@ export interface ScrapeTask {
   id: string
   name: string
   urlPattern: string
+  targetUrl?: string
   mode: ScrapeMode
   itemSelector: string
   fields: ScrapeField[]
@@ -770,7 +771,7 @@ export interface SeriesIngestResponse {
 
 export interface RemoteCommand {
   id: string
-  action: 'list_tabs' | 'sniff_page' | 'run_scrape' | 'execute_action'
+  action: 'list_tabs' | 'list_scrape_tasks' | 'sniff_page' | 'run_scrape' | 'execute_action'
   payload?: Record<string, unknown>
   created_at: string
   expires_at?: string

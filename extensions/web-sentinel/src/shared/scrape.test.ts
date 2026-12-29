@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
   attachRuntimeParamsToRows,
+  buildAgentSchedulePrompt,
   buildScrapeDeliveryPayload,
+  cloneScrapeTask,
   collectColumns,
   createEmptyInputParam,
   createEmptyScrapeTask,
@@ -14,6 +16,7 @@ import {
   pickBestImageUrl,
   redactScrapeRows,
   resolveRuntimeParams,
+  resolveTaskTargetUrl,
 } from './scrape'
 
 describe('Web Sentinel Multi-Page Scraper Engine', () => {
@@ -154,5 +157,40 @@ describe('Web Sentinel Multi-Page Scraper Engine', () => {
     expect(nested).toHaveLength(2)
     expect(nested[0].明细行数).toBe('2')
     expect(JSON.parse(nested[0].流量明细)).toHaveLength(2)
+  })
+
+  it('clones scrape tasks deeply with deduplicated copy names and generates Agent schedule prompts', () => {
+    const orig = createEmptyScrapeTask({
+      id: 'scrape_temu_1',
+      name: '商品流量 抽屉明细采集',
+      urlPattern: 'https://agentseller-eu.temu.com/main/flux-analysis',
+      targetUrl: 'https://agentseller-eu.temu.com/main/flux-analysis',
+      inputParams: [
+        createEmptyInputParam({ key: 'shop', label: '店铺', defaultValue: 'Lakora Garden' }),
+        createEmptyInputParam({ key: 'region', label: '区域/站点', defaultValue: '欧区' }),
+        createEmptyInputParam({ key: 'spu_id', label: 'SPU ID', defaultValue: '9957673282' }),
+      ],
+    })
+
+    expect(resolveTaskTargetUrl(orig)).toBe('https://agentseller-eu.temu.com/main/flux-analysis')
+    expect(resolveTaskTargetUrl({ urlPattern: 'https://example.com/*', targetUrl: '' })).toBe('')
+
+    const copy1 = cloneScrapeTask(orig, [orig.name])
+    expect(copy1.id).not.toBe(orig.id)
+    expect(copy1.name).toBe('商品流量 抽屉明细采集 (副本)')
+    copy1.inputParams![0].defaultValue = 'Other Shop'
+    expect(orig.inputParams![0].defaultValue).toBe('Lakora Garden')
+
+    const copy2 = cloneScrapeTask(orig, [orig.name, copy1.name])
+    expect(copy2.name).toBe('商品流量 抽屉明细采集 (副本 2)')
+
+    const prompt = buildAgentSchedulePrompt(orig, { spu_id: '8888888888' })
+    expect(prompt).toContain('task_id: scrape_temu_1')
+    expect(prompt).toContain('https://agentseller-eu.temu.com/main/flux-analysis')
+    expect(prompt).toContain('Lakora Garden')
+    expect(prompt).toContain('8888888888')
+    expect(prompt).toContain('aoa ext call web-sentinel remote_scrape')
+    expect(prompt).toContain('"open_new_tab":true')
+    expect(prompt).toContain('csv_path')
   })
 })

@@ -93,6 +93,7 @@ import {
   mergeScrapeRows,
   redactScrapeRows,
   resolveRuntimeParams,
+  resolveTaskTargetUrl,
 } from '../shared/scrape'
 import {
   appendLog,
@@ -103,6 +104,7 @@ import {
   getRules,
   getRuleStates,
   getScrapeCheckpoint,
+  getScrapeProgress,
   getScrapeTasks,
   getSettings,
   getUnreadBadge,
@@ -5758,6 +5760,28 @@ async function executeRemoteCommand(
       return
     }
 
+    if (cmd.action === 'list_scrape_tasks') {
+      const savedTasks = await getScrapeTasks()
+      const tasks = savedTasks.map((t) => ({
+        id: t.id,
+        name: t.name,
+        target_url: resolveTaskTargetUrl(t),
+        url_pattern: t.urlPattern || '',
+        mode: t.mode,
+        pagination_mode: t.paginationMode,
+        has_detail_table: Boolean(t.detailEnrich?.enabled && t.detailEnrich.detailTable?.enabled),
+        input_params: (t.inputParams || []).map((p) => ({
+          key: p.key,
+          label: p.label,
+          default_value: p.defaultValue,
+          ...(p.options && p.options.length > 0 ? { options: p.options } : {}),
+        })),
+        updated_at: t.updatedAt,
+      }))
+      await sendResult({ ok: true, data: { tasks } })
+      return
+    }
+
     if (cmd.action === 'sniff_page') {
       const tab = await resolveRemoteTargetTab(cmd.payload?.tab_id)
       if (!tab?.id) {
@@ -5793,13 +5817,6 @@ async function executeRemoteCommand(
     }
 
     if (cmd.action === 'run_scrape') {
-      const tab = await resolveRemoteTargetTab(cmd.payload?.tab_id)
-      if (!tab?.id || !tab.url) {
-        await sendResult({ ok: false, error: '未找到可采集的 http/https 标签页' })
-        return
-      }
-      await ensureContentScriptOnTab(tab.id)
-
       const rawParams = cmd.payload?.params
       const runtimeParams: Record<string, string> = {}
       if (rawParams && typeof rawParams === 'object' && !Array.isArray(rawParams)) {
@@ -5810,13 +5827,10 @@ async function executeRemoteCommand(
         }
       }
 
-      // Allow invoking a saved parameterized scrape task directly by task_id or task_name!
+      // Resolve saved scrape task first so we know its bound targetUrl before opening/selecting a tab!
       const reqTaskId = String(cmd.payload?.task_id || '').trim()
       const reqTaskName = String(cmd.payload?.task_name || '').trim()
-      let task: ScrapeTask | undefined
-      let planExplanation = ''
-      const goal = String(cmd.payload?.goal || '提取页面列表结构化数据').trim()
-
+      let savedTask: ScrapeTask | undefined
       if (reqTaskId || reqTaskName) {
         const savedTasks = await getScrapeTasks()
         const found = savedTasks.find(
@@ -5831,139 +5845,227 @@ async function executeRemoteCommand(
           })
           return
         }
-        task = { ...found }
-        planExplanation = `使用已保存采集方案「${found.name}」执行`
-      } else {
-        const sniffResp = (await chrome.tabs.sendMessage(tab.id, { type: 'SENTINEL_SNIFF_PAGE' })) as {
-          ok?: boolean
-          sniff?: PageSniffResult
-        } | undefined
-        const sniff = sniffResp?.sniff
-        if (!sniff) {
-          await sendResult({ ok: false, error: '无法嗅探目标页面结构' })
+        savedTask = { ...found }
+      }
+
+      const explicitTabId = cmd.payload?.tab_id
+      const hasExplicitTab =
+        explicitTabId !== undefined && explicitTabId !== null && Number.isInteger(Number(explicitTabId)) && Number(explicitTabId) > 0
+      const boundTargetUrl =
+        String(cmd.payload?.target_url || '').trim() || (savedTask ? resolveTaskTargetUrl(savedTask) : '')
+      const shouldOpenNewTab =
+        !hasExplicitTab &&
+        /^https?:\/\//i.test(boundTargetUrl) &&
+        cmd.payload?.open_new_tab !== false &&
+        cmd.payload?.reuse_tab !== true
+
+      let tab: chrome.tabs.Tab | undefined
+      let createdTempTab = false
+      let keepTempTab = Boolean(cmd.payload?.keep_tab)
+
+      try {
+        if (hasExplicitTab) {
+          tab = await resolveRemoteTargetTab(explicitTabId)
+        } else if (shouldOpenNewTab) {
+          reportProgress('opening_tab', `正在新建标签页打开 ${boundTargetUrl}…`)
+          const created = await createManagedTab({ url: boundTargetUrl, active: false })
+          if (created.id !== undefined) {
+            createdTempTab = true
+            tab = (await waitForNavigatedTabReady(created.id, 22_000)) || created
+            // Allow SPA frameworks (React/Vue) to hydrate initial filters & table shell
+            await new Promise((r) => setTimeout(r, 1800))
+          }
+        } else if (savedTask && (savedTask.urlPattern || boundTargetUrl)) {
+          const allTabs = await chrome.tabs.query({})
+          const matchPat = (savedTask.urlPattern || boundTargetUrl).trim()
+          const existing = allTabs.find(
+            (t) => t.id !== undefined && t.url && /^https?:\/\//i.test(t.url) && matchesUrlPattern(t.url, matchPat),
+          )
+          if (existing?.id !== undefined) {
+            tab = existing
+            if (existing.discarded) {
+              await reloadTabAndWait(existing.id, 16_000).catch(() => {})
+              await new Promise((r) => setTimeout(r, 1200))
+              tab = (await chrome.tabs.get(existing.id).catch(() => existing)) || existing
+            }
+          } else if (/^https?:\/\//i.test(boundTargetUrl)) {
+            reportProgress('opening_tab', `未发现已打开页面，正在新建标签页打开 ${boundTargetUrl}…`)
+            const created = await createManagedTab({ url: boundTargetUrl, active: false })
+            if (created.id !== undefined) {
+              createdTempTab = true
+              tab = (await waitForNavigatedTabReady(created.id, 22_000)) || created
+              await new Promise((r) => setTimeout(r, 1800))
+            }
+          }
+        }
+        if (!tab) {
+          tab = await resolveRemoteTargetTab(explicitTabId)
+        }
+        if (!tab?.id || !tab.url) {
+          await sendResult({ ok: false, error: '未找到可采集的 http/https 标签页（请在采集方案中配置目标网页 URL 或打开目标页）' })
           return
         }
 
-        const plan = await requestAIPlan(settings, { goal, mode: 'scrape', sniff })
-        planExplanation = plan.explanation || ''
-        task = createEmptyScrapeTask({
-          urlPattern: tab.url.split('#')[0],
-          name: plan.task_name || plan.name || tab.title || '远程采集',
-        })
-        task.itemSelector = plan.item_selector
-        task.fields = (plan.fields || []).map((f, idx) => ({
-          id: `rf_${idx}_${Date.now().toString(36)}`,
-          name: f.name,
-          selector: f.selector,
-          extractType: f.extract_type || 'text',
-        }))
-        if (plan.detail_enrich?.enabled) {
-          task.detailEnrich = {
-            enabled: true,
-            mode: plan.detail_enrich.mode || (plan.detail_enrich.link_column ? 'tab' : 'click_row'),
-            linkColumn: plan.detail_enrich.link_column || '',
-            clickTargetSelector: plan.detail_enrich.click_target_selector || '',
-            clickTargetText: plan.detail_enrich.click_target_text || '',
-            autoExtractBody: plan.detail_enrich.auto_extract_body !== false,
-            maxDetails: plan.detail_enrich.max_details || 20,
-            delayMs: plan.detail_enrich.delay_ms || 650,
-            ...(plan.detail_enrich.detail_table?.enabled
-              ? {
-                  detailTable: {
-                    enabled: true,
-                    tableSelector: plan.detail_enrich.detail_table.table_selector || '',
-                    expandRows: plan.detail_enrich.detail_table.expand_rows !== false,
-                    columnPrefix: plan.detail_enrich.detail_table.column_prefix || '',
-                    maxRows: plan.detail_enrich.detail_table.max_rows || 200,
-                    scrollToLoad: true,
-                  },
-                }
-              : {}),
-            fields: (plan.detail_enrich.fields || []).map((df, idx) => ({
-              id: `rdf_${idx}_${Date.now().toString(36)}`,
-              name: df.name,
-              selector: df.selector,
-              extractType: df.extract_type || 'text',
-            })),
+        await ensureContentScriptOnTab(tab.id)
+
+        let task: ScrapeTask
+        let planExplanation = ''
+        const goal = String(cmd.payload?.goal || '提取页面列表结构化数据').trim()
+
+        if (savedTask) {
+          task = savedTask
+          planExplanation = `使用已保存采集方案「${savedTask.name}」执行`
+        } else {
+          const sniffResp = (await chrome.tabs.sendMessage(tab.id, { type: 'SENTINEL_SNIFF_PAGE' })) as {
+            ok?: boolean
+            sniff?: PageSniffResult
+          } | undefined
+          const sniff = sniffResp?.sniff
+          if (!sniff) {
+            await sendResult({ ok: false, error: '无法嗅探目标页面结构' })
+            return
+          }
+
+          const plan = await requestAIPlan(settings, { goal, mode: 'scrape', sniff })
+          planExplanation = plan.explanation || ''
+          task = createEmptyScrapeTask({
+            urlPattern: tab.url.split('#')[0],
+            targetUrl: tab.url.split('#')[0],
+            name: plan.task_name || plan.name || tab.title || '远程采集',
+          })
+          task.itemSelector = plan.item_selector
+          task.fields = (plan.fields || []).map((f, idx) => ({
+            id: `rf_${idx}_${Date.now().toString(36)}`,
+            name: f.name,
+            selector: f.selector,
+            extractType: f.extract_type || 'text',
+          }))
+          if (plan.detail_enrich?.enabled) {
+            task.detailEnrich = {
+              enabled: true,
+              mode: plan.detail_enrich.mode || (plan.detail_enrich.link_column ? 'tab' : 'click_row'),
+              linkColumn: plan.detail_enrich.link_column || '',
+              clickTargetSelector: plan.detail_enrich.click_target_selector || '',
+              clickTargetText: plan.detail_enrich.click_target_text || '',
+              autoExtractBody: plan.detail_enrich.auto_extract_body !== false,
+              maxDetails: plan.detail_enrich.max_details || 20,
+              delayMs: plan.detail_enrich.delay_ms || 650,
+              ...(plan.detail_enrich.detail_table?.enabled
+                ? {
+                    detailTable: {
+                      enabled: true,
+                      tableSelector: plan.detail_enrich.detail_table.table_selector || '',
+                      expandRows: plan.detail_enrich.detail_table.expand_rows !== false,
+                      columnPrefix: plan.detail_enrich.detail_table.column_prefix || '',
+                      maxRows: plan.detail_enrich.detail_table.max_rows || 200,
+                      scrollToLoad: true,
+                    },
+                  }
+                : {}),
+              fields: (plan.detail_enrich.fields || []).map((df, idx) => ({
+                id: `rdf_${idx}_${Date.now().toString(36)}`,
+                name: df.name,
+                selector: df.selector,
+                extractType: df.extract_type || 'text',
+              })),
+            }
+          }
+          task.paginationMode = plan.pagination_mode || 'none'
+          task.nextPageSelector = plan.next_page_selector || ''
+          task.maxPages = plan.max_pages || 5
+        }
+
+        const maxPagesReq = Number(cmd.payload?.max_pages)
+        const maxItemsReq = Number(cmd.payload?.max_items)
+        if (Number.isFinite(maxPagesReq) && maxPagesReq > 0) task.maxPages = Math.min(50, maxPagesReq)
+        if (Number.isFinite(maxItemsReq) && maxItemsReq > 0) task.maxItems = Math.min(10000, maxItemsReq)
+
+        const effectiveParams = resolveRuntimeParams(task, runtimeParams)
+
+        await chrome.tabs
+          .sendMessage(tab.id, {
+            type: 'SENTINEL_PREVIEW_HIGHLIGHT',
+            itemSelector: task.itemSelector,
+            nextSelector: task.nextPageSelector,
+            message: `星序 Agent 正在远程采集：${task.name}`,
+          })
+          .catch(() => {})
+
+        const result = await runScrapeTask(task, false, { targetTabId: tab.id, runtimeParams: effectiveParams })
+        if (!result) {
+          const latestProg = await getScrapeProgress().catch(() => null)
+          await sendResult({
+            ok: false,
+            error: latestProg?.message || '远程采集未返回结果',
+          })
+          return
+        }
+        if (result.stoppedByUser) {
+          // Keep newly opened tab visible/open when paused due to anti-bot verification or auth check
+          keepTempTab = true
+        }
+
+        let finalRows = result.rows
+        let finalCols = result.columns
+        let cleanedSummary = ''
+        if (cmd.payload?.auto_clean && finalRows.length > 0) {
+          try {
+            const cleaned = await requestAIClean(settings, {
+              columns: finalCols,
+              rows: finalRows.slice(0, 150),
+              goal,
+            })
+            if (cleaned.rows?.length) {
+              finalRows = cleaned.rows
+              finalCols = [...finalCols, ...(cleaned.added_columns || [])]
+              cleanedSummary = cleaned.summary || ''
+            }
+          } catch {
+            // keep raw rows if AI clean unavailable
           }
         }
-        task.paginationMode = plan.pagination_mode || 'none'
-        task.nextPageSelector = plan.next_page_selector || ''
-        task.maxPages = plan.max_pages || 5
-      }
 
-      const maxPagesReq = Number(cmd.payload?.max_pages)
-      const maxItemsReq = Number(cmd.payload?.max_items)
-      if (Number.isFinite(maxPagesReq) && maxPagesReq > 0) task.maxPages = Math.min(50, maxPagesReq)
-      if (Number.isFinite(maxItemsReq) && maxItemsReq > 0) task.maxItems = Math.min(5000, maxItemsReq)
+        let seriesIngested = 0
+        let seriesAlerts: unknown[] = []
+        if (cmd.payload?.track_price && finalRows.length > 0) {
+          try {
+            const tracked = await ingestPriceSeries(settings, {
+              sourceRule: task.name,
+              pageUrl: result.pageUrl,
+              rows: finalRows.slice(0, 200),
+            })
+            seriesIngested = tracked.ingested
+            seriesAlerts = tracked.alerts || []
+          } catch {
+            // ignore series errors
+          }
+        }
 
-      await chrome.tabs
-        .sendMessage(tab.id, {
-          type: 'SENTINEL_PREVIEW_HIGHLIGHT',
-          itemSelector: task.itemSelector,
-          nextSelector: task.nextPageSelector,
-          message: `星序 Agent 正在远程采集：${task.name}`,
-        })
-        .catch(() => {})
-
-      const result = await runScrapeTask(task, false, { targetTabId: tab.id, runtimeParams })
-      if (!result) {
-        await sendResult({ ok: false, error: '远程采集未返回结果' })
-        return
-      }
-
-      let finalRows = result.rows
-      let finalCols = result.columns
-      let cleanedSummary = ''
-      if (cmd.payload?.auto_clean && finalRows.length > 0) {
-        try {
-          const cleaned = await requestAIClean(settings, {
+        await sendResult({
+          ok: true,
+          data: {
+            task_id: task.id,
+            task_name: task.name,
+            params: effectiveParams,
+            plan_explanation: planExplanation,
+            page_url: result.pageUrl,
+            page_title: result.pageTitle,
+            pages_scraped: result.pagesScraped,
+            stopped_by_user: Boolean(result.stoppedByUser),
+            opened_new_tab: createdTempTab,
+            row_count: finalRows.length,
             columns: finalCols,
-            rows: finalRows.slice(0, 150),
-            goal,
-          })
-          if (cleaned.rows?.length) {
-            finalRows = cleaned.rows
-            finalCols = [...finalCols, ...(cleaned.added_columns || [])]
-            cleanedSummary = cleaned.summary || ''
-          }
-        } catch {
-          // keep raw rows if AI clean unavailable
+            rows: finalRows.slice(0, 5000),
+            cleaned_summary: cleanedSummary || undefined,
+            series_ingested: seriesIngested || undefined,
+            series_alerts: seriesAlerts.length > 0 ? seriesAlerts : undefined,
+          },
+        })
+      } finally {
+        if (createdTempTab && tab?.id !== undefined && !keepTempTab) {
+          await chrome.tabs.remove(tab.id).catch(() => {})
         }
       }
-
-      let seriesIngested = 0
-      let seriesAlerts: unknown[] = []
-      if (cmd.payload?.track_price && finalRows.length > 0) {
-        try {
-          const tracked = await ingestPriceSeries(settings, {
-            sourceRule: task.name,
-            pageUrl: result.pageUrl,
-            rows: finalRows.slice(0, 200),
-          })
-          seriesIngested = tracked.ingested
-          seriesAlerts = tracked.alerts || []
-        } catch {
-          // ignore series errors
-        }
-      }
-
-      await sendResult({
-        ok: true,
-        data: {
-          task_name: task.name,
-          plan_explanation: planExplanation,
-          page_url: result.pageUrl,
-          page_title: result.pageTitle,
-          pages_scraped: result.pagesScraped,
-          row_count: finalRows.length,
-          columns: finalCols,
-          rows: finalRows.slice(0, 150),
-          cleaned_summary: cleanedSummary || undefined,
-          series_ingested: seriesIngested || undefined,
-          series_alerts: seriesAlerts.length > 0 ? seriesAlerts : undefined,
-        },
-      })
       return
     }
 
