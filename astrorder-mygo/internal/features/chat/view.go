@@ -513,6 +513,7 @@ func (v *View) snapshotPtr() *viewSnapshot {
 		snap.Usage = st.UsageBySession[snap.SessionKey]
 		snap.Composer = st.Composer
 		snap.Composer.Attachments = append([]state.ComposerAttachment(nil), st.Composer.Attachments...)
+		snap.Composer.SessionRefs = append([]state.ComposerSessionRef(nil), st.Composer.SessionRefs...)
 		snap.Composer.ModelChoices = append([]api.ModelChoice(nil), st.Composer.ModelChoices...)
 		snap.Composer.ModelGroups = append([]state.ModelGroup(nil), st.Composer.ModelGroups...)
 		snap.GitStatus = st.Sidecar.GitStatus
@@ -1741,12 +1742,43 @@ func (v *View) loadOlderMessages(snap *viewSnapshot) {
 	}()
 }
 
-// submitComposer sends or enqueues the current composer input and attachments.
+// AddSessionRef adds a quoted session reference chip to the active composer
+// (triggered by dragging a session from Sidebar or choosing "引用到输入框").
+func (v *View) AddSessionRef(ref state.ComposerSessionRef) bool {
+	if v == nil || v.store == nil {
+		return false
+	}
+	added := v.store.AddComposerSessionRef(ref)
+	title := strings.TrimSpace(ref.Title)
+	if title == "" {
+		title = "未命名会话"
+	}
+	v.pendingComposerFocus.Store(true)
+	if added {
+		v.store.PushToast("已引用会话："+title, state.ToastSuccess, 2500*time.Millisecond)
+	} else if ref.Key != "" || (ref.AgentID != "" && ref.ID != "") {
+		v.store.PushToast("该会话已在引用列表中", state.ToastInfo, 2*time.Second)
+	}
+	v.invalidate()
+	return added
+}
+
+// FocusComposer schedules keyboard focus on the composer text input on the next frame.
+func (v *View) FocusComposer() {
+	if v == nil {
+		return
+	}
+	v.pendingComposerFocus.Store(true)
+	v.invalidate()
+}
+
+// submitComposer sends or enqueues the current composer input, attachments, and quoted session refs.
 func (v *View) submitComposer(enqueue bool) {
 	snap := v.snapshot()
-	text := strings.TrimSpace(snap.Composer.Input)
+	rawText := strings.TrimSpace(snap.Composer.Input)
 	atts := snap.Composer.Attachments
-	if text == "" && len(atts) == 0 {
+	refs := snap.Composer.SessionRefs
+	if rawText == "" && len(atts) == 0 && len(refs) == 0 {
 		return
 	}
 	if !snap.HasSession {
@@ -1754,7 +1786,9 @@ func (v *View) submitComposer(enqueue bool) {
 		return
 	}
 
+	text := state.ComposeOutgoingTextWithRefs(rawText, refs)
 	origAtts := append([]state.ComposerAttachment(nil), atts...)
+	origRefs := append([]state.ComposerSessionRef(nil), refs...)
 	attMeta := make([]api.Attachment, 0, len(origAtts))
 	for _, a := range origAtts {
 		attMeta = append(attMeta, a.Attachment)
@@ -1769,6 +1803,7 @@ func (v *View) submitComposer(enqueue bool) {
 	v.store.Update(func(st *state.State) {
 		st.Composer.Input = ""
 		st.Composer.Attachments = nil
+		st.Composer.SessionRefs = nil
 		if v.client != nil {
 			st.Composer.Sending = true
 		}
@@ -1900,10 +1935,13 @@ func (v *View) submitComposer(enqueue bool) {
 					st.Messages[key] = next
 					if st.ActiveSessionKey == snap.SessionKey {
 						if st.Composer.Input == "" {
-							st.Composer.Input = text
+							st.Composer.Input = rawText
 						}
 						if len(st.Composer.Attachments) == 0 && len(resolvedAtts) > 0 {
 							st.Composer.Attachments = append([]state.ComposerAttachment(nil), resolvedAtts...)
+						}
+						if len(st.Composer.SessionRefs) == 0 && len(origRefs) > 0 {
+							st.Composer.SessionRefs = append([]state.ComposerSessionRef(nil), origRefs...)
 						}
 					} else if key != "" {
 						if st.ComposerDrafts == nil {
@@ -1911,10 +1949,13 @@ func (v *View) submitComposer(enqueue bool) {
 						}
 						existing := st.ComposerDrafts[key]
 						if existing.Text == "" {
-							existing.Text = text
+							existing.Text = rawText
 						}
 						if len(existing.Attachments) == 0 && len(resolvedAtts) > 0 {
 							existing.Attachments = append([]state.ComposerAttachment(nil), resolvedAtts...)
+						}
+						if len(existing.SessionRefs) == 0 && len(origRefs) > 0 {
+							existing.SessionRefs = append([]state.ComposerSessionRef(nil), origRefs...)
 						}
 						existing.UpdatedAt = time.Now()
 						st.ComposerDrafts[key] = existing

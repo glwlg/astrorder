@@ -182,6 +182,30 @@ func NewWorkbench(store *state.Store, client *api.Client, collector *perf.Collec
 		OnPrefetchSession: func(agentID, sessionID string) {
 			w.PrefetchSession(agentID, sessionID)
 		},
+		OnQuoteSession: func(ref state.ComposerSessionRef) {
+			if w.navRail != nil {
+				w.navRail.CloseHoverCards()
+			}
+			var curRoute state.Route
+			w.store.Read(func(st *state.State) {
+				curRoute = st.ActiveRoute
+			})
+			if curRoute != state.RouteChat {
+				w.Navigate(state.RouteChat, "")
+			}
+			if w.chatView != nil {
+				w.chatView.AddSessionRef(ref)
+				w.chatView.FocusComposer()
+			} else {
+				w.store.AddComposerSessionRef(ref)
+			}
+		},
+		OnAddProject: func() {
+			if w.navRail != nil {
+				w.navRail.CloseHoverCards()
+			}
+			w.OpenAddProjectModal()
+		},
 		OnNewSession: func(projectID string) {
 			if w.navRail != nil {
 				w.navRail.CloseHoverCards()
@@ -250,6 +274,7 @@ func NewWorkbench(store *state.Store, client *api.Client, collector *perf.Collec
 
 	w.navRail = sidebar.NewNavRail(store, client, sbCallbacks)
 	w.sidebar = sidebar.NewSidebar(store, client, sbCallbacks)
+	w.sidebar.SetExternalModalHost(true)
 	w.glanceBar = noosphere.NewGlanceBar(store, client, func(agentID, sessionID string) {
 		w.selectNoosphereHomeSession(agentID, sessionID)
 	})
@@ -2616,67 +2641,22 @@ func (w *Workbench) SwitchMode(mode string) {
 	}
 }
 
-// CreateNewSession creates a new session in the specified project (or active project/agent).
+// OpenAddProjectModal opens the native Braun "新增项目" / "新建办公空间" dialog.
+func (w *Workbench) OpenAddProjectModal() {
+	if w.sidebar != nil {
+		w.sidebar.OpenAddProjectModal()
+	}
+	w.Invalidate()
+}
+
+// CreateNewSession opens the native Braun "新建会话" dialog targeted at the given project
+// (or the active project when projectID is empty), letting the user choose Agent, title,
+// workspace, and optional Git Worktree without leaking another session's provider/model.
 func (w *Workbench) CreateNewSession(projectID string) {
-	if w.client == nil {
-		w.store.PushToast("离线模式下无法新建会话", state.ToastWarning, 3*time.Second)
-		return
+	if w.sidebar != nil {
+		w.sidebar.OpenNewSessionDialog(projectID)
 	}
-
-	var req api.CreateSessionRequest
-	w.store.Read(func(st *state.State) {
-		if projectID != "" {
-			for _, pr := range st.Projects {
-				if pr.ID == projectID || pr.ProjectID == projectID {
-					req.ProjectID = pr.ProjectID
-					req.ProjectName = pr.ProjectName
-					req.Workspace = pr.Workspace
-					req.AgentID = pr.AgentID
-					break
-				}
-			}
-		}
-		if sess, ok := st.Sessions[st.ActiveSessionKey]; ok {
-			if req.AgentID == "" {
-				req.AgentID = sess.AgentID
-			}
-			if req.Workspace == "" {
-				req.Workspace = sess.Workspace
-			}
-			if req.ProjectID == "" {
-				req.ProjectID = sess.ProjectID
-				req.ProjectName = sess.ProjectName
-			}
-		}
-		if req.AgentID == "" {
-			for id := range st.Agents {
-				req.AgentID = id
-				break
-			}
-		}
-		req.Provider = st.Composer.SelectedProvider
-		req.Model = st.Composer.SelectedModel
-		req.Effort = st.Composer.SelectedEffort
-	})
-
-	if req.AgentID == "" {
-		w.store.PushToast("未检测到可用智能体", state.ToastWarning, 3*time.Second)
-		return
-	}
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		created, err := w.client.CreateSession(ctx, req)
-		if err != nil {
-			w.store.PushToast("新建会话失败："+err.Error(), state.ToastError, 3500*time.Millisecond)
-			return
-		}
-		w.store.Update(func(st *state.State) {
-			st.Sessions[created.Key()] = created
-		})
-		w.SelectSession(created.AgentID, created.ID)
-	}()
+	w.Invalidate()
 }
 
 func (w *Workbench) refreshAsync() {
@@ -2882,6 +2862,7 @@ func (w *Workbench) View(c *ui.Context) {
 	}
 	if w.officePreview != nil {
 		occluded := !isChat || !snap.SidecarOpen || snap.LightboxOpen || snap.QuickHUDOpen || snap.AvatarOpen ||
+			(w.sidebar != nil && w.sidebar.HasOpenModal()) ||
 			(w.shareModal != nil && w.shareModal.IsOpen()) ||
 			(w.chatView != nil && w.chatView.HasActiveSQLModal())
 		w.officePreview.SetOverlayOccluded(occluded)
@@ -2989,6 +2970,10 @@ func (w *Workbench) View(c *ui.Context) {
 	// 4. Quick Command HUD Spotlight Overlay (Alt+Space)
 	if w.hud != nil && snap.QuickHUDOpen {
 		w.hud.ViewOverlay(c, pal)
+	}
+	// 4.5. Sidebar Braun Modals (Add Project, New Session + Worktree, Rename, Appearance)
+	if w.sidebar != nil {
+		w.sidebar.RenderModals(c)
 	}
 	// 5. Global Share Inbox Routing Modal (Windows ShareTarget / WeChat / iOS forwards)
 	if w.shareModal != nil {

@@ -707,18 +707,34 @@ type GitWorktreeBranch struct {
 	OccupiedByPath string `json:"occupied_by_path,omitempty"`
 }
 
+// GitWorktreeCopyCandidate matches GET /api/v1/git/worktrees copyable_files items.
+type GitWorktreeCopyCandidate struct {
+	Path   string `json:"path"`
+	Size   int64  `json:"size"`
+	Source string `json:"source,omitempty"` // "worktreeinclude" | "default"
+}
+
+// GitWorktreeRepoConfig matches optional .astrorder/worktree.json defaults.
+type GitWorktreeRepoConfig struct {
+	DefaultLayout string   `json:"default_layout,omitempty"`
+	CopyFiles     []string `json:"copy_files,omitempty"`
+	SetupCommand  string   `json:"setup_command,omitempty"`
+}
+
 // GitWorktreesResponse matches GET /api/v1/git/worktrees.
 type GitWorktreesResponse struct {
-	IsGitRepo          bool                `json:"is_git_repo"`
-	Workspace          string              `json:"workspace"`
-	MainWorkspace      string              `json:"main_workspace,omitempty"`
-	IsWorktree         bool                `json:"is_worktree"`
-	CurrentBranch      string              `json:"current_branch,omitempty"`
-	DefaultBranch      string              `json:"default_branch,omitempty"`
-	DefaultSiblingBase string              `json:"default_sibling_base,omitempty"`
-	DefaultInsideBase  string              `json:"default_inside_base,omitempty"`
-	Worktrees          []GitWorktreeEntry  `json:"worktrees,omitempty"`
-	Branches           []GitWorktreeBranch `json:"branches,omitempty"`
+	IsGitRepo          bool                       `json:"is_git_repo"`
+	Workspace          string                     `json:"workspace"`
+	MainWorkspace      string                     `json:"main_workspace,omitempty"`
+	IsWorktree         bool                       `json:"is_worktree"`
+	CurrentBranch      string                     `json:"current_branch,omitempty"`
+	DefaultBranch      string                     `json:"default_branch,omitempty"`
+	DefaultSiblingBase string                     `json:"default_sibling_base,omitempty"`
+	DefaultInsideBase  string                     `json:"default_inside_base,omitempty"`
+	Worktrees          []GitWorktreeEntry         `json:"worktrees,omitempty"`
+	Branches           []GitWorktreeBranch        `json:"branches,omitempty"`
+	CopyableFiles      []GitWorktreeCopyCandidate `json:"copyable_files,omitempty"`
+	RepoConfig         *GitWorktreeRepoConfig     `json:"repo_config,omitempty"`
 }
 
 // CreateWorktreeRequest matches POST /api/v1/git/worktrees.
@@ -763,6 +779,22 @@ type FileTree struct {
 	Drives    []string        `json:"drives,omitempty"`
 	Items     []FileTreeEntry `json:"items,omitempty"`
 	Truncated bool            `json:"truncated,omitempty"`
+}
+
+// BrowseFileTreeOptions configures GET /api/v1/files/tree for interactive folder pickers.
+type BrowseFileTreeOptions struct {
+	Path         string
+	ConnectionID string
+	SessionID    string
+	Depth        int
+	HideHidden   bool
+	DefaultHome  bool
+}
+
+// CreateDirectoryResult matches POST /api/v1/files/mkdir.
+type CreateDirectoryResult struct {
+	OK   bool   `json:"ok"`
+	Path string `json:"path"`
 }
 
 // --- Blackboard ---
@@ -1055,20 +1087,32 @@ type DeleteProjectRequest struct {
 	DeleteSessions bool   `json:"delete_sessions,omitempty"`
 }
 
+// SessionWorktreePayload matches POST /api/v1/sessions optional worktree configuration.
+type SessionWorktreePayload struct {
+	Mode         string   `json:"mode"`                    // "" | "none" | "create" | "existing"
+	Branch       string   `json:"branch,omitempty"`        // branch name to create or checkout
+	BaseRef      string   `json:"base_ref,omitempty"`      // base commit/branch when creating a new branch
+	CreateBranch *bool    `json:"create_branch,omitempty"` // default true when mode == "create"
+	Path         string   `json:"path,omitempty"`          // target worktree directory
+	Layout       string   `json:"layout,omitempty"`        // "inside" | "sibling"
+	CopyFiles    []string `json:"copy_files,omitempty"`    // ignored config files to copy into new worktree
+}
+
 // CreateSessionRequest matches POST /api/v1/sessions.
 type CreateSessionRequest struct {
-	AgentID                       string `json:"agent_id"`
-	Workspace                     string `json:"workspace,omitempty"`
-	Title                         string `json:"title,omitempty"`
-	ProjectID                     string `json:"project_id,omitempty"`
-	ProjectName                   string `json:"project_name,omitempty"`
-	ParentSessionID               string `json:"parent_session_id,omitempty"`
-	Provider                      string `json:"provider,omitempty"`
-	Model                         string `json:"model,omitempty"`
-	Effort                        string `json:"effort,omitempty"`
-	NoosphereRealmID              string `json:"noosphere_realm_id,omitempty"`
-	MigrateSchedulesFromAgentID   string `json:"migrate_schedules_from_agent_id,omitempty"`
-	MigrateSchedulesFromSessionID string `json:"migrate_schedules_from_session_id,omitempty"`
+	AgentID                       string                  `json:"agent_id"`
+	Workspace                     string                  `json:"workspace,omitempty"`
+	Title                         string                  `json:"title,omitempty"`
+	ProjectID                     string                  `json:"project_id,omitempty"`
+	ProjectName                   string                  `json:"project_name,omitempty"`
+	ParentSessionID               string                  `json:"parent_session_id,omitempty"`
+	Provider                      string                  `json:"provider,omitempty"`
+	Model                         string                  `json:"model,omitempty"`
+	Effort                        string                  `json:"effort,omitempty"`
+	NoosphereRealmID              string                  `json:"noosphere_realm_id,omitempty"`
+	MigrateSchedulesFromAgentID   string                  `json:"migrate_schedules_from_agent_id,omitempty"`
+	MigrateSchedulesFromSessionID string                  `json:"migrate_schedules_from_session_id,omitempty"`
+	Worktree                      *SessionWorktreePayload `json:"worktree,omitempty"`
 }
 
 // UpdateSessionRequest matches PATCH /api/v1/sessions/{id}.

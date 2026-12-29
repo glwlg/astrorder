@@ -1,7 +1,12 @@
 package sidecar
 
 import (
+	"bytes"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	"image/png"
 	"math"
 	"os"
 	"path"
@@ -23,13 +28,105 @@ const (
 )
 
 type sidecarImageEntry struct {
-	bmp      *ui.Bitmap
-	rawBytes []byte
-	width    int
-	height   int
-	byteSize int64
-	format   string
-	errMsg   string
+	bmp         *ui.Bitmap
+	rawBytes    []byte
+	width       int
+	height      int
+	byteSize    int64
+	format      string
+	errMsg      string
+	rotatedBmps map[int]*ui.Bitmap
+	rotatedDims map[int][2]int
+}
+
+func normalizeRotDeg(deg int) int {
+	d := ((deg % 360) + 360) % 360
+	switch d {
+	case 90, 180, 270:
+		return d
+	default:
+		return 0
+	}
+}
+
+func rotateRGBA90CW(src image.Image, steps int) *image.RGBA {
+	b := src.Bounds()
+	sw, sh := b.Dx(), b.Dy()
+	steps = ((steps % 4) + 4) % 4
+	switch steps {
+	case 1: // 90 deg CW
+		dst := image.NewRGBA(image.Rect(0, 0, sh, sw))
+		for y := 0; y < sh; y++ {
+			for x := 0; x < sw; x++ {
+				dst.Set(sh-1-y, x, src.At(b.Min.X+x, b.Min.Y+y))
+			}
+		}
+		return dst
+	case 2: // 180 deg
+		dst := image.NewRGBA(image.Rect(0, 0, sw, sh))
+		for y := 0; y < sh; y++ {
+			for x := 0; x < sw; x++ {
+				dst.Set(sw-1-x, sh-1-y, src.At(b.Min.X+x, b.Min.Y+y))
+			}
+		}
+		return dst
+	case 3: // 270 deg CW (90 CCW)
+		dst := image.NewRGBA(image.Rect(0, 0, sh, sw))
+		for y := 0; y < sh; y++ {
+			for x := 0; x < sw; x++ {
+				dst.Set(y, sw-1-x, src.At(b.Min.X+x, b.Min.Y+y))
+			}
+		}
+		return dst
+	default:
+		dst := image.NewRGBA(image.Rect(0, 0, sw, sh))
+		for y := 0; y < sh; y++ {
+			for x := 0; x < sw; x++ {
+				dst.Set(x, y, src.At(b.Min.X+x, b.Min.Y+y))
+			}
+		}
+		return dst
+	}
+}
+
+// rotatedBitmapForEntry returns a rotated *ui.Bitmap and its exact pixel dimensions
+// for deg in {0, 90, 180, 270}. If raw bytes cannot be decoded by stdlib image.Decode
+// (e.g. WebP/BMP), returns the original bitmap with cssFallback=true so the caller applies Element.Rotate.
+func rotatedBitmapForEntry(entry *sidecarImageEntry, deg int) (bmp *ui.Bitmap, w, h int, cssFallback bool) {
+	if entry == nil || entry.bmp == nil {
+		return nil, 0, 0, false
+	}
+	deg = normalizeRotDeg(deg)
+	if deg == 0 {
+		return entry.bmp, entry.width, entry.height, false
+	}
+	if entry.rotatedBmps != nil {
+		if cached, ok := entry.rotatedBmps[deg]; ok && cached != nil {
+			dims := entry.rotatedDims[deg]
+			return cached, dims[0], dims[1], false
+		}
+	}
+	srcImg, _, err := image.Decode(bytes.NewReader(entry.rawBytes))
+	if err != nil {
+		return entry.bmp, entry.width, entry.height, true
+	}
+	rotImg := rotateRGBA90CW(srcImg, deg/90)
+	var buf bytes.Buffer
+	if encErr := png.Encode(&buf, rotImg); encErr != nil {
+		return entry.bmp, entry.width, entry.height, true
+	}
+	rotBmp, decErr := ui.DecodeBitmap(buf.Bytes())
+	if decErr != nil || rotBmp == nil {
+		return entry.bmp, entry.width, entry.height, true
+	}
+	rw, rh := rotImg.Bounds().Dx(), rotImg.Bounds().Dy()
+	if entry.rotatedBmps == nil {
+		entry.rotatedBmps = make(map[int]*ui.Bitmap)
+		entry.rotatedDims = make(map[int][2]int)
+	}
+	entry.rotatedBmps[deg] = rotBmp
+	entry.rotatedDims[deg] = [2]int{rw, rh}
+	return rotBmp, rw, rh, false
 }
 
 // isImageFile reports whether filePath has a natively previewable raster image extension.
@@ -205,6 +302,36 @@ func (p *Panel) renderImageViewerTab(c *ui.Context, pal theme.Palette, snap pane
 		zoom = 1.0
 		p.imageZoomMap[filePath] = zoom
 	}
+	rotDeg := normalizeRotDeg(p.imageRotMap[filePath])
+
+	// Keyboard shortcuts inside Image Viewer: Cmd/Ctrl +/= zoom in, - zoom out, 0 fit, R rotate CW.
+	if c.Shortcut(ui.Cmd, ui.KeyEqual) && !c.ShortcutRepeated() {
+		next := zoom + sidecarImageZoomStep
+		if next > sidecarMaxImageZoom {
+			next = sidecarMaxImageZoom
+		}
+		p.imageZoomMap[filePath] = next
+		p.imageFitMap[filePath] = false
+		zoom = next
+		fit = false
+	} else if c.Shortcut(ui.Cmd, ui.KeyMinus) && !c.ShortcutRepeated() {
+		next := zoom - sidecarImageZoomStep
+		if next < sidecarMinImageZoom {
+			next = sidecarMinImageZoom
+		}
+		p.imageZoomMap[filePath] = next
+		p.imageFitMap[filePath] = false
+		zoom = next
+		fit = false
+	} else if c.Shortcut(ui.Cmd, ui.Key0) && !c.ShortcutRepeated() {
+		p.imageFitMap[filePath] = true
+		p.imageZoomMap[filePath] = 1.0
+		fit = true
+		zoom = 1.0
+	} else if c.Shortcut(0, ui.KeyR) && !c.ShortcutRepeated() {
+		rotDeg = normalizeRotDeg(rotDeg + 90)
+		p.imageRotMap[filePath] = rotDeg
+	}
 
 	metaBadge := ""
 	if entry != nil && entry.bmp != nil && entry.width > 0 && entry.height > 0 {
@@ -223,8 +350,8 @@ func (p *Panel) renderImageViewerTab(c *ui.Context, pal theme.Palette, snap pane
 				Key("sidecar-image-toolbar").
 				Height(40).
 				FillWidth().
-				Padding(0, 10).
-				Gap(6).
+				Padding(0, 8).
+				Gap(4).
 				AlignItems(ui.Center).
 				Background(pal.CardBg).
 				BorderWidth(0, 0, 1, 0).
@@ -309,32 +436,47 @@ func (p *Panel) renderImageViewerTab(c *ui.Context, pal theme.Palette, snap pane
 								p.imageFitMap[filePath] = false
 							}
 
-							fitBtn := imageZoomSegBtn(c, pal, "", "适应", "适应", "适应画布大小", fit)
+							fitBtn := imageZoomSegBtn(c, pal, "", "适应", "适应", "适应画布大小 (Ctrl+0)", fit)
 							if fitBtn.Clicked() {
 								p.imageFitMap[filePath] = true
 								p.imageZoomMap[filePath] = 1.0
 							}
 						})
 
+					// Rotate 90° CCW / CW controls
+					if entry != nil && entry.bmp != nil {
+						rotLBtn := iconKeycapSized(c, pal, "arrow-left", "向左旋转", "逆时针旋转 90°", rotDeg != 0, 24)
+						if rotLBtn.Clicked() {
+							p.imageRotMap[filePath] = normalizeRotDeg(rotDeg - 90)
+						}
+						rotRBtn := iconKeycapSized(c, pal, "refresh", "向右旋转", "顺时针旋转 90° (R)", false, 24)
+						if rotRBtn.Clicked() {
+							p.imageRotMap[filePath] = normalizeRotDeg(rotDeg + 90)
+						}
+					}
+
 					// Fullscreen Lightbox trigger
 					if entry != nil && entry.bmp != nil {
-						lbBtn := iconKeycapSized(c, pal, "maximize", "弹窗放大", "在灯箱中全屏查看", false, 26)
+						lbBtn := iconKeycapSized(c, pal, "maximize", "弹窗放大", "在灯箱中全屏查看", false, 24)
 						if lbBtn.Clicked() {
 							p.openImageLightbox(filePath, fullPath, entry)
 						}
 					}
 
-					// Locate in File Tree
-					locateBtn := iconKeycapSized(c, pal, "folder", "在文件树中定位", "在文件树中定位", false, 26)
+					// Quote image to Chat Composer
+					quoteBtn := iconKeycapSized(c, pal, "at-sign", "引用到对话", "将图片路径引用到对话输入框", false, 24)
+					if quoteBtn.Clicked() {
+						p.quoteFilePathToComposer(snap, fullPath)
+					}
+
+					// Locate in File Tree (expands parent directories automatically)
+					locateBtn := iconKeycapSized(c, pal, "folder", "在文件树中定位", "在文件树中定位", false, 24)
 					if locateBtn.Clicked() {
-						p.store.Update(func(st *state.State) {
-							st.Sidecar.SelectedFilePath = filePath
-						})
-						p.OpenTab(state.SidecarFiles)
+						p.revealFileInTree(snap, filePath)
 					}
 
 					// Reload image
-					reloadBtn := iconKeycapSized(c, pal, "refresh", "重新加载", "重新读取图片", false, 26)
+					reloadBtn := iconKeycapSized(c, pal, "refresh", "重新加载", "重新读取图片", false, 24)
 					if reloadBtn.Clicked() {
 						p.mu.Lock()
 						delete(p.imageCache, filePath)
@@ -343,18 +485,58 @@ func (p *Panel) renderImageViewerTab(c *ui.Context, pal theme.Palette, snap pane
 						p.fetchImageFile(snap, filePath, svc)
 					}
 
+					// Download / Save As
+					if entry != nil && len(entry.rawBytes) > 0 {
+						dlBtn := iconKeycapSized(c, pal, "download", "下载图片", "下载 / 另存为图片到本地", false, 24)
+						if dlBtn.Clicked() {
+							p.downloadImageEntry(filePath, entry.rawBytes, svc)
+						}
+					}
+
 					// Copy full path
-					copyBtn := iconKeycapSized(c, pal, "copy", "复制路径", "复制图片完整路径", false, 26)
+					copyBtn := iconKeycapSized(c, pal, "copy", "复制路径", "复制图片完整路径", false, 24)
 					if copyBtn.Clicked() {
 						svc.WriteClipboard(fullPath)
 						p.store.PushToast("已复制路径: "+pathBase(fullPath), state.ToastSuccess, 2*time.Second)
 					}
 
 					// Open in OS default viewer
-					openBtn := iconKeycapSized(c, pal, "external-link", "打开", "使用系统默认程序打开", false, 26)
+					openBtn := iconKeycapSized(c, pal, "external-link", "打开", "使用系统默认程序打开", false, 24)
 					if openBtn.Clicked() {
 						p.openInDefaultAppForSnap(snap, fullPath)
 					}
+
+					// More image operations overflow menu
+					moreImgBtn := iconKeycapSized(c, pal, "more-horizontal", "更多图片操作", "更多图片操作", false, 24)
+					moreImgBtn.PopoverMenuButton(func(m *ui.Menu) {
+						if m.Item("作为附件添加到对话").Chosen() {
+							p.attachFileToComposer(snap, filePath, svc)
+						}
+						if m.Item("复制文件 (剪贴板)").Chosen() {
+							p.stageCopyFilesToClipboard(snap, []string{fullPath}, svc)
+						}
+						if snap.connectionID == "" || snap.connectionID == "local" {
+							if m.Item("在文件管理器中显示").Chosen() {
+								p.revealInExplorer(snap, fullPath)
+							}
+						}
+						if m.Item("复制相对路径").Chosen() {
+							rel := displayRelPath(snap.workspace, fullPath)
+							if rel == "" {
+								rel = fullPath
+							}
+							svc.WriteClipboard(rel)
+							p.store.PushToast("已复制相对路径", state.ToastSuccess, 2*time.Second)
+						}
+						if rotDeg != 0 || !fit {
+							m.Separator()
+							if m.Item("重置缩放与旋转").Chosen() {
+								p.imageFitMap[filePath] = true
+								p.imageZoomMap[filePath] = 1.0
+								p.imageRotMap[filePath] = 0
+							}
+						}
+					}, sidecarPopoverMenuButtonOptions(pal))
 				})
 
 			// Checkered / Neutral Image Canvas Stage
@@ -407,8 +589,12 @@ func (p *Panel) renderImageViewerTab(c *ui.Context, pal theme.Palette, snap pane
 					})
 
 				case entry != nil && entry.bmp != nil:
-					natW := float32(entry.width)
-					natH := float32(entry.height)
+					renderBmp, rw, rh, cssFallback := rotatedBitmapForEntry(entry, rotDeg)
+					if renderBmp == nil {
+						renderBmp = entry.bmp
+					}
+					natW := float32(rw)
+					natH := float32(rh)
 					if natW <= 0 {
 						natW = 320
 					}
@@ -433,8 +619,11 @@ func (p *Panel) renderImageViewerTab(c *ui.Context, pal theme.Palette, snap pane
 								Cursor(ui.CursorPointer).
 								Tooltip("点击在灯箱中全屏查看").
 								Label("图片预览 " + pathBase(filePath))
+							if cssFallback && rotDeg != 0 {
+								frame.Rotate(float32(rotDeg))
+							}
 							frame.Children(func() {
-								ui.Image(c, entry.bmp).Size(drawW, drawH).Fit(ui.Contain)
+								ui.Image(c, renderBmp).Size(drawW, drawH).Fit(ui.Contain)
 							})
 							if frame.Clicked() {
 								p.openImageLightbox(filePath, fullPath, entry)
@@ -462,8 +651,11 @@ func (p *Panel) renderImageViewerTab(c *ui.Context, pal theme.Palette, snap pane
 										Cursor(ui.CursorPointer).
 										Tooltip("点击在灯箱中全屏查看").
 										Label("图片预览 " + pathBase(filePath))
+									if cssFallback && rotDeg != 0 {
+										frame.Rotate(float32(rotDeg))
+									}
 									frame.Children(func() {
-										ui.Image(c, entry.bmp).Size(drawW, drawH).Fit(ui.Contain)
+										ui.Image(c, renderBmp).Size(drawW, drawH).Fit(ui.Contain)
 									})
 									if frame.Clicked() {
 										p.openImageLightbox(filePath, fullPath, entry)
@@ -512,6 +704,14 @@ func (p *Panel) renderImageViewerTab(c *ui.Context, pal theme.Palette, snap pane
 							NoWrap()
 					}
 					ui.Box(c).Grow(1)
+					if rotDeg != 0 {
+						ui.Text(c, fmt.Sprintf("旋转 %d°", rotDeg)).
+							Font("monospace").
+							FontSize(10.5).
+							FontWeight(600).
+							TextColor(pal.Orange).
+							NoWrap()
+					}
 					zoomText := "适应窗口"
 					if !fit {
 						zoomText = fmt.Sprintf("缩放 %d%%", int(math.Round(float64(zoom)*100)))
@@ -523,6 +723,30 @@ func (p *Panel) renderImageViewerTab(c *ui.Context, pal theme.Palette, snap pane
 						NoWrap()
 				})
 		})
+}
+
+func (p *Panel) downloadImageEntry(filePath string, rawBytes []byte, svc ui.Services) {
+	if len(rawBytes) == 0 {
+		return
+	}
+	saveFn := p.saveDownloadFileFn
+	if saveFn == nil {
+		saveFn = defaultSaveDownloadFile
+	}
+	name := pathBase(filePath)
+	if name == "" {
+		name = "image.png"
+	}
+	dataCopy := append([]byte(nil), rawBytes...)
+	go func() {
+		saved, savedPath, err := saveFn("保存图片", name, dataCopy)
+		if err != nil {
+			p.store.PushToast("保存图片失败: "+err.Error(), state.ToastError, 3200*time.Millisecond)
+		} else if saved {
+			p.store.PushToast("已保存图片: "+pathBase(savedPath), state.ToastSuccess, 2500*time.Millisecond)
+		}
+		svc.Invalidate()
+	}()
 }
 
 func imageZoomSegBtn(c *ui.Context, pal theme.Palette, iconName, text, label, tooltip string, active bool) ui.Element {

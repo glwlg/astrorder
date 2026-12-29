@@ -259,7 +259,7 @@ func (p *Panel) renderPreviewHeaderActions(c *ui.Context, pal theme.Palette, sna
 	showHTMLSrc := p.previewShowHTMLSrc
 	p.mu.Unlock()
 
-	// 1. Inline code/diagram preview (HTML/SVG/Mermaid/DrawIO) -> compact 源码 toggle + 复制 on single header.
+	// 1. Inline code/diagram preview (HTML/SVG/Mermaid/DrawIO) -> compact 源码 toggle + 复制 + 另存为 on single header.
 	if inlineKind != "" && strings.TrimSpace(inlineCode) != "" {
 		srcBtn := compactKeycap(c, pal, "code", "源码", "切换查看内联源码", showInlineSrc)
 		if srcBtn.Clicked() {
@@ -272,6 +272,35 @@ func (p *Panel) renderPreviewHeaderActions(c *ui.Context, pal theme.Palette, sna
 			svc.WriteClipboard(inlineCode)
 			p.store.PushToast("已复制 "+inlineTitle+" 源码", state.ToastSuccess, 2*time.Second)
 		}
+		moreBtn := iconKeycapSized(c, pal, "more-horizontal", "更多预览操作", "更多内联预览操作", false, 26)
+		moreBtn.PopoverMenuButton(func(m *ui.Menu) {
+			if m.Item("引用到对话").Chosen() {
+				p.quoteToComposer(fmt.Sprintf("参考 %s：\n```%s\n%s\n```\n", inlineTitle, inlineKind, inlineCode), "已引用到对话输入框")
+			}
+			if m.Item("下载 / 另存为").Chosen() {
+				saveFn := p.saveDownloadFileFn
+				if saveFn == nil {
+					saveFn = defaultSaveDownloadFile
+				}
+				titleCopy := inlineTitle
+				dataCopy := []byte(inlineCode)
+				go func() {
+					saved, savedPath, err := saveFn("保存内联源码", titleCopy, dataCopy)
+					if err != nil {
+						p.store.PushToast("保存失败: "+err.Error(), state.ToastError, 3*time.Second)
+					} else if saved {
+						p.store.PushToast("已保存到: "+pathBase(savedPath), state.ToastSuccess, 2500*time.Millisecond)
+					}
+					svc.Invalidate()
+				}()
+			}
+			if strings.TrimSpace(spec.TargetURL) != "" {
+				m.Separator()
+				if m.Item("在浏览器中独立预览").Chosen() {
+					p.effectivePluginHost().OpenSpecExternal(spec, svc)
+				}
+			}
+		}, sidecarPopoverMenuButtonOptions(pal))
 		return
 	}
 
@@ -327,6 +356,39 @@ func (p *Panel) renderPreviewHeaderActions(c *ui.Context, pal theme.Palette, sna
 		if openBtn.Clicked() {
 			p.openInDefaultAppForSnap(snap, fullPath)
 		}
+
+		// Stationary overflow menu across ALL Office/Sheet modes so mode buttons never jump!
+		moreBtn := iconKeycapSized(c, pal, "more-horizontal", "更多预览操作", "定位文件 / 引用到对话 / 下载 / 独立预览", false, 26)
+		moreBtn.PopoverMenuButton(func(m *ui.Menu) {
+			if m.Item("在文件树中定位").Chosen() {
+				p.revealFileInTree(snap, selPath)
+			}
+			if m.Item("引用到对话").Chosen() {
+				p.quoteFilePathToComposer(snap, fullPath)
+			}
+			if m.Item("作为附件添加到对话").Chosen() {
+				p.attachFileToComposer(snap, selPath, svc)
+			}
+			m.Separator()
+			if m.Item("下载 / 另存为").Chosen() {
+				p.downloadWorkspaceFile(snap, selPath, svc)
+			}
+			if m.Item("复制路径").Chosen() {
+				svc.WriteClipboard(fullPath)
+				p.store.PushToast("已复制路径: "+pathBase(fullPath), state.ToastSuccess, 2*time.Second)
+			}
+			if snap.connectionID == "" || snap.connectionID == "local" {
+				if m.Item("在文件管理器中显示").Chosen() {
+					p.revealInExplorer(snap, fullPath)
+				}
+			}
+			if hasSpec && isSafeStandalonePreviewURL(spec.TargetURL) {
+				m.Separator()
+				if m.Item("在浏览器中独立预览").Chosen() {
+					p.effectivePluginHost().OpenSpecExternal(spec, svc)
+				}
+			}
+		}, sidecarPopoverMenuButtonOptions(pal))
 		return
 	}
 
@@ -356,7 +418,7 @@ func (p *Panel) renderPreviewHeaderActions(c *ui.Context, pal theme.Palette, sna
 		}
 	}
 
-	// 4. Open externally in default app (or browser if remote URL).
+	// 4. Open externally in default app (or browser if remote URL) + stationary utility menu.
 	if strings.TrimSpace(spec.LocalPath) != "" {
 		openBtn := iconKeycapSized(c, pal, "external-link", "默认应用打开", "使用系统默认应用打开 "+spec.Title, false, 26)
 		if openBtn.Clicked() {
@@ -368,6 +430,64 @@ func (p *Panel) renderPreviewHeaderActions(c *ui.Context, pal theme.Palette, sna
 			p.effectivePluginHost().OpenSpecExternal(spec, svc)
 		}
 	}
+
+	if selPath != "" || strings.TrimSpace(spec.LocalPath) != "" {
+		targetPath := strings.TrimSpace(spec.LocalPath)
+		if targetPath == "" {
+			targetPath = resolveFullPath(snap.workspace, selPath)
+		}
+		moreBtn := iconKeycapSized(c, pal, "more-horizontal", "更多预览操作", "定位文件 / 引用到对话 / 下载 / 独立预览", false, 26)
+		moreBtn.PopoverMenuButton(func(m *ui.Menu) {
+			if selPath != "" {
+				if m.Item("在文件树中定位").Chosen() {
+					p.revealFileInTree(snap, selPath)
+				}
+			}
+			if m.Item("引用到对话").Chosen() {
+				p.quoteFilePathToComposer(snap, targetPath)
+			}
+			if selPath != "" {
+				if m.Item("作为附件添加到对话").Chosen() {
+					p.attachFileToComposer(snap, selPath, svc)
+				}
+				if m.Item("下载 / 另存为").Chosen() {
+					p.downloadWorkspaceFile(snap, selPath, svc)
+				}
+			}
+			m.Separator()
+			if m.Item("复制路径").Chosen() {
+				svc.WriteClipboard(targetPath)
+				p.store.PushToast("已复制路径: "+pathBase(targetPath), state.ToastSuccess, 2*time.Second)
+			}
+			if snap.connectionID == "" || snap.connectionID == "local" {
+				if m.Item("在文件管理器中显示").Chosen() {
+					p.revealInExplorer(snap, targetPath)
+				}
+			}
+			if isSafeStandalonePreviewURL(spec.TargetURL) {
+				m.Separator()
+				if m.Item("在浏览器中独立预览").Chosen() {
+					p.effectivePluginHost().OpenSpecExternal(spec, svc)
+				}
+			}
+		}, sidecarPopoverMenuButtonOptions(pal))
+	}
+}
+
+// isSafeStandalonePreviewURL ensures browser popout only opens dedicated shell-less preview
+// routes (/sidecar-preview, /api/v1/files/raw, /ext-page/) or external http(s)/file URLs,
+// never accidentally opening the root Astrorder main workbench shell.
+func isSafeStandalonePreviewURL(raw string) bool {
+	u := strings.TrimSpace(raw)
+	if u == "" || u == "/" {
+		return false
+	}
+	return strings.HasPrefix(u, "/sidecar-preview") ||
+		strings.HasPrefix(u, "/api/v1/files/raw") ||
+		strings.HasPrefix(u, "/ext-page/") ||
+		strings.HasPrefix(u, "http://") ||
+		strings.HasPrefix(u, "https://") ||
+		strings.HasPrefix(u, "file://")
 }
 
 // OpenInlinePreview opens an inline code/diagram artifact (mermaid, html, svg, drawio, excalidraw)

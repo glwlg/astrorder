@@ -981,6 +981,11 @@ func (c *Client) SwitchGitBranch(ctx context.Context, workspace, sessionID, conn
 
 // ListGitWorktrees lists git worktrees via GET /api/v1/git/worktrees.
 func (c *Client) ListGitWorktrees(ctx context.Context, workspace, sessionID, connectionID string) (GitWorktreesResponse, error) {
+	return c.ListGitWorktreesWithStatus(ctx, workspace, sessionID, connectionID, false)
+}
+
+// ListGitWorktreesWithStatus lists git worktrees via GET /api/v1/git/worktrees with optional status probing.
+func (c *Client) ListGitWorktreesWithStatus(ctx context.Context, workspace, sessionID, connectionID string, includeStatuses bool) (GitWorktreesResponse, error) {
 	q := url.Values{}
 	if workspace != "" {
 		q.Set("workspace", workspace)
@@ -988,8 +993,11 @@ func (c *Client) ListGitWorktrees(ctx context.Context, workspace, sessionID, con
 	if sessionID != "" {
 		q.Set("session_id", sessionID)
 	}
-	if connectionID != "" {
+	if connectionID != "" && connectionID != "local" {
 		q.Set("connection_id", connectionID)
+	}
+	if includeStatuses {
+		q.Set("include_statuses", "1")
 	}
 	var res GitWorktreesResponse
 	err := c.doJSON(ctx, http.MethodGet, "/api/v1/git/worktrees?"+q.Encode(), nil, &res)
@@ -1034,6 +1042,49 @@ func (c *Client) GetFileTree(ctx context.Context, workspace, dir, sessionID, con
 	}
 	var res FileTree
 	err := c.doJSON(ctx, http.MethodGet, "/api/v1/files/tree?"+q.Encode(), nil, &res)
+	return res, err
+}
+
+// BrowseDirectoryTree lists one directory level via GET /api/v1/files/tree for interactive folder pickers.
+func (c *Client) BrowseDirectoryTree(ctx context.Context, opts BrowseFileTreeOptions) (FileTree, error) {
+	q := url.Values{}
+	trimmedPath := strings.TrimSpace(opts.Path)
+	if trimmedPath != "" {
+		q.Set("path", trimmedPath)
+	}
+	if sid := strings.TrimSpace(opts.SessionID); sid != "" {
+		q.Set("session_id", sid)
+	}
+	if cid := strings.TrimSpace(opts.ConnectionID); cid != "" && cid != "local" {
+		q.Set("connection_id", cid)
+	}
+	depth := opts.Depth
+	if depth <= 0 {
+		depth = 1
+	}
+	q.Set("depth", strconv.Itoa(depth))
+	if opts.HideHidden {
+		q.Set("hide_hidden", "1")
+	}
+	if opts.DefaultHome && trimmedPath == "" {
+		q.Set("default_home", "1")
+	}
+	var res FileTree
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/files/tree?"+q.Encode(), nil, &res)
+	return res, err
+}
+
+// CreateDirectory creates a subdirectory via POST /api/v1/files/mkdir.
+func (c *Client) CreateDirectory(ctx context.Context, parentPath, name, connectionID string) (CreateDirectoryResult, error) {
+	payload := map[string]any{
+		"parent_path": strings.TrimSpace(parentPath),
+		"name":        strings.TrimSpace(name),
+	}
+	if cid := strings.TrimSpace(connectionID); cid != "" && cid != "local" {
+		payload["connection_id"] = cid
+	}
+	var res CreateDirectoryResult
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/files/mkdir", payload, &res)
 	return res, err
 }
 

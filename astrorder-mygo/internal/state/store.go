@@ -18,11 +18,12 @@ import (
 type SidebarFilter string
 
 const (
-	FilterAll     SidebarFilter = "all"
-	FilterRunning SidebarFilter = "running"
-	FilterUnread  SidebarFilter = "unread"
-	FilterPinned  SidebarFilter = "pinned"
-	Filter24h     SidebarFilter = "24h"
+	FilterAll      SidebarFilter = "all"
+	FilterRunning  SidebarFilter = "running"
+	FilterUnread   SidebarFilter = "unread"
+	FilterPinned   SidebarFilter = "pinned"
+	Filter24h      SidebarFilter = "24h"
+	FilterArchived SidebarFilter = "archived"
 )
 
 // SidecarTab enumerates the right-side Sidecar panel tabs.
@@ -128,6 +129,7 @@ type SidebarState struct {
 type ComposerState struct {
 	Input            string
 	Attachments      []ComposerAttachment
+	SessionRefs      []ComposerSessionRef
 	WorktreePath     string
 	WorktreeBranch   string
 	GoalMode         bool
@@ -355,6 +357,7 @@ type Store struct {
 	diskMessageCache      map[string]CachedSessionMessages
 	msgCacheSaveTimer     *time.Timer
 	msgCacheDirty         bool
+	activeSessionDrag     atomic.Pointer[SessionDragPayload]
 	nowFunc               func() time.Time
 }
 
@@ -485,6 +488,7 @@ func (s *Store) Update(fn func(st *State)) {
 	prevSidecar := s.state.Sidecar
 	prevInput := s.state.Composer.Input
 	prevAttSig := composerAttachmentsSignature(s.state.Composer.Attachments)
+	prevRefSig := composerSessionRefsSignature(s.state.Composer.SessionRefs)
 
 	fn(&s.state)
 
@@ -494,7 +498,8 @@ func (s *Store) Update(fn func(st *State)) {
 
 	curInput := s.state.Composer.Input
 	curAttSig := composerAttachmentsSignature(s.state.Composer.Attachments)
-	composerMutated := curInput != prevInput || curAttSig != prevAttSig
+	curRefSig := composerSessionRefsSignature(s.state.Composer.SessionRefs)
+	composerMutated := curInput != prevInput || curAttSig != prevAttSig || curRefSig != prevRefSig
 
 	var needDraftSave bool
 	var immediateDraftSave bool
@@ -502,8 +507,9 @@ func (s *Store) Update(fn func(st *State)) {
 	if newKey != prevKey {
 		if !composerMutated {
 			prevAtts := cloneAttachments(s.state.Composer.Attachments)
+			prevRefs := cloneSessionRefs(s.state.Composer.SessionRefs)
 			if prevKey != "" {
-				if prevInput == "" && len(prevAtts) == 0 {
+				if prevInput == "" && len(prevAtts) == 0 && len(prevRefs) == 0 {
 					if _, existed := s.state.ComposerDrafts[prevKey]; existed {
 						delete(s.state.ComposerDrafts, prevKey)
 						needDraftSave = true
@@ -516,6 +522,7 @@ func (s *Store) Update(fn func(st *State)) {
 					s.state.ComposerDrafts[prevKey] = ComposerDraft{
 						Text:        prevInput,
 						Attachments: prevAtts,
+						SessionRefs: prevRefs,
 						UpdatedAt:   s.nowFunc(),
 					}
 					needDraftSave = true
@@ -524,30 +531,34 @@ func (s *Store) Update(fn func(st *State)) {
 			}
 
 			if newKey != "" {
-				if prevKey == "" && (prevInput != "" || len(prevAtts) > 0) {
+				if prevKey == "" && (prevInput != "" || len(prevAtts) > 0 || len(prevRefs) > 0) {
 					if s.state.ComposerDrafts == nil {
 						s.state.ComposerDrafts = make(map[string]ComposerDraft)
 					}
 					s.state.ComposerDrafts[newKey] = ComposerDraft{
 						Text:        prevInput,
 						Attachments: prevAtts,
+						SessionRefs: prevRefs,
 						UpdatedAt:   s.nowFunc(),
 					}
 					needDraftSave = true
 					immediateDraftSave = true
-				} else if draft, ok := s.state.ComposerDrafts[newKey]; ok && (draft.Text != "" || len(draft.Attachments) > 0) {
+				} else if draft, ok := s.state.ComposerDrafts[newKey]; ok && (draft.Text != "" || len(draft.Attachments) > 0 || len(draft.SessionRefs) > 0) {
 					s.state.Composer.Input = draft.Text
 					s.state.Composer.Attachments = cloneAttachments(draft.Attachments)
+					s.state.Composer.SessionRefs = cloneSessionRefs(draft.SessionRefs)
 				} else if prevKey != "" {
 					s.state.Composer.Input = ""
 					s.state.Composer.Attachments = nil
+					s.state.Composer.SessionRefs = nil
 				}
 			} else if prevKey != "" {
 				s.state.Composer.Input = ""
 				s.state.Composer.Attachments = nil
+				s.state.Composer.SessionRefs = nil
 			}
 		} else if newKey != "" {
-			if curInput == "" && len(s.state.Composer.Attachments) == 0 {
+			if curInput == "" && len(s.state.Composer.Attachments) == 0 && len(s.state.Composer.SessionRefs) == 0 {
 				if _, existed := s.state.ComposerDrafts[newKey]; existed {
 					delete(s.state.ComposerDrafts, newKey)
 					needDraftSave = true
@@ -560,6 +571,7 @@ func (s *Store) Update(fn func(st *State)) {
 				s.state.ComposerDrafts[newKey] = ComposerDraft{
 					Text:        curInput,
 					Attachments: cloneAttachments(s.state.Composer.Attachments),
+					SessionRefs: cloneSessionRefs(s.state.Composer.SessionRefs),
 					UpdatedAt:   s.nowFunc(),
 				}
 				needDraftSave = true
@@ -567,7 +579,7 @@ func (s *Store) Update(fn func(st *State)) {
 			}
 		}
 	} else if composerMutated && newKey != "" {
-		if curInput == "" && len(s.state.Composer.Attachments) == 0 {
+		if curInput == "" && len(s.state.Composer.Attachments) == 0 && len(s.state.Composer.SessionRefs) == 0 {
 			delete(s.state.ComposerDrafts, newKey)
 			needDraftSave = true
 			immediateDraftSave = true
@@ -578,10 +590,11 @@ func (s *Store) Update(fn func(st *State)) {
 			s.state.ComposerDrafts[newKey] = ComposerDraft{
 				Text:        curInput,
 				Attachments: cloneAttachments(s.state.Composer.Attachments),
+				SessionRefs: cloneSessionRefs(s.state.Composer.SessionRefs),
 				UpdatedAt:   s.nowFunc(),
 			}
 			needDraftSave = true
-			immediateDraftSave = (curInput == "" && len(s.state.Composer.Attachments) == 0) || curAttSig != prevAttSig
+			immediateDraftSave = (curInput == "" && len(s.state.Composer.Attachments) == 0 && len(s.state.Composer.SessionRefs) == 0) || curAttSig != prevAttSig || curRefSig != prevRefSig
 		}
 	}
 
@@ -761,6 +774,16 @@ func (s *Store) RemoveCommand(agentID, sessionID, commandID string) {
 	})
 }
 
+// IsArchivedRailSession reports whether sess is an archived user session (excluding ephemeral/smoke/scheduled).
+func IsArchivedRailSession(sess api.Session) bool {
+	if !sess.Archived {
+		return false
+	}
+	cp := sess
+	cp.Archived = false
+	return !IsHiddenRailSession(cp)
+}
+
 // IsHiddenRailSession matches Web's sessionRailModel.isHiddenRailSession / isEphemeralSession:
 // hides archived, ephemeral subagent (@research/@self/@monitor), smoke test, and scheduled sessions.
 func IsHiddenRailSession(sess api.Session) bool {
@@ -839,7 +862,11 @@ func filterSessionsLocked(st *State, now time.Time) []api.Session {
 
 	out := make([]api.Session, 0, len(st.Sessions))
 	for key, sess := range st.Sessions {
-		if IsHiddenRailSession(sess) {
+		if st.Sidebar.Filter == FilterArchived {
+			if !IsArchivedRailSession(sess) {
+				continue
+			}
+		} else if IsHiddenRailSession(sess) {
 			continue
 		}
 		if connFilter != "" && connFilter != "all" {

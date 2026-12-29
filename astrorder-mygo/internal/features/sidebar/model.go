@@ -49,18 +49,22 @@ type sidebarSnapshot struct {
 	AgentFilter        string
 	Search             string
 	Agents             map[string]api.Agent
+	EnabledPlugins     map[string]bool
 	SessionPins        map[string]bool
 	UnreadSessions     map[string]bool
 	SessionTimes       map[string]string
-	ProjectAppearances map[string]api.ProjectAppearance
-	CollapsedProjects  map[string]bool
-	ConnectionOptions  []filterOption
-	AgentOptions       []filterOption
-	PinnedSessions     []api.Session
-	Projects           []projectGroup
-	BotSessions        []api.Session
-	BotProjectCount    int
-	TotalProjectCount  int
+	ProjectAppearances      map[string]api.ProjectAppearance
+	OfficeProjectKeys       map[string]bool
+	OfficeProjectWorkspaces map[string]bool
+	CollapsedProjects       map[string]bool
+	ConnectionOptions       []filterOption
+	AgentOptions            []filterOption
+	PinnedSessions          []api.Session
+	Projects                []projectGroup
+	BotSessions             []api.Session
+	ArchivedSessions        []api.Session
+	BotProjectCount         int
+	TotalProjectCount       int
 }
 
 type treeRowKind uint8
@@ -74,6 +78,8 @@ const (
 	rowProjectExpandMore
 	rowBotsHeader
 	rowBotSession
+	rowArchivedHeader
+	rowArchivedSession
 	rowEmptyState
 )
 
@@ -124,6 +130,10 @@ func captureSidebarSnapshot(store *state.Store, now time.Time) sidebarSnapshot {
 		for k, v := range st.Agents {
 			snap.Agents[k] = v
 		}
+		snap.EnabledPlugins = make(map[string]bool, len(st.EnabledPlugins))
+		for k, v := range st.EnabledPlugins {
+			snap.EnabledPlugins[k] = v
+		}
 		snap.SessionPins = make(map[string]bool, len(st.SessionPins))
 		for k, v := range st.SessionPins {
 			if v {
@@ -144,6 +154,18 @@ func captureSidebarSnapshot(store *state.Store, now time.Time) sidebarSnapshot {
 		for k, v := range st.ProjectAppearances {
 			snap.ProjectAppearances[k] = v
 		}
+		snap.OfficeProjectKeys = make(map[string]bool, len(st.OfficeProjectKeys))
+		for k, v := range st.OfficeProjectKeys {
+			if v {
+				snap.OfficeProjectKeys[k] = true
+			}
+		}
+		snap.OfficeProjectWorkspaces = make(map[string]bool, len(st.OfficeProjectWorkspaces))
+		for k, v := range st.OfficeProjectWorkspaces {
+			if v {
+				snap.OfficeProjectWorkspaces[k] = true
+			}
+		}
 		snap.CollapsedProjects = make(map[string]bool, len(st.Sidebar.CollapsedProjects))
 		for k, v := range st.Sidebar.CollapsedProjects {
 			if v {
@@ -153,6 +175,70 @@ func captureSidebarSnapshot(store *state.Store, now time.Time) sidebarSnapshot {
 
 		snap.ConnectionOptions = buildConnectionOptions(st)
 		snap.AgentOptions = buildAgentOptions(st)
+
+		// Collect archived sessions matching current search/connection/agent filters
+		// so both "查看已归档" filter mode and the collapsible "已归档 (N)" footer work 1:1.
+		searchLower := strings.ToLower(strings.TrimSpace(st.Sidebar.Search))
+		connFilter := strings.TrimSpace(st.Sidebar.ConnectionFilter)
+		agentFilter := strings.TrimSpace(st.Sidebar.AgentFilter)
+		for _, sess := range st.Sessions {
+			if !state.IsArchivedRailSession(sess) {
+				continue
+			}
+			if connFilter != "" && connFilter != "all" {
+				sc := sess.ConnectionID
+				if sc == "" {
+					if ag, ok := snap.Agents[sess.AgentID]; ok && ag.ConnectionID != "" {
+						sc = ag.ConnectionID
+					} else {
+						sc = "local"
+					}
+				}
+				if sc != connFilter {
+					continue
+				}
+			}
+			if agentFilter != "" && agentFilter != "all" {
+				ag := snap.Agents[sess.AgentID]
+				if sess.AgentID != agentFilter && !strings.EqualFold(ag.Kind, agentFilter) {
+					continue
+				}
+			}
+			if searchLower != "" {
+				hay := strings.ToLower(sess.Title + " " + displaySessionTitle(sess) + " " + sess.ProjectName + " " + sess.Workspace + " " + sess.ID)
+				if !strings.Contains(hay, searchLower) {
+					continue
+				}
+			}
+			snap.ArchivedSessions = append(snap.ArchivedSessions, sess)
+		}
+		sort.Slice(snap.ArchivedSessions, func(i, j int) bool {
+			ti := snap.ArchivedSessions[i].ArchivedAt
+			if ti == "" {
+				ti = st.SessionActivityTime(snap.ArchivedSessions[i])
+			}
+			tj := snap.ArchivedSessions[j].ArchivedAt
+			if tj == "" {
+				tj = st.SessionActivityTime(snap.ArchivedSessions[j])
+			}
+			if cmp := state.CompareSessionTime(ti, tj); cmp != 0 {
+				return cmp > 0
+			}
+			return snap.ArchivedSessions[i].ID < snap.ArchivedSessions[j].ID
+		})
+		for _, sess := range snap.ArchivedSessions {
+			if _, ok := snap.SessionTimes[sess.Key()]; !ok {
+				t := sess.ArchivedAt
+				if t == "" {
+					t = st.SessionActivityTime(sess)
+				}
+				snap.SessionTimes[sess.Key()] = t
+			}
+		}
+
+		if snap.Filter == state.FilterArchived {
+			return
+		}
 
 		pinnedSet := make(map[string]bool)
 		for _, sess := range filtered {
@@ -1022,8 +1108,26 @@ func buildProjectGroups(st *state.State, sessions []api.Session, agents map[stri
 	return out
 }
 
-func flattenTreeRows(snap *sidebarSnapshot, expandedMore map[string]bool) []treeRow {
+func flattenTreeRows(snap *sidebarSnapshot, expandedMore map[string]bool, archivedExpanded bool) []treeRow {
 	var rows []treeRow
+
+	if snap.Filter == state.FilterArchived {
+		for _, sess := range snap.ArchivedSessions {
+			rows = append(rows, treeRow{
+				Key:     "arch:" + sess.Key(),
+				Kind:    rowArchivedSession,
+				Session: sess,
+			})
+		}
+		if len(rows) == 0 {
+			rows = append(rows, treeRow{
+				Key:   "empty",
+				Kind:  rowEmptyState,
+				Label: "暂无已归档会话",
+			})
+		}
+		return rows
+	}
 
 	if len(snap.PinnedSessions) > 0 {
 		rows = append(rows, treeRow{
@@ -1110,6 +1214,33 @@ func flattenTreeRows(snap *sidebarSnapshot, expandedMore map[string]bool) []tree
 					Kind:    rowBotSession,
 					Session: sess,
 					IsBot:   true,
+				})
+			}
+		}
+	}
+
+	if len(snap.ArchivedSessions) > 0 {
+		activeIsArchived := false
+		for _, sess := range snap.ArchivedSessions {
+			if sess.Key() == snap.ActiveSessionKey {
+				activeIsArchived = true
+				break
+			}
+		}
+		showArch := archivedExpanded || activeIsArchived
+		rows = append(rows, treeRow{
+			Key:      "sec:archived",
+			Kind:     rowArchivedHeader,
+			Label:    fmt.Sprintf("已归档 (%d)", len(snap.ArchivedSessions)),
+			Count:    len(snap.ArchivedSessions),
+			Expanded: showArch,
+		})
+		if showArch {
+			for _, sess := range snap.ArchivedSessions {
+				rows = append(rows, treeRow{
+					Key:     "arch:" + sess.Key(),
+					Kind:    rowArchivedSession,
+					Session: sess,
 				})
 			}
 		}
@@ -1308,4 +1439,150 @@ func findOptionLabel(opts []filterOption, val string) string {
 		return opts[0].Label
 	}
 	return ""
+}
+
+func canonicalAgentKind(kind string) string {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	if k == "antigravity-ssh" {
+		return "antigravity"
+	}
+	return k
+}
+
+// isLinkedWorktreeSession matches SessionRail.tsx:808-814.
+func isLinkedWorktreeSession(sess api.Session) bool {
+	root := normalizeWorkspacePath(sess.WorktreeRootWorkspace)
+	ws := normalizeWorkspacePath(sess.Workspace)
+	return root != "" && ws != "" && root != ws
+}
+
+// isSessionOfficeMode matches officeWorkspaceMode.ts isSessionInOfficeMode.
+func isSessionOfficeMode(officeKeys, officeWorkspaces map[string]bool, globalOffice bool, sess api.Session) bool {
+	if globalOffice {
+		return true
+	}
+	ws := sess.WorktreeRootWorkspace
+	if strings.TrimSpace(ws) == "" {
+		ws = sess.Workspace
+	}
+	if normWS := normalizeOfficeWorkspacePath(ws); normWS != "" {
+		if officeWorkspaces[normWS] {
+			return true
+		}
+		for k, on := range officeWorkspaces {
+			if on && normalizeOfficeWorkspacePath(k) == normWS {
+				return true
+			}
+		}
+	}
+	if pid := strings.TrimSpace(sess.ProjectID); pid != "" && pid != "__no_project__" {
+		suffix := "\x00" + pid
+		for k, on := range officeKeys {
+			if on && (k == pid || strings.HasSuffix(k, suffix)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// canMoveSessionProject matches SessionRail.tsx:631-643.
+func canMoveSessionProject(sess api.Session, agents map[string]api.Agent) bool {
+	ag, ok := agents[sess.AgentID]
+	if !ok {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(ag.Kind)) {
+	case "antigravity", "antigravity-ssh", "codex", "codex-ssh", "hermes", "ssh", "grok", "grok-ssh":
+		return true
+	default:
+		return false
+	}
+}
+
+// sessionHandoffTargets matches frontend/src/domain/handoff.ts + HandoffDialog.tsx:42-45.
+func sessionHandoffTargets(sess api.Session, agents map[string]api.Agent, enabledPlugins map[string]bool) []api.Agent {
+	source, ok := agents[sess.AgentID]
+	if !ok {
+		return nil
+	}
+	srcKind := canonicalAgentKind(source.Kind)
+	if srcKind != "codex" && srcKind != "hermes" && srcKind != "antigravity" {
+		return nil
+	}
+	env := normalizeAgentEnv(source.ConnectionID)
+	sessEnv := normalizeAgentEnv(sess.ConnectionID)
+	if sessEnv != env {
+		return nil
+	}
+	var out []api.Agent
+	for _, ag := range agents {
+		k := canonicalAgentKind(ag.Kind)
+		if k != "codex" && k != "hermes" && k != "grok" && k != "antigravity" {
+			continue
+		}
+		if normalizeAgentEnv(ag.ConnectionID) != env {
+			continue
+		}
+		if !isAgentReadyForModal(ag) || !isAgentKindEnabledForModal(enabledPlugins, ag.Kind) {
+			continue
+		}
+		out = append(out, ag)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ID == sess.AgentID && out[j].ID != sess.AgentID {
+			return true
+		}
+		if out[j].ID == sess.AgentID && out[i].ID != sess.AgentID {
+			return false
+		}
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// moveProjectInOrder moves source before/after target in order (matching projectOrder.ts moveProject).
+func moveProjectInOrder(order []string, source, target string) []string {
+	if source == "" || target == "" || source == target {
+		return append([]string(nil), order...)
+	}
+	res := make([]string, 0, len(order)+2)
+	seen := make(map[string]bool, len(order)+2)
+	for _, k := range order {
+		if k != "" && !seen[k] {
+			seen[k] = true
+			res = append(res, k)
+		}
+	}
+	if !seen[source] {
+		res = append(res, source)
+	}
+	if !seen[target] {
+		res = append(res, target)
+	}
+	srcIdx, dstIdx := -1, -1
+	for i, k := range res {
+		if k == source {
+			srcIdx = i
+		}
+		if k == target {
+			dstIdx = i
+		}
+	}
+	if srcIdx < 0 || dstIdx < 0 || srcIdx == dstIdx {
+		return res
+	}
+	item := res[srcIdx]
+	res = append(res[:srcIdx], res[srcIdx+1:]...)
+	if dstIdx > len(res) {
+		dstIdx = len(res)
+	}
+	out := make([]string, 0, len(res)+1)
+	out = append(out, res[:dstIdx]...)
+	out = append(out, item)
+	out = append(out, res[dstIdx:]...)
+	return out
 }

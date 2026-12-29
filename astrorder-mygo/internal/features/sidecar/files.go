@@ -29,16 +29,30 @@ type mdHeadingItem struct {
 }
 
 type openFileDoc struct {
-	path             string
-	origContent      string
-	lastStoreContent string
-	binary           bool
-	editorState      *editor.State
-	mdMode           string // "preview" (default for .md) | "source"
-	tocOpen          bool
-	activeHeadingIdx int
-	forceReload      bool
-	appliedLineSeq   uint64
+	path              string
+	origContent       string
+	lastStoreContent  string
+	binary            bool
+	editorState       *editor.State
+	mdMode            string // "preview" (default for .md) | "split" | "source"
+	tocOpen           bool
+	activeHeadingIdx  int
+	previewScroll     ui.ScrollState
+	forceReload       bool
+	appliedLineSeq    uint64
+	langOverride      string
+	findOpen          bool
+	findReplaceOpen   bool
+	findQuery         string
+	findReplaceText   string
+	findCaseSensitive bool
+	findMatchIdx      int
+	findLastQuery     string
+	findLastCase      bool
+	findLastVersion   uint64
+	findMatches       []textMatchRange
+	gotoLineOpen      bool
+	gotoLineInput     string
 }
 
 func (d *openFileDoc) isDirty() bool {
@@ -76,6 +90,7 @@ func (p *Panel) dropOpenFileDoc(filePath string) {
 	delete(p.fileDocs, filePath)
 	delete(p.imageZoomMap, filePath)
 	delete(p.imageFitMap, filePath)
+	delete(p.imageRotMap, filePath)
 	delete(p.imageStageHandles, filePath)
 	p.mu.Lock()
 	delete(p.fileRequested, filePath)
@@ -197,15 +212,19 @@ func isSQLFile(filePath string) bool {
 }
 
 func (p *Panel) renderFilesTab(c *ui.Context, pal theme.Palette, snap panelSnapshot, svc ui.Services) {
-	// Search & new-file bar at top of dedicated full-height File Tree tab (1:1 FileTreeViewer.tsx).
+	// 1. Workspace Breadcrumb & Action Toolbar (New File / New Folder / Upload / Expand-Collapse / Hide Hidden / Reveal Root / Refresh).
+	p.renderFileExplorerHeader(c, pal, snap, svc)
+	// 2. Search Bar + Filename/Content Mode Toggle (1:1 FileTreeViewer.tsx + content search).
 	p.renderFileSearchBar(c, pal, snap, svc)
 	if p.newFileOpen {
 		p.renderNewFileBar(c, pal, snap, svc)
 	}
 
-	// Trigger remote search when query changes (while still filtering locally immediately).
-	if p.fileQuery != p.lastFileQuery {
-		p.lastFileQuery = p.fileQuery
+	// Trigger remote filename search or workspace content search when query or mode changes.
+	mode := p.effectiveFileSearchMode()
+	queryKey := mode + "\x00" + p.fileQuery
+	if queryKey != p.lastFileQuery {
+		p.lastFileQuery = queryKey
 		trimmed := strings.TrimSpace(p.fileQuery)
 		if trimmed == "" {
 			p.mu.Lock()
@@ -213,29 +232,80 @@ func (p *Panel) renderFilesTab(c *ui.Context, pal theme.Palette, snap panelSnaps
 			p.searchResults = nil
 			p.searchQuerySent = ""
 			p.searchLoading = false
+			p.contentSearchLoading = false
+			p.contentSearchQuery = ""
+			p.contentSearchResults = nil
 			p.mu.Unlock()
+		} else if mode == "content" {
+			p.runContentSearch(snap, trimmed, svc)
 		} else if p.canFetch() {
 			p.fetchSearchFiles(snap, trimmed, svc)
 		}
 	}
 
-	// File tree always occupies 100% height inside the File Tree tab; clicked files
-	// open as their own dedicated full-height tabs ("file:<path>") right beside it.
-	ui.Column(c).
+	// Ctrl+C copies currently selected tree file to system clipboard (1:1 FileTreeViewer.tsx).
+	if p.selectedTreePath != "" && c.Shortcut(ui.Cmd, ui.KeyC) && !c.ShortcutRepeated() {
+		p.stageCopyFilesToClipboard(snap, []string{resolveFullPath(snap.workspace, p.selectedTreePath)}, svc)
+	}
+
+	// File tree occupies 100% height inside the File Tree tab and supports OS drag-and-drop file upload.
+	pane := ui.Column(c).
 		Key("sidecar-file-tree-pane").
 		FillWidth().
 		Grow(1).
-		MinHeight(0).
-		Children(func() {
+		MinHeight(0)
+
+	draggingFiles := pane.FileDragOver()
+	if dropped := pane.DroppedFiles(); len(dropped) > 0 {
+		p.uploadDroppedLocalPaths(snap, p.defaultParentDir(snap), dropped, svc)
+	}
+
+	pane.Children(func() {
+		trimmed := strings.TrimSpace(p.fileQuery)
+		if mode == "content" && trimmed != "" {
+			p.renderContentSearchResults(c, pal, trimmed)
+		} else {
 			p.renderFileTree(c, pal, snap, svc)
-		})
+		}
+
+		if draggingFiles {
+			ui.Column(c).
+				Key("sidecar-file-drop-overlay").
+				Absolute().
+				Fill().
+				Padding(10).
+				Children(func() {
+					ui.Column(c).
+						Grow(1).
+						FillWidth().
+						Center().
+						Gap(8).
+						Radius(10).
+						Background(pal.BlueSoft).
+						Border(2, pal.Blue).
+						Children(func() {
+							if svg := theme.Icon("arrow-down"); svg != nil {
+								ui.Icon(c, svg).FontSize(22).TextColor(pal.Blue).Rotate(180)
+							}
+							ui.Text(c, "松开鼠标上传文件到当前目录").
+								FontSize(13).
+								FontWeight(650).
+								TextColor(pal.Blue)
+						})
+				})
+		}
+	})
 }
 
 func (p *Panel) renderFileSearchBar(c *ui.Context, pal theme.Palette, snap panelSnapshot, svc ui.Services) {
+	placeholder := "筛选或搜索工作区文件..."
+	if p.effectiveFileSearchMode() == "content" {
+		placeholder = "搜索工作区文本内容并跳转到行..."
+	}
 	ui.Row(c).
 		Key("sidecar-file-search-bar").
 		FillWidth().
-		Padding(8, 10).
+		Padding(6, 10).
 		Gap(6).
 		AlignItems(ui.Center).
 		BorderWidth(0, 0, 1, 0).
@@ -245,7 +315,7 @@ func (p *Panel) renderFileSearchBar(c *ui.Context, pal theme.Palette, snap panel
 			ui.Row(c).
 				Grow(1).
 				MinWidth(0).
-				Height(30).
+				Height(28).
 				Padding(0, 8).
 				Gap(6).
 				AlignItems(ui.Center).
@@ -260,7 +330,7 @@ func (p *Panel) renderFileSearchBar(c *ui.Context, pal theme.Palette, snap panel
 						Grow(1).
 						FontSize(12.5).
 						TextColor(pal.Ink).
-						Placeholder("筛选或搜索工作区文件...").
+						Placeholder(placeholder).
 						PlaceholderColor(pal.Subtle).
 						Label("搜索文件")
 					if p.fileQuery != "" {
@@ -281,14 +351,7 @@ func (p *Panel) renderFileSearchBar(c *ui.Context, pal theme.Palette, snap panel
 					}
 				})
 
-			// Create new workspace file toggle
-			newBtn := iconKeycapSized(c, pal, "plus", "新建文件", "在工作区新建文件", p.newFileOpen, 28)
-			if newBtn.Clicked() {
-				p.newFileOpen = !p.newFileOpen
-				if !p.newFileOpen {
-					p.newFilePath = ""
-				}
-			}
+			p.renderFileSearchModeToggle(c, pal)
 		})
 }
 
@@ -416,6 +479,17 @@ func (p *Panel) renderFileTree(c *ui.Context, pal theme.Palette, snap panelSnaps
 				ui.Text(c, "正在加载工作区文件...").FontSize(12.5).TextColor(pal.Muted)
 				return
 			}
+			if snap.sidecar.Error != "" && query == "" {
+				if svg := theme.Icon("alert-triangle"); svg != nil {
+					ui.Icon(c, svg).FontSize(22).TextColor(pal.Red)
+				}
+				ui.Text(c, snap.sidecar.Error).FontSize(12).TextColor(pal.Muted).Wrap()
+				retryBtn := compactKeycap(c, pal, "refresh", "重试加载", "重新加载工作区文件树", true)
+				if retryBtn.Clicked() && p.canFetch() {
+					p.fetchFileTree(snap, svc)
+				}
+				return
+			}
 			if svg := theme.Icon("folder"); svg != nil {
 				ui.Icon(c, svg).FontSize(22).TextColor(pal.Subtle)
 			}
@@ -424,14 +498,27 @@ func (p *Panel) renderFileTree(c *ui.Context, pal theme.Palette, snap panelSnaps
 				msg = fmt.Sprintf("未找到匹配 “%s” 的文件", query)
 			}
 			ui.Text(c, msg).FontSize(12.5).TextColor(pal.Muted)
+			if query == "" {
+				ui.Row(c).Gap(6).PaddingTop(4).AlignItems(ui.Center).Children(func() {
+					nf := compactKeycap(c, pal, "plus", "新建文件", "在当前目录新建文件", false)
+					if nf.Clicked() {
+						p.openNewFileModal(snap, p.defaultParentDir(snap))
+					}
+					nd := compactKeycap(c, pal, "folder", "新建文件夹", "在当前目录新建文件夹", false)
+					if nd.Clicked() {
+						p.openNewFolderModal(snap, p.defaultParentDir(snap))
+					}
+				})
+			}
 		})
 		return
 	}
 
+	gitMap := buildGitStatusMap(snap)
 	ui.Scroll(c).Key("sidecar-file-tree-scroll").Grow(1).FillWidth().Children(func() {
 		ui.Column(c).FillWidth().Padding(4, 6).Gap(1).Children(func() {
 			for _, r := range rows {
-				p.renderFileTreeRow(c, pal, snap, r, query != "", dirLoading[r.entry.Path], svc)
+				p.renderFileTreeRow(c, pal, snap, r, query != "", dirLoading[r.entry.Path], gitMap, svc)
 			}
 		})
 	})
@@ -444,34 +531,48 @@ func (p *Panel) renderFileTreeRow(
 	row flatTreeRow,
 	showRelPath bool,
 	isLoadingDir bool,
+	gitMap map[string]string,
 	svc ui.Services,
 ) {
 	entry := row.entry
-	selected := !entry.IsDir && snap.sidecar.SelectedFilePath != "" &&
+	selected := (!entry.IsDir && snap.sidecar.SelectedFilePath != "" &&
 		(snap.sidecar.SelectedFilePath == entry.Path ||
-			displayRelPath(snap.workspace, snap.sidecar.SelectedFilePath) == displayRelPath(snap.workspace, entry.Path))
+			displayRelPath(snap.workspace, snap.sidecar.SelectedFilePath) == displayRelPath(snap.workspace, entry.Path))) ||
+		(p.selectedTreePath != "" && sameNormalizedPath(p.selectedTreePath, entry.Path))
 	expanded := entry.IsDir && p.expandedDirs[entry.Path]
+	gitStatus := ""
+	if !entry.IsDir {
+		gitStatus = lookupGitStatusBadge(gitMap, snap.workspace, entry.Path)
+	}
+
+	rowMenu := func(m *ui.Menu) {
+		p.selectedTreePath = entry.Path
+		p.buildFileEntryMenu(m, snap, entry, expanded, svc)
+	}
 
 	indent := float32(8 + row.depth*14)
 	rowEl := ui.Row(c).
 		Key("ftree-"+entry.Path).
 		FillWidth().
 		Height(28).
-		Padding(0, 8, 0, indent).
+		Padding(0, 6, 0, indent).
 		Gap(6).
 		AlignItems(ui.Center).
 		Radius(6).
 		Cursor(ui.CursorPointer).
-		Label(entry.Name)
+		Label(entry.Name).
+		PopoverMenu(rowMenu, sidecarPopoverMenuOptions(pal))
 
+	hovered := rowEl.Hovered()
 	if selected {
 		rowEl.Background(pal.SelectedBg)
-	} else if rowEl.Hovered() {
+	} else if hovered {
 		rowEl.Background(pal.CardHover)
 	}
 
+	actionConsumed := false
 	rowEl.Children(func() {
-		// Left Braun orange indicator on selected file.
+		// Left Braun orange indicator on selected item.
 		if selected {
 			ui.Box(c).Size(2.5, 14).Radius(2).Background(pal.Orange).Shrink(0)
 		}
@@ -525,7 +626,91 @@ func (p *Panel) renderFileTreeRow(
 			ui.Box(c).Grow(1)
 		}
 
-		if isLoadingDir {
+		// Git status badge (M / A / D / U / R)
+		if gitStatus != "" && !hovered {
+			lbl, fg, bg := gitStatusBadgeStyle(gitStatus, pal)
+			ui.Box(c).
+				Padding(0.5, 4).
+				Radius(4).
+				Background(bg).
+				Shrink(0).
+				Children(func() {
+					ui.Text(c, lbl).Font("monospace").FontSize(9.5).FontWeight(700).TextColor(fg).NoWrap()
+				})
+		}
+
+		if hovered {
+			// Subtle inline hover actions: Quote/NewFile + "..." context menu button
+			if entry.IsDir {
+				addBtn := ui.ButtonBase(c).
+					Key("ftree-add-"+entry.Path).
+					Size(20, 20).
+					Radius(4).
+					Center().
+					Cursor(ui.CursorPointer).
+					Label("新建于·" + entry.Name).
+					Tooltip("在此目录新建文件").
+					Shrink(0)
+				if addBtn.Hovered() {
+					addBtn.Background(pal.SelectedBg)
+				}
+				addBtn.Children(func() {
+					if svg := theme.Icon("plus"); svg != nil {
+						ui.Icon(c, svg).FontSize(11).TextColor(pal.Muted)
+					}
+				})
+				if addBtn.Clicked() {
+					actionConsumed = true
+					p.selectedTreePath = entry.Path
+					p.openNewFileModal(snap, resolveFullPath(snap.workspace, entry.Path))
+				}
+			} else {
+				qBtn := ui.ButtonBase(c).
+					Key("ftree-quote-"+entry.Path).
+					Size(20, 20).
+					Radius(4).
+					Center().
+					Cursor(ui.CursorPointer).
+					Label("引用·" + entry.Name).
+					Tooltip("引用到对话输入框").
+					Shrink(0)
+				if qBtn.Hovered() {
+					qBtn.Background(pal.SelectedBg)
+				}
+				qBtn.Children(func() {
+					if svg := theme.Icon("at-sign"); svg != nil {
+						ui.Icon(c, svg).FontSize(11).TextColor(pal.Muted)
+					}
+				})
+				if qBtn.Clicked() {
+					actionConsumed = true
+					p.selectedTreePath = entry.Path
+					p.quoteFilePathToComposer(snap, resolveFullPath(snap.workspace, entry.Path))
+				}
+			}
+
+			moreBtn := ui.ButtonBase(c).
+				Key("ftree-more-"+entry.Path).
+				Size(20, 20).
+				Radius(4).
+				Center().
+				Cursor(ui.CursorPointer).
+				Label("操作·" + entry.Name).
+				Tooltip("更多操作").
+				Shrink(0)
+			if moreBtn.Hovered() {
+				moreBtn.Background(pal.SelectedBg)
+			}
+			moreBtn.Children(func() {
+				if svg := theme.Icon("more-horizontal"); svg != nil {
+					ui.Icon(c, svg).FontSize(11.5).TextColor(pal.Muted)
+				}
+			})
+			moreBtn.PopoverMenuButton(rowMenu, sidecarPopoverMenuButtonOptions(pal))
+			if moreBtn.Clicked() {
+				actionConsumed = true
+			}
+		} else if isLoadingDir {
 			theme.LiveSpinner(c, pal, 12)
 		} else if !entry.IsDir && entry.Size > 0 {
 			ui.Text(c, formatByteSize(entry.Size)).
@@ -537,7 +722,12 @@ func (p *Panel) renderFileTreeRow(
 		}
 	})
 
-	if rowEl.Clicked() {
+	if rowEl.RightClicked() {
+		p.selectedTreePath = entry.Path
+	}
+
+	if !actionConsumed && rowEl.Clicked() {
+		p.selectedTreePath = entry.Path
 		if entry.IsDir {
 			nextExpanded := !expanded
 			p.expandedDirs[entry.Path] = nextExpanded
@@ -732,16 +922,43 @@ func (p *Panel) renderFileViewerTab(c *ui.Context, pal theme.Palette, snap panel
 		}
 	}
 
-	// Intercept Cmd/Ctrl+S inside the file tab.
+	// Intercept Cmd/Ctrl+S, Cmd/Ctrl+F, Cmd/Ctrl+G, Esc, and font zoom inside the file tab.
 	saveShortcut := p.codeSaveShortcut.Swap(false) || (!doc.binary && c.Shortcut(ui.Cmd, ui.KeyS) && !c.ShortcutRepeated())
 	if saveShortcut && !codeSaving {
 		p.triggerSave(snap, filePath, curContent, dirty, svc)
 		codeSaving = p.isCodeSaving()
 	}
+	if p.codeFindShortcut.Swap(false) || (!doc.binary && c.Shortcut(ui.Cmd, ui.KeyF) && !c.ShortcutRepeated()) {
+		doc.findOpen = true
+	}
+	if p.codeGotoShortcut.Swap(false) || (!doc.binary && c.Shortcut(ui.Cmd, ui.KeyG) && !c.ShortcutRepeated()) {
+		doc.gotoLineOpen = !doc.gotoLineOpen
+	}
+	if !doc.binary && c.Shortcut(0, ui.KeyEscape) && !c.ShortcutRepeated() {
+		if doc.findOpen {
+			doc.findOpen = false
+			doc.findReplaceOpen = false
+			p.syncDocFindMatches(pal, doc, curContent, false)
+		}
+		if doc.gotoLineOpen {
+			doc.gotoLineOpen = false
+		}
+	}
+	if !doc.binary && c.Shortcut(ui.Cmd, ui.KeyEqual) && !c.ShortcutRepeated() {
+		p.adjustCodeFontSize(1.0)
+	} else if !doc.binary && c.Shortcut(ui.Cmd, ui.KeyMinus) && !c.ShortcutRepeated() {
+		p.adjustCodeFontSize(-1.0)
+	}
 
 	heavySpec, isHeavy := plugins_host.ViewerSpecForFile(filePath, fullPath, snap.sessionID, snap.connectionID)
 	isMD := !doc.binary && isMarkdownFile(filePath)
-	isReadingMode := isMD && doc.mdMode != "source"
+	isReadingMode := isMD && doc.mdMode == "preview"
+	isSplitMode := isMD && doc.mdMode == "split"
+
+	// Attach custom Braun context menu items to the code editor.
+	if !doc.binary && doc.editorState != nil {
+		p.attachEditorContextMenu(snap, doc, filePath, fullPath, langName, svc)
+	}
 
 	ui.Column(c).
 		Key("sidecar-file-viewer-"+filePath).
@@ -755,8 +972,8 @@ func (p *Panel) renderFileViewerTab(c *ui.Context, pal theme.Palette, snap panel
 				Key("sidecar-code-toolbar").
 				Height(40).
 				FillWidth().
-				Padding(0, 12).
-				Gap(6).
+				Padding(0, 8).
+				Gap(4).
 				AlignItems(ui.Center).
 				Background(pal.CardBg).
 				BorderWidth(0, 0, 1, 0).
@@ -764,35 +981,23 @@ func (p *Panel) renderFileViewerTab(c *ui.Context, pal theme.Palette, snap panel
 				Shrink(0).
 				Children(func() {
 					ui.Text(c, pathBase(filePath)).
-						FontSize(13).
+						FontSize(12.5).
 						FontWeight(620).
 						TextColor(pal.Ink).
 						NoWrap().
 						Ellipsis("…").
 						Shrink(1).
-						MinWidth(48)
+						MinWidth(32).
+						Tooltip(fullPath)
 
 					if !doc.binary && !isMD {
-						ui.Box(c).
-							Padding(1.5, 6).
-							Radius(5).
-							Background(pal.WellBg).
-							Border(1, pal.Border).
-							Shrink(0).
-							Children(func() {
-								ui.Text(c, langName).
-									Font("monospace").
-									FontSize(10).
-									FontWeight(600).
-									TextColor(pal.Muted).
-									NoWrap()
-							})
+						p.renderLanguageSelectorPill(c, pal, doc, langName)
 					}
 
 					if dirty {
 						ui.Box(c).
 							Key("sidecar-code-dirty-badge").
-							Padding(1.5, 6).
+							Padding(1.5, 5).
 							Radius(99).
 							Background(pal.OrangeSoft).
 							Border(1, pal.Orange.Alpha(0.45)).
@@ -806,18 +1011,15 @@ func (p *Panel) renderFileViewerTab(c *ui.Context, pal theme.Palette, snap panel
 							})
 					}
 
-					ui.Box(c).Grow(1).MinWidth(4)
+					ui.Box(c).Grow(1).MinWidth(2)
 
-					// Locate in File Tree icon button (1:1 MonacoViewer toolbarAction)
-					locateBtn := iconKeycapSized(c, pal, "folder", "在文件树中定位", "在文件树中定位", false, 26)
+					// Locate in File Tree icon button (expands ancestor directories automatically)
+					locateBtn := iconKeycapSized(c, pal, "folder", "在文件树中定位", "在文件树中定位", false, 24)
 					if locateBtn.Clicked() {
-						p.store.Update(func(st *state.State) {
-							st.Sidecar.SelectedFilePath = filePath
-						})
-						p.OpenTab(state.SidecarFiles)
+						p.revealFileInTree(snap, filePath)
 					}
 
-					// Markdown Reading / Source segmented switcher (1:1 Screenshot 2!)
+					// Markdown Reading / Split / Source segmented switcher
 					if isMD {
 						ui.Row(c).
 							Key("sidecar-md-mode-seg").
@@ -832,20 +1034,23 @@ func (p *Panel) renderFileViewerTab(c *ui.Context, pal theme.Palette, snap panel
 								for _, opt := range []struct {
 									val   string
 									label string
+									tip   string
 								}{
-									{"preview", "阅读"},
-									{"source", "源码"},
+									{"preview", "阅读", "Markdown 渲染阅读视图"},
+									{"split", "分栏", "左侧源码编辑 · 右侧实时渲染预览"},
+									{"source", "源码", "Markdown 源码编辑器"},
 								} {
-									active := (opt.val == "preview" && isReadingMode) || (opt.val == "source" && !isReadingMode)
+									active := doc.mdMode == opt.val || (opt.val == "preview" && doc.mdMode == "")
 									mBtn := ui.ButtonBase(c).
 										Key("sidecar-md-mode-"+opt.val).
 										Height(22).
-										Padding(0, 8).
+										Padding(0, 7).
 										Radius(5).
 										AlignItems(ui.Center).
 										Justify(ui.Center).
 										Cursor(ui.CursorPointer).
 										Label(opt.label).
+										Tooltip(opt.tip).
 										Checked(active).
 										Shrink(0)
 									txtCol := pal.Muted
@@ -872,11 +1077,48 @@ func (p *Panel) renderFileViewerTab(c *ui.Context, pal theme.Palette, snap panel
 							p.setPreviewSpec(heavySpec)
 							p.OpenTab(state.SidecarPreview)
 						}
+					} else if !doc.binary && (isMermaidFile(filePath) || isSVGFile(filePath)) {
+						diagBtn := compactKeycap(c, pal, "eye", "图表预览", "打开 Mermaid / SVG 可视化预览", true)
+						if diagBtn.Clicked() {
+							p.openRichDiagramPreview(snap, filePath, curContent, svc)
+						}
 					} else if !doc.binary && isSQLFile(filePath) && p.store.IsPluginEnabled("dbx-viewer") {
 						dbxBtn := compactKeycap(c, pal, "database", "在 DBX 打开", "在右侧 DBX 数据库工作台打开此 SQL 文件", false)
 						if dbxBtn.Clicked() {
 							p.OpenDBXWithSQL(pathBase(filePath), curContent)
 						}
+					}
+
+					// In-file Find button (Ctrl+F)
+					if !doc.binary {
+						findBtn := iconKeycapSized(c, pal, "search", "查找", "在当前文件中查找 (Ctrl+F)", doc.findOpen, 24)
+						if findBtn.Clicked() {
+							doc.findOpen = !doc.findOpen
+							if !doc.findOpen {
+								doc.findReplaceOpen = false
+								p.syncDocFindMatches(pal, doc, curContent, isReadingMode)
+							}
+						}
+					}
+
+					// Quote selection or current file to Chat Composer
+					quoteBtn := iconKeycapSized(c, pal, "at-sign", "引用到对话", "将选中片段或当前文件引用到对话输入框", false, 24)
+					if quoteBtn.Clicked() {
+						sel := ""
+						startLine, endLine := 0, 0
+						if !doc.binary && !isReadingMode && doc.editorState != nil && doc.editorState.Buffer != nil {
+							sel = doc.editorState.SelectedText()
+							if sel != "" {
+								s := doc.editorState.Selection()
+								lo, hi := s.Anchor, s.Head
+								if lo > hi {
+									lo, hi = hi, lo
+								}
+								startLine = doc.editorState.Buffer.Pos(lo).Line + 1
+								endLine = doc.editorState.Buffer.Pos(hi).Line + 1
+							}
+						}
+						p.quoteSelectionOrFileToComposer(snap, filePath, sel, langName, startLine, endLine)
 					}
 
 					// Save & Revert buttons
@@ -897,7 +1139,7 @@ func (p *Panel) renderFileViewerTab(c *ui.Context, pal theme.Palette, snap panel
 						}
 					}
 
-					// Soft-wrap toggle in code / source mode
+					// Soft-wrap toggle in code / source / split mode
 					if !doc.binary && !isReadingMode {
 						wrapBtn := compactKeycap(c, pal, "", "换行", "切换自动换行", p.codeWrap)
 						if wrapBtn.Clicked() {
@@ -907,7 +1149,7 @@ func (p *Panel) renderFileViewerTab(c *ui.Context, pal theme.Palette, snap panel
 
 					// Reload file (hidden for known binary files that are never fetched as text)
 					if !isKnownBinaryFile(filePath) {
-						reloadBtn := iconKeycapSized(c, pal, "refresh", "重新加载", "重新读取文件内容", false, 26)
+						reloadBtn := iconKeycapSized(c, pal, "refresh", "重新加载", "重新读取文件内容", false, 24)
 						if reloadBtn.Clicked() && p.canFetch() {
 							doc.forceReload = true
 							p.fetchFileContent(snap, filePath, svc)
@@ -915,20 +1157,31 @@ func (p *Panel) renderFileViewerTab(c *ui.Context, pal theme.Palette, snap panel
 					}
 
 					// Copy path
-					copyBtn := iconKeycapSized(c, pal, "copy", "复制路径", "复制文件完整路径", false, 26)
+					copyBtn := iconKeycapSized(c, pal, "copy", "复制路径", "复制文件完整路径", false, 24)
 					if copyBtn.Clicked() {
 						svc.WriteClipboard(fullPath)
 						p.store.PushToast("已复制路径: "+pathBase(fullPath), state.ToastSuccess, 2*time.Second)
 					}
 
 					// Open in OS default application
-					openBtn := iconKeycapSized(c, pal, "external-link", "打开", "使用系统默认程序打开", false, 26)
+					openBtn := iconKeycapSized(c, pal, "external-link", "打开", "使用系统默认程序打开", false, 24)
 					if openBtn.Clicked() {
 						p.openInDefaultAppForSnap(snap, fullPath)
 					}
+
+					// Overflow menu: Copy Full Content, Download/Save As, Line Numbers, Font Size, Go To Line, Attach
+					p.renderFileMoreMenu(c, pal, snap, doc, filePath, fullPath, curContent, isReadingMode, isHeavy, heavySpec, svc)
 				})
 
-			// Full-height Body: loading / binary / Markdown Reading (+ TOC) / editable ui/editor
+			// Optional inline Find & Replace / Go-to-Line bars
+			if !doc.binary {
+				p.renderFileFindBar(c, pal, doc, curContent, isReadingMode, isMD)
+				if !isReadingMode {
+					p.renderGoToLineBar(c, pal, doc, lineCount)
+				}
+			}
+
+			// Full-height Body: loading / binary / Markdown Reading (+ TOC) / Markdown Split / editable ui/editor
 			switch {
 			case fileLoading && curContent == "" && !dirty:
 				ui.Column(c).Grow(1).FillWidth().Center().Gap(8).Children(func() {
@@ -963,10 +1216,18 @@ func (p *Panel) renderFileViewerTab(c *ui.Context, pal theme.Palette, snap panel
 						Children(func() {
 							ui.Text(c, fullPath).Font("monospace").FontSize(11).TextColor(pal.Subtle).Wrap()
 						})
-					ui.Row(c).Gap(8).AlignItems(ui.Center).PaddingTop(4).Children(func() {
-						revealBtn := compactKeycap(c, pal, "folder-open", "打开所在文件夹", "在系统文件管理器中定位该文件", true)
+					ui.Row(c).Gap(8).AlignItems(ui.Center).PaddingTop(4).Wrap().Children(func() {
+						openDefBtn := compactKeycap(c, pal, "external-link", "默认应用打开", "使用系统默认程序打开该文件", true)
+						if openDefBtn.Clicked() {
+							p.openInDefaultAppForSnap(snap, fullPath)
+						}
+						revealBtn := compactKeycap(c, pal, "folder-open", "打开所在文件夹", "在系统文件管理器中定位该文件", false)
 						if revealBtn.Clicked() {
 							p.revealInExplorer(snap, fullPath)
+						}
+						dlBtn := compactKeycap(c, pal, "download", "下载 / 另存为", "将文件保存到本地", false)
+						if dlBtn.Clicked() {
+							p.downloadWorkspaceFile(snap, filePath, svc)
 						}
 						cpBtn := compactKeycap(c, pal, "copy", "复制路径", "复制文件完整路径", false)
 						if cpBtn.Clicked() {
@@ -985,17 +1246,29 @@ func (p *Panel) renderFileViewerTab(c *ui.Context, pal theme.Palette, snap panel
 			case isReadingMode:
 				p.renderMarkdownReadingView(c, pal, snap.width, doc, curContent)
 			default:
-				doc.editorState.ReadOnly = false
-				doc.editorState.SoftWrap = p.codeWrap
-				doc.editorState.Theme = p.editorTheme(c, pal)
-				editor.View(c, doc.editorState).Grow(1).FillWidth()
+				if isSplitMode {
+					p.renderMarkdownSplitView(c, pal, doc, curContent)
+				} else {
+					doc.editorState.ReadOnly = false
+					doc.editorState.SoftWrap = p.codeWrap
+					doc.editorState.LineNumbers = p.codeLineNumbers
+					doc.editorState.Font = ui.Font{Family: "monospace", Size: p.effectiveCodeFontSize()}
+					doc.editorState.Theme = p.editorTheme(c, pal)
+					editor.View(c, doc.editorState).Grow(1).FillWidth()
+				}
 
 				if p.codeSaveShortcut.Swap(false) && !p.isCodeSaving() {
 					latest := bufferContent(doc.editorState.Buffer)
 					p.triggerSave(snap, filePath, latest, latest != doc.origContent, svc)
 				}
+				if p.codeFindShortcut.Swap(false) {
+					doc.findOpen = true
+				}
+				if p.codeGotoShortcut.Swap(false) {
+					doc.gotoLineOpen = !doc.gotoLineOpen
+				}
 
-				// Compact Braun status footer in editable code/source mode.
+				// Compact Braun status footer in editable code/source/split mode.
 				ui.Row(c).
 					Height(24).
 					FillWidth().
@@ -1020,11 +1293,90 @@ func (p *Panel) renderFileViewerTab(c *ui.Context, pal theme.Palette, snap panel
 						}
 						ui.Text(c, langName).Font("monospace").FontSize(11).TextColor(pal.Subtle).NoWrap()
 						ui.Box(c).Grow(1)
-						ui.Text(c, fmt.Sprintf("Ln %d, Col %d", cursorLine, cursorCol)).
-							Font("monospace").
-							FontSize(10.5).
-							TextColor(pal.Subtle).
-							NoWrap()
+
+						// Line numbers compact toggle
+						lnOn := p.codeLineNumbers != editor.LineNumbersOff
+						lnBtn := ui.ButtonBase(c).
+							Key("sidecar-footer-linenum").
+							Padding(0, 4).
+							Radius(4).
+							Cursor(ui.CursorPointer).
+							Label("切换行号").
+							Tooltip("显示或隐藏行号").
+							Shrink(0)
+						lnCol := pal.Subtle
+						if lnOn {
+							lnCol = pal.Muted
+						}
+						if lnBtn.Hovered() {
+							lnBtn.Background(pal.CardHover)
+							lnCol = pal.Ink
+						}
+						lnBtn.Children(func() {
+							txt := "行号"
+							if !lnOn {
+								txt = "无行号"
+							}
+							ui.Text(c, txt).Font("monospace").FontSize(10.5).TextColor(lnCol).NoWrap()
+						})
+						if lnBtn.Clicked() {
+							if lnOn {
+								p.codeLineNumbers = editor.LineNumbersOff
+							} else {
+								p.codeLineNumbers = editor.LineNumbersOn
+							}
+						}
+
+						// Compact font size indicator (A- / size / A+)
+						ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
+							fDec := ui.ButtonBase(c).Key("sidecar-font-dec").Padding(0, 3).Radius(3).Cursor(ui.CursorPointer).Label("缩小字体").Tooltip("缩小字号 (Ctrl+-)")
+							if fDec.Hovered() {
+								fDec.Background(pal.CardHover)
+							}
+							fDec.Children(func() {
+								ui.Text(c, "A-").Font("monospace").FontSize(10).TextColor(pal.Subtle).NoWrap()
+							})
+							if fDec.Clicked() {
+								p.adjustCodeFontSize(-1.0)
+							}
+
+							ui.Text(c, fmt.Sprintf("%.0f", p.effectiveCodeFontSize())).Font("monospace").FontSize(10).TextColor(pal.Subtle).NoWrap()
+
+							fInc := ui.ButtonBase(c).Key("sidecar-font-inc").Padding(0, 3).Radius(3).Cursor(ui.CursorPointer).Label("放大字体").Tooltip("放大字号 (Ctrl+=)")
+							if fInc.Hovered() {
+								fInc.Background(pal.CardHover)
+							}
+							fInc.Children(func() {
+								ui.Text(c, "A+").Font("monospace").FontSize(10).TextColor(pal.Subtle).NoWrap()
+							})
+							if fInc.Clicked() {
+								p.adjustCodeFontSize(1.0)
+							}
+						})
+
+						// Clickable Ln/Col -> opens Go-to-Line bar
+						posBtn := ui.ButtonBase(c).
+							Key("sidecar-footer-pos").
+							Padding(0, 4).
+							Radius(4).
+							Cursor(ui.CursorPointer).
+							Label(fmt.Sprintf("Ln %d, Col %d", cursorLine, cursorCol)).
+							Tooltip("点击跳转到指定行 (Ctrl+G)").
+							Shrink(0)
+						if posBtn.Hovered() {
+							posBtn.Background(pal.CardHover)
+						}
+						posBtn.Children(func() {
+							ui.Text(c, fmt.Sprintf("Ln %d, Col %d", cursorLine, cursorCol)).
+								Font("monospace").
+								FontSize(10.5).
+								TextColor(pal.Subtle).
+								NoWrap()
+						})
+						if posBtn.Clicked() {
+							doc.gotoLineOpen = !doc.gotoLineOpen
+						}
+
 						ui.Text(c, fmt.Sprintf("%d 行", lineCount)).
 							Font("monospace").
 							FontSize(10.5).
@@ -1141,6 +1493,7 @@ func (p *Panel) renderMarkdownReadingView(c *ui.Context, pal theme.Palette, side
 											})
 											if rowBtn.Clicked() {
 												doc.activeHeadingIdx = i
+												scrollMarkdownToHeading(doc, src, h.Line)
 											}
 										}
 									})
@@ -1187,6 +1540,7 @@ func (p *Panel) renderMarkdownReadingView(c *ui.Context, pal theme.Palette, side
 			p.mdOpts.WrapCode = true
 			ui.Scroll(c).
 				Key("sidecar-md-preview-scroll-"+doc.path).
+				TrackScroll(&doc.previewScroll).
 				Grow(1).
 				FillHeight().
 				MinWidth(0).
@@ -1228,7 +1582,13 @@ func (p *Panel) syncFileDocEditor(c *ui.Context, pal theme.Palette, doc *openFil
 	}
 
 	buf := editor.NewBuffer(content)
-	if lang := editor.LanguageForText(filePath, content); lang != nil {
+	if doc.langOverride == "plaintext" {
+		buf.SetLanguage(nil)
+	} else if doc.langOverride != "" {
+		if lang := editor.LanguageNamed(doc.langOverride); lang != nil {
+			buf.SetLanguage(lang)
+		}
+	} else if lang := editor.LanguageForText(filePath, content); lang != nil {
 		buf.SetLanguage(lang)
 	}
 	buf.MarkSaved()
@@ -1237,18 +1597,27 @@ func (p *Panel) syncFileDocEditor(c *ui.Context, pal theme.Palette, doc *openFil
 		Buffer:          buf,
 		DiffBase:        editor.NewBuffer(content),
 		ReadOnly:        false,
-		LineNumbers:     editor.LineNumbersOn,
+		LineNumbers:     p.codeLineNumbers,
 		GutterDigits:    3,
 		SoftWrap:        p.codeWrap,
 		NoScrollPastEnd: true,
-		Font:            ui.Font{Family: "monospace", Size: 12.5},
+		Font:            ui.Font{Family: "monospace", Size: p.effectiveCodeFontSize()},
 		LineHeight:      1.5,
 		Theme:           p.editorTheme(c, pal),
 		Label:           "代码编辑器 " + pathBase(filePath),
 		OnInput: func(ev ui.InputEvent) bool {
-			if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyS && ev.Mods == ui.Cmd && !ev.Repeat {
-				p.codeSaveShortcut.Store(true)
-				return true
+			if ev.Kind == ui.InputKeyDown && ev.Mods == ui.Cmd && !ev.Repeat {
+				switch ev.Key {
+				case ui.KeyS:
+					p.codeSaveShortcut.Store(true)
+					return true
+				case ui.KeyF:
+					p.codeFindShortcut.Store(true)
+					return true
+				case ui.KeyG:
+					p.codeGotoShortcut.Store(true)
+					return true
+				}
 			}
 			return false
 		},
@@ -1444,6 +1813,9 @@ func (p *Panel) createWorkspaceFile(snap panelSnapshot, fullPath string, svc ui.
 func (p *Panel) flattenTree(entries []api.FileTreeEntry, depth int) []flatTreeRow {
 	var out []flatTreeRow
 	for _, e := range entries {
+		if p.hideHiddenFiles && isHiddenEntryName(e.Name) {
+			continue
+		}
 		out = append(out, flatTreeRow{entry: e, depth: depth})
 		if e.IsDir && p.expandedDirs[e.Path] && e.Children != nil {
 			out = append(out, p.flattenTree(*e.Children, depth+1)...)
@@ -1463,7 +1835,7 @@ func (p *Panel) buildFilteredRows(
 
 	if useRemote && len(remote) > 0 {
 		for _, e := range remote {
-			if seen[e.Path] {
+			if seen[e.Path] || (p.hideHiddenFiles && isHiddenEntryName(e.Name)) {
 				continue
 			}
 			seen[e.Path] = true
@@ -1475,6 +1847,9 @@ func (p *Panel) buildFilteredRows(
 	var walk func(items []api.FileTreeEntry)
 	walk = func(items []api.FileTreeEntry) {
 		for _, e := range items {
+			if p.hideHiddenFiles && isHiddenEntryName(e.Name) {
+				continue
+			}
 			hay := strings.ToLower(e.Name + " " + e.Path)
 			if strings.Contains(hay, needle) && !seen[e.Path] {
 				seen[e.Path] = true
@@ -1601,11 +1976,18 @@ func looksBinary(s string) bool {
 
 func (p *Panel) fetchFileTree(snap panelSnapshot, svc ui.Services) {
 	reqID := p.filesSeq.Add(1)
+	hideHidden := p.hideHiddenFiles
 	p.setLoading(true, "")
 	go func() {
 		ctx, cancel := fetchCtx()
 		defer cancel()
-		tree, err := p.client.GetFileTree(ctx, snap.workspace, "", snap.sessionID, snap.connectionID, 2)
+		tree, err := p.client.GetFileTreeWithOptions(ctx, api.FileTreeOptions{
+			Path:         snap.workspace,
+			SessionID:    snap.sessionID,
+			ConnectionID: snap.connectionID,
+			Depth:        6,
+			HideHidden:   hideHidden,
+		})
 		if p.filesSeq.Load() != reqID {
 			return
 		}

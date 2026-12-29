@@ -34,19 +34,24 @@ type Panel struct {
 	client *api.Client
 
 	// Platform action hooks (default to mygo.Shell / api.Client; overridable in unit tests).
-	openPathFn  func(string) error
-	writeFileFn func(ctx context.Context, path, content, sessionID, connectionID string) error
+	openPathFn         func(string) error
+	writeFileFn        func(ctx context.Context, path, content, sessionID, connectionID string) error
+	pickUploadFilesFn  func() ([]pickedUploadFile, error)
+	saveDownloadFileFn func(title, suggestedName string, data []byte) (bool, string, error)
 
 	// Request sequencing to drop stale async responses across session/file switches.
 	filesSeq         atomic.Uint64
 	fileReadSeq      atomic.Uint64
 	fileSaveSeq      atomic.Uint64
 	searchSeq        atomic.Uint64
+	contentSearchSeq atomic.Uint64
 	gitStatusSeq     atomic.Uint64
 	gitDiffSeq       atomic.Uint64
 	blackboardSeq    atomic.Uint64
 	bastionSeq       atomic.Uint64
 	codeSaveShortcut atomic.Bool
+	codeFindShortcut atomic.Bool
+	codeGotoShortcut atomic.Bool
 
 	// Async loading & shared plugin/terminal state (protected by mu).
 	mu               sync.Mutex
@@ -61,11 +66,15 @@ type Panel struct {
 	codeSavedPath    string
 	codeSavedContent string
 	diffLoading      bool
-	searchLoading    bool
-	searchQuerySent  string
-	searchResults    []api.FileTreeEntry
-	searchActive     bool
-	dirLoading       map[string]bool
+	searchLoading        bool
+	searchQuerySent      string
+	searchResults        []api.FileTreeEntry
+	searchActive         bool
+	contentSearchLoading bool
+	contentSearchQuery   string
+	contentSearchResults []fileContentMatch
+	fileMutating         bool
+	dirLoading           map[string]bool
 
 	// Developer plugins host & workbench navigation hook (protected by mu).
 	opsPage        *ops.Page
@@ -127,16 +136,30 @@ type Panel struct {
 	// Files tab & per-file independent viewer tabs UI state (main thread + mu-protected cache).
 	fileQuery            string
 	lastFileQuery        string
+	fileSearchMode       string // "name" | "content"
+	hideHiddenFiles      bool
+	selectedTreePath     string
+	allDirsExpanded      bool
 	newFileOpen          bool
 	newFilePath          string
+	fileModalKind        string // "" | "new-file" | "new-dir" | "rename" | "delete"
+	fileModalOpen        bool
+	fileModalParentDir   string
+	fileModalTarget      api.FileTreeEntry
+	fileModalInput       string
+	fileModalEpoch       uint64
+	fileModalSnap        panelSnapshot
 	expandedDirs         map[string]bool
 	codeWrap             bool
+	codeFontSize         float32
+	codeLineNumbers      editor.LineNumbers
 	codeForceReload      bool
 	codeState            *editor.State
 	codePath             string
 	codeOrigContent      string
 	codeLastStoreContent string
 	codeBinary           bool
+	recentClosedFiles    []string
 	fileDocs             map[string]*openFileDoc
 	fileContentCache     map[string]string
 	fileLoadingMap       map[string]bool
@@ -146,6 +169,7 @@ type Panel struct {
 	imageRequested       map[string]bool
 	imageZoomMap         map[string]float32
 	imageFitMap          map[string]bool
+	imageRotMap          map[string]int
 	imageStageHandles    map[string]*ui.Handle
 
 	// Changes tab UI state (main thread).
@@ -172,30 +196,35 @@ type Panel struct {
 // New constructs a Sidecar Panel bound to store and client.
 func New(store *state.Store, client *api.Client) *Panel {
 	return &Panel{
-		store:            store,
-		client:           client,
-		openPathFn:       defaultOpenPath,
-		expandedDirs:     make(map[string]bool),
-		dirLoading:       make(map[string]bool),
-		fileDocs:          make(map[string]*openFileDoc),
-		fileContentCache:  make(map[string]string),
-		fileLoadingMap:    make(map[string]bool),
-		fileRequested:     make(map[string]bool),
-		pendingLineJumps:  make(map[string]fileLineTarget),
-		imageCache:        make(map[string]*sidecarImageEntry),
-		imageLoadingMap:   make(map[string]bool),
-		imageRequested:    make(map[string]bool),
-		imageZoomMap:      make(map[string]float32),
-		imageFitMap:       make(map[string]bool),
-		imageStageHandles: make(map[string]*ui.Handle),
-		sheetCache:        make(map[string]*sidecarSheetEntry),
-		sheetLoadingMap:   make(map[string]bool),
-		sheetRequested:    make(map[string]bool),
-		sheetForceWebView: make(map[string]bool),
-		sheetStates:       make(map[string]*sheetViewState),
-		officePreviewMode: make(map[string]string),
-		diffLayout:        editor.DiffUnified,
-		bbScope:           "session",
+		store:              store,
+		client:             client,
+		openPathFn:         defaultOpenPath,
+		pickUploadFilesFn:  defaultPickUploadFiles,
+		saveDownloadFileFn: defaultSaveDownloadFile,
+		expandedDirs:       make(map[string]bool),
+		dirLoading:         make(map[string]bool),
+		codeFontSize:       12.5,
+		codeLineNumbers:    editor.LineNumbersOn,
+		fileDocs:           make(map[string]*openFileDoc),
+		fileContentCache:   make(map[string]string),
+		fileLoadingMap:     make(map[string]bool),
+		fileRequested:      make(map[string]bool),
+		pendingLineJumps:   make(map[string]fileLineTarget),
+		imageCache:         make(map[string]*sidecarImageEntry),
+		imageLoadingMap:    make(map[string]bool),
+		imageRequested:     make(map[string]bool),
+		imageZoomMap:       make(map[string]float32),
+		imageFitMap:        make(map[string]bool),
+		imageRotMap:        make(map[string]int),
+		imageStageHandles:  make(map[string]*ui.Handle),
+		sheetCache:         make(map[string]*sidecarSheetEntry),
+		sheetLoadingMap:    make(map[string]bool),
+		sheetRequested:     make(map[string]bool),
+		sheetForceWebView:  make(map[string]bool),
+		sheetStates:        make(map[string]*sheetViewState),
+		officePreviewMode:  make(map[string]string),
+		diffLayout:         editor.DiffUnified,
+		bbScope:            "session",
 	}
 }
 
@@ -410,6 +439,9 @@ func (p *Panel) View(c *ui.Context) {
 					}
 				})
 		})
+
+	// Inline Braun modals (New File, New Folder, Rename, Delete) rendered via ui.DialogBase.
+	p.renderFileModals(c, pal, svc)
 }
 
 func (p *Panel) renderSplitter(c *ui.Context, pal theme.Palette, curWidth, maxW, splitW float32) {
@@ -536,7 +568,7 @@ func (p *Panel) renderHeader(c *ui.Context, pal theme.Palette, snap panelSnapsho
 									Gap(4).
 									AlignItems(ui.Center).
 									Children(func() {
-										for _, tab := range openTabs {
+										for idx, tab := range openTabs {
 											meta := p.tabDisplayMeta(tab, snap)
 											badge := 0
 											accentBadge := false
@@ -545,7 +577,7 @@ func (p *Panel) renderHeader(c *ui.Context, pal theme.Palette, snap panelSnapsho
 												accentBadge = true
 											}
 											dirty := p.isFileTabDirty(tab)
-											p.renderOpenTabPill(c, pal, meta, snap.tab == tab, dirty, badge, accentBadge)
+											p.renderOpenTabPill(c, pal, snap, openTabs, idx, meta, snap.tab == tab, dirty, badge, accentBadge, svc)
 										}
 									})
 							})
@@ -586,6 +618,66 @@ func (p *Panel) renderHeader(c *ui.Context, pal theme.Palette, snap panelSnapsho
 					})
 					if plusBtn.Clicked() {
 						p.ShowWelcome()
+					}
+
+					// Open tabs & recently closed files quick switcher dropdown
+					if len(openTabs) > 1 || len(p.recentClosedFiles) > 0 {
+						listBtn := ui.ButtonBase(c).
+							Key("sidecar-tabs-switcher-btn").
+							Size(22, 26).
+							Radius(6).
+							AlignItems(ui.Center).
+							Justify(ui.Center).
+							Cursor(ui.CursorPointer).
+							Label("标签页列表").
+							Tooltip("切换已打开标签页或重新打开最近关闭的文件").
+							Shrink(0)
+						listInk := pal.Muted
+						if listBtn.Hovered() {
+							listBtn.Background(pal.CardHover).Border(1, pal.Border)
+							listInk = pal.Ink
+						} else {
+							listBtn.Border(1, ui.Transparent)
+						}
+						listBtn.Children(func() {
+							if svg := theme.Icon("chevron-down"); svg != nil {
+								ui.Icon(c, svg).FontSize(12).TextColor(listInk)
+							}
+						})
+						listBtn.PopoverMenuButton(func(m *ui.Menu) {
+							for _, t := range openTabs {
+								tabItem := t
+								tm := p.tabDisplayMeta(tabItem, snap)
+								title := tm.Title
+								if p.isFileTabDirty(tabItem) {
+									title += " ●"
+								}
+								if m.Item(title).Checked(snap.tab == tabItem).Chosen() {
+									p.OpenTab(tabItem)
+								}
+							}
+							if len(p.recentClosedFiles) > 0 {
+								m.Separator()
+								m.Submenu("最近关闭的文件", func(sub *ui.Menu) {
+									for _, recent := range append([]string(nil), p.recentClosedFiles...) {
+										rp := recent
+										if sub.Item(pathBase(rp)).Subtitle(displayRelPath(snap.workspace, rp)).Chosen() {
+											p.OpenFile(rp)
+										}
+									}
+									sub.Separator()
+									if sub.Item("清空历史记录").Chosen() {
+										p.recentClosedFiles = nil
+									}
+								})
+							}
+							if len(openTabs) > 0 {
+								m.Separator()
+								if m.Item("关闭全部标签页").Danger().Chosen() {
+									p.CloseAllTabs()
+								}
+							}
+						}, sidecarPopoverMenuButtonOptions(pal))
 					}
 				})
 
@@ -659,11 +751,15 @@ func (p *Panel) renderHeader(c *ui.Context, pal theme.Palette, snap panelSnapsho
 func (p *Panel) renderOpenTabPill(
 	c *ui.Context,
 	pal theme.Palette,
+	snap panelSnapshot,
+	openTabs []state.SidecarTab,
+	tabIdx int,
 	meta sidecarTabMeta,
 	active bool,
 	dirty bool,
 	badge int,
 	accentBadge bool,
+	svc ui.Services,
 ) {
 	bg := ui.Color{}
 	border := ui.Transparent
@@ -676,6 +772,42 @@ func (p *Panel) renderOpenTabPill(
 		weight = 620
 	}
 
+	tabContextMenu := func(m *ui.Menu) {
+		if fp, isFile := SidecarFilePath(meta.Tab); isFile {
+			fullPath := resolveFullPath(snap.workspace, fp)
+			if m.Item("在文件树中定位").Chosen() {
+				p.revealFileInTree(snap, fp)
+			}
+			if m.Item("引用到对话").Chosen() {
+				p.quoteFilePathToComposer(snap, fullPath)
+			}
+			if m.Item("复制路径").Chosen() {
+				svc.WriteClipboard(fullPath)
+				p.store.PushToast("已复制路径: "+pathBase(fullPath), state.ToastSuccess, 2*time.Second)
+			}
+			if m.Item("用系统默认应用打开").Chosen() {
+				p.openFileViaSystemAPI(snap, fullPath, "open")
+			}
+			m.Separator()
+		}
+		if m.Item("关闭标签页").Chosen() {
+			p.CloseTab(meta.Tab)
+		}
+		if m.Item("关闭其他标签页").Disabled(len(openTabs) <= 1).Chosen() {
+			p.CloseOtherTabs(meta.Tab)
+		}
+		if m.Item("关闭左侧标签页").Disabled(tabIdx <= 0).Chosen() {
+			p.CloseTabsBefore(meta.Tab)
+		}
+		if m.Item("关闭右侧标签页").Disabled(tabIdx < 0 || tabIdx >= len(openTabs)-1).Chosen() {
+			p.CloseTabsAfter(meta.Tab)
+		}
+		m.Separator()
+		if m.Item("关闭全部标签页").Danger().Chosen() {
+			p.CloseAllTabs()
+		}
+	}
+
 	pill := ui.Column(c).
 		Key("sidecar-open-tab-"+string(meta.Tab)).
 		Height(30).
@@ -683,7 +815,8 @@ func (p *Panel) renderOpenTabPill(
 		Background(bg).
 		Border(1, border).
 		Clip().
-		Shrink(0)
+		Shrink(0).
+		PopoverMenu(tabContextMenu, sidecarPopoverMenuOptions(pal))
 	if active {
 		pill.ScrollIntoView()
 	}
@@ -715,7 +848,8 @@ func (p *Panel) renderOpenTabPill(
 					Cursor(ui.CursorPointer).
 					Role(ui.RoleTab).
 					Label(meta.Title).
-					Shrink(0)
+					Shrink(0).
+					PopoverMenu(tabContextMenu, sidecarPopoverMenuOptions(pal))
 				if meta.Tooltip != "" {
 					sel.Tooltip(meta.Tooltip)
 				}
@@ -946,12 +1080,17 @@ func (p *Panel) maybeAutoLoad(snap panelSnapshot, svc ui.Services) {
 		p.searchActive = false
 		p.searchResults = nil
 		p.searchQuerySent = ""
+		p.contentSearchLoading = false
+		p.contentSearchQuery = ""
+		p.contentSearchResults = nil
+		p.fileMutating = false
 		p.fileContentCache = make(map[string]string)
 		p.fileLoadingMap = make(map[string]bool)
 		p.fileRequested = make(map[string]bool)
 		p.imageCache = make(map[string]*sidecarImageEntry)
 		p.imageLoadingMap = make(map[string]bool)
 		p.imageRequested = make(map[string]bool)
+		p.imageRotMap = make(map[string]int)
 		p.sheetCache = make(map[string]*sidecarSheetEntry)
 		p.sheetLoadingMap = make(map[string]bool)
 		p.sheetRequested = make(map[string]bool)
@@ -978,8 +1117,13 @@ func (p *Panel) maybeAutoLoad(snap panelSnapshot, svc ui.Services) {
 	if sessionChanged {
 		p.fileQuery = ""
 		p.lastFileQuery = ""
+		p.fileSearchMode = ""
+		p.selectedTreePath = ""
+		p.allDirsExpanded = false
 		p.newFileOpen = false
 		p.newFilePath = ""
+		p.fileModalOpen = false
+		p.fileModalKind = ""
 		p.changesCollapsed = false
 	}
 	var needFilePath string
@@ -1000,7 +1144,7 @@ func (p *Panel) maybeAutoLoad(snap panelSnapshot, svc ui.Services) {
 		}
 	}
 	needFiles := snap.tab == state.SidecarFiles && p.loadedFilesFor != scopeID && (sessionChanged || len(snap.sidecar.FileTree.Items) == 0)
-	needChanges := snap.tab == state.SidecarChanges && p.loadedChangesFor != scopeID && (sessionChanged || (len(snap.sidecar.GitStatus.Files) == 0 && snap.sidecar.GitStatus.EffectiveBranch() == ""))
+	needChanges := snap.tab == state.SidecarChanges && p.loadedChangesFor != scopeID && (sessionChanged || snap.sidecar.SelectedDiffPath == "" || (len(snap.sidecar.GitStatus.Files) == 0 && snap.sidecar.GitStatus.EffectiveBranch() == ""))
 	bbNS := p.blackboardNamespace(snap)
 	bbKey := scopeID + "|" + bbNS
 	needBB := snap.tab == state.SidecarBlackboard && p.loadedBBFor != bbKey && (sessionChanged || len(snap.sidecar.Blackboard) == 0)
@@ -1024,6 +1168,9 @@ func (p *Panel) maybeAutoLoad(snap panelSnapshot, svc ui.Services) {
 	}
 	if needFiles {
 		p.fetchFileTree(snap, svc)
+		if len(snap.sidecar.GitStatus.Files) == 0 && snap.sidecar.GitStatus.EffectiveBranch() == "" {
+			p.fetchGitStatusSilent(snap, svc)
+		}
 	}
 	if needChanges {
 		p.fetchGitStatus(snap, false, svc)

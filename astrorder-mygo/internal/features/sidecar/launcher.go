@@ -354,9 +354,145 @@ func (p *Panel) CloseTab(tab state.SidecarTab) {
 		p.releasePreviewIfActive()
 	}
 	if fp, ok := SidecarFilePath(tab); ok {
+		p.recordRecentClosedFile(fp)
 		p.dropOpenFileDoc(fp)
 	}
 	p.store.CloseSidecarTab(tab)
+}
+
+func (p *Panel) recordRecentClosedFile(filePath string) {
+	clean := strings.TrimSpace(filePath)
+	if clean == "" {
+		return
+	}
+	next := make([]string, 0, min(len(p.recentClosedFiles)+1, 10))
+	next = append(next, clean)
+	for _, existing := range p.recentClosedFiles {
+		if sameNormalizedPath(existing, clean) {
+			continue
+		}
+		next = append(next, existing)
+		if len(next) >= 10 {
+			break
+		}
+	}
+	p.recentClosedFiles = next
+}
+
+// CloseOtherTabs closes every open Sidecar tab except keepTab.
+func (p *Panel) CloseOtherTabs(keepTab state.SidecarTab) {
+	if p == nil || p.store == nil {
+		return
+	}
+	var removed []state.SidecarTab
+	p.store.Update(func(st *state.State) {
+		next := make([]state.SidecarTab, 0, 1)
+		for _, t := range st.Sidecar.OpenTabs {
+			if t == keepTab {
+				next = append(next, t)
+			} else {
+				removed = append(removed, t)
+			}
+		}
+		if len(next) == 0 && keepTab != state.SidecarWelcome {
+			next = append(next, keepTab)
+		}
+		st.Sidecar.OpenTabs = next
+		st.Sidecar.Tab = keepTab
+		st.Sidecar.Error = ""
+	})
+	p.cleanupClosedTabs(removed)
+}
+
+// CloseTabsBefore closes all open Sidecar tabs to the left of anchorTab.
+func (p *Panel) CloseTabsBefore(anchorTab state.SidecarTab) {
+	if p == nil || p.store == nil {
+		return
+	}
+	var removed []state.SidecarTab
+	p.store.Update(func(st *state.State) {
+		idx := -1
+		for i, t := range st.Sidecar.OpenTabs {
+			if t == anchorTab {
+				idx = i
+				break
+			}
+		}
+		if idx <= 0 {
+			return
+		}
+		removed = append(removed, st.Sidecar.OpenTabs[:idx]...)
+		next := append([]state.SidecarTab(nil), st.Sidecar.OpenTabs[idx:]...)
+		st.Sidecar.OpenTabs = next
+		if !containsSidecarTab(next, st.Sidecar.Tab) {
+			st.Sidecar.Tab = anchorTab
+		}
+	})
+	p.cleanupClosedTabs(removed)
+}
+
+// CloseTabsAfter closes all open Sidecar tabs to the right of anchorTab.
+func (p *Panel) CloseTabsAfter(anchorTab state.SidecarTab) {
+	if p == nil || p.store == nil {
+		return
+	}
+	var removed []state.SidecarTab
+	p.store.Update(func(st *state.State) {
+		idx := -1
+		for i, t := range st.Sidecar.OpenTabs {
+			if t == anchorTab {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 || idx >= len(st.Sidecar.OpenTabs)-1 {
+			return
+		}
+		removed = append(removed, st.Sidecar.OpenTabs[idx+1:]...)
+		next := append([]state.SidecarTab(nil), st.Sidecar.OpenTabs[:idx+1]...)
+		st.Sidecar.OpenTabs = next
+		if !containsSidecarTab(next, st.Sidecar.Tab) {
+			st.Sidecar.Tab = anchorTab
+		}
+	})
+	p.cleanupClosedTabs(removed)
+}
+
+// CloseAllTabs closes all open Sidecar tabs and returns cleanly to the Welcome Launcher Menu.
+func (p *Panel) CloseAllTabs() {
+	if p == nil || p.store == nil {
+		return
+	}
+	var removed []state.SidecarTab
+	p.store.Update(func(st *state.State) {
+		removed = append(removed, st.Sidecar.OpenTabs...)
+		st.Sidecar.OpenTabs = nil
+		st.Sidecar.Tab = state.SidecarWelcome
+		st.Sidecar.Error = ""
+	})
+	p.cleanupClosedTabs(removed)
+}
+
+func (p *Panel) cleanupClosedTabs(tabs []state.SidecarTab) {
+	for _, t := range tabs {
+		if isWebEmbeddedTab(t) {
+			p.releasePreviewIfActive()
+			p.releaseOfficePreviewIfActive()
+		}
+		if fp, ok := SidecarFilePath(t); ok {
+			p.recordRecentClosedFile(fp)
+			p.dropOpenFileDoc(fp)
+		}
+	}
+}
+
+func containsSidecarTab(tabs []state.SidecarTab, target state.SidecarTab) bool {
+	for _, t := range tabs {
+		if t == target {
+			return true
+		}
+	}
+	return false
 }
 
 // splitFilePathAndLine separates a file path from an optional trailing line anchor

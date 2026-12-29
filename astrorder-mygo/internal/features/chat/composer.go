@@ -372,13 +372,16 @@ func (v *View) renderComposer(c *ui.Context, p theme.Palette, snap *viewSnapshot
 	}
 	v.ensureComposerFormattedStrings(snap, effW)
 
+	activeSessionDrag := v.store.ActiveSessionDrag()
 	outer := ui.Row(c.Key("chat-composer-outer")).
 		WidthPercent(100).
 		Justify(ui.Center).
 		Background(p.CanvasBg).
 		Padding(4, padRight, 16, padLeft).
-		Shrink(0).
-		Cache()
+		Shrink(0)
+	if activeSessionDrag == nil {
+		outer.Cache()
+	}
 
 	outer.Children(func() {
 		ui.Column(c.Key("chat-composer-stack")).
@@ -409,13 +412,17 @@ func (v *View) renderComposer(c *ui.Context, p theme.Palette, snap *viewSnapshot
 					Border(1, p.BorderStrong).
 					Padding(9, cardPadX, 10, cardPadX).
 					Gap(7).
-					Shadow(0, 6, 20, -4, chassisShadow)
+					Shadow(0, 6, 20, -4, chassisShadow).
+					Label("聊天输入框")
 
-				// Native drag-and-drop: supports desktop file paths AND WASM virtual /mygo-drop/... paths!
+				// Native drag-and-drop: files (desktop/WASM) AND dragged Sidebar sessions!
 				dragOver := v.handleElementFileDrop(c, card)
+				draggedSess, sessionDragOver := v.handleElementSessionDrop(c, card)
 
-				if dragOver {
+				if dragOver || sessionDragOver {
 					card.Border(2, p.Orange).BorderStyle(ui.BorderDashed)
+				} else if activeSessionDrag != nil {
+					card.Border(1.5, p.Orange.Alpha(0.75)).BorderStyle(ui.BorderDashed)
 				} else if v.composerInputHandle.Focused(c) {
 					card.Border(1, p.BorderStrong)
 				}
@@ -434,14 +441,46 @@ func (v *View) renderComposer(c *ui.Context, p theme.Palette, snap *viewSnapshot
 						v.renderComposerAttachments(c, p, snap)
 					}
 
+					// Row 2.5: Quoted session reference chips (1:1 ChatComposer.tsx composer-session-refs)
+					if len(snap.Composer.SessionRefs) > 0 {
+						v.renderComposerSessionRefs(c, p, snap)
+					}
+
 					// Row 3: Multi-line input
 					v.renderComposerInput(c, p, snap)
 
 					// Row 4: Bottom toolbar
 					v.renderComposerRow4(c, p, snap, effW)
 
-					// Subtle dashed dropzone overlay while dragging files over composer
-					if dragOver {
+					// Subtle dashed dropzone overlay while dragging files or sessions over composer
+					if sessionDragOver {
+						v.renderComposerSessionDropOverlay(c, p, draggedSess)
+					} else if activeSessionDrag != nil {
+						title := strings.TrimSpace(activeSessionDrag.Title)
+						if title == "" {
+							title = "未命名会话"
+						}
+						ui.Row(c.Key("chat-composer-session-drag-hint")).
+							Absolute().
+							Top(6).
+							Right(12).
+							Padding(3, 9).
+							Gap(5).
+							Radius(99).
+							Background(p.OrangeSoft).
+							Border(1, p.Orange).
+							AlignItems(ui.Center).
+							Children(func() {
+								svgIcon(c, "chat", 11.5, p.Orange)
+								ui.Text(c, "拖入此处引用会话："+title).
+									FontSize(11).
+									FontWeight(650).
+									TextColor(p.Orange).
+									SingleLine().
+									MaxWidth(240).
+									Ellipsis("…")
+							})
+					} else if dragOver {
 						v.renderComposerDropOverlay(c, p)
 					}
 				})
@@ -897,6 +936,67 @@ func (v *View) renderComposerAttachments(c *ui.Context, p theme.Palette, snap *v
 	})
 }
 
+func (v *View) renderComposerSessionRefs(c *ui.Context, p theme.Palette, snap *viewSnapshot) {
+	ui.Row(c.Key("chat-composer-session-refs")).
+		WidthPercent(100).
+		Wrap().
+		Gap(6).
+		Padding(2, 0).
+		Label("引用的会话").
+		Children(func() {
+			for _, ref := range snap.Composer.SessionRefs {
+				ref := ref
+				title := strings.TrimSpace(ref.Title)
+				if title == "" {
+					title = "未命名会话"
+				}
+				agentKind := ref.AgentID
+				if ag, ok := snap.Agents[ref.AgentID]; ok && ag.Kind != "" {
+					agentKind = ag.Kind
+				}
+				chip := ui.Row(c.Key("sess-ref-"+ref.Key)).
+					Height(26).
+					Padding(0, 6, 0, 8).
+					Gap(5).
+					AlignItems(ui.Center).
+					Radius(99).
+					Background(p.OrangeSoft).
+					Border(1, p.Orange.Alpha(0.35)).
+					Tooltip("引用会话：" + title + " (" + ref.Key + ")")
+				chip.Children(func() {
+					if bmp := theme.AgentBrandBitmap(agentKind, p.Dark); bmp != nil {
+						ui.Image(c, bmp).Size(13, 13).Fit(ui.Contain).Shrink(0)
+					} else {
+						svgIcon(c, "chat", 12, p.Orange)
+					}
+					ui.Text(c, title).
+						FontSize(11.5).
+						FontWeight(600).
+						TextColor(p.Ink).
+						SingleLine().
+						MaxWidth(200).
+						Ellipsis("…")
+					rm := ui.Box(c.Key("sess-ref-rm-"+ref.Key)).
+						Size(16, 16).
+						Radius(99).
+						Center().
+						Cursor(ui.CursorPointer).
+						Label("移除引用 " + title).
+						Tooltip("移除引用")
+					if rm.Hovered() {
+						rm.Background(p.RedSoft)
+					}
+					rm.Children(func() {
+						svgIcon(c, "x", 10, p.Muted)
+					})
+					if rm.Clicked() {
+						v.store.RemoveComposerSessionRef(ref.Key)
+					}
+				})
+			}
+		})
+}
+
 func (v *View) renderComposerInput(c *ui.Context, p theme.Palette, snap *viewSnapshot) {
 	wellBg := p.CardBg
 	wellBorder := p.Border
@@ -1003,7 +1103,7 @@ func (v *View) renderComposerInput(c *ui.Context, p theme.Palette, snap *viewSna
 						st.Composer.Input = cur
 					})
 					curSnap := v.snapshot()
-					if strings.TrimSpace(cur) != "" || len(curSnap.Composer.Attachments) > 0 {
+					if strings.TrimSpace(cur) != "" || len(curSnap.Composer.Attachments) > 0 || len(curSnap.Composer.SessionRefs) > 0 {
 						running := curSnap.Session.Status == "running" || curSnap.Session.Status == "waiting_approval"
 						v.submitComposer(running)
 						k.SetText("")
@@ -1041,7 +1141,7 @@ func (v *View) renderComposerInput(c *ui.Context, p theme.Palette, snap *viewSna
 
 func (v *View) renderComposerRow4(c *ui.Context, p theme.Palette, snap *viewSnapshot, effW float32) {
 	pid := projectIDFor(snap.Session, snap.Project)
-	hasContent := strings.TrimSpace(snap.Composer.Input) != "" || len(snap.Composer.Attachments) > 0
+	hasContent := strings.TrimSpace(snap.Composer.Input) != "" || len(snap.Composer.Attachments) > 0 || len(snap.Composer.SessionRefs) > 0
 	isRunning := snap.Session.Status == "running" || snap.Session.Status == "waiting_approval"
 	compact := effW > 0 && effW < 740
 	ultraCompact := effW > 0 && effW < 560

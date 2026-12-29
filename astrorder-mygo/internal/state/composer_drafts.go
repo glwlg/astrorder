@@ -20,10 +20,11 @@ const (
 	composerDraftsSchemaVersion  = 1
 )
 
-// ComposerDraft holds the persisted draft text and staged attachments for a single session.
+// ComposerDraft holds the persisted draft text, staged attachments, and quoted session refs for a single session.
 type ComposerDraft struct {
 	Text        string
 	Attachments []ComposerAttachment
+	SessionRefs []ComposerSessionRef
 	UpdatedAt   time.Time
 }
 
@@ -35,6 +36,7 @@ type persistedComposerDraftsFile struct {
 type persistedComposerDraft struct {
 	Text        string                        `json:"text,omitempty"`
 	Attachments []persistedComposerAttachment `json:"attachments,omitempty"`
+	SessionRefs []ComposerSessionRef          `json:"session_refs,omitempty"`
 	UpdatedAt   string                        `json:"updated_at,omitempty"`
 }
 
@@ -149,6 +151,7 @@ func (s *Store) ComposerDraftFor(sessionKey string) (ComposerDraft, bool) {
 	d, ok := s.state.ComposerDrafts[sessionKey]
 	if ok {
 		d.Attachments = cloneAttachments(d.Attachments)
+		d.SessionRefs = cloneSessionRefs(d.SessionRefs)
 	}
 	s.mu.RUnlock()
 	return d, ok
@@ -244,22 +247,24 @@ func (s *Store) LoadComposerDrafts() error {
 		s.state.ComposerDrafts = make(map[string]ComposerDraft, len(loaded))
 	}
 	for key, draft := range loaded {
-		if key == "" || (draft.Text == "" && len(draft.Attachments) == 0) {
+		if key == "" || (draft.Text == "" && len(draft.Attachments) == 0 && len(draft.SessionRefs) == 0) {
 			continue
 		}
-		if existing, exists := s.state.ComposerDrafts[key]; exists && (existing.Text != "" || len(existing.Attachments) > 0) {
+		if existing, exists := s.state.ComposerDrafts[key]; exists && (existing.Text != "" || len(existing.Attachments) > 0 || len(existing.SessionRefs) > 0) {
 			continue
 		}
 		s.state.ComposerDrafts[key] = ComposerDraft{
 			Text:        draft.Text,
 			Attachments: cloneAttachments(draft.Attachments),
+			SessionRefs: cloneSessionRefs(draft.SessionRefs),
 			UpdatedAt:   draft.UpdatedAt,
 		}
 	}
-	if ak := s.state.ActiveSessionKey; ak != "" && s.state.Composer.Input == "" && len(s.state.Composer.Attachments) == 0 {
-		if draft, ok := s.state.ComposerDrafts[ak]; ok && (draft.Text != "" || len(draft.Attachments) > 0) {
+	if ak := s.state.ActiveSessionKey; ak != "" && s.state.Composer.Input == "" && len(s.state.Composer.Attachments) == 0 && len(s.state.Composer.SessionRefs) == 0 {
+		if draft, ok := s.state.ComposerDrafts[ak]; ok && (draft.Text != "" || len(draft.Attachments) > 0 || len(draft.SessionRefs) > 0) {
 			s.state.Composer.Input = draft.Text
 			s.state.Composer.Attachments = cloneAttachments(draft.Attachments)
+			s.state.Composer.SessionRefs = cloneSessionRefs(draft.SessionRefs)
 		}
 	}
 	cbs := s.notifyLocked()
@@ -306,12 +311,13 @@ func (s *Store) snapshotComposerDrafts() map[string]ComposerDraft {
 	}
 	out := make(map[string]ComposerDraft, len(s.state.ComposerDrafts))
 	for k, d := range s.state.ComposerDrafts {
-		if k == "" || (d.Text == "" && len(d.Attachments) == 0) {
+		if k == "" || (d.Text == "" && len(d.Attachments) == 0 && len(d.SessionRefs) == 0) {
 			continue
 		}
 		out[k] = ComposerDraft{
 			Text:        d.Text,
 			Attachments: cloneAttachments(d.Attachments),
+			SessionRefs: cloneSessionRefs(d.SessionRefs),
 			UpdatedAt:   d.UpdatedAt,
 		}
 	}
@@ -423,7 +429,7 @@ func encodePersistedComposerDrafts(drafts map[string]ComposerDraft) persistedCom
 	}
 	list := make([]entry, 0, len(drafts))
 	for k, d := range drafts {
-		if k == "" || (d.Text == "" && len(d.Attachments) == 0) {
+		if k == "" || (d.Text == "" && len(d.Attachments) == 0 && len(d.SessionRefs) == 0) {
 			continue
 		}
 		list = append(list, entry{key: k, draft: d})
@@ -442,7 +448,8 @@ func encodePersistedComposerDrafts(drafts map[string]ComposerDraft) persistedCom
 
 	for _, e := range list {
 		pd := persistedComposerDraft{
-			Text: e.draft.Text,
+			Text:        e.draft.Text,
+			SessionRefs: cloneSessionRefs(e.draft.SessionRefs),
 		}
 		if !e.draft.UpdatedAt.IsZero() {
 			pd.UpdatedAt = e.draft.UpdatedAt.UTC().Format(time.RFC3339Nano)
@@ -474,7 +481,7 @@ func decodePersistedComposerDrafts(file persistedComposerDraftsFile) map[string]
 	}
 	out := make(map[string]ComposerDraft, len(file.Drafts))
 	for k, pd := range file.Drafts {
-		if k == "" || (pd.Text == "" && len(pd.Attachments) == 0) {
+		if k == "" || (pd.Text == "" && len(pd.Attachments) == 0 && len(pd.SessionRefs) == 0) {
 			continue
 		}
 		var updatedAt time.Time
@@ -504,6 +511,7 @@ func decodePersistedComposerDrafts(file persistedComposerDraftsFile) map[string]
 		out[k] = ComposerDraft{
 			Text:        pd.Text,
 			Attachments: atts,
+			SessionRefs: cloneSessionRefs(pd.SessionRefs),
 			UpdatedAt:   updatedAt,
 		}
 	}

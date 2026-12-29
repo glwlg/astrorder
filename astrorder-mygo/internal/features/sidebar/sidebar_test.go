@@ -543,8 +543,10 @@ func TestSidebarContextMenusAndProjectAppearanceModal(t *testing.T) {
 
 	client := api.NewClientWithHTTP(srv.URL, "test-token", srv.Client())
 	st := seedWorkbenchStore()
+	var addedProjectCount int
 	var createdTargets []string
 	cb := sidebar.Callbacks{
+		OnAddProject: func() { addedProjectCount++ },
 		OnNewSession: func(projectID string) { createdTargets = append(createdTargets, projectID) },
 	}
 	rail := sidebar.NewNavRail(st, client, cb)
@@ -552,15 +554,18 @@ func TestSidebarContextMenusAndProjectAppearanceModal(t *testing.T) {
 
 	tt := ui.NewTesterWith(makeCombinedView(st, rail, sb), 720, 720, ui.TesterOptions{Now: fixedNow})
 
-	// 0. Top bar "+" button and project inline "+" quick create button
-	if err := tt.Click("新建会话"); err != nil {
-		t.Fatalf("click top + button: %v", err)
+	// 0. Top bar "+" button opens Add Project ("新增项目"), and project inline "+" opens New Session
+	if err := tt.Click("新增项目"); err != nil {
+		t.Fatalf("click top + button (新增项目): %v", err)
 	}
 	if err := tt.Click("在 Astrorder Core 中新建会话"); err != nil {
 		t.Fatalf("click project + button: %v", err)
 	}
-	if len(createdTargets) != 2 || createdTargets[0] != "" || createdTargets[1] != "proj-1" {
-		t.Fatalf("expected OnNewSession calls ['', 'proj-1'], got %v", createdTargets)
+	if addedProjectCount != 1 {
+		t.Fatalf("expected OnAddProject count 1, got %d", addedProjectCount)
+	}
+	if len(createdTargets) != 1 || createdTargets[0] != "proj-1" {
+		t.Fatalf("expected OnNewSession calls ['proj-1'], got %v", createdTargets)
 	}
 
 	// 1. Project right-click -> 自定义图标与颜色 -> pick icon & color -> Save

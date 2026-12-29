@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -46,6 +47,32 @@ type Sidebar struct {
 	renameValue      string
 	renameInputEpoch int
 
+	// Native Braun AddProjectModal ("新增项目") and NewSessionDialog ("新建会话")
+	addProj addProjectModalState
+	newSess newSessionDialogState
+
+	// Session & Project parity modals (Fork Worktree, Handoff, Move, Delete Worktree/Project, Batch)
+	forkBusyMu   sync.Mutex
+	forkBusy     bool
+	forkWt       forkWtModalState
+	handoff      handoffModalState
+	moveSess     moveSessModalState
+	delSess      delSessModalState
+	delProj      delProjModalState
+	batchConfirm batchConfirmModalState
+
+	// Batch selection mode & collapsible archived section
+	batchMu          sync.Mutex
+	batchMode        bool
+	selectedSessions map[string]bool
+	archivedExpanded bool
+
+	// When hosted inside Workbench, modals are rendered once at the root overlay stack
+	// via RenderModals(c) so Spotlight/Tray triggers work on any route.
+	externalModalHost bool
+	invalMu           sync.Mutex
+	lastInvalidate    func()
+
 	// Footer mode toggle ("研发" / "办公" matching Sidebar.tsx)
 	officeMode bool
 
@@ -59,6 +86,7 @@ type Sidebar struct {
 	rowsCacheVer     uint64
 	rowsCacheMinute  int64
 	rowsCacheExpRev  uint64
+	rowsCacheArchExp bool
 	cachedTreeRows   []treeRow
 
 	// Debounced hover-prefetch state (warms inactive session messages after 220ms hover)
@@ -90,6 +118,7 @@ func NewSidebar(store *state.Store, client *api.Client, cb Callbacks) *Sidebar {
 		connFilter:       "all",
 		agentFilter:      "all",
 		expandedProjects: make(map[string]bool),
+		selectedSessions: make(map[string]bool),
 	}
 }
 
@@ -111,8 +140,70 @@ func (s *Sidebar) FocusSearch() {
 	}
 }
 
+// SetExternalModalHost configures whether the parent Workbench invokes RenderModals(c)
+// at the root overlay layer instead of rendering modals inside Sidebar.View(c).
+func (s *Sidebar) SetExternalModalHost(enabled bool) {
+	s.externalModalHost = enabled
+}
+
+// HasOpenModal reports whether any Sidebar modal dialog is currently visible.
+func (s *Sidebar) HasOpenModal() bool {
+	return s.appearanceOpen || s.renameOpen ||
+		s.AddProjectModalOpen() || s.NewSessionDialogOpen() ||
+		s.ForkWorktreeDialogOpen() || s.HandoffDialogOpen() ||
+		s.MoveSessionModalOpen() || s.DeleteSessionModalOpen() ||
+		s.DeleteProjectModalOpen() || s.BatchConfirmModalOpen()
+}
+
+func (s *Sidebar) requestModalRepaint() {
+	s.invalMu.Lock()
+	fn := s.lastInvalidate
+	s.invalMu.Unlock()
+	if fn != nil {
+		fn()
+	}
+	if s.store != nil {
+		s.store.Update(func(*state.State) {})
+	}
+}
+
+// RenderModals renders all Sidebar Braun modals at the host overlay layer.
+func (s *Sidebar) RenderModals(c *ui.Context) {
+	svc := c.Services()
+	s.invalMu.Lock()
+	s.lastInvalidate = svc.Invalidate
+	s.invalMu.Unlock()
+	if !s.HasOpenModal() {
+		return
+	}
+	now := c.Now()
+	if now.IsZero() {
+		now = time.Now()
+	}
+	snap := s.snapshot(now)
+	p := theme.For(snap.Dark)
+	s.renderModalsWithSnapshot(c, p, &snap)
+}
+
+func (s *Sidebar) renderModalsWithSnapshot(c *ui.Context, p theme.Palette, snap *sidebarSnapshot) {
+	s.renderAppearanceModal(c, p)
+	s.renderRenameModal(c, p)
+	s.renderAddProjectModal(c, p, snap)
+	s.renderNewSessionDialog(c, p, snap)
+	s.renderForkWorktreeModal(c, p)
+	s.renderHandoffModal(c, p, snap)
+	s.renderMoveSessionModal(c, p)
+	s.renderDeleteSessionModal(c, p)
+	s.renderDeleteProjectModal(c, p)
+	s.renderBatchConfirmModal(c, p)
+}
+
 // View renders the smoothly collapsible sidebar chassis, session tree, and inline modals.
 func (s *Sidebar) View(c *ui.Context) {
+	svc := c.Services()
+	s.invalMu.Lock()
+	s.lastInvalidate = svc.Invalidate
+	s.invalMu.Unlock()
 	now := c.Now()
 	if now.IsZero() {
 		now = time.Now()
@@ -163,8 +254,9 @@ func (s *Sidebar) View(c *ui.Context) {
 	}
 
 	// Inline Braun modals rendered via ui.DialogBase (zero layout shift).
-	s.renderAppearanceModal(c, p)
-	s.renderRenameModal(c, p)
+	if !s.externalModalHost {
+		s.renderModalsWithSnapshot(c, p, &snap)
+	}
 }
 
 // ViewPeekContent renders the full interactive session rail body inside a floating
@@ -300,7 +392,11 @@ func (s *Sidebar) renderControlsHeader(c *ui.Context, p theme.Palette, snap *sid
 					}
 				})
 
-				addBtn := ui.ButtonBase(c.Key("sidebar-new-session-btn")).
+				addProjLabel := "新增项目"
+				if s.officeMode {
+					addProjLabel = "新建办公空间"
+				}
+				addBtn := ui.ButtonBase(c.Key("sidebar-add-project-btn")).
 					Size(32, 32).
 					Radius(8).
 					AlignItems(ui.Center).
@@ -308,8 +404,8 @@ func (s *Sidebar) renderControlsHeader(c *ui.Context, p theme.Palette, snap *sid
 					Background(p.CardBg).
 					Border(1, p.Border).
 					Cursor(ui.CursorPointer).
-					Label("新建会话").
-					Tooltip("新建会话").
+					Label(addProjLabel).
+					Tooltip(addProjLabel).
 					Shrink(0)
 				if addBtn.Hovered() {
 					addBtn.Background(p.CardHover).Border(1, p.BorderStrong)
@@ -320,7 +416,7 @@ func (s *Sidebar) renderControlsHeader(c *ui.Context, p theme.Palette, snap *sid
 					}
 				})
 				if addBtn.Clicked() {
-					s.triggerNewSession("")
+					s.triggerAddProject()
 				}
 			})
 
@@ -417,6 +513,39 @@ func (s *Sidebar) renderControlsHeader(c *ui.Context, p theme.Palette, snap *sid
 					}
 				})
 				moreBtn.PopoverMenuButton(func(m *ui.Menu) {
+					addProjLabel := "新增项目"
+					if s.officeMode {
+						addProjLabel = "新建办公空间"
+					}
+					if m.Item(addProjLabel).Chosen() {
+						s.triggerAddProject()
+					}
+					batchLabel := "批量管理会话"
+					if s.isBatchMode() {
+						batchLabel = "退出批量管理"
+					}
+					if m.Item(batchLabel).Chosen() {
+						s.toggleBatchMode()
+					}
+					if len(snap.ArchivedSessions) > 0 || snap.Filter == state.FilterArchived {
+						archLabel := fmt.Sprintf("查看已归档 (%d)", len(snap.ArchivedSessions))
+						if snap.Filter == state.FilterArchived {
+							archLabel = "返回活跃会话"
+						}
+						if m.Item(archLabel).Chosen() {
+							nextFilter := state.FilterArchived
+							if snap.Filter == state.FilterArchived {
+								nextFilter = state.FilterAll
+							}
+							s.store.Update(func(st *state.State) {
+								st.Sidebar.Filter = nextFilter
+							})
+						}
+					}
+					m.Separator()
+					if m.Item("刷新最后活动时间").Chosen() {
+						s.refreshSessionActivity()
+					}
 					if m.Item("全部标记已读").Chosen() {
 						s.markAllRead()
 					}
@@ -444,6 +573,40 @@ func (s *Sidebar) renderControlsHeader(c *ui.Context, p theme.Palette, snap *sid
 					}
 				}, braunPopoverMenuButtonOptions(p))
 			})
+
+			// Optional archived filter banner (1:1 SessionRail.tsx:1323-1337)
+			if snap.Filter == state.FilterArchived {
+				ui.Row(c.Key("sidebar-archived-banner")).
+					FillWidth().
+					Padding(5, 8).
+					Radius(8).
+					Background(p.WellBg).
+					Border(1, p.Border).
+					AlignItems(ui.Center).
+					Justify(ui.SpaceBetween).
+					Children(func() {
+						ui.Text(c, fmt.Sprintf("已归档会话 (%d)", len(snap.ArchivedSessions))).
+							FontSize(11.5).FontWeight(600).TextColor(p.Muted).SingleLine()
+						exitBtn := ui.ButtonBase(c.Key("sidebar-archived-exit")).
+							Height(22).Padding(0, 7).Radius(5).Cursor(ui.CursorPointer).Label("返回活跃")
+						if exitBtn.Hovered() {
+							exitBtn.Background(p.CardHover)
+						}
+						exitBtn.Children(func() {
+							ui.Text(c, "返回活跃").FontSize(11).FontWeight(600).TextColor(p.Orange).SingleLine()
+						})
+						if exitBtn.Clicked() {
+							s.store.Update(func(st *state.State) {
+								st.Sidebar.Filter = state.FilterAll
+							})
+						}
+					})
+			}
+
+			// Batch management toolbar (1:1 SessionRail.tsx:1365-1417)
+			if s.isBatchMode() {
+				s.renderBatchToolbar(c, p, snap)
+			}
 		})
 }
 
@@ -616,37 +779,50 @@ func (s *Sidebar) renderTreeList(c *ui.Context, p theme.Palette, snap *sidebarSn
 	if s.rowsCacheValid &&
 		s.rowsCacheVer == s.snapCacheVer &&
 		s.rowsCacheMinute == s.snapCacheMinute &&
-		s.rowsCacheExpRev == s.expandedRev {
+		s.rowsCacheExpRev == s.expandedRev &&
+		s.rowsCacheArchExp == s.archivedExpanded {
 		rows = s.cachedTreeRows
 	} else {
-		rows = flattenTreeRows(snap, s.expandedProjects)
+		rows = flattenTreeRows(snap, s.expandedProjects, s.archivedExpanded)
 		s.cachedTreeRows = rows
 		s.rowsCacheVer = s.snapCacheVer
 		s.rowsCacheMinute = s.snapCacheMinute
 		s.rowsCacheExpRev = s.expandedRev
+		s.rowsCacheArchExp = s.archivedExpanded
 		s.rowsCacheValid = true
 	}
 	s.listState.Key = func(i int) any { return rows[i].Key }
 
+	var activeDrag *state.SessionDragPayload
 	ui.List(c, &s.listState, len(rows), func(i int) {
 		row := rows[i]
 		switch row.Kind {
 		case rowPinnedHeader:
 			s.renderSectionHeading(c, p, row.Label, row.Count)
 		case rowPinnedSession:
-			s.renderSessionRow(c, p, snap, row.Session, now, false, true)
+			if d := s.renderSessionRow(c, p, snap, row.Session, now, false, true); d != nil {
+				activeDrag = d
+			}
 		case rowProjectsHeader:
 			s.renderProjectsSectionHeading(c, p, snap, row)
 		case rowProjectHeader:
 			s.renderProjectHeader(c, p, snap, row.Project, row.Expanded)
 		case rowProjectSession:
-			s.renderSessionRow(c, p, snap, row.Session, now, true, false)
+			if d := s.renderSessionRow(c, p, snap, row.Session, now, true, false); d != nil {
+				activeDrag = d
+			}
 		case rowProjectExpandMore:
 			s.renderExpandMoreRow(c, p, row)
 		case rowBotsHeader:
 			s.renderBotsHeader(c, p, row.Label, row.Expanded)
 		case rowBotSession:
-			s.renderSessionRow(c, p, snap, row.Session, now, true, false)
+			if d := s.renderSessionRow(c, p, snap, row.Session, now, true, false); d != nil {
+				activeDrag = d
+			}
+		case rowArchivedHeader:
+			s.renderArchivedHeader(c, p, row.Label, row.Expanded)
+		case rowArchivedSession:
+			s.renderArchivedSessionRow(c, p, snap, row.Session, now)
 		case rowEmptyState:
 			ui.Column(c).
 				FillWidth().
@@ -661,6 +837,10 @@ func (s *Sidebar) renderTreeList(c *ui.Context, p theme.Palette, snap *sidebarSn
 				})
 		}
 	}).Grow(1).FillWidth().Padding(4, 6, 12, 6).Gap(2).Label("会话列表")
+
+	if s.store.SetActiveSessionDrag(activeDrag) {
+		c.Services().Invalidate()
+	}
 }
 
 // renderConnectionFooter renders the bottom connection status + developer/office mode pill
@@ -850,6 +1030,11 @@ func (s *Sidebar) openBotWorkbench(botID string) {
 	}
 }
 
+type projectDragPayload struct {
+	Key    string
+	Pinned bool
+}
+
 func (s *Sidebar) renderProjectHeader(c *ui.Context, p theme.Palette, snap *sidebarSnapshot, proj *projectGroup, expanded bool) {
 	ap, matchedKey, _ := lookupProjectAppearanceWithKey(snap.ProjectAppearances, snap.Agents, proj)
 	if matchedKey == "" {
@@ -860,6 +1045,9 @@ func (s *Sidebar) renderProjectHeader(c *ui.Context, p theme.Palette, snap *side
 		tintColorName = glassIconDefaultColor(ap.Icon)
 	}
 	tint := theme.ProjectTintColor(tintColorName, p.Dark)
+	isOfficeProj := s.officeMode || proj.IsOffice
+	wtEnabled := worktreePluginEnabled(snap.EnabledPlugins, isOfficeProj)
+	canDeleteProj := !(strings.HasPrefix(proj.Key, "unmarked:") && proj.TotalSessions == 0 && len(proj.Sessions) == 0)
 
 	projMenu := func(m *ui.Menu) {
 		if proj.MatchedBot != nil {
@@ -871,6 +1059,11 @@ func (s *Sidebar) renderProjectHeader(c *ui.Context, p theme.Palette, snap *side
 		if m.Item("新建会话").Chosen() {
 			s.triggerNewSession(proj.newSessionTarget())
 		}
+		if !isOfficeProj && wtEnabled && strings.TrimSpace(proj.Workspace) != "" {
+			if m.Item("在新 Worktree 中新建会话").Chosen() {
+				s.OpenNewSessionDialogWithWorktree(proj.newSessionTarget())
+			}
+		}
 		pinProjLabel := "置顶项目"
 		if proj.Pinned {
 			pinProjLabel = "取消置顶项目"
@@ -878,11 +1071,37 @@ func (s *Sidebar) renderProjectHeader(c *ui.Context, p theme.Palette, snap *side
 		if m.Item(pinProjLabel).Chosen() {
 			s.togglePinProject(proj)
 		}
-		if m.Item("重命名项目").Chosen() {
-			s.openRenameProject(proj)
+		if !strings.HasPrefix(proj.Key, "unmarked:") {
+			if m.Item("重命名项目").Chosen() {
+				s.openRenameProject(proj)
+			}
 		}
 		if m.Item("自定义图标与颜色").Chosen() {
 			s.openAppearanceModal(proj, matchedKey, ap)
+		}
+		if !s.officeMode {
+			modeLbl := "切换为办公模式"
+			if proj.IsOffice {
+				modeLbl = "切换为研发模式"
+			}
+			if m.Item(modeLbl).Chosen() {
+				s.toggleProjectOfficeMode(proj, !proj.IsOffice)
+			}
+		}
+		if strings.TrimSpace(proj.Workspace) != "" {
+			if m.Item("复制项目路径").Chosen() {
+				c.WriteClipboard(strings.TrimSpace(proj.Workspace))
+				s.store.PushToast("已复制项目路径："+strings.TrimSpace(proj.Workspace), state.ToastSuccess, 2500*time.Millisecond)
+			}
+			if m.Item("在文件管理器中打开").Chosen() {
+				s.openProjectInExplorer(proj, snap)
+			}
+		}
+		if canDeleteProj {
+			m.Separator()
+			if m.Item("删除项目").Danger().Chosen() {
+				s.OpenDeleteProjectModal(proj)
+			}
 		}
 	}
 
@@ -898,7 +1117,14 @@ func (s *Sidebar) renderProjectHeader(c *ui.Context, p theme.Palette, snap *side
 		MarginTop(3).
 		PopoverMenu(projMenu, braunPopoverMenuOptions(p))
 
-	if outer.Hovered() {
+	// Project drag-to-reorder (1:1 SessionRail.tsx project drag reorder)
+	draggedProj, projDragOver := ui.DragOver[projectDragPayload](outer)
+	if droppedProj, ok := ui.Drop[projectDragPayload](outer); ok && droppedProj.Key != proj.Key {
+		s.reorderProject(droppedProj.Key, proj.Key, snap)
+	}
+	if projDragOver && draggedProj.Key != proj.Key {
+		outer.BorderWidth(2, 1, 1, 1).BorderColor(p.Orange)
+	} else if outer.Hovered() {
 		outer.Background(p.CardHover).Border(1, p.BorderStrong)
 	}
 
@@ -924,8 +1150,12 @@ func (s *Sidebar) renderProjectHeader(c *ui.Context, p theme.Palette, snap *side
 			AlignItems(ui.Center).
 			Cursor(ui.CursorPointer).
 			Label(proj.Label).
-			Tooltip(proj.Label).
+			Tooltip(proj.Label + "（可拖拽调整顺序）").
+			Drag(projectDragPayload{Key: proj.Key, Pinned: proj.Pinned}).
 			PopoverMenu(projMenu, braunPopoverMenuOptions(p))
+		if toggleBtn.Dragging() {
+			outer.Opacity(0.55)
+		}
 
 		toggleBtn.Children(func() {
 			chevName := "chevron-right"
@@ -1111,7 +1341,7 @@ func (s *Sidebar) renderProjectHeader(c *ui.Context, p theme.Palette, snap *side
 	})
 }
 
-func (s *Sidebar) renderSessionRow(c *ui.Context, p theme.Palette, snap *sidebarSnapshot, sess api.Session, now time.Time, indented, pinned bool) {
+func (s *Sidebar) renderSessionRow(c *ui.Context, p theme.Palette, snap *sidebarSnapshot, sess api.Session, now time.Time, indented, pinned bool) *state.SessionDragPayload {
 	sessKey := sess.Key()
 	active := snap.ActiveSessionKey == sessKey
 	isUnread := snap.UnreadSessions[sessKey]
@@ -1127,6 +1357,10 @@ func (s *Sidebar) renderSessionRow(c *ui.Context, p theme.Palette, snap *sidebar
 	if ag, ok := snap.Agents[sess.AgentID]; ok && ag.Kind != "" {
 		agentKind = ag.Kind
 	}
+	canonKind := canonicalAgentKind(agentKind)
+	officeSess := isSessionOfficeMode(snap.OfficeProjectKeys, snap.OfficeProjectWorkspaces, s.officeMode, sess)
+	wtEnabled := worktreePluginEnabled(snap.EnabledPlugins, officeSess)
+	isBusy := sess.Status == "running" || sess.Status == "waiting_approval"
 
 	sessMenu := func(m *ui.Menu) {
 		pinLabel := "置顶"
@@ -1142,18 +1376,113 @@ func (s *Sidebar) renderSessionRow(c *ui.Context, p theme.Palette, snap *sidebar
 		if m.Item("标记已读").Chosen() {
 			s.markSessionRead(sessKey)
 		}
-		if m.Item("归档").Chosen() {
-			s.archiveSession(sess)
+		if m.Item("引用到输入框").Chosen() {
+			s.quoteSessionToComposer(sess)
 		}
+		if !officeSess {
+			if m.Item("复制会话 ID").Chosen() {
+				c.WriteClipboard(sess.ID)
+				s.store.PushToast("已复制会话 ID", state.ToastSuccess, 2200*time.Millisecond)
+			}
+		}
+		if ws := strings.TrimSpace(sess.Workspace); ws != "" {
+			if m.Item("复制工作区路径").Chosen() {
+				c.WriteClipboard(ws)
+				s.store.PushToast("已复制工作区路径", state.ToastSuccess, 2200*time.Millisecond)
+			}
+		}
+		if canMoveSessionProject(sess, snap.Agents) {
+			tip := ""
+			if isBusy {
+				tip = "会话空闲后可移动项目"
+			}
+			if m.Item("移动到其他项目").Disabled(isBusy).Tooltip(tip).Chosen() {
+				s.OpenMoveSessionModal(sess)
+			}
+		}
+
+		// Fork / Context-Branch menu items (1:1 SessionRail.tsx:378-448)
+		if canonKind != "grok" {
+			m.Separator()
+			switch {
+			case canonKind == "antigravity":
+				if officeSess {
+					if m.Item("续写新对话").Chosen() {
+						s.contextBranchSession(sess)
+					}
+				} else if wtEnabled && strings.TrimSpace(sess.Workspace) != "" {
+					m.Submenu("分叉", func(sub *ui.Menu) {
+						if sub.Item("创建聊天分支（续写新对话）").Chosen() {
+							s.contextBranchSession(sess)
+						}
+						if sub.Item("在新 Worktree 中分叉").Chosen() {
+							s.OpenForkWorktreeDialog(sess)
+						}
+					})
+				} else {
+					if m.Item("分叉（创建聊天分支）").Chosen() {
+						s.contextBranchSession(sess)
+					}
+				}
+			case officeSess:
+				if m.Item("复制为新对话").Chosen() {
+					s.forkSessionChatBranch(sess)
+				}
+			case !wtEnabled || strings.TrimSpace(sess.Workspace) == "":
+				if m.Item("分叉（创建聊天分支）").Chosen() {
+					s.forkSessionChatBranch(sess)
+				}
+			default:
+				m.Submenu("分叉", func(sub *ui.Menu) {
+					if sub.Item("创建聊天分支").Chosen() {
+						s.forkSessionChatBranch(sess)
+					}
+					if sub.Item("在新 Worktree 中分叉").Chosen() {
+						s.OpenForkWorktreeDialog(sess)
+					}
+				})
+			}
+		}
+
+		// Handoff to other Agent (1:1 SessionRail.tsx:907-923 & HandoffDialog.tsx)
+		if !officeSess && (canonKind == "codex" || canonKind == "hermes" || canonKind == "antigravity") {
+			targets := sessionHandoffTargets(sess, snap.Agents, snap.EnabledPlugins)
+			canHandoff := sess.Status == "idle" && len(targets) > 0
+			tip := ""
+			if len(targets) == 0 {
+				tip = "同一环境暂无可用的目标 Agent"
+			} else if sess.Status != "idle" {
+				tip = "会话空闲后可转交"
+			}
+			if m.Item("转交其他 Agent").Disabled(!canHandoff).Tooltip(tip).Chosen() {
+				s.OpenHandoffDialog(sess)
+			}
+		}
+
+		// Archive / Unarchive (1:1 SessionRail.tsx:284-309)
+		if sess.Archived {
+			if m.Item("取消归档").Chosen() {
+				s.unarchiveSession(sess)
+			}
+		} else if !isBusy {
+			if m.Item("归档").Chosen() {
+				s.archiveSession(sess)
+			}
+		}
+
 		m.Separator()
 		if m.Item("删除").Danger().Chosen() {
-			s.deleteSession(sess)
+			s.requestDeleteSession(sess, officeSess)
 		}
 	}
 
+	batchMode := s.isBatchMode()
 	padLeft := float32(9)
 	if indented {
 		padLeft = 14
+	}
+	if batchMode {
+		padLeft = 4
 	}
 
 	outer := ui.Row(c).
@@ -1162,11 +1491,13 @@ func (s *Sidebar) renderSessionRow(c *ui.Context, p theme.Palette, snap *sidebar
 		Padding(0, 4, 0, 0).
 		Gap(2).
 		Radius(8).
-		AlignItems(ui.Center).
-		PopoverMenu(sessMenu, braunPopoverMenuOptions(p))
+		AlignItems(ui.Center)
+	if !batchMode {
+		outer.PopoverMenu(sessMenu, braunPopoverMenuOptions(p))
+	}
 
 	hovered := outer.Hovered()
-	if hovered && !active && s.cb.OnPrefetchSession != nil {
+	if hovered && !active && !batchMode && s.cb.OnPrefetchSession != nil {
 		if s.hoverPrefetchKey != sessKey {
 			s.hoverPrefetchKey = sessKey
 			s.hoverPrefetchStart = now
@@ -1191,8 +1522,9 @@ func (s *Sidebar) renderSessionRow(c *ui.Context, p theme.Palette, snap *sidebar
 		outer.Border(1, ui.Transparent)
 	}
 
+	var draggingPayload *state.SessionDragPayload
 	outer.Children(func() {
-		if active {
+		if active && !batchMode {
 			// Active Braun orange left accent rail
 			ui.Box(c).
 				Absolute().
@@ -1204,6 +1536,54 @@ func (s *Sidebar) renderSessionRow(c *ui.Context, p theme.Palette, snap *sidebar
 				Background(p.Orange)
 		}
 
+		if batchMode {
+			checked := s.isBatchSelected(sessKey)
+			chkBg := p.CardBg
+			chkBorder := p.BorderStrong
+			if checked {
+				chkBg = p.Orange
+				chkBorder = p.Orange
+			}
+			chkBtn := ui.ButtonBase(c.Key("sess-chk:" + sessKey)).
+				Size(22, 22).
+				MarginLeft(4).
+				Radius(5).
+				AlignItems(ui.Center).
+				Justify(ui.Center).
+				Cursor(ui.CursorPointer).
+				Checked(checked).
+				Label("选择会话 " + title).
+				Shrink(0)
+			chkBtn.Children(func() {
+				ui.Box(c).
+					Size(14, 14).
+					Radius(3.5).
+					Background(chkBg).
+					Border(1.2, chkBorder).
+					AlignItems(ui.Center).
+					Justify(ui.Center).
+					Children(func() {
+						if checked {
+							if ic := theme.Icon("check"); ic != nil {
+								ui.Icon(c, ic).FontSize(10).TextColor(ui.Hex("#FFFFFF"))
+							}
+						}
+					})
+			})
+			if chkBtn.Clicked() {
+				s.toggleBatchSelect(sessKey)
+			}
+		}
+
+		dragPayload := state.SessionDragPayload{
+			Key:         sessKey,
+			AgentID:     sess.AgentID,
+			ID:          sess.ID,
+			Title:       title,
+			AgentKind:   agentKind,
+			ProjectName: sess.ProjectName,
+		}
+
 		rowBtn := ui.ButtonBase(c.Key("sess-row-btn:" + sessKey)).
 			Grow(1).
 			MinWidth(0).
@@ -1213,8 +1593,15 @@ func (s *Sidebar) renderSessionRow(c *ui.Context, p theme.Palette, snap *sidebar
 			AlignItems(ui.Center).
 			Cursor(ui.CursorPointer).
 			Label(title).
-			Tooltip(title).
-			PopoverMenu(sessMenu, braunPopoverMenuOptions(p))
+			Tooltip(title)
+		if !batchMode {
+			rowBtn.Drag(dragPayload).PopoverMenu(sessMenu, braunPopoverMenuOptions(p))
+			if rowBtn.Dragging() {
+				outer.Opacity(0.55)
+				cp := dragPayload
+				draggingPayload = &cp
+			}
+		}
 
 		rowBtn.Children(func() {
 			// Agent brand bitmap
@@ -1263,19 +1650,23 @@ func (s *Sidebar) renderSessionRow(c *ui.Context, p theme.Palette, snap *sidebar
 		})
 
 		if rowBtn.Clicked() {
-			s.store.SetActiveSession(sess.AgentID, sess.ID)
-			if isUnread {
-				s.markSessionRead(sessKey)
-			}
-			if s.cb.OnSelectSession != nil {
-				s.cb.OnSelectSession(sess.AgentID, sess.ID)
+			if batchMode {
+				s.toggleBatchSelect(sessKey)
+			} else {
+				s.store.SetActiveSession(sess.AgentID, sess.ID)
+				if isUnread {
+					s.markSessionRead(sessKey)
+				}
+				if s.cb.OnSelectSession != nil {
+					s.cb.OnSelectSession(sess.AgentID, sess.ID)
+				}
 			}
 		}
 
-		// Right trailing cluster: hover quick actions (Pin/Unpin + Delete) matching SessionRail.tsx,
+		// Right trailing cluster: hover quick actions (Pin/Unpin + More Menu + Delete) matching SessionRail.tsx,
 		// otherwise crisp relative timestamp + subtle pin pip when pinned.
-		if hovered {
-			ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
+		if !batchMode && hovered {
+			ui.Row(c).Gap(1).AlignItems(ui.Center).Shrink(0).Children(func() {
 				pinTip := "置顶会话"
 				pinAria := "置顶会话 " + title
 				if isPinned {
@@ -1306,6 +1697,24 @@ func (s *Sidebar) renderSessionRow(c *ui.Context, p theme.Palette, snap *sidebar
 					s.togglePinSession(sess, !isPinned)
 				}
 
+				sessMoreBtn := ui.ButtonBase(c.Key("sess-more:" + sessKey)).
+					Size(20, 20).
+					Radius(5).
+					AlignItems(ui.Center).
+					Justify(ui.Center).
+					Cursor(ui.CursorPointer).
+					Label("会话操作 " + title).
+					Tooltip("更多操作")
+				if sessMoreBtn.Hovered() {
+					sessMoreBtn.Background(p.WellBg)
+				}
+				sessMoreBtn.Children(func() {
+					if ic := theme.Icon("more-horizontal"); ic != nil {
+						ui.Icon(c, ic).FontSize(11.5).TextColor(p.Muted).Rotate(90)
+					}
+				})
+				sessMoreBtn.PopoverMenuButton(sessMenu, braunPopoverMenuButtonOptions(p))
+
 				delBtn := ui.ButtonBase(c.Key("sess-del:" + sessKey)).
 					Size(20, 20).
 					Radius(5).
@@ -1327,7 +1736,7 @@ func (s *Sidebar) renderSessionRow(c *ui.Context, p theme.Palette, snap *sidebar
 					}
 				})
 				if delBtn.Clicked() {
-					s.deleteSession(sess)
+					s.requestDeleteSession(sess, officeSess)
 				}
 			})
 		} else if relTime != "" || (isPinned && !pinned) {
@@ -1343,6 +1752,7 @@ func (s *Sidebar) renderSessionRow(c *ui.Context, p theme.Palette, snap *sidebar
 			})
 		}
 	})
+	return draggingPayload
 }
 
 func (s *Sidebar) renderExpandMoreRow(c *ui.Context, p theme.Palette, row treeRow) {
@@ -1418,6 +1828,303 @@ func (s *Sidebar) renderBotsHeader(c *ui.Context, p theme.Palette, label string,
 		})
 		_ = s.store.SaveUIPrefs()
 	}
+}
+
+func (s *Sidebar) renderArchivedHeader(c *ui.Context, p theme.Palette, label string, expanded bool) {
+	btn := ui.ButtonBase(c.Key("sidebar-archived-toggle")).
+		FillWidth().
+		Height(30).
+		Padding(0, 6).
+		Gap(6).
+		Radius(7).
+		MarginTop(6).
+		BorderWidth(1, 0, 0, 0).
+		BorderColor(p.Border).
+		AlignItems(ui.Center).
+		Justify(ui.Start).
+		Cursor(ui.CursorPointer).
+		Label(label)
+	if btn.Hovered() {
+		btn.Background(p.CardHover)
+	}
+	btn.Children(func() {
+		chev := "chevron-right"
+		if expanded {
+			chev = "chevron-down"
+		}
+		if ic := theme.Icon(chev); ic != nil {
+			ui.Icon(c, ic).FontSize(12).TextColor(p.Subtle)
+		}
+		ui.Text(c, label).FontSize(11.5).FontWeight(600).TextColor(p.Muted).SingleLine()
+	})
+	if btn.Clicked() {
+		s.archivedExpanded = !s.archivedExpanded
+	}
+}
+
+func (s *Sidebar) renderArchivedSessionRow(c *ui.Context, p theme.Palette, snap *sidebarSnapshot, sess api.Session, now time.Time) {
+	sessKey := sess.Key()
+	active := snap.ActiveSessionKey == sessKey
+	title := displaySessionTitle(sess)
+	sessTime := sess.ArchivedAt
+	if sessTime == "" {
+		sessTime = snap.SessionTimes[sessKey]
+	}
+	relTime := formatRelativeTime(sessTime, now)
+	agentKind := sess.AgentID
+	if ag, ok := snap.Agents[sess.AgentID]; ok && ag.Kind != "" {
+		agentKind = ag.Kind
+	}
+	officeSess := isSessionOfficeMode(snap.OfficeProjectKeys, snap.OfficeProjectWorkspaces, s.officeMode, sess)
+
+	archMenu := func(m *ui.Menu) {
+		if m.Item("取消归档").Chosen() {
+			s.unarchiveSession(sess)
+		}
+		if !officeSess {
+			if m.Item("复制会话 ID").Chosen() {
+				c.WriteClipboard(sess.ID)
+				s.store.PushToast("已复制会话 ID", state.ToastSuccess, 2200*time.Millisecond)
+			}
+		}
+		m.Separator()
+		if m.Item("删除").Danger().Chosen() {
+			s.requestDeleteSession(sess, officeSess)
+		}
+	}
+
+	outer := ui.Row(c).
+		FillWidth().
+		MinHeight(32).
+		Padding(0, 4, 0, 0).
+		Gap(2).
+		Radius(8).
+		AlignItems(ui.Center).
+		Opacity(0.78).
+		PopoverMenu(archMenu, braunPopoverMenuOptions(p))
+	if active {
+		outer.Background(p.CardActive).Border(1, p.BorderStrong)
+	} else if outer.Hovered() {
+		outer.Background(p.CardHover).Border(1, p.Border.Alpha(0.7))
+	} else {
+		outer.Border(1, ui.Transparent)
+	}
+
+	batchMode := s.isBatchMode()
+	outer.Children(func() {
+		if batchMode {
+			checked := s.isBatchSelected(sessKey)
+			chkBg := p.CardBg
+			chkBorder := p.BorderStrong
+			if checked {
+				chkBg = p.Orange
+				chkBorder = p.Orange
+			}
+			chkBtn := ui.ButtonBase(c.Key("arch-chk:" + sessKey)).
+				Size(22, 22).MarginLeft(4).Radius(5).AlignItems(ui.Center).Justify(ui.Center).
+				Cursor(ui.CursorPointer).Checked(checked).Label("选择归档会话 " + title).Shrink(0)
+			chkBtn.Children(func() {
+				ui.Box(c).Size(14, 14).Radius(3.5).Background(chkBg).Border(1.2, chkBorder).
+					AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+					if checked {
+						if ic := theme.Icon("check"); ic != nil {
+							ui.Icon(c, ic).FontSize(10).TextColor(ui.Hex("#FFFFFF"))
+						}
+					}
+				})
+			})
+			if chkBtn.Clicked() {
+				s.toggleBatchSelect(sessKey)
+			}
+		}
+
+		btn := ui.ButtonBase(c.Key("arch-row:" + sessKey)).
+			Grow(1).MinWidth(0).MinHeight(30).Padding(4, 4, 4, 12).Gap(7).
+			AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(title).Tooltip(title).
+			PopoverMenu(archMenu, braunPopoverMenuOptions(p))
+		btn.Children(func() {
+			if bmp := theme.AgentBrandBitmap(agentKind, p.Dark); bmp != nil {
+				ui.Image(c, bmp).Size(14, 14).Fit(ui.Contain).Radius(3).Shrink(0)
+			}
+			ui.Text(c, title).FontSize(12).TextColor(p.Muted).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+			if relTime != "" {
+				ui.Text(c, relTime).FontSize(10.5).TextColor(p.Subtle).SingleLine().Shrink(0)
+			}
+		})
+		if btn.Clicked() {
+			if batchMode {
+				s.toggleBatchSelect(sessKey)
+			} else {
+				s.store.SetActiveSession(sess.AgentID, sess.ID)
+				if s.cb.OnSelectSession != nil {
+					s.cb.OnSelectSession(sess.AgentID, sess.ID)
+				}
+			}
+		}
+	})
+}
+
+func (s *Sidebar) collectBatchEligibleSessions(snap *sidebarSnapshot) []api.Session {
+	if snap.Filter == state.FilterArchived {
+		return snap.ArchivedSessions
+	}
+	seen := make(map[string]bool)
+	var out []api.Session
+	add := func(sess api.Session) {
+		k := sess.Key()
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, sess)
+		}
+	}
+	for _, sess := range snap.PinnedSessions {
+		add(sess)
+	}
+	for i := range snap.Projects {
+		for _, sess := range snap.Projects[i].Sessions {
+			add(sess)
+		}
+	}
+	for _, sess := range snap.BotSessions {
+		add(sess)
+	}
+	return out
+}
+
+func (s *Sidebar) isBatchMode() bool {
+	s.batchMu.Lock()
+	defer s.batchMu.Unlock()
+	return s.batchMode
+}
+
+func (s *Sidebar) toggleBatchMode() {
+	s.batchMu.Lock()
+	s.batchMode = !s.batchMode
+	s.selectedSessions = make(map[string]bool)
+	s.batchMu.Unlock()
+}
+
+func (s *Sidebar) isBatchSelected(sessKey string) bool {
+	s.batchMu.Lock()
+	defer s.batchMu.Unlock()
+	return s.selectedSessions[sessKey]
+}
+
+func (s *Sidebar) toggleBatchSelect(sessKey string) {
+	s.batchMu.Lock()
+	if s.selectedSessions == nil {
+		s.selectedSessions = make(map[string]bool)
+	}
+	if s.selectedSessions[sessKey] {
+		delete(s.selectedSessions, sessKey)
+	} else {
+		s.selectedSessions[sessKey] = true
+	}
+	s.batchMu.Unlock()
+}
+
+func (s *Sidebar) setBatchSelectedAll(sessions []api.Session, selectAll bool) {
+	s.batchMu.Lock()
+	s.selectedSessions = make(map[string]bool, len(sessions))
+	if selectAll {
+		for _, sess := range sessions {
+			s.selectedSessions[sess.Key()] = true
+		}
+	}
+	s.batchMu.Unlock()
+}
+
+func (s *Sidebar) exitBatchMode() {
+	s.batchMu.Lock()
+	s.batchMode = false
+	s.selectedSessions = make(map[string]bool)
+	s.batchMu.Unlock()
+}
+
+func (s *Sidebar) renderBatchToolbar(c *ui.Context, p theme.Palette, snap *sidebarSnapshot) {
+	allSessions := s.collectBatchEligibleSessions(snap)
+	s.batchMu.Lock()
+	var selected, archivable []api.Session
+	for _, sess := range allSessions {
+		if s.selectedSessions[sess.Key()] {
+			selected = append(selected, sess)
+			if !sess.Archived && sess.Status != "running" && sess.Status != "waiting_approval" {
+				archivable = append(archivable, sess)
+			}
+		}
+	}
+	s.batchMu.Unlock()
+	allSelected := len(allSessions) > 0 && len(selected) == len(allSessions)
+
+	ui.Column(c.Key("sidebar-batch-toolbar")).
+		FillWidth().
+		Padding(7, 8).
+		Gap(6).
+		Radius(8).
+		Background(p.WellBg).
+		Border(1, p.Border).
+		Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+				selAllLbl := fmt.Sprintf("全选 (%d/%d)", len(selected), len(allSessions))
+				selBtn := ui.ButtonBase(c.Key("batch-select-all")).
+					Height(22).Padding(0, 5).Radius(5).Cursor(ui.CursorPointer).Label("全选会话")
+				if selBtn.Hovered() {
+					selBtn.Background(p.CardHover)
+				}
+				selBtn.Children(func() {
+					ui.Text(c, selAllLbl).FontSize(11.5).FontWeight(600).TextColor(p.Ink).SingleLine()
+				})
+				if selBtn.Clicked() {
+					s.setBatchSelectedAll(allSessions, !allSelected)
+				}
+
+				exitBtn := ui.ButtonBase(c.Key("batch-exit")).
+					Height(22).Padding(0, 6).Radius(5).Cursor(ui.CursorPointer).Label("退出批量管理")
+				if exitBtn.Hovered() {
+					exitBtn.Background(p.CardHover)
+				}
+				exitBtn.Children(func() {
+					ui.Text(c, "退出").FontSize(11).TextColor(p.Muted).SingleLine()
+				})
+				if exitBtn.Clicked() {
+					s.exitBatchMode()
+				}
+			})
+
+			ui.Row(c).FillWidth().Gap(6).Children(func() {
+				if snap.Filter != state.FilterArchived {
+					archLbl := fmt.Sprintf("归档 (%d)", len(archivable))
+					archBtn := ui.ButtonBase(c.Key("batch-archive-btn")).
+						Grow(1).Height(25).Radius(6).Background(p.BlueSoft).
+						AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer).
+						Label("批量归档").Disabled(len(archivable) == 0)
+					if len(archivable) == 0 {
+						archBtn.Opacity(0.45)
+					}
+					archBtn.Children(func() {
+						ui.Text(c, archLbl).FontSize(11.5).FontWeight(600).TextColor(p.Blue).SingleLine()
+					})
+					if archBtn.Clicked() && len(archivable) > 0 {
+						s.OpenBatchArchiveModal(archivable, len(selected)-len(archivable))
+					}
+				}
+
+				delLbl := fmt.Sprintf("删除 (%d)", len(selected))
+				delBtn := ui.ButtonBase(c.Key("batch-delete-btn")).
+					Grow(1).Height(25).Radius(6).Background(p.RedSoft).
+					AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer).
+					Label("批量删除").Disabled(len(selected) == 0)
+				if len(selected) == 0 {
+					delBtn.Opacity(0.45)
+				}
+				delBtn.Children(func() {
+					ui.Text(c, delLbl).FontSize(11.5).FontWeight(600).TextColor(p.Red).SingleLine()
+				})
+				if delBtn.Clicked() && len(selected) > 0 {
+					s.OpenBatchDeleteModal(selected)
+				}
+			})
+		})
 }
 
 // --- Inline Braun Modals ---
@@ -1875,56 +2582,20 @@ func (s *Sidebar) commitRename() {
 
 // --- Store & API Actions ---
 
+func (s *Sidebar) triggerAddProject() {
+	if s.cb.OnAddProject != nil {
+		s.cb.OnAddProject()
+		return
+	}
+	s.OpenAddProjectModal()
+}
+
 func (s *Sidebar) triggerNewSession(projectID string) {
 	if s.cb.OnNewSession != nil {
 		s.cb.OnNewSession(projectID)
 		return
 	}
-	if s.client == nil {
-		return
-	}
-	var agentID, workspace, projID, projName string
-	s.store.Read(func(st *state.State) {
-		for _, p := range st.Projects {
-			if p.ID == projectID || p.ProjectID == projectID {
-				agentID = p.AgentID
-				workspace = p.Workspace
-				projID = p.ProjectID
-				projName = p.ProjectName
-				break
-			}
-		}
-		if agentID == "" {
-			for id := range st.Agents {
-				agentID = id
-				break
-			}
-		}
-	})
-	if agentID == "" {
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		sess, err := s.client.CreateSession(ctx, api.CreateSessionRequest{
-			AgentID:     agentID,
-			Workspace:   workspace,
-			ProjectID:   projID,
-			ProjectName: projName,
-		})
-		if err != nil {
-			s.store.PushToast("新建会话失败："+err.Error(), state.ToastError, 3*time.Second)
-			return
-		}
-		s.store.Update(func(st *state.State) {
-			st.Sessions[sess.Key()] = sess
-		})
-		s.store.SetActiveSession(sess.AgentID, sess.ID)
-		if s.cb.OnSelectSession != nil {
-			s.cb.OnSelectSession(sess.AgentID, sess.ID)
-		}
-	}()
+	s.OpenNewSessionDialog(projectID)
 }
 
 func (s *Sidebar) saveProjectAppearance(projectKey string, ap *api.ProjectAppearance) {
@@ -2102,20 +2773,171 @@ func (s *Sidebar) archiveSession(sess api.Session) {
 	s.store.Update(func(st *state.State) {
 		if cur, ok := st.Sessions[key]; ok {
 			cur.Archived = true
+			cur.ArchivedAt = time.Now().UTC().Format(time.RFC3339)
 			st.Sessions[key] = cur
 		}
 		delete(st.UnreadSessions, key)
 	})
-	s.store.PushToast("会话已归档", state.ToastSuccess, 2500*time.Millisecond)
+	s.store.PushToast("已归档并释放内存，Token 统计保留", state.ToastSuccess, 2500*time.Millisecond)
 	if s.client != nil {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			if _, err := s.client.ArchiveSession(ctx, sess.ID, sess.AgentID, true); err != nil {
+			if updated, err := s.client.ArchiveSession(ctx, sess.ID, sess.AgentID, true); err != nil {
 				s.store.PushToast("归档会话失败："+err.Error(), state.ToastError, 3*time.Second)
+			} else if updated.ID != "" {
+				updated.Archived = true
+				s.store.UpsertSession(updated)
 			}
 		}()
 	}
+}
+
+func (s *Sidebar) unarchiveSession(sess api.Session) {
+	key := sess.Key()
+	s.store.Update(func(st *state.State) {
+		if cur, ok := st.Sessions[key]; ok {
+			cur.Archived = false
+			cur.ArchivedAt = ""
+			st.Sessions[key] = cur
+		}
+	})
+	s.store.PushToast("已取消归档", state.ToastSuccess, 2500*time.Millisecond)
+	if s.client != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if updated, err := s.client.ArchiveSession(ctx, sess.ID, sess.AgentID, false); err != nil {
+				s.store.PushToast("取消归档失败："+err.Error(), state.ToastError, 3*time.Second)
+			} else if updated.ID != "" {
+				updated.Archived = false
+				updated.ArchivedAt = ""
+				s.store.UpsertSession(updated)
+			}
+		}()
+	}
+}
+
+func (s *Sidebar) requestDeleteSession(sess api.Session, officeSess bool) {
+	if !officeSess && isLinkedWorktreeSession(sess) {
+		s.OpenDeleteSessionModal(sess)
+		return
+	}
+	s.deleteSession(sess)
+}
+
+func (s *Sidebar) quoteSessionToComposer(sess api.Session) {
+	ref := state.ComposerSessionRef{
+		Key:     sess.Key(),
+		AgentID: sess.AgentID,
+		ID:      sess.ID,
+		Title:   displaySessionTitle(sess),
+	}
+	if s.cb.OnQuoteSession != nil {
+		s.cb.OnQuoteSession(ref)
+		return
+	}
+	added := s.store.AddComposerSessionRef(ref)
+	if added {
+		s.store.PushToast("已引用会话："+ref.Title, state.ToastSuccess, 2500*time.Millisecond)
+	} else {
+		s.store.PushToast("该会话已在引用列表中", state.ToastInfo, 2*time.Second)
+	}
+}
+
+func (s *Sidebar) toggleProjectOfficeMode(proj *projectGroup, enabled bool) {
+	if proj == nil {
+		return
+	}
+	keys, workspaces := s.store.SetProjectOfficeMode(proj.Key, proj.Workspace, enabled)
+	if enabled {
+		s.store.PushToast("已将「"+proj.Label+"」切换为办公模式", state.ToastSuccess, 2500*time.Millisecond)
+	} else {
+		s.store.PushToast("已将「"+proj.Label+"」切换为研发模式", state.ToastSuccess, 2500*time.Millisecond)
+	}
+	if s.client != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_, err := s.client.UpdatePluginSettings(ctx, api.PluginSettingsPatch{
+				Configs: map[string]map[string]any{
+					"office-workspace-mode": {
+						"projects": map[string]any{
+							"keys":       keys,
+							"workspaces": workspaces,
+						},
+					},
+				},
+			})
+			if err != nil {
+				s.store.PushToast("保存项目模式失败："+err.Error(), state.ToastWarning, 3*time.Second)
+			}
+		}()
+	}
+}
+
+func (s *Sidebar) openProjectInExplorer(proj *projectGroup, snap *sidebarSnapshot) {
+	if proj == nil || strings.TrimSpace(proj.Workspace) == "" || s.client == nil {
+		return
+	}
+	ws := strings.TrimSpace(proj.Workspace)
+	effConn := effectiveProjectConnectionID(proj, snap.Agents)
+	sampleSessID := ""
+	if len(proj.Sessions) > 0 {
+		sampleSessID = proj.Sessions[0].ID
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := s.client.OpenSystemFile(ctx, ws, "open", sampleSessID, effConn); err != nil {
+			s.store.PushToast("打开目录失败："+err.Error(), state.ToastError, 3*time.Second)
+		}
+	}()
+}
+
+func (s *Sidebar) reorderProject(sourceKey, targetKey string, snap *sidebarSnapshot) {
+	if sourceKey == "" || targetKey == "" || sourceKey == targetKey {
+		return
+	}
+	var baseOrder []string
+	for i := range snap.Projects {
+		baseOrder = append(baseOrder, snap.Projects[i].Key)
+	}
+	nextOrder := moveProjectInOrder(baseOrder, sourceKey, targetKey)
+	s.store.Update(func(st *state.State) {
+		st.ProjectOrder = nextOrder
+	})
+	if s.client != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if prefs, err := s.client.UpdatePreferences(ctx, api.PreferencePatch{ProjectOrder: nextOrder}); err == nil {
+				s.store.ApplyPreferences(prefs)
+			}
+		}()
+	}
+}
+
+func (s *Sidebar) refreshSessionActivity() {
+	if s.client == nil {
+		s.refreshSessions()
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		res, err := s.client.RefreshSessionActivity(ctx, "")
+		if err != nil {
+			s.store.PushToast("刷新最后活动时间失败："+err.Error(), state.ToastError, 3500*time.Millisecond)
+			return
+		}
+		if res.Updated > 0 {
+			s.store.PushToast(fmt.Sprintf("已更新 %d 个会话的最后活动时间", res.Updated), state.ToastSuccess, 3*time.Second)
+		} else {
+			s.store.PushToast("最后活动时间已是最新", state.ToastSuccess, 2500*time.Millisecond)
+		}
+		s.refreshSessions()
+	}()
 }
 
 func (s *Sidebar) deleteSession(sess api.Session) {

@@ -312,3 +312,74 @@ func (v *View) renderComposerDropOverlay(c *ui.Context, p theme.Palette) {
 			})
 		})
 }
+
+// handleElementSessionDrop wires MyGo's typed in-window drag-and-drop (ui.DragOver / ui.Drop)
+// for SessionDragPayload dragged from the Sidebar onto the Chat Composer.
+func (v *View) handleElementSessionDrop(c *ui.Context, el ui.Element) (state.SessionDragPayload, bool) {
+	dragged, over := ui.DragOver[state.SessionDragPayload](el)
+	if dropped, ok := ui.Drop[state.SessionDragPayload](el); ok {
+		if v.store != nil {
+			v.store.SetActiveSessionDrag(nil)
+		}
+		v.AddSessionRef(state.ComposerSessionRef{
+			Key:     dropped.Key,
+			AgentID: dropped.AgentID,
+			ID:      dropped.ID,
+			Title:   dropped.Title,
+		})
+		if c != nil {
+			v.composerInputHandle.Focus(c)
+		}
+	}
+	return dragged, over
+}
+
+// renderComposerSessionDropOverlay draws the Braun dashed drop highlight inside the Composer
+// when a Sidebar session is dragged over it ("松开以引用会话：<title>").
+func (v *View) renderComposerSessionDropOverlay(c *ui.Context, p theme.Palette, dragged state.SessionDragPayload) {
+	tint := ui.RGBA(255, 247, 237, 0.93)
+	if p.Dark {
+		tint = ui.RGBA(34, 24, 18, 0.91)
+	}
+	title := strings.TrimSpace(dragged.Title)
+	if title == "" {
+		title = "未命名会话"
+	}
+	ui.Row(c.Key("chat-composer-session-drop-overlay")).
+		Absolute().
+		Left(0).
+		Top(0).
+		Right(0).
+		Bottom(0).
+		Radius(14).
+		Background(tint).
+		Justify(ui.Center).
+		AlignItems(ui.Center).
+		Gap(10).
+		Children(func() {
+			ui.Box(c).
+				Size(32, 32).
+				Radius(9).
+				Background(p.OrangeSoft).
+				Center().
+				Children(func() {
+					if bmp := theme.AgentBrandBitmap(dragged.AgentKind, p.Dark); bmp != nil {
+						ui.Image(c, bmp).Size(18, 18).Fit(ui.Contain)
+					} else {
+						svgIcon(c, "chat", 17, p.Orange)
+					}
+				})
+			ui.Column(c).Gap(2).MaxWidth(360).Children(func() {
+				ui.Text(c, "松开以引用会话："+title).
+					FontSize(13.5).
+					FontWeight(650).
+					TextColor(p.Orange).
+					SingleLine().
+					Ellipsis("…")
+				ui.Text(c, "发送时将附带该会话的星序引用键，Agent 可按需读取上下文").
+					FontSize(11).
+					TextColor(p.Muted).
+					SingleLine()
+			})
+		})
+}
