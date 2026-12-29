@@ -51,9 +51,11 @@ import {
   matchDrilldownProfile,
   MAX_DRILLDOWN_ITEMS_PER_TICK,
   MAX_PENDING_DETAIL_REFRESH_PER_TICK,
+  mergeFormFields,
   parseExecuteActionPayload,
   resolveItemDetailUrl,
   resolveRemovedItems,
+  sanitizeFormFields,
   serializeActionTemplate,
   shouldWatchPendingCreatedTab,
   validateExtractedDetailResult,
@@ -123,6 +125,7 @@ import type {
   IngestItemPayload,
   PageSniffResult,
   PatrolHealth,
+  SentinelFormField,
   RecordedXhrRequest,
   RefreshDetailPayload,
   RemoteCommand,
@@ -810,7 +813,7 @@ async function waitForNavigatedTabReady(
     const wantsHold = Boolean(options?.shouldKeepWaiting?.(urlAtComplete))
     const settleMs = wantsHold
       ? Math.min(options?.maxHoldMs ?? 5500, Math.max(0, deadline - Date.now()))
-      : Math.min(1200, Math.max(0, deadline - Date.now()))
+      : Math.min(350, Math.max(0, deadline - Date.now()))
 
     if (wantsHold && settleMs > 0) {
       const holdDeadline = Date.now() + settleMs
@@ -902,9 +905,14 @@ async function extractDetailAcrossAllFrames(
   scrapeFields: ScrapeField[],
   autoExtractBody: boolean,
   waitForFieldsMs = 7500,
-): Promise<{ values: Record<string, string>; url: string }> {
+): Promise<{ values: Record<string, string>; formFields: SentinelFormField[]; url: string }> {
   await ensureContentScriptOnTab(tabId).catch(() => {})
-  const topResp = await sendFrameMessageSafe<{ ok?: boolean; values?: Record<string, string>; url?: string }>(
+  const topResp = await sendFrameMessageSafe<{
+    ok?: boolean
+    values?: Record<string, string>
+    formFields?: SentinelFormField[]
+    url?: string
+  }>(
     tabId,
     0,
     {
@@ -912,58 +920,104 @@ async function extractDetailAcrossAllFrames(
       fields: scrapeFields,
       autoExtractBody,
       waitForFieldsMs,
+      formFieldsBudgetMs: 2400,
     },
-    Math.max(12_000, waitForFieldsMs + 5000),
+    Math.max(16_000, waitForFieldsMs + 7000),
   ).catch(() => undefined)
 
   const merged: Record<string, string> = { ...(topResp?.values || {}) }
+  let mergedFormFields: SentinelFormField[] = sanitizeFormFields(topResp?.formFields)
   const topUrl = topResp?.url || ''
 
-  const missingFields = scrapeFields.filter((f) => {
-    if (!f.selector?.trim()) return false
+  const configuredFields = scrapeFields.filter((f) => Boolean(f.selector?.trim()))
+  const missingFields = configuredFields.filter((f) => {
     const name = (f.name || '').trim() || f.selector || '详情字段'
     return !(merged[name] || '').trim()
   })
+  const populatedInTop = configuredFields.length - missingFields.length
   const needBody = autoExtractBody && (merged['详情正文'] || '').trim().length < 40
+  const frameIds = (await getTabFrameIds(tabId)).filter((id) => id !== 0)
 
-  if (missingFields.length > 0 || needBody) {
-    const subWaitMs = Math.min(3500, Math.max(2200, Math.floor(waitForFieldsMs * 0.5)))
-    const frameIds = (await getTabFrameIds(tabId)).filter((id) => id !== 0)
-    for (const frameId of frameIds) {
-      const subResp = await sendFrameMessageSafe<{ ok?: boolean; values?: Record<string, string> }>(
-        tabId,
-        frameId,
-        {
-          type: 'SENTINEL_EXTRACT_DETAIL_FIELDS',
-          fields: missingFields,
-          autoExtractBody: needBody,
-          waitForFieldsMs: subWaitMs,
-          allowSubframe: true,
-        },
-        Math.max(8000, subWaitMs + 4000),
-      ).catch(() => undefined)
-      if (!subResp?.ok || !subResp.values) continue
-      for (const [k, v] of Object.entries(subResp.values)) {
-        const val = (v || '').trim()
-        if (!val) continue
-        if (k === '详情正文') {
-          if ((merged['详情正文'] || '').trim().length < val.length) {
-            merged['详情正文'] = val
+  if (frameIds.length > 0 && (missingFields.length > 0 || needBody)) {
+    // If frame 0 ALREADY extracted populated configured fields, the form lives in frame 0
+    // (remaining missingFields are likely legitimately empty optional fields on this ticket).
+    // Do a fast parallel zero-wait snapshot across subframes instead of serially sleeping 3.5s per iframe!
+    // Only wait in subframes (still in parallel!) when frame 0 found 0 configured fields.
+    const formLikelyInSubframe = populatedInTop === 0 && (configuredFields.length > 0 || needBody)
+    const subWaitMs = formLikelyInSubframe ? Math.min(2400, Math.max(1200, Math.floor(waitForFieldsMs * 0.35))) : 0
+    const msgTimeoutMs = formLikelyInSubframe ? Math.max(5500, subWaitMs + 3000) : 1800
+    const wantSubFormFields = mergedFormFields.length === 0
+
+    const subResults = await Promise.all(
+      frameIds.slice(0, 6).map((frameId) =>
+        sendFrameMessageSafe<{
+          ok?: boolean
+          values?: Record<string, string>
+          formFields?: SentinelFormField[]
+        }>(
+          tabId,
+          frameId,
+          {
+            type: 'SENTINEL_EXTRACT_DETAIL_FIELDS',
+            fields: missingFields,
+            autoExtractBody: needBody,
+            waitForFieldsMs: subWaitMs,
+            extractFormFields: wantSubFormFields,
+            formFieldsBudgetMs: wantSubFormFields ? 1000 : 0,
+            allowSubframe: true,
+          },
+          msgTimeoutMs,
+        ).catch(() => undefined),
+      ),
+    )
+
+    for (const subResp of subResults) {
+      if (!subResp?.ok) continue
+      if (subResp.values) {
+        for (const [k, v] of Object.entries(subResp.values)) {
+          const val = (v || '').trim()
+          if (!val) continue
+          if (k === '详情正文') {
+            if ((merged['详情正文'] || '').trim().length < val.length) {
+              merged['详情正文'] = val
+            }
+          } else if (!(merged[k] || '').trim()) {
+            merged[k] = val
           }
-        } else if (!(merged[k] || '').trim()) {
-          merged[k] = val
         }
       }
-      const stillMissing = missingFields.some((f) => {
-        const name = (f.name || '').trim() || f.selector || '详情字段'
-        return !(merged[name] || '').trim()
-      })
-      const stillNeedBody = needBody && (merged['详情正文'] || '').trim().length < 40
-      if (!stillMissing && !stillNeedBody) break
+      if (subResp.formFields?.length) {
+        mergedFormFields = mergeFormFields(mergedFormFields, subResp.formFields)
+      }
+    }
+  } else if (frameIds.length > 0 && mergedFormFields.length === 0) {
+    // Frame 0 already yielded all fields & body; run a fast parallel probe (wait=0, hard 1.8s cap)
+    // across up to 3 subframes in case editable form dropdowns live in a cross-origin iframe.
+    const subResults = await Promise.all(
+      frameIds.slice(0, 3).map((frameId) =>
+        sendFrameMessageSafe<{ ok?: boolean; formFields?: SentinelFormField[] }>(
+          tabId,
+          frameId,
+          {
+            type: 'SENTINEL_EXTRACT_DETAIL_FIELDS',
+            fields: [],
+            autoExtractBody: false,
+            waitForFieldsMs: 0,
+            formFieldsBudgetMs: 1000,
+            allowSubframe: true,
+          },
+          1800,
+        ).catch(() => undefined),
+      ),
+    )
+    for (const subResp of subResults) {
+      if (subResp?.ok && subResp.formFields?.length) {
+        mergedFormFields = mergeFormFields(mergedFormFields, subResp.formFields)
+      }
     }
   }
 
-  return { values: merged, url: topUrl }
+  return { values: merged, formFields: mergedFormFields, url: topUrl }
 }
 
 interface ClickRowMessagePayload {
@@ -984,6 +1038,7 @@ interface ClickRowOutcome {
   outcome?: 'modal' | 'navigated' | 'none'
   newUrl?: string
   values?: Record<string, string>
+  formFields?: SentinelFormField[]
   error?: string
 }
 
@@ -1058,6 +1113,8 @@ async function executeActionAcrossFrames(
     authRedirectPatterns: string
     action: SentinelActionTemplate
     userInput: string
+    formValues?: Record<string, string>
+    formFields?: SentinelFormField[]
     itemId?: string
     itemTitle?: string
     detailUrl?: string
@@ -1465,6 +1522,7 @@ async function extractSingleProfileDetail(
 ): Promise<{
   detailUrl: string
   detailFields: Record<string, string>
+  formFields?: SentinelFormField[]
   detailBody: string
   screenshotBase64: string
   diagnostic?: string
@@ -1647,6 +1705,7 @@ async function extractSingleProfileDetail(
             return {
               detailUrl: isDirectDetailUrl(resolvedFinalUrl, rule) ? resolvedFinalUrl : '',
               detailFields: parsed.fields,
+              formFields: extracted.formFields,
               detailBody: parsed.body,
               screenshotBase64: shot,
             }
@@ -1916,6 +1975,7 @@ async function extractSingleProfileDetail(
         return {
           detailUrl: hasDirectDetailUrl && !directTabFallbackDiagnostic ? sanitizedDetailUrl : '',
           detailFields: parsed.fields,
+          formFields: sanitizeFormFields(clickRes.formFields),
           detailBody: parsed.body,
           screenshotBase64: '',
         }
@@ -1970,6 +2030,7 @@ async function extractSingleProfileDetail(
           return {
             detailUrl: isDirectDetailUrl(resolvedFinalUrl, rule) ? resolvedFinalUrl : '',
             detailFields: parsed.fields,
+            formFields: extracted.formFields,
             detailBody: parsed.body,
             screenshotBase64: shot,
           }
@@ -2010,6 +2071,7 @@ async function extractSingleProfileDetail(
           return {
             detailUrl: isDirectDetailUrl(resolvedFinalUrl, rule) ? resolvedFinalUrl : '',
             detailFields: parsed.fields,
+            formFields: extracted.formFields,
             detailBody: parsed.body,
             screenshotBase64: '',
           }
@@ -2105,6 +2167,7 @@ async function drilldownAddedItems(
       const rawDetailUrl = matched?.resolvedDetailUrl || record?.detailUrl || meta?.detailUrl || ''
       let finalDetailUrl = isDirectDetailUrl(rawDetailUrl, rule) ? rawDetailUrl : ''
       let drilledFields: Record<string, string> = {}
+      let drilledFormFields: SentinelFormField[] = []
       let detailBody = ''
       let itemShot = ''
       let detailDiagnostic = ''
@@ -2123,6 +2186,7 @@ async function drilldownAddedItems(
           finalDetailUrl = drilled.detailUrl
         }
         drilledFields = drilled.detailFields
+        drilledFormFields = sanitizeFormFields(drilled.formFields)
         detailBody = drilled.detailBody
         itemShot = drilled.screenshotBase64
         detailDiagnostic = (drilled.diagnostic || '').trim()
@@ -2169,6 +2233,7 @@ async function drilldownAddedItems(
         subtype_id: matched?.profile?.id || '',
         subtype_name: matched?.profile?.name || '',
         detail_fields: cleanFields,
+        ...(drilledFormFields.length > 0 ? { form_fields: drilledFormFields } : {}),
         detail_body: cleanBody,
         ...(detailDiagnostic && !hasDrilledData ? { detail_diagnostic: detailDiagnostic } : {}),
         ...(itemShot ? { screenshot_base64: itemShot } : {}),
@@ -2324,9 +2389,12 @@ async function refreshDuePendingDetails(
         cleanFields[k] = applyRedaction(v, combinedRedacts)
       }
       const cleanBody = applyRedaction(drilled.detailBody || '', combinedRedacts)
+      const drilledFormFields = sanitizeFormFields(drilled.formFields)
       const hasDrilledData =
-        Object.keys(drilled.detailFields || {}).length > 0 || Boolean(cleanBody.trim())
-      const newHash = hasDrilledData ? computeDetailContentHash(cleanFields, cleanBody) : ''
+        Object.keys(drilled.detailFields || {}).length > 0 ||
+        Boolean(cleanBody.trim()) ||
+        drilledFormFields.length > 0
+      const newHash = hasDrilledData ? computeDetailContentHash(cleanFields, cleanBody, drilledFormFields) : ''
       const prevHash = cand.meta?.detailHash || ''
       const evalCheck = evaluateRefreshedDetailCandidate(cand.meta, {
         drilledFields: drilled.detailFields,
@@ -2412,6 +2480,7 @@ async function refreshDuePendingDetails(
           subtype_id: cand.profile.id,
           subtype_name: cand.profile.name,
           detail_fields: cleanFields,
+          ...(drilledFormFields.length > 0 ? { form_fields: drilledFormFields } : {}),
           detail_body: cleanBody,
           ...(drilled.screenshotBase64 ? { screenshot_base64: drilled.screenshotBase64 } : {}),
           actions,
@@ -5329,6 +5398,8 @@ async function runActionOnTab(
   itemTitle: string | undefined,
   detailUrl: string,
   reportProgress?: WsProgressReporter,
+  formValues?: Record<string, string>,
+  formFields?: SentinelFormField[],
 ): Promise<{
   curUrl: string
   authExpired: boolean
@@ -5379,6 +5450,8 @@ async function runActionOnTab(
         authRedirectPatterns: authPatterns,
         action,
         userInput: effectiveInput,
+        formValues,
+        formFields,
         itemId,
         itemTitle,
         detailUrl,
@@ -5757,6 +5830,8 @@ async function executeRemoteCommand(
             itemTitle || undefined,
             detailUrl,
             reportProgress,
+            actPayload.form_values,
+            actPayload.form_fields,
           )
           if (run.authExpired) {
             if (!freshActionSsoUrl && matchedRule && itemTitle) {
@@ -5820,6 +5895,8 @@ async function executeRemoteCommand(
             itemTitle,
             detailUrl,
             reportProgress,
+            actPayload.form_values,
+            actPayload.form_fields,
           )
           if (run.authExpired) {
             await sendResult({
@@ -5896,6 +5973,8 @@ async function executeRemoteCommand(
           itemTitle || undefined,
           detailUrl,
           reportProgress,
+          actPayload.form_values,
+          actPayload.form_fields,
         )
         if (run.authExpired) {
           await sendResult({
@@ -6092,12 +6171,13 @@ async function executeRemoteCommand(
             if (val) cleanFields[k] = val
           }
           const cleanBody = applyRedaction(drilled.detailBody || '', combinedRedacts)
+          const drilledFormFields = sanitizeFormFields(drilled.formFields)
           const finalDetailUrl = isDirectDetailUrl(drilled.detailUrl, matchedRule)
             ? drilled.detailUrl
             : isDirectDetailUrl(detailUrl, matchedRule)
               ? detailUrl
               : ''
-          const hasData = Object.keys(cleanFields).length > 0 || cleanBody.length > 0
+          const hasData = Object.keys(cleanFields).length > 0 || cleanBody.length > 0 || drilledFormFields.length > 0
 
           if (!hasData && drilled.diagnostic) {
             const isAuthErr = /登录|auth|sso/i.test(drilled.diagnostic)
@@ -6114,7 +6194,7 @@ async function executeRemoteCommand(
 
           const refreshedAt = new Date().toISOString()
           if (matchedRule && matchedMetaKey && ruleState?.lastItemMeta?.[matchedMetaKey]) {
-            const nextHash = computeDetailContentHash(cleanFields, cleanBody)
+            const nextHash = computeDetailContentHash(cleanFields, cleanBody, drilledFormFields)
             const fieldKeys = extractPopulatedFieldKeys(cleanFields)
             const intervalMs = clampRefreshIntervalMin(effectiveProfile.refreshIntervalMin) * 60_000
             const nowMs = Date.now()
@@ -6149,6 +6229,7 @@ async function executeRemoteCommand(
             data: {
               detail_url: finalDetailUrl,
               detail_fields: cleanFields,
+              ...(drilledFormFields.length > 0 ? { form_fields: drilledFormFields } : {}),
               detail_body: cleanBody,
               ...(drilled.screenshotBase64 ? { screenshot_base64: drilled.screenshotBase64 } : {}),
               subtype_id: effectiveProfile.id,
@@ -6452,8 +6533,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           chosenItemText,
         )
         const finalUrl = drilled.detailUrl || resolvedUrl
+        const drilledFormFields = sanitizeFormFields(drilled.formFields)
         const extractedFieldCount = Object.keys(drilled.detailFields || {}).length
-        const hasExtracted = extractedFieldCount > 0 || Boolean((drilled.detailBody || '').trim())
+        const hasExtracted =
+          extractedFieldCount > 0 || Boolean((drilled.detailBody || '').trim()) || drilledFormFields.length > 0
         const ok = hasExtracted || (isRealHttpUrl(finalUrl) && !drilled.diagnostic)
 
         sendResponse({
@@ -6461,6 +6544,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           itemTitle,
           detailUrl: finalUrl,
           detailFields: drilled.detailFields || {},
+          formFields: drilledFormFields,
           detailBody: drilled.detailBody || '',
           error:
             drilled.diagnostic ||

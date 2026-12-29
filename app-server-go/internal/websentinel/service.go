@@ -778,6 +778,7 @@ func cloneActionTemplates(in []SentinelActionTemplate) []SentinelActionTemplate 
 				cp.Steps[i] = ActionStep{
 					Type:        strings.TrimSpace(st.Type),
 					Selector:    strings.TrimSpace(st.Selector),
+					FieldKey:    strings.TrimSpace(st.FieldKey),
 					ValueFrom:   strings.TrimSpace(st.ValueFrom),
 					StaticValue: st.StaticValue,
 					MS:          st.MS,
@@ -804,6 +805,69 @@ func cloneActionTemplates(in []SentinelActionTemplate) []SentinelActionTemplate 
 	return out
 }
 
+func cloneSentinelFormFields(in []SentinelFormField) []SentinelFormField {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]SentinelFormField, 0, len(in))
+	seen := make(map[string]bool, len(in))
+	for _, f := range in {
+		key := strings.TrimSpace(f.Key)
+		if key == "" {
+			key = strings.TrimSpace(f.Label)
+		}
+		if key == "" {
+			continue
+		}
+		lk := strings.ToLower(key)
+		if seen[lk] {
+			continue
+		}
+		opts := make([]string, 0, len(f.Options))
+		seenOpt := make(map[string]bool, len(f.Options))
+		for _, rawOpt := range f.Options {
+			o := strings.TrimSpace(rawOpt)
+			if o == "" || seenOpt[o] {
+				continue
+			}
+			seenOpt[o] = true
+			opts = append(opts, o)
+			if len(opts) >= 40 {
+				break
+			}
+		}
+		if len(opts) == 0 {
+			continue
+		}
+		seen[lk] = true
+		label := strings.TrimSpace(f.Label)
+		if label == "" {
+			label = key
+		}
+		kind := strings.TrimSpace(f.Kind)
+		if kind == "" {
+			kind = "select"
+		}
+		out = append(out, SentinelFormField{
+			Key:          key,
+			Label:        label,
+			Kind:         kind,
+			Selector:     strings.TrimSpace(f.Selector),
+			Options:      opts,
+			CurrentValue: strings.TrimSpace(f.CurrentValue),
+			Required:     f.Required,
+			Placeholder:  strings.TrimSpace(f.Placeholder),
+		})
+		if len(out) >= 16 {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func cloneIngestItemDetail(it IngestItemDetail) IngestItemDetail {
 	cp := it
 	if len(it.DetailFields) > 0 {
@@ -812,6 +876,7 @@ func cloneIngestItemDetail(it IngestItemDetail) IngestItemDetail {
 			cp.DetailFields[k] = v
 		}
 	}
+	cp.FormFields = cloneSentinelFormFields(it.FormFields)
 	cp.Actions = cloneActionTemplates(it.Actions)
 	return cp
 }

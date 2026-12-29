@@ -7,6 +7,8 @@ import {
   normalizeMultilineDetailText,
   renderApiReplaySpec,
   resolveExecutableSteps,
+  sanitizeFormFields,
+  sanitizeFormValues,
   validatePreFlightSelectors,
 } from '../shared/drilldown'
 import {
@@ -36,8 +38,15 @@ import type {
   ScrapeField,
   ScrapeTask,
   SentinelActionTemplate,
+  SentinelFormField,
   WatchRule,
 } from '../shared/types'
+import {
+  discoverInteractiveFormFields,
+  findDropdownElementByLabel,
+  openDropdownAndCollectOptions,
+  readDropdownCurrentValue,
+} from './form-fields'
 import {
   collectActionDocs,
   createNetActivityTracker,
@@ -3150,71 +3159,139 @@ async function waitForDetailFieldsReady(
   }
 
   const hasListField = (fields || []).some((f) => f.extractType === 'list' && Boolean(f.selector?.trim()))
+  const isAllReady = (st: { populated: number; total: number }, bLen: number) =>
+    st.total === 0 ? !autoExtractBody || bLen >= 40 : st.populated >= st.total && (!autoExtractBody || bLen >= 40)
+
   let stats = countPopulatedConfiguredFields(values, fields)
   let bodyLen = (values['详情正文'] || '').trim().length
-
-  if (stats.total === 0) {
-    if (!autoExtractBody || bodyLen >= 40) {
-      return values
-    }
-  } else if (stats.populated >= stats.total && (!autoExtractBody || bodyLen >= 40)) {
+  if (isAllReady(stats, bodyLen)) {
     if (hasListField) {
-      await new Promise((r) => setTimeout(r, 350))
+      await new Promise((r) => setTimeout(r, 200))
       values = extractDetailFieldsNow(fields, autoExtractBody, scopeEl)
     }
     return values
   }
 
-  const startedAt = Date.now()
-  const deadline = startedAt + maxWait
-  let lastGrowthAt = startedAt
-  let bestPopulated = stats.populated
-  let bestCharLen = stats.charLen
-  let bestBodyLen = bodyLen
+  // Event-driven MutationObserver wait (immune to Chrome background-tab 1000ms timer clamping!)
+  // with a short stability debounce once fields populate.
+  return await new Promise<Record<string, string>>((resolve) => {
+    const startedAt = Date.now()
+    let lastGrowthAt = startedAt
+    let bestPopulated = stats.populated
+    let bestCharLen = stats.charLen
+    let bestBodyLen = bodyLen
+    let settled = false
+    let pendingCheck = false
+    let settleTimer: ReturnType<typeof setTimeout> | null = null
+    let partialTimer: ReturnType<typeof setTimeout> | null = null
+    let pollTimer: ReturnType<typeof setInterval> | null = null
+    let maxTimer: ReturnType<typeof setTimeout> | null = null
+    const observers: MutationObserver[] = []
 
-  while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 300))
-    values = extractDetailFieldsNow(fields, autoExtractBody, scopeEl)
-    stats = countPopulatedConfiguredFields(values, fields)
-    bodyLen = (values['详情正文'] || '').trim().length
-
-    const grew =
-      stats.populated > bestPopulated ||
-      stats.charLen > bestCharLen ||
-      (stats.total === 0 && bodyLen > bestBodyLen)
-    if (grew) {
-      bestPopulated = Math.max(bestPopulated, stats.populated)
-      bestCharLen = Math.max(bestCharLen, stats.charLen)
-      bestBodyLen = Math.max(bestBodyLen, bodyLen)
-      lastGrowthAt = Date.now()
-    }
-
-    if (stats.total === 0) {
-      if (!autoExtractBody || bodyLen >= 40) {
-        await new Promise((r) => setTimeout(r, 250))
-        return extractDetailFieldsNow(fields, autoExtractBody, scopeEl)
+    const finish = (finalValues?: Record<string, string>) => {
+      if (settled) return
+      settled = true
+      if (settleTimer !== null) clearTimeout(settleTimer)
+      if (partialTimer !== null) clearTimeout(partialTimer)
+      if (pollTimer !== null) clearInterval(pollTimer)
+      if (maxTimer !== null) clearTimeout(maxTimer)
+      for (const obs of observers) {
+        try {
+          obs.disconnect()
+        } catch {
+          // ignore
+        }
       }
-      continue
+      resolve(finalValues || extractDetailFieldsNow(fields, autoExtractBody, scopeEl))
     }
 
-    if (stats.populated >= stats.total && (!autoExtractBody || bodyLen >= 40)) {
-      await new Promise((r) => setTimeout(r, hasListField ? 400 : 250))
-      return extractDetailFieldsNow(fields, autoExtractBody, scopeEl)
+    const schedulePartialFinish = () => {
+      if (settled) return
+      if (partialTimer !== null) clearTimeout(partialTimer)
+      // Once at least one configured field is populated and the document finished loading,
+      // accept a partial set (e.g. an optional blank field on this ticket) after 1.4s of DOM quiet.
+      const quietWaitMs = 1400
+      const delay = Math.max(0, quietWaitMs - (Date.now() - lastGrowthAt))
+      partialTimer = setTimeout(() => {
+        if (settled) return
+        const latest = extractDetailFieldsNow(fields, autoExtractBody, scopeEl)
+        const latestStats = countPopulatedConfiguredFields(latest, fields)
+        if (latestStats.populated > 0 && document.readyState === 'complete' && Date.now() - lastGrowthAt >= quietWaitMs - 50) {
+          finish(latest)
+        }
+      }, delay)
     }
 
-    // Some configured fields populated while others remain empty (e.g. slow async sign-list OR legitimately blank optional field):
-    // wait at least 2.6s after the last DOM value growth before accepting a partial set.
-    const now = Date.now()
-    if (
-      stats.populated > 0 &&
-      document.readyState === 'complete' &&
-      now - startedAt >= 2600 &&
-      now - lastGrowthAt >= 2600
-    ) {
-      return values
+    const evaluate = () => {
+      if (settled) return
+      values = extractDetailFieldsNow(fields, autoExtractBody, scopeEl)
+      stats = countPopulatedConfiguredFields(values, fields)
+      bodyLen = (values['详情正文'] || '').trim().length
+
+      const grew =
+        stats.populated > bestPopulated ||
+        stats.charLen > bestCharLen ||
+        (stats.total === 0 && bodyLen > bestBodyLen)
+      if (grew) {
+        bestPopulated = Math.max(bestPopulated, stats.populated)
+        bestCharLen = Math.max(bestCharLen, stats.charLen)
+        bestBodyLen = Math.max(bestBodyLen, bodyLen)
+        lastGrowthAt = Date.now()
+      }
+
+      if (isAllReady(stats, bodyLen)) {
+        if (!hasListField) {
+          finish(values)
+          return
+        }
+        if (settleTimer === null) {
+          settleTimer = setTimeout(() => finish(), 200)
+        }
+        return
+      }
+
+      if (stats.populated > 0 && document.readyState === 'complete') {
+        schedulePartialFinish()
+      }
     }
-  }
-  return values
+
+    const scheduleEvaluate = () => {
+      if (settled || pendingCheck) return
+      pendingCheck = true
+      Promise.resolve().then(() => {
+        pendingCheck = false
+        evaluate()
+      })
+    }
+
+    const observeTarget = (target: Node | null | undefined) => {
+      if (!target) return
+      try {
+        const obs = new MutationObserver(() => scheduleEvaluate())
+        obs.observe(target, { childList: true, subtree: true, characterData: true })
+        observers.push(obs)
+      } catch {
+        // ignore observer errors
+      }
+    }
+
+    observeTarget(scopeEl || document.body || document.documentElement)
+    // Also observe same-origin iframe bodies if already present
+    if (!scopeEl) {
+      for (const frame of Array.from(document.querySelectorAll('iframe')).slice(0, 4)) {
+        try {
+          observeTarget(frame.contentDocument?.body)
+        } catch {
+          // cross-origin iframe
+        }
+      }
+    }
+
+    // Light fallback interval in case fields render inside a newly loaded same-origin iframe
+    pollTimer = setInterval(() => evaluate(), 400)
+    maxTimer = setTimeout(() => finish(), maxWait)
+    evaluate()
+  })
 }
 
 const MATCH_TEXT_CANDIDATE_SELECTOR =
@@ -3487,6 +3564,7 @@ async function clickRowForDetail(params: {
   outcome: 'modal' | 'navigated' | 'none'
   newUrl?: string
   values?: Record<string, string>
+  formFields?: SentinelFormField[]
   error?: string
 }> {
   const itemSel = (params.itemSelector || '').trim()
@@ -3615,10 +3693,14 @@ async function clickRowForDetail(params: {
         newDialog,
         modalWait,
       )
+      const formFields = await discoverInteractiveFormFields(matchedDoc, {
+        scopeEl: newDialog,
+        allowProbeOpen: true,
+      }).catch(() => [] as SentinelFormField[])
       if (!params.stayOpen) {
         await closeDetailOverlay(newDialog, params.closeModalSelector)
       }
-      return { ok: true, outcome: 'modal', values }
+      return { ok: true, outcome: 'modal', values, formFields }
     }
   }
 
@@ -3728,6 +3810,8 @@ async function executeActionOnPage(params: {
   authRedirectPatterns?: string
   action: SentinelActionTemplate
   userInput: string
+  formValues?: Record<string, string>
+  formFields?: SentinelFormField[]
   itemId?: string
   itemTitle?: string
   detailUrl?: string
@@ -3809,9 +3893,14 @@ async function executeActionOnPage(params: {
 
   // 3. DOM Steps: Pre-flight verify EVERY non-optional step selector BEFORE clicking anything!
   // Poll up to waitForSelectorsMs (default 4500ms) every 250ms so async SPA forms finish rendering.
-  const steps = resolveExecutableSteps(action, userInput)
+  const steps = resolveExecutableSteps(action, userInput, params.formValues, params.formFields)
   const maxWaitMs = Math.max(0, Math.min(10_000, params.waitForSelectorsMs ?? 4500))
-  let preflight = validatePreFlightSelectors(steps, (sel) => queryDeepWithFrames(sel).length > 0)
+  const hasLabelDropdown = (label: string) => Boolean(findDropdownElementByLabel(label, document))
+  let preflight = validatePreFlightSelectors(
+    steps,
+    (sel) => queryDeepWithFrames(sel).length > 0,
+    hasLabelDropdown,
+  )
   if (!preflight.ok && maxWaitMs > 0) {
     const deadline = Date.now() + maxWaitMs
     while (Date.now() < deadline) {
@@ -3831,7 +3920,11 @@ async function executeActionOnPage(params: {
           error: AUTH_EXPIRED_ERROR,
         }
       }
-      preflight = validatePreFlightSelectors(steps, (sel) => queryDeepWithFrames(sel).length > 0)
+      preflight = validatePreFlightSelectors(
+        steps,
+        (sel) => queryDeepWithFrames(sel).length > 0,
+        hasLabelDropdown,
+      )
       if (preflight.ok) break
     }
   }
@@ -3862,7 +3955,8 @@ async function executeActionOnPage(params: {
     }
 
     const sel = (step.selector || '').trim()
-    if (!sel) continue
+    const fieldKey = (step.field_key || '').trim()
+    if (!sel && !(step.type === 'select' && fieldKey)) continue
 
     if (step.type === 'fill') {
       const el =
@@ -3896,32 +3990,37 @@ async function executeActionOnPage(params: {
     }
 
     if (step.type === 'select') {
-      const el =
-        pickPreferredElement(queryDeepWithFrames(sel), { preferEnabled: true }) ||
-        (step.optional ? await waitForSelectorOptional(sel, 800, true) : null)
+      let el: Element | null = sel
+        ? pickPreferredElement(queryDeepWithFrames(sel), { preferEnabled: true }) ||
+          (step.optional ? await waitForSelectorOptional(sel, 800, true) : null)
+        : null
+      if (!el && fieldKey) {
+        el = findDropdownElementByLabel(fieldKey, document)
+      }
       if (!el) {
         if (step.optional) continue
         return {
           ok: false,
           error_code: 'selector_not_found',
-          missing_selector: sel,
+          missing_selector: sel || fieldKey,
           page_url: window.location.href,
-          error: '未找到目标下拉框（选择器已变化）',
+          error: fieldKey ? `未找到目标下拉框「${fieldKey}」` : '未找到目标下拉框（选择器已变化）',
         }
       }
       const isDisabledDropdown =
         isElementDisabled(el) ||
-        Boolean(el.closest('.ant-select-disabled, .el-select--disabled, [aria-disabled="true"]'))
+        Boolean(el.closest('.ant-select-disabled, .el-select--disabled, .wea-select-disabled, [aria-disabled="true"]'))
       if (isDisabledDropdown) {
         if (step.optional) continue
         return {
           ok: false,
           error_code: 'element_disabled',
-          missing_selector: sel,
+          missing_selector: sel || fieldKey,
           page_url: window.location.href,
-          error: '目标下拉框当前处于禁用/只读状态',
+          error: fieldKey ? `目标下拉框「${fieldKey}」当前处于禁用/只读状态` : '目标下拉框当前处于禁用/只读状态',
         }
       }
+      const isExplicitFormValue = step.value_from === 'form_field'
       const targetVal = (
         step.value_from === 'user_input'
           ? userInput.trim() || action.default_input || step.static_value || ''
@@ -3937,30 +4036,9 @@ async function executeActionOnPage(params: {
         }
       }
 
-      const isPlaceholderText = (t: string) => /^(?:请选择|选择|select|--|-|无)$/i.test(t.trim())
-      const readCurrentDropdownText = (root: Element): string => {
-        if (root instanceof HTMLSelectElement) {
-          const opt = root.selectedOptions?.[0]
-          const txt = (opt?.textContent || '').trim()
-          return root.value.trim() && !isPlaceholderText(txt) ? txt : ''
-        }
-        const selectedNode = root.querySelector(
-          '.ant-select-selection-selected-value, .ant-select-selection-item, .el-select__selected-item:not(.is-transparent), .arco-select-view-value',
-        )
-        if (selectedNode) {
-          const txt = (selectedNode.textContent || '').trim()
-          return txt && !isPlaceholderText(txt) ? txt : ''
-        }
-        const innerInput = root.querySelector('input:not([type="hidden"])') as HTMLInputElement | null
-        if (innerInput?.value?.trim() && !isPlaceholderText(innerInput.value)) {
-          return innerInput.value.trim()
-        }
-        return ''
-      }
-
-      const currentVal = readCurrentDropdownText(el)
-      if (currentVal && (currentVal === targetVal || step.optional)) {
-        // Already matches target value, or optional dropdown already filled by an earlier reviewer -> leave untouched
+      const currentVal = readDropdownCurrentValue(el)
+      if (currentVal && (currentVal === targetVal || (step.optional && !isExplicitFormValue))) {
+        // Already matches target value, or optional static dropdown already filled by an earlier reviewer -> leave untouched
         continue
       }
 
@@ -3979,7 +4057,7 @@ async function executeActionOnPage(params: {
           return {
             ok: false,
             error_code: 'option_not_found',
-            missing_selector: sel,
+            missing_selector: sel || fieldKey,
             page_url: window.location.href,
             error: `下拉框中未找到选项「${targetVal}」`,
           }
@@ -3992,51 +4070,22 @@ async function executeActionOnPage(params: {
         continue
       }
 
-      // Custom SPA dropdown (Ant Design / Element UI / Arco / ARIA combobox)
-      const optionSelector =
-        '[role="option"], li.ant-select-dropdown-menu-item, .ant-select-item-option, .el-select-dropdown__item, .arco-select-option, [class*="select-dropdown"] li'
+      // Custom SPA dropdown (Ant Design v3-v5 / Weaver E9 / Element UI / Arco / ARIA combobox)
+      // Uses MutationObserver + unthrottled ticks + opacity-tolerant visibility so background tabs work reliably.
       const searchDocs = [el.ownerDocument, ...collectActionDocs(document)].filter(
         (d, i, arr): d is Document => Boolean(d) && arr.indexOf(d) === i,
       )
-      const collectVisibleOptions = (): HTMLElement[] => {
-        const list: HTMLElement[] = []
-        for (const doc of searchDocs) {
-          for (const node of Array.from(doc.querySelectorAll(optionSelector))) {
-            if (!(node instanceof HTMLElement)) continue
-            if (isElementVisibleInOwnDoc(node)) list.push(node)
-          }
-        }
-        return list
-      }
-      const beforeOpts = new Set<HTMLElement>(collectVisibleOptions())
-      const trigger =
-        (el.querySelector('.ant-select-selection, [role="combobox"], .el-select__wrapper, .arco-select-view') as HTMLElement | null) ||
-        (el as HTMLElement)
-      trigger.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
-      trigger.click()
-
-      let chosenOpt: HTMLElement | null = null
-      const optDeadline = Date.now() + 1500
-      while (Date.now() < optDeadline) {
-        await new Promise((r) => setTimeout(r, 80))
-        const visibleOpts = collectVisibleOptions()
-        const freshOpts = visibleOpts.filter((o) => !beforeOpts.has(o))
-        const pool = freshOpts.length > 0 ? freshOpts : visibleOpts
-        // Prefer exact match, newest/last dropdown first
-        const exact = [...pool].reverse().find((o) => (o.textContent || '').trim() === targetVal)
-        const fuzzy = exact || [...pool].reverse().find((o) => (o.textContent || '').trim().includes(targetVal))
-        if (fuzzy) {
-          chosenOpt = fuzzy
-          break
-        }
-      }
+      const { options: openOpts } = await openDropdownAndCollectOptions(el, searchDocs, 1400)
+      const exact = [...openOpts].reverse().find((o) => (o.textContent || '').trim() === targetVal)
+      const chosenOpt =
+        exact || [...openOpts].reverse().find((o) => (o.textContent || '').trim().includes(targetVal)) || null
 
       if (!chosenOpt) {
         if (step.optional) continue
         return {
           ok: false,
           error_code: 'option_not_found',
-          missing_selector: sel,
+          missing_selector: sel || fieldKey,
           page_url: window.location.href,
           error: `展开下拉框后未找到选项「${targetVal}」`,
         }
@@ -4104,7 +4153,7 @@ async function executeActionOnPage(params: {
 }
 
 // Cleanly tear down any older injected instance before binding listeners (prevents duplicate listeners on re-inject)
-const SENTINEL_CONTENT_VERSION = 11
+const SENTINEL_CONTENT_VERSION = 14
 const sentinelWin = window as unknown as { __ASTRORDER_SENTINEL_TEARDOWN__?: () => void }
 if (typeof sentinelWin.__ASTRORDER_SENTINEL_TEARDOWN__ === 'function') {
   try {
@@ -4400,11 +4449,27 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
         const visibleDialogs = findVisibleDialogs()
         const scopeEl = visibleDialogs.length > 0 ? visibleDialogs[visibleDialogs.length - 1] : null
         const values = await waitForDetailFieldsReady(fields, autoExtractBody, scopeEl, waitForFieldsMs)
-        sendResponse({ ok: true, values, title: document.title || '', url: window.location.href })
+        let formFields: SentinelFormField[] = []
+        if (message.extractFormFields !== false) {
+          const formBudgetMs = Math.max(400, Math.min(4000, Number(message.formFieldsBudgetMs || 2400)))
+          formFields = await discoverInteractiveFormFields(document, {
+            scopeEl,
+            allowProbeOpen: true,
+            maxBudgetMs: formBudgetMs,
+          }).catch(() => [] as SentinelFormField[])
+          if (scopeEl && formFields.length === 0) {
+            formFields = await discoverInteractiveFormFields(document, {
+              allowProbeOpen: true,
+              maxBudgetMs: Math.min(1500, formBudgetMs),
+            }).catch(() => [] as SentinelFormField[])
+          }
+        }
+        sendResponse({ ok: true, values, formFields, title: document.title || '', url: window.location.href })
       } catch (err) {
         sendResponse({
           ok: false,
           values: {},
+          formFields: [],
           title: document.title || '',
           url: window.location.href,
           error: err instanceof Error ? err.message : String(err),
@@ -4462,6 +4527,8 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
             typeof message.authRedirectPatterns === 'string' ? message.authRedirectPatterns : undefined,
           action,
           userInput: typeof message.userInput === 'string' ? message.userInput : '',
+          formValues: sanitizeFormValues(message.formValues),
+          formFields: sanitizeFormFields(message.formFields),
           itemId: typeof message.itemId === 'string' ? message.itemId : undefined,
           itemTitle: typeof message.itemTitle === 'string' ? message.itemTitle : undefined,
           detailUrl: typeof message.detailUrl === 'string' ? message.detailUrl : undefined,

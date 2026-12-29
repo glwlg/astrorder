@@ -11924,6 +11924,29 @@ function St({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 												]
 											}, e))
 										}),
+										c[e.id].formFields && c[e.id].formFields.length > 0 && /* @__PURE__ */ (0, R.jsxs)("div", {
+											style: {
+												display: "flex",
+												flexDirection: "column",
+												gap: 2
+											},
+											children: [/* @__PURE__ */ (0, R.jsx)("strong", { children: "自动识别到可交互下拉框：" }), c[e.id].formFields.map((e) => /* @__PURE__ */ (0, R.jsxs)("div", {
+												style: { wordBreak: "break-word" },
+												children: [
+													/* @__PURE__ */ (0, R.jsxs)("span", { children: [
+														e.label || e.key,
+														e.required ? " *" : "",
+														"："
+													] }),
+													/* @__PURE__ */ (0, R.jsxs)("span", { children: [
+														"[",
+														e.options.join(" / "),
+														"]"
+													] }),
+													e.current_value ? `（当前：${e.current_value}）` : ""
+												]
+											}, e.key))]
+										}),
 										c[e.id].detailBody && /* @__PURE__ */ (0, R.jsxs)("div", {
 											style: {
 												opacity: .85,

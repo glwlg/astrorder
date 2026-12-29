@@ -318,8 +318,8 @@ func (p *fakePublisher) Publish(ctx context.Context, name string, data map[strin
 
 func TestBrowserRegistrationContract(t *testing.T) {
 	registrations := Registrations()
-	if len(registrations) != 16 {
-		t.Fatalf("expected 16 browser registrations, got %d", len(registrations))
+	if len(registrations) != 25 {
+		t.Fatalf("expected 25 browser registrations, got %d", len(registrations))
 	}
 
 	foundScreenshot := false
@@ -328,6 +328,8 @@ func TestBrowserRegistrationContract(t *testing.T) {
 	foundUnowned := false
 	foundAdopt := false
 	foundDetach := false
+	foundRedactionStats := false
+	foundRedactionConfig := false
 
 	for _, r := range registrations {
 		if r.Kind != "http" || r.Auth != "browser" || r.Owner != "go-app" {
@@ -351,9 +353,15 @@ func TestBrowserRegistrationContract(t *testing.T) {
 		if r.Path == "/api/v1/browser/tabs/detach" && r.Method == http.MethodPost {
 			foundDetach = true
 		}
+		if r.Path == "/api/v1/browser/redaction/stats" && r.Method == http.MethodGet {
+			foundRedactionStats = true
+		}
+		if r.Path == "/api/v1/browser/redaction/config" && r.Method == http.MethodPut {
+			foundRedactionConfig = true
+		}
 	}
 
-	if !foundScreenshot || !foundNavigate || !foundProxy || !foundUnowned || !foundAdopt || !foundDetach {
+	if !foundScreenshot || !foundNavigate || !foundProxy || !foundUnowned || !foundAdopt || !foundDetach || !foundRedactionStats || !foundRedactionConfig {
 		t.Errorf("missing core browser registrations")
 	}
 }
@@ -378,6 +386,11 @@ func TestMatchesRoute(t *testing.T) {
 		{http.MethodGet, "/api/v1/browser/tabs/adopt", false},
 		{http.MethodPost, "/api/v1/browser/tabs/detach", true},
 		{http.MethodGet, "/api/v1/browser/tabs/detach", false},
+		{http.MethodGet, "/api/v1/browser/redaction/config", true},
+		{http.MethodPut, "/api/v1/browser/redaction/config", true},
+		{http.MethodGet, "/api/v1/browser/redaction/stats", true},
+		{http.MethodPost, "/api/v1/browser/redaction/test", true},
+		{http.MethodDelete, "/api/v1/browser/redaction/events", true},
 		{http.MethodGet, "/api/v1/other", false},
 	}
 

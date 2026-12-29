@@ -90,9 +90,10 @@ type BrowserTaskResult struct {
 	ElapsedMS          int64            `json:"elapsed_ms"`
 	ScreenshotRevision int64            `json:"screenshot_revision,omitempty"`
 	SessionKey         string           `json:"session_key"`
-	Screenshot         string           `json:"screenshot,omitempty"`
-	MimeType           string           `json:"mime_type,omitempty"`
-	VisualGuard        any              `json:"visual_guard,omitempty"`
+	Screenshot         string            `json:"screenshot,omitempty"`
+	MimeType           string            `json:"mime_type,omitempty"`
+	VisualGuard        any               `json:"visual_guard,omitempty"`
+	Redaction          *RedactionSummary `json:"redaction,omitempty"`
 }
 
 // JevPlanner invokes the System One endpoint for service operations.

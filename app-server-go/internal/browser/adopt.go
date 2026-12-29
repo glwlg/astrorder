@@ -340,6 +340,9 @@ func (m *SessionManager) AdoptTab(ctx context.Context, sessionKey, targetID stri
 	if targetID == "" {
 		return nil, errors.New("target_id is required")
 	}
+	if err := m.EnsureBrowser(ctx); err != nil {
+		return nil, err
+	}
 
 	releaseSession, err := m.acquireLock(ctx, sessionKey, false)
 	if err != nil {
@@ -398,6 +401,9 @@ func (m *SessionManager) AdoptMatchingTab(ctx context.Context, sessionKey, rawUR
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 		return nil, errors.New("url 必须是完整的 http 或 https 地址")
+	}
+	if err := m.EnsureBrowser(ctx); err != nil {
+		return nil, err
 	}
 
 	unowned, err := m.ListUnownedTabs(ctx)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -38,6 +39,15 @@ func Registrations() []Registration {
 		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/browser/tabs/detach", Auth: "browser", Owner: "go-app"},
 		{Kind: "http", Method: http.MethodGet, Path: "/api/v1/browser/proxy", Auth: "browser", Owner: "go-app"},
 		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/browser/proxy", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodGet, Path: "/api/v1/browser/redaction/config", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPut, Path: "/api/v1/browser/redaction/config", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodGet, Path: "/api/v1/browser/redaction/stats", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/browser/redaction/test", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/browser/redaction/events", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodDelete, Path: "/api/v1/browser/redaction/events", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodGet, Path: "/api/v1/browser/redaction/sandbox/status", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/browser/redaction/sandbox/mount", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/browser/redaction/sandbox/unmount", Auth: "browser", Owner: "go-app"},
 		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/system/open-browser", Auth: "browser", Owner: "go-app"},
 	}
 }
@@ -49,8 +59,14 @@ func Matches(method, path string) bool {
 	case "/api/v1/browser/screenshot",
 		"/api/v1/browser/page-content",
 		"/api/v1/browser/diagnostics",
-		"/api/v1/browser/tabs/unowned":
+		"/api/v1/browser/tabs/unowned",
+		"/api/v1/browser/redaction/stats",
+		"/api/v1/browser/redaction/sandbox/status":
 		return method == http.MethodGet
+	case "/api/v1/browser/redaction/config":
+		return method == http.MethodGet || method == http.MethodPut
+	case "/api/v1/browser/redaction/events":
+		return method == http.MethodPost || method == http.MethodDelete
 	case "/api/v1/browser/navigate",
 		"/api/v1/browser/interact",
 		"/api/v1/browser/design",
@@ -60,6 +76,9 @@ func Matches(method, path string) bool {
 		"/api/v1/browser/tabs/close",
 		"/api/v1/browser/tabs/adopt",
 		"/api/v1/browser/tabs/detach",
+		"/api/v1/browser/redaction/test",
+		"/api/v1/browser/redaction/sandbox/mount",
+		"/api/v1/browser/redaction/sandbox/unmount",
 		"/api/v1/system/open-browser":
 		return method == http.MethodPost
 	case "/api/v1/browser/proxy":
@@ -81,10 +100,19 @@ func NewHandler(options Options) (http.Handler, error) {
 	if options.Store != nil {
 		mgr.SetStore(options.Store)
 	}
+	mgr.SetRedactionDeps(options.Store, options.Publisher, options.SecretValueProvider)
 	return &Handler{
 		options: options,
 		manager: mgr,
 	}, nil
+}
+
+// SetSecretValueProvider binds an optional callback returning unsealed vault values for local-only redaction.
+func (h *Handler) SetSecretValueProvider(fn func() map[string]string) {
+	if h == nil || h.manager == nil {
+		return
+	}
+	h.manager.SetSecretValueProvider(fn)
 }
 
 // Manager exposes the underlying SessionManager.
@@ -120,9 +148,9 @@ func (h *Handler) RunTask(ctx context.Context, input map[string]any) (map[string
 	return nil, fmt.Errorf("unexpected task result type: %T", res)
 }
 
-// CaptureScreenshot implements agentapi.BrowserManager interface.
+// CaptureScreenshot implements agentapi.BrowserManager interface (model-facing: auto-redacted).
 func (h *Handler) CaptureScreenshot(ctx context.Context, sessionKey string, requireOwner bool, targetID string) (*Snapshot, error) {
-	snap, err := h.manager.CaptureScreenshot(ctx, sessionKey, requireOwner, targetID)
+	snap, err := h.manager.CaptureRedactedScreenshot(ctx, sessionKey, requireOwner, targetID, "browser.screenshot")
 	if err != nil {
 		return nil, err
 	}
@@ -192,6 +220,28 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		err = h.handleTabDetach(w, r)
 	case "/api/v1/browser/proxy":
 		err = h.handleProxy(w, r)
+	case "/api/v1/browser/redaction/config":
+		if r.Method == http.MethodPut {
+			err = h.handleRedactionConfigPut(w, r)
+		} else {
+			err = h.handleRedactionConfigGet(w, r)
+		}
+	case "/api/v1/browser/redaction/stats":
+		err = h.handleRedactionStats(w, r)
+	case "/api/v1/browser/redaction/test":
+		err = h.handleRedactionTest(w, r)
+	case "/api/v1/browser/redaction/events":
+		if r.Method == http.MethodPost {
+			err = h.handleRedactionEventIngest(w, r)
+		} else {
+			err = h.handleRedactionClear(w, r)
+		}
+	case "/api/v1/browser/redaction/sandbox/status":
+		err = h.handleRedactionSandboxStatus(w, r)
+	case "/api/v1/browser/redaction/sandbox/mount":
+		err = h.handleRedactionSandboxMount(w, r)
+	case "/api/v1/browser/redaction/sandbox/unmount":
+		err = h.handleRedactionSandboxUnmount(w, r)
 	case "/api/v1/system/open-browser":
 		err = h.handleOpenBrowser(w, r)
 	}
@@ -242,13 +292,20 @@ func (h *Handler) handleScreenshot(w http.ResponseWriter, r *http.Request) error
 	sessionKey := agentID + "::" + sessionID
 	refresh := q.Get("refresh") == "true"
 	targetID := q.Get("target_id")
+	cfg := h.manager.GetRedactionConfig(r.Context())
+	wantRedactedMirror := cfg.Enabled && (cfg.Scope == "all" || q.Get("redacted") == "true")
 
 	snap, err := h.manager.LatestScreenshot(r.Context(), sessionKey, targetID)
 	if err != nil {
 		return err
 	}
-	if refresh {
-		newSnap, err := h.manager.CaptureScreenshot(r.Context(), sessionKey, true, targetID)
+	if refresh || (wantRedactedMirror && (snap == nil || snap.Redaction == nil)) {
+		var newSnap *Snapshot
+		if wantRedactedMirror {
+			newSnap, err = h.manager.CaptureRedactedScreenshot(r.Context(), sessionKey, true, targetID, "browser.screenshot")
+		} else {
+			newSnap, err = h.manager.CaptureScreenshot(r.Context(), sessionKey, true, targetID)
+		}
 		if err == nil {
 			snap = newSnap
 		} else if snap == nil {
@@ -260,7 +317,14 @@ func (h *Handler) handleScreenshot(w http.ResponseWriter, r *http.Request) error
 		return &httpError{status: http.StatusNotFound, message: "该会话还没有浏览器画面"}
 	}
 	if q.Get("visual_guard") == "true" {
-		h.attachSnapshotVisualGuard(r.Context(), snap, q.Get("expected_goal"))
+		guardSnap := snap
+		if cfg.Enabled && !wantRedactedMirror {
+			if redSnap, rErr := h.manager.CaptureRedactedScreenshot(r.Context(), sessionKey, true, targetID, "browser.visual_guard"); rErr == nil && redSnap != nil {
+				guardSnap = redSnap
+			}
+		}
+		h.attachSnapshotVisualGuard(r.Context(), guardSnap, q.Get("expected_goal"))
+		snap.VisualGuard = guardSnap.VisualGuard
 	}
 
 	writeJSON(w, http.StatusOK, snap)
@@ -405,7 +469,7 @@ func (h *Handler) handlePageContent(w http.ResponseWriter, r *http.Request) erro
 	sessionKey := agentID + "::" + sessionID
 	targetID := q.Get("target_id")
 
-	content, err := h.manager.ExtractPageContent(r.Context(), sessionKey, targetID)
+	content, err := h.manager.ExtractPageContentForChannel(r.Context(), sessionKey, targetID, "browser.page_content")
 	if err != nil {
 		return &httpError{status: http.StatusConflict, message: err.Error()}
 	}
@@ -729,7 +793,7 @@ func (h *Handler) Invoke(ctx context.Context, capability string, input map[strin
 		if err != nil {
 			return nil, err
 		}
-		snap, err := h.manager.CaptureScreenshot(ctx, sessionKey, false, "")
+		snap, err := h.manager.CaptureRedactedScreenshot(ctx, sessionKey, false, "", "browser.screenshot")
 		if err != nil {
 			return nil, err
 		}
@@ -823,7 +887,7 @@ func (h *Handler) invokeVisualCheck(ctx context.Context, input map[string]any) (
 			return nil, err
 		}
 		targetID, _ := input["target_id"].(string)
-		snap, err = h.manager.CaptureScreenshot(ctx, sessionKey, false, targetID)
+		snap, err = h.manager.CaptureRedactedScreenshot(ctx, sessionKey, false, targetID, "browser.visual_check")
 		if err != nil {
 			return nil, err
 		}
@@ -924,6 +988,195 @@ func extractStringList(raw any) []string {
 	default:
 		return nil
 	}
+}
+
+func (h *Handler) handleRedactionConfigGet(w http.ResponseWriter, r *http.Request) error {
+	cfg := h.manager.GetRedactionConfig(r.Context())
+	writeJSON(w, http.StatusOK, cfg)
+	return nil
+}
+
+func (h *Handler) handleRedactionConfigPut(w http.ResponseWriter, r *http.Request) error {
+	var cfg RedactionConfig
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
+	if err := dec.Decode(&cfg); err != nil {
+		return &httpError{status: http.StatusUnprocessableEntity, message: "无效的脱敏配置 JSON"}
+	}
+	saved, err := h.manager.SaveRedactionConfig(r.Context(), cfg)
+	if err != nil {
+		return &httpError{status: http.StatusUnprocessableEntity, message: err.Error()}
+	}
+	// Best-effort live sync to astrorder-redactfs config file so active FUSE mounts hot-reload immediately.
+	go func(c RedactionConfig) {
+		syncCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		_, _ = h.manager.SyncSandboxConfigFile(syncCtx, c)
+	}(saved)
+	writeJSON(w, http.StatusOK, saved)
+	return nil
+}
+
+func (h *Handler) handleRedactionStats(w http.ResponseWriter, r *http.Request) error {
+	q := r.URL.Query()
+	days, _ := strconv.Atoi(q.Get("days"))
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	cfg := h.manager.GetRedactionConfig(r.Context())
+	stats, err := QueryRedactionStats(r.Context(), h.options.Store, cfg, RedactionStatsQuery{
+		Days:     days,
+		AgentID:  q.Get("agent_id"),
+		Category: q.Get("category"),
+		Domain:   q.Get("domain"),
+		Search:   q.Get("search"),
+		Limit:    limit,
+	})
+	if err != nil {
+		return &httpError{status: http.StatusInternalServerError, message: err.Error()}
+	}
+	writeJSON(w, http.StatusOK, stats)
+	return nil
+}
+
+func (h *Handler) handleRedactionTest(w http.ResponseWriter, r *http.Request) error {
+	var payload struct {
+		Text   string           `json:"text"`
+		URL    string           `json:"url"`
+		Config *RedactionConfig `json:"config"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err := dec.Decode(&payload); err != nil {
+		return &httpError{status: http.StatusUnprocessableEntity, message: "无效的测试请求"}
+	}
+	cfg := h.manager.GetRedactionConfig(r.Context())
+	if payload.Config != nil {
+		cfg = *payload.Config
+		if err := cfg.NormalizeAndValidate(); err != nil {
+			return &httpError{status: http.StatusUnprocessableEntity, message: err.Error()}
+		}
+	}
+	tmpReg := newRedactionRegistry()
+	acc := make(map[string]*RedactedHitItem)
+	vaultSecrets := h.manager.collectVaultSecrets()
+	redacted := RedactText(tmpReg, "preview", payload.Text, cfg, vaultSecrets, acc)
+	summary := buildRedactionSummary(cfg.Enabled, acc, "浏览器截图")
+	previewImg := RenderSampleRedactionPreview(summary.Items, cfg)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"redacted_text": redacted,
+		"summary":       summary,
+		"preview_image": previewImg,
+	})
+	return nil
+}
+
+func (h *Handler) handleRedactionEventIngest(w http.ResponseWriter, r *http.Request) error {
+	var ev RedactionEventRecord
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err := dec.Decode(&ev); err != nil {
+		return &httpError{status: http.StatusUnprocessableEntity, message: "无效的脱敏事件 JSON"}
+	}
+	if strings.TrimSpace(ev.Channel) == "" {
+		ev.Channel = "file.sandbox"
+	}
+	if strings.TrimSpace(ev.Kind) == "" {
+		ev.Kind = "file"
+	}
+	if strings.TrimSpace(ev.AgentName) == "" {
+		ev.AgentName = "文档沙箱"
+	}
+	if ev.UniqueValues == 0 && len(ev.Items) > 0 {
+		ev.UniqueValues = len(ev.Items)
+	}
+	if ev.HitCount == 0 && len(ev.Items) > 0 {
+		for _, it := range ev.Items {
+			ev.HitCount += it.Count
+		}
+	}
+	if err := RecordRedactionEvent(r.Context(), h.options.Store, ev); err != nil {
+		return &httpError{status: http.StatusInternalServerError, message: err.Error()}
+	}
+	if h.options.Publisher != nil {
+		_ = h.options.Publisher.Publish(r.Context(), "browser.redaction.updated", map[string]any{
+			"channel":   ev.Channel,
+			"kind":      ev.Kind,
+			"domain":    ev.Domain,
+			"hit_count": ev.HitCount,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	return nil
+}
+
+func (h *Handler) handleRedactionSandboxStatus(w http.ResponseWriter, r *http.Request) error {
+	status := h.manager.GetFileSandboxStatus(r.Context())
+	writeJSON(w, http.StatusOK, status)
+	return nil
+}
+
+func (h *Handler) handleRedactionSandboxMount(w http.ResponseWriter, r *http.Request) error {
+	var payload struct {
+		ID         string `json:"id"`
+		SourcePath string `json:"source_path"`
+		MountPath  string `json:"mount_path"`
+		Note       string `json:"note"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512<<10))
+	if err := dec.Decode(&payload); err != nil {
+		return &httpError{status: http.StatusUnprocessableEntity, message: "无效的挂载请求 JSON"}
+	}
+	apiURL := "http://127.0.0.1:30001"
+	if host := strings.TrimSpace(r.Host); host != "" {
+		apiURL = "http://" + host
+	}
+	apiToken := ""
+	if authHdr := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(strings.ToLower(authHdr), "bearer ") {
+		apiToken = strings.TrimSpace(authHdr[7:])
+	}
+	status, cfg, err := h.manager.MountFileSandboxDir(
+		r.Context(), payload.ID, payload.SourcePath, payload.MountPath, payload.Note, apiURL, apiToken,
+	)
+	if err != nil {
+		return &httpError{status: http.StatusBadRequest, message: err.Error()}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"status": status,
+		"config": cfg,
+	})
+	return nil
+}
+
+func (h *Handler) handleRedactionSandboxUnmount(w http.ResponseWriter, r *http.Request) error {
+	var payload struct {
+		ID     string `json:"id"`
+		Remove bool   `json:"remove"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512<<10))
+	if err := dec.Decode(&payload); err != nil {
+		return &httpError{status: http.StatusUnprocessableEntity, message: "无效的卸载请求 JSON"}
+	}
+	status, cfg, err := h.manager.UnmountFileSandboxDir(r.Context(), payload.ID, payload.Remove)
+	if err != nil {
+		return &httpError{status: http.StatusBadRequest, message: err.Error()}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"status": status,
+		"config": cfg,
+	})
+	return nil
+}
+
+func (h *Handler) handleRedactionClear(w http.ResponseWriter, r *http.Request) error {
+	if err := ClearRedactionEvents(r.Context(), h.options.Store); err != nil {
+		return &httpError{status: http.StatusInternalServerError, message: err.Error()}
+	}
+	if h.options.Publisher != nil {
+		_ = h.options.Publisher.Publish(r.Context(), "browser.redaction.updated", map[string]any{
+			"cleared": true,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	return nil
 }
 
 type httpError struct {

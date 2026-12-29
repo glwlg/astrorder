@@ -772,3 +772,136 @@ func TestRefreshItemDetailAndDetailRefreshEvent(t *testing.T) {
 		t.Fatalf("expected web_sentinel.event with detail_refresh=true, got %+v", pub.events)
 	}
 }
+
+func TestFormFieldsRoundTripIngestRefreshAndExecuteAction(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	pub := &fakePublisher{}
+	svc := NewService(Options{
+		Store:    st,
+		EventPub: pub,
+	})
+
+	formFields := []SentinelFormField{
+		{
+			Key:      "影响范围",
+			Label:    "影响范围",
+			Kind:     "select",
+			Selector: "#field16025",
+			Options:  []string{"一级", "二级", "三级", "紧急"},
+			Required: true,
+		},
+	}
+
+	// 1. IngestEvent preserves FormFields on EventRecord and published event
+	rec, err := svc.IngestEvent(ctx, IngestEventRequest{
+		RuleID:   "rule-oa",
+		RuleName: "OA 变更审批",
+		Source:   "xhr",
+		Items: []IngestItemDetail{
+			{
+				ItemID:     "wsi_ff_1",
+				Title:      "系统变更单",
+				DetailURL:  "https://oa.corp.local/detail/99",
+				FormFields: formFields,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("IngestEvent with FormFields: %v", err)
+	}
+	if len(rec.Items) != 1 || len(rec.Items[0].FormFields) != 1 || rec.Items[0].FormFields[0].Key != "影响范围" || !rec.Items[0].FormFields[0].Required || len(rec.Items[0].FormFields[0].Options) != 4 {
+		t.Fatalf("unexpected ingested FormFields: %+v", rec.Items)
+	}
+
+	// 2. RefreshItemDetail parses form_fields returned by extension
+	svc.RecordExtensionHeartbeat([]BrowserTabSummary{{ID: 1, Title: "OA", URL: "https://oa.corp.local/portal", Active: true}})
+	refreshDone := make(chan struct{})
+	var refreshRes RemoteDetailRefreshResult
+	var refreshErr error
+	go func() {
+		defer close(refreshDone)
+		refreshRes, refreshErr = svc.RefreshItemDetail(ctx, RemoteDetailRefreshRequest{
+			RuleID:    "rule-oa",
+			ItemID:    "wsi_ff_1",
+			ItemTitle: "系统变更单",
+			DetailURL: "https://oa.corp.local/detail/99",
+			Timeout:   5 * time.Second,
+		})
+	}()
+	cmds := svc.PollCommands(ctx, 2*time.Second)
+	if len(cmds) != 1 || cmds[0].Action != "refresh_detail" {
+		t.Fatalf("expected refresh_detail cmd, got %+v", cmds)
+	}
+	if err := svc.CompleteRemoteCommand(RemoteCommandResult{
+		CommandID: cmds[0].ID,
+		OK:        true,
+		Data: map[string]any{
+			"detail_url": "https://oa.corp.local/detail/99",
+			"form_fields": []any{
+				map[string]any{
+					"key":           "影响范围",
+					"label":         "影响范围",
+					"kind":          "select",
+					"selector":      "#field16025",
+					"options":       []any{"一级", "二级", "三级", "紧急"},
+					"current_value": "二级",
+					"required":      true,
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("CompleteRemoteCommand refresh: %v", err)
+	}
+	<-refreshDone
+	if refreshErr != nil || !refreshRes.OK || len(refreshRes.FormFields) != 1 || refreshRes.FormFields[0].CurrentValue != "二级" {
+		t.Fatalf("unexpected RefreshItemDetail form_fields: err=%v res=%+v", refreshErr, refreshRes)
+	}
+
+	// 3. ExecuteRemoteAction forwards form_values and form_fields in execute_action command payload
+	execDone := make(chan struct{})
+	var execRes RemoteActionResult
+	var execErr error
+	go func() {
+		defer close(execDone)
+		execRes, execErr = svc.ExecuteRemoteAction(ctx, RemoteActionRequest{
+			RuleID:    "rule-oa",
+			ItemID:    "wsi_ff_1",
+			ItemTitle: "系统变更单",
+			DetailURL: "https://oa.corp.local/detail/99",
+			Action: SentinelActionTemplate{
+				ID:    "act-approve",
+				Label: "同意",
+				Kind:  "dom_steps",
+				Steps: []ActionStep{{Type: "click", Selector: "#btn-ok"}},
+			},
+			UserInput:  "同意变更",
+			FormValues: map[string]string{"影响范围": "三级"},
+			FormFields: formFields,
+			Timeout:    5 * time.Second,
+		})
+	}()
+	execCmds := svc.PollCommands(ctx, 2*time.Second)
+	if len(execCmds) != 1 || execCmds[0].Action != "execute_action" {
+		t.Fatalf("expected execute_action cmd, got %+v", execCmds)
+	}
+	fvRaw, _ := execCmds[0].Payload["form_values"].(map[string]string)
+	if fvRaw["影响范围"] != "三级" {
+		t.Fatalf("expected form_values forwarded in execute_action payload, got %#v", execCmds[0].Payload["form_values"])
+	}
+	ffRaw, _ := execCmds[0].Payload["form_fields"].([]SentinelFormField)
+	if len(ffRaw) != 1 || ffRaw[0].Selector != "#field16025" {
+		t.Fatalf("expected form_fields forwarded in execute_action payload, got %#v", execCmds[0].Payload["form_fields"])
+	}
+	if err := svc.CompleteRemoteCommand(RemoteCommandResult{
+		CommandID: execCmds[0].ID,
+		OK:        true,
+		Data:      map[string]any{"detail": "已选影响范围=三级并提交"},
+	}); err != nil {
+		t.Fatalf("CompleteRemoteCommand execute_action: %v", err)
+	}
+	<-execDone
+	if execErr != nil || !execRes.OK {
+		t.Fatalf("ExecuteRemoteAction failed: err=%v res=%+v", execErr, execRes)
+	}
+}

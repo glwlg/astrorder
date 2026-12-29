@@ -1,10 +1,13 @@
 package browser
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"math"
 	"net/http"
 	"net/url"
@@ -12,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"astrorder.dev/app-server/internal/store"
 )
 
 // SessionManager manages CDP sessions, tabs, and tab state locks.
@@ -41,6 +46,14 @@ type SessionManager struct {
 	screenshots map[string]*Snapshot // key -> snapshot (keys: sessionKey or sessionKey::targetID)
 	logsMu      sync.RWMutex
 	sessionLogs map[string][]LogEntry // sessionKey::targetID -> logs
+
+	redactionMu          sync.RWMutex
+	redactSwapMu         sync.Mutex
+	redactor             *redactionRegistry
+	redactionStore       *store.Store
+	redactionPublisher   Publisher
+	secretValuesProvider func() map[string]string
+	cachedRedactionCfg   *RedactionConfig
 }
 
 // NewSessionManager creates a SessionManager.
@@ -67,6 +80,123 @@ func NewSessionManager(devToolsBase string, noAutoExec bool) *SessionManager {
 		adoptedTargets: make(map[string]bool),
 		screenshots:    make(map[string]*Snapshot),
 		sessionLogs:    make(map[string][]LogEntry),
+		redactor:       newRedactionRegistry(),
+	}
+}
+
+// SetRedactionDeps configures persistence, event publishing, and Secret Vault linkage for browser redaction.
+func (m *SessionManager) SetRedactionDeps(st *store.Store, pub Publisher, secretProvider func() map[string]string) {
+	m.redactionMu.Lock()
+	defer m.redactionMu.Unlock()
+	m.redactionStore = st
+	m.redactionPublisher = pub
+	if secretProvider != nil {
+		m.secretValuesProvider = secretProvider
+	}
+	m.cachedRedactionCfg = nil
+}
+
+// SetSecretValueProvider binds an optional callback returning unsealed vault values for local-only redaction.
+func (m *SessionManager) SetSecretValueProvider(fn func() map[string]string) {
+	m.redactionMu.Lock()
+	defer m.redactionMu.Unlock()
+	m.secretValuesProvider = fn
+}
+
+// GetRedactionConfig returns the active browser redaction configuration.
+func (m *SessionManager) GetRedactionConfig(ctx context.Context) RedactionConfig {
+	m.redactionMu.RLock()
+	cached := m.cachedRedactionCfg
+	st := m.redactionStore
+	m.redactionMu.RUnlock()
+	if cached != nil {
+		return *cached
+	}
+	cfg := LoadRedactionConfig(ctx, st)
+	m.redactionMu.Lock()
+	m.cachedRedactionCfg = &cfg
+	m.redactionMu.Unlock()
+	return cfg
+}
+
+// SaveRedactionConfig validates, persists, and hot-reloads the browser redaction configuration.
+func (m *SessionManager) SaveRedactionConfig(ctx context.Context, cfg RedactionConfig) (RedactionConfig, error) {
+	m.redactionMu.RLock()
+	st := m.redactionStore
+	pub := m.redactionPublisher
+	m.redactionMu.RUnlock()
+	saved, err := SaveRedactionConfig(ctx, st, cfg)
+	if err != nil {
+		return RedactionConfig{}, err
+	}
+	m.redactionMu.Lock()
+	m.cachedRedactionCfg = &saved
+	m.redactionMu.Unlock()
+	if pub != nil {
+		_ = pub.Publish(ctx, "browser.redaction.config_updated", map[string]any{
+			"enabled":     saved.Enabled,
+			"scope":       saved.Scope,
+			"render_mode": saved.RenderMode,
+		})
+	}
+	return saved, nil
+}
+
+func (m *SessionManager) collectVaultSecrets() map[string]string {
+	m.redactionMu.RLock()
+	fn := m.secretValuesProvider
+	m.redactionMu.RUnlock()
+	if fn == nil {
+		return nil
+	}
+	return fn()
+}
+
+func (m *SessionManager) recordAndPublishRedaction(
+	ctx context.Context,
+	sessionKey string,
+	channel string,
+	kind string,
+	pageURL string,
+	pageTitle string,
+	summary *RedactionSummary,
+) {
+	m.redactionMu.RLock()
+	st := m.redactionStore
+	pub := m.redactionPublisher
+	m.redactionMu.RUnlock()
+	if st == nil || summary == nil || !summary.Enabled {
+		return
+	}
+	agentID := ""
+	if parts := strings.SplitN(sessionKey, "::", 2); len(parts) >= 1 {
+		agentID = strings.TrimSpace(parts[0])
+	}
+	ev := RedactionEventRecord{
+		AgentID:      agentID,
+		AgentName:    NormalizeAgentName(agentID),
+		SessionKey:   sessionKey,
+		Channel:      channel,
+		Kind:         kind,
+		URL:          pageURL,
+		Domain:       ExtractDomain(pageURL),
+		Title:        pageTitle,
+		HitCount:     summary.Count,
+		UniqueValues: summary.UniqueValues,
+		Categories:   summary.Categories,
+		Items:        summary.Items,
+	}
+	_ = RecordRedactionEvent(ctx, st, ev)
+	if pub != nil {
+		_ = pub.Publish(ctx, "browser.redaction.updated", map[string]any{
+			"agent_id":    ev.AgentID,
+			"agent_name":  ev.AgentName,
+			"session_key": ev.SessionKey,
+			"channel":     ev.Channel,
+			"kind":        ev.Kind,
+			"domain":      ev.Domain,
+			"hit_count":   ev.HitCount,
+		})
 	}
 }
 
@@ -152,8 +282,8 @@ func (m *SessionManager) EnsureBrowser(ctx context.Context) error {
 		return fmt.Errorf("启动浏览器失败: %w", launchErr)
 	}
 
-	// Wait up to 10s
-	deadline := time.Now().Add(10 * time.Second)
+	// Wait up to 15s for the newly launched browser's CDP endpoint to become ready.
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
 		case <-ctx.Done():
@@ -165,7 +295,7 @@ func (m *SessionManager) EnsureBrowser(ctx context.Context) error {
 			}
 		}
 	}
-	return errors.New("Edge 已启动，但 CDP 端口不可用")
+	return fmt.Errorf("Edge 已启动，但 CDP 端口(%d)在 15 秒内仍不可用；请确认没有残留的星序 Edge 后台进程占用配置目录", port)
 }
 
 // NewPage creates a new browser page using Target.createTarget on browser websocket.
@@ -677,6 +807,13 @@ func (m *SessionManager) CloseSession(ctx context.Context, sessionKey string) er
 
 // SelectTab selects a tab for the session and activates it in CDP.
 func (m *SessionManager) SelectTab(ctx context.Context, sessionKey string, targetID string) (*Snapshot, error) {
+	targetID = strings.TrimSpace(targetID)
+	if targetID == "" {
+		return nil, errors.New("target_id is required")
+	}
+	if err := m.EnsureBrowser(ctx); err != nil {
+		return nil, err
+	}
 	releaseSession, err := m.acquireLock(ctx, sessionKey, false)
 	if err != nil {
 		return nil, err
@@ -909,6 +1046,213 @@ func (m *SessionManager) CaptureScreenshot(ctx context.Context, sessionKey strin
 	}
 
 	return m.RememberScreenshot(ctx, sessionKey, shotData.Data, pURL, pTitle, page.ID)
+}
+
+// CaptureRedactedScreenshot captures a tab screenshot for model/Agent consumption, running
+// read-only DOM/Range sensitive-region scanning and pure-Go text-replacement rendering locally.
+// When scope == "model_only" (default), the user's mirror cache keeps the unredacted image
+// while the returned snapshot contains crisp [REDACTED:...] text replacements and an Agent notice.
+func (m *SessionManager) CaptureRedactedScreenshot(ctx context.Context, sessionKey string, requireOwner bool, targetID string, channel string) (*Snapshot, error) {
+	page, _, err := m.SessionPage(ctx, sessionKey, false, !requireOwner, targetID)
+	if err != nil {
+		return nil, err
+	}
+
+	client, err := m.ConnectPage(ctx, page, sessionKey)
+	if err != nil {
+		return nil, err
+	}
+	defer client.CloseNow()
+
+	shotRes, err := client.Call(ctx, "Page.captureScreenshot", map[string]any{
+		"format":  "jpeg",
+		"quality": 80,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	var shotData struct {
+		Data string `json:"data"`
+	}
+	_ = json.Unmarshal(shotRes, &shotData)
+
+	evalRes, _ := client.Call(ctx, "Runtime.evaluate", map[string]any{
+		"expression":    "({url:location.href,title:document.title})",
+		"returnByValue": true,
+	})
+	var evalData struct {
+		Result struct {
+			Value struct {
+				URL   string `json:"url"`
+				Title string `json:"title"`
+			} `json:"value"`
+		} `json:"result"`
+	}
+	_ = json.Unmarshal(evalRes, &evalData)
+
+	pURL := evalData.Result.Value.URL
+	pTitle := evalData.Result.Value.Title
+	if pURL == "" {
+		pURL = page.URL
+	}
+	if pTitle == "" {
+		pTitle = page.Title
+	}
+
+	// Keep crisp raw snapshot in mirror cache for the local user (unless global scope == "all")
+	mirrorSnap, err := m.RememberScreenshot(ctx, sessionKey, shotData.Data, pURL, pTitle, page.ID)
+	if err != nil {
+		return nil, err
+	}
+	outSnap := *mirrorSnap
+
+	cfg := m.GetRedactionConfig(ctx)
+	if !cfg.Enabled {
+		return &outSnap, nil
+	}
+
+	vaultSecrets := m.collectVaultSecrets()
+	scanRes, fullPage, disabled, _ := ScanPageRedactionRects(ctx, client, pURL, cfg, vaultSecrets)
+	if disabled {
+		return &outSnap, nil
+	}
+
+	var (
+		redB64  string
+		redMime string
+		summary *RedactionSummary
+		rErr    error
+	)
+
+	// Default "inline" mode: atomic transient DOM text-node swap -> native Chrome capture -> instant restore.
+	// Zero added styles, exact character count, exact original font/color/layout, zero title obstruction.
+	if cfg.RenderMode == "inline" && !fullPage && scanRes != nil && len(scanRes.Matches) > 0 {
+		pairs, selectors, inlineSummary := BuildInlineRedactionPlan(m.redactor, sessionKey, pURL, cfg, scanRes)
+		if len(pairs) == 0 && len(selectors) == 0 {
+			// Only browser-already-masked password fields matched; keep crisp visual without adding boxy overlays.
+			redB64 = outSnap.Screenshot
+			redMime = outSnap.MimeType
+			summary = inlineSummary
+		} else {
+			inlineB64, inlineMime, inlineOK := m.captureWithInPlaceDOMRedaction(ctx, client, cfg, pairs, selectors, inlineSummary)
+			if inlineOK {
+				redB64 = inlineB64
+				redMime = inlineMime
+				summary = inlineSummary
+			} else {
+				// Safe fallback to pixel rendering if transient DOM swap could not execute
+				redB64, redMime, summary, rErr = ApplyScreenshotRedaction(
+					m.redactor, sessionKey, outSnap.Screenshot, outSnap.MimeType, pURL, cfg, scanRes, fullPage,
+				)
+			}
+		}
+	} else {
+		redB64, redMime, summary, rErr = ApplyScreenshotRedaction(
+			m.redactor, sessionKey, outSnap.Screenshot, outSnap.MimeType, pURL, cfg, scanRes, fullPage,
+		)
+	}
+
+	if rErr == nil && summary != nil {
+		outSnap.Screenshot = redB64
+		outSnap.MimeType = redMime
+		outSnap.Redaction = summary
+		if summary.Redacted && outSnap.Title != "" {
+			outSnap.Title = RedactText(m.redactor, sessionKey, outSnap.Title, cfg, vaultSecrets, nil)
+		}
+		if cfg.Scope == "all" && summary.Redacted {
+			_, _ = m.RememberScreenshot(ctx, sessionKey, redB64, pURL, outSnap.Title, page.ID)
+		}
+		if channel == "" {
+			channel = "browser.screenshot"
+		}
+		m.recordAndPublishRedaction(ctx, sessionKey, channel, "screenshot", pURL, pTitle, summary)
+	}
+	return &outSnap, nil
+}
+
+func (m *SessionManager) captureWithInPlaceDOMRedaction(
+	ctx context.Context,
+	client *CDPClient,
+	cfg RedactionConfig,
+	pairs []inlineReplacementPair,
+	selectors []string,
+	summary *RedactionSummary,
+) (string, string, bool) {
+	m.redactSwapMu.Lock()
+	defer m.redactSwapMu.Unlock()
+
+	applyRes, err := ApplyInPlaceDOMRedaction(ctx, client, pairs, selectors)
+	if err != nil {
+		return "", "", false
+	}
+	defer RestoreInPlaceDOMRedaction(client)
+
+	if applyRes.SwappedCount == 0 && len(applyRes.FallbackBoxes) == 0 {
+		return "", "", false
+	}
+
+	shotRes, shotErr := client.Call(ctx, "Page.captureScreenshot", map[string]any{
+		"format":  "jpeg",
+		"quality": 80,
+	})
+	if shotErr != nil {
+		return "", "", false
+	}
+	var shotData struct {
+		Data string `json:"data"`
+	}
+	if err := json.Unmarshal(shotRes, &shotData); err != nil || strings.TrimSpace(shotData.Data) == "" {
+		return "", "", false
+	}
+
+	outB64 := shotData.Data
+	outMime := "image/jpeg"
+
+	// Only run pixel pass if there are non-text CSS selector boxes (e.g. <img>/<canvas>) or user explicitly opted into banner.
+	if len(applyRes.FallbackBoxes) > 0 || (cfg.ShowBanner && summary != nil && summary.Count > 0) {
+		scaleX := applyRes.DPR
+		scaleY := applyRes.DPR
+		if scaleX <= 0 {
+			scaleX, scaleY = 1, 1
+		}
+		if applyRes.VW > 0 && applyRes.VH > 0 {
+			if rawImg, dErr := base64.StdEncoding.DecodeString(strings.TrimSpace(outB64)); dErr == nil && len(rawImg) > 0 {
+				if cfgImg, _, cErr := image.DecodeConfig(bytes.NewReader(rawImg)); cErr == nil && cfgImg.Width > 0 && cfgImg.Height > 0 {
+					rx := float64(cfgImg.Width) / applyRes.VW
+					ry := float64(cfgImg.Height) / applyRes.VH
+					if rx > 0.25 && rx < 5.0 && ry > 0.25 && ry < 5.0 {
+						scaleX, scaleY = rx, ry
+					}
+				}
+			}
+		}
+		boxes := make([]RedactionBox, 0, len(applyRes.FallbackBoxes))
+		for _, fb := range applyRes.FallbackBoxes {
+			boxes = append(boxes, RedactionBox{
+				X:             int(math.Round(fb.X * scaleX)),
+				Y:             int(math.Round(fb.Y * scaleY)),
+				W:             maxInt(4, int(math.Round(fb.W*scaleX))),
+				H:             maxInt(4, int(math.Round(fb.H*scaleY))),
+				Placeholder:   "[REDACTED:FIELD]",
+				CompactLabel:  "[R:FLD]",
+				CategoryGroup: "selector",
+			})
+		}
+		samplePH := ""
+		totalHits := 0
+		if summary != nil {
+			totalHits = summary.Count
+			if len(summary.Placeholders) > 0 {
+				samplePH = summary.Placeholders[0]
+			}
+		}
+		if rendered, renderedMime, rErr := RenderRedactedScreenshot(outB64, outMime, boxes, "mask", cfg.ShowBanner, "", totalHits, samplePH); rErr == nil {
+			outB64 = rendered
+			outMime = renderedMime
+		}
+	}
+	return outB64, outMime, true
 }
 
 // Navigate navigates a session tab to a URL. When targetID is empty, it prefers
@@ -1188,6 +1532,11 @@ func (m *SessionManager) Interact(ctx context.Context, sessionKey string, action
 
 // ExtractPageContent extracts document title, URL, and body text.
 func (m *SessionManager) ExtractPageContent(ctx context.Context, sessionKey string, targetID string) (*PageContent, error) {
+	return m.ExtractPageContentForChannel(ctx, sessionKey, targetID, "")
+}
+
+// ExtractPageContentForChannel extracts page content and applies local text redaction when enabled.
+func (m *SessionManager) ExtractPageContentForChannel(ctx context.Context, sessionKey string, targetID string, channel string) (*PageContent, error) {
 	page, _, err := m.SessionPage(ctx, sessionKey, false, true, targetID)
 	if err != nil {
 		return nil, err
@@ -1233,13 +1582,32 @@ func (m *SessionManager) ExtractPageContent(ctx context.Context, sessionKey stri
 	if pageURL == "" {
 		pageURL = page.URL
 	}
+	text := data.Result.Value.Text
+	var summary *RedactionSummary
+
+	cfg := m.GetRedactionConfig(ctx)
+	if cfg.Enabled && !isSiteRedactionDisabled(pageURL, cfg) {
+		acc := make(map[string]*RedactedHitItem)
+		vaultSecrets := m.collectVaultSecrets()
+		rawTitle := title
+		title = RedactText(m.redactor, sessionKey, title, cfg, vaultSecrets, acc)
+		text = RedactText(m.redactor, sessionKey, text, cfg, vaultSecrets, acc)
+		summary = buildRedactionSummary(true, acc, "页面正文")
+		if channel != "" {
+			m.recordAndPublishRedaction(ctx, sessionKey, channel, "page_content", pageURL, rawTitle, summary)
+		}
+		if !summary.Redacted {
+			summary = nil
+		}
+	}
 
 	return &PageContent{
 		Title:      title,
 		URL:        pageURL,
-		Text:       data.Result.Value.Text,
+		Text:       text,
 		SessionKey: sessionKey,
 		TargetID:   page.ID,
+		Redaction:  summary,
 	}, nil
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -48,6 +49,8 @@ type RemoteActionRequest struct {
 	AuthRedirectPatterns string                 `json:"auth_redirect_patterns,omitempty"`
 	Action               SentinelActionTemplate `json:"action"`
 	UserInput            string                 `json:"user_input,omitempty"`
+	FormValues           map[string]string      `json:"form_values,omitempty"`
+	FormFields           []SentinelFormField    `json:"form_fields,omitempty"`
 	Timeout              time.Duration          `json:"-"`
 }
 
@@ -77,10 +80,11 @@ type RemoteDetailRefreshRequest struct {
 
 // RemoteDetailRefreshResult captures refreshed detail fields, body, and optional screenshot.
 type RemoteDetailRefreshResult struct {
-	OK            bool              `json:"ok"`
-	DetailURL     string            `json:"detail_url,omitempty"`
-	DetailFields  map[string]string `json:"detail_fields,omitempty"`
-	DetailBody    string            `json:"detail_body,omitempty"`
+	OK            bool                `json:"ok"`
+	DetailURL     string              `json:"detail_url,omitempty"`
+	DetailFields  map[string]string   `json:"detail_fields,omitempty"`
+	FormFields    []SentinelFormField `json:"form_fields,omitempty"`
+	DetailBody    string              `json:"detail_body,omitempty"`
 	ScreenshotURL string            `json:"screenshot_url,omitempty"`
 	AttachmentID  string            `json:"attachment_id,omitempty"`
 	SubtypeID     string            `json:"subtype_id,omitempty"`
@@ -381,6 +385,22 @@ func (s *Service) ExecuteRemoteAction(ctx context.Context, req RemoteActionReque
 		"action":                 req.Action,
 		"user_input":             req.UserInput,
 	}
+	if len(req.FormValues) > 0 {
+		cleanVals := make(map[string]string, len(req.FormValues))
+		for k, v := range req.FormValues {
+			ck := strings.TrimSpace(k)
+			cv := strings.TrimSpace(v)
+			if ck != "" && cv != "" {
+				cleanVals[ck] = cv
+			}
+		}
+		if len(cleanVals) > 0 {
+			payload["form_values"] = cleanVals
+		}
+	}
+	if cleanFormFields := cloneSentinelFormFields(req.FormFields); len(cleanFormFields) > 0 {
+		payload["form_fields"] = cleanFormFields
+	}
 
 	res, err := s.DispatchRemoteCommand(ctx, "execute_action", payload, timeout)
 	if err != nil {
@@ -527,6 +547,14 @@ func (s *Service) RefreshItemDetail(ctx context.Context, req RemoteDetailRefresh
 		}
 		if len(fields) > 0 {
 			out.DetailFields = fields
+		}
+	}
+	if rawFormFields, ok := res.Data["form_fields"]; ok && rawFormFields != nil {
+		if encoded, err := json.Marshal(rawFormFields); err == nil {
+			var parsed []SentinelFormField
+			if json.Unmarshal(encoded, &parsed) == nil {
+				out.FormFields = cloneSentinelFormFields(parsed)
+			}
 		}
 	}
 	if out.Error == "" {

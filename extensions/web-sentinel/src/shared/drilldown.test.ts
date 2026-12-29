@@ -1152,4 +1152,101 @@ describe('Web Sentinel Multi-Type Drilldown, Catalog & Safe Action Execution', (
     const preflight = validatePreFlightSelectors([step], () => false)
     expect(preflight.ok).toBe(true)
   })
+
+  it('binds user/Agent form_values to explicit select steps and auto-synthesizes select steps before click', () => {
+    const formFields = [
+      {
+        key: '影响范围',
+        label: '影响范围',
+        kind: 'select' as const,
+        selector: '#field16025',
+        options: ['一级', '二级', '三级', '紧急'],
+        required: true,
+      },
+      {
+        key: '变更类型',
+        label: '变更类型',
+        kind: 'select' as const,
+        selector: '[data-fieldmark="change_type"]',
+        options: ['常规变更', '紧急变更'],
+      },
+    ]
+
+    const parsed = parseExecuteActionPayload({
+      rule_id: 'rule_oa',
+      action: {
+        id: 'act_approve',
+        label: '同意',
+        kind: 'dom_steps',
+        steps: [
+          { type: 'fill', selector: 'textarea#opinion', value_from: 'user_input' },
+          { type: 'select', selector: '#field16025', value_from: 'static', static_value: '二级', optional: true },
+          { type: 'click', selector: 'button.btn-submit' },
+        ],
+      },
+      user_input: '同意',
+      form_values: { 影响范围: '三级', 变更类型: '常规变更' },
+      form_fields: formFields,
+    })
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) throw new Error('expected ok')
+    expect(parsed.payload.form_values).toEqual({ 影响范围: '三级', 变更类型: '常规变更' })
+    expect(parsed.payload.form_fields).toHaveLength(2)
+
+    const resolved = resolveExecutableSteps(
+      parsed.payload.action,
+      parsed.effectiveInput,
+      parsed.payload.form_values,
+      parsed.payload.form_fields,
+    )
+    // Explicit #field16025 step gets overridden with value_from='form_field' and static_value='三级';
+    // Unconfigured 变更类型 gets auto-synthesized BEFORE the click step!
+    expect(resolved).toEqual([
+      { type: 'fill', selector: 'textarea#opinion', value_from: 'user_input', optional: false },
+      {
+        type: 'select',
+        selector: '#field16025',
+        field_key: '影响范围',
+        value_from: 'form_field',
+        static_value: '三级',
+        optional: false,
+      },
+      {
+        type: 'select',
+        selector: '[data-fieldmark="change_type"]',
+        field_key: '变更类型',
+        value_from: 'form_field',
+        static_value: '常规变更',
+        optional: false,
+      },
+      { type: 'click', selector: 'button.btn-submit', optional: false },
+    ])
+
+    // Pre-flight selector validation succeeds via label fallback even if CSS selector changed!
+    const preflightWithLabelFallback = validatePreFlightSelectors(
+      resolved,
+      (sel) => sel === 'textarea#opinion' || sel === 'button.btn-submit',
+      (label) => label === '影响范围' || label === '变更类型',
+    )
+    expect(preflightWithLabelFallback.ok).toBe(true)
+
+    // Pre-flight fails cleanly when neither selector nor label fallback matches
+    const preflightMissing = validatePreFlightSelectors(
+      resolved,
+      (sel) => sel === 'textarea#opinion' || sel === 'button.btn-submit',
+      (label) => label === '影响范围',
+    )
+    expect(preflightMissing.ok).toBe(false)
+    if (!preflightMissing.ok) {
+      expect(preflightMissing.missing_selector).toBe('[data-fieldmark="change_type"]')
+    }
+
+    // Detail content hash changes when form_fields options or current_value change
+    const hashA = computeDetailContentHash({ 申请人: '张三' }, '正文', formFields)
+    const hashB = computeDetailContentHash({ 申请人: '张三' }, '正文', [
+      { ...formFields[0], current_value: '三级' },
+      formFields[1],
+    ])
+    expect(hashA).not.toBe(hashB)
+  })
 })

@@ -15,6 +15,7 @@ import type {
   SentinelActionStepType,
   SentinelActionStyle,
   SentinelActionTemplate,
+  SentinelFormField,
   WatchDetailUrlResolveStep,
   WatchDrilldownField,
   WatchDrilldownProfile,
@@ -27,6 +28,7 @@ export interface DrilldownTestResult {
   itemTitle?: string
   detailUrl?: string
   detailFields?: Record<string, string>
+  formFields?: SentinelFormField[]
   detailBody?: string
   error?: string
 }
@@ -1749,6 +1751,22 @@ export function DrilldownProfilesEditor({
                                     {v.length > 360 ? '…' : ''}
                                   </div>
                                 ))}
+                            </div>
+                          )}
+                        {testResults[profile.id].formFields &&
+                          testResults[profile.id].formFields!.length > 0 && (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                              <strong>自动识别到可交互下拉框：</strong>
+                              {testResults[profile.id].formFields!.map((ff) => (
+                                <div key={ff.key} style={{ wordBreak: 'break-word' }}>
+                                  <span>
+                                    {ff.label || ff.key}
+                                    {ff.required ? ' *' : ''}：
+                                  </span>
+                                  <span>[{ff.options.join(' / ')}]</span>
+                                  {ff.current_value ? `（当前：${ff.current_value}）` : ''}
+                                </div>
+                              ))}
                             </div>
                           )}
                         {testResults[profile.id].detailBody && (

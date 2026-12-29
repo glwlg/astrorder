@@ -68,6 +68,7 @@ func TestMatchURLScoreAndSkipNavigation(t *testing.T) {
 // its own window.name, URL, title, navigation counter, and close tracking.
 type targetAwareFakeCDP struct {
 	server    *httptest.Server
+	available atomic.Bool
 	mu        sync.Mutex
 	pages     []PageTarget
 	markers   map[string]string
@@ -85,6 +86,7 @@ func newTargetAwareFakeCDP(t *testing.T, pages []PageTarget, markers map[string]
 		closedIDs: make(map[string]bool),
 		unbound:   make(map[string]int),
 	}
+	f.available.Store(true)
 	for k, v := range markers {
 		f.markers[k] = v
 	}
@@ -235,7 +237,13 @@ func newTargetAwareFakeCDP(t *testing.T, pages []PageTarget, markers map[string]
 		}
 	})
 
-	f.server = httptest.NewServer(mux)
+	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !f.available.Load() {
+			http.Error(w, "browser unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
 	wsBase := strings.Replace(f.server.URL, "http://", "ws://", 1) + "/devtools/page/"
 	f.mu.Lock()
 	for _, p := range pages {

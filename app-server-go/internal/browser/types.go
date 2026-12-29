@@ -64,13 +64,14 @@ var (
 
 // Options configure the browser handler and manager.
 type Options struct {
-	Store       *store.Store
-	Authorizer  BrowserAuthorizer
-	Publisher   Publisher
-	CDPURL      string // Optional override for DevTools base URL, e.g. "http://127.0.0.1:9337"
-	NoAutoExec  bool   // If true, never launch browser binary automatically
-	VisualGuard VisualGuardFunc
-	VisualCheck VisualCheckFunc
+	Store               *store.Store
+	Authorizer          BrowserAuthorizer
+	Publisher           Publisher
+	CDPURL              string // Optional override for DevTools base URL, e.g. "http://127.0.0.1:9337"
+	NoAutoExec          bool   // If true, never launch browser binary automatically
+	VisualGuard         VisualGuardFunc
+	VisualCheck         VisualCheckFunc
+	SecretValueProvider func() map[string]string
 }
 
 // Tab represents an open tab in the browser.
@@ -102,9 +103,10 @@ type Snapshot struct {
 	ActiveTargetID    string  `json:"active_target_id,omitempty"`
 	Tabs              []Tab   `json:"tabs"`
 	ErrorCount        int     `json:"error_count"`
-	Adopted           bool    `json:"adopted,omitempty"`
-	SkippedNavigation bool    `json:"skipped_navigation,omitempty"`
-	VisualGuard       any     `json:"visual_guard,omitempty"`
+	Adopted           bool              `json:"adopted,omitempty"`
+	SkippedNavigation bool              `json:"skipped_navigation,omitempty"`
+	VisualGuard       any               `json:"visual_guard,omitempty"`
+	Redaction         *RedactionSummary `json:"redaction,omitempty"`
 }
 
 // LogEntry represents a console/network/error log.
@@ -123,9 +125,10 @@ type Diagnostics struct {
 
 // PageContent represents extracted textual page content.
 type PageContent struct {
-	Title      string `json:"title"`
-	URL        string `json:"url"`
-	Text       string `json:"text"`
-	SessionKey string `json:"session_key"`
-	TargetID   string `json:"target_id"`
+	Title      string            `json:"title"`
+	URL        string            `json:"url"`
+	Text       string            `json:"text"`
+	SessionKey string            `json:"session_key"`
+	TargetID   string            `json:"target_id"`
+	Redaction  *RedactionSummary `json:"redaction,omitempty"`
 }

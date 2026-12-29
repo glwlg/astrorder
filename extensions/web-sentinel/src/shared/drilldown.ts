@@ -16,6 +16,7 @@ import type {
   SentinelActionStyle,
   SentinelActionTemplate,
   SentinelApiReplaySpec,
+  SentinelFormField,
   WatchDrilldownField,
   WatchDrilldownProfile,
   WatchDrilldownSubField,
@@ -201,17 +202,105 @@ export function formatCompositeListRows(
   return lines.join('\n').slice(0, 2000).trimEnd()
 }
 
+export function sanitizeFormFields(raw: unknown): SentinelFormField[] {
+  if (!Array.isArray(raw)) return []
+  const out: SentinelFormField[] = []
+  const seen = new Set<string>()
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue
+    const obj = entry as Record<string, unknown>
+    const key = String(obj.key ?? obj.label ?? '').replace(/\s+/g, ' ').trim().slice(0, 64)
+    if (!key) continue
+    const lowerKey = key.toLowerCase()
+    if (seen.has(lowerKey)) continue
+    const rawOpts = Array.isArray(obj.options) ? obj.options : []
+    const opts: string[] = []
+    const seenOpt = new Set<string>()
+    for (const o of rawOpts) {
+      const txt = String(o ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)
+      if (!txt || seenOpt.has(txt)) continue
+      seenOpt.add(txt)
+      opts.push(txt)
+      if (opts.length >= 40) break
+    }
+    if (opts.length === 0) continue
+    seen.add(lowerKey)
+    const label = String(obj.label ?? key).replace(/\s+/g, ' ').trim().slice(0, 64) || key
+    const selector = String(obj.selector ?? '').trim().slice(0, 320)
+    const currentValue = String(obj.current_value ?? obj.currentValue ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)
+    const placeholder = String(obj.placeholder ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)
+    out.push({
+      key,
+      ...(label !== key ? { label } : { label }),
+      kind: 'select',
+      ...(selector ? { selector } : {}),
+      options: opts,
+      ...(currentValue ? { current_value: currentValue } : {}),
+      ...(obj.required ? { required: true } : {}),
+      ...(placeholder ? { placeholder } : {}),
+    })
+    if (out.length >= 16) break
+  }
+  return out
+}
+
+export function mergeFormFields(
+  base?: SentinelFormField[],
+  incoming?: SentinelFormField[],
+): SentinelFormField[] {
+  const cleanBase = sanitizeFormFields(base)
+  const cleanInc = sanitizeFormFields(incoming)
+  if (cleanInc.length === 0) return cleanBase
+  if (cleanBase.length === 0) return cleanInc
+  const byKey = new Map<string, SentinelFormField>()
+  const order: string[] = []
+  for (const f of cleanBase) {
+    const lk = f.key.toLowerCase()
+    byKey.set(lk, f)
+    order.push(lk)
+  }
+  for (const f of cleanInc) {
+    const lk = f.key.toLowerCase()
+    if (!byKey.has(lk)) order.push(lk)
+    byKey.set(lk, f)
+  }
+  return order.slice(0, 16).map((lk) => byKey.get(lk)!)
+}
+
+export function sanitizeFormValues(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const ck = String(k || '').replace(/\s+/g, ' ').trim().slice(0, 64)
+    const cv = String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 200)
+    if (ck && cv) {
+      out[ck] = cv
+    }
+  }
+  return out
+}
+
 export function computeDetailContentHash(
   fields?: Record<string, string>,
   body?: string,
+  formFields?: SentinelFormField[],
 ): string {
   const entries = Object.entries(fields || {})
     .map(([k, v]) => [k.trim(), (v || '').replace(/\r\n?/g, '\n').trim()] as const)
     .filter(([k, v]) => k.length > 0 && v.length > 0)
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
   const cleanBody = (body || '').replace(/\r\n?/g, '\n').trim()
-  if (entries.length === 0 && !cleanBody) return ''
-  const serialized = entries.map(([k, v]) => `${k}=${v}`).join('\u001e') + '\u001f' + cleanBody
+  const cleanForms = sanitizeFormFields(formFields)
+  if (entries.length === 0 && !cleanBody && cleanForms.length === 0) return ''
+  const formSig = cleanForms
+    .map((f) => `${f.key}:${f.required ? '1' : '0'}:${f.current_value || ''}:${f.options.join('|')}`)
+    .sort()
+    .join('\u001d')
+  const serialized =
+    entries.map(([k, v]) => `${k}=${v}`).join('\u001e') +
+    '\u001f' +
+    cleanBody +
+    (formSig ? '\u001c' + formSig : '')
   return stableItemHash(serialized)
 }
 
@@ -1335,11 +1424,17 @@ export function serializeActionStep(step: Partial<SentinelActionStep>): Sentinel
     return out
   }
   out.selector = String(step.selector || '').trim()
+  const fieldKey = String(step.field_key || '').trim()
+  if (fieldKey) {
+    out.field_key = fieldKey
+  }
   if (type === 'fill' || type === 'select') {
     const defaultFrom = type === 'select' ? 'static' : 'user_input'
     out.value_from =
-      step.value_from === 'static' || step.value_from === 'user_input' ? step.value_from : defaultFrom
-    if (out.value_from === 'static' || step.static_value) {
+      step.value_from === 'static' || step.value_from === 'user_input' || step.value_from === 'form_field'
+        ? step.value_from
+        : defaultFrom
+    if (out.value_from === 'static' || out.value_from === 'form_field' || step.static_value) {
       out.static_value = String(step.static_value || '')
     }
   }
@@ -1485,6 +1580,8 @@ export function parseExecuteActionPayload(raw: unknown): ParsedExecuteActionResu
   const action = serializeActionTemplate(rawAction as Partial<SentinelActionTemplate> & Record<string, unknown>)
   const userInput = typeof obj.user_input === 'string' ? obj.user_input : ''
   const effectiveInput = userInput.trim() ? userInput : action.default_input || ''
+  const formValues = sanitizeFormValues(obj.form_values)
+  const formFields = sanitizeFormFields(obj.form_fields)
 
   if (action.requires_input && !effectiveInput.trim()) {
     return {
@@ -1503,7 +1600,7 @@ export function parseExecuteActionPayload(raw: unknown): ParsedExecuteActionResu
       }
     }
   } else {
-    const steps = resolveExecutableSteps(action, effectiveInput)
+    const steps = resolveExecutableSteps(action, effectiveInput, formValues, formFields)
     if (steps.length === 0) {
       return {
         ok: false,
@@ -1524,6 +1621,8 @@ export function parseExecuteActionPayload(raw: unknown): ParsedExecuteActionResu
       detail_url: typeof obj.detail_url === 'string' ? obj.detail_url.trim() : undefined,
       action,
       user_input: userInput,
+      ...(Object.keys(formValues).length > 0 ? { form_values: formValues } : {}),
+      ...(formFields.length > 0 ? { form_fields: formFields } : {}),
       auth_redirect_patterns:
         typeof obj.auth_redirect_patterns === 'string' ? obj.auth_redirect_patterns.trim() : undefined,
     },
@@ -1533,10 +1632,82 @@ export function parseExecuteActionPayload(raw: unknown): ParsedExecuteActionResu
 export function resolveExecutableSteps(
   action: SentinelActionTemplate,
   userInput = '',
+  formValues?: Record<string, string>,
+  formFields?: SentinelFormField[],
 ): SentinelActionStep[] {
   const normalized = (action.steps || []).map((s) => serializeActionStep(s))
   const hasFillStep = normalized.some((s) => s.type === 'fill')
   const effectiveVal = userInput.trim() ? userInput : action.default_input || ''
+
+  const cleanValues = sanitizeFormValues(formValues)
+  const cleanFields = sanitizeFormFields(formFields)
+  const valueEntries = Object.entries(cleanValues)
+
+  let steps = [...normalized]
+  if (valueEntries.length > 0) {
+    const fieldByLowerKey = new Map<string, SentinelFormField>()
+    const fieldBySelector = new Map<string, SentinelFormField>()
+    for (const f of cleanFields) {
+      fieldByLowerKey.set(f.key.toLowerCase(), f)
+      if (f.label) fieldByLowerKey.set(f.label.toLowerCase(), f)
+      if (f.selector) fieldBySelector.set(f.selector.trim(), f)
+    }
+    const valueByLowerKey = new Map<string, { key: string; value: string }>()
+    for (const [k, v] of valueEntries) {
+      valueByLowerKey.set(k.toLowerCase(), { key: k, value: v })
+    }
+
+    const consumedLowerKeys = new Set<string>()
+    steps = steps.map((step) => {
+      if (step.type !== 'select') return step
+      const fk = (step.field_key || '').trim().toLowerCase()
+      let hit = fk ? valueByLowerKey.get(fk) : undefined
+      if (!hit && step.selector) {
+        const matchedField = fieldBySelector.get(step.selector.trim())
+        if (matchedField) {
+          hit =
+            valueByLowerKey.get(matchedField.key.toLowerCase()) ||
+            (matchedField.label ? valueByLowerKey.get(matchedField.label.toLowerCase()) : undefined)
+        }
+      }
+      if (!hit && step.selector) {
+        hit = valueByLowerKey.get(step.selector.trim().toLowerCase())
+      }
+      if (!hit) return step
+      consumedLowerKeys.add(hit.key.toLowerCase())
+      return {
+        ...step,
+        field_key: hit.key,
+        value_from: 'form_field',
+        static_value: hit.value,
+        optional: false,
+      }
+    })
+
+    const extraSelectSteps: SentinelActionStep[] = []
+    for (const [k, v] of valueEntries) {
+      const lk = k.toLowerCase()
+      if (consumedLowerKeys.has(lk)) continue
+      const meta = fieldByLowerKey.get(lk)
+      extraSelectSteps.push({
+        type: 'select',
+        selector: meta?.selector || '',
+        field_key: meta?.key || k,
+        value_from: 'form_field',
+        static_value: v,
+        optional: false,
+      })
+    }
+
+    if (extraSelectSteps.length > 0) {
+      const firstClickIdx = steps.findIndex((s) => s.type === 'click')
+      if (firstClickIdx >= 0) {
+        steps = [...steps.slice(0, firstClickIdx), ...extraSelectSteps, ...steps.slice(firstClickIdx)]
+      } else {
+        steps = [...extraSelectSteps, ...steps]
+      }
+    }
+  }
 
   if (!hasFillStep && action.input_selector?.trim() && (action.requires_input || effectiveVal.trim())) {
     return [
@@ -1546,10 +1717,10 @@ export function resolveExecutableSteps(
         value_from: 'user_input',
         optional: !action.requires_input,
       },
-      ...normalized,
+      ...steps,
     ]
   }
-  return normalized
+  return steps
 }
 
 export function collectPreFlightSelectors(steps: SentinelActionStep[]): SentinelActionStep[] {
@@ -1563,30 +1734,36 @@ export type PreFlightValidationResult =
 export function validatePreFlightSelectors(
   steps: SentinelActionStep[],
   selectorExists: (selector: string) => boolean,
+  formFieldLabelExists?: (label: string) => boolean,
 ): PreFlightValidationResult {
   const required = collectPreFlightSelectors(steps)
   for (const step of required) {
     const sel = (step.selector || '').trim()
-    if (!sel) {
-      return {
-        ok: false,
-        error_code: 'selector_not_found',
-        missing_selector: '',
-        error: SELECTOR_NOT_FOUND_ERROR,
+    const fieldKey = (step.field_key || '').trim()
+    let found = false
+    if (sel) {
+      try {
+        found = selectorExists(sel)
+      } catch {
+        found = false
       }
     }
-    let found = false
-    try {
-      found = selectorExists(sel)
-    } catch {
-      found = false
+    if (!found && step.type === 'select' && fieldKey && formFieldLabelExists) {
+      try {
+        found = formFieldLabelExists(fieldKey)
+      } catch {
+        found = false
+      }
     }
     if (!found) {
       return {
         ok: false,
         error_code: 'selector_not_found',
-        missing_selector: sel,
-        error: SELECTOR_NOT_FOUND_ERROR,
+        missing_selector: sel || fieldKey,
+        error:
+          step.type === 'select' && fieldKey
+            ? `未找到下拉框「${fieldKey}」（选择器已变化或页面未渲染完成）`
+            : SELECTOR_NOT_FOUND_ERROR,
       }
     }
   }

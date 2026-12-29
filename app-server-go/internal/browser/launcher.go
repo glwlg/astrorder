@@ -129,8 +129,8 @@ func LaunchBrowserProcess(port int) error {
 		fmt.Sprintf("--user-data-dir=%s", profile),
 		"--no-first-run",
 		"--no-default-browser-check",
+		"--disable-background-mode",
 		"--new-window",
-		"about:blank",
 	}
 
 	if fi, err := os.Stat(extPath); err == nil && fi.IsDir() {
@@ -139,6 +139,7 @@ func LaunchBrowserProcess(port int) error {
 			fmt.Sprintf("--load-extension=%s", extPath),
 		)
 	}
+	args = append(args, "about:blank")
 
 	cmd := exec.Command(exe, args...)
 	// Detach process
@@ -146,6 +147,9 @@ func LaunchBrowserProcess(port int) error {
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("launch edge process: %w", err)
 	}
+	go func() {
+		_ = cmd.Wait()
+	}()
 	return nil
 }
 

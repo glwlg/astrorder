@@ -471,6 +471,9 @@ func (m *SessionManager) ExecuteAction(ctx context.Context, sessionKey, action, 
 		return compactSnapshotMeta("open", snap), snap, nil
 
 	case "tabs":
+		if err := m.EnsureBrowser(ctx); err != nil {
+			return nil, nil, err
+		}
 		tabs, err := m.ListTabs(ctx, sessionKey)
 		if err != nil {
 			return nil, nil, err
@@ -479,12 +482,16 @@ func (m *SessionManager) ExecuteAction(ctx context.Context, sessionKey, action, 
 		if unowned == nil {
 			unowned = []Tab{}
 		}
+		ownedTabs := tabs.Tabs
+		if ownedTabs == nil {
+			ownedTabs = []Tab{}
+		}
 		return map[string]any{
 			"ok":               true,
 			"action":           "tabs",
 			"session_key":      tabs.SessionKey,
 			"active_target_id": tabs.ActiveTargetID,
-			"tabs":             tabs.Tabs,
+			"tabs":             ownedTabs,
 			"unowned_tabs":     unowned,
 		}, nil, nil
 
@@ -605,6 +612,13 @@ func (m *SessionManager) ExecuteAction(ctx context.Context, sessionKey, action, 
 		}
 		if errMsg, _ := res["error"].(string); errMsg != "" {
 			return nil, nil, errors.New(errMsg)
+		}
+		rawURL, _ := res["url"].(string)
+		rawTitle, _ := res["title"].(string)
+		cfg := m.GetRedactionConfig(ctx)
+		if cfg.Enabled {
+			summary := RedactSnapshotPayload(m.redactor, sessionKey, res, cfg, m.collectVaultSecrets())
+			m.recordAndPublishRedaction(ctx, sessionKey, "browser.snapshot", "snapshot", rawURL, rawTitle, summary)
 		}
 		res["ok"] = true
 		res["action"] = "snapshot"

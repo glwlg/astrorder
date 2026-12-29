@@ -117,12 +117,24 @@ export interface WatchRule {
   updatedAt: string
 }
 
+export interface SentinelFormField {
+  key: string
+  label?: string
+  kind?: 'select'
+  selector?: string
+  options: string[]
+  current_value?: string
+  required?: boolean
+  placeholder?: string
+}
+
 export type SentinelActionStepType = 'fill' | 'click' | 'select' | 'wait'
 
 export interface SentinelActionStep {
   type: SentinelActionStepType
   selector?: string
-  value_from?: 'user_input' | 'static'
+  field_key?: string
+  value_from?: 'user_input' | 'static' | 'form_field'
   static_value?: string
   ms?: number
   optional?: boolean
@@ -279,6 +291,7 @@ export interface IngestItemPayload {
   subtype_id: string
   subtype_name: string
   detail_fields: Record<string, string>
+  form_fields?: SentinelFormField[]
   detail_body: string
   detail_diagnostic?: string
   screenshot_base64?: string
@@ -293,6 +306,8 @@ export interface ExecuteActionPayload {
   detail_url?: string
   action: SentinelActionTemplate
   user_input?: string
+  form_values?: Record<string, string>
+  form_fields?: SentinelFormField[]
   auth_redirect_patterns?: string
 }
 

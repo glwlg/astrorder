@@ -185,12 +185,26 @@ type ActionSpec struct {
 
 // ActionStep describes a single DOM automation step inside a SentinelActionTemplate.
 type ActionStep struct {
-	Type        string `json:"type"` // fill | click | wait
+	Type        string `json:"type"` // fill | select | click | wait
 	Selector    string `json:"selector,omitempty"`
-	ValueFrom   string `json:"value_from,omitempty"` // user_input | static
+	FieldKey    string `json:"field_key,omitempty"`
+	ValueFrom   string `json:"value_from,omitempty"` // user_input | static | form_field
 	StaticValue string `json:"static_value,omitempty"`
 	MS          int    `json:"ms,omitempty"`
 	Optional    bool   `json:"optional,omitempty"`
+}
+
+// SentinelFormField describes an editable interactive form control (e.g., OA dropdown)
+// discovered on a detail page so Noosphere users and Agents can pick a value before acting.
+type SentinelFormField struct {
+	Key          string   `json:"key"`
+	Label        string   `json:"label,omitempty"`
+	Kind         string   `json:"kind,omitempty"` // select
+	Selector     string   `json:"selector,omitempty"`
+	Options      []string `json:"options,omitempty"`
+	CurrentValue string   `json:"current_value,omitempty"`
+	Required     bool     `json:"required,omitempty"`
+	Placeholder  string   `json:"placeholder,omitempty"`
 }
 
 // ActionAPIReplay describes an authenticated API replay action executed from the extension context.
@@ -286,6 +300,7 @@ type IngestItemDetail struct {
 	SubtypeID        string                   `json:"subtype_id,omitempty"`
 	SubtypeName      string                   `json:"subtype_name,omitempty"`
 	DetailFields     map[string]string        `json:"detail_fields,omitempty"`
+	FormFields       []SentinelFormField      `json:"form_fields,omitempty"`
 	DetailBody       string                   `json:"detail_body,omitempty"`
 	DetailDiagnostic string                   `json:"detail_diagnostic,omitempty"`
 	ScreenshotBase64 string                   `json:"screenshot_base64,omitempty"`

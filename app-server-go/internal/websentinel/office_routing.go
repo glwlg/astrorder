@@ -125,9 +125,9 @@ func (s *Service) maybeRouteToOfficeHub(ctx context.Context, req IngestEventRequ
 			lines = append(lines, "新增条目：\n- "+strings.Join(rec.Diff.AddedItems, "\n- "))
 		}
 		if cfg.Silent {
-			lines = append(lines, "\n请对该事件做自动分诊；如需纳入个人待办，请直接调用 `astrorder-agent todos create` 静默写入待办并附上来源说明，尽量简洁处理避免打扰。")
+			lines = append(lines, "\n请对该事件做自动分诊；如需纳入个人待办，请直接调用 `aoa todos create` 静默写入待办并附上来源说明，尽量简洁处理避免打扰。")
 		} else {
-			lines = append(lines, "\n请对该事件做自动分诊，汇总优先处理建议并按需调用 `astrorder-agent todos create` 建待办。")
+			lines = append(lines, "\n请对该事件做自动分诊，汇总优先处理建议并按需调用 `aoa todos create` 建待办。")
 		}
 		prompt = strings.Join(lines, "\n")
 	}

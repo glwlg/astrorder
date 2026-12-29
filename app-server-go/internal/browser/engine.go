@@ -315,7 +315,7 @@ func (m *SessionManager) RunExternalBrowserTask(ctx context.Context, req Browser
 	if err != nil {
 		return nil, err
 	}
-	snap, err = m.CaptureScreenshot(ctx, req.SessionKey, true, target)
+	snap, err = m.CaptureRedactedScreenshot(ctx, req.SessionKey, true, target, "browser.run")
 	if err != nil {
 		return nil, err
 	}
@@ -329,7 +329,7 @@ func (m *SessionManager) RunExternalBrowserTask(ctx context.Context, req Browser
 		OK: result.OK, Status: result.Status, BrowserSession: target, Resumed: resumed, Adopted: adopted,
 		URL: content.URL, Title: content.Title, VisibleText: content.Text, Answer: result.Answer, ConsoleErrors: errorsList,
 		Steps: result.Steps, ElapsedMS: time.Since(start).Milliseconds(), ScreenshotRevision: snap.Revision,
-		SessionKey: req.SessionKey,
+		SessionKey: req.SessionKey, Redaction: snap.Redaction,
 	}
 	if req.IncludeScreenshot {
 		response.Screenshot, response.MimeType = snap.Screenshot, snap.MimeType

@@ -13,11 +13,11 @@
 
 当「网页哨兵」Chrome / Edge 扩展在线时，可直接通过星序 Agent CLI 遥控用户已登录的真实浏览器（复用真实 Cookie/内网态，严禁绕过验证码或安全验证）：
 
-1. `astrorder-agent ext call web-sentinel status` / `list_tabs`
-2. `astrorder-agent ext call web-sentinel sniff_tab --json '{"tab_id": 123}'`
-3. `astrorder-agent ext call web-sentinel remote_scrape --json '{"goal":"抓取前5页商品标题、价格、销量和店铺","max_pages":5,"auto_clean":true,"track_price":true}'`
-4. `astrorder-agent ext call web-sentinel recent_events --json '{"limit":20}'`
-5. `astrorder-agent ext call web-sentinel price_history --json '{"query":"显卡"}'`
+1. `aoa ext call web-sentinel status` / `list_tabs`
+2. `aoa ext call web-sentinel sniff_tab --json '{"tab_id": 123}'`
+3. `aoa ext call web-sentinel remote_scrape --json '{"goal":"抓取前5页商品标题、价格、销量和店铺","max_pages":5,"auto_clean":true,"track_price":true}'`
+4. `aoa ext call web-sentinel recent_events --json '{"limit":20}'`
+5. `aoa ext call web-sentinel price_history --json '{"query":"显卡"}'`
 
 ## 工作目录与交付规范
 
