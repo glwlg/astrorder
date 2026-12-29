@@ -24,22 +24,30 @@ import (
 const iosSnapDir = "/home/luwei/.gemini/antigravity-cli/brain/3585f94c-84bd-49ef-8cab-8ae9a602189d/snapshots"
 
 type mobileMockBackend struct {
-	mu                 sync.Mutex
-	server             *httptest.Server
-	commands           []api.CommandPayload
-	modelSwitches      []map[string]string
-	reasoningSwitches  []map[string]string
-	resolvedProposals  []map[string]any
-	preflightActions   []map[string]any
-	createdTodos       []api.OfficeTodoItem
-	patchedTodos       []string
-	toggledMeetActions []string
-	switchedAccounts   []string
+	mu                   sync.Mutex
+	server               *httptest.Server
+	commands             []api.CommandPayload
+	modelSwitches        []map[string]string
+	reasoningSwitches    []map[string]string
+	approvalModes        map[string]string
+	approvalModeSwitches []map[string]string
+	approvalModeSetErr   string
+	createdSessions      []api.CreateSessionRequest
+	resolvedProposals    []map[string]any
+	preflightActions     []map[string]any
+	createdTodos         []api.OfficeTodoItem
+	patchedTodos         []string
+	toggledMeetActions   []string
+	switchedAccounts     []string
 }
 
 func newMobileMockBackend(t *testing.T) *mobileMockBackend {
 	t.Helper()
-	b := &mobileMockBackend{}
+	b := &mobileMockBackend{
+		approvalModes: map[string]string{
+			"sess-ios-1": "manual",
+		},
+	}
 
 	mux := http.NewServeMux()
 	writeJSON := func(w http.ResponseWriter, v any) {
@@ -84,9 +92,64 @@ func newMobileMockBackend(t *testing.T) *mobileMockBackend {
 		})
 	})
 
+	mux.HandleFunc("/api/v1/sessions", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			var req api.CreateSessionRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			b.mu.Lock()
+			b.createdSessions = append(b.createdSessions, req)
+			idx := len(b.createdSessions)
+			b.mu.Unlock()
+			title := strings.TrimSpace(req.Title)
+			if title == "" {
+				title = "新建会话"
+			}
+			writeJSON(w, api.Session{
+				ID:          "sess-created-" + string(rune('0'+idx)),
+				AgentID:     req.AgentID,
+				Title:       title,
+				Workspace:   req.Workspace,
+				ProjectID:   req.ProjectID,
+				ProjectName: req.ProjectName,
+				Status:      "idle",
+				UpdatedAt:   time.Now().UTC().Format(time.RFC3339),
+			})
+			return
+		}
+		writeJSON(w, map[string]any{"items": []api.Session{}})
+	})
+
 	mux.HandleFunc("/api/v1/sessions/", func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
+		sid := strings.TrimPrefix(path, "/api/v1/sessions/")
+		if slash := strings.IndexByte(sid, '/'); slash >= 0 {
+			sid = sid[:slash]
+		}
 		switch {
+		case strings.HasSuffix(path, "/approval-mode") && r.Method == http.MethodGet:
+			b.mu.Lock()
+			mode := b.approvalModes[sid]
+			if mode == "" {
+				mode = "auto"
+			}
+			b.mu.Unlock()
+			writeJSON(w, map[string]any{"mode": mode})
+		case strings.HasSuffix(path, "/approval-mode") && r.Method == http.MethodPost:
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			b.mu.Lock()
+			errMsg := b.approvalModeSetErr
+			if errMsg == "" {
+				body["session_id"] = sid
+				b.approvalModeSwitches = append(b.approvalModeSwitches, body)
+				b.approvalModes[sid] = body["mode"]
+			}
+			b.mu.Unlock()
+			if errMsg != "" {
+				http.Error(w, `{"detail":"`+errMsg+`"}`, http.StatusBadGateway)
+				return
+			}
+			writeJSON(w, map[string]any{"mode": body["mode"]})
 		case strings.HasSuffix(path, "/model") && r.Method == http.MethodPost:
 			var body map[string]string
 			_ = json.NewDecoder(r.Body).Decode(&body)
@@ -117,6 +180,24 @@ func newMobileMockBackend(t *testing.T) *mobileMockBackend {
 							Text:      "这是通过下拉加载出来的更早历史消息",
 							CreatedAt: "2026-12-28T20:10:00Z",
 						},
+					},
+					"next_cursor": "",
+				})
+				return
+			}
+			switch sid {
+			case "sess-noo-work":
+				writeJSON(w, map[string]any{
+					"items": []api.Message{
+						{ID: "nw-1", AgentID: "agy-local", SessionID: "sess-noo-work", Role: "assistant", Kind: "message", Text: "这里是工作域的识海常驻会话。"},
+					},
+					"next_cursor": "",
+				})
+				return
+			case "sess-noo-life":
+				writeJSON(w, map[string]any{
+					"items": []api.Message{
+						{ID: "nl-1", AgentID: "agy-local", SessionID: "sess-noo-life", Role: "assistant", Kind: "message", Text: "这里是生活域的识海常驻会话。"},
 					},
 					"next_cursor": "",
 				})
@@ -176,6 +257,30 @@ func newMobileMockBackend(t *testing.T) *mobileMockBackend {
 
 	mux.HandleFunc("/api/v1/noosphere/overview", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, sampleNoosphereOverview())
+	})
+
+	mux.HandleFunc("/api/v1/concierge/state", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, api.ConciergeLiveState{
+			AvatarState:       "idle",
+			BoundMode:         true,
+			ActiveRealmID:     "work",
+			StewardSessionKey: "agy-local::sess-noo-work",
+			RealmSessionKeys: map[string]string{
+				"work": "agy-local::sess-noo-work",
+				"life": "agy-local::sess-noo-life",
+			},
+			Settings: map[string]any{
+				"bound_agent_id": "agy-local",
+			},
+		})
+	})
+
+	mux.HandleFunc("/api/v1/concierge/settings", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, api.ConciergeLiveState{
+			AvatarState:   "idle",
+			BoundMode:     true,
+			ActiveRealmID: "invest",
+		})
 	})
 
 	mux.HandleFunc("/api/v1/noosphere/proposals/resolve", func(w http.ResponseWriter, r *http.Request) {
@@ -1315,4 +1420,338 @@ func TestMobileBothOverflowMenusAndSessionDetailSheets(t *testing.T) {
 	waitUntil(t, tt, 2*time.Second, func() bool {
 		return tt.HasText("ios_parity") && tt.HasText("menus-1to1-ready")
 	})
+}
+
+func TestMobileSessionApprovalModeSelectorAndReadOnlyGuard(t *testing.T) {
+	backend := newMobileMockBackend(t)
+	app, st := makeSeededMobileApp(t, backend)
+	tt := newIPhone15ProTester(app)
+
+	// 1. Open Model & Permission sheet via the sub-bar permission pill -> fetches GET /approval-mode ("manual")
+	fingerTap(t, tt, "会话权限：未读取")
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		return tt.HasText("会话权限") && tt.HasText("请求批准") && tt.HasText("帮我批准") && tt.HasText("完全访问权限") && app.cachedSnap.ApprovalMode == "manual"
+	})
+	saveIOSSnapshot(t, tt, "ios_11_approval_model_sheet.png")
+
+	// 2. Tap "完全访问权限" -> calls POST /api/v1/sessions/sess-ios-1/approval-mode with mode="full_access"
+	fingerTap(t, tt, "完全访问权限")
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		backend.mu.Lock()
+		defer backend.mu.Unlock()
+		for _, sw := range backend.approvalModeSwitches {
+			if sw["session_id"] == "sess-ios-1" && sw["agent_id"] == "agy-local" && sw["mode"] == "full_access" {
+				return true
+			}
+		}
+		return false
+	})
+	var curMode string
+	st.Read(func(s *state.State) {
+		curMode = s.Composer.ApprovalMode
+	})
+	if curMode != "full_access" {
+		t.Fatalf("expected composer approval mode=full_access, got %q", curMode)
+	}
+	if !tt.HasText("完全访问") {
+		t.Fatalf("expected sub-bar pill updated to 完全访问, texts=%v", tt.Texts())
+	}
+
+	// 3. Switch to "帮我批准" ("auto")
+	fingerTap(t, tt, "帮我批准")
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		backend.mu.Lock()
+		defer backend.mu.Unlock()
+		return backend.approvalModes["sess-ios-1"] == "auto"
+	})
+	tt.Frame()
+	if app.cachedSnap.ApprovalMode != "auto" {
+		t.Fatalf("expected cached approval mode=auto, got %q", app.cachedSnap.ApprovalMode)
+	}
+
+	// 4. Simulate backend error on POST /approval-mode -> verify optimistic update rolls back to "auto"
+	backend.mu.Lock()
+	backend.approvalModeSetErr = "runtime busy"
+	backend.mu.Unlock()
+	fingerTap(t, tt, "请求批准")
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		return !app.cachedSnap.ApprovalModeSaving && app.cachedSnap.ApprovalMode == "auto"
+	})
+	backend.mu.Lock()
+	backend.approvalModeSetErr = ""
+	backend.mu.Unlock()
+
+	// 5. Mark session read-only -> verify "只读会话" badge appears and taps do NOT mutate backend
+	st.Update(func(s *state.State) {
+		sess := s.Sessions[s.ActiveSessionKey]
+		sess.ControlState = "read_only"
+		s.Sessions[s.ActiveSessionKey] = sess
+	})
+	tt.Frame()
+	if !tt.HasText("只读会话") {
+		t.Fatalf("expected 只读会话 badge for read-only session, texts=%v", tt.Texts())
+	}
+	backend.mu.Lock()
+	beforeCount := len(backend.approvalModeSwitches)
+	backend.mu.Unlock()
+	fingerTap(t, tt, "完全访问权限")
+	time.Sleep(80 * time.Millisecond)
+	tt.Frame()
+	backend.mu.Lock()
+	afterCount := len(backend.approvalModeSwitches)
+	backend.mu.Unlock()
+	if afterCount != beforeCount {
+		t.Fatalf("expected read-only session to block approval mode POST, before=%d after=%d", beforeCount, afterCount)
+	}
+}
+
+func TestMobileNewSessionForAnyProjectWithoutPreOpening(t *testing.T) {
+	backend := newMobileMockBackend(t)
+	app, st := makeSeededMobileApp(t, backend)
+
+	// Add a workspace-inferred project ("edge-gateway") that is NOT in st.Projects catalog,
+	// only present via a historical session — matching real Astrorder workspaces!
+	st.Update(func(s *state.State) {
+		eg := api.Session{
+			ID:        "sess-eg-1",
+			AgentID:   "agy-local",
+			Title:     "网关限流配置",
+			Workspace: "/workspace/edge-gateway",
+			Status:    "idle",
+			UpdatedAt: time.Now().UTC().Add(-20 * time.Minute).Format(time.RFC3339),
+		}
+		s.Sessions[eg.Key()] = eg
+	})
+
+	tt := newIPhone15ProTester(app)
+
+	// Active session is currently sess-ios-1 (astrorder / agy-local).
+	// Scenario A: Open drawer and tap '+' directly on project "infra-ops" WITHOUT opening any infra-ops session!
+	app.OpenDrawer()
+	tt.Frame()
+	tt.Frame()
+	fingerTap(t, tt, "在 infra-ops 中新建会话")
+	tt.Frame()
+	if app.activeSessionSheet != "new-session" {
+		t.Fatalf("expected new-session sheet open, got %q", app.activeSessionSheet)
+	}
+	if app.newSessProjectID != "proj-infra" || app.newSessWorkspace != "/workspace/infra-ops" {
+		t.Fatalf("expected infra-ops pre-selected, got projectID=%q ws=%q", app.newSessProjectID, app.newSessWorkspace)
+	}
+	if app.newSessAgentID != "codex-ssh" {
+		t.Fatalf("expected compatible agent codex-ssh auto-selected for infra-ops, got %q", app.newSessAgentID)
+	}
+
+	// Pick initial permission "完全访问" and tap "创建会话"
+	fingerTap(t, tt, "初始权限 完全访问")
+	fingerTap(t, tt, "创建会话")
+
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		return st.ActiveSessionID() == "sess-created-1"
+	})
+	backend.mu.Lock()
+	if len(backend.createdSessions) != 1 {
+		backend.mu.Unlock()
+		t.Fatalf("expected 1 created session, got %d", len(backend.createdSessions))
+	}
+	req1 := backend.createdSessions[0]
+	swCount := len(backend.approvalModeSwitches)
+	var sw1 map[string]string
+	if swCount > 0 {
+		sw1 = backend.approvalModeSwitches[swCount-1]
+	}
+	backend.mu.Unlock()
+	if req1.ProjectID != "proj-infra" || req1.ProjectName != "infra-ops" || req1.Workspace != "/workspace/infra-ops" || req1.AgentID != "codex-ssh" {
+		t.Fatalf("unexpected CreateSessionRequest for infra-ops: %+v", req1)
+	}
+	if sw1["session_id"] != "sess-created-1" || sw1["mode"] != "full_access" {
+		t.Fatalf("expected initial approval mode full_access applied to new session, got %+v", sw1)
+	}
+
+	// Scenario B: Now active session is in infra-ops (codex-ssh). Tap global top-bar '+' ("新建会话"),
+	// pick workspace-inferred project "edge-gateway" directly in the sheet WITHOUT opening it first!
+	fingerTap(t, tt, "新建会话")
+	tt.Frame()
+	if app.activeSessionSheet != "new-session" {
+		t.Fatalf("expected global '+' to open new-session sheet, got %q", app.activeSessionSheet)
+	}
+	saveIOSSnapshot(t, tt, "ios_12_new_session_sheet.png")
+
+	fingerTap(t, tt, "选择项目 edge-gateway")
+	tt.Frame()
+	if app.newSessWorkspace != "/workspace/edge-gateway" || app.newSessProjectName != "edge-gateway" {
+		t.Fatalf("expected edge-gateway selected, got name=%q ws=%q", app.newSessProjectName, app.newSessWorkspace)
+	}
+	if app.newSessAgentID != "agy-local" {
+		t.Fatalf("expected local agent agy-local auto-selected for edge-gateway, got %q", app.newSessAgentID)
+	}
+	app.newSessTitle = "网关熔断排查"
+	tt.Frame()
+	fingerTap(t, tt, "创建会话")
+
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		return st.ActiveSessionID() == "sess-created-2"
+	})
+	backend.mu.Lock()
+	req2 := backend.createdSessions[1]
+	backend.mu.Unlock()
+	if req2.ProjectName != "edge-gateway" || req2.Workspace != "/workspace/edge-gateway" || req2.AgentID != "agy-local" || req2.Title != "网关熔断排查" {
+		t.Fatalf("unexpected CreateSessionRequest for edge-gateway: %+v", req2)
+	}
+	if req2.ProjectID != "" {
+		t.Fatalf("workspace-inferred project should not leak previous project_id, got %q", req2.ProjectID)
+	}
+
+	// Scenario C: Creating a session when NO active session is open at all!
+	st.Update(func(s *state.State) {
+		s.ActiveSessionKey = ""
+	})
+	tt.Frame()
+	fingerTap(t, tt, "新建会话")
+	tt.Frame()
+	fingerTap(t, tt, "选择项目 astrorder")
+	tt.Frame()
+	fingerTap(t, tt, "创建会话")
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		return st.ActiveSessionID() == "sess-created-3"
+	})
+	backend.mu.Lock()
+	req3 := backend.createdSessions[2]
+	backend.mu.Unlock()
+	if req3.ProjectID != "proj-astrorder" || req3.Workspace != "/workspace/astrorder" || req3.AgentID != "agy-local" {
+		t.Fatalf("unexpected CreateSessionRequest with no active session: %+v", req3)
+	}
+}
+
+func TestMobileAppsNavGridNoosphereRealmsAndAvatar(t *testing.T) {
+	backend := newMobileMockBackend(t)
+	app, st := makeSeededMobileApp(t, backend)
+
+	// Seed two managed Noosphere realm sessions (work & life) + Glance realms
+	st.Update(func(s *state.State) {
+		workSess := api.Session{
+			ID:          "sess-noo-work",
+			AgentID:     "agy-local",
+			Title:       "工作识海管家",
+			Workspace:   "/data/noosphere-realms/work",
+			ProjectName: "识海 · 工作",
+			Status:      "idle",
+			UpdatedAt:   time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339),
+		}
+		lifeSess := api.Session{
+			ID:          "sess-noo-life",
+			AgentID:     "agy-local",
+			Title:       "生活识海管家",
+			Workspace:   "/data/noosphere-realms/life",
+			ProjectName: "识海 · 生活",
+			Status:      "idle",
+			UpdatedAt:   time.Now().UTC().Add(-5 * time.Minute).Format(time.RFC3339),
+		}
+		s.Sessions[workSess.Key()] = workSess
+		s.Sessions[lifeSess.Key()] = lifeSess
+		s.Messages[workSess.Key()] = []api.Message{
+			{ID: "nw-1", AgentID: "agy-local", SessionID: "sess-noo-work", Role: "assistant", Kind: "message", Text: "这里是工作域的识海常驻会话。"},
+		}
+		s.MessagesLoaded[workSess.Key()] = true
+		s.Messages[lifeSess.Key()] = []api.Message{
+			{ID: "nl-1", AgentID: "agy-local", SessionID: "sess-noo-life", Role: "assistant", Kind: "message", Text: "这里是生活域的识海常驻会话。"},
+		}
+		s.MessagesLoaded[lifeSess.Key()] = true
+		s.Noosphere.Glance.Realms = []api.NoosphereRealm{
+			{ID: "work", Slug: "work", Name: "工作", ManagedWorkspace: "/data/noosphere-realms/work"},
+			{ID: "life", Slug: "life", Name: "生活", ManagedWorkspace: "/data/noosphere-realms/life"},
+			{ID: "invest", Slug: "invest", Name: "个人投资", ManagedWorkspace: "/data/noosphere-realms/invest"},
+		}
+	})
+
+	tt := newIPhone15ProTester(app)
+
+	// 1. Open 工作台导航 -> verify ALL expanded workspace + plugin entries render
+	fingerTap(t, tt, "工作台导航")
+	tt.Frame()
+	for _, want := range []string{
+		"对话", "识海对话", "识海", "识海化身", "待办", "会议", "复盘",
+		"群聊", "Bot 工作室", "成长雷达", "用量统计", "账号与配额",
+		"备份同步", "消息通道", "网页哨兵", "Colab 算力", "工位大厅",
+		"功能与插件", "应用设置",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected workspace nav tile %q, texts=%v", want, tt.Texts())
+		}
+	}
+	saveIOSSnapshot(t, tt, "ios_13_apps_nav_grid.png")
+
+	// 2. Open on-demand WebView page ("复盘") and return cleanly
+	fingerTap(t, tt, "复盘")
+	tt.Frame()
+	if !app.WebOverlayOpen() || app.WebOverlayID() != "digest" {
+		t.Fatalf("expected digest web overlay open, open=%v id=%q", app.WebOverlayOpen(), app.WebOverlayID())
+	}
+	if !strings.Contains(app.WebOverlayURL(), "/digest") || !strings.Contains(app.WebOverlayURL(), "embed=1") {
+		t.Fatalf("expected /digest?embed=1 URL, got %q", app.WebOverlayURL())
+	}
+	fingerTap(t, tt, "返回")
+	tt.Frame()
+	if app.WebOverlayOpen() {
+		t.Fatalf("expected web overlay closed after tapping 返回")
+	}
+
+	// 3. Enter 识海对话 -> verify Realm switcher strip ("全部", "工作", "生活", "个人投资"), "化身", "+ 新对话"
+	fingerTap(t, tt, "工作台导航")
+	tt.Frame()
+	fingerTap(t, tt, "识海对话")
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		return st.ActiveSessionID() == "sess-noo-work" && tt.HasText("这里是工作域的识海常驻会话。")
+	})
+	for _, want := range []string{"全部", "工作", "生活", "个人投资", "化身", "新对话"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected Noosphere chat realm bar item %q, texts=%v", want, tt.Texts())
+		}
+	}
+	saveIOSSnapshot(t, tt, "ios_14_noosphere_chat_realms.png")
+
+	// Switch to 生活 realm directly from the 识海会话 realm strip!
+	fingerTap(t, tt, "识海域 生活")
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		return st.ActiveSessionID() == "sess-noo-life" && tt.HasText("识海 · 生活") && tt.HasText("这里是生活域的识海常驻会话。")
+	})
+
+	// Open 新建识海对话 sheet -> choose 个人投资 realm + 帮我批准 -> create!
+	fingerTap(t, tt, "新建识海对话")
+	tt.Frame()
+	if app.activeSessionSheet != "new-noosphere-session" {
+		t.Fatalf("expected new-noosphere-session sheet, got %q", app.activeSessionSheet)
+	}
+	fingerTap(t, tt, "选择域 个人投资")
+	fingerTap(t, tt, "识海初始权限 帮我批准")
+	fingerTap(t, tt, "开启识海新对话")
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		return st.ActiveSessionID() == "sess-created-1"
+	})
+	backend.mu.Lock()
+	if len(backend.createdSessions) != 1 {
+		backend.mu.Unlock()
+		t.Fatalf("expected 1 created noosphere session, got %d", len(backend.createdSessions))
+	}
+	nReq := backend.createdSessions[0]
+	backend.mu.Unlock()
+	if nReq.NoosphereRealmID != "invest" || nReq.ProjectName != "识海 · 个人投资" {
+		t.Fatalf("unexpected Noosphere CreateSessionRequest: %+v", nReq)
+	}
+
+	// 4. Launch fullscreen 识海化身 from 识海会话 bar & verify self-collapse via WebHost close hook!
+	fingerTap(t, tt, "识海化身")
+	tt.Frame()
+	if !app.WebOverlayOpen() || app.WebOverlayID() != "noosphere-avatar" {
+		t.Fatalf("expected fullscreen noosphere-avatar open, open=%v id=%q", app.WebOverlayOpen(), app.WebOverlayID())
+	}
+	avURL := app.WebOverlayURL()
+	if !strings.Contains(avURL, "/noosphere/voice") || !strings.Contains(avURL, "fullscreen=1") || !strings.Contains(avURL, "realm=invest") {
+		t.Fatalf("unexpected avatar URL: %q", avURL)
+	}
+	app.webHost.TriggerCloseRequest()
+	tt.Frame()
+	if app.WebOverlayOpen() {
+		t.Fatalf("expected noosphere-avatar to self-collapse on TriggerCloseRequest")
+	}
 }

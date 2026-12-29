@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 
 	"astrorder.dev/mygo/internal/api"
+	"astrorder.dev/mygo/internal/bridge"
 	"astrorder.dev/mygo/internal/features/lightbox"
 	"astrorder.dev/mygo/internal/features/shareinbox"
 	"astrorder.dev/mygo/internal/state"
@@ -27,6 +28,7 @@ type MobileApp struct {
 	client     *api.Client
 	shareModal *shareinbox.Modal
 	lightbox   *lightbox.Overlay
+	webHost    *bridge.WebHost
 
 	mu              sync.RWMutex
 	win             *mygo.Window
@@ -119,6 +121,52 @@ type MobileApp struct {
 	loadingOlderCursor string
 
 	// Global & session detail sheet async caches (guarded by mu)
+	approvalModeKey     string
+	approvalModeLoaded  bool
+	approvalModeLoading bool
+	approvalModeSaving  bool
+	approvalModeErr     string
+	approvalModeRev     uint64
+
+	// New Session sheet state (UI-thread + submitting state guarded by mu)
+	newSessProjectKey     string // project group Key, or "__custom__" for manual workspace
+	newSessProjectID      string
+	newSessProjectName    string
+	newSessWorkspace      string
+	newSessWorkspaceEdit  bool
+	newSessProjPickerOpen bool
+	newSessConnID         string
+	newSessAgentID       string
+	newSessTitle         string
+	newSessApprovalMode  string // "" (default) | "manual" | "auto" | "full_access"
+	newSessSearch        string
+	newSessBusy          bool
+	newSessErr           string
+	newSessRev           uint64
+
+	// New Noosphere Realm Session sheet state
+	nooNewRealmID      string
+	nooNewAgentID      string
+	nooNewApprovalMode string
+	nooNewBusy         bool
+	nooNewErr          string
+
+	// On-demand WKWebView overlay state (fullscreen 识海化身 + low-frequency Web/Plugin pages, guarded by mu)
+	webOverlayOpen       bool
+	webOverlayFullscreen bool
+	webOverlayID         string
+	webOverlayTitle      string
+	webOverlayRelPath    string
+	webOverlayExtra      map[string]string
+	webOverlayURL        string
+	webOverlayRev        uint64
+
+	// Pending UI actions dispatched safely from background goroutines / WKWebView callbacks onto UI thread (guarded by mu)
+	pendingSelectAgentID   string
+	pendingSelectSessionID string
+	pendingCloseWebOverlay bool
+	pendingSwitchTab       string
+
 	swarmSessionKey    string
 	swarmLoading       bool
 	swarmDetail        *api.SessionSwarmDetail
@@ -222,19 +270,22 @@ type mobileSnapCacheKey struct {
 	oledDark             bool
 	notificationsEnabled bool
 	inboxRev             uint64
+	approvalModeRev      uint64
+	newSessRev           uint64
+	webOverlayRev        uint64
 }
 
 type mobileSnap struct {
 	StoreVersion         uint64
 	Dark                 bool
-	Connected         bool
-	ConnectionError   string
-	RouteKind         string
-	ActiveTab         string
-	MoreSubPage       string
-	ActiveSessionKey  string
-	Session           api.Session
-	HasSession        bool
+	Connected            bool
+	ConnectionError      string
+	RouteKind            string
+	ActiveTab            string
+	MoreSubPage          string
+	ActiveSessionKey     string
+	Session              api.Session
+	HasSession           bool
 	ProjectName          string
 	ProjectID            string
 	Agent                api.Agent
@@ -256,18 +307,26 @@ type mobileSnap struct {
 	OledDark             bool
 	ThemeMode            string
 	NotificationsEnabled bool
-	Usage             api.SessionUsage
-	Composer          state.ComposerState
-	NoosphereGlance   api.NoosphereGlance
-	NoosphereOverview *api.NoosphereOverview
-	LightboxOpen      bool
-	Toasts            []state.Toast
-	SafeTop           float32
-	SafeBottom        float32
-	SafeLeft          float32
-	SafeRight         float32
-	ViewportW         float32
-	ViewportH         float32
+	Usage                api.SessionUsage
+	Composer             state.ComposerState
+	ApprovalMode         string
+	ApprovalModeLoaded   bool
+	ApprovalModeLoading  bool
+	ApprovalModeSaving   bool
+	ApprovalModeErr      string
+	NoosphereGlance        api.NoosphereGlance
+	NoosphereOverview      *api.NoosphereOverview
+	NoosphereConcierge     *api.ConciergeLiveState
+	NoosphereChatActive    bool
+	NoosphereActiveRealmID string
+	LightboxOpen           bool
+	Toasts               []state.Toast
+	SafeTop              float32
+	SafeBottom           float32
+	SafeLeft             float32
+	SafeRight            float32
+	ViewportW            float32
+	ViewportH            float32
 }
 
 // NewMobileApp constructs an initialized MobileApp bound to store, client, and cfg.
@@ -311,6 +370,21 @@ func NewMobileApp(store *state.Store, client *api.Client, cfg ServerConfig) *Mob
 		attUploads:             make(map[string]*mobPendingUpload),
 	}
 	app.lightbox = lightbox.New(store, client)
+	app.webHost = bridge.NewWebHost()
+	app.syncWebHostAuth(firstNonEmpty(norm.ActiveURL, norm.LANURL, norm.WANURL), norm.Token)
+	app.webHost.SetOnCloseRequest(func() {
+		app.mu.Lock()
+		app.pendingCloseWebOverlay = true
+		app.mu.Unlock()
+		app.Invalidate()
+	})
+	app.webHost.SetOnOpenNoosphere(func(_ string) {
+		app.mu.Lock()
+		app.pendingCloseWebOverlay = true
+		app.pendingSwitchTab = TabNoosphere
+		app.mu.Unlock()
+		app.Invalidate()
+	})
 	app.shareModal = shareinbox.NewModal(store, client, shareinbox.Callbacks{
 		OnOpenSession: func(agentID, sessionID string) {
 			app.SelectSession(agentID, sessionID)
@@ -395,6 +469,9 @@ func (m *MobileApp) AttachWindow(win *mygo.Window) {
 	m.win = win
 	m.mu.Unlock()
 
+	if m.webHost != nil {
+		m.webHost.SetWindow(win)
+	}
 	m.SetInvalidate(win.Invalidate)
 
 	if mygo.App.IsReady() {
@@ -462,6 +539,9 @@ func (m *MobileApp) Stop() {
 	}
 	if m.store != nil {
 		_ = m.store.FlushComposerDrafts()
+	}
+	if m.webHost != nil {
+		m.webHost.Release()
 	}
 	if unsubTheme != nil {
 		unsubTheme()
@@ -551,6 +631,7 @@ func (m *MobileApp) closeAllMenusAndSheets() {
 func (m *MobileApp) hasAnyOverlayOpen() bool {
 	return m.drawerOpen || m.setupOpen || m.modelSheetOpen || m.attachSheetOpen ||
 		m.globalMenuOpen || m.sessionMenuOpen || m.activeSessionSheet != "" ||
+		m.WebOverlayOpen() ||
 		m.cachedSnap.LightboxOpen ||
 		(m.shareModal != nil && m.shareModal.IsOpen())
 }
@@ -564,6 +645,7 @@ func (m *MobileApp) SetTab(tab string) {
 	if norm == TabMore && m.activeTab == TabMore {
 		m.moreSubPage = ""
 	}
+	m.CloseWebOverlay()
 	m.activeTab = norm
 	m.drawerOpen = false
 	m.edgeDragOffset = ui.Point{}
@@ -573,6 +655,7 @@ func (m *MobileApp) SetTab(tab string) {
 
 // OpenDrawer opens the left slide-in Session Drawer.
 func (m *MobileApp) OpenDrawer() {
+	m.CloseWebOverlay()
 	m.drawerOpen = true
 	m.drawerPanelOffset = ui.Point{}
 	m.edgeDragOffset = ui.Point{}
@@ -593,11 +676,22 @@ func (m *MobileApp) CloseDrawer() {
 
 // OpenSetup opens the Server & Smart Route configuration screen.
 func (m *MobileApp) OpenSetup() {
+	m.CloseWebOverlay()
 	m.setupInit = false
 	m.setupOpen = true
 	m.drawerOpen = false
 	m.edgeDragOffset = ui.Point{}
 	m.closeAllMenusAndSheets()
+	m.Invalidate()
+}
+
+// scheduleSelectSession safely queues a session switch from a background goroutine
+// to be executed on the UI thread on the next View() frame (zero UI-state data races).
+func (m *MobileApp) scheduleSelectSession(agentID, sessionID string) {
+	m.mu.Lock()
+	m.pendingSelectAgentID = strings.TrimSpace(agentID)
+	m.pendingSelectSessionID = strings.TrimSpace(sessionID)
+	m.mu.Unlock()
 	m.Invalidate()
 }
 
@@ -659,7 +753,37 @@ func (m *MobileApp) selectSession(agentID, sessionID string) {
 	m.loadingOlderCursor = ""
 	m.loadingOlderMu.Unlock()
 
+	m.mu.Lock()
+	if m.approvalModeKey != key {
+		m.approvalModeKey = key
+		m.approvalModeLoaded = false
+		m.approvalModeLoading = false
+		m.approvalModeSaving = false
+		m.approvalModeErr = ""
+		m.approvalModeRev++
+	}
+	m.mu.Unlock()
+
 	m.store.SetActiveSession(agentID, sessionID)
+	m.store.Update(func(st *state.State) {
+		if sess, ok := st.Sessions[key]; ok {
+			if isNoosphereSession(sess) {
+				wasChatHome := st.Noosphere.ChatHomeActive
+				st.Noosphere.ChatHomeActive = true
+				realms := st.Noosphere.Glance.Realms
+				if len(realms) == 0 && st.Noosphere.Overview != nil {
+					realms = st.Noosphere.Overview.Realms
+				}
+				if !wasChatHome {
+					if inferred := inferNoosphereRealmFromSession(sess, realms); inferred != "" {
+						st.Noosphere.ActiveRealmID = inferred
+					}
+				}
+			} else {
+				st.Noosphere.ChatHomeActive = false
+			}
+		}
+	})
 	marker := api.SessionReadMarker{
 		NoticeKey: noticeKey,
 		Cursor:    cursor,
@@ -705,52 +829,53 @@ func (m *MobileApp) selectSession(agentID, sessionID string) {
 	}()
 }
 
-func (m *MobileApp) createNewSession(projectID string) {
+func (m *MobileApp) createNewSession(targetID string) {
 	cl := m.Client()
 	if cl == nil {
 		m.pushToast("离线模式下无法新建会话", state.ToastWarning)
 		return
 	}
 
+	targetID = strings.TrimSpace(targetID)
 	var req api.CreateSessionRequest
 	m.store.Read(func(st *state.State) {
-		if projectID != "" {
-			for _, pr := range st.Projects {
-				if pr.ID == projectID || pr.ProjectID == projectID {
-					req.ProjectID = pr.ProjectID
-					req.ProjectName = pr.ProjectName
-					req.Workspace = pr.Workspace
-					req.AgentID = pr.AgentID
-					break
+		if targetID != "" {
+			// 1. Direct agent/bot target ID (e.g. from Bot cards)
+			if ag, ok := st.Agents[targetID]; ok {
+				req.AgentID = ag.ID
+			}
+			// 2. Match against all resolved project groups (catalog + workspace-inferred sessions!)
+			if req.AgentID == "" {
+				projects := collectAllMobileProjectsLocked(st)
+				for i := range projects {
+					g := &projects[i]
+					if g.Key == targetID || g.CatalogID == targetID || g.ProjectID == targetID ||
+						(g.Workspace != "" && strings.EqualFold(normalizeWS(g.Workspace), normalizeWS(targetID))) {
+						if g.ProjectID != "" && g.ProjectID != "__no_project__" {
+							req.ProjectID = g.ProjectID
+						}
+						req.ProjectName = g.Label
+						req.Workspace = g.effectiveWorkspace()
+						envConn := g.effectiveConnectionID(st.Agents)
+						req.AgentID = pickBestMobileAgentForEnv(st.Agents, g.preferredAgentID(st.Agents), envConn)
+						break
+					}
 				}
 			}
-			if req.AgentID == "" {
-				if _, ok := st.Agents[projectID]; ok {
-					req.AgentID = projectID
-				}
-			}
-		}
-		if sess, ok := st.Sessions[st.ActiveSessionKey]; ok {
-			if req.AgentID == "" {
+		} else {
+			// Unspecified target: inherit active session's project/workspace/agent if available.
+			if sess, ok := st.Sessions[st.ActiveSessionKey]; ok {
 				req.AgentID = sess.AgentID
-			}
-			if req.Workspace == "" {
-				req.Workspace = sess.Workspace
-			}
-			if req.ProjectID == "" {
-				req.ProjectID = sess.ProjectID
+				req.Workspace = firstNonEmpty(sess.WorktreeRootWorkspace, sess.Workspace)
+				if sess.ProjectID != "" && sess.ProjectID != "__no_project__" {
+					req.ProjectID = sess.ProjectID
+				}
 				req.ProjectName = sess.ProjectName
 			}
 		}
 		if req.AgentID == "" {
-			for id := range st.Agents {
-				req.AgentID = id
-				break
-			}
+			req.AgentID = pickBestMobileAgentForEnv(st.Agents, "", "")
 		}
-		req.Provider = st.Composer.SelectedProvider
-		req.Model = st.Composer.SelectedModel
-		req.Effort = st.Composer.SelectedEffort
 	})
 
 	if req.AgentID == "" {
@@ -769,24 +894,21 @@ func (m *MobileApp) createNewSession(projectID string) {
 		m.store.Update(func(st *state.State) {
 			st.Sessions[created.Key()] = created
 		})
-		m.selectSession(created.AgentID, created.ID)
+		m.scheduleSelectSession(created.AgentID, created.ID)
 	}()
 }
 
 func (m *MobileApp) openNoosphereChat(realmID string) {
 	realmID = strings.TrimSpace(realmID)
+	m.CloseWebOverlay()
+	m.closeAllMenusAndSheets()
+
 	var (
 		sessions  []api.Session
 		realms    []api.NoosphereRealm
 		concierge *api.ConciergeLiveState
 	)
 	m.store.Read(func(st *state.State) {
-		if realmID == "" {
-			realmID = firstNonEmpty(st.Noosphere.ActiveRealmID, st.Noosphere.Glance.ActiveRealmID)
-			if realmID == "" && st.Noosphere.Concierge != nil {
-				realmID = api.ConciergeActiveRealmID(st.Noosphere.Concierge)
-			}
-		}
 		sessions = make([]api.Session, 0, len(st.Sessions))
 		for _, s := range st.Sessions {
 			sessions = append(sessions, s)
@@ -802,28 +924,35 @@ func (m *MobileApp) openNoosphereChat(realmID string) {
 	})
 
 	m.store.Update(func(st *state.State) {
-		if realmID != "" {
-			st.Noosphere.ActiveRealmID = realmID
-		}
+		st.Noosphere.ActiveRealmID = realmID
 		st.Noosphere.ChatHomeActive = true
 	})
 	m.activeTab = TabChat
 	m.drawerOpen = false
+	m.edgeDragOffset = ui.Point{}
 
 	if cl := m.Client(); cl != nil {
 		go func(rID string, sessList []api.Session, cachedRealms []api.NoosphereRealm, cachedCS *api.ConciergeLiveState) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			found, csPtr, ovRealms, err := cl.LookupNoosphereChatSessionWithState(ctx, sessList, rID)
-			if csPtr != nil {
+			if csPtr != nil || len(ovRealms) > 0 {
 				m.store.Update(func(st *state.State) {
-					cp := *csPtr
-					st.Noosphere.Concierge = &cp
-					st.Noosphere.ConciergeBound = csPtr.BoundMode
+					if csPtr != nil {
+						cp := *csPtr
+						st.Noosphere.Concierge = &cp
+						st.Noosphere.ConciergeBound = csPtr.BoundMode
+					}
+					if len(ovRealms) > 0 {
+						st.Noosphere.Glance.Realms = ovRealms
+					}
 				})
 			}
 			if err == nil && found != nil && found.ID != "" && found.AgentID != "" {
-				m.selectSession(found.AgentID, found.ID)
+				m.store.Update(func(st *state.State) {
+					st.Sessions[found.Key()] = *found
+				})
+				m.scheduleSelectSession(found.AgentID, found.ID)
 				return
 			}
 			effRealms := ovRealms
@@ -835,10 +964,17 @@ func (m *MobileApp) openNoosphereChat(realmID string) {
 				effCS = cachedCS
 			}
 			if local := api.ResolveNoosphereChatSession(sessList, effRealms, effCS, rID); local != nil {
-				m.selectSession(local.AgentID, local.ID)
+				m.scheduleSelectSession(local.AgentID, local.ID)
 				return
 			}
-			m.pushToast("当前域暂无活跃识海会话", state.ToastInfo)
+			// Clear active session so the empty realm welcome ("识海 · <领域>") displays cleanly
+			// instead of leaving a previous realm's transcript on screen.
+			m.store.Update(func(st *state.State) {
+				st.ActiveSessionKey = ""
+				st.Noosphere.ChatHomeActive = true
+				st.Noosphere.ActiveRealmID = rID
+			})
+			m.pushToast("当前域暂无活跃识海会话，可点右上角「新对话」开启", state.ToastInfo)
 		}(realmID, sessions, realms, concierge)
 		m.Invalidate()
 		return
@@ -848,7 +984,12 @@ func (m *MobileApp) openNoosphereChat(realmID string) {
 		m.selectSession(local.AgentID, local.ID)
 		return
 	}
-	m.pushToast("当前域暂无活跃识海会话", state.ToastInfo)
+	m.store.Update(func(st *state.State) {
+		st.ActiveSessionKey = ""
+		st.Noosphere.ChatHomeActive = true
+		st.Noosphere.ActiveRealmID = realmID
+	})
+	m.pushToast("当前域暂无活跃识海会话，可点右上角「新对话」开启", state.ToastInfo)
 	m.Invalidate()
 }
 
@@ -886,6 +1027,7 @@ func (m *MobileApp) applyServerConfig(cfg ServerConfig) {
 	}
 	m.lightbox = lightbox.New(m.store, newClient)
 	m.routeKind = inferRouteKind(norm)
+	m.syncWebHostAuth(targetURL, norm.Token)
 	m.setupInit = false
 	m.inboxLoaded = false
 	m.inboxLoading = false
@@ -930,6 +1072,7 @@ func (m *MobileApp) runLifecycle(ctx context.Context, cl *api.Client, cfg Server
 		cancel()
 		if err == nil && bestURL != "" {
 			cl.SetEndpoint(bestURL, cfg.Token)
+			m.syncWebHostAuth(bestURL, cfg.Token)
 			m.mu.Lock()
 			if m.client == cl {
 				m.cfg.ActiveURL = bestURL
@@ -1047,7 +1190,7 @@ func (m *MobileApp) hydrateInitial(ctx context.Context, cl *api.Client) int64 {
 		sessionStarted atomic.Bool
 	)
 
-	wg.Add(5)
+	wg.Add(6)
 	go func() {
 		defer wg.Done()
 		boot, err := cl.Bootstrap(reqCtx)
@@ -1097,6 +1240,21 @@ func (m *MobileApp) hydrateInitial(ctx context.Context, cl *api.Client) int64 {
 	go func() {
 		defer wg.Done()
 		_, openMeetCount, openMeetErr = cl.ListMeetingActionItems(reqCtx, "open")
+	}()
+	go func() {
+		defer wg.Done()
+		if cs, err := cl.GetConciergeState(reqCtx); err == nil {
+			m.store.Update(func(st *state.State) {
+				cp := cs
+				st.Noosphere.Concierge = &cp
+				st.Noosphere.ConciergeBound = cs.BoundMode
+				if st.Noosphere.ActiveRealmID == "" {
+					if rid := api.ConciergeActiveRealmID(&cp); rid != "" {
+						st.Noosphere.ActiveRealmID = rid
+					}
+				}
+			})
+		}
 	}()
 	wg.Wait()
 
@@ -1264,6 +1422,16 @@ func (m *MobileApp) loadSessionDetails(parentCtx context.Context, cl *api.Client
 		m.store.SetCommands(agentID, sessionID, cmds)
 	}()
 
+	// 5. Session approval / permission mode (sequenced behind msgsDone on dormant sessions)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if !waitForDormantMessages() {
+			return
+		}
+		m.fetchSessionApprovalMode(ctx, cl, agentID, sessionID, seq)
+	}()
+
 	wg.Wait()
 }
 
@@ -1359,6 +1527,9 @@ func (m *MobileApp) captureSnapshot(c *ui.Context) (mobileSnap, bool) {
 	m.mu.RLock()
 	routeKind := m.routeKind
 	inboxRev := m.inboxCacheRev
+	approvalModeRev := m.approvalModeRev
+	newSessRev := m.newSessRev
+	webOverlayRev := m.webOverlayRev
 	m.mu.RUnlock()
 
 	cacheKey := mobileSnapCacheKey{
@@ -1371,6 +1542,9 @@ func (m *MobileApp) captureSnapshot(c *ui.Context) (mobileSnap, bool) {
 		oledDark:             m.oledDark,
 		notificationsEnabled: m.notificationsEnabled,
 		inboxRev:             inboxRev,
+		approvalModeRev:      approvalModeRev,
+		newSessRev:           newSessRev,
+		webOverlayRev:        webOverlayRev,
 	}
 	if m.snapCacheValid && m.snapCacheKey == cacheKey {
 		snap := m.cachedSnap
@@ -1387,6 +1561,11 @@ func (m *MobileApp) captureSnapshot(c *ui.Context) (mobileSnap, bool) {
 	inboxLoaded := m.inboxLoaded
 	todosCopy := append([]api.OfficeTodoItem(nil), m.todos...)
 	meetCopy := append([]api.MeetingActionItem(nil), m.meetActions...)
+	apKey := m.approvalModeKey
+	apLoaded := m.approvalModeLoaded
+	apLoading := m.approvalModeLoading
+	apSaving := m.approvalModeSaving
+	apErr := m.approvalModeErr
 	m.mu.RUnlock()
 
 	snap := mobileSnap{
@@ -1505,8 +1684,24 @@ func (m *MobileApp) captureSnapshot(c *ui.Context) (mobileSnap, bool) {
 		snap.Composer.Attachments = append([]state.ComposerAttachment(nil), st.Composer.Attachments...)
 		snap.Composer.ModelChoices = append([]api.ModelChoice(nil), st.Composer.ModelChoices...)
 		snap.Composer.ModelGroups = append([]state.ModelGroup(nil), st.Composer.ModelGroups...)
+		snap.ApprovalMode = mobNormalizeApprovalMode(firstNonEmpty(st.Composer.ApprovalMode, snap.Session.SelectedApprovalMode))
+		if apKey == st.ActiveSessionKey {
+			snap.ApprovalModeLoaded = apLoaded
+			snap.ApprovalModeLoading = apLoading
+			snap.ApprovalModeSaving = apSaving
+			snap.ApprovalModeErr = apErr
+		}
+		if snap.ApprovalMode != "" {
+			snap.ApprovalModeLoaded = true
+		}
 		snap.NoosphereGlance = st.Noosphere.Glance
 		snap.NoosphereOverview = st.Noosphere.Overview
+		if st.Noosphere.Concierge != nil {
+			cp := *st.Noosphere.Concierge
+			snap.NoosphereConcierge = &cp
+		}
+		snap.NoosphereChatActive = st.Noosphere.ChatHomeActive
+		snap.NoosphereActiveRealmID = st.Noosphere.ActiveRealmID
 		snap.LightboxOpen = st.Lightbox.Open && len(st.Lightbox.Images) > 0
 
 		pendingNoo := st.Noosphere.Glance.PendingCount
@@ -1571,7 +1766,25 @@ func (m *MobileApp) View(c *ui.Context) {
 	cl := m.client
 	cfg := m.cfg
 	lb := m.lightbox
+	pendingAID := m.pendingSelectAgentID
+	pendingSID := m.pendingSelectSessionID
+	m.pendingSelectAgentID = ""
+	m.pendingSelectSessionID = ""
+	pendingCloseWeb := m.pendingCloseWebOverlay
+	pendingTab := m.pendingSwitchTab
+	m.pendingCloseWebOverlay = false
+	m.pendingSwitchTab = ""
 	m.mu.Unlock()
+
+	if pendingCloseWeb {
+		m.CloseWebOverlay()
+	}
+	if pendingTab != "" {
+		m.SetTab(pendingTab)
+	}
+	if pendingAID != "" && pendingSID != "" {
+		m.selectSession(pendingAID, pendingSID)
+	}
 
 	snap, hasSeededSessions := m.captureSnapshot(c)
 	p := theme.For(snap.Dark)
@@ -1590,6 +1803,12 @@ func (m *MobileApp) View(c *ui.Context) {
 	}
 	if m.setupOpen || (!hasEndpoint && cfg.ActiveURL == "" && cfg.LANURL == "" && cfg.WANURL == "" && !hasSeededSessions) {
 		m.renderSetupView(c, p, &snap)
+		m.renderMobileToasts(c, p, &snap)
+		return
+	}
+
+	if m.WebOverlayOpen() {
+		m.renderWebOverlayView(c, p, &snap)
 		m.renderMobileToasts(c, p, &snap)
 		return
 	}
@@ -1780,7 +1999,9 @@ func (m *MobileApp) renderTopNavBar(c *ui.Context, p theme.Palette, snap *mobile
 		case TabMore:
 			brandTitle = "工作台"
 		default:
-			if snap.ProjectName != "" {
+			if mobIsNoosphereChat(snap) {
+				brandTitle = "识海 · " + m.mobNoosphereRealmLabel(snap, m.mobActiveNoosphereRealmID(snap))
+			} else if snap.ProjectName != "" {
 				brandTitle = snap.ProjectName
 			}
 		}
@@ -1885,9 +2106,9 @@ func (m *MobileApp) renderTopNavBar(c *ui.Context, p theme.Palette, snap *mobile
 			m.Invalidate()
 		})
 
-		// 5. "+" New Session button
-		m.renderCompactTopIconBtn(c, p, "mobile-nav-new-btn", "", "plus", "新建会话", false, 0, func() {
-			m.createNewSession("")
+		// 5. "+" New Session button (opens New Session sheet so user can pick ANY project & agent)
+		m.renderCompactTopIconBtn(c, p, "mobile-nav-new-btn", "", "plus", "新建会话", m.activeSessionSheet == "new-session", 0, func() {
+			m.openNewSessionSheet(nil)
 		})
 
 		// 6. Global Overflow / Settings Menu button ("⋮" -> 1:1 MobileWorkspace.tsx global dropdown!)

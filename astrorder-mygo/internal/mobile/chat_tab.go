@@ -641,7 +641,12 @@ func (m *MobileApp) renderChatTab(c *ui.Context, p theme.Palette, snap *mobileSn
 		Background(p.CanvasBg).
 		MinHeight(0).
 		Children(func() {
-			// 0. Compact 2-row Session Sub-Bar (1:1 MobileWorkspace.tsx: Title + Turns + Model/Usage pills)
+			// 0. Noosphere Realm Switcher + Avatar + New Chat bar (when in 识海对话)
+			if mobIsNoosphereChat(snap) {
+				m.renderMobileNoosphereChatBar(c, p, snap)
+			}
+
+			// 1. Compact 2-row Session Sub-Bar (1:1 MobileWorkspace.tsx: Title + Turns + Model/Approval/Usage pills)
 			m.renderMobileSessionSubBar(c, p, snap, userTurns)
 
 			// 1. High-density full-bleed scrollable message stream
@@ -871,10 +876,48 @@ func (m *MobileApp) renderMobileSessionSubBar(c *ui.Context, p theme.Palette, sn
 							MinWidth(0)
 					})
 					if modelBtn.Clicked() {
-						m.modelSheetOpen = true
-						m.attachSheetOpen = false
-						m.triggerHaptic()
-						m.Invalidate()
+						m.openMobileModelAndApprovalSheet(snap)
+					}
+
+					// Compact session permission / approval mode pill (1-tap access to 会话权限)
+					if snap.HasSession {
+						apMode := snap.ApprovalMode
+						apIcon, apShort, apFull, apCol := mobApprovalModeMeta(p, apMode)
+						apBg := p.CardBg
+						apBorder := p.BorderStrong
+						if apMode == "full_access" {
+							apBg = p.OrangeSoft
+							apBorder = p.Orange.Alpha(0.55)
+						} else if apMode == "" {
+							apBg = p.WellBg
+							apBorder = p.Border
+						}
+						apBtn := ui.Row(c).
+							Key("mob-approval-pill").
+							Height(24).
+							Padding(0, 7).
+							Gap(3.5).
+							AlignItems(ui.Center).
+							Radius(99).
+							Background(apBg).
+							Border(1, apBorder).
+							Cursor(ui.CursorPointer).
+							Shrink(0).
+							Label("会话权限：" + apFull)
+						if apBtn.Hovered() || apBtn.Pressed() {
+							apBtn.Background(p.CardHover)
+						}
+						apBtn.Children(func() {
+							mobSkeuoIcon(c, apIcon, apIcon, 12.5, apCol)
+							ui.Text(c, apShort).
+								FontSize(10.5).
+								FontWeight(640).
+								TextColor(apCol).
+								SingleLine()
+						})
+						if apBtn.Clicked() {
+							m.openMobileModelAndApprovalSheet(snap)
+						}
 					}
 
 					usageBtn := ui.Row(c).
@@ -1152,8 +1195,16 @@ func (m *MobileApp) renderChatWelcome(c *ui.Context, p theme.Palette, snap *mobi
 							})
 					}
 
+					inNoo := mobIsNoosphereChat(snap)
+					activeRealm := m.mobActiveNoosphereRealmID(snap)
+					realmLabel := m.mobNoosphereRealmLabel(snap, activeRealm)
+
 					title := "星序 · 移动控制台"
-					if snap.HasSession && strings.TrimSpace(snap.Session.Title) != "" {
+					subtitle := "随时随地操控工程会话、审批关键操作、连接识海记忆与多智能体协同。"
+					if inNoo {
+						title = "识海 · " + realmLabel
+						subtitle = "跨项目记忆沉淀、准则守护与领域专属管家对话，可直接切换域或唤醒识海化身。"
+					} else if snap.HasSession && strings.TrimSpace(snap.Session.Title) != "" {
 						title = strings.TrimSpace(snap.Session.Title)
 					}
 					ui.Text(c, title).
@@ -1162,26 +1213,70 @@ func (m *MobileApp) renderChatWelcome(c *ui.Context, p theme.Palette, snap *mobi
 						TextColor(p.Ink).
 						Wrap()
 
-					ui.Text(c, "随时随地操控工程会话、审批关键操作、连接识海记忆与多智能体协同。").
+					ui.Text(c, subtitle).
 						FontSize(13).
 						LineHeight(1.55).
 						TextColor(p.Muted).
 						Wrap()
 
-					starters := []struct {
+					type starterItem struct {
 						id     string
 						icon   string
 						label  string
 						prompt string
-					}{
-						{"swarm", "orbit", "启动 /swarm 协同", "/swarm "},
-						{"plan", "tasks", "先制定 /plan 方案", "/plan "},
-						{"review", "file-diff", "审查当前工作区变更", "请审查当前工作区的最新变更并列出关键风险。"},
+						accent ui.Color
+						onTap  func()
+					}
+					var starters []starterItem
+					if inNoo {
+						starters = []starterItem{
+							{
+								id:     "noo-avatar",
+								icon:   "mic",
+								label:  "唤醒识海化身（全屏语音交互）",
+								accent: p.Violet,
+								onTap:  func() { m.openNoosphereAvatar(activeRealm) },
+							},
+							{
+								id:     "noo-new",
+								icon:   "plus",
+								label:  "在「" + realmLabel + "」开启识海新对话",
+								accent: p.Orange,
+								onTap:  func() { m.openNewNoosphereSessionSheet(activeRealm) },
+							},
+							{
+								id:     "noo-pulse",
+								icon:   "noosphere",
+								label:  "查看识海待确认提案与核心准则",
+								accent: p.Violet,
+								onTap:  func() { m.SetTab(TabNoosphere) },
+							},
+							{
+								id:     "noo-summary",
+								icon:   "sparkles",
+								label:  "梳理当前领域的待办与近期进展",
+								prompt: "帮我梳理「" + realmLabel + "」领域最近的待办事项、风险与关键进展。",
+							},
+						}
+					} else {
+						starters = []starterItem{
+							{id: "swarm", icon: "orbit", label: "启动 /swarm 协同", prompt: "/swarm "},
+							{id: "plan", icon: "tasks", label: "先制定 /plan 方案", prompt: "/plan "},
+							{id: "review", icon: "file-diff", label: "审查当前工作区变更", prompt: "请审查当前工作区的最新变更并列出关键风险。"},
+						}
 					}
 
 					ui.Column(c).WidthPercent(100).Gap(8).PaddingTop(8).Children(func() {
 						for _, st := range starters {
 							st := st
+							icCol := p.Orange
+							icBg := p.OrangeSoft
+							if st.accent.A > 0 {
+								icCol = st.accent
+								if st.accent == p.Violet {
+									icBg = p.VioletSoft
+								}
+							}
 							chip := ui.Row(c).
 								Key("mob-starter-"+st.id).
 								WidthPercent(100).
@@ -1201,11 +1296,11 @@ func (m *MobileApp) renderChatWelcome(c *ui.Context, p theme.Palette, snap *mobi
 								ui.Box(c).
 									Size(28, 28).
 									Radius(8).
-									Background(p.OrangeSoft).
+									Background(icBg).
 									Center().
 									Shrink(0).
 									Children(func() {
-										mobSVGIcon(c, st.icon, 15, p.Orange)
+										mobSVGIcon(c, st.icon, 15, icCol)
 									})
 								ui.Text(c, st.label).
 									FontSize(13.5).
@@ -1218,6 +1313,11 @@ func (m *MobileApp) renderChatWelcome(c *ui.Context, p theme.Palette, snap *mobi
 								mobSVGIcon(c, "chevron-right", 14, p.Subtle)
 							})
 							if chip.Clicked() {
+								if st.onTap != nil {
+									m.triggerHaptic()
+									st.onTap()
+									continue
+								}
 								m.composerInput = st.prompt
 								m.lastSyncedStoreInput = st.prompt
 								snap.Composer.Input = st.prompt
@@ -3024,12 +3124,14 @@ func (m *MobileApp) renderChatSheets(c *ui.Context, p theme.Palette, snap *mobil
 			return
 		}
 
+		maxSheetH := max(float32(340), snap.ViewportH*0.86)
 		sheet := ui.Column(c).
 			Key("mob-bottom-sheet").
 			Absolute().
 			Left(0).
 			Right(0).
 			Bottom(0).
+			MaxHeight(maxSheetH).
 			Radius(18, 18, 0, 0).
 			Background(p.CardBg).
 			BorderWidth(1, 0, 0, 0).
@@ -3110,106 +3212,439 @@ func (m *MobileApp) renderModelSheetBody(c *ui.Context, p theme.Palette, snap *m
 		efforts = state.AvailableEffortsForModel(activeGroup, nil)
 	}
 
-	ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
-		ui.Text(c, "推理强度").FontSize(12).FontWeight(650).TextColor(p.Muted).SingleLine()
-		ui.Row(c).
-			WidthPercent(100).
-			Padding(4).
-			Gap(4).
-			Radius(12).
-			Background(p.WellBg).
-			Children(func() {
-				for _, opt := range efforts {
-					opt := opt
-					selected := opt.Value == curEffort
-					effCol := theme.EffortColor(opt.Value)
-					seg := ui.Row(c).
-						Key("mob-effort-"+opt.Value).
-						Grow(1).
-						Height(38).
-						Radius(9).
-						Justify(ui.Center).
-						AlignItems(ui.Center).
-						Cursor(ui.CursorPointer).
-						Label("推理强度 " + opt.Label)
-					if selected {
-						seg.Background(p.CardBg).Border(1.5, effCol)
-					}
-					seg.Children(func() {
-						txtCol := p.Muted
-						if selected {
-							txtCol = p.Ink
-						}
-						ui.Text(c, opt.Label).FontSize(13).FontWeight(680).TextColor(txtCol).SingleLine()
-					})
-					if seg.Clicked() {
-						m.applyMobileEffortSelection(snap, activeGroup, opt.Value)
-					}
-				}
-			})
-	})
+	// Scrollable body combining 会话权限 (1:1 MobileWorkspace.tsx:2918) + 推理强度 + 可用模型
+	bodyMaxH := max(float32(240), snap.ViewportH*0.72)
+	ui.Scroll(c.Key("mob-model-sheet-scroll")).WidthPercent(100).MaxHeight(bodyMaxH).Children(func() {
+		ui.Column(c).WidthPercent(100).Gap(14).PaddingBottom(4).Children(func() {
+			// 1. Session Permission / Approval Mode selector (请求批准 / 帮我批准 / 完全访问权限)
+			if snap.HasSession {
+				m.renderMobileApprovalModeSection(c, p, snap)
+			}
 
-	// Grouped Model List
-	ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
-		ui.Text(c, "可用模型").FontSize(12).FontWeight(650).TextColor(p.Muted).SingleLine()
-		ui.Scroll(c).WidthPercent(100).MaxHeight(310).Children(func() {
-			ui.Column(c).WidthPercent(100).Gap(7).Children(func() {
-				for _, g := range groups {
-					g := g
-					isSelected := activeGroup != nil && activeGroup.Key == g.Key
-					rowBg := p.CardActive
-					rowBorder := p.Border
-					if isSelected {
-						rowBg = p.SelectedBg
-						rowBorder = p.Orange
-					}
-					row := ui.Row(c).
-						Key("mob-model-row-"+g.Key).
-						WidthPercent(100).
-						MinHeight(50).
-						Padding(9, 12).
-						Gap(10).
-						AlignItems(ui.Center).
-						Radius(12).
-						Background(rowBg).
-						Border(1, rowBorder).
-						Cursor(ui.CursorPointer).
-						Label(g.BaseName)
-					row.Children(func() {
-						if bmp := theme.AgentBrandBitmap(g.Provider, p.Dark); bmp != nil {
-							ui.Image(c, bmp).Size(22, 22).Fit(ui.Contain).Radius(5).Shrink(0)
-						} else {
-							mobSVGIcon(c, "sparkles", 16, p.Orange)
-						}
-						ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-							ui.Text(c, g.BaseName).FontSize(14).FontWeight(650).TextColor(p.Ink).SingleLine().Ellipsis("…")
-							meta := strings.TrimSpace(g.Provider)
-							if g.IsGrouped && len(g.EffortLevels) > 0 {
-								meta += fmt.Sprintf(" · %d 档推理", len(g.EffortLevels))
+			// 2. Segmented Reasoning Effort Picker (低 / 中 / 高 / 超高)
+			ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
+				ui.Text(c, "推理强度").FontSize(12).FontWeight(650).TextColor(p.Muted).SingleLine()
+				ui.Row(c).
+					WidthPercent(100).
+					Padding(4).
+					Gap(4).
+					Radius(12).
+					Background(p.WellBg).
+					Children(func() {
+						for _, opt := range efforts {
+							opt := opt
+							selected := opt.Value == curEffort
+							effCol := theme.EffortColor(opt.Value)
+							seg := ui.Row(c).
+								Key("mob-effort-"+opt.Value).
+								Grow(1).
+								Height(38).
+								Radius(9).
+								Justify(ui.Center).
+								AlignItems(ui.Center).
+								Cursor(ui.CursorPointer).
+								Label("推理强度 " + opt.Label)
+							if selected {
+								seg.Background(p.CardBg).Border(1.5, effCol)
 							}
-							ui.Text(c, meta).Font("monospace").FontSize(10.5).TextColor(p.Muted).SingleLine().Ellipsis("…")
-						})
-						if g.QuotaLabel != "" {
-							qBg, qFg := p.EmeraldSoft, p.Emerald
-							switch g.QuotaStatus {
-							case "tight":
-								qBg, qFg = p.AmberSoft, p.Amber
-							case "exhausted":
-								qBg, qFg = p.RedSoft, p.Red
+							seg.Children(func() {
+								txtCol := p.Muted
+								if selected {
+									txtCol = p.Ink
+								}
+								ui.Text(c, opt.Label).FontSize(13).FontWeight(680).TextColor(txtCol).SingleLine()
+							})
+							if seg.Clicked() {
+								m.applyMobileEffortSelection(snap, activeGroup, opt.Value)
 							}
-							mobBadge(c, g.QuotaLabel, qFg, qBg)
-						}
-						if isSelected {
-							mobSVGIcon(c, "check", 16, p.Orange)
 						}
 					})
-					if row.Clicked() {
-						m.applyMobileModelSelection(snap, g, curEffort)
+			})
+
+			// 3. Grouped Model List
+			ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
+				ui.Text(c, "可用模型").FontSize(12).FontWeight(650).TextColor(p.Muted).SingleLine()
+				ui.Column(c).WidthPercent(100).Gap(7).Children(func() {
+					for _, g := range groups {
+						g := g
+						isSelected := activeGroup != nil && activeGroup.Key == g.Key
+						rowBg := p.CardActive
+						rowBorder := p.Border
+						if isSelected {
+							rowBg = p.SelectedBg
+							rowBorder = p.Orange
+						}
+						row := ui.Row(c).
+							Key("mob-model-row-"+g.Key).
+							WidthPercent(100).
+							MinHeight(50).
+							Padding(9, 12).
+							Gap(10).
+							AlignItems(ui.Center).
+							Radius(12).
+							Background(rowBg).
+							Border(1, rowBorder).
+							Cursor(ui.CursorPointer).
+							Label(g.BaseName)
+						row.Children(func() {
+							if bmp := theme.AgentBrandBitmap(g.Provider, p.Dark); bmp != nil {
+								ui.Image(c, bmp).Size(22, 22).Fit(ui.Contain).Radius(5).Shrink(0)
+							} else {
+								mobSVGIcon(c, "sparkles", 16, p.Orange)
+							}
+							ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+								ui.Text(c, g.BaseName).FontSize(14).FontWeight(650).TextColor(p.Ink).SingleLine().Ellipsis("…")
+								meta := strings.TrimSpace(g.Provider)
+								if g.IsGrouped && len(g.EffortLevels) > 0 {
+									meta += fmt.Sprintf(" · %d 档推理", len(g.EffortLevels))
+								}
+								ui.Text(c, meta).Font("monospace").FontSize(10.5).TextColor(p.Muted).SingleLine().Ellipsis("…")
+							})
+							if g.QuotaLabel != "" {
+								qBg, qFg := p.EmeraldSoft, p.Emerald
+								switch g.QuotaStatus {
+								case "tight":
+									qBg, qFg = p.AmberSoft, p.Amber
+								case "exhausted":
+									qBg, qFg = p.RedSoft, p.Red
+								}
+								mobBadge(c, g.QuotaLabel, qFg, qBg)
+							}
+							if isSelected {
+								mobSVGIcon(c, "check", 16, p.Orange)
+							}
+						})
+						if row.Clicked() {
+							m.applyMobileModelSelection(snap, g, curEffort)
+						}
 					}
-				}
+				})
 			})
 		})
 	})
+}
+
+func mobNormalizeApprovalMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "manual", "strict", "on-request", "ask":
+		return "manual"
+	case "auto", "default":
+		return "auto"
+	case "full_access", "full-access", "always-proceed", "full":
+		return "full_access"
+	default:
+		return ""
+	}
+}
+
+func mobApprovalModeMeta(p theme.Palette, mode string) (icon, shortLabel, fullLabel string, col ui.Color) {
+	switch mobNormalizeApprovalMode(mode) {
+	case "manual":
+		return "approval-strict", "请求批准", "请求批准", p.Blue
+	case "auto":
+		return "approval-auto", "帮我批准", "帮我批准", p.Emerald
+	case "full_access":
+		return "approval-full", "完全访问", "完全访问权限", p.Orange
+	default:
+		return "approval-auto", "权限", "未读取", p.Muted
+	}
+}
+
+func mobSessionReadOnly(sess api.Session) bool {
+	return strings.EqualFold(strings.TrimSpace(sess.ControlState), "read_only") ||
+		strings.EqualFold(strings.TrimSpace(sess.ControlState), "readonly")
+}
+
+func (m *MobileApp) openMobileModelAndApprovalSheet(snap *mobileSnap) {
+	m.closeAllMenusAndSheets()
+	m.drawerOpen = false
+	m.modelSheetOpen = true
+	m.triggerHaptic()
+	m.Invalidate()
+	if snap != nil && snap.HasSession {
+		m.refreshMobileApprovalModeAsync(snap, false)
+	}
+}
+
+func (m *MobileApp) fetchSessionApprovalMode(ctx context.Context, cl *api.Client, agentID, sessionID string, seq uint64) {
+	if cl == nil || agentID == "" || sessionID == "" {
+		return
+	}
+	key := api.ScopeKey(agentID, sessionID)
+
+	m.mu.Lock()
+	m.approvalModeKey = key
+	m.approvalModeLoading = true
+	m.approvalModeErr = ""
+	m.approvalModeRev++
+	m.mu.Unlock()
+	m.Invalidate()
+
+	rawMode, err := cl.GetSessionApprovalMode(ctx, sessionID, agentID)
+	if seq != 0 && m.sessionLoadSeq.Load() != seq {
+		return
+	}
+
+	norm := mobNormalizeApprovalMode(rawMode)
+	m.mu.Lock()
+	if m.approvalModeKey != key {
+		m.mu.Unlock()
+		return
+	}
+	m.approvalModeLoading = false
+	if err != nil {
+		m.approvalModeErr = err.Error()
+		m.approvalModeRev++
+		m.mu.Unlock()
+		m.Invalidate()
+		return
+	}
+	if norm == "" {
+		m.approvalModeErr = "原生审批模式未确认"
+		m.approvalModeRev++
+		m.mu.Unlock()
+		m.Invalidate()
+		return
+	}
+	m.approvalModeLoaded = true
+	m.approvalModeErr = ""
+	m.approvalModeRev++
+	m.mu.Unlock()
+
+	if m.store != nil {
+		m.store.Update(func(st *state.State) {
+			if st.ActiveSessionKey == key {
+				st.Composer.ApprovalMode = norm
+			}
+			if sess, ok := st.Sessions[key]; ok {
+				sess.SelectedApprovalMode = norm
+				st.Sessions[key] = sess
+			}
+		})
+	}
+	m.Invalidate()
+}
+
+func (m *MobileApp) refreshMobileApprovalModeAsync(snap *mobileSnap, force bool) {
+	cl := m.Client()
+	if cl == nil || snap == nil || !snap.HasSession {
+		return
+	}
+	key := snap.ActiveSessionKey
+	m.mu.RLock()
+	alreadyLoaded := m.approvalModeKey == key && m.approvalModeLoaded
+	alreadyLoading := m.approvalModeKey == key && m.approvalModeLoading
+	m.mu.RUnlock()
+	if alreadyLoading || (alreadyLoaded && !force) {
+		return
+	}
+	sid, aid := snap.Session.ID, snap.Session.AgentID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		m.fetchSessionApprovalMode(ctx, cl, aid, sid, 0)
+	}()
+}
+
+func (m *MobileApp) renderMobileApprovalModeSection(c *ui.Context, p theme.Palette, snap *mobileSnap) {
+	readOnly := mobSessionReadOnly(snap.Session)
+	curMode := snap.ApprovalMode
+	saving := snap.ApprovalModeSaving
+	loading := snap.ApprovalModeLoading
+	errMsg := snap.ApprovalModeErr
+
+	subtitle := "控制执行系统命令与编辑文件时的权限等级"
+	if snap.OfficeMode {
+		subtitle = "控制 AI 助手修改文件或联网查询时的确认方式"
+	}
+
+	type apOpt struct {
+		key   string
+		icon  string
+		label string
+		desc  string
+		col   ui.Color
+	}
+	options := []apOpt{
+		{key: "manual", icon: "approval-strict", label: "请求批准", desc: "编辑外部文件和使用互联网时始终询问", col: p.Blue},
+		{key: "auto", icon: "approval-auto", label: "帮我批准", desc: "仅对检测到的风险操作请求批准", col: p.Emerald},
+		{key: "full_access", icon: "approval-full", label: "完全访问权限", desc: "可不受限制地访问互联网和设备上的任何文件", col: p.Orange},
+	}
+
+	ui.Column(c.Key("mob-approval-mode-section")).WidthPercent(100).Gap(6).Children(func() {
+		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Children(func() {
+			ui.Text(c, "会话权限").FontSize(12).FontWeight(650).TextColor(p.Muted).Grow(1).SingleLine()
+			if readOnly {
+				mobBadge(c, "只读会话", p.Muted, p.WellBg)
+			} else if saving {
+				ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+					theme.LiveSpinner(c, p, 11)
+					ui.Text(c, "切换中…").FontSize(11).FontWeight(600).TextColor(p.Orange).SingleLine()
+				})
+			} else if loading && curMode == "" {
+				ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+					theme.LiveSpinner(c, p, 11)
+					ui.Text(c, "读取中…").FontSize(11).TextColor(p.Muted).SingleLine()
+				})
+			} else if errMsg != "" && curMode == "" {
+				retryBtn := ui.Row(c.Key("mob-approval-retry")).
+					Height(22).
+					Padding(0, 8).
+					Gap(4).
+					Radius(99).
+					Background(p.RedSoft).
+					Border(1, p.Red.Alpha(0.4)).
+					AlignItems(ui.Center).
+					Cursor(ui.CursorPointer).
+					Label("重试读取审批模式")
+				retryBtn.Children(func() {
+					mobSVGIcon(c, "refresh", 10.5, p.Red)
+					ui.Text(c, "读取失败 · 重试").FontSize(10.5).FontWeight(620).TextColor(p.Red).SingleLine()
+				})
+				if retryBtn.Clicked() {
+					m.triggerHaptic()
+					m.refreshMobileApprovalModeAsync(snap, true)
+				}
+			}
+		})
+
+		ui.Text(c, subtitle).FontSize(11.5).TextColor(p.Subtle).Wrap()
+
+		ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
+			for _, opt := range options {
+				opt := opt
+				selected := curMode == opt.key
+				isFull := opt.key == "full_access"
+				disabled := readOnly || saving
+
+				rowBg := p.CardActive
+				rowBorder := p.Border
+				if selected {
+					if isFull {
+						rowBg = p.OrangeSoft
+						rowBorder = p.Orange
+					} else {
+						rowBg = p.SelectedBg
+						rowBorder = opt.col
+					}
+				}
+
+				row := ui.Row(c.Key("mob-approval-opt-"+opt.key)).
+					WidthPercent(100).
+					MinHeight(48).
+					Padding(8, 11).
+					Gap(9).
+					AlignItems(ui.Center).
+					Radius(12).
+					Background(rowBg).
+					Border(1, rowBorder).
+					Cursor(ui.CursorPointer).
+					Label(opt.label)
+				if !disabled && !selected && (row.Hovered() || row.Pressed()) {
+					row.Background(p.CardHover)
+				}
+				row.Children(func() {
+					mobSkeuoIcon(c, opt.icon, opt.icon, 18, opt.col)
+					ui.Column(c).Grow(1).MinWidth(0).Gap(1.5).Children(func() {
+						titleCol := p.Ink
+						if selected && isFull {
+							titleCol = p.Orange
+						} else if disabled {
+							titleCol = p.Muted
+						}
+						ui.Text(c, opt.label).FontSize(13.5).FontWeight(650).TextColor(titleCol).SingleLine()
+						ui.Text(c, opt.desc).FontSize(11).LineHeight(1.32).TextColor(p.Muted).Wrap()
+					})
+					if selected {
+						checkCol := p.Emerald
+						if isFull {
+							checkCol = p.Orange
+						} else if opt.key == "manual" {
+							checkCol = p.Blue
+						}
+						mobSVGIcon(c, "check", 16, checkCol)
+					}
+				})
+				if row.Clicked() && !disabled {
+					m.applyMobileApprovalModeSelection(snap, opt.key)
+				}
+			}
+		})
+	})
+}
+
+func (m *MobileApp) applyMobileApprovalModeSelection(snap *mobileSnap, mode string) {
+	norm := mobNormalizeApprovalMode(mode)
+	if norm == "" || snap == nil || !snap.HasSession || mobSessionReadOnly(snap.Session) {
+		return
+	}
+	key := snap.ActiveSessionKey
+	prevMode := snap.ApprovalMode
+	_, _, fullLabel, _ := mobApprovalModeMeta(theme.For(snap.Dark), norm)
+
+	if m.store != nil {
+		m.store.Update(func(st *state.State) {
+			if st.ActiveSessionKey == key {
+				st.Composer.ApprovalMode = norm
+			}
+			if sess, ok := st.Sessions[key]; ok {
+				sess.SelectedApprovalMode = norm
+				st.Sessions[key] = sess
+			}
+		})
+	}
+	m.triggerHaptic()
+
+	cl := m.Client()
+	if cl == nil {
+		m.pushToast("已切换为“"+fullLabel+"”模式", state.ToastSuccess)
+		m.Invalidate()
+		return
+	}
+
+	m.mu.Lock()
+	m.approvalModeKey = key
+	m.approvalModeSaving = true
+	m.approvalModeErr = ""
+	m.approvalModeRev++
+	m.mu.Unlock()
+	m.Invalidate()
+
+	sid, aid := snap.Session.ID, snap.Session.AgentID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		err := cl.SetSessionApprovalMode(ctx, sid, aid, norm)
+		m.mu.Lock()
+		if m.approvalModeKey == key {
+			m.approvalModeSaving = false
+			if err == nil {
+				m.approvalModeLoaded = true
+				m.approvalModeErr = ""
+			}
+			m.approvalModeRev++
+		}
+		m.mu.Unlock()
+
+		if err != nil {
+			if m.store != nil {
+				m.store.Update(func(st *state.State) {
+					if st.ActiveSessionKey == key {
+						st.Composer.ApprovalMode = prevMode
+					}
+					if sess, ok := st.Sessions[key]; ok {
+						sess.SelectedApprovalMode = prevMode
+						st.Sessions[key] = sess
+					}
+				})
+			}
+			m.pushToast("切换审批模式失败："+err.Error(), state.ToastError)
+			m.Invalidate()
+			return
+		}
+		m.pushToast("已切换为“"+fullLabel+"”模式", state.ToastSuccess)
+		m.Invalidate()
+	}()
 }
 
 func (m *MobileApp) applyMobileModelSelection(snap *mobileSnap, group state.ModelGroup, curEffort string) {

@@ -198,33 +198,72 @@ func (m *MobileApp) renderNoosphereTab(c *ui.Context, p theme.Palette, snap *mob
 
 							_ = identityTagline
 
-							// Prominent 44pt CTA: 进入识海对话
-							cta := ui.Row(c).
-								Key("mob-enter-noosphere-chat").
-								WidthPercent(100).
-								Height(44).
-								Radius(12).
-								Background(p.Orange).
-								Justify(ui.Center).
-								AlignItems(ui.Center).
-								Gap(7).
-								Cursor(ui.CursorPointer).
-								Label("进入识海对话")
-							if cta.Pressed() {
-								cta.Background(p.Orange.Alpha(0.86))
-							}
-							cta.Children(func() {
-								mobSVGIcon(c, "sparkles", 16, ui.Hex("#FFFFFF"))
-								ui.Text(c, "进入识海对话").
-									FontSize(14).
-									FontWeight(700).
-									TextColor(ui.Hex("#FFFFFF")).
-									SingleLine()
+							// Prominent 44pt Dual CTAs: 进入识海对话 + 识海化身
+							ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
+								cta := ui.Row(c).
+									Key("mob-enter-noosphere-chat").
+									Grow(1).
+									Height(44).
+									Radius(12).
+									Background(p.Orange).
+									Justify(ui.Center).
+									AlignItems(ui.Center).
+									Gap(6).
+									Cursor(ui.CursorPointer).
+									Label("进入识海对话")
+								if cta.Pressed() {
+									cta.Background(p.Orange.Alpha(0.86))
+								}
+								cta.Children(func() {
+									mobSVGIcon(c, "sparkles", 15, ui.Hex("#FFFFFF"))
+									ui.Text(c, "进入识海对话").
+										FontSize(13.5).
+										FontWeight(700).
+										TextColor(ui.Hex("#FFFFFF")).
+										SingleLine()
+								})
+								if cta.Clicked() {
+									m.triggerHaptic()
+									m.openNoosphereChat(m.noosphereRealmID)
+								}
+
+								avBtn := ui.Row(c).
+									Key("mob-enter-noosphere-avatar").
+									Width(116).
+									Height(44).
+									Radius(12).
+									Background(p.VioletSoft).
+									Border(1, p.Violet.Alpha(0.55)).
+									Justify(ui.Center).
+									AlignItems(ui.Center).
+									Gap(6).
+									Cursor(ui.CursorPointer).
+									Shrink(0).
+									Label("识海化身")
+								if avBtn.Pressed() || avBtn.Hovered() {
+									avBtn.Border(1, p.Violet)
+								}
+								avBtn.Children(func() {
+									ui.Box(c).
+										Size(14, 14).
+										Radius(7).
+										Background(p.Violet.Alpha(0.20)).
+										Border(1.2, p.Violet).
+										Center().
+										Shrink(0).
+										Children(func() {
+											ui.Box(c).Size(5, 5).Radius(3).Background(p.Violet)
+										})
+									ui.Text(c, "识海化身").
+										FontSize(13.5).
+										FontWeight(700).
+										TextColor(p.Violet).
+										SingleLine()
+								})
+								if avBtn.Clicked() {
+									m.openNoosphereAvatar(m.noosphereRealmID)
+								}
 							})
-							if cta.Clicked() {
-								m.triggerHaptic()
-								m.openNoosphereChat(m.noosphereRealmID)
-							}
 						})
 
 					// Pending PreFlight packs

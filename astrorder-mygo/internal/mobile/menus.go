@@ -285,6 +285,14 @@ func (m *MobileApp) renderSessionOverflowMenu(c *ui.Context, p theme.Palette, sn
 						m.sendQuickPrompt(snap, "继续")
 					})
 
+					apTrailing := ""
+					if snap.ApprovalMode != "" {
+						_, apTrailing, _, _ = mobApprovalModeMeta(p, snap.ApprovalMode)
+					}
+					m.renderOverflowMenuItem(c, p, "s-approval-mode", "approval-auto", "会话权限", apTrailing, false, !hasSession, func() {
+						m.openMobileModelAndApprovalSheet(snap)
+					})
+
 					if len(turns) > 0 {
 						m.renderOverflowMenuItem(c, p, "s-outline", "tasks", fmt.Sprintf("提问目录 (%d 轮)", len(turns)), "", false, false, func() {
 							m.sessionMenuOpen = false
@@ -600,6 +608,10 @@ func (m *MobileApp) renderSessionDetailSheets(c *ui.Context, p theme.Palette, sn
 				m.renderRenameSheetBody(c, p, snap)
 			case "handoff":
 				m.renderHandoffSheetBody(c, p, snap)
+			case "new-session":
+				m.renderNewSessionSheetBody(c, p, snap)
+			case "new-noosphere-session":
+				m.renderNewNoosphereSessionSheetBody(c, p, snap)
 			}
 		})
 	})
@@ -630,110 +642,177 @@ func (m *MobileApp) renderAppsNavSheetBody(c *ui.Context, p theme.Palette, snap 
 	m.renderDetailSheetHeader(c, p, "layout-dashboard", "工作台导航")
 
 	type appTile struct {
-		key, icon, label string
-		badge            int
-		active           bool
-		onTap            func()
+		key, skeuo, icon, label string
+		badge                   int
+		accent                  ui.Color
+		active                  bool
+		onTap                   func()
 	}
+
+	inNooChat := snap.ActiveTab == TabChat && mobIsNoosphereChat(snap)
+	webID := m.WebOverlayID()
+
 	tiles := []appTile{
-		{key: "chat", icon: "chat", label: "对话", active: snap.ActiveTab == TabChat, onTap: func() {
+		{key: "chat", skeuo: "chat", icon: "chat", label: "对话", active: snap.ActiveTab == TabChat && !inNooChat && webID == "", onTap: func() {
+			if m.store != nil {
+				m.store.Update(func(st *state.State) {
+					st.Noosphere.ChatHomeActive = false
+				})
+			}
 			m.SetTab(TabChat)
 		}},
-		{key: "noosphere", icon: "noosphere", label: "识海", badge: snap.PendingNoosphere, active: snap.ActiveTab == TabNoosphere, onTap: func() {
+		{key: "noosphere-chat", skeuo: "sparkle", icon: "sparkles", label: "识海对话", accent: p.Violet, active: inNooChat && webID == "", onTap: func() {
+			m.openNoosphereChat(m.mobActiveNoosphereRealmID(snap))
+		}},
+		{key: "noosphere", skeuo: "noosphere", icon: "noosphere", label: "识海", badge: snap.PendingNoosphere, accent: p.Violet, active: snap.ActiveTab == TabNoosphere && webID == "", onTap: func() {
 			m.SetTab(TabNoosphere)
 		}},
-		{key: "inbox", icon: "tasks", label: "待办", badge: snap.PendingInboxCount, active: snap.ActiveTab == TabInbox, onTap: func() {
+		{key: "noosphere-avatar", skeuo: "brain", icon: "mic", label: "识海化身", accent: p.Violet, active: webID == "noosphere-avatar", onTap: func() {
+			m.openNoosphereAvatar(m.mobActiveNoosphereRealmID(snap))
+		}},
+		{key: "inbox", skeuo: "inbox", icon: "tasks", label: "待办", badge: snap.PendingInboxCount, active: snap.ActiveTab == TabInbox && webID == "", onTap: func() {
 			m.SetTab(TabInbox)
 		}},
-		{key: "meetings", icon: "mic", label: "会议", active: snap.ActiveTab == TabMore && snap.MoreSubPage == "meetings", onTap: func() {
+		{key: "meetings", skeuo: "meetings", icon: "mic", label: "会议", active: snap.ActiveTab == TabMore && snap.MoreSubPage == "meetings" && webID == "", onTap: func() {
+			m.CloseWebOverlay()
 			m.activeSessionSheet = ""
 			m.moreSubPage = "meetings"
 			m.activeTab = TabMore
 			m.Invalidate()
 		}},
-		{key: "groups", icon: "orbit", label: "群聊", active: snap.ActiveTab == TabMore && snap.MoreSubPage == "bots", onTap: func() {
-			m.activeSessionSheet = ""
-			m.moreSubPage = "bots"
-			m.activeTab = TabMore
-			m.Invalidate()
+		{key: "digest", skeuo: "digest", icon: "book", label: "复盘", active: webID == "digest", onTap: func() {
+			m.openMobileWebPage("digest", "复盘", "/digest?embed=1", false)
 		}},
-		{key: "analytics", icon: "chart-line", label: "用量统计", active: snap.ActiveTab == TabMore && snap.MoreSubPage == "analytics", onTap: func() {
-			m.activeSessionSheet = ""
-			m.moreSubPage = "analytics"
-			m.activeTab = TabMore
-			m.Invalidate()
-		}},
-		{key: "accounts", icon: "key", label: "账号与配额", active: snap.ActiveTab == TabMore && snap.MoreSubPage == "accounts", onTap: func() {
-			m.activeSessionSheet = ""
-			m.moreSubPage = "accounts"
-			m.activeTab = TabMore
-			m.Invalidate()
-		}},
-		{key: "plugins", icon: "puzzle", label: "功能与插件", onTap: func() {
+	}
+
+	if !snap.OfficeMode {
+		tiles = append(tiles,
+			appTile{key: "groups", skeuo: "groups", icon: "orbit", label: "群聊", active: snap.ActiveTab == TabMore && snap.MoreSubPage == "bots" && webID == "", onTap: func() {
+				m.CloseWebOverlay()
+				m.activeSessionSheet = ""
+				m.moreSubPage = "bots"
+				m.activeTab = TabMore
+				m.Invalidate()
+			}},
+			appTile{key: "bots-studio", skeuo: "bot", icon: "bot", label: "Bot 工作室", active: webID == "bots-studio", onTap: func() {
+				m.openMobileWebPage("bots-studio", "Bot 工作室", "/bots?embed=1", false)
+			}},
+			appTile{key: "learning", skeuo: "learning", icon: "compass", label: "成长雷达", active: webID == "learning", onTap: func() {
+				m.openMobileWebPage("learning", "成长雷达", "/learning?embed=1", false)
+			}},
+			appTile{key: "analytics", skeuo: "analytics", icon: "chart-line", label: "用量统计", active: snap.ActiveTab == TabMore && snap.MoreSubPage == "analytics" && webID == "", onTap: func() {
+				m.CloseWebOverlay()
+				m.activeSessionSheet = ""
+				m.moreSubPage = "analytics"
+				m.activeTab = TabMore
+				m.Invalidate()
+			}},
+			appTile{key: "accounts", skeuo: "accounts", icon: "key", label: "账号与配额", active: snap.ActiveTab == TabMore && snap.MoreSubPage == "accounts" && webID == "", onTap: func() {
+				m.CloseWebOverlay()
+				m.activeSessionSheet = ""
+				m.moreSubPage = "accounts"
+				m.activeTab = TabMore
+				m.Invalidate()
+			}},
+			appTile{key: "backups", skeuo: "backups", icon: "archive", label: "备份同步", active: webID == "backups", onTap: func() {
+				m.openMobileWebPage("backups", "备份同步", "/backups?embed=1", false)
+			}},
+			appTile{key: "im-bridge", skeuo: "channels", icon: "globe", label: "消息通道", active: webID == "im-bridge", onTap: func() {
+				m.openMobileWebPage("im-bridge", "消息通道", "/im-bridge?embed=1", false)
+			}},
+			appTile{key: "web-sentinel", skeuo: "web-sentinel", icon: "eye", label: "网页哨兵", active: webID == "web-sentinel", onTap: func() {
+				m.openMobileWebPage("web-sentinel", "网页哨兵", "/web-sentinel?embed=1", false)
+			}},
+			appTile{key: "colab-compute", skeuo: "compute", icon: "bolt", label: "Colab 算力", active: webID == "colab-compute", onTap: func() {
+				m.openMobileWebPage("colab-compute", "Colab 算力台", "/colab-compute?embed=1", false)
+			}},
+			appTile{key: "studio", skeuo: "desktop", icon: "layout-dashboard", label: "工位大厅", active: webID == "studio", onTap: func() {
+				m.openMobileWebPage("studio", "工位大厅", "/studio?embed=1", false)
+			}},
+		)
+	}
+
+	tiles = append(tiles,
+		appTile{key: "plugins", skeuo: "plugins", icon: "puzzle", label: "功能与插件", onTap: func() {
 			m.activeSessionSheet = "plugins"
 			m.loadMobilePluginsAsync()
 			m.Invalidate()
 		}},
-		{key: "settings", icon: "settings", label: "应用设置", active: snap.ActiveTab == TabMore && snap.MoreSubPage == "", onTap: func() {
+		appTile{key: "settings", skeuo: "settings", icon: "settings", label: "应用设置", active: snap.ActiveTab == TabMore && snap.MoreSubPage == "" && webID == "", onTap: func() {
 			m.moreSubPage = ""
 			m.SetTab(TabMore)
 		}},
-	}
+	)
 
-	ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
-		for rowIdx := 0; rowIdx < len(tiles); rowIdx += 3 {
-			end := min(rowIdx+3, len(tiles))
-			ui.Row(c.Key(fmt.Sprintf("mob-apps-row-%d", rowIdx))).WidthPercent(100).Gap(8).Children(func() {
-				for _, t := range tiles[rowIdx:end] {
-					t := t
-					bg := p.CardActive
-					border := p.Border
-					icCol := p.Ink
-					if t.active {
-						bg = p.OrangeSoft
-						border = p.Orange
-						icCol = p.Orange
-					}
-					card := ui.Column(c.Key("mob-app-tile-"+t.key)).
-						Grow(1).
-						MinWidth(0).
-						Height(76).
-						Padding(10, 6).
-						Gap(6).
-						Radius(13).
-						Background(bg).
-						Border(1, border).
-						Justify(ui.Center).
-						AlignItems(ui.Center).
-						Cursor(ui.CursorPointer).
-						Label(t.label)
-					if card.Hovered() || card.Pressed() {
-						card.Background(p.CardHover)
-					}
-					card.Children(func() {
-						mobSVGIcon(c, t.icon, 20, icCol)
-						ui.Text(c, t.label).FontSize(12).FontWeight(650).TextColor(p.Ink).SingleLine()
-						if t.badge > 0 {
-							ui.Box(c).
-								Absolute().
-								Top(6).Right(8).
-								MinWidth(17).Height(17).
-								Padding(0, 4).
-								Radius(99).
-								Background(p.Orange).
-								Center().
-								Children(func() {
-									ui.Text(c, fmt.Sprintf("%d", t.badge)).Font("monospace").FontSize(9.5).FontWeight(750).TextColor(ui.Hex("#FFFFFF")).SingleLine()
-								})
+	gridMaxH := max(float32(280), snap.ViewportH*0.66)
+	ui.Scroll(c.Key("mob-apps-scroll")).WidthPercent(100).MaxHeight(gridMaxH).Children(func() {
+		ui.Column(c).WidthPercent(100).Gap(8).PaddingBottom(4).Children(func() {
+			for rowIdx := 0; rowIdx < len(tiles); rowIdx += 3 {
+				end := min(rowIdx+3, len(tiles))
+				rowTiles := tiles[rowIdx:end]
+				ui.Row(c.Key(fmt.Sprintf("mob-apps-row-%d", rowIdx))).WidthPercent(100).Gap(8).Children(func() {
+					for _, t := range rowTiles {
+						t := t
+						bg := p.CardActive
+						border := p.Border
+						icCol := p.Ink
+						if t.accent.A > 0 {
+							icCol = t.accent
 						}
-					})
-					if card.Clicked() {
-						m.triggerHaptic()
-						t.onTap()
+						if t.active {
+							bg = p.OrangeSoft
+							border = p.Orange
+							icCol = p.Orange
+							if t.accent.A > 0 {
+								bg = p.VioletSoft
+								border = p.Violet
+								icCol = p.Violet
+							}
+						}
+						card := ui.Column(c.Key("mob-app-tile-"+t.key)).
+							Grow(1).
+							MinWidth(0).
+							Height(72).
+							Padding(8, 4).
+							Gap(5).
+							Radius(13).
+							Background(bg).
+							Border(1, border).
+							Justify(ui.Center).
+							AlignItems(ui.Center).
+							Cursor(ui.CursorPointer).
+							Label(t.label)
+						if card.Hovered() || card.Pressed() {
+							card.Background(p.CardHover)
+						}
+						card.Children(func() {
+							mobSkeuoIcon(c, t.skeuo, t.icon, 24, icCol)
+							ui.Text(c, t.label).FontSize(11.5).FontWeight(650).TextColor(p.Ink).SingleLine().Ellipsis("…")
+							if t.badge > 0 {
+								ui.Box(c).
+									Absolute().
+									Top(5).Right(7).
+									MinWidth(17).Height(17).
+									Padding(0, 4).
+									Radius(99).
+									Background(p.Orange).
+									Center().
+									Children(func() {
+										ui.Text(c, fmt.Sprintf("%d", t.badge)).Font("monospace").FontSize(9.5).FontWeight(750).TextColor(ui.Hex("#FFFFFF")).SingleLine()
+									})
+							}
+						})
+						if card.Clicked() {
+							m.triggerHaptic()
+							t.onTap()
+						}
 					}
-				}
-			})
-		}
+					for pad := len(rowTiles); pad < 3; pad++ {
+						ui.Box(c).Grow(1).MinWidth(0)
+					}
+				})
+			}
+		})
 	})
 }
 

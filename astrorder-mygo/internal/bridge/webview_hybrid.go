@@ -223,7 +223,10 @@ func isAvatarLeftVoiceRoute(currentURL, nextURL string) bool {
 		return false
 	}
 	nextPath := strings.ToLower(strings.TrimRight(next.Path, "/"))
-	return nextPath == "/chat" || strings.HasPrefix(nextPath, "/chat/") || strings.EqualFold(next.Scheme, "about")
+	return nextPath == "/chat" || strings.HasPrefix(nextPath, "/chat/") ||
+		nextPath == "/mobile/chat" || strings.HasPrefix(nextPath, "/mobile/chat/") ||
+		nextPath == "/noosphere/chat" || nextPath == "/mobile/noosphere/chat" ||
+		strings.EqualFold(next.Scheme, "about")
 }
 
 // HybridBuild reports whether this binary was compiled with lazy native WebView

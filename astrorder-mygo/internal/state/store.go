@@ -658,9 +658,7 @@ func (s *Store) SetActiveSession(agentID, sessionID string) {
 			if sess.SelectedReasoningEffort != "" {
 				st.Composer.SelectedEffort = sess.SelectedReasoningEffort
 			}
-			if sess.SelectedApprovalMode != "" {
-				st.Composer.ApprovalMode = sess.SelectedApprovalMode
-			}
+			st.Composer.ApprovalMode = sess.SelectedApprovalMode
 			st.Composer.WorktreePath = sess.Workspace
 			st.Composer.WorktreeBranch = sess.WorktreeBranch
 		}

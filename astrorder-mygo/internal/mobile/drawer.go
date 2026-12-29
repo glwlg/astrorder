@@ -47,6 +47,73 @@ func (g *mobileProjectGroup) targetID() string {
 	return g.Key
 }
 
+func (g *mobileProjectGroup) effectiveWorkspace() string {
+	if g == nil {
+		return ""
+	}
+	if ws := strings.TrimSpace(g.Workspace); ws != "" {
+		return ws
+	}
+	for _, s := range g.Sessions {
+		if ws := strings.TrimSpace(s.WorktreeRootWorkspace); ws != "" {
+			return ws
+		}
+		if ws := strings.TrimSpace(s.Workspace); ws != "" {
+			return ws
+		}
+	}
+	return ""
+}
+
+func (g *mobileProjectGroup) effectiveConnectionID(agents map[string]api.Agent) string {
+	if g == nil {
+		return ""
+	}
+	if cid := strings.TrimSpace(g.ConnectionID); cid != "" {
+		return cid
+	}
+	if aid := strings.TrimSpace(g.AgentID); aid != "" {
+		if ag, ok := agents[aid]; ok {
+			return mobAgentEnvironment(ag)
+		}
+	}
+	for _, s := range g.Sessions {
+		if cid := strings.TrimSpace(s.ConnectionID); cid != "" {
+			return cid
+		}
+		if ag, ok := agents[s.AgentID]; ok {
+			return mobAgentEnvironment(ag)
+		}
+	}
+	return ""
+}
+
+func (g *mobileProjectGroup) preferredAgentID(agents map[string]api.Agent) string {
+	if g == nil {
+		return ""
+	}
+	if aid := strings.TrimSpace(g.AgentID); aid != "" {
+		if _, ok := agents[aid]; ok {
+			return aid
+		}
+	}
+	var bestID, bestAt string
+	for _, s := range g.Sessions {
+		aid := strings.TrimSpace(s.AgentID)
+		if aid == "" {
+			continue
+		}
+		if _, ok := agents[aid]; !ok {
+			continue
+		}
+		if bestID == "" || state.CompareSessionTime(s.UpdatedAt, bestAt) > 0 {
+			bestID = aid
+			bestAt = s.UpdatedAt
+		}
+	}
+	return bestID
+}
+
 type drawerRowKind uint8
 
 const (
@@ -249,8 +316,7 @@ func (m *MobileApp) renderDrawerPanelBody(
 						})
 						if newBtn.Clicked() {
 							m.triggerHaptic()
-							m.CloseDrawer()
-							m.createNewSession("")
+							m.openNewSessionSheet(nil)
 						}
 
 						closeBtn := ui.ButtonBase(c.Key("mobile-drawer-close")).
@@ -876,8 +942,7 @@ func (m *MobileApp) renderDrawerProjectHeader(c *ui.Context, p theme.Palette, pr
 		})
 		if plusBtn.Clicked() {
 			m.triggerHaptic()
-			m.CloseDrawer()
-			m.createNewSession(proj.targetID())
+			m.openNewSessionSheet(proj)
 		}
 	})
 }
