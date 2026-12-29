@@ -1636,3 +1636,133 @@ func TestBastionSkillAndStringNumericParams(t *testing.T) {
 		t.Fatalf("expected last 2 lines only, got %q", out)
 	}
 }
+
+type payloadEvent struct {
+	eventType string
+	payload   map[string]any
+}
+
+type payloadRecordingEventPub struct {
+	mu     sync.Mutex
+	events []payloadEvent
+}
+
+func (p *payloadRecordingEventPub) Publish(_ context.Context, eventType string, payload map[string]any) error {
+	p.mu.Lock()
+	p.events = append(p.events, payloadEvent{eventType: eventType, payload: payload})
+	p.mu.Unlock()
+	return nil
+}
+
+func TestBastionClientKindRoutingPrefersNativeMyGoOverBackgroundWebView(t *testing.T) {
+	pub := &payloadRecordingEventPub{}
+	// Simulate Wails WebView continuously renewing view-lease every 30s in the background
+	// with a brand-new timestamp pointing to WebView's old session ("chat-webview").
+	svc := NewService(Options{
+		DataDir:  t.TempDir(),
+		EventPub: pub,
+		ActiveChatSession: func() (string, string, string, time.Time) {
+			return "codex", "chat-webview", "Wails Background Chat", time.Now().Add(5 * time.Second)
+		},
+	})
+	defer svc.Close()
+
+	// 1. Native MyGo reports its active chat session via HTTP /active-chat.
+	reqMyGo := httptest.NewRequest(
+		http.MethodPost,
+		"/api/v1/ext/bastion-ssh/active-chat",
+		strings.NewReader(`{"agent_id":"antigravity","session_id":"chat-mygo","session_title":"MyGo Native Ops","client_kind":"mygo","focused":true}`),
+	)
+	recMyGo := httptest.NewRecorder()
+	svc.ServeExtension(recMyGo, reqMyGo, "/active-chat")
+	if recMyGo.Code != http.StatusOK {
+		t.Fatalf("POST /active-chat (mygo) status=%d body=%s", recMyGo.Code, recMyGo.Body.String())
+	}
+
+	// 2. Unfocused background WebView sends /active-chat with focused=false -> MUST NOT override MyGo!
+	reqUnfocused := httptest.NewRequest(
+		http.MethodPost,
+		"/api/v1/ext/bastion-ssh/active-chat",
+		strings.NewReader(`{"agent_id":"codex","session_id":"chat-webview","session_title":"Wails Background Chat","client_kind":"webview","focused":false}`),
+	)
+	recUnfocused := httptest.NewRecorder()
+	svc.ServeExtension(recUnfocused, reqUnfocused, "/active-chat")
+	if recUnfocused.Code != http.StatusOK {
+		t.Fatalf("POST /active-chat (unfocused webview) status=%d body=%s", recUnfocused.Code, recUnfocused.Body.String())
+	}
+
+	// 3. Official Xshell bridge registers a new bastion session.
+	// Even though background view-lease has a newer timestamp (Now+5s), Native MyGo MUST win!
+	sess, _, err := svc.RegisterClientSession(ClientRegisterRequest{
+		ClientType: ClientXshell,
+		Title:      "prod-bastion-01",
+		Host:       "10.0.1.10",
+	})
+	if err != nil {
+		t.Fatalf("RegisterClientSession: %v", err)
+	}
+	if sess.BoundAgentID != "antigravity" || sess.BoundSessionID != "chat-mygo" || sess.BoundClientKind != "mygo" {
+		t.Fatalf("expected session bound to native mygo chat-mygo, got %+v", sess)
+	}
+
+	// Verify bastion.session.created event emits preferred_client=mygo so WebView stands down.
+	pub.mu.Lock()
+	var createdPayload map[string]any
+	for _, ev := range pub.events {
+		if ev.eventType == "bastion.session.created" {
+			createdPayload = ev.payload
+		}
+	}
+	pub.mu.Unlock()
+	if createdPayload == nil {
+		t.Fatal("expected bastion.session.created event")
+	}
+	if gotPref, _ := createdPayload["preferred_client"].(string); gotPref != "mygo" {
+		t.Fatalf("preferred_client = %q, want mygo", gotPref)
+	}
+
+	// 4. Explicit focused WebView report strictly AFTER MyGo switches routing when user genuinely uses WebView.
+	time.Sleep(10 * time.Millisecond)
+	reqFocusedWebView := httptest.NewRequest(
+		http.MethodPost,
+		"/api/v1/ext/bastion-ssh/active-chat",
+		strings.NewReader(`{"agent_id":"codex","session_id":"chat-webview-fg","session_title":"WebView Foreground","client_kind":"webview","focused":true}`),
+	)
+	recFocusedWebView := httptest.NewRecorder()
+	svc.ServeExtension(recFocusedWebView, reqFocusedWebView, "/active-chat")
+	if recFocusedWebView.Code != http.StatusOK {
+		t.Fatalf("POST /active-chat (focused webview) status=%d", recFocusedWebView.Code)
+	}
+	sess2, _, err := svc.RegisterClientSession(ClientRegisterRequest{
+		ClientType: ClientXshell,
+		Title:      "staging-bastion-02",
+		Host:       "10.0.1.20",
+	})
+	if err != nil {
+		t.Fatalf("RegisterClientSession 2: %v", err)
+	}
+	if sess2.BoundSessionID != "chat-webview-fg" || sess2.BoundClientKind != "webview" {
+		t.Fatalf("expected focused webview session binding, got %+v", sess2)
+	}
+
+	// 5. Rebinding via POST /sessions/:id/bind with client_kind=mygo transfers ownership back to Native MyGo.
+	bindReq := httptest.NewRequest(
+		http.MethodPost,
+		"/api/v1/ext/bastion-ssh/sessions/"+sess2.ID+"/bind",
+		strings.NewReader(`{"agent_id":"antigravity","session_id":"chat-mygo","session_title":"MyGo Native Ops","client_kind":"mygo"}`),
+	)
+	bindRec := httptest.NewRecorder()
+	svc.ServeExtension(bindRec, bindReq, "/sessions/"+sess2.ID+"/bind")
+	if bindRec.Code != http.StatusOK {
+		t.Fatalf("POST /sessions/:id/bind status=%d body=%s", bindRec.Code, bindRec.Body.String())
+	}
+	var bindResp struct {
+		Session SessionSummary `json:"session"`
+	}
+	if err := json.Unmarshal(bindRec.Body.Bytes(), &bindResp); err != nil {
+		t.Fatalf("decode bind response: %v", err)
+	}
+	if bindResp.Session.BoundClientKind != "mygo" || bindResp.Session.BoundSessionID != "chat-mygo" {
+		t.Fatalf("expected rebound mygo session, got %+v", bindResp.Session)
+	}
+}

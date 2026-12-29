@@ -26,7 +26,7 @@ import (
 	"astrorder.dev/app-server/internal/store"
 )
 
-const defaultMaxSize = 10 * 1024 * 1024
+const defaultMaxSize = 200 * 1024 * 1024
 
 type Registration struct {
 	Kind   string `json:"kind"`
@@ -81,6 +81,7 @@ type Handler struct {
 	tagsMu        sync.RWMutex
 	tags          map[string]AttachmentTagRecord
 	triageSem     chan struct{}
+	transcoder    *audioTranscoder
 }
 
 func NewHandler(options Options) (http.Handler, error) {
@@ -122,6 +123,7 @@ func NewHandler(options Options) (http.Handler, error) {
 		allowed:       allowed,
 		tags:          make(map[string]AttachmentTagRecord, 32),
 		triageSem:     make(chan struct{}, maxConcurrentTriage),
+		transcoder:    newAudioTranscoder(filepath.Join(root, audioTranscodeCacheDirName)),
 	}
 	h.loadTagIndex()
 	return h, nil
@@ -146,9 +148,13 @@ func (h *Handler) ServeHTTP(response http.ResponseWriter, request *http.Request)
 		err = h.upload(response, request)
 	case request.Method == http.MethodGet && request.URL.Path == "/api/v1/attachments/tags":
 		err = h.handleListTags(response, request)
-	case request.Method == http.MethodGet && strings.HasPrefix(request.URL.Path, "/api/v1/attachments/"):
+	case (request.Method == http.MethodGet || request.Method == http.MethodHead) && strings.HasPrefix(request.URL.Path, "/api/v1/attachments/"):
 		sub := strings.TrimPrefix(request.URL.Path, "/api/v1/attachments/")
 		if strings.HasSuffix(sub, "/tags") {
+			if request.Method != http.MethodGet {
+				writeError(response, http.StatusNotFound, "Not Found")
+				return
+			}
 			id := strings.TrimSuffix(sub, "/tags")
 			if id == "" || strings.Contains(id, "/") {
 				writeError(response, http.StatusNotFound, "Not Found")
@@ -186,7 +192,7 @@ func (e *Error) Error() string { return e.Detail }
 func (e *Error) Unwrap() error { return e.Err }
 
 func (h *Handler) upload(response http.ResponseWriter, request *http.Request) error {
-	request.Body = http.MaxBytesReader(response, request.Body, h.maxSize+1024*1024)
+	request.Body = http.MaxBytesReader(response, request.Body, h.maxSize+2*1024*1024)
 	reader, err := request.MultipartReader()
 	if err != nil {
 		return &Error{Status: 400, Detail: "Invalid multipart upload", Err: err}
@@ -442,12 +448,17 @@ func (h *Handler) download(response http.ResponseWriter, request *http.Request, 
 	if mediaType == "" {
 		mediaType = "application/octet-stream"
 	}
+	if reqFormat := strings.ToLower(strings.TrimSpace(request.URL.Query().Get("format"))); reqFormat != "" {
+		return h.serveTranscodedAudio(response, request, canonical, name, mediaType, info, file, reqFormat)
+	}
+	disposition := "attachment"
+	if request.URL.Query().Get("download") != "1" && (strings.HasPrefix(mediaType, "video/") || strings.HasPrefix(mediaType, "audio/")) {
+		disposition = "inline"
+	}
 	response.Header().Set("Content-Type", mediaType)
-	response.Header().Set("Content-Length", fmt.Sprint(info.Size()))
-	response.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
-	response.WriteHeader(http.StatusOK)
-	_, err = copyContext(request.Context(), response, file)
-	return err
+	response.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": name}))
+	http.ServeContent(response, request, name, info.ModTime(), file)
+	return nil
 }
 
 func isAbsoluteAnyPath(value string) bool {
@@ -562,13 +573,13 @@ func copyLimited(ctx context.Context, destination io.Writer, source io.Reader, m
 		}
 		remaining := maximum + 1 - total
 		if remaining <= 0 {
-			return total, &Error{Status: 413, Detail: "Attachment is too large"}
+			return total, tooLargeError(maximum)
 		}
 		length, readErr := source.Read(buffer[:min(int64(len(buffer)), remaining)])
 		if length > 0 {
 			total += int64(length)
 			if total > maximum {
-				return total, &Error{Status: 413, Detail: "Attachment is too large"}
+				return total, tooLargeError(maximum)
 			}
 			if _, err := destination.Write(buffer[:length]); err != nil {
 				return total, &Error{Status: 500, Detail: "Failed to store attachment", Err: err}
@@ -583,28 +594,11 @@ func copyLimited(ctx context.Context, destination io.Writer, source io.Reader, m
 	}
 }
 
-func copyContext(ctx context.Context, destination io.Writer, source io.Reader) (int64, error) {
-	buffer := make([]byte, 128*1024)
-	var total int64
-	for {
-		if err := ctx.Err(); err != nil {
-			return total, err
-		}
-		length, readErr := source.Read(buffer)
-		if length > 0 {
-			written, writeErr := destination.Write(buffer[:length])
-			total += int64(written)
-			if writeErr != nil {
-				return total, writeErr
-			}
-		}
-		if errors.Is(readErr, io.EOF) {
-			return total, nil
-		}
-		if readErr != nil {
-			return total, readErr
-		}
+func tooLargeError(maximum int64) *Error {
+	if maximum >= 1024*1024 {
+		return &Error{Status: 413, Detail: fmt.Sprintf("附件过大，超过单文件上限（%d MB）", maximum/(1024*1024))}
 	}
+	return &Error{Status: 413, Detail: "Attachment is too large"}
 }
 
 func randomHex(bytesLength int) (string, error) {

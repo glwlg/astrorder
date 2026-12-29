@@ -121,12 +121,18 @@ func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request, subpath
 			AgentID      string `json:"agent_id"`
 			SessionID    string `json:"session_id"`
 			SessionTitle string `json:"session_title"`
+			ClientKind   string `json:"client_kind"`
+			Focused      *bool  `json:"focused,omitempty"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "活动会话参数无效")
 			return
 		}
-		s.SetActiveChatSession(body.AgentID, body.SessionID, body.SessionTitle)
+		focused := true
+		if body.Focused != nil {
+			focused = *body.Focused
+		}
+		s.SetActiveChatSessionWithClient(body.AgentID, body.SessionID, body.SessionTitle, body.ClientKind, focused)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return
 
@@ -220,12 +226,13 @@ func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request, subpath
 				AgentID      string `json:"agent_id"`
 				SessionID    string `json:"session_id"`
 				SessionTitle string `json:"session_title"`
+				ClientKind   string `json:"client_kind"`
 			}
 			if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body); err != nil {
 				writeJSONError(w, http.StatusBadRequest, "绑定会话参数无效")
 				return
 			}
-			summary, err := s.BindSession(r.Context(), sessionID, body.AgentID, body.SessionID, body.SessionTitle)
+			summary, err := s.BindSessionWithClient(r.Context(), sessionID, body.AgentID, body.SessionID, body.SessionTitle, body.ClientKind)
 			if err != nil {
 				writeJSONError(w, http.StatusNotFound, err.Error())
 				return

@@ -98,6 +98,7 @@ type DialConfig struct {
 	BoundAgentID      string   `json:"bound_agent_id,omitempty"`
 	BoundSessionID    string   `json:"bound_session_id,omitempty"`
 	BoundSessionTitle string   `json:"bound_session_title,omitempty"`
+	BoundClientKind   string   `json:"bound_client_kind,omitempty"`
 }
 
 // BridgeTokenFile is written with 0600 permissions under <DataDir>/bastion-ssh/bridge-token.json
@@ -127,6 +128,7 @@ type SessionSummary struct {
 	BoundAgentID      string `json:"bound_agent_id,omitempty"`
 	BoundSessionID    string `json:"bound_session_id,omitempty"`
 	BoundSessionTitle string `json:"bound_session_title,omitempty"`
+	BoundClientKind   string `json:"bound_client_kind,omitempty"`
 }
 
 // ClientRegisterRequest registers an already-logged-in official terminal client tab (Xshell / SecureCRT).
@@ -140,6 +142,7 @@ type ClientRegisterRequest struct {
 	BoundAgentID      string `json:"bound_agent_id,omitempty"`
 	BoundSessionID    string `json:"bound_session_id,omitempty"`
 	BoundSessionTitle string `json:"bound_session_title,omitempty"`
+	BoundClientKind   string `json:"bound_client_kind,omitempty"`
 }
 
 // ExecRequest requests running a command inside an active bastion PTY session.
@@ -179,6 +182,7 @@ type ApprovalItem struct {
 	ChatAgentID      string `json:"chat_agent_id,omitempty"`
 	ChatSessionID    string `json:"chat_session_id,omitempty"`
 	ChatSessionTitle string `json:"chat_session_title,omitempty"`
+	ChatClientKind   string `json:"chat_client_kind,omitempty"`
 	Status           string `json:"status"` // "pending" | "approved" | "rejected" | "expired"
 	CreatedAt        string `json:"created_at"`
 }

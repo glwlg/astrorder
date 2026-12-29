@@ -272,3 +272,58 @@ func TestAttachmentSniffsMisnamedImageMagicBytes(t *testing.T) {
 		t.Fatalf("expected SaveBytes bmp fallback to application/octet-stream, got %v", savedBMP["media_type"])
 	}
 }
+
+func TestAttachmentHTTPAllowsVideoAndServesRangeAndHead(t *testing.T) {
+	root := t.TempDir()
+	store := &memoryStore{rows: make(map[string]map[string]any)}
+	handler, err := NewHandler(Options{
+		Authorizer:   allowBrowser{},
+		Store:        store,
+		Root:         root,
+		MaxSize:      4096,
+		AllowedTypes: []string{"video/mp4"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mp4Bytes := []byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 0x02, 0, 'i', 's', 'o', 'm', 'm', 'p', '4', '1'}
+	uploadResp := httptest.NewRecorder()
+	handler.ServeHTTP(uploadResp, multipartRequest(t, "Fancun_Rec_20261222_155207.mp4", "video/mp4", mp4Bytes, ""))
+	if uploadResp.Code != http.StatusCreated {
+		t.Fatalf("video upload=%d %s", uploadResp.Code, uploadResp.Body.String())
+	}
+	var record map[string]any
+	if err := json.Unmarshal(uploadResp.Body.Bytes(), &record); err != nil {
+		t.Fatal(err)
+	}
+	if record["media_type"] != "video/mp4" {
+		t.Fatalf("expected video/mp4 media_type, got %v", record["media_type"])
+	}
+	id := record["id"].(string)
+
+	// HEAD request for browser <video> probing
+	headResp := httptest.NewRecorder()
+	handler.ServeHTTP(headResp, httptest.NewRequest(http.MethodHead, "/api/v1/attachments/"+id, nil))
+	if headResp.Code != http.StatusOK || headResp.Header().Get("Content-Type") != "video/mp4" || headResp.Header().Get("Accept-Ranges") != "bytes" {
+		t.Fatalf("head=%d headers=%v", headResp.Code, headResp.Header())
+	}
+	if !strings.HasPrefix(headResp.Header().Get("Content-Disposition"), "inline") {
+		t.Fatalf("expected inline Content-Disposition for video, got %q", headResp.Header().Get("Content-Disposition"))
+	}
+
+	// Range request for seeking / iOS Safari video playback
+	rangeReq := httptest.NewRequest(http.MethodGet, "/api/v1/attachments/"+id, nil)
+	rangeReq.Header.Set("Range", "bytes=4-11")
+	rangeResp := httptest.NewRecorder()
+	handler.ServeHTTP(rangeResp, rangeReq)
+	if rangeResp.Code != http.StatusPartialContent || rangeResp.Body.String() != "ftypisom" || rangeResp.Header().Get("Content-Range") != "bytes 4-11/24" {
+		t.Fatalf("range=%d headers=%v body=%q", rangeResp.Code, rangeResp.Header(), rangeResp.Body.String())
+	}
+
+	// Explicit download=1 keeps attachment disposition
+	dlResp := httptest.NewRecorder()
+	handler.ServeHTTP(dlResp, httptest.NewRequest(http.MethodGet, "/api/v1/attachments/"+id+"?download=1", nil))
+	if dlResp.Code != http.StatusOK || !strings.HasPrefix(dlResp.Header().Get("Content-Disposition"), "attachment") {
+		t.Fatalf("download=%d headers=%v", dlResp.Code, dlResp.Header())
+	}
+}

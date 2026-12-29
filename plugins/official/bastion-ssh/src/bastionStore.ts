@@ -24,6 +24,7 @@ export interface BastionSessionSummary {
   bound_agent_id?: string
   bound_session_id?: string
   bound_session_title?: string
+  bound_client_kind?: string
 }
 
 export interface BastionApprovalItem {
@@ -38,6 +39,7 @@ export interface BastionApprovalItem {
   chat_agent_id?: string
   chat_session_id?: string
   chat_session_title?: string
+  chat_client_kind?: string
   status: string
   created_at: string
 }
@@ -236,8 +238,21 @@ export function setActiveBastionSession(sessionId: string, chatScope?: string) {
   emit()
 }
 
+export function isNativeMyGoClientKind(kind?: string | null): boolean {
+  const norm = (kind || '').trim().toLowerCase()
+  return norm === 'mygo' || norm === 'native' || norm === 'desktop-mygo'
+}
+
+export function isWebViewActivelyFocused(): boolean {
+  if (typeof document === 'undefined') return false
+  if (document.visibilityState !== 'visible') return false
+  if (typeof document.hasFocus === 'function' && !document.hasFocus()) return false
+  return true
+}
+
 export async function reportActiveChatSession(chat?: ChatSessionRef | null): Promise<void> {
   if (!pluginCtx || !chat?.id) return
+  if (!isWebViewActivelyFocused()) return
   const key = chatScopeKey(chat)
   const title = chat.title?.trim() || ''
   const now = Date.now()
@@ -255,6 +270,8 @@ export async function reportActiveChatSession(chat?: ChatSessionRef | null): Pro
         agent_id: chat.agent_id || '',
         session_id: chat.id,
         session_title: title,
+        client_kind: 'webview',
+        focused: true,
       }),
     })
   } catch {
@@ -274,6 +291,7 @@ export async function bindBastionSession(
       agent_id: chat?.agent_id || '',
       session_id: chat?.id || '',
       session_title: chat?.title || '',
+      client_kind: 'webview',
     }),
   })
   const scope = chatScopeKey(chat)

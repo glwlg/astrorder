@@ -170,6 +170,7 @@ type Options struct {
 	MCPGateway         http.Handler
 	StateDir           string
 	InstallDir         string
+	MyGoWasmDir        string
 	PluginHost         *pluginhost.Manager
 	OfficialPluginsDir string
 	HostBaseURL        string
@@ -201,6 +202,7 @@ type api struct {
 	desktopShutdown func()
 	logger          *slog.Logger
 	static          *staticHandler
+	mygoWasm        *mygoWasmHandler
 	eventHub        *application.EventHub
 	preferences     http.Handler
 	files           http.Handler
@@ -1825,6 +1827,7 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		app.static.resolveStudioRobot = options.ResolveStudioRobot
 		app.static.prefetchStudioRobots = options.PrefetchStudioRobots
 	}
+	app.mygoWasm = newMyGoWasmHandler(options.MyGoWasmDir, options.Config.StaticDir)
 	var botsCloser interface{ Close(context.Context) error }
 	if c, ok := botsHandler.(interface{ Close(context.Context) error }); ok {
 		botsCloser = c
@@ -2191,6 +2194,10 @@ func (a *api) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 
 	if isReservedPath(request.URL.Path) {
 		writeJSONError(response, http.StatusNotFound, "Not Found")
+		return
+	}
+	if a.mygoWasm != nil && isMyGoWasmPath(request.URL.Path) {
+		a.mygoWasm.ServeHTTP(response, request)
 		return
 	}
 	if a.static != nil && (request.Method == http.MethodGet || request.Method == http.MethodHead) {

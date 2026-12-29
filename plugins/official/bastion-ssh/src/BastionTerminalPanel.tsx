@@ -14,6 +14,7 @@ import {
   fetchBastionTail,
   getBastionPluginContext,
   interruptBastionSession,
+  isWebViewActivelyFocused,
   refreshBastionStatus,
   reportActiveChatSession,
   sessionMatchesChat,
@@ -301,7 +302,7 @@ export function BastionTerminalPanel({
   }, [])
 
   useEffect(() => {
-    if (isActive && !isSettingsView && targetChat?.id) {
+    if (isActive && !isSettingsView && targetChat?.id && isWebViewActivelyFocused()) {
       void reportActiveChatSession(targetChat)
     }
   }, [isActive, isSettingsView, targetChat?.id, targetChat?.agent_id, targetChat?.title])

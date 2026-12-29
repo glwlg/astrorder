@@ -525,6 +525,7 @@ type SSHSession struct {
 	boundAgentID      string
 	boundSessionID    string
 	boundSessionTitle string
+	boundClientKind   string
 
 	execMu sync.Mutex // serializes sentinel ExecCommand invocations on this PTY
 }
@@ -542,6 +543,7 @@ type ClientRelayConfig struct {
 	BoundAgentID      string
 	BoundSessionID    string
 	BoundSessionTitle string
+	BoundClientKind   string
 }
 
 // NewClientRelaySession creates a session bridged from an already-logged-in official terminal client
@@ -605,6 +607,7 @@ func NewClientRelaySession(cfg ClientRelayConfig, onClose func(*SSHSession)) (*S
 		boundAgentID:      strings.TrimSpace(cfg.BoundAgentID),
 		boundSessionID:    strings.TrimSpace(cfg.BoundSessionID),
 		boundSessionTitle: strings.TrimSpace(cfg.BoundSessionTitle),
+		boundClientKind:   normalizeClientKind(cfg.BoundClientKind),
 	}
 
 	if initText := strings.TrimRight(cfg.InitialScreen, "\r\n"); initText != "" {
@@ -687,21 +690,30 @@ func (s *SSHSession) UpdateTitle(newTitle string) bool {
 
 // BindChatSession binds or rebinds this bridged terminal to a specific Astrorder chat session.
 func (s *SSHSession) BindChatSession(agentID, sessionID, title string) bool {
+	return s.BindChatSessionWithClient(agentID, sessionID, title, "")
+}
+
+// BindChatSessionWithClient binds or rebinds this bridged terminal to a specific chat session
+// and records which UI client ("mygo" | "webview" | "browser") owns the binding.
+func (s *SSHSession) BindChatSessionWithClient(agentID, sessionID, title, clientKind string) bool {
 	aid := strings.TrimSpace(agentID)
 	sid := strings.TrimSpace(sessionID)
 	stitle := strings.TrimSpace(title)
+	ckind := normalizeClientKind(clientKind)
 	if sid == "" {
 		aid = ""
 		stitle = ""
+		ckind = ""
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.boundAgentID == aid && s.boundSessionID == sid && s.boundSessionTitle == stitle {
+	if s.boundAgentID == aid && s.boundSessionID == sid && s.boundSessionTitle == stitle && s.boundClientKind == ckind {
 		return false
 	}
 	s.boundAgentID = aid
 	s.boundSessionID = sid
 	s.boundSessionTitle = stitle
+	s.boundClientKind = ckind
 	return true
 }
 
@@ -710,6 +722,13 @@ func (s *SSHSession) BoundChatSession() (agentID, sessionID, title string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.boundAgentID, s.boundSessionID, s.boundSessionTitle
+}
+
+// BoundClientKind returns the normalized UI client kind ("mygo" | "webview" | "browser" | "") owning this session.
+func (s *SSHSession) BoundClientKind() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.boundClientKind
 }
 
 // DrainPendingInput atomically drains any queued input bytes waiting for an official client script poll
@@ -1190,6 +1209,7 @@ func DialSSHSession(ctx context.Context, cfg DialConfig, onClose func(*SSHSessio
 		boundAgentID:      strings.TrimSpace(cfg.BoundAgentID),
 		boundSessionID:    strings.TrimSpace(cfg.BoundSessionID),
 		boundSessionTitle: strings.TrimSpace(cfg.BoundSessionTitle),
+		boundClientKind:   normalizeClientKind(cfg.BoundClientKind),
 	}
 
 	go s.pumpOutput(stdout)
@@ -1452,6 +1472,7 @@ func (s *SSHSession) Summary() SessionSummary {
 		BoundAgentID:      s.boundAgentID,
 		BoundSessionID:    s.boundSessionID,
 		BoundSessionTitle: s.boundSessionTitle,
+		BoundClientKind:   s.boundClientKind,
 	}
 }
 

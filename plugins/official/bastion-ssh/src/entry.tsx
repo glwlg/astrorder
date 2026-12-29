@@ -6,6 +6,8 @@ import {
   bindBastionSession,
   chatScopeKey,
   getBastionStoreSnapshot,
+  isNativeMyGoClientKind,
+  isWebViewActivelyFocused,
   refreshBastionStatus,
   reportActiveChatSession,
   sessionMatchesChat,
@@ -67,7 +69,7 @@ export default defineAstrorderPlugin({
     }
 
     const syncActiveChat = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      if (!isWebViewActivelyFocused()) return
       if (!isOnChatRoute()) return
       const cur = ctx.api.getActiveSession()
       if (cur?.id) {
@@ -148,10 +150,20 @@ export default defineAstrorderPlugin({
 
     ctx.api.onHostEvent('bastion.session.created', (ev) => {
       const sess = (ev.data?.session || {}) as Partial<BastionSessionSummary>
+      const preferredClient = String(sess.bound_client_kind || ev.data?.preferred_client || '').trim()
       const active = isOnChatRoute() ? ctx.api.getActiveSession() : null
       void refreshBastionStatus()
 
+      // When the bastion session was bound to the native MyGo desktop edition,
+      // background WebView must stay silent and NEVER hijack/open/notify.
+      if (isNativeMyGoClientKind(preferredClient)) {
+        return
+      }
+
       if (sess.bound_session_id) {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+          return
+        }
         const ownerRef: ChatSessionRef = {
           id: sess.bound_session_id,
           agent_id: sess.bound_agent_id,
@@ -175,8 +187,9 @@ export default defineAstrorderPlugin({
         return
       }
 
-      // Unbound terminal: bind automatically if user is actively viewing a chat session.
-      if (sess.id && active?.id) {
+      // Unbound terminal: ONLY auto-bind if this WebView window genuinely has active foreground focus
+      // so a background or tray-hidden Wails instance never steals sessions from Native MyGo.
+      if (sess.id && active?.id && isWebViewActivelyFocused()) {
         setActiveBastionSession(sess.id, chatScopeKey(active))
         void bindBastionSession(sess.id, active)
         openPanel(active)
@@ -188,13 +201,15 @@ export default defineAstrorderPlugin({
         return
       }
 
-      ctx.api.notify({
-        color: 'teal',
-        title: 'SSH 桥接已连接',
-        message: sess.title
-          ? `已接入：${sess.title}（未绑定会话，请在目标会话的「SSH 桥接」中一键绑定）`
-          : '新的远程终端已就绪（未绑定会话）',
-      })
+      if (isWebViewActivelyFocused()) {
+        ctx.api.notify({
+          color: 'teal',
+          title: 'SSH 桥接已连接',
+          message: sess.title
+            ? `已接入：${sess.title}（未绑定会话，请在目标会话的「SSH 桥接」中一键绑定）`
+            : '新的远程终端已就绪（未绑定会话）',
+        })
+      }
     })
 
     ctx.api.onHostEvent('bastion.session.closed', () => {
@@ -210,6 +225,14 @@ export default defineAstrorderPlugin({
       const active = isOnChatRoute() ? ctx.api.getActiveSession() : null
       const knownSessions = getBastionStoreSnapshot().status?.sessions || []
       void refreshBastionStatus()
+
+      const matchedSess = knownSessions.find((s) => s.id === approval.session_id)
+      if (isNativeMyGoClientKind(approval.chat_client_kind || matchedSess?.bound_client_kind)) {
+        return
+      }
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return
+      }
 
       const isForActive = Boolean(
         active &&

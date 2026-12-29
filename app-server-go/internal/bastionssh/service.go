@@ -52,10 +52,15 @@ type Service struct {
 	approvals           map[string]*pendingApproval
 	audit               []AuditEntry
 	diagnostics         []LaunchDiagnostic
-	activeChatAgentID   string
-	activeChatSessionID string
-	activeChatTitle     string
-	activeChatAt        time.Time
+	activeChatAgentID    string
+	activeChatSessionID  string
+	activeChatTitle      string
+	activeChatClientKind string
+	activeChatAt         time.Time
+	nativeChatAgentID    string
+	nativeChatSessionID  string
+	nativeChatTitle      string
+	nativeChatAt         time.Time
 }
 
 // NewService constructs a Bastion SSH service and writes the per-user loopback bridge token file.
@@ -279,25 +284,83 @@ func (s *Service) connect(ctx context.Context, cfg DialConfig) (*SSHSession, err
 	return DialSSHSession(ctx, cfg, onClose)
 }
 
+func normalizeClientKind(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "mygo", "native", "desktop-mygo":
+		return "mygo"
+	case "webview", "wails", "classic":
+		return "webview"
+	case "browser", "web":
+		return "browser"
+	case "mobile", "ios", "android":
+		return "mobile"
+	default:
+		return ""
+	}
+}
+
 // SetActiveChatSession records the chat session currently focused in the user's UI
 // so newly bridged Xshell/SecureCRT/PuTTY sessions bind automatically to that session.
 func (s *Service) SetActiveChatSession(agentID, sessionID, title string) {
+	s.SetActiveChatSessionWithClient(agentID, sessionID, title, "", true)
+}
+
+// SetActiveChatSessionWithClient records the active chat session along with the reporting
+// UI client kind ("mygo" | "webview" | "browser") and whether that client window actually
+// held foreground focus. Unfocused background WebView reports never override an active
+// native MyGo session.
+func (s *Service) SetActiveChatSessionWithClient(agentID, sessionID, title, clientKind string, focused bool) {
 	aid := strings.TrimSpace(agentID)
 	sid := strings.TrimSpace(sessionID)
 	stitle := strings.TrimSpace(title)
+	ckind := normalizeClientKind(clientKind)
+	now := time.Now()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if sid == "" {
+		if ckind == "mygo" {
+			s.nativeChatAgentID = ""
+			s.nativeChatSessionID = ""
+			s.nativeChatTitle = ""
+			s.nativeChatAt = time.Time{}
+			if s.activeChatClientKind == "mygo" {
+				s.activeChatAgentID = ""
+				s.activeChatSessionID = ""
+				s.activeChatTitle = ""
+				s.activeChatClientKind = ""
+				s.activeChatAt = time.Time{}
+			}
+			return
+		}
 		s.activeChatAgentID = ""
 		s.activeChatSessionID = ""
 		s.activeChatTitle = ""
+		s.activeChatClientKind = ""
 		s.activeChatAt = time.Time{}
+		return
+	}
+	if ckind == "mygo" {
+		s.nativeChatAgentID = aid
+		s.nativeChatSessionID = sid
+		s.nativeChatTitle = stitle
+		s.nativeChatAt = now
+		s.activeChatAgentID = aid
+		s.activeChatSessionID = sid
+		s.activeChatTitle = stitle
+		s.activeChatClientKind = "mygo"
+		s.activeChatAt = now
+		return
+	}
+	// Background/unfocused WebView or browser tabs must never steal active-chat ownership.
+	if !focused {
 		return
 	}
 	s.activeChatAgentID = aid
 	s.activeChatSessionID = sid
 	s.activeChatTitle = stitle
-	s.activeChatAt = time.Now()
+	s.activeChatClientKind = ckind
+	s.activeChatAt = now
 }
 
 func (s *Service) lookupChatSessionTitle(ctx context.Context, agentID, sessionID string) string {
@@ -321,18 +384,26 @@ func (s *Service) lookupChatSessionTitle(ctx context.Context, agentID, sessionID
 	return ""
 }
 
-func (s *Service) resolveActiveChatSession(ctx context.Context) (agentID, sessionID, title string) {
+func (s *Service) resolveActiveChatSession(ctx context.Context) (agentID, sessionID, title, clientKind string) {
 	const explicitFreshWindow = 5 * time.Minute
 
 	s.mu.RLock()
 	expAgent := s.activeChatAgentID
 	expSession := s.activeChatSessionID
 	expTitle := s.activeChatTitle
+	expKind := s.activeChatClientKind
 	expAt := s.activeChatAt
+	nativeAgent := s.nativeChatAgentID
+	nativeSession := s.nativeChatSessionID
+	nativeTitle := s.nativeChatTitle
+	nativeAt := s.nativeChatAt
 	s.mu.RUnlock()
 
 	if expSession != "" && !expAt.IsZero() && time.Since(expAt) > explicitFreshWindow {
-		expAgent, expSession, expTitle, expAt = "", "", "", time.Time{}
+		expAgent, expSession, expTitle, expKind, expAt = "", "", "", "", time.Time{}
+	}
+	if nativeSession != "" && !nativeAt.IsZero() && time.Since(nativeAt) > explicitFreshWindow {
+		nativeAgent, nativeSession, nativeTitle, nativeAt = "", "", "", time.Time{}
 	}
 
 	var viewAgent, viewSession, viewTitle string
@@ -345,26 +416,39 @@ func (s *Service) resolveActiveChatSession(ctx context.Context) (agentID, sessio
 	}
 
 	switch {
+	// If the user explicitly focused a non-MyGo client strictly after the latest native MyGo report, respect that focus.
+	case expSession != "" && expKind != "mygo" && (nativeSession == "" || expAt.After(nativeAt)) && (nativeSession != "" || !viewAt.After(expAt)):
+		agentID, sessionID, title, clientKind = expAgent, expSession, expTitle, expKind
+	// Whenever Native MyGo has a fresh active session, prefer it over passive background view-lease polling
+	// (Wails WebView renews view-lease every 30s even while unfocused behind MyGo on Windows).
+	case nativeSession != "":
+		agentID, sessionID, title, clientKind = nativeAgent, nativeSession, nativeTitle, "mygo"
 	case viewSession != "" && expSession != "":
 		if viewAt.After(expAt) {
 			agentID, sessionID, title = viewAgent, viewSession, viewTitle
 		} else {
-			agentID, sessionID, title = expAgent, expSession, expTitle
+			agentID, sessionID, title, clientKind = expAgent, expSession, expTitle, expKind
 		}
 	case viewSession != "":
 		agentID, sessionID, title = viewAgent, viewSession, viewTitle
 	case expSession != "":
-		agentID, sessionID, title = expAgent, expSession, expTitle
+		agentID, sessionID, title, clientKind = expAgent, expSession, expTitle, expKind
 	}
 
 	if sessionID != "" && title == "" {
 		title = s.lookupChatSessionTitle(ctx, agentID, sessionID)
 	}
-	return agentID, sessionID, title
+	return agentID, sessionID, title, clientKind
 }
 
 // BindSession binds or rebinds a bridged SSH session to a specific Astrorder chat session.
 func (s *Service) BindSession(ctx context.Context, bastionSessionID, agentID, sessionID, title string) (SessionSummary, error) {
+	return s.BindSessionWithClient(ctx, bastionSessionID, agentID, sessionID, title, "")
+}
+
+// BindSessionWithClient binds or rebinds a bridged SSH session to a specific chat session
+// and records which UI client ("mygo" | "webview" | "browser") owns the binding.
+func (s *Service) BindSessionWithClient(ctx context.Context, bastionSessionID, agentID, sessionID, title, clientKind string) (SessionSummary, error) {
 	sess := s.getSession(strings.TrimSpace(bastionSessionID))
 	if sess == nil {
 		return SessionSummary{}, errors.New("SSH 桥接终端会话不存在")
@@ -375,7 +459,7 @@ func (s *Service) BindSession(ctx context.Context, bastionSessionID, agentID, se
 	if sid != "" && stitle == "" {
 		stitle = s.lookupChatSessionTitle(ctx, aid, sid)
 	}
-	sess.BindChatSession(aid, sid, stitle)
+	sess.BindChatSessionWithClient(aid, sid, stitle, clientKind)
 	summary := sess.Summary()
 	s.publishEvent("bastion.session.updated", map[string]any{
 		"session": summary,
@@ -404,7 +488,7 @@ func matchesChatBinding(boundAgent, boundSess, chatAgent, chatSess string) bool 
 // immediately discarding ephemeral credentials after dialing.
 func (s *Service) Handoff(ctx context.Context, cfg DialConfig) (SessionSummary, error) {
 	if strings.TrimSpace(cfg.BoundSessionID) == "" {
-		cfg.BoundAgentID, cfg.BoundSessionID, cfg.BoundSessionTitle = s.resolveActiveChatSession(ctx)
+		cfg.BoundAgentID, cfg.BoundSessionID, cfg.BoundSessionTitle, cfg.BoundClientKind = s.resolveActiveChatSession(ctx)
 	} else if strings.TrimSpace(cfg.BoundSessionTitle) == "" {
 		cfg.BoundSessionTitle = s.lookupChatSessionTitle(ctx, cfg.BoundAgentID, cfg.BoundSessionID)
 	}
@@ -426,7 +510,7 @@ func (s *Service) Handoff(ctx context.Context, cfg DialConfig) (SessionSummary, 
 		return SessionSummary{}, err
 	}
 	if strings.TrimSpace(cfg.BoundSessionID) != "" {
-		sess.BindChatSession(cfg.BoundAgentID, cfg.BoundSessionID, cfg.BoundSessionTitle)
+		sess.BindChatSessionWithClient(cfg.BoundAgentID, cfg.BoundSessionID, cfg.BoundSessionTitle, cfg.BoundClientKind)
 	}
 
 	s.mu.Lock()
@@ -437,9 +521,13 @@ func (s *Service) Handoff(ctx context.Context, cfg DialConfig) (SessionSummary, 
 	diag.OK = true
 	diag.SessionID = summary.ID
 	s.recordDiagnostic(diag)
-	s.publishEvent("bastion.session.created", map[string]any{
+	evPayload := map[string]any{
 		"session": summary,
-	})
+	}
+	if summary.BoundClientKind != "" {
+		evPayload["preferred_client"] = summary.BoundClientKind
+	}
+	s.publishEvent("bastion.session.created", evPayload)
 	return summary, nil
 }
 
@@ -476,7 +564,7 @@ func (s *Service) ServeBridge(w http.ResponseWriter, r *http.Request) {
 // RegisterClientSession creates a bridged session backed by an official Xshell / SecureCRT script.
 func (s *Service) RegisterClientSession(req ClientRegisterRequest) (SessionSummary, string, error) {
 	if strings.TrimSpace(req.BoundSessionID) == "" {
-		req.BoundAgentID, req.BoundSessionID, req.BoundSessionTitle = s.resolveActiveChatSession(context.Background())
+		req.BoundAgentID, req.BoundSessionID, req.BoundSessionTitle, req.BoundClientKind = s.resolveActiveChatSession(context.Background())
 	} else if strings.TrimSpace(req.BoundSessionTitle) == "" {
 		req.BoundSessionTitle = s.lookupChatSessionTitle(context.Background(), req.BoundAgentID, req.BoundSessionID)
 	}
@@ -501,6 +589,7 @@ func (s *Service) RegisterClientSession(req ClientRegisterRequest) (SessionSumma
 		BoundAgentID:      req.BoundAgentID,
 		BoundSessionID:    req.BoundSessionID,
 		BoundSessionTitle: req.BoundSessionTitle,
+		BoundClientKind:   req.BoundClientKind,
 	}, onClose)
 	if err != nil {
 		return SessionSummary{}, "", err
@@ -520,9 +609,13 @@ func (s *Service) RegisterClientSession(req ClientRegisterRequest) (SessionSumma
 		OK:            true,
 		SessionID:     summary.ID,
 	})
-	s.publishEvent("bastion.session.created", map[string]any{
+	evPayload := map[string]any{
 		"session": summary,
-	})
+	}
+	if summary.BoundClientKind != "" {
+		evPayload["preferred_client"] = summary.BoundClientKind
+	}
+	s.publishEvent("bastion.session.created", evPayload)
 	return summary, sess.LogFilePath(), nil
 }
 
@@ -1201,6 +1294,7 @@ func (s *Service) ExecuteForAgentInChat(ctx context.Context, sessionID, command,
 				ChatAgentID:      chatAgent,
 				ChatSessionID:    chatSession,
 				ChatSessionTitle: chatTitle,
+				ChatClientKind:   sess.BoundClientKind(),
 				Status:           "pending",
 				CreatedAt:        time.Now().UTC().Format(time.RFC3339),
 			},
