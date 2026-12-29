@@ -222,7 +222,11 @@ export function App() {
           picked.purpose === 'scrape_field' ||
           picked.purpose === 'scrape_next' ||
           picked.purpose === 'scrape_detail_field' ||
-          picked.purpose === 'scrape_detail_click'
+          picked.purpose === 'scrape_detail_click' ||
+          picked.purpose === 'scrape_detail_close' ||
+          picked.purpose === 'scrape_detail_table' ||
+          picked.purpose === 'scrape_detail_step' ||
+          picked.purpose === 'scrape_pre_target'
         ) {
           setTab('scrape')
           const msg =
@@ -233,8 +237,16 @@ export function App() {
                 : picked.purpose === 'scrape_detail_field'
                   ? `已添加详情页下钻字段「${picked.suggestedName || '详情字段'}」`
                   : picked.purpose === 'scrape_detail_click'
-                    ? '已锁定行内点击触发位置'
-                    : '已锁定「下一页」翻页按钮'
+                    ? `已锁定行内点击位置${picked.sampleText ? `「${picked.sampleText.slice(0, 12)}」` : ''}`
+                    : picked.purpose === 'scrape_detail_close'
+                      ? '已锁定抽屉/弹窗关闭按钮'
+                      : picked.purpose === 'scrape_detail_table'
+                        ? '已锁定抽屉内数据表格容器'
+                        : picked.purpose === 'scrape_detail_step'
+                          ? `已锁定抽屉内操作元素「${picked.suggestedName || '按钮'}」`
+                          : picked.purpose === 'scrape_pre_target'
+                            ? `已锁定前置筛选元素「${picked.suggestedName || '控件'}」`
+                            : '已锁定「下一页」翻页按钮'
           flash('ok', msg)
         } else if (
           picked.purpose === 'watch_detail_field' ||
@@ -362,8 +374,16 @@ export function App() {
           : opts.purpose === 'scrape_detail_field'
             ? '请在已打开的详情页中单击锁定要下钻抓取的字段（双击直接确认）'
             : opts.purpose === 'scrape_detail_click'
-              ? '请在列表页的任意一行里单击要模拟点击进入详情的位置（如标题文字）'
-              : opts.purpose === 'scrape_row'
+              ? '请在列表页的任意一行里单击要模拟点击进入详情的位置（如「查看详情」按钮）'
+              : opts.purpose === 'scrape_detail_close'
+                ? '请在已打开的抽屉/弹窗中单击锁定右上角关闭按钮（×）'
+                : opts.purpose === 'scrape_detail_table'
+                  ? '请在已打开的抽屉/详情页中单击目标表格任意单元格，系统会自动吸附整张表格'
+                  : opts.purpose === 'scrape_detail_step'
+                    ? '请在已打开的抽屉内单击要先切换的标签或按钮（如 SKU数据 / 按周）'
+                    : opts.purpose === 'scrape_pre_target'
+                      ? '请在左侧网页单击要自动操作的筛选控件（店铺下拉、站点按钮、输入框或查询按钮）'
+                      : opts.purpose === 'scrape_row'
                 ? '请在左侧网页单击锁定任意一行，可点贴边绿条扩缩层级（双击直接确认）'
                 : opts.purpose === 'watch_detail_field'
                   ? '请在已打开的详情页单击锁定要提取的字段（双击直接确认）'
@@ -383,7 +403,7 @@ export function App() {
         const ping = (await chrome.tabs.sendMessage(activeTab.id, { type: 'SENTINEL_PING' }, { frameId: 0 })) as
           | { ok?: boolean; version?: number }
           | undefined
-        if (!ping?.ok || (ping.version || 0) < 10) {
+        if (!ping?.ok || (ping.version || 0) < 15) {
           await chrome.scripting.executeScript({
             target: { tabId: activeTab.id, allFrames: true },
             files: ['content/content.js'],

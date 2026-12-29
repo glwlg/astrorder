@@ -2,11 +2,14 @@ import { useEffect, useRef, useState } from 'react'
 import { detectPaginationParam } from '../shared/api_replay'
 import { ingestPriceSeries, requestAIClean, requestAIPlan, sendEventToAstrorder } from '../shared/client'
 import {
+  createEmptyActionStep,
+  createEmptyInputParam,
   createEmptyScrapeField,
   createEmptyScrapeTask,
   formatRowsAsCSV,
   formatRowsAsJSON,
   formatRowsAsMarkdown,
+  resolveRuntimeParams,
   SCRAPE_PRESETS,
 } from '../shared/scrape'
 import {
@@ -24,16 +27,20 @@ import type {
   ApiReplayConfig,
   AstrorderTargets,
   DetailEnrichConfig,
+  DetailTableConfig,
   ExtensionSettings,
   PageSniffResult,
   PaginationMode,
   PickedElementResult,
   PickPurpose,
   RecordedApiCall,
+  ScrapeActionStep,
+  ScrapeActionStepType,
   ScrapeCheckpoint,
   ScrapeDeliverFormat,
   ScrapeExtractType,
   ScrapeField,
+  ScrapeInputParam,
   ScrapeProgress,
   ScrapeResult,
   ScrapeTask,
@@ -91,7 +98,7 @@ async function ensureContentOnTab(tabId: number): Promise<void> {
     const ping = (await chrome.tabs.sendMessage(tabId, { type: 'SENTINEL_PING' }, { frameId: 0 })) as
       | { ok?: boolean; version?: number }
       | undefined
-    if (ping?.ok && (ping.version || 0) >= 3) return
+    if (ping?.ok && (ping.version || 0) >= 15) return
   } catch {
     // Content script not loaded or outdated
   }
@@ -126,6 +133,9 @@ export function ScrapePanel({
   const [recordedApis, setRecordedApis] = useState<RecordedApiCall[]>([])
   const [cleaning, setCleaning] = useState(false)
   const [trackingSeries, setTrackingSeries] = useState(false)
+  const [testingPreSteps, setTestingPreSteps] = useState(false)
+  const [runtimeParamValues, setRuntimeParamValues] = useState<Record<string, Record<string, string>>>({})
+  const pendingStepPickRef = useRef<{ scope: 'pre' | 'drawer'; stepId: string } | null>(null)
   const [inspectFeedback, setInspectFeedback] = useState<{
     key: string
     ok: boolean
@@ -336,9 +346,18 @@ export function ScrapePanel({
       purpose !== 'scrape_field' &&
       purpose !== 'scrape_next' &&
       purpose !== 'scrape_detail_field' &&
-      purpose !== 'scrape_detail_click'
+      purpose !== 'scrape_detail_click' &&
+      purpose !== 'scrape_detail_close' &&
+      purpose !== 'scrape_detail_table' &&
+      purpose !== 'scrape_detail_step' &&
+      purpose !== 'scrape_pre_target'
     ) {
       return
+    }
+
+    const pendingStepPick = pendingStepPickRef.current
+    if (purpose === 'scrape_pre_target' || purpose === 'scrape_detail_step') {
+      pendingStepPickRef.current = null
     }
 
     setEditing((prev) => {
@@ -349,6 +368,46 @@ export function ScrapePanel({
           urlPattern: pickedElement.pageUrl.split('#')[0],
           ...preferredAgentDefaults(),
         })
+
+      if (purpose === 'scrape_pre_target') {
+        const list = base.preSteps || []
+        const targetId = pendingStepPick?.scope === 'pre' ? pendingStepPick.stepId : ''
+        const guessedType: ScrapeActionStepType = pickedElement.isInputElement ? 'fill' : 'click'
+        const guessedLabel =
+          (pickedElement.suggestedName || pickedElement.sampleText || '').slice(0, 18) ||
+          (pickedElement.isInputElement ? '填入条件' : '点击控件')
+        if (targetId && list.some((s) => s.id === targetId)) {
+          return {
+            ...base,
+            preSteps: list.map((s) =>
+              s.id === targetId
+                ? {
+                    ...s,
+                    selector: pickedElement.selector,
+                    type: s.type === 'wait' ? guessedType : s.type,
+                    label: s.label && s.label !== '页面操作' ? s.label : guessedLabel,
+                    matchText:
+                      s.type === 'click_text' && !s.matchText && pickedElement.sampleText
+                        ? pickedElement.sampleText.slice(0, 24)
+                        : s.matchText,
+                  }
+                : s,
+            ),
+          }
+        }
+        return {
+          ...base,
+          preSteps: [
+            ...list,
+            createEmptyActionStep({
+              type: guessedType,
+              label: guessedLabel,
+              selector: pickedElement.selector,
+              ms: guessedType === 'fill' ? 250 : 600,
+            }),
+          ],
+        }
+      }
 
       if (purpose === 'scrape_row') {
         const autoFields =
@@ -437,6 +496,11 @@ export function ScrapePanel({
           delayMs: 700,
           fields: [],
         }
+        const shortActionText = (pickedElement.sampleText || '').trim()
+        const inferredText =
+          shortActionText.length >= 2 && shortActionText.length <= 12 && !/\s/.test(shortActionText)
+            ? shortActionText
+            : prevDetail.clickTargetText || ''
         return {
           ...base,
           detailEnrich: {
@@ -444,6 +508,107 @@ export function ScrapePanel({
             enabled: true,
             mode: 'click_row',
             clickTargetSelector: pickedElement.relativeSelector ?? pickedElement.selector,
+            clickTargetText: inferredText,
+          },
+        }
+      }
+
+      if (purpose === 'scrape_detail_close') {
+        const prevDetail: DetailEnrichConfig = base.detailEnrich || {
+          enabled: true,
+          linkColumn: '',
+          mode: 'click_row',
+          autoExtractBody: false,
+          maxDetails: 20,
+          delayMs: 700,
+          fields: [],
+        }
+        return {
+          ...base,
+          detailEnrich: {
+            ...prevDetail,
+            enabled: true,
+            closeModalSelector: pickedElement.selector,
+          },
+        }
+      }
+
+      if (purpose === 'scrape_detail_table') {
+        const prevDetail: DetailEnrichConfig = base.detailEnrich || {
+          enabled: true,
+          linkColumn: '',
+          mode: 'click_row',
+          autoExtractBody: false,
+          maxDetails: 20,
+          delayMs: 700,
+          fields: [],
+        }
+        const prevTable: DetailTableConfig = prevDetail.detailTable || {
+          enabled: true,
+          tableSelector: '',
+          expandRows: true,
+          columnPrefix: '',
+          maxRows: 200,
+          scrollToLoad: true,
+        }
+        return {
+          ...base,
+          detailEnrich: {
+            ...prevDetail,
+            enabled: true,
+            autoExtractBody: false,
+            detailTable: {
+              ...prevTable,
+              enabled: true,
+              tableSelector: pickedElement.selector,
+            },
+          },
+        }
+      }
+
+      if (purpose === 'scrape_detail_step') {
+        const prevDetail: DetailEnrichConfig = base.detailEnrich || {
+          enabled: true,
+          linkColumn: '',
+          mode: 'click_row',
+          autoExtractBody: false,
+          maxDetails: 20,
+          delayMs: 700,
+          fields: [],
+        }
+        const list = prevDetail.drawerPreSteps || []
+        const targetId = pendingStepPick?.scope === 'drawer' ? pendingStepPick.stepId : ''
+        const guessedLabel = (pickedElement.sampleText || pickedElement.suggestedName || '抽屉内点击').slice(0, 18)
+        const nextList =
+          targetId && list.some((s) => s.id === targetId)
+            ? list.map((s) =>
+                s.id === targetId
+                  ? {
+                      ...s,
+                      selector: pickedElement.selector,
+                      matchText:
+                        s.type === 'click_text' && !s.matchText && pickedElement.sampleText
+                          ? pickedElement.sampleText.slice(0, 24)
+                          : s.matchText,
+                      label: s.label && s.label !== '页面操作' ? s.label : guessedLabel,
+                    }
+                  : s,
+              )
+            : [
+                ...list,
+                createEmptyActionStep({
+                  type: 'click',
+                  label: guessedLabel,
+                  selector: pickedElement.selector,
+                  ms: 500,
+                }),
+              ]
+        return {
+          ...base,
+          detailEnrich: {
+            ...prevDetail,
+            enabled: true,
+            drawerPreSteps: nextList,
           },
         }
       }
@@ -506,9 +671,22 @@ export function ScrapePanel({
             mode: planDetail.mode || (planDetail.link_column ? 'tab' : 'click_row'),
             linkColumn: planDetail.link_column || '',
             clickTargetSelector: planDetail.click_target_selector || '',
-            autoExtractBody: planDetail.auto_extract_body !== false,
+            clickTargetText: planDetail.click_target_text || '',
+            autoExtractBody: planDetail.auto_extract_body !== false && !planDetail.detail_table?.enabled,
             maxDetails: planDetail.max_details || 20,
             delayMs: planDetail.delay_ms || 650,
+            ...(planDetail.detail_table?.enabled
+              ? {
+                  detailTable: {
+                    enabled: true,
+                    tableSelector: planDetail.detail_table.table_selector || '',
+                    expandRows: planDetail.detail_table.expand_rows !== false,
+                    columnPrefix: planDetail.detail_table.column_prefix || '',
+                    maxRows: planDetail.detail_table.max_rows || 200,
+                    scrollToLoad: true,
+                  },
+                }
+              : {}),
             fields: (planDetail.fields || []).map((df) =>
               createEmptyScrapeField({
                 name: df.name,
@@ -744,6 +922,104 @@ export function ScrapePanel({
     return cleaned
   }
 
+  const getTaskParamValue = (task: ScrapeTask, param: ScrapeInputParam): string => {
+    const taskMap = runtimeParamValues[task.id]
+    if (taskMap && Object.prototype.hasOwnProperty.call(taskMap, param.key)) {
+      return taskMap[param.key]
+    }
+    return param.defaultValue ?? ''
+  }
+
+  const setTaskParamValue = (taskId: string, key: string, value: string) => {
+    setRuntimeParamValues((prev) => ({
+      ...prev,
+      [taskId]: {
+        ...(prev[taskId] || {}),
+        [key]: value,
+      },
+    }))
+  }
+
+  const collectTaskRuntimeParams = (task: ScrapeTask): Record<string, string> =>
+    resolveRuntimeParams(task, runtimeParamValues[task.id])
+
+  const handleTestPreSteps = async (task: ScrapeTask) => {
+    if (!task.preSteps || task.preSteps.length === 0) {
+      onFlash('info', '尚未配置采集前置操作步骤')
+      return
+    }
+    const tab = await queryActiveHttpTab()
+    if (!tab?.id) {
+      onFlash('err', '请先切到左侧目标网页（http/https）')
+      return
+    }
+    setTestingPreSteps(true)
+    try {
+      await ensureContentOnTab(tab.id)
+      const params = collectTaskRuntimeParams(task)
+      const res = (await chrome.tabs.sendMessage(tab.id, {
+        type: 'SENTINEL_RUN_SCRAPE_STEPS',
+        steps: task.preSteps,
+        params,
+      })) as { ok?: boolean; executedCount?: number; logs?: string[]; error?: string } | undefined
+      if (res?.ok) {
+        onFlash('ok', `前置操作试跑成功（执行 ${res.executedCount || 0} 步）：${(res.logs || []).slice(-2).join(' · ') || '已完成'}`)
+      } else {
+        onFlash('err', `前置操作失败：${res?.error || '未收到页面响应'}`)
+      }
+    } catch (err) {
+      onFlash('err', `试跑失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setTestingPreSteps(false)
+    }
+  }
+
+  const renderRuntimeParamsForm = (task: ScrapeTask) => {
+    const defs = (task.inputParams || []).filter((p) => (p.key || '').trim())
+    if (defs.length === 0) return null
+    return (
+      <div className="sp-runtime-params">
+        <div className="sp-row-between">
+          <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--text)' }}>本次运行入参</span>
+          <span className="sp-muted" style={{ fontSize: 11 }}>直接修改即可重跑</span>
+        </div>
+        {defs.map((p) => {
+          const val = getTaskParamValue(task, p)
+          const opts = (p.options || []).map((o) => o.trim()).filter(Boolean)
+          return (
+            <div key={p.id} className="sp-runtime-param-row">
+              <span className="sp-runtime-param-label" title={`${p.label || p.key} ({{${p.key}}})`}>
+                {p.label || p.key}
+              </span>
+              {opts.length > 0 ? (
+                <select
+                  className="sp-select"
+                  style={{ minBlockSize: 28, padding: '3px 7px', fontSize: 12 }}
+                  value={val}
+                  onChange={(e) => setTaskParamValue(task.id, p.key, e.target.value)}
+                >
+                  {!opts.includes(val) && val && <option value={val}>{val}</option>}
+                  {!val && <option value="">（不指定）</option>}
+                  {opts.map((opt) => (
+                    <option key={opt} value={opt}>{opt}</option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  className="sp-input"
+                  style={{ minBlockSize: 28, padding: '3px 7px', fontSize: 12 }}
+                  value={val}
+                  onChange={(e) => setTaskParamValue(task.id, p.key, e.target.value)}
+                  placeholder={p.placeholder || `输入 ${p.label || p.key}…`}
+                />
+              )}
+            </div>
+          )
+        })}
+      </div>
+    )
+  }
+
   const handleRunScrape = async (task: ScrapeTask, autoDeliver: boolean) => {
     if (task.paginationMode === 'api_replay') {
       if (!task.apiReplay?.urlTemplate?.trim()) {
@@ -762,12 +1038,16 @@ export function ScrapePanel({
       onFlash('err', '已启用点击翻页，请先点选「下一页」按钮，或切换为「不翻页 / 滚动加载」')
       return
     }
+    const runtimeParams = collectTaskRuntimeParams(task)
     const saved = await handleSaveTask(task)
-    setEditing(saved)
+    if (editing && editing.id === saved.id) {
+      setEditing(saved)
+    }
     await chrome.runtime.sendMessage({
       type: 'SENTINEL_START_SCRAPE',
       task: saved,
       autoDeliver,
+      runtimeParams,
     })
     onFlash('info', autoDeliver ? '已启动自动采集，完成后自动投递给 Agent…' : '已启动自动采集…')
   }
@@ -928,13 +1208,137 @@ export function ScrapePanel({
     const cur: DetailEnrichConfig = editing.detailEnrich || {
       enabled: false,
       linkColumn: defaultLink,
-      mode: defaultLink ? 'tab' : 'click_row',
+      mode: editing.paginationMode === 'api_replay' ? 'api_replay' : defaultLink ? 'tab' : 'click_row',
       autoExtractBody: true,
       maxDetails: 20,
       delayMs: 650,
       fields: [],
     }
     setEditing({ ...editing, detailEnrich: { ...cur, ...patch } })
+  }
+
+  const updateDetailTable = (patch: Partial<DetailTableConfig>) => {
+    if (!editing) return
+    const cur: DetailTableConfig = editing.detailEnrich?.detailTable || {
+      enabled: false,
+      tableSelector: '',
+      expandRows: true,
+      tableColumnName: '明细表格',
+      columnPrefix: '',
+      maxRows: 200,
+      scrollToLoad: true,
+    }
+    const nextTable: DetailTableConfig = { ...cur, ...patch }
+    updateDetailEnrich({
+      enabled: true,
+      detailTable: nextTable,
+      // When enabling drawer sub-table extraction, turn off noisy auto body blob unless user re-enables it
+      ...(patch.enabled === true && (editing.detailEnrich?.fields?.length || 0) === 0
+        ? { autoExtractBody: false }
+        : {}),
+    })
+  }
+
+  const updateDetailApiReplay = (patch: Partial<ApiReplayConfig>) => {
+    if (!editing) return
+    const cur: ApiReplayConfig = editing.detailEnrich?.detailApiReplay || {
+      enabled: true,
+      urlTemplate: '',
+      method: 'POST',
+      headers: {},
+      bodyTemplate: '',
+      pageParamLocation: 'query',
+      pageParamName: '',
+      startPage: 1,
+      pageStep: 1,
+      arrayPath: '',
+      fieldMap: [],
+    }
+    updateDetailEnrich({
+      enabled: true,
+      mode: 'api_replay',
+      detailApiReplay: { ...cur, ...patch },
+    })
+  }
+
+  const applyRecordedDetailApi = (api: RecordedApiCall) => {
+    const bestArr = api.arrayPaths[0]
+    updateDetailApiReplay({
+      enabled: true,
+      urlTemplate: api.url,
+      method: api.method === 'POST' ? 'POST' : 'GET',
+      headers: api.requestHeaders || {},
+      bodyTemplate: api.requestBody || '',
+      pageParamLocation: 'query',
+      pageParamName: '',
+      startPage: 1,
+      pageStep: 1,
+      arrayPath: bestArr?.path || '',
+      fieldMap: [],
+    })
+    if (bestArr?.path) {
+      updateDetailTable({ enabled: true, expandRows: true })
+    }
+    onFlash('ok', `已选用详情接口（${api.method} · 数组路径：${bestArr?.path || '单条对象'}），请将请求里的商品 ID 替换为 {{row.列名}}`)
+  }
+
+  const updateInputParam = (idx: number, patch: Partial<ScrapeInputParam>) => {
+    if (!editing) return
+    const list = editing.inputParams || []
+    setEditing({
+      ...editing,
+      inputParams: list.map((p, i) => (i === idx ? { ...p, ...patch } : p)),
+    })
+  }
+
+  const removeInputParam = (idx: number) => {
+    if (!editing) return
+    setEditing({
+      ...editing,
+      inputParams: (editing.inputParams || []).filter((_, i) => i !== idx),
+    })
+  }
+
+  const updatePreStep = (idx: number, patch: Partial<ScrapeActionStep>) => {
+    if (!editing) return
+    const list = editing.preSteps || []
+    setEditing({
+      ...editing,
+      preSteps: list.map((s, i) => (i === idx ? { ...s, ...patch } : s)),
+    })
+  }
+
+  const removePreStep = (idx: number) => {
+    if (!editing) return
+    setEditing({
+      ...editing,
+      preSteps: (editing.preSteps || []).filter((_, i) => i !== idx),
+    })
+  }
+
+  const movePreStep = (idx: number, dir: -1 | 1) => {
+    if (!editing) return
+    const list = [...(editing.preSteps || [])]
+    const target = idx + dir
+    if (target < 0 || target >= list.length) return
+    ;[list[idx], list[target]] = [list[target], list[idx]]
+    setEditing({ ...editing, preSteps: list })
+  }
+
+  const updateDrawerStep = (idx: number, patch: Partial<ScrapeActionStep>) => {
+    if (!editing) return
+    const list = editing.detailEnrich?.drawerPreSteps || []
+    updateDetailEnrich({
+      drawerPreSteps: list.map((s, i) => (i === idx ? { ...s, ...patch } : s)),
+    })
+  }
+
+  const removeDrawerStep = (idx: number) => {
+    if (!editing) return
+    const list = editing.detailEnrich?.drawerPreSteps || []
+    updateDetailEnrich({
+      drawerPreSteps: list.filter((_, i) => i !== idx),
+    })
   }
 
   return (
@@ -1160,6 +1564,319 @@ export function ScrapePanel({
                 <option value="single">单页多字段详情采集</option>
               </select>
             </div>
+
+            {/* Step 0: Runtime Input Parameters & Pre-Scrape SPA Filter Steps */}
+            <details
+              className="sp-action-box"
+              open={Boolean((editing.inputParams?.length || 0) > 0 || (editing.preSteps?.length || 0) > 0)}
+            >
+              <summary style={{ fontSize: 13, fontWeight: 700, cursor: 'pointer' }}>
+                采集入参 & 前置筛选操作（URL 无入参也能选店铺/站点/填 SPU 查询）
+              </summary>
+              <p className="sp-muted" style={{ marginTop: 4 }}>
+                定义每次运行可动态填写的入参（如店铺、区域、SPU ID），在采集前自动操作页面筛选并点击查询，也可在 API 直采请求中以 <code>{'{{参数名}}'}</code> 注入。
+              </p>
+
+              {/* Part A: Input Params */}
+              <div className="sp-row-between" style={{ marginTop: 6 }}>
+                <strong style={{ fontSize: 12.5 }}>
+                  运行入参（{editing.inputParams?.length || 0}）
+                </strong>
+                <button
+                  type="button"
+                  className="sp-btn sm"
+                  onClick={() => {
+                    const count = (editing.inputParams?.length || 0) + 1
+                    const presets: Array<{ key: string; label: string; placeholder: string }> = [
+                      { key: 'shop', label: '店铺', placeholder: '如：Lakora Garden' },
+                      { key: 'region', label: '区域/站点', placeholder: '如：欧区' },
+                      { key: 'spu_id', label: 'SPU ID', placeholder: '如：9957673282' },
+                    ]
+                    const pick = presets[count - 1] || {
+                      key: `param_${count}`,
+                      label: `入参${count}`,
+                      placeholder: '输入查询值…',
+                    }
+                    setEditing({
+                      ...editing,
+                      inputParams: [
+                        ...(editing.inputParams || []),
+                        createEmptyInputParam(pick),
+                      ],
+                    })
+                  }}
+                >
+                  <PlusIcon size={11} /> 添加入参
+                </button>
+              </div>
+
+              {(editing.inputParams || []).map((p, pIdx) => (
+                <div key={p.id} className="sp-step-card">
+                  <div className="sp-row" style={{ gap: 4 }}>
+                    <input
+                      className="sp-input"
+                      style={{ width: '38%' }}
+                      value={p.key}
+                      onChange={(e) => updateInputParam(pIdx, { key: e.target.value.replace(/\s+/g, '_') })}
+                      placeholder="变量名 (如 spu_id)"
+                    />
+                    <input
+                      className="sp-input"
+                      style={{ flex: 1 }}
+                      value={p.label}
+                      onChange={(e) => updateInputParam(pIdx, { label: e.target.value })}
+                      placeholder="显示名称 (如 SPU ID)"
+                    />
+                    <button
+                      type="button"
+                      className="sp-btn danger sm"
+                      onClick={() => removeInputParam(pIdx)}
+                    >
+                      删
+                    </button>
+                  </div>
+                  <div className="sp-row" style={{ gap: 4 }}>
+                    <input
+                      className="sp-input"
+                      style={{ width: '44%' }}
+                      value={p.defaultValue}
+                      onChange={(e) => updateInputParam(pIdx, { defaultValue: e.target.value })}
+                      placeholder="默认值 (如 9957673282)"
+                    />
+                    <input
+                      className="sp-input"
+                      style={{ flex: 1 }}
+                      value={(p.options || []).join(',')}
+                      onChange={(e) => {
+                        const raw = e.target.value
+                        const opts = raw
+                          .split(/[,，]/)
+                          .map((s) => s.trim())
+                          .filter(Boolean)
+                        updateInputParam(pIdx, { options: opts.length > 0 ? opts : undefined })
+                      }}
+                      placeholder="可选预设(逗号分隔, 如 全球,美国,欧区)"
+                    />
+                  </div>
+                </div>
+              ))}
+
+              {(editing.inputParams?.length || 0) > 0 && (
+                <label className="sp-check">
+                  <input
+                    type="checkbox"
+                    checked={editing.attachParamsToRows !== false}
+                    onChange={(e) => setEditing({ ...editing, attachParamsToRows: e.target.checked })}
+                  />
+                  <span>将本次运行入参自动附带到采集结果列（区分店铺/区域/SPU）</span>
+                </label>
+              )}
+
+              {/* Part B: Pre-Scrape Automated DOM Steps */}
+              <div className="sp-row-between" style={{ marginTop: 8 }}>
+                <strong style={{ fontSize: 12.5 }}>
+                  采集前页面操作步骤（{editing.preSteps?.length || 0}）
+                </strong>
+                <div className="sp-row" style={{ gap: 4 }}>
+                  {(editing.preSteps?.length || 0) > 0 && (
+                    <button
+                      type="button"
+                      className="sp-btn sm"
+                      disabled={testingPreSteps}
+                      onClick={() => void handleTestPreSteps(editing)}
+                    >
+                      <PlayIcon size={10} /> {testingPreSteps ? '试跑中…' : '试跑前置'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="sp-btn accent sm"
+                    onClick={() =>
+                      setEditing({
+                        ...editing,
+                        preSteps: [
+                          ...(editing.preSteps || []),
+                          createEmptyActionStep({
+                            type: 'click_text',
+                            label: `步骤 ${(editing.preSteps?.length || 0) + 1}`,
+                            matchText: '查询',
+                            ms: 800,
+                          }),
+                        ],
+                      })
+                    }
+                  >
+                    <PlusIcon size={11} /> 添加步骤
+                  </button>
+                </div>
+              </div>
+
+              {(editing.preSteps || []).map((step, sIdx) => {
+                const stepKey = `pre_step_${step.id}`
+                const paramList = (editing.inputParams || []).filter((p) => p.key.trim())
+                return (
+                  <div key={step.id} className="sp-step-card">
+                    <div className="sp-row" style={{ gap: 4 }}>
+                      <select
+                        className="sp-select"
+                        style={{ width: '44%' }}
+                        value={step.type}
+                        onChange={(e) =>
+                          updatePreStep(sIdx, { type: e.target.value as ScrapeActionStepType })
+                        }
+                      >
+                        <option value="fill">📝 填入输入框</option>
+                        <option value="select">▾ 选择下拉项</option>
+                        <option value="click">🖱️ 点击元素</option>
+                        <option value="click_text">🔤 按文字点击</option>
+                        <option value="wait">⏱️ 等待加载</option>
+                      </select>
+                      <input
+                        className="sp-input"
+                        style={{ flex: 1 }}
+                        value={step.label || ''}
+                        onChange={(e) => updatePreStep(sIdx, { label: e.target.value })}
+                        placeholder="步骤说明"
+                      />
+                      <button
+                        type="button"
+                        className="sp-btn ghost sm"
+                        style={{ padding: '2px 5px' }}
+                        disabled={sIdx === 0}
+                        title="上移"
+                        onClick={() => movePreStep(sIdx, -1)}
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        className="sp-btn ghost sm"
+                        style={{ padding: '2px 5px' }}
+                        disabled={sIdx === (editing.preSteps?.length || 1) - 1}
+                        title="下移"
+                        onClick={() => movePreStep(sIdx, 1)}
+                      >
+                        ↓
+                      </button>
+                      <button
+                        type="button"
+                        className="sp-btn danger sm"
+                        onClick={() => removePreStep(sIdx)}
+                      >
+                        删
+                      </button>
+                    </div>
+
+                    {step.type !== 'wait' && (
+                      <div className="sp-row" style={{ gap: 4 }}>
+                        <input
+                          className="sp-input"
+                          style={{ flex: 1 }}
+                          value={step.selector || ''}
+                          onFocus={() => {
+                            if (step.selector?.trim()) {
+                              void triggerInspectOnPage(
+                                { key: stepKey, mode: 'single', selector: step.selector, label: step.label || '前置元素' },
+                                'focus',
+                              )
+                            }
+                          }}
+                          onBlur={() => handleInspectBlur(stepKey)}
+                          onChange={(e) => updatePreStep(sIdx, { selector: e.target.value })}
+                          placeholder={
+                            step.type === 'click_text'
+                              ? '限定区域选择器（可选，留空全页按文字查找）'
+                              : step.type === 'select'
+                                ? '下拉触发元素选择器（可点右侧 🎯 点选）'
+                                : '目标元素 CSS 选择器（点右侧 🎯 点选）'
+                          }
+                        />
+                        <button
+                          type="button"
+                          className="sp-btn accent sm"
+                          onClick={() => {
+                            pendingStepPickRef.current = { scope: 'pre', stepId: step.id }
+                            onStartPicker({ listMode: false, purpose: 'scrape_pre_target' })
+                          }}
+                        >
+                          <CrosshairIcon size={11} /> 点选
+                        </button>
+                      </div>
+                    )}
+                    {renderInspectBadge(stepKey)}
+
+                    {(step.type === 'fill' || step.type === 'select' || step.type === 'click_text') && (
+                      <div className="sp-row" style={{ gap: 4 }}>
+                        {paramList.length > 0 && (
+                          <select
+                            className="sp-select"
+                            style={{ width: '42%' }}
+                            value={step.paramKey || ''}
+                            onChange={(e) => updatePreStep(sIdx, { paramKey: e.target.value })}
+                          >
+                            <option value="">固定值/模板</option>
+                            {paramList.map((p) => (
+                              <option key={p.id} value={p.key}>
+                                入参：{p.label || p.key}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        {!step.paramKey && (
+                          <input
+                            className="sp-input"
+                            style={{ flex: 1 }}
+                            value={step.type === 'click_text' ? step.matchText || '' : step.staticValue || ''}
+                            onChange={(e) =>
+                              updatePreStep(
+                                sIdx,
+                                step.type === 'click_text'
+                                  ? { matchText: e.target.value }
+                                  : { staticValue: e.target.value },
+                              )
+                            }
+                            placeholder={
+                              step.type === 'click_text'
+                                ? '点击的文字（如 欧区 / 查询 / {{region}}）'
+                                : step.type === 'select'
+                                  ? '选项文字（如 Lakora Garden / {{shop}}）'
+                                  : '填入内容（如 9957673282 / {{spu_id}}）'
+                            }
+                          />
+                        )}
+                      </div>
+                    )}
+
+                    <div className="sp-row-between">
+                      <div className="sp-row" style={{ gap: 4 }}>
+                        <span className="sp-muted" style={{ fontSize: 11 }}>
+                          {step.type === 'wait' ? '等待时长(ms)' : '执行后等待(ms)'}
+                        </span>
+                        <input
+                          type="number"
+                          min={100}
+                          max={15000}
+                          className="sp-input"
+                          style={{ width: 74, minBlockSize: 24, padding: '2px 6px', fontSize: 11.5 }}
+                          value={step.ms ?? (step.type === 'wait' ? 1000 : 600)}
+                          onChange={(e) => updatePreStep(sIdx, { ms: Math.max(100, Number(e.target.value) || 500) })}
+                        />
+                      </div>
+                      {step.type !== 'wait' && (
+                        <label className="sp-check" style={{ fontSize: 11.5 }}>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(step.optional)}
+                            onChange={(e) => updatePreStep(sIdx, { optional: e.target.checked })}
+                          />
+                          <span>找不到/为空时跳过</span>
+                        </label>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </details>
 
             {/* Step 1: Row / Card Selector (hidden when pure API replay) */}
             {editing.mode === 'list' && editing.paginationMode !== 'api_replay' && (
@@ -1401,8 +2118,38 @@ export function ScrapePanel({
                       ))}
                     </div>
                   )}
+                  <div className="sp-field-grid">
+                    <div className="sp-field">
+                      <label className="sp-label">请求方法</label>
+                      <select
+                        className="sp-select"
+                        value={editing.apiReplay?.method || 'GET'}
+                        onChange={(e) => updateApiReplay({ method: e.target.value === 'POST' ? 'POST' : 'GET' })}
+                      >
+                        <option value="GET">GET</option>
+                        <option value="POST">POST (JSON / Form)</option>
+                      </select>
+                    </div>
+                    <div className="sp-field">
+                      <label className="sp-label">翻页参数位置</label>
+                      <select
+                        className="sp-select"
+                        value={editing.apiReplay?.pageParamLocation || 'query'}
+                        onChange={(e) =>
+                          updateApiReplay({
+                            pageParamLocation: e.target.value as ApiReplayConfig['pageParamLocation'],
+                          })
+                        }
+                      >
+                        <option value="query">URL 查询参数</option>
+                        <option value="body_json">POST JSON Body</option>
+                        <option value="body_form">POST Form Body</option>
+                        <option value="path">模板手动 {'{{page}}'}</option>
+                      </select>
+                    </div>
+                  </div>
                   <div className="sp-field">
-                    <label className="sp-label">接口 URL 模板</label>
+                    <label className="sp-label">接口 URL 模板（支持 {'{{page}}'} 与 {'{{入参名}}'}）</label>
                     <input
                       className="sp-input"
                       value={editing.apiReplay?.urlTemplate || ''}
@@ -1410,6 +2157,39 @@ export function ScrapePanel({
                       placeholder="https://example.com/api/list?page=1"
                     />
                   </div>
+                  {(editing.apiReplay?.method === 'POST' || Boolean(editing.apiReplay?.bodyTemplate)) && (
+                    <div className="sp-field">
+                      <label className="sp-label">POST 请求体模板（支持 {'{{入参名}}'} 注入 SPU/站点等筛选条件）</label>
+                      <textarea
+                        className="sp-textarea"
+                        style={{ minHeight: 62, fontFamily: 'var(--mono)', fontSize: 11.5 }}
+                        value={editing.apiReplay?.bodyTemplate || ''}
+                        onChange={(e) => updateApiReplay({ bodyTemplate: e.target.value })}
+                        placeholder='例如：{"pageNo": 1, "spuIdList": ["{{spu_id}}"]}'
+                      />
+                      {(editing.inputParams?.length || 0) > 0 && (
+                        <div className="sp-chip-row">
+                          {(editing.inputParams || [])
+                            .filter((p) => p.key.trim())
+                            .map((p) => (
+                              <button
+                                key={p.id}
+                                type="button"
+                                className="sp-var-chip"
+                                title={`点击插入 {{${p.key}}} 到请求体`}
+                                onClick={() =>
+                                  updateApiReplay({
+                                    bodyTemplate: `${editing.apiReplay?.bodyTemplate || ''}{{${p.key}}}`,
+                                  })
+                                }
+                              >
+                                + {`{{${p.key}}}`}
+                              </button>
+                            ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                   <div className="sp-field-grid">
                     <div className="sp-field">
                       <label className="sp-label">翻页参数名（支持嵌套如 pager.page）</label>
@@ -1609,10 +2389,10 @@ export function ScrapePanel({
               )}
             </div>
 
-            {/* Step 3.5: Two-Stage Detail Page Drill-Down */}
+            {/* Step 3.5: Two-Stage Detail Page / Drawer / Detail API Drill-Down */}
             <details className="sp-action-box" open={Boolean(editing.detailEnrich?.enabled)}>
               <summary style={{ fontSize: 13, fontWeight: 700, cursor: 'pointer' }}>
-                二级详情页自动钻取（列表 → 进详情页抓字段 / 正文，支持弹窗抽屉与独立详情页）
+                二级详情 / 抽屉表格自动钻取（支持点击弹抽屉抓明细表 & 详情接口直采）
               </summary>
               <label className="sp-check" style={{ marginTop: 6 }}>
                 <input
@@ -1620,7 +2400,7 @@ export function ScrapePanel({
                   checked={Boolean(editing.detailEnrich?.enabled)}
                   onChange={(e) => updateDetailEnrich({ enabled: e.target.checked })}
                 />
-                <span>启用二级详情页自动下钻（采集结果自动合并回同一行）</span>
+                <span>启用二级详情/抽屉自动下钻（支持提取抽屉内明细表格并按行 1:N 展开）</span>
               </label>
               {editing.detailEnrich?.enabled && (
                 <>
@@ -1629,78 +2409,74 @@ export function ScrapePanel({
                     <select
                       className="sp-select"
                       value={editing.detailEnrich.mode}
-                      onChange={(e) =>
-                        updateDetailEnrich({ mode: e.target.value as 'fetch' | 'tab' | 'click_row' })
-                      }
+                      onChange={(e) => {
+                        const nextMode = e.target.value as DetailEnrichConfig['mode']
+                        updateDetailEnrich({ mode: nextMode })
+                        if (nextMode === 'api_replay') {
+                          void refreshRecordedApis()
+                        }
+                      }}
                     >
+                      <option value="click_row">🖱️ 模拟点击行/按钮弹抽屉下钻（适用于「查看详情」抽屉/弹窗/JS 跳转）</option>
+                      <option value="api_replay">⚡ 详情接口直采（用 {'{{row.列}}'} 直接回放抽屉 JSON 接口，免点击超快）</option>
                       <option value="tab">静默后台标签页按链接下钻（电商/动态网页推荐）</option>
                       <option value="fetch">高速后台 Fetch 按链接下钻（免开页，速度最快）</option>
-                      <option value="click_row">🖱️ 模拟点击列表行下钻（适用于无 href 链接的抽屉/弹窗/JS 新页）</option>
                     </select>
                   </div>
 
-                  {editing.detailEnrich.mode === 'click_row' ? (
+                  {editing.detailEnrich.mode === 'click_row' && (
                     <>
                       <div className="sp-field">
-                        <label className="sp-label">行内点击触发位置（留空默认点行内标题/首链接）</label>
+                        <label className="sp-label">行内点击按钮文字（推荐，不怕动态混淆类名）</label>
+                        <input
+                          className="sp-input"
+                          value={editing.detailEnrich.clickTargetText || ''}
+                          onChange={(e) => updateDetailEnrich({ clickTargetText: e.target.value })}
+                          placeholder="例如：查看详情（留空则使用下方选择器或默认首链接）"
+                        />
+                      </div>
+                      <div className="sp-field">
+                        <label className="sp-label">行内点击选择器（可选，与上方文字二选一）</label>
                         <div className="sp-row">
                           <input
                             className="sp-input"
                             style={{ flex: 1 }}
                             value={editing.detailEnrich.clickTargetSelector || ''}
-                            onMouseEnter={() =>
-                              void triggerInspectOnPage(
-                                {
-                                  key: 'detail_click',
-                                  mode: 'column',
-                                  rowSelector: editing.itemSelector,
-                                  selector: editing.detailEnrich?.clickTargetSelector || '',
-                                  label: '行内点击位置',
-                                },
-                                'hover',
-                              )
-                            }
+                            onMouseEnter={() => {
+                              if (editing.detailEnrich?.clickTargetSelector?.trim()) {
+                                void triggerInspectOnPage(
+                                  {
+                                    key: 'detail_click',
+                                    mode: 'column',
+                                    rowSelector: editing.itemSelector,
+                                    selector: editing.detailEnrich.clickTargetSelector,
+                                    label: '行内点击位置',
+                                  },
+                                  'hover',
+                                )
+                              }
+                            }}
                             onMouseLeave={() => handleInspectLeave('detail_click')}
-                            onFocus={() =>
-                              void triggerInspectOnPage(
-                                {
-                                  key: 'detail_click',
-                                  mode: 'column',
-                                  rowSelector: editing.itemSelector,
-                                  selector: editing.detailEnrich?.clickTargetSelector || '',
-                                  label: '行内点击位置',
-                                },
-                                'focus',
-                              )
-                            }
-                            onClick={() =>
-                              void triggerInspectOnPage(
-                                {
-                                  key: 'detail_click',
-                                  mode: 'column',
-                                  rowSelector: editing.itemSelector,
-                                  selector: editing.detailEnrich?.clickTargetSelector || '',
-                                  label: '行内点击位置',
-                                },
-                                'focus',
-                              )
-                            }
+                            onFocus={() => {
+                              if (editing.detailEnrich?.clickTargetSelector?.trim()) {
+                                void triggerInspectOnPage(
+                                  {
+                                    key: 'detail_click',
+                                    mode: 'column',
+                                    rowSelector: editing.itemSelector,
+                                    selector: editing.detailEnrich.clickTargetSelector,
+                                    label: '行内点击位置',
+                                  },
+                                  'focus',
+                                )
+                              }
+                            }}
                             onChange={(e) => {
                               const nextVal = e.target.value
                               updateDetailEnrich({ clickTargetSelector: nextVal })
-                              void triggerInspectOnPage(
-                                {
-                                  key: 'detail_click',
-                                  mode: 'column',
-                                  rowSelector: editing.itemSelector,
-                                  selector: nextVal,
-                                  label: '行内点击位置',
-                                },
-                                'focus',
-                              )
                             }}
                             onBlur={() => handleInspectBlur('detail_click')}
-                            placeholder="留空自动点行内可点击标题，悬停或点击即可高亮预览"
+                            placeholder="留空按上方按钮文字匹配，或点右侧 🎯 点选"
                           />
                           <button
                             type="button"
@@ -1718,17 +2494,231 @@ export function ScrapePanel({
                         </div>
                         {renderInspectBadge('detail_click')}
                       </div>
+
+                      {editing.paginationMode === 'api_replay' && (
+                        <div className="sp-field">
+                          <label className="sp-label">行定位匹配列名（API直采+点抽屉时用于匹配当前页 DOM 行）</label>
+                          <input
+                            className="sp-input"
+                            value={editing.detailEnrich.rowMatchColumn || ''}
+                            onChange={(e) => updateDetailEnrich({ rowMatchColumn: e.target.value })}
+                            placeholder="如：spuId / goodsName（多页 API 推荐改用「⚡ 详情接口直采」）"
+                          />
+                        </div>
+                      )}
+
                       <div className="sp-field">
-                        <label className="sp-label">弹窗/抽屉关闭按钮选择器（留空自动识别关闭图标或按 Esc）</label>
+                        <label className="sp-label">抽屉关闭按钮选择器（留空自动识别右上角 × 图标或按 Esc）</label>
+                        <div className="sp-row">
+                          <input
+                            className="sp-input"
+                            style={{ flex: 1 }}
+                            value={editing.detailEnrich.closeModalSelector || ''}
+                            onChange={(e) => updateDetailEnrich({ closeModalSelector: e.target.value })}
+                            placeholder="留空自动兼容自定义抽屉/AntD/ElementUI 右上角 ×"
+                          />
+                          <button
+                            type="button"
+                            className="sp-btn sm"
+                            onClick={() => onStartPicker({ listMode: false, purpose: 'scrape_detail_close' })}
+                          >
+                            <CrosshairIcon size={11} /> 点选关闭
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Optional drawer pre-steps (e.g. switch tab to SKU数据 / 按周) */}
+                      <details
+                        className="sp-step-card"
+                        open={Boolean((editing.detailEnrich.drawerPreSteps?.length || 0) > 0)}
+                      >
+                        <summary style={{ fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>
+                          抽屉打开后先切换标签/筛选（可选，{editing.detailEnrich.drawerPreSteps?.length || 0} 步）
+                        </summary>
+                        <div className="sp-row-between" style={{ marginTop: 4 }}>
+                          <span className="sp-muted" style={{ fontSize: 11 }}>
+                            如进抽屉后自动点击「SKU数据」或「按周」再提取表格
+                          </span>
+                          <button
+                            type="button"
+                            className="sp-btn sm"
+                            onClick={() =>
+                              updateDetailEnrich({
+                                drawerPreSteps: [
+                                  ...(editing.detailEnrich?.drawerPreSteps || []),
+                                  createEmptyActionStep({
+                                    type: 'click_text',
+                                    label: '切换抽屉标签',
+                                    matchText: '',
+                                    ms: 600,
+                                  }),
+                                ],
+                              })
+                            }
+                          >
+                            + 添加
+                          </button>
+                        </div>
+                        {(editing.detailEnrich.drawerPreSteps || []).map((ds, dsIdx) => (
+                          <div key={ds.id} className="sp-row" style={{ gap: 4, marginTop: 4 }}>
+                            <select
+                              className="sp-select"
+                              style={{ width: '34%' }}
+                              value={ds.type}
+                              onChange={(e) =>
+                                updateDrawerStep(dsIdx, { type: e.target.value as ScrapeActionStepType })
+                              }
+                            >
+                              <option value="click_text">按文字点</option>
+                              <option value="click">按选择器</option>
+                              <option value="wait">等待</option>
+                            </select>
+                            {ds.type === 'click_text' ? (
+                              <input
+                                className="sp-input"
+                                style={{ flex: 1 }}
+                                value={ds.matchText || ''}
+                                onChange={(e) => updateDrawerStep(dsIdx, { matchText: e.target.value })}
+                                placeholder="标签文字 (如 SKU数据 / 按日)"
+                              />
+                            ) : ds.type === 'click' ? (
+                              <>
+                                <input
+                                  className="sp-input"
+                                  style={{ flex: 1 }}
+                                  value={ds.selector || ''}
+                                  onChange={(e) => updateDrawerStep(dsIdx, { selector: e.target.value })}
+                                  placeholder="CSS 选择器"
+                                />
+                                <button
+                                  type="button"
+                                  className="sp-btn sm"
+                                  onClick={() => {
+                                    pendingStepPickRef.current = { scope: 'drawer', stepId: ds.id }
+                                    onStartPicker({ listMode: false, purpose: 'scrape_detail_step' })
+                                  }}
+                                >
+                                  <CrosshairIcon size={10} />
+                                </button>
+                              </>
+                            ) : (
+                              <input
+                                type="number"
+                                className="sp-input"
+                                style={{ flex: 1 }}
+                                value={ds.ms ?? 800}
+                                onChange={(e) => updateDrawerStep(dsIdx, { ms: Number(e.target.value) || 800 })}
+                              />
+                            )}
+                            <button
+                              type="button"
+                              className="sp-btn danger sm"
+                              onClick={() => removeDrawerStep(dsIdx)}
+                            >
+                              删
+                            </button>
+                          </div>
+                        ))}
+                      </details>
+                    </>
+                  )}
+
+                  {editing.detailEnrich.mode === 'api_replay' && (
+                    <div className="sp-api-replay-box">
+                      <div className="sp-row-between">
+                        <span className="sp-muted">先在页面点开一次「查看详情」抽屉，再点刷新选用抽屉接口</span>
+                        <button type="button" className="sp-btn sm" onClick={() => void refreshRecordedApis()}>
+                          <RefreshIcon size={12} /> 刷新接口
+                        </button>
+                      </div>
+                      {recordedApis.length > 0 && (
+                        <div className="sp-sniff-results">
+                          {recordedApis.slice(0, 5).map((api) => (
+                            <button
+                              key={api.id}
+                              type="button"
+                              className="sp-sniff-item is-api"
+                              onClick={() => applyRecordedDetailApi(api)}
+                            >
+                              <div className="sp-row-between">
+                                <strong>
+                                  {api.method} · {api.arrayPaths[0]?.path || '$'} ({api.arrayPaths[0]?.count || 0} 条)
+                                </strong>
+                                <span className="sp-pill violet">作为详情接口</span>
+                              </div>
+                              <div className="sp-rule-meta">{api.url}</div>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <div className="sp-field-grid">
+                        <div className="sp-field">
+                          <label className="sp-label">请求方法</label>
+                          <select
+                            className="sp-select"
+                            value={editing.detailEnrich.detailApiReplay?.method || 'POST'}
+                            onChange={(e) =>
+                              updateDetailApiReplay({ method: e.target.value === 'POST' ? 'POST' : 'GET' })
+                            }
+                          >
+                            <option value="POST">POST</option>
+                            <option value="GET">GET</option>
+                          </select>
+                        </div>
+                        <div className="sp-field">
+                          <label className="sp-label">明细表格数组路径 (arrayPath)</label>
+                          <input
+                            className="sp-input"
+                            value={editing.detailEnrich.detailApiReplay?.arrayPath || ''}
+                            onChange={(e) => updateDetailApiReplay({ arrayPath: e.target.value })}
+                            placeholder="如 result.detailList（留空按单条对象合并）"
+                          />
+                        </div>
+                      </div>
+                      <div className="sp-field">
+                        <label className="sp-label">详情接口 URL 模板（支持 {'{{row.列名}}'} 与 {'{{param.入参}}'}）</label>
                         <input
                           className="sp-input"
-                          value={editing.detailEnrich.closeModalSelector || ''}
-                          onChange={(e) => updateDetailEnrich({ closeModalSelector: e.target.value })}
-                          placeholder="留空自动兼容 AntD / ElementUI 抽屉弹窗与返回上一页"
+                          value={editing.detailEnrich.detailApiReplay?.urlTemplate || ''}
+                          onChange={(e) => updateDetailApiReplay({ urlTemplate: e.target.value })}
+                          placeholder="https://agentseller-eu.temu.com/api/.../detail"
                         />
                       </div>
-                    </>
-                  ) : (
+                      <div className="sp-field">
+                        <label className="sp-label">详情接口 POST Body 模板</label>
+                        <textarea
+                          className="sp-textarea"
+                          style={{ minHeight: 58, fontFamily: 'var(--mono)', fontSize: 11.5 }}
+                          value={editing.detailEnrich.detailApiReplay?.bodyTemplate || ''}
+                          onChange={(e) => updateDetailApiReplay({ bodyTemplate: e.target.value })}
+                          placeholder='例如：{"spuId": "{{row.spuId}}", "siteId": "{{row.siteId}}"}'
+                        />
+                        <div className="sp-chip-row">
+                          {(editing.paginationMode === 'api_replay'
+                            ? (editing.apiReplay?.fieldMap || []).slice(0, 6).map((f) => f.name)
+                            : editing.fields.slice(0, 6).map((f) => f.name)
+                          )
+                            .filter(Boolean)
+                            .map((col) => (
+                              <button
+                                key={col}
+                                type="button"
+                                className="sp-var-chip"
+                                onClick={() =>
+                                  updateDetailApiReplay({
+                                    bodyTemplate: `${editing.detailEnrich?.detailApiReplay?.bodyTemplate || ''}{{row.${col}}}`,
+                                  })
+                                }
+                              >
+                                + {`{{row.${col}}}`}
+                              </button>
+                            ))}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {(editing.detailEnrich.mode === 'tab' || editing.detailEnrich.mode === 'fetch') && (
                     <div className="sp-field">
                       <label className="sp-label">链接来源列名（列表字段中类型为 href 的列）</label>
                       <input
@@ -1740,14 +2730,99 @@ export function ScrapePanel({
                     </div>
                   )}
 
-                  <label className="sp-check">
-                    <input
-                      type="checkbox"
-                      checked={editing.detailEnrich.autoExtractBody !== false}
-                      onChange={(e) => updateDetailEnrich({ autoExtractBody: e.target.checked })}
-                    />
-                    <span>✨ 免配选择器：自动提取详情页表单参数与核心正文（生成「详情正文」列）</span>
-                  </label>
+                  {/* First-Class Sub-Table Extraction Inside Drawer / Detail Page */}
+                  {editing.detailEnrich.mode !== 'fetch' && (
+                    <div className="sp-subtable-box">
+                      <label className="sp-check">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(editing.detailEnrich.detailTable?.enabled)}
+                          onChange={(e) => updateDetailTable({ enabled: e.target.checked })}
+                        />
+                        <span style={{ fontWeight: 700 }}>
+                          📊 提取抽屉/详情内的完整明细表格（如「流量明细」多行表格）
+                        </span>
+                      </label>
+                      {editing.detailEnrich.detailTable?.enabled && (
+                        <>
+                          {editing.detailEnrich.mode !== 'api_replay' && (
+                            <div className="sp-field">
+                              <label className="sp-label">抽屉内表格选择器（留空自动识别主数据表，兼容表头/表体分离）</label>
+                              <div className="sp-row">
+                                <input
+                                  className="sp-input"
+                                  style={{ flex: 1 }}
+                                  value={editing.detailEnrich.detailTable.tableSelector || ''}
+                                  onChange={(e) => updateDetailTable({ tableSelector: e.target.value })}
+                                  placeholder="留空自动识别抽屉内最大数据表，或点右侧 🎯 点选"
+                                />
+                                <button
+                                  type="button"
+                                  className="sp-btn accent sm"
+                                  onClick={() => onStartPicker({ listMode: false, purpose: 'scrape_detail_table' })}
+                                >
+                                  <CrosshairIcon size={11} /> 点选表格
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                          <label className="sp-check">
+                            <input
+                              type="checkbox"
+                              checked={editing.detailEnrich.detailTable.expandRows !== false}
+                              onChange={(e) => updateDetailTable({ expandRows: e.target.checked })}
+                            />
+                            <span>按明细行 1:N 展开合并（每行自动带商品主字段与入参，推荐导出 CSV/Excel）</span>
+                          </label>
+                          <div className="sp-field-grid">
+                            <div className="sp-field">
+                              <label className="sp-label">明细列前缀（可选，防重名）</label>
+                              <input
+                                className="sp-input"
+                                value={editing.detailEnrich.detailTable.columnPrefix || ''}
+                                onChange={(e) => updateDetailTable({ columnPrefix: e.target.value })}
+                                placeholder="留空自动防冲突（如 明细_）"
+                              />
+                            </div>
+                            <div className="sp-field">
+                              <label className="sp-label">每条最多提取明细行</label>
+                              <input
+                                type="number"
+                                min={1}
+                                max={2000}
+                                className="sp-input"
+                                value={editing.detailEnrich.detailTable.maxRows ?? 200}
+                                onChange={(e) =>
+                                  updateDetailTable({ maxRows: Math.max(1, Number(e.target.value) || 200) })
+                                }
+                              />
+                            </div>
+                          </div>
+                          {editing.detailEnrich.mode !== 'api_replay' && (
+                            <label className="sp-check">
+                              <input
+                                type="checkbox"
+                                checked={editing.detailEnrich.detailTable.scrollToLoad !== false}
+                                onChange={(e) => updateDetailTable({ scrollToLoad: e.target.checked })}
+                              />
+                              <span>自动滚动抽屉内长表格（加载虚拟滚动隐藏行）</span>
+                            </label>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {editing.detailEnrich.mode !== 'api_replay' && (
+                    <label className="sp-check">
+                      <input
+                        type="checkbox"
+                        checked={editing.detailEnrich.autoExtractBody === true}
+                        onChange={(e) => updateDetailEnrich({ autoExtractBody: e.target.checked })}
+                      />
+                      <span>✨ 同时自动提取详情页表单参数与核心正文（生成「详情正文」列）</span>
+                    </label>
+                  )}
 
                   <div className="sp-field-grid">
                     <div className="sp-field">
@@ -1856,6 +2931,8 @@ export function ScrapePanel({
                           }
                         >
                           <option value="text">文本内容</option>
+                          <option value="table">子表格文本</option>
+                          <option value="list">多行列表</option>
                           <option value="price">价格数字</option>
                           <option value="href">链接 (href)</option>
                           <option value="src">图片 (src)</option>
@@ -1969,6 +3046,8 @@ export function ScrapePanel({
               />
             </div>
 
+            {renderRuntimeParamsForm(editing)}
+
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <button
                 type="button"
@@ -2066,8 +3145,16 @@ export function ScrapePanel({
                   <div className="sp-rule-strip">
                     <span className="sp-rule-strip-left">
                       字段：{t.fields.length > 0 ? t.fields.map((f) => f.name).join(' · ') : t.apiReplay?.arrayPath || '自动识别列'}
+                      {t.detailEnrich?.enabled
+                        ? t.detailEnrich.detailTable?.enabled
+                          ? ' · 抽屉明细表'
+                          : t.detailEnrich.mode === 'api_replay'
+                            ? ' · 详情API'
+                            : ' · 详情钻取'
+                        : ''}
                     </span>
                   </div>
+                  {renderRuntimeParamsForm(t)}
                   <div className="sp-rule-foot">
                     <button
                       type="button"

@@ -70,16 +70,27 @@ type AIPlanField struct {
 	AttrName    string `json:"attr_name,omitempty"`
 }
 
-// AIPlanDetailEnrich describes AI-planned two-stage detail page drill-down.
+// AIPlanDetailTable configures automatic sub-table extraction inside an opened detail drawer/page.
+type AIPlanDetailTable struct {
+	Enabled       bool   `json:"enabled"`
+	TableSelector string `json:"table_selector,omitempty"`
+	ExpandRows    bool   `json:"expand_rows"`
+	ColumnPrefix  string `json:"column_prefix,omitempty"`
+	MaxRows       int    `json:"max_rows,omitempty"`
+}
+
+// AIPlanDetailEnrich describes AI-planned two-stage detail page / drawer drill-down.
 type AIPlanDetailEnrich struct {
-	Enabled             bool          `json:"enabled"`
-	Mode                string        `json:"mode"` // tab | fetch | click_row
-	LinkColumn          string        `json:"link_column,omitempty"`
-	ClickTargetSelector string        `json:"click_target_selector,omitempty"`
-	AutoExtractBody     bool          `json:"auto_extract_body"`
-	MaxDetails          int           `json:"max_details"`
-	DelayMs             int           `json:"delay_ms"`
-	Fields              []AIPlanField `json:"fields,omitempty"`
+	Enabled             bool               `json:"enabled"`
+	Mode                string             `json:"mode"` // tab | fetch | click_row | api_replay
+	LinkColumn          string             `json:"link_column,omitempty"`
+	ClickTargetSelector string             `json:"click_target_selector,omitempty"`
+	ClickTargetText     string             `json:"click_target_text,omitempty"`
+	AutoExtractBody     bool               `json:"auto_extract_body"`
+	MaxDetails          int                `json:"max_details"`
+	DelayMs             int                `json:"delay_ms"`
+	DetailTable         *AIPlanDetailTable `json:"detail_table,omitempty"`
+	Fields              []AIPlanField      `json:"fields,omitempty"`
 }
 
 // AIPlanResponse is returned by POST /api/v1/web-sentinel/bridge/ai/plan.
@@ -226,11 +237,17 @@ func (s *Service) PlanWithAI(ctx context.Context, req AIPlanRequest) AIPlanRespo
   "detail_enrich": {
     "enabled": false,
     "mode": "tab 或 fetch 或 click_row",
-    "link_column": "若列表有真实 href 字段则填该字段名；若无真实 href 则留空并把 mode 设为 click_row",
-    "click_target_selector": "click_row 时可选的行内点击选择器（留空自动点击行内标题）",
+    "link_column": "若列表有真实 href 字段则填该字段名；若无真实 href（如点击弹抽屉）则留空并把 mode 设为 click_row",
+    "click_target_selector": "click_row 时可选的行内点击选择器（留空自动按 click_target_text 或标题点击）",
+    "click_target_text": "click_row 时按按钮文字点击（例如「查看详情」），不怕动态混淆类名",
     "auto_extract_body": true,
     "max_details": 20,
-    "delay_ms": 650
+    "delay_ms": 650,
+    "detail_table": {
+      "enabled": false,
+      "expand_rows": true,
+      "max_rows": 200
+    }
   },
   "condition_type": "list_added|number_increased|any_change|contains|regex",
   "condition_value": "",
@@ -242,7 +259,8 @@ func (s *Service) PlanWithAI(ctx context.Context, req AIPlanRequest) AIPlanRespo
 1. 严禁凭空编造页面不存在的 CSS 选择器（比如在 div 列表里乱写 td:nth-child(1) 或不存在的 a），必须直接复用 candidates[].item_selector、candidates[].detected_fields[].selector 和 next_buttons[].selector。
 2. 当用户需求提到「详情 / 下钻 / 点进去 / 审批内容 / 完整内容 / 明细 / 规格参数 / detail」时，必须开启 detail_enrich.enabled=true 且 auto_extract_body=true：
    - 如果所选 candidate 的 has_real_links=true 且 fields 中有真实 href 列，设 detail_enrich.mode="tab"（电商/动态页）或 "fetch"，link_column 填该 href 列名；
-   - 如果所选 candidate 的 has_real_links=false（例如企业 OA 列表无 <a href>，靠点击行弹抽屉或跳详情页），严禁编造假的 a 链接字段，必须设 detail_enrich.mode="click_row"、link_column=""！
+   - 如果所选 candidate 的 has_real_links=false（例如企业 OA 列表或商家后台无 <a href>，靠点击「查看详情」弹抽屉或跳详情页），严禁编造假的 a 链接字段，必须设 detail_enrich.mode="click_row"、link_column=""，并将按钮文字（如「查看详情」）写入 click_target_text！
+   - 当用户需求提到「抽屉里的表格 / 明细表 / 流量明细 / 子表 / 表格数据」时，开启 detail_enrich.detail_table.enabled=true、expand_rows=true，auto_extract_body=false，并设 deliver_format="csv"。
 3. 若页面是电商商品网格（kind=product_grid 或 ecommerce_grid），开启 pre_scroll_page=true，价格字段设 extract_type="price"，默认 deliver_format="csv"。
 4. 根据用户 goal 里的数字（如“前3页”“前10页”）准确设置 max_pages。`
 
@@ -314,7 +332,13 @@ func (s *Service) PlanWithAI(ctx context.Context, req AIPlanRequest) AIPlanRespo
 					parsed.DetailEnrich.Mode = "click_row"
 				}
 			}
-			if len(parsed.DetailEnrich.Fields) == 0 {
+			if parsed.DetailEnrich.DetailTable == nil && fallback.DetailEnrich.DetailTable != nil && fallback.DetailEnrich.DetailTable.Enabled {
+				parsed.DetailEnrich.DetailTable = fallback.DetailEnrich.DetailTable
+			}
+			if parsed.DetailEnrich.ClickTargetText == "" && fallback.DetailEnrich.ClickTargetText != "" {
+				parsed.DetailEnrich.ClickTargetText = fallback.DetailEnrich.ClickTargetText
+			}
+			if len(parsed.DetailEnrich.Fields) == 0 && (parsed.DetailEnrich.DetailTable == nil || !parsed.DetailEnrich.DetailTable.Enabled) {
 				parsed.DetailEnrich.AutoExtractBody = true
 			}
 		}
@@ -326,12 +350,24 @@ var goalPagesRe = regexp.MustCompile(`(?:前|抓|采|翻)\s*(\d{1,3})\s*页`)
 
 func goalRequestsDetailDrillDown(goal string) bool {
 	lower := strings.ToLower(strings.TrimSpace(goal))
-	for _, kw := range []string{"详情", "下钻", "钻取", "点进", "进入查看", "进页面", "明细", "完整内容", "正文", "审批内容", "参数表", "detail", "drill"} {
+	for _, kw := range []string{"详情", "抽屉", "下钻", "钻取", "点进", "进入查看", "进页面", "明细", "完整内容", "正文", "审批内容", "参数表", "detail", "drawer", "drill"} {
 		if strings.Contains(lower, kw) {
 			return true
 		}
 	}
 	return false
+}
+
+func goalRequestsDetailTable(goal string) bool {
+	lower := strings.ToLower(strings.TrimSpace(goal))
+	hasTableWord := false
+	for _, kw := range []string{"表格", "明细", "子表", "数据表", "table"} {
+		if strings.Contains(lower, kw) {
+			hasTableWord = true
+			break
+		}
+	}
+	return hasTableWord && goalRequestsDetailDrillDown(goal)
 }
 
 func buildHeuristicPlan(req AIPlanRequest) AIPlanResponse {
@@ -399,23 +435,39 @@ func buildHeuristicPlan(req AIPlanRequest) AIPlanResponse {
 	}
 
 	var detailEnrich *AIPlanDetailEnrich
+	wantsDetailTable := goalRequestsDetailTable(goal)
+	clickTargetText := ""
+	if strings.Contains(goal, "查看详情") {
+		clickTargetText = "查看详情"
+	}
 	if intent == "scrape" && goalRequestsDetailDrillDown(goal) {
-		if hasRealLinks && hrefColName != "" {
+		var detailTable *AIPlanDetailTable
+		if wantsDetailTable {
+			detailTable = &AIPlanDetailTable{
+				Enabled:    true,
+				ExpandRows: true,
+				MaxRows:    200,
+			}
+		}
+		if hasRealLinks && hrefColName != "" && !strings.Contains(goal, "抽屉") {
 			detailEnrich = &AIPlanDetailEnrich{
 				Enabled:         true,
 				Mode:            "tab",
 				LinkColumn:      hrefColName,
-				AutoExtractBody: true,
+				AutoExtractBody: !wantsDetailTable,
 				MaxDetails:      20,
 				DelayMs:         650,
+				DetailTable:     detailTable,
 			}
 		} else {
 			detailEnrich = &AIPlanDetailEnrich{
 				Enabled:         true,
 				Mode:            "click_row",
-				AutoExtractBody: true,
+				ClickTargetText: clickTargetText,
+				AutoExtractBody: !wantsDetailTable,
 				MaxDetails:      20,
-				DelayMs:         700,
+				DelayMs:         750,
+				DetailTable:     detailTable,
 			}
 		}
 	}
@@ -435,7 +487,9 @@ func buildHeuristicPlan(req AIPlanRequest) AIPlanResponse {
 		}
 	}
 	if detailEnrich != nil && detailEnrich.Enabled {
-		if detailEnrich.Mode == "click_row" {
+		if detailEnrich.DetailTable != nil && detailEnrich.DetailTable.Enabled {
+			explanation += "，已自动开启「点击抽屉/详情提取明细表格并按行 1:N 展开」"
+		} else if detailEnrich.Mode == "click_row" {
 			explanation += "，已自动开启「模拟点击行下钻详情」并提取详情正文"
 		} else {
 			explanation += fmt.Sprintf("，已自动开启按「%s」下钻详情页并提取正文", detailEnrich.LinkColumn)
@@ -443,7 +497,7 @@ func buildHeuristicPlan(req AIPlanRequest) AIPlanResponse {
 	}
 
 	deliverFormat := "markdown"
-	if isProduct {
+	if isProduct || wantsDetailTable {
 		deliverFormat = "csv"
 	}
 

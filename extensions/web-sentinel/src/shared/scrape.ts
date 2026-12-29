@@ -1,5 +1,13 @@
 import { applyRedaction, renderClientTemplate } from './engine'
-import type { ScrapeDeliverFormat, ScrapeField, ScrapeResult, ScrapeTask } from './types'
+import type {
+  DetailTableConfig,
+  ScrapeActionStep,
+  ScrapeDeliverFormat,
+  ScrapeField,
+  ScrapeInputParam,
+  ScrapeResult,
+  ScrapeTask,
+} from './types'
 
 export function createEmptyScrapeField(partial?: Partial<ScrapeField>): ScrapeField {
   return {
@@ -10,6 +18,136 @@ export function createEmptyScrapeField(partial?: Partial<ScrapeField>): ScrapeFi
     attrName: '',
     ...partial,
   }
+}
+
+export function createEmptyInputParam(partial?: Partial<ScrapeInputParam>): ScrapeInputParam {
+  return {
+    id: `prm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+    key: 'spu_id',
+    label: '查询入参',
+    defaultValue: '',
+    placeholder: '输入查询条件…',
+    ...partial,
+  }
+}
+
+export function createEmptyActionStep(partial?: Partial<ScrapeActionStep>): ScrapeActionStep {
+  return {
+    id: `stp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+    type: 'click_text',
+    label: '页面操作',
+    selector: '',
+    matchText: '',
+    paramKey: '',
+    staticValue: '',
+    ms: 500,
+    optional: false,
+    ...partial,
+  }
+}
+
+export function resolveRuntimeParams(
+  task: Pick<ScrapeTask, 'inputParams'>,
+  overrides?: Record<string, string>,
+): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const p of task.inputParams || []) {
+    const k = (p.key || '').trim()
+    if (!k) continue
+    out[k] = p.defaultValue ?? ''
+  }
+  if (overrides) {
+    for (const [rawKey, rawVal] of Object.entries(overrides)) {
+      const k = rawKey.trim()
+      if (!k || rawVal === undefined || rawVal === null) continue
+      out[k] = String(rawVal)
+    }
+  }
+  return out
+}
+
+export function resolveStepTemplate(template: string, params: Record<string, string>): string {
+  if (!template) return ''
+  return template.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (match, rawExpr: string) => {
+    const expr = rawExpr.trim()
+    const key = expr.startsWith('param.') ? expr.slice('param.'.length).trim() : expr
+    if (Object.prototype.hasOwnProperty.call(params, key)) {
+      return params[key] ?? ''
+    }
+    return match
+  })
+}
+
+export function attachRuntimeParamsToRows(
+  rows: Array<Record<string, string>>,
+  task: Pick<ScrapeTask, 'inputParams' | 'attachParamsToRows'>,
+  runtimeParams: Record<string, string>,
+): Array<Record<string, string>> {
+  const defs = (task.inputParams || []).filter((p) => (p.key || '').trim())
+  if (defs.length === 0 || task.attachParamsToRows === false) return rows
+  const extras: Array<[string, string]> = []
+  for (const p of defs) {
+    const key = p.key.trim()
+    const col = (p.label || key).trim()
+    const val = (runtimeParams[key] ?? p.defaultValue ?? '').trim()
+    if (col && val) extras.push([col, val])
+  }
+  if (extras.length === 0) return rows
+  return rows.map((row) => {
+    const next: Record<string, string> = {}
+    for (const [col, val] of extras) {
+      if (!row[col]) next[col] = val
+    }
+    return { ...next, ...row }
+  })
+}
+
+export function expandRowsWithDetailTable(
+  parentRows: Array<Record<string, string>>,
+  detailTables: Map<number, { columns: string[]; rows: Array<Record<string, string>> }>,
+  config?: Partial<DetailTableConfig>,
+): Array<Record<string, string>> {
+  if (parentRows.length === 0 || detailTables.size === 0) return parentRows
+  const expand = config?.expandRows !== false
+  const prefix = (config?.columnPrefix || '').trim()
+  const tableColName = (config?.tableColumnName || '明细表格').trim() || '明细表格'
+
+  if (!expand) {
+    return parentRows.map((row, idx) => {
+      const table = detailTables.get(idx)
+      if (!table || table.rows.length === 0) return row
+      return {
+        ...row,
+        明细行数: String(table.rows.length),
+        [tableColName]: JSON.stringify(table.rows),
+      }
+    })
+  }
+
+  const expanded: Array<Record<string, string>> = []
+  for (let i = 0; i < parentRows.length; i++) {
+    const parent = parentRows[i]
+    const table = detailTables.get(i)
+    if (!table || table.rows.length === 0) {
+      expanded.push({ ...parent })
+      continue
+    }
+    const parentKeys = new Set(Object.keys(parent))
+    for (const child of table.rows) {
+      const merged: Record<string, string> = { ...parent }
+      for (const [ck, cv] of Object.entries(child)) {
+        const cleanCol = ck.trim()
+        if (!cleanCol) continue
+        let targetCol = prefix ? `${prefix}${cleanCol}` : cleanCol
+        if (!prefix && parentKeys.has(targetCol)) {
+          targetCol = `明细_${cleanCol}`
+        }
+        merged[targetCol] = cv ?? ''
+      }
+      expanded.push(merged)
+    }
+  }
+  return expanded
 }
 
 export function createEmptyScrapeTask(partial?: Partial<ScrapeTask>): ScrapeTask {
@@ -216,6 +354,54 @@ export const SCRAPE_PRESETS: ScrapePreset[] = [
           '【多商品详情横向对比】\n共从已打开的 {{scrape.pages}} 个商品详情页提取 {{scrape.count}} 条数据：\n\n{{scrape.data}}\n\n请帮我制作清晰的横向对比表，分析核心参数差异、优缺点，并给出采购/选购建议。',
       })
     },
+  },
+  {
+    id: 'drawer-table',
+    badge: '抽屉 / 入参',
+    title: '条件入参 + 抽屉明细表格采集',
+    description: '适用于 URL 无入参的商家后台（如 Temu/电商/ERP）：采集前自动选店铺/填筛选条件并查询，逐行点击「查看详情」抽屉并按明细行 1:N 展开表格导出 CSV',
+    build: (activeUrl, activeTitle, defaultSessionKey) =>
+      createEmptyScrapeTask({
+        name: activeTitle ? `${activeTitle.slice(0, 14)} 抽屉明细采集` : '抽屉明细表格采集',
+        urlPattern: activeUrl ? activeUrl.split('#')[0] : '',
+        mode: 'list',
+        paginationMode: 'click_next',
+        maxPages: 5,
+        maxItems: 5000,
+        waitMs: 1500,
+        preScrollPage: false,
+        humanDelayJitter: true,
+        dedupeByRow: false,
+        deliverFormat: 'csv',
+        attachParamsToRows: true,
+        inputParams: [
+          createEmptyInputParam({ key: 'spu_id', label: '商品 ID / 筛选词', defaultValue: '', placeholder: '每次采集前可直接填写新入参' }),
+        ],
+        preSteps: [],
+        detailEnrich: {
+          enabled: true,
+          mode: 'click_row',
+          linkColumn: '',
+          clickTargetText: '查看详情',
+          clickTargetSelector: '',
+          closeModalSelector: '',
+          autoExtractBody: false,
+          maxDetails: 30,
+          delayMs: 800,
+          fields: [],
+          detailTable: {
+            enabled: true,
+            tableSelector: '',
+            expandRows: true,
+            columnPrefix: '',
+            maxRows: 200,
+            scrollToLoad: true,
+          },
+        },
+        sessionKey: defaultSessionKey || '',
+        promptTemplate:
+          '【商家后台 · 商品流量与抽屉明细采集】\n任务：{{task.name}}\n来源：{{page.title}}\n链接：{{page.url}}\n共采集 {{scrape.pages}} 页，展开合并后合计 {{scrape.count}} 条明细记录：\n\n{{scrape.data}}\n\n请按商品/站点维度汇总流量趋势、曝光点击转化率变化与核心异常点。',
+      }),
   },
 ]
 

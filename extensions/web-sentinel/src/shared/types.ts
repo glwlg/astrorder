@@ -452,6 +452,10 @@ export type PickPurpose =
   | 'scrape_next'
   | 'scrape_detail_field'
   | 'scrape_detail_click'
+  | 'scrape_detail_close'
+  | 'scrape_detail_table'
+  | 'scrape_detail_step'
+  | 'scrape_pre_target'
   | 'watch_detail_field'
   | 'watch_detail_list_row'
   | 'watch_detail_list_subfield'
@@ -481,9 +485,42 @@ export interface PickedElementResult {
 }
 
 export type ScrapeMode = 'list' | 'single'
-export type ScrapeExtractType = 'text' | 'price' | 'href' | 'src' | 'attr' | 'html' | 'list'
+export type ScrapeExtractType = 'text' | 'price' | 'href' | 'src' | 'attr' | 'html' | 'list' | 'table'
 export type PaginationMode = 'none' | 'click_next' | 'scroll_load' | 'all_matching_tabs' | 'api_replay'
 export type ScrapeDeliverFormat = 'markdown' | 'json' | 'csv'
+
+export interface ScrapeInputParam {
+  id: string
+  key: string
+  label: string
+  defaultValue: string
+  placeholder?: string
+  options?: string[]
+}
+
+export type ScrapeActionStepType = 'fill' | 'select' | 'click' | 'click_text' | 'wait'
+
+export interface ScrapeActionStep {
+  id: string
+  type: ScrapeActionStepType
+  label?: string
+  selector?: string
+  matchText?: string
+  paramKey?: string
+  staticValue?: string
+  ms?: number
+  optional?: boolean
+}
+
+export interface DetailTableConfig {
+  enabled: boolean
+  tableSelector?: string
+  expandRows: boolean
+  tableColumnName?: string
+  columnPrefix?: string
+  maxRows?: number
+  scrollToLoad?: boolean
+}
 
 export interface ScrapeField {
   id: string
@@ -575,9 +612,15 @@ export interface ApiReplayConfig {
 export interface DetailEnrichConfig {
   enabled: boolean
   linkColumn: string
-  mode: 'fetch' | 'tab' | 'click_row'
+  mode: 'fetch' | 'tab' | 'click_row' | 'api_replay'
   clickTargetSelector?: string
+  clickTargetText?: string
+  rowMatchColumn?: string
+  drawerSelector?: string
   closeModalSelector?: string
+  drawerPreSteps?: ScrapeActionStep[]
+  detailTable?: DetailTableConfig
+  detailApiReplay?: ApiReplayConfig
   autoExtractBody?: boolean
   maxDetails: number
   delayMs: number
@@ -591,6 +634,9 @@ export interface ScrapeTask {
   mode: ScrapeMode
   itemSelector: string
   fields: ScrapeField[]
+  inputParams?: ScrapeInputParam[]
+  attachParamsToRows?: boolean
+  preSteps?: ScrapeActionStep[]
   paginationMode: PaginationMode
   nextPageSelector: string
   scrollContainerSelector: string
@@ -650,12 +696,20 @@ export interface PageSniffResult {
 
 export interface AIPlanDetailEnrich {
   enabled: boolean
-  mode: 'tab' | 'fetch' | 'click_row'
+  mode: 'tab' | 'fetch' | 'click_row' | 'api_replay'
   link_column?: string
   click_target_selector?: string
+  click_target_text?: string
   auto_extract_body?: boolean
   max_details?: number
   delay_ms?: number
+  detail_table?: {
+    enabled: boolean
+    table_selector?: string
+    expand_rows?: boolean
+    column_prefix?: string
+    max_rows?: number
+  }
   fields?: Array<{ name: string; selector: string; extract_type: ScrapeExtractType }>
 }
 

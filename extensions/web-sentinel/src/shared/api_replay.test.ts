@@ -4,6 +4,7 @@ import {
   buildSmartXhrUrlPattern,
   detectPaginationParam,
   extractApiRows,
+  extractApiScalarFields,
   extractArrayCandidates,
   inspectJsonForMonitor,
 } from './api_replay'
@@ -148,5 +149,48 @@ describe('api_replay protocol analysis & replay engine', () => {
     expect(
       buildSmartXhrUrlPattern('https://oa.corp.com/api/workflow/todo?type=pending&_t=1733123456&page=1'),
     ).toBe('/api/workflow/todo*type=pending*')
+  })
+
+  it('interpolates runtime params and row fields safely in URL query, headers, and JSON body', () => {
+    const req = buildReplayRequest(
+      {
+        enabled: true,
+        urlTemplate: 'https://agentseller-eu.temu.com/api/flux/detail?region={{param.region}}&page={{page}}',
+        method: 'POST',
+        headers: { 'x-shop-name': '{{shop}}' },
+        bodyTemplate: '{"spuIdList": ["{{spu_id}}"], "siteId": {{row.siteId}}, "note": "{{row.title}}", "pageNo": 1}',
+        pageParamLocation: 'body_json',
+        pageParamName: 'pageNo',
+        startPage: 1,
+        pageStep: 1,
+        arrayPath: 'result.dailyList',
+        fieldMap: [],
+      },
+      2,
+      {
+        params: { shop: 'Lakora Garden', region: '欧区', spu_id: '9957673282' },
+        row: { siteId: '49', title: '双层"卷帘"' },
+      },
+    )
+    expect(req.url).toBe(
+      `https://agentseller-eu.temu.com/api/flux/detail?region=${encodeURIComponent('欧区')}&page=2`,
+    )
+    expect(req.headers['x-shop-name']).toBe('Lakora Garden')
+    const parsed = JSON.parse(req.body || '{}')
+    expect(parsed).toEqual({
+      spuIdList: ['9957673282'],
+      siteId: 49,
+      note: '双层"卷帘"',
+      pageNo: 2,
+    })
+
+    const scalar = extractApiScalarFields(
+      { result: { spuName: '免钻孔卷帘', exposure: 6123 } },
+      [
+        { name: '名称', jsonPath: 'result.spuName' },
+        { name: '曝光', jsonPath: 'result.exposure' },
+      ],
+    )
+    expect(scalar).toEqual({ 名称: '免钻孔卷帘', 曝光: '6123' })
   })
 })

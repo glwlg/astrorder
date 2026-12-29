@@ -212,19 +212,162 @@ function setNestedJsonValue(obj: Record<string, unknown>, dottedKey: string, val
   cur[last] = typeof cur[last] === 'string' ? String(val) : val
 }
 
+export interface ReplayTemplateContext {
+  params?: Record<string, string>
+  row?: Record<string, string>
+}
+
+function lookupTemplateVar(
+  rawExpr: string,
+  pageValue: number,
+  ctx?: ReplayTemplateContext,
+): string | undefined {
+  const key = rawExpr.trim()
+  if (!key) return undefined
+  if (key === 'page') return String(pageValue)
+  if (key.startsWith('param.')) {
+    const k = key.slice('param.'.length).trim()
+    if (ctx?.params && Object.prototype.hasOwnProperty.call(ctx.params, k)) {
+      return String(ctx.params[k] ?? '')
+    }
+    return undefined
+  }
+  if (key.startsWith('row.')) {
+    const k = key.slice('row.'.length).trim()
+    if (ctx?.row && Object.prototype.hasOwnProperty.call(ctx.row, k)) {
+      return String(ctx.row[k] ?? '')
+    }
+    return undefined
+  }
+  if (ctx?.params && Object.prototype.hasOwnProperty.call(ctx.params, key)) {
+    return String(ctx.params[key] ?? '')
+  }
+  if (ctx?.row && Object.prototype.hasOwnProperty.call(ctx.row, key)) {
+    return String(ctx.row[key] ?? '')
+  }
+  return undefined
+}
+
+const TEMPLATE_TOKEN_RE = /\{\{\s*([^{}]+?)\s*\}\}/g
+
+function interpolateUrlTemplate(
+  template: string,
+  pageValue: number,
+  ctx?: ReplayTemplateContext,
+): string {
+  const qIdx = template.indexOf('?')
+  return template.replace(TEMPLATE_TOKEN_RE, (match, expr: string, offset: number) => {
+    const resolved = lookupTemplateVar(expr, pageValue, ctx)
+    if (resolved === undefined) return match
+    // URL-encode substitutions inside query string so spaces/Chinese/special chars stay valid
+    if (qIdx >= 0 && offset > qIdx) {
+      return encodeURIComponent(resolved)
+    }
+    return resolved
+  })
+}
+
+function interpolatePlainTemplate(
+  template: string,
+  pageValue: number,
+  ctx?: ReplayTemplateContext,
+): string {
+  return template.replace(TEMPLATE_TOKEN_RE, (match, expr: string) => {
+    const resolved = lookupTemplateVar(expr, pageValue, ctx)
+    return resolved === undefined ? match : resolved
+  })
+}
+
+function isJsonLiteralValue(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (!trimmed) return false
+  if (trimmed === 'true' || trimmed === 'false' || trimmed === 'null') return true
+  if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(trimmed)) return true
+  if ((trimmed.startsWith('[') && trimmed.endsWith(']')) || (trimmed.startsWith('{') && trimmed.endsWith('}'))) {
+    try {
+      JSON.parse(trimmed)
+      return true
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
+/**
+ * Context-aware JSON template interpolation:
+ * - Inside a JSON string ("{{spu_id}}"): JSON-escapes the value without outer quotes.
+ * - Outside a JSON string ("spuId": {{spu_id}}): keeps numeric/boolean/JSON literals unquoted,
+ *   and safely JSON-stringifies arbitrary string values so JSON.parse always succeeds.
+ */
+function interpolateJsonBodyTemplate(
+  body: string,
+  pageValue: number,
+  ctx?: ReplayTemplateContext,
+): string {
+  let out = ''
+  let inString = false
+  let escaped = false
+  let i = 0
+  while (i < body.length) {
+    const ch = body[i]
+    if (ch === '{' && body[i + 1] === '{') {
+      const closeIdx = body.indexOf('}}', i + 2)
+      if (closeIdx > i + 2) {
+        const expr = body.slice(i + 2, closeIdx)
+        const resolved = lookupTemplateVar(expr, pageValue, ctx)
+        if (resolved !== undefined) {
+          if (inString) {
+            out += JSON.stringify(resolved).slice(1, -1)
+          } else {
+            out += isJsonLiteralValue(resolved) ? resolved.trim() : JSON.stringify(resolved)
+          }
+          i = closeIdx + 2
+          continue
+        }
+      }
+    }
+    if (inString) {
+      if (escaped) {
+        escaped = false
+      } else if (ch === '\\') {
+        escaped = true
+      } else if (ch === '"') {
+        inString = false
+      }
+    } else if (ch === '"') {
+      inString = true
+    }
+    out += ch
+    i++
+  }
+  return out
+}
+
 /**
  * Builds the concrete fetch request for 1-based pageIndex (1, 2, 3...) based on ApiReplayConfig.
+ * Supports {{page}}, {{paramKey}}, {{param.key}}, and {{row.col}} placeholders in URL, body & headers.
  */
 export function buildReplayRequest(
   config: ApiReplayConfig,
   pageIndex: number,
+  ctx?: ReplayTemplateContext,
 ): { url: string; method: 'GET' | 'POST'; headers: Record<string, string>; body?: string } {
   const pageValue = (config.startPage ?? 1) + Math.max(0, pageIndex - 1) * (config.pageStep || 1)
-  const headers: Record<string, string> = { ...(config.headers || {}) }
-  let url = (config.urlTemplate || '').replace(/\{\{\s*page\s*\}\}/g, String(pageValue))
-  let body = config.bodyTemplate
-    ? config.bodyTemplate.replace(/\{\{\s*page\s*\}\}/g, String(pageValue))
-    : undefined
+  const headers: Record<string, string> = {}
+  for (const [k, v] of Object.entries(config.headers || {})) {
+    headers[k] = interpolatePlainTemplate(String(v ?? ''), pageValue, ctx)
+  }
+  let url = interpolateUrlTemplate(config.urlTemplate || '', pageValue, ctx)
+  let body: string | undefined
+  if (config.bodyTemplate) {
+    const trimmedBody = config.bodyTemplate.trim()
+    if (trimmedBody.startsWith('{') || trimmedBody.startsWith('[')) {
+      body = interpolateJsonBodyTemplate(config.bodyTemplate, pageValue, ctx)
+    } else {
+      body = interpolatePlainTemplate(config.bodyTemplate, pageValue, ctx)
+    }
+  }
 
   if (config.pageParamName) {
     if (config.pageParamLocation === 'query') {
@@ -324,6 +467,33 @@ export function extractApiRows(
     }
   }
   return rows
+}
+
+/**
+ * Extracts scalar fields from a single JSON object response (used by detail API replay
+ * when the detail endpoint returns a single record rather than a sub-table array).
+ */
+export function extractApiScalarFields(
+  payload: unknown,
+  fieldMap: Array<{ name: string; jsonPath: string }>,
+): Record<string, string> {
+  if (!payload || typeof payload !== 'object') return {}
+  const row: Record<string, string> = {}
+  if (fieldMap.length > 0) {
+    for (const f of fieldMap) {
+      const col = f.name.trim() || f.jsonPath.trim()
+      if (!col) continue
+      const val = scalarToString(resolveJsonPath(payload, f.jsonPath))
+      if (val) row[col] = val
+    }
+    return row
+  }
+  const rec = payload as Record<string, unknown>
+  for (const [k, v] of Object.entries(rec)) {
+    const val = scalarToString(v)
+    if (val) row[k] = val
+  }
+  return row
 }
 
 const PRIMARY_FIELD_HINTS = [

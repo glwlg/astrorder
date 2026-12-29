@@ -150,6 +150,9 @@ func (s *Service) Manifest() pluginhost.Manifest {
 					Summary:  "Remotely command the user's logged-in Chrome/Edge Web Sentinel extension to auto-configure (via AI goal) or execute a multi-page structured scrape and return the harvested rows directly.",
 					InputSchema: map[string]any{
 						"goal":        "plain-language scraping goal (e.g. '抓取前5页商品标题、价格、销量和店铺')",
+						"task_id":     "optional saved scrape task ID to execute directly (supports pre-configured inputParams, preSteps & drawer table extraction)",
+						"task_name":   "optional saved scrape task name to execute directly",
+						"params":      "optional key-value map of runtime input parameters injected into preSteps / API templates (e.g. {\"shop\":\"Lakora Garden\",\"region\":\"欧区\",\"spu_id\":\"9957673282\"})",
 						"tab_id":      "optional target browser tab ID (defaults to active tab)",
 						"max_pages":   "optional max pages to paginate (default 5)",
 						"max_items":   "optional max rows (default 200)",

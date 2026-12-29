@@ -1,15 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import {
+  attachRuntimeParamsToRows,
   buildScrapeDeliveryPayload,
   collectColumns,
+  createEmptyInputParam,
   createEmptyScrapeTask,
   detectAntiBotChallenge,
+  expandRowsWithDetailTable,
   extractCleanPrice,
   formatRowsAsCSV,
   formatRowsAsMarkdown,
   mergeScrapeRows,
   pickBestImageUrl,
   redactScrapeRows,
+  resolveRuntimeParams,
 } from './scrape'
 
 describe('Web Sentinel Multi-Page Scraper Engine', () => {
@@ -96,5 +100,59 @@ describe('Web Sentinel Multi-Page Scraper Engine', () => {
     expect(
       detectAntiBotChallenge('https://search.jd.com/Search?keyword=ssd', '固态硬盘 - 商品搜索 - 京东', '¥399.00 自营'),
     ).toBeNull()
+  })
+
+  it('resolves runtime params, attaches them to rows, and 1:N expands drawer detail tables cleanly', () => {
+    const task = createEmptyScrapeTask({
+      inputParams: [
+        createEmptyInputParam({ key: 'shop', label: '店铺', defaultValue: 'Lakora Garden' }),
+        createEmptyInputParam({ key: 'region', label: '区域', defaultValue: '欧区' }),
+      ],
+      attachParamsToRows: true,
+    })
+    const params = resolveRuntimeParams(task, { region: '美国' })
+    expect(params).toEqual({ shop: 'Lakora Garden', region: '美国' })
+
+    const parentRows = [
+      { SPU: '9957673282', 经营站点: '德国站', 曝光量: '6123' },
+      { SPU: '9957673282', 经营站点: '法国站', 曝光量: '350' },
+    ]
+    const tables = new Map<number, { columns: string[]; rows: Array<Record<string, string>> }>([
+      [
+        0,
+        {
+          columns: ['统计时间', '曝光量', '点击率'],
+          rows: [
+            { 统计时间: '2026-12-28', 曝光量: '6123', 点击率: '3.69%' },
+            { 统计时间: '2026-12-27', 曝光量: '7071', 点击率: '3.38%' },
+          ],
+        },
+      ],
+    ])
+
+    const expanded = expandRowsWithDetailTable(parentRows, tables, { enabled: true, expandRows: true })
+    expect(expanded).toHaveLength(3) // 2 rows for 德国站 + 1 preserved parent row for 法国站
+    expect(expanded[0]).toEqual({
+      SPU: '9957673282',
+      经营站点: '德国站',
+      曝光量: '6123',
+      统计时间: '2026-12-28',
+      明细_曝光量: '6123',
+      点击率: '3.69%',
+    })
+    expect(expanded[2]).toEqual({ SPU: '9957673282', 经营站点: '法国站', 曝光量: '350' })
+
+    const withParams = attachRuntimeParamsToRows(expanded, task, params)
+    expect(withParams[0].店铺).toBe('Lakora Garden')
+    expect(withParams[0].区域).toBe('美国')
+
+    const nested = expandRowsWithDetailTable(parentRows, tables, {
+      enabled: true,
+      expandRows: false,
+      tableColumnName: '流量明细',
+    })
+    expect(nested).toHaveLength(2)
+    expect(nested[0].明细行数).toBe('2')
+    expect(JSON.parse(nested[0].流量明细)).toHaveLength(2)
   })
 })

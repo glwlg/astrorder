@@ -28,12 +28,14 @@ import type {
   CaptureRect,
   CapturedSnapshot,
   CapturedXhrEntry,
+  DetailTableConfig,
   PageSniffCandidate,
   PageSniffResult,
   PickedElementResult,
   PickPurpose,
   RecordedApiCall,
   RecordedXhrRequest,
+  ScrapeActionStep,
   ScrapeExtractType,
   ScrapeField,
   ScrapeTask,
@@ -41,6 +43,16 @@ import type {
   SentinelFormField,
   WatchRule,
 } from '../shared/types'
+import {
+  extractStructuredTableFromScope,
+  extractStructuredTableWithScroll,
+  findCloseButtonInOverlay,
+  findRowDetailClickTarget,
+  findVisibleOverlayContainers,
+  formatSubTableAsCompactText,
+  runScrapeActionSteps,
+  waitUntilOverlayClosed,
+} from './drawer-table'
 import {
   discoverInteractiveFormFields,
   findDropdownElementByLabel,
@@ -1464,6 +1476,22 @@ function startVisualPicker(options: {
       modeTag.textContent = '星序下钻 · 行内点击位置'
       modeTag.className = 'tag'
       dockToggleListBtn.style.display = 'none'
+    } else if (purpose === 'scrape_detail_close') {
+      modeTag.textContent = '星序下钻 · 抽屉关闭按钮'
+      modeTag.className = 'tag'
+      dockToggleListBtn.style.display = 'none'
+    } else if (purpose === 'scrape_detail_table') {
+      modeTag.textContent = '星序下钻 · 抽屉数据表格'
+      modeTag.className = 'tag list'
+      dockToggleListBtn.style.display = 'none'
+    } else if (purpose === 'scrape_detail_step') {
+      modeTag.textContent = '星序下钻 · 抽屉内操作元素'
+      modeTag.className = 'tag'
+      dockToggleListBtn.style.display = 'none'
+    } else if (purpose === 'scrape_pre_target') {
+      modeTag.textContent = '星序采集 · 筛选/前置操作元素'
+      modeTag.className = 'tag'
+      dockToggleListBtn.style.display = 'none'
     } else if (purpose === 'watch_detail_field') {
       modeTag.textContent = '哨兵分型 · 详情提取字段'
       modeTag.className = 'tag list'
@@ -1510,11 +1538,16 @@ function startVisualPicker(options: {
     }
 
     const displayEl =
-      purpose === 'scrape_next' || purpose === 'watch_action_button' || purpose === 'watch_action_confirm'
+      purpose === 'scrape_next' ||
+      purpose === 'scrape_detail_close' ||
+      purpose === 'watch_action_button' ||
+      purpose === 'watch_action_confirm'
         ? findClickableElement(currentEl)
-        : purpose === 'watch_action_input'
-          ? findInputElement(currentEl)
-          : currentEl
+        : purpose === 'scrape_detail_table'
+          ? currentEl.closest('table, [role="table"], [role="grid"], .ant-table-wrapper, .el-table') || currentEl
+          : purpose === 'watch_action_input'
+            ? findInputElement(currentEl)
+            : currentEl
     const rect = displayEl.getBoundingClientRect()
     box.style.display = 'block'
     box.style.left = `${rect.left}px`
@@ -1628,11 +1661,16 @@ function startVisualPicker(options: {
     if (!currentEl) return
 
     const pickedEl =
-      purpose === 'scrape_next' || purpose === 'watch_action_button' || purpose === 'watch_action_confirm'
+      purpose === 'scrape_next' ||
+      purpose === 'scrape_detail_close' ||
+      purpose === 'watch_action_button' ||
+      purpose === 'watch_action_confirm'
         ? findClickableElement(currentEl)
-        : purpose === 'watch_action_input'
-          ? findInputElement(currentEl)
-          : currentEl
+        : purpose === 'scrape_detail_table'
+          ? currentEl.closest('table, [role="table"], [role="grid"], .ant-table-wrapper, .el-table') || currentEl
+          : purpose === 'watch_action_input'
+            ? findInputElement(currentEl)
+            : currentEl
     const selector = buildSelector(pickedEl, false)
     let itemSelector = buildSelector(pickedEl, true)
     if (listMode && queryDeep(itemSelector).length <= 1) {
@@ -1716,7 +1754,15 @@ function startVisualPicker(options: {
             ? `已添加详情页下钻字段「${suggestedName}」`
             : purpose === 'scrape_detail_click'
               ? '已锁定行内详情点击位置'
-              : purpose === 'scrape_next'
+              : purpose === 'scrape_detail_close'
+                ? '已锁定抽屉/弹窗关闭按钮'
+                : purpose === 'scrape_detail_table'
+                  ? '已锁定抽屉内明细表格容器'
+                  : purpose === 'scrape_detail_step'
+                    ? `已锁定抽屉内操作元素「${suggestedName}」`
+                    : purpose === 'scrape_pre_target'
+                      ? `已锁定前置筛选元素「${suggestedName}」`
+                      : purpose === 'scrape_next'
                 ? '已锁定「下一页」翻页按钮'
                 : purpose === 'watch_detail_field'
                   ? `已选取分型详情字段「${suggestedName}」`
@@ -2909,47 +2955,8 @@ window.addEventListener('message', handleWindowMessage)
 // Two-Stage Detail Drill-Down: Smart Body Extractor + OA Modal/Row Click Engine
 // ============================================================================
 
-const DIALOG_SELECTORS = [
-  '.ant-drawer-open .ant-drawer-content',
-  '.ant-modal-wrap:not([style*="display: none"]) .ant-modal-content',
-  '.el-drawer__wrapper:not([style*="display: none"]) .el-drawer',
-  '.el-overlay:not([style*="display: none"]) .el-drawer',
-  '.el-overlay:not([style*="display: none"]) .el-dialog',
-  '.el-dialog__wrapper:not([style*="display: none"]) .el-dialog',
-  '[role="dialog"]',
-  '[aria-modal="true"]',
-  '.modal.show .modal-content',
-]
-
-function isElementVisibleOnScreen(el: Element | null): boolean {
-  if (!el) return false
-  const r = el.getBoundingClientRect()
-  if (r.width < 120 || r.height < 80) return false
-  try {
-    const cs = window.getComputedStyle(el)
-    if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return false
-  } catch {
-    // ignore
-  }
-  return true
-}
-
-function findVisibleDialogs(extraDoc?: Document | null): Element[] {
-  const found: Element[] = []
-  const seen = new Set<Element>()
-  const docs: Document[] = [document]
-  if (extraDoc && extraDoc !== document) docs.push(extraDoc)
-  for (const doc of docs) {
-    for (const sel of DIALOG_SELECTORS) {
-      for (const el of Array.from(doc.querySelectorAll(sel))) {
-        if (el.id === PICKER_HOST_ID || el.id === TOAST_HOST_ID || el.id === PREVIEW_HOST_ID) continue
-        if (seen.has(el) || !isElementVisibleOnScreen(el)) continue
-        seen.add(el)
-        found.push(el)
-      }
-    }
-  }
-  return found
+function findVisibleDialogs(extraDoc?: Document | null, explicitSelector?: string): Element[] {
+  return findVisibleOverlayContainers(extraDoc, explicitSelector)
 }
 
 function extractSmartDetailFromDocument(doc: Document, scopeEl?: Element | null): string {
@@ -3101,6 +3108,11 @@ function extractDetailFieldsNow(
     const name = (f.name || '').trim() || f.selector || '详情字段'
     if (f.extractType === 'list') {
       values[name] = extractListCompositeField(f, scopeEl)
+      continue
+    }
+    if (f.extractType === 'table') {
+      const subTable = extractStructuredTableFromScope(scopeEl || document.body, f.selector, f.maxItems || 100)
+      values[name] = formatSubTableAsCompactText(subTable, f.maxItems || 100)
       continue
     }
     let target: Element | null = null
@@ -3516,36 +3528,185 @@ async function closeDetailOverlay(dialog: Element | null, closeSelector?: string
       ;(el as HTMLElement).click()
       return true
     } catch {
-      return false
+      try {
+        el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+        return true
+      } catch {
+        return false
+      }
     }
   }
-  if (closeSelector?.trim()) {
-    const custom = queryDeepWithFrames(closeSelector.trim())[0]
-    if (tryClick(custom)) {
-      await new Promise((r) => setTimeout(r, 320))
+  const btn = findCloseButtonInOverlay(dialog, closeSelector, (sel) => queryDeepWithFrames(sel))
+  if (tryClick(btn)) {
+    const closed = await waitUntilOverlayClosed(dialog, 1200)
+    if (closed) {
+      await new Promise((r) => setTimeout(r, 150))
       return
     }
   }
-  const closeProbes = [
-    '.ant-drawer-close',
-    '.ant-modal-close',
-    '.el-drawer__close-btn',
-    '.el-dialog__headerbtn',
-    'button[aria-label="Close"]',
-    'button[aria-label="关闭"]',
-    '.close-btn',
-    '.modal-close',
-  ]
   const doc = dialog?.ownerDocument || document
-  for (const sel of closeProbes) {
-    const btn = (dialog ? dialog.querySelector(sel) : null) || doc.querySelector(sel)
-    if (tryClick(btn)) {
-      await new Promise((r) => setTimeout(r, 350))
-      return
-    }
+  try {
+    dialog?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }))
+  } catch {
+    // ignore
   }
   doc.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }))
-  await new Promise((r) => setTimeout(r, 350))
+  await waitUntilOverlayClosed(dialog, 1000)
+  await new Promise((r) => setTimeout(r, 160))
+}
+
+async function selectDropdownOptionForScrape(
+  triggerOrScope: Element,
+  targetVal: string,
+  labelHint?: string,
+): Promise<{ ok: boolean; detail?: string }> {
+  let el: Element | null = triggerOrScope
+  if (labelHint && (triggerOrScope === document.body || !triggerOrScope)) {
+    el = findDropdownElementByLabel(labelHint, document)
+  }
+  if (!el) {
+    return { ok: false, detail: `未找到下拉框${labelHint ? `「${labelHint}」` : ''}` }
+  }
+
+  const currentVal = (readDropdownCurrentValue(el) || cleanElementText(el)).trim()
+  if (currentVal && currentVal === targetVal) {
+    return { ok: true, detail: `当前已是「${targetVal}」，无需切换` }
+  }
+
+  try {
+    el.scrollIntoView({ behavior: 'instant', block: 'center' })
+  } catch {
+    // ignore
+  }
+
+  if (el instanceof HTMLSelectElement) {
+    const matchedOpt =
+      Array.from(el.options).find((o) => (o.textContent || '').trim() === targetVal || o.value === targetVal) ||
+      Array.from(el.options).find((o) => (o.textContent || '').trim().includes(targetVal))
+    if (!matchedOpt) {
+      return { ok: false, detail: `原生下拉框中未找到选项「${targetVal}」` }
+    }
+    el.value = matchedOpt.value
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+    el.dispatchEvent(new Event('change', { bubbles: true }))
+    return { ok: true, detail: `已选择「${(matchedOpt.textContent || matchedOpt.value).trim()}」` }
+  }
+
+  const searchDocs = [el.ownerDocument, ...collectActionDocs(document)].filter(
+    (d, i, arr): d is Document => Boolean(d) && arr.indexOf(d) === i,
+  )
+  const { options: openOpts } = await openDropdownAndCollectOptions(el, searchDocs, 1400)
+  const exact = [...openOpts].reverse().find((o) => cleanElementText(o) === targetVal)
+  let chosenOpt: Element | null =
+    exact || [...openOpts].reverse().find((o) => cleanElementText(o).includes(targetVal)) || null
+
+  // Fallback for custom SPA menus/popovers (e.g. Temu top-right shop dropdown) without ARIA listbox roles
+  if (!chosenOpt) {
+    try {
+      ;(el as HTMLElement).click()
+    } catch {
+      // ignore
+    }
+    await new Promise((r) => setTimeout(r, 380))
+    const roots = collectSearchRootsWithFrames(el.ownerDocument || document)
+    const fallbackHit = findElementBySingleNeedle(targetVal, roots, false)
+    if (fallbackHit && fallbackHit !== el && !el.contains(fallbackHit)) {
+      chosenOpt = fallbackHit
+    }
+  }
+
+  if (!chosenOpt) {
+    return { ok: false, detail: `展开下拉框后未找到选项「${targetVal}」` }
+  }
+  try {
+    chosenOpt.scrollIntoView({ behavior: 'instant', block: 'nearest' })
+  } catch {
+    // ignore
+  }
+  chosenOpt.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
+  ;(chosenOpt as HTMLElement).click()
+  return { ok: true, detail: `已选择「${targetVal}」` }
+}
+
+async function waitForScrapeNetQuiet(maxWaitMs = 2500): Promise<void> {
+  const deadline = Date.now() + Math.max(200, Math.min(8000, maxWaitMs))
+  while (Date.now() < deadline) {
+    if (netActivityTracker.getInFlightCount() === 0) {
+      await new Promise((r) => setTimeout(r, 180))
+      if (netActivityTracker.getInFlightCount() === 0) return
+    }
+    await new Promise((r) => setTimeout(r, 140))
+  }
+}
+
+async function executeScrapeStepsInPage(
+  steps: ScrapeActionStep[],
+  params: Record<string, string>,
+  scopeEl?: Element | null,
+) {
+  return await runScrapeActionSteps(
+    steps,
+    params,
+    {
+      querySelector: (sel, scope) => (scope ? queryDeep(sel, scope) : queryDeepWithFrames(sel)),
+      findByText: (text, scope) => {
+        if (scope && scope !== document.body && scope !== document.documentElement) {
+          const nodes = Array.from(scope.querySelectorAll(MATCH_TEXT_CANDIDATE_SELECTOR))
+          const needle = normalizeMatchText(text).toLowerCase()
+          let exact: Element | null = null
+          let contains: Element | null = null
+          let bestLen = Number.POSITIVE_INFINITY
+          for (const el of nodes) {
+            if (!isElementVisibleInOwnDoc(el, false)) continue
+            const raw = normalizeMatchText(el.textContent)
+            if (!raw || raw.length > 200) continue
+            const low = raw.toLowerCase()
+            if (low === needle) {
+              if (!exact || exact.contains(el)) exact = el
+            } else if (low.includes(needle) && raw.length < bestLen) {
+              contains = el
+              bestLen = raw.length
+            }
+          }
+          if (exact || contains) return exact || contains
+        }
+        return findElementByMatchText(text)
+      },
+      setInputValue: (el, val) => setNativeInputValue(el, val),
+      selectDropdownOption: (el, val, labelHint) => selectDropdownOptionForScrape(el, val, labelHint),
+      waitForNetworkQuiet: (maxMs) => waitForScrapeNetQuiet(maxMs),
+    },
+    scopeEl,
+  )
+}
+
+async function waitForDetailTableReady(
+  scopeEl: Element | null,
+  config: DetailTableConfig,
+  maxWaitMs = 4500,
+): Promise<{ columns: string[]; rows: Array<Record<string, string>> }> {
+  const deadline = Date.now() + Math.max(800, Math.min(15_000, maxWaitMs))
+  let best = extractStructuredTableFromScope(scopeEl, config.tableSelector, config.maxRows || 200)
+  let stableCount = 0
+  let lastCount = best.rows.length
+  while (Date.now() < deadline) {
+    if (best.rows.length > 0 && netActivityTracker.getInFlightCount() === 0) {
+      if (best.rows.length === lastCount) {
+        stableCount++
+        if (stableCount >= 2) break
+      } else {
+        stableCount = 0
+        lastCount = best.rows.length
+      }
+    }
+    await new Promise((r) => setTimeout(r, 220))
+    const cur = extractStructuredTableFromScope(scopeEl, config.tableSelector, config.maxRows || 200)
+    if (cur.rows.length >= best.rows.length) {
+      best = cur
+    }
+  }
+  const full = await extractStructuredTableWithScroll(scopeEl, config)
+  return { columns: full.columns, rows: full.rows }
 }
 
 async function clickRowForDetail(params: {
@@ -3553,7 +3714,12 @@ async function clickRowForDetail(params: {
   rowIndex: number
   matchText?: string
   clickTargetSelector?: string
+  clickTargetText?: string
+  drawerSelector?: string
   closeModalSelector?: string
+  drawerPreSteps?: ScrapeActionStep[]
+  detailTable?: DetailTableConfig
+  runtimeParams?: Record<string, string>
   fields: ScrapeField[]
   autoExtractBody: boolean
   stayOpen?: boolean
@@ -3564,6 +3730,8 @@ async function clickRowForDetail(params: {
   outcome: 'modal' | 'navigated' | 'none'
   newUrl?: string
   values?: Record<string, string>
+  tableColumns?: string[]
+  tableRows?: Array<Record<string, string>>
   formFields?: SentinelFormField[]
   error?: string
 }> {
@@ -3633,17 +3801,15 @@ async function clickRowForDetail(params: {
       return beforeUrl
     }
   })()
-  const beforeDialogs = new Set(findVisibleDialogs(matchedDoc))
+  const beforeDialogs = new Set(findVisibleDialogs(matchedDoc, params.drawerSelector))
 
   let clickEl: Element = located.el
   const clickTargetSel = (params.clickTargetSelector || '').trim()
+  const clickTargetTxt = (params.clickTargetText || '').trim()
   if (located.viaMatchText) {
-    if (clickTargetSel) {
-      const rowContainer = located.el.closest('li, tr, [role="listitem"], [class*="item"], [class*="row"]')
-      clickEl =
-        (rowContainer ? rowContainer.querySelector(clickTargetSel) : null) ||
-        located.el.querySelector(clickTargetSel) ||
-        located.el
+    const rowContainer = located.el.closest('tr, li, [role="row"], [role="listitem"], [class*="item"], [class*="row"]')
+    if (clickTargetTxt || clickTargetSel) {
+      clickEl = findRowDetailClickTarget(rowContainer || located.el, clickTargetSel, clickTargetTxt)
     } else {
       const clickableAncestor = located.el.closest('a, button, [role="button"], [role="link"], [onclick]')
       if (
@@ -3654,12 +3820,8 @@ async function clickRowForDetail(params: {
         clickEl = clickableAncestor
       }
     }
-  } else if (clickTargetSel) {
-    clickEl = located.el.querySelector(clickTargetSel) || located.el
   } else {
-    clickEl =
-      located.el.querySelector('a, button, [role="button"], [class*="title"], [class*="name"], td:first-child') ||
-      located.el
+    clickEl = findRowDetailClickTarget(located.el, clickTargetSel, clickTargetTxt)
   }
 
   try {
@@ -3669,7 +3831,7 @@ async function clickRowForDetail(params: {
   }
   ;(clickEl as HTMLElement).click()
 
-  const deadline = Date.now() + Math.max(900, Math.min(8000, params.waitMs || 2000))
+  const deadline = Date.now() + Math.max(1200, Math.min(9000, params.waitMs || 2400))
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 220))
     if (window.location.href !== beforeUrl) {
@@ -3683,24 +3845,40 @@ async function clickRowForDetail(params: {
     } catch {
       // ignore
     }
-    const nowDialogs = findVisibleDialogs(matchedDoc)
+    const nowDialogs = findVisibleDialogs(matchedDoc, params.drawerSelector)
     const newDialog = nowDialogs.find((d) => !beforeDialogs.has(d))
     if (newDialog) {
-      const modalWait = Math.min(3500, Math.max(800, params.waitMs || 2200))
-      const values = await waitForDetailFieldsReady(
-        params.fields,
-        params.autoExtractBody,
-        newDialog,
-        modalWait,
-      )
-      const formFields = await discoverInteractiveFormFields(matchedDoc, {
-        scopeEl: newDialog,
-        allowProbeOpen: true,
-      }).catch(() => [] as SentinelFormField[])
+      if (params.drawerPreSteps && params.drawerPreSteps.length > 0) {
+        await executeScrapeStepsInPage(params.drawerPreSteps, params.runtimeParams || {}, newDialog).catch(() => {})
+      }
+      const modalWait = Math.min(6000, Math.max(1200, params.waitMs || 2600))
+      let tableColumns: string[] | undefined
+      let tableRows: Array<Record<string, string>> | undefined
+      if (params.detailTable?.enabled) {
+        const tbl = await waitForDetailTableReady(newDialog, params.detailTable, Math.max(4500, modalWait))
+        tableColumns = tbl.columns
+        tableRows = tbl.rows
+      }
+      const shouldExtractScalar =
+        params.autoExtractBody || (params.fields && params.fields.length > 0)
+      const values = shouldExtractScalar
+        ? await waitForDetailFieldsReady(
+            params.fields,
+            params.autoExtractBody,
+            newDialog,
+            params.detailTable?.enabled ? 1200 : modalWait,
+          )
+        : {}
+      const formFields = params.detailTable?.enabled
+        ? ([] as SentinelFormField[])
+        : await discoverInteractiveFormFields(matchedDoc, {
+            scopeEl: newDialog,
+            allowProbeOpen: true,
+          }).catch(() => [] as SentinelFormField[])
       if (!params.stayOpen) {
         await closeDetailOverlay(newDialog, params.closeModalSelector)
       }
-      return { ok: true, outcome: 'modal', values, formFields }
+      return { ok: true, outcome: 'modal', values, tableColumns, tableRows, formFields }
     }
   }
 
@@ -4153,7 +4331,7 @@ async function executeActionOnPage(params: {
 }
 
 // Cleanly tear down any older injected instance before binding listeners (prevents duplicate listeners on re-inject)
-const SENTINEL_CONTENT_VERSION = 14
+const SENTINEL_CONTENT_VERSION = 15
 const sentinelWin = window as unknown as { __ASTRORDER_SENTINEL_TEARDOWN__?: () => void }
 if (typeof sentinelWin.__ASTRORDER_SENTINEL_TEARDOWN__ === 'function') {
   try {
@@ -4439,6 +4617,29 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
     return true
   }
 
+  if (message.type === 'SENTINEL_RUN_SCRAPE_STEPS') {
+    if (window.self !== window.top) return false
+    void (async () => {
+      try {
+        const steps = Array.isArray(message.steps) ? (message.steps as ScrapeActionStep[]) : []
+        const params =
+          message.params && typeof message.params === 'object'
+            ? (message.params as Record<string, string>)
+            : {}
+        const res = await executeScrapeStepsInPage(steps, params, null)
+        sendResponse(res)
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          executedCount: 0,
+          logs: [],
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    })()
+    return true
+  }
+
   if (message.type === 'SENTINEL_EXTRACT_DETAIL_FIELDS') {
     if (window.self !== window.top && !message.allowSubframe) return false
     void (async () => {
@@ -4446,11 +4647,32 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
         const fields = Array.isArray(message.fields) ? (message.fields as ScrapeField[]) : []
         const autoExtractBody = Boolean(message.autoExtractBody)
         const waitForFieldsMs = Number(message.waitForFieldsMs || 0)
-        const visibleDialogs = findVisibleDialogs()
+        const detailTable = message.detailTable as DetailTableConfig | undefined
+        const drawerPreSteps = Array.isArray(message.drawerPreSteps)
+          ? (message.drawerPreSteps as ScrapeActionStep[])
+          : undefined
+        const runtimeParams =
+          message.runtimeParams && typeof message.runtimeParams === 'object'
+            ? (message.runtimeParams as Record<string, string>)
+            : {}
+        const visibleDialogs = findVisibleDialogs(null, typeof message.drawerSelector === 'string' ? message.drawerSelector : undefined)
         const scopeEl = visibleDialogs.length > 0 ? visibleDialogs[visibleDialogs.length - 1] : null
-        const values = await waitForDetailFieldsReady(fields, autoExtractBody, scopeEl, waitForFieldsMs)
+        if (drawerPreSteps && drawerPreSteps.length > 0) {
+          await executeScrapeStepsInPage(drawerPreSteps, runtimeParams, scopeEl).catch(() => {})
+        }
+        let tableColumns: string[] | undefined
+        let tableRows: Array<Record<string, string>> | undefined
+        if (detailTable?.enabled) {
+          const tbl = await waitForDetailTableReady(scopeEl, detailTable, Math.max(4000, waitForFieldsMs))
+          tableColumns = tbl.columns
+          tableRows = tbl.rows
+        }
+        const values =
+          autoExtractBody || fields.length > 0
+            ? await waitForDetailFieldsReady(fields, autoExtractBody, scopeEl, waitForFieldsMs)
+            : {}
         let formFields: SentinelFormField[] = []
-        if (message.extractFormFields !== false) {
+        if (message.extractFormFields !== false && !detailTable?.enabled) {
           const formBudgetMs = Math.max(400, Math.min(4000, Number(message.formFieldsBudgetMs || 2400)))
           formFields = await discoverInteractiveFormFields(document, {
             scopeEl,
@@ -4464,7 +4686,15 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
             }).catch(() => [] as SentinelFormField[])
           }
         }
-        sendResponse({ ok: true, values, formFields, title: document.title || '', url: window.location.href })
+        sendResponse({
+          ok: true,
+          values,
+          tableColumns,
+          tableRows,
+          formFields,
+          title: document.title || '',
+          url: window.location.href,
+        })
       } catch (err) {
         sendResponse({
           ok: false,
@@ -4488,7 +4718,15 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
           rowIndex: Number(message.rowIndex || 0),
           matchText: typeof message.matchText === 'string' ? message.matchText : '',
           clickTargetSelector: typeof message.clickTargetSelector === 'string' ? message.clickTargetSelector : '',
+          clickTargetText: typeof message.clickTargetText === 'string' ? message.clickTargetText : '',
+          drawerSelector: typeof message.drawerSelector === 'string' ? message.drawerSelector : '',
           closeModalSelector: typeof message.closeModalSelector === 'string' ? message.closeModalSelector : '',
+          drawerPreSteps: Array.isArray(message.drawerPreSteps) ? (message.drawerPreSteps as ScrapeActionStep[]) : undefined,
+          detailTable: message.detailTable as DetailTableConfig | undefined,
+          runtimeParams:
+            message.runtimeParams && typeof message.runtimeParams === 'object'
+              ? (message.runtimeParams as Record<string, string>)
+              : undefined,
           fields: Array.isArray(message.fields) ? (message.fields as ScrapeField[]) : [],
           autoExtractBody: Boolean(message.autoExtractBody),
           stayOpen: Boolean(message.stayOpen),

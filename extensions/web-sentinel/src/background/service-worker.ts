@@ -3,7 +3,7 @@
  * All listeners are registered synchronously at top level; all mutable state
  * lives in chrome.storage.local so service worker sleep/wake is 100% lossless.
  */
-import { buildReplayRequest, extractApiRows } from '../shared/api_replay'
+import { buildReplayRequest, extractApiRows, extractApiScalarFields } from '../shared/api_replay'
 import {
   fetchSyncedConfig,
   ingestPriceSeries,
@@ -85,11 +85,14 @@ import {
 } from '../shared/patrol'
 import { createEmptyRule } from '../shared/presets'
 import {
+  attachRuntimeParamsToRows,
   buildScrapeDeliveryPayload,
   collectColumns,
   createEmptyScrapeTask,
+  expandRowsWithDetailTable,
   mergeScrapeRows,
   redactScrapeRows,
+  resolveRuntimeParams,
 } from '../shared/scrape'
 import {
   appendLog,
@@ -4217,7 +4220,7 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 // Multi-Page Auto-Pagination Structured Scraper ("数据采集")
 // ============================================================================
 
-const REQUIRED_CONTENT_SCRIPT_VERSION = 11
+const REQUIRED_CONTENT_SCRIPT_VERSION = 15
 
 async function ensureContentScriptOnTab(tabId: number): Promise<void> {
   try {
@@ -4348,12 +4351,19 @@ async function enrichCurrentPageByRowClick(
   task: ScrapeTask,
   pageRows: Array<Record<string, string>>,
   state: { drilled: number; maxDetails: number; startedAt: number; page: number; maxPages: number; totalSoFar: number },
+  runtimeParams: Record<string, string> = {},
 ): Promise<Array<Record<string, string>>> {
   const cfg = task.detailEnrich
   if (!cfg?.enabled || cfg.mode !== 'click_row') return pageRows
-  const autoExtractBody = Boolean(cfg.autoExtractBody || !cfg.fields || cfg.fields.length === 0)
+  const hasDetailTable = Boolean(cfg.detailTable?.enabled)
+  const autoExtractBody = Boolean(
+    cfg.autoExtractBody === true ||
+      (cfg.autoExtractBody !== false && !hasDetailTable && (!cfg.fields || cfg.fields.length === 0)),
+  )
   const delayMs = Math.max(250, Math.min(8000, cfg.delayMs || 700))
   const out = pageRows.map((r) => ({ ...r }))
+  const detailTables = new Map<number, { columns: string[]; rows: Array<Record<string, string>> }>()
+  const matchCol = (cfg.rowMatchColumn || '').trim()
 
   for (let rowIndex = 0; rowIndex < out.length; rowIndex++) {
     if (state.drilled >= state.maxDetails) break
@@ -4367,7 +4377,7 @@ async function enrichCurrentPageByRowClick(
       maxPages: state.maxPages,
       rowCount: state.totalSoFar + out.length,
       lastPageAdded: 0,
-      message: `第 ${state.page} 页 · 正在点击第 ${rowIndex + 1} 行下钻详情（累计 ${state.drilled + 1}/${state.maxDetails}）…`,
+      message: `第 ${state.page} 页 · 正在点击第 ${rowIndex + 1} 行${hasDetailTable ? '提取抽屉明细表格' : '下钻详情'}（累计 ${state.drilled + 1}/${state.maxDetails}）…`,
       previewRows: out.slice(Math.max(0, rowIndex - 4), rowIndex + 1),
       startedAt: state.startedAt,
       updatedAt: Date.now(),
@@ -4392,21 +4402,46 @@ async function enrichCurrentPageByRowClick(
     }
     chrome.tabs.onCreated.addListener(onTabCreated)
 
+    let matchText = ''
+    if (matchCol && out[rowIndex][matchCol]) {
+      matchText = out[rowIndex][matchCol]
+    } else if (!task.itemSelector?.trim()) {
+      // Fallback for api_replay list + click_row: pick first substantive string/ID cell on the row
+      matchText =
+        Object.values(out[rowIndex]).find((v) => {
+          const s = (v || '').trim()
+          return s.length >= 4 && !/^https?:\/\//i.test(s)
+        }) || ''
+    }
+
     let clickRes:
-      | { ok?: boolean; outcome?: 'modal' | 'navigated' | 'none'; newUrl?: string; values?: Record<string, string> }
+      | {
+          ok?: boolean
+          outcome?: 'modal' | 'navigated' | 'none'
+          newUrl?: string
+          values?: Record<string, string>
+          tableColumns?: string[]
+          tableRows?: Array<Record<string, string>>
+        }
       | undefined
     let channelClosedForNav = false
     try {
       await ensureContentScriptOnTab(tabId)
       clickRes = (await chrome.tabs.sendMessage(tabId, {
         type: 'SENTINEL_CLICK_ROW_FOR_DETAIL',
-        itemSelector: task.itemSelector,
+        itemSelector: task.itemSelector || '',
         rowIndex,
+        matchText,
         clickTargetSelector: cfg.clickTargetSelector || '',
+        clickTargetText: cfg.clickTargetText || '',
+        drawerSelector: cfg.drawerSelector || '',
         closeModalSelector: cfg.closeModalSelector || '',
+        drawerPreSteps: cfg.drawerPreSteps || [],
+        detailTable: cfg.detailTable,
+        runtimeParams,
         fields: cfg.fields || [],
         autoExtractBody,
-        waitMs: Math.max(1500, delayMs + 1200),
+        waitMs: Math.max(1800, delayMs + 1400),
       })) as typeof clickRes
     } catch {
       // Full-page navigation closes the message channel immediately
@@ -4423,10 +4458,18 @@ async function enrichCurrentPageByRowClick(
     }
 
     try {
-      if (clickRes?.outcome === 'modal' && clickRes.values) {
-        // Case 1: OA Drawer / Modal opened & extracted inline
-        for (const [k, v] of Object.entries(clickRes.values)) {
-          if (v) out[rowIndex][k] = v
+      if (clickRes?.outcome === 'modal') {
+        // Case 1: Drawer / Modal opened & extracted inline
+        if (clickRes.values) {
+          for (const [k, v] of Object.entries(clickRes.values)) {
+            if (v) out[rowIndex][k] = v
+          }
+        }
+        if (hasDetailTable && clickRes.tableRows && clickRes.tableRows.length > 0) {
+          detailTables.set(rowIndex, {
+            columns: clickRes.tableColumns || Object.keys(clickRes.tableRows[0] || {}),
+            rows: clickRes.tableRows,
+          })
         }
         state.drilled++
       } else if (openedTabId !== undefined) {
@@ -4439,11 +4482,29 @@ async function enrichCurrentPageByRowClick(
             type: 'SENTINEL_EXTRACT_DETAIL_FIELDS',
             fields: cfg.fields || [],
             autoExtractBody,
-          })) as { ok?: boolean; values?: Record<string, string>; url?: string } | undefined
+            detailTable: cfg.detailTable,
+            drawerPreSteps: cfg.drawerPreSteps || [],
+            runtimeParams,
+            drawerSelector: cfg.drawerSelector || '',
+          })) as
+            | {
+                ok?: boolean
+                values?: Record<string, string>
+                tableColumns?: string[]
+                tableRows?: Array<Record<string, string>>
+                url?: string
+              }
+            | undefined
           if (det?.ok && det.values) {
             for (const [k, v] of Object.entries(det.values)) {
               if (v) out[rowIndex][k] = v
             }
+          }
+          if (hasDetailTable && det?.tableRows && det.tableRows.length > 0) {
+            detailTables.set(rowIndex, {
+              columns: det.tableColumns || Object.keys(det.tableRows[0] || {}),
+              rows: det.tableRows,
+            })
           }
           if (det?.url && !out[rowIndex]['详情链接']) {
             out[rowIndex]['详情链接'] = det.url
@@ -4465,11 +4526,29 @@ async function enrichCurrentPageByRowClick(
             type: 'SENTINEL_EXTRACT_DETAIL_FIELDS',
             fields: cfg.fields || [],
             autoExtractBody,
-          })) as { ok?: boolean; values?: Record<string, string>; url?: string } | undefined
+            detailTable: cfg.detailTable,
+            drawerPreSteps: cfg.drawerPreSteps || [],
+            runtimeParams,
+            drawerSelector: cfg.drawerSelector || '',
+          })) as
+            | {
+                ok?: boolean
+                values?: Record<string, string>
+                tableColumns?: string[]
+                tableRows?: Array<Record<string, string>>
+                url?: string
+              }
+            | undefined
           if (det?.ok && det.values) {
             for (const [k, v] of Object.entries(det.values)) {
               if (v) out[rowIndex][k] = v
             }
+          }
+          if (hasDetailTable && det?.tableRows && det.tableRows.length > 0) {
+            detailTables.set(rowIndex, {
+              columns: det.tableColumns || Object.keys(det.tableRows[0] || {}),
+              rows: det.tableRows,
+            })
           }
           if (det?.url && !out[rowIndex]['详情链接']) {
             out[rowIndex]['详情链接'] = det.url
@@ -4488,22 +4567,116 @@ async function enrichCurrentPageByRowClick(
     await new Promise((r) => setTimeout(r, delayMs))
   }
 
+  if (hasDetailTable && detailTables.size > 0) {
+    return expandRowsWithDetailTable(out, detailTables, cfg.detailTable)
+  }
   return out
 }
 
 async function enrichRowsWithDetailPages(
+  tabId: number,
   task: ScrapeTask,
   rows: Array<Record<string, string>>,
   startedAt: number,
   pagesScraped: number,
   maxPages: number,
+  runtimeParams: Record<string, string> = {},
 ): Promise<Array<Record<string, string>>> {
   const cfg = task.detailEnrich
-  if (!cfg?.enabled || cfg.mode === 'click_row') {
+  if (!cfg?.enabled) {
     return rows
   }
-  const autoExtractBody = Boolean(cfg.autoExtractBody || !cfg.fields || cfg.fields.length === 0)
-  if (!cfg.linkColumn?.trim() || (!autoExtractBody && (!cfg.fields || cfg.fields.length === 0))) {
+
+  // Case A: Detail API direct replay (works seamlessly after BOTH api_replay and DOM main lists!)
+  if (cfg.mode === 'api_replay') {
+    const apiCfg = cfg.detailApiReplay
+    if (!apiCfg?.urlTemplate?.trim()) return rows
+    const maxDetails = Math.max(1, Math.min(500, cfg.maxDetails || 30))
+    const delayMs = Math.max(100, Math.min(8000, cfg.delayMs || 350))
+    const limit = Math.min(rows.length, maxDetails)
+    const out = rows.map((r) => ({ ...r }))
+    const detailTables = new Map<number, { columns: string[]; rows: Array<Record<string, string>> }>()
+    await ensureContentScriptOnTab(tabId)
+
+    for (let rowIdx = 0; rowIdx < limit; rowIdx++) {
+      if (await isScrapeCancelled()) break
+      await setScrapeProgress({
+        taskId: task.id,
+        taskName: task.name,
+        status: 'running',
+        currentPage: pagesScraped,
+        maxPages,
+        rowCount: out.length,
+        lastPageAdded: 0,
+        message: `⚡ 详情接口直采中：${rowIdx + 1} / ${limit}…`,
+        previewRows: out.slice(-6),
+        startedAt,
+        updatedAt: Date.now(),
+      })
+      try {
+        const req = buildReplayRequest(apiCfg, 1, { params: runtimeParams, row: out[rowIdx] })
+        const resp = (await chrome.tabs.sendMessage(tabId, {
+          type: 'SENTINEL_API_REPLAY_FETCH',
+          url: req.url,
+          method: req.method,
+          headers: req.headers,
+          body: req.body,
+        })) as { ok?: boolean; status?: number; text?: string } | undefined
+        if (resp?.ok && resp.text) {
+          const parsedJson: unknown = JSON.parse(resp.text)
+          const arrPath = (apiCfg.arrayPath || '').trim()
+          const subRows = arrPath ? extractApiRows(parsedJson, arrPath, apiCfg.fieldMap || []) : []
+          if (subRows.length > 0) {
+            const cols = collectColumns(subRows)
+            detailTables.set(rowIdx, { columns: cols, rows: subRows })
+          } else {
+            const scalars = extractApiScalarFields(parsedJson, apiCfg.fieldMap || [])
+            for (const [k, v] of Object.entries(scalars)) {
+              if (v) out[rowIdx][k] = v
+            }
+          }
+        }
+      } catch {
+        // Skip failed row detail cleanly
+      }
+      if (rowIdx + 1 < limit) {
+        await new Promise((r) => setTimeout(r, delayMs))
+      }
+    }
+
+    if (detailTables.size > 0) {
+      return expandRowsWithDetailTable(out, detailTables, cfg.detailTable || { enabled: true, expandRows: true })
+    }
+    return out
+  }
+
+  // Case B: click_row already ran per-page in DOM mode; if main list came from api_replay, run it now against visible rows
+  if (cfg.mode === 'click_row') {
+    if (task.paginationMode === 'api_replay') {
+      return await enrichCurrentPageByRowClick(
+        tabId,
+        task,
+        rows,
+        {
+          drilled: 0,
+          maxDetails: Math.max(1, Math.min(200, cfg.maxDetails || 20)),
+          startedAt,
+          page: pagesScraped || 1,
+          maxPages,
+          totalSoFar: 0,
+        },
+        runtimeParams,
+      )
+    }
+    return rows
+  }
+
+  const hasDetailTable = Boolean(cfg.detailTable?.enabled)
+  const autoExtractBody = Boolean(
+    cfg.autoExtractBody === true ||
+      (cfg.autoExtractBody !== false && !hasDetailTable && (!cfg.fields || cfg.fields.length === 0)),
+  )
+  if (!cfg.linkColumn?.trim() || (!autoExtractBody && !hasDetailTable && (!cfg.fields || cfg.fields.length === 0))) {
     return rows
   }
   const linkCol = cfg.linkColumn.trim()
@@ -4520,6 +4693,7 @@ async function enrichRowsWithDetailPages(
   if (targetIndices.length === 0) return rows
 
   const out = rows.map((r) => ({ ...r }))
+  const detailTables = new Map<number, { columns: string[]; rows: Array<Record<string, string>> }>()
   let completed = 0
 
   const reportDetailProgress = async () => {
@@ -4584,11 +4758,28 @@ async function enrichRowsWithDetailPages(
           type: 'SENTINEL_EXTRACT_DETAIL_FIELDS',
           fields: cfg.fields || [],
           autoExtractBody,
-        })) as { ok?: boolean; values?: Record<string, string> } | undefined
+          detailTable: cfg.detailTable,
+          drawerPreSteps: cfg.drawerPreSteps || [],
+          runtimeParams,
+          drawerSelector: cfg.drawerSelector || '',
+        })) as
+          | {
+              ok?: boolean
+              values?: Record<string, string>
+              tableColumns?: string[]
+              tableRows?: Array<Record<string, string>>
+            }
+          | undefined
         if (resp?.ok && resp.values) {
           for (const [k, v] of Object.entries(resp.values)) {
             if (v) out[rowIdx][k] = v
           }
+        }
+        if (hasDetailTable && resp?.tableRows && resp.tableRows.length > 0) {
+          detailTables.set(rowIdx, {
+            columns: resp.tableColumns || Object.keys(resp.tableRows[0] || {}),
+            rows: resp.tableRows,
+          })
         }
       }
     } catch {
@@ -4602,13 +4793,16 @@ async function enrichRowsWithDetailPages(
     await reportDetailProgress()
     await new Promise((r) => setTimeout(r, delayMs))
   }
+  if (hasDetailTable && detailTables.size > 0) {
+    return expandRowsWithDetailTable(out, detailTables, cfg.detailTable)
+  }
   return out
 }
 
 async function runScrapeTask(
   task: ScrapeTask,
   autoDeliver: boolean,
-  options?: { resumeCheckpoint?: ScrapeCheckpoint; targetTabId?: number },
+  options?: { resumeCheckpoint?: ScrapeCheckpoint; targetTabId?: number; runtimeParams?: Record<string, string> },
 ): Promise<ScrapeResult | null> {
   let activeTab: chrome.tabs.Tab | undefined
   if (options?.targetTabId !== undefined) {
@@ -4690,6 +4884,38 @@ async function runScrapeTask(
 
   try {
     const settings = await getSettings()
+    const effectiveParams = resolveRuntimeParams(effectiveTask, options?.runtimeParams)
+
+    // Pre-Scrape Input Parameters & SPA Filter Steps (runs before page 1 or API replay)
+    if (!resume && effectiveTask.preSteps && effectiveTask.preSteps.length > 0) {
+      await ensureContentScriptOnTab(tabId)
+      await setScrapeProgress({
+        taskId: effectiveTask.id,
+        taskName: effectiveTask.name,
+        status: 'running',
+        currentPage: 0,
+        maxPages,
+        rowCount: collected.length,
+        lastPageAdded: 0,
+        message: `正在按入参执行前置筛选操作（共 ${effectiveTask.preSteps.length} 步）…`,
+        previewRows: [],
+        startedAt,
+        updatedAt: Date.now(),
+      })
+      const stepRes = (await chrome.tabs.sendMessage(tabId, {
+        type: 'SENTINEL_RUN_SCRAPE_STEPS',
+        steps: effectiveTask.preSteps,
+        params: effectiveParams,
+      })) as { ok?: boolean; executedCount?: number; logs?: string[]; error?: string } | undefined
+      if (!stepRes?.ok) {
+        throw new Error(stepRes?.error || '前置筛选步骤执行失败，请检查选择器或入参配置')
+      }
+      // Refresh tab URL/title if switching shop or region navigated the SPA
+      const refreshedTab = await chrome.tabs.get(tabId).catch(() => null)
+      if (refreshedTab?.url) lastPageUrl = refreshedTab.url
+      if (refreshedTab?.title) lastPageTitle = refreshedTab.title
+      await new Promise((r) => setTimeout(r, 350))
+    }
 
     // Mode 0: API Protocol Direct Replay (50~100x faster, zero DOM rendering!)
     if (effectiveTask.paginationMode === 'api_replay') {
@@ -4705,7 +4931,7 @@ async function runScrapeTask(
           stoppedByUser = true
           break
         }
-        const req = buildReplayRequest(apiCfg, page)
+        const req = buildReplayRequest(apiCfg, page, { params: effectiveParams })
         const resp = (await chrome.tabs.sendMessage(tabId, {
           type: 'SENTINEL_API_REPLAY_FETCH',
           url: req.url,
@@ -4943,7 +5169,13 @@ async function runScrapeTask(
         ) {
           clickDetailState.page = page
           clickDetailState.totalSoFar = collected.length
-          pageRows = await enrichCurrentPageByRowClick(tabId, effectiveTask, pageRows, clickDetailState)
+          pageRows = await enrichCurrentPageByRowClick(
+            tabId,
+            effectiveTask,
+            pageRows,
+            clickDetailState,
+            effectiveParams,
+          )
           if (await isScrapeCancelled()) {
             stoppedByUser = true
           }
@@ -5046,16 +5278,20 @@ async function runScrapeTask(
       }
     }
 
-    // Two-stage detail page drill-down if enabled!
+    // Two-stage detail page / drawer / detail API drill-down if enabled!
     if (!stoppedByUser && effectiveTask.detailEnrich?.enabled && collected.length > 0) {
       collected = await enrichRowsWithDetailPages(
+        tabId,
         effectiveTask,
         collected,
         startedAt,
         pagesScraped,
         maxPages,
+        effectiveParams,
       )
     }
+
+    collected = attachRuntimeParamsToRows(collected, effectiveTask, effectiveParams)
 
     const redacts = [...(settings.globalRedactPatterns || []), ...(effectiveTask.redactPatterns || [])]
     const cleanRows = redactScrapeRows(collected, redacts)
@@ -5563,52 +5799,103 @@ async function executeRemoteCommand(
         return
       }
       await ensureContentScriptOnTab(tab.id)
-      const sniffResp = (await chrome.tabs.sendMessage(tab.id, { type: 'SENTINEL_SNIFF_PAGE' })) as {
-        ok?: boolean
-        sniff?: PageSniffResult
-      } | undefined
-      const sniff = sniffResp?.sniff
-      if (!sniff) {
-        await sendResult({ ok: false, error: '无法嗅探目标页面结构' })
-        return
-      }
 
-      const goal = String(cmd.payload?.goal || '提取页面列表结构化数据').trim()
-      const plan = await requestAIPlan(settings, { goal, mode: 'scrape', sniff })
-      const task = createEmptyScrapeTask({
-        urlPattern: tab.url.split('#')[0],
-        name: plan.task_name || plan.name || tab.title || '远程采集',
-      })
-      task.itemSelector = plan.item_selector
-      task.fields = (plan.fields || []).map((f, idx) => ({
-        id: `rf_${idx}_${Date.now().toString(36)}`,
-        name: f.name,
-        selector: f.selector,
-        extractType: f.extract_type || 'text',
-      }))
-      if (plan.detail_enrich?.enabled) {
-        task.detailEnrich = {
-          enabled: true,
-          mode: plan.detail_enrich.mode || (plan.detail_enrich.link_column ? 'tab' : 'click_row'),
-          linkColumn: plan.detail_enrich.link_column || '',
-          clickTargetSelector: plan.detail_enrich.click_target_selector || '',
-          autoExtractBody: plan.detail_enrich.auto_extract_body !== false,
-          maxDetails: plan.detail_enrich.max_details || 20,
-          delayMs: plan.detail_enrich.delay_ms || 650,
-          fields: (plan.detail_enrich.fields || []).map((df, idx) => ({
-            id: `rdf_${idx}_${Date.now().toString(36)}`,
-            name: df.name,
-            selector: df.selector,
-            extractType: df.extract_type || 'text',
-          })),
+      const rawParams = cmd.payload?.params
+      const runtimeParams: Record<string, string> = {}
+      if (rawParams && typeof rawParams === 'object' && !Array.isArray(rawParams)) {
+        for (const [k, v] of Object.entries(rawParams as Record<string, unknown>)) {
+          if (k.trim() && v !== undefined && v !== null) {
+            runtimeParams[k.trim()] = String(v)
+          }
         }
       }
-      task.paginationMode = plan.pagination_mode || 'none'
-      task.nextPageSelector = plan.next_page_selector || ''
+
+      // Allow invoking a saved parameterized scrape task directly by task_id or task_name!
+      const reqTaskId = String(cmd.payload?.task_id || '').trim()
+      const reqTaskName = String(cmd.payload?.task_name || '').trim()
+      let task: ScrapeTask | undefined
+      let planExplanation = ''
+      const goal = String(cmd.payload?.goal || '提取页面列表结构化数据').trim()
+
+      if (reqTaskId || reqTaskName) {
+        const savedTasks = await getScrapeTasks()
+        const found = savedTasks.find(
+          (t) =>
+            (reqTaskId && t.id === reqTaskId) ||
+            (reqTaskName && t.name.trim().toLowerCase() === reqTaskName.toLowerCase()),
+        )
+        if (!found) {
+          await sendResult({
+            ok: false,
+            error: `未找到已保存的采集方案「${reqTaskId || reqTaskName}」`,
+          })
+          return
+        }
+        task = { ...found }
+        planExplanation = `使用已保存采集方案「${found.name}」执行`
+      } else {
+        const sniffResp = (await chrome.tabs.sendMessage(tab.id, { type: 'SENTINEL_SNIFF_PAGE' })) as {
+          ok?: boolean
+          sniff?: PageSniffResult
+        } | undefined
+        const sniff = sniffResp?.sniff
+        if (!sniff) {
+          await sendResult({ ok: false, error: '无法嗅探目标页面结构' })
+          return
+        }
+
+        const plan = await requestAIPlan(settings, { goal, mode: 'scrape', sniff })
+        planExplanation = plan.explanation || ''
+        task = createEmptyScrapeTask({
+          urlPattern: tab.url.split('#')[0],
+          name: plan.task_name || plan.name || tab.title || '远程采集',
+        })
+        task.itemSelector = plan.item_selector
+        task.fields = (plan.fields || []).map((f, idx) => ({
+          id: `rf_${idx}_${Date.now().toString(36)}`,
+          name: f.name,
+          selector: f.selector,
+          extractType: f.extract_type || 'text',
+        }))
+        if (plan.detail_enrich?.enabled) {
+          task.detailEnrich = {
+            enabled: true,
+            mode: plan.detail_enrich.mode || (plan.detail_enrich.link_column ? 'tab' : 'click_row'),
+            linkColumn: plan.detail_enrich.link_column || '',
+            clickTargetSelector: plan.detail_enrich.click_target_selector || '',
+            clickTargetText: plan.detail_enrich.click_target_text || '',
+            autoExtractBody: plan.detail_enrich.auto_extract_body !== false,
+            maxDetails: plan.detail_enrich.max_details || 20,
+            delayMs: plan.detail_enrich.delay_ms || 650,
+            ...(plan.detail_enrich.detail_table?.enabled
+              ? {
+                  detailTable: {
+                    enabled: true,
+                    tableSelector: plan.detail_enrich.detail_table.table_selector || '',
+                    expandRows: plan.detail_enrich.detail_table.expand_rows !== false,
+                    columnPrefix: plan.detail_enrich.detail_table.column_prefix || '',
+                    maxRows: plan.detail_enrich.detail_table.max_rows || 200,
+                    scrollToLoad: true,
+                  },
+                }
+              : {}),
+            fields: (plan.detail_enrich.fields || []).map((df, idx) => ({
+              id: `rdf_${idx}_${Date.now().toString(36)}`,
+              name: df.name,
+              selector: df.selector,
+              extractType: df.extract_type || 'text',
+            })),
+          }
+        }
+        task.paginationMode = plan.pagination_mode || 'none'
+        task.nextPageSelector = plan.next_page_selector || ''
+        task.maxPages = plan.max_pages || 5
+      }
+
       const maxPagesReq = Number(cmd.payload?.max_pages)
       const maxItemsReq = Number(cmd.payload?.max_items)
-      task.maxPages = Number.isFinite(maxPagesReq) && maxPagesReq > 0 ? Math.min(50, maxPagesReq) : plan.max_pages || 5
-      task.maxItems = Number.isFinite(maxItemsReq) && maxItemsReq > 0 ? Math.min(5000, maxItemsReq) : 200
+      if (Number.isFinite(maxPagesReq) && maxPagesReq > 0) task.maxPages = Math.min(50, maxPagesReq)
+      if (Number.isFinite(maxItemsReq) && maxItemsReq > 0) task.maxItems = Math.min(5000, maxItemsReq)
 
       await chrome.tabs
         .sendMessage(tab.id, {
@@ -5619,7 +5906,7 @@ async function executeRemoteCommand(
         })
         .catch(() => {})
 
-      const result = await runScrapeTask(task, false, { targetTabId: tab.id })
+      const result = await runScrapeTask(task, false, { targetTabId: tab.id, runtimeParams })
       if (!result) {
         await sendResult({ ok: false, error: '远程采集未返回结果' })
         return
@@ -5665,7 +5952,7 @@ async function executeRemoteCommand(
         ok: true,
         data: {
           task_name: task.name,
-          plan_explanation: plan.explanation,
+          plan_explanation: planExplanation,
           page_url: result.pageUrl,
           page_title: result.pageTitle,
           pages_scraped: result.pagesScraped,
@@ -6619,11 +6906,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'SENTINEL_START_SCRAPE') {
     const task = message.task as ScrapeTask | undefined
     const autoDeliver = Boolean(message.autoDeliver)
+    const runtimeParams =
+      message.runtimeParams && typeof message.runtimeParams === 'object'
+        ? (message.runtimeParams as Record<string, string>)
+        : undefined
     if (!task) {
       sendResponse({ ok: false, error: '采集任务配置缺失' })
       return false
     }
-    void runScrapeTask(task, autoDeliver)
+    void runScrapeTask(task, autoDeliver, { runtimeParams })
     sendResponse({ ok: true, started: true })
     return false
   }

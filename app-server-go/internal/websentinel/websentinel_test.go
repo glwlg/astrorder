@@ -409,6 +409,32 @@ func TestAICopilotHeuristicAndClean(t *testing.T) {
 	if shopPlan.DetailEnrich == nil || !shopPlan.DetailEnrich.Enabled || shopPlan.DetailEnrich.Mode != "tab" || shopPlan.DetailEnrich.LinkColumn != "商品链接" {
 		t.Fatalf("expected shop detail plan to enable tab drill-down via 商品链接, got %+v", shopPlan.DetailEnrich)
 	}
+
+	drawerPlan := svc.PlanWithAI(context.Background(), AIPlanRequest{
+		Goal:      "采集这个商品列表，点每个商品的查看详情弹开抽屉，获取抽屉里的流量明细表格",
+		Intent:    "scrape",
+		PageTitle: "商品流量 · 欧区",
+		Candidates: []PageCandidateBlock{
+			{
+				ID:           "cand_1",
+				Kind:         "table",
+				ItemSelector: "tbody tr",
+				MatchedCount: 10,
+				HasRealLinks: false,
+				DetectedFields: []map[string]string{
+					{"name": "商品信息", "selector": "td:nth-child(2)", "extract_type": "text"},
+				},
+			},
+		},
+	})
+	if drawerPlan.DetailEnrich == nil || !drawerPlan.DetailEnrich.Enabled || drawerPlan.DetailEnrich.Mode != "click_row" ||
+		drawerPlan.DetailEnrich.ClickTargetText != "查看详情" ||
+		drawerPlan.DetailEnrich.DetailTable == nil || !drawerPlan.DetailEnrich.DetailTable.Enabled || !drawerPlan.DetailEnrich.DetailTable.ExpandRows {
+		t.Fatalf("expected drawer table plan to enable click_row + detail_table expand, got %+v", drawerPlan.DetailEnrich)
+	}
+	if drawerPlan.DeliverFormat != "csv" {
+		t.Fatalf("expected drawer table plan deliver_format=csv, got %q", drawerPlan.DeliverFormat)
+	}
 }
 
 func TestRemoteCommandRoundTripAndSeriesPriceDrop(t *testing.T) {

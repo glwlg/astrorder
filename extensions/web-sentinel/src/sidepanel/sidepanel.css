@@ -934,6 +934,77 @@ body,
   cursor: not-allowed;
 }
 
+/* Runtime Input Params & Pre-Scrape Step Cards */
+.sp-runtime-params {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 9px;
+  border-radius: 5px;
+  background: var(--well);
+  border: 1px solid var(--border);
+}
+
+.sp-runtime-param-row {
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+}
+
+.sp-runtime-param-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sp-step-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 8px;
+  border-radius: 5px;
+  background: var(--well);
+  border: 1px solid var(--border-subtle);
+}
+
+.sp-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.sp-var-chip {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.sp-var-chip:hover {
+  border-color: var(--orange);
+  color: var(--orange);
+}
+
+.sp-subtable-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 9px;
+  border-radius: 5px;
+  background: var(--well);
+  border: 1px solid var(--border);
+}
+
 /* Machined Toggle Switch */
 .sp-toggle {
   position: relative;
