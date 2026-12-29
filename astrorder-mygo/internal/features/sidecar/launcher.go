@@ -2,7 +2,10 @@ package sidecar
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/egoist/mygo/ui"
 
@@ -11,6 +14,62 @@ import (
 	"astrorder.dev/mygo/internal/state"
 	"astrorder.dev/mygo/internal/theme"
 )
+
+type fileLineTarget struct {
+	line    int
+	endLine int
+	seq     uint64
+}
+
+var (
+	globalLineJumpMu  sync.Mutex
+	globalLineJumpSeq atomic.Uint64
+	globalLineJumps   = make(map[string]fileLineTarget)
+)
+
+func normLineJumpKey(p string) string {
+	return strings.TrimSpace(strings.ReplaceAll(p, `\`, "/"))
+}
+
+// QueuePendingLineJump registers an exact line/range jump target for filePath so that
+// the next Sidecar OpenFile(filePath) or file editor render scrolls directly to line..endLine
+// while keeping state.SidecarState.SelectedFilePath free of "#L..." anchor suffixes.
+func QueuePendingLineJump(filePath string, line, endLine int) {
+	key := normLineJumpKey(filePath)
+	if key == "" || line <= 0 {
+		return
+	}
+	if endLine < line {
+		endLine = line
+	}
+	seq := globalLineJumpSeq.Add(1)
+	globalLineJumpMu.Lock()
+	if len(globalLineJumps) > 64 {
+		globalLineJumps = make(map[string]fileLineTarget, 8)
+	}
+	globalLineJumps[key] = fileLineTarget{line: line, endLine: endLine, seq: seq}
+	globalLineJumpMu.Unlock()
+}
+
+func consumeGlobalPendingLineJump(filePath string) (fileLineTarget, bool) {
+	key := normLineJumpKey(filePath)
+	if key == "" {
+		return fileLineTarget{}, false
+	}
+	globalLineJumpMu.Lock()
+	defer globalLineJumpMu.Unlock()
+	if t, ok := globalLineJumps[key]; ok {
+		delete(globalLineJumps, key)
+		return t, true
+	}
+	for k, t := range globalLineJumps {
+		if strings.HasSuffix(key, "/"+strings.TrimPrefix(k, "./")) || strings.HasSuffix(k, "/"+strings.TrimPrefix(key, "./")) {
+			delete(globalLineJumps, k)
+			return t, true
+		}
+	}
+	return fileLineTarget{}, false
+}
 
 const (
 	// sidecarDevPluginMinWidth ensures developer plugin tabs have comfortable
@@ -254,28 +313,148 @@ func (p *Panel) CloseTab(tab state.SidecarTab) {
 	p.store.CloseSidecarTab(tab)
 }
 
+// splitFilePathAndLine separates a file path from an optional trailing line anchor
+// (#L10, #L10-L20, :42, :42:5, :42-50) while preserving Windows drive prefixes (C:\...).
+func splitFilePathAndLine(raw string) (cleanPath string, line int, endLine int) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", 0, 0
+	}
+	// Check #L10 or #L10-L20
+	if hashIdx := strings.LastIndex(s, "#"); hashIdx > 0 {
+		frag := strings.TrimSpace(s[hashIdx+1:])
+		if len(frag) >= 2 && (frag[0] == 'L' || frag[0] == 'l') {
+			rest := frag[1:]
+			if dash := strings.IndexByte(rest, '-'); dash > 0 {
+				a := rest[:dash]
+				b := strings.TrimPrefix(strings.TrimPrefix(rest[dash+1:], "L"), "l")
+				if n1, err1 := strconv.Atoi(a); err1 == nil && n1 > 0 {
+					n2, err2 := strconv.Atoi(b)
+					if err2 == nil && n2 >= n1 {
+						return strings.TrimSpace(s[:hashIdx]), n1, n2
+					}
+					return strings.TrimSpace(s[:hashIdx]), n1, n1
+				}
+			} else if n1, err1 := strconv.Atoi(rest); err1 == nil && n1 > 0 {
+				return strings.TrimSpace(s[:hashIdx]), n1, n1
+			}
+		}
+	}
+	// Check trailing :line, :line:col, or :line-endLine (protecting drive colon at index 1).
+	if colonIdx := strings.LastIndexByte(s, ':'); colonIdx > 1 {
+		tail := s[colonIdx+1:]
+		if dash := strings.IndexByte(tail, '-'); dash > 0 {
+			if n1, err1 := strconv.Atoi(tail[:dash]); err1 == nil && n1 > 0 {
+				if n2, err2 := strconv.Atoi(tail[dash+1:]); err2 == nil && n2 >= n1 {
+					return strings.TrimSpace(s[:colonIdx]), n1, n2
+				}
+			}
+		} else if n1, err1 := strconv.Atoi(tail); err1 == nil && n1 > 0 {
+			prefix := s[:colonIdx]
+			// Check for :line:col (e.g. app.go:42:8)
+			if prevColon := strings.LastIndexByte(prefix, ':'); prevColon > 1 {
+				if ln, err2 := strconv.Atoi(prefix[prevColon+1:]); err2 == nil && ln > 0 {
+					return strings.TrimSpace(prefix[:prevColon]), ln, ln
+				}
+			}
+			return strings.TrimSpace(prefix), n1, n1
+		}
+	}
+	return s, 0, 0
+}
+
+func (p *Panel) setPendingLineJump(cleanPath string, line, endLine int) {
+	if p == nil || cleanPath == "" || line <= 0 {
+		return
+	}
+	if endLine < line {
+		endLine = line
+	}
+	seq := p.lineJumpSeq.Add(1)
+	p.mu.Lock()
+	if p.pendingLineJumps == nil {
+		p.pendingLineJumps = make(map[string]fileLineTarget)
+	}
+	p.pendingLineJumps[cleanPath] = fileLineTarget{line: line, endLine: endLine, seq: seq}
+	p.mu.Unlock()
+}
+
+func (p *Panel) pendingLineJumpFor(cleanPath string) (fileLineTarget, bool) {
+	if p == nil || cleanPath == "" {
+		return fileLineTarget{}, false
+	}
+	if g, ok := consumeGlobalPendingLineJump(cleanPath); ok {
+		p.setPendingLineJump(cleanPath, g.line, g.endLine)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	t, ok := p.pendingLineJumps[cleanPath]
+	return t, ok
+}
+
 // OpenFile opens filePath as its own dedicated full-height Sidecar tab
 // ("file:<path>") right beside the File Tree tab, matching real Astrorder 1:1.
+// Trailing line anchors (#L42, #L10-L20, :42) are stripped from the tab path
+// and queued so the native code editor scrolls directly to that exact line.
 func (p *Panel) OpenFile(filePath string) {
 	if p == nil || p.store == nil {
 		return
 	}
-	filePath = strings.TrimSpace(filePath)
-	if filePath == "" {
+	cleanPath, line, endLine := splitFilePathAndLine(filePath)
+	if cleanPath == "" {
 		p.OpenTab(state.SidecarFiles)
 		return
 	}
+	if line > 0 {
+		p.setPendingLineJump(cleanPath, line, endLine)
+	} else if g, ok := consumeGlobalPendingLineJump(cleanPath); ok {
+		p.setPendingLineJump(cleanPath, g.line, g.endLine)
+	}
 	p.store.Update(func(st *state.State) {
-		if st.Sidecar.SelectedFilePath != filePath {
-			st.Sidecar.SelectedFilePath = filePath
+		if st.Sidecar.SelectedFilePath != cleanPath {
+			st.Sidecar.SelectedFilePath = cleanPath
 			// Keep any cached content intact via Panel.fileCache; clear stale store content for other file.
-			if _, cached := p.cachedFileContent(filePath); !cached {
+			if _, cached := p.cachedFileContent(cleanPath); !cached {
 				st.Sidecar.SelectedFileContent = ""
 			}
 		}
 		st.Sidecar.Error = ""
 	})
-	p.OpenTab(SidecarFileTab(filePath))
+	p.OpenTab(SidecarFileTab(cleanPath))
+}
+
+// OpenFileAtLine opens filePath in its dedicated Sidecar editor tab and jumps directly
+// to line (1-based), optionally highlighting the inclusive range line..endLine.
+func (p *Panel) OpenFileAtLine(filePath string, line, endLine int) {
+	if p == nil || p.store == nil {
+		return
+	}
+	cleanPath, parsedLine, parsedEnd := splitFilePathAndLine(filePath)
+	if line <= 0 {
+		line = parsedLine
+		endLine = parsedEnd
+	}
+	if cleanPath == "" {
+		p.OpenTab(state.SidecarFiles)
+		return
+	}
+	if line > 0 {
+		p.setPendingLineJump(cleanPath, line, endLine)
+	}
+	p.OpenFile(cleanPath)
+}
+
+// OpenDBXWithSQL opens the Sidecar DBX workbench tab and displays a compact SQL snippet
+// handoff banner at the top so the user can immediately copy or inspect the SQL sent from chat.
+func (p *Panel) OpenDBXWithSQL(title, sqlText string) {
+	if p == nil || p.store == nil {
+		return
+	}
+	p.mu.Lock()
+	p.dbxPendingSQLTitle = strings.TrimSpace(title)
+	p.dbxPendingSQLText = strings.TrimSpace(sqlText)
+	p.mu.Unlock()
+	p.OpenTab(SidecarDBX)
 }
 
 // ToggleTab opens tab if Sidecar is closed or on another tab, or collapses Sidecar

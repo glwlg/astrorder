@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
+	"astrorder.dev/mygo/internal/features/plugins_host"
 	"astrorder.dev/mygo/internal/state"
 	"astrorder.dev/mygo/internal/theme"
 )
@@ -46,11 +47,12 @@ var primaryNavDestinations = []navDestination{
 	{id: "analytics", route: state.RouteOps, subTab: state.OpsTabAnalytics, label: "统计", skeuoIcon: "analytics", fallbackSVG: "activity", tooltip: "用量统计 · 模型网关与 Token", pluginID: "workspace-analytics-gateway", defaultEnabled: true},
 	{id: "accounts", route: state.RouteOps, subTab: state.OpsTabAccounts, label: "账号", skeuoIcon: "accounts", fallbackSVG: "sliders", tooltip: "Agent 账号管理与配额池", pluginID: "workspace-agent-accounts", defaultEnabled: true},
 	{id: "meetings", route: state.RouteMeetings, subTab: "", label: "会议", skeuoIcon: "meetings", fallbackSVG: "mic", tooltip: "会议纪要与录音 (Ctrl+4)", pluginID: "workspace-meetings", defaultEnabled: true},
-	{id: "colab", route: state.RouteOps, subTab: state.OpsTabColab, label: "算力", skeuoIcon: "compute", fallbackSVG: "lightning", tooltip: "Colab 算力台", pluginID: "colab-compute", defaultEnabled: true},
-	{id: "im-bridge", route: state.RouteCollab, subTab: state.CollabTabIMBridge, label: "通道", skeuoIcon: "channels", fallbackSVG: "wifi", tooltip: "消息通道 · 微信/钉钉/Telegram", pluginID: "im-bridge", defaultEnabled: true},
-	{id: "web-sentinel", route: state.RouteOps, subTab: state.OpsTabWebSentinel, label: "哨兵", skeuoIcon: "web-sentinel", fallbackSVG: "eye", tooltip: "网页哨兵 · OA 待审批与变更监测", pluginID: "web-sentinel", defaultEnabled: true},
-	{id: "studio", route: state.RouteCollab, subTab: state.CollabTabStage, label: "工位", skeuoIcon: "desktop", fallbackSVG: "sparkles", tooltip: "工位大厅 · 协作舞台", pluginID: "workspace-collab-stage", defaultEnabled: true},
-	// Opt-in workspace plugins (shown automatically when enabled in store.EnabledPlugins)
+	{id: "colab", route: state.RoutePluginPage, subTab: "colabCompute", label: "算力", skeuoIcon: "compute", fallbackSVG: "lightning", tooltip: "Colab 算力台", pluginID: "colab-compute", defaultEnabled: true},
+	{id: "im-bridge", route: state.RoutePluginPage, subTab: "imBridge", label: "通道", skeuoIcon: "channels", fallbackSVG: "wifi", tooltip: "消息通道 · 微信/钉钉/Telegram", pluginID: "im-bridge", defaultEnabled: true},
+	{id: "web-sentinel", route: state.RoutePluginPage, subTab: "webSentinel", label: "哨兵", skeuoIcon: "web-sentinel", fallbackSVG: "eye", tooltip: "网页哨兵 · OA 待审批与变更监测", pluginID: "web-sentinel", defaultEnabled: true},
+	{id: "studio", route: state.RoutePluginPage, subTab: "studio", label: "工位", skeuoIcon: "desktop", fallbackSVG: "sparkles", tooltip: "工位大厅 · 协作舞台", pluginID: "workspace-collab-stage", defaultEnabled: true},
+	// Opt-in workspace plugins (shown automatically when enabled in store.EnabledPlugins).
+	// Note: 识海化身 is launched fullscreen directly from 识海会话页 (not placed in the Left NavRail).
 	{id: "digest", route: state.RouteOps, subTab: state.OpsTabDigest, label: "复盘", skeuoIcon: "digest", fallbackSVG: "file-text", tooltip: "工作复盘与周报", pluginID: "workspace-digest", defaultEnabled: false},
 	{id: "learning", route: state.RouteOps, subTab: state.OpsTabLearning, label: "成长", skeuoIcon: "learning", fallbackSVG: "compass", tooltip: "成长雷达 · 知识盲区与伴学", pluginID: "workspace-learning-radar", defaultEnabled: false},
 	{id: "backups", route: state.RouteOps, subTab: state.OpsTabBackups, label: "备份", skeuoIcon: "backups", fallbackSVG: "archive", tooltip: "备份同步 · 定时快照与恢复", pluginID: "workspace-backups", defaultEnabled: false},
@@ -233,6 +235,18 @@ func isNavDestVisible(snap navRailSnapshot, dest navDestination) bool {
 }
 
 func isNavDestActive(snap navRailSnapshot, dest navDestination) bool {
+	if dest.route == state.RoutePluginPage {
+		if snap.ActiveRoute != state.RoutePluginPage {
+			return false
+		}
+		if dest.pluginID != "" && strings.EqualFold(strings.TrimSpace(snap.ActivePluginPage.PluginID), dest.pluginID) {
+			return true
+		}
+		if dest.subTab != "" && strings.EqualFold(strings.TrimSpace(snap.ActivePluginPage.PageID), dest.subTab) {
+			return true
+		}
+		return false
+	}
 	if snap.ActiveRoute != dest.route {
 		return false
 	}
@@ -320,8 +334,8 @@ func (n *NavRail) View(c *ui.Context) {
 		BorderWidth(0, 1, 0, 0).
 		BorderColor(p.Border).
 		AlignItems(ui.Center).
-		Padding(8, 0, 8, 0).
-		Gap(2).
+		Padding(10, 0, 10, 0).
+		Gap(3).
 		Role(ui.RoleNavigation).
 		Label("主导航栏").
 		Children(func() {
@@ -336,8 +350,8 @@ func (n *NavRail) View(c *ui.Context) {
 					ui.Column(c).
 						FillWidth().
 						AlignItems(ui.Center).
-						Gap(2).
-						Padding(0, 0, 6, 0).
+						Gap(3).
+						Padding(0, 0, 8, 0).
 						Children(func() {
 							for _, dest := range displayed {
 								active := isNavDestActive(snap, dest)
@@ -407,12 +421,12 @@ func (n *NavRail) View(c *ui.Context) {
 								}
 								foldBtn := ui.ButtonBase(c).
 									Key("nav-primary-fold").
-									Size(46, 30).
-									Radius(7).
+									Size(54, 34).
+									Radius(8).
 									Column().
 									AlignItems(ui.Center).
 									Justify(ui.Center).
-									Gap(1).
+									Gap(1.5).
 									Cursor(ui.CursorPointer).
 									Label(foldAria).
 									Tooltip(foldTip).
@@ -422,9 +436,9 @@ func (n *NavRail) View(c *ui.Context) {
 								}
 								foldBtn.Children(func() {
 									if ic := resolveNavIcon(foldIcon); ic != nil {
-										ui.Icon(c, ic).FontSize(12).TextColor(p.Muted)
+										ui.Icon(c, ic).FontSize(13).TextColor(p.Muted)
 									}
-									ui.Text(c, foldLabel).FontSize(9.5).TextColor(p.Muted).SingleLine()
+									ui.Text(c, foldLabel).FontSize(10.5).TextColor(p.Muted).SingleLine()
 								})
 								if foldBtn.Clicked() {
 									nextFolded := !n.navFolded
@@ -443,7 +457,7 @@ func (n *NavRail) View(c *ui.Context) {
 							if snap.IntegrationsEnabled {
 								ui.Box(c).
 									Key("nav-integrations-divider").
-									Width(26).
+									Width(30).
 									Height(1).
 									Margin(4, 0, 4, 0).
 									Background(p.Border).
@@ -458,8 +472,8 @@ func (n *NavRail) View(c *ui.Context) {
 
 								addBtn := ui.ButtonBase(c).
 									Key("nav-integration-add").
-									Size(38, 30).
-									Radius(7).
+									Size(46, 34).
+									Radius(8).
 									AlignItems(ui.Center).
 									Justify(ui.Center).
 									Cursor(ui.CursorPointer).
@@ -477,9 +491,9 @@ func (n *NavRail) View(c *ui.Context) {
 										icCol = p.Ink
 									}
 									if ic := resolveNavIcon("plus"); ic != nil {
-										ui.Icon(c, ic).FontSize(14).TextColor(icCol)
+										ui.Icon(c, ic).FontSize(16).TextColor(icCol)
 									} else {
-										ui.Text(c, "+").FontSize(15).FontWeight(600).TextColor(icCol).NoWrap()
+										ui.Text(c, "+").FontSize(17).FontWeight(600).TextColor(icCol).NoWrap()
 									}
 								})
 								if addBtn.Clicked() {
@@ -750,9 +764,9 @@ func (n *NavRail) renderIntegrationButton(c *ui.Context, p theme.Palette, snap n
 			snap.ActivePluginPage.PluginID == "integration-"+itemID)
 
 	iconOnly := trimmedName == ""
-	btnH := float32(42)
+	btnH := float32(48)
 	if iconOnly {
-		btnH = 36
+		btnH = 40
 	}
 
 	keyID := itemID
@@ -762,12 +776,12 @@ func (n *NavRail) renderIntegrationButton(c *ui.Context, p theme.Palette, snap n
 
 	btn := ui.ButtonBase(c).
 		Key("nav-integration:"+keyID).
-		Size(46, btnH).
-		Radius(9).
+		Size(54, btnH).
+		Radius(10).
 		Column().
 		AlignItems(ui.Center).
 		Justify(ui.Center).
-		Gap(2).
+		Gap(2.5).
 		Cursor(ui.CursorPointer).
 		Label(ariaLabel).
 		Tooltip(tip).
@@ -809,11 +823,11 @@ func (n *NavRail) renderIntegrationButton(c *ui.Context, p theme.Palette, snap n
 
 	btn.Children(func() {
 		if active {
-			barTop := float32(11)
-			barH := float32(20)
+			barTop := float32(12)
+			barH := float32(24)
 			if iconOnly {
-				barTop = 9
-				barH = 18
+				barTop = 10
+				barH = 20
 			}
 			ui.Box(c).
 				Absolute().
@@ -825,11 +839,11 @@ func (n *NavRail) renderIntegrationButton(c *ui.Context, p theme.Palette, snap n
 				Background(p.Orange)
 		}
 
-		iconSz := float32(19)
-		svgSz := float32(16.5)
+		iconSz := float32(22)
+		svgSz := float32(18.5)
 		if iconOnly {
-			iconSz = 22
-			svgSz = 19
+			iconSz = 25
+			svgSz = 21
 		}
 
 		switch {
@@ -863,9 +877,9 @@ func (n *NavRail) renderIntegrationButton(c *ui.Context, p theme.Palette, snap n
 
 		if !iconOnly {
 			txt := ui.Text(c, trimmedName).
-				FontSize(9.5).
+				FontSize(10.5).
 				TextColor(fg).
-				MaxWidth(42).
+				MaxWidth(50).
 				SingleLine().
 				Ellipsis("…")
 			if active {
@@ -909,12 +923,12 @@ func (n *NavRail) renderNavButton(
 ) ui.Element {
 	btn := ui.ButtonBase(c).
 		Key("nav-dest:"+dest.id).
-		Size(46, 43).
-		Radius(9).
+		Size(54, 48).
+		Radius(10).
 		Column().
 		AlignItems(ui.Center).
 		Justify(ui.Center).
-		Gap(1.5).
+		Gap(2.5).
 		Cursor(ui.CursorPointer).
 		Label(dest.label).
 		Checked(active).
@@ -950,9 +964,9 @@ func (n *NavRail) renderNavButton(
 			ui.Box(c).
 				Absolute().
 				Left(0).
-				Top(11).
+				Top(12).
 				Width(3).
-				Height(20).
+				Height(24).
 				Radius(0, 3, 3, 0).
 				Background(p.Orange)
 		}
@@ -965,16 +979,16 @@ func (n *NavRail) renderNavButton(
 				Absolute().
 				Top(2).
 				Right(2).
-				MinWidth(15).
-				Height(14).
-				Padding(0, 3.5).
-				Radius(7).
+				MinWidth(16).
+				Height(15).
+				Padding(0, 4).
+				Radius(7.5).
 				Background(p.Orange).
 				Border(1, p.NavRailBg).
 				Center().
 				Children(func() {
 					ui.Text(c, badgeText).
-						FontSize(8.5).
+						FontSize(9).
 						FontWeight(700).
 						TextColor(ui.Hex("#FFFFFF")).
 						NoWrap()
@@ -1023,15 +1037,15 @@ func (n *NavRail) renderNavButton(
 				Border(1, p.NavRailBg)
 		}
 		if bmp := theme.UIIconBitmap(dest.skeuoIcon); bmp != nil {
-			ui.Image(c, bmp).Size(23, 23).Fit(ui.Contain).Shrink(0)
+			ui.Image(c, bmp).Size(26, 26).Fit(ui.Contain).Shrink(0)
 		} else if ic := resolveNavIcon(dest.fallbackSVG); ic != nil {
 			iconColor := fg
 			if active {
 				iconColor = p.Orange
 			}
-			ui.Icon(c, ic).FontSize(17).TextColor(iconColor)
+			ui.Icon(c, ic).FontSize(19).TextColor(iconColor)
 		}
-		txt := ui.Text(c, dest.label).FontSize(9.5).TextColor(fg).SingleLine()
+		txt := ui.Text(c, dest.label).FontSize(11).TextColor(fg).SingleLine()
 		if active {
 			txt.FontWeight(650)
 		}
@@ -1059,6 +1073,21 @@ func (n *NavRail) renderNavButton(
 				n.cb.OnOpenAccountTarget(target.apiPlatform, target.envID)
 			}
 			n.navigate(dest.route, dest.subTab)
+		case dest.route == state.RoutePluginPage:
+			if spec, ok := plugins_host.LookupWebViewPluginPage(dest.pluginID); ok {
+				if n.cb.OnOpenPluginPage != nil {
+					n.cb.OnOpenPluginPage(spec.PluginID, spec.PageID, spec.Title, spec.TargetURL)
+				} else {
+					if n.store != nil {
+						n.store.OpenPluginPage(spec.PluginID, spec.PageID, spec.Title, spec.TargetURL)
+					}
+					if n.cb.OnNavigate != nil {
+						n.cb.OnNavigate(state.RoutePluginPage, spec.PageID)
+					}
+				}
+			} else {
+				n.navigate(dest.route, dest.subTab)
+			}
 		default:
 			n.navigate(dest.route, dest.subTab)
 		}
@@ -1069,12 +1098,12 @@ func (n *NavRail) renderNavButton(
 func (n *NavRail) renderToolItem(c *ui.Context, p theme.Palette, skeuoIcon, fallbackSVG, caption, ariaLabel, tip string, active bool) bool {
 	btn := ui.ButtonBase(c).
 		Key("nav-tool:"+ariaLabel).
-		Size(46, 38).
-		Radius(8).
+		Size(54, 44).
+		Radius(9).
 		Column().
 		AlignItems(ui.Center).
 		Justify(ui.Center).
-		Gap(2).
+		Gap(2.5).
 		Cursor(ui.CursorPointer).
 		Label(ariaLabel).
 		Tooltip(tip).
@@ -1097,18 +1126,18 @@ func (n *NavRail) renderToolItem(c *ui.Context, p theme.Palette, skeuoIcon, fall
 			ui.Box(c).
 				Absolute().
 				Left(0).
-				Top(9).
-				Width(2.5).
-				Height(20).
-				Radius(0, 2, 2, 0).
+				Top(10).
+				Width(3).
+				Height(24).
+				Radius(0, 3, 3, 0).
 				Background(p.Orange)
 		}
 		if bmp := theme.UIIconBitmap(skeuoIcon); bmp != nil {
-			ui.Image(c, bmp).Size(19, 19).Fit(ui.Contain).Shrink(0)
+			ui.Image(c, bmp).Size(22, 22).Fit(ui.Contain).Shrink(0)
 		} else if ic := resolveNavIcon(fallbackSVG); ic != nil {
-			ui.Icon(c, ic).FontSize(16).TextColor(fg)
+			ui.Icon(c, ic).FontSize(18).TextColor(fg)
 		}
-		ui.Text(c, caption).FontSize(9.5).TextColor(fg).SingleLine()
+		ui.Text(c, caption).FontSize(10.5).TextColor(fg).SingleLine()
 	})
 
 	return btn.Clicked()

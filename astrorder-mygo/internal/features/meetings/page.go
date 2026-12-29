@@ -4,6 +4,7 @@ package meetings
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -19,86 +20,156 @@ import (
 	"astrorder.dev/mygo/internal/theme"
 )
 
+// CapsuleCallbacks connects Meetings recording controls with the shell's Floating Recording Capsule.
+type CapsuleCallbacks struct {
+	// OnRecordingStatus notifies the shell whenever native recording state/telemetry updates.
+	// userInitiated is true when started or resumed by an explicit user action.
+	OnRecordingStatus func(status api.NativeRecordingStatus, userInitiated bool)
+	// OnToggleCapsule shows or hides the Floating Recording Capsule when the user clicks the capsule button.
+	OnToggleCapsule func()
+	// IsCapsuleVisible reports whether the Floating Recording Capsule is currently visible.
+	IsCapsuleVisible func() bool
+}
+
+type speakerOverride struct {
+	Speaker   string
+	ProfileID string
+	ClusterID string
+	Cleared   bool
+}
+
 // Page owns the complete native MyGo Meetings, Recording, Audio Companion & Waveform Player workbench.
 type Page struct {
 	store  *state.Store
 	client *api.Client
 
 	// Guarded shared state (mutated by background HTTP/audio goroutines and read via snapshot in View).
-	mu                  sync.RWMutex
-	initialized         bool
-	loadingMeetings     bool
-	loadingCompanions   bool
-	loadingActions      bool
-	loadingSettings     bool
-	recordingBusy       bool
-	summarizing         bool
-	triaging            bool
-	savingMeeting       bool
-	testingSettings     bool
-	savingSettings      bool
-	lastError           string
-	meetings            []api.MeetingRecord
-	recording           api.NativeRecordingStatus
-	lastRecPoll         time.Time
-	recordingPolling    bool
-	companions          []api.AudioCompanionInfo
-	companionBinaryOK   bool
-	networkCfg          api.NetworkConfig
-	globalActionItems   []api.MeetingActionItem
-	globalOpenActions   int
-	settings            api.MeetingSettings
-	settingsTestResult  *api.MeetingSettingsTestResponse
-	localVoicePlugin    api.AudioPluginStatus
-	voiceprintPlugin    api.AudioPluginStatus
-	localTTSPlugin      api.AudioPluginStatus
-	speakerProfiles     []api.SpeakerProfile
-	triageResult        map[string]any
-	triageMeetingID     string
-	pendingSyncSelected bool
-	pendingSyncSettings bool
-	pendingSyncPairing  bool
-	pendingSelectID     string
-	syncedCaptureMode   string
-	syncedCompanionID   string
-	syncedMeetingID     string
-	syncedMeetingTitle  string
+	mu                      sync.RWMutex
+	capsuleCB               CapsuleCallbacks
+	segmentSpeakerOverrides map[string]speakerOverride
+	clusterSpeakerOverrides map[string]speakerOverride
+	initialized             bool
+	loadingMeetings      bool
+	loadingCompanions    bool
+	loadingActions       bool
+	loadingSettings      bool
+	loadingProviders     bool
+	fetchingModels       bool
+	recordingBusy        bool
+	transcribingFile     bool
+	uploadingAttachments bool
+	enrollingSpeaker     bool
+	restartingVoice      bool
+	summarizing          bool
+	finalizingSummary    bool
+	triaging             bool
+	savingMeeting        bool
+	testingSettings      bool
+	savingSettings       bool
+	lastError            string
+	autoSaveStatus       string // "" | "saving" | "saved" | "error"
+	lastSavedAt          string
+	lastSyncedAt         string
+	lastAutoSumAt        time.Time
+	lastSumChars         int
+	lastPluginPoll       time.Time
+	lastWhisperSegCnt    int
+	diarizationSessionID string
+	meetings             []api.MeetingRecord
+	recording            api.NativeRecordingStatus
+	lastRecPoll          time.Time
+	recordingPolling     bool
+	companions           []api.AudioCompanionInfo
+	companionBinaryOK    bool
+	networkCfg           api.NetworkConfig
+	globalActionItems    []api.MeetingActionItem
+	globalOpenActions    int
+	settings             api.MeetingSettings
+	settingsTestResult   *api.MeetingSettingsTestResponse
+	aiProviders          []api.AIProviderPublic
+	localVoicePlugin     api.AudioPluginStatus
+	voiceprintPlugin     api.AudioPluginStatus
+	localTTSPlugin       api.AudioPluginStatus
+	speakerProfiles      []api.SpeakerProfile
+	whispers             []api.NoosphereMeetingWhisper
+	triageResult         map[string]any
+	triageMeetingID      string
+	pendingSyncSelected  bool
+	pendingSyncSettings  bool
+	pendingSyncPairing   bool
+	pendingSelectID      string
+	syncedCaptureMode    string
+	syncedCompanionID    string
+	syncedMeetingID      string
+	syncedMeetingTitle   string
+	syncedSummaryStyle   string
 
 	// Audio waveform player (owns its own internal lock)
 	player *waveformPlayer
 
 	// UI-thread-only view & input state (read/written exclusively inside View or synchronously before first View).
 	activeTab             string // TabMinutes | TabTranscript | TabActions | TabSettings
+	sidebarCollapsed      bool
 	statusFilter          string // FilterAll | FilterRecording | FilterPending | FilterCompleted
+	sortBy                string // SortByDate | SortByDuration | SortByTitle
 	searchQuery           string
 	selectedMeetingID     string
 	confirmDeleteID       string
+	renamingMeetingID     string
+	renameMeetingDraft    string
 	selectedCompanionID   string // "" / "local" or remote companion ID
+	preferredVoiceCompID  string // preferred remote companion ID for voice input dictation
 	captureMode           string // CaptureDual | CaptureSystem | CaptureMic
 	companionModalOpen    bool
+	modelConfigModalOpen  bool
+	dispatchModalOpen     bool
+	dispatchTitle         string
+	dispatchPayload       string
+	dispatchSearch        string
 	pairingServerURL      string
 	pairingToken          string
 	pairingDeviceLabel    string
 	selectedAudioIdx      int
 	highlightedSegmentID  string
 	minutesEditMode       bool
+	exportScope           string // ExportScopeMinutes | ExportScopeTranscript | ExportScopeCombined
+	workspacePickerOpen   bool
 	editTitle             string
 	editDate              string
 	editParticipants      string
+	editProjectKey        string
+	editWorkspace         string
 	editNotes             string
 	editMarkdown          string
 	blankTitle            string
 	blankPasteMode        bool
 	blankPasteDraft       string
+	followScroll          bool
+	transcriptViewMode    string // "timestamped" | "plain"
 	transcriptSearch      string
-	transcriptSpeakerFilt string
+	transcriptSpeakerFilt   string
+	speakerBatchRename      string
+	speakerBatchSaveVp      bool
+	showAllSingletons       bool
+	editingSegID          string
+	editingSegText        string
+	editingSpeakerSegID   string
+	editingSpeakerOrig    string
+	editingSpeakerText    string
+	editingSpeakerBatch   bool
+	editingSpeakerSaveVp  bool
 	quickNoteDraft        string
 	actionsScopeAll       bool
 	actionsStatusFilter   string // "all" | "open" | "done"
+	actionsSearch         string
+	actionsPriorityFilt   string // "" | "high" | "medium" | "low"
+	actionsTrackedOnly    bool
 	addingAction          bool
 	newActionText         string
 	newActionOwner        string
 	newActionDue          string
+	newActionPriority     string
+	newActionTrackInbox   bool
 	editingActionID       string
 	editActionText        string
 	editActionOwner       string
@@ -113,6 +184,7 @@ type Page struct {
 	settingsSummaryStyle  string
 	settingsAutoSummarize bool
 	settingsAutoInterval  string
+	enrollSpeakerName     string
 	renamingProfileID     string
 	renameProfileDraft    string
 	confirmDeleteProfID   string
@@ -123,11 +195,15 @@ type Page struct {
 	mdDark        bool
 	mdInitialized bool
 
-	// Services & testable hooks
-	svcMu          sync.RWMutex
-	services       ui.Services
-	hasServices    bool
-	openExternalFn func(string, ui.Services) error
+	// Services & testable platform hooks
+	svcMu               sync.RWMutex
+	services            ui.Services
+	hasServices         bool
+	openExternalFn      func(string, ui.Services) error
+	pickAudioFileFn     func() (pickedFile, error)
+	pickAttachFilesFn   func() ([]pickedFile, error)
+	pickSpeakerSampleFn func() (pickedFile, error)
+	saveFileFn          func(title, suggestedName, ext string, data []byte) (bool, string, error)
 }
 
 // NewPage constructs a Meetings workbench Page wired to store and client.
@@ -136,19 +212,32 @@ func NewPage(store *state.Store, client *api.Client) *Page {
 		store = state.NewStore()
 	}
 	return &Page{
-		store:               store,
-		client:              client,
-		player:              newWaveformPlayer(),
-		activeTab:           TabMinutes,
-		statusFilter:        FilterAll,
-		captureMode:         CaptureDual,
-		pairingDeviceLabel:  "公司笔记本",
-		actionsStatusFilter: "all",
-		settingsModelSource: "global",
+		store:                   store,
+		client:                  client,
+		player:                  newWaveformPlayer(),
+		segmentSpeakerOverrides: make(map[string]speakerOverride),
+		clusterSpeakerOverrides: make(map[string]speakerOverride),
+		activeTab:               TabMinutes,
+		statusFilter:         FilterAll,
+		sortBy:               SortByDate,
+		captureMode:          CaptureDual,
+		pairingDeviceLabel:   "公司笔记本",
+		exportScope:          ExportScopeMinutes,
+		followScroll:         true,
+		transcriptViewMode:   "timestamped",
+		actionsStatusFilter:  "all",
+		newActionPriority:    "medium",
+		newActionTrackInbox:  true,
+		settingsModelSource:  "global",
 		settingsSummaryStyle: "concise",
 		settingsAutoInterval: "30",
 		syncedCaptureMode:    CaptureDual,
+		syncedSummaryStyle:   "concise",
 		openExternalFn:       bridge.OpenExternal,
+		pickAudioFileFn:      defaultPickAudioFile,
+		pickAttachFilesFn:    defaultPickAttachmentFiles,
+		pickSpeakerSampleFn:  defaultPickAudioFile,
+		saveFileFn:           defaultSaveFile,
 	}
 }
 
@@ -177,6 +266,7 @@ func (p *Page) SetTab(tab string) {
 		p.refreshActionItemsAsync()
 	} else if p.activeTab == TabSettings {
 		p.refreshSettingsAndPluginsAsync()
+		p.refreshAIProvidersAsync()
 	}
 	p.invalidate()
 }
@@ -190,6 +280,261 @@ func (p *Page) OpenCompanionModal() {
 	p.refreshCompanionsAsync()
 	p.refreshNetworkConfigAsync()
 	p.invalidate()
+}
+
+// OpenModelConfigModal opens the quick summary model & local voice/voiceprint popover modal.
+func (p *Page) OpenModelConfigModal() {
+	if p == nil {
+		return
+	}
+	p.modelConfigModalOpen = true
+	p.refreshSettingsAndPluginsAsync()
+	p.refreshAIProvidersAsync()
+	p.invalidate()
+}
+
+// SetCapsuleCallbacks registers the shell's Floating Recording Capsule hooks on this Meetings page.
+func (p *Page) SetCapsuleCallbacks(cb CapsuleCallbacks) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.capsuleCB = cb
+	rec := cloneRecordingStatus(p.recording)
+	p.mu.Unlock()
+	if cb.OnRecordingStatus != nil && isRecordingState(rec.State) {
+		cb.OnRecordingStatus(rec, false)
+	}
+}
+
+func (p *Page) notifyRecordingStatus(st api.NativeRecordingStatus, userInitiated bool) {
+	if p == nil {
+		return
+	}
+	p.mu.RLock()
+	fn := p.capsuleCB.OnRecordingStatus
+	p.mu.RUnlock()
+	if fn != nil {
+		fn(cloneRecordingStatus(st), userInitiated)
+	}
+}
+
+func (p *Page) toggleCapsuleFromUI() {
+	if p == nil {
+		return
+	}
+	p.mu.RLock()
+	fn := p.capsuleCB.OnToggleCapsule
+	p.mu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func (p *Page) isCapsuleVisible() bool {
+	if p == nil {
+		return false
+	}
+	p.mu.RLock()
+	fn := p.capsuleCB.IsCapsuleVisible
+	p.mu.RUnlock()
+	if fn != nil {
+		return fn()
+	}
+	return false
+}
+
+// RecordingStatus returns a thread-safe snapshot of the current native recording status.
+func (p *Page) RecordingStatus() api.NativeRecordingStatus {
+	if p == nil {
+		return api.NativeRecordingStatus{State: "idle"}
+	}
+	p.mu.RLock()
+	st := cloneRecordingStatus(p.recording)
+	p.mu.RUnlock()
+	return st
+}
+
+// StartRecording initiates native meeting recording using the page's current audio source and capture mode.
+func (p *Page) StartRecording() {
+	if p == nil {
+		return
+	}
+	p.startRecordingAsync()
+}
+
+// PauseRecording pauses the active native meeting recording.
+func (p *Page) PauseRecording() {
+	if p == nil {
+		return
+	}
+	p.pauseRecordingAsync()
+}
+
+// ResumeRecording resumes a paused native meeting recording.
+func (p *Page) ResumeRecording() {
+	if p == nil {
+		return
+	}
+	p.resumeRecordingAsync()
+}
+
+// BookmarkRecording marks the current live recording moment as bookmarked.
+func (p *Page) BookmarkRecording() {
+	if p == nil {
+		return
+	}
+	p.bookmarkRecordingAsync()
+}
+
+// StopRecording stops the active native meeting recording and triggers transcript persistence + summary.
+func (p *Page) StopRecording() {
+	if p == nil {
+		return
+	}
+	p.stopRecordingAsync()
+}
+
+// ApplyRecordingEvent ingests real-time audio.native_recording.* SSE/WebSocket events from the backend.
+func (p *Page) ApplyRecordingEvent(ev api.EventEnvelope) {
+	if p == nil || len(ev.Data) == 0 {
+		return
+	}
+	switch ev.Type {
+	case "audio.native_recording.state":
+		var st api.NativeRecordingStatus
+		if err := json.Unmarshal(ev.Data, &st); err != nil {
+			return
+		}
+		p.mu.Lock()
+		if st.SessionID != "" && st.SessionID != p.diarizationSessionID {
+			p.diarizationSessionID = st.SessionID
+			p.clearSpeakerOverridesLocked()
+		}
+		p.applySpeakerOverridesToRecordingLocked(&st)
+		p.recording = st
+		p.lastRecPoll = time.Now()
+		p.mu.Unlock()
+		p.syncStoreRecordingFlag(isRecordingState(st.State))
+		p.notifyRecordingStatus(st, false)
+		p.invalidate()
+	case "audio.native_recording.level":
+		var payload struct {
+			RMS            float64 `json:"rms"`
+			ElapsedSeconds int     `json:"elapsed_seconds"`
+		}
+		if err := json.Unmarshal(ev.Data, &payload); err != nil {
+			return
+		}
+		p.mu.Lock()
+		p.recording.RMS = payload.RMS
+		if payload.ElapsedSeconds > 0 {
+			p.recording.ElapsedSeconds = payload.ElapsedSeconds
+		}
+		st := cloneRecordingStatus(p.recording)
+		p.mu.Unlock()
+		p.notifyRecordingStatus(st, false)
+		p.invalidate()
+	case "audio.native_recording.partial":
+		var payload struct {
+			Text     string `json:"text"`
+			StartSec int    `json:"start_sec"`
+		}
+		if err := json.Unmarshal(ev.Data, &payload); err != nil {
+			return
+		}
+		p.mu.Lock()
+		p.recording.LiveText = payload.Text
+		if payload.StartSec > 0 {
+			p.recording.LiveStartSec = payload.StartSec
+		}
+		st := cloneRecordingStatus(p.recording)
+		p.mu.Unlock()
+		p.notifyRecordingStatus(st, false)
+		p.invalidate()
+	case "audio.native_recording.segment":
+		var payload struct {
+			Segment api.NativeRecordingSegment `json:"segment"`
+		}
+		if err := json.Unmarshal(ev.Data, &payload); err != nil || strings.TrimSpace(payload.Segment.Text) == "" {
+			return
+		}
+		p.mu.Lock()
+		seg := payload.Segment
+		p.applySpeakerOverrideToNativeSegmentLocked(&seg)
+		replaced := false
+		for i := range p.recording.Segments {
+			if seg.ID != "" && p.recording.Segments[i].ID == seg.ID {
+				p.recording.Segments[i] = seg
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			p.recording.Segments = append(p.recording.Segments, seg)
+		}
+		p.recording.SegmentCount = len(p.recording.Segments)
+		st := cloneRecordingStatus(p.recording)
+		p.mu.Unlock()
+		p.notifyRecordingStatus(st, false)
+		p.invalidate()
+	}
+}
+
+func (p *Page) clearSpeakerOverridesLocked() {
+	if p.segmentSpeakerOverrides != nil {
+		clear(p.segmentSpeakerOverrides)
+	}
+	if p.clusterSpeakerOverrides != nil {
+		clear(p.clusterSpeakerOverrides)
+	}
+}
+
+func (p *Page) applySpeakerOverrideToNativeSegmentLocked(seg *api.NativeRecordingSegment) {
+	if seg == nil {
+		return
+	}
+	if seg.ID != "" {
+		if ov, ok := p.segmentSpeakerOverrides[seg.ID]; ok {
+			seg.Speaker = ov.Speaker
+			if ov.Cleared {
+				seg.ProfileID = ""
+				if ov.ClusterID != "" {
+					seg.ClusterID = ov.ClusterID
+				}
+			} else {
+				if ov.ProfileID != "" {
+					seg.ProfileID = ov.ProfileID
+				}
+				if ov.ClusterID != "" {
+					seg.ClusterID = ov.ClusterID
+				}
+			}
+			return
+		}
+	}
+	if seg.ClusterID != "" {
+		if ov, ok := p.clusterSpeakerOverrides[seg.ClusterID]; ok {
+			seg.Speaker = ov.Speaker
+			if ov.Cleared {
+				seg.ProfileID = ""
+				if ov.ClusterID != "" {
+					seg.ClusterID = ov.ClusterID
+				}
+			} else if ov.ProfileID != "" {
+				seg.ProfileID = ov.ProfileID
+			}
+		}
+	}
+}
+
+func (p *Page) applySpeakerOverridesToRecordingLocked(st *api.NativeRecordingStatus) {
+	if st == nil || len(st.Segments) == 0 {
+		return
+	}
+	for i := range st.Segments {
+		p.applySpeakerOverrideToNativeSegmentLocked(&st.Segments[i])
+	}
 }
 
 // IsRecordingActive reports whether native meeting recording is currently starting, recording, or paused.
@@ -248,6 +593,21 @@ func (p *Page) pushToast(msg string, kind state.ToastKind) {
 	}
 }
 
+func (p *Page) syncStoreRecordingFlag(active bool) {
+	if p == nil || p.store == nil {
+		return
+	}
+	var current bool
+	p.store.Read(func(st *state.State) {
+		current = st.MeetingRecording
+	})
+	if current != active {
+		p.store.Update(func(st *state.State) {
+			st.MeetingRecording = active
+		})
+	}
+}
+
 func (p *Page) openExternal(targetURL string, svc ui.Services) {
 	targetURL = strings.TrimSpace(targetURL)
 	if targetURL == "" {
@@ -277,32 +637,46 @@ func (p *Page) isDark(c *ui.Context) bool {
 }
 
 type pageSnapshot struct {
-	Meetings           []api.MeetingRecord
-	Recording          api.NativeRecordingStatus
-	Companions         []api.AudioCompanionInfo
-	CompanionBinaryOK  bool
-	NetworkCfg         api.NetworkConfig
-	GlobalActions      []api.MeetingActionItem
-	GlobalOpenActions  int
-	Settings           api.MeetingSettings
-	SettingsTestResult *api.MeetingSettingsTestResponse
-	LocalVoicePlugin   api.AudioPluginStatus
-	VoiceprintPlugin   api.AudioPluginStatus
-	LocalTTSPlugin     api.AudioPluginStatus
-	SpeakerProfiles    []api.SpeakerProfile
-	TriageResult       map[string]any
-	TriageMeetingID    string
-	LoadingMeetings    bool
-	LoadingCompanions  bool
-	LoadingActions     bool
-	LoadingSettings    bool
-	RecordingBusy      bool
-	Summarizing        bool
-	Triaging           bool
-	SavingMeeting      bool
-	TestingSettings    bool
-	SavingSettings     bool
-	LastError          string
+	Meetings             []api.MeetingRecord
+	Recording            api.NativeRecordingStatus
+	Companions           []api.AudioCompanionInfo
+	CompanionBinaryOK    bool
+	NetworkCfg           api.NetworkConfig
+	GlobalActions        []api.MeetingActionItem
+	GlobalOpenActions    int
+	Settings             api.MeetingSettings
+	SettingsTestResult   *api.MeetingSettingsTestResponse
+	AIProviders          []api.AIProviderPublic
+	LocalVoicePlugin     api.AudioPluginStatus
+	VoiceprintPlugin     api.AudioPluginStatus
+	LocalTTSPlugin       api.AudioPluginStatus
+	SpeakerProfiles      []api.SpeakerProfile
+	Whispers             []api.NoosphereMeetingWhisper
+	TriageResult         map[string]any
+	TriageMeetingID      string
+	DiarizationSessionID string
+	AutoSaveStatus       string
+	LastSavedAt          string
+	LastSyncedAt         string
+	LastAutoSumAt        time.Time
+	LoadingMeetings      bool
+	LoadingCompanions    bool
+	LoadingActions       bool
+	LoadingSettings      bool
+	LoadingProviders     bool
+	FetchingModels       bool
+	RecordingBusy        bool
+	TranscribingFile     bool
+	UploadingAttachments bool
+	EnrollingSpeaker     bool
+	RestartingVoice      bool
+	Summarizing          bool
+	FinalizingSummary    bool
+	Triaging             bool
+	SavingMeeting        bool
+	TestingSettings      bool
+	SavingSettings       bool
+	LastError            string
 }
 
 func cloneMeetingRecord(m api.MeetingRecord) api.MeetingRecord {
@@ -349,31 +723,53 @@ func (p *Page) snapshot() pageSnapshot {
 	for i, m := range p.meetings {
 		meetingsCopy[i] = cloneMeetingRecord(m)
 	}
+	provsCopy := make([]api.AIProviderPublic, len(p.aiProviders))
+	for i, pr := range p.aiProviders {
+		cp := pr
+		if len(pr.Models) > 0 {
+			cp.Models = append([]string(nil), pr.Models...)
+		}
+		provsCopy[i] = cp
+	}
 	snap := pageSnapshot{
-		Meetings:          meetingsCopy,
-		Recording:         cloneRecordingStatus(p.recording),
-		Companions:        append([]api.AudioCompanionInfo(nil), p.companions...),
-		CompanionBinaryOK: p.companionBinaryOK,
-		NetworkCfg:        p.networkCfg,
-		GlobalActions:     append([]api.MeetingActionItem(nil), p.globalActionItems...),
-		GlobalOpenActions: p.globalOpenActions,
-		Settings:          p.settings,
-		LocalVoicePlugin:  p.localVoicePlugin,
-		VoiceprintPlugin:  p.voiceprintPlugin,
-		LocalTTSPlugin:    p.localTTSPlugin,
-		SpeakerProfiles:   append([]api.SpeakerProfile(nil), p.speakerProfiles...),
-		TriageMeetingID:   p.triageMeetingID,
-		LoadingMeetings:   p.loadingMeetings,
-		LoadingCompanions: p.loadingCompanions,
-		LoadingActions:    p.loadingActions,
-		LoadingSettings:   p.loadingSettings,
-		RecordingBusy:     p.recordingBusy,
-		Summarizing:       p.summarizing,
-		Triaging:          p.triaging,
-		SavingMeeting:     p.savingMeeting,
-		TestingSettings:   p.testingSettings,
-		SavingSettings:    p.savingSettings,
-		LastError:         p.lastError,
+		Meetings:             meetingsCopy,
+		Recording:            cloneRecordingStatus(p.recording),
+		Companions:           append([]api.AudioCompanionInfo(nil), p.companions...),
+		CompanionBinaryOK:    p.companionBinaryOK,
+		NetworkCfg:           p.networkCfg,
+		GlobalActions:        append([]api.MeetingActionItem(nil), p.globalActionItems...),
+		GlobalOpenActions:    p.globalOpenActions,
+		Settings:             p.settings,
+		AIProviders:          provsCopy,
+		LocalVoicePlugin:     p.localVoicePlugin,
+		VoiceprintPlugin:     p.voiceprintPlugin,
+		LocalTTSPlugin:       p.localTTSPlugin,
+		SpeakerProfiles:      append([]api.SpeakerProfile(nil), p.speakerProfiles...),
+		Whispers:             append([]api.NoosphereMeetingWhisper(nil), p.whispers...),
+		TriageMeetingID:      p.triageMeetingID,
+		DiarizationSessionID: p.diarizationSessionID,
+		AutoSaveStatus:       p.autoSaveStatus,
+		LastSavedAt:          p.lastSavedAt,
+		LastSyncedAt:         p.lastSyncedAt,
+		LastAutoSumAt:        p.lastAutoSumAt,
+		LoadingMeetings:      p.loadingMeetings,
+		LoadingCompanions:    p.loadingCompanions,
+		LoadingActions:       p.loadingActions,
+		LoadingSettings:      p.loadingSettings,
+		LoadingProviders:     p.loadingProviders,
+		FetchingModels:       p.fetchingModels,
+		RecordingBusy:        p.recordingBusy,
+		TranscribingFile:     p.transcribingFile,
+		UploadingAttachments: p.uploadingAttachments,
+		EnrollingSpeaker:     p.enrollingSpeaker,
+		RestartingVoice:      p.restartingVoice,
+		Summarizing:          p.summarizing,
+		FinalizingSummary:    p.finalizingSummary,
+		Triaging:             p.triaging,
+		SavingMeeting:        p.savingMeeting,
+		TestingSettings:      p.testingSettings,
+		SavingSettings:       p.savingSettings,
+		LastError:            p.lastError,
 	}
 	if p.settingsTestResult != nil {
 		cp := *p.settingsTestResult
@@ -405,6 +801,7 @@ func (p *Page) ensureInitialLoad() {
 	p.refreshCompanionsAsync()
 	p.refreshActionItemsAsync()
 	p.refreshSettingsAndPluginsAsync()
+	p.refreshAIProvidersAsync()
 }
 
 func (p *Page) syncPendingFormDrafts(snap pageSnapshot) {
@@ -448,6 +845,7 @@ func (p *Page) syncRecordingInputsToLocked() {
 	p.syncedCompanionID = p.selectedCompanionID
 	p.syncedMeetingID = p.selectedMeetingID
 	p.syncedMeetingTitle = title
+	p.syncedSummaryStyle = p.settingsSummaryStyle
 	p.mu.Unlock()
 }
 
@@ -457,7 +855,9 @@ func (p *Page) populateMeetingForm(rec api.MeetingRecord) {
 	if p.editDate == "" {
 		p.editDate = todayDateString()
 	}
-	p.editParticipants = strings.Join(rec.Participants, ", ")
+	p.editParticipants = strings.Join(rec.Participants, "、")
+	p.editProjectKey = rec.ProjectKey
+	p.editWorkspace = rec.Workspace
 	p.editNotes = rec.Summary
 	p.editMarkdown = rec.MinutesMarkdown
 }
@@ -559,29 +959,49 @@ func (p *Page) selectMeeting(rec api.MeetingRecord) {
 	p.selectedMeetingID = rec.ID
 	p.selectedAudioIdx = 0
 	p.confirmDeleteID = ""
+	p.renamingMeetingID = ""
 	p.minutesEditMode = false
+	p.workspacePickerOpen = false
 	p.highlightedSegmentID = ""
+	p.transcriptSpeakerFilt = ""
+	p.speakerBatchRename = ""
+	p.editingSegID = ""
+	p.editingSpeakerSegID = ""
 	p.populateMeetingForm(rec)
 	p.syncMeetingAudio(&rec)
+	p.refreshWhispersAsync(rec.ID)
 }
 
 func (p *Page) startBlankNewMeeting() {
 	p.selectedMeetingID = ""
 	p.selectedAudioIdx = 0
 	p.confirmDeleteID = ""
+	p.renamingMeetingID = ""
 	p.minutesEditMode = false
+	p.workspacePickerOpen = false
 	p.blankPasteMode = false
 	p.blankPasteDraft = ""
 	p.blankTitle = ""
 	p.editTitle = ""
 	p.editDate = todayDateString()
 	p.editParticipants = ""
+	p.editProjectKey = ""
+	p.editWorkspace = ""
 	p.editNotes = ""
 	p.editMarkdown = ""
+	p.transcriptSpeakerFilt = ""
+	p.speakerBatchRename = ""
+	p.editingSegID = ""
+	p.editingSpeakerSegID = ""
 	p.player.clear(0)
 	if p.activeTab == TabTranscript {
 		p.activeTab = TabMinutes
 	}
+}
+
+func pluginBusyState(st api.AudioPluginStatus) bool {
+	s := strings.ToLower(strings.TrimSpace(st.State))
+	return s == "installing" || s == "starting" || s == "stopping"
 }
 
 // View renders the complete Braun ET66 Meetings, Recording, Audio Companion & Waveform Player workbench.
@@ -599,10 +1019,16 @@ func (p *Page) View(c *ui.Context) {
 	snap := p.snapshot()
 	p.syncPendingFormDrafts(snap)
 
-	// Schedule 1Hz live polling while native recording is active.
+	// Schedule 1Hz live polling while native recording is active, plus auto-summarize cadence.
 	if isRecordingState(snap.Recording.State) && p.client != nil {
 		c.After(time.Second)
 		p.maybePollRecordingStatus()
+		p.maybeAutoSummarizeLive(snap)
+	}
+	// Schedule 1.5s polling while local ASR or voiceprint plugin is installing/starting.
+	if p.client != nil && (pluginBusyState(snap.LocalVoicePlugin) || pluginBusyState(snap.VoiceprintPlugin)) {
+		c.After(1500 * time.Millisecond)
+		p.maybePollPluginStatus()
 	}
 
 	availW, _ := c.Size()
@@ -619,17 +1045,19 @@ func (p *Page) View(c *ui.Context) {
 		Background(pal.CanvasBg).
 		MinWidth(0).
 		Children(func() {
-			// 1. Live Recording & Remote Audio Companion Header/Toolbar
+			// 1. Live Recording, Import Audio & Remote Audio Companion Header/Toolbar
 			p.renderRecordingToolbar(c, pal, snap, compact)
 
-			// 2. Main Split Body: Left Meetings Column + Right Detail Workbench
+			// 2. Main Split Body: Left Meetings Column (collapsible) + Right Detail Workbench
 			ui.Row(c.Key("meetings-body-split")).
 				Grow(1).
 				FillWidth().
 				MinHeight(0).
 				Children(func() {
-					// Left Column: Search, status filter, Braun orange 开始录音, scrollable meetings list
-					p.renderSidebar(c, pal, snap, sidebarW)
+					// Left Column: Search, status filter, sort, Braun orange 开始录音, scrollable meetings list
+					if !p.sidebarCollapsed {
+						p.renderSidebar(c, pal, snap, sidebarW)
+					}
 
 					// Right Detail Column
 					ui.Column(c.Key("meetings-detail-pane")).
@@ -701,9 +1129,15 @@ func (p *Page) View(c *ui.Context) {
 				})
 		})
 
-	// 3. Remote Audio Companion Modal Overlay
+	// 3. Overlays: Remote Audio Companion Modal, Quick Model/ASR Config Modal, Share-to-Chat Modal
 	if p.companionModalOpen {
 		p.renderCompanionModal(c, pal, snap)
+	}
+	if p.modelConfigModalOpen {
+		p.renderModelConfigModal(c, pal, snap)
+	}
+	if p.dispatchModalOpen {
+		p.renderDispatchChatModal(c, pal)
 	}
 
 	// Mirror UI-thread recording inputs so TriggerQuickRecord() is race-free from any goroutine.
@@ -787,6 +1221,26 @@ func (p *Page) renderDetailTabBar(c *ui.Context, pal theme.Palette, snap pageSna
 
 			ui.Spacer(c)
 
+			// Auto-save / sync status indicator
+			switch snap.AutoSaveStatus {
+			case "saving":
+				ui.Row(c).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
+					theme.LiveSpinner(c, pal, 11)
+					ui.Text(c, "保存中…").FontSize(11).TextColor(pal.Muted).NoWrap()
+				})
+			case "saved":
+				lbl := "已保存"
+				if snap.LastSavedAt != "" {
+					lbl = "已保存 " + snap.LastSavedAt
+				}
+				badgePill(c, pal, lbl, pal.WellBg, pal.Muted)
+			case "error":
+				retryBtn := smallGhostButton(c, pal, "meetings-autosave-retry", "refresh", "保存失败 · 重试").Height(22).Padding(0, 7)
+				if retryBtn.Clicked() && selected != nil {
+					p.saveCurrentMeetingAsync(*selected)
+				}
+			}
+
 			if selected != nil {
 				st := meetingStatus(*selected, snap.Recording)
 				stBg := pal.WellBg
@@ -802,7 +1256,32 @@ func (p *Page) renderDetailTabBar(c *ui.Context, pal theme.Palette, snap pageSna
 					stBg = pal.AmberSoft
 					stFg = pal.Amber
 				}
-				badgePill(c, pal, meetingStatusLabel(st), stBg, stFg)
+				// Clickable completion status toggle pill (except while actively recording)
+				if st == FilterRecording {
+					badgePill(c, pal, meetingStatusLabel(st), stBg, stFg)
+				} else {
+					stBtn := ui.Row(c.Key("meetings-status-toggle-pill")).
+						Height(22).
+						Padding(0, 8).
+						Gap(4).
+						AlignItems(ui.Center).
+						Radius(11).
+						Background(stBg).
+						Cursor(ui.CursorPointer).
+						Label("切换会议状态").
+						Tooltip("点击切换「已完成 / 待整理」状态").
+						Shrink(0)
+					stBtn.Children(func() {
+						theme.StatusDot(c, stFg, 6)
+						ui.Text(c, meetingStatusLabel(st)).FontSize(10.5).Bold().TextColor(stFg).NoWrap()
+					})
+					if stBtn.Clicked() {
+						next := p.mergedRecordForSave(*selected)
+						wantDone := st != FilterCompleted
+						next.Completed = &wantDone
+						p.saveCurrentMeetingAsync(next)
+					}
+				}
 			}
 		})
 }
@@ -855,12 +1334,31 @@ func (p *Page) refreshRecordingStatusAsync() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
 		st, err := p.client.GetNativeRecordingStatus(ctx)
+		var pollWhisperMtg string
+		var segCnt int
 		p.mu.Lock()
 		p.recordingPolling = false
 		if err == nil {
+			if st.SessionID != "" && st.SessionID != p.diarizationSessionID {
+				p.diarizationSessionID = st.SessionID
+				p.clearSpeakerOverridesLocked()
+			}
+			p.applySpeakerOverridesToRecordingLocked(&st)
 			p.recording = st
+			segCnt = len(st.Segments)
+			if isRecordingState(st.State) && segCnt > p.lastWhisperSegCnt {
+				p.lastWhisperSegCnt = segCnt
+				pollWhisperMtg = st.MeetingID
+			}
 		}
 		p.mu.Unlock()
+		if err == nil {
+			p.syncStoreRecordingFlag(isRecordingState(st.State))
+			p.notifyRecordingStatus(st, false)
+			if segCnt > 0 && pollWhisperMtg != "" {
+				p.refreshWhispersAsync(pollWhisperMtg)
+			}
+		}
 		p.invalidate()
 	}()
 }
@@ -872,6 +1370,56 @@ func (p *Page) maybePollRecordingStatus() {
 	if due {
 		p.refreshRecordingStatusAsync()
 	}
+}
+
+func (p *Page) maybePollPluginStatus() {
+	p.mu.Lock()
+	due := time.Since(p.lastPluginPoll) >= 1400*time.Millisecond
+	if due {
+		p.lastPluginPoll = time.Now()
+	}
+	p.mu.Unlock()
+	if due {
+		p.refreshSettingsAndPluginsAsync()
+	}
+}
+
+func (p *Page) maybeAutoSummarizeLive(snap pageSnapshot) {
+	if !strings.EqualFold(snap.Recording.State, "recording") || !snap.Settings.AutoSummarize || snap.Summarizing {
+		return
+	}
+	interval := snap.Settings.AutoSummarizeIntervalSec
+	if interval < 15 {
+		interval = 30
+	}
+	if !snap.LastAutoSumAt.IsZero() && time.Since(snap.LastAutoSumAt) < time.Duration(interval)*time.Second {
+		return
+	}
+	liveSegs := nativeRecordingToSegments(snap.Recording.Segments)
+	transcript := strings.TrimSpace(segmentsToTimestampedTranscript(liveSegs, snap.Recording.LiveText, snap.Recording.LiveStartSec))
+	charLen := len([]rune(transcript))
+	p.mu.Lock()
+	if charLen < 24 || charLen-p.lastSumChars < 16 {
+		p.mu.Unlock()
+		return
+	}
+	p.lastAutoSumAt = time.Now()
+	p.lastSumChars = charLen
+	p.mu.Unlock()
+
+	rec := api.MeetingRecord{
+		ID:          snap.Recording.MeetingID,
+		Title:       snap.Recording.Title,
+		MeetingDate: todayDateString(),
+		Segments:    liveSegs,
+		Transcript:  transcript,
+	}
+	if existing := p.findMeeting(snap.Meetings, snap.Recording.MeetingID); existing != nil {
+		rec = *existing
+		rec.Segments = mergeTranscriptSegments(rec.Segments, liveSegs)
+		rec.Transcript = transcript
+	}
+	p.summarizeMeetingOptsAsync(rec, true, false, true)
 }
 
 func (p *Page) refreshCompanionsAsync() {
@@ -946,6 +1494,56 @@ func (p *Page) refreshActionItemsAsync() {
 			p.globalActionItems = items
 			p.globalOpenActions = openCnt
 		}
+		p.mu.Unlock()
+		p.invalidate()
+	}()
+}
+
+func (p *Page) refreshAIProvidersAsync() {
+	if p.client == nil {
+		return
+	}
+	p.mu.Lock()
+	if p.loadingProviders {
+		p.mu.Unlock()
+		return
+	}
+	p.loadingProviders = true
+	p.mu.Unlock()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cfg, err := p.client.GetAIProviders(ctx)
+		p.mu.Lock()
+		p.loadingProviders = false
+		if err == nil {
+			enabled := make([]api.AIProviderPublic, 0, len(cfg.Providers))
+			for _, pr := range cfg.Providers {
+				if pr.Enabled {
+					enabled = append(enabled, pr)
+				}
+			}
+			p.aiProviders = enabled
+		}
+		p.mu.Unlock()
+		p.invalidate()
+	}()
+}
+
+func (p *Page) refreshWhispersAsync(meetingID string) {
+	if p.client == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		items, err := p.client.ListNoosphereMeetingWhispers(ctx, meetingID)
+		if err != nil {
+			return
+		}
+		p.mu.Lock()
+		p.whispers = items
 		p.mu.Unlock()
 		p.invalidate()
 	}()

@@ -835,3 +835,75 @@ func TestVisualAuditChatMessagesSnapshot(t *testing.T) {
 		}
 	}
 }
+
+func TestSQLFileChipCodexVisualizeAndLineJumpHref(t *testing.T) {
+	t.Run("classifies SQL script files with database icon and emerald accent", func(t *testing.T) {
+		pal := theme.For(false)
+		for _, name := range []string{"001_init.sql", "schema.ddl", "query.psql", "proc.plpgsql", "report.tsql"} {
+			meta := classifyFileChip(name, "")
+			if meta.SVGIcon != "database" || meta.AccentKind != "sql" || accentColorForFileChip(pal, meta.AccentKind) != pal.Emerald {
+				t.Fatalf("classifyFileChip(%q) = %+v, want database/sql(emerald)", name, meta)
+			}
+		}
+	})
+
+	t.Run("extracts Codex HTML visualize directives cleanly from assistant messages", func(t *testing.T) {
+		sess := api.Session{ID: "sess-vis", AgentID: "codex-1", Workspace: "/repo"}
+		raw := "已完成架构图：\n\uE200visualize\uE202{\"path\":\"/repo/out/dashboard.html\"}\uE201\n请查收。"
+		parsed := parseAssistantMessageBody(api.Message{ID: "a-vis", Role: "assistant", Text: raw}, sess)
+		if strings.Contains(parsed.CleanText, "\uE200") || strings.Contains(parsed.CleanText, "visualize") {
+			t.Fatalf("raw visualize directive leaked into CleanText: %q", parsed.CleanText)
+		}
+		if len(parsed.Visualizations) != 1 || parsed.Visualizations[0] != "/repo/out/dashboard.html" {
+			t.Fatalf("Visualizations = %+v, want [/repo/out/dashboard.html]", parsed.Visualizations)
+		}
+	})
+
+	t.Run("parseLocalFileHrefWithLine preserves exact line and range anchors across Unix and Windows paths", func(t *testing.T) {
+		cases := []struct {
+			in      string
+			path    string
+			line    int
+			endLine int
+		}{
+			{"file:///repo/src/main.go#L12-L20", "/repo/src/main.go", 12, 20},
+			{"file:///repo/src/main.go#L42", "/repo/src/main.go", 42, 42},
+			{"src/handler.go:88:12", "src/handler.go", 88, 88},
+			{"src/handler.go:10-25", "src/handler.go", 10, 25},
+			{"file:///C:/workspace/app.go#L9-L15", "C:/workspace/app.go", 9, 15},
+			{"C:\\workspace\\app.go:33", "C:\\workspace\\app.go", 33, 33},
+			{"file:docs/plan.md", "docs/plan.md", 0, 0},
+		}
+		for _, tc := range cases {
+			p, l, el := parseLocalFileHrefWithLine(tc.in)
+			if p != tc.path || l != tc.line || el != tc.endLine {
+				t.Fatalf("parseLocalFileHrefWithLine(%q) = (%q, %d, %d), want (%q, %d, %d)",
+					tc.in, p, l, el, tc.path, tc.line, tc.endLine)
+			}
+		}
+	})
+
+	t.Run("openSidecarForPathAtLine keeps SelectedFilePath clean while queuing exact line jump", func(t *testing.T) {
+		st := state.NewStore()
+		st.ApplyBootstrap(api.BootstrapPayload{
+			Sessions: []api.Session{{ID: "s1", AgentID: "a1", Workspace: "/repo"}},
+		})
+		st.SetActiveSession("a1", "s1")
+		var openedTab state.SidecarTab
+		v := New(st, nil, Callbacks{
+			OnOpenSidecar: func(tab state.SidecarTab) {
+				openedTab = tab
+				st.OpenSidecar(tab)
+			},
+		})
+		v.openSidecarForPathAtLine("src/main.go", 14, 18)
+		var selPath string
+		st.Read(func(s *state.State) { selPath = s.Sidecar.SelectedFilePath })
+		if openedTab != state.SidecarFiles {
+			t.Fatalf("openedTab = %q, want %q", openedTab, state.SidecarFiles)
+		}
+		if selPath != "src/main.go" {
+			t.Fatalf("SelectedFilePath = %q, want src/main.go", selPath)
+		}
+	})
+}

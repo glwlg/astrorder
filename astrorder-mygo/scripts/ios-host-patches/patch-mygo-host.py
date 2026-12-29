@@ -161,6 +161,54 @@ def patch_app_swift(src_dir: Path) -> None:
     p = src_dir / "App.swift"
     replace_exact(
         p,
+        """        let urls = options.urlContexts.map { $0.url.absoluteString } + options.userActivities.compactMap { $0.webpageURL?.absoluteString }
+        if !urls.isEmpty { Go.send(Event.openURLs(urls: urls)) }
+    }
+
+    func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
+        Go.send(Event.openURLs(urls: contexts.map { $0.url.absoluteString }))
+    }""",
+        """        let urls = options.urlContexts.map { Self.stageIncomingURLIfNeeded($0.url) } + options.userActivities.compactMap { $0.webpageURL?.absoluteString }
+        if !urls.isEmpty { Go.send(Event.openURLs(urls: urls)) }
+    }
+
+    func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
+        let urls = contexts.map { Self.stageIncomingURLIfNeeded($0.url) }
+        if !urls.isEmpty { Go.send(Event.openURLs(urls: urls)) }
+    }
+
+    /// Copies incoming external file URLs ("Open in Astrorder" / WeChat forward) out of
+    /// security-scoped or Documents/Inbox storage into temp staging before forwarding to Go.
+    private static func stageIncomingURLIfNeeded(_ url: URL) -> String {
+        guard url.isFileURL else { return url.absoluteString }
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessed { url.stopAccessingSecurityScopedResource() }
+        }
+        let fm = FileManager.default
+        let stagingDir = fm.temporaryDirectory.appendingPathComponent("astrorder-incoming-share", isDirectory: true)
+        try? fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+        let rawName = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let safeName = rawName.isEmpty ? "shared-file" : rawName
+        let prefix = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8)
+        let dest = stagingDir.appendingPathComponent("\\(prefix)-\\(safeName)")
+        do {
+            if fm.fileExists(atPath: dest.path) {
+                try fm.removeItem(at: dest)
+            }
+            try fm.copyItem(at: url, to: dest)
+            if url.path.contains("/Documents/Inbox/") {
+                try? fm.removeItem(at: url)
+            }
+            return dest.absoluteString
+        } catch {
+            return url.absoluteString
+        }
+    }""",
+        "stageIncomingURLIfNeeded file share staging",
+    )
+    replace_exact(
+        p,
         """    @objc func keyboardChanged(_ n: Notification) {
         var frame: CGRect?
         if n.name != UIResponder.keyboardWillHideNotification {

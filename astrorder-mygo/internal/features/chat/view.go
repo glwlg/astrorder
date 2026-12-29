@@ -48,6 +48,7 @@ type View struct {
 
 	// Persistent UI widget states & handles (kept across frames)
 	rootHandle          ui.Handle
+	readingColHandle    ui.Handle
 	composerHandle      ui.Handle
 	composerInputHandle ui.Handle
 	draftBtnHandle      ui.Handle
@@ -94,15 +95,67 @@ type View struct {
 
 	// Session tracking & async pagination (loadingOlder* guarded by metaMu)
 	lastSessionKey             string
+	listUIKey                  string
 	streamPaginationCheckedKey string
 	loadingOlderCursor         string
 	loadingOlder               bool
 	voiceRecording             bool
 
+	// Scroll position tracking (avoids ui.ListState.Visible()/AtEnd() s.read double-rebuilds)
+	listScrollState      ui.ScrollState
+	listScrollLaidOutKey string
+	listScrollLastY      float32
+	listScrollLastRowCnt int
+	listScrollActiveAt   time.Time
+	listScrollToEndPend  bool
+
 	// Cached stream rows keyed by store version + session key
 	rowsVersion    uint64
 	rowsSessionKey string
 	cachedRows     []streamRow
+
+	// Per-message parsed body & timeline summary caches (cleared on session switch)
+	parsedRowCache map[string]*cachedParsedRow
+	timelineCache  map[string]*cachedTimelineMeta
+
+	// Memoized QuickConfirm keyword/tail check for the latest assistant message
+	qcMemoValid     bool
+	qcMemoMsgID     string
+	qcMemoText      string
+	qcMemoTail      string
+	qcMemoTailRunes int
+	qcMemoKW        *QuickConfirmSuggestion
+
+	// Cached Swarm projection for CompanionStage (avoids per-frame slice allocation)
+	companionSwarmSessKey string
+	companionSwarmActive  bool
+	companionSwarmTitle   string
+	companionSwarmGoal    string
+	companionSwarmTotal   int
+	companionSwarmWorking int
+	companionSwarmWaiting int
+	companionSwarmMembers []api.SessionSwarmMember
+	companionSwarmVer     uint64
+	companionSwarmPtr     *api.SessionSwarm
+
+	// Cached effort options & formatted composer strings (avoids per-frame slice/fmt.Sprintf allocs)
+	effortsCacheValid bool
+	effortsCacheVer   uint64
+	effortsCacheSess  string
+	cachedEfforts     []state.EffortOption
+
+	composerFmtValid      bool
+	composerFmtVer        uint64
+	composerFmtCompact    bool
+	composerFmtUltra      bool
+	composerFmtVeryNarrow bool
+	composerFmtSibText    string
+	composerFmtChgText    string
+	composerFmtInsText    string
+	composerFmtDelText    string
+	composerFmtDraftText  string
+	composerFmtUsageText  string
+	composerFmtSpeedText  string
 
 	// Cached read-only frame snapshot keyed by store version + failed-command version
 	snapCacheValid     bool
@@ -179,15 +232,34 @@ type View struct {
 	attUploadMu sync.Mutex
 	attUploads  map[string]*pendingAttachmentUpload
 
+	// Composer GitLab CI status cache (guarded by gitlabMu; UI thread reads lock-free via gitlabVer)
+	gitlabMu          sync.RWMutex
+	gitlabCache       map[string]*gitlabComposerCacheEntry
+	gitlabVer         atomic.Uint64
+	gitlabUIVer       uint64
+	gitlabUIScope     string
+	gitlabUIBranch    string
+	gitlabUIEntry     *gitlabComposerCacheEntry
+	gitlabNextCheckAt time.Time
+
 	// Right-side floating Live2D companion stage ("工位小剧场")
 	companionStage *live2d.CompanionStage
 
 	// Cross-platform paste hook guard (used on js/wasm)
-	pasteHookInstalled bool
-	attachSeq          atomic.Uint64
-	servicesMu         sync.RWMutex
+	pasteHookInstalled   bool
+	suppressMainToasts   bool
+	attachSeq            atomic.Uint64
+	pendingComposerFocus atomic.Bool
+	servicesMu           sync.RWMutex
 	services           ui.Services
 	hasServices        bool
+
+	// Last observed window/chrome state for single-frame post-layout optical centering settle.
+	lastLayoutWinW             float32
+	lastLayoutRootX            float32
+	lastLayoutRootW            float32
+	lastLayoutSidebarCollapsed bool
+	lastLayoutSidecarOpen      bool
 }
 
 type pendingAttachmentUpload struct {
@@ -239,10 +311,15 @@ func New(store *state.Store, client *api.Client, cb Callbacks) *View {
 		schedulesErr:         make(map[string]string),
 		fetchedChanges:       make(map[string]bool),
 		attUploads:           make(map[string]*pendingAttachmentUpload),
+		parsedRowCache:       make(map[string]*cachedParsedRow),
+		timelineCache:        make(map[string]*cachedTimelineMeta),
+		gitlabCache:          make(map[string]*gitlabComposerCacheEntry),
 		companionStage:       live2d.NewCompanionStage(),
 	}
 	return v
 }
+
+const chatScrollCompanionPauseWindow = 220 * time.Millisecond
 
 // snapshot captures a consistent read-only view of Store state for a single frame.
 type viewSnapshot struct {
@@ -258,6 +335,8 @@ type viewSnapshot struct {
 	ProjectApp     api.ProjectAppearance
 	CollabStageEnabled   bool
 	CollabStageCollapsed bool
+	GitLabEnabled        bool
+	GitLabScopeKey       string
 	Live2DPaused         bool
 	Live2DSkins          map[string]string
 	Messages        []api.Message
@@ -277,9 +356,11 @@ type viewSnapshot struct {
 	GitStatus      api.GitStatus
 	Worktrees      []api.GitWorktreeEntry
 	FileTree       api.FileTree
-	SidecarOpen    bool
-	SidecarTab     state.SidecarTab
-	ChatHomeActive bool
+	SidecarOpen      bool
+	SidecarTab       state.SidecarTab
+	SidebarCollapsed bool
+	ChatHomeActive   bool
+	NoospherePrior   []state.NoospherePriorSegment
 	SiblingCount   int
 	Siblings       []api.Session
 	Drafts         []state.DraftItem
@@ -293,12 +374,16 @@ type viewSnapshot struct {
 }
 
 func (v *View) snapshot() viewSnapshot {
+	return *v.snapshotPtr()
+}
+
+func (v *View) snapshotPtr() *viewSnapshot {
 	storeVer := v.store.Version()
 	v.failedCmdMu.RLock()
 	failedVer := v.failedCmdVer
 	v.failedCmdMu.RUnlock()
 	if v.snapCacheValid && v.snapCacheVer == storeVer && v.snapCacheFailedVer == failedVer {
-		return v.cachedSnap
+		return &v.cachedSnap
 	}
 
 	var snap viewSnapshot
@@ -306,10 +391,22 @@ func (v *View) snapshot() viewSnapshot {
 	v.store.Read(func(st *state.State) {
 		snap.Dark = st.Dark
 		snap.ChatHomeActive = st.Noosphere.ChatHomeActive
+		snap.NoospherePrior = state.NoospherePriorSegments(st)
 		snap.SessionKey = st.ActiveSessionKey
 		snap.CollabStageEnabled = true
 		if enabled, ok := st.EnabledPlugins["workspace-collab-stage"]; ok {
 			snap.CollabStageEnabled = enabled
+		}
+		snap.GitLabEnabled = true
+		if enabled, ok := st.EnabledPlugins["gitlab-ci-viewer"]; ok {
+			snap.GitLabEnabled = enabled
+		} else {
+			for _, pl := range st.PluginCatalog {
+				if pl.ID == "gitlab-ci-viewer" {
+					snap.GitLabEnabled = pl.Enabled
+					break
+				}
+			}
 		}
 		snap.CollabStageCollapsed = st.CollabStageCollapsed
 		snap.Live2DPaused = st.Live2DPaused
@@ -346,6 +443,13 @@ func (v *View) snapshot() viewSnapshot {
 				}
 			}
 			snap.ProjectApp = lookupChatProjectAppearance(st.ProjectAppearances, st.Agents, snap.Session, snap.Project, snap.HasProject)
+			if normWS := chatNormWorkspace(sess.Workspace); normWS != "" {
+				conn := strings.TrimSpace(sess.ConnectionID)
+				if conn == "" {
+					conn = "local"
+				}
+				snap.GitLabScopeKey = conn + "::" + normWS
+			}
 		}
 		if msgs := st.Messages[snap.SessionKey]; len(msgs) > 0 {
 			snap.Messages = append([]api.Message(nil), msgs...)
@@ -412,6 +516,7 @@ func (v *View) snapshot() viewSnapshot {
 		snap.FileTree = st.Sidecar.FileTree
 		snap.SidecarOpen = st.Sidecar.Open
 		snap.SidecarTab = st.Sidecar.Tab
+		snap.SidebarCollapsed = st.Sidebar.Collapsed
 
 		// Sibling sessions in the same project/workspace (excluding archived & ephemeral subagents).
 		if snap.HasSession {
@@ -456,7 +561,7 @@ func (v *View) snapshot() viewSnapshot {
 	v.snapCacheVer = storeVer
 	v.snapCacheFailedVer = failedVer
 	v.snapCacheValid = true
-	return snap
+	return &v.cachedSnap
 }
 
 // Render builds the main chat column: 60px top header, smooth message stream,
@@ -466,12 +571,16 @@ func (v *View) Render(c *ui.Context) {
 	v.setServices(c.Services())
 	v.installPlatformPasteHook()
 
-	snap := v.snapshot()
+	snap := v.snapshotPtr()
 	p := theme.For(snap.Dark)
 
 	// Reconcile session change.
 	if snap.SessionKey != v.lastSessionKey {
+		if v.lastSessionKey != "" {
+			v.changesPanelOpen = false
+		}
 		v.lastSessionKey = snap.SessionKey
+		v.listUIKey = "chat-stream-list-" + snap.SessionKey
 		v.streamPaginationCheckedKey = ""
 		v.metaMu.Lock()
 		v.loadingOlder = false
@@ -483,33 +592,119 @@ func (v *View) Render(c *ui.Context) {
 		v.schedConfirmDeleteID = ""
 		v.expandedLongMsgs = make(map[string]bool)
 		v.listState = ui.ListState{}
+		v.listScrollState = ui.ScrollState{}
+		v.listScrollLaidOutKey = ""
+		v.listScrollLastY = 0
+		v.listScrollLastRowCnt = 0
+		v.listScrollActiveAt = time.Time{}
+		v.listScrollToEndPend = false
+		clear(v.parsedRowCache)
+		clear(v.timelineCache)
+		v.qcMemoValid = false
+		v.qcMemoKW = nil
 	}
 	// Trigger secondary metadata & changes fetches ONLY after transcript messages are loaded
 	// (or immediately for active running/approval sessions) so dormant sessions never contend
 	// on backend nativeAttachLocks while Priority-0 ListMessages is executing!
 	if snap.HasSession && (snap.MessagesLoaded || snap.Session.Status == "running" || snap.Session.Status == "waiting_approval") {
 		v.ensureSessionMetadata(snap)
-		v.ensureChangesPanelData(snap)
+		v.ensureChangesPanelData(*snap)
 	}
 	v.ensureMarkdownOptions(c, p, snap)
 
-	// Compute available width & height for theme.ReadingWidth(availW) and floating panels.
+	// Build/reuse cached stream rows and detect active user scroll motion via TrackScroll
+	// (zero ListState.Visible()/AtEnd() s.read double-rebuilds).
+	rows := v.buildStreamRows(snap)
+	now := c.Now()
+	if now.IsZero() {
+		now = time.Now()
+	}
+	rowCount := len(rows)
+	if rowCount == 0 {
+		v.listScrollLaidOutKey = ""
+		v.listScrollLastRowCnt = 0
+		v.listScrollActiveAt = time.Time{}
+		v.listScrollToEndPend = false
+	} else if v.listScrollLaidOutKey == snap.SessionKey {
+		curY := v.listScrollState.Y
+		dy := curY - v.listScrollLastY
+		if dy < 0 {
+			dy = -dy
+		}
+		if dy > 0.5 && rowCount == v.listScrollLastRowCnt {
+			v.listScrollActiveAt = now
+			if curY < v.listScrollLastY-0.5 {
+				v.listScrollToEndPend = false
+			}
+		}
+		if v.listScrollToEndPend && (v.listScrollState.MaxY <= 1 || curY >= v.listScrollState.MaxY-2) {
+			v.listScrollToEndPend = false
+		}
+		v.listScrollLastY = curY
+		v.listScrollLastRowCnt = rowCount
+	} else if v.streamPaginationCheckedKey == snap.SessionKey {
+		// First frame after ui.List laid out for this session: ignore the initial FollowEnd
+		// bottom snap, but detect if the user already scrolled away from the bottom.
+		curY := v.listScrollState.Y
+		v.listScrollLaidOutKey = snap.SessionKey
+		if v.listScrollState.MaxY > 1 && curY < v.listScrollState.MaxY-2 {
+			v.listScrollActiveAt = now
+		}
+		v.listScrollLastY = curY
+		v.listScrollLastRowCnt = rowCount
+	} else {
+		v.listScrollLastY = v.listScrollState.Y
+		v.listScrollLastRowCnt = rowCount
+	}
+	isScrolling := !v.listScrollActiveAt.IsZero() && now.Sub(v.listScrollActiveAt) < chatScrollCompanionPauseWindow
+	// Sync GitLab CI composer status (lock-free fast path during scroll; defers active polling while scrolling).
+	if snap.HasSession && snap.GitLabEnabled && snap.GitLabScopeKey != "" &&
+		(snap.MessagesLoaded || snap.Session.Status == "running" || snap.Session.Status == "waiting_approval") {
+		if wake := v.syncComposerGitLabStatus(snap, now, isScrolling); wake > 0 && !isScrolling {
+			c.After(wake)
+		}
+	} else {
+		v.gitlabUIEntry = nil
+		v.gitlabUIScope = ""
+	}
+
+	// Compute available width & height plus full-window optical centering offsets.
 	winW, winH := c.Size()
+	var hostX float32
 	availW := winW
 	availH := winH
-	if b := v.rootHandle.Bounds(c); b.W > 0 {
-		availW = b.W
-		if b.H > 0 {
-			availH = b.H
+	rootBounds := v.rootHandle.Bounds(c)
+	if rootBounds.W > 0 {
+		hostX = rootBounds.X
+		availW = rootBounds.W
+		if rootBounds.H > 0 {
+			availH = rootBounds.H
 		}
 	}
-	readingW := theme.ReadingWidth(availW)
+	if (winW > 0 && rootBounds.W == 0) ||
+		v.lastLayoutWinW != winW ||
+		v.lastLayoutRootX != hostX ||
+		v.lastLayoutRootW != availW ||
+		v.lastLayoutSidebarCollapsed != snap.SidebarCollapsed ||
+		v.lastLayoutSidecarOpen != snap.SidecarOpen {
+		v.lastLayoutWinW = winW
+		v.lastLayoutRootX = hostX
+		v.lastLayoutRootW = availW
+		v.lastLayoutSidebarCollapsed = snap.SidebarCollapsed
+		v.lastLayoutSidecarOpen = snap.SidecarOpen
+		c.After(time.Millisecond)
+	}
+	optPadLeft, optPadRight := computeChatOpticalPadding(winW, hostX, availW, chatOpticalCenterMinWidth, snap.SidecarOpen)
+	readingW := theme.ReadingWidth(availW - optPadLeft - optPadRight)
 
 	root := ui.Column(c).
 		Bind(&v.rootHandle).
 		Fill().
 		Background(p.CanvasBg).
 		MinWidth(0)
+
+	// Workspace-wide native drag-and-drop highlight & file intake (composer card takes precedence when hovering composer).
+	workspaceDragOver := v.handleElementFileDrop(c, root)
 
 	// Window-level keyboard shortcuts when focus isn't swallowed by text input.
 	if c.Shortcut(0, ui.KeyEscape) {
@@ -518,92 +713,228 @@ func (v *View) Render(c *ui.Context) {
 
 	root.Children(func() {
 		if !snap.ChatHomeActive {
-			v.renderHeader(c, p, snap, availW)
+			hdrHost := ui.Box(c.Key("chat-header-cache")).
+				WidthPercent(100).
+				Background(p.CanvasBg).
+				Shrink(0)
+			if snap.Session.Status != "running" {
+				hdrHost.Cache()
+			}
+			hdrHost.Children(func() {
+				v.renderHeader(c, p, *snap, availW)
+			})
 		}
 		showCompanion := snap.HasSession && snap.CollabStageEnabled && !snap.ChatHomeActive && !snap.SidecarOpen && !v.changesPanelOpen && v.companionStage != nil
-		var lanePad float32
+		streamPadRight := optPadRight
 		if showCompanion && !snap.CollabStageCollapsed && availW >= live2d.MinStageWidth {
-			naturalRightMargin := (availW - readingW) / 2
-			if naturalRightMargin < 156 {
-				lanePad = 156 - naturalRightMargin
+			actualRightMargin := (availW-optPadLeft-optPadRight-readingW)/2 + optPadRight
+			if actualRightMargin < 156 {
+				streamPadRight = optPadRight + (156 - actualRightMargin)
 			}
 		}
-		streamReadingW := readingW
-		if lanePad > 0 {
-			streamReadingW = theme.ReadingWidth(availW - lanePad)
-		}
+		streamReadingW := theme.ReadingWidth(availW - optPadLeft - streamPadRight)
 		ui.Column(c.Key("chat-stream-lane")).
 			Grow(1).
 			MinHeight(0).
 			WidthPercent(100).
-			PaddingRight(lanePad).
 			Children(func() {
-				v.renderStream(c, p, snap, streamReadingW)
+				v.renderStream(c, p, snap, rows, streamReadingW, optPadLeft, streamPadRight)
 			})
-		v.renderComposer(c, p, snap, readingW)
+		v.renderComposer(c, p, snap, readingW, optPadLeft, optPadRight)
 		if v.changesPanelOpen && !snap.ChatHomeActive {
-			v.renderChangesPanel(c, p, snap, availW, availH)
+			v.renderChangesPanel(c, p, *snap, availW, availH)
 		}
 		if showCompanion {
-			v.renderCompanionStage(c, p, snap, availW, availH, readingW)
+			if isScrolling && !snap.CollabStageCollapsed && !snap.Live2DPaused {
+				if rem := chatScrollCompanionPauseWindow - now.Sub(v.listScrollActiveAt); rem > 0 {
+					c.After(rem)
+				}
+			}
+			v.renderCompanionStage(c, p, snap, availW, availH, readingW, isScrolling)
+		}
+		if workspaceDragOver {
+			v.renderWorkspaceDropOverlay(c, p)
 		}
 	})
 }
 
-func (v *View) renderCompanionStage(c *ui.Context, p theme.Palette, snap viewSnapshot, availW, availH, readingW float32) {
-	var swarmPtr *api.SessionSwarm
-	v.changesMu.RLock()
-	detail, hasSwarm := v.swarmBySession[snap.SessionKey]
-	v.changesMu.RUnlock()
-	if hasSwarm && (detail.Active || len(detail.Members) > 0) {
-		sw := api.SessionSwarm{
-			Active: detail.Active,
-			Title:  detail.Title,
-			Goal:   detail.Goal,
+// chatOpticalCenterMinWidth preserves a full desktop reading/composer column (>720px
+// compact threshold) before gracefully yielding optical right-side padding on narrow windows.
+// With NavRail(56)+Sidebar(272)=328px, this achieves exact winW/2 horizontal centering across
+// 1600px, 1920px, and 2560px+ desktop windows while never clipping on narrow or Sidecar-open panes.
+const chatOpticalCenterMinWidth float32 = 860
+
+// computeChatOpticalPadding computes extra (padLeft, padRight) added on top of symmetric
+// ReadingGutter/2 margins inside chat.View ([hostX, hostX+availW] within a winW window)
+// so that centered chat content and the composer align with winW/2 when space permits.
+func computeChatOpticalPadding(winW, hostX, availW, minColW float32, sidecarOpen bool) (padLeft, padRight float32) {
+	if sidecarOpen || winW <= 0 || availW <= 0 || availW >= winW-0.5 {
+		return 0, 0
+	}
+	leftChrome := hostX
+	if leftChrome < 0 {
+		leftChrome = 0
+	}
+	rightChrome := winW - (hostX + availW)
+	if rightChrome < 0 {
+		rightChrome = 0
+	}
+	asymmetry := leftChrome - rightChrome
+	if asymmetry > -0.5 && asymmetry < 0.5 {
+		return 0, 0
+	}
+	maxSlack := availW - (minColW + theme.ReadingGutter)
+	if maxSlack <= 0 {
+		return 0, 0
+	}
+	if asymmetry > 0 {
+		padRight = asymmetry
+		if padRight > maxSlack {
+			padRight = maxSlack
 		}
-		sw.Summary.Total = detail.Summary.Total
-		sw.Summary.Working = detail.Summary.Working
-		sw.Summary.Waiting = detail.Summary.Waiting
-		if len(detail.Members) > 0 {
-			sw.Members = make([]struct {
+		return 0, padRight
+	}
+	padLeft = -asymmetry
+	if padLeft > maxSlack {
+		padLeft = maxSlack
+	}
+	return padLeft, 0
+}
+
+// SetSuppressMainToasts disables chat.View's local top-right floating toast stack when
+// hosted inside Workbench (where main-window notifications pop out of the top-center
+// Dynamic Island instead), while keeping standalone chat.View unit tests unaffected.
+func (v *View) SetSuppressMainToasts(suppress bool) {
+	v.suppressMainToasts = suppress
+}
+
+// ComposerBounds returns the committed window-space bounds of the composer card.
+func (v *View) ComposerBounds(c *ui.Context) ui.Rect {
+	if v == nil || c == nil {
+		return ui.Rect{}
+	}
+	return v.composerHandle.Bounds(c)
+}
+
+// ReadingColumnBounds returns the committed window-space bounds of the centered reading column
+// (active message row, empty/welcome state, or loading skeleton).
+func (v *View) ReadingColumnBounds(c *ui.Context) ui.Rect {
+	if v == nil || c == nil {
+		return ui.Rect{}
+	}
+	return v.readingColHandle.Bounds(c)
+}
+
+func (v *View) cachedCompanionSwarm(sessionKey string) (*api.SessionSwarm, uint64) {
+	v.changesMu.RLock()
+	detail, hasSwarm := v.swarmBySession[sessionKey]
+	v.changesMu.RUnlock()
+
+	active := hasSwarm && (detail.Active || len(detail.Members) > 0)
+	if !active {
+		if v.companionSwarmSessKey == sessionKey && !v.companionSwarmActive && v.companionSwarmPtr == nil {
+			return nil, v.companionSwarmVer
+		}
+		v.companionSwarmSessKey = sessionKey
+		v.companionSwarmActive = false
+		v.companionSwarmTitle = ""
+		v.companionSwarmGoal = ""
+		v.companionSwarmTotal = 0
+		v.companionSwarmWorking = 0
+		v.companionSwarmWaiting = 0
+		v.companionSwarmMembers = nil
+		v.companionSwarmPtr = nil
+		v.companionSwarmVer++
+		return nil, v.companionSwarmVer
+	}
+
+	same := v.companionSwarmSessKey == sessionKey &&
+		v.companionSwarmActive == detail.Active &&
+		v.companionSwarmTitle == detail.Title &&
+		v.companionSwarmGoal == detail.Goal &&
+		v.companionSwarmTotal == detail.Summary.Total &&
+		v.companionSwarmWorking == detail.Summary.Working &&
+		v.companionSwarmWaiting == detail.Summary.Waiting &&
+		v.companionSwarmPtr != nil &&
+		len(v.companionSwarmMembers) == len(detail.Members)
+	if same {
+		for i := range detail.Members {
+			a, b := v.companionSwarmMembers[i], detail.Members[i]
+			if a.Name != b.Name || a.Role != b.Role || a.State != b.State || a.Model != b.Model || a.IsCoordinator != b.IsCoordinator {
+				same = false
+				break
+			}
+		}
+	}
+	if same {
+		return v.companionSwarmPtr, v.companionSwarmVer
+	}
+
+	sw := api.SessionSwarm{
+		Active: detail.Active,
+		Title:  detail.Title,
+		Goal:   detail.Goal,
+	}
+	sw.Summary.Total = detail.Summary.Total
+	sw.Summary.Working = detail.Summary.Working
+	sw.Summary.Waiting = detail.Summary.Waiting
+	if len(detail.Members) > 0 {
+		sw.Members = make([]struct {
+			Name  string `json:"name"`
+			Role  string `json:"role,omitempty"`
+			State string `json:"state"`
+			Model string `json:"model,omitempty"`
+		}, 0, len(detail.Members))
+		for _, m := range detail.Members {
+			if m.IsCoordinator || strings.EqualFold(strings.TrimSpace(m.Name), "coordinator") {
+				continue
+			}
+			sw.Members = append(sw.Members, struct {
 				Name  string `json:"name"`
 				Role  string `json:"role,omitempty"`
 				State string `json:"state"`
 				Model string `json:"model,omitempty"`
-			}, 0, len(detail.Members))
-			for _, m := range detail.Members {
-				if m.IsCoordinator || strings.EqualFold(strings.TrimSpace(m.Name), "coordinator") {
-					continue
-				}
-				sw.Members = append(sw.Members, struct {
-					Name  string `json:"name"`
-					Role  string `json:"role,omitempty"`
-					State string `json:"state"`
-					Model string `json:"model,omitempty"`
-				}{
-					Name:  m.Name,
-					Role:  m.Role,
-					State: m.State,
-					Model: m.Model,
-				})
-			}
+			}{
+				Name:  m.Name,
+				Role:  m.Role,
+				State: m.State,
+				Model: m.Model,
+			})
 		}
-		swarmPtr = &sw
 	}
+	v.companionSwarmSessKey = sessionKey
+	v.companionSwarmActive = detail.Active
+	v.companionSwarmTitle = detail.Title
+	v.companionSwarmGoal = detail.Goal
+	v.companionSwarmTotal = detail.Summary.Total
+	v.companionSwarmWorking = detail.Summary.Working
+	v.companionSwarmWaiting = detail.Summary.Waiting
+	v.companionSwarmMembers = append(v.companionSwarmMembers[:0], detail.Members...)
+	v.companionSwarmPtr = &sw
+	v.companionSwarmVer++
+	return v.companionSwarmPtr, v.companionSwarmVer
+}
+
+func (v *View) renderCompanionStage(c *ui.Context, p theme.Palette, snap *viewSnapshot, availW, availH, readingW float32, scrolling bool) {
+	swarmPtr, swarmVer := v.cachedCompanionSwarm(snap.SessionKey)
+	sessionKey := snap.SessionKey
 
 	v.companionStage.Render(c, p, live2d.CompanionProps{
-		Session:     snap.Session,
-		Agent:       snap.Agent,
-		Agents:      snap.Agents,
-		Tasks:       snap.Tasks,
-		Swarm:       swarmPtr,
-		AllSessions: snap.AllSessions,
-		AvailW:      availW,
-		AvailH:      availH,
-		ReadingW:    readingW,
-		Collapsed:   snap.CollabStageCollapsed,
-		Paused:      snap.Live2DPaused,
-		Skins:       snap.Live2DSkins,
+		Session:      snap.Session,
+		Agent:        snap.Agent,
+		Agents:       snap.Agents,
+		Tasks:        snap.Tasks,
+		Swarm:        swarmPtr,
+		AllSessions:  snap.AllSessions,
+		DataVersion:  snap.Version,
+		SwarmVersion: swarmVer,
+		Scrolling:    scrolling,
+		AvailW:       availW,
+		AvailH:       availH,
+		ReadingW:     readingW,
+		Collapsed:    snap.CollabStageCollapsed,
+		Paused:       snap.Live2DPaused,
+		Skins:        snap.Live2DSkins,
 		OnToggleCollapsed: func(next bool) {
 			v.store.SetCollabStageCollapsed(next)
 			v.invalidate()
@@ -629,8 +960,8 @@ func (v *View) renderCompanionStage(c *ui.Context, p theme.Palette, snap viewSna
 		OnOpenSwarmPanel: func() {
 			v.changesPanelOpen = true
 			v.changesTab = "swarm"
-			v.changesTabPickedFor = snap.SessionKey
-			v.refreshChangesPanelData(snap, true)
+			v.changesTabPickedFor = sessionKey
+			v.refreshChangesPanelData(v.snapshot(), true)
 			v.invalidate()
 		},
 	})
@@ -898,7 +1229,7 @@ func (v *View) invalidate() {
 	}
 }
 
-func (v *View) ensureMarkdownOptions(c *ui.Context, p theme.Palette, snap viewSnapshot) {
+func (v *View) ensureMarkdownOptions(c *ui.Context, p theme.Palette, snap *viewSnapshot) {
 	if v.mdInitialized && v.mdDark == p.Dark {
 		return
 	}
@@ -1082,6 +1413,7 @@ func (v *View) ensureMarkdownOptions(c *ui.Context, p theme.Palette, snap viewSn
 					Wrap()
 			})
 	}
+	v.configureMarkdownLinkages()
 }
 
 func (v *View) loadMarkdownImage(rawURL string) (ui.ImageSource, error) {
@@ -1222,7 +1554,7 @@ func (v *View) pickerSourcesFor(sessionKey string, files []api.FileTreeEntry) st
 	}
 }
 
-func (v *View) ensureSessionMetadata(snap viewSnapshot) {
+func (v *View) ensureSessionMetadata(snap *viewSnapshot) {
 	if v.client == nil || !snap.HasSession {
 		return
 	}
@@ -1348,7 +1680,7 @@ func (v *View) fetchWorktreesAsync(sess api.Session) {
 	v.invalidate()
 }
 
-func (v *View) loadOlderMessages(snap viewSnapshot) {
+func (v *View) loadOlderMessages(snap *viewSnapshot) {
 	if v.client == nil || !snap.HasSession || snap.NextCursor == "" {
 		return
 	}
@@ -1623,7 +1955,7 @@ func mergeUploadedAttachment(dst *api.Attachment, uploaded api.Attachment) {
 // sendQueuedCommand promotes and immediately sends a queued (or failed) command.
 // Optimistically removes the item from the queue bar on click so the UI updates
 // instantaneously, rolling back cleanly if the backend dispatch fails.
-func (v *View) sendQueuedCommand(snap viewSnapshot, cmd api.Command) {
+func (v *View) sendQueuedCommand(snap *viewSnapshot, cmd api.Command) {
 	if !snap.HasSession || cmd.ID == "" {
 		return
 	}
@@ -1647,17 +1979,19 @@ func (v *View) sendQueuedCommand(snap viewSnapshot, cmd api.Command) {
 		return
 	}
 	v.invalidate()
+	sid := snap.Session.ID
+	aid := snap.Session.AgentID
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		var sent api.Command
 		var err error
 		if cmd.State == "queued" {
-			sent, err = v.client.SendQueuedCommand(ctx, cmd.ID, snap.Session.ID, snap.Session.AgentID)
+			sent, err = v.client.SendQueuedCommand(ctx, cmd.ID, sid, aid)
 		}
 		if cmd.State != "queued" || err != nil {
 			// Fallback: cancel queued entry and submit directly as action:"send".
-			_ = v.client.CancelCommand(ctx, cmd.ID, snap.Session.ID, snap.Session.AgentID)
+			_ = v.client.CancelCommand(ctx, cmd.ID, sid, aid)
 			var attIDs []string
 			for _, a := range cmd.Attachments {
 				if a.ID != "" {
@@ -1665,8 +1999,8 @@ func (v *View) sendQueuedCommand(snap viewSnapshot, cmd api.Command) {
 				}
 			}
 			sent, err = v.client.SendMessage(ctx, api.SendMessageRequest{
-				SessionID:     snap.Session.ID,
-				AgentID:       snap.Session.AgentID,
+				SessionID:     sid,
+				AgentID:       aid,
 				Text:          cmd.Text,
 				AttachmentIDs: attIDs,
 				Enqueue:       false,
@@ -1681,7 +2015,7 @@ func (v *View) sendQueuedCommand(snap viewSnapshot, cmd api.Command) {
 			v.store.PushToast("立即发送失败："+err.Error(), state.ToastError, 3500*time.Millisecond)
 		} else {
 			v.clearSessionFailedCommand(cmd.ID)
-			v.store.RemoveCommand(snap.Session.AgentID, snap.Session.ID, cmd.ID)
+			v.store.RemoveCommand(aid, sid, cmd.ID)
 			if sent.ID != "" {
 				if sent.State == "failed" {
 					v.markSessionFailedCommand(sent.ID)
@@ -1697,7 +2031,7 @@ func (v *View) sendQueuedCommand(snap viewSnapshot, cmd api.Command) {
 }
 
 // editQueuedCommand removes a queued message from the queue and restores its text into the composer.
-func (v *View) editQueuedCommand(snap viewSnapshot, cmd api.Command) {
+func (v *View) editQueuedCommand(snap *viewSnapshot, cmd api.Command) {
 	if !snap.HasSession || cmd.ID == "" {
 		return
 	}
@@ -1724,7 +2058,7 @@ func (v *View) editQueuedCommand(snap viewSnapshot, cmd api.Command) {
 }
 
 // deleteQueuedCommand cancels and removes a queued message from the queue.
-func (v *View) deleteQueuedCommand(snap viewSnapshot, cmd api.Command) {
+func (v *View) deleteQueuedCommand(snap *viewSnapshot, cmd api.Command) {
 	if !snap.HasSession || cmd.ID == "" {
 		return
 	}
@@ -1783,7 +2117,7 @@ func (v *View) isSessionFailedCommand(cmdID string) bool {
 	return ok
 }
 
-func (v *View) stopActiveSession(snap viewSnapshot) {
+func (v *View) stopActiveSession(snap *viewSnapshot) {
 	if !snap.HasSession {
 		return
 	}
@@ -1849,6 +2183,22 @@ func (v *View) exportMarkdown(snap viewSnapshot) {
 }
 
 func (v *View) activeEffortOptions(snap viewSnapshot) []state.EffortOption {
+	return v.activeEffortOptionsPtr(&snap)
+}
+
+func (v *View) activeEffortOptionsPtr(snap *viewSnapshot) []state.EffortOption {
+	if v.effortsCacheValid && v.effortsCacheVer == snap.Version && v.effortsCacheSess == snap.SessionKey {
+		return v.cachedEfforts
+	}
+	res := v.computeActiveEffortOptions(snap)
+	v.effortsCacheValid = true
+	v.effortsCacheVer = snap.Version
+	v.effortsCacheSess = snap.SessionKey
+	v.cachedEfforts = res
+	return res
+}
+
+func (v *View) computeActiveEffortOptions(snap *viewSnapshot) []state.EffortOption {
 	activeGroup := state.FindModelGroup(snap.Composer.ModelGroups, snap.Composer.SelectedProvider, snap.Composer.SelectedModel)
 
 	supported := snap.Composer.SupportedEfforts
@@ -1894,6 +2244,10 @@ func (v *View) activeEffortOptions(snap viewSnapshot) []state.EffortOption {
 }
 
 func (v *View) effectiveEffort(snap viewSnapshot) string {
+	return v.effectiveEffortPtr(&snap)
+}
+
+func (v *View) effectiveEffortPtr(snap *viewSnapshot) string {
 	eff := state.NormalizeEffort(snap.Composer.SelectedEffort)
 	if eff == "" && state.IsAntigravityProvider(snap.Composer.SelectedProvider) {
 		_, eff = state.ParseAntigravityModelID(snap.Composer.SelectedModel)
@@ -2002,18 +2356,74 @@ func projectLabelFor(sess api.Session, proj api.Project) string {
 	return "工作区"
 }
 
+func containsFoldASCII(s, needle string) bool {
+	if len(needle) == 0 {
+		return true
+	}
+	if len(s) < len(needle) {
+		return false
+	}
+	limit := len(s) - len(needle)
+	for i := 0; i <= limit; i++ {
+		match := true
+		for j := 0; j < len(needle); j++ {
+			a := s[i+j]
+			b := needle[j]
+			if a >= 'A' && a <= 'Z' {
+				a += 'a' - 'A'
+			}
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if a != b {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+func hasPrefixFoldASCII(s, prefix string) bool {
+	if len(s) < len(prefix) {
+		return false
+	}
+	for i := 0; i < len(prefix); i++ {
+		a := s[i]
+		b := prefix[i]
+		if a >= 'A' && a <= 'Z' {
+			a += 'a' - 'A'
+		}
+		if b >= 'A' && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		if a != b {
+			return false
+		}
+	}
+	return true
+}
+
 func workspaceEnvBadge(sess api.Session, ag api.Agent) string {
-	lowerName := strings.ToLower(ag.Name + " " + ag.ProfileName + " " + sess.ProfileName)
-	lowerConn := strings.ToLower(sess.ConnectionID + " " + ag.ConnectionID)
 	ws := strings.TrimSpace(sess.Workspace)
 	switch {
-	case strings.Contains(lowerName, "wsl") || strings.Contains(lowerConn, "wsl") || strings.HasPrefix(strings.ToLower(ws), `\\wsl`) || strings.HasPrefix(ws, "/home/") || strings.HasPrefix(ws, "/mnt/"):
+	case containsFoldASCII(ag.Name, "wsl") ||
+		containsFoldASCII(ag.ProfileName, "wsl") ||
+		containsFoldASCII(sess.ProfileName, "wsl") ||
+		containsFoldASCII(sess.ConnectionID, "wsl") ||
+		containsFoldASCII(ag.ConnectionID, "wsl") ||
+		hasPrefixFoldASCII(ws, `\\wsl`) ||
+		strings.HasPrefix(ws, "/home/") ||
+		strings.HasPrefix(ws, "/mnt/"):
 		return "WSL"
 	case sess.ProfileName != "":
 		return sess.ProfileName
 	case ag.ProfileName != "":
 		return ag.ProfileName
-	case strings.Contains(lowerConn, "ssh"):
+	case containsFoldASCII(sess.ConnectionID, "ssh") || containsFoldASCII(ag.ConnectionID, "ssh"):
 		return "SSH"
 	default:
 		return "default"
@@ -2047,7 +2457,7 @@ func agentShortName(sess api.Session, ag api.Agent) string {
 func agentDisplayName(sess api.Session, ag api.Agent) string {
 	base := agentShortName(sess, ag)
 	env := workspaceEnvBadge(sess, ag)
-	if env != "" && env != "default" && !strings.Contains(strings.ToLower(base), strings.ToLower(env)) {
+	if env != "" && env != "default" && !containsFoldASCII(base, env) {
 		return base + " · " + env
 	}
 	return base
@@ -2122,9 +2532,17 @@ func detectMediaType(name string, data []byte) string {
 			return "image/jpeg"
 		case ".gif":
 			return "image/gif"
-		case ".md":
+		case ".bmp":
+			return "image/bmp"
+		case ".md", ".markdown":
 			return "text/markdown"
-		case ".go", ".ts", ".tsx", ".js", ".json", ".yaml", ".yml":
+		case ".pdf":
+			return "application/pdf"
+		case ".csv":
+			return "text/csv"
+		case ".json":
+			return "application/json"
+		case ".go", ".ts", ".tsx", ".js", ".jsx", ".py", ".rs", ".java", ".c", ".cpp", ".h", ".sh", ".sql", ".yaml", ".yml", ".toml", ".txt", ".log", ".diff", ".patch":
 			return "text/plain"
 		}
 	}
@@ -2134,8 +2552,14 @@ func detectMediaType(name string, data []byte) string {
 	if len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
 		return "image/jpeg"
 	}
+	if len(data) >= 6 && (bytes.HasPrefix(data, []byte("GIF87a")) || bytes.HasPrefix(data, []byte("GIF89a"))) {
+		return "image/gif"
+	}
 	if len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP" {
 		return "image/webp"
+	}
+	if len(data) >= 2 && data[0] == 'B' && data[1] == 'M' {
+		return "image/bmp"
 	}
 	return "application/octet-stream"
 }

@@ -396,7 +396,7 @@ func (h *hudState) renderCard(c *ui.Context, pal theme.Palette, nativePanel bool
 	}
 
 	// Overlay-level keyboard shortcuts when focus is outside TextInput
-	if card.OverlayShortcut(0, ui.KeyEscape) {
+	if card.OverlayShortcut(0, ui.KeyEscape) || card.OverlayShortcut(0, ui.KeyBack) {
 		h.Close()
 		return card
 	}
@@ -1012,12 +1012,13 @@ func (h *hudState) buildAllItems(
 		{"rt-settings-secrets", "approval-strict", "设置 · 密钥库 Vault", "零暴露凭据管理、轮换与访问审计", "", "", "settings secrets vault 密钥 凭据", state.RouteSettings, state.SettingsTabSecrets},
 		{"rt-settings-diagnostics", "activity", "设置 · 性能与诊断", "MyGo 原生 P50/P95 帧率与内存遥测仪表盘", "", "", "settings diagnostics perf 诊断 性能", state.RouteSettings, state.SettingsTabDiagnostics},
 		{"rt-ops-bastion", "terminal", "堡垒机 SSH（右侧边栏）", "在会话右侧边栏打开 SSH 终端桥接、高危命令审批与审计日志", "", "", "bastion ssh terminal 堡垒机 终端", state.RouteOps, state.OpsTabBastion},
-		{"rt-ops-colab", "lightning", "Colab GPU 算力台", "Google Colab GPU 算力队列、抢卡与实时日志", "", "", "colab gpu compute 算力 训练", state.RouteOps, state.OpsTabColab},
+		{"rt-ops-colab", "lightning", "Colab GPU 算力台", "按需 WebView 打开 Google Colab GPU 算力队列、抢卡与实时日志", "Web", "", "colab gpu compute 算力 训练", state.RouteOps, state.OpsTabColab},
 		{"rt-ops-gitlab", "git-branch", "GitLab CI（右侧边栏）", "在会话右侧边栏查看 GitLab 流水线、作业与失败日志", "", "", "gitlab ci pipeline 流水线", state.RouteOps, state.OpsTabGitLab},
-		{"rt-ops-sentinel", "eye", "网页哨兵", "处理待审 OA Diff、网页变更与价格趋势追踪", "", "", "web sentinel oa diff 网页哨兵 哨兵", state.RouteOps, state.OpsTabWebSentinel},
+		{"rt-ops-sentinel", "eye", "网页哨兵", "按需 WebView 打开 OA 待审 Diff、网页变更与价格趋势追踪", "Web", "", "web sentinel oa diff 网页哨兵 哨兵", state.RouteOps, state.OpsTabWebSentinel},
 		{"rt-ops-accounts", "sliders", "Agent 多账号与配额池", "Antigravity / Codex / Grok 账号切换与配额监控", "", "", "accounts quota agy 账号 配额", state.RouteOps, state.OpsTabAccounts},
 		{"rt-ops-dbx", "file-code", "DBX 数据库查询（右侧边栏）", "在会话右侧边栏浏览数据库连接、执行 SQL 与检视结果集", "", "", "dbx sql database 数据库", state.RouteOps, state.OpsTabDBX},
-		{"rt-collab-im", "wifi", "IM 消息通道桥接", "微信 iLink 扫码绑定、钉钉与 Telegram 路由管理", "", "", "im bridge wechat dingtalk telegram 微信 钉钉", state.RouteCollab, state.CollabTabIMBridge},
+		{"rt-collab-im", "wifi", "IM 消息通道桥接", "按需 WebView 打开微信 iLink 扫码绑定、钉钉与 Telegram 路由管理", "Web", "", "im bridge wechat dingtalk telegram 微信 钉钉 通道", state.RouteCollab, state.CollabTabIMBridge},
+		{"rt-collab-studio", "sparkles", "工位大厅", "按需 WebView 打开全景 2.5D Live2D 工位实景与协作舞台", "Web", "", "studio floor desk stage collab robot avatar 工位 大厅 小剧场", state.RouteCollab, state.CollabTabStage},
 	}
 	for _, rt := range routes {
 		rt := rt
@@ -1030,6 +1031,16 @@ func (h *hudState) buildAllItems(
 				} else {
 					wb.Navigate(rt.route, rt.subTab)
 				}
+			},
+		})
+	}
+	if _, ok := plugins_host.LookupWebViewPluginPage("workspace-noosphere-avatar"); ok {
+		items = append(items, hudItem{
+			ID: "rt-noosphere-avatar", Category: hudCatRoute, CatLabel: "工作台", Icon: "mic",
+			Title: "识海化身 · 全息语音球", Subtitle: "全屏打开全息语音球、双全工语音与常驻管家（支持自主收起）",
+			Badge: "全屏", Keywords: "noosphere avatar voice sphere 识海 化身 语音球 管家",
+			Run: func() {
+				wb.OpenNoosphereAvatar("")
 			},
 		})
 	}
@@ -1223,19 +1234,16 @@ func mergeHUDPlugins(storeCatalog []api.PluginSummary, enabled map[string]bool) 
 // resolvePluginToRouteOrViewer resolves any PluginSummary to either a native M2 route
 // or a lazy WebHost ViewerSpec.
 func resolvePluginToRouteOrViewer(p api.PluginSummary) (route state.Route, subTab string, viewer *plugins_host.ViewerSpec) {
+	if spec, ok := plugins_host.LookupWebViewPluginPage(p.ID); ok {
+		return "", "", &spec
+	}
 	switch p.ID {
 	case "workspace-noosphere":
 		return state.RouteNoosphere, state.NoosphereTabPulse, nil
-	case "workspace-noosphere-avatar":
-		return state.RouteNoosphere, state.NoosphereTabSelf, nil
 	case "workspace-meetings":
 		return state.RouteMeetings, "", nil
 	case "workspace-groups":
 		return state.RouteCollab, state.CollabTabGroups, nil
-	case "workspace-collab-stage":
-		return state.RouteCollab, state.CollabTabStage, nil
-	case "im-bridge":
-		return state.RouteCollab, state.CollabTabIMBridge, nil
 	case "wechat-mp-secret":
 		return state.RouteCollab, state.CollabTabWeChatMP, nil
 	case "workspace-monitor":
@@ -1252,12 +1260,8 @@ func resolvePluginToRouteOrViewer(p api.PluginSummary) (route state.Route, subTa
 		return state.RouteOps, state.OpsTabBackups, nil
 	case "bastion-ssh":
 		return state.RouteOps, state.OpsTabBastion, nil
-	case "colab-compute":
-		return state.RouteOps, state.OpsTabColab, nil
 	case "gitlab-ci-viewer":
 		return state.RouteOps, state.OpsTabGitLab, nil
-	case "web-sentinel":
-		return state.RouteOps, state.OpsTabWebSentinel, nil
 	case "dbx-viewer":
 		return state.RouteOps, state.OpsTabDBX, nil
 	}

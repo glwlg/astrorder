@@ -665,11 +665,21 @@ type GitLabStageGroup struct {
 	Jobs   []GitLabJobSummary `json:"jobs"`
 }
 
+// GitLabRepoInfo matches RepoInfo returned by GET /api/v1/gitlab/pipelines.
+type GitLabRepoInfo struct {
+	Host        string `json:"host,omitempty"`
+	Port        string `json:"port,omitempty"`
+	ProjectPath string `json:"project_path,omitempty"`
+	Branch      string `json:"branch,omitempty"`
+	RemoteURL   string `json:"remote_url,omitempty"`
+}
+
 // GitLabPipelinesResponse matches GET /api/v1/gitlab/pipelines.
 type GitLabPipelinesResponse struct {
 	Configured     bool                    `json:"configured"`
 	Matched        bool                    `json:"matched"`
 	Reason         string                  `json:"reason,omitempty"`
+	Repo           *GitLabRepoInfo         `json:"repo,omitempty"`
 	Instance       *GitLabInstance         `json:"instance,omitempty"`
 	LatestPipeline *GitLabPipelineSummary  `json:"latest_pipeline,omitempty"`
 	Pipelines      []GitLabPipelineSummary `json:"pipelines"`

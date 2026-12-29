@@ -84,6 +84,40 @@ func (p *Page) renderSidebar(c *ui.Context, pal theme.Palette, snap pageSnapshot
 										p.stopRecordingAsync()
 									}
 								})
+								capVis := p.isCapsuleVisible()
+								capLbl := "弹出悬浮胶囊"
+								capBg := ui.RGBA(255, 255, 255, 0.10)
+								capBorder := ui.RGBA(255, 255, 255, 0.16)
+								capDot := pal.Subtle
+								if capVis {
+									capLbl = "悬浮胶囊已开启"
+									capBg = ui.RGBA(217, 83, 30, 0.24)
+									capBorder = pal.Orange
+									capDot = pal.Emerald
+								}
+								capBtn := ui.Row(c.Key("sidebar-toggle-capsule")).
+									FillWidth().
+									Height(26).
+									Padding(0, 8).
+									Gap(6).
+									AlignItems(ui.Center).
+									Justify(ui.Center).
+									Radius(6).
+									Background(capBg).
+									Border(1, capBorder).
+									Cursor(ui.CursorPointer).
+									Label(capLbl).
+									Tooltip("显示或隐藏独立悬浮录音胶囊")
+								if capBtn.Hovered() {
+									capBtn.Background(ui.RGBA(255, 255, 255, 0.18))
+								}
+								capBtn.Children(func() {
+									theme.StatusDot(c, capDot, 6)
+									ui.Text(c, capLbl).FontSize(11).Bold().TextColor(pal.LCDInk).NoWrap()
+								})
+								if capBtn.Clicked() {
+									p.toggleCapsuleFromUI()
+								}
 							})
 					} else {
 						recBtn := ui.Row(c.Key("meetings-sidebar-start-rec")).
@@ -195,12 +229,12 @@ func (p *Page) renderSidebar(c *ui.Context, pal theme.Palette, snap pageSnapshot
 					})
 				})
 
-			// Meetings List Header
+			// Meetings List Header + Sort Selector
 			filtered := p.filteredMeetings(snap.Meetings, snap.Recording)
 			ui.Row(c.Key("meetings-list-count-row")).
 				FillWidth().
-				Padding(9, 12, 5, 12).
-				Gap(6).
+				Padding(8, 12, 5, 12).
+				Gap(5).
 				AlignItems(ui.Center).
 				Shrink(0).
 				Children(func() {
@@ -212,9 +246,26 @@ func (p *Page) renderSidebar(c *ui.Context, pal theme.Palette, snap pageSnapshot
 						Bold().
 						TextColor(pal.Muted).
 						NoWrap()
-					ui.Spacer(c)
 					if snap.LoadingMeetings {
 						theme.LiveSpinner(c, pal, 12)
+					}
+					ui.Spacer(c)
+					sortLabel := "按日期"
+					nextSort := SortByDuration
+					switch p.sortBy {
+					case SortByDuration:
+						sortLabel = "按时长"
+						nextSort = SortByTitle
+					case SortByTitle:
+						sortLabel = "按标题"
+						nextSort = SortByDate
+					}
+					sortBtn := segmentedChip(c, pal, "meetings-sort-cycle", sortLabel, p.sortBy != SortByDate).
+						Height(21).
+						Padding(0, 6).
+						Tooltip("点击切换排序方式：按日期 / 按时长 / 按标题")
+					if sortBtn.Clicked() {
+						p.sortBy = nextSort
 					}
 				})
 
@@ -263,23 +314,43 @@ func (p *Page) filteredMeetings(list []api.MeetingRecord, recStatus api.NativeRe
 			continue
 		}
 		if q != "" {
-			hay := strings.ToLower(rec.Title + " " + rec.Summary + " " + rec.Transcript + " " + strings.Join(rec.Participants, " "))
-			if !strings.Contains(hay, q) {
+			var b strings.Builder
+			b.WriteString(rec.Title)
+			b.WriteByte(' ')
+			b.WriteString(rec.Summary)
+			b.WriteByte(' ')
+			b.WriteString(rec.Transcript)
+			b.WriteByte(' ')
+			b.WriteString(rec.Workspace)
+			b.WriteByte(' ')
+			b.WriteString(rec.ProjectKey)
+			b.WriteByte(' ')
+			b.WriteString(strings.Join(rec.Participants, " "))
+			for _, seg := range rec.Segments {
+				b.WriteByte(' ')
+				b.WriteString(seg.Speaker)
+				b.WriteByte(' ')
+				b.WriteString(seg.Text)
+			}
+			if !strings.Contains(strings.ToLower(b.String()), q) {
 				continue
 			}
 		}
 		out = append(out, rec)
 	}
+	sortMeetingRecords(out, p.sortBy)
 	return out
 }
 
 func (p *Page) renderMeetingListRow(c *ui.Context, pal theme.Palette, rec api.MeetingRecord, recStatus api.NativeRecordingStatus) {
 	selected := p.selectedMeetingID == rec.ID
 	confirming := p.confirmDeleteID == rec.ID
+	renaming := p.renamingMeetingID == rec.ID
 	st := meetingStatus(rec, recStatus)
 	speakers := uniqueSpeakerCount(rec)
 	openActs := openActionCount(rec)
 	durText := formatShortDuration(rec.DurationSeconds)
+	hasAudio := len(audioAttachmentsOf(rec)) > 0
 
 	bg := pal.CardBg
 	border := pal.Border
@@ -308,8 +379,31 @@ func (p *Page) renderMeetingListRow(c *ui.Context, pal theme.Palette, rec api.Me
 	}
 
 	card.Children(func() {
-		// Top line: status dot + clickable title + delete icon
-		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+		if renaming {
+			ui.Column(c.Key("meeting-rename-row-"+rec.ID)).FillWidth().Gap(5).Children(func() {
+				ui.TextInput(c.Key("meeting-rename-input-"+rec.ID), &p.renameMeetingDraft).
+					Placeholder("输入新会议标题…").
+					FontSize(12).
+					Height(28).
+					FillWidth()
+				ui.Row(c).FillWidth().Gap(5).Justify(ui.End).Children(func() {
+					saveRen := primaryAccentButton(c, pal, "meeting-rename-ok-"+rec.ID, "check", "保存标题", strings.TrimSpace(p.renameMeetingDraft) == "").Height(24).Padding(0, 8)
+					if strings.TrimSpace(p.renameMeetingDraft) != "" && saveRen.Clicked() {
+						nextTitle := strings.TrimSpace(p.renameMeetingDraft)
+						p.renamingMeetingID = ""
+						p.renameMeetingAsync(rec, nextTitle)
+					}
+					cancelRen := smallGhostButton(c, pal, "meeting-rename-cancel-"+rec.ID, "", "取消").Height(24).Padding(0, 8)
+					if cancelRen.Clicked() {
+						p.renamingMeetingID = ""
+					}
+				})
+			})
+			return
+		}
+
+		// Top line: status dot + clickable title + quick rename & delete icons
+		ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
 			theme.StatusDot(c, dotCol, 7)
 
 			title := strings.TrimSpace(rec.Title)
@@ -334,6 +428,27 @@ func (p *Page) renderMeetingListRow(c *ui.Context, pal theme.Palette, rec api.Me
 				p.selectMeeting(rec)
 			}
 
+			renBtn := ui.Box(c.Key("meeting-ren-trigger-"+rec.ID)).
+				Size(22, 22).
+				Radius(5).
+				Center().
+				Cursor(ui.CursorPointer).
+				Label("重命名会议 " + title).
+				Tooltip("重命名会议")
+			if renBtn.Hovered() {
+				renBtn.Background(pal.WellBg)
+			}
+			renBtn.Children(func() {
+				if svg := theme.Icon("edit"); svg != nil {
+					ui.Icon(c, svg).FontSize(11.5).TextColor(pal.Muted)
+				}
+			})
+			if renBtn.Clicked() {
+				p.renamingMeetingID = rec.ID
+				p.renameMeetingDraft = title
+				p.confirmDeleteID = ""
+			}
+
 			delBtn := ui.Box(c.Key("meeting-del-trigger-"+rec.ID)).
 				Size(22, 22).
 				Radius(5).
@@ -354,14 +469,15 @@ func (p *Page) renderMeetingListRow(c *ui.Context, pal theme.Palette, rec api.Me
 					p.confirmDeleteID = ""
 				} else {
 					p.confirmDeleteID = rec.ID
+					p.renamingMeetingID = ""
 				}
 			}
 		})
 
-		// Metadata line: date · duration · speakers · action items badge
+		// Metadata line: date · duration · speakers · audio badge · action items badge
 		metaHit := ui.Row(c.Key("meeting-meta-"+rec.ID)).
 			FillWidth().
-			Gap(6).
+			Gap(5).
 			AlignItems(ui.Center).
 			Wrap().
 			Cursor(ui.CursorPointer)
@@ -378,6 +494,11 @@ func (p *Page) renderMeetingListRow(c *ui.Context, pal theme.Palette, rec api.Me
 			}
 			if len(parts) > 0 {
 				ui.Text(c, strings.Join(parts, " · ")).FontSize(11).TextColor(pal.Muted).NoWrap()
+			}
+			if hasAudio {
+				if svg := theme.Icon("mic"); svg != nil {
+					ui.Icon(c, svg).FontSize(10.5).TextColor(pal.Orange)
+				}
 			}
 			ui.Spacer(c)
 			if openActs > 0 {
@@ -411,6 +532,41 @@ func (p *Page) renderMeetingListRow(c *ui.Context, pal theme.Palette, rec api.Me
 				})
 		}
 	})
+}
+
+func (p *Page) renameMeetingAsync(rec api.MeetingRecord, newTitle string) {
+	updated := cloneMeetingRecord(rec)
+	updated.Title = newTitle
+	if p.selectedMeetingID == rec.ID {
+		p.editTitle = newTitle
+	}
+	if p.client == nil {
+		p.mu.Lock()
+		p.upsertMeetingLocked(updated)
+		p.mu.Unlock()
+		p.pushToast("已重命名会议为「"+newTitle+"」", state.ToastSuccess)
+		p.invalidate()
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		saved, err := p.client.SaveMeeting(ctx, updated)
+		if err != nil {
+			p.mu.Lock()
+			p.lastError = "重命名会议失败：" + err.Error()
+			p.mu.Unlock()
+			p.pushToast("重命名失败："+err.Error(), state.ToastError)
+			p.invalidate()
+			return
+		}
+		p.mu.Lock()
+		p.upsertMeetingLocked(saved)
+		p.pendingSyncSelected = true
+		p.mu.Unlock()
+		p.pushToast("已重命名会议为「"+saved.Title+"」", state.ToastSuccess)
+		p.invalidate()
+	}()
 }
 
 func (p *Page) deleteMeetingAsync(id string) {

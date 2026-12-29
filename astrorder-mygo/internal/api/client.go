@@ -1331,56 +1331,12 @@ func (c *Client) GetNoosphereGlance(ctx context.Context, realmID string) (Noosph
 	}, nil
 }
 
-// LookupNoosphereChatSession finds the best live Astrorder chat session bound to a Noosphere realm
-// (or the primary Noosphere session when realmID is empty).
+// LookupNoosphereChatSession finds the authoritative Astrorder chat session bound to a Noosphere
+// realm (or the latest active Noosphere session when realmID is empty) using GET /api/v1/concierge/state
+// and managed realm workspaces (never consulting overview.live_sessions coding project signals).
 func (c *Client) LookupNoosphereChatSession(ctx context.Context, sessions []Session, realmID string) (*Session, error) {
-	ov, err := c.GetNoosphereOverview(ctx, realmID)
-	if err != nil {
-		return nil, err
-	}
-	byKey := make(map[string]Session, len(sessions))
-	for _, s := range sessions {
-		byKey[s.Key()] = s
-	}
-	// 1. Direct LiveSessions link from Noosphere overview.
-	for _, link := range ov.LiveSessions {
-		if realmID != "" && link.RealmID != "" && link.RealmID != realmID {
-			continue
-		}
-		if s, ok := byKey[ScopeKey(link.AgentID, link.SessionID)]; ok {
-			cp := s
-			return &cp, nil
-		}
-	}
-	// 2. Match managed workspace of the target realm (or any realm).
-	norm := func(p string) string {
-		p = strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(p), `\`, "/"), "/")
-		return strings.ToLower(p)
-	}
-	realmWorkspaces := map[string]bool{}
-	for _, r := range ov.Realms {
-		if realmID != "" && r.ID != realmID && !strings.EqualFold(r.Slug, realmID) {
-			continue
-		}
-		if ws := norm(r.ManagedWorkspace); ws != "" {
-			realmWorkspaces[ws] = true
-		}
-	}
-	var best *Session
-	for i := range sessions {
-		s := &sessions[i]
-		if s.Archived {
-			continue
-		}
-		ws := norm(s.Workspace)
-		if ws != "" && realmWorkspaces[ws] {
-			if best == nil || s.UpdatedAt > best.UpdatedAt {
-				cp := *s
-				best = &cp
-			}
-		}
-	}
-	return best, nil
+	found, _, _, err := c.LookupNoosphereChatSessionWithState(ctx, sessions, realmID)
+	return found, err
 }
 
 // QuickConfirmDetectResponse matches POST /api/v1/services/jev/quick-confirm.

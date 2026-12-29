@@ -47,35 +47,60 @@ const (
 	ToastError   ToastKind = "error"
 )
 
+// ToastWindow scopes floating toasts to their owning native window ("main" or "settings").
+type ToastWindow = string
+
 // ToastWindowMain and ToastWindowSettings scope floating toasts to their owning native window
 // so an action in the standalone Settings window never pops a duplicate toast in the Main window.
 const (
-	ToastWindowMain     = "main"
-	ToastWindowSettings = "settings"
+	ToastWindowMain     ToastWindow = "main"
+	ToastWindowSettings ToastWindow = "settings"
 )
+
+// ToastTarget identifies an optional click-to-navigate destination for a floating toast.
+type ToastTarget struct {
+	AgentID   string
+	SessionID string
+	Route     Route
+	SubTab    string
+	GroupID   string
+}
+
+// Navigable reports whether the target identifies a concrete session, group, or workbench route.
+func (t ToastTarget) Navigable() bool {
+	return (strings.TrimSpace(t.AgentID) != "" && strings.TrimSpace(t.SessionID) != "") ||
+		strings.TrimSpace(t.GroupID) != "" ||
+		t.Route != ""
+}
 
 // Toast is a floating, auto-expiring notification overlay (zero layout shift).
 type Toast struct {
-	ID        string
-	Window    string
-	Message   string
-	Kind      ToastKind
-	CreatedAt time.Time
-	ExpiresAt time.Time
+	ID              string
+	Window          string
+	Message         string
+	Kind            ToastKind
+	CreatedAt       time.Time
+	ExpiresAt       time.Time
+	Paused          bool
+	PausedRemaining time.Duration
+	Target          ToastTarget
 }
 
 // ProcessStep represents a single step in an assistant turn's live execution timeline
 // (derived from thinking/tool messages and live Task events).
 type ProcessStep struct {
-	ID          string
-	Kind        string // thinking | tool | subagent | background | todo
-	Title       string
-	Status      string // running | completed | failed | waiting_approval | pending
-	Detail      string
-	Command     string
-	ToolName    string
-	StartedAt   string
-	CompletedAt string
+	ID            string
+	Kind          string // thinking | tool | subagent | background | todo
+	Title         string
+	Status        string // running | completed | failed | waiting_approval | pending
+	Detail        string
+	Command       string
+	ToolName      string
+	ToolPayload   map[string]any
+	ImagePath     string
+	ImageQuestion string
+	StartedAt     string
+	CompletedAt   string
 }
 
 // ComposerAttachment holds a staged attachment in the chat composer.
@@ -156,15 +181,32 @@ type LightboxState struct {
 	PanY   float32
 }
 
+// NoospherePriorSegment preserves one previous Noosphere conversation's archived
+// transcript so opening "+ 新对话" inside 识海会话页 keeps prior turns visible
+// in-page above a crisp hairline divider instead of showing an empty screen.
+type NoospherePriorSegment struct {
+	RealmID    string
+	SessionKey string
+	SessionID  string
+	AgentID    string
+	AgentKind  string
+	AgentName  string
+	Title      string
+	UpdatedAt  string
+	Messages   []api.Message
+}
+
 // NoosphereState holds Noosphere glance & active view state.
 type NoosphereState struct {
 	ActiveView        string // chat | overview | constellation | codex
 	ActiveRealmID     string
 	Glance            api.NoosphereGlance
 	Overview          *api.NoosphereOverview
-	ChatHomeActive    bool // true when viewing 识海对话页 inside RouteChat (clicked 会话 while in a session)
-	ChatHomeSelfInbox bool // true when 识海消息 tab is active inside 识海对话页
-	ConciergeBound    bool // hydrated from GET /api/v1/concierge/state (bound_mode)
+	Concierge         *api.ConciergeLiveState            // hydrated from GET /api/v1/concierge/state & concierge.state WS events
+	ChatHomeActive    bool                               // true when viewing 识海对话页 inside RouteChat (clicked 会话 while in a session)
+	ChatHomeSelfInbox bool                               // true when 识海消息 tab is active inside 识海对话页
+	ConciergeBound    bool                               // hydrated from GET /api/v1/concierge/state (bound_mode)
+	ArchivedHistory   map[string][]NoospherePriorSegment // keyed by realmID ("" for 全部); oldest -> newest
 }
 
 // State is the complete reactive workbench state owned by Store.
@@ -184,20 +226,25 @@ type State struct {
 	ProjectAppearances      map[string]api.ProjectAppearance
 	Bots                    []api.BotSummary
 	SelectedBotID           string
+	BotGroups               map[string]api.BotGroup
+	BotGroupCoordination    map[string]string
+	SelectedBotGroupID      string
 	OfficeProjectKeys       map[string]bool
 	OfficeProjectWorkspaces map[string]bool
 	Sessions                map[string]api.Session // keyed by api.ScopeKey(agentID, sessionID)
-	SessionPins        map[string]bool
-	ReadMarkers        map[string]api.SessionReadMarker
-	UnreadSessions     map[string]bool
-	ActiveSessionKey   string
+	SessionPins         map[string]bool
+	ReadMarkers         map[string]api.SessionReadMarker
+	LatestNotifications map[string]api.EventNotification
+	UnreadSessions      map[string]bool
+	ActiveSessionKey    string
 
 	// Transcript & live execution state (all keyed by session scope key)
-	Messages            map[string][]api.Message
-	MessageNextCursor   map[string]string
-	MessagesLoading     map[string]bool
-	MessagesLoaded      map[string]bool
-	StreamingMessageIDs map[string]map[string]bool
+	Messages             map[string][]api.Message
+	MessageNextCursor    map[string]string
+	MessagesLoading      map[string]bool
+	MessagesLoaded       map[string]bool
+	SessionLastMessageAt map[string]string
+	StreamingMessageIDs  map[string]map[string]bool
 	ProcessSteps        map[string][]ProcessStep
 	Commands            map[string][]api.Command
 	Tasks               map[string][]api.Task
@@ -220,9 +267,10 @@ type State struct {
 	CollabStageCollapsed bool
 	Live2DSkins          map[string]string
 	Live2DPaused         bool
-	Drafts               *DraftShelfManager
+	Drafts            *DraftShelfManager
 	Picker            *PickerState
 	Sidecar           SidecarState
+	SidecarBySession  map[string]SidecarState
 	Lightbox          LightboxState
 	Noosphere         NoosphereState
 	PendingInboxCount int
@@ -237,6 +285,7 @@ type State struct {
 	seenEventSet   map[string]struct{}
 	messageCatchUp map[string]map[string]string
 	messageLRU     []string
+	sidecarScope   string
 }
 
 const maxInMemoryMessageSessions = 16
@@ -316,6 +365,8 @@ func NewStore() *Store {
 		nowFunc:   time.Now,
 		state: State{
 			Agents:                  make(map[string]api.Agent),
+			BotGroups:               make(map[string]api.BotGroup),
+			BotGroupCoordination:    make(map[string]string),
 			PinnedProjects:          make(map[string]bool),
 			ProjectAppearances:      make(map[string]api.ProjectAppearance),
 			OfficeProjectKeys:       make(map[string]bool),
@@ -323,12 +374,14 @@ func NewStore() *Store {
 			Sessions:                make(map[string]api.Session),
 			SessionPins:         make(map[string]bool),
 			ReadMarkers:         make(map[string]api.SessionReadMarker),
+			LatestNotifications: make(map[string]api.EventNotification),
 			UnreadSessions:      make(map[string]bool),
-			Messages:            make(map[string][]api.Message),
-			MessageNextCursor:   make(map[string]string),
-			MessagesLoading:     make(map[string]bool),
-			MessagesLoaded:      make(map[string]bool),
-			StreamingMessageIDs: make(map[string]map[string]bool),
+			Messages:             make(map[string][]api.Message),
+			MessageNextCursor:    make(map[string]string),
+			MessagesLoading:      make(map[string]bool),
+			MessagesLoaded:       make(map[string]bool),
+			SessionLastMessageAt: make(map[string]string),
+			StreamingMessageIDs:  make(map[string]map[string]bool),
 			ProcessSteps:        make(map[string][]ProcessStep),
 			Commands:            make(map[string][]api.Command),
 			Tasks:               make(map[string][]api.Task),
@@ -351,16 +404,19 @@ func NewStore() *Store {
 				Tab:   SidecarWelcome,
 				Width: theme.SidecarDefaultWidth,
 			},
+			SidecarBySession: make(map[string]SidecarState),
 			Lightbox: LightboxState{
 				Zoom: 1.0,
 			},
 			Noosphere: NoosphereState{
-				ActiveView: "chat",
+				ActiveView:      "chat",
+				ArchivedHistory: make(map[string][]NoospherePriorSegment),
 			},
 			ActiveRoute:    RouteChat,
 			EnabledPlugins: make(map[string]bool),
 			seenEventSet:   make(map[string]struct{}),
 			messageCatchUp: make(map[string]map[string]string),
+			sidecarScope:   sidecarHomeScopeKey,
 		},
 	}
 }
@@ -418,16 +474,24 @@ func (s *Store) Read(fn func(st *State)) {
 }
 
 // Update executes fn under an exclusive write lock, automatically syncs session-scoped
-// composer drafts, increments Version, and notifies subscribers.
+// composer drafts and per-session Sidecar state, increments Version, and notifies subscribers.
 func (s *Store) Update(fn func(st *State)) {
 	s.mu.Lock()
 	prevKey := s.state.ActiveSessionKey
+	prevSidecarScope := s.state.sidecarScope
+	if prevSidecarScope == "" {
+		prevSidecarScope = sidecarScopeKeyFor(prevKey)
+	}
+	prevSidecar := s.state.Sidecar
 	prevInput := s.state.Composer.Input
 	prevAttSig := composerAttachmentsSignature(s.state.Composer.Attachments)
 
 	fn(&s.state)
 
 	newKey := s.state.ActiveSessionKey
+	sidecarMutated := sidecarStateHeaderChanged(prevSidecar, s.state.Sidecar)
+	syncSidecarSessionLocked(&s.state, prevSidecarScope, prevSidecar, sidecarMutated)
+
 	curInput := s.state.Composer.Input
 	curAttSig := composerAttachmentsSignature(s.state.Composer.Attachments)
 	composerMutated := curInput != prevInput || curAttSig != prevAttSig
@@ -568,6 +632,22 @@ func (s *Store) SetActiveSession(agentID, sessionID string) {
 		st.Noosphere.ChatHomeActive = false
 		st.Noosphere.ChatHomeSelfInbox = false
 		delete(st.UnreadSessions, key)
+		if validKey {
+			if n, ok := st.LatestNotifications[key]; ok {
+				if st.ReadMarkers == nil {
+					st.ReadMarkers = make(map[string]api.SessionReadMarker)
+				}
+				cur := st.Cursor
+				if n.Cursor > cur {
+					cur = n.Cursor
+				}
+				nKey := strings.TrimSpace(n.Key)
+				if nKey == "" {
+					nKey = key
+				}
+				st.ReadMarkers[key] = api.SessionReadMarker{NoticeKey: nKey, Cursor: cur}
+			}
+		}
 		if sess, ok := st.Sessions[key]; ok {
 			if sess.SelectedModelProvider != "" {
 				st.Composer.SelectedProvider = sess.SelectedModelProvider
@@ -620,6 +700,12 @@ func (s *Store) SetMessages(agentID, sessionID string, msgs []api.Message, nextC
 			st.MessagesLoaded = make(map[string]bool)
 		}
 		st.MessagesLoaded[key] = true
+		if latestAt, ok := latestMessageTime(cp); ok {
+			if st.SessionLastMessageAt == nil {
+				st.SessionLastMessageAt = make(map[string]string)
+			}
+			st.SessionLastMessageAt[key] = latestAt
+		}
 		st.ProcessSteps[key] = deriveProcessSteps(cp, st.Tasks[key])
 		for _, m := range cp {
 			if m.Role == "user" && !strings.HasPrefix(m.ID, "optimistic-") {
@@ -787,11 +873,8 @@ func filterSessionsLocked(st *State, now time.Time) []api.Session {
 				continue
 			}
 		case Filter24h:
-			ts, err := time.Parse(time.RFC3339, sess.UpdatedAt)
-			if err != nil {
-				ts, err = time.Parse(time.RFC3339Nano, sess.UpdatedAt)
-			}
-			if err != nil || ts.Before(cutoff24h) {
+			ts, ok := ParseSessionTime(st.SessionActivityTime(sess))
+			if !ok || ts.Before(cutoff24h) {
 				continue
 			}
 		}
@@ -809,12 +892,99 @@ func filterSessionsLocked(st *State, now time.Time) []api.Session {
 		if pi != pj {
 			return pi
 		}
-		if out[i].UpdatedAt != out[j].UpdatedAt {
-			return out[i].UpdatedAt > out[j].UpdatedAt
+		if cmp := CompareSessionTime(st.SessionActivityTime(out[i]), st.SessionActivityTime(out[j])); cmp != 0 {
+			return cmp > 0
 		}
 		return out[i].ID < out[j].ID
 	})
 	return out
+}
+
+const canonicalSessionTimeLayout = "2006-01-02T15:04:05.000Z"
+
+// ParseSessionTime parses an RFC3339 or SQLite session/message timestamp into UTC.
+// Returns (zero, false) for empty, unparseable, or epoch-placeholder (year <= 1970) values.
+func ParseSessionTime(raw string) (time.Time, bool) {
+	ts, ok := parseEventTime(raw)
+	if !ok || ts.Year() <= 1970 {
+		return time.Time{}, false
+	}
+	return ts.UTC(), true
+}
+
+func formatCanonicalSessionTime(ts time.Time) string {
+	return ts.UTC().Format(canonicalSessionTimeLayout)
+}
+
+func latestMessageTime(msgs []api.Message) (string, bool) {
+	var latest time.Time
+	for _, m := range msgs {
+		for _, cand := range []string{m.CompletedAt, m.CreatedAt} {
+			if ts, ok := ParseSessionTime(cand); ok && ts.After(latest) {
+				latest = ts
+			}
+		}
+	}
+	if latest.IsZero() {
+		return "", false
+	}
+	return formatCanonicalSessionTime(latest), true
+}
+
+// CompareSessionTime compares two session timestamps chronologically (-1 if a < b, 0 if equal, +1 if a > b).
+func CompareSessionTime(a, b string) int {
+	a = strings.TrimSpace(a)
+	b = strings.TrimSpace(b)
+	if a == b {
+		return 0
+	}
+	ta, okA := ParseSessionTime(a)
+	tb, okB := ParseSessionTime(b)
+	switch {
+	case okA && okB:
+		if ta.Before(tb) {
+			return -1
+		}
+		if ta.After(tb) {
+			return 1
+		}
+		return 0
+	case okA:
+		return 1
+	case okB:
+		return -1
+	default:
+		if a < b {
+			return -1
+		}
+		return 1
+	}
+}
+
+// SessionActivityTime returns the canonical timestamp to display and sort by for sess:
+//   - Prefers the session's latest real message timestamp (st.SessionLastMessageAt[key]) when known.
+//   - While the session is actively running or waiting_approval, uses the newer of latest message
+//     time and sess.UpdatedAt so live turns surface immediately.
+//   - Falls back cleanly to sess.UpdatedAt, then sess.CreatedAt, when no message timestamps exist yet.
+func (st *State) SessionActivityTime(sess api.Session) string {
+	key := sess.Key()
+	msgAt := ""
+	if st != nil && st.SessionLastMessageAt != nil && key != "" {
+		msgAt = strings.TrimSpace(st.SessionLastMessageAt[key])
+	}
+	fallback := strings.TrimSpace(sess.UpdatedAt)
+	if fallback == "" {
+		fallback = strings.TrimSpace(sess.CreatedAt)
+	}
+	if msgAt == "" {
+		return fallback
+	}
+	if sess.Status == "running" || sess.Status == "waiting_approval" {
+		if CompareSessionTime(fallback, msgAt) > 0 {
+			return fallback
+		}
+	}
+	return msgAt
 }
 
 // SetIntegrations replaces the cached external sidebar integrations list,
@@ -830,6 +1000,76 @@ func (s *Store) SetIntegrations(items []api.IntegrationItem) {
 	})
 }
 
+// BotGroupHasActiveTask reports whether a BotGroup currently has an active speaker or running member task
+// (matching frontend/src/domain/groupActivity.ts and collab.Page.HasActiveGroupTask).
+func BotGroupHasActiveTask(g api.BotGroup) bool {
+	if g.ActiveSpeaker != nil && strings.TrimSpace(*g.ActiveSpeaker) != "" {
+		return true
+	}
+	for _, sp := range g.ActiveSpeakers {
+		if strings.TrimSpace(sp) != "" {
+			return true
+		}
+	}
+	for _, ms := range g.MemberStates {
+		st := strings.ToLower(strings.TrimSpace(ms.Status))
+		if st == "running" || st == "deciding" || st == "thinking" || st == "waiting_approval" {
+			return true
+		}
+	}
+	return false
+}
+
+// BotGroupIsActive reports whether g is actively running or deciding according to either
+// its BotGroup fields or live bot_group.upsert coordination status tracked in st.
+func BotGroupIsActive(st *State, g api.BotGroup) bool {
+	if BotGroupHasActiveTask(g) {
+		return true
+	}
+	if st != nil && st.BotGroupCoordination != nil {
+		coord := strings.ToLower(strings.TrimSpace(st.BotGroupCoordination[g.ID]))
+		if coord == "running" || coord == "deciding" {
+			return true
+		}
+	}
+	return false
+}
+
+func recomputeGroupsBusyLocked(st *State) {
+	if st == nil {
+		return
+	}
+	busy := false
+	for _, g := range st.BotGroups {
+		if BotGroupIsActive(st, g) {
+			busy = true
+			break
+		}
+	}
+	st.GroupsBusy = busy
+}
+
+// SetBotGroups replaces the cached BotGroups map from GET /api/v1/bot-groups and syncs GroupsBusy.
+func (s *Store) SetBotGroups(groups []api.BotGroup) {
+	s.Update(func(st *State) {
+		next := make(map[string]api.BotGroup, len(groups))
+		for _, g := range groups {
+			if strings.TrimSpace(g.ID) != "" {
+				next[g.ID] = g
+			}
+		}
+		st.BotGroups = next
+		if st.BotGroupCoordination != nil {
+			for id := range st.BotGroupCoordination {
+				if _, ok := next[id]; !ok {
+					delete(st.BotGroupCoordination, id)
+				}
+			}
+		}
+		recomputeGroupsBusyLocked(st)
+	})
+}
+
 // --- Floating Toast Queue (auto-expiring, zero layout shift) ---
 
 // PushToast enqueues a floating toast message with auto-expiry (defaults to 3s).
@@ -841,11 +1081,17 @@ func (s *Store) PushToast(message string, kind ToastKind, ttl time.Duration) str
 // PushWindowToast adds an auto-expiring floating toast scoped to windowID ("main" or "settings"),
 // deduplicating identical active messages in the same window so rapid or dual calls never stack.
 func (s *Store) PushWindowToast(windowID, message string, kind ToastKind, ttl time.Duration) string {
+	return s.PushWindowNavToast(windowID, message, kind, ttl, ToastTarget{})
+}
+
+// PushWindowNavToast adds an auto-expiring floating toast scoped to win ("main" or "settings")
+// with an optional click-to-navigate ToastTarget.
+func (s *Store) PushWindowNavToast(win ToastWindow, message string, kind ToastKind, ttl time.Duration, target ToastTarget) string {
 	message = strings.TrimSpace(message)
 	if message == "" {
 		return ""
 	}
-	windowID = NormalizeToastWindow(windowID)
+	windowID := NormalizeToastWindow(win)
 	if kind == "" {
 		kind = ToastInfo
 	}
@@ -860,6 +1106,9 @@ func (s *Store) PushWindowToast(windowID, message string, kind ToastKind, ttl ti
 				st.Toasts[i].Kind = kind
 				st.Toasts[i].CreatedAt = now
 				st.Toasts[i].ExpiresAt = now.Add(ttl)
+				st.Toasts[i].Paused = false
+				st.Toasts[i].PausedRemaining = 0
+				st.Toasts[i].Target = target
 				id = st.Toasts[i].ID
 				return
 			}
@@ -872,12 +1121,79 @@ func (s *Store) PushWindowToast(windowID, message string, kind ToastKind, ttl ti
 			Kind:      kind,
 			CreatedAt: now,
 			ExpiresAt: now.Add(ttl),
+			Target:    target,
 		})
 		if len(st.Toasts) > 8 {
 			st.Toasts = st.Toasts[len(st.Toasts)-8:]
 		}
 	})
 	return id
+}
+
+// PauseWindowToasts freezes auto-expiry for all unpaused toasts scoped to win, storing each
+// toast's remaining TTL relative to now. Returns how many toasts transitioned to paused.
+func (s *Store) PauseWindowToasts(win ToastWindow, now time.Time) int {
+	if now.IsZero() {
+		now = s.nowFunc()
+	}
+	want := NormalizeToastWindow(win)
+	changed := 0
+	s.mu.Lock()
+	for i := range s.state.Toasts {
+		t := &s.state.Toasts[i]
+		if NormalizeToastWindow(t.Window) != want || t.Paused || t.ExpiresAt.IsZero() {
+			continue
+		}
+		rem := t.ExpiresAt.Sub(now)
+		if rem < 0 {
+			rem = 0
+		}
+		t.Paused = true
+		t.PausedRemaining = rem
+		changed++
+	}
+	if changed > 0 {
+		cbs := s.notifyLocked()
+		s.mu.Unlock()
+		fireListeners(cbs)
+		return changed
+	}
+	s.mu.Unlock()
+	return 0
+}
+
+// ResumeWindowToasts resumes auto-expiry for all paused toasts scoped to win, guaranteeing at least
+// minRemaining duration from now (e.g. 1500ms grace period after hover/expand ends).
+// Returns how many toasts transitioned back to active countdown.
+func (s *Store) ResumeWindowToasts(win ToastWindow, now time.Time, minRemaining time.Duration) int {
+	if now.IsZero() {
+		now = s.nowFunc()
+	}
+	want := NormalizeToastWindow(win)
+	changed := 0
+	s.mu.Lock()
+	for i := range s.state.Toasts {
+		t := &s.state.Toasts[i]
+		if NormalizeToastWindow(t.Window) != want || !t.Paused {
+			continue
+		}
+		rem := t.PausedRemaining
+		if rem < minRemaining {
+			rem = minRemaining
+		}
+		t.Paused = false
+		t.PausedRemaining = 0
+		t.ExpiresAt = now.Add(rem)
+		changed++
+	}
+	if changed > 0 {
+		cbs := s.notifyLocked()
+		s.mu.Unlock()
+		fireListeners(cbs)
+		return changed
+	}
+	s.mu.Unlock()
+	return 0
 }
 
 // NormalizeToastWindow maps empty window tags to ToastWindowMain.
@@ -914,7 +1230,7 @@ func (s *Store) DismissToast(id string) {
 	})
 }
 
-// PruneExpiredToasts removes all toasts whose ExpiresAt <= now. Returns how many were removed.
+// PruneExpiredToasts removes all unpaused toasts whose ExpiresAt <= now. Returns how many were removed.
 func (s *Store) PruneExpiredToasts(now time.Time) int {
 	if now.IsZero() {
 		now = s.nowFunc()
@@ -924,7 +1240,7 @@ func (s *Store) PruneExpiredToasts(now time.Time) int {
 	if len(s.state.Toasts) > 0 {
 		next := make([]Toast, 0, len(s.state.Toasts))
 		for _, t := range s.state.Toasts {
-			if !t.ExpiresAt.IsZero() && !now.Before(t.ExpiresAt) {
+			if !t.Paused && !t.ExpiresAt.IsZero() && !now.Before(t.ExpiresAt) {
 				removed++
 				continue
 			}
@@ -986,6 +1302,280 @@ func (s *Store) ShowSidecarWelcome() {
 		st.Sidecar.Tab = SidecarWelcome
 		st.Sidecar.Error = ""
 	})
+}
+
+// CloseSidecar collapses the active session's right Sidecar panel while preserving
+// its open tabs and selections for when the panel is reopened in that session.
+func (s *Store) CloseSidecar() {
+	s.Update(func(st *State) {
+		st.Sidecar.Open = false
+	})
+}
+
+// SetSidecarTab selects a tab in the active session's Sidecar without changing Open
+// (appending non-welcome tabs into OpenTabs if not already present).
+func (s *Store) SetSidecarTab(tab SidecarTab) {
+	s.Update(func(st *State) {
+		if tab != SidecarWelcome {
+			st.Sidecar.OpenTabs = ensureSidecarTab(st.Sidecar.OpenTabs, tab)
+		}
+		st.Sidecar.Tab = tab
+		st.Sidecar.Error = ""
+	})
+}
+
+// SidecarForSession returns a detached copy of the Sidecar state scoped to sessionKey
+// (pass "" to inspect the empty/home scope).
+func (s *Store) SidecarForSession(sessionKey string) (SidecarState, bool) {
+	if s == nil {
+		return SidecarState{}, false
+	}
+	scope := sidecarScopeKeyFor(sessionKey)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if sidecarScopeKeyFor(s.state.ActiveSessionKey) == scope {
+		return cloneSidecarState(s.state.Sidecar), true
+	}
+	saved, ok := s.state.SidecarBySession[scope]
+	if !ok {
+		return SidecarState{}, false
+	}
+	return cloneSidecarState(saved), true
+}
+
+const sidecarHomeScopeKey = "__home__"
+
+func sidecarScopeKeyFor(activeSessionKey string) string {
+	k := strings.TrimSpace(activeSessionKey)
+	if k == "" || k == "::" {
+		return sidecarHomeScopeKey
+	}
+	return k
+}
+
+func effectiveSidecarWidth(w float32) float32 {
+	if w <= 0 {
+		return theme.SidecarDefaultWidth
+	}
+	return w
+}
+
+func cloneFileTreeEntriesState(items []api.FileTreeEntry) []api.FileTreeEntry {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]api.FileTreeEntry, len(items))
+	for i, it := range items {
+		out[i] = it
+		if it.Children != nil {
+			cp := cloneFileTreeEntriesState(*it.Children)
+			out[i].Children = &cp
+		}
+	}
+	return out
+}
+
+func cloneSidecarState(sc SidecarState) SidecarState {
+	cp := sc
+	if len(sc.OpenTabs) > 0 {
+		cp.OpenTabs = append([]SidecarTab(nil), sc.OpenTabs...)
+	} else {
+		cp.OpenTabs = nil
+	}
+	if sc.FileTree.Parent != nil {
+		p := *sc.FileTree.Parent
+		cp.FileTree.Parent = &p
+	}
+	if len(sc.FileTree.Drives) > 0 {
+		cp.FileTree.Drives = append([]string(nil), sc.FileTree.Drives...)
+	} else {
+		cp.FileTree.Drives = nil
+	}
+	cp.FileTree.Items = cloneFileTreeEntriesState(sc.FileTree.Items)
+	if len(sc.GitStatus.Branches) > 0 {
+		cp.GitStatus.Branches = append([]string(nil), sc.GitStatus.Branches...)
+	} else {
+		cp.GitStatus.Branches = nil
+	}
+	if len(sc.GitStatus.Files) > 0 {
+		cp.GitStatus.Files = append([]api.GitFile(nil), sc.GitStatus.Files...)
+	} else {
+		cp.GitStatus.Files = nil
+	}
+	if len(sc.Worktrees) > 0 {
+		cp.Worktrees = append([]api.GitWorktreeEntry(nil), sc.Worktrees...)
+	} else {
+		cp.Worktrees = nil
+	}
+	if len(sc.Blackboard) > 0 {
+		cp.Blackboard = append([]api.BlackboardEntry(nil), sc.Blackboard...)
+	} else {
+		cp.Blackboard = nil
+	}
+	return cp
+}
+
+func sidecarHasSessionState(sc SidecarState) bool {
+	return sc.Open ||
+		sc.Tab != SidecarWelcome ||
+		len(sc.OpenTabs) > 0 ||
+		sc.SelectedFilePath != "" ||
+		sc.SelectedFileContent != "" ||
+		sc.SelectedDiffPath != "" ||
+		sc.SelectedDiff != "" ||
+		len(sc.FileTree.Items) > 0 ||
+		sc.FileTree.Root != "" ||
+		len(sc.GitStatus.Files) > 0 ||
+		sc.GitStatus.EffectiveBranch() != "" ||
+		sc.GitStatus.ChangedFiles > 0 ||
+		len(sc.Worktrees) > 0 ||
+		len(sc.Blackboard) > 0 ||
+		sc.Error != ""
+}
+
+func sidecarOpenTabsChanged(a, b []SidecarTab) bool {
+	if len(a) != len(b) {
+		return true
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return true
+		}
+	}
+	return false
+}
+
+func sidecarStateHeaderChanged(prev, cur SidecarState) bool {
+	if prev.Open != cur.Open ||
+		prev.Tab != cur.Tab ||
+		prev.Width != cur.Width ||
+		prev.SelectedFilePath != cur.SelectedFilePath ||
+		prev.SelectedFileContent != cur.SelectedFileContent ||
+		prev.SelectedDiffPath != cur.SelectedDiffPath ||
+		prev.SelectedDiff != cur.SelectedDiff ||
+		prev.Loading != cur.Loading ||
+		prev.Error != cur.Error ||
+		sidecarOpenTabsChanged(prev.OpenTabs, cur.OpenTabs) {
+		return true
+	}
+	if prev.FileTree.Root != cur.FileTree.Root ||
+		prev.FileTree.Name != cur.FileTree.Name ||
+		prev.FileTree.Truncated != cur.FileTree.Truncated ||
+		prev.FileTree.Parent != cur.FileTree.Parent ||
+		len(prev.FileTree.Items) != len(cur.FileTree.Items) ||
+		(len(prev.FileTree.Items) > 0 && &prev.FileTree.Items[0] != &cur.FileTree.Items[0]) ||
+		len(prev.FileTree.Drives) != len(cur.FileTree.Drives) ||
+		(len(prev.FileTree.Drives) > 0 && &prev.FileTree.Drives[0] != &cur.FileTree.Drives[0]) {
+		return true
+	}
+	if prev.GitStatus.Status != cur.GitStatus.Status ||
+		prev.GitStatus.Workspace != cur.GitStatus.Workspace ||
+		prev.GitStatus.CurrentBranch != cur.GitStatus.CurrentBranch ||
+		prev.GitStatus.Branch != cur.GitStatus.Branch ||
+		prev.GitStatus.Ahead != cur.GitStatus.Ahead ||
+		prev.GitStatus.Behind != cur.GitStatus.Behind ||
+		prev.GitStatus.ChangedFiles != cur.GitStatus.ChangedFiles ||
+		prev.GitStatus.Insertions != cur.GitStatus.Insertions ||
+		prev.GitStatus.Deletions != cur.GitStatus.Deletions ||
+		prev.GitStatus.StagedCount != cur.GitStatus.StagedCount ||
+		prev.GitStatus.UnstagedCount != cur.GitStatus.UnstagedCount ||
+		prev.GitStatus.UntrackedCount != cur.GitStatus.UntrackedCount ||
+		prev.GitStatus.Clean != cur.GitStatus.Clean ||
+		len(prev.GitStatus.Files) != len(cur.GitStatus.Files) ||
+		(len(prev.GitStatus.Files) > 0 && &prev.GitStatus.Files[0] != &cur.GitStatus.Files[0]) ||
+		len(prev.GitStatus.Branches) != len(cur.GitStatus.Branches) ||
+		(len(prev.GitStatus.Branches) > 0 && &prev.GitStatus.Branches[0] != &cur.GitStatus.Branches[0]) {
+		return true
+	}
+	if len(prev.Worktrees) != len(cur.Worktrees) ||
+		(len(prev.Worktrees) > 0 && &prev.Worktrees[0] != &cur.Worktrees[0]) {
+		return true
+	}
+	if len(prev.Blackboard) != len(cur.Blackboard) ||
+		(len(prev.Blackboard) > 0 && &prev.Blackboard[0] != &cur.Blackboard[0]) {
+		return true
+	}
+	return false
+}
+
+func syncSidecarWidthLocked(st *State, width float32) {
+	w := effectiveSidecarWidth(width)
+	st.Sidecar.Width = w
+	for k, saved := range st.SidecarBySession {
+		if saved.Width != w {
+			saved.Width = w
+			st.SidecarBySession[k] = saved
+		}
+	}
+}
+
+func syncSidecarSessionLocked(st *State, prevScope string, prevSidecar SidecarState, sidecarMutated bool) {
+	if prevScope == "" {
+		prevScope = sidecarHomeScopeKey
+	}
+	newScope := sidecarScopeKeyFor(st.ActiveSessionKey)
+	if st.SidecarBySession == nil {
+		st.SidecarBySession = make(map[string]SidecarState)
+	}
+
+	if newScope != prevScope {
+		if !sidecarMutated {
+			preferredWidth := effectiveSidecarWidth(prevSidecar.Width)
+			if _, existed := st.SidecarBySession[prevScope]; prevScope != sidecarHomeScopeKey || existed || sidecarHasSessionState(prevSidecar) {
+				outgoing := cloneSidecarState(prevSidecar)
+				outgoing.Width = preferredWidth
+				outgoing.Loading = false
+				st.SidecarBySession[prevScope] = outgoing
+			}
+			if saved, ok := st.SidecarBySession[newScope]; ok {
+				incoming := cloneSidecarState(saved)
+				incoming.Width = preferredWidth
+				incoming.Loading = false
+				st.Sidecar = incoming
+				st.SidecarBySession[newScope] = cloneSidecarState(incoming)
+			} else {
+				st.Sidecar = SidecarState{
+					Open:  false,
+					Tab:   SidecarWelcome,
+					Width: preferredWidth,
+				}
+			}
+		} else {
+			if _, existed := st.SidecarBySession[prevScope]; prevScope != sidecarHomeScopeKey || existed || sidecarHasSessionState(prevSidecar) {
+				outgoing := cloneSidecarState(prevSidecar)
+				outgoing.Width = effectiveSidecarWidth(outgoing.Width)
+				outgoing.Loading = false
+				st.SidecarBySession[prevScope] = outgoing
+			}
+			width := st.Sidecar.Width
+			if width <= 0 {
+				width = effectiveSidecarWidth(prevSidecar.Width)
+			}
+			st.Sidecar.Width = width
+			st.SidecarBySession[newScope] = cloneSidecarState(st.Sidecar)
+			if width != effectiveSidecarWidth(prevSidecar.Width) {
+				syncSidecarWidthLocked(st, width)
+			}
+		}
+		st.sidecarScope = newScope
+		return
+	}
+
+	st.sidecarScope = newScope
+	if !sidecarMutated {
+		return
+	}
+	width := st.Sidecar.Width
+	if width <= 0 {
+		width = effectiveSidecarWidth(prevSidecar.Width)
+	}
+	st.Sidecar.Width = width
+	if _, existed := st.SidecarBySession[newScope]; newScope != sidecarHomeScopeKey || existed || sidecarHasSessionState(st.Sidecar) {
+		st.SidecarBySession[newScope] = cloneSidecarState(st.Sidecar)
+	}
+	if width != effectiveSidecarWidth(prevSidecar.Width) {
+		syncSidecarWidthLocked(st, width)
+	}
 }
 
 // CloseSidecarTab closes a single tab from Sidecar.OpenTabs. If it was active,
@@ -1117,4 +1707,105 @@ func (s *Store) LightboxZoom(delta float32) {
 		}
 		st.Lightbox.Zoom = z
 	})
+}
+
+const maxNoospherePriorSegmentsPerRealm = 4
+
+func cloneNoospherePriorSegment(seg NoospherePriorSegment) NoospherePriorSegment {
+	cp := seg
+	if len(seg.Messages) > 0 {
+		cp.Messages = make([]api.Message, len(seg.Messages))
+		copy(cp.Messages, seg.Messages)
+	} else {
+		cp.Messages = nil
+	}
+	return cp
+}
+
+func upsertNoospherePriorSegmentLocked(st *State, scopeKey string, seg NoospherePriorSegment) {
+	if st.Noosphere.ArchivedHistory == nil {
+		st.Noosphere.ArchivedHistory = make(map[string][]NoospherePriorSegment)
+	}
+	list := st.Noosphere.ArchivedHistory[scopeKey]
+	for i := range list {
+		if list[i].SessionKey == seg.SessionKey {
+			list[i] = cloneNoospherePriorSegment(seg)
+			st.Noosphere.ArchivedHistory[scopeKey] = list
+			return
+		}
+	}
+	list = append(list, cloneNoospherePriorSegment(seg))
+	if len(list) > maxNoospherePriorSegmentsPerRealm {
+		list = append([]NoospherePriorSegment(nil), list[len(list)-maxNoospherePriorSegmentsPerRealm:]...)
+	}
+	st.Noosphere.ArchivedHistory[scopeKey] = list
+}
+
+// ArchiveNoosphereSessionHistory records a previous Noosphere conversation segment under
+// realmID (and mirrors into "" / 全部 when realmID != "") so clicking "+ 新对话" in
+// 识海会话页 preserves prior conversation turns in-page above a hairline divider.
+func (s *Store) ArchiveNoosphereSessionHistory(realmID string, seg NoospherePriorSegment) {
+	if s == nil {
+		return
+	}
+	seg.SessionKey = strings.TrimSpace(seg.SessionKey)
+	if seg.SessionKey == "" && seg.AgentID != "" && seg.SessionID != "" {
+		seg.SessionKey = api.ScopeKey(seg.AgentID, seg.SessionID)
+	}
+	if seg.SessionKey == "" || len(seg.Messages) == 0 {
+		return
+	}
+	realmID = strings.TrimSpace(realmID)
+	if seg.RealmID == "" {
+		seg.RealmID = realmID
+	}
+	s.Update(func(st *State) {
+		upsertNoospherePriorSegmentLocked(st, realmID, seg)
+		if realmID != "" {
+			upsertNoospherePriorSegmentLocked(st, "", seg)
+		}
+	})
+}
+
+// ClearNoosphereArchivedHistory clears cached archived segments for realmID (or all realms if "*").
+func (s *Store) ClearNoosphereArchivedHistory(realmID string) {
+	if s == nil {
+		return
+	}
+	s.Update(func(st *State) {
+		if st.Noosphere.ArchivedHistory == nil {
+			return
+		}
+		if realmID == "*" {
+			st.Noosphere.ArchivedHistory = make(map[string][]NoospherePriorSegment)
+			return
+		}
+		delete(st.Noosphere.ArchivedHistory, strings.TrimSpace(realmID))
+	})
+}
+
+// NoospherePriorSegments returns a defensive copy of preserved prior conversation segments
+// for the currently active Noosphere chat home realm, excluding the active session itself.
+// Returns nil when ChatHomeActive is false. Safe to call inside Store.Read.
+func NoospherePriorSegments(st *State) []NoospherePriorSegment {
+	if st == nil || !st.Noosphere.ChatHomeActive || len(st.Noosphere.ArchivedHistory) == 0 {
+		return nil
+	}
+	realmKey := strings.TrimSpace(st.Noosphere.ActiveRealmID)
+	raw := st.Noosphere.ArchivedHistory[realmKey]
+	if len(raw) == 0 {
+		return nil
+	}
+	activeKey := strings.TrimSpace(st.ActiveSessionKey)
+	out := make([]NoospherePriorSegment, 0, len(raw))
+	for _, seg := range raw {
+		if seg.SessionKey == "" || seg.SessionKey == activeKey || len(seg.Messages) == 0 {
+			continue
+		}
+		out = append(out, cloneNoospherePriorSegment(seg))
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }

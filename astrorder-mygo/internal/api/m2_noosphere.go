@@ -1,12 +1,93 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
+
+const defaultLongRPCFallbackTimeout = 120 * time.Second
+
+// doJSONLong sends a JSON request where the caller's context deadline governs the request
+// lifetime rather than the default short http.Client.Timeout (25s desktop / 30s wasm).
+// Required for long-running RPCs such as Web Sentinel browser-extension actions (30–60s)
+// and PreFlight detail refresh + LLM re-evaluation (up to ~90s).
+func (c *Client) doJSONLong(ctx context.Context, method, pathStr string, payload any, out any) error {
+	var body io.Reader
+	contentType := ""
+	if payload != nil {
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(encoded)
+		contentType = "application/json"
+	}
+
+	base, tok := c.Endpoint()
+	if base == "" && !allowRelativeBaseURL {
+		return fmt.Errorf("api: backend URL not configured")
+	}
+	target := pathStr
+	if !strings.HasPrefix(strings.ToLower(pathStr), "http://") && !strings.HasPrefix(strings.ToLower(pathStr), "https://") {
+		if !strings.HasPrefix(pathStr, "/") {
+			pathStr = "/" + pathStr
+		}
+		target = base + pathStr
+	}
+
+	reqCtx := ctx
+	var cancel context.CancelFunc
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		reqCtx, cancel = context.WithTimeout(ctx, defaultLongRPCFallbackTimeout)
+		defer cancel()
+	}
+
+	req, err := http.NewRequestWithContext(reqCtx, method, target, body)
+	if err != nil {
+		return err
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	if origin := c.originFor(base); origin != "" {
+		req.Header.Set("Origin", origin)
+	}
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+
+	var longClient http.Client
+	if c.http != nil {
+		longClient = *c.http
+	}
+	longClient.Timeout = 0
+
+	resp, err := longClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 24<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode >= 400 {
+		return parseAPIError(resp.StatusCode, resp.Status, raw)
+	}
+	if out != nil && len(bytes.TrimSpace(raw)) > 0 {
+		return json.Unmarshal(raw, out)
+	}
+	return nil
+}
 
 // --- Noosphere Extended Types (verified against app-server-go/internal/noosphere & concierge & settingsapi/todos) ---
 
@@ -184,59 +265,112 @@ type NoosphereGenerateBriefingRequest struct {
 
 // NoosphereDecisionOption represents a selectable action option on a PreFlightPack.
 type NoosphereDecisionOption struct {
-	ID               string `json:"id"`
-	Label            string `json:"label"`
-	Style            string `json:"style,omitempty"`
-	HighRisk         bool   `json:"high_risk,omitempty"`
-	SupportsInput    bool   `json:"supports_input,omitempty"`
-	RequiresInput    bool   `json:"requires_input,omitempty"`
-	DefaultInput     string `json:"default_input,omitempty"`
-	InputPlaceholder string `json:"input_placeholder,omitempty"`
+	ID               string         `json:"id"`
+	Label            string         `json:"label"`
+	Style            string         `json:"style,omitempty"`
+	HighRisk         bool           `json:"high_risk,omitempty"`
+	SupportsInput    bool           `json:"supports_input,omitempty"`
+	RequiresInput    bool           `json:"requires_input,omitempty"`
+	DefaultInput     string         `json:"default_input,omitempty"`
+	InputPlaceholder string         `json:"input_placeholder,omitempty"`
+	NoExternalExec   bool           `json:"no_external_exec,omitempty"`
+	ExecPayload      map[string]any `json:"exec_payload,omitempty"`
+}
+
+// NoosphereFormFieldSpec matches dynamic form dropdowns returned on a PreFlightPack.
+type NoosphereFormFieldSpec struct {
+	Key          string   `json:"key"`
+	Label        string   `json:"label,omitempty"`
+	Kind         string   `json:"kind,omitempty"`
+	Selector     string   `json:"selector,omitempty"`
+	Options      []string `json:"options,omitempty"`
+	CurrentValue string   `json:"current_value,omitempty"`
+	Required     bool     `json:"required,omitempty"`
+	Placeholder  string   `json:"placeholder,omitempty"`
+}
+
+// NoosphereAgreementStats tracks agreement rate & consecutive streak between user and Noosphere.
+type NoosphereAgreementStats struct {
+	Total             int     `json:"total"`
+	Agreed            int     `json:"agreed"`
+	Overridden        int     `json:"overridden"`
+	AgreementRate     float64 `json:"agreement_rate"`
+	ConsecutiveAgreed int     `json:"consecutive_agreed"`
+	ReadyForAuto      bool    `json:"ready_for_auto"`
+	LastDecidedAt     string  `json:"last_decided_at,omitempty"`
 }
 
 // NoospherePreFlightPack matches GET/POST /api/v1/noosphere/preflight items.
 type NoospherePreFlightPack struct {
-	ID                     string                    `json:"id"`
-	RealmID                string                    `json:"realm_id"`
-	Source                 string                    `json:"source"`
-	AutonomyLevel          string                    `json:"autonomy_level"` // L2 | L3
-	Status                 string                    `json:"status"`         // pending | approved | rejected | dispatched | escalated | dismissed | resolved
-	Title                  string                    `json:"title"`
-	Summary                string                    `json:"summary"`
-	TriggeredRedlines      []string                  `json:"triggered_redlines,omitempty"`
-	MatchedPrinciples      []string                  `json:"matched_principles,omitempty"`
-	MatchedEntityIDs       []string                  `json:"matched_entity_ids,omitempty"`
-	MatchedEntityNames     []string                  `json:"matched_entity_names,omitempty"`
-	PrecedentSummary       string                    `json:"precedent_summary,omitempty"`
-	Confidence             float64                   `json:"confidence,omitempty"`
-	EvaluationMode         string                    `json:"evaluation_mode,omitempty"`
-	EvaluationModel        string                    `json:"evaluation_model,omitempty"`
-	Recommendation         string                    `json:"recommendation"`
-	RecommendedAction      string                    `json:"recommended_action"`
-	DraftReason            string                    `json:"draft_reason,omitempty"`
-	ProjectName            string                    `json:"project_name,omitempty"`
-	Workspace              string                    `json:"workspace,omitempty"`
-	SessionKey             string                    `json:"session_key,omitempty"`
-	ApprovalID             string                    `json:"approval_id,omitempty"`
-	MountID                string                    `json:"mount_id,omitempty"`
-	ConnectorID            string                    `json:"connector_id,omitempty"`
-	ConnectorName          string                    `json:"connector_name,omitempty"`
-	SourceURL              string                    `json:"source_url,omitempty"`
-	ItemID                 string                    `json:"item_id,omitempty"`
-	DetailFields           map[string]string         `json:"detail_fields,omitempty"`
-	DetailBody             string                    `json:"detail_body,omitempty"`
-	ScreenshotURL          string                    `json:"screenshot_url,omitempty"`
-	Options                []NoosphereDecisionOption `json:"options,omitempty"`
-	RecommendedOptionID    string                    `json:"recommended_option_id,omitempty"`
-	RecommendedOptionLabel string                    `json:"recommended_option_label,omitempty"`
-	ChosenOptionID         string                    `json:"chosen_option_id,omitempty"`
-	ChosenOptionLabel      string                    `json:"chosen_option_label,omitempty"`
-	ExecutionStatus        string                    `json:"execution_status,omitempty"`
-	ExecutionDetail        string                    `json:"execution_detail,omitempty"`
-	ExecutionError         string                    `json:"execution_error,omitempty"`
-	CreatedAt              string                    `json:"created_at"`
-	ResolvedAt             string                    `json:"resolved_at,omitempty"`
-	ResolutionNote         string                    `json:"resolution_note,omitempty"`
+	ID                      string                    `json:"id"`
+	RealmID                 string                    `json:"realm_id"`
+	Source                  string                    `json:"source"`
+	AutonomyLevel           string                    `json:"autonomy_level"` // L2 | L3
+	Status                  string                    `json:"status"`         // pending | approved | rejected | dispatched | escalated | dismissed | resolved | auto_reconciled
+	Title                   string                    `json:"title"`
+	Summary                 string                    `json:"summary"`
+	TriggeredRedlines       []string                  `json:"triggered_redlines,omitempty"`
+	MatchedPrinciples       []string                  `json:"matched_principles,omitempty"`
+	MatchedEntityIDs        []string                  `json:"matched_entity_ids,omitempty"`
+	MatchedEntityNames      []string                  `json:"matched_entity_names,omitempty"`
+	PrecedentSummary        string                    `json:"precedent_summary,omitempty"`
+	ScopeRelevance          string                    `json:"scope_relevance,omitempty"`
+	Confidence              float64                   `json:"confidence,omitempty"`
+	EvaluationMode          string                    `json:"evaluation_mode,omitempty"`
+	EvaluationModel         string                    `json:"evaluation_model,omitempty"`
+	EvaluationNote          string                    `json:"evaluation_note,omitempty"`
+	SecurityChannel         string                    `json:"security_channel,omitempty"`
+	SecurityBlockedExternal bool                      `json:"security_blocked_external,omitempty"`
+	Recommendation          string                    `json:"recommendation"`
+	RecommendedAction       string                    `json:"recommended_action"`
+	WaitCondition           string                    `json:"wait_condition,omitempty"`
+	DraftReason             string                    `json:"draft_reason,omitempty"`
+	ProjectName             string                    `json:"project_name,omitempty"`
+	Workspace               string                    `json:"workspace,omitempty"`
+	SessionKey              string                    `json:"session_key,omitempty"`
+	ApprovalID              string                    `json:"approval_id,omitempty"`
+	ApprovalTool            string                    `json:"approval_tool,omitempty"`
+	MountID                 string                    `json:"mount_id,omitempty"`
+	ConnectorID             string                    `json:"connector_id,omitempty"`
+	ConnectorName           string                    `json:"connector_name,omitempty"`
+	ResourceID              string                    `json:"resource_id,omitempty"`
+	ResourceName            string                    `json:"resource_name,omitempty"`
+	SubtypeID               string                    `json:"subtype_id,omitempty"`
+	SubtypeName             string                    `json:"subtype_name,omitempty"`
+	SourceURL               string                    `json:"source_url,omitempty"`
+	ItemID                  string                    `json:"item_id,omitempty"`
+	DetailFields            map[string]string         `json:"detail_fields,omitempty"`
+	FormFields              []NoosphereFormFieldSpec  `json:"form_fields,omitempty"`
+	DetailBody              string                    `json:"detail_body,omitempty"`
+	DetailRefreshedAt       string                    `json:"detail_refreshed_at,omitempty"`
+	DetailRefreshNote       string                    `json:"detail_refresh_note,omitempty"`
+	ScreenshotURL           string                    `json:"screenshot_url,omitempty"`
+	Options                 []NoosphereDecisionOption `json:"options,omitempty"`
+	RecommendedOptionID     string                    `json:"recommended_option_id,omitempty"`
+	RecommendedOptionLabel  string                    `json:"recommended_option_label,omitempty"`
+	ReasoningTier           string                    `json:"reasoning_tier,omitempty"`
+	DraftInput              string                    `json:"draft_input,omitempty"`
+	DraftFormValues         map[string]string         `json:"draft_form_values,omitempty"`
+	AgreementStats          *NoosphereAgreementStats  `json:"agreement_stats,omitempty"`
+	ChosenOptionID          string                    `json:"chosen_option_id,omitempty"`
+	ChosenOptionLabel       string                    `json:"chosen_option_label,omitempty"`
+	UserInput               string                    `json:"user_input,omitempty"`
+	FormValues              map[string]string         `json:"form_values,omitempty"`
+	UserReason              string                    `json:"user_reason,omitempty"`
+	AgreedWithBrain         *bool                     `json:"agreed_with_brain,omitempty"`
+	AutoExecuted            bool                      `json:"auto_executed,omitempty"`
+	TimingDrift             bool                      `json:"timing_drift,omitempty"`
+	UserDeferredAt          string                    `json:"user_deferred_at,omitempty"`
+	UserDeferredReason      string                    `json:"user_deferred_reason,omitempty"`
+	DeferCount              int                       `json:"defer_count,omitempty"`
+	ExecutionStatus         string                    `json:"execution_status,omitempty"`
+	ExecutionDetail         string                    `json:"execution_detail,omitempty"`
+	ExecutionError          string                    `json:"execution_error,omitempty"`
+	ExecutionErrorCode      string                    `json:"execution_error_code,omitempty"`
+	ExecutionScreenshotURL  string                    `json:"execution_screenshot_url,omitempty"`
+	CreatedAt               string                    `json:"created_at"`
+	ResolvedAt              string                    `json:"resolved_at,omitempty"`
+	ResolutionNote          string                    `json:"resolution_note,omitempty"`
 }
 
 // NoosphereCreatePreFlightRequest matches POST /api/v1/noosphere/preflight.
@@ -274,26 +408,57 @@ type NoospherePreFlightListResponse struct {
 
 // NoosphereToolMount matches GET/POST /api/v1/noosphere/mounts items.
 type NoosphereToolMount struct {
-	ID            string         `json:"id"`
-	RealmID       string         `json:"realm_id"`
-	ConnectorID   string         `json:"connector_id"`
-	ConnectorName string         `json:"connector_name,omitempty"`
-	ResourceID    string         `json:"resource_id,omitempty"`
-	ResourceName  string         `json:"resource_name,omitempty"`
-	Enabled       bool           `json:"enabled"`
-	Autonomy      string         `json:"autonomy,omitempty"`
-	Config        map[string]any `json:"config,omitempty"`
-	CreatedAt     string         `json:"created_at,omitempty"`
-	UpdatedAt     string         `json:"updated_at,omitempty"`
+	ID                 string                             `json:"id,omitempty"`
+	RealmID            string                             `json:"realm_id"`
+	ConnectorID        string                             `json:"connector_id"`
+	ConnectorName      string                             `json:"connector_name,omitempty"`
+	ResourceID         string                             `json:"resource_id,omitempty"`
+	ResourceName       string                             `json:"resource_name,omitempty"`
+	SubtypeID          string                             `json:"subtype_id,omitempty"`
+	SubtypeName        string                             `json:"subtype_name,omitempty"`
+	Enabled            bool                               `json:"enabled"`
+	ReasoningTier      string                             `json:"reasoning_tier,omitempty"`
+	EscalateToFlagship bool                               `json:"escalate_to_flagship,omitempty"`
+	AutonomyMode       string                             `json:"autonomy_mode,omitempty"`
+	AutoMinConfidence  float64                            `json:"auto_min_confidence,omitempty"`
+	NotifyIM           bool                               `json:"notify_im,omitempty"`
+	IMChannel          string                             `json:"im_channel,omitempty"`
+	PlaybookHint       string                             `json:"playbook_hint,omitempty"`
+	Stats              *NoosphereAgreementStats           `json:"stats,omitempty"`
+	SubtypeStats       map[string]NoosphereAgreementStats `json:"subtype_stats,omitempty"`
+	Autonomy           string                             `json:"autonomy,omitempty"`
+	Config             map[string]any                     `json:"config,omitempty"`
+	CreatedAt          string                             `json:"created_at,omitempty"`
+	UpdatedAt          string                             `json:"updated_at,omitempty"`
+}
+
+// NoosphereConnectorSubtype describes a business subtype under a connector resource.
+type NoosphereConnectorSubtype struct {
+	ID      string                    `json:"id"`
+	Name    string                    `json:"name"`
+	Actions []NoosphereDecisionOption `json:"actions,omitempty"`
+}
+
+// NoosphereConnectorResource describes a mountable resource inside a connector.
+type NoosphereConnectorResource struct {
+	ID          string                      `json:"id"`
+	Name        string                      `json:"name"`
+	Description string                      `json:"description,omitempty"`
+	Kind        string                      `json:"kind,omitempty"`
+	Subtypes    []NoosphereConnectorSubtype `json:"subtypes,omitempty"`
+	Meta        map[string]any              `json:"meta,omitempty"`
 }
 
 // NoosphereConnectorInfo matches GET /api/v1/noosphere/connectors items.
 type NoosphereConnectorInfo struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
-	Available   bool   `json:"available"`
-	Status      string `json:"status,omitempty"`
+	ID                string                       `json:"id"`
+	Name              string                       `json:"name"`
+	Description       string                       `json:"description,omitempty"`
+	Icon              string                       `json:"icon,omitempty"`
+	Available         bool                         `json:"available"`
+	UnavailableReason string                       `json:"unavailable_reason,omitempty"`
+	Status            string                       `json:"status,omitempty"`
+	Resources         []NoosphereConnectorResource `json:"resources,omitempty"`
 }
 
 // NoosphereDecisionRecord matches GET/POST /api/v1/noosphere/decisions.
@@ -1447,7 +1612,7 @@ func (c *Client) CreateNoospherePreFlight(ctx context.Context, req NoosphereCrea
 		OK   bool                   `json:"ok"`
 		Pack NoospherePreFlightPack `json:"pack"`
 	}
-	err := c.doJSON(ctx, http.MethodPost, "/api/v1/noosphere/preflight", req, &res)
+	err := c.doJSONLong(ctx, http.MethodPost, "/api/v1/noosphere/preflight", req, &res)
 	return res.Pack, err
 }
 
@@ -1455,10 +1620,13 @@ func (c *Client) CreateNoospherePreFlight(ctx context.Context, req NoosphereCrea
 func (c *Client) ActOnNoospherePreFlight(ctx context.Context, id string, req NoospherePreFlightActRequest) (NoospherePreFlightPack, error) {
 	var res struct {
 		OK          bool                   `json:"ok"`
-		ExecutionOK bool                   `json:"execution_ok,omitempty"`
+		ExecutionOK *bool                  `json:"execution_ok,omitempty"`
 		Pack        NoospherePreFlightPack `json:"pack"`
 	}
-	err := c.doJSON(ctx, http.MethodPost, "/api/v1/noosphere/preflight/"+url.PathEscape(id)+"/act", req, &res)
+	err := c.doJSONLong(ctx, http.MethodPost, "/api/v1/noosphere/preflight/"+url.PathEscape(id)+"/act", req, &res)
+	if err == nil && res.ExecutionOK != nil && !*res.ExecutionOK && res.Pack.ExecutionStatus == "" {
+		res.Pack.ExecutionStatus = "failed"
+	}
 	return res.Pack, err
 }
 
@@ -1475,7 +1643,7 @@ func (c *Client) ReevaluateNoospherePreFlight(ctx context.Context, id, mode stri
 		OK   bool                   `json:"ok"`
 		Pack NoospherePreFlightPack `json:"pack"`
 	}
-	err := c.doJSON(ctx, http.MethodPost, "/api/v1/noosphere/preflight/"+url.PathEscape(id)+"/reevaluate", body, &res)
+	err := c.doJSONLong(ctx, http.MethodPost, "/api/v1/noosphere/preflight/"+url.PathEscape(id)+"/reevaluate", body, &res)
 	return res.Pack, err
 }
 
@@ -1497,7 +1665,7 @@ func (c *Client) ListNoosphereConnectors(ctx context.Context) ([]NoosphereConnec
 func (c *Client) ListNoosphereToolMounts(ctx context.Context, realmID string) ([]NoosphereToolMount, error) {
 	pathStr := "/api/v1/noosphere/mounts"
 	if realmID != "" {
-		pathStr += "?realm=" + url.QueryEscape(realmID)
+		pathStr += "?realm_id=" + url.QueryEscape(realmID)
 	}
 	var res struct {
 		OK    bool                 `json:"ok"`
@@ -1662,6 +1830,36 @@ func (c *Client) DeleteSchedule(ctx context.Context, scheduleID string) error {
 }
 
 // --- Noosphere Avatar / Concierge & Live Duplex APIs ---
+
+// NoosphereRealmWorkspaceInfo matches the workspace object returned by GET /api/v1/noosphere/realms/{realmRef}/workspace.
+type NoosphereRealmWorkspaceInfo struct {
+	RealmID      string `json:"realm_id"`
+	Slug         string `json:"slug,omitempty"`
+	Workspace    string `json:"workspace"`
+	ConnectionID string `json:"connection_id,omitempty"`
+	AgentsMDPath string `json:"agents_md_path,omitempty"`
+}
+
+// GetNoosphereRealmWorkspace ensures and returns a realm's managed Noosphere workspace path.
+func (c *Client) GetNoosphereRealmWorkspace(ctx context.Context, realmRef, connectionID, hintWorkspace string) (NoosphereRealmWorkspaceInfo, error) {
+	q := url.Values{}
+	if strings.TrimSpace(connectionID) != "" {
+		q.Set("connection_id", strings.TrimSpace(connectionID))
+	}
+	if strings.TrimSpace(hintWorkspace) != "" {
+		q.Set("hint_workspace", strings.TrimSpace(hintWorkspace))
+	}
+	path := "/api/v1/noosphere/realms/" + url.PathEscape(strings.TrimSpace(realmRef)) + "/workspace"
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	var res struct {
+		OK        bool                        `json:"ok"`
+		Workspace NoosphereRealmWorkspaceInfo `json:"workspace"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, path, nil, &res)
+	return res.Workspace, err
+}
 
 // GetConciergeState fetches GET /api/v1/concierge/state.
 func (c *Client) GetConciergeState(ctx context.Context) (ConciergeLiveState, error) {

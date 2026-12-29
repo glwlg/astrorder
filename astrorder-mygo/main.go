@@ -10,9 +10,13 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	_ "github.com/egoist/mygo/locales/ja"
+	_ "github.com/egoist/mygo/locales/zh-Hans"
+	_ "github.com/egoist/mygo/locales/zh-Hant"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
+	"astrorder.dev/mygo/internal/bridge"
 	"astrorder.dev/mygo/internal/perf"
 	"astrorder.dev/mygo/internal/shell"
 	"astrorder.dev/mygo/internal/state"
@@ -62,6 +66,7 @@ func main() {
 
 	mygo.App.SetName(shell.WindowTitle)
 	mygo.App.SetVersion(appVersion)
+	bridge.ConfigureWebViewLocale()
 
 	cfg := api.DiscoverConfig()
 	pkgSess.ApplyDiscovery(&cfg, pkgArgs)
@@ -91,6 +96,7 @@ func main() {
 
 	if !pkgSess.AcquireSingleInstance(func() {
 		wb.FocusMainWindow()
+		wb.SyncPendingShareInbox()
 	}) {
 		return
 	}
@@ -119,6 +125,7 @@ func main() {
 	})
 
 	mygo.App.WhenReady(func() {
+		bridge.SyncWebViewLocaleFromApp()
 		tbStyle := mygo.TitleBarHidden
 		if runtime.GOOS == "darwin" {
 			tbStyle = mygo.TitleBarHiddenInset

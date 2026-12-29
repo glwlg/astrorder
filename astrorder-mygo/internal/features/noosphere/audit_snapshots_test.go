@@ -779,9 +779,11 @@ func TestAuditSnapshots1440x900(t *testing.T) {
 
 	waitForCondition(t, st, ttNoo, "audit pulse loaded", func() bool {
 		return ttNoo.HasText("总览") &&
-			ttNoo.HasText("待确认记忆") &&
+			ttNoo.HasText("待收入识海") &&
 			ttNoo.HasText("承诺追踪") &&
-			ttNoo.HasText("别人欠我") &&
+			ttNoo.HasText("待对方交付") &&
+			ttNoo.HasText("决策记录与一致率") &&
+			ttNoo.HasText("工具挂载中心") &&
 			ttNoo.HasText("Astrorder MyGo M2 视觉总验收评审")
 	})
 	saveAuditSnapshot(t, ttNoo, "noosphere_pulse.png")
@@ -833,7 +835,7 @@ func TestAuditSnapshots1440x900(t *testing.T) {
 	nooPage.SetTab(state.NoosphereTabPreFlight)
 	waitForCondition(t, st, ttNoo, "audit preflight loaded", func() bool {
 		return ttNoo.HasText("批准 GPU 夜间推理集群临时扩容申请（¥18,500）") &&
-			ttNoo.HasText("推荐 · 分批放行（先批 2 台）")
+			ttNoo.HasText("分批放行（先批 2 台） · 推荐")
 	})
 	saveAuditSnapshot(t, ttNoo, "audit_noosphere_preflight.png")
 

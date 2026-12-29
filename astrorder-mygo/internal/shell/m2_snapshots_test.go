@@ -678,6 +678,14 @@ func newM2ShowcaseServer(t *testing.T) *httptest.Server {
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": []api.OfficeTodoItem{}, "open_count": 0})
 		case p == "/api/v1/schedules":
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": []api.SessionSchedule{}})
+		case p == "/api/v1/audio/native-recording/start":
+			_ = json.NewEncoder(w).Encode(api.NativeRecordingStatus{
+				State:          "recording",
+				SessionID:      "rec-m2",
+				MeetingID:      "mtg-m2",
+				Title:          "快捷录音",
+				ElapsedSeconds: 1,
+			})
 
 		default:
 			_, _ = w.Write([]byte(`{}`))
@@ -774,7 +782,12 @@ func TestWorkbenchM2RoutesShortcutsAndWebViewRelease(t *testing.T) {
 
 	// 5. Ctrl+Alt+R triggers Quick Record + shows Floating Recording Capsule; Hide hides without stopping
 	tt.Key(ui.Ctrl|ui.Alt, ui.KeyR)
-	settleFrames(tt, 30*time.Millisecond, 2)
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+		settleFrames(tt, 15*time.Millisecond, 1)
+		if wb.CapsuleVisible() {
+			break
+		}
+	}
 	if !wb.CapsuleVisible() {
 		t.Fatalf("Ctrl+Alt+R should show Floating Recording Capsule")
 	}

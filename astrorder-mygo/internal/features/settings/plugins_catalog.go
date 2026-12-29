@@ -102,7 +102,9 @@ var builtinPluginConfigMeta = map[string]builtinPluginMeta{
 	"workspace-noosphere": {
 		RouteAction: &pluginRouteLink{Label: "打开识海"},
 	},
-	"workspace-noosphere-avatar": {},
+	"workspace-noosphere-avatar": {
+		RouteAction: &pluginRouteLink{Label: "打开识海化身"},
+	},
 	"workspace-collab-stage": {
 		RouteAction: &pluginRouteLink{Label: "进入工位"},
 	},
@@ -156,15 +158,15 @@ var builtinPluginConfigMeta = map[string]builtinPluginMeta{
 }
 
 // nativeRoutesByPlugin maps official workspace & developer plugins with standalone
-// native M2 views to their target routes. Headless plugins (such as
-// workspace-noosphere-avatar, desktop-control, command-compression, code-checkpoints,
+// native M2 views to their target routes. Low-frequency WebView-routed plugins
+// (im-bridge, workspace-collab-stage, web-sentinel, colab-compute,
+// workspace-noosphere-avatar) resolve through plugins_host.LookupWebViewPluginPage,
+// and headless plugins (desktop-control, command-compression, code-checkpoints,
 // sidebar-integrations) are intentionally absent so they do not render dead buttons.
 var nativeRoutesByPlugin = map[string]nativePluginRoute{
 	"workspace-noosphere":         {Route: state.RouteNoosphere, SubTab: state.NoosphereTabPulse},
 	"workspace-meetings":          {Route: state.RouteMeetings},
 	"workspace-groups":            {Route: state.RouteCollab, SubTab: state.CollabTabGroups},
-	"workspace-collab-stage":      {Route: state.RouteCollab, SubTab: state.CollabTabStage},
-	"im-bridge":                   {Route: state.RouteCollab, SubTab: state.CollabTabIMBridge},
 	"wechat-mp-secret":            {Route: state.RouteCollab, SubTab: state.CollabTabWeChatMP},
 	"workspace-monitor":           {Route: state.RouteOps, SubTab: state.OpsTabMonitor},
 	"workspace-agent-accounts":    {Route: state.RouteOps, SubTab: state.OpsTabAccounts},
@@ -173,9 +175,7 @@ var nativeRoutesByPlugin = map[string]nativePluginRoute{
 	"workspace-learning-radar":    {Route: state.RouteOps, SubTab: state.OpsTabLearning},
 	"workspace-backups":           {Route: state.RouteOps, SubTab: state.OpsTabBackups},
 	"bastion-ssh":                 {Route: state.RouteOps, SubTab: state.OpsTabBastion},
-	"colab-compute":               {Route: state.RouteOps, SubTab: state.OpsTabColab},
 	"gitlab-ci-viewer":            {Route: state.RouteOps, SubTab: state.OpsTabGitLab},
-	"web-sentinel":                {Route: state.RouteOps, SubTab: state.OpsTabWebSentinel},
 	"dbx-viewer":                  {Route: state.RouteOps, SubTab: state.OpsTabDBX},
 }
 
@@ -761,9 +761,13 @@ func pluginDisplayIcon(p api.PluginSummary) string {
 	return "prism"
 }
 
-// resolvePluginPageTarget returns either a native M2 route or a dynamic /ext-page/:pluginId/:pageId spec.
+// resolvePluginPageTarget returns either a native M2 route or a lazy WebView ViewerSpec
+// (official WebView-routed plugin page, heavy viewer, or dynamic /ext-page/:pluginId/:pageId).
 // Returns (nil, nil) for headless plugins without a standalone page or heavy viewer entry.
 func resolvePluginPageTarget(p api.PluginSummary) (native *nativePluginRoute, dynamic *plugins_host.ViewerSpec) {
+	if spec, ok := plugins_host.LookupWebViewPluginPage(p.ID); ok {
+		return nil, &spec
+	}
 	if nr, ok := nativeRoutesByPlugin[p.ID]; ok {
 		cp := nr
 		return &cp, nil

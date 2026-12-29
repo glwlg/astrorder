@@ -263,6 +263,17 @@ export function preserveClassicWailsBinary({
   }
 }
 
+export function resolveDesktopGhosttyDll(desktopExe) {
+  if (!desktopExe) return null
+  const dllPath = path.join(path.dirname(desktopExe), 'ghostty-vt.dll')
+  if (!existsSync(dllPath)) return null
+  const info = statSync(dllPath)
+  if (!info.isFile() || info.size < 64) {
+    throw new Error(`Candidate ghostty-vt.dll is not a valid file: ${dllPath}`)
+  }
+  return { path: dllPath, size: info.size, sha256: sha256File(dllPath) }
+}
+
 export function runDeploy(argv) {
   const opts = parseArgs(argv)
   const plan = { dryRun: opts.dryRun, components: [] }
@@ -288,8 +299,10 @@ export function runDeploy(argv) {
     plan.components.push('companion')
   }
   let wailsCandidate = null
+  let ghosttyDllCandidate = null
   if (opts.desktop) {
     desktopCandidate = assertPackagedBinaryCandidate(opts.desktopExe)
+    ghosttyDllCandidate = resolveDesktopGhosttyDll(opts.desktopExe)
     if (opts.wailsExeExplicit) {
       wailsCandidate = assertPackagedBinaryCandidate(opts.wailsExe)
     } else if (existsSync(opts.wailsExe)) {
@@ -304,6 +317,8 @@ export function runDeploy(argv) {
       components: plan.components,
       desktopExe: opts.desktop ? opts.desktopExe : undefined,
       desktopSha: desktopCandidate?.sha256,
+      ghosttyDll: opts.desktop && ghosttyDllCandidate ? ghosttyDllCandidate.path : undefined,
+      ghosttyDllSha: ghosttyDllCandidate?.sha256,
       wailsExe: opts.desktop && wailsCandidate ? opts.wailsExe : undefined,
       wailsSha: wailsCandidate?.sha256,
       preserveClassicWails: opts.desktop ? true : undefined,
@@ -374,10 +389,15 @@ export function runDeploy(argv) {
   }
 
   // 4. Packaged desktop update with pre-swap --check gate
+  let deployedGhosttyDll = null
   if (opts.desktop && desktopCandidate) {
     const stagedDesktopHost = path.join(env.installDirHost, 'Astrorder.new.exe')
     const stagedDesktopWin = `${env.installDirWin}\\Astrorder.new.exe`
     const installedDesktopWin = `${env.installDirWin}\\Astrorder.exe`
+    const stagedGhosttyHost = path.join(env.installDirHost, 'ghostty-vt.dll.new')
+    const stagedGhosttyWin = `${env.installDirWin}\\ghostty-vt.dll.new`
+    const installedGhosttyHost = path.join(env.installDirHost, 'ghostty-vt.dll')
+    const installedGhosttyWin = `${env.installDirWin}\\ghostty-vt.dll`
 
     cpSync(opts.desktopExe, stagedDesktopHost, { force: true })
     try {
@@ -391,12 +411,37 @@ export function runDeploy(argv) {
       throw new Error(`Pre-deploy desktop gate aborted before stopping running client: ${err.message}`)
     }
 
+    if (ghosttyDllCandidate) {
+      cpSync(ghosttyDllCandidate.path, stagedGhosttyHost, { force: true })
+    }
+
     // Preserve classic Wails WebView edition as Astrorder-Wails.exe BEFORE swapping Astrorder.exe
     preserveClassicWailsBinary({
       installDirHost: env.installDirHost,
       wailsExe: opts.wailsExe,
       wailsExeExplicit: opts.wailsExeExplicit,
     })
+
+    const swapGhosttySnippet = ghosttyDllCandidate
+      ? `
+      $targetGhostty = ${psQuote(installedGhosttyWin)}
+      $stagedGhostty = ${psQuote(stagedGhosttyWin)}
+      $movedGhostty = $false
+      $lastGhosttyErr = $null
+      for ($i = 0; $i -lt 20; $i++) {
+        try {
+          Move-Item -LiteralPath $stagedGhostty -Destination $targetGhostty -Force -ErrorAction Stop
+          $movedGhostty = $true
+          break
+        } catch {
+          $lastGhosttyErr = $_
+          Start-Sleep -Milliseconds 250
+        }
+      }
+      if (-not $movedGhostty) {
+        throw ("Failed to replace " + $targetGhostty + " with " + $stagedGhostty + ": " + $lastGhosttyErr)
+      }`
+      : ''
 
     runPowerShell(`
       $ErrorActionPreference = 'Stop'
@@ -429,23 +474,41 @@ export function runDeploy(argv) {
       }
       if (-not $moved) {
         throw ("Failed to replace " + $targetExe + " with " + $stagedExe + ": " + $lastMoveErr)
-      }
+      }${swapGhosttySnippet}
       Start-Process -FilePath $targetExe -ArgumentList '--packaged' -WorkingDirectory ${psQuote(env.installDirWin)}
       Start-Sleep -Seconds 3
     `)
+
+    if (ghosttyDllCandidate) {
+      const actualGhosttySha = sha256File(installedGhosttyHost)
+      if (actualGhosttySha.toLowerCase() !== ghosttyDllCandidate.sha256.toLowerCase()) {
+        throw new Error(
+          `Copied ghostty-vt.dll SHA-256 mismatch: got ${actualGhosttySha}, expected ${ghosttyDllCandidate.sha256}`,
+        )
+      }
+      deployedGhosttyDll = {
+        path: installedGhosttyWin,
+        size: ghosttyDllCandidate.size,
+        sha256: actualGhosttySha,
+      }
+    }
   }
 
   // 5. Mandatory end-to-end post-deploy gate (retries briefly while packaged client reconciles startup)
   let lastErr = null
   for (let attempt = 1; attempt <= 4; attempt++) {
     try {
-      return verifyLocalRelease({
+      const report = verifyLocalRelease({
         installDir: env.installDirWin,
         expectDesktopSha: desktopCandidate?.sha256,
         expectAppSha: appCandidate?.sha256,
         expectDaemonPid: preDaemonPid,
         expectOfficialPluginsDir: opts.plugins ? opts.officialPluginsDist : undefined,
       })
+      if (deployedGhosttyDll) {
+        return { ...report, ghosttyDll: deployedGhosttyDll }
+      }
+      return report
     } catch (err) {
       lastErr = err
       if (attempt < 4) {

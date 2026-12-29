@@ -17,8 +17,9 @@ import (
 
 // PageCallbacks routes session jumps and chat-return actions from Noosphere Page to the host shell.
 type PageCallbacks struct {
-	OnOpenSession func(agentID, sessionID string)
-	OnBackToChat  func()
+	OnOpenSession  func(agentID, sessionID string)
+	OnBackToChat   func()
+	OnOpenExternal func(targetURL string)
 }
 
 // Page implements the complete native MyGo Noosphere Unified Home:
@@ -56,6 +57,8 @@ type Page struct {
 	loadedRealmCouncil   string
 	loadedRealmPreFlight string
 	initialConciergeDone bool
+	realmUserChosen      bool
+	lastEventRefreshAt   time.Time
 
 	overview      api.NoosphereOverview
 	scheduleRadar api.NoosphereScheduleRadarResponse
@@ -123,6 +126,7 @@ type Page struct {
 	pulseLoopTab        string // owed_to_me | my_commitments | stalled_loops | delegated_loops
 	pulseNudgeDrafts    map[string]string
 	pulseDecisionFilter string // pending | all
+	pulseBriefIndex     int
 
 	capTitleBuf   string
 	capKind       string
@@ -196,10 +200,19 @@ type Page struct {
 	knKindBuf          string
 	knSummaryBuf       string
 	knContentBuf       string
-	showAddMount       bool
-	newMountConnID     string
-	newMountLabelBuf   string
-	newMountAutonomy   string
+	showAddMount         bool
+	newMountConnID       string
+	newMountLabelBuf     string
+	newMountAutonomy     string
+	newMountResourceID   string
+	newMountSubtypeID    string
+	newMountTier         string
+	newMountAutoMode     string
+	newMountMinConfPct   int
+	newMountNotifyIM     bool
+	newMountPlaybookHint string
+	newMountRealmID      string
+	mountConfirmDelID    string
 
 	// Flow / Self chamber forms & filters
 	selfSection        string // flow | inbox | life | self | briefings
@@ -234,15 +247,22 @@ type Page struct {
 	calibrateTargetID  string
 	calibrateLessonBuf string
 
-	// PreFlight forms & filters
-	pfStatusFilter   string // all | pending | approved | rejected
-	showNewPF        bool
-	pfTitleBuf       string
-	pfSummaryBuf     string
-	pfProjectBuf     string
-	pfAutonomyBuf    string // L2 | L3
-	pfNoteByID       map[string]string
-	pfExpandedDetail map[string]bool
+	// PreFlight / DecisionCard forms & filters
+	pfStatusFilter    string // all | pending | approved | rejected
+	showNewPF         bool
+	pfTitleBuf        string
+	pfSummaryBuf      string
+	pfProjectBuf      string
+	pfAutonomyBuf     string // L2 | L3
+	pfNoteByID        map[string]string
+	pfExpandedDetail  map[string]bool
+	pfUserInputByID   map[string]string
+	pfFormValuesByID  map[string]map[string]string
+	pfReasonOpenByID  map[string]bool
+	pfDeferOpenByID   map[string]bool
+	pfDeferReasonByID map[string]string
+	pfBusyByID        map[string]string // "" | "act" | "reevaluate" | "refresh_detail"
+	pfErrByID         map[string]string
 }
 
 // NewPage constructs a complete Noosphere Unified Home page bound to store, client, and callbacks.
@@ -270,6 +290,11 @@ func NewPage(store *state.Store, client *api.Client, cb PageCallbacks) *Page {
 		codexMemKindBuf:     "insight",
 		knKindBuf:           "experience",
 		newMountAutonomy:    "L2",
+		newMountResourceID:  "*",
+		newMountTier:        "fast",
+		newMountAutoMode:    "manual",
+		newMountMinConfPct:  90,
+		newMountNotifyIM:    true,
 		selfSection:         "flow",
 		selfMsgFilter:       "all",
 		flowHoursBuf:        "72",
@@ -285,6 +310,13 @@ func NewPage(store *state.Store, client *api.Client, cb PageCallbacks) *Page {
 		pfAutonomyBuf:       "L2",
 		pfNoteByID:          make(map[string]string),
 		pfExpandedDetail:    make(map[string]bool),
+		pfUserInputByID:     make(map[string]string),
+		pfFormValuesByID:    make(map[string]map[string]string),
+		pfReasonOpenByID:    make(map[string]bool),
+		pfDeferOpenByID:     make(map[string]bool),
+		pfDeferReasonByID:   make(map[string]string),
+		pfBusyByID:          make(map[string]string),
+		pfErrByID:           make(map[string]string),
 	}
 }
 
@@ -354,6 +386,8 @@ type pageSnapshot struct {
 	ghostwriteResult *api.NoosphereGhostwriteResponse
 
 	preflights api.NoospherePreFlightListResponse
+	pfBusyByID map[string]string
+	pfErrByID  map[string]string
 }
 
 func (p *Page) snapshot() pageSnapshot {
@@ -451,6 +485,18 @@ func (p *Page) snapshot() pageSnapshot {
 	snap.dreamRuns = append([]api.NoosphereDreamRun(nil), p.dreamRuns...)
 	snap.preflights = p.preflights
 	snap.preflights.Items = append([]api.NoospherePreFlightPack(nil), p.preflights.Items...)
+	if len(p.pfBusyByID) > 0 {
+		snap.pfBusyByID = make(map[string]string, len(p.pfBusyByID))
+		for k, v := range p.pfBusyByID {
+			snap.pfBusyByID[k] = v
+		}
+	}
+	if len(p.pfErrByID) > 0 {
+		snap.pfErrByID = make(map[string]string, len(p.pfErrByID))
+		for k, v := range p.pfErrByID {
+			snap.pfErrByID[k] = v
+		}
+	}
 	p.mu.RUnlock()
 
 	return snap
@@ -581,9 +627,42 @@ func (p *Page) Refresh() {
 	}
 }
 
+// HandleEvent consumes live backend noosphere.* events so decision cards,
+// sentinel detail refreshes, and mount agreement stats update in real time.
+func (p *Page) HandleEvent(ev api.EventEnvelope) {
+	if p == nil || !strings.HasPrefix(ev.Type, "noosphere.") {
+		return
+	}
+	now := time.Now()
+	p.mu.Lock()
+	if !p.lastEventRefreshAt.IsZero() && now.Sub(p.lastEventRefreshAt) < 700*time.Millisecond {
+		p.mu.Unlock()
+		return
+	}
+	p.lastEventRefreshAt = now
+	p.mu.Unlock()
+
+	snap := p.snapshot()
+	if strings.Contains(ev.Type, "preflight") || strings.Contains(ev.Type, "decision") {
+		p.loadPreFlights(snap.activeRealmID, ui.Services{})
+		return
+	}
+	p.loadOverview(snap.activeRealmID, ui.Services{})
+}
+
 func (p *Page) maybeAutoLoad(snap pageSnapshot, svc ui.Services) {
 	if !canFetchClient(p.client) {
 		return
+	}
+	// Match Web NoospherePage.tsx default: opening 总览 without an explicit realm defaults to realm_work
+	// when realm_work exists, while explicit 全域 selection sets realmUserChosen=true.
+	if snap.activeTab == state.NoosphereTabPulse && snap.activeRealmID == "" && !p.realmUserChosen {
+		for _, rm := range snap.overview.Realms {
+			if rm.ID == "realm_work" || strings.EqualFold(rm.Slug, "work") {
+				p.selectRealmInternal(rm.ID, false, svc)
+				return
+			}
+		}
 	}
 	realmKey := "realm:" + snap.activeRealmID
 
@@ -657,11 +736,13 @@ func (p *Page) loadOverview(realmID string, svc ui.Services) {
 		defer cancel()
 
 		ov, err := p.client.GetNoosphereOverview(ctx, realmID)
-		radar, rErr := p.client.GetNoosphereScheduleRadar(ctx, realmID, 7)
+		radar, rErr := p.client.GetNoosphereScheduleRadar(ctx, realmID, 14)
 		loops, lErr := p.client.GetNoosphereLoops(ctx, realmID)
 		briefs, bErr := p.client.ListNoosphereBriefings(ctx, realmID, 8)
 		decs, dErr := p.client.ListNoosphereDecisions(ctx, realmID, "")
-		pfs, pfErr := p.client.ListNoospherePreFlights(ctx, realmID, "", 30)
+		pfs, pfErr := p.client.ListNoospherePreFlights(ctx, realmID, "", 60)
+		mounts, mErr := p.client.ListNoosphereToolMounts(ctx, realmID)
+		conns, cErr := p.client.ListNoosphereConnectors(ctx)
 		dRuns, drErr := p.client.ListNoosphereDreamRuns(ctx, realmID, 5)
 		unread, uErr := p.client.GetNoosphereSelfUnread(ctx)
 		if p.overviewSeq.Load() != seq {
@@ -678,10 +759,10 @@ func (p *Page) loadOverview(realmID string, svc ui.Services) {
 		} else {
 			p.overview = ov
 			p.lastErr = ""
-			if len(ov.Mounts) > 0 && len(p.mounts) == 0 {
+			if mErr != nil {
 				p.mounts = append([]api.NoosphereToolMount(nil), ov.Mounts...)
 			}
-			if len(ov.PreFlightPacks) > 0 && len(p.preflights.Items) == 0 && pfErr != nil {
+			if len(ov.PreFlightPacks) > 0 && pfErr != nil {
 				p.preflights = api.NoospherePreFlightListResponse{
 					OK:           true,
 					Items:        append([]api.NoospherePreFlightPack(nil), ov.PreFlightPacks...),
@@ -690,13 +771,19 @@ func (p *Page) loadOverview(realmID string, svc ui.Services) {
 				}
 			}
 		}
+		if mErr == nil {
+			p.mounts = mounts
+		}
+		if cErr == nil {
+			p.connectors = conns
+		}
 		if rErr == nil {
 			p.scheduleRadar = radar
 		}
 		if lErr == nil {
 			p.loops = loops
 		}
-		if bErr == nil && len(briefs) > 0 {
+		if bErr == nil {
 			p.briefings = briefs
 		}
 		if dErr == nil {
@@ -1587,6 +1674,16 @@ func (p *Page) setAvatarDisplay(mode, corner string, keepVoice bool, svc ui.Serv
 }
 
 func (p *Page) selectRealm(realmID string, svc ui.Services) {
+	p.selectRealmInternal(realmID, true, svc)
+}
+
+func (p *Page) selectRealmInternal(realmID string, userInitiated bool, svc ui.Services) {
+	if userInitiated {
+		p.mu.Lock()
+		p.realmUserChosen = true
+		p.mu.Unlock()
+	}
+	p.pulseBriefIndex = 0
 	if p.store != nil {
 		p.store.Update(func(st *state.State) {
 			st.Noosphere.ActiveRealmID = realmID
@@ -1601,7 +1698,7 @@ func (p *Page) selectRealm(realmID string, svc ui.Services) {
 		})
 	}
 	p.mu.Lock()
-	p.loadedRealmOverview = ""
+	p.loadedRealmOverview = "realm:" + realmID
 	p.loadedRealmCodex = ""
 	p.loadedRealmSelf = ""
 	p.loadedRealmCouncil = ""
@@ -1656,20 +1753,27 @@ func (p *Page) renderErrorStrip(c *ui.Context, pal theme.Palette, errMsg string)
 }
 
 func (p *Page) openNoosphereChat(realmID string, svc ui.Services) {
-	var sessions []api.Session
-	var liveLinks []api.NoosphereLiveSessionLink
+	var (
+		sessions  []api.Session
+		realms    []api.NoosphereRealm
+		concierge *api.ConciergeLiveState
+	)
 	if p.store != nil {
 		p.store.Read(func(st *state.State) {
 			sessions = make([]api.Session, 0, len(st.Sessions))
 			for _, s := range st.Sessions {
 				sessions = append(sessions, s)
 			}
-			liveLinks = append([]api.NoosphereLiveSessionLink(nil), st.Noosphere.Glance.LiveSessions...)
+			realms = append([]api.NoosphereRealm(nil), st.Noosphere.Glance.Realms...)
+			if st.Noosphere.Concierge != nil {
+				cp := *st.Noosphere.Concierge
+				concierge = &cp
+			}
 		})
 	}
 	p.mu.RLock()
-	if len(liveLinks) == 0 {
-		liveLinks = append([]api.NoosphereLiveSessionLink(nil), p.overview.LiveSessions...)
+	if len(realms) == 0 {
+		realms = append([]api.NoosphereRealm(nil), p.overview.Realms...)
 	}
 	p.mu.RUnlock()
 
@@ -1685,16 +1789,31 @@ func (p *Page) openNoosphereChat(realmID string, svc ui.Services) {
 		go func() {
 			ctx, cancel := apiCtx()
 			defer cancel()
-			found, err := p.client.LookupNoosphereChatSession(ctx, sessions, realmID)
+			found, csPtr, ovRealms, err := p.client.LookupNoosphereChatSessionWithState(ctx, sessions, realmID)
 			p.mu.Lock()
 			p.openingChat = false
 			p.mu.Unlock()
+			if csPtr != nil && p.store != nil {
+				p.store.Update(func(st *state.State) {
+					cp := *csPtr
+					st.Noosphere.Concierge = &cp
+					st.Noosphere.ConciergeBound = csPtr.BoundMode
+				})
+			}
 			if err == nil && found != nil && found.ID != "" && found.AgentID != "" {
 				p.dispatchOpenSession(found.AgentID, found.ID)
 				svc.Invalidate()
 				return
 			}
-			if aid, sid, ok := lookupLocalNoosphereSession(liveLinks, sessions, realmID); ok {
+			effRealms := ovRealms
+			if len(effRealms) == 0 {
+				effRealms = realms
+			}
+			effConcierge := csPtr
+			if effConcierge == nil {
+				effConcierge = concierge
+			}
+			if aid, sid, ok := lookupLocalNoosphereSession(sessions, effRealms, effConcierge, realmID); ok {
 				p.dispatchOpenSession(aid, sid)
 				svc.Invalidate()
 				return
@@ -1707,7 +1826,7 @@ func (p *Page) openNoosphereChat(realmID string, svc ui.Services) {
 		return
 	}
 
-	if aid, sid, ok := lookupLocalNoosphereSession(liveLinks, sessions, realmID); ok {
+	if aid, sid, ok := lookupLocalNoosphereSession(sessions, realms, concierge, realmID); ok {
 		p.dispatchOpenSession(aid, sid)
 		return
 	}

@@ -14,6 +14,8 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 
 	"astrorder.dev/mygo/internal/api"
+	"astrorder.dev/mygo/internal/features/lightbox"
+	"astrorder.dev/mygo/internal/features/shareinbox"
 	"astrorder.dev/mygo/internal/state"
 	"astrorder.dev/mygo/internal/theme"
 )
@@ -21,8 +23,10 @@ import (
 // MobileApp owns the iOS Native Braun ET66 shell, navigation state, live
 // backend lifecycle, smart LAN/WAN route management, and shared feature caches.
 type MobileApp struct {
-	store  *state.Store
-	client *api.Client
+	store      *state.Store
+	client     *api.Client
+	shareModal *shareinbox.Modal
+	lightbox   *lightbox.Overlay
 
 	mu              sync.RWMutex
 	win             *mygo.Window
@@ -163,9 +167,13 @@ type MobileApp struct {
 	inboxErr      string
 	inboxCacheRev uint64
 
-	// Decoded attachment thumbnail cache & in-flight uploads (iOS paste & file picker)
+	// Decoded attachment & timeline image thumbnail cache & in-flight uploads (iOS paste & file picker)
 	imgMu       sync.RWMutex
 	imgCache    map[string]*ui.Bitmap
+	imgBytes    map[string][]byte
+	imgOrder    []string
+	imgFetching map[string]bool
+	imgFailed   map[string]bool
 	attUploadMu sync.Mutex
 	attUploads  map[string]*mobPendingUpload
 	attachSeq   atomic.Uint64
@@ -191,6 +199,10 @@ type MobileApp struct {
 	groups        []api.BotGroup
 	collabLoaded  bool
 	collabLoading bool
+
+	// Pending iOS incoming share captured before server client is ready
+	pendingShareFiles []string
+	pendingShareTexts [][3]string // [title, text, url]
 }
 
 type mobPendingUpload struct {
@@ -248,6 +260,7 @@ type mobileSnap struct {
 	Composer          state.ComposerState
 	NoosphereGlance   api.NoosphereGlance
 	NoosphereOverview *api.NoosphereOverview
+	LightboxOpen      bool
 	Toasts            []state.Toast
 	SafeTop           float32
 	SafeBottom        float32
@@ -292,8 +305,32 @@ func NewMobileApp(store *state.Store, client *api.Client, cfg ServerConfig) *Mob
 		drawerExpandedProjects: make(map[string]bool),
 		agyQuotas:              make(map[string]*api.AgyQuota),
 		imgCache:               make(map[string]*ui.Bitmap),
+		imgBytes:               make(map[string][]byte),
+		imgFetching:            make(map[string]bool),
+		imgFailed:              make(map[string]bool),
 		attUploads:             make(map[string]*mobPendingUpload),
 	}
+	app.lightbox = lightbox.New(store, client)
+	app.shareModal = shareinbox.NewModal(store, client, shareinbox.Callbacks{
+		OnOpenSession: func(agentID, sessionID string) {
+			app.SelectSession(agentID, sessionID)
+		},
+		OnOpenTodos: func() {
+			app.SetTab(TabInbox)
+		},
+		OnOpenNoosphere: func(realmID string) {
+			if strings.TrimSpace(realmID) != "" {
+				app.noosphereRealmID = realmID
+				app.store.Update(func(st *state.State) {
+					st.Noosphere.ActiveRealmID = realmID
+				})
+			}
+			app.SetTab(TabNoosphere)
+		},
+		OnInvalidate: func() {
+			app.Invalidate()
+		},
+	})
 	app.unsubStore = store.Subscribe(func() {
 		app.Invalidate()
 	})
@@ -431,9 +468,43 @@ func (m *MobileApp) Stop() {
 	}
 }
 
-// HandleOpenURL processes astrorder:// deep links for server onboarding, tab switching, or session jumps.
+// HandleOpenURL processes astrorder:// deep links and incoming iOS file:// shares ("Open in Astrorder").
 func (m *MobileApp) HandleOpenURL(rawURL string) {
 	parsed := parseDeepLinkURL(rawURL)
+	if parsed.isShareFile && parsed.filePath != "" {
+		cl := m.Client()
+		hasBase := false
+		if cl != nil {
+			base, _ := cl.Endpoint()
+			hasBase = strings.TrimSpace(base) != ""
+		}
+		if hasBase && m.shareModal != nil {
+			m.pushToast("正在接收外部分享文件…", state.ToastInfo)
+			m.shareModal.IngestFile(context.Background(), "iOS 外部应用", parsed.filePath)
+		} else {
+			m.mu.Lock()
+			m.pendingShareFiles = append(m.pendingShareFiles, parsed.filePath)
+			m.mu.Unlock()
+		}
+		return
+	}
+	if parsed.isShareText {
+		cl := m.Client()
+		hasBase := false
+		if cl != nil {
+			base, _ := cl.Endpoint()
+			hasBase = strings.TrimSpace(base) != ""
+		}
+		if hasBase && m.shareModal != nil {
+			m.pushToast("正在接收外部分享内容…", state.ToastInfo)
+			m.shareModal.IngestText(context.Background(), "iOS 快捷转发", parsed.shareTitle, parsed.shareText, parsed.shareURL)
+		} else {
+			m.mu.Lock()
+			m.pendingShareTexts = append(m.pendingShareTexts, [3]string{parsed.shareTitle, parsed.shareText, parsed.shareURL})
+			m.mu.Unlock()
+		}
+		return
+	}
 	if parsed.hasConfig {
 		m.mu.RLock()
 		next := m.cfg
@@ -479,7 +550,9 @@ func (m *MobileApp) closeAllMenusAndSheets() {
 
 func (m *MobileApp) hasAnyOverlayOpen() bool {
 	return m.drawerOpen || m.setupOpen || m.modelSheetOpen || m.attachSheetOpen ||
-		m.globalMenuOpen || m.sessionMenuOpen || m.activeSessionSheet != ""
+		m.globalMenuOpen || m.sessionMenuOpen || m.activeSessionSheet != "" ||
+		m.cachedSnap.LightboxOpen ||
+		(m.shareModal != nil && m.shareModal.IsOpen())
 }
 
 // SetTab switches the active top-level view tab.
@@ -555,11 +628,23 @@ func (m *MobileApp) selectSession(agentID, sessionID string) {
 	}
 
 	var wasUnread bool
+	var hasNotice bool
 	var cursor int64
+	var noticeKey string
 	key := api.ScopeKey(agentID, sessionID)
 	m.store.Read(func(st *state.State) {
 		wasUnread = st.UnreadSessions[key]
 		cursor = st.Cursor
+		noticeKey = key
+		if n, ok := st.LatestNotifications[key]; ok {
+			hasNotice = true
+			if n.Cursor > cursor {
+				cursor = n.Cursor
+			}
+			if strings.TrimSpace(n.Key) != "" {
+				noticeKey = strings.TrimSpace(n.Key)
+			}
+		}
 	})
 
 	m.activeTab = TabChat
@@ -575,6 +660,19 @@ func (m *MobileApp) selectSession(agentID, sessionID string) {
 	m.loadingOlderMu.Unlock()
 
 	m.store.SetActiveSession(agentID, sessionID)
+	marker := api.SessionReadMarker{
+		NoticeKey: noticeKey,
+		Cursor:    cursor,
+	}
+	if wasUnread || hasNotice {
+		m.store.Update(func(st *state.State) {
+			delete(st.UnreadSessions, key)
+			if st.ReadMarkers == nil {
+				st.ReadMarkers = make(map[string]api.SessionReadMarker)
+			}
+			st.ReadMarkers[key] = marker
+		})
+	}
 	m.markSessionLoadingIfUncached(agentID, sessionID)
 
 	cl := m.Client()
@@ -584,14 +682,20 @@ func (m *MobileApp) selectSession(agentID, sessionID string) {
 	}
 
 	if wasUnread {
-		go func() {
+		go func(k string, mk api.SessionReadMarker) {
 			rCtx, rCancel := context.WithTimeout(context.Background(), 6*time.Second)
 			defer rCancel()
-			_, _ = cl.MarkSessionRead(rCtx, key, api.SessionReadMarker{
-				NoticeKey: key,
-				Cursor:    cursor,
-			})
-		}()
+			if updated, err := cl.MarkSessionRead(rCtx, k, mk); err == nil && len(updated) > 0 {
+				m.store.Update(func(st *state.State) {
+					if st.ReadMarkers == nil {
+						st.ReadMarkers = make(map[string]api.SessionReadMarker)
+					}
+					for mkKey, mkVal := range updated {
+						st.ReadMarkers[mkKey] = mkVal
+					}
+				})
+			}
+		}(key, marker)
 	}
 
 	go func() {
@@ -671,19 +775,29 @@ func (m *MobileApp) createNewSession(projectID string) {
 
 func (m *MobileApp) openNoosphereChat(realmID string) {
 	realmID = strings.TrimSpace(realmID)
-	var sessions []api.Session
-	var liveLinks []api.NoosphereLiveSessionLink
+	var (
+		sessions  []api.Session
+		realms    []api.NoosphereRealm
+		concierge *api.ConciergeLiveState
+	)
 	m.store.Read(func(st *state.State) {
 		if realmID == "" {
 			realmID = firstNonEmpty(st.Noosphere.ActiveRealmID, st.Noosphere.Glance.ActiveRealmID)
+			if realmID == "" && st.Noosphere.Concierge != nil {
+				realmID = api.ConciergeActiveRealmID(st.Noosphere.Concierge)
+			}
 		}
 		sessions = make([]api.Session, 0, len(st.Sessions))
 		for _, s := range st.Sessions {
 			sessions = append(sessions, s)
 		}
-		liveLinks = append([]api.NoosphereLiveSessionLink(nil), st.Noosphere.Glance.LiveSessions...)
-		if st.Noosphere.Overview != nil && len(liveLinks) == 0 {
-			liveLinks = append([]api.NoosphereLiveSessionLink(nil), st.Noosphere.Overview.LiveSessions...)
+		realms = append([]api.NoosphereRealm(nil), st.Noosphere.Glance.Realms...)
+		if st.Noosphere.Overview != nil && len(realms) == 0 {
+			realms = append([]api.NoosphereRealm(nil), st.Noosphere.Overview.Realms...)
+		}
+		if st.Noosphere.Concierge != nil {
+			cp := *st.Noosphere.Concierge
+			concierge = &cp
 		}
 	})
 
@@ -697,25 +811,41 @@ func (m *MobileApp) openNoosphereChat(realmID string) {
 	m.drawerOpen = false
 
 	if cl := m.Client(); cl != nil {
-		go func(rID string, sessList []api.Session, links []api.NoosphereLiveSessionLink) {
+		go func(rID string, sessList []api.Session, cachedRealms []api.NoosphereRealm, cachedCS *api.ConciergeLiveState) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			if found, err := cl.LookupNoosphereChatSession(ctx, sessList, rID); err == nil && found != nil && found.ID != "" && found.AgentID != "" {
+			found, csPtr, ovRealms, err := cl.LookupNoosphereChatSessionWithState(ctx, sessList, rID)
+			if csPtr != nil {
+				m.store.Update(func(st *state.State) {
+					cp := *csPtr
+					st.Noosphere.Concierge = &cp
+					st.Noosphere.ConciergeBound = csPtr.BoundMode
+				})
+			}
+			if err == nil && found != nil && found.ID != "" && found.AgentID != "" {
 				m.selectSession(found.AgentID, found.ID)
 				return
 			}
-			if aid, sid, ok := findMobileNoosphereSession(links, sessList, rID); ok {
-				m.selectSession(aid, sid)
+			effRealms := ovRealms
+			if len(effRealms) == 0 {
+				effRealms = cachedRealms
+			}
+			effCS := csPtr
+			if effCS == nil {
+				effCS = cachedCS
+			}
+			if local := api.ResolveNoosphereChatSession(sessList, effRealms, effCS, rID); local != nil {
+				m.selectSession(local.AgentID, local.ID)
 				return
 			}
 			m.pushToast("当前域暂无活跃识海会话", state.ToastInfo)
-		}(realmID, sessions, liveLinks)
+		}(realmID, sessions, realms, concierge)
 		m.Invalidate()
 		return
 	}
 
-	if aid, sid, ok := findMobileNoosphereSession(liveLinks, sessions, realmID); ok {
-		m.selectSession(aid, sid)
+	if local := api.ResolveNoosphereChatSession(sessions, realms, concierge, realmID); local != nil {
+		m.selectSession(local.AgentID, local.ID)
 		return
 	}
 	m.pushToast("当前域暂无活跃识海会话", state.ToastInfo)
@@ -751,6 +881,10 @@ func (m *MobileApp) applyServerConfig(cfg ServerConfig) {
 	m.mu.Lock()
 	m.cfg = norm
 	m.client = newClient
+	if m.shareModal != nil {
+		m.shareModal.SetClient(newClient)
+	}
+	m.lightbox = lightbox.New(m.store, newClient)
 	m.routeKind = inferRouteKind(norm)
 	m.setupInit = false
 	m.inboxLoaded = false
@@ -815,10 +949,31 @@ func (m *MobileApp) runLifecycle(ctx context.Context, cl *api.Client, cfg Server
 		return
 	}
 
+	// Flush any iOS cold-launch incoming shares and sync pending share-inbox items.
+	if m.shareModal != nil {
+		m.shareModal.SetClient(cl)
+		m.mu.Lock()
+		pendingFiles := append([]string(nil), m.pendingShareFiles...)
+		m.pendingShareFiles = nil
+		pendingTexts := append([][3]string(nil), m.pendingShareTexts...)
+		m.pendingShareTexts = nil
+		m.mu.Unlock()
+		for _, fp := range pendingFiles {
+			m.shareModal.IngestFile(ctx, "iOS 外部应用", fp)
+		}
+		for _, pt := range pendingTexts {
+			m.shareModal.IngestText(ctx, "iOS 快捷转发", pt[0], pt[1], pt[2])
+		}
+		m.shareModal.LoadPending(true)
+	}
+
 	cl.SubscribeEvents(
 		ctx,
 		func(ev api.EventEnvelope) {
 			m.store.ApplyEvent(ev)
+			if m.shareModal != nil {
+				m.shareModal.HandleEvent(ev)
+			}
 			var needResync bool
 			m.store.Read(func(st *state.State) {
 				needResync = st.ResyncRequired
@@ -871,6 +1026,13 @@ func (m *MobileApp) hydrateInitial(ctx context.Context, cl *api.Client) int64 {
 			ovCopy := overview
 			m.store.Update(func(st *state.State) {
 				st.Noosphere.Overview = &ovCopy
+			})
+		}
+		if cs, err := cl.GetConciergeState(oCtx); err == nil {
+			csCopy := cs
+			m.store.Update(func(st *state.State) {
+				st.Noosphere.Concierge = &csCopy
+				st.Noosphere.ConciergeBound = cs.BoundMode
 			})
 		}
 	}(realmID)
@@ -1160,6 +1322,13 @@ func (m *MobileApp) refreshNoosphereAsync() {
 				st.Noosphere.Overview = &ovCopy
 			})
 		}
+		if cs, err := cl.GetConciergeState(ctx); err == nil {
+			csCopy := cs
+			m.store.Update(func(st *state.State) {
+				st.Noosphere.Concierge = &csCopy
+				st.Noosphere.ConciergeBound = cs.BoundMode
+			})
+		}
 	}()
 }
 
@@ -1338,6 +1507,7 @@ func (m *MobileApp) captureSnapshot(c *ui.Context) (mobileSnap, bool) {
 		snap.Composer.ModelGroups = append([]state.ModelGroup(nil), st.Composer.ModelGroups...)
 		snap.NoosphereGlance = st.Noosphere.Glance
 		snap.NoosphereOverview = st.Noosphere.Overview
+		snap.LightboxOpen = st.Lightbox.Open && len(st.Lightbox.Images) > 0
 
 		pendingNoo := st.Noosphere.Glance.PendingCount
 		if st.Noosphere.Overview != nil {
@@ -1400,6 +1570,7 @@ func (m *MobileApp) View(c *ui.Context) {
 	}
 	cl := m.client
 	cfg := m.cfg
+	lb := m.lightbox
 	m.mu.Unlock()
 
 	snap, hasSeededSessions := m.captureSnapshot(c)
@@ -1471,6 +1642,12 @@ func (m *MobileApp) View(c *ui.Context) {
 	m.renderSessionOverflowMenu(c, p, &snap)
 	m.renderChatSheets(c, p, &snap)
 	m.renderSessionDetailSheets(c, p, &snap)
+	if m.shareModal != nil {
+		m.shareModal.View(c, p, true)
+	}
+	if lb != nil {
+		lb.View(c)
+	}
 	m.renderMobileToasts(c, p, &snap)
 }
 
@@ -1841,27 +2018,4 @@ func moreSubPageTitle(sub string) string {
 	}
 }
 
-func findMobileNoosphereSession(links []api.NoosphereLiveSessionLink, sessions []api.Session, realmID string) (agentID, sessionID string, ok bool) {
-	for _, l := range links {
-		if realmID != "" && l.RealmID != "" && l.RealmID != realmID {
-			continue
-		}
-		if l.AgentID != "" && l.SessionID != "" {
-			return l.AgentID, l.SessionID, true
-		}
-	}
-	for _, l := range links {
-		if l.AgentID != "" && l.SessionID != "" {
-			return l.AgentID, l.SessionID, true
-		}
-	}
-	for _, s := range sessions {
-		if s.Archived {
-			continue
-		}
-		if isManagedNoosphereWS(s.Workspace) {
-			return s.AgentID, s.ID, true
-		}
-	}
-	return "", "", false
-}
+

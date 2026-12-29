@@ -327,3 +327,92 @@ func TestSSEReducerStreamingTimelineAndUnread(t *testing.T) {
 		t.Fatalf("expected 1 toast expired, got %d", removed)
 	}
 }
+
+func TestNoosphereArchivedHistoryAndPriorSegments(t *testing.T) {
+	store := NewStore()
+	msg1 := api.Message{ID: "m1", Role: "user", Text: "请总结本周项目进展"}
+	msg2 := api.Message{ID: "m2", Role: "assistant", Text: "本周已完成核心重构与测试覆盖。"}
+
+	store.ArchiveNoosphereSessionHistory("realm_work", NoospherePriorSegment{
+		RealmID:    "realm_work",
+		SessionKey: "ag-agy::s-old-1",
+		SessionID:  "s-old-1",
+		AgentID:    "ag-agy",
+		AgentName:  "Antigravity",
+		Title:      "识海 · 工作",
+		Messages:   []api.Message{msg1, msg2},
+	})
+
+	// When ChatHomeActive is false, NoospherePriorSegments must return nil.
+	store.Read(func(st *State) {
+		if segs := NoospherePriorSegments(st); len(segs) != 0 {
+			t.Fatalf("expected nil prior segments outside ChatHomeActive, got %+v", segs)
+		}
+	})
+
+	// Enable ChatHomeActive on realm_work with a NEW active session -> prior segment returned!
+	store.Update(func(st *State) {
+		st.Noosphere.ChatHomeActive = true
+		st.Noosphere.ActiveRealmID = "realm_work"
+		st.ActiveSessionKey = "ag-agy::s-new-2"
+	})
+	store.Read(func(st *State) {
+		segs := NoospherePriorSegments(st)
+		if len(segs) != 1 || segs[0].SessionKey != "ag-agy::s-old-1" || len(segs[0].Messages) != 2 {
+			t.Fatalf("expected 1 prior segment on realm_work, got %+v", segs)
+		}
+		// Defensive copy check
+		segs[0].Messages[0].Text = "mutated"
+	})
+	store.Read(func(st *State) {
+		segs := NoospherePriorSegments(st)
+		if segs[0].Messages[0].Text != "请总结本周项目进展" {
+			t.Fatalf("expected defensive copy to protect stored messages, got %q", segs[0].Messages[0].Text)
+		}
+	})
+
+	// Active session itself must be excluded even if archived earlier.
+	store.Update(func(st *State) {
+		st.ActiveSessionKey = "ag-agy::s-old-1"
+	})
+	store.Read(func(st *State) {
+		if segs := NoospherePriorSegments(st); len(segs) != 0 {
+			t.Fatalf("active session must be excluded from prior segments, got %+v", segs)
+		}
+	})
+
+	// Switching to "" (全部) sees mirrored archived history when a different session is active.
+	store.Update(func(st *State) {
+		st.Noosphere.ActiveRealmID = ""
+		st.ActiveSessionKey = "ag-agy::s-new-2"
+	})
+	store.Read(func(st *State) {
+		segs := NoospherePriorSegments(st)
+		if len(segs) != 1 || segs[0].SessionKey != "ag-agy::s-old-1" {
+			t.Fatalf("expected mirrored segment under 全部, got %+v", segs)
+		}
+	})
+
+	// Deduplication & max-4 cap check.
+	for i := 0; i < 6; i++ {
+		store.ArchiveNoosphereSessionHistory("realm_work", NoospherePriorSegment{
+			SessionKey: api.ScopeKey("ag-agy", "s-cap-"+string(rune('a'+i))),
+			SessionID:  "s-cap-" + string(rune('a'+i)),
+			AgentID:    "ag-agy",
+			Messages:   []api.Message{{ID: "mx", Role: "user", Text: "hi"}},
+		})
+	}
+	store.Update(func(st *State) { st.Noosphere.ActiveRealmID = "realm_work" })
+	store.Read(func(st *State) {
+		if segs := NoospherePriorSegments(st); len(segs) != maxNoospherePriorSegmentsPerRealm {
+			t.Fatalf("expected cap of %d segments, got %d", maxNoospherePriorSegmentsPerRealm, len(segs))
+		}
+	})
+
+	store.ClearNoosphereArchivedHistory("realm_work")
+	store.Read(func(st *State) {
+		if segs := NoospherePriorSegments(st); len(segs) != 0 {
+			t.Fatalf("expected empty after ClearNoosphereArchivedHistory(realm_work), got %+v", segs)
+		}
+	})
+}

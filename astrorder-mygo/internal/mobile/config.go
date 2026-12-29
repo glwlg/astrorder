@@ -512,26 +512,61 @@ func serverHostLabel(rawURL string) string {
 }
 
 type parsedDeepLink struct {
-	hasConfig bool
-	lanURL    string
-	wanURL    string
-	activeURL string
-	token     string
-	tab       string
-	agentID   string
-	sessionID string
-	openSetup bool
+	hasConfig   bool
+	lanURL      string
+	wanURL      string
+	activeURL   string
+	token       string
+	tab         string
+	agentID     string
+	sessionID   string
+	openSetup   bool
+	isShareFile bool
+	filePath    string
+	isShareText bool
+	shareTitle  string
+	shareText   string
+	shareURL    string
 }
 
 func parseDeepLinkURL(rawURL string) parsedDeepLink {
 	var out parsedDeepLink
-	u, err := url.Parse(strings.TrimSpace(rawURL))
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return out
+	}
+	u, err := url.Parse(trimmed)
 	if err != nil {
 		return out
 	}
+
+	// Incoming local file from iOS "Open in Astrorder" / WeChat document forward: file:///...
+	if strings.EqualFold(u.Scheme, "file") {
+		p := u.Path
+		if unesc, uErr := url.PathUnescape(p); uErr == nil && unesc != "" {
+			p = unesc
+		}
+		if p != "" {
+			out.isShareFile = true
+			out.filePath = p
+		}
+		return out
+	}
+
 	q := u.Query()
 	host := strings.ToLower(strings.TrimSpace(u.Host))
 	segs := strings.Split(strings.Trim(u.Path, "/"), "/")
+
+	// Incoming text/URL share: astrorder://share?title=...&text=...&url=...
+	if host == "share" {
+		out.shareTitle = strings.TrimSpace(q.Get("title"))
+		out.shareText = strings.TrimSpace(q.Get("text"))
+		out.shareURL = strings.TrimSpace(q.Get("url"))
+		if out.shareTitle != "" || out.shareText != "" || out.shareURL != "" {
+			out.isShareText = true
+		}
+		return out
+	}
 
 	if v := firstNonEmpty(q.Get("lan"), q.Get("lan_url")); v != "" {
 		out.lanURL = normalizeServerURL(v)

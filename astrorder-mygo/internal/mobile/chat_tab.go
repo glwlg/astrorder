@@ -2,13 +2,20 @@ package mobile
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"hash/fnv"
+	"io"
 	"math"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -282,21 +289,45 @@ func mobMessageToProcessStep(msg api.Message, allowRunning bool) state.ProcessSt
 		return step
 	}
 	var rawStatus string
+	var explicitTitle string
+	var maps []map[string]any
 	if msg.Tool != nil {
 		step.ToolName, _ = msg.Tool["name"].(string)
-		step.Command, _ = msg.Tool["command"].(string)
-		title, _ := msg.Tool["title"].(string)
+		explicitTitle, _ = msg.Tool["title"].(string)
 		rawStatus, _ = msg.Tool["status"].(string)
-		if title != "" {
-			step.Title = title
-		} else {
-			step.Title = step.ToolName
+		argsMap := mobParseToolSubMap(msg.Tool["arguments"])
+		payloadMap := mobParseToolSubMap(msg.Tool["payload"])
+		inputMap := mobParseToolSubMap(msg.Tool["input"])
+		for _, mm := range []map[string]any{argsMap, payloadMap, inputMap} {
+			if len(mm) > 0 {
+				if step.ToolPayload == nil {
+					step.ToolPayload = mm
+				}
+				maps = append(maps, mm)
+			}
 		}
+		maps = append(maps, msg.Tool)
+		step.Command, _ = msg.Tool["command"].(string)
+		if strings.TrimSpace(step.Command) == "" {
+			step.Command = strings.TrimSpace(mobFirstStringFromMaps(maps, "command", "cmd", "CommandLine", "Command"))
+		}
+	}
+	step.ImagePath, step.ImageQuestion = mobExtractToolImageInfo(msg, step.ToolName, maps)
+	if strings.TrimSpace(explicitTitle) != "" {
+		step.Title = strings.TrimSpace(explicitTitle)
+	} else {
+		step.Title = mobDescribeToolTitle(msg, step.ToolName, maps, step.ImagePath)
 	}
 	if step.Title == "" {
 		step.Title = "工具执行"
 	}
-	step.Detail = strings.TrimSpace(msg.EffectiveText())
+	rawDetail := strings.TrimSpace(msg.EffectiveText())
+	if rawDetail == "" && msg.Tool != nil {
+		if out, ok := msg.Tool["output"].(string); ok {
+			rawDetail = strings.TrimSpace(out)
+		}
+	}
+	step.Detail = mobUnwrapReadFileJSON(step.ToolName, rawDetail)
 	switch strings.ToLower(strings.TrimSpace(rawStatus)) {
 	case "failed", "error":
 		step.Status = "failed"
@@ -314,6 +345,274 @@ func mobMessageToProcessStep(msg api.Message, allowRunning bool) state.ProcessSt
 		}
 	}
 	return step
+}
+
+func mobParseToolSubMap(v any) map[string]any {
+	switch x := v.(type) {
+	case map[string]any:
+		if len(x) > 0 {
+			return x
+		}
+	case string:
+		tr := strings.TrimSpace(x)
+		if strings.HasPrefix(tr, "{") && strings.HasSuffix(tr, "}") {
+			var parsed map[string]any
+			if err := json.Unmarshal([]byte(tr), &parsed); err == nil && len(parsed) > 0 {
+				return parsed
+			}
+		}
+	}
+	return nil
+}
+
+func mobFirstStringFromMaps(maps []map[string]any, keys ...string) string {
+	for _, k := range keys {
+		for _, mm := range maps {
+			if mm == nil {
+				continue
+			}
+			if s, ok := mm[k].(string); ok && strings.TrimSpace(s) != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+func mobFirstIntFromMaps(maps []map[string]any, keys ...string) (int, bool) {
+	for _, k := range keys {
+		for _, mm := range maps {
+			if mm == nil {
+				continue
+			}
+			switch v := mm[k].(type) {
+			case float64:
+				return int(v), true
+			case int:
+				return v, true
+			case int64:
+				return int(v), true
+			case string:
+				if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+					return n, true
+				}
+			}
+		}
+	}
+	return 0, false
+}
+
+func mobIsReadTool(lname string) bool {
+	switch lname {
+	case "read_file", "fileread", "view_file", "view_file_outline", "view_code_item", "read_resource", "read":
+		return true
+	default:
+		return false
+	}
+}
+
+func mobIsImageTool(lname string) bool {
+	switch lname {
+	case "imageview", "image_view", "vision_analyze":
+		return true
+	default:
+		return false
+	}
+}
+
+func mobTrimPathArg(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimPrefix(s, "<")
+	s = strings.TrimSuffix(s, ">")
+	s = strings.Trim(strings.TrimSpace(s), `"'`)
+	return strings.TrimSpace(s)
+}
+
+func mobIsImageFilename(raw string) bool {
+	clean := strings.ToLower(mobTrimPathArg(raw))
+	if clean == "" {
+		return false
+	}
+	if strings.HasPrefix(clean, "data:image/") {
+		return true
+	}
+	if strings.HasPrefix(clean, "/api/v1/files/raw?") {
+		if u, err := url.Parse(mobTrimPathArg(raw)); err == nil {
+			clean = strings.ToLower(strings.TrimSpace(u.Query().Get("path")))
+		}
+	}
+	if idx := strings.IndexAny(clean, "?#"); idx >= 0 {
+		clean = clean[:idx]
+	}
+	if clean == "" || strings.HasSuffix(clean, ".drawio.svg") || strings.HasSuffix(clean, ".excalidraw.svg") {
+		return false
+	}
+	ext := path.Ext(strings.ReplaceAll(clean, `\`, "/"))
+	switch ext {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp":
+		return true
+	default:
+		return false
+	}
+}
+
+func mobBaseNameOfPath(raw string) string {
+	clean := mobTrimPathArg(raw)
+	if clean == "" {
+		return ""
+	}
+	if strings.HasPrefix(strings.ToLower(clean), "/api/v1/files/raw?") {
+		if u, err := url.Parse(clean); err == nil {
+			if pParam := strings.TrimSpace(u.Query().Get("path")); pParam != "" {
+				clean = pParam
+			}
+		}
+	}
+	if idx := strings.IndexAny(clean, "?#"); idx >= 0 {
+		clean = clean[:idx]
+	}
+	norm := strings.TrimRight(strings.ReplaceAll(clean, `\`, "/"), "/")
+	if norm == "" {
+		return ""
+	}
+	base := path.Base(norm)
+	if base == "" || base == "." || base == "/" {
+		return ""
+	}
+	return base
+}
+
+func mobImageDisplayName(raw string) string {
+	clean := mobTrimPathArg(raw)
+	if strings.HasPrefix(strings.ToLower(clean), "data:") {
+		return "内联图片"
+	}
+	if base := mobBaseNameOfPath(clean); base != "" {
+		return base
+	}
+	return "图片"
+}
+
+func mobExtractToolImageInfo(msg api.Message, toolName string, maps []map[string]any) (imagePath, question string) {
+	lname := strings.ToLower(strings.TrimSpace(toolName))
+	question = strings.TrimSpace(mobFirstStringFromMaps(maps, "question", "Question"))
+	if msg.Tool != nil {
+		rawPath := mobTrimPathArg(mobFirstStringFromMaps(maps,
+			"path", "Path", "AbsolutePath", "File", "TargetFile",
+			"image_url", "image_path", "imageUrl", "imagePath", "Uri", "Url",
+		))
+		if rawPath != "" && (mobIsImageTool(lname) || (mobIsReadTool(lname) && mobIsImageFilename(rawPath))) {
+			return rawPath, question
+		}
+	}
+	for _, att := range msg.Attachments {
+		if att.IsImage() {
+			if u := strings.TrimSpace(att.URL); u != "" {
+				return u, question
+			}
+			if sp := strings.TrimSpace(att.SourcePath); sp != "" {
+				return sp, question
+			}
+		}
+	}
+	return "", ""
+}
+
+func mobDescribeToolTitle(msg api.Message, toolName string, maps []map[string]any, imagePath string) string {
+	lname := strings.ToLower(strings.TrimSpace(toolName))
+	attImageName := func() string {
+		for _, att := range msg.Attachments {
+			if att.IsImage() && strings.TrimSpace(att.Name) != "" {
+				return strings.TrimSpace(att.Name)
+			}
+		}
+		return ""
+	}
+	if mobIsReadTool(lname) {
+		p := mobTrimPathArg(mobFirstStringFromMaps(maps, "path", "Path", "AbsolutePath", "File", "TargetFile", "Uri", "Url"))
+		fromAtt := false
+		if p == "" && imagePath != "" {
+			p = imagePath
+			fromAtt = true
+		}
+		if mobIsImageFilename(p) || imagePath != "" {
+			target := p
+			if target == "" {
+				target = imagePath
+			}
+			fname := mobImageDisplayName(target)
+			if fromAtt {
+				if an := attImageName(); an != "" {
+					fname = an
+				}
+			}
+			return "查看图片 " + fname
+		}
+		fname := mobBaseNameOfPath(p)
+		if fname == "" {
+			fname = "文件"
+		}
+		if start, ok := mobFirstIntFromMaps(maps, "start_line", "StartLine", "offset"); ok && start > 0 {
+			if end, ok2 := mobFirstIntFromMaps(maps, "end_line", "EndLine"); ok2 && end >= start {
+				fname = fmt.Sprintf("%s:%d-%d", fname, start, end)
+			} else {
+				fname = fmt.Sprintf("%s:%d", fname, start)
+			}
+		}
+		return "读取 " + fname
+	}
+	if mobIsImageTool(lname) {
+		p := mobTrimPathArg(mobFirstStringFromMaps(maps, "image_url", "image_path", "imageUrl", "imagePath", "path", "Path", "AbsolutePath", "File", "TargetFile", "Uri", "Url"))
+		fname := mobImageDisplayName(p)
+		if p == "" {
+			if an := attImageName(); an != "" {
+				fname = an
+			} else if imagePath != "" {
+				fname = mobImageDisplayName(imagePath)
+			}
+		}
+		if lname == "vision_analyze" {
+			return "视觉分析 " + fname
+		}
+		return "查看图片 " + fname
+	}
+	if strings.TrimSpace(toolName) != "" {
+		return strings.TrimSpace(toolName)
+	}
+	return "工具执行"
+}
+
+func mobUnwrapReadFileJSON(toolName, raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, "{") || !strings.HasSuffix(trimmed, "}") {
+		return trimmed
+	}
+	lname := strings.ToLower(strings.TrimSpace(toolName))
+	if lname != "" && !mobIsReadTool(lname) {
+		return trimmed
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil || obj == nil {
+		return trimmed
+	}
+	content, ok := obj["content"].(string)
+	if !ok {
+		return trimmed
+	}
+	cleaned := strings.Trim(content, "\r\n")
+	if strings.TrimSpace(cleaned) != "" {
+		return cleaned
+	}
+	if hint, ok := obj["hint"].(string); ok && strings.TrimSpace(hint) != "" {
+		return strings.TrimSpace(hint)
+	}
+	return ""
+}
+
+func mobIsBinaryImagePlaceholder(out string) bool {
+	low := strings.ToLower(strings.TrimSpace(out))
+	return strings.HasPrefix(low, "showing binary file of type image/") ||
+		strings.HasPrefix(low, "binary file of type image/")
 }
 
 // renderChatTab renders the high-density 1:1 MobileWorkspace chat layout:
@@ -406,7 +705,7 @@ func (m *MobileApp) renderChatTab(c *ui.Context, p theme.Palette, snap *mobileSn
 						case mobRowAssistant:
 							m.renderMobileAssistantCard(c, p, snap, row)
 						case mobRowProcessOnly:
-							m.renderMobileTimelineStrip(c, p, row.timelineID, row.steps, row.tlSummary, row.tlRunning, row.tlFailed)
+							m.renderMobileTimelineStrip(c, p, snap, row.timelineID, row.steps, row.tlSummary, row.tlRunning, row.tlFailed)
 						case mobRowApproval:
 							m.renderMobileApprovalCard(c, p, snap, row.approval)
 						}
@@ -973,7 +1272,7 @@ func (m *MobileApp) renderMobileAssistantCard(c *ui.Context, p theme.Palette, sn
 	// Full-bleed edge-to-edge assistant turn (1:1 Image 2: NO boxed border/padding overhead!).
 	ui.Column(c).WidthPercent(100).AlignItems(ui.Start).Gap(5).Children(func() {
 		if len(row.steps) > 0 {
-			m.renderMobileTimelineStrip(c, p, row.timelineID, row.steps, row.tlSummary, row.tlRunning, row.tlFailed)
+			m.renderMobileTimelineStrip(c, p, snap, row.timelineID, row.steps, row.tlSummary, row.tlRunning, row.tlFailed)
 		}
 
 		body := strings.TrimSpace(msg.EffectiveText())
@@ -1014,16 +1313,30 @@ func (m *MobileApp) renderMobileAttachmentsRow(c *ui.Context, p theme.Palette, a
 			a := a
 			if a.IsImage() {
 				if bmp := m.cachedMobileBitmap(a.ID, a.URL); bmp != nil {
-					ui.Box(c).
+					thumb := ui.Box(c).
 						Key("mob-att-img-"+a.ID+a.Name).
 						Size(88, 88).
 						Radius(10).
 						Background(p.CardBg).
 						Border(1, p.BorderStrong).
-						Clip().
-						Children(func() {
-							ui.Image(c, bmp).Fill().Fit(ui.Cover)
-						})
+						Cursor(ui.CursorPointer).
+						Label("查看附件图片 " + mobNonEmpty(a.Name, "图片")).
+						Clip()
+					thumb.Children(func() {
+						ui.Image(c, bmp).Fill().Fit(ui.Cover)
+					})
+					if thumb.Clicked() {
+						resolvedURL := a.URL
+						if cl := m.Client(); cl != nil && resolvedURL != "" {
+							resolvedURL = cl.ResolveURL(resolvedURL)
+						}
+						m.openMobileLightbox([]state.LightboxImage{{
+							URL:     resolvedURL,
+							Name:    mobNonEmpty(a.Name, "图片"),
+							Caption: mobNonEmpty(a.Name, "图片"),
+							Bytes:   m.cachedMobileBytes(a.ID, a.URL),
+						}}, 0)
+					}
 					continue
 				}
 			}
@@ -1047,7 +1360,7 @@ func (m *MobileApp) renderMobileAttachmentsRow(c *ui.Context, p theme.Palette, a
 	})
 }
 
-func (m *MobileApp) renderMobileTimelineStrip(c *ui.Context, p theme.Palette, timelineID string, steps []state.ProcessStep, summaryText string, isRunning, hasFailed bool) {
+func (m *MobileApp) renderMobileTimelineStrip(c *ui.Context, p theme.Palette, snap *mobileSnap, timelineID string, steps []state.ProcessStep, summaryText string, isRunning, hasFailed bool) {
 	if len(steps) == 0 {
 		return
 	}
@@ -1121,7 +1434,7 @@ func (m *MobileApp) renderMobileTimelineStrip(c *ui.Context, p theme.Palette, ti
 				ui.Column(c).
 					WidthPercent(100).
 					Padding(6, 11, 10, 11).
-					Gap(6).
+					Gap(8).
 					BorderWidth(1, 0, 0, 0).
 					BorderColor(p.Border).
 					Children(func() {
@@ -1145,23 +1458,49 @@ func (m *MobileApp) renderMobileTimelineStrip(c *ui.Context, p theme.Palette, ti
 											mobSVGIcon(c, "check-circle", 13, p.Emerald)
 										}
 									})
-									ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+									ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
 										ui.Text(c, mobNonEmpty(st.Title, "执行步骤")).
 											FontSize(12.5).
 											FontWeight(600).
 											TextColor(p.Ink).
 											SingleLine().
 											Ellipsis("…")
-										snippet := strings.TrimSpace(st.Command)
-										if snippet == "" {
-											snippet = mobFirstLine(st.Detail, 96)
-										}
-										if snippet != "" {
-											ui.Text(c, snippet).
-												Font("monospace").
-												FontSize(11).
-												TextColor(p.Muted).
-												Wrap()
+										if strings.TrimSpace(st.ImagePath) != "" {
+											m.renderMobileTimelineImageCard(c, p, snap, timelineID, idx, st)
+										} else {
+											cmd := strings.TrimSpace(st.Command)
+											detail := strings.TrimSpace(st.Detail)
+											if cmd != "" {
+												ui.Text(c, cmd).
+													Font("monospace").
+													FontSize(11).
+													TextColor(p.Muted).
+													Wrap()
+											} else if detail != "" {
+												if mobIsReadTool(strings.ToLower(strings.TrimSpace(st.ToolName))) {
+													preview := mobPreviewLines(detail, 6, 360)
+													ui.Box(c).
+														WidthPercent(100).
+														Padding(6, 8).
+														Radius(7).
+														Background(p.CodeBg).
+														Border(1, p.CodeBorder).
+														Children(func() {
+															ui.Text(c, preview).
+																Font("monospace").
+																FontSize(11).
+																LineHeight(1.42).
+																TextColor(p.Muted).
+																Wrap()
+														})
+												} else {
+													ui.Text(c, mobFirstLine(detail, 96)).
+														Font("monospace").
+														FontSize(11).
+														TextColor(p.Muted).
+														Wrap()
+												}
+											}
 										}
 									})
 								})
@@ -1169,6 +1508,162 @@ func (m *MobileApp) renderMobileTimelineStrip(c *ui.Context, p theme.Palette, ti
 					})
 			}
 		})
+}
+
+func (m *MobileApp) renderMobileTimelineImageCard(c *ui.Context, p theme.Palette, snap *mobileSnap, timelineID string, idx int, st state.ProcessStep) {
+	var ws, sid, cid string
+	if snap != nil {
+		ws = snap.Session.Workspace
+		sid = snap.Session.ID
+		cid = snap.Session.ConnectionID
+	}
+	ref, ok := mobBuildImageRef(st.ImagePath, ws, sid, cid)
+	if !ok {
+		return
+	}
+	bmp, loading, failed := m.getOrFetchMobileImage(ref, snap)
+
+	openZoom := func() {
+		resolvedURL := ref.URL
+		if cl := m.Client(); cl != nil && resolvedURL != "" {
+			resolvedURL = cl.ResolveURL(resolvedURL)
+		}
+		raw := m.cachedMobileBytes(ref.CacheKey, ref.URL)
+		if len(raw) == 0 && strings.HasPrefix(strings.ToLower(ref.URL), "data:image/") {
+			raw, _ = mobDecodeDataImageURL(ref.URL)
+		}
+		m.openMobileLightbox([]state.LightboxImage{
+			{
+				URL:     resolvedURL,
+				Name:    ref.Filename,
+				Caption: ref.Label,
+				Bytes:   raw,
+			},
+		}, 0)
+	}
+
+	stageBg := ui.Hex("#F5F6F8")
+	if p.Dark {
+		stageBg = ui.Hex("#15171C")
+	}
+	cardKey := fmt.Sprintf("%s-%d", timelineID, idx)
+
+	ui.Column(c.Key("mob-tl-img-card-"+cardKey)).
+		WidthPercent(100).
+		Padding(7, 8).
+		Gap(6).
+		Radius(9).
+		Background(p.CardBg).
+		Border(1, p.Border).
+		Children(func() {
+			// Header: image icon + filename + [大图]
+			ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+				mobSVGIcon(c, "image", 12.5, p.Muted)
+				ui.Text(c, ref.Filename).
+					FontSize(11.5).
+					FontWeight(600).
+					TextColor(p.Ink).
+					SingleLine().
+					Ellipsis("…").
+					Grow(1).
+					MinWidth(0)
+				if !failed {
+					zoomBtn := ui.Row(c.Key("mob-tl-img-zoom-"+cardKey)).
+						Height(22).
+						Padding(0, 7).
+						Gap(3).
+						Radius(6).
+						AlignItems(ui.Center).
+						Background(p.CodeBg).
+						Border(1, p.Border).
+						Cursor(ui.CursorPointer).
+						Label("放大查看 " + ref.Filename).
+						Shrink(0)
+					if zoomBtn.Hovered() || zoomBtn.Pressed() {
+						zoomBtn.Background(p.CardHover)
+					}
+					zoomBtn.Children(func() {
+						mobSVGIcon(c, "zoom-in", 11, p.Muted)
+						ui.Text(c, "大图").FontSize(10.5).FontWeight(620).TextColor(p.Ink).SingleLine()
+					})
+					if zoomBtn.Clicked() {
+						openZoom()
+					}
+				}
+			})
+
+			// Thumbnail stage (tapping opens mobile Lightbox) or clean path fallback on load error.
+			if !failed {
+				stage := ui.Box(c.Key("mob-tl-img-stage-"+cardKey)).
+					WidthPercent(100).
+					Height(156).
+					Padding(6).
+					Radius(7).
+					Background(stageBg).
+					Border(1, p.Border).
+					Center().
+					Cursor(ui.CursorPointer).
+					Label("预览图片 " + ref.Filename)
+				if stage.Hovered() || stage.Pressed() {
+					stage.Border(1, p.Orange.Alpha(0.65))
+				}
+				stage.Children(func() {
+					if bmp != nil {
+						ui.Image(c, bmp).Fill().Fit(ui.Contain).Radius(5)
+					} else if loading {
+						ui.Column(c).Center().Gap(5).Children(func() {
+							theme.LiveSpinner(c, p, 16)
+							ui.Text(c, "加载图片预览…").FontSize(11).TextColor(p.Subtle).SingleLine()
+						})
+					} else {
+						mobSVGIcon(c, "image", 22, p.Subtle)
+					}
+				})
+				if stage.Clicked() {
+					openZoom()
+				}
+			} else {
+				ui.Row(c).
+					WidthPercent(100).
+					Padding(6, 8).
+					Gap(6).
+					Radius(6).
+					Background(p.CodeBg).
+					Border(1, p.CodeBorder).
+					AlignItems(ui.Center).
+					Children(func() {
+						ui.Text(c, "路径").FontSize(10.5).FontWeight(600).TextColor(p.Subtle).SingleLine().Shrink(0)
+						ui.Text(c, st.ImagePath).Font("monospace").FontSize(10.5).TextColor(p.Muted).Wrap().Grow(1).MinWidth(0)
+					})
+			}
+
+			if q := strings.TrimSpace(st.ImageQuestion); q != "" {
+				ui.Text(c, "问题："+q).
+					FontSize(11.5).
+					LineHeight(1.42).
+					TextColor(p.Muted).
+					Wrap()
+			}
+			if detail := strings.TrimSpace(st.Detail); detail != "" && (failed || !mobIsBinaryImagePlaceholder(detail)) {
+				ui.Text(c, mobPreviewLines(detail, 6, 360)).
+					Font("monospace").
+					FontSize(11).
+					LineHeight(1.42).
+					TextColor(p.Muted).
+					Wrap()
+			}
+		})
+}
+
+func (m *MobileApp) openMobileLightbox(images []state.LightboxImage, index int) {
+	if m.store == nil || len(images) == 0 {
+		return
+	}
+	m.closeAllMenusAndSheets()
+	m.drawerOpen = false
+	m.store.OpenLightbox(images, index)
+	m.triggerHaptic()
+	m.Invalidate()
 }
 
 func (m *MobileApp) renderMobileApprovalCard(c *ui.Context, p theme.Palette, snap *mobileSnap, ap api.Approval) {
@@ -1648,6 +2143,343 @@ func (m *MobileApp) renderStagedAttachmentThumb(c *ui.Context, p theme.Palette, 
 	})
 }
 
+const (
+	mobMaxInlineImageBytes = int64(12 * 1024 * 1024)
+	mobMaxCachedBitmaps    = 36
+	mobMaxThumbSidePx      = 640
+	mobMaxCachedRawBytes   = 1024 * 1024
+)
+
+type mobImageRef struct {
+	Label      string
+	Filename   string
+	FullPath   string
+	URL        string
+	CacheKey   string
+	IsHTTP     bool
+	FromAPIURL bool
+}
+
+func mobIsAbsoluteLocalPath(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.HasPrefix(strings.ToLower(trimmed), "/api/") {
+		return false
+	}
+	if strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, `\\`) {
+		return true
+	}
+	if len(trimmed) >= 3 && ((trimmed[0] >= 'a' && trimmed[0] <= 'z') || (trimmed[0] >= 'A' && trimmed[0] <= 'Z')) && trimmed[1] == ':' && (trimmed[2] == '/' || trimmed[2] == '\\') {
+		return true
+	}
+	return false
+}
+
+func mobParseLocalFileHref(raw string) string {
+	cleaned := mobTrimPathArg(raw)
+	if cleaned == "" {
+		return ""
+	}
+	lower := strings.ToLower(cleaned)
+	if strings.HasPrefix(lower, "file://") {
+		if u, err := url.Parse(cleaned); err == nil {
+			p := u.Path
+			if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+				p = "//" + u.Host + p
+			}
+			if dec, decErr := url.PathUnescape(p); decErr == nil {
+				p = dec
+			}
+			if len(p) >= 3 && p[0] == '/' && ((p[1] >= 'a' && p[1] <= 'z') || (p[1] >= 'A' && p[1] <= 'Z')) && p[2] == ':' {
+				p = p[1:]
+			}
+			return strings.TrimSpace(p)
+		}
+		rest := strings.TrimPrefix(cleaned[len("file://"):], "localhost")
+		if idx := strings.IndexByte(rest, '#'); idx > 0 {
+			rest = rest[:idx]
+		}
+		if len(rest) >= 3 && rest[0] == '/' && ((rest[1] >= 'a' && rest[1] <= 'z') || (rest[1] >= 'A' && rest[1] <= 'Z')) && rest[2] == ':' {
+			rest = rest[1:]
+		}
+		return strings.TrimSpace(rest)
+	}
+	if strings.HasPrefix(lower, "file:") {
+		rest := strings.TrimPrefix(cleaned, "file:")
+		if idx := strings.IndexByte(rest, '#'); idx > 0 {
+			rest = rest[:idx]
+		}
+		if len(rest) >= 3 && rest[0] == '/' && ((rest[1] >= 'a' && rest[1] <= 'z') || (rest[1] >= 'A' && rest[1] <= 'Z')) && rest[2] == ':' {
+			rest = rest[1:]
+		}
+		return strings.TrimSpace(rest)
+	}
+	if idx := strings.IndexByte(cleaned, '#'); idx > 0 {
+		cleaned = cleaned[:idx]
+	}
+	return strings.TrimSpace(cleaned)
+}
+
+func mobResolvePathWithWorkspace(rawPath, workspace string) string {
+	p := strings.TrimSpace(rawPath)
+	if p == "" || mobIsAbsoluteLocalPath(p) {
+		return p
+	}
+	ws := strings.TrimSpace(workspace)
+	if ws == "" {
+		return p
+	}
+	if strings.Contains(ws, `\`) && !strings.Contains(ws, "/") {
+		return strings.TrimRight(ws, `\`) + `\` + strings.ReplaceAll(p, "/", `\`)
+	}
+	return filepath.Join(ws, p)
+}
+
+func mobNormalizePathKey(raw string) string {
+	s := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/"), "/")
+	if len(s) >= 2 && s[1] == ':' {
+		return strings.ToLower(s)
+	}
+	return s
+}
+
+func mobBuildFilesRawAPIURL(fullPath, sessionID, connectionID string) string {
+	q := url.Values{}
+	q.Set("path", fullPath)
+	if sessionID != "" {
+		q.Set("session_id", sessionID)
+	}
+	if connectionID != "" {
+		q.Set("connection_id", connectionID)
+	}
+	return "/api/v1/files/raw?" + q.Encode()
+}
+
+func mobBuildImageRef(rawTarget, workspace, sessionID, connectionID string) (mobImageRef, bool) {
+	target := mobTrimPathArg(rawTarget)
+	if target == "" {
+		return mobImageRef{}, false
+	}
+	lower := strings.ToLower(target)
+	switch {
+	case strings.HasPrefix(lower, "data:image/"):
+		h := fnv.New64a()
+		_, _ = h.Write([]byte(target))
+		return mobImageRef{
+			Label:    "内联图片",
+			Filename: "内联图片",
+			URL:      target,
+			CacheKey: fmt.Sprintf("data:%x:%d", h.Sum64(), len(target)),
+		}, true
+	case strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://"):
+		fname := mobImageDisplayName(target)
+		return mobImageRef{
+			Label:    fname,
+			Filename: fname,
+			URL:      target,
+			CacheKey: "url:" + target,
+			IsHTTP:   true,
+		}, true
+	case strings.HasPrefix(lower, "/api/v1/"):
+		var fp string
+		if u, err := url.Parse(target); err == nil && strings.EqualFold(u.Path, "/api/v1/files/raw") {
+			fp = strings.TrimSpace(u.Query().Get("path"))
+		}
+		fname := mobImageDisplayName(target)
+		cacheKey := "url:" + target
+		if fp != "" {
+			cacheKey = "file:" + mobNormalizePathKey(fp)
+		}
+		return mobImageRef{
+			Label:      fname,
+			Filename:   fname,
+			FullPath:   fp,
+			URL:        target,
+			CacheKey:   cacheKey,
+			FromAPIURL: true,
+		}, true
+	default:
+		parsed := mobParseLocalFileHref(target)
+		if parsed == "" {
+			parsed = target
+		}
+		fullPath := mobResolvePathWithWorkspace(parsed, workspace)
+		fname := mobImageDisplayName(fullPath)
+		cacheKey := "file:" + mobNormalizePathKey(fullPath)
+		if connectionID != "" {
+			cacheKey = "file:" + connectionID + ":" + mobNormalizePathKey(fullPath)
+		}
+		return mobImageRef{
+			Label:    fname,
+			Filename: fname,
+			FullPath: fullPath,
+			URL:      mobBuildFilesRawAPIURL(fullPath, sessionID, connectionID),
+			CacheKey: cacheKey,
+		}, true
+	}
+}
+
+func mobDecodeDataImageURL(rawURL string) ([]byte, error) {
+	comma := strings.IndexByte(rawURL, ',')
+	if comma <= 0 {
+		return nil, os.ErrInvalid
+	}
+	meta := strings.ToLower(rawURL[:comma])
+	payload := strings.TrimSpace(rawURL[comma+1:])
+	if strings.Contains(meta, ";base64") {
+		if decoded, err := base64.StdEncoding.DecodeString(payload); err == nil {
+			return decoded, nil
+		}
+		return base64.RawStdEncoding.DecodeString(payload)
+	}
+	unescaped, err := url.PathUnescape(payload)
+	if err != nil {
+		return nil, err
+	}
+	return []byte(unescaped), nil
+}
+
+func mobFetchHTTPBytes(ctx context.Context, targetURL string, maxBytes int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("http %d", resp.StatusCode)
+	}
+	if maxBytes <= 0 {
+		maxBytes = mobMaxInlineImageBytes
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, maxBytes))
+}
+
+func (m *MobileApp) getOrFetchMobileImage(ref mobImageRef, snap *mobileSnap) (bmp *ui.Bitmap, loading bool, failed bool) {
+	if ref.CacheKey == "" {
+		return nil, false, true
+	}
+	m.imgMu.RLock()
+	if cached := m.imgCache[ref.CacheKey]; cached != nil {
+		m.imgMu.RUnlock()
+		return cached, false, false
+	}
+	if ref.URL != "" {
+		if cached := m.imgCache[ref.URL]; cached != nil {
+			m.imgMu.RUnlock()
+			return cached, false, false
+		}
+	}
+	isFailed := m.imgFailed[ref.CacheKey]
+	isFetching := m.imgFetching[ref.CacheKey]
+	m.imgMu.RUnlock()
+
+	if isFailed {
+		return nil, false, true
+	}
+	if isFetching {
+		return nil, true, false
+	}
+
+	m.imgMu.Lock()
+	if m.imgFetching == nil {
+		m.imgFetching = make(map[string]bool)
+	}
+	if m.imgFetching[ref.CacheKey] {
+		m.imgMu.Unlock()
+		return nil, true, false
+	}
+	m.imgFetching[ref.CacheKey] = true
+	m.imgMu.Unlock()
+
+	var sid, cid string
+	if snap != nil {
+		sid = snap.Session.ID
+		cid = snap.Session.ConnectionID
+	}
+
+	go func(r mobImageRef, sessionID, connectionID string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+
+		cl := m.Client()
+		if cl != nil {
+			if base, _ := cl.Endpoint(); strings.TrimSpace(base) == "" {
+				cl = nil
+			}
+		}
+
+		var raw []byte
+		var err error
+		switch {
+		case strings.HasPrefix(strings.ToLower(r.URL), "data:image/"):
+			raw, err = mobDecodeDataImageURL(r.URL)
+		case r.FromAPIURL && cl != nil:
+			raw, err = cl.FetchBytes(ctx, r.URL)
+		case r.FullPath != "" && cl != nil:
+			raw, _, err = cl.ReadFileBytes(ctx, r.FullPath, sessionID, connectionID, mobMaxInlineImageBytes)
+		case r.URL != "" && cl != nil:
+			raw, err = cl.FetchBytes(ctx, r.URL)
+		case r.IsHTTP && r.URL != "":
+			raw, err = mobFetchHTTPBytes(ctx, r.URL, mobMaxInlineImageBytes)
+		case r.FullPath != "" && filepath.IsAbs(r.FullPath):
+			raw, err = os.ReadFile(r.FullPath)
+		default:
+			err = os.ErrNotExist
+		}
+
+		var decoded *ui.Bitmap
+		if err == nil && len(raw) > 0 {
+			decoded, err = ui.DecodeBitmapScaled(raw, mobMaxThumbSidePx)
+			if err != nil || decoded == nil {
+				decoded, err = ui.DecodeBitmap(raw)
+			}
+		}
+
+		m.imgMu.Lock()
+		delete(m.imgFetching, r.CacheKey)
+		if m.imgFailed == nil {
+			m.imgFailed = make(map[string]bool)
+		}
+		if err == nil && decoded != nil {
+			m.putMobileImageCacheLocked(r.CacheKey, decoded, raw)
+			delete(m.imgFailed, r.CacheKey)
+		} else {
+			m.imgFailed[r.CacheKey] = true
+		}
+		m.imgMu.Unlock()
+		m.Invalidate()
+	}(ref, sid, cid)
+
+	return nil, true, false
+}
+
+func (m *MobileApp) putMobileImageCacheLocked(key string, bmp *ui.Bitmap, raw []byte) {
+	if m.imgCache == nil {
+		m.imgCache = make(map[string]*ui.Bitmap)
+	}
+	if m.imgBytes == nil {
+		m.imgBytes = make(map[string][]byte)
+	}
+	if _, exists := m.imgCache[key]; !exists {
+		m.imgOrder = append(m.imgOrder, key)
+		for len(m.imgOrder) > mobMaxCachedBitmaps {
+			evict := m.imgOrder[0]
+			m.imgOrder = m.imgOrder[1:]
+			delete(m.imgCache, evict)
+			delete(m.imgBytes, evict)
+		}
+	}
+	m.imgCache[key] = bmp
+	if len(raw) > 0 && len(raw) <= mobMaxCachedRawBytes {
+		m.imgBytes[key] = append([]byte(nil), raw...)
+	} else {
+		delete(m.imgBytes, key)
+	}
+}
+
 func (m *MobileApp) cachedMobileBitmap(key, rawURL string) *ui.Bitmap {
 	m.imgMu.RLock()
 	defer m.imgMu.RUnlock()
@@ -1664,11 +2496,27 @@ func (m *MobileApp) cachedMobileBitmap(key, rawURL string) *ui.Bitmap {
 	return nil
 }
 
+func (m *MobileApp) cachedMobileBytes(key, rawURL string) []byte {
+	m.imgMu.RLock()
+	defer m.imgMu.RUnlock()
+	if key != "" {
+		if b := m.imgBytes[key]; len(b) > 0 {
+			return append([]byte(nil), b...)
+		}
+	}
+	if rawURL != "" {
+		if b := m.imgBytes[rawURL]; len(b) > 0 {
+			return append([]byte(nil), b...)
+		}
+	}
+	return nil
+}
+
 func (m *MobileApp) decodeAndCacheMobileBitmap(key string, raw []byte) *ui.Bitmap {
 	if key == "" || len(raw) == 0 {
 		return nil
 	}
-	bmp, err := ui.DecodeBitmapScaled(raw, 256)
+	bmp, err := ui.DecodeBitmapScaled(raw, mobMaxThumbSidePx)
 	if err != nil || bmp == nil {
 		bmp, err = ui.DecodeBitmap(raw)
 		if err != nil || bmp == nil {
@@ -1676,13 +2524,7 @@ func (m *MobileApp) decodeAndCacheMobileBitmap(key string, raw []byte) *ui.Bitma
 		}
 	}
 	m.imgMu.Lock()
-	if m.imgCache == nil {
-		m.imgCache = make(map[string]*ui.Bitmap)
-	}
-	if len(m.imgCache) >= 36 {
-		clear(m.imgCache)
-	}
-	m.imgCache[key] = bmp
+	m.putMobileImageCacheLocked(key, bmp, raw)
 	m.imgMu.Unlock()
 	return bmp
 }
@@ -1847,10 +2689,11 @@ func (m *MobileApp) stageMobileAttachmentBytes(snap *mobileSnap, name, mediaType
 		}
 		if uploaded.ID != "" {
 			if bmp := m.cachedMobileBitmap(attKey, ""); bmp != nil {
+				rawCopy := m.cachedMobileBytes(attKey, "")
 				m.imgMu.Lock()
-				m.imgCache[uploaded.ID] = bmp
+				m.putMobileImageCacheLocked(uploaded.ID, bmp, rawCopy)
 				if uploaded.URL != "" {
-					m.imgCache[uploaded.URL] = bmp
+					m.putMobileImageCacheLocked(uploaded.URL, bmp, rawCopy)
 				}
 				m.imgMu.Unlock()
 			}
@@ -2638,6 +3481,28 @@ func mobFirstLine(s string, maxRunes int) string {
 	return s
 }
 
+func mobPreviewLines(s string, maxLines, maxRunes int) string {
+	s = strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n"))
+	if s == "" {
+		return ""
+	}
+	lines := strings.Split(s, "\n")
+	truncated := false
+	if maxLines > 0 && len(lines) > maxLines {
+		lines = lines[:maxLines]
+		truncated = true
+	}
+	joined := strings.Join(lines, "\n")
+	r := []rune(joined)
+	if maxRunes > 0 && len(r) > maxRunes {
+		return string(r[:maxRunes]) + "…"
+	}
+	if truncated {
+		return joined + "\n…"
+	}
+	return joined
+}
+
 func mobFormatContextUsage(p theme.Palette, u api.SessionUsage) (string, ui.Color) {
 	used := u.LastInputTokens
 	if used == 0 {
@@ -2679,8 +3544,10 @@ func mobClassifyStep(st state.ProcessStep) mobStepCategory {
 	switch {
 	case strings.Contains(combined, "search") || strings.Contains(combined, "grep") || strings.Contains(combined, "find") || strings.Contains(combined, "搜索"):
 		return mobStepCategory{key: "search", svgIcon: "search", label: "搜索"}
-	case strings.Contains(combined, "read") || strings.Contains(combined, "view") || strings.Contains(combined, "读取"):
+	case strings.Contains(combined, "read") || strings.Contains(combined, "view") || strings.Contains(combined, "读取") || strings.Contains(combined, "查看"):
 		return mobStepCategory{key: "read", svgIcon: "book", label: "读取"}
+	case strings.Contains(combined, "image") || strings.Contains(combined, "vision") || strings.Contains(combined, "视觉") || strings.Contains(combined, "图片"):
+		return mobStepCategory{key: "image", svgIcon: "image", label: "图片"}
 	case strings.Contains(combined, "edit") || strings.Contains(combined, "write") || strings.Contains(combined, "修改"):
 		return mobStepCategory{key: "edit", svgIcon: "edit", label: "修改"}
 	case st.Command != "" || strings.Contains(combined, "command") || strings.Contains(combined, "bash") || strings.Contains(combined, "exec") || strings.Contains(combined, "运行"):

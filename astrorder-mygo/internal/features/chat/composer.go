@@ -8,19 +8,357 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
+	"astrorder.dev/mygo/internal/api"
 	"astrorder.dev/mygo/internal/state"
 	"astrorder.dev/mygo/internal/theme"
 )
 
+// gitlabIconSVG matches plugins/official/gitlab-ci-viewer/src/icons.tsx GitlabIcon (Tabler brand-gitlab).
+var gitlabIconSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 14l-9 7l-9 -7l3 -11l3 7h6l3 -7z"/></svg>`))
+
+const (
+	gitlabActivePollTTL = 10 * time.Second
+	gitlabIdleTTL       = 30 * time.Second
+	gitlabUnmatchedTTL  = 5 * time.Minute
+	gitlabErrorBackoff  = 30 * time.Second
+)
+
+type gitlabComposerCacheEntry struct {
+	ScopeKey   string
+	Branch     string
+	FetchedAt  time.Time
+	InFlight   bool
+	HasData    bool
+	LastErr    bool
+	Matched    bool
+	HasLatest  bool
+	Latest     api.GitLabPipelineSummary
+	RepoLabel  string
+	PillIDText string
+	StatusText string
+	StatusTone string // "success" | "running" | "pending" | "failed" | "manual" | "muted"
+	Active     bool
+	Tooltip    string
+	QuoteText  string
+}
+
+func isActiveGitLabPipelineStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "running", "pending", "created", "preparing", "waiting_for_resource", "scheduled":
+		return true
+	default:
+		return false
+	}
+}
+
+func classifyGitLabPipelineStatus(status string) (label, tone string, active bool) {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "success":
+		return "通过", "success", false
+	case "running":
+		return "运行中", "running", true
+	case "pending", "created", "preparing", "waiting_for_resource", "scheduled":
+		return "排队中", "pending", true
+	case "failed":
+		return "失败", "failed", false
+	case "canceled", "canceling":
+		return "已取消", "muted", false
+	case "manual":
+		return "待手动", "manual", false
+	case "skipped":
+		return "已跳过", "muted", false
+	default:
+		s := strings.TrimSpace(status)
+		if s == "" {
+			s = "未知"
+		}
+		return s, "muted", false
+	}
+}
+
+func formatGitLabDurationBrief(seconds float64) string {
+	if seconds <= 0 {
+		return ""
+	}
+	rounded := int(math.Round(seconds))
+	if rounded < 60 {
+		return fmt.Sprintf("%ds", rounded)
+	}
+	mins := rounded / 60
+	rem := rounded % 60
+	if mins < 60 {
+		if rem > 0 {
+			return fmt.Sprintf("%dm %ds", mins, rem)
+		}
+		return fmt.Sprintf("%dm", mins)
+	}
+	hrs := mins / 60
+	remMins := mins % 60
+	if remMins > 0 {
+		return fmt.Sprintf("%dh %dm", hrs, remMins)
+	}
+	return fmt.Sprintf("%dh", hrs)
+}
+
+func buildGitLabComposerCacheEntry(scopeKey, branch string, resp api.GitLabPipelinesResponse, fetchedAt time.Time) *gitlabComposerCacheEntry {
+	e := &gitlabComposerCacheEntry{
+		ScopeKey:  scopeKey,
+		Branch:    branch,
+		FetchedAt: fetchedAt,
+		HasData:   true,
+		Matched:   resp.Matched,
+	}
+	if !resp.Matched {
+		return e
+	}
+	repoLabel := "GitLab"
+	if resp.Instance != nil && strings.TrimSpace(resp.Instance.Name) != "" {
+		repoLabel = strings.TrimSpace(resp.Instance.Name)
+	}
+	e.RepoLabel = repoLabel
+
+	var latest *api.GitLabPipelineSummary
+	if resp.LatestPipeline != nil && resp.LatestPipeline.ID > 0 {
+		latest = resp.LatestPipeline
+	} else if len(resp.Pipelines) > 0 && resp.Pipelines[0].ID > 0 {
+		latest = &resp.Pipelines[0]
+	}
+	if latest == nil {
+		e.StatusText = "GitLab CI"
+		e.StatusTone = "muted"
+		e.Tooltip = repoLabel + " — 左键打开 GitLab CI 面板，右键引用状态到输入框"
+		if branch != "" {
+			e.QuoteText = fmt.Sprintf("[GitLab CI 状态] %s · 暂无流水线记录（分支 `%s`）\n", repoLabel, branch)
+		} else {
+			e.QuoteText = fmt.Sprintf("[GitLab CI 状态] %s · 暂无流水线记录\n", repoLabel)
+		}
+		return e
+	}
+
+	e.HasLatest = true
+	e.Latest = *latest
+	e.PillIDText = fmt.Sprintf("#%d", latest.ID)
+	e.StatusText, e.StatusTone, e.Active = classifyGitLabPipelineStatus(latest.Status)
+
+	// Build 1:1 tooltip once per fetch (zero allocs during scroll frames).
+	var tip strings.Builder
+	tip.WriteString(repoLabel)
+	tip.WriteString(" · ")
+	tip.WriteString(e.PillIDText)
+	if latest.Ref != "" || latest.ShortSHA != "" {
+		tip.WriteString(" (")
+		tip.WriteString(latest.Ref)
+		if latest.ShortSHA != "" {
+			if latest.Ref != "" {
+				tip.WriteString(" @ ")
+			}
+			tip.WriteString(latest.ShortSHA)
+		}
+		if latest.MatchesHead {
+			tip.WriteString(" · 当前 HEAD")
+		} else if latest.MatchesBranch {
+			tip.WriteString(" · 分支最新")
+		}
+		tip.WriteByte(')')
+	}
+	if title := strings.TrimSpace(latest.CommitTitle); title != "" {
+		tip.WriteString(" · ")
+		tip.WriteString(truncateRunesEllipsis(title, 64))
+	}
+	tip.WriteString(" — 左键打开 GitLab CI 面板，右键引用状态到输入框")
+	e.Tooltip = tip.String()
+
+	// Build 1:1 right-click composer quote text once per fetch.
+	parts := []string{
+		"[GitLab CI 状态] " + repoLabel,
+		"Pipeline " + e.PillIDText,
+		fmt.Sprintf("%s (%s)", e.StatusText, latest.Status),
+	}
+	if latest.Ref != "" && latest.ShortSHA != "" {
+		parts = append(parts, fmt.Sprintf("分支 `%s` @ `%s`", latest.Ref, latest.ShortSHA))
+	} else if latest.Ref != "" {
+		parts = append(parts, fmt.Sprintf("分支 `%s`", latest.Ref))
+	}
+	if dur := formatGitLabDurationBrief(latest.Duration); dur != "" {
+		parts = append(parts, "耗时 "+dur)
+	}
+	if author := strings.TrimSpace(latest.AuthorName); author != "" {
+		parts = append(parts, "提交人 "+author)
+	}
+	if latest.MatchesHead {
+		parts = append(parts, "当前 HEAD")
+	}
+	var qb strings.Builder
+	qb.WriteString(strings.Join(parts, " · "))
+	if title := strings.TrimSpace(latest.CommitTitle); title != "" {
+		qb.WriteString("\n提交：")
+		qb.WriteString(title)
+	}
+	if webURL := strings.TrimSpace(latest.WebURL); webURL != "" {
+		qb.WriteString("\n链接：")
+		qb.WriteString(webURL)
+	}
+	qb.WriteByte('\n')
+	e.QuoteText = qb.String()
+	return e
+}
+
+func effectiveActualGitBranch(snap *viewSnapshot) string {
+	if b := strings.TrimSpace(snap.Composer.WorktreeBranch); b != "" {
+		return b
+	}
+	if b := strings.TrimSpace(snap.GitStatus.EffectiveBranch()); b != "" {
+		return b
+	}
+	return strings.TrimSpace(snap.Session.WorktreeBranch)
+}
+
+func (e *gitlabComposerCacheEntry) ttl() time.Duration {
+	if e == nil {
+		return 0
+	}
+	if e.LastErr {
+		return gitlabErrorBackoff
+	}
+	if !e.Matched {
+		return gitlabUnmatchedTTL
+	}
+	if e.Active {
+		return gitlabActivePollTTL
+	}
+	return gitlabIdleTTL
+}
+
+// syncComposerGitLabStatus keeps the composer's GitLab CI status pill hydrated
+// per (connection, workspace) with a zero-alloc, lock-free fast path during scroll.
+func (v *View) syncComposerGitLabStatus(snap *viewSnapshot, now time.Time, scrolling bool) time.Duration {
+	scope := snap.GitLabScopeKey
+	branch := effectiveActualGitBranch(snap)
+	curVer := v.gitlabVer.Load()
+
+	// Fast path (0 allocs, 0 locks): same scope, same branch, same cache version, and before next refresh deadline.
+	if v.gitlabUIScope == scope &&
+		v.gitlabUIBranch == branch &&
+		v.gitlabUIVer == curVer &&
+		!v.gitlabNextCheckAt.IsZero() &&
+		now.Before(v.gitlabNextCheckAt) {
+		if e := v.gitlabUIEntry; e != nil && e.Matched && e.Active && !scrolling {
+			return v.gitlabNextCheckAt.Sub(now)
+		}
+		return 0
+	}
+
+	v.gitlabMu.RLock()
+	entry := v.gitlabCache[scope]
+	v.gitlabMu.RUnlock()
+
+	v.gitlabUIScope = scope
+	v.gitlabUIBranch = branch
+	v.gitlabUIVer = curVer
+	v.gitlabUIEntry = entry
+
+	if v.client == nil {
+		v.gitlabNextCheckAt = now.Add(gitlabUnmatchedTTL)
+		return 0
+	}
+
+	needFetch := false
+	var nextWake time.Duration
+	switch {
+	case entry == nil:
+		needFetch = true
+	case entry.InFlight:
+		v.gitlabNextCheckAt = now.Add(5 * time.Second)
+	case branch != "" && entry.Branch != "" && entry.Branch != branch:
+		needFetch = true
+	default:
+		ttl := entry.ttl()
+		deadline := entry.FetchedAt.Add(ttl)
+		if !now.Before(deadline) {
+			needFetch = true
+		} else {
+			v.gitlabNextCheckAt = deadline
+			if entry.Matched && entry.Active {
+				nextWake = deadline.Sub(now)
+			}
+		}
+	}
+
+	if needFetch && !scrolling {
+		v.fetchComposerGitLabStatusAsync(scope, snap.Session.Workspace, snap.Session.ConnectionID, snap.Session.ID, branch, now)
+		v.gitlabNextCheckAt = now.Add(5 * time.Second)
+	}
+	return nextWake
+}
+
+func (v *View) fetchComposerGitLabStatusAsync(scopeKey, workspace, connID, sessionID, branch string, startedAt time.Time) {
+	if v.client == nil || strings.TrimSpace(workspace) == "" {
+		return
+	}
+	v.gitlabMu.Lock()
+	if v.gitlabCache == nil {
+		v.gitlabCache = make(map[string]*gitlabComposerCacheEntry)
+	}
+	existing := v.gitlabCache[scopeKey]
+	if existing != nil && existing.InFlight {
+		v.gitlabMu.Unlock()
+		return
+	}
+	if existing == nil {
+		v.gitlabCache[scopeKey] = &gitlabComposerCacheEntry{
+			ScopeKey:  scopeKey,
+			Branch:    branch,
+			FetchedAt: startedAt,
+			InFlight:  true,
+		}
+	} else {
+		cp := *existing
+		cp.InFlight = true
+		v.gitlabCache[scopeKey] = &cp
+	}
+	v.gitlabMu.Unlock()
+
+	realStart := time.Now()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		resp, err := v.client.ListGitLabPipelines(ctx, api.GitLabQueryParams{
+			Workspace:    workspace,
+			ConnectionID: connID,
+			SessionID:    sessionID,
+			Limit:        5,
+		})
+		finishedAt := startedAt.Add(time.Since(realStart))
+		var next *gitlabComposerCacheEntry
+		if err != nil {
+			next = &gitlabComposerCacheEntry{
+				ScopeKey:  scopeKey,
+				Branch:    branch,
+				FetchedAt: finishedAt,
+				LastErr:   true,
+			}
+		} else {
+			next = buildGitLabComposerCacheEntry(scopeKey, branch, resp, finishedAt)
+		}
+		v.gitlabMu.Lock()
+		if v.gitlabCache == nil {
+			v.gitlabCache = make(map[string]*gitlabComposerCacheEntry)
+		}
+		v.gitlabCache[scopeKey] = next
+		v.gitlabMu.Unlock()
+		v.gitlabVer.Add(1)
+		v.invalidate()
+	}()
+}
+
 // renderComposer draws the 1:1 Braun ET66 Composer centered inside theme.ReadingWidth(availW):
-//   - Row 1: Orchestration bar (git branch/worktree, N 会话, 技能, 目标模式, right-aligned Git diff summary)
+//   - Row 1: Orchestration bar (git branch/worktree, GitLab CI status pill, 技能, N 会话, right-aligned Git diff summary)
 //   - Row 2: Attachments strip (only when attachments > 0)
 //   - Row 3: Multi-line TextAreaBase ("随心输入，可粘贴图片", Enter sends / Shift+Enter newline, Ctrl+V media paste, native drag-and-drop)
 //   - Row 4: Bottom toolbar (Left: +, shield approval, DraftShelfControl; Right: LCD usage pill, Grouped Model, Dedicated Effort, Mic, Braun 发送/停止/排队)
-func (v *View) renderComposer(c *ui.Context, p theme.Palette, snap viewSnapshot, readingW float32) {
+func (v *View) renderComposer(c *ui.Context, p theme.Palette, snap *viewSnapshot, readingW, optPadLeft, optPadRight float32) {
 	// Keep persistent TextArea buffer synchronized with external Store mutations.
 	if snap.Composer.Input != v.lastSyncedStoreInput {
 		v.inputBuf = snap.Composer.Input
@@ -32,12 +370,15 @@ func (v *View) renderComposer(c *ui.Context, p theme.Palette, snap viewSnapshot,
 	if cb := v.composerHandle.Bounds(c); cb.W > 0 {
 		effW = cb.W
 	}
+	v.ensureComposerFormattedStrings(snap, effW)
 
 	outer := ui.Row(c.Key("chat-composer-outer")).
 		WidthPercent(100).
 		Justify(ui.Center).
-		Padding(4, theme.ReadingGutter/2, 16, theme.ReadingGutter/2).
-		Shrink(0)
+		Background(p.CanvasBg).
+		Padding(4, theme.ReadingGutter/2+optPadRight, 16, theme.ReadingGutter/2+optPadLeft).
+		Shrink(0).
+		Cache()
 
 	outer.Children(func() {
 		ui.Column(c.Key("chat-composer-stack")).
@@ -71,21 +412,7 @@ func (v *View) renderComposer(c *ui.Context, p theme.Palette, snap viewSnapshot,
 					Shadow(0, 6, 20, -4, chassisShadow)
 
 				// Native drag-and-drop: supports desktop file paths AND WASM virtual /mygo-drop/... paths!
-				dropOpts := transfer.DropOptions{
-					Formats: []transfer.Format{transfer.FileList, transfer.URIList},
-				}
-				_, dataDragOver := ui.DataDragOver(card, dropOpts)
-				dragOver := card.FileDragOver() || dataDragOver
-				if dropped := card.DroppedFiles(); len(dropped) > 0 {
-					v.AttachFiles(dropped)
-					v.store.PushToast(fmt.Sprintf("已添加 %d 个拖放附件", len(dropped)), state.ToastSuccess, 2500*time.Millisecond)
-				}
-				if drop, ok := ui.DropData(card, dropOpts); ok {
-					if paths, err := drop.Data.Files(); err == nil && len(paths) > 0 {
-						v.AttachFiles(paths)
-						v.store.PushToast(fmt.Sprintf("已添加 %d 个拖放附件", len(paths)), state.ToastSuccess, 2500*time.Millisecond)
-					}
-				}
+				dragOver := v.handleElementFileDrop(c, card)
 
 				if dragOver {
 					card.Border(2, p.Orange).BorderStyle(ui.BorderDashed)
@@ -115,32 +442,14 @@ func (v *View) renderComposer(c *ui.Context, p theme.Palette, snap viewSnapshot,
 
 					// Subtle dashed dropzone overlay while dragging files over composer
 					if dragOver {
-						ui.Row(c).
-							Absolute().
-							Left(0).
-							Top(0).
-							Right(0).
-							Bottom(0).
-							Radius(13).
-							Background(p.OrangeSoft).
-							Justify(ui.Center).
-							AlignItems(ui.Center).
-							Gap(8).
-							Children(func() {
-								svgIcon(c, "paperclip", 18, p.Orange)
-								ui.Text(c, "释放以添加图片或文件附件").
-									FontSize(13.5).
-									FontWeight(650).
-									TextColor(p.Orange).
-									SingleLine()
-							})
+						v.renderComposerDropOverlay(c, p)
 					}
 				})
 			})
 	})
 }
 
-func (v *View) renderQueuedCommandsStrip(c *ui.Context, p theme.Palette, snap viewSnapshot) {
+func (v *View) renderQueuedCommandsStrip(c *ui.Context, p theme.Palette, snap *viewSnapshot) {
 	isBusy := snap.Session.Status == "running" || snap.Session.Status == "waiting_approval"
 	ui.Column(c.Key("chat-composer-queue")).WidthPercent(100).Gap(6).Children(func() {
 		for _, cmd := range snap.Commands {
@@ -253,7 +562,7 @@ func (v *View) renderQueuedCommandsStrip(c *ui.Context, p theme.Palette, snap vi
 	})
 }
 
-func (v *View) renderComposerRow1(c *ui.Context, p theme.Palette, snap viewSnapshot, effW float32) {
+func (v *View) renderComposerRow1(c *ui.Context, p theme.Palette, snap *viewSnapshot, effW float32) {
 	compact := effW > 0 && effW < 720
 	rowGap := float32(6)
 	padX := float32(9)
@@ -296,7 +605,15 @@ func (v *View) renderComposerRow1(c *ui.Context, p theme.Palette, snap viewSnaps
 				}
 			}
 
-			// 2. "技能" button -> Picker.OpenSkillPicker (directly beside branch pill, matching Screenshot 2!)
+			// 2. GitLab CI pipeline status pill (1:1 WebView GitStatusBar ComposerStatusBarSlots;
+			//    hidden when gitlab-ci-viewer plugin is disabled or workspace has no matched GitLab remote).
+			if snap.GitLabEnabled {
+				if gl := v.gitlabUIEntry; gl != nil && gl.Matched {
+					v.renderComposerGitLabPill(c, p, gl, compact, padX, innerGap)
+				}
+			}
+
+			// 3. "技能" button -> Picker.OpenSkillPicker (directly beside branch/CI pills!)
 			skillActive := snap.PickerOpen && snap.PickerMode == state.PickerSkill
 			skillCol := p.Ink
 			if skillActive {
@@ -321,70 +638,15 @@ func (v *View) renderComposerRow1(c *ui.Context, p theme.Palette, snap viewSnaps
 				})
 			}
 
-			// 3. "N 会话 ▾" sibling sessions quick switcher
-			sibCount := snap.SiblingCount
-			if sibCount == 0 && snap.HasSession {
-				sibCount = 1
-			}
+			// 4. "N 会话 ▾" sibling sessions quick switcher
 			sibOpen := snap.Composer.ActivePopover == "siblings"
 			sibBtn := slimKeycap(c, p, sibOpen, 26, padX, innerGap, func() {
 				svgIcon(c, "layers", 13, p.Muted)
-				ui.Text(c, fmt.Sprintf("%d 会话", sibCount)).FontSize(11.5).FontWeight(600).TextColor(p.Ink).SingleLine()
+				ui.Text(c, v.composerFmtSibText).FontSize(11.5).FontWeight(600).TextColor(p.Ink).SingleLine()
 				svgIcon(c, "chevron-down", 11.5, p.Subtle)
 			}).Bind(&v.siblingsBtnHandle).Label("切换同项目会话")
 			if sibBtn.Clicked() {
 				v.togglePopover("siblings")
-			}
-
-			// 4. "目标模式" pill
-			goalActive := snap.Composer.GoalMode
-			goalPill := ui.Row(c).
-				Height(26).
-				Padding(0, padX).
-				Gap(innerGap).
-				AlignItems(ui.Center).
-				Radius(8).
-				Cursor(ui.CursorPointer).
-				Shrink(0)
-			if goalActive {
-				goalPill.Background(p.OrangeSoft).Border(1, p.Orange)
-			} else {
-				goalPill.Background(p.CardBg).Border(1, p.Border)
-				if goalPill.Hovered() {
-					goalPill.Background(p.CardHover)
-				}
-			}
-			goalPill.Children(func() {
-				icCol := p.Muted
-				txtCol := p.Ink
-				if goalActive {
-					icCol = p.Orange
-					txtCol = p.Orange
-				}
-				skeuoOrSVGIcon(c, "target", "target", 15, icCol)
-				ui.Text(c, "目标模式").FontSize(11.5).FontWeight(600).TextColor(txtCol).SingleLine()
-			})
-			if goalPill.Clicked() {
-				nextGoal := !goalActive
-				v.store.Update(func(st *state.State) {
-					st.Composer.GoalMode = nextGoal
-					if !nextGoal {
-						st.Composer.GoalObjective = ""
-					}
-				})
-				if !nextGoal {
-					v.goalObjectiveBuf = ""
-					if v.client != nil && snap.HasSession {
-						go func(sid, aid string) {
-							ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-							defer cancel()
-							_ = v.client.ClearSessionGoal(ctx, sid, aid)
-						}(snap.Session.ID, snap.Session.AgentID)
-					}
-					v.store.PushToast("已关闭目标模式", state.ToastInfo, 2*time.Second)
-				} else {
-					v.goalObjectiveBuf = snap.Composer.GoalObjective
-				}
 			}
 
 			ui.Spacer(c)
@@ -409,14 +671,10 @@ func (v *View) renderComposerRow1(c *ui.Context, p theme.Palette, snap viewSnaps
 			diffBtn.Children(func() {
 				veryNarrow := effW > 0 && effW < 600
 				if changed > 0 {
-					if veryNarrow {
-						ui.Text(c, fmt.Sprintf("%d 变更", changed)).FontSize(11.5).FontWeight(550).TextColor(p.Muted).SingleLine()
-					} else {
-						ui.Text(c, fmt.Sprintf("%d 个文件变更", changed)).FontSize(11.5).FontWeight(500).TextColor(p.Muted).SingleLine()
-						if snap.GitStatus.Insertions > 0 || snap.GitStatus.Deletions > 0 {
-							ui.Text(c, fmt.Sprintf("+%d", snap.GitStatus.Insertions)).Font("monospace").FontSize(11.5).FontWeight(600).TextColor(p.Emerald).SingleLine()
-							ui.Text(c, fmt.Sprintf("-%d", snap.GitStatus.Deletions)).Font("monospace").FontSize(11.5).FontWeight(600).TextColor(p.Red).SingleLine()
-						}
+					ui.Text(c, v.composerFmtChgText).FontSize(11.5).FontWeight(500).TextColor(p.Muted).SingleLine()
+					if !veryNarrow && (snap.GitStatus.Insertions > 0 || snap.GitStatus.Deletions > 0) {
+						ui.Text(c, v.composerFmtInsText).Font("monospace").FontSize(11.5).FontWeight(600).TextColor(p.Emerald).SingleLine()
+						ui.Text(c, v.composerFmtDelText).Font("monospace").FontSize(11.5).FontWeight(600).TextColor(p.Red).SingleLine()
 					}
 				} else {
 					ui.Text(c, "0 个文件变更").FontSize(11.5).TextColor(p.Muted).SingleLine()
@@ -428,7 +686,72 @@ func (v *View) renderComposerRow1(c *ui.Context, p theme.Palette, snap viewSnaps
 		})
 }
 
-func (v *View) renderGoalObjectiveStrip(c *ui.Context, p theme.Palette, snap viewSnapshot) {
+func (v *View) renderComposerGitLabPill(c *ui.Context, p theme.Palette, gl *gitlabComposerCacheEntry, compact bool, padX, innerGap float32) {
+	borderCol := p.Border
+	dotCol := p.Subtle
+	txtCol := p.Ink
+	switch gl.StatusTone {
+	case "success":
+		dotCol = p.Emerald
+	case "running":
+		dotCol = p.Blue
+		borderCol = p.Blue.Alpha(0.45)
+	case "pending":
+		dotCol = p.Amber
+		borderCol = p.Amber.Alpha(0.45)
+	case "failed":
+		dotCol = p.Red
+		borderCol = p.Red.Alpha(0.45)
+		txtCol = p.Red
+	case "manual":
+		dotCol = ui.Hex("#5C7CFA")
+	}
+
+	pill := ui.Row(c.Key("composer-gitlab-pill")).
+		Height(26).
+		Padding(0, padX).
+		Gap(innerGap).
+		AlignItems(ui.Center).
+		Radius(8).
+		Background(p.CardBg).
+		Border(1, borderCol).
+		Cursor(ui.CursorPointer).
+		Tooltip(gl.Tooltip).
+		Label("查看 GitLab CI 流水线").
+		Shrink(0)
+	if pill.Hovered() {
+		pill.Background(p.CardHover)
+	}
+	pill.Children(func() {
+		ui.Icon(c, gitlabIconSVG).Size(13, 13).TextColor(ui.Hex("#E24329")).Shrink(0)
+		if gl.HasLatest {
+			theme.StatusDot(c, dotCol, 7)
+			if !compact && gl.PillIDText != "" {
+				ui.Text(c, gl.PillIDText).Font("monospace").FontSize(11).TextColor(p.Muted).SingleLine()
+			}
+			ui.Text(c, gl.StatusText).FontSize(11.5).FontWeight(600).TextColor(txtCol).SingleLine()
+		} else {
+			ui.Text(c, "GitLab CI").FontSize(11.5).FontWeight(600).TextColor(p.Ink).SingleLine()
+		}
+	})
+	if pill.Clicked() {
+		v.openSidecar(sidecarTabGitLab)
+	}
+	if pill.RightClicked() && gl.QuoteText != "" {
+		quoted := gl.QuoteText
+		v.store.Update(func(st *state.State) {
+			if strings.TrimSpace(st.Composer.Input) == "" {
+				st.Composer.Input = quoted
+			} else {
+				st.Composer.Input = strings.TrimRight(st.Composer.Input, "\n") + "\n\n" + quoted
+			}
+		})
+		v.composerInputHandle.Focus(c)
+		v.store.PushToast("已引用 GitLab CI 状态到输入框", state.ToastInfo, 2*time.Second)
+	}
+}
+
+func (v *View) renderGoalObjectiveStrip(c *ui.Context, p theme.Palette, snap *viewSnapshot) {
 	ui.Row(c.Key("chat-composer-goal")).
 		WidthPercent(100).
 		Padding(5, 9).
@@ -469,7 +792,7 @@ func (v *View) renderGoalObjectiveStrip(c *ui.Context, p theme.Palette, snap vie
 		})
 }
 
-func (v *View) renderComposerAttachments(c *ui.Context, p theme.Palette, snap viewSnapshot) {
+func (v *View) renderComposerAttachments(c *ui.Context, p theme.Palette, snap *viewSnapshot) {
 	var gallery []state.LightboxImage
 	imgIdxByKey := make(map[string]int)
 	for _, ca := range snap.Composer.Attachments {
@@ -563,7 +886,7 @@ func (v *View) renderComposerAttachments(c *ui.Context, p theme.Palette, snap vi
 	})
 }
 
-func (v *View) renderComposerInput(c *ui.Context, p theme.Palette, snap viewSnapshot) {
+func (v *View) renderComposerInput(c *ui.Context, p theme.Palette, snap *viewSnapshot) {
 	wellBg := p.CardBg
 	wellBorder := p.Border
 	if p.Dark {
@@ -592,6 +915,10 @@ func (v *View) renderComposerInput(c *ui.Context, p theme.Palette, snap viewSnap
 				Placeholder("随心输入，可粘贴图片").
 				PlaceholderColor(p.Subtle).
 				FocusRing(false)
+
+			if v.pendingComposerFocus.Swap(false) {
+				v.composerInputHandle.Focus(c)
+			}
 
 			// Intercept Enter (send), Shift+Enter (newline), Picker arrows/Enter/Tab/Esc, and Ctrl/Cmd+V image paste.
 			ta.OnTextKey(func(k ui.TextKey) bool {
@@ -701,7 +1028,7 @@ func (v *View) renderComposerInput(c *ui.Context, p theme.Palette, snap viewSnap
 	}
 }
 
-func (v *View) renderComposerRow4(c *ui.Context, p theme.Palette, snap viewSnapshot, effW float32) {
+func (v *View) renderComposerRow4(c *ui.Context, p theme.Palette, snap *viewSnapshot, effW float32) {
 	pid := projectIDFor(snap.Session, snap.Project)
 	hasContent := strings.TrimSpace(snap.Composer.Input) != "" || len(snap.Composer.Attachments) > 0
 	isRunning := snap.Session.Status == "running" || snap.Session.Status == "waiting_approval"
@@ -764,7 +1091,7 @@ func (v *View) renderComposerRow4(c *ui.Context, p theme.Palette, snap viewSnaps
 						Radius(99).
 						Background(p.OrangeSoft).
 						Children(func() {
-							ui.Text(c, fmt.Sprintf("%d", draftCount)).
+							ui.Text(c, v.composerFmtDraftText).
 								Font("monospace").
 								FontSize(10).
 								FontWeight(700).
@@ -935,9 +1262,53 @@ func composerSubtleIconBtn(c *ui.Context, p theme.Palette, active bool, size flo
 	return el
 }
 
-// renderTelemetryCapsules renders the light frosted context-window & generation-speed capsules
-// matching Screenshot 2 1:1 ([🧠 328.8k / 1049k] + [⚡ 93.2 tok/s]).
-func (v *View) renderTelemetryCapsules(c *ui.Context, p theme.Palette, snap viewSnapshot, compact, ultraCompact bool) {
+func (v *View) ensureComposerFormattedStrings(snap *viewSnapshot, effW float32) {
+	compact := effW > 0 && effW < 740
+	ultraCompact := effW > 0 && effW < 560
+	veryNarrow := effW > 0 && effW < 600
+	if v.composerFmtValid &&
+		v.composerFmtVer == snap.Version &&
+		v.composerFmtCompact == compact &&
+		v.composerFmtUltra == ultraCompact &&
+		v.composerFmtVeryNarrow == veryNarrow {
+		return
+	}
+	v.composerFmtValid = true
+	v.composerFmtVer = snap.Version
+	v.composerFmtCompact = compact
+	v.composerFmtUltra = ultraCompact
+	v.composerFmtVeryNarrow = veryNarrow
+
+	sibCount := snap.SiblingCount
+	if sibCount == 0 && snap.HasSession {
+		sibCount = 1
+	}
+	v.composerFmtSibText = fmt.Sprintf("%d 会话", sibCount)
+
+	changed := snap.GitStatus.ChangedFiles
+	if changed == 0 && len(snap.GitStatus.Files) > 0 {
+		changed = len(snap.GitStatus.Files)
+	}
+	if changed > 0 {
+		if veryNarrow {
+			v.composerFmtChgText = fmt.Sprintf("%d 变更", changed)
+		} else {
+			v.composerFmtChgText = fmt.Sprintf("%d 个文件变更", changed)
+			v.composerFmtInsText = fmt.Sprintf("+%d", snap.GitStatus.Insertions)
+			v.composerFmtDelText = fmt.Sprintf("-%d", snap.GitStatus.Deletions)
+		}
+	} else {
+		v.composerFmtChgText = "0 个文件变更"
+		v.composerFmtInsText = ""
+		v.composerFmtDelText = ""
+	}
+
+	if len(snap.Drafts) > 0 {
+		v.composerFmtDraftText = fmt.Sprintf("%d", len(snap.Drafts))
+	} else {
+		v.composerFmtDraftText = ""
+	}
+
 	used := snap.Usage.LastInputTokens
 	if used == 0 {
 		used = snap.Usage.TotalTokens
@@ -947,6 +1318,44 @@ func (v *View) renderTelemetryCapsules(c *ui.Context, p theme.Palette, snap view
 	if compact {
 		readout = "--"
 	}
+	if win > 0 {
+		pct := snap.Usage.UsedPercentage
+		if pct == 0 && win > 0 {
+			pct = float64(used) * 100 / float64(win)
+		}
+		switch {
+		case ultraCompact:
+			readout = fmt.Sprintf("%.0f%%", pct)
+		case compact:
+			readout = fmt.Sprintf("%s/%s", formatTokensCompact(used), formatTokensCompact(win))
+		default:
+			readout = fmt.Sprintf("%.1fk / %.0fk", float64(used)/1000.0, math.Round(float64(win)/1000.0))
+		}
+	} else if used > 0 {
+		if compact {
+			readout = formatTokensCompact(used)
+		} else {
+			readout = fmt.Sprintf("%.1fk", float64(used)/1000.0)
+		}
+	}
+	v.composerFmtUsageText = readout
+
+	if !compact && snap.Usage.Speed != nil && *snap.Usage.Speed > 0 {
+		v.composerFmtSpeedText = fmt.Sprintf("%.1f tok/s", *snap.Usage.Speed)
+	} else {
+		v.composerFmtSpeedText = ""
+	}
+}
+
+// renderTelemetryCapsules renders the light frosted context-window & generation-speed capsules
+// matching Screenshot 2 1:1 ([🧠 328.8k / 1049k] + [⚡ 93.2 tok/s]).
+func (v *View) renderTelemetryCapsules(c *ui.Context, p theme.Palette, snap *viewSnapshot, compact, ultraCompact bool) {
+	used := snap.Usage.LastInputTokens
+	if used == 0 {
+		used = snap.Usage.TotalTokens
+	}
+	win := snap.Usage.ContextWindow
+	readout := v.composerFmtUsageText
 
 	pillBg := ui.Hex("#E7E9EE")
 	pillBorder := ui.Hex("#D4D8E1")
@@ -963,25 +1372,11 @@ func (v *View) renderTelemetryCapsules(c *ui.Context, p theme.Palette, snap view
 			pct = float64(used) * 100 / float64(win)
 		}
 		switch {
-		case ultraCompact:
-			readout = fmt.Sprintf("%.0f%%", pct)
-		case compact:
-			readout = fmt.Sprintf("%s/%s", formatTokensCompact(used), formatTokensCompact(win))
-		default:
-			readout = fmt.Sprintf("%.1fk / %.0fk", float64(used)/1000.0, math.Round(float64(win)/1000.0))
-		}
-		switch {
 		case pct >= 90:
 			pillBorder = p.Red.Alpha(0.55)
 			pillInk = p.Red
 		case pct >= 78:
 			pillBorder = p.Amber.Alpha(0.55)
-		}
-	} else if used > 0 {
-		if compact {
-			readout = formatTokensCompact(used)
-		} else {
-			readout = fmt.Sprintf("%.1fk", float64(used)/1000.0)
 		}
 	}
 
@@ -1019,7 +1414,7 @@ func (v *View) renderTelemetryCapsules(c *ui.Context, p theme.Palette, snap view
 		})
 
 	// 2. Generation speed capsule ([⚡ 93.2 tok/s]) when speed is reported and space permits
-	if !compact && snap.Usage.Speed != nil && *snap.Usage.Speed > 0 {
+	if v.composerFmtSpeedText != "" {
 		speedBg := ui.Hex("#E7E9EE")
 		speedBorder := ui.Hex("#D4D8E1")
 		speedInk := ui.Hex("#3B404B")
@@ -1041,7 +1436,7 @@ func (v *View) renderTelemetryCapsules(c *ui.Context, p theme.Palette, snap view
 			Shrink(0).
 			Children(func() {
 				skeuoOrSVGIcon(c, "lightning", "lightning", 14, p.Orange)
-				ui.Text(c, fmt.Sprintf("%.1f tok/s", *snap.Usage.Speed)).
+				ui.Text(c, v.composerFmtSpeedText).
 					Font("monospace").
 					FontSize(11).
 					FontWeight(550).
@@ -1051,7 +1446,7 @@ func (v *View) renderTelemetryCapsules(c *ui.Context, p theme.Palette, snap view
 	}
 }
 
-func (v *View) renderModelTrigger(c *ui.Context, p theme.Palette, snap viewSnapshot, compact bool) {
+func (v *View) renderModelTrigger(c *ui.Context, p theme.Palette, snap *viewSnapshot, compact bool) {
 	activeGroup := state.FindModelGroup(snap.Composer.ModelGroups, snap.Composer.SelectedProvider, snap.Composer.SelectedModel)
 	label := "选择模型"
 	var quotaStatus string
@@ -1102,12 +1497,12 @@ func (v *View) renderModelTrigger(c *ui.Context, p theme.Palette, snap viewSnaps
 	}
 }
 
-func (v *View) renderEffortTrigger(c *ui.Context, p theme.Palette, snap viewSnapshot, compact bool) {
-	efforts := v.activeEffortOptions(snap)
+func (v *View) renderEffortTrigger(c *ui.Context, p theme.Palette, snap *viewSnapshot, compact bool) {
+	efforts := v.activeEffortOptionsPtr(snap)
 	if len(efforts) <= 1 {
 		return
 	}
-	eff := v.effectiveEffort(snap)
+	eff := v.effectiveEffortPtr(snap)
 	activeIdx := 0
 	for i, opt := range efforts {
 		if opt.Value == eff {
@@ -1163,7 +1558,7 @@ func (v *View) renderEffortTrigger(c *ui.Context, p theme.Palette, snap viewSnap
 	}
 }
 
-func (v *View) renderSubmitAction(c *ui.Context, p theme.Palette, snap viewSnapshot, hasContent, isRunning, compact bool) {
+func (v *View) renderSubmitAction(c *ui.Context, p theme.Palette, snap *viewSnapshot, hasContent, isRunning, compact bool) {
 	padX := float32(16)
 	gap := float32(5)
 	fontSize := float32(12.5)

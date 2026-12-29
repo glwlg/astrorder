@@ -22,18 +22,22 @@ import (
 
 type platformTerminalState struct {
 	term          *terminal.Terminal
+	startSeq      uint64
 	starting      bool
 	started       bool
 	exited        bool
 	exitCode      int
 	title         string
+	workspace     string
+	connectionID  string
 	dir           string
 	loadErr       string
 	libChecked    bool
 	libAvailable  bool
-	showFallback  bool
 	headlessHint  string
 	appReadyFn    func() bool
+	hasGhosttyFn  func() (string, bool)
+	newTerminalFn func(opts terminal.Options) (*terminal.Terminal, error)
 	runLocalCmdFn func(ctx context.Context, dir, command string) (string, int, error)
 }
 
@@ -47,19 +51,58 @@ func (p *Panel) isAppReady() bool {
 	return mygo.App.IsReady()
 }
 
+func (p *Panel) probeGhosttyLib() (string, bool) {
+	p.mu.Lock()
+	fn := p.termState.hasGhosttyFn
+	p.mu.Unlock()
+	if fn != nil {
+		return fn()
+	}
+	return hasLocalGhosttyLib()
+}
+
 func (p *Panel) closePlatformTerminal() {
 	p.mu.Lock()
+	p.termState.startSeq++
 	term := p.termState.term
 	p.termState.term = nil
 	p.termState.starting = false
 	p.termState.started = false
 	p.termState.exited = false
+	p.termState.exitCode = 0
 	p.termState.title = ""
+	p.termState.workspace = ""
+	p.termState.connectionID = ""
+	p.termState.dir = ""
 	p.mu.Unlock()
 
 	if term != nil {
 		_ = term.Close()
 	}
+}
+
+func (p *Panel) refreshPlatformTerminal(snap panelSnapshot, svc ui.Services) {
+	p.mu.Lock()
+	p.termState.libChecked = false
+	p.termState.loadErr = ""
+	p.termState.headlessHint = ""
+	p.mu.Unlock()
+
+	if p.isAppReady() {
+		_, ok := p.probeGhosttyLib()
+		p.mu.Lock()
+		p.termState.libChecked = true
+		p.termState.libAvailable = ok
+		if !ok {
+			p.termState.loadErr = fmt.Sprintf("未在本地检测到 %s，已自动切换至本地工作区快速命令模式", ghosttyLibFileName())
+		}
+		p.mu.Unlock()
+		if ok {
+			p.startNativeTerminal(snap.workspace, snap.connectionID, svc)
+			return
+		}
+	}
+	svc.Invalidate()
 }
 
 func ghosttyLibFileName() string {
@@ -139,12 +182,80 @@ func resolveLocalWorkspaceDir(workspace string) string {
 	return ""
 }
 
-func (p *Panel) startNativeTerminal(workspace string, svc ui.Services) {
+func isWindowsLocalPath(p string) bool {
+	p = strings.TrimSpace(p)
+	if len(p) >= 2 && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) && p[1] == ':' {
+		return true
+	}
+	return strings.HasPrefix(p, `\\`)
+}
+
+func parseWSLDistro(connectionID string) string {
+	cid := strings.TrimSpace(connectionID)
+	if len(cid) > 4 && strings.EqualFold(cid[:4], "wsl:") {
+		return strings.TrimSpace(cid[4:])
+	}
+	return ""
+}
+
+// buildWorkspaceTerminalOptions constructs native libghostty-vt terminal options
+// for the active workspace on the current operating system.
+//
+// On Windows:
+//   - WSL Linux paths (starting with "/") launch an interactive WSL PTY via
+//     `wsl.exe --cd <workspace>` (adding `-d <distro>` when connectionID is `wsl:<distro>`).
+//   - Native Windows paths (`C:\...`, `P:\...`, UNC) launch the default shell with Dir set.
+//
+// On macOS/Linux:
+//   - Launches the default login shell with Dir set to resolveLocalWorkspaceDir(workspace).
+func buildWorkspaceTerminalOptions(workspace, connectionID string) terminal.Options {
+	return buildWorkspaceTerminalOptionsForOS(runtime.GOOS, workspace, connectionID, resolveLocalWorkspaceDir)
+}
+
+func buildWorkspaceTerminalOptionsForOS(
+	goos, workspace, connectionID string,
+	resolveDir func(string) string,
+) terminal.Options {
+	ws := strings.TrimSpace(workspace)
+	distro := parseWSLDistro(connectionID)
+
+	opts := terminal.Options{
+		Font:      terminal.Font{Size: 12.5},
+		Padding:   terminal.Padding{X: 8, Y: 6},
+		Theme:     braunTerminalTheme(false),
+		DarkTheme: braunTerminalTheme(true),
+	}
+
+	if goos == "windows" {
+		switch {
+		case strings.HasPrefix(ws, "/"):
+			if distro != "" {
+				opts.Command = []string{"wsl.exe", "-d", distro, "--cd", ws}
+			} else {
+				opts.Command = []string{"wsl.exe", "--cd", ws}
+			}
+		case distro != "":
+			opts.Command = []string{"wsl.exe", "-d", distro}
+		case isWindowsLocalPath(ws):
+			opts.Dir = ws
+		case ws != "" && resolveDir != nil:
+			opts.Dir = resolveDir(ws)
+		}
+		return opts
+	}
+
+	if resolveDir != nil {
+		opts.Dir = resolveDir(ws)
+	}
+	return opts
+}
+
+func (p *Panel) startNativeTerminal(workspace, connectionID string, svc ui.Services) {
 	if !p.isAppReady() {
 		p.mu.Lock()
-		p.termState.headlessHint = "桌面运行时未就绪，已保持零进程开销；可使用下方快速命令或 Bastion SSH 执行。"
+		p.termState.headlessHint = "桌面运行时未就绪，原生 PTY 未启动；可使用下方本地工作区快速命令。"
 		p.mu.Unlock()
-		p.appendTerminalLog("info", "当前处于无头/预览环境，原生 PTY 未启动；可使用快速命令控制台或 Bastion SSH。")
+		p.appendTerminalLog("info", "当前处于无头/预览环境，原生 PTY 未启动；可使用本地工作区快速命令控制台。")
 		svc.Invalidate()
 		return
 	}
@@ -154,13 +265,17 @@ func (p *Panel) startNativeTerminal(workspace string, svc ui.Services) {
 		p.mu.Unlock()
 		return
 	}
+	p.termState.startSeq++
+	seq := p.termState.startSeq
 	old := p.termState.term
+	newFn := p.termState.newTerminalFn
 	p.termState.term = nil
 	p.termState.starting = true
 	p.termState.exited = false
 	p.termState.exitCode = 0
+	p.termState.title = ""
 	p.termState.loadErr = ""
-	p.termState.showFallback = false
+	p.termState.headlessHint = ""
 	p.mu.Unlock()
 
 	if old != nil {
@@ -172,59 +287,82 @@ func (p *Panel) startNativeTerminal(workspace string, svc ui.Services) {
 		defer func() {
 			if r := recover(); r != nil {
 				p.mu.Lock()
-				p.termState.starting = false
-				p.termState.loadErr = fmt.Sprintf("终端初始化异常已安全拦截: %v", r)
+				if p.termState.startSeq == seq {
+					p.termState.starting = false
+					p.termState.loadErr = fmt.Sprintf("终端初始化异常已安全拦截: %v", r)
+				}
 				p.mu.Unlock()
 				svc.Invalidate()
 			}
 		}()
 
-		if _, ok := hasLocalGhosttyLib(); !ok {
+		if _, ok := p.probeGhosttyLib(); !ok {
 			p.mu.Lock()
-			p.termState.starting = false
-			p.termState.libChecked = true
-			p.termState.libAvailable = false
-			p.termState.loadErr = fmt.Sprintf("未在本地检测到 %s，已自动降级到快速命令 / Bastion 终端", ghosttyLibFileName())
+			if p.termState.startSeq == seq {
+				p.termState.starting = false
+				p.termState.libChecked = true
+				p.termState.libAvailable = false
+				p.termState.loadErr = fmt.Sprintf("未在本地检测到 %s，已自动切换至本地工作区快速命令模式", ghosttyLibFileName())
+			}
 			p.mu.Unlock()
 			svc.Invalidate()
 			return
 		}
 
-		dir := resolveLocalWorkspaceDir(workspace)
-		term, err := terminal.New(terminal.Options{
-			Dir:       dir,
-			Font:      terminal.Font{Size: 12.5},
-			Padding:   terminal.Padding{X: 8, Y: 6},
-			Theme:     braunTerminalTheme(false),
-			DarkTheme: braunTerminalTheme(true),
-			OnTitle: func(title string) {
-				p.mu.Lock()
+		opts := buildWorkspaceTerminalOptions(workspace, connectionID)
+		if opts.Dir != "" && len(opts.Command) == 0 && resolveLocalWorkspaceDir(opts.Dir) == "" {
+			opts.Dir = ""
+		}
+		opts.OnTitle = func(title string) {
+			p.mu.Lock()
+			if p.termState.startSeq == seq {
 				p.termState.title = strings.TrimSpace(title)
-				p.mu.Unlock()
-				svc.Invalidate()
-			},
-			OnExit: func(code int) {
-				p.mu.Lock()
+			}
+			p.mu.Unlock()
+			svc.Invalidate()
+		}
+		opts.OnExit = func(code int) {
+			p.mu.Lock()
+			if p.termState.startSeq == seq {
 				p.termState.exited = true
 				p.termState.exitCode = code
-				p.mu.Unlock()
-				svc.Invalidate()
-			},
-		})
+			}
+			p.mu.Unlock()
+			svc.Invalidate()
+		}
+
+		var term *terminal.Terminal
+		var err error
+		if newFn != nil {
+			term, err = newFn(opts)
+		} else {
+			term, err = terminal.New(opts)
+		}
 		if err != nil {
 			p.mu.Lock()
-			p.termState.starting = false
-			p.termState.loadErr = err.Error()
+			if p.termState.startSeq == seq {
+				p.termState.starting = false
+				p.termState.loadErr = err.Error()
+			}
 			p.mu.Unlock()
 			svc.Invalidate()
 			return
 		}
 
 		p.mu.Lock()
+		if p.termState.startSeq != seq {
+			p.mu.Unlock()
+			if term != nil {
+				_ = term.Close()
+			}
+			return
+		}
 		p.termState.term = term
 		p.termState.starting = false
 		p.termState.started = true
-		p.termState.dir = dir
+		p.termState.workspace = workspace
+		p.termState.connectionID = connectionID
+		p.termState.dir = opts.Dir
 		p.termState.libChecked = true
 		p.termState.libAvailable = true
 		p.termState.loadErr = ""
@@ -233,7 +371,7 @@ func (p *Panel) startNativeTerminal(workspace string, svc ui.Services) {
 	}()
 }
 
-func (p *Panel) runLocalCommand(workspace, command string, svc ui.Services) {
+func (p *Panel) runLocalCommand(workspace, connectionID, command string, svc ui.Services) {
 	command = strings.TrimSpace(command)
 	if command == "" {
 		return
@@ -261,7 +399,7 @@ func (p *Panel) runLocalCommand(workspace, command string, svc ui.Services) {
 		if fn != nil {
 			out, exitCode, err = fn(ctx, dir, command)
 		} else {
-			out, exitCode, err = execBoundedLocalShell(ctx, dir, command)
+			out, exitCode, err = execBoundedLocalShell(ctx, workspace, connectionID, command)
 		}
 
 		p.mu.Lock()
@@ -280,15 +418,28 @@ func (p *Panel) runLocalCommand(workspace, command string, svc ui.Services) {
 	}()
 }
 
-func execBoundedLocalShell(ctx context.Context, dir, command string) (string, int, error) {
+func execBoundedLocalShell(ctx context.Context, workspace, connectionID, command string) (string, int, error) {
+	ws := strings.TrimSpace(workspace)
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
-		cmd = exec.CommandContext(ctx, "cmd", "/C", command)
+		distro := parseWSLDistro(connectionID)
+		if strings.HasPrefix(ws, "/") {
+			args := []string{"--cd", ws, "--", "sh", "-lc", command}
+			if distro != "" {
+				args = append([]string{"-d", distro}, args...)
+			}
+			cmd = exec.CommandContext(ctx, "wsl.exe", args...)
+		} else {
+			cmd = exec.CommandContext(ctx, "cmd", "/C", command)
+			if dir := resolveLocalWorkspaceDir(ws); dir != "" {
+				cmd.Dir = dir
+			}
+		}
 	} else {
 		cmd = exec.CommandContext(ctx, "/bin/sh", "-c", command)
-	}
-	if dir != "" {
-		cmd.Dir = dir
+		if dir := resolveLocalWorkspaceDir(ws); dir != "" {
+			cmd.Dir = dir
+		}
 	}
 	raw, err := cmd.CombinedOutput()
 	const maxOut = 64 * 1024
@@ -319,25 +470,24 @@ func (p *Panel) renderTerminalTab(c *ui.Context, pal theme.Palette, snap panelSn
 	loadErr := p.termState.loadErr
 	libChecked := p.termState.libChecked
 	libAvailable := p.termState.libAvailable
-	showFallback := p.termState.showFallback
 	headlessHint := p.termState.headlessHint
 	p.mu.Unlock()
 
-	// Lazily probe & start native Ghostty PTY ONLY when live desktop app is ready
-	// and user has actually opened the 终端 tab. Never spawns in headless ui.NewTester.
-	if appReady && term == nil && !starting && !started && loadErr == "" && !showFallback {
+	// Auto-start native Ghostty PTY automatically when desktop app is ready and
+	// user opens the Sidecar 终端 tab. Never spawns in headless ui.NewTester.
+	if appReady && term == nil && !starting && !started && loadErr == "" {
 		if !libChecked {
-			_, libAvailable = hasLocalGhosttyLib()
+			_, libAvailable = p.probeGhosttyLib()
 			p.mu.Lock()
 			p.termState.libChecked = true
 			p.termState.libAvailable = libAvailable
 			if !libAvailable {
-				p.termState.loadErr = fmt.Sprintf("本地未检测到 %s，已自动切换至快速命令 / Bastion 控制台", ghosttyLibFileName())
+				p.termState.loadErr = fmt.Sprintf("未在本地检测到 %s，已自动切换至本地工作区快速命令模式", ghosttyLibFileName())
 			}
 			p.mu.Unlock()
 		}
 		if libAvailable {
-			p.startNativeTerminal(snap.workspace, svc)
+			p.startNativeTerminal(snap.workspace, snap.connectionID, svc)
 			starting = true
 		} else {
 			p.mu.Lock()
@@ -346,8 +496,8 @@ func (p *Panel) renderTerminalTab(c *ui.Context, pal theme.Palette, snap panelSn
 		}
 	}
 
-	// Active native Ghostty PTY terminal view.
-	if term != nil && !showFallback {
+	// Active native Ghostty PTY terminal view (full-bleed, zero redundant input bar).
+	if term != nil {
 		p.renderLiveNativeTerminal(c, pal, snap, svc, term, title, exited, exitCode)
 		return
 	}
@@ -367,8 +517,8 @@ func (p *Panel) renderTerminalTab(c *ui.Context, pal theme.Palette, snap panelSn
 		return
 	}
 
-	// Graceful Braun ET66 fallback card + Quick Command / Bastion runner.
-	p.renderDesktopTerminalFallback(c, pal, snap, svc, appReady, loadErr, headlessHint, term != nil)
+	// Graceful local-workspace-only fallback when libghostty-vt is unavailable or headless.
+	p.renderDesktopTerminalFallback(c, pal, snap, svc, appReady, loadErr, headlessHint)
 }
 
 func (p *Panel) renderLiveNativeTerminal(
@@ -381,13 +531,12 @@ func (p *Panel) renderLiveNativeTerminal(
 	exited bool,
 	exitCode int,
 ) {
-	headerTitle := title
-	if headerTitle == "" {
-		if snap.workspace != "" {
-			headerTitle = snap.workspace
-		} else {
-			headerTitle = "本地工作区终端"
-		}
+	wsLabel := strings.TrimSpace(snap.workspace)
+	if wsLabel == "" {
+		wsLabel = strings.TrimSpace(title)
+	}
+	if wsLabel == "" {
+		wsLabel = "本地工作区终端"
 	}
 
 	ui.Column(c).
@@ -412,7 +561,8 @@ func (p *Panel) renderLiveNativeTerminal(
 						dotCol = pal.Amber
 					}
 					theme.StatusDot(c, dotCol, 7)
-					ui.Text(c, headerTitle).
+
+					pathText := ui.Text(c, wsLabel).
 						Font("monospace").
 						FontSize(11.5).
 						FontWeight(600).
@@ -420,30 +570,26 @@ func (p *Panel) renderLiveNativeTerminal(
 						SingleLine().
 						TruncateMiddle().
 						Grow(1)
+					if title != "" && title != wsLabel {
+						pathText.Tooltip(title)
+					}
 
 					clearBtn := compactKeycap(c, pal, "trash", "清屏", "清空终端屏幕", false)
 					if clearBtn.Clicked() {
 						term.ClearScreen()
 					}
 
-					bastionBtn := compactKeycap(c, pal, "wifi", "远程命令", "切换到快速命令 / Bastion SSH 视图", false)
-					if bastionBtn.Clicked() {
-						p.mu.Lock()
-						p.termState.showFallback = true
-						p.mu.Unlock()
-					}
-
-					restartBtn := compactKeycap(c, pal, "refresh", "重启", "重新启动工作区 Shell", false)
+					restartBtn := compactKeycap(c, pal, "refresh", "重启终端", "重新启动当前工作区终端", false)
 					if restartBtn.Clicked() {
-						p.startNativeTerminal(snap.workspace, svc)
+						p.startNativeTerminal(snap.workspace, snap.connectionID, svc)
 					}
 
-					stopBtn := compactKeycap(c, pal, "x", "关闭终端", "终止并释放本地 PTY 进程", false)
-					if stopBtn.Clicked() {
-						p.closePlatformTerminal()
-						p.mu.Lock()
-						p.termState.showFallback = true
-						p.mu.Unlock()
+					if strings.TrimSpace(snap.workspace) != "" {
+						copyCd := compactKeycap(c, pal, "copy", "复制 cd", "复制工作区切换命令到剪贴板", false)
+						if copyCd.Clicked() {
+							svc.WriteClipboard(shellCdCommand(snap.workspace))
+							p.store.PushToast("已复制 cd 命令", state.ToastSuccess, 2*time.Second)
+						}
 					}
 				})
 
@@ -462,9 +608,9 @@ func (p *Panel) renderLiveNativeTerminal(
 							FontSize(11.5).
 							TextColor(pal.Amber).
 							Grow(1)
-						relaunch := compactKeycap(c, pal, "refresh", "重新启动", "重新拉起 Shell", true)
+						relaunch := compactKeycap(c, pal, "refresh", "重新启动", "重新拉起工作区 Shell", true)
 						if relaunch.Clicked() {
-							p.startNativeTerminal(snap.workspace, svc)
+							p.startNativeTerminal(snap.workspace, snap.connectionID, svc)
 						}
 					})
 			}
@@ -481,12 +627,11 @@ func (p *Panel) renderDesktopTerminalFallback(
 	appReady bool,
 	loadErr string,
 	headlessHint string,
-	hasLiveTerm bool,
 ) {
 	statusLabel := "按需就绪"
 	statusBg := pal.OrangeSoft
 	statusInk := pal.Orange
-	desc := "工作区原生终端（libghostty-vt）按需启动，避免空闲进程开销。"
+	desc := "原生工作区终端（libghostty-vt）将在桌面运行时自动启动。"
 	if !appReady {
 		if headlessHint != "" {
 			statusLabel = "离线回退"
@@ -494,7 +639,7 @@ func (p *Panel) renderDesktopTerminalFallback(
 			statusInk = pal.Muted
 			desc = headlessHint
 		} else {
-			desc = "原生 GPU 终端仅在桌面运行时按需启动；当前可使用下方快速命令或 Bastion SSH 执行。"
+			desc = "原生 GPU 终端仅在桌面运行时自动启动；当前可使用下方本地工作区快速命令。"
 		}
 	} else if loadErr != "" {
 		statusLabel = "快速模式"
@@ -511,7 +656,7 @@ func (p *Panel) renderDesktopTerminalFallback(
 		Padding(12, 12).
 		Gap(10).
 		Children(func() {
-			// Status & launch card
+			// Local workspace status & launch card.
 			ui.Column(c).
 				FillWidth().
 				Padding(12, 12).
@@ -540,7 +685,7 @@ func (p *Panel) renderDesktopTerminalFallback(
 								FontWeight(650).
 								TextColor(pal.Ink).
 								SingleLine()
-							wsLabel := snap.workspace
+							wsLabel := strings.TrimSpace(snap.workspace)
 							if wsLabel == "" {
 								wsLabel = "默认用户目录"
 							}
@@ -572,37 +717,22 @@ func (p *Panel) renderDesktopTerminalFallback(
 						TextColor(pal.Muted)
 
 					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-						launchLabel := "打开终端"
-						if hasLiveTerm {
-							launchLabel = "返回原生终端"
-						}
-						openBtn := compactKeycap(c, pal, "terminal", launchLabel, "启动或返回原生工作区 PTY 终端", true)
+						openBtn := compactKeycap(c, pal, "terminal", "打开终端", "启动原生工作区 PTY 终端", true)
 						if openBtn.Clicked() {
-							if hasLiveTerm {
-								p.mu.Lock()
-								p.termState.showFallback = false
-								p.mu.Unlock()
-							} else {
-								p.startNativeTerminal(snap.workspace, svc)
-							}
+							p.startNativeTerminal(snap.workspace, snap.connectionID, svc)
 						}
 
-						bastionJump := compactKeycap(c, pal, "external-link", "前往 Bastion SSH", "打开运维 · Bastion SSH 远程终端", false)
-						if bastionJump.Clicked() {
-							p.jumpToBastionOps()
-						}
-
-						if snap.workspace != "" {
+						if strings.TrimSpace(snap.workspace) != "" {
 							copyCd := compactKeycap(c, pal, "copy", "复制 cd", "复制工作区切换命令到剪贴板", false)
 							if copyCd.Clicked() {
-								svc.WriteClipboard("cd " + snap.workspace)
+								svc.WriteClipboard(shellCdCommand(snap.workspace))
 								p.store.PushToast("已复制 cd 命令", state.ToastSuccess, 2*time.Second)
 							}
 						}
 					})
 				})
 
-			// Built-in quick Bastion / local shell command runner.
-			p.renderBastionQuickRunner(c, pal, snap, svc, true, p.runLocalCommand)
+			// Minimal local-workspace-only quick command runner fallback.
+			p.renderLocalWorkspaceQuickRunner(c, pal, snap, svc, p.runLocalCommand)
 		})
 }

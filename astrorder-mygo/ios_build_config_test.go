@@ -85,6 +85,13 @@ func TestIOSMyGoJSONConfig(t *testing.T) {
 		}
 	}
 
+	if docTypes, ok := cfg.IOS.InfoPlist["CFBundleDocumentTypes"].([]any); !ok || len(docTypes) == 0 {
+		t.Fatalf("expected non-empty ios.infoPlist.CFBundleDocumentTypes, got %#v", cfg.IOS.InfoPlist["CFBundleDocumentTypes"])
+	}
+	if inPlace, ok := cfg.IOS.InfoPlist["LSSupportsOpeningDocumentsInPlace"].(bool); !ok || inPlace {
+		t.Fatalf("expected ios.infoPlist.LSSupportsOpeningDocumentsInPlace == false, got %#v", cfg.IOS.InfoPlist["LSSupportsOpeningDocumentsInPlace"])
+	}
+
 	ats, ok := cfg.IOS.InfoPlist["NSAppTransportSecurity"].(map[string]any)
 	if !ok {
 		t.Fatalf("expected ios.infoPlist.NSAppTransportSecurity object, got %#v", cfg.IOS.InfoPlist["NSAppTransportSecurity"])
@@ -150,6 +157,8 @@ func TestIOSUnsignedBuildScript(t *testing.T) {
 		"patch-mygo-host.py",
 		"PrivacyInfo.xcprivacy",
 		"Info.plist",
+		"CFBundleDocumentTypes",
+		"LSSupportsOpeningDocumentsInPlace",
 		"embedded.mobileprovision",
 		"dev.astrorder.mobile",
 		"Astrorder-MyGo",
@@ -287,7 +296,7 @@ func TestIOSHostPatchAppliesCleanly(t *testing.T) {
 			"displayLinkHoldTicks",
 			"CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)",
 		},
-		"App.swift":  {"noteKeyboardWillHide()"},
+		"App.swift":  {"noteKeyboardWillHide()", "stageIncomingURLIfNeeded"},
 		"Host.swift": {"astrorder-photo-library", "astrorder-camera", "AstrorderMediaPicker.shared.openPhotoLibrary"},
 	}
 	for name, needles := range checks {

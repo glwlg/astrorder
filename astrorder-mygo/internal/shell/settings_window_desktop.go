@@ -24,14 +24,69 @@ const SettingsWindowTitle = "星序 · 设置"
 type settingsWindowManager struct {
 	wb *Workbench
 
-	mu       sync.Mutex
-	win      *mygo.Window
-	unsub    func()
-	quitting bool
+	mu          sync.Mutex
+	win         *mygo.Window
+	unsub       func()
+	quitting    bool
+	tabHist     historyStack[string]
+	tabApplying bool
 }
 
 func newSettingsWindowManager(wb *Workbench) *settingsWindowManager {
-	return &settingsWindowManager{wb: wb}
+	return &settingsWindowManager{
+		wb:      wb,
+		tabHist: newHistoryStack[string](50),
+	}
+}
+
+func (m *settingsWindowManager) syncTabHistory() {
+	if m == nil || m.wb == nil || m.wb.settingsPage == nil {
+		return
+	}
+	tab := m.wb.settingsPage.ActiveTab()
+	if tab == "" {
+		return
+	}
+	m.mu.Lock()
+	if !m.tabApplying {
+		m.tabHist.Record(tab, nil)
+	}
+	m.mu.Unlock()
+}
+
+func (m *settingsWindowManager) stepTabHistory(delta int) bool {
+	if m == nil || m.wb == nil || m.wb.settingsPage == nil || delta == 0 {
+		return false
+	}
+	m.syncTabHistory()
+	m.mu.Lock()
+	if m.tabApplying {
+		m.mu.Unlock()
+		return false
+	}
+	var target string
+	var ok bool
+	if delta < 0 {
+		target, ok = m.tabHist.Back()
+	} else {
+		target, ok = m.tabHist.Forward()
+	}
+	if !ok {
+		m.mu.Unlock()
+		return false
+	}
+	m.tabApplying = true
+	m.mu.Unlock()
+
+	defer func() {
+		m.mu.Lock()
+		m.tabApplying = false
+		m.mu.Unlock()
+	}()
+
+	m.wb.settingsPage.SetTab(target)
+	m.Invalidate()
+	return true
 }
 
 // Open opens (or focuses & updates) the standalone native Settings window.
@@ -44,6 +99,7 @@ func (m *settingsWindowManager) Open(tab string) bool {
 
 	if m.wb.settingsPage != nil {
 		m.wb.settingsPage.SetTab(tab)
+		m.syncTabHistory()
 	}
 
 	m.mu.Lock()
@@ -193,6 +249,14 @@ func (m *settingsWindowManager) viewWindow(c *ui.Context) {
 	})
 	pal := theme.For(dark)
 	c.SetTheme(theme.UITheme(dark))
+
+	m.syncTabHistory()
+
+	if navBack, navForward := navShortcutTriggered(c); navBack {
+		m.stepTabHistory(-1)
+	} else if navForward {
+		m.stepTabHistory(1)
+	}
 
 	if c.Shortcut(ui.Cmd, ui.KeyW) && !c.ShortcutRepeated() {
 		m.Hide()

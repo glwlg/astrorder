@@ -394,6 +394,14 @@ func makeRichWorkbenchStore(t *testing.T) (*state.Store, *perf.Collector, api.Se
 			{Path: sessMain.Workspace, Branch: "feat/mygo-native", IsCurrent: true, IsMain: true},
 			{Path: sessMain.Workspace + "-wt-perf", Branch: "perf/hud-lcd"},
 		}
+		s.Noosphere.Concierge = &api.ConciergeLiveState{
+			BoundMode:         true,
+			ActiveRealmID:     "realm-main",
+			StewardSessionKey: api.ScopeKey(sessNoosphere.AgentID, sessNoosphere.ID),
+			RealmSessionKeys: map[string]string{
+				"realm-main": api.ScopeKey(sessNoosphere.AgentID, sessNoosphere.ID),
+			},
+		}
 		s.Noosphere.Glance = api.NoosphereGlance{
 			ActiveRealmID:   "realm-main",
 			ActiveRealmName: "主域 · 星序架构",
@@ -501,6 +509,17 @@ func TestWorkbenchLiveLifecycleAndWS(t *testing.T) {
 				},
 				SessionPins: map[string]bool{
 					api.ScopeKey("ag-1", "s-recent"): true,
+				},
+			})
+
+		case "/api/v1/concierge/state":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(api.ConciergeLiveState{
+				BoundMode:         true,
+				ActiveRealmID:     "realm-main",
+				StewardSessionKey: "ag-1::s-noosphere",
+				RealmSessionKeys: map[string]string{
+					"realm-main": "ag-1::s-noosphere",
 				},
 			})
 
@@ -907,7 +926,8 @@ func TestWorkbenchVisualSnapshots(t *testing.T) {
 		t.Fatalf("snapshot 06 missing sidecar diff view, texts=%v", tt.Texts())
 	}
 	// Verify composer width adapted smoothly beside Sidecar without overflow.
-	if wDiff := math.Abs(float64(theme.ReadingWidth(1440-theme.NavRailWidth-theme.SidebarWidth-460) - 604)); wDiff > 1.0 {
+	wantReading := 1440 - theme.NavRailWidth - theme.SidebarWidth - 460 - theme.ReadingGutter
+	if wDiff := math.Abs(float64(theme.ReadingWidth(1440-theme.NavRailWidth-theme.SidebarWidth-460) - wantReading)); wDiff > 1.0 {
 		t.Fatalf("unexpected responsive reading width calculation")
 	}
 	saveSnapshotPNG(t, snapDir, "06_sidecar_diff.png", tt.Image())

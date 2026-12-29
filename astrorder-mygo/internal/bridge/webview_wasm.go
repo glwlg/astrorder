@@ -42,8 +42,12 @@ type WebHost struct {
 	fallbackSubtitle  string
 	fallbackLocalPath string
 
-	openExternalFn func(string, ui.Services) error
-	openPathFn     func(string) error
+	openExternalFn  func(string, ui.Services) error
+	openPathFn      func(string) error
+	onCloseRequest  func()
+	onOpenNoosphere func(string)
+	msgListener     js.Func
+	msgListenerSet  bool
 }
 
 // NewWebHost creates an idle WASM WebHost with zero DOM <iframe> allocations.
@@ -96,6 +100,111 @@ func (h *WebHost) SetAuthCookie(baseURL, token string) {
 	h.authBaseURL = strings.TrimSpace(baseURL)
 	h.authToken = strings.TrimSpace(token)
 	h.mu.Unlock()
+}
+
+// SetOnCloseRequest registers a callback invoked when the embedded iframe posts
+// { type: 'astrorder:close-avatar' } to its parent window.
+func (h *WebHost) SetOnCloseRequest(fn func()) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.onCloseRequest = fn
+	h.mu.Unlock()
+}
+
+// SetOnOpenNoosphere registers an optional callback invoked when the embedded iframe
+// posts { type: 'astrorder:open-noosphere', path } to its parent window.
+func (h *WebHost) SetOnOpenNoosphere(fn func(path string)) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.onOpenNoosphere = fn
+	h.mu.Unlock()
+}
+
+// TriggerCloseRequest invokes the registered onCloseRequest callback, if any.
+func (h *WebHost) TriggerCloseRequest() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	fn := h.onCloseRequest
+	h.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func (h *WebHost) triggerOpenNoosphere(targetPath string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	fn := h.onOpenNoosphere
+	h.mu.Unlock()
+	if fn != nil {
+		fn(targetPath)
+	}
+}
+
+func (h *WebHost) ensureMessageListener() {
+	if h == nil || !hasBrowserDOM() {
+		return
+	}
+	h.mu.Lock()
+	if h.msgListenerSet {
+		h.mu.Unlock()
+		return
+	}
+	cb := js.FuncOf(func(_ js.Value, args []js.Value) any {
+		if len(args) == 0 {
+			return nil
+		}
+		data := args[0].Get("data")
+		if data.IsUndefined() || data.IsNull() || data.Type() != js.TypeObject {
+			return nil
+		}
+		typ := data.Get("type")
+		if typ.Type() != js.TypeString {
+			return nil
+		}
+		switch typ.String() {
+		case "astrorder:close-avatar":
+			go h.TriggerCloseRequest()
+		case "astrorder:open-noosphere":
+			p := ""
+			if pv := data.Get("path"); pv.Type() == js.TypeString {
+				p = pv.String()
+			}
+			go h.triggerOpenNoosphere(p)
+		}
+		return nil
+	})
+	h.msgListener = cb
+	h.msgListenerSet = true
+	h.mu.Unlock()
+	js.Global().Call("addEventListener", "message", cb)
+}
+
+func (h *WebHost) releaseMessageListener() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	if !h.msgListenerSet {
+		h.mu.Unlock()
+		return
+	}
+	cb := h.msgListener
+	h.msgListenerSet = false
+	h.msgListener = js.Func{}
+	h.mu.Unlock()
+	if hasBrowserDOM() {
+		js.Global().Call("removeEventListener", "message", cb)
+	}
+	cb.Release()
 }
 
 // SetFallbackMeta updates optional display metadata used for iframe title and fallback card.
@@ -231,6 +340,7 @@ func (h *WebHost) Ensure(targetURL, bgCSS string) error {
 		h.currentBG = bgCSS
 		h.lastErr = ""
 		h.mu.Unlock()
+		h.ensureMessageListener()
 		return nil
 	}
 
@@ -267,6 +377,7 @@ func (h *WebHost) Reload() error {
 	h.lastErr = ""
 	h.mu.Unlock()
 
+	h.releaseMessageListener()
 	if !iframe.IsUndefined() && !iframe.IsNull() {
 		if curURL != "" {
 			iframe.Set("src", curURL)
@@ -296,6 +407,7 @@ func (h *WebHost) Release() {
 	h.lastRect = ui.Rect{}
 	h.mu.Unlock()
 
+	h.releaseMessageListener()
 	if !iframe.IsUndefined() && !iframe.IsNull() {
 		parent := iframe.Get("parentNode")
 		if !parent.IsUndefined() && !parent.IsNull() {

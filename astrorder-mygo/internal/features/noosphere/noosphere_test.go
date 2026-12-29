@@ -47,6 +47,13 @@ type mockBackend struct {
 	todos        []api.OfficeTodoItem
 	schedules    []api.SessionSchedule
 	avatarOn     bool
+
+	lastMountsRealm string
+	lastReevalReq   struct {
+		Mode          string `json:"mode"`
+		RefreshDetail bool   `json:"refresh_detail"`
+	}
+	lastActReq api.NoospherePreFlightActRequest
 }
 
 func newMockBackend() *mockBackend {
@@ -397,6 +404,7 @@ func (m *mockBackend) server() *httptest.Server {
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/noosphere/mounts":
+			m.lastMountsRealm = r.URL.Query().Get("realm_id")
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "items": m.mounts})
 
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/noosphere/mounts":
@@ -645,14 +653,24 @@ func (m *mockBackend) server() *httptest.Server {
 			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/noosphere/preflight/"), "/act")
 			var req api.NoospherePreFlightActRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)
+			m.lastActReq = req
 			var out api.NoospherePreFlightPack
 			for i := range m.preflights {
 				if m.preflights[i].ID == id {
-					if req.Action == "approve" {
+					switch {
+					case req.Action == "approve":
 						m.preflights[i].Status = "approved"
-					} else if req.Action == "reject" {
+					case req.Action == "reject":
 						m.preflights[i].Status = "rejected"
-					} else {
+					case req.Action == "defer":
+						m.preflights[i].UserDeferredAt = "2026-12-29T09:10:00Z"
+						m.preflights[i].UserDeferredReason = req.UserReason
+					case req.OptionID != "":
+						m.preflights[i].Status = "resolved"
+						m.preflights[i].ChosenOptionID = req.OptionID
+						m.preflights[i].UserInput = req.UserInput
+						m.preflights[i].FormValues = req.FormValues
+					default:
 						m.preflights[i].Status = "deferred"
 					}
 					out = m.preflights[i]
@@ -662,10 +680,20 @@ func (m *mockBackend) server() *httptest.Server {
 
 		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/noosphere/preflight/") && strings.HasSuffix(r.URL.Path, "/reevaluate"):
 			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/noosphere/preflight/"), "/reevaluate")
+			var req struct {
+				Mode          string `json:"mode"`
+				RefreshDetail bool   `json:"refresh_detail"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			m.lastReevalReq = req
 			var out api.NoospherePreFlightPack
 			for i := range m.preflights {
 				if m.preflights[i].ID == id {
 					m.preflights[i].Recommendation = "重估完成：低风险放行"
+					if req.RefreshDetail {
+						m.preflights[i].DetailRefreshedAt = "2026-12-29T09:12:00Z"
+						m.preflights[i].DetailRefreshNote = "已从网页哨兵抓取最新流转意见"
+					}
 					out = m.preflights[i]
 				}
 			}
@@ -846,15 +874,15 @@ func TestNoospherePagePulseAndAvatarLightDark(t *testing.T) {
 		OnBackToChat:  func() { backCalled = true },
 	})
 
-	tt := makePageTester(st, page, 1280, 860)
+	tt := makePageTester(st, page, 1280, 1220)
 
 	// Wait for overview + schedule radar + loops + briefings to load
 	waitForCondition(t, st, tt, "pulse overview loaded", func() bool {
 		return tt.HasText("Luwei") && tt.HasText("新增发布红线") && tt.HasText("Wave B 联合走查") && tt.HasText("等待接口联调反馈")
 	})
 
-	// Verify exact 5 spaces + right actions + 4 Open Loop tabs
-	for _, want := range []string{"总览", "分身", "推演", "脉络", "准则", "快速记录", "识海对话", "刷新", "别人欠我", "我欠别人", "停滞循环", "委派跟进", "待确认记忆", "会前简报", "日程与冲突"} {
+	// Verify exact 5 spaces + right actions + Web-aligned Pulse sections & 4 Open Loop tabs
+	for _, want := range []string{"总览", "分身", "推演", "脉络", "准则", "快速记录", "识海对话", "刷新", "待对方交付", "待我跟进", "停滞预警", "委派知情", "待收入识海", "会前简报", "跨域日程防冲突", "决策记录与一致率", "工具挂载中心"} {
 		if !tt.HasText(want) {
 			t.Fatalf("pulse view missing %q; texts=%v", want, tt.Texts())
 		}
@@ -872,11 +900,11 @@ func TestNoospherePagePulseAndAvatarLightDark(t *testing.T) {
 	tt.Frame()
 
 	// Switch Open Loop tabs & close loop
-	if err := tt.Click("我欠别人"); err != nil {
-		t.Fatalf("click 我欠别人: %v", err)
+	if err := tt.Click("待我跟进"); err != nil {
+		t.Fatalf("click 待我跟进: %v", err)
 	}
-	if err := tt.Click("别人欠我"); err != nil {
-		t.Fatalf("click 别人欠我: %v", err)
+	if err := tt.Click("待对方交付"); err != nil {
+		t.Fatalf("click 待对方交付: %v", err)
 	}
 	if err := tt.Click("标记闭环"); err != nil {
 		t.Fatalf("click 标记闭环: %v", err)
@@ -1214,12 +1242,12 @@ func TestNoospherePageSelfChamberCouncilAndDream(t *testing.T) {
 		return tt.HasText("数字分身在线") && tt.HasText("晨间自省提醒") && tt.HasText("今日战前晨报") && tt.HasText("跟进 MyGo 识海五大空间体验对齐")
 	})
 
-	// Mark self message read
+	// Mark self message read and wait for UI state to settle before clicking adjacent button
 	if err := tt.Click("标为已读"); err != nil {
 		t.Fatalf("click 标为已读: %v", err)
 	}
 	waitForCondition(t, st, tt, "self message marked read", func() bool {
-		return mb.count("POST /api/v1/noosphere/self/messages/read") >= 1
+		return mb.count("POST /api/v1/noosphere/self/messages/read") >= 1 && !tt.HasText("标为已读")
 	})
 
 	// Reply to self message
@@ -1325,23 +1353,23 @@ func TestNoospherePagePreFlight(t *testing.T) {
 	st.Navigate(state.RouteNoosphere, state.NoosphereTabPreFlight)
 
 	page := noosphere.NewPage(st, client, noosphere.PageCallbacks{})
-	tt := makePageTester(st, page, 1280, 860)
+	tt := makePageTester(st, page, 1280, 1220)
 
 	waitForCondition(t, st, tt, "preflight list loaded", func() bool {
-		return tt.HasText("批准生产集群扩容申请") && tt.HasText("红线: 单次费用超过预算红线")
+		return tt.HasText("批准生产集群扩容申请") && tt.HasText("触发红线：单次费用超过预算红线")
 	})
 
 	// Reevaluate PreFlight
-	if err := tt.Click("重新评估"); err != nil {
-		t.Fatalf("click 重新评估: %v", err)
+	if err := tt.Click("重审"); err != nil {
+		t.Fatalf("click 重审: %v", err)
 	}
 	waitForCondition(t, st, tt, "preflight reevaluated", func() bool {
-		return mb.count("POST /api/v1/noosphere/preflight/pf-1/reevaluate") >= 1 && tt.HasText("识海建议：重估完成：低风险放行")
+		return mb.count("POST /api/v1/noosphere/preflight/pf-1/reevaluate") >= 1 && tt.HasText("重估完成：低风险放行")
 	})
 
-	// Approve PreFlight
-	if err := tt.Click("批准通过"); err != nil {
-		t.Fatalf("click 批准通过: %v", err)
+	// Approve PreFlight (redline card uses "仍批准放行")
+	if err := tt.Click("仍批准放行"); err != nil {
+		t.Fatalf("click 仍批准放行: %v", err)
 	}
 	waitForCondition(t, st, tt, "preflight approved", func() bool {
 		return mb.count("POST /api/v1/noosphere/preflight/pf-1/act") >= 1 && tt.HasText("已批准")
@@ -1350,7 +1378,7 @@ func TestNoospherePagePreFlight(t *testing.T) {
 	// Create new PreFlight in Dark theme
 	st.SetDark(true)
 	tt.Frame()
-	if err := tt.Click("新建预审"); err != nil {
+	if err := tt.Click("新建研判"); err != nil {
 		t.Fatalf("open new preflight form: %v", err)
 	}
 	if err := tt.Click("预审标题（例如：批准供应商采购合同）"); err != nil {
@@ -1662,4 +1690,173 @@ func TestNoosphereConstellationDense87NodeSnapshot(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestNoospherePulseDecisionCardAndToolMountCenter(t *testing.T) {
+	mb := newMockBackend()
+	mb.mounts = []api.NoosphereToolMount{
+		{
+			ID:                 "tm-ws-1",
+			RealmID:            "realm_work",
+			ConnectorID:        "web_sentinel",
+			ConnectorName:      "网页哨兵",
+			ResourceID:         "oa-pending",
+			ResourceName:       "待审批接口监听",
+			Enabled:            true,
+			ReasoningTier:      "hybrid",
+			AutonomyMode:       "confirm",
+			AutoMinConfidence:  0.90,
+			NotifyIM:           false,
+			Stats:              &api.NoosphereAgreementStats{Total: 119, Agreed: 97, AgreementRate: 0.815, ConsecutiveAgreed: 1},
+			SubtypeStats: map[string]api.NoosphereAgreementStats{
+				"sub_oa_change": {Total: 49, Agreed: 42, AgreementRate: 0.857},
+			},
+		},
+	}
+	mb.preflights = []api.NoospherePreFlightPack{
+		{
+			ID:                     "pf-ws-1",
+			RealmID:                "realm_work",
+			Source:                 "web_sentinel",
+			ConnectorID:            "web_sentinel",
+			ConnectorName:          "网页哨兵",
+			ResourceID:             "oa-pending",
+			ResourceName:           "待审批接口监听",
+			SubtypeID:              "sub_oa_change",
+			SubtypeName:            "OA-系统（网络）变更",
+			ReasoningTier:          "escalated",
+			Status:                 "pending",
+			Title:                  "系统（网络）变更-滕宇-2026-12-25",
+			Summary:                "数据治理：业务协同平台与集团中台对接实现外部企业数据获取",
+			RecommendedAction:      "wait",
+			WaitCondition:          "需等待其他小组长（杨阳、华铭）在流转意见中同意后再放行",
+			Confidence:             0.85,
+			PrecedentSummary:       "系统（网络）变更-陈凌霄 → 同意",
+			DetailRefreshedAt:      "2026-12-29T08:57:00Z",
+			CreatedAt:              "2026-12-29T08:50:00Z",
+			AgreementStats:         &api.NoosphereAgreementStats{Total: 119, Agreed: 97, AgreementRate: 0.815},
+			DetailFields: map[string]string{
+				"申请人":  "滕宇",
+				"流转意见": "杨阳 · 同意 · 12-29 08:30\n华铭 · 同意 · 12-29 08:45",
+			},
+			Options: []api.NoosphereDecisionOption{
+				{ID: "approve", Label: "同意", Style: "primary", SupportsInput: true, DefaultInput: "同意"},
+				{ID: "ignore", Label: "忽略", Style: "ghost", NoExternalExec: true},
+			},
+		},
+	}
+	srv := mb.server()
+	defer srv.Close()
+
+	client := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
+	st := state.NewStore()
+	st.Navigate(state.RouteNoosphere, state.NoosphereTabPulse)
+	st.Update(func(s *state.State) { s.Connected = true })
+
+	page := noosphere.NewPage(st, client, noosphere.PageCallbacks{})
+	tt := makePageTester(st, page, 1520, 1400)
+
+	waitForCondition(t, st, tt, "pulse decision card and tool mount center loaded", func() bool {
+		return tt.HasText("系统（网络）变更-滕宇-2026-12-25") &&
+			tt.HasText("工具挂载中心 (1/1)") &&
+			tt.HasText("决策记录与一致率")
+	})
+
+	// 1. Default realm_work selected & ?realm_id=realm_work sent on mounts API
+	mb.mu.Lock()
+	mountsRealm := mb.lastMountsRealm
+	mb.mu.Unlock()
+	if mountsRealm != "realm_work" {
+		t.Fatalf("expected mounts API query ?realm_id=realm_work, got %q", mountsRealm)
+	}
+
+	// 2. Verify full Web-parity DecisionCard & ToolMountCenter badges
+	for _, want := range []string{
+		"网页哨兵 · 待审批接口监听 / OA-系统（网络）变更",
+		"等待前置条件",
+		"一致率 82% · 97/119",
+		"升级复核",
+		"刷新详情",
+		"重审",
+		"查看详情",
+		"（2 项字段）",
+		"识海建议：暂缓等待 · 置信度 85%",
+		"需等待其他小组长（杨阳、华铭）在流转意见中同意后再放行",
+		"已判断 119 次 · 一致率 82% · 连续一致 1 次",
+		"sub_oa_change: 86% (42/49)",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("missing expected Web-parity text %q; texts=%v", want, tt.Texts())
+		}
+	}
+
+	// 3. Expand 查看详情 and verify multiline 流转意见 renders cleanly
+	if err := tt.Click("查看详情"); err != nil {
+		t.Fatalf("click 查看详情: %v", err)
+	}
+	if !tt.HasText("杨阳 · 同意 · 12-29 08:30") || !tt.HasText("华铭 · 同意 · 12-29 08:45") {
+		t.Fatalf("expected multiline 流转意见 lines after expanding details; texts=%v", tt.Texts())
+	}
+
+	// 4. Click 刷新详情 -> sends refresh_detail=true WITHOUT hardcoded mode="local"
+	if err := tt.Click("刷新详情"); err != nil {
+		t.Fatalf("click 刷新详情: %v", err)
+	}
+	waitForCondition(t, st, tt, "refresh detail completed", func() bool {
+		return mb.count("POST /api/v1/noosphere/preflight/pf-ws-1/reevaluate") >= 1 &&
+			tt.HasText("已从网页哨兵抓取最新流转意见")
+	})
+	mb.mu.Lock()
+	refReq := mb.lastReevalReq
+	mb.mu.Unlock()
+	if !refReq.RefreshDetail || refReq.Mode != "" {
+		t.Fatalf("expected refresh_detail=true and mode=\"\", got %+v", refReq)
+	}
+
+	// 5. Click 暂缓等待 -> 确认暂缓 sends action="defer", option_id="wait"
+	if err := tt.Click("暂缓等待"); err != nil {
+		t.Fatalf("click 暂缓等待: %v", err)
+	}
+	if err := tt.Click("确认暂缓"); err != nil {
+		t.Fatalf("click 确认暂缓: %v", err)
+	}
+	waitForCondition(t, st, tt, "defer action completed", func() bool {
+		return mb.count("POST /api/v1/noosphere/preflight/pf-ws-1/act") >= 1 &&
+			tt.HasText("已标记暂缓等待")
+	})
+	mb.mu.Lock()
+	defReq := mb.lastActReq
+	mb.mu.Unlock()
+	if defReq.Action != "defer" || defReq.OptionID != "wait" || strings.TrimSpace(defReq.UserReason) == "" {
+		t.Fatalf("unexpected defer payload: %+v", defReq)
+	}
+
+	// 6. Click dynamic option "同意" -> sends option_id="approve" and user_input (1:1 DecisionCard.tsx)
+	if err := tt.Click("同意"); err != nil {
+		t.Fatalf("click dynamic option 同意: %v", err)
+	}
+	waitForCondition(t, st, tt, "dynamic option acted", func() bool {
+		return mb.count("POST /api/v1/noosphere/preflight/pf-ws-1/act") >= 2
+	})
+	mb.mu.Lock()
+	optReq := mb.lastActReq
+	mb.mu.Unlock()
+	if optReq.OptionID != "approve" || optReq.UserInput != "同意" {
+		t.Fatalf("unexpected dynamic option payload: %+v", optReq)
+	}
+
+	// 7. Toggle mount enabled state in ToolMountCenter
+	if err := tt.Click("已启用"); err != nil {
+		t.Fatalf("click 已启用 toggle on tool mount: %v", err)
+	}
+	waitForCondition(t, st, tt, "tool mount toggled", func() bool {
+		return mb.count("POST /api/v1/noosphere/mounts") >= 1
+	})
+
+	// 8. Live WebSocket noosphere.preflight.updated triggers automatic refresh
+	beforePF := mb.count("GET /api/v1/noosphere/preflight")
+	page.HandleEvent(api.EventEnvelope{Type: "noosphere.preflight.updated"})
+	waitForCondition(t, st, tt, "ws event refreshed preflight list", func() bool {
+		return mb.count("GET /api/v1/noosphere/preflight") > beforePF
+	})
 }

@@ -73,11 +73,22 @@ type Panel struct {
 	onOpenLightbox func(imgs []state.LightboxImage, idx int)
 
 	// Heavy Preview state (protected by mu).
-	pluginHost     *plugins_host.Host
-	fallbackHost   *plugins_host.Host
-	previewSpec    plugins_host.ViewerSpec
-	hasPreviewSpec bool
-	previewActive  bool
+	pluginHost           *plugins_host.Host
+	fallbackHost         *plugins_host.Host
+	previewSpec          plugins_host.ViewerSpec
+	hasPreviewSpec       bool
+	previewActive        bool
+	lastAutoPreviewPath  string
+	inlinePreviewKind    string
+	inlinePreviewTitle   string
+	inlinePreviewCode    string
+	inlinePreviewShowSrc bool
+	dbxPendingSQLTitle   string
+	dbxPendingSQLText    string
+
+	// Exact file line-jump targets queued from chat file links (protected by mu).
+	lineJumpSeq      atomic.Uint64
+	pendingLineJumps map[string]fileLineTarget
 
 	// Shared Bastion / quick command runner state (protected by mu except termCmdInput).
 	bastionLoadedFor  string
@@ -149,6 +160,7 @@ func New(store *state.Store, client *api.Client) *Panel {
 		fileContentCache:  make(map[string]string),
 		fileLoadingMap:    make(map[string]bool),
 		fileRequested:     make(map[string]bool),
+		pendingLineJumps:  make(map[string]fileLineTarget),
 		imageCache:        make(map[string]*sidecarImageEntry),
 		imageLoadingMap:   make(map[string]bool),
 		imageRequested:    make(map[string]bool),
@@ -780,6 +792,7 @@ func (p *Panel) maybeAutoLoad(snap panelSnapshot, svc ui.Services) {
 	scopeID := snap.sessionKey + "|" + snap.workspace
 
 	p.mu.Lock()
+	switchedFromPrev := p.lastSessionKey != "" || p.lastWorkspace != ""
 	sessionChanged := p.lastSessionKey != snap.sessionKey || p.lastWorkspace != snap.workspace
 	if sessionChanged {
 		p.lastSessionKey = snap.sessionKey
@@ -797,6 +810,25 @@ func (p *Panel) maybeAutoLoad(snap panelSnapshot, svc ui.Services) {
 		p.imageCache = make(map[string]*sidecarImageEntry)
 		p.imageLoadingMap = make(map[string]bool)
 		p.imageRequested = make(map[string]bool)
+		if switchedFromPrev {
+			p.previewSpec = plugins_host.ViewerSpec{}
+			p.hasPreviewSpec = false
+			p.lastAutoPreviewPath = ""
+			p.inlinePreviewKind = ""
+			p.inlinePreviewTitle = ""
+			p.inlinePreviewCode = ""
+			p.inlinePreviewShowSrc = false
+			p.dbxPendingSQLTitle = ""
+			p.dbxPendingSQLText = ""
+			p.pendingLineJumps = make(map[string]fileLineTarget)
+		}
+	}
+	if sessionChanged {
+		p.fileQuery = ""
+		p.lastFileQuery = ""
+		p.newFileOpen = false
+		p.newFilePath = ""
+		p.changesCollapsed = false
 	}
 	var needFilePath string
 	var needImagePath string
@@ -845,7 +877,7 @@ func (p *Panel) maybeAutoLoad(snap panelSnapshot, svc ui.Services) {
 		p.fetchGitStatus(snap, false, svc)
 	}
 	if needBB {
-		p.fetchBlackboard(bbNS, svc)
+		p.fetchBlackboard(snap.sessionKey, bbNS, svc)
 	}
 }
 
@@ -898,7 +930,7 @@ func (p *Panel) refreshTab(snap panelSnapshot, tab state.SidecarTab, svc ui.Serv
 		p.mu.Lock()
 		p.loadedBBFor = scopeID + "|" + ns
 		p.mu.Unlock()
-		p.fetchBlackboard(ns, svc)
+		p.fetchBlackboard(snap.sessionKey, ns, svc)
 	case state.SidecarPreview, SidecarDBX:
 		if h := p.getPluginHost(); h != nil && h.WebHost() != nil && h.WebHost().Supported() {
 			_ = h.WebHost().Reload()

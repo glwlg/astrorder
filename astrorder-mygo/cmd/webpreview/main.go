@@ -291,6 +291,7 @@ func servePreviewConfig(w http.ResponseWriter, r *http.Request, client *http.Cli
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+	w.Header().Set("Cross-Origin-Embedder-Policy", "credentialless")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if r.Method == http.MethodHead {
 		w.WriteHeader(http.StatusOK)
@@ -397,6 +398,7 @@ func serveStaticAsset(w http.ResponseWriter, r *http.Request, absDist string) {
 		w.Header().Set("Content-Type", contentType)
 	}
 	w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+	w.Header().Set("Cross-Origin-Embedder-Policy", "credentialless")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", staticCacheControl(ext))
 

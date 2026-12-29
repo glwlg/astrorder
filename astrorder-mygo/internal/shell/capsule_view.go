@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
@@ -11,34 +12,45 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
+	"astrorder.dev/mygo/internal/features/meetings"
 	"astrorder.dev/mygo/internal/state"
 	"astrorder.dev/mygo/internal/theme"
 )
 
 const (
-	capsuleWindowWidth  = 468
-	capsuleWindowHeight = 64
+	capsulePillWidth    = 476
+	capsulePillHeight   = 58
+	capsuleShadowPadX   = 12
+	capsuleShadowPadY   = 10
+	capsuleWindowWidth  = capsulePillWidth + capsuleShadowPadX*2
+	capsuleWindowHeight = capsulePillHeight + capsuleShadowPadY*2
 )
 
 // capsuleState owns the shared thread-safe state and Braun ET66 pill UI for
 // the Floating Recording Capsule (hosted in a native frameless always-on-top
-// VibrancyGlassClear window on Desktop, or an in-window floating pill overlay
+// transparent Panel window on Desktop, or an in-window floating pill overlay
 // in WASM / headless tests).
 type capsuleState struct {
 	wb *Workbench
 
-	mu            sync.RWMutex
-	visible       bool
-	inWindowMode  bool
-	busy          bool
-	polling       bool
-	lastPollAt    time.Time
-	status        api.NativeRecordingStatus
-	offlineActive bool
-	offlinePaused bool
-	offlineStart  time.Time
-	offlineAccum  time.Duration
-	bookmarks     int
+	mu                  sync.RWMutex
+	visible             bool
+	inWindowMode        bool
+	userDismissed       bool
+	manualIdleOpen      bool
+	wasActive           bool
+	lastStoreRec        bool
+	meetingsBound       bool
+	busy                bool
+	polling             bool
+	lastPollAt          time.Time
+	status              api.NativeRecordingStatus
+	offlineActive       bool
+	offlinePaused       bool
+	offlineStart        time.Time
+	offlineAccum        time.Duration
+	bookmarks           int
+	unsubStore          func()
 
 	platform *capsulePlatform
 }
@@ -48,7 +60,99 @@ func newCapsuleState(wb *Workbench) *capsuleState {
 		wb: wb,
 	}
 	cs.platform = newCapsulePlatform(cs)
+	if wb != nil && wb.store != nil {
+		cs.unsubStore = wb.store.Subscribe(cs.onStoreChanged)
+	}
 	return cs
+}
+
+// bindMeetingsCapsule connects Meetings recording controls and the Floating Recording Capsule
+// so starting/resuming/pausing/stopping recording from inside Meetings automatically shows,
+// syncs, and cleans up the floating capsule bubble.
+func (w *Workbench) bindMeetingsCapsule() {
+	if w == nil || w.meetingsPage == nil || w.capsule == nil {
+		return
+	}
+	w.capsule.mu.Lock()
+	if w.capsule.meetingsBound {
+		w.capsule.mu.Unlock()
+		return
+	}
+	w.capsule.meetingsBound = true
+	w.capsule.mu.Unlock()
+
+	w.meetingsPage.SetCapsuleCallbacks(meetings.CapsuleCallbacks{
+		OnRecordingStatus: func(st api.NativeRecordingStatus, userInitiated bool) {
+			w.capsule.SyncRecordingStatus(st, userInitiated)
+		},
+		OnToggleCapsule: func() {
+			w.capsule.ToggleOrShowForActiveRecording()
+		},
+		IsCapsuleVisible: func() bool {
+			return w.capsule.Visible()
+		},
+	})
+}
+
+func (cs *capsuleState) ensureMeetingsBound() {
+	if cs == nil || cs.wb == nil || cs.wb.meetingsPage == nil {
+		return
+	}
+	cs.mu.RLock()
+	bound := cs.meetingsBound
+	cs.mu.RUnlock()
+	if !bound {
+		cs.wb.bindMeetingsCapsule()
+	}
+}
+
+func (cs *capsuleState) onStoreChanged() {
+	if cs == nil || cs.wb == nil || cs.wb.store == nil {
+		return
+	}
+	cs.ensureMeetingsBound()
+
+	var recFlag bool
+	cs.wb.store.Read(func(st *state.State) {
+		recFlag = st.MeetingRecording
+	})
+
+	cs.mu.Lock()
+	prevFlag := cs.lastStoreRec
+	cs.lastStoreRec = recFlag
+	cs.mu.Unlock()
+
+	if recFlag == prevFlag {
+		return
+	}
+	if recFlag {
+		var st api.NativeRecordingStatus
+		if cs.wb.meetingsPage != nil {
+			st = cs.wb.meetingsPage.RecordingStatus()
+		}
+		if !isCapsuleActiveState(st.State) {
+			st.State = "recording"
+		}
+		cs.SyncRecordingStatus(st, true)
+	} else {
+		var st api.NativeRecordingStatus
+		if cs.wb.meetingsPage != nil {
+			st = cs.wb.meetingsPage.RecordingStatus()
+		}
+		if st.State == "" || isCapsuleActiveState(st.State) {
+			st.State = "idle"
+		}
+		cs.SyncRecordingStatus(st, false)
+	}
+}
+
+func isCapsuleActiveState(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "starting", "recording", "paused", "stopping":
+		return true
+	default:
+		return false
+	}
 }
 
 func (cs *capsuleState) Visible() bool {
@@ -77,10 +181,18 @@ func (cs *capsuleState) Show() {
 	if cs == nil {
 		return
 	}
+	cs.ensureMeetingsBound()
 	nativeShown := cs.platform != nil && cs.platform.show()
 	cs.mu.Lock()
 	cs.visible = true
 	cs.inWindowMode = !nativeShown
+	cs.userDismissed = false
+	active := isCapsuleActiveState(cs.status.State) || (cs.wb != nil && cs.wb.client == nil && cs.offlineActive)
+	if !active {
+		cs.manualIdleOpen = true
+	} else {
+		cs.manualIdleOpen = false
+	}
 	cs.mu.Unlock()
 	cs.pollOnceAsync(true)
 	cs.invalidate()
@@ -88,12 +200,23 @@ func (cs *capsuleState) Show() {
 
 // Hide hides the Floating Recording Capsule without interrupting any active recording.
 func (cs *capsuleState) Hide() {
+	cs.hideInternal(true)
+}
+
+func (cs *capsuleState) hideInternal(byUser bool) {
 	if cs == nil {
 		return
 	}
 	cs.mu.Lock()
 	cs.visible = false
 	cs.inWindowMode = false
+	cs.manualIdleOpen = false
+	if byUser {
+		active := isCapsuleActiveState(cs.status.State) || (cs.wb != nil && cs.wb.client == nil && cs.offlineActive)
+		if active {
+			cs.userDismissed = true
+		}
+	}
 	cs.mu.Unlock()
 	if cs.platform != nil {
 		cs.platform.hide()
@@ -113,7 +236,137 @@ func (cs *capsuleState) Toggle() {
 	}
 }
 
-// Close destroys any native capsule window on shutdown.
+// ToggleOrShowForActiveRecording toggles visibility from the Meetings toolbar button.
+func (cs *capsuleState) ToggleOrShowForActiveRecording() {
+	if cs == nil {
+		return
+	}
+	if cs.Visible() {
+		cs.Hide()
+		return
+	}
+	cs.Show()
+}
+
+// SyncRecordingStatus updates capsule state from Meetings / backend status and automatically
+// shows the floating recording bubble whenever recording starts or resumes (and hides it
+// cleanly once recording stops, unless manually pinned open while idle).
+func (cs *capsuleState) SyncRecordingStatus(st api.NativeRecordingStatus, userInitiated bool) {
+	if cs == nil {
+		return
+	}
+	active := isCapsuleActiveState(st.State)
+	now := time.Now()
+
+	cs.mu.Lock()
+	prevActive := cs.wasActive
+	cs.wasActive = active
+	cs.status = st
+	cs.lastPollAt = now
+	if cs.wb != nil && cs.wb.client == nil {
+		switch strings.ToLower(strings.TrimSpace(st.State)) {
+		case "recording", "starting":
+			if !cs.offlineActive {
+				cs.offlineActive = true
+				cs.offlinePaused = false
+				cs.offlineStart = now
+				cs.offlineAccum = time.Duration(st.ElapsedSeconds) * time.Second
+			} else if cs.offlinePaused {
+				cs.offlinePaused = false
+				cs.offlineStart = now
+			}
+		case "paused":
+			if cs.offlineActive && !cs.offlinePaused && !cs.offlineStart.IsZero() {
+				cs.offlineAccum += now.Sub(cs.offlineStart)
+			}
+			cs.offlineActive = true
+			cs.offlinePaused = true
+		default:
+			cs.offlineActive = false
+			cs.offlinePaused = false
+			cs.offlineAccum = 0
+		}
+	}
+
+	shouldShow := false
+	shouldHide := false
+	if active {
+		if userInitiated {
+			cs.userDismissed = false
+			cs.manualIdleOpen = false
+			shouldShow = !cs.visible
+		} else if !prevActive && !cs.userDismissed {
+			cs.manualIdleOpen = false
+			shouldShow = !cs.visible
+		}
+	} else {
+		cs.userDismissed = false
+		if prevActive && cs.visible && !cs.manualIdleOpen {
+			shouldHide = true
+		}
+	}
+	cs.mu.Unlock()
+
+	if shouldShow {
+		cs.Show()
+		return
+	}
+	if shouldHide {
+		cs.hideInternal(false)
+		return
+	}
+	cs.invalidate()
+}
+
+// HandleRecordingEvent ingests real-time audio.native_recording.* events from Workbench SSE/WS
+// and keeps both Meetings page and Floating Recording Capsule synchronized with zero poll lag.
+func (cs *capsuleState) HandleRecordingEvent(ev api.EventEnvelope) {
+	if cs == nil || len(ev.Data) == 0 {
+		return
+	}
+	cs.ensureMeetingsBound()
+	if cs.wb != nil && cs.wb.meetingsPage != nil {
+		cs.wb.meetingsPage.ApplyRecordingEvent(ev)
+		return
+	}
+	switch ev.Type {
+	case "audio.native_recording.state":
+		var st api.NativeRecordingStatus
+		if err := json.Unmarshal(ev.Data, &st); err == nil {
+			cs.SyncRecordingStatus(st, false)
+		}
+	case "audio.native_recording.level":
+		var payload struct {
+			RMS            float64 `json:"rms"`
+			ElapsedSeconds int     `json:"elapsed_seconds"`
+		}
+		if err := json.Unmarshal(ev.Data, &payload); err == nil {
+			cs.mu.Lock()
+			cs.status.RMS = payload.RMS
+			if payload.ElapsedSeconds > 0 {
+				cs.status.ElapsedSeconds = payload.ElapsedSeconds
+			}
+			cs.mu.Unlock()
+			cs.invalidate()
+		}
+	case "audio.native_recording.partial":
+		var payload struct {
+			Text     string `json:"text"`
+			StartSec int    `json:"start_sec"`
+		}
+		if err := json.Unmarshal(ev.Data, &payload); err == nil {
+			cs.mu.Lock()
+			cs.status.LiveText = payload.Text
+			if payload.StartSec > 0 {
+				cs.status.LiveStartSec = payload.StartSec
+			}
+			cs.mu.Unlock()
+			cs.invalidate()
+		}
+	}
+}
+
+// Close destroys any native capsule window and unsubscribes listeners on shutdown.
 func (cs *capsuleState) Close() {
 	if cs == nil {
 		return
@@ -121,7 +374,13 @@ func (cs *capsuleState) Close() {
 	cs.mu.Lock()
 	cs.visible = false
 	cs.inWindowMode = false
+	cs.manualIdleOpen = false
+	unsub := cs.unsubStore
+	cs.unsubStore = nil
 	cs.mu.Unlock()
+	if unsub != nil {
+		unsub()
+	}
 	if cs.platform != nil {
 		cs.platform.destroy()
 	}
@@ -145,21 +404,31 @@ func (cs *capsuleState) snapshot(now time.Time) (api.NativeRecordingStatus, bool
 		if cs.offlineActive {
 			if cs.offlinePaused {
 				st.State = "paused"
-				st.ElapsedSeconds = int(cs.offlineAccum.Seconds())
-				st.RMS = 0.04
+				if st.ElapsedSeconds <= 0 {
+					st.ElapsedSeconds = int(cs.offlineAccum.Seconds())
+				}
+				if st.RMS <= 0 {
+					st.RMS = 0.04
+				}
 			} else {
 				st.State = "recording"
 				elapsed := cs.offlineAccum
 				if !cs.offlineStart.IsZero() && !now.IsZero() && now.After(cs.offlineStart) {
 					elapsed += now.Sub(cs.offlineStart)
 				}
-				st.ElapsedSeconds = int(elapsed.Seconds())
-				// Gentle synthetic voice activity meter for offline preview
-				phase := float64(now.UnixMilli()%2400) / 2400.0 * 2 * math.Pi
-				st.RMS = 0.34 + 0.24*math.Abs(math.Sin(phase))
+				if int(elapsed.Seconds()) > st.ElapsedSeconds {
+					st.ElapsedSeconds = int(elapsed.Seconds())
+				}
+				if st.RMS <= 0 {
+					phase := float64(now.UnixMilli()%2400) / 2400.0 * 2 * math.Pi
+					st.RMS = 0.34 + 0.24*math.Abs(math.Sin(phase))
+				}
 			}
 			if st.Title == "" {
 				st.Title = "实时会议录音"
+			}
+			if st.Mode == "" {
+				st.Mode = "dual"
 			}
 		} else if st.State == "" {
 			st.State = "idle"
@@ -192,11 +461,12 @@ func (cs *capsuleState) pollOnceAsync(force bool) {
 		cs.mu.Lock()
 		cs.polling = false
 		cs.lastPollAt = time.Now()
-		if err == nil {
-			cs.status = rec
-		}
 		cs.mu.Unlock()
-		cs.invalidate()
+		if err == nil {
+			cs.SyncRecordingStatus(rec, false)
+		} else {
+			cs.invalidate()
+		}
 	}()
 }
 
@@ -204,6 +474,22 @@ func (cs *capsuleState) togglePlayPause() {
 	if cs == nil || cs.wb == nil {
 		return
 	}
+	cs.ensureMeetingsBound()
+	if cs.wb.meetingsPage != nil {
+		rec := cs.wb.meetingsPage.RecordingStatus()
+		switch strings.ToLower(strings.TrimSpace(rec.State)) {
+		case "recording":
+			cs.wb.meetingsPage.PauseRecording()
+		case "paused":
+			cs.wb.meetingsPage.ResumeRecording()
+		case "stopping":
+			return
+		default:
+			cs.wb.meetingsPage.StartRecording()
+		}
+		return
+	}
+
 	now := time.Now()
 	if cs.wb.client == nil {
 		cs.mu.Lock()
@@ -256,20 +542,23 @@ func (cs *capsuleState) togglePlayPause() {
 		}
 		cs.mu.Lock()
 		cs.busy = false
-		if err == nil {
-			cs.status = rec
-			cs.lastPollAt = time.Now()
-		}
 		cs.mu.Unlock()
 		if err != nil {
 			cs.wb.store.PushToast("录音控制失败："+err.Error(), state.ToastError, 3*time.Second)
+			cs.invalidate()
+			return
 		}
-		cs.invalidate()
+		cs.SyncRecordingStatus(rec, curState != "recording")
 	}()
 }
 
 func (cs *capsuleState) bookmark() {
 	if cs == nil || cs.wb == nil {
+		return
+	}
+	cs.ensureMeetingsBound()
+	if cs.wb.meetingsPage != nil {
+		cs.wb.meetingsPage.BookmarkRecording()
 		return
 	}
 	if cs.wb.client == nil {
@@ -304,6 +593,11 @@ func (cs *capsuleState) stopRecording() {
 	if cs == nil || cs.wb == nil {
 		return
 	}
+	cs.ensureMeetingsBound()
+	if cs.wb.meetingsPage != nil {
+		cs.wb.meetingsPage.StopRecording()
+		return
+	}
 	if cs.wb.client == nil {
 		cs.mu.Lock()
 		cs.offlineActive = false
@@ -313,7 +607,7 @@ func (cs *capsuleState) stopRecording() {
 		cs.status.ElapsedSeconds = 0
 		cs.mu.Unlock()
 		cs.wb.store.PushToast("录音已结束", state.ToastInfo, 2500*time.Millisecond)
-		cs.invalidate()
+		cs.hideInternal(false)
 		return
 	}
 	cs.mu.Lock()
@@ -331,17 +625,14 @@ func (cs *capsuleState) stopRecording() {
 		rec, err := cs.wb.client.StopNativeRecording(ctx)
 		cs.mu.Lock()
 		cs.busy = false
-		if err == nil {
-			cs.status = rec
-			cs.lastPollAt = time.Now()
-		}
 		cs.mu.Unlock()
 		if err != nil {
 			cs.wb.store.PushToast("停止录音失败："+err.Error(), state.ToastError, 3*time.Second)
-		} else {
-			cs.wb.store.PushToast("录音已结束，正在同步会议纪要", state.ToastSuccess, 3*time.Second)
+			cs.invalidate()
+			return
 		}
-		cs.invalidate()
+		cs.wb.store.PushToast("录音已结束，正在同步会议纪要", state.ToastSuccess, 3*time.Second)
+		cs.SyncRecordingStatus(rec, false)
 	}()
 }
 
@@ -358,8 +649,16 @@ func (cs *capsuleState) NotifyQuickRecordTriggered() {
 	if cs == nil {
 		return
 	}
+	cs.ensureMeetingsBound()
+	if cs.wb != nil && cs.wb.meetingsPage != nil {
+		st := cs.wb.meetingsPage.RecordingStatus()
+		if isCapsuleActiveState(st.State) {
+			cs.SyncRecordingStatus(st, true)
+			cs.Show()
+			return
+		}
+	}
 	if cs.wb != nil && cs.wb.client == nil {
-		// Mirror meetings.TriggerQuickRecord toggle offline.
 		cs.mu.Lock()
 		now := time.Now()
 		switch {
@@ -381,29 +680,37 @@ func (cs *capsuleState) NotifyQuickRecordTriggered() {
 	cs.Show()
 }
 
-// ViewWindow renders the standalone 468x64 native Floating Recording Capsule window.
+// ViewWindow renders the standalone transparent native Floating Recording Capsule window.
 func (cs *capsuleState) ViewWindow(c *ui.Context) {
 	if cs == nil || c == nil {
 		return
 	}
+	cs.ensureMeetingsBound()
 	var dark bool
 	if cs.wb != nil && cs.wb.store != nil {
 		cs.wb.store.Read(func(st *state.State) { dark = st.Dark })
 	}
 	pal := theme.For(dark)
 	c.SetTheme(theme.UITheme(dark))
-	if c.Vibrancy() {
-		c.Root().Background(ui.Transparent)
-	} else {
-		c.Root().Background(ui.Transparent)
-	}
-	cs.renderPill(c, pal, true)
+	c.Root().Background(ui.Transparent)
+
+	ui.Box(c.Key("capsule-native-stage")).
+		Fill().
+		Center().
+		Background(ui.Transparent).
+		Children(func() {
+			cs.renderPill(c, pal, true)
+		})
 }
 
 // ViewOverlay renders the floating Braun ET66 Recording Capsule anchored at
 // bottom-center inside the main workbench window (WASM / headless fallback).
 func (cs *capsuleState) ViewOverlay(c *ui.Context, pal theme.Palette) {
-	if cs == nil || !cs.InWindowVisible() {
+	if cs == nil {
+		return
+	}
+	cs.ensureMeetingsBound()
+	if !cs.InWindowVisible() {
 		return
 	}
 	ui.Overlay(c, func() {
@@ -419,6 +726,27 @@ func (cs *capsuleState) ViewOverlay(c *ui.Context, pal theme.Palette) {
 	})
 }
 
+func capsuleTrackBadge(rec api.NativeRecordingStatus) (label string, isRemote bool) {
+	if comp := strings.TrimSpace(rec.CompanionName); comp != "" {
+		return "远程·" + comp, true
+	}
+	if cid := strings.TrimSpace(rec.CompanionID); cid != "" && cid != "local" {
+		return "远程伴侣", true
+	}
+	mode := strings.ToLower(strings.TrimSpace(rec.EffectiveMode))
+	if mode == "" {
+		mode = strings.ToLower(strings.TrimSpace(rec.Mode))
+	}
+	switch mode {
+	case "system":
+		return "系统声", false
+	case "mic":
+		return "麦克风", false
+	default:
+		return "双轨", false
+	}
+}
+
 func (cs *capsuleState) renderPill(c *ui.Context, pal theme.Palette, nativeWindow bool) {
 	now := c.Now()
 	if now.IsZero() {
@@ -426,9 +754,10 @@ func (cs *capsuleState) renderPill(c *ui.Context, pal theme.Palette, nativeWindo
 	}
 	rec, busy, _ := cs.snapshot(now)
 	stateStr := strings.ToLower(strings.TrimSpace(rec.State))
-	isRecording := stateStr == "recording"
+	isRecording := stateStr == "recording" || stateStr == "starting"
 	isPaused := stateStr == "paused"
-	isActive := isRecording || isPaused || stateStr == "stopping"
+	isStopping := stateStr == "stopping"
+	isActive := isRecording || isPaused || isStopping
 
 	if isActive {
 		c.After(time.Second)
@@ -436,39 +765,38 @@ func (cs *capsuleState) renderPill(c *ui.Context, pal theme.Palette, nativeWindo
 	}
 
 	// Translucent Braun ET66 dark glass instrument chassis
-	pillBg := ui.RGBA(20, 22, 27, 0.90)
+	pillBg := ui.RGBA(20, 22, 27, 0.94)
 	borderCol := ui.RGBA(255, 255, 255, 0.16)
 	if !pal.Dark && !c.Vibrancy() {
-		pillBg = ui.RGBA(27, 30, 36, 0.94)
+		pillBg = ui.RGBA(24, 27, 33, 0.95)
 		borderCol = ui.RGBA(255, 255, 255, 0.18)
 	} else if c.Vibrancy() {
-		pillBg = ui.RGBA(18, 20, 25, 0.56)
+		pillBg = ui.RGBA(18, 20, 25, 0.72)
 		borderCol = ui.RGBA(255, 255, 255, 0.22)
 	}
 
 	pill := ui.Row(c.Key("recording-capsule-pill")).
-		Width(capsuleWindowWidth).
-		Height(capsuleWindowHeight).
-		Padding(0, 14).
-		Gap(10).
+		Width(capsulePillWidth).
+		Height(capsulePillHeight).
+		Padding(0, 12, 0, 14).
+		Gap(9).
 		AlignItems(ui.Center).
-		Radius(32).
+		Radius(29).
 		Background(pillBg).
 		Border(1, borderCol).
+		Shadow(0, 8, 20, -4, ui.RGBA(0, 0, 0, 0.36)).
 		Role(ui.RoleRegion).
 		Label("星序录音悬浮胶囊")
-	if !nativeWindow {
-		pill.Shadow(0, 12, 32, -4, ui.RGBA(0, 0, 0, 0.42))
-	}
 
 	pill.Children(func() {
-		// Left drag area: pulsing LED + status/timer + live waveform
+		// Left drag area: pulsing LED + status/track/timer/live-text + crisp 12-bar RMS equalizer
 		dragZone := ui.Row(c.Key("capsule-drag-zone")).
 			Grow(1).
 			FillHeight().
 			MinWidth(0).
-			Gap(9).
-			AlignItems(ui.Center)
+			Gap(8).
+			AlignItems(ui.Center).
+			Tooltip("拖动调整位置，双击回到实时会议工作台")
 		if nativeWindow {
 			dragZone.DragWindow()
 		}
@@ -477,19 +805,19 @@ func (cs *capsuleState) renderPill(c *ui.Context, pal theme.Palette, nativeWindo
 			ledCol := ui.Hex("#6E727C")
 			if isRecording {
 				ledCol = ui.Hex("#EF4444")
-			} else if isPaused {
+			} else if isPaused || isStopping {
 				ledCol = pal.Amber
 			}
 			ui.Box(c.Key("capsule-led")).
-				Size(16, 16).
+				Size(14, 14).
 				Shrink(0).
 				Draw(func(painter *ui.Painter, r ui.Rect) {
 					cx := r.X + r.W/2
 					cy := r.Y + r.H/2
 					if isRecording {
 						t := float64(painter.Now().UnixMilli()%1200) / 1200.0
-						haloR := float32(4.0 + t*3.8)
-						alpha := float32((1.0 - t) * 0.45)
+						haloR := float32(3.8 + t*3.2)
+						alpha := float32((1.0 - t) * 0.48)
 						painter.Fill(
 							ui.Rect{X: cx - haloR, Y: cy - haloR, W: haloR * 2, H: haloR * 2},
 							ui.RGBA(239, 68, 68, alpha),
@@ -497,7 +825,7 @@ func (cs *capsuleState) renderPill(c *ui.Context, pal theme.Palette, nativeWindo
 						)
 						painter.AnimationFrameRate(24)
 					}
-					dotR := float32(4.2)
+					dotR := float32(4.0)
 					painter.Fill(
 						ui.Rect{X: cx - dotR, Y: cy - dotR, W: dotR * 2, H: dotR * 2},
 						ledCol,
@@ -505,32 +833,103 @@ func (cs *capsuleState) renderPill(c *ui.Context, pal theme.Palette, nativeWindo
 					)
 				})
 
-			// Status label + monospace Braun LCD elapsed clock
-			ui.Column(c).Gap(1).Shrink(0).Children(func() {
-				badge := "待机"
-				badgeCol := ui.Hex("#9EA6B6")
-				if isRecording {
-					badge = "REC"
-					badgeCol = ui.Hex("#F87171")
-				} else if isPaused {
-					badge = "PAUSED"
-					badgeCol = pal.Amber
-				}
-				ui.Text(c, badge).
-					Font("monospace").
-					FontSize(9.5).
-					FontWeight(700).
-					TextColor(badgeCol).
-					SingleLine()
-				ui.Text(c, formatCapsuleClock(rec.ElapsedSeconds)).
-					Font("monospace").
-					FontSize(13.5).
-					FontWeight(700).
-					TextColor(ui.Hex("#F3F4F6")).
-					SingleLine()
-			})
+			// Compact 2-line Braun telemetry stack:
+			// Line 1: REC/PAUSED badge + dual-track / remote companion source pill
+			// Line 2: Monospace elapsed clock + truncated live text preview
+			trackLabel, isRemote := capsuleTrackBadge(rec)
+			ui.Column(c.Key("capsule-telemetry")).
+				Grow(1).
+				MinWidth(0).
+				Gap(2).
+				Children(func() {
+					ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
+						badge := "待机"
+						badgeCol := ui.Hex("#9EA6B6")
+						if isRecording {
+							badge = "REC"
+							badgeCol = ui.Hex("#F87171")
+						} else if isPaused {
+							badge = "PAUSED"
+							badgeCol = pal.Amber
+						} else if isStopping {
+							badge = "整理中"
+							badgeCol = pal.Amber
+						}
+						ui.Text(c, badge).
+							Font("monospace").
+							FontSize(9.5).
+							FontWeight(700).
+							TextColor(badgeCol).
+							SingleLine().
+							Shrink(0)
 
-			// Live RMS waveform bar (14 Braun equalizer bars)
+						// Track / Remote Companion source indicator pill
+						srcBg := ui.RGBA(255, 255, 255, 0.10)
+						srcFg := ui.Hex("#D1D5DB")
+						if isRemote {
+							srcBg = ui.RGBA(16, 185, 129, 0.22)
+							srcFg = ui.Hex("#6EE7B7")
+						} else if isRecording {
+							srcBg = ui.RGBA(249, 115, 22, 0.20)
+							srcFg = ui.Hex("#FDBA74")
+						}
+						ui.Row(c.Key("capsule-track-pill")).
+							Height(16).
+							Padding(0, 5).
+							Gap(3).
+							AlignItems(ui.Center).
+							Radius(8).
+							Background(srcBg).
+							MinWidth(0).
+							Shrink(1).
+							Children(func() {
+								if isRemote {
+									if ic := theme.Icon("wifi"); ic != nil {
+										ui.Icon(c, ic).FontSize(9).TextColor(srcFg).Shrink(0)
+									}
+								}
+								ui.Text(c, trackLabel).
+									FontSize(9.5).
+									FontWeight(600).
+									TextColor(srcFg).
+									SingleLine().
+									Ellipsis("…")
+							})
+					})
+
+					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, formatCapsuleClock(rec.ElapsedSeconds)).
+							Font("monospace").
+							FontSize(13).
+							FontWeight(700).
+							TextColor(ui.Hex("#F3F4F6")).
+							SingleLine().
+							Shrink(0)
+
+						subText := strings.TrimSpace(rec.LiveText)
+						if subText == "" {
+							switch {
+							case isStopping:
+								subText = "正在整理纪要…"
+							case isPaused:
+								subText = "录音已暂停"
+							case isRecording:
+								subText = "实时转写中…"
+							default:
+								subText = "点击开始录音"
+							}
+						}
+						ui.Text(c, subText).
+							FontSize(11).
+							TextColor(ui.Hex("#B6BCC8")).
+							SingleLine().
+							Ellipsis("…").
+							Grow(1).
+							MinWidth(0)
+					})
+				})
+
+			// Live RMS waveform bar (12 crisp Braun equalizer bars, fixed clean width so nothing clips)
 			rms := float32(rec.RMS)
 			if rms < 0 {
 				rms = 0
@@ -538,15 +937,22 @@ func (cs *capsuleState) renderPill(c *ui.Context, pal theme.Palette, nativeWindo
 				rms = 1
 			}
 			ui.Box(c.Key("capsule-waveform")).
-				Grow(1).
-				MinWidth(60).
-				Height(28).
+				Width(76).
+				Height(26).
+				Shrink(0).
 				Radius(6).
 				Background(ui.RGBA(255, 255, 255, 0.06)).
 				Draw(func(painter *ui.Painter, r ui.Rect) {
 					drawCapsuleWaveform(painter, r, rms, isRecording, isPaused)
 				})
 		})
+		if nativeWindow {
+			if dragZone.WindowDoubleClicked() {
+				cs.openMeetings()
+			}
+		} else if dragZone.DoubleClicked() {
+			cs.openMeetings()
+		}
 
 		// Control cluster: Pause/Resume(Start), Bookmark, Stop, Open Meetings, Hide (—)
 		ui.Row(c).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
@@ -563,17 +969,17 @@ func (cs *capsuleState) renderPill(c *ui.Context, pal theme.Palette, nativeWindo
 				playIcon = "mic"
 				playAccent = pal.Emerald
 			}
-			if capsuleIconButton(c, "capsule-play-pause", playIcon, playTip, playAccent, false, busy).Clicked() && !busy {
+			if capsuleIconButton(c, "capsule-play-pause", playIcon, playTip, playAccent, false, busy || isStopping).Clicked() && !busy && !isStopping {
 				cs.togglePlayPause()
 			}
 
 			// Bookmark
-			if capsuleIconButton(c, "capsule-bookmark", "pin", "标记重点", ui.Hex("#E5E7EB"), false, !isActive || busy).Clicked() && isActive && !busy {
+			if capsuleIconButton(c, "capsule-bookmark", "pin", "标记重点", ui.Hex("#E5E7EB"), false, !isActive || busy || isStopping).Clicked() && isActive && !busy && !isStopping {
 				cs.bookmark()
 			}
 
 			// Stop
-			if capsuleIconButton(c, "capsule-stop", "stop", "停止录音", ui.Hex("#EF4444"), isActive, !isActive || busy).Clicked() && isActive && !busy {
+			if capsuleIconButton(c, "capsule-stop", "stop", "停止录音", ui.Hex("#EF4444"), isActive, !isActive || busy || isStopping).Clicked() && isActive && !busy && !isStopping {
 				cs.stopRecording()
 			}
 
@@ -645,9 +1051,9 @@ func drawCapsuleWaveform(painter *ui.Painter, r ui.Rect, rms float32, recording,
 	if r.W <= 8 || r.H <= 6 {
 		return
 	}
-	const bars = 14
-	padX := float32(6)
-	gap := float32(3)
+	const bars = 12
+	padX := float32(5)
+	gap := float32(2.5)
 	barW := (r.W - padX*2 - gap*float32(bars-1)) / float32(bars)
 	if barW < 2 {
 		barW = 2
@@ -663,13 +1069,13 @@ func drawCapsuleWaveform(painter *ui.Painter, r ui.Rect, rms float32, recording,
 		var amp float32
 		if recording {
 			base := float32(math.Sqrt(float64(rms)))
-			if base < 0.18 {
-				base = 0.18
+			if base < 0.20 {
+				base = 0.20
 			}
 			wave := 0.55 + 0.45*float32(math.Abs(math.Sin(nowSec*4.8+float64(i)*0.62)))
 			amp = base * wave
 		} else if paused {
-			amp = 0.16
+			amp = 0.18
 		} else {
 			amp = 0.10
 		}

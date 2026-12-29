@@ -18,6 +18,7 @@ type Callbacks struct {
 	OnOpenBot           func(botID string)
 	OnSwitchMode        func(mode string) // "chat" | "noosphere" (legacy M1 compatibility)
 	OnNavigate          func(route state.Route, subTab string)
+	OnOpenPluginPage    func(pluginID, pageID, title, targetURL string)
 	OnReturnChatHome    func() // triggered when clicking 会话 while already inside a chat session
 	OnOpenAccountTarget func(platform, envID string)
 	OnOpenSettings      func(tab string)

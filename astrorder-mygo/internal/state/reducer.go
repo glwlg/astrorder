@@ -27,14 +27,74 @@ func (s *Store) ApplyBootstrap(b api.BootstrapPayload) {
 
 		st.Projects = append([]api.Project(nil), b.Projects...)
 
+		prevSessions := st.Sessions
 		st.Sessions = make(map[string]api.Session, len(b.Sessions))
 		for _, sess := range b.Sessions {
 			if sess.ID != "" && sess.AgentID != "" {
-				st.Sessions[sess.Key()] = sess
+				key := sess.Key()
+				st.Sessions[key] = sess
+				if prev, hadPrev := prevSessions[key]; hadPrev && st.SessionLastMessageAt != nil && !st.MessagesLoaded[key] {
+					if CompareSessionTime(sess.UpdatedAt, prev.UpdatedAt) > 0 {
+						delete(st.SessionLastMessageAt, key)
+					}
+				}
+			}
+		}
+		for k := range st.SessionLastMessageAt {
+			if _, ok := st.Sessions[k]; !ok {
+				delete(st.SessionLastMessageAt, k)
 			}
 		}
 
 		st.ReadMarkers = b.SessionReadMarkers()
+
+		if st.LatestNotifications == nil {
+			st.LatestNotifications = make(map[string]api.EventNotification)
+		}
+		if st.UnreadSessions == nil {
+			st.UnreadSessions = make(map[string]bool)
+		}
+		// Hydrate latest non-silent, non-group notifications per session and compute
+		// initial UnreadSessions against persisted ReadMarkers (1:1 useSessionUnread.ts).
+		if len(b.Notifications) > 0 {
+			for _, notice := range b.Notifications {
+				if notice.SilentInApp || strings.TrimSpace(notice.GroupID) != "" {
+					continue
+				}
+				aid := strings.TrimSpace(notice.AgentID)
+				sid := strings.TrimSpace(notice.SessionID)
+				if aid == "" || sid == "" {
+					continue
+				}
+				key := api.ScopeKey(aid, sid)
+				if prev, exists := st.LatestNotifications[key]; !exists || notice.Cursor >= prev.Cursor {
+					st.LatestNotifications[key] = notice
+				}
+			}
+		}
+		for key, notice := range st.LatestNotifications {
+			sess, exists := st.Sessions[key]
+			if !exists || sess.Archived || IsHiddenRailSession(sess) {
+				delete(st.UnreadSessions, key)
+				continue
+			}
+			if key == st.ActiveSessionKey && !st.Noosphere.ChatHomeActive {
+				delete(st.UnreadSessions, key)
+				continue
+			}
+			if isNotificationReadLocked(st.ReadMarkers, key, notice) {
+				delete(st.UnreadSessions, key)
+			} else {
+				st.UnreadSessions[key] = true
+			}
+		}
+		// Drop stale unread flags for deleted/archived sessions.
+		for k := range st.UnreadSessions {
+			sess, ok := st.Sessions[k]
+			if !ok || sess.Archived || IsHiddenRailSession(sess) {
+				delete(st.UnreadSessions, k)
+			}
+		}
 
 		if b.Cursor == 0 || b.Cursor >= st.Cursor {
 			bySession := make(map[string][]api.Command)
@@ -75,10 +135,38 @@ func (s *Store) ApplyBootstrap(b api.BootstrapPayload) {
 			for _, ap := range b.Approvals {
 				if ap.ID != "" {
 					st.Approvals[ap.ID] = ap
+					if (ap.State == "" || ap.State == "pending") && ap.AgentID != "" && ap.SessionID != "" {
+						key := api.ScopeKey(ap.AgentID, ap.SessionID)
+						if key != st.ActiveSessionKey || st.Noosphere.ChatHomeActive {
+							st.UnreadSessions[key] = true
+						}
+					}
 				}
 			}
 		}
 	})
+}
+
+func isNotificationReadLocked(markers map[string]api.SessionReadMarker, key string, notice api.EventNotification) bool {
+	if len(markers) == 0 {
+		return false
+	}
+	marker, ok := markers[key]
+	if !ok {
+		// Support legacy single-colon "agent:session" marker keys as fallback.
+		alt := strings.Replace(key, "::", ":", 1)
+		marker, ok = markers[alt]
+		if !ok {
+			return false
+		}
+	}
+	if notice.Key != "" && marker.NoticeKey == notice.Key {
+		return true
+	}
+	if marker.Cursor > 0 && notice.Cursor > 0 && marker.Cursor >= notice.Cursor {
+		return true
+	}
+	return false
 }
 
 // ApplyPreferences merges server WorkspacePreferences (pins, project order, project appearances).
@@ -149,6 +237,16 @@ func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
 		st.ResyncRequired = true
 		return true
 
+	case "concierge.state":
+		var cs api.ConciergeLiveState
+		if json.Unmarshal(ev.Data, &cs) != nil {
+			return false
+		}
+		cp := cs
+		st.Noosphere.Concierge = &cp
+		st.Noosphere.ConciergeBound = cs.BoundMode
+		return true
+
 	case "agent.upsert":
 		var ag api.Agent
 		if json.Unmarshal(ev.Data, &ag) != nil || ag.ID == "" {
@@ -197,7 +295,9 @@ func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
 		}
 		st.Projects = next
 		for _, ds := range data.DeletedSessions {
-			delete(st.Sessions, api.ScopeKey(ds.AgentID, ds.ID))
+			key := api.ScopeKey(ds.AgentID, ds.ID)
+			delete(st.Sessions, key)
+			delete(st.SessionLastMessageAt, key)
 		}
 		return true
 
@@ -211,7 +311,25 @@ func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
 		if hadPrev && prev.Ephemeral {
 			sess.Ephemeral = true
 		}
+		// Protect an idle active session from metadata/attach session.upsert announcements
+		// refreshing its timestamp to "刚刚" when no conversation turn occurred.
+		activeTransition := sess.Status == "running" || sess.Status == "waiting_approval" ||
+			(hadPrev && (prev.Status == "running" || prev.Status == "waiting_approval"))
+		if hadPrev && key == st.ActiveSessionKey && !activeTransition && strings.TrimSpace(prev.UpdatedAt) != "" {
+			sess.UpdatedAt = prev.UpdatedAt
+		}
 		st.Sessions[key] = sess
+		if st.SessionLastMessageAt != nil {
+			if activeTransition {
+				if nextTS, ok := ParseSessionTime(sess.UpdatedAt); ok {
+					if prevMsgTS, hasPrev := ParseSessionTime(st.SessionLastMessageAt[key]); !hasPrev || nextTS.After(prevMsgTS) {
+						st.SessionLastMessageAt[key] = formatCanonicalSessionTime(nextTS)
+					}
+				}
+			} else if hadPrev && key != st.ActiveSessionKey && CompareSessionTime(sess.UpdatedAt, prev.UpdatedAt) > 0 {
+				delete(st.SessionLastMessageAt, key)
+			}
+		}
 		if sess.Status != "running" {
 			delete(st.StreamingMessageIDs, key)
 		}
@@ -237,10 +355,45 @@ func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
 		key := api.ScopeKey(aid, sid)
 		delete(st.Sessions, key)
 		delete(st.Messages, key)
+		delete(st.SessionLastMessageAt, key)
 		delete(st.UnreadSessions, key)
 		delete(st.ProcessSteps, key)
 		if st.ActiveSessionKey == key {
 			st.ActiveSessionKey = ""
+		}
+		return true
+
+	case "notification.created":
+		var notice api.EventNotification
+		if json.Unmarshal(ev.Data, &notice) != nil {
+			return false
+		}
+		if notice.Cursor == 0 && ev.Cursor > 0 {
+			notice.Cursor = ev.Cursor
+		}
+		if notice.AgentID == "" {
+			notice.AgentID = ev.AgentID
+		}
+		if notice.SessionID == "" {
+			notice.SessionID = ev.SessionID
+		}
+		if notice.SilentInApp || strings.TrimSpace(notice.GroupID) != "" || notice.AgentID == "" || notice.SessionID == "" {
+			return false
+		}
+		key := api.ScopeKey(notice.AgentID, notice.SessionID)
+		if st.LatestNotifications == nil {
+			st.LatestNotifications = make(map[string]api.EventNotification)
+		}
+		if prev, exists := st.LatestNotifications[key]; !exists || notice.Cursor >= prev.Cursor {
+			st.LatestNotifications[key] = notice
+		}
+		if sess, ok := st.Sessions[key]; ok && (sess.Archived || IsHiddenRailSession(sess)) {
+			return true
+		}
+		if key != st.ActiveSessionKey || st.Noosphere.ChatHomeActive {
+			if !isNotificationReadLocked(st.ReadMarkers, key, notice) {
+				st.UnreadSessions[key] = true
+			}
 		}
 		return true
 
@@ -315,6 +468,48 @@ func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
 				st.UnreadSessions[key] = true
 			}
 		}
+		return true
+
+	case "bot_group.upsert", "group.upsert":
+		var grp api.BotGroup
+		if json.Unmarshal(ev.Data, &grp) != nil || strings.TrimSpace(grp.ID) == "" {
+			return false
+		}
+		if st.BotGroups == nil {
+			st.BotGroups = make(map[string]api.BotGroup)
+		}
+		st.BotGroups[grp.ID] = grp
+		var extra struct {
+			Coordination *struct {
+				Status string `json:"status"`
+			} `json:"coordination"`
+		}
+		if json.Unmarshal(ev.Data, &extra) == nil && extra.Coordination != nil {
+			if st.BotGroupCoordination == nil {
+				st.BotGroupCoordination = make(map[string]string)
+			}
+			st.BotGroupCoordination[grp.ID] = strings.TrimSpace(extra.Coordination.Status)
+		} else if st.BotGroupCoordination != nil {
+			delete(st.BotGroupCoordination, grp.ID)
+		}
+		recomputeGroupsBusyLocked(st)
+		return true
+
+	case "bot_group.delete", "group.delete":
+		var data struct {
+			ID      string `json:"id"`
+			GroupID string `json:"group_id"`
+		}
+		if json.Unmarshal(ev.Data, &data) != nil {
+			return false
+		}
+		gid := firstNonEmptyStr(data.ID, data.GroupID)
+		if gid == "" {
+			return false
+		}
+		delete(st.BotGroups, gid)
+		delete(st.BotGroupCoordination, gid)
+		recomputeGroupsBusyLocked(st)
 		return true
 
 	case "git.branch.changed":
@@ -461,6 +656,22 @@ func reduceMessageLocked(st *State, ev api.EventEnvelope) bool {
 		list = append(list, msg)
 	}
 	st.Messages[key] = list
+
+	// Advance session latest-message activity time when a live user/assistant message carries a valid timestamp.
+	if msg.Role == "user" || msg.Role == "assistant" {
+		if msgAt, ok := latestMessageTime([]api.Message{msg}); ok {
+			if st.SessionLastMessageAt == nil {
+				st.SessionLastMessageAt = make(map[string]string)
+			}
+			if CompareSessionTime(msgAt, st.SessionLastMessageAt[key]) > 0 {
+				st.SessionLastMessageAt[key] = msgAt
+			}
+			if sess, okSess := st.Sessions[key]; okSess && CompareSessionTime(msgAt, sess.UpdatedAt) > 0 {
+				sess.UpdatedAt = msgAt
+				st.Sessions[key] = sess
+			}
+		}
+	}
 
 	// Reconcile any queued commands that match a real delivered user message
 	// so dispatched messages never linger in "排队中".

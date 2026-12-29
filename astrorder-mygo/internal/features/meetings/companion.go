@@ -23,11 +23,11 @@ func (p *Page) renderCompanionModal(c *ui.Context, pal theme.Palette, snap pageS
 	}
 
 	winW, winH := c.Size()
-	modalW := float32(620)
+	modalW := float32(640)
 	if winW > 48 && modalW > winW-32 {
 		modalW = winW - 32
 	}
-	maxModalH := float32(620)
+	maxModalH := float32(640)
 	if winH > 64 && maxModalH > winH-48 {
 		maxModalH = winH - 48
 	}
@@ -77,7 +77,7 @@ func (p *Page) renderCompanionModal(c *ui.Context, pal theme.Palette, snap pageS
 							})
 						ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
 							ui.Text(c, "远程音频伴侣（RDP 跨机采音）").FontSize(14.5).Bold().TextColor(pal.Ink)
-							ui.Text(c, "在公司笔记本运行轻量伴侣，即可在远程桌面内一键遥控原生双轨录音").FontSize(11.5).TextColor(pal.Muted)
+							ui.Text(c, "在公司笔记本运行轻量伴侣，即可在远程桌面内一键遥控原生双轨录音与语音输入").FontSize(11.5).TextColor(pal.Muted)
 						})
 
 						refBtn := smallGhostButton(c, pal, "companion-refresh-btn", "refresh", "刷新设备")
@@ -297,6 +297,7 @@ func (p *Page) renderCompanionModal(c *ui.Context, pal theme.Palette, snap pageS
 
 func (p *Page) renderCompanionRow(c *ui.Context, pal theme.Palette, comp api.AudioCompanionInfo, rec api.NativeRecordingStatus) {
 	isSelected := p.selectedCompanionID == comp.ID
+	isVoiceTarget := p.preferredVoiceCompID == comp.ID
 	bg := pal.CardBg
 	border := pal.Border
 	if isSelected {
@@ -365,18 +366,35 @@ func (p *Page) renderCompanionRow(c *ui.Context, pal theme.Palette, comp api.Aud
 				}
 			})
 
-			if isSelected {
-				btn := primaryAccentButton(c, pal, "companion-selected-"+comp.ID, "check", "当前录音源", false).Height(28)
-				if btn.Clicked() {
-					p.selectedCompanionID = "local"
-					p.pushToast("已切回本机录音设备", state.ToastInfo)
+			ui.Column(c).Gap(5).AlignItems(ui.End).Shrink(0).Children(func() {
+				if isSelected {
+					btn := primaryAccentButton(c, pal, "companion-selected-"+comp.ID, "check", "当前录音源", false).Height(26)
+					if btn.Clicked() {
+						p.selectedCompanionID = "local"
+						p.pushToast("已切回本机录音设备", state.ToastInfo)
+					}
+				} else {
+					btn := smallGhostButton(c, pal, "companion-pick-"+comp.ID, "mic", "设为录音源").Height(26)
+					if btn.Clicked() {
+						p.selectedCompanionID = comp.ID
+						p.pushToast("录音源已切换为「"+comp.Name+"」", state.ToastSuccess)
+					}
 				}
-			} else {
-				btn := smallGhostButton(c, pal, "companion-pick-"+comp.ID, "mic", "设为录音源")
-				if btn.Clicked() {
-					p.selectedCompanionID = comp.ID
-					p.pushToast("录音源已切换为「"+comp.Name+"」", state.ToastSuccess)
+
+				voiceLabel := "设为语音输入麦"
+				if isVoiceTarget {
+					voiceLabel = "语音输入优先 ✓"
 				}
-			}
+				voiceBtn := segmentedChip(c, pal, "companion-voice-"+comp.ID, voiceLabel, isVoiceTarget).Height(24)
+				if voiceBtn.Clicked() {
+					if isVoiceTarget {
+						p.preferredVoiceCompID = ""
+						p.pushToast("对话语音输入已恢复自动模式", state.ToastInfo)
+					} else {
+						p.preferredVoiceCompID = comp.ID
+						p.pushToast("对话语音输入已指定优先使用「"+comp.Name+"」麦克风", state.ToastSuccess)
+					}
+				}
+			})
 		})
 }

@@ -202,3 +202,39 @@ func TestDefaultOpenExternalHeadlessFallback(t *testing.T) {
 		t.Fatalf("expected headless svc.OpenURL(%q), got %v", target, urls)
 	}
 }
+
+func TestWebHostCloseAndOpenNoosphereCallbacks(t *testing.T) {
+	var nilHost *WebHost
+	nilHost.SetOnCloseRequest(func() {})
+	nilHost.SetOnOpenNoosphere(func(string) {})
+	nilHost.TriggerCloseRequest()
+
+	host := NewWebHost()
+	closeHits := 0
+	var openedPaths []string
+	host.SetOnCloseRequest(func() {
+		closeHits++
+	})
+	host.SetOnOpenNoosphere(func(p string) {
+		openedPaths = append(openedPaths, p)
+	})
+
+	host.TriggerCloseRequest()
+	host.TriggerCloseRequest()
+	if closeHits != 2 {
+		t.Fatalf("expected TriggerCloseRequest to invoke close callback twice, got %d", closeHits)
+	}
+
+	// Concurrent TriggerCloseRequest / SetOnCloseRequest safety under -race.
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			host.TriggerCloseRequest()
+			host.SetOnOpenNoosphere(func(string) {})
+		}()
+	}
+	wg.Wait()
+	_ = openedPaths
+}

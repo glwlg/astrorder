@@ -35,6 +35,15 @@ func TestGlanceBarLightDarkAndRealmSwitch(t *testing.T) {
 		s.Connected = true
 		s.Noosphere.ActiveView = "overview"
 		s.Noosphere.ActiveRealmID = "realm_work"
+		s.Noosphere.Concierge = &api.ConciergeLiveState{
+			BoundMode:         true,
+			ActiveRealmID:     "realm_work",
+			StewardSessionKey: "ag-agy::s-noo-1",
+			RealmSessionKeys: map[string]string{
+				"realm_work": "ag-agy::s-noo-1",
+				"realm_life": "ag-agy::s-noo-2",
+			},
+		}
 		s.Noosphere.Glance = api.NoosphereGlance{
 			ActiveRealmID:   "realm_work",
 			ActiveRealmName: "工作域",
@@ -103,6 +112,15 @@ func TestGlanceBarRefreshAndLookupNoosphereChatSession(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
+		case "/api/v1/concierge/state":
+			_ = json.NewEncoder(w).Encode(api.ConciergeLiveState{
+				BoundMode:         true,
+				ActiveRealmID:     "realm_work",
+				StewardSessionKey: "ag-agy::s-live-noo",
+				RealmSessionKeys: map[string]string{
+					"realm_work": "ag-agy::s-live-noo",
+				},
+			})
 		case "/api/v1/noosphere/overview":
 			mu.Lock()
 			overviewHits++
@@ -111,10 +129,11 @@ func TestGlanceBarRefreshAndLookupNoosphereChatSession(t *testing.T) {
 				OK:            true,
 				ActiveRealmID: "realm_work",
 				Realms: []api.NoosphereRealm{
-					{ID: "realm_work", Name: "工作域", ManagedWorkspace: "/data/noosphere-realms/work"},
+					{ID: "realm_work", Slug: "work", Name: "工作域", ManagedWorkspace: "/data/noosphere-realms/work"},
 				},
 				LiveSessions: []api.NoosphereLiveSessionLink{
-					{AgentID: "ag-agy", SessionID: "s-live-noo", RealmID: "realm_work", Title: "识海工作对话"},
+					// Coding project session mounted into realm_work must NEVER be opened as Noosphere chat!
+					{AgentID: "ag-agy", SessionID: "s-opscore-coding", RealmID: "realm_work", ProjectName: "OpsCore", Title: "bugfix"},
 				},
 				Stats: api.NoosphereOverviewStats{
 					PendingProposals: 2,
@@ -145,6 +164,15 @@ func TestGlanceBarRefreshAndLookupNoosphereChatSession(t *testing.T) {
 		s.Noosphere.ActiveView = "overview"
 		s.Noosphere.ActiveRealmID = "realm_work"
 		// Pre-populate GeneratedAt so initial render doesn't race with explicit Refresh test.
+		s.Noosphere.Concierge = &api.ConciergeLiveState{
+			BoundMode:         true,
+			ActiveRealmID:     "realm_work",
+			StewardSessionKey: "ag-agy::s-noo-1",
+			RealmSessionKeys: map[string]string{
+				"realm_work": "ag-agy::s-noo-1",
+				"realm_life": "ag-agy::s-noo-2",
+			},
+		}
 		s.Noosphere.Glance = api.NoosphereGlance{
 			ActiveRealmID:   "realm_work",
 			ActiveRealmName: "工作域",
@@ -156,6 +184,16 @@ func TestGlanceBarRefreshAndLookupNoosphereChatSession(t *testing.T) {
 			Title:     "识海工作对话",
 			Workspace: "/data/noosphere-realms/work",
 			Status:    "idle",
+			UpdatedAt: "2026-12-28T10:00:00Z",
+		}
+		s.Sessions[api.ScopeKey("ag-agy", "s-opscore-coding")] = api.Session{
+			ID:          "s-opscore-coding",
+			AgentID:     "ag-agy",
+			Title:       "bugfix",
+			ProjectName: "OpsCore",
+			Workspace:   "/ws/OpsCore",
+			Status:      "running",
+			UpdatedAt:   "2026-12-28T12:09:00Z",
 		}
 	})
 
@@ -225,4 +263,121 @@ func TestGlanceBarMissingSessionPushesToast(t *testing.T) {
 			t.Fatalf("expected toast when no Noosphere chat session exists")
 		}
 	})
+}
+
+func TestGlanceBarUnifiedChatHomeAvatarAndNewChatConfigurator(t *testing.T) {
+	st := state.NewStore()
+	st.Update(func(s *state.State) {
+		s.Connected = true
+		s.Noosphere.ChatHomeActive = true
+		s.Noosphere.ActiveView = state.NoosphereTabChat
+		s.Noosphere.ActiveRealmID = "realm_work"
+		s.Noosphere.Glance = api.NoosphereGlance{
+			ActiveRealmID:   "realm_work",
+			ActiveRealmName: "工作",
+			Realms: []api.NoosphereRealm{
+				{ID: "realm_work", Slug: "work", Name: "工作"},
+				{ID: "realm_life", Slug: "life", Name: "生活"},
+			},
+			MemoryCount:    24,
+			PrincipleCount: 9,
+			GeneratedAt:    "2026-12-29T00:00:00Z",
+		}
+		s.Agents["ag-agy"] = api.Agent{ID: "ag-agy", Kind: "antigravity", Name: "Antigravity", Status: "ready"}
+		s.Agents["ag-claude"] = api.Agent{ID: "ag-claude", Kind: "claude", Name: "Claude Code", Status: "ready"}
+		s.Sessions[api.ScopeKey("ag-agy", "s-work-1")] = api.Session{
+			ID:      "s-work-1",
+			AgentID: "ag-agy",
+			Title:   "识海 · 工作",
+			Status:  "idle",
+		}
+		s.ActiveSessionKey = api.ScopeKey("ag-agy", "s-work-1")
+		s.Composer.SelectedProvider = "antigravity"
+		s.Composer.SelectedModel = "gemini-neon-high"
+		s.Composer.SelectedEffort = "high"
+		s.Composer.ApprovalMode = "auto"
+		s.Composer.ModelChoices = []api.ModelChoice{
+			{Provider: "antigravity", Model: "gemini-neon-low", Label: "Gemini Neon (low)"},
+			{Provider: "antigravity", Model: "gemini-neon-high", Label: "Gemini Neon (high)"},
+			{Provider: "antigravity", Model: "gemini-neon-xhigh", Label: "Gemini Neon (xhigh)"},
+		}
+	})
+
+	var avatarRealm string
+	var gotOpts noosphere.NewChatOptions
+	var gotNewChat bool
+
+	bar := noosphere.NewGlanceBar(st, nil, nil)
+	bar.SeedAgentModelsForTest("ag-claude", []api.ModelChoice{
+		{Provider: "anthropic", Model: "claude-opus-4-6", Label: "Claude Opus 4.6"},
+	})
+	bar.SetOnOpenAvatar(func(realmID string) {
+		avatarRealm = realmID
+	})
+	bar.SetOnNewChatWithOptions(func(opts noosphere.NewChatOptions) {
+		gotNewChat = true
+		gotOpts = opts
+	})
+
+	tt := ui.NewTester(makeGlanceView(st, bar), 1100, 660)
+	tt.Frame()
+
+	// Task #15: 化身 button must be rendered inside 识海会话页 top header.
+	if !tt.HasText("化身") {
+		t.Fatalf("expected 化身 button in 识海会话页 header; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("识海化身"); err != nil {
+		t.Fatalf("click 识海化身 button: %v", err)
+	}
+	if avatarRealm != "realm_work" {
+		t.Fatalf("expected onOpenAvatar(realm_work), got %q", avatarRealm)
+	}
+
+	// Task #16: Clicking "+ 新对话" opens the Agent / Model / Effort / Permission configurator.
+	if err := tt.Click("新建识海对话"); err != nil {
+		t.Fatalf("click 新建识海对话: %v", err)
+	}
+	tt.Frame()
+	if !bar.NewChatDialogOpen() {
+		t.Fatalf("expected new-chat configurator popover to be open")
+	}
+	for _, want := range []string{"新建识海对话", "旧会话聊天记录将保留在当前页面上方", "Agent 引擎", "模型", "思考度", "权限策略"} {
+		if !tt.HasText(want) {
+			t.Fatalf("new-chat configurator missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+
+	// Switch Agent -> Claude Code, pick Model -> Claude Opus 4.6, Effort -> 超高, Permission -> 需审批.
+	if err := tt.Click("选择 Agent Claude Code"); err != nil {
+		t.Fatalf("select Claude Code agent: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("选择模型 Claude Opus 4.6"); err != nil {
+		t.Fatalf("select Claude Opus 4.6 model: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("思考度 超高"); err != nil {
+		t.Fatalf("select effort 超高: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("权限 需审批"); err != nil {
+		t.Fatalf("select permission 需审批: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("确认开启新对话"); err != nil {
+		t.Fatalf("click 确认开启新对话: %v", err)
+	}
+	tt.Frame()
+
+	if !gotNewChat {
+		t.Fatalf("expected onNewChatWithOptions to be invoked")
+	}
+	if gotOpts.RealmID != "realm_work" || gotOpts.AgentID != "ag-claude" ||
+		gotOpts.Provider != "anthropic" || gotOpts.Model != "claude-opus-4-6" ||
+		gotOpts.Effort != "xhigh" || gotOpts.ApprovalMode != "manual" {
+		t.Fatalf("unexpected NewChatOptions: %+v", gotOpts)
+	}
+	if bar.NewChatDialogOpen() {
+		t.Fatalf("expected configurator popover to close after confirm")
+	}
 }

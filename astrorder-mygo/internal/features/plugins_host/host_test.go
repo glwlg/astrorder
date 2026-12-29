@@ -326,3 +326,108 @@ func TestHostViewToolbarFallbackReleaseAndThemes(t *testing.T) {
 		})
 	}
 }
+
+func TestOfficialWebViewPluginPagesCatalogAndEmbedThemeResolution(t *testing.T) {
+	pages := OfficialWebViewPluginPages()
+	if len(pages) != 5 {
+		t.Fatalf("expected 5 official WebView plugin pages, got %d", len(pages))
+	}
+
+	wantPaths := map[string]string{
+		"im-bridge":                  "/im-bridge",
+		"workspace-collab-stage":     "/studio",
+		"web-sentinel":               "/web-sentinel",
+		"colab-compute":              "/colab-compute",
+		"workspace-noosphere-avatar": "/noosphere/voice",
+	}
+
+	store := state.NewStore()
+	client := api.NewClientWithHTTP("http://127.0.0.1:30001", "secret-tok", nil)
+	host := New(bridge.NewWebHost(), client, store)
+
+	for pluginID, wantPath := range wantPaths {
+		spec, ok := LookupWebViewPluginPage(pluginID)
+		if !ok {
+			t.Fatalf("LookupWebViewPluginPage(%q) returned false", pluginID)
+		}
+		if spec.Kind != KindWebPlugin || spec.Title == "" || spec.PageID == "" || spec.IconName == "" {
+			t.Fatalf("incomplete ViewerSpec for %q: %+v", pluginID, spec)
+		}
+
+		// Light theme resolution
+		store.SetDark(false)
+		lightURL := host.ResolveTargetURL(spec)
+		parsed, err := url.Parse(lightURL)
+		if err != nil {
+			t.Fatalf("parse light URL for %q: %v", pluginID, err)
+		}
+		if parsed.Path != wantPath {
+			t.Fatalf("%q light path = %q, want %q", pluginID, parsed.Path, wantPath)
+		}
+		if parsed.Query().Get("embed") != "1" || parsed.Query().Get("theme") != "light" || parsed.Query().Get("token") != "secret-tok" {
+			t.Fatalf("%q unexpected light query: %q", pluginID, lightURL)
+		}
+
+		// Dark theme resolution
+		store.SetDark(true)
+		darkURL := host.ResolveTargetURL(spec)
+		parsedDark, err := url.Parse(darkURL)
+		if err != nil {
+			t.Fatalf("parse dark URL for %q: %v", pluginID, err)
+		}
+		if parsedDark.Query().Get("embed") != "1" || parsedDark.Query().Get("theme") != "dark" || parsedDark.Query().Get("token") != "secret-tok" {
+			t.Fatalf("%q unexpected dark query: %q", pluginID, darkURL)
+		}
+	}
+
+	// Route-to-WebView lookup maps the 4 standalone NavRail routes and NEVER intercepts native routes.
+	routeCases := []struct {
+		route  state.Route
+		subTab string
+		wantID string
+	}{
+		{state.RouteCollab, state.CollabTabIMBridge, "im-bridge"},
+		{state.RouteCollab, state.CollabTabStage, "workspace-collab-stage"},
+		{state.RouteOps, state.OpsTabWebSentinel, "web-sentinel"},
+		{state.RouteOps, state.OpsTabColab, "colab-compute"},
+	}
+	for _, tc := range routeCases {
+		spec, ok := LookupWebViewPluginByRoute(tc.route, tc.subTab)
+		if !ok || spec.PluginID != tc.wantID {
+			t.Fatalf("LookupWebViewPluginByRoute(%q, %q) = (%q, %v), want (%q, true)", tc.route, tc.subTab, spec.PluginID, ok, tc.wantID)
+		}
+	}
+
+	nativeKeep := []struct {
+		route  state.Route
+		subTab string
+	}{
+		{state.RouteNoosphere, state.NoosphereTabPulse},
+		{state.RouteNoosphere, state.NoosphereTabFlow},
+		{state.RouteNoosphere, state.NoosphereTabSelf},
+		{state.RouteNoosphere, state.NoosphereTabCouncil},
+		{state.RouteNoosphere, state.NoosphereTabConstellation},
+		{state.RouteNoosphere, state.NoosphereTabCodex},
+		{state.RouteMeetings, ""},
+		{state.RouteOps, state.OpsTabMonitor},
+		{state.RouteOps, state.OpsTabAccounts},
+		{state.RouteOps, state.OpsTabAnalytics},
+		{state.RouteCollab, state.CollabTabBots},
+		{state.RouteCollab, state.CollabTabGroups},
+	}
+	for _, tc := range nativeKeep {
+		if spec, ok := LookupWebViewPluginByRoute(tc.route, tc.subTab); ok {
+			t.Fatalf("native route (%q, %q) must NOT redirect to WebView, got %+v", tc.route, tc.subTab, spec)
+		}
+	}
+
+	// stripEmbedQuery removes embed=1 for external browser open while keeping theme & token.
+	stripped := stripEmbedQuery("http://127.0.0.1:30001/studio?embed=1&theme=dark&token=abc")
+	sp, err := url.Parse(stripped)
+	if err != nil {
+		t.Fatalf("parse stripped URL: %v", err)
+	}
+	if sp.Path != "/studio" || sp.Query().Has("embed") || sp.Query().Get("theme") != "dark" || sp.Query().Get("token") != "abc" {
+		t.Fatalf("unexpected stripped external URL: %q", stripped)
+	}
+}

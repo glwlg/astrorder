@@ -263,12 +263,20 @@ func TestClientRESTRoundtrips(t *testing.T) {
 				"items":     map[string]any{"b_key": "two", "a_key": "one"},
 			})
 
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/concierge/state":
+			_ = json.NewEncoder(w).Encode(ConciergeLiveState{
+				BoundMode:         true,
+				ActiveRealmID:     "work",
+				StewardSessionKey: "agy-1::s-1",
+				RealmSessionKeys:  map[string]string{"work": "agy-1::s-1"},
+			})
+
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/noosphere/overview":
 			_ = json.NewEncoder(w).Encode(NoosphereOverview{
 				OK:            true,
 				ActiveRealmID: "work",
 				Realms:        []NoosphereRealm{{ID: "work", Slug: "work", Name: "工作", ManagedWorkspace: "/repo/noosphere-work"}},
-				LiveSessions:  []NoosphereLiveSessionLink{{SessionID: "s-1", AgentID: "agy-1", RealmID: "work"}},
+				LiveSessions:  []NoosphereLiveSessionLink{{SessionID: "s-opscore", AgentID: "agy-1", RealmID: "work"}},
 				Stats:         NoosphereOverviewStats{MemoryCount: 12, PrincipleCount: 4, PendingProposals: 2},
 			})
 

@@ -14,7 +14,7 @@ import (
 const (
 	MaxReadingWidth        float32 = 1280 // matches --astr-reading-width: 1280px
 	ReadingGutter          float32 = 48   // 24px horizontal breathing gutter on each side
-	NavRailWidth           float32 = 56
+	NavRailWidth           float32 = 64
 	SidebarWidth           float32 = 272
 	SidecarDefaultWidth    float32 = 540
 	SidecarMinWidth        float32 = 300

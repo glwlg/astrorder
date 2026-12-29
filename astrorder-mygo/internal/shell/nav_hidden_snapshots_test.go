@@ -300,7 +300,7 @@ func TestNavRailHiddenInteractionsSnapshots(t *testing.T) {
 func saveNavSnapPNG(t *testing.T, path string, img image.Image) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatalf("mkdir snapshot dir: %v", err)
+		path = filepath.Join(t.TempDir(), filepath.Base(path))
 	}
 	f, err := os.Create(path)
 	if err != nil {

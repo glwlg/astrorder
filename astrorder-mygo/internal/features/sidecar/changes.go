@@ -545,6 +545,9 @@ func (p *Panel) fetchGitStatus(snap panelSnapshot, refresh bool, svc ui.Services
 		}
 		var autoSelect string
 		p.store.Update(func(st *state.State) {
+			if st.ActiveSessionKey != snap.sessionKey {
+				return
+			}
 			st.Sidecar.Loading = false
 			if err != nil {
 				st.Sidecar.Error = "加载 Git 状态失败: " + err.Error()
@@ -594,6 +597,9 @@ func (p *Panel) fetchGitDiff(snap panelSnapshot, filePath string, svc ui.Service
 		p.diffLoading = false
 		p.mu.Unlock()
 		p.store.Update(func(st *state.State) {
+			if st.ActiveSessionKey != snap.sessionKey {
+				return
+			}
 			if err != nil {
 				st.Sidecar.Error = "加载文件差异失败: " + err.Error()
 				return

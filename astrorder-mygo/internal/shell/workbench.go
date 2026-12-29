@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/url"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,6 +30,7 @@ import (
 	"astrorder.dev/mygo/internal/features/ops"
 	"astrorder.dev/mygo/internal/features/plugins_host"
 	"astrorder.dev/mygo/internal/features/settings"
+	"astrorder.dev/mygo/internal/features/shareinbox"
 	"astrorder.dev/mygo/internal/features/sidebar"
 	"astrorder.dev/mygo/internal/features/sidecar"
 	"astrorder.dev/mygo/internal/perf"
@@ -76,6 +78,7 @@ type Workbench struct {
 	chatView      *chat.View
 	sidecar       *sidecar.Panel
 	lightbox      *lightbox.Overlay
+	shareModal    *shareinbox.Modal
 
 	capsule     *capsuleState
 	hud         *hudState
@@ -94,6 +97,9 @@ type Workbench struct {
 	userThemeSet        bool
 	lastRenderedRt      state.Route
 	lastRenderedChat    bool
+	lastRenderedAvatar  bool
+	avatarOpen          bool
+	avatarRealmID       string
 	prevNonPluginRt     state.Route
 	prevNonPluginSub    string
 	prevNonSettingsRt   state.Route
@@ -113,6 +119,11 @@ type Workbench struct {
 	prefetchInFlight atomic.Bool
 	prefetchMu       sync.Mutex
 	prefetchAt       map[string]time.Time
+
+	navMu         sync.Mutex
+	navHist       historyStack[NavHistoryEntry]
+	navApplying   bool
+	navBatchDepth int
 }
 
 // NewWorkbench constructs a fully wired M2 Workbench bound to store, client, and collector.
@@ -150,6 +161,7 @@ func NewWorkbench(store *state.Store, client *api.Client, collector *perf.Collec
 		pluginHost:        pluginHost,
 		prevNonPluginRt:   state.RouteChat,
 		prevNonSettingsRt: state.RouteChat,
+		navHist:           newHistoryStack[NavHistoryEntry](maxNavHistoryEntries),
 	}
 
 	w.capsule = newCapsuleState(w)
@@ -184,6 +196,9 @@ func NewWorkbench(store *state.Store, client *api.Client, collector *perf.Collec
 		},
 		OnNavigate: func(route state.Route, subTab string) {
 			w.Navigate(route, subTab)
+		},
+		OnOpenPluginPage: func(pluginID, pageID, title, targetURL string) {
+			w.OpenPluginPage(pluginID, pageID, title, targetURL)
 		},
 		OnReturnChatHome: func() {
 			w.ReturnChatHome()
@@ -235,6 +250,23 @@ func NewWorkbench(store *state.Store, client *api.Client, collector *perf.Collec
 	w.glanceBar = noosphere.NewGlanceBar(store, client, func(agentID, sessionID string) {
 		w.selectNoosphereHomeSession(agentID, sessionID)
 	})
+	w.glanceBar.SetOnNewChat(func(realmID string) {
+		w.StartNoosphereRealmSession(realmID)
+	})
+	w.glanceBar.SetOnNewChatWithOptions(func(opts noosphere.NewChatOptions) {
+		w.StartNoosphereRealmSessionWithOptions(opts)
+	})
+	w.glanceBar.SetOnOpenAvatar(func(realmID string) {
+		w.OpenNoosphereAvatar(realmID)
+	})
+	if w.webHost != nil {
+		w.webHost.SetOnCloseRequest(func() {
+			w.CloseNoosphereAvatar()
+		})
+		w.webHost.SetOnOpenNoosphere(func(targetPath string) {
+			w.handleAvatarOpenNoosphere(targetPath)
+		})
+	}
 	w.noospherePage = noosphere.NewPage(store, client, noosphere.PageCallbacks{
 		OnOpenSession: func(agentID, sessionID string) {
 			w.OpenSessionInChat(agentID, sessionID)
@@ -242,11 +274,15 @@ func NewWorkbench(store *state.Store, client *api.Client, collector *perf.Collec
 		OnBackToChat: func() {
 			w.Navigate(state.RouteChat, "")
 		},
+		OnOpenExternal: func(targetURL string) {
+			_ = w.openExternalURL(targetURL)
+		},
 	})
 	w.inboxPage = noosphere.NewInboxPage(store, client, func(agentID, sessionID string) {
 		w.OpenSessionInChat(agentID, sessionID)
 	})
 	w.meetingsPage = meetings.NewPage(store, client)
+	w.bindMeetingsCapsule()
 	w.settingsPage = settings.NewPage(store, client, collector, settings.Callbacks{
 		OnOpenPluginPage: func(pluginID, pageID, title, targetURL string) {
 			w.OpenPluginPage(pluginID, pageID, title, targetURL)
@@ -299,6 +335,7 @@ func NewWorkbench(store *state.Store, client *api.Client, collector *perf.Collec
 			w.Navigate(state.RouteCollab, state.CollabTabStage)
 		},
 	})
+	w.chatView.SetSuppressMainToasts(true)
 	w.sidecar = sidecar.New(store, client)
 	w.sidecar.SetPluginHost(w.pluginHost)
 	w.sidecar.SetOpsPage(w.opsPage)
@@ -306,10 +343,35 @@ func NewWorkbench(store *state.Store, client *api.Client, collector *perf.Collec
 		w.Navigate(route, subTab)
 	})
 	w.lightbox = lightbox.New(store, client)
+	w.shareModal = shareinbox.NewModal(store, client, shareinbox.Callbacks{
+		OnOpenSession: func(agentID, sessionID string) {
+			w.OpenSessionInChat(agentID, sessionID)
+		},
+		OnOpenTodos: func() {
+			w.Navigate(state.RouteInbox, "")
+		},
+		OnOpenNoosphere: func(realmID string) {
+			if strings.TrimSpace(realmID) != "" {
+				w.store.Update(func(st *state.State) {
+					st.Noosphere.ActiveRealmID = realmID
+				})
+			}
+			w.Navigate(state.RouteNoosphere, state.NoosphereTabPulse)
+		},
+		OnInvalidate: func() {
+			w.Invalidate()
+		},
+		OnItemChanged: func() {
+			if w.collabPage != nil {
+				w.collabPage.Refresh()
+			}
+		},
+	})
 
 	w.unsubStore = store.Subscribe(func() {
 		w.Invalidate()
 	})
+	w.syncNavHistory()
 
 	return w
 }
@@ -356,6 +418,17 @@ func (w *Workbench) OpsPage() *ops.Page { return w.opsPage }
 // Sidecar returns the right-hand Sidecar panel and launcher strip controller.
 func (w *Workbench) Sidecar() *sidecar.Panel { return w.sidecar }
 
+// ShareModal returns the global Share Inbox routing modal overlay.
+func (w *Workbench) ShareModal() *shareinbox.Modal { return w.shareModal }
+
+// SyncPendingShareInbox queries the backend share-inbox for any pending external shares
+// (e.g. triggered after Windows ShareTarget wakes an existing single-instance window).
+func (w *Workbench) SyncPendingShareInbox() {
+	if w != nil && w.shareModal != nil {
+		w.shareModal.LoadPending(true)
+	}
+}
+
 // SetInvalidate binds the window invalidation callback triggered on store updates.
 func (w *Workbench) SetInvalidate(fn func()) {
 	w.mu.Lock()
@@ -393,6 +466,7 @@ func (w *Workbench) AttachWindow(win *mygo.Window) {
 		w.webHost.SetWindow(win)
 	}
 	w.SetInvalidate(win.Invalidate)
+	w.bindWindowFileDrop(win)
 	if win.Title() != WindowTitle {
 		win.SetTitle(WindowTitle)
 	}
@@ -449,6 +523,17 @@ func (w *Workbench) OpenBot(botID string) {
 		})
 	}
 	w.Navigate(state.RouteCollab, state.CollabTabBots)
+}
+
+// OpenBotGroup opens the Bot Groups workspace (RouteCollab / CollabTabGroups) and records SelectedBotGroupID.
+func (w *Workbench) OpenBotGroup(groupID string) {
+	groupID = strings.TrimSpace(groupID)
+	if groupID != "" {
+		w.store.Update(func(st *state.State) {
+			st.SelectedBotGroupID = groupID
+		})
+	}
+	w.Navigate(state.RouteCollab, state.CollabTabGroups)
 }
 
 // SetClassicWailsLauncher registers the platform callback that launches the preserved
@@ -565,6 +650,9 @@ func (w *Workbench) UpdateEndpoint(ctx context.Context, baseURL, token string) {
 		token = prevTok
 	}
 	w.client.SetEndpoint(baseURL, token)
+	if w.shareModal != nil {
+		w.shareModal.SetClient(w.client)
+	}
 	if w.webHost != nil && baseURL != "" && token != "" {
 		w.webHost.SetAuthCookie(baseURL, token)
 	}
@@ -695,11 +783,18 @@ func (w *Workbench) TriggerQuickRecordWithCapsule() {
 // If a shortcut/HUD opens one of the 5 developer plugins (bastion/colab/gitlab/sentinel/dbx),
 // it automatically switches to RouteChat and opens that plugin directly in the Right Sidecar!
 func (w *Workbench) Navigate(route state.Route, subTab string) {
+	if w.NoosphereAvatarOpen() {
+		w.CloseNoosphereAvatar()
+	}
 	if route == "" {
 		route = state.RouteChat
 	}
 	if route == state.RouteSettings {
 		w.OpenSettings(subTab)
+		return
+	}
+	if spec, ok := plugins_host.LookupWebViewPluginByRoute(route, subTab); ok {
+		w.OpenPluginPage(spec.PluginID, spec.PageID, spec.Title, spec.TargetURL)
 		return
 	}
 	if route == state.RouteOps {
@@ -721,6 +816,7 @@ func (w *Workbench) Navigate(route state.Route, subTab string) {
 			if w.sidecar != nil {
 				w.sidecar.OpenTab(sidecarTab)
 			}
+			w.syncNavHistory()
 			w.Invalidate()
 			return
 		}
@@ -750,6 +846,7 @@ func (w *Workbench) Navigate(route state.Route, subTab string) {
 
 	w.store.Navigate(route, subTab)
 	w.syncPageSubTab(route, subTab)
+	w.syncNavHistory()
 	w.Invalidate()
 }
 
@@ -757,6 +854,9 @@ func (w *Workbench) Navigate(route state.Route, subTab string) {
 // on Desktop when mygo.App is ready, or gracefully falls back to in-window RouteSettings
 // on Browser WASM and headless ui.NewTester environments.
 func (w *Workbench) OpenSettings(tab string) {
+	if w.NoosphereAvatarOpen() {
+		w.CloseNoosphereAvatar()
+	}
 	tab = strings.TrimSpace(tab)
 	if tab == "" {
 		tab = state.SettingsTabGeneral
@@ -801,6 +901,7 @@ func (w *Workbench) OpenSettings(tab string) {
 	if w.settingsPage != nil {
 		w.settingsPage.SetTab(tab)
 	}
+	w.syncNavHistory()
 	w.Invalidate()
 }
 
@@ -823,7 +924,15 @@ func (w *Workbench) CloseSettings() {
 }
 
 // OpenPluginPage mounts a heavy Web viewer or dynamic ESM extension page on RoutePluginPage.
+// workspace-noosphere-avatar always launches in 100% fullscreen overlay mode (Task #15).
 func (w *Workbench) OpenPluginPage(pluginID, pageID, title, targetURL string) {
+	if strings.EqualFold(strings.TrimSpace(pluginID), "workspace-noosphere-avatar") {
+		w.OpenNoosphereAvatar("")
+		return
+	}
+	if w.NoosphereAvatarOpen() {
+		w.CloseNoosphereAvatar()
+	}
 	curRoute, curSub := w.store.CurrentRoute()
 	if curRoute != state.RoutePluginPage {
 		w.mu.Lock()
@@ -835,6 +944,10 @@ func (w *Workbench) OpenPluginPage(pluginID, pageID, title, targetURL string) {
 		w.sidecar.ClearPreviewActive()
 	}
 	w.store.OpenPluginPage(pluginID, pageID, title, targetURL)
+	if w.settingsWin != nil && w.settingsWin.IsOpen() {
+		w.FocusMainWindow()
+	}
+	w.syncNavHistory()
 	w.Invalidate()
 }
 
@@ -919,6 +1032,124 @@ func (w *Workbench) releasePluginWebView() {
 	}
 }
 
+// OpenNoosphereAvatar launches the Noosphere Avatar (/noosphere/voice?embed=1&fullscreen=1)
+// in a 100% fullscreen overlay (below the 34px desktop Braun titlebar, with zero NavRail,
+// zero Sidebar, and zero PluginHost toolbar). The Avatar can collapse itself via
+// window.__astrorderCloseAvatar() / postMessage / Esc / Mouse Back (Task #15).
+func (w *Workbench) OpenNoosphereAvatar(realmID string) {
+	realmID = strings.TrimSpace(realmID)
+	if realmID == "" && w.store != nil {
+		w.store.Read(func(st *state.State) {
+			realmID = strings.TrimSpace(st.Noosphere.ActiveRealmID)
+		})
+	}
+	if w.hud != nil && w.hud.IsOpen() {
+		w.hud.Close()
+	}
+	if w.glanceBar != nil && w.glanceBar.NewChatDialogOpen() {
+		w.glanceBar.CloseNewChatDialog()
+	}
+	if w.sidecar != nil {
+		w.sidecar.ClearPreviewActive()
+	}
+	w.mu.Lock()
+	w.avatarOpen = true
+	w.avatarRealmID = realmID
+	w.mu.Unlock()
+	if w.settingsWin != nil && w.settingsWin.IsOpen() {
+		w.FocusMainWindow()
+	}
+	w.Invalidate()
+}
+
+// CloseNoosphereAvatar collapses the fullscreen Noosphere Avatar overlay, immediately
+// destroys its WebView2/iframe instance (0 MB idle RAM), and returns to the underlying view.
+func (w *Workbench) CloseNoosphereAvatar() {
+	w.mu.Lock()
+	wasOpen := w.avatarOpen
+	w.avatarOpen = false
+	w.avatarRealmID = ""
+	w.mu.Unlock()
+	if !wasOpen {
+		return
+	}
+	if w.webHost != nil {
+		w.webHost.Release()
+	}
+	w.Invalidate()
+}
+
+// NoosphereAvatarOpen reports whether the fullscreen Noosphere Avatar overlay is open.
+func (w *Workbench) NoosphereAvatarOpen() bool {
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	open := w.avatarOpen
+	w.mu.Unlock()
+	return open
+}
+
+// NoosphereAvatarURL returns the resolved URL for the fullscreen Noosphere Avatar WebView.
+func (w *Workbench) NoosphereAvatarURL() string {
+	var dark bool
+	var realmID string
+	w.mu.Lock()
+	realmID = w.avatarRealmID
+	w.mu.Unlock()
+	if w.store != nil {
+		w.store.Read(func(st *state.State) {
+			dark = st.Dark
+			if realmID == "" {
+				realmID = strings.TrimSpace(st.Noosphere.ActiveRealmID)
+			}
+		})
+	}
+	return w.resolveNoosphereAvatarURL(realmID, dark)
+}
+
+func (w *Workbench) resolveNoosphereAvatarURL(realmID string, dark bool) string {
+	q := url.Values{}
+	q.Set("embed", "1")
+	q.Set("fullscreen", "1")
+	if dark {
+		q.Set("theme", "dark")
+	} else {
+		q.Set("theme", "light")
+	}
+	if realmID = strings.TrimSpace(realmID); realmID != "" {
+		q.Set("realm", realmID)
+	}
+	rel := "/noosphere/voice?" + q.Encode()
+	if w.client == nil {
+		return rel
+	}
+	base, tok := w.client.Endpoint()
+	base = strings.TrimRight(strings.TrimSpace(base), "/")
+	if tok = strings.TrimSpace(tok); tok != "" {
+		q.Set("token", tok)
+		rel = "/noosphere/voice?" + q.Encode()
+	}
+	if base == "" {
+		return rel
+	}
+	return base + rel
+}
+
+func (w *Workbench) handleAvatarOpenNoosphere(targetPath string) {
+	realmID := ""
+	if parsed, err := url.Parse(strings.TrimSpace(targetPath)); err == nil {
+		realmID = strings.TrimSpace(parsed.Query().Get("realm"))
+	}
+	w.CloseNoosphereAvatar()
+	if realmID != "" && w.store != nil {
+		w.store.Update(func(st *state.State) {
+			st.Noosphere.ActiveRealmID = realmID
+		})
+	}
+	w.Navigate(state.RouteNoosphere, state.NoosphereTabPulse)
+}
+
 func (w *Workbench) syncPageSubTab(route state.Route, subTab string) {
 	sub := strings.TrimSpace(subTab)
 	switch route {
@@ -955,6 +1186,8 @@ func (w *Workbench) syncPageSubTab(route state.Route, subTab string) {
 
 // OpenSessionInChat navigates back to RouteChat and activates the specified session.
 func (w *Workbench) OpenSessionInChat(agentID, sessionID string) {
+	w.beginNavBatch()
+	defer w.endNavBatch()
 	w.Navigate(state.RouteChat, "")
 	w.SelectSession(agentID, sessionID)
 }
@@ -1001,9 +1234,16 @@ func (w *Workbench) Stop() {
 	if unsubTheme != nil {
 		unsubTheme()
 	}
+	w.mu.Lock()
+	w.avatarOpen = false
+	w.avatarRealmID = ""
+	w.mu.Unlock()
 	w.releasePluginWebView()
 	if w.sidecar != nil {
 		w.sidecar.Release()
+	}
+	if w.opsPage != nil {
+		w.opsPage.Close()
 	}
 	if w.meetingsPage != nil {
 		w.meetingsPage.Close()
@@ -1033,11 +1273,66 @@ func (w *Workbench) runLifecycle(ctx context.Context) {
 		return
 	}
 
+	// Check for any pending external shares (e.g. cold launch from Windows WeChat ShareTarget).
+	if w.shareModal != nil {
+		w.shareModal.LoadPending(true)
+	}
+
+	// Keep active session view lease & bastion-ssh active-chat registration warm every 30s
+	// so Native MyGo stays authoritative over background WebView clients.
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				var aid, sid, title string
+				w.store.Read(func(st *state.State) {
+					if sess, ok := st.Sessions[st.ActiveSessionKey]; ok {
+						aid, sid, title = sess.AgentID, sess.ID, sess.Title
+					}
+				})
+				if aid != "" && sid != "" {
+					hbCtx, hbCancel := context.WithTimeout(ctx, 4*time.Second)
+					_ = w.client.RenewSessionView(hbCtx, sid, aid)
+					if w.opsPage != nil {
+						w.opsPage.ReportBastionActiveChat(hbCtx, aid, sid, title)
+					}
+					hbCancel()
+				}
+			}
+		}
+	}()
+
 	// 2. Real-time WebSocket / SSE event stream feeding store.ApplyEvent -> win.Invalidate().
 	w.client.SubscribeEvents(
 		ctx,
 		func(ev api.EventEnvelope) {
 			w.store.ApplyEvent(ev)
+			if ev.Type == "notification.created" {
+				w.surfaceLiveNotificationInIsland(ev)
+			}
+			if w.shareModal != nil && w.shareModal.HandleEvent(ev) {
+				if ev.Type == "share_inbox.received" {
+					w.FocusMainWindow()
+				}
+			}
+			if w.noospherePage != nil && strings.HasPrefix(ev.Type, "noosphere.") {
+				w.noospherePage.HandleEvent(ev)
+			}
+			if w.opsPage != nil && strings.HasPrefix(ev.Type, "bastion.") {
+				if _, openSidecar, focusWin := w.opsPage.HandleBastionEvent(ev); openSidecar {
+					w.Navigate(state.RouteOps, state.OpsTabBastion)
+					if focusWin {
+						w.FocusMainWindow()
+					}
+				}
+			}
+			if w.capsule != nil && strings.HasPrefix(ev.Type, "audio.native_recording.") {
+				w.capsule.HandleRecordingEvent(ev)
+			}
 			var needResync bool
 			w.store.Read(func(st *state.State) {
 				needResync = st.ResyncRequired
@@ -1098,7 +1393,7 @@ func (w *Workbench) hydrateInitial(ctx context.Context) int64 {
 		sessionStarted atomic.Bool
 	)
 
-	wg.Add(10)
+	wg.Add(11)
 	go func() {
 		defer wg.Done()
 		boot, err := w.client.Bootstrap(reqCtx)
@@ -1171,6 +1466,8 @@ func (w *Workbench) hydrateInitial(ctx context.Context) int64 {
 		defer wg.Done()
 		if conciergeState, err := w.client.GetConciergeState(reqCtx); err == nil {
 			w.store.Update(func(st *state.State) {
+				cp := conciergeState
+				st.Noosphere.Concierge = &cp
 				st.Noosphere.ConciergeBound = conciergeState.BoundMode
 			})
 		}
@@ -1189,6 +1486,12 @@ func (w *Workbench) hydrateInitial(ctx context.Context) int64 {
 			w.store.Update(func(st *state.State) {
 				st.Bots = append([]api.BotSummary(nil), bots...)
 			})
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if groups, err := w.client.ListBotGroups(reqCtx); err == nil {
+			w.store.SetBotGroups(groups)
 		}
 	}()
 	wg.Wait()
@@ -1302,13 +1605,24 @@ func (w *Workbench) SelectSession(agentID, sessionID string) {
 
 	var wasUnread bool
 	var cursor int64
+	var noticeKey string
 	key := api.ScopeKey(agentID, sessionID)
 	w.store.Read(func(st *state.State) {
 		wasUnread = st.UnreadSessions[key]
 		cursor = st.Cursor
+		noticeKey = key
+		if n, ok := st.LatestNotifications[key]; ok {
+			if n.Cursor > cursor {
+				cursor = n.Cursor
+			}
+			if strings.TrimSpace(n.Key) != "" {
+				noticeKey = strings.TrimSpace(n.Key)
+			}
+		}
 	})
 
 	w.store.SetActiveSession(agentID, sessionID)
+	w.syncNavHistory()
 
 	if w.client == nil {
 		return
@@ -1321,14 +1635,14 @@ func (w *Workbench) SelectSession(agentID, sessionID string) {
 
 	// Mark read in a separate fire-and-forget goroutine so it NEVER delays ListMessages!
 	if wasUnread {
-		go func() {
+		go func(nk string, cur int64) {
 			rCtx, rCancel := context.WithTimeout(context.Background(), 6*time.Second)
 			defer rCancel()
 			_, _ = w.client.MarkSessionRead(rCtx, key, api.SessionReadMarker{
-				NoticeKey: key,
-				Cursor:    cursor,
+				NoticeKey: nk,
+				Cursor:    cur,
 			})
-		}()
+		}(noticeKey, cursor)
 	}
 
 	go func() {
@@ -1415,6 +1729,9 @@ func (w *Workbench) loadSessionDetails(parentCtx context.Context, agentID, sessi
 		vCtx, vCancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer vCancel()
 		_ = w.client.RenewSessionView(vCtx, sessionID, agentID)
+		if w.opsPage != nil {
+			w.opsPage.ReportBastionActiveChat(vCtx, agentID, sessionID, sess.Title)
+		}
 	}()
 
 	var wg sync.WaitGroup
@@ -1572,7 +1889,8 @@ func (w *Workbench) ReturnChatHome() {
 		nooEnabled bool
 		realmID    string
 		sessions   []api.Session
-		liveLinks  []api.NoosphereLiveSessionLink
+		realms     []api.NoosphereRealm
+		concierge  *api.ConciergeLiveState
 	)
 	w.store.Read(func(st *state.State) {
 		nooEnabled = true
@@ -1583,6 +1901,9 @@ func (w *Workbench) ReturnChatHome() {
 			nooEnabled = true
 		}
 		realmID = st.Noosphere.ActiveRealmID
+		if realmID == "" && st.Noosphere.Concierge != nil {
+			realmID = api.ConciergeActiveRealmID(st.Noosphere.Concierge)
+		}
 		if realmID == "" {
 			realmID = st.Noosphere.Glance.ActiveRealmID
 		}
@@ -1590,7 +1911,14 @@ func (w *Workbench) ReturnChatHome() {
 		for _, s := range st.Sessions {
 			sessions = append(sessions, s)
 		}
-		liveLinks = append([]api.NoosphereLiveSessionLink(nil), st.Noosphere.Glance.LiveSessions...)
+		realms = append([]api.NoosphereRealm(nil), st.Noosphere.Glance.Realms...)
+		if len(realms) == 0 && st.Noosphere.Overview != nil {
+			realms = append([]api.NoosphereRealm(nil), st.Noosphere.Overview.Realms...)
+		}
+		if st.Noosphere.Concierge != nil {
+			cp := *st.Noosphere.Concierge
+			concierge = &cp
+		}
 	})
 
 	if !nooEnabled {
@@ -1599,6 +1927,7 @@ func (w *Workbench) ReturnChatHome() {
 			st.ActiveSessionKey = ""
 			st.Noosphere.ChatHomeActive = false
 		})
+		w.syncNavHistory()
 		w.Invalidate()
 		return
 	}
@@ -1609,42 +1938,528 @@ func (w *Workbench) ReturnChatHome() {
 		st.Noosphere.ActiveView = state.NoosphereTabChat
 		st.Noosphere.ChatHomeActive = true
 	})
+	w.syncNavHistory()
 	if w.glanceBar != nil {
 		w.glanceBar.Refresh()
 	}
 
 	if w.client != nil {
-		go func(rID string, sessList []api.Session, links []api.NoosphereLiveSessionLink) {
+		go func(rID string, sessList []api.Session, cachedRealms []api.NoosphereRealm, cachedCS *api.ConciergeLiveState) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			found, err := w.client.LookupNoosphereChatSession(ctx, sessList, rID)
+			found, csPtr, ovRealms, err := w.client.LookupNoosphereChatSessionWithState(ctx, sessList, rID)
+			if csPtr != nil {
+				w.store.Update(func(st *state.State) {
+					cp := *csPtr
+					st.Noosphere.Concierge = &cp
+					st.Noosphere.ConciergeBound = csPtr.BoundMode
+				})
+			}
 			if err == nil && found != nil && found.ID != "" && found.AgentID != "" {
 				w.selectNoosphereHomeSession(found.AgentID, found.ID)
 				return
 			}
-			if aid, sid, ok := findLocalNoosphereSession(links, sessList, rID); ok {
-				w.selectNoosphereHomeSession(aid, sid)
+			effRealms := ovRealms
+			if len(effRealms) == 0 {
+				effRealms = cachedRealms
+			}
+			effCS := csPtr
+			if effCS == nil {
+				effCS = cachedCS
+			}
+			if local := api.ResolveNoosphereChatSession(sessList, effRealms, effCS, rID); local != nil {
+				w.selectNoosphereHomeSession(local.AgentID, local.ID)
 				return
 			}
-			// No live Noosphere session found yet: show Noosphere Welcome / Starter state.
+			// No bound Noosphere session found yet for this realm: show clean empty/starter state.
 			w.store.Update(func(st *state.State) {
 				if st.Noosphere.ChatHomeActive {
 					st.ActiveSessionKey = ""
 				}
 			})
 			w.Invalidate()
-		}(realmID, sessions, liveLinks)
+		}(realmID, sessions, realms, concierge)
 		return
 	}
 
-	if aid, sid, ok := findLocalNoosphereSession(liveLinks, sessions, realmID); ok {
-		w.selectNoosphereHomeSession(aid, sid)
+	if local := api.ResolveNoosphereChatSession(sessions, realms, concierge, realmID); local != nil {
+		w.selectNoosphereHomeSession(local.AgentID, local.ID)
 		return
 	}
 	w.store.Update(func(st *state.State) {
 		st.ActiveSessionKey = ""
 	})
 	w.Invalidate()
+}
+
+// StartNoosphereRealmSession creates a fresh managed Noosphere realm session using default
+// options while preserving old conversation turns in-page above the new session.
+func (w *Workbench) StartNoosphereRealmSession(realmID string) {
+	w.StartNoosphereRealmSessionWithOptions(noosphere.NewChatOptions{
+		RealmID: strings.TrimSpace(realmID),
+	})
+}
+
+// StartNoosphereRealmSessionWithOptions archives the outgoing Noosphere session's messages
+// into state.NoosphereState.ArchivedHistory (preserving old chat history in-page above a
+// crisp divider — Task #16), creates a fresh managed Noosphere realm session with the user's
+// chosen Agent, Model, Reasoning Effort (思考度), and Permission (权限) policy, migrates
+// schedules from the realm's previous bound session, persists Concierge bindings, and
+// activates it inside the 识海会话页.
+func (w *Workbench) StartNoosphereRealmSessionWithOptions(opts noosphere.NewChatOptions) {
+	if w.client == nil {
+		w.store.PushToast("离线模式下无法新建识海对话", state.ToastWarning, 3*time.Second)
+		return
+	}
+
+	var (
+		sessions    []api.Session
+		realms      []api.NoosphereRealm
+		concierge   *api.ConciergeLiveState
+		agents      []api.Agent
+		agentsByID  = make(map[string]api.Agent)
+		curSess     api.Session
+		hasCurSess  bool
+		curKey      string
+		curMsgs     []api.Message
+		realmID     = strings.TrimSpace(opts.RealmID)
+		activeRealm string
+	)
+	w.store.Read(func(st *state.State) {
+		for _, s := range st.Sessions {
+			sessions = append(sessions, s)
+		}
+		for _, a := range st.Agents {
+			agents = append(agents, a)
+			agentsByID[a.ID] = a
+		}
+		curKey = strings.TrimSpace(st.ActiveSessionKey)
+		curSess, hasCurSess = st.Sessions[curKey]
+		if curKey != "" && len(st.Messages[curKey]) > 0 {
+			curMsgs = append([]api.Message(nil), st.Messages[curKey]...)
+		}
+		realms = append([]api.NoosphereRealm(nil), st.Noosphere.Glance.Realms...)
+		if len(realms) == 0 && st.Noosphere.Overview != nil {
+			realms = append([]api.NoosphereRealm(nil), st.Noosphere.Overview.Realms...)
+		}
+		if st.Noosphere.Concierge != nil {
+			cp := *st.Noosphere.Concierge
+			concierge = &cp
+		}
+		activeRealm = strings.TrimSpace(st.Noosphere.ActiveRealmID)
+		if realmID == "" {
+			realmID = activeRealm
+		}
+	})
+
+	// Synchronously preserve already-loaded messages of the outgoing session right away so
+	// there is zero blank flash before the async create finishes.
+	if hasCurSess && len(curMsgs) > 0 {
+		ag := agentsByID[curSess.AgentID]
+		w.store.ArchiveNoosphereSessionHistory(realmID, state.NoospherePriorSegment{
+			RealmID:    realmID,
+			SessionKey: curKey,
+			SessionID:  curSess.ID,
+			AgentID:    curSess.AgentID,
+			AgentKind:  ag.Kind,
+			AgentName:  ag.Name,
+			Title:      curSess.Title,
+			UpdatedAt:  firstNonEmptyShellStr(curSess.UpdatedAt, curSess.CreatedAt),
+			Messages:   curMsgs,
+		})
+	}
+
+	w.store.PushToast("正在开启新的识海对话…", state.ToastInfo, 2*time.Second)
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+
+		// Refresh authoritative concierge state & realms first so workspace/binding is never stale.
+		if cs, err := w.client.GetConciergeState(ctx); err == nil {
+			cp := cs
+			concierge = &cp
+			w.store.Update(func(st *state.State) {
+				st.Noosphere.Concierge = &cp
+				st.Noosphere.ConciergeBound = cs.BoundMode
+			})
+		}
+		if len(realms) == 0 {
+			if ov, err := w.client.GetNoosphereOverview(ctx, ""); err == nil {
+				realms = ov.Realms
+			}
+		}
+
+		targetRealmID := strings.TrimSpace(realmID)
+		if targetRealmID == "" && concierge != nil {
+			targetRealmID = api.ConciergeActiveRealmID(concierge)
+		}
+		if targetRealmID == "" {
+			for _, r := range realms {
+				if r.ID == "realm_work" || strings.EqualFold(r.Slug, "work") {
+					targetRealmID = r.ID
+					break
+				}
+			}
+		}
+		if targetRealmID == "" && len(realms) > 0 {
+			targetRealmID = realms[0].ID
+		}
+
+		var targetRealm *api.NoosphereRealm
+		for i := range realms {
+			if realms[i].ID == targetRealmID || strings.EqualFold(realms[i].Slug, targetRealmID) {
+				targetRealm = &realms[i]
+				targetRealmID = realms[i].ID
+				break
+			}
+		}
+
+		// Pick agent: explicit user selection > concierge bound_agent_id > active session's agent > first ready agent.
+		var agentID, agentConnID string
+		if wanted := strings.TrimSpace(opts.AgentID); wanted != "" {
+			for _, a := range agents {
+				if a.ID == wanted {
+					agentID = a.ID
+					agentConnID = a.ConnectionID
+					break
+				}
+			}
+			if agentID == "" {
+				agentID = wanted
+			}
+		}
+		if agentID == "" && concierge != nil && concierge.Settings != nil {
+			if bid, ok := concierge.Settings["bound_agent_id"].(string); ok && strings.TrimSpace(bid) != "" {
+				for _, a := range agents {
+					if a.ID == strings.TrimSpace(bid) {
+						agentID = a.ID
+						agentConnID = a.ConnectionID
+						break
+					}
+				}
+			}
+		}
+		if agentID == "" && curSess.AgentID != "" {
+			for _, a := range agents {
+				if a.ID == curSess.AgentID && a.Status == "ready" {
+					agentID = a.ID
+					agentConnID = a.ConnectionID
+					break
+				}
+			}
+		}
+		if agentID == "" {
+			for _, a := range agents {
+				if a.Status == "ready" {
+					agentID = a.ID
+					agentConnID = a.ConnectionID
+					break
+				}
+			}
+		}
+		if agentID == "" && len(agents) > 0 {
+			agentID = agents[0].ID
+			agentConnID = agents[0].ConnectionID
+		}
+		if agentID == "" {
+			w.store.PushToast("当前没有可用的 Agent 引擎，无法新建识海对话", state.ToastError, 3500*time.Millisecond)
+			return
+		}
+
+		var boundConnID, boundWorkspace string
+		if concierge != nil && concierge.Settings != nil {
+			if s, ok := concierge.Settings["bound_connection_id"].(string); ok {
+				boundConnID = strings.TrimSpace(s)
+			}
+			if s, ok := concierge.Settings["bound_workspace"].(string); ok {
+				boundWorkspace = strings.TrimSpace(s)
+			}
+		}
+		if boundConnID == "" {
+			boundConnID = agentConnID
+		}
+
+		targetWorkspace := ""
+		if targetRealm != nil {
+			targetWorkspace = strings.TrimSpace(targetRealm.ManagedWorkspace)
+			if wsInfo, err := w.client.GetNoosphereRealmWorkspace(ctx, targetRealm.ID, boundConnID, boundWorkspace); err == nil && strings.TrimSpace(wsInfo.Workspace) != "" {
+				targetWorkspace = strings.TrimSpace(wsInfo.Workspace)
+			}
+		}
+		if targetWorkspace == "" {
+			targetWorkspace = boundWorkspace
+		}
+		projectName := "识海"
+		if targetRealm != nil && strings.TrimSpace(targetRealm.Name) != "" {
+			projectName = "识海 · " + strings.TrimSpace(targetRealm.Name)
+		}
+
+		prevSess := api.ResolveNoosphereChatSession(sessions, realms, concierge, targetRealmID)
+		// Ensure the outgoing realm session's transcript is archived under targetRealmID (fetching from
+		// backend if it hadn't been loaded into memory yet) BEFORE switching to the new session!
+		archiveTarget := prevSess
+		if archiveTarget == nil && hasCurSess {
+			cp := curSess
+			archiveTarget = &cp
+		}
+		if archiveTarget != nil && archiveTarget.AgentID != "" && archiveTarget.ID != "" {
+			archKey := api.ScopeKey(archiveTarget.AgentID, archiveTarget.ID)
+			var archMsgs []api.Message
+			w.store.Read(func(st *state.State) {
+				if ms := st.Messages[archKey]; len(ms) > 0 {
+					archMsgs = append([]api.Message(nil), ms...)
+				}
+			})
+			if len(archMsgs) == 0 {
+				if fetched, _, mErr := w.client.ListMessages(ctx, archiveTarget.ID, archiveTarget.AgentID, "", 50); mErr == nil && len(fetched) > 0 {
+					archMsgs = fetched
+				}
+			}
+			if len(archMsgs) > 0 {
+				ag := agentsByID[archiveTarget.AgentID]
+				w.store.ArchiveNoosphereSessionHistory(targetRealmID, state.NoospherePriorSegment{
+					RealmID:    targetRealmID,
+					SessionKey: archKey,
+					SessionID:  archiveTarget.ID,
+					AgentID:    archiveTarget.AgentID,
+					AgentKind:  ag.Kind,
+					AgentName:  ag.Name,
+					Title:      archiveTarget.Title,
+					UpdatedAt:  firstNonEmptyShellStr(archiveTarget.UpdatedAt, archiveTarget.CreatedAt),
+					Messages:   archMsgs,
+				})
+			}
+		}
+		// If the user started from "全部" (activeRealm == "") and had curMsgs loaded, make sure
+		// they are also filed under targetRealmID so switching into targetRealmID preserves them!
+		if hasCurSess && len(curMsgs) > 0 && targetRealmID != "" && targetRealmID != realmID {
+			ag := agentsByID[curSess.AgentID]
+			w.store.ArchiveNoosphereSessionHistory(targetRealmID, state.NoospherePriorSegment{
+				RealmID:    targetRealmID,
+				SessionKey: curKey,
+				SessionID:  curSess.ID,
+				AgentID:    curSess.AgentID,
+				AgentKind:  ag.Kind,
+				AgentName:  ag.Name,
+				Title:      curSess.Title,
+				UpdatedAt:  firstNonEmptyShellStr(curSess.UpdatedAt, curSess.CreatedAt),
+				Messages:   curMsgs,
+			})
+		}
+
+		req := api.CreateSessionRequest{
+			AgentID:          agentID,
+			Workspace:        targetWorkspace,
+			ProjectName:      projectName,
+			Provider:         strings.TrimSpace(opts.Provider),
+			Model:            strings.TrimSpace(opts.Model),
+			Effort:           strings.TrimSpace(opts.Effort),
+			NoosphereRealmID: targetRealmID,
+		}
+		if req.NoosphereRealmID == "" {
+			req.NoosphereRealmID = "auto"
+		}
+		if prevSess != nil && prevSess.AgentID != "" && prevSess.ID != "" {
+			req.MigrateSchedulesFromAgentID = prevSess.AgentID
+			req.MigrateSchedulesFromSessionID = prevSess.ID
+		}
+
+		created, err := w.client.CreateSession(ctx, req)
+		if err != nil {
+			w.store.PushToast("新建识海对话失败："+err.Error(), state.ToastError, 4*time.Second)
+			return
+		}
+
+		approvalMode := strings.TrimSpace(opts.ApprovalMode)
+		if approvalMode != "" {
+			if aErr := w.client.SetSessionApprovalMode(ctx, created.ID, created.AgentID, approvalMode); aErr == nil {
+				created.SelectedApprovalMode = approvalMode
+			}
+		}
+		if req.Provider != "" && created.SelectedModelProvider == "" {
+			created.SelectedModelProvider = req.Provider
+		}
+		if req.Model != "" && created.SelectedModel == "" {
+			created.SelectedModel = req.Model
+		}
+		if req.Effort != "" && created.SelectedReasoningEffort == "" {
+			created.SelectedReasoningEffort = req.Effort
+		}
+
+		createdKey := api.ScopeKey(created.AgentID, created.ID)
+		w.store.Update(func(st *state.State) {
+			st.Sessions[createdKey] = created
+			st.Messages[createdKey] = nil
+			st.MessagesLoaded[createdKey] = true
+			st.MessagesLoading[createdKey] = false
+			st.ActiveRoute = state.RouteChat
+			st.Noosphere.ChatHomeActive = true
+			st.Noosphere.ActiveView = state.NoosphereTabChat
+			if targetRealmID != "" {
+				st.Noosphere.ActiveRealmID = targetRealmID
+			}
+			if req.Provider != "" {
+				st.Composer.SelectedProvider = req.Provider
+			}
+			if req.Model != "" {
+				st.Composer.SelectedModel = req.Model
+			}
+			if req.Effort != "" {
+				st.Composer.SelectedEffort = req.Effort
+			}
+			if approvalMode != "" {
+				st.Composer.ApprovalMode = approvalMode
+			}
+		})
+
+		titleHint := strings.TrimSpace(created.Title)
+		if titleHint == "" {
+			titleHint = projectName
+		}
+		patch := map[string]any{
+			"steward_session_key":   createdKey,
+			"steward_session_title": titleHint,
+			"bound_agent_id":        created.AgentID,
+		}
+		if targetRealmID != "" {
+			patch["active_realm_id"] = targetRealmID
+			patch["realm_session_realm_id"] = targetRealmID
+		}
+		if updatedCS, uErr := w.client.UpdateConciergeSettings(ctx, patch); uErr == nil {
+			w.store.Update(func(st *state.State) {
+				cp := updatedCS
+				st.Noosphere.Concierge = &cp
+				st.Noosphere.ConciergeBound = updatedCS.BoundMode
+			})
+		}
+
+		w.selectNoosphereHomeSession(created.AgentID, created.ID)
+		w.store.PushToast("已开启新的"+projectName+"对话（旧对话已保留在上方）", state.ToastSuccess, 2800*time.Millisecond)
+		w.Invalidate()
+	}()
+}
+
+// hydrateNoospherePriorHistoryAsync warms up to 2 recent prior sessions in the same Noosphere
+// realm into state.NoosphereState.ArchivedHistory so entering or switching realms keeps
+// prior turns visible in-page above the current session.
+func (w *Workbench) hydrateNoospherePriorHistoryAsync(realmID, activeKey string) {
+	if w == nil || w.store == nil {
+		return
+	}
+	realmID = strings.TrimSpace(realmID)
+	activeKey = strings.TrimSpace(activeKey)
+
+	var (
+		candidates []api.Session
+		agentsByID = make(map[string]api.Agent)
+		existing   = make(map[string]bool)
+		realmWS    string
+		realmSlug  string
+		inMemMsgs  = make(map[string][]api.Message)
+	)
+	w.store.Read(func(st *state.State) {
+		if !st.Noosphere.ChatHomeActive {
+			return
+		}
+		for _, ag := range st.Agents {
+			agentsByID[ag.ID] = ag
+		}
+		for _, seg := range st.Noosphere.ArchivedHistory[realmID] {
+			existing[seg.SessionKey] = true
+		}
+		for _, r := range st.Noosphere.Glance.Realms {
+			if realmID != "" && (r.ID == realmID || strings.EqualFold(r.Slug, realmID)) {
+				realmWS = api.NormalizeWorkspacePath(r.ManagedWorkspace)
+				realmSlug = strings.ToLower(strings.TrimSpace(r.Slug))
+				break
+			}
+		}
+		for k, s := range st.Sessions {
+			if k == activeKey || s.Archived || s.Ephemeral || existing[k] {
+				continue
+			}
+			if !api.IsManagedNoosphereWorkspace(s.Workspace) {
+				continue
+			}
+			if realmID != "" {
+				wsNorm := strings.ToLower(api.NormalizeWorkspacePath(s.Workspace))
+				matched := false
+				if realmWS != "" && (wsNorm == strings.ToLower(realmWS) || strings.HasPrefix(wsNorm, strings.ToLower(realmWS)+"/")) {
+					matched = true
+				}
+				if !matched && realmSlug != "" && strings.Contains(wsNorm, "/noosphere-realms/"+realmSlug) {
+					matched = true
+				}
+				if !matched {
+					continue
+				}
+			}
+			candidates = append(candidates, s)
+			if ms := st.Messages[k]; len(ms) > 0 {
+				inMemMsgs[k] = append([]api.Message(nil), ms...)
+			}
+		}
+	})
+	if len(candidates) == 0 {
+		return
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		ti := firstNonEmptyShellStr(candidates[i].UpdatedAt, candidates[i].CreatedAt)
+		tj := firstNonEmptyShellStr(candidates[j].UpdatedAt, candidates[j].CreatedAt)
+		return ti > tj
+	})
+	if len(candidates) > 2 {
+		candidates = candidates[:2]
+	}
+	// Insert chronological oldest -> newest so prior turns read naturally top-to-bottom.
+	for i := len(candidates) - 1; i >= 0; i-- {
+		s := candidates[i]
+		k := s.Key()
+		if ms := inMemMsgs[k]; len(ms) > 0 {
+			ag := agentsByID[s.AgentID]
+			w.store.ArchiveNoosphereSessionHistory(realmID, state.NoospherePriorSegment{
+				RealmID:    realmID,
+				SessionKey: k,
+				SessionID:  s.ID,
+				AgentID:    s.AgentID,
+				AgentKind:  ag.Kind,
+				AgentName:  ag.Name,
+				Title:      s.Title,
+				UpdatedAt:  firstNonEmptyShellStr(s.UpdatedAt, s.CreatedAt),
+				Messages:   ms,
+			})
+		} else if w.client != nil {
+			go func(sess api.Session, ag api.Agent, rID string) {
+				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+				defer cancel()
+				fetched, _, err := w.client.ListMessages(ctx, sess.ID, sess.AgentID, "", 20)
+				if err != nil || len(fetched) == 0 {
+					return
+				}
+				w.store.ArchiveNoosphereSessionHistory(rID, state.NoospherePriorSegment{
+					RealmID:    rID,
+					SessionKey: sess.Key(),
+					SessionID:  sess.ID,
+					AgentID:    sess.AgentID,
+					AgentKind:  ag.Kind,
+					AgentName:  ag.Name,
+					Title:      sess.Title,
+					UpdatedAt:  firstNonEmptyShellStr(sess.UpdatedAt, sess.CreatedAt),
+					Messages:   fetched,
+				})
+			}(s, agentsByID[s.AgentID], realmID)
+		}
+	}
+}
+
+func firstNonEmptyShellStr(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 // selectNoosphereHomeSession activates a Noosphere realm chat session while preserving ChatHomeActive=true.
@@ -1654,15 +2469,40 @@ func (w *Workbench) selectNoosphereHomeSession(agentID, sessionID string) {
 	if agentID == "" || sessionID == "" {
 		return
 	}
+	w.beginNavBatch()
+	defer w.endNavBatch()
+	key := api.ScopeKey(agentID, sessionID)
 	var preserveHome bool
-	w.store.Read(func(st *state.State) {
+	w.store.Update(func(st *state.State) {
 		preserveHome = st.Noosphere.ChatHomeActive
+		if _, exists := st.Sessions[key]; !exists {
+			title := sessionID
+			if st.Noosphere.Concierge != nil {
+				if st.Noosphere.ActiveRealmID != "" && st.Noosphere.Concierge.RealmSessionTitles != nil {
+					if t := strings.TrimSpace(st.Noosphere.Concierge.RealmSessionTitles[st.Noosphere.ActiveRealmID]); t != "" {
+						title = t
+					}
+				}
+				if title == sessionID && strings.TrimSpace(st.Noosphere.Concierge.StewardSessionTitle) != "" {
+					title = strings.TrimSpace(st.Noosphere.Concierge.StewardSessionTitle)
+				}
+			}
+			st.Sessions[key] = api.Session{
+				ID:      sessionID,
+				AgentID: agentID,
+				Title:   title,
+				Status:  "idle",
+			}
+		}
 	})
 	w.SelectSession(agentID, sessionID)
 	if preserveHome {
+		var realmID string
 		w.store.Update(func(st *state.State) {
 			st.Noosphere.ChatHomeActive = true
+			realmID = st.Noosphere.ActiveRealmID
 		})
+		w.hydrateNoospherePriorHistoryAsync(realmID, key)
 	}
 }
 
@@ -1679,7 +2519,8 @@ func (w *Workbench) SwitchMode(mode string) {
 
 	var realmID string
 	var sessions []api.Session
-	var liveLinks []api.NoosphereLiveSessionLink
+	var realms []api.NoosphereRealm
+	var concierge *api.ConciergeLiveState
 	var alreadyOnFullNooPage bool
 
 	w.store.Update(func(st *state.State) {
@@ -1694,6 +2535,9 @@ func (w *Workbench) SwitchMode(mode string) {
 			st.Noosphere.ActiveView = state.NoosphereTabChat
 		}
 		realmID = st.Noosphere.ActiveRealmID
+		if realmID == "" && st.Noosphere.Concierge != nil {
+			realmID = api.ConciergeActiveRealmID(st.Noosphere.Concierge)
+		}
 		if realmID == "" {
 			realmID = st.Noosphere.Glance.ActiveRealmID
 		}
@@ -1701,8 +2545,16 @@ func (w *Workbench) SwitchMode(mode string) {
 		for _, s := range st.Sessions {
 			sessions = append(sessions, s)
 		}
-		liveLinks = append([]api.NoosphereLiveSessionLink(nil), st.Noosphere.Glance.LiveSessions...)
+		realms = append([]api.NoosphereRealm(nil), st.Noosphere.Glance.Realms...)
+		if len(realms) == 0 && st.Noosphere.Overview != nil {
+			realms = append([]api.NoosphereRealm(nil), st.Noosphere.Overview.Realms...)
+		}
+		if st.Noosphere.Concierge != nil {
+			cp := *st.Noosphere.Concierge
+			concierge = &cp
+		}
 	})
+	w.syncNavHistory()
 
 	if w.glanceBar != nil {
 		w.glanceBar.Refresh()
@@ -1715,23 +2567,38 @@ func (w *Workbench) SwitchMode(mode string) {
 	}
 
 	if w.client != nil {
-		go func(rID string, sessList []api.Session) {
+		go func(rID string, sessList []api.Session, cachedRealms []api.NoosphereRealm, cachedCS *api.ConciergeLiveState) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			found, err := w.client.LookupNoosphereChatSession(ctx, sessList, rID)
+			found, csPtr, ovRealms, err := w.client.LookupNoosphereChatSessionWithState(ctx, sessList, rID)
+			if csPtr != nil {
+				w.store.Update(func(st *state.State) {
+					cp := *csPtr
+					st.Noosphere.Concierge = &cp
+					st.Noosphere.ConciergeBound = csPtr.BoundMode
+				})
+			}
 			if err == nil && found != nil && found.ID != "" && found.AgentID != "" {
 				w.SelectSession(found.AgentID, found.ID)
 				return
 			}
-			if aid, sid, ok := findLocalNoosphereSession(liveLinks, sessList, rID); ok {
-				w.SelectSession(aid, sid)
+			effRealms := ovRealms
+			if len(effRealms) == 0 {
+				effRealms = cachedRealms
 			}
-		}(realmID, sessions)
+			effCS := csPtr
+			if effCS == nil {
+				effCS = cachedCS
+			}
+			if local := api.ResolveNoosphereChatSession(sessList, effRealms, effCS, rID); local != nil {
+				w.SelectSession(local.AgentID, local.ID)
+			}
+		}(realmID, sessions, realms, concierge)
 		return
 	}
 
-	if aid, sid, ok := findLocalNoosphereSession(liveLinks, sessions, realmID); ok {
-		w.SelectSession(aid, sid)
+	if local := api.ResolveNoosphereChatSession(sessions, realms, concierge, realmID); local != nil {
+		w.SelectSession(local.AgentID, local.ID)
 	}
 }
 
@@ -1837,6 +2704,10 @@ func (w *Workbench) RefreshWindow() {
 			if w.settingsPage != nil {
 				w.settingsPage.Refresh()
 			}
+		case state.RoutePluginPage:
+			if w.webHost != nil && w.webHost.Supported() {
+				_ = w.webHost.Reload()
+			}
 		case state.RouteChat:
 			var aid, sid string
 			var nooHome bool
@@ -1888,6 +2759,8 @@ type shellSnapshot struct {
 	ActiveSubTab     string
 	ActivePluginPage state.ActivePluginPage
 	NoosphereMode    bool
+	AvatarOpen       bool
+	AvatarRealmID    string
 	SidebarCollapsed bool
 	SidecarOpen      bool
 	SidecarWidth     float32
@@ -1922,6 +2795,10 @@ func (w *Workbench) snapshot() shellSnapshot {
 		snap.PickerOpen = st.Picker != nil && st.Picker.Open && len(st.Picker.Items) > 0
 		snap.ToastCount = len(state.FilterToastsForWindow(st.Toasts, state.ToastWindowMain))
 	})
+	w.mu.Lock()
+	snap.AvatarOpen = w.avatarOpen
+	snap.AvatarRealmID = w.avatarRealmID
+	w.mu.Unlock()
 	snap.QuickHUDOpen = w.QuickHUDOpen()
 	return snap
 }
@@ -1955,20 +2832,32 @@ func (w *Workbench) View(c *ui.Context) {
 
 	snap := w.snapshot()
 
+	// Normalize any direct store.Navigate calls targeting WebView-routed plugins
+	// (e.g. Studio/IM Bridge/Colab/Web Sentinel) into RoutePluginPage cleanly.
+	if spec, ok := plugins_host.LookupWebViewPluginByRoute(snap.ActiveRoute, snap.ActiveSubTab); ok {
+		w.store.OpenPluginPage(spec.PluginID, spec.PageID, spec.Title, spec.TargetURL)
+		snap = w.snapshot()
+	}
+
 	// Release WebView2 / WASM iframe immediately whenever any store mutation leaves
 	// RoutePluginPage or leaves the Chat layout (where Sidecar Preview/DBX may be mounted).
 	isChat := w.isChatLayout(snap)
 	w.mu.Lock()
 	prevRendered := w.lastRenderedRt
 	prevChat := w.lastRenderedChat
+	prevAvatar := w.lastRenderedAvatar
 	w.lastRenderedRt = snap.ActiveRoute
 	w.lastRenderedChat = isChat
+	w.lastRenderedAvatar = snap.AvatarOpen
 	w.mu.Unlock()
-	if prevRendered == state.RoutePluginPage && snap.ActiveRoute != state.RoutePluginPage {
+	if prevRendered == state.RoutePluginPage && snap.ActiveRoute != state.RoutePluginPage && !snap.AvatarOpen {
 		w.releasePluginWebView()
 	}
+	if prevAvatar && !snap.AvatarOpen && snap.ActiveRoute != state.RoutePluginPage && w.webHost != nil {
+		w.webHost.Release()
+	}
 	if prevChat && !isChat && w.sidecar != nil {
-		if snap.ActiveRoute == state.RoutePluginPage {
+		if snap.ActiveRoute == state.RoutePluginPage || snap.AvatarOpen {
 			w.sidecar.ClearPreviewActive()
 		} else {
 			w.sidecar.ReleasePreview()
@@ -1978,12 +2867,23 @@ func (w *Workbench) View(c *ui.Context) {
 	pal := theme.For(snap.Dark)
 	c.SetTheme(theme.UITheme(snap.Dark))
 
+	// Keep browser-style navigation history synced with any direct route/session state changes
+	// before evaluating Back/Forward mouse side buttons and keyboard shortcuts.
+	w.syncNavHistory()
+
 	// Global window shortcuts (yield automatically when modal Lightbox handles them).
 	w.handleShortcuts(c, snap)
+
+	// Re-check avatar state if handleShortcuts collapsed it on this frame.
+	if snap.AvatarOpen && !w.NoosphereAvatarOpen() {
+		snap.AvatarOpen = false
+	}
 
 	// Main horizontal Braun ET66 M2 workbench shell: optional 34px custom Braun desktop
 	// titlebar (only when a live native desktop window is attached; browser WASM & headless
 	// tests keep full-bleed layout) + NavRail + Active Route Workspace.
+	// When Noosphere Avatar is open (Task #15), it fills 100% of the window below the 34px
+	// titlebar with ZERO NavRail, ZERO Sidebar, and ZERO PluginHost toolbar chrome!
 	w.mu.Lock()
 	win := w.mainWin
 	w.mu.Unlock()
@@ -2010,37 +2910,47 @@ func (w *Workbench) View(c *ui.Context) {
 						win.Close()
 					},
 				})
-				ui.Row(c).
-					Key("workbench-root").
-					Grow(1).
-					MinHeight(0).
-					FillWidth().
-					Background(pal.CanvasBg).
-					Children(func() {
-						// 1. Far-left 56px Braun NavRail (persistent across all routes)
-						w.navRail.View(c)
+				if snap.AvatarOpen {
+					w.renderFullscreenAvatar(c, pal, snap, true)
+				} else {
+					ui.Row(c).
+						Key("workbench-root").
+						Grow(1).
+						MinHeight(0).
+						FillWidth().
+						Background(pal.CanvasBg).
+						Children(func() {
+							// 1. Far-left 56px Braun NavRail (persistent across all routes)
+							w.navRail.View(c)
 
-						// 2. Active Route Workspace
-						w.renderActiveRoute(c, pal, snap)
-					})
+							// 2. Active Route Workspace
+							w.renderActiveRoute(c, pal, snap)
+						})
+				}
 			})
 	} else {
-		ui.Row(c).
-			Key("workbench-root").
-			Fill().
-			Background(pal.CanvasBg).
-			Children(func() {
-				// 1. Far-left 56px Braun NavRail (persistent across all routes)
-				w.navRail.View(c)
+		if snap.AvatarOpen {
+			w.renderFullscreenAvatar(c, pal, snap, false)
+		} else {
+			ui.Row(c).
+				Key("workbench-root").
+				Fill().
+				Background(pal.CanvasBg).
+				Children(func() {
+					// 1. Far-left 56px Braun NavRail (persistent across all routes)
+					w.navRail.View(c)
 
-				// 2. Active Route Workspace
-				w.renderActiveRoute(c, pal, snap)
-			})
+					// 2. Active Route Workspace
+					w.renderActiveRoute(c, pal, snap)
+				})
+		}
 	}
 
 	// Floating Overlay Stack (strict z-order, zero layout shift):
-	// 0. Top-center Floating Attention Island (1:1 AttentionIsland.tsx for running/waiting/unread background sessions)
-	w.renderAttentionIsland(c, pal, snap)
+	// 0. Top-center Floating Attention Island (suppressed during fullscreen Avatar immersion)
+	if !snap.AvatarOpen {
+		w.renderAttentionIsland(c, pal, snap)
+	}
 	// 1. Braun LCD Performance HUD badge
 	if snap.PerfHUDVisible {
 		w.renderPerfHUD(c, pal, snap)
@@ -2049,18 +2959,155 @@ func (w *Workbench) View(c *ui.Context) {
 	if w.capsule != nil {
 		w.capsule.ViewOverlay(c, pal)
 	}
-	// 3. Chat Popovers (when on chat/noosphere-chat) + Main Window Toasts
-	if w.isChatLayout(snap) {
+	// 3. Chat Popovers (when on chat/noosphere-chat; main-window toasts route via Attention Island)
+	if !snap.AvatarOpen && w.isChatLayout(snap) {
 		w.chatView.RenderOverlays(c)
-	} else if snap.ToastCount > 0 {
-		w.renderWindowToasts(c, pal, state.ToastWindowMain)
 	}
 	// 4. Quick Command HUD Spotlight Overlay (Alt+Space)
 	if w.hud != nil && snap.QuickHUDOpen {
 		w.hud.ViewOverlay(c, pal)
 	}
-	// 5. Full-viewport Lightbox modal (topmost)
+	// 5. Global Share Inbox Routing Modal (Windows ShareTarget / WeChat / iOS forwards)
+	if w.shareModal != nil {
+		w.shareModal.View(c, pal, false)
+	}
+	// 6. Full-viewport Lightbox modal (topmost)
 	w.lightbox.View(c)
+}
+
+func (w *Workbench) renderFullscreenAvatar(c *ui.Context, pal theme.Palette, snap shellSnapshot, underTitlebar bool) {
+	avatarURL := w.resolveNoosphereAvatarURL(snap.AvatarRealmID, snap.Dark)
+	cosmicBg := ui.RGB(2, 8, 20)
+
+	host := ui.Column(c.Key("noosphere-avatar-fullscreen")).
+		Background(cosmicBg).
+		Role(ui.RoleRegion).
+		Label("识海化身全屏视图")
+	if underTitlebar {
+		host.Grow(1).MinHeight(0).FillWidth()
+	} else {
+		host.Fill()
+	}
+
+	host.Children(func() {
+		if w.webHost != nil && w.webHost.Supported() {
+			ui.Box(c.Key("noosphere-avatar-webview-host")).
+				Grow(1).
+				FillWidth().
+				MinHeight(0).
+				Background(cosmicBg).
+				Children(func() {
+					w.webHost.Render(c, avatarURL, "#020814")
+				})
+			return
+		}
+
+		// Headless / no-webview fallback preview: full-bleed cosmic holographic canvas
+		// with self-collapse button invoking WebHost.TriggerCloseRequest() so the exact
+		// JS->Go collapse pipeline is exercised cleanly in headless tests & previews.
+		ui.Row(c).
+			FillWidth().
+			Padding(16, 20).
+			AlignItems(ui.Center).
+			Children(func() {
+				collapseBtn := ui.ButtonBase(c.Key("avatar-self-collapse-btn")).
+					Height(34).
+					Padding(0, 14).
+					Gap(6).
+					Radius(99).
+					Background(ui.RGBA(255, 255, 255, 0.08)).
+					Border(1, ui.RGBA(255, 255, 255, 0.16)).
+					AlignItems(ui.Center).
+					Cursor(ui.CursorPointer).
+					Label("收起化身").
+					Tooltip("收起全屏识海化身并返回识海会话 (Esc)")
+				if collapseBtn.Hovered() {
+					collapseBtn.Background(ui.RGBA(255, 255, 255, 0.16))
+				}
+				collapseBtn.Children(func() {
+					if ic := theme.Icon("x"); ic != nil {
+						ui.Icon(c, ic).FontSize(14).TextColor(ui.RGB(236, 244, 255))
+					}
+					ui.Text(c, "收起化身").FontSize(12.5).FontWeight(650).TextColor(ui.RGB(236, 244, 255)).SingleLine()
+				})
+				if collapseBtn.Clicked() {
+					if w.webHost != nil {
+						w.webHost.TriggerCloseRequest()
+					} else {
+						w.CloseNoosphereAvatar()
+					}
+				}
+
+				ui.Spacer(c)
+
+				fullNooBtn := ui.ButtonBase(c.Key("avatar-open-noosphere-btn")).
+					Height(34).
+					Padding(0, 14).
+					Gap(6).
+					Radius(99).
+					Background(ui.RGBA(124, 92, 255, 0.18)).
+					Border(1, ui.RGBA(124, 92, 255, 0.45)).
+					AlignItems(ui.Center).
+					Cursor(ui.CursorPointer).
+					Label("打开完整识海")
+				fullNooBtn.Children(func() {
+					ui.Text(c, "完整识海").FontSize(12.5).FontWeight(600).TextColor(ui.RGB(220, 214, 255)).SingleLine()
+				})
+				if fullNooBtn.Clicked() {
+					w.handleAvatarOpenNoosphere("/mobile/noosphere")
+				}
+			})
+
+		ui.Column(c).
+			Grow(1).
+			FillWidth().
+			Center().
+			Gap(16).
+			Children(func() {
+				// Luminous holographic concentric orb
+				ui.Box(c).
+					Size(176, 176).
+					Radius(88).
+					Background(ui.RGBA(88, 128, 255, 0.12)).
+					Border(1.5, ui.RGBA(124, 168, 255, 0.42)).
+					Center().
+					Children(func() {
+						ui.Box(c).
+							Size(116, 116).
+							Radius(58).
+							Background(ui.RGBA(124, 92, 255, 0.24)).
+							Border(1.5, ui.RGBA(164, 142, 255, 0.65)).
+							Center().
+							Children(func() {
+								ui.Box(c).
+									Size(52, 52).
+									Radius(26).
+									Background(ui.RGBA(110, 231, 255, 0.78))
+							})
+					})
+				ui.Text(c, "识海化身 · 全屏语音沉浸模式").
+					FontSize(18).
+					FontWeight(700).
+					TextColor(ui.RGB(240, 246, 255)).
+					SingleLine()
+				ui.Text(c, "无侧栏 · 无导航轨 · 支持化身自主收起或按 Esc 退回识海会话").
+					FontSize(12.5).
+					TextColor(ui.RGBA(205, 220, 248, 0.75)).
+					SingleLine()
+				ui.Box(c).
+					Padding(5, 12).
+					Radius(99).
+					Background(ui.RGBA(255, 255, 255, 0.06)).
+					Border(1, ui.RGBA(255, 255, 255, 0.12)).
+					Children(func() {
+						ui.Text(c, bridge.RedactURLForDisplay(avatarURL)).
+							Font("monospace").
+							FontSize(11).
+							TextColor(ui.RGBA(168, 206, 255, 0.85)).
+							SingleLine()
+					})
+			})
+	})
 }
 
 func (w *Workbench) renderActiveRoute(c *ui.Context, pal theme.Palette, snap shellSnapshot) {
@@ -2193,6 +3240,15 @@ func (w *Workbench) renderChatWorkspace(c *ui.Context, pal theme.Palette, showGl
 
 func viewerSpecFromActivePluginPage(pg state.ActivePluginPage) plugins_host.ViewerSpec {
 	pid := strings.TrimSpace(pg.PluginID)
+	if spec, ok := plugins_host.LookupWebViewPluginPage(pid); ok {
+		if t := strings.TrimSpace(pg.Title); t != "" {
+			spec.Title = t
+		}
+		if u := strings.TrimSpace(pg.URL); u != "" {
+			spec.TargetURL = u
+		}
+		return spec
+	}
 	for _, ov := range plugins_host.OfficialHeavyViewers() {
 		if pid != "" && ov.PluginID == pid {
 			spec := ov
@@ -2226,8 +3282,21 @@ func viewerSpecFromActivePluginPage(pg state.ActivePluginPage) plugins_host.View
 }
 
 func (w *Workbench) handleShortcuts(c *ui.Context, snap shellSnapshot) {
-	// Lightbox modal handles Esc / Left / Right / + / - / 0 natively via OverlayShortcut.
-	if snap.LightboxOpen {
+	// Lightbox & ShareInbox modals handle Escape and input keys exclusively.
+	if snap.LightboxOpen || (w.shareModal != nil && w.shareModal.IsOpen()) {
+		return
+	}
+
+	// While Fullscreen Noosphere Avatar is open, Esc or Mouse Back immediately collapses it.
+	if snap.AvatarOpen {
+		if c.Shortcut(0, ui.KeyEscape) && !c.ShortcutRepeated() {
+			w.CloseNoosphereAvatar()
+			return
+		}
+		if navBack, _ := navShortcutTriggered(c); navBack {
+			w.CloseNoosphereAvatar()
+			return
+		}
 		return
 	}
 
@@ -2239,6 +3308,16 @@ func (w *Workbench) handleShortcuts(c *ui.Context, snap shellSnapshot) {
 
 	// While Quick HUD is open, let Quick HUD handle Up/Down/Enter/Esc exclusively.
 	if snap.QuickHUDOpen {
+		return
+	}
+
+	// Mouse Back / Forward side buttons (ui.KeyBack / ui.KeyForward) and browser
+	// keyboard equivalents (Alt+Left / Alt+Right on Windows/Linux, Cmd+[ / Cmd+] on macOS).
+	if navBack, navForward := navShortcutTriggered(c); navBack {
+		w.GoBack()
+		return
+	} else if navForward {
+		w.GoForward()
 		return
 	}
 
@@ -2573,32 +3652,6 @@ func resolveProjectIDLocked(st *state.State, sess api.Session) string {
 		}
 	}
 	return strings.TrimSpace(sess.Workspace)
-}
-
-func findLocalNoosphereSession(links []api.NoosphereLiveSessionLink, sessions []api.Session, realmID string) (agentID, sessionID string, ok bool) {
-	for _, l := range links {
-		if realmID != "" && l.RealmID != "" && l.RealmID != realmID {
-			continue
-		}
-		if l.AgentID != "" && l.SessionID != "" {
-			return l.AgentID, l.SessionID, true
-		}
-	}
-	for _, l := range links {
-		if l.AgentID != "" && l.SessionID != "" {
-			return l.AgentID, l.SessionID, true
-		}
-	}
-	for _, s := range sessions {
-		if s.Archived {
-			continue
-		}
-		ws := strings.ToLower(strings.ReplaceAll(s.Workspace, `\`, "/"))
-		if strings.Contains(ws, "noosphere-realms") {
-			return s.AgentID, s.ID, true
-		}
-	}
-	return "", "", false
 }
 
 func normalizeOfficeWorkspacePath(raw string) string {

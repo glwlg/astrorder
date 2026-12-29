@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
+	"astrorder.dev/mygo/internal/state"
 	"astrorder.dev/mygo/internal/theme"
 )
 
@@ -204,19 +207,72 @@ func downsamplePeaks(peaks []audio.Peak, maxBins int) []audio.Peak {
 	return out
 }
 
+func shouldRetryWithWAVTranscode(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, audio.ErrFormat) {
+		return true
+	}
+	lower := strings.ToLower(strings.TrimSpace(err.Error()))
+	return strings.Contains(lower, "unknown codec") ||
+		strings.Contains(lower, "no codec registered") ||
+		strings.Contains(lower, "other than pcm or float") ||
+		strings.Contains(lower, "unsupported") ||
+		strings.Contains(lower, "unknown format") ||
+		strings.Contains(lower, "mp4:")
+}
+
+// buildWAVTranscodeURL appends format=wav to Astrorder backend audio attachment or
+// meeting audio URLs so non-WAV formats (MP3/AAC/M4A/OGG/Opus/FLAC/WebM) can be
+// seamlessly transcoded server-side via ffmpeg when native pure-Go decoding fails.
+func buildWAVTranscodeURL(rawURL string) (string, bool) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return "", false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", false
+	}
+	cleanPath := u.Path
+	isAttachmentAudio := strings.HasPrefix(cleanPath, "/api/v1/attachments/") && len(cleanPath) > len("/api/v1/attachments/")
+	isMeetingAudio := strings.HasPrefix(cleanPath, "/api/v1/meetings/") && strings.HasSuffix(cleanPath, "/audio")
+	if !isAttachmentAudio && !isMeetingAudio {
+		return "", false
+	}
+	q := u.Query()
+	if strings.EqualFold(strings.TrimSpace(q.Get("format")), "wav") {
+		return "", false
+	}
+	q.Set("format", "wav")
+	u.RawQuery = q.Encode()
+	return u.String(), true
+}
+
 func friendlyAudioError(formatLabel string, err error) string {
 	if err == nil {
 		return ""
 	}
+	msg := strings.TrimSpace(err.Error())
+	lower := strings.ToLower(msg)
+	if strings.Contains(lower, "ffmpeg") {
+		if formatLabel != "" {
+			return fmt.Sprintf("服务端未启用 ffmpeg，暂无法自动转码 %s 音频，可点击外部播放", formatLabel)
+		}
+		return "服务端未启用 ffmpeg，暂无法自动转码该音频格式，可点击外部播放"
+	}
 	if errors.Is(err, audio.ErrFormat) {
 		if formatLabel != "" {
-			return fmt.Sprintf("当前构建暂未内置 %s 音频解码器（原生支持 WAV / MP4-ALAC），可点击外部打开播放", formatLabel)
+			return fmt.Sprintf("未能内置解码或自动转码 %s 音频（原生支持 WAV / MP4-ALAC，其余格式需服务端 ffmpeg），可点击外部播放", formatLabel)
 		}
-		return "音频格式暂不支持内置解码，可点击外部打开播放"
+		return "音频格式未能内置解码或自动转码，可点击外部播放"
 	}
-	msg := strings.TrimSpace(err.Error())
-	if strings.Contains(strings.ToLower(msg), "unknown codec") || strings.Contains(strings.ToLower(msg), "unsupported") {
-		return fmt.Sprintf("该 %s 编码暂不支持内置解码，可点击外部打开播放", formatLabel)
+	if strings.Contains(lower, "unknown codec") || strings.Contains(lower, "unsupported") {
+		if formatLabel != "" {
+			return fmt.Sprintf("该 %s 编码未能内置解码或自动转码，可点击外部播放", formatLabel)
+		}
+		return "该音频编码未能内置解码或自动转码，可点击外部播放"
 	}
 	return "音频加载失败：" + msg
 }
@@ -301,15 +357,39 @@ func (w *waveformPlayer) loadFromAttachment(client *api.Client, att api.MeetingA
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
 		raw, err := client.FetchMeetingAudio(ctx, att.URL)
+		cancel()
 		if err != nil {
 			w.applyDecoded(seq, fmtLabel, decodedAudioResult{err: err}, onChange)
 			return
 		}
 		res := decodeAudioAndPeaks(raw, speed, preserve)
+		if res.err != nil && shouldRetryWithWAVTranscode(res.err) {
+			if transcodeURL, ok := buildWAVTranscodeURL(att.URL); ok && w.isLoadSeqCurrent(seq) {
+				tCtx, tCancel := context.WithTimeout(context.Background(), 60*time.Second)
+				wavRaw, tErr := client.FetchMeetingAudio(tCtx, transcodeURL)
+				tCancel()
+				if tErr == nil {
+					wavRes := decodeAudioAndPeaks(wavRaw, speed, preserve)
+					if wavRes.err == nil {
+						if fmtLabel != "" && !strings.EqualFold(fmtLabel, "WAV") {
+							wavRes.formatName = fmtLabel + " · WAV"
+						}
+						res = wavRes
+					}
+				} else if strings.Contains(strings.ToLower(tErr.Error()), "ffmpeg") {
+					res.err = tErr
+				}
+			}
+		}
 		w.applyDecoded(seq, fmtLabel, res, onChange)
 	}()
+}
+
+func (w *waveformPlayer) isLoadSeqCurrent(seq uint64) bool {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.loadSeq == seq
 }
 
 func (w *waveformPlayer) applyDecoded(seq uint64, fmtLabel string, res decodedAudioResult, onChange func()) {
@@ -377,6 +457,15 @@ func (w *waveformPlayer) setSpeed(speed float64) {
 	if pl != nil {
 		pl.SetPreservesPitch(true).SetSpeed(speed)
 	}
+}
+
+func (w *waveformPlayer) seekDelta(deltaSec int) {
+	cur := w.snapshot()
+	nextSec := int(cur.Position/time.Second) + deltaSec
+	if nextSec < 0 {
+		nextSec = 0
+	}
+	w.seekSeconds(nextSec)
 }
 
 func (w *waveformPlayer) seekFraction(frac float64) {
@@ -490,16 +579,76 @@ func (p *Page) syncMeetingAudio(rec *api.MeetingRecord) {
 	p.player.loadFromAttachment(p.client, att, rec.DurationSeconds, p.invalidate)
 }
 
+func (p *Page) downloadAudioAttachmentAsync(att api.MeetingAttachment, svc ui.Services) {
+	if p.client == nil || strings.TrimSpace(att.URL) == "" {
+		return
+	}
+	saveFn := p.saveFileFn
+	if saveFn == nil {
+		saveFn = defaultSaveFile
+	}
+	resolved := p.client.MeetingAudioURL(att.URL)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		raw, err := p.client.FetchMeetingAudio(ctx, att.URL)
+		if err != nil {
+			p.openExternal(resolved, svc)
+			return
+		}
+		name := strings.TrimSpace(att.Name)
+		if name == "" {
+			name = "meeting-audio.wav"
+		}
+		ext := strings.TrimPrefix(path.Ext(name), ".")
+		saved, _, saveErr := saveFn("保存会议录音文件", name, ext, raw)
+		if saveErr != nil {
+			p.pushToast("保存音频失败："+saveErr.Error(), state.ToastError)
+			return
+		}
+		if saved {
+			p.pushToast("已保存录音文件："+name, state.ToastSuccess)
+			return
+		}
+		// Fallback when headless or WASM
+		p.openExternal(resolved, svc)
+	}()
+}
+
 func (p *Page) renderWaveformPlayer(c *ui.Context, pal theme.Palette, rec *api.MeetingRecord) {
 	p.syncMeetingAudio(rec)
 	ws := p.player.snapshot()
 	if ws.Playing {
 		c.After(120 * time.Millisecond)
+		// Highlight transcript segment matching active playhead position
+		if rec != nil && len(rec.Segments) > 0 {
+			posSec := int(ws.Position / time.Second)
+			var activeSegID string
+			for _, seg := range rec.Segments {
+				if seg.Seconds <= posSec {
+					activeSegID = seg.ID
+				} else {
+					break
+				}
+			}
+			if activeSegID != "" {
+				p.highlightedSegmentID = activeSegID
+			}
+		}
 	}
 
 	var audioAtts []api.MeetingAttachment
+	var activeAtt *api.MeetingAttachment
 	if rec != nil {
 		audioAtts = audioAttachmentsOf(*rec)
+		if len(audioAtts) > 0 {
+			idx := p.selectedAudioIdx
+			if idx < 0 || idx >= len(audioAtts) {
+				idx = 0
+			}
+			a := audioAtts[idx]
+			activeAtt = &a
+		}
 	}
 
 	ui.Column(c.Key("meetings-waveform-deck")).
@@ -511,8 +660,8 @@ func (p *Page) renderWaveformPlayer(c *ui.Context, pal theme.Palette, rec *api.M
 		Border(1, pal.Border).
 		Shrink(0).
 		Children(func() {
-			// Header: track title, format pill, pitch-preserve indicator, speed buttons
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+			// Header: track title, format pill, pitch-preserve indicator, speed buttons, download & re-transcribe
+			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Grow(1).MinWidth(140).Children(func() {
 					if svg := theme.Icon("mic"); svg != nil {
 						ui.Icon(c, svg).FontSize(13).TextColor(pal.Orange).Shrink(0)
@@ -555,8 +704,8 @@ func (p *Page) renderWaveformPlayer(c *ui.Context, pal theme.Palette, rec *api.M
 					})
 				}
 
-				// Pitch-preserved speed controls: 1.0x / 1.25x / 1.5x / 2.0x
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+				// Pitch-preserved speed controls: 0.75x / 1.0x / 1.25x / 1.5x / 2.0x
+				ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(0).Children(func() {
 					for _, spd := range playbackSpeeds {
 						spd := spd
 						lbl := formatSpeedLabel(spd)
@@ -568,8 +717,24 @@ func (p *Page) renderWaveformPlayer(c *ui.Context, pal theme.Palette, rec *api.M
 					}
 				})
 
+				if activeAtt != nil && rec != nil {
+					reBtn := smallGhostButton(c, pal, "waveform-retranscribe", "refresh", "重新转写").
+						Height(26).
+						Padding(0, 8).
+						Tooltip("使用本地引擎重新对当前录音附件执行分段与声纹转写")
+					if reBtn.Clicked() {
+						p.retranscribeAttachmentAsync(*rec, *activeAtt)
+					}
+					dlBtn := smallGhostButton(c, pal, "waveform-download", "download", "下载音频").
+						Height(26).
+						Padding(0, 8)
+					if dlBtn.Clicked() {
+						p.downloadAudioAttachmentAsync(*activeAtt, c.Services())
+					}
+				}
+
 				if ws.SourceURL != "" {
-					extBtn := smallGhostButton(c, pal, "waveform-open-ext", "external-link", "外部播放")
+					extBtn := smallGhostButton(c, pal, "waveform-open-ext", "external-link", "外部播放").Height(26).Padding(0, 8)
 					if extBtn.Clicked() {
 						p.openExternal(ws.SourceURL, c.Services())
 					}
@@ -577,7 +742,16 @@ func (p *Page) renderWaveformPlayer(c *ui.Context, pal theme.Palette, rec *api.M
 			})
 
 			// Main controls + interactive waveform canvas
-			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				// Quick -15s skip button
+				backBtn := smallGhostButton(c, pal, "meetings-waveform-back15", "", "-15s").
+					Height(36).
+					Padding(0, 8).
+					Tooltip("后退 15 秒")
+				if backBtn.Clicked() {
+					p.player.seekDelta(-15)
+				}
+
 				// Play / Pause button
 				playLabel := "播放"
 				if ws.Playing {
@@ -614,6 +788,15 @@ func (p *Page) renderWaveformPlayer(c *ui.Context, pal theme.Palette, rec *api.M
 				})
 				if canPlay && playBtn.Clicked() {
 					p.player.togglePlay()
+				}
+
+				// Quick +15s skip button
+				fwdBtn := smallGhostButton(c, pal, "meetings-waveform-fwd15", "", "+15s").
+					Height(36).
+					Padding(0, 8).
+					Tooltip("快进 15 秒")
+				if fwdBtn.Clicked() {
+					p.player.seekDelta(15)
 				}
 
 				// Braun LCD time readout

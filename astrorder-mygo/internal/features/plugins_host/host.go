@@ -72,11 +72,18 @@ func (h *Host) Release() {
 	h.mu.Unlock()
 }
 
-// ResolveTargetURL resolves relative backend routes (/ext-page/...,
-// /sidecar-preview/..., /api/v1/...) through client.ResolveURL and attaches the
-// Astrorder session token ONLY when the target points to the configured backend
-// origin (never leaking tokens to third-party origins).
+// ResolveTargetURL resolves relative backend routes (/im-bridge?embed=1,
+// /studio?embed=1, /web-sentinel?embed=1, /colab-compute?embed=1,
+// /noosphere/voice?embed=1, /ext-page/..., /sidecar-preview/..., /api/v1/...)
+// through client.ResolveURL, synchronizes embed=1&theme=dark|light for backend
+// SPA plugin pages, and attaches the Astrorder session token ONLY when the
+// target points to the configured backend origin (never leaking tokens to
+// third-party origins).
 func (h *Host) ResolveTargetURL(spec ViewerSpec) string {
+	return h.resolveTargetURL(spec, h.storeDark())
+}
+
+func (h *Host) resolveTargetURL(spec ViewerSpec, dark bool) string {
 	raw := strings.TrimSpace(spec.TargetURL)
 	if raw == "" && strings.TrimSpace(spec.PluginID) != "" {
 		pageID := strings.TrimSpace(spec.PageID)
@@ -96,13 +103,29 @@ func (h *Host) ResolveTargetURL(spec ViewerSpec) string {
 		resolved = h.client.ResolveURL(raw)
 	}
 
-	if token != "" && isBackendOrigin(resolved, baseURL) {
-		if h != nil && h.web != nil && baseURL != "" {
-			h.web.SetAuthCookie(baseURL, token)
+	if isBackendOrigin(resolved, baseURL) {
+		if shouldAppendEmbedThemeParams(spec, resolved) {
+			resolved = ensureEmbedAndThemeQuery(resolved, dark)
 		}
-		resolved = appendQueryTokenIfMissing(resolved, token)
+		if token != "" {
+			if h != nil && h.web != nil && baseURL != "" {
+				h.web.SetAuthCookie(baseURL, token)
+			}
+			resolved = appendQueryTokenIfMissing(resolved, token)
+		}
 	}
 	return resolved
+}
+
+func (h *Host) storeDark() bool {
+	if h == nil || h.store == nil {
+		return false
+	}
+	var dark bool
+	h.store.Read(func(st *state.State) {
+		dark = st.Dark
+	})
+	return dark
 }
 
 // View renders the Braun ET66 plugin/document viewer shell:
@@ -123,9 +146,13 @@ func (h *Host) View(c *ui.Context, spec ViewerSpec, onClose func()) {
 
 	title := effectiveTitle(spec)
 	subtitle := effectiveSubtitle(spec)
-	iconName := KindIconName(spec.Kind)
+	iconName := strings.TrimSpace(spec.IconName)
+	if iconName == "" {
+		iconName = KindIconName(spec.Kind)
+	}
 	localPath := strings.TrimSpace(spec.LocalPath)
-	resolvedURL := h.ResolveTargetURL(spec)
+	resolvedURL := h.resolveTargetURL(spec, dark)
+	externalURL := stripEmbedQuery(resolvedURL)
 	embedded := h.web != nil && h.web.Supported()
 
 	h.mu.Lock()
@@ -147,7 +174,7 @@ func (h *Host) View(c *ui.Context, spec ViewerSpec, onClose func()) {
 		Background(pal.CanvasBg).
 		Children(func() {
 			// --- Top Braun ET66 Toolbar ---
-			h.renderToolbar(c, pal, svc, spec, title, subtitle, iconName, resolvedURL, localPath, embedded, manuallyReleased, compact, onClose)
+			h.renderToolbar(c, pal, svc, spec, title, subtitle, iconName, resolvedURL, externalURL, localPath, embedded, manuallyReleased, compact, onClose)
 
 			// --- Main Viewport ---
 			ui.Column(c).
@@ -177,7 +204,7 @@ func (h *Host) View(c *ui.Context, spec ViewerSpec, onClose func()) {
 					bridge.RenderFallbackCard(c, bridge.FallbackOptions{
 						Title:      title,
 						Subtitle:   fbSubtitle,
-						URL:        resolvedURL,
+						URL:        externalURL,
 						LocalPath:  localPath,
 						ModeBadge:  modeBadge,
 						IconName:   iconName,
@@ -196,7 +223,7 @@ func (h *Host) renderToolbar(
 	pal theme.Palette,
 	svc ui.Services,
 	spec ViewerSpec,
-	title, subtitle, iconName, resolvedURL, localPath string,
+	title, subtitle, iconName, resolvedURL, externalURL, localPath string,
 	embedded, manuallyReleased, compact bool,
 	onClose func(),
 ) {
@@ -337,10 +364,10 @@ func (h *Host) renderToolbar(
 					}
 
 					// 浏览器打开
-					browserDisabled := resolvedURL == ""
+					browserDisabled := externalURL == ""
 					browserBtn := toolbarKeycap(c, pal, "external-link", "浏览器打开", "在系统浏览器中打开", compact, browserDisabled)
 					if !browserDisabled && browserBtn.Clicked() {
-						h.openExternal(resolvedURL, svc)
+						h.openExternal(externalURL, svc)
 					}
 
 					// 默认应用打开 (only when LocalPath != "")
@@ -539,6 +566,9 @@ func fallbackExplanation(spec ViewerSpec, embedded, manuallyReleased bool) strin
 	if spec.Kind == KindDBX {
 		return "DBX 数据库工作台通过 Astrorder 同源代理 (/api/v1/plugins/dbx/) 提供完整 SQL 编辑器与数据表管理。当前模式未挂载内嵌 WebView，可点击下方按钮在浏览器中直接打开。"
 	}
+	if spec.Kind == KindWebPlugin {
+		return "该低频插件页按需挂载原版 Web 插件界面，切回会话后自动释放 WebView2 内存。当前环境未启用内嵌 WebView，可直接点击下方「在浏览器中打开」访问完整页面。"
+	}
 	if strings.TrimSpace(spec.LocalPath) != "" {
 		return kindLabel + " 属于重型交互视图，当前模式保持零内嵌浏览器内核开销。你可以直接点击下方按钮在系统浏览器中完整预览，或用本机默认应用打开编辑。"
 	}
@@ -600,6 +630,59 @@ func appendQueryTokenIfMissing(rawURL, token string) string {
 		return rawURL
 	}
 	q.Set("token", token)
+	parsed.RawQuery = q.Encode()
+	return parsed.String()
+}
+
+func shouldAppendEmbedThemeParams(spec ViewerSpec, resolvedURL string) bool {
+	parsed, err := url.Parse(resolvedURL)
+	if err != nil {
+		return false
+	}
+	p := parsed.Path
+	if strings.HasPrefix(p, "/api/") || p == "/api" || strings.HasPrefix(p, "/sidecar-preview") {
+		return false
+	}
+	switch spec.Kind {
+	case KindWebPlugin, KindExtPage, KindDrawIO, KindExcalidraw, KindThree:
+		return true
+	}
+	q := parsed.Query()
+	return q.Get("embed") == "1" || strings.EqualFold(q.Get("embed"), "true")
+}
+
+func ensureEmbedAndThemeQuery(rawURL string, dark bool) string {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return rawURL
+	}
+	q := parsed.Query()
+	if !q.Has("embed") {
+		q.Set("embed", "1")
+	}
+	if dark {
+		q.Set("theme", "dark")
+	} else {
+		q.Set("theme", "light")
+	}
+	parsed.RawQuery = q.Encode()
+	return parsed.String()
+}
+
+func stripEmbedQuery(rawURL string) string {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return ""
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return rawURL
+	}
+	q := parsed.Query()
+	if !q.Has("embed") {
+		return rawURL
+	}
+	q.Del("embed")
 	parsed.RawQuery = q.Encode()
 	return parsed.String()
 }

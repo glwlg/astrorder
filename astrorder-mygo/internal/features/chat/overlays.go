@@ -1046,7 +1046,11 @@ func (v *View) renderApprovalModeOverlay(c *ui.Context, p theme.Palette, snap vi
 }
 
 // renderToastOverlay draws Main-window store.Toasts on ui.Overlay floating at top-right (zero layout shift!).
+// Suppressed when hosted inside Workbench so main-window toasts pop exclusively from the Dynamic Island.
 func (v *View) renderToastOverlay(c *ui.Context, p theme.Palette, snap viewSnapshot) {
+	if v.suppressMainToasts {
+		return
+	}
 	now := c.Now()
 	toasts := state.FilterToastsForWindow(snap.Toasts, state.ToastWindowMain)
 	if len(toasts) == 0 {

@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"path"
 	"strings"
+
+	"astrorder.dev/mygo/internal/state"
 )
 
 // Canonical heavy viewer & plugin page kinds.
@@ -25,20 +27,22 @@ const (
 	KindBrowserMirror = "browser-mirror"
 	KindDBX           = "dbx"
 	KindExtPage       = "ext-page"
+	KindWebPlugin     = "web-plugin"
 )
 
 // ViewerSpec describes a heavy Web viewer or dynamic ESM extension page mounted
 // by Host.View.
 type ViewerSpec struct {
-	Kind      string
-	Title     string
-	Subtitle  string
-	TargetURL string
-	LocalPath string
+	Kind             string
+	Title            string
+	Subtitle         string
+	TargetURL        string
+	LocalPath        string
 	PluginID         string
 	PageID           string
-	Compact          bool // forces sleek 34px Sidecar/narrow toolbar regardless of outer window width
-	HideCloseButtons bool // hides redundant 释放视图/关闭 buttons when hosted inside a closable Sidecar tab
+	IconName         string // optional theme icon key override (falls back to KindIconName(Kind))
+	Compact          bool   // forces sleek 34px Sidecar/narrow toolbar regardless of outer window width
+	HideCloseButtons bool   // hides redundant 释放视图/关闭 buttons when hosted inside a closable Sidecar tab
 }
 
 // IsHeavyWebFile classifies workspace file paths that benefit from heavy Web
@@ -127,6 +131,106 @@ func OfficialHeavyViewers() []ViewerSpec {
 	out := make([]ViewerSpec, len(officialHeavyViewers))
 	copy(out, officialHeavyViewers)
 	return out
+}
+
+// officialWebViewPluginPages lists the 5 low-frequency official plugin pages
+// hosted on-demand via bridge.WebHost (?embed=1&theme=...) so they render the
+// 100%-complete original React/ESM UI with zero duplicate chrome and zero idle
+// WebView2 RAM when returning to Chat.
+var officialWebViewPluginPages = []ViewerSpec{
+	{
+		Kind:      KindWebPlugin,
+		Title:     "消息通道",
+		Subtitle:  "微信 iLink / 钉钉 / Telegram 消息通道与路由",
+		TargetURL: "/im-bridge?embed=1",
+		PluginID:  "im-bridge",
+		PageID:    "imBridge",
+		IconName:  "wifi",
+	},
+	{
+		Kind:      KindWebPlugin,
+		Title:     "工位大厅",
+		Subtitle:  "全景 2.5D Live2D 工位实景与协作舞台",
+		TargetURL: "/studio?embed=1",
+		PluginID:  "workspace-collab-stage",
+		PageID:    "studio",
+		IconName:  "sparkles",
+	},
+	{
+		Kind:      KindWebPlugin,
+		Title:     "网页哨兵",
+		Subtitle:  "浏览器插件配对、网页元素监测与 OA 待审批追踪",
+		TargetURL: "/web-sentinel?embed=1",
+		PluginID:  "web-sentinel",
+		PageID:    "webSentinel",
+		IconName:  "eye",
+	},
+	{
+		Kind:      KindWebPlugin,
+		Title:     "Colab 算力台",
+		Subtitle:  "Google Colab GPU 算力池、抢卡队列与托管执行",
+		TargetURL: "/colab-compute?embed=1",
+		PluginID:  "colab-compute",
+		PageID:    "colabCompute",
+		IconName:  "lightning",
+	},
+	{
+		Kind:      KindWebPlugin,
+		Title:     "识海化身",
+		Subtitle:  "全息语音交互球、双全工语音与常驻管家",
+		TargetURL: "/noosphere/voice?embed=1",
+		PluginID:  "workspace-noosphere-avatar",
+		PageID:    "noosphereAvatar",
+		IconName:  "mic",
+	},
+}
+
+// OfficialWebViewPluginPages returns a defensive copy of the 5 official plugin
+// pages routed to on-demand WebView (RoutePluginPage).
+func OfficialWebViewPluginPages() []ViewerSpec {
+	out := make([]ViewerSpec, len(officialWebViewPluginPages))
+	copy(out, officialWebViewPluginPages)
+	return out
+}
+
+// LookupWebViewPluginPage resolves one of the 5 WebView-routed official plugins
+// by plugin ID (case-insensitive).
+func LookupWebViewPluginPage(pluginID string) (ViewerSpec, bool) {
+	pid := strings.ToLower(strings.TrimSpace(pluginID))
+	if pid == "" {
+		return ViewerSpec{}, false
+	}
+	for _, spec := range officialWebViewPluginPages {
+		if strings.EqualFold(spec.PluginID, pid) {
+			return spec, true
+		}
+	}
+	return ViewerSpec{}, false
+}
+
+// LookupWebViewPluginByRoute maps legacy native (Route, SubTab) destinations for
+// the WebView-routed standalone pages (通道, 工位, 哨兵, 算力) back to their
+// canonical WebView ViewerSpec. Core native workspaces (识海 Pulse/Flow/Council/
+// Constellation/Codex, 矩阵, 账号, 统计, 会议, 群聊/Bot) always return false.
+func LookupWebViewPluginByRoute(route state.Route, subTab string) (ViewerSpec, bool) {
+	sub := strings.ToLower(strings.TrimSpace(subTab))
+	switch route {
+	case state.RouteCollab:
+		switch sub {
+		case state.CollabTabIMBridge, "im_bridge", "imbridge":
+			return LookupWebViewPluginPage("im-bridge")
+		case state.CollabTabStage, "studio":
+			return LookupWebViewPluginPage("workspace-collab-stage")
+		}
+	case state.RouteOps:
+		switch sub {
+		case state.OpsTabWebSentinel, "sentinel", "web_sentinel":
+			return LookupWebViewPluginPage("web-sentinel")
+		case state.OpsTabColab, "colab-compute":
+			return LookupWebViewPluginPage("colab-compute")
+		}
+	}
+	return ViewerSpec{}, false
 }
 
 // ViewerSpecForFile constructs a ready-to-launch ViewerSpec for any heavy file
@@ -231,6 +335,8 @@ func KindDisplayLabel(kind string) string {
 		return "浏览器镜像"
 	case KindDBX:
 		return "DBX 数据库工作台"
+	case KindWebPlugin:
+		return "官方插件 Web 视图"
 	case KindExtPage:
 		return "扩展插件页面"
 	default:
@@ -253,6 +359,8 @@ func KindIconName(kind string) string {
 		return "eye"
 	case KindDBX:
 		return "database"
+	case KindWebPlugin:
+		return "layers"
 	case KindExtPage:
 		return "prism"
 	case KindPPTX, KindDOCX, KindXLSX, KindPDF, KindVideo:

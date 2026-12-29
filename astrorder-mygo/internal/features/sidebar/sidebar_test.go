@@ -1034,24 +1034,53 @@ func TestNavRailM2DestinationsBadgesAndUtilities(t *testing.T) {
 	}
 
 	// Click direct workspace destinations and assert exact (Route, SubTab) + OnNavigate + legacy OnSwitchMode.
+	// Low-frequency plugin pages (算力, 通道, 哨兵, 工位) route to RoutePluginPage via bridge.WebHost
+	// while preserving exclusive Braun orange active highlight on the clicked NavRail icon.
 	routeCases := []struct {
 		label      string
 		wantRoute  state.Route
 		wantSubTab string
+		wantPlugID string
+		wantURL    string
 	}{
-		{"识海", state.RouteNoosphere, state.NoosphereTabPulse},
-		{"Bot", state.RouteCollab, state.CollabTabBots},
-		{"待办", state.RouteInbox, state.DefaultSubTab(state.RouteInbox)},
-		{"矩阵", state.RouteOps, state.OpsTabMonitor},
-		{"群聊", state.RouteCollab, state.CollabTabGroups},
-		{"统计", state.RouteOps, state.OpsTabAnalytics},
-		{"账号", state.RouteOps, state.OpsTabAccounts},
-		{"会议", state.RouteMeetings, state.DefaultSubTab(state.RouteMeetings)},
-		{"算力", state.RouteOps, state.OpsTabColab},
-		{"通道", state.RouteCollab, state.CollabTabIMBridge},
-		{"哨兵", state.RouteOps, state.OpsTabWebSentinel},
-		{"工位", state.RouteCollab, state.CollabTabStage},
-		{"会话", state.RouteChat, state.DefaultSubTab(state.RouteChat)},
+		{"识海", state.RouteNoosphere, state.NoosphereTabPulse, "", ""},
+		{"Bot", state.RouteCollab, state.CollabTabBots, "", ""},
+		{"待办", state.RouteInbox, state.DefaultSubTab(state.RouteInbox), "", ""},
+		{"矩阵", state.RouteOps, state.OpsTabMonitor, "", ""},
+		{"群聊", state.RouteCollab, state.CollabTabGroups, "", ""},
+		{"统计", state.RouteOps, state.OpsTabAnalytics, "", ""},
+		{"账号", state.RouteOps, state.OpsTabAccounts, "", ""},
+		{"会议", state.RouteMeetings, state.DefaultSubTab(state.RouteMeetings), "", ""},
+		{"算力", state.RoutePluginPage, "colabCompute", "colab-compute", "/colab-compute?embed=1"},
+		{"通道", state.RoutePluginPage, "imBridge", "im-bridge", "/im-bridge?embed=1"},
+		{"哨兵", state.RoutePluginPage, "webSentinel", "web-sentinel", "/web-sentinel?embed=1"},
+		{"工位", state.RoutePluginPage, "studio", "workspace-collab-stage", "/studio?embed=1"},
+		{"会话", state.RouteChat, state.DefaultSubTab(state.RouteChat), "", ""},
+	}
+
+	isBraunOrange := func(lbl string) bool {
+		r, ok := tt.Find(lbl)
+		if !ok {
+			return false
+		}
+		img := tt.Image()
+		yMin := int(r.Y) + 10
+		yMax := int(r.Y+r.H) - 10
+		if yMin < 0 {
+			yMin = 0
+		}
+		if yMax >= img.Bounds().Max.Y {
+			yMax = img.Bounds().Max.Y - 1
+		}
+		for y := yMin; y <= yMax; y++ {
+			for x := 5; x <= 8; x++ {
+				px := img.RGBAAt(x, y)
+				if px.R > 190 && px.G > 60 && px.G < 120 && px.B < 60 {
+					return true
+				}
+			}
+		}
+		return false
 	}
 
 	for _, tc := range routeCases {
@@ -1062,36 +1091,28 @@ func TestNavRailM2DestinationsBadgesAndUtilities(t *testing.T) {
 		if gotRoute != tc.wantRoute || gotSub != tc.wantSubTab {
 			t.Fatalf("after clicking %q: got route=(%q,%q), want (%q,%q)", tc.label, gotRoute, gotSub, tc.wantRoute, tc.wantSubTab)
 		}
+		if tc.wantPlugID != "" {
+			var pg state.ActivePluginPage
+			st.Read(func(s *state.State) { pg = s.ActivePluginPage })
+			if pg.PluginID != tc.wantPlugID || pg.PageID != tc.wantSubTab || pg.URL != tc.wantURL {
+				t.Fatalf("after clicking %q: ActivePluginPage=%+v, want plugin=%q page=%q url=%q",
+					tc.label, pg, tc.wantPlugID, tc.wantSubTab, tc.wantURL)
+			}
+			// Verify ONLY the clicked WebView plugin icon has the Braun orange left accent bar!
+			if !isBraunOrange(tc.label) {
+				t.Fatalf("expected clicked WebView NavRail item %q to show Braun orange active highlight", tc.label)
+			}
+			for _, peer := range []string{"算力", "通道", "哨兵", "工位", "会话"} {
+				if peer != tc.label && isBraunOrange(peer) {
+					t.Fatalf("while %q is active on RoutePluginPage, peer %q must NOT be highlighted", tc.label, peer)
+				}
+			}
+		}
 		// Sidebar collapse toggle is visible on RouteChat and RouteOps/monitor (矩阵).
 		_, hasCollapse := tt.Find("收起侧边栏")
 		wantCollapse := tc.wantRoute == state.RouteChat || (tc.wantRoute == state.RouteOps && tc.wantSubTab == state.OpsTabMonitor)
 		if hasCollapse != wantCollapse {
 			t.Fatalf("on route (%q,%q): collapse button visible=%v, want %v", tc.wantRoute, tc.wantSubTab, hasCollapse, wantCollapse)
-		}
-		// Verify active (ActiveRoute, ActiveSubTab) Braun orange left accent bar highlights ONLY the matching tab!
-		isBraunOrange := func(lbl string) bool {
-			r, ok := tt.Find(lbl)
-			if !ok {
-				return false
-			}
-			img := tt.Image()
-			yMin := int(r.Y) + 10
-			yMax := int(r.Y+r.H) - 10
-			if yMin < 0 {
-				yMin = 0
-			}
-			if yMax >= img.Bounds().Max.Y {
-				yMax = img.Bounds().Max.Y - 1
-			}
-			for y := yMin; y <= yMax; y++ {
-				for x := 5; x <= 8; x++ {
-					px := img.RGBAAt(x, y)
-					if px.R > 190 && px.G > 60 && px.G < 120 && px.B < 60 {
-						return true
-					}
-				}
-			}
-			return false
 		}
 		if tc.label == "群聊" {
 			if !isBraunOrange("群聊") || isBraunOrange("Bot") || isBraunOrange("工位") {
@@ -1115,20 +1136,32 @@ func TestNavRailM2DestinationsBadgesAndUtilities(t *testing.T) {
 	}
 
 	// Dynamic plugin gating: enabling opt-in plugins reveals 复盘 / 成长 / 备份, disabling 会议 hides it!
+	// Task #15: 识海化身 (化身) MUST NOT appear in Left NavRail even when enabled — it launches from 识海会话页.
 	st.SetEnabledPlugins(map[string]bool{
-		"workspace-digest":         true,
-		"workspace-learning-radar": true,
-		"workspace-backups":        true,
-		"workspace-meetings":       false,
+		"workspace-noosphere-avatar": true,
+		"workspace-digest":           true,
+		"workspace-learning-radar":   true,
+		"workspace-backups":          true,
+		"workspace-meetings":         false,
 	})
 	tt.Frame()
 	if tt.HasText("会议") {
 		t.Fatalf("expected 会议 hidden when workspace-meetings is disabled; texts=%v", tt.Texts())
 	}
+	if tt.HasText("化身") {
+		t.Fatalf("Task #15: 化身 must NOT appear in Left NavRail even when workspace-noosphere-avatar is enabled; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("化身"); err == nil {
+		t.Fatalf("Task #15: clicking 化身 in Left NavRail must fail because it is removed from Left NavRail")
+	}
 	for _, enabledLbl := range []string{"复盘", "成长", "备份"} {
 		if !tt.HasText(enabledLbl) {
 			t.Fatalf("expected enabled workspace plugin %q visible; texts=%v", enabledLbl, tt.Texts())
 		}
+	}
+	// Restore RouteChat so the bottom utility collapse check below matches RouteChat.
+	if err := tt.Click("会话"); err != nil {
+		t.Fatalf("click 会话 to restore chat: %v", err)
 	}
 
 	// Verify short 680px viewport still keeps the 3 bottom utility tools completely inside viewport.

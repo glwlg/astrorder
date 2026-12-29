@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -276,14 +277,51 @@ type AudioCompanionsResponse struct {
 type AudioPluginStatus struct {
 	Name                 string   `json:"name,omitempty"`
 	Enabled              bool     `json:"enabled"`
-	State                string   `json:"state,omitempty"` // disabled | installing | ready | error
+	State                string   `json:"state,omitempty"` // disabled | installing | ready | running | starting | stopping | error
 	Available            bool     `json:"available,omitempty"`
 	Progress             *float64 `json:"progress,omitempty"`
 	Error                string   `json:"error,omitempty"`
+	PID                  int      `json:"pid,omitempty"`
+	Device               string   `json:"device,omitempty"`
 	Model                string   `json:"model,omitempty"`
 	VADModel             string   `json:"vad_model,omitempty"`
 	ProfileCount         int      `json:"profile_count,omitempty"`
 	SystemAudioSupported bool     `json:"system_audio_supported,omitempty"`
+}
+
+// SpeakerEnrollSessionRequest matches JSON POST /api/v1/audio/speaker-profiles.
+type SpeakerEnrollSessionRequest struct {
+	Name      string `json:"name"`
+	SessionID string `json:"session_id"`
+	ClusterID string `json:"cluster_id,omitempty"`
+	SegmentID string `json:"segment_id,omitempty"`
+}
+
+// NoosphereMeetingWhisper matches V4 Live Meeting Redline Co-Pilot whispers.
+type NoosphereMeetingWhisper struct {
+	ID                 string   `json:"id"`
+	MeetingID          string   `json:"meeting_id,omitempty"`
+	RealmID            string   `json:"realm_id"`
+	Seconds            int      `json:"seconds"`
+	Speaker            string   `json:"speaker,omitempty"`
+	Kind               string   `json:"kind"`     // redline_alert | commitment_detected | speaker_dossier | entity_context
+	Severity           string   `json:"severity"` // high | medium | info
+	Headline           string   `json:"headline"`
+	Detail             string   `json:"detail"`
+	MatchedEntities    []string `json:"matched_entities,omitempty"`
+	TriggeredRedlines  []string `json:"triggered_redlines,omitempty"`
+	DetectedCommitment string   `json:"detected_commitment,omitempty"`
+	ReliabilityScore   int      `json:"reliability_score,omitempty"`
+	CreatedAt          string   `json:"created_at"`
+}
+
+// NoosphereMeetingCoPilotRequest matches POST /api/v1/noosphere/meeting-copilot.
+type NoosphereMeetingCoPilotRequest struct {
+	MeetingID string `json:"meeting_id,omitempty"`
+	RealmID   string `json:"realm_id,omitempty"`
+	Speaker   string `json:"speaker,omitempty"`
+	Text      string `json:"text"`
+	Seconds   int    `json:"seconds,omitempty"`
 }
 
 // SpeakerProfile matches GET/POST/PATCH /api/v1/audio/speaker-profiles.
@@ -597,6 +635,76 @@ func (c *Client) DeleteSpeakerProfile(ctx context.Context, id string) error {
 	return c.doJSON(ctx, http.MethodDelete, "/api/v1/audio/speaker-profiles?id="+url.QueryEscape(id), nil, nil)
 }
 
+// EnrollSpeakerProfileFromSession enrolls a speaker voiceprint from a live/diarized session via JSON POST /api/v1/audio/speaker-profiles.
+func (c *Client) EnrollSpeakerProfileFromSession(ctx context.Context, req SpeakerEnrollSessionRequest) (SpeakerProfile, error) {
+	var res SpeakerProfile
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/audio/speaker-profiles", req, &res)
+	return res, err
+}
+
+func audioMIMEForFileName(fileName string) string {
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(fileName))) {
+	case ".mp3":
+		return "audio/mpeg"
+	case ".m4a", ".mp4":
+		return "audio/mp4"
+	case ".webm":
+		return "audio/webm"
+	case ".ogg", ".oga":
+		return "audio/ogg"
+	case ".flac":
+		return "audio/flac"
+	case ".aac":
+		return "audio/aac"
+	default:
+		return "audio/wav"
+	}
+}
+
+func writeMultipartAudioFile(mw *multipart.Writer, fieldName, fileName string, data []byte) error {
+	base := filepath.Base(strings.TrimSpace(fileName))
+	if base == "" || base == "." || base == "/" {
+		base = "meeting.wav"
+	}
+	safeName := strings.NewReplacer(`"`, "_", "\r", "", "\n", "").Replace(base)
+	hdr := make(textproto.MIMEHeader)
+	hdr.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, fieldName, safeName))
+	hdr.Set("Content-Type", audioMIMEForFileName(base))
+	pw, err := mw.CreatePart(hdr)
+	if err != nil {
+		return err
+	}
+	_, err = pw.Write(data)
+	return err
+}
+
+// EnrollSpeakerProfileFromAudio enrolls a speaker voiceprint from an uploaded audio sample via multipart POST /api/v1/audio/speaker-profiles.
+func (c *Client) EnrollSpeakerProfileFromAudio(ctx context.Context, name, fileName string, data []byte) (SpeakerProfile, error) {
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	if err := mw.WriteField("name", strings.TrimSpace(name)); err != nil {
+		return SpeakerProfile{}, err
+	}
+	if strings.TrimSpace(fileName) == "" {
+		fileName = "sample.wav"
+	}
+	if err := writeMultipartAudioFile(mw, "file", fileName, data); err != nil {
+		return SpeakerProfile{}, err
+	}
+	if err := mw.Close(); err != nil {
+		return SpeakerProfile{}, err
+	}
+	raw, _, err := c.doRaw(ctx, http.MethodPost, "/api/v1/audio/speaker-profiles", &buf, mw.FormDataContentType(), 24<<20)
+	if err != nil {
+		return SpeakerProfile{}, err
+	}
+	var res SpeakerProfile
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return SpeakerProfile{}, err
+	}
+	return res, nil
+}
+
 // TranscribeMeetingAudio uploads an audio file for diarized meeting transcription via POST /api/v1/audio/transcribe-meeting.
 func (c *Client) TranscribeMeetingAudio(ctx context.Context, fileName string, data []byte) (MeetingTranscribeResponse, error) {
 	var buf bytes.Buffer
@@ -604,11 +712,7 @@ func (c *Client) TranscribeMeetingAudio(ctx context.Context, fileName string, da
 	if strings.TrimSpace(fileName) == "" {
 		fileName = "meeting.wav"
 	}
-	fw, err := mw.CreateFormFile("file", filepath.Base(fileName))
-	if err != nil {
-		return MeetingTranscribeResponse{}, err
-	}
-	if _, err := fw.Write(data); err != nil {
+	if err := writeMultipartAudioFile(mw, "file", fileName, data); err != nil {
 		return MeetingTranscribeResponse{}, err
 	}
 	if err := mw.Close(); err != nil {
@@ -623,4 +727,57 @@ func (c *Client) TranscribeMeetingAudio(ctx context.Context, fileName string, da
 		return MeetingTranscribeResponse{}, err
 	}
 	return res, nil
+}
+
+// TranscribeAudioFile uploads an audio file for single-shot transcription via POST /api/v1/audio/transcriptions.
+func (c *Client) TranscribeAudioFile(ctx context.Context, fileName string, data []byte) (string, error) {
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	if strings.TrimSpace(fileName) == "" {
+		fileName = "meeting.wav"
+	}
+	if err := writeMultipartAudioFile(mw, "file", fileName, data); err != nil {
+		return "", err
+	}
+	if err := mw.Close(); err != nil {
+		return "", err
+	}
+	raw, _, err := c.doRaw(ctx, http.MethodPost, "/api/v1/audio/transcriptions", &buf, mw.FormDataContentType(), 26<<20)
+	if err != nil {
+		return "", err
+	}
+	var res struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return "", err
+	}
+	return res.Text, nil
+}
+
+// ListNoosphereMeetingWhispers fetches GET /api/v1/noosphere/meeting-copilot.
+func (c *Client) ListNoosphereMeetingWhispers(ctx context.Context, meetingID string) ([]NoosphereMeetingWhisper, error) {
+	p := "/api/v1/noosphere/meeting-copilot"
+	if id := strings.TrimSpace(meetingID); id != "" {
+		p += "?meeting_id=" + url.QueryEscape(id)
+	}
+	var res struct {
+		Items    []NoosphereMeetingWhisper `json:"items"`
+		Whispers []NoosphereMeetingWhisper `json:"whispers"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, p, nil, &res)
+	if len(res.Items) > 0 {
+		return res.Items, err
+	}
+	return res.Whispers, err
+}
+
+// EvaluateNoosphereMeetingCoPilot posts a transcript chunk to POST /api/v1/noosphere/meeting-copilot.
+func (c *Client) EvaluateNoosphereMeetingCoPilot(ctx context.Context, req NoosphereMeetingCoPilotRequest) ([]NoosphereMeetingWhisper, error) {
+	var res struct {
+		OK       bool                      `json:"ok"`
+		Whispers []NoosphereMeetingWhisper `json:"whispers"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/noosphere/meeting-copilot", req, &res)
+	return res.Whispers, err
 }

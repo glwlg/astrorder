@@ -1,9 +1,17 @@
 package ops
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -13,11 +21,12 @@ import (
 )
 
 type bastionState struct {
-	loaded    bool
-	loading   bool
-	executing bool
-	err       string
-	statusMsg string
+	loaded      bool
+	loading     bool
+	executing   bool
+	tailPolling bool
+	err         string
+	statusMsg   string
 
 	subTab string // "terminal" | "approvals" | "audit" | "config"
 
@@ -29,16 +38,497 @@ type bastionState struct {
 	tailOutput string
 	lastExec   *api.BastionExecResult
 
+	// Active-chat reporting & quiet tail polling timestamps (protected by p.mu)
+	lastReportedChatKey   string
+	lastReportedChatTitle string
+	lastReportedChatAt    time.Time
+	lastTailPollAt        time.Time
+
 	// Config sync epoch
 	cfgEpoch       uint64
 	syncedCfgEpoch uint64
 	loadedCfg      api.BastionConfig
 
 	// UI-thread buffers
-	cmdBuf        string
 	cfgPolicy     string
 	cfgPuttyBuf   string
 	cfgTimeoutBuf string
+
+	// Per-session live interactive Ghostty + WebSocket terminal handles
+	termMgr bastionTerminalManager
+}
+
+// Close releases long-lived Ops resources including live Bastion SSH terminals
+// and their backing WebSocket connections. Safe to call multiple times.
+func (p *Page) Close() {
+	if p == nil {
+		return
+	}
+	p.bastionCloseAllTerminals()
+}
+
+var bastionDirectHTTPClient = newBastionHTTPClient()
+
+func newBastionHTTPClient() *http.Client {
+	if runtime.GOOS == "js" {
+		return &http.Client{Timeout: 10 * time.Second}
+	}
+	return &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			Proxy: nil,
+		},
+	}
+}
+
+func parseBastionStatusConfig(st map[string]any) (policy, fallbackPutty string, timeoutSec int) {
+	if st == nil {
+		return "", "", 0
+	}
+	if cfgMap, ok := st["config"].(map[string]any); ok && cfgMap != nil {
+		policy = mapString(cfgMap, "policy")
+		fallbackPutty = mapString(cfgMap, "fallback_putty_path")
+		switch v := cfgMap["default_timeout_sec"].(type) {
+		case float64:
+			timeoutSec = int(v)
+		case int:
+			timeoutSec = v
+		case string:
+			timeoutSec, _ = strconv.Atoi(strings.TrimSpace(v))
+		}
+	}
+	if policy == "" {
+		policy = mapString(st, "policy")
+	}
+	if fallbackPutty == "" {
+		fallbackPutty = mapString(st, "fallback_putty_path")
+	}
+	if timeoutSec <= 0 {
+		switch v := st["default_timeout_sec"].(type) {
+		case float64:
+			timeoutSec = int(v)
+		case int:
+			timeoutSec = v
+		case string:
+			timeoutSec, _ = strconv.Atoi(strings.TrimSpace(v))
+		}
+	}
+	return policy, fallbackPutty, timeoutSec
+}
+
+func (p *Page) bastionPostJSON(ctx context.Context, path string, payload any, out any) error {
+	if p == nil || p.client == nil {
+		return fmt.Errorf("bastion client not configured")
+	}
+	base, tok := p.client.Endpoint()
+	target := p.client.ResolveURL(path)
+	if strings.TrimSpace(target) == "" {
+		return fmt.Errorf("bastion endpoint not configured")
+	}
+	var body io.Reader
+	if payload != nil {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, body)
+	if err != nil {
+		return err
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	if u, parseErr := url.Parse(base); parseErr == nil && u.Scheme != "" && u.Host != "" {
+		req.Header.Set("Origin", u.Scheme+"://"+u.Host)
+	}
+	resp, err := bastionDirectHTTPClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(rawResp)))
+	}
+	if out != nil && len(bytes.TrimSpace(rawResp)) > 0 {
+		return json.Unmarshal(rawResp, out)
+	}
+	return nil
+}
+
+func (p *Page) activeChatFromStore() (agentID, sessionID, title string) {
+	if p == nil || p.store == nil {
+		return "", "", ""
+	}
+	p.store.Read(func(st *state.State) {
+		if st.ActiveSessionKey == "" {
+			return
+		}
+		if sess, ok := st.Sessions[st.ActiveSessionKey]; ok {
+			agentID = strings.TrimSpace(sess.AgentID)
+			sessionID = strings.TrimSpace(sess.ID)
+			title = strings.TrimSpace(sess.Title)
+		}
+	})
+	return agentID, sessionID, title
+}
+
+// ReportBastionActiveChat reports the active native MyGo chat session to
+// POST /api/v1/ext/bastion-ssh/active-chat with client_kind="mygo" so newly
+// bridged Xshell/SecureCRT/PuTTY sessions always bind to Native MyGo instead of
+// a background Wails WebView window.
+func (p *Page) ReportBastionActiveChat(ctx context.Context, agentID, sessionID, title string) {
+	if p == nil || p.client == nil {
+		return
+	}
+	aid := strings.TrimSpace(agentID)
+	sid := strings.TrimSpace(sessionID)
+	stitle := strings.TrimSpace(title)
+	if sid == "" {
+		return
+	}
+	key := aid + "::" + sid
+	now := time.Now()
+	p.mu.Lock()
+	if p.bastion.lastReportedChatKey == key &&
+		p.bastion.lastReportedChatTitle == stitle &&
+		!p.bastion.lastReportedChatAt.IsZero() &&
+		now.Sub(p.bastion.lastReportedChatAt) < 15*time.Second {
+		p.mu.Unlock()
+		return
+	}
+	p.bastion.lastReportedChatKey = key
+	p.bastion.lastReportedChatTitle = stitle
+	p.bastion.lastReportedChatAt = now
+	p.mu.Unlock()
+
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+	}
+	_ = p.bastionPostJSON(ctx, "/api/v1/ext/bastion-ssh/active-chat", map[string]any{
+		"agent_id":      aid,
+		"session_id":    sid,
+		"session_title": stitle,
+		"client_kind":   "mygo",
+		"focused":       true,
+	}, nil)
+}
+
+func (p *Page) maybeReportBastionActiveChatAsync() {
+	if p == nil || p.client == nil {
+		return
+	}
+	aid, sid, title := p.activeChatFromStore()
+	if sid == "" {
+		return
+	}
+	key := aid + "::" + sid
+	p.mu.RLock()
+	fresh := p.bastion.lastReportedChatKey == key &&
+		p.bastion.lastReportedChatTitle == title &&
+		!p.bastion.lastReportedChatAt.IsZero() &&
+		time.Since(p.bastion.lastReportedChatAt) < 15*time.Second
+	p.mu.RUnlock()
+	if fresh {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		p.ReportBastionActiveChat(ctx, aid, sid, title)
+	}()
+}
+
+// BindBastionSession binds or rebinds a bridged SSH terminal to the currently
+// active native MyGo chat session (client_kind="mygo").
+func (p *Page) BindBastionSession(bastionSessionID string, svc ui.Services) {
+	if p == nil || p.client == nil || strings.TrimSpace(bastionSessionID) == "" {
+		return
+	}
+	aid, sid, title := p.activeChatFromStore()
+	if sid == "" {
+		p.pushToast("请先打开一个对话会话再绑定终端", state.ToastWarning)
+		return
+	}
+	p.mu.Lock()
+	p.bastion.executing = true
+	p.bastion.err = ""
+	p.mu.Unlock()
+	invalidateSafe(svc)
+
+	go func() {
+		ctx, cancel := opsCtx()
+		defer cancel()
+		var resp struct {
+			OK      bool                      `json:"ok"`
+			Session api.BastionSessionSummary `json:"session"`
+		}
+		err := p.bastionPostJSON(
+			ctx,
+			"/api/v1/ext/bastion-ssh/sessions/"+url.PathEscape(bastionSessionID)+"/bind",
+			map[string]any{
+				"agent_id":      aid,
+				"session_id":    sid,
+				"session_title": title,
+				"client_kind":   "mygo",
+			},
+			&resp,
+		)
+		p.mu.Lock()
+		p.bastion.executing = false
+		if err != nil {
+			p.bastion.err = "绑定堡垒机会话失败: " + err.Error()
+		} else {
+			if resp.Session.ID != "" {
+				upsertBastionSessionLocked(&p.bastion.sessions, resp.Session)
+				p.bastion.selectedID = resp.Session.ID
+			}
+			p.bastion.statusMsg = "已将终端绑定到当前会话"
+		}
+		p.mu.Unlock()
+		if err == nil {
+			p.pushToast("已将 SSH 终端绑定到当前会话", state.ToastSuccess)
+			p.loadBastion(svc)
+		}
+		invalidateSafe(svc)
+	}()
+}
+
+func upsertBastionSessionLocked(list *[]api.BastionSessionSummary, item api.BastionSessionSummary) {
+	if strings.TrimSpace(item.ID) == "" {
+		return
+	}
+	for i := range *list {
+		if (*list)[i].ID == item.ID {
+			(*list)[i] = item
+			return
+		}
+	}
+	*list = append([]api.BastionSessionSummary{item}, *list...)
+}
+
+func upsertBastionApprovalLocked(list *[]api.BastionApprovalItem, item api.BastionApprovalItem) {
+	if strings.TrimSpace(item.ID) == "" {
+		return
+	}
+	for i := range *list {
+		if (*list)[i].ID == item.ID {
+			(*list)[i] = item
+			return
+		}
+	}
+	*list = append([]api.BastionApprovalItem{item}, *list...)
+}
+
+func decodeEventSubObject[T any](raw json.RawMessage, key string) (T, bool) {
+	var out T
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return out, false
+	}
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return out, false
+	}
+	sub, ok := envelope[key]
+	if !ok || len(bytes.TrimSpace(sub)) == 0 {
+		return out, false
+	}
+	if err := json.Unmarshal(sub, &out); err != nil {
+		return out, false
+	}
+	return out, true
+}
+
+func decodeEventStringField(raw json.RawMessage, key string) string {
+	var envelope map[string]json.RawMessage
+	if len(bytes.TrimSpace(raw)) == 0 || json.Unmarshal(raw, &envelope) != nil {
+		return ""
+	}
+	sub, ok := envelope[key]
+	if !ok || len(bytes.TrimSpace(sub)) == 0 {
+		return ""
+	}
+	var val string
+	if json.Unmarshal(sub, &val) != nil {
+		return ""
+	}
+	return strings.TrimSpace(val)
+}
+
+func isExternalWebClientKind(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "webview", "wails", "classic", "browser", "web":
+		return true
+	default:
+		return false
+	}
+}
+
+// HandleBastionEvent consumes real-time bastion.* events pushed over the backend
+// event stream so Native MyGo immediately hydrates newly connected Xshell /
+// SecureCRT / PuTTY sessions, opens Sidecar SSH 桥接, surfaces pending approvals,
+// and brings the native window into view.
+func (p *Page) HandleBastionEvent(ev api.EventEnvelope) (handled bool, openSidecar bool, focusWindow bool) {
+	if p == nil || !strings.HasPrefix(ev.Type, "bastion.") {
+		return false, false, false
+	}
+
+	p.mu.Lock()
+	svc := p.lastSvc
+	hasSvc := p.hasSvc
+	p.mu.Unlock()
+
+	switch ev.Type {
+	case "bastion.session.created":
+		sess, ok := decodeEventSubObject[api.BastionSessionSummary](ev.Data, "session")
+		prefClient := decodeEventStringField(ev.Data, "preferred_client")
+		ownedByOtherWebClient := isExternalWebClientKind(prefClient)
+		p.mu.Lock()
+		p.bastion.loaded = true
+		if !ownedByOtherWebClient {
+			p.bastion.subTab = "terminal"
+		}
+		if ok && sess.ID != "" {
+			upsertBastionSessionLocked(&p.bastion.sessions, sess)
+			if !ownedByOtherWebClient || p.bastion.selectedID == "" {
+				p.bastion.selectedID = sess.ID
+				if sess.TailPreview != "" {
+					p.bastion.tailOutput = sess.TailPreview
+				}
+			}
+			p.bastion.lastTailPollAt = time.Now()
+		}
+		p.mu.Unlock()
+
+		if p.client != nil {
+			p.loadBastion(svc)
+			if ok && sess.ID != "" && !ownedByOtherWebClient {
+				p.refreshBastionTail(sess.ID, svc)
+			}
+		}
+		if hasSvc {
+			invalidateSafe(svc)
+		}
+		if p.store != nil {
+			p.store.Update(func(*state.State) {})
+		}
+		if ownedByOtherWebClient {
+			return true, false, false
+		}
+		label := "新的远程终端"
+		if ok {
+			label = nonEmpty(sess.Title, sess.Host, sess.ID, label)
+		}
+		p.pushToast("SSH 桥接已连接："+label, state.ToastSuccess)
+		return true, true, true
+
+	case "bastion.session.updated":
+		if sess, ok := decodeEventSubObject[api.BastionSessionSummary](ev.Data, "session"); ok && sess.ID != "" {
+			p.mu.Lock()
+			upsertBastionSessionLocked(&p.bastion.sessions, sess)
+			p.mu.Unlock()
+		}
+		if p.client != nil {
+			p.loadBastion(svc)
+		}
+		if hasSvc {
+			invalidateSafe(svc)
+		}
+		return true, false, false
+
+	case "bastion.session.closed":
+		if sess, ok := decodeEventSubObject[api.BastionSessionSummary](ev.Data, "session"); ok && sess.ID != "" {
+			sess.State = "closed"
+			p.mu.Lock()
+			upsertBastionSessionLocked(&p.bastion.sessions, sess)
+			p.mu.Unlock()
+			p.bastionCloseTerminal(sess.ID)
+		}
+		if p.client != nil {
+			p.loadBastion(svc)
+		}
+		if hasSvc {
+			invalidateSafe(svc)
+		}
+		return true, false, false
+
+	case "bastion.approval.created":
+		ap, ok := decodeEventSubObject[api.BastionApprovalItem](ev.Data, "approval")
+		p.mu.Lock()
+		p.bastion.loaded = true
+		if ok && ap.ID != "" {
+			if ap.Status == "" {
+				ap.Status = "pending"
+			}
+			upsertBastionApprovalLocked(&p.bastion.approvals, ap)
+			pendingCount := 0
+			for _, item := range p.bastion.approvals {
+				if item.Status == "" || strings.EqualFold(item.Status, "pending") {
+					pendingCount++
+				}
+			}
+			p.badgeBastion = pendingCount
+		}
+		p.bastion.subTab = "approvals"
+		p.mu.Unlock()
+
+		summary := "请核对远程终端待审批命令"
+		if ok && strings.TrimSpace(ap.Command) != "" {
+			cmd := strings.TrimSpace(ap.Command)
+			if len(cmd) > 64 {
+				cmd = cmd[:64] + "…"
+			}
+			summary = nonEmpty(ap.SessionTitle, ap.Host, "目标主机") + "：" + cmd
+		}
+		p.pushToast("SSH 桥接命令待审批 · "+summary, state.ToastWarning)
+		if p.client != nil {
+			p.loadBastion(svc)
+		}
+		if hasSvc {
+			invalidateSafe(svc)
+		}
+		if p.store != nil {
+			p.store.Update(func(*state.State) {})
+		}
+		return true, true, true
+
+	case "bastion.approval.resolved":
+		if ap, ok := decodeEventSubObject[api.BastionApprovalItem](ev.Data, "approval"); ok && ap.ID != "" {
+			p.mu.Lock()
+			upsertBastionApprovalLocked(&p.bastion.approvals, ap)
+			pendingCount := 0
+			for _, item := range p.bastion.approvals {
+				if item.Status == "" || strings.EqualFold(item.Status, "pending") {
+					pendingCount++
+				}
+			}
+			p.badgeBastion = pendingCount
+			p.mu.Unlock()
+		}
+		if p.client != nil {
+			p.loadBastion(svc)
+		}
+		if hasSvc {
+			invalidateSafe(svc)
+		}
+		if p.store != nil {
+			p.store.Update(func(*state.State) {})
+		}
+		return true, false, false
+
+	default:
+		return false, false, false
+	}
 }
 
 func (p *Page) loadBastion(svc ui.Services) {
@@ -97,10 +587,20 @@ func (p *Page) loadBastion(svc ui.Services) {
 		p.mu.Lock()
 		p.bastion.loading = false
 		p.bastion.loaded = true
+		p.bastion.lastTailPollAt = time.Now()
 		if st != nil {
 			p.bastion.statusMap = st
-			if pol := mapString(st, "policy"); pol != "" {
-				p.bastion.loadedCfg.Policy = pol
+			pol, fbPutty, timeoutSec := parseBastionStatusConfig(st)
+			if pol != "" || fbPutty != "" || timeoutSec > 0 {
+				if pol != "" {
+					p.bastion.loadedCfg.Policy = pol
+				}
+				if fbPutty != "" {
+					p.bastion.loadedCfg.FallbackPuttyPath = fbPutty
+				}
+				if timeoutSec > 0 {
+					p.bastion.loadedCfg.DefaultTimeoutSec = timeoutSec
+				}
 				p.bastion.cfgEpoch++
 			}
 		}
@@ -124,6 +624,38 @@ func (p *Page) loadBastion(svc ui.Services) {
 	}()
 }
 
+func (p *Page) pollBastionTailQuiet(sessionID string, svc ui.Services) {
+	if p == nil || p.client == nil || sessionID == "" {
+		return
+	}
+	p.mu.Lock()
+	if p.bastion.tailPolling || p.bastion.loading {
+		p.mu.Unlock()
+		return
+	}
+	p.bastion.tailPolling = true
+	p.bastion.lastTailPollAt = time.Now()
+	p.mu.Unlock()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		out, err := p.client.GetBastionSessionTail(ctx, sessionID, 120)
+		changed := false
+		p.mu.Lock()
+		p.bastion.tailPolling = false
+		p.bastion.lastTailPollAt = time.Now()
+		if err == nil && p.bastion.selectedID == sessionID && out != p.bastion.tailOutput {
+			p.bastion.tailOutput = out
+			changed = true
+		}
+		p.mu.Unlock()
+		if changed {
+			invalidateSafe(svc)
+		}
+	}()
+}
+
 func (p *Page) refreshBastionTail(sessionID string, svc ui.Services) {
 	if p.client == nil || sessionID == "" {
 		return
@@ -140,6 +672,7 @@ func (p *Page) refreshBastionTail(sessionID string, svc ui.Services) {
 		out, err := p.client.GetBastionSessionTail(ctx, sessionID, 120)
 		p.mu.Lock()
 		p.bastion.loading = false
+		p.bastion.lastTailPollAt = time.Now()
 		if err != nil {
 			p.bastion.err = "拉取终端输出失败: " + err.Error()
 		} else {
@@ -150,44 +683,14 @@ func (p *Page) refreshBastionTail(sessionID string, svc ui.Services) {
 	}()
 }
 
-func (p *Page) execBastionCommand(sessionID, cmd string, svc ui.Services) {
-	if p.client == nil || sessionID == "" || strings.TrimSpace(cmd) == "" {
+func (p *Page) interruptBastionSession(sessionID string, svc ui.Services) {
+	if sessionID == "" {
 		return
 	}
-	p.mu.Lock()
-	p.bastion.executing = true
-	p.bastion.err = ""
-	p.mu.Unlock()
-	invalidateSafe(svc)
-
-	go func() {
-		ctx, cancel := opsCtx()
-		defer cancel()
-		res, err := p.client.ExecBastionCommand(ctx, sessionID, api.BastionExecRequest{
-			Command: cmd,
-		})
-		p.mu.Lock()
-		p.bastion.executing = false
-		if err != nil {
-			p.bastion.err = "命令执行失败: " + err.Error()
-		} else {
-			p.bastion.lastExec = &res
-			if res.Output != "" {
-				if p.bastion.tailOutput != "" {
-					p.bastion.tailOutput += "\n$ " + cmd + "\n" + res.Output
-				} else {
-					p.bastion.tailOutput = "$ " + cmd + "\n" + res.Output
-				}
-			}
-			p.bastion.statusMsg = fmt.Sprintf("命令已执行 (exit=%d, %dms)", res.ExitCode, res.DurationMS)
-		}
-		p.mu.Unlock()
-		invalidateSafe(svc)
-	}()
-}
-
-func (p *Page) interruptBastionSession(sessionID string, svc ui.Services) {
-	if p.client == nil || sessionID == "" {
+	if p.bastionSendInterrupt(sessionID, svc) {
+		return
+	}
+	if p.client == nil {
 		return
 	}
 	go func() {
@@ -206,7 +709,11 @@ func (p *Page) interruptBastionSession(sessionID string, svc ui.Services) {
 }
 
 func (p *Page) closeBastionSession(sessionID string, svc ui.Services) {
-	if p.client == nil || sessionID == "" {
+	if sessionID == "" {
+		return
+	}
+	p.bastionCloseTerminal(sessionID)
+	if p.client == nil {
 		return
 	}
 	go func() {
@@ -310,9 +817,14 @@ func (p *Page) saveBastionConfig(cfg api.BastionConfig, svc ui.Services) {
 }
 
 func (p *Page) renderBastion(c *ui.Context, pal theme.Palette, svc ui.Services) {
+	// Proactively tell bastion-ssh that Native MyGo owns the currently viewed chat session.
+	p.maybeReportBastionActiveChatAsync()
+
 	p.mu.RLock()
 	loading := p.bastion.loading
 	executing := p.bastion.executing
+	tailPolling := p.bastion.tailPolling
+	lastTailPollAt := p.bastion.lastTailPollAt
 	errMsg := p.bastion.err
 	statusMsg := p.bastion.statusMsg
 	subTab := nonEmpty(p.bastion.subTab, "terminal")
@@ -326,6 +838,21 @@ func (p *Page) renderBastion(c *ui.Context, pal theme.Palette, svc ui.Services) 
 	cfgEpoch := p.bastion.cfgEpoch
 	loadedCfg := p.bastion.loadedCfg
 	p.mu.RUnlock()
+
+	if subTab == "terminal" && p.client != nil && !loading && !executing && !tailPolling && selID != "" {
+		_, _, wsConnected, _, _, _, _ := p.bastionLiveStatus(selID)
+		if !wsConnected {
+			for _, s := range sessions {
+				if s.ID == selID && (s.State == "" || strings.EqualFold(s.State, "connected")) {
+					if !lastTailPollAt.IsZero() && time.Since(lastTailPollAt) >= 2*time.Second {
+						p.pollBastionTailQuiet(selID, svc)
+					}
+					c.After(2 * time.Second)
+					break
+				}
+			}
+		}
+	}
 
 	if cfgEpoch != p.bastion.syncedCfgEpoch {
 		p.bastion.syncedCfgEpoch = cfgEpoch
@@ -500,7 +1027,7 @@ func (p *Page) renderBastion(c *ui.Context, pal theme.Palette, svc ui.Services) 
 	case "config":
 		p.renderBastionConfig(c, pal, svc, statusMap, executing, compact)
 	default:
-		p.renderBastionTerminal(c, pal, svc, sessions, selID, tailOutput, lastExec, executing, compact)
+		p.renderBastionTerminal(c, pal, svc, statusMap, sessions, selID, tailOutput, lastExec, executing, compact, pendingApprovals > 0)
 	}
 }
 
@@ -508,11 +1035,13 @@ func (p *Page) renderBastionTerminal(
 	c *ui.Context,
 	pal theme.Palette,
 	svc ui.Services,
+	statusMap map[string]any,
 	sessions []api.BastionSessionSummary,
 	selID, tailOutput string,
 	lastExec *api.BastionExecResult,
 	executing bool,
 	compact bool,
+	hasPendingBanner bool,
 ) {
 	var selected *api.BastionSessionSummary
 	for i := range sessions {
@@ -568,17 +1097,36 @@ func (p *Page) renderBastionTerminal(
 						ui.Box(c).WidthPercent(100).Height(2.5).Radius(2).Background(barCol)
 					})
 					if tab.Clicked() && !isSel {
-						p.refreshBastionTail(s.ID, svc)
+						p.mu.Lock()
+						p.bastion.selectedID = s.ID
+						p.mu.Unlock()
+						hasLive, _, wsConnected, _, _, _, _ := p.bastionLiveStatus(s.ID)
+						if !hasLive || !wsConnected {
+							p.refreshBastionTail(s.ID, svc)
+						} else {
+							invalidateSafe(svc)
+						}
 					}
 				}
 			})
 	} else {
+		xshellScript := mapString(statusMap, "xshell_script_path", "xshell_bridge_script", "bridge_script")
 		opsCardCompact(c, pal, "bst-empty-sessions", compact, func() {
-			opsEmptyState(c, pal, "terminal", "暂无活跃 SSH 桥接会话", "在 Xshell / SecureCRT 或本机客户端接入堡垒机后将自动出现终端标签页")
+			opsEmptyState(c, pal, "terminal", "暂无活跃 SSH 桥接会话", "在官方 Xshell / SecureCRT 或 PuTTY 桥接登录堡垒机后，将自动接入原生星序终端标签页")
+			if xshellScript != "" {
+				ui.Row(c).WidthPercent(100).Wrap().Gap(8).AlignItems(ui.Center).Padding(6, 8).Radius(8).Background(pal.WellBg).Border(1, pal.Border).Children(func() {
+					ui.Text(c, xshellScript).Font("monospace").FontSize(10.5).TextColor(pal.Muted).Grow(1).MinWidth(120).SingleLine().Ellipsis("…")
+					cpBtn := opsButton(c, pal, "bst-empty-copy-xshell", "copy", "复制 Xshell 脚本路径", false, false)
+					if cpBtn.Clicked() {
+						svc.WriteClipboard(xshellScript)
+						p.pushToast("已复制 Xshell 桥接脚本路径", state.ToastSuccess)
+					}
+				})
+			}
 		})
 	}
 
-	// Dark CRT/LCD Terminal Stage Card (matching BastionTerminalPanel.tsx)
+	// Dark Interactive Terminal Stage Card (1:1 BastionTerminalPanel.tsx)
 	termBg := ui.Hex("#101418")
 	stageHeaderBg := ui.Hex("#161C23")
 	stageBorder := ui.Hex("#24303F")
@@ -587,6 +1135,13 @@ func (p *Page) renderBastionTerminal(
 		stageHeaderBg = ui.Hex("#131820")
 		stageBorder = pal.BorderStrong
 	}
+
+	var hasLive, hasTerm, wsConnected, wsStarting, wsExited bool
+	var wsErr string
+	if selected != nil {
+		hasLive, hasTerm, wsConnected, wsStarting, wsExited, wsErr, _ = p.bastionLiveStatus(selected.ID)
+	}
+	termH := bastionViewportHeight(c, compact, hasPendingBanner)
 
 	ui.Column(c).
 		Key("bst-term-card").
@@ -610,16 +1165,39 @@ func (p *Page) renderBastionTerminal(
 				Children(func() {
 					if selected != nil {
 						isOnline := selected.State == "" || strings.EqualFold(selected.State, "connected")
-						theme.StatusDot(c, condColor(isOnline, pal.Emerald, pal.Subtle), 7)
-						clientTag := "SSH 在线"
-						if !isOnline {
-							clientTag = "已断开"
-						} else if strings.Contains(strings.ToLower(selected.ClientType), "xshell") {
-							clientTag = "官方 Xshell 同步"
-						} else if strings.Contains(strings.ToLower(selected.ClientType), "securecrt") {
-							clientTag = "官方 SecureCRT 同步"
+						dotCol := pal.Subtle
+						pillBg := ui.RGBA(148, 163, 184, 0.16)
+						pillFg := ui.Hex("#94A3B8")
+						clientTag := "已断开"
+						if isOnline {
+							dotCol = pal.Emerald
+							pillBg = ui.RGBA(16, 185, 129, 0.16)
+							pillFg = ui.Hex("#34D399")
+							clientTag = "SSH 在线"
+							if strings.Contains(strings.ToLower(selected.ClientType), "xshell") {
+								clientTag = "官方 Xshell 同步"
+							} else if strings.Contains(strings.ToLower(selected.ClientType), "securecrt") {
+								clientTag = "官方 SecureCRT 同步"
+							}
+							if hasLive && !wsConnected {
+								if wsStarting {
+									dotCol = pal.Amber
+									pillBg = ui.RGBA(245, 158, 11, 0.16)
+									pillFg = ui.Hex("#FBBF24")
+									clientTag = "连接中…"
+								} else if wsExited || wsErr != "" {
+									dotCol = pal.Amber
+									pillBg = ui.RGBA(245, 158, 11, 0.16)
+									pillFg = ui.Hex("#FBBF24")
+									clientTag = "WS 已断开"
+								}
+							}
 						}
-						opsPill(c, pal, clientTag, ui.RGBA(16, 185, 129, 0.16), ui.Hex("#34D399"))
+						theme.StatusDot(c, dotCol, 7)
+						opsPill(c, pal, clientTag, pillBg, pillFg)
+						if isOnline && wsConnected {
+							opsPill(c, pal, "WS 实时", ui.RGBA(45, 212, 191, 0.14), ui.Hex("#2DD4BF"))
+						}
 						hostLine := nonEmpty(selected.Host, selected.ID)
 						if selected.Username != "" {
 							hostLine = selected.Username + "@" + hostLine
@@ -629,6 +1207,17 @@ func (p *Page) renderBastionTerminal(
 						}
 						ui.Text(c, hostLine).Font("monospace").FontSize(11.5).TextColor(ui.Hex("#CBD5E1")).SingleLine().Ellipsis("…").Grow(1).MinWidth(100)
 
+						_, activeChatID, _ := p.activeChatFromStore()
+						if isOnline && activeChatID != "" && selected.BoundSessionID != activeChatID {
+							bindLabel := "绑定到当前会话"
+							if selected.BoundSessionID != "" {
+								bindLabel = "转绑到此会话"
+							}
+							bindBtn := bastionDarkBtn(c, "bst-bind-"+selected.ID, "link", bindLabel, false)
+							if bindBtn.Clicked() && !executing {
+								p.BindBastionSession(selected.ID, svc)
+							}
+						}
 						if selected.BoundSessionID != "" && p.cb.OnOpenSession != nil {
 							jumpBtn := bastionDarkBtn(c, "bst-jump-"+selected.ID, "chat", "绑定会话", false)
 							if jumpBtn.Clicked() {
@@ -636,14 +1225,25 @@ func (p *Page) renderBastionTerminal(
 							}
 						}
 					} else {
-						ui.Text(c, "终端实时输出 (tail)").Font("monospace").FontSize(12).Bold().TextColor(ui.Hex("#94A3B8")).Grow(1)
+						ui.Text(c, "SSH 交互终端").Font("monospace").FontSize(12).Bold().TextColor(ui.Hex("#94A3B8")).Grow(1)
 					}
 
 					if selected != nil {
 						ui.Row(c).Gap(5).AlignItems(ui.Center).Wrap().Children(func() {
-							tBtn := bastionDarkBtn(c, "bst-tail-ref", "refresh", "刷新输出", false)
-							if tBtn.Clicked() {
-								p.refreshBastionTail(selected.ID, svc)
+							if hasTerm {
+								clrBtn := bastionDarkBtn(c, "bst-term-clear", "trash", "清屏", false)
+								if clrBtn.Clicked() {
+									p.bastionClearTerminal(selected.ID)
+								}
+								reBtn := bastionDarkBtn(c, "bst-ws-reconnect", "refresh", "重连", false)
+								if reBtn.Clicked() {
+									p.bastionReconnectTerminal(selected.ID, svc)
+								}
+							} else {
+								tBtn := bastionDarkBtn(c, "bst-tail-ref", "refresh", "刷新输出", false)
+								if tBtn.Clicked() {
+									p.refreshBastionTail(selected.ID, svc)
+								}
 							}
 							intBtn := bastionDarkBtn(c, "bst-interrupt", "stop", "Ctrl+C", false)
 							if intBtn.Clicked() {
@@ -657,35 +1257,8 @@ func (p *Page) renderBastionTerminal(
 					}
 				})
 
-			// Terminal Viewport
-			displayOut := tailOutput
-			if displayOut == "" && selected != nil && selected.TailPreview != "" {
-				displayOut = selected.TailPreview
-			}
-			monoH := float32(310)
-			if compact {
-				monoH = 270
-			}
-			ui.Column(c).WidthPercent(100).Padding(10, 12).Children(func() {
-				outText := displayOut
-				outCol := ui.Hex("#E2E8F0")
-				if strings.TrimSpace(outText) == "" {
-					outText = "$ 等待终端实时输出…"
-					outCol = ui.Hex("#64748B")
-				}
-				ui.Scroll(c.Key("bst-tail-lcd")).
-					WidthPercent(100).
-					MinHeight(120).
-					MaxHeight(monoH).
-					Children(func() {
-						ui.Text(c, outText).
-							Font("monospace").
-							FontSize(11.5).
-							LineHeight(1.5).
-							TextColor(outCol).
-							Wrap()
-					})
-			})
+			// Interactive Ghostty Terminal (desktop + libghostty-vt) or Clean Fallback Output Viewport
+			p.renderBastionTerminalViewport(c, pal, svc, selected, tailOutput, termH, termBg, stageHeaderBg, stageBorder)
 
 			// Last Exec Telemetry Strip
 			if lastExec != nil {
@@ -709,30 +1282,83 @@ func (p *Page) renderBastionTerminal(
 						}
 					})
 			}
-
-			// Bottom Command Prompt Composer
-			ui.Row(c).
-				WidthPercent(100).
-				MinWidth(0).
-				Background(pal.CardBg).
-				BorderWidth(1, 0, 0, 0).
-				BorderColor(pal.Border).
-				Padding(8, 10).
-				Gap(7).
-				AlignItems(ui.Center).
-				Children(func() {
-					ui.Text(c, "$").Font("monospace").FontSize(13).Bold().TextColor(pal.Orange).Shrink(0)
-					in := opsTextInput(c, pal, "bst-cmd-input", &p.bastion.cmdBuf, "输入 SSH 命令（如 uptime / df -h）按 Enter 执行…").Grow(1).MinWidth(0)
-					runBtn := opsButton(c, pal, "bst-exec-btn", "send", "执行命令", true, executing || selected == nil)
-					if (runBtn.Clicked() || in.Submitted()) && selected != nil {
-						cmd := strings.TrimSpace(p.bastion.cmdBuf)
-						if cmd != "" {
-							p.execBastionCommand(selected.ID, cmd, svc)
-							p.bastion.cmdBuf = ""
-						}
-					}
-				})
 		})
+}
+
+func bastionViewportHeight(c *ui.Context, compact bool, hasPendingBanner bool) float32 {
+	fallbackH := float32(380)
+	if compact {
+		fallbackH = 340
+	}
+	if c == nil {
+		return fallbackH
+	}
+	_, winH := c.Size()
+	if winH <= 0 {
+		return fallbackH
+	}
+	overhead := float32(290)
+	if compact {
+		overhead = 240
+	}
+	if hasPendingBanner {
+		overhead += 120
+	}
+	h := winH - overhead
+	if h < 280 {
+		h = 280
+	}
+	if h > 760 {
+		h = 760
+	}
+	return h
+}
+
+func renderBastionFallbackViewport(
+	c *ui.Context,
+	_ theme.Palette,
+	selected *api.BastionSessionSummary,
+	displayOut string,
+	termH float32,
+	stageHeaderBg, stageBorder ui.Color,
+	hint string,
+) {
+	ui.Column(c).WidthPercent(100).Padding(10, 12).Children(func() {
+		outText := displayOut
+		outCol := ui.Hex("#E6EDF3")
+		if strings.TrimSpace(outText) == "" {
+			outText = "$ 等待终端实时输出…"
+			outCol = ui.Hex("#64748B")
+		}
+		ui.Scroll(c.Key("bst-tail-lcd")).
+			WidthPercent(100).
+			MinHeight(140).
+			MaxHeight(termH).
+			Children(func() {
+				ui.Text(c, outText).
+					Font("monospace").
+					FontSize(12).
+					LineHeight(1.5).
+					TextColor(outCol).
+					Wrap()
+			})
+	})
+
+	if hint != "" && selected != nil {
+		ui.Row(c).
+			Key("bst-native-term-hint").
+			WidthPercent(100).
+			Background(stageHeaderBg).
+			BorderWidth(1, 0, 0, 0).
+			BorderColor(stageBorder).
+			Padding(6, 11).
+			Gap(6).
+			AlignItems(ui.Center).
+			Children(func() {
+				opsIcon(c, "terminal", 11, ui.Hex("#2DD4BF"))
+				ui.Text(c, hint).FontSize(11).TextColor(ui.Hex("#94A3B8")).Grow(1).MinWidth(0).Wrap()
+			})
+	}
 }
 
 func (p *Page) renderBastionApprovals(c *ui.Context, pal theme.Palette, svc ui.Services, approvals []api.BastionApprovalItem, busy, compact bool) {
@@ -846,23 +1472,52 @@ func (p *Page) renderBastionConfig(c *ui.Context, pal theme.Palette, svc ui.Serv
 	opsCardCompact(c, pal, "bst-cfg-card", compact, func() {
 		opsSectionHeaderCompact(c, pal, "settings", "安全策略与客户端桥接配置", "控制 Agent 命令审批模式、默认超时与 Xshell/PuTTY 桥接参数", compact, nil)
 
-		// Xshell / Local Bridge status well matching BastionTerminalPanel.tsx
+		// Xshell / SecureCRT / PuTTY Local Bridge status well matching BastionTerminalPanel.tsx
 		if len(statusMap) > 0 {
-			scriptPath := mapString(statusMap, "xshell_bridge_script", "bridge_script")
-			ui.Column(c).WidthPercent(100).Radius(8).Background(pal.WellBg).Border(1, pal.Border).Padding(9, 11).Gap(4).Children(func() {
+			xshellPath := mapString(statusMap, "xshell_script_path", "xshell_bridge_script", "bridge_script")
+			securecrtPath := mapString(statusMap, "securecrt_script_path")
+			puttyPath := mapString(statusMap, "bridge_exe_path")
+			ui.Column(c).WidthPercent(100).Radius(8).Background(pal.WellBg).Border(1, pal.Border).Padding(9, 11).Gap(6).Children(func() {
 				ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
 					opsIcon(c, "wifi", 13, pal.Emerald)
 					ui.Text(c, "本机 SSH 桥接守护状态").FontSize(12).Bold().TextColor(pal.Ink).Grow(1)
 					runningStr := "online"
-					if mapString(statusMap, "running") == "false" {
+					if mapString(statusMap, "running") == "false" || statusMap["ok"] == false {
 						runningStr = "offline"
 					}
 					opsStatusBadge(c, pal, runningStr)
 				})
-				if scriptPath != "" {
-					ui.Text(c, "Xshell 同步脚本: "+scriptPath).Font("monospace").FontSize(10.5).TextColor(pal.Muted).Wrap()
+				if xshellPath != "" {
+					ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, "Xshell 同步脚本: "+xshellPath).Font("monospace").FontSize(10.5).TextColor(pal.Muted).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+						cpBtn := opsButton(c, pal, "bst-cfg-copy-xshell", "copy", "复制 Xshell", false, false)
+						if cpBtn.Clicked() {
+							svc.WriteClipboard(xshellPath)
+							p.pushToast("已复制 Xshell 桥接脚本路径", state.ToastSuccess)
+						}
+					})
 				} else {
 					ui.Text(c, "在 Xshell / SecureCRT 中加载 astrorder-xshell-bridge.js 即可自动同步在线终端").FontSize(11).TextColor(pal.Muted).Wrap()
+				}
+				if securecrtPath != "" {
+					ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, "SecureCRT 脚本: "+securecrtPath).Font("monospace").FontSize(10.5).TextColor(pal.Muted).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+						cpBtn := opsButton(c, pal, "bst-cfg-copy-crt", "copy", "复制 SecureCRT", false, false)
+						if cpBtn.Clicked() {
+							svc.WriteClipboard(securecrtPath)
+							p.pushToast("已复制 SecureCRT 桥接脚本路径", state.ToastSuccess)
+						}
+					})
+				}
+				if puttyPath != "" {
+					ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, "PuTTY 桥接程序: "+puttyPath).Font("monospace").FontSize(10.5).TextColor(pal.Muted).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+						cpBtn := opsButton(c, pal, "bst-cfg-copy-putty", "copy", "复制 PuTTY", false, false)
+						if cpBtn.Clicked() {
+							svc.WriteClipboard(puttyPath)
+							p.pushToast("已复制 PuTTY 桥接程序路径", state.ToastSuccess)
+						}
+					})
 				}
 			})
 		}

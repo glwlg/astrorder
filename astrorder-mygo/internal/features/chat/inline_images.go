@@ -2,18 +2,21 @@ package chat
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"astrorder.dev/mygo/internal/features/sidecar"
 	"astrorder.dev/mygo/internal/state"
 	"astrorder.dev/mygo/internal/theme"
 )
@@ -103,16 +106,83 @@ func isAbsoluteLocalFilePath(raw string) bool {
 	return false
 }
 
-// parseLocalFileHref strips angle brackets, file:// scheme, percent-encoding, and trailing #L10-L20 / :42 suffixes.
-func parseLocalFileHref(raw string) string {
+// parseLocalFileHrefWithLine extracts a clean local/workspace path AND optional 1-based
+// line range (#L10, #L10-L20, :42, :42:5, :42-50) from any file:// or local link href.
+func parseLocalFileHrefWithLine(raw string) (cleanPath string, line int, endLine int) {
 	cleaned := strings.TrimSpace(raw)
 	cleaned = strings.TrimPrefix(cleaned, "<")
 	cleaned = strings.TrimSuffix(cleaned, ">")
 	cleaned = strings.TrimSpace(cleaned)
 	if cleaned == "" {
-		return ""
+		return "", 0, 0
 	}
-	if strings.HasPrefix(strings.ToLower(cleaned), "file://") {
+
+	parseHashLine := func(frag string) (int, int) {
+		f := strings.TrimPrefix(strings.TrimSpace(frag), "#")
+		if len(f) < 2 || (f[0] != 'L' && f[0] != 'l') {
+			return 0, 0
+		}
+		rest := f[1:]
+		if dash := strings.IndexByte(rest, '-'); dash > 0 {
+			a := rest[:dash]
+			b := strings.TrimPrefix(strings.TrimPrefix(rest[dash+1:], "L"), "l")
+			n1, e1 := strconv.Atoi(a)
+			if e1 != nil || n1 <= 0 {
+				return 0, 0
+			}
+			n2, e2 := strconv.Atoi(b)
+			if e2 == nil && n2 >= n1 {
+				return n1, n2
+			}
+			return n1, n1
+		}
+		n1, e1 := strconv.Atoi(rest)
+		if e1 != nil || n1 <= 0 {
+			return 0, 0
+		}
+		return n1, n1
+	}
+
+	stripAndExtractLine := func(p string) (string, int, int) {
+		var ln, endLn int
+		if hashIdx := strings.IndexByte(p, '#'); hashIdx > 0 {
+			ln, endLn = parseHashLine(p[hashIdx:])
+			p = p[:hashIdx]
+		}
+		if colonIdx := strings.LastIndexByte(p, ':'); colonIdx > 1 {
+			tail := p[colonIdx+1:]
+			if dash := strings.IndexByte(tail, '-'); dash > 0 {
+				if n1, e1 := strconv.Atoi(tail[:dash]); e1 == nil && n1 > 0 {
+					if n2, e2 := strconv.Atoi(tail[dash+1:]); e2 == nil && n2 >= n1 {
+						if ln == 0 {
+							ln, endLn = n1, n2
+						}
+						p = p[:colonIdx]
+						return strings.TrimSpace(p), ln, endLn
+					}
+				}
+			} else if isAllDigits(tail) {
+				n1, _ := strconv.Atoi(tail)
+				prefix := p[:colonIdx]
+				if prevColon := strings.LastIndexByte(prefix, ':'); prevColon > 1 && isAllDigits(prefix[prevColon+1:]) {
+					if nLine, e2 := strconv.Atoi(prefix[prevColon+1:]); e2 == nil && nLine > 0 {
+						if ln == 0 {
+							ln, endLn = nLine, nLine
+						}
+						return strings.TrimSpace(prefix[:prevColon]), ln, endLn
+					}
+				}
+				if n1 > 0 && ln == 0 {
+					ln, endLn = n1, n1
+				}
+				p = prefix
+			}
+		}
+		return strings.TrimSpace(p), ln, endLn
+	}
+
+	lower := strings.ToLower(cleaned)
+	if strings.HasPrefix(lower, "file://") {
 		if u, err := url.Parse(cleaned); err == nil {
 			p := u.Path
 			if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
@@ -121,34 +191,42 @@ func parseLocalFileHref(raw string) string {
 			if decoded, decErr := url.PathUnescape(p); decErr == nil {
 				p = decoded
 			}
-			// Convert /C:/foo -> C:/foo
 			if len(p) >= 3 && p[0] == '/' && ((p[1] >= 'a' && p[1] <= 'z') || (p[1] >= 'A' && p[1] <= 'Z')) && p[2] == ':' {
 				p = p[1:]
 			}
-			return stripLineSuffix(p)
+			cp, ln, endLn := stripAndExtractLine(p)
+			if ln == 0 && u.Fragment != "" {
+				ln, endLn = parseHashLine(u.Fragment)
+			}
+			return cp, ln, endLn
 		}
-		// Fallback manual strip when URL contains unescaped Windows backslashes
 		rest := cleaned[len("file://"):]
 		rest = strings.TrimPrefix(rest, "localhost")
 		if len(rest) >= 3 && rest[0] == '/' && ((rest[1] >= 'a' && rest[1] <= 'z') || (rest[1] >= 'A' && rest[1] <= 'Z')) && rest[2] == ':' {
 			rest = rest[1:]
 		}
-		return stripLineSuffix(rest)
+		return stripAndExtractLine(rest)
 	}
-	if strings.HasPrefix(strings.ToLower(cleaned), "file:") {
+	if strings.HasPrefix(lower, "file:") {
 		rest := strings.TrimPrefix(cleaned, "file:")
 		if len(rest) >= 3 && rest[0] == '/' && ((rest[1] >= 'a' && rest[1] <= 'z') || (rest[1] >= 'A' && rest[1] <= 'Z')) && rest[2] == ':' {
 			rest = rest[1:]
 		}
-		return stripLineSuffix(rest)
+		return stripAndExtractLine(rest)
 	}
-	if !strings.HasPrefix(strings.ToLower(cleaned), "http://") && !strings.HasPrefix(strings.ToLower(cleaned), "https://") && !strings.HasPrefix(strings.ToLower(cleaned), "mailto:") {
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") && !strings.HasPrefix(lower, "mailto:") {
 		if decoded, err := url.PathUnescape(cleaned); err == nil {
 			cleaned = decoded
 		}
-		return stripLineSuffix(cleaned)
+		return stripAndExtractLine(cleaned)
 	}
-	return cleaned
+	return cleaned, 0, 0
+}
+
+// parseLocalFileHref strips angle brackets, file:// scheme, percent-encoding, and trailing #L10-L20 / :42 suffixes.
+func parseLocalFileHref(raw string) string {
+	p, _, _ := parseLocalFileHrefWithLine(raw)
+	return p
 }
 
 func stripLineSuffix(p string) string {
@@ -373,6 +451,69 @@ func extractInlineImageRefs(text, workspace, sessionID, connectionID string, att
 	return out
 }
 
+// buildInlineImageRefForPath builds a single inlineImageRef from a tool or link path/URL
+// (supporting local workspace paths, remote connection paths via /api/v1/files/raw,
+// direct http(s) URLs, and data:image/... URIs).
+func buildInlineImageRefForPath(rawTarget, workspace, sessionID, connectionID string) (inlineImageRef, bool) {
+	target := strings.TrimSpace(rawTarget)
+	target = strings.TrimPrefix(target, "<")
+	target = strings.TrimSuffix(target, ">")
+	target = strings.Trim(strings.TrimSpace(target), `"`)
+	if target == "" {
+		return inlineImageRef{}, false
+	}
+	lower := strings.ToLower(target)
+	switch {
+	case strings.HasPrefix(lower, "data:image/"):
+		return inlineImageRef{
+			Label:    "内联图片",
+			Filename: "内联图片",
+			URL:      target,
+			CacheKey: "data:" + target,
+		}, true
+	case strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://"):
+		lbl, fname := formatInlineImageLabel("", target)
+		return inlineImageRef{
+			Label:    lbl,
+			Filename: fname,
+			URL:      target,
+			CacheKey: "url:" + target,
+			IsHTTP:   true,
+		}, true
+	case isAPIImageURL(target):
+		lbl, fname := formatInlineImageLabel("", target)
+		var fp string
+		if u, err := url.Parse(target); err == nil {
+			fp = u.Query().Get("path")
+		}
+		cacheKey := "url:" + target
+		if fp != "" {
+			cacheKey = "file:" + normalizeComparableImageKey(fp)
+		}
+		return inlineImageRef{
+			Label:    lbl,
+			Filename: fname,
+			FullPath: fp,
+			URL:      target,
+			CacheKey: cacheKey,
+		}, true
+	default:
+		parsed := parseLocalFileHref(target)
+		if parsed == "" {
+			parsed = target
+		}
+		fullPath := resolveInlinePathWithWorkspace(parsed, workspace)
+		lbl, fname := formatInlineImageLabel("", fullPath)
+		return inlineImageRef{
+			Label:    lbl,
+			Filename: fname,
+			FullPath: fullPath,
+			URL:      buildFilesRawAPIURL(fullPath, sessionID, connectionID),
+			CacheKey: "file:" + normalizeComparableImageKey(fullPath),
+		}, true
+	}
+}
+
 // getOrFetchInlineImageBitmap returns a cached thumbnail *ui.Bitmap or fetches it asynchronously
 // via client.ReadFileBytes (with bounded LRU cache and zero per-frame decoding).
 func (v *View) getOrFetchInlineImageBitmap(ref inlineImageRef, snap viewSnapshot) (bmp *ui.Bitmap, loading bool, failed bool) {
@@ -411,6 +552,12 @@ func (v *View) getOrFetchInlineImageBitmap(ref inlineImageRef, snap viewSnapshot
 		var raw []byte
 		var err error
 		switch {
+		case strings.HasPrefix(strings.ToLower(r.URL), "data:image/"):
+			if comma := strings.IndexByte(r.URL, ','); comma > 0 {
+				raw, err = base64.StdEncoding.DecodeString(strings.TrimSpace(r.URL[comma+1:]))
+			} else {
+				err = os.ErrInvalid
+			}
 		case r.FullPath != "" && v.client != nil:
 			raw, _, err = v.client.ReadFileBytes(ctx, r.FullPath, sid, cid, maxInlineImageBytes)
 		case r.URL != "" && v.client != nil:
@@ -464,18 +611,41 @@ func (v *View) openSidecarFile(fullPath string) {
 }
 
 func (v *View) openSidecarForPath(rawPath string) {
-	p := strings.TrimSpace(rawPath)
-	if p == "" {
+	clean, line, endLine := parseLocalFileHrefWithLine(rawPath)
+	v.openSidecarForPathAtLine(clean, line, endLine)
+}
+
+func (v *View) openSidecarForPathAtLine(rawPath string, line, endLine int) {
+	clean, parsedLine, parsedEnd := parseLocalFileHrefWithLine(rawPath)
+	if clean == "" {
+		clean = strings.TrimSpace(rawPath)
+	}
+	if clean == "" {
 		return
 	}
-	meta := classifyFileChip(baseNameOfPath(p), "")
-	v.store.Update(func(st *state.State) {
-		st.Sidecar.SelectedFilePath = p
-	})
+	if line <= 0 {
+		line = parsedLine
+		endLine = parsedEnd
+	}
+	snap := v.snapshot()
+	fullPath := resolveInlinePathWithWorkspace(clean, snap.Session.Workspace)
+	meta := classifyFileChip(baseNameOfPath(fullPath), "")
 	if meta.SidecarTab == state.SidecarPreview {
+		v.store.Update(func(st *state.State) {
+			st.Sidecar.SelectedFilePath = clean
+		})
 		v.openSidecar(state.SidecarPreview)
 		return
 	}
+	if line > 0 {
+		sidecar.QueuePendingLineJump(clean, line, endLine)
+		if fullPath != "" && fullPath != clean {
+			sidecar.QueuePendingLineJump(fullPath, line, endLine)
+		}
+	}
+	v.store.Update(func(st *state.State) {
+		st.Sidecar.SelectedFilePath = clean
+	})
 	v.openSidecar(state.SidecarFiles)
 }
 

@@ -1918,3 +1918,123 @@ func TestToastOverlayWindowScoping(t *testing.T) {
 		t.Fatalf("Settings-window toast leaked alongside Main-window toast")
 	}
 }
+
+// 14. Regression test: expanding a read_file / vision_analyze image step in the Process Timeline
+// renders an inline image preview card (with Lightbox zoom) instead of only printing raw
+// "Showing binary file of type image/png" text.
+func TestTimelineStepReadFileImagePreviewAndLightbox(t *testing.T) {
+	tmpDir := t.TempDir()
+	imgPath := filepath.Join(tmpDir, "verify_1600_island_collapsed_centered_chat.png")
+	if err := os.WriteFile(imgPath, makeTinyPNG(t), 0o644); err != nil {
+		t.Fatalf("write temp png: %v", err)
+	}
+
+	st, sess := makeSeededStore()
+	now := time.Now().UTC()
+	st.SetMessages(sess.AgentID, sess.ID, []api.Message{
+		{
+			ID:        "m-u1",
+			AgentID:   sess.AgentID,
+			SessionID: sess.ID,
+			Role:      "user",
+			Kind:      "message",
+			Text:      "检查灵动岛截图",
+			CreatedAt: now.Add(-2 * time.Minute).Format(time.RFC3339),
+		},
+		{
+			ID:          "m-think-1",
+			AgentID:     sess.AgentID,
+			SessionID:   sess.ID,
+			Role:        "assistant",
+			Kind:        "thinking",
+			Thinking:    "核对灵动岛视觉截图",
+			CreatedAt:   now.Add(-95 * time.Second).Format(time.RFC3339),
+			CompletedAt: now.Add(-92 * time.Second).Format(time.RFC3339),
+		},
+		{
+			ID:          "m-tool-img",
+			AgentID:     sess.AgentID,
+			SessionID:   sess.ID,
+			Role:        "tool",
+			Kind:        "tool",
+			Text:        "Showing binary file of type image/png",
+			CreatedAt:   now.Add(-90 * time.Second).Format(time.RFC3339),
+			CompletedAt: now.Add(-89 * time.Second).Format(time.RFC3339),
+			Tool: map[string]any{
+				"name":   "read_file",
+				"status": "completed",
+				"arguments": map[string]any{
+					"Path": imgPath,
+				},
+			},
+		},
+		{
+			ID:        "m-a1",
+			AgentID:   sess.AgentID,
+			SessionID: sess.ID,
+			Role:      "assistant",
+			Kind:      "message",
+			Text:      "已完成截图核对。",
+			CreatedAt: now.Add(-80 * time.Second).Format(time.RFC3339),
+		},
+	}, "")
+
+	var opened []state.LightboxImage
+	v := New(st, nil, Callbacks{
+		OnOpenLightbox: func(images []state.LightboxImage, index int) {
+			opened = append([]state.LightboxImage(nil), images...)
+		},
+	})
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(theme.UITheme(false))
+		v.Render(c)
+		v.RenderOverlays(c)
+	}, 1280, 820)
+	tt.Frame()
+	tt.Frame()
+
+	// Expand the process timeline pack ("思考 · 读取"), then expand the image step.
+	if err := tt.Click("读取"); err != nil {
+		t.Fatalf("click process timeline header failed: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	if err := tt.Click("查看图片 verify_1600_island_collapsed_centered_chat.png"); err != nil {
+		t.Fatalf("click image tool step failed: %v (texts=%v)", err, tt.Texts())
+	}
+
+	// Wait briefly for async local PNG decode into imgCache.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if tt.HasText("大图") && !tt.HasText("加载图片预览…") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	tt.Frame()
+
+	if !tt.HasText("大图") {
+		t.Fatalf("expected rich image preview header with 大图 button; texts=%v", tt.Texts())
+	}
+	if tt.HasText("Showing binary file of type image/png") {
+		t.Fatalf("expected boilerplate 'Showing binary file of type image/png' suppressed when image preview renders; texts=%v", tt.Texts())
+	}
+	if dir := os.Getenv("ASTRORDER_VERIFY_SHOT_DIR"); dir != "" {
+		if err := os.MkdirAll(dir, 0o755); err == nil {
+			if f, err := os.Create(filepath.Join(dir, "verify_timeline_step_image_preview.png")); err == nil {
+				_ = png.Encode(f, tt.Image())
+				_ = f.Close()
+			}
+		}
+	}
+
+	// Clicking the 大图 button / image preview stage opens Lightbox with decoded image bytes.
+	if err := tt.Click("放大查看 verify_1600_island_collapsed_centered_chat.png"); err != nil {
+		t.Fatalf("click image zoom button failed: %v", err)
+	}
+	tt.Frame()
+	if len(opened) != 1 || opened[0].Name != "verify_1600_island_collapsed_centered_chat.png" {
+		t.Fatalf("expected Lightbox opened with step image, got %+v", opened)
+	}
+}

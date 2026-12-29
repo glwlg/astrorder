@@ -618,9 +618,11 @@ func RenderRig(c *ui.Context, opts RigOptions) ui.Element {
 		PassThrough()
 
 	// Sample pointer relative to box without stealing clicks (box is PassThrough).
+	// Skip pointer tracking when paused/scroll-suspended so moving the cursor during
+	// chat scrolling never arms flagTrackPointer full-window rebuilds.
 	hasPtr := opts.HasPointer
 	ptrX, ptrY := opts.PointerX, opts.PointerY
-	if !hasPtr {
+	if !hasPtr && !opts.Paused {
 		lx, ly, over := box.PointerPosition()
 		bounds := box.LayoutBounds()
 		if over {
@@ -1062,21 +1064,19 @@ func drawRig(
 				}
 
 				// 4e. Head Group (pivots at Neck with gentle roll, 2.5D yaw/pitch perspective & gaze).
-				nx, ny := pivotPt(spec.Pivots.Neck)
-				headTx := ui.RotationY(float32(headYaw)).
-					Then(ui.RotationX(float32(headPitch))).
-					Then(ui.Perspective(520)).
-					Then(ui.Rotation(float32(headRoll))).
-					Then(ui.Translation(float32(headX), float32(headY)))
-				painter.Transform(headTx, nx, ny, func() {
+				drawHead := func() {
 					// Antenna (Stella Classic) — tucked behind head base.
 					if spec.Layers.Antenna != "" {
 						if bmp := DecodeLayer(spec.Layers.Antenna); bmp != nil {
 							antRot := clamp64(-headRoll*1.1+math.Sin(t*3.1)*6.0*ambient-impHeadRoll*0.9, -28, 28)
-							px, py := pivotPt(spec.Pivots.Antenna)
-							painter.Transform(ui.Rotation(float32(antRot)), px, py, func() {
+							if math.Abs(antRot) > 0.01 {
+								px, py := pivotPt(spec.Pivots.Antenna)
+								painter.Transform(ui.Rotation(float32(antRot)), px, py, func() {
+									drawLayer(painter, bmp, dst)
+								})
+							} else {
 								drawLayer(painter, bmp, dst)
-							})
+							}
 						}
 					}
 
@@ -1106,16 +1106,24 @@ func drawRig(
 						earLRot := clamp64(alertPerk-headRoll*0.38+math.Sin(t*2.6+0.3)*2.0*ambient+twitchL-impEar*0.6, -14, 8)
 						earRRot := clamp64(-alertPerk-headRoll*0.38+math.Sin(t*2.6+1.4)*2.0*ambient+twitchR+impEar*0.6, -8, 14)
 						if bmp := DecodeLayer(spec.Layers.EarLeft); bmp != nil {
-							px, py := pivotPt(spec.Pivots.EarL)
-							painter.Transform(ui.Rotation(float32(earLRot)), px, py, func() {
+							if math.Abs(earLRot) > 0.01 {
+								px, py := pivotPt(spec.Pivots.EarL)
+								painter.Transform(ui.Rotation(float32(earLRot)), px, py, func() {
+									drawLayer(painter, bmp, dst)
+								})
+							} else {
 								drawLayer(painter, bmp, dst)
-							})
+							}
 						}
 						if bmp := DecodeLayer(spec.Layers.EarRight); bmp != nil {
-							px, py := pivotPt(spec.Pivots.EarR)
-							painter.Transform(ui.Rotation(float32(earRRot)), px, py, func() {
+							if math.Abs(earRRot) > 0.01 {
+								px, py := pivotPt(spec.Pivots.EarR)
+								painter.Transform(ui.Rotation(float32(earRRot)), px, py, func() {
+									drawLayer(painter, bmp, dst)
+								})
+							} else {
 								drawLayer(painter, bmp, dst)
-							})
+							}
 						}
 					}
 
@@ -1193,7 +1201,23 @@ func drawRig(
 							drawLayer(painter, bmp, dst)
 						}
 					}
-				})
+				}
+				if math.Abs(headYaw) > 0.01 || math.Abs(headPitch) > 0.01 {
+					nx, ny := pivotPt(spec.Pivots.Neck)
+					headTx := ui.RotationY(float32(headYaw)).
+						Then(ui.RotationX(float32(headPitch))).
+						Then(ui.Perspective(520)).
+						Then(ui.Rotation(float32(headRoll))).
+						Then(ui.Translation(float32(headX), float32(headY)))
+					painter.Transform(headTx, nx, ny, drawHead)
+				} else if math.Abs(headRoll) > 0.01 || math.Abs(headX) > 0.01 || math.Abs(headY) > 0.01 {
+					nx, ny := pivotPt(spec.Pivots.Neck)
+					headTx := ui.Rotation(float32(headRoll)).
+						Then(ui.Translation(float32(headX), float32(headY)))
+					painter.Transform(headTx, nx, ny, drawHead)
+				} else {
+					drawHead()
+				}
 
 				// 4f. State VFX overlays (holographic typing console & celebratory starlight aura).
 				if opts.State == StateWorking && opts.Framing == FramingFull {

@@ -84,6 +84,7 @@ type drawerSnapshot struct {
 	Agents             map[string]api.Agent
 	SessionPins        map[string]bool
 	UnreadSessions     map[string]bool
+	SessionTimes       map[string]string
 	ProjectAppearances map[string]api.ProjectAppearance
 	CollapsedProjects  map[string]bool
 	BotsCollapsed      bool
@@ -488,6 +489,7 @@ func (m *MobileApp) captureDrawerSnapshot(now time.Time) drawerSnapshot {
 
 		// Filter visible non-hidden sessions matching drawerSearch
 		filtered := make([]api.Session, 0, len(st.Sessions))
+		dsnap.SessionTimes = make(map[string]string, len(st.Sessions))
 		for _, sess := range st.Sessions {
 			if state.IsHiddenRailSession(sess) {
 				continue
@@ -498,6 +500,7 @@ func (m *MobileApp) captureDrawerSnapshot(now time.Time) drawerSnapshot {
 					continue
 				}
 			}
+			dsnap.SessionTimes[sess.Key()] = st.SessionActivityTime(sess)
 			filtered = append(filtered, sess)
 		}
 		sort.Slice(filtered, func(i, j int) bool {
@@ -506,8 +509,8 @@ func (m *MobileApp) captureDrawerSnapshot(now time.Time) drawerSnapshot {
 			if pi != pj {
 				return pi
 			}
-			if filtered[i].UpdatedAt != filtered[j].UpdatedAt {
-				return filtered[i].UpdatedAt > filtered[j].UpdatedAt
+			if cmp := state.CompareSessionTime(dsnap.SessionTimes[filtered[i].Key()], dsnap.SessionTimes[filtered[j].Key()]); cmp != 0 {
+				return cmp > 0
 			}
 			return filtered[i].ID < filtered[j].ID
 		})
@@ -572,13 +575,17 @@ func (m *MobileApp) buildSessionDrawerRow(keyPrefix string, kind drawerRowKind, 
 	if ag, ok := dsnap.Agents[s.AgentID]; ok && ag.Kind != "" {
 		agentKind = ag.Kind
 	}
+	sessTime := s.UpdatedAt
+	if t := dsnap.SessionTimes[sessKey]; t != "" {
+		sessTime = t
+	}
 	return drawerRow{
 		Key:          keyPrefix + sessKey,
 		Kind:         kind,
 		Session:      s,
 		SessKey:      sessKey,
 		DisplayTitle: mobileDisplaySessionTitle(s),
-		RelTime:      mobileRelativeTime(s.UpdatedAt, now),
+		RelTime:      mobileRelativeTime(sessTime, now),
 		AgentKind:    agentKind,
 		IsActive:     dsnap.ActiveSessionKey == sessKey,
 		IsUnread:     dsnap.UnreadSessions[sessKey],
@@ -1201,7 +1208,7 @@ func buildMobileProjectGroups(
 				AgentID:         sess.AgentID,
 				Label:           label,
 				Workspace:       ws,
-				LatestUpdatedAt: sess.UpdatedAt,
+				LatestUpdatedAt: st.SessionActivityTime(sess),
 				Pinned:          st.PinnedProjects[targetKey] || st.PinnedProjects[sess.ProjectID],
 			}
 			groups[targetKey] = g
@@ -1213,8 +1220,8 @@ func buildMobileProjectGroups(
 			}
 		}
 		g.Sessions = append(g.Sessions, sess)
-		if sess.UpdatedAt > g.LatestUpdatedAt {
-			g.LatestUpdatedAt = sess.UpdatedAt
+		if sessAt := st.SessionActivityTime(sess); state.CompareSessionTime(sessAt, g.LatestUpdatedAt) > 0 {
+			g.LatestUpdatedAt = sessAt
 		}
 	}
 
@@ -1252,8 +1259,8 @@ func buildMobileProjectGroups(
 		if hasI && oi != oj {
 			return oi < oj
 		}
-		if out[i].LatestUpdatedAt != out[j].LatestUpdatedAt {
-			return out[i].LatestUpdatedAt > out[j].LatestUpdatedAt
+		if cmp := state.CompareSessionTime(out[i].LatestUpdatedAt, out[j].LatestUpdatedAt); cmp != 0 {
+			return cmp > 0
 		}
 		li := strings.ToLower(out[i].Label)
 		lj := strings.ToLower(out[j].Label)
@@ -1396,15 +1403,12 @@ func mobileRelativeTime(iso string, now time.Time) string {
 	if s == "" {
 		return ""
 	}
-	ts, err := time.Parse(time.RFC3339Nano, s)
-	if err != nil {
-		ts, err = time.Parse(time.RFC3339, s)
-		if err != nil {
-			if len(s) >= 10 {
-				return s[5:10]
-			}
-			return ""
+	ts, ok := state.ParseSessionTime(s)
+	if !ok {
+		if len(s) >= 10 && !strings.HasPrefix(s, "1970-") {
+			return s[5:10]
 		}
+		return ""
 	}
 	if now.IsZero() {
 		now = time.Now()

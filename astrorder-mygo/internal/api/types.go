@@ -269,16 +269,18 @@ type Approval struct {
 	Data      map[string]any `json:"data,omitempty"`
 }
 
-// EventNotification represents a backend notification entry from bootstrap.
+// EventNotification represents a backend notification entry from bootstrap or notification.created SSE.
 type EventNotification struct {
-	Cursor    int64  `json:"cursor,omitempty"`
-	Key       string `json:"key"`
-	Kind      string `json:"kind"`
-	Title     string `json:"title"`
-	Message   string `json:"message"`
-	AgentID   string `json:"agent_id"`
-	SessionID string `json:"session_id"`
-	CreatedAt string `json:"created_at"`
+	Cursor      int64  `json:"cursor,omitempty"`
+	Key         string `json:"key"`
+	Kind        string `json:"kind"`
+	Title       string `json:"title"`
+	Message     string `json:"message"`
+	AgentID     string `json:"agent_id"`
+	SessionID   string `json:"session_id"`
+	GroupID     string `json:"group_id,omitempty"`
+	SilentInApp bool   `json:"silent_in_app,omitempty"`
+	CreatedAt   string `json:"created_at"`
 }
 
 // BootstrapPayload matches GET /api/v1/bootstrap.
@@ -1055,16 +1057,18 @@ type DeleteProjectRequest struct {
 
 // CreateSessionRequest matches POST /api/v1/sessions.
 type CreateSessionRequest struct {
-	AgentID          string `json:"agent_id"`
-	Workspace        string `json:"workspace,omitempty"`
-	Title            string `json:"title,omitempty"`
-	ProjectID        string `json:"project_id,omitempty"`
-	ProjectName      string `json:"project_name,omitempty"`
-	ParentSessionID  string `json:"parent_session_id,omitempty"`
-	Provider         string `json:"provider,omitempty"`
-	Model            string `json:"model,omitempty"`
-	Effort           string `json:"effort,omitempty"`
-	NoosphereRealmID string `json:"noosphere_realm_id,omitempty"`
+	AgentID                       string `json:"agent_id"`
+	Workspace                     string `json:"workspace,omitempty"`
+	Title                         string `json:"title,omitempty"`
+	ProjectID                     string `json:"project_id,omitempty"`
+	ProjectName                   string `json:"project_name,omitempty"`
+	ParentSessionID               string `json:"parent_session_id,omitempty"`
+	Provider                      string `json:"provider,omitempty"`
+	Model                         string `json:"model,omitempty"`
+	Effort                        string `json:"effort,omitempty"`
+	NoosphereRealmID              string `json:"noosphere_realm_id,omitempty"`
+	MigrateSchedulesFromAgentID   string `json:"migrate_schedules_from_agent_id,omitempty"`
+	MigrateSchedulesFromSessionID string `json:"migrate_schedules_from_session_id,omitempty"`
 }
 
 // UpdateSessionRequest matches PATCH /api/v1/sessions/{id}.

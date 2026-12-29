@@ -1117,7 +1117,11 @@ func (s *Sidebar) renderSessionRow(c *ui.Context, p theme.Palette, snap *sidebar
 	isUnread := snap.UnreadSessions[sessKey]
 	isPinned := pinned || snap.SessionPins[sessKey]
 	title := displaySessionTitle(sess)
-	relTime := formatRelativeTime(sess.UpdatedAt, now)
+	sessTime := sess.UpdatedAt
+	if t := snap.SessionTimes[sessKey]; t != "" {
+		sessTime = t
+	}
+	relTime := formatRelativeTime(sessTime, now)
 
 	agentKind := sess.AgentID
 	if ag, ok := snap.Agents[sess.AgentID]; ok && ag.Kind != "" {
@@ -2009,16 +2013,30 @@ func (s *Sidebar) togglePinSession(sess api.Session, pinned bool) {
 }
 
 func (s *Sidebar) markSessionRead(sessionKey string) {
-	var cursor int64
+	var marker api.SessionReadMarker
 	s.store.Update(func(st *state.State) {
 		delete(st.UnreadSessions, sessionKey)
-		cursor = st.Cursor
+		cur := st.Cursor
+		nKey := sessionKey
+		if n, ok := st.LatestNotifications[sessionKey]; ok {
+			if n.Cursor > cur {
+				cur = n.Cursor
+			}
+			if strings.TrimSpace(n.Key) != "" {
+				nKey = strings.TrimSpace(n.Key)
+			}
+		}
+		marker = api.SessionReadMarker{NoticeKey: nKey, Cursor: cur}
+		if st.ReadMarkers == nil {
+			st.ReadMarkers = make(map[string]api.SessionReadMarker)
+		}
+		st.ReadMarkers[sessionKey] = marker
 	})
 	if s.client != nil {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			defer cancel()
-			_, _ = s.client.MarkSessionRead(ctx, sessionKey, api.SessionReadMarker{Cursor: cursor})
+			_, _ = s.client.MarkSessionRead(ctx, sessionKey, marker)
 		}()
 	}
 }
@@ -2026,8 +2044,23 @@ func (s *Sidebar) markSessionRead(sessionKey string) {
 func (s *Sidebar) markAllRead() {
 	markers := make(map[string]api.SessionReadMarker)
 	s.store.Update(func(st *state.State) {
+		if st.ReadMarkers == nil {
+			st.ReadMarkers = make(map[string]api.SessionReadMarker)
+		}
 		for k := range st.UnreadSessions {
-			markers[k] = api.SessionReadMarker{Cursor: st.Cursor}
+			cur := st.Cursor
+			nKey := k
+			if n, ok := st.LatestNotifications[k]; ok {
+				if n.Cursor > cur {
+					cur = n.Cursor
+				}
+				if strings.TrimSpace(n.Key) != "" {
+					nKey = strings.TrimSpace(n.Key)
+				}
+			}
+			m := api.SessionReadMarker{NoticeKey: nKey, Cursor: cur}
+			markers[k] = m
+			st.ReadMarkers[k] = m
 		}
 		st.UnreadSessions = make(map[string]bool)
 	})

@@ -464,7 +464,7 @@ func (v *View) renderCodeCommentsCard(c *ui.Context, p theme.Palette, msgID stri
 									ui.Text(c, displayFile).Font("monospace").FontSize(11).TextColor(p.Muted).SingleLine()
 								})
 								if fileLink.Clicked() && cleanFile != "" {
-									v.openSidecarForPath(cleanFile)
+									v.openSidecarForPathAtLine(cleanFile, cm.Start, cm.End)
 								}
 							}
 						})
@@ -546,6 +546,27 @@ func (v *View) renderNoosphereSyncReceipt(c *ui.Context, p theme.Palette, msgID 
 							v.expandedNotices[noticeKey] = !expanded
 						}
 					}
+					openNooBtn := ui.Row(c).
+						Key("noo-receipt-open-"+msgID).
+						Height(22).
+						Padding(0, 7).
+						Gap(3).
+						AlignItems(ui.Center).
+						Radius(6).
+						Cursor(ui.CursorPointer).
+						Tooltip("打开识海查看同步详情").
+						Label("前往识海").
+						Shrink(0)
+					if openNooBtn.Hovered() {
+						openNooBtn.Background(p.VioletSoft)
+					}
+					openNooBtn.Children(func() {
+						ui.Text(c, "前往识海").FontSize(11).FontWeight(600).TextColor(p.Violet).SingleLine()
+						svgIcon(c, "external-link", 10.5, p.Violet)
+					})
+					if openNooBtn.Clicked() {
+						v.navigateToNoosphere(receipt.PrimaryRealmID, state.NoosphereTabCodex)
+					}
 				})
 
 			if expanded && hasDetails {
@@ -562,10 +583,32 @@ func (v *View) renderNoosphereSyncReceipt(c *ui.Context, p theme.Palette, msgID 
 								if limit > 14 {
 									limit = 14
 								}
-								for _, ref := range receipt.EntityRefs[:limit] {
-									ui.Box(c).Padding(2, 8).Radius(99).Background(p.VioletSoft).Children(func() {
+								for idx, ref := range receipt.EntityRefs[:limit] {
+									ref := ref
+									chip := ui.Row(c).
+										Key(fmt.Sprintf("noo-ent-%s-%d", msgID, idx)).
+										Padding(2, 8).
+										Gap(4).
+										AlignItems(ui.Center).
+										Radius(99).
+										Background(p.VioletSoft).
+										Border(1, p.Violet.Alpha(0.25)).
+										Cursor(ui.CursorPointer).
+										Tooltip("在识海星图查看实体：" + ref.Label).
+										Label(ref.Label)
+									if chip.Hovered() {
+										chip.Border(1, p.Violet)
+									}
+									chip.Children(func() {
 										ui.Text(c, ref.Label).FontSize(11).FontWeight(550).TextColor(p.Violet).SingleLine()
 									})
+									if chip.Clicked() {
+										realm := ref.RealmID
+										if realm == "" {
+											realm = receipt.PrimaryRealmID
+										}
+										v.navigateToNoosphere(realm, state.NoosphereTabConstellation)
+									}
 								}
 								if len(receipt.EntityRefs) > limit {
 									ui.Text(c, fmt.Sprintf("+%d 更多", len(receipt.EntityRefs)-limit)).FontSize(11).TextColor(p.Subtle).SingleLine()

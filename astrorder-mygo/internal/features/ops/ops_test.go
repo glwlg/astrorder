@@ -1452,13 +1452,14 @@ func TestBastionActions(t *testing.T) {
 		return tt.HasText("prod-k8s-master") && tt.HasText("up 45 days")
 	})
 
-	page.bastion.cmdBuf = "uname -a"
-	tt.Frame()
-	if err := tt.Click("执行命令"); err != nil {
-		t.Fatalf("click 执行命令: %v", err)
+	if tt.HasText("执行命令") || tt.HasText("输入 SSH 命令") {
+		t.Fatalf("expected removed bottom SSH command input bar not to render")
 	}
-	waitUntil(t, tt, "bastion command executed", func() bool {
-		return mock.count("POST /api/v1/ext/bastion-ssh/sessions/bs-1/exec") == 1 && tt.HasText("Linux prod-k8s-master")
+	if err := tt.Click("刷新输出"); err != nil {
+		t.Fatalf("click 刷新输出: %v", err)
+	}
+	waitUntil(t, tt, "bastion tail refreshed", func() bool {
+		return mock.count("GET /api/v1/ext/bastion-ssh/sessions/bs-1/tail") >= 2
 	})
 
 	if err := tt.Click("Ctrl+C"); err != nil {
@@ -1845,18 +1846,13 @@ func TestOpsViewSidecarPanelAll5NarrowWidth(t *testing.T) {
 			page.ViewSidecarPanel(c, activePanel)
 		}, 440, 1600)
 
-		// Bastion: exec command + switch to approvals + audit + config
+		// Bastion: terminal viewport without bottom command bar + switch to approvals + audit + config
 		waitUntil(t, tt, "sidecar bastion loaded", func() bool {
 			return tt.HasText("prod-k8s-master") && tt.HasText("up 45 days")
 		})
-		page.bastion.cmdBuf = "uname -a"
-		tt.Frame()
-		if err := tt.Click("执行命令"); err != nil {
-			t.Fatalf("sidecar bastion click 执行命令: %v", err)
+		if tt.HasText("执行命令") || tt.HasText("输入 SSH 命令") {
+			t.Fatalf("sidecar bastion should not render removed bottom command input bar")
 		}
-		waitUntil(t, tt, "sidecar bastion exec", func() bool {
-			return tt.HasText("Linux prod-k8s-master")
-		})
 		if err := tt.Click("审批待办 (1)"); err != nil {
 			t.Fatalf("sidecar bastion click 审批待办: %v", err)
 		}

@@ -22,6 +22,8 @@ type gitlabState struct {
 
 	instances          []api.GitLabInstance
 	selectedInstanceID string
+	instancePinned     bool
+	activeWorkspaceKey string
 	pipelinesResp      api.GitLabPipelinesResponse
 	selectedPipelineID int64
 	detail             *api.GitLabPipelineDetailResponse
@@ -37,12 +39,47 @@ type gitlabState struct {
 	refBuf         string
 }
 
+// gitlabActiveSessionTarget resolves the active chat session's workspace, connection_id,
+// and session_id so GET /api/v1/gitlab/pipelines auto-detects the repo's GitLab remote
+// & matching instance 1:1 with GitLabCIViewer.tsx.
+func (p *Page) gitlabActiveSessionTarget() (workspace, connectionID, sessionID string) {
+	if p == nil || p.store == nil {
+		return "", "", ""
+	}
+	p.store.Read(func(st *state.State) {
+		if st.ActiveSessionKey != "" {
+			if sess, ok := st.Sessions[st.ActiveSessionKey]; ok {
+				workspace = strings.TrimSpace(sess.Workspace)
+				connectionID = strings.TrimSpace(sess.ConnectionID)
+				sessionID = strings.TrimSpace(sess.ID)
+			}
+		}
+		if workspace == "" {
+			workspace = strings.TrimSpace(st.Sidecar.GitStatus.Workspace)
+		}
+	})
+	return workspace, connectionID, sessionID
+}
+
 func (p *Page) gitlabQueryParams(instanceID, projectPath, ref string) api.GitLabQueryParams {
+	ws, connID, sessID := p.gitlabActiveSessionTarget()
+	p.mu.RLock()
+	pinned := p.gitlab.instancePinned
+	p.mu.RUnlock()
+	// When querying from an active workspace without a manual instance override, omit
+	// InstanceID so the backend matches the exact GitLab host configured in .git/config.
+	effectiveInst := strings.TrimSpace(instanceID)
+	if ws != "" && !pinned && strings.TrimSpace(projectPath) == "" {
+		effectiveInst = ""
+	}
 	return api.GitLabQueryParams{
-		InstanceID:  instanceID,
-		ProjectPath: projectPath,
-		Ref:         ref,
-		Limit:       20,
+		Workspace:    ws,
+		ConnectionID: connID,
+		SessionID:    sessID,
+		InstanceID:   effectiveInst,
+		ProjectPath:  projectPath,
+		Ref:          ref,
+		Limit:        20,
 	}
 }
 
@@ -50,8 +87,13 @@ func (p *Page) loadGitLab(svc ui.Services) {
 	if p.client == nil {
 		return
 	}
+	ws, connID, sessID := p.gitlabActiveSessionTarget()
+	wsKey := sessID + "|" + ws + "|" + connID
+
 	p.mu.Lock()
 	selInst := p.gitlab.selectedInstanceID
+	pinned := p.gitlab.instancePinned
+	p.gitlab.activeWorkspaceKey = wsKey
 	p.gitlab.loading = true
 	p.gitlab.err = ""
 	p.mu.Unlock()
@@ -59,7 +101,7 @@ func (p *Page) loadGitLab(svc ui.Services) {
 	ref := strings.TrimSpace(p.gitlab.refBuf)
 	invalidateSafe(svc)
 
-	go func(instID, pp, rf string) {
+	go func(instID string, instPinned bool, pp, rf, workspace, connectionID, sessionID string) {
 		ctx, cancel := opsCtx()
 		defer cancel()
 
@@ -68,32 +110,74 @@ func (p *Page) loadGitLab(svc ui.Services) {
 		if err != nil {
 			errs = append(errs, "实例: "+err.Error())
 		}
-		if instID == "" && len(insts) > 0 {
-			instID = insts[0].ID
+		// Only pick a default instance fallback when there is NO workspace to auto-detect
+		// or the user explicitly entered a project_path without selecting an instance.
+		queryInstID := instID
+		if workspace != "" && !instPinned && pp == "" {
+			queryInstID = ""
+		} else if queryInstID == "" && len(insts) > 0 {
+			queryInstID = insts[0].ID
 			for _, in := range insts {
 				if in.IsDefault {
-					instID = in.ID
+					queryInstID = in.ID
 					break
 				}
 			}
 		}
 
-		params := p.gitlabQueryParams(instID, pp, rf)
+		params := api.GitLabQueryParams{
+			Workspace:    workspace,
+			ConnectionID: connectionID,
+			SessionID:    sessionID,
+			InstanceID:   queryInstID,
+			ProjectPath:  pp,
+			Ref:          rf,
+			Limit:        20,
+		}
 		pips, err := p.client.ListGitLabPipelines(ctx, params)
 		if err != nil {
 			errs = append(errs, "流水线: "+err.Error())
 		}
 
+		resolvedInstID := queryInstID
+		if pips.Instance != nil && strings.TrimSpace(pips.Instance.ID) != "" {
+			resolvedInstID = strings.TrimSpace(pips.Instance.ID)
+		} else if resolvedInstID == "" && len(insts) > 0 {
+			resolvedInstID = insts[0].ID
+			for _, in := range insts {
+				if in.IsDefault {
+					resolvedInstID = in.ID
+					break
+				}
+			}
+		}
+
 		p.mu.RLock()
 		selPipID := p.gitlab.selectedPipelineID
 		p.mu.RUnlock()
-		if selPipID == 0 && len(pips.Pipelines) > 0 {
-			selPipID = pips.Pipelines[0].ID
+		validSel := false
+		for _, pl := range pips.Pipelines {
+			if pl.ID == selPipID && selPipID > 0 {
+				validSel = true
+				break
+			}
+		}
+		if !validSel {
+			selPipID = 0
+			if pips.LatestPipeline != nil && pips.LatestPipeline.ID > 0 {
+				selPipID = pips.LatestPipeline.ID
+			} else if len(pips.Pipelines) > 0 {
+				selPipID = pips.Pipelines[0].ID
+			}
 		}
 
 		var det *api.GitLabPipelineDetailResponse
 		if selPipID > 0 {
-			if d, dErr := p.client.GetGitLabPipelineDetail(ctx, selPipID, params); dErr == nil {
+			detParams := params
+			if detParams.InstanceID == "" && resolvedInstID != "" {
+				detParams.InstanceID = resolvedInstID
+			}
+			if d, dErr := p.client.GetGitLabPipelineDetail(ctx, selPipID, detParams); dErr == nil {
 				det = &d
 			}
 		}
@@ -104,16 +188,18 @@ func (p *Page) loadGitLab(svc ui.Services) {
 		if insts != nil {
 			p.gitlab.instances = insts
 		}
-		p.gitlab.selectedInstanceID = instID
+		p.gitlab.selectedInstanceID = resolvedInstID
 		p.gitlab.pipelinesResp = pips
 		p.gitlab.selectedPipelineID = selPipID
-		if det != nil {
-			p.gitlab.detail = det
+		p.gitlab.detail = det
+		if det == nil {
+			p.gitlab.selectedJobID = 0
+			p.gitlab.trace = nil
 		}
 		p.gitlab.err = strings.Join(errs, " | ")
 		p.mu.Unlock()
 		invalidateSafe(svc)
-	}(selInst, projPath, ref)
+	}(selInst, pinned, projPath, ref, ws, connID, sessID)
 }
 
 func (p *Page) loadGitLabPipelineDetail(pipelineID int64, params api.GitLabQueryParams, svc ui.Services) {
@@ -264,7 +350,22 @@ func (p *Page) retryGitLabJob(jobID int64, params api.GitLabQueryParams, svc ui.
 }
 
 func (p *Page) renderGitLab(c *ui.Context, pal theme.Palette, svc ui.Services) {
-	p.mu.RLock()
+	ws, connID, sessID := p.gitlabActiveSessionTarget()
+	curWSKey := sessID + "|" + ws + "|" + connID
+
+	p.mu.Lock()
+	wsChanged := p.gitlab.loaded && p.gitlab.activeWorkspaceKey != curWSKey && !p.gitlab.loading
+	if wsChanged {
+		p.gitlab.activeWorkspaceKey = curWSKey
+		p.gitlab.instancePinned = false
+		p.gitlab.selectedInstanceID = ""
+		p.gitlab.selectedPipelineID = 0
+		p.gitlab.detail = nil
+		p.gitlab.selectedJobID = 0
+		p.gitlab.trace = nil
+		p.gitlab.projectPathBuf = ""
+		p.gitlab.refBuf = ""
+	}
 	loading := p.gitlab.loading
 	traceLoading := p.gitlab.traceLoading
 	busy := p.gitlab.busy
@@ -281,7 +382,11 @@ func (p *Page) renderGitLab(c *ui.Context, pal theme.Palette, svc ui.Services) {
 	if tailLines <= 0 {
 		tailLines = 200
 	}
-	p.mu.RUnlock()
+	p.mu.Unlock()
+
+	if wsChanged && p.client != nil {
+		p.loadGitLab(svc)
+	}
 
 	curParams := p.gitlabQueryParams(selInstID, strings.TrimSpace(p.gitlab.projectPathBuf), strings.TrimSpace(p.gitlab.refBuf))
 	compact := p.isCompact(c)
@@ -324,12 +429,19 @@ func (p *Page) renderGitLab(c *ui.Context, pal theme.Palette, svc ui.Services) {
 					if chip.Clicked() && inst.ID != selInstID {
 						p.mu.Lock()
 						p.gitlab.selectedInstanceID = inst.ID
+						p.gitlab.instancePinned = true
 						p.gitlab.selectedPipelineID = 0
 						p.gitlab.detail = nil
 						p.gitlab.trace = nil
 						p.mu.Unlock()
 						p.loadGitLab(svc)
 					}
+				}
+			}
+			if pipsResp.Repo != nil && strings.TrimSpace(pipsResp.Repo.ProjectPath) != "" {
+				opsPill(c, pal, pipsResp.Repo.ProjectPath, pal.BlueSoft, pal.Blue)
+				if strings.TrimSpace(pipsResp.Repo.Branch) != "" {
+					opsPill(c, pal, pipsResp.Repo.Branch, pal.WellBg, pal.Muted)
 				}
 			}
 			ui.Box(c).Grow(1)

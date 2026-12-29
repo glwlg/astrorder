@@ -47,6 +47,22 @@
     "infoPlist": {
       "CFBundleDevelopmentRegion": "zh_CN",
       "CFBundleDisplayName": "星序",
+      "CFBundleDocumentTypes": [
+        {
+          "CFBundleTypeName": "转发到星序的文件或图片",
+          "LSHandlerRank": "Alternate",
+          "LSItemContentTypes": [
+            "public.item",
+            "public.data",
+            "public.content",
+            "public.image",
+            "public.text",
+            "com.adobe.pdf",
+            "public.archive"
+          ]
+        }
+      ],
+      "LSSupportsOpeningDocumentsInPlace": false,
       "NSMicrophoneUsageDescription": "星序需要使用麦克风进行语音输入、识海实时语音对话与会议录音。",
       "NSCameraUsageDescription": "星序需要使用相机扫描配对二维码以及拍摄图片发送给会话。",
       "NSPhotoLibraryAddUsageDescription": "星序需要相册写入权限以保存会话中的图片或下载文件。",

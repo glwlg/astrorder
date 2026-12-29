@@ -51,6 +51,7 @@ type sidebarSnapshot struct {
 	Agents             map[string]api.Agent
 	SessionPins        map[string]bool
 	UnreadSessions     map[string]bool
+	SessionTimes       map[string]string
 	ProjectAppearances map[string]api.ProjectAppearance
 	CollapsedProjects  map[string]bool
 	ConnectionOptions  []filterOption
@@ -134,6 +135,10 @@ func captureSidebarSnapshot(store *state.Store, now time.Time) sidebarSnapshot {
 			if v {
 				snap.UnreadSessions[k] = true
 			}
+		}
+		snap.SessionTimes = make(map[string]string, len(filtered))
+		for _, sess := range filtered {
+			snap.SessionTimes[sess.Key()] = st.SessionActivityTime(sess)
 		}
 		snap.ProjectAppearances = make(map[string]api.ProjectAppearance, len(st.ProjectAppearances))
 		for k, v := range st.ProjectAppearances {
@@ -919,7 +924,7 @@ func buildProjectGroups(st *state.State, sessions []api.Session, agents map[stri
 				Label:           label,
 				RemoteLabel:     remote,
 				Workspace:       ws,
-				LatestUpdatedAt: sess.UpdatedAt,
+				LatestUpdatedAt: st.SessionActivityTime(sess),
 				Pinned:          st.PinnedProjects[targetKey] || st.PinnedProjects[sess.ProjectID],
 			}
 			groups[targetKey] = g
@@ -952,8 +957,8 @@ func buildProjectGroups(st *state.State, sessions []api.Session, agents map[stri
 		if len(g.Sessions) > g.TotalSessions {
 			g.TotalSessions = len(g.Sessions)
 		}
-		if sess.UpdatedAt > g.LatestUpdatedAt {
-			g.LatestUpdatedAt = sess.UpdatedAt
+		if sessAt := st.SessionActivityTime(sess); state.CompareSessionTime(sessAt, g.LatestUpdatedAt) > 0 {
+			g.LatestUpdatedAt = sessAt
 		}
 	}
 
@@ -1003,8 +1008,8 @@ func buildProjectGroups(st *state.State, sessions []api.Session, agents map[stri
 		if hasI && oi != oj {
 			return oi < oj
 		}
-		if out[i].LatestUpdatedAt != out[j].LatestUpdatedAt {
-			return out[i].LatestUpdatedAt > out[j].LatestUpdatedAt
+		if cmp := state.CompareSessionTime(out[i].LatestUpdatedAt, out[j].LatestUpdatedAt); cmp != 0 {
+			return cmp > 0
 		}
 		li := strings.ToLower(out[i].Label)
 		lj := strings.ToLower(out[j].Label)
@@ -1261,15 +1266,12 @@ func formatRelativeTime(iso string, now time.Time) string {
 	if s == "" {
 		return ""
 	}
-	ts, err := time.Parse(time.RFC3339Nano, s)
-	if err != nil {
-		ts, err = time.Parse(time.RFC3339, s)
-		if err != nil {
-			if len(s) >= 10 {
-				return s[5:10]
-			}
-			return ""
+	ts, ok := state.ParseSessionTime(s)
+	if !ok {
+		if len(s) >= 10 && !strings.HasPrefix(s, "1970-") {
+			return s[5:10]
 		}
+		return ""
 	}
 	if now.IsZero() {
 		now = time.Now()

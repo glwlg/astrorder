@@ -56,14 +56,14 @@ func (p *Panel) renderBlackboardTab(c *ui.Context, pal theme.Palette, snap panel
 					if sessBtn.Clicked() && snap.sessionKey != "" {
 						p.bbScope = "session"
 						if p.canFetch() {
-							p.fetchBlackboard("session:"+snap.sessionKey, svc)
+							p.fetchBlackboard(snap.sessionKey, "session:"+snap.sessionKey, svc)
 						}
 					}
 					globalBtn := diffModeButton(c, pal, "全局", "全局黑板 (global)", !sessActive)
 					if globalBtn.Clicked() {
 						p.bbScope = "global"
 						if p.canFetch() {
-							p.fetchBlackboard("global", svc)
+							p.fetchBlackboard(snap.sessionKey, "global", svc)
 						}
 					}
 				})
@@ -80,7 +80,7 @@ func (p *Panel) renderBlackboardTab(c *ui.Context, pal theme.Palette, snap panel
 			// Refresh blackboard button.
 			refBtn := compactKeycap(c, pal, "refresh", "刷新黑板", "重新拉取黑板条目", false)
 			if refBtn.Clicked() && p.canFetch() {
-				p.fetchBlackboard(ns, svc)
+				p.fetchBlackboard(snap.sessionKey, ns, svc)
 			}
 		})
 
@@ -235,7 +235,7 @@ func compactTimestamp(ts string) string {
 	return ts
 }
 
-func (p *Panel) fetchBlackboard(namespace string, svc ui.Services) {
+func (p *Panel) fetchBlackboard(sessionKey, namespace string, svc ui.Services) {
 	reqID := p.blackboardSeq.Add(1)
 	p.setLoading(true, "")
 	go func() {
@@ -246,6 +246,9 @@ func (p *Panel) fetchBlackboard(namespace string, svc ui.Services) {
 			return
 		}
 		p.store.Update(func(st *state.State) {
+			if st.ActiveSessionKey != sessionKey {
+				return
+			}
 			st.Sidecar.Loading = false
 			if err != nil {
 				st.Sidecar.Error = "加载黑板失败: " + err.Error()

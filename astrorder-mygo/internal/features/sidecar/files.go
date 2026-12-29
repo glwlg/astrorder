@@ -38,6 +38,7 @@ type openFileDoc struct {
 	tocOpen          bool
 	activeHeadingIdx int
 	forceReload      bool
+	appliedLineSeq   uint64
 }
 
 func (d *openFileDoc) isDirty() bool {
@@ -183,6 +184,16 @@ func bufferContent(buf *editor.Buffer) string {
 func isMarkdownFile(filePath string) bool {
 	ext := strings.ToLower(path.Ext(strings.TrimSpace(filePath)))
 	return ext == ".md" || ext == ".mdx" || ext == ".markdown"
+}
+
+func isSQLFile(filePath string) bool {
+	ext := strings.ToLower(path.Ext(strings.TrimSpace(filePath)))
+	switch ext {
+	case ".sql", ".ddl", ".psql", ".plpgsql", ".plsql", ".tsql":
+		return true
+	default:
+		return false
+	}
 }
 
 func (p *Panel) renderFilesTab(c *ui.Context, pal theme.Palette, snap panelSnapshot, svc ui.Services) {
@@ -649,6 +660,38 @@ func (p *Panel) renderFileViewerTab(c *ui.Context, pal theme.Palette, snap panel
 	// Sync editable editor state for this file tab.
 	p.syncFileDocEditor(c, pal, doc, filePath, content)
 
+	// Apply any pending exact line jump queued via OpenFile("file.go#L42") / OpenFileAtLine.
+	if jump, hasJump := p.pendingLineJumpFor(filePath); hasJump && jump.line > 0 && jump.seq != doc.appliedLineSeq {
+		if !doc.binary && doc.editorState != nil && doc.editorState.Buffer != nil && (content != "" || !fileLoading) {
+			if isMarkdownFile(filePath) {
+				doc.mdMode = "source"
+			}
+			lineCount := doc.editorState.Buffer.LineCount()
+			if lineCount < 1 {
+				lineCount = 1
+			}
+			startLine := jump.line
+			if startLine > lineCount {
+				startLine = lineCount
+			}
+			endLine := jump.endLine
+			if endLine < startLine {
+				endLine = startLine
+			}
+			if endLine > lineCount {
+				endLine = lineCount
+			}
+			doc.editorState.GoTo(editor.Pos{Line: startLine - 1, Col: 0})
+			doc.editorState.ScrollTo(startLine - 1)
+			doc.editorState.LineBackgrounds = []editor.LineBackground{{
+				First: startLine - 1,
+				Last:  endLine - 1,
+				Color: pal.OrangeSoft,
+			}}
+			doc.appliedLineSeq = jump.seq
+		}
+	}
+
 	// Keep legacy single-file pointers in sync with the active file tab for external inspection helpers.
 	p.codePath = doc.path
 	p.codeOrigContent = doc.origContent
@@ -813,6 +856,11 @@ func (p *Panel) renderFileViewerTab(c *ui.Context, pal theme.Palette, snap panel
 						if prevBtn.Clicked() {
 							p.setPreviewSpec(heavySpec)
 							p.OpenTab(state.SidecarPreview)
+						}
+					} else if !doc.binary && isSQLFile(filePath) && p.store.IsPluginEnabled("dbx-viewer") {
+						dbxBtn := compactKeycap(c, pal, "database", "在 DBX 打开", "在右侧 DBX 数据库工作台打开此 SQL 文件", false)
+						if dbxBtn.Clicked() {
+							p.OpenDBXWithSQL(pathBase(filePath), curContent)
 						}
 					}
 
@@ -1451,6 +1499,9 @@ func (p *Panel) fetchFileTree(snap panelSnapshot, svc ui.Services) {
 			return
 		}
 		p.store.Update(func(st *state.State) {
+			if st.ActiveSessionKey != snap.sessionKey {
+				return
+			}
 			st.Sidecar.Loading = false
 			if err != nil {
 				st.Sidecar.Error = "加载文件树失败: " + err.Error()
@@ -1480,6 +1531,9 @@ func (p *Panel) fetchSubdir(snap panelSnapshot, dirPath string, svc ui.Services)
 		delete(p.dirLoading, dirPath)
 		p.mu.Unlock()
 		p.store.Update(func(st *state.State) {
+			if st.ActiveSessionKey != snap.sessionKey {
+				return
+			}
 			if err != nil {
 				st.Sidecar.Error = "展开目录失败: " + err.Error()
 				return
@@ -1545,6 +1599,9 @@ func (p *Panel) fetchFileContent(snap panelSnapshot, filePath string, svc ui.Ser
 		}
 		p.mu.Unlock()
 		p.store.Update(func(st *state.State) {
+			if st.ActiveSessionKey != snap.sessionKey {
+				return
+			}
 			if err != nil {
 				st.Sidecar.Error = "读取文件失败: " + err.Error()
 				return

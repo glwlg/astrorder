@@ -14,18 +14,59 @@ import (
 	"astrorder.dev/mygo/internal/theme"
 )
 
-// renderProcessTimeline draws a collapsible 1:1 WebView activity pack summary bar
-// ("> 💡 思考 · 🔍 搜索 · 📖 读取 (共 N 项 · 用时 X 分 Y 秒) 有失败项") with:
-// - Soft neutral bordered card (no harsh red box on failure — red "有失败项" text instead)
-// - Categorized distinct step icons & Chinese labels (up to 3 categories)
-// - Vertical rail + crisp SVG status icons (checkmark / LiveSpinner / error — zero tofu)
-// - Live expanding preview of current running tool/command
-// - Bounded scroll container (<= 340px) when > 10 steps
-// - Expandable per-step detail cards
-func (v *View) renderProcessTimeline(c *ui.Context, p theme.Palette, timelineID string, steps []state.ProcessStep) {
-	if len(steps) == 0 {
-		return
+type cachedTimelineStepMeta struct {
+	stepKey    string
+	cat        stepCategory
+	snippet    string
+	durText    string
+	hasDetail  bool
+	isThinking bool
+}
+
+type cachedTimelineMeta struct {
+	stepCount       int
+	firstID         string
+	lastID          string
+	lastStatus      string
+	lastCompletedAt string
+	isRunning       bool
+	hasFailed       bool
+	hasWaiting      bool
+	singleStep      bool
+	singleStepCat   stepCategory
+	toolTotal       int
+	toolDone        int
+	durationText    string
+	countText       string
+	summaryLabel    string
+	cats            []stepCategory
+	stepMetas       []cachedTimelineStepMeta
+}
+
+func (m *cachedTimelineMeta) matches(steps []state.ProcessStep) bool {
+	if m == nil || m.isRunning || m.stepCount != len(steps) || len(steps) == 0 {
+		return false
 	}
+	last := steps[len(steps)-1]
+	return m.firstID == steps[0].ID &&
+		m.lastID == last.ID &&
+		m.lastStatus == last.Status &&
+		m.lastCompletedAt == last.CompletedAt
+}
+
+func (v *View) resolveTimelineMeta(timelineID string, steps []state.ProcessStep, slot **cachedTimelineMeta) (*cachedTimelineMeta, *state.ProcessStep) {
+	if slot != nil && (*slot) != nil && !(*slot).isRunning && (*slot).stepCount == len(steps) {
+		return *slot, nil
+	}
+	if v.timelineCache != nil && timelineID != "" {
+		if cached, ok := v.timelineCache[timelineID]; ok && cached.matches(steps) {
+			if slot != nil {
+				*slot = cached
+			}
+			return cached, nil
+		}
+	}
+
 	var runningStep *state.ProcessStep
 	hasFailed := false
 	hasWaiting := false
@@ -48,8 +89,11 @@ func (v *View) renderProcessTimeline(c *ui.Context, p theme.Palette, timelineID 
 		}
 	}
 	isRunning := runningStep != nil
-	expanded := v.expandedTimelines[timelineID]
 	singleStep := len(steps) == 1 && !isRunning
+	var singleStepCat stepCategory
+	if singleStep {
+		singleStepCat = classifyTimelineStep(steps[0])
+	}
 
 	elapsedSec := computeStepsElapsedSeconds(steps)
 	durationText := formatElapsedDuration(elapsedSec)
@@ -60,16 +104,23 @@ func (v *View) renderProcessTimeline(c *ui.Context, p theme.Palette, timelineID 
 		countText = fmt.Sprintf("(共 %d 项 · 用时 %s)", len(steps), durationText)
 	}
 
-	catLabels := make([]string, 0, len(cats))
-	for _, cat := range cats {
-		catLabels = append(catLabels, cat.label)
-	}
-	summaryLabel := strings.Join(catLabels, " · ") + " " + countText
+	var summaryLabel string
 	if singleStep {
 		summaryLabel = steps[0].Title
 		if durationText != "" {
 			summaryLabel += " · " + durationText
 		}
+	} else {
+		var sb strings.Builder
+		for i, cat := range cats {
+			if i > 0 {
+				sb.WriteString(" · ")
+			}
+			sb.WriteString(cat.label)
+		}
+		sb.WriteByte(' ')
+		sb.WriteString(countText)
+		summaryLabel = sb.String()
 	}
 	if hasFailed {
 		if singleStep {
@@ -78,6 +129,93 @@ func (v *View) renderProcessTimeline(c *ui.Context, p theme.Palette, timelineID 
 			summaryLabel += " 有失败项"
 		}
 	}
+
+	last := steps[len(steps)-1]
+	meta := &cachedTimelineMeta{
+		stepCount:       len(steps),
+		firstID:         steps[0].ID,
+		lastID:          last.ID,
+		lastStatus:      last.Status,
+		lastCompletedAt: last.CompletedAt,
+		isRunning:       isRunning,
+		hasFailed:       hasFailed,
+		hasWaiting:      hasWaiting,
+		singleStep:      singleStep,
+		singleStepCat:   singleStepCat,
+		toolTotal:       toolTotal,
+		toolDone:        toolDone,
+		durationText:    durationText,
+		countText:       countText,
+		summaryLabel:    summaryLabel,
+		cats:            cats,
+	}
+	if !isRunning {
+		if timelineID != "" {
+			if v.timelineCache == nil {
+				v.timelineCache = make(map[string]*cachedTimelineMeta)
+			} else if len(v.timelineCache) >= 512 {
+				clear(v.timelineCache)
+			}
+			v.timelineCache[timelineID] = meta
+		}
+		if slot != nil {
+			*slot = meta
+		}
+	}
+	return meta, runningStep
+}
+
+func ensureTimelineStepMetas(meta *cachedTimelineMeta, timelineID string, steps []state.ProcessStep, workspace string) []cachedTimelineStepMeta {
+	if !meta.isRunning && len(meta.stepMetas) == len(steps) {
+		return meta.stepMetas
+	}
+	out := make([]cachedTimelineStepMeta, len(steps))
+	for i := range steps {
+		st := steps[i]
+		isThinking := strings.EqualFold(strings.TrimSpace(st.Kind), "thinking")
+		var snippet string
+		if !isThinking {
+			snippet = summarizeTimelineStepSnippet(st, workspace)
+		}
+		out[i] = cachedTimelineStepMeta{
+			stepKey:    timelineID + "::" + st.ID,
+			cat:        classifyTimelineStep(st),
+			snippet:    snippet,
+			durText:    formatStepDuration(st),
+			hasDetail:  strings.TrimSpace(st.Command) != "" || strings.TrimSpace(st.Detail) != "" || strings.TrimSpace(st.ImagePath) != "" || len(st.ToolPayload) > 0,
+			isThinking: isThinking,
+		}
+	}
+	if !meta.isRunning {
+		meta.stepMetas = out
+	}
+	return out
+}
+
+// renderProcessTimeline draws a collapsible 1:1 WebView activity pack summary bar
+// ("> 💡 思考 · 🔍 搜索 · 📖 读取 (共 N 项 · 用时 X 分 Y 秒) 有失败项") with:
+// - Soft neutral bordered card (no harsh red box on failure — red "有失败项" text instead)
+// - Categorized distinct step icons & Chinese labels (up to 3 categories)
+// - Vertical rail + crisp SVG status icons (checkmark / LiveSpinner / error — zero tofu)
+// - Live expanding preview of current running tool/command
+// - Bounded scroll container (<= 340px) when > 10 steps
+// - Expandable per-step detail cards
+func (v *View) renderProcessTimeline(c *ui.Context, p theme.Palette, snap *viewSnapshot, timelineID string, steps []state.ProcessStep, slot **cachedTimelineMeta) {
+	if len(steps) == 0 {
+		return
+	}
+	meta, runningStep := v.resolveTimelineMeta(timelineID, steps, slot)
+	isRunning := meta.isRunning
+	hasFailed := meta.hasFailed
+	hasWaiting := meta.hasWaiting
+	toolTotal := meta.toolTotal
+	toolDone := meta.toolDone
+	expanded := v.expandedTimelines[timelineID]
+	singleStep := meta.singleStep
+	durationText := meta.durationText
+	cats := meta.cats
+	countText := meta.countText
+	summaryLabel := meta.summaryLabel
 
 	cardBg := ui.Hex("#F9F9F7")
 	if p.Dark {
@@ -140,7 +278,7 @@ func (v *View) renderProcessTimeline(c *ui.Context, p theme.Palette, timelineID 
 				}
 
 				if singleStep {
-					cat := classifyTimelineStep(steps[0])
+					cat := meta.singleStepCat
 					svgIcon(c, cat.svgIcon, 13.5, p.Muted)
 					ui.Text(c, steps[0].Title).
 						FontSize(12.5).
@@ -213,10 +351,14 @@ func (v *View) renderProcessTimeline(c *ui.Context, p theme.Palette, timelineID 
 			}
 
 			// Live expanding preview strip when running and collapsed.
+			var ws string
+			if snap != nil {
+				ws = snap.Session.Workspace
+			}
 			if isRunning && !expanded && runningStep != nil {
 				previewText := strings.TrimSpace(runningStep.Command)
 				if previewText == "" {
-					previewText = firstLineSnippet(runningStep.Detail, 120)
+					previewText = summarizeTimelineStepSnippet(*runningStep, ws)
 				}
 				ui.Row(c).
 					WidthPercent(100).
@@ -248,10 +390,11 @@ func (v *View) renderProcessTimeline(c *ui.Context, p theme.Palette, timelineID 
 
 			// Expanded timeline body with vertical rail & bounded scroll (>10 steps -> <= 340px).
 			if expanded {
+				stepMetas := ensureTimelineStepMetas(meta, timelineID, steps, ws)
 				bodyContent := func() {
 					ui.Column(c).WidthPercent(100).Padding(8, 12, 10, 12).Gap(2).Children(func() {
 						for i, step := range steps {
-							v.renderTimelineStep(c, p, timelineID, step, i == len(steps)-1)
+							v.renderTimelineStep(c, p, snap, step, &stepMetas[i], i == len(steps)-1)
 						}
 					})
 				}
@@ -274,10 +417,10 @@ func (v *View) renderProcessTimeline(c *ui.Context, p theme.Palette, timelineID 
 		})
 }
 
-func (v *View) renderTimelineStep(c *ui.Context, p theme.Palette, timelineID string, step state.ProcessStep, isLast bool) {
-	stepKey := timelineID + "::" + step.ID
+func (v *View) renderTimelineStep(c *ui.Context, p theme.Palette, snap *viewSnapshot, step state.ProcessStep, sm *cachedTimelineStepMeta, isLast bool) {
+	stepKey := sm.stepKey
 	stepOpen := v.expandedSteps[stepKey]
-	hasDetail := strings.TrimSpace(step.Command) != "" || strings.TrimSpace(step.Detail) != ""
+	hasDetail := sm.hasDetail
 
 	ui.Row(c.Key(stepKey)).WidthPercent(100).Gap(8).AlignItems(ui.Stretch).Children(func() {
 		// Vertical rail column with crisp status icon node
@@ -315,7 +458,7 @@ func (v *View) renderTimelineStep(c *ui.Context, p theme.Palette, timelineID str
 				}
 			}
 			row.Children(func() {
-				cat := classifyTimelineStep(step)
+				cat := sm.cat
 				svgIcon(c, cat.svgIcon, 12.5, p.Muted)
 				ui.Text(c, step.Title).
 					FontSize(12.5).
@@ -331,8 +474,8 @@ func (v *View) renderTimelineStep(c *ui.Context, p theme.Palette, timelineID str
 						Ellipsis("…").
 						Grow(1).
 						MinWidth(0)
-				} else if step.Detail != "" && !stepOpen && strings.ToLower(step.Kind) != "thinking" {
-					ui.Text(c, firstLineSnippet(step.Detail, 90)).
+				} else if sm.snippet != "" && !stepOpen {
+					ui.Text(c, sm.snippet).
 						FontSize(12).
 						TextColor(p.Muted).
 						SingleLine().
@@ -349,12 +492,12 @@ func (v *View) renderTimelineStep(c *ui.Context, p theme.Palette, timelineID str
 				case "running":
 					ui.Text(c, "执行中").FontSize(11).FontWeight(600).TextColor(p.Blue).SingleLine().Shrink(0)
 				case "completed":
-					if strings.ToLower(step.Kind) != "thinking" {
+					if !sm.isThinking {
 						ui.Text(c, "已完成").FontSize(11).TextColor(p.Subtle).SingleLine().Shrink(0)
 					}
 				}
-				if stepDur := formatStepDuration(step); stepDur != "" {
-					ui.Text(c, "· "+stepDur).FontSize(11).TextColor(p.Subtle).SingleLine().Shrink(0)
+				if sm.durText != "" {
+					ui.Text(c, "· "+sm.durText).FontSize(11).TextColor(p.Subtle).SingleLine().Shrink(0)
 				}
 				if hasDetail {
 					ch := "chevron-right"
@@ -369,78 +512,228 @@ func (v *View) renderTimelineStep(c *ui.Context, p theme.Palette, timelineID str
 			}
 
 			if stepOpen && hasDetail {
-				fullOut := strings.TrimSpace(step.Detail)
-				outExpanded := v.expandedStepOutputs[stepKey]
-				displayOut, totalLines, truncated := truncateToolOutput(fullOut, outExpanded)
-
-				ui.Column(c).
-					WidthPercent(100).
-					Padding(8, 10).
-					Gap(6).
-					Radius(7).
-					Background(p.CodeBg).
-					Border(1, p.CodeBorder).
-					Children(func() {
-						if strings.TrimSpace(step.Command) != "" {
-							ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Start).Children(func() {
-								ui.Text(c, "$ "+strings.TrimSpace(step.Command)).
-									Font("monospace").
-									FontSize(11.5).
-									TextColor(p.Ink).
-									Selectable().
-									Wrap().
-									Grow(1).
-									MinWidth(0)
-								cpBtn := ui.Box(c).Size(20, 20).Center().Radius(5).Cursor(ui.CursorPointer).Tooltip("复制命令与输出").Label("复制输出").Shrink(0)
-								if cpBtn.Hovered() {
-									cpBtn.Background(p.CardHover)
-								}
-								cpBtn.Children(func() {
-									svgIcon(c, "copy", 11.5, p.Subtle)
-								})
-								if cpBtn.Clicked() {
-									content := "$ " + strings.TrimSpace(step.Command)
-									if fullOut != "" {
-										content += "\n" + fullOut
-									}
-									mygo.Clipboard.WriteText(content)
-									v.store.PushToast("已复制工具输出", state.ToastSuccess, 2*time.Second)
-								}
-							})
-						}
-						if displayOut != "" {
-							ui.Text(c, displayOut).
-								Font("monospace").
-								FontSize(11.5).
-								LineHeight(1.45).
-								TextColor(p.Muted).
-								Selectable().
-								Wrap()
-						}
-						if truncated || outExpanded {
-							toggleOut := ui.Row(c).Padding(2, 6).Gap(4).AlignItems(ui.Center).Radius(5).Cursor(ui.CursorPointer)
-							if toggleOut.Hovered() {
-								toggleOut.Background(p.CardHover)
-							}
-							toggleOut.Children(func() {
-								lbl := fmt.Sprintf("展开全部输出 (共 %d 行)", totalLines)
-								if outExpanded {
-									lbl = "收起输出"
-								}
-								ui.Text(c, lbl).FontSize(11).FontWeight(600).TextColor(p.Blue).SingleLine()
-							})
-							if toggleOut.Clicked() {
-								v.expandedStepOutputs[stepKey] = !outExpanded
-							}
-						}
-					})
+				v.renderTimelineStepDetail(c, p, snap, stepKey, step, sm.isThinking)
 			}
 		})
 	})
 }
 
+func isBinaryImagePlaceholder(out string) bool {
+	low := strings.ToLower(strings.TrimSpace(out))
+	return strings.HasPrefix(low, "showing binary file of type image/") ||
+		strings.HasPrefix(low, "binary file of type image/")
+}
+
+func shortenStepImageDir(fullPath, workspace string) string {
+	norm := strings.ReplaceAll(strings.TrimSpace(fullPath), `\`, "/")
+	idx := strings.LastIndexByte(norm, '/')
+	if idx <= 0 {
+		return ""
+	}
+	dir := norm[:idx]
+	if ws := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(workspace), `\`, "/"), "/"); ws != "" {
+		if dir == ws {
+			return ""
+		}
+		if strings.HasPrefix(dir, ws+"/") {
+			dir = dir[len(ws)+1:]
+		}
+	}
+	if len(dir) > 52 {
+		parts := strings.Split(strings.Trim(dir, "/"), "/")
+		if len(parts) > 3 {
+			dir = "…/" + strings.Join(parts[len(parts)-3:], "/")
+		}
+	}
+	return dir
+}
+
+// renderTimelineStepImagePreview draws the 1:1 WebView ToolOutputBlock image preview card
+// for read_file/view_file on images and imageView/vision_analyze steps, with Lightbox zoom.
+func (v *View) renderTimelineStepImagePreview(c *ui.Context, p theme.Palette, snap *viewSnapshot, stepKey string, step state.ProcessStep, fullOut string) {
+	var ws, sid, cid string
+	var snapVal viewSnapshot
+	if snap != nil {
+		ws = snap.Session.Workspace
+		sid = snap.Session.ID
+		cid = snap.Session.ConnectionID
+		snapVal = *snap
+	}
+	ref, ok := buildInlineImageRefForPath(step.ImagePath, ws, sid, cid)
+	if !ok {
+		return
+	}
+	bmp, loading, failed := v.getOrFetchInlineImageBitmap(ref, snapVal)
+	resolvedURL := ref.URL
+	if v.client != nil && resolvedURL != "" {
+		resolvedURL = v.client.ResolveURL(resolvedURL)
+	}
+	openZoom := func() {
+		gallery := []state.LightboxImage{
+			{
+				URL:     resolvedURL,
+				Name:    ref.Filename,
+				Caption: ref.Label,
+				Bytes:   v.cachedBytesFor(ref.CacheKey, ref.URL),
+			},
+		}
+		if v.cb.OnOpenLightbox != nil || v.store != nil {
+			v.openLightbox(gallery, 0)
+		} else if ref.FullPath != "" {
+			v.openSidecarFile(ref.FullPath)
+		}
+	}
+
+	subDir := ""
+	if ref.FullPath != "" {
+		subDir = shortenStepImageDir(ref.FullPath, ws)
+	}
+	stageBg := ui.Hex("#F5F6F8")
+	if p.Dark {
+		stageBg = ui.Hex("#15171C")
+	}
+
+	ui.Column(c.Key("step-img-card-"+stepKey)).
+		WidthPercent(100).
+		Padding(8, 10).
+		Gap(7).
+		Radius(8).
+		Background(p.CardBg).
+		Border(1, p.Border).
+		Children(func() {
+			// Header: image icon + filename + subpath + [大图] + [复制路径]
+			ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+				svgIcon(c, "image", 13, p.Muted)
+				ui.Text(c, ref.Filename).
+					FontSize(12).
+					FontWeight(600).
+					TextColor(p.Ink).
+					SingleLine().
+					Ellipsis("…").
+					Shrink(1).
+					MinWidth(0)
+				if subDir != "" {
+					ui.Text(c, subDir).
+						Font("monospace").
+						FontSize(10.5).
+						TextColor(p.Subtle).
+						SingleLine().
+						Ellipsis("…").
+						Grow(1).
+						MinWidth(0)
+				} else {
+					ui.Spacer(c)
+				}
+				if !failed {
+					zoomBtn := ui.Row(c.Key("step-img-zoom-"+stepKey)).
+						Height(22).
+						Padding(0, 7).
+						Gap(4).
+						Radius(6).
+						AlignItems(ui.Center).
+						Cursor(ui.CursorPointer).
+						Border(1, p.Border).
+						Background(p.CodeBg).
+						Label("放大查看 " + ref.Filename).
+						Tooltip("查看大图").
+						Shrink(0)
+					if zoomBtn.Hovered() {
+						zoomBtn.Background(p.CardHover)
+					}
+					zoomBtn.Children(func() {
+						svgIcon(c, "zoom-in", 11.5, p.Muted)
+						ui.Text(c, "大图").FontSize(11).FontWeight(600).TextColor(p.Ink).SingleLine()
+					})
+					if zoomBtn.Clicked() {
+						openZoom()
+					}
+				}
+				cpBtn := ui.Box(c.Key("step-img-copy-"+stepKey)).
+					Size(22, 22).
+					Center().
+					Radius(6).
+					Border(1, p.Border).
+					Background(p.CodeBg).
+					Cursor(ui.CursorPointer).
+					Tooltip("复制文件路径").
+					Label("复制路径").
+					Shrink(0)
+				if cpBtn.Hovered() {
+					cpBtn.Background(p.CardHover)
+				}
+				cpBtn.Children(func() {
+					svgIcon(c, "copy", 11.5, p.Muted)
+				})
+				if cpBtn.Clicked() {
+					mygo.Clipboard.WriteText(step.ImagePath)
+					v.store.PushToast("已复制图片路径", state.ToastSuccess, 2*time.Second)
+				}
+				if len(step.ToolPayload) > 0 || fullOut != "" {
+					if v.renderRichRawToggleBtn(c, p, stepKey, step.ID, false) {
+						v.setStepOutputFlag("raw::"+stepKey, true)
+					}
+				}
+			})
+
+			// Image preview stage (clickable -> Lightbox) or clean path fallback on load error.
+			if !failed {
+				stage := ui.Box(c.Key("step-img-stage-"+stepKey)).
+					Width(320).
+					Height(196).
+					Padding(8).
+					Radius(7).
+					Background(stageBg).
+					Border(1, p.Border).
+					Center().
+					Cursor(ui.CursorPointer).
+					Tooltip("点击放大查看：" + ref.Filename).
+					Label("查看图片 " + ref.Filename)
+				if stage.Hovered() {
+					stage.Border(1, p.Blue.Alpha(0.6))
+				}
+				stage.Children(func() {
+					if bmp != nil {
+						ui.Image(c, bmp).Size(304, 180).Fit(ui.Contain).Radius(5)
+					} else if loading {
+						ui.Column(c).Center().Gap(6).Children(func() {
+							theme.LiveSpinner(c, p, 18)
+							ui.Text(c, "加载图片预览…").FontSize(11).TextColor(p.Subtle).SingleLine()
+						})
+					} else {
+						svgIcon(c, "image", 24, p.Subtle)
+					}
+				})
+				if stage.Clicked() {
+					openZoom()
+				}
+			} else {
+				ui.Row(c).WidthPercent(100).Padding(6, 8).Gap(6).Radius(6).Background(p.CodeBg).Border(1, p.CodeBorder).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "路径").FontSize(11).FontWeight(600).TextColor(p.Subtle).SingleLine().Shrink(0)
+					ui.Text(c, step.ImagePath).Font("monospace").FontSize(11).TextColor(p.Muted).Selectable().Wrap().Grow(1).MinWidth(0)
+				})
+			}
+
+			if strings.TrimSpace(step.ImageQuestion) != "" {
+				ui.Text(c, "问题："+strings.TrimSpace(step.ImageQuestion)).
+					FontSize(11.5).
+					TextColor(p.Muted).
+					Selectable().
+					Wrap()
+			}
+			if fullOut != "" && (failed || !isBinaryImagePlaceholder(fullOut)) {
+				ui.Text(c, fullOut).
+					Font("monospace").
+					FontSize(11).
+					LineHeight(1.45).
+					TextColor(p.Muted).
+					Selectable().
+					Wrap()
+			}
+		})
+}
+
 // renderApprovalCard draws an inline Braun ET66 approval card wired to client.Approve/Reject.
-func (v *View) renderApprovalCard(c *ui.Context, p theme.Palette, snap viewSnapshot, ap api.Approval) {
+func (v *View) renderApprovalCard(c *ui.Context, p theme.Palette, snap *viewSnapshot, ap api.Approval) {
 	ui.Row(c.Key("approval-"+ap.ID)).
 		WidthPercent(100).
 		Radius(10).
@@ -539,7 +832,7 @@ func (v *View) renderApprovalCard(c *ui.Context, p theme.Palette, snap viewSnaps
 		})
 }
 
-func (v *View) handleApprovalDecision(snap viewSnapshot, ap api.Approval, approve bool) {
+func (v *View) handleApprovalDecision(snap *viewSnapshot, ap api.Approval, approve bool) {
 	nextState := "rejected"
 	toastMsg := "已拒绝操作请求"
 	if approve {
@@ -602,6 +895,9 @@ func classifyTimelineStep(st state.ProcessStep) stepCategory {
 	combined := name + " " + title
 
 	switch {
+	case strings.Contains(name, "swarm") || strings.Contains(name, "board") ||
+		strings.Contains(name, "subagent") || strings.Contains(name, "mcp:"):
+		return stepCategory{key: "mcp", svgIcon: "lightning", label: "协同"}
 	case strings.Contains(combined, "grep") || strings.Contains(combined, "search") ||
 		strings.Contains(combined, "find") || strings.Contains(combined, "glob") ||
 		strings.Contains(combined, "rg ") || strings.Contains(combined, "搜索"):

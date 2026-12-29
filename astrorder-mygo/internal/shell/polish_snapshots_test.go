@@ -92,13 +92,27 @@ func TestWorkbenchPolishRoutingSidecarAndSettings(t *testing.T) {
 		}
 	}
 
-	// 3. 算力 (colab) and 哨兵 (web-sentinel) open as standalone Left NavRail pages (1:1 plugin manifests).
-	for _, standaloneTab := range []string{state.OpsTabColab, state.OpsTabWebSentinel} {
-		wb.Navigate(state.RouteOps, standaloneTab)
+	// 3. 算力 (colab), 哨兵 (web-sentinel), 通道 (im-bridge), and 工位 (studio) open via on-demand WebView RoutePluginPage.
+	webViewNavCases := []struct {
+		route      state.Route
+		subTab     string
+		wantPlugID string
+		wantURL    string
+	}{
+		{state.RouteOps, state.OpsTabColab, "colab-compute", "/colab-compute?embed=1"},
+		{state.RouteOps, state.OpsTabWebSentinel, "web-sentinel", "/web-sentinel?embed=1"},
+		{state.RouteCollab, state.CollabTabIMBridge, "im-bridge", "/im-bridge?embed=1"},
+		{state.RouteCollab, state.CollabTabStage, "workspace-collab-stage", "/studio?embed=1"},
+	}
+	for _, tc := range webViewNavCases {
+		wb.Navigate(tc.route, tc.subTab)
 		settleFrames(tt, 20*time.Millisecond, 2)
-		rt, sub := st.CurrentRoute()
-		if rt != state.RouteOps || sub != standaloneTab {
-			t.Fatalf("Navigate(ops,%s) = (%q,%q), want (ops,%s)", standaloneTab, rt, sub, standaloneTab)
+		rt, _ := st.CurrentRoute()
+		var pg state.ActivePluginPage
+		st.Read(func(s *state.State) { pg = s.ActivePluginPage })
+		if rt != state.RoutePluginPage || pg.PluginID != tc.wantPlugID || pg.URL != tc.wantURL {
+			t.Fatalf("Navigate(%s,%s) = (route=%q, pg=%+v), want (plugin_page, plugin=%q, url=%q)",
+				tc.route, tc.subTab, rt, pg, tc.wantPlugID, tc.wantURL)
 		}
 	}
 
@@ -359,13 +373,13 @@ func TestWorkbenchPolishVisualSnapshots(t *testing.T) {
 	}
 	saveSnapshotPNG(t, snapDir, "parity_02_sidecar_dbx_tab.png", tt.Image())
 
-	// 3. parity_03_direct_sentinel.png — Left NavRail 哨兵 standalone full-width page!
+	// 3. parity_03_direct_sentinel.png — Left NavRail 哨兵 on-demand WebView RoutePluginPage!
 	wb.Navigate(state.RouteOps, state.OpsTabWebSentinel)
-	settleFrames(tt, 180*time.Millisecond, 4)
+	settleFrames(tt, 60*time.Millisecond, 3)
 	waitFor(t, 3*time.Second, func() bool {
 		tt.Frame()
-		return tt.HasText("生产发布审批单") || tt.HasText("企业 OA 待审批监控")
-	}, "Direct standalone Web Sentinel page hydration")
+		return tt.HasText("网页哨兵") && tt.HasText("在浏览器中打开")
+	}, "Direct WebView Web Sentinel RoutePluginPage hydration")
 	settleFrames(tt, 30*time.Millisecond, 2)
 	saveSnapshotPNG(t, snapDir, "parity_03_direct_sentinel.png", tt.Image())
 

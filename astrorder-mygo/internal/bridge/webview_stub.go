@@ -29,8 +29,10 @@ type WebHost struct {
 	fallbackSubtitle  string
 	fallbackLocalPath string
 
-	openExternalFn func(string, ui.Services) error
-	openPathFn     func(string) error
+	openExternalFn  func(string, ui.Services) error
+	openPathFn      func(string) error
+	onCloseRequest  func()
+	onOpenNoosphere func(string)
 }
 
 // NewWebHost creates a stub WebHost with zero WebView2 references.
@@ -63,6 +65,39 @@ func (h *WebHost) SetScrollToContainer(enabled bool) {
 
 // SetAuthCookie is a no-op in stub builds (zero cookie/WebView2 runtime dependencies).
 func (h *WebHost) SetAuthCookie(_, _ string) {}
+
+// SetOnCloseRequest registers a callback invoked when an embedded page requests collapse.
+func (h *WebHost) SetOnCloseRequest(fn func()) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.onCloseRequest = fn
+	h.mu.Unlock()
+}
+
+// SetOnOpenNoosphere registers an optional callback for navigating from Avatar to native Noosphere.
+func (h *WebHost) SetOnOpenNoosphere(fn func(path string)) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.onOpenNoosphere = fn
+	h.mu.Unlock()
+}
+
+// TriggerCloseRequest invokes the registered onCloseRequest callback, if any.
+func (h *WebHost) TriggerCloseRequest() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	fn := h.onCloseRequest
+	h.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
 
 // SetFallbackMeta updates optional display metadata shown on the Braun fallback card.
 func (h *WebHost) SetFallbackMeta(title, subtitle, localPath string) {

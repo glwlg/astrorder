@@ -13,6 +13,49 @@ import (
 	"astrorder.dev/mygo/internal/theme"
 )
 
+func isActionTrackedInInbox(item api.MeetingActionItem) bool {
+	if item.TrackInInbox != nil && !*item.TrackInInbox {
+		return false
+	}
+	return !strings.EqualFold(strings.TrimSpace(item.Ownership), "others")
+}
+
+func actionTrackLabel(item api.MeetingActionItem) string {
+	if !isActionTrackedInInbox(item) {
+		return "+ 加入待办"
+	}
+	if strings.EqualFold(strings.TrimSpace(item.Ownership), "owed_to_me") {
+		return "需我盯办"
+	}
+	return "我的待办"
+}
+
+func buildActionDispatchPayload(meetingTitle string, item api.MeetingActionItem) string {
+	title := strings.TrimSpace(meetingTitle)
+	if title == "" {
+		title = strings.TrimSpace(item.MeetingTitle)
+	}
+	if title == "" {
+		title = "会议纪要"
+	}
+	var b strings.Builder
+	b.WriteString("请协助跟进会议《")
+	b.WriteString(title)
+	b.WriteString("》的行动项：")
+	b.WriteString(strings.TrimSpace(item.Text))
+	if strings.TrimSpace(item.Owner) != "" {
+		b.WriteString("（负责人：")
+		b.WriteString(strings.TrimSpace(item.Owner))
+		b.WriteString("）")
+	}
+	if strings.TrimSpace(item.DueDate) != "" {
+		b.WriteString("（截止：")
+		b.WriteString(strings.TrimSpace(item.DueDate))
+		b.WriteString("）")
+	}
+	return b.String()
+}
+
 func (p *Page) renderActionsTab(c *ui.Context, pal theme.Palette, snap pageSnapshot, selected *api.MeetingRecord) {
 	// Determine source list: current meeting action items vs all meetings action items from ListMeetingActionItems.
 	useAll := p.actionsScopeAll || selected == nil
@@ -45,7 +88,8 @@ func (p *Page) renderActionsTab(c *ui.Context, pal theme.Palette, snap pageSnaps
 		}
 	}
 
-	// Filter by status
+	// Filter by status, priority, tracked-in-inbox, and search query
+	q := strings.ToLower(strings.TrimSpace(p.actionsSearch))
 	filtered := make([]api.MeetingActionItem, 0, len(items))
 	openCount := 0
 	for _, it := range items {
@@ -58,6 +102,18 @@ func (p *Page) renderActionsTab(c *ui.Context, pal theme.Palette, snap pageSnaps
 		}
 		if p.actionsStatusFilter == "done" && !isDone {
 			continue
+		}
+		if p.actionsPriorityFilt != "" && !strings.EqualFold(strings.TrimSpace(it.Priority), p.actionsPriorityFilt) {
+			continue
+		}
+		if p.actionsTrackedOnly && !isActionTrackedInInbox(it) {
+			continue
+		}
+		if q != "" {
+			hay := strings.ToLower(it.Text + " " + it.Owner + " " + it.MeetingTitle + " " + it.DueDate)
+			if !strings.Contains(hay, q) {
+				continue
+			}
 		}
 		filtered = append(filtered, it)
 	}
@@ -107,7 +163,8 @@ func (p *Page) renderActionsTab(c *ui.Context, pal theme.Palette, snap pageSnaps
 				}
 			})
 
-			ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
+			// Status + Priority + Inbox Sync + Search Filter Row
+			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
 				stFilters := []struct {
 					id, label string
 				}{
@@ -122,63 +179,50 @@ func (p *Page) renderActionsTab(c *ui.Context, pal theme.Palette, snap pageSnaps
 						p.actionsStatusFilter = sf.id
 					}
 				}
+
+				highChip := segmentedChip(c, pal, "actions-prio-high", "高优先", p.actionsPriorityFilt == "high")
+				if highChip.Clicked() {
+					if p.actionsPriorityFilt == "high" {
+						p.actionsPriorityFilt = ""
+					} else {
+						p.actionsPriorityFilt = "high"
+					}
+				}
+
+				mineChip := segmentedChip(c, pal, "actions-tracked-only", "仅个人待办", p.actionsTrackedOnly)
+				if mineChip.Clicked() {
+					p.actionsTrackedOnly = !p.actionsTrackedOnly
+				}
+
+				ui.Row(c.Key("actions-search-box")).
+					Grow(1).
+					MinWidth(160).
+					Height(26).
+					Padding(0, 8).
+					Gap(5).
+					AlignItems(ui.Center).
+					Radius(6).
+					Background(pal.CardActive).
+					Border(1, pal.Border).
+					Children(func() {
+						if svg := theme.Icon("search"); svg != nil {
+							ui.Icon(c, svg).FontSize(12).TextColor(pal.Subtle).Shrink(0)
+						}
+						ui.TextInput(c.Key("actions-search-input"), &p.actionsSearch).
+							Placeholder("筛选待办、负责人或会议…").
+							FontSize(11.5).
+							TextColor(pal.Ink).
+							PlaceholderColor(pal.Subtle).
+							Background(ui.Transparent).
+							Border(0, ui.Transparent).
+							Grow(1).
+							MinWidth(0)
+					})
 			})
 
 			// Inline New Action Item Form
 			if p.addingAction && selected != nil {
-				ui.Column(c.Key("actions-new-form")).
-					FillWidth().
-					Padding(10, 12).
-					Gap(8).
-					Radius(8).
-					Background(pal.WellBg).
-					Border(1, pal.Border).
-					Children(func() {
-						ui.Row(c).FillWidth().Gap(8).Wrap().Children(func() {
-							ui.TextInput(c.Key("action-new-text"), &p.newActionText).
-								Placeholder("输入待办事项内容…").
-								FontSize(12.5).
-								Height(30).
-								Grow(2).
-								MinWidth(200)
-							ui.TextInput(c.Key("action-new-owner"), &p.newActionOwner).
-								Placeholder("负责人").
-								FontSize(12).
-								Height(30).
-								Width(100)
-							ui.TextInput(c.Key("action-new-due"), &p.newActionDue).
-								Placeholder("截止 YYYY-MM-DD").
-								Font("monospace").
-								FontSize(12).
-								Height(30).
-								Width(130)
-						})
-						ui.Row(c).FillWidth().Gap(6).Justify(ui.End).Children(func() {
-							cancelBtn := smallGhostButton(c, pal, "action-new-cancel", "", "取消")
-							if cancelBtn.Clicked() {
-								p.addingAction = false
-							}
-							saveBtn := primaryAccentButton(c, pal, "action-new-submit", "check", "确认添加", strings.TrimSpace(p.newActionText) == "").Height(28)
-							if strings.TrimSpace(p.newActionText) != "" && saveBtn.Clicked() {
-								next := *selected
-								next.ActionItems = append(append([]api.MeetingActionItem(nil), next.ActionItems...), api.MeetingActionItem{
-									ID:           fmt.Sprintf("act-%d", time.Now().UnixNano()),
-									MeetingID:    selected.ID,
-									MeetingTitle: selected.Title,
-									Text:         strings.TrimSpace(p.newActionText),
-									Owner:        strings.TrimSpace(p.newActionOwner),
-									DueDate:      strings.TrimSpace(p.newActionDue),
-									Priority:     "medium",
-									Status:       "open",
-								})
-								p.newActionText = ""
-								p.newActionOwner = ""
-								p.newActionDue = ""
-								p.addingAction = false
-								p.saveCurrentMeetingAsync(next)
-							}
-						})
-					})
+				p.renderNewActionForm(c, pal, *selected, "actions")
 			}
 		})
 
@@ -202,13 +246,93 @@ func (p *Page) renderActionsTab(c *ui.Context, pal theme.Palette, snap pageSnaps
 
 			for idx, item := range filtered {
 				item := item
-				p.renderActionItemRow(c, pal, idx, item, useAll)
+				p.renderActionItemRow(c, pal, snap, idx, item, useAll)
 			}
 		})
 }
 
-func (p *Page) renderActionItemRow(c *ui.Context, pal theme.Palette, idx int, item api.MeetingActionItem, showMeetingTitle bool) {
+func (p *Page) renderNewActionForm(c *ui.Context, pal theme.Palette, selected api.MeetingRecord, keyPrefix string) {
+	ui.Column(c.Key(keyPrefix+"-new-form")).
+		FillWidth().
+		Padding(10, 12).
+		Gap(8).
+		Radius(8).
+		Background(pal.WellBg).
+		Border(1, pal.Border).
+		Children(func() {
+			ui.Row(c).FillWidth().Gap(8).Wrap().Children(func() {
+				ui.TextInput(c.Key(keyPrefix+"-new-text"), &p.newActionText).
+					Placeholder("输入待办事项内容…").
+					FontSize(12.5).
+					Height(30).
+					Grow(2).
+					MinWidth(200)
+				ui.TextInput(c.Key(keyPrefix+"-new-owner"), &p.newActionOwner).
+					Placeholder("负责人").
+					FontSize(12).
+					Height(30).
+					Width(100)
+				ui.TextInput(c.Key(keyPrefix+"-new-due"), &p.newActionDue).
+					Placeholder("截止 YYYY-MM-DD").
+					Font("monospace").
+					FontSize(12).
+					Height(30).
+					Width(130)
+			})
+			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+				ui.Text(c, "优先级：").FontSize(11.5).TextColor(pal.Muted)
+				for _, pr := range []string{"high", "medium", "low"} {
+					pr := pr
+					chip := segmentedChip(c, pal, keyPrefix+"-new-prio-"+pr, formatPriorityLabel(pr), p.newActionPriority == pr)
+					if chip.Clicked() {
+						p.newActionPriority = pr
+					}
+				}
+				ui.Checkbox(c.Key(keyPrefix+"-new-track"), &p.newActionTrackInbox, "同步到个人待办")
+				ui.Spacer(c)
+				cancelBtn := smallGhostButton(c, pal, keyPrefix+"-new-cancel", "", "取消")
+				if cancelBtn.Clicked() {
+					p.addingAction = false
+				}
+				saveBtn := primaryAccentButton(c, pal, keyPrefix+"-new-submit", "check", "确认添加", strings.TrimSpace(p.newActionText) == "").Height(28)
+				if strings.TrimSpace(p.newActionText) != "" && saveBtn.Clicked() {
+					next := p.mergedRecordForSave(selected)
+					prio := p.newActionPriority
+					if prio == "" {
+						prio = "medium"
+					}
+					track := p.newActionTrackInbox
+					ownership := "mine"
+					if !track {
+						ownership = "others"
+					}
+					next.ActionItems = append(append([]api.MeetingActionItem(nil), next.ActionItems...), api.MeetingActionItem{
+						ID:           fmt.Sprintf("act-%d", time.Now().UnixNano()),
+						MeetingID:    selected.ID,
+						MeetingTitle: selected.Title,
+						Text:         strings.TrimSpace(p.newActionText),
+						Owner:        strings.TrimSpace(p.newActionOwner),
+						DueDate:      strings.TrimSpace(p.newActionDue),
+						Priority:     prio,
+						Status:       "open",
+						Ownership:    ownership,
+						TrackInInbox: &track,
+					})
+					p.newActionText = ""
+					p.newActionOwner = ""
+					p.newActionDue = ""
+					p.newActionPriority = "medium"
+					p.newActionTrackInbox = true
+					p.addingAction = false
+					p.saveCurrentMeetingAsync(next)
+				}
+			})
+		})
+}
+
+func (p *Page) renderActionItemRow(c *ui.Context, pal theme.Palette, snap pageSnapshot, idx int, item api.MeetingActionItem, showMeetingTitle bool) {
 	isDone := strings.EqualFold(strings.TrimSpace(item.Status), "done")
+	isTracked := isActionTrackedInInbox(item)
 	editing := p.editingActionID != "" && p.editingActionID == item.ID
 	rowKey := item.ID
 	if rowKey == "" {
@@ -286,7 +410,7 @@ func (p *Page) renderActionItemRow(c *ui.Context, pal theme.Palette, idx int, it
 	ui.Row(c.Key("action-row-"+rowKey)).
 		FillWidth().
 		Padding(9, 12).
-		Gap(10).
+		Gap(8).
 		AlignItems(ui.Center).
 		Radius(8).
 		Background(bg).
@@ -328,6 +452,30 @@ func (p *Page) renderActionItemRow(c *ui.Context, pal theme.Palette, idx int, it
 					txtEl.TextColor(pal.Ink)
 				}
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+					// Sync-to-Todo Inbox Toggle Pill (1:1 MeetingsPage.tsx:1908-1919)
+					trackBg := pal.WellBg
+					trackFg := pal.Muted
+					if isTracked {
+						trackBg = pal.EmeraldSoft
+						trackFg = pal.Emerald
+					}
+					trackPill := ui.Row(c.Key("action-track-"+rowKey)).
+						Height(20).
+						Padding(0, 7).
+						AlignItems(ui.Center).
+						Radius(10).
+						Background(trackBg).
+						Cursor(ui.CursorPointer).
+						Label("同步待办 " + item.Text).
+						Tooltip("点击切换是否同步至个人待办收件箱").
+						Shrink(0)
+					trackPill.Children(func() {
+						ui.Text(c, actionTrackLabel(item)).FontSize(10.5).Bold().TextColor(trackFg).NoWrap()
+					})
+					if trackPill.Clicked() {
+						p.toggleActionTrackInInboxAsync(item)
+					}
+
 					if item.Priority == "high" {
 						badgePill(c, pal, "高优先", pal.RedSoft, pal.Red)
 					} else if item.Priority == "low" {
@@ -340,12 +488,31 @@ func (p *Page) renderActionItemRow(c *ui.Context, pal theme.Palette, idx int, it
 						badgePill(c, pal, "截止 "+item.DueDate, pal.AmberSoft, pal.Amber)
 					}
 					if showMeetingTitle && strings.TrimSpace(item.MeetingTitle) != "" {
-						ui.Text(c, "来自《"+item.MeetingTitle+"》").FontSize(11).TextColor(pal.Subtle).SingleLine().Ellipsis("…")
+						srcLink := ui.Row(c.Key("action-src-mtg-"+rowKey)).
+							Cursor(ui.CursorPointer).
+							Label("打开会议 " + item.MeetingTitle)
+						srcLink.Children(func() {
+							ui.Text(c, "来自《"+item.MeetingTitle+"》").FontSize(11).TextColor(pal.Blue).SingleLine().Ellipsis("…")
+						})
+						if srcLink.Clicked() && item.MeetingID != "" {
+							if rec := p.findMeeting(snap.Meetings, item.MeetingID); rec != nil {
+								p.selectMeeting(*rec)
+								p.SetTab(TabMinutes)
+							}
+						}
 					}
 				})
 			})
 
-			// Inline Edit & Delete buttons
+			// Dispatch to AI Chat, Inline Edit & Delete buttons
+			sendBtn := smallGhostButton(c, pal, "action-send-chat-"+rowKey, "send", "派发对话").
+				Height(26).
+				Padding(0, 8).
+				Tooltip("发送到 AI 对话协助跟进")
+			if sendBtn.Clicked() {
+				p.openDispatchToChatModal("行动项："+item.Text, buildActionDispatchPayload(item.MeetingTitle, item))
+			}
+
 			editBtn := smallGhostButton(c, pal, "action-edit-btn-"+rowKey, "edit", "编辑").Height(26).Padding(0, 8)
 			if editBtn.Clicked() {
 				p.editingActionID = item.ID
@@ -363,6 +530,29 @@ func (p *Page) renderActionItemRow(c *ui.Context, pal theme.Palette, idx int, it
 				p.deleteActionItemAsync(item.MeetingID, item.ID)
 			}
 		})
+}
+
+func (p *Page) toggleActionTrackInInboxAsync(item api.MeetingActionItem) {
+	nextTrack := !isActionTrackedInInbox(item)
+	nextOwner := "mine"
+	if !nextTrack {
+		nextOwner = "others"
+	}
+	if p.client == nil {
+		item.TrackInInbox = &nextTrack
+		item.Ownership = nextOwner
+		p.mu.Lock()
+		p.updateActionItemLocalLocked(item)
+		p.mu.Unlock()
+		p.invalidate()
+		return
+	}
+	p.patchActionItemAsync(api.MeetingActionItemPatchRequest{
+		MeetingID:    item.MeetingID,
+		ItemID:       item.ID,
+		TrackInInbox: &nextTrack,
+		Ownership:    &nextOwner,
+	})
 }
 
 func (p *Page) toggleActionItemAsync(item api.MeetingActionItem, done bool) {

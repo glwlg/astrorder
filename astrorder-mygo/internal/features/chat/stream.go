@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -14,6 +15,11 @@ import (
 	"astrorder.dev/mygo/internal/state"
 	"astrorder.dev/mygo/internal/theme"
 )
+
+var chatFollowAnimation = &ui.Animation{
+	Duration: 180 * time.Millisecond,
+	Ease:     ui.EaseOut,
+}
 
 type streamRowKind uint8
 
@@ -26,10 +32,12 @@ const (
 	rowCompaction
 	rowHandoff
 	rowSystem
+	rowPriorDivider
 )
 
 type streamRow struct {
 	key                 string
+	keyAny              any
 	kind                streamRowKind
 	msg                 api.Message
 	steps               []state.ProcessStep
@@ -44,7 +52,310 @@ type streamRow struct {
 	inlineMeta          bool
 	isLatest            bool
 	continuedAsyncInput bool
+	isPrior             bool
+	priorTitle          string
+	priorAgent          string
+	priorAgentKind      string
 	noosphereReceipt    *noosphereSyncReceipt
+	parsed              *cachedParsedRow
+	tlMeta              *cachedTimelineMeta
+}
+
+type cachedParsedRow struct {
+	role         string
+	text         string
+	content      string
+	errText      string
+	createdAt    string
+	workspace    string
+	sessionID    string
+	connectionID string
+	atts         []api.Attachment
+
+	uiKey     string
+	attUIKey  string
+	shortTime string
+	parsed    parsedMessageBody
+
+	// User-specific derived outputs
+	userNeedsMD     bool
+	userMDText      string
+	userHasSafeImgs bool
+	userIsReview    bool
+	userHasContent  bool
+	userCopyText    string
+
+	// Assistant-specific derived outputs
+	asstInlineImgs  []inlineImageRef
+	asstSafeAttImgs []api.Attachment
+	asstFileChips   []extractedFileRef
+	asstCopyBody    string
+}
+
+func sameAttachments(a, b []api.Attachment) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID ||
+			a[i].Name != b[i].Name ||
+			a[i].URL != b[i].URL ||
+			a[i].SourcePath != b[i].SourcePath ||
+			a[i].MediaType != b[i].MediaType ||
+			a[i].Size != b[i].Size {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *cachedParsedRow) matches(msg api.Message, sess api.Session) bool {
+	return c != nil &&
+		c.role == msg.Role &&
+		c.text == msg.Text &&
+		c.content == msg.Content &&
+		c.errText == msg.Error &&
+		c.createdAt == msg.CreatedAt &&
+		c.workspace == sess.Workspace &&
+		c.sessionID == sess.ID &&
+		c.connectionID == sess.ConnectionID &&
+		sameAttachments(c.atts, msg.Attachments)
+}
+
+func (v *View) resolveUserRowParsed(snap *viewSnapshot, row *streamRow) *cachedParsedRow {
+	msg := row.msg
+	if row.parsed.matches(msg, snap.Session) {
+		return row.parsed
+	}
+	if v.parsedRowCache != nil && msg.ID != "" {
+		if cached, ok := v.parsedRowCache[msg.ID]; ok && cached.matches(msg, snap.Session) {
+			row.parsed = cached
+			return cached
+		}
+	}
+	parsed := parseUserMessageBody(msg, snap.Session)
+	needsMD := parsed.CleanText != "" && userTextNeedsMarkdown(parsed.CleanText)
+	var mdText string
+	if needsMD {
+		mdText = prettifyMarkdownFileLinks(parsed.CleanText)
+	}
+	isReview := strings.Contains(parsed.CleanText, "检查我未提交的更改") ||
+		strings.Contains(parsed.CleanText, "审查我的更改") ||
+		strings.HasPrefix(parsed.CleanText, "/review")
+	hasSafeImgs := len(parsed.ExtractedImages) > 0
+	if !hasSafeImgs {
+		for _, a := range msg.Attachments {
+			if a.IsImage() && (isSafeAttachmentURL(a.URL, a.MediaType) || strings.TrimSpace(a.SourcePath) != "") {
+				hasSafeImgs = true
+				break
+			}
+		}
+	}
+	hasContent := parsed.CleanText != "" ||
+		hasSafeImgs ||
+		len(parsed.ExtractedFiles) > 0 ||
+		len(parsed.CodeComments) > 0 ||
+		parsed.Quoted != nil ||
+		len(parsed.SkillBadges) > 0
+	copyText := parsed.CleanText
+	if copyText == "" {
+		copyText = parsed.OriginalText
+	}
+	entry := &cachedParsedRow{
+		role:            msg.Role,
+		text:            msg.Text,
+		content:         msg.Content,
+		errText:         msg.Error,
+		createdAt:       msg.CreatedAt,
+		workspace:       snap.Session.Workspace,
+		sessionID:       snap.Session.ID,
+		connectionID:    snap.Session.ConnectionID,
+		atts:            msg.Attachments,
+		uiKey:           "user-msg-" + msg.ID,
+		attUIKey:        "uatt-" + msg.ID,
+		shortTime:       formatShortTime(msg.CreatedAt),
+		parsed:          parsed,
+		userNeedsMD:     needsMD,
+		userMDText:      mdText,
+		userHasSafeImgs: hasSafeImgs,
+		userIsReview:    isReview,
+		userHasContent:  hasContent,
+		userCopyText:    copyText,
+	}
+	if msg.ID != "" {
+		if v.parsedRowCache == nil {
+			v.parsedRowCache = make(map[string]*cachedParsedRow)
+		} else if len(v.parsedRowCache) >= 512 {
+			clear(v.parsedRowCache)
+		}
+		v.parsedRowCache[msg.ID] = entry
+	}
+	row.parsed = entry
+	return entry
+}
+
+func (v *View) resolveAssistantRowParsed(snap *viewSnapshot, row *streamRow) *cachedParsedRow {
+	msg := row.msg
+	if row.parsed.matches(msg, snap.Session) {
+		return row.parsed
+	}
+	if v.parsedRowCache != nil && msg.ID != "" {
+		if cached, ok := v.parsedRowCache[msg.ID]; ok && cached.matches(msg, snap.Session) {
+			row.parsed = cached
+			return cached
+		}
+	}
+	parsed := parseAssistantMessageBody(msg, snap.Session)
+
+	var attachedNames map[string]bool
+	if len(msg.Attachments) > 0 {
+		attachedNames = make(map[string]bool, len(msg.Attachments))
+		for _, a := range msg.Attachments {
+			if a.Name != "" {
+				attachedNames[strings.ToLower(strings.TrimSpace(a.Name))] = true
+			}
+		}
+	}
+	var allInlineImgs []inlineImageRef
+	var seenInlineKey map[string]bool
+	if len(parsed.ExtractedImages) > 0 {
+		allInlineImgs = make([]inlineImageRef, 0, len(parsed.ExtractedImages))
+		seenInlineKey = make(map[string]bool, len(parsed.ExtractedImages))
+		for _, ref := range parsed.ExtractedImages {
+			if !seenInlineKey[ref.CacheKey] {
+				seenInlineKey[ref.CacheKey] = true
+				allInlineImgs = append(allInlineImgs, ref)
+			}
+		}
+	}
+	for _, ref := range extractInlineImageRefs(parsed.CleanText, snap.Session.Workspace, snap.Session.ID, snap.Session.ConnectionID, attachedNames) {
+		if seenInlineKey == nil {
+			seenInlineKey = make(map[string]bool)
+		}
+		if !seenInlineKey[ref.CacheKey] {
+			seenInlineKey[ref.CacheKey] = true
+			allInlineImgs = append(allInlineImgs, ref)
+		}
+	}
+
+	var safeAttImages []api.Attachment
+	var fileChips []extractedFileRef
+	var seenFileNames map[string]bool
+	if len(msg.Attachments) > 0 || len(parsed.ExtractedFiles) > 0 {
+		seenFileNames = make(map[string]bool, len(msg.Attachments)+len(parsed.ExtractedFiles))
+		for _, a := range msg.Attachments {
+			aCopy := a
+			if a.IsImage() {
+				if isSafeAttachmentURL(a.URL, a.MediaType) || strings.TrimSpace(a.SourcePath) != "" {
+					safeAttImages = append(safeAttImages, aCopy)
+				}
+				continue
+			}
+			ln := strings.ToLower(strings.TrimSpace(a.Name))
+			if ln != "" {
+				seenFileNames[ln] = true
+			}
+			fileChips = append(fileChips, extractedFileRef{
+				ID:         a.ID,
+				Name:       a.Name,
+				Path:       a.SourcePath,
+				URL:        a.URL,
+				MediaType:  a.MediaType,
+				Size:       a.Size,
+				Attachment: &aCopy,
+			})
+		}
+		for _, ef := range parsed.ExtractedFiles {
+			if !seenFileNames[strings.ToLower(strings.TrimSpace(ef.Name))] {
+				seenFileNames[strings.ToLower(strings.TrimSpace(ef.Name))] = true
+				fileChips = append(fileChips, ef)
+			}
+		}
+	}
+
+	copyBody := parsed.CleanText
+	if copyBody == "" {
+		copyBody = msg.EffectiveText()
+	}
+
+	entry := &cachedParsedRow{
+		role:            msg.Role,
+		text:            msg.Text,
+		content:         msg.Content,
+		errText:         msg.Error,
+		createdAt:       msg.CreatedAt,
+		workspace:       snap.Session.Workspace,
+		sessionID:       snap.Session.ID,
+		connectionID:    snap.Session.ConnectionID,
+		atts:            msg.Attachments,
+		uiKey:           "asst-msg-" + msg.ID,
+		attUIKey:        "aatt-" + msg.ID,
+		shortTime:       formatShortTime(msg.CreatedAt),
+		parsed:          parsed,
+		asstInlineImgs:  allInlineImgs,
+		asstSafeAttImgs: safeAttImages,
+		asstFileChips:   fileChips,
+		asstCopyBody:    copyBody,
+	}
+	if msg.ID != "" {
+		if v.parsedRowCache == nil {
+			v.parsedRowCache = make(map[string]*cachedParsedRow)
+		} else if len(v.parsedRowCache) >= 512 {
+			clear(v.parsedRowCache)
+		}
+		v.parsedRowCache[msg.ID] = entry
+	}
+	row.parsed = entry
+	return entry
+}
+
+func (v *View) shouldRenderQuickConfirmBar(snap *viewSnapshot, msgID, text string) bool {
+	if !snap.HasSession || snap.Session.ControlState == "readonly" {
+		return false
+	}
+	if !v.qcMemoValid || v.qcMemoMsgID != msgID || v.qcMemoText != text {
+		tail := ExtractQuickConfirmTail(text, 200)
+		tailRunes := utf8.RuneCountInString(tail)
+		var kw *QuickConfirmSuggestion
+		if tailRunes >= 3 {
+			kw = DetectQuickConfirm(text)
+		}
+		v.qcMemoValid = true
+		v.qcMemoMsgID = msgID
+		v.qcMemoText = text
+		v.qcMemoTail = tail
+		v.qcMemoTailRunes = tailRunes
+		v.qcMemoKW = kw
+	}
+	if v.qcMemoTailRunes < 3 {
+		return false
+	}
+	if v.client == nil {
+		return v.qcMemoKW != nil
+	}
+	v.qcMu.RLock()
+	cached, hasCached := v.qcCache[v.qcMemoTail]
+	inFlight := v.qcInFlight[v.qcMemoTail]
+	unconfUntil := v.qcUnconfiguredUntil
+	v.qcMu.RUnlock()
+	if hasCached {
+		if cached.Source == "decision_model" {
+			return cached.NeedsConfirm
+		}
+		return v.qcMemoKW != nil
+	}
+	if time.Now().Before(unconfUntil) || inFlight {
+		return v.qcMemoKW != nil
+	}
+	// First encounter with an online client: let renderQuickConfirmBar launch the async probe once.
+	return true
+}
+
+func (v *View) streamRowKey(i int) any {
+	if i >= 0 && i < len(v.cachedRows) {
+		return v.cachedRows[i].keyAny
+	}
+	return i
 }
 
 func formatMessageDateDivider(iso string) string {
@@ -60,12 +371,137 @@ func formatMessageDateDivider(iso string) string {
 // thinking/tool steps into activity packs, computes date dividers, delivery
 // ticks, author-mark visibility, final-reply metadata, Noosphere sync receipts,
 // compaction dividers, handoff cards, and pending approvals (cached per store version).
-func (v *View) buildStreamRows(snap viewSnapshot) []streamRow {
+func (v *View) buildStreamRows(snap *viewSnapshot) []streamRow {
 	if v.rowsVersion == snap.Version && v.rowsSessionKey == snap.SessionKey && v.cachedRows != nil {
 		return v.cachedRows
 	}
 
 	rows := make([]streamRow, 0, len(snap.Messages)+len(snap.Approvals)+2)
+
+	// Task #16: In 识海会话页 (ChatHomeActive), prepend archived prior-session segments
+	// above a crisp hairline divider so "+ 新对话" preserves prior history in-page.
+	if snap.ChatHomeActive && len(snap.NoospherePrior) > 0 {
+		for segIdx, seg := range snap.NoospherePrior {
+			segPrefix := seg.SessionID
+			if strings.TrimSpace(segPrefix) == "" {
+				segPrefix = fmt.Sprintf("seg-%d", segIdx)
+			}
+			var segRowsBefore = len(rows)
+			var segSteps []state.ProcessStep
+			var segPrev *api.Message
+			for mi, raw := range seg.Messages {
+				m := normalizeMessagePresentation(raw)
+				if !isCompactionMessage(m) && !isHandoffMessage(m) && !hasVisibleMessageContent(m) {
+					continue
+				}
+				rawID := strings.TrimSpace(m.ID)
+				if rawID == "" {
+					rawID = fmt.Sprintf("m%d", mi)
+				}
+				m.ID = "prior-" + segPrefix + "-" + rawID
+				if isCompactionMessage(m) || isHandoffMessage(m) {
+					continue
+				}
+				if isMessageActivity(m) || (m.Role == "assistant" && strings.TrimSpace(m.EffectiveText()) == "" && len(m.Attachments) == 0 && len(m.Questions) == 0 && strings.TrimSpace(m.Error) == "") {
+					if m.Role == "assistant" && m.Kind != "thinking" && m.Kind != "reasoning" && m.Kind != "tool" && len(m.Tool) == 0 {
+						if strings.TrimSpace(m.Thinking) != "" || strings.TrimSpace(m.Reasoning) != "" {
+							cm := m
+							cm.Kind = "thinking"
+							segSteps = append(segSteps, messageToProcessStep(cm, false))
+						}
+					} else {
+						segSteps = append(segSteps, messageToProcessStep(m, false))
+					}
+					mc := m
+					segPrev = &mc
+					continue
+				}
+				if m.Role == "user" {
+					if len(segSteps) > 0 {
+						tid := "tl-" + segSteps[0].ID + "-prior"
+						rows = append(rows, streamRow{
+							key:        tid,
+							kind:       rowProcessOnly,
+							steps:      segSteps,
+							timelineID: tid,
+							isPrior:    true,
+						})
+						segSteps = nil
+					}
+					rows = append(rows, streamRow{
+						key:                 "prior-" + segPrefix + "-" + rawID,
+						kind:                rowUser,
+						msg:                 m,
+						hasAssistantReplied: true,
+						isAgentAccepted:     true,
+						isPrior:             true,
+					})
+					mc := m
+					segPrev = &mc
+					continue
+				}
+				if m.Role == "system" {
+					rows = append(rows, streamRow{
+						key:     "prior-sys-" + segPrefix + "-" + rawID,
+						kind:    rowSystem,
+						msg:     m,
+						isPrior: true,
+					})
+					mc := m
+					segPrev = &mc
+					continue
+				}
+				// Prior assistant message
+				if strings.TrimSpace(m.Thinking) != "" || strings.TrimSpace(m.Reasoning) != "" {
+					cm := m
+					cm.ID = m.ID + "-thinking"
+					cm.Kind = "thinking"
+					segSteps = append(segSteps, messageToProcessStep(cm, false))
+				}
+				var attached []state.ProcessStep
+				var tid string
+				if len(segSteps) > 0 {
+					tid = "tl-" + m.ID
+					attached = segSteps
+					segSteps = nil
+				}
+				showAuthor := segPrev == nil || segPrev.Role == "user"
+				rows = append(rows, streamRow{
+					key:            "prior-" + segPrefix + "-" + rawID,
+					kind:           rowAssistant,
+					msg:            m,
+					steps:          attached,
+					timelineID:     tid,
+					isFinalReply:   true,
+					showAuthorMark: showAuthor,
+					isPrior:        true,
+					priorAgentKind: seg.AgentKind,
+				})
+				mc := m
+				segPrev = &mc
+			}
+			if len(segSteps) > 0 {
+				tid := "tl-" + segSteps[0].ID + "-prior-tail"
+				rows = append(rows, streamRow{
+					key:        tid,
+					kind:       rowProcessOnly,
+					steps:      segSteps,
+					timelineID: tid,
+					isPrior:    true,
+				})
+			}
+			if len(rows) > segRowsBefore {
+				rows = append(rows, streamRow{
+					key:        "prior-divider-" + segPrefix,
+					kind:       rowPriorDivider,
+					isPrior:    true,
+					priorTitle: strings.TrimSpace(seg.Title),
+					priorAgent: strings.TrimSpace(seg.AgentName),
+				})
+			}
+		}
+	}
+
 	if snap.NextCursor != "" {
 		rows = append(rows, streamRow{
 			key:  "load-more::" + snap.NextCursor,
@@ -318,6 +754,11 @@ func (v *View) buildStreamRows(snap viewSnapshot) []streamRow {
 		})
 	}
 
+	// Pre-box row keys once per store version so ui.List's Key(i) callback allocates 0 bytes/frame.
+	for i := range rows {
+		rows[i].keyAny = rows[i].key
+	}
+
 	v.rowsVersion = snap.Version
 	v.rowsSessionKey = snap.SessionKey
 	v.cachedRows = rows
@@ -362,6 +803,8 @@ func messageToProcessStep(m api.Message, allowRunning bool) state.ProcessStep {
 		rawToolStatus, _ = m.Tool["status"].(string)
 	}
 	step.Title, step.Command, step.ToolName = describeToolForStep(m)
+	step.ToolPayload = extractToolPayloadMap(m.Tool)
+	step.ImagePath, step.ImageQuestion = extractToolImageInfo(m)
 	step.Detail = strings.TrimSpace(m.EffectiveText())
 	if step.Detail == "" && m.Tool != nil {
 		if out, ok := m.Tool["output"].(string); ok {
@@ -394,42 +837,17 @@ func messageToProcessStep(m api.Message, allowRunning bool) state.ProcessStep {
 	return step
 }
 
-func (v *View) renderStream(c *ui.Context, p theme.Palette, snap viewSnapshot, readingW float32) {
-	rows := v.buildStreamRows(snap)
-
+func (v *View) renderStream(c *ui.Context, p theme.Palette, snap *viewSnapshot, rows []streamRow, readingW, optPadLeft, optPadRight float32) {
 	// Smooth follow-bottom with zero bouncy overshoot (pure EaseOut curve).
-	v.listState.Key = func(i int) any {
-		if i >= 0 && i < len(rows) {
-			return rows[i].key
-		}
-		return i
+	if v.listState.Key == nil {
+		v.listState.Key = v.streamRowKey
 	}
 	v.listState.FollowEnd = true
-	v.listState.FollowAnimation = &ui.Animation{
-		Duration: 180 * time.Millisecond,
-		Ease:     ui.EaseOut,
-	}
+	v.listState.FollowAnimation = chatFollowAnimation
 
-	// Auto-load older messages ONLY after ui.List has laid out at least once for this
-	// session (streamLaidOutKey == snap.SessionKey && last >= first). On the initial
-	// switch frame, ListState.Visible() hasn't measured the new session yet BEFORE
-	// FollowEnd snaps to the bottom; checking before layout previously fired 3–5 spurious
-	// page fetches on every session switch!
-	if snap.NextCursor != "" && len(rows) > 1 {
-		first, last := v.listState.Visible()
-		if v.streamPaginationCheckedKey == snap.SessionKey && last >= first {
-			fitsViewport := first == 0 && last >= len(rows)-1
-			if first <= 1 && (!v.listState.AtEnd() || fitsViewport) {
-				v.metaMu.RLock()
-				loading := v.loadingOlder
-				lastCur := v.loadingOlderCursor
-				v.metaMu.RUnlock()
-				if !loading && lastCur != snap.NextCursor {
-					v.loadOlderMessages(snap)
-				}
-			}
-		}
-	}
+	paginationChecked := v.streamPaginationCheckedKey == snap.SessionKey
+	fitsViewport := v.listScrollState.MaxY <= 1
+	atEnd := !paginationChecked || v.listScrollToEndPend || fitsViewport || v.listScrollState.Y >= v.listScrollState.MaxY-2
 
 	streamHost := ui.Box(c).Grow(1).WidthPercent(100).MinHeight(0).Clip()
 	streamHost.Children(func() {
@@ -440,36 +858,59 @@ func (v *View) renderStream(c *ui.Context, p theme.Palette, snap viewSnapshot, r
 				(snap.HasSession && !snap.MessagesLoaded && v.client != nil) ||
 				(!snap.HasSession && !snap.Connected && v.client != nil)
 			if isLoadingInitial {
-				v.renderLoadingSkeleton(c, p, snap, readingW)
+				v.renderLoadingSkeleton(c, p, snap, readingW, optPadLeft, optPadRight)
 				return
 			}
-			v.renderEmptyState(c, p, snap, readingW)
+			v.renderEmptyState(c, p, snap, readingW, optPadLeft, optPadRight)
 			return
 		}
 
 		// Wrap list in Selectable() so markdown.Options{ShareSelection: true} allows cross-block copy!
+		// TrackScroll exposes scroll offset without setting ListState.s.read (preventing double-rebuilds).
 		v.streamPaginationCheckedKey = snap.SessionKey
-		list := ui.List(c, &v.listState, len(rows), func(i int) {
-			r := rows[i]
+		listCtx := c
+		if v.listUIKey != "" {
+			listCtx = c.Key(v.listUIKey)
+		}
+		rowPadLeft := theme.ReadingGutter/2 + optPadLeft
+		rowPadRight := theme.ReadingGutter/2 + optPadRight
+		boundReadingCol := false
+		list := ui.List(listCtx, &v.listState, len(rows), func(i int) {
+			r := &rows[i]
 			ui.Row(c).
 				WidthPercent(100).
 				Justify(ui.Center).
-				PaddingX(theme.ReadingGutter / 2).
+				Padding(0, rowPadRight, 0, rowPadLeft).
 				Children(func() {
 					col := ui.Column(c).WidthPercent(100).MaxWidth(theme.MaxReadingWidth)
+					if !boundReadingCol {
+						col.Bind(&v.readingColHandle)
+						boundReadingCol = true
+					}
 					col.Children(func() {
 						if r.dateDivider != "" {
 							v.renderDateDivider(c, p, r.dateDivider)
 						}
 						switch r.kind {
 						case rowLoadMore:
+							// Auto-load older messages only after initial session layout, when the
+							// user scrolls up near the top (or a short transcript fits the viewport).
+							if paginationChecked && snap.NextCursor != "" && (!atEnd || fitsViewport) {
+								v.metaMu.RLock()
+								loading := v.loadingOlder
+								lastCur := v.loadingOlderCursor
+								v.metaMu.RUnlock()
+								if !loading && lastCur != snap.NextCursor {
+									v.loadOlderMessages(snap)
+								}
+							}
 							v.renderLoadMoreRow(c, p, snap)
 						case rowUser:
 							v.renderUserMessage(c, p, snap, r, readingW)
 						case rowAssistant:
 							v.renderAssistantTurn(c, p, snap, r)
 						case rowProcessOnly:
-							v.renderProcessTimeline(c, p, r.timelineID, r.steps)
+							v.renderProcessTimeline(c, p, snap, r.timelineID, r.steps, &r.tlMeta)
 						case rowApproval:
 							v.renderApprovalCard(c, p, snap, r.approval)
 						case rowCompaction:
@@ -478,20 +919,23 @@ func (v *View) renderStream(c *ui.Context, p theme.Palette, snap viewSnapshot, r
 							v.renderHandoffSummaryCard(c, p, r.msg)
 						case rowSystem:
 							v.renderSystemNoticeRow(c, p, r.msg)
+						case rowPriorDivider:
+							v.renderNoospherePriorDivider(c, p, r.priorTitle, r.priorAgent)
 						}
 					})
 				})
-		}).Fill().Padding(16, 0, 24, 0).Gap(18).Selectable()
+		}).TrackScroll(&v.listScrollState).Fill().Padding(16, 0, 24, 0).Gap(18).Selectable()
 		_ = list
 
 		// Floating "↓ 回到底部" capsule when user scrolls away from bottom.
-		if !v.listState.AtEnd() {
+		if !atEnd {
 			ui.Row(c).
 				Absolute().
-				Left(0).
-				Right(0).
+				Left(optPadLeft).
+				Right(optPadRight).
 				Bottom(12).
 				Justify(ui.Center).
+				PassThrough().
 				Children(func() {
 					pill := ui.Row(c).
 						Height(32).
@@ -502,7 +946,8 @@ func (v *View) renderStream(c *ui.Context, p theme.Palette, snap viewSnapshot, r
 						Background(p.CardBg).
 						Border(1, p.BorderStrong).
 						Shadow(0, 4, 14, 0, ui.RGBA(0, 0, 0, 0.16)).
-						Cursor(ui.CursorPointer)
+						Cursor(ui.CursorPointer).
+						Cache()
 					if pill.Hovered() {
 						pill.Background(p.CardHover)
 					}
@@ -511,6 +956,7 @@ func (v *View) renderStream(c *ui.Context, p theme.Palette, snap viewSnapshot, r
 						ui.Text(c, "回到底部").FontSize(12).FontWeight(650).TextColor(p.Ink).SingleLine()
 					})
 					if pill.Clicked() {
+						v.listScrollToEndPend = true
 						v.listState.ScrollToEnd()
 					}
 				})
@@ -518,7 +964,7 @@ func (v *View) renderStream(c *ui.Context, p theme.Palette, snap viewSnapshot, r
 	})
 }
 
-func (v *View) renderLoadMoreRow(c *ui.Context, p theme.Palette, snap viewSnapshot) {
+func (v *View) renderLoadMoreRow(c *ui.Context, p theme.Palette, snap *viewSnapshot) {
 	v.metaMu.RLock()
 	loading := v.loadingOlder
 	v.metaMu.RUnlock()
@@ -548,12 +994,13 @@ func userTextNeedsMarkdown(s string) bool {
 		strings.Contains(strings.ToLower(s), "file://")
 }
 
-func (v *View) renderUserMessage(c *ui.Context, p theme.Palette, snap viewSnapshot, row streamRow, readingW float32) {
-	msg := row.msg
-	parsed := parseUserMessageBody(msg, snap.Session)
+func (v *View) renderUserMessage(c *ui.Context, p theme.Palette, snap *viewSnapshot, row *streamRow, readingW float32) {
+	msg := &row.msg
+	cached := v.resolveUserRowParsed(snap, row)
+	parsed := &cached.parsed
 
 	if parsed.IsCompaction {
-		v.renderCompactionDivider(c, p, msg)
+		v.renderCompactionDivider(c, p, *msg)
 		return
 	}
 	if parsed.IsModelNotice {
@@ -566,31 +1013,18 @@ func (v *View) renderUserMessage(c *ui.Context, p theme.Palette, snap viewSnapsh
 		maxBubbleW = readingW * 0.78
 	}
 
-	isReviewMode := strings.Contains(parsed.CleanText, "检查我未提交的更改") ||
-		strings.Contains(parsed.CleanText, "审查我的更改") ||
-		strings.HasPrefix(parsed.CleanText, "/review")
+	isReviewMode := cached.userIsReview
+	hasSafeImages := cached.userHasSafeImgs
+	hasBubbleContent := cached.userHasContent
 
-	hasSafeImages := len(parsed.ExtractedImages) > 0
-	if !hasSafeImages {
-		for _, a := range msg.Attachments {
-			if a.IsImage() && (isSafeAttachmentURL(a.URL, a.MediaType) || strings.TrimSpace(a.SourcePath) != "") {
-				hasSafeImages = true
-				break
-			}
-		}
+	var longKey string
+	var longOpen bool
+	if parsed.IsLongFoldable {
+		longKey = snap.SessionKey + "::" + msg.ID
+		longOpen = v.expandedLongMsgs[longKey]
 	}
 
-	hasBubbleContent := parsed.CleanText != "" ||
-		hasSafeImages ||
-		len(parsed.ExtractedFiles) > 0 ||
-		len(parsed.CodeComments) > 0 ||
-		parsed.Quoted != nil ||
-		len(parsed.SkillBadges) > 0
-
-	longKey := snap.SessionKey + "::" + msg.ID
-	longOpen := v.expandedLongMsgs[longKey]
-
-	ui.Column(c.Key("user-msg-"+msg.ID)).WidthPercent(100).AlignItems(ui.End).Gap(5).Children(func() {
+	ui.Column(c.Key(cached.uiKey)).WidthPercent(100).AlignItems(ui.End).Gap(5).Children(func() {
 		if hasBubbleContent {
 			ui.Column(c).
 				MaxWidth(maxBubbleW).
@@ -634,7 +1068,7 @@ func (v *View) renderUserMessage(c *ui.Context, p theme.Palette, snap viewSnapsh
 
 					// 3. Inside-bubble image thumbnails (clickable -> Lightbox gallery)
 					if hasSafeImages {
-						v.renderBubbleImageThumbnails(c, p, snap, msg.ID, msg.Attachments, parsed.ExtractedImages)
+						v.renderBubbleImageThumbnails(c, p, *snap, msg.ID, msg.Attachments, parsed.ExtractedImages)
 					}
 
 					// 4. Clean user request text (with long-message folding parity)
@@ -648,8 +1082,8 @@ func (v *View) renderUserMessage(c *ui.Context, p theme.Palette, snap viewSnapsh
 									Wrap().
 									Selectable()
 							} else {
-								if userTextNeedsMarkdown(parsed.CleanText) {
-									markdown.View(c, prettifyMarkdownFileLinks(parsed.CleanText), &v.mdOpts)
+								if cached.userNeedsMD {
+									markdown.View(c, cached.userMDText, &v.mdOpts)
 								} else {
 									ui.Text(c, parsed.CleanText).
 										FontSize(14).
@@ -677,8 +1111,8 @@ func (v *View) renderUserMessage(c *ui.Context, p theme.Palette, snap viewSnapsh
 							if toggle.Clicked() {
 								v.expandedLongMsgs[longKey] = !longOpen
 							}
-						} else if userTextNeedsMarkdown(parsed.CleanText) {
-							markdown.View(c, prettifyMarkdownFileLinks(parsed.CleanText), &v.mdOpts)
+						} else if cached.userNeedsMD {
+							markdown.View(c, cached.userMDText, &v.mdOpts)
 						} else {
 							ui.Text(c, parsed.CleanText).
 								FontSize(14).
@@ -691,7 +1125,7 @@ func (v *View) renderUserMessage(c *ui.Context, p theme.Palette, snap viewSnapsh
 
 					// 5. Inside-bubble non-image file attachment chips (deduplicated against msg.Attachments!)
 					if len(parsed.ExtractedFiles) > 0 {
-						v.renderFileAttachmentChips(c, p, "uatt-"+msg.ID, parsed.ExtractedFiles)
+						v.renderFileAttachmentChips(c, p, cached.attUIKey, parsed.ExtractedFiles)
 					}
 
 					// 6. Code review comments card (::code-comment{...})
@@ -708,8 +1142,8 @@ func (v *View) renderUserMessage(c *ui.Context, p theme.Palette, snap viewSnapsh
 					ui.Text(c, "审查模式").FontSize(10.5).FontWeight(600).TextColor(p.Violet).SingleLine()
 				})
 			}
-			if ts := formatShortTime(msg.CreatedAt); ts != "" {
-				ui.Text(c, ts).Font("monospace").FontSize(11).TextColor(p.Subtle).SingleLine()
+			if cached.shortTime != "" {
+				ui.Text(c, cached.shortTime).Font("monospace").FontSize(11).TextColor(p.Subtle).SingleLine()
 			}
 			// Read / delivered checkmark (✓ vs indigo ✓✓ matching Transcript.tsx lines 591-593)
 			if row.hasAssistantReplied || row.isAgentAccepted {
@@ -728,10 +1162,7 @@ func (v *View) renderUserMessage(c *ui.Context, p theme.Palette, snap viewSnapsh
 				})
 			}
 
-			copyText := parsed.CleanText
-			if copyText == "" {
-				copyText = parsed.OriginalText
-			}
+			copyText := cached.userCopyText
 			if copyText != "" {
 				copyBtn := ui.Box(c).Size(22, 22).Center().Radius(5).Cursor(ui.CursorPointer).Tooltip("复制内容").Label("复制消息")
 				if copyBtn.Hovered() {
@@ -766,22 +1197,26 @@ func (v *View) renderUserMessage(c *ui.Context, p theme.Palette, snap viewSnapsh
 	})
 }
 
-func (v *View) renderAssistantTurn(c *ui.Context, p theme.Palette, snap viewSnapshot, row streamRow) {
-	msg := row.msg
+func (v *View) renderAssistantTurn(c *ui.Context, p theme.Palette, snap *viewSnapshot, row *streamRow) {
+	msg := &row.msg
 	isStreaming := snap.StreamingIDs[msg.ID]
-	parsed := parseAssistantMessageBody(msg, snap.Session)
+	cached := v.resolveAssistantRowParsed(snap, row)
+	parsed := &cached.parsed
 
 	agentKind := snap.Agent.Kind
+	if row.isPrior && strings.TrimSpace(row.priorAgentKind) != "" {
+		agentKind = row.priorAgentKind
+	}
 	if agentKind == "" {
 		agentKind = msg.AgentID
 	}
 	// Clean kind label ("Antigravity" / "Codex" / "Hermes" / "Grok Build" / "Claude") — NEVER "Antigravity · WSL"!
 	authorLabel := cleanAuthorKindLabel(agentKind)
 
-	ui.Column(c.Key("asst-msg-"+msg.ID)).WidthPercent(100).AlignItems(ui.Start).Gap(8).Children(func() {
+	ui.Column(c.Key(cached.uiKey)).WidthPercent(100).AlignItems(ui.Start).Gap(8).Children(func() {
 		// Attached live process timeline sits cleanly ABOVE assistant message (1:1 Transcript.tsx)
 		if len(row.steps) > 0 {
-			v.renderProcessTimeline(c, p, row.timelineID, row.steps)
+			v.renderProcessTimeline(c, p, snap, row.timelineID, row.steps, &row.tlMeta)
 		}
 
 		// Clean author mark ONLY when Transcript.tsx shows it (final reply or first after user),
@@ -814,11 +1249,11 @@ func (v *View) renderAssistantTurn(c *ui.Context, p theme.Palette, snap viewSnap
 		// Special assistant body kinds (interrupted / model notice / async questions / standard Markdown)
 		switch {
 		case parsed.IsInterrupted:
-			v.renderInterruptedNotice(c, p, msg)
+			v.renderInterruptedNotice(c, p, *msg)
 		case parsed.IsModelNotice:
 			v.renderCollapsibleNoticePill(c, p, "model:"+msg.ID, "模型已切换", parsed.CleanText, "sliders", p.Muted)
 		case msg.Delivery == "async" && len(msg.Questions) > 0:
-			v.renderAsyncQuestionCard(c, p, snap, msg, row.continuedAsyncInput)
+			v.renderAsyncQuestionCard(c, p, *snap, *msg, row.continuedAsyncInput)
 		default:
 			if parsed.CleanText != "" {
 				ui.Column(c).WidthPercent(100).Children(func() {
@@ -835,6 +1270,9 @@ func (v *View) renderAssistantTurn(c *ui.Context, p theme.Palette, snap viewSnap
 		if len(parsed.CodeComments) > 0 {
 			v.renderCodeCommentsCard(c, p, msg.ID, parsed.CodeComments)
 		}
+
+		// Chat Message <-> DBX SQL & plugin/tool linkages (cached per message in linkages.go)
+		v.renderMessageLinkages(c, p, snap, *msg, *parsed)
 
 		// Error callout if assistant reported an error
 		if strings.TrimSpace(msg.Error) != "" {
@@ -853,75 +1291,21 @@ func (v *View) renderAssistantTurn(c *ui.Context, p theme.Palette, snap viewSnap
 		}
 
 		// Inline Image Preview Cards (merged & deduplicated across MEDIA: lines and Markdown image links!)
-		attachedNames := make(map[string]bool, len(msg.Attachments))
-		for _, a := range msg.Attachments {
-			if a.Name != "" {
-				attachedNames[strings.ToLower(strings.TrimSpace(a.Name))] = true
-			}
-		}
-		allInlineImgs := make([]inlineImageRef, 0, len(parsed.ExtractedImages))
-		seenInlineKey := make(map[string]bool)
-		for _, ref := range parsed.ExtractedImages {
-			if !seenInlineKey[ref.CacheKey] {
-				seenInlineKey[ref.CacheKey] = true
-				allInlineImgs = append(allInlineImgs, ref)
-			}
-		}
-		for _, ref := range extractInlineImageRefs(parsed.CleanText, snap.Session.Workspace, snap.Session.ID, snap.Session.ConnectionID, attachedNames) {
-			if !seenInlineKey[ref.CacheKey] {
-				seenInlineKey[ref.CacheKey] = true
-				allInlineImgs = append(allInlineImgs, ref)
-			}
-		}
-		if len(allInlineImgs) > 0 {
-			v.renderInlineImageCards(c, p, snap, msg.ID, allInlineImgs)
+		if len(cached.asstInlineImgs) > 0 {
+			v.renderInlineImageCards(c, p, *snap, msg.ID, cached.asstInlineImgs)
 		}
 
 		// Non-image MEDIA: files + message attachments (deduplicated, clickable -> Lightbox / Sidecar!)
-		var safeAttImages []api.Attachment
-		var fileChips []extractedFileRef
-		seenFileNames := make(map[string]bool)
-		for _, a := range msg.Attachments {
-			aCopy := a
-			if a.IsImage() {
-				if isSafeAttachmentURL(a.URL, a.MediaType) || strings.TrimSpace(a.SourcePath) != "" {
-					safeAttImages = append(safeAttImages, aCopy)
-				}
-				continue
-			}
-			ln := strings.ToLower(strings.TrimSpace(a.Name))
-			if ln != "" {
-				seenFileNames[ln] = true
-			}
-			fileChips = append(fileChips, extractedFileRef{
-				ID:         a.ID,
-				Name:       a.Name,
-				Path:       a.SourcePath,
-				URL:        a.URL,
-				MediaType:  a.MediaType,
-				Size:       a.Size,
-				Attachment: &aCopy,
-			})
+		if len(cached.asstSafeAttImgs) > 0 {
+			v.renderMessageAttachments(c, p, cached.asstSafeAttImgs, false)
 		}
-		for _, ef := range parsed.ExtractedFiles {
-			if !seenFileNames[strings.ToLower(strings.TrimSpace(ef.Name))] {
-				seenFileNames[strings.ToLower(strings.TrimSpace(ef.Name))] = true
-				fileChips = append(fileChips, ef)
-			}
-		}
-		if len(safeAttImages) > 0 {
-			v.renderMessageAttachments(c, p, safeAttImages, false)
-		}
-		if len(fileChips) > 0 {
-			v.renderFileAttachmentChips(c, p, "aatt-"+msg.ID, fileChips)
+		if len(cached.asstFileChips) > 0 {
+			v.renderFileAttachmentChips(c, p, cached.attUIKey, cached.asstFileChips)
 		}
 
 		// Footer toolbar: compact meta on intermediate commentary; full toolbar on final reply!
-		copyBody := parsed.CleanText
-		if copyBody == "" {
-			copyBody = msg.EffectiveText()
-		}
-		v.renderAssistantFooter(c, p, snap, msg, copyBody, row.inlineMeta)
+		copyBody := cached.asstCopyBody
+		v.renderAssistantFooter(c, p, snap, msg, cached.shortTime, copyBody, row.inlineMeta)
 
 		// Noosphere sync receipt strip beneath final assistant reply (NoosphereSyncReceipt.tsx 1:1)
 		if row.noosphereReceipt != nil {
@@ -929,15 +1313,15 @@ func (v *View) renderAssistantTurn(c *ui.Context, p theme.Palette, snap viewSnap
 		}
 
 		// One-click QuickConfirmBar beneath latest final assistant reply asking for confirmation (QuickConfirmBar.tsx 1:1)
-		if row.isLatest && row.isFinalReply && !isStreaming {
-			v.renderQuickConfirmBar(c, p, snap, msg, copyBody)
+		if !row.isPrior && row.isLatest && row.isFinalReply && !isStreaming && v.shouldRenderQuickConfirmBar(snap, msg.ID, copyBody) {
+			v.renderQuickConfirmBar(c, p, *snap, *msg, copyBody)
 		}
 	})
 }
 
 // renderLoadingSkeleton draws a clean, zero-jump Braun loading skeleton while session
 // messages are being fetched, preventing the jarring flash of empty-session starter buttons.
-func (v *View) renderLoadingSkeleton(c *ui.Context, p theme.Palette, snap viewSnapshot, readingW float32) {
+func (v *View) renderLoadingSkeleton(c *ui.Context, p theme.Palette, snap *viewSnapshot, readingW, optPadLeft, optPadRight float32) {
 	shimmerBase := ui.Hex("#ECEAE3")
 	shimmerMuted := ui.Hex("#F3F1EB")
 	if p.Dark {
@@ -948,9 +1332,10 @@ func (v *View) renderLoadingSkeleton(c *ui.Context, p theme.Palette, snap viewSn
 	ui.Row(c.Key("chat-loading-skeleton")).
 		Fill().
 		Justify(ui.Center).
-		Padding(28, theme.ReadingGutter/2, 24, theme.ReadingGutter/2).
+		Padding(28, theme.ReadingGutter/2+optPadRight, 24, theme.ReadingGutter/2+optPadLeft).
 		Children(func() {
 			ui.Column(c).
+				Bind(&v.readingColHandle).
 				WidthPercent(100).
 				MaxWidth(theme.MaxReadingWidth).
 				Gap(20).
@@ -1095,10 +1480,10 @@ func (v *View) renderMessageAttachments(c *ui.Context, p theme.Palette, atts []a
 	})
 }
 
-func (v *View) renderAssistantFooter(c *ui.Context, p theme.Palette, snap viewSnapshot, msg api.Message, body string, inlineMeta bool) {
+func (v *View) renderAssistantFooter(c *ui.Context, p theme.Palette, snap *viewSnapshot, msg *api.Message, shortTime, body string, inlineMeta bool) {
 	ui.Row(c).Gap(3).AlignItems(ui.Center).PaddingTop(2).Children(func() {
-		if ts := formatShortTime(msg.CreatedAt); ts != "" {
-			ui.Text(c, ts).Font("monospace").FontSize(11).TextColor(p.Subtle).PaddingRight(6).SingleLine()
+		if shortTime != "" {
+			ui.Text(c, shortTime).Font("monospace").FontSize(11).TextColor(p.Subtle).PaddingRight(6).SingleLine()
 		}
 
 		footerIconBtn := func(iconName, label, tip string, accent ui.Color) bool {
@@ -1156,10 +1541,11 @@ func (v *View) renderAssistantFooter(c *ui.Context, p theme.Palette, snap viewSn
 			if footerIconBtn("sparkles", "问 AI 网页台", "在右侧 AI 网页台打开", ui.Color{}) {
 				v.openSidecar(state.SidecarPreview)
 			}
+			v.renderFooterLinkageActions(c, p, msg.ID, body)
 		}
 
 		if footerIconBtn("git-branch", "分支", "从此回复分叉新会话", ui.Color{}) {
-			v.forkSession(snap, msg)
+			v.forkSession(*snap, *msg)
 		}
 	})
 }
@@ -1205,14 +1591,15 @@ func (v *View) forkSession(snap viewSnapshot, msg api.Message) {
 	}()
 }
 
-func (v *View) renderEmptyState(c *ui.Context, p theme.Palette, snap viewSnapshot, readingW float32) {
+func (v *View) renderEmptyState(c *ui.Context, p theme.Palette, snap *viewSnapshot, readingW, optPadLeft, optPadRight float32) {
 	ui.Column(c).
 		Fill().
 		Justify(ui.Center).
 		AlignItems(ui.Center).
-		PaddingX(theme.ReadingGutter / 2).
+		Padding(0, theme.ReadingGutter/2+optPadRight, 0, theme.ReadingGutter/2+optPadLeft).
 		Children(func() {
 			col := ui.Column(c).
+				Bind(&v.readingColHandle).
 				WidthPercent(100).
 				MaxWidth(min(theme.MaxReadingWidth, 680)).
 				AlignItems(ui.Center).
@@ -1272,4 +1659,49 @@ func quoteMarkdown(body string) string {
 		lines[i] = "> " + lines[i]
 	}
 	return strings.Join(lines, "\n")
+}
+
+func (v *View) renderNoospherePriorDivider(c *ui.Context, p theme.Palette, title, agent string) {
+	label := "以上为上一轮识海对话记录"
+	meta := ""
+	switch {
+	case title != "" && agent != "":
+		meta = title + " · " + agent
+	case title != "":
+		meta = title
+	case agent != "":
+		meta = agent
+	}
+	ui.Row(c).
+		WidthPercent(100).
+		Padding(8, 0, 10, 0).
+		Gap(10).
+		AlignItems(ui.Center).
+		Children(func() {
+			ui.Box(c).Grow(1).Height(1).Background(p.Border)
+			ui.Row(c).
+				Padding(3, 10).
+				Gap(6).
+				Radius(99).
+				Background(p.WellBg).
+				Border(1, p.Border).
+				AlignItems(ui.Center).
+				Shrink(0).
+				Children(func() {
+					ui.Text(c, "── "+label+" ──").
+						FontSize(11).
+						FontWeight(600).
+						TextColor(p.Muted).
+						SingleLine()
+					if meta != "" {
+						ui.Text(c, meta).
+							FontSize(10.5).
+							TextColor(p.Subtle).
+							MaxWidth(220).
+							SingleLine().
+							Ellipsis("…")
+					}
+				})
+			ui.Box(c).Grow(1).Height(1).Background(p.Border)
+		})
 }

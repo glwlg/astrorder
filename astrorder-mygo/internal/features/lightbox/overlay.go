@@ -180,7 +180,7 @@ func (o *Overlay) View(c *ui.Context) {
 
 		// Global overlay keyboard navigation while open.
 		switch {
-		case backdrop.OverlayShortcut(0, ui.KeyEscape):
+		case backdrop.OverlayShortcut(0, ui.KeyEscape), backdrop.OverlayShortcut(0, ui.KeyBack):
 			o.store.CloseLightbox()
 			return
 		case backdrop.OverlayShortcut(0, ui.KeyLeft):

@@ -3,6 +3,7 @@
 package bridge
 
 import (
+	"context"
 	"net/url"
 	"strings"
 	"sync"
@@ -12,6 +13,218 @@ import (
 
 	"astrorder.dev/mygo/internal/theme"
 )
+
+const astrorderHostPreloadScript = `(function(){
+  if (typeof window === 'undefined') return;
+  if (window.__astrorderHostBridgeInstalled) return;
+  window.__astrorderHostBridgeInstalled = true;
+  function notifyClose() {
+    try {
+      if (window.mygo && typeof window.mygo.call === 'function') {
+        window.mygo.call('AstrorderHost.CloseOverlay').catch(function(){});
+        return true;
+      }
+    } catch (e) {}
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({ type: 'astrorder:close-avatar' }, '*');
+        return true;
+      }
+    } catch (e) {}
+    try {
+      window.location.hash = '#astrorder-close-avatar';
+      return true;
+    } catch (e) {}
+    return false;
+  }
+  function notifyOpenNoosphere(path) {
+    try {
+      if (window.mygo && typeof window.mygo.call === 'function') {
+        window.mygo.call('AstrorderHost.OpenNoosphere', String(path || '')).catch(function(){});
+        return true;
+      }
+    } catch (e) {}
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({ type: 'astrorder:open-noosphere', path: String(path || '') }, '*');
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+  window.__astrorderCloseAvatar = notifyClose;
+  window.__astrorderOpenNoosphere = notifyOpenNoosphere;
+  try {
+    var origClose = window.close;
+    window.close = function() {
+      if (notifyClose()) return;
+      if (typeof origClose === 'function') return origClose.apply(window, arguments);
+    };
+  } catch (e) {}
+})();`
+
+type astrorderHostBridge struct{}
+
+func (astrorderHostBridge) CloseOverlay(ctx context.Context) bool {
+	return dispatchBridgeClose(mygo.CallerPage(ctx))
+}
+
+func (astrorderHostBridge) OpenNoosphere(ctx context.Context, targetPath string) bool {
+	return dispatchBridgeOpenNoosphere(mygo.CallerPage(ctx), targetPath)
+}
+
+var (
+	hostBridgeBindOnce sync.Once
+	pageHostMu         sync.RWMutex
+	pageHostRegistry   = make(map[*mygo.Page]*WebHost)
+)
+
+func ensureHostBridgeBound() {
+	hostBridgeBindOnce.Do(func() {
+		defer func() { _ = recover() }()
+		mygo.BindAs("AstrorderHost", astrorderHostBridge{})
+	})
+}
+
+func registerPageHost(pg *mygo.Page, h *WebHost) {
+	if pg == nil || h == nil {
+		return
+	}
+	pageHostMu.Lock()
+	pageHostRegistry[pg] = h
+	pageHostMu.Unlock()
+}
+
+func unregisterPageHost(pg *mygo.Page) {
+	if pg == nil {
+		return
+	}
+	pageHostMu.Lock()
+	delete(pageHostRegistry, pg)
+	pageHostMu.Unlock()
+}
+
+func lookupPageHost(pg *mygo.Page) *WebHost {
+	pageHostMu.RLock()
+	defer pageHostMu.RUnlock()
+	if pg != nil {
+		if h, ok := pageHostRegistry[pg]; ok {
+			return h
+		}
+	}
+	for _, h := range pageHostRegistry {
+		if h != nil && h.hasCloseRequestHandler() {
+			return h
+		}
+	}
+	return nil
+}
+
+func dispatchBridgeClose(pg *mygo.Page) bool {
+	h := lookupPageHost(pg)
+	if h == nil || !h.hasCloseRequestHandler() {
+		return false
+	}
+	go h.TriggerCloseRequest()
+	return true
+}
+
+func dispatchBridgeOpenNoosphere(pg *mygo.Page, targetPath string) bool {
+	h := lookupPageHost(pg)
+	if h == nil {
+		return false
+	}
+	if h.hasOpenNoosphereHandler() {
+		go h.triggerOpenNoosphere(targetPath)
+		return true
+	}
+	if h.hasCloseRequestHandler() {
+		go h.TriggerCloseRequest()
+		return true
+	}
+	return false
+}
+
+func buildWebHostPreloadScript(localeScript string) string {
+	localeScript = strings.TrimSpace(localeScript)
+	if localeScript == "" {
+		return astrorderHostPreloadScript
+	}
+	return localeScript + "\n" + astrorderHostPreloadScript
+}
+
+func trustedOriginsForHost(targetURL, authBaseURL string) []string {
+	seen := make(map[string]bool, 2)
+	out := make([]string, 0, 2)
+	addOrigin := func(raw string, loopbackOnly bool) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return
+		}
+		parsed, err := url.Parse(raw)
+		if err != nil || parsed.Host == "" {
+			return
+		}
+		scheme := strings.ToLower(parsed.Scheme)
+		if scheme != "http" && scheme != "https" {
+			return
+		}
+		if loopbackOnly {
+			host := strings.ToLower(parsed.Hostname())
+			if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+				return
+			}
+		}
+		origin := scheme + "://" + strings.ToLower(parsed.Host)
+		if !seen[origin] {
+			seen[origin] = true
+			out = append(out, origin)
+		}
+	}
+	addOrigin(authBaseURL, false)
+	addOrigin(targetURL, true)
+	return out
+}
+
+func isCloseSignalURL(rawURL string) bool {
+	s := strings.TrimSpace(strings.ToLower(rawURL))
+	if s == "" {
+		return false
+	}
+	return strings.HasPrefix(s, "astrorder://close-avatar") ||
+		strings.Contains(s, "#astrorder-close-avatar")
+}
+
+func extractOpenNoosphereNavPath(currentURL, nextURL string) (string, bool) {
+	cur, err1 := url.Parse(strings.TrimSpace(currentURL))
+	next, err2 := url.Parse(strings.TrimSpace(nextURL))
+	if err1 != nil || err2 != nil {
+		return "", false
+	}
+	curPath := strings.ToLower(strings.TrimRight(cur.Path, "/"))
+	if curPath != "/noosphere/voice" && curPath != "/noosphere-avatar" && curPath != "/mobile/noosphere/voice" {
+		return "", false
+	}
+	nextPath := strings.ToLower(strings.TrimRight(next.Path, "/"))
+	if nextPath == "/noosphere" || nextPath == "/mobile/noosphere" {
+		return next.RequestURI(), true
+	}
+	return "", false
+}
+
+func isAvatarLeftVoiceRoute(currentURL, nextURL string) bool {
+	cur, err1 := url.Parse(strings.TrimSpace(currentURL))
+	next, err2 := url.Parse(strings.TrimSpace(nextURL))
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	curPath := strings.ToLower(strings.TrimRight(cur.Path, "/"))
+	if curPath != "/noosphere/voice" && curPath != "/noosphere-avatar" && curPath != "/mobile/noosphere/voice" {
+		return false
+	}
+	nextPath := strings.ToLower(strings.TrimRight(next.Path, "/"))
+	return nextPath == "/chat" || strings.HasPrefix(nextPath, "/chat/") || strings.EqualFold(next.Scheme, "about")
+}
 
 // HybridBuild reports whether this binary was compiled with lazy native WebView
 // support enabled (false for GOOS=js and -tags=mygo_nowebview builds).
@@ -43,11 +256,13 @@ type WebHost struct {
 	fallbackSubtitle  string
 	fallbackLocalPath string
 
-	// Overridable hooks for deterministic headless unit tests.
+	// Overridable hooks for deterministic headless unit tests & embedded page self-collapse.
 	openExternalFn     func(string, ui.Services) error
 	openPathFn         func(string) error
 	webViewAvailableFn func() bool
 	onDestroyHook      func()
+	onCloseRequest     func()
+	onOpenNoosphere    func(string)
 }
 
 // NewWebHost creates an idle WebHost with zero WebView allocations.
@@ -85,10 +300,79 @@ func (h *WebHost) SetWindow(win *mygo.Window) {
 	h.mu.Unlock()
 
 	if oldWV != nil && !oldWV.IsDestroyed() {
+		unregisterPageHost(oldWV.Page())
 		oldWV.Destroy()
 		if hook != nil {
 			hook()
 		}
+	}
+}
+
+// SetOnCloseRequest registers a callback invoked when the embedded web page
+// requests closing/collapsing itself (via window.__astrorderCloseAvatar,
+// window.close, postMessage, or navigating back out of fullscreen Avatar).
+func (h *WebHost) SetOnCloseRequest(fn func()) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.onCloseRequest = fn
+	h.mu.Unlock()
+}
+
+// SetOnOpenNoosphere registers an optional callback invoked when fullscreen
+// Avatar requests navigating to the native Noosphere workspace (e.g. "完整识海").
+func (h *WebHost) SetOnOpenNoosphere(fn func(path string)) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.onOpenNoosphere = fn
+	h.mu.Unlock()
+}
+
+// TriggerCloseRequest invokes the registered onCloseRequest callback, if any.
+func (h *WebHost) TriggerCloseRequest() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	fn := h.onCloseRequest
+	h.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func (h *WebHost) hasCloseRequestHandler() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	ok := h.onCloseRequest != nil
+	h.mu.Unlock()
+	return ok
+}
+
+func (h *WebHost) hasOpenNoosphereHandler() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	ok := h.onOpenNoosphere != nil
+	h.mu.Unlock()
+	return ok
+}
+
+func (h *WebHost) triggerOpenNoosphere(targetPath string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	fn := h.onOpenNoosphere
+	h.mu.Unlock()
+	if fn != nil {
+		fn(targetPath)
 	}
 }
 
@@ -273,11 +557,22 @@ func (h *WebHost) Ensure(targetURL, bgCSS string) error {
 		return nil
 	}
 
+	// Ensure OS system language pass-through & JS->Go close bridge are configured
+	// before creating the WebView2/WebKit environment.
+	ensureHostBridgeBound()
+	locale := SyncWebViewLocaleFromApp()
+	pageOpts := mygo.PageOptions{
+		PreloadScript:    buildWebHostPreloadScript(locale.PreloadScript),
+		PreloadAllFrames: locale.PreloadScript != "",
+		TrustedOrigins:   trustedOriginsForHost(targetURL, authBase),
+	}
+
 	// First-time lazy instantiation: zero WebView2 process existed before this line.
 	created, err := win.NewWebView(mygo.WebViewOptions{
 		URL:               targetURL,
 		BackgroundColor:   bgCSS,
 		ScrollToContainer: scrollToContainer,
+		Page:              pageOpts,
 	})
 	if err != nil {
 		h.mu.Lock()
@@ -305,7 +600,31 @@ func (h *WebHost) Ensure(targetURL, bgCSS string) error {
 	h.mu.Unlock()
 
 	if pg := created.Page(); pg != nil {
-		pg.OnDidNavigate(func(string) {
+		registerPageHost(pg, h)
+		pg.OnWillNavigate(func(ev *mygo.NavigateEvent) {
+			if ev == nil {
+				return
+			}
+			if isCloseSignalURL(ev.URL) {
+				ev.PreventDefault()
+				go h.TriggerCloseRequest()
+				return
+			}
+			cur := h.CurrentURL()
+			if navPath, ok := extractOpenNoosphereNavPath(cur, ev.URL); ok && h.hasOpenNoosphereHandler() {
+				ev.PreventDefault()
+				go h.triggerOpenNoosphere(navPath)
+				return
+			}
+			if h.hasCloseRequestHandler() && isAvatarLeftVoiceRoute(cur, ev.URL) {
+				ev.PreventDefault()
+				go h.TriggerCloseRequest()
+			}
+		})
+		pg.OnDidNavigate(func(navURL string) {
+			if isCloseSignalURL(navURL) {
+				go h.TriggerCloseRequest()
+			}
 			win.Invalidate()
 		})
 		pg.OnDidFailLoad(func(loadErr *mygo.LoadError) {
@@ -374,6 +693,7 @@ func (h *WebHost) Release() {
 	h.mu.Unlock()
 
 	if wv != nil && !wv.IsDestroyed() {
+		unregisterPageHost(wv.Page())
 		wv.Destroy()
 		if hook != nil {
 			hook()

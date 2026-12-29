@@ -275,11 +275,23 @@ func classifyFileChip(name, mediaType string) fileChipMeta {
 		}
 	}
 
+	// SQL query & migration scripts
+	switch ext {
+	case ".sql", ".ddl", ".psql", ".plpgsql", ".plsql", ".tsql":
+		return fileChipMeta{
+			SVGIcon:     "database",
+			ViewerTitle: "SQL 查询脚本",
+			Tooltip:     "在右侧打开 SQL 脚本：" + displayName,
+			SidecarTab:  state.SidecarFiles,
+			AccentKind:  "sql",
+		}
+	}
+
 	// Source code files
 	switch ext {
 	case ".go", ".ts", ".tsx", ".js", ".jsx", ".py", ".rs", ".c", ".cpp", ".h", ".hpp",
 		".java", ".kt", ".swift", ".cs", ".rb", ".php", ".sh", ".bash", ".zsh", ".ps1",
-		".sql", ".css", ".scss", ".less", ".vue", ".svelte", ".proto", ".graphql", ".tf",
+		".css", ".scss", ".less", ".vue", ".svelte", ".proto", ".graphql", ".tf",
 		".dockerfile", ".makefile":
 		return fileChipMeta{
 			SVGIcon:     "file-code",
@@ -307,7 +319,7 @@ func accentColorForFileChip(p theme.Palette, kind string) ui.Color {
 		return p.Red
 	case "word", "code", "html":
 		return p.Blue
-	case "sheet":
+	case "sheet", "sql":
 		return p.Emerald
 	case "ppt":
 		return p.Orange
@@ -599,6 +611,7 @@ type parsedMessageBody struct {
 	OriginalText    string
 	ExtractedImages []inlineImageRef
 	ExtractedFiles  []extractedFileRef
+	Visualizations  []string
 	CodeComments    []codeCommentItem
 	Quoted          *quotedBlock
 	SkillBadges     []string
@@ -1038,10 +1051,14 @@ func parseAssistantMessageBody(msg api.Message, sess api.Session) parsedMessageB
 		}
 	}
 
+	// 0. Extract Codex interactive HTML visualization envelopes (\uE200visualize\uE202{...}\uE201, CodexVisualization.tsx 1:1).
+	rawWithoutVis, visPaths := extractCodexVisualizations(raw)
+	res.Visualizations = visPaths
+
 	// 1. Extract ::code-comment{...} directives.
-	comments, afterComments := extractCodeComments(raw)
+	comments, afterComments := extractCodeComments(rawWithoutVis)
 	res.CodeComments = comments
-	processed := raw
+	processed := rawWithoutVis
 	if len(comments) > 0 {
 		processed = afterComments
 	}
@@ -1342,24 +1359,71 @@ func extractToolArgsMap(tool map[string]any) map[string]any {
 	if args, ok := tool["arguments"].(map[string]any); ok && len(args) > 0 {
 		return args
 	}
-	switch inp := tool["input"].(type) {
-	case map[string]any:
-		if len(inp) > 0 {
-			return inp
-		}
-	case string:
-		tr := strings.TrimSpace(inp)
-		if strings.HasPrefix(tr, "{") && strings.HasSuffix(tr, "}") {
-			var parsed map[string]any
-			if err := json.Unmarshal([]byte(tr), &parsed); err == nil && len(parsed) > 0 {
-				return parsed
+	if payload, ok := tool["payload"].(map[string]any); ok && len(payload) > 0 {
+		return payload
+	}
+	for _, key := range []string{"input", "arguments", "payload"} {
+		switch inp := tool[key].(type) {
+		case map[string]any:
+			if len(inp) > 0 {
+				return inp
+			}
+		case string:
+			tr := strings.TrimSpace(inp)
+			if strings.HasPrefix(tr, "{") && strings.HasSuffix(tr, "}") {
+				var parsed map[string]any
+				if err := json.Unmarshal([]byte(tr), &parsed); err == nil && len(parsed) > 0 {
+					return parsed
+				}
 			}
 		}
 	}
-	if args, ok := tool["arguments"].(map[string]any); ok {
+	return nil
+}
+
+var toolPayloadMetaKeys = map[string]bool{
+	"name":         true,
+	"title":        true,
+	"status":       true,
+	"output":       true,
+	"error":        true,
+	"id":           true,
+	"call_id":      true,
+	"tool_call_id": true,
+	"kind":         true,
+	"type":         true,
+	"arguments":    true,
+	"input":        true,
+	"payload":      true,
+	"exit_code":    true,
+	"started_at":   true,
+	"completed_at": true,
+	"duration_ms":  true,
+}
+
+// extractToolPayloadMap extracts structured tool arguments via extractToolArgsMap,
+// falling back to filtered non-meta keys directly on m.Tool when args is empty.
+func extractToolPayloadMap(tool map[string]any) map[string]any {
+	if args := extractToolArgsMap(tool); len(args) > 0 {
 		return args
 	}
-	return nil
+	if len(tool) == 0 {
+		return nil
+	}
+	var out map[string]any
+	for k, val := range tool {
+		if val == nil || toolPayloadMetaKeys[strings.ToLower(strings.TrimSpace(k))] {
+			continue
+		}
+		if s, ok := val.(string); ok && strings.TrimSpace(s) == "" {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]any, len(tool))
+		}
+		out[k] = val
+	}
+	return out
 }
 
 func firstStringFromMaps(m1, m2 map[string]any, keys ...string) string {
@@ -1386,10 +1450,18 @@ func firstIntFromMap(m map[string]any, keys ...string) (int, bool) {
 		switch v := m[k].(type) {
 		case float64:
 			return int(v), true
+		case float32:
+			return int(v), true
 		case int:
 			return v, true
 		case int64:
 			return int(v), true
+		case int32:
+			return int(v), true
+		case json.Number:
+			if n, err := v.Int64(); err == nil {
+				return int(n), true
+			}
 		case string:
 			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
 				return n, true
@@ -1397,6 +1469,13 @@ func firstIntFromMap(m map[string]any, keys ...string) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+func firstIntFromMaps(m1, m2 map[string]any, keys ...string) (int, bool) {
+	if v, ok := firstIntFromMap(m1, keys...); ok {
+		return v, true
+	}
+	return firstIntFromMap(m2, keys...)
 }
 
 func truncateRunesEllipsis(s string, maxRunes int) string {
@@ -1492,8 +1571,8 @@ func describeToolForStep(m api.Message) (title, command, toolName string) {
 		if isImageFilename(p) {
 			return "查看图片 " + fname, "", toolName
 		}
-		if start, ok := firstIntFromMap(args, "start_line", "StartLine", "offset"); ok && start > 0 {
-			if end, ok2 := firstIntFromMap(args, "end_line", "EndLine"); ok2 && end >= start {
+		if start, ok := firstIntFromMaps(args, m.Tool, "start_line", "StartLine", "offset"); ok && start > 0 {
+			if end, ok2 := firstIntFromMaps(args, m.Tool, "end_line", "EndLine"); ok2 && end >= start {
 				fname = fmt.Sprintf("%s:%d-%d", fname, start, end)
 			} else {
 				fname = fmt.Sprintf("%s:%d", fname, start)
@@ -1576,6 +1655,42 @@ func describeToolForStep(m api.Message) (title, command, toolName string) {
 		return toolName, command, toolName
 	}
 	return "工具调用", command, toolName
+}
+
+// extractToolImageInfo resolves the image path/URL (and optional vision question)
+// for image-reading tool steps (read_file/view_file on image files, imageView, vision_analyze),
+// matching frontend/src/features/chat/ToolOutputBlock.tsx 1:1.
+func extractToolImageInfo(m api.Message) (imagePath, question string) {
+	if m.Tool != nil {
+		toolName, _ := m.Tool["name"].(string)
+		lname := strings.ToLower(strings.TrimSpace(toolName))
+		args := extractToolArgsMap(m.Tool)
+
+		isImageTool := lname == "imageview" || lname == "image_view" || lname == "vision_analyze"
+		isReadTool := lname == "read_file" || lname == "fileread" || lname == "view_file" ||
+			lname == "view_file_outline" || lname == "view_code_item" || lname == "read_resource" || lname == "read"
+
+		rawPath := strings.Trim(firstStringFromMaps(args, m.Tool,
+			"path", "Path", "AbsolutePath", "File", "TargetFile",
+			"image_url", "image_path", "imageUrl", "imagePath", "Uri", "Url",
+		), `"`)
+		rawPath = strings.TrimSpace(rawPath)
+		if rawPath != "" && (isImageTool || (isReadTool && (isImageFilename(rawPath) || isInlineImagePath(rawPath) || strings.HasPrefix(strings.ToLower(rawPath), "data:image/")))) {
+			q := strings.TrimSpace(firstStringFromMaps(args, m.Tool, "question", "Question"))
+			return rawPath, q
+		}
+	}
+	for _, att := range m.Attachments {
+		if att.IsImage() {
+			if strings.TrimSpace(att.URL) != "" {
+				return strings.TrimSpace(att.URL), ""
+			}
+			if strings.TrimSpace(att.SourcePath) != "" {
+				return strings.TrimSpace(att.SourcePath), ""
+			}
+		}
+	}
+	return "", ""
 }
 
 // --- Noosphere Sync Receipt Extraction (NoosphereSyncReceipt.tsx 1:1) ---

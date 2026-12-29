@@ -83,6 +83,16 @@ type CompanionProps struct {
 	Paused    bool
 	Skins     map[string]string
 
+	// Optional scroll/cache hints from the host view:
+	// - DataVersion / SwarmVersion let CompanionStage reuse its computed roster across
+	//   scroll & animation frames instead of rescanning AllSessions every frame.
+	// - Scrolling temporarily suspends roaming timers and rig frame rates (and caches
+	//   the mascot bitmaps) while the user actively scrolls the chat transcript, without
+	//   changing the user-visible Paused toggle state.
+	DataVersion  uint64
+	SwarmVersion uint64
+	Scrolling    bool
+
 	OnToggleCollapsed func(bool)
 	OnTogglePaused    func(bool)
 	OnPickSkin        func(actorKey, charID string)
@@ -95,18 +105,22 @@ type CompanionProps struct {
 }
 
 type companionActor struct {
-	Key        string
-	Name       string
-	Role       string
-	Variant    string // "boss" | "worker" | "peer"
-	AgentID    string
-	AgentKind  string
-	AgentLabel string
-	SessionID  string
-	State      MascotState
-	Summary    string
-	IsCurrent  bool
-	Character  CharacterID
+	Key         string
+	Name        string
+	Role        string
+	Variant     string // "boss" | "worker" | "peer"
+	AgentID     string
+	AgentKind   string
+	AgentLabel  string
+	SessionID   string
+	State       MascotState
+	Summary     string
+	IsCurrent   bool
+	Character   CharacterID
+	BtnKey      string
+	BtnLabel    string
+	RigKey      string
+	DisplayName string
 }
 
 type stageGeometry struct {
@@ -193,8 +207,29 @@ type CompanionStage struct {
 	rngState   uint64
 
 	localSkins     map[string]string
+	localSkinsVer  uint64
 	localCollapsed bool
 	localPaused    bool
+
+	// Cached roster & roam sync state to keep active chat scrolling O(1) and zero-alloc.
+	rosterCacheValid   bool
+	rosterCacheVer     uint64
+	rosterCacheSwarm   uint64
+	rosterCacheSkinVer uint64
+	rosterCacheSessKey string
+	rosterCacheFixed   bool
+	rosterCacheBuildNo uint64
+	cachedRoster       []companionActor
+	cachedLiveWorking  int
+	cachedLiveApproval int
+
+	lastSyncGeom      stageGeometry
+	lastSyncRosterNo  uint64
+	lastSyncBodyCount int
+
+	dockStatusWorking  int
+	dockStatusApproval int
+	dockStatusText     string
 }
 
 // NewCompanionStage constructs a CompanionStage with initialized maps.
@@ -315,6 +350,8 @@ func (s *CompanionStage) setPaused(props CompanionProps, next bool) {
 func (s *CompanionStage) pickSkin(props CompanionProps, actorKey string, charID CharacterID, now time.Time) {
 	s.ensureMaps()
 	s.localSkins[actorKey] = string(charID)
+	s.localSkinsVer++
+	s.rosterCacheValid = false
 	s.pokedActorKey = actorKey
 	s.pokedAt = now
 	if props.OnPickSkin != nil {
@@ -1039,7 +1076,9 @@ func (s *CompanionStage) computeNextWakeDelay(roster []companionActor, treatActi
 			continue
 		}
 		if b.Moving {
-			return 33 * time.Millisecond
+			// Gentle 20Hz stroll step (~1.8-2.2 px/step at 36-44 px/s) cuts full-workbench
+			// layout rebuilds by 33% while keeping companion walking smooth.
+			return 50 * time.Millisecond
 		}
 		if b.HomeReturnSec > 0 && b.HomeReturnSec < minWaitSec {
 			minWaitSec = b.HomeReturnSec
@@ -1049,7 +1088,7 @@ func (s *CompanionStage) computeNextWakeDelay(roster []companionActor, treatActi
 		}
 		if b.WaitSec == 0 && b.HomeReturnSec == 0 {
 			// Ready to begin walking on next step.
-			return 33 * time.Millisecond
+			return 50 * time.Millisecond
 		}
 	}
 	if minWaitSec == math.MaxFloat64 {
@@ -1136,20 +1175,10 @@ func (s *CompanionStage) Render(c *ui.Context, p theme.Palette, props CompanionP
 	now := s.now(c, props)
 	collapsed := s.effectiveCollapsed(props)
 	paused := s.effectivePaused(props)
-	roster := s.buildRoster(props, now)
+	scrolling := props.Scrolling
+	roster, liveWorking, liveApproval := s.resolveRosterCached(props, now)
 	if len(roster) == 0 {
 		return
-	}
-
-	// Count live working/approval actors for status indicator LEDs.
-	liveWorking := 0
-	liveApproval := 0
-	for _, a := range roster {
-		if a.State == StateWorking {
-			liveWorking++
-		} else if a.State == StateApproval {
-			liveApproval++
-		}
 	}
 
 	// Collapsed mode: render ONLY a sleek Braun reopen pill tab (zero animation cost!).
@@ -1159,11 +1188,18 @@ func (s *CompanionStage) Render(c *ui.Context, p theme.Palette, props CompanionP
 		return
 	}
 
-	s.syncRoamBodies(roster, geom)
+	// Only re-run full overlap-relaxation sync when roster, stage geometry, or body map changed.
+	if s.needsRoamSync(roster, geom) {
+		s.syncRoamBodies(roster, geom)
+		s.lastSyncGeom = geom
+		s.lastSyncRosterNo = s.rosterCacheBuildNo
+		s.lastSyncBodyCount = len(s.bodies)
+	}
 
-	// Step autonomous roaming physics ONLY when live (never in frozen FixedNow snapshot tests).
+	// Step autonomous roaming physics ONLY when live and not actively scrolling chat
+	// (never in frozen FixedNow snapshot tests, and never fighting 60/120Hz scroll frames).
 	var nextWake time.Duration
-	if !paused && props.FixedNow.IsZero() {
+	if !paused && !scrolling && props.FixedNow.IsZero() {
 		nextWake = s.stepRoamPhysics(roster, geom, now, false)
 	} else {
 		s.lastStepAt = time.Time{}
@@ -1198,20 +1234,30 @@ func (s *CompanionStage) Render(c *ui.Context, p theme.Palette, props CompanionP
 			}
 
 			// 2. Freely-roaming draggable Live2D companions across both left & right margins.
-			// Render non-dragging companions first so any dragged mascot floats above buddies.
-			renderOrder := make([]companionActor, 0, len(roster))
-			var draggingActors []companionActor
+			// Render non-dragging companions first so any dragged mascot floats above buddies
+			// (avoid slice allocations in the common non-dragging scroll path).
+			hasDragging := false
 			for _, actor := range roster {
 				if b := s.bodies[actor.Key]; b != nil && b.Dragging {
-					draggingActors = append(draggingActors, actor)
-				} else {
-					renderOrder = append(renderOrder, actor)
+					hasDragging = true
+					break
 				}
 			}
-			renderOrder = append(renderOrder, draggingActors...)
-
-			for _, actor := range renderOrder {
-				s.renderCompanionFigure(c, p, props, geom, actor, paused, now)
+			if !hasDragging {
+				for _, actor := range roster {
+					s.renderCompanionFigure(c, p, props, geom, actor, paused, scrolling, now)
+				}
+			} else {
+				for _, actor := range roster {
+					if b := s.bodies[actor.Key]; b == nil || !b.Dragging {
+						s.renderCompanionFigure(c, p, props, geom, actor, paused, scrolling, now)
+					}
+				}
+				for _, actor := range roster {
+					if b := s.bodies[actor.Key]; b != nil && b.Dragging {
+						s.renderCompanionFigure(c, p, props, geom, actor, paused, scrolling, now)
+					}
+				}
 			}
 
 			// 3. Smart floating Braun mini-card anchored right beside the selected companion.
@@ -1232,12 +1278,72 @@ func (s *CompanionStage) Render(c *ui.Context, p theme.Palette, props CompanionP
 			s.renderMicroDock(c, p, props, geom, liveWorking, liveApproval, paused)
 		})
 
-	// Schedule next roaming physics tick adaptively: 33ms only while walking or treat-chasing,
-	// otherwise sleep until the soonest WaitSec / HomeReturnSec boundary (120ms..5s) to avoid
-	// rebuilding the entire workbench tree 30x/sec while mascots are standing still.
-	if !paused && !collapsed && props.FixedNow.IsZero() && nextWake > 0 {
+	// Schedule next roaming physics tick adaptively: 50ms while walking (33ms on treat chase),
+	// otherwise sleep until the soonest WaitSec / HomeReturnSec boundary (120ms..5s), and
+	// completely defer while the user is actively scrolling the chat transcript.
+	if !paused && !scrolling && !collapsed && props.FixedNow.IsZero() && nextWake > 0 {
 		c.After(nextWake)
 	}
+}
+
+func (s *CompanionStage) resolveRosterCached(props CompanionProps, now time.Time) (roster []companionActor, liveWorking, liveApproval int) {
+	sessKey := api.ScopeKey(props.Session.AgentID, props.Session.ID)
+	hasFixed := !props.FixedNow.IsZero()
+	if props.DataVersion > 0 &&
+		s.rosterCacheValid &&
+		s.rosterCacheVer == props.DataVersion &&
+		s.rosterCacheSwarm == props.SwarmVersion &&
+		s.rosterCacheSkinVer == s.localSkinsVer &&
+		s.rosterCacheSessKey == sessKey &&
+		s.rosterCacheFixed == hasFixed {
+		return s.cachedRoster, s.cachedLiveWorking, s.cachedLiveApproval
+	}
+	roster = s.buildRoster(props, now)
+	for i := range roster {
+		a := &roster[i]
+		a.BtnKey = "l2d-companion-btn-" + a.Key
+		a.BtnLabel = "小伙伴 " + a.Name
+		a.RigKey = "l2d-stage-rig-" + a.Key
+		if a.Variant == "boss" {
+			a.DisplayName = companionShortName(a.AgentLabel, 11)
+		} else {
+			a.DisplayName = companionShortName(a.Name, 7)
+		}
+		if a.State == StateWorking {
+			liveWorking++
+		} else if a.State == StateApproval {
+			liveApproval++
+		}
+	}
+	s.rosterCacheBuildNo++
+	if props.DataVersion > 0 {
+		s.cachedRoster = roster
+		s.cachedLiveWorking = liveWorking
+		s.cachedLiveApproval = liveApproval
+		s.rosterCacheVer = props.DataVersion
+		s.rosterCacheSwarm = props.SwarmVersion
+		s.rosterCacheSkinVer = s.localSkinsVer
+		s.rosterCacheSessKey = sessKey
+		s.rosterCacheFixed = hasFixed
+		s.rosterCacheValid = true
+	}
+	return roster, liveWorking, liveApproval
+}
+
+func (s *CompanionStage) needsRoamSync(roster []companionActor, geom stageGeometry) bool {
+	if s.lastSyncGeom != geom || s.lastSyncRosterNo != s.rosterCacheBuildNo || s.lastSyncBodyCount != len(s.bodies) {
+		return true
+	}
+	if len(s.bodies) != len(roster) {
+		return true
+	}
+	for _, a := range roster {
+		b := s.bodies[a.Key]
+		if b == nil || !b.Initialized || b.Dragging {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *CompanionStage) renderDroppedTreat(c *ui.Context, p theme.Palette, tr *droppedTreat) {
@@ -1376,6 +1482,7 @@ func (s *CompanionStage) renderCompanionFigure(
 	geom stageGeometry,
 	actor companionActor,
 	paused bool,
+	scrolling bool,
 	now time.Time,
 ) {
 	body := s.bodies[actor.Key]
@@ -1385,8 +1492,16 @@ func (s *CompanionStage) renderCompanionFigure(
 	figSize, boxW, boxH := actorFigureSize(actor.Variant, geom.H)
 	allowTimer := props.FixedNow.IsZero()
 
+	btnKey := actor.BtnKey
+	if btnKey == "" {
+		btnKey = "l2d-companion-btn-" + actor.Key
+	}
+	btnLabel := actor.BtnLabel
+	if btnLabel == "" {
+		btnLabel = "小伙伴 " + actor.Name
+	}
 	btn := ui.ButtonBase(c).
-		Key("l2d-companion-btn-" + actor.Key).
+		Key(btnKey).
 		Absolute().
 		Width(boxW).
 		Column().
@@ -1394,7 +1509,7 @@ func (s *CompanionStage) renderCompanionFigure(
 		Gap(0).
 		Padding(2, 2, 3, 2).
 		Radius(16).
-		Label("小伙伴 " + actor.Name)
+		Label(btnLabel)
 
 	// 1. Handle real pointer drag-and-drop BEFORE positioning so movement has zero 1-frame lag.
 	// Note: btn.Dragged() reports ok=true whenever primary button holds this element (even if pointer moved
@@ -1481,6 +1596,13 @@ func (s *CompanionStage) renderCompanionFigure(
 		btn.Cursor(ui.CursorGrab)
 	}
 	btn.Left(body.X).Top(body.Y)
+	rigPaused := paused || scrolling
+	if rigPaused && !body.Dragging {
+		// Cache the multi-layer 3D Live2D figure + speech bubble + nameplate into a single
+		// GPU bitmap while paused or actively scrolling chat, avoiding re-transforming 15+
+		// WebP organ layers per mascot on every 60-120Hz scroll frame.
+		btn.Cache()
+	}
 
 	isSelected := s.selectedActorKey == actor.Key
 	isDragging := body.Dragging
@@ -1537,19 +1659,23 @@ func (s *CompanionStage) renderCompanionFigure(
 			})
 
 		// 2. Articulated Live2D GPU Character Rig with facing, walk gait & drag dangle pose.
+		rigKey := actor.RigKey
+		if rigKey == "" {
+			rigKey = "l2d-stage-rig-" + actor.Key
+		}
 		RenderRig(c, RigOptions{
-			Key:        "l2d-stage-rig-" + actor.Key,
+			Key:        rigKey,
 			ActorKey:   actor.Key,
 			Character:  actor.Character,
 			State:      spriteState,
 			Framing:    FramingFull,
 			Size:       figSize,
-			Paused:     paused,
+			Paused:     rigPaused,
 			ImpulseAt:  impulseAt,
-			Talking:    isPoked || isTreated || isDragging || isLanded || isSpinning,
+			Talking:    !rigPaused && (isPoked || isTreated || isDragging || isLanded || isSpinning),
 			DropShadow: true,
 			Facing:     body.Facing,
-			Moving:     body.Moving && !paused,
+			Moving:     body.Moving && !rigPaused,
 			Dragging:   body.Dragging,
 			FixedNow:   props.FixedNow,
 		})
@@ -1574,9 +1700,13 @@ func (s *CompanionStage) renderCompanionFigure(
 			MarginTop(-4).
 			Children(func() {
 				theme.StatusDot(c, ledCol, 6.5)
-				displayName := companionShortName(actor.Name, 7)
-				if actor.Variant == "boss" {
-					displayName = companionShortName(actor.AgentLabel, 11)
+				displayName := actor.DisplayName
+				if displayName == "" {
+					if actor.Variant == "boss" {
+						displayName = companionShortName(actor.AgentLabel, 11)
+					} else {
+						displayName = companionShortName(actor.Name, 7)
+					}
 				}
 				ui.Text(c, displayName).
 					FontSize(10.5).
@@ -1586,13 +1716,24 @@ func (s *CompanionStage) renderCompanionFigure(
 					SingleLine().
 					Ellipsis("…")
 
-				tagText := companionStateLabel(spriteState)
 				tagCol := ledCol
+				var dotTag string
 				if spriteState == StateIdle && actor.Variant == "boss" {
-					tagText = spec.ShortLabel
+					dotTag = "· " + spec.ShortLabel
 					tagCol = p.Muted
+				} else {
+					switch spriteState {
+					case StateWorking:
+						dotTag = "· 干活中"
+					case StateApproval:
+						dotTag = "· 待审批"
+					case StateHappy:
+						dotTag = "· 开心"
+					default:
+						dotTag = "· 待命"
+					}
 				}
-				ui.Text(c, "· "+tagText).
+				ui.Text(c, dotTag).
 					FontSize(10).
 					FontWeight(650).
 					TextColor(tagCol).
@@ -1646,12 +1787,22 @@ func (s *CompanionStage) renderMicroDock(
 ) {
 	ledCol := p.Emerald
 	statusText := "小憩中"
-	if liveApproval > 0 {
-		ledCol = p.Amber
-		statusText = fmt.Sprintf("%d 待审批", liveApproval)
-	} else if liveWorking > 0 {
-		ledCol = p.Orange
-		statusText = fmt.Sprintf("%d 干活中", liveWorking)
+	if liveApproval > 0 || liveWorking > 0 {
+		if s.dockStatusText == "" || s.dockStatusWorking != liveWorking || s.dockStatusApproval != liveApproval {
+			s.dockStatusWorking = liveWorking
+			s.dockStatusApproval = liveApproval
+			if liveApproval > 0 {
+				s.dockStatusText = fmt.Sprintf("%d 待审批", liveApproval)
+			} else {
+				s.dockStatusText = fmt.Sprintf("%d 干活中", liveWorking)
+			}
+		}
+		if liveApproval > 0 {
+			ledCol = p.Amber
+		} else {
+			ledCol = p.Orange
+		}
+		statusText = s.dockStatusText
 	}
 
 	dockBottom, dockRight := microDockAnchor(geom, 204)
@@ -1668,6 +1819,7 @@ func (s *CompanionStage) renderMicroDock(
 		Radius(99).
 		Background(p.CardBg).
 		Border(1, p.BorderStrong).
+		Cache().
 		Children(func() {
 			theme.StatusDot(c, ledCol, 6.5)
 			ui.Text(c, statusText).FontSize(10.5).FontWeight(650).TextColor(p.Ink).SingleLine()
@@ -1694,8 +1846,10 @@ func (s *CompanionStage) renderMicroDock(
 			}
 
 			pauseLbl := "暂停"
+			pauseTip := "暂停小剧场动效"
 			if paused {
 				pauseLbl = "恢复"
+				pauseTip = "恢复小剧场动效"
 			}
 			pBtn := ui.ButtonBase(c).
 				Key("l2d-dock-pause").
@@ -1705,7 +1859,7 @@ func (s *CompanionStage) renderMicroDock(
 				Center().
 				Background(p.WellBg).
 				Cursor(ui.CursorPointer).
-				Label(pauseLbl + "小剧场动效")
+				Label(pauseTip)
 			if pBtn.Hovered() {
 				pBtn.Background(p.CardHover)
 			}

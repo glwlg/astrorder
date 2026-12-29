@@ -1399,8 +1399,42 @@ func TestPluginsHubTogglePermissionGrantConfigAndOpenPage(t *testing.T) {
 	pg.plugins.search = "workspace-noosphere-avatar"
 	tt.Frame()
 	if err := tt.Click("打开页面 workspace-noosphere-avatar"); err == nil {
-		t.Fatalf("headless plugin workspace-noosphere-avatar must NOT render a dead 打开页面 button")
+		t.Fatalf("disabled plugin workspace-noosphere-avatar must NOT render 打开页面 button before enabled")
 	}
+
+	// Verify all 5 low-frequency WebView-routed plugins open via OnOpenPluginPage with canonical ?embed=1 URLs.
+	webViewOpenCases := []struct {
+		id      string
+		wantURL string
+		enable  bool
+	}{
+		{"im-bridge", "/im-bridge?embed=1", false},
+		{"workspace-collab-stage", "/studio?embed=1", false},
+		{"web-sentinel", "/web-sentinel?embed=1", false},
+		{"colab-compute", "/colab-compute?embed=1", false},
+		{"workspace-noosphere-avatar", "/noosphere/voice?embed=1", true},
+	}
+	for _, wc := range webViewOpenCases {
+		pg.plugins.search = wc.id
+		tt.Frame()
+		if wc.enable {
+			store.SetPluginEnabled(wc.id, true)
+			tt.Frame()
+		}
+		before := len(opened)
+		if err := tt.Click("打开页面 " + wc.id); err != nil {
+			t.Fatalf("click 打开页面 %s: %v", wc.id, err)
+		}
+		if len(opened) != before+1 || opened[before].pluginID != wc.id || opened[before].url != wc.wantURL {
+			t.Fatalf("Settings->Plugins 打开页面 for %q produced %+v, want plugin=%q url=%q",
+				wc.id, opened[before:], wc.id, wc.wantURL)
+		}
+		if wc.enable {
+			store.SetPluginEnabled(wc.id, false)
+			tt.Frame()
+		}
+	}
+	opened = nil
 
 	// Verify code-checkpoints inline collapsible 参数配置 (2) right inside its card!
 	pg.plugins.search = "code-checkpoints"

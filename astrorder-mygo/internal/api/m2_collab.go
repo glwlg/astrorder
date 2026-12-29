@@ -1,9 +1,15 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
+	"path/filepath"
 	"strings"
 )
 
@@ -330,11 +336,24 @@ type ShareTargetStatus struct {
 	Message         string `json:"message,omitempty"`
 }
 
+// ShareInboxNotice represents an operational notice returned by GET /api/v1/share-inbox
+// or pushed via WS share_inbox.notice (e.g. WeChat shareSender self-heal prompt).
+type ShareInboxNotice struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind,omitempty"`
+	Title     string `json:"title,omitempty"`
+	Message   string `json:"message"`
+	SourceApp string `json:"source_app,omitempty"`
+	Repaired  bool   `json:"repaired,omitempty"`
+	CreatedAt string `json:"created_at,omitempty"`
+}
+
 // ShareInboxListResponse matches GET /api/v1/share-inbox.
 type ShareInboxListResponse struct {
-	OK           bool             `json:"ok"`
-	Items        []ShareInboxItem `json:"items"`
-	PendingCount int              `json:"pending_count"`
+	OK           bool              `json:"ok"`
+	Items        []ShareInboxItem  `json:"items"`
+	PendingCount int               `json:"pending_count"`
+	Notice       *ShareInboxNotice `json:"notice,omitempty"`
 }
 
 // WeChatMPStatus summarizes wechat-mp-secret configuration via Secret Vault.
@@ -620,18 +639,105 @@ func (c *Client) GetShareInboxStatus(ctx context.Context) (ShareTargetStatus, er
 }
 
 // PromoteShareInboxAttachments accepts a shared item's files into Astrorder attachments via POST /api/v1/share-inbox/{id}/promote-attachments.
-func (c *Client) PromoteShareInboxAttachments(ctx context.Context, id string) ([]Attachment, error) {
+func (c *Client) PromoteShareInboxAttachments(ctx context.Context, id string, fileIDs ...string) ([]Attachment, error) {
+	body := map[string]any{}
+	if len(fileIDs) > 0 {
+		body["file_ids"] = fileIDs
+	}
 	var res struct {
 		OK          bool         `json:"ok"`
 		Attachments []Attachment `json:"attachments"`
 	}
-	err := c.doJSON(ctx, http.MethodPost, "/api/v1/share-inbox/"+url.PathEscape(id)+"/promote-attachments", map[string]any{}, &res)
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/share-inbox/"+url.PathEscape(id)+"/promote-attachments", body, &res)
 	return res.Attachments, err
 }
 
 // DismissShareInboxItem marks a shared item dismissed via POST /api/v1/share-inbox/{id}/dismiss.
 func (c *Client) DismissShareInboxItem(ctx context.Context, id string) error {
-	return c.doJSON(ctx, http.MethodPost, "/api/v1/share-inbox/"+url.PathEscape(id)+"/dismiss", map[string]any{}, nil)
+	return c.DismissShareInboxItemWithStatus(ctx, id, "dismissed", "")
+}
+
+// DismissShareInboxItemWithStatus marks a shared item dismissed or routed via POST /api/v1/share-inbox/{id}/dismiss.
+func (c *Client) DismissShareInboxItemWithStatus(ctx context.Context, id, status, routedTarget string) error {
+	body := map[string]any{}
+	if s := strings.TrimSpace(status); s != "" {
+		body["status"] = s
+	}
+	if rt := strings.TrimSpace(routedTarget); rt != "" {
+		body["routed_target"] = rt
+	}
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/share-inbox/"+url.PathEscape(id)+"/dismiss", body, nil)
+}
+
+// IngestShareInboxText ingests shared text/URL into POST /api/v1/share-inbox/ingest.
+func (c *Client) IngestShareInboxText(ctx context.Context, sourceApp, title, text, shareURL string) (ShareInboxItem, error) {
+	body := map[string]any{}
+	if s := strings.TrimSpace(sourceApp); s != "" {
+		body["source_app"] = s
+	}
+	if t := strings.TrimSpace(title); t != "" {
+		body["title"] = t
+	}
+	if tx := strings.TrimSpace(text); tx != "" {
+		body["text"] = tx
+	}
+	if u := strings.TrimSpace(shareURL); u != "" {
+		body["url"] = u
+	}
+	var res struct {
+		OK   bool           `json:"ok"`
+		Item ShareInboxItem `json:"item"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/share-inbox/ingest", body, &res)
+	return res.Item, err
+}
+
+// IngestShareInboxFile uploads a shared file via multipart POST /api/v1/share-inbox/ingest.
+func (c *Client) IngestShareInboxFile(ctx context.Context, sourceApp, title, fileName, mediaType string, data []byte) (ShareInboxItem, error) {
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	if s := strings.TrimSpace(sourceApp); s != "" {
+		_ = mw.WriteField("source_app", s)
+	}
+	cleanName := filepath.Base(strings.TrimSpace(fileName))
+	if cleanName == "" || cleanName == "." || cleanName == "/" {
+		cleanName = "shared-file"
+	}
+	if t := strings.TrimSpace(title); t != "" {
+		_ = mw.WriteField("title", t)
+	} else {
+		_ = mw.WriteField("title", cleanName)
+	}
+	ct := strings.TrimSpace(mediaType)
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	safeName := strings.ReplaceAll(cleanName, `"`, "_")
+	h := make(textproto.MIMEHeader)
+	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="files"; filename="%s"`, safeName))
+	h.Set("Content-Type", ct)
+	fw, err := mw.CreatePart(h)
+	if err != nil {
+		return ShareInboxItem{}, err
+	}
+	if _, err := fw.Write(data); err != nil {
+		return ShareInboxItem{}, err
+	}
+	if err := mw.Close(); err != nil {
+		return ShareInboxItem{}, err
+	}
+	raw, _, err := c.doRaw(ctx, http.MethodPost, "/api/v1/share-inbox/ingest", &buf, mw.FormDataContentType(), 28<<20)
+	if err != nil {
+		return ShareInboxItem{}, err
+	}
+	var res struct {
+		OK   bool           `json:"ok"`
+		Item ShareInboxItem `json:"item"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return ShareInboxItem{}, err
+	}
+	return res.Item, nil
 }
 
 // DeleteShareInboxItem deletes a shared item via DELETE /api/v1/share-inbox/{id}.

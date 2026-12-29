@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -844,8 +845,111 @@ func TestSidecarHeavyFileAutoPreviewAndRelease(t *testing.T) {
 	}
 }
 
-func TestSidecarTerminalLazyDesktopFallbackAndBastionRunner(t *testing.T) {
-	srv := newSidecarTestServer(t, nil)
+func TestBuildWorkspaceTerminalOptions(t *testing.T) {
+	t.Run("windows launches wsl.exe --cd for WSL Linux workspace paths", func(t *testing.T) {
+		opts := buildWorkspaceTerminalOptionsForOS("windows", "/home/luwei/workspace/glwlg/astrorder", "", resolveLocalWorkspaceDir)
+		wantCmd := []string{"wsl.exe", "--cd", "/home/luwei/workspace/glwlg/astrorder"}
+		if len(opts.Command) != len(wantCmd) {
+			t.Fatalf("Command = %v, want %v", opts.Command, wantCmd)
+		}
+		for i := range wantCmd {
+			if opts.Command[i] != wantCmd[i] {
+				t.Fatalf("Command[%d] = %q, want %q (full=%v)", i, opts.Command[i], wantCmd[i], opts.Command)
+			}
+		}
+		if opts.Dir != "" {
+			t.Fatalf("expected empty Windows Dir when launching wsl.exe --cd, got %q", opts.Dir)
+		}
+		if opts.Theme == nil || opts.DarkTheme == nil || opts.Font.Size <= 0 {
+			t.Fatalf("expected valid Braun themes and font size, got %+v", opts)
+		}
+	})
+
+	t.Run("windows adds -d distro when connectionID is wsl:<distro>", func(t *testing.T) {
+		opts := buildWorkspaceTerminalOptionsForOS("windows", "/home/luwei/workspace/glwlg/astrorder", "wsl:Ubuntu-24.04", resolveLocalWorkspaceDir)
+		wantCmd := []string{"wsl.exe", "-d", "Ubuntu-24.04", "--cd", "/home/luwei/workspace/glwlg/astrorder"}
+		if len(opts.Command) != len(wantCmd) {
+			t.Fatalf("Command = %v, want %v", opts.Command, wantCmd)
+		}
+		for i := range wantCmd {
+			if opts.Command[i] != wantCmd[i] {
+				t.Fatalf("Command[%d] = %q, want %q (full=%v)", i, opts.Command[i], wantCmd[i], opts.Command)
+			}
+		}
+		if opts.Dir != "" {
+			t.Fatalf("expected empty Dir for wsl.exe command, got %q", opts.Dir)
+		}
+	})
+
+	t.Run("windows uses Dir with default shell for local Windows directories", func(t *testing.T) {
+		for _, ws := range []string{`C:\Users\luwei\repo`, `P:\DevApp\Astrorder`, `\\server\share\proj`} {
+			opts := buildWorkspaceTerminalOptionsForOS("windows", ws, "local", resolveLocalWorkspaceDir)
+			if len(opts.Command) != 0 {
+				t.Fatalf("workspace %q: expected default shell (nil Command), got %v", ws, opts.Command)
+			}
+			if opts.Dir != ws {
+				t.Fatalf("workspace %q: Dir = %q, want %q", ws, opts.Dir, ws)
+			}
+		}
+	})
+
+	t.Run("linux and darwin launch default shell with resolved local workspace Dir", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		for _, goos := range []string{"linux", "darwin"} {
+			opts := buildWorkspaceTerminalOptionsForOS(goos, tmpDir, "", resolveLocalWorkspaceDir)
+			if len(opts.Command) != 0 {
+				t.Fatalf("%s: expected default shell (nil Command), got %v", goos, opts.Command)
+			}
+			if opts.Dir != tmpDir {
+				t.Fatalf("%s: Dir = %q, want %q", goos, opts.Dir, tmpDir)
+			}
+
+			missing := buildWorkspaceTerminalOptionsForOS(goos, filepath.Join(tmpDir, "does-not-exist"), "", resolveLocalWorkspaceDir)
+			if len(missing.Command) != 0 || missing.Dir != "" {
+				t.Fatalf("%s missing dir: expected empty Command & Dir, got cmd=%v dir=%q", goos, missing.Command, missing.Dir)
+			}
+		}
+	})
+
+	t.Run("buildWorkspaceTerminalOptions wrapper and shellCdCommand helper", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		opts := buildWorkspaceTerminalOptions(tmpDir, "")
+		if opts.Theme == nil || opts.DarkTheme == nil {
+			t.Fatal("expected non-nil light and dark Braun terminal themes")
+		}
+		if got := shellCdCommand("/ws/demo"); got != "cd /ws/demo" {
+			t.Fatalf("shellCdCommand(/ws/demo) = %q, want %q", got, "cd /ws/demo")
+		}
+		if got := shellCdCommand("/ws/my demo"); got != `cd "/ws/my demo"` {
+			t.Fatalf("shellCdCommand(/ws/my demo) = %q, want %q", got, `cd "/ws/my demo"`)
+		}
+	})
+}
+
+func TestSidecarTerminalDecoupledFromBastionAndAutoStart(t *testing.T) {
+	// Dedicated test server with active Bastion SSH sessions (including 10.20.10.189)
+	// to prove Workspace Terminal (终端) NEVER fetches, lists, or mentions Bastion SSH!
+	var bastionHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/ext/bastion-ssh/") {
+			bastionHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items": []api.BastionSessionSummary{
+					{
+						ID:       "bs-prod-189",
+						Title:    "Production Bastion",
+						Host:     "10.20.10.189",
+						Port:     22,
+						Username: "ops",
+						State:    "connected",
+					},
+				},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
 	defer srv.Close()
 
 	store := newSeededStore()
@@ -854,13 +958,41 @@ func TestSidecarTerminalLazyDesktopFallbackAndBastionRunner(t *testing.T) {
 	defer panel.Release()
 
 	// Ensure headless appReady=false never spawns a shell on startup or on 终端 tab click.
+	var localRanMu sync.Mutex
 	var localRan []string
 	panel.mu.Lock()
 	panel.termState.runLocalCmdFn = func(_ context.Context, dir, cmd string) (string, int, error) {
+		localRanMu.Lock()
 		localRan = append(localRan, dir+"|"+cmd)
+		localRanMu.Unlock()
 		return "local-out: " + cmd, 0, nil
 	}
 	panel.mu.Unlock()
+
+	assertNoBastionLeak := func(stage string, texts []string) {
+		t.Helper()
+		forbidden := []string{
+			"Bastion",
+			"bastion",
+			"前往 Bastion SSH",
+			"10.20.10.189",
+			"prod-01.internal",
+			"执行目标",
+			"本机命令",
+			"刷新会话",
+			"远程命令",
+		}
+		for _, txt := range texts {
+			for _, bad := range forbidden {
+				if strings.Contains(txt, bad) {
+					t.Fatalf("%s: Sidecar 终端 UI leaked forbidden Bastion text %q inside %q (all texts=%v)", stage, bad, txt, texts)
+				}
+			}
+		}
+		if hits := bastionHits.Load(); hits != 0 {
+			t.Fatalf("%s: Sidecar 终端 unexpectedly hit Bastion SSH API %d times", stage, hits)
+		}
+	}
 
 	tt := makePanelTester(store, panel, 960, 720)
 	tt.Frame()
@@ -873,7 +1005,7 @@ func TestSidecarTerminalLazyDesktopFallbackAndBastionRunner(t *testing.T) {
 	}
 	panel.mu.Unlock()
 
-	// Open 终端 via "+" Welcome Launcher Menu -> renders graceful Braun fallback card + loads Bastion sessions.
+	// Open 终端 via "+" Welcome Launcher Menu -> renders local-workspace-only fallback with ZERO Bastion coupling.
 	if err := tt.Click("新建面板"); err != nil {
 		t.Fatalf("click 新建面板: %v", err)
 	}
@@ -881,9 +1013,14 @@ func TestSidecarTerminalLazyDesktopFallbackAndBastionRunner(t *testing.T) {
 	if err := tt.Click("终端"); err != nil {
 		t.Fatalf("click 终端 in welcome menu: %v", err)
 	}
-	waitUntil(t, tt, store, "bastion session loaded in terminal tab", func() bool {
-		return tt.HasText("prod-01.internal") && tt.HasText("打开终端")
-	})
+	tt.Frame()
+	time.Sleep(40 * time.Millisecond)
+	tt.Frame()
+
+	if !tt.HasText("工作区终端") || !tt.HasText("打开终端") || !tt.HasText("复制 cd") {
+		t.Fatalf("expected 工作区终端 card with 打开终端 & 复制 cd; texts=%v", tt.Texts())
+	}
+	assertNoBastionLeak("initial headless terminal tab", tt.Texts())
 
 	// Still zero native PTY spawned in headless ui.NewTester (!mygo.App.IsReady()).
 	panel.mu.Lock()
@@ -901,21 +1038,9 @@ func TestSidecarTerminalLazyDesktopFallbackAndBastionRunner(t *testing.T) {
 	if !tt.HasText("离线回退") {
 		t.Fatalf("expected graceful headless status badge 离线回退; texts=%v", tt.Texts())
 	}
+	assertNoBastionLeak("after headless 打开终端", tt.Texts())
 
-	// Execute a remote Bastion SSH command through the quick runner.
-	panel.termCmdInput = "uname -a"
-	tt.Frame()
-	if err := tt.Click("执行"); err != nil {
-		t.Fatalf("click 执行 for bastion command: %v", err)
-	}
-	waitUntil(t, tt, store, "bastion command output rendered", func() bool {
-		return tt.HasText("bastion-ok: uname -a")
-	})
-
-	// Switch to 本机命令 target and execute via injected deterministic local runner.
-	if err := tt.Click("本机命令"); err != nil {
-		t.Fatalf("click 本机命令: %v", err)
-	}
+	// Execute a local workspace command directly without any Bastion/target selector.
 	panel.termCmdInput = "git status -s"
 	tt.Frame()
 	if err := tt.Click("执行"); err != nil {
@@ -924,9 +1049,26 @@ func TestSidecarTerminalLazyDesktopFallbackAndBastionRunner(t *testing.T) {
 	waitUntil(t, tt, store, "local fallback command output rendered", func() bool {
 		return tt.HasText("local-out: git status -s")
 	})
-	if len(localRan) != 1 || !strings.HasSuffix(localRan[0], "|git status -s") {
-		t.Fatalf("expected local command invoked once, got %v", localRan)
+	localRanMu.Lock()
+	ranCopy := append([]string(nil), localRan...)
+	localRanMu.Unlock()
+	if len(ranCopy) != 1 || !strings.HasSuffix(ranCopy[0], "|git status -s") {
+		t.Fatalf("expected local command invoked once, got %v", ranCopy)
 	}
+	assertNoBastionLeak("after local quick command", tt.Texts())
+
+	// Copy cd pushes toast cleanly.
+	if err := tt.Click("复制 cd"); err != nil {
+		t.Fatalf("click 复制 cd: %v", err)
+	}
+	tt.Frame()
+
+	// Clicking Sidecar top header refresh button on 终端 must NEVER query Bastion SSH.
+	if err := tt.Click("刷新"); err != nil {
+		t.Fatalf("click 刷新 on terminal tab: %v", err)
+	}
+	tt.Frame()
+	assertNoBastionLeak("after header 刷新", tt.Texts())
 
 	if outPath := os.Getenv("SIDECAR_AUDIT_TERMINAL_PNG"); outPath != "" {
 		if f, err := os.Create(outPath); err == nil {
@@ -935,7 +1077,7 @@ func TestSidecarTerminalLazyDesktopFallbackAndBastionRunner(t *testing.T) {
 		}
 	}
 
-	// Verify graceful fallback when appReady==true but libghostty-vt is missing (no panic, no hang).
+	// Verify graceful fallback when appReady==true but libghostty-vt is missing (no panic, no hang, no Bastion).
 	t.Setenv("MYGO_GHOSTTY_VT", "/nonexistent/libghostty-vt-missing.so")
 	panel.mu.Lock()
 	panel.termState.appReadyFn = func() bool { return true }
@@ -946,14 +1088,47 @@ func TestSidecarTerminalLazyDesktopFallbackAndBastionRunner(t *testing.T) {
 	if !tt.HasText("快速模式") {
 		t.Fatalf("expected 快速模式 fallback badge when libghostty-vt is missing; texts=%v", tt.Texts())
 	}
+	assertNoBastionLeak("missing libghostty-vt fallback", tt.Texts())
 
-	// Click 前往 Bastion SSH -> navigates store to RouteOps / OpsTabBastion.
-	if err := tt.Click("前往 Bastion SSH"); err != nil {
-		t.Fatalf("click 前往 Bastion SSH: %v", err)
+	// Verify auto-start triggers automatically (zero extra click!) when appReady==true and ghostty lib is present.
+	autoStarted := make(chan terminal.Options, 1)
+	panel.mu.Lock()
+	panel.termState.libChecked = false
+	panel.termState.libAvailable = false
+	panel.termState.started = false
+	panel.termState.starting = false
+	panel.termState.loadErr = ""
+	panel.termState.hasGhosttyFn = func() (string, bool) {
+		return "/fake/libghostty-vt.so", true
 	}
-	gotRoute, gotSub := store.CurrentRoute()
-	if gotRoute != state.RouteOps || gotSub != state.OpsTabBastion {
-		t.Fatalf("expected navigation to (ops, bastion), got (%q, %q)", gotRoute, gotSub)
+	panel.termState.newTerminalFn = func(opts terminal.Options) (*terminal.Terminal, error) {
+		select {
+		case autoStarted <- opts:
+		default:
+		}
+		return nil, context.Canceled // exercise error recovery without requiring real libghostty-vt binary
+	}
+	panel.mu.Unlock()
+	tt.Frame()
+
+	select {
+	case gotOpts := <-autoStarted:
+		if gotOpts.Theme == nil || gotOpts.DarkTheme == nil {
+			t.Fatalf("expected Braun light/dark themes on auto-started terminal, got %+v", gotOpts)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected native terminal to auto-start automatically when appReady && hasLocalGhosttyLib without extra click")
+	}
+
+	// Render both Light and Dark themes cleanly.
+	for _, dark := range []bool{false, true} {
+		store.SetDark(dark)
+		tt.SetDark(dark)
+		tt.Frame()
+		assertNoBastionLeak("light/dark render", tt.Texts())
+		if img := tt.Image(); img == nil || img.Bounds().Empty() {
+			t.Fatalf("empty image in Terminal tab (dark=%v)", dark)
+		}
 	}
 }
 
@@ -1400,4 +1575,164 @@ func TestSidecarNativeImageViewerPNGDecodeZoomAndLightbox(t *testing.T) {
 	if curTab != state.SidecarFiles {
 		t.Fatalf("expected SidecarFiles after 在文件树中定位, got %q", curTab)
 	}
+}
+
+func TestSidecarLineJumpInlinePreviewDBXHandoffAndSessionGuard(t *testing.T) {
+	t.Run("splitFilePathAndLine handles Unix, Windows, #L ranges and :line:col", func(t *testing.T) {
+		cases := []struct {
+			in      string
+			path    string
+			start   int
+			endLine int
+		}{
+			{"/ws/demo/src/main.go#L5-L7", "/ws/demo/src/main.go", 5, 7},
+			{"/ws/demo/src/main.go#L6", "/ws/demo/src/main.go", 6, 6},
+			{"/ws/demo/src/main.go:4:2", "/ws/demo/src/main.go", 4, 4},
+			{"C:\\ws\\demo\\main.go:10-14", "C:\\ws\\demo\\main.go", 10, 14},
+			{"/ws/demo/src/main.go", "/ws/demo/src/main.go", 0, 0},
+		}
+		for _, tc := range cases {
+			p, s, e := splitFilePathAndLine(tc.in)
+			if p != tc.path || s != tc.start || e != tc.endLine {
+				t.Fatalf("splitFilePathAndLine(%q) = (%q,%d,%d), want (%q,%d,%d)", tc.in, p, s, e, tc.path, tc.start, tc.endLine)
+			}
+		}
+	})
+
+	t.Run("OpenFile with #L5-L7 jumps editor cursor and highlights target line range", func(t *testing.T) {
+		srv := newSidecarTestServer(t, nil)
+		defer srv.Close()
+		store := newSeededStore()
+		client := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
+		panel := New(store, client)
+
+		panel.OpenFile("/ws/demo/src/main.go#L5-L7")
+		tt := makePanelTester(store, panel, 960, 720)
+		waitUntil(t, tt, store, "main.go loaded with line highlight", func() bool {
+			doc := panel.fileDocs["/ws/demo/src/main.go"]
+			return doc != nil && doc.editorState != nil && len(doc.editorState.LineBackgrounds) == 1
+		})
+
+		doc := panel.fileDocs["/ws/demo/src/main.go"]
+		curLine := doc.editorState.CursorPos().Line
+		bgs := append([]editor.LineBackground(nil), doc.editorState.LineBackgrounds...)
+
+		if curLine != 4 {
+			t.Fatalf("expected 0-based cursor line 4 for #L5-L7, got %d", curLine)
+		}
+		if len(bgs) != 1 || bgs[0].First != 4 || bgs[0].Last != 6 {
+			t.Fatalf("unexpected LineBackgrounds: %+v, want First=4 Last=6", bgs)
+		}
+
+		// Also verify cross-package QueuePendingLineJump (used by Chat -> Sidecar without mutating SelectedFilePath).
+		QueuePendingLineJump("src/main.go", 3, 5)
+		panel.OpenFile("/ws/demo/src/main.go")
+		tt.Frame()
+		tt.Frame()
+		doc = panel.fileDocs["/ws/demo/src/main.go"]
+		if doc.editorState.CursorPos().Line != 2 {
+			t.Fatalf("expected 0-based cursor line 2 after QueuePendingLineJump, got %d", doc.editorState.CursorPos().Line)
+		}
+		if len(doc.editorState.LineBackgrounds) != 1 || doc.editorState.LineBackgrounds[0].First != 2 || doc.editorState.LineBackgrounds[0].Last != 4 {
+			t.Fatalf("unexpected LineBackgrounds after QueuePendingLineJump: %+v", doc.editorState.LineBackgrounds)
+		}
+	})
+
+	t.Run("OpenInlinePreview renders Mermaid/HTML card with source toggle and OpenDBXWithSQL shows handoff banner", func(t *testing.T) {
+		srv := newSidecarTestServer(t, nil)
+		defer srv.Close()
+		store := newSeededStore()
+		client := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
+		panel := New(store, client)
+		tt := makePanelTester(store, panel, 960, 720)
+
+		panel.OpenInlinePreview("mermaid", "订单状态图", "flowchart TD\nA-->B")
+		tt.Frame()
+		tt.Frame()
+		if !tt.HasText("订单状态图") || !tt.HasText("源码") {
+			t.Fatalf("expected inline preview header and source toggle; texts=%v", tt.Texts())
+		}
+		if err := tt.Click("源码"); err != nil {
+			t.Fatalf("click 源码: %v", err)
+		}
+		tt.Frame()
+		if !tt.HasText("flowchart TD") {
+			t.Fatalf("expected inline source content after toggling 源码; texts=%v", tt.Texts())
+		}
+
+		panel.OpenDBXWithSQL("select_orders.sql", "SELECT * FROM orders LIMIT 10;")
+		tt.Frame()
+		tt.Frame()
+		if !tt.HasText("select_orders.sql") || !tt.HasText("SELECT * FROM orders LIMIT 10;") || !tt.HasText("复制 SQL") {
+			t.Fatalf("expected DBX SQL handoff banner; texts=%v", tt.Texts())
+		}
+	})
+
+	t.Run("stale async file/changes response after session switch does not overwrite new session state", func(t *testing.T) {
+		releaseOld := make(chan struct{})
+		oldReqStarted := make(chan struct{}, 1)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == "/api/v1/files/tree" {
+				if strings.Contains(r.URL.RawQuery, "ws-one") {
+					select {
+					case oldReqStarted <- struct{}{}:
+					default:
+					}
+					<-releaseOld
+					_ = json.NewEncoder(w).Encode(api.FileTree{
+						Root:  "/ws-one",
+						Items: []api.FileTreeEntry{{Name: "stale_from_sess1.go", Path: "/ws-one/stale_from_sess1.go"}},
+					})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(api.FileTree{
+					Root:  "/ws-two",
+					Items: []api.FileTreeEntry{{Name: "fresh_from_sess2.go", Path: "/ws-two/fresh_from_sess2.go"}},
+				})
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer srv.Close()
+		var releaseOnce sync.Once
+		release := func() { releaseOnce.Do(func() { close(releaseOld) }) }
+		defer release()
+
+		store := state.NewStore()
+		store.ApplyBootstrap(api.BootstrapPayload{
+			Sessions: []api.Session{
+				{ID: "s1", AgentID: "a1", Title: "S1", Workspace: "/ws-one"},
+				{ID: "s2", AgentID: "a1", Title: "S2", Workspace: "/ws-two"},
+			},
+		})
+		store.SetActiveSession("a1", "s1")
+		store.OpenSidecar(state.SidecarFiles)
+
+		panel := New(store, api.NewClientWithHTTP(srv.URL, "tok", srv.Client()))
+		tt := makePanelTester(store, panel, 900, 680)
+		tt.Frame()
+
+		select {
+		case <-oldReqStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for s1 tree fetch")
+		}
+
+		// Switch to session 2 BEFORE session 1's HTTP response arrives.
+		store.SetActiveSession("a1", "s2")
+		store.OpenSidecar(state.SidecarFiles)
+		tt.Frame()
+		waitUntil(t, tt, store, "s2 tree loaded", func() bool {
+			return tt.HasText("fresh_from_sess2.go")
+		})
+
+		// Now release stale s1 response and confirm it does NOT overwrite s2's tree!
+		release()
+		time.Sleep(80 * time.Millisecond)
+		tt.Frame()
+		if tt.HasText("stale_from_sess1.go") || !tt.HasText("fresh_from_sess2.go") {
+			t.Fatalf("stale s1 response overwrote s2 sidecar state; texts=%v", tt.Texts())
+		}
+	})
 }
