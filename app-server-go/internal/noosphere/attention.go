@@ -109,6 +109,8 @@ type selfActivity struct {
 	LastRun             int64                  `json:"last_run,omitempty"`
 	Trigger             string                 `json:"trigger,omitempty"`
 	Status              string                 `json:"status,omitempty"`
+	Sleep               *selfSleepView         `json:"sleep,omitempty"`
+	Travel              *selfTravelView        `json:"travel,omitempty"`
 	Topics              []selfTopic            `json:"topics"`
 }
 
@@ -117,20 +119,23 @@ type selfAttention struct {
 	Callbacks     []selfCallback  `json:"callbacks,omitempty"`
 	Released      []releasedTopic `json:"released,omitempty"`
 	LongReview    *reviewState    `json:"long_review,omitempty"`
+	SleepState    selfSleepState  `json:"sleep_state,omitempty"`
+	TravelState   selfTravelState `json:"travel_state,omitempty"`
 	Observed      map[string]signalState
 	Shelf         []studyRef
 	Mailbox       string
 	selfActivity
-	Binding   string
-	Day       string
-	LastTick  int64
-	Rate      float64
-	Remaining float64
-	Seen      string
-	Known     []string
-	Pending   string
-	ChangedAt int64
-	Muted     []string
+	Binding    string
+	Day        string
+	LastTick   int64
+	Rate       float64
+	Remaining  float64
+	Seen       string
+	Known      []string
+	Pending    string
+	ChangedAt  int64
+	Muted      []string
+	FailStreak int `json:"fail_streak,omitempty"`
 }
 
 func (a *selfAttention) effectiveTokenBudget() int64 {
@@ -166,6 +171,8 @@ func (a *selfAttention) hasUrgentWork(now int64) bool {
 func (a *selfAttention) view(now time.Time, scopeLost bool) *selfActivity {
 	v := a.selfActivity
 	v.NativeSessionActive = strings.TrimSpace(a.NativeSession) != ""
+	v.Sleep = a.SleepState.view()
+	v.Travel = a.TravelState.view()
 	if v.QuietUntil <= now.Unix() {
 		v.QuietUntil = 0
 	}
@@ -188,6 +195,18 @@ func (a *selfAttention) interrupt() {
 		a.Running = false
 		a.endRun("cancelled")
 		a.Status = "本轮已中止，不重试"
+	}
+	if a.SleepState.Running || a.SleepState.WantNow || a.SleepState.WantDreamNow {
+		a.SleepState.Running = false
+		a.SleepState.WantNow = false
+		a.SleepState.WantDreamNow = false
+		a.SleepState.Status = "睡眠与梦境已中止"
+	}
+	if a.TravelState.Running || a.TravelState.WantNow {
+		a.TravelState.Running = false
+		a.TravelState.WantNow = false
+		a.TravelState.CurrentDest = ""
+		a.TravelState.Status = "出门放风已中止"
 	}
 }
 
@@ -247,6 +266,7 @@ func (r *Repository) changeAttention(ctx context.Context, s *selfSession, in sel
 		a.stopStudy()
 		a.LongReview = nil
 		a.Enabled, a.Limit, a.Binding = true, in.Limit, s.modelKey
+		a.FailStreak = 0
 		if in.TokenBudget > 0 {
 			a.TokenBudget = in.TokenBudget
 		} else if a.isNativeAgent() && a.TokenBudget <= 0 {
@@ -680,8 +700,23 @@ func (h *Handler) tickSelf(ctx context.Context, now time.Time) error {
 		return err
 	}
 	a := &s.attention
-	if !a.Enabled || s.Paused || !h.isPluginEnabled(ctx) {
+	if (!a.Enabled && !a.SleepState.WantNow && !a.SleepState.WantDreamNow && !a.TravelState.WantNow) || s.Paused || !h.isPluginEnabled(ctx) {
 		return nil
+	}
+	if a.SleepState.Running {
+		// Previous process crashed mid-sleep; clear flag cleanly without auto-replaying.
+		a.SleepState.Running = false
+		a.SleepState.WantNow = false
+		a.SleepState.WantDreamNow = false
+		a.SleepState.Status = "上次睡眠整理意外中断，将在下一夜间窗口重试"
+		return r.saveSelf(ctx, &s, false)
+	}
+	if a.TravelState.Running {
+		a.TravelState.Running = false
+		a.TravelState.WantNow = false
+		a.TravelState.CurrentDest = ""
+		a.TravelState.Status = "上次放风途中中断，下次空闲时再出门"
+		return r.saveSelf(ctx, &s, false)
 	}
 	if a.Running {
 		// The previous process lost its response. Require fresh consent.
@@ -692,6 +727,30 @@ func (h *Handler) tickSelf(ctx context.Context, now time.Time) error {
 	}
 	urgent := a.isNativeAgent() && a.hasUrgentWork(now.Unix())
 	hour := now.Local().Hour()
+	today := now.Local().Format(time.DateOnly)
+	if a.SleepState.WantNow {
+		return h.runSelfSleep(ctx, &s, now, "manual")
+	}
+	if a.SleepState.WantDreamNow {
+		return h.runStandaloneDream(ctx, &s, now)
+	}
+	if a.TravelState.WantNow {
+		return h.runSelfTravel(ctx, &s, now, "manual")
+	}
+	if a.Enabled && !a.SleepState.Disabled && !urgent && a.SleepState.inWindow(hour) && a.SleepState.LastDay != today {
+		return h.runSelfSleep(ctx, &s, now, "auto")
+	}
+	// Spontaneous solo trip: every ~2.5 days during daytime idle moments, sneak out and send back a film postcard.
+	// When LastAt is unset (0), seed it lazily on first daytime tick so we never hijack immediate thinking turns.
+	if a.Enabled && !a.TravelState.Disabled && !urgent && hour >= 9 && hour <= 21 {
+		if a.TravelState.LastAt == 0 {
+			a.TravelState.LastAt = now.Unix()
+		} else if now.Unix()-a.TravelState.LastAt >= travelAutoGapSeconds {
+			if rate, rErr := h.selfRate(ctx, now); rErr == nil && rate >= 0.99 {
+				return h.runSelfTravel(ctx, &s, now, "auto")
+			}
+		}
+	}
 	if (!urgent && (hour < 8 || hour >= 23)) || now.Unix() < a.LastTick {
 		return nil
 	}
@@ -862,6 +921,24 @@ func (h *Handler) tickSelf(ctx context.Context, now time.Time) error {
 		err = turnCtx.Err()
 	}
 	if err != nil {
+		doneAt := r.now().Unix()
+		if a.isNativeAgent() && errors.Is(err, errSelfModel) {
+			a.FailStreak++
+			if idx >= 0 && idx < len(a.Topics) {
+				a.Topics[idx].Urgent = false
+				a.Topics[idx].Due = max(a.Topics[idx].Due, r.now().Add(30*time.Minute).Unix())
+			}
+			a.Remaining = max(a.Remaining, 1800)
+			if a.FailStreak < 3 {
+				a.Status = fmt.Sprintf("%s（第 %d/3 次，30 分钟后自动恢复）", err.Error(), a.FailStreak)
+				a.finishRun("failed", doneAt, a.Status, "", "")
+				return r.saveSelf(ctx, &s, false)
+			}
+			a.Enabled = false
+			a.Status = err.Error() + "（连续失败 3 次，已停用）"
+			a.finishRun("failed", doneAt, a.Status, "", "")
+			return r.saveSelf(ctx, &s, false)
+		}
 		a.Status, a.Enabled = "本轮未取得有效结果，已停用，未重试", false
 		if errors.Is(err, errSelfModel) {
 			a.Status = err.Error() + "，已停用，未重试"
@@ -872,9 +949,11 @@ func (h *Handler) tickSelf(ctx context.Context, now time.Time) error {
 		if errors.Is(err, errStudyFile) {
 			a.Status = errStudyFile.Error()
 		}
-		a.finishRun("failed", now.Unix(), a.Status, "", "")
+		a.finishRun("failed", doneAt, a.Status, "", "")
 		return r.saveSelf(ctx, &s, false)
 	}
+	a.FailStreak = 0
+	doneAt := r.now().Unix()
 	if err := r.selfEvidence(ctx, &s); err != nil {
 		return err
 	}
@@ -884,10 +963,10 @@ func (h *Handler) tickSelf(ctx context.Context, now time.Time) error {
 		}
 		a.Enabled = false
 		a.Status = "执行权限已变化，未保留结果"
-		a.finishRun("discarded", now.Unix(), a.Status, "", "")
+		a.finishRun("discarded", doneAt, a.Status, "", "")
 	} else if s.evidenceHash != a.Seen || !s.stillCurrent(s.focus) {
 		a.Status = "资料已变化，未保留过时结果"
-		a.finishRun("discarded", now.Unix(), a.Status, "", "")
+		a.finishRun("discarded", doneAt, a.Status, "", "")
 	} else if review != nil {
 		current, err := r.reviewWindow(ctx, &s)
 		if err != nil {
@@ -895,7 +974,7 @@ func (h *Handler) tickSelf(ctx context.Context, now time.Time) error {
 		}
 		if current == nil || current.Preview != review.Preview {
 			a.Status = "复盘依据已变化，未保留旧判断"
-			a.finishRun("discarded", now.Unix(), a.Status, "", "")
+			a.finishRun("discarded", doneAt, a.Status, "", "")
 		} else {
 			v := a.LongReview
 			v.Count, v.Seen, v.Answer = len(review.Cases), review.Preview, nil
@@ -904,12 +983,12 @@ func (h *Handler) tickSelf(ctx context.Context, now time.Time) error {
 				v.Answer = &answer
 				a.Status = "长期反思有了新的暂时判断"
 			}
-			a.finishRun("completed", now.Unix(), a.Status, "", "")
+			a.finishRun("completed", doneAt, a.Status, "", "")
 		}
 	} else {
 		if out.searchIssue != "" {
 			a.Status = out.searchIssue + "，未保存研究成果"
-			a.finishRun("discarded", now.Unix(), a.Status, "", "")
+			a.finishRun("discarded", doneAt, a.Status, "", "")
 			a.Topics[idx].Due = now.Add(24 * time.Hour).Unix()
 			return r.saveSelf(ctx, &s, false)
 		}
@@ -925,7 +1004,7 @@ func (h *Handler) tickSelf(ctx context.Context, now time.Time) error {
 			if idx >= 0 && idx < len(a.Topics) {
 				a.Topics[idx].Urgent = false
 			}
-			a.finishRun("completed", now.Unix(), a.Status, "", "")
+			a.finishRun("completed", doneAt, a.Status, "", "")
 			return r.saveSelf(ctx, &s, false)
 		}
 		if s.focus != nil {
@@ -938,23 +1017,23 @@ func (h *Handler) tickSelf(ctx context.Context, now time.Time) error {
 					a.Topics[idx].Deliverables = dels
 				}
 			}
-			return r.finishStudy(ctx, &s, out, idx, now)
+			return r.finishStudy(ctx, &s, out, idx, r.now())
 		}
 		keepCard, keepDraft := h.checkSelfOutputGate(ctx, &s, a.Trigger, idx, out, sameEvidence)
 		if !keepCard {
 			a.Status = "决策模型已过滤无增量卡片"
-			a.finishRun("completed", now.Unix(), a.Status, "", "")
+			a.finishRun("completed", doneAt, a.Status, "", "")
 			return r.saveSelf(ctx, &s, false)
 		}
 		if !keepDraft {
 			out.Draft = ""
 		}
-		applied := a.apply(out, idx, now.Unix())
+		applied := a.apply(out, idx, doneAt)
 		appliedID := ""
 		if applied != nil {
 			appliedID = applied.ID
 		}
-		a.finishRun("completed", now.Unix(), a.Status, "", appliedID)
+		a.finishRun("completed", doneAt, a.Status, "", appliedID)
 	}
 	return r.saveSelf(ctx, &s, false)
 }

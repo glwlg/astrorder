@@ -1210,12 +1210,12 @@ func TestWaitPreconditionDeferTimingDriftAndResetDecisionCases(t *testing.T) {
 	repo.RegisterConnector(mockConn)
 
 	mount, err := repo.UpsertToolMount(ctx, ToolMount{
-		RealmID:         "realm_work",
-		ConnectorID:     "web_sentinel",
-		ResourceID:      "rule_oa",
-		Enabled:         true,
-		ReasoningTier:   "flagship",
-		AutonomyMode:    "auto_high_confidence",
+		RealmID:           "realm_work",
+		ConnectorID:       "web_sentinel",
+		ResourceID:        "rule_oa",
+		Enabled:           true,
+		ReasoningTier:     "flagship",
+		AutonomyMode:      "auto_high_confidence",
 		AutoMinConfidence: 0.80,
 	})
 	if err != nil {
@@ -1301,12 +1301,12 @@ func TestWaitPreconditionDeferTimingDriftAndResetDecisionCases(t *testing.T) {
 	// 2. When Brain properly waited initially and later流转意见 updates -> approve, human approving is clean Agreed=true (TimingDrift=false).
 	evalMode = "approve"
 	refreshedWait, updatedOK, err := repo.RefreshPendingPreFlightPack(ctx, CreatePreFlightRequest{
-		RealmID:     "realm_work",
-		MountID:     mount.ID,
-		ConnectorID: "web_sentinel",
-		ResourceID:  "rule_oa",
-		SubtypeID:   "oa_change",
-		ItemID:      "oa_wait_1",
+		RealmID:       "realm_work",
+		MountID:       mount.ID,
+		ConnectorID:   "web_sentinel",
+		ResourceID:    "rule_oa",
+		SubtypeID:     "oa_change",
+		ItemID:        "oa_wait_1",
 		DetailRefresh: true,
 		DetailFields: map[string]string{
 			"发起人":  "包桢",
@@ -1442,5 +1442,274 @@ func TestWaitPreconditionDeferTimingDriftAndResetDecisionCases(t *testing.T) {
 		if p.ID == packDefer.ID && (p.AgreementStats == nil || p.AgreementStats.Total != 0 || p.AgreementStats.ReadyForAuto) {
 			t.Fatalf("expected pending pack AgreementStats reset to 0, got %+v", p.AgreementStats)
 		}
+	}
+}
+
+func TestFormFieldsSanitizationAutoExecGuardrailAndActForwarding(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	_, repo, h := openTestV3Repo(t, now)
+
+	conn := &mockToolConnector{
+		id: "web_sentinel",
+		info: ConnectorInfo{
+			ID:        "web_sentinel",
+			Name:      "网页哨兵",
+			Available: true,
+		},
+		execResult: ActionExecutionResult{OK: true, Detail: "已选择表单并提交"},
+	}
+	repo.RegisterConnector(conn)
+
+	mount, err := repo.UpsertToolMount(ctx, ToolMount{
+		RealmID:           "realm_work",
+		ConnectorID:       "web_sentinel",
+		ResourceID:        "rule_oa_ff",
+		ResourceName:      "OA 变更审批",
+		Enabled:           true,
+		ReasoningTier:     "flagship",
+		AutonomyMode:      "auto_high_confidence",
+		AutoMinConfidence: 0.90,
+	})
+	if err != nil {
+		t.Fatalf("UpsertToolMount: %v", err)
+	}
+	// Seed 1 historical case so subtype is seen (ReadyForAuto guardrail passes)
+	if _, err := repo.RecordDecisionCase(ctx, DecisionCase{
+		RealmID:         "realm_work",
+		MountID:         mount.ID,
+		ConnectorID:     "web_sentinel",
+		SubtypeID:       "oa_change",
+		ItemTitle:       "历史变更 #1",
+		BrainOptionID:   "approve",
+		BrainConfidence: 0.95,
+		UserOptionID:    "approve",
+		Agreed:          true,
+	}); err != nil {
+		t.Fatalf("seed case: %v", err)
+	}
+
+	formFields := []FormFieldSpec{
+		{
+			Key:      "影响范围",
+			Label:    "影响范围",
+			Kind:     "select",
+			Selector: "#field16025",
+			Options:  []string{"一级", "二级", "三级", "紧急"},
+			Required: true,
+		},
+	}
+	opts := []DecisionOptionSpec{
+		{ID: "approve", Label: "同意", Style: "primary", SupportsInput: true, DefaultInput: "同意"},
+		{ID: "reject", Label: "退回", Style: "danger"},
+	}
+
+	// 1. Flagship returns hallucinated dropdown value ("五级") -> SanitizeDraftFormValues strips it ->
+	//    required dropdown is missing -> Guardrail MUST block auto execution!
+	var nextDraftForm map[string]string
+	h.SetFlagshipEvaluator(func(_ context.Context, req FlagshipEvalRequest) (FlagshipEvalResult, error) {
+		if len(req.FormFields) != 1 || req.FormFields[0].Key != "影响范围" {
+			t.Errorf("expected FormFields passed to flagship evaluator, got %+v", req.FormFields)
+		}
+		return FlagshipEvalResult{
+			RecommendedOptionID: "approve",
+			Recommendation:      "常规内网变更，建议放行",
+			DraftInput:          "同意",
+			DraftFormValues:     nextDraftForm,
+			Confidence:          0.95,
+			ScopeRelevance:      "owned",
+			Model:               "flagship-test",
+		}, nil
+	})
+	nextDraftForm = map[string]string{"影响范围": "五级（不存在）"}
+	packBlocked, created, err := repo.CreatePreFlightPack(ctx, CreatePreFlightRequest{
+		RealmID:     "realm_work",
+		MountID:     mount.ID,
+		ConnectorID: "web_sentinel",
+		ResourceID:  "rule_oa_ff",
+		SubtypeID:   "oa_change",
+		ItemID:      "oa_ff_blocked",
+		Title:       "必填下拉缺失阻断自动执行测试",
+		Summary:     "测试必填下拉护栏",
+		FormFields:  formFields,
+		Options:     opts,
+	})
+	if err != nil || !created {
+		t.Fatalf("CreatePreFlightPack blocked: err=%v created=%v", err, created)
+	}
+	if packBlocked.Status != "pending" || packBlocked.AutoExecuted || conn.callCount() != 0 {
+		t.Fatalf("expected required missing dropdown to block auto-exec, got status=%s auto=%v calls=%d", packBlocked.Status, packBlocked.AutoExecuted, conn.callCount())
+	}
+	if len(packBlocked.DraftFormValues) != 0 {
+		t.Fatalf("expected hallucinated draft_form_values to be stripped, got %+v", packBlocked.DraftFormValues)
+	}
+
+	// 1b. When an earlier approver already filled DetailFields["影响范围"]="一级",
+	//     hydrateFormFieldsFromDetailFields populates CurrentValue so the required field is satisfied.
+	hydrated := hydrateFormFieldsFromDetailFields(formFields, map[string]string{"影响范围": "一级"})
+	if len(hydrated) != 1 || hydrated[0].CurrentValue != "一级" {
+		t.Fatalf("expected CurrentValue hydrated from DetailFields, got %+v", hydrated)
+	}
+	if hasMissingRequiredFormField(hydrated, nil) {
+		t.Fatalf("expected required dropdown already filled on page not to be flagged as missing")
+	}
+
+	// 2. Human / Agent chooses 影响范围="三级" -> fails once -> retry_only reuses FormValues and succeeds -> DecisionCase records FormValues!
+	conn.execResult = ActionExecutionResult{OK: false, Error: "网络瞬断"}
+	failedPack, ok, err := repo.ActOnTicket(ctx, packBlocked.ID, PreFlightActionRequest{
+		OptionID:   "approve",
+		UserInput:  "同意按三级影响处理",
+		FormValues: map[string]string{"影响范围": "三级"},
+	})
+	if err != nil || ok || failedPack.ExecutionStatus != "failed" || failedPack.FormValues["影响范围"] != "三级" {
+		t.Fatalf("expected first attempt failed with stored FormValues, err=%v ok=%v pack=%+v", err, ok, failedPack)
+	}
+	if conn.lastCall().FormValues["影响范围"] != "三级" || len(conn.lastCall().FormFields) != 1 {
+		t.Fatalf("expected connector call to receive FormValues and FormFields, got %+v", conn.lastCall())
+	}
+
+	conn.execResult = ActionExecutionResult{OK: true, Detail: "已选择表单并提交"}
+	retriedPack, ok, err := repo.ActOnTicket(ctx, packBlocked.ID, PreFlightActionRequest{RetryOnly: true})
+	if err != nil || !ok || retriedPack.Status != "approved" || retriedPack.ExecutionStatus != "succeeded" {
+		t.Fatalf("expected retry_only to succeed, err=%v ok=%v pack=%+v", err, ok, retriedPack)
+	}
+	if conn.lastCall().FormValues["影响范围"] != "三级" {
+		t.Fatalf("expected retry_only to reuse stored FormValues, got %+v", conn.lastCall().FormValues)
+	}
+	cases, _ := repo.ListDecisionCases(ctx, "realm_work", mount.ID, 20)
+	if len(cases) == 0 || cases[0].FormValues["影响范围"] != "三级" {
+		t.Fatalf("expected DecisionCase to persist FormValues, got %+v", cases[0])
+	}
+
+	// 3. When Flagship returns a VALID option ("二级") -> auto_high_confidence proceeds and passes FormValues to connector!
+	nextDraftForm = map[string]string{"影响范围": "二级"}
+	packAuto, _, err := repo.CreatePreFlightPack(ctx, CreatePreFlightRequest{
+		RealmID:     "realm_work",
+		MountID:     mount.ID,
+		ConnectorID: "web_sentinel",
+		ResourceID:  "rule_oa_ff",
+		SubtypeID:   "oa_change",
+		ItemID:      "oa_ff_auto",
+		Title:       "有效预选下拉自动执行测试",
+		Summary:     "测试必填下拉自动执行",
+		FormFields:  formFields,
+		Options:     opts,
+	})
+	if err != nil {
+		t.Fatalf("CreatePreFlightPack auto: %v", err)
+	}
+	if !packAuto.AutoExecuted || packAuto.Status != "resolved" || packAuto.FormValues["影响范围"] != "二级" {
+		t.Fatalf("expected valid DraftFormValues to allow auto-exec, got %+v", packAuto)
+	}
+	if conn.lastCall().FormValues["影响范围"] != "二级" {
+		t.Fatalf("expected auto-exec connector call to receive FormValues=二级, got %+v", conn.lastCall().FormValues)
+	}
+}
+
+type cancelAwareConnector struct {
+	mu          sync.Mutex
+	onExecute   func(ctx context.Context, req ActionExecutionRequest) (ActionExecutionResult, error)
+	executeCall int
+	lastReq     ActionExecutionRequest
+}
+
+func (c *cancelAwareConnector) ID() string { return "web_sentinel" }
+
+func (c *cancelAwareConnector) Info(ctx context.Context) ConnectorInfo {
+	return ConnectorInfo{ID: "web_sentinel", Name: "网页哨兵", Available: true}
+}
+
+func (c *cancelAwareConnector) ExecuteAction(ctx context.Context, req ActionExecutionRequest) (ActionExecutionResult, error) {
+	c.mu.Lock()
+	c.executeCall++
+	c.lastReq = req
+	fn := c.onExecute
+	c.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, req)
+	}
+	return ActionExecutionResult{OK: true}, nil
+}
+
+func TestActOnTicketCanceledContextPersistsWithoutSpurious404(t *testing.T) {
+	now := time.Date(2026, 12, 29, 10, 45, 0, 0, time.UTC)
+	_, repo, h := openTestV3Repo(t, now)
+	baseCtx := context.Background()
+
+	conn := &cancelAwareConnector{}
+	h.RegisterConnector(conn)
+
+	pack, created, err := repo.CreatePreFlightPack(baseCtx, CreatePreFlightRequest{
+		RealmID:     "realm_work",
+		ConnectorID: "web_sentinel",
+		ResourceID:  "rule_oa_cancel",
+		SubtypeID:   "oa_change",
+		ItemID:      "oa_cancel_1",
+		Title:       "系统（网络）变更-信创OA升级",
+		Summary:     "客户端中途超时中断回归测试",
+		FormFields: []FormFieldSpec{
+			{Key: "影响范围", Label: "影响范围", Kind: "select", Options: []string{"一级", "二级", "三级"}, CurrentValue: "三级", Required: true},
+		},
+		Options: []DecisionOptionSpec{
+			{ID: "approve", Label: "同意", Style: "primary", SupportsInput: true, DefaultInput: "同意"},
+			{ID: "reject", Label: "退回", Style: "danger"},
+		},
+	})
+	if err != nil || !created {
+		t.Fatalf("CreatePreFlightPack: err=%v created=%v", err, created)
+	}
+
+	// Case 1: Client cancels ctx while waiting on external web-sentinel execution.
+	// Previously loadAllPreFlightPacks(ctx) failed silently on the canceled ctx and returned spurious ErrNotFound (HTTP 404).
+	cancelCtx, cancel := context.WithCancel(baseCtx)
+	conn.onExecute = func(ctx context.Context, req ActionExecutionRequest) (ActionExecutionResult, error) {
+		cancel()
+		<-ctx.Done()
+		return ActionExecutionResult{OK: false, ErrorCode: "error", Error: ctx.Err().Error()}, nil
+	}
+
+	failedPack, execOK, err := repo.ActOnTicket(cancelCtx, pack.ID, PreFlightActionRequest{
+		OptionID:   "approve",
+		UserInput:  "同意",
+		FormValues: map[string]string{"影响范围": "三级"},
+	})
+	if err != nil {
+		t.Fatalf("ActOnTicket on canceled ctx must not return spurious ErrNotFound/error, got err=%v", err)
+	}
+	if execOK {
+		t.Fatalf("expected execOK=false when execution aborted by canceled ctx")
+	}
+	if failedPack.Status != "pending" || failedPack.ExecutionStatus != "failed" || failedPack.ExecutionErrorCode != "client_canceled" {
+		t.Fatalf("expected persisted client_canceled failure on pending pack, got %+v", failedPack)
+	}
+	if failedPack.ChosenOptionID != "approve" || failedPack.FormValues["影响范围"] != "三级" {
+		t.Fatalf("expected ChosenOptionID & FormValues preserved for retry_only, got %+v", failedPack)
+	}
+
+	// Case 2: Subsequent retry_only succeeds even if client disconnects immediately after external execution succeeds.
+	cancelAfterSuccessCtx, cancelAfterSuccess := context.WithCancel(baseCtx)
+	conn.onExecute = func(ctx context.Context, req ActionExecutionRequest) (ActionExecutionResult, error) {
+		cancelAfterSuccess()
+		return ActionExecutionResult{OK: true, Detail: "OA 审批已提交"}, nil
+	}
+
+	resolvedPack, execOK, err := repo.ActOnTicket(cancelAfterSuccessCtx, pack.ID, PreFlightActionRequest{RetryOnly: true})
+	if err != nil {
+		t.Fatalf("ActOnTicket retry_only must persist succeeded external action even if ctx canceled right after execution, got err=%v", err)
+	}
+	if !execOK || resolvedPack.Status != "approved" || resolvedPack.ExecutionStatus != "succeeded" {
+		t.Fatalf("expected approved + succeeded pack, got execOK=%v pack=%+v", execOK, resolvedPack)
+	}
+	conn.mu.Lock()
+	retriedFormVal := conn.lastReq.FormValues["影响范围"]
+	conn.mu.Unlock()
+	if retriedFormVal != "三级" {
+		t.Fatalf("expected retry_only to forward preserved FormValues=三级, got %q", retriedFormVal)
+	}
+
+	// Verify persisted state on disk reflects resolved status (prevents duplicate OA submission).
+	listed, err := repo.ListPreFlightPacks(baseCtx, "realm_work", "approved")
+	if err != nil || len(listed) != 1 || listed[0].ID != pack.ID {
+		t.Fatalf("expected persisted approved pack in store, err=%v listed=%+v", err, listed)
 	}
 }

@@ -293,3 +293,76 @@ func TestSelfChamberRejectUnmanagedWorkspace(t *testing.T) {
 		t.Fatal(s)
 	}
 }
+
+func TestSelfEnabledStaysFreshWhenAuthorizedMemoriesGrow(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+	h := NewHandler(Options{Store: st, DataDir: t.TempDir()})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"{\"understanding\":\"持续演进中\",\"question\":\"\"}"}}]}`)
+	}))
+	defer srv.Close()
+
+	cfg := aiprovider.Config{
+		DefaultProviderID: "local",
+		DefaultModel:      "small",
+		Providers: []aiprovider.Provider{{
+			ID:       "local",
+			Name:     "本地",
+			Protocol: "openai",
+			Enabled:  true,
+			Models:   []string{"small"},
+			BaseURL:  srv.URL + "/v1",
+		}},
+	}
+	if _, err := aiprovider.SaveConfig(ctx, st, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.repo.SaveIdentity(ctx, Identity{OwnerName: "测试本人"}); err != nil {
+		t.Fatal(err)
+	}
+	realm, err := h.repo.UpsertRealm(ctx, Realm{ID: "realm_garden", Name: "园艺生活", Isolation: "shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := selfRequest(t, h, `{"action":"initialize","revision":0,"realm_ids":["realm_garden"]}`, 200)
+	s = selfRequest(t, h, fmt.Sprintf(`{"action":"enable","revision":%d,"preview":%q,"daily_limit":6,"unmetered":true}`, s.Revision, s.Preview), 200)
+	if s.Stale || s.Activity == nil || !s.Activity.Enabled {
+		t.Fatalf("expected enabled and fresh: %+v", s)
+	}
+
+	// Daily normal usage adds a new decision memory inside the authorized realm.
+	if _, err := h.repo.Capture(ctx, CaptureRequest{
+		RealmID: realm.ID,
+		Kind:    "decision",
+		Title:   "周末整理阳台绿植",
+		Content: "新增一条日常决定",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Must stay fresh (Stale=false) and immediately reflect the new fact without requiring "重新认识".
+	s = selfRequest(t, h, "", 200)
+	if s.Stale {
+		t.Fatalf("expected enabled chamber to stay fresh when authorized memories grow, got stale=true")
+	}
+	foundNew := false
+	for _, f := range s.Facts {
+		if strings.Contains(f.Text, "周末整理阳台绿植") {
+			foundNew = true
+		}
+	}
+	if !foundNew {
+		t.Fatalf("expected new memory fact visible immediately, got %+v", s.Facts)
+	}
+
+	// Security invariant: revoking realm isolation to strict MUST still trigger Stale=true.
+	realm.Isolation = "strict"
+	if _, err := h.repo.UpsertRealm(ctx, realm); err != nil {
+		t.Fatal(err)
+	}
+	s = selfRequest(t, h, "", 200)
+	if !s.Stale {
+		t.Fatalf("expected scope revocation to mark chamber stale")
+	}
+}

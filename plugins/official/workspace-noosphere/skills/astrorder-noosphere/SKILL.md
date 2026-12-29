@@ -98,7 +98,7 @@ aoa mind loops [--realm work]
 aoa mind loops resolve --id <LOOP_ID> --action close|delegate|restore|snooze|draft_nudge
 aoa mind briefing publish --realm work --kind morning|evening|pre_meeting --title "<TITLE>" --summary "<BODY>" [--action-item "<ACT>"]
 aoa mind preflight [--realm work] [--status pending]
-aoa mind preflight resolve --id <PACK_ID> --action approve|reject|dismiss [--note "<NOTE>"]
+aoa mind preflight resolve --id <PACK_ID> (--action approve|reject|dismiss | --option-id <OPT_ID>) [--user-input "<TEXT>"] [--field "<KEY>=<VAL>"] [--form-values '{"<KEY>":"<VAL>"}'] [--note "<NOTE>"]
 aoa mind preflight reconcile --realm work --active "<ACTIVE_TITLE_1,ACTIVE_TITLE_2>"
 aoa mind assimilate [--realm work] [--since 7d] [--auto-commit]
 aoa mind mirror --prompt "<DILEMMA_OR_MESSAGE>" [--realm work] [--mode local|llm] [--save] [--allow-external-llm]

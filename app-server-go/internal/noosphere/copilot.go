@@ -4,12 +4,15 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
+
+	"astrorder.dev/app-server/internal/decision"
 )
 
 var redlineSignalPhrases = []string{
-	"先上线", "先演示", "后补安全", "跳过评审", "跳过测试", "绕过", "临时改", "直接上生产",
+	"先上线", "后补安全", "跳过评审", "跳过测试", "直接上生产",
 	"生产直连", "外网直连", "无高可用", "口头约定", "全量切换", "不做回滚", "不脱敏",
-	"明文", "硬编码", "免费试用", "先签再说", "不签合同", "拖到下月", "延期", "违约",
+	"明文密码", "明文传输", "明文存储", "硬编码", "先签再说", "不签合同",
 }
 
 var commitmentSignalPhrases = []string{
@@ -133,59 +136,58 @@ func (r *Repository) EvaluateMeetingUtterance(ctx context.Context, req MeetingCo
 		}
 	}
 
-	// 1. Redline Alert Check (<5ms lexical + principle scoring)
+	// 1. Redline Alert Check: require an explicit high-risk phrase first (never fire on
+	// routine topical bigram overlap like "数据/目录/标准"), then verify semantic relevance
+	// via System-1 decision model when configured so coding/Git/Windows principles never
+	// misfire on business or data-governance meetings.
 	matchedRiskPhrases := make([]string, 0, 3)
 	for _, rp := range redlineSignalPhrases {
 		if strings.Contains(lowerText, strings.ToLower(rp)) {
 			matchedRiskPhrases = append(matchedRiskPhrases, rp)
 		}
 	}
-	triggeredRedlines := make([]string, 0, 3)
-	tokens := tokenizeHybrid(text)
-	for _, p := range principles {
-		if !p.Active || p.Category != "redline" {
-			continue
-		}
-		pTokens := tokenizeHybrid(p.Title + " " + p.Statement)
-		sc := scoreTextHybrid(lowerText, "", pTokens)
-		if sc >= 1.6 || (len(matchedRiskPhrases) > 0 && scoreTextHybrid(p.Title+" "+p.Statement, "", tokens) >= 1.2) {
-			triggeredRedlines = append(triggeredRedlines, p.Title)
-			if len(triggeredRedlines) >= 2 {
-				break
-			}
-		}
-	}
-	if len(triggeredRedlines) == 0 && len(matchedRiskPhrases) > 0 {
-		// Attach highest-confidence redline as guard reference if explicit risk phrase spoken
+	triggeredRedlines := make([]string, 0, 2)
+	emitRedline := len(matchedRiskPhrases) > 0
+	if emitRedline {
+		activeRedlines := make([]Principle, 0, len(principles))
 		for _, p := range principles {
 			if p.Active && p.Category == "redline" {
-				triggeredRedlines = append(triggeredRedlines, p.Title)
-				break
+				activeRedlines = append(activeRedlines, p)
+			}
+		}
+		decided, matchedTitle, isReal := r.verifyMeetingRedlineWithDecision(ctx, text, speaker, matchedRiskPhrases, activeRedlines)
+		if decided {
+			if !isReal {
+				emitRedline = false
+			} else if matchedTitle != "" {
+				triggeredRedlines = append(triggeredRedlines, matchedTitle)
 			}
 		}
 	}
 
-	if len(matchedRiskPhrases) > 0 || len(triggeredRedlines) > 0 {
+	if emitRedline {
 		headline := "红线风险提示"
 		if len(triggeredRedlines) > 0 {
 			headline = "红线预警 · " + trimRunes(triggeredRedlines[0], 26)
 		}
-		detail := fmt.Sprintf("检测到高风险表述「%s」，建议当场卡死边界条件，要求书面评审或兜底回滚方案后再放行。",
-			fallbackString(strings.Join(matchedRiskPhrases, " / "), trimRunes(text, 28)))
-		whispers = append(whispers, MeetingWhisper{
-			ID:                randomID("wsp"),
-			MeetingID:         strings.TrimSpace(req.MeetingID),
-			RealmID:           realmID,
-			Seconds:           req.Seconds,
-			Speaker:           speaker,
-			Kind:              "redline_alert",
-			Severity:          "high",
-			Headline:          headline,
-			Detail:            detail,
-			MatchedEntities:   matchedNames,
-			TriggeredRedlines: triggeredRedlines,
-			CreatedAt:         nowRFC,
-		})
+		if !r.hasRecentMeetingWhisper(ctx, strings.TrimSpace(req.MeetingID), "redline_alert", headline, req.Seconds, 300) {
+			detail := fmt.Sprintf("检测到高风险表述「%s」，建议当场明确边界条件或评审/回滚方案。",
+				fallbackString(strings.Join(matchedRiskPhrases, " / "), trimRunes(text, 28)))
+			whispers = append(whispers, MeetingWhisper{
+				ID:                randomID("wsp"),
+				MeetingID:         strings.TrimSpace(req.MeetingID),
+				RealmID:           realmID,
+				Seconds:           req.Seconds,
+				Speaker:           speaker,
+				Kind:              "redline_alert",
+				Severity:          "high",
+				Headline:          headline,
+				Detail:            detail,
+				MatchedEntities:   matchedNames,
+				TriggeredRedlines: triggeredRedlines,
+				CreatedAt:         nowRFC,
+			})
+		}
 	}
 
 	// 2. Verbal Commitment Detection (1-click capture into Memory/Open Loop)
@@ -273,4 +275,104 @@ func (r *Repository) EvaluateMeetingUtterance(ctx context.Context, req MeetingCo
 		OK:       true,
 		Whispers: whispers,
 	}, nil
+}
+
+func (r *Repository) hasRecentMeetingWhisper(ctx context.Context, meetingID, kind, headline string, seconds, cooldownSec int) bool {
+	if r == nil || r.store == nil || meetingID == "" {
+		return false
+	}
+	r.mu.Lock()
+	existing := r.loadMeetingWhispersUnlocked(ctx)
+	r.mu.Unlock()
+	for _, w := range existing {
+		if w.MeetingID != meetingID || w.Kind != kind || w.Headline != headline {
+			continue
+		}
+		diff := seconds - w.Seconds
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff < cooldownSec {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Repository) verifyMeetingRedlineWithDecision(
+	ctx context.Context,
+	utterance string,
+	speaker string,
+	matchedPhrases []string,
+	activeRedlines []Principle,
+) (decided bool, matchedTitle string, isReal bool) {
+	if r == nil || r.store == nil {
+		return false, "", true
+	}
+	info := decision.ResolveEndpoint(ctx, r.store, false, false)
+	if !info.Configured || info.BlockedExternal {
+		return false, "", true
+	}
+	questions := map[string]any{
+		"is_real_redline": map[string]any{
+			"type":         "choice",
+			"instructions": "Determine whether the speaker in a live meeting is genuinely proposing, approving, or tolerating a serious operational/security/compliance violation, rather than having normal discussion, warning against a risk, or mentioning a phrase in passing.",
+			"criteria": map[string]string{
+				"real_violation": "Speaker actively proposes or accepts bypassing review/testing/security/rollback/contracts in a way that creates concrete risk.",
+				"false_positive": "Routine business/data-governance/architecture discussion, negating a risk (e.g. '绝不能明文'), asking a question, or ASR fragment without an actual violation proposal.",
+			},
+		},
+	}
+	titleByID := map[string]string{}
+	if len(activeRedlines) > 0 {
+		criteria := map[string]string{
+			"none": "None of the listed principles directly govern this spoken topic (e.g., NEVER match coding, Git, GitHub, or Windows installer principles to a business or data-governance meeting).",
+		}
+		for i, p := range activeRedlines {
+			if i >= 12 {
+				break
+			}
+			key := p.ID
+			if strings.TrimSpace(key) == "" {
+				key = fmt.Sprintf("pri_%d", i)
+			}
+			titleByID[key] = p.Title
+			criteria[key] = trimRunes(p.Title+"："+p.Statement, 120)
+		}
+		questions["matched_principle"] = map[string]any{
+			"type":         "choice",
+			"instructions": "If is_real_redline is real_violation, pick the single principle that strictly applies to the exact domain of the spoken utterance; otherwise pick 'none'.",
+			"criteria":     criteria,
+		}
+	}
+	res, err := decision.Evaluate(ctx, r.store, decision.EvalRequest{
+		Feature: "noosphere.meeting.redline",
+		State: map[string]any{
+			"speaker":         speaker,
+			"utterance":       trimRunes(utterance, 220),
+			"matched_phrases": matchedPhrases,
+		},
+		Questions:  questions,
+		CacheKey:   "mtg-redline:" + shortHash(strings.Join(matchedPhrases, "|")+"\x00"+utterance),
+		CacheTTL:   5 * time.Minute,
+		Timeout:    4 * time.Second,
+		HTTPClient: r.getHTTPClient(),
+	})
+	if err != nil {
+		return false, "", true
+	}
+	verdict, ok := res.Answers["is_real_redline"]
+	if !ok {
+		return false, "", true
+	}
+	if !strings.EqualFold(strings.TrimSpace(verdict.Choice), "real_violation") {
+		return true, "", false
+	}
+	if ans, ok := res.Answers["matched_principle"]; ok {
+		choice := strings.TrimSpace(ans.Choice)
+		if t, found := titleByID[choice]; found {
+			return true, t, true
+		}
+	}
+	return true, "", true
 }

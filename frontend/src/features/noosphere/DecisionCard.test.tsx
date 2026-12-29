@@ -490,4 +490,134 @@ describe('DecisionCard', () => {
     rerender(<DecisionCard pack={driftResolvedPack} onAct={onAct} />)
     expect(screen.getByText('时机错位（详情更新后放行）')).toBeInTheDocument()
   })
+
+  it('renders interactive form_fields dropdowns with pre-selection badge, required validation, form_values submission, and resolved receipt', () => {
+    const onAct = vi.fn()
+    const dropdownPack: NoospherePreFlightPack = {
+      ...richPendingPack,
+      id: 'pf_dropdown_1',
+      form_fields: [
+        {
+          key: '影响范围',
+          label: '影响范围',
+          kind: 'select',
+          selector: '#field16025',
+          options: ['一级', '二级', '三级', '紧急'],
+          required: true,
+        },
+        {
+          key: '变更类型',
+          label: '变更类型',
+          kind: 'select',
+          selector: '[data-fieldmark="change_type"]',
+          options: ['常规变更', '紧急变更'],
+          current_value: '常规变更',
+        },
+      ],
+      draft_form_values: {},
+    }
+
+    const { rerender } = render(<DecisionCard pack={dropdownPack} onAct={onAct} />)
+
+    // Renders both dropdowns, showing required indicator and 原页已选 badge
+    expect(screen.getByTestId('decision-card-form-fields-pf_dropdown_1')).toBeInTheDocument()
+    const impactSelect = screen.getByLabelText(/影响范围/) as HTMLSelectElement
+    const typeSelect = screen.getByLabelText(/变更类型/) as HTMLSelectElement
+    expect(impactSelect.value).toBe('')
+    expect(typeSelect.value).toBe('常规变更')
+    expect(screen.getByText('原页已选')).toBeInTheDocument()
+
+    // Clicking approve without selecting required 影响范围 is blocked with alert
+    fireEvent.click(screen.getByRole('button', { name: /同意并放行/ }))
+    expect(onAct).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert')).toHaveTextContent('执行「同意并放行」前请先选择必填项「影响范围」')
+    expect(impactSelect).toHaveAttribute('aria-invalid', 'true')
+
+    // Reject / ignore options are NOT blocked by missing required dropdown
+    fireEvent.click(screen.getByRole('button', { name: /暂忽略/ }))
+    expect(onAct).toHaveBeenCalledWith(dropdownPack, {
+      option_id: 'ignore',
+      user_input: undefined,
+      user_reason: undefined,
+    })
+    onAct.mockClear()
+
+    // Choosing 三级 clears error and submits form_values alongside option_id + user_input
+    fireEvent.change(impactSelect, { target: { value: '三级' } })
+    expect(impactSelect).not.toHaveAttribute('aria-invalid', 'true')
+    fireEvent.click(screen.getByRole('button', { name: /同意并放行/ }))
+    expect(onAct).toHaveBeenCalledWith(dropdownPack, {
+      option_id: 'approve',
+      user_input: '同意按窗口期执行并做好回滚观察',
+      form_values: {
+        影响范围: '三级',
+        变更类型: '常规变更',
+      },
+      user_reason: undefined,
+    })
+
+    // Pack with AI draft_form_values shows 识海预选 badge and preselects option
+    rerender(
+      <DecisionCard
+        pack={{
+          ...dropdownPack,
+          id: 'pf_dropdown_ai',
+          draft_form_values: { 影响范围: '二级' },
+        }}
+        onAct={onAct}
+      />,
+    )
+    expect(screen.getByText('识海预选')).toBeInTheDocument()
+    expect((screen.getByLabelText(/影响范围/) as HTMLSelectElement).value).toBe('二级')
+
+    // Resolved pack displays 已选表单 in receipt
+    rerender(
+      <DecisionCard
+        pack={{
+          ...dropdownPack,
+          id: 'pf_dropdown_resolved',
+          status: 'resolved',
+          chosen_option_id: 'approve',
+          chosen_option_label: '同意并放行',
+          form_values: { 影响范围: '三级', 变更类型: '常规变更' },
+          resolved_at: '2026-12-25T10:15:00Z',
+        }}
+        onAct={onAct}
+      />,
+    )
+    const receipt = screen.getByTestId('decision-card-receipt-pf_dropdown_resolved')
+    expect(receipt).toHaveTextContent('已选表单：影响范围：三级 · 变更类型：常规变更')
+  })
+
+  it('hydrates required dropdown from detail_fields when earlier approver already selected a value', () => {
+    const onAct = vi.fn()
+    const alreadyFilledPack: NoospherePreFlightPack = {
+      ...richPendingPack,
+      id: 'pf_dropdown_detail_hydrated',
+      detail_fields: {
+        ...richPendingPack.detail_fields,
+        影响范围: '一级',
+      },
+      form_fields: [
+        {
+          key: '影响范围',
+          label: '影响范围',
+          kind: 'select',
+          selector: '#weaSelect_4',
+          options: ['一级', '二级', '三级', '紧急'],
+          required: true,
+        },
+      ],
+      draft_form_values: {},
+    }
+
+    render(<DecisionCard pack={alreadyFilledPack} onAct={onAct} />)
+    const impactSelect = screen.getByLabelText(/影响范围/) as HTMLSelectElement
+    expect(impactSelect.value).toBe('一级')
+    expect(screen.getByText('原页已选')).toBeInTheDocument()
+
+    // Approving succeeds in 1 click without forcing the reviewer to re-select
+    fireEvent.click(screen.getByRole('button', { name: /同意并放行/ }))
+    expect(onAct).toHaveBeenCalledTimes(1)
+  })
 })

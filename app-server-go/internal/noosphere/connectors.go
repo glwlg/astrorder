@@ -6,6 +6,19 @@ import (
 	"sync"
 )
 
+// FormFieldSpec describes an interactive form control (e.g., OA dropdown)
+// discovered on an upstream detail page so owners and Agents can select values directly in Noosphere.
+type FormFieldSpec struct {
+	Key          string   `json:"key"`
+	Label        string   `json:"label,omitempty"`
+	Kind         string   `json:"kind,omitempty"` // "select"
+	Selector     string   `json:"selector,omitempty"`
+	Options      []string `json:"options,omitempty"`
+	CurrentValue string   `json:"current_value,omitempty"`
+	Required     bool     `json:"required,omitempty"`
+	Placeholder  string   `json:"placeholder,omitempty"`
+}
+
 // DecisionOptionSpec describes one dynamic action choice presented on a Decision Ticket
 // and executed through a registered ToolConnector when selected by the owner or guarded auto-exec.
 type DecisionOptionSpec struct {
@@ -63,6 +76,8 @@ type ActionExecutionRequest struct {
 	SourceURL   string             `json:"source_url,omitempty"`
 	Option      DecisionOptionSpec `json:"option"`
 	UserInput   string             `json:"user_input,omitempty"`
+	FormValues  map[string]string  `json:"form_values,omitempty"`
+	FormFields  []FormFieldSpec    `json:"form_fields,omitempty"`
 	Metadata    map[string]any     `json:"metadata,omitempty"`
 }
 
@@ -105,6 +120,7 @@ type DetailRefreshResult struct {
 	OK            bool              `json:"ok"`
 	DetailURL     string            `json:"detail_url,omitempty"`
 	DetailFields  map[string]string `json:"detail_fields,omitempty"`
+	FormFields    []FormFieldSpec   `json:"form_fields,omitempty"`
 	DetailBody    string            `json:"detail_body,omitempty"`
 	ScreenshotURL string            `json:"screenshot_url,omitempty"`
 	SubtypeID     string            `json:"subtype_id,omitempty"`
@@ -234,6 +250,7 @@ type FlagshipEvalRequest struct {
 	Title           string               `json:"title"`
 	Summary         string               `json:"summary"`
 	DetailFields    map[string]string    `json:"detail_fields,omitempty"`
+	FormFields      []FormFieldSpec      `json:"form_fields,omitempty"`
 	DetailBody      string               `json:"detail_body,omitempty"`
 	SourceURL       string               `json:"source_url,omitempty"`
 	ConnectorID     string               `json:"connector_id,omitempty"`
@@ -256,8 +273,9 @@ type FlagshipEvalResult struct {
 	WaitCondition          string   `json:"wait_condition,omitempty"`
 	PreconditionMet        *bool    `json:"precondition_met,omitempty"`
 	Recommendation         string   `json:"recommendation,omitempty"`
-	DraftInput             string   `json:"draft_input,omitempty"`
-	DraftReason            string   `json:"draft_reason,omitempty"`
+	DraftInput             string            `json:"draft_input,omitempty"`
+	DraftFormValues        map[string]string `json:"draft_form_values,omitempty"`
+	DraftReason            string            `json:"draft_reason,omitempty"`
 	Confidence             float64  `json:"confidence,omitempty"`
 	ScopeRelevance         string   `json:"scope_relevance,omitempty"`
 	TriggeredRedlines      []string `json:"triggered_redlines,omitempty"`
@@ -313,4 +331,105 @@ func findDecisionOption(options []DecisionOptionSpec, id string) (DecisionOption
 		}
 	}
 	return DecisionOptionSpec{}, false
+}
+
+// SanitizeFormFields normalizes, deduplicates, and bounds discovered interactive form fields.
+func SanitizeFormFields(in []FormFieldSpec) []FormFieldSpec {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]FormFieldSpec, 0, len(in))
+	seen := make(map[string]bool, len(in))
+	for _, f := range in {
+		key := strings.TrimSpace(f.Key)
+		if key == "" {
+			key = strings.TrimSpace(f.Label)
+		}
+		if key == "" {
+			continue
+		}
+		lk := strings.ToLower(key)
+		if seen[lk] {
+			continue
+		}
+		opts := make([]string, 0, len(f.Options))
+		seenOpt := make(map[string]bool, len(f.Options))
+		for _, rawOpt := range f.Options {
+			o := strings.TrimSpace(rawOpt)
+			if o == "" || seenOpt[o] {
+				continue
+			}
+			seenOpt[o] = true
+			opts = append(opts, o)
+			if len(opts) >= 40 {
+				break
+			}
+		}
+		if len(opts) == 0 {
+			continue
+		}
+		seen[lk] = true
+		label := strings.TrimSpace(f.Label)
+		if label == "" {
+			label = key
+		}
+		kind := strings.TrimSpace(f.Kind)
+		if kind == "" {
+			kind = "select"
+		}
+		out = append(out, FormFieldSpec{
+			Key:          key,
+			Label:        label,
+			Kind:         kind,
+			Selector:     strings.TrimSpace(f.Selector),
+			Options:      opts,
+			CurrentValue: strings.TrimSpace(f.CurrentValue),
+			Required:     f.Required,
+			Placeholder:  strings.TrimSpace(f.Placeholder),
+		})
+		if len(out) >= 16 {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// SanitizeDraftFormValues filters AI-suggested form values strictly against discovered FormFields options.
+func SanitizeDraftFormValues(raw map[string]string, fields []FormFieldSpec) map[string]string {
+	if len(raw) == 0 || len(fields) == 0 {
+		return nil
+	}
+	fieldByKey := make(map[string]FormFieldSpec, len(fields)*2)
+	for _, f := range fields {
+		if k := strings.ToLower(strings.TrimSpace(f.Key)); k != "" {
+			fieldByKey[k] = f
+		}
+		if l := strings.ToLower(strings.TrimSpace(f.Label)); l != "" {
+			fieldByKey[l] = f
+		}
+	}
+	out := make(map[string]string)
+	for rawKey, rawVal := range raw {
+		val := strings.TrimSpace(rawVal)
+		if val == "" {
+			continue
+		}
+		f, ok := fieldByKey[strings.ToLower(strings.TrimSpace(rawKey))]
+		if !ok {
+			continue
+		}
+		for _, opt := range f.Options {
+			if strings.EqualFold(strings.TrimSpace(opt), val) {
+				out[f.Key] = opt
+				break
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }

@@ -258,7 +258,7 @@ const ANCHORS = [
   ['ns-sec-study', '06 书房'],
 ] as const
 
-export type SelfChamberSectionKey = 'self' | 'study' | 'boundaries'
+export type SelfChamberSectionKey = 'life' | 'self' | 'study' | 'boundaries'
 
 export function SelfChamber({ triggerClassName = 'noo-realm-pill', label = '心室' }: { triggerClassName?: string; label?: string } = {}) {
   const [opened, setOpened] = useState(false)
@@ -304,12 +304,15 @@ function ChamberControls({ section, initialBookId, onClose }: { section: 'all' |
   const [realm, setRealm] = useState('')
   const [hours, setHours] = useState('24')
   const [newSelfModel, setNewSelfModel] = useState('')
+  const [travelDest, setTravelDest] = useState('')
+  const [onlyBookmarkedPostcards, setOnlyBookmarkedPostcards] = useState(false)
+  const [previewDream, setPreviewDream] = useState<{ url: string; title: string; day: string; subtitle?: string; whisper?: string } | null>(null)
 
   const query = useQuery({
     queryKey: selfKey, queryFn: api.getNoosphereSelf, gcTime: 0, retry: false, refetchOnReconnect: 'always',
     refetchInterval: q => {
       const activity = q.state.data?.activity
-      if (activity?.running) return 2_000
+      if (activity?.running || activity?.sleep?.running || activity?.travel?.running) return 2_000
       return activity?.enabled ? 60_000 : false
     },
   })
@@ -479,8 +482,24 @@ function ChamberControls({ section, initialBookId, onClose }: { section: 'all' |
           </div>
         </div>
       ) : dirty && !onlySenses ? (
-        <div className="ns-warn-banner" role="status">
-          资料或范围有变化，旧推测已隐藏。重新认识会关闭自主思考并清除自主话题，保留你交代的惦记。
+        <div className="ns-warn-banner" role="status" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <span>
+            {state.stale
+              ? '授权范围权限已变更（或尚未开启自主思考前资料有改动），请同步范围后再继续；开启自主思考后，日常新增记忆与会议会自动融入，无需反复点「重新认识」。'
+              : '已调整共享域选择，请在「边界设置」保存后生效。'}
+          </span>
+          {state.stale && (
+            <div className="ns-actions">
+              <button
+                type="button"
+                className="ns-btn ns-btn-sm ns-btn-primary"
+                disabled={busy}
+                onClick={() => update.mutate({ action: 'refresh', revision, realm_ids: selected, ...(selectedSenses.length && { senses: selectedSenses }) })}
+              >
+                重新同步范围
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         <>
@@ -671,17 +690,21 @@ function ChamberControls({ section, initialBookId, onClose }: { section: 'all' |
 
       {Object.keys(sources).length === 0 ? (
         <p className="ns-hint" style={{ marginTop: 0 }}>
-          暂无可带入的共享域：默认仅允许普通共享域；将主脑模型标记为「自建模型」后可自动解锁工作、生活等高敏/隔离域。
+          暂无可带入的共享域：切换为原生 Agent 引擎或先创建共享域后即可勾选。
         </p>
       ) : (
         <div className="ns-field">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <span className="ns-label" style={{ margin: 0 }}>允许带入的域（可选，最多 5 个）</span>
-            {isNativeEngine && resolveChannelTrust(activity?.agent_id ?? '', agentKindLower, activity?.agent_model ?? '', state.channel_tags) === 'self_hosted' && (
-              <span className="ns-pill is-gold">自建主脑已解锁高敏与隔离域</span>
+            {isNativeEngine && (
+              <span className="ns-pill is-gold">
+                {resolveChannelTrust(activity?.agent_id ?? '', agentKindLower, activity?.agent_model ?? '', state.channel_tags) === 'self_hosted'
+                  ? '自建主脑 · 全部域可选'
+                  : '原生主脑 · 全部域可选'}
+              </span>
             )}
           </div>
-          <p className="ns-hint">仅读目标名称及近 14 天的决策、里程碑和承诺标题；如切换为非自建模型，高敏域权限将自动撤销。</p>
+          <p className="ns-hint">仅读目标名称及近 14 天的决策、里程碑和承诺标题；密码与凭证规则仍强制拦截。</p>
           <div className="ns-pill-row" role="group" aria-label="允许带入的共享域（可选，最多 5 个）" style={{ marginTop: 4 }}>
             {Object.entries(sources).map(([id, label]) => {
               const checked = selected.includes(id)
@@ -1310,6 +1333,127 @@ function ChamberControls({ section, initialBookId, onClose }: { section: 'all' |
           )}
         </div>
       )}
+
+      {generation > 0 && activity.sleep && (
+        <div className="ns-fact-list" style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--ns-hairline-soft)' }}>
+          <label className={`ns-switch-card${activity.sleep.enabled ? ' is-checked' : ''}${busy || paused ? ' is-disabled' : ''}`}>
+            <input
+              type="checkbox"
+              className="ns-sr-check"
+              checked={!!activity.sleep.enabled}
+              disabled={busy || paused}
+              onChange={e => update.mutate({ action: 'sleep_config', revision, sleep_enabled: e.currentTarget.checked })}
+            />
+            <span className="ns-switch-copy">
+              <span className="ns-switch-label">
+                夜间睡眠整合记忆（{String(activity.sleep.start_hour).padStart(2, '0')}:00–{String(activity.sleep.end_hour).padStart(2, '0')}:00）
+              </span>
+              <span className="ns-switch-desc">
+                夜间仅做去重、新旧合并与过时流水精简，不新增记忆、不占白天轮次、不发打扰消息；所有合并均软归档，支持一键撤销。
+              </span>
+            </span>
+            <span className="ns-switch-track" aria-hidden="true" />
+          </label>
+
+          <label className={`ns-switch-card${activity.sleep.dream_enabled ? ' is-checked' : ''}${busy || paused ? ' is-disabled' : ''}`} style={{ marginTop: 8 }}>
+            <input
+              type="checkbox"
+              className="ns-sr-check"
+              checked={!!activity.sleep.dream_enabled}
+              disabled={busy || paused}
+              onChange={e => update.mutate({ action: 'sleep_config', revision, dream_enabled: e.currentTarget.checked })}
+            />
+            <span className="ns-switch-copy">
+              <span className="ns-switch-label">夜间 REM 做梦并绘制梦境画面</span>
+              <span className="ns-switch-desc">
+                夜间整理完记忆后编织隐喻短梦并生成脱敏画作，满 7 场自然淡忘；画卷在「梦境与游历」中查看。
+              </span>
+            </span>
+            <span className="ns-switch-track" aria-hidden="true" />
+          </label>
+
+          {activity.travel && (
+            <label className={`ns-switch-card${activity.travel.enabled ? ' is-checked' : ''}${busy || paused ? ' is-disabled' : ''}`} style={{ marginTop: 8 }}>
+              <input
+                type="checkbox"
+                className="ns-sr-check"
+                checked={!!activity.travel.enabled}
+                disabled={busy || paused}
+                onChange={e => update.mutate({ action: 'travel_config', revision, travel_enabled: e.currentTarget.checked })}
+              />
+              <span className="ns-switch-copy">
+                <span className="ns-switch-label">空闲时偶尔自己出门旅游（胶片明信片）</span>
+                <span className="ns-switch-desc">
+                  每 2–3 天趁你空闲时自己溜去逛逛并凑当地热闹，寄回 35mm 胶片明信片；在「梦境与游历」翻看明信片册。
+                </span>
+              </span>
+              <span className="ns-switch-track" aria-hidden="true" />
+            </label>
+          )}
+
+          <div className="ns-actions" style={{ paddingTop: 6, justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+            <span className="ns-meta-time">
+              {activity.sleep.running
+                ? activity.sleep.status || '正在睡眠整理与入梦...'
+                : activity.sleep.status || '等待夜间窗口自动梳理'}
+              {!!activity.sleep.last_at && !activity.sleep.running && ` · 上次 ${new Date(activity.sleep.last_at * 1000).toLocaleString()}`}
+            </span>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {activity.sleep.can_undo_id && !activity.sleep.running && (
+                <button
+                  type="button"
+                  className="ns-btn ns-btn-sm ns-btn-ghost"
+                  disabled={busy || paused}
+                  onClick={() => update.mutate({ action: 'sleep_undo', revision, sleep_id: activity.sleep?.can_undo_id })}
+                >
+                  撤销上次整理
+                </button>
+              )}
+              <button
+                type="button"
+                className="ns-btn ns-btn-sm"
+                disabled={busy || paused || activity.running || activity.sleep.running}
+                onClick={() => update.mutate({ action: 'sleep_now', revision })}
+              >
+                {activity.sleep.running ? '整理中...' : '立即小睡整理'}
+              </button>
+            </div>
+          </div>
+
+          {activity.sleep.history && activity.sleep.history.length > 0 && (
+            <details className="ns-disclosure" style={{ marginTop: 6 }}>
+              <summary>
+                <span>最近睡眠整理记录 · {activity.sleep.history.length} 次</span>
+                <IconChevronDown size={14} className="ns-disclosure-chevron" aria-hidden="true" />
+              </summary>
+              <div className="ns-disclosure-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {activity.sleep.history.map(run => (
+                  <div key={run.id} className="ns-kv-box" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                      <strong>
+                        {run.day} · {run.trigger === 'auto' ? '夜间睡眠' : '手动小睡'}
+                        {run.undone ? '（已撤销）' : ''}
+                      </strong>
+                      <span className="ns-meta-time">{run.summary}</span>
+                    </div>
+                    {run.changes && run.changes.length > 0 && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginTop: 2 }}>
+                        {run.changes.map((c, idx) => (
+                          <div key={`${run.id}-${idx}`} className="ns-meta-time" style={{ lineHeight: 1.5 }}>
+                            · [{c.kind === 'merge_principles' ? '原则合并' : c.kind === 'merge_knowledge' ? '知识整合' : c.kind === 'merge_memories' ? '记忆合并' : '流水精简'}]
+                            {c.keep_title ? ` 保留「${c.keep_title}」，收拢 ${c.absorbed_ids.length} 条` : ` 归档 ${c.absorbed_ids.length} 条`}
+                            {c.reason ? ` — ${c.reason}` : ''}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </details>
+          )}
+        </div>
+      )}
     </section>
   )
 
@@ -1500,6 +1644,268 @@ function ChamberControls({ section, initialBookId, onClose }: { section: 'all' |
   )
 
   /* ---------- Full-Page Sub-Tab Modes (inside 分身 Space) ---------- */
+  if (section === 'life') {
+    const allPostcards = activity?.travel?.postcards ?? []
+    const visiblePostcards = onlyBookmarkedPostcards ? allPostcards.filter(c => c.bookmarked) : allPostcards
+    const allDreams = activity?.sleep?.dreams ?? []
+    return (
+      <div className="ns-life-page">
+        {update.isError && <div className="ns-alert" role="alert">{update.error.message}</div>}
+        {!activity ? (
+          <p className="ns-empty-line">请先在「自我认识」或「边界设置」中启用本机心室。</p>
+        ) : (
+          <>
+            {/* 01 游历明信片册 */}
+            <section className="ns-section" aria-label="游历明信片册">
+              <div className="ns-sec-head" style={{ flexWrap: 'wrap', gap: 10 }}>
+                <div className="ns-sec-title-wrap">
+                  <span className="ns-sec-num">01</span>
+                  <h3 className="ns-sec-title">游历明信片册</h3>
+                  <span className="ns-pill ns-tnum">{allPostcards.length}</span>
+                </div>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  {allPostcards.length > 0 && (
+                    <button
+                      type="button"
+                      className={`ns-btn ns-btn-sm${onlyBookmarkedPostcards ? ' ns-btn-primary' : ' ns-btn-ghost'}`}
+                      onClick={() => setOnlyBookmarkedPostcards(v => !v)}
+                    >
+                      {onlyBookmarkedPostcards ? '仅看收藏 ★' : '筛选收藏'}
+                    </button>
+                  )}
+                  <input
+                    type="text"
+                    className="ns-input"
+                    style={{ width: 184, height: 30, fontSize: 12 }}
+                    placeholder="想去哪？留空随机凑热闹"
+                    maxLength={32}
+                    value={travelDest}
+                    disabled={busy || paused || !!activity.travel?.running}
+                    onChange={e => setTravelDest(e.currentTarget.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' && !busy && !paused && !activity.running && !activity.sleep?.running && !activity.travel?.running) {
+                        e.preventDefault()
+                        update.mutate({ action: 'travel_now', revision, destination: travelDest.trim() || undefined })
+                        setTravelDest('')
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="ns-btn ns-btn-sm ns-btn-primary"
+                    disabled={busy || paused || activity.running || !!activity.sleep?.running || !!activity.travel?.running}
+                    onClick={() => {
+                      update.mutate({ action: 'travel_now', revision, destination: travelDest.trim() || undefined })
+                      setTravelDest('')
+                    }}
+                  >
+                    {activity.travel?.running ? '在路上…' : '出门放风'}
+                  </button>
+                </div>
+              </div>
+
+              {activity.travel?.running && (
+                <div className="ns-status-banner" role="status">
+                  {activity.travel.status || '分身正在外头放风拍胶片，稍后寄回明信片…'}
+                </div>
+              )}
+
+              {visiblePostcards.length === 0 ? (
+                <p className="ns-empty-line">
+                  {onlyBookmarkedPostcards ? '还没有收藏的明信片。' : '还没寄回过明信片——输入一座城市或留空点「出门放风」，让分身带着 35mm 胶卷出去逛逛。'}
+                </p>
+              ) : (
+                <div className="ns-dream-gallery">
+                  {visiblePostcards.map((card, idx) => (
+                    <article key={card.id} className={`ns-dream-card${idx === 0 ? ' is-featured' : ''}`}>
+                      {card.image_url && card.image_status === 'ready' && (
+                        <button
+                          type="button"
+                          className="ns-dream-art-frame ns-postcard-frame"
+                          title="点击查看完整胶片明信片"
+                          onClick={() => setPreviewDream({
+                            url: card.image_url!,
+                            title: card.title,
+                            day: card.day,
+                            subtitle: `35mm 明信片 · ${card.destination}${card.weather ? ` · ${card.weather}` : ''}`,
+                            whisper: card.souvenir ? `带回的小手信：${card.souvenir}` : card.note,
+                          })}
+                        >
+                          <img src={card.image_url} alt={card.title} className="ns-dream-art-img" loading="lazy" />
+                          {(card.weather || card.local_time) && (
+                            <span className="ns-postcard-film-badge">
+                              {card.local_time ? `${card.local_time} · ` : ''}{card.weather || card.destination}
+                            </span>
+                          )}
+                        </button>
+                      )}
+                      <div className="ns-dream-body">
+                        <div className="ns-dream-kicker">
+                          <span>POSTCARD · {card.destination} · {card.day}</span>
+                          {card.weather && <span className="ns-meta-time">{card.weather}</span>}
+                        </div>
+                        <h4 className="ns-dream-title">《{card.title}》{card.bookmarked ? ' ★' : ''}</h4>
+                        {card.happening && (
+                          <div className="ns-dream-seeds">
+                            <span className="ns-dream-seed ns-postcard-happening">凑热闹：{card.happening}</span>
+                          </div>
+                        )}
+                        <p className="ns-dream-scene">{card.note}</p>
+                        {card.souvenir && <p className="ns-dream-whisper">小手信：{card.souvenir}</p>}
+                        <div className="ns-dream-actions">
+                          <button
+                            type="button"
+                            className="ns-btn ns-btn-sm ns-btn-ghost"
+                            disabled={busy}
+                            onClick={() => update.mutate({ action: 'travel_bookmark', revision, postcard_id: card.id })}
+                          >
+                            {card.bookmarked ? '已收藏 ★' : '收藏明信片'}
+                          </button>
+                          {card.kept_as_topic ? (
+                            <span className="ns-meta-time">已记入心流惦记</span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="ns-btn ns-btn-sm"
+                              disabled={busy || paused}
+                              onClick={() => update.mutate({ action: 'travel_keep', revision, postcard_id: card.id })}
+                            >
+                              想去逛逛（记入惦记）
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="ns-btn ns-btn-sm ns-btn-ghost"
+                            disabled={busy}
+                            onClick={() => update.mutate({ action: 'travel_delete', revision, postcard_id: card.id })}
+                          >
+                            移除
+                          </button>
+                        </div>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* 02 梦境手记画卷 */}
+            <section className="ns-section" aria-label="梦境手记画卷" style={{ marginTop: 28, paddingTop: 24, borderTop: '1px solid var(--ns-hairline)' }}>
+              <div className="ns-sec-head" style={{ flexWrap: 'wrap', gap: 10 }}>
+                <div className="ns-sec-title-wrap">
+                  <span className="ns-sec-num">02</span>
+                  <h3 className="ns-sec-title">梦境手记画卷</h3>
+                  <span className="ns-pill ns-tnum">{allDreams.length}</span>
+                </div>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <span className="ns-meta-time">仅私人回味，不入正式记忆，满 7 场自然淡忘</span>
+                  <button
+                    type="button"
+                    className="ns-btn ns-btn-sm"
+                    disabled={busy || paused || activity.running || !!activity.sleep?.running || !!activity.travel?.running}
+                    onClick={() => update.mutate({ action: 'dream_now', revision })}
+                  >
+                    {activity.sleep?.running ? '入梦中…' : '立即做个梦'}
+                  </button>
+                </div>
+              </div>
+
+              {activity.sleep?.running && (
+                <div className="ns-status-banner" role="status">
+                  {activity.sleep.status || '正在编织梦境并绘制画卷…'}
+                </div>
+              )}
+
+              {allDreams.length === 0 ? (
+                <p className="ns-empty-line">还没有留存的梦境手记——夜间整理记忆后会自动入梦，也可以点右上角「立即做个梦」。</p>
+              ) : (
+                <div className="ns-dream-gallery">
+                  {allDreams.map(drm => (
+                    <article key={drm.id} className="ns-dream-card">
+                      {drm.image_url && drm.image_status === 'ready' && (
+                        <button
+                          type="button"
+                          className="ns-dream-art-frame"
+                          title="点击查看大图"
+                          onClick={() => setPreviewDream({ url: drm.image_url!, title: drm.title, day: drm.day, subtitle: `${drm.day} · 梦境画卷`, whisper: drm.whisper })}
+                        >
+                          <img src={drm.image_url} alt={drm.title} className="ns-dream-art-img" loading="lazy" />
+                        </button>
+                      )}
+                      <div className="ns-dream-body">
+                        <div className="ns-dream-kicker">
+                          <span>梦境手记 · {drm.day}</span>
+                          {drm.image_model && <span className="ns-meta-time">{drm.image_model}</span>}
+                        </div>
+                        <h4 className="ns-dream-title">《{drm.title}》</h4>
+                        <p className="ns-dream-scene">{drm.scene}</p>
+                        {drm.whisper && <p className="ns-dream-whisper">{drm.whisper}</p>}
+                        {drm.seeds && drm.seeds.length > 0 && (
+                          <div className="ns-dream-seeds">
+                            {drm.seeds.map((sd, i) => (
+                              <span key={`${drm.id}-sd-${i}`} className="ns-dream-seed">{sd}</span>
+                            ))}
+                          </div>
+                        )}
+                        <div className="ns-dream-actions">
+                          {drm.kept_as_topic ? (
+                            <span className="ns-meta-time">已醒来记入心流惦记</span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="ns-btn ns-btn-sm"
+                              disabled={busy || paused}
+                              onClick={() => update.mutate({ action: 'dream_keep', revision, dream_id: drm.id })}
+                            >
+                              醒来记下（转入惦记）
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="ns-btn ns-btn-sm ns-btn-ghost"
+                            disabled={busy}
+                            onClick={() => update.mutate({ action: 'dream_forget', revision, dream_id: drm.id })}
+                          >
+                            忘掉这场梦
+                          </button>
+                        </div>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
+          </>
+        )}
+
+        {previewDream && (
+          <div
+            className="ns-dream-lightbox"
+            role="dialog"
+            aria-modal="true"
+            aria-label={previewDream.title}
+            onClick={() => setPreviewDream(null)}
+            onKeyDown={e => { if (e.key === 'Escape') setPreviewDream(null) }}
+          >
+            <div className="ns-dream-lightbox-card" onClick={e => e.stopPropagation()}>
+              <div className="ns-dream-lightbox-head">
+                <div>
+                  <span className="ns-dream-kicker">{previewDream.subtitle || `${previewDream.day} · 梦境画卷`}</span>
+                  <strong className="ns-dream-lightbox-title">《{previewDream.title}》</strong>
+                </div>
+                <button type="button" className="ns-btn ns-btn-sm ns-btn-ghost" onClick={() => setPreviewDream(null)}>
+                  关闭
+                </button>
+              </div>
+              <img src={previewDream.url} alt={previewDream.title} className="ns-dream-lightbox-img" />
+              {previewDream.whisper && <p className="ns-dream-whisper">{previewDream.whisper}</p>}
+            </div>
+          </div>
+        )}
+      </div>
+    )
+  }
+
   if (section === 'self') {
     return (
       <div className="ns-boundaries-grid">

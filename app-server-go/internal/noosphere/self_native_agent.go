@@ -68,6 +68,7 @@ type selfNativeTurnKey struct{}
 type selfNativeTurnBinding struct {
 	session    *selfSession
 	allowWrite bool
+	noTools    bool
 }
 
 func withSelfNativeTurn(ctx context.Context, s *selfSession, allowWrite bool) context.Context {
@@ -77,6 +78,17 @@ func withSelfNativeTurn(ctx context.Context, s *selfSession, allowWrite bool) co
 	return context.WithValue(ctx, selfNativeTurnKey{}, &selfNativeTurnBinding{
 		session:    s,
 		allowWrite: allowWrite,
+	})
+}
+
+func withSelfSleepTurn(ctx context.Context, s *selfSession) context.Context {
+	if s == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, selfNativeTurnKey{}, &selfNativeTurnBinding{
+		session:    s,
+		allowWrite: false,
+		noTools:    true,
 	})
 }
 
@@ -482,6 +494,25 @@ func (r *Repository) ensureSelfAgentWorkspace(ctx context.Context, connectionID,
 	return selfRoot, nil
 }
 
+func formatNativeSleepPrompt(messages []llmcompat.ChatMessage) string {
+	var b strings.Builder
+	b.WriteString("你是星序「识海」数字分身，当前进入【夜间睡眠记忆整合】纯思考阶段。本轮严禁调用任何终端、文件、aoa 或外部工具，直接基于以下提供的本域记忆/原则/知识清单输出严格合法的 JSON 对象（不要附加解释）。\n")
+	for _, m := range messages {
+		content := strings.TrimSpace(m.Content)
+		if content == "" {
+			continue
+		}
+		if m.Role == "system" {
+			b.WriteString("\n【睡眠整理规则】\n")
+		} else {
+			b.WriteString("\n【本域记忆清单】\n")
+		}
+		b.WriteString(content)
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
 func formatNativeSelfPrompt(messages []llmcompat.ChatMessage, approvalMode string, allowWrite bool) string {
 	var b strings.Builder
 	switch approvalMode {
@@ -795,15 +826,23 @@ func (r *Repository) runNativeSelfCompletion(ctx context.Context, model aiprovid
 	} else if approvalMode == "read_only" {
 		effectiveAllowWrite = false
 	}
+	noTools := binding != nil && binding.noTools
+	prompt := formatNativeSelfPrompt(messages, approvalMode, allowWrite)
+	effectiveApproval := approvalMode
+	if noTools {
+		effectiveAllowWrite = false
+		effectiveApproval = "read_only"
+		prompt = formatNativeSleepPrompt(messages)
+	}
 	res, err := runner(ctx, SelfNativeTurnRequest{
 		AgentID:      model.AgentID,
 		SessionID:    existingSID,
 		Workspace:    ws,
-		Prompt:       formatNativeSelfPrompt(messages, approvalMode, allowWrite),
+		Prompt:       prompt,
 		Provider:     agentProv,
 		Model:        agentModel,
 		Effort:       agentEffort,
-		ApprovalMode: approvalMode,
+		ApprovalMode: effectiveApproval,
 		AllowWrite:   effectiveAllowWrite,
 	})
 	if err != nil {

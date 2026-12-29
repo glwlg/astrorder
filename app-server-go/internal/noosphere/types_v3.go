@@ -247,6 +247,7 @@ type PreFlightPack struct {
 	SourceURL              string               `json:"source_url,omitempty"`
 	ItemID                 string               `json:"item_id,omitempty"`
 	DetailFields           map[string]string    `json:"detail_fields,omitempty"`
+	FormFields             []FormFieldSpec      `json:"form_fields,omitempty"`
 	DetailBody             string               `json:"detail_body,omitempty"`
 	DetailRefreshedAt      string               `json:"detail_refreshed_at,omitempty"`
 	DetailRefreshNote      string               `json:"detail_refresh_note,omitempty"`
@@ -256,10 +257,12 @@ type PreFlightPack struct {
 	RecommendedOptionLabel string               `json:"recommended_option_label,omitempty"`
 	ReasoningTier          string               `json:"reasoning_tier,omitempty"` // fast | flagship | escalated | local
 	DraftInput             string               `json:"draft_input,omitempty"`
+	DraftFormValues        map[string]string    `json:"draft_form_values,omitempty"`
 	AgreementStats         *AgreementStats      `json:"agreement_stats,omitempty"`
 	ChosenOptionID             string               `json:"chosen_option_id,omitempty"`
 	ChosenOptionLabel          string               `json:"chosen_option_label,omitempty"`
 	UserInput                  string               `json:"user_input,omitempty"`
+	FormValues                 map[string]string    `json:"form_values,omitempty"`
 	UserReason                 string               `json:"user_reason,omitempty"`
 	AgreedWithBrain            *bool                `json:"agreed_with_brain,omitempty"`
 	AutoExecuted               bool                 `json:"auto_executed,omitempty"`
@@ -305,6 +308,7 @@ type CreatePreFlightRequest struct {
 	SourceURL        string               `json:"source_url,omitempty"`
 	ItemID           string               `json:"item_id,omitempty"`
 	DetailFields     map[string]string    `json:"detail_fields,omitempty"`
+	FormFields       []FormFieldSpec      `json:"form_fields,omitempty"`
 	DetailBody       string               `json:"detail_body,omitempty"`
 	DetailRefresh    bool                 `json:"detail_refresh,omitempty"`
 	ScreenshotURL    string               `json:"screenshot_url,omitempty"`
@@ -322,12 +326,13 @@ type ReevaluatePreFlightRequest struct {
 
 // PreFlightActionRequest executes a human-in-the-loop resolution (and optional real connector action) on a PreFlightPack.
 type PreFlightActionRequest struct {
-	Action     string `json:"action,omitempty"`      // legacy: approve | reject | defer | wait | dispatch_fix | escalate_council | dismiss
-	Note       string `json:"note,omitempty"`        // legacy note
-	OptionID   string `json:"option_id,omitempty"`   // dynamic option ID matching pack.Options (or "wait"/"defer")
-	UserInput  string `json:"user_input,omitempty"`  // input text forwarded to external tool action
-	UserReason string `json:"user_reason,omitempty"` // owner's rationale/correction for Brain learning
-	RetryOnly  bool   `json:"retry_only,omitempty"`  // retry previously failed external execution
+	Action     string            `json:"action,omitempty"`      // legacy: approve | reject | defer | wait | dispatch_fix | escalate_council | dismiss
+	Note       string            `json:"note,omitempty"`        // legacy note
+	OptionID   string            `json:"option_id,omitempty"`   // dynamic option ID matching pack.Options (or "wait"/"defer")
+	UserInput  string            `json:"user_input,omitempty"`  // input text forwarded to external tool action
+	FormValues map[string]string `json:"form_values,omitempty"` // interactive form field selections (e.g. OA dropdowns)
+	UserReason string            `json:"user_reason,omitempty"` // owner's rationale/correction for Brain learning
+	RetryOnly  bool              `json:"retry_only,omitempty"`  // retry previously failed external execution
 }
 
 // DreamRunSummary records the outcome of a Nightly Consolidation / Dreaming cycle.

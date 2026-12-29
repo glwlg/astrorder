@@ -86,3 +86,52 @@ func TestResolveCallerSupportsAntigravityConversationID(t *testing.T) {
 		t.Fatalf("unexpected caller: %+v", caller)
 	}
 }
+
+func TestRunMindPreFlightResolveWithFieldFlags(t *testing.T) {
+	var gotBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		decoder := json.NewDecoder(r.Body)
+		if err := decoder.Decode(&gotBody); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer server.Close()
+
+	env := map[string]string{
+		"ASTRORDER_AGENT_TOKEN": "agent-token",
+		"ASTRORDER_AGENT_URL":   server.URL,
+	}
+	lookup := func(k string) (string, bool) { v, ok := env[k]; return v, ok }
+	var stdout, stderr bytes.Buffer
+	code := Run(
+		context.Background(),
+		[]string{
+			"mind", "preflight", "resolve",
+			"--id", "pfp_123",
+			"--option-id", "approve",
+			"--user-input", "同意",
+			"--field", "影响范围=三级",
+			"--field", "变更类型=常规变更",
+		},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		lookup,
+	)
+	if code != 0 {
+		t.Fatalf("exit = %d, stderr = %q", code, stderr.String())
+	}
+	if gotBody["capability"] != "mind.preflight.resolve" {
+		t.Fatalf("capability = %#v", gotBody["capability"])
+	}
+	input, _ := gotBody["input"].(map[string]any)
+	if input["id"] != "pfp_123" || input["option_id"] != "approve" || input["user_input"] != "同意" {
+		t.Fatalf("unexpected input: %#v", input)
+	}
+	fv, _ := input["form_values"].(map[string]any)
+	if fv["影响范围"] != "三级" || fv["变更类型"] != "常规变更" {
+		t.Fatalf("unexpected form_values: %#v", fv)
+	}
+}

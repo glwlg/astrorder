@@ -692,6 +692,55 @@ button.noo-dc-auto-hint:hover {
   color: var(--dc-ink-muted);
 }
 
+.noo-dc-form-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px 10px;
+}
+
+.noo-dc-form-field-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.noo-dc-required-star {
+  color: var(--dc-danger);
+  font-weight: 700;
+  line-height: 1;
+}
+
+.noo-dc-form-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  min-height: 16px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.noo-dc-form-badge.is-brain {
+  background: var(--dc-cobalt-soft);
+  color: var(--dc-cobalt);
+}
+
+.noo-dc-form-badge.is-page {
+  background: var(--dc-surface-subtle);
+  border: 1px solid var(--dc-hairline-soft);
+  color: var(--dc-ink-soft);
+}
+
+.noo-dc-select {
+  cursor: pointer;
+}
+
+.noo-dc-select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .noo-dc-input {
   width: 100%;
   min-height: 34px;

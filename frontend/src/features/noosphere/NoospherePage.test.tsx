@@ -805,7 +805,7 @@ describe('NoospherePage', () => {
     fireEvent.click(screen.getByRole('tab', { name: /脉络/ }))
     expect(container.querySelector('.noo-constellation-shell.is-atlas')).toBeInTheDocument()
     expect(container.querySelector('canvas.noo-cosmos-canvas')).toBeInTheDocument()
-    const tiltBtn = screen.getByRole('button', { name: '全息 3D' })
+    const tiltBtn = screen.getByRole('button', { name: '3D 分层' })
     fireEvent.click(tiltBtn)
     expect(screen.getByRole('button', { name: '平面 2D' })).toBeInTheDocument()
     const pauseMotionBtn = screen.getByRole('button', { name: '暂停动效' })

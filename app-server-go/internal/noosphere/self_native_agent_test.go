@@ -460,18 +460,18 @@ func TestSelfNativeDigitalTwinUpgrades(t *testing.T) {
 		t.Fatalf("expected tiered routes & trust labels in AGENTS.md, got: %s", guide2)
 	}
 
-	// 7. Self-hosted brain unlocks strict/high-sensitivity realms & fails closed when switched away
+	// 7. Native Agent brain unlocks all unarchived realms (including work/life/invest)
+	// even when switching to Antigravity / external models, while HTTP-only mode keeps strict isolation.
 	if _, err := h.repo.ListRealms(ctx); err != nil {
 		t.Fatalf("ListRealms seed: %v", err)
 	}
 	s, _ = h.repo.loadSelf(ctx)
 	if err := h.repo.selfEvidence(ctx, &s); err != nil {
-		t.Fatalf("selfEvidence self-hosted: %v", err)
+		t.Fatalf("selfEvidence native: %v", err)
 	}
 	if s.Sources["realm_work"] == "" || s.Sources["realm_life"] == "" || s.Sources["realm_invest"] == "" {
-		t.Fatalf("expected self-hosted brain to unlock strict/high realms, got sources=%+v", s.Sources)
+		t.Fatalf("expected native brain to unlock work/life/invest realms, got sources=%+v", s.Sources)
 	}
-	// Authorize realm_work & realm_life and re-enable autonomous thinking
 	rev = s.Revision
 	if err := h.updateSelf(ctx, selfAction{Action: "refresh", Revision: &rev, Realms: []string{"realm_work", "realm_life"}}); err != nil {
 		t.Fatalf("refresh with work+life realms: %v", err)
@@ -483,28 +483,55 @@ func TestSelfNativeDigitalTwinUpgrades(t *testing.T) {
 	if err := h.updateSelf(ctx, selfAction{Action: "enable", Revision: &rev, Preview: s.Preview, Limit: 24, Unmetered: true}); err != nil {
 		t.Fatalf("re-enable with work+life: %v", err)
 	}
-	// Switching to a non-self-hosted model MUST immediately revoke high-sensitivity scope & disable autonomous thinking
+	// Switching to another native Agent / external model (e.g. Antigravity) keeps realms & autonomous thinking active
 	s, _ = h.repo.loadSelf(ctx)
 	rev = s.Revision
 	if err := h.updateSelf(ctx, selfAction{
 		Action:        "set_agent",
 		Revision:      &rev,
-		AgentID:       "wsl-hermes",
-		AgentProvider: "magpie",
-		AgentModel:    "group/pro",
+		AgentID:       "wsl-agy",
+		AgentProvider: "antigravity",
+		AgentModel:    "gemini-4-neon-xhigh",
 		ApprovalMode:  "auto",
 	}); err != nil {
-		t.Fatalf("switch to non-self-hosted model: %v", err)
+		t.Fatalf("switch to antigravity native agent: %v", err)
 	}
 	s, _ = h.repo.loadSelf(ctx)
-	if s.attention.Enabled {
-		t.Fatalf("expected autonomous thinking auto-disabled when switching away from self-hosted model with high-sensitivity realms")
+	if !s.attention.Enabled {
+		t.Fatalf("expected autonomous thinking to stay enabled when switching to Antigravity native agent")
 	}
 	if err := h.repo.selfEvidence(ctx, &s); err != nil {
-		t.Fatalf("selfEvidence non-self-hosted: %v", err)
+		t.Fatalf("selfEvidence antigravity: %v", err)
 	}
-	if !s.scopeLost || s.Sources["realm_work"] != "" || s.Sources["realm_life"] != "" {
-		t.Fatalf("expected scopeLost=true and strict/high realms removed on non-self-hosted model, got scopeLost=%v sources=%+v", s.scopeLost, s.Sources)
+	if s.scopeLost || s.Sources["realm_work"] == "" || s.Sources["realm_life"] == "" {
+		t.Fatalf("expected native Antigravity brain to keep work/life realms, got scopeLost=%v sources=%+v", s.scopeLost, s.Sources)
+	}
+
+	// 8. Transient native agent failures back off for 30 min and only disable after 3 consecutive failures
+	h.SetSelfNativeAgent(
+		func(_ context.Context, _ SelfNativeTurnRequest) (SelfNativeTurnResult, error) {
+			return SelfNativeTurnResult{}, context.DeadlineExceeded
+		},
+		func(_ context.Context, _, _ string) error { return nil },
+	)
+	for attempt := 1; attempt <= 3; attempt++ {
+		setNow(time.Date(2026, 12, 19, 10+attempt, 0, 0, 0, time.Local))
+		s, _ = h.repo.loadSelf(ctx)
+		s.attention.Day = getNow().Local().Format(time.DateOnly)
+		s.attention.Remaining = 0
+		s.attention.Rate = 1
+		if err := h.repo.saveSelf(ctx, &s, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.tickSelf(ctx, getNow()); err != nil {
+			t.Fatalf("attempt %d tickSelf: %v", attempt, err)
+		}
+		s, _ = h.repo.loadSelf(ctx)
+		wantEnabled := attempt < 3
+		if s.attention.Enabled != wantEnabled || s.attention.FailStreak != attempt {
+			t.Fatalf("attempt %d: expected enabled=%v streak=%d, got enabled=%v streak=%d status=%q",
+				attempt, wantEnabled, attempt, s.attention.Enabled, s.attention.FailStreak, s.attention.Status)
+		}
 	}
 }
 

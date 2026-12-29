@@ -67,6 +67,9 @@ func (r *Repository) ListPreFlightPacks(ctx context.Context, realmRef string, st
 		if statusFilter != "" && statusFilter != "all" && !strings.EqualFold(p.Status, statusFilter) {
 			continue
 		}
+		if p.Status == "pending" {
+			p.FormFields = hydrateFormFieldsFromDetailFields(p.FormFields, p.DetailFields)
+		}
 		if p.Status == "pending" && p.MountID != "" {
 			if !casesLoaded {
 				allCases = r.loadAllDecisionCases(ctx)
@@ -104,6 +107,7 @@ type preFlightEvalInput struct {
 	SubtypeName    string
 	SourceURL      string
 	DetailFields   map[string]string
+	FormFields     []FormFieldSpec
 	DetailBody     string
 	Options        []DecisionOptionSpec
 	AgreementStats *AgreementStats
@@ -131,6 +135,7 @@ type preFlightEvalResult struct {
 	RecommendedOptionLabel  string
 	ReasoningTier           string // fast | flagship | escalated | local
 	DraftInput              string
+	DraftFormValues         map[string]string
 }
 
 func cloneStringMap(in map[string]string) map[string]string {
@@ -244,6 +249,152 @@ func cloneDecisionOptions(in []DecisionOptionSpec) []DecisionOptionSpec {
 	return out
 }
 
+func mergeFormFieldSpecs(existing, incoming []FormFieldSpec) []FormFieldSpec {
+	base := SanitizeFormFields(existing)
+	inc := SanitizeFormFields(incoming)
+	if len(inc) == 0 {
+		return base
+	}
+	if len(base) == 0 {
+		return inc
+	}
+	byKey := make(map[string]FormFieldSpec, len(base)+len(inc))
+	order := make([]string, 0, len(base)+len(inc))
+	for _, f := range base {
+		lk := strings.ToLower(strings.TrimSpace(f.Key))
+		byKey[lk] = f
+		order = append(order, lk)
+	}
+	for _, f := range inc {
+		lk := strings.ToLower(strings.TrimSpace(f.Key))
+		if _, exists := byKey[lk]; !exists {
+			order = append(order, lk)
+		}
+		byKey[lk] = f
+	}
+	out := make([]FormFieldSpec, 0, len(order))
+	for _, lk := range order {
+		out = append(out, byKey[lk])
+		if len(out) >= 16 {
+			break
+		}
+	}
+	return out
+}
+
+// hydrateFormFieldsFromDetailFields backfills FormFieldSpec.CurrentValue from extracted
+// DetailFields when an upstream form field (e.g. OA "影响范围") was already selected by an
+// earlier approver, so subsequent reviewers are not forced to re-pick it.
+func hydrateFormFieldsFromDetailFields(fields []FormFieldSpec, detailFields map[string]string) []FormFieldSpec {
+	clean := SanitizeFormFields(fields)
+	if len(clean) == 0 || len(detailFields) == 0 {
+		return clean
+	}
+	byLower := make(map[string]string, len(detailFields))
+	for k, v := range detailFields {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		cv := strings.TrimSpace(v)
+		if lk != "" && cv != "" {
+			byLower[lk] = cv
+		}
+	}
+	if len(byLower) == 0 {
+		return clean
+	}
+	for i := range clean {
+		if strings.TrimSpace(clean[i].CurrentValue) != "" {
+			continue
+		}
+		rawVal := byLower[strings.ToLower(strings.TrimSpace(clean[i].Key))]
+		if rawVal == "" && clean[i].Label != "" {
+			rawVal = byLower[strings.ToLower(strings.TrimSpace(clean[i].Label))]
+		}
+		if rawVal == "" {
+			continue
+		}
+		for _, opt := range clean[i].Options {
+			if strings.EqualFold(strings.TrimSpace(opt), rawVal) {
+				clean[i].CurrentValue = opt
+				break
+			}
+		}
+	}
+	return clean
+}
+
+func formFieldSpecsEqual(a, b []FormFieldSpec) bool {
+	ca := SanitizeFormFields(a)
+	cb := SanitizeFormFields(b)
+	if len(ca) != len(cb) {
+		return false
+	}
+	for i := range ca {
+		if ca[i].Key != cb[i].Key ||
+			ca[i].Label != cb[i].Label ||
+			ca[i].Selector != cb[i].Selector ||
+			ca[i].CurrentValue != cb[i].CurrentValue ||
+			ca[i].Required != cb[i].Required ||
+			len(ca[i].Options) != len(cb[i].Options) {
+			return false
+		}
+		for j := range ca[i].Options {
+			if ca[i].Options[j] != cb[i].Options[j] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func resolveAutoFormValues(fields []FormFieldSpec, draft map[string]string) map[string]string {
+	clean := SanitizeDraftFormValues(draft, fields)
+	if len(fields) == 0 {
+		return clean
+	}
+	out := make(map[string]string, len(clean))
+	for k, v := range clean {
+		out[k] = v
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func hasMissingRequiredFormField(fields []FormFieldSpec, selected map[string]string) bool {
+	for _, f := range fields {
+		if !f.Required {
+			continue
+		}
+		if strings.TrimSpace(f.CurrentValue) != "" {
+			continue
+		}
+		if strings.TrimSpace(selected[f.Key]) != "" {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func formatFormValuesInline(vals map[string]string) string {
+	if len(vals) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(vals))
+	for k := range vals {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if v := strings.TrimSpace(vals[k]); v != "" {
+			parts = append(parts, fmt.Sprintf("%s=%s", k, v))
+		}
+	}
+	return strings.Join(parts, "，")
+}
+
 // CreatePreFlightPack evaluates an incoming decision ticket (from any mounted ToolConnector,
 // OA approval, L3 agent approval, GitLab CI failure, or critical anomaly) against the Realm's
 // Mind Capsule, Principles, and past DecisionCases using two-tier reasoning (Fast + Flagship escalation),
@@ -298,7 +449,7 @@ func (r *Repository) CreatePreFlightPack(ctx context.Context, req CreatePreFligh
 	existing := r.loadAllPreFlightPacks(ctx)
 	for _, it := range existing {
 		if it.DedupeKey == dedupeKey && (it.Status == "pending" || (it.AutoExecuted && it.Status == "resolved")) {
-			shouldRefresh := it.Status == "pending" && (req.DetailRefresh || detailContentChanged(it.DetailFields, req.DetailFields, it.DetailBody, req.DetailBody))
+			shouldRefresh := it.Status == "pending" && (req.DetailRefresh || detailContentChanged(it.DetailFields, req.DetailFields, it.DetailBody, req.DetailBody) || !formFieldSpecsEqual(it.FormFields, mergeFormFieldSpecs(it.FormFields, req.FormFields)))
 			r.mu.Unlock()
 			if shouldRefresh {
 				if updated, ok, err := r.RefreshPendingPreFlightPack(ctx, req); err == nil && ok {
@@ -317,6 +468,7 @@ func (r *Repository) CreatePreFlightPack(ctx context.Context, req CreatePreFligh
 	r.mu.Unlock()
 
 	detailFields := cloneStringMap(req.DetailFields)
+	formFields := hydrateFormFieldsFromDetailFields(req.FormFields, detailFields)
 	options := cloneDecisionOptions(req.Options)
 
 	eval := r.evaluatePreFlight(ctx, preFlightEvalInput{
@@ -342,31 +494,32 @@ func (r *Repository) CreatePreFlightPack(ctx context.Context, req CreatePreFligh
 		SubtypeName:      strings.TrimSpace(req.SubtypeName),
 		SourceURL:        strings.TrimSpace(req.SourceURL),
 		DetailFields:     detailFields,
+		FormFields:       formFields,
 		DetailBody:       trimRunes(strings.TrimSpace(req.DetailBody), 2400),
 		Options:          options,
 		AgreementStats:   agStats,
 	})
 
 	pack := PreFlightPack{
-		ID:                      randomID("pfp"),
-		RealmID:                 realmID,
-		Source:                  source,
-		AutonomyLevel:           eval.AutonomyLevel,
-		Status:                  "pending",
-		Title:                   trimRunes(title, 120),
-		Summary:                 trimRunes(summary, 360),
-		TriggeredRedlines:       nonNilSlice(eval.TriggeredRedlines),
-		MatchedPrinciples:       nonNilSlice(eval.MatchedPrinciples),
-		MatchedEntityIDs:        nonNilSlice(eval.MatchedEntityIDs),
-		MatchedEntityNames:      nonNilSlice(eval.MatchedEntityNames),
-		PrecedentSummary:        eval.PrecedentSummary,
-		ScopeRelevance:          eval.ScopeRelevance,
-		Confidence:              eval.Confidence,
-		EvaluationMode:          eval.EvaluationMode,
-		EvaluationModel:         eval.EvaluationModel,
-		EvaluationNote:          eval.EvaluationNote,
-		SecurityChannel:         eval.SecurityChannel,
-		SecurityBlockedExternal: eval.SecurityBlockedExternal,
+		ID:                         randomID("pfp"),
+		RealmID:                    realmID,
+		Source:                     source,
+		AutonomyLevel:              eval.AutonomyLevel,
+		Status:                     "pending",
+		Title:                      trimRunes(title, 120),
+		Summary:                    trimRunes(summary, 360),
+		TriggeredRedlines:          nonNilSlice(eval.TriggeredRedlines),
+		MatchedPrinciples:          nonNilSlice(eval.MatchedPrinciples),
+		MatchedEntityIDs:           nonNilSlice(eval.MatchedEntityIDs),
+		MatchedEntityNames:         nonNilSlice(eval.MatchedEntityNames),
+		PrecedentSummary:           eval.PrecedentSummary,
+		ScopeRelevance:             eval.ScopeRelevance,
+		Confidence:                 eval.Confidence,
+		EvaluationMode:             eval.EvaluationMode,
+		EvaluationModel:            eval.EvaluationModel,
+		EvaluationNote:             eval.EvaluationNote,
+		SecurityChannel:            eval.SecurityChannel,
+		SecurityBlockedExternal:    eval.SecurityBlockedExternal,
 		Recommendation:             eval.Recommendation,
 		RecommendedAction:          eval.RecommendedAction,
 		WaitCondition:              eval.WaitCondition,
@@ -374,32 +527,34 @@ func (r *Repository) CreatePreFlightPack(ctx context.Context, req CreatePreFligh
 		InitialRecommendedAction:   eval.RecommendedAction,
 		InitialRecommendedOptionID: eval.RecommendedOptionID,
 		InitialDetailSignature:     detailFieldsSignature(detailFields),
-		ProjectName:             strings.TrimSpace(req.ProjectName),
-		Workspace:               strings.TrimSpace(req.Workspace),
-		SessionKey:              strings.TrimSpace(req.SessionKey),
-		ApprovalID:              strings.TrimSpace(req.ApprovalID),
-		ApprovalTool:            strings.TrimSpace(req.ApprovalTool),
-		SourceEventID:           strings.TrimSpace(req.SourceEventID),
-		DedupeKey:               dedupeKey,
-		CreatedAt:               r.nowRFC3339(),
-		MountID:                 strings.TrimSpace(req.MountID),
-		ConnectorID:             strings.TrimSpace(req.ConnectorID),
-		ConnectorName:           strings.TrimSpace(req.ConnectorName),
-		ResourceID:              strings.TrimSpace(req.ResourceID),
-		ResourceName:            strings.TrimSpace(req.ResourceName),
-		SubtypeID:               strings.TrimSpace(req.SubtypeID),
-		SubtypeName:             strings.TrimSpace(req.SubtypeName),
-		SourceURL:               strings.TrimSpace(req.SourceURL),
-		ItemID:                  strings.TrimSpace(req.ItemID),
-		DetailFields:            detailFields,
-		DetailBody:              trimRunes(strings.TrimSpace(req.DetailBody), 2400),
-		ScreenshotURL:           strings.TrimSpace(req.ScreenshotURL),
-		Options:                 options,
-		RecommendedOptionID:     eval.RecommendedOptionID,
-		RecommendedOptionLabel:  eval.RecommendedOptionLabel,
-		ReasoningTier:           eval.ReasoningTier,
-		DraftInput:              eval.DraftInput,
-		AgreementStats:          agStats,
+		ProjectName:                strings.TrimSpace(req.ProjectName),
+		Workspace:                  strings.TrimSpace(req.Workspace),
+		SessionKey:                 strings.TrimSpace(req.SessionKey),
+		ApprovalID:                 strings.TrimSpace(req.ApprovalID),
+		ApprovalTool:               strings.TrimSpace(req.ApprovalTool),
+		SourceEventID:              strings.TrimSpace(req.SourceEventID),
+		DedupeKey:                  dedupeKey,
+		CreatedAt:                  r.nowRFC3339(),
+		MountID:                    strings.TrimSpace(req.MountID),
+		ConnectorID:                strings.TrimSpace(req.ConnectorID),
+		ConnectorName:              strings.TrimSpace(req.ConnectorName),
+		ResourceID:                 strings.TrimSpace(req.ResourceID),
+		ResourceName:               strings.TrimSpace(req.ResourceName),
+		SubtypeID:                  strings.TrimSpace(req.SubtypeID),
+		SubtypeName:                strings.TrimSpace(req.SubtypeName),
+		SourceURL:                  strings.TrimSpace(req.SourceURL),
+		ItemID:                     strings.TrimSpace(req.ItemID),
+		DetailFields:               detailFields,
+		FormFields:                 formFields,
+		DetailBody:                 trimRunes(strings.TrimSpace(req.DetailBody), 2400),
+		ScreenshotURL:              strings.TrimSpace(req.ScreenshotURL),
+		Options:                    options,
+		RecommendedOptionID:        eval.RecommendedOptionID,
+		RecommendedOptionLabel:     eval.RecommendedOptionLabel,
+		ReasoningTier:              eval.ReasoningTier,
+		DraftInput:                 eval.DraftInput,
+		DraftFormValues:            eval.DraftFormValues,
+		AgreementStats:             agStats,
 	}
 
 	r.mu.Lock()
@@ -470,12 +625,14 @@ func (r *Repository) RefreshPendingPreFlightPack(ctx context.Context, req Create
 
 	mergedFields := mergeDetailFields(target.DetailFields, req.DetailFields)
 	fieldsChanged := detailFieldsChanged(target.DetailFields, req.DetailFields)
+	mergedFormFields := hydrateFormFieldsFromDetailFields(mergeFormFieldSpecs(target.FormFields, req.FormFields), mergedFields)
+	formFieldsChanged := !formFieldSpecsEqual(target.FormFields, mergedFormFields)
 	nextBody := mergeDetailBody(target.DetailBody, req.DetailBody, fieldsChanged)
-	changed := fieldsChanged || strings.TrimSpace(nextBody) != strings.TrimSpace(target.DetailBody)
+	changed := fieldsChanged || formFieldsChanged || strings.TrimSpace(nextBody) != strings.TrimSpace(target.DetailBody)
 	if !changed && !req.DetailRefresh {
 		return *target, false, nil
 	}
-	if !changed && len(req.DetailFields) == 0 && strings.TrimSpace(req.DetailBody) == "" {
+	if !changed && len(req.DetailFields) == 0 && len(req.FormFields) == 0 && strings.TrimSpace(req.DetailBody) == "" {
 		return *target, false, nil
 	}
 
@@ -514,6 +671,7 @@ func (r *Repository) RefreshPendingPreFlightPack(ctx context.Context, req Create
 		SubtypeName:      nextSubtypeName,
 		SourceURL:        nextSourceURL,
 		DetailFields:     mergedFields,
+		FormFields:       mergedFormFields,
 		DetailBody:       nextBody,
 		Options:          target.Options,
 		AgreementStats:   agStats,
@@ -534,6 +692,7 @@ func (r *Repository) RefreshPendingPreFlightPack(ctx context.Context, req Create
 		return PreFlightPack{}, false, nil
 	}
 	all[idx].DetailFields = mergedFields
+	all[idx].FormFields = mergedFormFields
 	all[idx].DetailBody = nextBody
 	all[idx].SourceURL = nextSourceURL
 	all[idx].ScreenshotURL = nextShotURL
@@ -562,6 +721,7 @@ func (r *Repository) RefreshPendingPreFlightPack(ctx context.Context, req Create
 	all[idx].RecommendedOptionLabel = eval.RecommendedOptionLabel
 	all[idx].ReasoningTier = eval.ReasoningTier
 	all[idx].DraftInput = eval.DraftInput
+	all[idx].DraftFormValues = eval.DraftFormValues
 	if all[idx].InitialRecommendedAction == "" {
 		all[idx].InitialRecommendedAction = target.RecommendedAction
 		all[idx].InitialRecommendedOptionID = target.RecommendedOptionID
@@ -629,6 +789,11 @@ func (r *Repository) tryGuardedAutoExecute(ctx context.Context, pack PreFlightPa
 		return pack, false
 	}
 
+	effectiveFormValues := resolveAutoFormValues(pack.FormFields, pack.DraftFormValues)
+	if !opt.NoExternalExec && hasMissingRequiredFormField(pack.FormFields, effectiveFormValues) {
+		return pack, false
+	}
+
 	// Verify connector availability before attempting external execution
 	var execRes ActionExecutionResult
 	if !opt.NoExternalExec && strings.TrimSpace(pack.ConnectorID) != "" {
@@ -639,7 +804,7 @@ func (r *Repository) tryGuardedAutoExecute(ctx context.Context, pack PreFlightPa
 		if !conn.Info(ctx).Available {
 			return pack, false
 		}
-		res, err := r.executeTicketConnectorAction(ctx, conn, pack, opt, effectiveInput)
+		res, err := r.executeTicketConnectorAction(ctx, conn, pack, opt, effectiveInput, effectiveFormValues)
 		if err != nil || !res.OK {
 			errMsg := res.Error
 			if errMsg == "" && err != nil {
@@ -684,6 +849,7 @@ func (r *Repository) tryGuardedAutoExecute(ctx context.Context, pack PreFlightPa
 			all[i].ChosenOptionID = opt.ID
 			all[i].ChosenOptionLabel = opt.Label
 			all[i].UserInput = effectiveInput
+			all[i].FormValues = effectiveFormValues
 			all[i].AgreedWithBrain = &agreed
 			all[i].ExecutionStatus = "succeeded"
 			all[i].ExecutionDetail = execRes.Detail
@@ -722,6 +888,7 @@ func (r *Repository) tryGuardedAutoExecute(ctx context.Context, pack PreFlightPa
 			UserOptionID:     opt.ID,
 			UserOptionLabel:  opt.Label,
 			UserInput:        effectiveInput,
+			FormValues:       effectiveFormValues,
 			Agreed:           true,
 			AutoExecuted:     true,
 		})
@@ -735,6 +902,7 @@ func (r *Repository) executeTicketConnectorAction(
 	pack PreFlightPack,
 	opt DecisionOptionSpec,
 	userInput string,
+	formValues map[string]string,
 ) (ActionExecutionResult, error) {
 	meta := map[string]any{
 		"ticket_id": pack.ID,
@@ -768,6 +936,8 @@ func (r *Repository) executeTicketConnectorAction(
 		SourceURL:   pack.SourceURL,
 		Option:      opt,
 		UserInput:   userInput,
+		FormValues:  cloneStringMap(formValues),
+		FormFields:  hydrateFormFieldsFromDetailFields(pack.FormFields, pack.DetailFields),
 		Metadata:    meta,
 	})
 }
@@ -837,8 +1007,9 @@ func (r *Repository) ReevaluatePreFlightPack(ctx context.Context, id string, req
 			if refreshErr != nil {
 				detailRefreshNote = "重抓实时详情失败（" + trimRunes(refreshErr.Error(), 80) + "），已基于已有详情重新研判"
 			} else if !res.OK && strings.EqualFold(strings.TrimSpace(res.ErrorCode), "item_not_found") {
+				persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 				r.mu.Lock()
-				all = r.loadAllPreFlightPacks(ctx)
+				all = r.loadAllPreFlightPacks(persistCtx)
 				idx := -1
 				for i := range all {
 					if all[i].ID == cleanID {
@@ -853,14 +1024,16 @@ func (r *Repository) ReevaluatePreFlightPack(ctx context.Context, id string, req
 					all[idx].DetailRefreshNote = "源站待办列表中已不存在该事项，已自动销项"
 					clearStaleExecutionFailure(&all[idx])
 					updated := all[idx]
-					err := r.saveAllPreFlightPacks(ctx, all)
+					err := r.saveAllPreFlightPacks(persistCtx, all)
 					r.mu.Unlock()
+					persistCancel()
 					if err != nil {
 						return PreFlightPack{}, err
 					}
 					return updated, nil
 				}
 				r.mu.Unlock()
+				persistCancel()
 			} else if !res.OK {
 				reason := strings.TrimSpace(res.Error)
 				if reason == "" {
@@ -871,6 +1044,9 @@ func (r *Repository) ReevaluatePreFlightPack(ctx context.Context, id string, req
 				fieldsChanged := detailFieldsChanged(target.DetailFields, res.DetailFields)
 				if len(res.DetailFields) > 0 {
 					target.DetailFields = mergeDetailFields(target.DetailFields, res.DetailFields)
+				}
+				if len(res.FormFields) > 0 {
+					target.FormFields = mergeFormFieldSpecs(target.FormFields, res.FormFields)
 				}
 				target.DetailBody = mergeDetailBody(target.DetailBody, res.DetailBody, fieldsChanged)
 				if u := strings.TrimSpace(res.DetailURL); u != "" {
@@ -915,13 +1091,17 @@ func (r *Repository) ReevaluatePreFlightPack(ctx context.Context, id string, req
 		SubtypeName:      target.SubtypeName,
 		SourceURL:        target.SourceURL,
 		DetailFields:     target.DetailFields,
+		FormFields:       target.FormFields,
 		DetailBody:       target.DetailBody,
 		Options:          target.Options,
 		AgreementStats:   agStats,
 	})
 
+	persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer persistCancel()
+
 	r.mu.Lock()
-	all = r.loadAllPreFlightPacks(ctx)
+	all = r.loadAllPreFlightPacks(persistCtx)
 	idx := -1
 	for i := range all {
 		if all[i].ID == cleanID {
@@ -954,6 +1134,7 @@ func (r *Repository) ReevaluatePreFlightPack(ctx context.Context, id string, req
 	all[idx].RecommendedOptionLabel = eval.RecommendedOptionLabel
 	all[idx].ReasoningTier = eval.ReasoningTier
 	all[idx].DraftInput = eval.DraftInput
+	all[idx].DraftFormValues = eval.DraftFormValues
 	if all[idx].InitialRecommendedAction == "" {
 		all[idx].InitialRecommendedAction = target.RecommendedAction
 		all[idx].InitialRecommendedOptionID = target.RecommendedOptionID
@@ -971,6 +1152,7 @@ func (r *Repository) ReevaluatePreFlightPack(ctx context.Context, id string, req
 	if req.RefreshDetail {
 		if didRefreshDetail {
 			all[idx].DetailFields = target.DetailFields
+			all[idx].FormFields = target.FormFields
 			all[idx].DetailBody = target.DetailBody
 			all[idx].SourceURL = target.SourceURL
 			all[idx].ScreenshotURL = target.ScreenshotURL
@@ -983,7 +1165,7 @@ func (r *Repository) ReevaluatePreFlightPack(ctx context.Context, id string, req
 		}
 	}
 	updated := all[idx]
-	err := r.saveAllPreFlightPacks(ctx, all)
+	err := r.saveAllPreFlightPacks(persistCtx, all)
 	r.mu.Unlock()
 	if err != nil {
 		return PreFlightPack{}, err
@@ -1257,6 +1439,7 @@ func applyEvalOverlay(dst *preFlightEvalResult, src preFlightEvalResult) {
 	dst.RecommendedOptionID = src.RecommendedOptionID
 	dst.RecommendedOptionLabel = src.RecommendedOptionLabel
 	dst.DraftInput = src.DraftInput
+	dst.DraftFormValues = src.DraftFormValues
 	if src.EvaluationModel != "" {
 		dst.EvaluationModel = src.EvaluationModel
 	}
@@ -1285,6 +1468,7 @@ func (r *Repository) evaluatePreFlightWithFlagship(
 		Title:           in.Title,
 		Summary:         in.Summary,
 		DetailFields:    in.DetailFields,
+		FormFields:      in.FormFields,
 		DetailBody:      in.DetailBody,
 		SourceURL:       in.SourceURL,
 		ConnectorID:     in.ConnectorID,
@@ -1314,6 +1498,7 @@ func (r *Repository) evaluatePreFlightWithFlagship(
 		WaitCondition:     trimRunes(strings.TrimSpace(fRes.WaitCondition), 120),
 		DraftReason:       trimRunes(strings.TrimSpace(fRes.DraftReason), 240),
 		DraftInput:        trimRunes(strings.TrimSpace(fRes.DraftInput), 240),
+		DraftFormValues:   SanitizeDraftFormValues(fRes.DraftFormValues, in.FormFields),
 	}
 
 	optID := strings.TrimSpace(fRes.RecommendedOptionID)
@@ -1368,17 +1553,18 @@ func (r *Repository) evaluatePreFlightWithFlagship(
 }
 
 type llmPreFlightDecision struct {
-	ScopeRelevance      string   `json:"scope_relevance"`
-	TriggeredRedlines   []string `json:"triggered_redlines"`
-	MatchedPrinciples   []string `json:"matched_principles"`
-	RecommendedAction   string   `json:"recommended_action"`
-	RecommendedOptionID string   `json:"recommended_option_id,omitempty"`
-	PreconditionMet     *bool    `json:"precondition_met,omitempty"`
-	WaitCondition       string   `json:"wait_condition,omitempty"`
-	Confidence          float64  `json:"confidence"`
-	Recommendation      string   `json:"recommendation"`
-	DraftReason         string   `json:"draft_reason"`
-	DraftInput          string   `json:"draft_input,omitempty"`
+	ScopeRelevance      string            `json:"scope_relevance"`
+	TriggeredRedlines   []string          `json:"triggered_redlines"`
+	MatchedPrinciples   []string          `json:"matched_principles"`
+	RecommendedAction   string            `json:"recommended_action"`
+	RecommendedOptionID string            `json:"recommended_option_id,omitempty"`
+	PreconditionMet     *bool             `json:"precondition_met,omitempty"`
+	WaitCondition       string            `json:"wait_condition,omitempty"`
+	Confidence          float64           `json:"confidence"`
+	Recommendation      string            `json:"recommendation"`
+	DraftReason         string            `json:"draft_reason"`
+	DraftInput          string            `json:"draft_input,omitempty"`
+	DraftFormValues     map[string]string `json:"draft_form_values,omitempty"`
 }
 
 func formatRecentCasesForPrompt(cases []DecisionCase) string {
@@ -1401,6 +1587,9 @@ func formatRecentCasesForPrompt(cases []DecisionCase) string {
 			fallbackString(c.UserOptionLabel, c.UserOptionID), c.UserOptionID))
 		if strings.TrimSpace(c.UserReason) != "" {
 			b.WriteString("；本尊理由：" + trimRunes(c.UserReason, 100))
+		}
+		if len(c.FormValues) > 0 {
+			b.WriteString("；已选表单：" + formatFormValuesInline(c.FormValues))
 		}
 		b.WriteString("\n")
 	}
@@ -1445,10 +1634,13 @@ func evaluatePreFlightWithLLM(
 	if len(in.Options) > 0 {
 		sys.WriteString("   - 同时，仅当 precondition_met=true 且非 wait/review 时，从下方【可选动作列表】中择一填入 recommended_option_id（wait/review 必须留空），并在 draft_input 中给出可直接提交给外部工具的意见/回复草稿。\n")
 	}
+	if len(in.FormFields) > 0 {
+		sys.WriteString("   - 若下方提供了【待填表单下拉项】，请结合单据内容、准则与历史先例在 draft_form_values 中为可确定的下拉项预选最合适的选项（值必须严格取自该字段的 options 列表；拿不准可省略留给本尊亲自下拉选择）。\n")
+	}
 	sys.WriteString("5. 文案克制准确：recommendation 用 1 句简洁中文说清判断依据（<=60字）；draft_reason 贴合 recommended_action 给出可直接复制的理由/备注（wait/review/dismiss 可留空或简短核对提示）。绝不编造识海里不存在的原则标题或事实。\n")
 	sys.WriteString("6. 必须仅输出严格 JSON 对象，不要包含 Markdown 代码块之外的多余文字：\n")
-	if len(in.Options) > 0 {
-		sys.WriteString(`{"scope_relevance":"owned|related|out_of_scope","triggered_redlines":[],"matched_principles":[],"recommended_action":"approve|reject|wait|review|dispatch_fix|dismiss","recommended_option_id":"","precondition_met":true,"wait_condition":"","confidence":0.85,"recommendation":"...","draft_reason":"...","draft_input":"..."}`)
+	if len(in.Options) > 0 || len(in.FormFields) > 0 {
+		sys.WriteString(`{"scope_relevance":"owned|related|out_of_scope","triggered_redlines":[],"matched_principles":[],"recommended_action":"approve|reject|wait|review|dispatch_fix|dismiss","recommended_option_id":"","precondition_met":true,"wait_condition":"","confidence":0.85,"recommendation":"...","draft_reason":"...","draft_input":"...","draft_form_values":{}}`)
 	} else {
 		sys.WriteString(`{"scope_relevance":"owned|related|out_of_scope","triggered_redlines":[],"matched_principles":[],"recommended_action":"approve|reject|wait|review|dispatch_fix|dismiss","precondition_met":true,"wait_condition":"","confidence":0.85,"recommendation":"...","draft_reason":"..."}`)
 	}
@@ -1502,6 +1694,20 @@ func evaluatePreFlightWithLLM(
 	}
 	if in.ApprovalTool != "" {
 		userMsg.WriteString("审批工具：" + in.ApprovalTool + "\n")
+	}
+	if len(in.FormFields) > 0 {
+		userMsg.WriteString("【待填表单下拉项】\n")
+		for _, ff := range in.FormFields {
+			reqTag := ""
+			if ff.Required {
+				reqTag = " [必填]"
+			}
+			curTag := "未选"
+			if strings.TrimSpace(ff.CurrentValue) != "" {
+				curTag = ff.CurrentValue
+			}
+			userMsg.WriteString(fmt.Sprintf("  - key=%q%s 当前值=%q 可选项=%q\n", ff.Key, reqTag, curTag, ff.Options))
+		}
 	}
 	if len(in.Options) > 0 {
 		userMsg.WriteString("【可选动作列表】\n")
@@ -1884,13 +2090,13 @@ func (r *Repository) evaluatePreFlightWithDecisionModel(
 	}
 
 	var (
-		action         string
-		actConf        float64
-		hasActConf     bool
-		recOptID       string
-		recOptLabel    string
-		draftInput     string
-		matchedDynOpt  *DecisionOptionSpec
+		action        string
+		actConf       float64
+		hasActConf    bool
+		recOptID      string
+		recOptLabel   string
+		draftInput    string
+		matchedDynOpt *DecisionOptionSpec
 	)
 
 	if hasDynamicOptions {
@@ -2326,6 +2532,7 @@ func sanitizeLLMPreFlightDecision(raw llmPreFlightDecision, activePrinciples []P
 		RecommendedOptionID:    recOptID,
 		RecommendedOptionLabel: recOptLabel,
 		DraftInput:             draftInput,
+		DraftFormValues:        SanitizeDraftFormValues(raw.DraftFormValues, in.FormFields),
 	}
 }
 
@@ -2583,9 +2790,13 @@ func (r *Repository) ActOnTicket(ctx context.Context, id string, req PreFlightAc
 
 	userInput := strings.TrimSpace(req.UserInput)
 	userReason := strings.TrimSpace(req.UserReason)
+	formValues := cloneStringMap(req.FormValues)
 	if req.RetryOnly {
 		if userInput == "" {
 			userInput = target.UserInput
+		}
+		if len(formValues) == 0 && len(target.FormValues) > 0 {
+			formValues = cloneStringMap(target.FormValues)
 		}
 		if userReason == "" {
 			userReason = target.UserReason
@@ -2619,7 +2830,7 @@ func (r *Repository) ActOnTicket(ctx context.Context, id string, req PreFlightAc
 			execError = fmt.Sprintf("未找到已注册的工具连接器「%s」", target.ConnectorID)
 			execErrorCode = "connector_not_found"
 		} else {
-			res, execErr := r.executeTicketConnectorAction(ctx, conn, *target, *chosenOpt, userInput)
+			res, execErr := r.executeTicketConnectorAction(ctx, conn, *target, *chosenOpt, userInput, formValues)
 			if execErr != nil || !res.OK {
 				execStatus = "failed"
 				execDetail = res.Detail
@@ -2642,9 +2853,21 @@ func (r *Repository) ActOnTicket(ctx context.Context, id string, req PreFlightAc
 
 		// Safe failure handling: keep status="pending", save execution failure details,
 		// DO NOT record DecisionCase or Chronicle memory!
+		// Use a detached persistCtx so a client disconnect/timeout during external execution
+		// never causes loadAllPreFlightPacks(ctx) to fail silently and return a spurious 404 ErrNotFound.
 		if execStatus == "failed" {
+			if errors.Is(ctx.Err(), context.Canceled) && (execErrorCode == "error" || execErrorCode == "execution_failed" || strings.EqualFold(strings.TrimSpace(execError), "context canceled")) {
+				execErrorCode = "client_canceled"
+				execError = "请求在等待外部工具回执时中断，请点击「刷新详情」确认原页状态后再重试"
+			} else if errors.Is(ctx.Err(), context.DeadlineExceeded) && (execErrorCode == "error" || execErrorCode == "execution_failed" || strings.Contains(strings.ToLower(execError), "context deadline exceeded")) {
+				execErrorCode = "timeout"
+				execError = "等待外部工具执行超时，请检查目标页面或浏览器扩展状态后再重试"
+			}
+			persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer persistCancel()
+
 			r.mu.Lock()
-			all = r.loadAllPreFlightPacks(ctx)
+			all = r.loadAllPreFlightPacks(persistCtx)
 			idx := -1
 			for i := range all {
 				if all[i].ID == cleanID {
@@ -2660,6 +2883,7 @@ func (r *Repository) ActOnTicket(ctx context.Context, id string, req PreFlightAc
 			all[idx].ChosenOptionID = chosenID
 			all[idx].ChosenOptionLabel = chosenLabel
 			all[idx].UserInput = userInput
+			all[idx].FormValues = formValues
 			all[idx].UserReason = userReason
 			all[idx].ExecutionStatus = "failed"
 			all[idx].ExecutionDetail = execDetail
@@ -2669,7 +2893,7 @@ func (r *Repository) ActOnTicket(ctx context.Context, id string, req PreFlightAc
 				all[idx].ExecutionScreenshotURL = execScreenshotURL
 			}
 			updated := all[idx]
-			saveErr := r.saveAllPreFlightPacks(ctx, all)
+			saveErr := r.saveAllPreFlightPacks(persistCtx, all)
 			r.mu.Unlock()
 			if saveErr != nil {
 				return PreFlightPack{}, false, saveErr
@@ -2700,8 +2924,13 @@ func (r *Repository) ActOnTicket(ctx context.Context, id string, req PreFlightAc
 		agreed = false
 	}
 
+	// Persist resolved state with a detached context so an external action that already
+	// succeeded cannot fail to commit (and risk double-execution) if the client disconnected right at completion.
+	persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer persistCancel()
+
 	r.mu.Lock()
-	all = r.loadAllPreFlightPacks(ctx)
+	all = r.loadAllPreFlightPacks(persistCtx)
 	idx := -1
 	for i := range all {
 		if all[i].ID == cleanID {
@@ -2719,6 +2948,7 @@ func (r *Repository) ActOnTicket(ctx context.Context, id string, req PreFlightAc
 	all[idx].ChosenOptionID = chosenID
 	all[idx].ChosenOptionLabel = chosenLabel
 	all[idx].UserInput = userInput
+	all[idx].FormValues = formValues
 	all[idx].UserReason = userReason
 	all[idx].AgreedWithBrain = &agreed
 	all[idx].TimingDrift = timingDrift
@@ -2735,7 +2965,7 @@ func (r *Repository) ActOnTicket(ctx context.Context, id string, req PreFlightAc
 		all[idx].SessionKey = execSessionKey
 	}
 	updated := all[idx]
-	saveErr := r.saveAllPreFlightPacks(ctx, all)
+	saveErr := r.saveAllPreFlightPacks(persistCtx, all)
 	r.mu.Unlock()
 	if saveErr != nil {
 		return PreFlightPack{}, false, saveErr
@@ -2745,7 +2975,7 @@ func (r *Repository) ActOnTicket(ctx context.Context, id string, req PreFlightAc
 	isRealJudgment := nextStatus != "dismissed" && nextStatus != "escalated" &&
 		!strings.EqualFold(chosenID, "ignore") && !strings.EqualFold(chosenID, "dismiss") && !strings.EqualFold(chosenID, "escalate_council")
 	if isRealJudgment {
-		_, _ = r.RecordDecisionCase(ctx, DecisionCase{
+		_, _ = r.RecordDecisionCase(persistCtx, DecisionCase{
 			RealmID:          updated.RealmID,
 			MountID:          updated.MountID,
 			ConnectorID:      updated.ConnectorID,
@@ -2766,6 +2996,7 @@ func (r *Repository) ActOnTicket(ctx context.Context, id string, req PreFlightAc
 			UserOptionID:     chosenID,
 			UserOptionLabel:  chosenLabel,
 			UserInput:        userInput,
+			FormValues:       formValues,
 			UserReason:       userReason,
 			Agreed:           agreed,
 			TimingDrift:      timingDrift,
@@ -2804,7 +3035,7 @@ func (r *Repository) ActOnTicket(ctx context.Context, id string, req PreFlightAc
 		if reasonText != "" {
 			content.WriteString("\n理由：" + reasonText)
 		}
-		_, _ = r.AddMemory(ctx, Memory{
+		_, _ = r.AddMemory(persistCtx, Memory{
 			RealmID:    updated.RealmID,
 			Kind:       "decision",
 			Title:      fmt.Sprintf("预审结论（%s）：%s", verb, trimRunes(updated.Title, 38)),

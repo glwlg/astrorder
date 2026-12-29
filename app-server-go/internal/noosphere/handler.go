@@ -622,6 +622,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(sub, "/self/artifacts/"):
 		h.handleStudyArtifact(w, r, strings.TrimPrefix(sub, "/self/artifacts/"))
 		return
+	case strings.HasPrefix(sub, "/self/dreams/") && strings.HasSuffix(sub, "/image"):
+		did := strings.TrimSuffix(strings.TrimPrefix(sub, "/self/dreams/"), "/image")
+		h.handleSelfDreamImage(w, r, did)
+		return
+	case strings.HasPrefix(sub, "/self/travel/") && strings.HasSuffix(sub, "/image"):
+		pid := strings.TrimSuffix(strings.TrimPrefix(sub, "/self/travel/"), "/image")
+		h.handleSelfPostcardImage(w, r, pid)
+		return
 	case sub == "/self/messages", sub == "/self/messages/read", sub == "/self/messages/reply":
 		h.handleSelfMessages(w, r, sub)
 		return
@@ -1542,7 +1550,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				writeDomainErr(w, err)
 				return
 			}
-			h.notifyChanged(r.Context(), "preflight", updated.RealmID)
+			h.notifyChanged(context.WithoutCancel(r.Context()), "preflight", updated.RealmID)
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "execution_ok": execOK, "pack": updated})
 			return
 		}
@@ -1556,7 +1564,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				writeDomainErr(w, err)
 				return
 			}
-			h.notifyChanged(r.Context(), "preflight", updated.RealmID)
+			h.notifyChanged(context.WithoutCancel(r.Context()), "preflight", updated.RealmID)
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "pack": updated})
 			return
 		}

@@ -100,6 +100,19 @@ function legacyStatusLabel(status: string): string {
   }
 }
 
+function resolvePageFormFieldValue(
+  f: { key: string; label?: string; current_value?: string; options: string[] },
+  detailFields?: Record<string, string>,
+): string {
+  const direct = (f.current_value || '').trim()
+  if (direct) return direct
+  if (!detailFields) return ''
+  const raw = (detailFields[f.key] || (f.label ? detailFields[f.label] : '') || '').trim()
+  if (!raw) return ''
+  const hit = f.options.find((opt) => opt.trim().toLowerCase() === raw.toLowerCase())
+  return hit ? hit.trim() : ''
+}
+
 export function DecisionCard({
   pack,
   variant = 'panel',
@@ -117,11 +130,29 @@ export function DecisionCard({
 }: DecisionCardProps) {
   const fieldId = useId()
   const inputRef = useRef<HTMLInputElement>(null)
+  const formSelectRefs = useRef<Record<string, HTMLSelectElement | null>>({})
 
   const dynamicOptions = useMemo(
     () => (Array.isArray(pack.options) && pack.options.length > 0 ? pack.options : []),
     [pack.options],
   )
+  const formFields = useMemo(
+    () =>
+      Array.isArray(pack.form_fields)
+        ? pack.form_fields.filter((f) => f && f.key?.trim() && Array.isArray(f.options) && f.options.length > 0)
+        : [],
+    [pack.form_fields],
+  )
+  const defaultFormValues = useMemo(() => {
+    const out: Record<string, string> = {}
+    for (const f of formFields) {
+      const fromSaved = pack.form_values?.[f.key]
+      const fromDraft = pack.draft_form_values?.[f.key]
+      const fromPage = resolvePageFormFieldValue(f, pack.detail_fields)
+      out[f.key] = (fromSaved || fromDraft || fromPage || '').trim()
+    }
+    return out
+  }, [formFields, pack.detail_fields, pack.draft_form_values, pack.form_values])
   const hasDynamicOptions = dynamicOptions.length > 0
   const hasInputOption = useMemo(
     () => dynamicOptions.some((o) => o.supports_input || o.requires_input),
@@ -136,6 +167,15 @@ export function DecisionCard({
 
   const defaultInput = pack.draft_input ?? defaultInputOption?.default_input ?? ''
   const [inputDraftState, setInputDraftState] = useState<{ packId: string; value: string } | null>(null)
+  const [formDraftState, setFormDraftState] = useState<{
+    packId: string
+    values: Record<string, string>
+  } | null>(null)
+  const [formValidationState, setFormValidationState] = useState<{
+    packId: string
+    fieldKey: string
+    message: string
+  } | null>(null)
   const [userReason, setUserReason] = useState('')
   const [showReasonField, setShowReasonField] = useState(false)
   const [showDeferPanel, setShowDeferPanel] = useState(false)
@@ -148,6 +188,14 @@ export function DecisionCard({
 
   const userInput =
     inputDraftState && inputDraftState.packId === pack.id ? inputDraftState.value : defaultInput
+  const selectedFormValues = useMemo(() => {
+    if (formDraftState && formDraftState.packId === pack.id) {
+      return { ...defaultFormValues, ...formDraftState.values }
+    }
+    return defaultFormValues
+  }, [defaultFormValues, formDraftState, pack.id])
+  const formValidationError =
+    formValidationState && formValidationState.packId === pack.id ? formValidationState : null
   const inputValidationError =
     validationState && validationState.packId === pack.id ? validationState.message : null
 
@@ -256,8 +304,43 @@ export function DecisionCard({
         ? pack.recommendation.trim()
         : ''
 
+  const collectFormValuesPayload = (): Record<string, string> | undefined => {
+    if (formFields.length === 0) return undefined
+    const out: Record<string, string> = {}
+    for (const f of formFields) {
+      const val = (selectedFormValues[f.key] || '').trim()
+      if (val) out[f.key] = val
+    }
+    return Object.keys(out).length > 0 ? out : undefined
+  }
+
+  const validateRequiredFormFields = (actionLabel: string): boolean => {
+    for (const f of formFields) {
+      if (!f.required) continue
+      const val = (selectedFormValues[f.key] || '').trim()
+      if (!val) {
+        setFormValidationState({
+          packId: pack.id,
+          fieldKey: f.key,
+          message: `执行「${actionLabel}」前请先选择必填项「${f.label || f.key}」`,
+        })
+        formSelectRefs.current[f.key]?.focus()
+        return false
+      }
+    }
+    setFormValidationState(null)
+    return true
+  }
+
   const handleClickDynamicOption = (opt: NoosphereDecisionOptionSpec) => {
     if (busy) return
+    const isRejectOrIgnore =
+      Boolean(opt.no_external_exec) ||
+      opt.style === 'danger' ||
+      /(?:ignore|dismiss|reject|return|decline|退回|拒绝|驳回|忽略)/i.test(`${opt.id} ${opt.label}`)
+    if (!isRejectOrIgnore && formFields.length > 0 && !validateRequiredFormFields(opt.label)) {
+      return
+    }
     const optionAcceptsInput = Boolean(opt.supports_input || opt.requires_input)
     if (opt.requires_input && !userInput.trim()) {
       setValidationState({ packId: pack.id, message: `执行「${opt.label}」前请先填写内容` })
@@ -265,13 +348,16 @@ export function DecisionCard({
       return
     }
     setValidationState(null)
+    setFormValidationState(null)
     setPendingOp({
       packId: pack.id,
       kind: isSentinelSource && !opt.no_external_exec ? 'act_sentinel' : 'act_local',
     })
+    const formValuesPayload = opt.no_external_exec ? undefined : collectFormValuesPayload()
     void onAct(pack, {
       option_id: opt.id,
       user_input: optionAcceptsInput ? userInput.trim() || undefined : undefined,
+      ...(formValuesPayload ? { form_values: formValuesPayload } : {}),
       user_reason: userReason.trim() || undefined,
     })
   }
@@ -280,6 +366,10 @@ export function DecisionCard({
     action: 'approve' | 'reject' | 'dispatch_fix' | 'escalate_council' | 'dismiss',
   ) => {
     if (busy) return
+    if (action === 'approve' && formFields.length > 0 && !validateRequiredFormFields('确认放行')) {
+      return
+    }
+    setFormValidationState(null)
     setPendingOp({
       packId: pack.id,
       kind:
@@ -287,11 +377,14 @@ export function DecisionCard({
           ? 'act_sentinel'
           : 'act_local',
     })
+    const formValuesPayload =
+      action === 'dismiss' || action === 'escalate_council' ? undefined : collectFormValuesPayload()
     void onAct(pack, {
       action,
       note:
         userReason.trim() ||
         (action === 'reject' || action === 'approve' ? pack.draft_reason || undefined : undefined),
+      ...(formValuesPayload ? { form_values: formValuesPayload } : {}),
       user_reason: userReason.trim() || undefined,
     })
   }
@@ -631,6 +724,97 @@ export function DecisionCard({
         {/* 5. Pending Interactive Action Bar */}
         {isPending ? (
           <div className="noo-dc-interact">
+            {formFields.length > 0 && (
+              <div
+                className="noo-dc-form-fields"
+                data-testid={`decision-card-form-fields-${pack.id}`}
+              >
+                {formFields.map((ff, idx) => {
+                  const selId = `${fieldId}-form-${idx}`
+                  const errId = `${selId}-err`
+                  const curVal = selectedFormValues[ff.key] || ''
+                  const labelText = ff.label || ff.key
+                  const userEdited = Boolean(
+                    formDraftState &&
+                      formDraftState.packId === pack.id &&
+                      Object.prototype.hasOwnProperty.call(formDraftState.values, ff.key),
+                  )
+                  const isBrainPreselected =
+                    !userEdited &&
+                    Boolean(curVal) &&
+                    Boolean(pack.draft_form_values?.[ff.key]) &&
+                    pack.draft_form_values?.[ff.key] === curVal
+                  const pageVal = resolvePageFormFieldValue(ff, pack.detail_fields)
+                  const isPagePreselected =
+                    !userEdited &&
+                    !isBrainPreselected &&
+                    Boolean(curVal) &&
+                    Boolean(pageVal) &&
+                    pageVal === curVal
+                  const fieldErr =
+                    formValidationError && formValidationError.fieldKey === ff.key
+                      ? formValidationError.message
+                      : null
+                  const renderOptions =
+                    curVal && !ff.options.includes(curVal) ? [curVal, ...ff.options] : ff.options
+                  return (
+                    <div key={ff.key} className="noo-dc-field">
+                      <label className="noo-dc-field-label noo-dc-form-field-label" htmlFor={selId}>
+                        <span>{labelText}</span>
+                        {ff.required && !pageVal && (
+                          <span className="noo-dc-required-star" aria-hidden="true">
+                            *
+                          </span>
+                        )}
+                        {isBrainPreselected && (
+                          <span className="noo-dc-form-badge is-brain">识海预选</span>
+                        )}
+                        {isPagePreselected && (
+                          <span className="noo-dc-form-badge is-page">原页已选</span>
+                        )}
+                      </label>
+                      <select
+                        ref={(el) => {
+                          formSelectRefs.current[ff.key] = el
+                        }}
+                        id={selId}
+                        className="noo-dc-input noo-dc-select"
+                        value={curVal}
+                        disabled={busy}
+                        required={Boolean(ff.required)}
+                        aria-required={ff.required ? 'true' : undefined}
+                        aria-invalid={fieldErr ? 'true' : undefined}
+                        aria-describedby={fieldErr ? errId : undefined}
+                        onChange={(e) => {
+                          const nextVal = e.target.value
+                          setFormDraftState((prev) => ({
+                            packId: pack.id,
+                            values: {
+                              ...(prev && prev.packId === pack.id ? prev.values : {}),
+                              [ff.key]: nextVal,
+                            },
+                          }))
+                          if (fieldErr) setFormValidationState(null)
+                        }}
+                      >
+                        <option value="">{ff.placeholder || `请选择${labelText}…`}</option>
+                        {renderOptions.map((optVal) => (
+                          <option key={optVal} value={optVal}>
+                            {optVal}
+                          </option>
+                        ))}
+                      </select>
+                      {fieldErr && (
+                        <span id={errId} className="noo-dc-field-error" role="alert">
+                          {fieldErr}
+                        </span>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+
             {hasInputOption && (
               <div className="noo-dc-field">
                 <label className="noo-dc-field-label" htmlFor={`${fieldId}-input`}>
@@ -964,6 +1148,14 @@ export function DecisionCard({
               )}
             </div>
 
+            {pack.form_values && Object.keys(pack.form_values).length > 0 && (
+              <div className="noo-dc-receipt-detail">
+                已选表单：
+                {Object.entries(pack.form_values)
+                  .map(([k, v]) => `${k}：${v}`)
+                  .join(' · ')}
+              </div>
+            )}
             {pack.user_input && (
               <div className="noo-dc-receipt-detail">提交内容：{pack.user_input}</div>
             )}

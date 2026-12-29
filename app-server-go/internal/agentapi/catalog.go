@@ -1363,11 +1363,15 @@ var ExtendedCapabilities = []Capability{
 	},
 	{
 		ID:      "mind.preflight.resolve",
-		Summary: "Approve, reject, dismiss, or escalate a Pre-Flight Decision Pack by ID.",
+		Summary: "Approve, reject, dismiss, or execute a dynamic option on a Pre-Flight Decision Pack by ID (supports interactive form_values dropdown selections).",
 		Input: map[string]any{
-			"id":     "required preflight pack ID",
-			"action": "approve | reject | dismiss | dispatch_fix | escalate_council",
-			"note":   "optional decision note",
+			"id":          "required preflight pack ID",
+			"action":      "approve | reject | dismiss | defer | dispatch_fix | escalate_council (or omit when option_id is provided)",
+			"option_id":   "optional dynamic option ID from pack.options",
+			"user_input":  "optional approval comment / reply text forwarded to external tool",
+			"form_values": "optional JSON object of dropdown/form selections keyed by pack.form_fields[].key (e.g. {\"影响范围\":\"三级\"})",
+			"user_reason": "optional owner rationale for Brain learning",
+			"note":        "optional decision note",
 		},
 	},
 	{

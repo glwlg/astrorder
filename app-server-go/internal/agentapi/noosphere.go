@@ -1357,6 +1357,22 @@ func (h *Handler) invokeMindPreFlightResolve(ctx context.Context, payload map[st
 		UserInput:  payloadString(payload, "user_input"),
 		UserReason: payloadString(payload, "user_reason"),
 	}
+	if rawFV, ok := payload["form_values"].(map[string]any); ok && len(rawFV) > 0 {
+		fv := make(map[string]string, len(rawFV))
+		for k, v := range rawFV {
+			ck := strings.TrimSpace(k)
+			if ck == "" || v == nil {
+				continue
+			}
+			cv := strings.TrimSpace(fmt.Sprint(v))
+			if cv != "" {
+				fv[ck] = cv
+			}
+		}
+		if len(fv) > 0 {
+			req.FormValues = fv
+		}
+	}
 	if retry, ok := payload["retry_only"].(bool); ok {
 		req.RetryOnly = retry
 	}

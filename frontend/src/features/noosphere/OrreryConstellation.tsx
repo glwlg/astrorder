@@ -1,12 +1,12 @@
 import {
   IconActivityHeartbeat,
-  IconAtom2,
   IconCopy,
   IconEdit,
   IconExternalLink,
   IconFlame,
   IconFocusCentered,
   IconFolder,
+  IconLayersSubtract,
   IconLink,
   IconLock,
   IconMinus,
@@ -490,7 +490,7 @@ export function OrreryConstellation({
 
   return (
     <div ref={shellRef} className={`noo-constellation-shell is-atlas${hasDrawerOpen ? ' has-drawer' : ''}`}>
-      {/* Unified Theme-Matched 3D Spherical Constellation Engine */}
+      {/* Unified Theme-Matched 3D Stratified Topology Engine */}
       <ConstellationCosmosCanvas
         hostRef={shellRef}
         stars={layout.stars}
@@ -536,7 +536,9 @@ export function OrreryConstellation({
           {effectiveSubgraphHops > 0
             ? '局部脉络视角，底栏可切回全域'
             : mode3D
-              ? '拖拽 360° 旋转识海 · 滚轮缩放 · 点击节点聚焦'
+              ? activeRealmObj
+                ? '语义分层拓扑 · 拖拽旋转 · 滚轮缩放 · 点击节点聚焦'
+                : '多域分层拓扑 · 拖拽旋转 · 滚轮缩放 · 点击节点聚焦'
               : '拖拽平移 · 滚轮缩放 · 点击节点查看详情'}
         </span>
         <div className="noo-hud-pills">
@@ -557,10 +559,10 @@ export function OrreryConstellation({
             type="button"
             className={`noo-hud-pill${mode3D ? ' is-cobalt' : ''}`}
             onClick={() => setMode3D((v) => !v)}
-            title="切换 3D 全息识球与 2D 平面脉络"
+            title="切换 3D 分层拓扑与 2D 平面脉络"
           >
-            <IconAtom2 size={14} />
-            {mode3D ? '全息 3D' : '平面 2D'}
+            <IconLayersSubtract size={14} />
+            {mode3D ? '3D 分层' : '平面 2D'}
           </button>
           <button
             type="button"

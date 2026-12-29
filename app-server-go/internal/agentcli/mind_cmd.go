@@ -960,19 +960,60 @@ func buildMindCommand() *commandDefinition {
 
 	mindPreFlightResolve := &commandDefinition{
 		name: "resolve",
-		help: "Approve, reject, dismiss, or escalate a Pre-Flight Decision Pack by ID",
+		help: "Approve, reject, dismiss, or execute a dynamic option on a Pre-Flight Decision Pack by ID",
 		options: []optionDefinition{
 			{name: "id", flags: []string{"--id"}, metavar: "PACK_ID", kind: kindString, required: true, help: "Pre-flight pack ID"},
-			{name: "action", flags: []string{"--action"}, metavar: "ACTION", kind: kindString, required: true, help: "approve | reject | dismiss | dispatch_fix | escalate_council"},
+			{name: "action", flags: []string{"--action"}, metavar: "ACTION", kind: kindString, help: "approve | reject | dismiss | defer | dispatch_fix | escalate_council"},
+			{name: "option_id", flags: []string{"--option-id"}, metavar: "OPTION_ID", kind: kindString, help: "Dynamic option ID from pack.options"},
+			{name: "user_input", flags: []string{"--user-input"}, metavar: "TEXT", kind: kindString, help: "Approval comment or reply forwarded to the external tool"},
+			{name: "user_reason", flags: []string{"--user-reason"}, metavar: "TEXT", kind: kindString, help: "Decision rationale recorded for Brain learning"},
+			{name: "field", flags: []string{"--field"}, metavar: "K=V", kind: kindString, repeatable: true, help: "Form dropdown selection key=value (repeatable, e.g. --field \"影响范围=三级\")"},
+			{name: "form_values", flags: []string{"--form-values"}, metavar: "JSON", kind: kindJSON, help: "Optional JSON object of form dropdown selections"},
 			{name: "note", flags: []string{"--note"}, metavar: "TEXT", kind: kindString, help: "Optional decision note"},
 		},
 		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
-			payload := map[string]any{
-				"id":     strings.TrimSpace(values["id"].(string)),
-				"action": strings.TrimSpace(values["action"].(string)),
+			action := ""
+			if v, ok := values["action"].(string); ok {
+				action = strings.TrimSpace(v)
 			}
-			if v, ok := values["note"].(string); ok && strings.TrimSpace(v) != "" {
-				payload["note"] = strings.TrimSpace(v)
+			optionID := ""
+			if v, ok := values["option_id"].(string); ok {
+				optionID = strings.TrimSpace(v)
+			}
+			if action == "" && optionID == "" {
+				return "", nil, fmt.Errorf("missing required flag --action or --option-id")
+			}
+			payload := map[string]any{
+				"id": strings.TrimSpace(values["id"].(string)),
+			}
+			if action != "" {
+				payload["action"] = action
+			}
+			if optionID != "" {
+				payload["option_id"] = optionID
+			}
+			for _, k := range []string{"note", "user_input", "user_reason"} {
+				if v, ok := values[k].(string); ok && strings.TrimSpace(v) != "" {
+					payload[k] = strings.TrimSpace(v)
+				}
+			}
+			formValues := map[string]any{}
+			if fv, ok := values["form_values"].(map[string]any); ok {
+				for k, v := range fv {
+					ck := strings.TrimSpace(k)
+					if ck != "" && v != nil && strings.TrimSpace(fmt.Sprint(v)) != "" {
+						formValues[ck] = strings.TrimSpace(fmt.Sprint(v))
+					}
+				}
+			}
+			for k, v := range parseKVAttrs(values["field"]) {
+				ck := strings.TrimSpace(k)
+				if ck != "" && v != nil && strings.TrimSpace(fmt.Sprint(v)) != "" {
+					formValues[ck] = strings.TrimSpace(fmt.Sprint(v))
+				}
+			}
+			if len(formValues) > 0 {
+				payload["form_values"] = formValues
 			}
 			return "mind.preflight.resolve", payload, nil
 		},

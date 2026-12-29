@@ -90,6 +90,7 @@ type connectorSignal struct {
 	Title           string
 	Summary         string
 	DetailFields    map[string]string
+	FormFields      []FormFieldSpec
 	DetailBody      string
 	DetailRefresh   bool
 	SourceURL       string
@@ -248,6 +249,7 @@ func (h *Handler) routeConnectorSignal(
 				SourceURL:     sig.SourceURL,
 				ItemID:        sig.ItemID,
 				DetailFields:  sig.DetailFields,
+				FormFields:    sig.FormFields,
 				DetailBody:    sig.DetailBody,
 				DetailRefresh: sig.DetailRefresh,
 				ScreenshotURL: sig.ScreenshotURL,
@@ -444,6 +446,7 @@ func extractWebSentinelSignals(evID string, data map[string]any) []connectorSign
 			if len(actions) == 0 {
 				actions = parseDecisionOptionsFromAny(it["options"])
 			}
+			formFields := parseFormFieldsFromAny(it["form_fields"])
 
 			dedupeKey := firstStringFromMap(it, "dedupe_key")
 			if dedupeKey == "" {
@@ -466,6 +469,7 @@ func extractWebSentinelSignals(evID string, data map[string]any) []connectorSign
 				Title:           itemTitle,
 				Summary:         fallbackString(itemSummary, trimRunes(detailBody, 240)),
 				DetailFields:    detailFields,
+				FormFields:      formFields,
 				DetailBody:      detailBody,
 				DetailRefresh:   detailRefresh,
 				SourceURL:       detailURL,
@@ -1126,6 +1130,24 @@ func parseDecisionOptionsFromAny(raw any) []DecisionOptionSpec {
 		}
 	}
 	return out
+}
+
+func parseFormFieldsFromAny(raw any) []FormFieldSpec {
+	if raw == nil {
+		return nil
+	}
+	if fields, ok := raw.([]FormFieldSpec); ok {
+		return SanitizeFormFields(fields)
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return nil
+	}
+	var out []FormFieldSpec
+	if json.Unmarshal(b, &out) != nil || len(out) == 0 {
+		return nil
+	}
+	return SanitizeFormFields(out)
 }
 
 func shortSignalHash(parts ...string) string {

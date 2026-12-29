@@ -37,6 +37,7 @@ type DecisionCase struct {
 	UserOptionID     string            `json:"user_option_id"`
 	UserOptionLabel  string            `json:"user_option_label,omitempty"`
 	UserInput        string            `json:"user_input,omitempty"`
+	FormValues       map[string]string `json:"form_values,omitempty"`
 	UserReason       string            `json:"user_reason,omitempty"`
 	Agreed           bool              `json:"agreed"`
 	TimingDrift      bool              `json:"timing_drift,omitempty"`

@@ -52,6 +52,7 @@ const STREAM_META = [
 
 const TWIN_SUBTABS: Array<{ id: TwinTab; label: string }> = [
   { id: 'flow', label: '心流与惦记' },
+  { id: 'life', label: '梦境与游历' },
   { id: 'self', label: '自我认识' },
   { id: 'study', label: '私人书房' },
   { id: 'boundaries', label: '边界设置' },
@@ -81,6 +82,7 @@ export function Mindstream({ realm, onClearRealm }: { realm: string; onClearReal
   const realmSelectId = useId()
   const hoursSelectId = useId()
   const [subTab, setSubTab] = useState<TwinTab>('flow')
+  const [previewDream, setPreviewDream] = useState<{ url: string; title: string; day: string; subtitle?: string; whisper?: string } | null>(null)
   const [focusBookId, setFocusBookId] = useState<string | undefined>(undefined)
   const [thread, setThread] = useState<Pick<Topic, 'id' | 'title'>>()
   const [newTopic, setNewTopic] = useState('')
@@ -94,7 +96,7 @@ export function Mindstream({ realm, onClearRealm }: { realm: string; onClearReal
     retry: false,
     gcTime: 0,
     refetchOnReconnect: 'always',
-    refetchInterval: q => (q.state.data?.running || q.state.data?.topics?.some(t => t.urgent) ? 3_000 : 60_000),
+    refetchInterval: q => (q.state.data?.running || q.state.data?.travel_running || q.state.data?.topics?.some(t => t.urgent) ? 3_000 : 60_000),
   })
   const selfQuery = useQuery({
     queryKey: ['astrorder', 'noosphere', 'self'],
@@ -459,8 +461,153 @@ export function Mindstream({ realm, onClearRealm }: { realm: string; onClearReal
               )}
               {update.isSuccess && (
                 <div className="ns-status-banner" role="status">
-                  {update.variables.action === 'release' ? '已放下话题。' : update.variables.action === 'snooze' ? '已搁置一天。' : '已安排复看。'}
+                  {update.variables.action === 'release'
+                    ? '已放下话题。'
+                    : update.variables.action === 'snooze'
+                      ? '已搁置一天。'
+                      : update.variables.action === 'dream_keep'
+                        ? '已把梦境灵感记入心流惦记。'
+                        : update.variables.action === 'dream_dismiss'
+                          ? '已阅收起，仍保存在「梦境与游历」画卷中。'
+                          : update.variables.action === 'dream_forget'
+                            ? '已淡忘这场梦。'
+                            : update.variables.action === 'travel_keep'
+                              ? '已把明信片里的地方记入心流惦记。'
+                              : update.variables.action === 'travel_bookmark'
+                                ? '已更新明信片收藏状态。'
+                                : update.variables.action === 'travel_dismiss'
+                                  ? '已阅收起，仍保存在「梦境与游历」明信片册中。'
+                                  : update.variables.action === 'travel_delete'
+                                    ? '已移除这张明信片。'
+                                    : '已安排复看。'}
                 </div>
+              )}
+
+              {state.travel_running && (
+                <div className="ns-status-banner" role="status">
+                  分身正在外头放风{state.travel_dest ? `（${state.travel_dest}）` : ''}，稍后寄回一张 35mm 胶片明信片…
+                </div>
+              )}
+
+              {state.latest_postcard && (
+                <article className="ns-dream-card ns-dream-card-flow" aria-label="旅途明信片">
+                  {state.latest_postcard.image_url && state.latest_postcard.image_status === 'ready' && (
+                    <button
+                      type="button"
+                      className="ns-dream-art-frame ns-postcard-frame"
+                      title="点击查看完整胶片明信片"
+                      onClick={() => setPreviewDream({
+                        url: state.latest_postcard!.image_url!,
+                        title: state.latest_postcard!.title,
+                        day: state.latest_postcard!.day,
+                        subtitle: `35mm 明信片 · ${state.latest_postcard!.destination}${state.latest_postcard!.weather ? ` · ${state.latest_postcard!.weather}` : ''}`,
+                        whisper: state.latest_postcard!.souvenir ? `带回的小手信：${state.latest_postcard!.souvenir}` : state.latest_postcard!.note,
+                      })}
+                    >
+                      <img src={state.latest_postcard.image_url} alt={state.latest_postcard.title} className="ns-dream-art-img" loading="lazy" />
+                      {(state.latest_postcard.weather || state.latest_postcard.local_time) && (
+                        <span className="ns-postcard-film-badge">
+                          {state.latest_postcard.local_time ? `${state.latest_postcard.local_time} · ` : ''}{state.latest_postcard.weather || state.latest_postcard.destination}
+                        </span>
+                      )}
+                    </button>
+                  )}
+                  <div className="ns-dream-body">
+                    <div className="ns-dream-kicker">
+                      <span>POSTCARD · {state.latest_postcard.destination} · {state.latest_postcard.day}</span>
+                      {state.latest_postcard.weather && <span className="ns-meta-time">{state.latest_postcard.weather}</span>}
+                    </div>
+                    <h4 className="ns-dream-title">《{state.latest_postcard.title}》</h4>
+                    {state.latest_postcard.happening && (
+                      <div className="ns-dream-seeds">
+                        <span className="ns-dream-seed ns-postcard-happening">凑热闹：{state.latest_postcard.happening}</span>
+                      </div>
+                    )}
+                    <p className="ns-dream-scene">{state.latest_postcard.note}</p>
+                    {state.latest_postcard.souvenir && <p className="ns-dream-whisper">小手信：{state.latest_postcard.souvenir}</p>}
+                    <div className="ns-dream-actions">
+                      <button
+                        type="button"
+                        className="ns-btn ns-btn-sm ns-btn-ghost"
+                        disabled={busy}
+                        onClick={() => update.mutate({ action: 'travel_bookmark', revision: state.revision, postcard_id: state.latest_postcard!.id })}
+                      >
+                        {state.latest_postcard.bookmarked ? '已收藏' : '收藏明信片'}
+                      </button>
+                      {state.latest_postcard.kept_as_topic ? (
+                        <span className="ns-meta-time">已记入心流惦记</span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="ns-btn ns-btn-sm"
+                          disabled={busy || !!selfData?.paused}
+                          onClick={() => update.mutate({ action: 'travel_keep', revision: state.revision, postcard_id: state.latest_postcard!.id })}
+                        >
+                          想去逛逛（记入惦记）
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="ns-btn ns-btn-sm ns-btn-ghost"
+                        disabled={busy}
+                        onClick={() => update.mutate({ action: 'travel_dismiss', revision: state.revision, postcard_id: state.latest_postcard!.id })}
+                      >
+                        已阅收起
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              )}
+
+              {state.latest_dream && (
+                <article className="ns-dream-card ns-dream-card-flow" aria-label="昨夜一梦">
+                  {state.latest_dream.image_url && state.latest_dream.image_status === 'ready' && (
+                    <button
+                      type="button"
+                      className="ns-dream-art-frame"
+                      title="点击查看完整梦境画面"
+                      onClick={() => setPreviewDream({
+                        url: state.latest_dream!.image_url!,
+                        title: state.latest_dream!.title,
+                        day: state.latest_dream!.day,
+                        whisper: state.latest_dream!.whisper,
+                      })}
+                    >
+                      <img src={state.latest_dream.image_url} alt={state.latest_dream.title} className="ns-dream-art-img" loading="lazy" />
+                    </button>
+                  )}
+                  <div className="ns-dream-body">
+                    <div className="ns-dream-kicker">
+                      <span>昨夜一梦 · {state.latest_dream.day}</span>
+                      <span className="ns-meta-time">仅私人回味，不入正式记忆</span>
+                    </div>
+                    <h4 className="ns-dream-title">《{state.latest_dream.title}》</h4>
+                    <p className="ns-dream-scene">{state.latest_dream.scene}</p>
+                    {state.latest_dream.whisper && <p className="ns-dream-whisper">{state.latest_dream.whisper}</p>}
+                    <div className="ns-dream-actions">
+                      {state.latest_dream.kept_as_topic ? (
+                        <span className="ns-meta-time">已醒来记入心流惦记</span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="ns-btn ns-btn-sm"
+                          disabled={busy || !!selfData?.paused}
+                          onClick={() => update.mutate({ action: 'dream_keep', revision: state.revision, dream_id: state.latest_dream!.id })}
+                        >
+                          醒来记下（转入惦记）
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="ns-btn ns-btn-sm ns-btn-ghost"
+                        disabled={busy}
+                        onClick={() => update.mutate({ action: 'dream_dismiss', revision: state.revision, dream_id: state.latest_dream!.id })}
+                      >
+                        已阅收起
+                      </button>
+                    </div>
+                  </div>
+                </article>
               )}
 
               {selfData && selfData.generation > 0 && (
@@ -584,6 +731,30 @@ export function Mindstream({ realm, onClearRealm }: { realm: string; onClearReal
       </div>
 
       {thread && <SelfInbox thread={{ ...thread, close: () => setThread(undefined) }} />}
+      {previewDream && (
+        <div
+          className="ns-dream-lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label={previewDream.title}
+          onClick={() => setPreviewDream(null)}
+          onKeyDown={e => { if (e.key === 'Escape') setPreviewDream(null) }}
+        >
+          <div className="ns-dream-lightbox-card" onClick={e => e.stopPropagation()}>
+            <div className="ns-dream-lightbox-head">
+              <div>
+                <span className="ns-dream-kicker">{previewDream.subtitle || `${previewDream.day} · 昨夜一梦`}</span>
+                <strong className="ns-dream-lightbox-title">《{previewDream.title}》</strong>
+              </div>
+              <button type="button" className="ns-btn ns-btn-sm ns-btn-ghost" onClick={() => setPreviewDream(null)}>
+                关闭
+              </button>
+            </div>
+            <img src={previewDream.url} alt={previewDream.title} className="ns-dream-lightbox-img" />
+            {previewDream.whisper && <p className="ns-dream-whisper">{previewDream.whisper}</p>}
+          </div>
+        </div>
+      )}
     </div>
   )
 }

@@ -244,17 +244,40 @@ func (s *selfSession) mindstream(realm string, now int64) map[string]any {
 			}
 		}
 	}
-	return map[string]any{
-		"revision": s.Revision,
-		"enabled":  a.Enabled && !s.Paused && !s.scopeLost,
-		"running":  a.Running,
-		"last_run": a.LastRun,
-		"trigger":  a.Trigger,
-		"status":   a.Status,
-		"runs":     runs,
-		"topics":   topics,
-		"released": released,
+	var latestDream *selfDream
+	if !s.scopeLost && len(a.SleepState.Dreams) > 0 {
+		d := a.SleepState.Dreams[0]
+		if !d.Dismissed && now-d.CreatedAt <= dreamFreshSeconds {
+			latestDream = &d
+		}
 	}
+	var latestPostcard *selfPostcard
+	if !s.scopeLost && len(a.TravelState.Postcards) > 0 {
+		c := a.TravelState.Postcards[0]
+		if !c.Dismissed && now-c.CreatedAt <= postcardFreshSeconds {
+			latestPostcard = &c
+		}
+	}
+	res := map[string]any{
+		"revision":       s.Revision,
+		"enabled":        a.Enabled && !s.Paused && !s.scopeLost,
+		"running":        a.Running,
+		"last_run":       a.LastRun,
+		"trigger":        a.Trigger,
+		"status":         a.Status,
+		"runs":           runs,
+		"topics":         topics,
+		"released":       released,
+		"travel_running": a.TravelState.Running || a.TravelState.WantNow,
+		"travel_dest":    a.TravelState.CurrentDest,
+	}
+	if latestDream != nil {
+		res["latest_dream"] = latestDream
+	}
+	if latestPostcard != nil {
+		res["latest_postcard"] = latestPostcard
+	}
+	return res
 }
 
 func (a *selfAttention) archiveTopic(t selfTopic, now int64, faded bool) {

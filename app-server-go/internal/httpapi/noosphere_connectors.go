@@ -247,6 +247,49 @@ func (c *webSentinelToolConnector) ExecuteAction(ctx context.Context, req noosph
 	}
 
 	ticketID := connectorMetaString(req.Metadata, "ticket_id")
+	var sentinelFormFields []websentinel.SentinelFormField
+	currentByKey := make(map[string]string, len(req.FormFields)*2)
+	if len(req.FormFields) > 0 {
+		sentinelFormFields = make([]websentinel.SentinelFormField, 0, len(req.FormFields))
+		for _, ff := range req.FormFields {
+			if cv := strings.TrimSpace(ff.CurrentValue); cv != "" {
+				if lk := strings.ToLower(strings.TrimSpace(ff.Key)); lk != "" {
+					currentByKey[lk] = cv
+				}
+				if ll := strings.ToLower(strings.TrimSpace(ff.Label)); ll != "" {
+					currentByKey[ll] = cv
+				}
+			}
+			sentinelFormFields = append(sentinelFormFields, websentinel.SentinelFormField{
+				Key:          ff.Key,
+				Label:        ff.Label,
+				Kind:         ff.Kind,
+				Selector:     ff.Selector,
+				Options:      append([]string(nil), ff.Options...),
+				CurrentValue: ff.CurrentValue,
+				Required:     ff.Required,
+				Placeholder:  ff.Placeholder,
+			})
+		}
+	}
+	// Skip forwarding unchanged page-preselected dropdown values so the extension
+	// does not force-click an already-filled or read-only dropdown for subsequent approvers.
+	effectiveFormValues := req.FormValues
+	if len(req.FormValues) > 0 && len(currentByKey) > 0 {
+		filtered := make(map[string]string, len(req.FormValues))
+		for k, v := range req.FormValues {
+			cv := currentByKey[strings.ToLower(strings.TrimSpace(k))]
+			if cv != "" && strings.EqualFold(strings.TrimSpace(v), cv) {
+				continue
+			}
+			filtered[k] = v
+		}
+		if len(filtered) > 0 {
+			effectiveFormValues = filtered
+		} else {
+			effectiveFormValues = nil
+		}
+	}
 	res, err := c.svc.ExecuteRemoteAction(ctx, websentinel.RemoteActionRequest{
 		TicketID:             ticketID,
 		RuleID:               strings.TrimSpace(req.ResourceID),
@@ -257,6 +300,8 @@ func (c *webSentinelToolConnector) ExecuteAction(ctx context.Context, req noosph
 		AuthRedirectPatterns: authPatterns,
 		Action:               tpl,
 		UserInput:            req.UserInput,
+		FormValues:           effectiveFormValues,
+		FormFields:           sentinelFormFields,
 	})
 	if err != nil {
 		code := "execution_failed"
@@ -315,10 +360,27 @@ func (c *webSentinelToolConnector) RefreshDetail(ctx context.Context, req noosph
 			ErrorCode: code,
 		}, nil
 	}
+	var nooFormFields []noosphere.FormFieldSpec
+	if len(res.FormFields) > 0 {
+		nooFormFields = make([]noosphere.FormFieldSpec, 0, len(res.FormFields))
+		for _, ff := range res.FormFields {
+			nooFormFields = append(nooFormFields, noosphere.FormFieldSpec{
+				Key:          ff.Key,
+				Label:        ff.Label,
+				Kind:         ff.Kind,
+				Selector:     ff.Selector,
+				Options:      append([]string(nil), ff.Options...),
+				CurrentValue: ff.CurrentValue,
+				Required:     ff.Required,
+				Placeholder:  ff.Placeholder,
+			})
+		}
+	}
 	return noosphere.DetailRefreshResult{
 		OK:            res.OK,
 		DetailURL:     res.DetailURL,
 		DetailFields:  res.DetailFields,
+		FormFields:    nooFormFields,
 		DetailBody:    res.DetailBody,
 		ScreenshotURL: res.ScreenshotURL,
 		SubtypeID:     res.SubtypeID,
@@ -1767,20 +1829,21 @@ const (
 )
 
 type rawFlagshipJSON struct {
-	RecommendedOptionID    string   `json:"recommended_option_id"`
-	OptionID               string   `json:"option_id"`
-	RecommendedOptionLabel string   `json:"recommended_option_label"`
-	RecommendedAction      string   `json:"recommended_action"`
-	PreconditionMet        *bool    `json:"precondition_met,omitempty"`
-	WaitCondition          string   `json:"wait_condition,omitempty"`
-	Confidence             float64  `json:"confidence"`
-	ScopeRelevance         string   `json:"scope_relevance"`
-	Recommendation         string   `json:"recommendation"`
-	Reason                 string   `json:"reason"`
-	DraftInput             string   `json:"draft_input"`
-	DraftReason            string   `json:"draft_reason"`
-	MatchedPrinciples      []string `json:"matched_principles"`
-	TriggeredRedlines      []string `json:"triggered_redlines"`
+	RecommendedOptionID    string            `json:"recommended_option_id"`
+	OptionID               string            `json:"option_id"`
+	RecommendedOptionLabel string            `json:"recommended_option_label"`
+	RecommendedAction      string            `json:"recommended_action"`
+	PreconditionMet        *bool             `json:"precondition_met,omitempty"`
+	WaitCondition          string            `json:"wait_condition,omitempty"`
+	Confidence             float64           `json:"confidence"`
+	ScopeRelevance         string            `json:"scope_relevance"`
+	Recommendation         string            `json:"recommendation"`
+	Reason                 string            `json:"reason"`
+	DraftInput             string            `json:"draft_input"`
+	DraftFormValues        map[string]string `json:"draft_form_values,omitempty"`
+	DraftReason            string            `json:"draft_reason"`
+	MatchedPrinciples      []string          `json:"matched_principles"`
+	TriggeredRedlines      []string          `json:"triggered_redlines"`
 }
 
 // newNoosphereFlagshipEvaluator builds a quiet, sensitivity-guarded FlagshipEvaluator
@@ -1958,9 +2021,12 @@ func buildFlagshipPrompts(owner string, req noosphere.FlagshipEvalRequest) (stri
 	if len(req.Options) > 0 {
 		sys.WriteString("6. 可选动作：仅当 precondition_met=true 且时机成熟时，才从下方【可选动作列表】中择一精确 id 填入 recommended_option_id；若前置条件未满足（wait）或确需本尊亲自斟酌（review），recommended_option_id 必须留空 `\"\"`。\n")
 	}
+	if len(req.FormFields) > 0 {
+		sys.WriteString("6b. 表单下拉预选（draft_form_values）：若下方提供【待填表单下拉项】，请结合单据内容、准则与先例在 draft_form_values 中给出建议值（必须严格取自对应 options 列表；拿不准可省略留待本尊亲自下拉选择）。\n")
+	}
 	sys.WriteString("7. 措辞贴合来源类型：请按该事项的真实业务类型（" + itemNoun + "）表述，不要将会议纪要、待办或消息误称为“工单”或审批单。\n")
 	sys.WriteString("8. 必须仅输出严格 JSON 对象，不要包含额外解释文字：\n")
-	sys.WriteString(`{"recommended_option_id":"","recommended_action":"approve|reject|wait|review|dispatch_fix|dismiss","precondition_met":true,"wait_condition":"","confidence":0.88,"scope_relevance":"owned|related|out_of_scope","recommendation":"<=80字简明中文结论与依据","draft_input":"可直接提交的回复或审批意见","draft_reason":"内部判断备注","matched_principles":[],"triggered_redlines":[]}`)
+	sys.WriteString(`{"recommended_option_id":"","recommended_action":"approve|reject|wait|review|dispatch_fix|dismiss","precondition_met":true,"wait_condition":"","confidence":0.88,"scope_relevance":"owned|related|out_of_scope","recommendation":"<=80字简明中文结论与依据","draft_input":"可直接提交的回复或审批意见","draft_form_values":{},"draft_reason":"内部判断备注","matched_principles":[],"triggered_redlines":[]}`)
 
 	if len(req.Principles) > 0 {
 		sys.WriteString("\n\n【本尊生效准则表（严格引用精确标题）】\n")
@@ -2005,6 +2071,18 @@ func buildFlagshipPrompts(owner string, req noosphere.FlagshipEvalRequest) (stri
 			}
 			if strings.TrimSpace(c.UserInput) != "" {
 				sys.WriteString("；意见：" + connectorTrimRunes(c.UserInput, 80))
+			}
+			if len(c.FormValues) > 0 {
+				fkeys := make([]string, 0, len(c.FormValues))
+				for k := range c.FormValues {
+					fkeys = append(fkeys, k)
+				}
+				sort.Strings(fkeys)
+				pairs := make([]string, 0, len(fkeys))
+				for _, k := range fkeys {
+					pairs = append(pairs, k+"="+c.FormValues[k])
+				}
+				sys.WriteString("；已选表单：" + strings.Join(pairs, "，"))
 			}
 			sys.WriteString("\n")
 		}
@@ -2056,6 +2134,20 @@ func buildFlagshipPrompts(owner string, req noosphere.FlagshipEvalRequest) (stri
 	}
 	if strings.TrimSpace(req.DetailBody) != "" {
 		user.WriteString("详情正文：\n" + connectorTrimRunes(req.DetailBody, 1600) + "\n")
+	}
+	if len(req.FormFields) > 0 {
+		user.WriteString("\n【待填表单下拉项】\n")
+		for _, ff := range req.FormFields {
+			reqTag := ""
+			if ff.Required {
+				reqTag = " [必填]"
+			}
+			curTag := "未选"
+			if strings.TrimSpace(ff.CurrentValue) != "" {
+				curTag = ff.CurrentValue
+			}
+			user.WriteString(fmt.Sprintf("  - key=%q%s 当前值=%q 可选项=%q\n", ff.Key, reqTag, curTag, ff.Options))
+		}
 	}
 	if len(req.Options) > 0 {
 		user.WriteString("\n【可选动作列表】\n")
@@ -2237,6 +2329,7 @@ func sanitizeFlagshipResult(raw rawFlagshipJSON, req noosphere.FlagshipEvalReque
 		PreconditionMet:        raw.PreconditionMet,
 		Recommendation:         recommendation,
 		DraftInput:             draftInput,
+		DraftFormValues:        noosphere.SanitizeDraftFormValues(raw.DraftFormValues, req.FormFields),
 		DraftReason:            draftReason,
 		Confidence:             conf,
 		ScopeRelevance:         scope,

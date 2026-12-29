@@ -21,30 +21,30 @@ import (
 // The app database belongs to one owner. The greatest generation is current.
 // A private turn never enters the native catalog, public event log or FTS.
 type selfSession struct {
-	LongReview   *reviewWindow `json:"long_review,omitempty"`
-	Signals      []selfSignal  `json:"signals,omitempty"`
-	focus        *selfSignal
-	realmList    []Realm
-	Books        []studyRef        `json:"books,omitempty"`
-	Generation   int               `json:"generation"`
-	Revision     int               `json:"revision"`
-	Paused       bool              `json:"paused"`
-	CreatedAt    string            `json:"created_at,omitempty"`
-	Realms       []string          `json:"realm_ids"`
-	Sources      map[string]string `json:"sources"`
-	Facts        []selfFact        `json:"facts"`
-	Reflection   *selfReflection   `json:"reflection,omitempty"`
-	Stale        bool              `json:"stale"`
+	LongReview      *reviewWindow `json:"long_review,omitempty"`
+	Signals         []selfSignal  `json:"signals,omitempty"`
+	focus           *selfSignal
+	realmList       []Realm
+	Books           []studyRef        `json:"books,omitempty"`
+	Generation      int               `json:"generation"`
+	Revision        int               `json:"revision"`
+	Paused          bool              `json:"paused"`
+	CreatedAt       string            `json:"created_at,omitempty"`
+	Realms          []string          `json:"realm_ids"`
+	Sources         map[string]string `json:"sources"`
+	Facts           []selfFact        `json:"facts"`
+	Reflection      *selfReflection   `json:"reflection,omitempty"`
+	Stale           bool              `json:"stale"`
 	Model           string            `json:"model,omitempty"`
 	Preview         string            `json:"preview,omitempty"`
 	AvailableAgents []selfAgentOption `json:"available_agents,omitempty"`
 	ChannelTags     *selfChannelTags  `json:"channel_tags,omitempty"`
 	Activity        *selfActivity     `json:"activity,omitempty"`
-	attention    selfAttention
-	attentionRaw string
-	scopeLost    bool
-	modelKey     string
-	evidenceHash string
+	attention       selfAttention
+	attentionRaw    string
+	scopeLost       bool
+	modelKey        string
+	evidenceHash    string
 }
 
 type selfFact struct {
@@ -67,36 +67,45 @@ const (
 )
 
 type selfAction struct {
-	flowRealm     string
-	AgentID       string   `json:"agent_id"`
-	AgentProvider string   `json:"agent_provider"`
-	AgentModel    string   `json:"agent_model"`
-	AgentEffort   string   `json:"agent_effort"`
+	flowRealm        string
+	AgentID          string                `json:"agent_id"`
+	AgentProvider    string                `json:"agent_provider"`
+	AgentModel       string                `json:"agent_model"`
+	AgentEffort      string                `json:"agent_effort"`
 	ApprovalMode     string                `json:"approval_mode"`
 	TokenBudget      int64                 `json:"daily_token_budget"`
 	DelegationRoutes []selfDelegationRoute `json:"delegation_routes"`
 	AgentMasked      map[string]bool       `json:"agent_masked"`
 	SelfHostedModels []string              `json:"self_hosted_models"`
+	SleepEnabled     *bool                 `json:"sleep_enabled"`
+	DreamEnabled     *bool                 `json:"dream_enabled"`
+	SleepStartHour   *int                  `json:"sleep_start_hour"`
+	SleepEndHour     *int                  `json:"sleep_end_hour"`
+	SleepID          string                `json:"sleep_id"`
+	DreamID          string                `json:"dream_id"`
+	TravelEnabled    *bool                 `json:"travel_enabled"`
+	Destination      string                `json:"destination"`
+	PostcardID       string                `json:"postcard_id"`
 	Immediate        bool                  `json:"immediate"`
-	PublicQuery   string   `json:"public_query"`
-	AgentSession  string   `json:"agent_session"`
-	Senses        []string `json:"senses"`
-	GoalRef       string   `json:"goal_ref"`
-	Feedback      string   `json:"feedback"`
-	Correction    string   `json:"correction"`
-	Page          string   `json:"page"`
-	ArtifactID    string   `json:"artifact_id"`
-	Action        string   `json:"action"`
-	Revision      *int     `json:"revision"`
-	Realms        []string `json:"realm_ids"`
-	Preview       string   `json:"preview"`
-	Limit         int      `json:"daily_limit"`
-	Unmetered     bool     `json:"unmetered"`
-	Topic         string   `json:"topic"`
-	TopicID       string   `json:"topic_id"`
-	MessageID     string   `json:"message_id"`
-	Hours         int      `json:"hours"`
-	RealmID       string   `json:"realm_id"`
+	PublicQuery      string                `json:"public_query"`
+	AgentSession     string                `json:"agent_session"`
+	Senses           []string              `json:"senses"`
+	GoalRef          string                `json:"goal_ref"`
+	Feedback         string                `json:"feedback"`
+	Correction       string                `json:"correction"`
+	Page             string                `json:"page"`
+	ArtifactID       string                `json:"artifact_id"`
+	Action           string                `json:"action"`
+	Revision         *int                  `json:"revision"`
+	Realms           []string              `json:"realm_ids"`
+	Preview          string                `json:"preview"`
+	Limit            int                   `json:"daily_limit"`
+	Unmetered        bool                  `json:"unmetered"`
+	Topic            string                `json:"topic"`
+	TopicID          string                `json:"topic_id"`
+	MessageID        string                `json:"message_id"`
+	Hours            int                   `json:"hours"`
+	RealmID          string                `json:"realm_id"`
 }
 
 var errSelfConflict = errors.New("心室状态或资料已变化，请刷新后重试")
@@ -218,6 +227,12 @@ func (r *Repository) selfBrainIsSelfHosted(ctx context.Context, s *selfSession) 
 	if r == nil || r.store == nil || s == nil {
 		return false
 	}
+	// Native Agent brains (Antigravity / Codex / Hermes / Grok) are explicitly
+	// chosen by the owner; allow selecting any unarchived realm instead of
+	// locking out work/life/invest realms when switching off a self-hosted model.
+	if s.attention.isNativeAgent() {
+		return true
+	}
 	model := strings.TrimSpace(s.attention.AgentModel)
 	if model == "" {
 		return false
@@ -324,9 +339,18 @@ func (r *Repository) selfEvidence(ctx context.Context, s *selfSession) error {
 		return err
 	}
 	hash := fmt.Sprintf("%x", sha256.Sum256(payload))
-	if s.Stale || (s.evidenceHash != "" && s.evidenceHash != hash) {
+	if s.scopeLost {
 		s.Reflection = nil
 		s.Stale = true
+	} else if s.Stale || (s.evidenceHash != "" && s.evidenceHash != hash) {
+		// Once autonomous thinking is enabled, authorized realms are expected to grow
+		// daily (new meetings, decisions, milestones). Never mark the chamber stale or
+		// force a destructive "重新认识" reset on normal memory growth; delta observation
+		// tracks evidenceHash changes automatically via attention.Seen.
+		if !s.attention.Enabled {
+			s.Reflection = nil
+			s.Stale = true
+		}
 	}
 	s.evidenceHash = hash
 	if err := r.selfSignals(ctx, s, s.realmList); err != nil {
@@ -449,7 +473,9 @@ func (h *Handler) handleSelf(w http.ResponseWriter, req *http.Request) {
 		}
 		if req.URL.Query().Get("flow") == "1" {
 			switch in.Action {
-			case "release", "snooze", "revisit", "reopen":
+			case "release", "snooze", "revisit", "reopen",
+				"dream_keep", "dream_dismiss", "dream_forget",
+				"travel_bookmark", "travel_keep", "travel_dismiss", "travel_delete":
 				in.flowRealm = req.URL.Query().Get("realm_id")
 			default:
 				writeErr(w, 400, "心流操作无效")
@@ -515,7 +541,9 @@ func isConcurrentSelfAction(action string) bool {
 	switch action {
 	case "allow_agent", "remember", "revisit", "snooze", "reopen", "continue", "watch_goal",
 		"research", "search", "keep_artifact", "delete_artifact",
-		"allow_messages", "allow_study", "allow_experiments", "set_budget", "set_routes", "set_channel_tags":
+		"allow_messages", "allow_study", "allow_experiments", "set_budget", "set_routes", "set_channel_tags",
+		"sleep_config", "dream_keep", "dream_dismiss", "dream_forget",
+		"travel_config", "travel_bookmark", "travel_keep", "travel_dismiss", "travel_delete":
 		return true
 	default:
 		return false
@@ -526,6 +554,12 @@ func (h *Handler) updateSelf(ctx context.Context, in selfAction) (err error) {
 	// One app handler per owner. Pause and non-blocking topic/preference edits
 	// must not fail with 409 just because a background thinking turn is in flight.
 	concurrentEdit := isConcurrentSelfAction(in.Action)
+	wakeAfterUnlock := false
+	defer func() {
+		if wakeAfterUnlock {
+			h.triggerSelfNow()
+		}
+	}()
 	switch in.Action {
 	case "pause", "disable", "release", "mute_messages", "quiet", "stop_study", "stop_experiments", "stop_research", "feedback", "set_senses", "stop_agent", "stop_review":
 	default:
@@ -845,13 +879,162 @@ func (h *Handler) updateSelf(ctx context.Context, in selfAction) (err error) {
 			if err := r.saveSelf(ctx, &s, false); err != nil {
 				return err
 			}
-			h.triggerSelfNow()
+			wakeAfterUnlock = true
 			return nil
 		}
 	case "watch_goal":
 		if err := r.watchGoal(ctx, &s, in); err != nil {
 			return err
 		}
+	case "sleep_config":
+		if in.SleepEnabled != nil {
+			s.attention.SleepState.Disabled = !*in.SleepEnabled
+		}
+		if in.DreamEnabled != nil {
+			s.attention.SleepState.DreamDisabled = !*in.DreamEnabled
+		}
+		if in.SleepStartHour != nil && *in.SleepStartHour >= 0 && *in.SleepStartHour <= 23 {
+			s.attention.SleepState.StartHour = *in.SleepStartHour
+		}
+		if in.SleepEndHour != nil && *in.SleepEndHour >= 0 && *in.SleepEndHour <= 23 {
+			s.attention.SleepState.EndHour = *in.SleepEndHour
+		}
+		if s.attention.SleepState.Disabled {
+			s.attention.SleepState.Status = "夜间自动睡眠整理已关闭"
+		} else {
+			sh, eh := s.attention.SleepState.window()
+			s.attention.SleepState.Status = fmt.Sprintf("每晚 %02d:00–%02d:00 自动整理记忆", sh, eh)
+		}
+	case "sleep_now":
+		if s.Paused || s.attention.Running || s.attention.SleepState.Running || s.attention.SleepState.WantNow || s.attention.SleepState.WantDreamNow {
+			return errSelfConflict
+		}
+		if _, ok := r.selfModel(ctx, &s); !ok || !h.isPluginEnabled(ctx) {
+			return errSelfConflict
+		}
+		s.attention.SleepState.WantNow = true
+		s.attention.SleepState.Status = "即将进入睡眠记忆整理..."
+		if err := r.saveSelf(ctx, &s, false); err != nil {
+			return err
+		}
+		wakeAfterUnlock = true
+		return nil
+	case "dream_now":
+		if s.Paused || s.attention.Running || s.attention.SleepState.Running || s.attention.SleepState.WantNow || s.attention.SleepState.WantDreamNow {
+			return errSelfConflict
+		}
+		if _, ok := r.selfModel(ctx, &s); !ok || !h.isPluginEnabled(ctx) {
+			return errSelfConflict
+		}
+		s.attention.SleepState.WantDreamNow = true
+		s.attention.SleepState.Status = "正在编织梦境并绘制画面..."
+		if err := r.saveSelf(ctx, &s, false); err != nil {
+			return err
+		}
+		wakeAfterUnlock = true
+		return nil
+	case "dream_keep":
+		did := strings.TrimSpace(in.DreamID)
+		idx := slices.IndexFunc(s.attention.SleepState.Dreams, func(d selfDream) bool { return d.ID == did })
+		if idx < 0 {
+			return ErrNotFound
+		}
+		drm := &s.attention.SleepState.Dreams[idx]
+		topicTitle := strings.TrimSpace(drm.TopicIdea)
+		if topicTitle == "" {
+			topicTitle = "梦境回味：" + drm.Title
+		}
+		if err := r.changeAttention(ctx, &s, selfAction{Action: "remember", Topic: trimRunes(topicTitle, 80), Hours: 24}); err != nil {
+			return err
+		}
+		drm.KeptAsTopic = true
+	case "dream_dismiss":
+		did := strings.TrimSpace(in.DreamID)
+		idx := slices.IndexFunc(s.attention.SleepState.Dreams, func(d selfDream) bool { return d.ID == did })
+		if idx < 0 {
+			return ErrNotFound
+		}
+		s.attention.SleepState.Dreams[idx].Dismissed = true
+	case "dream_forget":
+		did := strings.TrimSpace(in.DreamID)
+		idx := slices.IndexFunc(s.attention.SleepState.Dreams, func(d selfDream) bool { return d.ID == did })
+		if idx < 0 {
+			return ErrNotFound
+		}
+		r.deleteDreamImageFile(s.attention.SleepState.Dreams[idx].ImageFile)
+		s.attention.SleepState.Dreams = slices.Delete(s.attention.SleepState.Dreams, idx, idx+1)
+	case "travel_config":
+		if in.TravelEnabled != nil {
+			s.attention.TravelState.Disabled = !*in.TravelEnabled
+		}
+		if s.attention.TravelState.Disabled {
+			s.attention.TravelState.Status = "自主出门旅游已关闭"
+		} else {
+			s.attention.TravelState.Status = "空闲时每 2–3 天会自己溜出去逛逛并寄回胶片明信片"
+		}
+	case "travel_now":
+		if s.Paused || s.attention.Running || s.attention.SleepState.Running || s.attention.TravelState.Running || s.attention.TravelState.WantNow {
+			return errSelfConflict
+		}
+		if _, ok := r.selfModel(ctx, &s); !ok || !h.isPluginEnabled(ctx) {
+			return errSelfConflict
+		}
+		dest := trimRunes(strings.TrimSpace(in.Destination), 32)
+		s.attention.TravelState.WantNow = true
+		s.attention.TravelState.WantDest = dest
+		if dest != "" {
+			s.attention.TravelState.CurrentDest = dest
+			s.attention.TravelState.Status = "正收拾胶卷出发去 " + dest + "..."
+		} else {
+			s.attention.TravelState.Status = "正挑个热闹地方出发放风..."
+		}
+		if err := r.saveSelf(ctx, &s, false); err != nil {
+			return err
+		}
+		wakeAfterUnlock = true
+		return nil
+	case "travel_bookmark":
+		pid := strings.TrimSpace(in.PostcardID)
+		idx := slices.IndexFunc(s.attention.TravelState.Postcards, func(c selfPostcard) bool { return c.ID == pid })
+		if idx < 0 {
+			return ErrNotFound
+		}
+		s.attention.TravelState.Postcards[idx].Bookmarked = !s.attention.TravelState.Postcards[idx].Bookmarked
+	case "travel_keep":
+		pid := strings.TrimSpace(in.PostcardID)
+		idx := slices.IndexFunc(s.attention.TravelState.Postcards, func(c selfPostcard) bool { return c.ID == pid })
+		if idx < 0 {
+			return ErrNotFound
+		}
+		card := &s.attention.TravelState.Postcards[idx]
+		topicTitle := "想去逛逛：" + card.Destination
+		if card.Souvenir != "" {
+			topicTitle = trimRunes(card.Destination+" · "+card.Souvenir, 80)
+		}
+		if err := r.changeAttention(ctx, &s, selfAction{Action: "remember", Topic: topicTitle, Hours: 72}); err != nil {
+			return err
+		}
+		card.KeptAsTopic = true
+	case "travel_dismiss":
+		pid := strings.TrimSpace(in.PostcardID)
+		idx := slices.IndexFunc(s.attention.TravelState.Postcards, func(c selfPostcard) bool { return c.ID == pid })
+		if idx < 0 {
+			return ErrNotFound
+		}
+		s.attention.TravelState.Postcards[idx].Dismissed = true
+	case "travel_delete":
+		pid := strings.TrimSpace(in.PostcardID)
+		idx := slices.IndexFunc(s.attention.TravelState.Postcards, func(c selfPostcard) bool { return c.ID == pid })
+		if idx < 0 {
+			return ErrNotFound
+		}
+		r.deletePostcardImageFile(s.attention.TravelState.Postcards[idx].ImageFile)
+		s.attention.TravelState.Postcards = slices.Delete(s.attention.TravelState.Postcards, idx, idx+1)
+	case "sleep_undo":
+		if err := r.undoLastSleep(ctx, &s, strings.TrimSpace(in.SleepID)); err != nil {
+			return err
+		}
+		h.invalidateOverviewCache()
 	case "feedback":
 		if err := r.feedback(ctx, &s, in); err != nil {
 			return err

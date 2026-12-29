@@ -465,3 +465,56 @@ func TestAgentMindRecallAndKnowledgeLifecycle(t *testing.T) {
 		t.Fatalf("mind.knowledge.delete failed: %v", err)
 	}
 }
+
+func TestAgentMindPreFlightResolveWithFormValues(t *testing.T) {
+	ctx := context.Background()
+	handler, st, _ := setupDelegationTestEnv(t)
+	defer st.Close()
+
+	repo := noosphere.NewRepository(st, nil)
+	handler.SetNoosphereRepository(repo)
+
+	pack, created, err := repo.CreatePreFlightPack(ctx, noosphere.CreatePreFlightRequest{
+		RealmID: "realm_work",
+		Title:   "系统变更审批",
+		Summary: "需要选择影响范围后放行",
+		FormFields: []noosphere.FormFieldSpec{
+			{
+				Key:      "影响范围",
+				Label:    "影响范围",
+				Kind:     "select",
+				Selector: "#field16025",
+				Options:  []string{"一级", "二级", "三级", "紧急"},
+				Required: true,
+			},
+		},
+		Options: []noosphere.DecisionOptionSpec{
+			{ID: "approve", Label: "同意", Style: "primary", SupportsInput: true},
+		},
+	})
+	if err != nil || !created {
+		t.Fatalf("CreatePreFlightPack: err=%v created=%v", err, created)
+	}
+
+	resRaw, err := handler.Invoke(ctx, "mind.preflight.resolve", map[string]any{
+		"id":          pack.ID,
+		"option_id":   "approve",
+		"user_input":  "同意变更",
+		"user_reason": "内网局部调整属于三级影响",
+		"form_values": map[string]any{"影响范围": "三级"},
+	})
+	if err != nil {
+		t.Fatalf("mind.preflight.resolve failed: %v", err)
+	}
+	resMap, ok := resRaw.(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected response type: %#v", resRaw)
+	}
+	resolvedPack, ok := resMap["pack"].(noosphere.PreFlightPack)
+	if !ok {
+		t.Fatalf("expected pack in response, got %#v", resMap["pack"])
+	}
+	if resolvedPack.ChosenOptionID != "approve" || resolvedPack.FormValues["影响范围"] != "三级" || resolvedPack.UserInput != "同意变更" {
+		t.Fatalf("unexpected resolved pack: %+v", resolvedPack)
+	}
+}
