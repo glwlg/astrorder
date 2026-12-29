@@ -143,8 +143,11 @@ func TestIOSUnsignedBuildScript(t *testing.T) {
 		"-framework CoreFoundation",
 		"-framework UserNotifications",
 		"-framework UniformTypeIdentifiers",
+		"-framework PhotosUI",
 		"-framework Network",
 		"-framework AVFoundation",
+		"AstrorderMediaPicker.swift",
+		"patch-mygo-host.py",
 		"PrivacyInfo.xcprivacy",
 		"Info.plist",
 		"embedded.mobileprovision",
@@ -238,6 +241,67 @@ func TestIOSEntrypointBuildTags(t *testing.T) {
 			if !strings.Contains(text, needle) {
 				t.Errorf("%s missing %q", tc.path, needle)
 			}
+		}
+	}
+}
+
+func TestIOSHostPatchAppliesCleanly(t *testing.T) {
+	pyPath, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not available")
+	}
+	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/egoist/mygo").CombinedOutput()
+	if err != nil {
+		t.Fatalf("resolve mygo module dir: %v (%s)", err, string(out))
+	}
+	srcDir := filepath.Join(strings.TrimSpace(string(out)), "internal", "mobile", "ios", "Sources", "MyGoHost")
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		t.Fatalf("read MyGoHost dir %s: %v", srcDir, err)
+	}
+	stage := t.TempDir()
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".swift") {
+			continue
+		}
+		b, rErr := os.ReadFile(filepath.Join(srcDir, ent.Name()))
+		if rErr != nil {
+			t.Fatalf("read %s: %v", ent.Name(), rErr)
+		}
+		if wErr := os.WriteFile(filepath.Join(stage, ent.Name()), b, 0o444); wErr != nil {
+			t.Fatalf("stage %s: %v", ent.Name(), wErr)
+		}
+	}
+
+	patchScript := filepath.Join("scripts", "ios-host-patches", "patch-mygo-host.py")
+	if patchOut, pErr := exec.Command(pyPath, patchScript, stage).CombinedOutput(); pErr != nil {
+		t.Fatalf("patch-mygo-host.py failed: %v\n%s", pErr, string(patchOut))
+	}
+
+	checks := map[string][]string{
+		"SurfaceWindow.swift": {"userDismissedKeyboard", "noteKeyboardWillHide()", "wantShow"},
+		"App.swift":           {"noteKeyboardWillHide()"},
+		"Host.swift":          {"astrorder-photo-library", "astrorder-camera", "AstrorderMediaPicker.shared.openPhotoLibrary"},
+	}
+	for name, needles := range checks {
+		patched, rErr := os.ReadFile(filepath.Join(stage, name))
+		if rErr != nil {
+			t.Fatalf("read patched %s: %v", name, rErr)
+		}
+		for _, needle := range needles {
+			if !strings.Contains(string(patched), needle) {
+				t.Errorf("patched %s missing %q", name, needle)
+			}
+		}
+	}
+
+	pickerRaw, err := os.ReadFile(filepath.Join("scripts", "ios-host-patches", "AstrorderMediaPicker.swift"))
+	if err != nil {
+		t.Fatalf("read AstrorderMediaPicker.swift: %v", err)
+	}
+	for _, needle := range []string{"import PhotosUI", "PHPickerViewController", "UIImagePickerController", "openPhotoLibrary", "openCamera"} {
+		if !strings.Contains(string(pickerRaw), needle) {
+			t.Errorf("AstrorderMediaPicker.swift missing %q", needle)
 		}
 	}
 }

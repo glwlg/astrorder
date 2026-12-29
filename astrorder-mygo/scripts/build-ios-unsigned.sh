@@ -112,11 +112,13 @@ if [[ ! -s "${WORK}/libapp.a" ]]; then
   exit 1
 fi
 
-echo "==> [2/6] Compiling MyGo official iOS Swift host (MyGoHost)"
+echo "==> [2/6] Compiling MyGo official iOS Swift host (MyGoHost + Astrorder patches)"
 HOST_DIR="${WORK}/host"
 mkdir -p "${HOST_DIR}/Sources/MyGoHost"
 cp "${MYGO_DIR}/internal/mobile/ios/MyGo.h" "${HOST_DIR}/MyGo.h"
 cp "${MYGO_DIR}/internal/mobile/ios/Sources/MyGoHost/"*.swift "${HOST_DIR}/Sources/MyGoHost/"
+cp "${SCRIPT_DIR}/ios-host-patches/AstrorderMediaPicker.swift" "${HOST_DIR}/Sources/MyGoHost/"
+python3 "${SCRIPT_DIR}/ios-host-patches/patch-mygo-host.py" "${HOST_DIR}/Sources/MyGoHost"
 
 SWIFT_FILES=("${HOST_DIR}/Sources/MyGoHost/"*.swift)
 xcrun --sdk iphoneos swiftc \
@@ -151,6 +153,7 @@ xcrun --sdk iphoneos swiftc \
   -framework CoreFoundation \
   -framework UserNotifications \
   -framework UniformTypeIdentifiers \
+  -framework PhotosUI \
   -framework Network \
   -framework AVFoundation
 

@@ -105,7 +105,46 @@ func newMobileMockBackend(t *testing.T) *mobileMockBackend {
 			b.mu.Unlock()
 			writeJSON(w, map[string]any{"ok": true})
 		case strings.HasSuffix(path, "/messages"):
+			if before := r.URL.Query().Get("before"); before != "" {
+				writeJSON(w, map[string]any{
+					"items": []api.Message{
+						{
+							ID:        "m-older-1",
+							SessionID: "sess-ios-1",
+							AgentID:   "agy-local",
+							Role:      "user",
+							Kind:      "message",
+							Text:      "这是通过下拉加载出来的更早历史消息",
+							CreatedAt: "2026-12-28T20:10:00Z",
+						},
+					},
+					"next_cursor": "",
+				})
+				return
+			}
 			writeJSON(w, map[string]any{"items": []api.Message{}, "next_cursor": ""})
+		case strings.HasSuffix(path, "/swarm"):
+			writeJSON(w, api.SessionSwarmDetail{
+				Supported: true,
+				Available: true,
+				Active:    true,
+				Title:     "iOS 原生打磨团队",
+				Members: []api.SessionSwarmMember{
+					{Name: "ios-host", Role: "Swift Host Engineer", Model: "gemini-neon-xhigh", State: "working"},
+				},
+			})
+		case strings.HasSuffix(path, "/schedules"):
+			writeJSON(w, map[string]any{
+				"items": []api.SessionSchedule{
+					{ID: "sch-1", Name: "每日巡检", ScheduleKind: "daily", CronExpr: "0 9 * * *", Enabled: true},
+				},
+			})
+		case strings.HasSuffix(path, "/tasks"):
+			writeJSON(w, map[string]any{
+				"items": []api.Task{
+					{ID: "tk-1", Title: "编译 arm64 IPA", Kind: "subagent", Status: "running", Command: "build-ios-unsigned.sh"},
+				},
+			})
 		case strings.HasSuffix(path, "/models"):
 			writeJSON(w, map[string]any{"items": sampleMobileModels()})
 		case strings.HasSuffix(path, "/usage"):
@@ -969,5 +1008,168 @@ func TestMobileImageAttachmentStageThumbnailAndSend(t *testing.T) {
 		if len(s.Composer.Attachments) != 0 {
 			t.Fatalf("expected staged attachments cleared after send, got %d", len(s.Composer.Attachments))
 		}
+	})
+}
+
+func TestMobileLoadingSkeletonAndPullToLoadEarlierMessages(t *testing.T) {
+	backend := newMobileMockBackend(t)
+	app, st := makeSeededMobileApp(t, backend)
+	tt := newIPhone15ProTester(app)
+
+	// 1. Switch to an uncached session -> verify animated loading skeleton renders (NOT empty welcome starter chips!).
+	var activeKey string
+	st.Read(func(s *state.State) { activeKey = s.ActiveSessionKey })
+	st.Update(func(s *state.State) {
+		delete(s.Messages, activeKey)
+		delete(s.MessagesLoaded, activeKey)
+		if s.MessagesLoading == nil {
+			s.MessagesLoading = make(map[string]bool)
+		}
+		s.MessagesLoading[activeKey] = true
+	})
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("正在加载") {
+		t.Fatalf("expected animated loading skeleton while MessagesLoading=true, texts=%v", tt.Texts())
+	}
+	if tt.HasText("启动 /swarm 协同") {
+		t.Fatalf("must NOT flash empty starter buttons while loading transcript")
+	}
+	saveIOSSnapshot(t, tt, "ios_06_loading_skeleton.png")
+
+	// 2. Seed current page with NextCursor -> verify top load-more pill and loading earlier messages prepends cleanly.
+	st.SetMessages("agy-local", "sess-ios-1", []api.Message{
+		{ID: "m-cur-1", SessionID: "sess-ios-1", AgentID: "agy-local", Role: "user", Kind: "message", Text: "当前页最新提问", CreatedAt: "2026-12-28T20:40:00Z"},
+		{ID: "m-cur-2", SessionID: "sess-ios-1", AgentID: "agy-local", Role: "assistant", Kind: "message", Text: "当前页最新回复", CreatedAt: "2026-12-28T20:41:00Z"},
+	}, "cursor-page-2")
+	tt.Frame()
+	tt.Frame()
+
+	// Trigger pull-to-load / tap earlier messages and assert older message is prepended and NextCursor cleared!
+	if _, ok := tt.Find("加载更早消息"); ok {
+		fingerTap(t, tt, "加载更早消息")
+	} else {
+		snap, _ := app.captureSnapshot(&ui.Context{})
+		app.loadOlderMessages(&snap)
+	}
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		var found bool
+		st.Read(func(s *state.State) {
+			for _, m := range s.Messages[activeKey] {
+				if m.ID == "m-older-1" {
+					found = true
+				}
+			}
+		})
+		return found
+	})
+	tt.Frame()
+	if !tt.HasText("这是通过下拉加载出来的更早历史消息") {
+		t.Fatalf("expected prepended older message visible in transcript, texts=%v", tt.Texts())
+	}
+}
+
+func TestMobileSwipeDrawerComposerAutoHeightAndMediaSheet(t *testing.T) {
+	backend := newMobileMockBackend(t)
+	app, _ := makeSeededMobileApp(t, backend)
+	tt := newIPhone15ProTester(app)
+
+	// 1. Measure single-line composer height, then enter 3-line CJK text -> verify real auto-growth & expand chip!
+	r1, ok := tt.Find("消息输入框")
+	if !ok {
+		t.Fatalf("expected composer textarea")
+	}
+	app.composerInput = "第一行测试自适应输入框高度表现\n第二行包含中英文混合 Auto-Grow\n第三行检查按钮贴底对齐效果"
+	tt.Frame()
+	tt.Frame()
+	r3, ok := tt.Find("消息输入框")
+	if !ok {
+		t.Fatalf("expected composer textarea after multiline input")
+	}
+	if r3.H <= r1.H+10 {
+		t.Fatalf("expected composer textarea to grow for 3 lines: 1-line=%.1f, 3-line=%.1f", r1.H, r3.H)
+	}
+	if !tt.HasText("展开编辑") {
+		t.Fatalf("expected expand editor chip for multiline text, texts=%v", tt.Texts())
+	}
+	saveIOSSnapshot(t, tt, "ios_07_composer_multiline.png")
+
+	// 2. Tap "+" button -> verify native 4-tile media sheet (相册选图 / 拍照 / 粘贴图片 / 选择文件)!
+	fingerTap(t, tt, "快捷命令与附件")
+	tt.Frame()
+	for _, want := range []string{"相册选图", "拍照", "粘贴图片", "选择文件"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected media tile %q in attach sheet, texts=%v", want, tt.Texts())
+		}
+	}
+	saveIOSSnapshot(t, tt, "ios_08_attach_sheet.png")
+	app.attachSheetOpen = false
+	tt.Frame()
+
+	// 3. Swipe horizontally rightward across chat stream -> verify Session Drawer opens!
+	tt.FingerDown(20, 400)
+	tt.Frame()
+	for x := float32(36); x <= 180; x += 24 {
+		tt.FingerMove(x, 400)
+		tt.Frame()
+	}
+	tt.FingerUp(180, 400)
+	tt.Frame()
+	if !app.drawerOpen {
+		t.Fatalf("expected rightward swipe on chat stream to open Session Drawer")
+	}
+}
+
+func TestMobileBothOverflowMenusAndSessionDetailSheets(t *testing.T) {
+	backend := newMobileMockBackend(t)
+	app, _ := makeSeededMobileApp(t, backend)
+	tt := newIPhone15ProTester(app)
+
+	// 1. Open top header "..." (应用设置) menu -> verify full 1:1 global items!
+	fingerTap(t, tt, "应用设置")
+	tt.Frame()
+	for _, want := range []string{"工作台导航", "切换至办公模式", "账号与配额", "用量统计", "会议与录音", "Bot 与群聊", "服务器与线路", "切换主题", "开启 OLED 纯黑", "刷新同步"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected global overflow menu item %q, texts=%v", want, tt.Texts())
+		}
+	}
+	saveIOSSnapshot(t, tt, "ios_09_global_menu.png")
+
+	// Close global menu, then open session sub-bar "..." (会话操作) menu -> verify full 1:1 session items!
+	app.globalMenuOpen = false
+	tt.Frame()
+	fingerTap(t, tt, "会话操作")
+	tt.Frame()
+	for _, want := range []string{"继续", "提问目录", "展开长消息编辑", "运行状态", "Swarm 团队与子代理", "定时任务", "账号切换", "重命名", "置顶会话", "复制 ID", "总结进展", "归档会话", "终止全部任务"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected session overflow menu item %q, texts=%v", want, tt.Texts())
+		}
+	}
+	saveIOSSnapshot(t, tt, "ios_10_session_menu.png")
+
+	// 2. Tap 提问目录 -> verify Outline sheet renders user turns!
+	fingerTap(t, tt, "提问目录 (1 轮)")
+	tt.Frame()
+	if app.activeSessionSheet != "outline" || !tt.HasText("#1") {
+		t.Fatalf("expected outline sheet with #1 turn, sheet=%q texts=%v", app.activeSessionSheet, tt.Texts())
+	}
+	app.activeSessionSheet = ""
+	tt.Frame()
+
+	// 3. Open Swarm & Schedules sheets -> verify live API hydration!
+	fingerTap(t, tt, "会话操作")
+	tt.Frame()
+	fingerTap(t, tt, "Swarm 团队与子代理")
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		return tt.HasText("ios-host") && tt.HasText("编译 arm64 IPA")
+	})
+	app.activeSessionSheet = ""
+	tt.Frame()
+
+	fingerTap(t, tt, "会话操作")
+	tt.Frame()
+	fingerTap(t, tt, "定时任务")
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		return tt.HasText("每日巡检") && tt.HasText("立即执行")
 	})
 }

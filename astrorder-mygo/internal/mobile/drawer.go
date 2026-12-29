@@ -88,23 +88,17 @@ type drawerSnapshot struct {
 }
 
 // renderSessionDrawer renders the slide-in left Session Drawer over an interactive scrim backdrop.
+// Supports both open state (draggable left to close) and live peek preview while edge-swiping right.
 func (m *MobileApp) renderSessionDrawer(c *ui.Context, p theme.Palette, snap *mobileSnap) {
-	if !m.drawerOpen {
+	drawerW := m.drawerWidthFor(snap)
+	peeking := !m.drawerOpen && m.edgeDragOffset.X > 4
+	if !m.drawerOpen && !peeking {
 		return
 	}
 
 	now := c.Now()
 	if now.IsZero() {
 		now = time.Now()
-	}
-
-	vw := snap.ViewportW
-	if vw <= 0 {
-		vw = 390
-	}
-	drawerW := min(vw*0.82, 320)
-	if drawerW < 240 {
-		drawerW = 240
 	}
 
 	topPad := max(snap.SafeTop, 12)
@@ -125,19 +119,43 @@ func (m *MobileApp) renderSessionDrawer(c *ui.Context, p theme.Palette, snap *mo
 	}
 
 	ui.Overlay(c, func() {
+		if peeking {
+			frac := min(1, max(0, m.edgeDragOffset.X/drawerW))
+			ui.Box(c.Key("mobile-drawer-peek-scrim")).
+				Absolute().
+				Top(0).Left(0).Right(0).Bottom(0).
+				Background(ui.RGBA(0, 0, 0, 0.42*frac)).
+				PassThrough()
+
+			ui.Column(c.Key("mobile-drawer-peek-panel")).
+				Absolute().
+				Top(0).Left(m.edgeDragOffset.X - drawerW).Bottom(0).
+				Width(drawerW).
+				Background(p.SidebarBg).
+				BorderWidth(0, 1, 0, 0).
+				BorderColor(p.BorderStrong).
+				Shadow(10, 0, 32, -6, shadow).
+				PassThrough().
+				Children(func() {
+					m.renderDrawerPanelBody(c, p, snap, &dsnap, rows, now, topPad, botPad, leftPad, activeURL, routeKind)
+				})
+			return
+		}
+
 		// Full-screen interactive scrim backdrop; tapping outside panel dismisses drawer.
 		scrim := ui.Box(c.Key("mobile-drawer-scrim")).
 			Absolute().
 			Top(0).Left(0).Right(0).Bottom(0).
 			Background(p.OverlayBackdrop)
-		if scrim.Clicked() {
+		if scrim.Clicked() || scrim.OverlayShortcut(0, ui.KeyEscape) {
 			m.triggerHaptic()
 			m.CloseDrawer()
 			return
 		}
 
-		// Left Braun ET66 slide-in drawer chassis
-		ui.Column(c.Key("mobile-drawer-panel")).
+		// Left Braun ET66 slide-in drawer chassis (swipe left to close smoothly!)
+		bounds := ui.Rect{X: -drawerW, W: drawerW}
+		panel := ui.Column(c.Key("mobile-drawer-panel")).
 			Absolute().
 			Top(0).Left(0).Bottom(0).
 			Width(drawerW).
@@ -145,8 +163,37 @@ func (m *MobileApp) renderSessionDrawer(c *ui.Context, p theme.Palette, snap *mo
 			BorderWidth(0, 1, 0, 0).
 			BorderColor(p.BorderStrong).
 			Shadow(10, 0, 32, -6, shadow).
-			Label("会话抽屉").
-			Children(func() {
+			Label("会话抽屉")
+		panel.Draggable(&m.drawerPanelOffset, ui.DraggableOptions{
+			Axis:   ui.Horizontal,
+			Bounds: &bounds,
+			Rigid:  true,
+			Snap:   ui.Nearest(ui.Point{}, ui.Point{X: -drawerW}),
+		})
+		panel.Children(func() {
+			m.renderDrawerPanelBody(c, p, snap, &dsnap, rows, now, topPad, botPad, leftPad, activeURL, routeKind)
+		})
+
+		shownX := panel.DragOffset().X
+		frac := max(0, min(1, 1+shownX/drawerW))
+		scrim.Background(ui.RGBA(0, 0, 0, 0.42*frac))
+		if !panel.Dragging() && m.drawerPanelOffset.X <= -drawerW+1 {
+			m.triggerHaptic()
+			m.CloseDrawer()
+		}
+	})
+}
+
+func (m *MobileApp) renderDrawerPanelBody(
+	c *ui.Context,
+	p theme.Palette,
+	snap *mobileSnap,
+	dsnap *drawerSnapshot,
+	rows []drawerRow,
+	now time.Time,
+	topPad, botPad, leftPad float32,
+	activeURL, routeKind string,
+) {
 				// 1. Drawer top brand bar + New Session + Close
 				ui.Row(c.Key("mobile-drawer-header")).
 					FillWidth().
@@ -283,19 +330,19 @@ func (m *MobileApp) renderSessionDrawer(c *ui.Context, p theme.Palette, snap *mo
 					case dRowPinnedHeader:
 						m.renderDrawerSectionHeader(c, p, "pin", row.Label, row.Count)
 					case dRowPinnedSession:
-						m.renderDrawerSessionRow(c, p, &dsnap, row.Session, now, false, true)
+						m.renderDrawerSessionRow(c, p, dsnap, row.Session, now, false, true)
 					case dRowPinnedDisclosure:
 						m.renderDrawerPinnedDisclosure(c, p, row)
 					case dRowProjectHeader:
-						m.renderDrawerProjectHeader(c, p, &dsnap, row.Project, row.Expanded)
+						m.renderDrawerProjectHeader(c, p, dsnap, row.Project, row.Expanded)
 					case dRowProjectSession:
-						m.renderDrawerSessionRow(c, p, &dsnap, row.Session, now, true, false)
+						m.renderDrawerSessionRow(c, p, dsnap, row.Session, now, true, false)
 					case dRowProjectDisclosure:
 						m.renderDrawerProjectDisclosure(c, p, row)
 					case dRowBotsHeader:
 						m.renderDrawerBotsHeader(c, p, row.Label, row.Expanded)
 					case dRowBotSession:
-						m.renderDrawerSessionRow(c, p, &dsnap, row.Session, now, true, false)
+						m.renderDrawerSessionRow(c, p, dsnap, row.Session, now, true, false)
 					case dRowEmpty:
 						ui.Column(c).
 							FillWidth().
@@ -366,8 +413,6 @@ func (m *MobileApp) renderSessionDrawer(c *ui.Context, p theme.Palette, snap *mo
 							m.OpenSetup()
 						}
 					})
-			})
-	})
 }
 
 func (m *MobileApp) captureDrawerSnapshot(now time.Time) drawerSnapshot {

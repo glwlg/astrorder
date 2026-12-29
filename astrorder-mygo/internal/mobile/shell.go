@@ -43,32 +43,59 @@ type MobileApp struct {
 	drawerExpandedProjects map[string]bool
 
 	// UI-thread navigation & sheet state
-	activeTab            string // TabChat | TabNoosphere | TabInbox | TabMore
-	drawerOpen           bool
-	setupOpen            bool
-	moreSubPage          string // "" | "accounts" | "analytics" | "meetings" | "bots" | "server"
-	modelSheetOpen       bool
-	attachSheetOpen      bool
-	voiceHolding         bool
-	voiceStatus          string
-	composerInput        string
-	lastSyncedStoreInput string
-	composerHandle       ui.Handle
-	drawerSearch         string
-	setupLANBuf          string
-	setupWANBuf          string
-	setupTokenBuf        string
-	setupInit            bool
-	todoDraft            string
-	inboxFilter          string // "all" | "today" | "personal" | "meetings" | "approvals"
-	noosphereRealmID     string
-	chatListState        ui.ListState
-	drawerListState      ui.ListState
-	mdOpts               markdown.Options
-	mdDark               bool
-	mdInit               bool
-	expandedTimelines    map[string]bool
-	pinnedExpanded       bool
+	activeTab                  string // TabChat | TabNoosphere | TabInbox | TabMore
+	drawerOpen                 bool
+	drawerPanelOffset          ui.Point
+	edgeDragOffset             ui.Point
+	setupOpen                  bool
+	moreSubPage                string // "" | "accounts" | "analytics" | "meetings" | "bots" | "server"
+	modelSheetOpen             bool
+	attachSheetOpen            bool
+	globalMenuOpen             bool
+	sessionMenuOpen            bool
+	activeSessionSheet         string // "" | "outline" | "expanded-editor" | "status" | "swarm" | "schedules" | "rename"
+	renameDraft                string
+	officeMode                 bool
+	oledDark                   bool
+	voiceHolding               bool
+	voiceStatus                string
+	composerInput              string
+	lastSyncedStoreInput       string
+	composerHandle             ui.Handle
+	drawerSearch               string
+	setupLANBuf                string
+	setupWANBuf                string
+	setupTokenBuf              string
+	setupInit                  bool
+	todoDraft                  string
+	inboxFilter                string // "all" | "today" | "personal" | "meetings" | "approvals"
+	noosphereRealmID           string
+	chatListState              ui.ListState
+	chatPullRefresh            ui.RefreshState
+	chatPullBusy               atomic.Bool
+	drawerListState            ui.ListState
+	mdOpts                     markdown.Options
+	mdDark                     bool
+	mdInit                     bool
+	expandedTimelines          map[string]bool
+	pinnedExpanded             bool
+	streamPaginationCheckedKey string
+
+	// Older-messages pagination guard
+	loadingOlderMu     sync.Mutex
+	loadingOlder       bool
+	loadingOlderCursor string
+
+	// Session detail sheet async caches (guarded by mu)
+	swarmSessionKey  string
+	swarmLoading     bool
+	swarmDetail      *api.SessionSwarmDetail
+	swarmTasks       []api.Task
+	swarmErr         string
+	schedSessionKey  string
+	schedLoading     bool
+	sessionSchedules []api.SessionSchedule
+	schedErr         string
 
 	// Async caches (guarded by mu)
 	todos        []api.OfficeTodoItem
@@ -128,6 +155,11 @@ type mobileSnap struct {
 	ProjectID         string
 	Agent             api.Agent
 	Messages          []api.Message
+	MessagesLoading   bool
+	MessagesLoaded    bool
+	NextCursor        string
+	IsPinned          bool
+	Commands          []api.Command
 	ProcessSteps      []state.ProcessStep
 	Approvals         []api.Approval
 	PendingApprovals  int
@@ -135,6 +167,8 @@ type mobileSnap struct {
 	PendingNoosphere  int
 	UnreadCount       int
 	DraftCount        int
+	OfficeMode        bool
+	OledDark          bool
 	Usage             api.SessionUsage
 	Composer          state.ComposerState
 	NoosphereGlance   api.NoosphereGlance
@@ -188,6 +222,20 @@ func NewMobileApp(store *state.Store, client *api.Client, cfg ServerConfig) *Mob
 	app.unsubStore = store.Subscribe(func() {
 		app.Invalidate()
 	})
+	// Pre-hydrate last active session from local disk transcript cache immediately so
+	// warm launches paint the last transcript in <5ms before network even connects.
+	var lastKey string
+	store.Read(func(st *state.State) {
+		if st.ActiveSessionKey == "" {
+			lastKey = strings.TrimSpace(st.LastActiveSessionKey)
+		}
+	})
+	if aid, sid, ok := strings.Cut(lastKey, ":"); ok && aid != "" && sid != "" {
+		if store.HasCachedMessages(aid, sid) {
+			store.SetActiveSession(aid, sid)
+			store.HydrateCachedMessages(aid, sid)
+		}
+	}
 	return app
 }
 
@@ -346,7 +394,20 @@ func (m *MobileApp) HandleOpenURL(rawURL string) {
 	}
 }
 
-// SetTab switches the active bottom navigation tab.
+func (m *MobileApp) closeAllMenusAndSheets() {
+	m.modelSheetOpen = false
+	m.attachSheetOpen = false
+	m.globalMenuOpen = false
+	m.sessionMenuOpen = false
+	m.activeSessionSheet = ""
+}
+
+func (m *MobileApp) hasAnyOverlayOpen() bool {
+	return m.drawerOpen || m.setupOpen || m.modelSheetOpen || m.attachSheetOpen ||
+		m.globalMenuOpen || m.sessionMenuOpen || m.activeSessionSheet != ""
+}
+
+// SetTab switches the active top-level view tab.
 func (m *MobileApp) SetTab(tab string) {
 	norm := normalizeTabID(tab)
 	if norm == "" {
@@ -357,16 +418,17 @@ func (m *MobileApp) SetTab(tab string) {
 	}
 	m.activeTab = norm
 	m.drawerOpen = false
-	m.modelSheetOpen = false
-	m.attachSheetOpen = false
+	m.edgeDragOffset = ui.Point{}
+	m.closeAllMenusAndSheets()
 	m.Invalidate()
 }
 
 // OpenDrawer opens the left slide-in Session Drawer.
 func (m *MobileApp) OpenDrawer() {
 	m.drawerOpen = true
-	m.modelSheetOpen = false
-	m.attachSheetOpen = false
+	m.drawerPanelOffset = ui.Point{}
+	m.edgeDragOffset = ui.Point{}
+	m.closeAllMenusAndSheets()
 	m.Invalidate()
 }
 
@@ -376,6 +438,8 @@ func (m *MobileApp) CloseDrawer() {
 		return
 	}
 	m.drawerOpen = false
+	m.drawerPanelOffset = ui.Point{}
+	m.edgeDragOffset = ui.Point{}
 	m.Invalidate()
 }
 
@@ -384,14 +448,28 @@ func (m *MobileApp) OpenSetup() {
 	m.setupInit = false
 	m.setupOpen = true
 	m.drawerOpen = false
-	m.modelSheetOpen = false
-	m.attachSheetOpen = false
+	m.edgeDragOffset = ui.Point{}
+	m.closeAllMenusAndSheets()
 	m.Invalidate()
 }
 
 // SelectSession selects a session, switches to Chat, closes the drawer, and loads session details.
 func (m *MobileApp) SelectSession(agentID, sessionID string) {
 	m.selectSession(agentID, sessionID)
+}
+
+func (m *MobileApp) markSessionLoadingIfUncached(agentID, sessionID string) {
+	if m.store.HydrateCachedMessages(agentID, sessionID) {
+		return
+	}
+	key := api.ScopeKey(agentID, sessionID)
+	var alreadyLoaded bool
+	m.store.Read(func(st *state.State) {
+		alreadyLoaded = st.MessagesLoaded[key] || len(st.Messages[key]) > 0
+	})
+	if !alreadyLoaded {
+		m.store.SetMessagesLoading(agentID, sessionID, true)
+	}
 }
 
 func (m *MobileApp) selectSession(agentID, sessionID string) {
@@ -411,10 +489,18 @@ func (m *MobileApp) selectSession(agentID, sessionID string) {
 
 	m.activeTab = TabChat
 	m.drawerOpen = false
-	m.modelSheetOpen = false
-	m.attachSheetOpen = false
+	m.edgeDragOffset = ui.Point{}
+	m.closeAllMenusAndSheets()
+	m.streamPaginationCheckedKey = ""
+	m.chatPullBusy.Store(false)
+	m.chatPullRefresh.Refreshing = false
+	m.loadingOlderMu.Lock()
+	m.loadingOlder = false
+	m.loadingOlderCursor = ""
+	m.loadingOlderMu.Unlock()
+
 	m.store.SetActiveSession(agentID, sessionID)
-	m.store.HydrateCachedMessages(agentID, sessionID)
+	m.markSessionLoadingIfUncached(agentID, sessionID)
 
 	cl := m.Client()
 	if cl == nil {
@@ -680,77 +766,102 @@ func (m *MobileApp) runLifecycle(ctx context.Context, cl *api.Client, cfg Server
 }
 
 func (m *MobileApp) hydrateInitial(ctx context.Context, cl *api.Client) int64 {
-	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	// Fast Critical Path (matching desktop workbench.go):
+	// - NEVER block Bootstrap or ListMessages on slow external RPCs (GetModelQuota, GetNoosphereOverview).
+	// - The INSTANT Bootstrap completes, apply it, pick the active session, show the animated skeleton
+	//   (or hydrate disk LRU cache in <2ms), and fire Priority-0 ListMessages(limit=50) immediately!
+	reqCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 
-	var (
-		boot           api.BootstrapPayload
-		bootErr        error
-		prefs          api.WorkspacePreferences
-		prefsErr       error
-		glance         api.NoosphereGlance
-		glanceErr      error
-		overview       api.NoosphereOverview
-		overviewErr    error
-		quotaResp      api.ModelQuotaResponse
-		quotaErr       error
-		openTodosCount int
-		openTodosErr   error
-		openMeetCount  int
-		openMeetErr    error
-		realmID        string
-	)
-
+	var realmID string
 	m.store.Read(func(st *state.State) {
 		realmID = st.Noosphere.ActiveRealmID
 	})
 
-	var wg sync.WaitGroup
-	wg.Add(7)
-	go func() { defer wg.Done(); boot, bootErr = cl.Bootstrap(reqCtx) }()
-	go func() { defer wg.Done(); prefs, prefsErr = cl.GetPreferences(reqCtx) }()
-	go func() { defer wg.Done(); glance, glanceErr = cl.GetNoosphereGlance(reqCtx, realmID) }()
-	go func() { defer wg.Done(); overview, overviewErr = cl.GetNoosphereOverview(reqCtx, realmID) }()
-	go func() { defer wg.Done(); quotaResp, quotaErr = cl.GetModelQuota(reqCtx, "", "") }()
-	go func() { defer wg.Done(); _, openTodosCount, openTodosErr = cl.ListTodos(reqCtx) }()
-	go func() { defer wg.Done(); _, openMeetCount, openMeetErr = cl.ListMeetingActionItems(reqCtx, "open") }()
-	wg.Wait()
+	// Detached slow endpoints — never block first paint or event stream connect.
+	go func() {
+		qCtx, qCancel := context.WithTimeout(ctx, 12*time.Second)
+		defer qCancel()
+		if quotaResp, err := cl.GetModelQuota(qCtx, "", ""); err == nil {
+			if sum := api.SummarizeQuota(&quotaResp); sum != nil && quotaResp.Model != "" {
+				m.store.SetModelQuota(quotaResp.Model, *sum)
+			}
+		}
+	}()
+	go func(rID string) {
+		oCtx, oCancel := context.WithTimeout(ctx, 12*time.Second)
+		defer oCancel()
+		if overview, err := cl.GetNoosphereOverview(oCtx, rID); err == nil && overview.OK {
+			ovCopy := overview
+			m.store.Update(func(st *state.State) {
+				st.Noosphere.Overview = &ovCopy
+			})
+		}
+	}(realmID)
 
-	if bootErr == nil {
+	var (
+		wg             sync.WaitGroup
+		openTodosCount int
+		openTodosErr   error
+		openMeetCount  int
+		openMeetErr    error
+		bootApplied    atomic.Bool
+		sessionStarted atomic.Bool
+	)
+
+	wg.Add(5)
+	go func() {
+		defer wg.Done()
+		boot, err := cl.Bootstrap(reqCtx)
+		if err != nil {
+			m.store.Update(func(st *state.State) {
+				st.Connected = false
+				st.ConnectionError = err.Error()
+			})
+			return
+		}
 		m.store.ApplyBootstrap(boot)
 		m.store.Update(func(st *state.State) {
 			st.Connected = true
 			st.ConnectionError = ""
 		})
-	} else {
-		m.store.Update(func(st *state.State) {
-			st.Connected = false
-			st.ConnectionError = bootErr.Error()
-		})
-	}
+		bootApplied.Store(true)
 
-	if prefsErr == nil {
-		m.store.ApplyPreferences(prefs)
-	}
-	if glanceErr == nil {
-		m.store.Update(func(st *state.State) {
-			st.Noosphere.Glance = glance
-			if glance.ActiveRealmID != "" && st.Noosphere.ActiveRealmID == "" {
-				st.Noosphere.ActiveRealmID = glance.ActiveRealmID
-			}
-		})
-	}
-	if overviewErr == nil && overview.OK {
-		ovCopy := overview
-		m.store.Update(func(st *state.State) {
-			st.Noosphere.Overview = &ovCopy
-		})
-	}
-	if quotaErr == nil {
-		if sum := api.SummarizeQuota(&quotaResp); sum != nil && quotaResp.Model != "" {
-			m.store.SetModelQuota(quotaResp.Model, *sum)
+		// Immediately select active session & start fetching messages without waiting for any other RPC!
+		agentID, sessionID := m.ensureActiveSession()
+		if agentID != "" && sessionID != "" {
+			sessionStarted.Store(true)
+			m.markSessionLoadingIfUncached(agentID, sessionID)
+			go m.loadSessionDetails(ctx, cl, agentID, sessionID)
 		}
-	}
+	}()
+	go func() {
+		defer wg.Done()
+		if prefs, err := cl.GetPreferences(reqCtx); err == nil {
+			m.store.ApplyPreferences(prefs)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if glance, err := cl.GetNoosphereGlance(reqCtx, realmID); err == nil {
+			m.store.Update(func(st *state.State) {
+				st.Noosphere.Glance = glance
+				if glance.ActiveRealmID != "" && st.Noosphere.ActiveRealmID == "" {
+					st.Noosphere.ActiveRealmID = glance.ActiveRealmID
+				}
+			})
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		_, openTodosCount, openTodosErr = cl.ListTodos(reqCtx)
+	}()
+	go func() {
+		defer wg.Done()
+		_, openMeetCount, openMeetErr = cl.ListMeetingActionItems(reqCtx, "open")
+	}()
+	wg.Wait()
+
 	if openTodosErr == nil || openMeetErr == nil {
 		totalOpen := 0
 		if openTodosErr == nil && openTodosCount > 0 {
@@ -764,10 +875,12 @@ func (m *MobileApp) hydrateInitial(ctx context.Context, cl *api.Client) int64 {
 		})
 	}
 
-	agentID, sessionID := m.ensureActiveSession()
-	if agentID != "" && sessionID != "" {
-		m.store.HydrateCachedMessages(agentID, sessionID)
-		m.loadSessionDetails(ctx, cl, agentID, sessionID)
+	if bootApplied.Load() && !sessionStarted.Load() {
+		agentID, sessionID := m.ensureActiveSession()
+		if agentID != "" && sessionID != "" {
+			m.markSessionLoadingIfUncached(agentID, sessionID)
+			go m.loadSessionDetails(ctx, cl, agentID, sessionID)
+		}
 	}
 
 	var cursor int64
@@ -840,6 +953,7 @@ func (m *MobileApp) loadSessionDetails(parentCtx context.Context, cl *api.Client
 	go func() {
 		defer wg.Done()
 		defer close(msgsDone)
+		defer m.store.SetMessagesLoading(agentID, sessionID, false)
 		msgs, nextCursor, err := cl.ListMessages(ctx, sessionID, agentID, "", 50)
 		if err != nil || m.sessionLoadSeq.Load() != seq {
 			return
@@ -847,19 +961,24 @@ func (m *MobileApp) loadSessionDetails(parentCtx context.Context, cl *api.Client
 		m.store.SetMessages(agentID, sessionID, msgs, nextCursor)
 	}()
 
+	waitForDormantMessages := func() bool {
+		if !isDormant {
+			return true
+		}
+		select {
+		case <-msgsDone:
+		case <-ctx.Done():
+			return false
+		}
+		return m.sessionLoadSeq.Load() == seq
+	}
+
 	// 2. Models + current binding (sequenced behind msgsDone on dormant sessions to avoid nativeAttachLocks contention)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		if isDormant {
-			select {
-			case <-msgsDone:
-			case <-ctx.Done():
-				return
-			}
-			if m.sessionLoadSeq.Load() != seq {
-				return
-			}
+		if !waitForDormantMessages() {
+			return
 		}
 		choices, err := cl.ListSessionModels(ctx, sessionID, agentID)
 		if err != nil || m.sessionLoadSeq.Load() != seq {
@@ -875,10 +994,13 @@ func (m *MobileApp) loadSessionDetails(parentCtx context.Context, cl *api.Client
 		m.store.SetSessionModels(choices, bindingPtr)
 	}()
 
-	// 3. Session token usage
+	// 3. Session token usage (sequenced behind msgsDone on dormant sessions)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		if !waitForDormantMessages() {
+			return
+		}
 		usage, err := cl.GetSessionUsage(ctx, sessionID, agentID)
 		if err != nil || m.sessionLoadSeq.Load() != seq {
 			return
@@ -890,10 +1012,13 @@ func (m *MobileApp) loadSessionDetails(parentCtx context.Context, cl *api.Client
 		}
 	}()
 
-	// 4. Queued commands
+	// 4. Queued commands (sequenced behind msgsDone on dormant sessions)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		if !waitForDormantMessages() {
+			return
+		}
 		cmds, err := cl.ListCommands(ctx, sessionID, agentID)
 		if err != nil || m.sessionLoadSeq.Load() != seq {
 			return
@@ -902,6 +1027,22 @@ func (m *MobileApp) loadSessionDetails(parentCtx context.Context, cl *api.Client
 	}()
 
 	wg.Wait()
+}
+
+func (m *MobileApp) refreshAllAsync() {
+	cl := m.Client()
+	if cl == nil {
+		m.pushToast("当前处于离线模式", state.ToastWarning)
+		return
+	}
+	m.pushToast("正在同步最新状态…", state.ToastInfo)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = m.hydrateInitial(ctx, cl)
+		m.pushToast("已同步最新状态", state.ToastSuccess)
+		m.Invalidate()
+	}()
 }
 
 func (m *MobileApp) triggerResync(ctx context.Context, cl *api.Client) {
@@ -1021,6 +1162,15 @@ func (m *MobileApp) captureSnapshot(c *ui.Context) (mobileSnap, bool) {
 		if msgs := st.Messages[st.ActiveSessionKey]; len(msgs) > 0 {
 			snap.Messages = append([]api.Message(nil), msgs...)
 		}
+		snap.MessagesLoading = st.MessagesLoading[st.ActiveSessionKey]
+		snap.MessagesLoaded = st.MessagesLoaded[st.ActiveSessionKey]
+		snap.NextCursor = st.MessageNextCursor[st.ActiveSessionKey]
+		snap.IsPinned = st.SessionPins[st.ActiveSessionKey]
+		if cmds := st.Commands[st.ActiveSessionKey]; len(cmds) > 0 {
+			snap.Commands = append([]api.Command(nil), cmds...)
+		}
+		snap.OfficeMode = m.officeMode
+		snap.OledDark = m.oledDark
 		if steps := st.ProcessSteps[st.ActiveSessionKey]; len(steps) > 0 {
 			snap.ProcessSteps = append([]state.ProcessStep(nil), steps...)
 		}
@@ -1125,6 +1275,12 @@ func (m *MobileApp) View(c *ui.Context) {
 
 	snap, hasSeededSessions := m.captureSnapshot(c)
 	p := theme.For(snap.Dark)
+	if snap.Dark && snap.OledDark {
+		p.CanvasBg = ui.Hex("#000000")
+		p.SidebarBg = ui.Hex("#08090B")
+		p.CardBg = ui.Hex("#111317")
+		p.CardActive = ui.Hex("#16191F")
+	}
 	c.SetTheme(theme.UITheme(snap.Dark))
 
 	hasEndpoint := false
@@ -1164,13 +1320,53 @@ func (m *MobileApp) View(c *ui.Context) {
 					default:
 						m.renderChatTab(c, p, &snap)
 					}
+
+					// Dedicated left-edge swipe-to-open-drawer handle on non-chat tabs
+					// (chat tab attaches full-stream horizontal swipe directly to mob-chat-stream-host).
+					if snap.ActiveTab != TabChat && !m.hasAnyOverlayOpen() {
+						m.renderLeftEdgeDrawerHandle(c, &snap)
+					}
 				})
 		})
 
 	// Overlays (strict z-order, zero layout shift)
 	m.renderSessionDrawer(c, p, &snap)
+	m.renderGlobalOverflowMenu(c, p, &snap)
+	m.renderSessionOverflowMenu(c, p, &snap)
 	m.renderChatSheets(c, p, &snap)
+	m.renderSessionDetailSheets(c, p, &snap)
 	m.renderMobileToasts(c, p, &snap)
+}
+
+func (m *MobileApp) drawerWidthFor(snap *mobileSnap) float32 {
+	vw := snap.ViewportW
+	if vw <= 0 {
+		vw = 390
+	}
+	w := min(vw*0.82, 320)
+	if w < 240 {
+		w = 240
+	}
+	return w
+}
+
+func (m *MobileApp) renderLeftEdgeDrawerHandle(c *ui.Context, snap *mobileSnap) {
+	drawerW := m.drawerWidthFor(snap)
+	edge := ui.Box(c.Key("mob-left-edge-swipe")).
+		Absolute().
+		Left(0).Top(0).Bottom(0).
+		Width(28)
+	bounds := ui.Rect{X: 0, W: drawerW}
+	edge.Draggable(&m.edgeDragOffset, ui.DraggableOptions{
+		Axis:   ui.Horizontal,
+		Bounds: &bounds,
+		Rigid:  true,
+		Snap:   ui.Nearest(ui.Point{}, ui.Point{X: drawerW}),
+	})
+	if m.edgeDragOffset.X >= 48 || (!edge.Dragging() && m.edgeDragOffset.X >= drawerW*0.35) {
+		m.triggerHaptic()
+		m.OpenDrawer()
+	}
 }
 
 func (m *MobileApp) renderTopNavBar(c *ui.Context, p theme.Palette, snap *mobileSnap) {
@@ -1377,14 +1573,13 @@ func (m *MobileApp) renderTopNavBar(c *ui.Context, p theme.Palette, snap *mobile
 			m.createNewSession("")
 		})
 
-		// 6. Overflow / Settings button
-		m.renderCompactTopIconBtn(c, p, "mobile-nav-overflow-btn", "", "more", "应用设置", false, 0, func() {
-			if snap.ActiveTab == TabMore {
-				m.OpenSetup()
-			} else {
-				m.moreSubPage = ""
-				m.SetTab(TabMore)
-			}
+		// 6. Global Overflow / Settings Menu button ("⋮" -> 1:1 MobileWorkspace.tsx global dropdown!)
+		m.renderCompactTopIconBtn(c, p, "mobile-nav-overflow-btn", "", "more", "应用设置", m.globalMenuOpen, 0, func() {
+			next := !m.globalMenuOpen
+			m.closeAllMenusAndSheets()
+			m.drawerOpen = false
+			m.globalMenuOpen = next
+			m.Invalidate()
 		})
 	})
 }

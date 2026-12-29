@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -24,7 +25,8 @@ import (
 type mobChatRowKind uint8
 
 const (
-	mobRowUser mobChatRowKind = iota
+	mobRowLoadMore mobChatRowKind = iota
+	mobRowUser
 	mobRowAssistant
 	mobRowProcessOnly
 	mobRowApproval
@@ -85,7 +87,13 @@ func (m *MobileApp) ensureMobileMarkdown(p theme.Palette) {
 }
 
 func (m *MobileApp) buildMobileStreamRows(snap *mobileSnap) []mobChatRow {
-	rows := make([]mobChatRow, 0, len(snap.Messages)+len(snap.Approvals)+2)
+	rows := make([]mobChatRow, 0, len(snap.Messages)+len(snap.Approvals)+3)
+	if snap.NextCursor != "" && len(snap.Messages) > 0 {
+		rows = append(rows, mobChatRow{
+			key:  "mob-load-more-" + snap.NextCursor,
+			kind: mobRowLoadMore,
+		})
+	}
 	sessionRunning := snap.Session.Status == "running" || snap.Session.Status == "waiting_approval"
 
 	lastUserIdx := -1
@@ -283,6 +291,7 @@ func (m *MobileApp) renderChatTab(c *ui.Context, p theme.Palette, snap *mobileSn
 			m.renderMobileSessionSubBar(c, p, snap, userTurns)
 
 			// 1. High-density full-bleed scrollable message stream
+			// Horizontal swipe right on stream opens the Session Drawer smoothly without affecting vertical scroll.
 			streamHost := ui.Box(c).
 				Key("mob-chat-stream-host").
 				Grow(1).
@@ -290,7 +299,29 @@ func (m *MobileApp) renderChatTab(c *ui.Context, p theme.Palette, snap *mobileSn
 				MinHeight(0).
 				Clip()
 
+			if !m.hasAnyOverlayOpen() {
+				drawerW := m.drawerWidthFor(snap)
+				bounds := ui.Rect{X: 0, W: drawerW}
+				streamHost.Draggable(&m.edgeDragOffset, ui.DraggableOptions{
+					Axis:   ui.Horizontal,
+					Bounds: &bounds,
+					Rigid:  true,
+					Snap:   ui.Nearest(ui.Point{}, ui.Point{X: drawerW}),
+				})
+				if m.edgeDragOffset.X >= 52 || (!streamHost.Dragging() && m.edgeDragOffset.X >= drawerW*0.35) {
+					m.triggerHaptic()
+					m.OpenDrawer()
+				}
+			}
+
 			streamHost.Children(func() {
+				isLoadingInitial := snap.MessagesLoading ||
+					(snap.HasSession && !snap.MessagesLoaded && m.Client() != nil) ||
+					(!snap.HasSession && !snap.Connected && m.Client() != nil)
+				if len(snap.Messages) == 0 && isLoadingInitial {
+					m.renderMobileLoadingSkeleton(c, p, snap)
+					return
+				}
 				if len(rows) == 0 {
 					m.renderChatWelcome(c, p, snap)
 					return
@@ -308,10 +339,30 @@ func (m *MobileApp) renderChatTab(c *ui.Context, p theme.Palette, snap *mobileSn
 					Ease:     ui.EaseOut,
 				}
 
-				ui.List(c, &m.chatListState, len(rows), func(i int) {
+				// Auto-load older messages when user scrolls near the top (guarded so initial FollowEnd paint never triggers).
+				if snap.NextCursor != "" && len(rows) > 1 {
+					first, last := m.chatListState.Visible()
+					if m.streamPaginationCheckedKey == snap.ActiveSessionKey && last >= first {
+						fitsViewport := first == 0 && last >= len(rows)-1
+						if first <= 1 && (!m.chatListState.AtEnd() || fitsViewport) {
+							m.loadingOlderMu.Lock()
+							loading := m.loadingOlder
+							lastCur := m.loadingOlderCursor
+							m.loadingOlderMu.Unlock()
+							if !loading && lastCur != snap.NextCursor {
+								m.loadOlderMessages(snap)
+							}
+						}
+					}
+				}
+				m.streamPaginationCheckedKey = snap.ActiveSessionKey
+
+				list := ui.List(c, &m.chatListState, len(rows), func(i int) {
 					row := rows[i]
 					ui.Column(c).WidthPercent(100).Children(func() {
 						switch row.kind {
+						case mobRowLoadMore:
+							m.renderMobileLoadMoreRow(c, p, snap)
 						case mobRowUser:
 							m.renderMobileUserBubble(c, p, snap, row.msg)
 						case mobRowAssistant:
@@ -323,6 +374,23 @@ func (m *MobileApp) renderChatTab(c *ui.Context, p theme.Palette, snap *mobileSn
 						}
 					})
 				}).Fill().Padding(6, 12, 8, 12).Gap(8).Selectable()
+
+				// Sync background pull-to-refresh completion on UI thread (race-free)
+				if m.chatPullRefresh.Refreshing && !m.chatPullBusy.Load() {
+					m.chatPullRefresh.Refreshing = false
+				}
+				// Native iOS Pull-to-Load-Earlier / Pull-to-Refresh gesture!
+				if list.PullToRefresh(&m.chatPullRefresh) {
+					m.chatPullBusy.Store(true)
+					if snap.NextCursor != "" {
+						m.loadingOlderMu.Lock()
+						m.loadingOlderCursor = ""
+						m.loadingOlderMu.Unlock()
+						m.loadOlderMessages(snap)
+					} else {
+						m.refreshActiveSessionFromPull(snap)
+					}
+				}
 
 				if !m.chatListState.AtEnd() {
 					ui.Row(c).
@@ -419,8 +487,10 @@ func (m *MobileApp) renderMobileSessionSubBar(c *ui.Context, p theme.Palette, sn
 							mobSVGIcon(c, "chevron-down", 9.5, p.Subtle)
 						})
 						if turnPill.Clicked() {
-							m.chatListState.ScrollToEnd()
+							m.closeAllMenusAndSheets()
+							m.activeSessionSheet = "outline"
 							m.triggerHaptic()
+							m.Invalidate()
 						}
 					}
 
@@ -470,7 +540,7 @@ func (m *MobileApp) renderMobileSessionSubBar(c *ui.Context, p theme.Palette, sn
 						m.Invalidate()
 					}
 
-					ui.Row(c).
+					usageBtn := ui.Row(c).
 						Key("mob-usage-pill").
 						Height(24).
 						Padding(0, 8).
@@ -479,19 +549,30 @@ func (m *MobileApp) renderMobileSessionSubBar(c *ui.Context, p theme.Palette, sn
 						Radius(99).
 						Background(p.WellBg).
 						Border(1, p.Border).
+						Cursor(ui.CursorPointer).
 						Shrink(0).
-						Children(func() {
-							ui.Text(c, usageText).
-								Font("monospace").
-								FontSize(10.5).
-								FontWeight(580).
-								TextColor(usageCol).
-								SingleLine()
-						})
+						Label("上下文用量")
+					if usageBtn.Hovered() || usageBtn.Pressed() {
+						usageBtn.Background(p.CardHover)
+					}
+					usageBtn.Children(func() {
+						ui.Text(c, usageText).
+							Font("monospace").
+							FontSize(10.5).
+							FontWeight(580).
+							TextColor(usageCol).
+							SingleLine()
+					})
+					if usageBtn.Clicked() {
+						m.closeAllMenusAndSheets()
+						m.activeSessionSheet = "status"
+						m.triggerHaptic()
+						m.Invalidate()
+					}
 				})
 			})
 
-			// Right compact session overflow "⋮" trigger
+			// Right compact session overflow "⋮" trigger (1:1 MobileWorkspace.tsx session operations menu!)
 			moreBtn := ui.ButtonBase(c.Key("mob-session-more-btn")).
 				Size(30, 34).
 				Radius(8).
@@ -500,18 +581,214 @@ func (m *MobileApp) renderMobileSessionSubBar(c *ui.Context, p theme.Palette, sn
 				Cursor(ui.CursorPointer).
 				Label("会话操作").
 				Shrink(0)
-			if moreBtn.Pressed() || moreBtn.Hovered() {
+			if m.sessionMenuOpen {
+				moreBtn.Background(p.OrangeSoft)
+			} else if moreBtn.Pressed() || moreBtn.Hovered() {
 				moreBtn.Background(p.CardHover)
 			}
 			moreBtn.Children(func() {
-				mobSVGIcon(c, "more", 17, p.Muted)
+				icCol := p.Muted
+				if m.sessionMenuOpen {
+					icCol = p.Orange
+				}
+				mobSVGIcon(c, "more", 17, icCol)
 			})
 			if moreBtn.Clicked() {
-				m.attachSheetOpen = true
-				m.modelSheetOpen = false
+				next := !m.sessionMenuOpen
+				m.closeAllMenusAndSheets()
+				m.drawerOpen = false
+				m.sessionMenuOpen = next
 				m.triggerHaptic()
 				m.Invalidate()
 			}
+		})
+}
+
+func (m *MobileApp) renderMobileLoadMoreRow(c *ui.Context, p theme.Palette, snap *mobileSnap) {
+	m.loadingOlderMu.Lock()
+	loading := m.loadingOlder
+	m.loadingOlderMu.Unlock()
+
+	ui.Row(c.Key("mob-load-more-row")).
+		WidthPercent(100).
+		Justify(ui.Center).
+		Padding(4, 0, 6, 0).
+		Children(func() {
+			pill := ui.Row(c.Key("mob-load-earlier-btn")).
+				Height(30).
+				Padding(0, 12).
+				Gap(6).
+				AlignItems(ui.Center).
+				Radius(99).
+				Background(p.WellBg).
+				Border(1, p.Border).
+				Cursor(ui.CursorPointer).
+				Label("加载更早消息")
+			if pill.Hovered() || pill.Pressed() {
+				pill.Background(p.CardHover)
+			}
+			pill.Children(func() {
+				if loading {
+					theme.LiveSpinner(c, p, 12)
+					ui.Text(c, "正在加载更早消息…").FontSize(11.5).FontWeight(580).TextColor(p.Muted).SingleLine()
+				} else {
+					mobSVGIcon(c, "chevron-up", 12.5, p.Orange)
+					ui.Text(c, "下拉或点此查看更早消息").FontSize(11.5).FontWeight(580).TextColor(p.Muted).SingleLine()
+				}
+			})
+			if pill.Clicked() && !loading {
+				m.loadingOlderMu.Lock()
+				m.loadingOlderCursor = ""
+				m.loadingOlderMu.Unlock()
+				m.triggerHaptic()
+				m.loadOlderMessages(snap)
+			}
+		})
+}
+
+func (m *MobileApp) loadOlderMessages(snap *mobileSnap) {
+	cl := m.Client()
+	if cl == nil || snap == nil || !snap.HasSession || snap.NextCursor == "" {
+		m.chatPullBusy.Store(false)
+		return
+	}
+	m.loadingOlderMu.Lock()
+	if m.loadingOlder || m.loadingOlderCursor == snap.NextCursor {
+		m.loadingOlderMu.Unlock()
+		m.chatPullBusy.Store(false)
+		return
+	}
+	m.loadingOlder = true
+	m.loadingOlderCursor = snap.NextCursor
+	m.loadingOlderMu.Unlock()
+	m.Invalidate()
+
+	sess := snap.Session
+	cursor := snap.NextCursor
+	go func() {
+		defer m.chatPullBusy.Store(false)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		older, nextCursor, err := cl.ListMessages(ctx, sess.ID, sess.AgentID, cursor, 50)
+		m.loadingOlderMu.Lock()
+		m.loadingOlder = false
+		if err != nil {
+			m.loadingOlderCursor = ""
+		}
+		m.loadingOlderMu.Unlock()
+
+		if err != nil {
+			m.pushToast("加载更早消息失败："+err.Error(), state.ToastWarning)
+			m.Invalidate()
+			return
+		}
+		key := sess.Key()
+		m.store.Update(func(st *state.State) {
+			existing := st.Messages[key]
+			seen := make(map[string]bool, len(existing))
+			for _, em := range existing {
+				seen[em.ID] = true
+			}
+			merged := make([]api.Message, 0, len(older)+len(existing))
+			for _, om := range older {
+				if !seen[om.ID] {
+					seen[om.ID] = true
+					merged = append(merged, om)
+				}
+			}
+			merged = append(merged, existing...)
+			st.Messages[key] = merged
+			st.MessageNextCursor[key] = nextCursor
+		})
+		m.Invalidate()
+	}()
+}
+
+func (m *MobileApp) refreshActiveSessionFromPull(snap *mobileSnap) {
+	cl := m.Client()
+	if cl == nil || snap == nil || !snap.HasSession {
+		m.chatPullBusy.Store(false)
+		return
+	}
+	aid, sid := snap.Session.AgentID, snap.Session.ID
+	go func() {
+		defer m.chatPullBusy.Store(false)
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		m.loadSessionDetails(ctx, cl, aid, sid)
+		m.pushToast("已同步最新消息", state.ToastSuccess)
+		m.Invalidate()
+	}()
+}
+
+// renderMobileLoadingSkeleton draws a live pulsing Braun ET66 skeleton transition while
+// the first transcript page is loading, preventing any jarring flash of empty starter cards.
+func (m *MobileApp) renderMobileLoadingSkeleton(c *ui.Context, p theme.Palette, snap *mobileSnap) {
+	now := c.Now()
+	if now.IsZero() {
+		now = time.Now()
+	}
+	c.AnimationFrame()
+	t := float64(now.UnixNano()) / 1e9
+	wave := float32(0.55 + 0.45*math.Sin(t*3.2))
+	wave2 := float32(0.55 + 0.45*math.Sin(t*3.2-1.1))
+
+	shimmerA := ui.Hex("#EAE7DF").Alpha(0.55 + 0.45*wave)
+	shimmerB := ui.Hex("#F2EFE8").Alpha(0.55 + 0.45*wave2)
+	if p.Dark {
+		shimmerA = ui.Hex("#252831").Alpha(0.55 + 0.45*wave)
+		shimmerB = ui.Hex("#1C1E26").Alpha(0.55 + 0.45*wave2)
+	}
+
+	statusLabel := "正在加载对话记录…"
+	if snap.HasSession && strings.TrimSpace(snap.Session.Title) != "" {
+		statusLabel = fmt.Sprintf("正在加载「%s」…", mobileDisplaySessionTitle(snap.Session))
+	} else if !snap.Connected {
+		statusLabel = "正在连接星序服务…"
+	}
+
+	ui.Column(c.Key("mob-chat-loading-skeleton")).
+		Fill().
+		Padding(18, 14, 20, 14).
+		Gap(16).
+		Children(func() {
+			ui.Row(c).WidthPercent(100).Justify(ui.Center).AlignItems(ui.Center).Gap(7).Padding(2, 0).Children(func() {
+				theme.LiveSpinner(c, p, 14)
+				ui.Text(c, statusLabel).FontSize(12.5).FontWeight(580).TextColor(p.Muted).SingleLine().Ellipsis("…")
+			})
+
+			// Turn 1: User bubble skeleton (right-aligned)
+			ui.Row(c).WidthPercent(100).Justify(ui.End).Children(func() {
+				ui.Column(c).
+					WidthPercent(68).
+					Padding(11, 13).
+					Gap(7).
+					Radius(14, 14, 4, 14).
+					Background(shimmerA).
+					Children(func() {
+						ui.Box(c).WidthPercent(100).Height(11).Radius(5).Background(shimmerB)
+						ui.Box(c).WidthPercent(62).Height(11).Radius(5).Background(shimmerB)
+					})
+			})
+
+			// Turn 2: Assistant full-bleed markdown skeleton
+			ui.Column(c).WidthPercent(100).Gap(9).Children(func() {
+				ui.Box(c).WidthPercent(46).Height(26).Radius(10).Background(shimmerB)
+				ui.Box(c).WidthPercent(96).Height(12).Radius(5).Background(shimmerA)
+				ui.Box(c).WidthPercent(88).Height(12).Radius(5).Background(shimmerA)
+				ui.Box(c).WidthPercent(74).Height(12).Radius(5).Background(shimmerB)
+				ui.Box(c).WidthPercent(84).Height(12).Radius(5).Background(shimmerA)
+				ui.Box(c).WidthPercent(52).Height(12).Radius(5).Background(shimmerB)
+			})
+
+			// Turn 3: Compact user + assistant follow-up skeleton
+			ui.Row(c).WidthPercent(100).Justify(ui.End).Children(func() {
+				ui.Box(c).WidthPercent(52).Height(34).Radius(14, 14, 4, 14).Background(shimmerA)
+			})
+			ui.Column(c).WidthPercent(100).Gap(9).Children(func() {
+				ui.Box(c).WidthPercent(90).Height(12).Radius(5).Background(shimmerA)
+				ui.Box(c).WidthPercent(68).Height(12).Radius(5).Background(shimmerB)
+			})
 		})
 }
 
@@ -1049,22 +1326,56 @@ func (m *MobileApp) renderMobileComposerDock(c *ui.Context, p theme.Palette, sna
 					})
 			}
 
-			// Single floating pill composer: [+] [草稿箱] [TextArea / VoiceHold] [🎤] [Send/Stop]
+			// Compact "展开编辑 · N 字" utility chip when composing longer/multi-line text (1:1 MobileWorkspace.tsx)
+			if rCount := len([]rune(m.composerInput)); rCount >= 24 || strings.Contains(m.composerInput, "\n") {
+				ui.Row(c.Key("mob-expand-editor-row")).
+					WidthPercent(100).
+					Justify(ui.End).
+					Padding(0, 2).
+					Children(func() {
+						expBtn := ui.Row(c.Key("mob-expand-editor-chip")).
+							Height(24).
+							Padding(0, 9).
+							Gap(4).
+							AlignItems(ui.Center).
+							Radius(99).
+							Background(p.CardBg).
+							Border(1, p.Border).
+							Cursor(ui.CursorPointer).
+							Label("展开长消息编辑")
+						if expBtn.Hovered() || expBtn.Pressed() {
+							expBtn.Background(p.CardHover)
+						}
+						expBtn.Children(func() {
+							mobSVGIcon(c, "maximize", 11.5, p.Orange)
+							ui.Text(c, fmt.Sprintf("展开编辑 · %d 字", rCount)).FontSize(11).FontWeight(600).TextColor(p.Muted).SingleLine()
+						})
+						if expBtn.Clicked() {
+							m.closeAllMenusAndSheets()
+							m.activeSessionSheet = "expanded-editor"
+							m.triggerHaptic()
+							m.Invalidate()
+						}
+					})
+			}
+
+			// Single floating pill composer: [+] [草稿箱] [Auto-Grow TextArea / VoiceHold] [🎤] [Send/Stop]
+			// Bottom-aligned controls stay anchored as the TextArea auto-grows from 1 to 6 real wrapped lines!
 			ui.Row(c.Key("mob-composer-pill")).
 				WidthPercent(100).
-				MinHeight(46).
+				MinHeight(44).
 				Padding(4, 6).
-				Gap(4).
-				AlignItems(ui.Center).
-				Radius(24).
+				Gap(3).
+				AlignItems(ui.End).
+				Radius(22).
 				Background(p.CardBg).
 				Border(1, p.BorderStrong).
 				Shadow(0, 3, 12, -2, pillShadow).
 				Children(func() {
-					// 1. "+" Attach / Paste / Slash Sheet button
+					// 1. "+" Attach / Photo / Camera / Paste / Slash Sheet button
 					attachBtn := ui.Box(c).
 						Key("mob-attach-btn").
-						Size(32, 32).
+						Size(32, 34).
 						Radius(16).
 						Center().
 						Cursor(ui.CursorPointer).
@@ -1077,8 +1388,8 @@ func (m *MobileApp) renderMobileComposerDock(c *ui.Context, p theme.Palette, sna
 						mobSVGIcon(c, "plus", 18, p.Ink)
 					})
 					if attachBtn.Clicked() {
+						m.closeAllMenusAndSheets()
 						m.attachSheetOpen = true
-						m.modelSheetOpen = false
 						m.triggerHaptic()
 						m.Invalidate()
 					}
@@ -1086,7 +1397,7 @@ func (m *MobileApp) renderMobileComposerDock(c *ui.Context, p theme.Palette, sna
 					// 2. Compact Draft Shelf icon button (1:1 Image 2!)
 					draftBtn := ui.Box(c).
 						Key("mob-draft-btn").
-						Size(32, 32).
+						Size(32, 34).
 						Radius(16).
 						Center().
 						Cursor(ui.CursorPointer).
@@ -1100,7 +1411,7 @@ func (m *MobileApp) renderMobileComposerDock(c *ui.Context, p theme.Palette, sna
 						if snap.DraftCount > 0 {
 							ui.Box(c).
 								Absolute().
-								Top(3).Right(3).
+								Top(4).Right(3).
 								Size(7, 7).
 								Radius(4).
 								Background(p.Orange)
@@ -1110,32 +1421,22 @@ func (m *MobileApp) renderMobileComposerDock(c *ui.Context, p theme.Palette, sna
 						m.toggleMobileDraftStash(snap)
 					}
 
-					// 3. Center auto-growing TextArea (with native iOS OnPaste image support!) OR Voice Hold bar
+					// 3. Center auto-growing TextArea using MyGo's real wrapped Lines(1, 6) shaping (incl. CJK & IME!)
 					if m.voiceHolding {
 						m.renderMobileVoiceHoldBar(c, p)
 					} else {
-						lines := strings.Count(m.composerInput, "\n") + 1
-						if rLen := len([]rune(m.composerInput)); rLen > 18 {
-							est := (rLen + 17) / 18
-							if est > lines {
-								lines = est
-							}
-						}
-						if lines > 5 {
-							lines = 5
-						}
-						taH := float32(22 + (lines-1)*20)
 						ui.Box(c.Key("mob-composer-input-well")).
 							Grow(1).
 							MinWidth(0).
-							Padding(4, 4).
+							Padding(1, 2, 1, 2).
 							Children(func() {
 								ta := ui.TextAreaBase(c.Key("mob-composer-textarea"), &m.composerInput).
 									Bind(&m.composerHandle).
 									WidthPercent(100).
-									Height(taH).
+									Lines(1, 6).
+									Padding(6, 2, 7, 2).
 									FontSize(14.5).
-									LineHeight(1.38).
+									LineHeight(1.42).
 									TextColor(p.Ink).
 									Placeholder("随心输入…").
 									PlaceholderColor(p.Subtle).
@@ -1168,7 +1469,7 @@ func (m *MobileApp) renderMobileComposerDock(c *ui.Context, p theme.Palette, sna
 					// 4. Compact Mic / Voice toggle icon inside pill (1:1 Image 2!)
 					voiceBtn := ui.Box(c).
 						Key("mob-voice-toggle").
-						Size(32, 32).
+						Size(32, 34).
 						Radius(16).
 						Center().
 						Cursor(ui.CursorPointer).
@@ -1535,17 +1836,47 @@ func (m *MobileApp) stageMobileAttachmentBytes(snap *mobileSnap, name, mediaType
 	}(key, originKey, name, mediaType, cp, pending)
 }
 
+func (m *MobileApp) pickMobilePhotos(snap *mobileSnap) {
+	if !mygo.App.IsReady() {
+		m.pushToast("相册选择器仅在真机运行时可用", state.ToastInfo)
+		return
+	}
+	exts := []string{"png", "jpg", "jpeg", "webp", "gif", "heic", "mov", "mp4"}
+	if runtime.GOOS == "ios" {
+		// Routed to native iOS PHPickerViewController by Host.swift + AstrorderMediaPicker.swift
+		exts = []string{"astrorder-photo-library"}
+	}
+	m.openMobileDialogAndStage(snap, "从相册选择图片", true, exts)
+}
+
+func (m *MobileApp) pickMobileCamera(snap *mobileSnap) {
+	if !mygo.App.IsReady() {
+		m.pushToast("相机仅在真机运行时可用", state.ToastInfo)
+		return
+	}
+	exts := []string{"jpg", "jpeg", "png"}
+	if runtime.GOOS == "ios" {
+		// Routed to native iOS UIImagePickerController (.camera) by Host.swift + AstrorderMediaPicker.swift
+		exts = []string{"astrorder-camera"}
+	}
+	m.openMobileDialogAndStage(snap, "拍摄照片", false, exts)
+}
+
 func (m *MobileApp) pickMobileFiles(snap *mobileSnap) {
 	if !mygo.App.IsReady() {
 		m.pushToast("文件选择器仅在真机运行时可用", state.ToastInfo)
 		return
 	}
+	m.openMobileDialogAndStage(snap, "选择文件", true, []string{"png", "jpg", "jpeg", "webp", "gif", "heic", "pdf", "txt", "md", "json", "csv", "zip"})
+}
+
+func (m *MobileApp) openMobileDialogAndStage(snap *mobileSnap, title string, multiple bool, extensions []string) {
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Title:    "选择图片或文件",
-			Multiple: true,
+			Title:    title,
+			Multiple: multiple,
 			Filters: []mygo.FileFilter{
-				{Name: "图片与文档", Extensions: []string{"png", "jpg", "jpeg", "webp", "gif", "heic", "pdf", "txt", "md"}},
+				{Name: title, Extensions: extensions},
 			},
 		})
 		if err != nil || len(paths) == 0 {
@@ -2113,14 +2444,15 @@ func (m *MobileApp) renderAttachSheetBody(c *ui.Context, p theme.Palette, snap *
 		}
 	})
 
-	// Native iOS Clipboard Image Paste + Document/Photo Picker actions
-	ui.Row(c).WidthPercent(100).Gap(10).Children(func() {
+	// Native iOS Photo Library (PHPickerViewController) + Camera + Clipboard Image Paste + Files Browser
+	ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
 		mediaTile := func(key, icon, title, subtitle string, onClick func()) {
 			tile := ui.Column(c).
 				Key("mob-media-"+key).
 				Grow(1).
-				MinHeight(64).
-				Padding(11, 12).
+				Basis(0).
+				MinHeight(68).
+				Padding(10, 6).
 				Gap(5).
 				Radius(12).
 				Background(p.CardActive).
@@ -2134,8 +2466,10 @@ func (m *MobileApp) renderAttachSheetBody(c *ui.Context, p theme.Palette, snap *
 			}
 			tile.Children(func() {
 				mobSVGIcon(c, icon, 20, p.Orange)
-				ui.Text(c, title).FontSize(13).FontWeight(650).TextColor(p.Ink).SingleLine()
-				ui.Text(c, subtitle).FontSize(10.5).TextColor(p.Muted).SingleLine()
+				ui.Text(c, title).FontSize(12.5).FontWeight(650).TextColor(p.Ink).SingleLine()
+				if subtitle != "" {
+					ui.Text(c, subtitle).FontSize(10).TextColor(p.Muted).SingleLine().Ellipsis("…")
+				}
 			})
 			if tile.Clicked() {
 				m.attachSheetOpen = false
@@ -2146,12 +2480,18 @@ func (m *MobileApp) renderAttachSheetBody(c *ui.Context, p theme.Palette, snap *
 				m.Invalidate()
 			}
 		}
-		mediaTile("paste-img", "copy", "粘贴剪贴板图片", "直接读取截图/复制图片", func() {
+		mediaTile("album", "image", "相册选图", "照片与视频", func() {
+			m.pickMobilePhotos(snap)
+		})
+		mediaTile("camera", "camera", "拍照", "拍摄发送", func() {
+			m.pickMobileCamera(snap)
+		})
+		mediaTile("paste-img", "copy", "粘贴图片", "读取剪贴板", func() {
 			if !m.tryPasteClipboardImage(snap) {
 				m.pushToast("剪贴板中暂无图片", state.ToastInfo)
 			}
 		})
-		mediaTile("album", "image", "图片与文件", "从系统文件/相册选取", func() {
+		mediaTile("files", "file", "选择文件", "文件浏览器", func() {
 			m.pickMobileFiles(snap)
 		})
 	})
