@@ -45,7 +45,18 @@ func Registrations() []Registration {
 		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/audio/speaker-profiles", Auth: "browser", Owner: "go-app"},
 		{Kind: "http", Method: http.MethodPatch, Path: "/api/v1/audio/speaker-profiles", Auth: "browser", Owner: "go-app"},
 		{Kind: "http", Method: http.MethodDelete, Path: "/api/v1/audio/speaker-profiles", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodGet, Path: "/api/v1/audio/companions", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodGet, Path: "/api/v1/audio/companion/download", Auth: "browser", Owner: "go-app"},
+		{Kind: "websocket", Method: http.MethodGet, Path: "/api/v1/audio/companion/ws", Auth: "browser", Owner: "go-app"},
 		{Kind: "websocket", Method: http.MethodGet, Path: "/api/v1/audio/local-stream", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodGet, Path: "/api/v1/audio/native-recording/status", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/audio/native-recording/start", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/audio/native-recording/pause", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/audio/native-recording/resume", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/audio/native-recording/bookmark", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/audio/native-recording/stop", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/audio/native-dictation/start", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/audio/native-dictation/stop", Auth: "browser", Owner: "go-app"},
 	}
 }
 
@@ -61,8 +72,20 @@ func Matches(method, path string) bool {
 		return method == http.MethodPost
 	case "/api/v1/audio/speaker-profiles":
 		return method == http.MethodGet || method == http.MethodPost || method == http.MethodPatch || method == http.MethodDelete
-	case "/api/v1/audio/local-stream":
+	case "/api/v1/audio/companions", "/api/v1/audio/companion/download":
+		return method == http.MethodGet || method == http.MethodHead
+	case "/api/v1/audio/companion/ws", "/api/v1/audio/local-stream":
 		return method == http.MethodGet || method == "WS"
+	case "/api/v1/audio/native-recording/status":
+		return method == http.MethodGet
+	case "/api/v1/audio/native-recording/start",
+		"/api/v1/audio/native-recording/pause",
+		"/api/v1/audio/native-recording/resume",
+		"/api/v1/audio/native-recording/bookmark",
+		"/api/v1/audio/native-recording/stop",
+		"/api/v1/audio/native-dictation/start",
+		"/api/v1/audio/native-dictation/stop":
+		return method == http.MethodPost
 	default:
 		return false
 	}
@@ -94,6 +117,8 @@ type Service struct {
 	voiceprint         *VoiceprintManager
 	localTTS           *LocalTTSManager
 	bleRemote          *BLERemoteVoiceManager
+	companions         *AudioCompanionManager
+	nativeRec          *nativeRecordingManager
 	speakerProfiles    *SpeakerProfileStore
 	sessionCache       *SessionEmbeddingCache
 	ttsSynthesize      TTSSynthesizer
@@ -134,12 +159,14 @@ func NewService(options Options) (*Service, error) {
 		voiceprint:      vpManager,
 		localTTS:        ttsManager,
 		bleRemote:       bleManager,
+		companions:      newAudioCompanionManager(options.Publisher, appCtx),
 		speakerProfiles: newSpeakerProfileStore(options.Store),
 		sessionCache:    newSessionEmbeddingCache(),
 		appCtx:          appCtx,
 		activeStreams:   make(map[int]context.CancelFunc),
 		activeDiarizers: make(map[string]*MeetingDiarizer),
 	}
+	service.nativeRec = newNativeRecordingManager(service)
 
 	// Restore startup state preserving user preference without implicit download
 	if err := service.plugin.Restore(appCtx); err != nil {
@@ -362,6 +389,9 @@ func (s *Service) notifySpeakerProfilesUpdated(ctx context.Context, targetSessio
 }
 
 func (s *Service) Close(ctx context.Context) error {
+	if s.nativeRec != nil {
+		s.nativeRec.Close()
+	}
 	// 1. Cancel all active streams
 	s.activeStreamsMu.Lock()
 	for _, cancel := range s.activeStreams {
@@ -388,6 +418,9 @@ func (s *Service) Close(ctx context.Context) error {
 	// 3. Close plugins and join all plugin workers before returning
 	if s.bleRemote != nil {
 		s.bleRemote.Close()
+	}
+	if s.companions != nil {
+		s.companions.Close()
 	}
 	if s.voiceprint != nil {
 		s.voiceprint.Close()
@@ -488,6 +521,27 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case "/api/v1/audio/speaker-profiles":
 		s.handleSpeakerProfiles(w, r)
+	case "/api/v1/audio/companions":
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			writeJSONError(w, http.StatusMethodNotAllowed, "Method Not Allowed")
+			return
+		}
+		s.handleCompanionsList(w, r)
+	case "/api/v1/audio/companion/download":
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			writeJSONError(w, http.StatusMethodNotAllowed, "Method Not Allowed")
+			return
+		}
+		s.handleCompanionDownload(w, r)
+	case "/api/v1/audio/companion/ws":
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			writeJSONError(w, http.StatusMethodNotAllowed, "Method Not Allowed")
+			return
+		}
+		s.handleCompanionWS(w, r)
 	case "/api/v1/audio/local-stream":
 		if r.Method != http.MethodGet {
 			w.Header().Set("Allow", http.MethodGet)
@@ -495,6 +549,62 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handleLocalStream(w, r)
+	case "/api/v1/audio/native-recording/status":
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			writeJSONError(w, http.StatusMethodNotAllowed, "Method Not Allowed")
+			return
+		}
+		s.handleNativeRecordingStatus(w, r)
+	case "/api/v1/audio/native-recording/start":
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			writeJSONError(w, http.StatusMethodNotAllowed, "Method Not Allowed")
+			return
+		}
+		s.handleNativeRecordingStart(w, r)
+	case "/api/v1/audio/native-recording/pause":
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			writeJSONError(w, http.StatusMethodNotAllowed, "Method Not Allowed")
+			return
+		}
+		s.handleNativeRecordingControl(w, r, "pause")
+	case "/api/v1/audio/native-recording/resume":
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			writeJSONError(w, http.StatusMethodNotAllowed, "Method Not Allowed")
+			return
+		}
+		s.handleNativeRecordingControl(w, r, "resume")
+	case "/api/v1/audio/native-recording/bookmark":
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			writeJSONError(w, http.StatusMethodNotAllowed, "Method Not Allowed")
+			return
+		}
+		s.handleNativeRecordingControl(w, r, "bookmark")
+	case "/api/v1/audio/native-recording/stop":
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			writeJSONError(w, http.StatusMethodNotAllowed, "Method Not Allowed")
+			return
+		}
+		s.handleNativeRecordingControl(w, r, "stop")
+	case "/api/v1/audio/native-dictation/start":
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			writeJSONError(w, http.StatusMethodNotAllowed, "Method Not Allowed")
+			return
+		}
+		s.handleNativeDictationStart(w, r)
+	case "/api/v1/audio/native-dictation/stop":
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			writeJSONError(w, http.StatusMethodNotAllowed, "Method Not Allowed")
+			return
+		}
+		s.handleNativeDictationStop(w, r)
 	default:
 		writeJSONError(w, http.StatusNotFound, "Not Found")
 	}

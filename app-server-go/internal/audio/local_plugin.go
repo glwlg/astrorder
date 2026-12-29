@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"astrorder.dev/app-server/internal/store"
+	"golang.org/x/net/http/httpproxy"
 )
 
 const (
@@ -1010,7 +1011,12 @@ func dedupeURLs(in []string) []string {
 }
 
 func (m *LocalR2T2Manager) buildDownloadClient(cfg downloadNetworkConfig) (*http.Client, error) {
-	proxyFn := http.ProxyFromEnvironment
+	proxyFn := func(req *http.Request) (*url.URL, error) {
+		if req == nil || req.URL == nil {
+			return nil, nil
+		}
+		return httpproxy.FromEnvironment().ProxyFunc()(req.URL)
+	}
 	if cfg.ProxyURL != "" {
 		parsedProxy, err := url.Parse(cfg.ProxyURL)
 		if err != nil || parsedProxy.Scheme == "" || parsedProxy.Host == "" {

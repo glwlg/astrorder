@@ -10,6 +10,7 @@ import {
   IconCheck,
   IconChevronDown,
   IconCopy,
+  IconDeviceLaptop,
   IconDownload,
   IconFileText,
   IconFolder,
@@ -33,8 +34,10 @@ import {
 } from '@tabler/icons-react'
 import { api, type MeetingActionItem, type MeetingAttachment, type MeetingTranscriptSegment } from '../../api/client'
 import { MarkdownContent } from '../../components/MarkdownContent'
+import { useAudioCompanionStore } from '../../domain/audioCompanions'
 import { useAstrorderStore } from '../../state/store'
 import { ExportMenu } from '../office/export/ExportMenu'
+import { AudioCompanionModal } from './AudioCompanionModal'
 import { MeetingModelConfigPopover } from './MeetingModelConfigPopover'
 import {
   canUseHostSystemAudio,
@@ -132,7 +135,15 @@ export function MeetingsPage() {
   const waveform = useMeetingSessionStore((s) => s.waveform)
   const devices = useMeetingSessionStore((s) => s.devices)
   const selectedDeviceId = useMeetingSessionStore((s) => s.selectedDeviceId)
+  const selectedCompanionId = useMeetingSessionStore((s) => s.selectedCompanionId)
+  const activeCompanionName = useMeetingSessionStore((s) => s.activeCompanionName)
   const captureMode = useMeetingSessionStore((s) => s.captureMode)
+  const audioCompanions = useAudioCompanionStore((s) => s.companions)
+  const refreshAudioCompanions = useAudioCompanionStore((s) => s.refresh)
+  const activeSelectedCompanion = useMemo(
+    () => (selectedCompanionId ? audioCompanions.find((c) => c.id === selectedCompanionId) || null : null),
+    [audioCompanions, selectedCompanionId],
+  )
   const r2t2Status = useMeetingSessionStore((s) => s.r2t2Status)
   const r2t2Loading = useMeetingSessionStore((s) => s.r2t2Loading)
   const voiceprintStatus = useMeetingSessionStore((s) => s.voiceprintStatus)
@@ -142,6 +153,7 @@ export function MeetingsPage() {
 
   const loadInitial = useMeetingSessionStore((s) => s.loadInitial)
   const setSelectedDeviceId = useMeetingSessionStore((s) => s.setSelectedDeviceId)
+  const setSelectedCompanionId = useMeetingSessionStore((s) => s.setSelectedCompanionId)
   const setCaptureMode = useMeetingSessionStore((s) => s.setCaptureMode)
   const toggleR2t2 = useMeetingSessionStore((s) => s.toggleR2t2)
   const restartR2t2 = useMeetingSessionStore((s) => s.restartR2t2)
@@ -149,6 +161,7 @@ export function MeetingsPage() {
   const enrollSpeakerFromAudio = useMeetingSessionStore((s) => s.enrollSpeakerFromAudio)
   const deleteSpeakerProfile = useMeetingSessionStore((s) => s.deleteSpeakerProfile)
   const renameSpeakerInMeeting = useMeetingSessionStore((s) => s.renameSpeakerInMeeting)
+  const batchReplaceSpeakerInMeeting = useMeetingSessionStore((s) => s.batchReplaceSpeakerInMeeting)
   const setTitle = useMeetingSessionStore((s) => s.setTitle)
   const setMeetingDate = useMeetingSessionStore((s) => s.setMeetingDate)
   const setParticipantsText = useMeetingSessionStore((s) => s.setParticipantsText)
@@ -162,6 +175,7 @@ export function MeetingsPage() {
   const bookmarkNow = useMeetingSessionStore((s) => s.bookmarkNow)
   const stopRecording = useMeetingSessionStore((s) => s.stopRecording)
   const openFloatingCapsule = useMeetingSessionStore((s) => s.openFloatingCapsule)
+  const capsuleHidden = useMeetingSessionStore((s) => s.capsuleHidden)
   const runSummarize = useMeetingSessionStore((s) => s.runSummarize)
   const persistCurrentMeeting = useMeetingSessionStore((s) => s.persistCurrentMeeting)
   const resetMeeting = useMeetingSessionStore((s) => s.resetMeeting)
@@ -189,6 +203,7 @@ export function MeetingsPage() {
   const [historyOpen, setHistoryOpen] = useState(false)
   const [historyQuery, setHistoryQuery] = useState('')
   const [configOpen, setConfigOpen] = useState(false)
+  const [companionModalOpen, setCompanionModalOpen] = useState(false)
   const [quickNote, setQuickNote] = useState('')
   const [followScroll, setFollowScroll] = useState(true)
   const [flashSegId, setFlashSegId] = useState<string | null>(null)
@@ -227,6 +242,10 @@ export function MeetingsPage() {
   const [exportScope, setExportScope] = useState<'minutes' | 'transcript' | 'combined'>('minutes')
   const [crashDraft, setCrashDraft] = useState<MeetingCrashDraft | null>(() => readCrashDraftSnapshot())
 
+  useEffect(() => {
+    void refreshAudioCompanions()
+  }, [refreshAudioCompanions])
+
   // Inline editing states for transcript segments and action items
   const [editingSegId, setEditingSegId] = useState<string | null>(null)
   const [editingSegText, setEditingSegText] = useState('')
@@ -238,6 +257,9 @@ export function MeetingsPage() {
   const [speakerMenuOpen, setSpeakerMenuOpen] = useState(false)
   const [speakerActiveIdx, setSpeakerActiveIdx] = useState(-1)
   const speakerInputRef = useRef<HTMLInputElement | null>(null)
+  const [speakerFilter, setSpeakerFilter] = useState<string | null>(null)
+  const [speakerBatchRename, setSpeakerBatchRename] = useState('')
+  const [showAllSingletons, setShowAllSingletons] = useState(false)
   const [editingActionId, setEditingActionId] = useState<string | null>(null)
   const [editActionText, setEditActionText] = useState('')
   const [editActionOwner, setEditActionOwner] = useState('')
@@ -508,6 +530,66 @@ export function MeetingsPage() {
     setSpeakerActiveIdx(-1)
   }
 
+  const meetingSpeakers = useMemo(() => {
+    type Bucket = { key: string; label: string; count: number; hasVp: boolean; profileId?: string; clusterId?: string; isGeneric: boolean; isEmpty: boolean }
+    const map = new Map<string, Bucket>()
+    for (const seg of segments) {
+      if (seg.kind === 'note') continue
+      const spk = (seg.speaker || '').trim()
+      const key = spk || '__empty__'
+      const prev = map.get(key)
+      if (prev) {
+        prev.count += 1
+        if (seg.profile_id && !prev.profileId) prev.profileId = seg.profile_id
+        if (seg.profile_id) prev.hasVp = true
+        if (seg.cluster_id && !prev.clusterId) prev.clusterId = seg.cluster_id
+      } else {
+        map.set(key, {
+          key,
+          label: spk || '未标记',
+          count: 1,
+          hasVp: Boolean(seg.profile_id),
+          profileId: seg.profile_id,
+          clusterId: seg.cluster_id,
+          isGeneric: /^说话人\s*\d+$/.test(spk),
+          isEmpty: !spk,
+        })
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.isEmpty !== b.isEmpty) return a.isEmpty ? 1 : -1
+      if (a.hasVp !== b.hasVp) return a.hasVp ? -1 : 1
+      if (a.isGeneric !== b.isGeneric) return a.isGeneric ? 1 : -1
+      return b.count - a.count || a.label.localeCompare(b.label, 'zh-CN', { numeric: true })
+    })
+  }, [segments])
+
+  const { visibleSpeakerPills, hiddenSingletonCount } = useMemo(() => {
+    const anonSingletons = meetingSpeakers.filter((b) => b.isGeneric && b.count === 1 && b.key !== speakerFilter)
+    if (showAllSingletons || anonSingletons.length <= 6) {
+      return { visibleSpeakerPills: meetingSpeakers, hiddenSingletonCount: 0 }
+    }
+    const hideSet = new Set(anonSingletons.map((b) => b.key))
+    return {
+      visibleSpeakerPills: meetingSpeakers.filter((b) => !hideSet.has(b.key)),
+      hiddenSingletonCount: anonSingletons.length,
+    }
+  }, [meetingSpeakers, showAllSingletons, speakerFilter])
+
+  const activeSpeakerBucket = useMemo(
+    () => (speakerFilter ? meetingSpeakers.find((b) => b.key === speakerFilter) ?? null : null),
+    [meetingSpeakers, speakerFilter],
+  )
+
+  const visibleSegments = useMemo(() => {
+    if (!activeSpeakerBucket) return segments
+    return segments.filter((seg) => {
+      if (seg.kind === 'note') return false
+      const spk = (seg.speaker || '').trim()
+      return activeSpeakerBucket.isEmpty ? !spk : spk === activeSpeakerBucket.key
+    })
+  }, [segments, activeSpeakerBucket])
+
   const commitEditSpeaker = (segId: string, overrideName?: string) => {
     const nextName = (overrideName ?? editingSpeakerText).trim()
     const applyToAll = editingSpeakerBatch
@@ -654,6 +736,18 @@ export function MeetingsPage() {
           </button>
 
           <span className="mtg-vsep" aria-hidden="true" />
+
+          <button
+            type="button"
+            className="mtg-ghost-btn"
+            onClick={() => setCompanionModalOpen(true)}
+            title="连接公司笔记本等远程音频伴侣，在 RDP 内直接遥控双轨录音与语音输入"
+          >
+            <IconDeviceLaptop size={14} />
+            <span>
+              {audioCompanions.length > 0 ? `音频伴侣 (${audioCompanions.length})` : '远程音频伴侣'}
+            </span>
+          </button>
 
           <button
             type="button"
@@ -873,7 +967,25 @@ export function MeetingsPage() {
                 </p>
 
                 <div className="mtg-launch-tools">
-                  {canUseHostSystemAudio(voiceprintStatus) && (
+                  {audioCompanions.length > 0 && (
+                    <>
+                      <select
+                        className="mtg-mic-select"
+                        aria-label="选择采音设备"
+                        value={activeSelectedCompanion ? activeSelectedCompanion.id : ''}
+                        onChange={(e) => setSelectedCompanionId(e.target.value)}
+                      >
+                        <option value="">本机设备</option>
+                        {audioCompanions.map((comp) => (
+                          <option key={comp.id} value={comp.id}>
+                            远程 · {comp.name}（在线）
+                          </option>
+                        ))}
+                      </select>
+                      <span aria-hidden="true">·</span>
+                    </>
+                  )}
+                  {(Boolean(activeSelectedCompanion) || canUseHostSystemAudio(voiceprintStatus)) && (
                     <>
                       <select
                         className="mtg-mic-select"
@@ -888,7 +1000,7 @@ export function MeetingsPage() {
                       <span aria-hidden="true">·</span>
                     </>
                   )}
-                  {(!canUseHostSystemAudio(voiceprintStatus) || captureMode === 'browser') && (
+                  {!activeSelectedCompanion && (!canUseHostSystemAudio(voiceprintStatus) || captureMode === 'browser') && (
                     <>
                       <select
                         className="mtg-mic-select"
@@ -909,6 +1021,14 @@ export function MeetingsPage() {
                       <span aria-hidden="true">·</span>
                     </>
                   )}
+                  <button
+                    type="button"
+                    className="mtg-inline-link"
+                    onClick={() => setCompanionModalOpen(true)}
+                  >
+                    {audioCompanions.length > 0 ? `音频伴侣 (${audioCompanions.length} 在线)` : '远程音频伴侣'}
+                  </button>
+                  <span aria-hidden="true">·</span>
                   <button type="button" className="mtg-inline-link" onClick={() => fileInputRef.current?.click()}>
                     导入本地录音
                   </button>
@@ -946,6 +1066,9 @@ export function MeetingsPage() {
               <div className="mtg-col-header">
                 <div className="mtg-col-header-left">
                   <span>{isRecordingActive ? '实时转写' : '录音转写时间轴'}</span>
+                  {isRecordingActive && activeCompanionName && (
+                    <span className="mtg-count-pill">远程 · {activeCompanionName}</span>
+                  )}
                   {segments.length > 0 && <span className="mtg-count-pill">{segments.length} 段</span>}
                 </div>
                 <button
@@ -967,8 +1090,124 @@ export function MeetingsPage() {
                 </button>
               </div>
 
+              {meetingSpeakers.length > 0 && (
+                <div className="mtg-speaker-bar" aria-label="本场发言人筛选与批量纠错">
+                  <div className="mtg-speaker-bar-pills">
+                    <button
+                      type="button"
+                      className={`mtg-speaker-chip${!activeSpeakerBucket ? ' is-active' : ''}`}
+                      onClick={() => {
+                        setSpeakerFilter(null)
+                        setSpeakerBatchRename('')
+                      }}
+                    >
+                      <span>全部 · {segments.length}</span>
+                    </button>
+                    {visibleSpeakerPills.map((b) => {
+                      const active = activeSpeakerBucket?.key === b.key
+                      return (
+                        <button
+                          key={b.key}
+                          type="button"
+                          className={`mtg-speaker-chip${active ? ' is-active' : ''}${b.hasVp ? ' is-vp' : ''}`}
+                          title={b.hasVp ? '声纹自动识别 · 点击筛选核对或一键置空/改名' : '点击仅看该发言人内容或批量修改'}
+                          onClick={() => {
+                            if (active) {
+                              setSpeakerFilter(null)
+                              setSpeakerBatchRename('')
+                            } else {
+                              setSpeakerFilter(b.key)
+                              setSpeakerBatchRename(b.isEmpty ? '' : b.label)
+                            }
+                          }}
+                        >
+                          {b.hasVp && <span className="mtg-vp-dot" aria-label="声纹" />}
+                          <span>{b.label} · {b.count}</span>
+                        </button>
+                      )
+                    })}
+                    {(hiddenSingletonCount > 0 || showAllSingletons) && (
+                      <button
+                        type="button"
+                        className="mtg-speaker-chip"
+                        onClick={() => setShowAllSingletons((v) => !v)}
+                      >
+                        <span>{showAllSingletons ? '收起零散片段' : `+${hiddenSingletonCount} 个单句匿名`}</span>
+                      </button>
+                    )}
+                  </div>
+                  {activeSpeakerBucket && (
+                    <div className="mtg-speaker-bar-actions">
+                      <input
+                        type="text"
+                        className="mtg-speaker-batch-input"
+                        aria-label="批量修改当前筛选发言人名称"
+                        placeholder="输入新名称（留空即置空）…"
+                        value={speakerBatchRename}
+                        onChange={(e) => setSpeakerBatchRename(e.currentTarget.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && speakerBatchRename.trim()) {
+                            e.preventDefault()
+                            batchReplaceSpeakerInMeeting({
+                              matchSpeaker: activeSpeakerBucket.isEmpty ? '' : activeSpeakerBucket.label,
+                              matchClusterId: activeSpeakerBucket.clusterId,
+                              matchProfileId: activeSpeakerBucket.profileId,
+                              nextName: speakerBatchRename.trim(),
+                            })
+                            setSpeakerFilter(speakerBatchRename.trim())
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="mtg-speaker-batch-btn"
+                        disabled={!speakerBatchRename.trim() || speakerBatchRename.trim() === activeSpeakerBucket.label}
+                        onClick={() => {
+                          const next = speakerBatchRename.trim()
+                          if (!next) return
+                          batchReplaceSpeakerInMeeting({
+                            matchSpeaker: activeSpeakerBucket.isEmpty ? '' : activeSpeakerBucket.label,
+                            matchClusterId: activeSpeakerBucket.clusterId,
+                            matchProfileId: activeSpeakerBucket.profileId,
+                            nextName: next,
+                          })
+                          setSpeakerFilter(next)
+                        }}
+                      >
+                        改名 ({activeSpeakerBucket.count})
+                      </button>
+                      {!activeSpeakerBucket.isEmpty && !activeSpeakerBucket.isGeneric && (
+                        <button
+                          type="button"
+                          className="mtg-speaker-batch-btn is-clear"
+                          title={
+                            activeSpeakerBucket.hasVp
+                              ? '取消声纹认领并转为匿名「说话人 N」，同时本场屏蔽该声纹自动匹配（不删全局声纹库）'
+                              : '取消具名标注，转为匿名「说话人 N」'
+                          }
+                          onClick={() => {
+                            batchReplaceSpeakerInMeeting({
+                              matchSpeaker: activeSpeakerBucket.label,
+                              matchClusterId: activeSpeakerBucket.clusterId,
+                              matchProfileId: activeSpeakerBucket.profileId,
+                              nextName: '',
+                            })
+                            setSpeakerFilter(null)
+                            setSpeakerBatchRename('')
+                          }}
+                        >
+                          {activeSpeakerBucket.hasVp
+                            ? `改匿名并本场屏蔽 (${activeSpeakerBucket.count})`
+                            : `转为匿名说话人 (${activeSpeakerBucket.count})`}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div ref={transcriptScrollRef} className="mtg-transcript-scroll">
-                {segments.map((seg) => {
+                {visibleSegments.map((seg) => {
                   const isEditingText = editingSegId === seg.id
                   const isEditingSpeaker = editingSpeakerSegId === seg.id
                   const trimmedSpeakerInput = editingSpeakerText.trim()
@@ -1164,6 +1403,16 @@ export function MeetingsPage() {
                               >
                                 确定
                               </button>
+                              {editingSpeakerOrig && !/^说话人\s*\d+$/.test(editingSpeakerOrig) && (
+                                <button
+                                  type="button"
+                                  className="mtg-seg-speaker-cancel"
+                                  title="取消具名并转为匿名「说话人 N」（勾选同步替换时同步本场屏蔽误匹配声纹）"
+                                  onClick={() => commitEditSpeaker(seg.id, '')}
+                                >
+                                  改匿名
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 className="mtg-seg-speaker-cancel"
@@ -2016,12 +2265,12 @@ export function MeetingsPage() {
                 <button
                   type="button"
                   className="mtg-dock-btn"
-                  title="弹出独立悬浮录音胶囊"
-                  aria-label="弹出录音胶囊"
+                  title={capsuleHidden ? '悬浮胶囊已隐藏，点击重新显示' : '弹出独立悬浮录音胶囊'}
+                  aria-label={capsuleHidden ? '显示录音胶囊' : '弹出录音胶囊'}
                   onClick={() => void openFloatingCapsule()}
                 >
                   <IconPictureInPicture size={14} />
-                  <span>胶囊</span>
+                  <span>{capsuleHidden ? '显示胶囊' : '胶囊'}</span>
                 </button>
 
                 <button
@@ -2164,6 +2413,13 @@ export function MeetingsPage() {
           </Stack>
         )}
       </Modal>
+      {/* 7. Remote Audio Companion Pairing & Device Selection Modal */}
+      <AudioCompanionModal
+        opened={companionModalOpen}
+        onClose={() => setCompanionModalOpen(false)}
+        selectedMeetingCompanionId={selectedCompanionId}
+        onSelectMeetingCompanion={setSelectedCompanionId}
+      />
     </div>
   )
 }

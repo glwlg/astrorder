@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"math"
 	"mime/multipart"
 	"net"
@@ -464,7 +465,7 @@ func TestLiveStreamMidMeetingEnrollAndRenameHotReload(t *testing.T) {
 	}
 
 	streamTone := func(freqHz float64) map[string]any {
-		pcm := append(synthSilencePCM16(0.25), synthSinePCM16(freqHz, 1.0, 0.4)...)
+		pcm := append(synthSilencePCM16(0.25), synthSinePCM16(freqHz, 1.8, 0.4)...)
 		pcm = append(pcm, synthSilencePCM16(0.6)...)
 		for off := 0; off < len(pcm); off += 4096 {
 			end := off + 4096
@@ -684,15 +685,16 @@ func (f *fixedSequenceVoiceprintEngine) ExtractEmbedding([]byte) ([]float32, err
 }
 
 func TestAntiBlackHoleOnlineClusteringPreventsDrift(t *testing.T) {
-	// Construct vectors with controlled cosines:
+	// Construct vectors with controlled cosines against the current online thresholds
+	// (defaultOnlineClusterThreshold=0.50, defaultOnlineCentroidUpdateThresh=0.62):
 	// v0 = [1, 0, ...] (Speaker A)
-	// vBorder = [0.60, 0.80, ...] (cos(v0, vBorder) = 0.60 -> between 0.58 and 0.64: assigns to spk_1 WITHOUT drifting centroid!)
-	// vB = [0.50, 0.866, ...] (cos(v0, vB) = 0.50 < 0.58 -> MUST create spk_2 instead of getting sucked into spk_1!)
+	// vBorder = [0.56, 0.828, ...] (cos(v0, vBorder) ≈ 0.56 -> between 0.50 and 0.62: assigns to spk_1 WITHOUT drifting centroid!)
+	// vB = [0.44, 0.898, ...] (cos(v0, vB) ≈ 0.44 < 0.50 -> MUST create spk_2 instead of getting sucked into spk_1!)
 	eng := &fixedSequenceVoiceprintEngine{
 		embs: [][]float32{
 			{1.0, 0.0, 0, 0, 0, 0, 0, 0},
-			{0.60, 0.80, 0, 0, 0, 0, 0, 0},
-			{0.50, 0.866, 0, 0, 0, 0, 0, 0},
+			{0.56, 0.828, 0, 0, 0, 0, 0, 0},
+			{0.44, 0.898, 0, 0, 0, 0, 0, 0},
 		},
 	}
 	vp := &VoiceprintManager{enabled: true, state: "ready", engine: eng}
@@ -707,16 +709,16 @@ func TestAntiBlackHoleOnlineClusteringPreventsDrift(t *testing.T) {
 		t.Fatalf("expected b0/b1 in spk_1, got %+v, %+v", a0, a1)
 	}
 	if a2.ClusterID != "spk_2" {
-		t.Fatalf("expected b2 (cos=0.50 to pure v0) to form spk_2 without black-hole drift, got %+v", a2)
+		t.Fatalf("expected b2 (cos≈0.44 to pure v0) to form spk_2 without black-hole drift, got %+v", a2)
 	}
 }
 
 // stickyVADMock simulates sherpa-onnx Silero VAD staying continuously triggered during
 // a long monologue (never emitting from AcceptPCM16) and resetting its internal start clock on Flush.
 type stickyVADMock struct {
-	buf       []byte
-	inSpeech  bool
-	flushCnt  int
+	buf      []byte
+	inSpeech bool
+	flushCnt int
 }
 
 func (m *stickyVADMock) AcceptPCM16(pcm []byte) []SpeechChunk {
@@ -826,5 +828,82 @@ func TestSplitOverlongSingleSpeakerChunkCapsMonologueDuration(t *testing.T) {
 	}
 	if total != len(pcm35s) {
 		t.Fatalf("expected zero lost PCM bytes across splits: got %d want %d", total, len(pcm35s))
+	}
+}
+
+func TestClearSpeakerExcludesProfileForCurrentMeetingAndSurvivesRefineAll(t *testing.T) {
+	vp := &VoiceprintManager{enabled: true, state: "ready", engine: &mockVoiceprintEngine{}}
+	pcmA := synthSinePCM16(200, 2.5, 0.4)
+	embA, err := vp.ExtractEmbedding(pcmA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profiles := []SpeakerProfile{{ID: "vp_wrong", Name: "误匹配同事", Embedding: embA}}
+	diarizer := newMeetingDiarizer("dsess_clear", vp, nil, profiles)
+
+	// 1. First utterance matches the enrolled profile
+	a1 := diarizer.AssignUtterance("seg_1", "system", 1.0, pcmA)
+	if a1.Speaker != "误匹配同事" || a1.ProfileID != "vp_wrong" {
+		t.Fatalf("expected initial profile match, got %+v", a1)
+	}
+
+	// 2. User clears speaker across this meeting -> profile suppressed for this meeting only
+	diarizer.ClearSpeaker(a1.ClusterID, "seg_1", a1.ProfileID, true)
+
+	// 3. Subsequent utterance from same voice MUST NOT re-match excluded profile
+	a2 := diarizer.AssignUtterance("seg_2", "system", 5.0, pcmA)
+	if a2.Speaker == "误匹配同事" || a2.ProfileID == "vp_wrong" {
+		t.Fatalf("excluded profile should not re-match in same meeting, got %+v", a2)
+	}
+
+	// 4. Post-meeting RefineAll MUST NOT restore excluded profile, and turns seg_1/seg_2 into anonymous "说话人 N"
+	refined := diarizer.RefineAll()
+	if len(refined) != 2 {
+		t.Fatalf("expected 2 refined segments, got %+v", refined)
+	}
+	for _, r := range refined {
+		if r.ProfileID == "vp_wrong" || r.Speaker == "误匹配同事" {
+			t.Fatalf("RefineAll revived excluded profile: %+v", r)
+		}
+		if !strings.HasPrefix(r.Speaker, "说话人 ") {
+			t.Fatalf("expected anonymous 说话人 N label after clearing profile, got %+v", r)
+		}
+	}
+	if refined[0].Speaker != refined[1].Speaker {
+		t.Fatalf("expected seg_1 and seg_2 from same voice to cluster as same anonymous speaker, got %+v", refined)
+	}
+}
+
+func TestRefineAllAbsorbsNoisyShortSingletons(t *testing.T) {
+	diarizer := newMeetingDiarizer("dsess_singletons", nil, nil, nil)
+	baseA := L2Normalize([]float32{1, 0, 0, 0, 0, 0, 0, 0})
+	baseB := L2Normalize([]float32{0, 1, 0, 0, 0, 0, 0, 0})
+
+	// Add 5 clean utterances each for Speaker A and Speaker B
+	for i := 0; i < 5; i++ {
+		diarizer.observations = append(diarizer.observations, diarizerObservation{
+			SegmentID: fmt.Sprintf("a_%d", i), Track: "system", StartSec: float64(i * 10), DurationSec: 3.0, Embedding: baseA,
+		})
+		diarizer.observations = append(diarizer.observations, diarizerObservation{
+			SegmentID: fmt.Sprintf("b_%d", i), Track: "system", StartSec: float64(i*10 + 5), DurationSec: 3.0, Embedding: baseB,
+		})
+	}
+	// Add 20 noisy short utterances (~0.42 cosine to A or B, which previously exploded into 20 singletons)
+	for i := 0; i < 10; i++ {
+		noisyA := L2Normalize([]float32{0.44, 0, 0.3, 0.3, float32(i+1) * 0.1, 0.4, 0.4, 0.4})
+		noisyB := L2Normalize([]float32{0, 0.44, 0.3, 0.3, 0.4, float32(i+1) * 0.1, 0.4, 0.4})
+		diarizer.observations = append(diarizer.observations,
+			diarizerObservation{SegmentID: fmt.Sprintf("na_%d", i), Track: "system", StartSec: float64(100 + i*8), DurationSec: 1.4, Embedding: noisyA},
+			diarizerObservation{SegmentID: fmt.Sprintf("nb_%d", i), Track: "system", StartSec: float64(104 + i*8), DurationSec: 1.4, Embedding: noisyB},
+		)
+	}
+
+	refined := diarizer.RefineAll()
+	uniq := map[string]int{}
+	for _, r := range refined {
+		uniq[r.Speaker]++
+	}
+	if len(uniq) > 3 {
+		t.Fatalf("expected noisy short utterances absorbed into core speakers (<=3), got %d speakers: %+v", len(uniq), uniq)
 	}
 }

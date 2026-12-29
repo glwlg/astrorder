@@ -2806,3 +2806,110 @@
   object-fit: contain;
   border-radius: 4px;
 }
+
+.mtg-speaker-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--mtg-line);
+  background: var(--mtg-surface);
+  flex-shrink: 0;
+}
+
+.mtg-speaker-bar-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-height: 62px;
+  overflow-y: auto;
+}
+
+.mtg-speaker-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  border-radius: 999px;
+  border: 1px solid var(--mtg-line);
+  background: #fff;
+  color: var(--mtg-ink);
+  cursor: pointer;
+}
+
+.mtg-speaker-chip:hover {
+  border-color: #b5b5b5;
+}
+
+.mtg-speaker-chip.is-vp {
+  border-color: color-mix(in oklab, var(--mtg-accent) 45%, var(--mtg-line));
+}
+
+.mtg-speaker-chip.is-active {
+  background: #111;
+  border-color: #111;
+  color: #fff;
+}
+
+.mtg-speaker-chip-cnt {
+  font-size: 10.5px;
+  opacity: 0.65;
+  font-variant-numeric: tabular-nums;
+}
+
+.mtg-speaker-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mtg-speaker-batch-input {
+  flex: 1 1 120px;
+  min-width: 110px;
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+  border: 1px solid var(--mtg-line);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--mtg-ink);
+  outline: none;
+}
+
+.mtg-speaker-batch-input:focus {
+  border-color: #111;
+}
+
+.mtg-speaker-batch-btn {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  border-radius: 6px;
+  border: 1px solid var(--mtg-line);
+  background: #fff;
+  color: var(--mtg-ink);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.mtg-speaker-batch-btn:hover:not(:disabled) {
+  border-color: #111;
+}
+
+.mtg-speaker-batch-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.mtg-speaker-batch-btn.is-clear {
+  color: #b91c1c;
+  border-color: color-mix(in oklab, #b91c1c 35%, var(--mtg-line));
+}
+
+.mtg-speaker-batch-btn.is-clear:hover {
+  background: color-mix(in oklab, #b91c1c 8%, #fff);
+  border-color: #b91c1c;
+}

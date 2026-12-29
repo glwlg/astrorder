@@ -14,7 +14,6 @@ import (
 	"astrorder.dev/app-server/internal/aiprovider"
 	"astrorder.dev/app-server/internal/decision"
 	"astrorder.dev/app-server/internal/llmcompat"
-	"astrorder.dev/app-server/internal/officepersona"
 	"astrorder.dev/app-server/internal/store"
 )
 
@@ -367,51 +366,47 @@ func (h *handler) Summarize(ctx context.Context, req SummarizeRequest) (*Summari
 	ownerIdentity := loadMeetingOwnerIdentity(ctx, h.store)
 	ownerGuidance := ""
 	if ownerIdentity.OwnerName != "" {
+		// Pass ONLY the archivist's real name for action_items.ownership routing.
+		// Never inject personal tagline/bio/office-persona/mindCapsule ("运维团队周例会" / "本尊")
+		// into neutral, externally shareable meeting minutes.
 		ownerGuidance = fmt.Sprintf(
-			"\n本尊身份（用于判断 action_items 的 ownership）：本尊姓名为「%s」",
+			"\n归档人姓名：「%s」（仅供后台判定 action_items.ownership 字段；会议正文必须保持客观中立的第三方纪要视角，直接写其姓名「%s」或中性角色，严禁出现「本尊」「本人」「我」「我方」等第一人称或内部称呼）。",
+			ownerIdentity.OwnerName,
 			ownerIdentity.OwnerName,
 		)
-		if ownerIdentity.Tagline != "" {
-			ownerGuidance += "，角色：" + ownerIdentity.Tagline
-		}
-		if ownerIdentity.Bio != "" {
-			ownerGuidance += "；职责边界：" + ownerIdentity.Bio
-		}
-		ownerGuidance += "。"
 	}
 
-	systemPrompt := strings.TrimSpace(`你是一位专业会议秘书。请根据会议转写与笔记，输出客观、清晰、可直接流转的中文会议纪要与行动项。
+	systemPrompt := strings.TrimSpace(`你是一位专业会议秘书。请根据会议转写与笔记，输出客观、中立、可直接对外流转的中文会议纪要与行动项。
 ` + styleGuidance(style) + `
 ` + modeRule + ownerGuidance + `
 请严格仅输出一个合法的 JSON 对象（不要输出额外说明，不要用外层代码围栏包裹，也无需重复输出 Markdown 正文），结构如下：
 {
-  "title": "精准简洁的会议主题（若已有明确主题可保持或优化）",
-  "summary": "2-4 句话概括从会议开始至今的核心结论与关键进展",
+  "title": "严格基于本次转写实际讨论主题凝练的简洁会议标题（例如「数据中台使用情况沟通会」；严禁根据个人部门/职务臆测「周例会」「例会」等转写未提及的会议类型）",
+  "summary": "2-4 句话客观概括会议核心结论与关键进展（第三方中立纪要口吻）",
   "topics": [
-    {"timestamp": "00:12", "title": "议题短标题", "detail": "1-2 句概括该议题讨论要点与结论"}
+    {"timestamp": "00:12", "title": "议题短标题", "detail": "1-2 句客观概括该议题讨论要点与结论"}
   ],
   "decisions": ["已达成决议1"],
   "risks": ["待确认风险或阻塞1"],
   "action_items": [
-    {"text": "具体可执行任务", "owner": "负责人（未明确则留空）", "due_date": "YYYY-MM-DD（未明确则留空）", "priority": "high|medium|low", "ownership": "mine|owed_to_me|others"}
+    {"text": "具体可执行任务", "owner": "负责人真实姓名（未明确则留空）", "due_date": "YYYY-MM-DD（未明确则留空）", "priority": "high|medium|low", "ownership": "mine|owed_to_me|others"}
   ]
 }
-action_items 归属判断规则（ownership 必填）：
-- "mine"：仅限转写中明确指派给本尊本人亲自执行的事项；未明确责任人或属于其他团队工作时严禁标为 "mine"！
-- "owed_to_me"：仅限他人明确承诺向本尊本人交付材料/评估/回复且需本尊盯闭环的事项；
-- "others"：其他参会方彼此分配的工作、乙方/子企业/业务方内部任务或未明确归属本尊的事项（仍保留在会议纪要里备查，但不会自动塞进本尊个人待办）。
+中立纪要与称谓铁律（必须严格遵守）：
+- 全文（title / summary / topics / decisions / risks / action_items.text）采用客观、中立的第三方书面纪要视角，可直接对外发送；
+- 严禁在任何字段中使用「本尊」「本人」「我」「我方」「主人」等私密第一人称或系统内部称呼；
+- 提及具体参会人时使用转写中出现的真实姓名或职场称谓（如「郭路伟」「邓总」），姓名不明时使用中性表述（如「参会方」「提问方」「介绍方」「对方」）；
+- title 必须严格忠实于转写中实际讨论的业务主题，若未提供人工指定标题，禁止臆测或套用无关例会名称。
+action_items 归属判断规则（ownership 必填，仅用于内部待办分类，不改变纪要中立措辞）：
+- "mine"：仅限转写中明确指派给归档人亲自执行的事项；未明确责任人或属于其他团队工作时严禁标为 "mine"；
+- "owed_to_me"：仅限他人明确承诺向归档人交付材料/评估/回复且需归档人跟进闭环的事项；
+- "others"：其他参会方彼此分配的工作、乙方/子企业/业务方内部任务或未明确归属归档人的事项。
 要求：严禁编造转写中未提及的事实、人名或截止日期；尽量结合上下文纠正明显的语音识别同音错字但不篡改原意。`)
-	if persona := officepersona.PromptSection(officepersona.Load(ctx, h.store)); persona != "" {
-		systemPrompt += "\n\n" + persona
-	}
-	if h.mindCapsule != nil {
-		if capsule := strings.TrimSpace(h.mindCapsule(ctx, "", title)); capsule != "" {
-			systemPrompt += "\n\n" + capsule
-		}
-	}
 
 	var userBuf strings.Builder
-	userBuf.WriteString(fmt.Sprintf("会议主题：%s\n", title))
+	if explicitTitle := strings.TrimSpace(req.Title); explicitTitle != "" {
+		userBuf.WriteString(fmt.Sprintf("人工指定标题（参考）：%s\n", explicitTitle))
+	}
 	userBuf.WriteString(fmt.Sprintf("会议日期：%s\n", meetingDate))
 	if len(participants) > 0 {
 		userBuf.WriteString("参会人员：" + strings.Join(participants, "、") + "\n")

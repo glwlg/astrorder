@@ -9,16 +9,18 @@ import (
 )
 
 const (
-	// Tuned for 3D-Speaker CAM++ (192-dim L2-normalized embeddings).
+	// Tuned for 3D-Speaker CAM++ (192-dim L2-normalized embeddings) on real conference audio.
 	defaultProfileMatchThreshold      = 0.56
+	defaultProfileShortMatchThresh    = 0.64
 	defaultProfileRefinedThresh       = 0.54
 	defaultProfileMargin              = 0.04
-	defaultOnlineClusterThreshold     = 0.58
-	defaultOnlineClusterShortThresh   = 0.54
-	defaultOnlineCentroidUpdateThresh = 0.64
-	defaultMaxOnlineCentroidUpdates   = 16
-	defaultOfflineAHCThreshold        = 0.58
-	defaultOfflineAHCMinLinkGuard     = 0.42
+	defaultOnlineClusterThreshold     = 0.50
+	defaultOnlineClusterShortThresh   = 0.42
+	defaultOnlineCentroidUpdateThresh = 0.62
+	defaultMaxOnlineCentroidUpdates   = 20
+	defaultOfflineAHCThreshold        = 0.50
+	defaultSingletonAbsorbThresh      = 0.36
+	minNewClusterSeconds              = 1.5
 	defaultMicAnchorThreshold         = 0.50
 	minEmbeddingSeconds               = 0.55
 
@@ -118,20 +120,22 @@ type diarizerObservation struct {
 	ProfileID       string
 	ManualSpeaker   string
 	ManualProfileID string
+	ManualCleared   bool
 	PinnedByMic     bool
 }
 
 // MeetingDiarizer performs real-time voiceprint matching + online speaker clustering
 // during a meeting, followed by global average-linkage AHC refinement at meeting end.
 type MeetingDiarizer struct {
-	mu           sync.Mutex
-	sessionID    string
-	vp           *VoiceprintManager
-	cache        *SessionEmbeddingCache
-	profiles     []SpeakerProfile
-	clusters     []*onlineCluster
-	observations []diarizerObservation
-	nextSpkNum   int
+	mu               sync.Mutex
+	sessionID        string
+	vp               *VoiceprintManager
+	cache            *SessionEmbeddingCache
+	profiles         []SpeakerProfile
+	excludedProfiles map[string]bool
+	clusters         []*onlineCluster
+	observations     []diarizerObservation
+	nextSpkNum       int
 
 	systemTrackActive bool
 	selfSpeakerName   string
@@ -225,7 +229,7 @@ func (d *MeetingDiarizer) ReloadProfiles(profiles []SpeakerProfile) {
 			}
 		}
 		if !c.UserPinned && c.ProfileID == "" && len(c.Centroid) > 0 {
-			if prof, _, ok := matchSpeakerProfileWithScore(c.Centroid, d.profiles, defaultProfileMatchThreshold); ok {
+			if prof, _, ok := matchSpeakerProfileWithScore(c.Centroid, d.activeProfilesLocked(), defaultProfileMatchThreshold); ok {
 				c.ProfileID = prof.ID
 				c.Label = prof.Name
 			}
@@ -253,6 +257,100 @@ func (d *MeetingDiarizer) ReloadProfiles(profiles []SpeakerProfile) {
 		} else {
 			d.lastRemoteProfileID = ""
 		}
+	}
+}
+
+func (d *MeetingDiarizer) activeProfilesLocked() []SpeakerProfile {
+	if len(d.excludedProfiles) == 0 {
+		return d.profiles
+	}
+	out := make([]SpeakerProfile, 0, len(d.profiles))
+	for _, p := range d.profiles {
+		if !d.excludedProfiles[p.ID] {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// ClearSpeaker unlinks a falsely matched speaker label/profile and turns the affected
+// cluster or segment into an anonymous "说话人 N" bucket. When applyToAll is true for a
+// voiceprint profile, that profile is excluded for the remainder of this meeting (without
+// modifying the global voiceprint library) so online matching and post-meeting RefineAll
+// keep the utterances as anonymous "说话人 1/2/3" instead of snapping back to the wrong person.
+func (d *MeetingDiarizer) ClearSpeaker(clusterID, segmentID, profileID string, applyToAll bool) {
+	if d == nil {
+		return
+	}
+	clusterID = strings.TrimSpace(clusterID)
+	segmentID = strings.TrimSpace(segmentID)
+	profileID = strings.TrimSpace(profileID)
+	if profileID == "" && strings.HasPrefix(clusterID, "profile:") {
+		profileID = strings.TrimPrefix(clusterID, "profile:")
+	}
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	if applyToAll && profileID != "" {
+		if d.excludedProfiles == nil {
+			d.excludedProfiles = make(map[string]bool)
+		}
+		d.excludedProfiles[profileID] = true
+	}
+
+	d.nextSpkNum++
+	anonCID := fmt.Sprintf("spk_%d", d.nextSpkNum)
+	anonLabel := fmt.Sprintf("说话人 %d", d.nextSpkNum)
+
+	if applyToAll {
+		for _, c := range d.clusters {
+			if (clusterID != "" && c.ID == clusterID) || (profileID != "" && c.ProfileID == profileID) {
+				c.ID = anonCID
+				c.Label = anonLabel
+				c.ProfileID = ""
+				c.UserPinned = false
+			}
+		}
+		for i := range d.observations {
+			obs := &d.observations[i]
+			matched := (clusterID != "" && obs.ClusterID == clusterID) ||
+				(profileID != "" && (obs.ProfileID == profileID || obs.ManualProfileID == profileID)) ||
+				(segmentID != "" && obs.SegmentID == segmentID)
+			if !matched {
+				continue
+			}
+			obs.Speaker = anonLabel
+			obs.ProfileID = ""
+			obs.ClusterID = anonCID
+			obs.ManualSpeaker = ""
+			obs.ManualProfileID = ""
+			obs.ManualCleared = false
+		}
+		if (clusterID != "" && d.lastRemoteClusterID == clusterID) || (profileID != "" && d.lastRemoteProfileID == profileID) {
+			d.lastRemoteSpeaker = anonLabel
+			d.lastRemoteClusterID = anonCID
+			d.lastRemoteProfileID = ""
+		}
+		return
+	}
+
+	if segmentID == "" {
+		return
+	}
+	for i := range d.observations {
+		obs := &d.observations[i]
+		if obs.SegmentID != segmentID {
+			continue
+		}
+		obs.Speaker = anonLabel
+		obs.ProfileID = ""
+		obs.ClusterID = anonCID
+		obs.ManualSpeaker = ""
+		obs.ManualProfileID = ""
+		obs.ManualCleared = false
+		obs.PinnedByMic = false
+		break
 	}
 }
 
@@ -573,11 +671,17 @@ func (d *MeetingDiarizer) AssignUtterance(segmentID, track string, startSec floa
 
 	// 1. Match against local enrolled speaker voiceprint library first (applies to all tracks,
 	// so known speakers near the mic or in an offline conference room are recognized immediately).
+	// Short (<1.5s) embeddings have higher variance, so require a stricter cosine threshold to
+	// avoid falsely stamping absent colleagues onto brief filler words.
 	var bestProfSim float64
 	if len(emb) > 0 {
 		var prof SpeakerProfile
 		var matched bool
-		prof, bestProfSim, matched = matchSpeakerProfileWithScore(emb, d.profiles, defaultProfileMatchThreshold)
+		profThresh := defaultProfileMatchThreshold
+		if durSec < 1.5 {
+			profThresh = defaultProfileShortMatchThresh
+		}
+		prof, bestProfSim, matched = matchSpeakerProfileWithScore(emb, d.activeProfilesLocked(), profThresh)
 		if matched {
 			cid := "profile:" + prof.ID
 			obs := diarizerObservation{
@@ -706,7 +810,7 @@ func (d *MeetingDiarizer) AssignUtterance(segmentID, track string, startSec floa
 	}
 
 	clusterThresh := defaultOnlineClusterThreshold
-	if durSec < 1.5 {
+	if durSec < minNewClusterSeconds {
 		clusterThresh = defaultOnlineClusterShortThresh
 	}
 
@@ -724,6 +828,44 @@ func (d *MeetingDiarizer) AssignUtterance(segmentID, track string, startSec floa
 			chosen.TotalWeight += weight
 			chosen.CentroidUpdates++
 			chosen.Centroid = L2Normalize(chosen.Sum)
+		}
+	} else if durSec < minNewClusterSeconds && len(d.clusters) > 0 {
+		// Short (<1.5s) noisy utterances ("嗯/好的/对") have high CAM++ variance and must
+		// never spawn dozens of singleton "说话人 N" clusters during a live meeting.
+		if d.lastRemoteClusterID != "" && startSec-d.lastRemoteEndSec <= 4.0 {
+			for _, c := range d.clusters {
+				if c.ID == d.lastRemoteClusterID {
+					chosen = c
+					break
+				}
+			}
+		}
+		if chosen == nil && bestIdx >= 0 && bestSim >= defaultSingletonAbsorbThresh {
+			chosen = d.clusters[bestIdx]
+		}
+		if chosen == nil {
+			obs := diarizerObservation{
+				SegmentID:   segmentID,
+				Track:       track,
+				StartSec:    startSec,
+				DurationSec: durSec,
+				Embedding:   emb,
+				ClusterID:   d.lastRemoteClusterID,
+				Speaker:     d.lastRemoteSpeaker,
+				ProfileID:   d.lastRemoteProfileID,
+			}
+			d.observations = append(d.observations, obs)
+			return SpeakerAssignment{
+				SegmentID:      segmentID,
+				ClusterID:      obs.ClusterID,
+				Speaker:        obs.Speaker,
+				ProfileID:      obs.ProfileID,
+				Track:          track,
+				Score:          bestSim,
+				BestProfileSim: bestProfSim,
+				BestClusterSim: bestSim,
+				DurSec:         durSec,
+			}
 		}
 	} else {
 		d.nextSpkNum++
@@ -835,10 +977,10 @@ func (d *MeetingDiarizer) RefineAll() []SpeakerRefinement {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	// Collect indices of remote observations that have valid embeddings.
+	// Collect indices of remote observations that have valid embeddings and were not explicitly cleared.
 	var embIdx []int
 	for i, o := range d.observations {
-		if !o.PinnedByMic && len(o.Embedding) > 0 {
+		if !o.PinnedByMic && !o.ManualCleared && len(o.Embedding) > 0 {
 			embIdx = append(embIdx, i)
 		}
 	}
@@ -849,6 +991,8 @@ func (d *MeetingDiarizer) RefineAll() []SpeakerRefinement {
 	type ahcCluster struct {
 		members         []int // indices into d.observations
 		firstStartSec   float64
+		totalDurSec     float64
+		sum             []float32
 		centroid        []float32
 		profileID       string
 		manualSpeaker   string
@@ -857,76 +1001,70 @@ func (d *MeetingDiarizer) RefineAll() []SpeakerRefinement {
 		clusterID       string
 	}
 
+	mergeInto := func(dst, src *ahcCluster) {
+		dst.members = append(dst.members, src.members...)
+		dst.totalDurSec += src.totalDurSec
+		if src.firstStartSec < dst.firstStartSec {
+			dst.firstStartSec = src.firstStartSec
+		}
+		for k := range dst.sum {
+			dst.sum[k] += src.sum[k]
+		}
+		dst.centroid = L2Normalize(dst.sum)
+		if dst.profileID == "" {
+			dst.profileID = src.profileID
+		}
+		if dst.manualSpeaker == "" {
+			dst.manualSpeaker = src.manualSpeaker
+		}
+		if dst.manualProfileID == "" {
+			dst.manualProfileID = src.manualProfileID
+		}
+	}
+
 	clusters := make([]*ahcCluster, 0, len(embIdx))
 	for _, idx := range embIdx {
 		obs := d.observations[idx]
+		w := float32(math.Max(0.5, math.Min(obs.DurationSec, 6.0)))
+		sum := make([]float32, len(obs.Embedding))
+		for k, v := range obs.Embedding {
+			sum[k] = v * w
+		}
 		clusters = append(clusters, &ahcCluster{
 			members:         []int{idx},
 			firstStartSec:   obs.StartSec,
-			centroid:        obs.Embedding,
+			totalDurSec:     obs.DurationSec,
+			sum:             sum,
+			centroid:        L2Normalize(sum),
 			profileID:       obs.ProfileID,
 			manualSpeaker:   obs.ManualSpeaker,
 			manualProfileID: obs.ManualProfileID,
 		})
 	}
 
-	// Precompute pairwise cosine similarity matrix across embIdx for fast O(N^2) average-linkage AHC.
-	n := len(embIdx)
-	simMat := make([][]float64, n)
-	for i := 0; i < n; i++ {
-		simMat[i] = make([]float64, n)
-		simMat[i][i] = 1.0
-	}
-	for i := 0; i < n; i++ {
-		for j := i + 1; j < n; j++ {
-			s := CosineSimilarity(d.observations[embIdx[i]].Embedding, d.observations[embIdx[j]].Embedding)
-			simMat[i][j] = s
-			simMat[j][i] = s
-		}
-	}
-
-	// Map observation index -> simMat index.
-	obsToMat := make(map[int]int, n)
-	for mi, oi := range embIdx {
-		obsToMat[oi] = mi
-	}
-
-	avgLinkSim := func(a, b *ahcCluster) float64 {
+	canMerge := func(a, b *ahcCluster) bool {
 		// Never merge two clusters explicitly anchored to two different known voiceprints
 		// or two different user-renamed speakers.
 		if a.profileID != "" && b.profileID != "" && a.profileID != b.profileID {
-			return -1.0
+			return false
 		}
 		if a.manualSpeaker != "" && b.manualSpeaker != "" && !strings.EqualFold(a.manualSpeaker, b.manualSpeaker) {
-			return -1.0
+			return false
 		}
-		var total float64
-		var count int
-		minSim := 2.0
-		for _, ia := range a.members {
-			ma := obsToMat[ia]
-			for _, ib := range b.members {
-				mb := obsToMat[ib]
-				s := simMat[ma][mb]
-				if s < minSim {
-					minSim = s
-				}
-				total += s
-				count++
-			}
-		}
-		if count == 0 || minSim < defaultOfflineAHCMinLinkGuard {
-			return -1.0
-		}
-		return total / float64(count)
+		return true
 	}
 
+	// Fast O(N^2) weighted centroid-linkage AHC (avoids O(N^4) blowup and outlier min-link
+	// veto that previously stranded dozens of short utterances as singleton "说话人 N").
 	for len(clusters) > 1 {
 		bestI, bestJ := -1, -1
 		bestScore := -1.0
 		for i := 0; i < len(clusters); i++ {
 			for j := i + 1; j < len(clusters); j++ {
-				sc := avgLinkSim(clusters[i], clusters[j])
+				if !canMerge(clusters[i], clusters[j]) {
+					continue
+				}
+				sc := CosineSimilarity(clusters[i].centroid, clusters[j].centroid)
 				if sc > bestScore {
 					bestScore = sc
 					bestI = i
@@ -937,24 +1075,66 @@ func (d *MeetingDiarizer) RefineAll() []SpeakerRefinement {
 		if bestScore < defaultOfflineAHCThreshold || bestI < 0 {
 			break
 		}
-		// Merge bestJ into bestI
-		ci := clusters[bestI]
-		cj := clusters[bestJ]
-		ci.members = append(ci.members, cj.members...)
-		if cj.firstStartSec < ci.firstStartSec {
-			ci.firstStartSec = cj.firstStartSec
-		}
-		if ci.profileID == "" {
-			ci.profileID = cj.profileID
-		}
-		if ci.manualSpeaker == "" {
-			ci.manualSpeaker = cj.manualSpeaker
-		}
-		if ci.manualProfileID == "" {
-			ci.manualProfileID = cj.manualProfileID
-		}
-		// Remove bestJ
+		mergeInto(clusters[bestI], clusters[bestJ])
 		clusters = append(clusters[:bestJ], clusters[bestJ+1:]...)
+	}
+
+	// Singleton absorption pass: absorb unanchored single-utterance noisy/short fragments
+	// (<4s) into the nearest core speaker cluster instead of spawning "说话人 39..71 · 1".
+	isCoreCluster := func(c *ahcCluster) bool {
+		return len(c.members) >= 2 || c.totalDurSec >= 4.0 || c.profileID != "" || c.manualSpeaker != ""
+	}
+	var coreClusters, singletons []*ahcCluster
+	for _, c := range clusters {
+		if isCoreCluster(c) {
+			coreClusters = append(coreClusters, c)
+		} else {
+			singletons = append(singletons, c)
+		}
+	}
+	if len(coreClusters) > 0 && len(singletons) > 0 {
+		var keptSingletons []*ahcCluster
+		for _, sg := range singletons {
+			bestCore := -1
+			bestSim := -1.0
+			for ci, core := range coreClusters {
+				sc := CosineSimilarity(sg.centroid, core.centroid)
+				if sc > bestSim {
+					bestSim = sc
+					bestCore = ci
+				}
+			}
+			if bestCore >= 0 && bestSim >= defaultSingletonAbsorbThresh {
+				mergeInto(coreClusters[bestCore], sg)
+				continue
+			}
+			// Short (<2.2s) interjection/echo: attach to temporally nearest core utterance within 4s
+			// only when embeddings aren't strongly contradictory (distinct voices score <0.22).
+			if sg.totalDurSec < 2.2 {
+				sgObs := d.observations[sg.members[0]]
+				bestDist := 4.0
+				bestNearCore := -1
+				for ci, core := range coreClusters {
+					if CosineSimilarity(sg.centroid, core.centroid) < 0.22 {
+						continue
+					}
+					for _, oi := range core.members {
+						other := d.observations[oi]
+						dist := math.Abs(sgObs.StartSec - (other.StartSec + other.DurationSec/2))
+						if dist < bestDist {
+							bestDist = dist
+							bestNearCore = ci
+						}
+					}
+				}
+				if bestNearCore >= 0 {
+					mergeInto(coreClusters[bestNearCore], sg)
+					continue
+				}
+			}
+			keptSingletons = append(keptSingletons, sg)
+		}
+		clusters = append(coreClusters, keptSingletons...)
 	}
 
 	// Sort clusters chronologically by first appearance for deterministic "说话人 1, 2, 3..." numbering.
@@ -996,7 +1176,7 @@ func (d *MeetingDiarizer) RefineAll() []SpeakerRefinement {
 			c.clusterID = fmt.Sprintf("spk_%d", spkCounter)
 		}
 		if c.speaker == "" {
-			if prof, _, ok := matchSpeakerProfileWithScore(c.centroid, d.profiles, defaultProfileRefinedThresh); ok {
+			if prof, _, ok := matchSpeakerProfileWithScore(c.centroid, d.activeProfilesLocked(), defaultProfileRefinedThresh); ok {
 				c.profileID = prof.ID
 				c.speaker = prof.Name
 				c.clusterID = "profile:" + prof.ID
@@ -1022,7 +1202,7 @@ func (d *MeetingDiarizer) RefineAll() []SpeakerRefinement {
 	// Assign short unembedded remote utterances to the temporally nearest embedded remote speaker within 3.5s.
 	for i := range d.observations {
 		obs := &d.observations[i]
-		if obs.PinnedByMic || len(obs.Embedding) > 0 {
+		if obs.PinnedByMic || obs.ManualCleared || len(obs.Embedding) > 0 {
 			continue
 		}
 		bestDist := 3.5

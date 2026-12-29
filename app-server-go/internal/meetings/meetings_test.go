@@ -966,3 +966,89 @@ func TestMeetingAttachmentsPersistAndSanitizeURLs(t *testing.T) {
 		t.Fatalf("reloaded meeting attachments mismatch: err=%v list=%+v", err, list)
 	}
 }
+
+func TestMeetingSummarizePromptStaysNeutralAndUnpolluted(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+	if err := st.SetPreference(ctx, "noosphere:identity", map[string]any{
+		"owner_name": "郭路伟",
+		"tagline":    "外包运维团队 · 组长",
+		"bio":        "周一13:30例会口头同步为主",
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetPreference(ctx, "office:persona", map[string]any{
+		"role":       "运维团队小组长",
+		"department": "运维团队",
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	var capturedSystem, capturedUser string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		for _, m := range body.Messages {
+			if m.Role == "system" {
+				capturedSystem = m.Content
+			} else if m.Role == "user" {
+				capturedUser = m.Content
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "test-model",
+			"choices": []map[string]any{{
+				"message": map[string]any{
+					"content": `{"title":"数据中台数据使用情况沟通会","summary":"本次会议围绕数据中台表数量与API调用情况展开。","topics":[{"timestamp":"01:03","title":"数据使用情况","detail":"郭路伟确认关注表数量与存储量。"}],"decisions":[],"risks":[],"action_items":[]}`,
+				},
+			}},
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	if err := st.SetPreference(ctx, "meetings:settings", MeetingSettings{
+		ModelSource: "custom",
+		BaseURL:     srv.URL + "/v1",
+		APIKey:      "sk-test",
+		Model:       "test-model",
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(Options{
+		Store:      st,
+		Authorizer: allowAllAuth{},
+		HTTPClient: srv.Client(),
+		MindCapsule: func(context.Context, string, string) string {
+			return "【星序识海心智胶囊】\n- 本尊：郭路伟（运维团队周例会）"
+		},
+	}).(*handler)
+
+	resp, err := h.Summarize(ctx, SummarizeRequest{
+		MeetingDate: "2026-12-24",
+		Transcript:  "[01:03] 郭路伟: 今天主要想了解一下数据中台的实际数据使用情况。",
+	})
+	if err != nil {
+		t.Fatalf("Summarize: %v", err)
+	}
+	if strings.Contains(capturedSystem, "运维团队") || strings.Contains(capturedSystem, "周一13:30例会") || strings.Contains(capturedSystem, "心智胶囊") {
+		t.Fatalf("personal bio/office persona/mindCapsule leaked into neutral meeting prompt: %s", capturedSystem)
+	}
+	if strings.Contains(capturedSystem, "本尊身份") || strings.Contains(capturedSystem, "归属本尊") {
+		t.Fatalf("internal '本尊' phrasing leaked into prompt instructions: %s", capturedSystem)
+	}
+	if !strings.Contains(capturedSystem, "严禁在任何字段中使用「本尊」") {
+		t.Fatalf("missing explicit neutral third-person prohibition in prompt: %s", capturedSystem)
+	}
+	if strings.Contains(capturedUser, "会议纪要（2026-12-24）") {
+		t.Fatalf("synthetic fallback title should not be injected into user prompt: %s", capturedUser)
+	}
+	if resp.Title != "数据中台数据使用情况沟通会" {
+		t.Fatalf("unexpected title: %q", resp.Title)
+	}
+}

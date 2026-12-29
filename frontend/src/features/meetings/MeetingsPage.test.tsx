@@ -706,7 +706,7 @@ describe('MeetingsPage v2 real-time studio, persistent capsule & ActionInbox loo
       expect(screen.getByText('核对季度预算表')).toBeTruthy()
     })
     fireEvent.click(screen.getByRole('tab', { name: /会议行动项/ }))
-    fireEvent.click(screen.getByRole('button', { name: '标为完成' }))
+    fireEvent.click(screen.getByRole('button', { name: '完成会议行动项 核对季度预算表' }))
     await waitFor(() => {
       expect(patchSpy).toHaveBeenCalledWith({
         meeting_id: 'mtg_9',
@@ -809,5 +809,216 @@ describe('MeetingsPage v2 real-time studio, persistent capsule & ActionInbox loo
       )
       expect(screen.getByText('公司 Magpie 网关')).toBeTruthy()
     })
+  })
+
+  it('hides in-app floating capsule without stopping recording and restores it on demand or via Ctrl+Alt+R quick action', async () => {
+    installLiveAudioMocks()
+    vi.spyOn(api, 'listMeetings').mockResolvedValue({ items: [] })
+    vi.spyOn(api, 'getLocalVoicePlugin').mockResolvedValue({
+      id: 'r2t2-local-voice',
+      name: 'R2T2 本地流式听写',
+      enabled: true,
+      state: 'running',
+      available: true,
+      progress: null,
+      error: null,
+      pid: 1234,
+      device: 'Vulkan0',
+      model: 'Confucius4-R2T2-Q8_0.gguf',
+    })
+    vi.spyOn(api, 'getMeetingSettings').mockResolvedValue({
+      model_source: 'global',
+      base_url: 'https://api.deepseek.com/v1',
+      api_key_set: false,
+      model: 'deepseek-chat',
+      auto_summarize: false,
+      auto_summarize_interval_sec: 30,
+      summary_style: 'concise',
+      effective_model: 'deepseek-chat',
+      effective_configured: true,
+      global_model: 'deepseek-chat',
+      global_configured: true,
+    })
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/chat']}>
+          <MantineProvider>
+            <RouteSwitcherShell />
+          </MantineProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    // Start recording directly from /chat via Ctrl+Alt+R quick trigger (simulating desktop hotkey or shortcut)
+    await act(async () => {
+      await useMeetingSessionStore.getState().triggerQuickMeetingRecording()
+    })
+
+    await waitFor(() => {
+      expect(useMeetingSessionStore.getState().recordState).toBe('recording')
+      expect(screen.getByRole('region', { name: '独立录音胶囊' })).toBeTruthy()
+    })
+
+    // Hide the floating capsule; recording must keep running
+    fireEvent.click(screen.getByRole('button', { name: '隐藏悬浮胶囊' }))
+    expect(screen.queryByRole('region', { name: '独立录音胶囊' })).toBeNull()
+    expect(useMeetingSessionStore.getState().recordState).toBe('recording')
+    expect(useMeetingSessionStore.getState().capsuleHidden).toBe(true)
+
+    // Switching to /meetings shows 「显示胶囊」 recovery button, and switching back to /chat stays hidden
+    fireEvent.click(screen.getByRole('button', { name: '去会议页' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '显示录音胶囊' })).toBeTruthy()
+    })
+    fireEvent.click(screen.getByRole('button', { name: '去会话页' }))
+    expect(screen.queryByRole('region', { name: '独立录音胶囊' })).toBeNull()
+
+    // Pressing Ctrl+Alt+R again while recording restores the hidden floating capsule
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 420))
+      await useMeetingSessionStore.getState().triggerQuickMeetingRecording()
+    })
+    await waitFor(() => {
+      expect(useMeetingSessionStore.getState().capsuleHidden).toBe(false)
+      expect(screen.getByRole('region', { name: '独立录音胶囊' })).toBeTruthy()
+    })
+  })
+
+  it('respects hide action from native desktop capsule without showing duplicate in-app bubble', async () => {
+    installLiveAudioMocks()
+    const showMeetingCapsule = vi.fn().mockResolvedValue(undefined)
+    const updateMeetingCapsule = vi.fn().mockResolvedValue(undefined)
+    const hideMeetingCapsule = vi.fn().mockResolvedValue(undefined)
+    ;(window as unknown as { astrorderDesktop: unknown }).astrorderDesktop = {
+      showMeetingCapsule,
+      updateMeetingCapsule,
+      hideMeetingCapsule,
+    }
+
+    vi.spyOn(api, 'listMeetings').mockResolvedValue({ items: [] })
+    vi.spyOn(api, 'getLocalVoicePlugin').mockResolvedValue({
+      id: 'r2t2-local-voice',
+      name: 'R2T2 本地流式听写',
+      enabled: true,
+      state: 'running',
+      available: true,
+      progress: null,
+      error: null,
+      pid: 1234,
+      device: 'Vulkan0',
+      model: 'Confucius4-R2T2-Q8_0.gguf',
+    })
+    vi.spyOn(api, 'getMeetingSettings').mockResolvedValue({
+      model_source: 'global',
+      base_url: 'https://api.deepseek.com/v1',
+      api_key_set: false,
+      model: 'deepseek-chat',
+      auto_summarize: false,
+      auto_summarize_interval_sec: 30,
+      summary_style: 'concise',
+      effective_model: 'deepseek-chat',
+      effective_configured: true,
+      global_model: 'deepseek-chat',
+      global_configured: true,
+    })
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/chat']}>
+          <MantineProvider>
+            <RouteSwitcherShell />
+          </MantineProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    // Trigger recording from native desktop global hotkey event
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('astrorder:meeting-capsule-action', { detail: { action: 'start_recording' } }),
+      )
+    })
+
+    await waitFor(() => {
+      expect(useMeetingSessionStore.getState().recordState).toBe('recording')
+      expect(showMeetingCapsule).toHaveBeenCalledTimes(1)
+    })
+
+    // User clicks Hide on the native desktop capsule window
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('astrorder:meeting-capsule-action', { detail: { action: 'hide' } }),
+      )
+    })
+
+    expect(useMeetingSessionStore.getState().recordState).toBe('recording')
+    expect(useMeetingSessionStore.getState().capsuleHidden).toBe(true)
+    expect(useMeetingSessionStore.getState().nativeCapsuleActive).toBe(false)
+    expect(screen.queryByRole('region', { name: '独立录音胶囊' })).toBeNull()
+
+    // Re-opening restores the native desktop capsule
+    await act(async () => {
+      await useMeetingSessionStore.getState().openFloatingCapsule()
+    })
+    expect(showMeetingCapsule).toHaveBeenCalledTimes(2)
+    expect(useMeetingSessionStore.getState().capsuleHidden).toBe(false)
+  })
+
+  it('never renders duplicate in-app floating capsule when server-owned native recording is active on desktop', async () => {
+    const showMeetingCapsule = vi.fn().mockResolvedValue(undefined)
+    const updateMeetingCapsule = vi.fn().mockResolvedValue(undefined)
+    const hideMeetingCapsule = vi.fn().mockResolvedValue(undefined)
+    ;(window as unknown as { astrorderDesktop: unknown }).astrorderDesktop = {
+      showMeetingCapsule,
+      updateMeetingCapsule,
+      hideMeetingCapsule,
+    }
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/chat']}>
+          <MantineProvider>
+            <RouteSwitcherShell />
+          </MantineProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    // Backend notifies WebSocket of server-owned native recording started via Ctrl+Alt+R
+    act(() => {
+      useMeetingSessionStore.getState().handleNativeRecordingEvent('audio.native_recording.state', {
+        state: 'recording',
+        session_id: 'nrec_dup_test',
+        companion_name: 'Luwei-TP',
+        elapsed_seconds: 3,
+      })
+    })
+
+    expect(useMeetingSessionStore.getState().recordState).toBe('recording')
+    expect(useMeetingSessionStore.getState().nativeServerOwned).toBe(true)
+    expect(useMeetingSessionStore.getState().nativeCapsuleActive).toBe(true)
+    expect(screen.queryByRole('region', { name: '独立录音胶囊' })).toBeNull()
+
+    // Hiding the native capsule must keep nativeServerOwned=true and still avoid rendering the in-app bubble
+    act(() => {
+      useMeetingSessionStore.getState().hideFloatingCapsule()
+    })
+    expect(useMeetingSessionStore.getState().nativeServerOwned).toBe(true)
+    expect(useMeetingSessionStore.getState().capsuleHidden).toBe(true)
+    expect(screen.queryByRole('region', { name: '独立录音胶囊' })).toBeNull()
+
+    // Ending server-owned recording cleanly resets native state
+    act(() => {
+      useMeetingSessionStore.getState().handleNativeRecordingEvent('audio.native_recording.state', {
+        state: 'idle',
+        completed: true,
+      })
+    })
+    expect(useMeetingSessionStore.getState().nativeServerOwned).toBe(false)
+    expect(useMeetingSessionStore.getState().nativeCapsuleActive).toBe(false)
   })
 })

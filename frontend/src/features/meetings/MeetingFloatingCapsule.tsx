@@ -10,7 +10,7 @@ import {
 import { formatDurationClock } from './useMeetingLiveRecorder'
 import './meetingFloatingCapsule.css'
 
-const CAPSULE_WIDTH = 368
+const CAPSULE_WIDTH = 412
 const CAPSULE_HEIGHT = 54
 const VIEWPORT_MARGIN = 14
 
@@ -24,8 +24,11 @@ export function MeetingFloatingCapsule() {
   const liveText = useMeetingSessionStore((s) => s.liveText)
   const waveform = useMeetingSessionStore((s) => s.waveform)
   const nativeCapsuleActive = useMeetingSessionStore((s) => s.nativeCapsuleActive)
+  const nativeServerOwned = useMeetingSessionStore((s) => s.nativeServerOwned)
   const inAppCapsuleForced = useMeetingSessionStore((s) => s.inAppCapsuleForced)
+  const capsuleHidden = useMeetingSessionStore((s) => s.capsuleHidden)
   const stopRecording = useMeetingSessionStore((s) => s.stopRecording)
+  const hideFloatingCapsule = useMeetingSessionStore((s) => s.hideFloatingCapsule)
   const dismissInAppCapsule = useMeetingSessionStore((s) => s.dismissInAppCapsule)
 
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null)
@@ -49,7 +52,18 @@ export function MeetingFloatingCapsule() {
     recordState === 'paused' ||
     recordState === 'stopping'
   const isMeetingsRoute = location.pathname.startsWith('/meetings')
-  const visible = isRecordingActive && !nativeCapsuleActive && (!isMeetingsRoute || inAppCapsuleForced)
+  const desktopHasNativeCapsule =
+    typeof window !== 'undefined' &&
+    Boolean(
+      (window as unknown as { astrorderDesktop?: { showMeetingCapsule?: unknown } }).astrorderDesktop
+        ?.showMeetingCapsule,
+    )
+  const visible =
+    isRecordingActive &&
+    !capsuleHidden &&
+    !nativeCapsuleActive &&
+    !(nativeServerOwned && desktopHasNativeCapsule) &&
+    (!isMeetingsRoute || inAppCapsuleForced)
 
   useEffect(() => {
     if (!visible) return
@@ -168,6 +182,21 @@ export function MeetingFloatingCapsule() {
             <polyline points="6.5 13.5 2.5 13.5 2.5 9.5" />
             <line x1="13.2" y1="2.8" x2="8.8" y2="7.2" />
             <line x1="2.8" y1="13.2" x2="7.2" y2="8.8" />
+          </svg>
+        </button>
+
+        <button
+          type="button"
+          className="mtg-float-circle-btn"
+          aria-label="隐藏悬浮胶囊"
+          title="隐藏悬浮胶囊（录音继续进行，可按 Ctrl+Alt+R 或在会议页重新显示）"
+          onClick={(e) => {
+            e.stopPropagation()
+            hideFloatingCapsule()
+          }}
+        >
+          <svg className="mtg-float-hide-icon" viewBox="0 0 16 16" aria-hidden="true">
+            <line x1="3.5" y1="8" x2="12.5" y2="8" />
           </svg>
         </button>
       </div>

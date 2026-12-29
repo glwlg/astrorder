@@ -88,19 +88,21 @@ func (s *Service) handleLocalStream(w http.ResponseWriter, r *http.Request) {
 
 // handleSimpleLocalStream preserves the lightweight single-buffer real-time dictation
 // protocol used by chat voice input and existing WebSocket tests.
+// When ?companion_id=<id> is provided, PCM16 is captured from the remote audio
+// companion's microphone instead of the browser WebSocket binary stream.
 func (s *Service) handleSimpleLocalStream(conn *websocket.Conn, r *http.Request) {
-	if err := writeWSJSON(conn, map[string]any{
-		"type":        "ready",
-		"sample_rate": 16000,
-	}); err != nil {
-		return
-	}
-
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
 	_, unregister := s.registerStream(cancel)
 	defer unregister()
+
+	var wsWriteMu sync.Mutex
+	sendJSON := func(v any) error {
+		wsWriteMu.Lock()
+		defer wsWriteMu.Unlock()
+		return writeWSJSON(conn, v)
+	}
 
 	var pcmMu sync.Mutex
 	pcm := make([]byte, 0, 32000*10)
@@ -113,6 +115,69 @@ func (s *Service) handleSimpleLocalStream(conn *websocket.Conn, r *http.Request)
 		case changed <- struct{}{}:
 		default:
 		}
+	}
+
+	captureCtx, cancelCapture := context.WithCancel(ctx)
+	defer cancelCapture()
+
+	companionID := strings.TrimSpace(r.URL.Query().Get("companion_id"))
+	var (
+		companionWaitDone chan struct{}
+		readyPayload      = map[string]any{
+			"type":        "ready",
+			"sample_rate": 16000,
+		}
+	)
+	if companionID != "" {
+		capRes, capErr := s.companions.StartCapture(captureCtx, companionID, "mic", func(_ byte, data []byte) {
+			if len(data) == 0 {
+				return
+			}
+			pcmMu.Lock()
+			if len(pcm)+len(data) > MaxStreamBytes {
+				pcmMu.Unlock()
+				_ = sendJSON(map[string]any{
+					"type":    "error",
+					"message": "单次流式听写不能超过 10 分钟。",
+				})
+				_ = conn.Close(1009, "Message Too Big")
+				cancel()
+				return
+			}
+			pcm = append(pcm, data...)
+			pcmMu.Unlock()
+			signalChanged()
+		})
+		if capErr != nil {
+			_ = sendJSON(map[string]any{
+				"type":    "error",
+				"message": capErr.Error(),
+			})
+			_ = conn.Close(1013, "Companion Audio Unavailable")
+			return
+		}
+		readyPayload["companion_id"] = capRes.CompanionID
+		readyPayload["companion_name"] = capRes.CompanionName
+		companionWaitDone = make(chan struct{})
+		go func() {
+			defer close(companionWaitDone)
+			if err, ok := <-capRes.Done; ok && err != nil && captureCtx.Err() == nil {
+				_ = sendJSON(map[string]any{
+					"type":    "error",
+					"message": err.Error(),
+				})
+				_ = conn.Close(1013, "Companion Disconnected")
+				cancel()
+			}
+		}()
+	}
+
+	if err := sendJSON(readyPayload); err != nil {
+		cancelCapture()
+		if companionWaitDone != nil {
+			<-companionWaitDone
+		}
+		return
 	}
 
 	inferDone := make(chan struct{})
@@ -144,7 +209,7 @@ func (s *Service) handleSimpleLocalStream(conn *websocket.Conn, r *http.Request)
 					t, err := s.plugin.TranscribePCM(ctx, commitBuf)
 					if err != nil {
 						if ctx.Err() == nil {
-							_ = writeWSJSON(conn, map[string]any{
+							_ = sendJSON(map[string]any{
 								"type":    "error",
 								"message": "本地流式听写失败，请重试。",
 							})
@@ -156,7 +221,7 @@ func (s *Service) handleSimpleLocalStream(conn *websocket.Conn, r *http.Request)
 				}
 				lastInferenceSize = 0
 				transcript = ""
-				_ = writeWSJSON(conn, map[string]any{
+				_ = sendJSON(map[string]any{
 					"type": "segment",
 					"text": segText,
 				})
@@ -172,7 +237,7 @@ func (s *Service) handleSimpleLocalStream(conn *websocket.Conn, r *http.Request)
 				t, err := s.plugin.TranscribePCM(ctx, currentPCM)
 				if err != nil {
 					if ctx.Err() == nil {
-						_ = writeWSJSON(conn, map[string]any{
+						_ = sendJSON(map[string]any{
 							"type":    "error",
 							"message": "本地流式听写失败，请重试。",
 						})
@@ -182,7 +247,7 @@ func (s *Service) handleSimpleLocalStream(conn *websocket.Conn, r *http.Request)
 				}
 				lastInferenceSize = size
 				transcript = t
-				_ = writeWSJSON(conn, map[string]any{
+				_ = sendJSON(map[string]any{
 					"type": "transcript",
 					"text": transcript,
 				})
@@ -193,7 +258,7 @@ func (s *Service) handleSimpleLocalStream(conn *websocket.Conn, r *http.Request)
 				stillPending := len(pendingCommits) > 0 || len(pcm) != lastInferenceSize
 				pcmMu.Unlock()
 				if !stillPending {
-					_ = writeWSJSON(conn, map[string]any{
+					_ = sendJSON(map[string]any{
 						"type": "done",
 						"text": transcript,
 					})
@@ -206,6 +271,10 @@ func (s *Service) handleSimpleLocalStream(conn *websocket.Conn, r *http.Request)
 	}()
 
 	defer func() {
+		cancelCapture()
+		if companionWaitDone != nil {
+			<-companionWaitDone
+		}
 		cancel()
 		<-inferDone
 	}()
@@ -218,10 +287,13 @@ func (s *Service) handleSimpleLocalStream(conn *websocket.Conn, r *http.Request)
 		}
 
 		if msgType == websocket.MessageBinary {
+			if companionID != "" {
+				continue
+			}
 			pcmMu.Lock()
 			if len(pcm)+len(data) > MaxStreamBytes {
 				pcmMu.Unlock()
-				_ = writeWSJSON(conn, map[string]any{
+				_ = sendJSON(map[string]any{
 					"type":    "error",
 					"message": "单次流式听写不能超过 10 分钟。",
 				})
@@ -241,7 +313,11 @@ func (s *Service) handleSimpleLocalStream(conn *websocket.Conn, r *http.Request)
 				continue
 			}
 			if ctrl.Type == "cancel" {
-				_ = writeWSJSON(conn, map[string]any{
+				cancelCapture()
+				if companionWaitDone != nil {
+					<-companionWaitDone
+				}
+				_ = sendJSON(map[string]any{
 					"type": "cancelled",
 				})
 				_ = conn.Close(websocket.StatusNormalClosure, "Cancelled")
@@ -258,6 +334,10 @@ func (s *Service) handleSimpleLocalStream(conn *websocket.Conn, r *http.Request)
 				continue
 			}
 			if ctrl.Type == "stop" {
+				cancelCapture()
+				if companionWaitDone != nil {
+					<-companionWaitDone
+				}
 				pcmMu.Lock()
 				stopping = true
 				pcmMu.Unlock()
@@ -282,7 +362,10 @@ type diarizedTrackMsg struct {
 // real-time 3D-Speaker CAM++ voiceprint diarization, optional Windows WASAPI loopback +
 // mic dual-track capture, and post-meeting global AHC refinement.
 func (s *Service) handleDiarizedMeetingStream(conn *websocket.Conn, r *http.Request, mode string) {
-	if mode != "system" && mode != "dual" {
+	companionID := strings.TrimSpace(r.URL.Query().Get("companion_id"))
+	if companionID != "" {
+		mode = normalizeCompanionCaptureMode(mode)
+	} else if mode != "system" && mode != "dual" {
 		mode = "browser"
 	}
 	micSource := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mic_source")))
@@ -334,15 +417,17 @@ func (s *Service) handleDiarizedMeetingStream(conn *websocket.Conn, r *http.Requ
 	defer cancelCapture()
 
 	var (
-		tracksMu       sync.Mutex
-		tracksWg       sync.WaitGroup
-		activeTracks   []chan diarizedTrackMsg
-		browserTrackCh chan diarizedTrackMsg
-		effectiveMode  = mode
-		notices        []string
-		usedNeuralVAD  bool
-		maxRMSBits     atomic.Uint64
-		sendLevels     = mode == "system" || mode == "dual"
+		tracksMu          sync.Mutex
+		tracksWg          sync.WaitGroup
+		activeTracks      []chan diarizedTrackMsg
+		browserTrackCh    chan diarizedTrackMsg
+		effectiveMode     = mode
+		notices           []string
+		usedNeuralVAD     bool
+		maxRMSBits        atomic.Uint64
+		sendLevels        = mode == "system" || mode == "dual" || companionID != ""
+		companionName     string
+		companionWaitDone chan struct{}
 	)
 
 	recordRMS := func(pcm []byte) {
@@ -446,7 +531,7 @@ func (s *Service) handleDiarizedMeetingStream(conn *websocket.Conn, r *http.Requ
 					})
 					if whisperHook := s.getMeetingWhisperHook(); whisperHook != nil {
 						go func(mID, spk, txt string, sec int, sID string) {
-							wCtx, wCancel := context.WithTimeout(ctx, 2*time.Second)
+							wCtx, wCancel := context.WithTimeout(ctx, 5*time.Second)
 							defer wCancel()
 							whispers := whisperHook(wCtx, mID, spk, txt, sec)
 							if len(whispers) > 0 {
@@ -591,93 +676,164 @@ func (s *Service) handleDiarizedMeetingStream(conn *websocket.Conn, r *http.Requ
 
 	var captureDoneChans []<-chan error
 
-	switch mode {
-	case "system":
-		sysCh := spawnTrack("system")
-		doneCh, err := startWASAPICapture(captureCtx, true, func(pcm []byte) {
-			recordRMS(pcm)
-			enqueuePCM(sysCh, pcm)
-		})
-		if err != nil {
-			cancelCapture()
-			close(sysCh)
-			tracksWg.Wait()
-			_ = sendJSON(map[string]any{
-				"type":    "error",
-				"message": "无法开启系统声音采集：" + err.Error(),
-			})
-			_ = conn.Close(1013, "System Audio Unavailable")
-			return
+	if companionID != "" {
+		var sysCh, micCh chan diarizedTrackMsg
+		switch mode {
+		case "system":
+			sysCh = spawnTrack("system")
+		case "dual":
+			sysCh = spawnTrack("system")
+			micCh = spawnTrack("mic")
+		default: // "mic" -> single-track multi-speaker conference diarization
+			micCh = spawnTrack("")
 		}
-		captureDoneChans = append(captureDoneChans, doneCh)
 
-	case "dual":
-		sysCh := spawnTrack("system")
-		sysDone, err := startWASAPICapture(captureCtx, true, func(pcm []byte) {
+		capRes, capErr := s.companions.StartCapture(captureCtx, companionID, mode, func(track byte, pcm []byte) {
 			recordRMS(pcm)
-			enqueuePCM(sysCh, pcm)
-		})
-		if err != nil {
-			cancelCapture()
-			close(sysCh)
-			tracksWg.Wait()
-			_ = sendJSON(map[string]any{
-				"type":    "error",
-				"message": "无法开启系统声音采集：" + err.Error(),
-			})
-			_ = conn.Close(1013, "System Audio Unavailable")
-			return
-		}
-		captureDoneChans = append(captureDoneChans, sysDone)
-
-		if micSource == "browser" {
-			browserTrackCh = spawnTrack("mic")
-		} else {
-			micCh := spawnTrack("mic")
-			micDone, micErr := startWASAPICapture(captureCtx, false, func(pcm []byte) {
-				recordRMS(pcm)
-				enqueuePCM(micCh, pcm)
-			})
-			if micErr != nil {
-				close(micCh)
-				// Remove closed micCh from activeTracks so stop doesn't double-close it
-				tracksMu.Lock()
-				for i, tc := range activeTracks {
-					if tc == micCh {
-						activeTracks = append(activeTracks[:i], activeTracks[i+1:]...)
-						break
-					}
+			switch track {
+			case CompanionTrackSystem:
+				if sysCh != nil {
+					enqueuePCM(sysCh, pcm)
+				} else if micCh != nil {
+					enqueuePCM(micCh, pcm)
 				}
-				tracksMu.Unlock()
-				effectiveMode = "system"
-				if errors.Is(micErr, ErrNoCaptureDevice) {
-					notices = append(notices, "未检测到可用麦克风，已自动以「仅系统声音」模式录制")
-				} else {
-					notices = append(notices, "本地麦克风暂不可用，已自动以「仅系统声音」模式录制")
+			default:
+				if micCh != nil {
+					enqueuePCM(micCh, pcm)
+				} else if sysCh != nil {
+					enqueuePCM(sysCh, pcm)
 				}
-			} else {
-				captureDoneChans = append(captureDoneChans, micDone)
 			}
+		})
+		if capErr != nil {
+			cancelCapture()
+			tracksMu.Lock()
+			tracks := append([]chan diarizedTrackMsg(nil), activeTracks...)
+			activeTracks = nil
+			tracksMu.Unlock()
+			for _, ch := range tracks {
+				close(ch)
+			}
+			tracksWg.Wait()
+			_ = sendJSON(map[string]any{
+				"type":    "error",
+				"message": capErr.Error(),
+			})
+			_ = conn.Close(1013, "Companion Audio Unavailable")
+			return
 		}
 
-	default:
-		// Single browser mic with server-side Silero/Adaptive VAD + CAM++ voiceprint diarization
-		browserTrackCh = spawnTrack("")
+		companionName = capRes.CompanionName
+		effectiveMode = capRes.EffectiveMode
+		notices = append(notices, capRes.Notices...)
+		companionWaitDone = make(chan struct{})
+		go func() {
+			defer close(companionWaitDone)
+			if err, ok := <-capRes.Done; ok && err != nil && captureCtx.Err() == nil {
+				_ = sendJSON(map[string]any{
+					"type":    "error",
+					"message": err.Error(),
+				})
+				cancel()
+			}
+		}()
+	} else {
+		switch mode {
+		case "system":
+			sysCh := spawnTrack("system")
+			doneCh, err := startWASAPICapture(captureCtx, true, func(pcm []byte) {
+				recordRMS(pcm)
+				enqueuePCM(sysCh, pcm)
+			})
+			if err != nil {
+				cancelCapture()
+				close(sysCh)
+				tracksWg.Wait()
+				_ = sendJSON(map[string]any{
+					"type":    "error",
+					"message": "无法开启系统声音采集：" + err.Error(),
+				})
+				_ = conn.Close(1013, "System Audio Unavailable")
+				return
+			}
+			captureDoneChans = append(captureDoneChans, doneCh)
+
+		case "dual":
+			sysCh := spawnTrack("system")
+			sysDone, err := startWASAPICapture(captureCtx, true, func(pcm []byte) {
+				recordRMS(pcm)
+				enqueuePCM(sysCh, pcm)
+			})
+			if err != nil {
+				cancelCapture()
+				close(sysCh)
+				tracksWg.Wait()
+				_ = sendJSON(map[string]any{
+					"type":    "error",
+					"message": "无法开启系统声音采集：" + err.Error(),
+				})
+				_ = conn.Close(1013, "System Audio Unavailable")
+				return
+			}
+			captureDoneChans = append(captureDoneChans, sysDone)
+
+			if micSource == "browser" {
+				browserTrackCh = spawnTrack("mic")
+			} else {
+				micCh := spawnTrack("mic")
+				micDone, micErr := startWASAPICapture(captureCtx, false, func(pcm []byte) {
+					recordRMS(pcm)
+					enqueuePCM(micCh, pcm)
+				})
+				if micErr != nil {
+					close(micCh)
+					// Remove closed micCh from activeTracks so stop doesn't double-close it
+					tracksMu.Lock()
+					for i, tc := range activeTracks {
+						if tc == micCh {
+							activeTracks = append(activeTracks[:i], activeTracks[i+1:]...)
+							break
+						}
+					}
+					tracksMu.Unlock()
+					effectiveMode = "system"
+					if errors.Is(micErr, ErrNoCaptureDevice) {
+						notices = append(notices, "未检测到可用麦克风，已自动以「仅系统声音」模式录制")
+					} else {
+						notices = append(notices, "本地麦克风暂不可用，已自动以「仅系统声音」模式录制")
+					}
+				} else {
+					captureDoneChans = append(captureDoneChans, micDone)
+				}
+			}
+
+		default:
+			// Single browser mic with server-side Silero/Adaptive VAD + CAM++ voiceprint diarization
+			browserTrackCh = spawnTrack("")
+		}
 	}
 
 	vadLabel := "adaptive"
 	if usedNeuralVAD {
 		vadLabel = "silero"
 	}
-	if err := sendJSON(map[string]any{
+	readyMsg := map[string]any{
 		"type":             "ready",
 		"sample_rate":      16000,
 		"session_id":       diarizer.SessionID(),
 		"capture_mode":     effectiveMode,
 		"vad_engine":       vadLabel,
 		"voiceprint_ready": s.voiceprint != nil && s.voiceprint.IsReady(),
-	}); err != nil {
+	}
+	if companionID != "" {
+		readyMsg["companion_id"] = companionID
+		readyMsg["companion_name"] = companionName
+	}
+	if err := sendJSON(readyMsg); err != nil {
 		cancelCapture()
+		if companionWaitDone != nil {
+			<-companionWaitDone
+		}
 		for _, ch := range activeTracks {
 			close(ch)
 		}
@@ -724,6 +880,9 @@ func (s *Service) handleDiarizedMeetingStream(conn *websocket.Conn, r *http.Requ
 			cancelCapture()
 			for _, d := range captureDoneChans {
 				<-d
+			}
+			if companionWaitDone != nil {
+				<-companionWaitDone
 			}
 			if levelDone != nil {
 				<-levelDone
@@ -790,6 +949,8 @@ func (s *Service) handleDiarizedMeetingStream(conn *websocket.Conn, r *http.Requ
 					} else if strings.TrimSpace(ctrl.SegmentID) != "" {
 						diarizer.ReassignSegment(ctrl.SegmentID, name, ctrl.ProfileID)
 					}
+				} else {
+					diarizer.ClearSpeaker(ctrl.ClusterID, ctrl.SegmentID, ctrl.ProfileID, ctrl.ApplyToAll)
 				}
 
 			case "stop":
