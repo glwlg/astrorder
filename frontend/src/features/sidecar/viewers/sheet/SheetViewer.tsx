@@ -61,6 +61,14 @@ function buildMarkdownTableSnippet(sheetName: string, columns: string[], rows: u
   return [`表格 \`${sheetName}\`（共 ${rows.length} 行）：`, '', header, sep, ...body].join('\n')
 }
 
+const MAX_RENDERED_CELL_CHARS = 240
+const MAX_TOOLTIP_CELL_CHARS = 1000
+const PAGE_SIZE_OPTIONS = [50, 100, 200, 500] as const
+
+function truncateDisplayCell(text: string, limit: number): string {
+  return text.length > limit ? `${text.slice(0, limit)}…` : text
+}
+
 export function SheetViewer({ artifact, session, toolbarAction }: ViewerContext) {
   const [data, setData] = useState<SheetPreviewResponse | null>(null)
   const [loading, setLoading] = useState(true)
@@ -75,6 +83,8 @@ export function SheetViewer({ artifact, session, toolbarAction }: ViewerContext)
   const [checkedRowIds, setCheckedRowIds] = useState<Set<number>>(new Set())
   const [exporting, setExporting] = useState(false)
   const [viewMode, setViewMode] = useState<'table' | 'chart' | 'pivot'>('table')
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState<number>(100)
 
   const filePath = artifact.path || artifact.name
 
@@ -92,6 +102,7 @@ export function SheetViewer({ artifact, session, toolbarAction }: ViewerContext)
       setSortCol(null)
       setSelectedCol(null)
       setCheckedRowIds(new Set())
+      setPage(1)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '表格解析失败')
     } finally {
@@ -112,6 +123,7 @@ export function SheetViewer({ artifact, session, toolbarAction }: ViewerContext)
     setSortCol(null)
     setSelectedCol(null)
     setCheckedRowIds(new Set())
+    setPage(1)
   }
 
   const processedRows = useMemo(() => {
@@ -204,14 +216,34 @@ export function SheetViewer({ artifact, session, toolbarAction }: ViewerContext)
     })
   }
 
+  const totalPages = Math.max(1, Math.ceil(processedRows.length / pageSize))
+  const safePage = Math.min(page, totalPages)
+  const pageStartIdx = (safePage - 1) * pageSize
+  const pagedRows = useMemo(
+    () => processedRows.slice(pageStartIdx, pageStartIdx + pageSize),
+    [processedRows, pageStartIdx, pageSize],
+  )
+
+  useEffect(() => {
+    setPage(1)
+  }, [searchText, sortCol, sortDir, pageSize])
+
   const allVisibleChecked =
-    processedRows.length > 0 && processedRows.every((r) => checkedRowIds.has(r.originalIndex))
+    pagedRows.length > 0 && pagedRows.every((r) => checkedRowIds.has(r.originalIndex))
 
   const toggleAllVisible = () => {
     if (allVisibleChecked) {
-      setCheckedRowIds(new Set())
+      setCheckedRowIds((prev) => {
+        const next = new Set(prev)
+        for (const r of pagedRows) next.delete(r.originalIndex)
+        return next
+      })
     } else {
-      setCheckedRowIds(new Set(processedRows.slice(0, 100).map((r) => r.originalIndex)))
+      setCheckedRowIds((prev) => {
+        const next = new Set(prev)
+        for (const r of pagedRows.slice(0, 200)) next.add(r.originalIndex)
+        return next
+      })
     }
   }
 
@@ -493,28 +525,31 @@ export function SheetViewer({ artifact, session, toolbarAction }: ViewerContext)
                   </td>
                 </tr>
               ) : (
-                processedRows.map((row, visibleIdx) => {
+                pagedRows.map((row, visibleIdx) => {
                   const isChecked = checkedRowIds.has(row.originalIndex)
                   return (
                     <tr key={row.originalIndex} className={isChecked ? 'is-row-checked' : undefined}>
                       <td className="sheet-col-check">
-                        <Checkbox
-                          size="xs"
+                        <input
+                          type="checkbox"
+                          className="sheet-row-checkbox"
                           checked={isChecked}
                           onChange={() => toggleRow(row.originalIndex)}
-                          aria-label={`选择第 ${visibleIdx + 1} 行`}
+                          aria-label={`选择第 ${pageStartIdx + visibleIdx + 1} 行`}
                         />
                       </td>
                       <td className="sheet-col-rownum">{row.originalIndex + 1}</td>
                       {currentSheet.columns.map((_col, colIdx) => {
                         const raw = row.cells[colIdx]
-                        const display = cellToString(raw)
+                        const fullText = cellToString(raw)
+                        const display = truncateDisplayCell(fullText, MAX_RENDERED_CELL_CHARS)
+                        const tooltipText = truncateDisplayCell(fullText, MAX_TOOLTIP_CELL_CHARS)
                         const isNum = typeof raw === 'number'
                         return (
                           <td
                             key={colIdx}
                             className={`${isNum ? 'is-num' : ''} ${selectedCol === colIdx ? 'is-selected-col' : ''}`.trim() || undefined}
-                            title={display}
+                            title={tooltipText}
                             onClick={() => setSelectedCol(colIdx)}
                           >
                             {display}
@@ -549,6 +584,42 @@ export function SheetViewer({ artifact, session, toolbarAction }: ViewerContext)
             </button>
           ))}
         </div>
+
+        {viewMode === 'table' && processedRows.length > pageSize && (
+          <div className="sheet-pagination-strip" aria-label="表格分页">
+            <button
+              type="button"
+              className="sheet-page-btn"
+              disabled={safePage <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            >
+              上一页
+            </button>
+            <span className="sheet-page-indicator">
+              第 {safePage}/{totalPages} 页 · {pageStartIdx + 1}-{Math.min(pageStartIdx + pageSize, processedRows.length)} / {processedRows.length} 行
+            </span>
+            <button
+              type="button"
+              className="sheet-page-btn"
+              disabled={safePage >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+            >
+              下一页
+            </button>
+            <select
+              className="sheet-page-size"
+              aria-label="每页行数"
+              value={pageSize}
+              onChange={(e) => setPageSize(Number(e.target.value) || 100)}
+            >
+              {PAGE_SIZE_OPTIONS.map((sz) => (
+                <option key={sz} value={sz}>
+                  {sz} 行/页
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         <div className="sheet-stats-strip" aria-label="快速列统计">
           {columnStats ? (

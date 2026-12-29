@@ -94,4 +94,56 @@ describe('SheetViewer', () => {
 
     window.removeEventListener('astrorder:quote-to-composer', listener)
   })
+
+  it('paginates large CSV tables instead of mounting thousands of DOM rows at once', async () => {
+    const bigRows = Array.from({ length: 350 }, (_, idx) => [`SPU-${idx + 1}`, idx * 10, 'x'.repeat(400)])
+    vi.spyOn(api, 'previewSheet').mockResolvedValue({
+      path: '/workspace/traffic.csv',
+      name: 'traffic.csv',
+      format: 'csv',
+      encoding: 'UTF-8 (BOM)',
+      sheets: [
+        {
+          name: 'traffic',
+          columns: ['SPU', '点击', '明细'],
+          rows: bigRows,
+          total_rows: 350,
+          total_cols: 3,
+          truncated: false,
+        },
+      ],
+    })
+
+    render(
+      <MantineProvider>
+        <SheetViewer
+          artifact={{
+            id: 'sheet-big',
+            sessionId: 'sess-1',
+            agentId: 'codex',
+            name: 'traffic.csv',
+            path: '/workspace/traffic.csv',
+            kind: 'workspace_file',
+            readUrl: '/api/v1/files/raw?path=%2Fworkspace%2Ftraffic.csv',
+            mediaType: 'text/csv',
+            writable: false,
+          }}
+        />
+      </MantineProvider>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('SPU-1')).toBeTruthy()
+    })
+    // Only page 1 (100 rows) is mounted, not row 150
+    expect(screen.queryByText('SPU-150')).toBeNull()
+    expect(screen.getByText(/第 1\/4 页/)).toBeTruthy()
+
+    // Navigate to page 2 -> row 150 becomes visible
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }))
+    await waitFor(() => {
+      expect(screen.getByText('SPU-150')).toBeTruthy()
+      expect(screen.queryByText('SPU-1')).toBeNull()
+    })
+  })
 })

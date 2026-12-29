@@ -373,7 +373,9 @@ export function FileLinkHoverPreview({
       endLine = Math.min(totalLines, Math.max(targetEnd + 10, startLine + 34))
     }
 
-    const lines = allLines.slice(startLine - 1, endLine)
+    const lines = allLines.slice(startLine - 1, endLine).map((l) =>
+      l.length > 400 ? `${l.slice(0, 400)}…` : l,
+    )
     return {
       mode: 'code' as const,
       lang,
