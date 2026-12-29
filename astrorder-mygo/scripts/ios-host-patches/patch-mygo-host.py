@@ -30,8 +30,83 @@ def patch_surface_window(src_dir: Path) -> None:
     replace_exact(
         p,
         "    private var shows = 0\n    private var serial = 0",
-        "    private var shows = 0\n    private var serial = 0\n    private var userDismissedKeyboard = false",
-        "userDismissedKeyboard state field",
+        "    private var shows = 0\n    private var serial = 0\n    private var userDismissedKeyboard = false\n    private var frameWanted = false\n    private var displayLinkHoldTicks = 0",
+        "userDismissedKeyboard + displayLink state fields",
+    )
+    replace_exact(
+        p,
+        """    func requestFrame() { link?.isPaused = false }
+
+    /// The link's rate while the content asks for a frame each refresh.
+    private static let displayRate = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 120)
+
+    /// Has the link tick fps times a second while frames follow each other,
+    /// or at the display's rate for 0: a ProMotion display then refreshes as
+    /// often, and a drawing asking for fewer frames wakes the app no more.
+    func setFrameRate(_ fps: Double) {
+        let f = Float(fps)
+        link?.preferredFrameRateRange = fps > 0 ? CAFrameRateRange(minimum: f, maximum: f, preferred: f) : SurfaceWindow.displayRate
+    }
+
+    @objc private func tick() {
+        // One frame per request: Go asks again while it animates.
+        link?.isPaused = true
+        Go.send(Event.frame(id: id))
+    }""",
+        """    func requestFrame() {
+        frameWanted = true
+        displayLinkHoldTicks = 18
+        link?.isPaused = false
+    }
+
+    /// The link's rate while the content asks for a frame each refresh.
+    /// Minimum 60Hz keeps ProMotion locked to high-refresh cadence during scroll & fling.
+    private static let displayRate = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+
+    /// Has the link tick fps times a second while frames follow each other,
+    /// or at the display's rate for 0: a ProMotion display then refreshes as
+    /// often, and a drawing asking for fewer frames wakes the app no more.
+    func setFrameRate(_ fps: Double) {
+        let f = Float(fps)
+        link?.preferredFrameRateRange = fps > 0 ? CAFrameRateRange(minimum: f, maximum: f, preferred: f) : SurfaceWindow.displayRate
+    }
+
+    @objc private func tick() {
+        // Keep CADisplayLink warm across consecutive scroll/fling frames so ProMotion
+        // stays locked at 120Hz VSync without per-frame pause/resume VRR dips.
+        if frameWanted {
+            frameWanted = false
+            displayLinkHoldTicks = 18
+            Go.send(Event.frame(id: id))
+            return
+        }
+        if !fingers.isEmpty {
+            displayLinkHoldTicks = 18
+            return
+        }
+        if displayLinkHoldTicks > 0 {
+            displayLinkHoldTicks -= 1
+            return
+        }
+        link?.isPaused = true
+    }""",
+        "ProMotion 120Hz CADisplayLink keep-warm",
+    )
+    replace_exact(
+        p,
+        """        send(t, "down")
+    }
+    override func touchesMoved(_ t: Set<UITouch>, with e: UIEvent?) { send(t, "move") }""",
+        """        displayLinkHoldTicks = 18
+        link?.isPaused = false
+        send(t, "down")
+    }
+    override func touchesMoved(_ t: Set<UITouch>, with e: UIEvent?) {
+        displayLinkHoldTicks = 18
+        link?.isPaused = false
+        send(t, "move")
+    }""",
+        "touch-driven ProMotion warm-up",
     )
     replace_exact(
         p,

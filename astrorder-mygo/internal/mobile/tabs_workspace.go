@@ -979,6 +979,7 @@ func (m *MobileApp) loadMobileInboxAsync() {
 		m.mu.Lock()
 		m.inboxLoading = false
 		m.inboxLoaded = true
+		m.inboxCacheRev++
 		if tErr == nil {
 			m.todos = todos
 		}
@@ -1014,6 +1015,7 @@ func (m *MobileApp) submitQuickTodo() {
 	m.mu.Lock()
 	m.todos = append([]api.OfficeTodoItem{localItem}, m.todos...)
 	m.inboxLoaded = true
+	m.inboxCacheRev++
 	m.mu.Unlock()
 
 	m.triggerHaptic()
@@ -1043,6 +1045,7 @@ func (m *MobileApp) submitQuickTodo() {
 				break
 			}
 		}
+		m.inboxCacheRev++
 		m.mu.Unlock()
 		m.Invalidate()
 	}()
@@ -1060,6 +1063,7 @@ func (m *MobileApp) toggleMobileTodo(td api.OfficeTodoItem) {
 			break
 		}
 	}
+	m.inboxCacheRev++
 	m.mu.Unlock()
 	m.triggerHaptic()
 	m.Invalidate()
@@ -1091,6 +1095,7 @@ func (m *MobileApp) toggleMobileMeetingAction(ma api.MeetingActionItem) {
 			break
 		}
 	}
+	m.inboxCacheRev++
 	m.mu.Unlock()
 	m.triggerHaptic()
 	m.Invalidate()

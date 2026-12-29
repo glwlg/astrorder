@@ -90,6 +90,25 @@ type MobileApp struct {
 	pinnedExpanded             bool
 	streamPaginationCheckedKey string
 
+	// Per-version zero-alloc render caches (UI-thread only) so 120Hz scroll frames
+	// never re-copy/sort 559+ sessions or rebuild chat stream rows when store is unchanged.
+	snapCacheValid     bool
+	snapCacheKey       mobileSnapCacheKey
+	cachedSnap         mobileSnap
+	cachedHasSeeded    bool
+	streamRowsCacheVer uint64
+	streamRowsCacheKey string
+	cachedStreamRows   []mobChatRow
+	cachedStreamTurns  int
+	drawerCacheValid   bool
+	drawerCacheVer     uint64
+	drawerCacheMinute  int64
+	drawerCacheSearch  string
+	drawerCacheExpRev  uint64
+	drawerExpRev       uint64
+	cachedDrawerSnap   drawerSnapshot
+	cachedDrawerRows   []drawerRow
+
 	// Older-messages pagination guard
 	loadingOlderMu     sync.Mutex
 	loadingOlder       bool
@@ -137,11 +156,12 @@ type MobileApp struct {
 	handoffBusy        bool
 
 	// Async caches (guarded by mu)
-	todos        []api.OfficeTodoItem
-	meetActions  []api.MeetingActionItem
-	inboxLoaded  bool
-	inboxLoading bool
-	inboxErr     string
+	todos         []api.OfficeTodoItem
+	meetActions   []api.MeetingActionItem
+	inboxLoaded   bool
+	inboxLoading  bool
+	inboxErr      string
+	inboxCacheRev uint64
 
 	// Decoded attachment thumbnail cache & in-flight uploads (iOS paste & file picker)
 	imgMu       sync.RWMutex
@@ -180,8 +200,21 @@ type mobPendingUpload struct {
 	err        error
 }
 
+type mobileSnapCacheKey struct {
+	storeVer             uint64
+	activeTab            string
+	moreSubPage          string
+	routeKind            string
+	themeMode            string
+	officeMode           bool
+	oledDark             bool
+	notificationsEnabled bool
+	inboxRev             uint64
+}
+
 type mobileSnap struct {
-	Dark              bool
+	StoreVersion         uint64
+	Dark                 bool
 	Connected         bool
 	ConnectionError   string
 	RouteKind         string
@@ -722,6 +755,7 @@ func (m *MobileApp) applyServerConfig(cfg ServerConfig) {
 	m.setupInit = false
 	m.inboxLoaded = false
 	m.inboxLoading = false
+	m.inboxCacheRev++
 	m.accountsLoaded = false
 	m.accountsLoading = false
 	m.usageLoaded = false
@@ -1136,31 +1170,67 @@ func (m *MobileApp) captureSnapshot(c *ui.Context) (mobileSnap, bool) {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	m.store.PruneExpiredToasts(now)
+	if !m.snapCacheValid || len(m.cachedSnap.Toasts) > 0 {
+		m.store.PruneExpiredToasts(now)
+	}
 
 	safeTop, safeRight, safeBottom, safeLeft := c.SafeArea()
 	vw, vh := c.Size()
 
+	storeVer := m.store.Version()
+	activeTab := m.activeTab
+	if activeTab == "" {
+		activeTab = TabChat
+	}
+	themeMode := m.themeMode
+	if themeMode == "" {
+		themeMode = "auto"
+	}
+
 	m.mu.RLock()
 	routeKind := m.routeKind
+	inboxRev := m.inboxCacheRev
+	m.mu.RUnlock()
+
+	cacheKey := mobileSnapCacheKey{
+		storeVer:             storeVer,
+		activeTab:            activeTab,
+		moreSubPage:          m.moreSubPage,
+		routeKind:            routeKind,
+		themeMode:            themeMode,
+		officeMode:           m.officeMode,
+		oledDark:             m.oledDark,
+		notificationsEnabled: m.notificationsEnabled,
+		inboxRev:             inboxRev,
+	}
+	if m.snapCacheValid && m.snapCacheKey == cacheKey {
+		snap := m.cachedSnap
+		snap.SafeTop = safeTop
+		snap.SafeBottom = safeBottom
+		snap.SafeLeft = safeLeft
+		snap.SafeRight = safeRight
+		snap.ViewportW = vw
+		snap.ViewportH = vh
+		return snap, m.cachedHasSeeded
+	}
+
+	m.mu.RLock()
 	inboxLoaded := m.inboxLoaded
 	todosCopy := append([]api.OfficeTodoItem(nil), m.todos...)
 	meetCopy := append([]api.MeetingActionItem(nil), m.meetActions...)
 	m.mu.RUnlock()
 
 	snap := mobileSnap{
-		RouteKind:   routeKind,
-		ActiveTab:   m.activeTab,
-		MoreSubPage: m.moreSubPage,
-		SafeTop:     safeTop,
-		SafeBottom:  safeBottom,
-		SafeLeft:    safeLeft,
-		SafeRight:   safeRight,
-		ViewportW:   vw,
-		ViewportH:   vh,
-	}
-	if snap.ActiveTab == "" {
-		snap.ActiveTab = TabChat
+		StoreVersion: storeVer,
+		RouteKind:    routeKind,
+		ActiveTab:    activeTab,
+		MoreSubPage:  m.moreSubPage,
+		SafeTop:      safeTop,
+		SafeBottom:   safeBottom,
+		SafeLeft:     safeLeft,
+		SafeRight:    safeRight,
+		ViewportW:    vw,
+		ViewportH:    vh,
 	}
 
 	var hasSeededSessions bool
@@ -1313,6 +1383,10 @@ func (m *MobileApp) captureSnapshot(c *ui.Context) (mobileSnap, bool) {
 		}
 	})
 
+	m.snapCacheValid = true
+	m.snapCacheKey = cacheKey
+	m.cachedSnap = snap
+	m.cachedHasSeeded = hasSeededSessions
 	return snap, hasSeededSessions
 }
 
@@ -1359,29 +1433,36 @@ func (m *MobileApp) View(c *ui.Context) {
 		Children(func() {
 			m.renderTopNavBar(c, p, &snap)
 
-			ui.Box(c.Key("mobile-main-content")).
+			mainBox := ui.Box(c.Key("mobile-main-content")).
 				Grow(1).
 				FillWidth().
 				MinHeight(0).
-				MinWidth(0).
-				Children(func() {
-					switch snap.ActiveTab {
-					case TabNoosphere:
-						m.renderNoosphereTab(c, p, &snap)
-					case TabInbox:
-						m.renderInboxTab(c, p, &snap)
-					case TabMore:
-						m.renderMoreTab(c, p, &snap)
-					default:
-						m.renderChatTab(c, p, &snap)
-					}
+				MinWidth(0)
+			// While the Session Drawer or modal overlays are open, freeze the still background
+			// screen into a single GPU-cached layer so scrolling the drawer never repaints the
+			// entire Markdown chat stream underneath on every 120Hz frame!
+			if m.drawerOpen || m.edgeDragOffset.X > 4 {
+				mainBox.Cache()
+			}
+			mainBox.Children(func() {
+				switch snap.ActiveTab {
+				case TabNoosphere:
+					m.renderNoosphereTab(c, p, &snap)
+				case TabInbox:
+					m.renderInboxTab(c, p, &snap)
+				case TabMore:
+					m.renderMoreTab(c, p, &snap)
+				default:
+					m.renderChatTab(c, p, &snap)
+				}
 
-					// Dedicated left-edge swipe-to-open-drawer handle on non-chat tabs
-					// (chat tab attaches full-stream horizontal swipe directly to mob-chat-stream-host).
-					if snap.ActiveTab != TabChat && !m.hasAnyOverlayOpen() {
-						m.renderLeftEdgeDrawerHandle(c, &snap)
-					}
-				})
+				// Dedicated native iOS left-edge swipe-to-open-drawer handle on non-chat tabs
+				// (TabChat mounts a 28pt left-bezel handle inside mob-chat-stream-host so it
+				// never intercepts the bottom-left composer '+' button or center thumb scrolling).
+				if snap.ActiveTab != TabChat && !m.hasAnyOverlayOpen() {
+					m.renderLeftEdgeDrawerHandle(c, &snap, 18)
+				}
+			})
 		})
 
 	// Overlays (strict z-order, zero layout shift)
@@ -1405,12 +1486,15 @@ func (m *MobileApp) drawerWidthFor(snap *mobileSnap) float32 {
 	return w
 }
 
-func (m *MobileApp) renderLeftEdgeDrawerHandle(c *ui.Context, snap *mobileSnap) {
+func (m *MobileApp) renderLeftEdgeDrawerHandle(c *ui.Context, snap *mobileSnap, width float32) {
+	if width <= 0 {
+		width = 24
+	}
 	drawerW := m.drawerWidthFor(snap)
 	edge := ui.Box(c.Key("mob-left-edge-swipe")).
 		Absolute().
 		Left(0).Top(0).Bottom(0).
-		Width(28)
+		Width(width)
 	bounds := ui.Rect{X: 0, W: drawerW}
 	edge.Draggable(&m.edgeDragOffset, ui.DraggableOptions{
 		Axis:   ui.Horizontal,

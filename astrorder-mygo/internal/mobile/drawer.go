@@ -31,6 +31,7 @@ type mobileProjectGroup struct {
 	Sessions        []api.Session
 	LatestUpdatedAt string
 	Pinned          bool
+	Appearance      api.ProjectAppearance
 }
 
 func (g *mobileProjectGroup) targetID() string {
@@ -66,6 +67,12 @@ type drawerRow struct {
 	Label        string
 	Count        int
 	Session      api.Session
+	SessKey      string
+	DisplayTitle string
+	RelTime      string
+	AgentKind    string
+	IsActive     bool
+	IsUnread     bool
 	Project      *mobileProjectGroup
 	Expanded     bool
 	HiddenCount  int
@@ -105,17 +112,16 @@ func (m *MobileApp) renderSessionDrawer(c *ui.Context, p theme.Palette, snap *mo
 	botPad := max(snap.SafeBottom, 12)
 	leftPad := max(snap.SafeLeft, 0)
 
-	dsnap := m.captureDrawerSnapshot(now)
-	rows := m.flattenDrawerRows(&dsnap)
+	dsnap, rows := m.getCachedDrawerData(now)
 
 	m.mu.RLock()
 	activeURL := m.cfg.ActiveURL
 	routeKind := m.routeKind
 	m.mu.RUnlock()
 
-	shadow := ui.RGBA(15, 17, 21, 0.28)
+	shadow := ui.RGBA(15, 17, 21, 0.22)
 	if p.Dark {
-		shadow = ui.RGBA(0, 0, 0, 0.62)
+		shadow = ui.RGBA(0, 0, 0, 0.50)
 	}
 
 	ui.Overlay(c, func() {
@@ -134,10 +140,10 @@ func (m *MobileApp) renderSessionDrawer(c *ui.Context, p theme.Palette, snap *mo
 				Background(p.SidebarBg).
 				BorderWidth(0, 1, 0, 0).
 				BorderColor(p.BorderStrong).
-				Shadow(10, 0, 32, -6, shadow).
+				Shadow(4, 0, 12, -2, shadow).
 				PassThrough().
 				Children(func() {
-					m.renderDrawerPanelBody(c, p, snap, &dsnap, rows, now, topPad, botPad, leftPad, activeURL, routeKind)
+					m.renderDrawerPanelBody(c, p, snap, dsnap, rows, now, topPad, botPad, leftPad, activeURL, routeKind)
 				})
 			return
 		}
@@ -162,7 +168,7 @@ func (m *MobileApp) renderSessionDrawer(c *ui.Context, p theme.Palette, snap *mo
 			Background(p.SidebarBg).
 			BorderWidth(0, 1, 0, 0).
 			BorderColor(p.BorderStrong).
-			Shadow(10, 0, 32, -6, shadow).
+			Shadow(4, 0, 12, -2, shadow).
 			Label("会话抽屉")
 		panel.Draggable(&m.drawerPanelOffset, ui.DraggableOptions{
 			Axis:   ui.Horizontal,
@@ -171,15 +177,19 @@ func (m *MobileApp) renderSessionDrawer(c *ui.Context, p theme.Palette, snap *mo
 			Snap:   ui.Nearest(ui.Point{}, ui.Point{X: -drawerW}),
 		})
 		panel.Children(func() {
-			m.renderDrawerPanelBody(c, p, snap, &dsnap, rows, now, topPad, botPad, leftPad, activeURL, routeKind)
+			m.renderDrawerPanelBody(c, p, snap, dsnap, rows, now, topPad, botPad, leftPad, activeURL, routeKind)
 		})
 
-		shownX := panel.DragOffset().X
-		frac := max(0, min(1, 1+shownX/drawerW))
-		scrim.Background(ui.RGBA(0, 0, 0, 0.42*frac))
-		if !panel.Dragging() && m.drawerPanelOffset.X <= -drawerW+1 {
-			m.triggerHaptic()
-			m.CloseDrawer()
+		// Only read DragOffset() when actually dragging or mid-settle so stationary
+		// vertical scrolling inside the drawer never triggers forced DragOffset rebuilds.
+		if panel.Dragging() || m.drawerPanelOffset.X != 0 {
+			shownX := panel.DragOffset().X
+			frac := max(0, min(1, 1+shownX/drawerW))
+			scrim.Background(ui.RGBA(0, 0, 0, 0.42*frac))
+			if !panel.Dragging() && m.drawerPanelOffset.X <= -drawerW+1 {
+				m.triggerHaptic()
+				m.CloseDrawer()
+			}
 		}
 	})
 }
@@ -330,19 +340,19 @@ func (m *MobileApp) renderDrawerPanelBody(
 					case dRowPinnedHeader:
 						m.renderDrawerSectionHeader(c, p, "pin", row.Label, row.Count)
 					case dRowPinnedSession:
-						m.renderDrawerSessionRow(c, p, dsnap, row.Session, now, false, true)
+						m.renderDrawerSessionRow(c, p, row, now, false, true)
 					case dRowPinnedDisclosure:
 						m.renderDrawerPinnedDisclosure(c, p, row)
 					case dRowProjectHeader:
-						m.renderDrawerProjectHeader(c, p, dsnap, row.Project, row.Expanded)
+						m.renderDrawerProjectHeader(c, p, row.Project, row.Expanded)
 					case dRowProjectSession:
-						m.renderDrawerSessionRow(c, p, dsnap, row.Session, now, true, false)
+						m.renderDrawerSessionRow(c, p, row, now, true, false)
 					case dRowProjectDisclosure:
 						m.renderDrawerProjectDisclosure(c, p, row)
 					case dRowBotsHeader:
 						m.renderDrawerBotsHeader(c, p, row.Label, row.Expanded)
 					case dRowBotSession:
-						m.renderDrawerSessionRow(c, p, dsnap, row.Session, now, true, false)
+						m.renderDrawerSessionRow(c, p, row, now, true, false)
 					case dRowEmpty:
 						ui.Column(c).
 							FillWidth().
@@ -413,6 +423,32 @@ func (m *MobileApp) renderDrawerPanelBody(
 							m.OpenSetup()
 						}
 					})
+}
+
+func (m *MobileApp) getCachedDrawerData(now time.Time) (*drawerSnapshot, []drawerRow) {
+	ver := m.store.Version()
+	minBucket := now.Unix() / 60
+	search := strings.TrimSpace(m.drawerSearch)
+	if m.drawerCacheValid &&
+		m.drawerCacheVer == ver &&
+		m.drawerCacheMinute == minBucket &&
+		m.drawerCacheSearch == search &&
+		m.drawerCacheExpRev == m.drawerExpRev {
+		return &m.cachedDrawerSnap, m.cachedDrawerRows
+	}
+	dsnap := m.captureDrawerSnapshot(now)
+	for i := range dsnap.Projects {
+		dsnap.Projects[i].Appearance = lookupMobileProjectAppearance(dsnap.ProjectAppearances, &dsnap.Projects[i])
+	}
+	rows := m.flattenDrawerRows(&dsnap, now)
+	m.cachedDrawerSnap = dsnap
+	m.cachedDrawerRows = rows
+	m.drawerCacheVer = ver
+	m.drawerCacheMinute = minBucket
+	m.drawerCacheSearch = search
+	m.drawerCacheExpRev = m.drawerExpRev
+	m.drawerCacheValid = true
+	return &m.cachedDrawerSnap, m.cachedDrawerRows
 }
 
 func (m *MobileApp) captureDrawerSnapshot(now time.Time) drawerSnapshot {
@@ -530,8 +566,28 @@ func (m *MobileApp) isDrawerProjectCollapsed(dsnap *drawerSnapshot, proj *mobile
 	return dsnap.CurrentProjectKey != "" && proj.Key != dsnap.CurrentProjectKey
 }
 
-func (m *MobileApp) flattenDrawerRows(dsnap *drawerSnapshot) []drawerRow {
-	var rows []drawerRow
+func (m *MobileApp) buildSessionDrawerRow(keyPrefix string, kind drawerRowKind, dsnap *drawerSnapshot, s api.Session, proj *mobileProjectGroup, now time.Time) drawerRow {
+	sessKey := s.Key()
+	agentKind := s.AgentID
+	if ag, ok := dsnap.Agents[s.AgentID]; ok && ag.Kind != "" {
+		agentKind = ag.Kind
+	}
+	return drawerRow{
+		Key:          keyPrefix + sessKey,
+		Kind:         kind,
+		Session:      s,
+		SessKey:      sessKey,
+		DisplayTitle: mobileDisplaySessionTitle(s),
+		RelTime:      mobileRelativeTime(s.UpdatedAt, now),
+		AgentKind:    agentKind,
+		IsActive:     dsnap.ActiveSessionKey == sessKey,
+		IsUnread:     dsnap.UnreadSessions[sessKey],
+		Project:      proj,
+	}
+}
+
+func (m *MobileApp) flattenDrawerRows(dsnap *drawerSnapshot, now time.Time) []drawerRow {
+	rows := make([]drawerRow, 0, len(dsnap.PinnedSessions)+len(dsnap.Projects)*4+len(dsnap.BotSessions)+4)
 
 	// 1. Pinned sessions (collapsible when > 4, matching MobileSessionDrawer.tsx)
 	if len(dsnap.PinnedSessions) > 0 {
@@ -554,11 +610,7 @@ func (m *MobileApp) flattenDrawerRows(dsnap *drawerSnapshot) []drawerRow {
 			visiblePinned = dsnap.PinnedSessions[:mobilePinnedCollapsedLimit]
 		}
 		for _, s := range visiblePinned {
-			rows = append(rows, drawerRow{
-				Key:     "d-pin:" + s.Key(),
-				Kind:    dRowPinnedSession,
-				Session: s,
-			})
+			rows = append(rows, m.buildSessionDrawerRow("d-pin:", dRowPinnedSession, dsnap, s, nil, now))
 		}
 		if len(dsnap.PinnedSessions) > mobilePinnedCollapsedLimit && !dsnap.Searching {
 			rows = append(rows, drawerRow{
@@ -597,13 +649,7 @@ func (m *MobileApp) flattenDrawerRows(dsnap *drawerSnapshot) []drawerRow {
 			visibleCount = mobileProjectCollapsedLimit
 		}
 		for j := 0; j < visibleCount; j++ {
-			s := proj.Sessions[j]
-			rows = append(rows, drawerRow{
-				Key:     "d-sess:" + s.Key(),
-				Kind:    dRowProjectSession,
-				Session: s,
-				Project: proj,
-			})
+			rows = append(rows, m.buildSessionDrawerRow("d-sess:", dRowProjectSession, dsnap, proj.Sessions[j], proj, now))
 		}
 		if len(proj.Sessions) > mobileProjectCollapsedLimit && !dsnap.Searching {
 			rows = append(rows, drawerRow{
@@ -627,11 +673,7 @@ func (m *MobileApp) flattenDrawerRows(dsnap *drawerSnapshot) []drawerRow {
 		})
 		if !dsnap.BotsCollapsed || dsnap.Searching {
 			for _, s := range dsnap.BotSessions {
-				rows = append(rows, drawerRow{
-					Key:     "d-bot:" + s.Key(),
-					Kind:    dRowBotSession,
-					Session: s,
-				})
+				rows = append(rows, m.buildSessionDrawerRow("d-bot:", dRowBotSession, dsnap, s, nil, now))
 			}
 		}
 	}
@@ -698,15 +740,16 @@ func (m *MobileApp) renderDrawerPinnedDisclosure(c *ui.Context, p theme.Palette,
 	if btn.Clicked() {
 		m.triggerHaptic()
 		m.pinnedExpanded = !m.pinnedExpanded
+		m.drawerExpRev++
 		m.Invalidate()
 	}
 }
 
-func (m *MobileApp) renderDrawerProjectHeader(c *ui.Context, p theme.Palette, dsnap *drawerSnapshot, proj *mobileProjectGroup, expanded bool) {
+func (m *MobileApp) renderDrawerProjectHeader(c *ui.Context, p theme.Palette, proj *mobileProjectGroup, expanded bool) {
 	if proj == nil {
 		return
 	}
-	ap := lookupMobileProjectAppearance(dsnap.ProjectAppearances, proj)
+	ap := proj.Appearance
 	tint := theme.ProjectTintColor(ap.Color, p.Dark)
 
 	outer := ui.Row(c.Key("d-proj-row:"+proj.Key)).
@@ -871,6 +914,7 @@ func (m *MobileApp) renderDrawerProjectDisclosure(c *ui.Context, p theme.Palette
 		} else {
 			m.drawerExpandedProjects[row.Project.Key] = true
 		}
+		m.drawerExpRev++
 		m.Invalidate()
 	}
 }
@@ -915,21 +959,17 @@ func (m *MobileApp) renderDrawerBotsHeader(c *ui.Context, p theme.Palette, label
 func (m *MobileApp) renderDrawerSessionRow(
 	c *ui.Context,
 	p theme.Palette,
-	dsnap *drawerSnapshot,
-	sess api.Session,
+	row drawerRow,
 	now time.Time,
 	indented, pinned bool,
 ) {
-	sessKey := sess.Key()
-	active := dsnap.ActiveSessionKey == sessKey
-	isUnread := dsnap.UnreadSessions[sessKey]
-	title := mobileDisplaySessionTitle(sess)
-	relTime := mobileRelativeTime(sess.UpdatedAt, now)
-
-	agentKind := sess.AgentID
-	if ag, ok := dsnap.Agents[sess.AgentID]; ok && ag.Kind != "" {
-		agentKind = ag.Kind
-	}
+	sess := row.Session
+	sessKey := row.SessKey
+	active := row.IsActive
+	isUnread := row.IsUnread
+	title := row.DisplayTitle
+	relTime := row.RelTime
+	agentKind := row.AgentKind
 
 	padLeft := float32(10)
 	if indented {
@@ -948,9 +988,6 @@ func (m *MobileApp) renderDrawerSessionRow(
 
 	if active {
 		btn.Background(p.CardActive).Border(1, p.BorderStrong)
-		if !p.Dark {
-			btn.Shadow(0, 1, 3, 0, ui.RGBA(24, 23, 19, 0.08))
-		}
 	} else if btn.Pressed() || btn.Hovered() {
 		btn.Background(p.CardHover).Border(1, p.Border.Alpha(0.7))
 	} else if sess.Status == "running" {

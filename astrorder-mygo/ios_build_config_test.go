@@ -279,9 +279,16 @@ func TestIOSHostPatchAppliesCleanly(t *testing.T) {
 	}
 
 	checks := map[string][]string{
-		"SurfaceWindow.swift": {"userDismissedKeyboard", "noteKeyboardWillHide()", "wantShow"},
-		"App.swift":           {"noteKeyboardWillHide()"},
-		"Host.swift":          {"astrorder-photo-library", "astrorder-camera", "AstrorderMediaPicker.shared.openPhotoLibrary"},
+		"SurfaceWindow.swift": {
+			"userDismissedKeyboard",
+			"noteKeyboardWillHide()",
+			"wantShow",
+			"frameWanted",
+			"displayLinkHoldTicks",
+			"CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)",
+		},
+		"App.swift":  {"noteKeyboardWillHide()"},
+		"Host.swift": {"astrorder-photo-library", "astrorder-camera", "AstrorderMediaPicker.shared.openPhotoLibrary"},
 	}
 	for name, needles := range checks {
 		patched, rErr := os.ReadFile(filepath.Join(stage, name))

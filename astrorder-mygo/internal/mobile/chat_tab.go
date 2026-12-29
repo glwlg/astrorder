@@ -32,12 +32,20 @@ const (
 	mobRowApproval
 )
 
+var mobChatFollowAnim = &ui.Animation{
+	Duration: 180 * time.Millisecond,
+	Ease:     ui.EaseOut,
+}
+
 type mobChatRow struct {
 	key        string
 	kind       mobChatRowKind
 	msg        api.Message
 	steps      []state.ProcessStep
 	timelineID string
+	tlSummary  string
+	tlRunning  bool
+	tlFailed   bool
 	approval   api.Approval
 }
 
@@ -86,7 +94,33 @@ func (m *MobileApp) ensureMobileMarkdown(p theme.Palette) {
 	}
 }
 
+func mobComputeTimelineMeta(steps []state.ProcessStep) (summary string, isRunning, hasFailed bool) {
+	if len(steps) == 0 {
+		return "", false, false
+	}
+	for _, st := range steps {
+		switch st.Status {
+		case "running":
+			isRunning = true
+		case "failed", "error":
+			hasFailed = true
+		}
+	}
+	cats := mobDistinctStepCategories(steps)
+	catLabels := make([]string, 0, len(cats))
+	for _, cat := range cats {
+		catLabels = append(catLabels, cat.label)
+	}
+	return fmt.Sprintf("%s (%d 项)", strings.Join(catLabels, " · "), len(steps)), isRunning, hasFailed
+}
+
 func (m *MobileApp) buildMobileStreamRows(snap *mobileSnap) []mobChatRow {
+	if m.cachedStreamRows != nil &&
+		m.streamRowsCacheVer == snap.StoreVersion &&
+		m.streamRowsCacheKey == snap.ActiveSessionKey &&
+		snap.StoreVersion > 0 {
+		return m.cachedStreamRows
+	}
 	rows := make([]mobChatRow, 0, len(snap.Messages)+len(snap.Approvals)+3)
 	if snap.NextCursor != "" && len(snap.Messages) > 0 {
 		rows = append(rows, mobChatRow{
@@ -197,6 +231,24 @@ func (m *MobileApp) buildMobileStreamRows(snap *mobileSnap) []mobChatRow {
 		})
 	}
 
+	for i := range rows {
+		if len(rows[i].steps) > 0 {
+			rows[i].tlSummary, rows[i].tlRunning, rows[i].tlFailed = mobComputeTimelineMeta(rows[i].steps)
+		}
+	}
+	userTurns := 0
+	for i := range rows {
+		if rows[i].kind == mobRowUser {
+			userTurns++
+		}
+	}
+	if snap.StoreVersion > 0 {
+		m.streamRowsCacheVer = snap.StoreVersion
+		m.streamRowsCacheKey = snap.ActiveSessionKey
+		m.cachedStreamRows = rows
+		m.cachedStreamTurns = userTurns
+	}
+
 	return rows
 }
 
@@ -274,10 +326,13 @@ func (m *MobileApp) renderChatTab(c *ui.Context, p theme.Palette, snap *mobileSn
 	}
 
 	rows := m.buildMobileStreamRows(snap)
-	userTurns := 0
-	for _, r := range rows {
-		if r.kind == mobRowUser {
-			userTurns++
+	userTurns := m.cachedStreamTurns
+	if snap.StoreVersion == 0 {
+		userTurns = 0
+		for _, r := range rows {
+			if r.kind == mobRowUser {
+				userTurns++
+			}
 		}
 	}
 
@@ -291,7 +346,8 @@ func (m *MobileApp) renderChatTab(c *ui.Context, p theme.Palette, snap *mobileSn
 			m.renderMobileSessionSubBar(c, p, snap, userTurns)
 
 			// 1. High-density full-bleed scrollable message stream
-			// Horizontal swipe right on stream opens the Session Drawer smoothly without affecting vertical scroll.
+			// Note: Left-edge drawer swipe lives on a dedicated 28pt left bezel inside streamHost
+			// so it never overlaps the bottom-left composer '+' button or center-screen vertical scrolling.
 			streamHost := ui.Box(c).
 				Key("mob-chat-stream-host").
 				Grow(1).
@@ -299,22 +355,10 @@ func (m *MobileApp) renderChatTab(c *ui.Context, p theme.Palette, snap *mobileSn
 				MinHeight(0).
 				Clip()
 
-			if !m.hasAnyOverlayOpen() {
-				drawerW := m.drawerWidthFor(snap)
-				bounds := ui.Rect{X: 0, W: drawerW}
-				streamHost.Draggable(&m.edgeDragOffset, ui.DraggableOptions{
-					Axis:   ui.Horizontal,
-					Bounds: &bounds,
-					Rigid:  true,
-					Snap:   ui.Nearest(ui.Point{}, ui.Point{X: drawerW}),
-				})
-				if m.edgeDragOffset.X >= 52 || (!streamHost.Dragging() && m.edgeDragOffset.X >= drawerW*0.35) {
-					m.triggerHaptic()
-					m.OpenDrawer()
-				}
-			}
-
 			streamHost.Children(func() {
+				if !m.hasAnyOverlayOpen() {
+					defer m.renderLeftEdgeDrawerHandle(c, snap, 28)
+				}
 				isLoadingInitial := snap.MessagesLoading ||
 					(snap.HasSession && !snap.MessagesLoaded && m.Client() != nil) ||
 					(!snap.HasSession && !snap.Connected && m.Client() != nil)
@@ -334,41 +378,35 @@ func (m *MobileApp) renderChatTab(c *ui.Context, p theme.Palette, snap *mobileSn
 					return i
 				}
 				m.chatListState.FollowEnd = true
-				m.chatListState.FollowAnimation = &ui.Animation{
-					Duration: 180 * time.Millisecond,
-					Ease:     ui.EaseOut,
-				}
+				m.chatListState.FollowAnimation = mobChatFollowAnim
 
-				// Auto-load older messages when user scrolls near the top (guarded so initial FollowEnd paint never triggers).
-				if snap.NextCursor != "" && len(rows) > 1 {
-					first, last := m.chatListState.Visible()
-					if m.streamPaginationCheckedKey == snap.ActiveSessionKey && last >= first {
-						fitsViewport := first == 0 && last >= len(rows)-1
-						if first <= 1 && (!m.chatListState.AtEnd() || fitsViewport) {
-							m.loadingOlderMu.Lock()
-							loading := m.loadingOlder
-							lastCur := m.loadingOlderCursor
-							m.loadingOlderMu.Unlock()
-							if !loading && lastCur != snap.NextCursor {
-								m.loadOlderMessages(snap)
-							}
-						}
-					}
-				}
+				checkedPagination := m.streamPaginationCheckedKey == snap.ActiveSessionKey
 				m.streamPaginationCheckedKey = snap.ActiveSessionKey
+				atEnd := m.chatListState.AtEnd()
 
 				list := ui.List(c, &m.chatListState, len(rows), func(i int) {
 					row := rows[i]
 					ui.Column(c).WidthPercent(100).Children(func() {
 						switch row.kind {
 						case mobRowLoadMore:
+							// Auto-load earlier messages when row 0 naturally enters ui.List's
+							// viewport/overscan, avoiding per-frame ListState.Visible() double-rebuilds!
+							if checkedPagination && snap.NextCursor != "" && (!atEnd || len(rows) <= 3) {
+								m.loadingOlderMu.Lock()
+								loading := m.loadingOlder
+								lastCur := m.loadingOlderCursor
+								m.loadingOlderMu.Unlock()
+								if !loading && lastCur != snap.NextCursor {
+									m.loadOlderMessages(snap)
+								}
+							}
 							m.renderMobileLoadMoreRow(c, p, snap)
 						case mobRowUser:
 							m.renderMobileUserBubble(c, p, snap, row.msg)
 						case mobRowAssistant:
 							m.renderMobileAssistantCard(c, p, snap, row)
 						case mobRowProcessOnly:
-							m.renderMobileTimelineStrip(c, p, row.timelineID, row.steps)
+							m.renderMobileTimelineStrip(c, p, row.timelineID, row.steps, row.tlSummary, row.tlRunning, row.tlFailed)
 						case mobRowApproval:
 							m.renderMobileApprovalCard(c, p, snap, row.approval)
 						}
@@ -392,7 +430,7 @@ func (m *MobileApp) renderChatTab(c *ui.Context, p theme.Palette, snap *mobileSn
 					}
 				}
 
-				if !m.chatListState.AtEnd() {
+				if !atEnd {
 					ui.Row(c).
 						Absolute().
 						Left(0).
@@ -935,7 +973,7 @@ func (m *MobileApp) renderMobileAssistantCard(c *ui.Context, p theme.Palette, sn
 	// Full-bleed edge-to-edge assistant turn (1:1 Image 2: NO boxed border/padding overhead!).
 	ui.Column(c).WidthPercent(100).AlignItems(ui.Start).Gap(5).Children(func() {
 		if len(row.steps) > 0 {
-			m.renderMobileTimelineStrip(c, p, row.timelineID, row.steps)
+			m.renderMobileTimelineStrip(c, p, row.timelineID, row.steps, row.tlSummary, row.tlRunning, row.tlFailed)
 		}
 
 		body := strings.TrimSpace(msg.EffectiveText())
@@ -1009,27 +1047,14 @@ func (m *MobileApp) renderMobileAttachmentsRow(c *ui.Context, p theme.Palette, a
 	})
 }
 
-func (m *MobileApp) renderMobileTimelineStrip(c *ui.Context, p theme.Palette, timelineID string, steps []state.ProcessStep) {
+func (m *MobileApp) renderMobileTimelineStrip(c *ui.Context, p theme.Palette, timelineID string, steps []state.ProcessStep, summaryText string, isRunning, hasFailed bool) {
 	if len(steps) == 0 {
 		return
 	}
-	isRunning := false
-	hasFailed := false
-	for _, st := range steps {
-		switch st.Status {
-		case "running":
-			isRunning = true
-		case "failed", "error":
-			hasFailed = true
-		}
+	if summaryText == "" {
+		summaryText, isRunning, hasFailed = mobComputeTimelineMeta(steps)
 	}
 	expanded := m.expandedTimelines[timelineID]
-	cats := mobDistinctStepCategories(steps)
-	catLabels := make([]string, 0, len(cats))
-	for _, cat := range cats {
-		catLabels = append(catLabels, cat.label)
-	}
-	summaryText := fmt.Sprintf("%s (%d 项)", strings.Join(catLabels, " · "), len(steps))
 
 	cardBg := p.CardActive
 	if p.Dark {
@@ -1155,7 +1180,6 @@ func (m *MobileApp) renderMobileApprovalCard(c *ui.Context, p theme.Palette, sna
 		Radius(14).
 		Background(p.CardBg).
 		Border(1.5, p.Orange).
-		Shadow(0, 4, 14, -4, ui.RGBA(217, 83, 30, 0.16)).
 		Children(func() {
 			ui.Row(c).WidthPercent(100).Gap(7).AlignItems(ui.Center).Children(func() {
 				mobSkeuoIcon(c, "approval-strict", "alert-triangle", 17, p.Orange)
