@@ -14,9 +14,14 @@ on:
         description: 'Mark GitHub Release as prerelease'
         type: boolean
         default: false
+      publish_from_run_id:
+        description: 'Optional existing workflow run ID to publish already-built artifacts directly without rebuilding'
+        required: false
+        default: ''
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   prepare:
@@ -53,6 +58,7 @@ jobs:
 
   build-windows:
     needs: prepare
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_from_run_id == '' }}
     runs-on: windows-latest
     env:
       ASTRORDER_VERSION: ${{ needs.prepare.outputs.version }}
@@ -126,6 +132,7 @@ jobs:
 
   build-components:
     needs: prepare
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_from_run_id == '' }}
     runs-on: ubuntu-latest
     env:
       ASTRORDER_VERSION: ${{ needs.prepare.outputs.version }}
@@ -160,6 +167,7 @@ jobs:
 
   build-macos:
     needs: prepare
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_from_run_id == '' }}
     runs-on: macos-15-intel
     strategy:
       fail-fast: false
@@ -231,6 +239,13 @@ jobs:
 
   publish-release:
     needs: [prepare, build-windows, build-macos, build-components]
+    if: >-
+      always() &&
+      needs.prepare.result == 'success' &&
+      (
+        (github.event_name == 'workflow_dispatch' && inputs.publish_from_run_id != '') ||
+        (needs.build-windows.result == 'success' && needs.build-macos.result == 'success' && needs.build-components.result == 'success')
+      )
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -239,11 +254,23 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '26.11.1'
-      - name: Download all platform release artifacts
+      - name: Download all platform release artifacts (current run)
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_from_run_id == '' }}
         uses: actions/download-artifact@v8
         with:
           path: release-artifacts
           merge-multiple: true
+      - name: Download already-built release artifacts from specified run
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_from_run_id != '' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p release-artifacts release-artifacts-raw
+          gh run download "${{ inputs.publish_from_run_id }}" --dir release-artifacts-raw
+          find release-artifacts-raw -type f -exec mv -f {} release-artifacts/ \;
+          rm -rf release-artifacts-raw
+          ls -lh release-artifacts
       - name: Flatten nested delta artifacts
         shell: bash
         run: |
