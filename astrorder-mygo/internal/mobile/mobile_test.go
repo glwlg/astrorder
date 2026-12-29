@@ -145,6 +145,22 @@ func newMobileMockBackend(t *testing.T) *mobileMockBackend {
 					{ID: "tk-1", Title: "编译 arm64 IPA", Kind: "subagent", Status: "running", Command: "build-ios-unsigned.sh"},
 				},
 			})
+		case strings.HasSuffix(path, "/checkpoints"):
+			writeJSON(w, map[string]any{
+				"items": []api.SessionCheckpoint{
+					{ID: "cp-1", TurnNumber: 2, Label: "对齐移动端两处菜单与纯附件弹窗", FilesChanged: 4, Insertions: 280, Deletions: 42, CreatedAt: "2026-12-28T20:52:00Z"},
+				},
+			})
+		case strings.HasSuffix(path, "/goal"):
+			writeJSON(w, map[string]any{"ok": true})
+		case strings.HasSuffix(path, "/handoff"):
+			writeJSON(w, api.Session{
+				ID:        "sess-handoff-1",
+				AgentID:   "codex-ssh",
+				Title:     "iOS 原生交接会话",
+				Workspace: "/workspace/astrorder",
+				Status:    "idle",
+			})
 		case strings.HasSuffix(path, "/models"):
 			writeJSON(w, map[string]any{"items": sampleMobileModels()})
 		case strings.HasSuffix(path, "/usage"):
@@ -363,14 +379,86 @@ func newMobileMockBackend(t *testing.T) *mobileMockBackend {
 		})
 	})
 
+	mux.HandleFunc("/api/v1/extensions", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{
+			"items": []api.PluginSummary{
+				{ID: "noosphere", Name: "识海认知记忆", Version: "2.1.0", Description: "跨会话记忆与准则检索", Enabled: true},
+				{ID: "blackboard", Name: "共享黑板", Version: "1.4.0", Description: "多智能体会话键值黑板", Enabled: true},
+			},
+		})
+	})
+
+	mux.HandleFunc("/api/v1/extensions/", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("/api/v1/services/kernels/status", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{
+			"app_server": map[string]any{"label": "大内核 app-server", "status": "running", "version": "2.4.0", "pid": "54988"},
+			"sessiond":   map[string]any{"label": "小内核 sessiond", "status": "running", "version": "2.4.0", "pid": "26180"},
+		})
+	})
+
+	mux.HandleFunc("/api/v1/connections", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, api.ConnectionsSnapshot{
+			Local: map[string]any{"workspace": "/workspace/astrorder", "platform": "windows"},
+			WSL:   []map[string]any{{"distro": "Ubuntu-24.04", "state": "connected", "workspace": "/home/luwei/workspace"}},
+			SSH:   []api.SSHConnectionRecord{{ID: "prod-ssh", DisplayName: "生产研发机", Host: "10.0.1.8", User: "luwei", State: "connected", Connected: true}},
+		})
+	})
+
+	mux.HandleFunc("/api/v1/analytics/config", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, api.AnalyticsGatewayConfig{
+			GatewayType:   "opencodex",
+			InferenceURL:  "https://gw.astrorder.example/v1",
+			ManagementURL: "https://gw.astrorder.example/admin",
+			MaskedKey:     "sk-****8842",
+		})
+	})
+
+	mux.HandleFunc("/api/v1/git/status", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, api.GitStatus{
+			CurrentBranch: "master",
+			ChangedFiles:  2,
+			Insertions:    128,
+			Deletions:     24,
+			Files: []api.GitFile{
+				{Path: "astrorder-mygo/internal/mobile/menus.go", Status: "M"},
+				{Path: "astrorder-mygo/internal/mobile/chat_tab.go", Status: "M"},
+			},
+		})
+	})
+
+	mux.HandleFunc("/api/v1/files/tree", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, api.FileTree{
+			Root: "/workspace/astrorder",
+			Items: []api.FileTreeEntry{
+				{Name: "astrorder-mygo", Path: "astrorder-mygo", IsDir: true},
+				{Name: "README.md", Path: "README.md", IsDir: false},
+			},
+		})
+	})
+
+	mux.HandleFunc("/api/v1/blackboard", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{
+			"namespace": r.URL.Query().Get("namespace"),
+			"count":     1,
+			"items": map[string]any{
+				"ios_parity": "menus-1to1-ready",
+			},
+		})
+	})
+
+	mux.HandleFunc("/api/v1/browser/config", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{
+			"engine": "astrorder-chromium",
+			"status": "ready",
+		})
+	})
+
 	b.server = httptest.NewServer(mux)
 	t.Cleanup(b.server.Close)
 	return b
-}
-
-func mobAnyStr(v any) string {
-	s, _ := v.(string)
-	return s
 }
 
 func sampleMobileModels() []api.ModelChoice {
@@ -1094,12 +1182,17 @@ func TestMobileSwipeDrawerComposerAutoHeightAndMediaSheet(t *testing.T) {
 	}
 	saveIOSSnapshot(t, tt, "ios_07_composer_multiline.png")
 
-	// 2. Tap "+" button -> verify native 4-tile media sheet (相册选图 / 拍照 / 粘贴图片 / 选择文件)!
-	fingerTap(t, tt, "快捷命令与附件")
+	// 2. Tap "+" button -> verify pure iOS Cupertino attachment action sheet (NO slash commands!).
+	fingerTap(t, tt, "添加附件")
 	tt.Frame()
-	for _, want := range []string{"相册选图", "拍照", "粘贴图片", "选择文件"} {
+	for _, want := range []string{"照片图库", "拍照", "选取文件", "粘贴剪贴板图片", "取消"} {
 		if !tt.HasText(want) {
-			t.Fatalf("expected media tile %q in attach sheet, texts=%v", want, tt.Texts())
+			t.Fatalf("expected attachment action %q in attach sheet, texts=%v", want, tt.Texts())
+		}
+	}
+	for _, unwanted := range []string{"/swarm", "/plan", "/compact", "快捷指令与附件"} {
+		if tt.HasText(unwanted) {
+			t.Fatalf("attach sheet must NOT contain slash command %q, texts=%v", unwanted, tt.Texts())
 		}
 	}
 	saveIOSSnapshot(t, tt, "ios_08_attach_sheet.png")
@@ -1125,29 +1218,52 @@ func TestMobileBothOverflowMenusAndSessionDetailSheets(t *testing.T) {
 	app, _ := makeSeededMobileApp(t, backend)
 	tt := newIPhone15ProTester(app)
 
-	// 1. Open top header "..." (应用设置) menu -> verify full 1:1 global items!
+	// 1. Open top header "..." (应用设置) menu -> verify ALL 17 1:1 MobileWorkspace.tsx items!
 	fingerTap(t, tt, "应用设置")
 	tt.Frame()
-	for _, want := range []string{"工作台导航", "切换至办公模式", "账号与配额", "用量统计", "会议与录音", "Bot 与群聊", "服务器与线路", "切换主题", "开启 OLED 纯黑", "刷新同步"} {
+	for _, want := range []string{
+		"星序", "工作台导航", "切换至办公模式", "AI 快速配置向导", "应用设置", "iOS 原生设置",
+		"功能与插件", "扫码登录电脑", "内核管理", "账号切换", "连接管理", "模型网关",
+		"切换主题", "开启 OLED 纯黑", "刷新", "通知", "启用系统通知",
+	} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected global overflow menu item %q, texts=%v", want, tt.Texts())
 		}
 	}
 	saveIOSSnapshot(t, tt, "ios_09_global_menu.png")
 
-	// Close global menu, then open session sub-bar "..." (会话操作) menu -> verify full 1:1 session items!
-	app.globalMenuOpen = false
+	// Open 内核管理 & 功能与插件 backing sheets from global menu to verify live hydration.
+	fingerTap(t, tt, "内核管理")
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		return tt.HasText("大内核 app-server") && tt.HasText("小内核 sessiond")
+	})
+	app.activeSessionSheet = ""
 	tt.Frame()
+
+	fingerTap(t, tt, "应用设置")
+	tt.Frame()
+	fingerTap(t, tt, "功能与插件")
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		return tt.HasText("识海认知记忆") && tt.HasText("共享黑板")
+	})
+	app.activeSessionSheet = ""
+	tt.Frame()
+
+	// 2. Open session sub-bar "..." (会话操作) menu -> verify ALL 18 1:1 MobileWorkspace.tsx items!
 	fingerTap(t, tt, "会话操作")
 	tt.Frame()
-	for _, want := range []string{"继续", "提问目录", "展开长消息编辑", "运行状态", "Swarm 团队与子代理", "定时任务", "账号切换", "重命名", "置顶会话", "复制 ID", "总结进展", "归档会话", "终止全部任务"} {
+	for _, want := range []string{
+		"继续", "提问目录 (1 轮)", "展开长消息编辑", "运行状态", "Swarm 团队", "定时任务",
+		"任务与子代理", "目标管理", "工作区", "代码检查点", "账号切换", "黑板",
+		"浏览器镜像", "重命名", "复制 ID", "总结进展", "交接", "内容区斜滑切换开放会话", "终止全部任务",
+	} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected session overflow menu item %q, texts=%v", want, tt.Texts())
 		}
 	}
 	saveIOSSnapshot(t, tt, "ios_10_session_menu.png")
 
-	// 2. Tap 提问目录 -> verify Outline sheet renders user turns!
+	// 3. Tap 提问目录 -> verify Outline sheet renders user turns!
 	fingerTap(t, tt, "提问目录 (1 轮)")
 	tt.Frame()
 	if app.activeSessionSheet != "outline" || !tt.HasText("#1") {
@@ -1156,10 +1272,10 @@ func TestMobileBothOverflowMenusAndSessionDetailSheets(t *testing.T) {
 	app.activeSessionSheet = ""
 	tt.Frame()
 
-	// 3. Open Swarm & Schedules sheets -> verify live API hydration!
+	// 4. Open Swarm, Schedules, Workbench, Checkpoints & Blackboard sheets -> verify live API hydration!
 	fingerTap(t, tt, "会话操作")
 	tt.Frame()
-	fingerTap(t, tt, "Swarm 团队与子代理")
+	fingerTap(t, tt, "Swarm 团队")
 	waitUntil(t, tt, 2*time.Second, func() bool {
 		return tt.HasText("ios-host") && tt.HasText("编译 arm64 IPA")
 	})
@@ -1171,5 +1287,32 @@ func TestMobileBothOverflowMenusAndSessionDetailSheets(t *testing.T) {
 	fingerTap(t, tt, "定时任务")
 	waitUntil(t, tt, 2*time.Second, func() bool {
 		return tt.HasText("每日巡检") && tt.HasText("立即执行")
+	})
+	app.activeSessionSheet = ""
+	tt.Frame()
+
+	fingerTap(t, tt, "会话操作")
+	tt.Frame()
+	fingerTap(t, tt, "工作区")
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		return tt.HasText("master") && tt.HasText("astrorder-mygo/internal/mobile/menus.go")
+	})
+	app.activeSessionSheet = ""
+	tt.Frame()
+
+	fingerTap(t, tt, "会话操作")
+	tt.Frame()
+	fingerTap(t, tt, "代码检查点")
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		return tt.HasText("对齐移动端两处菜单与纯附件弹窗")
+	})
+	app.activeSessionSheet = ""
+	tt.Frame()
+
+	fingerTap(t, tt, "会话操作")
+	tt.Frame()
+	fingerTap(t, tt, "黑板")
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		return tt.HasText("ios_parity") && tt.HasText("menus-1to1-ready")
 	})
 }

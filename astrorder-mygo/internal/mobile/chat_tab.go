@@ -1372,7 +1372,7 @@ func (m *MobileApp) renderMobileComposerDock(c *ui.Context, p theme.Palette, sna
 				Border(1, p.BorderStrong).
 				Shadow(0, 3, 12, -2, pillShadow).
 				Children(func() {
-					// 1. "+" Attach / Photo / Camera / Paste / Slash Sheet button
+					// 1. "+" Pure Attachment Picker button (iOS native action sheet: Photos / Camera / Files / Paste Image)
 					attachBtn := ui.Box(c).
 						Key("mob-attach-btn").
 						Size(32, 34).
@@ -1380,7 +1380,7 @@ func (m *MobileApp) renderMobileComposerDock(c *ui.Context, p theme.Palette, sna
 						Center().
 						Cursor(ui.CursorPointer).
 						Shrink(0).
-						Label("快捷命令与附件")
+						Label("添加附件")
 					if attachBtn.Hovered() || attachBtn.Pressed() {
 						attachBtn.Background(p.CardHover)
 					}
@@ -2136,6 +2136,27 @@ func (m *MobileApp) renderChatSheets(c *ui.Context, p theme.Palette, snap *mobil
 			m.Invalidate()
 		}
 
+		if m.attachSheetOpen {
+			// Native iOS Cupertino-style Action Sheet specifically for choosing attachments (ZERO slash commands!)
+			actionSheet := ui.Column(c).
+				Key("mob-attach-action-sheet").
+				Absolute().
+				Left(10).
+				Right(10).
+				Bottom(max(padBottom, float32(10))).
+				Gap(8)
+
+			actionSheet.Children(func() {
+				m.renderAttachSheetBody(c, p, snap)
+			})
+
+			if actionSheet.OverlayShortcut(0, ui.KeyEscape) {
+				m.attachSheetOpen = false
+				m.Invalidate()
+			}
+			return
+		}
+
 		sheet := ui.Column(c).
 			Key("mob-bottom-sheet").
 			Absolute().
@@ -2158,8 +2179,6 @@ func (m *MobileApp) renderChatSheets(c *ui.Context, p theme.Palette, snap *mobil
 
 			if m.modelSheetOpen {
 				m.renderModelSheetBody(c, p, snap)
-			} else if m.attachSheetOpen {
-				m.renderAttachSheetBody(c, p, snap)
 			}
 		})
 
@@ -2425,139 +2444,82 @@ func (m *MobileApp) applyMobileEffortSelection(snap *mobileSnap, activeGroup *st
 }
 
 func (m *MobileApp) renderAttachSheetBody(c *ui.Context, p theme.Palette, snap *mobileSnap) {
-	ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
-		mobSVGIcon(c, "paperclip", 16, p.Orange)
-		ui.Box(c).Width(7)
-		ui.Text(c, "快捷指令与附件").FontSize(16).FontWeight(700).TextColor(p.Ink).Grow(1).SingleLine()
-		closeBtn := ui.Box(c).
-			Key("mob-attach-sheet-close").
-			Size(34, 34).
-			Radius(17).
-			Background(p.WellBg).
-			Center().
+	// Pure iOS-native attachment action sheet (matching Safari/WKWebView <input type="file">):
+	// Photos Library (PHPickerViewController) / Take Photo / Choose Files / Paste Clipboard Image + Cancel.
+	actionRow := func(key, icon, title string, divider bool, onClick func()) {
+		row := ui.Row(c.Key("mob-media-"+key)).
+			WidthPercent(100).
+			Height(52).
+			Padding(0, 18).
+			Gap(12).
+			AlignItems(ui.Center).
 			Cursor(ui.CursorPointer).
-			Label("关闭")
-		closeBtn.Children(func() { mobSVGIcon(c, "x", 15, p.Muted) })
-		if closeBtn.Clicked() {
+			Label(title)
+		if divider {
+			row.BorderWidth(0, 0, 1, 0).BorderColor(p.Border)
+		}
+		if row.Hovered() || row.Pressed() {
+			row.Background(p.CardHover)
+		}
+		row.Children(func() {
+			mobSVGIcon(c, icon, 19, p.Orange)
+			ui.Text(c, title).FontSize(16).FontWeight(550).TextColor(p.Ink).Grow(1).MinWidth(0).SingleLine()
+		})
+		if row.Clicked() {
 			m.attachSheetOpen = false
+			m.triggerHaptic()
+			if onClick != nil {
+				onClick()
+			}
 			m.Invalidate()
 		}
-	})
-
-	// Native iOS Photo Library (PHPickerViewController) + Camera + Clipboard Image Paste + Files Browser
-	ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
-		mediaTile := func(key, icon, title, subtitle string, onClick func()) {
-			tile := ui.Column(c).
-				Key("mob-media-"+key).
-				Grow(1).
-				Basis(0).
-				MinHeight(68).
-				Padding(10, 6).
-				Gap(5).
-				Radius(12).
-				Background(p.CardActive).
-				Border(1, p.Border).
-				Justify(ui.Center).
-				AlignItems(ui.Center).
-				Cursor(ui.CursorPointer).
-				Label(title)
-			if tile.Hovered() || tile.Pressed() {
-				tile.Background(p.CardHover)
-			}
-			tile.Children(func() {
-				mobSVGIcon(c, icon, 20, p.Orange)
-				ui.Text(c, title).FontSize(12.5).FontWeight(650).TextColor(p.Ink).SingleLine()
-				if subtitle != "" {
-					ui.Text(c, subtitle).FontSize(10).TextColor(p.Muted).SingleLine().Ellipsis("…")
-				}
-			})
-			if tile.Clicked() {
-				m.attachSheetOpen = false
-				m.triggerHaptic()
-				if onClick != nil {
-					onClick()
-				}
-				m.Invalidate()
-			}
-		}
-		mediaTile("album", "image", "相册选图", "照片与视频", func() {
-			m.pickMobilePhotos(snap)
-		})
-		mediaTile("camera", "camera", "拍照", "拍摄发送", func() {
-			m.pickMobileCamera(snap)
-		})
-		mediaTile("paste-img", "copy", "粘贴图片", "读取剪贴板", func() {
-			if !m.tryPasteClipboardImage(snap) {
-				m.pushToast("剪贴板中暂无图片", state.ToastInfo)
-			}
-		})
-		mediaTile("files", "file", "选择文件", "文件浏览器", func() {
-			m.pickMobileFiles(snap)
-		})
-	})
-
-	// Quick slash commands (/swarm, /plan, /compact)
-	ui.Text(c, "快捷斜杠命令").FontSize(12).FontWeight(650).TextColor(p.Muted).SingleLine()
-	cmds := []struct {
-		cmd  string
-		icon string
-		desc string
-	}{
-		{"/swarm ", "orbit", "启动多智能体并行协同作战"},
-		{"/plan ", "tasks", "先制定可评审的分步执行方案"},
-		{"/compact", "layers", "压缩当前上下文释放 Token 空间"},
 	}
-	ui.Column(c).WidthPercent(100).Gap(7).Children(func() {
-		for _, item := range cmds {
-			item := item
-			row := ui.Row(c).
-				Key("mob-cmd-"+strings.TrimSpace(item.cmd)).
-				WidthPercent(100).
-				MinHeight(46).
-				Padding(9, 12).
-				Gap(10).
-				AlignItems(ui.Center).
-				Radius(11).
-				Background(p.CardActive).
-				Border(1, p.Border).
-				Cursor(ui.CursorPointer).
-				Label(strings.TrimSpace(item.cmd))
-			if row.Hovered() || row.Pressed() {
-				row.Background(p.CardHover)
-			}
-			row.Children(func() {
-				mobSVGIcon(c, item.icon, 16, p.Orange)
-				ui.Text(c, strings.TrimSpace(item.cmd)).
-					Font("monospace").
-					FontSize(13.5).
-					FontWeight(700).
-					TextColor(p.Ink).
-					Shrink(0)
-				ui.Text(c, item.desc).
-					FontSize(12).
-					TextColor(p.Muted).
-					SingleLine().
-					Ellipsis("…").
-					Grow(1).
-					MinWidth(0)
+
+	ui.Column(c).
+		WidthPercent(100).
+		Radius(14).
+		Background(p.CardBg).
+		Border(1, p.BorderStrong).
+		Shadow(0, 8, 24, -4, ui.RGBA(0, 0, 0, 0.22)).
+		Clip().
+		Children(func() {
+			actionRow("album", "image", "照片图库", true, func() {
+				m.pickMobilePhotos(snap)
 			})
-			if row.Clicked() {
-				m.composerInput = item.cmd
-				m.lastSyncedStoreInput = item.cmd
-				if m.store != nil {
-					cmdText := item.cmd
-					m.store.Update(func(st *state.State) {
-						st.Composer.Input = cmdText
-					})
+			actionRow("camera", "camera", "拍照", true, func() {
+				m.pickMobileCamera(snap)
+			})
+			actionRow("files", "file", "选取文件", true, func() {
+				m.pickMobileFiles(snap)
+			})
+			actionRow("paste-img", "copy", "粘贴剪贴板图片", false, func() {
+				if !m.tryPasteClipboardImage(snap) {
+					m.pushToast("剪贴板中暂无图片", state.ToastInfo)
 				}
-				m.voiceHolding = false
-				m.attachSheetOpen = false
-				m.composerHandle.Focus(c)
-				m.triggerHaptic()
-				m.Invalidate()
-			}
-		}
+			})
+		})
+
+	cancelBtn := ui.Row(c.Key("mob-attach-sheet-close")).
+		WidthPercent(100).
+		Height(52).
+		Radius(14).
+		Background(p.CardBg).
+		Border(1, p.BorderStrong).
+		Justify(ui.Center).
+		AlignItems(ui.Center).
+		Cursor(ui.CursorPointer).
+		Label("取消")
+	if cancelBtn.Hovered() || cancelBtn.Pressed() {
+		cancelBtn.Background(p.CardHover)
+	}
+	cancelBtn.Children(func() {
+		ui.Text(c, "取消").FontSize(16).FontWeight(700).TextColor(p.Orange).SingleLine()
 	})
+	if cancelBtn.Clicked() {
+		m.attachSheetOpen = false
+		m.triggerHaptic()
+		m.Invalidate()
+	}
 }
 
 // --- Shared Mobile Visual Helpers (prefixed mob* to avoid package collisions) ---

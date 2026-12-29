@@ -1211,6 +1211,52 @@ func (c *Client) DeleteBlackboard(ctx context.Context, namespace, key string) er
 	}, nil)
 }
 
+// SessionCheckpoint matches items returned by GET /api/v1/sessions/{id}/checkpoints.
+type SessionCheckpoint struct {
+	ID           string `json:"id"`
+	TurnNumber   int    `json:"turn_number,omitempty"`
+	Label        string `json:"label,omitempty"`
+	Kind         string `json:"kind,omitempty"`
+	FilesChanged int    `json:"files_changed,omitempty"`
+	Insertions   int    `json:"insertions,omitempty"`
+	Deletions    int    `json:"deletions,omitempty"`
+	CreatedAt    string `json:"created_at,omitempty"`
+	Summary      string `json:"summary,omitempty"`
+}
+
+// ListSessionCheckpoints fetches code checkpoints via GET /api/v1/sessions/{id}/checkpoints.
+func (c *Client) ListSessionCheckpoints(ctx context.Context, sessionID, agentID string) ([]SessionCheckpoint, error) {
+	pathStr := "/api/v1/sessions/" + url.PathEscape(sessionID) + "/checkpoints"
+	if strings.TrimSpace(agentID) != "" {
+		pathStr += "?agent_id=" + url.QueryEscape(agentID)
+	}
+	var res struct {
+		Items []SessionCheckpoint `json:"items"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, pathStr, nil, &res); err != nil {
+		return nil, err
+	}
+	return res.Items, nil
+}
+
+// HandoffSession transfers a session to another agent via POST /api/v1/sessions/{id}/handoff.
+func (c *Client) HandoffSession(ctx context.Context, sessionID, sourceAgentID, targetAgentID, provider, model, effort string) (Session, error) {
+	pathStr := "/api/v1/sessions/" + url.PathEscape(sessionID) + "/handoff"
+	payload := map[string]any{
+		"operation_id":    newCommandID(),
+		"source_agent_id": sourceAgentID,
+		"target_agent_id": targetAgentID,
+		"provider":        provider,
+		"model":           model,
+		"effort":          effort,
+	}
+	var created Session
+	if err := c.doJSON(ctx, http.MethodPost, pathStr, payload, &created); err != nil {
+		return Session{}, err
+	}
+	return created, nil
+}
+
 // --- Noosphere ---
 
 // GetNoosphereOverview fetches GET /api/v1/noosphere/overview (optionally scoped to realmID).

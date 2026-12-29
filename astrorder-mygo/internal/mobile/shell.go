@@ -53,8 +53,17 @@ type MobileApp struct {
 	attachSheetOpen            bool
 	globalMenuOpen             bool
 	sessionMenuOpen            bool
-	activeSessionSheet         string // "" | "outline" | "expanded-editor" | "status" | "swarm" | "schedules" | "rename"
+	activeSessionSheet         string // "" | "apps" | "ai-wizard" | "plugins" | "qr-login" | "kernels" | "connections" | "gateway" | "outline" | "expanded-editor" | "status" | "swarm" | "schedules" | "tasks" | "goal" | "workbench" | "checkpoints" | "blackboard" | "browser" | "rename" | "handoff"
 	renameDraft                string
+	goalDraft                  string
+	goalObjective              string
+	goalStatus                 string
+	wbTab                      string // "git" | "files"
+	bbKeyDraft                 string
+	bbValDraft                 string
+	qrInputDraft               string
+	themeMode                  string // "auto" | "light" | "dark"
+	notificationsEnabled       bool
 	officeMode                 bool
 	oledDark                   bool
 	voiceHolding               bool
@@ -86,16 +95,46 @@ type MobileApp struct {
 	loadingOlder       bool
 	loadingOlderCursor string
 
-	// Session detail sheet async caches (guarded by mu)
-	swarmSessionKey  string
-	swarmLoading     bool
-	swarmDetail      *api.SessionSwarmDetail
-	swarmTasks       []api.Task
-	swarmErr         string
-	schedSessionKey  string
-	schedLoading     bool
-	sessionSchedules []api.SessionSchedule
-	schedErr         string
+	// Global & session detail sheet async caches (guarded by mu)
+	swarmSessionKey    string
+	swarmLoading       bool
+	swarmDetail        *api.SessionSwarmDetail
+	swarmTasks         []api.Task
+	swarmErr           string
+	schedSessionKey    string
+	schedLoading       bool
+	sessionSchedules   []api.SessionSchedule
+	schedErr           string
+	pluginsLoaded      bool
+	pluginsLoading     bool
+	plugins            []api.PluginSummary
+	pluginsErr         string
+	kernelsLoading     bool
+	kernelsStatus      map[string]any
+	kernelsErr         string
+	connectionsLoading bool
+	connectionsSnap    *api.ConnectionsSnapshot
+	connectionsErr     string
+	gatewayLoading     bool
+	gatewayCfg         *api.AnalyticsGatewayConfig
+	gatewayErr         string
+	wbSessionKey       string
+	wbLoading          bool
+	wbGitStatus        *api.GitStatus
+	wbFiles            []api.FileTreeEntry
+	wbErr              string
+	cpSessionKey       string
+	cpLoading          bool
+	checkpoints        []api.SessionCheckpoint
+	cpErr              string
+	bbSessionKey       string
+	bbLoading          bool
+	blackboard         []api.BlackboardEntry
+	bbErr              string
+	browserLoading     bool
+	browserCfg         map[string]any
+	browserErr         string
+	handoffBusy        bool
 
 	// Async caches (guarded by mu)
 	todos        []api.OfficeTodoItem
@@ -151,24 +190,27 @@ type mobileSnap struct {
 	ActiveSessionKey  string
 	Session           api.Session
 	HasSession        bool
-	ProjectName       string
-	ProjectID         string
-	Agent             api.Agent
-	Messages          []api.Message
-	MessagesLoading   bool
-	MessagesLoaded    bool
-	NextCursor        string
-	IsPinned          bool
-	Commands          []api.Command
-	ProcessSteps      []state.ProcessStep
-	Approvals         []api.Approval
-	PendingApprovals  int
-	PendingInboxCount int
-	PendingNoosphere  int
-	UnreadCount       int
-	DraftCount        int
-	OfficeMode        bool
-	OledDark          bool
+	ProjectName          string
+	ProjectID            string
+	Agent                api.Agent
+	Agents               []api.Agent
+	Messages             []api.Message
+	MessagesLoading      bool
+	MessagesLoaded       bool
+	NextCursor           string
+	IsPinned             bool
+	Commands             []api.Command
+	ProcessSteps         []state.ProcessStep
+	Approvals            []api.Approval
+	PendingApprovals     int
+	PendingInboxCount    int
+	PendingNoosphere     int
+	UnreadCount          int
+	DraftCount           int
+	OfficeMode           bool
+	OledDark             bool
+	ThemeMode            string
+	NotificationsEnabled bool
 	Usage             api.SessionUsage
 	Composer          state.ComposerState
 	NoosphereGlance   api.NoosphereGlance
@@ -1171,6 +1213,19 @@ func (m *MobileApp) captureSnapshot(c *ui.Context) (mobileSnap, bool) {
 		}
 		snap.OfficeMode = m.officeMode
 		snap.OledDark = m.oledDark
+		snap.ThemeMode = m.themeMode
+		if snap.ThemeMode == "" {
+			snap.ThemeMode = "auto"
+		}
+		snap.NotificationsEnabled = m.notificationsEnabled
+		if len(st.Agents) > 0 {
+			ags := make([]api.Agent, 0, len(st.Agents))
+			for _, ag := range st.Agents {
+				ags = append(ags, ag)
+			}
+			sort.Slice(ags, func(i, j int) bool { return ags[i].ID < ags[j].ID })
+			snap.Agents = ags
+		}
 		if steps := st.ProcessSteps[st.ActiveSessionKey]; len(steps) > 0 {
 			snap.ProcessSteps = append([]state.ProcessStep(nil), steps...)
 		}
@@ -1539,14 +1594,15 @@ func (m *MobileApp) renderTopNavBar(c *ui.Context, p theme.Palette, snap *mobile
 			}
 		})
 
-		// 2. Workspace / More Grid icon button (4-squares skeuomorphic icon matching Image 2)
-		m.renderCompactTopIconBtn(c, p, "mobile-tab-more", "monitor", "sliders", "更多", snap.ActiveTab == TabMore && snap.MoreSubPage == "", 0, func() {
-			if snap.ActiveTab == TabMore && snap.MoreSubPage == "" {
-				m.SetTab(TabChat)
-			} else {
-				m.moreSubPage = ""
-				m.SetTab(TabMore)
+		// 2. Workspace Navigation Grid icon button (4-squares skeuomorphic icon — 1:1 MobileWorkspace.tsx setSheet('apps'))
+		m.renderCompactTopIconBtn(c, p, "mobile-tab-more", "monitor", "layout-dashboard", "工作台导航", m.activeSessionSheet == "apps", 0, func() {
+			next := m.activeSessionSheet != "apps"
+			m.closeAllMenusAndSheets()
+			m.drawerOpen = false
+			if next {
+				m.activeSessionSheet = "apps"
 			}
+			m.Invalidate()
 		})
 
 		// 3. Inbox / Todos icon button with orange counter badge
@@ -1559,7 +1615,7 @@ func (m *MobileApp) renderTopNavBar(c *ui.Context, p theme.Palette, snap *mobile
 		})
 
 		// 4. Bots & Groups icon button
-		m.renderCompactTopIconBtn(c, p, "mobile-nav-groups-btn", "groups", "users", "群聊", snap.ActiveTab == TabMore && snap.MoreSubPage == "bots", 0, func() {
+		m.renderCompactTopIconBtn(c, p, "mobile-nav-groups-btn", "groups", "orbit", "群聊", snap.ActiveTab == TabMore && snap.MoreSubPage == "bots", 0, func() {
 			m.moreSubPage = "bots"
 			m.activeTab = TabMore
 			m.drawerOpen = false
