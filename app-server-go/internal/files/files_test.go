@@ -420,6 +420,81 @@ func TestExistsReturnsFreshMtimesAndRawEmitsMtimeHeader(t *testing.T) {
 	}
 }
 
+type fakeRemoteStageFS struct {
+	targetfs.FileSystem
+	statInfo   targetfs.Info
+	stagedPath string
+	stageCalls int
+	stageDest  string
+}
+
+func (f *fakeRemoteStageFS) Stat(context.Context, string) (targetfs.Info, error) {
+	return f.statInfo, nil
+}
+
+func (f *fakeRemoteStageFS) Stage(_ context.Context, req targetfs.StageRequest) (targetfs.StageResult, error) {
+	f.stageCalls++
+	f.stageDest = req.Destination
+	return targetfs.StageResult{Paths: []string{f.stagedPath}}, nil
+}
+
+func TestOpenFileStagesRemoteTargetBeforeInvokingNativeOpener(t *testing.T) {
+	root := t.TempDir()
+	stagedFile := filepath.Join(root, "stage", "copy-1", "汇报.pptx")
+	remoteFS := &fakeRemoteStageFS{
+		statInfo: targetfs.Info{
+			Path:  "/home/dev/汇报.pptx",
+			Name:  "汇报.pptx",
+			IsDir: false,
+		},
+		stagedPath: stagedFile,
+	}
+	opener := &openRecorder{}
+	handler := &Handler{
+		options: Options{
+			Authorizer:  allowBrowser{},
+			Opener:      opener,
+			StagingRoot: filepath.Join(root, "stage"),
+		},
+	}
+	handler.resolveOverride = func(_ context.Context, _, sessionID, connID string) (targetfs.Resolved, error) {
+		if sessionID != "sess-1" || connID != "ssh:prod" {
+			t.Fatalf("unexpected resolve args: session=%q conn=%q", sessionID, connID)
+		}
+		return targetfs.Resolved{
+			FileSystem:   remoteFS,
+			ConnectionID: connID,
+			Kind:         "ssh",
+		}, nil
+	}
+
+	body := `{"path":"/home/dev/汇报.pptx","action":"open","session_id":"sess-1","connection_id":"ssh:prod"}`
+	res := call(t, handler, http.MethodPost, "/api/v1/system/open-file", strings.NewReader(body))
+	if res.Code != http.StatusOK {
+		t.Fatalf("remote open-file status=%d body=%s", res.Code, res.Body.String())
+	}
+	if remoteFS.stageCalls != 1 || remoteFS.stageDest != filepath.Join(root, "stage") {
+		t.Fatalf("expected remote file staged once into %q, got calls=%d dest=%q", filepath.Join(root, "stage"), remoteFS.stageCalls, remoteFS.stageDest)
+	}
+	if opener.path != stagedFile || opener.action != "open" {
+		t.Fatalf("opener got path=%q action=%q, want %q/open", opener.path, opener.action, stagedFile)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(res.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["opened"] != stagedFile || payload["staged"] != true {
+		t.Fatalf("unexpected response payload: %#v", payload)
+	}
+
+	// Remote directories must be rejected cleanly instead of staging whole trees.
+	remoteFS.statInfo = targetfs.Info{Path: "/home/dev/slides", Name: "slides", IsDir: true}
+	dirRes := call(t, handler, http.MethodPost, "/api/v1/system/open-file", strings.NewReader(body))
+	if dirRes.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for remote directory open, got %d %s", dirRes.Code, dirRes.Body.String())
+	}
+}
+
 func testHandler(root string, store fakeStore, publisher Publisher, opener FileOpener) http.Handler {
 	resolver := targetfs.NewResolver(targetfs.ResolverOptions{Store: store, DefaultWorkspace: root, AllowedRoots: []string{root}, LocalStageRoots: []string{root}})
 	return NewHandler(Options{Authorizer: allowBrowser{}, Resolver: resolver, Publisher: publisher, Opener: opener, StagingRoot: filepath.Join(root, "stage")})

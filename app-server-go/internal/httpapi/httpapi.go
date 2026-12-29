@@ -823,6 +823,9 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		if binder, ok := agentHandler.(interface{ SetSecretBroker(agentapi.SecretBroker) }); ok {
 			binder.SetSecretBroker(secretSvc)
 		}
+		if binder, ok := options.BrowserHandler.(interface{ SetSecretValueProvider(func() map[string]string) }); ok {
+			binder.SetSecretValueProvider(secretSvc.CollectSensitiveValues)
+		}
 		secretsHandler = secretSvc
 	}
 

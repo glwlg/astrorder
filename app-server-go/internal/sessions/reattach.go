@@ -63,7 +63,11 @@ func (h *Handler) ensureNativeBindingWithOptions(ctx context.Context, session ma
 // read-only history fetches without running approval-mode RPC readback/writes or
 // redundant SQLite preference deletes on every GET /messages request.
 func (h *Handler) ensureNativeBindingForHistory(ctx context.Context, session map[string]any) error {
-	err := h.bindNativeSessionWithOptions(ctx, session, nil)
+	return h.ensureNativeBindingForHistoryWithFallback(ctx, session, false)
+}
+
+func (h *Handler) ensureNativeBindingForHistoryWithFallback(ctx context.Context, session map[string]any, fastFailAlreadyLoading bool) error {
+	err := h.bindNativeSessionInternal(ctx, session, nil, fastFailAlreadyLoading)
 	if err != nil {
 		slog.Warn("native session history binding failed", "agent_id", stringValue(session, "agent_id"), "session_id", stringValue(session, "id"), "error", err)
 	}
@@ -71,10 +75,14 @@ func (h *Handler) ensureNativeBindingForHistory(ctx context.Context, session map
 }
 
 func (h *Handler) bindNativeSession(ctx context.Context, session map[string]any) error {
-	return h.bindNativeSessionWithOptions(ctx, session, nil)
+	return h.bindNativeSessionInternal(ctx, session, nil, false)
 }
 
 func (h *Handler) bindNativeSessionWithOptions(ctx context.Context, session map[string]any, extraOpts map[string]any) error {
+	return h.bindNativeSessionInternal(ctx, session, extraOpts, false)
+}
+
+func (h *Handler) bindNativeSessionInternal(ctx context.Context, session map[string]any, extraOpts map[string]any, fastFailAlreadyLoading bool) error {
 	aid, sid := stringValue(session, "agent_id"), stringValue(session, "id")
 	agent, err := h.store.GetAgent(ctx, aid)
 	if err != nil {
@@ -162,23 +170,30 @@ func (h *Handler) bindNativeSessionWithOptions(ctx context.Context, session map[
 	receipt, err := h.client.Session.AttachSession(ctx, attachReq)
 	alreadyAttachedViaReadModel := false
 	if err != nil && isSessionAlreadyLoadingError(ctx, err) {
-		for attempt, delay := range alreadyLoadingRetryDelays {
-			slog.Warn("native session is already being loaded; waiting before retry", "agent_id", aid, "session_id", sid, "attempt", attempt+1, "delay", delay, "error", err)
-			timer := time.NewTimer(delay)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			case <-timer.C:
-			}
+		if fastFailAlreadyLoading {
 			if _, rmErr := h.client.Runtime.ReadModel(ctx, &pb.ReadModelRequest{Session: ref}); rmErr == nil {
 				alreadyAttachedViaReadModel = true
 				err = nil
-				break
 			}
-			receipt, err = h.client.Session.AttachSession(ctx, attachReq)
-			if err == nil || !isSessionAlreadyLoadingError(ctx, err) {
-				break
+		} else {
+			for attempt, delay := range alreadyLoadingRetryDelays {
+				slog.Warn("native session is already being loaded; waiting before retry", "agent_id", aid, "session_id", sid, "attempt", attempt+1, "delay", delay, "error", err)
+				timer := time.NewTimer(delay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return ctx.Err()
+				case <-timer.C:
+				}
+				if _, rmErr := h.client.Runtime.ReadModel(ctx, &pb.ReadModelRequest{Session: ref}); rmErr == nil {
+					alreadyAttachedViaReadModel = true
+					err = nil
+					break
+				}
+				receipt, err = h.client.Session.AttachSession(ctx, attachReq)
+				if err == nil || !isSessionAlreadyLoadingError(ctx, err) {
+					break
+				}
 			}
 		}
 	}

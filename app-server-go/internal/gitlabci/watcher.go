@@ -1168,7 +1168,7 @@ func formatWatchTerminalNotification(
 			}
 			b.WriteString("\n请直接结合上述失败作业日志定位根因并给出修复方案。")
 		} else if len(failedJobs) > 0 {
-			fmt.Fprintf(&b, "\n可使用 `astrorder-agent ext call gitlab-ci-viewer job_log --param job_id=%d` 查看详细失败日志。", failedJobs[0].ID)
+			fmt.Fprintf(&b, "\n可使用 `aoa ext call gitlab-ci-viewer job_log --param job_id=%d` 查看详细失败日志。", failedJobs[0].ID)
 		}
 	}
 

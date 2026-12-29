@@ -27,7 +27,7 @@ const (
 	historyCacheCursorFreshTTL  = 5 * time.Minute
 	historyCacheStaleTTL        = 24 * time.Hour
 	historyCacheMaxEntries      = 256
-	historyCacheRefreshTimeout  = 15 * time.Second
+	historyCacheRefreshTimeout  = 90 * time.Second
 )
 
 type historyFetchFlight struct {
@@ -367,8 +367,12 @@ func (h *Handler) handleListMessages(w http.ResponseWriter, r *http.Request, sid
 		return
 	}
 	if stringValue(agent, "kind") != "codex" && before == "" {
-		if err := h.ensureNativeBindingForHistory(ctx, row); err != nil {
-			if hasCached && now.Before(cachedEntry.staleUntil) && isTransientHistoryBackendError(err) {
+		hasStaleFallback := hasCached && now.Before(cachedEntry.staleUntil)
+		if err := h.ensureNativeBindingForHistoryWithFallback(ctx, row, hasStaleFallback); err != nil {
+			if hasStaleFallback && isTransientHistoryBackendError(err) {
+				if isSessionAlreadyLoadingError(ctx, err) {
+					h.triggerHistoryBackgroundRefresh(aid, sid, before, limit, cacheKey, sessionKey, versionKey, row)
+				}
 				respondRaw(cachedEntry.raw, cachedEntry.etag, true)
 				return
 			}
@@ -504,6 +508,11 @@ func (h *Handler) triggerHistoryBackgroundRefresh(aid, sid, before string, limit
 		kind := stringValue(agent, "kind")
 		if kind == "codex" {
 			return
+		}
+		if (kind == "antigravity" || kind == "antigravity-ssh") && stringValue(rowCopy, "status") == "idle" {
+			if pref, pErr := h.store.GetPreference(ctx, sleepPreferenceKey(aid, sid)); pErr == nil && pref.Exists {
+				return
+			}
 		}
 		nativeID := stringValue(rowCopy, "source_session_id")
 		if nativeID == "" {

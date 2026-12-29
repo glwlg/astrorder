@@ -203,15 +203,21 @@ func TestAgyQuotaQueriesActiveAccountOnlyAndRejectsInactive(t *testing.T) {
 	if err := json.Unmarshal(wState.Body.Bytes(), &stateBody); err != nil {
 		t.Fatal(err)
 	}
-	if stateBody["current_account_id"] != activeID || stateBody["quota_supported"] != true || stateBody["quota_paused"] != false || stateBody["quota_current_only"] != true {
+	if stateBody["current_account_id"] != activeID || stateBody["quota_supported"] != true || stateBody["isolated_quota_supported"] != false || stateBody["quota_paused"] != false || stateBody["quota_current_only"] != true {
 		t.Fatalf("unexpected READ_STATE payload: %s", wState.Body.String())
 	}
 
-	// Inactive account MUST be hard-rejected with 403 and ZERO daemon quota calls.
+	// Inactive account MUST be hard-rejected with 403 and ZERO daemon quota calls when not manual.
 	wInactive := httptest.NewRecorder()
 	h.ServeHTTP(wInactive, httptest.NewRequest(http.MethodGet, base+"?environment_id=local&account_id="+inactiveID, nil))
 	if wInactive.Code != http.StatusForbidden || !strings.Contains(wInactive.Body.String(), "agy_current_account_only") {
 		t.Fatalf("expected HTTP 403 agy_current_account_only for inactive account, got %d %s", wInactive.Code, wInactive.Body.String())
+	}
+	// Even with manual=1, a non-Linux target (isolated_quota_supported=false) rejects cleanly without calling daemon READ_QUOTA.
+	wUnsupported := httptest.NewRecorder()
+	h.ServeHTTP(wUnsupported, httptest.NewRequest(http.MethodGet, base+"?environment_id=local&account_id="+inactiveID+"&manual=1&fresh=1", nil))
+	if wUnsupported.Code != http.StatusConflict || !strings.Contains(wUnsupported.Body.String(), "isolated_quota_unsupported") {
+		t.Fatalf("expected HTTP 409 isolated_quota_unsupported on non-Linux target, got %d %s", wUnsupported.Code, wUnsupported.Body.String())
 	}
 	if nativeQuotaHits.Load() != 0 || vaultQuotaHits.Load() != 0 {
 		t.Fatalf("expected 0 daemon quota calls for inactive account, got native=%d vault=%d", nativeQuotaHits.Load(), vaultQuotaHits.Load())
@@ -408,5 +414,143 @@ func TestAgySwitchRetriesTransientBusyAndReturnsGuidanceOnTimeout(t *testing.T) 
 	h.ServeHTTP(wBusy, httptest.NewRequest(http.MethodPost, base+"?environment_id=local", strings.NewReader(`{"action":"switch","account_id":"`+imported.ID+`"}`)))
 	if wBusy.Code != http.StatusConflict || !strings.Contains(wBusy.Body.String(), "AGY 运行时当前仍有后台请求未结束") {
 		t.Fatalf("expected HTTP 409 with Chinese guidance on persistent busy, got %d %s", wBusy.Code, wBusy.Body.String())
+	}
+}
+
+func TestAgyDeleteAndManualInactiveQuotaRefresh(t *testing.T) {
+	const base = "/api/v1/agy-accounts"
+	activeCred := []byte(`{"token":{"access_token":"synthetic-active-linux"}}`)
+	inactiveCred := []byte(`{"token":{"access_token":"synthetic-inactive-linux"}}`)
+	activeIdentity, _ := agycredential.Identity(activeCred)
+
+	var nativeQuotaHits atomic.Int32
+	var vaultQuotaHits atomic.Int32
+	var seenVaultAccountID string
+
+	fake := &fakeDaemonService{
+		agyAccount: func(req *pb.AgyAccountRequest) (*pb.AgyAccountResponse, error) {
+			switch req.Action {
+			case pb.AgyAccountAction_AGY_ACCOUNT_ACTION_READ_STATE:
+				raw, _ := json.Marshal(map[string]any{"identity": activeIdentity, "quota_supported": true})
+				return &pb.AgyAccountResponse{Result: &pb.NativeJson{Schema: "astrorder.agy-account-vault-result.v1", Utf8Json: raw}}, nil
+			case pb.AgyAccountAction_AGY_ACCOUNT_ACTION_READ_QUOTA:
+				vaultQuotaHits.Add(1)
+				seenVaultAccountID = req.AccountId
+				if !bytes.Equal(req.Credential, inactiveCred) {
+					return nil, status.Error(codes.FailedPrecondition, "unexpected credential for isolated quota")
+				}
+				raw, _ := json.Marshal(map[string]any{
+					"plan":  "Google AI Ultra",
+					"as_of": "2026-12-21T02:30:00Z",
+					"groups": []map[string]any{
+						{"name": "Gemini Models", "buckets": []map[string]any{{"id": "5h", "window": "5h", "remaining_fraction": 0.92}}},
+					},
+				})
+				return &pb.AgyAccountResponse{Result: &pb.NativeJson{Schema: "astrorder.agy-account-vault-result.v1", Utf8Json: raw}}, nil
+			default:
+				return nil, status.Error(codes.Unimplemented, "unexpected")
+			}
+		},
+		queryNative: func(req *pb.NativeQueryRequest) (*pb.NativeQueryResponse, error) {
+			if _, ok := req.Query.(*pb.NativeQueryRequest_AntigravityQuotaRead); !ok {
+				return nil, status.Error(codes.Unimplemented, "unexpected native query")
+			}
+			nativeQuotaHits.Add(1)
+			raw, _ := json.Marshal(map[string]any{
+				"plan":  "Google AI Pro",
+				"as_of": "2026-12-21T02:31:00Z",
+				"groups": []map[string]any{
+					{"name": "Gemini Models", "buckets": []map[string]any{{"id": "5h", "window": "5h", "remaining_fraction": 0.77}}},
+				},
+			})
+			return &pb.NativeQueryResponse{
+				Target: req.Target,
+				Result: &pb.NativeJson{Schema: "astrorder.runtime.native-query-result.v1", Utf8Json: raw},
+			}, nil
+		},
+	}
+
+	h, st := setupRestoreFixture(t, fake, &recordingResolver{results: map[string]string{"antigravity": "/usr/bin/agy"}})
+	if _, err := st.UpsertAgent(t.Context(), map[string]any{"id": "agy-local", "kind": "antigravity", "name": "AGY", "status": "ready", "connection_id": "local"}); err != nil {
+		t.Fatal(err)
+	}
+
+	importAccount := func(name string, cred []byte) string {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"name": name, "credential": string(cred)})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, base+"/import", bytes.NewReader(body)))
+		if w.Code != http.StatusOK {
+			t.Fatalf("import %s failed: %d %s", name, w.Code, w.Body.String())
+		}
+		var out struct {
+			AccountID string `json:"account_id"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || out.AccountID == "" {
+			t.Fatalf("invalid import response: %s", w.Body.String())
+		}
+		return out.AccountID
+	}
+
+	activeID := importAccount("主力账号", activeCred)
+	inactiveID := importAccount("备用账号", inactiveCred)
+
+	// 1. READ_STATE advertises isolated_quota_supported=true on Linux targets.
+	wState := httptest.NewRecorder()
+	h.ServeHTTP(wState, httptest.NewRequest(http.MethodGet, base+"?environment_id=local", nil))
+	if wState.Code != http.StatusOK || !strings.Contains(wState.Body.String(), `"isolated_quota_supported":true`) {
+		t.Fatalf("expected isolated_quota_supported=true, got %d %s", wState.Code, wState.Body.String())
+	}
+
+	// 2. Non-manual inactive quota request is STILL blocked with 403.
+	wAuto := httptest.NewRecorder()
+	h.ServeHTTP(wAuto, httptest.NewRequest(http.MethodGet, base+"?environment_id=local&account_id="+inactiveID, nil))
+	if wAuto.Code != http.StatusForbidden || vaultQuotaHits.Load() != 0 {
+		t.Fatalf("expected 403 for non-manual inactive read, got %d hits=%d body=%s", wAuto.Code, vaultQuotaHits.Load(), wAuto.Body.String())
+	}
+
+	// 3. Explicit manual=1 inactive quota request executes isolated READ_QUOTA.
+	wManual := httptest.NewRecorder()
+	h.ServeHTTP(wManual, httptest.NewRequest(http.MethodGet, base+"?environment_id=local&account_id="+inactiveID+"&fresh=1&manual=1", nil))
+	if wManual.Code != http.StatusOK || !strings.Contains(wManual.Body.String(), `"Google AI Ultra"`) || vaultQuotaHits.Load() != 1 || seenVaultAccountID != inactiveID {
+		t.Fatalf("expected isolated quota success for manual inactive refresh: code=%d hits=%d id=%q body=%s", wManual.Code, vaultQuotaHits.Load(), seenVaultAccountID, wManual.Body.String())
+	}
+
+	// 4. Active account with manual=1 STILL uses fast QueryNative(AntigravityQuotaRead), never isolated READ_QUOTA.
+	wActive := httptest.NewRecorder()
+	h.ServeHTTP(wActive, httptest.NewRequest(http.MethodGet, base+"?environment_id=local&account_id="+activeID+"&fresh=1&manual=1", nil))
+	if wActive.Code != http.StatusOK || nativeQuotaHits.Load() != 1 || vaultQuotaHits.Load() != 1 {
+		t.Fatalf("expected active manual refresh to use QueryNative: code=%d native=%d vault=%d body=%s", wActive.Code, nativeQuotaHits.Load(), vaultQuotaHits.Load(), wActive.Body.String())
+	}
+
+	// 5. Delete works without environment_id, rejects invalid/current IDs, removes from vault, and invalidates state cache.
+	wBadDel := httptest.NewRecorder()
+	h.ServeHTTP(wBadDel, httptest.NewRequest(http.MethodPost, base, strings.NewReader(`{"action":"delete","account_id":"current"}`)))
+	if wBadDel.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 for deleting current, got %d %s", wBadDel.Code, wBadDel.Body.String())
+	}
+
+	wDel := httptest.NewRecorder()
+	h.ServeHTTP(wDel, httptest.NewRequest(http.MethodPost, base, strings.NewReader(`{"action":"delete","account_id":"`+inactiveID+`"}`)))
+	if wDel.Code != http.StatusOK || !strings.Contains(wDel.Body.String(), `"deleted":true`) {
+		t.Fatalf("expected 200 delete response, got %d %s", wDel.Code, wDel.Body.String())
+	}
+
+	wList := httptest.NewRecorder()
+	h.ServeHTTP(wList, httptest.NewRequest(http.MethodGet, base, nil))
+	if wList.Code != http.StatusOK || strings.Contains(wList.Body.String(), inactiveID) || !strings.Contains(wList.Body.String(), activeID) {
+		t.Fatalf("expected deleted account removed from vault list, got %d %s", wList.Code, wList.Body.String())
+	}
+
+	// Deleting the active saved account succeeds and invalidates cached state so target now shows "current" (unsaved).
+	wDelActive := httptest.NewRecorder()
+	h.ServeHTTP(wDelActive, httptest.NewRequest(http.MethodPost, base, strings.NewReader(`{"action":"delete","account_id":"`+activeID+`"}`)))
+	if wDelActive.Code != http.StatusOK {
+		t.Fatalf("expected 200 deleting active saved account, got %d %s", wDelActive.Code, wDelActive.Body.String())
+	}
+	wAfterDelState := httptest.NewRecorder()
+	h.ServeHTTP(wAfterDelState, httptest.NewRequest(http.MethodGet, base+"?environment_id=local", nil))
+	if wAfterDelState.Code != http.StatusOK || !strings.Contains(wAfterDelState.Body.String(), `"current_account_id":"current"`) {
+		t.Fatalf("expected active login to show as unsaved current after vault deletion, got %d %s", wAfterDelState.Code, wAfterDelState.Body.String())
 	}
 }

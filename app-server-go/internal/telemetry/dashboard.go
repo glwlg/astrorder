@@ -45,6 +45,7 @@ type DashboardResponse struct {
 	Heap             HeapMetrics          `json:"heap"`
 	DOM              DOMMetrics           `json:"dom"`
 	SessionSwitches  SessionSwitchMetrics `json:"session_switches"`
+	NativeUI         *NativeUIMetrics     `json:"native_ui,omitempty"`
 	API              APIMetrics           `json:"api"`
 	Trend            []TrendPoint         `json:"trend"`
 	ServerRuntime    map[string]any       `json:"server_runtime"`
@@ -111,6 +112,50 @@ type SessionSwitchMetrics struct {
 	P50Ms float64 `json:"p50_ms"`
 	P95Ms float64 `json:"p95_ms"`
 	MaxMs float64 `json:"max_ms"`
+}
+
+// NativeWindowStat summarizes frame/render/memory metrics for one native desktop window.
+type NativeWindowStat struct {
+	Window          string  `json:"window"`
+	Samples         int     `json:"samples"`
+	RepaintedFrames int     `json:"repainted_frames"`
+	PartialFrames   int     `json:"partial_frames"`
+	Jank16msCount   int     `json:"jank_16ms_count"`
+	Severe50msCount int     `json:"severe_50ms_count"`
+	JankRatePct     float64 `json:"jank_rate_pct"`
+	FrameP50Ms      float64 `json:"frame_p50_ms"`
+	FrameP95Ms      float64 `json:"frame_p95_ms"`
+	FrameMaxMs      float64 `json:"frame_max_ms"`
+	RenderCount     int     `json:"render_count"`
+	RenderP95Ms     float64 `json:"render_p95_ms"`
+	RenderMaxMs     float64 `json:"render_max_ms"`
+	StreamFlushes   int     `json:"stream_flushes"`
+	WorkingSetP95MB float64 `json:"working_set_p95_mb"`
+	WorkingSetMaxMB float64 `json:"working_set_max_mb"`
+}
+
+// NativeUIMetrics summarizes GPU frame, render, and OS memory metrics across native desktop windows.
+type NativeUIMetrics struct {
+	SampleCount     int                `json:"sample_count"`
+	RepaintedFrames int                `json:"repainted_frames"`
+	PartialFrames   int                `json:"partial_frames"`
+	Jank16msCount   int                `json:"jank_16ms_count"`
+	Severe50msCount int                `json:"severe_50ms_count"`
+	JankRatePct     float64            `json:"jank_rate_pct"`
+	FrameP50Ms      float64            `json:"frame_p50_ms"`
+	FrameP95Ms      float64            `json:"frame_p95_ms"`
+	FrameMaxMs      float64            `json:"frame_max_ms"`
+	RenderCount     int                `json:"render_count"`
+	RenderP95Ms     float64            `json:"render_p95_ms"`
+	RenderMaxMs     float64            `json:"render_max_ms"`
+	StreamFlushes   int                `json:"stream_flushes"`
+	WorkingSetP95MB float64            `json:"working_set_p95_mb"`
+	WorkingSetMaxMB float64            `json:"working_set_max_mb"`
+	PrivateP95MB    float64            `json:"private_p95_mb"`
+	PrivateMaxMB    float64            `json:"private_max_mb"`
+	GoHeapP95MB     float64            `json:"go_heap_p95_mb"`
+	GoHeapMaxMB     float64            `json:"go_heap_max_mb"`
+	Windows         []NativeWindowStat `json:"windows,omitempty"`
 }
 
 // APIMetrics summarizes API frequency, latency, and error counts across sources.
@@ -232,6 +277,25 @@ type clientPerfRecord struct {
 			Route    string  `json:"route"`
 		} `json:"recent"`
 	} `json:"session_switches"`
+	NativeUI *struct {
+		Window          string  `json:"window"`
+		RepaintedFrames int     `json:"repainted_frames"`
+		PartialFrames   int     `json:"partial_frames"`
+		Jank16msCount   int     `json:"jank_16ms_count"`
+		Severe50msCount int     `json:"severe_50ms_count"`
+		FrameP50Ms      float64 `json:"frame_p50_ms"`
+		FrameP95Ms      float64 `json:"frame_p95_ms"`
+		FrameMaxMs      float64 `json:"frame_max_ms"`
+		RenderCount     int     `json:"render_count"`
+		RenderP95Ms     float64 `json:"render_p95_ms"`
+		RenderMaxMs     float64 `json:"render_max_ms"`
+		StreamFlushes   int     `json:"stream_flushes"`
+		GoHeapAllocMB   float64 `json:"go_heap_alloc_mb"`
+		GoHeapInuseMB   float64 `json:"go_heap_inuse_mb"`
+		WorkingSetMB    float64 `json:"working_set_mb"`
+		PrivateMB       float64 `json:"private_mb"`
+		Goroutines      int     `json:"goroutines"`
+	} `json:"native_ui"`
 }
 
 // Structured JSON log line emitted by httpapi.accessLog via slog.NewJSONHandler.
@@ -273,6 +337,24 @@ type heavyScriptAcc struct {
 	count   int
 	totalMs float64
 	maxMs   float64
+}
+
+type nativeWindowAcc struct {
+	window          string
+	samples         int
+	repaintedFrames int
+	partialFrames   int
+	jank16msCount   int
+	severe50msCount int
+	frameP50Samples []float64
+	frameP95Samples []float64
+	frameMaxMs      float64
+	renderCount     int
+	renderP95s      []float64
+	renderMaxMs     float64
+	streamFlushes   int
+	wsSamples       []float64
+	wsMaxMB         float64
 }
 
 func (h *Handler) handleDashboard(w http.ResponseWriter, r *http.Request) {
@@ -390,6 +472,29 @@ func (h *Handler) buildDashboard(hours int) DashboardResponse {
 	clientBucketReqs := make([]int, bucketCount)
 	clientBucket5xx := make([]int, bucketCount)
 	heavyScripts := make(map[string]*heavyScriptAcc)
+
+	// Native desktop window accumulators
+	var (
+		nativeSampleCount     int
+		nativeRepaintedFrames int
+		nativePartialFrames   int
+		nativeJank16msCount   int
+		nativeSevere50msCount int
+		nativeFrameP50s       []float64
+		nativeFrameP95s       []float64
+		nativeFrameMaxMs      float64
+		nativeRenderCount     int
+		nativeRenderP95s      []float64
+		nativeRenderMaxMs     float64
+		nativeStreamFlushes   int
+		nativeWSSamples       []float64
+		nativeWSMaxMB         float64
+		nativePrivSamples     []float64
+		nativePrivMaxMB       float64
+		nativeGoHeapSamples   []float64
+		nativeGoHeapMaxMB     float64
+	)
+	nativeWindows := make(map[string]*nativeWindowAcc)
 
 	processClientPerfLine := func(line []byte) {
 		var rec clientPerfRecord
@@ -539,6 +644,115 @@ func (h *Handler) buildDashboard(hours int) DashboardResponse {
 				}
 				if rec.SessionSwitches.P95Ms > 0 && rec.SessionSwitches.P95Ms <= 60000 && rec.SessionSwitches.P95Ms != rec.SessionSwitches.P50Ms {
 					switchSamples = append(switchSamples, rec.SessionSwitches.P95Ms)
+				}
+			}
+		}
+
+		if rec.NativeUI != nil {
+			n := rec.NativeUI
+			nativeSampleCount++
+			if n.RepaintedFrames > 0 {
+				nativeRepaintedFrames += n.RepaintedFrames
+			}
+			if n.PartialFrames > 0 {
+				nativePartialFrames += n.PartialFrames
+			}
+			if n.Jank16msCount > 0 {
+				nativeJank16msCount += n.Jank16msCount
+			}
+			if n.Severe50msCount > 0 {
+				nativeSevere50msCount += n.Severe50msCount
+			}
+			if n.FrameP50Ms > 0 {
+				nativeFrameP50s = append(nativeFrameP50s, n.FrameP50Ms)
+			}
+			if n.FrameP95Ms > 0 {
+				nativeFrameP95s = append(nativeFrameP95s, n.FrameP95Ms)
+			}
+			if n.FrameMaxMs > nativeFrameMaxMs {
+				nativeFrameMaxMs = n.FrameMaxMs
+			}
+			if n.RenderCount > 0 {
+				nativeRenderCount += n.RenderCount
+			}
+			if n.RenderP95Ms > 0 {
+				nativeRenderP95s = append(nativeRenderP95s, n.RenderP95Ms)
+			}
+			if n.RenderMaxMs > nativeRenderMaxMs {
+				nativeRenderMaxMs = n.RenderMaxMs
+			}
+			if n.StreamFlushes > 0 {
+				nativeStreamFlushes += n.StreamFlushes
+			}
+			if n.WorkingSetMB > 0 {
+				nativeWSSamples = append(nativeWSSamples, n.WorkingSetMB)
+				if n.WorkingSetMB > nativeWSMaxMB {
+					nativeWSMaxMB = n.WorkingSetMB
+				}
+			}
+			if n.PrivateMB > 0 {
+				nativePrivSamples = append(nativePrivSamples, n.PrivateMB)
+				if n.PrivateMB > nativePrivMaxMB {
+					nativePrivMaxMB = n.PrivateMB
+				}
+			}
+			if n.GoHeapAllocMB > 0 {
+				nativeGoHeapSamples = append(nativeGoHeapSamples, n.GoHeapAllocMB)
+				if n.GoHeapAllocMB > nativeGoHeapMaxMB {
+					nativeGoHeapMaxMB = n.GoHeapAllocMB
+				}
+			}
+
+			winKey := strings.TrimSpace(n.Window)
+			if winKey == "" {
+				winKey = strings.TrimSpace(rec.Route)
+			}
+			if winKey == "" {
+				winKey = "native-window"
+			}
+			acc := nativeWindows[winKey]
+			if acc == nil {
+				acc = &nativeWindowAcc{window: winKey}
+				nativeWindows[winKey] = acc
+			}
+			acc.samples++
+			if n.RepaintedFrames > 0 {
+				acc.repaintedFrames += n.RepaintedFrames
+			}
+			if n.PartialFrames > 0 {
+				acc.partialFrames += n.PartialFrames
+			}
+			if n.Jank16msCount > 0 {
+				acc.jank16msCount += n.Jank16msCount
+			}
+			if n.Severe50msCount > 0 {
+				acc.severe50msCount += n.Severe50msCount
+			}
+			if n.FrameP50Ms > 0 {
+				acc.frameP50Samples = append(acc.frameP50Samples, n.FrameP50Ms)
+			}
+			if n.FrameP95Ms > 0 {
+				acc.frameP95Samples = append(acc.frameP95Samples, n.FrameP95Ms)
+			}
+			if n.FrameMaxMs > acc.frameMaxMs {
+				acc.frameMaxMs = n.FrameMaxMs
+			}
+			if n.RenderCount > 0 {
+				acc.renderCount += n.RenderCount
+			}
+			if n.RenderP95Ms > 0 {
+				acc.renderP95s = append(acc.renderP95s, n.RenderP95Ms)
+			}
+			if n.RenderMaxMs > acc.renderMaxMs {
+				acc.renderMaxMs = n.RenderMaxMs
+			}
+			if n.StreamFlushes > 0 {
+				acc.streamFlushes += n.StreamFlushes
+			}
+			if n.WorkingSetMB > 0 {
+				acc.wsSamples = append(acc.wsSamples, n.WorkingSetMB)
+				if n.WorkingSetMB > acc.wsMaxMB {
+					acc.wsMaxMB = n.WorkingSetMB
 				}
 			}
 		}
@@ -870,7 +1084,68 @@ func (h *Handler) buildDashboard(hours int) DashboardResponse {
 		TopBy5xx:        topBy5xx,
 	}
 
-	health := evaluateHealth(hours, activeSeconds, loafMetrics, inpMetrics, heapMetrics, domMetrics, switchMetrics, apiMetrics)
+	var nativeUIMetrics *NativeUIMetrics
+	if nativeSampleCount > 0 {
+		jankRate := 0.0
+		if nativeRepaintedFrames > 0 {
+			jankRate = round1(float64(nativeJank16msCount) * 100.0 / float64(nativeRepaintedFrames))
+		}
+		winStats := make([]NativeWindowStat, 0, len(nativeWindows))
+		for _, acc := range nativeWindows {
+			winJankRate := 0.0
+			if acc.repaintedFrames > 0 {
+				winJankRate = round1(float64(acc.jank16msCount) * 100.0 / float64(acc.repaintedFrames))
+			}
+			winStats = append(winStats, NativeWindowStat{
+				Window:          acc.window,
+				Samples:         acc.samples,
+				RepaintedFrames: acc.repaintedFrames,
+				PartialFrames:   acc.partialFrames,
+				Jank16msCount:   acc.jank16msCount,
+				Severe50msCount: acc.severe50msCount,
+				JankRatePct:     winJankRate,
+				FrameP50Ms:      percentileFloat(acc.frameP50Samples, 50),
+				FrameP95Ms:      percentileFloat(acc.frameP95Samples, 95),
+				FrameMaxMs:      round1(acc.frameMaxMs),
+				RenderCount:     acc.renderCount,
+				RenderP95Ms:     percentileFloat(acc.renderP95s, 95),
+				RenderMaxMs:     round1(acc.renderMaxMs),
+				StreamFlushes:   acc.streamFlushes,
+				WorkingSetP95MB: percentileFloat(acc.wsSamples, 95),
+				WorkingSetMaxMB: round1(acc.wsMaxMB),
+			})
+		}
+		sort.Slice(winStats, func(i, j int) bool {
+			if winStats[i].RepaintedFrames != winStats[j].RepaintedFrames {
+				return winStats[i].RepaintedFrames > winStats[j].RepaintedFrames
+			}
+			return winStats[i].Window < winStats[j].Window
+		})
+		nativeUIMetrics = &NativeUIMetrics{
+			SampleCount:     nativeSampleCount,
+			RepaintedFrames: nativeRepaintedFrames,
+			PartialFrames:   nativePartialFrames,
+			Jank16msCount:   nativeJank16msCount,
+			Severe50msCount: nativeSevere50msCount,
+			JankRatePct:     jankRate,
+			FrameP50Ms:      percentileFloat(nativeFrameP50s, 50),
+			FrameP95Ms:      percentileFloat(nativeFrameP95s, 95),
+			FrameMaxMs:      round1(nativeFrameMaxMs),
+			RenderCount:     nativeRenderCount,
+			RenderP95Ms:     percentileFloat(nativeRenderP95s, 95),
+			RenderMaxMs:     round1(nativeRenderMaxMs),
+			StreamFlushes:   nativeStreamFlushes,
+			WorkingSetP95MB: percentileFloat(nativeWSSamples, 95),
+			WorkingSetMaxMB: round1(nativeWSMaxMB),
+			PrivateP95MB:    percentileFloat(nativePrivSamples, 95),
+			PrivateMaxMB:    round1(nativePrivMaxMB),
+			GoHeapP95MB:     percentileFloat(nativeGoHeapSamples, 95),
+			GoHeapMaxMB:     round1(nativeGoHeapMaxMB),
+			Windows:         winStats,
+		}
+	}
+
+	health := evaluateHealth(hours, activeSeconds, loafMetrics, inpMetrics, heapMetrics, domMetrics, switchMetrics, apiMetrics, nativeUIMetrics)
 	serverRuntime := captureServerRuntime()
 
 	resp := DashboardResponse{
@@ -887,6 +1162,7 @@ func (h *Handler) buildDashboard(hours int) DashboardResponse {
 		Heap:            heapMetrics,
 		DOM:             domMetrics,
 		SessionSwitches: switchMetrics,
+		NativeUI:        nativeUIMetrics,
 		API:             apiMetrics,
 		Trend:           trend,
 		ServerRuntime:   serverRuntime,
@@ -905,6 +1181,7 @@ func evaluateHealth(
 	dom DOMMetrics,
 	switches SessionSwitchMetrics,
 	api APIMetrics,
+	nativeUI *NativeUIMetrics,
 ) HealthSummary {
 	reasons := make([]HealthReason, 0)
 	add := func(code, severity, metric, value, threshold, msg string) {
@@ -1028,6 +1305,34 @@ func evaluateHealth(
 		}
 	}
 
+	// 8. Native desktop window frame & OS memory health
+	if nativeUI != nil && nativeUI.SampleCount > 0 {
+		switch {
+		case nativeUI.FrameP95Ms >= 33.4 || (nativeUI.RepaintedFrames >= 30 && nativeUI.JankRatePct >= 25) || nativeUI.Severe50msCount >= 10:
+			add("native_jank_severe", "degraded", "native_ui.frame_p95_ms",
+				fmt.Sprintf("P95 %.1fms · 掉帧 %.1f%% · ≥50ms %d 次", nativeUI.FrameP95Ms, nativeUI.JankRatePct, nativeUI.Severe50msCount),
+				"P95 >= 33.4ms 或 掉帧率 >= 25% 或 ≥50ms >= 10 次",
+				fmt.Sprintf("原生桌面窗口渲染卡顿严重（帧提交 P95 %.1fms，掉帧率 %.1f%%）", nativeUI.FrameP95Ms, nativeUI.JankRatePct))
+		case nativeUI.FrameP95Ms >= 16.7 || (nativeUI.RepaintedFrames >= 30 && nativeUI.JankRatePct >= 10) || nativeUI.Severe50msCount >= 3:
+			add("native_jank_elevated", "warning", "native_ui.frame_p95_ms",
+				fmt.Sprintf("P95 %.1fms · 掉帧 %.1f%% · ≥50ms %d 次", nativeUI.FrameP95Ms, nativeUI.JankRatePct, nativeUI.Severe50msCount),
+				"P95 >= 16.7ms 或 掉帧率 >= 10% 或 ≥50ms >= 3 次",
+				fmt.Sprintf("原生桌面窗口出现掉帧（帧提交 P95 %.1fms，掉帧率 %.1f%%）", nativeUI.FrameP95Ms, nativeUI.JankRatePct))
+		}
+		switch {
+		case nativeUI.WorkingSetMaxMB >= 1024 || nativeUI.WorkingSetP95MB >= 768:
+			add("native_mem_severe", "degraded", "native_ui.working_set_p95_mb",
+				fmt.Sprintf("P95 %.1fMB · 峰值 %.1fMB", nativeUI.WorkingSetP95MB, nativeUI.WorkingSetMaxMB),
+				"峰值 >= 1024MB 或 P95 >= 768MB",
+				fmt.Sprintf("原生桌面进程内存占用过高（WorkingSet P95 %.1fMB，峰值 %.1fMB）", nativeUI.WorkingSetP95MB, nativeUI.WorkingSetMaxMB))
+		case nativeUI.WorkingSetMaxMB >= 512 || nativeUI.WorkingSetP95MB >= 384:
+			add("native_mem_elevated", "warning", "native_ui.working_set_p95_mb",
+				fmt.Sprintf("P95 %.1fMB · 峰值 %.1fMB", nativeUI.WorkingSetP95MB, nativeUI.WorkingSetMaxMB),
+				"峰值 >= 512MB 或 P95 >= 384MB",
+				fmt.Sprintf("原生桌面进程内存偏高（WorkingSet P95 %.1fMB，峰值 %.1fMB）", nativeUI.WorkingSetP95MB, nativeUI.WorkingSetMaxMB))
+		}
+	}
+
 	sort.SliceStable(reasons, func(i, j int) bool {
 		if reasons[i].Severity != reasons[j].Severity {
 			return reasons[i].Severity == "degraded"
@@ -1051,12 +1356,26 @@ func evaluateHealth(
 	}
 }
 
-// isLongRunningToolRPC identifies agent-to-agent capability RPC endpoints and
+// isLongRunningToolRPC identifies agent-to-agent capability RPC endpoints,
 // external I/O plugin tool executions (e.g. browser automation, CI wait,
-// remote DB SQL queries, Colab remote probes) that legitimately wait on
-// external networks/engines and should not trip interactive UI latency alerts.
+// remote DB SQL queries, Colab remote probes), and bandwidth-bound binary/media
+// transfer routes (e.g. companion installer downloads, attachment/audio streaming)
+// that legitimately take several seconds over WAN and should not trip
+// interactive JSON API latency alerts.
 func isLongRunningToolRPC(route string) bool {
-	return route == "POST /agent/invoke" || route == "POST /plugins/:id/query" || route == "POST /ext/colab-compute/refresh"
+	switch route {
+	case "POST /agent/invoke",
+		"POST /plugins/:id/query",
+		"POST /ext/colab-compute/refresh",
+		"GET /audio/companion/download",
+		"GET /attachments/:id",
+		"GET /files/raw",
+		"GET /files/download",
+		"GET /meetings/:id/audio",
+		"POST /meetings/import":
+		return true
+	}
+	return strings.HasPrefix(route, "GET /") && (strings.HasSuffix(route, "/download") || strings.HasSuffix(route, "/audio"))
 }
 
 func formatMarkdownSnapshot(d *DashboardResponse, topScripts []heavyScriptAcc) string {
@@ -1104,6 +1423,22 @@ func formatMarkdownSnapshot(d *DashboardResponse, topScripts []heavyScriptAcc) s
 		d.SessionSwitches.P95Ms, d.SessionSwitches.P50Ms, d.SessionSwitches.MaxMs, d.SessionSwitches.Count)
 	fmt.Fprintf(&b, "| 后端 API & 5xx | %d 次 5xx | 总请求 %d · 4xx/5xx 异常 %d |\n",
 		d.API.Total5xx, d.API.TotalRequests, d.API.TotalErrors)
+	if d.NativeUI != nil && d.NativeUI.SampleCount > 0 {
+		fmt.Fprintf(&b, "| 原生窗口帧耗时 | P95 %.1f ms | P50 %.1fms · 峰值 %.1fms · 掉帧(≥16.7ms) %.1f%% (%d/%d) |\n",
+			d.NativeUI.FrameP95Ms, d.NativeUI.FrameP50Ms, d.NativeUI.FrameMaxMs, d.NativeUI.JankRatePct, d.NativeUI.Jank16msCount, d.NativeUI.RepaintedFrames)
+		fmt.Fprintf(&b, "| 原生桌面内存 | P95 %.1f MB | 峰值 %.1fMB · GoHeap P95 %.1fMB · 排版 P95 %.1fms |\n",
+			d.NativeUI.WorkingSetP95MB, d.NativeUI.WorkingSetMaxMB, d.NativeUI.GoHeapP95MB, d.NativeUI.RenderP95Ms)
+	}
+
+	if d.NativeUI != nil && len(d.NativeUI.Windows) > 0 {
+		b.WriteString("\n### 原生桌面窗口明细\n")
+		b.WriteString("| 窗口 | 重绘帧数 | 帧提交 P50 / P95 / Max (ms) | 掉帧率 | 排版 P95 (ms) | 进程内存 P95 (MB) |\n")
+		b.WriteString("| --- | ---: | ---: | ---: | ---: | ---: |\n")
+		for _, w := range d.NativeUI.Windows {
+			fmt.Fprintf(&b, "| `%s` | %d | %.1f / %.1f / %.1f | %.1f%% | %.1f | %.1f |\n",
+				w.Window, w.RepaintedFrames, w.FrameP50Ms, w.FrameP95Ms, w.FrameMaxMs, w.JankRatePct, w.RenderP95Ms, w.WorkingSetP95MB)
+		}
+	}
 
 	if len(d.API.TopByFrequency) > 0 {
 		b.WriteString("\n### 高频 API（Top 5）\n")

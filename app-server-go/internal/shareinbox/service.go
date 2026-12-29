@@ -23,8 +23,8 @@ import (
 
 const (
 	maxStoredItems    = 50
-	maxMultipartBytes = 64 << 20 // 64 MiB per share ingest
-	maxSingleFileSize = 40 << 20 // 40 MiB per shared file
+	maxMultipartBytes = 256 << 20 // 256 MiB per share ingest
+	maxSingleFileSize = 200 << 20 // 200 MiB per shared file
 	maxTextFieldBytes = 512 * 1024
 	shareNoticeTTL    = 60 * time.Second
 )

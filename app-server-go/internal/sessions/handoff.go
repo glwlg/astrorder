@@ -821,7 +821,11 @@ func (h *Handler) handoffMessages(ctx context.Context, agent map[string]any, kin
 }
 
 func (h *Handler) waitHandoffSummary(ctx context.Context, agent map[string]any, ref *pb.SessionRef, baseline map[string]bool, receipt *pb.CommandReceipt, commandID string) (string, string, error) {
-	if err := h.awaitHandoffCompletion(ctx, ref, receipt, commandID); err != nil {
+	return h.waitHandoffSummaryWithApproval(ctx, agent, ref, baseline, receipt, commandID, nil)
+}
+
+func (h *Handler) waitHandoffSummaryWithApproval(ctx context.Context, agent map[string]any, ref *pb.SessionRef, baseline map[string]bool, receipt *pb.CommandReceipt, commandID string, onApproval func(approvalID string)) (string, string, error) {
+	if err := h.awaitHandoffCompletionWithApproval(ctx, ref, receipt, commandID, onApproval); err != nil {
 		return "", "", err
 	}
 	kind := stringValue(agent, "kind")

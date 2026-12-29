@@ -589,6 +589,24 @@ PRIMARY KEY (scope)
 	updated_at TEXT NOT NULL,
 	PRIMARY KEY (item_type, item_id)
 )`},
+	{Name: "browser_redaction_events", Create: `CREATE TABLE browser_redaction_events (
+	id VARCHAR(64) NOT NULL,
+	created_at DATETIME NOT NULL,
+	created_at_ms BIGINT NOT NULL,
+	agent_id VARCHAR(256) NOT NULL DEFAULT '',
+	agent_name VARCHAR(256) NOT NULL DEFAULT '',
+	session_key VARCHAR(512) NOT NULL DEFAULT '',
+	channel VARCHAR(64) NOT NULL DEFAULT '',
+	kind VARCHAR(32) NOT NULL DEFAULT '',
+	url TEXT NOT NULL DEFAULT '',
+	domain VARCHAR(255) NOT NULL DEFAULT '',
+	title TEXT NOT NULL DEFAULT '',
+	hit_count INTEGER NOT NULL DEFAULT 0,
+	unique_values INTEGER NOT NULL DEFAULT 0,
+	categories_json JSON NOT NULL DEFAULT '{}',
+	items_json JSON NOT NULL DEFAULT '[]',
+	PRIMARY KEY (id)
+)`},
 }
 
 var virtualTables = []virtualTableDefinition{
@@ -610,6 +628,8 @@ var indices = []string{
 	"CREATE INDEX IF NOT EXISTS ix_agent_invocation_usage_created_at ON agent_invocation_usage (created_at_ms)",
 	"CREATE INDEX IF NOT EXISTS ix_backup_jobs_next_run_at ON backup_jobs (next_run_at)",
 	"CREATE INDEX IF NOT EXISTS ix_backup_versions_job_id ON backup_versions (job_id, version_number)",
+	"CREATE INDEX IF NOT EXISTS ix_browser_redaction_events_created ON browser_redaction_events (created_at_ms)",
+	"CREATE INDEX IF NOT EXISTS ix_browser_redaction_events_domain ON browser_redaction_events (domain, created_at_ms)",
 	"CREATE INDEX IF NOT EXISTS ix_commands_action_scope ON commands (action, agent_id, session_id, created_at)",
 	"CREATE INDEX IF NOT EXISTS ix_commands_agent_id ON commands (agent_id)",
 	"CREATE INDEX IF NOT EXISTS ix_commands_scope_row ON commands (agent_id, session_id, row_id)",

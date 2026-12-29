@@ -65,6 +65,15 @@ func (h *Handler) handleSyncSession(w http.ResponseWriter, r *http.Request, sess
 	}
 	if matched == nil {
 		if stringValue(row, "control_state") == "owned" {
+			// An intentionally idle-slept session has its worker closed while
+			// preserving control_state="owned" until explicit wake; treat that
+			// steady idle state as a valid no-op sync instead of a 503 failure.
+			if stringValue(row, "status") == "idle" {
+				if pref, prefErr := h.store.GetPreference(ctx, sleepPreferenceKey(agentID, sessionID)); prefErr == nil && pref.Exists {
+					writeJSON(w, http.StatusOK, row)
+					return
+				}
+			}
 			writeJSONError(w, http.StatusServiceUnavailable, "Daemon does not confirm live ownership for this session; state was not changed")
 			return
 		}

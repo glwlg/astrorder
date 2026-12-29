@@ -88,6 +88,17 @@ func validateAttachments(values []any) error {
 		"text/x-yaml":                                                                 true,
 		"text/xml":                                                                    true,
 		"text/yaml":                                                                   true,
+		"video/3gpp":                                                                  true,
+		"video/mp2t":                                                                  true,
+		"video/mp4":                                                                   true,
+		"video/mpeg":                                                                  true,
+		"video/ogg":                                                                   true,
+		"video/quicktime":                                                             true,
+		"video/webm":                                                                  true,
+		"video/x-flv":                                                                 true,
+		"video/x-m4v":                                                                 true,
+		"video/x-matroska":                                                            true,
+		"video/x-msvideo":                                                             true,
 	}
 	total := 0
 	for _, value := range values {

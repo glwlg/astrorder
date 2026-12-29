@@ -12,6 +12,9 @@ var capturedApprovalRequest *pb.RespondApprovalRequest
 
 func (m *mockDaemonServer) RespondApproval(ctx context.Context, r *pb.RespondApprovalRequest) (*pb.CommandReceipt, error) {
 	capturedApprovalRequest = r
+	if m.respondApprovalCb != nil {
+		return m.respondApprovalCb(r)
+	}
 	return &pb.CommandReceipt{OperationState: pb.OperationState_OPERATION_STATE_COMPLETED, Accepted: true, Session: r.Session, Outcome: &pb.CommandReceipt_Completed{Completed: &pb.CommandResult{Accepted: true}}}, nil
 }
 func TestPermissionApprovalDispatchesExactRequestedGrantsOnce(t *testing.T) {

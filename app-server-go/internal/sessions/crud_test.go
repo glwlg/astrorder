@@ -25,24 +25,33 @@ type mockDaemonServer struct {
 	sessiondv1.UnimplementedSessionControlServer
 	sessiondv1.UnimplementedRuntimeQueryServer
 	sessiondv1.UnimplementedEventStreamServer
-	eventsCb         func(*sessiondv1.SubscribeRequest, grpc.ServerStreamingServer[sessiondv1.EventStreamFrame]) error
-	backgroundCb     func(*sessiondv1.ListBackgroundProcessesRequest) (*sessiondv1.ListBackgroundProcessesResponse, error)
-	createCb         func(*sessiondv1.CreateSessionRequest) (*sessiondv1.CommandReceipt, error)
-	renameCb         func(*sessiondv1.RenameSessionRequest) (*sessiondv1.CommandReceipt, error)
-	deleteCb         func(*sessiondv1.DeleteSessionRequest) (*sessiondv1.CommandReceipt, error)
-	readModelCb      func(*sessiondv1.ReadModelRequest) (*sessiondv1.ModelState, error)
-	listCommandsCb   func(*sessiondv1.ListCommandsRequest) (*sessiondv1.ListCommandsResponse, error)
-	setModelCb       func(*sessiondv1.SetModelRequest) (*sessiondv1.CommandReceipt, error)
-	setReasoningCb   func(*sessiondv1.SetReasoningRequest) (*sessiondv1.CommandReceipt, error)
-	attachCb         func(*sessiondv1.AttachSessionRequest) (*sessiondv1.SessionReceipt, error)
-	getHistoryPageCb func(*sessiondv1.HistoryPageRequest) (*sessiondv1.HistoryPageResponse, error)
-	sendCb           func(*sessiondv1.SendRequest) (*sessiondv1.CommandReceipt, error)
-	statusCb         func() (*sessiondv1.GetStatusResponse, error)
-	protocolMinor    uint32
-	closeCb          func(*sessiondv1.CloseSessionRequest) (*sessiondv1.CommandReceipt, error)
-	moveWorkspaceCb  func(*sessiondv1.MoveSessionWorkspaceRequest) (*sessiondv1.CommandReceipt, error)
-	interruptCb      func(*sessiondv1.InterruptRequest) (*sessiondv1.CommandReceipt, error)
-	queryCb          func(*sessiondv1.NativeQueryRequest) (*sessiondv1.NativeQueryResponse, error)
+	eventsCb          func(*sessiondv1.SubscribeRequest, grpc.ServerStreamingServer[sessiondv1.EventStreamFrame]) error
+	backgroundCb      func(*sessiondv1.ListBackgroundProcessesRequest) (*sessiondv1.ListBackgroundProcessesResponse, error)
+	createCb          func(*sessiondv1.CreateSessionRequest) (*sessiondv1.CommandReceipt, error)
+	renameCb          func(*sessiondv1.RenameSessionRequest) (*sessiondv1.CommandReceipt, error)
+	deleteCb          func(*sessiondv1.DeleteSessionRequest) (*sessiondv1.CommandReceipt, error)
+	readModelCb       func(*sessiondv1.ReadModelRequest) (*sessiondv1.ModelState, error)
+	listCommandsCb    func(*sessiondv1.ListCommandsRequest) (*sessiondv1.ListCommandsResponse, error)
+	setModelCb        func(*sessiondv1.SetModelRequest) (*sessiondv1.CommandReceipt, error)
+	setReasoningCb    func(*sessiondv1.SetReasoningRequest) (*sessiondv1.CommandReceipt, error)
+	attachCb          func(*sessiondv1.AttachSessionRequest) (*sessiondv1.SessionReceipt, error)
+	getHistoryPageCb  func(*sessiondv1.HistoryPageRequest) (*sessiondv1.HistoryPageResponse, error)
+	sendCb            func(*sessiondv1.SendRequest) (*sessiondv1.CommandReceipt, error)
+	statusCb          func() (*sessiondv1.GetStatusResponse, error)
+	protocolMinor     uint32
+	closeCb           func(*sessiondv1.CloseSessionRequest) (*sessiondv1.CommandReceipt, error)
+	moveWorkspaceCb   func(*sessiondv1.MoveSessionWorkspaceRequest) (*sessiondv1.CommandReceipt, error)
+	interruptCb       func(*sessiondv1.InterruptRequest) (*sessiondv1.CommandReceipt, error)
+	queryCb           func(*sessiondv1.NativeQueryRequest) (*sessiondv1.NativeQueryResponse, error)
+	setApprovalCb     func(*sessiondv1.SetApprovalModeRequest) (*sessiondv1.CommandReceipt, error)
+	respondApprovalCb func(*sessiondv1.RespondApprovalRequest) (*sessiondv1.CommandReceipt, error)
+}
+
+func (m *mockDaemonServer) SetApprovalMode(_ context.Context, r *sessiondv1.SetApprovalModeRequest) (*sessiondv1.CommandReceipt, error) {
+	if m.setApprovalCb != nil {
+		return m.setApprovalCb(r)
+	}
+	return &sessiondv1.CommandReceipt{OperationId: r.GetMeta().GetOperationId(), Accepted: true}, nil
 }
 
 func (m *mockDaemonServer) QueryNative(_ context.Context, r *sessiondv1.NativeQueryRequest) (*sessiondv1.NativeQueryResponse, error) {

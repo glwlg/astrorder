@@ -170,9 +170,10 @@ func (c *existsPathCache) invalidateConnection(connectionID string) {
 }
 
 type Handler struct {
-	options     Options
-	worktrees   worktreeLookupCache
-	existsCache existsPathCache
+	options         Options
+	worktrees       worktreeLookupCache
+	existsCache     existsPathCache
+	resolveOverride func(context.Context, string, string, string) (targetfs.Resolved, error)
 }
 
 func NewHandler(options Options) http.Handler {
@@ -193,7 +194,7 @@ func (h *Handler) ServeHTTP(response http.ResponseWriter, request *http.Request)
 		writeError(response, failure.Status, failure.Detail)
 		return
 	}
-	if h.options.Resolver == nil {
+	if h.options.Resolver == nil && h.resolveOverride == nil {
 		writeError(response, http.StatusServiceUnavailable, "Target filesystem is not configured")
 		return
 	}
@@ -237,6 +238,9 @@ func match(method, path string) (Registration, bool) {
 }
 
 func (h *Handler) resolve(ctx context.Context, workspace, sessionID, connectionID string) (targetfs.Resolved, error) {
+	if h.resolveOverride != nil {
+		return h.resolveOverride(ctx, workspace, sessionID, connectionID)
+	}
 	return h.options.Resolver.Resolve(ctx, targetfs.ResolveRequest{
 		Workspace: targetfs.CleanPath(workspace), SessionID: strings.TrimSpace(sessionID), ConnectionID: strings.TrimSpace(connectionID),
 	})
@@ -1039,9 +1043,10 @@ func (h *Handler) raw(response http.ResponseWriter, request *http.Request) error
 
 func (h *Handler) open(response http.ResponseWriter, request *http.Request) error {
 	var payload struct {
-		Path      string `json:"path"`
-		Action    string `json:"action"`
-		SessionID string `json:"session_id,omitempty"`
+		Path         string `json:"path"`
+		Action       string `json:"action"`
+		SessionID    string `json:"session_id,omitempty"`
+		ConnectionID string `json:"connection_id,omitempty"`
 	}
 	if err := decodeJSON(response, request, &payload); err != nil {
 		return err
@@ -1049,36 +1054,6 @@ func (h *Handler) open(response http.ResponseWriter, request *http.Request) erro
 	reqPath := targetfs.CleanPath(payload.Path)
 	if reqPath == "" {
 		return &targetfs.Error{Status: 400, Code: "path_required", Detail: "Path is required"}
-	}
-	resolved, err := h.resolve(request.Context(), fileParent(reqPath), payload.SessionID, targetfs.LocalConnectionID)
-	if err != nil && isWorkspaceOutOfScopeError(err) {
-		if wtResolved, ok := h.resolveLinkedWorktreeScope(request.Context(), fileParent(reqPath), payload.SessionID, targetfs.LocalConnectionID); ok {
-			resolved = wtResolved
-			err = nil
-		}
-	}
-	var info targetfs.Info
-	if err != nil {
-		if isMissingPathOrWorkspaceError(err) {
-			if match, found := h.resolveWorktreeFallback(request.Context(), reqPath, "", payload.SessionID, targetfs.LocalConnectionID); found {
-				info = match.Info
-				err = nil
-			}
-		}
-		if err != nil {
-			return err
-		}
-	} else {
-		info, err = resolved.FileSystem.Stat(request.Context(), reqPath)
-		if err != nil && targetfs.IsNotFound(err) {
-			if match, found := h.resolveWorktreeFallback(request.Context(), reqPath, "", payload.SessionID, targetfs.LocalConnectionID); found {
-				info = match.Info
-				err = nil
-			}
-		}
-		if err != nil {
-			return err
-		}
 	}
 	action := payload.Action
 	if action == "" {
@@ -1090,10 +1065,92 @@ func (h *Handler) open(response http.ResponseWriter, request *http.Request) erro
 	if h.options.Opener == nil {
 		return &targetfs.Error{Status: 503, Code: "opener_unavailable", Detail: "System file opener is unavailable"}
 	}
-	if err := h.options.Opener.Open(request.Context(), info.Path, action); err != nil {
+
+	connID := strings.TrimSpace(payload.ConnectionID)
+	sessionID := strings.TrimSpace(payload.SessionID)
+	if connID == "" && sessionID == "" {
+		connID = targetfs.LocalConnectionID
+	}
+
+	resolved, err := h.resolve(request.Context(), fileParent(reqPath), sessionID, connID)
+	if err != nil && isWorkspaceOutOfScopeError(err) {
+		if wtResolved, ok := h.resolveLinkedWorktreeScope(request.Context(), fileParent(reqPath), sessionID, connID); ok {
+			resolved = wtResolved
+			err = nil
+		}
+	}
+	if err != nil && isMissingPathOrWorkspaceError(err) && sessionID != "" {
+		if sessionResolved, sErr := h.resolve(request.Context(), "", sessionID, connID); sErr == nil {
+			resolved = sessionResolved
+			err = nil
+		}
+	}
+
+	var (
+		targetFS   targetfs.FileSystem
+		targetKind string
+		info       targetfs.Info
+	)
+	if err != nil {
+		if isMissingPathOrWorkspaceError(err) {
+			if match, found := h.resolveWorktreeFallback(request.Context(), reqPath, "", sessionID, connID); found {
+				targetFS = match.FileSystem
+				targetKind = match.Kind
+				info = match.Info
+				err = nil
+			}
+		}
+		if err != nil {
+			return err
+		}
+	} else {
+		targetFS = resolved.FileSystem
+		targetKind = resolved.Kind
+		info, err = targetFS.Stat(request.Context(), reqPath)
+		if err != nil && targetfs.IsNotFound(err) {
+			if match, found := h.resolveWorktreeFallback(request.Context(), reqPath, "", sessionID, connID); found {
+				targetFS = match.FileSystem
+				targetKind = match.Kind
+				info = match.Info
+				err = nil
+			}
+		}
+		if err != nil {
+			return err
+		}
+	}
+
+	openPath := info.Path
+	staged := false
+	if targetKind != "local" {
+		if info.IsDir {
+			return &targetfs.Error{Status: 400, Code: "directory_not_supported", Detail: "远程目录不支持直接用本机默认应用打开，请选择具体文件"}
+		}
+		if h.options.StagingRoot != "" {
+			_ = os.MkdirAll(h.options.StagingRoot, 0o700)
+		}
+		stageRes, stageErr := targetFS.Stage(request.Context(), targetfs.StageRequest{
+			Paths:       []string{info.Path},
+			Destination: h.options.StagingRoot,
+		})
+		if stageErr != nil {
+			return stageErr
+		}
+		if len(stageRes.Paths) == 0 || strings.TrimSpace(stageRes.Paths[0]) == "" {
+			return &targetfs.Error{Status: 500, Code: "stage_failed", Detail: "Failed to stage remote file for local open"}
+		}
+		openPath = stageRes.Paths[0]
+		staged = true
+	}
+
+	if err := h.options.Opener.Open(request.Context(), openPath, action); err != nil {
 		return &targetfs.Error{Status: 500, Code: "open_failed", Detail: "Failed to open file", Err: err}
 	}
-	writeJSON(response, http.StatusOK, map[string]any{"status": "ok", "opened": info.Path})
+	resp := map[string]any{"status": "ok", "opened": openPath}
+	if staged {
+		resp["staged"] = true
+	}
+	writeJSON(response, http.StatusOK, resp)
 	return nil
 }
 
@@ -1233,10 +1290,11 @@ func (NativeOpener) Open(ctx context.Context, path, action string) error {
 	var command *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
-		if action == "reveal" && !isDirectory(path) {
-			command = exec.Command("explorer.exe", "/select,", path)
+		winPath := filepath.FromSlash(filepath.Clean(path))
+		if action == "reveal" && !isDirectory(winPath) {
+			command = exec.Command("explorer.exe", "/select,", winPath)
 		} else {
-			command = exec.Command("explorer.exe", path)
+			command = exec.Command("explorer.exe", winPath)
 		}
 	case "darwin":
 		if action == "reveal" && !isDirectory(path) {

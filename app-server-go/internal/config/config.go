@@ -21,7 +21,7 @@ var defaultOrigins = []string{
 	"http://localhost:30002",
 }
 
-const DefaultMaxAttachmentSize int64 = 10 * 1024 * 1024
+const DefaultMaxAttachmentSize int64 = 200 * 1024 * 1024
 
 func DefaultAttachmentTypes() []string {
 	return []string{
@@ -85,7 +85,9 @@ func DefaultAttachmentTypes() []string {
 		"audio/x-m4a",
 		"audio/x-wav",
 		// Images
+		"image/avif",
 		"image/gif",
+		"image/heic",
 		"image/jpeg",
 		"image/png",
 		"image/webp",
@@ -104,6 +106,18 @@ func DefaultAttachmentTypes() []string {
 		"text/x-yaml",
 		"text/xml",
 		"text/yaml",
+		// Video
+		"video/3gpp",
+		"video/mp2t",
+		"video/mp4",
+		"video/mpeg",
+		"video/ogg",
+		"video/quicktime",
+		"video/webm",
+		"video/x-flv",
+		"video/x-m4v",
+		"video/x-matroska",
+		"video/x-msvideo",
 	}
 }
 

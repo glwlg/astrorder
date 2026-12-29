@@ -240,6 +240,7 @@ func NewHandler(opts Options) (*Handler, error) {
 		upgradeCancel:  upgradeCancel,
 		store:          opts.Store,
 		agyVault:       agyaccounts.New(opts.Store.Path() + ".agy-accounts"),
+		agyReadCache:   newAgyReadCache(opts.Store.Path()),
 		codexVault:     agentaccounts.NewVault(opts.Store.Path()+".codex-accounts", "Codex", agentaccounts.CodexIdentity),
 		grokVault:      agentaccounts.NewVault(opts.Store.Path()+".grok-accounts", "Grok", agentaccounts.GrokIdentity),
 		client:         opts.Client,

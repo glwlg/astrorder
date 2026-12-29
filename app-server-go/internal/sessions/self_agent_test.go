@@ -206,3 +206,135 @@ func TestRunSelfAgentTurnIsolationAndPersistence(t *testing.T) {
 		t.Fatalf("expected daemon DeleteSession for self-codex-1, got %q", deletedID)
 	}
 }
+
+func TestRunSelfAgentTurnAntigravityAutoApprovesHeadless(t *testing.T) {
+	ctx := context.Background()
+	var gotApprovalMode string
+	var gotRespondID string
+	var gotRespondDecision pb.ApprovalDecision
+	var lastSendID string
+	var daemonID string
+
+	srv := &mockDaemonServer{
+		createCb: func(r *pb.CreateSessionRequest) (*pb.CommandReceipt, error) {
+			return &pb.CommandReceipt{
+				OperationId:    r.GetMeta().GetOperationId(),
+				OperationState: pb.OperationState_OPERATION_STATE_COMPLETED,
+				Accepted:       true,
+				Session:        &pb.SessionRef{AgentId: optString(r.GetTarget().GetAgentId()), SessionId: "self-agy-1"},
+				Status:         pb.SessionStatus_SESSION_STATUS_IDLE,
+				Outcome:        &pb.CommandReceipt_Completed{Completed: &pb.CommandResult{Accepted: true}},
+			}, nil
+		},
+		setApprovalCb: func(r *pb.SetApprovalModeRequest) (*pb.CommandReceipt, error) {
+			gotApprovalMode = r.GetMode()
+			return &pb.CommandReceipt{
+				OperationId:    r.GetMeta().GetOperationId(),
+				OperationState: pb.OperationState_OPERATION_STATE_COMPLETED,
+				Accepted:       true,
+				Outcome:        &pb.CommandReceipt_Completed{Completed: &pb.CommandResult{Accepted: true}},
+			}, nil
+		},
+		sendCb: func(r *pb.SendRequest) (*pb.CommandReceipt, error) {
+			lastSendID = r.GetMeta().GetCommandId()
+			return &pb.CommandReceipt{
+				OperationId:    r.GetMeta().GetOperationId(),
+				OperationState: pb.OperationState_OPERATION_STATE_COMPLETED,
+				Accepted:       true,
+				Session:        r.GetSession(),
+				Status:         pb.SessionStatus_SESSION_STATUS_RUNNING,
+				Outcome:        &pb.CommandReceipt_Completed{Completed: &pb.CommandResult{Accepted: true}},
+			}, nil
+		},
+		respondApprovalCb: func(r *pb.RespondApprovalRequest) (*pb.CommandReceipt, error) {
+			gotRespondID = r.GetApprovalId().GetText()
+			gotRespondDecision = r.GetDecision()
+			return &pb.CommandReceipt{
+				OperationId:    r.GetMeta().GetOperationId(),
+				OperationState: pb.OperationState_OPERATION_STATE_COMPLETED,
+				Accepted:       true,
+				Session:        r.GetSession(),
+				Outcome:        &pb.CommandReceipt_Completed{Completed: &pb.CommandResult{Accepted: true}},
+			}, nil
+		},
+		eventsCb: func(_ *pb.SubscribeRequest, stream grpc.ServerStreamingServer[pb.EventStreamFrame]) error {
+			apprPayload, _ := json.Marshal(map[string]any{
+				"agent_id":   "ssh-agy-1",
+				"session_id": "self-agy-1",
+				"type":       "approval.upsert",
+				"data":       map[string]any{"id": "appr-headless-1", "state": "pending"},
+			})
+			_ = stream.Send(&pb.EventStreamFrame{Frame: &pb.EventStreamFrame_Live{Live: &pb.EventEnvelope{
+				DaemonId:      daemonID,
+				SeqId:         1,
+				EventType:     "connector.event",
+				Session:       &pb.SessionRef{SessionId: "self-agy-1", AgentId: optString("ssh-agy-1")},
+				NativePayload: &pb.NativeJson{Schema: "connector.event.v1", Utf8Json: apprPayload},
+			}}})
+			time.Sleep(40 * time.Millisecond)
+			donePayload, _ := json.Marshal(map[string]any{
+				"agent_id":   "ssh-agy-1",
+				"session_id": "self-agy-1",
+				"type":       "command.upsert",
+				"data":       map[string]any{"id": lastSendID, "state": "completed"},
+			})
+			return stream.Send(&pb.EventStreamFrame{Frame: &pb.EventStreamFrame_Live{Live: &pb.EventEnvelope{
+				DaemonId:      daemonID,
+				SeqId:         2,
+				EventType:     "connector.event",
+				Session:       &pb.SessionRef{SessionId: "self-agy-1", AgentId: optString("ssh-agy-1")},
+				NativePayload: &pb.NativeJson{Schema: "connector.event.v1", Utf8Json: donePayload},
+			}}})
+		},
+		getHistoryPageCb: func(r *pb.HistoryPageRequest) (*pb.HistoryPageResponse, error) {
+			if lastSendID == "" {
+				return &pb.HistoryPageResponse{Session: r.GetSession()}, nil
+			}
+			raw, _ := json.Marshal(map[string]any{
+				"id":   "antigravity:self-agy-1:1",
+				"role": "assistant",
+				"kind": "message",
+				"text": `{"silent":true}`,
+			})
+			return &pb.HistoryPageResponse{
+				Session: r.GetSession(),
+				Items:   []*pb.NativeJson{{Schema: "antigravity.message.v1", Utf8Json: raw}},
+			}, nil
+		},
+	}
+
+	sh, st, client, cleanup := setupTestServer(t, srv)
+	defer cleanup()
+	daemonID = client.DaemonID()
+
+	if _, err := st.UpsertAgent(ctx, map[string]any{
+		"id":            "ssh-agy-1",
+		"kind":          "antigravity-ssh",
+		"name":          "Antigravity · WSL",
+		"status":        "ready",
+		"capabilities":  map[string]any{},
+		"control_state": "owned",
+		"updated_at":    time.Now().UTC().Format(time.RFC3339),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := sh.RunSelfAgentTurn(ctx, SelfAgentTurnRequest{
+		AgentID:      "ssh-agy-1",
+		Workspace:    filepath.Join(t.TempDir(), "noosphere-self"),
+		Prompt:       "check",
+		Model:        "gemini-4-neon-xhigh",
+		ApprovalMode: "auto",
+	})
+	if err != nil {
+		t.Fatalf("Antigravity turn failed: %v", err)
+	}
+	if gotApprovalMode != "full_access" {
+		t.Fatalf("expected antigravity auto mode to escalate runtime approval mode to full_access, got %q", gotApprovalMode)
+	}
+	if gotRespondID != "appr-headless-1" || gotRespondDecision != pb.ApprovalDecision_APPROVAL_DECISION_ACCEPT {
+		t.Fatalf("expected headless auto-approval ACCEPT for appr-headless-1, got id=%q decision=%v", gotRespondID, gotRespondDecision)
+	}
+	if !strings.Contains(res.Content, `"silent":true`) {
+		t.Fatalf("unexpected reply: %+v", res)
+	}
+}

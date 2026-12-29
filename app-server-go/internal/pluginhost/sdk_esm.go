@@ -1,6 +1,8 @@
 package pluginhost
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"strings"
@@ -109,7 +111,7 @@ var sdkESMModuleSpecs = map[string]sdkESMModuleSpec{
 			"CreateBotGroupDialog", "EmptyState", "ExportMenu", "ForceAgentRestartDialog",
 			"GroupSidecarPanel", "LazyDetails", "MarkdownContent", "MessageBody",
 			"MobileLearningFeed", "PackSummary", "SessionModelControl", "ShinyText",
-			"SkeuoIcon", "ToolLineIcon", "accountPlatforms", "agentKindLabel", "api", "client",
+			"SkeuoIcon", "ToolLineIcon", "accountPlatforms", "agentKindLabel", "api", "audioCompanions", "client",
 			"commandActions", "composerMedia", "describeTool", "displaySessionTitle",
 			"draftStorage", "groupSidecarKey", "isHiddenRailSession", "isUserIdle",
 			"learningApi", "localVoiceStream", "meetingSessionStore", "mobileOutbox",
@@ -122,12 +124,19 @@ var sdkESMModuleSpecs = map[string]sdkESMModuleSpec{
 	},
 }
 
-var renderedSDKESMModules map[string][]byte
+var (
+	renderedSDKESMModules map[string][]byte
+	renderedSDKESMETags   map[string]string
+)
 
 func init() {
 	renderedSDKESMModules = make(map[string][]byte, len(sdkESMModuleSpecs))
+	renderedSDKESMETags = make(map[string]string, len(sdkESMModuleSpecs))
 	for name, spec := range sdkESMModuleSpecs {
-		renderedSDKESMModules[name] = []byte(buildSDKESMModule(spec))
+		body := []byte(buildSDKESMModule(spec))
+		renderedSDKESMModules[name] = body
+		sum := sha256.Sum256(body)
+		renderedSDKESMETags[name] = `"` + hex.EncodeToString(sum[:8]) + `"`
 	}
 }
 
@@ -162,9 +171,17 @@ func serveSDKESMModule(w http.ResponseWriter, r *http.Request, name string) {
 		return
 	}
 	// Hardcode explicit JavaScript MIME type; never rely on OS/Windows registry mime.TypeByExtension.
+	// Use no-cache + ETag so newly added workspace-bridge exports take effect immediately on upgrade.
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("Cache-Control", "no-cache")
+	if etag := renderedSDKESMETags[strings.TrimSpace(name)]; etag != "" {
+		w.Header().Set("ETag", etag)
+		if strings.TrimSpace(r.Header.Get("If-None-Match")) == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodGet {
 		_, _ = w.Write(body)

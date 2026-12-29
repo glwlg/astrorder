@@ -439,12 +439,21 @@ func (s *Store) UpdateSession(ctx context.Context, agentID, sessionID string, up
 		sets = append(sets, "runtime_owner=?")
 		args = append(args, encoded)
 	}
+	if value, ok := updates["updated_at"]; ok {
+		updatedAt, err := databaseTime(value)
+		if err != nil {
+			return nil, fmt.Errorf("updated_at: %w", err)
+		}
+		sets = append(sets, "updated_at=?")
+		args = append(args, updatedAt)
+	}
 	if len(sets) == 0 && !clearWorktree {
 		return s.GetSession(ctx, agentID, sessionID)
 	}
-	sets = append(sets, "updated_at=?")
-	args = append(args, nowDatabaseTime(), agentID, sessionID)
-	var result sql.Result
+	if len(sets) > 0 {
+		args = append(args, agentID, sessionID)
+	}
+	var affected int64
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
 		if _, renamed := updates["title"]; renamed {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_preferences WHERE "key"=?`, SessionTitleKey(agentID, sessionID)); err != nil {
@@ -456,14 +465,19 @@ func (s *Store) UpdateSession(ctx context.Context, agentID, sessionID string, up
 				return err
 			}
 		}
-		var err error
-		result, err = tx.ExecContext(ctx, "UPDATE sessions SET "+strings.Join(sets, ",")+" WHERE agent_id=? AND id=?", args...)
-		return err
+		if len(sets) > 0 {
+			res, err := tx.ExecContext(ctx, "UPDATE sessions SET "+strings.Join(sets, ",")+" WHERE agent_id=? AND id=?", args...)
+			if err != nil {
+				return err
+			}
+			affected, _ = res.RowsAffected()
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	if affected, _ := result.RowsAffected(); affected == 0 {
+	if len(sets) > 0 && affected == 0 {
 		return nil, nil
 	}
 	return s.GetSession(ctx, agentID, sessionID)

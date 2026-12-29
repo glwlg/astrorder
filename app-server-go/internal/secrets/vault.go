@@ -437,6 +437,43 @@ func (v *Vault) ResolveValues(idOrSlug string) (*SecretRecord, map[string]string
 	return &rec, allValues, onlySensitive, nil
 }
 
+// CollectSensitiveValues unseals all sensitive field values in memory strictly for
+// local outbound redaction (e.g. browser screenshot/snapshot scrubbing). Callers
+// must never log, persist, or return these raw values to any external client.
+func (v *Vault) CollectSensitiveValues() map[string]string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if err := v.loadLocked(); err != nil || len(v.records) == 0 {
+		return nil
+	}
+	out := make(map[string]string)
+	for _, rec := range v.records {
+		sensitiveMap, err := v.readSealedMapLocked(rec.ID)
+		if err != nil || len(sensitiveMap) == 0 {
+			continue
+		}
+		prefix := strings.TrimSpace(rec.Slug)
+		if prefix == "" {
+			prefix = strings.TrimSpace(rec.Name)
+		}
+		for _, f := range rec.Fields {
+			if !f.Sensitive {
+				continue
+			}
+			val := strings.TrimSpace(sensitiveMap[f.Key])
+			if len(val) < 6 {
+				continue
+			}
+			label := f.Key
+			if prefix != "" {
+				label = prefix + "." + f.Key
+			}
+			out[label] = val
+		}
+	}
+	return out
+}
+
 // TouchLastUsed records the most recent successful broker use timestamp.
 func (v *Vault) TouchLastUsed(id string) {
 	v.mu.Lock()

@@ -160,6 +160,26 @@ func (v *Vault) Save(name string, token []byte) (string, error) {
 	return id, err
 }
 
+func (v *Vault) Delete(id string) error {
+	if !accountIDPattern.MatchString(id) {
+		return ErrNotFound
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if err := v.checkDir(); errors.Is(err, os.ErrNotExist) {
+		return ErrNotFound
+	} else if err != nil {
+		return err
+	}
+	path := filepath.Join(v.dir, id+".sealed")
+	if err := os.Remove(path); errors.Is(err, os.ErrNotExist) {
+		return ErrNotFound
+	} else if err != nil {
+		return err
+	}
+	return nil
+}
+
 func (v *Vault) checkDir() error {
 	info, err := os.Lstat(v.dir)
 	if err != nil {

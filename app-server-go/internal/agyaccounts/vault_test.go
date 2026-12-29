@@ -52,6 +52,22 @@ func TestCredentialVaultPersistenceAndValidation(t *testing.T) {
 	if err != nil || !bytes.Equal(stored, refreshed) {
 		t.Fatal("reimport did not update the original credential")
 	}
+	if err := vault.Delete("invalid-id"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for malformed id, got %v", err)
+	}
+	if err := vault.Delete(id); err != nil {
+		t.Fatalf("delete saved account failed: %v", err)
+	}
+	if err := vault.Delete(id); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound on second delete, got %v", err)
+	}
+	items, err = vault.List()
+	if err != nil || len(items) != 0 {
+		t.Fatalf("expected empty vault after delete, got items=%v err=%v", items, err)
+	}
+	if _, err := vault.Credential(id); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for deleted credential, got %v", err)
+	}
 }
 
 func TestImportLegacyAccountSnapshot(t *testing.T) {

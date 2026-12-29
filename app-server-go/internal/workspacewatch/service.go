@@ -1132,7 +1132,7 @@ func formatSilentWatchPrompt(rule WatchRule, projectName string, events []FileEv
 	if rawJSON, err := json.Marshal(payloadEvents); err == nil {
 		lines = append(lines, "```json\n"+string(rawJSON)+"\n```")
 	}
-	lines = append(lines, "以上为静默文件变更事件，请按需纳入项目跟踪或调用 `astrorder-agent todos create` 静默建待办，无需额外打扰。")
+	lines = append(lines, "以上为静默文件变更事件，请按需纳入项目跟踪或调用 `aoa todos create` 静默建待办，无需额外打扰。")
 	return strings.Join(lines, "\n")
 }
 

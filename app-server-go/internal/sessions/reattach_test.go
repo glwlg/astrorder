@@ -234,4 +234,97 @@ func TestReattachRetriesWhenSessionAlreadyBeingLoaded(t *testing.T) {
 			t.Fatalf("expected retry attach to succeed on 3rd attempt, got status=%d attached=%v calls=%d body=%s", w.Code, attached, attachCalls, w.Body.String())
 		}
 	})
+
+	t.Run("returns stale history cache immediately without retry storm when already loading", func(t *testing.T) {
+		ctx := context.Background()
+		attachCalls := 0
+		srv := &mockDaemonServer{
+			readModelCb: func(r *pb.ReadModelRequest) (*pb.ModelState, error) {
+				return nil, status.Error(codes.NotFound, "not attached")
+			},
+			attachCb: func(r *pb.AttachSessionRequest) (*pb.SessionReceipt, error) {
+				attachCalls++
+				return nil, status.Error(codes.FailedPrecondition, "daemon command was rejected before a confirmed receipt: Session agy-loading-cache is already being loaded")
+			},
+		}
+		h, st, _, cleanup := setupTestServer(t, srv)
+		defer cleanup()
+
+		if _, err := st.UpsertAgent(ctx, map[string]any{"id": "local-antigravity", "kind": "antigravity", "name": "AGY", "status": "ready"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.UpsertSession(ctx, map[string]any{
+			"id":            "agy-loading-cache",
+			"agent_id":      "local-antigravity",
+			"title":         "cached while loading",
+			"workspace":     "C:/work",
+			"status":        "running",
+			"control_state": "owned",
+			"history_state": "available",
+			"updated_at":    "2026-12-08T01:58:00Z",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		cacheKey := historyPageCacheKey("local-antigravity", "agy-loading-cache", "", 50)
+		raw, etag, err := encodeMessagesJSON(map[string]any{"items": []any{map[string]any{"id": "m1", "role": "assistant", "text": "cached"}}, "next_cursor": nil})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Mark storedAt old enough to bypass the 3s running fresh window while keeping staleUntil valid.
+		h.historyCacheMu.Lock()
+		h.historyCache = map[string]cachedHistoryPage{
+			cacheKey: {
+				sessionKey: "local-antigravity\x00agy-loading-cache",
+				versionKey: "stale-version",
+				raw:        raw,
+				etag:       etag,
+				storedAt:   time.Now().Add(-10 * time.Second),
+				freshUntil: time.Now().Add(-5 * time.Second),
+				staleUntil: time.Now().Add(time.Hour),
+			},
+		}
+		h.historyCacheMu.Unlock()
+
+		// Use huge retry delays to prove the fast-fallback path never sleeps through retry delays.
+		alreadyLoadingRetryDelays = []time.Duration{10 * time.Second}
+		start := time.Now()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/agy-loading-cache/messages?agent_id=local-antigravity", nil)
+		req.Header.Set("Authorization", "Bearer browser-sec")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		elapsed := time.Since(start)
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected HTTP 200 stale cache fallback, got %d body=%s", w.Code, w.Body.String())
+		}
+		if w.Header().Get("X-Astrorder-History-Stale") != "1" {
+			t.Fatalf("expected X-Astrorder-History-Stale=1, got %q", w.Header().Get("X-Astrorder-History-Stale"))
+		}
+		if elapsed > 2*time.Second {
+			t.Fatalf("expected immediate stale fallback without sleeping retry delays, took %v", elapsed)
+		}
+		if attachCalls == 0 {
+			t.Fatalf("expected initial AttachSession check, got %d", attachCalls)
+		}
+	})
+}
+
+func TestSyncReturnsStoredIdleRowWhenSessionIsIntentionallySlept(t *testing.T) {
+	ctx := context.Background()
+	srv := &refreshDaemonServer{}
+	h, st, _, cleanup := setupRefreshServer(t, srv)
+	defer cleanup()
+
+	seedRefreshAgent(t, st, "local-antigravity", "antigravity", "")
+	seedRefreshSession(t, st, "local-antigravity", "agy-slept-sync", map[string]any{
+		"status":        "idle",
+		"control_state": "owned",
+	})
+	if err := st.SetPreference(ctx, sleepPreferenceKey("local-antigravity", "agy-slept-sync"), true, true); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := refreshCall(h, http.MethodPost, "/api/v1/sessions/agy-slept-sync/sync?agent_id=local-antigravity", true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected HTTP 200 for idle-slept session sync, got %d body=%s", rec.Code, rec.Body.String())
+	}
 }

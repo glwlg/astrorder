@@ -53,7 +53,7 @@ func TestSDKESMShimsServeExplicitJSMIMEAndExactExports(t *testing.T) {
 		"sdk.js":                   {prop: "sdk", count: 27, mustHit: []string{"SDK_VERSION", "defineAstrorderPlugin", "downloadFile", "emitPluginEvent", "getActiveSession", "getHostRuntime", "getService", "getSessions", "listWorkspaceFiles", "onHostEvent", "onPluginEvent", "onSessionEvent", "openArtifact", "openDatabaseWorkbench", "openExternal", "openPluginPanel", "openSettings", "quoteToComposer", "readWorkspaceFile", "usePluginConfig", "useService", "useThemeMode", "writeWorkspaceFile"}},
 		"react-router-dom.js":      {prop: "reactRouterDom", count: 12, mustHit: []string{"Link", "NavLink", "Outlet", "useInRouterContext", "useLocation", "useNavigate", "useParams", "useSearchParams"}},
 		"react-query.js":           {prop: "reactQuery", count: 12, mustHit: []string{"QueryClient", "QueryObserver", "skipToken", "useIsMutating", "useMutation", "useQuery", "useQueryClient"}},
-		"workspace-bridge.js":      {prop: "workspaceBridge", count: 58, mustHit: []string{"MarkdownContent", "ExportMenu", "SkeuoIcon", "skeuoIconSrc", "api", "useAstrorderStore", "useSidecarStore", "useUserIdle", "workbenchIcons"}},
+		"workspace-bridge.js":      {prop: "workspaceBridge", count: 59, mustHit: []string{"MarkdownContent", "ExportMenu", "SkeuoIcon", "skeuoIconSrc", "api", "audioCompanions", "useAstrorderStore", "useSidecarStore", "useUserIdle", "workbenchIcons"}},
 	}
 
 	if len(sdkESMModuleSpecs) != len(expectedCounts) {
@@ -78,6 +78,20 @@ func TestSDKESMShimsServeExplicitJSMIMEAndExactExports(t *testing.T) {
 		}
 		if nosniff := rec.Header().Get("X-Content-Type-Options"); nosniff != "nosniff" {
 			t.Fatalf("GET %s X-Content-Type-Options=%q, want nosniff", name, nosniff)
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
+			t.Fatalf("GET %s Cache-Control=%q, want no-cache", name, cc)
+		}
+		etag := rec.Header().Get("ETag")
+		if etag == "" {
+			t.Fatalf("GET %s missing ETag header", name)
+		}
+		notModReq := httptest.NewRequest(http.MethodGet, SDKESMDirPath+name, nil)
+		notModReq.Header.Set("If-None-Match", etag)
+		notModRec := httptest.NewRecorder()
+		mgr.ServeHTTP(notModRec, notModReq)
+		if notModRec.Code != http.StatusNotModified {
+			t.Fatalf("GET %s with matching If-None-Match status=%d, want 304", name, notModRec.Code)
 		}
 		body := rec.Body.String()
 		if !strings.Contains(body, "globalThis.__ASTRORDER_PLUGIN_RUNTIME_V1__?."+want.prop) {

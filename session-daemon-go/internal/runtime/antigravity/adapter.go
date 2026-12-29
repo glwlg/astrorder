@@ -42,6 +42,7 @@ type Adapter struct {
 	sessions              map[string]*session
 	earlyUpdates          map[string][]map[string]any
 	opening               map[string]bool
+	openingFlights        map[string]*openSessionFlight
 	closed                bool
 	catalog               map[string]string
 	sshStarter            SSHStarter
@@ -61,6 +62,28 @@ type Adapter struct {
 	binaryProbeVal         string
 	binaryProbeAt          time.Time
 	binaryProbeUnsupported bool
+}
+
+type openSessionFlight struct {
+	done   chan struct{}
+	cancel context.CancelFunc
+	res    core.Result
+	err    error
+}
+
+var (
+	antigravityResumeFlightTimeout      = 90 * time.Second
+	antigravityAlreadyLoadingRetryDelay = 350 * time.Millisecond
+)
+
+func isAntigravityAlreadyLoadingError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(strings.TrimSpace(err.Error()))
+	return strings.Contains(msg, "already being loaded") ||
+		strings.Contains(msg, "session is loading") ||
+		strings.Contains(msg, "already loading")
 }
 
 type session struct {
@@ -218,11 +241,12 @@ func New(c Config) *Adapter {
 		c.Home, _ = os.UserHomeDir()
 	}
 	return &Adapter{
-		config:       c,
-		sessions:     map[string]*session{},
-		earlyUpdates: map[string][]map[string]any{},
-		opening:      map[string]bool{},
-		catalog:      map[string]string{},
+		config:         c,
+		sessions:       map[string]*session{},
+		earlyUpdates:   map[string][]map[string]any{},
+		opening:        map[string]bool{},
+		openingFlights: map[string]*openSessionFlight{},
+		catalog:        map[string]string{},
 	}
 }
 
@@ -657,6 +681,22 @@ func (a *Adapter) Spawn(ctx context.Context, r core.Request) (core.Result, error
 		return core.Result{}, fmt.Errorf("Antigravity transport has not exited; recovery is unsafe")
 	}
 
+	// If a detached resume flight for this exact conversation is already in progress
+	// (e.g. an earlier caller timed out at 15s while agy acp was still loading a large
+	// conversation), join that flight directly instead of issuing a second session/resume
+	// that would collide with "Session <id> is already being loaded".
+	a.mu.Lock()
+	existingFlight := a.openingFlights[r.SessionID]
+	a.mu.Unlock()
+	if existingFlight != nil {
+		select {
+		case <-existingFlight.done:
+			return existingFlight.res, existingFlight.err
+		case <-ctx.Done():
+			return core.Result{}, ctx.Err()
+		}
+	}
+
 	exitedOwner := previous != nil && !previous.deleteOnly && previous.remoteExitConfirmed()
 	desktopReadonly, err := a.inspectResumeTarget(ctx, r.SessionID, exitedOwner)
 	if desktopReadonly {
@@ -682,6 +722,9 @@ func (a *Adapter) Spawn(ctx context.Context, r core.Request) (core.Result, error
 }
 
 func (a *Adapter) openSession(ctx context.Context, id string, p map[string]any, previous *session) (core.Result, error) {
+	if err := ctx.Err(); err != nil {
+		return core.Result{}, err
+	}
 	cwd, err := a.workspace(str(p, "cwd"))
 	if err != nil && id != "" && a.sshStarter == nil && str(p, "cwd") != "" && errors.Is(wUnwrap(err), os.ErrNotExist) {
 		cwd, err = a.workspace("")
@@ -700,27 +743,89 @@ func (a *Adapter) openSession(ctx context.Context, id string, p map[string]any, 
 		return core.Result{}, err
 	}
 
-	openKey := id
-	if openKey == "" {
-		openKey = fmt.Sprintf("create-%d", time.Now().UnixNano())
+	if id == "" {
+		openKey := fmt.Sprintf("create-%d", time.Now().UnixNano())
+		a.mu.Lock()
+		if a.closed || a.opening[openKey] {
+			a.mu.Unlock()
+			return core.Result{}, fmt.Errorf("Antigravity attach unavailable")
+		}
+		a.opening[openKey] = true
+		a.mu.Unlock()
+		defer func() {
+			a.mu.Lock()
+			delete(a.opening, openKey)
+			a.mu.Unlock()
+		}()
+		return a.runOpenSession(ctx, "", cwd, reqModel, reqEffort, reqMode, nil)
 	}
+
 	a.mu.Lock()
-	if a.closed || a.opening[openKey] {
+	if a.closed {
 		a.mu.Unlock()
 		return core.Result{}, fmt.Errorf("Antigravity attach unavailable")
 	}
-	if id != "" && a.sessions[id] != previous {
+	if existing := a.openingFlights[id]; existing != nil {
+		a.mu.Unlock()
+		select {
+		case <-existing.done:
+			return existing.res, existing.err
+		case <-ctx.Done():
+			return core.Result{}, ctx.Err()
+		}
+	}
+	if a.opening[id] {
+		a.mu.Unlock()
+		return core.Result{}, fmt.Errorf("Antigravity attach unavailable")
+	}
+	if a.sessions[id] != previous {
+		if cur := a.sessions[id]; previous == nil && cur != nil && !cur.deleteOnly && !cur.transportExited() {
+			res := a.result(cur)
+			a.mu.Unlock()
+			return res, nil
+		}
 		a.mu.Unlock()
 		return core.Result{}, fmt.Errorf("Antigravity conversation already attached")
 	}
-	a.opening[openKey] = true
+	flightTimeout := antigravityResumeFlightTimeout
+	if flightTimeout <= 0 {
+		flightTimeout = 90 * time.Second
+	}
+	flightCtx, cancel := context.WithTimeout(context.Background(), flightTimeout)
+	flight := &openSessionFlight{
+		done:   make(chan struct{}),
+		cancel: cancel,
+	}
+	if a.openingFlights == nil {
+		a.openingFlights = map[string]*openSessionFlight{}
+	}
+	a.opening[id] = true
+	a.openingFlights[id] = flight
 	a.mu.Unlock()
-	defer func() {
+
+	go func() {
+		defer cancel()
+		res, openErr := a.runOpenSession(flightCtx, id, cwd, reqModel, reqEffort, reqMode, previous)
 		a.mu.Lock()
-		delete(a.opening, openKey)
+		flight.res = res
+		flight.err = openErr
+		delete(a.opening, id)
+		if a.openingFlights[id] == flight {
+			delete(a.openingFlights, id)
+		}
+		close(flight.done)
 		a.mu.Unlock()
 	}()
 
+	select {
+	case <-flight.done:
+		return flight.res, flight.err
+	case <-ctx.Done():
+		return core.Result{}, ctx.Err()
+	}
+}
+
+func (a *Adapter) runOpenSession(ctx context.Context, id, cwd, reqModel, reqEffort, reqMode string, previous *session) (core.Result, error) {
 	c, err := a.ensureClient(ctx)
 	if err != nil {
 		return core.Result{}, err
@@ -759,7 +864,7 @@ func (a *Adapter) openSession(ctx context.Context, id string, p map[string]any, 
 				"cwd":        cwd,
 				"mcpServers": []any{},
 			})
-			if openErr != nil && ctx.Err() == nil && !isStaleWorkerBinaryError(openErr) {
+			if openErr != nil && ctx.Err() == nil && !isStaleWorkerBinaryError(openErr) && !isAntigravityAlreadyLoadingError(openErr) {
 				if fbCwd, fbErr := a.workspace(""); fbErr == nil && fbCwd != cwd {
 					if fbResp, retryErr := targetClient.call(ctx, "session/resume", map[string]any{
 						"sessionId":  id,
@@ -823,6 +928,35 @@ func (a *Adapter) openSession(ctx context.Context, id string, p map[string]any, 
 		if freshClient, rotErr := a.rotateStaleClient(ctx, c); rotErr == nil && freshClient != nil {
 			c = freshClient
 			sess, resp, err = openOnClient(c)
+		}
+	}
+	if err != nil && id != "" && ctx.Err() == nil && isAntigravityAlreadyLoadingError(err) {
+		// Recovery stage 1: ask the current router to release any orphaned loading
+		// slot for this conversation ID without disturbing sibling sessions.
+		if c.hasClose && !c.exited() {
+			closeCtx, closeCancel := context.WithTimeout(ctx, 2*time.Second)
+			_, _ = c.call(closeCtx, "session/close", map[string]any{"sessionId": id})
+			closeCancel()
+		}
+		if delay := antigravityAlreadyLoadingRetryDelay; delay > 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+			case <-timer.C:
+			}
+		}
+		if ctx.Err() == nil {
+			sess, resp, err = openOnClient(c)
+		}
+		// Recovery stage 2: if the router still permanently refuses this conversation
+		// with "already being loaded", retire it into drainingClients (preserving all
+		// other live sessions on it) and resume this conversation on a fresh router.
+		if err != nil && ctx.Err() == nil && isAntigravityAlreadyLoadingError(err) {
+			if freshClient, rotErr := a.rotateStaleClient(ctx, c); rotErr == nil && freshClient != nil && freshClient != c {
+				c = freshClient
+				sess, resp, err = openOnClient(c)
+			}
 		}
 	}
 	if err != nil {
@@ -2109,7 +2243,19 @@ func (a *Adapter) Close() error {
 	for _, s := range a.sessions {
 		sessions = append(sessions, s)
 	}
+	flights := make([]*openSessionFlight, 0, len(a.openingFlights))
+	for _, f := range a.openingFlights {
+		if f != nil {
+			flights = append(flights, f)
+		}
+	}
 	a.mu.Unlock()
+
+	for _, f := range flights {
+		if f.cancel != nil {
+			f.cancel()
+		}
+	}
 
 	for _, s := range sessions {
 		s.mu.Lock()
@@ -2132,6 +2278,9 @@ func (a *Adapter) Close() error {
 		}
 		<-c.done
 	}
+	for _, f := range flights {
+		<-f.done
+	}
 	return firstErr
 }
 
@@ -2145,9 +2294,17 @@ func (a *Adapter) ForceShutdown(ctx context.Context) ([]string, error) {
 
 func (a *Adapter) shutdown(ctx context.Context, force bool) ([]string, error) {
 	a.mu.Lock()
-	if len(a.opening) > 0 {
+	if !force && (len(a.opening) > 0 || len(a.openingFlights) > 0) {
 		a.mu.Unlock()
 		return nil, core.RejectBeforeDispatch("Antigravity attach in progress")
+	}
+	var cancelFlights []*openSessionFlight
+	if force {
+		for _, f := range a.openingFlights {
+			if f != nil {
+				cancelFlights = append(cancelFlights, f)
+			}
+		}
 	}
 	for _, s := range a.sessions {
 		if !force && a.result(s).Status != "idle" {
@@ -2180,6 +2337,14 @@ func (a *Adapter) shutdown(ctx context.Context, force bool) ([]string, error) {
 		a.perSessionUnsupported = false
 	}
 	a.acpMu.Unlock()
+
+	if force && len(cancelFlights) > 0 {
+		for _, f := range cancelFlights {
+			if f.cancel != nil {
+				f.cancel()
+			}
+		}
+	}
 
 	if force && len(clients) > 0 {
 		for _, c := range clients {

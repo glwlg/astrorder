@@ -382,6 +382,7 @@ func TestDashboardHealthGradesHealthyWarningDegraded(t *testing.T) {
 				{Route: "POST /ext/colab-compute/refresh", Count: 3, P95Ms: 2235},
 			},
 		},
+		nil,
 	)
 	if healthy.Grade != "healthy" || len(healthy.Reasons) != 0 {
 		t.Fatalf("expected healthy with 0 reasons, got %+v", healthy)
@@ -394,6 +395,7 @@ func TestDashboardHealthGradesHealthyWarningDegraded(t *testing.T) {
 		DOMMetrics{P50: 3000, P95: 7000, Max: 8500, Over8kSamples: 1, SampleCount: 10},
 		SessionSwitchMetrics{Count: 5, P50Ms: 120, P95Ms: 200},
 		APIMetrics{TotalRequests: 300, Total5xx: 2},
+		nil,
 	)
 	if warning.Grade != "warning" || len(warning.Reasons) != 3 {
 		t.Fatalf("expected warning with 3 reasons (5xx, dom, heap), got %+v", warning)
@@ -406,6 +408,7 @@ func TestDashboardHealthGradesHealthyWarningDegraded(t *testing.T) {
 		DOMMetrics{P50: 12000, P95: 25000, Max: 35000, Over8kSamples: 10, SampleCount: 10},
 		SessionSwitchMetrics{Count: 5, P50Ms: 600, P95Ms: 1800},
 		APIMetrics{TotalRequests: 20000, Total5xx: 15},
+		nil,
 	)
 	if degraded.Grade != "degraded" || len(degraded.Reasons) < 5 {
 		t.Fatalf("expected degraded with multiple reasons, got %+v", degraded)
@@ -515,5 +518,101 @@ func TestReadBoundedTailLinesAndHybridMerge(t *testing.T) {
 	}
 	if resp.API.TotalRequests != 13 {
 		t.Fatalf("expected 1 (server GET /sessions) + 12 (client GET /client-only) = 13, got %d", resp.API.TotalRequests)
+	}
+}
+
+func TestDashboardExcludesBinaryDownloadsFromSlowAPIAlert(t *testing.T) {
+	now := time.Date(2026, 12, 23, 5, 13, 0, 0, time.UTC)
+	telemetryDir := filepath.Join(t.TempDir(), "telemetry")
+	logsDir := filepath.Join(t.TempDir(), "logs")
+	if err := os.MkdirAll(telemetryDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(logsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var logLines strings.Builder
+	for i := 0; i < 3; i++ {
+		ts := now.Add(-time.Duration(i+1) * time.Minute).Format(time.RFC3339)
+		fmt.Fprintf(&logLines, `{"time":%q,"level":"INFO","msg":"http request","method":"GET","path":"/api/v1/audio/companion/download","status":200,"bytes":19324928,"duration_ms":19178}`+"\n", ts)
+		fmt.Fprintf(&logLines, `{"time":%q,"level":"INFO","msg":"http request","method":"GET","path":"/api/v1/attachments/abc123def456","status":200,"bytes":8388608,"duration_ms":6500}`+"\n", ts)
+		fmt.Fprintf(&logLines, `{"time":%q,"level":"INFO","msg":"http request","method":"GET","path":"/api/v1/files/raw","status":200,"bytes":4194304,"duration_ms":4800}`+"\n", ts)
+		fmt.Fprintf(&logLines, `{"time":%q,"level":"INFO","msg":"http request","method":"GET","path":"/api/v1/sessions","status":200,"bytes":1024,"duration_ms":18}`+"\n", ts)
+	}
+	if err := os.WriteFile(filepath.Join(logsDir, "app.log"), []byte(logLines.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	h := newDashboardTestHandler(t, telemetryDir, logsDir, now)
+	resp := fetchDashboard(t, h, "hours=1")
+	if resp.Health.Grade != "healthy" {
+		t.Fatalf("expected binary downloads not to trigger degraded/warning health, got grade=%s reasons=%+v", resp.Health.Grade, resp.Health.Reasons)
+	}
+}
+
+func TestDashboardAggregatesNativeDesktopTelemetryAndHealth(t *testing.T) {
+	now := time.Date(2026, 12, 25, 6, 30, 0, 0, time.UTC)
+	telemetryDir := filepath.Join(t.TempDir(), "telemetry")
+	if err := os.MkdirAll(telemetryDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rec1 := compactJSONLine(t, fmt.Sprintf(`{
+		"client_id":"native-noosphere-chat-100","surface":"desktop_native","route":"/native/noosphere-chat","window_duration_s":30,
+		"server_received_at":%q,
+		"session_switches":{"count":2,"p50_ms":80,"p95_ms":140,"max_ms":140,"recent":[{"cached":false,"messages":10,"ms":80,"route":"/native/noosphere-chat"},{"cached":false,"messages":10,"ms":140,"route":"/native/noosphere-chat"}]},
+		"native_ui":{
+			"window":"noosphere-chat","repainted_frames":120,"partial_frames":20,"jank_16ms_count":2,"severe_50ms_count":0,
+			"frame_p50_ms":1.2,"frame_p95_ms":4.5,"frame_max_ms":19.8,
+			"render_count":2,"render_p95_ms":24.0,"render_max_ms":24.0,"stream_flushes":6,
+			"go_heap_alloc_mb":48.2,"go_heap_inuse_mb":64.0,"working_set_mb":112.5,"private_mb":128.0,"goroutines":42
+		}
+	}`, now.Add(-2*time.Minute).Format(time.RFC3339)))
+	rec2 := compactJSONLine(t, fmt.Sprintf(`{
+		"client_id":"native-quick-hud-100","surface":"desktop_native","route":"/native/quick-hud","window_duration_s":30,
+		"server_received_at":%q,
+		"native_ui":{
+			"window":"quick-hud","repainted_frames":40,"partial_frames":5,"jank_16ms_count":18,"severe_50ms_count":12,
+			"frame_p50_ms":14.0,"frame_p95_ms":42.5,"frame_max_ms":72.0,
+			"render_count":1,"render_p95_ms":12.0,"render_max_ms":12.0,"stream_flushes":0,
+			"go_heap_alloc_mb":510.0,"go_heap_inuse_mb":600.0,"working_set_mb":1150.0,"private_mb":1200.0,"goroutines":48
+		}
+	}`, now.Add(-1*time.Minute).Format(time.RFC3339)))
+
+	if err := os.WriteFile(filepath.Join(telemetryDir, "client-perf.jsonl"), []byte(rec1+"\n"+rec2+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	h := newDashboardTestHandler(t, telemetryDir, "", now)
+	resp := fetchDashboard(t, h, "hours=1")
+	if resp.NativeUI == nil {
+		t.Fatal("expected native_ui block in dashboard response")
+	}
+	if resp.NativeUI.SampleCount != 2 || resp.NativeUI.RepaintedFrames != 160 || resp.NativeUI.Jank16msCount != 20 || resp.NativeUI.Severe50msCount != 12 {
+		t.Fatalf("unexpected native_ui totals: %+v", resp.NativeUI)
+	}
+	if len(resp.NativeUI.Windows) != 2 || resp.NativeUI.Windows[0].Window != "noosphere-chat" {
+		t.Fatalf("unexpected per-window native stats: %+v", resp.NativeUI.Windows)
+	}
+	if resp.SessionSwitches.Count != 2 {
+		t.Fatalf("expected native session switches to merge into session_switches, got %+v", resp.SessionSwitches)
+	}
+	if resp.Health.Grade != "degraded" {
+		t.Fatalf("expected degraded health for severe jank & >1GB native WorkingSet, got %s (%+v)", resp.Health.Grade, resp.Health.Reasons)
+	}
+	var sawJank, sawMem bool
+	for _, r := range resp.Health.Reasons {
+		if r.Code == "native_jank_severe" {
+			sawJank = true
+		}
+		if r.Code == "native_mem_severe" {
+			sawMem = true
+		}
+	}
+	if !sawJank || !sawMem {
+		t.Fatalf("expected native_jank_severe and native_mem_severe reasons, got %+v", resp.Health.Reasons)
+	}
+	if !strings.Contains(resp.MarkdownSnapshot, "原生窗口帧耗时") || !strings.Contains(resp.MarkdownSnapshot, "原生桌面窗口明细") {
+		t.Fatalf("expected markdown snapshot to contain native UI summary, got:\n%s", resp.MarkdownSnapshot)
 	}
 }

@@ -604,7 +604,7 @@ func assertCanonicalSchema(ctx context.Context, t *testing.T, st *Store) error {
 	t.Helper()
 	wantTables := []string{
 		"agent_connection_choices", "agent_invocation_usage", "agents", "attachments",
-		"backup_jobs", "backup_versions", "commands", "connection_history",
+		"backup_jobs", "backup_versions", "browser_redaction_events", "commands", "connection_history",
 		"daemon_checkpoints", "delegation_edges", "delegation_operations", "draft_shelves",
 		"events", "messages",
 		"noosphere_embeddings", "noosphere_entities", "noosphere_fts", "noosphere_knowledge",
@@ -630,7 +630,7 @@ func assertCanonicalSchema(ctx context.Context, t *testing.T, st *Store) error {
 	}
 	wantIndices := []string{
 		"ix_agent_invocation_usage_created_at",
-		"ix_agents_connection_id", "ix_agents_source_id", "ix_backup_jobs_next_run_at", "ix_backup_versions_job_id", "ix_commands_action_scope", "ix_commands_agent_id", "ix_commands_scope_row", "ix_commands_session_id",
+		"ix_agents_connection_id", "ix_agents_source_id", "ix_backup_jobs_next_run_at", "ix_backup_versions_job_id", "ix_browser_redaction_events_created", "ix_browser_redaction_events_domain", "ix_commands_action_scope", "ix_commands_agent_id", "ix_commands_scope_row", "ix_commands_session_id",
 		"ix_connection_history_connection_id", "ix_delegation_edges_parent", "ix_delegation_operations_caller",
 		"ix_events_agent_id", "ix_events_session_id", "ix_messages_agent_id",
 		"ix_messages_scope_row", "ix_messages_session_id",

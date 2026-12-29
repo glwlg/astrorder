@@ -82,6 +82,14 @@ func NewService(options Options) *Service {
 // Vault exposes the underlying encrypted vault.
 func (s *Service) Vault() *Vault { return s.vault }
 
+// CollectSensitiveValues returns unsealed sensitive field values strictly for local redaction.
+func (s *Service) CollectSensitiveValues() map[string]string {
+	if s == nil || s.vault == nil {
+		return nil
+	}
+	return s.vault.CollectSensitiveValues()
+}
+
 // SetPluginProviderBridge attaches live enabled-plugin provider lookup & custom SDK test hooks.
 func (s *Service) SetPluginProviderBridge(lookup ProviderLookup, tester PluginSecretTester) {
 	s.mu.Lock()
@@ -1119,7 +1127,7 @@ func (s *Service) IssueExecLease(ctx context.Context, caller CallerContext, alia
 			Status:     "denied",
 			Detail:     "该密钥绑定仅开启 L1 零明文代理，未允许子进程环境变量注入",
 		})
-		return nil, fmt.Errorf("%w: 密钥 %q 当前为 L1 零明文安全代理模式（不允许环境变量注入）。请优先使用 `astrorder-agent secrets http` / `secrets token` / `secrets gateway-url`；如官方 SDK 确需直接读取环境变量，请到专才 Bot 的「配置与协作 → 密钥引用」中手动开启 L2 子进程注入。", ErrForbidden, resolved.binding.Alias)
+		return nil, fmt.Errorf("%w: 密钥 %q 当前为 L1 零明文安全代理模式（不允许环境变量注入）。请优先使用 `aoa secrets http` / `secrets token` / `secrets gateway-url`；如官方 SDK 确需直接读取环境变量，请到专才 Bot 的「配置与协作 → 密钥引用」中手动开启 L2 子进程注入。", ErrForbidden, resolved.binding.Alias)
 	}
 
 	env := make(map[string]string, len(resolved.record.Fields))

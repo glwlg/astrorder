@@ -2,10 +2,14 @@ package connections
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -25,6 +29,7 @@ const (
 	agyStateStaleTTL     = 2 * time.Hour
 	agyQuotaReadCacheTTL = 90 * time.Second
 	agyQuotaStaleTTL     = 2 * time.Hour
+	agyDiskColdStartTTL  = 24 * time.Hour
 )
 
 // agyQuotaQueryPaused can disable outbound AGY account quota probes in tests or
@@ -54,10 +59,126 @@ var (
 
 type agyReadCache struct {
 	mu        sync.Mutex
+	diskDir   string
 	entries   map[string]cachedAgyRead
 	inFlight  map[string]*agyReadFlight
 	envGen    map[string]uint64
 	globalGen uint64
+}
+
+type agyDiskCacheRecord struct {
+	EnvID    string `json:"env_id"`
+	Schema   string `json:"schema"`
+	Utf8Json []byte `json:"utf8_json"`
+	SavedAt  int64  `json:"saved_at"`
+}
+
+func newAgyReadCache(storePath string) agyReadCache {
+	dbPath := strings.TrimSpace(storePath)
+	if dbPath == "" || dbPath == ":memory:" || strings.HasPrefix(dbPath, "file::memory:") {
+		return agyReadCache{}
+	}
+	return agyReadCache{
+		diskDir: filepath.Join(filepath.Dir(dbPath), "agy-read-cache"),
+	}
+}
+
+func agyDiskEnvPrefix(envID string) string {
+	sum := sha256.Sum256([]byte(envID))
+	return hex.EncodeToString(sum[:8])
+}
+
+func agyDiskCacheFilename(envID, key string) string {
+	keySum := sha256.Sum256([]byte(key))
+	return agyDiskEnvPrefix(envID) + "_" + hex.EncodeToString(keySum[:8]) + ".json"
+}
+
+func (c *agyReadCache) loadDiskEntry(key, envID string) (cachedAgyRead, bool) {
+	if c.diskDir == "" || envID == "" {
+		return cachedAgyRead{}, false
+	}
+	fullPath := filepath.Join(c.diskDir, agyDiskCacheFilename(envID, key))
+	data, err := os.ReadFile(fullPath)
+	if err != nil || len(data) == 0 {
+		return cachedAgyRead{}, false
+	}
+	var rec agyDiskCacheRecord
+	if err := json.Unmarshal(data, &rec); err != nil || rec.EnvID != envID || len(rec.Utf8Json) == 0 {
+		_ = os.Remove(fullPath)
+		return cachedAgyRead{}, false
+	}
+	savedAt := time.Unix(rec.SavedAt, 0)
+	if time.Since(savedAt) > agyDiskColdStartTTL {
+		_ = os.Remove(fullPath)
+		return cachedAgyRead{}, false
+	}
+	// Mark freshUntil in the past so cold-start hits serve instantaneously and
+	// immediately trigger a coalesced background refresh to pick up live changes.
+	return cachedAgyRead{
+		envID: envID,
+		out: &pb.AgyAccountResponse{
+			Result: &pb.NativeJson{
+				Schema:   rec.Schema,
+				Utf8Json: rec.Utf8Json,
+			},
+		},
+		freshUntil: time.Time{},
+		staleUntil: savedAt.Add(agyDiskColdStartTTL),
+	}, true
+}
+
+func (c *agyReadCache) saveDiskEntry(key, envID string, out *pb.AgyAccountResponse, savedAt time.Time) {
+	if c.diskDir == "" || envID == "" || out == nil || out.GetResult() == nil {
+		return
+	}
+	utf8JSON := out.GetResult().GetUtf8Json()
+	if len(utf8JSON) == 0 {
+		return
+	}
+	payload, err := json.Marshal(agyDiskCacheRecord{
+		EnvID:    envID,
+		Schema:   out.GetResult().GetSchema(),
+		Utf8Json: utf8JSON,
+		SavedAt:  savedAt.Unix(),
+	})
+	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(c.diskDir, 0o755); err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(c.diskDir, ".agy-*.tmp")
+	if err != nil {
+		return
+	}
+	tmpPath := tmp.Name()
+	_, wErr := tmp.Write(payload)
+	cErr := tmp.Close()
+	if wErr != nil || cErr != nil {
+		_ = os.Remove(tmpPath)
+		return
+	}
+	target := filepath.Join(c.diskDir, agyDiskCacheFilename(envID, key))
+	if err := os.Rename(tmpPath, target); err != nil {
+		_ = os.Remove(tmpPath)
+	}
+}
+
+func (c *agyReadCache) clearDiskEntries(envID string) {
+	if c.diskDir == "" {
+		return
+	}
+	pattern := filepath.Join(c.diskDir, "*.json")
+	if envID != "" {
+		pattern = filepath.Join(c.diskDir, agyDiskEnvPrefix(envID)+"_*.json")
+	}
+	matches, err := filepath.Glob(pattern)
+	if err != nil {
+		return
+	}
+	for _, p := range matches {
+		_ = os.Remove(p)
+	}
 }
 
 type cachedAgyRead struct {
@@ -90,6 +211,7 @@ func (c *agyReadCache) invalidate(envID string) {
 			}
 		}
 		c.inFlight = nil
+		c.clearDiskEntries("")
 		c.mu.Unlock()
 		for _, cancel := range cancels {
 			cancel()
@@ -110,6 +232,7 @@ func (c *agyReadCache) invalidate(envID string) {
 			delete(c.inFlight, k)
 		}
 	}
+	c.clearDiskEntries(envID)
 	c.mu.Unlock()
 	for _, cancel := range cancels {
 		cancel()
@@ -157,6 +280,7 @@ func (c *agyReadCache) startFlightLocked(
 				freshUntil: now.Add(freshTTL),
 				staleUntil: now.Add(effectiveStale),
 			}
+			c.saveDiskEntry(key, cacheEnv, out, now)
 		}
 		flight.out = out
 		flight.err = err
@@ -179,7 +303,18 @@ func (c *agyReadCache) run(
 	c.mu.Lock()
 	var staleEntry *cachedAgyRead
 	if !bypassCache && freshTTL > 0 && cacheEnv != "" {
-		if entry, ok := c.entries[key]; ok {
+		entry, ok := c.entries[key]
+		if !ok {
+			if diskEntry, diskOK := c.loadDiskEntry(key, cacheEnv); diskOK {
+				if c.entries == nil {
+					c.entries = make(map[string]cachedAgyRead)
+				}
+				c.entries[key] = diskEntry
+				entry = diskEntry
+				ok = true
+			}
+		}
+		if ok {
 			if now.Before(entry.freshUntil) {
 				c.mu.Unlock()
 				return entry.out, nil
@@ -327,7 +462,12 @@ func writeAgyReadError(w http.ResponseWriter, err error) {
 	writeError(w, code, "agy_account_operation", message)
 }
 
-func (h *Handler) readAgyState(ctx context.Context, envID string, target *pb.RuntimeTarget, freshRead bool) (string, error) {
+type agyTargetState struct {
+	currentID              string
+	isolatedQuotaSupported bool
+}
+
+func (h *Handler) readAgyState(ctx context.Context, envID string, target *pb.RuntimeTarget, freshRead bool) (agyTargetState, error) {
 	stateReq := &pb.AgyAccountRequest{
 		Target: target,
 		Action: pb.AgyAccountAction_AGY_ACCOUNT_ACTION_READ_STATE,
@@ -336,31 +476,52 @@ func (h *Handler) readAgyState(ctx context.Context, envID string, target *pb.Run
 		return h.client.Runtime.ManageAgyAccount(callCtx, stateReq)
 	})
 	if err != nil {
-		return "", err
+		return agyTargetState{}, err
 	}
 	result := out.GetResult()
 	if result.GetSchema() != "astrorder.agy-account-vault-result.v1" || !json.Valid(result.GetUtf8Json()) {
-		return "", errInvalidAgyResponse
+		return agyTargetState{}, errInvalidAgyResponse
 	}
 	var state struct {
-		Identity string `json:"identity"`
+		Identity       string `json:"identity"`
+		QuotaSupported bool   `json:"quota_supported"`
 	}
 	if json.Unmarshal(result.Utf8Json, &state) != nil {
-		return "", errInvalidAgyResponse
+		return agyTargetState{}, errInvalidAgyResponse
 	}
 	if state.Identity == "" {
-		return "", nil
+		return agyTargetState{isolatedQuotaSupported: state.QuotaSupported}, nil
 	}
 	entries, err := h.agyVault.List()
 	if err != nil {
-		return "", errAgyVaultList
+		return agyTargetState{}, errAgyVaultList
 	}
 	for _, entry := range entries {
 		if entry.Identity == state.Identity {
-			return entry.ID, nil
+			return agyTargetState{currentID: entry.ID, isolatedQuotaSupported: state.QuotaSupported}, nil
 		}
 	}
-	return "current", nil
+	return agyTargetState{currentID: "current", isolatedQuotaSupported: state.QuotaSupported}, nil
+}
+
+func (h *Handler) readIsolatedAgyQuota(ctx context.Context, envID, accountID string, target *pb.RuntimeTarget, cred []byte, freshRead bool) ([]byte, error) {
+	quotaReq := &pb.AgyAccountRequest{
+		Target:     target,
+		Action:     pb.AgyAccountAction_AGY_ACCOUNT_ACTION_READ_QUOTA,
+		AccountId:  accountID,
+		Credential: cred,
+	}
+	out, err := h.agyReadCache.run(ctx, "quota:"+envID+":"+accountID, envID, agyQuotaReadCacheTTL, agyQuotaStaleTTL, freshRead, func(callCtx context.Context) (*pb.AgyAccountResponse, error) {
+		return h.client.Runtime.ManageAgyAccount(callCtx, quotaReq)
+	})
+	if err != nil {
+		return nil, err
+	}
+	result := out.GetResult()
+	if result.GetSchema() != "astrorder.agy-account-vault-result.v1" || !json.Valid(result.GetUtf8Json()) {
+		return nil, errInvalidAgyResponse
+	}
+	return result.GetUtf8Json(), nil
 }
 
 func (h *Handler) readActiveAgyQuota(ctx context.Context, envID, currentID string, target *pb.RuntimeTarget, freshRead bool) ([]byte, error) {
@@ -517,6 +678,21 @@ func (h *Handler) handleAgyAccounts(w http.ResponseWriter, r *http.Request, path
 				return
 			}
 			req.Action = pb.AgyAccountAction_AGY_ACCOUNT_ACTION_CAPTURE_CREDENTIAL
+		case "delete":
+			if body.AccountID == "" || body.AccountID == "current" {
+				writeError(w, http.StatusUnprocessableEntity, "invalid_account", "请选择要删除的已保存 AGY 账号")
+				return
+			}
+			if err := h.agyVault.Delete(body.AccountID); errors.Is(err, agyaccounts.ErrNotFound) {
+				writeError(w, http.StatusNotFound, "account_not_found", err.Error())
+				return
+			} else if err != nil {
+				writeError(w, http.StatusInternalServerError, "vault_error", "无法删除 AGY 账号")
+				return
+			}
+			h.agyReadCache.invalidate("")
+			writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "account_id": body.AccountID})
+			return
 		case "switch":
 			if body.AccountID == "" || body.AccountID == "current" {
 				writeError(w, http.StatusUnprocessableEntity, "invalid_account", "请选择已保存的 AGY 账号")
@@ -561,35 +737,63 @@ func (h *Handler) handleAgyAccounts(w http.ResponseWriter, r *http.Request, path
 	}
 	target := runtimeTarget("antigravity", &envID, sshConn)
 	freshRead := r.URL.Query().Get("fresh") == "1" || r.URL.Query().Get("refresh") == "1"
+	manualRead := r.URL.Query().Get("manual") == "1"
 	switch req.Action {
 	case pb.AgyAccountAction_AGY_ACCOUNT_ACTION_READ_STATE:
-		currentID, err := h.readAgyState(ctx, envID, target, freshRead)
+		state, err := h.readAgyState(ctx, envID, target, freshRead)
 		if err != nil {
 			writeAgyReadError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"current_account_id": currentID,
-			"quota_supported":    !agyQuotaQueryPaused,
-			"quota_paused":       agyQuotaQueryPaused,
-			"quota_current_only": true,
+			"current_account_id":       state.currentID,
+			"quota_supported":          !agyQuotaQueryPaused,
+			"isolated_quota_supported": !agyQuotaQueryPaused && state.isolatedQuotaSupported,
+			"quota_paused":             agyQuotaQueryPaused,
+			"quota_current_only":       true,
 		})
 		return
 	case pb.AgyAccountAction_AGY_ACCOUNT_ACTION_READ_QUOTA:
-		currentID, err := h.readAgyState(ctx, envID, target, freshRead)
+		state, err := h.readAgyState(ctx, envID, target, freshRead)
 		if err != nil {
 			writeAgyReadError(w, err)
 			return
 		}
-		if currentID == "" {
-			writeError(w, http.StatusConflict, "not_logged_in", "目标环境尚未登录 AGY")
+		if accountID == "current" || (state.currentID != "" && accountID == state.currentID) {
+			if state.currentID == "" {
+				writeError(w, http.StatusConflict, "not_logged_in", "目标环境尚未登录 AGY")
+				return
+			}
+			quotaJSON, err := h.readActiveAgyQuota(ctx, envID, state.currentID, target, freshRead)
+			if err != nil {
+				writeAgyReadError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, json.RawMessage(quotaJSON))
 			return
 		}
-		if accountID != "current" && accountID != currentID {
+		if !manualRead {
+			if state.currentID == "" {
+				writeError(w, http.StatusConflict, "not_logged_in", "目标环境尚未登录 AGY")
+				return
+			}
 			writeError(w, http.StatusForbidden, "agy_current_account_only", "仅支持查询当前在用 AGY 账号的额度，不探测非活跃账号")
 			return
 		}
-		quotaJSON, err := h.readActiveAgyQuota(ctx, envID, currentID, target, freshRead)
+		if !state.isolatedQuotaSupported {
+			writeError(w, http.StatusConflict, "isolated_quota_unsupported", "此系统暂不支持隔离查询未激活 AGY 账号额度，请切换到 WSL/Linux 目标后重试")
+			return
+		}
+		cred, err := h.agyVault.Credential(accountID)
+		if errors.Is(err, agyaccounts.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "account_not_found", err.Error())
+			return
+		}
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "vault_error", "无法读取 AGY 账号凭证")
+			return
+		}
+		quotaJSON, err := h.readIsolatedAgyQuota(ctx, envID, accountID, target, cred, freshRead)
 		if err != nil {
 			writeAgyReadError(w, err)
 			return

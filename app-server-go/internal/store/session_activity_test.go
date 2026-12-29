@@ -67,3 +67,52 @@ func TestAdvanceSessionActivityIsIdempotentForSubMicrosecondTimes(t *testing.T) 
 		t.Fatalf("second pass changed the session again: %v %v", changed, err)
 	}
 }
+
+func TestUpdateSessionMetadataPreservesUpdatedAt(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "app.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	const original = "2026-01-01T00:00:00.000Z"
+	if _, err := st.UpsertSession(ctx, map[string]any{
+		"id":            "s1",
+		"agent_id":      "agent",
+		"title":         "old title",
+		"status":        "idle",
+		"control_state": "unbound",
+		"updated_at":    original,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, patch := range []map[string]any{
+		{"control_state": "owned"},
+		{"title": "renamed title"},
+		{"archived": true, "archived_at": "2026-01-05T00:00:00Z"},
+		{"archived": false, "archived_at": nil},
+		{"ephemeral": true},
+		{"workspace": "/work/new"},
+	} {
+		row, err := st.UpdateSession(ctx, "agent", "s1", patch)
+		if err != nil {
+			t.Fatalf("UpdateSession(%v): %v", patch, err)
+		}
+		if got := row["updated_at"]; got != original {
+			t.Fatalf("UpdateSession(%v) mutated updated_at to %v, want %v", patch, got, original)
+		}
+	}
+
+	const explicit = "2026-02-03T04:05:06.000Z"
+	row, err := st.UpdateSession(ctx, "agent", "s1", map[string]any{
+		"updated_at": explicit,
+	})
+	if err != nil {
+		t.Fatalf("UpdateSession(explicit updated_at): %v", err)
+	}
+	if got := row["updated_at"]; got != explicit {
+		t.Fatalf("explicit updated_at = %v, want %v", got, explicit)
+	}
+}

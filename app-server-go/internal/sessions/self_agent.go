@@ -109,7 +109,10 @@ func (h *Handler) RunSelfAgentTurn(ctx context.Context, req SelfAgentTurnRequest
 		}
 	}
 	runtimeApprovalMode := "auto"
-	if effectivePerm == "full_access" {
+	if effectivePerm == "full_access" || (kind == "antigravity" && effectivePerm == "auto") {
+		// Headless private twin turns have no interactive approval UI. Antigravity
+		// only auto-approves session/request_permission when mode == "full_access"
+		// (analogous to Codex approvalPolicy == "never" in auto mode).
 		runtimeApprovalMode = "full_access"
 	}
 
@@ -124,7 +127,7 @@ func (h *Handler) RunSelfAgentTurn(ctx context.Context, req SelfAgentTurnRequest
 	}
 
 	sid := ref.GetSessionId()
-	if createdNew && h.client.Runtime != nil {
+	if (createdNew || kind == "antigravity") && h.client.Runtime != nil {
 		appCtx, stopApp := context.WithTimeout(ctx, 10*time.Second)
 		_, _ = h.client.Runtime.SetApprovalMode(appCtx, &pb.SetApprovalModeRequest{
 			Meta:    newCommandMeta("", ""),
@@ -178,7 +181,24 @@ func (h *Handler) RunSelfAgentTurn(ctx context.Context, req SelfAgentTurnRequest
 		return SelfAgentTurnResult{}, fmt.Errorf("心室原生 Agent 未确认执行请求：%v", err)
 	}
 
-	_, replyText, err := h.waitHandoffSummary(ctx, agent, ref, baseline, send, sendID)
+	autoApproveHeadless := func(approvalID string) {
+		if h.client == nil || h.client.Session == nil {
+			return
+		}
+		decision := pb.ApprovalDecision_APPROVAL_DECISION_ACCEPT
+		if effectivePerm == "read_only" {
+			decision = pb.ApprovalDecision_APPROVAL_DECISION_DECLINE
+		}
+		rCtx, stopR := context.WithTimeout(ctx, 5*time.Second)
+		defer stopR()
+		_, _ = h.client.Session.RespondApproval(rCtx, &pb.RespondApprovalRequest{
+			Meta:       newCommandMeta("", ""),
+			Session:    ref,
+			ApprovalId: &pb.ExactIdentifier{Value: &pb.ExactIdentifier_Text{Text: approvalID}},
+			Decision:   decision,
+		})
+	}
+	_, replyText, err := h.waitHandoffSummaryWithApproval(ctx, agent, ref, baseline, send, sendID, autoApproveHeadless)
 	if err != nil {
 		if ctx.Err() != nil {
 			intCtx, stopInt := context.WithTimeout(context.Background(), 5*time.Second)

@@ -62,6 +62,11 @@ func (h *Handler) invalidateAnalyticsCache() {
 	h.magpieQuotaCache = nil
 	h.magpieModelsCache = nil
 	h.magpieQuotaMu.Unlock()
+
+	h.agyQuotaMu.Lock()
+	h.agyQuotaCache = nil
+	h.clearAgyQuotaDiskCache()
+	h.agyQuotaMu.Unlock()
 }
 
 func (h *Handler) storeAnalyticsCacheLocked(cacheKey string, epoch uint64, status int, ct string, body []byte, completedAt time.Time) {

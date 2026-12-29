@@ -9,6 +9,11 @@ import (
 // Idle state, process EOF, and operation acceptance do not establish successful
 // model completion. Replay the exact fork's native completion notification.
 func (h *Handler) awaitHandoffCompletion(ctx context.Context, ref *pb.SessionRef, receipt *pb.CommandReceipt, commandID string) error {
+	return h.awaitHandoffCompletionWithApproval(ctx, ref, receipt, commandID, nil)
+}
+
+func (h *Handler) awaitHandoffCompletionWithApproval(ctx context.Context, ref *pb.SessionRef, receipt *pb.CommandReceipt, commandID string, onApproval func(approvalID string)) error {
+	handledApprovals := map[string]bool{}
 	afterBySession := map[string]int64{ref.SessionId: 0}
 	refreshOtherCursors := func() {
 		if h.client == nil || h.client.Daemon == nil {
@@ -159,6 +164,24 @@ func (h *Handler) awaitHandoffCompletion(ctx context.Context, ref *pb.SessionRef
 						return false, commandFailure(502, "Native summary generation failed")
 					}
 					return false, nil
+				}
+				if onApproval != nil && (event.EventType == "connector.event" || event.EventType == "approval.upsert") {
+					data := payload
+					if payload["type"] == "approval.upsert" {
+						if nested, ok := payload["data"].(map[string]any); ok {
+							data = nested
+						}
+					}
+					if (event.EventType == "approval.upsert" || payload["type"] == "approval.upsert") && stringValue(data, "state") == "pending" {
+						appID := stringValue(data, "id")
+						if appID == "" {
+							appID = stringValue(data, "target_id")
+						}
+						if appID != "" && !handledApprovals[appID] {
+							handledApprovals[appID] = true
+							go onApproval(appID)
+						}
+					}
 				}
 				if event.EventType == "connector.event" || event.EventType == "command.upsert" {
 					data := payload

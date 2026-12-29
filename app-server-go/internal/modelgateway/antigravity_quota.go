@@ -428,6 +428,16 @@ func (h *Handler) fetchAntigravityQuotaSnapshot(
 
 	h.agyQuotaMu.Lock()
 	cached, hasCached := h.agyQuotaCache[agentKey]
+	if !hasCached && !forceRefresh {
+		if diskCached, ok := h.loadAgyQuotaDiskCache(agentKey); ok {
+			if h.agyQuotaCache == nil {
+				h.agyQuotaCache = make(map[string]cachedAgyQuotaSnapshot)
+			}
+			h.agyQuotaCache[agentKey] = diskCached
+			cached = diskCached
+			hasCached = true
+		}
+	}
 	if !forceRefresh && hasCached && now.Before(cached.staleUntil) {
 		isFresh := now.Before(cached.freshUntil)
 		var bgFlight *agyQuotaSnapshotFlight
@@ -526,6 +536,7 @@ func (h *Handler) runAntigravityQuotaSnapshotFlight(
 			freshUntil: completedAt.Add(agyQuotaSnapshotFreshTTL),
 			staleUntil: completedAt.Add(agyQuotaSnapshotStaleTTL),
 		}
+		h.saveAgyQuotaDiskCache(agentKey, raw, completedAt)
 	}
 	flight.raw = raw
 	flight.ok = ok

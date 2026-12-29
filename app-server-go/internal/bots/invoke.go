@@ -141,7 +141,7 @@ func composeBotBrief(
 	trimmedCallerWS := strings.TrimSpace(callerWorkspace)
 	if len(bot.SecretBindings) > 0 {
 		b.WriteString("\n\n---\n【已授权密钥（零明文安全调用）】\n")
-		b.WriteString("以下密钥已在星序密钥管理中安全授权给本专才 Bot，**切勿向用户索要或打印明文密钥**；执行前先调用 `astrorder-agent secrets list` 查看字段占位符与允许访问的域名：\n")
+		b.WriteString("以下密钥已在星序密钥管理中安全授权给本专才 Bot，**切勿向用户索要或打印明文密钥**；执行前先调用 `aoa secrets list` 查看字段占位符与允许访问的域名：\n")
 		for _, bind := range bot.SecretBindings {
 			modeDesc := "L1 零明文安全代理 / 令牌代换（推荐：`secrets http` / `secrets token` / `secrets gateway-url`）"
 			if bind.AllowEnvExec {
@@ -164,7 +164,7 @@ func composeBotBrief(
 	if trimmedCallerKey != "" && notifyCaller {
 		b.WriteString("\n---\n【任务完成自动回告约定】\n")
 		b.WriteString("任务完成交付（或遇到需发起方决策的阻塞）后，请主动向发起会话回传交付摘要与最终产物绝对路径：\n")
-		b.WriteString(fmt.Sprintf("`astrorder-agent sessions send --session %s --text \"【来自 %s | %s】<交付结论、产物绝对路径与验收摘要>\"`\n", trimmedCallerKey, bot.Name, jobID))
+		b.WriteString(fmt.Sprintf("`aoa sessions send --key %s --text \"【来自 %s | %s】<交付结论、产物绝对路径与验收摘要>\"`\n", trimmedCallerKey, bot.Name, jobID))
 	}
 	return b.String()
 }

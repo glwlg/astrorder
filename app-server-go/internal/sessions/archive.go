@@ -102,6 +102,7 @@ func (h *Handler) UnarchiveSession(ctx context.Context, agentID, sessionID strin
 	updated, err := h.store.UpdateSession(ctx, agentID, sessionID, map[string]any{
 		"archived":    false,
 		"archived_at": nil,
+		"updated_at":  time.Now().UTC().Format(time.RFC3339Nano),
 	})
 	if err != nil {
 		return nil, err

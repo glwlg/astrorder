@@ -1597,11 +1597,29 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			nativeKind = store.PrivateNoosphereSelfKind
 			existingEphemeral = true
 		}
+		existingStatus := strings.TrimSpace(fmt.Sprint(existing["status"]))
+		existingUpdatedAt := existing["updated_at"]
+		nextUpdatedAt := existingUpdatedAt
+		// Non-activity daemon announcements (e.g. Antigravity AttachSession / model switch
+		// emitting session.upsert with status="idle" and updated_at=time.Now()) must NEVER
+		// overwrite a dormant session's conversation activity timestamp. Only genuine
+		// active-state transitions (entering/leaving running or waiting_approval) or native
+		// discovery probes (control_state="unbound") may advance updated_at monotonically.
+		activeTransition := status == "running" || status == "waiting_approval" ||
+			existingStatus == "running" || existingStatus == "waiting_approval"
+		if activeTransition || controlState == "unbound" {
+			if incomingTime, okIn := store.ParseTime(updatedAt); okIn == nil {
+				incomingTime = incomingTime.UTC().Truncate(time.Microsecond)
+				if existingTime, okEx := store.ParseTime(existingUpdatedAt); okEx != nil || incomingTime.After(existingTime) {
+					nextUpdatedAt = incomingTime.Format("2006-01-02 15:04:05.000000")
+				}
+			}
+		}
 		_, execErr := tx.ExecContext(ctx, `UPDATE sessions SET title=?,workspace=?,status=?,source_id=?,connection_id=?,source_session_id=?,
 project_id=?,project_name=?,history_state=?,native_kind=?,ephemeral=?,control_state=?,handoff_from_agent_id=?,handoff_from_session_id=?,updated_at=?
 WHERE agent_id=? AND id=?`, title, workspace, status, sourceID, nullablePayload(payload, "connection_id"), sourceSessionID,
 			projectID, projectName, historyState, nativeKind, existingEphemeral || ephemeral, controlState,
-			handoffAgent, handoffSession, updatedAt, agentID, id)
+			handoffAgent, handoffSession, nextUpdatedAt, agentID, id)
 		if execErr != nil {
 			return nil, execErr
 		}

@@ -542,7 +542,7 @@ func buildTemplateAgentsMD(name, desc, instructions, existing string) string {
 	}
 	b.WriteString("## 输入与跨会话协作约定\n\n")
 	b.WriteString("1. **优先消费已推送材料**：先阅读派单说明，并检查工作区 `inbox/<job-id>/` 中已推送的附件、素材与参考稿，默认无需跨项目翻找无关源码。\n")
-	b.WriteString("2. **按需回溯补充**：若执行中判断确需更多源项目背景、配置或素材，可按需读取发起方附带的上下文目录，或通过 `astrorder-agent sessions read/send` 向发起方确认。\n")
+	b.WriteString("2. **按需回溯补充**：若执行中判断确需更多源项目背景、配置或素材，可按需读取发起方附带的上下文目录，或通过 `aoa sessions read/send` 向发起方确认。\n")
 	b.WriteString("3. **任务隔离与产物归档**：每次任务尽量在独立任务目录中产出交付物，避免覆盖历史任务的成品。\n\n")
 	b.WriteString("## 交付与自检标准\n\n")
 	b.WriteString("- 输出最终交付物的明确文件路径、核心变更摘要与必要的验证结果。\n")

@@ -4339,13 +4339,13 @@ func buildGPUHandoffBrief(job *ComputeJob, rt *RuntimeInstance, telemetryLine, d
 		b.WriteString("\n")
 	}
 	b.WriteString("\n### 远端执行与止损指引\n")
-	b.WriteString(fmt.Sprintf("1. 远端执行 Python / `!shell`：`astrorder-agent ext call colab-compute exec --param endpoint=%s --param code=\"...\"`（下载大模型或长耗时推理请用 `nohup ... > /tmp/run.log 2>&1 &` 后台执行并轮询日志，避免单次同步阻塞）\n", rt.Endpoint))
-	b.WriteString(fmt.Sprintf("2. 如远端 Kernel 卡死或显存未释放可一键重置：`astrorder-agent ext call colab-compute restart_kernel --param endpoint=%s --param mode=restart`\n", rt.Endpoint))
-	b.WriteString(fmt.Sprintf("3. 将生成产物拉回当前工作区：`astrorder-agent ext call colab-compute download --param endpoint=%s --param remote_path=/content/... --param output_dir=%s`\n", rt.Endpoint, firstNonEmpty(job.OutputDir, "output")))
+	b.WriteString(fmt.Sprintf("1. 远端执行 Python / `!shell`：`aoa ext call colab-compute exec --param endpoint=%s --param code=\"...\"`（下载大模型或长耗时推理请用 `nohup ... > /tmp/run.log 2>&1 &` 后台执行并轮询日志，避免单次同步阻塞）\n", rt.Endpoint))
+	b.WriteString(fmt.Sprintf("2. 如远端 Kernel 卡死或显存未释放可一键重置：`aoa ext call colab-compute restart_kernel --param endpoint=%s --param mode=restart`\n", rt.Endpoint))
+	b.WriteString(fmt.Sprintf("3. 将生成产物拉回当前工作区：`aoa ext call colab-compute download --param endpoint=%s --param remote_path=/content/... --param output_dir=%s`\n", rt.Endpoint, firstNonEmpty(job.OutputDir, "output")))
 	if keepAlive {
-		b.WriteString(fmt.Sprintf("4. **【请勿释放 GPU】本卡处于多 Bot 接力复用模式**：完成任务并回传产物后，**不要调用 `astrorder-agent ext call colab-compute stop --param endpoint=%s`**（系统已开启防误关保护），直接汇报完成结果即可，由用户在算力台交接给下一个 Bot 或统一手动释放。\n", rt.Endpoint))
+		b.WriteString(fmt.Sprintf("4. **【请勿释放 GPU】本卡处于多 Bot 接力复用模式**：完成任务并回传产物后，**不要调用 `aoa ext call colab-compute stop --param endpoint=%s`**（系统已开启防误关保护），直接汇报完成结果即可，由用户在算力台交接给下一个 Bot 或统一手动释放。\n", rt.Endpoint))
 	} else {
-		b.WriteString(fmt.Sprintf("4. **任务完成并确认产物已回传后，请立即释放 GPU 停止计费**：`astrorder-agent ext call colab-compute stop --param endpoint=%s`\n", rt.Endpoint))
+		b.WriteString(fmt.Sprintf("4. **任务完成并确认产物已回传后，请立即释放 GPU 停止计费**：`aoa ext call colab-compute stop --param endpoint=%s`\n", rt.Endpoint))
 	}
 	return b.String()
 }

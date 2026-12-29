@@ -265,3 +265,177 @@ func TestCommandInputsSniffsMisnamedImageMagicBytes(t *testing.T) {
 		t.Fatalf("expected hermes attachment image/png + wechat.png, got media=%q name=%q", att.MediaType, att.Name)
 	}
 }
+
+func TestLargeMultiPDFAndOversizedImageRelayToWorkspaceFiles(t *testing.T) {
+	h, st, _, cleanup := setupTestServer(t, &mockDaemonServer{})
+	defer cleanup()
+	ctx := context.Background()
+	h.attachmentsDir = t.TempDir()
+	work := t.TempDir()
+	h.maxAttachmentSize = 200 * 1024 * 1024
+	h.resolver = targetfs.NewResolver(targetfs.ResolverOptions{Store: st, DefaultWorkspace: work, AllowedRoots: []string{work}})
+
+	if _, err := st.UpsertAgent(ctx, map[string]any{"id": "agy-agent", "kind": "antigravity", "name": "Antigravity", "status": "ready"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertAgent(ctx, map[string]any{"id": "hermes-agent", "kind": "hermes", "name": "Hermes", "status": "ready"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Three PDFs totaling > 10 MiB (each 5 MiB -> 15 MiB total) must stage cleanly without hitting the old 10 MiB cap.
+	pdfChunk := make([]byte, 5*1024*1024)
+	copy(pdfChunk, "%PDF-1.7\n")
+	for i, name := range []string{"doc-1.pdf", "doc-2.pdf", "doc-3.pdf"} {
+		blobName := "pdf-" + string(rune('1'+i)) + ".blob"
+		if err := os.WriteFile(filepath.Join(h.attachmentsDir, blobName), pdfChunk, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.AddAttachment(ctx, map[string]any{
+			"id": "att-pdf-" + string(rune('1'+i)), "name": name, "media_type": "application/pdf", "storage_name": blobName, "size": len(pdfChunk),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cmdPDFs := map[string]any{
+		"id":          "cmd-multi-pdf",
+		"agent_id":    "agy-agent",
+		"text":        "review three interface docs",
+		"attachments": []any{map[string]any{"id": "att-pdf-1"}, map[string]any{"id": "att-pdf-2"}, map[string]any{"id": "att-pdf-3"}},
+	}
+	parts, err := h.commandInputs(ctx, cmdPDFs, map[string]any{"workspace": work})
+	if err != nil {
+		t.Fatalf("multi large PDF staging failed: %v", err)
+	}
+	if len(parts) != 1 || parts[0].GetText() == nil {
+		t.Fatalf("expected 1 expanded text part with file refs, got %+v", parts)
+	}
+	promptText := parts[0].GetText().GetText()
+	for _, name := range []string{"doc-1.pdf", "doc-2.pdf", "doc-3.pdf"} {
+		if !strings.Contains(promptText, name) {
+			t.Fatalf("expected staged ref for %s in prompt: %q", name, promptText)
+		}
+		matches, globErr := filepath.Glob(filepath.Join(work, ".astrorder", "attachments", "*", name))
+		if globErr != nil || len(matches) != 1 {
+			t.Fatalf("expected staged file %s on disk, got %v (err=%v)", name, matches, globErr)
+		}
+	}
+
+	// 2. Oversized image (> 4 MiB single inline cap) + duplicate filename must automatically relay to workspace files.
+	bigPNG := make([]byte, 5*1024*1024)
+	copy(bigPNG, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	smallPNG := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 1, 2, 3, 4}
+	if err := os.WriteFile(filepath.Join(h.attachmentsDir, "big-shot-1.blob"), bigPNG, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.attachmentsDir, "big-shot-2.blob"), bigPNG, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.attachmentsDir, "small-shot.blob"), smallPNG, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, rec := range []map[string]any{
+		{"id": "att-big-1", "name": "shot.png", "media_type": "image/png", "storage_name": "big-shot-1.blob", "size": len(bigPNG)},
+		{"id": "att-big-2", "name": "shot.png", "media_type": "image/png", "storage_name": "big-shot-2.blob", "size": len(bigPNG)},
+		{"id": "att-small", "name": "mini.png", "media_type": "image/png", "storage_name": "small-shot.blob", "size": len(smallPNG)},
+	} {
+		if _, err := st.AddAttachment(ctx, rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cmdImages := map[string]any{
+		"id":          "cmd-oversized-images",
+		"agent_id":    "agy-agent",
+		"text":        "check screenshots",
+		"attachments": []any{map[string]any{"id": "att-small"}, map[string]any{"id": "att-big-1"}, map[string]any{"id": "att-big-2"}},
+	}
+	imgParts, err := h.commandInputs(ctx, cmdImages, map[string]any{"workspace": work})
+	if err != nil {
+		t.Fatalf("oversized image relay failed: %v", err)
+	}
+	if len(imgParts) != 2 || imgParts[0].GetText() == nil || imgParts[1].GetImageUrl() == nil {
+		t.Fatalf("expected 1 text (with 2 relayed big images) + 1 inline small image, got %d parts", len(imgParts))
+	}
+	relayedText := imgParts[0].GetText().GetText()
+	if !strings.Contains(relayedText, "/shot.png") || !strings.Contains(relayedText, "/shot-2.png") {
+		t.Fatalf("expected deduplicated relayed filenames shot.png and shot-2.png, got %q", relayedText)
+	}
+
+	// 3. Hermes with 10 MiB+ multi-PDF automatically falls back to workspace file relay instead of blowing 16 MB gRPC limit.
+	cmdHermesBig := map[string]any{
+		"id":          "cmd-hermes-big",
+		"agent_id":    "hermes-agent",
+		"text":        "read large pdfs",
+		"attachments": []any{map[string]any{"id": "att-pdf-1"}, map[string]any{"id": "att-pdf-2"}},
+	}
+	hermesParts, err := h.commandInputs(ctx, cmdHermesBig, map[string]any{"workspace": work})
+	if err != nil {
+		t.Fatalf("hermes large file relay failed: %v", err)
+	}
+	if len(hermesParts) != 2 || hermesParts[0].GetText() == nil || hermesParts[1].GetAttachment() == nil {
+		t.Fatalf("expected first 5 MiB PDF inline and second 5 MiB PDF relayed via workspace file path, got %d parts", len(hermesParts))
+	}
+	if !strings.Contains(hermesParts[0].GetText().GetText(), "doc-2.pdf") || !strings.Contains(hermesParts[0].GetText().GetText(), ".astrorder/attachments/") {
+		t.Fatalf("expected doc-2.pdf relayed in Hermes prompt, got %q", hermesParts[0].GetText().GetText())
+	}
+}
+
+func TestVideoAttachmentsStageIntoTargetWorkspaceForAntigravityAndHermes(t *testing.T) {
+	h, st, _, cleanup := setupTestServer(t, &mockDaemonServer{})
+	defer cleanup()
+	ctx := context.Background()
+	h.attachmentsDir = t.TempDir()
+	work := t.TempDir()
+	h.resolver = targetfs.NewResolver(targetfs.ResolverOptions{Store: st, DefaultWorkspace: work, AllowedRoots: []string{work}})
+
+	for _, ag := range []map[string]any{
+		{"id": "agy-video", "kind": "antigravity", "name": "Antigravity", "status": "ready"},
+		{"id": "hermes-video", "kind": "hermes", "name": "Hermes", "status": "ready"},
+	} {
+		if _, err := st.UpsertAgent(ctx, ag); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mp4Bytes := []byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 0x02, 0, 'i', 's', 'o', 'm', 'm', 'p', '4', '1'}
+	if err := os.WriteFile(filepath.Join(h.attachmentsDir, "clip.blob"), mp4Bytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddAttachment(ctx, map[string]any{
+		"id":           "att-video",
+		"name":         "Fancun_Rec_20261222_155207.mp4",
+		"media_type":   "video/mp4",
+		"storage_name": "clip.blob",
+		"size":         len(mp4Bytes),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		cmdID   string
+		agentID string
+	}{
+		{cmdID: "cmd-agy-video", agentID: "agy-video"},
+		{cmdID: "cmd-hermes-video", agentID: "hermes-video"},
+	} {
+		t.Run(tc.agentID, func(t *testing.T) {
+			parts, err := h.commandInputs(ctx, map[string]any{
+				"id":          tc.cmdID,
+				"agent_id":    tc.agentID,
+				"text":        "拓扑能不能增加类似这样的3d版",
+				"attachments": []any{map[string]any{"id": "att-video"}},
+			}, map[string]any{"workspace": work})
+			if err != nil {
+				t.Fatalf("commandInputs failed for %s: %v", tc.agentID, err)
+			}
+			if len(parts) != 1 || parts[0].GetText() == nil {
+				t.Fatalf("expected single relayed text part for %s, got %+v", tc.agentID, parts)
+			}
+			prompt := parts[0].GetText().GetText()
+			if !strings.Contains(prompt, "Fancun_Rec_20261222_155207.mp4") || !strings.Contains(prompt, ".astrorder/attachments/") {
+				t.Fatalf("missing staged video path in prompt: %q", prompt)
+			}
+		})
+	}
+}

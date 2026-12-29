@@ -183,7 +183,7 @@ func (r *Resolver) Resolve(ctx context.Context, request ResolveRequest) (Resolve
 		}
 		var optionalRoots []string
 		if wslHome := inferLinuxUserHomeDir(wslConfig.HelperPath, ""); wslHome != "" {
-			optionalRoots = append(optionalRoots, wslHome+"/.hermes/cache")
+			optionalRoots = append(optionalRoots, wslHome+"/.astrorder", wslHome+"/.hermes/cache")
 		}
 		if sessionWorkspace != "" {
 			optionalRoots = append(optionalRoots, sessionWorkspace)
