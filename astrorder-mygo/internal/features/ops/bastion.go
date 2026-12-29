@@ -64,6 +64,7 @@ func (p *Page) Close() {
 	if p == nil {
 		return
 	}
+	p.stopGitLabPollTimer()
 	p.bastionCloseAllTerminals()
 }
 

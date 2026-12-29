@@ -83,6 +83,8 @@ type View struct {
 	expandedNotices      map[string]bool
 	expandedCodeComments map[string]bool
 	asyncQuestionPicks   map[string]string
+	asyncQuestionForms   map[string]*asyncQuestionFormState
+	syncUserInputForms   map[string]*syncUserInputFormState
 
 	// Dedicated effort slider animation state (inspired by examples/effort-slider)
 	effortSliderVal   float64
@@ -286,6 +288,8 @@ func New(store *state.Store, client *api.Client, cb Callbacks) *View {
 		expandedNotices:      make(map[string]bool),
 		expandedCodeComments: make(map[string]bool),
 		asyncQuestionPicks:   make(map[string]string),
+		asyncQuestionForms:   make(map[string]*asyncQuestionFormState),
+		syncUserInputForms:   make(map[string]*syncUserInputFormState),
 		agentCommands:        make(map[string][]api.AgentCommand),
 		agentMentions:        make(map[string][]api.AgentMention),
 		sessionSkills:        make(map[string][]api.SessionSkill),
@@ -695,7 +699,8 @@ func (v *View) Render(c *ui.Context) {
 		c.After(time.Millisecond)
 	}
 	optPadLeft, optPadRight := computeChatOpticalPadding(winW, hostX, availW, chatOpticalCenterMinWidth, snap.SidecarOpen)
-	readingW := theme.ReadingWidth(availW - optPadLeft - optPadRight)
+	gutter := theme.AdaptiveReadingGutter(availW - optPadLeft - optPadRight)
+	readingW := theme.AdaptiveReadingWidth(availW - optPadLeft - optPadRight)
 
 	root := ui.Column(c).
 		Bind(&v.rootHandle).
@@ -732,15 +737,16 @@ func (v *View) Render(c *ui.Context) {
 				streamPadRight = optPadRight + (156 - actualRightMargin)
 			}
 		}
-		streamReadingW := theme.ReadingWidth(availW - optPadLeft - streamPadRight)
+		streamReadingW := theme.AdaptiveReadingWidth(availW - optPadLeft - streamPadRight)
+		streamGutter := theme.AdaptiveReadingGutter(availW - optPadLeft - streamPadRight)
 		ui.Column(c.Key("chat-stream-lane")).
 			Grow(1).
 			MinHeight(0).
 			WidthPercent(100).
 			Children(func() {
-				v.renderStream(c, p, snap, rows, streamReadingW, optPadLeft, streamPadRight)
+				v.renderStream(c, p, snap, rows, streamReadingW, streamGutter/2+optPadLeft, streamGutter/2+streamPadRight)
 			})
-		v.renderComposer(c, p, snap, readingW, optPadLeft, optPadRight)
+		v.renderComposer(c, p, snap, readingW, gutter/2+optPadLeft, gutter/2+optPadRight)
 		if v.changesPanelOpen && !snap.ChatHomeActive {
 			v.renderChangesPanel(c, p, *snap, availW, availH)
 		}
@@ -980,6 +986,9 @@ func (v *View) RenderOverlays(c *ui.Context) {
 // HandleKey processes chat-level keyboard interactions: picker navigation
 // (Up/Down/Enter/Tab/Esc), Escape popover dismissal, and Cmd/Ctrl+V media paste.
 func (v *View) HandleKey(c *ui.Context, mods ui.Modifiers, key ui.Key) bool {
+	if key == ui.KeyEscape && v.dismissActiveSQLModal() {
+		return true
+	}
 	snap := v.snapshot()
 
 	// 1. Picker keyboard navigation takes priority when picker is open.

@@ -10,6 +10,8 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"astrorder.dev/mygo/internal/bridge"
+	"astrorder.dev/mygo/internal/features/plugins_host"
 	"astrorder.dev/mygo/internal/state"
 	"astrorder.dev/mygo/internal/theme"
 	"astrorder.dev/mygo/resources/icons"
@@ -26,6 +28,8 @@ type settingsWindowManager struct {
 
 	mu          sync.Mutex
 	win         *mygo.Window
+	webHost     *bridge.WebHost
+	pluginHost  *plugins_host.Host
 	unsub       func()
 	quitting    bool
 	tabHist     historyStack[string]
@@ -133,7 +137,12 @@ func (m *settingsWindowManager) Open(tab string) bool {
 			_ = win.SetIcon(iconBytes)
 		}
 
+		webHost := bridge.NewWebHost()
+		webHost.SetWindow(win)
+		pluginHost := plugins_host.New(webHost, m.wb.client, m.wb.store)
+
 		win.OnClose(func(e *mygo.CloseEvent) {
+			m.releaseEmbeddedWebView()
 			m.mu.Lock()
 			q := m.quitting
 			m.mu.Unlock()
@@ -148,14 +157,20 @@ func (m *settingsWindowManager) Open(tab string) bool {
 		})
 
 		win.OnClosed(func() {
+			m.releaseEmbeddedWebView()
 			m.mu.Lock()
 			var drop func()
 			if m.win == win {
 				m.win = nil
+				m.webHost = nil
+				m.pluginHost = nil
 				drop = m.unsub
 				m.unsub = nil
 			}
 			m.mu.Unlock()
+			if m.wb != nil && m.wb.settingsPage != nil {
+				m.wb.settingsPage.SetStandalonePluginHost(nil)
+			}
 			if drop != nil {
 				drop()
 			}
@@ -164,13 +179,19 @@ func (m *settingsWindowManager) Open(tab string) bool {
 		m.mu.Lock()
 		if m.quitting {
 			m.mu.Unlock()
+			pluginHost.Release()
 			unsub()
 			win.Destroy()
 			return false
 		}
 		m.win = win
+		m.webHost = webHost
+		m.pluginHost = pluginHost
 		m.unsub = unsub
 		m.mu.Unlock()
+		if m.wb != nil && m.wb.settingsPage != nil {
+			m.wb.settingsPage.SetStandalonePluginHost(pluginHost)
+		}
 	}
 
 	win.Show()
@@ -190,11 +211,31 @@ func (m *settingsWindowManager) IsOpen() bool {
 	return win != nil && !win.IsDestroyed() && win.IsVisible()
 }
 
-// Hide hides the standalone Settings window without destroying it (instant re-open).
+func (m *settingsWindowManager) releaseEmbeddedWebView() {
+	if m == nil {
+		return
+	}
+	if m.wb != nil && m.wb.settingsPage != nil {
+		m.wb.settingsPage.ReleaseRedactionWebView()
+	}
+	m.mu.Lock()
+	ph := m.pluginHost
+	wh := m.webHost
+	m.mu.Unlock()
+	if ph != nil {
+		ph.Release()
+	} else if wh != nil {
+		wh.Release()
+	}
+}
+
+// Hide hides the standalone Settings window without destroying it (instant re-open),
+// releasing any active embedded WebView2 immediately so idle Settings uses 0 MB WebView RAM.
 func (m *settingsWindowManager) Hide() {
 	if m == nil {
 		return
 	}
+	m.releaseEmbeddedWebView()
 	m.mu.Lock()
 	win := m.win
 	m.mu.Unlock()
@@ -221,13 +262,19 @@ func (m *settingsWindowManager) Close() {
 	if m == nil {
 		return
 	}
+	m.releaseEmbeddedWebView()
 	m.mu.Lock()
 	m.quitting = true
 	win := m.win
 	m.win = nil
+	m.webHost = nil
+	m.pluginHost = nil
 	unsub := m.unsub
 	m.unsub = nil
 	m.mu.Unlock()
+	if m.wb != nil && m.wb.settingsPage != nil {
+		m.wb.settingsPage.SetStandalonePluginHost(nil)
+	}
 
 	if unsub != nil {
 		unsub()

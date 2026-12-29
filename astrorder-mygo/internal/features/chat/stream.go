@@ -837,7 +837,7 @@ func messageToProcessStep(m api.Message, allowRunning bool) state.ProcessStep {
 	return step
 }
 
-func (v *View) renderStream(c *ui.Context, p theme.Palette, snap *viewSnapshot, rows []streamRow, readingW, optPadLeft, optPadRight float32) {
+func (v *View) renderStream(c *ui.Context, p theme.Palette, snap *viewSnapshot, rows []streamRow, readingW, padLeft, padRight float32) {
 	// Smooth follow-bottom with zero bouncy overshoot (pure EaseOut curve).
 	if v.listState.Key == nil {
 		v.listState.Key = v.streamRowKey
@@ -858,10 +858,10 @@ func (v *View) renderStream(c *ui.Context, p theme.Palette, snap *viewSnapshot, 
 				(snap.HasSession && !snap.MessagesLoaded && v.client != nil) ||
 				(!snap.HasSession && !snap.Connected && v.client != nil)
 			if isLoadingInitial {
-				v.renderLoadingSkeleton(c, p, snap, readingW, optPadLeft, optPadRight)
+				v.renderLoadingSkeleton(c, p, snap, readingW, padLeft, padRight)
 				return
 			}
-			v.renderEmptyState(c, p, snap, readingW, optPadLeft, optPadRight)
+			v.renderEmptyState(c, p, snap, readingW, padLeft, padRight)
 			return
 		}
 
@@ -872,8 +872,8 @@ func (v *View) renderStream(c *ui.Context, p theme.Palette, snap *viewSnapshot, 
 		if v.listUIKey != "" {
 			listCtx = c.Key(v.listUIKey)
 		}
-		rowPadLeft := theme.ReadingGutter/2 + optPadLeft
-		rowPadRight := theme.ReadingGutter/2 + optPadRight
+		rowPadLeft := padLeft
+		rowPadRight := padRight
 		boundReadingCol := false
 		list := ui.List(listCtx, &v.listState, len(rows), func(i int) {
 			r := &rows[i]
@@ -931,8 +931,8 @@ func (v *View) renderStream(c *ui.Context, p theme.Palette, snap *viewSnapshot, 
 		if !atEnd {
 			ui.Row(c).
 				Absolute().
-				Left(optPadLeft).
-				Right(optPadRight).
+				Left(padLeft).
+				Right(padRight).
 				Bottom(12).
 				Justify(ui.Center).
 				PassThrough().
@@ -1321,7 +1321,7 @@ func (v *View) renderAssistantTurn(c *ui.Context, p theme.Palette, snap *viewSna
 
 // renderLoadingSkeleton draws a clean, zero-jump Braun loading skeleton while session
 // messages are being fetched, preventing the jarring flash of empty-session starter buttons.
-func (v *View) renderLoadingSkeleton(c *ui.Context, p theme.Palette, snap *viewSnapshot, readingW, optPadLeft, optPadRight float32) {
+func (v *View) renderLoadingSkeleton(c *ui.Context, p theme.Palette, snap *viewSnapshot, readingW, padLeft, padRight float32) {
 	shimmerBase := ui.Hex("#ECEAE3")
 	shimmerMuted := ui.Hex("#F3F1EB")
 	if p.Dark {
@@ -1332,7 +1332,7 @@ func (v *View) renderLoadingSkeleton(c *ui.Context, p theme.Palette, snap *viewS
 	ui.Row(c.Key("chat-loading-skeleton")).
 		Fill().
 		Justify(ui.Center).
-		Padding(28, theme.ReadingGutter/2+optPadRight, 24, theme.ReadingGutter/2+optPadLeft).
+		Padding(28, padRight, 24, padLeft).
 		Children(func() {
 			ui.Column(c).
 				Bind(&v.readingColHandle).
@@ -1591,12 +1591,12 @@ func (v *View) forkSession(snap viewSnapshot, msg api.Message) {
 	}()
 }
 
-func (v *View) renderEmptyState(c *ui.Context, p theme.Palette, snap *viewSnapshot, readingW, optPadLeft, optPadRight float32) {
+func (v *View) renderEmptyState(c *ui.Context, p theme.Palette, snap *viewSnapshot, readingW, padLeft, padRight float32) {
 	ui.Column(c).
 		Fill().
 		Justify(ui.Center).
 		AlignItems(ui.Center).
-		Padding(0, theme.ReadingGutter/2+optPadRight, 0, theme.ReadingGutter/2+optPadLeft).
+		Padding(0, padRight, 0, padLeft).
 		Children(func() {
 			col := ui.Column(c).
 				Bind(&v.readingColHandle).

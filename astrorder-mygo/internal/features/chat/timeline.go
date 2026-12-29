@@ -732,8 +732,13 @@ func (v *View) renderTimelineStepImagePreview(c *ui.Context, p theme.Palette, sn
 		})
 }
 
-// renderApprovalCard draws an inline Braun ET66 approval card wired to client.Approve/Reject.
+// renderApprovalCard draws an inline Braun ET66 approval card wired to client.Approve/Reject,
+// or delegates Codex item/tool/requestUserInput prompts to the 1:1 UserInputCard.
 func (v *View) renderApprovalCard(c *ui.Context, p theme.Palette, snap *viewSnapshot, ap api.Approval) {
+	if isUserInputApproval(ap) {
+		v.renderSyncUserInputCard(c, p, snap, ap)
+		return
+	}
 	ui.Row(c.Key("approval-"+ap.ID)).
 		WidthPercent(100).
 		Radius(10).

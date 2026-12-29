@@ -75,6 +75,9 @@ const (
 	// sidecarDevPluginMinWidth ensures developer plugin tabs have comfortable
 	// breathing room when opened inside the Right Sidecar.
 	sidecarDevPluginMinWidth float32 = 520
+	// sidecarGitLabMinWidth opens GitLab CI directly in its authentic 2-pane
+	// master-detail split when viewport width permits (auto-clamped to maxW).
+	sidecarGitLabMinWidth float32 = 760
 
 	// Developer plugin tabs hosted directly inside the Right Sidecar.
 	SidecarBastion  state.SidecarTab = "bastion"
@@ -110,6 +113,7 @@ func SidecarFilePath(tab state.SidecarTab) (string, bool) {
 type sidecarTabMeta struct {
 	Tab         state.SidecarTab
 	Title       string // concise tab header label
+	Tooltip     string // optional full title / path tooltip
 	SkeuoIcon   string // name in theme.UIIconBitmap
 	FallbackSVG string // fallback in theme.Icon
 }
@@ -134,12 +138,21 @@ func tabMetaFor(tab state.SidecarTab) sidecarTabMeta {
 			name = filePath
 		}
 		iconSVG := "code"
-		if isImageFile(filePath) {
+		switch {
+		case isImageFile(filePath):
 			iconSVG = "image"
+		case isNativeSheetFile(filePath):
+			iconSVG = "layout-dashboard"
+		case isKnownBinaryFile(filePath):
+			iconSVG = "package"
+		case strings.EqualFold(strings.TrimPrefix(pathExt(filePath), "."), "html"),
+			strings.EqualFold(strings.TrimPrefix(pathExt(filePath), "."), "htm"):
+			iconSVG = "globe"
 		}
 		return sidecarTabMeta{
 			Tab:         tab,
-			Title:       name,
+			Title:       truncateTabTitle(name, 22),
+			Tooltip:     filePath,
 			FallbackSVG: iconSVG,
 		}
 	}
@@ -155,7 +168,29 @@ func tabMetaFor(tab state.SidecarTab) sidecarTabMeta {
 	}
 }
 
-func tabDisplayMeta(tab state.SidecarTab, snap panelSnapshot) sidecarTabMeta {
+func pathExt(p string) string {
+	norm := strings.ReplaceAll(strings.TrimSpace(p), `\`, "/")
+	if idx := strings.IndexAny(norm, "?#"); idx >= 0 {
+		norm = norm[:idx]
+	}
+	dot := strings.LastIndexByte(norm, '.')
+	slash := strings.LastIndexByte(norm, '/')
+	if dot <= slash || dot < 0 {
+		return ""
+	}
+	return norm[dot:]
+}
+
+func truncateTabTitle(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	runes := []rune(s)
+	if maxRunes > 3 && len(runes) > maxRunes {
+		return string(runes[:maxRunes-1]) + "…"
+	}
+	return s
+}
+
+func (p *Panel) tabDisplayMeta(tab state.SidecarTab, snap panelSnapshot) sidecarTabMeta {
 	meta := tabMetaFor(tab)
 	if tab == state.SidecarFiles && strings.TrimSpace(snap.projectName) != "" {
 		proj := strings.TrimSpace(snap.projectName)
@@ -164,6 +199,15 @@ func tabDisplayMeta(tab state.SidecarTab, snap panelSnapshot) sidecarTabMeta {
 			proj = string(runes[:9]) + "…"
 		}
 		meta.Title = "文件 (" + proj + ")"
+		return meta
+	}
+	if tab == state.SidecarPreview {
+		if title, fullTip, iconSVG, ok := p.activePreviewTabMeta(snap); ok {
+			meta.Title = truncateTabTitle(title, 22)
+			meta.Tooltip = fullTip
+			meta.SkeuoIcon = ""
+			meta.FallbackSVG = iconSVG
+		}
 	}
 	return meta
 }
@@ -278,6 +322,8 @@ func (p *Panel) OpenTab(tab state.SidecarTab) {
 		switch {
 		case isWebEmbeddedTab(tab) && st.Sidecar.Width < sidecarPreviewMinWidth:
 			st.Sidecar.Width = sidecarPreviewMinWidth
+		case tab == SidecarGitLab && st.Sidecar.Width < sidecarGitLabMinWidth:
+			st.Sidecar.Width = sidecarGitLabMinWidth
 		case isFile && isMarkdownFile(fp) && st.Sidecar.Width < 560:
 			st.Sidecar.Width = 560
 		case isFile && isImageFile(fp) && st.Sidecar.Width < 520:
@@ -444,15 +490,21 @@ func (p *Panel) OpenFileAtLine(filePath string, line, endLine int) {
 	p.OpenFile(cleanPath)
 }
 
-// OpenDBXWithSQL opens the Sidecar DBX workbench tab and displays a compact SQL snippet
-// handoff banner at the top so the user can immediately copy or inspect the SQL sent from chat.
+// OpenDBXWithSQL opens the Sidecar DBX workbench tab and automatically injects
+// sqlText into a DBX editable query tab (matching plugins/official/dbx-viewer).
 func (p *Panel) OpenDBXWithSQL(title, sqlText string) {
 	if p == nil || p.store == nil {
 		return
 	}
+	trimmedSQL := strings.TrimSpace(sqlText)
 	p.mu.Lock()
 	p.dbxPendingSQLTitle = strings.TrimSpace(title)
-	p.dbxPendingSQLText = strings.TrimSpace(sqlText)
+	p.dbxPendingSQLText = trimmedSQL
+	if trimmedSQL != "" {
+		p.dbxNeedInject = true
+		p.dbxInjectStatus = dbxInjectStateInjecting
+		p.dbxInjectErr = ""
+	}
 	p.mu.Unlock()
 	p.OpenTab(SidecarDBX)
 }

@@ -13,12 +13,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
 
 	"astrorder.dev/mygo/internal/api"
+	"astrorder.dev/mygo/internal/bridge"
 	"astrorder.dev/mygo/internal/features/ops"
 	"astrorder.dev/mygo/internal/features/plugins_host"
 	"astrorder.dev/mygo/internal/state"
@@ -72,12 +72,16 @@ type Panel struct {
 	onNavigate     func(route state.Route, subTab string)
 	onOpenLightbox func(imgs []state.LightboxImage, idx int)
 
-	// Heavy Preview state (protected by mu).
+	// Heavy Preview & Native Windows Office IPreviewHandler state (protected by mu).
 	pluginHost           *plugins_host.Host
 	fallbackHost         *plugins_host.Host
+	officeHost           *bridge.OfficePreviewHost
 	previewSpec          plugins_host.ViewerSpec
 	hasPreviewSpec       bool
 	previewActive        bool
+	officeActive         bool
+	officePreviewMode    map[string]string // filePath -> "office" | "sheet" | "webview"
+	previewShowHTMLSrc   bool
 	lastAutoPreviewPath  string
 	inlinePreviewKind    string
 	inlinePreviewTitle   string
@@ -85,6 +89,23 @@ type Panel struct {
 	inlinePreviewShowSrc bool
 	dbxPendingSQLTitle   string
 	dbxPendingSQLText    string
+	dbxNeedInject        bool
+	dbxInjectGen         uint64
+	dbxInjectStatus      string
+	dbxInjectErr         string
+	dbxInjectTimeout     time.Duration
+	dbxInjectInterval    time.Duration
+
+	// Dynamic split viewport limits supplied by Workbench (protected by mu).
+	viewportSplitW float32
+	viewportMaxW   float32
+
+	// Native spreadsheet viewer state (cache/loading protected by mu; sheetStates on UI thread).
+	sheetCache        map[string]*sidecarSheetEntry
+	sheetLoadingMap   map[string]bool
+	sheetRequested    map[string]bool
+	sheetForceWebView map[string]bool
+	sheetStates       map[string]*sheetViewState
 
 	// Exact file line-jump targets queued from chat file links (protected by mu).
 	lineJumpSeq      atomic.Uint64
@@ -167,9 +188,51 @@ func New(store *state.Store, client *api.Client) *Panel {
 		imageZoomMap:      make(map[string]float32),
 		imageFitMap:       make(map[string]bool),
 		imageStageHandles: make(map[string]*ui.Handle),
+		sheetCache:        make(map[string]*sidecarSheetEntry),
+		sheetLoadingMap:   make(map[string]bool),
+		sheetRequested:    make(map[string]bool),
+		sheetForceWebView: make(map[string]bool),
+		sheetStates:       make(map[string]*sheetViewState),
+		officePreviewMode: make(map[string]string),
 		diffLayout:        editor.DiffUnified,
-		bbScope:          "session",
+		bbScope:           "session",
 	}
+}
+
+// SetViewportSplitBounds supplies the live Chat+Sidecar split width and dynamic
+// maximum Sidecar width computed by Workbench from the real window dimensions so
+// users can drag Sidecar flexibly up to ~80% of the workspace while keeping Chat usable.
+func (p *Panel) SetViewportSplitBounds(splitW, maxW float32) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.viewportSplitW = splitW
+	p.viewportMaxW = maxW
+	p.mu.Unlock()
+}
+
+func (p *Panel) effectiveSplitLimits(winW float32) (splitW, maxW float32) {
+	p.mu.Lock()
+	vpSplit := p.viewportSplitW
+	vpMax := p.viewportMaxW
+	p.mu.Unlock()
+
+	if vpMax >= theme.SidecarMinWidth {
+		maxW = vpMax
+		if maxW > theme.SidecarMaxWidth {
+			maxW = theme.SidecarMaxWidth
+		}
+		return vpSplit, maxW
+	}
+	if winW > theme.SidecarMinWidth+60 {
+		maxW = winW - 60
+		if maxW > theme.SidecarMaxWidth {
+			maxW = theme.SidecarMaxWidth
+		}
+		return winW, maxW
+	}
+	return winW, theme.SidecarMaxWidth
 }
 
 type panelSnapshot struct {
@@ -270,14 +333,24 @@ func (p *Panel) View(c *ui.Context) {
 	snap := p.snapshot()
 	if !snap.open {
 		p.releasePreviewIfActive()
+		p.releaseOfficePreviewIfActive()
 		return
 	}
 	if !isWebEmbeddedTab(snap.tab) {
 		p.releasePreviewIfActive()
+		p.releaseOfficePreviewIfActive()
 	}
 
 	pal := theme.For(snap.dark)
 	svc := c.Services()
+	winW, _ := c.Size()
+	splitW, maxW := p.effectiveSplitLimits(winW)
+	if snap.width > maxW {
+		snap.width = maxW
+	}
+	if snap.width < theme.SidecarMinWidth {
+		snap.width = theme.SidecarMinWidth
+	}
 
 	// Synchronize session/workspace changes and trigger initial tab fetches if needed.
 	p.maybeAutoLoad(snap, svc)
@@ -291,7 +364,7 @@ func (p *Panel) View(c *ui.Context) {
 		Clip().
 		Children(func() {
 			// Draggable left splitter handle for resizing the right Sidecar panel.
-			p.renderSplitter(c, pal, snap.width)
+			p.renderSplitter(c, pal, snap.width, maxW, splitW)
 
 			// Main sidecar vertical chassis.
 			ui.Column(c).
@@ -300,7 +373,7 @@ func (p *Panel) View(c *ui.Context) {
 				MinWidth(0).
 				Background(pal.SidebarBg).
 				Children(func() {
-					p.renderHeader(c, pal, snap, svc)
+					p.renderHeader(c, pal, snap, svc, maxW, splitW)
 					// Sync latest Sidecar tab/open state in case a header tab click or close mutated store this frame.
 					p.store.Read(func(st *state.State) {
 						snap.open = st.Sidecar.Open
@@ -339,10 +412,10 @@ func (p *Panel) View(c *ui.Context) {
 		})
 }
 
-func (p *Panel) renderSplitter(c *ui.Context, pal theme.Palette, curWidth float32) {
+func (p *Panel) renderSplitter(c *ui.Context, pal theme.Palette, curWidth, maxW, splitW float32) {
 	splitter := ui.Box(c).
 		Key("sidecar-splitter").
-		Width(6).
+		Width(8).
 		FillHeight().
 		Shrink(0).
 		Cursor(ui.CursorResizeColumn).
@@ -350,10 +423,17 @@ func (p *Panel) renderSplitter(c *ui.Context, pal theme.Palette, curWidth float3
 
 	dx, _, dragging := splitter.Dragged()
 	if dragging && dx != 0 {
-		p.store.SetSidecarWidth(curWidth - dx)
+		next := curWidth - dx
+		if next < theme.SidecarMinWidth {
+			next = theme.SidecarMinWidth
+		}
+		if next > maxW {
+			next = maxW
+		}
+		p.store.SetSidecarWidth(next)
 	}
 	if splitter.DoubleClicked() {
-		p.store.SetSidecarWidth(theme.SidecarDefaultWidth)
+		p.toggleSidecarWideSplit(curWidth, maxW, splitW)
 	}
 
 	active := dragging || splitter.Hovered()
@@ -368,7 +448,7 @@ func (p *Panel) renderSplitter(c *ui.Context, pal theme.Palette, curWidth float3
 		// Subtle Braun tactile grip dots centered vertically on hover/drag.
 		if active && r.H > 40 {
 			cy := r.Y + r.H/2
-			gx := r.X + 2.5
+			gx := r.X + 3
 			for _, dy := range []float32{-8, 0, 8} {
 				painter.Fill(ui.Rect{X: gx, Y: cy + dy - 1, W: 2, H: 2}, pal.Orange, 1)
 			}
@@ -376,7 +456,46 @@ func (p *Panel) renderSplitter(c *ui.Context, pal theme.Palette, curWidth float3
 	})
 }
 
-func (p *Panel) renderHeader(c *ui.Context, pal theme.Palette, snap panelSnapshot, svc ui.Services) {
+func (p *Panel) isSidecarWide(curWidth, maxW, splitW float32) bool {
+	if splitW >= 900 {
+		return curWidth >= splitW*0.58
+	}
+	return maxW > theme.SidecarDefaultWidth+120 && curWidth >= maxW-60
+}
+
+func (p *Panel) toggleSidecarWideSplit(curWidth, maxW, splitW float32) {
+	if p == nil || p.store == nil {
+		return
+	}
+	balanced := theme.SidecarDefaultWidth
+	if splitW >= 1000 {
+		balanced = splitW * 0.46
+		if balanced < theme.SidecarDefaultWidth {
+			balanced = theme.SidecarDefaultWidth
+		}
+		if balanced > 720 {
+			balanced = 720
+		}
+	}
+	wide := maxW
+	if splitW >= 900 {
+		target := splitW * 0.68
+		if target > maxW {
+			target = maxW
+		}
+		if target < balanced+140 && maxW > balanced+80 {
+			target = maxW
+		}
+		wide = target
+	}
+	if p.isSidecarWide(curWidth, maxW, splitW) {
+		p.store.SetSidecarWidth(balanced)
+	} else {
+		p.store.SetSidecarWidth(wide)
+	}
+}
+
+func (p *Panel) renderHeader(c *ui.Context, pal theme.Palette, snap panelSnapshot, svc ui.Services, maxW, splitW float32) {
 	openTabs := effectiveOpenTabs(snap)
 	changedCount := len(snap.sidecar.GitStatus.Files)
 	if changedCount == 0 && snap.sidecar.GitStatus.ChangedFiles > 0 {
@@ -418,7 +537,7 @@ func (p *Panel) renderHeader(c *ui.Context, pal theme.Palette, snap panelSnapsho
 									AlignItems(ui.Center).
 									Children(func() {
 										for _, tab := range openTabs {
-											meta := tabDisplayMeta(tab, snap)
+											meta := p.tabDisplayMeta(tab, snap)
 											badge := 0
 											accentBadge := false
 											if tab == state.SidecarChanges && changedCount > 0 {
@@ -470,6 +589,12 @@ func (p *Panel) renderHeader(c *ui.Context, pal theme.Palette, snap panelSnapsho
 					}
 				})
 
+			// Context-aware preview utility icons integrated directly into the single 40px header
+			// (zero extra stacked toolbars for HTML, Excel WebView escalation, DOCX/PPTX/PDF, or inline previews!).
+			if snap.tab == state.SidecarPreview {
+				p.renderPreviewHeaderActions(c, pal, snap, svc)
+			}
+
 			// Loading indicator or Refresh button (when a non-file content tab is active;
 			// dedicated file tabs expose their own reload button in the file toolbar).
 			if snap.tab != state.SidecarWelcome {
@@ -482,6 +607,19 @@ func (p *Panel) renderHeader(c *ui.Context, pal theme.Palette, snap panelSnapsho
 					if refreshBtn.Clicked() {
 						p.refreshTab(snap, snap.tab, svc)
 					}
+				}
+			}
+
+			// Wide / Balanced split toggle button when viewport allows expanding Sidecar.
+			if maxW >= theme.SidecarDefaultWidth+100 {
+				isWide := p.isSidecarWide(snap.width, maxW, splitW)
+				wideTip := "展开宽屏视图（双击分割线也可切换）"
+				if isWide {
+					wideTip = "恢复均衡分栏宽度（双击分割线也可切换）"
+				}
+				wideBtn := iconKeycapSized(c, pal, "maximize", "切换侧边栏宽屏", wideTip, isWide, 26)
+				if wideBtn.Clicked() {
+					p.toggleSidecarWideSplit(snap.width, maxW, splitW)
 				}
 			}
 
@@ -510,6 +648,7 @@ func (p *Panel) renderHeader(c *ui.Context, pal theme.Palette, snap panelSnapsho
 			})
 			if collapseBtn.Clicked() {
 				p.releasePreviewIfActive()
+				p.releaseOfficePreviewIfActive()
 				p.store.Update(func(st *state.State) {
 					st.Sidecar.Open = false
 				})
@@ -577,6 +716,9 @@ func (p *Panel) renderOpenTabPill(
 					Role(ui.RoleTab).
 					Label(meta.Title).
 					Shrink(0)
+				if meta.Tooltip != "" {
+					sel.Tooltip(meta.Tooltip)
+				}
 				sel.Children(func() {
 					if bmp := theme.UIIconBitmap(meta.SkeuoIcon); bmp != nil {
 						ui.Image(c, bmp).Size(14, 14).Fit(ui.Contain).Shrink(0)
@@ -810,9 +952,15 @@ func (p *Panel) maybeAutoLoad(snap panelSnapshot, svc ui.Services) {
 		p.imageCache = make(map[string]*sidecarImageEntry)
 		p.imageLoadingMap = make(map[string]bool)
 		p.imageRequested = make(map[string]bool)
+		p.sheetCache = make(map[string]*sidecarSheetEntry)
+		p.sheetLoadingMap = make(map[string]bool)
+		p.sheetRequested = make(map[string]bool)
+		p.sheetForceWebView = make(map[string]bool)
+		p.officePreviewMode = make(map[string]string)
 		if switchedFromPrev {
 			p.previewSpec = plugins_host.ViewerSpec{}
 			p.hasPreviewSpec = false
+			p.previewShowHTMLSrc = false
 			p.lastAutoPreviewPath = ""
 			p.inlinePreviewKind = ""
 			p.inlinePreviewTitle = ""
@@ -820,6 +968,10 @@ func (p *Panel) maybeAutoLoad(snap panelSnapshot, svc ui.Services) {
 			p.inlinePreviewShowSrc = false
 			p.dbxPendingSQLTitle = ""
 			p.dbxPendingSQLText = ""
+			p.dbxNeedInject = false
+			p.dbxInjectGen++
+			p.dbxInjectStatus = ""
+			p.dbxInjectErr = ""
 			p.pendingLineJumps = make(map[string]fileLineTarget)
 		}
 	}
@@ -838,7 +990,7 @@ func (p *Panel) maybeAutoLoad(snap panelSnapshot, svc ui.Services) {
 				p.imageRequested[fp] = true
 				needImagePath = fp
 			}
-		} else {
+		} else if !isKnownBinaryFile(fp) && !(isNativeSheetFile(fp) && !p.isSheetWebViewForced(fp)) {
 			_, hasCached := p.fileContentCache[fp]
 			hasStoreSeed := snap.sidecar.SelectedFilePath == fp && snap.sidecar.SelectedFileContent != ""
 			if !hasCached && !hasStoreSeed && !p.fileRequested[fp] {
@@ -892,6 +1044,13 @@ func (p *Panel) refreshTab(snap panelSnapshot, tab state.SidecarTab, svc ui.Serv
 			p.fetchImageFile(snap, fp, svc)
 			return
 		}
+		if isNativeSheetFile(fp) && !p.isSheetWebViewForced(fp) {
+			p.reloadSheetPreview(snap, fp, svc)
+			return
+		}
+		if isKnownBinaryFile(fp) {
+			return
+		}
 		if !p.canFetch() {
 			return
 		}
@@ -931,7 +1090,27 @@ func (p *Panel) refreshTab(snap panelSnapshot, tab state.SidecarTab, svc ui.Serv
 		p.loadedBBFor = scopeID + "|" + ns
 		p.mu.Unlock()
 		p.fetchBlackboard(snap.sessionKey, ns, svc)
-	case state.SidecarPreview, SidecarDBX:
+	case state.SidecarPreview:
+		selPath := strings.TrimSpace(snap.sidecar.SelectedFilePath)
+		if selPath != "" && p.effectiveOfficeMode(selPath) == officeModeEmbed {
+			p.mu.Lock()
+			oh := p.officeHost
+			p.mu.Unlock()
+			if oh != nil && oh.Supported() {
+				oh.Reload()
+			}
+			svc.Invalidate()
+			return
+		}
+		if selPath != "" && isNativeSheetFile(selPath) && p.effectiveOfficeMode(selPath) == officeModeSheet {
+			p.reloadSheetPreview(snap, selPath, svc)
+			return
+		}
+		if h := p.getPluginHost(); h != nil && h.WebHost() != nil && h.WebHost().Supported() {
+			_ = h.WebHost().Reload()
+		}
+		svc.Invalidate()
+	case SidecarDBX:
 		if h := p.getPluginHost(); h != nil && h.WebHost() != nil && h.WebHost().Supported() {
 			_ = h.WebHost().Reload()
 		}
@@ -985,15 +1164,55 @@ func (p *Panel) setLoading(loading bool, errMsg string) {
 }
 
 func (p *Panel) openInDefaultApp(fullPath string) {
+	p.openInDefaultAppForSnap(panelSnapshot{}, fullPath)
+}
+
+func (p *Panel) openInDefaultAppForSnap(snap panelSnapshot, fullPath string) {
 	fullPath = strings.TrimSpace(fullPath)
 	if fullPath == "" {
 		return
 	}
-	fn := p.openPathFn
-	if fn == nil {
-		fn = defaultOpenPath
+	// If custom test hook is installed, invoke it directly for deterministic tests.
+	if p.openPathFn != nil {
+		if err := p.openPathFn(fullPath); err != nil {
+			p.store.PushToast("无法打开文件: "+err.Error(), state.ToastWarning, 3*time.Second)
+		}
+		return
 	}
-	if err := fn(fullPath); err != nil {
+	// On Windows, translate WSL /mnt/<drive> and Linux POSIX paths into Windows paths;
+	// for SSH remote files, stage bytes into local %TEMP% before launching desktop Office.
+	if runtime.GOOS == "windows" {
+		winPath, isRemote := bridge.ResolveWindowsOpenPath(fullPath, snap.connectionID, "")
+		if isRemote {
+			if !p.canFetch() {
+				p.store.PushToast("远端文件需连接服务后才能在本机应用打开", state.ToastWarning, 3*time.Second)
+				return
+			}
+			p.store.PushToast("正在下载并在本机应用打开 "+pathBase(fullPath)+"…", state.ToastInfo, 2500*time.Millisecond)
+			go func() {
+				ctx, cancel := fetchCtx()
+				defer cancel()
+				raw, _, err := p.client.ReadFileBytes(ctx, fullPath, snap.sessionID, snap.connectionID, 64*1024*1024)
+				if err != nil {
+					p.store.PushToast("下载文件失败: "+err.Error(), state.ToastWarning, 3500*time.Millisecond)
+					return
+				}
+				staged, err := bridge.StageOfficePreviewTempFile(fullPath+"|"+snap.connectionID, fullPath, raw)
+				if err != nil {
+					p.store.PushToast("暂存本地文件失败: "+err.Error(), state.ToastWarning, 3500*time.Millisecond)
+					return
+				}
+				if err := defaultOpenPath(staged); err != nil {
+					p.store.PushToast("无法打开文件: "+err.Error(), state.ToastWarning, 3500*time.Millisecond)
+				}
+			}()
+			return
+		}
+		if winPath != "" {
+			fullPath = winPath
+		}
+	}
+	if err := defaultOpenPath(fullPath); err != nil {
 		p.store.PushToast("无法打开文件: "+err.Error(), state.ToastWarning, 3*time.Second)
 	}
 }
@@ -1007,7 +1226,7 @@ func defaultOpenPath(fullPath string) (err error) {
 			err = fmt.Errorf("%v", r)
 		}
 	}()
-	return mygo.Shell.OpenPath(fullPath)
+	return bridge.OpenPathSmart(fullPath, "")
 }
 
 func resolveFullPath(workspace, relOrFull string) string {

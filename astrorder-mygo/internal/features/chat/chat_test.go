@@ -954,7 +954,7 @@ func TestNarrowSidecarOpenResponsiveLayout(t *testing.T) {
 		tt.Frame()
 		tt.Frame()
 
-		wantReadingW := theme.ReadingWidth(float32(availW))
+		wantReadingW := theme.AdaptiveReadingWidth(float32(availW))
 		if math.Abs(float64(compBounds.W-wantReadingW)) > 1.5 {
 			t.Fatalf("availW=%d: composer width = %.1f, want %.1f", availW, compBounds.W, wantReadingW)
 		}
@@ -998,6 +998,39 @@ func TestNarrowSidecarOpenResponsiveLayout(t *testing.T) {
 		sidecarRect, ok := tt.Find("工作台")
 		if !ok || sidecarRect.X+sidecarRect.W > float32(availW)+0.5 {
 			t.Fatalf("availW=%d: header 工作台 button clipped: rect=%+v", availW, sidecarRect)
+		}
+	}
+
+	// Ultra-narrow split check (e.g. Chat shrunk to 380px beside a wide 1200px Sidecar):
+	// core composer controls (草稿箱, 选择模型, 推理强度, 发送) stay completely inside bounds!
+	st, _ := makeSeededStore()
+	seedAntigravityModels(st)
+	st.Update(func(s *state.State) {
+		s.Composer.SelectedModel = "gemini-neon-xhigh"
+		s.Composer.SelectedEffort = "xhigh"
+		s.Sidecar.Open = true
+	})
+	v := New(st, nil, Callbacks{})
+	var compBounds ui.Rect
+	tt := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(theme.UITheme(false))
+		v.Render(c)
+		v.RenderOverlays(c)
+		compBounds = v.composerHandle.Bounds(c)
+	}, 380, 900)
+	tt.Frame()
+	tt.Frame()
+	wantNarrowW := theme.AdaptiveReadingWidth(380)
+	if math.Abs(float64(compBounds.W-wantNarrowW)) > 1.5 {
+		t.Fatalf("availW=380: composer width = %.1f, want %.1f", compBounds.W, wantNarrowW)
+	}
+	for _, lbl := range []string{"草稿箱", "选择模型", "推理强度", "发送"} {
+		r, ok := tt.Find(lbl)
+		if !ok {
+			t.Fatalf("availW=380: missing %q in ultra-narrow composer; texts=%v", lbl, tt.Texts())
+		}
+		if r.X < compBounds.X-0.5 || r.X+r.W > compBounds.X+compBounds.W+0.5 {
+			t.Fatalf("availW=380: %q clipped outside composer: rect=%+v composer=%+v", lbl, r, compBounds)
 		}
 	}
 }

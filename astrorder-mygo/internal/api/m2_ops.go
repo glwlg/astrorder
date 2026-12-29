@@ -639,6 +639,7 @@ type GitLabPipelineSummary struct {
 	UpdatedAt     string  `json:"updated_at,omitempty"`
 	Duration      float64 `json:"duration,omitempty"`
 	CommitTitle   string  `json:"commit_title,omitempty"`
+	CommitMessage string  `json:"commit_message,omitempty"`
 	AuthorName    string  `json:"author_name,omitempty"`
 	MatchesHead   bool    `json:"matches_head,omitempty"`
 	MatchesBranch bool    `json:"matches_branch,omitempty"`
@@ -671,6 +672,7 @@ type GitLabRepoInfo struct {
 	Port        string `json:"port,omitempty"`
 	ProjectPath string `json:"project_path,omitempty"`
 	Branch      string `json:"branch,omitempty"`
+	HeadSHA     string `json:"head_sha,omitempty"`
 	RemoteURL   string `json:"remote_url,omitempty"`
 }
 
@@ -687,6 +689,7 @@ type GitLabPipelinesResponse struct {
 
 // GitLabPipelineDetailResponse matches GET /api/v1/gitlab/pipelines/{id}.
 type GitLabPipelineDetailResponse struct {
+	Repo     *GitLabRepoInfo       `json:"repo,omitempty"`
 	Instance *GitLabInstance       `json:"instance,omitempty"`
 	Pipeline GitLabPipelineSummary `json:"pipeline"`
 	Stages   []GitLabStageGroup    `json:"stages"`
@@ -700,6 +703,79 @@ type GitLabJobTraceResponse struct {
 	TotalLines int    `json:"total_lines"`
 	Truncated  bool   `json:"truncated"`
 	Trace      string `json:"trace"`
+}
+
+// GitLabPipelineWatch matches watch items returned by /api/v1/gitlab/watch*.
+type GitLabPipelineWatch struct {
+	ID                  string  `json:"id"`
+	State               string  `json:"state"` // watching | completed | canceled | timed_out | error
+	Workspace           string  `json:"workspace,omitempty"`
+	ConnectionID        string  `json:"connection_id,omitempty"`
+	InstanceID          string  `json:"instance_id,omitempty"`
+	InstanceName        string  `json:"instance_name,omitempty"`
+	ProjectPath         string  `json:"project_path,omitempty"`
+	PipelineID          int64   `json:"pipeline_id"`
+	Ref                 string  `json:"ref,omitempty"`
+	SHA                 string  `json:"sha,omitempty"`
+	ShortSHA            string  `json:"short_sha,omitempty"`
+	CommitTitle         string  `json:"commit_title,omitempty"`
+	WebURL              string  `json:"web_url,omitempty"`
+	PipelineStatus      string  `json:"pipeline_status,omitempty"`
+	Duration            float64 `json:"duration,omitempty"`
+	AgentID             string  `json:"agent_id,omitempty"`
+	SessionID           string  `json:"session_id,omitempty"`
+	SessionKey          string  `json:"session_key,omitempty"`
+	NotifyOnSuccess     bool    `json:"notify_on_success"`
+	AutoFetchFailedLogs bool    `json:"auto_fetch_failed_logs"`
+	Notified            bool    `json:"notified"`
+	NotifyError         string  `json:"notify_error,omitempty"`
+	FailedJobCount      int     `json:"failed_job_count,omitempty"`
+	LastError           string  `json:"last_error,omitempty"`
+	PollCount           int     `json:"poll_count"`
+	CreatedAt           string  `json:"created_at,omitempty"`
+	UpdatedAt           string  `json:"updated_at,omitempty"`
+	LastPolledAt        string  `json:"last_polled_at,omitempty"`
+	CompletedAt         string  `json:"completed_at,omitempty"`
+	ExpiresAt           string  `json:"expires_at,omitempty"`
+}
+
+// StartGitLabWatchRequest matches POST /api/v1/gitlab/watch payload.
+type StartGitLabWatchRequest struct {
+	Workspace           string `json:"workspace,omitempty"`
+	ConnectionID        string `json:"connection_id,omitempty"`
+	InstanceID          string `json:"instance_id,omitempty"`
+	Project             string `json:"project,omitempty"`
+	Ref                 string `json:"ref,omitempty"`
+	PipelineID          int64  `json:"pipeline_id,omitempty"`
+	AgentID             string `json:"agent_id,omitempty"`
+	SessionID           string `json:"session_id,omitempty"`
+	SessionKey          string `json:"session_key,omitempty"`
+	NotifyOnSuccess     bool   `json:"notify_on_success"`
+	AutoFetchFailedLogs bool   `json:"auto_fetch_failed_logs"`
+}
+
+// GitLabWatchFilterParams filters GET /api/v1/gitlab/watch.
+type GitLabWatchFilterParams struct {
+	Workspace        string
+	ConnectionID     string
+	SessionID        string
+	AgentID          string
+	PipelineID       int64
+	IncludeCompleted bool
+}
+
+// GitLabWatchStartResponse matches POST /api/v1/gitlab/watch response.
+type GitLabWatchStartResponse struct {
+	Watch  GitLabPipelineWatch `json:"watch"`
+	Reused bool                `json:"reused"`
+}
+
+// GitLabWatchListResponse matches GET /api/v1/gitlab/watch response.
+type GitLabWatchListResponse struct {
+	Items         []GitLabPipelineWatch `json:"items"`
+	Recent        []GitLabPipelineWatch `json:"recent,omitempty"`
+	ActiveCount   int                   `json:"active_count"`
+	MaxConcurrent int                   `json:"max_concurrent"`
 }
 
 // GitLabQueryParams identifies workspace/project scope for GitLab CI queries.
@@ -1609,6 +1685,66 @@ func (c *Client) RetryGitLabJob(ctx context.Context, jobID int64, params GitLabQ
 	var res map[string]any
 	err := c.doJSON(ctx, http.MethodPost, pathStr, map[string]any{}, &res)
 	return res, err
+}
+
+// PlayGitLabJob triggers a manual job via POST /api/v1/gitlab/jobs/{id}/play.
+func (c *Client) PlayGitLabJob(ctx context.Context, jobID int64, params GitLabQueryParams) (GitLabJobSummary, error) {
+	pathStr := "/api/v1/gitlab/jobs/" + strconv.FormatInt(jobID, 10) + "/play"
+	if enc := encodeGitLabQuery(params); enc != "" {
+		pathStr += "?" + enc
+	}
+	var res struct {
+		Job GitLabJobSummary `json:"job"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, pathStr, map[string]any{}, &res)
+	return res.Job, err
+}
+
+// ListGitLabWatches lists active and optionally recent pipeline watches via GET /api/v1/gitlab/watch.
+func (c *Client) ListGitLabWatches(ctx context.Context, filter GitLabWatchFilterParams) (GitLabWatchListResponse, error) {
+	q := url.Values{}
+	if filter.Workspace != "" {
+		q.Set("workspace", filter.Workspace)
+	}
+	if filter.ConnectionID != "" {
+		q.Set("connection_id", filter.ConnectionID)
+	}
+	if filter.SessionID != "" {
+		q.Set("session_id", filter.SessionID)
+	}
+	if filter.AgentID != "" {
+		q.Set("agent_id", filter.AgentID)
+	}
+	if filter.PipelineID > 0 {
+		q.Set("pipeline_id", strconv.FormatInt(filter.PipelineID, 10))
+	}
+	if filter.IncludeCompleted {
+		q.Set("include_completed", "true")
+	}
+	pathStr := "/api/v1/gitlab/watch"
+	if enc := q.Encode(); enc != "" {
+		pathStr += "?" + enc
+	}
+	var res GitLabWatchListResponse
+	err := c.doJSON(ctx, http.MethodGet, pathStr, nil, &res)
+	return res, err
+}
+
+// StartGitLabWatch registers background completion/failure watching for a pipeline via POST /api/v1/gitlab/watch.
+func (c *Client) StartGitLabWatch(ctx context.Context, req StartGitLabWatchRequest) (GitLabWatchStartResponse, error) {
+	var res GitLabWatchStartResponse
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/gitlab/watch", req, &res)
+	return res, err
+}
+
+// CancelGitLabWatch cancels an active pipeline watch via DELETE /api/v1/gitlab/watch/{id}.
+func (c *Client) CancelGitLabWatch(ctx context.Context, watchID string) (GitLabPipelineWatch, error) {
+	var res struct {
+		OK    bool                `json:"ok"`
+		Watch GitLabPipelineWatch `json:"watch"`
+	}
+	err := c.doJSON(ctx, http.MethodDelete, "/api/v1/gitlab/watch/"+url.PathEscape(watchID), nil, &res)
+	return res.Watch, err
 }
 
 // --- Web Sentinel API Methods (/api/v1/ext/web-sentinel/*) ---

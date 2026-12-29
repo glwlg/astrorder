@@ -606,6 +606,7 @@ func newMockOpsServer() *mockOpsServer {
 				Matched:    true,
 				Pipelines: []api.GitLabPipelineSummary{
 					{ID: 101, Status: "failed", Ref: "main", ShortSHA: "a1b2c3d", CommitTitle: "feat: mygo ops suite", AuthorName: "luwei", Duration: 124, WebURL: "https://gitlab.corp.local/org/app/-/pipelines/101"},
+					{ID: 102, Status: "running", Ref: "main", ShortSHA: "e4f5a6b", CommitTitle: "chore: active pipeline", AuthorName: "luwei", WebURL: "https://gitlab.corp.local/org/app/-/pipelines/102"},
 				},
 			})
 		case r.URL.Path == "/api/v1/gitlab/pipelines/101":
@@ -621,7 +622,20 @@ func newMockOpsServer() *mockOpsServer {
 					},
 				},
 			})
-		case r.URL.Path == "/api/v1/gitlab/pipelines/101/retry" || r.URL.Path == "/api/v1/gitlab/pipelines/101/cancel" || r.URL.Path == "/api/v1/gitlab/jobs/201/retry":
+		case r.URL.Path == "/api/v1/gitlab/pipelines/102":
+			_ = json.NewEncoder(w).Encode(api.GitLabPipelineDetailResponse{
+				Pipeline: api.GitLabPipelineSummary{ID: 102, Status: "running", Ref: "main", ShortSHA: "e4f5a6b", WebURL: "https://gitlab.corp.local/org/app/-/pipelines/102"},
+				Stages: []api.GitLabStageGroup{
+					{
+						Name:   "build",
+						Status: "running",
+						Jobs: []api.GitLabJobSummary{
+							{ID: 202, Name: "build-app", Stage: "build", Status: "running", Duration: 30},
+						},
+					},
+				},
+			})
+		case r.URL.Path == "/api/v1/gitlab/pipelines/101/retry" || r.URL.Path == "/api/v1/gitlab/pipelines/102/cancel" || r.URL.Path == "/api/v1/gitlab/jobs/201/retry":
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 		case r.URL.Path == "/api/v1/gitlab/jobs/201/trace":
 			_ = json.NewEncoder(w).Encode(api.GitLabJobTraceResponse{
@@ -1604,18 +1618,25 @@ func TestGitLabActions(t *testing.T) {
 		return mock.count("POST /api/v1/gitlab/pipelines/101/retry") == 1
 	})
 
-	if err := tt.Click("取消流水线"); err != nil {
-		t.Fatalf("click 取消流水线: %v", err)
-	}
-	waitUntil(t, tt, "gitlab pipeline canceled", func() bool {
-		return mock.count("POST /api/v1/gitlab/pipelines/101/cancel") == 1
-	})
-
 	if err := tt.Click("重试 Job"); err != nil {
 		t.Fatalf("click 重试 Job: %v", err)
 	}
 	waitUntil(t, tt, "gitlab job retried", func() bool {
 		return mock.count("POST /api/v1/gitlab/jobs/201/retry") == 1
+	})
+
+	// Switch to active running pipeline #102 to exercise Cancel action (matches 1:1 GitLabCIViewer.tsx)
+	if err := tt.Click("#102"); err != nil {
+		t.Fatalf("click #102: %v", err)
+	}
+	waitUntil(t, tt, "gitlab pipeline #102 detail loaded", func() bool {
+		return tt.HasText("build-app") && tt.HasText("取消")
+	})
+	if err := tt.Click("取消流水线"); err != nil {
+		t.Fatalf("click 取消流水线: %v", err)
+	}
+	waitUntil(t, tt, "gitlab pipeline #102 canceled", func() bool {
+		return mock.count("POST /api/v1/gitlab/pipelines/102/cancel") == 1
 	})
 }
 

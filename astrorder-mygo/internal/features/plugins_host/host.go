@@ -1,6 +1,7 @@
 package plugins_host
 
 import (
+	"context"
 	"net/url"
 	"strings"
 	"sync"
@@ -57,6 +58,14 @@ func (h *Host) WebHost() *bridge.WebHost {
 		return nil
 	}
 	return h.web
+}
+
+// EvalJS evaluates JavaScript inside the active embedded WebView page, if any.
+func (h *Host) EvalJS(ctx context.Context, code string) (any, error) {
+	if h == nil || h.web == nil {
+		return nil, bridge.ErrWebViewUnsupported
+	}
+	return h.web.EvalJS(ctx, code)
 }
 
 // Release immediately releases any active embedded WebView process held by Host.
@@ -174,7 +183,12 @@ func (h *Host) View(c *ui.Context, spec ViewerSpec, onClose func()) {
 		Background(pal.CanvasBg).
 		Children(func() {
 			// --- Top Braun ET66 Toolbar ---
-			h.renderToolbar(c, pal, svc, spec, title, subtitle, iconName, resolvedURL, externalURL, localPath, embedded, manuallyReleased, compact, onClose)
+			// When hosted inside Sidecar with HideToolbar=true and live embedded WebView2,
+			// omit the redundant wrapper bar completely so the viewer sits flush under the
+			// Sidecar tab pill with zero stacked headers.
+			if !(spec.HideToolbar && embedded && !manuallyReleased) {
+				h.renderToolbar(c, pal, svc, spec, title, subtitle, iconName, resolvedURL, externalURL, localPath, embedded, manuallyReleased, compact, onClose)
+			}
 
 			// --- Main Viewport ---
 			ui.Column(c).
@@ -512,6 +526,27 @@ func (h *Host) openPath(localPath string) {
 func (h *Host) pushToast(msg string, kind state.ToastKind) {
 	if h != nil && h.store != nil {
 		h.store.PushToast(msg, kind, 3*time.Second)
+	}
+}
+
+// OpenSpecExternal opens spec's resolved URL (without embed=1) in the system browser.
+func (h *Host) OpenSpecExternal(spec ViewerSpec, svc ui.Services) {
+	if h == nil {
+		return
+	}
+	u := stripEmbedQuery(h.resolveTargetURL(spec, h.storeDark()))
+	if u != "" {
+		h.openExternal(u, svc)
+	}
+}
+
+// OpenSpecPath opens spec's LocalPath using the OS default application.
+func (h *Host) OpenSpecPath(spec ViewerSpec) {
+	if h == nil {
+		return
+	}
+	if lp := strings.TrimSpace(spec.LocalPath); lp != "" {
+		h.openPath(lp)
 	}
 }
 

@@ -3,6 +3,7 @@
 package bridge
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync"
@@ -44,6 +45,7 @@ type WebHost struct {
 
 	openExternalFn  func(string, ui.Services) error
 	openPathFn      func(string) error
+	evalJSFn        func(context.Context, string) (any, error)
 	onCloseRequest  func()
 	onOpenNoosphere func(string)
 	msgListener     js.Func
@@ -231,6 +233,63 @@ func (h *WebHost) Supported() bool {
 		return false
 	}
 	return hasBrowserDOM()
+}
+
+// SetEvalJSFn overrides JavaScript evaluation in headless unit tests.
+func (h *WebHost) SetEvalJSFn(fn func(context.Context, string) (any, error)) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.evalJSFn = fn
+	h.mu.Unlock()
+}
+
+// EvalJS evaluates a JavaScript expression inside the active same-origin DOM <iframe>.
+func (h *WebHost) EvalJS(ctx context.Context, code string) (res any, err error) {
+	if h == nil {
+		return nil, ErrWebViewUnsupported
+	}
+	h.mu.Lock()
+	fn := h.evalJSFn
+	iframe := h.iframe
+	h.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, code)
+	}
+	if !hasBrowserDOM() || iframe.IsUndefined() || iframe.IsNull() {
+		return nil, ErrWebViewUnsupported
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			res = nil
+			err = fmt.Errorf("iframe eval failed: %v", r)
+		}
+	}()
+	win := iframe.Get("contentWindow")
+	if win.IsUndefined() || win.IsNull() {
+		return nil, ErrWebViewUnsupported
+	}
+	val := win.Call("eval", code)
+	switch val.Type() {
+	case js.TypeString:
+		return val.String(), nil
+	case js.TypeBoolean:
+		return val.Bool(), nil
+	case js.TypeNumber:
+		return val.Float(), nil
+	case js.TypeNull, js.TypeUndefined:
+		return nil, nil
+	default:
+		jsonObj := js.Global().Get("JSON")
+		if !jsonObj.IsUndefined() && !jsonObj.IsNull() {
+			s := jsonObj.Call("stringify", val)
+			if s.Type() == js.TypeString {
+				return s.String(), nil
+			}
+		}
+		return nil, nil
+	}
 }
 
 // Active reports whether a live DOM <iframe> is currently mounted.

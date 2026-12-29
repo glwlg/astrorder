@@ -519,6 +519,27 @@ func (p *Page) ViewSidecarPanel(c *ui.Context, panelID string) {
 	p.compactMode = true
 	defer func() { p.compactMode = prevCompact }()
 
+	// GitLab CI renders its own authentic 1:1 repo header and independent 2-pane
+	// master-detail split (bounded height, independent left/right scroll + collapsible
+	// bottom log dock) matching plugins/official/gitlab-ci-viewer/src/GitLabCIViewer.tsx.
+	if tab == state.OpsTabGitLab {
+		root := ui.Column(c).
+			Key("ops-sidecar-" + tab).
+			Grow(1).
+			FillWidth().
+			MinWidth(0).
+			MinHeight(0).
+			Background(pal.CanvasBg).
+			Clip()
+		if b := root.Bounds(); b.W > 0 {
+			p.recordGitLabPanelWidth(b.W, svc)
+		}
+		root.Children(func() {
+			p.renderGitLab(c, pal, svc)
+		})
+		return
+	}
+
 	ui.Column(c).
 		Key("ops-sidecar-" + tab).
 		Grow(1).
@@ -548,6 +569,23 @@ func (p *Page) ViewSidecarPanel(c *ui.Context, panelID string) {
 }
 
 func (p *Page) renderWorkspaceScrollBody(c *ui.Context, pal theme.Palette, svc ui.Services, activeTab string) {
+	if activeTab == state.OpsTabGitLab {
+		root := ui.Column(c).
+			Key("ops-gitlab-workspace-" + activeTab).
+			Grow(1).
+			FillWidth().
+			MinWidth(0).
+			MinHeight(0).
+			Background(pal.CanvasBg).
+			Clip()
+		if b := root.Bounds(); b.W > 0 {
+			p.recordGitLabPanelWidth(b.W, svc)
+		}
+		root.Children(func() {
+			p.renderGitLab(c, pal, svc)
+		})
+		return
+	}
 	ui.Scroll(c.Key("ops-scroll-" + activeTab)).
 		Grow(1).
 		FillWidth().

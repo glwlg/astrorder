@@ -62,6 +62,10 @@ type linkageRuntime struct {
 	dbxRuns            map[string]*sqlRunState
 	dbxPendingConfirm  map[string]*sqlConfirmState
 	dbxFileStatus      map[string]string // "file:<path>" -> "ok" | "err"
+	runbooks           map[string]*runbookCardState
+	probedMtimeKeys    map[string]bool
+	activeBatchModal   *activeSQLBatchModal
+	activeSingleModal  *activeSQLSingleModal
 
 	// Bastion SSH sessions & command runs
 	bastionSessions       []api.BastionSessionSummary
@@ -193,8 +197,9 @@ type messageEntityChip struct {
 }
 
 type extractedMessageLinkages struct {
-	SQLFiles    []messageSQLFileRef
-	EntityChips []messageEntityChip
+	SQLFiles        []messageSQLFileRef
+	SQLRunbookSteps []sqlRunbookStep
+	EntityChips     []messageEntityChip
 }
 
 func linkagesFor(v *View) *linkageRuntime {
@@ -215,6 +220,8 @@ func newLinkageRuntime() *linkageRuntime {
 		dbxRuns:               make(map[string]*sqlRunState),
 		dbxPendingConfirm:     make(map[string]*sqlConfirmState),
 		dbxFileStatus:         make(map[string]string),
+		runbooks:              make(map[string]*runbookCardState),
+		probedMtimeKeys:       make(map[string]bool),
 		bastionSelected:       make(map[string]string),
 		bastionRuns:           make(map[string]*bastionRunState),
 		bastionPendingConfirm: make(map[string]*bastionConfirmState),
@@ -1206,7 +1213,7 @@ func (v *View) triggerDBXSQLRun(
 			detail = "当前目标标记为 PROD 生产环境，且包含写入/DDL 语句，请仔细核对后再确认执行！"
 		}
 		rt.mu.Lock()
-		rt.dbxPendingConfirm[runKey] = &sqlConfirmState{
+		cf := &sqlConfirmState{
 			RunKey:         runKey,
 			SourceKind:     sourceKind,
 			SourceLabel:    sourceLabel,
@@ -1215,6 +1222,18 @@ func (v *View) triggerDBXSQLRun(
 			Target:         *target,
 			Classification: cls,
 			Detail:         detail,
+		}
+		rt.dbxPendingConfirm[runKey] = cf
+		rt.activeSingleModal = &activeSQLSingleModal{
+			RunKey:      runKey,
+			SourceKind:  sourceKind,
+			SourceLabel: sourceLabel,
+			SourcePath:  sourcePath,
+			SQL:         cleanSQL,
+			Target:      *target,
+			Class:       cls,
+			Detail:      detail,
+			Snap:        snap,
 		}
 		rt.mu.Unlock()
 		v.invalidate()
@@ -1233,6 +1252,9 @@ func (v *View) triggerDBXSQLRun(
 		prev.CancelFn()
 	}
 	delete(rt.dbxPendingConfirm, runKey)
+	if rt.activeSingleModal != nil && rt.activeSingleModal.RunKey == runKey {
+		rt.activeSingleModal = nil
+	}
 	queryID := fmt.Sprintf("dbxq-%d-%d", time.Now().UnixMilli(), dbxQuerySeq.Add(1))
 	ctx, cancel := context.WithTimeout(context.Background(), (dbxDefaultTimeoutSec+10)*time.Second)
 	run := &sqlRunState{
@@ -1302,7 +1324,7 @@ func (v *View) triggerDBXSQLRun(
 				if cls.RiskLevel == "" {
 					cls = ClassifySQL(cleanSQL)
 				}
-				rt.dbxPendingConfirm[runKey] = &sqlConfirmState{
+				cf := &sqlConfirmState{
 					RunKey:         runKey,
 					SourceKind:     sourceKind,
 					SourceLabel:    sourceLabel,
@@ -1311,6 +1333,18 @@ func (v *View) triggerDBXSQLRun(
 					Target:         tCopy,
 					Classification: cls,
 					Detail:         confirmErr.Error(),
+				}
+				rt.dbxPendingConfirm[runKey] = cf
+				rt.activeSingleModal = &activeSQLSingleModal{
+					RunKey:      runKey,
+					SourceKind:  sourceKind,
+					SourceLabel: sourceLabel,
+					SourcePath:  sourcePath,
+					SQL:         cleanSQL,
+					Target:      tCopy,
+					Class:       cls,
+					Detail:      confirmErr.Error(),
+					Snap:        snap,
 				}
 				rt.mu.Unlock()
 				v.invalidate()
@@ -1321,6 +1355,9 @@ func (v *View) triggerDBXSQLRun(
 				rt.dbxFileStatus[runKey] = "err"
 			}
 			rt.mu.Unlock()
+			if sourceKind == "file" {
+				v.persistSQLFileRunOutcome(snap, *target, sourcePath, sourceLabel, nil, err.Error(), 0)
+			}
 			v.invalidate()
 			return
 		}
@@ -1331,6 +1368,7 @@ func (v *View) triggerDBXSQLRun(
 		if !resCopy.OK && resCopy.Error != "" {
 			cur.Err = resCopy.Error
 		}
+		finalErr := cur.Err
 		if sourceKind == "file" {
 			if resCopy.OK && resCopy.Error == "" {
 				rt.dbxFileStatus[runKey] = "ok"
@@ -1339,6 +1377,9 @@ func (v *View) triggerDBXSQLRun(
 			}
 		}
 		rt.mu.Unlock()
+		if sourceKind == "file" {
+			v.persistSQLFileRunOutcome(snap, *target, sourcePath, sourceLabel, &resCopy, finalErr, 0)
+		}
 		v.invalidate()
 	}()
 }
@@ -1422,20 +1463,46 @@ func (v *View) triggerDBXSQLFileRun(rt *linkageRuntime, snap viewSnapshot, fileP
 	}()
 }
 
-func (v *View) openSQLInDBX(c *ui.Context, title, sqlText string) {
+func (v *View) openSQLInDBX(_ *ui.Context, title, sqlText string) {
 	t := strings.TrimSpace(title)
 	if t == "" {
 		t = buildSQLSnippetFilename(sqlText, shortHashHex(sqlText))
-	}
-	if strings.TrimSpace(sqlText) != "" {
-		writeLinkageClipboard(c, linkagesFor(v), sqlText)
 	}
 	v.store.Update(func(st *state.State) {
 		st.Sidecar.SelectedFilePath = dbxSQLHandoffPrefix + t
 		st.Sidecar.SelectedFileContent = strings.TrimSpace(sqlText)
 	})
 	v.openSidecar(sidecarTabDBX)
-	v.store.PushToast("已在右侧 DBX 打开（SQL 已复制）", state.ToastInfo, 2200*time.Millisecond)
+	v.store.PushToast("正在将 "+t+" 写入右侧 DBX…", state.ToastInfo, 1600*time.Millisecond)
+}
+
+func (v *View) openSQLFileInDBX(snap viewSnapshot, fullPath, fileName string) {
+	name := strings.TrimSpace(fileName)
+	if name == "" {
+		name = baseNameOfPath(fullPath)
+	}
+	if v.client == nil {
+		v.openSQLInDBX(nil, name, "-- SQL 文件："+fullPath)
+		return
+	}
+	v.store.PushToast("正在读取 "+name+" 并写入右侧 DBX…", state.ToastInfo, 1600*time.Millisecond)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		sqlText, err := v.client.ReadFile(ctx, fullPath, snap.Session.ID, snap.Session.ConnectionID)
+		if err != nil {
+			v.store.PushToast("读取 SQL 文件失败："+err.Error(), state.ToastError, 3*time.Second)
+			v.invalidate()
+			return
+		}
+		if strings.TrimSpace(sqlText) == "" {
+			v.store.PushToast(name+" 内容为空", state.ToastWarning, 2500*time.Millisecond)
+			v.invalidate()
+			return
+		}
+		v.openSQLInDBX(nil, name, sqlText)
+		v.invalidate()
+	}()
 }
 
 func (v *View) bindDBXTargetToProject(rt *linkageRuntime, snap viewSnapshot, target api.DBXProjectTarget) {
@@ -1845,7 +1912,7 @@ func (v *View) configureMarkdownLinkages() {
 					v.triggerDBXSQLFileRun(rt, curSnap, fullPath, cleanPath)
 				}
 				if m.Item("在 DBX 数据库工具中打开").Chosen() {
-					v.openSQLInDBX(nil, baseNameOfPath(fullPath), "-- 文件："+fullPath)
+					v.openSQLFileInDBX(curSnap, fullPath, baseNameOfPath(fullPath))
 				}
 			}
 			meta := classifyFileChip(baseNameOfPath(fullPath), "")
@@ -1862,7 +1929,11 @@ func (v *View) configureMarkdownLinkages() {
 					}
 				}
 				v.store.Update(func(st *state.State) {
+					if st.Sidecar.SelectedFilePath != cleanPath {
+						st.Sidecar.SelectedFileContent = ""
+					}
 					st.Sidecar.SelectedFilePath = cleanPath
+					st.Sidecar.Error = ""
 				})
 				v.openSidecar(state.SidecarFiles)
 			}
@@ -1920,7 +1991,7 @@ func (v *View) renderMarkdownCodeBlock(c *ui.Context, b *markdown.CodeBlockView)
 		v.ensureBastionHydrated(rt)
 	}
 
-	sqlRunKey := "snippet:" + blockHash
+	sqlRunKey := "snippet:" + shortHashHex(strings.TrimSpace(strings.ReplaceAll(code, "\r\n", "\n")))
 	var sqlRun *sqlRunState
 	var sqlConfirm *sqlConfirmState
 	var bastionRun *bastionRunState
@@ -2175,9 +2246,15 @@ func (v *View) renderMarkdownCodeBlock(c *ui.Context, b *markdown.CodeBlockView)
 				v.renderDBXTargetSelectorPanel(c, p, rt, snap, sqlRunKey, dbxTargets, activeDBX, dbxBound)
 			}
 
-			// Inline SQL Write/DDL/PROD Safety Confirmation Guard
+			// SQL Write/DDL/PROD Safety Confirmation now opens as centered SqlExecuteConfirmModal
+			// on ui.Overlay; suppress duplicate inline banner while the modal is active.
 			if isSQL && sqlConfirm != nil {
-				v.renderSQLConfirmBanner(c, p, rt, snap, sqlConfirm)
+				rt.mu.RLock()
+				singleActive := rt.activeSingleModal != nil && rt.activeSingleModal.RunKey == sqlConfirm.RunKey
+				rt.mu.RUnlock()
+				if !singleActive {
+					v.renderSQLConfirmBanner(c, p, rt, snap, sqlConfirm)
+				}
 			}
 
 			// Inline Bastion Dangerous Command Confirmation Guard
@@ -3212,6 +3289,8 @@ func ExtractMessageLinkages(text, workspace string) extractedMessageLinkages {
 		}
 	}
 
+	out.SQLRunbookSteps = ExtractSQLRunbookSteps(text, workspace)
+
 	sort.SliceStable(out.EntityChips, func(i, j int) bool {
 		return out.EntityChips[i].Kind < out.EntityChips[j].Kind
 	})
@@ -3280,10 +3359,11 @@ func (v *View) renderMessageLinkages(c *ui.Context, p theme.Palette, snapPtr *vi
 		})
 	}
 
-	// 2. Linked .sql workspace file(s) execution bar / multi-step SQL Runbook card
-	if len(ext.SQLFiles) > 0 && v.store.IsPluginEnabled("dbx-viewer") {
+	// 2. Linked .sql workspace file(s) & multi-step SQL Runbook card (1:1 SqlRunbookCard.tsx)
+	showRunbook := len(ext.SQLRunbookSteps) >= 2 || (len(ext.SQLRunbookSteps) == 1 && ext.SQLRunbookSteps[0].Kind == "file")
+	if showRunbook && v.store.IsPluginEnabled("dbx-viewer") {
 		v.ensureDBXHydrated(rt, false)
-		v.renderLinkedSQLFilesCard(c, p, rt, snap, msg.ID, ext.SQLFiles)
+		v.renderSQLRunbookCard(c, p, rt, snap, msg.ID, ext.SQLRunbookSteps)
 	}
 
 	// 3. Entity & Plugin Linkage Chips (GitLab CI / Noosphere / Meetings / Todo)
@@ -3331,110 +3411,6 @@ func (v *View) renderMessageLinkages(c *ui.Context, p theme.Palette, snapPtr *vi
 	if captureOpen {
 		v.renderQuickNoosphereCaptureBar(c, p, rt, msg.ID, parsed.CleanText)
 	}
-}
-
-func (v *View) renderLinkedSQLFilesCard(c *ui.Context, p theme.Palette, rt *linkageRuntime, snap viewSnapshot, msgID string, files []messageSQLFileRef) {
-	dbxTargets, activeDBX, dbxBound := resolveDBXTargets(rt, snap)
-	cardKey := "sql-runbook-" + msgID
-	rt.mu.RLock()
-	pickerOpen := rt.dbxSelectorOpenKey == cardKey
-	rt.mu.RUnlock()
-
-	title := "关联 SQL 脚本"
-	if len(files) >= 2 {
-		title = fmt.Sprintf("SQL 执行清单（%d 步）", len(files))
-	}
-
-	ui.Column(c.Key(cardKey)).
-		WidthPercent(100).
-		Radius(10).
-		Background(p.CardBg).
-		Border(1, p.Border).
-		Clip().
-		Children(func() {
-			// Header
-			ui.Row(c).WidthPercent(100).Padding(6, 10).Gap(6).AlignItems(ui.Center).Wrap().Background(p.CardActive).BorderWidth(0, 0, 1, 0).BorderColor(p.Border).Children(func() {
-				svgIcon(c, "database", 13, p.Emerald)
-				ui.Text(c, title).FontSize(11.5).FontWeight(650).TextColor(p.Ink).SingleLine()
-				ui.Spacer(c)
-				tLabel := "选择数据库"
-				if activeDBX != nil {
-					tLabel = activeDBX.FormatLabel()
-				}
-				tBtn := linkageChipBtn(c, "rb-target-"+msgID, p, "database", tLabel, "切换目标 DBX 数据库", p.CardBg, p.Border, p.Ink)
-				if tBtn.Clicked() {
-					v.ensureDBXHydrated(rt, len(dbxTargets) == 0)
-					rt.mu.Lock()
-					if rt.dbxSelectorOpenKey == cardKey {
-						rt.dbxSelectorOpenKey = ""
-					} else {
-						rt.dbxSelectorOpenKey = cardKey
-					}
-					rt.mu.Unlock()
-				}
-			})
-
-			if pickerOpen {
-				v.renderDBXTargetSelectorPanel(c, p, rt, snap, cardKey, dbxTargets, activeDBX, dbxBound)
-			}
-
-			// File rows
-			for idx, f := range files {
-				f := f
-				runKey := "file:" + normalizePathKey(f.Path)
-				var run *sqlRunState
-				var conf *sqlConfirmState
-				rt.mu.RLock()
-				if r := rt.dbxRuns[runKey]; r != nil {
-					cp := *r
-					run = &cp
-				}
-				if cf := rt.dbxPendingConfirm[runKey]; cf != nil {
-					cp := *cf
-					conf = &cp
-				}
-				status := rt.dbxFileStatus[runKey]
-				rt.mu.RUnlock()
-
-				ui.Column(c.Key(fmt.Sprintf("rb-step-%s-%d", msgID, idx))).WidthPercent(100).Children(func() {
-					ui.Row(c).WidthPercent(100).Padding(6, 10).Gap(6).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(p.Border.Alpha(0.5)).Children(func() {
-						if len(files) >= 2 {
-							ui.Box(c).Padding(1, 5).Radius(4).Background(p.WellBg).Shrink(0).Children(func() {
-								ui.Text(c, fmt.Sprintf("%d", idx+1)).Font("monospace").FontSize(10).FontWeight(700).TextColor(p.Muted).SingleLine()
-							})
-						}
-						ui.Text(c, f.FileName).Font("monospace").FontSize(11.5).FontWeight(600).TextColor(p.Ink).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
-						if status == "ok" {
-							ui.Text(c, "已执行").FontSize(10.5).FontWeight(600).TextColor(p.Emerald).SingleLine()
-						} else if status == "err" {
-							ui.Text(c, "失败").FontSize(10.5).FontWeight(600).TextColor(p.Red).SingleLine()
-						}
-						runLbl := "执行 SQL"
-						if status == "err" {
-							runLbl = "重跑"
-						}
-						runBtn := linkageChipBtn(c, fmt.Sprintf("rb-run-%s-%d", msgID, idx), p, "play", runLbl, "读取文件并通过 DBX 原地执行", p.OrangeSoft, p.Orange.Alpha(0.5), p.Orange)
-						if runBtn.Clicked() {
-							v.triggerDBXSQLFileRun(rt, snap, f.Path, f.DisplayPath)
-						}
-						dbxBtn := linkageChipBtn(c, fmt.Sprintf("rb-dbx-%s-%d", msgID, idx), p, "database", "DBX", "在右侧 DBX 打开", p.CardBg, p.Border, p.Muted)
-						if dbxBtn.Clicked() {
-							v.openSQLInDBX(c, f.FileName, "-- SQL 文件："+f.Path)
-						}
-						editBtn := linkageChipBtn(c, fmt.Sprintf("rb-edit-%s-%d", msgID, idx), p, "code", "源码", "在右侧代码编辑器打开", p.CardBg, p.Border, p.Muted)
-						if editBtn.Clicked() {
-							v.openSidecarForPathAtLine(f.Path, f.Line, f.Line)
-						}
-					})
-					if conf != nil {
-						v.renderSQLConfirmBanner(c, p, rt, snap, conf)
-					}
-					if run != nil {
-						v.renderInlineSQLResultCard(c, p, rt, snap, run)
-					}
-				})
-			}
-		})
 }
 
 // renderFooterLinkageActions renders optional linkage icons in the assistant footer toolbar

@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 
 	"astrorder.dev/mygo/internal/api"
+	"astrorder.dev/mygo/internal/features/plugins_host"
 	"astrorder.dev/mygo/internal/perf"
 	"astrorder.dev/mygo/internal/state"
 	"astrorder.dev/mygo/internal/theme"
@@ -159,6 +160,13 @@ type Page struct {
 	lastStoreSubTab string
 	settingsMode    string // "basic" | "advanced"
 	standaloneMode  bool   // true when hosted in ViewStandalone (routes toasts to ToastWindowSettings)
+
+	// On-demand WebView2 hosts for the Privacy Redaction tab (zero idle RAM when
+	// viewing any other tab or when Settings window is hidden/closed).
+	mainPluginHost       *plugins_host.Host
+	standalonePluginHost *plugins_host.Host
+	redactionWebActive   bool
+	redactionActiveHost  *plugins_host.Host
 
 	// Per-tab UI states (accessed strictly on the UI thread after drainAsync).
 	general      generalTabState
@@ -431,6 +439,86 @@ func (p *Page) SettingsMode() string {
 	return SettingsModeBasic
 }
 
+// SetMainPluginHost attaches the main-window plugins_host.Host so in-window
+// RouteSettings can render the full WebView Privacy Redaction panel on demand.
+func (p *Page) SetMainPluginHost(h *plugins_host.Host) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.mainPluginHost = h
+	p.mu.Unlock()
+}
+
+// SetStandalonePluginHost attaches the dedicated standalone Settings-window
+// plugins_host.Host (bound to settingsWindowManager's *mygo.Window) so the
+// standalone Settings window renders Privacy Redaction inside its own window.
+func (p *Page) SetStandalonePluginHost(h *plugins_host.Host) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	prev := p.standalonePluginHost
+	wasActive := p.redactionWebActive && p.redactionActiveHost == prev
+	p.standalonePluginHost = h
+	if wasActive && prev != h {
+		p.redactionWebActive = false
+		p.redactionActiveHost = nil
+	}
+	p.mu.Unlock()
+	if wasActive && prev != nil && prev != h {
+		prev.Release()
+	}
+}
+
+// RedactionWebViewerSpec returns the canonical zero-chrome ViewerSpec hosting
+// the full React BrowserRedactionPage (/settings?tab=redaction&embed=1).
+func RedactionWebViewerSpec() plugins_host.ViewerSpec {
+	return plugins_host.ViewerSpec{
+		Kind:             plugins_host.KindWebPlugin,
+		PluginID:         "browser-redaction",
+		PageID:           "redaction",
+		Title:            "隐私脱敏",
+		Subtitle:         "脱敏统计、实时拦截记录与规则词库",
+		TargetURL:        "/settings?tab=redaction&embed=1",
+		IconName:         "shield",
+		HideToolbar:      true,
+		HideCloseButtons: true,
+	}
+}
+
+func (p *Page) activeRedactionHost() *plugins_host.Host {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.standaloneMode {
+		return p.standalonePluginHost
+	}
+	return p.mainPluginHost
+}
+
+// ReleaseRedactionWebView immediately releases any active embedded WebView2
+// process owned by the Privacy Redaction tab (called on tab switch, hide, close).
+func (p *Page) ReleaseRedactionWebView() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	if !p.redactionWebActive {
+		p.mu.Unlock()
+		return
+	}
+	host := p.redactionActiveHost
+	p.redactionWebActive = false
+	p.redactionActiveHost = nil
+	p.mu.Unlock()
+	if host != nil {
+		host.Release()
+	}
+}
+
 // Refresh marks the currently active settings tab for fresh backend hydration
 // on the next frame (exported for shell/tests).
 func (p *Page) Refresh() {
@@ -440,7 +528,14 @@ func (p *Page) Refresh() {
 	tab := p.ActiveTab()
 	p.mu.Lock()
 	p.inbox.tabLoaded[tab] = false
+	var reloadHost *plugins_host.Host
+	if tab == state.SettingsTabRedaction && p.redactionWebActive {
+		reloadHost = p.redactionActiveHost
+	}
 	p.mu.Unlock()
+	if reloadHost != nil && reloadHost.WebHost() != nil && reloadHost.WebHost().Supported() {
+		_ = reloadHost.WebHost().Reload()
+	}
 }
 
 func (p *Page) isDark(c *ui.Context) bool {
@@ -639,7 +734,18 @@ func (p *Page) viewWorkbench(c *ui.Context, showModalTopBar bool, onBackToMain f
 	if activeTab != state.SettingsTabPlugins && p.plugins.drawerOpen {
 		p.closePluginConfigDrawer()
 	}
-	p.ensureTabLoaded(activeTab, svc, false)
+	if activeTab != state.SettingsTabRedaction {
+		p.ReleaseRedactionWebView()
+	}
+	useRedactionWebView := false
+	if activeTab == state.SettingsTabRedaction {
+		if h := p.activeRedactionHost(); h != nil && h.WebHost() != nil && h.WebHost().Supported() {
+			useRedactionWebView = true
+		}
+	}
+	if !useRedactionWebView {
+		p.ensureTabLoaded(activeTab, svc, false)
+	}
 
 	dark := p.isDark(c)
 	pal := theme.For(dark)
@@ -1011,6 +1117,35 @@ func (p *Page) tabContentMaxWidth(activeTab string) float32 {
 }
 
 func (p *Page) renderContentPane(c *ui.Context, pal theme.Palette, st settingsTokens, activeTab string, svc ui.Services) {
+	// Privacy Redaction tab: render the full WebView BrowserRedactionPage (stats Sankey,
+	// live request/value audit log, company wordbook & sandbox) flush inside the right pane
+	// when WebView2 is available; falls back cleanly to the native form on headless/WASM/pure builds.
+	if activeTab == state.SettingsTabRedaction {
+		if host := p.activeRedactionHost(); host != nil && host.WebHost() != nil && host.WebHost().Supported() {
+			p.mu.Lock()
+			prevHost := p.redactionActiveHost
+			p.redactionWebActive = true
+			p.redactionActiveHost = host
+			p.mu.Unlock()
+			if prevHost != nil && prevHost != host {
+				prevHost.Release()
+			}
+			spec := RedactionWebViewerSpec()
+			ui.Column(c).
+				Key("settings-content-pane-redaction-webview").
+				Grow(1).
+				MinWidth(0).
+				FillHeight().
+				Background(st.paperBg).
+				Clip().
+				Children(func() {
+					host.View(c, spec, nil)
+				})
+			return
+		}
+		p.ReleaseRedactionWebView()
+	}
+
 	// Capabilities Center is a full-bleed 3-column workbench with its own top control deck,
 	// internal scrollable panes, and bottom status strip (matching SettingsWorkbench.tsx
 	// data-tab-panel-skills="true" padding: 0; overflow: hidden).

@@ -711,6 +711,29 @@ func (c *Client) Reject(ctx context.Context, sessionID, agentID, targetID string
 	})
 }
 
+// UserInputAnswer wraps answer strings for one synchronous requestUserInput question.
+type UserInputAnswer struct {
+	Answers []string `json:"answers"`
+}
+
+// RespondUserInputPayload matches POST /api/v1/sessions/{id}/user-input.
+type RespondUserInputPayload struct {
+	ID        string                     `json:"id"`
+	AgentID   string                     `json:"agent_id"`
+	RequestID string                     `json:"request_id"`
+	Answers   map[string]UserInputAnswer `json:"answers"`
+}
+
+// RespondUserInput submits answers for a pending Codex item/tool/requestUserInput prompt.
+func (c *Client) RespondUserInput(ctx context.Context, sessionID string, payload RespondUserInputPayload) (bool, error) {
+	var res struct {
+		Accepted  bool   `json:"accepted"`
+		RequestID string `json:"request_id"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/sessions/"+url.PathEscape(sessionID)+"/user-input", payload, &res)
+	return res.Accepted, err
+}
+
 // ListCommands fetches queued/recent commands via GET /api/v1/sessions/{id}/commands.
 func (c *Client) ListCommands(ctx context.Context, sessionID, agentID string) ([]Command, error) {
 	var res struct {
@@ -1045,6 +1068,48 @@ func (c *Client) ReadFileBytes(ctx context.Context, fullPath, sessionID, connect
 	return raw, ct, err
 }
 
+// SheetTabPreview matches app-server-go's SheetTabPreview from GET /api/v1/office/preview/sheet.
+type SheetTabPreview struct {
+	Name      string  `json:"name"`
+	Columns   []string `json:"columns"`
+	Rows      [][]any `json:"rows"`
+	TotalRows int     `json:"total_rows"`
+	TotalCols int     `json:"total_cols"`
+	Truncated bool    `json:"truncated"`
+}
+
+// SheetPreviewResponse matches GET /api/v1/office/preview/sheet.
+type SheetPreviewResponse struct {
+	Path     string            `json:"path"`
+	Name     string            `json:"name"`
+	Format   string            `json:"format"`
+	Encoding string            `json:"encoding"`
+	Sheets   []SheetTabPreview `json:"sheets"`
+}
+
+// PreviewSheet fetches parsed multi-sheet spreadsheet data (.xlsx / .csv / .tsv)
+// directly from GET /api/v1/office/preview/sheet so MyGo can render spreadsheets
+// 100% natively without spawning WebView2.
+func (c *Client) PreviewSheet(ctx context.Context, fullPath, sessionID, connectionID string, maxRows, maxCols int) (SheetPreviewResponse, error) {
+	q := url.Values{}
+	q.Set("path", fullPath)
+	if s := strings.TrimSpace(sessionID); s != "" {
+		q.Set("session_id", s)
+	}
+	if cid := strings.TrimSpace(connectionID); cid != "" {
+		q.Set("connection_id", cid)
+	}
+	if maxRows > 0 {
+		q.Set("max_rows", strconv.Itoa(maxRows))
+	}
+	if maxCols > 0 {
+		q.Set("max_cols", strconv.Itoa(maxCols))
+	}
+	var res SheetPreviewResponse
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/office/preview/sheet?"+q.Encode(), nil, &res)
+	return res, err
+}
+
 // WriteFile atomically writes UTF-8 text via POST /api/v1/system/write-file.
 func (c *Client) WriteFile(ctx context.Context, path, content, sessionID, connectionID string) error {
 	payload := struct {
@@ -1087,6 +1152,34 @@ func (c *Client) OpenSystemFile(ctx context.Context, path, action, sessionID, co
 	}
 	var res OpenSystemFileResponse
 	err := c.doJSON(ctx, http.MethodPost, "/api/v1/system/open-file", payload, &res)
+	return res, err
+}
+
+// CheckWorkspaceFilesResult mirrors POST /api/v1/files/exists response.
+type CheckWorkspaceFilesResult struct {
+	Existing      []string          `json:"existing"`
+	ResolvedPaths map[string]string `json:"resolved_paths,omitempty"`
+	Mtimes        map[string]int64  `json:"mtimes,omitempty"`
+}
+
+// CheckWorkspaceFiles checks file existence and fresh modification times (Unix ms)
+// via POST /api/v1/files/exists (used by SQL Runbook staleness detection).
+func (c *Client) CheckWorkspaceFiles(ctx context.Context, workspace string, paths []string, connectionID, sessionID string, fresh bool) (CheckWorkspaceFilesResult, error) {
+	payload := struct {
+		Workspace    string   `json:"workspace"`
+		Paths        []string `json:"paths"`
+		ConnectionID string   `json:"connection_id,omitempty"`
+		SessionID    string   `json:"session_id,omitempty"`
+		Fresh        bool     `json:"fresh,omitempty"`
+	}{
+		Workspace:    strings.TrimSpace(workspace),
+		Paths:        paths,
+		ConnectionID: strings.TrimSpace(connectionID),
+		SessionID:    strings.TrimSpace(sessionID),
+		Fresh:        fresh,
+	}
+	var res CheckWorkspaceFilesResult
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/files/exists", payload, &res)
 	return res, err
 }
 

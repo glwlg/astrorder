@@ -19,12 +19,18 @@ func (v *View) renderHeader(c *ui.Context, p theme.Palette, snap viewSnapshot, a
 	narrow := availW > 0 && availW < 820
 	compactAgent := availW > 0 && availW < 720
 	veryNarrow := availW > 0 && availW < 560
+	ultraNarrow := availW > 0 && availW < 470
 
 	hdrPadX := float32(20)
 	hdrGap := float32(10)
 	leftGap := float32(8)
 	rightGap := float32(7)
-	if narrow {
+	if ultraNarrow {
+		hdrPadX = 10
+		hdrGap = 4
+		leftGap = 4
+		rightGap = 4
+	} else if narrow {
 		hdrPadX = 12
 		hdrGap = 6
 		leftGap = 5
@@ -40,7 +46,8 @@ func (v *View) renderHeader(c *ui.Context, p theme.Palette, snap viewSnapshot, a
 		Background(p.CanvasBg).
 		BorderWidth(0, 0, 1, 0).
 		BorderColor(p.Border).
-		Shrink(0)
+		Shrink(0).
+		Clip()
 
 	hdr.Children(func() {
 		// Left cluster: Project + Workspace badge + inline editable title.
@@ -155,28 +162,32 @@ func (v *View) renderHeader(c *ui.Context, p theme.Palette, snap viewSnapshot, a
 				}
 			})
 
-			// Status pill (就绪 / 运行中 / 待批准 / 异常)
-			v.renderStatusPill(c, p, snap, narrow)
+			// Status pill (就绪 / 运行中 / 待批准 / 异常; compacts to dot-only below 430px)
+			v.renderStatusPill(c, p, snap, narrow, availW > 0 && availW < 430)
 
 			// Clean Skeuo icon-only topbar actions matching real Astrorder ChatPage.tsx 1:1
-			// 1. Export Markdown
-			exportBtn := slimKeycap(c, p, false, 28, 6, 0, func() {
-				svgIcon(c, "download", 14.5, p.Muted)
-			}).Tooltip("导出 Markdown").Label("导出 Markdown")
-			if exportBtn.Clicked() {
-				v.exportMarkdown(snap)
+			// 1. Export Markdown (yields gracefully below 470px so title & core actions never clip)
+			if !ultraNarrow {
+				exportBtn := slimKeycap(c, p, false, 28, 6, 0, func() {
+					svgIcon(c, "download", 14.5, p.Muted)
+				}).Tooltip("导出 Markdown").Label("导出 Markdown")
+				if exportBtn.Clicked() {
+					v.exportMarkdown(snap)
+				}
 			}
 
-			// 2. Open Workspace Directory (cross-platform: Windows WSL UNC / /mnt / local, SSH -> Sidecar Files, WASM -> API)
-			openWSBtn := slimKeycap(c, p, false, 28, 6, 0, func() {
-				if bmp := theme.UIIconBitmap("folder"); bmp != nil {
-					ui.Image(c, bmp).Size(17, 17).Fit(ui.Contain).Shrink(0)
-				} else {
-					svgIcon(c, "folder-open", 14, p.Muted)
+			// 2. Open Workspace Directory (yields below 430px so Changes & Sidecar toggle never clip)
+			if availW == 0 || availW >= 430 {
+				openWSBtn := slimKeycap(c, p, false, 28, 6, 0, func() {
+					if bmp := theme.UIIconBitmap("folder"); bmp != nil {
+						ui.Image(c, bmp).Size(17, 17).Fit(ui.Contain).Shrink(0)
+					} else {
+						svgIcon(c, "folder-open", 14, p.Muted)
+					}
+				}).Tooltip("打开工作区目录").Label("打开工作区")
+				if openWSBtn.Clicked() {
+					v.openWorkspaceFolder(snap)
 				}
-			}).Tooltip("打开工作区目录").Label("打开工作区")
-			if openWSBtn.Clicked() {
-				v.openWorkspaceFolder(snap)
 			}
 
 			// 3. Swarm / 子代理 · 定时任务 · 产物 floating panel toggle (1:1 with ChatPage.tsx:706-742)
@@ -226,19 +237,21 @@ func (v *View) renderHeader(c *ui.Context, p theme.Palette, snap viewSnapshot, a
 				v.toggleChangesPanel(snap)
 			}
 
-			// 4. AI 网页台 quick toggle (sparkle icon matching ChatPage.tsx)
-			webAIBtn := slimKeycap(c, p, snap.SidecarOpen && snap.SidecarTab == state.SidecarPreview, 28, 6, 0, func() {
-				if bmp := theme.UIIconBitmap("sparkle"); bmp != nil {
-					ui.Image(c, bmp).Size(17, 17).Fit(ui.Contain).Shrink(0)
-				} else {
-					svgIcon(c, "sparkles", 14, p.Orange)
-				}
-			}).Tooltip("AI 网页台（ChatGPT · Gemini · Grok · NotebookLM）").Label("打开 AI 网页台")
-			if webAIBtn.Clicked() {
-				if snap.SidecarOpen && snap.SidecarTab == state.SidecarPreview {
-					v.store.ToggleSidecar()
-				} else {
-					v.openSidecar(state.SidecarPreview)
+			// 4. AI 网页台 quick toggle (sparkle icon matching ChatPage.tsx; yields below 470px)
+			if !ultraNarrow {
+				webAIBtn := slimKeycap(c, p, snap.SidecarOpen && snap.SidecarTab == state.SidecarPreview, 28, 6, 0, func() {
+					if bmp := theme.UIIconBitmap("sparkle"); bmp != nil {
+						ui.Image(c, bmp).Size(17, 17).Fit(ui.Contain).Shrink(0)
+					} else {
+						svgIcon(c, "sparkles", 14, p.Orange)
+					}
+				}).Tooltip("AI 网页台（ChatGPT · Gemini · Grok · NotebookLM）").Label("打开 AI 网页台")
+				if webAIBtn.Clicked() {
+					if snap.SidecarOpen && snap.SidecarTab == state.SidecarPreview {
+						v.store.ToggleSidecar()
+					} else {
+						v.openSidecar(state.SidecarPreview)
+					}
 				}
 			}
 
@@ -321,12 +334,16 @@ func (v *View) renderEditableTitle(c *ui.Context, p theme.Palette, snap viewSnap
 	if narrow {
 		titleSize = 13.5
 	}
+	titleMinW := float32(96)
+	if narrow {
+		titleMinW = 48
+	}
 	titleRow := ui.Row(c).
 		AlignItems(ui.Center).
 		Gap(5).
 		Padding(3, 5).
 		Radius(6).
-		MinWidth(96).
+		MinWidth(titleMinW).
 		Grow(1).
 		Shrink(1).
 		Cursor(ui.CursorPointer)
@@ -382,7 +399,7 @@ func (v *View) commitRename(snap viewSnapshot, next string) {
 	}
 }
 
-func (v *View) renderStatusPill(c *ui.Context, p theme.Palette, snap viewSnapshot, narrow bool) {
+func (v *View) renderStatusPill(c *ui.Context, p theme.Palette, snap viewSnapshot, narrow, dotOnly bool) {
 	status := snap.Session.Status
 	if status == "" {
 		status = "idle"
@@ -410,27 +427,32 @@ func (v *View) renderStatusPill(c *ui.Context, p theme.Palette, snap viewSnapsho
 	}
 
 	padX := float32(9)
-	if narrow {
+	if dotOnly {
+		padX = 6
+	} else if narrow {
 		padX = 7
 	}
-	ui.Row(c).
+	pill := ui.Row(c).
 		Height(26).
 		Padding(0, padX).
 		Gap(5).
 		AlignItems(ui.Center).
 		Radius(99).
 		Background(bg).
-		Shrink(0).
-		Children(func() {
-			if status == "running" {
-				theme.LiveSpinner(c, p, 12)
-			} else {
-				theme.StatusDot(c, fg, 6)
-			}
+		Tooltip("状态：" + label).
+		Shrink(0)
+	pill.Children(func() {
+		if status == "running" {
+			theme.LiveSpinner(c, p, 12)
+		} else {
+			theme.StatusDot(c, fg, 6)
+		}
+		if !dotOnly {
 			ui.Text(c, label).
 				FontSize(11.5).
 				FontWeight(650).
 				TextColor(fg).
 				SingleLine()
-		})
+		}
+	})
 }

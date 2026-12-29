@@ -37,7 +37,10 @@ func (v *View) renderAllOverlays(c *ui.Context, p theme.Palette, snap viewSnapsh
 		v.renderApprovalModeOverlay(c, p, snap)
 	}
 
-	// 3. Zero-Shift Floating Overlay Toasts
+	// 3. Centered SQL Execution Confirmation Modals (SqlBatchConfirmModal & SqlExecuteConfirmModal)
+	v.renderSQLConfirmModals(c, p, snap)
+
+	// 4. Zero-Shift Floating Overlay Toasts
 	v.renderToastOverlay(c, p, snap)
 }
 

@@ -593,43 +593,72 @@ func (g *GlanceBar) renderRealmBadge(c *ui.Context, p theme.Palette, snap *glanc
 // Row 1 (50px): [noosphere.webp] 识海 + underline realm tabs (全部 / 识海消息 / ● 工作 / ● 生活 / 个人投资) + engine pill + 新对话 + sidecar toggle.
 // Row 2 (30px): N 记忆 · M 准则 + 跨域日程提醒 (K) on left, subtle 总览 / 脉络 / 准则 links on right.
 func (g *GlanceBar) renderUnifiedChatHomeHeader(c *ui.Context, p theme.Palette, snap *glanceSnapshot) {
-	ui.Column(c).
+	bar := ui.Column(c).
 		Key("nuh-unified-header").
 		FillWidth().
 		Background(p.CanvasBg).
 		BorderWidth(0, 0, 1, 0).
 		BorderColor(p.Border).
 		Shrink(0).
+		Clip().
 		Role(ui.RoleRegion).
-		Label("识海对话顶栏").
-		Children(func() {
-			// Row 1: Brand + Realm Underline Tabs + Right Controls
+		Label("识海对话顶栏")
+	barW := g.lastBarWidth
+	compact := barW > 0 && barW < 700
+	ultraCompact := barW > 0 && barW < 560
+	rowPadX := float32(18)
+	rowGap := float32(14)
+	if ultraCompact {
+		rowPadX = 10
+		rowGap = 6
+	} else if compact {
+		rowPadX = 12
+		rowGap = 8
+	}
+	bar.Children(func() {
+			// Row 1: Brand + Scrollable Realm Underline Tabs + Responsive Right Controls
 			ui.Row(c).
 				FillWidth().
 				Height(50).
-				Padding(0, 18).
-				Gap(14).
+				Padding(0, rowPadX).
+				Gap(rowGap).
 				AlignItems(ui.Center).
 				BorderWidth(0, 0, 1, 0).
 				BorderColor(p.Border).
+				Clip().
 				Children(func() {
 					// Brand: noosphere.webp + 识海
-					ui.Row(c).Gap(7).AlignItems(ui.Center).Shrink(0).Children(func() {
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
 						if bmp := theme.UIIconBitmap("noosphere"); bmp != nil {
 							ui.Image(c, bmp).Size(20, 20).Fit(ui.Contain).Radius(5).Shrink(0)
 						} else if ic := theme.Icon("noosphere"); ic != nil {
 							ui.Icon(c, ic).FontSize(17).TextColor(p.Violet).Shrink(0)
 						}
-						ui.Text(c, "识海").FontSize(15).FontWeight(700).TextColor(p.Ink).SingleLine()
+						if !ultraCompact {
+							ui.Text(c, "识海").FontSize(15).FontWeight(700).TextColor(p.Ink).SingleLine()
+						}
 					})
 
-					// Underline realm tabs: 全部 | 识海消息 | ● 工作 | ● 生活 | 个人投资
-					ui.Row(c).Key("nuh-realm-tabs").Height(50).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+					// Underline realm tabs in a flexible horizontal scroll lane so narrow
+					// chat widths (e.g. beside a wide Sidecar) never lock or overflow!
+					ui.ScrollHorizontal(c).
+						Key("nuh-realm-tabs-scroll").
+						Scrollbars(false).
+						Grow(1).
+						Shrink(1).
+						MinWidth(0).
+						Height(50).
+						Children(func() {
+							ui.Row(c).Key("nuh-realm-tabs").Height(50).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
 						renderTab := func(key, label string, dotColor ui.Color, hasDot bool, badge int, active bool, onClick func()) {
+							tabPadX := float32(10)
+							if compact {
+								tabPadX = 7
+							}
 							tab := ui.ButtonBase(c.Key("nuh-tab-"+key)).
 								Height(50).
-								Padding(0, 10).
-								Gap(6).
+								Padding(0, tabPadX).
+								Gap(5).
 								AlignItems(ui.Center).
 								Cursor(ui.CursorPointer).
 								Role(ui.RoleTab).
@@ -696,28 +725,39 @@ func (g *GlanceBar) renderUnifiedChatHomeHeader(c *ui.Context, p theme.Palette, 
 								g.selectRealm(r.ID)
 							})
 						}
-					})
-
-					ui.Spacer(c)
+							})
+						})
 
 					// Right actions: Active Engine badge + Fullscreen 化身 + 新对话 + Refresh + Sidecar toggle
-					ui.Row(c).Gap(7).AlignItems(ui.Center).Shrink(0).Children(func() {
+					rightGap := float32(7)
+					if ultraCompact {
+						rightGap = 4
+					} else if compact {
+						rightGap = 5
+					}
+					ui.Row(c).Gap(rightGap).AlignItems(ui.Center).Shrink(0).Children(func() {
 						engName := strings.TrimSpace(snap.ActiveAgentName)
 						if engName == "" {
 							engName = "Antigravity"
 						}
 						// Interactive engine pill (opens the Agent/Model/Effort/Permission configurator)
+						engPadX := float32(10)
+						if ultraCompact {
+							engPadX = 6
+						} else if compact {
+							engPadX = 7
+						}
 						engBtn := ui.ButtonBase(c.Key("nuh-engine-pill")).
 							Height(28).
-							Padding(0, 10).
-							Gap(6).
+							Padding(0, engPadX).
+							Gap(5).
 							Radius(8).
 							Background(p.CardBg).
 							Border(1, p.Border).
 							AlignItems(ui.Center).
 							Cursor(ui.CursorPointer).
 							Label("切换识海引擎与配置").
-							Tooltip("选择新建识海对话的 Agent、模型、思考度与权限").
+							Tooltip("引擎：" + engName + " · 选择新建识海对话的 Agent、模型、思考度与权限").
 							Shrink(0)
 						if engBtn.Hovered() {
 							engBtn.Background(p.CardHover).Border(1, p.BorderStrong)
@@ -726,7 +766,12 @@ func (g *GlanceBar) renderUnifiedChatHomeHeader(c *ui.Context, p theme.Palette, 
 							if bmp := theme.AgentBrandBitmap(snap.ActiveAgentKind, p.Dark); bmp != nil {
 								ui.Image(c, bmp).Size(14, 14).Fit(ui.Contain).Shrink(0)
 							}
-							ui.Text(c, engName).FontSize(12).FontWeight(550).TextColor(p.Ink).SingleLine()
+							if !ultraCompact {
+								et := ui.Text(c, engName).FontSize(12).FontWeight(550).TextColor(p.Ink).SingleLine()
+								if compact {
+									et.MaxWidth(84).Ellipsis("…")
+								}
+							}
 							if ic := theme.Icon("chevron-down"); ic != nil {
 								ui.Icon(c, ic).FontSize(11).TextColor(p.Subtle).Shrink(0)
 							}
@@ -736,10 +781,16 @@ func (g *GlanceBar) renderUnifiedChatHomeHeader(c *ui.Context, p theme.Palette, 
 						}
 
 						// Fullscreen 识海化身 launcher button (Task #15: lives in 识海会话页, NOT Left NavRail)
+						avatarPadX := float32(10)
+						if ultraCompact {
+							avatarPadX = 7
+						} else if compact {
+							avatarPadX = 8
+						}
 						avatarBtn := ui.ButtonBase(c.Key("nuh-avatar-btn")).
 							Height(28).
-							Padding(0, 10).
-							Gap(6).
+							Padding(0, avatarPadX).
+							Gap(5).
 							Radius(8).
 							Background(p.VioletSoft).
 							Border(1, p.Violet.Alpha(0.45)).
@@ -763,7 +814,9 @@ func (g *GlanceBar) renderUnifiedChatHomeHeader(c *ui.Context, p theme.Palette, 
 								Children(func() {
 									ui.Box(c).Size(5, 5).Radius(3).Background(p.Violet)
 								})
-							ui.Text(c, "化身").FontSize(12).FontWeight(650).TextColor(p.Violet).SingleLine()
+							if !ultraCompact {
+								ui.Text(c, "化身").FontSize(12).FontWeight(650).TextColor(p.Violet).SingleLine()
+							}
 						})
 						if avatarBtn.Clicked() {
 							g.mu.RLock()
@@ -778,10 +831,16 @@ func (g *GlanceBar) renderUnifiedChatHomeHeader(c *ui.Context, p theme.Palette, 
 						g.mu.RLock()
 						newChatOpen := g.newChatOpen
 						g.mu.RUnlock()
+						newPadX := float32(10)
+						if ultraCompact {
+							newPadX = 7
+						} else if compact {
+							newPadX = 8
+						}
 						newBtn := ui.ButtonBase(c.Key("nuh-new-chat-btn")).
 							Bind(&g.newChatBtnHandle).
 							Height(28).
-							Padding(0, 10).
+							Padding(0, newPadX).
 							Gap(5).
 							Radius(8).
 							Background(p.CardBg).
@@ -806,34 +865,38 @@ func (g *GlanceBar) renderUnifiedChatHomeHeader(c *ui.Context, p theme.Palette, 
 							} else if ic := theme.Icon("plus"); ic != nil {
 								ui.Icon(c, ic).FontSize(12.5).TextColor(fg)
 							}
-							ui.Text(c, "新对话").FontSize(12).FontWeight(550).TextColor(fg).SingleLine()
+							if !ultraCompact {
+								ui.Text(c, "新对话").FontSize(12).FontWeight(550).TextColor(fg).SingleLine()
+							}
 						})
 						if newBtn.Clicked() {
 							g.toggleNewChatPopover(snap)
 						}
 
-						// Refresh icon button
-						refBtn := ui.ButtonBase(c.Key("nuh-refresh-btn")).
-							Size(28, 28).
-							Radius(7).
-							AlignItems(ui.Center).
-							Justify(ui.Center).
-							Cursor(ui.CursorPointer).
-							Label("刷新识海").
-							Tooltip("刷新识海状态").
-							Shrink(0)
-						if refBtn.Hovered() {
-							refBtn.Background(p.CardHover)
-						}
-						refBtn.Children(func() {
-							if snap.Loading {
-								theme.LiveSpinner(c, p, 13)
-							} else if ic := theme.Icon("refresh"); ic != nil {
-								ui.Icon(c, ic).FontSize(14).TextColor(p.Muted)
+						// Refresh icon button (hidden when ultra-compact to keep header clean)
+						if !ultraCompact {
+							refBtn := ui.ButtonBase(c.Key("nuh-refresh-btn")).
+								Size(28, 28).
+								Radius(7).
+								AlignItems(ui.Center).
+								Justify(ui.Center).
+								Cursor(ui.CursorPointer).
+								Label("刷新识海").
+								Tooltip("刷新识海状态").
+								Shrink(0)
+							if refBtn.Hovered() {
+								refBtn.Background(p.CardHover)
 							}
-						})
-						if refBtn.Clicked() {
-							g.Refresh()
+							refBtn.Children(func() {
+								if snap.Loading {
+									theme.LiveSpinner(c, p, 13)
+								} else if ic := theme.Icon("refresh"); ic != nil {
+									ui.Icon(c, ic).FontSize(14).TextColor(p.Muted)
+								}
+							})
+							if refBtn.Clicked() {
+								g.Refresh()
+							}
 						}
 
 						// Sidecar toggle icon button
@@ -868,9 +931,10 @@ func (g *GlanceBar) renderUnifiedChatHomeHeader(c *ui.Context, p theme.Palette, 
 			ui.Row(c).
 				FillWidth().
 				Height(30).
-				Padding(0, 18).
-				Gap(10).
+				Padding(0, rowPadX).
+				Gap(8).
 				AlignItems(ui.Center).
+				Clip().
 				Children(func() {
 					ui.Text(c, fmt.Sprintf("%d 记忆 · %d 准则", snap.Glance.MemoryCount, snap.Glance.PrincipleCount)).
 						FontSize(11).
@@ -943,6 +1007,9 @@ func (g *GlanceBar) renderUnifiedChatHomeHeader(c *ui.Context, p theme.Palette, 
 					}
 				})
 		})
+	if b := bar.Bounds(); b.W > 0 {
+		g.lastBarWidth = b.W
+	}
 
 	g.mu.RLock()
 	showPopover := g.newChatOpen

@@ -23,6 +23,7 @@ const (
 	KindXLSX          = "xlsx"
 	KindPDF           = "pdf"
 	KindVideo         = "video"
+	KindAudio         = "audio"
 	KindHTML          = "html"
 	KindBrowserMirror = "browser-mirror"
 	KindDBX           = "dbx"
@@ -43,6 +44,7 @@ type ViewerSpec struct {
 	IconName         string // optional theme icon key override (falls back to KindIconName(Kind))
 	Compact          bool   // forces sleek 34px Sidecar/narrow toolbar regardless of outer window width
 	HideCloseButtons bool   // hides redundant 释放视图/关闭 buttons when hosted inside a closable Sidecar tab
+	HideToolbar      bool   // hides the outer plugins_host wrapper toolbar when embedded cleanly inside Sidecar
 }
 
 // IsHeavyWebFile classifies workspace file paths that benefit from heavy Web
@@ -88,8 +90,10 @@ func IsHeavyWebFile(filePath string) (kind string, ok bool) {
 		return KindExcalidraw, true
 	case ".glb", ".gltf", ".obj", ".stl":
 		return KindThree, true
-	case ".mp4", ".webm", ".mov":
+	case ".mp4", ".webm", ".mov", ".m4v", ".ogv", ".mkv":
 		return KindVideo, true
+	case ".wav", ".mp3", ".m4a", ".ogg", ".flac", ".aac", ".opus":
+		return KindAudio, true
 	case ".html", ".htm":
 		return KindHTML, true
 	default:
@@ -246,9 +250,13 @@ func ViewerSpecForFile(filePath, localPath, sessionID, connectionID string) (Vie
 		name = strings.TrimSpace(filePath)
 	}
 
+	resolvedPath := strings.TrimSpace(localPath)
+	if resolvedPath == "" {
+		resolvedPath = strings.TrimSpace(filePath)
+	}
+
 	q := url.Values{}
-	q.Set("path", strings.TrimSpace(filePath))
-	q.Set("kind", kind)
+	q.Set("path", resolvedPath)
 	if s := strings.TrimSpace(sessionID); s != "" {
 		q.Set("session_id", s)
 	}
@@ -256,12 +264,23 @@ func ViewerSpecForFile(filePath, localPath, sessionID, connectionID string) (Vie
 		q.Set("connection_id", cid)
 	}
 
+	// HTML files render natively and directly in WebView2 via /api/v1/files/raw —
+	// zero React SPA boot, zero double-iframe nesting, and zero wasted chrome!
+	targetURL := ""
+	if kind == KindHTML {
+		targetURL = "/api/v1/files/raw?" + q.Encode()
+	} else {
+		q.Set("kind", kind)
+		q.Set("embed", "1")
+		targetURL = "/sidecar-preview?" + q.Encode()
+	}
+
 	spec := ViewerSpec{
 		Kind:      kind,
 		Title:     name,
-		Subtitle:  KindDisplayLabel(kind) + " · " + strings.TrimSpace(filePath),
-		TargetURL: "/sidecar-preview?" + q.Encode(),
-		LocalPath: strings.TrimSpace(localPath),
+		Subtitle:  KindDisplayLabel(kind) + " · " + resolvedPath,
+		TargetURL: targetURL,
+		LocalPath: resolvedPath,
 	}
 	switch kind {
 	case KindDrawIO:
@@ -329,6 +348,8 @@ func KindDisplayLabel(kind string) string {
 		return "PDF 文档"
 	case KindVideo:
 		return "视频媒体"
+	case KindAudio:
+		return "音频媒体"
 	case KindHTML:
 		return "HTML 预览"
 	case KindBrowserMirror:
@@ -354,7 +375,7 @@ func KindIconName(kind string) string {
 	case KindThree:
 		return "cube"
 	case KindHTML:
-		return "file-code"
+		return "globe"
 	case KindBrowserMirror:
 		return "eye"
 	case KindDBX:
@@ -363,8 +384,16 @@ func KindIconName(kind string) string {
 		return "layers"
 	case KindExtPage:
 		return "prism"
-	case KindPPTX, KindDOCX, KindXLSX, KindPDF, KindVideo:
+	case KindXLSX:
+		return "layout-dashboard"
+	case KindPDF:
+		return "book"
+	case KindVideo:
+		return "video"
+	case KindPPTX, KindDOCX:
 		return "file"
+	case KindAudio:
+		return "music"
 	default:
 		return "layers"
 	}

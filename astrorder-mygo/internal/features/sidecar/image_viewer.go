@@ -353,7 +353,7 @@ func (p *Panel) renderImageViewerTab(c *ui.Context, pal theme.Palette, snap pane
 					// Open in OS default viewer
 					openBtn := iconKeycapSized(c, pal, "external-link", "打开", "使用系统默认程序打开", false, 26)
 					if openBtn.Clicked() {
-						p.openInDefaultApp(fullPath)
+						p.openInDefaultAppForSnap(snap, fullPath)
 					}
 				})
 

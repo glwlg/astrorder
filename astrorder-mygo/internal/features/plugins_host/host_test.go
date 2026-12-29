@@ -431,3 +431,43 @@ func TestOfficialWebViewPluginPagesCatalogAndEmbedThemeResolution(t *testing.T) 
 		t.Fatalf("unexpected stripped external URL: %q", stripped)
 	}
 }
+
+func TestViewerSpecForFileResolvesFullPathAndEmbedMode(t *testing.T) {
+	cases := []struct {
+		rel      string
+		full     string
+		wantKind string
+		wantPath string
+	}{
+		{"docs/report.html", "/ws/docs/report.html", KindHTML, "/api/v1/files/raw"},
+		{"data/budget.xlsx", "/ws/data/budget.xlsx", KindXLSX, "/sidecar-preview"},
+		{"media/clip.mkv", "/ws/media/clip.mkv", KindVideo, "/sidecar-preview"},
+		{"media/memo.mp3", "/ws/media/memo.mp3", KindAudio, "/sidecar-preview"},
+		{"arch/system.drawio", "/ws/arch/system.drawio", KindDrawIO, "/sidecar-preview"},
+	}
+	for _, tc := range cases {
+		spec, ok := ViewerSpecForFile(tc.rel, tc.full, "sess-1", "wsl")
+		if !ok {
+			t.Fatalf("expected %s to be recognized as heavy web file", tc.rel)
+		}
+		if spec.Kind != tc.wantKind {
+			t.Fatalf("ViewerSpecForFile(%s).Kind = %q, want %q", tc.rel, spec.Kind, tc.wantKind)
+		}
+		u, err := url.Parse(spec.TargetURL)
+		if err != nil {
+			t.Fatalf("parse TargetURL %q: %v", spec.TargetURL, err)
+		}
+		if u.Path != tc.wantPath {
+			t.Fatalf("TargetURL path for %s = %q, want %q", tc.rel, u.Path, tc.wantPath)
+		}
+		q := u.Query()
+		if q.Get("path") != tc.full || q.Get("session_id") != "sess-1" || q.Get("connection_id") != "wsl" {
+			t.Fatalf("unexpected TargetURL query for %s: %q", tc.rel, spec.TargetURL)
+		}
+		if tc.wantPath == "/sidecar-preview" {
+			if q.Get("embed") != "1" || q.Get("kind") != tc.wantKind {
+				t.Fatalf("expected embed=1 & kind=%s for %s, got %q", tc.wantKind, tc.rel, spec.TargetURL)
+			}
+		}
+	}
+}

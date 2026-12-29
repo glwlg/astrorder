@@ -581,6 +581,17 @@ func (p *Panel) selectFile(snap panelSnapshot, filePath string, svc ui.Services)
 		}
 		return
 	}
+	// Known binary executables / archives / libraries must never be downloaded into
+	// the text code editor — open directly as a clean binary info card tab.
+	if isKnownBinaryFile(filePath) {
+		p.store.Update(func(st *state.State) {
+			st.Sidecar.SelectedFilePath = filePath
+			st.Sidecar.SelectedFileContent = ""
+			st.Sidecar.Error = ""
+		})
+		p.OpenTab(SidecarFileTab(filePath))
+		return
+	}
 	// Open clicked file as its own dedicated full-height Sidecar tab right beside the File Tree tab!
 	p.mu.Lock()
 	_, alreadyCached := p.fileContentCache[filePath]
@@ -611,6 +622,10 @@ func (p *Panel) renderFileViewerTab(c *ui.Context, pal theme.Palette, snap panel
 		p.renderImageViewerTab(c, pal, snap, filePath, svc)
 		return
 	}
+	if isNativeSheetFile(filePath) && !p.isSheetWebViewForced(filePath) {
+		p.renderNativeSheetViewer(c, pal, snap, filePath, svc)
+		return
+	}
 	fullPath := resolveFullPath(snap.workspace, filePath)
 
 	// Resolve file content from per-file cache or seeded store fallback.
@@ -627,7 +642,7 @@ func (p *Panel) renderFileViewerTab(c *ui.Context, pal theme.Palette, snap panel
 	}
 	p.mu.Unlock()
 
-	if !hasCached && snap.sidecar.SelectedFilePath == filePath {
+	if !hasCached && !isKnownBinaryFile(filePath) && snap.sidecar.SelectedFilePath == filePath {
 		content = snap.sidecar.SelectedFileContent
 	}
 
@@ -890,11 +905,13 @@ func (p *Panel) renderFileViewerTab(c *ui.Context, pal theme.Palette, snap panel
 						}
 					}
 
-					// Reload file
-					reloadBtn := iconKeycapSized(c, pal, "refresh", "重新加载", "重新读取文件内容", false, 26)
-					if reloadBtn.Clicked() && p.canFetch() {
-						doc.forceReload = true
-						p.fetchFileContent(snap, filePath, svc)
+					// Reload file (hidden for known binary files that are never fetched as text)
+					if !isKnownBinaryFile(filePath) {
+						reloadBtn := iconKeycapSized(c, pal, "refresh", "重新加载", "重新读取文件内容", false, 26)
+						if reloadBtn.Clicked() && p.canFetch() {
+							doc.forceReload = true
+							p.fetchFileContent(snap, filePath, svc)
+						}
 					}
 
 					// Copy path
@@ -907,7 +924,7 @@ func (p *Panel) renderFileViewerTab(c *ui.Context, pal theme.Palette, snap panel
 					// Open in OS default application
 					openBtn := iconKeycapSized(c, pal, "external-link", "打开", "使用系统默认程序打开", false, 26)
 					if openBtn.Clicked() {
-						p.openInDefaultApp(fullPath)
+						p.openInDefaultAppForSnap(snap, fullPath)
 					}
 				})
 
@@ -919,19 +936,51 @@ func (p *Panel) renderFileViewerTab(c *ui.Context, pal theme.Palette, snap panel
 					ui.Text(c, "正在读取文件内容...").FontSize(12.5).TextColor(pal.Muted)
 				})
 			case doc.binary:
-				ui.Column(c).Grow(1).FillWidth().Center().Padding(24, 16).Gap(8).Children(func() {
-					if svg := theme.Icon("file"); svg != nil {
-						ui.Icon(c, svg).FontSize(24).TextColor(pal.Subtle)
-					}
-					ui.Text(c, "二进制文件，无法以文本预览").FontSize(13).FontWeight(600).TextColor(pal.Ink)
-					ui.Text(c, "可点击上方「打开」使用系统默认程序查看。").FontSize(12).TextColor(pal.Muted)
-					if isHeavy {
-						btn := compactKeycap(c, pal, "eye", "打开富媒体预览", "切换到重型预览标签页", true)
-						if btn.Clicked() {
-							p.setPreviewSpec(heavySpec)
-							p.OpenTab(state.SidecarPreview)
+				kindLabel := binaryFileKindLabel(filePath)
+				ui.Column(c).Grow(1).FillWidth().Center().Padding(28, 20).Gap(10).Children(func() {
+					ui.Box(c).
+						Size(46, 46).
+						Radius(12).
+						Background(pal.WellBg).
+						Border(1, pal.Border).
+						Center().
+						Children(func() {
+							if svg := theme.Icon("package"); svg != nil {
+								ui.Icon(c, svg).FontSize(22).TextColor(pal.Muted)
+							}
+						})
+					ui.Text(c, pathBase(filePath)).FontSize(14).FontWeight(650).TextColor(pal.Ink).SingleLine().Ellipsis("…")
+					ui.Box(c).Padding(2, 8).Radius(99).Background(pal.WellBg).Border(1, pal.Border).Children(func() {
+						ui.Text(c, kindLabel).Font("monospace").FontSize(11).FontWeight(600).TextColor(pal.Muted).SingleLine()
+					})
+					ui.Text(c, "二进制文件，无法以文本预览").FontSize(12.5).TextColor(pal.Muted)
+					ui.Box(c).
+						MaxWidth(460).
+						Padding(6, 10).
+						Radius(8).
+						Background(pal.CodeBg).
+						Border(1, pal.Border).
+						Children(func() {
+							ui.Text(c, fullPath).Font("monospace").FontSize(11).TextColor(pal.Subtle).Wrap()
+						})
+					ui.Row(c).Gap(8).AlignItems(ui.Center).PaddingTop(4).Children(func() {
+						revealBtn := compactKeycap(c, pal, "folder-open", "打开所在文件夹", "在系统文件管理器中定位该文件", true)
+						if revealBtn.Clicked() {
+							p.revealInExplorer(snap, fullPath)
 						}
-					}
+						cpBtn := compactKeycap(c, pal, "copy", "复制路径", "复制文件完整路径", false)
+						if cpBtn.Clicked() {
+							svc.WriteClipboard(fullPath)
+							p.store.PushToast("已复制路径: "+pathBase(fullPath), state.ToastSuccess, 2*time.Second)
+						}
+						if isHeavy {
+							btn := compactKeycap(c, pal, "eye", "打开富媒体预览", "切换到重型预览标签页", false)
+							if btn.Clicked() {
+								p.setPreviewSpec(heavySpec)
+								p.OpenTab(state.SidecarPreview)
+							}
+						}
+					})
 				})
 			case isReadingMode:
 				p.renderMarkdownReadingView(c, pal, snap.width, doc, curContent)
@@ -1170,8 +1219,10 @@ func (p *Panel) syncFileDocEditor(c *ui.Context, pal theme.Palette, doc *openFil
 
 	doc.origContent = content
 	doc.lastStoreContent = content
-	doc.binary = looksBinary(content)
+	doc.binary = isKnownBinaryFile(filePath) || looksBinary(content)
 	if doc.binary {
+		doc.origContent = ""
+		doc.lastStoreContent = ""
 		doc.editorState = nil
 		return
 	}
@@ -1473,6 +1524,66 @@ func formatByteSize(n int64) string {
 	default:
 		return fmt.Sprintf("%.1fM", float64(n)/(1024.0*1024.0))
 	}
+}
+
+func isKnownBinaryFile(filePath string) bool {
+	ext := strings.ToLower(pathExt(filePath))
+	switch ext {
+	case ".exe", ".dll", ".so", ".dylib", ".bin", ".msi", ".dmg", ".pkg",
+		".ipa", ".apk", ".aab", ".deb", ".rpm", ".appimage", ".iso",
+		".zip", ".tar", ".gz", ".tgz", ".xz", ".bz2", ".7z", ".rar", ".zst",
+		".wasm", ".o", ".a", ".lib", ".obj", ".pdb", ".elf", ".class", ".jar", ".war", ".pyc", ".pyo",
+		".ttf", ".otf", ".woff", ".woff2", ".eot", ".ico", ".icns",
+		".db", ".sqlite", ".sqlite3":
+		return true
+	default:
+		return false
+	}
+}
+
+func binaryFileKindLabel(filePath string) string {
+	ext := strings.ToLower(pathExt(filePath))
+	switch ext {
+	case ".exe":
+		return "Windows 可执行文件 (.exe)"
+	case ".dll":
+		return "Windows 动态链接库 (.dll)"
+	case ".so", ".dylib":
+		return "原生共享库 (" + ext + ")"
+	case ".wasm":
+		return "WebAssembly 二进制模块 (.wasm)"
+	case ".ipa", ".apk", ".aab":
+		return "移动应用安装包 (" + ext + ")"
+	case ".msi", ".dmg", ".pkg", ".deb", ".rpm":
+		return "系统安装包 (" + ext + ")"
+	case ".zip", ".tar", ".gz", ".tgz", ".xz", ".bz2", ".7z", ".rar", ".zst":
+		return "压缩归档文件 (" + ext + ")"
+	case ".db", ".sqlite", ".sqlite3":
+		return "SQLite 数据库文件 (" + ext + ")"
+	default:
+		if ext != "" {
+			return "二进制文件 (" + ext + ")"
+		}
+		return "二进制文件"
+	}
+}
+
+func (p *Panel) revealInExplorer(snap panelSnapshot, fullPath string) {
+	fullPath = strings.TrimSpace(fullPath)
+	if fullPath == "" {
+		return
+	}
+	if p.canFetch() {
+		go func() {
+			ctx, cancel := fetchCtx()
+			defer cancel()
+			if _, err := p.client.OpenSystemFile(ctx, fullPath, "reveal", snap.sessionID, snap.connectionID); err != nil {
+				p.openInDefaultApp(pathDir(fullPath))
+			}
+		}()
+		return
+	}
+	p.openInDefaultApp(pathDir(fullPath))
 }
 
 func looksBinary(s string) bool {

@@ -18,7 +18,8 @@ const (
 	SidebarWidth           float32 = 272
 	SidecarDefaultWidth    float32 = 540
 	SidecarMinWidth        float32 = 300
-	SidecarMaxWidth        float32 = 860
+	SidecarMaxWidth        float32 = 2400
+	ChatMinSplitWidth      float32 = 360
 	ChatHeaderHeight       float32 = 60
 	ComposerMinInputHeight float32 = 52
 	ComposerMaxInputHeight float32 = 180
@@ -192,6 +193,34 @@ func ReadingWidth(availW float32) float32 {
 		return 0
 	}
 	w := availW - ReadingGutter
+	if w > MaxReadingWidth {
+		return MaxReadingWidth
+	}
+	return w
+}
+
+// AdaptiveReadingGutter returns total horizontal padding (left + right) for the
+// chat stream & composer: full ReadingGutter (48px) at normal desktop widths,
+// gracefully tightening when the chat pane narrows beside a wide Sidecar.
+func AdaptiveReadingGutter(availW float32) float32 {
+	if availW <= 0 || availW >= 620 {
+		return ReadingGutter
+	}
+	if availW >= 480 {
+		return 24
+	}
+	return 16
+}
+
+// AdaptiveReadingWidth computes the fluid reading column width using
+// AdaptiveReadingGutter so narrow split panes utilize nearly full width while
+// wider panes retain the Braun ET66 1280px centered reading rhythm.
+func AdaptiveReadingWidth(availW float32) float32 {
+	gutter := AdaptiveReadingGutter(availW)
+	if availW <= gutter {
+		return 0
+	}
+	w := availW - gutter
 	if w > MaxReadingWidth {
 		return MaxReadingWidth
 	}

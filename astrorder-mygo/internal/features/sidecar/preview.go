@@ -1,6 +1,7 @@
 package sidecar
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -13,9 +14,16 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"astrorder.dev/mygo/internal/bridge"
 	"astrorder.dev/mygo/internal/features/plugins_host"
 	"astrorder.dev/mygo/internal/state"
 	"astrorder.dev/mygo/internal/theme"
+)
+
+const (
+	officeModeEmbed   = "office"
+	officeModeSheet   = "sheet"
+	officeModeWebView = "webview"
 )
 
 const (
@@ -43,6 +51,117 @@ func (p *Panel) SetPluginHost(h *plugins_host.Host) {
 	p.mu.Unlock()
 	if prev != nil && prev != h && wasActive {
 		prev.Release()
+	}
+}
+
+// SetOfficePreviewHost attaches the native OS Office IPreviewHandler host
+// (Windows Microsoft Excel / Word / PowerPoint / WPS / PDF previewers).
+func (p *Panel) SetOfficePreviewHost(h *bridge.OfficePreviewHost) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	prev := p.officeHost
+	wasActive := p.officeActive
+	p.officeHost = h
+	if prev != nil && prev != h && wasActive {
+		p.officeActive = false
+	}
+	p.mu.Unlock()
+	if prev != nil && prev != h && wasActive {
+		prev.Release()
+	}
+}
+
+func (p *Panel) officePreviewAvailableFor(filePath string) (string, bool) {
+	if p == nil || !bridge.IsOfficePreviewExt(filePath) {
+		return "", false
+	}
+	p.mu.Lock()
+	oh := p.officeHost
+	p.mu.Unlock()
+	if oh == nil || !oh.Supported() {
+		return "", false
+	}
+	return bridge.HasOfficePreviewHandler(filePath)
+}
+
+func (p *Panel) effectiveOfficeMode(filePath string) string {
+	clean := strings.TrimSpace(filePath)
+	if clean == "" || strings.HasPrefix(clean, InlinePreviewPrefix) || strings.HasPrefix(clean, DBXSQLHandoffPrefix) {
+		return officeModeWebView
+	}
+	p.mu.Lock()
+	explicit := p.officePreviewMode[clean]
+	forcedWeb := p.sheetForceWebView[clean]
+	p.mu.Unlock()
+
+	if explicit != "" {
+		if explicit == officeModeEmbed {
+			if _, ok := p.officePreviewAvailableFor(clean); ok {
+				return officeModeEmbed
+			}
+		} else {
+			return explicit
+		}
+	}
+	if forcedWeb {
+		return officeModeWebView
+	}
+	// On Windows with Microsoft Office / WPS Preview Handler registered, embed
+	// local Office natively by default for .xlsx/.xls/.docx/.doc/.pptx/.ppt!
+	// (.pdf defaults to WebView PdfViewer with 1-click switch to native PDF Preview Handler.)
+	ext := strings.ToLower(pathExt(clean))
+	if ext != ".pdf" {
+		if _, ok := p.officePreviewAvailableFor(clean); ok {
+			return officeModeEmbed
+		}
+	}
+	if isNativeSheetFile(clean) {
+		return officeModeSheet
+	}
+	return officeModeWebView
+}
+
+func (p *Panel) setOfficeMode(filePath, mode string) {
+	clean := strings.TrimSpace(filePath)
+	if clean == "" {
+		return
+	}
+	p.mu.Lock()
+	if p.officePreviewMode == nil {
+		p.officePreviewMode = make(map[string]string)
+	}
+	p.officePreviewMode[clean] = mode
+	if p.sheetForceWebView == nil {
+		p.sheetForceWebView = make(map[string]bool)
+	}
+	if mode == officeModeWebView {
+		p.sheetForceWebView[clean] = true
+	} else {
+		delete(p.sheetForceWebView, clean)
+	}
+	p.mu.Unlock()
+	if mode != officeModeEmbed {
+		p.releaseOfficePreviewIfActive()
+	}
+	if mode != officeModeWebView {
+		p.releasePreviewIfActive()
+	}
+}
+
+func officeAppOpenLabel(filePath string) string {
+	switch strings.ToLower(pathExt(filePath)) {
+	case ".xlsx", ".xls", ".csv", ".tsv":
+		return "Excel 打开"
+	case ".docx", ".doc":
+		return "Word 打开"
+	case ".pptx", ".ppt":
+		return "PPT 打开"
+	case ".pdf":
+		return "PDF 打开"
+	default:
+		return "默认应用打开"
 	}
 }
 
@@ -75,9 +194,180 @@ func (p *Panel) OpenPreview(spec plugins_host.ViewerSpec) {
 	p.inlinePreviewKind = ""
 	p.inlinePreviewTitle = ""
 	p.inlinePreviewCode = ""
+	p.previewShowHTMLSrc = false
 	p.mu.Unlock()
 	p.setPreviewSpec(spec)
 	p.OpenTab(state.SidecarPreview)
+}
+
+func (p *Panel) activePreviewTabMeta(snap panelSnapshot) (title, tooltip, iconSVG string, ok bool) {
+	if p == nil {
+		return "", "", "", false
+	}
+	selPath := strings.TrimSpace(snap.sidecar.SelectedFilePath)
+	if kind, inlineTitle, isInline := parseInlinePreviewPath(selPath); isInline {
+		if inlineTitle == "" {
+			inlineTitle = inlinePreviewDefaultTitle(kind)
+		}
+		return inlineTitle, inlineTitle, plugins_host.KindIconName(kind), true
+	}
+	p.mu.Lock()
+	spec := p.previewSpec
+	hasSpec := p.hasPreviewSpec
+	p.mu.Unlock()
+	if hasSpec && strings.TrimSpace(spec.Title) != "" {
+		tip := strings.TrimSpace(spec.LocalPath)
+		if tip == "" {
+			tip = strings.TrimSpace(spec.Title)
+		}
+		icon := strings.TrimSpace(spec.IconName)
+		if icon == "" {
+			icon = plugins_host.KindIconName(spec.Kind)
+		}
+		return spec.Title, tip, icon, true
+	}
+	if selPath != "" && !strings.HasPrefix(selPath, DBXSQLHandoffPrefix) {
+		if kind, heavy := plugins_host.IsHeavyWebFile(selPath); heavy {
+			name := pathBase(selPath)
+			if name == "" {
+				name = selPath
+			}
+			return name, selPath, plugins_host.KindIconName(kind), true
+		}
+		if isNativeSheetFile(selPath) {
+			name := pathBase(selPath)
+			if name == "" {
+				name = selPath
+			}
+			return name, selPath, "layout-dashboard", true
+		}
+	}
+	return "", "", "", false
+}
+
+// renderPreviewHeaderActions mounts concise, context-sensitive actions right inside the
+// single 40px Sidecar tab bar so embedded viewers need zero outer plugins_host wrapper bars.
+func (p *Panel) renderPreviewHeaderActions(c *ui.Context, pal theme.Palette, snap panelSnapshot, svc ui.Services) {
+	selPath := strings.TrimSpace(snap.sidecar.SelectedFilePath)
+	p.mu.Lock()
+	spec := p.previewSpec
+	hasSpec := p.hasPreviewSpec
+	inlineKind := p.inlinePreviewKind
+	inlineTitle := p.inlinePreviewTitle
+	inlineCode := p.inlinePreviewCode
+	showInlineSrc := p.inlinePreviewShowSrc
+	showHTMLSrc := p.previewShowHTMLSrc
+	p.mu.Unlock()
+
+	// 1. Inline code/diagram preview (HTML/SVG/Mermaid/DrawIO) -> compact 源码 toggle + 复制 on single header.
+	if inlineKind != "" && strings.TrimSpace(inlineCode) != "" {
+		srcBtn := compactKeycap(c, pal, "code", "源码", "切换查看内联源码", showInlineSrc)
+		if srcBtn.Clicked() {
+			p.mu.Lock()
+			p.inlinePreviewShowSrc = !p.inlinePreviewShowSrc
+			p.mu.Unlock()
+		}
+		cpBtn := iconKeycapSized(c, pal, "copy", "复制源码", "复制 "+inlineTitle+" 源码到剪贴板", false, 26)
+		if cpBtn.Clicked() {
+			svc.WriteClipboard(inlineCode)
+			p.store.PushToast("已复制 "+inlineTitle+" 源码", state.ToastSuccess, 2*time.Second)
+		}
+		return
+	}
+
+	// 2. Office / Spreadsheet files (.xlsx/.xls/.docx/.doc/.pptx/.ppt/.pdf/.csv/.tsv):
+	//    keep a 100% stationary mode switcher + external open button on the single 40px
+	//    Sidecar header across ALL modes so buttons never jump or duplicate across bars.
+	if selPath != "" && (bridge.IsOfficePreviewExt(selPath) || isNativeSheetFile(selPath)) {
+		curMode := p.effectiveOfficeMode(selPath)
+		handlerName, hasOffice := p.officePreviewAvailableFor(selPath)
+		isSheet := isNativeSheetFile(selPath)
+		fullPath := resolveFullPath(snap.workspace, selPath)
+
+		if hasOffice {
+			officeLabel := "Office"
+			if strings.EqualFold(pathExt(selPath), ".pdf") {
+				officeLabel = "原生 PDF"
+			}
+			offBtn := compactKeycap(c, pal, "layers", officeLabel, "使用本机 "+handlerName+" 嵌套预览", curMode == officeModeEmbed)
+			if offBtn.Clicked() && curMode != officeModeEmbed {
+				p.setOfficeMode(selPath, officeModeEmbed)
+				svc.Invalidate()
+			}
+		}
+
+		if isSheet {
+			shBtn := compactKeycap(c, pal, "layout-dashboard", "原生表", "切换到原生表格视图（筛选 / 统计 / 一键发给对话分析）", curMode == officeModeSheet)
+			if shBtn.Clicked() && curMode != officeModeSheet {
+				p.setOfficeMode(selPath, officeModeSheet)
+				svc.Invalidate()
+			}
+		}
+
+		if isSheet || hasOffice {
+			webLabel := "Web 视图"
+			webTip := "切换到 Web 渲染视图"
+			if isSheet {
+				webLabel = "图表/透视"
+				webTip = "切换到高级图表与透视汇总 Web 视图"
+			}
+			webBtn := compactKeycap(c, pal, "chart-line", webLabel, webTip, curMode == officeModeWebView)
+			if webBtn.Clicked() && curMode != officeModeWebView {
+				if isSheet {
+					p.openSheetInWebView(snap, selPath)
+				} else {
+					p.setOfficeMode(selPath, officeModeWebView)
+				}
+				svc.Invalidate()
+			}
+		}
+
+		openLabel := officeAppOpenLabel(selPath)
+		openBtn := compactKeycap(c, pal, "external-link", openLabel, "使用本机桌面应用打开编辑 "+pathBase(selPath), false)
+		if openBtn.Clicked() {
+			p.openInDefaultAppForSnap(snap, fullPath)
+		}
+		return
+	}
+
+	if !hasSpec {
+		return
+	}
+
+	// 3. Direct raw HTML preview -> 1-click toggle between live Chromium render & editable MyGo HTML source!
+	if spec.Kind == plugins_host.KindHTML && selPath != "" {
+		srcLabel := "源码"
+		if showHTMLSrc {
+			srcLabel = "预览"
+		}
+		srcBtn := compactKeycap(c, pal, "code", srcLabel, "在实时 HTML 预览与原生源码编辑器之间切换", showHTMLSrc)
+		if srcBtn.Clicked() {
+			p.mu.Lock()
+			p.previewShowHTMLSrc = !p.previewShowHTMLSrc
+			nextShow := p.previewShowHTMLSrc
+			p.mu.Unlock()
+			if nextShow {
+				p.releasePreviewIfActive()
+				if p.canFetch() {
+					p.fetchFileContent(snap, selPath, svc)
+				}
+			}
+			svc.Invalidate()
+		}
+	}
+
+	// 4. Open externally in default app (or browser if remote URL).
+	if strings.TrimSpace(spec.LocalPath) != "" {
+		openBtn := iconKeycapSized(c, pal, "external-link", "默认应用打开", "使用系统默认应用打开 "+spec.Title, false, 26)
+		if openBtn.Clicked() {
+			p.openInDefaultAppForSnap(snap, spec.LocalPath)
+		}
+	} else if strings.TrimSpace(spec.TargetURL) != "" {
+		openBtn := iconKeycapSized(c, pal, "external-link", "浏览器打开", "在系统浏览器中打开 "+spec.Title, false, 26)
+		if openBtn.Clicked() {
+			p.effectivePluginHost().OpenSpecExternal(spec, svc)
+		}
+	}
 }
 
 // OpenInlinePreview opens an inline code/diagram artifact (mermaid, html, svg, drawio, excalidraw)
@@ -237,26 +527,46 @@ func (p *Panel) PreviewSpec() (plugins_host.ViewerSpec, bool) {
 	return p.previewSpec, p.hasPreviewSpec
 }
 
-// Release frees any active embedded WebView2 preview/DBX view and closes any spawned local terminal.
+// Release frees any active embedded WebView2 / native Office preview and closes local terminals.
 func (p *Panel) Release() {
 	if p == nil {
 		return
 	}
 	p.releasePreviewIfActive()
+	p.releaseOfficePreviewIfActive()
 	p.closePlatformTerminal()
 }
 
-// ReleasePreview immediately releases any active embedded WebView held by Sidecar
-// (both Heavy Preview and DBX Workbench) without closing local terminal sessions.
+// ReleasePreview immediately releases any active embedded WebView or native Office preview
+// held by Sidecar without closing local terminal sessions.
 func (p *Panel) ReleasePreview() {
 	if p == nil {
 		return
 	}
 	p.releasePreviewIfActive()
+	p.releaseOfficePreviewIfActive()
+}
+
+func (p *Panel) releaseOfficePreviewIfActive() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	if !p.officeActive {
+		p.mu.Unlock()
+		return
+	}
+	p.officeActive = false
+	oh := p.officeHost
+	p.mu.Unlock()
+	if oh != nil {
+		oh.Release()
+	}
 }
 
 // ClearPreviewActive resets Sidecar's embedded-WebView ownership flag without tearing
-// down the shared pluginHost (used when another route takes over the shared host).
+// down the shared pluginHost (used when another route takes over the shared host),
+// while still unloading any active native Office preview owned solely by Sidecar.
 func (p *Panel) ClearPreviewActive() {
 	if p == nil {
 		return
@@ -264,6 +574,7 @@ func (p *Panel) ClearPreviewActive() {
 	p.mu.Lock()
 	p.previewActive = false
 	p.mu.Unlock()
+	p.releaseOfficePreviewIfActive()
 }
 
 func (p *Panel) setPreviewSpec(spec plugins_host.ViewerSpec) {
@@ -308,6 +619,7 @@ func (p *Panel) releasePreviewIfActive() {
 		return
 	}
 	p.previewActive = false
+	p.dbxInjectGen++
 	host := p.pluginHost
 	fb := p.fallbackHost
 	p.mu.Unlock()
@@ -361,6 +673,7 @@ func (p *Panel) renderPreviewTab(c *ui.Context, pal theme.Palette, snap panelSna
 			if derived, heavy := plugins_host.ViewerSpecForFile(selPath, fullPath, snap.sessionID, snap.connectionID); heavy {
 				p.mu.Lock()
 				p.lastAutoPreviewPath = selPath
+				p.previewShowHTMLSrc = false
 				p.inlinePreviewKind = ""
 				p.inlinePreviewTitle = ""
 				p.inlinePreviewCode = ""
@@ -369,6 +682,24 @@ func (p *Panel) renderPreviewTab(c *ui.Context, pal theme.Palette, snap panelSna
 			}
 		}
 	}
+
+	// Route Office & Spreadsheet files according to effective mode:
+	//   - "office": Native Windows Microsoft Office / WPS IPreviewHandler embedded in Sidecar HWND (zero WebView2!)
+	//   - "sheet":  Native MyGo virtualized spreadsheet viewer (instant search/sort/stats + direct AI handoff)
+	//   - "webview": Zero-chrome WebView viewer (HTML direct / Chart Studio / Docx/Pptx/Pdf fallback)
+	if selPath != "" && !strings.HasPrefix(selPath, InlinePreviewPrefix) && !strings.HasPrefix(selPath, DBXSQLHandoffPrefix) {
+		mode := p.effectiveOfficeMode(selPath)
+		switch mode {
+		case officeModeEmbed:
+			p.renderNativeOfficePreview(c, pal, snap, selPath, svc)
+			return
+		case officeModeSheet:
+			p.releaseOfficePreviewIfActive()
+			p.renderNativeSheetViewer(c, pal, snap, selPath, svc)
+			return
+		}
+	}
+	p.releaseOfficePreviewIfActive()
 
 	spec, ok := p.PreviewSpec()
 	if !ok {
@@ -379,10 +710,28 @@ func (p *Panel) renderPreviewTab(c *ui.Context, pal theme.Palette, snap panelSna
 
 	p.mu.Lock()
 	inlineKind := p.inlinePreviewKind
-	inlineTitle := p.inlinePreviewTitle
 	inlineCode := p.inlinePreviewCode
 	showInlineSrc := p.inlinePreviewShowSrc
+	showHTMLSrc := p.previewShowHTMLSrc
 	p.mu.Unlock()
+
+	// If user toggled HTML "源码" mode in the Sidecar header, release WebView2 and open
+	// the native editable MyGo code viewer directly in-place.
+	if spec.Kind == plugins_host.KindHTML && inlineKind == "" && showHTMLSrc && selPath != "" {
+		p.releasePreviewIfActive()
+		p.renderFileViewerTab(c, pal, snap, selPath, svc)
+		return
+	}
+
+	if inlineKind != "" && strings.TrimSpace(inlineCode) != "" && showInlineSrc {
+		p.releasePreviewIfActive()
+		ui.Scroll(c).Key("sidecar-inline-src-scroll").Grow(1).FillWidth().Background(pal.CodeBg).Children(func() {
+			ui.Box(c).FillWidth().Padding(12, 14).Children(func() {
+				ui.Text(c, inlineCode).Font("monospace").FontSize(12).LineHeight(1.5).TextColor(pal.Ink).Selectable().Wrap()
+			})
+		})
+		return
+	}
 
 	host := p.effectivePluginHost()
 	p.mu.Lock()
@@ -391,6 +740,7 @@ func (p *Panel) renderPreviewTab(c *ui.Context, pal theme.Palette, snap panelSna
 
 	spec.Compact = snap.width < 760
 	spec.HideCloseButtons = true
+	spec.HideToolbar = true
 
 	ui.Column(c).
 		Key("sidecar-preview-host-wrap").
@@ -398,44 +748,6 @@ func (p *Panel) renderPreviewTab(c *ui.Context, pal theme.Palette, snap panelSna
 		FillWidth().
 		MinHeight(0).
 		Children(func() {
-			if inlineKind != "" && strings.TrimSpace(inlineCode) != "" {
-				ui.Row(c).
-					Key("sidecar-inline-preview-bar").
-					Height(34).
-					FillWidth().
-					Padding(0, 10).
-					Gap(6).
-					AlignItems(ui.Center).
-					Background(pal.CardActive).
-					BorderWidth(0, 0, 1, 0).
-					BorderColor(pal.Border).
-					Shrink(0).
-					Children(func() {
-						ui.Box(c).Padding(1, 6).Radius(5).Background(pal.OrangeSoft).Shrink(0).Children(func() {
-							ui.Text(c, strings.ToUpper(inlineKind)).Font("monospace").FontSize(10).FontWeight(700).TextColor(pal.Orange).NoWrap()
-						})
-						ui.Text(c, inlineTitle).FontSize(11.5).FontWeight(600).TextColor(pal.Ink).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
-						srcBtn := compactKeycap(c, pal, "code", "源码", "切换查看内联源码", showInlineSrc)
-						if srcBtn.Clicked() {
-							p.mu.Lock()
-							p.inlinePreviewShowSrc = !p.inlinePreviewShowSrc
-							p.mu.Unlock()
-						}
-						cpBtn := compactKeycap(c, pal, "copy", "复制", "复制源码到剪贴板", false)
-						if cpBtn.Clicked() {
-							svc.WriteClipboard(inlineCode)
-							p.store.PushToast("已复制 "+inlineTitle+" 源码", state.ToastSuccess, 2*time.Second)
-						}
-					})
-				if showInlineSrc {
-					ui.Scroll(c).Key("sidecar-inline-src-scroll").Grow(1).FillWidth().Background(pal.CodeBg).Children(func() {
-						ui.Box(c).FillWidth().Padding(12, 14).Children(func() {
-							ui.Text(c, inlineCode).Font("monospace").FontSize(12).LineHeight(1.5).TextColor(pal.Ink).Selectable().Wrap()
-						})
-					})
-					return
-				}
-			}
 			host.View(c, spec, func() {
 				p.clearPreviewSpec()
 				p.OpenTab(state.SidecarFiles)
@@ -444,23 +756,144 @@ func (p *Panel) renderPreviewTab(c *ui.Context, pal theme.Palette, snap panelSna
 		})
 }
 
+func (p *Panel) renderNativeOfficePreview(c *ui.Context, pal theme.Palette, snap panelSnapshot, selPath string, svc ui.Services) {
+	p.releasePreviewIfActive()
+	p.mu.Lock()
+	oh := p.officeHost
+	p.officeActive = oh != nil
+	p.mu.Unlock()
+
+	fullPath := resolveFullPath(snap.workspace, selPath)
+	if oh == nil || !oh.Supported() {
+		p.releaseOfficePreviewIfActive()
+		if isNativeSheetFile(selPath) {
+			p.renderNativeSheetViewer(c, pal, snap, selPath, svc)
+			return
+		}
+		p.setOfficeMode(selPath, officeModeWebView)
+		svc.Invalidate()
+		return
+	}
+
+	var fetcher bridge.OfficePreviewByteFetcher
+	if p.canFetch() {
+		client := p.client
+		fetcher = func(ctx context.Context, fp, sid, cid string) ([]byte, error) {
+			raw, _, err := client.ReadFileBytes(ctx, fp, sid, cid, 64*1024*1024)
+			return raw, err
+		}
+	}
+
+	ui.Column(c).
+		Key("sidecar-office-native-host-wrap").
+		Grow(1).
+		FillWidth().
+		MinHeight(0).
+		Background(pal.CanvasBg).
+		Children(func() {
+			st := oh.Render(c, bridge.OfficePreviewRequest{
+				FilePath:     fullPath,
+				SessionID:    snap.sessionID,
+				ConnectionID: snap.connectionID,
+				Dark:         snap.dark,
+				FetchBytes:   fetcher,
+			})
+			if st.Error != "" {
+				ui.Column(c).
+					Absolute().
+					Fill().
+					Center().
+					Padding(24).
+					Gap(10).
+					Background(pal.CardBg).
+					Children(func() {
+						if svg := theme.Icon("alert-triangle"); svg != nil {
+							ui.Icon(c, svg).FontSize(22).TextColor(pal.Amber)
+						}
+						ui.Text(c, "本机 Office 嵌套预览未能加载").FontSize(13.5).FontWeight(650).TextColor(pal.Ink)
+						ui.Text(c, st.Error).FontSize(12).TextColor(pal.Muted).Wrap()
+						ui.Row(c).Gap(8).AlignItems(ui.Center).PaddingTop(4).Children(func() {
+							retryBtn := compactKeycap(c, pal, "refresh", "重试", "重新加载本机 Office 预览", false)
+							if retryBtn.Clicked() {
+								oh.Reload()
+							}
+							if isNativeSheetFile(selPath) {
+								shBtn := compactKeycap(c, pal, "layout-dashboard", "切至原生表", "使用轻量原生表格预览", true)
+								if shBtn.Clicked() {
+									p.setOfficeMode(selPath, officeModeSheet)
+									svc.Invalidate()
+								}
+							} else {
+								webBtn := compactKeycap(c, pal, "eye", "切至 Web 视图", "使用内置 Web 视图预览", true)
+								if webBtn.Clicked() {
+									p.setOfficeMode(selPath, officeModeWebView)
+									svc.Invalidate()
+								}
+							}
+							openBtn := compactKeycap(c, pal, "external-link", officeAppOpenLabel(selPath), "用本机桌面应用打开编辑", false)
+							if openBtn.Clicked() {
+								p.openInDefaultAppForSnap(snap, fullPath)
+							}
+						})
+					})
+			} else if st.Loading && !st.Ready {
+				label := "正在启动本机 Office 预览…"
+				if strings.TrimSpace(st.HandlerName) != "" {
+					label = "正在启动本机 " + st.HandlerName + "…"
+				}
+				ui.Column(c).
+					Absolute().
+					Fill().
+					Center().
+					Gap(10).
+					Background(pal.CanvasBg).
+					Children(func() {
+						theme.LiveSpinner(c, pal, 20)
+						ui.Text(c, label).FontSize(12.5).TextColor(pal.Muted).SingleLine()
+					})
+			}
+		})
+}
+
 func (p *Panel) renderDBXTab(c *ui.Context, pal theme.Palette, snap panelSnapshot, svc ui.Services) {
-	// Capture SQL snippet handoff from Chat ("dbx-sql:<title>").
+	// Capture SQL snippet handoff from Chat ("dbx-sql:<title>") and immediately consume it
+	// from store so clicking "在 DBX 打开" again on the same SQL always re-triggers injection,
+	// while switching tabs away and back to DBX never spuriously re-injects stale SQL.
 	selPath := strings.TrimSpace(snap.sidecar.SelectedFilePath)
+	consumedFromStore := false
 	if strings.HasPrefix(selPath, DBXSQLHandoffPrefix) && strings.TrimSpace(snap.sidecar.SelectedFileContent) != "" {
 		title := strings.TrimSpace(strings.TrimPrefix(selPath, DBXSQLHandoffPrefix))
 		if title == "" {
 			title = "对话 SQL 片段"
 		}
+		sqlBody := strings.TrimSpace(snap.sidecar.SelectedFileContent)
 		p.mu.Lock()
 		p.dbxPendingSQLTitle = title
-		p.dbxPendingSQLText = strings.TrimSpace(snap.sidecar.SelectedFileContent)
+		p.dbxPendingSQLText = sqlBody
+		p.dbxNeedInject = true
+		p.dbxInjectStatus = dbxInjectStateInjecting
+		p.dbxInjectErr = ""
 		p.mu.Unlock()
+		consumedFromStore = true
+		if p.store != nil {
+			p.store.Update(func(st *state.State) {
+				if st.Sidecar.SelectedFilePath == selPath {
+					st.Sidecar.SelectedFilePath = ""
+					st.Sidecar.SelectedFileContent = ""
+				}
+			})
+		}
 	}
 
 	p.mu.Lock()
 	sqlTitle := p.dbxPendingSQLTitle
 	sqlText := p.dbxPendingSQLText
+	needInject := p.dbxNeedInject
+	if needInject {
+		p.dbxNeedInject = false
+	}
+	injectStatus := p.dbxInjectStatus
+	injectErr := p.dbxInjectErr
 	p.previewActive = true
 	p.mu.Unlock()
 
@@ -469,6 +902,7 @@ func (p *Panel) renderDBXTab(c *ui.Context, pal theme.Palette, snap panelSnapsho
 	spec := dbxViewerSpec
 	spec.Compact = snap.width < 760
 	spec.HideCloseButtons = true
+	spec.HideToolbar = true
 
 	ui.Column(c).
 		Key("sidecar-dbx-host-wrap").
@@ -497,8 +931,34 @@ func (p *Panel) renderDBXTab(c *ui.Context, pal theme.Palette, snap panelSnapsho
 							ui.Icon(c, svg).FontSize(12.5).TextColor(pal.Orange).Shrink(0)
 						}
 						ui.Text(c, sqlTitle).FontSize(11).FontWeight(650).TextColor(pal.Ink).NoWrap().Shrink(0)
+
+						switch injectStatus {
+						case dbxInjectStateInjecting:
+							ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(2, 6).Radius(99).Background(pal.OrangeSoft).Shrink(0).Children(func() {
+								theme.LiveSpinner(c, pal, 10)
+								ui.Text(c, "写入中…").FontSize(10).FontWeight(600).TextColor(pal.Orange).NoWrap()
+							})
+						case dbxInjectStateInjected:
+							ui.Box(c).Padding(2, 6).Radius(99).Background(pal.EmeraldSoft).Shrink(0).Children(func() {
+								ui.Text(c, "已写入").FontSize(10).FontWeight(600).TextColor(pal.Emerald).NoWrap()
+							})
+						case dbxInjectStateFailed:
+							tip := injectErr
+							if tip == "" {
+								tip = "未能自动写入，可点击「写入 DBX」重试"
+							}
+							ui.Box(c).Padding(2, 6).Radius(99).Background(pal.AmberSoft).Tooltip(tip).Shrink(0).Children(func() {
+								ui.Text(c, "待写入").FontSize(10).FontWeight(600).TextColor(pal.Amber).NoWrap()
+							})
+						}
+
 						ui.Text(c, preview).Font("monospace").FontSize(11).TextColor(pal.Muted).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
-						cpBtn := compactKeycap(c, pal, "copy", "复制 SQL", "复制待执行 SQL 到剪贴板以便粘贴进 DBX", false)
+
+						writeBtn := compactKeycap(c, pal, "play", "写入 DBX", "将该 SQL 写入右侧 DBX 新建/复用查询标签页（不自动执行）", injectStatus == dbxInjectStateFailed)
+						if writeBtn.Clicked() {
+							p.dispatchDBXSQLInject(sqlTitle, sqlText, false, svc)
+						}
+						cpBtn := compactKeycap(c, pal, "copy", "复制 SQL", "复制待执行 SQL 到剪贴板", false)
 						if cpBtn.Clicked() {
 							svc.WriteClipboard(sqlText)
 							p.store.PushToast("已复制 SQL 到剪贴板", state.ToastSuccess, 2*time.Second)
@@ -508,6 +968,10 @@ func (p *Panel) renderDBXTab(c *ui.Context, pal theme.Palette, snap panelSnapsho
 							p.mu.Lock()
 							p.dbxPendingSQLTitle = ""
 							p.dbxPendingSQLText = ""
+							p.dbxNeedInject = false
+							p.dbxInjectGen++
+							p.dbxInjectStatus = ""
+							p.dbxInjectErr = ""
 							p.mu.Unlock()
 							p.store.Update(func(st *state.State) {
 								if strings.HasPrefix(st.Sidecar.SelectedFilePath, DBXSQLHandoffPrefix) {
@@ -523,6 +987,11 @@ func (p *Panel) renderDBXTab(c *ui.Context, pal theme.Palette, snap panelSnapsho
 				svc.Invalidate()
 			})
 		})
+
+	// Launch async Pinia SQL injection right after host.View has initiated lazy WebView mount.
+	if (needInject || consumedFromStore) && sqlText != "" {
+		p.dispatchDBXSQLInject(sqlTitle, sqlText, false, svc)
+	}
 }
 
 func (p *Panel) renderPreviewEmptyState(c *ui.Context, pal theme.Palette) {

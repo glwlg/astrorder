@@ -260,6 +260,7 @@ type WebHost struct {
 	openExternalFn     func(string, ui.Services) error
 	openPathFn         func(string) error
 	webViewAvailableFn func() bool
+	evalJSFn           func(context.Context, string) (any, error)
 	onDestroyHook      func()
 	onCloseRequest     func()
 	onOpenNoosphere    func(string)
@@ -440,6 +441,43 @@ func (h *WebHost) Supported() bool {
 		return false
 	}
 	return h.isWebViewAvailable()
+}
+
+// SetEvalJSFn overrides JavaScript evaluation in headless unit tests.
+// Passing nil restores normal live WebView Page.EvalContext execution.
+func (h *WebHost) SetEvalJSFn(fn func(context.Context, string) (any, error)) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.evalJSFn = fn
+	h.mu.Unlock()
+}
+
+// EvalJS evaluates a JavaScript expression or statement inside the active embedded
+// WebView page via mygo.Page.EvalContext and returns its decoded JSON result.
+func (h *WebHost) EvalJS(ctx context.Context, code string) (any, error) {
+	if h == nil {
+		return nil, ErrWebViewUnsupported
+	}
+	h.mu.Lock()
+	fn := h.evalJSFn
+	wv := h.wv
+	h.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, code)
+	}
+	if wv == nil || wv.IsDestroyed() {
+		return nil, ErrWebViewUnsupported
+	}
+	pg := wv.Page()
+	if pg == nil {
+		return nil, ErrWebViewUnsupported
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return pg.EvalContext(ctx, code)
 }
 
 // Active reports whether a live, non-destroyed *mygo.WebView is currently held.

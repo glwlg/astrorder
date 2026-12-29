@@ -632,7 +632,11 @@ func (v *View) openSidecarForPathAtLine(rawPath string, line, endLine int) {
 	meta := classifyFileChip(baseNameOfPath(fullPath), "")
 	if meta.SidecarTab == state.SidecarPreview {
 		v.store.Update(func(st *state.State) {
+			if st.Sidecar.SelectedFilePath != clean {
+				st.Sidecar.SelectedFileContent = ""
+			}
 			st.Sidecar.SelectedFilePath = clean
+			st.Sidecar.Error = ""
 		})
 		v.openSidecar(state.SidecarPreview)
 		return
@@ -644,7 +648,11 @@ func (v *View) openSidecarForPathAtLine(rawPath string, line, endLine int) {
 		}
 	}
 	v.store.Update(func(st *state.State) {
+		if st.Sidecar.SelectedFilePath != clean {
+			st.Sidecar.SelectedFileContent = ""
+		}
 		st.Sidecar.SelectedFilePath = clean
+		st.Sidecar.Error = ""
 	})
 	v.openSidecar(state.SidecarFiles)
 }

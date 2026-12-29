@@ -622,7 +622,7 @@ func TestDBXSQLExecutionAndPluginLinkagesEndToEndUI(t *testing.T) {
 	}
 	tt.Frame()
 
-	for _, want := range []string{"执行成功", "28 ms", "4 行", "region", "order_count", "gmv_cny", "华东大区", "¥486,920.00", "复制 CSV", "复制 JSON", "引用结果到输入框", "在 DBX 打开", "SQL 执行清单（2 步）", "GitLab Pipeline #9042", "FLOWCHART"} {
+	for _, want := range []string{"执行成功", "28 ms", "4 行", "region", "order_count", "gmv_cny", "华东大区", "¥486,920.00", "复制 CSV", "复制 JSON", "引用结果到输入框", "在 DBX 打开", "交付执行清单 · 3 步 SQL", "按序串行执行", "已完成 1/3", "GitLab Pipeline #9042", "FLOWCHART"} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing expected SQL/linkage UI text %q; texts=%v", want, tt.Texts())
 		}
@@ -887,7 +887,7 @@ func TestDBXSQLExecutionAndPluginLinkagesEndToEndUI(t *testing.T) {
 	}, 1280, 960)
 	fullTT.Frame()
 	fullTT.Frame()
-	for _, want := range []string{"Orders Analytics PG · commerce_prod", "执行 SQL", "执行成功", "华东大区", "¥486,920.00", "SQL 执行清单（2 步）", "GitLab Pipeline #9042"} {
+	for _, want := range []string{"Orders Analytics PG · commerce_prod", "执行 SQL", "执行成功", "华东大区", "¥486,920.00", "交付执行清单 · 3 步 SQL", "按序串行执行", "GitLab Pipeline #9042"} {
 		if !fullTT.HasText(want) {
 			t.Fatalf("live chat.View.Render missing %q; texts=%v", want, fullTT.Texts())
 		}

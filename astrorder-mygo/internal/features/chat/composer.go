@@ -358,7 +358,7 @@ func (v *View) fetchComposerGitLabStatusAsync(scopeKey, workspace, connID, sessi
 //   - Row 2: Attachments strip (only when attachments > 0)
 //   - Row 3: Multi-line TextAreaBase ("随心输入，可粘贴图片", Enter sends / Shift+Enter newline, Ctrl+V media paste, native drag-and-drop)
 //   - Row 4: Bottom toolbar (Left: +, shield approval, DraftShelfControl; Right: LCD usage pill, Grouped Model, Dedicated Effort, Mic, Braun 发送/停止/排队)
-func (v *View) renderComposer(c *ui.Context, p theme.Palette, snap *viewSnapshot, readingW, optPadLeft, optPadRight float32) {
+func (v *View) renderComposer(c *ui.Context, p theme.Palette, snap *viewSnapshot, readingW, padLeft, padRight float32) {
 	// Keep persistent TextArea buffer synchronized with external Store mutations.
 	if snap.Composer.Input != v.lastSyncedStoreInput {
 		v.inputBuf = snap.Composer.Input
@@ -376,7 +376,7 @@ func (v *View) renderComposer(c *ui.Context, p theme.Palette, snap *viewSnapshot
 		WidthPercent(100).
 		Justify(ui.Center).
 		Background(p.CanvasBg).
-		Padding(4, theme.ReadingGutter/2+optPadRight, 16, theme.ReadingGutter/2+optPadLeft).
+		Padding(4, padRight, 16, padLeft).
 		Shrink(0).
 		Cache()
 
@@ -564,11 +564,17 @@ func (v *View) renderQueuedCommandsStrip(c *ui.Context, p theme.Palette, snap *v
 
 func (v *View) renderComposerRow1(c *ui.Context, p theme.Palette, snap *viewSnapshot, effW float32) {
 	compact := effW > 0 && effW < 720
+	narrowCard := effW > 0 && effW < 480
 	rowGap := float32(6)
 	padX := float32(9)
 	innerGap := float32(5)
 	branchMaxW := float32(150)
-	if compact {
+	if narrowCard {
+		rowGap = 3
+		padX = 5
+		innerGap = 3
+		branchMaxW = 68
+	} else if compact {
 		rowGap = 4
 		padX = 6
 		innerGap = 4
@@ -580,6 +586,7 @@ func (v *View) renderComposerRow1(c *ui.Context, p theme.Palette, snap *viewSnap
 		Gap(rowGap).
 		AlignItems(ui.Center).
 		Padding(0, 2, 1, 2).
+		Clip().
 		Children(func() {
 			// 1. Git branch / worktree selector
 			branch := strings.TrimSpace(snap.Composer.WorktreeBranch)
@@ -621,8 +628,10 @@ func (v *View) renderComposerRow1(c *ui.Context, p theme.Palette, snap *viewSnap
 			}
 			skillBtn := slimKeycap(c, p, skillActive, 26, padX, innerGap, func() {
 				skeuoOrSVGIcon(c, "lightning", "lightning", 15, p.Orange)
-				ui.Text(c, "技能").FontSize(11.5).FontWeight(600).TextColor(skillCol).SingleLine()
-			}).Label("技能")
+				if !narrowCard {
+					ui.Text(c, "技能").FontSize(11.5).FontWeight(600).TextColor(skillCol).SingleLine()
+				}
+			}).Label("技能").Tooltip("技能")
 			if skillBtn.Clicked() {
 				sources := v.pickerSources()
 				v.store.Update(func(st *state.State) {
@@ -656,32 +665,34 @@ func (v *View) renderComposerRow1(c *ui.Context, p theme.Palette, snap *viewSnap
 			if changed == 0 && len(snap.GitStatus.Files) > 0 {
 				changed = len(snap.GitStatus.Files)
 			}
-			diffBtn := ui.Row(c).
-				Height(26).
-				Padding(0, 6).
-				Gap(6).
-				AlignItems(ui.Center).
-				Radius(7).
-				Cursor(ui.CursorPointer).
-				Tooltip("点击在侧边栏查看工作区修改文件与 Diff").
-				Shrink(0)
-			if diffBtn.Hovered() {
-				diffBtn.Background(p.CardHover)
-			}
-			diffBtn.Children(func() {
-				veryNarrow := effW > 0 && effW < 600
-				if changed > 0 {
-					ui.Text(c, v.composerFmtChgText).FontSize(11.5).FontWeight(500).TextColor(p.Muted).SingleLine()
-					if !veryNarrow && (snap.GitStatus.Insertions > 0 || snap.GitStatus.Deletions > 0) {
-						ui.Text(c, v.composerFmtInsText).Font("monospace").FontSize(11.5).FontWeight(600).TextColor(p.Emerald).SingleLine()
-						ui.Text(c, v.composerFmtDelText).Font("monospace").FontSize(11.5).FontWeight(600).TextColor(p.Red).SingleLine()
-					}
-				} else {
-					ui.Text(c, "0 个文件变更").FontSize(11.5).TextColor(p.Muted).SingleLine()
+			if !narrowCard || changed > 0 {
+				diffBtn := ui.Row(c).
+					Height(26).
+					Padding(0, 6).
+					Gap(6).
+					AlignItems(ui.Center).
+					Radius(7).
+					Cursor(ui.CursorPointer).
+					Tooltip("点击在侧边栏查看工作区修改文件与 Diff").
+					Shrink(0)
+				if diffBtn.Hovered() {
+					diffBtn.Background(p.CardHover)
 				}
-			})
-			if diffBtn.Clicked() {
-				v.openSidecar(state.SidecarChanges)
+				diffBtn.Children(func() {
+					veryNarrow := effW > 0 && effW < 600
+					if changed > 0 {
+						ui.Text(c, v.composerFmtChgText).FontSize(11.5).FontWeight(500).TextColor(p.Muted).SingleLine()
+						if !veryNarrow && (snap.GitStatus.Insertions > 0 || snap.GitStatus.Deletions > 0) {
+							ui.Text(c, v.composerFmtInsText).Font("monospace").FontSize(11.5).FontWeight(600).TextColor(p.Emerald).SingleLine()
+							ui.Text(c, v.composerFmtDelText).Font("monospace").FontSize(11.5).FontWeight(600).TextColor(p.Red).SingleLine()
+						}
+					} else {
+						ui.Text(c, "0 个文件变更").FontSize(11.5).TextColor(p.Muted).SingleLine()
+					}
+				})
+				if diffBtn.Clicked() {
+					v.openSidecar(state.SidecarChanges)
+				}
 			}
 		})
 }
@@ -1034,11 +1045,16 @@ func (v *View) renderComposerRow4(c *ui.Context, p theme.Palette, snap *viewSnap
 	isRunning := snap.Session.Status == "running" || snap.Session.Status == "waiting_approval"
 	compact := effW > 0 && effW < 740
 	ultraCompact := effW > 0 && effW < 560
+	narrowCard := effW > 0 && effW < 470
 
 	rowGap := float32(6)
 	btnPadX := float32(9)
 	btnGap := float32(5)
-	if compact {
+	if narrowCard {
+		rowGap = 3
+		btnPadX = 5
+		btnGap = 3
+	} else if compact {
 		rowGap = 4
 		btnPadX = 6
 		btnGap = 4
@@ -1049,6 +1065,7 @@ func (v *View) renderComposerRow4(c *ui.Context, p theme.Palette, snap *viewSnap
 		Gap(rowGap).
 		AlignItems(ui.Center).
 		PaddingTop(4).
+		Clip().
 		Children(func() {
 			// --- LEFT CLUSTER (1:1 Screenshot 2 & ChatComposer.tsx: [+] [草稿箱] [审批盾牌] [并行审查]) ---
 
@@ -1185,51 +1202,57 @@ func (v *View) renderComposerRow4(c *ui.Context, p theme.Palette, snap *viewSnap
 				v.togglePopover("approval")
 			}
 
-			// 4. Skeuo Multi-Agent Review / Tools button (matches 4th icon in Screenshot 2!)
-			reviewBtn := composerSubtleIconBtn(c, p, false, 30, func() {
-				skeuoOrSVGIcon(c, "multi-review", "search", 19, p.Muted)
-			}).Tooltip("多代理并行白盒审查 (/multi-review)").Label("并行审查")
-			if reviewBtn.Clicked() {
-				sources := v.pickerSources()
-				v.store.Update(func(st *state.State) {
-					st.Composer.ActivePopover = ""
-					st.Composer.Input = "/review "
-					if st.Picker != nil {
-						st.Picker.UpdateFromInput("/review ", sources)
-					}
-				})
-				v.inputBuf = "/review "
-				v.lastSyncedStoreInput = "/review "
-				v.composerInputHandle.Focus(c)
+			// 4. Skeuo Multi-Agent Review / Tools button (yields below 470px so primary send/model controls stay crisp)
+			if !narrowCard {
+				reviewBtn := composerSubtleIconBtn(c, p, false, 30, func() {
+					skeuoOrSVGIcon(c, "multi-review", "search", 19, p.Muted)
+				}).Tooltip("多代理并行白盒审查 (/multi-review)").Label("并行审查")
+				if reviewBtn.Clicked() {
+					sources := v.pickerSources()
+					v.store.Update(func(st *state.State) {
+						st.Composer.ActivePopover = ""
+						st.Composer.Input = "/review "
+						if st.Picker != nil {
+							st.Picker.UpdateFromInput("/review ", sources)
+						}
+					})
+					v.inputBuf = "/review "
+					v.lastSyncedStoreInput = "/review "
+					v.composerInputHandle.Focus(c)
+				}
 			}
 
 			ui.Spacer(c)
 
 			// --- RIGHT CLUSTER (1:1 Screenshot 2: Light frosted telemetry pills, [model v] [effort v], Mic, Royal Blue 发送) ---
 
-			// 5. Light frosted telemetry capsules ([🧠 328.8k / 1049k] + [⚡ 93.2 tok/s])
-			v.renderTelemetryCapsules(c, p, snap, compact, ultraCompact)
+			// 5. Light frosted telemetry capsules ([🧠 328.8k / 1049k] + [⚡ 93.2 tok/s]; yields below 470px)
+			if !narrowCard {
+				v.renderTelemetryCapsules(c, p, snap, compact, ultraCompact)
+			}
 
 			// 6. Grouped Model Selector ("Gemini Neon ▾")
-			v.renderModelTrigger(c, p, snap, compact)
+			v.renderModelTrigger(c, p, snap, compact, narrowCard)
 
 			// 7. Dedicated Reasoning Effort Control ("低 / 中 / 高 / 超高"; hidden when unsupported)
-			v.renderEffortTrigger(c, p, snap, compact)
+			v.renderEffortTrigger(c, p, snap, compact, narrowCard)
 
-			// 8. Voice / Mic button (clean borderless icon button matching Screenshot 2)
-			micCol := p.Muted
-			if v.voiceRecording {
-				micCol = p.Orange
-			}
-			micBtn := composerSubtleIconBtn(c, p, v.voiceRecording, 30, func() {
-				svgIcon(c, "mic", 16, micCol)
-			}).Tooltip("语音输入").Label("语音输入")
-			if micBtn.Clicked() {
-				v.voiceRecording = !v.voiceRecording
+			// 8. Voice / Mic button (yields below 430px to guarantee Send/Stop button never clips)
+			if effW == 0 || effW >= 430 {
+				micCol := p.Muted
 				if v.voiceRecording {
-					v.store.PushToast("语音听写已开启", state.ToastInfo, 2500*time.Millisecond)
-				} else {
-					v.store.PushToast("语音听写已停止", state.ToastInfo, 2*time.Second)
+					micCol = p.Orange
+				}
+				micBtn := composerSubtleIconBtn(c, p, v.voiceRecording, 30, func() {
+					svgIcon(c, "mic", 16, micCol)
+				}).Tooltip("语音输入").Label("语音输入")
+				if micBtn.Clicked() {
+					v.voiceRecording = !v.voiceRecording
+					if v.voiceRecording {
+						v.store.PushToast("语音听写已开启", state.ToastInfo, 2500*time.Millisecond)
+					} else {
+						v.store.PushToast("语音听写已停止", state.ToastInfo, 2*time.Second)
+					}
 				}
 			}
 
@@ -1446,7 +1469,7 @@ func (v *View) renderTelemetryCapsules(c *ui.Context, p theme.Palette, snap *vie
 	}
 }
 
-func (v *View) renderModelTrigger(c *ui.Context, p theme.Palette, snap *viewSnapshot, compact bool) {
+func (v *View) renderModelTrigger(c *ui.Context, p theme.Palette, snap *viewSnapshot, compact, narrowCard bool) {
 	activeGroup := state.FindModelGroup(snap.Composer.ModelGroups, snap.Composer.SelectedProvider, snap.Composer.SelectedModel)
 	label := "选择模型"
 	var quotaStatus string
@@ -1468,7 +1491,12 @@ func (v *View) renderModelTrigger(c *ui.Context, p theme.Palette, snap *viewSnap
 	gap := float32(5)
 	maxW := float32(170)
 	fontSize := float32(12)
-	if compact {
+	if narrowCard {
+		padX = 5
+		gap = 3
+		maxW = 78
+		fontSize = 11
+	} else if compact {
 		padX = 6
 		gap = 4
 		maxW = 106
@@ -1497,7 +1525,7 @@ func (v *View) renderModelTrigger(c *ui.Context, p theme.Palette, snap *viewSnap
 	}
 }
 
-func (v *View) renderEffortTrigger(c *ui.Context, p theme.Palette, snap *viewSnapshot, compact bool) {
+func (v *View) renderEffortTrigger(c *ui.Context, p theme.Palette, snap *viewSnapshot, compact, narrowCard bool) {
 	efforts := v.activeEffortOptionsPtr(snap)
 	if len(efforts) <= 1 {
 		return
@@ -1517,7 +1545,11 @@ func (v *View) renderEffortTrigger(c *ui.Context, p theme.Palette, snap *viewSna
 	padX := float32(9)
 	gap := float32(5)
 	fontSize := float32(12)
-	if compact {
+	if narrowCard {
+		padX = 5
+		gap = 3
+		fontSize = 11
+	} else if compact {
 		padX = 6
 		gap = 4
 		fontSize = 11.5
@@ -1544,11 +1576,13 @@ func (v *View) renderEffortTrigger(c *ui.Context, p theme.Palette, snap *viewSna
 				painter.Fill(ui.Rect{X: bx, Y: by, W: barW, H: bh}, col, 1.3)
 			}
 		})
-		ui.Text(c, activeOpt.Label).FontSize(fontSize).FontWeight(650).TextColor(p.Ink).SingleLine()
+		if !narrowCard {
+			ui.Text(c, activeOpt.Label).FontSize(fontSize).FontWeight(650).TextColor(p.Ink).SingleLine()
+		}
 		if !compact {
 			svgIcon(c, "chevron-down", 11.5, p.Subtle)
 		}
-	}).Bind(&v.effortBtnHandle).Tooltip("调整思考与推理强度").Label("推理强度")
+	}).Bind(&v.effortBtnHandle).Tooltip("推理强度：" + activeOpt.Label + "（点击调整）").Label("推理强度")
 
 	if btn.Clicked() {
 		v.effortTarget = activeIdx

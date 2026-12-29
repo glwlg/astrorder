@@ -63,8 +63,9 @@ type Workbench struct {
 	client *api.Client
 	perf   *perf.Collector
 
-	webHost    *bridge.WebHost
-	pluginHost *plugins_host.Host
+	webHost       *bridge.WebHost
+	officePreview *bridge.OfficePreviewHost
+	pluginHost    *plugins_host.Host
 
 	navRail       *sidebar.NavRail
 	sidebar       *sidebar.Sidebar
@@ -151,6 +152,7 @@ func NewWorkbench(store *state.Store, client *api.Client, collector *perf.Collec
 			webHost.SetAuthCookie(base, tok)
 		}
 	}
+	officePreview := bridge.NewOfficePreviewHost()
 	pluginHost := plugins_host.New(webHost, client, store)
 
 	w := &Workbench{
@@ -158,6 +160,7 @@ func NewWorkbench(store *state.Store, client *api.Client, collector *perf.Collec
 		client:            client,
 		perf:              collector,
 		webHost:           webHost,
+		officePreview:     officePreview,
 		pluginHost:        pluginHost,
 		prevNonPluginRt:   state.RouteChat,
 		prevNonSettingsRt: state.RouteChat,
@@ -297,6 +300,7 @@ func NewWorkbench(store *state.Store, client *api.Client, collector *perf.Collec
 			w.CloseSettings()
 		},
 	})
+	w.settingsPage.SetMainPluginHost(w.pluginHost)
 	w.collabPage = collab.NewPage(store, client, collab.Callbacks{
 		OnOpenSession: func(agentID, sessionID string) {
 			w.OpenSessionInChat(agentID, sessionID)
@@ -338,6 +342,7 @@ func NewWorkbench(store *state.Store, client *api.Client, collector *perf.Collec
 	w.chatView.SetSuppressMainToasts(true)
 	w.sidecar = sidecar.New(store, client)
 	w.sidecar.SetPluginHost(w.pluginHost)
+	w.sidecar.SetOfficePreviewHost(w.officePreview)
 	w.sidecar.SetOpsPage(w.opsPage)
 	w.sidecar.SetOnNavigate(func(route state.Route, subTab string) {
 		w.Navigate(route, subTab)
@@ -387,6 +392,9 @@ func (w *Workbench) Perf() *perf.Collector { return w.perf }
 
 // WebHost returns the lazy on-demand WebView host bridge.
 func (w *Workbench) WebHost() *bridge.WebHost { return w.webHost }
+
+// OfficePreviewHost returns the native OS Office IPreviewHandler embedding host.
+func (w *Workbench) OfficePreviewHost() *bridge.OfficePreviewHost { return w.officePreview }
 
 // PluginHost returns the Dynamic Plugin & Heavy Web Viewer Host.
 func (w *Workbench) PluginHost() *plugins_host.Host { return w.pluginHost }
@@ -464,6 +472,9 @@ func (w *Workbench) AttachWindow(win *mygo.Window) {
 
 	if w.webHost != nil {
 		w.webHost.SetWindow(win)
+	}
+	if w.officePreview != nil {
+		w.officePreview.SetWindow(win)
 	}
 	w.SetInvalidate(win.Invalidate)
 	w.bindWindowFileDrop(win)
@@ -1241,6 +1252,9 @@ func (w *Workbench) Stop() {
 	w.releasePluginWebView()
 	if w.sidecar != nil {
 		w.sidecar.Release()
+	}
+	if w.officePreview != nil {
+		w.officePreview.Close()
 	}
 	if w.opsPage != nil {
 		w.opsPage.Close()
@@ -2853,6 +2867,9 @@ func (w *Workbench) View(c *ui.Context) {
 	if prevRendered == state.RoutePluginPage && snap.ActiveRoute != state.RoutePluginPage && !snap.AvatarOpen {
 		w.releasePluginWebView()
 	}
+	if prevRendered == state.RouteSettings && snap.ActiveRoute != state.RouteSettings && !snap.AvatarOpen && w.settingsPage != nil {
+		w.settingsPage.ReleaseRedactionWebView()
+	}
 	if prevAvatar && !snap.AvatarOpen && snap.ActiveRoute != state.RoutePluginPage && w.webHost != nil {
 		w.webHost.Release()
 	}
@@ -2862,6 +2879,12 @@ func (w *Workbench) View(c *ui.Context) {
 		} else {
 			w.sidecar.ReleasePreview()
 		}
+	}
+	if w.officePreview != nil {
+		occluded := !isChat || !snap.SidecarOpen || snap.LightboxOpen || snap.QuickHUDOpen || snap.AvatarOpen ||
+			(w.shareModal != nil && w.shareModal.IsOpen()) ||
+			(w.chatView != nil && w.chatView.HasActiveSQLModal())
+		w.officePreview.SetOverlayOccluded(occluded)
 	}
 
 	pal := theme.For(snap.Dark)
@@ -3233,6 +3256,35 @@ func (w *Workbench) renderChatWorkspace(c *ui.Context, pal theme.Palette, showGl
 					w.chatView.Render(c)
 				})
 		})
+
+	// Compute live window-aware split ceiling so Sidecar can expand flexibly up to
+	// ~80% of the workspace on wide monitors while preserving a clean usable Chat column.
+	winW, _ := c.Size()
+	var sidebarCollapsed bool
+	w.store.Read(func(st *state.State) {
+		sidebarCollapsed = st.Sidebar.Collapsed
+	})
+	leftChrome := theme.NavRailWidth
+	if !sidebarCollapsed {
+		leftChrome += theme.SidebarWidth
+	}
+	availSplitW := winW - leftChrome
+	if availSplitW > 0 {
+		minChatW := theme.ChatMinSplitWidth
+		if availSplitW < theme.SidecarMinWidth+minChatW {
+			minChatW = max(float32(280), availSplitW-theme.SidecarMinWidth)
+		}
+		maxSidecarW := availSplitW - minChatW
+		if maxSidecarW < theme.SidecarMinWidth {
+			maxSidecarW = theme.SidecarMinWidth
+		}
+		if maxSidecarW > theme.SidecarMaxWidth {
+			maxSidecarW = theme.SidecarMaxWidth
+		}
+		w.sidecar.SetViewportSplitBounds(availSplitW, maxSidecarW)
+	} else {
+		w.sidecar.SetViewportSplitBounds(0, 0)
+	}
 
 	// Resizable Right Sidecar body (Tabbed Welcome Launcher + Files / Changes / Blackboard / Preview / Terminal / 5 Dev Plugins)
 	w.sidecar.View(c)

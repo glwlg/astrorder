@@ -676,8 +676,13 @@ func TestSidecarResizeSplitterAndClose(t *testing.T) {
 		t.Fatalf("expected width near %.0f after dragging left 100px, got %v", startW+100, gotW)
 	}
 
-	// Clamp to SidecarMaxWidth and SidecarMinWidth.
+	// Wide widths (e.g. 1200px) are now freely allowed; extreme values clamp cleanly to [SidecarMinWidth, SidecarMaxWidth].
 	store.SetSidecarWidth(1200)
+	store.Read(func(st *state.State) { gotW = st.Sidecar.Width })
+	if gotW != 1200 {
+		t.Fatalf("expected wide width 1200 preserved, got %v", gotW)
+	}
+	store.SetSidecarWidth(9999)
 	store.Read(func(st *state.State) { gotW = st.Sidecar.Width })
 	if gotW != theme.SidecarMaxWidth {
 		t.Fatalf("expected max clamp %v, got %v", theme.SidecarMaxWidth, gotW)

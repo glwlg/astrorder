@@ -3,6 +3,7 @@
 package bridge
 
 import (
+	"context"
 	"strings"
 	"sync"
 
@@ -31,6 +32,7 @@ type WebHost struct {
 
 	openExternalFn  func(string, ui.Services) error
 	openPathFn      func(string) error
+	evalJSFn        func(context.Context, string) (any, error)
 	onCloseRequest  func()
 	onOpenNoosphere func(string)
 }
@@ -113,6 +115,30 @@ func (h *WebHost) SetFallbackMeta(title, subtitle, localPath string) {
 
 // Supported always returns false in js and mygo_nowebview builds.
 func (h *WebHost) Supported() bool { return false }
+
+// SetEvalJSFn overrides JavaScript evaluation in headless unit tests.
+func (h *WebHost) SetEvalJSFn(fn func(context.Context, string) (any, error)) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.evalJSFn = fn
+	h.mu.Unlock()
+}
+
+// EvalJS always returns ErrWebViewUnsupported in zero-WebView stub builds unless overridden in tests.
+func (h *WebHost) EvalJS(ctx context.Context, code string) (any, error) {
+	if h == nil {
+		return nil, ErrWebViewUnsupported
+	}
+	h.mu.Lock()
+	fn := h.evalJSFn
+	h.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, code)
+	}
+	return nil, ErrWebViewUnsupported
+}
 
 // Active always returns false in js and mygo_nowebview builds.
 func (h *WebHost) Active() bool { return false }

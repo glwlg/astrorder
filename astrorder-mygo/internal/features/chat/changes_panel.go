@@ -1847,7 +1847,11 @@ func (v *View) openAssistantOutput(snap viewSnapshot, att api.Attachment) {
 	target := strings.TrimSpace(resolvedURL)
 	if target != "" {
 		v.store.Update(func(st *state.State) {
+			if st.Sidecar.SelectedFilePath != target {
+				st.Sidecar.SelectedFileContent = ""
+			}
 			st.Sidecar.SelectedFilePath = target
+			st.Sidecar.Error = ""
 		})
 		v.openSidecar(state.SidecarPreview)
 	}
