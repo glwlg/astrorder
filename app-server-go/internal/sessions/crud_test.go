@@ -44,6 +44,7 @@ type mockDaemonServer struct {
 	interruptCb       func(*sessiondv1.InterruptRequest) (*sessiondv1.CommandReceipt, error)
 	queryCb           func(*sessiondv1.NativeQueryRequest) (*sessiondv1.NativeQueryResponse, error)
 	setApprovalCb     func(*sessiondv1.SetApprovalModeRequest) (*sessiondv1.CommandReceipt, error)
+	readApprovalCb    func(*sessiondv1.ReadApprovalModeRequest) (*sessiondv1.ApprovalModeState, error)
 	respondApprovalCb func(*sessiondv1.RespondApprovalRequest) (*sessiondv1.CommandReceipt, error)
 }
 
@@ -52,6 +53,13 @@ func (m *mockDaemonServer) SetApprovalMode(_ context.Context, r *sessiondv1.SetA
 		return m.setApprovalCb(r)
 	}
 	return &sessiondv1.CommandReceipt{OperationId: r.GetMeta().GetOperationId(), Accepted: true}, nil
+}
+
+func (m *mockDaemonServer) ReadApprovalMode(_ context.Context, r *sessiondv1.ReadApprovalModeRequest) (*sessiondv1.ApprovalModeState, error) {
+	if m.readApprovalCb != nil {
+		return m.readApprovalCb(r)
+	}
+	return &sessiondv1.ApprovalModeState{Session: r.GetSession(), Mode: "full_access"}, nil
 }
 
 func (m *mockDaemonServer) QueryNative(_ context.Context, r *sessiondv1.NativeQueryRequest) (*sessiondv1.NativeQueryResponse, error) {

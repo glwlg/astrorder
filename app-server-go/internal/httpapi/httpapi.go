@@ -1189,6 +1189,7 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 	var pluginHostHandler http.Handler
 	if pluginMgr != nil {
 		bindPluginHost(options.Context, pluginMgr, agentHandler, options.Capabilities)
+		bindPluginMCPGateway(options.Context, pluginMgr, options.MCPGateway)
 		if botSvc, ok := botsHandler.(*bots.Service); ok {
 			bindPluginBots(options.Context, pluginMgr, botSvc)
 		}
@@ -2199,9 +2200,16 @@ func (a *api) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 		writeJSONError(response, http.StatusNotFound, "Not Found")
 		return
 	}
-	if a.mygoWasm != nil && isMyGoWasmPath(request.URL.Path) {
-		a.mygoWasm.ServeHTTP(response, request)
-		return
+	if a.mygoWasm != nil {
+		if isMyGoWasmPath(request.URL.Path) {
+			a.mygoWasm.ServeLegacyRedirect(response, request)
+			return
+		}
+		if (request.Method == http.MethodGet || request.Method == http.MethodHead) && !isEmbeddedLegacyWebRoute(request) {
+			if a.mygoWasm.ServeRoot(response, request, a.static) {
+				return
+			}
+		}
 	}
 	if a.static != nil && (request.Method == http.MethodGet || request.Method == http.MethodHead) {
 		if a.static.Serve(response, request) {
@@ -2440,6 +2448,29 @@ func newStaticHandler(root string) *staticHandler {
 	// A symlinked static root is allowed, but all candidates are confined to its
 	// resolved target so links and junctions below it cannot escape.
 	return &staticHandler{root: resolvedRoot, indexPath: resolvedIndex}
+}
+
+// ServeExistingFile serves only an existing regular file (or studio-robot asset)
+// under s.root without SPA index.html fallback.
+func (s *staticHandler) ServeExistingFile(response http.ResponseWriter, request *http.Request) bool {
+	if s == nil {
+		return false
+	}
+	requestPath := strings.ReplaceAll(request.URL.Path, `\`, "/")
+	clean := path.Clean("/" + requestPath)
+	relative := strings.TrimPrefix(clean, "/")
+	if relative == "" {
+		return false
+	}
+	candidate := filepath.Join(s.root, filepath.FromSlash(relative))
+	if resolved, info, ok := confinedRegularFile(s.root, candidate); ok {
+		serveStaticFile(response, request, resolved, info)
+		return true
+	}
+	if strings.HasPrefix(clean, "/studio-robots/") {
+		return s.serveStudioRobotFallback(response, request, clean)
+	}
+	return false
 }
 
 func (s *staticHandler) Serve(response http.ResponseWriter, request *http.Request) bool {

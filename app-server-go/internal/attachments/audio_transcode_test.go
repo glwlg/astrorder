@@ -298,3 +298,34 @@ func TestAttachmentAudioTranscodeAllFormatsAndErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestAttachmentDownloadInfersVideoMIMEForOctetStreamMP4(t *testing.T) {
+	rawHandler, err := NewHandler(Options{
+		Authorizer:   allowBrowser{},
+		Store:        &memoryStore{rows: make(map[string]map[string]any)},
+		Root:         t.TempDir(),
+		MaxSize:      8 << 20,
+		AllowedTypes: []string{"application/octet-stream", "video/mp4"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := rawHandler.(*Handler)
+	saved, err := h.SaveBytes(context.Background(), "Fancun_Rec_20261230_125005.mp4", "application/octet-stream", []byte("0000ftypmp42"))
+	if err != nil {
+		t.Fatalf("save mp4: %v", err)
+	}
+	resp := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/attachments/"+saved["id"].(string), nil)
+	req.Header.Set("Range", "bytes=0-3")
+	h.ServeHTTP(resp, req)
+	if resp.Code != http.StatusPartialContent {
+		t.Fatalf("expected 206 Partial Content, got %d", resp.Code)
+	}
+	if ct := resp.Header().Get("Content-Type"); ct != "video/mp4" {
+		t.Fatalf("expected Content-Type video/mp4, got %q", ct)
+	}
+	if cd := resp.Header().Get("Content-Disposition"); !strings.HasPrefix(cd, "inline") {
+		t.Fatalf("expected inline Content-Disposition, got %q", cd)
+	}
+}

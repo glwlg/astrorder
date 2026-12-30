@@ -13,10 +13,11 @@ import (
 )
 
 const (
-	mygoWasmMountPath   = "/mygo"
-	mygoWasmMountPrefix = "/mygo/"
-	mygoWasmEnvVar      = "ASTRORDER_MYGO_WASM_DIR"
-	mygoWasmMissingHint = "MyGo Web WASM bundle is not available on disk. To build it, run node scripts/desktop-mygo.mjs build-wasm\n"
+	legacyWebMountPath   = "/mygo"
+	legacyWebMountPrefix = "/mygo/"
+	webBundleEnvVar      = "ASTRORDER_WEB_DIR"
+	legacyWebBundleEnv   = "ASTRORDER_MYGO_WASM_DIR"
+	webBundleMissingHint = "Astrorder Web bundle is not available on disk.\n"
 )
 
 type mygoWasmHandler struct {
@@ -33,9 +34,13 @@ func newMyGoWasmHandler(explicitDir, staticRoot string) *mygoWasmHandler {
 	if exePath, err := os.Executable(); err == nil {
 		exeDir = filepath.Dir(exePath)
 	}
+	envDir := strings.TrimSpace(os.Getenv(webBundleEnvVar))
+	if envDir == "" {
+		envDir = strings.TrimSpace(os.Getenv(legacyWebBundleEnv))
+	}
 	return newMyGoWasmHandlerWithContext(
 		explicitDir,
-		os.Getenv(mygoWasmEnvVar),
+		envDir,
 		staticRoot,
 		wd,
 		exeDir,
@@ -53,13 +58,45 @@ func newMyGoWasmHandlerWithContext(explicitDir, envDir, staticRoot, workDir, exe
 }
 
 func isMyGoWasmPath(requestPath string) bool {
-	return requestPath == mygoWasmMountPath || strings.HasPrefix(requestPath, mygoWasmMountPrefix)
+	return requestPath == legacyWebMountPath || strings.HasPrefix(requestPath, legacyWebMountPrefix)
 }
 
-// resolveRoot resolves the MyGo WASM bundle directory using the strict lookup order:
-//  1. Options.MyGoWasmDir or ASTRORDER_MYGO_WASM_DIR (authoritative when configured)
-//  2. <staticRoot>/../mygo-web or <staticRoot>/mygo (installed package layout)
-//  3. Sibling workspace fallback astrorder-mygo/dist/web (dev/repo root layout)
+// isEmbeddedLegacyWebRoute reports whether request targets an on-demand embedded
+// plugin/viewer/mobile/QR page or Vite asset hosted from the shared static bundle
+// inside the same astrorder-app server (no extra service required).
+func isEmbeddedLegacyWebRoute(r *http.Request) bool {
+	if r == nil || r.URL == nil {
+		return false
+	}
+	q := r.URL.Query()
+	if embed := strings.ToLower(strings.TrimSpace(q.Get("embed"))); embed == "1" || embed == "true" {
+		return true
+	}
+	clean := path.Clean("/" + strings.ReplaceAll(r.URL.Path, `\`, "/"))
+	switch {
+	case clean == "/assets" || strings.HasPrefix(clean, "/assets/"):
+		return true
+	case clean == "/studio-robots" || strings.HasPrefix(clean, "/studio-robots/"):
+		return true
+	case clean == "/ext-page" || strings.HasPrefix(clean, "/ext-page/"):
+		return true
+	case clean == "/sidecar-preview" || strings.HasPrefix(clean, "/sidecar-preview/"):
+		return true
+	case clean == "/noosphere/voice" || strings.HasPrefix(clean, "/noosphere/voice/"):
+		return true
+	case clean == "/qr-login" || strings.HasPrefix(clean, "/qr-login/"):
+		return true
+	case clean == "/mobile" || strings.HasPrefix(clean, "/mobile/"):
+		return true
+	}
+	return false
+}
+
+// resolveRoot resolves the primary Web WASM bundle directory using strict precedence:
+//  1. Options.MyGoWasmDir, ASTRORDER_WEB_DIR, or ASTRORDER_MYGO_WASM_DIR (authoritative)
+//  2. Installed layout relative to staticRoot: <staticRoot>/../web, <staticRoot>/../mygo-web,
+//     <staticRoot>/web, <staticRoot>/mygo, or dev sibling <staticRoot>/../../astrorder-mygo/dist/web
+//  3. Workspace sibling fallback astrorder-mygo/dist/web (only when staticRoot is unset)
 func (h *mygoWasmHandler) resolveRoot() string {
 	if h == nil {
 		return ""
@@ -73,19 +110,37 @@ func (h *mygoWasmHandler) resolveRoot() string {
 
 	if h.staticRoot != "" {
 		staticBases := staticDirBases(h.staticRoot)
-		for _, base := range staticBases {
-			if dir := resolveExistingDir(filepath.Join(base, "..", "mygo-web")); dir != "" {
-				return dir
+		relCandidates := [][]string{
+			{"..", "web"},
+			{"..", "mygo-web"},
+			{"web"},
+			{"mygo"},
+			{"..", "..", "astrorder-mygo", "dist", "web"},
+		}
+		for _, rel := range relCandidates {
+			for _, base := range staticBases {
+				parts := append([]string{base}, rel...)
+				if dir := resolveExistingDir(filepath.Join(parts...)); dir != "" {
+					if hasValidWebBundle(dir) {
+						return dir
+					}
+				}
 			}
 		}
-		for _, base := range staticBases {
-			if dir := resolveExistingDir(filepath.Join(base, "mygo")); dir != "" {
-				return dir
-			}
-		}
+		return ""
 	}
 
-	return findSiblingMyGoWasmDir(h.staticRoot, h.workDir, h.exeDir)
+	return findSiblingMyGoWasmDir(h.workDir, h.exeDir)
+}
+
+func hasValidWebBundle(dir string) bool {
+	if _, _, ok := confinedRegularFile(dir, filepath.Join(dir, "index.html")); !ok {
+		return false
+	}
+	if _, _, ok := confinedRegularFile(dir, filepath.Join(dir, "astrorder.wasm")); !ok {
+		return false
+	}
+	return true
 }
 
 func staticDirBases(staticRoot string) []string {
@@ -116,7 +171,7 @@ func findSiblingMyGoWasmDir(anchors ...string) string {
 			if _, ok := seen[dir]; !ok {
 				seen[dir] = struct{}{}
 				candidate := filepath.Join(dir, "astrorder-mygo", "dist", "web")
-				if resolved := resolveExistingDir(candidate); resolved != "" {
+				if resolved := resolveExistingDir(candidate); resolved != "" && hasValidWebBundle(resolved) {
 					return resolved
 				}
 			}
@@ -150,32 +205,58 @@ func resolveExistingDir(dir string) string {
 	return resolved
 }
 
-func (h *mygoWasmHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+// ServeLegacyRedirect permanently redirects legacy /mygo and /mygo/* bookmarks
+// to clean brand-free root URLs (preserving path suffix and query string).
+func (h *mygoWasmHandler) ServeLegacyRedirect(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
 		writeJSONError(w, http.StatusMethodNotAllowed, "Method Not Allowed")
 		return
 	}
-
-	if r.URL.Path == mygoWasmMountPath {
-		target := mygoWasmMountPrefix
-		if r.URL.RawQuery != "" {
-			target += "?" + r.URL.RawQuery
-		}
-		http.Redirect(w, r, target, http.StatusPermanentRedirect)
-		return
+	sub := ""
+	if strings.HasPrefix(r.URL.Path, legacyWebMountPrefix) {
+		sub = strings.TrimPrefix(r.URL.Path, legacyWebMountPrefix)
 	}
-
-	subPath := strings.TrimPrefix(r.URL.Path, mygoWasmMountPrefix)
-	if hasMyGoPathTraversal(subPath) || (r.URL.RawPath != "" && hasMyGoRawTraversal(strings.TrimPrefix(r.URL.RawPath, mygoWasmMountPrefix))) {
+	if hasMyGoPathTraversal(sub) || (r.URL.RawPath != "" && hasMyGoRawTraversal(strings.TrimPrefix(r.URL.RawPath, legacyWebMountPrefix))) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
+	target := "/" + strings.TrimPrefix(sub, "/")
+	if r.URL.RawQuery != "" {
+		target += "?" + r.URL.RawQuery
+	}
+	http.Redirect(w, r, target, http.StatusPermanentRedirect)
+}
 
+// ServeRoot serves the primary Astrorder Web WASM client directly at root "/".
+// Returns false when no Web bundle is available on disk so callers may fall back to legacy static.
+func (h *mygoWasmHandler) ServeRoot(w http.ResponseWriter, r *http.Request, sharedStatic *staticHandler) bool {
+	if h == nil {
+		return false
+	}
 	root := h.resolveRoot()
 	if root == "" {
-		writeMyGoWasmMissing(w, r)
-		return
+		return false
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		writeJSONError(w, http.StatusMethodNotAllowed, "Method Not Allowed")
+		return true
+	}
+
+	subPath := strings.TrimPrefix(r.URL.Path, "/")
+	rawSub := strings.TrimPrefix(r.URL.RawPath, "/")
+	if hasMyGoPathTraversal(subPath) || (r.URL.RawPath != "" && hasMyGoRawTraversal(rawSub)) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return true
+	}
+
+	// Never let the legacy React PWA Workbox Service Worker (/sw.js) precache the
+	// primary Web WASM /index.html and hijack ?embed=1 routes into recursive nesting.
+	// Serving a self-unregistering worker cleanly heals browsers & WebView2 profiles
+	// that previously installed sw.js from an older Astrorder release.
+	if servePrimaryWebSWCleanup(w, r, subPath) {
+		return true
 	}
 
 	resolvedFile, info, err := resolveMyGoWasmFile(root, subPath)
@@ -183,21 +264,33 @@ func (h *mygoWasmHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, os.ErrPermission):
 			http.Error(w, "forbidden", http.StatusForbidden)
+			return true
 		case errors.Is(err, errMyGoBundleIndexMissing):
+			// If directory exists without index.html and explicitDir/envDir wasn't forced,
+			// fall back to static if available; otherwise return clear 404.
+			if h.explicitDir == "" && h.envDir == "" && sharedStatic != nil {
+				return false
+			}
 			writeMyGoWasmMissing(w, r)
+			return true
 		default:
+			// For missing explicit asset files (.ico, .webmanifest, .js, etc.),
+			// allow serving real existing files from sharedStatic (never SPA fallback).
+			if sharedStatic != nil && sharedStatic.ServeExistingFile(w, r) {
+				return true
+			}
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("X-Content-Type-Options", "nosniff")
 			http.Error(w, "Not Found", http.StatusNotFound)
+			return true
 		}
-		return
 	}
 
 	f, err := os.Open(resolvedFile)
 	if err != nil {
 		w.Header().Set("Cache-Control", "no-store")
 		http.Error(w, "Not Found", http.StatusNotFound)
-		return
+		return true
 	}
 	defer f.Close()
 
@@ -206,14 +299,66 @@ func (h *mygoWasmHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", ct)
 	}
 	w.Header().Set("Cache-Control", mygoWasmCacheControl(ext))
-	w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
-	w.Header().Set("Cross-Origin-Embedder-Policy", "credentialless")
+	// Do NOT send Cross-Origin-Embedder-Policy on the root Web WASM shell:
+	// Go js/wasm is single-threaded (no SharedArrayBuffer), and COEP causes
+	// browsers to refuse loading same-origin embedded iframes (/web-sentinel?embed=1,
+	// /im-bridge?embed=1, /studio?embed=1, /colab-compute?embed=1, /sidecar-preview,
+	// /ext-page/*, /api/v1/plugins/dbx/*) as well as external integrations.
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 
 	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
+	return true
 }
 
-var errMyGoBundleIndexMissing = errors.New("mygo wasm bundle index.html missing")
+var errMyGoBundleIndexMissing = errors.New("web bundle index.html missing")
+
+const primaryWebSWCleanupScript = `// Self-unregistering cleanup worker for Astrorder primary Web mode.
+// Prevents legacy Workbox navigateFallback('/index.html') from hijacking ?embed=1 routes.
+self.addEventListener('install', () => {
+  self.skipWaiting();
+});
+self.addEventListener('activate', (event) => {
+  event.waitUntil((async () => {
+    try {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+    } catch (_) {}
+    try {
+      await self.registration.unregister();
+    } catch (_) {}
+    try {
+      const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      for (const client of clients) {
+        try { await client.navigate(client.url); } catch (_) {}
+      }
+    } catch (_) {}
+  })());
+});
+`
+
+const primaryWebRegisterSWNoop = "// Service worker registration disabled in primary Web WASM mode.\n"
+
+func servePrimaryWebSWCleanup(w http.ResponseWriter, r *http.Request, subPath string) bool {
+	lower := strings.ToLower(strings.TrimPrefix(subPath, "/"))
+	var body string
+	switch lower {
+	case "sw.js", "sw-astrorder.js":
+		body = primaryWebSWCleanupScript
+		w.Header().Set("Service-Worker-Allowed", "/")
+	case "registersw.js":
+		body = primaryWebRegisterSWNoop
+	default:
+		return false
+	}
+	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = io.WriteString(w, body)
+	}
+	return true
+}
 
 func hasMyGoPathTraversal(subPath string) bool {
 	if strings.ContainsRune(subPath, '\x00') {
@@ -287,12 +432,14 @@ func resolveMyGoWasmFile(root, subPath string) (string, os.FileInfo, error) {
 	}
 
 	// Missing explicit static assets (.wasm, .js, .css, .png, .svg, .ico, .map, etc.)
-	// must always return 404 rather than falling back to index.html.
-	if path.Ext(path.Base(clean)) != "" {
+	// must always return 404 rather than falling back to index.html, while dynamic
+	// SPA routes with dotted IDs (e.g. /chat/sess.v2, /plugins/com.acme.tool/main)
+	// still fall back cleanly to index.html.
+	if !isDynamicWebSPARoute(clean) && path.Ext(path.Base(clean)) != "" {
 		return "", nil, os.ErrNotExist
 	}
 
-	// Extensionless unknown SPA routes under /mygo/ fall back to index.html.
+	// Extensionless SPA routes fall back to index.html.
 	fallback := filepath.Join(root, "index.html")
 	if resolved, info, ok := confinedRegularFile(root, fallback); ok {
 		return resolved, info, nil
@@ -303,13 +450,22 @@ func resolveMyGoWasmFile(root, subPath string) (string, os.FileInfo, error) {
 	return "", nil, errMyGoBundleIndexMissing
 }
 
+func isDynamicWebSPARoute(cleanPath string) bool {
+	for _, prefix := range []string{"/chat/", "/sessions/", "/plugins/", "/integrations/"} {
+		if strings.HasPrefix(cleanPath, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func writeMyGoWasmMissing(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusNotFound)
 	if r.Method != http.MethodHead {
-		_, _ = io.WriteString(w, mygoWasmMissingHint)
+		_, _ = io.WriteString(w, webBundleMissingHint)
 	}
 }
 

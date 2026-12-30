@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"astrorder.dev/app-server/internal/connections"
@@ -708,10 +710,49 @@ func (c *NativeController) readCodexReplyHistory(ctx context.Context, ref *pb.Se
 	}
 }
 
+var groupHistoryAttachLocks sync.Map
+
+var groupHistoryLoadingRetryDelays = []time.Duration{
+	500 * time.Millisecond,
+	1000 * time.Millisecond,
+	2000 * time.Millisecond,
+	3000 * time.Millisecond,
+}
+
+func isGroupHistoryLoadingError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "already being loaded") || strings.Contains(msg, "attach unavailable")
+}
+
+func isGroupHistoryAttachRecoverable(err error) bool {
+	if err == nil {
+		return false
+	}
+	code := status.Code(err)
+	return code == codes.NotFound || code == codes.Unavailable || strings.Contains(err.Error(), "not owned")
+}
+
 func (c *NativeController) attachAntigravityForHistory(ctx context.Context, ref *pb.SessionRef, kind string) error {
 	if (kind != "antigravity" && kind != "antigravity-ssh") || c.Client == nil || c.Client.Session == nil || c.Store == nil {
 		return errors.New("history reattach unavailable")
 	}
+	// Serialize re-attach per (agentID, sessionID) so concurrent opens do not collide
+	// with "Session <id> is already being loaded" inside session-daemon.
+	lockKey := ref.GetAgentId() + "\x00" + ref.SessionId
+	muVal, _ := groupHistoryAttachLocks.LoadOrStore(lockKey, &sync.Mutex{})
+	mu := muVal.(*sync.Mutex)
+	mu.Lock()
+	defer mu.Unlock()
+
+	if c.Client.Runtime != nil {
+		if _, rmErr := c.Client.Runtime.ReadModel(ctx, &pb.ReadModelRequest{Session: ref}); rmErr == nil {
+			return nil
+		}
+	}
+
 	row, err := c.Store.GetSession(ctx, ref.GetAgentId(), ref.SessionId)
 	if err != nil || row == nil {
 		return errors.New("group session record is missing")
@@ -726,10 +767,54 @@ func (c *NativeController) attachAntigravityForHistory(ctx context.Context, ref 
 	if resolvedWS != "" {
 		attachReq.Cwd = &resolvedWS
 	}
+	nativeOpts := map[string]any{}
+	if mode, _ := row["selected_approval_mode"].(string); mode != "" {
+		switch mode {
+		case "full_access":
+			nativeOpts["permission_mode"] = "always-proceed"
+		case "auto":
+			nativeOpts["permission_mode"] = "auto"
+		case "manual":
+			nativeOpts["permission_mode"] = "request-review"
+		}
+	}
+	if savedModel, _ := row["selected_model"].(string); strings.TrimSpace(savedModel) != "" {
+		nativeOpts["model"] = strings.TrimSpace(savedModel)
+	}
+	if len(nativeOpts) > 0 {
+		if raw, mErr := json.Marshal(nativeOpts); mErr == nil {
+			attachReq.NativeOptions = &pb.NativeJson{Schema: "antigravity.attach.v1", Utf8Json: raw}
+		}
+	}
+
 	receipt, err := c.Client.Session.AttachSession(ctx, attachReq)
-	if err != nil || receipt == nil || !receipt.Attached {
+	if err != nil && isGroupHistoryLoadingError(err) {
+		for _, delay := range groupHistoryLoadingRetryDelays {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+			if c.Client.Runtime != nil {
+				if _, rmErr := c.Client.Runtime.ReadModel(ctx, &pb.ReadModelRequest{Session: ref}); rmErr == nil {
+					return nil
+				}
+			}
+			receipt, err = c.Client.Session.AttachSession(ctx, attachReq)
+			if err == nil || !isGroupHistoryLoadingError(err) {
+				break
+			}
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("failed to attach Antigravity session for group history: %w", err)
+	}
+	if receipt == nil || !receipt.Attached {
 		return errors.New("failed to attach Antigravity session for group history")
 	}
+	_, _ = c.Store.DeletePreference(ctx, "session_sleep:"+ref.GetAgentId()+":"+ref.SessionId)
 	return nil
 }
 
@@ -748,10 +833,13 @@ func (c *NativeController) historyPages(ctx context.Context, ref *pb.SessionRef,
 	attachedRetry := false
 	for {
 		page, err := c.Client.Runtime.GetHistoryPage(ctx, request)
-		if err != nil && !attachedRetry && (status.Code(err) == codes.NotFound || strings.Contains(err.Error(), "not owned")) {
+		if err != nil && !attachedRetry && isGroupHistoryAttachRecoverable(err) {
 			if attachErr := c.attachAntigravityForHistory(ctx, ref, kind); attachErr == nil {
 				attachedRetry = true
 				page, err = c.Client.Runtime.GetHistoryPage(ctx, request)
+			} else if kind == "antigravity" || kind == "antigravity-ssh" {
+				slog.Warn("group history antigravity reattach failed", "agent_id", ref.GetAgentId(), "session_id", ref.SessionId, "error", attachErr)
+				err = attachErr
 			}
 		}
 		if err != nil {

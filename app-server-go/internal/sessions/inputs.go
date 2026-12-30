@@ -97,14 +97,18 @@ func CommandInputs(ctx context.Context, options Options, command, session map[st
 		if connection == "" {
 			connection = stringValue(agent, "connection_id")
 		}
-		r, err := h.resolver.Resolve(ctx, targetfs.ResolveRequest{Workspace: stringValue(session, "workspace"), ConnectionID: connection})
+		r, err := h.resolver.Resolve(ctx, targetfs.ResolveRequest{
+			Workspace:    stringValue(session, "workspace"),
+			SessionID:    stringValue(session, "id"),
+			ConnectionID: connection,
+		})
 		if err != nil {
 			return nil, "", err
 		}
-		parent := strings.TrimRight(strings.ReplaceAll(r.Workspace, "\\", "/"), "/")
+		parent := normalizeStageParent(r.Workspace)
 		if parent == "" || parent == "/" {
 			if strings.TrimSpace(r.HomeDir) != "" {
-				parent = strings.TrimRight(strings.ReplaceAll(r.HomeDir, "\\", "/"), "/")
+				parent = normalizeStageParent(r.HomeDir)
 			} else if parent == "/" {
 				parent = "/tmp"
 			}
@@ -130,7 +134,7 @@ func CommandInputs(ctx context.Context, options Options, command, session map[st
 			return err
 		}
 		uniqueName := uniqueAttachmentName(storageFileName, usedNames)
-		target := path.Join(dir, uniqueName)
+		target := joinStagePath(dir, uniqueName)
 		if _, err := file.Seek(0, io.SeekStart); err != nil {
 			return commandFailure(500, "Attachment read failed")
 		}
@@ -266,6 +270,27 @@ func CommandInputs(ctx context.Context, options Options, command, session map[st
 		}
 	}
 	return input, nil
+}
+
+func normalizeStageParent(raw string) string {
+	s := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	if s == "" || s == "/" {
+		return s
+	}
+	trimmed := strings.TrimRight(s, "/")
+	// Preserve Windows drive roots like "C:/" instead of collapsing to "C:".
+	if len(trimmed) == 2 && ((trimmed[0] >= 'A' && trimmed[0] <= 'Z') || (trimmed[0] >= 'a' && trimmed[0] <= 'z')) && trimmed[1] == ':' {
+		return trimmed + "/"
+	}
+	return trimmed
+}
+
+func joinStagePath(dir, name string) string {
+	normDir := strings.ReplaceAll(strings.TrimSpace(dir), "\\", "/")
+	if strings.HasPrefix(normDir, "//") {
+		return "//" + path.Join(strings.TrimPrefix(normDir, "//"), name)
+	}
+	return path.Join(normDir, name)
 }
 
 func isInlineVisionImage(media string) bool {

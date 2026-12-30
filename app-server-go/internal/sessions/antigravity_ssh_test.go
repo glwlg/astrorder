@@ -327,6 +327,14 @@ func TestAntigravitySSHActionsAndHistoryProjection(t *testing.T) {
 	if rec.Code != http.StatusOK || interrupted != 1 {
 		t.Fatalf("interrupt failed: code=%d interrupted=%d body=%s", rec.Code, interrupted, rec.Body.String())
 	}
+	rec = do(http.MethodPost, "/api/v1/commands", `{"id":"cmd-stop-2","agent_id":"`+agentID+`","session_id":"`+parentID+`","action":"stop","target_id":null}`)
+	if rec.Code != http.StatusOK || interrupted != 2 {
+		t.Fatalf("interrupt with null target_id failed: code=%d interrupted=%d body=%s", rec.Code, interrupted, rec.Body.String())
+	}
+	rec = do(http.MethodPost, "/api/v1/commands", `{"id":"cmd-stop-bad","agent_id":"`+agentID+`","session_id":"`+parentID+`","action":"stop","target_id":"other-session"}`)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 on mismatched stop target_id, got %d %s", rec.Code, rec.Body.String())
+	}
 
 	// 6. Delete
 	rec = do(http.MethodDelete, "/api/v1/sessions/"+parentID+"?agent_id="+agentID, "")

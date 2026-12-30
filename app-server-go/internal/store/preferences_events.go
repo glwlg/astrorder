@@ -276,6 +276,13 @@ func insertEventTx(ctx context.Context, tx *sql.Tx, event Event, retention int64
 		for k, v := range event.Data {
 			dataCopy[k] = v
 		}
+		for _, boolKey := range []string{"archived", "ephemeral", "handoff_context_consumed", "worktree_managed", "live", "is_open"} {
+			if raw, exists := dataCopy[boolKey]; exists && raw != nil {
+				if normalized, convErr := boolValue(raw, false); convErr == nil {
+					dataCopy[boolKey] = normalized
+				}
+			}
+		}
 		var parentAid, parentSid sql.NullString
 		rowErr := tx.QueryRowContext(ctx, "SELECT parent_agent_id, parent_session_id FROM delegation_edges WHERE child_agent_id=? AND child_session_id=?", event.AgentID, event.SessionID).Scan(&parentAid, &parentSid)
 		if rowErr == nil {

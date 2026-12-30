@@ -445,8 +445,12 @@ func (h *Handler) download(response http.ResponseWriter, request *http.Request, 
 	}
 	name := fmt.Sprint(record["name"])
 	mediaType := normalizeMediaType(fmt.Sprint(record["media_type"]))
-	if mediaType == "" {
-		mediaType = "application/octet-stream"
+	if mediaType == "" || mediaType == "application/octet-stream" {
+		if guessed := inferAttachmentMediaTypeByExt(name); guessed != "" {
+			mediaType = guessed
+		} else if mediaType == "" {
+			mediaType = "application/octet-stream"
+		}
 	}
 	if reqFormat := strings.ToLower(strings.TrimSpace(request.URL.Query().Get("format"))); reqFormat != "" {
 		return h.serveTranscodedAudio(response, request, canonical, name, mediaType, info, file, reqFormat)
@@ -459,6 +463,31 @@ func (h *Handler) download(response http.ResponseWriter, request *http.Request, 
 	response.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": name}))
 	http.ServeContent(response, request, name, info.ModTime(), file)
 	return nil
+}
+
+func inferAttachmentMediaTypeByExt(name string) string {
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(name))) {
+	case ".mp4", ".m4v":
+		return "video/mp4"
+	case ".webm":
+		return "video/webm"
+	case ".mov":
+		return "video/quicktime"
+	case ".ogv":
+		return "video/ogg"
+	case ".mkv":
+		return "video/x-matroska"
+	case ".mp3":
+		return "audio/mpeg"
+	case ".wav":
+		return "audio/wav"
+	case ".ogg", ".oga":
+		return "audio/ogg"
+	case ".m4a":
+		return "audio/mp4"
+	default:
+		return ""
+	}
 }
 
 func isAbsoluteAnyPath(value string) bool {

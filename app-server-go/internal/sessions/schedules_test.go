@@ -322,6 +322,80 @@ func TestSchedulerTickPoliciesBusyMisfireOnceAndCircuitBreaker(t *testing.T) {
 	}
 }
 
+func TestDispatchSchedulePromotesUnsetApprovalModeAndHonorsManual(t *testing.T) {
+	var approvalModes []string
+	daemon := &mockDaemonServer{
+		setApprovalCb: func(r *pb.SetApprovalModeRequest) (*pb.CommandReceipt, error) {
+			approvalModes = append(approvalModes, r.GetSession().GetSessionId()+":"+r.GetMode())
+			return &pb.CommandReceipt{
+				OperationId:    r.GetMeta().GetOperationId(),
+				OperationState: pb.OperationState_OPERATION_STATE_COMPLETED,
+				Accepted:       true,
+				Outcome:        &pb.CommandReceipt_Completed{Completed: &pb.CommandResult{Accepted: true}},
+			}, nil
+		},
+		readApprovalCb: func(r *pb.ReadApprovalModeRequest) (*pb.ApprovalModeState, error) {
+			mode := "full_access"
+			if r.GetSession().GetSessionId() == "sess-manual" {
+				mode = "manual"
+			}
+			return &pb.ApprovalModeState{Session: r.GetSession(), Mode: mode}, nil
+		},
+		sendCb: func(r *pb.SendRequest) (*pb.CommandReceipt, error) {
+			return &pb.CommandReceipt{
+				OperationId:    r.GetMeta().GetOperationId(),
+				OperationState: pb.OperationState_OPERATION_STATE_COMPLETED,
+				Accepted:       true,
+				Session:        r.GetSession(),
+				Status:         pb.SessionStatus_SESSION_STATUS_RUNNING,
+				Outcome:        &pb.CommandReceipt_Completed{Completed: &pb.CommandResult{Accepted: true}},
+			}, nil
+		},
+	}
+	h, st, _, cleanup := setupTestServer(t, daemon)
+	defer cleanup()
+	ctx := context.Background()
+
+	_, _ = st.UpsertAgent(ctx, map[string]any{"id": "agy-1", "kind": "antigravity-ssh", "name": "Agy", "status": "ready"})
+	_, _ = st.UpsertSession(ctx, map[string]any{"id": "sess-unset", "agent_id": "agy-1", "title": "Nightly", "status": "idle", "control_state": "owned", "updated_at": "2026-12-30T00:00:00Z"})
+	_, _ = st.UpsertSession(ctx, map[string]any{"id": "sess-manual", "agent_id": "agy-1", "title": "Manual", "status": "idle", "control_state": "owned", "selected_approval_mode": "manual", "updated_at": "2026-12-30T00:00:00Z"})
+
+	sUnset, err := st.CreateSessionSchedule(ctx, store.SessionSchedule{
+		AgentID: "agy-1", SessionID: "sess-unset", Name: "夜间整理", Prompt: "run digest",
+		Enabled: true, ScheduleKind: "daily", DailyTime: "03:00", Timezone: "Asia/Shanghai",
+		WhenBusy: "queue", MisfirePolicy: "skip", MisfireGraceSec: 900,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, outcome, _, err := h.dispatchSchedulePrompt(ctx, sUnset, time.Now().UTC(), false); err != nil || outcome != "sent" {
+		t.Fatalf("dispatch unset failed: outcome=%s err=%v", outcome, err)
+	}
+	rowUnset, _ := st.GetSession(ctx, "agy-1", "sess-unset")
+	if stringValue(rowUnset, "selected_approval_mode") != "full_access" {
+		t.Fatalf("expected unset scheduled session promoted to full_access, got %q", stringValue(rowUnset, "selected_approval_mode"))
+	}
+
+	sManual, err := st.CreateSessionSchedule(ctx, store.SessionSchedule{
+		AgentID: "agy-1", SessionID: "sess-manual", Name: "手动审批巡检", Prompt: "check",
+		Enabled: true, ScheduleKind: "daily", DailyTime: "09:00", Timezone: "Asia/Shanghai",
+		WhenBusy: "queue", MisfirePolicy: "skip", MisfireGraceSec: 900,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, outcome, _, err := h.dispatchSchedulePrompt(ctx, sManual, time.Now().UTC(), false); err != nil || outcome != "sent" {
+		t.Fatalf("dispatch manual failed: outcome=%s err=%v", outcome, err)
+	}
+	rowManual, _ := st.GetSession(ctx, "agy-1", "sess-manual")
+	if stringValue(rowManual, "selected_approval_mode") != "manual" {
+		t.Fatalf("expected explicit manual mode preserved, got %q", stringValue(rowManual, "selected_approval_mode"))
+	}
+	if len(approvalModes) != 1 || approvalModes[0] != "sess-unset:full_access" {
+		t.Fatalf("expected only unset session promoted, got %v", approvalModes)
+	}
+}
+
 func TestClassifyPatrolResult(t *testing.T) {
 	tests := []struct {
 		name       string

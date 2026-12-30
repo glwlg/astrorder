@@ -439,3 +439,21 @@ func TestVideoAttachmentsStageIntoTargetWorkspaceForAntigravityAndHermes(t *test
 		})
 	}
 }
+
+func TestStagePathHelpersPreserveWindowsDriveRootsAndUNC(t *testing.T) {
+	if got := normalizeStageParent(`D:\`); got != "D:/" {
+		t.Fatalf("drive root normalized to %q, want D:/", got)
+	}
+	if got := normalizeStageParent(`C:\Users\luwei\ni\`); got != "C:/Users/luwei/ni" {
+		t.Fatalf("windows dir normalized to %q", got)
+	}
+	if got := normalizeStageParent(`\\wsl.localhost\Ubuntu\work\`); got != "//wsl.localhost/Ubuntu/work" {
+		t.Fatalf("unc dir normalized to %q", got)
+	}
+	if got := joinStagePath("D:/", "监控数据表.xls"); got != "D:/监控数据表.xls" {
+		t.Fatalf("drive join got %q", got)
+	}
+	if got := joinStagePath("//wsl.localhost/Ubuntu/work/.astrorder/attachments/abc", "监控数据表.xls"); got != "//wsl.localhost/Ubuntu/work/.astrorder/attachments/abc/监控数据表.xls" {
+		t.Fatalf("unc join got %q", got)
+	}
+}

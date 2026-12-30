@@ -261,7 +261,7 @@ func (h *Handler) tree(response http.ResponseWriter, request *http.Request) erro
 	sessionID := strings.TrimSpace(query.Get("session_id"))
 	connectionID := strings.TrimSpace(query.Get("connection_id"))
 	isLocal := connectionID == "" || connectionID == targetfs.LocalConnectionID
-	rawPath := targetfs.CleanPath(query.Get("path"))
+	rawPath := normalizeRemotePOSIXPath(targetfs.CleanPath(query.Get("path")), connectionID)
 
 	if isLocal {
 		if expanded, ok := expandLocalTilde(rawPath); ok {
@@ -898,6 +898,7 @@ func (h *Handler) raw(response http.ResponseWriter, request *http.Request) error
 	}
 	sessionID := query.Get("session_id")
 	connectionID := query.Get("connection_id")
+	reqPath = normalizeRemotePOSIXPath(reqPath, connectionID)
 	resolved, err := h.resolve(request.Context(), fileParent(reqPath), sessionID, connectionID)
 	if err != nil && isWorkspaceOutOfScopeError(err) {
 		if wtResolved, ok := h.resolveLinkedWorktreeScope(request.Context(), fileParent(reqPath), sessionID, connectionID); ok {

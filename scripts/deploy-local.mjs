@@ -23,6 +23,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 function parseArgs(argv) {
   const opts = {
     frontend: false,
+    mygoWeb: false,
     desktop: false,
     app: false,
     companion: false,
@@ -35,17 +36,20 @@ function parseArgs(argv) {
     appExe: path.join(root, 'app-server-go', 'bin', 'astrorder-app.exe'),
     companionExe: path.join(root, 'app-server-go', 'bin', 'astrorder-companion.exe'),
     frontendDist: path.join(root, 'frontend', 'dist'),
+    mygoWebDist: path.join(root, 'astrorder-mygo', 'dist', 'web'),
     officialPluginsDist: path.join(root, 'plugins', 'official-dist'),
   }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === '--frontend') opts.frontend = true
+    else if (arg === '--mygo-web' || arg === '--web') opts.mygoWeb = true
     else if (arg === '--desktop') opts.desktop = true
     else if (arg === '--app') opts.app = true
     else if (arg === '--companion') opts.companion = true
     else if (arg === '--plugins') opts.plugins = true
     else if (arg === '--all') {
       opts.frontend = true
+      opts.mygoWeb = true
       opts.desktop = true
       opts.app = true
       opts.companion = true
@@ -58,13 +62,85 @@ function parseArgs(argv) {
       opts.wailsExeExplicit = true
     } else if (arg === '--app-exe') opts.appExe = path.resolve(argv[++i] || '')
     else if (arg === '--frontend-dist') opts.frontendDist = path.resolve(argv[++i] || '')
+    else if (arg === '--mygo-web-dist') opts.mygoWebDist = path.resolve(argv[++i] || '')
     else if (arg === '--official-plugins-dist') opts.officialPluginsDist = path.resolve(argv[++i] || '')
     else throw new Error(`Unknown argument: ${arg}`)
   }
-  if (!opts.frontend && !opts.desktop && !opts.app && !opts.companion && !opts.plugins) {
-    throw new Error('Usage: node scripts/deploy-local.mjs [--frontend] [--desktop] [--app] [--companion] [--plugins] [--all] [--install-dir <dir>] [--desktop-exe <exe>] [--wails-exe <exe>] [--official-plugins-dist <dir>] [--dry-run]')
+  if (!opts.frontend && !opts.mygoWeb && !opts.desktop && !opts.app && !opts.companion && !opts.plugins) {
+    throw new Error('Usage: node scripts/deploy-local.mjs [--frontend] [--mygo-web] [--desktop] [--app] [--companion] [--plugins] [--all] [--install-dir <dir>] [--desktop-exe <exe>] [--wails-exe <exe>] [--mygo-web-dist <dir>] [--official-plugins-dist <dir>] [--dry-run]')
   }
   return opts
+}
+
+export function verifyMyGoWebDist(srcDir) {
+  if (!srcDir || !existsSync(srcDir) || !statSync(srcDir).isDirectory()) {
+    throw new Error(`MyGo web dist directory does not exist: ${srcDir}`)
+  }
+  const required = ['index.html', 'wasm_exec.js', 'astrorder.wasm']
+  for (const name of required) {
+    const fp = path.join(srcDir, name)
+    if (!existsSync(fp) || !statSync(fp).isFile() || statSync(fp).size < 64) {
+      throw new Error(`MyGo web dist missing valid ${name}: ${fp}`)
+    }
+  }
+  const wasmPath = path.join(srcDir, 'astrorder.wasm')
+  return {
+    dir: srcDir,
+    wasmSize: statSync(wasmPath).size,
+    wasmSha256: sha256File(wasmPath),
+  }
+}
+
+function syncMyGoWebVerified(srcDist, installDirHost) {
+  const expected = verifyMyGoWebDist(srcDist)
+  const frontendRoot = path.join(installDirHost, 'server', 'frontend')
+  const staging = path.join(frontendRoot, 'web.staging')
+  const liveDist = path.join(frontendRoot, 'web')
+  const backup = path.join(frontendRoot, 'web.old')
+  const legacyDir = path.join(frontendRoot, 'mygo-web')
+  rmSync(staging, { recursive: true, force: true })
+  mkdirSync(frontendRoot, { recursive: true })
+  cpSync(srcDist, staging, { recursive: true })
+  const stagedCheck = verifyMyGoWebDist(staging)
+  if (stagedCheck.wasmSha256 !== expected.wasmSha256) {
+    rmSync(staging, { recursive: true, force: true })
+    throw new Error(`Staged web astrorder.wasm SHA-256 mismatch: got ${stagedCheck.wasmSha256}, expected ${expected.wasmSha256}`)
+  }
+
+  rmSync(backup, { recursive: true, force: true })
+  let swapped = false
+  const liveDistWin = toWindowsPath(liveDist)
+  const stagingWin = toWindowsPath(staging)
+  const backupWin = toWindowsPath(backup)
+  try {
+    if (existsSync(liveDist)) {
+      runPowerShell(`Move-Item -Force ${psQuote(liveDistWin)} ${psQuote(backupWin)}`)
+    }
+    runPowerShell(`Move-Item -Force ${psQuote(stagingWin)} ${psQuote(liveDistWin)}`)
+    rmSync(backup, { recursive: true, force: true })
+    swapped = true
+  } catch {
+    if (!existsSync(liveDist) && existsSync(backup)) {
+      try {
+        runPowerShell(`Move-Item -Force ${psQuote(backupWin)} ${psQuote(liveDistWin)}`)
+      } catch {
+        // Restore best-effort before falling through
+      }
+    }
+  }
+  if (!swapped) {
+    mkdirSync(liveDist, { recursive: true })
+    cpSync(staging, liveDist, { recursive: true, force: true })
+    rmSync(staging, { recursive: true, force: true })
+    rmSync(backup, { recursive: true, force: true })
+  }
+  const liveCheck = verifyMyGoWebDist(liveDist)
+  if (liveCheck.wasmSha256 !== expected.wasmSha256) {
+    throw new Error(`Live web astrorder.wasm SHA-256 mismatch: got ${liveCheck.wasmSha256}, expected ${expected.wasmSha256}`)
+  }
+  // Remove deprecated mygo-web directory once canonical server/frontend/web is verified live.
+  rmSync(legacyDir, { recursive: true, force: true })
+  return liveCheck
 }
 
 function syncFrontendVerified(srcDist, installDirHost) {
@@ -281,9 +357,15 @@ export function runDeploy(argv) {
   let desktopCandidate = null
   let appCandidate = null
   let officialPluginsCheck = null
+  let mygoWebCandidate = null
   if (opts.frontend) {
     verifyFrontendDist(opts.frontendDist, { mode: 'browser' })
     plan.components.push('frontend')
+  }
+  const shouldSyncMyGoWeb = opts.mygoWeb || (opts.frontend && existsSync(path.join(opts.mygoWebDist, 'astrorder.wasm')))
+  if (shouldSyncMyGoWeb) {
+    mygoWebCandidate = verifyMyGoWebDist(opts.mygoWebDist)
+    plan.components.push('mygo-web')
   }
   if (opts.plugins) {
     officialPluginsCheck = verifyOfficialPluginsDir(opts.officialPluginsDist)
@@ -323,6 +405,7 @@ export function runDeploy(argv) {
       wailsSha: wailsCandidate?.sha256,
       preserveClassicWails: opts.desktop ? true : undefined,
       appSha: appCandidate?.sha256,
+      mygoWebWasmSha: mygoWebCandidate?.wasmSha256,
       officialPluginsCount: officialPluginsCheck?.count,
     }
   }
@@ -338,9 +421,13 @@ export function runDeploy(argv) {
   const preDaemon = assertDaemonServiceStatus(preDaemonRaw)
   const preDaemonPid = Number(preDaemon.process.pid)
 
-  // 1. Frontend sync (browser/PWA verified)
+  // 1. Frontend sync (browser/PWA verified) + MyGo Web WASM (/mygo/)
   if (opts.frontend) {
     syncFrontendVerified(opts.frontendDist, env.installDirHost)
+  }
+  let deployedMyGoWeb = null
+  if (shouldSyncMyGoWeb) {
+    deployedMyGoWeb = syncMyGoWebVerified(opts.mygoWebDist, env.installDirHost)
   }
 
   // 2. Official ESM plugins sync BEFORE restarting astrorder-app.exe so the restarted app discovers updates immediately
@@ -369,6 +456,18 @@ export function runDeploy(argv) {
     const companionSrc = opts.companionExe
     if (existsSync(companionSrc)) {
       cpSync(companionSrc, path.join(env.installDirHost, 'server', 'bin', 'astrorder-companion.exe'), { force: true })
+    }
+    const appDir = path.dirname(opts.appExe)
+    const agentExeSrc = path.join(appDir, 'astrorder-agent.exe')
+    if (existsSync(agentExeSrc)) {
+      assertPeExecutable(agentExeSrc, 'Candidate astrorder-agent.exe')
+      cpSync(agentExeSrc, path.join(env.installDirHost, 'server', 'bin', 'astrorder-agent.exe'), { force: true })
+    }
+    const linuxAgentSrc = path.join(appDir, 'helpers', 'linux-amd64', 'astrorder-agent')
+    if (existsSync(linuxAgentSrc)) {
+      const linuxAgentDst = path.join(env.installDirHost, 'server', 'bin', 'helpers', 'linux-amd64', 'astrorder-agent')
+      mkdirSync(path.dirname(linuxAgentDst), { recursive: true })
+      cpSync(linuxAgentSrc, linuxAgentDst, { force: true })
     }
     runPowerShell(
       `(& ${psQuote(ctlWin)} service app start --root ${psQuote(serverRootWin)} --state-dir ${psQuote(env.stateDirWin)} | Out-String).Trim()`,
@@ -505,10 +604,10 @@ export function runDeploy(argv) {
         expectDaemonPid: preDaemonPid,
         expectOfficialPluginsDir: opts.plugins ? opts.officialPluginsDist : undefined,
       })
-      if (deployedGhosttyDll) {
-        return { ...report, ghosttyDll: deployedGhosttyDll }
-      }
-      return report
+      const extra = {}
+      if (deployedGhosttyDll) extra.ghosttyDll = deployedGhosttyDll
+      if (deployedMyGoWeb) extra.mygoWeb = deployedMyGoWeb
+      return { ...report, ...extra }
     } catch (err) {
       lastErr = err
       if (attempt < 4) {

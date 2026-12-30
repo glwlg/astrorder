@@ -115,10 +115,22 @@ const isDesktopShell =
     window.location.hostname === 'wails.localhost')
 
 const isNativeIOSShell = isIOSNativeShell()
+const isEmbeddedWebView = (() => {
+  if (typeof window === 'undefined') return false
+  try {
+    const params = new URLSearchParams(window.location.search)
+    const embed = (params.get('embed') || '').trim().toLowerCase()
+    if (embed === '1' || embed === 'true') return true
+    if (window.self !== window.top) return true
+  } catch {
+    return true
+  }
+  return false
+})()
 
-if (import.meta.env.PROD && isNativeIOSShell && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-  // Native iOS shell handles notifications & caching natively; unregister legacy PWA SW
-  // so server/frontend upgrades always load immediately without manual cache clears.
+if (import.meta.env.PROD && (isNativeIOSShell || isEmbeddedWebView) && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+  // Native iOS shell and embedded desktop/iframe views must never keep a Workbox PWA SW
+  // (otherwise navigateFallback('/index.html') can hijack ?embed=1 routes into recursive nesting).
   void navigator.serviceWorker
     .getRegistrations()
     .then((regs) => Promise.all(regs.map((r) => r.unregister())))
@@ -137,7 +149,7 @@ if (import.meta.env.PROD && isNativeIOSShell && typeof navigator !== 'undefined'
   }
 }
 
-if (import.meta.env.PROD && !isDesktopShell && !isNativeIOSShell) {
+if (import.meta.env.PROD && !isDesktopShell && !isNativeIOSShell && !isEmbeddedWebView) {
   const hadController = typeof navigator !== 'undefined' && Boolean(navigator.serviceWorker?.controller)
   let updateNotified = false
   let updateDeferredNoticeShown = false

@@ -212,6 +212,13 @@ func EnsureRealmNightlySchedule(ctx context.Context, st *store.Store, realmID, a
 	if err != nil {
 		return nil, false, err
 	}
+	// Nightly consolidation runs unattended at 03:00; default unset sessions to full_access
+	// so Antigravity/Codex do not block waiting for human approval overnight.
+	if sess, gErr := st.GetSession(ctx, agentID, sessionID); gErr == nil && sess != nil {
+		if cur, _ := sess["selected_approval_mode"].(string); strings.TrimSpace(cur) == "" {
+			_, _ = st.SetSessionApprovalModeBinding(ctx, agentID, sessionID, "full_access")
+		}
+	}
 	return &created, true, nil
 }
 
@@ -291,20 +298,20 @@ func HasActiveRealmNightlySchedule(ctx context.Context, st *store.Store, realm R
 // RealmNightlyScheduleStatus summarizes the active flagship Realm nightly consolidation schedule
 // for UI presentation in the Noosphere "夜间整理" card.
 type RealmNightlyScheduleStatus struct {
-	Exists        bool   `json:"exists"`
-	Enabled       bool   `json:"enabled"`
-	ScheduleID    string `json:"schedule_id,omitempty"`
-	Name          string `json:"name,omitempty"`
-	RealmID       string `json:"realm_id,omitempty"`
-	RealmName     string `json:"realm_name,omitempty"`
-	AgentID       string `json:"agent_id,omitempty"`
-	SessionID     string `json:"session_id,omitempty"`
-	SessionKey    string `json:"session_key,omitempty"`
-	DailyTime     string `json:"daily_time,omitempty"`
-	Timezone      string `json:"timezone,omitempty"`
-	LastRunAt     string `json:"last_run_at,omitempty"`
-	NextRunAt     string `json:"next_run_at,omitempty"`
-	LastStatus    string `json:"last_status,omitempty"`
+	Exists     bool   `json:"exists"`
+	Enabled    bool   `json:"enabled"`
+	ScheduleID string `json:"schedule_id,omitempty"`
+	Name       string `json:"name,omitempty"`
+	RealmID    string `json:"realm_id,omitempty"`
+	RealmName  string `json:"realm_name,omitempty"`
+	AgentID    string `json:"agent_id,omitempty"`
+	SessionID  string `json:"session_id,omitempty"`
+	SessionKey string `json:"session_key,omitempty"`
+	DailyTime  string `json:"daily_time,omitempty"`
+	Timezone   string `json:"timezone,omitempty"`
+	LastRunAt  string `json:"last_run_at,omitempty"`
+	NextRunAt  string `json:"next_run_at,omitempty"`
+	LastStatus string `json:"last_status,omitempty"`
 }
 
 // GetRealmNightlyScheduleStatus inspects session_schedules and returns the flagship nightly

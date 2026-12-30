@@ -147,25 +147,7 @@ func provisionLocked(options Options, paths provisionPaths) (ProvisionResult, er
 	}
 
 	configChanged := !configExists
-	for key, value := range defaults {
-		if existing, exists := environment[key]; exists {
-			// On macOS, moving or reinstalling Astrorder.app (e.g., DMG / ~/Downloads
-			// -> /Applications) can leave stale bundle paths in production.json even
-			// while the old copy still exists on disk. Keep production.json pointed at
-			// the active bundle's executable and static assets whenever valid.
-			if runtime.GOOS == "darwin" && (key == "ASTRORDER_APP_EXECUTABLE" || key == "ASTRORDER_STATIC_DIR") {
-				if existing != value {
-					if _, statErr := os.Stat(value); statErr == nil {
-						environment[key] = value
-						rawEnvironment[key] = value
-						configChanged = true
-					}
-				}
-			}
-			continue
-		}
-		environment[key] = value
-		rawEnvironment[key] = value
+	if mergeProvisionEnvironment(environment, rawEnvironment, defaults, options.PublicEnvironment, paths) {
 		configChanged = true
 	}
 
@@ -239,6 +221,60 @@ func provisionLocked(options Options, paths provisionPaths) (ProvisionResult, er
 		return ProvisionResult{}, fmt.Errorf("protect public production settings ACL: %w", err)
 	}
 	return ProvisionResult{ConfigPath: configPath, CredentialsPath: credentialPath, DataDir: paths.dataDir}, nil
+}
+
+// mergeProvisionEnvironment fills missing defaults into environment/rawEnvironment
+// and keeps active installation paths (ASTRORDER_APP_EXECUTABLE, ASTRORDER_STATIC_DIR)
+// aligned with the current validated installation root across all platforms.
+// On non-darwin platforms, it also heals a dead (missing-on-disk) daemon executable
+// path without ever disturbing an existing or running daemon binary.
+func mergeProvisionEnvironment(
+	environment map[string]string,
+	rawEnvironment map[string]any,
+	defaults map[string]string,
+	explicitPublic map[string]string,
+	paths provisionPaths,
+) bool {
+	configChanged := false
+	for key, value := range defaults {
+		if existing, exists := environment[key]; exists {
+			// Moving, renaming, or reinstalling Astrorder into another directory
+			// (e.g., Windows installer/portable directory switch, or macOS DMG /
+			// ~/Downloads -> /Applications) can leave stale installation paths in
+			// production.json even while the old copy still exists on disk. Keep
+			// production.json pointed at the active installation root's validated
+			// App executable and static assets across all platforms.
+			if key == "ASTRORDER_APP_EXECUTABLE" || key == "ASTRORDER_STATIC_DIR" {
+				if existing != value {
+					if _, statErr := os.Stat(value); statErr == nil {
+						environment[key] = value
+						rawEnvironment[key] = value
+						configChanged = true
+					}
+				}
+			}
+			continue
+		}
+		environment[key] = value
+		rawEnvironment[key] = value
+		configChanged = true
+	}
+
+	if runtime.GOOS != "darwin" {
+		if _, explicit := explicitPublic["ASTRORDER_SESSION_DAEMON_EXECUTABLE"]; !explicit {
+			if existingDaemon := strings.TrimSpace(environment["ASTRORDER_SESSION_DAEMON_EXECUTABLE"]); existingDaemon != "" {
+				if _, statErr := os.Stat(existingDaemon); errors.Is(statErr, os.ErrNotExist) {
+					bundledDaemon := filepath.Join(paths.rootDir, "bin", DaemonBinaryName())
+					if _, bundledErr := os.Stat(bundledDaemon); bundledErr == nil {
+						environment["ASTRORDER_SESSION_DAEMON_EXECUTABLE"] = bundledDaemon
+						rawEnvironment["ASTRORDER_SESSION_DAEMON_EXECUTABLE"] = bundledDaemon
+						configChanged = true
+					}
+				}
+			}
+		}
+	}
+	return configChanged
 }
 
 // OpenEnvironment reads and combines public settings with current-user DPAPI

@@ -15,6 +15,7 @@ import (
 
 	"astrorder.dev/app-server/internal/decision"
 	"astrorder.dev/app-server/internal/store"
+	pb "astrorder.dev/contracts/gen/go/astrorder/sessiond/v1"
 )
 
 const (
@@ -825,6 +826,54 @@ func (h *Handler) isSessionBusyForSchedule(ctx context.Context, agent, session m
 	return false
 }
 
+func (h *Handler) ensureScheduleFullAccessApproval(ctx context.Context, agent, session map[string]any) {
+	if h.store == nil || h.client == nil || h.client.Runtime == nil || agent == nil || session == nil {
+		return
+	}
+	if strings.TrimSpace(stringValue(session, "selected_approval_mode")) != "" {
+		return
+	}
+	kind := canonicalAgentKind(stringValue(agent, "kind"))
+	if kind != "antigravity" && kind != "codex" {
+		return
+	}
+	aid := stringValue(session, "agent_id")
+	sid := stringValue(session, "id")
+	if aid == "" || sid == "" {
+		return
+	}
+	if err := h.bindNativeSessionWithOptions(ctx, session, map[string]any{
+		"lazy_open":       true,
+		"permission_mode": "always-proceed",
+	}); err != nil {
+		return
+	}
+	nativeID := stringValue(session, "source_session_id")
+	if nativeID == "" {
+		nativeID = sid
+	}
+	ref := buildSessionRef(aid, nativeID, stringValue(session, "connection_id"))
+	lock := h.approvalSelectionLock(aid, sid)
+	lock.Lock()
+	defer lock.Unlock()
+	if current, err := h.store.GetSession(ctx, aid, sid); err == nil && current != nil && strings.TrimSpace(stringValue(current, "selected_approval_mode")) != "" {
+		return
+	}
+	appCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	receipt, err := h.client.Runtime.SetApprovalMode(appCtx, &pb.SetApprovalModeRequest{
+		Meta:    newCommandMeta("", ""),
+		Session: ref,
+		Mode:    "full_access",
+	})
+	if err != nil || confirmedReceipt(receipt) != nil {
+		return
+	}
+	if updated, err := h.store.SetSessionApprovalModeBinding(ctx, aid, sid, "full_access"); err == nil && updated != nil {
+		h.publishEvent(ctx, "session.upsert", updated)
+	}
+}
+
 func (h *Handler) dispatchSchedulePrompt(ctx context.Context, sched store.SessionSchedule, nowUTC time.Time, manual bool) (store.SessionSchedule, string, string, error) {
 	updated := sched
 	saveAndPublish := func() store.SessionSchedule {
@@ -903,6 +952,14 @@ func (h *Handler) dispatchSchedulePrompt(ctx context.Context, sched store.Sessio
 			updated.LastError = ""
 			return saveAndPublish(), "skipped_busy", "", nil
 		}
+	}
+
+	// Unattended scheduled runs (e.g. 03:00 nightly consolidation) cannot wait for a
+	// sleeping human to approve shell commands. When the session is idle and has never
+	// had an explicit approval mode chosen (empty), promote codex/antigravity sessions
+	// to full_access before dispatch while strictly honoring any explicit "manual" choice.
+	if !busy {
+		h.ensureScheduleFullAccessApproval(ctx, agent, session)
 	}
 
 	cmdID := fmt.Sprintf("sched-%s-%d", sched.ID, nowUTC.UnixNano())

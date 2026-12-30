@@ -419,23 +419,63 @@ func (s *Service) messages(ctx context.Context, id string) ([]Message, error) {
 	if err != nil {
 		return nil, err
 	}
+	var reader replyReader
+	for _, m := range messages {
+		if m.SenderType == "agent" && m.SessionID != "" && len(m.NativeIDs) > 0 {
+			r, ok := s.options.Controller.(replyReader)
+			if !ok {
+				return nil, errors.New("native group history is unavailable")
+			}
+			reader = r
+			break
+		}
+	}
+
+	// Keep messages in original order; hydrate distinct member sessions concurrently
+	// (serializing only multiple messages from the same session) so waking 3 suspended
+	// cross-machine members takes max(t_i) instead of sum(t_i).
 	resolved := make([]Message, 0, len(messages))
+	bySession := make(map[string][]int)
 	for _, message := range messages {
 		if message.SenderType == "agent" {
 			// Legacy copied replies are no longer a history source.
 			if message.SessionID == "" || len(message.NativeIDs) == 0 {
 				continue
 			}
-			reader, ok := s.options.Controller.(replyReader)
-			if !ok {
-				return nil, errors.New("native group history is unavailable")
-			}
-			message.Text, err = reader.ReadReply(ctx, message.SenderID, message.SessionID, message.NativeIDs)
-			if err != nil {
-				return nil, fmt.Errorf("读取成员「%s」的群聊回复失败：%w", message.SenderName, err)
-			}
+			idx := len(resolved)
+			resolved = append(resolved, message)
+			key := message.SenderID + "\x00" + message.SessionID
+			bySession[key] = append(bySession[key], idx)
+			continue
 		}
 		resolved = append(resolved, message)
+	}
+
+	if len(bySession) > 0 {
+		errs := make([]error, len(resolved))
+		var wg sync.WaitGroup
+		for _, indices := range bySession {
+			indices := indices
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for _, idx := range indices {
+					m := resolved[idx]
+					text, readErr := reader.ReadReply(ctx, m.SenderID, m.SessionID, m.NativeIDs)
+					if readErr != nil {
+						errs[idx] = fmt.Errorf("读取成员「%s」的群聊回复失败：%w", m.SenderName, readErr)
+						return
+					}
+					resolved[idx].Text = text
+				}
+			}()
+		}
+		wg.Wait()
+		for _, readErr := range errs {
+			if readErr != nil {
+				return nil, readErr
+			}
+		}
 	}
 	s.scheduleArtifacts(id)
 	return resolved, nil

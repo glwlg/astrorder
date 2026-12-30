@@ -1923,7 +1923,7 @@ func projectCodexNotificationTx(ctx context.Context, tx *sql.Tx, streamID, agent
 					return nil, fmt.Errorf("query running command: %w", err)
 				}
 				if len(cmdRows) > 0 {
-					events = append(events, store.Event{ID: fmt.Sprintf("cmd-%s-%d", cmdID, time.Now().UnixNano()), Type: "command.upsert", AgentID: explicitAgent, SessionID: explicitSession, Data: cmdRows[0]})
+					events = append(events, store.Event{ID: nextProjectionEventID("cmd-" + cmdID), Type: "command.upsert", AgentID: explicitAgent, SessionID: explicitSession, Data: cmdRows[0]})
 				}
 			}
 			sessRows, err := queryRows(ctx, tx, "SELECT * FROM sessions WHERE agent_id=? AND id=?", explicitAgent, explicitSession)
@@ -2007,7 +2007,7 @@ func projectCodexNotificationTx(ctx context.Context, tx *sql.Tx, streamID, agent
 					return nil, fmt.Errorf("query completed command: %w", err)
 				}
 				if len(cmdRows) > 0 {
-					events = append(events, store.Event{ID: fmt.Sprintf("cmd-%s-%d", cmdID, time.Now().UnixNano()), Type: "command.upsert", AgentID: explicitAgent, SessionID: explicitSession, Data: cmdRows[0]})
+					events = append(events, store.Event{ID: nextProjectionEventID("cmd-" + cmdID), Type: "command.upsert", AgentID: explicitAgent, SessionID: explicitSession, Data: cmdRows[0]})
 				}
 			}
 			if currentTurn {
@@ -2129,7 +2129,7 @@ func projectCodexNotificationTx(ctx context.Context, tx *sql.Tx, streamID, agent
 					return nil, fmt.Errorf("query resolved command: %w", err)
 				}
 				if len(cmdRows) > 0 {
-					events = append(events, store.Event{ID: fmt.Sprintf("cmd-%s-%d", cmdID, time.Now().UnixNano()), Type: "command.upsert", AgentID: explicitAgent, SessionID: explicitSession, Data: cmdRows[0]})
+					events = append(events, store.Event{ID: nextProjectionEventID("cmd-" + cmdID), Type: "command.upsert", AgentID: explicitAgent, SessionID: explicitSession, Data: cmdRows[0]})
 				}
 			}
 		}
@@ -2204,8 +2204,26 @@ func projectCodexNotificationTx(ctx context.Context, tx *sql.Tx, streamID, agent
 						return nil, err
 					}
 					events = append(events, taskEvents...)
+					if toolMsg, ok := codexLiveToolMessageEvent(explicitAgent, explicitSession, method, params["turnId"], item); ok {
+						events = append(events, toolMsg)
+					}
 				}
 			}
+		}
+
+	case "item/commandExecution/outputDelta":
+		itemID, _ := params["itemId"].(string)
+		if itemID == "" {
+			itemID, _ = params["id"].(string)
+		}
+		delta, _ := params["delta"].(string)
+		if delta == "" {
+			delta, _ = params["text"].(string)
+		}
+		if itemID != "" && delta != "" && explicitAgent != "" && explicitSession != "" {
+			event := liveMessageEvent(explicitAgent, explicitSession, itemID, "tool", "tool", delta, nil, true)
+			event.Data["turn_id"] = params["turnId"]
+			events = append(events, event)
 		}
 
 	case "item/agentMessage/delta", "item/reasoning/delta", "item/plan/delta":
@@ -2235,7 +2253,7 @@ func projectCodexNotificationTx(ctx context.Context, tx *sql.Tx, streamID, agent
 	}
 
 	events = append(events, store.Event{
-		ID:        fmt.Sprintf("codex-notif-%s-%s-%d", explicitAgent, explicitSession, time.Now().UnixNano()),
+		ID:        nextProjectionEventID("codex-notif-" + explicitAgent + "-" + explicitSession),
 		Type:      "codex.notification",
 		AgentID:   explicitAgent,
 		SessionID: explicitSession,

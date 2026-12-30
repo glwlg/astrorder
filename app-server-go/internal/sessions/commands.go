@@ -59,8 +59,13 @@ func (h *Handler) Submit(ctx context.Context, payload map[string]any) (map[strin
 	default:
 		return nil, commandFailure(422, "Unsupported command action")
 	}
-	if action == "stop" && stringValue(payload, "target_id") != sid {
-		return nil, commandFailure(422, "stop must target the current session")
+	if action == "stop" {
+		tid := stringValue(payload, "target_id")
+		if tid == "" {
+			payload["target_id"] = sid
+		} else if tid != sid {
+			return nil, commandFailure(422, "stop must target the current session")
+		}
 	}
 	if (action == "approve" || action == "cancel") && stringValue(payload, "target_id") == "" {
 		return nil, commandFailure(422, "Approval target is required")

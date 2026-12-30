@@ -4,6 +4,7 @@ import (
 	nativeprocess "astrorder.dev/session-daemon/internal/process"
 	core "astrorder.dev/session-daemon/internal/runtime"
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -717,7 +718,11 @@ func (a *Adapter) Command(ctx context.Context, r core.Request) (core.Result, err
 		native, err := rt.Command(ctx, command)
 		if r.Action == "session.send" || r.Action == "session.steer" {
 			s.mu.Lock()
-			s.inputUnconfirmed = err != nil
+			// Only latch inputUnconfirmed when the native outcome is genuinely uncertain
+			// (e.g. lost receipt, transport error, or timeout). Confirmed native JSON-RPC
+			// rejections (*nativeRPCError) and pre-IO validation errors must NEVER
+			// permanently lock the session out of future turns.
+			s.inputUnconfirmed = err != nil && !isConfirmedCodexRejection(err)
 			s.unconfirmedRevision = inputRevision
 			s.mu.Unlock()
 		}
@@ -779,6 +784,26 @@ func (a *Adapter) Command(ctx context.Context, r core.Request) (core.Result, err
 	}
 	return core.Result{SessionID: r.SessionID, Status: rt.Status(), Payload: payload}, nil
 }
+func isConfirmedCodexRejection(err error) bool {
+	if err == nil {
+		return false
+	}
+	var rpcErr *nativeRPCError
+	if errors.As(err, &rpcErr) {
+		return true
+	}
+	msg := err.Error()
+	switch msg {
+	case "codex prompt must be non-empty",
+		"queued send requires an idle session",
+		"codex turn is not the active daemon-owned turn",
+		"codex guidance must be non-empty",
+		"codex session is not owned by this runtime":
+		return true
+	}
+	return false
+}
+
 func adapterInput(rt *Runtime, fields map[string]any) ([]map[string]any, error) {
 	raw, exists := fields["input"]
 	if !exists {

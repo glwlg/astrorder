@@ -125,3 +125,46 @@ func TestRuntimeOwnerPublishesSessionUpsertInWireFormat(t *testing.T) {
 		t.Fatalf("events = %v", types)
 	}
 }
+
+func TestSessionUpsertEventNormalizesSQLiteBooleans(t *testing.T) {
+	row := map[string]any{
+		"row_id":                   int64(3415),
+		"id":                       "local-hermes-1",
+		"agent_id":                 "ssh-hermes-1",
+		"title":                    "优化",
+		"status":                   "idle",
+		"archived":                 int64(0),
+		"archived_at":              "",
+		"ephemeral":                int64(0),
+		"handoff_context_consumed": int64(1),
+		"handoff_from_agent_id":    "ssh-hermes-1",
+		"handoff_from_session_id":  "parent-1",
+		"worktree_managed":         int64(1),
+		"updated_at":               "2026-12-30 03:26:00.888369",
+	}
+	ev1 := sessionUpsertEvent("ssh-hermes-1", "local-hermes-1", row)
+	ev2 := sessionUpsertEvent("ssh-hermes-1", "local-hermes-1", row)
+	if ev1.ID == ev2.ID {
+		t.Fatalf("expected unique event IDs across rapid upserts, got duplicate %q", ev1.ID)
+	}
+	if _, hasRowID := ev1.Data["row_id"]; hasRowID {
+		t.Fatalf("expected row_id stripped from session.upsert wire event")
+	}
+	for field, want := range map[string]bool{
+		"archived":                 false,
+		"ephemeral":                false,
+		"handoff_context_consumed": true,
+		"worktree_managed":         true,
+	} {
+		got, ok := ev1.Data[field].(bool)
+		if !ok || got != want {
+			t.Fatalf("field %s = %T(%v), want bool(%v)", field, ev1.Data[field], ev1.Data[field], want)
+		}
+	}
+	if ev1.Data["parent_session_id"] != "parent-1" || ev1.Data["parent_agent_id"] != "ssh-hermes-1" {
+		t.Fatalf("expected parent lineage preserved, got %v / %v", ev1.Data["parent_agent_id"], ev1.Data["parent_session_id"])
+	}
+	if ev1.Data["archived_at"] != nil {
+		t.Fatalf("expected empty archived_at normalized to nil, got %v", ev1.Data["archived_at"])
+	}
+}

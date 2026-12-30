@@ -493,7 +493,7 @@ function sha256OfFile(filePath) {
 
 function buildWasmIndexHtml({ appVersion: ver, hasIcon }) {
   const safeVersion = String(ver || '0.1.0-dev').replace(/[<>&"']/g, '')
-  const iconTag = hasIcon ? '    <link rel="icon" type="image/png" href="./icon.png" />\n' : ''
+  const iconTag = hasIcon ? '    <link rel="icon" type="image/png" href="/icon.png" />\n' : ''
   return `<!doctype html>
 <html lang="zh-CN">
   <head>
@@ -505,6 +505,7 @@ ${iconTag}    <style>
         color-scheme: light dark;
         --bg: light-dark(#F5F4F0, #131416);
         --surface: light-dark(#FFFFFF, #1B1C20);
+        --well: light-dark(#F0EEE8, #141519);
         --border: light-dark(#E2DFD7, #2A2C31);
         --ink: light-dark(#1C1917, #ECEBE7);
         --muted: light-dark(#78716C, #9A9893);
@@ -532,9 +533,9 @@ ${iconTag}    <style>
         background: var(--bg);
       }
       .boot-card {
-        width: min(360px, 100%);
+        width: min(380px, 100%);
         padding: 24px 26px;
-        border-radius: 10px;
+        border-radius: 12px;
         background: var(--surface);
         border: 1px solid var(--border);
         display: flex;
@@ -552,7 +553,7 @@ ${iconTag}    <style>
         align-items: center;
         gap: 10px;
         font-weight: 600;
-        font-size: 14px;
+        font-size: 14.5px;
         letter-spacing: 0.01em;
       }
       .boot-dot {
@@ -585,6 +586,54 @@ ${iconTag}    <style>
         stroke-linecap: round;
       }
       @keyframes spin { to { transform: rotate(360deg); } }
+      .auth-form {
+        display: none;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .auth-hint {
+        margin: 0;
+        font-size: 12px;
+        color: var(--muted);
+        line-height: 1.5;
+      }
+      .auth-input {
+        width: 100%;
+        height: 36px;
+        padding: 0 11px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--well);
+        color: var(--ink);
+        font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        outline: none;
+      }
+      .auth-input:focus {
+        border-color: var(--accent);
+      }
+      .auth-err {
+        display: none;
+        margin: 0;
+        font-size: 12px;
+        color: var(--danger);
+      }
+      .auth-err.visible {
+        display: block;
+      }
+      .auth-submit {
+        height: 36px;
+        padding: 0 14px;
+        border-radius: 8px;
+        border: none;
+        background: var(--accent);
+        color: #FFFFFF;
+        font: 600 13px/1 inherit;
+        cursor: pointer;
+      }
+      .auth-submit:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
+      }
       .boot-error {
         display: none;
         margin: 0;
@@ -608,7 +657,10 @@ ${iconTag}    <style>
         cursor: pointer;
       }
       .boot-retry:hover { border-color: var(--muted); }
+      .is-auth .boot-status { display: none; }
+      .is-auth .auth-form { display: flex; }
       .is-error .boot-status { display: none; }
+      .is-error .auth-form { display: none; }
       .is-error .boot-error,
       .is-error .boot-retry { display: block; }
     </style>
@@ -621,7 +673,7 @@ ${iconTag}    <style>
             <span class="boot-dot" aria-hidden="true"></span>
             <span>星序 · Astrorder</span>
           </div>
-          <span class="boot-meta">MyGo Web · ${safeVersion}</span>
+          <span class="boot-meta">Web · ${safeVersion}</span>
         </div>
         <div class="boot-status">
           <svg class="spinner" viewBox="0 0 24 24" role="progressbar" aria-label="Loading">
@@ -640,22 +692,88 @@ ${iconTag}    <style>
               <line y1="-5.5" y2="-10" opacity="0.20" transform="rotate(-330)" />
             </g>
           </svg>
-          <span id="boot-label">正在加载 WebAssembly 工作台…</span>
+          <span id="boot-label">正在验证会话并加载星序工作台…</span>
         </div>
+        <form class="auth-form" id="auth-form">
+          <p class="auth-hint">请输入访问口令登录星序工作台（可在桌面端托盘菜单「复制访问令牌」获取）。</p>
+          <input class="auth-input" id="auth-token" type="password" autocomplete="current-password" placeholder="粘贴访问令牌…" required />
+          <p class="auth-err" id="auth-err"></p>
+          <button class="auth-submit" id="auth-submit" type="submit">进入工作台</button>
+        </form>
         <pre class="boot-error" id="boot-error"></pre>
         <button class="boot-retry" id="boot-retry" type="button" onclick="location.reload()">重新加载</button>
       </section>
     </main>
-    <script src="./wasm_exec.js"></script>
+    <script src="/wasm_exec.js"></script>
     <script>
       (function () {
+        // Proactively clean up any legacy Workbox PWA Service Worker from older releases
+        // so navigateFallback('/index.html') can never hijack ?embed=1 routes into recursion.
+        async function cleanupLegacyServiceWorkers() {
+          try {
+            if ("serviceWorker" in navigator) {
+              const regs = await navigator.serviceWorker.getRegistrations()
+              await Promise.all(regs.map((r) => r.unregister().catch(() => {})))
+            }
+          } catch (_) {}
+          try {
+            if (typeof caches !== "undefined") {
+              const keys = await caches.keys()
+              await Promise.all(keys.map((k) => caches.delete(k).catch(() => {})))
+            }
+          } catch (_) {}
+        }
+
+        const bootParams = new URLSearchParams(window.location.search)
+        const rawEmbed = (bootParams.get("embed") || "").trim().toLowerCase()
+        if (rawEmbed === "1" || rawEmbed === "true") {
+          // Stale SW/cache served primary Web WASM index.html for an ?embed=1 route:
+          // never boot WASM recursively; clean SW/cache and perform a single clean reload.
+          const resetKey = "astrorder:sw-embed-reset:" + window.location.pathname
+          cleanupLegacyServiceWorkers().finally(() => {
+            try {
+              if (!sessionStorage.getItem(resetKey)) {
+                sessionStorage.setItem(resetKey, "1")
+                window.location.reload()
+                return
+              }
+            } catch (_) {}
+            const errEl = document.getElementById("boot-error")
+            const cEl = document.getElementById("boot-card")
+            if (cEl) cEl.classList.add("is-error")
+            if (errEl) errEl.textContent = "检测到旧版浏览器缓存劫持了内嵌页面，请点击下方重新加载按钮刷新。"
+          })
+          return
+        }
+        void cleanupLegacyServiceWorkers()
+
         const bootEl = document.getElementById("astrorder-boot")
         const cardEl = document.getElementById("boot-card")
+        const labelEl = document.getElementById("boot-label")
         const errorEl = document.getElementById("boot-error")
+        const authForm = document.getElementById("auth-form")
+        const authInput = document.getElementById("auth-token")
+        const authErr = document.getElementById("auth-err")
+        const authSubmit = document.getElementById("auth-submit")
 
         function showError(err) {
-          if (cardEl) cardEl.classList.add("is-error")
-          if (errorEl) errorEl.textContent = "无法启动星序 MyGo Web：\\n" + String(err && err.message ? err.message : err)
+          if (cardEl) {
+            cardEl.classList.remove("is-auth")
+            cardEl.classList.add("is-error")
+          }
+          if (errorEl) errorEl.textContent = "无法启动星序 Web：\\n" + String(err && err.message ? err.message : err)
+        }
+
+        function showAuthForm(msg) {
+          if (cardEl) {
+            cardEl.classList.remove("is-error")
+            cardEl.classList.add("is-auth")
+          }
+          if (authErr) {
+            authErr.textContent = msg || ""
+            authErr.classList.toggle("visible", Boolean(msg))
+          }
+          if (authInput) authInput.focus()
         }
 
         const observer = new MutationObserver(() => {
@@ -667,37 +785,104 @@ ${iconTag}    <style>
         observer.observe(document.body, { childList: true, subtree: true })
 
         if (typeof WebAssembly !== "object" || typeof Go !== "function") {
-          showError("当前浏览器不支持 WebAssembly 或 wasm_exec.js 未正确加载。")
+          showError("当前浏览器不支持 WebAssembly 或运行库未正确加载。")
           return
         }
 
         const go = new Go()
-        const wasmUrl = "./astrorder.wasm"
+        const wasmUrl = "/astrorder.wasm"
 
-        async function instantiate() {
+        async function exchangeToken(token) {
+          const res = await fetch("/api/v1/auth/session", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token: String(token || "").trim() }),
+          })
+          if (res.ok) return true
+          const body = await res.json().catch(() => null)
+          throw new Error((body && body.detail) || (res.status === 401 ? "访问口令无效，请核对后重试" : "登录失败 (" + res.status + ")"))
+        }
+
+        async function ensureAuthenticated() {
+          const params = new URLSearchParams(window.location.search)
+          const urlToken = (params.get("token") || "").trim()
+          if (urlToken) {
+            try {
+              await exchangeToken(urlToken)
+              params.delete("token")
+              const cleanSearch = params.toString()
+              const cleanUrl = window.location.pathname + (cleanSearch ? "?" + cleanSearch : "") + window.location.hash
+              window.history.replaceState(null, "", cleanUrl)
+              return true
+            } catch (_e) {
+              // Fall through to standard session probe / login form
+            }
+          }
+          try {
+            const res = await fetch("/api/v1/auth/session", { credentials: "same-origin", cache: "no-store" })
+            if (res.status === 404) return true
+            if (res.ok) {
+              const data = await res.json().catch(() => null)
+              if (data && data.authenticated) return true
+            }
+          } catch (_e) {
+            return true
+          }
+          return false
+        }
+
+        async function instantiateAndRun() {
+          if (cardEl) cardEl.classList.remove("is-auth")
+          if (labelEl) labelEl.textContent = "正在加载星序工作台…"
           const resp = await fetch(wasmUrl, { cache: "no-store" })
           if (!resp.ok) {
             throw new Error("HTTP " + resp.status + " " + resp.statusText + " (" + wasmUrl + ")")
           }
           const ct = (resp.headers.get("content-type") || "").toLowerCase()
+          let result
           if (typeof WebAssembly.instantiateStreaming === "function" && ct.includes("application/wasm")) {
             try {
-              return await WebAssembly.instantiateStreaming(resp, go.importObject)
+              result = await WebAssembly.instantiateStreaming(resp, go.importObject)
             } catch (_streamErr) {
               const fallbackResp = await fetch(wasmUrl, { cache: "no-store" })
               if (!fallbackResp.ok) {
                 throw new Error("HTTP " + fallbackResp.status + " " + fallbackResp.statusText + " (" + wasmUrl + ")")
               }
               const bytes = await fallbackResp.arrayBuffer()
-              return await WebAssembly.instantiate(bytes, go.importObject)
+              result = await WebAssembly.instantiate(bytes, go.importObject)
             }
+          } else {
+            const bytes = await resp.arrayBuffer()
+            result = await WebAssembly.instantiate(bytes, go.importObject)
           }
-          const bytes = await resp.arrayBuffer()
-          return await WebAssembly.instantiate(bytes, go.importObject)
+          return go.run(result.instance)
         }
 
-        instantiate()
-          .then((result) => go.run(result.instance))
+        if (authForm) {
+          authForm.addEventListener("submit", async (e) => {
+            e.preventDefault()
+            const tok = authInput ? authInput.value.trim() : ""
+            if (!tok) return
+            if (authSubmit) authSubmit.disabled = true
+            if (authErr) authErr.classList.remove("visible")
+            try {
+              await exchangeToken(tok)
+              if (authInput) authInput.value = ""
+              await instantiateAndRun()
+            } catch (err) {
+              showAuthForm(err && err.message ? err.message : "登录失败，请重试")
+            } finally {
+              if (authSubmit) authSubmit.disabled = false
+            }
+          })
+        }
+
+        ensureAuthenticated()
+          .then((ok) => {
+            if (ok) return instantiateAndRun()
+            showAuthForm("")
+          })
           .catch((err) => {
             observer.disconnect()
             showError(err)

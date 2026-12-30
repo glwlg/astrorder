@@ -11,22 +11,45 @@ import (
 )
 
 // sessionUpsertEvent builds the live event for a session row. updated_at is
-// normalised to the same RFC3339 form that the HTTP list returns, so the
-// browser compares event and list timestamps in one format.
+// normalised to the same RFC3339 form that the HTTP list returns, and SQLite
+// integer boolean columns are converted to JSON booleans so strict typed
+// clients (e.g. Go/MyGo) decode every session.upsert identically to /bootstrap.
 func sessionUpsertEvent(agentID, sessionID string, row map[string]any) store.Event {
 	data := make(map[string]any, len(row))
 	for key, value := range row {
 		data[key] = value
 	}
+	delete(data, "row_id")
 	if stamp, err := store.WireTime(data["updated_at"]); err == nil {
 		data["updated_at"] = stamp
 	}
 	data["archived"] = boolFromRow(data["archived"])
+	data["ephemeral"] = boolFromRow(data["ephemeral"])
+	data["handoff_context_consumed"] = boolFromRow(data["handoff_context_consumed"])
+	if _, has := data["worktree_managed"]; has {
+		data["worktree_managed"] = boolFromRow(data["worktree_managed"])
+	}
+	if _, has := data["live"]; has {
+		data["live"] = boolFromRow(data["live"])
+	}
+	if _, has := data["is_open"]; has {
+		data["is_open"] = boolFromRow(data["is_open"])
+	}
 	if data["archived_at"] == "" {
 		data["archived_at"] = nil
 	}
+	if _, has := data["parent_session_id"]; !has {
+		if v, ok := data["handoff_from_session_id"]; ok {
+			data["parent_session_id"] = v
+		}
+	}
+	if _, has := data["parent_agent_id"]; !has {
+		if v, ok := data["handoff_from_agent_id"]; ok {
+			data["parent_agent_id"] = v
+		}
+	}
 	return store.Event{
-		ID:        fmt.Sprintf("sess-%s-%d", sessionID, time.Now().UnixNano()),
+		ID:        nextProjectionEventID("sess-" + sessionID),
 		Type:      "session.upsert",
 		AgentID:   agentID,
 		SessionID: sessionID,

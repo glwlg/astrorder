@@ -91,7 +91,7 @@ func runAppContext(parent context.Context, args []string, output io.Writer) int 
 	}
 	executable := values["ASTRORDER_APP_EXECUTABLE"]
 	if !filepath.IsAbs(executable) || !withinRoot(*root, executable) {
-		return cliFailure(output, errors.New("configured App executable must be inside --root"))
+		return cliFailure(output, fmt.Errorf("configured App executable must be inside --root (configured=%q, root=%q)", executable, *root))
 	}
 	port, err := strconv.Atoi(values["ASTRORDER_PORT"])
 	if err != nil || port < 1 || port > 65535 {

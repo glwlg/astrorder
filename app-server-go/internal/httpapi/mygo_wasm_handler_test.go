@@ -19,7 +19,7 @@ func createTestMyGoWasmBundle(t *testing.T, dir string) (htmlBody, wasmBody, jsB
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	htmlBody = []byte(`<!doctype html><html><body><script src="./wasm_exec.js"></script><script>fetch("./astrorder.wasm")</script></body></html>`)
+	htmlBody = []byte(`<!doctype html><html><body><script src="/wasm_exec.js"></script><script>fetch("/astrorder.wasm")</script></body></html>`)
 	wasmBody = append([]byte{0x00, 'a', 's', 'm', 0x01, 0x00, 0x00, 0x00}, bytes.Repeat([]byte{0x42}, 2048)...)
 	jsBody = []byte("globalThis.Go = class Go {};\n")
 	if err := os.WriteFile(filepath.Join(dir, "index.html"), htmlBody, 0o600); err != nil {
@@ -37,12 +37,21 @@ func createTestMyGoWasmBundle(t *testing.T, dir string) (htmlBody, wasmBody, jsB
 	return htmlBody, wasmBody, jsBody
 }
 
-func TestMyGoWasmRedirectAndAssetServing(t *testing.T) {
+func TestRootWebBundleAndEmbeddedPluginAllowlist(t *testing.T) {
 	wasmDir := t.TempDir()
 	htmlBody, wasmBody, jsBody := createTestMyGoWasmBundle(t, wasmDir)
 
 	staticDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(staticDir, "index.html"), []byte("<main>React SPA</main>"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(staticDir, "index.html"), []byte("<main>Embedded SPA</main>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(staticDir, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staticDir, "assets", "plugin.js"), []byte("console.log('embed');"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staticDir, "favicon.ico"), []byte("ICO"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -56,98 +65,116 @@ func TestMyGoWasmRedirectAndAssetServing(t *testing.T) {
 		t.Fatalf("NewHandlerChecked: %v", err)
 	}
 
-	// 1. GET /mygo redirects 308 -> /mygo/ preserving query string.
-	redir := request(t, handler, http.MethodGet, "/mygo", nil, nil)
-	if redir.Code != http.StatusPermanentRedirect || redir.Header().Get("Location") != "/mygo/" {
-		t.Fatalf("GET /mygo = %d Location=%q, want 308 /mygo/", redir.Code, redir.Header().Get("Location"))
+	// 1. Root GET / serves the new Web bundle directly (no /mygo prefix) with no-store
+	//    and WITHOUT Cross-Origin-Embedder-Policy so same-origin iframes (?embed=1) never get refused.
+	indexResp := request(t, handler, http.MethodGet, "/", nil, nil)
+	if indexResp.Code != http.StatusOK {
+		t.Fatalf("GET / status = %d, want 200", indexResp.Code)
 	}
-	redirQuery := request(t, handler, http.MethodGet, "/mygo?token=abc&perf=1", nil, nil)
-	if redirQuery.Code != http.StatusPermanentRedirect || redirQuery.Header().Get("Location") != "/mygo/?token=abc&perf=1" {
-		t.Fatalf("GET /mygo?query = %d Location=%q", redirQuery.Code, redirQuery.Header().Get("Location"))
+	if got := indexResp.Header().Get("Content-Type"); got != "text/html; charset=utf-8" {
+		t.Errorf("GET / Content-Type = %q, want text/html; charset=utf-8", got)
 	}
-	redirHead := request(t, handler, http.MethodHead, "/mygo?x=1", nil, nil)
-	if redirHead.Code != http.StatusPermanentRedirect || redirHead.Header().Get("Location") != "/mygo/?x=1" {
-		t.Fatalf("HEAD /mygo?x=1 = %d Location=%q", redirHead.Code, redirHead.Header().Get("Location"))
+	if got := indexResp.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("GET / Cache-Control = %q, want no-store", got)
+	}
+	if got := indexResp.Header().Get("Cross-Origin-Embedder-Policy"); got != "" {
+		t.Errorf("GET / COEP = %q, want empty (COEP blocks embedded iframes)", got)
+	}
+	if got := indexResp.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Errorf("GET / X-Content-Type-Options = %q, want nosniff", got)
+	}
+	if !bytes.Equal(indexResp.Body.Bytes(), htmlBody) {
+		t.Errorf("GET / body mismatch")
+	}
+
+	// 2. GET /astrorder.wasm serves application/wasm, no-store, uncompressed, without COEP.
+	wasmResp := request(t, handler, http.MethodGet, "/astrorder.wasm", nil, map[string]string{
+		"Accept-Encoding": "gzip",
+	})
+	if wasmResp.Code != http.StatusOK {
+		t.Fatalf("GET /astrorder.wasm status = %d, want 200", wasmResp.Code)
+	}
+	if got := wasmResp.Header().Get("Content-Type"); got != "application/wasm" {
+		t.Errorf("GET /astrorder.wasm Content-Type = %q, want application/wasm", got)
+	}
+	if got := wasmResp.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("GET /astrorder.wasm Cache-Control = %q, want no-store", got)
+	}
+	if got := wasmResp.Header().Get("Cross-Origin-Embedder-Policy"); got != "" {
+		t.Errorf("GET /astrorder.wasm COEP = %q, want empty", got)
+	}
+	if got := wasmResp.Header().Get("Content-Encoding"); got != "" {
+		t.Errorf("GET /astrorder.wasm Content-Encoding = %q, want empty (uncompressed)", got)
+	}
+	if !bytes.Equal(wasmResp.Body.Bytes(), wasmBody) {
+		t.Errorf("GET /astrorder.wasm body mismatch (got %d bytes, want %d)", wasmResp.Body.Len(), len(wasmBody))
+	}
+
+	// 3. GET /wasm_exec.js serves application/javascript.
+	jsResp := request(t, handler, http.MethodGet, "/wasm_exec.js", nil, nil)
+	if jsResp.Code != http.StatusOK {
+		t.Fatalf("GET /wasm_exec.js status = %d, want 200", jsResp.Code)
+	}
+	jsMedia, _, err := mime.ParseMediaType(jsResp.Header().Get("Content-Type"))
+	if err != nil || jsMedia != "application/javascript" {
+		t.Errorf("GET /wasm_exec.js Content-Type = %q, want application/javascript", jsResp.Header().Get("Content-Type"))
+	}
+	if !bytes.Equal(jsResp.Body.Bytes(), jsBody) {
+		t.Errorf("GET /wasm_exec.js body mismatch")
+	}
+
+	// 4. Legacy /mygo and /mygo/* bookmarks redirect 308 -> clean brand-free root URLs.
+	for _, tc := range []struct {
+		path string
+		want string
+	}{
+		{"/mygo", "/"},
+		{"/mygo/", "/"},
+		{"/mygo?token=abc&perf=1", "/?token=abc&perf=1"},
+		{"/mygo/chat/s-1?x=1", "/chat/s-1?x=1"},
+	} {
+		redir := request(t, handler, http.MethodGet, tc.path, nil, nil)
+		if redir.Code != http.StatusPermanentRedirect || redir.Header().Get("Location") != tc.want {
+			t.Errorf("GET %s = %d Location=%q, want 308 %q", tc.path, redir.Code, redir.Header().Get("Location"), tc.want)
+		}
 	}
 	postResp := request(t, handler, http.MethodPost, "/mygo/", nil, nil)
 	if postResp.Code != http.StatusMethodNotAllowed || postResp.Header().Get("Allow") != "GET, HEAD" {
 		t.Fatalf("POST /mygo/ = %d Allow=%q, want 405", postResp.Code, postResp.Header().Get("Allow"))
 	}
 
-	// 2. GET /mygo/ serves index.html with text/html, no-store, COOP + COEP.
-	indexResp := request(t, handler, http.MethodGet, "/mygo/", nil, nil)
-	if indexResp.Code != http.StatusOK {
-		t.Fatalf("GET /mygo/ status = %d, want 200", indexResp.Code)
+	// 5. Embedded plugin/viewer/QR/mobile routes & shared static assets stay hosted in the same server.
+	embeddedRoutes := []string{
+		"/ext-page/drawio-viewer/drawio-viewer",
+		"/sidecar-preview?kind=pdf&embed=1",
+		"/im-bridge?embed=1",
+		"/studio?embed=1",
+		"/web-sentinel?embed=1",
+		"/colab-compute?embed=1",
+		"/noosphere/voice?embed=1&fullscreen=1",
+		"/settings?tab=redaction&embed=1",
+		"/qr-login",
+		"/mobile",
 	}
-	if got := indexResp.Header().Get("Content-Type"); got != "text/html; charset=utf-8" {
-		t.Errorf("GET /mygo/ Content-Type = %q, want text/html; charset=utf-8", got)
+	for _, rt := range embeddedRoutes {
+		resp := request(t, handler, http.MethodGet, rt, nil, nil)
+		if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), "Embedded SPA") {
+			t.Errorf("GET %s = %d %q, want Embedded SPA", rt, resp.Code, resp.Body.String())
+		}
+		if resp.Header().Get("Cross-Origin-Embedder-Policy") != "" {
+			t.Errorf("GET %s unexpectedly received COEP header %q", rt, resp.Header().Get("Cross-Origin-Embedder-Policy"))
+		}
 	}
-	if got := indexResp.Header().Get("Cache-Control"); got != "no-store" {
-		t.Errorf("GET /mygo/ Cache-Control = %q, want no-store", got)
+	assetResp := request(t, handler, http.MethodGet, "/assets/plugin.js", nil, nil)
+	if assetResp.Code != http.StatusOK || !strings.Contains(assetResp.Body.String(), "console.log('embed')") {
+		t.Errorf("GET /assets/plugin.js = %d %q", assetResp.Code, assetResp.Body.String())
 	}
-	if got := indexResp.Header().Get("Cross-Origin-Opener-Policy"); got != "same-origin" {
-		t.Errorf("GET /mygo/ COOP = %q, want same-origin", got)
-	}
-	if got := indexResp.Header().Get("Cross-Origin-Embedder-Policy"); got != "credentialless" {
-		t.Errorf("GET /mygo/ COEP = %q, want credentialless", got)
-	}
-	if !bytes.Equal(indexResp.Body.Bytes(), htmlBody) {
-		t.Errorf("GET /mygo/ body mismatch")
-	}
-
-	// 3. GET /mygo/astrorder.wasm serves application/wasm, no-store, COOP+COEP, uncompressed.
-	wasmResp := request(t, handler, http.MethodGet, "/mygo/astrorder.wasm", nil, map[string]string{
-		"Accept-Encoding": "gzip",
-	})
-	if wasmResp.Code != http.StatusOK {
-		t.Fatalf("GET /mygo/astrorder.wasm status = %d, want 200", wasmResp.Code)
-	}
-	if got := wasmResp.Header().Get("Content-Type"); got != "application/wasm" {
-		t.Errorf("GET /mygo/astrorder.wasm Content-Type = %q, want application/wasm", got)
-	}
-	if got := wasmResp.Header().Get("Cache-Control"); got != "no-store" {
-		t.Errorf("GET /mygo/astrorder.wasm Cache-Control = %q, want no-store", got)
-	}
-	if got := wasmResp.Header().Get("Cross-Origin-Opener-Policy"); got != "same-origin" {
-		t.Errorf("GET /mygo/astrorder.wasm COOP = %q, want same-origin", got)
-	}
-	if got := wasmResp.Header().Get("Cross-Origin-Embedder-Policy"); got != "credentialless" {
-		t.Errorf("GET /mygo/astrorder.wasm COEP = %q, want credentialless", got)
-	}
-	if got := wasmResp.Header().Get("Content-Encoding"); got != "" {
-		t.Errorf("GET /mygo/astrorder.wasm Content-Encoding = %q, want empty (uncompressed)", got)
-	}
-	if !bytes.Equal(wasmResp.Body.Bytes(), wasmBody) {
-		t.Errorf("GET /mygo/astrorder.wasm body mismatch (got %d bytes, want %d)", wasmResp.Body.Len(), len(wasmBody))
+	icoResp := request(t, handler, http.MethodGet, "/favicon.ico", nil, nil)
+	if icoResp.Code != http.StatusOK || icoResp.Body.String() != "ICO" {
+		t.Errorf("GET /favicon.ico = %d %q", icoResp.Code, icoResp.Body.String())
 	}
 
-	// 4. GET /mygo/wasm_exec.js serves application/javascript + COOP/COEP.
-	jsResp := request(t, handler, http.MethodGet, "/mygo/wasm_exec.js", nil, nil)
-	if jsResp.Code != http.StatusOK {
-		t.Fatalf("GET /mygo/wasm_exec.js status = %d, want 200", jsResp.Code)
-	}
-	jsMedia, _, err := mime.ParseMediaType(jsResp.Header().Get("Content-Type"))
-	if err != nil || jsMedia != "application/javascript" {
-		t.Errorf("GET /mygo/wasm_exec.js Content-Type = %q, want application/javascript", jsResp.Header().Get("Content-Type"))
-	}
-	if got := jsResp.Header().Get("Cross-Origin-Opener-Policy"); got != "same-origin" {
-		t.Errorf("GET /mygo/wasm_exec.js COOP = %q, want same-origin", got)
-	}
-	if got := jsResp.Header().Get("Cross-Origin-Embedder-Policy"); got != "credentialless" {
-		t.Errorf("GET /mygo/wasm_exec.js COEP = %q, want credentialless", got)
-	}
-	if !bytes.Equal(jsResp.Body.Bytes(), jsBody) {
-		t.Errorf("GET /mygo/wasm_exec.js body mismatch")
-	}
-
-	// 5. Existing React SPA root & /health & /api/* are completely unaffected.
-	rootResp := request(t, handler, http.MethodGet, "/", nil, nil)
-	if rootResp.Code != http.StatusOK || !strings.Contains(rootResp.Body.String(), "React SPA") {
-		t.Fatalf("GET / = %d %q, want React SPA", rootResp.Code, rootResp.Body.String())
-	}
-	if rootResp.Header().Get("Cross-Origin-Embedder-Policy") != "" {
-		t.Errorf("GET / unexpectedly received COEP header %q", rootResp.Header().Get("Cross-Origin-Embedder-Policy"))
-	}
+	// 6. /health & /api/* remain unaffected.
 	healthResp := request(t, handler, http.MethodGet, "/health", nil, nil)
 	if healthResp.Code != http.StatusOK {
 		t.Fatalf("GET /health = %d, want 200", healthResp.Code)
@@ -158,59 +185,75 @@ func TestMyGoWasmRedirectAndAssetServing(t *testing.T) {
 	}
 }
 
-func TestMyGoWasmMissingAssetsAndSPAFallback(t *testing.T) {
+func TestRootWebMissingAssetsAndSPAFallback(t *testing.T) {
 	wasmDir := t.TempDir()
 	htmlBody, _, _ := createTestMyGoWasmBundle(t, wasmDir)
 
+	staticDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(staticDir, "index.html"), []byte("<main>Embedded SPA</main>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := testConfig()
+	cfg.StaticDir = staticDir
 	handler := NewHandler(Options{
-		Config:      testConfig(),
+		Config:      cfg,
 		MyGoWasmDir: wasmDir,
 	})
 
 	// Missing static assets with extensions must return 404 (never index.html).
 	missingAssets := []string{
-		"/mygo/missing.wasm",
-		"/mygo/missing.js",
-		"/mygo/styles.css",
-		"/mygo/logo.png",
-		"/mygo/icon.svg",
-		"/mygo/favicon.ico",
-		"/mygo/app.js.map",
-		"/mygo/nested/chunk.mjs",
+		"/missing.wasm",
+		"/missing.js",
+		"/styles.css",
+		"/logo.png",
+		"/icon.svg",
+		"/app.js.map",
+		"/nested/chunk.mjs",
 	}
 	for _, target := range missingAssets {
 		resp := request(t, handler, http.MethodGet, target, nil, nil)
 		if resp.Code != http.StatusNotFound {
 			t.Errorf("GET %s status = %d, want 404", target, resp.Code)
 		}
-		if bytes.Contains(resp.Body.Bytes(), htmlBody) {
+		if bytes.Contains(resp.Body.Bytes(), htmlBody) || strings.Contains(resp.Body.String(), "Embedded SPA") {
 			t.Errorf("GET %s unexpectedly returned index.html body", target)
 		}
 	}
 
-	// Unknown extensionless SPA paths under /mygo/ fall back to index.html.
-	for _, spaRoute := range []string{"/mygo/chat", "/mygo/sessions/s-42", "/mygo/noosphere/pulse"} {
+	// Extensionless SPA routes AND standalone top-level plugin pages (without ?embed=1)
+	// plus dynamic routes with dotted IDs fall back to the primary Web shell index.html.
+	for _, spaRoute := range []string{
+		"/chat",
+		"/chat/sess.v2",
+		"/sessions/s-42",
+		"/noosphere/pulse",
+		"/meetings",
+		"/settings",
+		"/web-sentinel",
+		"/im-bridge",
+		"/studio",
+		"/colab-compute",
+		"/plugins/com.acme.tool/main",
+	} {
 		resp := request(t, handler, http.MethodGet, spaRoute, nil, nil)
 		if resp.Code != http.StatusOK {
 			t.Errorf("GET %s status = %d, want 200", spaRoute, resp.Code)
 			continue
 		}
 		if !bytes.Equal(resp.Body.Bytes(), htmlBody) {
-			t.Errorf("GET %s body mismatch (expected index.html fallback)", spaRoute)
+			t.Errorf("GET %s body mismatch (expected Web index.html fallback)", spaRoute)
 		}
 		if got := resp.Header().Get("Cache-Control"); got != "no-store" {
 			t.Errorf("GET %s Cache-Control = %q, want no-store", spaRoute, got)
 		}
-		if got := resp.Header().Get("Cross-Origin-Opener-Policy"); got != "same-origin" {
-			t.Errorf("GET %s COOP = %q, want same-origin", spaRoute, got)
-		}
-		if got := resp.Header().Get("Cross-Origin-Embedder-Policy"); got != "credentialless" {
-			t.Errorf("GET %s COEP = %q, want credentialless", spaRoute, got)
+		if got := resp.Header().Get("Cross-Origin-Embedder-Policy"); got != "" {
+			t.Errorf("GET %s COEP = %q, want empty", spaRoute, got)
 		}
 	}
 }
 
-func TestMyGoWasmPathTraversalRejected(t *testing.T) {
+func TestRootWebPathTraversalRejected(t *testing.T) {
 	parentDir := t.TempDir()
 	secretPath := filepath.Join(parentDir, "secret.txt")
 	if err := os.WriteFile(secretPath, []byte("TOP_SECRET_DATA"), 0o600); err != nil {
@@ -231,15 +274,16 @@ func TestMyGoWasmPathTraversalRejected(t *testing.T) {
 	})
 
 	traversalPaths := []string{
+		"/../secret.txt",
+		"/sub/../../secret.txt",
+		"/%2e%2e/secret.txt",
+		"/..%5csecret.txt",
+		"/sub%5c..%5c..%5csecret.txt",
 		"/mygo/../secret.txt",
-		"/mygo/sub/../../secret.txt",
 		"/mygo/%2e%2e/secret.txt",
-		"/mygo/..%5csecret.txt",
-		"/mygo/sub%5c..%5c..%5csecret.txt",
 	}
 	for _, target := range traversalPaths {
 		req := httptest.NewRequest(http.MethodGet, "http://testserver"+target, nil)
-		// Preserve raw path components so net/http test helpers do not pre-clean traversal segments.
 		if strings.Contains(target, "..") && !strings.Contains(target, "%") {
 			req.URL.Path = target
 		}
@@ -254,7 +298,7 @@ func TestMyGoWasmPathTraversalRejected(t *testing.T) {
 	}
 
 	if runtime.GOOS != "windows" {
-		symlinkResp := request(t, handler, http.MethodGet, "/mygo/escape.txt", nil, nil)
+		symlinkResp := request(t, handler, http.MethodGet, "/escape.txt", nil, nil)
 		if symlinkResp.Code != http.StatusForbidden {
 			t.Errorf("symlink escape status = %d, want 403", symlinkResp.Code)
 		}
@@ -264,76 +308,66 @@ func TestMyGoWasmPathTraversalRejected(t *testing.T) {
 	}
 }
 
-func TestMyGoWasmAbsentDirGraceful404(t *testing.T) {
+func TestRootWebAbsentDirGracefulFallback(t *testing.T) {
 	missingDir := filepath.Join(t.TempDir(), "does-not-exist")
 	staticDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(staticDir, "index.html"), []byte("<main>React SPA</main>"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(staticDir, "index.html"), []byte("<main>Fallback SPA</main>"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	cfg := testConfig()
 	cfg.StaticDir = staticDir
-	// Must NOT fail server startup even when WASM bundle dir does not exist on disk.
+	// Must NOT fail server startup even when Web bundle dir does not exist on disk.
 	handler, err := NewHandlerChecked(Options{
 		Config:      cfg,
 		MyGoWasmDir: missingDir,
 	})
 	if err != nil {
-		t.Fatalf("NewHandlerChecked unexpectedly failed with missing MyGoWasmDir: %v", err)
+		t.Fatalf("NewHandlerChecked unexpectedly failed with missing Web bundle dir: %v", err)
 	}
 
-	resp := request(t, handler, http.MethodGet, "/mygo/", nil, nil)
-	if resp.Code != http.StatusNotFound {
-		t.Fatalf("GET /mygo/ with missing dir status = %d, want 404", resp.Code)
-	}
-	if !strings.Contains(resp.Body.String(), "run node scripts/desktop-mygo.mjs build-wasm") {
-		t.Errorf("GET /mygo/ missing-dir body = %q, want build-wasm hint", resp.Body.String())
-	}
-	if strings.Contains(resp.Body.String(), "React SPA") {
-		t.Errorf("GET /mygo/ fell through to React SPA when WASM dir is absent")
+	// Falls back gracefully to StaticDir when Web bundle is absent.
+	resp := request(t, handler, http.MethodGet, "/", nil, nil)
+	if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), "Fallback SPA") {
+		t.Fatalf("GET / with missing web dir = %d %q, want 200 Fallback SPA", resp.Code, resp.Body.String())
 	}
 
-	// Empty directory without index.html also returns graceful 404 with hint.
+	// Explicit empty directory without index.html returns 404 hint rather than silent confusion.
 	emptyDir := t.TempDir()
 	emptyHandler, err := NewHandlerChecked(Options{
 		Config:      cfg,
 		MyGoWasmDir: emptyDir,
 	})
 	if err != nil {
-		t.Fatalf("NewHandlerChecked with empty MyGoWasmDir: %v", err)
+		t.Fatalf("NewHandlerChecked with empty Web bundle dir: %v", err)
 	}
-	emptyResp := request(t, emptyHandler, http.MethodGet, "/mygo/", nil, nil)
-	if emptyResp.Code != http.StatusNotFound || !strings.Contains(emptyResp.Body.String(), "run node scripts/desktop-mygo.mjs build-wasm") {
-		t.Errorf("GET /mygo/ with empty dir = %d %q", emptyResp.Code, emptyResp.Body.String())
-	}
-
-	// Isolated handler with no explicit/env/static/workspace candidates returns graceful 404.
-	isolated := t.TempDir()
-	h := newMyGoWasmHandlerWithContext("", "", "", isolated, isolated)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/mygo/", nil))
-	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "run node scripts/desktop-mygo.mjs build-wasm") {
-		t.Errorf("isolated missing bundle = %d %q", rec.Code, rec.Body.String())
+	emptyResp := request(t, emptyHandler, http.MethodGet, "/", nil, nil)
+	if emptyResp.Code != http.StatusNotFound || !strings.Contains(emptyResp.Body.String(), "Astrorder Web bundle is not available") {
+		t.Errorf("GET / with empty explicit web dir = %d %q", emptyResp.Code, emptyResp.Body.String())
 	}
 }
 
-func TestMyGoWasmResolutionOrder(t *testing.T) {
+func TestRootWebResolutionOrder(t *testing.T) {
 	base := t.TempDir()
 
 	explicitDir := filepath.Join(base, "explicit")
 	envDir := filepath.Join(base, "env")
 	staticParent := filepath.Join(base, "install", "server", "frontend")
 	staticRoot := filepath.Join(staticParent, "dist")
-	siblingMyGoWeb := filepath.Join(staticParent, "mygo-web")
-	nestedMyGo := filepath.Join(staticRoot, "mygo")
+	siblingWeb := filepath.Join(staticParent, "web")
+	siblingLegacyWeb := filepath.Join(staticParent, "mygo-web")
+	nestedWeb := filepath.Join(staticRoot, "web")
 	repoRoot := filepath.Join(base, "repo")
 	workspaceWeb := filepath.Join(repoRoot, "astrorder-mygo", "dist", "web")
 	appServerDir := filepath.Join(repoRoot, "app-server-go")
 
-	for _, dir := range []string{explicitDir, envDir, staticRoot, siblingMyGoWeb, nestedMyGo, workspaceWeb, appServerDir} {
+	for _, dir := range []string{explicitDir, envDir, staticRoot, appServerDir} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
+	}
+	for _, bundleDir := range []string{siblingWeb, siblingLegacyWeb, nestedWeb, workspaceWeb} {
+		createTestMyGoWasmBundle(t, bundleDir)
 	}
 
 	eval := func(p string) string {
@@ -344,7 +378,7 @@ func TestMyGoWasmResolutionOrder(t *testing.T) {
 		return r
 	}
 
-	// 1a. Options.MyGoWasmDir takes highest precedence.
+	// 1a. Explicit Options dir takes highest precedence.
 	h := newMyGoWasmHandlerWithContext(explicitDir, envDir, staticRoot, appServerDir, "")
 	if got := h.resolveRoot(); got != eval(explicitDir) {
 		t.Fatalf("priority 1a got %q, want %q", got, eval(explicitDir))
@@ -356,54 +390,68 @@ func TestMyGoWasmResolutionOrder(t *testing.T) {
 		t.Fatalf("missing explicit dir unexpectedly fell back to %q", got)
 	}
 
-	// 1b. ASTRORDER_MYGO_WASM_DIR wins when Options.MyGoWasmDir is empty.
+	// 1b. Env dir wins when Options dir is empty.
 	h = newMyGoWasmHandlerWithContext("", envDir, staticRoot, appServerDir, "")
 	if got := h.resolveRoot(); got != eval(envDir) {
 		t.Fatalf("priority 1b got %q, want %q", got, eval(envDir))
 	}
 
-	// 2a. <staticRoot>/../mygo-web wins over <staticRoot>/mygo and workspace fallback.
+	// 2a. Brand-free <staticRoot>/../web wins over deprecated mygo-web.
 	h = newMyGoWasmHandlerWithContext("", "", staticRoot, appServerDir, "")
-	if got := h.resolveRoot(); got != eval(siblingMyGoWeb) {
-		t.Fatalf("priority 2a got %q, want %q", got, eval(siblingMyGoWeb))
+	if got := h.resolveRoot(); got != eval(siblingWeb) {
+		t.Fatalf("priority 2a got %q, want %q", got, eval(siblingWeb))
 	}
 
-	// 2b. <staticRoot>/mygo wins when <staticRoot>/../mygo-web does not exist.
-	if err := os.RemoveAll(siblingMyGoWeb); err != nil {
+	// 2b. Deprecated <staticRoot>/../mygo-web still works when ../web is absent.
+	if err := os.RemoveAll(siblingWeb); err != nil {
 		t.Fatal(err)
 	}
-	if got := h.resolveRoot(); got != eval(nestedMyGo) {
-		t.Fatalf("priority 2b got %q, want %q", got, eval(nestedMyGo))
+	if got := h.resolveRoot(); got != eval(siblingLegacyWeb) {
+		t.Fatalf("priority 2b got %q, want %q", got, eval(siblingLegacyWeb))
 	}
 
-	// 3. Sibling workspace fallback astrorder-mygo/dist/web wins when installed dirs are absent.
-	if err := os.RemoveAll(nestedMyGo); err != nil {
+	// 2c. <staticRoot>/web works next.
+	if err := os.RemoveAll(siblingLegacyWeb); err != nil {
 		t.Fatal(err)
 	}
-	if got := h.resolveRoot(); got != eval(workspaceWeb) {
+	if got := h.resolveRoot(); got != eval(nestedWeb) {
+		t.Fatalf("priority 2c got %q, want %q", got, eval(nestedWeb))
+	}
+
+	// 2d. Isolated temp staticRoot with no sibling web dir must NOT hijack unrelated repo workDir.
+	if err := os.RemoveAll(nestedWeb); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.resolveRoot(); got != "" {
+		t.Fatalf("isolated staticRoot unexpectedly hijacked %q", got)
+	}
+
+	// 3. Sibling workspace fallback works when staticRoot is empty.
+	hNoStatic := newMyGoWasmHandlerWithContext("", "", "", appServerDir, "")
+	if got := hNoStatic.resolveRoot(); got != eval(workspaceWeb) {
 		t.Fatalf("priority 3 got %q, want %q", got, eval(workspaceWeb))
 	}
 
-	// End-to-end env var test via NewHandlerChecked.
-	t.Setenv(mygoWasmEnvVar, envDir)
+	// End-to-end ASTRORDER_WEB_DIR env test via NewHandlerChecked.
+	t.Setenv(webBundleEnvVar, envDir)
 	createTestMyGoWasmBundle(t, envDir)
 	envHandler, err := NewHandlerChecked(Options{Config: testConfig()})
 	if err != nil {
 		t.Fatalf("NewHandlerChecked with env: %v", err)
 	}
-	envResp := request(t, envHandler, http.MethodGet, "/mygo/astrorder.wasm", nil, nil)
+	envResp := request(t, envHandler, http.MethodGet, "/astrorder.wasm", nil, nil)
 	if envResp.Code != http.StatusOK || envResp.Header().Get("Content-Type") != "application/wasm" {
-		t.Fatalf("env handler GET /mygo/astrorder.wasm = %d ct=%q", envResp.Code, envResp.Header().Get("Content-Type"))
+		t.Fatalf("env handler GET /astrorder.wasm = %d ct=%q", envResp.Code, envResp.Header().Get("Content-Type"))
 	}
 }
 
-func TestMyGoWasmEndToEndRelativeResolutionAndSymlinkRoot(t *testing.T) {
+func TestRootWebEndToEndLegacyRedirectAndSymlinkRoot(t *testing.T) {
 	realBundle := t.TempDir()
 	_, wasmBody, jsBody := createTestMyGoWasmBundle(t, realBundle)
 
 	bundleRoot := realBundle
 	if runtime.GOOS != "windows" {
-		link := filepath.Join(t.TempDir(), "mygo-web-link")
+		link := filepath.Join(t.TempDir(), "web-link")
 		if err := os.Symlink(realBundle, link); err != nil {
 			t.Fatal(err)
 		}
@@ -420,7 +468,7 @@ func TestMyGoWasmEndToEndRelativeResolutionAndSymlinkRoot(t *testing.T) {
 	srv := httptest.NewServer(handler)
 	defer srv.Close()
 
-	// Follow GET /mygo?perf=1 -> 308 -> /mygo/?perf=1 and verify relative asset URLs resolve cleanly.
+	// Follow legacy GET /mygo?perf=1 -> 308 -> /?perf=1 and verify root asset URLs resolve cleanly.
 	resp, err := http.Get(srv.URL + "/mygo?perf=1")
 	if err != nil {
 		t.Fatalf("GET /mygo?perf=1: %v", err)
@@ -430,23 +478,22 @@ func TestMyGoWasmEndToEndRelativeResolutionAndSymlinkRoot(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("final status = %d, want 200", resp.StatusCode)
 	}
-	if resp.Request.URL.Path != "/mygo/" || resp.Request.URL.RawQuery != "perf=1" {
-		t.Fatalf("final URL = %s, want /mygo/?perf=1", resp.Request.URL.String())
+	if resp.Request.URL.Path != "/" || resp.Request.URL.RawQuery != "perf=1" {
+		t.Fatalf("final URL = %s, want /?perf=1", resp.Request.URL.String())
 	}
 
-	// Relative bundle assets resolve under /mygo/, while root-relative API paths resolve at origin /.
 	baseURL := resp.Request.URL
-	wasmRef, err := baseURL.Parse("./astrorder.wasm")
-	if err != nil || wasmRef.Path != "/mygo/astrorder.wasm" {
-		t.Fatalf("relative wasm URL = %v (err=%v)", wasmRef, err)
+	wasmRef, err := baseURL.Parse("/astrorder.wasm")
+	if err != nil || wasmRef.Path != "/astrorder.wasm" {
+		t.Fatalf("wasm URL = %v (err=%v)", wasmRef, err)
 	}
-	jsRef, err := baseURL.Parse("./wasm_exec.js")
-	if err != nil || jsRef.Path != "/mygo/wasm_exec.js" {
-		t.Fatalf("relative js URL = %v (err=%v)", jsRef, err)
+	jsRef, err := baseURL.Parse("/wasm_exec.js")
+	if err != nil || jsRef.Path != "/wasm_exec.js" {
+		t.Fatalf("js URL = %v (err=%v)", jsRef, err)
 	}
 	apiRef, err := baseURL.Parse("/api/v1/bootstrap")
 	if err != nil || apiRef.Path != "/api/v1/bootstrap" {
-		t.Fatalf("root-relative api URL = %v (err=%v)", apiRef, err)
+		t.Fatalf("api URL = %v (err=%v)", apiRef, err)
 	}
 	wsBase, err := url.Parse(baseURL.Scheme + "://" + baseURL.Host)
 	if err != nil || wsBase.Host != baseURL.Host || wsBase.Path != "" {
@@ -473,7 +520,7 @@ func TestMyGoWasmEndToEndRelativeResolutionAndSymlinkRoot(t *testing.T) {
 		t.Fatalf("fetched wasm_exec.js mismatch: status=%d len=%d", jResp.StatusCode, len(gotJS))
 	}
 
-	// HEAD /mygo/astrorder.wasm returns 200 with headers and empty body.
+	// HEAD /astrorder.wasm returns 200 with headers and empty body.
 	headResp, err := http.Head(wasmRef.String())
 	if err != nil {
 		t.Fatalf("HEAD %s: %v", wasmRef, err)
@@ -482,5 +529,48 @@ func TestMyGoWasmEndToEndRelativeResolutionAndSymlinkRoot(t *testing.T) {
 	headResp.Body.Close()
 	if headResp.StatusCode != http.StatusOK || len(headBody) != 0 || headResp.Header.Get("Content-Type") != "application/wasm" {
 		t.Fatalf("HEAD wasm = %d ct=%q len=%d", headResp.StatusCode, headResp.Header.Get("Content-Type"), len(headBody))
+	}
+}
+
+func TestPrimaryWebServesSelfUnregisteringSWToPreventEmbedRecursion(t *testing.T) {
+	staticDir := t.TempDir()
+	wasmDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(staticDir, "index.html"), []byte("<!doctype html><title>Legacy React</title>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staticDir, "sw.js"), []byte("/* legacy workbox precache */"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staticDir, "registerSW.js"), []byte("navigator.serviceWorker.register('/sw.js')"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	createTestMyGoWasmBundle(t, wasmDir)
+
+	cfg := testConfig()
+	cfg.StaticDir = staticDir
+	handler, err := NewHandlerChecked(Options{Config: cfg, MyGoWasmDir: wasmDir})
+	if err != nil {
+		t.Fatalf("NewHandlerChecked: %v", err)
+	}
+
+	swResp := request(t, handler, http.MethodGet, "/sw.js", nil, nil)
+	if swResp.Code != http.StatusOK {
+		t.Fatalf("GET /sw.js = %d", swResp.Code)
+	}
+	if !strings.Contains(swResp.Body.String(), "self.registration.unregister()") {
+		t.Fatalf("GET /sw.js must serve self-unregistering cleanup worker, got: %q", swResp.Body.String())
+	}
+	if got := swResp.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("GET /sw.js Cache-Control = %q, want no-store", got)
+	}
+
+	regResp := request(t, handler, http.MethodGet, "/registerSW.js", nil, nil)
+	if regResp.Code != http.StatusOK || strings.Contains(regResp.Body.String(), "serviceWorker.register") {
+		t.Fatalf("GET /registerSW.js must be disabled no-op, got status=%d body=%q", regResp.Code, regResp.Body.String())
+	}
+
+	embedResp := request(t, handler, http.MethodGet, "/settings?tab=redaction&embed=1", nil, nil)
+	if embedResp.Code != http.StatusOK || !strings.Contains(embedResp.Body.String(), "Legacy React") {
+		t.Fatalf("GET /settings?tab=redaction&embed=1 must serve legacy React SPA, got status=%d body=%q", embedResp.Code, embedResp.Body.String())
 	}
 }

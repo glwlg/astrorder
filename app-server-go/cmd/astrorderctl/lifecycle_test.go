@@ -124,3 +124,43 @@ func TestAppStatusCLIRejectsMissingExplicitPaths(t *testing.T) {
 		t.Fatalf("implicit App query accepted: %s", output.String())
 	}
 }
+
+func TestRunAppRejectsExecutableOutsideRootWithPathContext(t *testing.T) {
+	base := t.TempDir()
+	oldRoot := filepath.Join(base, "old-install", "server")
+	newRoot := filepath.Join(base, "new-install", "server")
+	stateDir := filepath.Join(base, "state")
+	for _, dir := range []string{filepath.Join(oldRoot, "bin"), filepath.Join(newRoot, "bin"), stateDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldApp := filepath.Join(oldRoot, "bin", "astrorder-app.exe")
+	if err := os.WriteFile(oldApp, []byte("old app"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := map[string]any{
+		"environment": map[string]any{
+			"ASTRORDER_HOST":           "127.0.0.1",
+			"ASTRORDER_PORT":           "30001",
+			"ASTRORDER_APP_EXECUTABLE": oldApp,
+		},
+	}
+	body, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "production.json"), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var output bytes.Buffer
+	code := run([]string{"app", "status", "--root", newRoot, "--state-dir", stateDir}, &output)
+	if code == 0 {
+		t.Fatalf("expected non-zero exit when executable is outside --root, got: %s", output.String())
+	}
+	msg := output.String()
+	if !strings.Contains(msg, "configured App executable must be inside --root") || !strings.Contains(msg, oldApp) || !strings.Contains(msg, newRoot) {
+		t.Fatalf("error output missing expected diagnostics: %s", msg)
+	}
+}

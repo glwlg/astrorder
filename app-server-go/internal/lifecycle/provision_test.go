@@ -442,6 +442,152 @@ func TestProvisionDesktopOriginIsOptInAndIdempotent(t *testing.T) {
 	}
 }
 
+func TestMergeProvisionEnvironmentRelocatesInstallPathsAcrossPlatforms(t *testing.T) {
+	base := t.TempDir()
+	oldRoot := filepath.Join(base, "old-install", "server")
+	newRoot := filepath.Join(base, "new-install", "server")
+	for _, root := range []string{oldRoot, newRoot} {
+		mustMkdir(t, filepath.Join(root, "bin"))
+		mustMkdir(t, filepath.Join(root, "frontend", "dist"))
+		mustWrite(t, filepath.Join(root, "frontend", "dist", "index.html"), []byte("fixture"))
+		mustWrite(t, filepath.Join(root, "bin", "astrorder-app.exe"), []byte("app"))
+		mustWrite(t, filepath.Join(root, "bin", DaemonBinaryName()), []byte("daemon"))
+	}
+
+	oldApp := filepath.Join(oldRoot, "bin", "astrorder-app.exe")
+	oldStatic := filepath.Join(oldRoot, "frontend", "dist")
+	oldDaemon := filepath.Join(oldRoot, "bin", DaemonBinaryName())
+	newApp := filepath.Join(newRoot, "bin", "astrorder-app.exe")
+	newStatic := filepath.Join(newRoot, "frontend", "dist")
+	newDaemon := filepath.Join(newRoot, "bin", DaemonBinaryName())
+
+	environment := map[string]string{
+		"ASTRORDER_HOST":                      "0.0.0.0",
+		"ASTRORDER_PORT":                      "30001",
+		"ASTRORDER_APP_EXECUTABLE":            oldApp,
+		"ASTRORDER_STATIC_DIR":                oldStatic,
+		"ASTRORDER_SESSION_DAEMON_EXECUTABLE": oldDaemon,
+	}
+	rawEnvironment := map[string]any{
+		"ASTRORDER_HOST":                      "0.0.0.0",
+		"ASTRORDER_PORT":                      "30001",
+		"ASTRORDER_APP_EXECUTABLE":            oldApp,
+		"ASTRORDER_STATIC_DIR":                oldStatic,
+		"ASTRORDER_SESSION_DAEMON_EXECUTABLE": oldDaemon,
+	}
+	defaults := map[string]string{
+		"ASTRORDER_HOST":           "127.0.0.1",
+		"ASTRORDER_PORT":           "30001",
+		"ASTRORDER_APP_EXECUTABLE": newApp,
+		"ASTRORDER_STATIC_DIR":     newStatic,
+	}
+	paths := provisionPaths{
+		rootDir:       newRoot,
+		staticDir:     newStatic,
+		appExecutable: newApp,
+	}
+
+	// 1. Even while oldRoot still exists on disk, App executable & static dir relocate to newRoot.
+	//    An existing daemon executable is preserved so a live running small kernel is never disrupted.
+	if changed := mergeProvisionEnvironment(environment, rawEnvironment, defaults, nil, paths); !changed {
+		t.Fatal("expected relocated install paths to mark configuration changed")
+	}
+	if environment["ASTRORDER_APP_EXECUTABLE"] != newApp || rawEnvironment["ASTRORDER_APP_EXECUTABLE"] != newApp {
+		t.Fatalf("ASTRORDER_APP_EXECUTABLE = %q, want %q", environment["ASTRORDER_APP_EXECUTABLE"], newApp)
+	}
+	if environment["ASTRORDER_STATIC_DIR"] != newStatic || rawEnvironment["ASTRORDER_STATIC_DIR"] != newStatic {
+		t.Fatalf("ASTRORDER_STATIC_DIR = %q, want %q", environment["ASTRORDER_STATIC_DIR"], newStatic)
+	}
+	if environment["ASTRORDER_HOST"] != "0.0.0.0" {
+		t.Fatalf("user-configured ASTRORDER_HOST was overwritten: %q", environment["ASTRORDER_HOST"])
+	}
+	if environment["ASTRORDER_SESSION_DAEMON_EXECUTABLE"] != oldDaemon {
+		t.Fatalf("existing daemon executable should remain undisturbed: got %q, want %q", environment["ASTRORDER_SESSION_DAEMON_EXECUTABLE"], oldDaemon)
+	}
+
+	// 2. Repeating with identical paths must be strictly idempotent (no rewrite).
+	if changed := mergeProvisionEnvironment(environment, rawEnvironment, defaults, nil, paths); changed {
+		t.Fatal("idempotent merge unexpectedly reported changes")
+	}
+
+	// 3. Once the old installation directory is deleted, a dead daemon executable path heals to newRoot.
+	if runtime.GOOS != "darwin" {
+		if err := os.Remove(oldDaemon); err != nil {
+			t.Fatal(err)
+		}
+		if changed := mergeProvisionEnvironment(environment, rawEnvironment, defaults, nil, paths); !changed {
+			t.Fatal("expected dead daemon executable path to heal to newRoot")
+		}
+		if environment["ASTRORDER_SESSION_DAEMON_EXECUTABLE"] != newDaemon || rawEnvironment["ASTRORDER_SESSION_DAEMON_EXECUTABLE"] != newDaemon {
+			t.Fatalf("healed daemon executable = %q, want %q", environment["ASTRORDER_SESSION_DAEMON_EXECUTABLE"], newDaemon)
+		}
+	}
+}
+
+func TestProvisionRelocatesStaleInstallPathsOnWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("provision requires current-user Windows DPAPI")
+	}
+	base := t.TempDir()
+	rootA := filepath.Join(base, "install-a", "server")
+	rootB := filepath.Join(base, "install-b", "server")
+	for _, root := range []string{rootA, rootB} {
+		mustMkdir(t, filepath.Join(root, "bin"))
+		mustMkdir(t, filepath.Join(root, "frontend", "dist"))
+		mustWrite(t, filepath.Join(root, "frontend", "dist", "index.html"), []byte("fixture"))
+		mustWrite(t, filepath.Join(root, "bin", "astrorder-app.exe"), []byte("fixture app"))
+	}
+	stateDir := filepath.Join(base, "state")
+	dataDir := filepath.Join(stateDir, "data")
+
+	first, err := Provision(Options{
+		RootDir:       rootA,
+		StateDir:      stateDir,
+		DataDir:       dataDir,
+		AppExecutable: filepath.Join(rootA, "bin", "astrorder-app.exe"),
+		GRPCTarget:    "127.0.0.1:45781",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstCreds, err := os.ReadFile(first.CredentialsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	appB := filepath.Join(rootB, "bin", "astrorder-app.exe")
+	staticB := filepath.Join(rootB, "frontend", "dist")
+	second, err := Provision(Options{
+		RootDir:       rootB,
+		StateDir:      stateDir,
+		DataDir:       dataDir,
+		AppExecutable: appB,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, env, _, err := readPublicEnvelope(second.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env["ASTRORDER_APP_EXECUTABLE"] != appB {
+		t.Fatalf("relocated ASTRORDER_APP_EXECUTABLE = %q, want %q", env["ASTRORDER_APP_EXECUTABLE"], appB)
+	}
+	if env["ASTRORDER_STATIC_DIR"] != staticB {
+		t.Fatalf("relocated ASTRORDER_STATIC_DIR = %q, want %q", env["ASTRORDER_STATIC_DIR"], staticB)
+	}
+	if env["ASTRORDER_SESSION_DAEMON_GRPC_TARGET"] != "127.0.0.1:45781" {
+		t.Fatalf("relocation changed GRPC target: %q", env["ASTRORDER_SESSION_DAEMON_GRPC_TARGET"])
+	}
+	secondCreds, err := os.ReadFile(second.CredentialsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(firstCreds, secondCreds) {
+		t.Fatal("relocation regenerated credentials")
+	}
+}
+
 func mustMkdir(t *testing.T, path string) {
 	t.Helper()
 	if err := os.MkdirAll(path, 0o700); err != nil {
