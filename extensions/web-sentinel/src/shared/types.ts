@@ -366,10 +366,44 @@ export interface ExtensionSettings {
 
 export type SyncedExtensionSettings = Omit<ExtensionSettings, 'serverUrl' | 'pairingToken'>
 
+export interface AutoClickRule {
+  id: string
+  name: string
+  enabled: boolean
+  /** Wildcard URL pattern matching the target page (empty = all http/https pages) */
+  urlPattern: string
+  /** Optional CSS selector of the popup/trigger element whose visibility gates clicking */
+  triggerSelector: string
+  /** Optional text keyword or /regex/ that must appear inside the visible popup/trigger */
+  triggerText: string
+  /** CSS selector of the target button/element to click (optional when clickText is set) */
+  clickSelector: string
+  /** Optional button text to match & click inside the popup (e.g. "我知道了" / "确定" / "关闭") */
+  clickText: string
+  /** Restrict matching to visible popup/dialog/overlay containers to avoid clicking page buttons */
+  onlyInOverlay: boolean
+  /** Delay in ms after the popup appears before clicking (default 300ms) */
+  delayMs: number
+  /** Cooldown in seconds between repeated auto-clicks of the same rule (default 3s) */
+  cooldownSec: number
+  /** Show a subtle in-page toast notification when auto-clicked (default true) */
+  showToast: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface AutoClickRuleState {
+  lastClickedAt?: number
+  lastPageUrl?: string
+  lastMatchedText?: string
+  clickCount: number
+}
+
 export interface SyncedConfigSnapshot {
   settings: SyncedExtensionSettings
   rules: WatchRule[]
   scrape_tasks: ScrapeTask[]
+  auto_click_rules?: AutoClickRule[]
 }
 
 export interface RemoteSyncedConfig extends SyncedConfigSnapshot {
@@ -400,7 +434,7 @@ export interface EventLogEntry {
   id: string
   ruleId: string
   ruleName: string
-  source: 'dom' | 'xhr' | 'scheduled' | 'clip' | 'auth_expired'
+  source: 'dom' | 'xhr' | 'scheduled' | 'clip' | 'auth_expired' | 'auto_click'
   pageUrl: string
   pageTitle: string
   summary: string
@@ -462,6 +496,8 @@ export type PickPurpose =
   | 'watch_action_button'
   | 'watch_action_input'
   | 'watch_action_confirm'
+  | 'auto_click_trigger'
+  | 'auto_click_target'
 
 export interface PickedElementResult {
   purpose?: PickPurpose

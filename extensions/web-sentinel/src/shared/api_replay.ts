@@ -296,8 +296,8 @@ function isJsonLiteralValue(raw: string): boolean {
 
 /**
  * Context-aware JSON template interpolation:
- * - Inside a JSON string ("{{spu_id}}"): JSON-escapes the value without outer quotes.
- * - Outside a JSON string ("spuId": {{spu_id}}): keeps numeric/boolean/JSON literals unquoted,
+ * - Inside a JSON string ("{{item_id}}"): JSON-escapes the value without outer quotes.
+ * - Outside a JSON string ("itemId": {{item_id}}): keeps numeric/boolean/JSON literals unquoted,
  *   and safely JSON-stringifies arbitrary string values so JSON.parse always succeeds.
  */
 function interpolateJsonBodyTemplate(

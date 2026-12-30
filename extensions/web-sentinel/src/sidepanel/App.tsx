@@ -5,7 +5,10 @@ import { createEmptyRule, RULE_PRESETS } from '../shared/presets'
 import {
   clearLogs,
   DEFAULT_SETTINGS,
+  deleteAutoClickRule,
   deleteRule,
+  getAutoClickRules,
+  getAutoClickStates,
   getCachedTargets,
   getConfigSyncMeta,
   getLogs,
@@ -16,11 +19,14 @@ import {
   saveCachedTargets,
   saveRules,
   saveSettings,
+  upsertAutoClickRule,
   upsertRule,
 } from '../shared/storage'
 import type { ConfigSyncOutcome } from '../shared/config_sync'
 import type {
   AstrorderTargets,
+  AutoClickRule,
+  AutoClickRuleState,
   ConfigSyncMeta,
   EventLogEntry,
   ExtensionSettings,
@@ -42,6 +48,7 @@ import {
   SendIcon,
   SparklesIcon,
 } from './icons'
+import { AutoClickPanel } from './AutoClickPanel'
 import { RuleEditor } from './RuleEditor'
 import { ScrapePanel } from './ScrapePanel'
 
@@ -97,6 +104,8 @@ export function App() {
   const [settings, setSettings] = useState<ExtensionSettings>(DEFAULT_SETTINGS)
   const [rules, setRules] = useState<WatchRule[]>([])
   const [states, setStates] = useState<Record<string, RuleState>>({})
+  const [autoClickRules, setAutoClickRules] = useState<AutoClickRule[]>([])
+  const [autoClickStates, setAutoClickStates] = useState<Record<string, AutoClickRuleState>>({})
   const [patrolHealth, setPatrolHealth] = useState<PatrolHealth>({})
   const [patrolRunningNow, setPatrolRunningNow] = useState(false)
   const [nowTick, setNowTick] = useState(() => Date.now())
@@ -138,10 +147,12 @@ export function App() {
   }, [])
 
   const hydrateAll = useCallback(async () => {
-    const [s, r, st, ph, l, cachedT, sm] = await Promise.all([
+    const [s, r, st, acr, acs, ph, l, cachedT, sm] = await Promise.all([
       getSettings(),
       getRules(),
       getRuleStates(),
+      getAutoClickRules(),
+      getAutoClickStates(),
       getPatrolHealth(),
       getLogs(),
       getCachedTargets(),
@@ -155,6 +166,8 @@ export function App() {
     setClipIMChannel((prev) => prev || s.defaultClipIMChannel || '')
     setRules(r)
     setStates(st)
+    setAutoClickRules(acr)
+    setAutoClickStates(acs)
     setPatrolHealth(ph)
     setLogs(l)
     if (cachedT) setTargets(cachedT)
@@ -211,6 +224,12 @@ export function App() {
       }
       if (changes.ws_rules_v1) setRules((changes.ws_rules_v1.newValue as WatchRule[]) || [])
       if (changes.ws_rule_states_v1) setStates((changes.ws_rule_states_v1.newValue as Record<string, RuleState>) || {})
+      if (changes.ws_auto_click_rules_v1) {
+        setAutoClickRules((changes.ws_auto_click_rules_v1.newValue as AutoClickRule[]) || [])
+      }
+      if (changes.ws_auto_click_states_v1) {
+        setAutoClickStates((changes.ws_auto_click_states_v1.newValue as Record<string, AutoClickRuleState>) || {})
+      }
       if (changes.ws_patrol_health_v1) setPatrolHealth((changes.ws_patrol_health_v1.newValue as PatrolHealth) || {})
       if (changes.ws_event_logs_v1) setLogs((changes.ws_event_logs_v1.newValue as EventLogEntry[]) || [])
       if (changes.ws_last_pick_v1?.newValue) {
@@ -272,6 +291,18 @@ export function App() {
                     : '已选取输入区域（非原生 input/textarea，请核对选择器）'
                   : `已选取二次确认按钮「${picked.suggestedName || '确认'}」`
           flash('ok', msg)
+        } else if (
+          picked.purpose === 'auto_click_trigger' ||
+          picked.purpose === 'auto_click_target'
+        ) {
+          setTab('rules')
+          setEditingRule(null)
+          flash(
+            'ok',
+            picked.purpose === 'auto_click_trigger'
+              ? `已锁定弹框触发元素「${(picked.sampleText || picked.suggestedName || '元素').slice(0, 14)}」`
+              : `已锁定弹框点击按钮「${(picked.sampleText || picked.suggestedName || '按钮').slice(0, 14)}」，请确认后保存`,
+          )
         } else {
           setTab('rules')
           setAutoOpenXhrOnEdit(false)
@@ -380,9 +411,9 @@ export function App() {
                 : opts.purpose === 'scrape_detail_table'
                   ? '请在已打开的抽屉/详情页中单击目标表格任意单元格，系统会自动吸附整张表格'
                   : opts.purpose === 'scrape_detail_step'
-                    ? '请在已打开的抽屉内单击要先切换的标签或按钮（如 SKU数据 / 按周）'
+                    ? '请在已打开的抽屉内单击要先切换的标签或按钮（如 明细 tab / 按周）'
                     : opts.purpose === 'scrape_pre_target'
-                      ? '请在左侧网页单击要自动操作的筛选控件（店铺下拉、站点按钮、输入框或查询按钮）'
+                      ? '请在左侧网页单击要自动操作的筛选控件（下拉菜单、切换按钮、输入框或查询按钮）'
                       : opts.purpose === 'scrape_row'
                 ? '请在左侧网页单击锁定任意一行，可点贴边绿条扩缩层级（双击直接确认）'
                 : opts.purpose === 'watch_detail_field'
@@ -397,13 +428,17 @@ export function App() {
                       ? '请在已打开的详情页单击锁定意见输入框或文本域（双击直接确认）'
                       : opts.purpose === 'watch_action_confirm'
                         ? '请在弹窗中单击锁定二次确认按钮（将作为可选确认步骤追加）'
-                        : '在左侧网页单击锁定目标元素（移动鼠标不再跑偏），双击直接确认；键盘 ↑/↓/L/空格 已直通生效'
+                        : opts.purpose === 'auto_click_trigger'
+                          ? '请在已弹出的弹框上单击锁定特征元素或弹框外框（双击直接确认）'
+                          : opts.purpose === 'auto_click_target'
+                            ? '请在已弹出的弹框中单击锁定要自动点击的按钮（双击直接确认）'
+                            : '在左侧网页单击锁定目标元素（移动鼠标不再跑偏），双击直接确认；键盘 ↑/↓/L/空格 已直通生效'
     try {
       try {
         const ping = (await chrome.tabs.sendMessage(activeTab.id, { type: 'SENTINEL_PING' }, { frameId: 0 })) as
           | { ok?: boolean; version?: number }
           | undefined
-        if (!ping?.ok || (ping.version || 0) < 15) {
+        if (!ping?.ok || (ping.version || 0) < 16) {
           await chrome.scripting.executeScript({
             target: { tabId: activeTab.id, allFrames: true },
             files: ['content/content.js'],
@@ -474,6 +509,23 @@ export function App() {
     const next = await deleteRule(ruleId)
     setRules(next)
     flash('info', '已删除监控规则')
+  }
+
+  const handleSaveAutoClickRule = async (rule: AutoClickRule) => {
+    const next = await upsertAutoClickRule(rule)
+    setAutoClickRules(next)
+    flash('ok', `已保存弹框自动点击规则「${rule.name}」`)
+  }
+
+  const handleToggleAutoClickRule = async (rule: AutoClickRule) => {
+    const next = await upsertAutoClickRule({ ...rule, enabled: !rule.enabled })
+    setAutoClickRules(next)
+  }
+
+  const handleDeleteAutoClickRule = async (ruleId: string) => {
+    const next = await deleteAutoClickRule(ruleId)
+    setAutoClickRules(next)
+    flash('info', '已删除弹框自动点击规则')
   }
 
   const handleRunRuleNow = async (ruleId: string) => {
@@ -1252,6 +1304,19 @@ export function App() {
                   )
                 })
               )}
+
+              {/* Popup Auto-Click Rules Section */}
+              <AutoClickPanel
+                rules={autoClickRules}
+                states={autoClickStates}
+                pickedElement={pickedElement}
+                onClearPicked={() => setPickedElement(null)}
+                onStartPicker={(opts) => void handleStartPicker(opts)}
+                onSaveRule={handleSaveAutoClickRule}
+                onToggleRule={handleToggleAutoClickRule}
+                onDeleteRule={handleDeleteAutoClickRule}
+                onFlash={flash}
+              />
 
               {/* Compact Quick Preset Templates */}
               <details className="sp-preset-disclosure" open={rules.length === 0}>

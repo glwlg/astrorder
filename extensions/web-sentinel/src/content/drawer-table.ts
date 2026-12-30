@@ -100,7 +100,7 @@ function parseZIndex(el: Element): number {
 
 /**
  * Finds all currently visible modals, slide-over drawers, and custom React portals
- * (including obfuscated CSS-in-JS drawers such as Temu Seller Center's `商品数据分析` drawer).
+ * (including obfuscated CSS-in-JS slide-over panels).
  */
 export function findVisibleOverlayContainers(
   extraDoc?: Document | null,
@@ -141,7 +141,7 @@ export function findVisibleOverlayContainers(
     }
   }
 
-  // Pass 2: Generic React Portal & fixed slide-over drawers (handles obfuscated Temu/Beast UI drawers)
+  // Pass 2: Generic React Portal & fixed slide-over drawers (handles obfuscated CSS-in-JS drawers)
   for (const doc of docs) {
     const body = doc.body
     if (!body) continue
@@ -378,7 +378,7 @@ export async function waitUntilOverlayClosed(dialog: Element | null, maxWaitMs =
 }
 
 // ============================================================================
-// Structured Sub-Table Extraction (Standard, Split-Header AntD/Temu, ARIA Grid)
+// Structured Sub-Table Extraction (Standard, Split-Header AntD/Element, ARIA Grid)
 // ============================================================================
 
 const NOISE_HEADER_RE = /^(?:↑|↓|▲|▼|▴|▾|↕|⇅|\?|\s)+$/
@@ -636,7 +636,7 @@ function extractFromAriaGrid(gridEl: Element, maxRows: number): ExtractedSubTabl
 
 /**
  * Automatically locates and extracts the primary structured data table inside a drawer or detail page.
- * Handles standard HTML `<table>`, split-header AntD/ElementUI/Temu Beast UI tables, and ARIA `[role="grid"]`.
+ * Handles standard HTML `<table>`, split-header AntD/ElementUI/custom tables, and ARIA `[role="grid"]`.
  */
 export function extractStructuredTableFromScope(
   scopeEl?: Element | null,

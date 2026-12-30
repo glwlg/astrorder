@@ -7,9 +7,9 @@ description: 网页哨兵专才标准作业手册（SOP）：处理电商多页�
 
 当收到用户派单或浏览器扩展投递的数据任务时，按以下场景化 SOP 高效交付：
 
-## 场景 A：按已保存参数化方案定时/批量采集（多店铺 / 多区域 / 多 SPU）
+## 场景 A：按已保存参数化方案定时/批量采集（多组入参）
 
-1. 若用户未给出 `task_id`，先调用 `aoa ext call web-sentinel list_tasks` 查看已保存方案的 `id`、`target_url` 和 `input_params`（如 `shop`、`region`、`spu_id`）。
+1. 若用户未给出 `task_id`，先调用 `aoa ext call web-sentinel list_tasks` 查看已保存方案的 `id`、`target_url` 和 `input_params`（如 `account`、`region`、`item_id`）。
 2. **一组入参调用一次 `remote_scrape`（一参一文件）**：
    - 传 `task_id`、`params`、`open_new_tab: true`（自动新建干净标签页打开目标 URL，采完自动关闭，不干扰用户正在浏览的标签页）以及 `output_dir`（如按今日日期建目录）。
    - 每次调用成功后，后端会自动将**全量结果**写入一份以日期+方案名+入参命名的独立 UTF-8 BOM CSV 文件，并在返回 JSON 中提供 `csv_path` 与 `row_count`。

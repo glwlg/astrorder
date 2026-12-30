@@ -23,7 +23,7 @@ export function createEmptyScrapeField(partial?: Partial<ScrapeField>): ScrapeFi
 export function createEmptyInputParam(partial?: Partial<ScrapeInputParam>): ScrapeInputParam {
   return {
     id: `prm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
-    key: 'spu_id',
+    key: 'item_id',
     label: '查询入参',
     defaultValue: '',
     placeholder: '输入查询条件…',
@@ -474,7 +474,7 @@ export const SCRAPE_PRESETS: ScrapePreset[] = [
     id: 'drawer-table',
     badge: '抽屉 / 入参',
     title: '条件入参 + 抽屉明细表格采集',
-    description: '适用于 URL 无入参的商家后台（如 Temu/电商/ERP）：采集前自动选店铺/填筛选条件并查询，逐行点击「查看详情」抽屉并按明细行 1:N 展开表格导出 CSV',
+    description: '适用于 URL 无入参的业务后台（如 ERP / OA / 报表系统）：采集前自动选择筛选条件并查询，逐行点击「查看详情」抽屉并按明细行 1:N 展开表格导出 CSV',
     build: (activeUrl, activeTitle, defaultSessionKey) =>
       createEmptyScrapeTask({
         name: activeTitle ? `${activeTitle.slice(0, 14)} 抽屉明细采集` : '抽屉明细表格采集',
@@ -491,7 +491,7 @@ export const SCRAPE_PRESETS: ScrapePreset[] = [
         deliverFormat: 'csv',
         attachParamsToRows: true,
         inputParams: [
-          createEmptyInputParam({ key: 'spu_id', label: '商品 ID / 筛选词', defaultValue: '', placeholder: '每次采集前可直接填写新入参' }),
+          createEmptyInputParam({ key: 'item_id', label: '筛选编号 / 关键词', defaultValue: '', placeholder: '每次采集前可直接填写新入参' }),
         ],
         preSteps: [],
         detailEnrich: {
@@ -516,7 +516,7 @@ export const SCRAPE_PRESETS: ScrapePreset[] = [
         },
         sessionKey: defaultSessionKey || '',
         promptTemplate:
-          '【商家后台 · 商品流量与抽屉明细采集】\n任务：{{task.name}}\n来源：{{page.title}}\n链接：{{page.url}}\n共采集 {{scrape.pages}} 页，展开合并后合计 {{scrape.count}} 条明细记录：\n\n{{scrape.data}}\n\n请按商品/站点维度汇总流量趋势、曝光点击转化率变化与核心异常点。',
+          '【业务后台 · 抽屉明细数据采集】\n任务：{{task.name}}\n来源：{{page.title}}\n链接：{{page.url}}\n共采集 {{scrape.pages}} 页，展开合并后合计 {{scrape.count}} 条明细记录：\n\n{{scrape.data}}\n\n请按维度汇总指标趋势、关键变化与核心异常点。',
       }),
   },
 ]

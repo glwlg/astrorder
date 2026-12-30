@@ -474,6 +474,10 @@ func (s *Service) SaveSyncedConfig(ctx context.Context, req SaveSyncedConfigRequ
 	if err != nil {
 		return nil, fmt.Errorf("%w: scrape_tasks must be a JSON array", ErrInvalid)
 	}
+	autoClickRules, err := normalizeJSONArray(req.AutoClickRules)
+	if err != nil {
+		return nil, fmt.Errorf("%w: auto_click_rules must be a JSON array", ErrInvalid)
+	}
 	settings := sanitizeSyncedSettings(req.Settings)
 
 	// ponytail: s.mu spans SQLite SetKV so base_revision CAS is atomic across concurrent sync requests;
@@ -490,11 +494,12 @@ func (s *Service) SaveSyncedConfig(ctx context.Context, req SaveSyncedConfigRequ
 	}
 
 	next := &SyncedConfig{
-		Revision:    currentRev + 1,
-		UpdatedAt:   time.Now().UTC().Format(time.RFC3339),
-		Settings:    settings,
-		Rules:       rules,
-		ScrapeTasks: scrapeTasks,
+		Revision:       currentRev + 1,
+		UpdatedAt:      time.Now().UTC().Format(time.RFC3339),
+		Settings:       settings,
+		Rules:          rules,
+		ScrapeTasks:    scrapeTasks,
+		AutoClickRules: autoClickRules,
 	}
 	if s.storage != nil {
 		if _, err := s.storage.SetKV(ctx, PluginID, map[string]any{kvSyncConfigKey: next}, false); err != nil {
@@ -554,9 +559,14 @@ func decodePersistedSyncConfig(raw any) (*SyncedConfig, bool) {
 	if err != nil {
 		tasks = json.RawMessage("[]")
 	}
+	autoClicks, err := normalizeJSONArray(cfg.AutoClickRules)
+	if err != nil {
+		autoClicks = json.RawMessage("[]")
+	}
 	cfg.Settings = sanitizeSyncedSettings(cfg.Settings)
 	cfg.Rules = rules
 	cfg.ScrapeTasks = tasks
+	cfg.AutoClickRules = autoClicks
 	cfg.UpdatedAt = strings.TrimSpace(cfg.UpdatedAt)
 	return &cfg, true
 }
@@ -566,11 +576,12 @@ func cloneSyncedConfig(cfg *SyncedConfig) *SyncedConfig {
 		return nil
 	}
 	return &SyncedConfig{
-		Revision:    cfg.Revision,
-		UpdatedAt:   cfg.UpdatedAt,
-		Settings:    sanitizeSyncedSettings(cfg.Settings),
-		Rules:       append(json.RawMessage(nil), cfg.Rules...),
-		ScrapeTasks: append(json.RawMessage(nil), cfg.ScrapeTasks...),
+		Revision:       cfg.Revision,
+		UpdatedAt:      cfg.UpdatedAt,
+		Settings:       sanitizeSyncedSettings(cfg.Settings),
+		Rules:          append(json.RawMessage(nil), cfg.Rules...),
+		ScrapeTasks:    append(json.RawMessage(nil), cfg.ScrapeTasks...),
+		AutoClickRules: append(json.RawMessage(nil), cfg.AutoClickRules...),
 	}
 }
 

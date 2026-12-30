@@ -35,8 +35,8 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		A: null,
 		T: null,
 		S: null
-	}, ne = Object.prototype.hasOwnProperty;
-	function w(e, n, r) {
+	}, w = Object.prototype.hasOwnProperty;
+	function T(e, n, r) {
 		var i = r.ref;
 		return {
 			$$typeof: t,
@@ -46,13 +46,13 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			props: r
 		};
 	}
-	function re(e, t) {
-		return w(e.type, t, e.props);
+	function ne(e, t) {
+		return T(e.type, t, e.props);
 	}
-	function ie(e) {
+	function re(e) {
 		return typeof e == "object" && !!e && e.$$typeof === t;
 	}
-	function T(e) {
+	function E(e) {
 		var t = {
 			"=": "=0",
 			":": "=2"
@@ -61,11 +61,11 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			return t[e];
 		});
 	}
-	var E = /\/+/g;
-	function ae(e, t) {
-		return typeof e == "object" && e && e.key != null ? T("" + e.key) : t.toString(36);
+	var D = /\/+/g;
+	function ie(e, t) {
+		return typeof e == "object" && e && e.key != null ? E("" + e.key) : t.toString(36);
 	}
-	function D(e) {
+	function O(e) {
 		switch (e.status) {
 			case "fulfilled": return e.value;
 			case "rejected": throw e.reason;
@@ -80,7 +80,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		}
 		throw e;
 	}
-	function O(e, r, i, a, o) {
+	function k(e, r, i, a, o) {
 		var s = typeof e;
 		(s === "undefined" || s === "boolean") && (e = null);
 		var c = !1;
@@ -96,30 +96,30 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 				case n:
 					c = !0;
 					break;
-				case d: return c = e._init, O(c(e._payload), r, i, a, o);
+				case d: return c = e._init, k(c(e._payload), r, i, a, o);
 			}
 		}
-		if (c) return o = o(e), c = a === "" ? "." + ae(e, 0) : a, ee(o) ? (i = "", c != null && (i = c.replace(E, "$&/") + "/"), O(o, r, i, "", function(e) {
+		if (c) return o = o(e), c = a === "" ? "." + ie(e, 0) : a, ee(o) ? (i = "", c != null && (i = c.replace(D, "$&/") + "/"), k(o, r, i, "", function(e) {
 			return e;
-		})) : o != null && (ie(o) && (o = re(o, i + (o.key == null || e && e.key === o.key ? "" : ("" + o.key).replace(E, "$&/") + "/") + c)), r.push(o)), 1;
+		})) : o != null && (re(o) && (o = ne(o, i + (o.key == null || e && e.key === o.key ? "" : ("" + o.key).replace(D, "$&/") + "/") + c)), r.push(o)), 1;
 		c = 0;
 		var l = a === "" ? "." : a + ":";
-		if (ee(e)) for (var u = 0; u < e.length; u++) a = e[u], s = l + ae(a, u), c += O(a, r, i, s, o);
-		else if (u = h(e), typeof u == "function") for (e = u.call(e), u = 0; !(a = e.next()).done;) a = a.value, s = l + ae(a, u++), c += O(a, r, i, s, o);
+		if (ee(e)) for (var u = 0; u < e.length; u++) a = e[u], s = l + ie(a, u), c += k(a, r, i, s, o);
+		else if (u = h(e), typeof u == "function") for (e = u.call(e), u = 0; !(a = e.next()).done;) a = a.value, s = l + ie(a, u++), c += k(a, r, i, s, o);
 		else if (s === "object") {
-			if (typeof e.then == "function") return O(D(e), r, i, a, o);
+			if (typeof e.then == "function") return k(O(e), r, i, a, o);
 			throw r = String(e), Error("Objects are not valid as a React child (found: " + (r === "[object Object]" ? "object with keys {" + Object.keys(e).join(", ") + "}" : r) + "). If you meant to render a collection of children, use an array instead.");
 		}
 		return c;
 	}
-	function k(e, t, n) {
+	function A(e, t, n) {
 		if (e == null) return e;
 		var r = [], i = 0;
-		return O(e, r, "", "", function(e) {
+		return k(e, r, "", "", function(e) {
 			return t.call(n, e, i++);
 		}), r;
 	}
-	function oe(e) {
+	function j(e) {
 		if (e._status === -1) {
 			var t = (0, e._result)();
 			t.then(function(n) {
@@ -131,7 +131,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		if (e._status === 1) return e._result.default;
 		throw e._result;
 	}
-	var se = typeof reportError == "function" ? reportError : function(e) {
+	var ae = typeof reportError == "function" ? reportError : function(e) {
 		if (typeof window == "object" && typeof window.ErrorEvent == "function") {
 			var t = new window.ErrorEvent("error", {
 				bubbles: !0,
@@ -146,54 +146,54 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		}
 		console.error(e);
 	};
-	function A(e) {
+	function M(e) {
 		var t = C.T, n = {};
 		n.types = t === null ? null : t.types, C.T = n;
 		try {
 			var r = e(), i = C.S;
-			i !== null && i(n, r), typeof r == "object" && r && typeof r.then == "function" && r.then(te, se);
+			i !== null && i(n, r), typeof r == "object" && r && typeof r.then == "function" && r.then(te, ae);
 		} catch (e) {
-			se(e);
+			ae(e);
 		} finally {
 			t !== null && n.types !== null && (t.types = n.types), C.T = t;
 		}
 	}
-	function j(e) {
+	function N(e) {
 		var t = C.T;
 		if (t !== null) {
 			var n = t.types;
 			n === null ? t.types = [e] : n.indexOf(e) === -1 && n.push(e);
-		} else A(j.bind(null, e));
+		} else M(N.bind(null, e));
 	}
-	var ce = {
-		map: k,
+	var oe = {
+		map: A,
 		forEach: function(e, t, n) {
-			k(e, function() {
+			A(e, function() {
 				t.apply(this, arguments);
 			}, n);
 		},
 		count: function(e) {
 			var t = 0;
-			return k(e, function() {
+			return A(e, function() {
 				t++;
 			}), t;
 		},
 		toArray: function(e) {
-			return k(e, function(e) {
+			return A(e, function(e) {
 				return e;
 			}) || [];
 		},
 		only: function(e) {
-			if (!ie(e)) throw Error("React.Children.only expected to receive a single React element child.");
+			if (!re(e)) throw Error("React.Children.only expected to receive a single React element child.");
 			return e;
 		}
 	};
-	e.Activity = f, e.Children = ce, e.Component = y, e.Fragment = r, e.Profiler = a, e.PureComponent = x, e.StrictMode = i, e.Suspense = l, e.ViewTransition = p, e.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE = C, e.__COMPILER_RUNTIME = {
+	e.Activity = f, e.Children = oe, e.Component = y, e.Fragment = r, e.Profiler = a, e.PureComponent = x, e.StrictMode = i, e.Suspense = l, e.ViewTransition = p, e.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE = C, e.__COMPILER_RUNTIME = {
 		__proto__: null,
 		c: function(e) {
 			return C.H.useMemoCache(e);
 		}
-	}, e.addTransitionType = j, e.cache = function(e) {
+	}, e.addTransitionType = N, e.cache = function(e) {
 		return function() {
 			return e.apply(null, arguments);
 		};
@@ -202,14 +202,14 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 	}, e.cloneElement = function(e, t, n) {
 		if (e == null) throw Error("The argument must be a React element, but you passed " + e + ".");
 		var r = _({}, e.props), i = e.key;
-		if (t != null) for (a in t.key !== void 0 && (i = "" + t.key), t) !ne.call(t, a) || a === "key" || a === "__self" || a === "__source" || a === "ref" && t.ref === void 0 || (r[a] = t[a]);
+		if (t != null) for (a in t.key !== void 0 && (i = "" + t.key), t) !w.call(t, a) || a === "key" || a === "__self" || a === "__source" || a === "ref" && t.ref === void 0 || (r[a] = t[a]);
 		var a = arguments.length - 2;
 		if (a === 1) r.children = n;
 		else if (1 < a) {
 			for (var o = Array(a), s = 0; s < a; s++) o[s] = arguments[s + 2];
 			r.children = o;
 		}
-		return w(e.type, i, r);
+		return T(e.type, i, r);
 	}, e.createContext = function(e) {
 		return e = {
 			$$typeof: s,
@@ -224,7 +224,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		}, e;
 	}, e.createElement = function(e, t, n) {
 		var r, i = {}, a = null;
-		if (t != null) for (r in t.key !== void 0 && (a = "" + t.key), t) ne.call(t, r) && r !== "key" && r !== "__self" && r !== "__source" && (i[r] = t[r]);
+		if (t != null) for (r in t.key !== void 0 && (a = "" + t.key), t) w.call(t, r) && r !== "key" && r !== "__self" && r !== "__source" && (i[r] = t[r]);
 		var o = arguments.length - 2;
 		if (o === 1) i.children = n;
 		else if (1 < o) {
@@ -232,7 +232,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			i.children = s;
 		}
 		if (e && e.defaultProps) for (r in o = e.defaultProps, o) i[r] === void 0 && (i[r] = o[r]);
-		return w(e, a, i);
+		return T(e, a, i);
 	}, e.createRef = function() {
 		return { current: null };
 	}, e.forwardRef = function(e) {
@@ -240,14 +240,14 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			$$typeof: c,
 			render: e
 		};
-	}, e.isValidElement = ie, e.lazy = function(e) {
+	}, e.isValidElement = re, e.lazy = function(e) {
 		return {
 			$$typeof: d,
 			_payload: {
 				_status: -1,
 				_result: e
 			},
-			_init: oe
+			_init: j
 		};
 	}, e.memo = function(e, t) {
 		return {
@@ -255,7 +255,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			type: e,
 			compare: t === void 0 ? null : t
 		};
-	}, e.startTransition = A, e.unstable_useCacheRefresh = function() {
+	}, e.startTransition = M, e.unstable_useCacheRefresh = function() {
 		return C.H.useCacheRefresh();
 	}, e.use = function(e) {
 		return C.H.use(e);
@@ -348,18 +348,18 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 	}
 	function x(e) {
 		if (h = !1, b(e), !m) {
-			if (n(c) !== null) m = !0, S || (S = !0, re());
+			if (n(c) !== null) m = !0, S || (S = !0, ne());
 			else {
 				var t = n(l);
-				t !== null && E(x, t.startTime - e);
+				t !== null && D(x, t.startTime - e);
 			}
 		}
 	}
 	var S = !1, ee = -1, te = 5, C = -1;
-	function ne() {
+	function w() {
 		return g ? !0 : !(e.unstable_now() - C < te);
 	}
-	function w() {
+	function T() {
 		if (g = !1, S) {
 			var t = e.unstable_now();
 			C = t;
@@ -370,7 +370,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 					var a = f;
 					try {
 						t: {
-							for (b(t), d = n(c); d !== null && !(d.expirationTime > t && ne());) {
+							for (b(t), d = n(c); d !== null && !(d.expirationTime > t && w());) {
 								var o = d.callback;
 								if (typeof o == "function") {
 									d.callback = null, f = d.priorityLevel;
@@ -386,7 +386,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 							if (d !== null) i = !0;
 							else {
 								var u = n(l);
-								u !== null && E(x, u.startTime - t), i = !1;
+								u !== null && D(x, u.startTime - t), i = !1;
 							}
 						}
 						break e;
@@ -396,23 +396,23 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 					i = void 0;
 				}
 			} finally {
-				i ? re() : S = !1;
+				i ? ne() : S = !1;
 			}
 		}
 	}
-	var re;
-	if (typeof y == "function") re = function() {
-		y(w);
+	var ne;
+	if (typeof y == "function") ne = function() {
+		y(T);
 	};
 	else if (typeof MessageChannel < "u") {
-		var ie = new MessageChannel(), T = ie.port2;
-		ie.port1.onmessage = w, re = function() {
-			T.postMessage(null);
+		var re = new MessageChannel(), E = re.port2;
+		re.port1.onmessage = T, ne = function() {
+			E.postMessage(null);
 		};
-	} else re = function() {
-		_(w, 0);
+	} else ne = function() {
+		_(T, 0);
 	};
-	function E(t, n) {
+	function D(t, n) {
 		ee = _(function() {
 			t(e.unstable_now());
 		}, n);
@@ -481,8 +481,8 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			startTime: a,
 			expirationTime: s,
 			sortIndex: -1
-		}, a > o ? (r.sortIndex = a, t(l, r), n(c) === null && r === n(l) && (h ? (v(ee), ee = -1) : h = !0, E(x, a - o))) : (r.sortIndex = s, t(c, r), m || p || (m = !0, S || (S = !0, re()))), r;
-	}, e.unstable_shouldYield = ne, e.unstable_wrapCallback = function(e) {
+		}, a > o ? (r.sortIndex = a, t(l, r), n(c) === null && r === n(l) && (h ? (v(ee), ee = -1) : h = !0, D(x, a - o))) : (r.sortIndex = s, t(c, r), m || p || (m = !0, S || (S = !0, ne()))), r;
+	}, e.unstable_shouldYield = w, e.unstable_wrapCallback = function(e) {
 		var t = f;
 		return function() {
 			var n = f;
@@ -792,7 +792,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		while (e && e.tag !== 5 && e.tag !== 27 && e.tag !== 3);
 		return e || null;
 	}
-	function ne(e, t, n) {
+	function w(e, t, n) {
 		for (var r = 0, i = e; i; i = n(i)) r++;
 		i = 0;
 		for (var a = t; a; a = n(a)) i++;
@@ -804,58 +804,58 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		}
 		return null;
 	}
-	var w = Object.assign, re = Symbol.for("react.element"), ie = Symbol.for("react.transitional.element"), T = Symbol.for("react.portal"), E = Symbol.for("react.fragment"), ae = Symbol.for("react.strict_mode"), D = Symbol.for("react.profiler"), O = Symbol.for("react.consumer"), k = Symbol.for("react.context"), oe = Symbol.for("react.forward_ref"), se = Symbol.for("react.suspense"), A = Symbol.for("react.suspense_list"), j = Symbol.for("react.memo"), ce = Symbol.for("react.lazy"), le = Symbol.for("react.activity"), ue = Symbol.for("react.legacy_hidden"), de = Symbol.for("react.memo_cache_sentinel"), M = Symbol.for("react.view_transition"), fe = Symbol.for("react.recoverable"), N = Symbol.iterator;
-	function pe(e) {
-		return typeof e != "object" || !e ? null : (e = N && e[N] || e["@@iterator"], typeof e == "function" ? e : null);
+	var T = Object.assign, ne = Symbol.for("react.element"), re = Symbol.for("react.transitional.element"), E = Symbol.for("react.portal"), D = Symbol.for("react.fragment"), ie = Symbol.for("react.strict_mode"), O = Symbol.for("react.profiler"), k = Symbol.for("react.consumer"), A = Symbol.for("react.context"), j = Symbol.for("react.forward_ref"), ae = Symbol.for("react.suspense"), M = Symbol.for("react.suspense_list"), N = Symbol.for("react.memo"), oe = Symbol.for("react.lazy"), se = Symbol.for("react.activity"), ce = Symbol.for("react.legacy_hidden"), le = Symbol.for("react.memo_cache_sentinel"), ue = Symbol.for("react.view_transition"), de = Symbol.for("react.recoverable"), P = Symbol.iterator;
+	function fe(e) {
+		return typeof e != "object" || !e ? null : (e = P && e[P] || e["@@iterator"], typeof e == "function" ? e : null);
 	}
-	var me = Symbol.for("react.client.reference");
-	function he(e) {
+	var pe = Symbol.for("react.client.reference");
+	function me(e) {
 		if (e == null) return null;
-		if (typeof e == "function") return e.$$typeof === me ? null : e.displayName || e.name || null;
+		if (typeof e == "function") return e.$$typeof === pe ? null : e.displayName || e.name || null;
 		if (typeof e == "string") return e;
 		switch (e) {
-			case E: return "Fragment";
-			case D: return "Profiler";
-			case ae: return "StrictMode";
-			case se: return "Suspense";
-			case A: return "SuspenseList";
-			case le: return "Activity";
-			case M: return "ViewTransition";
+			case D: return "Fragment";
+			case O: return "Profiler";
+			case ie: return "StrictMode";
+			case ae: return "Suspense";
+			case M: return "SuspenseList";
+			case se: return "Activity";
+			case ue: return "ViewTransition";
 		}
 		if (typeof e == "object") switch (e.$$typeof) {
-			case T: return "Portal";
-			case k: return e.displayName || "Context";
-			case O: return (e._context.displayName || "Context") + ".Consumer";
-			case oe:
+			case E: return "Portal";
+			case A: return e.displayName || "Context";
+			case k: return (e._context.displayName || "Context") + ".Consumer";
+			case j:
 				var t = e.render;
 				return e = e.displayName, e ||= (e = t.displayName || t.name || "", e === "" ? "ForwardRef" : "ForwardRef(" + e + ")");
-			case j: return t = e.displayName || null, t === null ? he(e.type) || "Memo" : t;
-			case ce:
+			case N: return t = e.displayName || null, t === null ? me(e.type) || "Memo" : t;
+			case oe:
 				t = e._payload, e = e._init;
 				try {
-					return he(e(t));
+					return me(e(t));
 				} catch {}
 		}
 		return null;
 	}
-	var P = Array.isArray, F = r.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE, I = a.__DOM_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE, ge = {
+	var F = Array.isArray, I = r.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE, L = a.__DOM_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE, he = {
 		pending: !1,
 		data: null,
 		method: null,
 		action: null
-	}, _e = [], ve = -1;
-	function ye(e) {
+	}, ge = [], _e = -1;
+	function ve(e) {
 		return { current: e };
 	}
-	function be(e) {
-		0 > ve || (e.current = _e[ve], _e[ve] = null, ve--);
+	function ye(e) {
+		0 > _e || (e.current = ge[_e], ge[_e] = null, _e--);
 	}
-	function L(e, t) {
-		ve++, _e[ve] = e.current, e.current = t;
+	function R(e, t) {
+		_e++, ge[_e] = e.current, e.current = t;
 	}
-	var xe = ye(null), Se = ye(null), Ce = ye(null), we = ye(null);
-	function Te(e, t) {
-		switch (L(Ce, t), L(Se, e), L(xe, null), t.nodeType) {
+	var be = ve(null), xe = ve(null), Se = ve(null), Ce = ve(null);
+	function we(e, t) {
+		switch (R(Se, t), R(xe, e), R(be, null), t.nodeType) {
 			case 9:
 			case 11:
 				e = (e = t.documentElement) && (e = e.namespaceURI) ? up(e) : 0;
@@ -871,34 +871,34 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 				default: e = 0;
 			}
 		}
-		be(xe), L(xe, e);
+		ye(be), R(be, e);
 	}
-	function Ee() {
-		be(xe), be(Se), be(Ce);
+	function Te() {
+		ye(be), ye(xe), ye(Se);
+	}
+	function Ee(e) {
+		var t = e.memoizedState;
+		t !== null && (sh._currentValue = t.memoizedState, R(Ce, e)), t = be.current;
+		var n = dp(t, e.type);
+		t !== n && (R(xe, e), R(be, n));
 	}
 	function De(e) {
-		var t = e.memoizedState;
-		t !== null && (sh._currentValue = t.memoizedState, L(we, e)), t = xe.current;
-		var n = dp(t, e.type);
-		t !== n && (L(Se, e), L(xe, n));
+		xe.current === e && (ye(be), ye(xe)), Ce.current === e && (ye(Ce), sh._currentValue = he);
 	}
-	function Oe(e) {
-		Se.current === e && (be(xe), be(Se)), we.current === e && (be(we), sh._currentValue = ge);
-	}
-	var ke, Ae;
-	function je(e) {
-		if (ke === void 0) try {
+	var Oe, ke;
+	function Ae(e) {
+		if (Oe === void 0) try {
 			throw Error();
 		} catch (e) {
 			var t = e.stack.trim().match(/\n( *(at )?)/);
-			ke = t && t[1] || "", Ae = -1 < e.stack.indexOf("\n    at") ? " (<anonymous>)" : -1 < e.stack.indexOf("@") ? "@unknown:0:0" : "";
+			Oe = t && t[1] || "", ke = -1 < e.stack.indexOf("\n    at") ? " (<anonymous>)" : -1 < e.stack.indexOf("@") ? "@unknown:0:0" : "";
 		}
-		return "\n" + ke + e + Ae;
+		return "\n" + Oe + e + ke;
 	}
-	var Me = !1;
-	function Ne(e, t) {
-		if (!e || Me) return "";
-		Me = !0;
+	var je = !1;
+	function Me(e, t) {
+		if (!e || je) return "";
+		je = !0;
 		var n = Error.prepareStackTrace;
 		Error.prepareStackTrace = void 0;
 		try {
@@ -969,39 +969,39 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 				}
 			}
 		} finally {
-			Me = !1, Error.prepareStackTrace = n;
+			je = !1, Error.prepareStackTrace = n;
 		}
-		return (n = e ? e.displayName || e.name : "") ? je(n) : "";
+		return (n = e ? e.displayName || e.name : "") ? Ae(n) : "";
 	}
-	function Pe(e, t) {
+	function Ne(e, t) {
 		switch (e.tag) {
 			case 26:
 			case 27:
-			case 5: return je(e.type);
-			case 16: return je("Lazy");
-			case 13: return e.child !== t && t !== null ? je("Suspense Fallback") : je("Suspense");
-			case 19: return je("SuspenseList");
+			case 5: return Ae(e.type);
+			case 16: return Ae("Lazy");
+			case 13: return e.child !== t && t !== null ? Ae("Suspense Fallback") : Ae("Suspense");
+			case 19: return Ae("SuspenseList");
 			case 0:
-			case 15: return Ne(e.type, !1);
-			case 11: return Ne(e.type.render, !1);
-			case 1: return Ne(e.type, !0);
-			case 31: return je("Activity");
-			case 30: return je("ViewTransition");
+			case 15: return Me(e.type, !1);
+			case 11: return Me(e.type.render, !1);
+			case 1: return Me(e.type, !0);
+			case 31: return Ae("Activity");
+			case 30: return Ae("ViewTransition");
 			default: return "";
 		}
 	}
-	function Fe(e) {
+	function Pe(e) {
 		try {
 			var t = "", n = null;
 			do
-				t += Pe(e, n), n = e, e = e.return;
+				t += Ne(e, n), n = e, e = e.return;
 			while (e);
 			return t;
 		} catch (e) {
 			return "\nError generating stack: " + e.message + "\n" + e.stack;
 		}
 	}
-	var Ie = Object.prototype.hasOwnProperty, Le = t.unstable_scheduleCallback, R = t.unstable_cancelCallback, Re = t.unstable_shouldYield, ze = t.unstable_requestPaint, z = t.unstable_now, Be = t.unstable_getCurrentPriorityLevel, Ve = t.unstable_ImmediatePriority, He = t.unstable_UserBlockingPriority, Ue = t.unstable_NormalPriority, We = t.unstable_LowPriority, Ge = t.unstable_IdlePriority, Ke = t.log, qe = t.unstable_setDisableYieldValue, Je = null, Ye = null;
+	var Fe = Object.prototype.hasOwnProperty, Ie = t.unstable_scheduleCallback, Le = t.unstable_cancelCallback, Re = t.unstable_shouldYield, ze = t.unstable_requestPaint, Be = t.unstable_now, Ve = t.unstable_getCurrentPriorityLevel, He = t.unstable_ImmediatePriority, Ue = t.unstable_UserBlockingPriority, We = t.unstable_NormalPriority, z = t.unstable_LowPriority, Ge = t.unstable_IdlePriority, Ke = t.log, qe = t.unstable_setDisableYieldValue, Je = null, Ye = null;
 	function Xe(e) {
 		if (typeof Ke == "function" && qe(e), Ye && typeof Ye.setStrictMode == "function") try {
 			Ye.setStrictMode(Je, e);
@@ -1011,8 +1011,8 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 	function et(e) {
 		return e >>>= 0, e === 0 ? 32 : 31 - (Qe(e) / $e | 0) | 0;
 	}
-	var tt = 256, nt = 262144, B = 4194304;
-	function rt(e) {
+	var tt = 256, nt = 262144, rt = 4194304;
+	function it(e) {
 		var t = e & 42;
 		if (t !== 0) return t;
 		switch (e & -e) {
@@ -1050,18 +1050,18 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			default: return e;
 		}
 	}
-	function it(e, t, n) {
+	function at(e, t, n) {
 		var r = e.pendingLanes;
 		if (r === 0) return 0;
 		var i = 0, a = e.suspendedLanes, o = e.pingedLanes;
 		e = e.warmLanes;
 		var s = r & 0x7ffffff;
-		return s === 0 ? (s = r & ~a, s === 0 ? o === 0 ? n || (n = r & ~e, n !== 0 && (i = rt(n))) : i = rt(o) : i = rt(s)) : (r = s & ~a, r === 0 ? (o &= s, o === 0 ? n || (n = s & ~e, n !== 0 && (i = rt(n))) : i = rt(o)) : i = rt(r)), i === 0 ? 0 : t !== 0 && t !== i && (t & a) === 0 && (a = i & -i, n = t & -t, a >= n || a === 32 && n & 4194048) ? t : i;
-	}
-	function at(e, t) {
-		return (e.pendingLanes & ~(e.suspendedLanes & ~e.pingedLanes) & t) === 0;
+		return s === 0 ? (s = r & ~a, s === 0 ? o === 0 ? n || (n = r & ~e, n !== 0 && (i = it(n))) : i = it(o) : i = it(s)) : (r = s & ~a, r === 0 ? (o &= s, o === 0 ? n || (n = s & ~e, n !== 0 && (i = it(n))) : i = it(o)) : i = it(r)), i === 0 ? 0 : t !== 0 && t !== i && (t & a) === 0 && (a = i & -i, n = t & -t, a >= n || a === 32 && n & 4194048) ? t : i;
 	}
 	function ot(e, t) {
+		return (e.pendingLanes & ~(e.suspendedLanes & ~e.pingedLanes) & t) === 0;
+	}
+	function st(e, t) {
 		t & 8 && (t |= t & 32);
 		var n = e.entangledLanes;
 		if (n !== 0) for (e = e.entanglements, n &= t; 0 < n;) {
@@ -1070,7 +1070,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		}
 		return t;
 	}
-	function st(e, t) {
+	function ct(e, t) {
 		switch (e) {
 			case 1:
 			case 2:
@@ -1097,15 +1097,15 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			default: return -1;
 		}
 	}
-	function ct() {
-		var e = B;
-		return B <<= 1, !(B & 62914560) && (B = 4194304), e;
+	function lt() {
+		var e = rt;
+		return rt <<= 1, !(rt & 62914560) && (rt = 4194304), e;
 	}
-	function lt(e) {
+	function ut(e) {
 		for (var t = [], n = 0; 31 > n; n++) t.push(e);
 		return t;
 	}
-	function ut(e, t) {
+	function B(e, t) {
 		e.pendingLanes |= t, t !== 268435456 && (e.suspendedLanes = 0, e.pingedLanes = 0, e.warmLanes = 0);
 	}
 	function dt(e, t, n, r, i, a) {
@@ -1182,22 +1182,22 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		return e &= -e, 2 < e ? 8 < e ? e & 0x7ffffff ? 32 : 268435456 : 8 : 2;
 	}
 	function _t() {
-		var e = I.p;
+		var e = L.p;
 		return e === 0 ? (e = window.event, e === void 0 ? 32 : Ch(e.type)) : e;
 	}
 	function vt(e, t) {
-		var n = I.p;
+		var n = L.p;
 		try {
-			return I.p = e, t();
+			return L.p = e, t();
 		} finally {
-			I.p = n;
+			L.p = n;
 		}
 	}
 	var yt = Math.random().toString(36).slice(2), bt = "__reactFiber$" + yt, xt = "__reactProps$" + yt, St = "__reactContainer$" + yt, Ct = "__reactEvents$" + yt, wt = "__reactListeners$" + yt, Tt = "__reactHandles$" + yt, Et = "__reactResources$" + yt, Dt = "__reactMarker$" + yt, Ot = "__reactLoad$" + yt;
-	function V(e) {
+	function kt(e) {
 		delete e[bt], delete e[xt], delete e[wt], delete e[Tt];
 	}
-	function kt(e) {
+	function At(e) {
 		var t;
 		if (t = e[bt]) return t;
 		for (var n = e.parentNode; n;) {
@@ -1212,26 +1212,26 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		}
 		return null;
 	}
-	function At(e) {
+	function jt(e) {
 		if (e = e[bt] || e[St]) {
 			var t = e.tag;
 			if (t === 5 || t === 6 || t === 13 || t === 31 || t === 26 || t === 27 || t === 3) return e;
 		}
 		return null;
 	}
-	function jt(e) {
+	function Mt(e) {
 		var t = e.tag;
 		if (t === 5 || t === 26 || t === 27 || t === 6) return e.stateNode;
 		throw Error(s(33));
 	}
-	function Mt(e) {
+	function Nt(e) {
 		var t = e[Et];
 		return t ||= e[Et] = {
 			hoistableStyles: /* @__PURE__ */ new Map(),
 			hoistableScripts: /* @__PURE__ */ new Map()
 		};
 	}
-	function Nt(e) {
+	function V(e) {
 		e[Dt] = !0;
 	}
 	function Pt(e) {
@@ -1246,7 +1246,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 	}
 	var zt = RegExp("^[:A-Z_a-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF\\u200C-\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD][:A-Z_a-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF\\u200C-\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD\\-.0-9\\u00B7\\u0300-\\u036F\\u203F-\\u2040]*$"), Bt = {}, Vt = {};
 	function Ht(e) {
-		return Ie.call(Vt, e) ? !0 : Ie.call(Bt, e) ? !1 : zt.test(e) ? Vt[e] = !0 : (Bt[e] = !0, !1);
+		return Fe.call(Vt, e) ? !0 : Fe.call(Bt, e) ? !1 : zt.test(e) ? Vt[e] = !0 : (Bt[e] = !0, !1);
 	}
 	var H = !1;
 	function Ut() {
@@ -1400,7 +1400,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		if (t == null) {
 			if (r != null) {
 				if (n != null) throw Error(s(92));
-				if (P(r)) {
+				if (F(r)) {
 					if (1 < r.length) throw Error(s(93));
 					r = r[0];
 				}
@@ -1537,7 +1537,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 	}
 	var vn = null, yn = null;
 	function bn(e) {
-		var t = At(e);
+		var t = jt(e);
 		if (t && (e = t.stateNode)) {
 			var n = e[xt] || null;
 			switch (e = t.stateNode, t.type) {
@@ -1630,7 +1630,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			for (var o in this._reactName = t, this._targetInst = r, this.type = n, this.nativeEvent = i, this.target = a, this.currentTarget = null, e) e.hasOwnProperty(o) && (t = e[o], this[o] = t ? t(i) : i[o]);
 			return this.isDefaultPrevented = (i.defaultPrevented == null ? !1 === i.returnValue : i.defaultPrevented) ? Mn : Nn, this.isPropagationStopped = Nn, this;
 		}
-		return w(t.prototype, {
+		return T(t.prototype, {
 			preventDefault: function() {
 				this.defaultPrevented = !0;
 				var e = this.nativeEvent;
@@ -1653,10 +1653,10 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		},
 		defaultPrevented: 0,
 		isTrusted: 0
-	}, In = Pn(Fn), Ln = w({}, Fn, {
+	}, In = Pn(Fn), Ln = T({}, Fn, {
 		view: 0,
 		detail: 0
-	}), Rn = Pn(Ln), zn, Bn, Vn, Hn = w({}, Ln, {
+	}), Rn = Pn(Ln), zn, Bn, Vn, Hn = T({}, Ln, {
 		screenX: 0,
 		screenY: 0,
 		clientX: 0,
@@ -1679,13 +1679,13 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		movementY: function(e) {
 			return "movementY" in e ? e.movementY : Bn;
 		}
-	}), Un = Pn(Hn), Wn = Pn(w({}, Hn, { dataTransfer: 0 })), Gn = Pn(w({}, Ln, { relatedTarget: 0 })), Kn = Pn(w({}, Fn, {
+	}), Un = Pn(Hn), Wn = Pn(T({}, Hn, { dataTransfer: 0 })), Gn = Pn(T({}, Ln, { relatedTarget: 0 })), Kn = Pn(T({}, Fn, {
 		animationName: 0,
 		elapsedTime: 0,
 		pseudoElement: 0
-	})), qn = Pn(w({}, Fn, { clipboardData: function(e) {
+	})), qn = Pn(T({}, Fn, { clipboardData: function(e) {
 		return "clipboardData" in e ? e.clipboardData : window.clipboardData;
-	} })), Jn = Pn(w({}, Fn, { data: 0 })), Yn = {
+	} })), Jn = Pn(T({}, Fn, { data: 0 })), Yn = {
 		Esc: "Escape",
 		Spacebar: " ",
 		Left: "ArrowLeft",
@@ -1748,7 +1748,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 	function $n() {
 		return Qn;
 	}
-	var er = Pn(w({}, Ln, {
+	var er = Pn(T({}, Ln, {
 		key: function(e) {
 			if (e.key) {
 				var t = Yn[e.key] || e.key;
@@ -1774,7 +1774,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		which: function(e) {
 			return e.type === "keypress" ? jn(e) : e.type === "keydown" || e.type === "keyup" ? e.keyCode : 0;
 		}
-	})), tr = Pn(w({}, Hn, {
+	})), tr = Pn(T({}, Hn, {
 		pointerId: 0,
 		width: 0,
 		height: 0,
@@ -1785,7 +1785,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		twist: 0,
 		pointerType: 0,
 		isPrimary: 0
-	})), nr = Pn(w({}, Fn, { submitter: 0 })), rr = Pn(w({}, Ln, {
+	})), nr = Pn(T({}, Fn, { submitter: 0 })), rr = Pn(T({}, Ln, {
 		touches: 0,
 		targetTouches: 0,
 		changedTouches: 0,
@@ -1794,11 +1794,11 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		ctrlKey: 0,
 		shiftKey: 0,
 		getModifierState: $n
-	})), ir = Pn(w({}, Fn, {
+	})), ir = Pn(T({}, Fn, {
 		propertyName: 0,
 		elapsedTime: 0,
 		pseudoElement: 0
-	})), ar = Pn(w({}, Hn, {
+	})), ar = Pn(T({}, Hn, {
 		deltaX: function(e) {
 			return "deltaX" in e ? e.deltaX : "wheelDeltaX" in e ? -e.wheelDeltaX : 0;
 		},
@@ -1807,7 +1807,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		},
 		deltaZ: 0,
 		deltaMode: 0
-	})), or = Pn(w({}, Fn, {
+	})), or = Pn(T({}, Fn, {
 		newState: 0,
 		oldState: 0,
 		source: 0
@@ -1887,7 +1887,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		Vf(e, 0);
 	}
 	function Tr(e) {
-		if (Zt(jt(e))) return e;
+		if (Zt(Mt(e))) return e;
 	}
 	function Er(e, t) {
 		if (e === "change") return t;
@@ -1937,7 +1937,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		if (n.length !== r.length) return !1;
 		for (r = 0; r < n.length; r++) {
 			var i = n[r];
-			if (!Ie.call(t, i) || !Rr(e[i], t[i])) return !1;
+			if (!Fe.call(t, i) || !Rr(e[i], t[i])) return !1;
 		}
 		return !0;
 	}
@@ -2143,18 +2143,18 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 	function Ni(e, t, n, r, i, a) {
 		var o = 0;
 		if (r = e, typeof r == "function") Ai(r) && (o = 1);
-		else if (typeof r == "string") o = qm(e, n, xe.current) ? 26 : e === "html" || e === "head" || e === "body" ? 27 : 5;
+		else if (typeof r == "string") o = qm(e, n, be.current) ? 26 : e === "html" || e === "head" || e === "body" ? 27 : 5;
 		else e: switch (r) {
-			case le: return e = ki(31, n, t, i), e.elementType = le, e.lanes = a, e;
-			case E: return Pi(n.children, i, a, t);
-			case ae:
+			case se: return e = ki(31, n, t, i), e.elementType = se, e.lanes = a, e;
+			case D: return Pi(n.children, i, a, t);
+			case ie:
 				o = 8, i |= 24;
 				break;
-			case D: return e = ki(12, n, t, i | 2), e.elementType = D, e.lanes = a, e;
-			case se: return e = ki(13, n, t, i), e.elementType = se, e.lanes = a, e;
-			case A: return e = ki(19, n, t, i), e.elementType = A, e.lanes = a, e;
-			case ue:
-			case M: return e = i | 32, e = ki(30, n, t, e), e.elementType = M, e.lanes = a, e.stateNode = {
+			case O: return e = ki(12, n, t, i | 2), e.elementType = O, e.lanes = a, e;
+			case ae: return e = ki(13, n, t, i), e.elementType = ae, e.lanes = a, e;
+			case M: return e = ki(19, n, t, i), e.elementType = M, e.lanes = a, e;
+			case ce:
+			case ue: return e = i | 32, e = ki(30, n, t, e), e.elementType = ue, e.lanes = a, e.stateNode = {
 				autoName: null,
 				paired: null,
 				clones: null,
@@ -2162,19 +2162,19 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			}, e;
 			default:
 				if (typeof r == "object" && r) switch (r.$$typeof) {
-					case k:
+					case A:
 						o = 10;
 						break e;
-					case O:
+					case k:
 						o = 9;
 						break e;
-					case oe:
+					case j:
 						o = 11;
 						break e;
-					case j:
+					case N:
 						o = 14;
 						break e;
-					case ce:
+					case oe:
 						o = 16, r = null;
 						break e;
 				}
@@ -2206,13 +2206,13 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			return n === void 0 ? (t = {
 				value: e,
 				source: t,
-				stack: Fe(t)
+				stack: Pe(t)
 			}, Ri.set(e, t), t) : n;
 		}
 		return {
 			value: e,
 			source: t,
-			stack: Fe(t)
+			stack: Pe(t)
 		};
 	}
 	var Bi = [], Vi = 0, Hi = null, Ui = 0, Wi = [], Gi = 0, Ki = null, qi = 1, Ji = "";
@@ -2318,12 +2318,12 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 	function da(e) {
 		na === null ? na = [e] : na.push(e);
 	}
-	var fa = ye(null), pa = null, ma = null;
+	var fa = ve(null), pa = null, ma = null;
 	function ha(e, t, n) {
-		L(fa, t._currentValue), t._currentValue = n;
+		R(fa, t._currentValue), t._currentValue = n;
 	}
 	function ga(e) {
-		e._currentValue = fa.current, be(fa);
+		e._currentValue = fa.current, ye(fa);
 	}
 	function _a(e, t, n) {
 		for (; e !== null;) {
@@ -2381,7 +2381,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 					var c = i.type;
 					Rr(i.pendingProps.value, o.value) || (e === null ? e = [c] : e.push(c));
 				}
-			} else if (i === we.current) {
+			} else if (i === Ce.current) {
 				if (o = i.alternate, o === null) throw Error(s(387));
 				o.memoizedState.memoizedState !== i.memoizedState.memoizedState && (e === null ? e = [sh] : e.push(sh));
 			}
@@ -2433,7 +2433,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			});
 		};
 	}, Ea = t.unstable_scheduleCallback, Da = t.unstable_NormalPriority, Oa = {
-		$$typeof: k,
+		$$typeof: A,
 		Consumer: null,
 		Provider: null,
 		_currentValue: null,
@@ -2504,9 +2504,9 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			for (r.status = "rejected", r.reason = e, e = 0; e < n.length; e++) (0, n[e])(void 0);
 		}), r;
 	}
-	var Va = F.S;
-	F.S = function(e, t) {
-		if (hd = z(), typeof t == "object" && t && typeof t.then == "function" && Ra(e, t), Ma !== null) for (var n = bf; n !== null;) ja(n, Ma), n = n.next;
+	var Va = I.S;
+	I.S = function(e, t) {
+		if (hd = Be(), typeof t == "object" && t && typeof t.then == "function" && Ra(e, t), Ma !== null) for (var n = bf; n !== null;) ja(n, Ma), n = n.next;
 		if (n = e.types, n !== null) {
 			for (var r = bf; r !== null;) ja(r, n), r = r.next;
 			if (Ia !== 0) {
@@ -2519,13 +2519,13 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		}
 		Va !== null && Va(e, t);
 	};
-	var Ha = ye(null);
+	var Ha = ve(null);
 	function Ua() {
 		var e = Ha.current;
 		return e === null ? $u.pooledCache : e;
 	}
 	function Wa(e, t) {
-		t === null ? L(Ha, Ha.current) : L(Ha, t.pool);
+		t === null ? R(Ha, Ha.current) : R(Ha, t.pool);
 	}
 	function Ga() {
 		var e = Ua();
@@ -2590,7 +2590,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		t = t.props.ref, e.ref = t === void 0 ? null : t;
 	}
 	function oo(e, t) {
-		throw t.$$typeof === re ? Error(s(525)) : (e = Object.prototype.toString.call(t), Error(s(31, e === "[object Object]" ? "object with keys {" + Object.keys(t).join(", ") + "}" : e)));
+		throw t.$$typeof === ne ? Error(s(525)) : (e = Object.prototype.toString.call(t), Error(s(31, e === "[object Object]" ? "object with keys {" + Object.keys(t).join(", ") + "}" : e)));
 	}
 	function so(e) {
 		function t(t, n) {
@@ -2622,7 +2622,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		}
 		function l(e, t, n, r) {
 			var a = n.type;
-			return a === E ? (e = d(e, t, n.props.children, r, n.key), ao(e, n), e) : t !== null && (t.elementType === a || typeof a == "object" && a && a.$$typeof === ce && Qa(a) === t.type) ? (t = i(t, n.props), ao(t, n), t.return = e, t) : (t = Ni(n.type, n.key, n.props, null, e.mode, r), ao(t, n), t.return = e, t);
+			return a === D ? (e = d(e, t, n.props.children, r, n.key), ao(e, n), e) : t !== null && (t.elementType === a || typeof a == "object" && a && a.$$typeof === oe && Qa(a) === t.type) ? (t = i(t, n.props), ao(t, n), t.return = e, t) : (t = Ni(n.type, n.key, n.props, null, e.mode, r), ao(t, n), t.return = e, t);
 		}
 		function u(e, t, n, r) {
 			return t === null || t.tag !== 4 || t.stateNode.containerInfo !== n.containerInfo || t.stateNode.implementation !== n.implementation ? (t = Li(n, e.mode, r), t.return = e, t) : (t = i(t, n.children || []), t.return = e, t);
@@ -2634,13 +2634,13 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			if (typeof t == "string" && t !== "" || typeof t == "number" || typeof t == "bigint") return t = Fi("" + t, e.mode, n), t.return = e, t;
 			if (typeof t == "object" && t) {
 				switch (t.$$typeof) {
-					case ie: return n = Ni(t.type, t.key, t.props, null, e.mode, n), ao(n, t), n.return = e, n;
-					case T: return t = Li(t, e.mode, n), t.return = e, t;
-					case ce: return t = Qa(t), f(e, t, n);
+					case re: return n = Ni(t.type, t.key, t.props, null, e.mode, n), ao(n, t), n.return = e, n;
+					case E: return t = Li(t, e.mode, n), t.return = e, t;
+					case oe: return t = Qa(t), f(e, t, n);
 				}
-				if (P(t) || pe(t)) return t = Pi(t, e.mode, n, null), t.return = e, t;
+				if (F(t) || fe(t)) return t = Pi(t, e.mode, n, null), t.return = e, t;
 				if (typeof t.then == "function") return f(e, io(t), n);
-				if (t.$$typeof === k) return f(e, Ca(e, t), n);
+				if (t.$$typeof === A) return f(e, Ca(e, t), n);
 				oo(e, t);
 			}
 			return null;
@@ -2650,13 +2650,13 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			if (typeof n == "string" && n !== "" || typeof n == "number" || typeof n == "bigint") return i === null ? c(e, t, "" + n, r) : null;
 			if (typeof n == "object" && n) {
 				switch (n.$$typeof) {
-					case ie: return n.key === i ? l(e, t, n, r) : null;
-					case T: return n.key === i ? u(e, t, n, r) : null;
-					case ce: return n = Qa(n), p(e, t, n, r);
+					case re: return n.key === i ? l(e, t, n, r) : null;
+					case E: return n.key === i ? u(e, t, n, r) : null;
+					case oe: return n = Qa(n), p(e, t, n, r);
 				}
-				if (P(n) || pe(n)) return i === null ? d(e, t, n, r, null) : null;
+				if (F(n) || fe(n)) return i === null ? d(e, t, n, r, null) : null;
 				if (typeof n.then == "function") return p(e, t, io(n), r);
-				if (n.$$typeof === k) return p(e, t, Ca(e, n), r);
+				if (n.$$typeof === A) return p(e, t, Ca(e, n), r);
 				oo(e, n);
 			}
 			return null;
@@ -2665,13 +2665,13 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			if (typeof r == "string" && r !== "" || typeof r == "number" || typeof r == "bigint") return e = e.get(n) || null, c(t, e, "" + r, i);
 			if (typeof r == "object" && r) {
 				switch (r.$$typeof) {
-					case ie: return e = e.get(r.key === null ? n : r.key) || null, l(t, e, r, i);
-					case T: return e = e.get(r.key === null ? n : r.key) || null, u(t, e, r, i);
-					case ce: return r = Qa(r), m(e, t, n, r, i);
+					case re: return e = e.get(r.key === null ? n : r.key) || null, l(t, e, r, i);
+					case E: return e = e.get(r.key === null ? n : r.key) || null, u(t, e, r, i);
+					case oe: return r = Qa(r), m(e, t, n, r, i);
 				}
-				if (P(r) || pe(r)) return e = e.get(n) || null, d(t, e, r, i, null);
+				if (F(r) || fe(r)) return e = e.get(n) || null, d(t, e, r, i, null);
 				if (typeof r.then == "function") return m(e, t, n, io(r), i);
-				if (r.$$typeof === k) return m(e, t, n, Ca(t, r), i);
+				if (r.$$typeof === A) return m(e, t, n, Ca(t, r), i);
 				oo(t, r);
 			}
 			return null;
@@ -2718,18 +2718,18 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			}), U && Yi(i, g), u;
 		}
 		function _(e, r, a, c) {
-			if (typeof a == "object" && a && a.type === E && a.key === null && a.props.ref === void 0 && (a = a.props.children), typeof a == "object" && a) {
+			if (typeof a == "object" && a && a.type === D && a.key === null && a.props.ref === void 0 && (a = a.props.children), typeof a == "object" && a) {
 				switch (a.$$typeof) {
-					case ie:
+					case re:
 						e: {
 							for (var l = a.key; r !== null;) {
 								if (r.key === l) {
-									if (l = a.type, l === E) {
+									if (l = a.type, l === D) {
 										if (r.tag === 7) {
 											n(e, r.sibling), c = i(r, a.props.children), ao(c, a), c.return = e, e = c;
 											break e;
 										}
-									} else if (r.elementType === l || typeof l == "object" && l && l.$$typeof === ce && Qa(l) === r.type) {
+									} else if (r.elementType === l || typeof l == "object" && l && l.$$typeof === oe && Qa(l) === r.type) {
 										n(e, r.sibling), c = i(r, a.props), ao(c, a), c.return = e, e = c;
 										break e;
 									}
@@ -2738,10 +2738,10 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 								}
 								t(e, r), r = r.sibling;
 							}
-							a.type === E ? (c = Pi(a.props.children, e.mode, c, a.key), ao(c, a), c.return = e, e = c) : (c = Ni(a.type, a.key, a.props, null, e.mode, c), ao(c, a), c.return = e, e = c);
+							a.type === D ? (c = Pi(a.props.children, e.mode, c, a.key), ao(c, a), c.return = e, e = c) : (c = Ni(a.type, a.key, a.props, null, e.mode, c), ao(c, a), c.return = e, e = c);
 						}
 						return o(e);
-					case T:
+					case E:
 						e: {
 							for (l = a.key; r !== null;) {
 								if (r.key === l) {
@@ -2757,15 +2757,15 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 							c = Li(a, e.mode, c), c.return = e, e = c;
 						}
 						return o(e);
-					case ce: return a = Qa(a), _(e, r, a, c);
+					case oe: return a = Qa(a), _(e, r, a, c);
 				}
-				if (P(a)) return h(e, r, a, c);
-				if (pe(a)) {
-					if (l = pe(a), typeof l != "function") throw Error(s(150));
+				if (F(a)) return h(e, r, a, c);
+				if (fe(a)) {
+					if (l = fe(a), typeof l != "function") throw Error(s(150));
 					return a = l.call(a), g(e, r, a, c);
 				}
 				if (typeof a.then == "function") return _(e, r, io(a), c);
-				if (a.$$typeof === k) return _(e, r, Ca(e, a), c);
+				if (a.$$typeof === A) return _(e, r, Ca(e, a), c);
 				oo(e, a);
 			}
 			return typeof a == "string" && a !== "" || typeof a == "number" || typeof a == "bigint" ? (a = "" + a, r !== null && r.tag === 6 ? (n(e, r.sibling), c = i(r, a), c.return = e, e = c) : (n(e, r), c = Fi(a, e.mode, c), c.return = e, e = c), o(e)) : n(e, r);
@@ -2902,7 +2902,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 							case 3: m.flags = m.flags & -65537 | 128;
 							case 0:
 								if (m = h.payload, f = typeof m == "function" ? m.call(g, d, f) : m, f == null) break e;
-								d = w({}, d, f);
+								d = T({}, d, f);
 								break e;
 							case 2: uo = !0;
 						}
@@ -2931,39 +2931,39 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		var n = e.callbacks;
 		if (n !== null) for (e.callbacks = null, e = 0; e < n.length; e++) xo(n[e], t);
 	}
-	var Co = ye(null), wo = ye(0);
+	var Co = ve(null), wo = ve(0);
 	function To(e, t) {
-		e = id, L(wo, e), L(Co, t), id = e | t.baseLanes;
+		e = id, R(wo, e), R(Co, t), id = e | t.baseLanes;
 	}
 	function Eo() {
-		L(wo, id), L(Co, Co.current);
+		R(wo, id), R(Co, Co.current);
 	}
 	function Do() {
-		id = wo.current, be(Co), be(wo);
+		id = wo.current, ye(Co), ye(wo);
 	}
-	var Oo = ye(null), ko = null;
+	var Oo = ve(null), ko = null;
 	function Ao(e) {
 		var t = e.alternate;
-		L(Fo, Fo.current & 1), L(Oo, e), ko === null && (t === null || Co.current !== null || t.memoizedState !== null) && (ko = e);
+		R(Fo, Fo.current & 1), R(Oo, e), ko === null && (t === null || Co.current !== null || t.memoizedState !== null) && (ko = e);
 	}
 	function jo(e) {
-		L(Fo, Fo.current), L(Oo, e), ko === null && (ko = e);
+		R(Fo, Fo.current), R(Oo, e), ko === null && (ko = e);
 	}
 	function Mo(e) {
-		e.tag === 22 ? (L(Fo, Fo.current), L(Oo, e), ko === null && (ko = e)) : No();
+		e.tag === 22 ? (R(Fo, Fo.current), R(Oo, e), ko === null && (ko = e)) : No();
 	}
 	function No() {
-		L(Fo, Fo.current), L(Oo, Oo.current);
+		R(Fo, Fo.current), R(Oo, Oo.current);
 	}
 	function Po(e) {
-		be(Oo), ko === e && (ko = null), be(Fo);
+		ye(Oo), ko === e && (ko = null), ye(Fo);
 	}
-	var Fo = ye(0);
+	var Fo = ve(0);
 	function Io(e, t) {
-		L(Oo, Oo.current), L(Fo, t);
+		R(Oo, Oo.current), R(Fo, t);
 	}
 	function Lo(e) {
-		be(Fo), be(Oo), ko === e && (ko = null);
+		ye(Fo), ye(Oo), ko === e && (ko = null);
 	}
 	function Ro(e) {
 		for (var t = e; t !== null;) {
@@ -2995,10 +2995,10 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		return !0;
 	}
 	function Xo(e, t, n, r, i, a) {
-		return zo = a, W = t, t.memoizedState = null, t.updateQueue = null, t.lanes = 0, F.H = e === null || e.memoizedState === null ? pc : mc, Uo = !1, a = n(r, i), Uo = !1, Ho && (a = Qo(t, n, r, i)), Zo(e), a;
+		return zo = a, W = t, t.memoizedState = null, t.updateQueue = null, t.lanes = 0, I.H = e === null || e.memoizedState === null ? pc : mc, Uo = !1, a = n(r, i), Uo = !1, Ho && (a = Qo(t, n, r, i)), Zo(e), a;
 	}
 	function Zo(e) {
-		F.H = fc;
+		I.H = fc;
 		var t = G !== null && G.next !== null;
 		if (zo = 0, Bo = G = W = null, Vo = !1, Go = 0, Ko = null, t) throw Error(s(300));
 		e === null || jc || (e = e.dependencies, e !== null && ba(e) && (jc = !0));
@@ -3012,12 +3012,12 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 				var a = e.updateQueue;
 				a.lastEffect = null, a.events = null, a.stores = null, a.memoCache != null && (a.memoCache.index = 0);
 			}
-			F.H = hc, a = t(n, r);
+			I.H = hc, a = t(n, r);
 		} while (Ho);
 		return a;
 	}
 	function $o() {
-		var e = F.H, t = e.useState()[0];
+		var e = I.H, t = e.useState()[0];
 		return t = typeof t.then == "function" ? os(t) : t, e = e.useState()[0], (G === null ? null : G.memoizedState) !== e && (W.flags |= 1024), t;
 	}
 	function es() {
@@ -3076,13 +3076,13 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 	}
 	function os(e) {
 		var t = Go;
-		return Go += 1, Ko === null && (Ko = []), e = Za(Ko, e, t), t = W, (Bo === null ? t.memoizedState : Bo.next) === null && (t = t.alternate, F.H = t === null || t.memoizedState === null ? pc : mc), e;
+		return Go += 1, Ko === null && (Ko = []), e = Za(Ko, e, t), t = W, (Bo === null ? t.memoizedState : Bo.next) === null && (t = t.alternate, I.H = t === null || t.memoizedState === null ? pc : mc), e;
 	}
 	function ss(e) {
 		if (typeof e == "object" && e) {
 			if (typeof e.then == "function") return os(e);
-			if (e.$$typeof === fe) return;
-			if (e.$$typeof === k) return Sa(e);
+			if (e.$$typeof === de) return;
+			if (e.$$typeof === A) return Sa(e);
 		}
 		throw Error(s(438, String(e)));
 	}
@@ -3100,7 +3100,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		if (t ??= {
 			data: [],
 			index: 0
-		}, n === null && (n = as(), W.updateQueue = n), n.memoCache = t, n = t.data[t.index], n === void 0) for (n = t.data[t.index] = Array(e), r = 0; r < e; r++) n[r] = de;
+		}, n === null && (n = as(), W.updateQueue = n), n.memoCache = t, n = t.data[t.index], n === void 0) for (n = t.data[t.index] = Array(e), r = 0; r < e; r++) n[r] = le;
 		return t.index++, n;
 	}
 	function ls(e, t) {
@@ -3263,21 +3263,21 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 					a.listeners.push(e);
 				}
 			};
-			F.T === null ? a.isTransition = !1 : n(!0), r(a), n = t.pending, n === null ? (a.next = t.pending = a, Ss(t, a)) : (a.next = n.next, t.pending = n.next = a);
+			I.T === null ? a.isTransition = !1 : n(!0), r(a), n = t.pending, n === null ? (a.next = t.pending = a, Ss(t, a)) : (a.next = n.next, t.pending = n.next = a);
 		}
 	}
 	function Ss(e, t) {
 		var n = t.action, r = t.payload, i = e.state;
 		if (t.isTransition) {
-			var a = F.T, o = {};
-			o.types = a === null ? null : a.types, F.T = o;
+			var a = I.T, o = {};
+			o.types = a === null ? null : a.types, I.T = o;
 			try {
-				var s = n(i, r), c = F.S;
+				var s = n(i, r), c = I.S;
 				c !== null && c(o, s), Cs(e, t, s);
 			} catch (n) {
 				Ts(e, t, n);
 			} finally {
-				a !== null && o.types !== null && (a.types = o.types), F.T = a;
+				a !== null && o.types !== null && (a.types = o.types), I.T = a;
 			}
 		} else try {
 			a = n(i, r), Cs(e, t, a);
@@ -3485,12 +3485,12 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		return Rr(n, t) ? n : Co.current === null ? !(zo & 106) || zo & 0x40000000 && !(Y & 261930) ? (jc = !0, e.memoizedState = n) : (e = Md(), W.lanes |= e, od |= e, t) : (e = Js(e, n, r), Rr(e, t) || (jc = !0), e);
 	}
 	function Xs(e, t, n, r, i) {
-		var a = I.p;
-		I.p = a !== 0 && 8 > a ? a : 8;
-		var o = F.T, s = {};
-		s.types = o === null ? null : o.types, F.T = s, cc(e, !1, t, n);
+		var a = L.p;
+		L.p = a !== 0 && 8 > a ? a : 8;
+		var o = I.T, s = {};
+		s.types = o === null ? null : o.types, I.T = s, cc(e, !1, t, n);
 		try {
-			var c = i(), l = F.S;
+			var c = i(), l = I.S;
 			l !== null && l(s, c), typeof c == "object" && c && typeof c.then == "function" ? sc(e, t, Ba(c, r), jd(e)) : sc(e, t, r, jd(e));
 		} catch (n) {
 			sc(e, t, {
@@ -3499,13 +3499,13 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 				reason: n
 			}, jd());
 		} finally {
-			I.p = a, o !== null && s.types !== null && (o.types = s.types), F.T = o;
+			L.p = a, o !== null && s.types !== null && (o.types = s.types), I.T = o;
 		}
 	}
 	function Zs() {}
 	function Qs(e, t, n, r) {
 		if (e.tag !== 5) throw Error(s(476));
-		Xs(e, $s(e).queue, t, ge, n === null ? Zs : function() {
+		Xs(e, $s(e).queue, t, he, n === null ? Zs : function() {
 			return ec(e), n(r);
 		});
 	}
@@ -3513,15 +3513,15 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		var t = e.memoizedState;
 		if (t !== null) return t;
 		t = {
-			memoizedState: ge,
-			baseState: ge,
+			memoizedState: he,
+			baseState: he,
 			baseQueue: null,
 			queue: {
 				pending: null,
 				lanes: 0,
 				dispatch: null,
 				lastRenderedReducer: ls,
-				lastRenderedState: ge
+				lastRenderedState: he
 			},
 			next: null
 		};
@@ -3847,7 +3847,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		useEffectEvent: Bs
 	};
 	function gc(e, t, n, r) {
-		t = e.memoizedState, n = n(r, t), n = n == null ? t : w({}, t, n), e.memoizedState = n, e.lanes === 0 && (e.updateQueue.baseState = n);
+		t = e.memoizedState, n = n(r, t), n = n == null ? t : T({}, t, n), e.memoizedState = n, e.lanes === 0 && (e.updateQueue.baseState = n);
 	}
 	var _c = {
 		enqueueSetState: function(e, t, n) {
@@ -3875,7 +3875,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 	function bc(e, t) {
 		var n = t;
 		if ("ref" in t) for (var r in n = {}, t) r !== "ref" && (n[r] = t[r]);
-		if (e = e.defaultProps) for (var i in n === t && (n = w({}, n)), e) n[i] === void 0 && (n[i] = e[i]);
+		if (e = e.defaultProps) for (var i in n === t && (n = T({}, n)), e) n[i] === void 0 && (n[i] = e[i]);
 		return n;
 	}
 	function xc(e) {
@@ -4314,14 +4314,14 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 	function ll(e, t, n) {
 		switch (t.tag) {
 			case 3:
-				Te(t, t.stateNode.containerInfo), ha(t, Oa, e.memoizedState.cache), la();
+				we(t, t.stateNode.containerInfo), ha(t, Oa, e.memoizedState.cache), la();
 				break;
 			case 27:
 			case 5:
-				De(t);
+				Ee(t);
 				break;
 			case 4:
-				Te(t, t.stateNode.containerInfo);
+				we(t, t.stateNode.containerInfo);
 				break;
 			case 10:
 				ha(t, t.type, t.memoizedProps.value);
@@ -4368,20 +4368,20 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 					else {
 						if (e != null) {
 							var i = e.$$typeof;
-							if (i === oe) {
+							if (i === j) {
 								t.tag = 11, t = Nc(null, t, e, r, n);
 								break e;
 							}
-							if (i === j) {
+							if (i === N) {
 								t.tag = 14, t = Pc(null, t, e, r, n);
 								break e;
 							}
-							if (i === k) {
+							if (i === A) {
 								t.tag = 10, t.type = e, t = ol(null, t, n);
 								break e;
 							}
 						}
-						throw t = he(e) || e, Error(s(306, t, ""));
+						throw t = me(e) || e, Error(s(306, t, ""));
 					}
 				}
 				return t;
@@ -4389,7 +4389,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			case 1: return r = t.type, i = bc(r, t.pendingProps), Gc(e, t, r, i, n);
 			case 3:
 				e: {
-					if (Te(t, t.stateNode.containerInfo), e === null) throw Error(s(387));
+					if (we(t, t.stateNode.containerInfo), e === null) throw Error(s(387));
 					r = t.pendingProps;
 					var a = t.memoizedState;
 					i = a.element, po(e, t), bo(t, r, null, n);
@@ -4418,12 +4418,12 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 					t = t.child;
 				}
 				return t;
-			case 26: return Hc(e, t), e === null ? (n = Nm(t.type, null, t.pendingProps, null)) ? t.memoizedState = n : U || (t.stateNode = fp(t.type, t.pendingProps, Ce.current, t)) : t.memoizedState = Nm(t.type, e.memoizedProps, t.pendingProps, e.memoizedState), null;
-			case 27: return De(t), e === null && U && (r = t.stateNode = hm(t.type, t.pendingProps, Ce.current), ea = t, ra = !0, i = ta, Sp(t.type) ? (um = i, ta = lm(r.firstChild)) : ta = i), Mc(e, t, t.pendingProps.children, n), Hc(e, t), e === null && (t.flags |= 4194304), t.child;
-			case 5: return e === null && U && ((i = r = ta) && (r = rm(r, t.type, t.pendingProps, ra), r === null ? i = !1 : (t.stateNode = r, ea = t, ta = lm(r.firstChild), ra = !1, i = !0)), i || aa(t)), De(t), i = t.type, a = t.pendingProps, o = e === null ? null : e.memoizedProps, r = a.children, pp(i, a) ? r = null : o !== null && pp(i, o) && (t.flags |= 32), t.memoizedState !== null && (i = Xo(e, t, $o, null, null, n), sh._currentValue = i), Hc(e, t), Mc(e, t, r, n), t.child;
+			case 26: return Hc(e, t), e === null ? (n = Nm(t.type, null, t.pendingProps, null)) ? t.memoizedState = n : U || (t.stateNode = fp(t.type, t.pendingProps, Se.current, t)) : t.memoizedState = Nm(t.type, e.memoizedProps, t.pendingProps, e.memoizedState), null;
+			case 27: return Ee(t), e === null && U && (r = t.stateNode = hm(t.type, t.pendingProps, Se.current), ea = t, ra = !0, i = ta, Sp(t.type) ? (um = i, ta = lm(r.firstChild)) : ta = i), Mc(e, t, t.pendingProps.children, n), Hc(e, t), e === null && (t.flags |= 4194304), t.child;
+			case 5: return e === null && U && ((i = r = ta) && (r = rm(r, t.type, t.pendingProps, ra), r === null ? i = !1 : (t.stateNode = r, ea = t, ta = lm(r.firstChild), ra = !1, i = !0)), i || aa(t)), Ee(t), i = t.type, a = t.pendingProps, o = e === null ? null : e.memoizedProps, r = a.children, pp(i, a) ? r = null : o !== null && pp(i, o) && (t.flags |= 32), t.memoizedState !== null && (i = Xo(e, t, $o, null, null, n), sh._currentValue = i), Hc(e, t), Mc(e, t, r, n), t.child;
 			case 6: return e === null && U && ((e = n = ta) && (n = im(n, t.pendingProps, ra), n === null ? e = !1 : (t.stateNode = n, ea = t, ta = null, e = !0)), e || aa(t)), null;
 			case 13: return Xc(e, t, n);
-			case 4: return Te(t, t.stateNode.containerInfo), r = t.pendingProps, e === null ? t.child = co(t, null, r, n) : Mc(e, t, r, n), t.child;
+			case 4: return we(t, t.stateNode.containerInfo), r = t.pendingProps, e === null ? t.child = co(t, null, r, n) : Mc(e, t, r, n), t.child;
 			case 11: return Nc(e, t, t.type, t.pendingProps, n);
 			case 7: return r = t.pendingProps, Hc(e, t), Mc(e, t, r, n), t.child;
 			case 8:
@@ -4473,7 +4473,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		}
 	}
 	function ml(e, t) {
-		t !== null && (e.flags |= 4), e.flags & 16384 && (t = e.tag === 22 ? 536870912 : ct(), e.lanes |= t, ud |= t);
+		t !== null && (e.flags |= 4), e.flags & 16384 && (t = e.tag === 22 ? 536870912 : lt(), e.lanes |= t, ud |= t);
 	}
 	function hl(e, t) {
 		if (!U) switch (e.tailMode) {
@@ -4506,30 +4506,30 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			case 9:
 			case 14:
 			case 1: return gl(t), null;
-			case 3: return n = t.stateNode, r = null, e !== null && (r = e.memoizedState.cache), t.memoizedState.cache !== r && (t.flags |= 2048), ga(Oa), Ee(), n.pendingContext && (n.context = n.pendingContext, n.pendingContext = null), (e === null || e.child === null) && (ca(t) ? dl(t) : e === null || e.memoizedState.isDehydrated && !(t.flags & 256) || (t.flags |= 1024, ua())), gl(t), null;
+			case 3: return n = t.stateNode, r = null, e !== null && (r = e.memoizedState.cache), t.memoizedState.cache !== r && (t.flags |= 2048), ga(Oa), Te(), n.pendingContext && (n.context = n.pendingContext, n.pendingContext = null), (e === null || e.child === null) && (ca(t) ? dl(t) : e === null || e.memoizedState.isDehydrated && !(t.flags & 256) || (t.flags |= 1024, ua())), gl(t), null;
 			case 26:
 				var i = t.type, a = t.memoizedState;
 				return e === null ? (dl(t), a === null ? (gl(t), fl(t, i, null, r, n)) : (gl(t), pl(t, a))) : a ? a === e.memoizedState ? (gl(t), t.flags &= -16777217) : (dl(t), gl(t), pl(t, a)) : (e = e.memoizedProps, e !== r && dl(t), gl(t), fl(t, i, e, r, n)), null;
 			case 27:
-				if (Oe(t), n = Ce.current, i = t.type, e !== null && t.stateNode != null) e.memoizedProps !== r && dl(t);
+				if (De(t), n = Se.current, i = t.type, e !== null && t.stateNode != null) e.memoizedProps !== r && dl(t);
 				else {
 					if (!r) {
 						if (t.stateNode === null) throw Error(s(166));
 						return gl(t), t.subtreeFlags &= -33554433, null;
 					}
-					e = xe.current, ca(t) ? oa(t, e) : (e = hm(i, r, n), t.stateNode = e, dl(t));
+					e = be.current, ca(t) ? oa(t, e) : (e = hm(i, r, n), t.stateNode = e, dl(t));
 				}
 				return gl(t), t.subtreeFlags &= -33554433, null;
 			case 5:
-				if (Oe(t), i = t.type, e !== null && t.stateNode != null) e.memoizedProps !== r && dl(t);
+				if (De(t), i = t.type, e !== null && t.stateNode != null) e.memoizedProps !== r && dl(t);
 				else {
 					if (!r) {
 						if (t.stateNode === null) throw Error(s(166));
 						return gl(t), t.subtreeFlags &= -33554433, null;
 					}
-					if (a = xe.current, ca(t)) oa(t, a);
+					if (a = be.current, ca(t)) oa(t, a);
 					else {
-						var o = lp(Ce.current);
+						var o = lp(Se.current);
 						switch (a) {
 							case 1:
 								a = o.createElementNS("http://www.w3.org/2000/svg", i);
@@ -4587,7 +4587,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 				if (e && t.stateNode != null) e.memoizedProps !== r && dl(t);
 				else {
 					if (typeof r != "string" && t.stateNode === null) throw Error(s(166));
-					if (e = Ce.current, ca(t)) {
+					if (e = Se.current, ca(t)) {
 						if (e = t.stateNode, n = t.memoizedProps, r = null, i = ea, i !== null) switch (i.tag) {
 							case 27:
 							case 5: r = i.memoizedProps;
@@ -4623,7 +4623,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 					if (!i) return t.flags & 256 ? (Po(t), t) : (Po(t), null);
 				}
 				return Po(t), t.flags & 128 ? (t.lanes = n, t) : (n = r !== null, e = e !== null && e.memoizedState !== null, n && (r = t.child, i = null, r.alternate !== null && r.alternate.memoizedState !== null && r.alternate.memoizedState.cachePool !== null && (i = r.alternate.memoizedState.cachePool.pool), a = null, r.memoizedState !== null && r.memoizedState.cachePool !== null && (a = r.memoizedState.cachePool.pool), a !== i && (r.flags |= 2048)), n !== e && n && (t.child.flags |= 8192), ml(t, t.updateQueue), gl(t), null);
-			case 4: return Ee(), e === null && Wf(t.stateNode.containerInfo), t.flags |= 67108864, gl(t), null;
+			case 4: return Te(), e === null && Wf(t.stateNode.containerInfo), t.flags |= 67108864, gl(t), null;
 			case 10: return ga(t.type), gl(t), null;
 			case 19:
 				if (Lo(t), r = t.memoizedState, r === null) return gl(t), null;
@@ -4637,13 +4637,13 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 							}
 							e = e.sibling;
 						}
-						r.tail !== null && z() > gd && (t.flags |= 128, i = !0, hl(r, !1), t.lanes = 4194304);
+						r.tail !== null && Be() > gd && (t.flags |= 128, i = !0, hl(r, !1), t.lanes = 4194304);
 					}
 				} else {
 					if (!i) {
 						if (e = Ro(a), e !== null) {
 							if (t.flags |= 128, i = !0, e = e.updateQueue, t.updateQueue = e, ml(t, e), hl(r, !0), r.tail === null && r.tailMode !== "collapsed" && r.tailMode !== "visible" && !a.alternate && !U) return gl(t), null;
-						} else 2 * z() - r.renderingStartTime > gd && n !== 536870912 && (t.flags |= 128, i = !0, hl(r, !1), t.lanes = 4194304);
+						} else 2 * Be() - r.renderingStartTime > gd && n !== 536870912 && (t.flags |= 128, i = !0, hl(r, !1), t.lanes = 4194304);
 					}
 					r.isBackwards ? (a.sibling = t.child, t.child = a) : (e = r.last, e === null ? t.child = a : e.sibling = a, r.last = a);
 				}
@@ -4659,11 +4659,11 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 						}
 						n = !0;
 					}
-					return r.rendering = e, r.tail = e.sibling, r.renderingStartTime = z(), e.sibling = null, a = Fo.current, a = i ? a & 1 | 2 : a & 1, r.tailMode === "visible" || r.tailMode === "collapsed" || !n || U ? Io(t, a) : (n = a, L(Oo, t), L(Fo, n), ko === null && (ko = t)), U && Yi(t, r.treeForkCount), e;
+					return r.rendering = e, r.tail = e.sibling, r.renderingStartTime = Be(), e.sibling = null, a = Fo.current, a = i ? a & 1 | 2 : a & 1, r.tailMode === "visible" || r.tailMode === "collapsed" || !n || U ? Io(t, a) : (n = a, R(Oo, t), R(Fo, n), ko === null && (ko = t)), U && Yi(t, r.treeForkCount), e;
 				}
 				return gl(t), null;
 			case 22:
-			case 23: return Po(t), Do(), r = t.memoizedState !== null, e === null ? r && (t.flags |= 8192) : e.memoizedState !== null !== r && (t.flags |= 8192), r ? n & 536870912 && !(t.flags & 128) && (gl(t), t.subtreeFlags & 6 && (t.flags |= 8192)) : gl(t), n = t.updateQueue, n !== null && ml(t, n.retryQueue), n = null, e !== null && e.memoizedState !== null && e.memoizedState.cachePool !== null && (n = e.memoizedState.cachePool.pool), r = null, t.memoizedState !== null && t.memoizedState.cachePool !== null && (r = t.memoizedState.cachePool.pool), r !== n && (t.flags |= 2048), e !== null && be(Ha), null;
+			case 23: return Po(t), Do(), r = t.memoizedState !== null, e === null ? r && (t.flags |= 8192) : e.memoizedState !== null !== r && (t.flags |= 8192), r ? n & 536870912 && !(t.flags & 128) && (gl(t), t.subtreeFlags & 6 && (t.flags |= 8192)) : gl(t), n = t.updateQueue, n !== null && ml(t, n.retryQueue), n = null, e !== null && e.memoizedState !== null && e.memoizedState.cachePool !== null && (n = e.memoizedState.cachePool.pool), r = null, t.memoizedState !== null && t.memoizedState.cachePool !== null && (r = t.memoizedState.cachePool.pool), r !== n && (t.flags |= 2048), e !== null && ye(Ha), null;
 			case 24: return n = null, e !== null && (n = e.memoizedState.cache), t.memoizedState.cache !== n && (t.flags |= 2048), ga(Oa), gl(t), null;
 			case 25: return null;
 			case 30: return t.flags |= 33554432, gl(t), null;
@@ -4673,10 +4673,10 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 	function vl(e, t) {
 		switch (Qi(t), t.tag) {
 			case 1: return e = t.flags, e & 65536 ? (t.flags = e & -65537 | 128, t) : null;
-			case 3: return ga(Oa), Ee(), e = t.flags, e & 65536 && !(e & 128) ? (t.flags = e & -65537 | 128, t) : null;
+			case 3: return ga(Oa), Te(), e = t.flags, e & 65536 && !(e & 128) ? (t.flags = e & -65537 | 128, t) : null;
 			case 26:
 			case 27:
-			case 5: return Oe(t), null;
+			case 5: return De(t), null;
 			case 31:
 				if (t.memoizedState !== null) {
 					if (Po(t), t.alternate === null) throw Error(s(340));
@@ -4690,10 +4690,10 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 				}
 				return e = t.flags, e & 65536 ? (t.flags = e & -65537 | 128, t) : null;
 			case 19: return Lo(t), e = t.flags, e & 65536 ? (t.flags = e & -65537 | 128, e = t.memoizedState, e !== null && (e.rendering = null, e.tail = null), t.flags |= 4, t) : null;
-			case 4: return Ee(), null;
+			case 4: return Te(), null;
 			case 10: return ga(t.type), null;
 			case 22:
-			case 23: return Po(t), Do(), e !== null && be(Ha), e = t.flags, e & 65536 ? (t.flags = e & -65537 | 128, t) : null;
+			case 23: return Po(t), Do(), e !== null && ye(Ha), e = t.flags, e & 65536 ? (t.flags = e & -65537 | 128, t) : null;
 			case 24: return ga(Oa), null;
 			default: return null;
 		}
@@ -4701,15 +4701,15 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 	function yl(e, t) {
 		switch (Qi(t), t.tag) {
 			case 3:
-				ga(Oa), Ee();
+				ga(Oa), Te();
 				break;
 			case 26:
 			case 27:
 			case 5:
-				Oe(t);
+				De(t);
 				break;
 			case 4:
-				Ee();
+				Te();
 				break;
 			case 31:
 				t.memoizedState !== null && Po(t);
@@ -4725,7 +4725,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 				break;
 			case 22:
 			case 23:
-				Po(t), Do(), e !== null && be(Ha);
+				Po(t), Do(), e !== null && ye(Ha);
 				break;
 			case 24: ga(Oa);
 		}
@@ -5302,7 +5302,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 	}
 	function vu(e) {
 		var t = e.alternate;
-		t !== null && (e.alternate = null, vu(t)), e.child = null, e.deletions = null, e.sibling = null, e.tag === 5 && (t = e.stateNode, t !== null && V(t)), e.stateNode = null, e.return = null, e.dependencies = null, e.memoizedProps = null, e.memoizedState = null, e.pendingProps = null, e.stateNode = null, e.updateQueue = null;
+		t !== null && (e.alternate = null, vu(t)), e.child = null, e.deletions = null, e.sibling = null, e.tag === 5 && (t = e.stateNode, t !== null && kt(t)), e.stateNode = null, e.return = null, e.dependencies = null, e.memoizedProps = null, e.memoizedState = null, e.pendingProps = null, e.stateNode = null, e.updateQueue = null;
 	}
 	var yu = null, bu = !1;
 	function xu(e, t, n) {
@@ -5459,7 +5459,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 										t = e.type, n = e.memoizedProps, i = a.ownerDocument || a;
 										t: switch (t) {
 											case "title":
-												r = i.getElementsByTagName("title")[0], (!r || r[Dt] || r[bt] || r.namespaceURI === "http://www.w3.org/2000/svg" || r.hasAttribute("itemprop")) && (r = i.createElement(t), i.head.insertBefore(r, i.querySelector("head > title"))), np(r, t, n), r[bt] = e, Nt(r), t = r;
+												r = i.getElementsByTagName("title")[0], (!r || r[Dt] || r[bt] || r.namespaceURI === "http://www.w3.org/2000/svg" || r.hasAttribute("itemprop")) && (r = i.createElement(t), i.head.insertBefore(r, i.querySelector("head > title"))), np(r, t, n), r[bt] = e, V(r), t = r;
 												break e;
 											case "link":
 												if (a = Gm("link", "href", i).get(t + (n.href || ""))) {
@@ -5481,7 +5481,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 												break;
 											default: throw Error(s(468, t));
 										}
-										r[bt] = e, Nt(r), t = r;
+										r[bt] = e, V(r), t = r;
 									}
 									e.stateNode = t;
 								}
@@ -5533,7 +5533,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 				Du(t, e, n), Au(e), i & 4 && (t = e.updateQueue, t !== null && (e.updateQueue = null, Eu(e, t)));
 				break;
 			case 13:
-				Du(t, e, n), Au(e), e.child.flags & 8192 && e.memoizedState !== null != (r !== null && r.memoizedState !== null) && (md = z()), i & 4 && (t = e.updateQueue, t !== null && (e.updateQueue = null, Eu(e, t)));
+				Du(t, e, n), Au(e), e.child.flags & 8192 && e.memoizedState !== null != (r !== null && r.memoizedState !== null) && (md = Be()), i & 4 && (t = e.updateQueue, t !== null && (e.updateQueue = null, Eu(e, t)));
 				break;
 			case 22:
 				a = e.memoizedState !== null, o = r !== null && r.memoizedState !== null;
@@ -5987,7 +5987,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		}
 	}, Qu = typeof WeakMap == "function" ? WeakMap : Map, q = 0, $u = null, J = null, Y = 0, X = 0, ed = null, td = !1, nd = !1, rd = !1, id = 0, ad = 0, od = 0, sd = 0, cd = 0, ld = 0, ud = 0, dd = null, fd = null, pd = !1, md = 0, hd = 0, gd = 1e400, _d = null, vd = null, yd = 0, bd = null, xd = null, Sd = 0, Cd = 0, wd = null, Td = null, Ed = null, Dd = null, Od = null, kd = 0, Ad = null;
 	function jd() {
-		return q & 2 && Y !== 0 ? Y & -Y : F.T === null ? _t() : Pf();
+		return q & 2 && Y !== 0 ? Y & -Y : I.T === null ? _t() : Pf();
 	}
 	function Md() {
 		if (ld === 0) {
@@ -6005,11 +6005,11 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		}
 	}
 	function Pd(e, t, n) {
-		(e === $u && (X === 2 || X === 9) || e.cancelPendingCommit !== null) && (Vd(e, 0), Rd(e, Y, ld, !1)), ut(e, n), q & 2 && e === $u || (e === $u && (!(q & 2) && (sd |= n), ad === 4 && Rd(e, Y, ld, !1)), Ef(e));
+		(e === $u && (X === 2 || X === 9) || e.cancelPendingCommit !== null) && (Vd(e, 0), Rd(e, Y, ld, !1)), B(e, n), q & 2 && e === $u || (e === $u && (!(q & 2) && (sd |= n), ad === 4 && Rd(e, Y, ld, !1)), Ef(e));
 	}
 	function Fd(e, t, n) {
 		if (q & 6) throw Error(s(327));
-		var r = !n && !(t & 127) && (t & e.expiredLanes) === 0 || at(e, t), i = r ? Yd(e, t) : qd(e, t, !0), a = r;
+		var r = !n && !(t & 127) && (t & e.expiredLanes) === 0 || ot(e, t), i = r ? Yd(e, t) : qd(e, t, !0), a = r;
 		do {
 			if (i === 0) {
 				nd && !r && Rd(e, t, 0, !1);
@@ -6057,8 +6057,8 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 						case 5: break;
 						default: throw Error(s(329));
 					}
-					if ((t & 62914560) === t && (i = md + 300 - z(), 10 < i)) {
-						if (Rd(r, t, ld, !td), it(r, 0, !0) !== 0) break e;
+					if ((t & 62914560) === t && (i = md + 300 - Be(), 10 < i)) {
+						if (Rd(r, t, ld, !td), at(r, 0, !0) !== 0) break e;
 						Sd = t, r.timeoutHandle = gp(Id.bind(null, r, n, fd, _d, pd, t, ld, sd, ud, td, a, "Throttled", -0, 0), i);
 						break e;
 					}
@@ -6081,7 +6081,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			waitingForImages: !0,
 			waitingForViewTransition: !1,
 			unsuspend: hn
-		}, zl = null, Gu(t, a, d), h && (m = d, h = e.containerInfo, h = (h.nodeType === 9 ? h : h.ownerDocument).__reactViewTransition, h != null && (m.count++, m.waitingForViewTransition = !0, m = nh.bind(m), h.finished.then(m, m))), m = (a & 62914560) === a ? md - z() : (a & 4194048) === a ? hd - z() : 0, m = eh(d, m), m !== null) ? (Sd = a, e.cancelPendingCommit = m(nf.bind(null, e, t, a, n, r, i, o, s, c, l, u, d, null, f, p)), Rd(e, a, o, !l)) : nf(e, t, a, n, r, i, o, s, c, l, u, d);
+		}, zl = null, Gu(t, a, d), h && (m = d, h = e.containerInfo, h = (h.nodeType === 9 ? h : h.ownerDocument).__reactViewTransition, h != null && (m.count++, m.waitingForViewTransition = !0, m = nh.bind(m), h.finished.then(m, m))), m = (a & 62914560) === a ? md - Be() : (a & 4194048) === a ? hd - Be() : 0, m = eh(d, m), m !== null) ? (Sd = a, e.cancelPendingCommit = m(nf.bind(null, e, t, a, n, r, i, o, s, c, l, u, d, null, f, p)), Rd(e, a, o, !l)) : nf(e, t, a, n, r, i, o, s, c, l, u, d);
 	}
 	function Ld(e) {
 		for (var t = e;;) {
@@ -6108,7 +6108,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		return !0;
 	}
 	function Rd(e, t, n, r) {
-		t = ot(e, t), t &= ~cd, t &= ~sd, e.suspendedLanes |= t, e.pingedLanes &= ~t, r && (e.warmLanes |= t), r = e.expirationTimes;
+		t = st(e, t), t &= ~cd, t &= ~sd, e.suspendedLanes |= t, e.pingedLanes &= ~t, r && (e.warmLanes |= t), r = e.expirationTimes;
 		for (var i = t; 0 < i;) {
 			var a = 31 - Ze(i), o = 1 << a;
 			r[a] = -1, i &= ~o;
@@ -6128,22 +6128,22 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 	}
 	function Vd(e, t) {
 		var n = e.timeoutHandle;
-		return n !== -1 && (e.timeoutHandle = -1, _p(n)), n = e.cancelPendingCommit, n !== null && (e.cancelPendingCommit = null, n()), Sd = 0, Bd(), $u = e, J = n = ji(e.current, null), Y = t, X = 0, ed = null, td = !1, nd = at(e, t), rd = !1, ud = ld = cd = sd = od = ad = 0, fd = dd = null, pd = !1, id = ot(e, t), xi(), n;
+		return n !== -1 && (e.timeoutHandle = -1, _p(n)), n = e.cancelPendingCommit, n !== null && (e.cancelPendingCommit = null, n()), Sd = 0, Bd(), $u = e, J = n = ji(e.current, null), Y = t, X = 0, ed = null, td = !1, nd = ot(e, t), rd = !1, ud = ld = cd = sd = od = ad = 0, fd = dd = null, pd = !1, id = st(e, t), xi(), n;
 	}
 	function Hd(e, t) {
-		W = null, F.H = fc, t === Ka || t === Ja ? (t = eo(), X = 3) : t === qa ? (t = eo(), X = 4) : X = t === Ac ? 8 : typeof t == "object" && t && typeof t.then == "function" ? 6 : 1, ed = t, J === null && (ad = 1, wc(e, zi(t, e.current)));
+		W = null, I.H = fc, t === Ka || t === Ja ? (t = eo(), X = 3) : t === qa ? (t = eo(), X = 4) : X = t === Ac ? 8 : typeof t == "object" && t && typeof t.then == "function" ? 6 : 1, ed = t, J === null && (ad = 1, wc(e, zi(t, e.current)));
 	}
 	function Ud() {
 		var e = Oo.current;
 		return e === null ? !0 : (Y & 4194048) === Y ? ko === null : (Y & 62914560) === Y || Y & 536870912 ? e === ko : !1;
 	}
 	function Wd() {
-		var e = F.H;
-		return F.H = fc, e === null ? fc : e;
+		var e = I.H;
+		return I.H = fc, e === null ? fc : e;
 	}
 	function Gd() {
-		var e = F.A;
-		return F.A = Zu, e;
+		var e = I.A;
+		return I.A = Zu, e;
 	}
 	function Kd() {
 		ad = 4, td || (Y & 4194048) !== Y && Oo.current !== null || (nd = !0), !(od & 0x7ffffff) && !(sd & 0x7ffffff) || $u === null || Rd($u, Y, ld, !1);
@@ -6182,7 +6182,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 				Hd(e, t);
 			}
 		while (1);
-		return t && e.shellSuspendCounter++, ma = pa = null, q = r, F.H = i, F.A = a, J === null && ($u = null, Y = 0, xi()), o;
+		return t && e.shellSuspendCounter++, ma = pa = null, q = r, I.H = i, I.A = a, J === null && ($u = null, Y = 0, xi()), o;
 	}
 	function Jd() {
 		for (; J !== null;) Zd(J);
@@ -6191,7 +6191,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		var n = q;
 		q |= 2;
 		var r = Wd(), i = Gd();
-		$u !== e || Y !== t ? (_d = null, gd = z() + 500, Vd(e, t)) : nd = at(e, t);
+		$u !== e || Y !== t ? (_d = null, gd = Be() + 500, Vd(e, t)) : nd = ot(e, t);
 		e: do
 			try {
 				if (X !== 0 && J !== null) {
@@ -6255,7 +6255,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 				Hd(e, t);
 			}
 		while (1);
-		return ma = pa = null, F.H = r, F.A = i, q = n, J === null ? ($u = null, Y = 0, xi(), ad) : 0;
+		return ma = pa = null, I.H = r, I.A = i, q = n, J === null ? ($u = null, Y = 0, xi(), ad) : 0;
 	}
 	function Xd() {
 		for (; J !== null && !Re();) Zd(J);
@@ -6346,14 +6346,14 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 	}
 	function rf(e, t, n, r, i, a, o) {
 		var s = t.lanes | t.childLanes;
-		if (Cd = s, s |= bi, dt(e, n, s, r, i, a), Dd = null, (n & 335544064) === n ? (Od = Na(e), r = 10262) : (Od = null, r = 10256), (t.subtreeFlags & r) !== 0 || (t.flags & r) !== 0 ? (e.callbackNode = null, e.callbackPriority = 0, yf(Ue, function() {
+		if (Cd = s, s |= bi, dt(e, n, s, r, i, a), Dd = null, (n & 335544064) === n ? (Od = Na(e), r = 10262) : (Od = null, r = 10256), (t.subtreeFlags & r) !== 0 || (t.flags & r) !== 0 ? (e.callbackNode = null, e.callbackPriority = 0, yf(We, function() {
 			return ff(), null;
 		})) : (e.callbackNode = null, e.callbackPriority = 0), Rl = !1, r = !!(t.flags & 13878), t.subtreeFlags & 13878 || r) {
-			r = F.T, F.T = null, i = I.p, I.p = 2, a = q, q |= 4;
+			r = I.T, I.T = null, i = L.p, L.p = 2, a = q, q |= 4;
 			try {
 				fu(e, t, n);
 			} finally {
-				q = a, I.p = i, F.T = r;
+				q = a, L.p = i, I.T = r;
 			}
 		}
 		yd = 1, Rl ? Ed = Mp(o, e.containerInfo, Od, sf, cf, of, lf, ff, af, null, null) : (sf(), cf(), lf());
@@ -6369,9 +6369,9 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			yd = 0;
 			var e = bd, t = xd, n = Sd, r = !!(t.flags & 13878);
 			if (t.subtreeFlags & 13878 || r) {
-				r = F.T, F.T = null;
-				var i = I.p;
-				I.p = 2;
+				r = I.T, I.T = null;
+				var i = L.p;
+				L.p = 2;
 				var a = q;
 				q |= 4;
 				try {
@@ -6406,7 +6406,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 					}
 					gh = !!sp, cp = sp = null;
 				} finally {
-					q = a, I.p = i, F.T = r;
+					q = a, L.p = i, I.T = r;
 				}
 			}
 			e.current = t, yd = 2;
@@ -6417,15 +6417,15 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			yd = 0;
 			var e = bd, t = xd, n = !!(t.flags & 8772);
 			if (t.subtreeFlags & 8772 || n) {
-				n = F.T, F.T = null;
-				var r = I.p;
-				I.p = 2;
+				n = I.T, I.T = null;
+				var r = L.p;
+				L.p = 2;
 				var i = q;
 				q |= 4;
 				try {
 					mu(e, t.alternate, t);
 				} finally {
-					q = i, I.p = r, F.T = n;
+					q = i, L.p = r, I.T = n;
 				}
 			}
 			yd = 3;
@@ -6441,14 +6441,14 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 				Ye.onCommitFiberRoot(Je, n, void 0, (n.current.flags & 128) == 128);
 			} catch {}
 			if (i !== null) {
-				n = F.T, a = I.p, I.p = 2, F.T = null;
+				n = I.T, a = L.p, L.p = 2, I.T = null;
 				try {
 					for (var o = t.onRecoverableError, s = 0; s < i.length; s++) {
 						var c = i[s];
 						o(c.value, { componentStack: c.stack });
 					}
 				} finally {
-					F.T = n, I.p = a;
+					I.T = n, L.p = a;
 				}
 			}
 			if (i = Dd, o = Od, Od = null, i !== null && (Dd = null, o === null && (o = []), e !== null)) for (c = 0; c < i.length; c++) n = (0, i[c])(o), n !== void 0 && e.finished.finally(n);
@@ -6465,9 +6465,9 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		if (yd !== 5) return !1;
 		var e = bd, t = Cd;
 		Cd = 0;
-		var n = gt(Sd), r = F.T, i = I.p;
+		var n = gt(Sd), r = I.T, i = L.p;
 		try {
-			I.p = 32 > n ? 32 : n, F.T = null, n = wd, wd = null;
+			L.p = 32 > n ? 32 : n, I.T = null, n = wd, wd = null;
 			var a = bd, o = Sd;
 			if (yd = 0, xd = bd = null, Sd = 0, q & 6) throw Error(s(331));
 			var c = q;
@@ -6476,11 +6476,11 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			} catch {}
 			return !0;
 		} finally {
-			I.p = i, F.T = r, uf(e, t);
+			L.p = i, I.T = r, uf(e, t);
 		}
 	}
 	function pf(e, t, n) {
-		t = zi(n, t), t = Ec(e.stateNode, t, 2), e = ho(e, t, 2), e !== null && (ut(e, 2), Ef(e));
+		t = zi(n, t), t = Ec(e.stateNode, t, 2), e = ho(e, t, 2), e !== null && (B(e, 2), Ef(e));
 	}
 	function Z(e, t, n) {
 		if (e.tag === 3) pf(e, e, n);
@@ -6492,7 +6492,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			if (t.tag === 1) {
 				var r = t.stateNode;
 				if (typeof t.type.getDerivedStateFromError == "function" || typeof r.componentDidCatch == "function" && (vd === null || !vd.has(r))) {
-					e = zi(n, e), n = Dc(2), r = ho(t, n, 2), r !== null && (Oc(n, r, t, e), ut(r, 2), Ef(r));
+					e = zi(n, e), n = Dc(2), r = ho(t, n, 2), r !== null && (Oc(n, r, t, e), B(r, 2), Ef(r));
 					break;
 				}
 			}
@@ -6510,10 +6510,10 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 	}
 	function hf(e, t, n) {
 		var r = e.pingCache;
-		r !== null && r.delete(t), e.pingedLanes |= e.suspendedLanes & n, e.warmLanes &= ~n, $u === e && (Y & n) === n && (ad === 4 || ad === 3 && (Y & 62914560) === Y && 300 > z() - md ? q & 2 ? cd |= n : Vd(e, 0) : cd |= n, ud === Y && (ud = 0)), Ef(e);
+		r !== null && r.delete(t), e.pingedLanes |= e.suspendedLanes & n, e.warmLanes &= ~n, $u === e && (Y & n) === n && (ad === 4 || ad === 3 && (Y & 62914560) === Y && 300 > Be() - md ? q & 2 ? cd |= n : Vd(e, 0) : cd |= n, ud === Y && (ud = 0)), Ef(e);
 	}
 	function gf(e, t) {
-		t === 0 && (t = ct()), e = wi(e, t), e !== null && (ut(e, t), Ef(e));
+		t === 0 && (t = lt()), e = wi(e, t), e !== null && (B(e, t), Ef(e));
 	}
 	function _f(e) {
 		var t = e.memoizedState, n = 0;
@@ -6538,7 +6538,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		r !== null && r.delete(t), gf(e, n);
 	}
 	function yf(e, t) {
-		return Le(e, t);
+		return Ie(e, t);
 	}
 	var bf = null, xf = null, Sf = !1, Cf = !1, wf = !1, Tf = 0;
 	function Ef(e) {
@@ -6558,7 +6558,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 								a = (1 << 31 - Ze(42 | e) + 1) - 1, a &= i & ~(o & ~s), a = a & 0xc000095 ? a & 0xc000095 | 1 : a ? a | 2 : 0;
 							}
 							a !== 0 && (n = !0, Mf(r, a));
-						} else a = Y, a = it(r, r === $u ? a : 0, r.cancelPendingCommit !== null || r.timeoutHandle !== -1), !(a & 3) || at(r, a) || (n = !0, Mf(r, a));
+						} else a = Y, a = at(r, r === $u ? a : 0, r.cancelPendingCommit !== null || r.timeoutHandle !== -1), !(a & 3) || ot(r, a) || (n = !0, Mf(r, a));
 					}
 					r = r.next;
 				}
@@ -6573,7 +6573,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		Cf = Sf = !1;
 		var e = 0;
 		Tf !== 0 && hp() && (e = Tf);
-		for (var t = z(), n = null, r = bf; r !== null;) {
+		for (var t = Be(), n = null, r = bf; r !== null;) {
 			var i = r.next, a = Af(r, t);
 			a === 0 ? (r.next = null, n === null ? bf = i : n.next = i, i === null && (xf = n)) : (n = r, (e !== 0 || a & 3) && (Cf = !0)), r = i;
 		}
@@ -6582,34 +6582,34 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 	function Af(e, t) {
 		for (var n = e.suspendedLanes, r = e.pingedLanes, i = e.expirationTimes, a = e.pendingLanes & -62914561; 0 < a;) {
 			var o = 31 - Ze(a), s = 1 << o, c = i[o];
-			c === -1 ? ((s & n) === 0 || (s & r) !== 0) && (i[o] = st(s, t)) : c <= t && (e.expiredLanes |= s), a &= ~s;
+			c === -1 ? ((s & n) === 0 || (s & r) !== 0) && (i[o] = ct(s, t)) : c <= t && (e.expiredLanes |= s), a &= ~s;
 		}
-		if (t = $u, n = Y, n = it(e, e === t ? n : 0, e.cancelPendingCommit !== null || e.timeoutHandle !== -1), r = e.callbackNode, n === 0 || e === t && (X === 2 || X === 9) || e.cancelPendingCommit !== null) return r !== null && r !== null && R(r), e.callbackNode = null, e.callbackPriority = 0;
-		if (!(n & 3) || at(e, n)) {
+		if (t = $u, n = Y, n = at(e, e === t ? n : 0, e.cancelPendingCommit !== null || e.timeoutHandle !== -1), r = e.callbackNode, n === 0 || e === t && (X === 2 || X === 9) || e.cancelPendingCommit !== null) return r !== null && r !== null && Le(r), e.callbackNode = null, e.callbackPriority = 0;
+		if (!(n & 3) || ot(e, n)) {
 			if (t = n & -n, t === e.callbackPriority) return t;
-			switch (r !== null && R(r), gt(n)) {
+			switch (r !== null && Le(r), gt(n)) {
 				case 2:
 				case 8:
-					n = He;
+					n = Ue;
 					break;
 				case 32:
-					n = Ue;
+					n = We;
 					break;
 				case 268435456:
 					n = Ge;
 					break;
-				default: n = Ue;
+				default: n = We;
 			}
-			return r = jf.bind(null, e), n = Le(n, r), e.callbackPriority = t, e.callbackNode = n, t;
+			return r = jf.bind(null, e), n = Ie(n, r), e.callbackPriority = t, e.callbackNode = n, t;
 		}
-		return r !== null && r !== null && R(r), e.callbackPriority = 2, e.callbackNode = null, 2;
+		return r !== null && r !== null && Le(r), e.callbackPriority = 2, e.callbackNode = null, 2;
 	}
 	function jf(e, t) {
 		if (yd !== 0 && yd !== 5) return e.callbackNode = null, e.callbackPriority = 0, null;
 		var n = e.callbackNode;
 		if (df() && e.callbackNode !== n) return null;
 		var r = Y;
-		return r = it(e, e === $u ? r : 0, e.cancelPendingCommit !== null || e.timeoutHandle !== -1), r === 0 ? null : (Fd(e, r, t), Af(e, z()), e.callbackNode != null && e.callbackNode === n ? jf.bind(null, e) : null);
+		return r = at(e, e === $u ? r : 0, e.cancelPendingCommit !== null || e.timeoutHandle !== -1), r === 0 ? null : (Fd(e, r, t), Af(e, Be()), e.callbackNode != null && e.callbackNode === n ? jf.bind(null, e) : null);
 	}
 	function Mf(e, t) {
 		if (df()) return null;
@@ -6617,7 +6617,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 	}
 	function Nf() {
 		bp(function() {
-			q & 6 ? Le(Ve, Of) : kf();
+			q & 6 ? Ie(He, Of) : kf();
 		});
 	}
 	function Pf() {
@@ -6753,7 +6753,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 					o = o.return;
 				}
 				for (; s !== null;) {
-					if (o = kt(s), o === null) return;
+					if (o = At(s), o === null) return;
 					if (c = o.tag, c === 5 || c === 6 || c === 26 || c === 27) {
 						r = a = o;
 						continue e;
@@ -6863,11 +6863,11 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			}
 			if (!(t & 7)) {
 				e: {
-					if (c = e === "mouseover" || e === "pointerover", s = e === "mouseout" || e === "pointerout", c && n !== gn && (u = n.relatedTarget || n.fromElement) && (kt(u) || u[St])) break e;
-					(s || c) && (u = i.window === i ? i : (c = i.ownerDocument) ? c.defaultView || c.parentWindow : window, s ? (c = n.relatedTarget || n.toElement, s = r, c = c ? kt(c) : null, c !== null && (f = l(c), d = c.tag, c !== f || d !== 5 && d !== 27 && d !== 6) && (c = null)) : (s = null, c = r), s !== c && (d = Un, g = "onMouseLeave", p = "onMouseEnter", m = "mouse", (e === "pointerout" || e === "pointerover") && (d = tr, g = "onPointerLeave", p = "onPointerEnter", m = "pointer"), f = s == null ? u : jt(s), h = c == null ? u : jt(c), u = new d(g, m + "leave", s, n, i), u.target = f, u.relatedTarget = h, g = null, kt(i) === r && (d = new d(p, m + "enter", c, n, i), d.target = h, d.relatedTarget = f, g = d), f = g, d = s && c ? ne(s, c, Yf) : null, s !== null && Xf(o, u, s, d, !1), c !== null && f !== null && Xf(o, f, c, d, !0)));
+					if (c = e === "mouseover" || e === "pointerover", s = e === "mouseout" || e === "pointerout", c && n !== gn && (u = n.relatedTarget || n.fromElement) && (At(u) || u[St])) break e;
+					(s || c) && (u = i.window === i ? i : (c = i.ownerDocument) ? c.defaultView || c.parentWindow : window, s ? (c = n.relatedTarget || n.toElement, s = r, c = c ? At(c) : null, c !== null && (f = l(c), d = c.tag, c !== f || d !== 5 && d !== 27 && d !== 6) && (c = null)) : (s = null, c = r), s !== c && (d = Un, g = "onMouseLeave", p = "onMouseEnter", m = "mouse", (e === "pointerout" || e === "pointerover") && (d = tr, g = "onPointerLeave", p = "onPointerEnter", m = "pointer"), f = s == null ? u : Mt(s), h = c == null ? u : Mt(c), u = new d(g, m + "leave", s, n, i), u.target = f, u.relatedTarget = h, g = null, At(i) === r && (d = new d(p, m + "enter", c, n, i), d.target = h, d.relatedTarget = f, g = d), f = g, d = s && c ? w(s, c, Yf) : null, s !== null && Xf(o, u, s, d, !1), c !== null && f !== null && Xf(o, f, c, d, !0)));
 				}
 				e: {
-					if (s = r ? jt(r) : window, c = s.nodeName && s.nodeName.toLowerCase(), c === "select" || c === "input" && s.type === "file") var _ = Er;
+					if (s = r ? Mt(r) : window, c = s.nodeName && s.nodeName.toLowerCase(), c === "select" || c === "input" && s.type === "file") var _ = Er;
 					else if (br(s)) {
 						if (Dr) _ = Ir;
 						else {
@@ -6881,7 +6881,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 					}
 					v && v(e, s, r);
 				}
-				switch (v = r ? jt(r) : window, e) {
+				switch (v = r ? Mt(r) : window, e) {
 					case "focusin":
 						(br(v) || v.contentEditable === "true") && (qr = v, Jr = r, Yr = null);
 						break;
@@ -7506,7 +7506,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		return e === 1 && t === "foreignObject" ? 0 : e;
 	}
 	function fp(e, t, n, r) {
-		return n = lp(n).createElement(e), n[bt] = r, n[xt] = t, np(n, e, t), Nt(n), n;
+		return n = lp(n).createElement(e), n[bt] = r, n[xt] = t, np(n, e, t), V(n), n;
 	}
 	function pp(e, t) {
 		return e === "textarea" || e === "noscript" || typeof t.children == "string" || typeof t.children == "number" || typeof t.children == "bigint" || typeof t.dangerouslySetInnerHTML == "object" && t.dangerouslySetInnerHTML !== null && t.dangerouslySetInnerHTML.__html != null;
@@ -7680,7 +7680,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		this._scope = document.documentElement, this._selector = "::view-transition-" + e + "(" + t + ")";
 	}
 	Np.prototype.animate = function(e, t) {
-		return t = typeof t == "number" ? { duration: t } : w({}, t), t.pseudoElement = this._selector, this._scope.animate(e, t);
+		return t = typeof t == "number" ? { duration: t } : T({}, t), t.pseudoElement = this._selector, this._scope.animate(e, t);
 	}, Np.prototype.getAnimations = function() {
 		for (var e = this._scope, t = this._selector, n = e.getAnimations({ subtree: !0 }), r = [], i = 0; i < n.length; i++) {
 			var a = n[i].effect;
@@ -7875,7 +7875,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		return s = r && a && o & Node.DOCUMENT_POSITION_FOLLOWING && s & Node.DOCUMENT_POSITION_PRECEDING, t = r && t === e || a && i === e || c || s ? Node.DOCUMENT_POSITION_CONTAINED_BY : !r && t === e || !a && i === e ? Node.DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC : o, t & Node.DOCUMENT_POSITION_DISCONNECTED || t & Node.DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC || Xp(t, this._fragmentFiber, n[0], n[n.length - 1], e) ? t : Node.DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC;
 	};
 	function Xp(e, t, n, r, i) {
-		var a = kt(i);
+		var a = At(i);
 		if (e & Node.DOCUMENT_POSITION_CONTAINED_BY) {
 			if (n = !!a) e: {
 				for (; a !== null;) {
@@ -7903,7 +7903,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			}
 			return a;
 		}
-		return e & Node.DOCUMENT_POSITION_PRECEDING ? ((t = !!a) && !(t = a === n) && (t = ne(n, a, C), t === null ? t = !1 : (h(t, !0, ee, a, n), a = x, x = null, t = a !== null)), t) : e & Node.DOCUMENT_POSITION_FOLLOWING ? ((t = !!a) && !(t = a === r) && (t = ne(r, a, C), t === null ? t = !1 : (h(t, !0, te, a, r), a = x, S = x = null, t = a !== null)), t) : !1;
+		return e & Node.DOCUMENT_POSITION_PRECEDING ? ((t = !!a) && !(t = a === n) && (t = w(n, a, C), t === null ? t = !1 : (h(t, !0, ee, a, n), a = x, x = null, t = a !== null)), t) : e & Node.DOCUMENT_POSITION_FOLLOWING ? ((t = !!a) && !(t = a === r) && (t = w(r, a, C), t === null ? t = !1 : (h(t, !0, te, a, r), a = x, S = x = null, t = a !== null)), t) : !1;
 	}
 	function Zp(e, t) {
 		var n = e.ownerDocument.createRange();
@@ -7972,7 +7972,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 				case "HTML":
 				case "HEAD":
 				case "BODY":
-					nm(n), V(n);
+					nm(n), kt(n);
 					continue;
 				case "SCRIPT":
 				case "STYLE": continue;
@@ -8115,11 +8115,11 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			var i = n[r];
 			n.hasOwnProperty(r) && i != null && $(e, t, r, null, rp, i);
 		}
-		n.dangerouslySetInnerHTML != null && (e.textContent = ""), e.onclick === hn && (e.onclick = null), V(e);
+		n.dangerouslySetInnerHTML != null && (e.textContent = ""), e.onclick === hn && (e.onclick = null), kt(e);
 	}
 	function _m(e) {
 		for (var t = e.attributes; t.length;) e.removeAttributeNode(t[0]);
-		V(e);
+		kt(e);
 	}
 	var vm = /* @__PURE__ */ new Map(), ym = /* @__PURE__ */ new Set();
 	function bm(e) {
@@ -8129,8 +8129,8 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		}
 		return e.nodeType === 9 ? e : e.ownerDocument;
 	}
-	var xm = I.d;
-	I.d = {
+	var xm = L.d;
+	L.d = {
 		f: Sm,
 		r: Cm,
 		D: Em,
@@ -8146,7 +8146,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		return e || t;
 	}
 	function Cm(e) {
-		var t = At(e);
+		var t = jt(e);
 		t !== null && t.tag === 5 && t.type === "form" ? ec(t) : xm.r(e);
 	}
 	var wm = typeof document > "u" ? null : document;
@@ -8158,7 +8158,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 				rel: e,
 				crossOrigin: n,
 				href: t
-			}, r.querySelector(i) === null && (t = r.createElement("link"), np(t, "link", e), Nt(t), r.head.appendChild(t)));
+			}, r.querySelector(i) === null && (t = r.createElement("link"), np(t, "link", e), V(t), r.head.appendChild(t)));
 		}
 	}
 	function Em(e) {
@@ -8180,7 +8180,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 					break;
 				case "script": a = Rm(e);
 			}
-			if (!(vm.has(a) || (e = w({
+			if (!(vm.has(a) || (e = T({
 				rel: "preload",
 				href: t === "image" && n && n.imageSrcSet ? void 0 : e,
 				as: t
@@ -8188,7 +8188,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 				var o = r.createElement("link");
 				np(o, "link", e), t === "style" && (o[Ot] = !0, o.onload = o.onerror = function() {
 					Pt(o);
-				}), Nt(o), r.head.appendChild(o);
+				}), V(o), r.head.appendChild(o);
 			}
 		}
 	}
@@ -8205,7 +8205,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 				case "worker":
 				case "script": a = Rm(e);
 			}
-			if (!vm.has(a) && (e = w({
+			if (!vm.has(a) && (e = T({
 				rel: "modulepreload",
 				href: e
 			}, t), vm.set(a, e), n.querySelector(i) === null)) {
@@ -8217,7 +8217,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 					case "worker":
 					case "script": if (n.querySelector(zm(a))) return;
 				}
-				r = n.createElement("link"), np(r, "link", e), Nt(r), n.head.appendChild(r);
+				r = n.createElement("link"), np(r, "link", e), V(r), n.head.appendChild(r);
 			}
 		}
 	}
@@ -8225,7 +8225,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		xm.S(e, t, n);
 		var r = wm;
 		if (r && e) {
-			var i = Mt(r).hoistableStyles, a = Pm(e);
+			var i = Nt(r).hoistableStyles, a = Pm(e);
 			t ||= "default";
 			var o = i.get(a);
 			if (!o) {
@@ -8235,13 +8235,13 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 				};
 				if (o = r.querySelector(Fm(a))) s.loading = 5;
 				else {
-					e = w({
+					e = T({
 						rel: "stylesheet",
 						href: e,
 						"data-precedence": t
 					}, n), (n = vm.get(a)) && Hm(e, n);
 					var c = o = r.createElement("link");
-					Nt(c), np(c, "link", e), c._p = new Promise(function(e, t) {
+					V(c), np(c, "link", e), c._p = new Promise(function(e, t) {
 						c.onload = e, c.onerror = t;
 					}), c.addEventListener("load", function() {
 						s.loading |= 1;
@@ -8262,11 +8262,11 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		xm.X(e, t);
 		var n = wm;
 		if (n && e) {
-			var r = Mt(n).hoistableScripts, i = Rm(e), a = r.get(i);
-			a || (a = n.querySelector(zm(i)), a || (e = w({
+			var r = Nt(n).hoistableScripts, i = Rm(e), a = r.get(i);
+			a || (a = n.querySelector(zm(i)), a || (e = T({
 				src: e,
 				async: !0
-			}, t), (t = vm.get(i)) && Um(e, t), a = n.createElement("script"), Nt(a), np(a, "link", e), n.head.appendChild(a)), a = {
+			}, t), (t = vm.get(i)) && Um(e, t), a = n.createElement("script"), V(a), np(a, "link", e), n.head.appendChild(a)), a = {
 				type: "script",
 				instance: a,
 				count: 1,
@@ -8278,12 +8278,12 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		xm.M(e, t);
 		var n = wm;
 		if (n && e) {
-			var r = Mt(n).hoistableScripts, i = Rm(e), a = r.get(i);
-			a || (a = n.querySelector(zm(i)), a || (e = w({
+			var r = Nt(n).hoistableScripts, i = Rm(e), a = r.get(i);
+			a || (a = n.querySelector(zm(i)), a || (e = T({
 				src: e,
 				async: !0,
 				type: "module"
-			}, t), (t = vm.get(i)) && Um(e, t), a = n.createElement("script"), Nt(a), np(a, "link", e), n.head.appendChild(a)), a = {
+			}, t), (t = vm.get(i)) && Um(e, t), a = n.createElement("script"), V(a), np(a, "link", e), n.head.appendChild(a)), a = {
 				type: "script",
 				instance: a,
 				count: 1,
@@ -8292,12 +8292,12 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		}
 	}
 	function Nm(e, t, n, r) {
-		var i = (i = Ce.current) ? bm(i) : null;
+		var i = (i = Se.current) ? bm(i) : null;
 		if (!i) throw Error(s(446));
 		switch (e) {
 			case "meta":
 			case "title": return null;
-			case "style": return typeof n.precedence == "string" && typeof n.href == "string" ? (n = Pm(n.href), t = Mt(i).hoistableStyles, r = t.get(n), r || (r = {
+			case "style": return typeof n.precedence == "string" && typeof n.href == "string" ? (n = Pm(n.href), t = Nt(i).hoistableStyles, r = t.get(n), r || (r = {
 				type: "style",
 				instance: null,
 				count: 0,
@@ -8311,7 +8311,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			case "link":
 				if (n.rel === "stylesheet" && typeof n.href == "string" && typeof n.precedence == "string") {
 					e = Pm(n.href);
-					var a = Mt(i).hoistableStyles, o = a.get(e);
+					var a = Nt(i).hoistableStyles, o = a.get(e);
 					if (o || (i = i.ownerDocument || i, o = {
 						type: "stylesheet",
 						instance: null,
@@ -8334,7 +8334,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 				}
 				if (t && r !== null) throw Error(s(529, ""));
 				return null;
-			case "script": return t = n.async, n = n.src, typeof n == "string" && t && typeof t != "function" && typeof t != "symbol" ? (n = Rm(n), t = Mt(i).hoistableScripts, r = t.get(n), r || (r = {
+			case "script": return t = n.async, n = n.src, typeof n == "string" && t && typeof t != "function" && typeof t != "symbol" ? (n = Rm(n), t = Nt(i).hoistableScripts, r = t.get(n), r || (r = {
 				type: "script",
 				instance: null,
 				count: 0,
@@ -8355,7 +8355,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		return "link[rel=\"stylesheet\"][" + e + "]";
 	}
 	function Im(e) {
-		return w({}, e, {
+		return T({}, e, {
 			"data-precedence": e.precedence,
 			precedence: null
 		});
@@ -8366,7 +8366,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 				r.loading = 1;
 				return;
 			}
-		} else t = e.createElement("link"), t[Ot] = !0, t.onload = t.onerror = Pt.bind(null, t), np(t, "link", n), Nt(t), e.head.appendChild(t);
+		} else t = e.createElement("link"), t[Ot] = !0, t.onload = t.onerror = Pt.bind(null, t), np(t, "link", n), V(t), e.head.appendChild(t);
 		r.preload = t, t.addEventListener("load", function() {
 			return r.loading |= 1;
 		}), t.addEventListener("error", function() {
@@ -8383,24 +8383,24 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		if (t.count++, t.instance === null) switch (t.type) {
 			case "style":
 				var r = e.querySelector("style[data-href~=\"" + $t(n.href) + "\"]");
-				if (r) return t.instance = r, Nt(r), r;
-				var i = w({}, n, {
+				if (r) return t.instance = r, V(r), r;
+				var i = T({}, n, {
 					"data-href": n.href,
 					"data-precedence": n.precedence,
 					href: null,
 					precedence: null
 				});
-				return r = (e.ownerDocument || e).createElement("style"), Nt(r), np(r, "style", i), Vm(r, n.precedence, e), t.instance = r;
+				return r = (e.ownerDocument || e).createElement("style"), V(r), np(r, "style", i), Vm(r, n.precedence, e), t.instance = r;
 			case "stylesheet":
 				i = Pm(n.href);
 				var a = e.querySelector(Fm(i));
-				if (a) return t.state.loading |= 4, t.instance = a, Nt(a), a;
-				r = Im(n), (i = vm.get(i)) && Hm(r, i), a = (e.ownerDocument || e).createElement("link"), Nt(a);
+				if (a) return t.state.loading |= 4, t.instance = a, V(a), a;
+				r = Im(n), (i = vm.get(i)) && Hm(r, i), a = (e.ownerDocument || e).createElement("link"), V(a);
 				var o = a;
 				return o._p = new Promise(function(e, t) {
 					o.onload = e, o.onerror = t;
 				}), np(a, "link", r), t.state.loading |= 4, Vm(a, n.precedence, e), t.instance = a;
-			case "script": return a = Rm(n.src), (i = e.querySelector(zm(a))) ? (t.instance = i, Nt(i), i) : (r = n, (i = vm.get(a)) && (r = w({}, n), Um(r, i)), e = e.ownerDocument || e, i = e.createElement("script"), Nt(i), np(i, "link", r), e.head.appendChild(i), t.instance = i);
+			case "script": return a = Rm(n.src), (i = e.querySelector(zm(a))) ? (t.instance = i, V(i), i) : (r = n, (i = vm.get(a)) && (r = T({}, n), Um(r, i)), e = e.ownerDocument || e, i = e.createElement("script"), V(i), np(i, "link", r), e.head.appendChild(i), t.instance = i);
 			case "void": return null;
 			default: throw Error(s(443, t.type));
 		}
@@ -8474,10 +8474,10 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			if (n.instance === null) {
 				var i = Pm(r.href), a = t.querySelector(Fm(i));
 				if (a) {
-					t = a._p, typeof t == "object" && t && typeof t.then == "function" && (e.count++, e = nh.bind(e), t.then(e, e)), n.state.loading |= 4, n.instance = a, Nt(a);
+					t = a._p, typeof t == "object" && t && typeof t.then == "function" && (e.count++, e = nh.bind(e), t.then(e, e)), n.state.loading |= 4, n.instance = a, V(a);
 					return;
 				}
-				a = t.ownerDocument || t, r = Im(r), (i = vm.get(i)) && Hm(r, i), a = a.createElement("link"), Nt(a);
+				a = t.ownerDocument || t, r = Im(r), (i = vm.get(i)) && Hm(r, i), a = a.createElement("link"), V(a);
 				var o = a;
 				o._p = new Promise(function(e, t) {
 					o.onload = e, o.onerror = t;
@@ -8542,15 +8542,15 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		}
 	}
 	var sh = {
-		$$typeof: k,
+		$$typeof: A,
 		Provider: null,
 		Consumer: null,
-		_currentValue: ge,
-		_currentValue2: ge,
+		_currentValue: he,
+		_currentValue2: he,
 		_threadCount: 0
 	};
 	function ch(e, t, n, r, i, a, o, s, c) {
-		this.tag = 1, this.containerInfo = e, this.pingCache = this.current = this.pendingChildren = null, this.timeoutHandle = -1, this.callbackNode = this.next = this.pendingContext = this.context = this.cancelPendingCommit = null, this.callbackPriority = 0, this.expirationTimes = lt(-1), this.entangledLanes = this.shellSuspendCounter = this.errorRecoveryDisabledLanes = this.expiredLanes = this.warmLanes = this.pingedLanes = this.suspendedLanes = this.pendingLanes = 0, this.entanglements = lt(0), this.hiddenUpdates = lt(null), this.identifierPrefix = r, this.onUncaughtError = i, this.onCaughtError = a, this.onRecoverableError = o, this.pooledCache = null, this.pooledCacheLanes = 0, this.formState = c, this.transitionTypes = null, this.incompleteTransitions = /* @__PURE__ */ new Map();
+		this.tag = 1, this.containerInfo = e, this.pingCache = this.current = this.pendingChildren = null, this.timeoutHandle = -1, this.callbackNode = this.next = this.pendingContext = this.context = this.cancelPendingCommit = null, this.callbackPriority = 0, this.expirationTimes = ut(-1), this.entangledLanes = this.shellSuspendCounter = this.errorRecoveryDisabledLanes = this.expiredLanes = this.warmLanes = this.pingedLanes = this.suspendedLanes = this.pendingLanes = 0, this.entanglements = ut(0), this.hiddenUpdates = ut(null), this.identifierPrefix = r, this.onUncaughtError = i, this.onCaughtError = a, this.onRecoverableError = o, this.pooledCache = null, this.pooledCacheLanes = 0, this.formState = c, this.transitionTypes = null, this.incompleteTransitions = /* @__PURE__ */ new Map();
 	}
 	function lh(e, t, n, r, i, a, o, s, c, l, u, d) {
 		return e = new ch(e, t, n, o, c, l, u, d, s), t = 1, !0 === a && (t |= 24), a = ki(3, null, null, t), e.current = a, a.stateNode = e, t = ka(), t.refCount++, e.pooledCache = t, t.refCount++, a.memoizedState = {
@@ -8590,23 +8590,23 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 	}
 	var gh = !0;
 	function _h(e, t, n, r) {
-		var i = F.T;
-		F.T = null;
-		var a = I.p;
+		var i = I.T;
+		I.T = null;
+		var a = L.p;
 		try {
-			I.p = 2, yh(e, t, n, r);
+			L.p = 2, yh(e, t, n, r);
 		} finally {
-			I.p = a, F.T = i;
+			L.p = a, I.T = i;
 		}
 	}
 	function vh(e, t, n, r) {
-		var i = F.T;
-		F.T = null;
-		var a = I.p;
+		var i = I.T;
+		I.T = null;
+		var a = L.p;
 		try {
-			I.p = 8, yh(e, t, n, r);
+			L.p = 8, yh(e, t, n, r);
 		} finally {
-			I.p = a, F.T = i;
+			L.p = a, I.T = i;
 		}
 	}
 	function yh(e, t, n, r) {
@@ -8616,18 +8616,18 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			else if (Ph(i, e, t, n, r)) r.stopPropagation();
 			else if (Mh(e, r), t & 4 && -1 < jh.indexOf(e)) {
 				for (; i !== null;) {
-					var a = At(i);
+					var a = jt(i);
 					if (a !== null) switch (a.tag) {
 						case 3:
 							if (a = a.stateNode, a.current.memoizedState.isDehydrated) {
-								var o = rt(a.pendingLanes);
+								var o = it(a.pendingLanes);
 								if (o !== 0) {
 									var s = a;
 									for (s.pendingLanes |= 2, s.entangledLanes |= 2; o;) {
 										var c = 1 << 31 - Ze(o);
 										s.entanglements[1] |= c, o &= ~c;
 									}
-									Ef(a), !(q & 6) && (gd = z() + 500, Df(0, !1));
+									Ef(a), !(q & 6) && (gd = Be() + 500, Df(0, !1));
 								}
 							}
 							break;
@@ -8646,7 +8646,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 	}
 	var xh = null;
 	function Sh(e) {
-		if (xh = null, e = kt(e), e !== null) {
+		if (xh = null, e = At(e), e !== null) {
 			var t = l(e);
 			if (t === null) e = null;
 			else {
@@ -8739,11 +8739,11 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			case "mouseleave":
 			case "pointerenter":
 			case "pointerleave": return 8;
-			case "message": switch (Be()) {
-				case Ve: return 2;
-				case He: return 8;
-				case Ue:
-				case We: return 32;
+			case "message": switch (Ve()) {
+				case He: return 2;
+				case Ue: return 8;
+				case We:
+				case z: return 32;
 				case Ge: return 268435456;
 				default: return 32;
 			}
@@ -8780,7 +8780,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			eventSystemFlags: r,
 			nativeEvent: a,
 			targetContainers: [i]
-		}, t !== null && (t = At(t), t !== null && mh(t)), e) : (e.eventSystemFlags |= r, t = e.targetContainers, i !== null && t.indexOf(i) === -1 && t.push(i), e);
+		}, t !== null && (t = jt(t), t !== null && mh(t)), e) : (e.eventSystemFlags |= r, t = e.targetContainers, i !== null && t.indexOf(i) === -1 && t.push(i), e);
 	}
 	function Ph(e, t, n, r, i) {
 		switch (t) {
@@ -8795,7 +8795,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		return !1;
 	}
 	function Fh(e) {
-		var t = kt(e.target);
+		var t = At(e.target);
 		if (t !== null) {
 			var n = l(t);
 			if (n !== null) {
@@ -8829,7 +8829,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 				n = e.nativeEvent;
 				var r = new n.constructor(n.type, n);
 				gn = r, n.target.dispatchEvent(r), gn = null;
-			} else return t = At(n), t !== null && mh(t), e.blockedOn = n, !1;
+			} else return t = jt(n), t !== null && mh(t), e.blockedOn = n, !1;
 			t.shift();
 		}
 		return !0;
@@ -8853,7 +8853,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 					if (Sh(r || n) === null) continue;
 					break;
 				}
-				var a = At(n);
+				var a = jt(n);
 				a !== null && (e.splice(t, 3), t -= 3, Qs(a, {
 					pending: !0,
 					data: i,
@@ -8950,7 +8950,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 	};
 	var Kh = r.version;
 	if (Kh !== "19.3.1") throw Error(s(527, Kh, "19.3.1"));
-	I.findDOMNode = function(e) {
+	L.findDOMNode = function(e) {
 		var t = e._reactInternals;
 		if (t === void 0) throw typeof e.render == "function" ? Error(s(188)) : (e = Object.keys(e).join(","), Error(s(268, e)));
 		return e = p(t), e = e === null ? null : m(e), e = e === null ? null : e.stateNode;
@@ -8959,7 +8959,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		bundleType: 0,
 		version: "19.3.1",
 		rendererPackageName: "react-dom",
-		currentDispatcherRef: F,
+		currentDispatcherRef: I,
 		reconcilerVersion: "19.3.1"
 	};
 	if (typeof __REACT_DEVTOOLS_GLOBAL_HOOK__ < "u") {
@@ -9145,7 +9145,27 @@ async function ee(e, t) {
 	}));
 }
 // extensions/web-sentinel/src/shared/presets.ts
-function te() {
+function te(e) {
+	let t = (/* @__PURE__ */ new Date()).toISOString();
+	return {
+		id: `ac_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+		name: "新弹框自动点击规则",
+		enabled: !0,
+		urlPattern: "",
+		triggerSelector: "",
+		triggerText: "",
+		clickSelector: "",
+		clickText: "",
+		onlyInOverlay: !0,
+		delayMs: 300,
+		cooldownSec: 3,
+		showToast: !0,
+		createdAt: t,
+		updatedAt: t,
+		...e
+	};
+}
+function C() {
 	return {
 		astrorderAgent: {
 			enabled: !1,
@@ -9189,7 +9209,7 @@ function te() {
 		}
 	};
 }
-function C(e) {
+function w(e) {
 	let t = (/* @__PURE__ */ new Date()).toISOString();
 	return {
 		id: `rule_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
@@ -9221,21 +9241,21 @@ function C(e) {
 		respectQuietHours: !0,
 		detectAuthExpiry: !0,
 		authRedirectPatterns: d,
-		actions: te(),
+		actions: C(),
 		createdAt: t,
 		updatedAt: t,
 		...e
 	};
 }
-var ne = [
+var T = [
 	{
 		id: "oa-approval-list",
 		badge: "列表推荐",
 		title: "列表新增条目监控",
 		description: "监控目标列表每一行，出现新增条目时提取 Diff，写入待我决策、灵动岛或消息推送",
 		build: (e) => {
-			let t = te();
-			return t.astrorderTodo.enabled = !0, t.astrorderDynamicIsland.enabled = !0, t.astrorderIM.enabled = !0, C({
+			let t = C();
+			return t.astrorderTodo.enabled = !0, t.astrorderDynamicIsland.enabled = !0, t.astrorderIM.enabled = !0, w({
 				name: "列表新增监控",
 				urlPattern: e || "",
 				targetUrl: e || "",
@@ -9254,8 +9274,8 @@ var ne = [
 		title: "数字 / 角标增大监控",
 		description: "圈选菜单栏未读数或数量角标，只要数字变大就立即告警",
 		build: (e) => {
-			let t = te();
-			return t.astrorderTodo.enabled = !0, t.astrorderDynamicIsland.enabled = !0, C({
+			let t = C();
+			return t.astrorderTodo.enabled = !0, t.astrorderDynamicIsland.enabled = !0, w({
 				name: "数字角标变更提醒",
 				urlPattern: e || "",
 				targetUrl: e || "",
@@ -9274,8 +9294,8 @@ var ne = [
 		title: "XHR / Fetch 接口 JSON 监控",
 		description: "绕过复杂前端渲染，直接旁路监听页面接口 JSON 字段（如 data.list 或 data.total）",
 		build: (e) => {
-			let t = te();
-			return t.astrorderTodo.enabled = !0, t.astrorderDynamicIsland.enabled = !0, C({
+			let t = C();
+			return t.astrorderTodo.enabled = !0, t.astrorderDynamicIsland.enabled = !0, w({
 				name: "SPA 接口列表监听",
 				urlPattern: e || "",
 				targetUrl: e || "",
@@ -9295,8 +9315,8 @@ var ne = [
 		title: "页面异常关键词触发 Agent",
 		description: "页面出现 ERROR / 失败 / 异常 / 紧急等关键词时自动唤醒 Agent 分析排查",
 		build: (e) => {
-			let t = te();
-			return t.astrorderAgent.enabled = !0, t.astrorderDynamicIsland.enabled = !0, t.astrorderDynamicIsland.kind = "task_failed", C({
+			let t = C();
+			return t.astrorderAgent.enabled = !0, t.astrorderDynamicIsland.enabled = !0, t.astrorderDynamicIsland.kind = "task_failed", w({
 				name: "页面异常关键词告警",
 				urlPattern: e || "",
 				targetUrl: e || "",
@@ -9307,65 +9327,65 @@ var ne = [
 			});
 		}
 	}
-], w = "astrorder_web_sentinel_db", re = 1, ie = "scrape_results", T = "scrape_checkpoints", E = null;
-function ae() {
-	return typeof indexedDB > "u" ? Promise.reject(/* @__PURE__ */ Error("IndexedDB unavailable")) : E ||= new Promise((e, t) => {
-		let n = indexedDB.open(w, re);
+], ne = "astrorder_web_sentinel_db", re = 1, E = "scrape_results", D = "scrape_checkpoints", ie = null;
+function O() {
+	return typeof indexedDB > "u" ? Promise.reject(/* @__PURE__ */ Error("IndexedDB unavailable")) : ie ||= new Promise((e, t) => {
+		let n = indexedDB.open(ne, re);
 		n.onupgradeneeded = () => {
 			let e = n.result;
-			e.objectStoreNames.contains(ie) || e.createObjectStore(ie), e.objectStoreNames.contains(T) || e.createObjectStore(T);
+			e.objectStoreNames.contains(E) || e.createObjectStore(E), e.objectStoreNames.contains(D) || e.createObjectStore(D);
 		}, n.onsuccess = () => e(n.result), n.onerror = () => {
-			E = null, t(n.error || /* @__PURE__ */ Error("IndexedDB open failed"));
+			ie = null, t(n.error || /* @__PURE__ */ Error("IndexedDB open failed"));
 		};
 	});
 }
-async function D(e, t) {
-	let n = await ae();
+async function k(e, t) {
+	let n = await O();
 	return new Promise((r, i) => {
 		let a = n.transaction(e, "readonly").objectStore(e).get(t);
 		a.onsuccess = () => r(a.result ?? null), a.onerror = () => i(a.error);
 	});
 }
-async function O(e, t, n) {
-	let r = await ae();
+async function A(e, t, n) {
+	let r = await O();
 	return new Promise((i, a) => {
 		let o = r.transaction(e, "readwrite");
 		o.objectStore(e).put(n, t), o.oncomplete = () => i(), o.onerror = () => a(o.error);
 	});
 }
-async function k(e, t) {
-	let n = await ae();
+async function j(e, t) {
+	let n = await O();
 	return new Promise((r, i) => {
 		let a = n.transaction(e, "readwrite");
 		a.objectStore(e).delete(t), a.oncomplete = () => r(), a.onerror = () => i(a.error);
 	});
 }
-async function oe(e) {
+async function ae(e) {
 	try {
-		e ? await O(ie, "last", e) : await k(ie, "last");
+		e ? await A(E, "last", e) : await j(E, "last");
 	} catch {}
 }
-async function se() {
+async function M() {
 	try {
-		return await D(ie, "last");
+		return await k(E, "last");
 	} catch {
 		return null;
 	}
 }
-async function A(e) {
+async function N(e) {
 	try {
-		e ? await O(T, "active", e) : await k(T, "active");
+		e ? await A(D, "active", e) : await j(D, "active");
 	} catch {}
 }
-async function j() {
+async function oe() {
 	try {
-		return await D(T, "active");
+		return await k(D, "active");
 	} catch {
 		return null;
 	}
 }
 // extensions/web-sentinel/src/shared/storage.ts
-var ce = "ws_settings_v1", le = "ws_rules_v1", ue = "ws_rule_states_v1", de = "ws_patrol_health_v1", M = "ws_event_logs_v1", fe = "ws_cached_targets_v1", N = "ws_scrape_tasks_v1", pe = "ws_scrape_progress_v1", me = "ws_scrape_last_result_v1", he = "ws_scrape_checkpoint_meta_v1", P = "ws_config_sync_meta_v1", F = {
+var se = "ws_settings_v1", ce = "ws_rules_v1", le = "ws_rule_states_v1", ue = "ws_patrol_health_v1", de = "ws_event_logs_v1", P = "ws_cached_targets_v1", fe = "ws_scrape_tasks_v1", pe = "ws_scrape_progress_v1", me = "ws_scrape_last_result_v1", F = "ws_scrape_checkpoint_meta_v1", I = "ws_auto_click_rules_v1", L = "ws_auto_click_states_v1", he = "ws_config_sync_meta_v1", ge = {
 	serverUrl: "http://127.0.0.1:30001",
 	pairingToken: "",
 	quietHoursEnabled: !1,
@@ -9378,89 +9398,89 @@ var ce = "ws_settings_v1", le = "ws_rules_v1", ue = "ws_rule_states_v1", de = "w
 	defaultClipBot: "",
 	defaultClipIMChannel: ""
 };
-async function I() {
-	let e = await chrome.storage.local.get(ce);
-	return {
-		...F,
-		...e[ce] || {}
-	};
-}
-async function ge(e) {
-	await chrome.storage.local.set({ [ce]: e });
-}
 async function _e() {
-	let e = await chrome.storage.local.get(le);
-	return Array.isArray(e[le]) ? e[le] : [];
+	let e = await chrome.storage.local.get(se);
+	return {
+		...ge,
+		...e[se] || {}
+	};
 }
 async function ve(e) {
-	await chrome.storage.local.set({ [le]: e });
+	await chrome.storage.local.set({ [se]: e });
 }
-async function ye(e) {
-	let t = await _e(), n = t.findIndex((t) => t.id === e.id), r = {
-		...e,
-		updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-	};
-	return n >= 0 ? t[n] = r : t.unshift(r), await ve(t), t;
+async function ye() {
+	let e = await chrome.storage.local.get(ce);
+	return Array.isArray(e[ce]) ? e[ce] : [];
+}
+async function R(e) {
+	await chrome.storage.local.set({ [ce]: e });
 }
 async function be(e) {
-	let t = (await _e()).filter((t) => t.id !== e);
-	await ve(t);
-	let n = await L();
-	return n[e] && (delete n[e], await chrome.storage.local.set({ [ue]: n })), t;
-}
-Promise.resolve();
-async function L() {
-	return (await chrome.storage.local.get(ue))[ue] || {};
-}
-Promise.resolve();
-async function xe() {
-	return (await chrome.storage.local.get(de))[de] || {};
-}
-async function Se() {
-	let e = await chrome.storage.local.get(M);
-	return Array.isArray(e[M]) ? e[M] : [];
-}
-async function Ce() {
-	await chrome.storage.local.set({ [M]: [] });
-}
-async function we() {
-	return (await chrome.storage.local.get(fe))[fe] || null;
-}
-async function Te(e) {
-	await chrome.storage.local.set({ [fe]: e });
-}
-async function Ee() {
-	let e = await chrome.storage.local.get(N);
-	return Array.isArray(e[N]) ? e[N] : [];
-}
-async function De(e) {
-	await chrome.storage.local.set({ [N]: e });
-}
-async function Oe(e) {
-	let t = await Ee(), n = t.findIndex((t) => t.id === e.id), r = {
+	let t = await ye(), n = t.findIndex((t) => t.id === e.id), r = {
 		...e,
 		updatedAt: (/* @__PURE__ */ new Date()).toISOString()
 	};
-	return n >= 0 ? t[n] = r : t.unshift(r), await De(t), t;
+	return n >= 0 ? t[n] = r : t.unshift(r), await R(t), t;
+}
+async function xe(e) {
+	let t = (await ye()).filter((t) => t.id !== e);
+	await R(t);
+	let n = await Se();
+	return n[e] && (delete n[e], await chrome.storage.local.set({ [le]: n })), t;
+}
+Promise.resolve();
+async function Se() {
+	return (await chrome.storage.local.get(le))[le] || {};
+}
+Promise.resolve();
+async function Ce() {
+	return (await chrome.storage.local.get(ue))[ue] || {};
+}
+async function we() {
+	let e = await chrome.storage.local.get(de);
+	return Array.isArray(e[de]) ? e[de] : [];
+}
+async function Te() {
+	await chrome.storage.local.set({ [de]: [] });
+}
+async function Ee() {
+	return (await chrome.storage.local.get(P))[P] || null;
+}
+async function De(e) {
+	await chrome.storage.local.set({ [P]: e });
+}
+async function Oe() {
+	let e = await chrome.storage.local.get(fe);
+	return Array.isArray(e[fe]) ? e[fe] : [];
 }
 async function ke(e) {
-	let t = (await Ee()).filter((t) => t.id !== e);
-	return await De(t), t;
+	await chrome.storage.local.set({ [fe]: e });
 }
-async function Ae() {
-	return (await chrome.storage.local.get(pe))[pe] || null;
+async function Ae(e) {
+	let t = await Oe(), n = t.findIndex((t) => t.id === e.id), r = {
+		...e,
+		updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+	};
+	return n >= 0 ? t[n] = r : t.unshift(r), await ke(t), t;
 }
 async function je(e) {
-	e === null ? await chrome.storage.local.remove(pe) : await chrome.storage.local.set({ [pe]: e });
+	let t = (await Oe()).filter((t) => t.id !== e);
+	return await ke(t), t;
 }
 async function Me() {
-	let e = await se();
+	return (await chrome.storage.local.get(pe))[pe] || null;
+}
+async function Ne(e) {
+	e === null ? await chrome.storage.local.remove(pe) : await chrome.storage.local.set({ [pe]: e });
+}
+async function Pe() {
+	let e = await M();
 	if (e) return e;
 	let t = (await chrome.storage.local.get(me))[me];
 	return !t || t.__idb ? null : t;
 }
-async function Ne(e) {
-	if (await oe(e), e === null) await chrome.storage.local.remove(me);
+async function Fe(e) {
+	if (await ae(e), e === null) await chrome.storage.local.remove(me);
 	else {
 		let t = {
 			__idb: !0,
@@ -9471,24 +9491,48 @@ async function Ne(e) {
 		await chrome.storage.local.set({ [me]: t });
 	}
 }
-async function Pe() {
-	return j();
+async function Ie() {
+	return oe();
 }
-async function Fe(e) {
-	await A(e), e ? await chrome.storage.local.set({ [he]: {
+async function Le(e) {
+	await N(e), e ? await chrome.storage.local.set({ [F]: {
 		taskId: e.taskId,
 		taskName: e.taskName,
 		currentPage: e.currentPage,
 		rowCount: e.rows.length,
 		updatedAt: e.updatedAt
-	} }) : await chrome.storage.local.remove(he);
+	} }) : await chrome.storage.local.remove(F);
 }
-async function Ie() {
-	let e = (await chrome.storage.local.get(P))[P];
+async function Re() {
+	let e = await chrome.storage.local.get(I);
+	return Array.isArray(e[I]) ? e[I] : [];
+}
+async function ze(e) {
+	await chrome.storage.local.set({ [I]: e });
+}
+async function Be(e) {
+	let t = await Re(), n = t.findIndex((t) => t.id === e.id), r = {
+		...e,
+		updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+	};
+	return n >= 0 ? t[n] = r : t.unshift(r), await ze(t), t;
+}
+async function Ve(e) {
+	let t = (await Re()).filter((t) => t.id !== e);
+	await ze(t);
+	let n = await He();
+	return n[e] && (delete n[e], await chrome.storage.local.set({ [L]: n })), t;
+}
+Promise.resolve();
+async function He() {
+	return (await chrome.storage.local.get(L))[L] || {};
+}
+async function Ue() {
+	let e = (await chrome.storage.local.get(he))[he];
 	return !e || typeof e != "object" ? null : e;
 }
 // frontend/node_modules/react/cjs/react-jsx-runtime.production.js
-var Le = /* @__PURE__ */ e(((e) => {
+var We = /* @__PURE__ */ e(((e) => {
 	var t = Symbol.for("react.transitional.element"), n = Symbol.for("react.fragment");
 	function r(e, n, r) {
 		var i = null;
@@ -9503,11 +9547,11 @@ var Le = /* @__PURE__ */ e(((e) => {
 		};
 	}
 	e.Fragment = n, e.jsx = r, e.jsxs = r;
-})), R = (/* @__PURE__ */ e(((e, t) => {
-	t.exports = Le();
+})), z = (/* @__PURE__ */ e(((e, t) => {
+	t.exports = We();
 })))();
-function Re({ size: e = 14, className: t }) {
-	return /* @__PURE__ */ (0, R.jsxs)("svg", {
+function Ge({ size: e = 14, className: t }) {
+	return /* @__PURE__ */ (0, z.jsxs)("svg", {
 		width: e,
 		height: e,
 		viewBox: "0 0 24 24",
@@ -9519,13 +9563,13 @@ function Re({ size: e = 14, className: t }) {
 		className: t,
 		"aria-hidden": "true",
 		children: [
-			/* @__PURE__ */ (0, R.jsx)("circle", {
+			/* @__PURE__ */ (0, z.jsx)("circle", {
 				cx: "12",
 				cy: "12",
 				r: "9"
 			}),
-			/* @__PURE__ */ (0, R.jsx)("path", { d: "M12 3a9 9 0 0 1 9 9" }),
-			/* @__PURE__ */ (0, R.jsx)("circle", {
+			/* @__PURE__ */ (0, z.jsx)("path", { d: "M12 3a9 9 0 0 1 9 9" }),
+			/* @__PURE__ */ (0, z.jsx)("circle", {
 				cx: "12",
 				cy: "12",
 				r: "2.6",
@@ -9535,8 +9579,8 @@ function Re({ size: e = 14, className: t }) {
 		]
 	});
 }
-function ze({ size: e = 14, className: t }) {
-	return /* @__PURE__ */ (0, R.jsxs)("svg", {
+function Ke({ size: e = 14, className: t }) {
+	return /* @__PURE__ */ (0, z.jsxs)("svg", {
 		width: e,
 		height: e,
 		viewBox: "0 0 24 24",
@@ -9547,15 +9591,15 @@ function ze({ size: e = 14, className: t }) {
 		strokeLinejoin: "round",
 		className: t,
 		"aria-hidden": "true",
-		children: [/* @__PURE__ */ (0, R.jsx)("circle", {
+		children: [/* @__PURE__ */ (0, z.jsx)("circle", {
 			cx: "12",
 			cy: "12",
 			r: "3"
-		}), /* @__PURE__ */ (0, R.jsx)("path", { d: "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" })]
+		}), /* @__PURE__ */ (0, z.jsx)("path", { d: "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" })]
 	});
 }
-function z({ size: e = 13, className: t }) {
-	return /* @__PURE__ */ (0, R.jsxs)("svg", {
+function qe({ size: e = 13, className: t }) {
+	return /* @__PURE__ */ (0, z.jsxs)("svg", {
 		width: e,
 		height: e,
 		viewBox: "0 0 24 24",
@@ -9567,22 +9611,22 @@ function z({ size: e = 13, className: t }) {
 		className: t,
 		"aria-hidden": "true",
 		children: [
-			/* @__PURE__ */ (0, R.jsx)("circle", {
+			/* @__PURE__ */ (0, z.jsx)("circle", {
 				cx: "12",
 				cy: "12",
 				r: "8"
 			}),
-			/* @__PURE__ */ (0, R.jsx)("circle", {
+			/* @__PURE__ */ (0, z.jsx)("circle", {
 				cx: "12",
 				cy: "12",
 				r: "2.2"
 			}),
-			/* @__PURE__ */ (0, R.jsx)("path", { d: "M12 2v3M12 19v3M2 12h3M19 12h3" })
+			/* @__PURE__ */ (0, z.jsx)("path", { d: "M12 2v3M12 19v3M2 12h3M19 12h3" })
 		]
 	});
 }
-function Be({ size: e = 13, className: t }) {
-	return /* @__PURE__ */ (0, R.jsxs)("svg", {
+function Je({ size: e = 13, className: t }) {
+	return /* @__PURE__ */ (0, z.jsxs)("svg", {
 		width: e,
 		height: e,
 		viewBox: "0 0 24 24",
@@ -9594,20 +9638,20 @@ function Be({ size: e = 13, className: t }) {
 		className: t,
 		"aria-hidden": "true",
 		children: [
-			/* @__PURE__ */ (0, R.jsx)("path", { d: "M4.9 19.1C1 15.2 1 8.8 4.9 4.9" }),
-			/* @__PURE__ */ (0, R.jsx)("path", { d: "M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5" }),
-			/* @__PURE__ */ (0, R.jsx)("circle", {
+			/* @__PURE__ */ (0, z.jsx)("path", { d: "M4.9 19.1C1 15.2 1 8.8 4.9 4.9" }),
+			/* @__PURE__ */ (0, z.jsx)("path", { d: "M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5" }),
+			/* @__PURE__ */ (0, z.jsx)("circle", {
 				cx: "12",
 				cy: "12",
 				r: "2"
 			}),
-			/* @__PURE__ */ (0, R.jsx)("path", { d: "M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5" }),
-			/* @__PURE__ */ (0, R.jsx)("path", { d: "M19.1 4.9C23 8.8 23 15.1 19.1 19" })
+			/* @__PURE__ */ (0, z.jsx)("path", { d: "M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5" }),
+			/* @__PURE__ */ (0, z.jsx)("path", { d: "M19.1 4.9C23 8.8 23 15.1 19.1 19" })
 		]
 	});
 }
-function Ve({ size: e = 13, className: t }) {
-	return /* @__PURE__ */ (0, R.jsxs)("svg", {
+function Ye({ size: e = 13, className: t }) {
+	return /* @__PURE__ */ (0, z.jsxs)("svg", {
 		width: e,
 		height: e,
 		viewBox: "0 0 24 24",
@@ -9618,11 +9662,11 @@ function Ve({ size: e = 13, className: t }) {
 		strokeLinejoin: "round",
 		className: t,
 		"aria-hidden": "true",
-		children: [/* @__PURE__ */ (0, R.jsx)("path", { d: "m12 3-1.9 5.1L5 10l5.1 1.9L12 17l1.9-5.1L19 10l-5.1-1.9L12 3Z" }), /* @__PURE__ */ (0, R.jsx)("path", { d: "M5 3v4M3 5h4M19 17v4M17 19h4" })]
+		children: [/* @__PURE__ */ (0, z.jsx)("path", { d: "m12 3-1.9 5.1L5 10l5.1 1.9L12 17l1.9-5.1L19 10l-5.1-1.9L12 3Z" }), /* @__PURE__ */ (0, z.jsx)("path", { d: "M5 3v4M3 5h4M19 17v4M17 19h4" })]
 	});
 }
-function He({ size: e = 12, className: t }) {
-	return /* @__PURE__ */ (0, R.jsx)("svg", {
+function Xe({ size: e = 12, className: t }) {
+	return /* @__PURE__ */ (0, z.jsx)("svg", {
 		width: e,
 		height: e,
 		viewBox: "0 0 24 24",
@@ -9633,11 +9677,11 @@ function He({ size: e = 12, className: t }) {
 		strokeLinejoin: "round",
 		className: t,
 		"aria-hidden": "true",
-		children: /* @__PURE__ */ (0, R.jsx)("polygon", { points: "6 4 20 12 6 20 6 4" })
+		children: /* @__PURE__ */ (0, z.jsx)("polygon", { points: "6 4 20 12 6 20 6 4" })
 	});
 }
-function Ue({ size: e = 12, className: t }) {
-	return /* @__PURE__ */ (0, R.jsxs)("svg", {
+function Ze({ size: e = 12, className: t }) {
+	return /* @__PURE__ */ (0, z.jsxs)("svg", {
 		width: e,
 		height: e,
 		viewBox: "0 0 24 24",
@@ -9648,13 +9692,13 @@ function Ue({ size: e = 12, className: t }) {
 		strokeLinejoin: "round",
 		className: t,
 		"aria-hidden": "true",
-		children: [/* @__PURE__ */ (0, R.jsx)("rect", {
+		children: [/* @__PURE__ */ (0, z.jsx)("rect", {
 			x: "6",
 			y: "4",
 			width: "4",
 			height: "16",
 			rx: "1"
-		}), /* @__PURE__ */ (0, R.jsx)("rect", {
+		}), /* @__PURE__ */ (0, z.jsx)("rect", {
 			x: "14",
 			y: "4",
 			width: "4",
@@ -9663,8 +9707,8 @@ function Ue({ size: e = 12, className: t }) {
 		})]
 	});
 }
-function We({ size: e = 13, className: t }) {
-	return /* @__PURE__ */ (0, R.jsxs)("svg", {
+function Qe({ size: e = 13, className: t }) {
+	return /* @__PURE__ */ (0, z.jsxs)("svg", {
 		width: e,
 		height: e,
 		viewBox: "0 0 24 24",
@@ -9675,11 +9719,11 @@ function We({ size: e = 13, className: t }) {
 		strokeLinejoin: "round",
 		className: t,
 		"aria-hidden": "true",
-		children: [/* @__PURE__ */ (0, R.jsx)("path", { d: "M21 12a9 9 0 1 1-2.64-6.36" }), /* @__PURE__ */ (0, R.jsx)("path", { d: "M21 3v6h-6" })]
+		children: [/* @__PURE__ */ (0, z.jsx)("path", { d: "M21 12a9 9 0 1 1-2.64-6.36" }), /* @__PURE__ */ (0, z.jsx)("path", { d: "M21 3v6h-6" })]
 	});
 }
-function Ge({ size: e = 13, className: t }) {
-	return /* @__PURE__ */ (0, R.jsxs)("svg", {
+function $e({ size: e = 13, className: t }) {
+	return /* @__PURE__ */ (0, z.jsxs)("svg", {
 		width: e,
 		height: e,
 		viewBox: "0 0 24 24",
@@ -9690,15 +9734,15 @@ function Ge({ size: e = 13, className: t }) {
 		strokeLinejoin: "round",
 		className: t,
 		"aria-hidden": "true",
-		children: [/* @__PURE__ */ (0, R.jsx)("circle", {
+		children: [/* @__PURE__ */ (0, z.jsx)("circle", {
 			cx: "11",
 			cy: "11",
 			r: "7.5"
-		}), /* @__PURE__ */ (0, R.jsx)("path", { d: "m20 20-3.8-3.8" })]
+		}), /* @__PURE__ */ (0, z.jsx)("path", { d: "m20 20-3.8-3.8" })]
 	});
 }
-function Ke({ size: e = 13, className: t }) {
-	return /* @__PURE__ */ (0, R.jsxs)("svg", {
+function et({ size: e = 13, className: t }) {
+	return /* @__PURE__ */ (0, z.jsxs)("svg", {
 		width: e,
 		height: e,
 		viewBox: "0 0 24 24",
@@ -9710,14 +9754,14 @@ function Ke({ size: e = 13, className: t }) {
 		className: t,
 		"aria-hidden": "true",
 		children: [
-			/* @__PURE__ */ (0, R.jsx)("path", { d: "M3 6h18" }),
-			/* @__PURE__ */ (0, R.jsx)("path", { d: "M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" }),
-			/* @__PURE__ */ (0, R.jsx)("path", { d: "M19 6l-1 14a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1L5 6" })
+			/* @__PURE__ */ (0, z.jsx)("path", { d: "M3 6h18" }),
+			/* @__PURE__ */ (0, z.jsx)("path", { d: "M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" }),
+			/* @__PURE__ */ (0, z.jsx)("path", { d: "M19 6l-1 14a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1L5 6" })
 		]
 	});
 }
-function qe({ size: e = 12, className: t }) {
-	return /* @__PURE__ */ (0, R.jsx)("svg", {
+function tt({ size: e = 12, className: t }) {
+	return /* @__PURE__ */ (0, z.jsx)("svg", {
 		width: e,
 		height: e,
 		viewBox: "0 0 24 24",
@@ -9728,11 +9772,11 @@ function qe({ size: e = 12, className: t }) {
 		strokeLinejoin: "round",
 		className: t,
 		"aria-hidden": "true",
-		children: /* @__PURE__ */ (0, R.jsx)("path", { d: "M5 12.5 10 17.5 19.5 7.5" })
+		children: /* @__PURE__ */ (0, z.jsx)("path", { d: "M5 12.5 10 17.5 19.5 7.5" })
 	});
 }
-function Je({ size: e = 13, className: t }) {
-	return /* @__PURE__ */ (0, R.jsxs)("svg", {
+function nt({ size: e = 13, className: t }) {
+	return /* @__PURE__ */ (0, z.jsxs)("svg", {
 		width: e,
 		height: e,
 		viewBox: "0 0 24 24",
@@ -9744,34 +9788,34 @@ function Je({ size: e = 13, className: t }) {
 		className: t,
 		"aria-hidden": "true",
 		children: [
-			/* @__PURE__ */ (0, R.jsx)("path", { d: "M12 3v3" }),
-			/* @__PURE__ */ (0, R.jsx)("rect", {
+			/* @__PURE__ */ (0, z.jsx)("path", { d: "M12 3v3" }),
+			/* @__PURE__ */ (0, z.jsx)("rect", {
 				x: "4",
 				y: "6",
 				width: "16",
 				height: "12",
 				rx: "3"
 			}),
-			/* @__PURE__ */ (0, R.jsx)("circle", {
+			/* @__PURE__ */ (0, z.jsx)("circle", {
 				cx: "9.5",
 				cy: "12",
 				r: "1.2",
 				fill: "currentColor",
 				stroke: "none"
 			}),
-			/* @__PURE__ */ (0, R.jsx)("circle", {
+			/* @__PURE__ */ (0, z.jsx)("circle", {
 				cx: "14.5",
 				cy: "12",
 				r: "1.2",
 				fill: "currentColor",
 				stroke: "none"
 			}),
-			/* @__PURE__ */ (0, R.jsx)("path", { d: "M9 15.5h6" })
+			/* @__PURE__ */ (0, z.jsx)("path", { d: "M9 15.5h6" })
 		]
 	});
 }
-function Ye({ size: e = 13, className: t }) {
-	return /* @__PURE__ */ (0, R.jsx)("svg", {
+function rt({ size: e = 13, className: t }) {
+	return /* @__PURE__ */ (0, z.jsx)("svg", {
 		width: e,
 		height: e,
 		viewBox: "0 0 24 24",
@@ -9782,11 +9826,11 @@ function Ye({ size: e = 13, className: t }) {
 		strokeLinejoin: "round",
 		className: t,
 		"aria-hidden": "true",
-		children: /* @__PURE__ */ (0, R.jsx)("path", { d: "M13 2 4 14h7l-1 8 9-12h-7l1-8Z" })
+		children: /* @__PURE__ */ (0, z.jsx)("path", { d: "M13 2 4 14h7l-1 8 9-12h-7l1-8Z" })
 	});
 }
-function Xe({ size: e = 13, className: t }) {
-	return /* @__PURE__ */ (0, R.jsxs)("svg", {
+function it({ size: e = 13, className: t }) {
+	return /* @__PURE__ */ (0, z.jsxs)("svg", {
 		width: e,
 		height: e,
 		viewBox: "0 0 24 24",
@@ -9798,22 +9842,22 @@ function Xe({ size: e = 13, className: t }) {
 		className: t,
 		"aria-hidden": "true",
 		children: [
-			/* @__PURE__ */ (0, R.jsx)("path", { d: "M8 6h13M8 12h13M8 18h13" }),
-			/* @__PURE__ */ (0, R.jsx)("circle", {
+			/* @__PURE__ */ (0, z.jsx)("path", { d: "M8 6h13M8 12h13M8 18h13" }),
+			/* @__PURE__ */ (0, z.jsx)("circle", {
 				cx: "4",
 				cy: "6",
 				r: "1",
 				fill: "currentColor",
 				stroke: "none"
 			}),
-			/* @__PURE__ */ (0, R.jsx)("circle", {
+			/* @__PURE__ */ (0, z.jsx)("circle", {
 				cx: "4",
 				cy: "12",
 				r: "1",
 				fill: "currentColor",
 				stroke: "none"
 			}),
-			/* @__PURE__ */ (0, R.jsx)("circle", {
+			/* @__PURE__ */ (0, z.jsx)("circle", {
 				cx: "4",
 				cy: "18",
 				r: "1",
@@ -9823,8 +9867,8 @@ function Xe({ size: e = 13, className: t }) {
 		]
 	});
 }
-function Ze({ size: e = 12, className: t }) {
-	return /* @__PURE__ */ (0, R.jsxs)("svg", {
+function at({ size: e = 12, className: t }) {
+	return /* @__PURE__ */ (0, z.jsxs)("svg", {
 		width: e,
 		height: e,
 		viewBox: "0 0 24 24",
@@ -9836,14 +9880,14 @@ function Ze({ size: e = 12, className: t }) {
 		className: t,
 		"aria-hidden": "true",
 		children: [
-			/* @__PURE__ */ (0, R.jsx)("path", { d: "M12 3v12" }),
-			/* @__PURE__ */ (0, R.jsx)("path", { d: "M7 10l5 5 5-5" }),
-			/* @__PURE__ */ (0, R.jsx)("path", { d: "M4 20h16" })
+			/* @__PURE__ */ (0, z.jsx)("path", { d: "M12 3v12" }),
+			/* @__PURE__ */ (0, z.jsx)("path", { d: "M7 10l5 5 5-5" }),
+			/* @__PURE__ */ (0, z.jsx)("path", { d: "M4 20h16" })
 		]
 	});
 }
-function Qe({ size: e = 12, className: t }) {
-	return /* @__PURE__ */ (0, R.jsxs)("svg", {
+function ot({ size: e = 12, className: t }) {
+	return /* @__PURE__ */ (0, z.jsxs)("svg", {
 		width: e,
 		height: e,
 		viewBox: "0 0 24 24",
@@ -9854,17 +9898,17 @@ function Qe({ size: e = 12, className: t }) {
 		strokeLinejoin: "round",
 		className: t,
 		"aria-hidden": "true",
-		children: [/* @__PURE__ */ (0, R.jsx)("rect", {
+		children: [/* @__PURE__ */ (0, z.jsx)("rect", {
 			x: "9",
 			y: "9",
 			width: "11",
 			height: "11",
 			rx: "2"
-		}), /* @__PURE__ */ (0, R.jsx)("path", { d: "M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" })]
+		}), /* @__PURE__ */ (0, z.jsx)("path", { d: "M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" })]
 	});
 }
-function $e({ size: e = 13, className: t }) {
-	return /* @__PURE__ */ (0, R.jsxs)("svg", {
+function st({ size: e = 13, className: t }) {
+	return /* @__PURE__ */ (0, z.jsxs)("svg", {
 		width: e,
 		height: e,
 		viewBox: "0 0 24 24",
@@ -9875,11 +9919,11 @@ function $e({ size: e = 13, className: t }) {
 		strokeLinejoin: "round",
 		className: t,
 		"aria-hidden": "true",
-		children: [/* @__PURE__ */ (0, R.jsx)("path", { d: "m21 17-7.5-7.5-4 4L3 7" }), /* @__PURE__ */ (0, R.jsx)("path", { d: "M15 17h6v-6" })]
+		children: [/* @__PURE__ */ (0, z.jsx)("path", { d: "m21 17-7.5-7.5-4 4L3 7" }), /* @__PURE__ */ (0, z.jsx)("path", { d: "M15 17h6v-6" })]
 	});
 }
-function et({ size: e = 12, className: t }) {
-	return /* @__PURE__ */ (0, R.jsxs)("svg", {
+function ct({ size: e = 12, className: t }) {
+	return /* @__PURE__ */ (0, z.jsxs)("svg", {
 		width: e,
 		height: e,
 		viewBox: "0 0 24 24",
@@ -9891,14 +9935,14 @@ function et({ size: e = 12, className: t }) {
 		className: t,
 		"aria-hidden": "true",
 		children: [
-			/* @__PURE__ */ (0, R.jsx)("path", { d: "M14 3h7v7" }),
-			/* @__PURE__ */ (0, R.jsx)("path", { d: "M10 14L21 3" }),
-			/* @__PURE__ */ (0, R.jsx)("path", { d: "M20 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h5" })
+			/* @__PURE__ */ (0, z.jsx)("path", { d: "M14 3h7v7" }),
+			/* @__PURE__ */ (0, z.jsx)("path", { d: "M10 14L21 3" }),
+			/* @__PURE__ */ (0, z.jsx)("path", { d: "M20 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h5" })
 		]
 	});
 }
-function tt({ size: e = 13, className: t }) {
-	return /* @__PURE__ */ (0, R.jsxs)("svg", {
+function lt({ size: e = 13, className: t }) {
+	return /* @__PURE__ */ (0, z.jsxs)("svg", {
 		width: e,
 		height: e,
 		viewBox: "0 0 24 24",
@@ -9909,11 +9953,11 @@ function tt({ size: e = 13, className: t }) {
 		strokeLinejoin: "round",
 		className: t,
 		"aria-hidden": "true",
-		children: [/* @__PURE__ */ (0, R.jsx)("path", { d: "M19 12H5" }), /* @__PURE__ */ (0, R.jsx)("path", { d: "m11 6-6 6 6 6" })]
+		children: [/* @__PURE__ */ (0, z.jsx)("path", { d: "M19 12H5" }), /* @__PURE__ */ (0, z.jsx)("path", { d: "m11 6-6 6 6 6" })]
 	});
 }
-function nt({ size: e = 12, className: t }) {
-	return /* @__PURE__ */ (0, R.jsx)("svg", {
+function ut({ size: e = 12, className: t }) {
+	return /* @__PURE__ */ (0, z.jsx)("svg", {
 		width: e,
 		height: e,
 		viewBox: "0 0 24 24",
@@ -9924,11 +9968,11 @@ function nt({ size: e = 12, className: t }) {
 		strokeLinejoin: "round",
 		className: t,
 		"aria-hidden": "true",
-		children: /* @__PURE__ */ (0, R.jsx)("path", { d: "M12 5v14M5 12h14" })
+		children: /* @__PURE__ */ (0, z.jsx)("path", { d: "M12 5v14M5 12h14" })
 	});
 }
 function B({ size: e = 13, className: t }) {
-	return /* @__PURE__ */ (0, R.jsxs)("svg", {
+	return /* @__PURE__ */ (0, z.jsxs)("svg", {
 		width: e,
 		height: e,
 		viewBox: "0 0 24 24",
@@ -9939,15 +9983,15 @@ function B({ size: e = 13, className: t }) {
 		strokeLinejoin: "round",
 		className: t,
 		"aria-hidden": "true",
-		children: [/* @__PURE__ */ (0, R.jsx)("circle", {
+		children: [/* @__PURE__ */ (0, z.jsx)("circle", {
 			cx: "12",
 			cy: "12",
 			r: "9"
-		}), /* @__PURE__ */ (0, R.jsx)("path", { d: "M12 8v4.5M12 16h.01" })]
+		}), /* @__PURE__ */ (0, z.jsx)("path", { d: "M12 8v4.5M12 16h.01" })]
 	});
 }
-function rt({ size: e = 13, className: t }) {
-	return /* @__PURE__ */ (0, R.jsxs)("svg", {
+function dt({ size: e = 13, className: t }) {
+	return /* @__PURE__ */ (0, z.jsxs)("svg", {
 		width: e,
 		height: e,
 		viewBox: "0 0 24 24",
@@ -9958,11 +10002,11 @@ function rt({ size: e = 13, className: t }) {
 		strokeLinejoin: "round",
 		className: t,
 		"aria-hidden": "true",
-		children: [/* @__PURE__ */ (0, R.jsx)("path", { d: "M22 2 11 13" }), /* @__PURE__ */ (0, R.jsx)("polygon", { points: "22 2 15 22 11 13 2 9 22 2" })]
+		children: [/* @__PURE__ */ (0, z.jsx)("path", { d: "M22 2 11 13" }), /* @__PURE__ */ (0, z.jsx)("polygon", { points: "22 2 15 22 11 13 2 9 22 2" })]
 	});
 }
-function it({ size: e = 13, className: t }) {
-	return /* @__PURE__ */ (0, R.jsxs)("svg", {
+function ft({ size: e = 13, className: t }) {
+	return /* @__PURE__ */ (0, z.jsxs)("svg", {
 		width: e,
 		height: e,
 		viewBox: "0 0 24 24",
@@ -9974,33 +10018,626 @@ function it({ size: e = 13, className: t }) {
 		className: t,
 		"aria-hidden": "true",
 		children: [
-			/* @__PURE__ */ (0, R.jsx)("rect", {
+			/* @__PURE__ */ (0, z.jsx)("rect", {
 				x: "3",
 				y: "3",
 				width: "6",
 				height: "5",
 				rx: "1"
 			}),
-			/* @__PURE__ */ (0, R.jsx)("rect", {
+			/* @__PURE__ */ (0, z.jsx)("rect", {
 				x: "15",
 				y: "10",
 				width: "6",
 				height: "5",
 				rx: "1"
 			}),
-			/* @__PURE__ */ (0, R.jsx)("rect", {
+			/* @__PURE__ */ (0, z.jsx)("rect", {
 				x: "15",
 				y: "17",
 				width: "6",
 				height: "4",
 				rx: "1"
 			}),
-			/* @__PURE__ */ (0, R.jsx)("path", { d: "M6 8v11h9M6 12.5h9" })
+			/* @__PURE__ */ (0, z.jsx)("path", { d: "M6 8v11h9M6 12.5h9" })
 		]
 	});
 }
+// extensions/web-sentinel/src/sidepanel/AutoClickPanel.tsx
+function pt(e) {
+	if (!e) return "尚未触发";
+	let t = new Date(e);
+	if (Number.isNaN(t.getTime())) return "尚未触发";
+	let n = (e) => String(e).padStart(2, "0");
+	return `${n(t.getMonth() + 1)}-${n(t.getDate())} ${n(t.getHours())}:${n(t.getMinutes())}`;
+}
+function mt(e) {
+	try {
+		return `${new URL(e).origin}/*`;
+	} catch {
+		return e ? e.split("#")[0] : "";
+	}
+}
+var ht = [
+	{
+		id: "dismiss-notice",
+		label: "关闭「我知道了」弹框",
+		build: (e) => te({
+			name: "自动关闭「我知道了」弹框",
+			urlPattern: e,
+			clickText: "我知道了",
+			onlyInOverlay: !0,
+			delayMs: 300,
+			cooldownSec: 3
+		})
+	},
+	{
+		id: "keep-alive",
+		label: "超时确认自动续期",
+		build: (e) => te({
+			name: "会话超时自动点继续",
+			urlPattern: e,
+			triggerText: "/超时|过期|重新登录|保持登录/i",
+			clickText: "继续",
+			onlyInOverlay: !0,
+			delayMs: 300,
+			cooldownSec: 5
+		})
+	},
+	{
+		id: "confirm-ok",
+		label: "自动点弹框「确定」",
+		build: (e) => te({
+			name: "自动确认提示弹框",
+			urlPattern: e,
+			clickText: "确定",
+			onlyInOverlay: !0,
+			delayMs: 300,
+			cooldownSec: 3
+		})
+	}
+];
+function gt({ rules: e, states: t, pickedElement: n, onClearPicked: r, onStartPicker: i, onSaveRule: a, onToggleRule: o, onDeleteRule: s, onFlash: c }) {
+	let [u, d] = (0, l.useState)(null), [f, p] = (0, l.useState)(!1), [m, h] = (0, l.useState)(null), [g, _] = (0, l.useState)(null), v = (0, l.useRef)(0), y = async () => {
+		let e = (await chrome.tabs.query({
+			active: !0,
+			currentWindow: !0
+		}))[0] || (await chrome.tabs.query({
+			active: !0,
+			lastFocusedWindow: !0
+		}))[0];
+		return !e?.id || !e.url || !/^https?:\/\//i.test(e.url) ? null : e;
+	}, b = async (e) => {
+		try {
+			let t = await chrome.tabs.sendMessage(e, { type: "SENTINEL_PING" }, { frameId: 0 });
+			(!t?.ok || (t.version || 0) < 16) && await chrome.scripting.executeScript({
+				target: {
+					tabId: e,
+					allFrames: !0
+				},
+				files: ["content/content.js"]
+			});
+		} catch {
+			await chrome.scripting.executeScript({
+				target: {
+					tabId: e,
+					allFrames: !0
+				},
+				files: ["content/content.js"]
+			});
+		}
+	}, x = async (e, t, n, r = !1) => {
+		let i = ++v.current, a = await y();
+		if (r || !t.trim()) _(null), a?.id && chrome.tabs.sendMessage(a.id, {
+			type: "SENTINEL_INSPECT_SELECTOR",
+			clear: !0
+		}).catch(() => {});
+		else if (!a?.id) i === v.current && _({
+			key: e,
+			ok: !1,
+			text: "请先切到左侧普通网页（http/https）"
+		});
+		else try {
+			await b(a.id);
+			let r = await chrome.tabs.sendMessage(a.id, {
+				type: "SENTINEL_INSPECT_SELECTOR",
+				mode: "single",
+				selector: t,
+				label: n,
+				scrollIntoView: !0
+			});
+			if (i !== v.current) return;
+			if (!r) _({
+				key: e,
+				ok: !1,
+				text: "未收到页面响应，请刷新左侧网页后重试"
+			});
+			else if (!r.ok || r.error) _({
+				key: e,
+				ok: !1,
+				text: `选择器无效：${r.error || "请检查语法"}`
+			});
+			else if (!r.matchedCount) _({
+				key: e,
+				ok: !1,
+				text: "当前页命中 0 项（若弹框尚未弹出属正常）"
+			});
+			else {
+				let t = r.samples?.[0] ? ` · ${r.samples[0].slice(0, 18)}` : "";
+				_({
+					key: e,
+					ok: !0,
+					text: `已高亮命中 ${r.matchedCount} 项${t}`
+				});
+			}
+		} catch {
+			i === v.current && _({
+				key: e,
+				ok: !1,
+				text: "无法高亮当前页，请刷新网页后重试"
+			});
+		}
+	};
+	(0, l.useEffect)(() => () => {
+		x("", "", "", !0);
+	}, []), (0, l.useEffect)(() => {
+		if (!n || n.purpose !== "auto_click_trigger" && n.purpose !== "auto_click_target") return;
+		let e = n;
+		r();
+		let t = mt(e.pageUrl), i = (e.sampleText || e.suggestedName || "").trim().slice(0, 16);
+		d((n) => {
+			let r = n || te({
+				name: e.purpose === "auto_click_target" ? `自动点击「${i || "弹框按钮"}」` : `弹框触发「${i || "特定元素"}」`,
+				urlPattern: t,
+				onlyInOverlay: !0
+			});
+			return e.purpose === "auto_click_trigger" ? {
+				...r,
+				urlPattern: r.urlPattern || t,
+				triggerSelector: e.selector
+			} : {
+				...r,
+				urlPattern: r.urlPattern || t,
+				clickSelector: e.selector,
+				name: r.name === "新弹框自动点击规则" && i ? `自动点击「${i}」` : r.name
+			};
+		});
+	}, [n, r]);
+	let S = async () => {
+		let e = await y();
+		_(null), d(te({ urlPattern: e?.url ? mt(e.url) : "" }));
+	}, ee = async (e) => {
+		let t = ht.find((t) => t.id === e);
+		if (!t) return;
+		let n = await y();
+		_(null), d(t.build(n?.url ? mt(n.url) : ""));
+	}, C = async (e) => {
+		if (!e.clickSelector.trim() && !e.clickText.trim()) c("err", "请先填写「点击目标选择器」或「按钮文字」");
+		else {
+			h(e.id);
+			try {
+				let t = await y();
+				if (!t?.id) {
+					c("err", "请先切到要测试的普通网页（http/https）");
+					return;
+				}
+				await b(t.id);
+				let n = await chrome.tabs.sendMessage(t.id, {
+					type: "SENTINEL_TEST_AUTO_CLICK",
+					rule: e
+				});
+				n?.ok ? c("ok", `测试成功：${n.detail || "已自动点击目标元素"}`) : c("info", n?.detail || "当前页面未命中匹配的可见弹框或按钮");
+			} catch (e) {
+				c("err", `测试点击失败：${e instanceof Error ? e.message : String(e)}`);
+			} finally {
+				h(null);
+			}
+		}
+	}, w = async () => {
+		if (u) {
+			if (!u.clickSelector.trim() && !u.clickText.trim()) c("err", "请至少填写「目标按钮选择器」或「按按钮文字匹配」其中一项");
+			else {
+				p(!0);
+				try {
+					await a({
+						...u,
+						name: u.name.trim() || "弹框自动点击规则",
+						urlPattern: u.urlPattern.trim(),
+						triggerSelector: u.triggerSelector.trim(),
+						triggerText: u.triggerText.trim(),
+						clickSelector: u.clickSelector.trim(),
+						clickText: u.clickText.trim(),
+						delayMs: Math.max(0, Math.min(1e4, Number(u.delayMs) || 0)),
+						cooldownSec: Math.max(1, Math.min(3600, Number(u.cooldownSec) || 3))
+					}), x("", "", "", !0), d(null);
+				} finally {
+					p(!1);
+				}
+			}
+		}
+	};
+	return /* @__PURE__ */ (0, z.jsxs)("section", {
+		"aria-label": "弹框自动点击",
+		children: [/* @__PURE__ */ (0, z.jsxs)("div", {
+			className: "sp-section-head",
+			style: { marginTop: 6 },
+			children: [/* @__PURE__ */ (0, z.jsxs)("div", {
+				className: "sp-section-label",
+				children: [/* @__PURE__ */ (0, z.jsx)("span", { children: "弹框自动点击" }), /* @__PURE__ */ (0, z.jsx)("span", {
+					className: "sp-count-box",
+					children: e.length
+				})]
+			}), /* @__PURE__ */ (0, z.jsxs)("div", {
+				className: "sp-row",
+				style: { gap: 6 },
+				children: [
+					/* @__PURE__ */ (0, z.jsxs)("button", {
+						type: "button",
+						className: "sp-flat-act is-primary",
+						title: "在当前网页直接点选弹框内的按钮并自动生成规则",
+						onClick: () => i({
+							listMode: !1,
+							purpose: "auto_click_target"
+						}),
+						children: [/* @__PURE__ */ (0, z.jsx)(qe, { size: 11 }), " 点选弹框按钮"]
+					}),
+					/* @__PURE__ */ (0, z.jsx)("span", { className: "sp-vsep" }),
+					/* @__PURE__ */ (0, z.jsxs)("button", {
+						type: "button",
+						className: "sp-flat-act",
+						onClick: () => void S(),
+						children: [/* @__PURE__ */ (0, z.jsx)(ut, { size: 11 }), " 新建"]
+					})
+				]
+			})]
+		}), u ? /* @__PURE__ */ (0, z.jsxs)("div", {
+			className: "sp-card",
+			style: { gap: 10 },
+			children: [
+				/* @__PURE__ */ (0, z.jsxs)("div", {
+					className: "sp-row-between",
+					children: [/* @__PURE__ */ (0, z.jsx)("strong", {
+						className: "sp-section-title",
+						children: "配置弹框自动点击规则"
+					}), /* @__PURE__ */ (0, z.jsx)("button", {
+						type: "button",
+						className: "sp-flat-act",
+						onClick: () => {
+							x("", "", "", !0), d(null);
+						},
+						children: "取消"
+					})]
+				}),
+				/* @__PURE__ */ (0, z.jsxs)("div", {
+					className: "sp-field",
+					children: [/* @__PURE__ */ (0, z.jsx)("label", {
+						className: "sp-label",
+						children: "规则名称"
+					}), /* @__PURE__ */ (0, z.jsx)("input", {
+						className: "sp-input",
+						value: u.name,
+						onChange: (e) => d({
+							...u,
+							name: e.target.value
+						}),
+						placeholder: "例如：自动关闭公告弹框"
+					})]
+				}),
+				/* @__PURE__ */ (0, z.jsxs)("div", {
+					className: "sp-field",
+					children: [/* @__PURE__ */ (0, z.jsx)("label", {
+						className: "sp-label",
+						children: "生效网址模式（支持 * 通配，留空则对所有网页生效）"
+					}), /* @__PURE__ */ (0, z.jsx)("input", {
+						className: "sp-input sp-mono",
+						value: u.urlPattern,
+						onChange: (e) => d({
+							...u,
+							urlPattern: e.target.value
+						}),
+						placeholder: "https://example.com/*"
+					})]
+				}),
+				/* @__PURE__ */ (0, z.jsxs)("div", {
+					className: "sp-action-box",
+					style: { gap: 6 },
+					children: [
+						/* @__PURE__ */ (0, z.jsx)("strong", {
+							style: { fontSize: 12 },
+							children: "触发条件：当页面出现该特定元素 / 弹框时（选填）"
+						}),
+						/* @__PURE__ */ (0, z.jsxs)("div", {
+							className: "sp-row",
+							style: { gap: 4 },
+							children: [/* @__PURE__ */ (0, z.jsx)("input", {
+								className: "sp-input sp-mono",
+								style: { flex: 1 },
+								value: u.triggerSelector,
+								onFocus: () => void x("ac_trigger", u.triggerSelector, "弹框触发元素"),
+								onBlur: () => void x("ac_trigger", "", "", !0),
+								onChange: (e) => d({
+									...u,
+									triggerSelector: e.target.value
+								}),
+								placeholder: "弹框或特征元素 CSS 选择器（可选，点右侧点选）"
+							}), /* @__PURE__ */ (0, z.jsxs)("button", {
+								type: "button",
+								className: "sp-btn accent sm",
+								onClick: () => i({
+									listMode: !1,
+									purpose: "auto_click_trigger"
+								}),
+								children: [/* @__PURE__ */ (0, z.jsx)(qe, { size: 11 }), " 点选"]
+							})]
+						}),
+						g?.key === "ac_trigger" && /* @__PURE__ */ (0, z.jsx)("span", {
+							className: "sp-muted",
+							style: { color: g.ok ? "var(--ok)" : "var(--warn)" },
+							children: g.text
+						}),
+						/* @__PURE__ */ (0, z.jsx)("input", {
+							className: "sp-input",
+							value: u.triggerText,
+							onChange: (e) => d({
+								...u,
+								triggerText: e.target.value
+							}),
+							placeholder: "弹框需包含的关键词或 /正则/i（可选，如 系统公告）"
+						}),
+						/* @__PURE__ */ (0, z.jsxs)("label", {
+							className: "sp-check",
+							children: [/* @__PURE__ */ (0, z.jsx)("input", {
+								type: "checkbox",
+								checked: u.onlyInOverlay,
+								onChange: (e) => d({
+									...u,
+									onlyInOverlay: e.target.checked
+								})
+							}), /* @__PURE__ */ (0, z.jsx)("span", { children: "仅在可见弹框 / 遮罩层内匹配（防止误点正文普通按钮）" })]
+						})
+					]
+				}),
+				/* @__PURE__ */ (0, z.jsxs)("div", {
+					className: "sp-action-box",
+					style: { gap: 6 },
+					children: [
+						/* @__PURE__ */ (0, z.jsx)("strong", {
+							style: { fontSize: 12 },
+							children: "自动点击目标（至少填一项）"
+						}),
+						/* @__PURE__ */ (0, z.jsxs)("div", {
+							className: "sp-row",
+							style: { gap: 4 },
+							children: [/* @__PURE__ */ (0, z.jsx)("input", {
+								className: "sp-input sp-mono",
+								style: { flex: 1 },
+								value: u.clickSelector,
+								onFocus: () => void x("ac_target", u.clickSelector, "弹框目标按钮"),
+								onBlur: () => void x("ac_target", "", "", !0),
+								onChange: (e) => d({
+									...u,
+									clickSelector: e.target.value
+								}),
+								placeholder: "要点击的按钮 CSS 选择器（点右侧点选）"
+							}), /* @__PURE__ */ (0, z.jsxs)("button", {
+								type: "button",
+								className: "sp-btn accent sm",
+								onClick: () => i({
+									listMode: !1,
+									purpose: "auto_click_target"
+								}),
+								children: [/* @__PURE__ */ (0, z.jsx)(qe, { size: 11 }), " 点选"]
+							})]
+						}),
+						g?.key === "ac_target" && /* @__PURE__ */ (0, z.jsx)("span", {
+							className: "sp-muted",
+							style: { color: g.ok ? "var(--ok)" : "var(--warn)" },
+							children: g.text
+						}),
+						/* @__PURE__ */ (0, z.jsx)("input", {
+							className: "sp-input",
+							value: u.clickText,
+							onChange: (e) => d({
+								...u,
+								clickText: e.target.value
+							}),
+							placeholder: "按按钮文字匹配（如 我知道了 / 确定 / 关闭，或 /确定|关闭/i）"
+						})
+					]
+				}),
+				/* @__PURE__ */ (0, z.jsxs)("div", {
+					className: "sp-field-grid",
+					children: [/* @__PURE__ */ (0, z.jsxs)("div", {
+						className: "sp-field",
+						children: [/* @__PURE__ */ (0, z.jsx)("label", {
+							className: "sp-label",
+							children: "出现后延迟 (ms)"
+						}), /* @__PURE__ */ (0, z.jsx)("input", {
+							type: "number",
+							min: 0,
+							max: 1e4,
+							className: "sp-input sp-mono",
+							value: u.delayMs,
+							onChange: (e) => d({
+								...u,
+								delayMs: Math.max(0, Number(e.target.value) || 0)
+							})
+						})]
+					}), /* @__PURE__ */ (0, z.jsxs)("div", {
+						className: "sp-field",
+						children: [/* @__PURE__ */ (0, z.jsx)("label", {
+							className: "sp-label",
+							children: "冷却间隔 (秒)"
+						}), /* @__PURE__ */ (0, z.jsx)("input", {
+							type: "number",
+							min: 1,
+							max: 3600,
+							className: "sp-input sp-mono",
+							value: u.cooldownSec,
+							onChange: (e) => d({
+								...u,
+								cooldownSec: Math.max(1, Number(e.target.value) || 3)
+							})
+						})]
+					})]
+				}),
+				/* @__PURE__ */ (0, z.jsxs)("label", {
+					className: "sp-check",
+					children: [/* @__PURE__ */ (0, z.jsx)("input", {
+						type: "checkbox",
+						checked: u.showToast !== !1,
+						onChange: (e) => d({
+							...u,
+							showToast: e.target.checked
+						})
+					}), /* @__PURE__ */ (0, z.jsx)("span", { children: "自动点击后在网页右下角显示轻提示" })]
+				}),
+				/* @__PURE__ */ (0, z.jsxs)("div", {
+					className: "sp-row-between",
+					style: { marginTop: 2 },
+					children: [/* @__PURE__ */ (0, z.jsxs)("button", {
+						type: "button",
+						className: "sp-btn sm",
+						disabled: m === u.id,
+						onClick: () => void C(u),
+						children: [
+							/* @__PURE__ */ (0, z.jsx)(Xe, { size: 10 }),
+							" ",
+							m === u.id ? "尝试中…" : "试点一次"
+						]
+					}), /* @__PURE__ */ (0, z.jsxs)("div", {
+						className: "sp-row",
+						style: { gap: 6 },
+						children: [/* @__PURE__ */ (0, z.jsx)("button", {
+							type: "button",
+							className: "sp-btn ghost sm",
+							onClick: () => {
+								x("", "", "", !0), d(null);
+							},
+							children: "取消"
+						}), /* @__PURE__ */ (0, z.jsx)("button", {
+							type: "button",
+							className: "sp-btn accent sm",
+							disabled: f,
+							onClick: () => void w(),
+							children: f ? "保存中…" : "保存规则"
+						})]
+					})]
+				})
+			]
+		}) : e.length === 0 ? /* @__PURE__ */ (0, z.jsxs)("div", {
+			className: "sp-card",
+			style: { gap: 8 },
+			children: [/* @__PURE__ */ (0, z.jsx)("p", {
+				className: "sp-muted",
+				style: { margin: 0 },
+				children: "当网页弹出公告、确认框或超时提示等特定弹框时，哨兵可自动帮你点击关闭或确认（浏览与采集时均自动生效）。"
+			}), /* @__PURE__ */ (0, z.jsx)("div", {
+				className: "sp-row",
+				style: {
+					gap: 6,
+					flexWrap: "wrap"
+				},
+				children: ht.map((e) => /* @__PURE__ */ (0, z.jsx)("button", {
+					type: "button",
+					className: "sp-btn sm",
+					onClick: () => void ee(e.id),
+					children: e.label
+				}, e.id))
+			})]
+		}) : e.map((e) => {
+			let n = t[e.id], r = e.clickText ? `点击「${e.clickText}」` : `点击 ${e.clickSelector.slice(0, 26)}`, i = e.triggerText ? `含「${e.triggerText}」` : e.triggerSelector ? `元素 ${e.triggerSelector.slice(0, 22)}` : e.onlyInOverlay ? "任意可见弹框" : "匹配即点";
+			return /* @__PURE__ */ (0, z.jsxs)("article", {
+				className: "sp-rule-card",
+				children: [
+					/* @__PURE__ */ (0, z.jsxs)("div", {
+						className: "sp-rule-head",
+						children: [/* @__PURE__ */ (0, z.jsxs)("div", {
+							className: "sp-rule-title-wrap",
+							children: [/* @__PURE__ */ (0, z.jsx)("span", {
+								className: `sp-diode ${e.enabled ? "green" : ""}`,
+								"aria-hidden": "true"
+							}), /* @__PURE__ */ (0, z.jsx)("span", {
+								className: "sp-rule-name",
+								title: e.name,
+								children: e.name
+							})]
+						}), /* @__PURE__ */ (0, z.jsxs)("label", {
+							className: "sp-toggle",
+							title: e.enabled ? "规则已开启（点击暂停）" : "规则已暂停（点击开启）",
+							children: [/* @__PURE__ */ (0, z.jsx)("input", {
+								type: "checkbox",
+								checked: e.enabled,
+								onChange: () => void o(e)
+							}), /* @__PURE__ */ (0, z.jsx)("span", { className: "sp-toggle-track" })]
+						})]
+					}),
+					/* @__PURE__ */ (0, z.jsxs)("div", {
+						className: "sp-rule-strip",
+						children: [/* @__PURE__ */ (0, z.jsxs)("span", {
+							className: "sp-rule-strip-left",
+							children: [
+								/* @__PURE__ */ (0, z.jsx)("strong", { children: i }),
+								" → ",
+								r
+							]
+						}), /* @__PURE__ */ (0, z.jsx)("span", {
+							className: "sp-rule-strip-right",
+							children: e.onlyInOverlay ? "仅弹框内" : "全页"
+						})]
+					}),
+					/* @__PURE__ */ (0, z.jsxs)("div", {
+						className: "sp-rule-reading",
+						title: e.urlPattern || "全部网页",
+						children: [/* @__PURE__ */ (0, z.jsxs)("span", {
+							className: "sp-rule-reading-left",
+							children: [
+								e.urlPattern || "全部网页",
+								" · ",
+								pt(n?.lastClickedAt)
+							]
+						}), /* @__PURE__ */ (0, z.jsxs)("span", {
+							className: "sp-rule-reading-right ok",
+							children: [
+								"已点 ",
+								n?.clickCount || 0,
+								" 次"
+							]
+						})]
+					}),
+					/* @__PURE__ */ (0, z.jsxs)("div", {
+						className: "sp-rule-foot",
+						children: [/* @__PURE__ */ (0, z.jsxs)("button", {
+							type: "button",
+							className: "sp-flat-act is-primary",
+							disabled: m === e.id,
+							onClick: () => void C(e),
+							children: [/* @__PURE__ */ (0, z.jsx)(Xe, { size: 10 }), m === e.id ? "尝试中…" : "试点一次"]
+						}), /* @__PURE__ */ (0, z.jsxs)("div", {
+							className: "sp-row",
+							style: { gap: 8 },
+							children: [/* @__PURE__ */ (0, z.jsx)("button", {
+								type: "button",
+								className: "sp-flat-act",
+								onClick: () => {
+									_(null), d(e);
+								},
+								children: "编辑"
+							}), /* @__PURE__ */ (0, z.jsx)("button", {
+								type: "button",
+								className: "sp-flat-act is-danger",
+								onClick: () => void s(e.id),
+								children: "删除"
+							})]
+						})]
+					})
+				]
+			}, e.id);
+		})]
+	});
+}
 // extensions/web-sentinel/src/shared/scrape.ts
-function at(e) {
+function _t(e) {
 	return {
 		id: `fld_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
 		name: "字段",
@@ -10010,17 +10647,17 @@ function at(e) {
 		...e
 	};
 }
-function ot(e) {
+function vt(e) {
 	return {
 		id: `prm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
-		key: "spu_id",
+		key: "item_id",
 		label: "查询入参",
 		defaultValue: "",
 		placeholder: "输入查询条件…",
 		...e
 	};
 }
-function st(e) {
+function yt(e) {
 	return {
 		id: `stp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
 		type: "click_text",
@@ -10034,7 +10671,7 @@ function st(e) {
 		...e
 	};
 }
-function ct(e, t) {
+function bt(e, t) {
 	let n = {};
 	for (let t of e.inputParams || []) {
 		let e = (t.key || "").trim();
@@ -10046,7 +10683,7 @@ function ct(e, t) {
 	}
 	return n;
 }
-function lt(e) {
+function xt(e) {
 	let t = (/* @__PURE__ */ new Date()).toISOString();
 	return {
 		id: `scrape_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
@@ -10079,13 +10716,13 @@ function lt(e) {
 		...e
 	};
 }
-function ut(e) {
+function St(e) {
 	let t = (e.targetUrl || "").trim();
 	if (/^https?:\/\//i.test(t)) return t;
 	let n = (e.urlPattern || "").trim();
 	return /^https?:\/\//i.test(n) && !n.includes("*") ? n : "";
 }
-function dt(e, t = []) {
+function Ct(e, t = []) {
 	let n = (/* @__PURE__ */ new Date()).toISOString(), r = (e.name || "采集方案").replace(/\s*\(副本(?:\s*\d+)?\)\s*$/, "").trim() || "采集方案", i = new Set(t.map((e) => e.trim())), a = `${r} (副本)`, o = 2;
 	for (; i.has(a);) a = `${r} (副本 ${o++})`;
 	let s = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`, c = JSON.parse(JSON.stringify(e));
@@ -10120,8 +10757,8 @@ function dt(e, t = []) {
 		updatedAt: n
 	};
 }
-function ft(e, t) {
-	let n = ut(e), r = ct(e, t), i = (e.inputParams || []).filter((e) => (e.key || "").trim()), a = [`请使用星序网页哨兵执行已保存的采集方案「${e.name}」（task_id: ${e.id}）完成今日数据采集与分析：`];
+function wt(e, t) {
+	let n = St(e), r = bt(e, t), i = (e.inputParams || []).filter((e) => (e.key || "").trim()), a = [`请使用星序网页哨兵执行已保存的采集方案「${e.name}」（task_id: ${e.id}）完成今日数据采集与分析：`];
 	if (n && a.push(`- 目标页面：${n}（执行时自动新建标签页并在采集完成后关闭）`), a.push("- 导出规则：每一组入参单独执行一次采集，导出为一份独立的 CSV 文件保存到今日目录（如 ./exports/<今日日期>/），不要把多组入参混在一个文件里。"), i.length > 0) {
 		let t = i.map((e) => `${e.label || e.key} (${e.key})`), n = i.map((e) => r[e.key.trim()] || e.defaultValue || `<填写${e.label || e.key}>`), o = i.map((e, t) => t === i.length - 1 ? `<填写第2个${e.label || e.key}>` : n[t]);
 		a.push(""), a.push("### 待采集入参清单（按需增删修改以下行，每行对应一个独立 CSV 文件）"), a.push(`| # | ${t.join(" | ")} |`), a.push(`| --- | ${i.map(() => "---").join(" | ")} |`), a.push(`| 1 | ${n.join(" | ")} |`), a.push(`| 2 | ${o.join(" | ")} |`);
@@ -10147,13 +10784,13 @@ function ft(e, t) {
 	}
 	return a.join("\n");
 }
-var pt = [
+var Tt = [
 	{
 		id: "ecommerce-list",
 		badge: "电商推荐",
 		title: "电商商品列表自动翻页",
 		description: "自动吸附多列商品卡片并识别标题/价格/销量/店铺/主图/链接，支持懒加载滚屏与防风控延迟",
-		build: (e, t, n) => lt({
+		build: (e, t, n) => xt({
 			name: t ? `${t.slice(0, 16)} 商品采集` : "电商商品列表采集",
 			urlPattern: e ? e.split("#")[0] : "",
 			targetUrl: e ? e.split("#")[0] : "",
@@ -10174,7 +10811,7 @@ var pt = [
 		badge: "OA / 后台",
 		title: "后台表格自动翻页采集",
 		description: "点选一行自动吸附整行并读取表头列，支持 AntD / ElementUI / 传统分页表格",
-		build: (e, t, n) => lt({
+		build: (e, t, n) => xt({
 			name: t ? `${t.slice(0, 18)} 采集` : "表格翻页采集",
 			urlPattern: e ? e.split("#")[0] : "",
 			targetUrl: e ? e.split("#")[0] : "",
@@ -10201,7 +10838,7 @@ var pt = [
 			} catch {
 				r = e || "";
 			}
-			return lt({
+			return xt({
 				name: t ? `${t.slice(0, 16)} 多页对比` : "多商品详情页对比采集",
 				urlPattern: r,
 				mode: "single",
@@ -10221,8 +10858,8 @@ var pt = [
 		id: "drawer-table",
 		badge: "抽屉 / 入参",
 		title: "条件入参 + 抽屉明细表格采集",
-		description: "适用于 URL 无入参的商家后台（如 Temu/电商/ERP）：采集前自动选店铺/填筛选条件并查询，逐行点击「查看详情」抽屉并按明细行 1:N 展开表格导出 CSV",
-		build: (e, t, n) => lt({
+		description: "适用于 URL 无入参的业务后台（如 ERP / OA / 报表系统）：采集前自动选择筛选条件并查询，逐行点击「查看详情」抽屉并按明细行 1:N 展开表格导出 CSV",
+		build: (e, t, n) => xt({
 			name: t ? `${t.slice(0, 14)} 抽屉明细采集` : "抽屉明细表格采集",
 			urlPattern: e ? e.split("#")[0] : "",
 			targetUrl: e ? e.split("#")[0] : "",
@@ -10236,9 +10873,9 @@ var pt = [
 			dedupeByRow: !1,
 			deliverFormat: "csv",
 			attachParamsToRows: !0,
-			inputParams: [ot({
-				key: "spu_id",
-				label: "商品 ID / 筛选词",
+			inputParams: [vt({
+				key: "item_id",
+				label: "筛选编号 / 关键词",
 				defaultValue: "",
 				placeholder: "每次采集前可直接填写新入参"
 			})],
@@ -10264,38 +10901,38 @@ var pt = [
 				}
 			},
 			sessionKey: n || "",
-			promptTemplate: "【商家后台 · 商品流量与抽屉明细采集】\n任务：{{task.name}}\n来源：{{page.title}}\n链接：{{page.url}}\n共采集 {{scrape.pages}} 页，展开合并后合计 {{scrape.count}} 条明细记录：\n\n{{scrape.data}}\n\n请按商品/站点维度汇总流量趋势、曝光点击转化率变化与核心异常点。"
+			promptTemplate: "【业务后台 · 抽屉明细数据采集】\n任务：{{task.name}}\n来源：{{page.title}}\n链接：{{page.url}}\n共采集 {{scrape.pages}} 页，展开合并后合计 {{scrape.count}} 条明细记录：\n\n{{scrape.data}}\n\n请按维度汇总指标趋势、关键变化与核心异常点。"
 		})
 	}
 ];
-function mt(e) {
+function Et(e) {
 	return String(e ?? "").replace(/\|/g, "\\|").replace(/\r?\n/g, " ").trim();
 }
-function ht(e, t, n = 50) {
+function Dt(e, t, n = 50) {
 	if (e.length === 0 || t.length === 0) return "（无数据）";
 	let r = e.slice(0, n), i = [
-		`| # | ${t.map(mt).join(" | ")} |`,
+		`| # | ${t.map(Et).join(" | ")} |`,
 		`| --- | ${t.map(() => "---").join(" | ")} |`,
-		...r.map((e, n) => `| ${n + 1} | ${t.map((t) => mt(e[t] || "")).join(" | ")} |`)
+		...r.map((e, n) => `| ${n + 1} | ${t.map((t) => Et(e[t] || "")).join(" | ")} |`)
 	];
 	return e.length > r.length && i.push(`\n> 仅内联展示前 ${r.length} 条，完整 ${e.length} 条记录已作为数据附件一并附上。`), i.join("\n");
 }
-function gt(e) {
+function Ot(e) {
 	let t = String(e ?? "");
 	return /[",\r\n]/.test(t) ? `"${t.replace(/"/g, "\"\"")}"` : t;
 }
-function _t(e, t) {
-	return t.length === 0 ? "" : "﻿" + [t.map(gt).join(","), ...e.map((e) => t.map((t) => gt(e[t] || "")).join(","))].join("\r\n");
+function kt(e, t) {
+	return t.length === 0 ? "" : "﻿" + [t.map(Ot).join(","), ...e.map((e) => t.map((t) => Ot(e[t] || "")).join(","))].join("\r\n");
 }
-function vt(e) {
+function At(e) {
 	return JSON.stringify(e, null, 2);
 }
-function yt(e) {
+function jt(e) {
 	return `${e}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 }
-function bt(e) {
+function Mt(e) {
 	return {
-		id: yt("dsf"),
+		id: jt("dsf"),
 		name: "",
 		selector: "",
 		extractType: "text",
@@ -10303,9 +10940,9 @@ function bt(e) {
 		...e
 	};
 }
-function xt(e) {
+function Nt(e) {
 	return {
-		id: yt("df"),
+		id: jt("df"),
 		name: "",
 		selector: "",
 		extractType: "text",
@@ -10313,7 +10950,7 @@ function xt(e) {
 		...e
 	};
 }
-function St(e) {
+function V(e) {
 	return {
 		type: "click",
 		selector: "",
@@ -10321,9 +10958,9 @@ function St(e) {
 		...e
 	};
 }
-function Ct(e) {
+function Pt(e) {
 	return {
-		id: yt("act"),
+		id: jt("act"),
 		label: "",
 		kind: "dom_steps",
 		style: "primary",
@@ -10337,9 +10974,9 @@ function Ct(e) {
 		...e
 	};
 }
-function wt(e) {
+function Ft(e) {
 	return {
-		id: yt("sub"),
+		id: jt("sub"),
 		name: "新详情分型",
 		matchUrlPattern: "",
 		matchKeyword: "",
@@ -10358,22 +10995,22 @@ function wt(e) {
 		...e
 	};
 }
-function Tt(e) {
+function It(e) {
 	let t = Number(e);
 	return !Number.isFinite(t) || t <= 0 ? 10 : Math.max(2, Math.min(180, Math.round(t)));
 }
 // extensions/web-sentinel/src/sidepanel/DrilldownProfilesEditor.tsx
-var Et = {
+var Lt = {
 	tab: "后台标签页",
 	fetch: "免标签 Fetch",
 	click_row: "点击行展开"
 };
-function Dt({ headers: e, onChange: t }) {
+function Rt({ headers: e, onChange: t }) {
 	let [n, r] = (0, l.useState)(() => e && Object.keys(e).length > 0 ? JSON.stringify(e, null, 2) : "{\"Content-Type\": \"application/json\"}"), [i, a] = (0, l.useState)(!1);
-	return /* @__PURE__ */ (0, R.jsxs)("div", {
+	return /* @__PURE__ */ (0, z.jsxs)("div", {
 		className: "sp-field",
 		children: [
-			/* @__PURE__ */ (0, R.jsxs)("label", {
+			/* @__PURE__ */ (0, z.jsxs)("label", {
 				className: "sp-label",
 				children: [
 					"请求头 JSON（可选，支持 ",
@@ -10381,7 +11018,7 @@ function Dt({ headers: e, onChange: t }) {
 					"）"
 				]
 			}),
-			/* @__PURE__ */ (0, R.jsx)("textarea", {
+			/* @__PURE__ */ (0, z.jsx)("textarea", {
 				className: "sp-textarea",
 				style: { minHeight: 48 },
 				value: n,
@@ -10400,14 +11037,14 @@ function Dt({ headers: e, onChange: t }) {
 					}
 				}
 			}),
-			i && /* @__PURE__ */ (0, R.jsx)("div", {
+			i && /* @__PURE__ */ (0, z.jsx)("div", {
 				className: "sp-inspect-hint is-err",
 				children: "请求头需为合法 JSON 对象"
 			})
 		]
 	});
 }
-function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestDrilldown: i, inspect: a }) {
+function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestDrilldown: i, inspect: a }) {
 	let [o, s] = (0, l.useState)(null), [c, u] = (0, l.useState)({}), [d, f] = (0, l.useState)({}), [p, m] = (0, l.useState)({}), h = e.reduce((e, t) => e + (t.actions?.length || 0), 0), g = (e) => {
 		S(e, (e) => {
 			let t = e.detailUrlResolveSteps || [], n = {
@@ -10476,7 +11113,7 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 		}
 	}, x = () => {
 		let t = e.length + 1;
-		n([...e, wt({ name: `分型 ${t}` })]);
+		n([...e, Ft({ name: `分型 ${t}` })]);
 	}, S = (t, r) => {
 		n(e.map((e) => e.id === t ? r(e) : e));
 	}, ee = (t) => {
@@ -10484,7 +11121,7 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 	}, te = (e) => {
 		S(e, (e) => ({
 			...e,
-			fields: [...e.fields, xt()]
+			fields: [...e.fields, Nt()]
 		}));
 	}, C = (e, t, n) => {
 		S(e, (e) => ({
@@ -10494,20 +11131,20 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 				...n
 			} : e)
 		}));
-	}, ne = (e, t) => {
+	}, w = (e, t) => {
 		S(e, (e) => ({
 			...e,
 			fields: e.fields.filter((e, n) => n !== t)
 		}));
-	}, w = (e, t) => {
+	}, T = (e, t) => {
 		S(e, (e) => ({
 			...e,
 			fields: e.fields.map((e, n) => n === t ? {
 				...e,
-				subFields: [...e.subFields || [], bt({ name: `子项${(e.subFields?.length || 0) + 1}` })]
+				subFields: [...e.subFields || [], Mt({ name: `子项${(e.subFields?.length || 0) + 1}` })]
 			} : e)
 		}));
-	}, re = (e, t, n, r) => {
+	}, ne = (e, t, n, r) => {
 		S(e, (e) => ({
 			...e,
 			fields: e.fields.map((e, i) => i === t ? {
@@ -10518,7 +11155,7 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 				} : e)
 			} : e)
 		}));
-	}, ie = (e, t, n) => {
+	}, re = (e, t, n) => {
 		S(e, (e) => ({
 			...e,
 			fields: e.fields.map((e, r) => r === t ? {
@@ -10526,32 +11163,32 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 				subFields: (e.subFields || []).filter((e, t) => t !== n)
 			} : e)
 		}));
-	}, T = (e) => {
+	}, E = (e) => {
 		S(e, (e) => ({
 			...e,
-			actions: [...e.actions, Ct({
+			actions: [...e.actions, Pt({
 				label: e.actions.length === 0 ? "同意" : `操作 ${e.actions.length + 1}`,
 				style: e.actions.length === 0 ? "primary" : "default",
-				steps: [St({
+				steps: [V({
 					type: "click",
 					selector: ""
 				})]
 			})]
 		}));
-	}, E = (e, t, n) => {
+	}, D = (e, t, n) => {
 		S(e, (e) => ({
 			...e,
 			actions: e.actions.map((e) => e.id === t ? n(e) : e)
 		}));
-	}, ae = (e, t) => {
+	}, ie = (e, t) => {
 		S(e, (e) => ({
 			...e,
 			actions: e.actions.filter((e) => e.id !== t)
 		}));
-	}, D = (e, t, n = "click") => {
-		E(e, t, (e) => ({
+	}, O = (e, t, n = "click") => {
+		D(e, t, (e) => ({
 			...e,
-			steps: [...e.steps, St(n === "wait" ? {
+			steps: [...e.steps, V(n === "wait" ? {
 				type: "wait",
 				ms: 400,
 				selector: void 0
@@ -10569,21 +11206,21 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 				selector: ""
 			})]
 		}));
-	}, O = (e, t, n, r) => {
-		E(e, t, (e) => ({
+	}, k = (e, t, n, r) => {
+		D(e, t, (e) => ({
 			...e,
 			steps: e.steps.map((e, t) => t === n ? {
 				...e,
 				...r
 			} : e)
 		}));
-	}, k = (e, t, n) => {
-		E(e, t, (e) => ({
+	}, A = (e, t, n) => {
+		D(e, t, (e) => ({
 			...e,
 			steps: e.steps.filter((e, t) => t !== n)
 		}));
-	}, oe = (e, t, n, r) => {
-		E(e, t, (e) => {
+	}, j = (e, t, n, r) => {
+		D(e, t, (e) => {
 			let t = [...e.steps], i = n + r;
 			if (i < 0 || i >= t.length) return e;
 			let [a] = t.splice(n, 1);
@@ -10592,7 +11229,7 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 				steps: t
 			};
 		});
-	}, se = (e, t, n, r = "single", i) => ({
+	}, ae = (e, t, n, r = "single", i) => ({
 		onMouseEnter: () => {
 			t.trim() && a.onInspect({
 				key: e,
@@ -10614,49 +11251,49 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 		},
 		onBlur: () => a.onBlur(e)
 	});
-	return /* @__PURE__ */ (0, R.jsx)("section", {
+	return /* @__PURE__ */ (0, z.jsx)("section", {
 		className: "sp-card sp-drilldown-section",
 		"aria-label": "分型下钻与可执行动作",
-		children: /* @__PURE__ */ (0, R.jsxs)("details", {
+		children: /* @__PURE__ */ (0, z.jsxs)("details", {
 			className: "sp-drilldown-disclosure",
 			open: e.length > 0,
-			children: [/* @__PURE__ */ (0, R.jsxs)("summary", {
+			children: [/* @__PURE__ */ (0, z.jsxs)("summary", {
 				className: "sp-drilldown-summary",
-				children: [/* @__PURE__ */ (0, R.jsx)("span", {
+				children: [/* @__PURE__ */ (0, z.jsx)("span", {
 					className: "sp-drilldown-summary-title",
 					children: "分型下钻与可执行动作"
-				}), /* @__PURE__ */ (0, R.jsx)("span", {
+				}), /* @__PURE__ */ (0, z.jsx)("span", {
 					className: "sp-count-box",
 					children: e.length > 0 ? `${e.length} 分型 · ${h} 动作` : "可选"
 				})]
-			}), /* @__PURE__ */ (0, R.jsxs)("div", {
+			}), /* @__PURE__ */ (0, z.jsxs)("div", {
 				className: "sp-drilldown-body",
 				children: [
-					/* @__PURE__ */ (0, R.jsx)("p", {
+					/* @__PURE__ */ (0, z.jsx)("p", {
 						className: "sp-muted",
 						children: "为同一列表的不同条目类型配置下钻详情提取（支持按详情 URL、关键词或列表字段分流）以及详情页可执行动作。打开任意一条详情页后，可直接点选页面字段与操作按钮。"
 					}),
-					t && /* @__PURE__ */ (0, R.jsx)("div", {
+					t && /* @__PURE__ */ (0, z.jsx)("div", {
 						className: "sp-banner ok",
 						children: t
 					}),
-					e.length === 0 ? /* @__PURE__ */ (0, R.jsxs)("button", {
+					e.length === 0 ? /* @__PURE__ */ (0, z.jsxs)("button", {
 						type: "button",
 						className: "sp-btn sm full",
 						onClick: x,
-						children: [/* @__PURE__ */ (0, R.jsx)(nt, { size: 12 }), " 添加第一个分型下钻配置"]
-					}) : /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [e.map((e, t) => /* @__PURE__ */ (0, R.jsxs)("details", {
+						children: [/* @__PURE__ */ (0, z.jsx)(ut, { size: 12 }), " 添加第一个分型下钻配置"]
+					}) : /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [e.map((e, t) => /* @__PURE__ */ (0, z.jsxs)("details", {
 						className: "sp-profile-card",
 						open: !0,
-						children: [/* @__PURE__ */ (0, R.jsxs)("summary", {
+						children: [/* @__PURE__ */ (0, z.jsxs)("summary", {
 							className: "sp-profile-summary",
-							children: [/* @__PURE__ */ (0, R.jsx)("span", {
+							children: [/* @__PURE__ */ (0, z.jsx)("span", {
 								className: "sp-profile-summary-name",
 								children: e.name.trim() || `分型 ${t + 1}`
-							}), /* @__PURE__ */ (0, R.jsxs)("span", {
+							}), /* @__PURE__ */ (0, z.jsxs)("span", {
 								className: "sp-profile-summary-meta",
 								children: [
-									Et[e.detailMode],
+									Lt[e.detailMode],
 									" · ",
 									e.fields.length,
 									"字段 ·",
@@ -10665,17 +11302,17 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 									"动作"
 								]
 							})]
-						}), /* @__PURE__ */ (0, R.jsxs)("div", {
+						}), /* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "sp-profile-body",
 							children: [
-								/* @__PURE__ */ (0, R.jsxs)("div", {
+								/* @__PURE__ */ (0, z.jsxs)("div", {
 									className: "sp-field-grid",
-									children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+									children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "sp-field",
-										children: [/* @__PURE__ */ (0, R.jsx)("label", {
+										children: [/* @__PURE__ */ (0, z.jsx)("label", {
 											className: "sp-label",
 											children: "分型名称"
-										}), /* @__PURE__ */ (0, R.jsx)("input", {
+										}), /* @__PURE__ */ (0, z.jsx)("input", {
 											className: "sp-input",
 											value: e.name,
 											onChange: (t) => S(e.id, (e) => ({
@@ -10684,12 +11321,12 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 											})),
 											placeholder: "例如：变更单 / 客服工单 / 商品详情"
 										})]
-									}), /* @__PURE__ */ (0, R.jsxs)("div", {
+									}), /* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "sp-field",
-										children: [/* @__PURE__ */ (0, R.jsx)("label", {
+										children: [/* @__PURE__ */ (0, z.jsx)("label", {
 											className: "sp-label",
 											children: "详情下钻方式"
-										}), /* @__PURE__ */ (0, R.jsxs)("select", {
+										}), /* @__PURE__ */ (0, z.jsxs)("select", {
 											className: "sp-select",
 											value: e.detailMode,
 											onChange: (t) => S(e.id, (e) => ({
@@ -10697,15 +11334,15 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 												detailMode: t.target.value
 											})),
 											children: [
-												/* @__PURE__ */ (0, R.jsx)("option", {
+												/* @__PURE__ */ (0, z.jsx)("option", {
 													value: "tab",
 													children: "后台标签页（SPA 推荐）"
 												}),
-												/* @__PURE__ */ (0, R.jsx)("option", {
+												/* @__PURE__ */ (0, z.jsx)("option", {
 													value: "fetch",
 													children: "免标签 Fetch（静态 HTML）"
 												}),
-												/* @__PURE__ */ (0, R.jsx)("option", {
+												/* @__PURE__ */ (0, z.jsx)("option", {
 													value: "click_row",
 													children: "模拟点击列表行（弹窗/抽屉）"
 												})
@@ -10713,21 +11350,21 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 										})]
 									})]
 								}),
-								/* @__PURE__ */ (0, R.jsxs)("div", {
+								/* @__PURE__ */ (0, z.jsxs)("div", {
 									className: "sp-drill-subbox",
 									children: [
-										/* @__PURE__ */ (0, R.jsx)("span", {
+										/* @__PURE__ */ (0, z.jsx)("span", {
 											className: "sp-drill-subhead",
 											children: "路由匹配条件（全空为默认兜底分型，填多项需同时满足）"
 										}),
-										/* @__PURE__ */ (0, R.jsxs)("div", {
+										/* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-field-grid",
-											children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+											children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 												className: "sp-field",
-												children: [/* @__PURE__ */ (0, R.jsx)("label", {
+												children: [/* @__PURE__ */ (0, z.jsx)("label", {
 													className: "sp-label",
 													children: "详情 URL 匹配"
-												}), /* @__PURE__ */ (0, R.jsx)("input", {
+												}), /* @__PURE__ */ (0, z.jsx)("input", {
 													className: "sp-input sp-mono",
 													value: e.matchUrlPattern,
 													onChange: (t) => S(e.id, (e) => ({
@@ -10736,12 +11373,12 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 													})),
 													placeholder: "如 */orders/* 或 /detail\\/view/"
 												})]
-											}), /* @__PURE__ */ (0, R.jsxs)("div", {
+											}), /* @__PURE__ */ (0, z.jsxs)("div", {
 												className: "sp-field",
-												children: [/* @__PURE__ */ (0, R.jsx)("label", {
+												children: [/* @__PURE__ */ (0, z.jsx)("label", {
 													className: "sp-label",
 													children: "条目关键词匹配"
-												}), /* @__PURE__ */ (0, R.jsx)("input", {
+												}), /* @__PURE__ */ (0, z.jsx)("input", {
 													className: "sp-input",
 													value: e.matchKeyword,
 													onChange: (t) => S(e.id, (e) => ({
@@ -10752,14 +11389,14 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 												})]
 											})]
 										}),
-										/* @__PURE__ */ (0, R.jsxs)("div", {
+										/* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-field-grid",
-											children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+											children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 												className: "sp-field",
-												children: [/* @__PURE__ */ (0, R.jsx)("label", {
+												children: [/* @__PURE__ */ (0, z.jsx)("label", {
 													className: "sp-label",
 													children: "列表字段名（可选）"
-												}), /* @__PURE__ */ (0, R.jsx)("input", {
+												}), /* @__PURE__ */ (0, z.jsx)("input", {
 													className: "sp-input sp-mono",
 													value: e.matchField,
 													onChange: (t) => S(e.id, (e) => ({
@@ -10768,12 +11405,12 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 													})),
 													placeholder: "如 category / type"
 												})]
-											}), /* @__PURE__ */ (0, R.jsxs)("div", {
+											}), /* @__PURE__ */ (0, z.jsxs)("div", {
 												className: "sp-field",
-												children: [/* @__PURE__ */ (0, R.jsx)("label", {
+												children: [/* @__PURE__ */ (0, z.jsx)("label", {
 													className: "sp-label",
 													children: "字段值匹配"
-												}), /* @__PURE__ */ (0, R.jsx)("input", {
+												}), /* @__PURE__ */ (0, z.jsx)("input", {
 													className: "sp-input sp-mono",
 													value: e.matchFieldPattern,
 													onChange: (t) => S(e.id, (e) => ({
@@ -10784,14 +11421,14 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 												})]
 											})]
 										}),
-										/* @__PURE__ */ (0, R.jsxs)("div", {
+										/* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-field-grid",
-											children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+											children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 												className: "sp-field",
-												children: [/* @__PURE__ */ (0, R.jsx)("label", {
+												children: [/* @__PURE__ */ (0, z.jsx)("label", {
 													className: "sp-label",
 													children: "详情链接字段名（留空自动识别）"
-												}), /* @__PURE__ */ (0, R.jsx)("input", {
+												}), /* @__PURE__ */ (0, z.jsx)("input", {
 													className: "sp-input sp-mono",
 													value: e.linkField,
 													onChange: (t) => S(e.id, (e) => ({
@@ -10800,12 +11437,12 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 													})),
 													placeholder: "如 detailUrl / itemLink"
 												})]
-											}), e.detailMode === "click_row" && /* @__PURE__ */ (0, R.jsxs)("div", {
+											}), e.detailMode === "click_row" && /* @__PURE__ */ (0, z.jsxs)("div", {
 												className: "sp-field",
-												children: [/* @__PURE__ */ (0, R.jsx)("label", {
+												children: [/* @__PURE__ */ (0, z.jsx)("label", {
 													className: "sp-label",
 													children: "行内点击元素选择器"
-												}), /* @__PURE__ */ (0, R.jsx)("input", {
+												}), /* @__PURE__ */ (0, z.jsx)("input", {
 													className: "sp-input sp-mono",
 													value: e.clickTargetSelector,
 													onChange: (t) => S(e.id, (e) => ({
@@ -10816,12 +11453,12 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 												})]
 											})]
 										}),
-										/* @__PURE__ */ (0, R.jsxs)("div", {
+										/* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-field",
-											children: [/* @__PURE__ */ (0, R.jsx)("label", {
+											children: [/* @__PURE__ */ (0, z.jsx)("label", {
 												className: "sp-label",
 												children: "详情页 URL 模板（可选）"
-											}), /* @__PURE__ */ (0, R.jsx)("input", {
+											}), /* @__PURE__ */ (0, z.jsx)("input", {
 												className: "sp-input sp-mono",
 												value: e.detailUrlTemplate || "",
 												onChange: (t) => S(e.id, (e) => ({
@@ -10831,7 +11468,7 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 												placeholder: "如 https://app.example.com/detail?id={{id}}；留空则在来源列表页按标题自动点击下钻"
 											})]
 										}),
-										/* @__PURE__ */ (0, R.jsxs)("div", {
+										/* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-field",
 											style: {
 												marginTop: 6,
@@ -10841,23 +11478,23 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 												background: "var(--bg-subtle, rgba(0,0,0,0.02))"
 											},
 											children: [
-												/* @__PURE__ */ (0, R.jsxs)("div", {
+												/* @__PURE__ */ (0, z.jsxs)("div", {
 													className: "sp-row-between",
 													style: {
 														gap: 6,
 														flexWrap: "wrap"
 													},
-													children: [/* @__PURE__ */ (0, R.jsxs)("span", {
+													children: [/* @__PURE__ */ (0, z.jsxs)("span", {
 														className: "sp-label",
 														style: {
 															margin: 0,
 															fontWeight: 600
 														},
 														children: ["多步 API 跳转解析", e.detailUrlResolveSteps?.length ? ` · ${e.detailUrlResolveSteps.length} 步` : "（可选）"]
-													}), /* @__PURE__ */ (0, R.jsxs)("div", {
+													}), /* @__PURE__ */ (0, z.jsxs)("div", {
 														className: "sp-row",
 														style: { gap: 4 },
-														children: [/* @__PURE__ */ (0, R.jsx)("button", {
+														children: [/* @__PURE__ */ (0, z.jsx)("button", {
 															type: "button",
 															className: "sp-flat-act",
 															onClick: () => f((t) => ({
@@ -10865,7 +11502,7 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																[e.id]: !t[e.id]
 															})),
 															children: d[e.id] ? "可视化视图" : "JSON 视图"
-														}), /* @__PURE__ */ (0, R.jsxs)("button", {
+														}), /* @__PURE__ */ (0, z.jsxs)("button", {
 															type: "button",
 															className: "sp-flat-act is-primary",
 															onClick: () => {
@@ -10874,11 +11511,11 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																	[e.id]: !1
 																})), g(e.id);
 															},
-															children: [/* @__PURE__ */ (0, R.jsx)(nt, { size: 11 }), " 添加步骤"]
+															children: [/* @__PURE__ */ (0, z.jsx)(ut, { size: 11 }), " 添加步骤"]
 														})]
 													})]
 												}),
-												!!e.detailUrlResolveSteps?.length && /* @__PURE__ */ (0, R.jsxs)("div", {
+												!!e.detailUrlResolveSteps?.length && /* @__PURE__ */ (0, z.jsxs)("div", {
 													style: {
 														display: "flex",
 														flexWrap: "wrap",
@@ -10889,17 +11526,17 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 														color: "var(--muted)"
 													},
 													children: [
-														/* @__PURE__ */ (0, R.jsx)("span", {
+														/* @__PURE__ */ (0, z.jsx)("span", {
 															className: "sp-badge",
 															children: "{{id}}"
 														}),
-														(e.detailUrlResolveSteps || []).map((e, t) => /* @__PURE__ */ (0, R.jsxs)("span", {
+														(e.detailUrlResolveSteps || []).map((e, t) => /* @__PURE__ */ (0, z.jsxs)("span", {
 															style: {
 																display: "inline-flex",
 																alignItems: "center",
 																gap: 4
 															},
-															children: [/* @__PURE__ */ (0, R.jsx)("span", { children: "→" }), /* @__PURE__ */ (0, R.jsxs)("span", {
+															children: [/* @__PURE__ */ (0, z.jsx)("span", { children: "→" }), /* @__PURE__ */ (0, z.jsxs)("span", {
 																className: "sp-badge",
 																children: [
 																	"#",
@@ -10910,16 +11547,16 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																]
 															})]
 														}, t)),
-														/* @__PURE__ */ (0, R.jsx)("span", { children: "→" }),
-														/* @__PURE__ */ (0, R.jsx)("span", {
+														/* @__PURE__ */ (0, z.jsx)("span", { children: "→" }),
+														/* @__PURE__ */ (0, z.jsx)("span", {
 															className: "sp-badge",
 															children: "目标详情 URL"
 														})
 													]
 												}),
-												d[e.id] ? /* @__PURE__ */ (0, R.jsxs)("div", {
+												d[e.id] ? /* @__PURE__ */ (0, z.jsxs)("div", {
 													style: { marginTop: 6 },
-													children: [/* @__PURE__ */ (0, R.jsx)("textarea", {
+													children: [/* @__PURE__ */ (0, z.jsx)("textarea", {
 														className: "sp-input sp-mono",
 														rows: 6,
 														defaultValue: e.detailUrlResolveSteps?.length ? JSON.stringify(e.detailUrlResolveSteps, null, 2) : "",
@@ -10956,18 +11593,18 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 															}
 														},
 														placeholder: "[{\"url\":\"https://api.example.com/item/{{id}}\",\"method\":\"GET\",\"extractPath\":\"data.jumpUrl\",\"saveAs\":\"jumpUrl\"}]"
-													}, `${e.id}_${JSON.stringify(e.detailUrlResolveSteps || [])}`), p[e.id] && /* @__PURE__ */ (0, R.jsx)("div", {
+													}, `${e.id}_${JSON.stringify(e.detailUrlResolveSteps || [])}`), p[e.id] && /* @__PURE__ */ (0, z.jsx)("div", {
 														className: "sp-inspect-hint is-err",
 														children: p[e.id]
 													})]
-												}) : (e.detailUrlResolveSteps || []).length === 0 ? /* @__PURE__ */ (0, R.jsx)("p", {
+												}) : (e.detailUrlResolveSteps || []).length === 0 ? /* @__PURE__ */ (0, z.jsx)("p", {
 													className: "sp-muted",
 													style: {
 														margin: "6px 0 0",
 														fontSize: 11
 													},
 													children: "适用于目标详情链接需先调接口换取一次性跳转地址 / 临时登录票据的站点，自动复用当前站点会话头与 Cookie。"
-												}) : /* @__PURE__ */ (0, R.jsx)("div", {
+												}) : /* @__PURE__ */ (0, z.jsx)("div", {
 													style: {
 														display: "flex",
 														flexDirection: "column",
@@ -10976,28 +11613,28 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 													},
 													children: (e.detailUrlResolveSteps || []).map((t, n, r) => {
 														let i = (t.method || (t.body ? "POST" : "GET")).toUpperCase(), a = n === r.length - 1, o = (t.saveAs || "").trim();
-														return /* @__PURE__ */ (0, R.jsxs)("div", {
+														return /* @__PURE__ */ (0, z.jsxs)("div", {
 															className: "sp-scrape-field-row",
 															style: {
 																padding: 8,
 																gap: 6
 															},
 															children: [
-																/* @__PURE__ */ (0, R.jsxs)("div", {
+																/* @__PURE__ */ (0, z.jsxs)("div", {
 																	className: "sp-row-between",
 																	style: { gap: 6 },
-																	children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+																	children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 																		className: "sp-row",
 																		style: {
 																			gap: 6,
 																			alignItems: "center"
 																		},
 																		children: [
-																			/* @__PURE__ */ (0, R.jsxs)("span", {
+																			/* @__PURE__ */ (0, z.jsxs)("span", {
 																				className: "sp-badge",
 																				children: ["步骤 ", n + 1]
 																			}),
-																			/* @__PURE__ */ (0, R.jsxs)("select", {
+																			/* @__PURE__ */ (0, z.jsxs)("select", {
 																				className: "sp-select",
 																				style: {
 																					width: 78,
@@ -11005,15 +11642,15 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																				},
 																				value: i,
 																				onChange: (t) => _(e.id, n, { method: t.target.value }),
-																				children: [/* @__PURE__ */ (0, R.jsx)("option", {
+																				children: [/* @__PURE__ */ (0, z.jsx)("option", {
 																					value: "GET",
 																					children: "GET"
-																				}), /* @__PURE__ */ (0, R.jsx)("option", {
+																				}), /* @__PURE__ */ (0, z.jsx)("option", {
 																					value: "POST",
 																					children: "POST"
 																				})]
 																			}),
-																			a && /* @__PURE__ */ (0, R.jsx)("span", {
+																			a && /* @__PURE__ */ (0, z.jsx)("span", {
 																				style: {
 																					fontSize: 11,
 																					color: "var(--muted)"
@@ -11021,11 +11658,11 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																				children: "输出最终详情 URL"
 																			})
 																		]
-																	}), /* @__PURE__ */ (0, R.jsxs)("div", {
+																	}), /* @__PURE__ */ (0, z.jsxs)("div", {
 																		className: "sp-row",
 																		style: { gap: 2 },
 																		children: [
-																			/* @__PURE__ */ (0, R.jsx)("button", {
+																			/* @__PURE__ */ (0, z.jsx)("button", {
 																				type: "button",
 																				className: "sp-icon-btn",
 																				title: "上移",
@@ -11033,7 +11670,7 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																				onClick: () => y(e.id, n, -1),
 																				children: "↑"
 																			}),
-																			/* @__PURE__ */ (0, R.jsx)("button", {
+																			/* @__PURE__ */ (0, z.jsx)("button", {
 																				type: "button",
 																				className: "sp-icon-btn",
 																				title: "下移",
@@ -11041,51 +11678,51 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																				onClick: () => y(e.id, n, 1),
 																				children: "↓"
 																			}),
-																			/* @__PURE__ */ (0, R.jsx)("button", {
+																			/* @__PURE__ */ (0, z.jsx)("button", {
 																				type: "button",
 																				className: "sp-icon-btn",
 																				title: "删除步骤",
 																				onClick: () => v(e.id, n),
-																				children: /* @__PURE__ */ (0, R.jsx)(Ke, { size: 12 })
+																				children: /* @__PURE__ */ (0, z.jsx)(et, { size: 12 })
 																			})
 																		]
 																	})]
 																}),
-																/* @__PURE__ */ (0, R.jsxs)("div", {
+																/* @__PURE__ */ (0, z.jsxs)("div", {
 																	className: "sp-field",
-																	children: [/* @__PURE__ */ (0, R.jsxs)("label", {
+																	children: [/* @__PURE__ */ (0, z.jsxs)("label", {
 																		className: "sp-label",
 																		children: [
 																			"请求 URL（支持 ",
 																			"{{字段名}}",
 																			" 或上一步变量）"
 																		]
-																	}), /* @__PURE__ */ (0, R.jsx)("input", {
+																	}), /* @__PURE__ */ (0, z.jsx)("input", {
 																		className: "sp-input sp-mono",
 																		value: t.url,
 																		onChange: (t) => _(e.id, n, { url: t.target.value }),
 																		placeholder: "如 https://api.example.com/item/get-url/{{id}}"
 																	})]
 																}),
-																/* @__PURE__ */ (0, R.jsxs)("div", {
+																/* @__PURE__ */ (0, z.jsxs)("div", {
 																	className: "sp-field-grid",
-																	children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+																	children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 																		className: "sp-field",
-																		children: [/* @__PURE__ */ (0, R.jsx)("label", {
+																		children: [/* @__PURE__ */ (0, z.jsx)("label", {
 																			className: "sp-label",
 																			children: "JSON 提取路径"
-																		}), /* @__PURE__ */ (0, R.jsx)("input", {
+																		}), /* @__PURE__ */ (0, z.jsx)("input", {
 																			className: "sp-input sp-mono",
 																			value: t.extractPath,
 																			onChange: (t) => _(e.id, n, { extractPath: t.target.value }),
 																			placeholder: "如 data.content.url"
 																		})]
-																	}), /* @__PURE__ */ (0, R.jsxs)("div", {
+																	}), /* @__PURE__ */ (0, z.jsxs)("div", {
 																		className: "sp-field",
-																		children: [/* @__PURE__ */ (0, R.jsx)("label", {
+																		children: [/* @__PURE__ */ (0, z.jsx)("label", {
 																			className: "sp-label",
 																			children: "存为变量（最后一步可留空）"
-																		}), /* @__PURE__ */ (0, R.jsx)("input", {
+																		}), /* @__PURE__ */ (0, z.jsx)("input", {
 																			className: "sp-input sp-mono",
 																			value: t.saveAs || "",
 																			onChange: (t) => _(e.id, n, { saveAs: t.target.value || void 0 }),
@@ -11093,26 +11730,26 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																		})]
 																	})]
 																}),
-																o && /* @__PURE__ */ (0, R.jsxs)("label", {
+																o && /* @__PURE__ */ (0, z.jsxs)("label", {
 																	className: "sp-check",
 																	style: { fontSize: 11 },
-																	children: [/* @__PURE__ */ (0, R.jsx)("input", {
+																	children: [/* @__PURE__ */ (0, z.jsx)("input", {
 																		type: "checkbox",
 																		checked: t.parseQueryParams !== !1,
 																		onChange: (t) => _(e.id, n, { parseQueryParams: t.target.checked })
-																	}), /* @__PURE__ */ (0, R.jsxs)("span", { children: [
+																	}), /* @__PURE__ */ (0, z.jsxs)("span", { children: [
 																		"自动拆分 URL 查询参数（下一步可用 ",
 																		`{{${o}}}`,
 																		t.parseQueryParams === !1 ? "" : ` 与 {{${o}.参数名}}`,
 																		"）"
 																	] })]
 																}),
-																i === "POST" && /* @__PURE__ */ (0, R.jsxs)("div", {
+																i === "POST" && /* @__PURE__ */ (0, z.jsxs)("div", {
 																	className: "sp-field",
-																	children: [/* @__PURE__ */ (0, R.jsx)("label", {
+																	children: [/* @__PURE__ */ (0, z.jsx)("label", {
 																		className: "sp-label",
 																		children: "POST 请求体模板（JSON，自动转义变量）"
-																	}), /* @__PURE__ */ (0, R.jsx)("textarea", {
+																	}), /* @__PURE__ */ (0, z.jsx)("textarea", {
 																		className: "sp-input sp-mono",
 																		rows: 3,
 																		value: t.body || "",
@@ -11128,35 +11765,35 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 										})
 									]
 								}),
-								/* @__PURE__ */ (0, R.jsxs)("div", {
+								/* @__PURE__ */ (0, z.jsxs)("div", {
 									className: "sp-drill-subbox",
 									children: [
-										/* @__PURE__ */ (0, R.jsxs)("div", {
+										/* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-row-between",
 											style: {
 												flexWrap: "wrap",
 												gap: 4
 											},
-											children: [/* @__PURE__ */ (0, R.jsx)("span", {
+											children: [/* @__PURE__ */ (0, z.jsx)("span", {
 												className: "sp-drill-subhead",
 												children: "详情页字段提取"
-											}), /* @__PURE__ */ (0, R.jsxs)("div", {
+											}), /* @__PURE__ */ (0, z.jsxs)("div", {
 												className: "sp-row",
 												style: {
 													gap: 4,
 													flexWrap: "wrap"
 												},
 												children: [
-													/* @__PURE__ */ (0, R.jsxs)("button", {
+													/* @__PURE__ */ (0, z.jsxs)("button", {
 														type: "button",
 														className: "sp-flat-act is-primary",
 														onClick: () => r({
 															purpose: "watch_detail_field",
 															profileId: e.id
 														}),
-														children: [/* @__PURE__ */ (0, R.jsx)(z, { size: 11 }), " 点选字段"]
+														children: [/* @__PURE__ */ (0, z.jsx)(qe, { size: 11 }), " 点选字段"]
 													}),
-													/* @__PURE__ */ (0, R.jsxs)("button", {
+													/* @__PURE__ */ (0, z.jsxs)("button", {
 														type: "button",
 														className: "sp-flat-act is-primary",
 														title: "点选多行列表容器（如流转意见），再逐个点选行内人名与操作自动组合排版",
@@ -11164,64 +11801,64 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 															purpose: "watch_detail_list_row",
 															profileId: e.id
 														}),
-														children: [/* @__PURE__ */ (0, R.jsx)(z, { size: 11 }), " 点选列表组合"]
+														children: [/* @__PURE__ */ (0, z.jsx)(qe, { size: 11 }), " 点选列表组合"]
 													}),
-													/* @__PURE__ */ (0, R.jsxs)("button", {
+													/* @__PURE__ */ (0, z.jsxs)("button", {
 														type: "button",
 														className: "sp-flat-act",
 														onClick: () => te(e.id),
-														children: [/* @__PURE__ */ (0, R.jsx)(nt, { size: 11 }), " 手动加"]
+														children: [/* @__PURE__ */ (0, z.jsx)(ut, { size: 11 }), " 手动加"]
 													})
 												]
 											})]
 										}),
-										/* @__PURE__ */ (0, R.jsxs)("div", {
+										/* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-row",
 											style: {
 												gap: 12,
 												flexWrap: "wrap"
 											},
-											children: [/* @__PURE__ */ (0, R.jsxs)("label", {
+											children: [/* @__PURE__ */ (0, z.jsxs)("label", {
 												className: "sp-check",
-												children: [/* @__PURE__ */ (0, R.jsx)("input", {
+												children: [/* @__PURE__ */ (0, z.jsx)("input", {
 													type: "checkbox",
 													checked: e.autoExtractBody,
 													onChange: (t) => S(e.id, (e) => ({
 														...e,
 														autoExtractBody: t.target.checked
 													}))
-												}), /* @__PURE__ */ (0, R.jsx)("span", { children: "自动提取详情正文与表单键值" })]
-											}), /* @__PURE__ */ (0, R.jsxs)("label", {
+												}), /* @__PURE__ */ (0, z.jsx)("span", { children: "自动提取详情正文与表单键值" })]
+											}), /* @__PURE__ */ (0, z.jsxs)("label", {
 												className: "sp-check",
-												children: [/* @__PURE__ */ (0, R.jsx)("input", {
+												children: [/* @__PURE__ */ (0, z.jsx)("input", {
 													type: "checkbox",
 													checked: !!e.captureScreenshot,
 													onChange: (t) => S(e.id, (e) => ({
 														...e,
 														captureScreenshot: t.target.checked
 													}))
-												}), /* @__PURE__ */ (0, R.jsx)("span", { children: "可见时附带截图" })]
+												}), /* @__PURE__ */ (0, z.jsx)("span", { children: "可见时附带截图" })]
 											})]
 										}),
-										/* @__PURE__ */ (0, R.jsxs)("div", {
+										/* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-row",
 											style: {
 												gap: 8,
 												flexWrap: "wrap",
 												alignItems: "center"
 											},
-											children: [/* @__PURE__ */ (0, R.jsxs)("label", {
+											children: [/* @__PURE__ */ (0, z.jsxs)("label", {
 												className: "sp-check",
-												children: [/* @__PURE__ */ (0, R.jsx)("input", {
+												children: [/* @__PURE__ */ (0, z.jsx)("input", {
 													type: "checkbox",
 													checked: !!e.refreshPendingDetails,
 													onChange: (t) => S(e.id, (e) => ({
 														...e,
 														refreshPendingDetails: t.target.checked,
-														refreshIntervalMin: Tt(e.refreshIntervalMin)
+														refreshIntervalMin: It(e.refreshIntervalMin)
 													}))
-												}), /* @__PURE__ */ (0, R.jsx)("span", { children: "定期重抓条目详情（追踪详情字段与进度变化）" })]
-											}), e.refreshPendingDetails && /* @__PURE__ */ (0, R.jsxs)("span", {
+												}), /* @__PURE__ */ (0, z.jsx)("span", { children: "定期重抓条目详情（追踪详情字段与进度变化）" })]
+											}), e.refreshPendingDetails && /* @__PURE__ */ (0, z.jsxs)("span", {
 												className: "sp-row",
 												style: {
 													gap: 4,
@@ -11229,8 +11866,8 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 													alignItems: "center"
 												},
 												children: [
-													/* @__PURE__ */ (0, R.jsx)("span", { children: "每" }),
-													/* @__PURE__ */ (0, R.jsx)("input", {
+													/* @__PURE__ */ (0, z.jsx)("span", { children: "每" }),
+													/* @__PURE__ */ (0, z.jsx)("input", {
 														type: "number",
 														min: 2,
 														max: 180,
@@ -11240,33 +11877,33 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 															padding: "2px 6px",
 															textAlign: "center"
 														},
-														value: Tt(e.refreshIntervalMin),
+														value: It(e.refreshIntervalMin),
 														onChange: (t) => S(e.id, (e) => ({
 															...e,
-															refreshIntervalMin: Tt(Number(t.target.value))
+															refreshIntervalMin: It(Number(t.target.value))
 														}))
 													}),
-													/* @__PURE__ */ (0, R.jsx)("span", { children: "分钟" })
+													/* @__PURE__ */ (0, z.jsx)("span", { children: "分钟" })
 												]
 											})]
 										}),
 										e.fields.map((t, n) => {
 											let i = `dp_${e.id}_f_${n}`, o = t.extractType === "list", s = t.id || `idx_${n}`;
-											return /* @__PURE__ */ (0, R.jsxs)("div", {
+											return /* @__PURE__ */ (0, z.jsxs)("div", {
 												className: "sp-scrape-field-row",
 												children: [
-													/* @__PURE__ */ (0, R.jsxs)("div", {
+													/* @__PURE__ */ (0, z.jsxs)("div", {
 														className: "sp-row",
 														style: { gap: 4 },
 														children: [
-															/* @__PURE__ */ (0, R.jsx)("input", {
+															/* @__PURE__ */ (0, z.jsx)("input", {
 																className: "sp-input",
 																style: { flex: 1 },
 																value: t.name,
 																onChange: (t) => C(e.id, n, { name: t.target.value }),
 																placeholder: o ? "字段名（如 处理记录）" : "字段名（如 金额/发起人）"
 															}),
-															/* @__PURE__ */ (0, R.jsxs)("select", {
+															/* @__PURE__ */ (0, z.jsxs)("select", {
 																className: "sp-select",
 																style: { width: 96 },
 																value: t.extractType,
@@ -11281,54 +11918,54 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																	});
 																},
 																children: [
-																	/* @__PURE__ */ (0, R.jsx)("option", {
+																	/* @__PURE__ */ (0, z.jsx)("option", {
 																		value: "text",
 																		children: "文本"
 																	}),
-																	/* @__PURE__ */ (0, R.jsx)("option", {
+																	/* @__PURE__ */ (0, z.jsx)("option", {
 																		value: "list",
 																		children: "列表组合"
 																	}),
-																	/* @__PURE__ */ (0, R.jsx)("option", {
+																	/* @__PURE__ */ (0, z.jsx)("option", {
 																		value: "price",
 																		children: "金额"
 																	}),
-																	/* @__PURE__ */ (0, R.jsx)("option", {
+																	/* @__PURE__ */ (0, z.jsx)("option", {
 																		value: "href",
 																		children: "链接"
 																	}),
-																	/* @__PURE__ */ (0, R.jsx)("option", {
+																	/* @__PURE__ */ (0, z.jsx)("option", {
 																		value: "src",
 																		children: "图片"
 																	}),
-																	/* @__PURE__ */ (0, R.jsx)("option", {
+																	/* @__PURE__ */ (0, z.jsx)("option", {
 																		value: "attr",
 																		children: "属性"
 																	}),
-																	/* @__PURE__ */ (0, R.jsx)("option", {
+																	/* @__PURE__ */ (0, z.jsx)("option", {
 																		value: "html",
 																		children: "HTML"
 																	})
 																]
 															}),
-															/* @__PURE__ */ (0, R.jsx)("button", {
+															/* @__PURE__ */ (0, z.jsx)("button", {
 																type: "button",
 																className: "sp-flat-act is-danger",
 																"aria-label": "删除字段",
-																onClick: () => ne(e.id, n),
-																children: /* @__PURE__ */ (0, R.jsx)(Ke, { size: 12 })
+																onClick: () => w(e.id, n),
+																children: /* @__PURE__ */ (0, z.jsx)(et, { size: 12 })
 															})
 														]
 													}),
-													/* @__PURE__ */ (0, R.jsxs)("div", {
+													/* @__PURE__ */ (0, z.jsxs)("div", {
 														className: "sp-row",
 														style: { gap: 4 },
 														children: [
-															/* @__PURE__ */ (0, R.jsx)("input", {
+															/* @__PURE__ */ (0, z.jsx)("input", {
 																className: "sp-input sp-mono",
 																style: { flex: 1 },
 																value: t.selector,
-																...se(i, t.selector, t.name || `详情字段${n + 1}`, o ? "rows" : "single"),
+																...ae(i, t.selector, t.name || `详情字段${n + 1}`, o ? "rows" : "single"),
 																onChange: (r) => {
 																	let s = r.target.value;
 																	C(e.id, n, { selector: s }), s.trim() && a.onInspect({
@@ -11340,7 +11977,7 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																},
 																placeholder: o ? "多行容器选择器（如 div.wf-req-sign-list-content）" : "详情页 CSS 选择器"
 															}),
-															o && /* @__PURE__ */ (0, R.jsxs)("button", {
+															o && /* @__PURE__ */ (0, z.jsxs)("button", {
 																type: "button",
 																className: "sp-flat-act",
 																title: "在详情页重新点选多行列表容器",
@@ -11349,9 +11986,9 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																	profileId: e.id,
 																	fieldId: s
 																}),
-																children: [/* @__PURE__ */ (0, R.jsx)(z, { size: 11 }), " 选行容器"]
+																children: [/* @__PURE__ */ (0, z.jsx)(qe, { size: 11 }), " 选行容器"]
 															}),
-															t.extractType === "attr" && /* @__PURE__ */ (0, R.jsx)("input", {
+															t.extractType === "attr" && /* @__PURE__ */ (0, z.jsx)("input", {
 																className: "sp-input sp-mono",
 																style: { width: 92 },
 																value: t.attrName || "",
@@ -11360,7 +11997,7 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 															})
 														]
 													}),
-													o && /* @__PURE__ */ (0, R.jsxs)("div", {
+													o && /* @__PURE__ */ (0, z.jsxs)("div", {
 														style: {
 															marginTop: 6,
 															padding: "6px 8px",
@@ -11372,23 +12009,23 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 															gap: 6
 														},
 														children: [
-															/* @__PURE__ */ (0, R.jsxs)("div", {
+															/* @__PURE__ */ (0, z.jsxs)("div", {
 																className: "sp-row-between",
 																style: {
 																	gap: 6,
 																	flexWrap: "wrap"
 																},
-																children: [/* @__PURE__ */ (0, R.jsx)("span", {
+																children: [/* @__PURE__ */ (0, z.jsx)("span", {
 																	style: {
 																		fontSize: 11.5,
 																		fontWeight: 600,
 																		opacity: .85
 																	},
 																	children: "行内子项（每行按顺序拼接）"
-																}), /* @__PURE__ */ (0, R.jsxs)("div", {
+																}), /* @__PURE__ */ (0, z.jsxs)("div", {
 																	className: "sp-row",
 																	style: { gap: 4 },
-																	children: [/* @__PURE__ */ (0, R.jsxs)("button", {
+																	children: [/* @__PURE__ */ (0, z.jsxs)("button", {
 																		type: "button",
 																		className: "sp-flat-act is-primary",
 																		disabled: !t.selector.trim(),
@@ -11399,16 +12036,16 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																			fieldId: s,
 																			rowSelector: t.selector.trim()
 																		}),
-																		children: [/* @__PURE__ */ (0, R.jsx)(z, { size: 10 }), " 点选子项"]
-																	}), /* @__PURE__ */ (0, R.jsxs)("button", {
+																		children: [/* @__PURE__ */ (0, z.jsx)(qe, { size: 10 }), " 点选子项"]
+																	}), /* @__PURE__ */ (0, z.jsxs)("button", {
 																		type: "button",
 																		className: "sp-flat-act",
-																		onClick: () => w(e.id, n),
-																		children: [/* @__PURE__ */ (0, R.jsx)(nt, { size: 10 }), " 手动加"]
+																		onClick: () => T(e.id, n),
+																		children: [/* @__PURE__ */ (0, z.jsx)(ut, { size: 10 }), " 手动加"]
 																	})]
 																})]
 															}),
-															/* @__PURE__ */ (0, R.jsxs)("div", {
+															/* @__PURE__ */ (0, z.jsxs)("div", {
 																className: "sp-row",
 																style: {
 																	gap: 6,
@@ -11416,11 +12053,11 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																	alignItems: "center"
 																},
 																children: [
-																	/* @__PURE__ */ (0, R.jsx)("span", {
+																	/* @__PURE__ */ (0, z.jsx)("span", {
 																		style: { opacity: .75 },
 																		children: "拼接符"
 																	}),
-																	/* @__PURE__ */ (0, R.jsxs)("select", {
+																	/* @__PURE__ */ (0, z.jsxs)("select", {
 																		className: "sp-select",
 																		style: {
 																			width: 84,
@@ -11430,32 +12067,32 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																		value: t.joiner ?? " · ",
 																		onChange: (t) => C(e.id, n, { joiner: t.target.value }),
 																		children: [
-																			/* @__PURE__ */ (0, R.jsx)("option", {
+																			/* @__PURE__ */ (0, z.jsx)("option", {
 																				value: " · ",
 																				children: " · "
 																			}),
-																			/* @__PURE__ */ (0, R.jsx)("option", {
+																			/* @__PURE__ */ (0, z.jsx)("option", {
 																				value: " | ",
 																				children: " | "
 																			}),
-																			/* @__PURE__ */ (0, R.jsx)("option", {
+																			/* @__PURE__ */ (0, z.jsx)("option", {
 																				value: " - ",
 																				children: " - "
 																			}),
-																			/* @__PURE__ */ (0, R.jsx)("option", {
+																			/* @__PURE__ */ (0, z.jsx)("option", {
 																				value: " ",
 																				children: "空格"
 																			})
 																		]
 																	}),
-																	/* @__PURE__ */ (0, R.jsx)("span", {
+																	/* @__PURE__ */ (0, z.jsx)("span", {
 																		style: {
 																			opacity: .75,
 																			marginLeft: 4
 																		},
 																		children: "最多"
 																	}),
-																	/* @__PURE__ */ (0, R.jsx)("input", {
+																	/* @__PURE__ */ (0, z.jsx)("input", {
 																		type: "number",
 																		min: 1,
 																		max: 100,
@@ -11469,13 +12106,13 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																		value: t.maxItems || 30,
 																		onChange: (t) => C(e.id, n, { maxItems: Math.max(1, Math.min(100, Number(t.target.value) || 30)) })
 																	}),
-																	/* @__PURE__ */ (0, R.jsx)("span", {
+																	/* @__PURE__ */ (0, z.jsx)("span", {
 																		style: { opacity: .75 },
 																		children: "行"
 																	})
 																]
 															}),
-															(t.subFields || []).length === 0 ? /* @__PURE__ */ (0, R.jsx)("div", {
+															(t.subFields || []).length === 0 ? /* @__PURE__ */ (0, z.jsx)("div", {
 																className: "sp-muted",
 																style: {
 																	fontSize: 11.5,
@@ -11484,37 +12121,37 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																children: "未配置子项时将提取每行完整文本；点「点选子项」可只抓人名、操作、时间等组成整洁单行。"
 															}) : (t.subFields || []).map((r, o) => {
 																let s = `${i}_sf_${o}`;
-																return /* @__PURE__ */ (0, R.jsxs)("div", {
+																return /* @__PURE__ */ (0, z.jsxs)("div", {
 																	style: {
 																		display: "flex",
 																		flexDirection: "column",
 																		gap: 3
 																	},
-																	children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+																	children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 																		className: "sp-row",
 																		style: { gap: 4 },
 																		children: [
-																			/* @__PURE__ */ (0, R.jsx)("input", {
+																			/* @__PURE__ */ (0, z.jsx)("input", {
 																				className: "sp-input",
 																				style: {
 																					width: 78,
 																					fontSize: 11.5
 																				},
 																				value: r.name,
-																				onChange: (t) => re(e.id, n, o, { name: t.target.value }),
+																				onChange: (t) => ne(e.id, n, o, { name: t.target.value }),
 																				placeholder: "如 人名"
 																			}),
-																			/* @__PURE__ */ (0, R.jsx)("input", {
+																			/* @__PURE__ */ (0, z.jsx)("input", {
 																				className: "sp-input sp-mono",
 																				style: {
 																					flex: 1,
 																					fontSize: 11.5
 																				},
 																				value: r.selector,
-																				...se(s, r.selector, `${t.name || "列表"} · ${r.name || `子项${o + 1}`}`, "column", t.selector),
+																				...ae(s, r.selector, `${t.name || "列表"} · ${r.name || `子项${o + 1}`}`, "column", t.selector),
 																				onChange: (i) => {
 																					let c = i.target.value;
-																					re(e.id, n, o, { selector: c }), c.trim() && t.selector.trim() && a.onInspect({
+																					ne(e.id, n, o, { selector: c }), c.trim() && t.selector.trim() && a.onInspect({
 																						key: s,
 																						mode: "column",
 																						rowSelector: t.selector.trim(),
@@ -11524,15 +12161,15 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																				},
 																				placeholder: "行内相对 CSS 选择器"
 																			}),
-																			/* @__PURE__ */ (0, R.jsx)("button", {
+																			/* @__PURE__ */ (0, z.jsx)("button", {
 																				type: "button",
 																				className: "sp-flat-act is-danger",
 																				"aria-label": "删除子项",
-																				onClick: () => ie(e.id, n, o),
-																				children: /* @__PURE__ */ (0, R.jsx)(Ke, { size: 11 })
+																				onClick: () => re(e.id, n, o),
+																				children: /* @__PURE__ */ (0, z.jsx)(et, { size: 11 })
 																			})
 																		]
-																	}), a.inspectHint?.key === s && /* @__PURE__ */ (0, R.jsx)("div", {
+																	}), a.inspectHint?.key === s && /* @__PURE__ */ (0, z.jsx)("div", {
 																		className: `sp-inspect-hint ${a.inspectHint.ok ? "is-ok" : "is-err"}`,
 																		children: a.inspectHint.text
 																	})]
@@ -11540,7 +12177,7 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 															})
 														]
 													}),
-													a.inspectHint?.key === i && /* @__PURE__ */ (0, R.jsx)("div", {
+													a.inspectHint?.key === i && /* @__PURE__ */ (0, z.jsx)("div", {
 														className: `sp-inspect-hint ${a.inspectHint.ok ? "is-ok" : "is-err"}`,
 														children: a.inspectHint.text
 													})
@@ -11549,95 +12186,95 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 										})
 									]
 								}),
-								/* @__PURE__ */ (0, R.jsxs)("div", {
+								/* @__PURE__ */ (0, z.jsxs)("div", {
 									className: "sp-drill-subbox",
-									children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+									children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "sp-row-between",
-										children: [/* @__PURE__ */ (0, R.jsxs)("span", {
+										children: [/* @__PURE__ */ (0, z.jsxs)("span", {
 											className: "sp-drill-subhead",
 											children: [
 												"可执行动作（",
 												e.actions.length,
 												"）"
 											]
-										}), /* @__PURE__ */ (0, R.jsxs)("div", {
+										}), /* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-row",
 											style: { gap: 4 },
-											children: [/* @__PURE__ */ (0, R.jsxs)("button", {
+											children: [/* @__PURE__ */ (0, z.jsxs)("button", {
 												type: "button",
 												className: "sp-flat-act is-primary",
 												onClick: () => r({
 													purpose: "watch_action_button",
 													profileId: e.id
 												}),
-												children: [/* @__PURE__ */ (0, R.jsx)(z, { size: 11 }), " 点选按钮建动作"]
-											}), /* @__PURE__ */ (0, R.jsxs)("button", {
+												children: [/* @__PURE__ */ (0, z.jsx)(qe, { size: 11 }), " 点选按钮建动作"]
+											}), /* @__PURE__ */ (0, z.jsxs)("button", {
 												type: "button",
 												className: "sp-flat-act",
-												onClick: () => T(e.id),
-												children: [/* @__PURE__ */ (0, R.jsx)(nt, { size: 11 }), " 手动添加"]
+												onClick: () => E(e.id),
+												children: [/* @__PURE__ */ (0, z.jsx)(ut, { size: 11 }), " 手动添加"]
 											})]
 										})]
 									}), e.actions.map((t) => {
 										let n = `dp_${e.id}_a_${t.id}_inp`;
-										return /* @__PURE__ */ (0, R.jsxs)("div", {
+										return /* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-drill-action-card",
 											children: [
-												/* @__PURE__ */ (0, R.jsxs)("div", {
+												/* @__PURE__ */ (0, z.jsxs)("div", {
 													className: "sp-row",
 													style: { gap: 5 },
 													children: [
-														/* @__PURE__ */ (0, R.jsx)("input", {
+														/* @__PURE__ */ (0, z.jsx)("input", {
 															className: "sp-input",
 															style: { flex: 1 },
 															value: t.label,
-															onChange: (n) => E(e.id, t.id, (e) => ({
+															onChange: (n) => D(e.id, t.id, (e) => ({
 																...e,
 																label: n.target.value
 															})),
 															placeholder: "动作名称（如 同意 / 驳回）"
 														}),
-														/* @__PURE__ */ (0, R.jsxs)("select", {
+														/* @__PURE__ */ (0, z.jsxs)("select", {
 															className: "sp-select",
 															style: { width: 82 },
 															value: t.style,
-															onChange: (n) => E(e.id, t.id, (e) => ({
+															onChange: (n) => D(e.id, t.id, (e) => ({
 																...e,
 																style: n.target.value
 															})),
 															children: [
-																/* @__PURE__ */ (0, R.jsx)("option", {
+																/* @__PURE__ */ (0, z.jsx)("option", {
 																	value: "primary",
 																	children: "主操作"
 																}),
-																/* @__PURE__ */ (0, R.jsx)("option", {
+																/* @__PURE__ */ (0, z.jsx)("option", {
 																	value: "default",
 																	children: "普通"
 																}),
-																/* @__PURE__ */ (0, R.jsx)("option", {
+																/* @__PURE__ */ (0, z.jsx)("option", {
 																	value: "danger",
 																	children: "警示"
 																})
 															]
 														}),
-														/* @__PURE__ */ (0, R.jsx)("button", {
+														/* @__PURE__ */ (0, z.jsx)("button", {
 															type: "button",
 															className: "sp-flat-act is-danger",
 															"aria-label": "删除动作",
-															onClick: () => ae(e.id, t.id),
-															children: /* @__PURE__ */ (0, R.jsx)(Ke, { size: 12 })
+															onClick: () => ie(e.id, t.id),
+															children: /* @__PURE__ */ (0, z.jsx)(et, { size: 12 })
 														})
 													]
 												}),
-												/* @__PURE__ */ (0, R.jsxs)("div", {
+												/* @__PURE__ */ (0, z.jsxs)("div", {
 													className: "sp-row-between",
-													children: [/* @__PURE__ */ (0, R.jsxs)("select", {
+													children: [/* @__PURE__ */ (0, z.jsxs)("select", {
 														className: "sp-select",
 														style: { width: "56%" },
 														value: t.kind,
 														onChange: (n) => {
 															let r = n.target.value;
-															E(e.id, t.id, (e) => ({
+															D(e.id, t.id, (e) => ({
 																...e,
 																kind: r,
 																...r === "api_replay" && !e.api_replay ? { api_replay: {
@@ -11648,91 +12285,91 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																} } : {}
 															}));
 														},
-														children: [/* @__PURE__ */ (0, R.jsx)("option", {
+														children: [/* @__PURE__ */ (0, z.jsx)("option", {
 															value: "dom_steps",
 															children: "页面 DOM 步骤执行"
-														}), /* @__PURE__ */ (0, R.jsx)("option", {
+														}), /* @__PURE__ */ (0, z.jsx)("option", {
 															value: "api_replay",
 															children: "同源接口回放（fetch）"
 														})]
-													}), /* @__PURE__ */ (0, R.jsxs)("label", {
+													}), /* @__PURE__ */ (0, z.jsxs)("label", {
 														className: "sp-check",
-														children: [/* @__PURE__ */ (0, R.jsx)("input", {
+														children: [/* @__PURE__ */ (0, z.jsx)("input", {
 															type: "checkbox",
 															checked: t.high_risk,
-															onChange: (n) => E(e.id, t.id, (e) => ({
+															onChange: (n) => D(e.id, t.id, (e) => ({
 																...e,
 																high_risk: n.target.checked
 															}))
-														}), /* @__PURE__ */ (0, R.jsx)("span", { children: "高危标记" })]
+														}), /* @__PURE__ */ (0, z.jsx)("span", { children: "高危标记" })]
 													})]
 												}),
-												/* @__PURE__ */ (0, R.jsxs)("div", {
+												/* @__PURE__ */ (0, z.jsxs)("div", {
 													className: "sp-row",
 													style: { gap: 10 },
-													children: [/* @__PURE__ */ (0, R.jsxs)("label", {
+													children: [/* @__PURE__ */ (0, z.jsxs)("label", {
 														className: "sp-check",
-														children: [/* @__PURE__ */ (0, R.jsx)("input", {
+														children: [/* @__PURE__ */ (0, z.jsx)("input", {
 															type: "checkbox",
 															checked: t.supports_input,
-															onChange: (n) => E(e.id, t.id, (e) => ({
+															onChange: (n) => D(e.id, t.id, (e) => ({
 																...e,
 																supports_input: n.target.checked,
 																requires_input: n.target.checked ? e.requires_input : !1
 															}))
-														}), /* @__PURE__ */ (0, R.jsx)("span", { children: "支持输入意见" })]
-													}), t.supports_input && /* @__PURE__ */ (0, R.jsxs)("label", {
+														}), /* @__PURE__ */ (0, z.jsx)("span", { children: "支持输入意见" })]
+													}), t.supports_input && /* @__PURE__ */ (0, z.jsxs)("label", {
 														className: "sp-check",
-														children: [/* @__PURE__ */ (0, R.jsx)("input", {
+														children: [/* @__PURE__ */ (0, z.jsx)("input", {
 															type: "checkbox",
 															checked: t.requires_input,
-															onChange: (n) => E(e.id, t.id, (e) => ({
+															onChange: (n) => D(e.id, t.id, (e) => ({
 																...e,
 																requires_input: n.target.checked
 															}))
-														}), /* @__PURE__ */ (0, R.jsx)("span", { children: "必填" })]
+														}), /* @__PURE__ */ (0, z.jsx)("span", { children: "必填" })]
 													})]
 												}),
-												t.supports_input && /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+												t.supports_input && /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 													className: "sp-field-grid",
-													children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+													children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 														className: "sp-field",
-														children: [/* @__PURE__ */ (0, R.jsx)("label", {
+														children: [/* @__PURE__ */ (0, z.jsx)("label", {
 															className: "sp-label",
 															children: "默认输入内容"
-														}), /* @__PURE__ */ (0, R.jsx)("input", {
+														}), /* @__PURE__ */ (0, z.jsx)("input", {
 															className: "sp-input",
 															value: t.default_input,
-															onChange: (n) => E(e.id, t.id, (e) => ({
+															onChange: (n) => D(e.id, t.id, (e) => ({
 																...e,
 																default_input: n.target.value
 															})),
 															placeholder: "如 已确认"
 														})]
-													}), /* @__PURE__ */ (0, R.jsxs)("div", {
+													}), /* @__PURE__ */ (0, z.jsxs)("div", {
 														className: "sp-field",
-														children: [/* @__PURE__ */ (0, R.jsx)("label", {
+														children: [/* @__PURE__ */ (0, z.jsx)("label", {
 															className: "sp-label",
 															children: "输入框提示语"
-														}), /* @__PURE__ */ (0, R.jsx)("input", {
+														}), /* @__PURE__ */ (0, z.jsx)("input", {
 															className: "sp-input",
 															value: t.input_placeholder,
-															onChange: (n) => E(e.id, t.id, (e) => ({
+															onChange: (n) => D(e.id, t.id, (e) => ({
 																...e,
 																input_placeholder: n.target.value
 															})),
 															placeholder: "请输入备注或处理说明…"
 														})]
 													})]
-												}), t.kind === "dom_steps" && /* @__PURE__ */ (0, R.jsxs)("div", {
+												}), t.kind === "dom_steps" && /* @__PURE__ */ (0, z.jsxs)("div", {
 													className: "sp-field",
 													children: [
-														/* @__PURE__ */ (0, R.jsxs)("div", {
+														/* @__PURE__ */ (0, z.jsxs)("div", {
 															className: "sp-row-between",
-															children: [/* @__PURE__ */ (0, R.jsx)("label", {
+															children: [/* @__PURE__ */ (0, z.jsx)("label", {
 																className: "sp-label",
 																children: "文本输入框 CSS 选择器"
-															}), /* @__PURE__ */ (0, R.jsxs)("button", {
+															}), /* @__PURE__ */ (0, z.jsxs)("button", {
 																type: "button",
 																className: "sp-flat-act is-primary",
 																onClick: () => r({
@@ -11740,32 +12377,32 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																	profileId: e.id,
 																	actionId: t.id
 																}),
-																children: [/* @__PURE__ */ (0, R.jsx)(z, { size: 11 }), " 点选输入框"]
+																children: [/* @__PURE__ */ (0, z.jsx)(qe, { size: 11 }), " 点选输入框"]
 															})]
 														}),
-														/* @__PURE__ */ (0, R.jsx)("input", {
+														/* @__PURE__ */ (0, z.jsx)("input", {
 															className: "sp-input sp-mono",
 															value: t.input_selector,
-															...se(n, t.input_selector, `${t.label || "动作"}输入框`),
-															onChange: (n) => E(e.id, t.id, (e) => ({
+															...ae(n, t.input_selector, `${t.label || "动作"}输入框`),
+															onChange: (n) => D(e.id, t.id, (e) => ({
 																...e,
 																input_selector: n.target.value
 															})),
 															placeholder: "textarea.comment-input"
 														}),
-														a.inspectHint?.key === n && /* @__PURE__ */ (0, R.jsx)("div", {
+														a.inspectHint?.key === n && /* @__PURE__ */ (0, z.jsx)("div", {
 															className: `sp-inspect-hint ${a.inspectHint.ok ? "is-ok" : "is-err"}`,
 															children: a.inspectHint.text
 														})
 													]
 												})] }),
-												t.kind === "dom_steps" ? /* @__PURE__ */ (0, R.jsxs)("div", {
+												t.kind === "dom_steps" ? /* @__PURE__ */ (0, z.jsxs)("div", {
 													className: "sp-drill-steps-wrap",
-													children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+													children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 														className: "sp-row",
 														style: { gap: 4 },
 														children: [
-															/* @__PURE__ */ (0, R.jsxs)("button", {
+															/* @__PURE__ */ (0, z.jsxs)("button", {
 																type: "button",
 																className: "sp-btn sm",
 																onClick: () => r({
@@ -11773,9 +12410,9 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																	profileId: e.id,
 																	actionId: t.id
 																}),
-																children: [/* @__PURE__ */ (0, R.jsx)(z, { size: 11 }), " 主按钮"]
+																children: [/* @__PURE__ */ (0, z.jsx)(qe, { size: 11 }), " 主按钮"]
 															}),
-															/* @__PURE__ */ (0, R.jsxs)("button", {
+															/* @__PURE__ */ (0, z.jsxs)("button", {
 																type: "button",
 																className: "sp-btn sm",
 																onClick: () => r({
@@ -11783,9 +12420,9 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																	profileId: e.id,
 																	actionId: t.id
 																}),
-																children: [/* @__PURE__ */ (0, R.jsx)(z, { size: 11 }), " 输入框"]
+																children: [/* @__PURE__ */ (0, z.jsx)(qe, { size: 11 }), " 输入框"]
 															}),
-															/* @__PURE__ */ (0, R.jsxs)("button", {
+															/* @__PURE__ */ (0, z.jsxs)("button", {
 																type: "button",
 																className: "sp-btn sm",
 																onClick: () => r({
@@ -11793,36 +12430,36 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																	profileId: e.id,
 																	actionId: t.id
 																}),
-																children: [/* @__PURE__ */ (0, R.jsx)(z, { size: 11 }), " 二次确认"]
+																children: [/* @__PURE__ */ (0, z.jsx)(qe, { size: 11 }), " 二次确认"]
 															}),
-															/* @__PURE__ */ (0, R.jsxs)("button", {
+															/* @__PURE__ */ (0, z.jsxs)("button", {
 																type: "button",
 																className: "sp-flat-act",
 																style: { marginLeft: "auto" },
-																onClick: () => D(e.id, t.id, "click"),
-																children: [/* @__PURE__ */ (0, R.jsx)(nt, { size: 11 }), " 步骤"]
+																onClick: () => O(e.id, t.id, "click"),
+																children: [/* @__PURE__ */ (0, z.jsx)(ut, { size: 11 }), " 步骤"]
 															})
 														]
 													}), t.steps.map((n, r) => {
 														let i = `dp_${e.id}_a_${t.id}_s_${r}`;
-														return /* @__PURE__ */ (0, R.jsxs)("div", {
+														return /* @__PURE__ */ (0, z.jsxs)("div", {
 															className: "sp-drill-step-row",
 															children: [
-																/* @__PURE__ */ (0, R.jsxs)("div", {
+																/* @__PURE__ */ (0, z.jsxs)("div", {
 																	className: "sp-row",
 																	style: { gap: 4 },
 																	children: [
-																		/* @__PURE__ */ (0, R.jsx)("span", {
+																		/* @__PURE__ */ (0, z.jsx)("span", {
 																			className: "sp-count-box",
 																			children: r + 1
 																		}),
-																		/* @__PURE__ */ (0, R.jsxs)("select", {
+																		/* @__PURE__ */ (0, z.jsxs)("select", {
 																			className: "sp-select",
 																			style: { width: 88 },
 																			value: n.type,
 																			onChange: (i) => {
 																				let a = i.target.value;
-																				O(e.id, t.id, r, {
+																				k(e.id, t.id, r, {
 																					type: a,
 																					...a === "wait" ? {
 																						ms: n.ms || 400,
@@ -11838,80 +12475,80 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																				});
 																			},
 																			children: [
-																				/* @__PURE__ */ (0, R.jsx)("option", {
+																				/* @__PURE__ */ (0, z.jsx)("option", {
 																					value: "fill",
 																					children: "填写"
 																				}),
-																				/* @__PURE__ */ (0, R.jsx)("option", {
+																				/* @__PURE__ */ (0, z.jsx)("option", {
 																					value: "select",
 																					children: "选择下拉"
 																				}),
-																				/* @__PURE__ */ (0, R.jsx)("option", {
+																				/* @__PURE__ */ (0, z.jsx)("option", {
 																					value: "click",
 																					children: "点击"
 																				}),
-																				/* @__PURE__ */ (0, R.jsx)("option", {
+																				/* @__PURE__ */ (0, z.jsx)("option", {
 																					value: "wait",
 																					children: "等待"
 																				})
 																			]
 																		}),
-																		n.type === "wait" ? /* @__PURE__ */ (0, R.jsx)("input", {
+																		n.type === "wait" ? /* @__PURE__ */ (0, z.jsx)("input", {
 																			type: "number",
 																			min: 50,
 																			max: 15e3,
 																			className: "sp-input sp-mono",
 																			style: { flex: 1 },
 																			value: n.ms ?? 400,
-																			onChange: (n) => O(e.id, t.id, r, { ms: Math.max(50, Number(n.target.value) || 400) }),
+																			onChange: (n) => k(e.id, t.id, r, { ms: Math.max(50, Number(n.target.value) || 400) }),
 																			placeholder: "毫秒"
-																		}) : /* @__PURE__ */ (0, R.jsx)("input", {
+																		}) : /* @__PURE__ */ (0, z.jsx)("input", {
 																			className: "sp-input sp-mono",
 																			style: { flex: 1 },
 																			value: n.selector || "",
-																			...se(i, n.selector || "", `步骤 ${r + 1}`),
-																			onChange: (n) => O(e.id, t.id, r, { selector: n.target.value }),
+																			...ae(i, n.selector || "", `步骤 ${r + 1}`),
+																			onChange: (n) => k(e.id, t.id, r, { selector: n.target.value }),
 																			placeholder: n.type === "fill" ? "输入框 CSS 选择器" : n.type === "select" ? "下拉框 CSS 选择器（兼容原生/AntD/Element）" : "按钮 CSS 选择器"
 																		}),
-																		/* @__PURE__ */ (0, R.jsx)("button", {
+																		/* @__PURE__ */ (0, z.jsx)("button", {
 																			type: "button",
 																			className: "sp-flat-act",
 																			"aria-label": "上移步骤",
 																			title: "上移",
 																			disabled: r === 0,
-																			onClick: () => oe(e.id, t.id, r, -1),
+																			onClick: () => j(e.id, t.id, r, -1),
 																			children: "↑"
 																		}),
-																		/* @__PURE__ */ (0, R.jsx)("button", {
+																		/* @__PURE__ */ (0, z.jsx)("button", {
 																			type: "button",
 																			className: "sp-flat-act",
 																			"aria-label": "下移步骤",
 																			title: "下移",
 																			disabled: r === t.steps.length - 1,
-																			onClick: () => oe(e.id, t.id, r, 1),
+																			onClick: () => j(e.id, t.id, r, 1),
 																			children: "↓"
 																		}),
-																		/* @__PURE__ */ (0, R.jsx)("button", {
+																		/* @__PURE__ */ (0, z.jsx)("button", {
 																			type: "button",
 																			className: "sp-flat-act is-danger",
 																			"aria-label": "删除步骤",
-																			onClick: () => k(e.id, t.id, r),
-																			children: /* @__PURE__ */ (0, R.jsx)(Ke, { size: 11 })
+																			onClick: () => A(e.id, t.id, r),
+																			children: /* @__PURE__ */ (0, z.jsx)(et, { size: 11 })
 																		})
 																	]
 																}),
-																n.type !== "wait" && /* @__PURE__ */ (0, R.jsxs)("div", {
+																n.type !== "wait" && /* @__PURE__ */ (0, z.jsxs)("div", {
 																	className: "sp-row-between",
 																	style: { gap: 6 },
-																	children: [/* @__PURE__ */ (0, R.jsxs)("label", {
+																	children: [/* @__PURE__ */ (0, z.jsxs)("label", {
 																		className: "sp-check",
 																		style: { fontSize: 12 },
-																		children: [/* @__PURE__ */ (0, R.jsx)("input", {
+																		children: [/* @__PURE__ */ (0, z.jsx)("input", {
 																			type: "checkbox",
 																			checked: !!n.optional,
-																			onChange: (n) => O(e.id, t.id, r, { optional: n.target.checked })
-																		}), /* @__PURE__ */ (0, R.jsx)("span", { children: n.type === "select" ? "可选（已有选中值或只读时自动跳过）" : "可选（弹窗确认等动态元素）" })]
-																	}), (n.type === "fill" || n.type === "select") && /* @__PURE__ */ (0, R.jsxs)("select", {
+																			onChange: (n) => k(e.id, t.id, r, { optional: n.target.checked })
+																		}), /* @__PURE__ */ (0, z.jsx)("span", { children: n.type === "select" ? "可选（已有选中值或只读时自动跳过）" : "可选（弹窗确认等动态元素）" })]
+																	}), (n.type === "fill" || n.type === "select") && /* @__PURE__ */ (0, z.jsxs)("select", {
 																		className: "sp-select",
 																		style: {
 																			width: 108,
@@ -11919,40 +12556,40 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																			fontSize: 12
 																		},
 																		value: n.value_from || (n.type === "select" ? "static" : "user_input"),
-																		onChange: (n) => O(e.id, t.id, r, { value_from: n.target.value }),
-																		children: [/* @__PURE__ */ (0, R.jsx)("option", {
+																		onChange: (n) => k(e.id, t.id, r, { value_from: n.target.value }),
+																		children: [/* @__PURE__ */ (0, z.jsx)("option", {
 																			value: "user_input",
 																			children: "取用户输入"
-																		}), /* @__PURE__ */ (0, R.jsx)("option", {
+																		}), /* @__PURE__ */ (0, z.jsx)("option", {
 																			value: "static",
 																			children: "固定选项/文本"
 																		})]
 																	})]
 																}),
-																(n.type === "fill" || n.type === "select") && (n.value_from || (n.type === "select" ? "static" : "user_input")) === "static" && /* @__PURE__ */ (0, R.jsx)("input", {
+																(n.type === "fill" || n.type === "select") && (n.value_from || (n.type === "select" ? "static" : "user_input")) === "static" && /* @__PURE__ */ (0, z.jsx)("input", {
 																	className: "sp-input",
 																	value: n.static_value || "",
-																	onChange: (n) => O(e.id, t.id, r, { static_value: n.target.value }),
+																	onChange: (n) => k(e.id, t.id, r, { static_value: n.target.value }),
 																	placeholder: n.type === "select" ? "要选择的下拉选项显示文本（如 二级 / 三级）" : "固定填写的文本内容"
 																}),
-																a.inspectHint?.key === i && /* @__PURE__ */ (0, R.jsx)("div", {
+																a.inspectHint?.key === i && /* @__PURE__ */ (0, z.jsx)("div", {
 																	className: `sp-inspect-hint ${a.inspectHint.ok ? "is-ok" : "is-err"}`,
 																	children: a.inspectHint.text
 																})
 															]
 														}, r);
 													})]
-												}) : /* @__PURE__ */ (0, R.jsxs)("div", {
+												}) : /* @__PURE__ */ (0, z.jsxs)("div", {
 													className: "sp-api-replay-box",
 													children: [
-														/* @__PURE__ */ (0, R.jsxs)("div", {
+														/* @__PURE__ */ (0, z.jsxs)("div", {
 															className: "sp-row",
 															style: { gap: 4 },
-															children: [/* @__PURE__ */ (0, R.jsxs)("select", {
+															children: [/* @__PURE__ */ (0, z.jsxs)("select", {
 																className: "sp-select",
 																style: { width: 90 },
 																value: t.api_replay?.method || "POST",
-																onChange: (n) => E(e.id, t.id, (e) => ({
+																onChange: (n) => D(e.id, t.id, (e) => ({
 																	...e,
 																	api_replay: {
 																		url: e.api_replay?.url || "",
@@ -11962,32 +12599,32 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																	}
 																})),
 																children: [
-																	/* @__PURE__ */ (0, R.jsx)("option", {
+																	/* @__PURE__ */ (0, z.jsx)("option", {
 																		value: "POST",
 																		children: "POST"
 																	}),
-																	/* @__PURE__ */ (0, R.jsx)("option", {
+																	/* @__PURE__ */ (0, z.jsx)("option", {
 																		value: "PUT",
 																		children: "PUT"
 																	}),
-																	/* @__PURE__ */ (0, R.jsx)("option", {
+																	/* @__PURE__ */ (0, z.jsx)("option", {
 																		value: "PATCH",
 																		children: "PATCH"
 																	}),
-																	/* @__PURE__ */ (0, R.jsx)("option", {
+																	/* @__PURE__ */ (0, z.jsx)("option", {
 																		value: "DELETE",
 																		children: "DELETE"
 																	}),
-																	/* @__PURE__ */ (0, R.jsx)("option", {
+																	/* @__PURE__ */ (0, z.jsx)("option", {
 																		value: "GET",
 																		children: "GET"
 																	})
 																]
-															}), /* @__PURE__ */ (0, R.jsx)("input", {
+															}), /* @__PURE__ */ (0, z.jsx)("input", {
 																className: "sp-input sp-mono",
 																style: { flex: 1 },
 																value: t.api_replay?.url || "",
-																onChange: (n) => E(e.id, t.id, (e) => ({
+																onChange: (n) => D(e.id, t.id, (e) => ({
 																	...e,
 																	api_replay: {
 																		method: e.api_replay?.method || "POST",
@@ -11999,9 +12636,9 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																placeholder: "同源接口 URL（支持 {{user_input}}）"
 															})]
 														}),
-														/* @__PURE__ */ (0, R.jsx)(Dt, {
+														/* @__PURE__ */ (0, z.jsx)(Rt, {
 															headers: t.api_replay?.headers,
-															onChange: (n) => E(e.id, t.id, (e) => ({
+															onChange: (n) => D(e.id, t.id, (e) => ({
 																...e,
 																api_replay: {
 																	url: e.api_replay?.url || "",
@@ -12011,20 +12648,20 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																}
 															}))
 														}),
-														/* @__PURE__ */ (0, R.jsxs)("div", {
+														/* @__PURE__ */ (0, z.jsxs)("div", {
 															className: "sp-field",
-															children: [/* @__PURE__ */ (0, R.jsxs)("label", {
+															children: [/* @__PURE__ */ (0, z.jsxs)("label", {
 																className: "sp-label",
 																children: [
 																	"请求体模板（支持 ",
 																	"{{user_input}} {{item_id}} {{item_title}}",
 																	"）"
 																]
-															}), /* @__PURE__ */ (0, R.jsx)("textarea", {
+															}), /* @__PURE__ */ (0, z.jsx)("textarea", {
 																className: "sp-textarea",
 																style: { minHeight: 54 },
 																value: t.api_replay?.body_template || "",
-																onChange: (n) => E(e.id, t.id, (e) => ({
+																onChange: (n) => D(e.id, t.id, (e) => ({
 																	...e,
 																	api_replay: {
 																		url: e.api_replay?.url || "",
@@ -12042,7 +12679,7 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 										}, t.id);
 									})]
 								}),
-								c[e.id] && /* @__PURE__ */ (0, R.jsxs)("div", {
+								c[e.id] && /* @__PURE__ */ (0, z.jsxs)("div", {
 									className: `sp-banner ${c[e.id].ok ? "ok" : "err"}`,
 									style: {
 										display: "flex",
@@ -12051,11 +12688,11 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 										fontSize: 11.5
 									},
 									children: [
-										/* @__PURE__ */ (0, R.jsxs)("div", {
+										/* @__PURE__ */ (0, z.jsxs)("div", {
 											style: { fontWeight: 600 },
 											children: [c[e.id].ok ? "下钻测试成功" : "下钻测试未完整提取", c[e.id].itemTitle ? ` · 条目：${c[e.id].itemTitle.slice(0, 48)}` : ""]
 										}),
-										c[e.id].detailUrl && /* @__PURE__ */ (0, R.jsxs)("div", {
+										c[e.id].detailUrl && /* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-mono",
 											style: {
 												wordBreak: "break-all",
@@ -12063,39 +12700,39 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 											},
 											children: ["详情地址：", c[e.id].detailUrl]
 										}),
-										c[e.id].detailFields && Object.keys(c[e.id].detailFields).length > 0 && /* @__PURE__ */ (0, R.jsx)("div", {
+										c[e.id].detailFields && Object.keys(c[e.id].detailFields).length > 0 && /* @__PURE__ */ (0, z.jsx)("div", {
 											style: {
 												display: "flex",
 												flexDirection: "column",
 												gap: 2
 											},
-											children: Object.entries(c[e.id].detailFields).slice(0, 8).map(([e, t]) => /* @__PURE__ */ (0, R.jsxs)("div", {
+											children: Object.entries(c[e.id].detailFields).slice(0, 8).map(([e, t]) => /* @__PURE__ */ (0, z.jsxs)("div", {
 												style: {
 													wordBreak: "break-word",
 													whiteSpace: "pre-wrap"
 												},
 												children: [
-													/* @__PURE__ */ (0, R.jsxs)("strong", { children: [e, "："] }),
+													/* @__PURE__ */ (0, z.jsxs)("strong", { children: [e, "："] }),
 													t.slice(0, 360),
 													t.length > 360 ? "…" : ""
 												]
 											}, e))
 										}),
-										c[e.id].formFields && c[e.id].formFields.length > 0 && /* @__PURE__ */ (0, R.jsxs)("div", {
+										c[e.id].formFields && c[e.id].formFields.length > 0 && /* @__PURE__ */ (0, z.jsxs)("div", {
 											style: {
 												display: "flex",
 												flexDirection: "column",
 												gap: 2
 											},
-											children: [/* @__PURE__ */ (0, R.jsx)("strong", { children: "自动识别到可交互下拉框：" }), c[e.id].formFields.map((e) => /* @__PURE__ */ (0, R.jsxs)("div", {
+											children: [/* @__PURE__ */ (0, z.jsx)("strong", { children: "自动识别到可交互下拉框：" }), c[e.id].formFields.map((e) => /* @__PURE__ */ (0, z.jsxs)("div", {
 												style: { wordBreak: "break-word" },
 												children: [
-													/* @__PURE__ */ (0, R.jsxs)("span", { children: [
+													/* @__PURE__ */ (0, z.jsxs)("span", { children: [
 														e.label || e.key,
 														e.required ? " *" : "",
 														"："
 													] }),
-													/* @__PURE__ */ (0, R.jsxs)("span", { children: [
+													/* @__PURE__ */ (0, z.jsxs)("span", { children: [
 														"[",
 														e.options.join(" / "),
 														"]"
@@ -12104,54 +12741,54 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 												]
 											}, e.key))]
 										}),
-										c[e.id].detailBody && /* @__PURE__ */ (0, R.jsxs)("div", {
+										c[e.id].detailBody && /* @__PURE__ */ (0, z.jsxs)("div", {
 											style: {
 												opacity: .85,
 												wordBreak: "break-word"
 											},
 											children: [
-												/* @__PURE__ */ (0, R.jsx)("strong", { children: "详情正文：" }),
+												/* @__PURE__ */ (0, z.jsx)("strong", { children: "详情正文：" }),
 												c[e.id].detailBody.slice(0, 180),
 												c[e.id].detailBody.length > 180 ? "…" : ""
 											]
 										}),
-										c[e.id].error && /* @__PURE__ */ (0, R.jsxs)("div", { children: ["诊断：", c[e.id].error] })
+										c[e.id].error && /* @__PURE__ */ (0, z.jsxs)("div", { children: ["诊断：", c[e.id].error] })
 									]
 								}),
-								/* @__PURE__ */ (0, R.jsxs)("div", {
+								/* @__PURE__ */ (0, z.jsxs)("div", {
 									className: "sp-rule-foot",
-									children: [/* @__PURE__ */ (0, R.jsxs)("span", {
+									children: [/* @__PURE__ */ (0, z.jsxs)("span", {
 										className: "sp-muted sp-mono",
 										style: { fontSize: 11 },
 										children: ["ID: ", e.id]
-									}), /* @__PURE__ */ (0, R.jsxs)("div", {
+									}), /* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "sp-row",
 										style: { gap: 6 },
-										children: [i && /* @__PURE__ */ (0, R.jsxs)("button", {
+										children: [i && /* @__PURE__ */ (0, z.jsxs)("button", {
 											type: "button",
 											className: "sp-flat-act is-primary",
 											disabled: o !== null,
 											onClick: () => void b(e.id),
 											children: [
-												/* @__PURE__ */ (0, R.jsx)(He, { size: 10 }),
+												/* @__PURE__ */ (0, z.jsx)(Xe, { size: 10 }),
 												" ",
 												o === e.id ? "下钻测试中…" : "测试下钻"
 											]
-										}), /* @__PURE__ */ (0, R.jsxs)("button", {
+										}), /* @__PURE__ */ (0, z.jsxs)("button", {
 											type: "button",
 											className: "sp-flat-act is-danger",
 											onClick: () => ee(e.id),
-											children: [/* @__PURE__ */ (0, R.jsx)(Ke, { size: 11 }), " 删除此分型"]
+											children: [/* @__PURE__ */ (0, z.jsx)(et, { size: 11 }), " 删除此分型"]
 										})]
 									})]
 								})
 							]
 						})]
-					}, e.id)), /* @__PURE__ */ (0, R.jsxs)("button", {
+					}, e.id)), /* @__PURE__ */ (0, z.jsxs)("button", {
 						type: "button",
 						className: "sp-btn sm full",
 						onClick: x,
-						children: [/* @__PURE__ */ (0, R.jsx)(nt, { size: 12 }), " 新增分型下钻配置"]
+						children: [/* @__PURE__ */ (0, z.jsx)(ut, { size: 12 }), " 新增分型下钻配置"]
 					})] })
 				]
 			})]
@@ -12159,7 +12796,7 @@ function Ot({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 	});
 }
 // extensions/web-sentinel/src/shared/api_replay.ts
-var V = [
+var Bt = [
 	"page",
 	"pageno",
 	"pagenum",
@@ -12174,15 +12811,15 @@ var V = [
 	"start",
 	"from"
 ];
-function kt(e) {
-	let t = (e.split(".").pop() || e).toLowerCase().replace(/[^a-z0-9_]/g, ""), n = V.indexOf(t);
+function Vt(e) {
+	let t = (e.split(".").pop() || e).toLowerCase().replace(/[^a-z0-9_]/g, ""), n = Bt.indexOf(t);
 	return n >= 0 ? n : t.includes("page") && !t.includes("size") && !t.includes("limit") && !t.includes("total") ? 50 : 999;
 }
-function At(e, t) {
+function Ht(e, t) {
 	let n = (e.split(".").pop() || e).toLowerCase();
 	return n === "offset" || n === "start" || n === "from" ? t && t > 0 ? t : 20 : 1;
 }
-function jt(e) {
+function H(e) {
 	for (let [t, n] of Object.entries(e)) {
 		let e = t.toLowerCase();
 		if (e.includes("size") || e.includes("limit") || e === "ps" || e === "per_page" || e === "rows") {
@@ -12191,16 +12828,16 @@ function jt(e) {
 		}
 	}
 }
-function Mt(e, t = "GET", n) {
+function Ut(e, t = "GET", n) {
 	let r = null, i = (e, t, n, i) => {
-		let a = kt(t);
+		let a = Vt(t);
 		if (a >= 999) return;
 		let o = Number(n);
 		!Number.isFinite(o) || o < 0 || o > 1e5 || (!r || a < r.rank) && (r = {
 			location: e,
 			name: t,
 			currentValue: Math.round(o),
-			step: At(t, i),
+			step: Ht(t, i),
 			rank: a
 		});
 	};
@@ -12209,13 +12846,13 @@ function Mt(e, t = "GET", n) {
 		t.searchParams.forEach((e, t) => {
 			n[t] = e;
 		});
-		let r = jt(n);
+		let r = H(n);
 		for (let [e, t] of Object.entries(n)) i("query", e, t, r);
 	} catch {}
 	if (n && n.trim() && t.toUpperCase() !== "GET") {
 		let e = n.trim();
 		if (e.startsWith("{")) try {
-			let t = JSON.parse(e), n = jt(t), r = (e, t, a) => {
+			let t = JSON.parse(e), n = H(t), r = (e, t, a) => {
 				if (!(a > 3)) for (let [o, s] of Object.entries(e)) {
 					let e = t ? `${t}.${o}` : o;
 					typeof s == "number" || typeof s == "string" && /^\d+$/.test(s.trim()) ? i("body_json", e, s, n) : s && typeof s == "object" && !Array.isArray(s) && r(s, e, a + 1);
@@ -12228,7 +12865,7 @@ function Mt(e, t = "GET", n) {
 			t.forEach((e, t) => {
 				n[t] = e;
 			});
-			let r = jt(n);
+			let r = H(n);
 			for (let [e, t] of Object.entries(n)) i("body_form", e, t, r);
 		}
 	}
@@ -12237,7 +12874,7 @@ function Mt(e, t = "GET", n) {
 	let { rank: o, ...s } = a;
 	return s;
 }
-var Nt = [
+var Wt = [
 	"title",
 	"subject",
 	"name",
@@ -12257,7 +12894,7 @@ var Nt = [
 	"createdate",
 	"createtime",
 	"updatetime"
-], Pt = /* @__PURE__ */ new Set([
+], Gt = /* @__PURE__ */ new Set([
 	"code",
 	"status",
 	"statuscode",
@@ -12282,7 +12919,7 @@ var Nt = [
 	"page",
 	"size",
 	"limit"
-]), Ft = /* @__PURE__ */ new Set([
+]), Kt = /* @__PURE__ */ new Set([
 	"_",
 	"_t",
 	"t",
@@ -12305,13 +12942,13 @@ var Nt = [
 	"offset",
 	"cursor"
 ]);
-function It(e) {
-	let t = (e.split(".").pop() || e).toLowerCase().replace(/[^a-z0-9]/g, ""), n = Nt.indexOf(t);
+function qt(e) {
+	let t = (e.split(".").pop() || e).toLowerCase().replace(/[^a-z0-9]/g, ""), n = Wt.indexOf(t);
 	if (n >= 0) return n;
-	for (let e = 0; e < Nt.length; e++) if (t.includes(Nt[e])) return 30 + e;
+	for (let e = 0; e < Wt.length; e++) if (t.includes(Wt[e])) return 30 + e;
 	return t === "id" || t.endsWith("id") ? 200 : 100;
 }
-function Lt(e, t = 2) {
+function Jt(e, t = 2) {
 	let n = {}, r = (e, i, a) => {
 		for (let [o, s] of Object.entries(e)) {
 			if (s == null) continue;
@@ -12324,13 +12961,13 @@ function Lt(e, t = 2) {
 	};
 	return r(e, "", 1), n;
 }
-function Rt(e, t = 8) {
+function Yt(e, t = 8) {
 	let n = [], r = [], i = (e, a, o) => {
 		if (!(o > t || e == null)) {
 			if (Array.isArray(e)) {
 				let t = e.filter((e) => typeof e == "object" && !!e && !Array.isArray(e));
 				if (t.length >= 1) {
-					let e = t.slice(0, 6).map((e) => Lt(e, 2)), r = /* @__PURE__ */ new Map();
+					let e = t.slice(0, 6).map((e) => Jt(e, 2)), r = /* @__PURE__ */ new Map();
 					for (let t of e) for (let [e, n] of Object.entries(t)) !r.has(e) && n && r.set(e, n);
 					for (let e of t.slice(0, 3)) for (let t of Object.keys(e)) {
 						let n = e[t];
@@ -12340,9 +12977,9 @@ function Rt(e, t = 8) {
 						let i = Array.from(r.entries()).map(([e, t]) => ({
 							key: e,
 							sample: t,
-							isPrimary: It(e) < 50
+							isPrimary: qt(e) < 50
 						})).sort((e, t) => {
-							let n = It(e.key), r = It(t.key);
+							let n = qt(e.key), r = qt(t.key);
 							return n === r ? !!e.sample == !!t.sample ? e.key.localeCompare(t.key) : e.sample ? -1 : 1 : n - r;
 						}).slice(0, 30);
 						n.push({
@@ -12358,14 +12995,14 @@ function Rt(e, t = 8) {
 				if (n != null) {
 					if (typeof n == "number" && Number.isFinite(n)) {
 						let i = t.toLowerCase().replace(/[^a-z0-9]/g, "");
-						(!Pt.has(i) || /total|count|num|unread|pending|todo/i.test(i)) && r.push({
+						(!Gt.has(i) || /total|count|num|unread|pending|todo/i.test(i)) && r.push({
 							path: e,
 							value: String(n),
 							isNumeric: !0
 						});
 					} else if (typeof n == "string") {
 						let i = n.trim(), a = t.toLowerCase().replace(/[^a-z0-9]/g, "");
-						i && i.length <= 120 && !Pt.has(a) && r.push({
+						i && i.length <= 120 && !Gt.has(a) && r.push({
 							path: e,
 							value: i,
 							isNumeric: /^-?\d+(?:\.\d+)?$/.test(i)
@@ -12386,7 +13023,7 @@ function Rt(e, t = 8) {
 		scalarCandidates: r.slice(0, 14)
 	};
 }
-function zt(e) {
+function Xt(e) {
 	let t = (e || "").trim();
 	if (!t) return "";
 	try {
@@ -12400,7 +13037,7 @@ function zt(e) {
 				continue;
 			}
 			let n = decodeURIComponent(e.slice(0, t)).toLowerCase().replace(/[^a-z0-9_]/g, "");
-			Ft.has(n) ? o = !0 : a.length < 2 && e.length <= 64 ? a.push(e) : o = !0;
+			Kt.has(n) ? o = !0 : a.length < 2 && e.length <= 64 ? a.push(e) : o = !0;
 		}
 		return a.length === 0 ? `${n}*` : o ? `${n}*${a.join("*")}*` : `${n}?${a.join("&")}`;
 	} catch {
@@ -12408,8 +13045,8 @@ function zt(e) {
 	}
 }
 // extensions/web-sentinel/src/sidepanel/XhrPickerWindow.tsx
-var Bt = "ws_picked_xhr_v1";
-function Vt(e) {
+var Zt = "ws_picked_xhr_v1";
+function Qt(e) {
 	try {
 		let t = new URL(e), n = t.pathname.split("/").filter(Boolean), r = n.length > 0 ? n[n.length - 1] : "/", i = n.length > 1 ? "/" + n.slice(0, -1).join("/") + "/" : "/";
 		return {
@@ -12423,21 +13060,21 @@ function Vt(e) {
 		};
 	}
 }
-function Ht(e) {
+function $t(e) {
 	try {
 		return new URL(e).host;
 	} catch {
 		return "";
 	}
 }
-function H(e) {
+function en(e) {
 	return !e || e <= 0 ? "—" : e < 1024 ? `${e} B` : `${(e / 1024).toFixed(1)} KB`;
 }
-function Ut(e) {
+function tn(e) {
 	let t = new Date(e), n = (e) => String(e).padStart(2, "0");
 	return `${n(t.getHours())}:${n(t.getMinutes())}:${n(t.getSeconds())}`;
 }
-function Wt(e) {
+function nn(e) {
 	if (e === null) return "null";
 	if (e === void 0) return "undefined";
 	if (typeof e == "string") return `"${e.length > 60 ? e.slice(0, 60) + "…" : e}"`;
@@ -12449,17 +13086,17 @@ function Wt(e) {
 	}
 	return String(e);
 }
-function Gt(e) {
+function rn(e) {
 	return Array.isArray(e) && e.length > 0 && e.some((e) => typeof e == "object" && !!e && !Array.isArray(e));
 }
-function Kt(e, t = !0) {
+function an(e, t = !0) {
 	let n = /* @__PURE__ */ new Set(["$root"]), r = (e || "").replace(/^\$\.?/, "").trim();
 	if (!r) return n;
 	let i = r.split(".").filter(Boolean), a = "";
 	for (let e of i) a = a ? `${a}.${e}` : e, n.add(a);
 	return t && a && n.add(`${a}[0]`), n;
 }
-function qt(e, t) {
+function on(e, t) {
 	let n = /* @__PURE__ */ new Set(["$root"]), r = (e, i, a) => {
 		if (!(a >= t || typeof e != "object" || !e)) {
 			if (Array.isArray(e)) {
@@ -12476,31 +13113,31 @@ function qt(e, t) {
 	};
 	return r(e, "", 0), n;
 }
-function Jt({ label: e, value: t, nodeKeyPath: n, enclosingArrayPath: r, relFieldPath: i, depth: a, expanded: o, onToggleExpand: s, pickedPathKind: c, pickedJsonPath: u, pickedFields: d, onPickArray: f, onToggleArrayField: p, onPickScalar: m }) {
-	let h = typeof t == "object" && !!t, g = Array.isArray(t), _ = o.has(n), v = n === "$root" ? "$" : n, y = h && g && Gt(t), b = c === "array" && u === v, x = !h && c === "scalar" && u === v, S = !h && r !== null && i !== null && i !== "", ee = S && c === "array" && u === r && d.includes(i), te = (e) => e === null ? /* @__PURE__ */ (0, R.jsx)("span", {
+function sn({ label: e, value: t, nodeKeyPath: n, enclosingArrayPath: r, relFieldPath: i, depth: a, expanded: o, onToggleExpand: s, pickedPathKind: c, pickedJsonPath: u, pickedFields: d, onPickArray: f, onToggleArrayField: p, onPickScalar: m }) {
+	let h = typeof t == "object" && !!t, g = Array.isArray(t), _ = o.has(n), v = n === "$root" ? "$" : n, y = h && g && rn(t), b = c === "array" && u === v, x = !h && c === "scalar" && u === v, S = !h && r !== null && i !== null && i !== "", ee = S && c === "array" && u === r && d.includes(i), te = (e) => e === null ? /* @__PURE__ */ (0, z.jsx)("span", {
 		className: "jt-null",
 		children: "null"
-	}) : typeof e == "string" ? /* @__PURE__ */ (0, R.jsxs)("span", {
+	}) : typeof e == "string" ? /* @__PURE__ */ (0, z.jsxs)("span", {
 		className: "jt-str",
 		children: [
 			"\"",
 			e,
 			"\""
 		]
-	}) : typeof e == "number" ? /* @__PURE__ */ (0, R.jsx)("span", {
+	}) : typeof e == "number" ? /* @__PURE__ */ (0, z.jsx)("span", {
 		className: "jt-num",
 		children: String(e)
-	}) : typeof e == "boolean" ? /* @__PURE__ */ (0, R.jsx)("span", {
+	}) : typeof e == "boolean" ? /* @__PURE__ */ (0, z.jsx)("span", {
 		className: "jt-bool",
 		children: String(e)
-	}) : /* @__PURE__ */ (0, R.jsx)("span", {
+	}) : /* @__PURE__ */ (0, z.jsx)("span", {
 		className: "jt-null",
 		children: String(e)
 	}), C = (0, l.useMemo)(() => {
 		if (!h || !_) return null;
 		if (g) {
 			let e = t, l = e.slice(0, 50), h = y ? v : r;
-			return /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [l.map((e, t) => /* @__PURE__ */ (0, R.jsx)(Jt, {
+			return /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [l.map((e, t) => /* @__PURE__ */ (0, z.jsx)(sn, {
 				label: String(t),
 				value: e,
 				nodeKeyPath: `${n === "$root" ? "" : n}[${t}]`,
@@ -12515,10 +13152,10 @@ function Jt({ label: e, value: t, nodeKeyPath: n, enclosingArrayPath: r, relFiel
 				onPickArray: f,
 				onToggleArrayField: p,
 				onPickScalar: m
-			}, t)), e.length > 50 && /* @__PURE__ */ (0, R.jsx)("div", {
+			}, t)), e.length > 50 && /* @__PURE__ */ (0, z.jsx)("div", {
 				className: "jt-row",
 				style: { paddingLeft: (a + 1) * 16 + 18 },
-				children: /* @__PURE__ */ (0, R.jsxs)("span", {
+				children: /* @__PURE__ */ (0, z.jsxs)("span", {
 					className: "jt-summary",
 					children: [
 						"… 其余 ",
@@ -12532,7 +13169,7 @@ function Jt({ label: e, value: t, nodeKeyPath: n, enclosingArrayPath: r, relFiel
 		}
 		return Object.entries(t).map(([e, t]) => {
 			let l = n === "$root" ? e : `${n}.${e}`, h = r === null ? null : i ? `${i}.${e}` : e;
-			return /* @__PURE__ */ (0, R.jsx)(Jt, {
+			return /* @__PURE__ */ (0, z.jsx)(sn, {
 				label: e,
 				value: t,
 				nodeKeyPath: l,
@@ -12569,57 +13206,57 @@ function Jt({ label: e, value: t, nodeKeyPath: n, enclosingArrayPath: r, relFiel
 		p,
 		m
 	]);
-	return /* @__PURE__ */ (0, R.jsxs)("div", { children: [
-		/* @__PURE__ */ (0, R.jsxs)("div", {
+	return /* @__PURE__ */ (0, z.jsxs)("div", { children: [
+		/* @__PURE__ */ (0, z.jsxs)("div", {
 			className: `jt-row ${b || ee || x ? "is-picked" : ""}`,
 			style: { paddingLeft: a * 16 + 6 },
 			children: [
-				h ? /* @__PURE__ */ (0, R.jsx)("button", {
+				h ? /* @__PURE__ */ (0, z.jsx)("button", {
 					type: "button",
 					className: "jt-toggle",
 					onClick: () => s(n),
 					title: _ ? "折叠" : "展开",
 					children: _ ? "▼" : "▶"
-				}) : /* @__PURE__ */ (0, R.jsx)("span", { className: "jt-spacer" }),
-				/* @__PURE__ */ (0, R.jsxs)("div", {
+				}) : /* @__PURE__ */ (0, z.jsx)("span", { className: "jt-spacer" }),
+				/* @__PURE__ */ (0, z.jsxs)("div", {
 					className: "jt-main",
 					onClick: () => {
 						h && s(n);
 					},
 					children: [
-						e !== void 0 && /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [/* @__PURE__ */ (0, R.jsx)("span", {
+						e !== void 0 && /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [/* @__PURE__ */ (0, z.jsx)("span", {
 							className: "jt-key",
 							children: e
-						}), /* @__PURE__ */ (0, R.jsx)("span", {
+						}), /* @__PURE__ */ (0, z.jsx)("span", {
 							className: "jt-colon",
 							children: ": "
 						})] }),
-						h ? /* @__PURE__ */ (0, R.jsxs)("span", {
+						h ? /* @__PURE__ */ (0, z.jsxs)("span", {
 							className: "jt-summary",
-							children: [g ? `Array(${t.length}) ` : "", _ ? g ? "[" : "{" : Wt(t)]
+							children: [g ? `Array(${t.length}) ` : "", _ ? g ? "[" : "{" : nn(t)]
 						}) : te(t),
-						b && /* @__PURE__ */ (0, R.jsx)("span", {
+						b && /* @__PURE__ */ (0, z.jsx)("span", {
 							className: "jt-loop-tag",
 							children: "循环数据源"
 						})
 					]
 				}),
-				/* @__PURE__ */ (0, R.jsxs)("div", {
+				/* @__PURE__ */ (0, z.jsxs)("div", {
 					className: "jt-actions",
 					children: [
-						y && /* @__PURE__ */ (0, R.jsx)("button", {
+						y && /* @__PURE__ */ (0, z.jsx)("button", {
 							type: "button",
 							className: `jt-act-btn ${b ? "is-active" : ""}`,
 							onClick: () => f(v),
 							children: b ? "✓ 已选监控数组" : "选此数组"
 						}),
-						S && /* @__PURE__ */ (0, R.jsx)("button", {
+						S && /* @__PURE__ */ (0, z.jsx)("button", {
 							type: "button",
 							className: `jt-act-btn ${ee ? "is-active" : ""}`,
 							onClick: () => p(r, i),
 							children: ee ? "✓ 已选字段" : "+ 选此字段"
 						}),
-						!h && r === null && n !== "$root" && /* @__PURE__ */ (0, R.jsx)("button", {
+						!h && r === null && n !== "$root" && /* @__PURE__ */ (0, z.jsx)("button", {
 							type: "button",
 							className: `jt-act-btn ${x ? "is-active" : ""}`,
 							onClick: () => m(v, typeof t == "number" || /^-?\d+(\.\d+)?$/.test(String(t))),
@@ -12630,35 +13267,35 @@ function Jt({ label: e, value: t, nodeKeyPath: n, enclosingArrayPath: r, relFiel
 			]
 		}),
 		C,
-		h && _ && /* @__PURE__ */ (0, R.jsx)("div", {
+		h && _ && /* @__PURE__ */ (0, z.jsx)("div", {
 			className: "jt-row",
 			style: { paddingLeft: a * 16 + 22 },
-			children: /* @__PURE__ */ (0, R.jsx)("span", {
+			children: /* @__PURE__ */ (0, z.jsx)("span", {
 				className: "jt-summary",
 				children: g ? "]" : "}"
 			})
 		})
 	] });
 }
-function Yt() {
+function cn() {
 	let e = (0, l.useMemo)(() => new URLSearchParams(window.location.search), []), t = Number(e.get("tabId") || 0), n = e.get("ruleId") || "", [r, i] = (0, l.useState)([]), [a, o] = (0, l.useState)({
 		url: "",
 		title: ""
-	}), [s, c] = (0, l.useState)(!1), [u, d] = (0, l.useState)(!1), [p, m] = (0, l.useState)(null), [h, g] = (0, l.useState)(""), [_, v] = (0, l.useState)("all"), [y, b] = (0, l.useState)(""), [x, S] = (0, l.useState)("preview"), [ee, te] = (0, l.useState)(""), [C, ne] = (0, l.useState)(null), [w, re] = (0, l.useState)(!1), [ie, T] = (0, l.useState)(() => /* @__PURE__ */ new Set(["$root"])), [E, ae] = (0, l.useState)("array"), [D, O] = (0, l.useState)(""), [k, oe] = (0, l.useState)([]), [se, A] = (0, l.useState)(!1), j = (0, l.useRef)(null);
+	}), [s, c] = (0, l.useState)(!1), [u, d] = (0, l.useState)(!1), [p, m] = (0, l.useState)(null), [h, g] = (0, l.useState)(""), [_, v] = (0, l.useState)("all"), [y, b] = (0, l.useState)(""), [x, S] = (0, l.useState)("preview"), [ee, te] = (0, l.useState)(""), [C, w] = (0, l.useState)(null), [T, ne] = (0, l.useState)(!1), [re, E] = (0, l.useState)(() => /* @__PURE__ */ new Set(["$root"])), [D, ie] = (0, l.useState)("array"), [O, k] = (0, l.useState)(""), [A, j] = (0, l.useState)([]), [ae, M] = (0, l.useState)(!1), N = (0, l.useRef)(null);
 	(0, l.useEffect)(() => {
 		document.title = "星序网页哨兵 · 接口抓包与字段选择器";
 		let e = (e) => {
-			(e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f" && (e.preventDefault(), j.current?.focus(), j.current?.select());
+			(e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f" && (e.preventDefault(), N.current?.focus(), N.current?.select());
 		};
 		return window.addEventListener("keydown", e), () => window.removeEventListener("keydown", e);
 	}, []);
-	let ce = (0, l.useCallback)(async () => {
+	let oe = (0, l.useCallback)(async () => {
 		if (t > 0) try {
 			let e = await chrome.tabs.get(t);
 			if (e?.id && e.url && /^https?:\/\//i.test(e.url)) return e.id;
 		} catch {}
 		return (await chrome.tabs.query({ active: !0 })).find((e) => e.id && e.url && /^https?:\/\//i.test(e.url))?.id || null;
-	}, [t]), le = async (e) => {
+	}, [t]), se = async (e) => {
 		try {
 			let t = await chrome.tabs.sendMessage(e, { type: "SENTINEL_PING" }, { frameId: 0 });
 			if (t?.ok && (t.version || 0) >= 6) return;
@@ -12670,18 +13307,18 @@ function Yt() {
 			},
 			files: ["content/content.js"]
 		});
-	}, ue = (0, l.useCallback)(async (e) => {
-		if (b(e.id), re(!0), e.arrayCandidates.length > 0) {
+	}, ce = (0, l.useCallback)(async (e) => {
+		if (b(e.id), ne(!0), e.arrayCandidates.length > 0) {
 			let t = e.arrayCandidates[0];
-			ae("array"), O(t.path);
+			ie("array"), k(t.path);
 			let n = t.fields.filter((e) => e.isPrimary).slice(0, 2).map((e) => e.key);
-			oe(n.length > 0 ? n : t.fields.slice(0, 1).map((e) => e.key)), A(!1), T(Kt(t.path, !0));
+			j(n.length > 0 ? n : t.fields.slice(0, 1).map((e) => e.key)), M(!1), E(an(t.path, !0));
 		} else if (e.scalarCandidates.length > 0) {
 			let t = e.scalarCandidates[0];
-			ae("scalar"), O(t.path), oe([]), A(t.isNumeric), T(Kt(t.path, !1));
-		} else ae("custom"), O(""), oe([]), A(!1), T(/* @__PURE__ */ new Set(["$root"]));
+			ie("scalar"), k(t.path), j([]), M(t.isNumeric), E(an(t.path, !1));
+		} else ie("custom"), k(""), j([]), M(!1), E(/* @__PURE__ */ new Set(["$root"]));
 		try {
-			let t = await ce();
+			let t = await oe();
 			if (!t) return;
 			let n = (await chrome.tabs.sendMessage(t, {
 				type: "SENTINEL_GET_XHR_DETAIL",
@@ -12690,49 +13327,49 @@ function Yt() {
 			te(n);
 			try {
 				let e = JSON.parse(n);
-				ne(e);
+				w(e);
 			} catch {
-				ne(null);
+				w(null);
 			}
 		} catch {
-			te(e.rawSnippet || ""), ne(null);
+			te(e.rawSnippet || ""), w(null);
 		} finally {
-			re(!1);
+			ne(!1);
 		}
-	}, [ce]), de = (0, l.useCallback)(async (e = !1) => {
+	}, [oe]), le = (0, l.useCallback)(async (e = !1) => {
 		c(!0), m(null);
 		try {
-			let t = await ce();
+			let t = await oe();
 			if (!t) {
 				m("未找到可抓包的网页标签页（请先打开目标业务网页）"), i([]);
 				return;
 			}
-			await le(t);
+			await se(t);
 			let n = await chrome.tabs.sendMessage(t, { type: "SENTINEL_GET_CAPTURED_XHRS" }, { frameId: 0 }), r = n?.entries || [];
 			if (i(r), o({
 				url: n?.pageUrl || "",
 				title: n?.pageTitle || ""
 			}), r.length > 0 && (!e || !r.some((e) => e.id === y))) {
 				let e = r.find((e) => e.arrayCandidates.length > 0) || r[0];
-				ue(e);
-			} else r.length === 0 && (b(""), ne(null), te(""));
+				ce(e);
+			} else r.length === 0 && (b(""), w(null), te(""));
 		} catch {
 			m("无法读取页面抓包记录，请点击右上角「重载网页抓包」重新加载目标网页");
 		} finally {
 			c(!1);
 		}
 	}, [
-		ce,
+		oe,
 		y,
-		ue
+		ce
 	]);
 	(0, l.useEffect)(() => {
-		de(!1);
+		le(!1);
 	}, []);
-	let M = async () => {
+	let ue = async () => {
 		d(!0), m(null);
 		try {
-			let e = await ce();
+			let e = await oe();
 			if (!e) {
 				m("未找到可刷新的目标网页");
 				return;
@@ -12740,102 +13377,102 @@ function Yt() {
 			(await chrome.runtime.sendMessage({
 				type: "SENTINEL_SILENT_RELOAD_TAB",
 				tabId: e
-			}).catch(() => null))?.ok || await chrome.tabs.reload(e), await new Promise((e) => setTimeout(e, 3e3)), await de(!1);
+			}).catch(() => null))?.ok || await chrome.tabs.reload(e), await new Promise((e) => setTimeout(e, 3e3)), await le(!1);
 		} catch {
 			m("重载目标页失败，请手动刷新目标网页后再点「刷新」");
 		} finally {
 			d(!1);
 		}
-	}, fe = async () => {
-		let e = await ce();
-		e && await chrome.tabs.sendMessage(e, { type: "SENTINEL_CLEAR_CAPTURED_XHRS" }, { frameId: 0 }).catch(() => {}), i([]), b(""), ne(null), te("");
-	}, N = (0, l.useMemo)(() => r.find((e) => e.id === y) || null, [r, y]), pe = (0, l.useMemo)(() => {
+	}, de = async () => {
+		let e = await oe();
+		e && await chrome.tabs.sendMessage(e, { type: "SENTINEL_CLEAR_CAPTURED_XHRS" }, { frameId: 0 }).catch(() => {}), i([]), b(""), w(null), te("");
+	}, P = (0, l.useMemo)(() => r.find((e) => e.id === y) || null, [r, y]), fe = (0, l.useMemo)(() => {
 		let e = h.trim().toLowerCase();
 		return r.filter((t) => !(_ === "array" && t.arrayCandidates.length === 0 || _ === "POST" && t.method !== "POST" || _ === "GET" && t.method !== "GET" || e && !t.searchText.includes(e)));
 	}, [
 		r,
 		_,
 		h
-	]), me = (0, l.useMemo)(() => r.filter((e) => e.arrayCandidates.length > 0).length, [r]), he = (0, l.useMemo)(() => r.reduce((e, t) => e + (t.responseSize || 0), 0), [r]), P = (0, l.useMemo)(() => C ? Rt(C, 8) : null, [C]), F = (0, l.useMemo)(() => {
-		if (E !== "array" || !D) return null;
-		let e = (P?.arrayCandidates || N?.arrayCandidates || []).find((e) => e.path === D);
+	]), pe = (0, l.useMemo)(() => r.filter((e) => e.arrayCandidates.length > 0).length, [r]), me = (0, l.useMemo)(() => r.reduce((e, t) => e + (t.responseSize || 0), 0), [r]), F = (0, l.useMemo)(() => C ? Yt(C, 8) : null, [C]), I = (0, l.useMemo)(() => {
+		if (D !== "array" || !O) return null;
+		let e = (F?.arrayCandidates || P?.arrayCandidates || []).find((e) => e.path === O);
 		if (e) return e;
 		if (C) {
-			let e = f(C, D);
+			let e = f(C, O);
 			if (Array.isArray(e) && e.length > 0) {
-				let t = Rt({ _items: e }, 4).arrayCandidates[0];
+				let t = Yt({ _items: e }, 4).arrayCandidates[0];
 				if (t) return {
 					...t,
-					path: D
+					path: O
 				};
 			}
 		}
 		return null;
 	}, [
-		E,
 		D,
+		O,
+		F,
 		P,
-		N,
 		C
-	]), I = (0, l.useMemo)(() => {
-		if (E === "array" && F && F.sampleItems.length > 0) {
-			let e = F.sampleItems[0];
-			return (k.length > 0 ? k : F.fields.slice(0, 2).map((e) => e.key)).map((t) => e[t]).filter(Boolean).join(" · ");
+	]), L = (0, l.useMemo)(() => {
+		if (D === "array" && I && I.sampleItems.length > 0) {
+			let e = I.sampleItems[0];
+			return (A.length > 0 ? A : I.fields.slice(0, 2).map((e) => e.key)).map((t) => e[t]).filter(Boolean).join(" · ");
 		}
-		if (E === "scalar" && D && C) {
-			let e = f(C, D);
+		if (D === "scalar" && O && C) {
+			let e = f(C, O);
 			if (e != null) return String(e);
 		}
 		return "";
 	}, [
-		E,
-		F,
-		k,
 		D,
+		I,
+		A,
+		O,
 		C
-	]), ge = (0, l.useCallback)((e) => {
-		T((t) => {
+	]), he = (0, l.useCallback)((e) => {
+		E((t) => {
 			let n = new Set(t);
 			return n.has(e) ? n.delete(e) : n.add(e), n;
 		});
-	}, []), _e = (0, l.useCallback)((e) => {
-		ae("array"), O(e), A(!1), T((t) => {
+	}, []), ge = (0, l.useCallback)((e) => {
+		ie("array"), k(e), M(!1), E((t) => {
 			let n = new Set(t);
-			for (let t of Kt(e, !0)) n.add(t);
+			for (let t of an(e, !0)) n.add(t);
 			return n;
 		});
-		let t = (P?.arrayCandidates || N?.arrayCandidates || []).find((t) => t.path === e);
+		let t = (F?.arrayCandidates || P?.arrayCandidates || []).find((t) => t.path === e);
 		if (t) {
 			let e = t.fields.filter((e) => e.isPrimary).slice(0, 2).map((e) => e.key);
-			oe(e.length > 0 ? e : t.fields.slice(0, 1).map((e) => e.key));
-		} else oe([]);
-	}, [P, N]), ve = (0, l.useCallback)((e, t) => {
-		ae("array"), A(!1), O((n) => n === e ? (oe((e) => e.includes(t) ? e.filter((e) => e !== t) : [...e, t]), n) : (oe([t]), e));
-	}, []), ye = (0, l.useCallback)((e, t) => {
-		ae("scalar"), O(e), oe([]), A(t);
-	}, []), be = async () => {
-		if (!N) return;
-		let e = zt(N.url), t = N.method === "POST" ? "POST" : N.method === "GET" ? "GET" : "ANY", r = {
-			url: N.url,
-			method: N.method,
-			headers: N.requestHeaders || {},
-			body: N.requestBody || "",
-			capturedAt: N.capturedAt || Date.now()
+			j(e.length > 0 ? e : t.fields.slice(0, 1).map((e) => e.key));
+		} else j([]);
+	}, [F, P]), _e = (0, l.useCallback)((e, t) => {
+		ie("array"), M(!1), k((n) => n === e ? (j((e) => e.includes(t) ? e.filter((e) => e !== t) : [...e, t]), n) : (j([t]), e));
+	}, []), ve = (0, l.useCallback)((e, t) => {
+		ie("scalar"), k(e), j([]), M(t);
+	}, []), ye = async () => {
+		if (!P) return;
+		let e = Xt(P.url), t = P.method === "POST" ? "POST" : P.method === "GET" ? "GET" : "ANY", r = {
+			url: P.url,
+			method: P.method,
+			headers: P.requestHeaders || {},
+			body: P.requestBody || "",
+			capturedAt: P.capturedAt || Date.now()
 		}, i = {
 			ruleId: n || void 0,
 			pageUrl: a.url,
 			pageTitle: a.title,
-			url: N.url,
+			url: P.url,
 			urlPattern: e,
 			method: t,
-			jsonPath: D.trim(),
-			itemField: E === "array" ? k.join(",") : "",
-			pathKind: E,
-			isNumericScalar: se,
+			jsonPath: O.trim(),
+			itemField: D === "array" ? A.join(",") : "",
+			pathKind: D,
+			isNumericScalar: ae,
 			request: r,
 			pickedAt: Date.now()
 		};
-		await chrome.storage.local.set({ [Bt]: i }), n && await chrome.runtime.sendMessage({
+		await chrome.storage.local.set({ [Zt]: i }), n && await chrome.runtime.sendMessage({
 			type: "SENTINEL_SEED_RULE_XHR",
 			ruleId: n,
 			request: r
@@ -12843,72 +13480,72 @@ function Yt() {
 			type: "SENTINEL_XHR_PICKED",
 			selection: i
 		}).catch(() => {}), window.close();
-	}, L = (0, l.useMemo)(() => {
-		let e = N?.requestBody || "";
+	}, R = (0, l.useMemo)(() => {
+		let e = P?.requestBody || "";
 		if (!e) return "";
 		try {
 			return JSON.stringify(JSON.parse(e), null, 2);
 		} catch {
 			return e;
 		}
-	}, [N]), xe = (0, l.useMemo)(() => {
+	}, [P]), be = (0, l.useMemo)(() => {
 		if (!C) return ee.slice(0, 24e3);
 		try {
 			return JSON.stringify(C, null, 2).slice(0, 32e3);
 		} catch {
 			return ee.slice(0, 24e3);
 		}
-	}, [C, ee]), Se = (0, l.useMemo)(() => Ht(a.url), [a.url]);
-	return /* @__PURE__ */ (0, R.jsxs)("div", {
+	}, [C, ee]), xe = (0, l.useMemo)(() => $t(a.url), [a.url]);
+	return /* @__PURE__ */ (0, z.jsxs)("div", {
 		className: "xp-shell",
 		children: [
-			/* @__PURE__ */ (0, R.jsxs)("header", {
+			/* @__PURE__ */ (0, z.jsxs)("header", {
 				className: "xp-topbar",
 				children: [
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "xp-brand",
 						children: [
-							/* @__PURE__ */ (0, R.jsx)("span", {
+							/* @__PURE__ */ (0, z.jsx)("span", {
 								className: "xp-brand-icon",
-								children: /* @__PURE__ */ (0, R.jsx)(Re, { size: 13 })
+								children: /* @__PURE__ */ (0, z.jsx)(Ge, { size: 13 })
 							}),
-							/* @__PURE__ */ (0, R.jsx)("strong", {
+							/* @__PURE__ */ (0, z.jsx)("strong", {
 								className: "xp-brand-title",
 								children: "接口抓包与字段选择器"
 							}),
-							(a.title || Se) && /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [/* @__PURE__ */ (0, R.jsx)("span", { className: "sp-vsep" }), /* @__PURE__ */ (0, R.jsxs)("span", {
+							(a.title || xe) && /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [/* @__PURE__ */ (0, z.jsx)("span", { className: "sp-vsep" }), /* @__PURE__ */ (0, z.jsxs)("span", {
 								className: "xp-page-pill",
 								title: a.url,
-								children: [/* @__PURE__ */ (0, R.jsx)("span", { className: "sp-diode green" }), /* @__PURE__ */ (0, R.jsxs)("span", { children: [
+								children: [/* @__PURE__ */ (0, z.jsx)("span", { className: "sp-diode green" }), /* @__PURE__ */ (0, z.jsxs)("span", { children: [
 									a.title ? a.title.slice(0, 14) : "",
-									a.title && Se ? " · " : "",
-									Se
+									a.title && xe ? " · " : "",
+									xe
 								] })]
 							})] })
 						]
 					}),
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "xp-toolbar-center",
-						children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+						children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "xp-search-wrap",
 							children: [
-								/* @__PURE__ */ (0, R.jsx)("span", {
+								/* @__PURE__ */ (0, z.jsx)("span", {
 									className: "xp-search-icon",
-									children: /* @__PURE__ */ (0, R.jsx)(Ge, { size: 12 })
+									children: /* @__PURE__ */ (0, z.jsx)($e, { size: 12 })
 								}),
-								/* @__PURE__ */ (0, R.jsx)("input", {
-									ref: j,
+								/* @__PURE__ */ (0, z.jsx)("input", {
+									ref: N,
 									className: "sp-input xp-search",
 									value: h,
 									onChange: (e) => g(e.target.value),
 									placeholder: "按接口名、字段或网页内容文字搜索…"
 								}),
-								/* @__PURE__ */ (0, R.jsx)("kbd", {
+								/* @__PURE__ */ (0, z.jsx)("kbd", {
 									className: "xp-kbd",
 									children: "⌘F"
 								})
 							]
-						}), /* @__PURE__ */ (0, R.jsx)("div", {
+						}), /* @__PURE__ */ (0, z.jsx)("div", {
 							className: "xp-filters",
 							role: "group",
 							"aria-label": "请求筛选",
@@ -12920,7 +13557,7 @@ function Yt() {
 								],
 								[
 									"array",
-									`含数组 ${me}`,
+									`含数组 ${pe}`,
 									""
 								],
 								[
@@ -12933,7 +13570,7 @@ function Yt() {
 									"GET",
 									"is-get-lbl"
 								]
-							].map(([e, t, n]) => /* @__PURE__ */ (0, R.jsx)("button", {
+							].map(([e, t, n]) => /* @__PURE__ */ (0, z.jsx)("button", {
 								type: "button",
 								className: `xp-filter-btn ${n}${_ === e ? " is-active" : ""}`,
 								onClick: () => v(e),
@@ -12941,161 +13578,161 @@ function Yt() {
 							}, e))
 						})]
 					}),
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "xp-toolbar-actions",
 						children: [
-							/* @__PURE__ */ (0, R.jsxs)("button", {
+							/* @__PURE__ */ (0, z.jsxs)("button", {
 								type: "button",
 								className: "sp-btn sm",
 								disabled: s || u,
-								onClick: () => void de(!0),
+								onClick: () => void le(!0),
 								children: [
-									/* @__PURE__ */ (0, R.jsx)(We, { size: 12 }),
+									/* @__PURE__ */ (0, z.jsx)(Qe, { size: 12 }),
 									" ",
 									s ? "读取中…" : "刷新"
 								]
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("button", {
+							/* @__PURE__ */ (0, z.jsxs)("button", {
 								type: "button",
 								className: "sp-btn orange-soft sm",
 								disabled: s || u,
-								onClick: () => void M(),
+								onClick: () => void ue(),
 								children: [
-									/* @__PURE__ */ (0, R.jsx)(Be, { size: 12 }),
+									/* @__PURE__ */ (0, z.jsx)(Je, { size: 12 }),
 									" ",
 									u ? "重载抓包中…" : "重载网页抓包"
 								]
 							}),
-							/* @__PURE__ */ (0, R.jsx)("button", {
+							/* @__PURE__ */ (0, z.jsx)("button", {
 								type: "button",
 								className: "sp-btn sm",
 								title: "清空当前抓包列表",
 								"aria-label": "清空当前抓包列表",
-								onClick: () => void fe(),
-								children: /* @__PURE__ */ (0, R.jsx)(Ke, { size: 12 })
+								onClick: () => void de(),
+								children: /* @__PURE__ */ (0, z.jsx)(et, { size: 12 })
 							})
 						]
 					})
 				]
 			}),
-			p && /* @__PURE__ */ (0, R.jsx)("div", {
+			p && /* @__PURE__ */ (0, z.jsx)("div", {
 				className: "sp-banner err",
 				style: { margin: "8px 14px 0" },
 				children: p
 			}),
-			/* @__PURE__ */ (0, R.jsxs)("div", {
+			/* @__PURE__ */ (0, z.jsxs)("div", {
 				className: "xp-split",
-				children: [/* @__PURE__ */ (0, R.jsxs)("aside", {
+				children: [/* @__PURE__ */ (0, z.jsxs)("aside", {
 					className: "xp-list-pane",
 					children: [
-						/* @__PURE__ */ (0, R.jsxs)("div", {
+						/* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "xp-list-head",
-							children: [/* @__PURE__ */ (0, R.jsxs)("span", { children: [
+							children: [/* @__PURE__ */ (0, z.jsxs)("span", { children: [
 								"接口名称 (",
-								pe.length,
+								fe.length,
 								")"
-							] }), /* @__PURE__ */ (0, R.jsx)("span", { children: "结构 / 时间" })]
+							] }), /* @__PURE__ */ (0, z.jsx)("span", { children: "结构 / 时间" })]
 						}),
-						/* @__PURE__ */ (0, R.jsx)("div", {
+						/* @__PURE__ */ (0, z.jsx)("div", {
 							className: "xp-list-scroll",
-							children: pe.length === 0 ? /* @__PURE__ */ (0, R.jsx)("div", {
+							children: fe.length === 0 ? /* @__PURE__ */ (0, z.jsx)("div", {
 								className: "xp-empty",
-								children: r.length === 0 ? /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [/* @__PURE__ */ (0, R.jsx)("p", {
+								children: r.length === 0 ? /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [/* @__PURE__ */ (0, z.jsx)("p", {
 									style: {
 										margin: "0 0 6px",
 										fontWeight: 600
 									},
 									children: "暂未抓到 JSON 接口"
-								}), /* @__PURE__ */ (0, R.jsx)("p", {
+								}), /* @__PURE__ */ (0, z.jsx)("p", {
 									className: "sp-muted",
 									children: "点击右上角「重载网页抓包」，或在原网页里点击翻页 / 切换标签触发接口后再点「刷新」。"
-								})] }) : /* @__PURE__ */ (0, R.jsx)("p", {
+								})] }) : /* @__PURE__ */ (0, z.jsx)("p", {
 									className: "sp-muted",
 									children: "没有符合当前搜索或筛选条件的接口。"
 								})
-							}) : pe.map((e) => {
-								let { name: t, dir: n } = Vt(e.url), r = e.arrayCandidates[0], i = e.id === y;
-								return /* @__PURE__ */ (0, R.jsxs)("button", {
+							}) : fe.map((e) => {
+								let { name: t, dir: n } = Qt(e.url), r = e.arrayCandidates[0], i = e.id === y;
+								return /* @__PURE__ */ (0, z.jsxs)("button", {
 									type: "button",
 									className: `xp-list-item ${i ? "is-selected" : ""}`,
 									title: e.url,
-									onClick: () => void ue(e),
-									children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+									onClick: () => void ce(e),
+									children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "xp-list-row1",
 										children: [
-											/* @__PURE__ */ (0, R.jsx)("span", {
+											/* @__PURE__ */ (0, z.jsx)("span", {
 												className: `xp-method ${e.method === "POST" ? "is-post" : "is-get"}`,
 												children: e.method
 											}),
-											/* @__PURE__ */ (0, R.jsx)("span", {
+											/* @__PURE__ */ (0, z.jsx)("span", {
 												className: "xp-name",
 												children: t
 											}),
-											/* @__PURE__ */ (0, R.jsx)("span", {
+											/* @__PURE__ */ (0, z.jsx)("span", {
 												className: "xp-time",
-												children: Ut(e.capturedAt)
+												children: tn(e.capturedAt)
 											})
 										]
-									}), /* @__PURE__ */ (0, R.jsxs)("div", {
+									}), /* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "xp-list-row2",
-										children: [/* @__PURE__ */ (0, R.jsx)("span", {
+										children: [/* @__PURE__ */ (0, z.jsx)("span", {
 											className: "xp-dir",
 											children: n
-										}), /* @__PURE__ */ (0, R.jsxs)("span", {
+										}), /* @__PURE__ */ (0, z.jsxs)("span", {
 											className: "xp-meta-right",
-											children: [r ? /* @__PURE__ */ (0, R.jsxs)("span", {
+											children: [r ? /* @__PURE__ */ (0, z.jsxs)("span", {
 												className: "xp-arr-badge",
 												children: [r.count, " 条数组"]
-											}) : e.scalarCandidates.length > 0 ? /* @__PURE__ */ (0, R.jsx)("span", {
+											}) : e.scalarCandidates.length > 0 ? /* @__PURE__ */ (0, z.jsx)("span", {
 												className: "xp-scalar-badge",
 												children: "数值"
-											}) : /* @__PURE__ */ (0, R.jsx)("span", { children: "JSON 对象" }), /* @__PURE__ */ (0, R.jsx)("span", { children: H(e.responseSize) })]
+											}) : /* @__PURE__ */ (0, z.jsx)("span", { children: "JSON 对象" }), /* @__PURE__ */ (0, z.jsx)("span", { children: en(e.responseSize) })]
 										})]
 									})]
 								}, e.id);
 							})
 						}),
-						/* @__PURE__ */ (0, R.jsxs)("div", {
+						/* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "xp-list-foot",
-							children: [/* @__PURE__ */ (0, R.jsxs)("span", { children: ["抓取流量: ", H(he)] }), /* @__PURE__ */ (0, R.jsxs)("span", {
+							children: [/* @__PURE__ */ (0, z.jsxs)("span", { children: ["抓取流量: ", en(me)] }), /* @__PURE__ */ (0, z.jsxs)("span", {
 								style: {
 									display: "inline-flex",
 									alignItems: "center",
 									gap: 5
 								},
-								children: [/* @__PURE__ */ (0, R.jsx)("span", { className: "sp-diode green" }), " 自动拦截 XHR/Fetch"]
+								children: [/* @__PURE__ */ (0, z.jsx)("span", { className: "sp-diode green" }), " 自动拦截 XHR/Fetch"]
 							})]
 						})
 					]
-				}), /* @__PURE__ */ (0, R.jsx)("section", {
+				}), /* @__PURE__ */ (0, z.jsx)("section", {
 					className: "xp-detail-pane",
-					children: N ? /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+					children: P ? /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "xp-detail-bar",
-						children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+						children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "xp-detail-tabs",
 							role: "tablist",
 							"aria-label": "响应检查面板",
 							children: [
-								/* @__PURE__ */ (0, R.jsxs)("button", {
+								/* @__PURE__ */ (0, z.jsxs)("button", {
 									type: "button",
 									role: "tab",
 									"aria-selected": x === "preview",
 									className: "xp-tab-btn",
 									onClick: () => S("preview"),
-									children: [/* @__PURE__ */ (0, R.jsx)(it, { size: 12 }), " 预览 (JSON 树点选)"]
+									children: [/* @__PURE__ */ (0, z.jsx)(ft, { size: 12 }), " 预览 (JSON 树点选)"]
 								}),
-								/* @__PURE__ */ (0, R.jsxs)("button", {
+								/* @__PURE__ */ (0, z.jsxs)("button", {
 									type: "button",
 									role: "tab",
 									"aria-selected": x === "fields",
 									className: "xp-tab-btn",
 									onClick: () => S("fields"),
-									children: [/* @__PURE__ */ (0, R.jsx)("span", { children: "快捷勾选字段" }), F && /* @__PURE__ */ (0, R.jsx)("span", {
+									children: [/* @__PURE__ */ (0, z.jsx)("span", { children: "快捷勾选字段" }), I && /* @__PURE__ */ (0, z.jsx)("span", {
 										className: "sp-count-box",
-										children: F.fields.length
+										children: I.fields.length
 									})]
 								}),
-								/* @__PURE__ */ (0, R.jsx)("button", {
+								/* @__PURE__ */ (0, z.jsx)("button", {
 									type: "button",
 									role: "tab",
 									"aria-selected": x === "payload",
@@ -13103,7 +13740,7 @@ function Yt() {
 									onClick: () => S("payload"),
 									children: "请求负载"
 								}),
-								/* @__PURE__ */ (0, R.jsx)("button", {
+								/* @__PURE__ */ (0, z.jsx)("button", {
 									type: "button",
 									role: "tab",
 									"aria-selected": x === "headers",
@@ -13111,7 +13748,7 @@ function Yt() {
 									onClick: () => S("headers"),
 									children: "请求标头"
 								}),
-								/* @__PURE__ */ (0, R.jsx)("button", {
+								/* @__PURE__ */ (0, z.jsx)("button", {
 									type: "button",
 									role: "tab",
 									"aria-selected": x === "raw",
@@ -13120,37 +13757,37 @@ function Yt() {
 									children: "原始响应"
 								})
 							]
-						}), /* @__PURE__ */ (0, R.jsxs)("div", {
+						}), /* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "xp-status-pill",
-							children: [/* @__PURE__ */ (0, R.jsx)("span", { children: "状态码:" }), /* @__PURE__ */ (0, R.jsxs)("span", {
-								className: `xp-status-code${N.status >= 400 ? " is-err" : ""}`,
+							children: [/* @__PURE__ */ (0, z.jsx)("span", { children: "状态码:" }), /* @__PURE__ */ (0, z.jsxs)("span", {
+								className: `xp-status-code${P.status >= 400 ? " is-err" : ""}`,
 								children: [
-									N.status || 200,
+									P.status || 200,
 									" ",
-									N.status >= 200 && N.status < 300 ? "OK" : ""
+									P.status >= 200 && P.status < 300 ? "OK" : ""
 								]
 							})]
 						})]
-					}), /* @__PURE__ */ (0, R.jsxs)("div", {
+					}), /* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "xp-detail-body",
 						children: [
-							x === "preview" && /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+							x === "preview" && /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "xp-tree-bar",
-								children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+								children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 									className: "xp-tree-jumps",
 									children: [
-										/* @__PURE__ */ (0, R.jsx)("span", {
+										/* @__PURE__ */ (0, z.jsx)("span", {
 											className: "sp-muted",
 											children: "候选数据区:"
 										}),
-										(P?.arrayCandidates || N.arrayCandidates).map((e) => {
-											let t = E === "array" && D === e.path, n = e.path.split(".").pop() || e.path;
-											return /* @__PURE__ */ (0, R.jsxs)("button", {
+										(F?.arrayCandidates || P.arrayCandidates).map((e) => {
+											let t = D === "array" && O === e.path, n = e.path.split(".").pop() || e.path;
+											return /* @__PURE__ */ (0, z.jsxs)("button", {
 												type: "button",
 												className: `xp-jump-chip ${t ? "is-active" : ""}`,
 												title: e.path,
-												onClick: () => _e(e.path),
-												children: [t && /* @__PURE__ */ (0, R.jsx)("span", { className: "sp-diode orange" }), /* @__PURE__ */ (0, R.jsxs)("span", { children: [
+												onClick: () => ge(e.path),
+												children: [t && /* @__PURE__ */ (0, z.jsx)("span", { className: "sp-diode orange" }), /* @__PURE__ */ (0, z.jsxs)("span", { children: [
 													n,
 													" (",
 													e.count,
@@ -13158,14 +13795,14 @@ function Yt() {
 												] })]
 											}, e.path);
 										}),
-										(P?.scalarCandidates || N.scalarCandidates).slice(0, 3).map((e) => {
-											let t = E === "scalar" && D === e.path, n = e.path.split(".").pop() || e.path;
-											return /* @__PURE__ */ (0, R.jsxs)("button", {
+										(F?.scalarCandidates || P.scalarCandidates).slice(0, 3).map((e) => {
+											let t = D === "scalar" && O === e.path, n = e.path.split(".").pop() || e.path;
+											return /* @__PURE__ */ (0, z.jsxs)("button", {
 												type: "button",
 												className: `xp-jump-chip ${t ? "is-active" : ""}`,
 												title: e.path,
-												onClick: () => ye(e.path, e.isNumeric),
-												children: [t && /* @__PURE__ */ (0, R.jsx)("span", { className: "sp-diode orange" }), /* @__PURE__ */ (0, R.jsxs)("span", { children: [
+												onClick: () => ve(e.path, e.isNumeric),
+												children: [t && /* @__PURE__ */ (0, z.jsx)("span", { className: "sp-diode orange" }), /* @__PURE__ */ (0, z.jsxs)("span", { children: [
 													n,
 													" = ",
 													e.value.slice(0, 14)
@@ -13173,110 +13810,110 @@ function Yt() {
 											}, e.path);
 										})
 									]
-								}), /* @__PURE__ */ (0, R.jsxs)("div", {
+								}), /* @__PURE__ */ (0, z.jsxs)("div", {
 									className: "sp-row",
 									style: {
 										gap: 8,
 										flexShrink: 0
 									},
 									children: [
-										/* @__PURE__ */ (0, R.jsx)("button", {
+										/* @__PURE__ */ (0, z.jsx)("button", {
 											type: "button",
 											className: "sp-flat-act",
-											onClick: () => T(qt(C, 4)),
+											onClick: () => E(on(C, 4)),
 											children: "展开 4 层"
 										}),
-										/* @__PURE__ */ (0, R.jsx)("span", { className: "sp-vsep" }),
-										/* @__PURE__ */ (0, R.jsx)("button", {
+										/* @__PURE__ */ (0, z.jsx)("span", { className: "sp-vsep" }),
+										/* @__PURE__ */ (0, z.jsx)("button", {
 											type: "button",
 											className: "sp-flat-act",
-											onClick: () => T(/* @__PURE__ */ new Set(["$root"])),
+											onClick: () => E(/* @__PURE__ */ new Set(["$root"])),
 											children: "折叠全部"
 										})
 									]
 								})]
-							}), w ? /* @__PURE__ */ (0, R.jsx)("div", {
+							}), T ? /* @__PURE__ */ (0, z.jsx)("div", {
 								className: "xp-empty",
 								children: "正在加载完整 JSON 响应…"
-							}) : C === null ? /* @__PURE__ */ (0, R.jsx)("pre", {
+							}) : C === null ? /* @__PURE__ */ (0, z.jsx)("pre", {
 								className: "sp-xhr-raw",
 								style: {
 									maxHeight: "none",
 									flex: 1
 								},
 								children: ee || "(空响应)"
-							}) : /* @__PURE__ */ (0, R.jsx)("div", {
+							}) : /* @__PURE__ */ (0, z.jsx)("div", {
 								className: "jt-container",
-								children: /* @__PURE__ */ (0, R.jsx)(Jt, {
+								children: /* @__PURE__ */ (0, z.jsx)(sn, {
 									value: C,
 									nodeKeyPath: "$root",
-									enclosingArrayPath: Gt(C) ? "$" : null,
-									relFieldPath: Gt(C) ? "" : null,
+									enclosingArrayPath: rn(C) ? "$" : null,
+									relFieldPath: rn(C) ? "" : null,
 									depth: 0,
-									expanded: ie,
-									onToggleExpand: ge,
-									pickedPathKind: E,
-									pickedJsonPath: D,
-									pickedFields: k,
-									onPickArray: _e,
-									onToggleArrayField: ve,
-									onPickScalar: ye
+									expanded: re,
+									onToggleExpand: he,
+									pickedPathKind: D,
+									pickedJsonPath: O,
+									pickedFields: A,
+									onPickArray: ge,
+									onToggleArrayField: _e,
+									onPickScalar: ve
 								})
 							})] }),
-							x === "fields" && /* @__PURE__ */ (0, R.jsx)("div", {
+							x === "fields" && /* @__PURE__ */ (0, z.jsx)("div", {
 								style: {
 									display: "flex",
 									flexDirection: "column",
 									gap: 10
 								},
-								children: F ? /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [
-									/* @__PURE__ */ (0, R.jsxs)("div", {
+								children: I ? /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [
+									/* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "sp-row-between",
-										children: [/* @__PURE__ */ (0, R.jsxs)("strong", {
+										children: [/* @__PURE__ */ (0, z.jsxs)("strong", {
 											style: { fontSize: 13.5 },
 											children: [
 												"数组路径 ",
-												/* @__PURE__ */ (0, R.jsx)("code", {
+												/* @__PURE__ */ (0, z.jsx)("code", {
 													className: "sp-mono",
-													children: F.path
+													children: I.path
 												}),
 												"（共 ",
-												F.count,
+												I.count,
 												" 条）— 勾选需要监控推送的字段"
 											]
-										}), k.length > 0 && /* @__PURE__ */ (0, R.jsx)("button", {
+										}), A.length > 0 && /* @__PURE__ */ (0, z.jsx)("button", {
 											type: "button",
 											className: "sp-flat-act is-danger",
-											onClick: () => oe([]),
+											onClick: () => j([]),
 											children: "清空已选"
 										})]
 									}),
-									/* @__PURE__ */ (0, R.jsx)("div", {
+									/* @__PURE__ */ (0, z.jsx)("div", {
 										className: "xp-field-grid",
-										children: F.fields.map((e) => {
-											let t = k.includes(e.key);
-											return /* @__PURE__ */ (0, R.jsxs)("label", {
+										children: I.fields.map((e) => {
+											let t = A.includes(e.key);
+											return /* @__PURE__ */ (0, z.jsxs)("label", {
 												className: `sp-xhr-field-chip ${t ? "is-checked" : ""}`,
-												children: [/* @__PURE__ */ (0, R.jsx)("input", {
+												children: [/* @__PURE__ */ (0, z.jsx)("input", {
 													type: "checkbox",
 													checked: t,
-													onChange: () => oe((t) => t.includes(e.key) ? t.filter((t) => t !== e.key) : [...t, e.key])
-												}), /* @__PURE__ */ (0, R.jsxs)("div", {
+													onChange: () => j((t) => t.includes(e.key) ? t.filter((t) => t !== e.key) : [...t, e.key])
+												}), /* @__PURE__ */ (0, z.jsxs)("div", {
 													style: {
 														minWidth: 0,
 														flex: 1
 													},
-													children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+													children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 														className: "sp-row",
 														style: { gap: 5 },
-														children: [/* @__PURE__ */ (0, R.jsx)("strong", {
+														children: [/* @__PURE__ */ (0, z.jsx)("strong", {
 															className: "sp-mono",
 															children: e.key
-														}), e.isPrimary && /* @__PURE__ */ (0, R.jsx)("span", {
+														}), e.isPrimary && /* @__PURE__ */ (0, z.jsx)("span", {
 															className: "sp-pill orange",
 															children: "推荐"
 														})]
-													}), /* @__PURE__ */ (0, R.jsx)("div", {
+													}), /* @__PURE__ */ (0, z.jsx)("div", {
 														className: "sp-muted",
 														style: {
 															overflow: "hidden",
@@ -13290,170 +13927,170 @@ function Yt() {
 											}, e.key);
 										})
 									}),
-									/* @__PURE__ */ (0, R.jsxs)("div", {
+									/* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "sp-xhr-preview",
-										children: [/* @__PURE__ */ (0, R.jsx)("strong", { children: "实时摘要预览（新增条目对比与推送格式）：" }), F.sampleItems.slice(0, 6).map((e, t) => {
-											let n = (k.length > 0 ? k : F.fields.slice(0, 2).map((e) => e.key)).map((t) => e[t]).filter(Boolean).join(" · ");
-											return /* @__PURE__ */ (0, R.jsxs)("div", { children: [
+										children: [/* @__PURE__ */ (0, z.jsx)("strong", { children: "实时摘要预览（新增条目对比与推送格式）：" }), I.sampleItems.slice(0, 6).map((e, t) => {
+											let n = (A.length > 0 ? A : I.fields.slice(0, 2).map((e) => e.key)).map((t) => e[t]).filter(Boolean).join(" · ");
+											return /* @__PURE__ */ (0, z.jsxs)("div", { children: [
 												t + 1,
 												". ",
 												n || "(所选字段为空)"
 											] }, t);
 										})]
 									})
-								] }) : /* @__PURE__ */ (0, R.jsxs)("div", {
+								] }) : /* @__PURE__ */ (0, z.jsxs)("div", {
 									className: "xp-empty",
-									children: [/* @__PURE__ */ (0, R.jsx)("p", {
+									children: [/* @__PURE__ */ (0, z.jsx)("p", {
 										style: {
 											margin: "0 0 6px",
 											fontWeight: 600
 										},
 										children: "当前未选中数组路径"
-									}), /* @__PURE__ */ (0, R.jsx)("p", {
+									}), /* @__PURE__ */ (0, z.jsx)("p", {
 										className: "sp-muted",
 										children: "切回「预览 (JSON 树点选)」展开节点并点击「选此数组」或「监控此值」。"
 									})]
 								})
 							}),
-							x === "payload" && /* @__PURE__ */ (0, R.jsxs)("div", {
+							x === "payload" && /* @__PURE__ */ (0, z.jsxs)("div", {
 								style: {
 									display: "flex",
 									flexDirection: "column",
 									gap: 8
 								},
-								children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+								children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 									className: "sp-action-box",
-									children: [/* @__PURE__ */ (0, R.jsx)("strong", {
+									children: [/* @__PURE__ */ (0, z.jsx)("strong", {
 										style: { fontSize: 13 },
 										children: "请求地址（含 Query 参数）"
-									}), /* @__PURE__ */ (0, R.jsx)("div", {
+									}), /* @__PURE__ */ (0, z.jsx)("div", {
 										className: "sp-xhr-url",
-										children: N.url
+										children: P.url
 									})]
-								}), /* @__PURE__ */ (0, R.jsxs)("div", {
+								}), /* @__PURE__ */ (0, z.jsxs)("div", {
 									className: "sp-action-box",
-									children: [/* @__PURE__ */ (0, R.jsx)("strong", {
+									children: [/* @__PURE__ */ (0, z.jsx)("strong", {
 										style: { fontSize: 13 },
 										children: "请求体（Request Body / GraphQL 负载）"
-									}), /* @__PURE__ */ (0, R.jsx)("pre", {
+									}), /* @__PURE__ */ (0, z.jsx)("pre", {
 										className: "sp-xhr-raw",
 										style: { maxHeight: 420 },
-										children: L || "(无请求体 — GET 请求或空 Body)"
+										children: R || "(无请求体 — GET 请求或空 Body)"
 									})]
 								})]
 							}),
-							x === "headers" && /* @__PURE__ */ (0, R.jsxs)("div", {
+							x === "headers" && /* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-action-box",
 								style: { gap: 6 },
 								children: [
-									/* @__PURE__ */ (0, R.jsx)("strong", {
+									/* @__PURE__ */ (0, z.jsx)("strong", {
 										style: { fontSize: 13 },
 										children: "常规信息"
 									}),
-									/* @__PURE__ */ (0, R.jsxs)("div", {
+									/* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "xp-kv",
-										children: [/* @__PURE__ */ (0, R.jsx)("span", { children: "请求 URL" }), /* @__PURE__ */ (0, R.jsx)("code", { children: N.url })]
+										children: [/* @__PURE__ */ (0, z.jsx)("span", { children: "请求 URL" }), /* @__PURE__ */ (0, z.jsx)("code", { children: P.url })]
 									}),
-									/* @__PURE__ */ (0, R.jsxs)("div", {
+									/* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "xp-kv",
-										children: [/* @__PURE__ */ (0, R.jsx)("span", { children: "请求方法" }), /* @__PURE__ */ (0, R.jsx)("code", { children: N.method })]
+										children: [/* @__PURE__ */ (0, z.jsx)("span", { children: "请求方法" }), /* @__PURE__ */ (0, z.jsx)("code", { children: P.method })]
 									}),
-									/* @__PURE__ */ (0, R.jsxs)("div", {
+									/* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "xp-kv",
-										children: [/* @__PURE__ */ (0, R.jsx)("span", { children: "状态代码" }), /* @__PURE__ */ (0, R.jsx)("code", { children: N.status })]
+										children: [/* @__PURE__ */ (0, z.jsx)("span", { children: "状态代码" }), /* @__PURE__ */ (0, z.jsx)("code", { children: P.status })]
 									}),
-									/* @__PURE__ */ (0, R.jsxs)("div", {
+									/* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "xp-kv",
-										children: [/* @__PURE__ */ (0, R.jsx)("span", { children: "智能匹配规则" }), /* @__PURE__ */ (0, R.jsx)("code", { children: zt(N.url) })]
+										children: [/* @__PURE__ */ (0, z.jsx)("span", { children: "智能匹配规则" }), /* @__PURE__ */ (0, z.jsx)("code", { children: Xt(P.url) })]
 									}),
-									/* @__PURE__ */ (0, R.jsx)("div", { className: "sp-divider" }),
-									/* @__PURE__ */ (0, R.jsx)("strong", {
+									/* @__PURE__ */ (0, z.jsx)("div", { className: "sp-divider" }),
+									/* @__PURE__ */ (0, z.jsx)("strong", {
 										style: { fontSize: 13 },
 										children: "已录制的请求头（回放时自动携带）"
 									}),
-									Object.entries(N.requestHeaders || {}).length === 0 ? /* @__PURE__ */ (0, R.jsx)("span", {
+									Object.entries(P.requestHeaders || {}).length === 0 ? /* @__PURE__ */ (0, z.jsx)("span", {
 										className: "sp-muted",
 										children: "（使用浏览器默认 Cookie 与 Origin）"
-									}) : Object.entries(N.requestHeaders || {}).map(([e, t]) => /* @__PURE__ */ (0, R.jsxs)("div", {
+									}) : Object.entries(P.requestHeaders || {}).map(([e, t]) => /* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "xp-kv",
-										children: [/* @__PURE__ */ (0, R.jsx)("span", { children: e }), /* @__PURE__ */ (0, R.jsx)("code", { children: t })]
+										children: [/* @__PURE__ */ (0, z.jsx)("span", { children: e }), /* @__PURE__ */ (0, z.jsx)("code", { children: t })]
 									}, e))
 								]
 							}),
-							x === "raw" && /* @__PURE__ */ (0, R.jsx)("pre", {
+							x === "raw" && /* @__PURE__ */ (0, z.jsx)("pre", {
 								className: "sp-xhr-raw",
 								style: {
 									maxHeight: "none",
 									flex: 1
 								},
-								children: xe || "(空响应)"
+								children: be || "(空响应)"
 							})
 						]
-					})] }) : /* @__PURE__ */ (0, R.jsxs)("div", {
+					})] }) : /* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "xp-empty",
-						children: [/* @__PURE__ */ (0, R.jsx)("p", {
+						children: [/* @__PURE__ */ (0, z.jsx)("p", {
 							style: {
 								margin: "0 0 6px",
 								fontWeight: 600
 							},
 							children: "请在左侧点击任意一条接口"
-						}), /* @__PURE__ */ (0, R.jsx)("p", {
+						}), /* @__PURE__ */ (0, z.jsx)("p", {
 							className: "sp-muted",
 							children: "右侧将像 Chrome 控制台一样展开完整 JSON 预览树，直接点选数组与字段自动回填。"
 						})]
 					})
 				})]
 			}),
-			/* @__PURE__ */ (0, R.jsxs)("footer", {
+			/* @__PURE__ */ (0, z.jsxs)("footer", {
 				className: "xp-footer",
-				children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+				children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 					className: "xp-footer-summary",
 					children: [
-						/* @__PURE__ */ (0, R.jsxs)("div", {
+						/* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "xp-footer-field",
-							children: [/* @__PURE__ */ (0, R.jsx)("span", {
+							children: [/* @__PURE__ */ (0, z.jsx)("span", {
 								className: "sp-muted",
 								children: "JSON 路径"
-							}), /* @__PURE__ */ (0, R.jsx)("input", {
+							}), /* @__PURE__ */ (0, z.jsx)("input", {
 								className: "sp-input xp-path-input",
-								value: D,
-								onChange: (e) => O(e.target.value),
+								value: O,
+								onChange: (e) => k(e.target.value),
 								placeholder: "点击上方 JSON 树节点自动填入"
 							})]
 						}),
-						E === "array" && /* @__PURE__ */ (0, R.jsx)("div", {
+						D === "array" && /* @__PURE__ */ (0, z.jsx)("div", {
 							className: "xp-chip-row",
-							children: k.map((e) => /* @__PURE__ */ (0, R.jsxs)("span", {
+							children: A.map((e) => /* @__PURE__ */ (0, z.jsxs)("span", {
 								className: "sp-pill green",
-								children: [/* @__PURE__ */ (0, R.jsx)("span", { children: e }), /* @__PURE__ */ (0, R.jsx)("button", {
+								children: [/* @__PURE__ */ (0, z.jsx)("span", { children: e }), /* @__PURE__ */ (0, z.jsx)("button", {
 									type: "button",
 									className: "xp-chip-x",
 									"aria-label": `移除字段 ${e}`,
-									onClick: () => oe((t) => t.filter((t) => t !== e)),
+									onClick: () => j((t) => t.filter((t) => t !== e)),
 									children: "×"
 								})]
 							}, e))
 						}),
-						I && /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [/* @__PURE__ */ (0, R.jsx)("span", { className: "sp-vsep" }), /* @__PURE__ */ (0, R.jsxs)("div", {
+						L && /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [/* @__PURE__ */ (0, z.jsx)("span", { className: "sp-vsep" }), /* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "xp-live-preview",
-							title: I,
-							children: [/* @__PURE__ */ (0, R.jsx)("span", { children: "首条预览:" }), /* @__PURE__ */ (0, R.jsx)("strong", { children: I })]
+							title: L,
+							children: [/* @__PURE__ */ (0, z.jsx)("span", { children: "首条预览:" }), /* @__PURE__ */ (0, z.jsx)("strong", { children: L })]
 						})] })
 					]
-				}), /* @__PURE__ */ (0, R.jsxs)("div", {
+				}), /* @__PURE__ */ (0, z.jsxs)("div", {
 					className: "sp-row",
 					style: { flexShrink: 0 },
-					children: [/* @__PURE__ */ (0, R.jsx)("button", {
+					children: [/* @__PURE__ */ (0, z.jsx)("button", {
 						type: "button",
 						className: "sp-btn",
 						onClick: () => window.close(),
 						children: "取消"
-					}), /* @__PURE__ */ (0, R.jsxs)("button", {
+					}), /* @__PURE__ */ (0, z.jsxs)("button", {
 						type: "button",
 						className: "sp-btn accent",
-						disabled: !N,
-						onClick: () => void be(),
-						children: [/* @__PURE__ */ (0, R.jsx)(qe, { size: 12 }), " 确认并回填到监控规则"]
+						disabled: !P,
+						onClick: () => void ye(),
+						children: [/* @__PURE__ */ (0, z.jsx)(tt, { size: 12 }), " 确认并回填到监控规则"]
 					})]
 				})]
 			})
@@ -13461,8 +14098,8 @@ function Yt() {
 	});
 }
 // extensions/web-sentinel/src/sidepanel/RuleEditor.tsx
-function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r, onClearPicked: i, onStartPicker: a, onSave: o, onCancel: s }) {
-	let [c, u] = (0, l.useState)(e), [d, f] = (0, l.useState)((e.redactPatterns || []).join("\n")), [p, m] = (0, l.useState)(!1), [h, g] = (0, l.useState)(null), [_, v] = (0, l.useState)(!1), [y, b] = (0, l.useState)(null), [x, S] = (0, l.useState)(null), [ee, te] = (0, l.useState)(null), C = (0, l.useRef)(null), ne = (0, l.useRef)(null), w = (0, l.useRef)(null), re = (0, l.useRef)(0), ie = (0, l.useRef)(!1), T = (0, l.useRef)(0), E = (0, l.useRef)(null), ae = (0, l.useRef)(null), D = async () => {
+function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r, onClearPicked: i, onStartPicker: a, onSave: o, onCancel: s }) {
+	let [c, u] = (0, l.useState)(e), [d, f] = (0, l.useState)((e.redactPatterns || []).join("\n")), [p, m] = (0, l.useState)(!1), [h, g] = (0, l.useState)(null), [_, v] = (0, l.useState)(!1), [y, b] = (0, l.useState)(null), [x, S] = (0, l.useState)(null), [ee, te] = (0, l.useState)(null), C = (0, l.useRef)(null), w = (0, l.useRef)(null), T = (0, l.useRef)(null), ne = (0, l.useRef)(0), re = (0, l.useRef)(!1), E = (0, l.useRef)(0), D = (0, l.useRef)(null), ie = (0, l.useRef)(null), O = async () => {
 		let e = (await chrome.tabs.query({
 			active: !0,
 			currentWindow: !0
@@ -13471,8 +14108,8 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 			lastFocusedWindow: !0
 		}))[0];
 		return !e?.id || !e.url || !/^https?:\/\//i.test(e.url) ? null : e;
-	}, O = async (e, t = "focus") => {
-		let n = ++T.current, r = await D();
+	}, k = async (e, t = "focus") => {
+		let n = ++E.current, r = await O();
 		if (e.clear) {
 			b(null), r?.id && chrome.tabs.sendMessage(r.id, {
 				type: "SENTINEL_INSPECT_SELECTOR",
@@ -13480,8 +14117,8 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 			}).catch(() => {});
 			return;
 		}
-		if (t === "hover" ? ae.current = e.key : E.current = e, !r?.id) {
-			n === T.current && b({
+		if (t === "hover" ? ie.current = e.key : D.current = e, !r?.id) {
+			n === E.current && b({
 				key: e.key,
 				ok: !1,
 				text: "请先切到左侧普通网页（http/https）"
@@ -13522,7 +14159,7 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 					allFrames: !0
 				},
 				files: ["content/content.js"]
-			}), await i()), n !== T.current) return;
+			}), await i()), n !== E.current) return;
 			if (!t) {
 				b({
 					key: e.key,
@@ -13550,25 +14187,25 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 				});
 			}
 		} catch {
-			n === T.current && b({
+			n === E.current && b({
 				key: e.key,
 				ok: !1,
 				text: "无法高亮当前页（请刷新左侧网页后重试）"
 			});
 		}
-	}, k = (e) => {
-		ae.current === e && (ae.current = null), E.current ? O(E.current, "focus") : O({
+	}, A = (e) => {
+		ie.current === e && (ie.current = null), D.current ? k(D.current, "focus") : k({
 			key: e,
 			clear: !0
 		});
-	}, oe = (e) => {
-		E.current?.key === e && (E.current = null), ae.current || O({
+	}, j = (e) => {
+		D.current?.key === e && (D.current = null), ie.current || k({
 			key: e,
 			clear: !0
 		});
 	};
 	(0, l.useEffect)(() => () => {
-		O({
+		k({
 			key: "",
 			clear: !0
 		});
@@ -13580,12 +14217,12 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 			C.current = null;
 			let n = "";
 			u((i) => {
-				let a = i.drilldownProfiles && i.drilldownProfiles.length > 0 ? [...i.drilldownProfiles] : [wt({ name: "默认详情分型" })], o = t?.profileId ? a.findIndex((e) => e.id === t.profileId) : 0;
+				let a = i.drilldownProfiles && i.drilldownProfiles.length > 0 ? [...i.drilldownProfiles] : [Ft({ name: "默认详情分型" })], o = t?.profileId ? a.findIndex((e) => e.id === t.profileId) : 0;
 				o < 0 && (o = 0);
 				let s = { ...a[o] };
 				if (e === "watch_detail_field") {
 					let e = s.fields.length + 1, t = (r.suggestedName || "").trim() || `详情字段${e}`, i = s.fields.some((e) => e.name === t) ? `${t}${e}` : t;
-					s.fields = [...s.fields, xt({
+					s.fields = [...s.fields, Nt({
 						name: i,
 						selector: r.selector,
 						extractType: r.suggestedExtractType || "text"
@@ -13603,7 +14240,7 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 						} : t), n = `已更新列表字段「${t.name || `字段${i + 1}`}」的行容器（命中 ${r.matchedCount} 行），请继续点选行内子项`;
 					} else {
 						let t = `列表组合${s.fields.length + 1}`;
-						s.fields = [...s.fields, xt({
+						s.fields = [...s.fields, Nt({
 							name: t,
 							selector: e,
 							extractType: "list",
@@ -13618,7 +14255,7 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 						let t = s.fields[e], i = t.subFields || [], a = i.length + 1, o = (r.suggestedName || "").trim() || `子项${a}`, c = i.some((e) => e.name === o) ? `${o}${a}` : o, l = (r.relativeSelector || r.selector || "").trim(), u = r.suggestedExtractType === "href" ? "href" : "text";
 						s.fields = s.fields.map((t, n) => n === e ? {
 							...t,
-							subFields: [...i, bt({
+							subFields: [...i, Mt({
 								name: c,
 								selector: l,
 								extractType: u
@@ -13632,7 +14269,7 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 						o >= 0 ? a[o] = {
 							...a[o],
 							selector: r.selector
-						} : a.push(St({
+						} : a.push(V({
 							type: "click",
 							selector: r.selector,
 							optional: !1
@@ -13642,11 +14279,11 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 							steps: a
 						} : t), n = `已更新动作「${t.label || e}」的主操作按钮选择器`;
 					} else {
-						let t = /驳回|拒绝|退回|删除|撤回|作废/.test(e), i = /驳回|拒绝|删除|打款|付款|转账|作废/.test(e), a = Ct({
+						let t = /驳回|拒绝|退回|删除|撤回|作废/.test(e), i = /驳回|拒绝|删除|打款|付款|转账|作废/.test(e), a = Pt({
 							label: e,
 							style: t ? "danger" : "primary",
 							high_risk: i,
-							steps: [St({
+							steps: [V({
 								type: "click",
 								selector: r.selector,
 								optional: !1
@@ -13656,13 +14293,13 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 					}
 				} else if (e === "watch_action_input") {
 					let e = [...s.actions], i = t?.actionId ? e.findIndex((e) => e.id === t.actionId) : e.length - 1;
-					i < 0 && (e.push(Ct({ label: "快捷操作" })), i = e.length - 1);
+					i < 0 && (e.push(Pt({ label: "快捷操作" })), i = e.length - 1);
 					let a = e[i], o = [...a.steps], c = o.findIndex((e) => e.type === "fill");
 					c >= 0 ? o[c] = {
 						...o[c],
 						selector: r.selector,
 						value_from: "user_input"
-					} : o.unshift(St({
+					} : o.unshift(V({
 						type: "fill",
 						selector: r.selector,
 						value_from: "user_input",
@@ -13676,14 +14313,14 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 					}, s.actions = e, n = r.isInputElement ? `已绑定输入框选择器到动作「${a.label || "操作"}」（已识别原生输入控件）` : `已填入选择器到动作「${a.label || "操作"}」（提示：所选节点非原生 input/textarea，请核对）`;
 				} else if (e === "watch_action_confirm") {
 					let e = [...s.actions], i = t?.actionId ? e.findIndex((e) => e.id === t.actionId) : e.length - 1;
-					i < 0 && (e.push(Ct({ label: "确认操作" })), i = e.length - 1);
+					i < 0 && (e.push(Pt({ label: "确认操作" })), i = e.length - 1);
 					let a = e[i], o = [...a.steps];
-					o.length > 0 && o[o.length - 1].type !== "wait" && o.push(St({
+					o.length > 0 && o[o.length - 1].type !== "wait" && o.push(V({
 						type: "wait",
 						ms: 400,
 						selector: void 0,
 						optional: !1
-					})), o.push(St({
+					})), o.push(V({
 						type: "click",
 						selector: r.selector,
 						optional: !0
@@ -13716,10 +14353,10 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 		let t = r.isLikelyNumericCounter ? `识别为数字角标「${r.sampleText}」，已自动切换为「数字增大」条件` : r.isListMode ? `识别为列表（${r.matchedCount} 条）：${r.sampleItems.slice(0, 2).join(" / ")}` : `单元素预览：「${r.sampleText.slice(0, 80)}」`;
 		g(t), i();
 	}, [r, i]);
-	let se = async () => {
+	let ae = async () => {
 		v(!0);
 		try {
-			let e = await D();
+			let e = await O();
 			if (!e?.id) {
 				g("未找到当前活动网页标签");
 				return;
@@ -13739,31 +14376,31 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 		} finally {
 			v(!1);
 		}
-	}, A = (e, t) => {
+	}, M = (e, t) => {
 		u((n) => ({
 			...n,
 			[e]: t
 		}));
-	}, j = (e) => {
+	}, N = (e) => {
 		u((t) => ({
 			...t,
 			actions: e(t.actions)
 		}));
-	}, ce = () => {
-		A("fields", [...c.fields, {
+	}, oe = () => {
+		M("fields", [...c.fields, {
 			name: "",
 			selector: "",
 			attr: ""
 		}]);
-	}, le = (e, t) => {
+	}, se = (e, t) => {
 		let n = c.fields.map((n, r) => r === e ? {
 			...n,
 			...t
 		} : n);
-		A("fields", n);
-	}, ue = (e) => {
-		A("fields", c.fields.filter((t, n) => n !== e));
-	}, de = async (e) => {
+		M("fields", n);
+	}, ce = (e) => {
+		M("fields", c.fields.filter((t, n) => n !== e));
+	}, le = async (e) => {
 		e.preventDefault(), m(!0);
 		try {
 			let e = d.split("\n").map((e) => e.trim()).filter(Boolean), t = c.fields.filter((e) => e.name.trim()), n = (c.drilldownProfiles || []).map((e) => ({
@@ -13779,16 +14416,16 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 				fields: t,
 				drilldownProfiles: n
 			};
-			await o(r), ne.current && await chrome.runtime.sendMessage({
+			await o(r), w.current && await chrome.runtime.sendMessage({
 				type: "SENTINEL_SEED_RULE_XHR",
 				ruleId: r.id,
-				request: ne.current
+				request: w.current
 			}).catch(() => {});
 		} finally {
 			m(!1);
 		}
-	}, M = (0, l.useCallback)((e) => {
-		!e || !e.pickedAt || e.pickedAt <= re.current || e.ruleId && e.ruleId !== c.id || (re.current = e.pickedAt, u((t) => {
+	}, ue = (0, l.useCallback)((e) => {
+		!e || !e.pickedAt || e.pickedAt <= ne.current || e.ruleId && e.ruleId !== c.id || (ne.current = e.pickedAt, u((t) => {
 			let n = t.conditionType;
 			return e.pathKind === "array" ? (t.conditionType === "any_change" || t.conditionType === "number_increased") && (n = "list_added") : e.pathKind === "scalar" && e.isNumericScalar && (t.conditionType === "any_change" || t.conditionType === "list_added") && (n = "number_increased"), {
 				...t,
@@ -13801,25 +14438,25 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 				xhrItemField: e.itemField,
 				conditionType: n
 			};
-		}), e.request?.url && (ne.current = e.request), te(`已回填 ${e.method} ${e.urlPattern.slice(0, 44)}${e.itemField ? ` · 字段：${e.itemField}` : ""}（已录制真实请求参数）`), chrome.storage.local.remove(Bt).catch(() => {}));
+		}), e.request?.url && (w.current = e.request), te(`已回填 ${e.method} ${e.urlPattern.slice(0, 44)}${e.itemField ? ` · 字段：${e.itemField}` : ""}（已录制真实请求参数）`), chrome.storage.local.remove(Zt).catch(() => {}));
 	}, [c.id]);
 	(0, l.useEffect)(() => {
 		let e = (e) => {
-			e && typeof e == "object" && e.type === "SENTINEL_XHR_PICKED" && e.selection && M(e.selection);
+			e && typeof e == "object" && e.type === "SENTINEL_XHR_PICKED" && e.selection && ue(e.selection);
 		}, t = (e, t) => {
-			t === "local" && e.ws_picked_xhr_v1?.newValue && M(e[Bt].newValue);
+			t === "local" && e.ws_picked_xhr_v1?.newValue && ue(e[Zt].newValue);
 		};
 		return chrome.runtime.onMessage.addListener(e), chrome.storage.onChanged.addListener(t), () => {
 			chrome.runtime.onMessage.removeListener(e), chrome.storage.onChanged.removeListener(t);
 		};
-	}, [M]);
-	let fe = (0, l.useCallback)(async () => {
-		let e = (await D())?.id || 0, t = chrome.runtime.getURL(`sidepanel/index.html?mode=xhr-picker&tabId=${encodeURIComponent(String(e))}&ruleId=${encodeURIComponent(c.id)}`);
-		if (w.current !== null) try {
-			await chrome.windows.update(w.current, { focused: !0 });
+	}, [ue]);
+	let de = (0, l.useCallback)(async () => {
+		let e = (await O())?.id || 0, t = chrome.runtime.getURL(`sidepanel/index.html?mode=xhr-picker&tabId=${encodeURIComponent(String(e))}&ruleId=${encodeURIComponent(c.id)}`);
+		if (T.current !== null) try {
+			await chrome.windows.update(T.current, { focused: !0 });
 			return;
 		} catch {
-			w.current = null;
+			T.current = null;
 		}
 		let n = await chrome.windows.create({
 			url: t,
@@ -13828,42 +14465,42 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 			height: 740,
 			focused: !0
 		});
-		w.current = n?.id ?? null;
+		T.current = n?.id ?? null;
 	}, [c.id]);
 	return (0, l.useEffect)(() => {
-		t && !ie.current && (ie.current = !0, fe());
-	}, [t, fe]), /* @__PURE__ */ (0, R.jsxs)("form", {
+		t && !re.current && (re.current = !0, de());
+	}, [t, de]), /* @__PURE__ */ (0, z.jsxs)("form", {
 		style: {
 			display: "flex",
 			flexDirection: "column",
 			gap: 10
 		},
-		onSubmit: (e) => void de(e),
+		onSubmit: (e) => void le(e),
 		children: [
-			/* @__PURE__ */ (0, R.jsxs)("div", {
+			/* @__PURE__ */ (0, z.jsxs)("div", {
 				className: "sp-card",
 				children: [
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-row-between",
-						children: [/* @__PURE__ */ (0, R.jsx)("h2", {
+						children: [/* @__PURE__ */ (0, z.jsx)("h2", {
 							className: "sp-section-title",
 							children: e.name ? "编辑规则" : "新建监控规则"
-						}), /* @__PURE__ */ (0, R.jsxs)("button", {
+						}), /* @__PURE__ */ (0, z.jsxs)("button", {
 							type: "button",
 							className: "sp-btn ghost sm",
 							onClick: s,
-							children: [/* @__PURE__ */ (0, R.jsx)(tt, { size: 12 }), " 返回列表"]
+							children: [/* @__PURE__ */ (0, z.jsx)(lt, { size: 12 }), " 返回列表"]
 						})]
 					}),
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-action-box",
 						children: [
-							/* @__PURE__ */ (0, R.jsxs)("div", {
+							/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-row-between",
-								children: [/* @__PURE__ */ (0, R.jsx)("strong", {
+								children: [/* @__PURE__ */ (0, z.jsx)("strong", {
 									style: { fontSize: 13 },
 									children: "可视化圈选 / 接口抓包选取"
-								}), /* @__PURE__ */ (0, R.jsx)("span", {
+								}), /* @__PURE__ */ (0, z.jsx)("span", {
 									className: "sp-mono",
 									style: {
 										fontSize: 11.5,
@@ -13872,120 +14509,120 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 									children: "DOM · LIST · XHR"
 								})]
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("div", {
+							/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-row",
-								children: [/* @__PURE__ */ (0, R.jsxs)("button", {
+								children: [/* @__PURE__ */ (0, z.jsxs)("button", {
 									type: "button",
 									className: "sp-btn accent sm",
 									style: { flex: 1 },
 									onClick: () => a(!1),
-									children: [/* @__PURE__ */ (0, R.jsx)(z, { size: 12 }), " 圈选单元素"]
-								}), /* @__PURE__ */ (0, R.jsxs)("button", {
+									children: [/* @__PURE__ */ (0, z.jsx)(qe, { size: 12 }), " 圈选单元素"]
+								}), /* @__PURE__ */ (0, z.jsxs)("button", {
 									type: "button",
 									className: "sp-btn sm",
 									style: { flex: 1 },
 									onClick: () => a(!0),
-									children: [/* @__PURE__ */ (0, R.jsx)(Xe, { size: 12 }), " 圈选条目列表"]
+									children: [/* @__PURE__ */ (0, z.jsx)(it, { size: 12 }), " 圈选条目列表"]
 								})]
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("button", {
+							/* @__PURE__ */ (0, z.jsxs)("button", {
 								type: "button",
 								className: "sp-btn orange-soft sm full",
-								onClick: () => void fe(),
-								children: [/* @__PURE__ */ (0, R.jsx)(Be, { size: 12 }), " 弹出宽屏接口抓包器（查看 JSON 树并点选字段）"]
+								onClick: () => void de(),
+								children: [/* @__PURE__ */ (0, z.jsx)(Je, { size: 12 }), " 弹出宽屏接口抓包器（查看 JSON 树并点选字段）"]
 							})
 						]
 					}),
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-field",
-						children: [/* @__PURE__ */ (0, R.jsx)("label", {
+						children: [/* @__PURE__ */ (0, z.jsx)("label", {
 							className: "sp-label",
 							children: "规则名称"
-						}), /* @__PURE__ */ (0, R.jsx)("input", {
+						}), /* @__PURE__ */ (0, z.jsx)("input", {
 							className: "sp-input",
 							value: c.name,
-							onChange: (e) => A("name", e.target.value),
+							onChange: (e) => M("name", e.target.value),
 							placeholder: "例如：目标站点列表新增监控",
 							required: !0
 						})]
 					}),
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-field",
-						children: [/* @__PURE__ */ (0, R.jsx)("label", {
+						children: [/* @__PURE__ */ (0, z.jsx)("label", {
 							className: "sp-label",
 							children: "生效页面 URL 匹配（支持 * 通配符、子串或 /正则/）"
-						}), /* @__PURE__ */ (0, R.jsx)("input", {
+						}), /* @__PURE__ */ (0, z.jsx)("input", {
 							className: "sp-input sp-mono",
 							value: c.urlPattern,
-							onChange: (e) => A("urlPattern", e.target.value),
+							onChange: (e) => M("urlPattern", e.target.value),
 							placeholder: "例如：https://app.example.com/list*"
 						})]
 					}),
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-field-grid",
-						children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+						children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "sp-field",
-							children: [/* @__PURE__ */ (0, R.jsx)("label", {
+							children: [/* @__PURE__ */ (0, z.jsx)("label", {
 								className: "sp-label",
 								children: "捕获模式"
-							}), /* @__PURE__ */ (0, R.jsxs)("select", {
+							}), /* @__PURE__ */ (0, z.jsxs)("select", {
 								className: "sp-select",
 								value: c.captureMode,
-								onChange: (e) => A("captureMode", e.target.value),
+								onChange: (e) => M("captureMode", e.target.value),
 								children: [
-									/* @__PURE__ */ (0, R.jsx)("option", {
+									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "dom",
 										children: "DOM 单元素监控"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("option", {
+									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "list",
 										children: "结构化列表（多行 Diff）"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("option", {
+									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "xhr",
 										children: "XHR / Fetch 接口 JSON"
 									})
 								]
 							})]
-						}), /* @__PURE__ */ (0, R.jsxs)("div", {
+						}), /* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "sp-field",
-							children: [/* @__PURE__ */ (0, R.jsx)("label", {
+							children: [/* @__PURE__ */ (0, z.jsx)("label", {
 								className: "sp-label",
 								children: "触发条件"
-							}), /* @__PURE__ */ (0, R.jsxs)("select", {
+							}), /* @__PURE__ */ (0, z.jsxs)("select", {
 								className: "sp-select",
 								value: c.conditionType,
-								onChange: (e) => A("conditionType", e.target.value),
+								onChange: (e) => M("conditionType", e.target.value),
 								children: [
-									/* @__PURE__ */ (0, R.jsx)("option", {
+									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "list_added",
 										children: "列表新增条目（列表监控推荐）"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("option", {
+									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "number_increased",
 										children: "数字增大（红点角标推荐）"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("option", {
+									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "any_change",
 										children: "任意内容变更"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("option", {
+									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "number_gt",
 										children: "数值大于阈值"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("option", {
+									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "number_lt",
 										children: "数值小于阈值"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("option", {
+									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "contains",
 										children: "包含关键词"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("option", {
+									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "not_contains",
 										children: "不包含关键词"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("option", {
+									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "regex",
 										children: "命中正则表达式"
 									})
@@ -13999,79 +14636,79 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 						"contains",
 						"not_contains",
 						"regex"
-					].includes(c.conditionType) && /* @__PURE__ */ (0, R.jsxs)("div", {
+					].includes(c.conditionType) && /* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-field",
-						children: [/* @__PURE__ */ (0, R.jsx)("label", {
+						children: [/* @__PURE__ */ (0, z.jsx)("label", {
 							className: "sp-label",
 							children: "条件阈值 / 关键词 / 正则"
-						}), /* @__PURE__ */ (0, R.jsx)("input", {
+						}), /* @__PURE__ */ (0, z.jsx)("input", {
 							className: "sp-input",
 							value: c.conditionValue,
-							onChange: (e) => A("conditionValue", e.target.value),
+							onChange: (e) => M("conditionValue", e.target.value),
 							placeholder: "例如：0 或 紧急|异常|提醒"
 						})]
 					}),
-					c.captureMode === "xhr" ? /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [
-						/* @__PURE__ */ (0, R.jsxs)("div", {
+					c.captureMode === "xhr" ? /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [
+						/* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "sp-action-box",
 							style: { gap: 6 },
-							children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+							children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-row-between",
-								children: [/* @__PURE__ */ (0, R.jsxs)("strong", {
+								children: [/* @__PURE__ */ (0, z.jsxs)("strong", {
 									style: {
 										fontSize: 13,
 										display: "inline-flex",
 										alignItems: "center",
 										gap: 5
 									},
-									children: [/* @__PURE__ */ (0, R.jsx)(Be, { size: 12 }), " 可视化接口与字段选择器"]
-								}), /* @__PURE__ */ (0, R.jsx)("button", {
+									children: [/* @__PURE__ */ (0, z.jsx)(Je, { size: 12 }), " 可视化接口与字段选择器"]
+								}), /* @__PURE__ */ (0, z.jsx)("button", {
 									type: "button",
 									className: "sp-btn accent sm",
-									onClick: () => void fe(),
+									onClick: () => void de(),
 									children: "打开宽屏抓包窗口"
 								})]
-							}), ee ? /* @__PURE__ */ (0, R.jsx)("div", {
+							}), ee ? /* @__PURE__ */ (0, z.jsx)("div", {
 								className: "sp-inspect-hint is-ok",
 								style: { marginTop: 0 },
 								children: ee
-							}) : /* @__PURE__ */ (0, R.jsx)("span", {
+							}) : /* @__PURE__ */ (0, z.jsx)("span", {
 								className: "sp-muted",
 								children: "点击右侧弹出独立宽屏窗口：左侧为接口流，右侧像 Chrome 控制台一样展开完整 JSON 预览树、负载和标头，直接点选数组与字段自动回填。"
 							})]
 						}),
-						/* @__PURE__ */ (0, R.jsxs)("div", {
+						/* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "sp-field-grid",
-							children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+							children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-field",
-								children: [/* @__PURE__ */ (0, R.jsx)("label", {
+								children: [/* @__PURE__ */ (0, z.jsx)("label", {
 									className: "sp-label",
 									children: "接口 URL 匹配"
-								}), /* @__PURE__ */ (0, R.jsx)("input", {
+								}), /* @__PURE__ */ (0, z.jsx)("input", {
 									className: "sp-input sp-mono",
 									value: c.xhrUrlPattern,
-									onChange: (e) => A("xhrUrlPattern", e.target.value),
+									onChange: (e) => M("xhrUrlPattern", e.target.value),
 									placeholder: "/api/workflow/todo*"
 								})]
-							}), /* @__PURE__ */ (0, R.jsxs)("div", {
+							}), /* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-field",
-								children: [/* @__PURE__ */ (0, R.jsx)("label", {
+								children: [/* @__PURE__ */ (0, z.jsx)("label", {
 									className: "sp-label",
 									children: "请求方法"
-								}), /* @__PURE__ */ (0, R.jsxs)("select", {
+								}), /* @__PURE__ */ (0, z.jsxs)("select", {
 									className: "sp-select",
 									value: c.xhrMethod,
-									onChange: (e) => A("xhrMethod", e.target.value),
+									onChange: (e) => M("xhrMethod", e.target.value),
 									children: [
-										/* @__PURE__ */ (0, R.jsx)("option", {
+										/* @__PURE__ */ (0, z.jsx)("option", {
 											value: "ANY",
 											children: "任意 (GET/POST)"
 										}),
-										/* @__PURE__ */ (0, R.jsx)("option", {
+										/* @__PURE__ */ (0, z.jsx)("option", {
 											value: "GET",
 											children: "GET"
 										}),
-										/* @__PURE__ */ (0, R.jsx)("option", {
+										/* @__PURE__ */ (0, z.jsx)("option", {
 											value: "POST",
 											children: "POST"
 										})
@@ -14079,78 +14716,78 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 								})]
 							})]
 						}),
-						/* @__PURE__ */ (0, R.jsxs)("div", {
+						/* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "sp-field-grid",
-							children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+							children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-field",
-								children: [/* @__PURE__ */ (0, R.jsx)("label", {
+								children: [/* @__PURE__ */ (0, z.jsx)("label", {
 									className: "sp-label",
 									children: "JSON 提取路径"
-								}), /* @__PURE__ */ (0, R.jsx)("input", {
+								}), /* @__PURE__ */ (0, z.jsx)("input", {
 									className: "sp-input sp-mono",
 									value: c.xhrJsonPath,
-									onChange: (e) => A("xhrJsonPath", e.target.value),
+									onChange: (e) => M("xhrJsonPath", e.target.value),
 									placeholder: "例如：data.list 或 data.total"
 								})]
-							}), /* @__PURE__ */ (0, R.jsxs)("div", {
+							}), /* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-field",
-								children: [/* @__PURE__ */ (0, R.jsx)("label", {
+								children: [/* @__PURE__ */ (0, z.jsx)("label", {
 									className: "sp-label",
 									children: "数组条目摘要字段（逗号分隔）"
-								}), /* @__PURE__ */ (0, R.jsx)("input", {
+								}), /* @__PURE__ */ (0, z.jsx)("input", {
 									className: "sp-input sp-mono",
 									value: c.xhrItemField,
-									onChange: (e) => A("xhrItemField", e.target.value),
+									onChange: (e) => M("xhrItemField", e.target.value),
 									placeholder: "例如：title,applicant,amount"
 								})]
 							})]
 						}),
-						/* @__PURE__ */ (0, R.jsx)("p", {
+						/* @__PURE__ */ (0, z.jsx)("p", {
 							className: "sp-muted",
 							style: { marginTop: 2 },
 							children: "自动录制该接口真实请求头与 POST/GET 请求体；立即检测与后台巡检会直接回放真实接口，无需修改目标页 URL。"
 						})
-					] }) : /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [
-						/* @__PURE__ */ (0, R.jsxs)("div", {
+					] }) : /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [
+						/* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "sp-field",
 							children: [
-								/* @__PURE__ */ (0, R.jsxs)("div", {
+								/* @__PURE__ */ (0, z.jsxs)("div", {
 									className: "sp-row-between",
-									children: [/* @__PURE__ */ (0, R.jsx)("label", {
+									children: [/* @__PURE__ */ (0, z.jsx)("label", {
 										className: "sp-label",
 										children: c.captureMode === "list" ? "列表行 CSS 选择器" : "目标元素 CSS 选择器"
-									}), /* @__PURE__ */ (0, R.jsxs)("button", {
+									}), /* @__PURE__ */ (0, z.jsxs)("button", {
 										type: "button",
 										className: "sp-flat-act is-primary",
 										disabled: _,
-										onClick: () => void se(),
+										onClick: () => void ae(),
 										children: [
-											/* @__PURE__ */ (0, R.jsx)(Ge, { size: 11 }),
+											/* @__PURE__ */ (0, z.jsx)($e, { size: 11 }),
 											" ",
 											_ ? "抓取中…" : "测试预览"
 										]
 									})]
 								}),
-								/* @__PURE__ */ (0, R.jsx)("input", {
+								/* @__PURE__ */ (0, z.jsx)("input", {
 									className: "sp-input sp-mono",
 									value: c.captureMode === "list" ? c.itemSelector : c.selector,
 									onMouseEnter: () => {
 										let e = c.captureMode === "list" ? c.itemSelector : c.selector;
-										e.trim() && O({
+										e.trim() && k({
 											key: "main",
 											mode: c.captureMode === "list" ? "rows" : "single",
 											selector: e,
 											label: c.captureMode === "list" ? "监控列表行" : "监控元素"
 										}, "hover");
 									},
-									onMouseLeave: () => k("main"),
-									onFocus: () => void O({
+									onMouseLeave: () => A("main"),
+									onFocus: () => void k({
 										key: "main",
 										mode: c.captureMode === "list" ? "rows" : "single",
 										selector: c.captureMode === "list" ? c.itemSelector : c.selector,
 										label: c.captureMode === "list" ? "监控列表行" : "监控元素"
 									}, "focus"),
-									onClick: () => void O({
+									onClick: () => void k({
 										key: "main",
 										mode: c.captureMode === "list" ? "rows" : "single",
 										selector: c.captureMode === "list" ? c.itemSelector : c.selector,
@@ -14158,78 +14795,78 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 									}, "focus"),
 									onChange: (e) => {
 										let t = e.target.value;
-										c.captureMode === "list" ? A("itemSelector", t) : A("selector", t), O({
+										c.captureMode === "list" ? M("itemSelector", t) : M("selector", t), k({
 											key: "main",
 											mode: c.captureMode === "list" ? "rows" : "single",
 											selector: t,
 											label: c.captureMode === "list" ? "监控列表行" : "监控元素"
 										}, "focus");
 									},
-									onBlur: () => oe("main"),
+									onBlur: () => j("main"),
 									placeholder: "悬停或点击此框在页面实时高亮验证"
 								}),
-								y?.key === "main" && /* @__PURE__ */ (0, R.jsx)("div", {
+								y?.key === "main" && /* @__PURE__ */ (0, z.jsx)("div", {
 									className: `sp-inspect-hint ${y.ok ? "is-ok" : "is-err"}`,
 									children: y.text
 								}),
-								h && /* @__PURE__ */ (0, R.jsx)("div", {
+								h && /* @__PURE__ */ (0, z.jsx)("div", {
 									className: "sp-banner ok",
 									children: h
 								})
 							]
 						}),
-						c.iframeUrlFilter && /* @__PURE__ */ (0, R.jsxs)("div", {
+						c.iframeUrlFilter && /* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "sp-field",
-							children: [/* @__PURE__ */ (0, R.jsx)("label", {
+							children: [/* @__PURE__ */ (0, z.jsx)("label", {
 								className: "sp-label",
 								children: "iframe 子框架 URL 过滤（可选）"
-							}), /* @__PURE__ */ (0, R.jsx)("input", {
+							}), /* @__PURE__ */ (0, z.jsx)("input", {
 								className: "sp-input sp-mono",
 								value: c.iframeUrlFilter,
-								onChange: (e) => A("iframeUrlFilter", e.target.value)
+								onChange: (e) => M("iframeUrlFilter", e.target.value)
 							})]
 						}),
-						/* @__PURE__ */ (0, R.jsxs)("div", {
+						/* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "sp-field",
-							children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+							children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-row-between",
-								children: [/* @__PURE__ */ (0, R.jsxs)("label", {
+								children: [/* @__PURE__ */ (0, z.jsxs)("label", {
 									className: "sp-label",
 									children: [
 										"结构化子字段提取（可选，供 ",
 										"{{fields.xxx}}",
 										" 模板）"
 									]
-								}), /* @__PURE__ */ (0, R.jsxs)("button", {
+								}), /* @__PURE__ */ (0, z.jsxs)("button", {
 									type: "button",
 									className: "sp-flat-act is-primary",
-									onClick: ce,
-									children: [/* @__PURE__ */ (0, R.jsx)(nt, { size: 11 }), " 添加字段"]
+									onClick: oe,
+									children: [/* @__PURE__ */ (0, z.jsx)(ut, { size: 11 }), " 添加字段"]
 								})]
-							}), c.fields.map((e, t) => /* @__PURE__ */ (0, R.jsxs)("div", {
+							}), c.fields.map((e, t) => /* @__PURE__ */ (0, z.jsxs)("div", {
 								style: {
 									display: "flex",
 									flexDirection: "column",
 									gap: 3
 								},
-								children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+								children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 									className: "sp-row",
 									style: { gap: 4 },
 									children: [
-										/* @__PURE__ */ (0, R.jsx)("input", {
+										/* @__PURE__ */ (0, z.jsx)("input", {
 											className: "sp-input",
 											style: { width: "32%" },
 											placeholder: "字段名",
 											value: e.name,
-											onChange: (e) => le(t, { name: e.target.value })
+											onChange: (e) => se(t, { name: e.target.value })
 										}),
-										/* @__PURE__ */ (0, R.jsx)("input", {
+										/* @__PURE__ */ (0, z.jsx)("input", {
 											className: "sp-input sp-mono",
 											style: { flex: 1 },
 											placeholder: "子选择器",
 											value: e.selector,
 											onMouseEnter: () => {
-												e.selector.trim() && O({
+												e.selector.trim() && k({
 													key: `rf_${t}`,
 													mode: c.captureMode === "list" ? "column" : "single",
 													rowSelector: c.captureMode === "list" ? c.itemSelector : "",
@@ -14237,15 +14874,15 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 													label: e.name || `字段${t + 1}`
 												}, "hover");
 											},
-											onMouseLeave: () => k(`rf_${t}`),
-											onFocus: () => void O({
+											onMouseLeave: () => A(`rf_${t}`),
+											onFocus: () => void k({
 												key: `rf_${t}`,
 												mode: c.captureMode === "list" ? "column" : "single",
 												rowSelector: c.captureMode === "list" ? c.itemSelector : "",
 												selector: e.selector,
 												label: e.name || `字段${t + 1}`
 											}, "focus"),
-											onClick: () => void O({
+											onClick: () => void k({
 												key: `rf_${t}`,
 												mode: c.captureMode === "list" ? "column" : "single",
 												rowSelector: c.captureMode === "list" ? c.itemSelector : "",
@@ -14254,7 +14891,7 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 											}, "focus"),
 											onChange: (n) => {
 												let r = n.target.value;
-												le(t, { selector: r }), O({
+												se(t, { selector: r }), k({
 													key: `rf_${t}`,
 													mode: c.captureMode === "list" ? "column" : "single",
 													rowSelector: c.captureMode === "list" ? c.itemSelector : "",
@@ -14262,16 +14899,16 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 													label: e.name || `字段${t + 1}`
 												}, "focus");
 											},
-											onBlur: () => oe(`rf_${t}`)
+											onBlur: () => j(`rf_${t}`)
 										}),
-										/* @__PURE__ */ (0, R.jsx)("button", {
+										/* @__PURE__ */ (0, z.jsx)("button", {
 											type: "button",
 											className: "sp-btn danger sm",
-											onClick: () => ue(t),
+											onClick: () => ce(t),
 											children: "删"
 										})
 									]
-								}), y?.key === `rf_${t}` && /* @__PURE__ */ (0, R.jsx)("div", {
+								}), y?.key === `rf_${t}` && /* @__PURE__ */ (0, z.jsx)("div", {
 									className: `sp-inspect-hint ${y.ok ? "is-ok" : "is-err"}`,
 									children: y.text
 								})]
@@ -14280,66 +14917,66 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 					] })
 				]
 			}),
-			/* @__PURE__ */ (0, R.jsxs)("div", {
+			/* @__PURE__ */ (0, z.jsxs)("div", {
 				className: "sp-card",
 				children: [
-					/* @__PURE__ */ (0, R.jsx)("h3", {
+					/* @__PURE__ */ (0, z.jsx)("h3", {
 						className: "sp-section-title",
 						children: "后台巡检 · 定时刷新防假死 & 防抖"
 					}),
-					/* @__PURE__ */ (0, R.jsxs)("label", {
+					/* @__PURE__ */ (0, z.jsxs)("label", {
 						className: "sp-check",
-						children: [/* @__PURE__ */ (0, R.jsx)("input", {
+						children: [/* @__PURE__ */ (0, z.jsx)("input", {
 							type: "checkbox",
 							checked: c.scheduleEnabled,
-							onChange: (e) => A("scheduleEnabled", e.target.checked)
-						}), /* @__PURE__ */ (0, R.jsx)("span", { children: "开启后台定时巡检（关闭目标网页也能自动检查）" })]
+							onChange: (e) => M("scheduleEnabled", e.target.checked)
+						}), /* @__PURE__ */ (0, z.jsx)("span", { children: "开启后台定时巡检（关闭目标网页也能自动检查）" })]
 					}),
-					c.scheduleEnabled && /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+					c.scheduleEnabled && /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-field",
-						children: [/* @__PURE__ */ (0, R.jsx)("label", {
+						children: [/* @__PURE__ */ (0, z.jsx)("label", {
 							className: "sp-label",
 							children: "巡检完整目标 URL"
-						}), /* @__PURE__ */ (0, R.jsx)("input", {
+						}), /* @__PURE__ */ (0, z.jsx)("input", {
 							className: "sp-input sp-mono",
 							value: c.targetUrl,
-							onChange: (e) => A("targetUrl", e.target.value),
+							onChange: (e) => M("targetUrl", e.target.value),
 							placeholder: "https://app.example.com/list"
 						})]
-					}), /* @__PURE__ */ (0, R.jsxs)("div", {
+					}), /* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-field-grid",
-						children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+						children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "sp-field",
-							children: [/* @__PURE__ */ (0, R.jsx)("label", {
+							children: [/* @__PURE__ */ (0, z.jsx)("label", {
 								className: "sp-label",
 								children: "巡检间隔（分钟）"
-							}), /* @__PURE__ */ (0, R.jsx)("input", {
+							}), /* @__PURE__ */ (0, z.jsx)("input", {
 								type: "number",
 								min: 1,
 								max: 1440,
 								className: "sp-input sp-mono",
 								value: c.scheduleIntervalMin,
-								onChange: (e) => A("scheduleIntervalMin", Math.max(1, Number(e.target.value) || 5))
+								onChange: (e) => M("scheduleIntervalMin", Math.max(1, Number(e.target.value) || 5))
 							})]
-						}), /* @__PURE__ */ (0, R.jsxs)("div", {
+						}), /* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "sp-field",
-							children: [/* @__PURE__ */ (0, R.jsx)("label", {
+							children: [/* @__PURE__ */ (0, z.jsx)("label", {
 								className: "sp-label",
 								children: "后台巡检方式"
-							}), /* @__PURE__ */ (0, R.jsxs)("select", {
+							}), /* @__PURE__ */ (0, z.jsxs)("select", {
 								className: "sp-select",
 								value: c.patrolMode,
-								onChange: (e) => A("patrolMode", e.target.value),
+								onChange: (e) => M("patrolMode", e.target.value),
 								children: [
-									/* @__PURE__ */ (0, R.jsx)("option", {
+									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "auto",
 										children: "自动（录制接口/活页优先 → 后台页）"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("option", {
+									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "background_tab",
 										children: "后台静默标签页（SPA 推荐）"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("option", {
+									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "fetch",
 										children: "免标签页 Fetch（纯接口/静态页）"
 									})
@@ -14347,114 +14984,114 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 							})]
 						})]
 					})] }),
-					/* @__PURE__ */ (0, R.jsx)("div", { className: "sp-divider" }),
-					/* @__PURE__ */ (0, R.jsxs)("label", {
+					/* @__PURE__ */ (0, z.jsx)("div", { className: "sp-divider" }),
+					/* @__PURE__ */ (0, z.jsxs)("label", {
 						className: "sp-check",
-						children: [/* @__PURE__ */ (0, R.jsx)("input", {
+						children: [/* @__PURE__ */ (0, z.jsx)("input", {
 							type: "checkbox",
 							checked: !!c.autoRefreshEnabled,
-							onChange: (e) => A("autoRefreshEnabled", e.target.checked)
-						}), /* @__PURE__ */ (0, R.jsx)("span", { children: "开启定时刷新页面（防止长驻 / SPA 页面假死收不到变更）" })]
+							onChange: (e) => M("autoRefreshEnabled", e.target.checked)
+						}), /* @__PURE__ */ (0, z.jsx)("span", { children: "开启定时刷新页面（防止长驻 / SPA 页面假死收不到变更）" })]
 					}),
-					c.autoRefreshEnabled && /* @__PURE__ */ (0, R.jsxs)("div", {
+					c.autoRefreshEnabled && /* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-action-box",
 						style: { gap: 6 },
-						children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+						children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "sp-field-grid",
-							children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+							children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-field",
-								children: [/* @__PURE__ */ (0, R.jsx)("label", {
+								children: [/* @__PURE__ */ (0, z.jsx)("label", {
 									className: "sp-label",
 									children: "自动刷新间隔（分钟）"
-								}), /* @__PURE__ */ (0, R.jsx)("input", {
+								}), /* @__PURE__ */ (0, z.jsx)("input", {
 									type: "number",
 									min: 1,
 									max: 1440,
 									className: "sp-input sp-mono",
 									value: c.autoRefreshIntervalMin ?? 10,
-									onChange: (e) => A("autoRefreshIntervalMin", Math.max(1, Number(e.target.value) || 10))
+									onChange: (e) => M("autoRefreshIntervalMin", Math.max(1, Number(e.target.value) || 10))
 								})]
-							}), /* @__PURE__ */ (0, R.jsx)("div", {
+							}), /* @__PURE__ */ (0, z.jsx)("div", {
 								className: "sp-field",
 								style: { justifyContent: "flex-end" },
-								children: /* @__PURE__ */ (0, R.jsxs)("label", {
+								children: /* @__PURE__ */ (0, z.jsxs)("label", {
 									className: "sp-check",
 									style: { marginTop: 14 },
-									children: [/* @__PURE__ */ (0, R.jsx)("input", {
+									children: [/* @__PURE__ */ (0, z.jsx)("input", {
 										type: "checkbox",
 										checked: !!c.autoRefreshSkipActiveTab,
-										onChange: (e) => A("autoRefreshSkipActiveTab", e.target.checked)
-									}), /* @__PURE__ */ (0, R.jsx)("span", { children: "停留此页时跳过刷新" })]
+										onChange: (e) => M("autoRefreshSkipActiveTab", e.target.checked)
+									}), /* @__PURE__ */ (0, z.jsx)("span", { children: "停留此页时跳过刷新" })]
 								})
 							})]
-						}), /* @__PURE__ */ (0, R.jsx)("span", {
+						}), /* @__PURE__ */ (0, z.jsx)("span", {
 							className: "sp-muted",
 							children: "到期静默重载匹配该规则的已打开标签页（自动跳过「重新加载站点？」未保存提示并防浏览器内存回收休眠；遵循免打扰时段）。"
 						})]
 					}),
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-field-grid",
-						children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+						children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "sp-field",
-							children: [/* @__PURE__ */ (0, R.jsx)("label", {
+							children: [/* @__PURE__ */ (0, z.jsx)("label", {
 								className: "sp-label",
 								children: "防抖延迟 (ms)"
-							}), /* @__PURE__ */ (0, R.jsx)("input", {
+							}), /* @__PURE__ */ (0, z.jsx)("input", {
 								type: "number",
 								min: 300,
 								className: "sp-input sp-mono",
 								value: c.debounceMs,
-								onChange: (e) => A("debounceMs", Math.max(300, Number(e.target.value) || 1500))
+								onChange: (e) => M("debounceMs", Math.max(300, Number(e.target.value) || 1500))
 							})]
-						}), /* @__PURE__ */ (0, R.jsxs)("div", {
+						}), /* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "sp-field",
-							children: [/* @__PURE__ */ (0, R.jsx)("label", {
+							children: [/* @__PURE__ */ (0, z.jsx)("label", {
 								className: "sp-label",
 								children: "冷却期 (秒)"
-							}), /* @__PURE__ */ (0, R.jsx)("input", {
+							}), /* @__PURE__ */ (0, z.jsx)("input", {
 								type: "number",
 								min: 0,
 								className: "sp-input sp-mono",
 								value: c.cooldownSec,
-								onChange: (e) => A("cooldownSec", Math.max(0, Number(e.target.value) || 0))
+								onChange: (e) => M("cooldownSec", Math.max(0, Number(e.target.value) || 0))
 							})]
 						})]
 					}),
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-row",
 						children: [
-							/* @__PURE__ */ (0, R.jsxs)("label", {
+							/* @__PURE__ */ (0, z.jsxs)("label", {
 								className: "sp-check",
-								children: [/* @__PURE__ */ (0, R.jsx)("input", {
+								children: [/* @__PURE__ */ (0, z.jsx)("input", {
 									type: "checkbox",
 									checked: c.ignoreFirstSnapshot,
-									onChange: (e) => A("ignoreFirstSnapshot", e.target.checked)
-								}), /* @__PURE__ */ (0, R.jsx)("span", { children: "首次建基线不误报" })]
+									onChange: (e) => M("ignoreFirstSnapshot", e.target.checked)
+								}), /* @__PURE__ */ (0, z.jsx)("span", { children: "首次建基线不误报" })]
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("label", {
+							/* @__PURE__ */ (0, z.jsxs)("label", {
 								className: "sp-check",
-								children: [/* @__PURE__ */ (0, R.jsx)("input", {
+								children: [/* @__PURE__ */ (0, z.jsx)("input", {
 									type: "checkbox",
 									checked: c.detectAuthExpiry,
-									onChange: (e) => A("detectAuthExpiry", e.target.checked)
-								}), /* @__PURE__ */ (0, R.jsx)("span", { children: "检测 SSO 过期" })]
+									onChange: (e) => M("detectAuthExpiry", e.target.checked)
+								}), /* @__PURE__ */ (0, z.jsx)("span", { children: "检测 SSO 过期" })]
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("label", {
+							/* @__PURE__ */ (0, z.jsxs)("label", {
 								className: "sp-check",
-								children: [/* @__PURE__ */ (0, R.jsx)("input", {
+								children: [/* @__PURE__ */ (0, z.jsx)("input", {
 									type: "checkbox",
 									checked: c.respectQuietHours,
-									onChange: (e) => A("respectQuietHours", e.target.checked)
-								}), /* @__PURE__ */ (0, R.jsx)("span", { children: "遵守免打扰" })]
+									onChange: (e) => M("respectQuietHours", e.target.checked)
+								}), /* @__PURE__ */ (0, z.jsx)("span", { children: "遵守免打扰" })]
 							})
 						]
 					}),
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-field",
-						children: [/* @__PURE__ */ (0, R.jsx)("label", {
+						children: [/* @__PURE__ */ (0, z.jsx)("label", {
 							className: "sp-label",
 							children: "敏感信息脱敏正则（每行一条，上报前替换为 [已脱敏]）"
-						}), /* @__PURE__ */ (0, R.jsx)("textarea", {
+						}), /* @__PURE__ */ (0, z.jsx)("textarea", {
 							className: "sp-textarea",
 							style: { minHeight: 46 },
 							value: d,
@@ -14464,10 +15101,10 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 					})
 				]
 			}),
-			/* @__PURE__ */ (0, R.jsx)(Ot, {
+			/* @__PURE__ */ (0, z.jsx)(zt, {
 				profiles: c.drilldownProfiles || [],
 				pickNotice: x,
-				onChange: (e) => A("drilldownProfiles", e),
+				onChange: (e) => M("drilldownProfiles", e),
 				onRequestPick: (e) => {
 					C.current = e, S(null), a({
 						listMode: e.purpose === "watch_detail_list_row",
@@ -14485,37 +15122,37 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 				},
 				inspect: {
 					inspectHint: y,
-					onInspect: (e, t) => void O(e, t),
-					onLeave: k,
-					onBlur: oe
+					onInspect: (e, t) => void k(e, t),
+					onLeave: A,
+					onBlur: j
 				}
 			}),
-			/* @__PURE__ */ (0, R.jsxs)("div", {
+			/* @__PURE__ */ (0, z.jsxs)("div", {
 				className: "sp-card",
 				children: [
-					/* @__PURE__ */ (0, R.jsx)("h3", {
+					/* @__PURE__ */ (0, z.jsx)("h3", {
 						className: "sp-section-title",
 						children: "触发动作（多通道并行联动）"
 					}),
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-action-box",
-						children: [/* @__PURE__ */ (0, R.jsxs)("label", {
+						children: [/* @__PURE__ */ (0, z.jsxs)("label", {
 							className: "sp-check",
-							children: [/* @__PURE__ */ (0, R.jsx)("input", {
+							children: [/* @__PURE__ */ (0, z.jsx)("input", {
 								type: "checkbox",
 								checked: c.actions.astrorderTodo.enabled,
-								onChange: (e) => j((t) => ({
+								onChange: (e) => N((t) => ({
 									...t,
 									astrorderTodo: {
 										...t.astrorderTodo,
 										enabled: e.target.checked
 									}
 								}))
-							}), /* @__PURE__ */ (0, R.jsx)("strong", { children: "写入星序「待我决策」个人待办" })]
-						}), c.actions.astrorderTodo.enabled && /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [/* @__PURE__ */ (0, R.jsx)("input", {
+							}), /* @__PURE__ */ (0, z.jsx)("strong", { children: "写入星序「待我决策」个人待办" })]
+						}), c.actions.astrorderTodo.enabled && /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [/* @__PURE__ */ (0, z.jsx)("input", {
 							className: "sp-input",
 							value: c.actions.astrorderTodo.titleTemplate,
-							onChange: (e) => j((t) => ({
+							onChange: (e) => N((t) => ({
 								...t,
 								astrorderTodo: {
 									...t.astrorderTodo,
@@ -14523,13 +15160,13 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 								}
 							})),
 							placeholder: "待办标题模板，如 [{{rule.name}}] {{diff.summary}}"
-						}), /* @__PURE__ */ (0, R.jsxs)("div", {
+						}), /* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "sp-row-between",
-							children: [/* @__PURE__ */ (0, R.jsxs)("select", {
+							children: [/* @__PURE__ */ (0, z.jsxs)("select", {
 								className: "sp-select",
 								style: { width: "48%" },
 								value: c.actions.astrorderTodo.priority,
-								onChange: (e) => j((t) => ({
+								onChange: (e) => N((t) => ({
 									...t,
 									astrorderTodo: {
 										...t.astrorderTodo,
@@ -14537,74 +15174,74 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 									}
 								})),
 								children: [
-									/* @__PURE__ */ (0, R.jsx)("option", {
+									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "high",
 										children: "高优先级（紧急）"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("option", {
+									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "medium",
 										children: "中优先级"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("option", {
+									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "low",
 										children: "低优先级"
 									})
 								]
-							}), /* @__PURE__ */ (0, R.jsxs)("label", {
+							}), /* @__PURE__ */ (0, z.jsxs)("label", {
 								className: "sp-check",
-								children: [/* @__PURE__ */ (0, R.jsx)("input", {
+								children: [/* @__PURE__ */ (0, z.jsx)("input", {
 									type: "checkbox",
 									checked: c.actions.astrorderTodo.dueToday,
-									onChange: (e) => j((t) => ({
+									onChange: (e) => N((t) => ({
 										...t,
 										astrorderTodo: {
 											...t.astrorderTodo,
 											dueToday: e.target.checked
 										}
 									}))
-								}), /* @__PURE__ */ (0, R.jsx)("span", { children: "今日到期" })]
+								}), /* @__PURE__ */ (0, z.jsx)("span", { children: "今日到期" })]
 							})]
 						})] })]
 					}),
-					/* @__PURE__ */ (0, R.jsx)("div", {
+					/* @__PURE__ */ (0, z.jsx)("div", {
 						className: "sp-action-box",
-						children: /* @__PURE__ */ (0, R.jsxs)("label", {
+						children: /* @__PURE__ */ (0, z.jsxs)("label", {
 							className: "sp-check",
-							children: [/* @__PURE__ */ (0, R.jsx)("input", {
+							children: [/* @__PURE__ */ (0, z.jsx)("input", {
 								type: "checkbox",
 								checked: c.actions.astrorderDynamicIsland.enabled,
-								onChange: (e) => j((t) => ({
+								onChange: (e) => N((t) => ({
 									...t,
 									astrorderDynamicIsland: {
 										...t.astrorderDynamicIsland,
 										enabled: e.target.checked
 									}
 								}))
-							}), /* @__PURE__ */ (0, R.jsx)("strong", { children: "推送星序灵动岛实时提醒" })]
+							}), /* @__PURE__ */ (0, z.jsx)("strong", { children: "推送星序灵动岛实时提醒" })]
 						})
 					}),
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-action-box",
-						children: [/* @__PURE__ */ (0, R.jsxs)("label", {
+						children: [/* @__PURE__ */ (0, z.jsxs)("label", {
 							className: "sp-check",
-							children: [/* @__PURE__ */ (0, R.jsx)("input", {
+							children: [/* @__PURE__ */ (0, z.jsx)("input", {
 								type: "checkbox",
 								checked: c.actions.astrorderIM.enabled,
-								onChange: (e) => j((t) => ({
+								onChange: (e) => N((t) => ({
 									...t,
 									astrorderIM: {
 										...t.astrorderIM,
 										enabled: e.target.checked
 									}
 								}))
-							}), /* @__PURE__ */ (0, R.jsx)("strong", { children: "转发到微信 / 钉钉 / Telegram" })]
-						}), c.actions.astrorderIM.enabled && /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+							}), /* @__PURE__ */ (0, z.jsx)("strong", { children: "转发到微信 / 钉钉 / Telegram" })]
+						}), c.actions.astrorderIM.enabled && /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "sp-row-between",
-							children: [/* @__PURE__ */ (0, R.jsxs)("select", {
+							children: [/* @__PURE__ */ (0, z.jsxs)("select", {
 								className: "sp-select",
 								style: { width: "58%" },
 								value: c.actions.astrorderIM.channel,
-								onChange: (e) => j((t) => ({
+								onChange: (e) => N((t) => ({
 									...t,
 									astrorderIM: {
 										...t.astrorderIM,
@@ -14612,46 +15249,46 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 									}
 								})),
 								children: [
-									/* @__PURE__ */ (0, R.jsx)("option", {
+									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "",
 										children: "默认在线通道"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("option", {
+									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "wechat",
 										children: "微信（官方 iLink Bot）"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("option", {
+									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "dingtalk",
 										children: "钉钉机器人"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("option", {
+									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "telegram",
 										children: "Telegram Bot"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("option", {
+									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "all",
 										children: "全部在线通道"
 									})
 								]
-							}), /* @__PURE__ */ (0, R.jsxs)("label", {
+							}), /* @__PURE__ */ (0, z.jsxs)("label", {
 								className: "sp-check",
-								children: [/* @__PURE__ */ (0, R.jsx)("input", {
+								children: [/* @__PURE__ */ (0, z.jsx)("input", {
 									type: "checkbox",
 									checked: c.actions.astrorderIM.sendScreenshot,
-									onChange: (e) => j((t) => ({
+									onChange: (e) => N((t) => ({
 										...t,
 										astrorderIM: {
 											...t.astrorderIM,
 											sendScreenshot: e.target.checked
 										}
 									}))
-								}), /* @__PURE__ */ (0, R.jsx)("span", { children: "附带截图" })]
+								}), /* @__PURE__ */ (0, z.jsx)("span", { children: "附带截图" })]
 							})]
-						}), /* @__PURE__ */ (0, R.jsx)("textarea", {
+						}), /* @__PURE__ */ (0, z.jsx)("textarea", {
 							className: "sp-textarea",
 							style: { minHeight: 54 },
 							value: c.actions.astrorderIM.messageTemplate,
-							onChange: (e) => j((t) => ({
+							onChange: (e) => N((t) => ({
 								...t,
 								astrorderIM: {
 									...t.astrorderIM,
@@ -14660,31 +15297,31 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 							}))
 						})] })]
 					}),
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-action-box",
-						children: [/* @__PURE__ */ (0, R.jsxs)("label", {
+						children: [/* @__PURE__ */ (0, z.jsxs)("label", {
 							className: "sp-check",
-							children: [/* @__PURE__ */ (0, R.jsx)("input", {
+							children: [/* @__PURE__ */ (0, z.jsx)("input", {
 								type: "checkbox",
 								checked: c.actions.astrorderAgent.enabled,
-								onChange: (e) => j((t) => ({
+								onChange: (e) => N((t) => ({
 									...t,
 									astrorderAgent: {
 										...t.astrorderAgent,
 										enabled: e.target.checked
 									}
 								}))
-							}), /* @__PURE__ */ (0, R.jsx)("strong", { children: "自动触发星序 Agent / 专才 Bot 任务" })]
-						}), c.actions.astrorderAgent.enabled && /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [
-							/* @__PURE__ */ (0, R.jsxs)("div", {
+							}), /* @__PURE__ */ (0, z.jsx)("strong", { children: "自动触发星序 Agent / 专才 Bot 任务" })]
+						}), c.actions.astrorderAgent.enabled && /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [
+							/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-field",
-								children: [/* @__PURE__ */ (0, R.jsx)("label", {
+								children: [/* @__PURE__ */ (0, z.jsx)("label", {
 									className: "sp-label",
 									children: "触发方式"
-								}), /* @__PURE__ */ (0, R.jsxs)("select", {
+								}), /* @__PURE__ */ (0, z.jsxs)("select", {
 									className: "sp-select",
 									value: c.actions.astrorderAgent.mode,
-									onChange: (e) => j((t) => ({
+									onChange: (e) => N((t) => ({
 										...t,
 										astrorderAgent: {
 											...t.astrorderAgent,
@@ -14692,40 +15329,40 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 										}
 									})),
 									children: [
-										/* @__PURE__ */ (0, R.jsx)("option", {
+										/* @__PURE__ */ (0, z.jsx)("option", {
 											value: "existing",
 											children: "发送到已有星序会话"
 										}),
-										/* @__PURE__ */ (0, R.jsx)("option", {
+										/* @__PURE__ */ (0, z.jsx)("option", {
 											value: "new_session",
 											children: "在指定 Agent 新建会话执行"
 										}),
-										/* @__PURE__ */ (0, R.jsx)("option", {
+										/* @__PURE__ */ (0, z.jsx)("option", {
 											value: "bot",
 											children: "派单给指定专才 Bot"
 										})
 									]
 								})]
 							}),
-							c.actions.astrorderAgent.mode === "existing" && /* @__PURE__ */ (0, R.jsxs)("div", {
+							c.actions.astrorderAgent.mode === "existing" && /* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-field",
-								children: [/* @__PURE__ */ (0, R.jsx)("label", {
+								children: [/* @__PURE__ */ (0, z.jsx)("label", {
 									className: "sp-label",
 									children: "目标会话"
-								}), /* @__PURE__ */ (0, R.jsxs)("select", {
+								}), /* @__PURE__ */ (0, z.jsxs)("select", {
 									className: "sp-select",
 									value: c.actions.astrorderAgent.sessionKey,
-									onChange: (e) => j((t) => ({
+									onChange: (e) => N((t) => ({
 										...t,
 										astrorderAgent: {
 											...t.astrorderAgent,
 											sessionKey: e.target.value
 										}
 									})),
-									children: [/* @__PURE__ */ (0, R.jsx)("option", {
+									children: [/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "",
 										children: "请选择星序会话（需先在「设置」同步）"
-									}), (n?.sessions || []).map((e) => /* @__PURE__ */ (0, R.jsxs)("option", {
+									}), (n?.sessions || []).map((e) => /* @__PURE__ */ (0, z.jsxs)("option", {
 										value: e.key,
 										children: [
 											e.title,
@@ -14736,25 +15373,25 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 									}, e.key))]
 								})]
 							}),
-							c.actions.astrorderAgent.mode === "new_session" && /* @__PURE__ */ (0, R.jsxs)("div", {
+							c.actions.astrorderAgent.mode === "new_session" && /* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-field",
-								children: [/* @__PURE__ */ (0, R.jsx)("label", {
+								children: [/* @__PURE__ */ (0, z.jsx)("label", {
 									className: "sp-label",
 									children: "目标 Agent"
-								}), /* @__PURE__ */ (0, R.jsxs)("select", {
+								}), /* @__PURE__ */ (0, z.jsxs)("select", {
 									className: "sp-select",
 									value: c.actions.astrorderAgent.agentId,
-									onChange: (e) => j((t) => ({
+									onChange: (e) => N((t) => ({
 										...t,
 										astrorderAgent: {
 											...t.astrorderAgent,
 											agentId: e.target.value
 										}
 									})),
-									children: [/* @__PURE__ */ (0, R.jsx)("option", {
+									children: [/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "",
 										children: "请选择 Agent"
-									}), (n?.agents || []).map((e) => /* @__PURE__ */ (0, R.jsxs)("option", {
+									}), (n?.agents || []).map((e) => /* @__PURE__ */ (0, z.jsxs)("option", {
 										value: e.id,
 										children: [
 											e.name,
@@ -14765,43 +15402,43 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 									}, e.id))]
 								})]
 							}),
-							c.actions.astrorderAgent.mode === "bot" && /* @__PURE__ */ (0, R.jsxs)("div", {
+							c.actions.astrorderAgent.mode === "bot" && /* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-field",
-								children: [/* @__PURE__ */ (0, R.jsx)("label", {
+								children: [/* @__PURE__ */ (0, z.jsx)("label", {
 									className: "sp-label",
 									children: "目标专才 Bot"
-								}), /* @__PURE__ */ (0, R.jsxs)("select", {
+								}), /* @__PURE__ */ (0, z.jsxs)("select", {
 									className: "sp-select",
 									value: c.actions.astrorderAgent.bot,
-									onChange: (e) => j((t) => ({
+									onChange: (e) => N((t) => ({
 										...t,
 										astrorderAgent: {
 											...t.astrorderAgent,
 											bot: e.target.value
 										}
 									})),
-									children: [/* @__PURE__ */ (0, R.jsx)("option", {
+									children: [/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "",
 										children: "请选择 Bot"
-									}), (n?.bots || []).map((e) => /* @__PURE__ */ (0, R.jsx)("option", {
+									}), (n?.bots || []).map((e) => /* @__PURE__ */ (0, z.jsx)("option", {
 										value: e.slug || e.id,
 										children: e.name
 									}, e.id))]
 								})]
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("div", {
+							/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-field",
-								children: [/* @__PURE__ */ (0, R.jsxs)("label", {
+								children: [/* @__PURE__ */ (0, z.jsxs)("label", {
 									className: "sp-label",
 									children: [
 										"Prompt 模板（支持 ",
 										"{{rule.name}} {{page.url}} {{diff.summary}} {{diff.added}} {{fields.xxx}}",
 										"）"
 									]
-								}), /* @__PURE__ */ (0, R.jsx)("textarea", {
+								}), /* @__PURE__ */ (0, z.jsx)("textarea", {
 									className: "sp-textarea",
 									value: c.actions.astrorderAgent.promptTemplate,
-									onChange: (e) => j((t) => ({
+									onChange: (e) => N((t) => ({
 										...t,
 										astrorderAgent: {
 											...t.astrorderAgent,
@@ -14810,55 +15447,55 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 									}))
 								})]
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("label", {
+							/* @__PURE__ */ (0, z.jsxs)("label", {
 								className: "sp-check",
-								children: [/* @__PURE__ */ (0, R.jsx)("input", {
+								children: [/* @__PURE__ */ (0, z.jsx)("input", {
 									type: "checkbox",
 									checked: c.actions.astrorderAgent.attachScreenshot,
-									onChange: (e) => j((t) => ({
+									onChange: (e) => N((t) => ({
 										...t,
 										astrorderAgent: {
 											...t.astrorderAgent,
 											attachScreenshot: e.target.checked
 										}
 									}))
-								}), /* @__PURE__ */ (0, R.jsx)("span", { children: "同时将当前网页画面作为图片附件传给 Agent" })]
+								}), /* @__PURE__ */ (0, z.jsx)("span", { children: "同时将当前网页画面作为图片附件传给 Agent" })]
 							})
 						] })]
 					}),
-					/* @__PURE__ */ (0, R.jsx)("div", {
+					/* @__PURE__ */ (0, z.jsx)("div", {
 						className: "sp-action-box",
-						children: /* @__PURE__ */ (0, R.jsxs)("label", {
+						children: /* @__PURE__ */ (0, z.jsxs)("label", {
 							className: "sp-check",
-							children: [/* @__PURE__ */ (0, R.jsx)("input", {
+							children: [/* @__PURE__ */ (0, z.jsx)("input", {
 								type: "checkbox",
 								checked: c.actions.browserNotification.enabled,
-								onChange: (e) => j((t) => ({
+								onChange: (e) => N((t) => ({
 									...t,
 									browserNotification: { enabled: e.target.checked }
 								}))
-							}), /* @__PURE__ */ (0, R.jsx)("strong", { children: "浏览器原生系统通知（点击直达目标标签页）" })]
+							}), /* @__PURE__ */ (0, z.jsx)("strong", { children: "浏览器原生系统通知（点击直达目标标签页）" })]
 						})
 					}),
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-action-box",
-						children: [/* @__PURE__ */ (0, R.jsxs)("label", {
+						children: [/* @__PURE__ */ (0, z.jsxs)("label", {
 							className: "sp-check",
-							children: [/* @__PURE__ */ (0, R.jsx)("input", {
+							children: [/* @__PURE__ */ (0, z.jsx)("input", {
 								type: "checkbox",
 								checked: c.actions.webhook.enabled,
-								onChange: (e) => j((t) => ({
+								onChange: (e) => N((t) => ({
 									...t,
 									webhook: {
 										...t.webhook,
 										enabled: e.target.checked
 									}
 								}))
-							}), /* @__PURE__ */ (0, R.jsx)("strong", { children: "自定义 HTTP Webhook（对接飞书/企微/自建服务）" })]
-						}), c.actions.webhook.enabled && /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [/* @__PURE__ */ (0, R.jsx)("input", {
+							}), /* @__PURE__ */ (0, z.jsx)("strong", { children: "自定义 HTTP Webhook（对接飞书/企微/自建服务）" })]
+						}), c.actions.webhook.enabled && /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [/* @__PURE__ */ (0, z.jsx)("input", {
 							className: "sp-input sp-mono",
 							value: c.actions.webhook.url,
-							onChange: (e) => j((t) => ({
+							onChange: (e) => N((t) => ({
 								...t,
 								webhook: {
 									...t.webhook,
@@ -14866,11 +15503,11 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 								}
 							})),
 							placeholder: "https://hooks.example.com/..."
-						}), /* @__PURE__ */ (0, R.jsx)("textarea", {
+						}), /* @__PURE__ */ (0, z.jsx)("textarea", {
 							className: "sp-textarea",
 							style: { minHeight: 54 },
 							value: c.actions.webhook.bodyTemplate,
-							onChange: (e) => j((t) => ({
+							onChange: (e) => N((t) => ({
 								...t,
 								webhook: {
 									...t.webhook,
@@ -14881,15 +15518,15 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 					})
 				]
 			}),
-			/* @__PURE__ */ (0, R.jsxs)("div", {
+			/* @__PURE__ */ (0, z.jsxs)("div", {
 				className: "sp-row",
-				children: [/* @__PURE__ */ (0, R.jsx)("button", {
+				children: [/* @__PURE__ */ (0, z.jsx)("button", {
 					type: "submit",
 					className: "sp-btn accent",
 					style: { flex: 1 },
 					disabled: p,
 					children: p ? "保存中…" : "保存监控规则"
-				}), /* @__PURE__ */ (0, R.jsx)("button", {
+				}), /* @__PURE__ */ (0, z.jsx)("button", {
 					type: "button",
 					className: "sp-btn",
 					onClick: s,
@@ -14900,11 +15537,11 @@ function Xt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 	});
 }
 // extensions/web-sentinel/src/sidepanel/ScrapePanel.tsx
-function Zt(e, t, n) {
+function un(e, t, n) {
 	let r = new Blob([e], { type: n }), i = URL.createObjectURL(r), a = document.createElement("a");
 	a.href = i, a.download = t, a.click(), URL.revokeObjectURL(i);
 }
-async function Qt() {
+async function dn() {
 	let e = (await chrome.tabs.query({
 		active: !0,
 		currentWindow: !0
@@ -14914,7 +15551,7 @@ async function Qt() {
 	}))[0];
 	return !e?.id || !e.url || !/^https?:\/\//i.test(e.url) ? null : e;
 }
-async function $t(e) {
+async function fn(e) {
 	try {
 		let t = await chrome.tabs.sendMessage(e, { type: "SENTINEL_PING" }, { frameId: 0 });
 		if (t?.ok && (t.version || 0) >= 15) return;
@@ -14927,19 +15564,19 @@ async function $t(e) {
 		files: ["content/content.js"]
 	});
 }
-function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pickedElement: i, onClearPicked: a, onStartPicker: o, onFlash: s }) {
-	let [c, u] = (0, l.useState)([]), [d, f] = (0, l.useState)(null), [p, m] = (0, l.useState)(null), [h, g] = (0, l.useState)(null), [_, v] = (0, l.useState)(null), [y, te] = (0, l.useState)(!1), [C, ne] = (0, l.useState)(""), [w, re] = (0, l.useState)(!1), [ie, T] = (0, l.useState)(!1), [E, ae] = (0, l.useState)(null), [D, O] = (0, l.useState)([]), [k, oe] = (0, l.useState)(!1), [se, A] = (0, l.useState)(!1), [j, ce] = (0, l.useState)(!1), [le, ue] = (0, l.useState)({}), de = (0, l.useRef)(null), [M, fe] = (0, l.useState)(null), N = (0, l.useRef)(0), pe = (0, l.useRef)(null), me = (0, l.useRef)(null), he = async () => {
-		N.current += 1, fe(null);
-		let e = await Qt();
+function pn({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pickedElement: i, onClearPicked: a, onStartPicker: o, onFlash: s }) {
+	let [c, u] = (0, l.useState)([]), [d, f] = (0, l.useState)(null), [p, m] = (0, l.useState)(null), [h, g] = (0, l.useState)(null), [_, v] = (0, l.useState)(null), [y, te] = (0, l.useState)(!1), [C, w] = (0, l.useState)(""), [T, ne] = (0, l.useState)(!1), [re, E] = (0, l.useState)(!1), [D, ie] = (0, l.useState)(null), [O, k] = (0, l.useState)([]), [A, j] = (0, l.useState)(!1), [ae, M] = (0, l.useState)(!1), [N, oe] = (0, l.useState)(!1), [se, ce] = (0, l.useState)({}), le = (0, l.useRef)(null), [ue, de] = (0, l.useState)(null), P = (0, l.useRef)(0), fe = (0, l.useRef)(null), pe = (0, l.useRef)(null), me = async () => {
+		P.current += 1, de(null);
+		let e = await dn();
 		e?.id && chrome.tabs.sendMessage(e.id, {
 			type: "SENTINEL_INSPECT_SELECTOR",
 			clear: !0
 		}).catch(() => {});
-	}, P = async (e, t = "focus") => {
-		t === "hover" ? me.current = e.key : pe.current = e;
-		let n = ++N.current, r = await Qt();
+	}, F = async (e, t = "focus") => {
+		t === "hover" ? pe.current = e.key : fe.current = e;
+		let n = ++P.current, r = await dn();
 		if (!r?.id) {
-			n === N.current && fe({
+			n === P.current && de({
 				key: e.key,
 				ok: !1,
 				matchedCount: 0,
@@ -14959,7 +15596,7 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 			scrollIntoView: t === "focus"
 		});
 		try {
-			await $t(r.id);
+			await fn(r.id);
 			let t = await i();
 			if (t ||= (await chrome.scripting.executeScript({
 				target: {
@@ -14967,8 +15604,8 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 					allFrames: !0
 				},
 				files: ["content/content.js"]
-			}), await i()), n !== N.current) return;
-			fe(t ? {
+			}), await i()), n !== P.current) return;
+			de(t ? {
 				key: e.key,
 				ok: !!t.ok,
 				matchedCount: t.matchedCount || 0,
@@ -14984,7 +15621,7 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 				error: "未收到页面响应，请刷新左侧网页后重试"
 			});
 		} catch {
-			n === N.current && fe({
+			n === P.current && de({
 				key: e.key,
 				ok: !1,
 				matchedCount: 0,
@@ -14993,26 +15630,26 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 				error: "无法注入页面脚本，请刷新左侧网页后重试"
 			});
 		}
-	}, F = (e) => {
-		me.current === e && (me.current = null), pe.current ? P(pe.current, "focus") : he();
 	}, I = (e) => {
-		pe.current?.key === e && (pe.current = null), me.current || he();
+		pe.current === e && (pe.current = null), fe.current ? F(fe.current, "focus") : me();
+	}, L = (e) => {
+		fe.current?.key === e && (fe.current = null), pe.current || me();
 	};
 	(0, l.useEffect)(() => () => {
-		he();
+		me();
 	}, []);
-	let ge = (e) => {
-		if (!M || M.key !== e) return null;
-		if (!M.ok || M.error) return /* @__PURE__ */ (0, R.jsxs)("div", {
+	let he = (e) => {
+		if (!ue || ue.key !== e) return null;
+		if (!ue.ok || ue.error) return /* @__PURE__ */ (0, z.jsxs)("div", {
 			className: "sp-inspect-hint is-err",
-			children: ["⚠ 选择器无效：", M.error || "请检查语法"]
+			children: ["⚠ 选择器无效：", ue.error || "请检查语法"]
 		});
-		if (M.matchedCount === 0) return /* @__PURE__ */ (0, R.jsx)("div", {
+		if (ue.matchedCount === 0) return /* @__PURE__ */ (0, z.jsx)("div", {
 			className: "sp-inspect-hint is-err",
 			children: "⚠ 当前页命中 0 项（页面已同步检查，请重新点选或调整选择器）"
 		});
-		let t = M.rowCount > 0 && M.rowCount !== M.matchedCount ? `${M.matchedCount}/${M.rowCount}` : `${M.matchedCount}`, n = M.samples[0] ? ` · 示例：${M.samples[0]}` : "";
-		return /* @__PURE__ */ (0, R.jsxs)("div", {
+		let t = ue.rowCount > 0 && ue.rowCount !== ue.matchedCount ? `${ue.matchedCount}/${ue.rowCount}` : `${ue.matchedCount}`, n = ue.samples[0] ? ` · 示例：${ue.samples[0]}` : "";
+		return /* @__PURE__ */ (0, z.jsxs)("div", {
 			className: "sp-inspect-hint is-ok",
 			children: [
 				"✓ 页面已高亮命中 ",
@@ -15021,7 +15658,7 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 				n
 			]
 		});
-	}, _e = () => r ? {
+	}, ge = () => r ? {
 		agentMode: "bot",
 		sessionKey: n,
 		bot: r
@@ -15033,27 +15670,27 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 	(0, l.useEffect)(() => {
 		(async () => {
 			let [e, t, n, r] = await Promise.all([
-				Ee(),
-				Ae(),
+				Oe(),
 				Me(),
-				Pe()
+				Pe(),
+				Ie()
 			]);
 			u(e), m(t), g(n), v(r);
 		})();
 		let e = (e, t) => {
-			t === "local" && (e.ws_scrape_tasks_v1 && u(e.ws_scrape_tasks_v1.newValue || []), e.ws_scrape_progress_v1 && m(e.ws_scrape_progress_v1.newValue || null), e.ws_scrape_last_result_v1 && Me().then(g), e.ws_scrape_checkpoint_meta_v1 && Pe().then(v));
+			t === "local" && (e.ws_scrape_tasks_v1 && u(e.ws_scrape_tasks_v1.newValue || []), e.ws_scrape_progress_v1 && m(e.ws_scrape_progress_v1.newValue || null), e.ws_scrape_last_result_v1 && Pe().then(g), e.ws_scrape_checkpoint_meta_v1 && Ie().then(v));
 		};
 		return chrome.storage.onChanged.addListener(e), () => chrome.storage.onChanged.removeListener(e);
 	}, []), (0, l.useEffect)(() => {
 		if (!i) return;
 		let e = i.purpose;
 		if (e !== "scrape_row" && e !== "scrape_field" && e !== "scrape_next" && e !== "scrape_detail_field" && e !== "scrape_detail_click" && e !== "scrape_detail_close" && e !== "scrape_detail_table" && e !== "scrape_detail_step" && e !== "scrape_pre_target") return;
-		let t = de.current;
-		(e === "scrape_pre_target" || e === "scrape_detail_step") && (de.current = null), f((n) => {
-			let r = n || lt({
+		let t = le.current;
+		(e === "scrape_pre_target" || e === "scrape_detail_step") && (le.current = null), f((n) => {
+			let r = n || xt({
 				name: `${i.pageTitle.slice(0, 18)} 采集`,
 				urlPattern: i.pageUrl.split("#")[0],
-				..._e()
+				...ge()
 			});
 			if (e === "scrape_pre_target") {
 				let e = r.preSteps || [], n = t?.scope === "pre" ? t.stepId : "", a = i.isInputElement ? "fill" : "click", o = (i.suggestedName || i.sampleText || "").slice(0, 18) || (i.isInputElement ? "填入条件" : "点击控件");
@@ -15068,7 +15705,7 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 					} : e)
 				} : {
 					...r,
-					preSteps: [...e, st({
+					preSteps: [...e, yt({
 						type: a,
 						label: o,
 						selector: i.selector,
@@ -15077,7 +15714,7 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 				};
 			}
 			if (e === "scrape_row") {
-				let e = r.fields.length === 0 && i.detectedFields && i.detectedFields.length > 0 ? i.detectedFields.map((e) => at(e)) : r.fields;
+				let e = r.fields.length === 0 && i.detectedFields && i.detectedFields.length > 0 ? i.detectedFields.map((e) => _t(e)) : r.fields;
 				return {
 					...r,
 					mode: "list",
@@ -15087,7 +15724,7 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 				};
 			}
 			if (e === "scrape_field") {
-				let e = r.fields.length + 1, t = i.suggestedName || `字段${e}`, n = at({
+				let e = r.fields.length + 1, t = i.suggestedName || `字段${e}`, n = _t({
 					name: r.fields.some((e) => e.name === t) ? `${t}${e}` : t,
 					selector: r.mode === "list" ? i.relativeSelector ?? i.selector : i.selector,
 					extractType: i.suggestedExtractType || "text"
@@ -15112,7 +15749,7 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 					maxDetails: 20,
 					delayMs: 650,
 					fields: []
-				}, n = (t.fields?.length || 0) + 1, a = i.suggestedName || `详情字段${n}`, o = at({
+				}, n = (t.fields?.length || 0) + 1, a = i.suggestedName || `详情字段${n}`, o = _t({
 					name: t.fields.some((e) => e.name === a) ? `${a}${n}` : a,
 					selector: i.selector,
 					extractType: i.suggestedExtractType || "text"
@@ -15211,7 +15848,7 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 					selector: i.selector,
 					matchText: e.type === "click_text" && !e.matchText && i.sampleText ? i.sampleText.slice(0, 24) : e.matchText,
 					label: e.label && e.label !== "页面操作" ? e.label : o
-				} : e) : [...n, st({
+				} : e) : [...n, yt({
 					type: "click",
 					label: o,
 					selector: i.selector,
@@ -15234,32 +15871,32 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 		r,
 		a
 	]);
-	let ve = async () => {
-		let e = await Qt();
+	let _e = async () => {
+		let e = await dn();
 		if (!e?.id) return s("err", "请先切到需要分析的普通网页（http/https）"), null;
-		await $t(e.id);
+		await fn(e.id);
 		let t = await chrome.tabs.sendMessage(e.id, { type: "SENTINEL_SNIFF_PAGE" });
-		return !t?.ok || !t.sniff ? (s("err", t?.error || "嗅探当前页面失败，请刷新网页后重试"), null) : (ae(t.sniff), O(t.sniff.recordedApis || []), {
+		return !t?.ok || !t.sniff ? (s("err", t?.error || "嗅探当前页面失败，请刷新网页后重试"), null) : (ie(t.sniff), k(t.sniff.recordedApis || []), {
 			tab: e,
 			sniff: t.sniff
 		});
-	}, ye = async () => {
-		re(!0);
+	}, ve = async () => {
+		ne(!0);
 		try {
-			let e = await ve();
+			let e = await _e();
 			if (!e) return;
 			let { sniff: t } = e;
 			s("ok", `嗅探完成：发现 ${t.candidates.length} 个数据区、${t.nextPageCandidates.length} 个翻页按钮、${t.recordedApis.length} 个 JSON 接口`);
 		} catch (e) {
 			s("err", `嗅探失败：${e instanceof Error ? e.message : String(e)}`);
 		} finally {
-			re(!1);
+			ne(!1);
 		}
-	}, be = async () => {
+	}, ye = async () => {
 		let t = C.trim() || "抓取当前页面所有商品或表格列表数据，含标题、价格、链接并自动翻页";
-		re(!0);
+		ne(!0);
 		try {
-			let n = await ve();
+			let n = await _e();
 			if (!n) return;
 			let { tab: r, sniff: i } = n, a = await x(e, {
 				goal: t,
@@ -15282,18 +15919,18 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 					maxRows: o.detail_table.max_rows || 200,
 					scrollToLoad: !0
 				} } : {},
-				fields: (o.fields || []).map((e) => at({
+				fields: (o.fields || []).map((e) => _t({
 					name: e.name,
 					selector: e.selector,
 					extractType: e.extract_type || "text"
 				}))
-			} : void 0, l = lt({
+			} : void 0, l = xt({
 				name: a.task_name || a.name || `${i.pageTitle.slice(0, 16)} 采集`,
 				urlPattern: i.pageUrl.split("#")[0],
 				targetUrl: i.pageUrl.split("#")[0],
 				mode: a.mode === "single" ? "single" : "list",
 				itemSelector: a.item_selector,
-				fields: (a.fields || []).map((e) => at({
+				fields: (a.fields || []).map((e) => _t({
 					name: e.name,
 					selector: e.selector,
 					extractType: e.extract_type || "text"
@@ -15304,7 +15941,7 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 				preScrollPage: a.pre_scroll_page ?? i.candidates[0]?.kind === "ecommerce_grid",
 				deliverFormat: a.deliver_format || "markdown",
 				detailEnrich: c,
-				..._e()
+				...ge()
 			});
 			a.prompt_template?.trim() && (l.promptTemplate = a.prompt_template), f(l), r.id !== void 0 && l.itemSelector && chrome.tabs.sendMessage(r.id, {
 				type: "SENTINEL_PREVIEW_HIGHLIGHT",
@@ -15315,13 +15952,13 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 		} catch (e) {
 			s("err", `AI 配置失败：${e instanceof Error ? e.message : String(e)}`);
 		} finally {
-			re(!1);
+			ne(!1);
 		}
-	}, L = async () => {
+	}, R = async () => {
 		let t = C.trim() || "嗅探并采集当前网页的列表及详情数据，整理为结构化 Markdown 表格与 CSV 文件", n = r || "web-sentinel";
-		T(!0);
+		E(!0);
 		try {
-			let r = await ve();
+			let r = await _e();
 			if (!r) return;
 			let { tab: i, sniff: a } = r, o = a.candidates.slice(0, 3).map((e, t) => `  ${t + 1}. ${e.label}（selector: \`${e.itemSelector}\`，命中 ${e.matchedCount} 条，含链接=${e.hasRealLinks ? "是" : "否"}，字段：${e.fields.map((e) => e.name).join("、")}）`).join("\n"), c = [
 				"请协助我通过「网页哨兵」远程完成以下网页采集与整理任务：",
@@ -15350,19 +15987,19 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 		} catch (e) {
 			s("err", `派单给哨兵 Bot 失败：${e instanceof Error ? e.message : String(e)}`);
 		} finally {
-			T(!1);
+			E(!1);
 		}
-	}, xe = async (e) => {
-		if (!E) return;
-		let t = E.candidates[e];
+	}, be = async (e) => {
+		if (!D) return;
+		let t = D.candidates[e];
 		if (!t) return;
-		let n = E.nextPageCandidates[0], r = lt({
-			name: `${E.pageTitle.slice(0, 16)} · ${t.kind === "ecommerce_grid" ? "商品采集" : "列表采集"}`,
-			urlPattern: E.pageUrl.split("#")[0],
-			targetUrl: E.pageUrl.split("#")[0],
+		let n = D.nextPageCandidates[0], r = xt({
+			name: `${D.pageTitle.slice(0, 16)} · ${t.kind === "ecommerce_grid" ? "商品采集" : "列表采集"}`,
+			urlPattern: D.pageUrl.split("#")[0],
+			targetUrl: D.pageUrl.split("#")[0],
 			mode: "list",
 			itemSelector: t.itemSelector,
-			fields: t.fields.map((e) => at({
+			fields: t.fields.map((e) => _t({
 				name: e.name,
 				selector: e.selector,
 				extractType: e.extractType
@@ -15370,27 +16007,27 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 			paginationMode: n ? "click_next" : "scroll_load",
 			nextPageSelector: n?.selector || "",
 			preScrollPage: t.kind === "ecommerce_grid",
-			..._e()
+			...ge()
 		});
 		f(r);
-		let i = await Qt();
+		let i = await dn();
 		i?.id && chrome.tabs.sendMessage(i.id, {
 			type: "SENTINEL_PREVIEW_HIGHLIGHT",
 			itemSelector: r.itemSelector,
 			nextSelector: r.nextPageSelector
 		}).catch(() => {});
-	}, Se = async () => {
-		let e = await Qt();
+	}, xe = async () => {
+		let e = await dn();
 		if (!e?.id) s("err", "请先切到目标网页");
 		else try {
-			await $t(e.id);
+			await fn(e.id);
 			let t = (await chrome.tabs.sendMessage(e.id, { type: "SENTINEL_GET_RECORDED_APIS" }))?.apis || [];
-			O(t), s(t.length > 0 ? "ok" : "info", t.length > 0 ? `已捕获 ${t.length} 个列表 JSON 接口，点击任一接口即可 100× 直采` : "暂未录到列表 JSON 接口：请在左侧网页点击一次「下一页」或刷新列表后再点此刷新");
+			k(t), s(t.length > 0 ? "ok" : "info", t.length > 0 ? `已捕获 ${t.length} 个列表 JSON 接口，点击任一接口即可 100× 直采` : "暂未录到列表 JSON 接口：请在左侧网页点击一次「下一页」或刷新列表后再点此刷新");
 		} catch {
 			s("err", "读取页面录制接口失败");
 		}
-	}, Ce = (e) => {
-		let t = e.arrayPaths[0], n = Mt(e.url, e.method, e.requestBody), r = (t?.sampleKeys || []).slice(0, 12).map((e) => ({
+	}, Se = (e) => {
+		let t = e.arrayPaths[0], n = Ut(e.url, e.method, e.requestBody), r = (t?.sampleKeys || []).slice(0, 12).map((e) => ({
 			name: e,
 			jsonPath: e
 		})), i = {
@@ -15407,9 +16044,9 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 			fieldMap: r
 		};
 		f((e) => {
-			let n = e || lt({
+			let n = e || xt({
 				name: `API 直采 · ${t?.path || "列表"}`,
-				..._e()
+				...ge()
 			});
 			return {
 				...n,
@@ -15420,42 +16057,42 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 				apiReplay: i
 			};
 		}), s("ok", `已绑定接口（数组路径：${i.arrayPath}，翻页参数：${i.pageParamName}）`);
-	}, we = async (e) => {
-		let t = pt.find((t) => t.id === e);
+	}, Ce = async (e) => {
+		let t = Tt.find((t) => t.id === e);
 		if (!t) return;
-		let i = await Qt(), a = i?.url || "", o = i?.title || "", s = t.build(a, o, n);
+		let i = await dn(), a = i?.url || "", o = i?.title || "", s = t.build(a, o, n);
 		r && !n && (s.agentMode = "bot", s.bot = r), f(s);
-	}, Te = async (e) => {
-		let t = await Qt(), n = t?.url || "", r = t?.title ? `${t.title.slice(0, 18)} 采集` : "网页结构化采集";
-		f(lt({
+	}, we = async (e) => {
+		let t = await dn(), n = t?.url || "", r = t?.title ? `${t.title.slice(0, 18)} 采集` : "网页结构化采集";
+		f(xt({
 			name: r,
 			urlPattern: n.split("#")[0],
 			targetUrl: n.split("#")[0],
 			mode: e,
 			paginationMode: e === "list" ? "click_next" : "none",
-			..._e()
+			...ge()
 		}));
-	}, De = async (e) => {
-		let t = (e.targetUrl || "").trim() || ut(e), n = {
+	}, Te = async (e) => {
+		let t = (e.targetUrl || "").trim() || St(e), n = {
 			...e,
 			name: e.name.trim() || "未命名采集任务",
 			targetUrl: t,
 			urlPattern: e.urlPattern.trim() || t,
 			fields: e.fields.filter((e) => e.name.trim())
-		}, r = await Oe(n);
+		}, r = await Ae(n);
 		return u(r), s("ok", `已保存采集方案「${n.name}」`), n;
-	}, Ie = async (e) => {
-		let t = dt(e, c.map((e) => e.name)), n = await Oe(t);
+	}, Ee = async (e) => {
+		let t = Ct(e, c.map((e) => e.name)), n = await Ae(t);
 		u(n), s("ok", `已复制采集方案「${t.name}」`);
-	}, Le = async (e) => {
-		let t = ft(e, Ke(e));
+	}, De = async (e) => {
+		let t = wt(e, Be(e));
 		try {
 			await navigator.clipboard.writeText(t), s("ok", "已复制 Agent / 定时任务提示词（粘贴到星序定时任务后修改入参列表即可每天自动跑）");
 		} catch {
 			s("err", "复制失败，请检查浏览器剪贴板权限");
 		}
-	}, Re = async () => {
-		let e = await Qt();
+	}, ke = async () => {
+		let e = await dn();
 		if (!e?.url) {
 			s("err", "请先切到目标网页（http/https）");
 			return;
@@ -15466,29 +16103,29 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 			targetUrl: t,
 			urlPattern: e.paginationMode === "all_matching_tabs" && e.urlPattern || t
 		}), s("ok", `已绑定目标网页：${t}`);
-	}, ze = (e, t) => {
-		let n = le[e.id];
+	}, Re = (e, t) => {
+		let n = se[e.id];
 		return n && Object.prototype.hasOwnProperty.call(n, t.key) ? n[t.key] : t.defaultValue ?? "";
-	}, Be = (e, t, n) => {
-		ue((r) => ({
+	}, ze = (e, t, n) => {
+		ce((r) => ({
 			...r,
 			[e]: {
 				...r[e] || {},
 				[t]: n
 			}
 		}));
-	}, Ke = (e) => ct(e, le[e.id]), et = async (e) => {
+	}, Be = (e) => bt(e, se[e.id]), Ve = async (e) => {
 		if (!e.preSteps || e.preSteps.length === 0) {
 			s("info", "尚未配置采集前置操作步骤");
 			return;
 		}
-		let t = await Qt();
+		let t = await dn();
 		if (!t?.id) s("err", "请先切到左侧目标网页（http/https）");
 		else {
-			ce(!0);
+			oe(!0);
 			try {
-				await $t(t.id);
-				let n = Ke(e), r = await chrome.tabs.sendMessage(t.id, {
+				await fn(t.id);
+				let n = Be(e), r = await chrome.tabs.sendMessage(t.id, {
 					type: "SENTINEL_RUN_SCRAPE_STEPS",
 					steps: e.preSteps,
 					params: n
@@ -15497,36 +16134,36 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 			} catch (e) {
 				s("err", `试跑失败：${e instanceof Error ? e.message : String(e)}`);
 			} finally {
-				ce(!1);
+				oe(!1);
 			}
 		}
-	}, it = (e) => {
+	}, He = (e) => {
 		let t = (e.inputParams || []).filter((e) => (e.key || "").trim());
-		return t.length === 0 ? null : /* @__PURE__ */ (0, R.jsxs)("div", {
+		return t.length === 0 ? null : /* @__PURE__ */ (0, z.jsxs)("div", {
 			className: "sp-runtime-params",
-			children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+			children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 				className: "sp-row-between",
-				children: [/* @__PURE__ */ (0, R.jsx)("span", {
+				children: [/* @__PURE__ */ (0, z.jsx)("span", {
 					style: {
 						fontSize: 11.5,
 						fontWeight: 700,
 						color: "var(--text)"
 					},
 					children: "本次运行入参"
-				}), /* @__PURE__ */ (0, R.jsx)("span", {
+				}), /* @__PURE__ */ (0, z.jsx)("span", {
 					className: "sp-muted",
 					style: { fontSize: 11 },
 					children: "直接修改即可重跑"
 				})]
 			}), t.map((t) => {
-				let n = ze(e, t), r = (t.options || []).map((e) => e.trim()).filter(Boolean);
-				return /* @__PURE__ */ (0, R.jsxs)("div", {
+				let n = Re(e, t), r = (t.options || []).map((e) => e.trim()).filter(Boolean);
+				return /* @__PURE__ */ (0, z.jsxs)("div", {
 					className: "sp-runtime-param-row",
-					children: [/* @__PURE__ */ (0, R.jsx)("span", {
+					children: [/* @__PURE__ */ (0, z.jsx)("span", {
 						className: "sp-runtime-param-label",
 						title: `${t.label || t.key} ({{${t.key}}})`,
 						children: t.label || t.key
-					}), r.length > 0 ? /* @__PURE__ */ (0, R.jsxs)("select", {
+					}), r.length > 0 ? /* @__PURE__ */ (0, z.jsxs)("select", {
 						className: "sp-select",
 						style: {
 							minBlockSize: 28,
@@ -15534,22 +16171,22 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 							fontSize: 12
 						},
 						value: n,
-						onChange: (n) => Be(e.id, t.key, n.target.value),
+						onChange: (n) => ze(e.id, t.key, n.target.value),
 						children: [
-							!r.includes(n) && n && /* @__PURE__ */ (0, R.jsx)("option", {
+							!r.includes(n) && n && /* @__PURE__ */ (0, z.jsx)("option", {
 								value: n,
 								children: n
 							}),
-							!n && /* @__PURE__ */ (0, R.jsx)("option", {
+							!n && /* @__PURE__ */ (0, z.jsx)("option", {
 								value: "",
 								children: "（不指定）"
 							}),
-							r.map((e) => /* @__PURE__ */ (0, R.jsx)("option", {
+							r.map((e) => /* @__PURE__ */ (0, z.jsx)("option", {
 								value: e,
 								children: e
 							}, e))
 						]
-					}) : /* @__PURE__ */ (0, R.jsx)("input", {
+					}) : /* @__PURE__ */ (0, z.jsx)("input", {
 						className: "sp-input",
 						style: {
 							minBlockSize: 28,
@@ -15557,13 +16194,13 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 							fontSize: 12
 						},
 						value: n,
-						onChange: (n) => Be(e.id, t.key, n.target.value),
+						onChange: (n) => ze(e.id, t.key, n.target.value),
 						placeholder: t.placeholder || `输入 ${t.label || t.key}…`
 					})]
 				}, t.id);
 			})]
 		});
-	}, mt = async (e, t) => {
+	}, Ue = async (e, t) => {
 		if (e.paginationMode === "api_replay") {
 			if (!e.apiReplay?.urlTemplate?.trim()) {
 				s("err", "请先选择已录制的 JSON 接口或填写接口 URL");
@@ -15581,29 +16218,29 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 			s("err", "已启用点击翻页，请先点选「下一页」按钮，或切换为「不翻页 / 滚动加载」");
 			return;
 		}
-		let n = Ke(e), r = await De(e);
+		let n = Be(e), r = await Te(e);
 		d && d.id === r.id && f(r), await chrome.runtime.sendMessage({
 			type: "SENTINEL_START_SCRAPE",
 			task: r,
 			autoDeliver: t,
 			runtimeParams: n
 		}), s("info", t ? "已启动自动采集，完成后自动投递给 Agent…" : "已启动自动采集…");
-	}, gt = async (e) => {
+	}, We = async (e) => {
 		let t = await chrome.runtime.sendMessage({
 			type: "SENTINEL_RESUME_SCRAPE",
 			autoDeliver: e
 		});
 		t?.ok ? s("ok", "已从断点恢复继续采集…") : s("err", t?.error || "断点续采失败");
-	}, yt = async () => {
+	}, Ge = async () => {
 		await chrome.runtime.sendMessage({ type: "SENTINEL_STOP_SCRAPE" }), s("info", "正在暂停采集并保存断点（已抓数据安全保留）…");
-	}, bt = async () => {
+	}, Ke = async () => {
 		if (!h || h.rows.length === 0) {
 			s("err", "暂无采集结果可投递");
 			return;
 		}
-		let e = d || c.find((e) => e.id === h.taskId) || lt({
+		let e = d || c.find((e) => e.id === h.taskId) || xt({
 			name: h.taskName,
-			..._e()
+			...ge()
 		});
 		te(!0);
 		try {
@@ -15616,9 +16253,9 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 		} finally {
 			te(!1);
 		}
-	}, xt = async () => {
+	}, Je = async () => {
 		if (h && h.rows.length !== 0) {
-			oe(!0);
+			j(!0);
 			try {
 				let t = await S(e, {
 					columns: h.columns,
@@ -15628,16 +16265,16 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 					columns: n,
 					rows: t.rows
 				};
-				await Ne(r), g(r), s("ok", `✨ ${t.summary || `AI 已自动拆分 ${t.added_columns?.length || 0} 列规范字段`}`);
+				await Fe(r), g(r), s("ok", `✨ ${t.summary || `AI 已自动拆分 ${t.added_columns?.length || 0} 列规范字段`}`);
 			} catch (e) {
 				s("err", `AI 清洗拆列失败：${e instanceof Error ? e.message : String(e)}`);
 			} finally {
-				oe(!1);
+				j(!1);
 			}
 		}
-	}, St = async () => {
+	}, et = async () => {
 		if (h && h.rows.length !== 0) {
-			A(!0);
+			M(!0);
 			try {
 				let t = await ee(e, {
 					sourceRule: h.taskName,
@@ -15648,24 +16285,24 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 			} catch (e) {
 				s("err", `趋势追踪录入失败：${e instanceof Error ? e.message : String(e)}`);
 			} finally {
-				A(!1);
+				M(!1);
 			}
 		}
-	}, Ct = async () => {
-		await Ne(null), g(null), p && p.status !== "running" && (await je(null), m(null)), s("info", "已删除最近采集数据");
-	}, wt = async (e) => {
+	}, ct = async () => {
+		await Fe(null), g(null), p && p.status !== "running" && (await Ne(null), m(null)), s("info", "已删除最近采集数据");
+	}, ft = async (e) => {
 		if (!h) return;
 		let t = h.rows.filter((t, n) => n !== e);
 		if (t.length === 0) {
-			await Ct();
+			await ct();
 			return;
 		}
 		let n = {
 			...h,
 			rows: t
 		};
-		await Ne(n), g(n);
-	}, Tt = p?.status === "running", Et = (e, t) => {
+		await Fe(n), g(n);
+	}, pt = p?.status === "running", mt = (e, t) => {
 		d && f({
 			...d,
 			fields: d.fields.map((n, r) => r === e ? {
@@ -15673,12 +16310,12 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 				...t
 			} : n)
 		});
-	}, Dt = (e) => {
+	}, ht = (e) => {
 		d && f({
 			...d,
 			fields: d.fields.filter((t, n) => n !== e)
 		});
-	}, Ot = (e) => {
+	}, gt = (e) => {
 		if (!d) return;
 		let t = d.apiReplay || {
 			enabled: !0,
@@ -15698,7 +16335,7 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 				...e
 			}
 		});
-	}, V = (e) => {
+	}, Et = (e) => {
 		if (!d) return;
 		let t = d.fields.find((e) => e.extractType === "href")?.name || d.fields.find((e) => /链接|url|href/i.test(e.name))?.name || "", n = d.detailEnrich || {
 			enabled: !1,
@@ -15716,7 +16353,7 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 				...e
 			}
 		});
-	}, kt = (e) => {
+	}, Ot = (e) => {
 		if (!d) return;
 		let t = {
 			...d.detailEnrich?.detailTable || {
@@ -15730,12 +16367,12 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 			},
 			...e
 		};
-		V({
+		Et({
 			enabled: !0,
 			detailTable: t,
 			...e.enabled === !0 && (d.detailEnrich?.fields?.length || 0) === 0 ? { autoExtractBody: !1 } : {}
 		});
-	}, At = (e) => {
+	}, jt = (e) => {
 		if (!d) return;
 		let t = d.detailEnrich?.detailApiReplay || {
 			enabled: !0,
@@ -15750,7 +16387,7 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 			arrayPath: "",
 			fieldMap: []
 		};
-		V({
+		Et({
 			enabled: !0,
 			mode: "api_replay",
 			detailApiReplay: {
@@ -15758,9 +16395,9 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 				...e
 			}
 		});
-	}, jt = (e) => {
+	}, Mt = (e) => {
 		let t = e.arrayPaths[0];
-		At({
+		jt({
 			enabled: !0,
 			urlTemplate: e.url,
 			method: e.method === "POST" ? "POST" : "GET",
@@ -15772,7 +16409,7 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 			pageStep: 1,
 			arrayPath: t?.path || "",
 			fieldMap: []
-		}), t?.path && kt({
+		}), t?.path && Ot({
 			enabled: !0,
 			expandRows: !0
 		}), s("ok", `已选用详情接口（${e.method} · 数组路径：${t?.path || "单条对象"}），请将请求里的商品 ID 替换为 {{row.列名}}`);
@@ -15786,12 +16423,12 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 				...t
 			} : n)
 		});
-	}, Pt = (e) => {
+	}, V = (e) => {
 		d && f({
 			...d,
 			inputParams: (d.inputParams || []).filter((t, n) => n !== e)
 		});
-	}, Ft = (e, t) => {
+	}, Pt = (e, t) => {
 		if (!d) return;
 		let n = d.preSteps || [];
 		f({
@@ -15801,84 +16438,84 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 				...t
 			} : n)
 		});
-	}, It = (e) => {
+	}, Ft = (e) => {
 		d && f({
 			...d,
 			preSteps: (d.preSteps || []).filter((t, n) => n !== e)
 		});
-	}, Lt = (e, t) => {
+	}, It = (e, t) => {
 		if (!d) return;
 		let n = [...d.preSteps || []], r = e + t;
 		r < 0 || r >= n.length || ([n[e], n[r]] = [n[r], n[e]], f({
 			...d,
 			preSteps: n
 		}));
-	}, Rt = (e, t) => {
+	}, Lt = (e, t) => {
 		if (!d) return;
 		let n = d.detailEnrich?.drawerPreSteps || [];
-		V({ drawerPreSteps: n.map((n, r) => r === e ? {
+		Et({ drawerPreSteps: n.map((n, r) => r === e ? {
 			...n,
 			...t
 		} : n) });
-	}, zt = (e) => {
+	}, Rt = (e) => {
 		if (!d) return;
 		let t = d.detailEnrich?.drawerPreSteps || [];
-		V({ drawerPreSteps: t.filter((t, n) => n !== e) });
+		Et({ drawerPreSteps: t.filter((t, n) => n !== e) });
 	};
-	return /* @__PURE__ */ (0, R.jsxs)("div", {
+	return /* @__PURE__ */ (0, z.jsxs)("div", {
 		style: {
 			display: "flex",
 			flexDirection: "column",
 			gap: 10
 		},
 		children: [
-			p && (Tt || p.status === "error" || p.status === "done" || p.status === "stopped") && /* @__PURE__ */ (0, R.jsxs)("div", {
-				className: `sp-card ${Tt ? "sp-scrape-running" : ""}`,
+			p && (pt || p.status === "error" || p.status === "done" || p.status === "stopped") && /* @__PURE__ */ (0, z.jsxs)("div", {
+				className: `sp-card ${pt ? "sp-scrape-running" : ""}`,
 				children: [
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-row-between",
-						children: [/* @__PURE__ */ (0, R.jsx)("strong", {
+						children: [/* @__PURE__ */ (0, z.jsx)("strong", {
 							className: "sp-section-title",
-							children: Tt ? /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [/* @__PURE__ */ (0, R.jsx)(He, { size: 12 }), " 正在自动采集…"] }) : p.status === "error" ? /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [/* @__PURE__ */ (0, R.jsx)(B, { size: 12 }), " 采集中断"] }) : /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [/* @__PURE__ */ (0, R.jsx)(qe, { size: 12 }), " 采集状态"] })
-						}), Tt ? /* @__PURE__ */ (0, R.jsxs)("button", {
+							children: pt ? /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [/* @__PURE__ */ (0, z.jsx)(Xe, { size: 12 }), " 正在自动采集…"] }) : p.status === "error" ? /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [/* @__PURE__ */ (0, z.jsx)(B, { size: 12 }), " 采集中断"] }) : /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [/* @__PURE__ */ (0, z.jsx)(tt, { size: 12 }), " 采集状态"] })
+						}), pt ? /* @__PURE__ */ (0, z.jsxs)("button", {
 							type: "button",
 							className: "sp-btn danger sm",
-							onClick: () => void yt(),
-							children: [/* @__PURE__ */ (0, R.jsx)(Ue, { size: 11 }), " 暂停并存断点"]
-						}) : /* @__PURE__ */ (0, R.jsx)("button", {
+							onClick: () => void Ge(),
+							children: [/* @__PURE__ */ (0, z.jsx)(Ze, { size: 11 }), " 暂停并存断点"]
+						}) : /* @__PURE__ */ (0, z.jsx)("button", {
 							type: "button",
 							className: "sp-btn ghost sm",
 							onClick: async () => {
-								await je(null), m(null);
+								await Ne(null), m(null);
 							},
 							children: "关闭"
 						})]
 					}),
-					/* @__PURE__ */ (0, R.jsx)("div", {
+					/* @__PURE__ */ (0, z.jsx)("div", {
 						style: { fontSize: 13 },
 						children: p.message
 					}),
-					Tt && p.maxPages > 0 && /* @__PURE__ */ (0, R.jsx)("div", {
+					pt && p.maxPages > 0 && /* @__PURE__ */ (0, z.jsx)("div", {
 						className: "sp-progress-bar",
-						children: /* @__PURE__ */ (0, R.jsx)("div", {
+						children: /* @__PURE__ */ (0, z.jsx)("div", {
 							className: "sp-progress-fill",
 							style: { width: `${Math.min(100, Math.round(p.currentPage / p.maxPages * 100))}%` }
 						})
 					})
 				]
 			}),
-			_ && !Tt && /* @__PURE__ */ (0, R.jsxs)("div", {
+			_ && !pt && /* @__PURE__ */ (0, z.jsxs)("div", {
 				className: "sp-card sp-checkpoint-banner",
-				children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+				children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 					className: "sp-row-between",
-					children: [/* @__PURE__ */ (0, R.jsxs)("strong", {
+					children: [/* @__PURE__ */ (0, z.jsxs)("strong", {
 						className: "sp-section-title",
 						children: [
-							/* @__PURE__ */ (0, R.jsx)(Ue, { size: 12 }),
+							/* @__PURE__ */ (0, z.jsx)(Ze, { size: 12 }),
 							" 未完成断点：",
 							_.taskName
 						]
-					}), /* @__PURE__ */ (0, R.jsxs)("span", {
+					}), /* @__PURE__ */ (0, z.jsxs)("span", {
 						className: "sp-pill orange",
 						children: [
 							"第 ",
@@ -15888,55 +16525,55 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 							" 条"
 						]
 					})]
-				}), /* @__PURE__ */ (0, R.jsxs)("div", {
+				}), /* @__PURE__ */ (0, z.jsxs)("div", {
 					className: "sp-row",
 					children: [
-						/* @__PURE__ */ (0, R.jsxs)("button", {
+						/* @__PURE__ */ (0, z.jsxs)("button", {
 							type: "button",
 							className: "sp-btn accent sm",
-							onClick: () => void gt(!0),
+							onClick: () => void We(!0),
 							children: [
-								/* @__PURE__ */ (0, R.jsx)(He, { size: 10 }),
+								/* @__PURE__ */ (0, z.jsx)(Xe, { size: 10 }),
 								" 第 ",
 								_.currentPage + 1,
 								" 页续采并投递"
 							]
 						}),
-						/* @__PURE__ */ (0, R.jsx)("button", {
+						/* @__PURE__ */ (0, z.jsx)("button", {
 							type: "button",
 							className: "sp-btn sm",
-							onClick: () => void gt(!1),
+							onClick: () => void We(!1),
 							children: "仅续采"
 						}),
-						/* @__PURE__ */ (0, R.jsx)("button", {
+						/* @__PURE__ */ (0, z.jsx)("button", {
 							type: "button",
 							className: "sp-btn ghost sm",
 							onClick: async () => {
-								await Fe(null), v(null);
+								await Le(null), v(null);
 							},
 							children: "丢弃"
 						})
 					]
 				})]
 			}),
-			!d && /* @__PURE__ */ (0, R.jsxs)("div", {
+			!d && /* @__PURE__ */ (0, z.jsxs)("div", {
 				className: "sp-card sp-ai-card",
 				children: [
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-row-between",
-						children: [/* @__PURE__ */ (0, R.jsxs)("strong", {
+						children: [/* @__PURE__ */ (0, z.jsxs)("strong", {
 							className: "sp-section-title",
-							children: [/* @__PURE__ */ (0, R.jsx)(Ve, { size: 13 }), " AI 副驾驶 · 一句话采集"]
-						}), /* @__PURE__ */ (0, R.jsx)("span", {
+							children: [/* @__PURE__ */ (0, z.jsx)(Ye, { size: 13 }), " AI 副驾驶 · 一句话采集"]
+						}), /* @__PURE__ */ (0, z.jsx)("span", {
 							className: "sp-pill violet",
 							children: "AUTONOMOUS"
 						})]
 					}),
-					/* @__PURE__ */ (0, R.jsx)("p", {
+					/* @__PURE__ */ (0, z.jsx)("p", {
 						className: "sp-muted",
 						children: "「AI 极速填表」直连轻量模型秒级生成采集配置；「派给哨兵 Bot」会在星序 Bot 工作室创建可追溯的任务会话。"
 					}),
-					/* @__PURE__ */ (0, R.jsx)("textarea", {
+					/* @__PURE__ */ (0, z.jsx)("textarea", {
 						className: "sp-textarea",
 						style: {
 							minHeight: 58,
@@ -15944,90 +16581,90 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 							fontSize: 13
 						},
 						value: C,
-						onChange: (e) => ne(e.target.value),
+						onChange: (e) => w(e.target.value),
 						onKeyDown: (e) => {
-							e.key !== "Enter" || e.shiftKey || w || ie || (e.preventDefault(), be());
+							e.key !== "Enter" || e.shiftKey || T || re || (e.preventDefault(), ye());
 						},
 						placeholder: "例如：抓取前 5 页列表与每条详情，提取编号、标题、状态与更新时间…"
 					}),
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-row",
 						children: [
-							/* @__PURE__ */ (0, R.jsxs)("button", {
+							/* @__PURE__ */ (0, z.jsxs)("button", {
 								type: "button",
 								className: "sp-btn accent sm",
 								style: { flex: 1 },
-								disabled: w || ie,
+								disabled: T || re,
 								title: "直连星序轻量辅助模型秒级填好下方采集表单（不创建 Bot 会话）",
-								onClick: () => void be(),
+								onClick: () => void ye(),
 								children: [
-									/* @__PURE__ */ (0, R.jsx)(qe, { size: 11 }),
+									/* @__PURE__ */ (0, z.jsx)(tt, { size: 11 }),
 									" ",
-									w ? "规划中…" : "AI 极速填表"
+									T ? "规划中…" : "AI 极速填表"
 								]
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("button", {
+							/* @__PURE__ */ (0, z.jsxs)("button", {
 								type: "button",
 								className: "sp-btn violet sm",
 								style: { flex: 1 },
-								disabled: w || ie,
+								disabled: T || re,
 								title: "派生「网页哨兵专才」Bot 会话亲自远程采集整理，并在 Bot 工作室保留任务会话记录",
-								onClick: () => void L(),
+								onClick: () => void R(),
 								children: [
-									/* @__PURE__ */ (0, R.jsx)(Je, { size: 12 }),
+									/* @__PURE__ */ (0, z.jsx)(nt, { size: 12 }),
 									" ",
-									ie ? "派单中…" : "派给哨兵 Bot"
+									re ? "派单中…" : "派给哨兵 Bot"
 								]
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("button", {
+							/* @__PURE__ */ (0, z.jsxs)("button", {
 								type: "button",
 								className: "sp-btn sm",
-								disabled: w || ie,
+								disabled: T || re,
 								title: "仅嗅探当前页面的表格、商品卡与 JSON 接口",
-								onClick: () => void ye(),
-								children: [/* @__PURE__ */ (0, R.jsx)(Ge, { size: 12 }), " 嗅探"]
+								onClick: () => void ve(),
+								children: [/* @__PURE__ */ (0, z.jsx)($e, { size: 12 }), " 嗅探"]
 							})
 						]
 					}),
-					E && (E.candidates.length > 0 || E.recordedApis.length > 0) && /* @__PURE__ */ (0, R.jsxs)("div", {
+					D && (D.candidates.length > 0 || D.recordedApis.length > 0) && /* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-sniff-results",
-						children: [E.candidates.map((e, t) => /* @__PURE__ */ (0, R.jsxs)("button", {
+						children: [D.candidates.map((e, t) => /* @__PURE__ */ (0, z.jsxs)("button", {
 							type: "button",
 							className: "sp-sniff-item",
-							onClick: () => void xe(t),
-							children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+							onClick: () => void be(t),
+							children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-row-between",
-								children: [/* @__PURE__ */ (0, R.jsx)("strong", { children: e.label }), /* @__PURE__ */ (0, R.jsx)("span", {
+								children: [/* @__PURE__ */ (0, z.jsx)("strong", { children: e.label }), /* @__PURE__ */ (0, z.jsx)("span", {
 									className: "sp-pill green",
 									children: "选用 →"
 								})]
-							}), /* @__PURE__ */ (0, R.jsxs)("div", {
+							}), /* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-rule-meta",
 								children: ["字段：", e.fields.map((e) => e.name).join(" · ")]
 							})]
-						}, `${e.itemSelector}-${t}`)), E.recordedApis.slice(0, 2).map((e) => /* @__PURE__ */ (0, R.jsxs)("button", {
+						}, `${e.itemSelector}-${t}`)), D.recordedApis.slice(0, 2).map((e) => /* @__PURE__ */ (0, z.jsxs)("button", {
 							type: "button",
 							className: "sp-sniff-item is-api",
-							onClick: () => Ce(e),
-							children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+							onClick: () => Se(e),
+							children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-row-between",
-								children: [/* @__PURE__ */ (0, R.jsxs)("strong", {
+								children: [/* @__PURE__ */ (0, z.jsxs)("strong", {
 									style: {
 										display: "inline-flex",
 										alignItems: "center",
 										gap: 4
 									},
 									children: [
-										/* @__PURE__ */ (0, R.jsx)(Ye, { size: 11 }),
+										/* @__PURE__ */ (0, z.jsx)(rt, { size: 11 }),
 										" 已录到 JSON 接口（",
 										e.arrayPaths[0]?.count || 0,
 										" 条/页）"
 									]
-								}), /* @__PURE__ */ (0, R.jsx)("span", {
+								}), /* @__PURE__ */ (0, z.jsx)("span", {
 									className: "sp-pill violet",
 									children: "100× 直采 →"
 								})]
-							}), /* @__PURE__ */ (0, R.jsxs)("div", {
+							}), /* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-rule-meta",
 								children: [
 									e.method,
@@ -16039,27 +16676,27 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 					})
 				]
 			}),
-			d ? /* @__PURE__ */ (0, R.jsx)(R.Fragment, { children: /* @__PURE__ */ (0, R.jsxs)("div", {
+			d ? /* @__PURE__ */ (0, z.jsx)(z.Fragment, { children: /* @__PURE__ */ (0, z.jsxs)("div", {
 				className: "sp-card",
 				children: [
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-row-between",
-						children: [/* @__PURE__ */ (0, R.jsx)("strong", {
+						children: [/* @__PURE__ */ (0, z.jsx)("strong", {
 							className: "sp-section-title",
 							children: "配置采集方案"
-						}), /* @__PURE__ */ (0, R.jsxs)("button", {
+						}), /* @__PURE__ */ (0, z.jsxs)("button", {
 							type: "button",
 							className: "sp-btn ghost sm",
 							onClick: () => f(null),
-							children: [/* @__PURE__ */ (0, R.jsx)(tt, { size: 12 }), " 返回列表"]
+							children: [/* @__PURE__ */ (0, z.jsx)(lt, { size: 12 }), " 返回列表"]
 						})]
 					}),
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-field",
-						children: [/* @__PURE__ */ (0, R.jsx)("label", {
+						children: [/* @__PURE__ */ (0, z.jsx)("label", {
 							className: "sp-label",
 							children: "采集任务名称"
-						}), /* @__PURE__ */ (0, R.jsx)("input", {
+						}), /* @__PURE__ */ (0, z.jsx)("input", {
 							className: "sp-input",
 							value: d.name,
 							onChange: (e) => f({
@@ -16069,17 +16706,17 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 							placeholder: "例如：商品价格采集 / 工单台账采集"
 						})]
 					}),
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-field",
-						children: [/* @__PURE__ */ (0, R.jsx)("label", {
+						children: [/* @__PURE__ */ (0, z.jsx)("label", {
 							className: "sp-label",
 							children: "目标网页 URL（Agent 定时执行时自动新建标签页打开此地址）"
-						}), /* @__PURE__ */ (0, R.jsxs)("div", {
+						}), /* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "sp-row",
-							children: [/* @__PURE__ */ (0, R.jsx)("input", {
+							children: [/* @__PURE__ */ (0, z.jsx)("input", {
 								className: "sp-input",
 								style: { flex: 1 },
-								value: d.targetUrl ?? ut(d),
+								value: d.targetUrl ?? St(d),
 								onChange: (e) => {
 									let t = e.target.value;
 									f({
@@ -16088,22 +16725,22 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 										...d.paginationMode === "all_matching_tabs" ? {} : { urlPattern: t }
 									});
 								},
-								placeholder: "https://agentseller-eu.temu.com/main/flux-analysis"
-							}), /* @__PURE__ */ (0, R.jsx)("button", {
+								placeholder: "https://portal.example.com/main/list"
+							}), /* @__PURE__ */ (0, z.jsx)("button", {
 								type: "button",
 								className: "sp-btn sm",
 								title: "读取左侧当前活动标签页地址",
-								onClick: () => void Re(),
+								onClick: () => void ke(),
 								children: "读当前页"
 							})]
 						})]
 					}),
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-field",
-						children: [/* @__PURE__ */ (0, R.jsx)("label", {
+						children: [/* @__PURE__ */ (0, z.jsx)("label", {
 							className: "sp-label",
 							children: "采集类型"
-						}), /* @__PURE__ */ (0, R.jsxs)("select", {
+						}), /* @__PURE__ */ (0, z.jsxs)("select", {
 							className: "sp-select",
 							value: d.mode,
 							onChange: (e) => f({
@@ -16111,65 +16748,65 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 								mode: e.target.value,
 								paginationMode: e.target.value === "single" ? "none" : d.paginationMode
 							}),
-							children: [/* @__PURE__ */ (0, R.jsx)("option", {
+							children: [/* @__PURE__ */ (0, z.jsx)("option", {
 								value: "list",
 								children: "列表 / 表格多行采集（支持翻页 / API 直采）"
-							}), /* @__PURE__ */ (0, R.jsx)("option", {
+							}), /* @__PURE__ */ (0, z.jsx)("option", {
 								value: "single",
 								children: "单页多字段详情采集"
 							})]
 						})]
 					}),
-					/* @__PURE__ */ (0, R.jsxs)("details", {
+					/* @__PURE__ */ (0, z.jsxs)("details", {
 						className: "sp-action-box",
 						open: (d.inputParams?.length || 0) > 0 || (d.preSteps?.length || 0) > 0,
 						children: [
-							/* @__PURE__ */ (0, R.jsx)("summary", {
+							/* @__PURE__ */ (0, z.jsx)("summary", {
 								style: {
 									fontSize: 13,
 									fontWeight: 700,
 									cursor: "pointer"
 								},
-								children: "采集入参 & 前置筛选操作（URL 无入参也能选店铺/站点/填 SPU 查询）"
+								children: "采集入参 & 前置筛选操作（URL 无入参也能自动选条件/填值查询）"
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("p", {
+							/* @__PURE__ */ (0, z.jsxs)("p", {
 								className: "sp-muted",
 								style: { marginTop: 4 },
 								children: [
-									"定义每次运行可动态填写的入参（如店铺、区域、SPU ID），在采集前自动操作页面筛选并点击查询，也可在 API 直采请求中以 ",
-									/* @__PURE__ */ (0, R.jsx)("code", { children: "{{参数名}}" }),
+									"定义每次运行可动态填写的入参（如账号、区域、筛选编号），在采集前自动操作页面筛选并点击查询，也可在 API 直采请求中以 ",
+									/* @__PURE__ */ (0, z.jsx)("code", { children: "{{参数名}}" }),
 									" 注入。"
 								]
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("div", {
+							/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-row-between",
 								style: { marginTop: 6 },
-								children: [/* @__PURE__ */ (0, R.jsxs)("strong", {
+								children: [/* @__PURE__ */ (0, z.jsxs)("strong", {
 									style: { fontSize: 12.5 },
 									children: [
 										"运行入参（",
 										d.inputParams?.length || 0,
 										"）"
 									]
-								}), /* @__PURE__ */ (0, R.jsxs)("button", {
+								}), /* @__PURE__ */ (0, z.jsxs)("button", {
 									type: "button",
 									className: "sp-btn sm",
 									onClick: () => {
 										let e = (d.inputParams?.length || 0) + 1, t = [
 											{
-												key: "shop",
-												label: "店铺",
-												placeholder: "如：Lakora Garden"
+												key: "account",
+												label: "账号/分组",
+												placeholder: "如：示例账号A"
 											},
 											{
 												key: "region",
 												label: "区域/站点",
-												placeholder: "如：欧区"
+												placeholder: "如：区域A"
 											},
 											{
-												key: "spu_id",
-												label: "SPU ID",
-												placeholder: "如：9957673282"
+												key: "item_id",
+												label: "条目编号",
+												placeholder: "如：ITEM-1001"
 											}
 										][e - 1] || {
 											key: `param_${e}`,
@@ -16178,49 +16815,49 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 										};
 										f({
 											...d,
-											inputParams: [...d.inputParams || [], ot(t)]
+											inputParams: [...d.inputParams || [], vt(t)]
 										});
 									},
-									children: [/* @__PURE__ */ (0, R.jsx)(nt, { size: 11 }), " 添加入参"]
+									children: [/* @__PURE__ */ (0, z.jsx)(ut, { size: 11 }), " 添加入参"]
 								})]
 							}),
-							(d.inputParams || []).map((e, t) => /* @__PURE__ */ (0, R.jsxs)("div", {
+							(d.inputParams || []).map((e, t) => /* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-step-card",
-								children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+								children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 									className: "sp-row",
 									style: { gap: 4 },
 									children: [
-										/* @__PURE__ */ (0, R.jsx)("input", {
+										/* @__PURE__ */ (0, z.jsx)("input", {
 											className: "sp-input",
 											style: { width: "38%" },
 											value: e.key,
 											onChange: (e) => Nt(t, { key: e.target.value.replace(/\s+/g, "_") }),
-											placeholder: "变量名 (如 spu_id)"
+											placeholder: "变量名 (如 item_id)"
 										}),
-										/* @__PURE__ */ (0, R.jsx)("input", {
+										/* @__PURE__ */ (0, z.jsx)("input", {
 											className: "sp-input",
 											style: { flex: 1 },
 											value: e.label,
 											onChange: (e) => Nt(t, { label: e.target.value }),
-											placeholder: "显示名称 (如 SPU ID)"
+											placeholder: "显示名称 (如 条目编号)"
 										}),
-										/* @__PURE__ */ (0, R.jsx)("button", {
+										/* @__PURE__ */ (0, z.jsx)("button", {
 											type: "button",
 											className: "sp-btn danger sm",
-											onClick: () => Pt(t),
+											onClick: () => V(t),
 											children: "删"
 										})
 									]
-								}), /* @__PURE__ */ (0, R.jsxs)("div", {
+								}), /* @__PURE__ */ (0, z.jsxs)("div", {
 									className: "sp-row",
 									style: { gap: 4 },
-									children: [/* @__PURE__ */ (0, R.jsx)("input", {
+									children: [/* @__PURE__ */ (0, z.jsx)("input", {
 										className: "sp-input",
 										style: { width: "44%" },
 										value: e.defaultValue,
 										onChange: (e) => Nt(t, { defaultValue: e.target.value }),
-										placeholder: "默认值 (如 9957673282)"
-									}), /* @__PURE__ */ (0, R.jsx)("input", {
+										placeholder: "默认值 (如 ITEM-1001)"
+									}), /* @__PURE__ */ (0, z.jsx)("input", {
 										className: "sp-input",
 										style: { flex: 1 },
 										value: (e.options || []).join(","),
@@ -16228,153 +16865,153 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 											let n = e.target.value.split(/[,，]/).map((e) => e.trim()).filter(Boolean);
 											Nt(t, { options: n.length > 0 ? n : void 0 });
 										},
-										placeholder: "可选预设(逗号分隔, 如 全球,美国,欧区)"
+										placeholder: "可选预设(逗号分隔, 如 选项A,选项B,选项C)"
 									})]
 								})]
 							}, e.id)),
-							(d.inputParams?.length || 0) > 0 && /* @__PURE__ */ (0, R.jsxs)("label", {
+							(d.inputParams?.length || 0) > 0 && /* @__PURE__ */ (0, z.jsxs)("label", {
 								className: "sp-check",
-								children: [/* @__PURE__ */ (0, R.jsx)("input", {
+								children: [/* @__PURE__ */ (0, z.jsx)("input", {
 									type: "checkbox",
 									checked: d.attachParamsToRows !== !1,
 									onChange: (e) => f({
 										...d,
 										attachParamsToRows: e.target.checked
 									})
-								}), /* @__PURE__ */ (0, R.jsx)("span", { children: "将本次运行入参自动附带到采集结果列（区分店铺/区域/SPU）" })]
+								}), /* @__PURE__ */ (0, z.jsx)("span", { children: "将本次运行入参自动附带到采集结果列（区分不同入参组合）" })]
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("div", {
+							/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-row-between",
 								style: { marginTop: 8 },
-								children: [/* @__PURE__ */ (0, R.jsxs)("strong", {
+								children: [/* @__PURE__ */ (0, z.jsxs)("strong", {
 									style: { fontSize: 12.5 },
 									children: [
 										"采集前页面操作步骤（",
 										d.preSteps?.length || 0,
 										"）"
 									]
-								}), /* @__PURE__ */ (0, R.jsxs)("div", {
+								}), /* @__PURE__ */ (0, z.jsxs)("div", {
 									className: "sp-row",
 									style: { gap: 4 },
-									children: [(d.preSteps?.length || 0) > 0 && /* @__PURE__ */ (0, R.jsxs)("button", {
+									children: [(d.preSteps?.length || 0) > 0 && /* @__PURE__ */ (0, z.jsxs)("button", {
 										type: "button",
 										className: "sp-btn sm",
-										disabled: j,
-										onClick: () => void et(d),
+										disabled: N,
+										onClick: () => void Ve(d),
 										children: [
-											/* @__PURE__ */ (0, R.jsx)(He, { size: 10 }),
+											/* @__PURE__ */ (0, z.jsx)(Xe, { size: 10 }),
 											" ",
-											j ? "试跑中…" : "试跑前置"
+											N ? "试跑中…" : "试跑前置"
 										]
-									}), /* @__PURE__ */ (0, R.jsxs)("button", {
+									}), /* @__PURE__ */ (0, z.jsxs)("button", {
 										type: "button",
 										className: "sp-btn accent sm",
 										onClick: () => f({
 											...d,
-											preSteps: [...d.preSteps || [], st({
+											preSteps: [...d.preSteps || [], yt({
 												type: "click_text",
 												label: `步骤 ${(d.preSteps?.length || 0) + 1}`,
 												matchText: "查询",
 												ms: 800
 											})]
 										}),
-										children: [/* @__PURE__ */ (0, R.jsx)(nt, { size: 11 }), " 添加步骤"]
+										children: [/* @__PURE__ */ (0, z.jsx)(ut, { size: 11 }), " 添加步骤"]
 									})]
 								})]
 							}),
 							(d.preSteps || []).map((e, t) => {
 								let n = `pre_step_${e.id}`, r = (d.inputParams || []).filter((e) => e.key.trim());
-								return /* @__PURE__ */ (0, R.jsxs)("div", {
+								return /* @__PURE__ */ (0, z.jsxs)("div", {
 									className: "sp-step-card",
 									children: [
-										/* @__PURE__ */ (0, R.jsxs)("div", {
+										/* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-row",
 											style: { gap: 4 },
 											children: [
-												/* @__PURE__ */ (0, R.jsxs)("select", {
+												/* @__PURE__ */ (0, z.jsxs)("select", {
 													className: "sp-select",
 													style: { width: "44%" },
 													value: e.type,
-													onChange: (e) => Ft(t, { type: e.target.value }),
+													onChange: (e) => Pt(t, { type: e.target.value }),
 													children: [
-														/* @__PURE__ */ (0, R.jsx)("option", {
+														/* @__PURE__ */ (0, z.jsx)("option", {
 															value: "fill",
 															children: "📝 填入输入框"
 														}),
-														/* @__PURE__ */ (0, R.jsx)("option", {
+														/* @__PURE__ */ (0, z.jsx)("option", {
 															value: "select",
 															children: "▾ 选择下拉项"
 														}),
-														/* @__PURE__ */ (0, R.jsx)("option", {
+														/* @__PURE__ */ (0, z.jsx)("option", {
 															value: "click",
 															children: "🖱️ 点击元素"
 														}),
-														/* @__PURE__ */ (0, R.jsx)("option", {
+														/* @__PURE__ */ (0, z.jsx)("option", {
 															value: "click_text",
 															children: "🔤 按文字点击"
 														}),
-														/* @__PURE__ */ (0, R.jsx)("option", {
+														/* @__PURE__ */ (0, z.jsx)("option", {
 															value: "wait",
 															children: "⏱️ 等待加载"
 														})
 													]
 												}),
-												/* @__PURE__ */ (0, R.jsx)("input", {
+												/* @__PURE__ */ (0, z.jsx)("input", {
 													className: "sp-input",
 													style: { flex: 1 },
 													value: e.label || "",
-													onChange: (e) => Ft(t, { label: e.target.value }),
+													onChange: (e) => Pt(t, { label: e.target.value }),
 													placeholder: "步骤说明"
 												}),
-												/* @__PURE__ */ (0, R.jsx)("button", {
+												/* @__PURE__ */ (0, z.jsx)("button", {
 													type: "button",
 													className: "sp-btn ghost sm",
 													style: { padding: "2px 5px" },
 													disabled: t === 0,
 													title: "上移",
-													onClick: () => Lt(t, -1),
+													onClick: () => It(t, -1),
 													children: "↑"
 												}),
-												/* @__PURE__ */ (0, R.jsx)("button", {
+												/* @__PURE__ */ (0, z.jsx)("button", {
 													type: "button",
 													className: "sp-btn ghost sm",
 													style: { padding: "2px 5px" },
 													disabled: t === (d.preSteps?.length || 1) - 1,
 													title: "下移",
-													onClick: () => Lt(t, 1),
+													onClick: () => It(t, 1),
 													children: "↓"
 												}),
-												/* @__PURE__ */ (0, R.jsx)("button", {
+												/* @__PURE__ */ (0, z.jsx)("button", {
 													type: "button",
 													className: "sp-btn danger sm",
-													onClick: () => It(t),
+													onClick: () => Ft(t),
 													children: "删"
 												})
 											]
 										}),
-										e.type !== "wait" && /* @__PURE__ */ (0, R.jsxs)("div", {
+										e.type !== "wait" && /* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-row",
 											style: { gap: 4 },
-											children: [/* @__PURE__ */ (0, R.jsx)("input", {
+											children: [/* @__PURE__ */ (0, z.jsx)("input", {
 												className: "sp-input",
 												style: { flex: 1 },
 												value: e.selector || "",
 												onFocus: () => {
-													e.selector?.trim() && P({
+													e.selector?.trim() && F({
 														key: n,
 														mode: "single",
 														selector: e.selector,
 														label: e.label || "前置元素"
 													}, "focus");
 												},
-												onBlur: () => I(n),
-												onChange: (e) => Ft(t, { selector: e.target.value }),
+												onBlur: () => L(n),
+												onChange: (e) => Pt(t, { selector: e.target.value }),
 												placeholder: e.type === "click_text" ? "限定区域选择器（可选，留空全页按文字查找）" : e.type === "select" ? "下拉触发元素选择器（可点右侧 🎯 点选）" : "目标元素 CSS 选择器（点右侧 🎯 点选）"
-											}), /* @__PURE__ */ (0, R.jsxs)("button", {
+											}), /* @__PURE__ */ (0, z.jsxs)("button", {
 												type: "button",
 												className: "sp-btn accent sm",
 												onClick: () => {
-													de.current = {
+													le.current = {
 														scope: "pre",
 														stepId: e.id
 													}, o({
@@ -16382,43 +17019,43 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 														purpose: "scrape_pre_target"
 													});
 												},
-												children: [/* @__PURE__ */ (0, R.jsx)(z, { size: 11 }), " 点选"]
+												children: [/* @__PURE__ */ (0, z.jsx)(qe, { size: 11 }), " 点选"]
 											})]
 										}),
-										ge(n),
-										(e.type === "fill" || e.type === "select" || e.type === "click_text") && /* @__PURE__ */ (0, R.jsxs)("div", {
+										he(n),
+										(e.type === "fill" || e.type === "select" || e.type === "click_text") && /* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-row",
 											style: { gap: 4 },
-											children: [r.length > 0 && /* @__PURE__ */ (0, R.jsxs)("select", {
+											children: [r.length > 0 && /* @__PURE__ */ (0, z.jsxs)("select", {
 												className: "sp-select",
 												style: { width: "42%" },
 												value: e.paramKey || "",
-												onChange: (e) => Ft(t, { paramKey: e.target.value }),
-												children: [/* @__PURE__ */ (0, R.jsx)("option", {
+												onChange: (e) => Pt(t, { paramKey: e.target.value }),
+												children: [/* @__PURE__ */ (0, z.jsx)("option", {
 													value: "",
 													children: "固定值/模板"
-												}), r.map((e) => /* @__PURE__ */ (0, R.jsxs)("option", {
+												}), r.map((e) => /* @__PURE__ */ (0, z.jsxs)("option", {
 													value: e.key,
 													children: ["入参：", e.label || e.key]
 												}, e.id))]
-											}), !e.paramKey && /* @__PURE__ */ (0, R.jsx)("input", {
+											}), !e.paramKey && /* @__PURE__ */ (0, z.jsx)("input", {
 												className: "sp-input",
 												style: { flex: 1 },
 												value: e.type === "click_text" ? e.matchText || "" : e.staticValue || "",
-												onChange: (n) => Ft(t, e.type === "click_text" ? { matchText: n.target.value } : { staticValue: n.target.value }),
-												placeholder: e.type === "click_text" ? "点击的文字（如 欧区 / 查询 / {{region}}）" : e.type === "select" ? "选项文字（如 Lakora Garden / {{shop}}）" : "填入内容（如 9957673282 / {{spu_id}}）"
+												onChange: (n) => Pt(t, e.type === "click_text" ? { matchText: n.target.value } : { staticValue: n.target.value }),
+												placeholder: e.type === "click_text" ? "点击的文字（如 选项A / 查询 / {{region}}）" : e.type === "select" ? "选项文字（如 示例账号A / {{account}}）" : "填入内容（如 ITEM-1001 / {{item_id}}）"
 											})]
 										}),
-										/* @__PURE__ */ (0, R.jsxs)("div", {
+										/* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-row-between",
-											children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+											children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 												className: "sp-row",
 												style: { gap: 4 },
-												children: [/* @__PURE__ */ (0, R.jsx)("span", {
+												children: [/* @__PURE__ */ (0, z.jsx)("span", {
 													className: "sp-muted",
 													style: { fontSize: 11 },
 													children: e.type === "wait" ? "等待时长(ms)" : "执行后等待(ms)"
-												}), /* @__PURE__ */ (0, R.jsx)("input", {
+												}), /* @__PURE__ */ (0, z.jsx)("input", {
 													type: "number",
 													min: 100,
 													max: 15e3,
@@ -16430,16 +17067,16 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 														fontSize: 11.5
 													},
 													value: e.ms ?? (e.type === "wait" ? 1e3 : 600),
-													onChange: (e) => Ft(t, { ms: Math.max(100, Number(e.target.value) || 500) })
+													onChange: (e) => Pt(t, { ms: Math.max(100, Number(e.target.value) || 500) })
 												})]
-											}), e.type !== "wait" && /* @__PURE__ */ (0, R.jsxs)("label", {
+											}), e.type !== "wait" && /* @__PURE__ */ (0, z.jsxs)("label", {
 												className: "sp-check",
 												style: { fontSize: 11.5 },
-												children: [/* @__PURE__ */ (0, R.jsx)("input", {
+												children: [/* @__PURE__ */ (0, z.jsx)("input", {
 													type: "checkbox",
 													checked: !!e.optional,
-													onChange: (e) => Ft(t, { optional: e.target.checked })
-												}), /* @__PURE__ */ (0, R.jsx)("span", { children: "找不到/为空时跳过" })]
+													onChange: (e) => Pt(t, { optional: e.target.checked })
+												}), /* @__PURE__ */ (0, z.jsx)("span", { children: "找不到/为空时跳过" })]
 											})]
 										})
 									]
@@ -16447,43 +17084,43 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 							})
 						]
 					}),
-					d.mode === "list" && d.paginationMode !== "api_replay" && /* @__PURE__ */ (0, R.jsxs)("div", {
+					d.mode === "list" && d.paginationMode !== "api_replay" && /* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-action-box",
 						onMouseEnter: () => {
-							d.itemSelector.trim() && P({
+							d.itemSelector.trim() && F({
 								key: "row",
 								mode: "rows",
 								selector: d.itemSelector,
 								label: "列表行"
 							}, "hover");
 						},
-						onMouseLeave: () => F("row"),
+						onMouseLeave: () => I("row"),
 						children: [
-							/* @__PURE__ */ (0, R.jsxs)("div", {
+							/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-row-between",
-								children: [/* @__PURE__ */ (0, R.jsx)("strong", {
+								children: [/* @__PURE__ */ (0, z.jsx)("strong", {
 									style: { fontSize: 13 },
 									children: "第 1 步：圈选一行 / 商品卡片"
-								}), /* @__PURE__ */ (0, R.jsxs)("button", {
+								}), /* @__PURE__ */ (0, z.jsxs)("button", {
 									type: "button",
 									className: "sp-btn sm",
 									onClick: () => o({
 										listMode: !0,
 										purpose: "scrape_row"
 									}),
-									children: [/* @__PURE__ */ (0, R.jsx)(Xe, { size: 12 }), " 圈选行或卡片"]
+									children: [/* @__PURE__ */ (0, z.jsx)(it, { size: 12 }), " 圈选行或卡片"]
 								})]
 							}),
-							/* @__PURE__ */ (0, R.jsx)("input", {
+							/* @__PURE__ */ (0, z.jsx)("input", {
 								className: "sp-input",
 								value: d.itemSelector,
-								onFocus: () => void P({
+								onFocus: () => void F({
 									key: "row",
 									mode: "rows",
 									selector: d.itemSelector,
 									label: "列表行"
 								}, "focus"),
-								onClick: () => void P({
+								onClick: () => void F({
 									key: "row",
 									mode: "rows",
 									selector: d.itemSelector,
@@ -16494,24 +17131,24 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 									f({
 										...d,
 										itemSelector: t
-									}), P({
+									}), F({
 										key: "row",
 										mode: "rows",
 										selector: t,
 										label: "列表行"
 									}, "focus");
 								},
-								onBlur: () => I("row"),
+								onBlur: () => L("row"),
 								placeholder: "支持表格行与多列电商商品卡片，悬停或点击此框立即在页面高亮验证"
 							}),
-							ge("row")
+							he("row")
 						]
 					}),
-					d.paginationMode !== "api_replay" && /* @__PURE__ */ (0, R.jsxs)("div", {
+					d.paginationMode !== "api_replay" && /* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-action-box",
-						children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+						children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "sp-row-between",
-							children: [/* @__PURE__ */ (0, R.jsxs)("strong", {
+							children: [/* @__PURE__ */ (0, z.jsxs)("strong", {
 								style: { fontSize: 13 },
 								children: [
 									"第 ",
@@ -16520,9 +17157,9 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 									d.fields.length,
 									"）"
 								]
-							}), /* @__PURE__ */ (0, R.jsxs)("div", {
+							}), /* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-row",
-								children: [/* @__PURE__ */ (0, R.jsxs)("button", {
+								children: [/* @__PURE__ */ (0, z.jsxs)("button", {
 									type: "button",
 									className: "sp-btn accent sm",
 									onClick: () => o({
@@ -16530,18 +17167,18 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 										purpose: "scrape_field",
 										rowSelector: d.mode === "list" ? d.itemSelector : ""
 									}),
-									children: [/* @__PURE__ */ (0, R.jsx)(z, { size: 12 }), " 点选页面字段"]
-								}), /* @__PURE__ */ (0, R.jsxs)("button", {
+									children: [/* @__PURE__ */ (0, z.jsx)(qe, { size: 12 }), " 点选页面字段"]
+								}), /* @__PURE__ */ (0, z.jsxs)("button", {
 									type: "button",
 									className: "sp-btn sm ghost",
 									onClick: () => f({
 										...d,
-										fields: [...d.fields, at({ name: `字段${d.fields.length + 1}` })]
+										fields: [...d.fields, _t({ name: `字段${d.fields.length + 1}` })]
 									}),
-									children: [/* @__PURE__ */ (0, R.jsx)(nt, { size: 11 }), " 手填"]
+									children: [/* @__PURE__ */ (0, z.jsx)(ut, { size: 11 }), " 手填"]
 								})]
 							})]
-						}), d.fields.length === 0 ? /* @__PURE__ */ (0, R.jsx)("p", {
+						}), d.fields.length === 0 ? /* @__PURE__ */ (0, z.jsx)("p", {
 							className: "sp-muted",
 							children: d.mode === "list" ? "点击「🎯 点选页面字段」逐列点选（悬停可预览整列）；留空时将自动提取表格各列或整行文本。" : "点击「🎯 点选页面字段」在页面上逐个点选标题、金额、状态、链接等元素。"
 						}) : d.fields.map((e, t) => {
@@ -16553,96 +17190,96 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 								label: e.name || `字段${t + 1}`,
 								extractType: e.extractType
 							};
-							return /* @__PURE__ */ (0, R.jsxs)("div", {
-								className: `sp-scrape-field-row ${M?.key === n ? "is-inspecting" : ""}`,
-								onMouseEnter: () => void P(r, "hover"),
-								onMouseLeave: () => F(n),
+							return /* @__PURE__ */ (0, z.jsxs)("div", {
+								className: `sp-scrape-field-row ${ue?.key === n ? "is-inspecting" : ""}`,
+								onMouseEnter: () => void F(r, "hover"),
+								onMouseLeave: () => I(n),
 								children: [
-									/* @__PURE__ */ (0, R.jsxs)("div", {
+									/* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "sp-row",
 										style: { gap: 4 },
 										children: [
-											/* @__PURE__ */ (0, R.jsx)("input", {
+											/* @__PURE__ */ (0, z.jsx)("input", {
 												className: "sp-input",
 												style: { width: "36%" },
 												value: e.name,
-												onChange: (e) => Et(t, { name: e.target.value }),
+												onChange: (e) => mt(t, { name: e.target.value }),
 												placeholder: "字段名"
 											}),
-											/* @__PURE__ */ (0, R.jsxs)("select", {
+											/* @__PURE__ */ (0, z.jsxs)("select", {
 												className: "sp-select",
 												style: { flex: 1 },
 												value: e.extractType,
-												onChange: (e) => Et(t, { extractType: e.target.value }),
+												onChange: (e) => mt(t, { extractType: e.target.value }),
 												children: [
-													/* @__PURE__ */ (0, R.jsx)("option", {
+													/* @__PURE__ */ (0, z.jsx)("option", {
 														value: "text",
 														children: "文本内容"
 													}),
-													/* @__PURE__ */ (0, R.jsx)("option", {
+													/* @__PURE__ */ (0, z.jsx)("option", {
 														value: "price",
 														children: "价格数字 (自动清洗 ¥/小数)"
 													}),
-													/* @__PURE__ */ (0, R.jsx)("option", {
+													/* @__PURE__ */ (0, z.jsx)("option", {
 														value: "href",
 														children: "商品/详情链接 (href)"
 													}),
-													/* @__PURE__ */ (0, R.jsx)("option", {
+													/* @__PURE__ */ (0, z.jsx)("option", {
 														value: "src",
 														children: "图片地址 (支持懒加载 src)"
 													}),
-													/* @__PURE__ */ (0, R.jsx)("option", {
+													/* @__PURE__ */ (0, z.jsx)("option", {
 														value: "attr",
 														children: "自定义属性"
 													}),
-													/* @__PURE__ */ (0, R.jsx)("option", {
+													/* @__PURE__ */ (0, z.jsx)("option", {
 														value: "html",
 														children: "HTML"
 													})
 												]
 											}),
-											/* @__PURE__ */ (0, R.jsx)("button", {
+											/* @__PURE__ */ (0, z.jsx)("button", {
 												type: "button",
 												className: "sp-btn danger sm",
-												onClick: () => Dt(t),
+												onClick: () => ht(t),
 												children: "删"
 											})
 										]
 									}),
-									/* @__PURE__ */ (0, R.jsx)("input", {
+									/* @__PURE__ */ (0, z.jsx)("input", {
 										className: "sp-input",
 										value: e.selector,
-										onFocus: () => void P(r, "focus"),
-										onClick: () => void P(r, "focus"),
+										onFocus: () => void F(r, "focus"),
+										onClick: () => void F(r, "focus"),
 										onChange: (e) => {
 											let n = e.target.value;
-											Et(t, { selector: n }), P({
+											mt(t, { selector: n }), F({
 												...r,
 												selector: n
 											}, "focus");
 										},
-										onBlur: () => I(n),
+										onBlur: () => L(n),
 										placeholder: d.mode === "list" ? "行内相对选择器（悬停或点击即可在网页亮起验证）" : "元素 CSS 选择器（悬停或点击亮起预览）"
 									}),
-									ge(n),
-									e.extractType === "attr" && /* @__PURE__ */ (0, R.jsx)("input", {
+									he(n),
+									e.extractType === "attr" && /* @__PURE__ */ (0, z.jsx)("input", {
 										className: "sp-input",
 										value: e.attrName || "",
-										onChange: (e) => Et(t, { attrName: e.target.value }),
+										onChange: (e) => mt(t, { attrName: e.target.value }),
 										placeholder: "属性名，如 data-id"
 									})
 								]
 							}, e.id);
 						})]
 					}),
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-action-box",
 						children: [
-							/* @__PURE__ */ (0, R.jsx)("strong", {
+							/* @__PURE__ */ (0, z.jsx)("strong", {
 								style: { fontSize: 13 },
 								children: "翻页引擎 & 性能模式"
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("select", {
+							/* @__PURE__ */ (0, z.jsxs)("select", {
 								className: "sp-select",
 								value: d.paginationMode,
 								onChange: (e) => {
@@ -16650,115 +17287,115 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 									f({
 										...d,
 										paginationMode: t
-									}), t === "api_replay" && Se();
+									}), t === "api_replay" && xe();
 								},
 								children: [
-									d.mode === "list" && /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [
-										/* @__PURE__ */ (0, R.jsx)("option", {
+									d.mode === "list" && /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [
+										/* @__PURE__ */ (0, z.jsx)("option", {
 											value: "click_next",
 											children: "点击「下一页」按钮自动翻页（通用推荐）"
 										}),
-										/* @__PURE__ */ (0, R.jsx)("option", {
+										/* @__PURE__ */ (0, z.jsx)("option", {
 											value: "api_replay",
 											children: "⚡ API 协议直采（零渲染，快 50~100 倍！）"
 										}),
-										/* @__PURE__ */ (0, R.jsx)("option", {
+										/* @__PURE__ */ (0, z.jsx)("option", {
 											value: "scroll_load",
 											children: "自动向下滚动加载（瀑布流/无限滚动）"
 										})
 									] }),
-									/* @__PURE__ */ (0, R.jsx)("option", {
+									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "all_matching_tabs",
 										children: "批量采集当前窗口已打开的同类标签页（多商品对比）"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("option", {
+									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "none",
 										children: "不翻页（仅采集当前页）"
 									})
 								]
 							}),
-							d.paginationMode === "api_replay" && /* @__PURE__ */ (0, R.jsxs)("div", {
+							d.paginationMode === "api_replay" && /* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-api-replay-box",
 								children: [
-									/* @__PURE__ */ (0, R.jsxs)("div", {
+									/* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "sp-row-between",
-										children: [/* @__PURE__ */ (0, R.jsx)("span", {
+										children: [/* @__PURE__ */ (0, z.jsx)("span", {
 											className: "sp-muted",
 											children: "在页面点一次翻页，即可录制并直接回放后台 JSON 接口"
-										}), /* @__PURE__ */ (0, R.jsxs)("button", {
+										}), /* @__PURE__ */ (0, z.jsxs)("button", {
 											type: "button",
 											className: "sp-btn sm",
-											onClick: () => void Se(),
-											children: [/* @__PURE__ */ (0, R.jsx)(We, { size: 12 }), " 刷新接口列表"]
+											onClick: () => void xe(),
+											children: [/* @__PURE__ */ (0, z.jsx)(Qe, { size: 12 }), " 刷新接口列表"]
 										})]
 									}),
-									D.length > 0 && /* @__PURE__ */ (0, R.jsx)("div", {
+									O.length > 0 && /* @__PURE__ */ (0, z.jsx)("div", {
 										className: "sp-sniff-results",
-										children: D.slice(0, 5).map((e) => /* @__PURE__ */ (0, R.jsxs)("button", {
+										children: O.slice(0, 5).map((e) => /* @__PURE__ */ (0, z.jsxs)("button", {
 											type: "button",
 											className: "sp-sniff-item is-api",
-											onClick: () => Ce(e),
-											children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+											onClick: () => Se(e),
+											children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 												className: "sp-row-between",
-												children: [/* @__PURE__ */ (0, R.jsxs)("strong", { children: [
+												children: [/* @__PURE__ */ (0, z.jsxs)("strong", { children: [
 													e.method,
 													" · ",
 													e.arrayPaths[0]?.path || "$",
 													" (",
 													e.arrayPaths[0]?.count || 0,
 													" 条)"
-												] }), /* @__PURE__ */ (0, R.jsx)("span", {
+												] }), /* @__PURE__ */ (0, z.jsx)("span", {
 													className: "sp-pill blue",
 													children: "选用"
 												})]
-											}), /* @__PURE__ */ (0, R.jsx)("div", {
+											}), /* @__PURE__ */ (0, z.jsx)("div", {
 												className: "sp-rule-meta",
 												children: e.url
 											})]
 										}, e.id))
 									}),
-									/* @__PURE__ */ (0, R.jsxs)("div", {
+									/* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "sp-field-grid",
-										children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+										children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-field",
-											children: [/* @__PURE__ */ (0, R.jsx)("label", {
+											children: [/* @__PURE__ */ (0, z.jsx)("label", {
 												className: "sp-label",
 												children: "请求方法"
-											}), /* @__PURE__ */ (0, R.jsxs)("select", {
+											}), /* @__PURE__ */ (0, z.jsxs)("select", {
 												className: "sp-select",
 												value: d.apiReplay?.method || "GET",
-												onChange: (e) => Ot({ method: e.target.value === "POST" ? "POST" : "GET" }),
-												children: [/* @__PURE__ */ (0, R.jsx)("option", {
+												onChange: (e) => gt({ method: e.target.value === "POST" ? "POST" : "GET" }),
+												children: [/* @__PURE__ */ (0, z.jsx)("option", {
 													value: "GET",
 													children: "GET"
-												}), /* @__PURE__ */ (0, R.jsx)("option", {
+												}), /* @__PURE__ */ (0, z.jsx)("option", {
 													value: "POST",
 													children: "POST (JSON / Form)"
 												})]
 											})]
-										}), /* @__PURE__ */ (0, R.jsxs)("div", {
+										}), /* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-field",
-											children: [/* @__PURE__ */ (0, R.jsx)("label", {
+											children: [/* @__PURE__ */ (0, z.jsx)("label", {
 												className: "sp-label",
 												children: "翻页参数位置"
-											}), /* @__PURE__ */ (0, R.jsxs)("select", {
+											}), /* @__PURE__ */ (0, z.jsxs)("select", {
 												className: "sp-select",
 												value: d.apiReplay?.pageParamLocation || "query",
-												onChange: (e) => Ot({ pageParamLocation: e.target.value }),
+												onChange: (e) => gt({ pageParamLocation: e.target.value }),
 												children: [
-													/* @__PURE__ */ (0, R.jsx)("option", {
+													/* @__PURE__ */ (0, z.jsx)("option", {
 														value: "query",
 														children: "URL 查询参数"
 													}),
-													/* @__PURE__ */ (0, R.jsx)("option", {
+													/* @__PURE__ */ (0, z.jsx)("option", {
 														value: "body_json",
 														children: "POST JSON Body"
 													}),
-													/* @__PURE__ */ (0, R.jsx)("option", {
+													/* @__PURE__ */ (0, z.jsx)("option", {
 														value: "body_form",
 														children: "POST Form Body"
 													}),
-													/* @__PURE__ */ (0, R.jsxs)("option", {
+													/* @__PURE__ */ (0, z.jsxs)("option", {
 														value: "path",
 														children: ["模板手动 ", "{{page}}"]
 													})
@@ -16766,9 +17403,9 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 											})]
 										})]
 									}),
-									/* @__PURE__ */ (0, R.jsxs)("div", {
+									/* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "sp-field",
-										children: [/* @__PURE__ */ (0, R.jsxs)("label", {
+										children: [/* @__PURE__ */ (0, z.jsxs)("label", {
 											className: "sp-label",
 											children: [
 												"接口 URL 模板（支持 ",
@@ -16777,25 +17414,25 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 												"{{入参名}}",
 												"）"
 											]
-										}), /* @__PURE__ */ (0, R.jsx)("input", {
+										}), /* @__PURE__ */ (0, z.jsx)("input", {
 											className: "sp-input",
 											value: d.apiReplay?.urlTemplate || "",
-											onChange: (e) => Ot({ urlTemplate: e.target.value }),
+											onChange: (e) => gt({ urlTemplate: e.target.value }),
 											placeholder: "https://example.com/api/list?page=1"
 										})]
 									}),
-									(d.apiReplay?.method === "POST" || !!d.apiReplay?.bodyTemplate) && /* @__PURE__ */ (0, R.jsxs)("div", {
+									(d.apiReplay?.method === "POST" || !!d.apiReplay?.bodyTemplate) && /* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "sp-field",
 										children: [
-											/* @__PURE__ */ (0, R.jsxs)("label", {
+											/* @__PURE__ */ (0, z.jsxs)("label", {
 												className: "sp-label",
 												children: [
 													"POST 请求体模板（支持 ",
 													"{{入参名}}",
-													" 注入 SPU/站点等筛选条件）"
+													" 注入筛选条件）"
 												]
 											}),
-											/* @__PURE__ */ (0, R.jsx)("textarea", {
+											/* @__PURE__ */ (0, z.jsx)("textarea", {
 												className: "sp-textarea",
 												style: {
 													minHeight: 62,
@@ -16803,80 +17440,80 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 													fontSize: 11.5
 												},
 												value: d.apiReplay?.bodyTemplate || "",
-												onChange: (e) => Ot({ bodyTemplate: e.target.value }),
-												placeholder: "例如：{\"pageNo\": 1, \"spuIdList\": [\"{{spu_id}}\"]}"
+												onChange: (e) => gt({ bodyTemplate: e.target.value }),
+												placeholder: "例如：{\"pageNo\": 1, \"itemIds\": [\"{{item_id}}\"]}"
 											}),
-											(d.inputParams?.length || 0) > 0 && /* @__PURE__ */ (0, R.jsx)("div", {
+											(d.inputParams?.length || 0) > 0 && /* @__PURE__ */ (0, z.jsx)("div", {
 												className: "sp-chip-row",
-												children: (d.inputParams || []).filter((e) => e.key.trim()).map((e) => /* @__PURE__ */ (0, R.jsxs)("button", {
+												children: (d.inputParams || []).filter((e) => e.key.trim()).map((e) => /* @__PURE__ */ (0, z.jsxs)("button", {
 													type: "button",
 													className: "sp-var-chip",
 													title: `点击插入 {{${e.key}}} 到请求体`,
-													onClick: () => Ot({ bodyTemplate: `${d.apiReplay?.bodyTemplate || ""}{{${e.key}}}` }),
+													onClick: () => gt({ bodyTemplate: `${d.apiReplay?.bodyTemplate || ""}{{${e.key}}}` }),
 													children: ["+ ", `{{${e.key}}}`]
 												}, e.id))
 											})
 										]
 									}),
-									/* @__PURE__ */ (0, R.jsxs)("div", {
+									/* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "sp-field-grid",
-										children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+										children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-field",
-											children: [/* @__PURE__ */ (0, R.jsx)("label", {
+											children: [/* @__PURE__ */ (0, z.jsx)("label", {
 												className: "sp-label",
 												children: "翻页参数名（支持嵌套如 pager.page）"
-											}), /* @__PURE__ */ (0, R.jsx)("input", {
+											}), /* @__PURE__ */ (0, z.jsx)("input", {
 												className: "sp-input",
 												value: d.apiReplay?.pageParamName || "page",
-												onChange: (e) => Ot({ pageParamName: e.target.value })
+												onChange: (e) => gt({ pageParamName: e.target.value })
 											})]
-										}), /* @__PURE__ */ (0, R.jsxs)("div", {
+										}), /* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-field",
-											children: [/* @__PURE__ */ (0, R.jsx)("label", {
+											children: [/* @__PURE__ */ (0, z.jsx)("label", {
 												className: "sp-label",
 												children: "数据数组路径 (arrayPath)"
-											}), /* @__PURE__ */ (0, R.jsx)("input", {
+											}), /* @__PURE__ */ (0, z.jsx)("input", {
 												className: "sp-input",
 												value: d.apiReplay?.arrayPath || "$",
-												onChange: (e) => Ot({ arrayPath: e.target.value })
+												onChange: (e) => gt({ arrayPath: e.target.value })
 											})]
 										})]
 									}),
-									/* @__PURE__ */ (0, R.jsxs)("div", {
+									/* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "sp-field-grid",
-										children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+										children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-field",
-											children: [/* @__PURE__ */ (0, R.jsx)("label", {
+											children: [/* @__PURE__ */ (0, z.jsx)("label", {
 												className: "sp-label",
 												children: "起始页码 / offset"
-											}), /* @__PURE__ */ (0, R.jsx)("input", {
+											}), /* @__PURE__ */ (0, z.jsx)("input", {
 												type: "number",
 												className: "sp-input",
 												value: d.apiReplay?.startPage ?? 1,
-												onChange: (e) => Ot({ startPage: Number(e.target.value) || 0 })
+												onChange: (e) => gt({ startPage: Number(e.target.value) || 0 })
 											})]
-										}), /* @__PURE__ */ (0, R.jsxs)("div", {
+										}), /* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-field",
-											children: [/* @__PURE__ */ (0, R.jsx)("label", {
+											children: [/* @__PURE__ */ (0, z.jsx)("label", {
 												className: "sp-label",
 												children: "每页步长（页码填 1，offset 填每页条数）"
-											}), /* @__PURE__ */ (0, R.jsx)("input", {
+											}), /* @__PURE__ */ (0, z.jsx)("input", {
 												type: "number",
 												min: 1,
 												className: "sp-input",
 												value: d.apiReplay?.pageStep ?? 1,
-												onChange: (e) => Ot({ pageStep: Math.max(1, Number(e.target.value) || 1) })
+												onChange: (e) => gt({ pageStep: Math.max(1, Number(e.target.value) || 1) })
 											})]
 										})]
 									})
 								]
 							}),
-							d.paginationMode === "all_matching_tabs" && /* @__PURE__ */ (0, R.jsxs)("div", {
+							d.paginationMode === "all_matching_tabs" && /* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-field",
-								children: [/* @__PURE__ */ (0, R.jsx)("label", {
+								children: [/* @__PURE__ */ (0, z.jsx)("label", {
 									className: "sp-label",
 									children: "匹配标签页 URL（留空则自动匹配当前域名全部标签页）"
-								}), /* @__PURE__ */ (0, R.jsx)("input", {
+								}), /* @__PURE__ */ (0, z.jsx)("input", {
 									className: "sp-input",
 									value: d.urlPattern,
 									onChange: (e) => f({
@@ -16886,28 +17523,28 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 									placeholder: "例如：https://item.jd.com/*"
 								})]
 							}),
-							d.paginationMode === "click_next" && /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+							d.paginationMode === "click_next" && /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-row",
-								children: [/* @__PURE__ */ (0, R.jsx)("input", {
+								children: [/* @__PURE__ */ (0, z.jsx)("input", {
 									className: "sp-input",
 									style: { flex: 1 },
 									value: d.nextPageSelector,
 									onMouseEnter: () => {
-										d.nextPageSelector.trim() && P({
+										d.nextPageSelector.trim() && F({
 											key: "next",
 											mode: "single",
 											selector: d.nextPageSelector,
 											label: "下一页按钮"
 										}, "hover");
 									},
-									onMouseLeave: () => F("next"),
-									onFocus: () => void P({
+									onMouseLeave: () => I("next"),
+									onFocus: () => void F({
 										key: "next",
 										mode: "single",
 										selector: d.nextPageSelector,
 										label: "下一页按钮"
 									}, "focus"),
-									onClick: () => void P({
+									onClick: () => void F({
 										key: "next",
 										mode: "single",
 										selector: d.nextPageSelector,
@@ -16918,33 +17555,33 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 										f({
 											...d,
 											nextPageSelector: t
-										}), P({
+										}), F({
 											key: "next",
 											mode: "single",
 											selector: t,
 											label: "下一页按钮"
 										}, "focus");
 									},
-									onBlur: () => I("next"),
+									onBlur: () => L("next"),
 									placeholder: "点击右侧按钮在网页上点选「下一页」"
-								}), /* @__PURE__ */ (0, R.jsxs)("button", {
+								}), /* @__PURE__ */ (0, z.jsxs)("button", {
 									type: "button",
 									className: "sp-btn accent sm",
 									onClick: () => o({
 										listMode: !1,
 										purpose: "scrape_next"
 									}),
-									children: [/* @__PURE__ */ (0, R.jsx)(z, { size: 12 }), " 选下一页"]
+									children: [/* @__PURE__ */ (0, z.jsx)(qe, { size: 12 }), " 选下一页"]
 								})]
-							}), ge("next")] }),
-							d.paginationMode !== "none" && /* @__PURE__ */ (0, R.jsxs)("div", {
+							}), he("next")] }),
+							d.paginationMode !== "none" && /* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-field-grid",
-								children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+								children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 									className: "sp-field",
-									children: [/* @__PURE__ */ (0, R.jsx)("label", {
+									children: [/* @__PURE__ */ (0, z.jsx)("label", {
 										className: "sp-label",
 										children: d.paginationMode === "all_matching_tabs" ? "最多采集标签页" : "最多翻页数"
-									}), /* @__PURE__ */ (0, R.jsx)("input", {
+									}), /* @__PURE__ */ (0, z.jsx)("input", {
 										type: "number",
 										min: 1,
 										max: 500,
@@ -16955,12 +17592,12 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 											maxPages: Math.max(1, Number(e.target.value) || 10)
 										})
 									})]
-								}), /* @__PURE__ */ (0, R.jsxs)("div", {
+								}), /* @__PURE__ */ (0, z.jsxs)("div", {
 									className: "sp-field",
-									children: [/* @__PURE__ */ (0, R.jsx)("label", {
+									children: [/* @__PURE__ */ (0, z.jsx)("label", {
 										className: "sp-label",
 										children: "请求/翻页间隔 (ms)"
-									}), /* @__PURE__ */ (0, R.jsx)("input", {
+									}), /* @__PURE__ */ (0, z.jsx)("input", {
 										type: "number",
 										min: 120,
 										max: 15e3,
@@ -16973,14 +17610,14 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 									})]
 								})]
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("div", {
+							/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-row-between",
-								children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+								children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 									className: "sp-row",
-									children: [/* @__PURE__ */ (0, R.jsx)("label", {
+									children: [/* @__PURE__ */ (0, z.jsx)("label", {
 										className: "sp-label",
 										children: "条数上限 (IndexedDB 支持万级)"
-									}), /* @__PURE__ */ (0, R.jsx)("input", {
+									}), /* @__PURE__ */ (0, z.jsx)("input", {
 										type: "number",
 										min: 1,
 										max: 5e4,
@@ -16992,49 +17629,49 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 											maxItems: Math.max(1, Number(e.target.value) || 1e3)
 										})
 									})]
-								}), /* @__PURE__ */ (0, R.jsxs)("label", {
+								}), /* @__PURE__ */ (0, z.jsxs)("label", {
 									className: "sp-check",
-									children: [/* @__PURE__ */ (0, R.jsx)("input", {
+									children: [/* @__PURE__ */ (0, z.jsx)("input", {
 										type: "checkbox",
 										checked: d.dedupeByRow,
 										onChange: (e) => f({
 											...d,
 											dedupeByRow: e.target.checked
 										})
-									}), /* @__PURE__ */ (0, R.jsx)("span", { children: "跨页自动去重" })]
+									}), /* @__PURE__ */ (0, z.jsx)("span", { children: "跨页自动去重" })]
 								})]
 							}),
-							d.paginationMode !== "api_replay" && /* @__PURE__ */ (0, R.jsxs)("div", {
+							d.paginationMode !== "api_replay" && /* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-row",
-								children: [/* @__PURE__ */ (0, R.jsxs)("label", {
+								children: [/* @__PURE__ */ (0, z.jsxs)("label", {
 									className: "sp-check",
-									children: [/* @__PURE__ */ (0, R.jsx)("input", {
+									children: [/* @__PURE__ */ (0, z.jsx)("input", {
 										type: "checkbox",
 										checked: !!d.preScrollPage,
 										onChange: (e) => f({
 											...d,
 											preScrollPage: e.target.checked
 										})
-									}), /* @__PURE__ */ (0, R.jsx)("span", { children: "采集前慢速滚屏（加载电商底部商品与懒加载主图）" })]
-								}), /* @__PURE__ */ (0, R.jsxs)("label", {
+									}), /* @__PURE__ */ (0, z.jsx)("span", { children: "采集前慢速滚屏（加载电商底部商品与懒加载主图）" })]
+								}), /* @__PURE__ */ (0, z.jsxs)("label", {
 									className: "sp-check",
-									children: [/* @__PURE__ */ (0, R.jsx)("input", {
+									children: [/* @__PURE__ */ (0, z.jsx)("input", {
 										type: "checkbox",
 										checked: d.humanDelayJitter !== !1,
 										onChange: (e) => f({
 											...d,
 											humanDelayJitter: e.target.checked
 										})
-									}), /* @__PURE__ */ (0, R.jsx)("span", { children: "随机延迟防频控（遇到安全验证自动存断点暂停）" })]
+									}), /* @__PURE__ */ (0, z.jsx)("span", { children: "随机延迟防频控（遇到安全验证自动存断点暂停）" })]
 								})]
 							})
 						]
 					}),
-					/* @__PURE__ */ (0, R.jsxs)("details", {
+					/* @__PURE__ */ (0, z.jsxs)("details", {
 						className: "sp-action-box",
 						open: !!d.detailEnrich?.enabled,
 						children: [
-							/* @__PURE__ */ (0, R.jsx)("summary", {
+							/* @__PURE__ */ (0, z.jsx)("summary", {
 								style: {
 									fontSize: 13,
 									fontWeight: 700,
@@ -17042,34 +17679,34 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 								},
 								children: "二级详情 / 抽屉表格自动钻取（支持点击弹抽屉抓明细表 & 详情接口直采）"
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("label", {
+							/* @__PURE__ */ (0, z.jsxs)("label", {
 								className: "sp-check",
 								style: { marginTop: 6 },
-								children: [/* @__PURE__ */ (0, R.jsx)("input", {
+								children: [/* @__PURE__ */ (0, z.jsx)("input", {
 									type: "checkbox",
 									checked: !!d.detailEnrich?.enabled,
-									onChange: (e) => V({ enabled: e.target.checked })
-								}), /* @__PURE__ */ (0, R.jsx)("span", { children: "启用二级详情/抽屉自动下钻（支持提取抽屉内明细表格并按行 1:N 展开）" })]
+									onChange: (e) => Et({ enabled: e.target.checked })
+								}), /* @__PURE__ */ (0, z.jsx)("span", { children: "启用二级详情/抽屉自动下钻（支持提取抽屉内明细表格并按行 1:N 展开）" })]
 							}),
-							d.detailEnrich?.enabled && /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [
-								/* @__PURE__ */ (0, R.jsxs)("div", {
+							d.detailEnrich?.enabled && /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [
+								/* @__PURE__ */ (0, z.jsxs)("div", {
 									className: "sp-field",
-									children: [/* @__PURE__ */ (0, R.jsx)("label", {
+									children: [/* @__PURE__ */ (0, z.jsx)("label", {
 										className: "sp-label",
 										children: "下钻引擎"
-									}), /* @__PURE__ */ (0, R.jsxs)("select", {
+									}), /* @__PURE__ */ (0, z.jsxs)("select", {
 										className: "sp-select",
 										value: d.detailEnrich.mode,
 										onChange: (e) => {
 											let t = e.target.value;
-											V({ mode: t }), t === "api_replay" && Se();
+											Et({ mode: t }), t === "api_replay" && xe();
 										},
 										children: [
-											/* @__PURE__ */ (0, R.jsx)("option", {
+											/* @__PURE__ */ (0, z.jsx)("option", {
 												value: "click_row",
 												children: "🖱️ 模拟点击行/按钮弹抽屉下钻（适用于「查看详情」抽屉/弹窗/JS 跳转）"
 											}),
-											/* @__PURE__ */ (0, R.jsxs)("option", {
+											/* @__PURE__ */ (0, z.jsxs)("option", {
 												value: "api_replay",
 												children: [
 													"⚡ 详情接口直采（用 ",
@@ -17077,45 +17714,45 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 													" 直接回放抽屉 JSON 接口，免点击超快）"
 												]
 											}),
-											/* @__PURE__ */ (0, R.jsx)("option", {
+											/* @__PURE__ */ (0, z.jsx)("option", {
 												value: "tab",
 												children: "静默后台标签页按链接下钻（电商/动态网页推荐）"
 											}),
-											/* @__PURE__ */ (0, R.jsx)("option", {
+											/* @__PURE__ */ (0, z.jsx)("option", {
 												value: "fetch",
 												children: "高速后台 Fetch 按链接下钻（免开页，速度最快）"
 											})
 										]
 									})]
 								}),
-								d.detailEnrich.mode === "click_row" && /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [
-									/* @__PURE__ */ (0, R.jsxs)("div", {
+								d.detailEnrich.mode === "click_row" && /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [
+									/* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "sp-field",
-										children: [/* @__PURE__ */ (0, R.jsx)("label", {
+										children: [/* @__PURE__ */ (0, z.jsx)("label", {
 											className: "sp-label",
 											children: "行内点击按钮文字（推荐，不怕动态混淆类名）"
-										}), /* @__PURE__ */ (0, R.jsx)("input", {
+										}), /* @__PURE__ */ (0, z.jsx)("input", {
 											className: "sp-input",
 											value: d.detailEnrich.clickTargetText || "",
-											onChange: (e) => V({ clickTargetText: e.target.value }),
+											onChange: (e) => Et({ clickTargetText: e.target.value }),
 											placeholder: "例如：查看详情（留空则使用下方选择器或默认首链接）"
 										})]
 									}),
-									/* @__PURE__ */ (0, R.jsxs)("div", {
+									/* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "sp-field",
 										children: [
-											/* @__PURE__ */ (0, R.jsx)("label", {
+											/* @__PURE__ */ (0, z.jsx)("label", {
 												className: "sp-label",
 												children: "行内点击选择器（可选，与上方文字二选一）"
 											}),
-											/* @__PURE__ */ (0, R.jsxs)("div", {
+											/* @__PURE__ */ (0, z.jsxs)("div", {
 												className: "sp-row",
-												children: [/* @__PURE__ */ (0, R.jsx)("input", {
+												children: [/* @__PURE__ */ (0, z.jsx)("input", {
 													className: "sp-input",
 													style: { flex: 1 },
 													value: d.detailEnrich.clickTargetSelector || "",
 													onMouseEnter: () => {
-														d.detailEnrich?.clickTargetSelector?.trim() && P({
+														d.detailEnrich?.clickTargetSelector?.trim() && F({
 															key: "detail_click",
 															mode: "column",
 															rowSelector: d.itemSelector,
@@ -17123,9 +17760,9 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 															label: "行内点击位置"
 														}, "hover");
 													},
-													onMouseLeave: () => F("detail_click"),
+													onMouseLeave: () => I("detail_click"),
 													onFocus: () => {
-														d.detailEnrich?.clickTargetSelector?.trim() && P({
+														d.detailEnrich?.clickTargetSelector?.trim() && F({
 															key: "detail_click",
 															mode: "column",
 															rowSelector: d.itemSelector,
@@ -17135,11 +17772,11 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 													},
 													onChange: (e) => {
 														let t = e.target.value;
-														V({ clickTargetSelector: t });
+														Et({ clickTargetSelector: t });
 													},
-													onBlur: () => I("detail_click"),
+													onBlur: () => L("detail_click"),
 													placeholder: "留空按上方按钮文字匹配，或点右侧 🎯 点选"
-												}), /* @__PURE__ */ (0, R.jsxs)("button", {
+												}), /* @__PURE__ */ (0, z.jsxs)("button", {
 													type: "button",
 													className: "sp-btn accent sm",
 													onClick: () => o({
@@ -17147,53 +17784,53 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 														purpose: "scrape_detail_click",
 														rowSelector: d.itemSelector
 													}),
-													children: [/* @__PURE__ */ (0, R.jsx)(z, { size: 12 }), " 点选点击位"]
+													children: [/* @__PURE__ */ (0, z.jsx)(qe, { size: 12 }), " 点选点击位"]
 												})]
 											}),
-											ge("detail_click")
+											he("detail_click")
 										]
 									}),
-									d.paginationMode === "api_replay" && /* @__PURE__ */ (0, R.jsxs)("div", {
+									d.paginationMode === "api_replay" && /* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "sp-field",
-										children: [/* @__PURE__ */ (0, R.jsx)("label", {
+										children: [/* @__PURE__ */ (0, z.jsx)("label", {
 											className: "sp-label",
 											children: "行定位匹配列名（API直采+点抽屉时用于匹配当前页 DOM 行）"
-										}), /* @__PURE__ */ (0, R.jsx)("input", {
+										}), /* @__PURE__ */ (0, z.jsx)("input", {
 											className: "sp-input",
 											value: d.detailEnrich.rowMatchColumn || "",
-											onChange: (e) => V({ rowMatchColumn: e.target.value }),
-											placeholder: "如：spuId / goodsName（多页 API 推荐改用「⚡ 详情接口直采」）"
+											onChange: (e) => Et({ rowMatchColumn: e.target.value }),
+											placeholder: "如：条目编号 / 名称（多页 API 推荐改用「⚡ 详情接口直采」）"
 										})]
 									}),
-									/* @__PURE__ */ (0, R.jsxs)("div", {
+									/* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "sp-field",
-										children: [/* @__PURE__ */ (0, R.jsx)("label", {
+										children: [/* @__PURE__ */ (0, z.jsx)("label", {
 											className: "sp-label",
 											children: "抽屉关闭按钮选择器（留空自动识别右上角 × 图标或按 Esc）"
-										}), /* @__PURE__ */ (0, R.jsxs)("div", {
+										}), /* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-row",
-											children: [/* @__PURE__ */ (0, R.jsx)("input", {
+											children: [/* @__PURE__ */ (0, z.jsx)("input", {
 												className: "sp-input",
 												style: { flex: 1 },
 												value: d.detailEnrich.closeModalSelector || "",
-												onChange: (e) => V({ closeModalSelector: e.target.value }),
+												onChange: (e) => Et({ closeModalSelector: e.target.value }),
 												placeholder: "留空自动兼容自定义抽屉/AntD/ElementUI 右上角 ×"
-											}), /* @__PURE__ */ (0, R.jsxs)("button", {
+											}), /* @__PURE__ */ (0, z.jsxs)("button", {
 												type: "button",
 												className: "sp-btn sm",
 												onClick: () => o({
 													listMode: !1,
 													purpose: "scrape_detail_close"
 												}),
-												children: [/* @__PURE__ */ (0, R.jsx)(z, { size: 11 }), " 点选关闭"]
+												children: [/* @__PURE__ */ (0, z.jsx)(qe, { size: 11 }), " 点选关闭"]
 											})]
 										})]
 									}),
-									/* @__PURE__ */ (0, R.jsxs)("details", {
+									/* @__PURE__ */ (0, z.jsxs)("details", {
 										className: "sp-step-card",
 										open: (d.detailEnrich.drawerPreSteps?.length || 0) > 0,
 										children: [
-											/* @__PURE__ */ (0, R.jsxs)("summary", {
+											/* @__PURE__ */ (0, z.jsxs)("summary", {
 												style: {
 													fontSize: 12,
 													fontWeight: 600,
@@ -17205,17 +17842,17 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 													" 步）"
 												]
 											}),
-											/* @__PURE__ */ (0, R.jsxs)("div", {
+											/* @__PURE__ */ (0, z.jsxs)("div", {
 												className: "sp-row-between",
 												style: { marginTop: 4 },
-												children: [/* @__PURE__ */ (0, R.jsx)("span", {
+												children: [/* @__PURE__ */ (0, z.jsx)("span", {
 													className: "sp-muted",
 													style: { fontSize: 11 },
 													children: "如进抽屉后自动点击「SKU数据」或「按周」再提取表格"
-												}), /* @__PURE__ */ (0, R.jsx)("button", {
+												}), /* @__PURE__ */ (0, z.jsx)("button", {
 													type: "button",
 													className: "sp-btn sm",
-													onClick: () => V({ drawerPreSteps: [...d.detailEnrich?.drawerPreSteps || [], st({
+													onClick: () => Et({ drawerPreSteps: [...d.detailEnrich?.drawerPreSteps || [], yt({
 														type: "click_text",
 														label: "切换抽屉标签",
 														matchText: "",
@@ -17224,50 +17861,50 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 													children: "+ 添加"
 												})]
 											}),
-											(d.detailEnrich.drawerPreSteps || []).map((e, t) => /* @__PURE__ */ (0, R.jsxs)("div", {
+											(d.detailEnrich.drawerPreSteps || []).map((e, t) => /* @__PURE__ */ (0, z.jsxs)("div", {
 												className: "sp-row",
 												style: {
 													gap: 4,
 													marginTop: 4
 												},
 												children: [
-													/* @__PURE__ */ (0, R.jsxs)("select", {
+													/* @__PURE__ */ (0, z.jsxs)("select", {
 														className: "sp-select",
 														style: { width: "34%" },
 														value: e.type,
-														onChange: (e) => Rt(t, { type: e.target.value }),
+														onChange: (e) => Lt(t, { type: e.target.value }),
 														children: [
-															/* @__PURE__ */ (0, R.jsx)("option", {
+															/* @__PURE__ */ (0, z.jsx)("option", {
 																value: "click_text",
 																children: "按文字点"
 															}),
-															/* @__PURE__ */ (0, R.jsx)("option", {
+															/* @__PURE__ */ (0, z.jsx)("option", {
 																value: "click",
 																children: "按选择器"
 															}),
-															/* @__PURE__ */ (0, R.jsx)("option", {
+															/* @__PURE__ */ (0, z.jsx)("option", {
 																value: "wait",
 																children: "等待"
 															})
 														]
 													}),
-													e.type === "click_text" ? /* @__PURE__ */ (0, R.jsx)("input", {
+													e.type === "click_text" ? /* @__PURE__ */ (0, z.jsx)("input", {
 														className: "sp-input",
 														style: { flex: 1 },
 														value: e.matchText || "",
-														onChange: (e) => Rt(t, { matchText: e.target.value }),
+														onChange: (e) => Lt(t, { matchText: e.target.value }),
 														placeholder: "标签文字 (如 SKU数据 / 按日)"
-													}) : e.type === "click" ? /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [/* @__PURE__ */ (0, R.jsx)("input", {
+													}) : e.type === "click" ? /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [/* @__PURE__ */ (0, z.jsx)("input", {
 														className: "sp-input",
 														style: { flex: 1 },
 														value: e.selector || "",
-														onChange: (e) => Rt(t, { selector: e.target.value }),
+														onChange: (e) => Lt(t, { selector: e.target.value }),
 														placeholder: "CSS 选择器"
-													}), /* @__PURE__ */ (0, R.jsx)("button", {
+													}), /* @__PURE__ */ (0, z.jsx)("button", {
 														type: "button",
 														className: "sp-btn sm",
 														onClick: () => {
-															de.current = {
+															le.current = {
 																scope: "drawer",
 																stepId: e.id
 															}, o({
@@ -17275,18 +17912,18 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 																purpose: "scrape_detail_step"
 															});
 														},
-														children: /* @__PURE__ */ (0, R.jsx)(z, { size: 10 })
-													})] }) : /* @__PURE__ */ (0, R.jsx)("input", {
+														children: /* @__PURE__ */ (0, z.jsx)(qe, { size: 10 })
+													})] }) : /* @__PURE__ */ (0, z.jsx)("input", {
 														type: "number",
 														className: "sp-input",
 														style: { flex: 1 },
 														value: e.ms ?? 800,
-														onChange: (e) => Rt(t, { ms: Number(e.target.value) || 800 })
+														onChange: (e) => Lt(t, { ms: Number(e.target.value) || 800 })
 													}),
-													/* @__PURE__ */ (0, R.jsx)("button", {
+													/* @__PURE__ */ (0, z.jsx)("button", {
 														type: "button",
 														className: "sp-btn danger sm",
-														onClick: () => zt(t),
+														onClick: () => Rt(t),
 														children: "删"
 													})
 												]
@@ -17294,81 +17931,81 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 										]
 									})
 								] }),
-								d.detailEnrich.mode === "api_replay" && /* @__PURE__ */ (0, R.jsxs)("div", {
+								d.detailEnrich.mode === "api_replay" && /* @__PURE__ */ (0, z.jsxs)("div", {
 									className: "sp-api-replay-box",
 									children: [
-										/* @__PURE__ */ (0, R.jsxs)("div", {
+										/* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-row-between",
-											children: [/* @__PURE__ */ (0, R.jsx)("span", {
+											children: [/* @__PURE__ */ (0, z.jsx)("span", {
 												className: "sp-muted",
 												children: "先在页面点开一次「查看详情」抽屉，再点刷新选用抽屉接口"
-											}), /* @__PURE__ */ (0, R.jsxs)("button", {
+											}), /* @__PURE__ */ (0, z.jsxs)("button", {
 												type: "button",
 												className: "sp-btn sm",
-												onClick: () => void Se(),
-												children: [/* @__PURE__ */ (0, R.jsx)(We, { size: 12 }), " 刷新接口"]
+												onClick: () => void xe(),
+												children: [/* @__PURE__ */ (0, z.jsx)(Qe, { size: 12 }), " 刷新接口"]
 											})]
 										}),
-										D.length > 0 && /* @__PURE__ */ (0, R.jsx)("div", {
+										O.length > 0 && /* @__PURE__ */ (0, z.jsx)("div", {
 											className: "sp-sniff-results",
-											children: D.slice(0, 5).map((e) => /* @__PURE__ */ (0, R.jsxs)("button", {
+											children: O.slice(0, 5).map((e) => /* @__PURE__ */ (0, z.jsxs)("button", {
 												type: "button",
 												className: "sp-sniff-item is-api",
-												onClick: () => jt(e),
-												children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+												onClick: () => Mt(e),
+												children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 													className: "sp-row-between",
-													children: [/* @__PURE__ */ (0, R.jsxs)("strong", { children: [
+													children: [/* @__PURE__ */ (0, z.jsxs)("strong", { children: [
 														e.method,
 														" · ",
 														e.arrayPaths[0]?.path || "$",
 														" (",
 														e.arrayPaths[0]?.count || 0,
 														" 条)"
-													] }), /* @__PURE__ */ (0, R.jsx)("span", {
+													] }), /* @__PURE__ */ (0, z.jsx)("span", {
 														className: "sp-pill violet",
 														children: "作为详情接口"
 													})]
-												}), /* @__PURE__ */ (0, R.jsx)("div", {
+												}), /* @__PURE__ */ (0, z.jsx)("div", {
 													className: "sp-rule-meta",
 													children: e.url
 												})]
 											}, e.id))
 										}),
-										/* @__PURE__ */ (0, R.jsxs)("div", {
+										/* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-field-grid",
-											children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+											children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 												className: "sp-field",
-												children: [/* @__PURE__ */ (0, R.jsx)("label", {
+												children: [/* @__PURE__ */ (0, z.jsx)("label", {
 													className: "sp-label",
 													children: "请求方法"
-												}), /* @__PURE__ */ (0, R.jsxs)("select", {
+												}), /* @__PURE__ */ (0, z.jsxs)("select", {
 													className: "sp-select",
 													value: d.detailEnrich.detailApiReplay?.method || "POST",
-													onChange: (e) => At({ method: e.target.value === "POST" ? "POST" : "GET" }),
-													children: [/* @__PURE__ */ (0, R.jsx)("option", {
+													onChange: (e) => jt({ method: e.target.value === "POST" ? "POST" : "GET" }),
+													children: [/* @__PURE__ */ (0, z.jsx)("option", {
 														value: "POST",
 														children: "POST"
-													}), /* @__PURE__ */ (0, R.jsx)("option", {
+													}), /* @__PURE__ */ (0, z.jsx)("option", {
 														value: "GET",
 														children: "GET"
 													})]
 												})]
-											}), /* @__PURE__ */ (0, R.jsxs)("div", {
+											}), /* @__PURE__ */ (0, z.jsxs)("div", {
 												className: "sp-field",
-												children: [/* @__PURE__ */ (0, R.jsx)("label", {
+												children: [/* @__PURE__ */ (0, z.jsx)("label", {
 													className: "sp-label",
 													children: "明细表格数组路径 (arrayPath)"
-												}), /* @__PURE__ */ (0, R.jsx)("input", {
+												}), /* @__PURE__ */ (0, z.jsx)("input", {
 													className: "sp-input",
 													value: d.detailEnrich.detailApiReplay?.arrayPath || "",
-													onChange: (e) => At({ arrayPath: e.target.value }),
+													onChange: (e) => jt({ arrayPath: e.target.value }),
 													placeholder: "如 result.detailList（留空按单条对象合并）"
 												})]
 											})]
 										}),
-										/* @__PURE__ */ (0, R.jsxs)("div", {
+										/* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-field",
-											children: [/* @__PURE__ */ (0, R.jsxs)("label", {
+											children: [/* @__PURE__ */ (0, z.jsxs)("label", {
 												className: "sp-label",
 												children: [
 													"详情接口 URL 模板（支持 ",
@@ -17377,21 +18014,21 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 													"{{param.入参}}",
 													"）"
 												]
-											}), /* @__PURE__ */ (0, R.jsx)("input", {
+											}), /* @__PURE__ */ (0, z.jsx)("input", {
 												className: "sp-input",
 												value: d.detailEnrich.detailApiReplay?.urlTemplate || "",
-												onChange: (e) => At({ urlTemplate: e.target.value }),
-												placeholder: "https://agentseller-eu.temu.com/api/.../detail"
+												onChange: (e) => jt({ urlTemplate: e.target.value }),
+												placeholder: "https://portal.example.com/api/.../detail"
 											})]
 										}),
-										/* @__PURE__ */ (0, R.jsxs)("div", {
+										/* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-field",
 											children: [
-												/* @__PURE__ */ (0, R.jsx)("label", {
+												/* @__PURE__ */ (0, z.jsx)("label", {
 													className: "sp-label",
 													children: "详情接口 POST Body 模板"
 												}),
-												/* @__PURE__ */ (0, R.jsx)("textarea", {
+												/* @__PURE__ */ (0, z.jsx)("textarea", {
 													className: "sp-textarea",
 													style: {
 														minHeight: 58,
@@ -17399,15 +18036,15 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 														fontSize: 11.5
 													},
 													value: d.detailEnrich.detailApiReplay?.bodyTemplate || "",
-													onChange: (e) => At({ bodyTemplate: e.target.value }),
-													placeholder: "例如：{\"spuId\": \"{{row.spuId}}\", \"siteId\": \"{{row.siteId}}\"}"
+													onChange: (e) => jt({ bodyTemplate: e.target.value }),
+													placeholder: "例如：{\"id\": \"{{row.id}}\", \"region\": \"{{param.region}}\"}"
 												}),
-												/* @__PURE__ */ (0, R.jsx)("div", {
+												/* @__PURE__ */ (0, z.jsx)("div", {
 													className: "sp-chip-row",
-													children: (d.paginationMode === "api_replay" ? (d.apiReplay?.fieldMap || []).slice(0, 6).map((e) => e.name) : d.fields.slice(0, 6).map((e) => e.name)).filter(Boolean).map((e) => /* @__PURE__ */ (0, R.jsxs)("button", {
+													children: (d.paginationMode === "api_replay" ? (d.apiReplay?.fieldMap || []).slice(0, 6).map((e) => e.name) : d.fields.slice(0, 6).map((e) => e.name)).filter(Boolean).map((e) => /* @__PURE__ */ (0, z.jsxs)("button", {
 														type: "button",
 														className: "sp-var-chip",
-														onClick: () => At({ bodyTemplate: `${d.detailEnrich?.detailApiReplay?.bodyTemplate || ""}{{row.${e}}}` }),
+														onClick: () => jt({ bodyTemplate: `${d.detailEnrich?.detailApiReplay?.bodyTemplate || ""}{{row.${e}}}` }),
 														children: ["+ ", `{{row.${e}}}`]
 													}, e))
 												})
@@ -17415,167 +18052,167 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 										})
 									]
 								}),
-								(d.detailEnrich.mode === "tab" || d.detailEnrich.mode === "fetch") && /* @__PURE__ */ (0, R.jsxs)("div", {
+								(d.detailEnrich.mode === "tab" || d.detailEnrich.mode === "fetch") && /* @__PURE__ */ (0, z.jsxs)("div", {
 									className: "sp-field",
-									children: [/* @__PURE__ */ (0, R.jsx)("label", {
+									children: [/* @__PURE__ */ (0, z.jsx)("label", {
 										className: "sp-label",
 										children: "链接来源列名（列表字段中类型为 href 的列）"
-									}), /* @__PURE__ */ (0, R.jsx)("input", {
+									}), /* @__PURE__ */ (0, z.jsx)("input", {
 										className: "sp-input",
 										value: d.detailEnrich.linkColumn,
-										onChange: (e) => V({ linkColumn: e.target.value }),
+										onChange: (e) => Et({ linkColumn: e.target.value }),
 										placeholder: "如：商品链接 / 详情链接"
 									})]
 								}),
-								d.detailEnrich.mode !== "fetch" && /* @__PURE__ */ (0, R.jsxs)("div", {
+								d.detailEnrich.mode !== "fetch" && /* @__PURE__ */ (0, z.jsxs)("div", {
 									className: "sp-subtable-box",
-									children: [/* @__PURE__ */ (0, R.jsxs)("label", {
+									children: [/* @__PURE__ */ (0, z.jsxs)("label", {
 										className: "sp-check",
-										children: [/* @__PURE__ */ (0, R.jsx)("input", {
+										children: [/* @__PURE__ */ (0, z.jsx)("input", {
 											type: "checkbox",
 											checked: !!d.detailEnrich.detailTable?.enabled,
-											onChange: (e) => kt({ enabled: e.target.checked })
-										}), /* @__PURE__ */ (0, R.jsx)("span", {
+											onChange: (e) => Ot({ enabled: e.target.checked })
+										}), /* @__PURE__ */ (0, z.jsx)("span", {
 											style: { fontWeight: 700 },
 											children: "📊 提取抽屉/详情内的完整明细表格（如「流量明细」多行表格）"
 										})]
-									}), d.detailEnrich.detailTable?.enabled && /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [
-										d.detailEnrich.mode !== "api_replay" && /* @__PURE__ */ (0, R.jsxs)("div", {
+									}), d.detailEnrich.detailTable?.enabled && /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [
+										d.detailEnrich.mode !== "api_replay" && /* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-field",
-											children: [/* @__PURE__ */ (0, R.jsx)("label", {
+											children: [/* @__PURE__ */ (0, z.jsx)("label", {
 												className: "sp-label",
 												children: "抽屉内表格选择器（留空自动识别主数据表，兼容表头/表体分离）"
-											}), /* @__PURE__ */ (0, R.jsxs)("div", {
+											}), /* @__PURE__ */ (0, z.jsxs)("div", {
 												className: "sp-row",
-												children: [/* @__PURE__ */ (0, R.jsx)("input", {
+												children: [/* @__PURE__ */ (0, z.jsx)("input", {
 													className: "sp-input",
 													style: { flex: 1 },
 													value: d.detailEnrich.detailTable.tableSelector || "",
-													onChange: (e) => kt({ tableSelector: e.target.value }),
+													onChange: (e) => Ot({ tableSelector: e.target.value }),
 													placeholder: "留空自动识别抽屉内最大数据表，或点右侧 🎯 点选"
-												}), /* @__PURE__ */ (0, R.jsxs)("button", {
+												}), /* @__PURE__ */ (0, z.jsxs)("button", {
 													type: "button",
 													className: "sp-btn accent sm",
 													onClick: () => o({
 														listMode: !1,
 														purpose: "scrape_detail_table"
 													}),
-													children: [/* @__PURE__ */ (0, R.jsx)(z, { size: 11 }), " 点选表格"]
+													children: [/* @__PURE__ */ (0, z.jsx)(qe, { size: 11 }), " 点选表格"]
 												})]
 											})]
 										}),
-										/* @__PURE__ */ (0, R.jsxs)("label", {
+										/* @__PURE__ */ (0, z.jsxs)("label", {
 											className: "sp-check",
-											children: [/* @__PURE__ */ (0, R.jsx)("input", {
+											children: [/* @__PURE__ */ (0, z.jsx)("input", {
 												type: "checkbox",
 												checked: d.detailEnrich.detailTable.expandRows !== !1,
-												onChange: (e) => kt({ expandRows: e.target.checked })
-											}), /* @__PURE__ */ (0, R.jsx)("span", { children: "按明细行 1:N 展开合并（每行自动带商品主字段与入参，推荐导出 CSV/Excel）" })]
+												onChange: (e) => Ot({ expandRows: e.target.checked })
+											}), /* @__PURE__ */ (0, z.jsx)("span", { children: "按明细行 1:N 展开合并（每行自动带商品主字段与入参，推荐导出 CSV/Excel）" })]
 										}),
-										/* @__PURE__ */ (0, R.jsxs)("div", {
+										/* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-field-grid",
-											children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+											children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 												className: "sp-field",
-												children: [/* @__PURE__ */ (0, R.jsx)("label", {
+												children: [/* @__PURE__ */ (0, z.jsx)("label", {
 													className: "sp-label",
 													children: "明细列前缀（可选，防重名）"
-												}), /* @__PURE__ */ (0, R.jsx)("input", {
+												}), /* @__PURE__ */ (0, z.jsx)("input", {
 													className: "sp-input",
 													value: d.detailEnrich.detailTable.columnPrefix || "",
-													onChange: (e) => kt({ columnPrefix: e.target.value }),
+													onChange: (e) => Ot({ columnPrefix: e.target.value }),
 													placeholder: "留空自动防冲突（如 明细_）"
 												})]
-											}), /* @__PURE__ */ (0, R.jsxs)("div", {
+											}), /* @__PURE__ */ (0, z.jsxs)("div", {
 												className: "sp-field",
-												children: [/* @__PURE__ */ (0, R.jsx)("label", {
+												children: [/* @__PURE__ */ (0, z.jsx)("label", {
 													className: "sp-label",
 													children: "每条最多提取明细行"
-												}), /* @__PURE__ */ (0, R.jsx)("input", {
+												}), /* @__PURE__ */ (0, z.jsx)("input", {
 													type: "number",
 													min: 1,
 													max: 2e3,
 													className: "sp-input",
 													value: d.detailEnrich.detailTable.maxRows ?? 200,
-													onChange: (e) => kt({ maxRows: Math.max(1, Number(e.target.value) || 200) })
+													onChange: (e) => Ot({ maxRows: Math.max(1, Number(e.target.value) || 200) })
 												})]
 											})]
 										}),
-										d.detailEnrich.mode !== "api_replay" && /* @__PURE__ */ (0, R.jsxs)("label", {
+										d.detailEnrich.mode !== "api_replay" && /* @__PURE__ */ (0, z.jsxs)("label", {
 											className: "sp-check",
-											children: [/* @__PURE__ */ (0, R.jsx)("input", {
+											children: [/* @__PURE__ */ (0, z.jsx)("input", {
 												type: "checkbox",
 												checked: d.detailEnrich.detailTable.scrollToLoad !== !1,
-												onChange: (e) => kt({ scrollToLoad: e.target.checked })
-											}), /* @__PURE__ */ (0, R.jsx)("span", { children: "自动滚动抽屉内长表格（加载虚拟滚动隐藏行）" })]
+												onChange: (e) => Ot({ scrollToLoad: e.target.checked })
+											}), /* @__PURE__ */ (0, z.jsx)("span", { children: "自动滚动抽屉内长表格（加载虚拟滚动隐藏行）" })]
 										})
 									] })]
 								}),
-								d.detailEnrich.mode !== "api_replay" && /* @__PURE__ */ (0, R.jsxs)("label", {
+								d.detailEnrich.mode !== "api_replay" && /* @__PURE__ */ (0, z.jsxs)("label", {
 									className: "sp-check",
-									children: [/* @__PURE__ */ (0, R.jsx)("input", {
+									children: [/* @__PURE__ */ (0, z.jsx)("input", {
 										type: "checkbox",
 										checked: d.detailEnrich.autoExtractBody === !0,
-										onChange: (e) => V({ autoExtractBody: e.target.checked })
-									}), /* @__PURE__ */ (0, R.jsx)("span", { children: "✨ 同时自动提取详情页表单参数与核心正文（生成「详情正文」列）" })]
+										onChange: (e) => Et({ autoExtractBody: e.target.checked })
+									}), /* @__PURE__ */ (0, z.jsx)("span", { children: "✨ 同时自动提取详情页表单参数与核心正文（生成「详情正文」列）" })]
 								}),
-								/* @__PURE__ */ (0, R.jsxs)("div", {
+								/* @__PURE__ */ (0, z.jsxs)("div", {
 									className: "sp-field-grid",
-									children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+									children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "sp-field",
-										children: [/* @__PURE__ */ (0, R.jsx)("label", {
+										children: [/* @__PURE__ */ (0, z.jsx)("label", {
 											className: "sp-label",
 											children: "最多下钻详情条数"
-										}), /* @__PURE__ */ (0, R.jsx)("input", {
+										}), /* @__PURE__ */ (0, z.jsx)("input", {
 											type: "number",
 											min: 1,
 											max: 200,
 											className: "sp-input",
 											value: d.detailEnrich.maxDetails,
-											onChange: (e) => V({ maxDetails: Math.max(1, Number(e.target.value) || 20) })
+											onChange: (e) => Et({ maxDetails: Math.max(1, Number(e.target.value) || 20) })
 										})]
-									}), /* @__PURE__ */ (0, R.jsxs)("div", {
+									}), /* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "sp-field",
-										children: [/* @__PURE__ */ (0, R.jsx)("label", {
+										children: [/* @__PURE__ */ (0, z.jsx)("label", {
 											className: "sp-label",
 											children: "每条详情间隔 (ms)"
-										}), /* @__PURE__ */ (0, R.jsx)("input", {
+										}), /* @__PURE__ */ (0, z.jsx)("input", {
 											type: "number",
 											min: 150,
 											max: 8e3,
 											className: "sp-input",
 											value: d.detailEnrich.delayMs,
-											onChange: (e) => V({ delayMs: Math.max(150, Number(e.target.value) || 650) })
+											onChange: (e) => Et({ delayMs: Math.max(150, Number(e.target.value) || 650) })
 										})]
 									})]
 								}),
-								/* @__PURE__ */ (0, R.jsxs)("div", {
+								/* @__PURE__ */ (0, z.jsxs)("div", {
 									className: "sp-row-between",
-									children: [/* @__PURE__ */ (0, R.jsxs)("strong", {
+									children: [/* @__PURE__ */ (0, z.jsxs)("strong", {
 										style: { fontSize: 12.5 },
 										children: [
 											"自定义详情页字段（",
 											d.detailEnrich.fields.length,
 											"，可选）"
 										]
-									}), /* @__PURE__ */ (0, R.jsxs)("div", {
+									}), /* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "sp-row",
-										children: [/* @__PURE__ */ (0, R.jsxs)("button", {
+										children: [/* @__PURE__ */ (0, z.jsxs)("button", {
 											type: "button",
 											className: "sp-btn accent sm",
 											onClick: () => o({
 												listMode: !1,
 												purpose: "scrape_detail_field"
 											}),
-											children: [/* @__PURE__ */ (0, R.jsx)(z, { size: 12 }), " 去详情页点选字段"]
-										}), /* @__PURE__ */ (0, R.jsx)("button", {
+											children: [/* @__PURE__ */ (0, z.jsx)(qe, { size: 12 }), " 去详情页点选字段"]
+										}), /* @__PURE__ */ (0, z.jsx)("button", {
 											type: "button",
 											className: "sp-btn sm ghost",
-											onClick: () => V({ fields: [...d.detailEnrich?.fields || [], at({ name: `详情参数${(d.detailEnrich?.fields.length || 0) + 1}` })] }),
+											onClick: () => Et({ fields: [...d.detailEnrich?.fields || [], _t({ name: `详情参数${(d.detailEnrich?.fields.length || 0) + 1}` })] }),
 											children: "+ 手填"
 										})]
 									})]
 								}),
-								/* @__PURE__ */ (0, R.jsx)("p", {
+								/* @__PURE__ */ (0, z.jsx)("p", {
 									className: "sp-muted",
 									children: "先在浏览器里打开任意一条详情页（或展开详情抽屉），再点「🎯 去详情页点选字段」单击锁定即可零代码配好；不配字段也能靠上方自动正文提取！"
 								}),
@@ -17587,109 +18224,109 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 										label: e.name || `详情字段${t + 1}`,
 										extractType: e.extractType
 									};
-									return /* @__PURE__ */ (0, R.jsxs)("div", {
-										className: `sp-scrape-field-row ${M?.key === n ? "is-inspecting" : ""}`,
+									return /* @__PURE__ */ (0, z.jsxs)("div", {
+										className: `sp-scrape-field-row ${ue?.key === n ? "is-inspecting" : ""}`,
 										onMouseEnter: () => {
-											e.selector.trim() && P(r, "hover");
+											e.selector.trim() && F(r, "hover");
 										},
-										onMouseLeave: () => F(n),
+										onMouseLeave: () => I(n),
 										children: [
-											/* @__PURE__ */ (0, R.jsxs)("div", {
+											/* @__PURE__ */ (0, z.jsxs)("div", {
 												className: "sp-row",
 												style: { gap: 4 },
 												children: [
-													/* @__PURE__ */ (0, R.jsx)("input", {
+													/* @__PURE__ */ (0, z.jsx)("input", {
 														className: "sp-input",
 														style: { width: "36%" },
 														value: e.name,
-														onChange: (e) => V({ fields: d.detailEnrich.fields.map((n, r) => r === t ? {
+														onChange: (e) => Et({ fields: d.detailEnrich.fields.map((n, r) => r === t ? {
 															...n,
 															name: e.target.value
 														} : n) }),
 														placeholder: "详情字段名"
 													}),
-													/* @__PURE__ */ (0, R.jsxs)("select", {
+													/* @__PURE__ */ (0, z.jsxs)("select", {
 														className: "sp-select",
 														style: { flex: 1 },
 														value: e.extractType,
-														onChange: (e) => V({ fields: d.detailEnrich.fields.map((n, r) => r === t ? {
+														onChange: (e) => Et({ fields: d.detailEnrich.fields.map((n, r) => r === t ? {
 															...n,
 															extractType: e.target.value
 														} : n) }),
 														children: [
-															/* @__PURE__ */ (0, R.jsx)("option", {
+															/* @__PURE__ */ (0, z.jsx)("option", {
 																value: "text",
 																children: "文本内容"
 															}),
-															/* @__PURE__ */ (0, R.jsx)("option", {
+															/* @__PURE__ */ (0, z.jsx)("option", {
 																value: "table",
 																children: "子表格文本"
 															}),
-															/* @__PURE__ */ (0, R.jsx)("option", {
+															/* @__PURE__ */ (0, z.jsx)("option", {
 																value: "list",
 																children: "多行列表"
 															}),
-															/* @__PURE__ */ (0, R.jsx)("option", {
+															/* @__PURE__ */ (0, z.jsx)("option", {
 																value: "price",
 																children: "价格数字"
 															}),
-															/* @__PURE__ */ (0, R.jsx)("option", {
+															/* @__PURE__ */ (0, z.jsx)("option", {
 																value: "href",
 																children: "链接 (href)"
 															}),
-															/* @__PURE__ */ (0, R.jsx)("option", {
+															/* @__PURE__ */ (0, z.jsx)("option", {
 																value: "src",
 																children: "图片 (src)"
 															}),
-															/* @__PURE__ */ (0, R.jsx)("option", {
+															/* @__PURE__ */ (0, z.jsx)("option", {
 																value: "attr",
 																children: "自定义属性"
 															})
 														]
 													}),
-													/* @__PURE__ */ (0, R.jsx)("button", {
+													/* @__PURE__ */ (0, z.jsx)("button", {
 														type: "button",
 														className: "sp-btn danger sm",
-														onClick: () => V({ fields: d.detailEnrich.fields.filter((e, n) => n !== t) }),
+														onClick: () => Et({ fields: d.detailEnrich.fields.filter((e, n) => n !== t) }),
 														children: "删"
 													})
 												]
 											}),
-											/* @__PURE__ */ (0, R.jsx)("input", {
+											/* @__PURE__ */ (0, z.jsx)("input", {
 												className: "sp-input",
 												value: e.selector,
-												onFocus: () => void P(r, "focus"),
-												onClick: () => void P(r, "focus"),
+												onFocus: () => void F(r, "focus"),
+												onClick: () => void F(r, "focus"),
 												onChange: (e) => {
 													let n = e.target.value;
-													V({ fields: d.detailEnrich.fields.map((e, r) => r === t ? {
+													Et({ fields: d.detailEnrich.fields.map((e, r) => r === t ? {
 														...e,
 														selector: n
-													} : e) }), P({
+													} : e) }), F({
 														...r,
 														selector: n
 													}, "focus");
 												},
-												onBlur: () => I(n),
+												onBlur: () => L(n),
 												placeholder: "详情页 CSS 选择器（悬停或点击即可在详情页亮起预览）"
 											}),
-											ge(n)
+											he(n)
 										]
 									}, e.id);
 								})
 							] })
 						]
 					}),
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-action-box",
 						children: [
-							/* @__PURE__ */ (0, R.jsx)("strong", {
+							/* @__PURE__ */ (0, z.jsx)("strong", {
 								style: { fontSize: 13 },
 								children: "投递给星序 Agent / 内置「网页哨兵专才」Bot"
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("div", {
+							/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-field-grid",
-								children: [/* @__PURE__ */ (0, R.jsxs)("select", {
+								children: [/* @__PURE__ */ (0, z.jsxs)("select", {
 									className: "sp-select",
 									value: d.agentMode,
 									onChange: (e) => f({
@@ -17697,20 +18334,20 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 										agentMode: e.target.value
 									}),
 									children: [
-										/* @__PURE__ */ (0, R.jsx)("option", {
+										/* @__PURE__ */ (0, z.jsx)("option", {
 											value: "bot",
 											children: "派单给专才 Bot（推荐）"
 										}),
-										/* @__PURE__ */ (0, R.jsx)("option", {
+										/* @__PURE__ */ (0, z.jsx)("option", {
 											value: "existing",
 											children: "发到已有会话"
 										}),
-										/* @__PURE__ */ (0, R.jsx)("option", {
+										/* @__PURE__ */ (0, z.jsx)("option", {
 											value: "new_session",
 											children: "新建 Agent 会话"
 										})
 									]
-								}), /* @__PURE__ */ (0, R.jsxs)("select", {
+								}), /* @__PURE__ */ (0, z.jsxs)("select", {
 									className: "sp-select",
 									value: d.deliverFormat,
 									onChange: (e) => f({
@@ -17718,32 +18355,32 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 										deliverFormat: e.target.value
 									}),
 									children: [
-										/* @__PURE__ */ (0, R.jsx)("option", {
+										/* @__PURE__ */ (0, z.jsx)("option", {
 											value: "markdown",
 											children: "Markdown 表格 + JSON 附件"
 										}),
-										/* @__PURE__ */ (0, R.jsx)("option", {
+										/* @__PURE__ */ (0, z.jsx)("option", {
 											value: "csv",
 											children: "Markdown 预览 + CSV 附件"
 										}),
-										/* @__PURE__ */ (0, R.jsx)("option", {
+										/* @__PURE__ */ (0, z.jsx)("option", {
 											value: "json",
 											children: "JSON 数据 + JSON 附件"
 										})
 									]
 								})]
 							}),
-							d.agentMode === "existing" && /* @__PURE__ */ (0, R.jsxs)("select", {
+							d.agentMode === "existing" && /* @__PURE__ */ (0, z.jsxs)("select", {
 								className: "sp-select",
 								value: d.sessionKey,
 								onChange: (e) => f({
 									...d,
 									sessionKey: e.target.value
 								}),
-								children: [/* @__PURE__ */ (0, R.jsx)("option", {
+								children: [/* @__PURE__ */ (0, z.jsx)("option", {
 									value: "",
 									children: "选择目标星序会话"
-								}), (t?.sessions || []).map((e) => /* @__PURE__ */ (0, R.jsxs)("option", {
+								}), (t?.sessions || []).map((e) => /* @__PURE__ */ (0, z.jsxs)("option", {
 									value: e.key,
 									children: [
 										e.title,
@@ -17753,17 +18390,17 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 									]
 								}, e.key))]
 							}),
-							d.agentMode === "new_session" && /* @__PURE__ */ (0, R.jsxs)("select", {
+							d.agentMode === "new_session" && /* @__PURE__ */ (0, z.jsxs)("select", {
 								className: "sp-select",
 								value: d.agentId,
 								onChange: (e) => f({
 									...d,
 									agentId: e.target.value
 								}),
-								children: [/* @__PURE__ */ (0, R.jsx)("option", {
+								children: [/* @__PURE__ */ (0, z.jsx)("option", {
 									value: "",
 									children: "选择目标 Agent"
-								}), (t?.agents || []).map((e) => /* @__PURE__ */ (0, R.jsxs)("option", {
+								}), (t?.agents || []).map((e) => /* @__PURE__ */ (0, z.jsxs)("option", {
 									value: e.id,
 									children: [
 										e.name,
@@ -17773,22 +18410,22 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 									]
 								}, e.id))]
 							}),
-							d.agentMode === "bot" && /* @__PURE__ */ (0, R.jsxs)("select", {
+							d.agentMode === "bot" && /* @__PURE__ */ (0, z.jsxs)("select", {
 								className: "sp-select",
 								value: d.bot,
 								onChange: (e) => f({
 									...d,
 									bot: e.target.value
 								}),
-								children: [/* @__PURE__ */ (0, R.jsx)("option", {
+								children: [/* @__PURE__ */ (0, z.jsx)("option", {
 									value: "",
 									children: "选择目标专才 Bot"
-								}), (t?.bots || []).map((e) => /* @__PURE__ */ (0, R.jsx)("option", {
+								}), (t?.bots || []).map((e) => /* @__PURE__ */ (0, z.jsx)("option", {
 									value: e.slug || e.id,
 									children: e.name
 								}, e.id))]
 							}),
-							/* @__PURE__ */ (0, R.jsx)("textarea", {
+							/* @__PURE__ */ (0, z.jsx)("textarea", {
 								className: "sp-textarea",
 								style: { minHeight: 68 },
 								value: d.promptTemplate,
@@ -17800,128 +18437,128 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 							})
 						]
 					}),
-					it(d),
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					He(d),
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						style: {
 							display: "flex",
 							flexDirection: "column",
 							gap: 6
 						},
 						children: [
-							/* @__PURE__ */ (0, R.jsxs)("button", {
+							/* @__PURE__ */ (0, z.jsxs)("button", {
 								type: "button",
 								className: "sp-btn accent full",
-								disabled: Tt,
-								onClick: () => void mt(d, !0),
-								children: [/* @__PURE__ */ (0, R.jsx)(rt, { size: 12 }), " 开始自动采集并投递给 Agent"]
+								disabled: pt,
+								onClick: () => void Ue(d, !0),
+								children: [/* @__PURE__ */ (0, z.jsx)(dt, { size: 12 }), " 开始自动采集并投递给 Agent"]
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("div", {
+							/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-row",
-								children: [/* @__PURE__ */ (0, R.jsxs)("button", {
+								children: [/* @__PURE__ */ (0, z.jsxs)("button", {
 									type: "button",
 									className: "sp-btn",
 									style: { flex: 1 },
-									disabled: Tt,
-									onClick: () => void mt(d, !1),
-									children: [/* @__PURE__ */ (0, R.jsx)(He, { size: 11 }), " 仅采集并预览"]
-								}), /* @__PURE__ */ (0, R.jsx)("button", {
+									disabled: pt,
+									onClick: () => void Ue(d, !1),
+									children: [/* @__PURE__ */ (0, z.jsx)(Xe, { size: 11 }), " 仅采集并预览"]
+								}), /* @__PURE__ */ (0, z.jsx)("button", {
 									type: "button",
 									className: "sp-btn",
-									onClick: () => void De(d),
+									onClick: () => void Te(d),
 									children: "保存方案"
 								})]
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("button", {
+							/* @__PURE__ */ (0, z.jsxs)("button", {
 								type: "button",
 								className: "sp-btn ghost full sm",
 								onClick: async () => {
-									let e = await De(d);
-									f(e), await Le(e);
+									let e = await Te(d);
+									f(e), await De(e);
 								},
-								children: [/* @__PURE__ */ (0, R.jsx)(Qe, { size: 11 }), " 保存并复制 Agent / 定时任务提示词"]
+								children: [/* @__PURE__ */ (0, z.jsx)(ot, { size: 11 }), " 保存并复制 Agent / 定时任务提示词"]
 							})
 						]
 					})
 				]
-			}) }) : /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+			}) }) : /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 				className: "sp-card",
 				children: [
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-row-between",
-						children: [/* @__PURE__ */ (0, R.jsx)("strong", {
+						children: [/* @__PURE__ */ (0, z.jsx)("strong", {
 							style: { fontSize: 14 },
 							children: "场景模板与自定义采集"
-						}), /* @__PURE__ */ (0, R.jsx)("span", {
+						}), /* @__PURE__ */ (0, z.jsx)("span", {
 							className: "sp-pill blue",
 							children: "电商 · 表格 · API直采"
 						})]
 					}),
-					/* @__PURE__ */ (0, R.jsx)("div", {
+					/* @__PURE__ */ (0, z.jsx)("div", {
 						className: "sp-preset-grid",
 						style: { gridTemplateColumns: "1fr" },
-						children: pt.map((e) => /* @__PURE__ */ (0, R.jsxs)("button", {
+						children: Tt.map((e) => /* @__PURE__ */ (0, z.jsxs)("button", {
 							type: "button",
 							className: "sp-preset-card",
-							onClick: () => void we(e.id),
+							onClick: () => void Ce(e.id),
 							children: [
-								/* @__PURE__ */ (0, R.jsx)("span", {
+								/* @__PURE__ */ (0, z.jsx)("span", {
 									className: "sp-preset-tag",
 									children: e.badge
 								}),
-								/* @__PURE__ */ (0, R.jsx)("span", {
+								/* @__PURE__ */ (0, z.jsx)("span", {
 									className: "sp-preset-title",
 									children: e.title
 								}),
-								/* @__PURE__ */ (0, R.jsx)("span", {
+								/* @__PURE__ */ (0, z.jsx)("span", {
 									className: "sp-preset-desc",
 									children: e.description
 								})
 							]
 						}, e.id))
 					}),
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-row",
-						children: [/* @__PURE__ */ (0, R.jsx)("button", {
+						children: [/* @__PURE__ */ (0, z.jsx)("button", {
 							type: "button",
 							className: "sp-btn sm",
 							style: { flex: 1 },
-							onClick: () => void Te("list"),
+							onClick: () => void we("list"),
 							children: "+ 自定义列表/API采集"
-						}), /* @__PURE__ */ (0, R.jsx)("button", {
+						}), /* @__PURE__ */ (0, z.jsx)("button", {
 							type: "button",
 							className: "sp-btn sm ghost",
-							onClick: () => void Te("single"),
+							onClick: () => void we("single"),
 							children: "+ 自定义单页采集"
 						})]
 					})
 				]
-			}), c.length > 0 && /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [/* @__PURE__ */ (0, R.jsx)("div", {
+			}), c.length > 0 && /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [/* @__PURE__ */ (0, z.jsx)("div", {
 				className: "sp-section-head",
-				children: /* @__PURE__ */ (0, R.jsxs)("div", {
+				children: /* @__PURE__ */ (0, z.jsxs)("div", {
 					className: "sp-section-label",
-					children: [/* @__PURE__ */ (0, R.jsx)("span", { children: "已保存采集方案" }), /* @__PURE__ */ (0, R.jsx)("span", {
+					children: [/* @__PURE__ */ (0, z.jsx)("span", { children: "已保存采集方案" }), /* @__PURE__ */ (0, z.jsx)("span", {
 						className: "sp-count-box",
 						children: c.length
 					})]
 				})
 			}), c.map((e) => {
-				let t = ut(e);
-				return /* @__PURE__ */ (0, R.jsxs)("article", {
+				let t = St(e);
+				return /* @__PURE__ */ (0, z.jsxs)("article", {
 					className: "sp-rule-card",
 					children: [
-						/* @__PURE__ */ (0, R.jsxs)("div", {
+						/* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "sp-rule-head",
-							children: [/* @__PURE__ */ (0, R.jsx)("span", {
+							children: [/* @__PURE__ */ (0, z.jsx)("span", {
 								className: "sp-rule-name",
 								children: e.name
-							}), /* @__PURE__ */ (0, R.jsx)("span", {
+							}), /* @__PURE__ */ (0, z.jsx)("span", {
 								className: "sp-pill violet",
 								children: e.paginationMode === "api_replay" ? `API直采 ≤${e.maxPages}页` : e.paginationMode === "click_next" ? `翻页 ≤${e.maxPages}页` : e.paginationMode === "scroll_load" ? `滚动 ≤${e.maxPages}批` : "单页采集"
 							})]
 						}),
-						/* @__PURE__ */ (0, R.jsx)("div", {
+						/* @__PURE__ */ (0, z.jsx)("div", {
 							className: "sp-rule-strip",
-							children: /* @__PURE__ */ (0, R.jsxs)("span", {
+							children: /* @__PURE__ */ (0, z.jsxs)("span", {
 								className: "sp-rule-strip-left",
 								children: [
 									"字段：",
@@ -17930,7 +18567,7 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 								]
 							})
 						}),
-						/* @__PURE__ */ (0, R.jsx)("div", {
+						/* @__PURE__ */ (0, z.jsx)("div", {
 							className: "sp-rule-meta",
 							style: {
 								fontSize: 11,
@@ -17939,51 +18576,51 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 							title: t || "未绑定目标网页 URL",
 							children: t ? `页面：${t.replace(/^https?:\/\//i, "")}` : "⚠ 未绑定目标 URL（点「编辑」补充后，定时任务可自动新建标签页执行）"
 						}),
-						it(e),
-						/* @__PURE__ */ (0, R.jsxs)("div", {
+						He(e),
+						/* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "sp-rule-foot",
-							children: [/* @__PURE__ */ (0, R.jsxs)("button", {
+							children: [/* @__PURE__ */ (0, z.jsxs)("button", {
 								type: "button",
 								className: "sp-flat-act is-primary",
-								disabled: Tt,
-								onClick: () => void mt(e, !0),
-								children: [/* @__PURE__ */ (0, R.jsx)(He, { size: 10 }), " 采集并投递"]
-							}), /* @__PURE__ */ (0, R.jsxs)("div", {
+								disabled: pt,
+								onClick: () => void Ue(e, !0),
+								children: [/* @__PURE__ */ (0, z.jsx)(Xe, { size: 10 }), " 采集并投递"]
+							}), /* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-row",
 								style: { gap: 6 },
 								children: [
-									/* @__PURE__ */ (0, R.jsx)("button", {
+									/* @__PURE__ */ (0, z.jsx)("button", {
 										type: "button",
 										className: "sp-flat-act",
-										disabled: Tt,
-										onClick: () => void mt(e, !1),
+										disabled: pt,
+										onClick: () => void Ue(e, !1),
 										children: "仅采集"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("button", {
+									/* @__PURE__ */ (0, z.jsx)("button", {
 										type: "button",
 										className: "sp-flat-act",
 										onClick: () => f(e),
 										children: "编辑"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("button", {
+									/* @__PURE__ */ (0, z.jsx)("button", {
 										type: "button",
 										className: "sp-flat-act",
 										title: "复制此采集方案为新副本",
-										onClick: () => void Ie(e),
+										onClick: () => void Ee(e),
 										children: "复制"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("button", {
+									/* @__PURE__ */ (0, z.jsx)("button", {
 										type: "button",
 										className: "sp-flat-act is-danger",
 										onClick: async () => {
-											u(await ke(e.id)), s("info", "已删除采集方案");
+											u(await je(e.id)), s("info", "已删除采集方案");
 										},
 										children: "删"
 									})
 								]
 							})]
 						}),
-						/* @__PURE__ */ (0, R.jsxs)("button", {
+						/* @__PURE__ */ (0, z.jsxs)("button", {
 							type: "button",
 							className: "sp-btn ghost full sm",
 							style: {
@@ -17991,18 +18628,18 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 								fontSize: 11.5
 							},
 							title: "复制带入参清单与 aoa 命令的提示词，直接粘贴到星序定时任务即可每天自动采集并分析",
-							onClick: () => void Le(e),
-							children: [/* @__PURE__ */ (0, R.jsx)(Qe, { size: 11 }), " 复制 Agent / 定时任务提示词"]
+							onClick: () => void De(e),
+							children: [/* @__PURE__ */ (0, z.jsx)(ot, { size: 11 }), " 复制 Agent / 定时任务提示词"]
 						})
 					]
 				}, e.id);
 			})] })] }),
-			h && h.rows.length > 0 && /* @__PURE__ */ (0, R.jsxs)("div", {
+			h && h.rows.length > 0 && /* @__PURE__ */ (0, z.jsxs)("div", {
 				className: "sp-card",
 				children: [
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-row-between",
-						children: [/* @__PURE__ */ (0, R.jsxs)("strong", {
+						children: [/* @__PURE__ */ (0, z.jsxs)("strong", {
 							style: { fontSize: 13.5 },
 							children: [
 								"最近采集数据（",
@@ -18011,66 +18648,66 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 								h.rows.length,
 								" 条）"
 							]
-						}), /* @__PURE__ */ (0, R.jsxs)("div", {
+						}), /* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "sp-row",
-							children: [/* @__PURE__ */ (0, R.jsxs)("button", {
+							children: [/* @__PURE__ */ (0, z.jsxs)("button", {
 								type: "button",
 								className: "sp-btn accent sm",
 								disabled: y,
-								onClick: () => void bt(),
+								onClick: () => void Ke(),
 								children: [
-									/* @__PURE__ */ (0, R.jsx)(rt, { size: 11 }),
+									/* @__PURE__ */ (0, z.jsx)(dt, { size: 11 }),
 									" ",
 									y ? "投递中…" : "投递给 Agent"
 								]
-							}), /* @__PURE__ */ (0, R.jsx)("button", {
+							}), /* @__PURE__ */ (0, z.jsx)("button", {
 								type: "button",
 								className: "sp-btn danger sm",
 								title: "删除全部最近采集数据",
-								onClick: () => void Ct(),
+								onClick: () => void ct(),
 								children: "删除"
 							})]
 						})]
 					}),
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-row",
-						children: [/* @__PURE__ */ (0, R.jsxs)("button", {
+						children: [/* @__PURE__ */ (0, z.jsxs)("button", {
 							type: "button",
 							className: "sp-btn violet sm",
-							disabled: k,
-							onClick: () => void xt(),
+							disabled: A,
+							onClick: () => void Je(),
 							children: [
-								/* @__PURE__ */ (0, R.jsx)(Ve, { size: 11 }),
+								/* @__PURE__ */ (0, z.jsx)(Ye, { size: 11 }),
 								" ",
-								k ? "清洗拆列中…" : "AI 清洗拆列"
+								A ? "清洗拆列中…" : "AI 清洗拆列"
 							]
-						}), /* @__PURE__ */ (0, R.jsxs)("button", {
+						}), /* @__PURE__ */ (0, z.jsxs)("button", {
 							type: "button",
 							className: "sp-btn sm",
-							disabled: se,
-							onClick: () => void St(),
+							disabled: ae,
+							onClick: () => void et(),
 							children: [
-								/* @__PURE__ */ (0, R.jsx)($e, { size: 11 }),
+								/* @__PURE__ */ (0, z.jsx)(st, { size: 11 }),
 								" ",
-								se ? "录入中…" : "纳入价格趋势追踪"
+								ae ? "录入中…" : "纳入价格趋势追踪"
 							]
 						})]
 					}),
-					/* @__PURE__ */ (0, R.jsx)("div", {
+					/* @__PURE__ */ (0, z.jsx)("div", {
 						className: "sp-table-wrap",
-						children: /* @__PURE__ */ (0, R.jsxs)("table", {
+						children: /* @__PURE__ */ (0, z.jsxs)("table", {
 							className: "sp-table",
-							children: [/* @__PURE__ */ (0, R.jsx)("thead", { children: /* @__PURE__ */ (0, R.jsxs)("tr", { children: [
-								/* @__PURE__ */ (0, R.jsx)("th", { children: "#" }),
-								h.columns.slice(0, 8).map((e) => /* @__PURE__ */ (0, R.jsx)("th", { children: e }, e)),
-								/* @__PURE__ */ (0, R.jsx)("th", { style: { width: 28 } })
-							] }) }), /* @__PURE__ */ (0, R.jsx)("tbody", { children: h.rows.slice(0, 12).map((e, t) => /* @__PURE__ */ (0, R.jsxs)("tr", { children: [
-								/* @__PURE__ */ (0, R.jsx)("td", { children: t + 1 }),
+							children: [/* @__PURE__ */ (0, z.jsx)("thead", { children: /* @__PURE__ */ (0, z.jsxs)("tr", { children: [
+								/* @__PURE__ */ (0, z.jsx)("th", { children: "#" }),
+								h.columns.slice(0, 8).map((e) => /* @__PURE__ */ (0, z.jsx)("th", { children: e }, e)),
+								/* @__PURE__ */ (0, z.jsx)("th", { style: { width: 28 } })
+							] }) }), /* @__PURE__ */ (0, z.jsx)("tbody", { children: h.rows.slice(0, 12).map((e, t) => /* @__PURE__ */ (0, z.jsxs)("tr", { children: [
+								/* @__PURE__ */ (0, z.jsx)("td", { children: t + 1 }),
 								h.columns.slice(0, 8).map((t) => {
 									let n = e[t] || "", r = /^https?:\/\/.+\.(?:jpg|jpeg|png|webp|avif|gif)(?:\?.*)?$/i.test(n) || t === "主图" && /^https?:\/\//i.test(n);
-									return /* @__PURE__ */ (0, R.jsx)("td", {
+									return /* @__PURE__ */ (0, z.jsx)("td", {
 										title: n,
-										children: r ? /* @__PURE__ */ (0, R.jsx)("img", {
+										children: r ? /* @__PURE__ */ (0, z.jsx)("img", {
 											src: n,
 											alt: "",
 											style: {
@@ -18083,7 +18720,7 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 										}) : n.slice(0, 48)
 									}, t);
 								}),
-								/* @__PURE__ */ (0, R.jsx)("td", { children: /* @__PURE__ */ (0, R.jsx)("button", {
+								/* @__PURE__ */ (0, z.jsx)("td", { children: /* @__PURE__ */ (0, z.jsx)("button", {
 									type: "button",
 									className: "sp-btn ghost sm",
 									style: {
@@ -18091,13 +18728,13 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 										color: "var(--danger)"
 									},
 									title: "删除此行",
-									onClick: () => void wt(t),
+									onClick: () => void ft(t),
 									children: "×"
 								}) })
 							] }, t)) })]
 						})
 					}),
-					h.rows.length > 12 && /* @__PURE__ */ (0, R.jsxs)("p", {
+					h.rows.length > 12 && /* @__PURE__ */ (0, z.jsxs)("p", {
 						className: "sp-muted",
 						children: [
 							"预览前 12 条（完整 ",
@@ -18105,33 +18742,33 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 							" 条存储在 IndexedDB，可直接投递或导出）"
 						]
 					}),
-					/* @__PURE__ */ (0, R.jsxs)("div", {
+					/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-row",
 						children: [
-							/* @__PURE__ */ (0, R.jsxs)("button", {
+							/* @__PURE__ */ (0, z.jsxs)("button", {
 								type: "button",
 								className: "sp-btn sm",
 								onClick: () => {
-									Zt(_t(h.rows, h.columns), `${h.taskName || "scrape"}.csv`, "text/csv;charset=utf-8"), s("ok", `已导出 CSV（${h.rows.length} 条）`);
+									un(kt(h.rows, h.columns), `${h.taskName || "scrape"}.csv`, "text/csv;charset=utf-8"), s("ok", `已导出 CSV（${h.rows.length} 条）`);
 								},
-								children: [/* @__PURE__ */ (0, R.jsx)(Ze, { size: 11 }), " 导出 CSV"]
+								children: [/* @__PURE__ */ (0, z.jsx)(at, { size: 11 }), " 导出 CSV"]
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("button", {
+							/* @__PURE__ */ (0, z.jsxs)("button", {
 								type: "button",
 								className: "sp-btn sm",
 								onClick: () => {
-									Zt(vt(h.rows), `${h.taskName || "scrape"}.json`, "application/json"), s("ok", `已导出 JSON（${h.rows.length} 条）`);
+									un(At(h.rows), `${h.taskName || "scrape"}.json`, "application/json"), s("ok", `已导出 JSON（${h.rows.length} 条）`);
 								},
-								children: [/* @__PURE__ */ (0, R.jsx)(Ze, { size: 11 }), " 导出 JSON"]
+								children: [/* @__PURE__ */ (0, z.jsx)(at, { size: 11 }), " 导出 JSON"]
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("button", {
+							/* @__PURE__ */ (0, z.jsxs)("button", {
 								type: "button",
 								className: "sp-btn sm ghost",
 								onClick: async () => {
-									let e = ht(h.rows, h.columns, 100);
+									let e = Dt(h.rows, h.columns, 100);
 									await navigator.clipboard.writeText(e), s("ok", "已复制 Markdown 表格");
 								},
-								children: [/* @__PURE__ */ (0, R.jsx)(Qe, { size: 11 }), " 复制表格"]
+								children: [/* @__PURE__ */ (0, z.jsx)(ot, { size: 11 }), " 复制表格"]
 							})
 						]
 					})
@@ -18141,7 +18778,7 @@ function en({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 	});
 }
 // extensions/web-sentinel/src/sidepanel/App.tsx
-var tn = {
+var mn = {
 	list_added: "仅列表新增",
 	number_increased: "仅数字增大",
 	any_change: "任意变化",
@@ -18151,74 +18788,76 @@ var tn = {
 	not_contains: "不含关键词",
 	regex: "正则匹配"
 };
-function nn(e) {
+function hn(e) {
 	if (!e) return "尚未检测";
 	let t = new Date(e);
 	if (Number.isNaN(t.getTime())) return String(e);
 	let n = (e) => String(e).padStart(2, "0");
 	return `${n(t.getMonth() + 1)}-${n(t.getDate())} ${n(t.getHours())}:${n(t.getMinutes())}`;
 }
-function rn(e, t = Date.now()) {
+function gn(e, t = Date.now()) {
 	if (!e) return "尚未巡检";
 	let n = Math.max(0, Math.floor((t - e) / 1e3));
-	return n < 60 ? "刚刚" : n < 3600 ? `${Math.floor(n / 60)} 分钟前` : n < 86400 ? `${Math.floor(n / 3600)} 小时前` : nn(e);
+	return n < 60 ? "刚刚" : n < 3600 ? `${Math.floor(n / 60)} 分钟前` : n < 86400 ? `${Math.floor(n / 3600)} 小时前` : hn(e);
 }
-function an() {
+function _n() {
 	try {
 		return chrome.runtime.getManifest().version || "2.3.2";
 	} catch {
 		return "2.3.2";
 	}
 }
-function on(e) {
+function vn(e) {
 	try {
 		return new URL(e).host || e;
 	} catch {
 		return e || "127.0.0.1:30001";
 	}
 }
-function sn() {
-	let [e, t] = (0, l.useState)("rules"), [n, r] = (0, l.useState)(F), [i, a] = (0, l.useState)([]), [o, s] = (0, l.useState)({}), [c, u] = (0, l.useState)({}), [d, f] = (0, l.useState)(!1), [p, h] = (0, l.useState)(() => Date.now()), [g, _] = (0, l.useState)([]), [b, S] = (0, l.useState)(null), [ee, te] = (0, l.useState)(!1), [w, re] = (0, l.useState)(null), [ie, T] = (0, l.useState)(null), [E, ae] = (0, l.useState)(!1), [D, O] = (0, l.useState)(null), [k, oe] = (0, l.useState)(null), [se, A] = (0, l.useState)("rule"), [j, ce] = (0, l.useState)(null), [le, ue] = (0, l.useState)(""), [de, M] = (0, l.useState)(!1), [fe, N] = (0, l.useState)(""), [pe, me] = (0, l.useState)(""), [he, P] = (0, l.useState)("agent"), [Ee, De] = (0, l.useState)("existing"), [Oe, ke] = (0, l.useState)(""), [Ae, je] = (0, l.useState)(""), [Me, Ne] = (0, l.useState)(""), [Pe, Fe] = (0, l.useState)(""), [Le, Ue] = (0, l.useState)(!0), [We, Ge] = (0, l.useState)(!1), [Ke, qe] = (0, l.useState)(""), [Je, Ye] = (0, l.useState)(!1), [Xe, Ze] = (0, l.useState)(null), [Qe, $e] = (0, l.useState)(!1), tt = (0, l.useRef)(null), B = (0, l.useCallback)((e, t) => {
-		re({
+function yn() {
+	let [e, t] = (0, l.useState)("rules"), [n, r] = (0, l.useState)(ge), [i, a] = (0, l.useState)([]), [o, s] = (0, l.useState)({}), [c, u] = (0, l.useState)([]), [d, f] = (0, l.useState)({}), [p, h] = (0, l.useState)({}), [g, _] = (0, l.useState)(!1), [b, S] = (0, l.useState)(() => Date.now()), [ee, te] = (0, l.useState)([]), [C, ne] = (0, l.useState)(null), [re, E] = (0, l.useState)(!1), [D, ie] = (0, l.useState)(null), [O, k] = (0, l.useState)(null), [A, j] = (0, l.useState)(!1), [ae, M] = (0, l.useState)(null), [N, oe] = (0, l.useState)(null), [se, ce] = (0, l.useState)("rule"), [le, ue] = (0, l.useState)(null), [de, P] = (0, l.useState)(""), [fe, pe] = (0, l.useState)(!1), [me, F] = (0, l.useState)(""), [I, L] = (0, l.useState)(""), [he, Oe] = (0, l.useState)("agent"), [ke, Ae] = (0, l.useState)("existing"), [je, Me] = (0, l.useState)(""), [Ne, Pe] = (0, l.useState)(""), [Fe, Ie] = (0, l.useState)(""), [Le, ze] = (0, l.useState)(""), [We, Ze] = (0, l.useState)(!0), [Qe, $e] = (0, l.useState)(!1), [et, tt] = (0, l.useState)(""), [nt, rt] = (0, l.useState)(!1), [it, at] = (0, l.useState)(null), [ot, st] = (0, l.useState)(!1), lt = (0, l.useRef)(null), B = (0, l.useCallback)((e, t) => {
+		ie({
 			kind: e,
 			text: t
 		});
-	}, []), it = (0, l.useCallback)(async () => {
-		let [e, t, n, i, o, c, l] = await Promise.all([
-			I(),
+	}, []), ft = (0, l.useCallback)(async () => {
+		let [e, t, n, i, o, c, l, d, p] = await Promise.all([
 			_e(),
-			L(),
-			xe(),
+			ye(),
 			Se(),
+			Re(),
+			He(),
+			Ce(),
 			we(),
-			Ie()
+			Ee(),
+			Ue()
 		]);
-		if (r(e), qe((e.globalRedactPatterns || []).join("\n")), ke((t) => t || e.defaultClipSessionKey || ""), je((t) => t || e.defaultClipAgentId || ""), Ne((t) => t || e.defaultClipBot || ""), Fe((t) => t || e.defaultClipIMChannel || ""), a(t), s(n), u(i), _(o), c && S(c), Ze(l), e.pairingToken.trim()) try {
-			await v(e), te(!0);
+		if (r(e), tt((e.globalRedactPatterns || []).join("\n")), Me((t) => t || e.defaultClipSessionKey || ""), Pe((t) => t || e.defaultClipAgentId || ""), Ie((t) => t || e.defaultClipBot || ""), ze((t) => t || e.defaultClipIMChannel || ""), a(t), s(n), u(i), f(o), h(c), te(l), d && ne(d), at(p), e.pairingToken.trim()) try {
+			await v(e), E(!0);
 			let t = await y(e);
-			S(t), await Te(t);
+			ne(t), await De(t);
 			let n = (t.bots || []).find((e) => e.slug === "web-sentinel" || e.id === "plugin-bot-web-sentinel");
-			n && Ne((t) => t || e.defaultClipBot || n.slug || n.id), chrome.runtime.sendMessage({ type: "SENTINEL_PING_REMOTE_BRIDGE" }).catch(() => {});
+			n && Ie((t) => t || e.defaultClipBot || n.slug || n.id), chrome.runtime.sendMessage({ type: "SENTINEL_PING_REMOTE_BRIDGE" }).catch(() => {});
 		} catch {
-			te(!1);
+			E(!1);
 		}
 	}, []);
 	(0, l.useEffect)(() => {
-		it(), chrome.runtime.sendMessage({ type: "SENTINEL_CLEAR_BADGE" }).catch(() => {}), chrome.runtime.sendMessage({ type: "SENTINEL_GET_PATROL_HEALTH" }).then((e) => {
-			e?.ok && e.health && u(e.health);
+		ft(), chrome.runtime.sendMessage({ type: "SENTINEL_CLEAR_BADGE" }).catch(() => {}), chrome.runtime.sendMessage({ type: "SENTINEL_GET_PATROL_HEALTH" }).then((e) => {
+			e?.ok && e.health && h(e.health);
 		}).catch(() => {});
-		let e = window.setInterval(() => h(Date.now()), 3e4), n = (e, n) => {
+		let e = window.setInterval(() => S(Date.now()), 3e4), n = (e, n) => {
 			if (n === "local") {
 				if (e.ws_settings_v1) {
 					let t = {
-						...F,
+						...ge,
 						...e.ws_settings_v1.newValue || {}
 					};
-					r(t), qe((t.globalRedactPatterns || []).join("\n")), ke((e) => e || t.defaultClipSessionKey || ""), je((e) => e || t.defaultClipAgentId || ""), Ne((e) => e || t.defaultClipBot || ""), Fe((e) => e || t.defaultClipIMChannel || "");
+					r(t), tt((t.globalRedactPatterns || []).join("\n")), Me((e) => e || t.defaultClipSessionKey || ""), Pe((e) => e || t.defaultClipAgentId || ""), Ie((e) => e || t.defaultClipBot || ""), ze((e) => e || t.defaultClipIMChannel || "");
 				}
-				if (e.ws_config_sync_meta_v1 && Ze(e.ws_config_sync_meta_v1.newValue || null), e.ws_rules_v1 && a(e.ws_rules_v1.newValue || []), e.ws_rule_states_v1 && s(e.ws_rule_states_v1.newValue || {}), e.ws_patrol_health_v1 && u(e.ws_patrol_health_v1.newValue || {}), e.ws_event_logs_v1 && _(e.ws_event_logs_v1.newValue || []), e.ws_last_pick_v1?.newValue) {
+				if (e.ws_config_sync_meta_v1 && at(e.ws_config_sync_meta_v1.newValue || null), e.ws_rules_v1 && a(e.ws_rules_v1.newValue || []), e.ws_rule_states_v1 && s(e.ws_rule_states_v1.newValue || {}), e.ws_auto_click_rules_v1 && u(e.ws_auto_click_rules_v1.newValue || []), e.ws_auto_click_states_v1 && f(e.ws_auto_click_states_v1.newValue || {}), e.ws_patrol_health_v1 && h(e.ws_patrol_health_v1.newValue || {}), e.ws_event_logs_v1 && te(e.ws_event_logs_v1.newValue || []), e.ws_last_pick_v1?.newValue) {
 					let n = e.ws_last_pick_v1.newValue;
-					if (oe(null), O(n), n.purpose === "scrape_row" || n.purpose === "scrape_field" || n.purpose === "scrape_next" || n.purpose === "scrape_detail_field" || n.purpose === "scrape_detail_click" || n.purpose === "scrape_detail_close" || n.purpose === "scrape_detail_table" || n.purpose === "scrape_detail_step" || n.purpose === "scrape_pre_target") {
+					if (oe(null), M(n), n.purpose === "scrape_row" || n.purpose === "scrape_field" || n.purpose === "scrape_next" || n.purpose === "scrape_detail_field" || n.purpose === "scrape_detail_click" || n.purpose === "scrape_detail_close" || n.purpose === "scrape_detail_table" || n.purpose === "scrape_detail_step" || n.purpose === "scrape_pre_target") {
 						t("scrape");
 						let e = n.purpose === "scrape_row" ? `已锁定列表行（匹配 ${n.matchedCount} 行）` : n.purpose === "scrape_field" ? `已添加字段「${n.suggestedName || "字段"}」（匹配 ${n.matchedCount} 项）` : n.purpose === "scrape_detail_field" ? `已添加详情页下钻字段「${n.suggestedName || "详情字段"}」` : n.purpose === "scrape_detail_click" ? `已锁定行内点击位置${n.sampleText ? `「${n.sampleText.slice(0, 12)}」` : ""}` : n.purpose === "scrape_detail_close" ? "已锁定抽屉/弹窗关闭按钮" : n.purpose === "scrape_detail_table" ? "已锁定抽屉内数据表格容器" : n.purpose === "scrape_detail_step" ? `已锁定抽屉内操作元素「${n.suggestedName || "按钮"}」` : n.purpose === "scrape_pre_target" ? `已锁定前置筛选元素「${n.suggestedName || "控件"}」` : "已锁定「下一页」翻页按钮";
 						B("ok", e);
@@ -18226,7 +18865,7 @@ function sn() {
 						t("rules");
 						let e = n.purpose === "watch_detail_field" ? `已选取分型详情字段「${n.suggestedName || "详情字段"}」` : n.purpose === "watch_detail_list_row" ? `已锁定列表行容器（命中 ${n.matchedCount} 行），请继续点选行内子项` : n.purpose === "watch_detail_list_subfield" ? `已添加行内子项「${n.suggestedName || "子项"}」（命中 ${n.matchedCount} 项）` : n.purpose === "watch_action_button" ? `已选取页面操作按钮「${n.suggestedName || "操作"}」` : n.purpose === "watch_action_input" ? n.isInputElement ? `已选取意见输入框「${n.suggestedName || "输入框"}」` : "已选取输入区域（非原生 input/textarea，请核对选择器）" : `已选取二次确认按钮「${n.suggestedName || "确认"}」`;
 						B("ok", e);
-					} else t("rules"), ae(!1), T((e) => e || C({
+					} else n.purpose === "auto_click_trigger" || n.purpose === "auto_click_target" ? (t("rules"), k(null), B("ok", n.purpose === "auto_click_trigger" ? `已锁定弹框触发元素「${(n.sampleText || n.suggestedName || "元素").slice(0, 14)}」` : `已锁定弹框点击按钮「${(n.sampleText || n.suggestedName || "按钮").slice(0, 14)}」，请确认后保存`)) : (t("rules"), j(!1), k((e) => e || w({
 						name: `${n.pageTitle.slice(0, 20)} 监控`,
 						urlPattern: n.pageUrl.split("#")[0],
 						targetUrl: n.pageUrl,
@@ -18234,7 +18873,7 @@ function sn() {
 						selector: n.selector,
 						itemSelector: n.itemSelector,
 						conditionType: n.isLikelyNumericCounter ? "number_increased" : n.isListMode ? "list_added" : "any_change"
-					})), B("ok", `已圈选目标（匹配 ${n.matchedCount} 项），请完善条件后保存`);
+					})), B("ok", `已圈选目标（匹配 ${n.matchedCount} 项），请完善条件后保存`));
 				}
 			}
 		};
@@ -18245,10 +18884,10 @@ function sn() {
 		return chrome.runtime.onMessage.addListener(i), () => {
 			window.clearInterval(e), chrome.storage.onChanged.removeListener(n), chrome.runtime.onMessage.removeListener(i);
 		};
-	}, [it, B]), (0, l.useEffect)(() => {
-		if (k === null) return;
+	}, [ft, B]), (0, l.useEffect)(() => {
+		if (N === null) return;
 		let e = (e) => {
-			chrome.tabs.sendMessage(k, {
+			chrome.tabs.sendMessage(N, {
 				type: "SENTINEL_PICKER_KEY",
 				key: e
 			}).catch(() => {}), e === "Escape" && oe(null);
@@ -18257,8 +18896,8 @@ function sn() {
 			n !== "input" && n !== "textarea" && n !== "select" && (t.key === "ArrowUp" || t.key === "ArrowDown" || t.key === "Enter" || t.key === "Escape" || t.key === " " || t.key === "Backspace" || t.key.toLowerCase() === "l" || t.key.toLowerCase() === "r") && (t.preventDefault(), e(t.key));
 		};
 		return window.addEventListener("keydown", t, !0), () => window.removeEventListener("keydown", t, !0);
-	}, [k]);
-	let at = async () => {
+	}, [N]);
+	let pt = async () => {
 		let e = await chrome.tabs.query({
 			active: !0,
 			currentWindow: !0
@@ -18269,7 +18908,7 @@ function sn() {
 			lastFocusedWindow: !0
 		});
 		return t;
-	}, ot = async (e) => {
+	}, mt = async (e) => {
 		let t = typeof e == "boolean" ? {
 			listMode: e,
 			purpose: "rule",
@@ -18278,7 +18917,7 @@ function sn() {
 			listMode: !!e.listMode,
 			purpose: e.purpose || "rule",
 			rowSelector: e.rowSelector || ""
-		}, n = await at();
+		}, n = await pt();
 		if (!n?.id || !n.url || !/^https?:\/\//i.test(n.url)) {
 			B("err", "请先切到要操作的普通网页（http/https），再点击圈选");
 			return;
@@ -18288,11 +18927,11 @@ function sn() {
 			listMode: t.listMode,
 			purpose: t.purpose,
 			rowSelector: t.rowSelector
-		}, i = t.purpose === "scrape_next" ? "请在左侧网页单击锁定「下一页」按钮，再点贴边绿条确认（双击直接确认）" : t.purpose === "scrape_field" ? "请在左侧网页单击锁定要捕获的字段，可点贴边绿条扩缩层级（双击直接确认）" : t.purpose === "scrape_detail_field" ? "请在已打开的详情页中单击锁定要下钻抓取的字段（双击直接确认）" : t.purpose === "scrape_detail_click" ? "请在列表页的任意一行里单击要模拟点击进入详情的位置（如「查看详情」按钮）" : t.purpose === "scrape_detail_close" ? "请在已打开的抽屉/弹窗中单击锁定右上角关闭按钮（×）" : t.purpose === "scrape_detail_table" ? "请在已打开的抽屉/详情页中单击目标表格任意单元格，系统会自动吸附整张表格" : t.purpose === "scrape_detail_step" ? "请在已打开的抽屉内单击要先切换的标签或按钮（如 SKU数据 / 按周）" : t.purpose === "scrape_pre_target" ? "请在左侧网页单击要自动操作的筛选控件（店铺下拉、站点按钮、输入框或查询按钮）" : t.purpose === "scrape_row" ? "请在左侧网页单击锁定任意一行，可点贴边绿条扩缩层级（双击直接确认）" : t.purpose === "watch_detail_field" ? "请在已打开的详情页单击锁定要提取的字段（双击直接确认）" : t.purpose === "watch_detail_list_row" ? "请在详情页单击任意一条流转记录外框，系统会自动匹配所有同类行（可按 ↑/↓ 微调）" : t.purpose === "watch_detail_list_subfield" ? "请在刚才锁定的任意一行内单击人名、操作或时间等子元素，系统会同步匹配每一行" : t.purpose === "watch_action_button" ? "请在已打开的详情页单击锁定要执行的操作按钮（如 同意 / 驳回）" : t.purpose === "watch_action_input" ? "请在已打开的详情页单击锁定意见输入框或文本域（双击直接确认）" : t.purpose === "watch_action_confirm" ? "请在弹窗中单击锁定二次确认按钮（将作为可选确认步骤追加）" : "在左侧网页单击锁定目标元素（移动鼠标不再跑偏），双击直接确认；键盘 ↑/↓/L/空格 已直通生效";
+		}, i = t.purpose === "scrape_next" ? "请在左侧网页单击锁定「下一页」按钮，再点贴边绿条确认（双击直接确认）" : t.purpose === "scrape_field" ? "请在左侧网页单击锁定要捕获的字段，可点贴边绿条扩缩层级（双击直接确认）" : t.purpose === "scrape_detail_field" ? "请在已打开的详情页中单击锁定要下钻抓取的字段（双击直接确认）" : t.purpose === "scrape_detail_click" ? "请在列表页的任意一行里单击要模拟点击进入详情的位置（如「查看详情」按钮）" : t.purpose === "scrape_detail_close" ? "请在已打开的抽屉/弹窗中单击锁定右上角关闭按钮（×）" : t.purpose === "scrape_detail_table" ? "请在已打开的抽屉/详情页中单击目标表格任意单元格，系统会自动吸附整张表格" : t.purpose === "scrape_detail_step" ? "请在已打开的抽屉内单击要先切换的标签或按钮（如 明细 tab / 按周）" : t.purpose === "scrape_pre_target" ? "请在左侧网页单击要自动操作的筛选控件（下拉菜单、切换按钮、输入框或查询按钮）" : t.purpose === "scrape_row" ? "请在左侧网页单击锁定任意一行，可点贴边绿条扩缩层级（双击直接确认）" : t.purpose === "watch_detail_field" ? "请在已打开的详情页单击锁定要提取的字段（双击直接确认）" : t.purpose === "watch_detail_list_row" ? "请在详情页单击任意一条流转记录外框，系统会自动匹配所有同类行（可按 ↑/↓ 微调）" : t.purpose === "watch_detail_list_subfield" ? "请在刚才锁定的任意一行内单击人名、操作或时间等子元素，系统会同步匹配每一行" : t.purpose === "watch_action_button" ? "请在已打开的详情页单击锁定要执行的操作按钮（如 同意 / 驳回）" : t.purpose === "watch_action_input" ? "请在已打开的详情页单击锁定意见输入框或文本域（双击直接确认）" : t.purpose === "watch_action_confirm" ? "请在弹窗中单击锁定二次确认按钮（将作为可选确认步骤追加）" : t.purpose === "auto_click_trigger" ? "请在已弹出的弹框上单击锁定特征元素或弹框外框（双击直接确认）" : t.purpose === "auto_click_target" ? "请在已弹出的弹框中单击锁定要自动点击的按钮（双击直接确认）" : "在左侧网页单击锁定目标元素（移动鼠标不再跑偏），双击直接确认；键盘 ↑/↓/L/空格 已直通生效";
 		try {
 			try {
 				let e = await chrome.tabs.sendMessage(n.id, { type: "SENTINEL_PING" }, { frameId: 0 });
-				(!e?.ok || (e.version || 0) < 15) && await chrome.scripting.executeScript({
+				(!e?.ok || (e.version || 0) < 16) && await chrome.scripting.executeScript({
 					target: {
 						tabId: n.id,
 						allFrames: !0
@@ -18308,12 +18947,12 @@ function sn() {
 					files: ["content/content.js"]
 				});
 			}
-			await chrome.tabs.sendMessage(n.id, r), oe(n.id), A(t.purpose), B("info", i);
+			await chrome.tabs.sendMessage(n.id, r), oe(n.id), ce(t.purpose), B("info", i);
 		} catch (e) {
 			B("err", `无法在该页面启动圈选器：${e instanceof Error ? e.message : String(e)}`);
 		}
-	}, st = async () => {
-		let e = await at(), t = e?.url && /^https?:\/\//i.test(e.url) ? e.url : "", r = C({
+	}, ht = async () => {
+		let e = await pt(), t = e?.url && /^https?:\/\//i.test(e.url) ? e.url : "", r = w({
 			name: e?.title ? `${e.title.slice(0, 16)} 接口监听` : "SPA 接口 JSON 监听",
 			urlPattern: t ? t.split("#")[0] : "",
 			targetUrl: t,
@@ -18322,26 +18961,38 @@ function sn() {
 			scheduleEnabled: !0,
 			scheduleIntervalMin: 5
 		});
-		n.defaultClipSessionKey && (r.actions.astrorderAgent.sessionKey = n.defaultClipSessionKey), ae(!0), T(r);
-	}, ct = async (e) => {
-		let t = ne.find((t) => t.id === e);
+		n.defaultClipSessionKey && (r.actions.astrorderAgent.sessionKey = n.defaultClipSessionKey), j(!0), k(r);
+	}, _t = async (e) => {
+		let t = T.find((t) => t.id === e);
 		if (!t) return;
-		let r = await at(), i = r?.url && /^https?:\/\//i.test(r.url) ? r.url : "", a = t.build(i);
-		n.defaultClipSessionKey && (a.actions.astrorderAgent.sessionKey = n.defaultClipSessionKey), ae(!1), T(a);
-	}, lt = async (e) => {
-		let t = await ye(e);
-		a(t), T(null), ae(!1), B("ok", `已保存规则「${e.name}」`);
-	}, ut = async (e) => {
-		let t = await ye({
+		let r = await pt(), i = r?.url && /^https?:\/\//i.test(r.url) ? r.url : "", a = t.build(i);
+		n.defaultClipSessionKey && (a.actions.astrorderAgent.sessionKey = n.defaultClipSessionKey), j(!1), k(a);
+	}, vt = async (e) => {
+		let t = await be(e);
+		a(t), k(null), j(!1), B("ok", `已保存规则「${e.name}」`);
+	}, yt = async (e) => {
+		let t = await be({
 			...e,
 			enabled: !e.enabled
 		});
 		a(t);
-	}, dt = async (e) => {
-		let t = await be(e);
+	}, bt = async (e) => {
+		let t = await xe(e);
 		a(t), B("info", "已删除监控规则");
-	}, ft = async (e) => {
-		ce(e);
+	}, xt = async (e) => {
+		let t = await Be(e);
+		u(t), B("ok", `已保存弹框自动点击规则「${e.name}」`);
+	}, St = async (e) => {
+		let t = await Be({
+			...e,
+			enabled: !e.enabled
+		});
+		u(t);
+	}, Ct = async (e) => {
+		let t = await Ve(e);
+		u(t), B("info", "已删除弹框自动点击规则");
+	}, wt = async (e) => {
+		ue(e);
 		try {
 			let t = await chrome.runtime.sendMessage({
 				type: "SENTINEL_RUN_RULE_NOW",
@@ -18349,17 +19000,17 @@ function sn() {
 			});
 			t?.ok ? B("ok", `检测结果：${t.summary || t.status}`) : B("err", t?.error || "检测失败");
 		} finally {
-			ce(null);
+			ue(null);
 		}
-	}, pt = async (e = !0) => {
-		f(!0);
+	}, Tt = async (e = !0) => {
+		_(!0);
 		try {
 			let t = await chrome.runtime.sendMessage({
 				type: "SENTINEL_RUN_PATROL_NOW",
 				forceAll: !0,
 				ignoreQuietHours: e
 			});
-			if (t?.health && u(t.health), t?.ok) {
+			if (t?.health && h(t.health), t?.ok) {
 				if (t.summary?.busy) B("info", "后台巡检正在进行中，请稍候片刻");
 				else {
 					let e = t.summary?.checkedRules ?? 0, n = t.summary?.errorRules ?? 0;
@@ -18367,59 +19018,59 @@ function sn() {
 				}
 			} else B("err", t?.error || "手动触发巡检失败");
 		} finally {
-			f(!1), h(Date.now());
+			_(!1), S(Date.now());
 		}
-	}, mt = () => {
+	}, Et = () => {
 		let e = new Blob([JSON.stringify(i, null, 2)], { type: "application/json" }), t = URL.createObjectURL(e), n = document.createElement("a");
 		n.href = t, n.download = `astrorder-web-sentinel-rules-${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}.json`, n.click(), URL.revokeObjectURL(t), B("ok", `已导出 ${i.length} 条监控规则`);
-	}, ht = async (e) => {
+	}, Dt = async (e) => {
 		if (e) try {
 			let t = await e.text(), n = JSON.parse(t);
 			if (!Array.isArray(n)) throw Error("JSON 必须是规则数组");
 			let r = [...i];
 			for (let e of n) {
 				if (!e || typeof e != "object" || !e.name) continue;
-				let t = C({
+				let t = w({
 					...e,
 					id: e.id || void 0
 				}), n = r.findIndex((e) => e.id === t.id);
 				n >= 0 ? r[n] = t : r.unshift(t);
 			}
-			await ve(r), a(r), B("ok", `已导入规则，当前共 ${r.length} 条`);
+			await R(r), a(r), B("ok", `已导入规则，当前共 ${r.length} 条`);
 		} catch (e) {
 			B("err", `导入失败：${e instanceof Error ? e.message : String(e)}`);
 		}
-	}, gt = async () => {
-		let e = await at();
+	}, Ot = async () => {
+		let e = await pt();
 		if (!e?.id) B("err", "未找到当前活动标签页");
 		else try {
 			let t = await chrome.tabs.sendMessage(e.id, { type: "SENTINEL_GET_PAGE_CLIP" }), n = t?.selection || t?.bodyText?.slice(0, 1800) || e.title || "";
-			N(n), B("ok", t?.selection ? "已读取网页选中文本" : "已提取当前网页正文摘录");
+			F(n), B("ok", t?.selection ? "已读取网页选中文本" : "已提取当前网页正文摘录");
 		} catch {
-			N(e.title || e.url || ""), B("info", "该页面不支持正文提取，已填入页面标题与链接");
+			F(e.title || e.url || ""), B("info", "该页面不支持正文提取，已填入页面标题与链接");
 		}
-	}, _t = async () => {
-		Ge(!0);
+	}, kt = async () => {
+		$e(!0);
 		try {
 			let e = await chrome.runtime.sendMessage({
 				type: "SENTINEL_QUICK_CLIP",
 				payload: {
 					destination: he,
-					mode: Ee,
-					sessionKey: Oe,
-					agentId: Ae,
-					bot: Me,
-					imChannel: Pe,
-					text: fe,
-					note: pe,
-					includeScreenshot: Le
+					mode: ke,
+					sessionKey: je,
+					agentId: Ne,
+					bot: Fe,
+					imChannel: Le,
+					text: me,
+					note: I,
+					includeScreenshot: We
 				}
 			});
-			e?.ok ? (B("ok", `快捷投喂成功：${e.detail}`), me("")) : B("err", `投喂失败：${e?.detail || "未知错误"}`);
+			e?.ok ? (B("ok", `快捷投喂成功：${e.detail}`), L("")) : B("err", `投喂失败：${e?.detail || "未知错误"}`);
 		} finally {
-			Ge(!1);
+			$e(!1);
 		}
-	}, vt = (e) => {
+	}, At = (e) => {
 		if (!e) return "";
 		switch (e.status) {
 			case "pulled": return `，已从星序恢复 ${e.rulesCount} 条规则与 ${e.scrapeTasksCount} 个采集任务（v${e.revision}）`;
@@ -18428,8 +19079,8 @@ function sn() {
 			case "up_to_date": return e.revision > 0 ? `，配置已是最新（v${e.revision}）` : "";
 			default: return "";
 		}
-	}, yt = async (e) => {
-		$e(!0);
+	}, jt = async (e) => {
+		st(!0);
 		try {
 			let t = await chrome.runtime.sendMessage({
 				type: "SENTINEL_SYNC_CONFIG",
@@ -18440,42 +19091,42 @@ function sn() {
 				return;
 			}
 			let n = t.outcome;
-			n.status === "skipped" ? B("info", "请先填写星序服务地址与配对 Token") : n.status === "idle" ? B("info", e === "pull" ? "星序暂未保存过哨兵配置" : "当前为默认空配置，暂无需上传") : B("ok", `配置同步完成${vt(n)}`);
+			n.status === "skipped" ? B("info", "请先填写星序服务地址与配对 Token") : n.status === "idle" ? B("info", e === "pull" ? "星序暂未保存过哨兵配置" : "当前为默认空配置，暂无需上传") : B("ok", `配置同步完成${At(n)}`);
 		} catch (e) {
 			B("err", `同步配置失败：${e instanceof Error ? e.message : String(e)}`);
 		} finally {
-			$e(!1);
+			st(!1);
 		}
-	}, bt = async () => {
-		Ye(!0);
+	}, Mt = async () => {
+		rt(!0);
 		let e = {
 			...n,
-			globalRedactPatterns: Ke.split("\n").map((e) => e.trim()).filter(Boolean)
+			globalRedactPatterns: et.split("\n").map((e) => e.trim()).filter(Boolean)
 		};
-		if (await ge(e), r(e), !e.pairingToken.trim()) te(!1), Ye(!1), B("info", "设置已保存（未填配对 Token，可使用浏览器通知与 Webhook）");
+		if (await ve(e), r(e), !e.pairingToken.trim()) E(!1), rt(!1), B("info", "设置已保存（未填配对 Token，可使用浏览器通知与 Webhook）");
 		else try {
 			await v(e);
 			let t = await y(e);
-			S(t), await Te(t), te(!0);
+			ne(t), await De(t), E(!0);
 			let n = "";
 			try {
 				let e = await chrome.runtime.sendMessage({
 					type: "SENTINEL_SYNC_CONFIG",
 					mode: "auto"
 				});
-				e?.ok && (n = vt(e.outcome));
+				e?.ok && (n = At(e.outcome));
 			} catch {}
 			B("ok", `已连通星序！同步到 ${t.agents.length} 个 Agent、${t.sessions.length} 个会话、${t.bots.length} 个 Bot${n}`);
 		} catch (e) {
-			te(!1), B("err", `连接星序失败：${e instanceof Error ? e.message : String(e)}`);
+			E(!1), B("err", `连接星序失败：${e instanceof Error ? e.message : String(e)}`);
 		} finally {
-			Ye(!1);
+			rt(!1);
 		}
-	}, xt = async () => {
-		let e = le.trim() || "监控当前页面的核心列表或待处理列表，有新增条目时立即提醒我";
-		M(!0);
+	}, Nt = async () => {
+		let e = de.trim() || "监控当前页面的核心列表或待处理列表，有新增条目时立即提醒我";
+		pe(!0);
 		try {
-			let t = await at();
+			let t = await pt();
 			if (!t?.id || !t.url || !/^https?:\/\//i.test(t.url)) {
 				B("err", "请先切到要监控的普通网页（http/https）");
 				return;
@@ -18500,7 +19151,7 @@ function sn() {
 				goal: e,
 				mode: "monitor",
 				sniff: r.sniff
-			}), a = b?.bots?.find((e) => e.slug === "web-sentinel" || e.id === "plugin-bot-web-sentinel"), o = C({
+			}), a = C?.bots?.find((e) => e.slug === "web-sentinel" || e.id === "plugin-bot-web-sentinel"), o = w({
 				name: i.task_name || `${r.sniff.pageTitle.slice(0, 18)} 监控`,
 				urlPattern: r.sniff.pageUrl.split("#")[0],
 				targetUrl: r.sniff.pageUrl,
@@ -18511,7 +19162,7 @@ function sn() {
 				scheduleEnabled: !0,
 				scheduleIntervalMin: 5
 			});
-			a && (o.actions.astrorderAgent.mode = "bot", o.actions.astrorderAgent.bot = a.slug || a.id), ae(!1), T(o), i.item_selector && chrome.tabs.sendMessage(t.id, {
+			a && (o.actions.astrorderAgent.mode = "bot", o.actions.astrorderAgent.bot = a.slug || a.id), j(!1), k(o), i.item_selector && chrome.tabs.sendMessage(t.id, {
 				type: "SENTINEL_PREVIEW_HIGHLIGHT",
 				itemSelector: i.item_selector,
 				message: "AI 已锁定监控区域并高亮预览，确认后点击保存规则"
@@ -18519,75 +19170,75 @@ function sn() {
 		} catch (e) {
 			B("err", `AI 配置监控失败：${e instanceof Error ? e.message : String(e)}`);
 		} finally {
-			M(!1);
+			pe(!1);
 		}
-	}, St = (0, l.useMemo)(() => on(n.serverUrl), [n.serverUrl]), Ct = (0, l.useMemo)(() => an(), []), wt = (0, l.useMemo)(() => m(new Date(p), n), [p, n]), Tt = (0, l.useMemo)(() => i.some((e) => e.enabled && (e.scheduleEnabled || e.autoRefreshEnabled)), [i]), Et = (0, l.useMemo)(() => i.some((e) => e.enabled && (e.scheduleEnabled || e.autoRefreshEnabled) && e.respectQuietHours), [i]), Dt = !!(d || c.inProgressSince && p - c.inProgressSince < 9e4), Ot = c.lastCompletedAt || c.lastTickAt, V = !!(Tt && !Dt && Ot && p - Ot > 18e4);
-	return /* @__PURE__ */ (0, R.jsxs)("div", {
+	}, V = (0, l.useMemo)(() => vn(n.serverUrl), [n.serverUrl]), Pt = (0, l.useMemo)(() => _n(), []), Ft = (0, l.useMemo)(() => m(new Date(b), n), [b, n]), It = (0, l.useMemo)(() => i.some((e) => e.enabled && (e.scheduleEnabled || e.autoRefreshEnabled)), [i]), Lt = (0, l.useMemo)(() => i.some((e) => e.enabled && (e.scheduleEnabled || e.autoRefreshEnabled) && e.respectQuietHours), [i]), Rt = !!(g || p.inProgressSince && b - p.inProgressSince < 9e4), zt = p.lastCompletedAt || p.lastTickAt, Bt = !!(It && !Rt && zt && b - zt > 18e4);
+	return /* @__PURE__ */ (0, z.jsxs)("div", {
 		className: "sp-shell",
 		children: [
-			/* @__PURE__ */ (0, R.jsxs)("header", {
+			/* @__PURE__ */ (0, z.jsxs)("header", {
 				className: "sp-topbar",
-				children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+				children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 					className: "sp-brand-bar",
-					children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+					children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-brand-left",
 						children: [
-							/* @__PURE__ */ (0, R.jsx)("span", {
+							/* @__PURE__ */ (0, z.jsx)("span", {
 								className: "sp-brand-mark",
-								children: /* @__PURE__ */ (0, R.jsx)(Re, { size: 13 })
+								children: /* @__PURE__ */ (0, z.jsx)(Ge, { size: 13 })
 							}),
-							/* @__PURE__ */ (0, R.jsx)("span", {
+							/* @__PURE__ */ (0, z.jsx)("span", {
 								className: "sp-brand-title",
 								children: "星序哨兵"
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("span", {
+							/* @__PURE__ */ (0, z.jsxs)("span", {
 								className: "sp-ver-tag",
-								children: ["v", Ct]
+								children: ["v", Pt]
 							}),
-							/* @__PURE__ */ (0, R.jsx)("span", { className: "sp-vsep" }),
-							/* @__PURE__ */ (0, R.jsxs)("span", {
-								className: `sp-conn-inline${ee ? " ok" : ""}`,
-								children: [/* @__PURE__ */ (0, R.jsx)("span", {
-									className: `sp-diode ${ee ? "green" : "amber"}`,
+							/* @__PURE__ */ (0, z.jsx)("span", { className: "sp-vsep" }),
+							/* @__PURE__ */ (0, z.jsxs)("span", {
+								className: `sp-conn-inline${re ? " ok" : ""}`,
+								children: [/* @__PURE__ */ (0, z.jsx)("span", {
+									className: `sp-diode ${re ? "green" : "amber"}`,
 									"aria-hidden": "true"
-								}), ee ? "已就绪" : "待配对"]
+								}), re ? "已就绪" : "待配对"]
 							})
 						]
-					}), /* @__PURE__ */ (0, R.jsx)("button", {
+					}), /* @__PURE__ */ (0, z.jsx)("button", {
 						type: "button",
 						className: `sp-icon-btn${e === "settings" ? " is-active" : ""}`,
 						title: "连接与偏好设置",
 						"aria-label": "连接与偏好设置",
 						onClick: () => t("settings"),
-						children: /* @__PURE__ */ (0, R.jsx)(ze, { size: 14 })
+						children: /* @__PURE__ */ (0, z.jsx)(Ke, { size: 14 })
 					})]
-				}), /* @__PURE__ */ (0, R.jsx)("div", {
+				}), /* @__PURE__ */ (0, z.jsx)("div", {
 					className: "sp-nav-wrap",
-					children: /* @__PURE__ */ (0, R.jsxs)("nav", {
+					children: /* @__PURE__ */ (0, z.jsxs)("nav", {
 						className: "sp-nav",
 						role: "tablist",
 						"aria-label": "扩展功能导航",
 						children: [
-							/* @__PURE__ */ (0, R.jsxs)("button", {
+							/* @__PURE__ */ (0, z.jsxs)("button", {
 								type: "button",
 								role: "tab",
 								"aria-selected": e === "rules",
 								className: "sp-nav-btn",
 								onClick: () => t("rules"),
-								children: [/* @__PURE__ */ (0, R.jsx)("span", { children: "监控" }), i.length > 0 && /* @__PURE__ */ (0, R.jsx)("span", {
+								children: [/* @__PURE__ */ (0, z.jsx)("span", { children: "监控" }), i.length > 0 && /* @__PURE__ */ (0, z.jsx)("span", {
 									className: "sp-badge",
 									children: i.length
 								})]
 							}),
-							/* @__PURE__ */ (0, R.jsx)("button", {
+							/* @__PURE__ */ (0, z.jsx)("button", {
 								type: "button",
 								role: "tab",
 								"aria-selected": e === "scrape",
 								className: "sp-nav-btn",
 								onClick: () => t("scrape"),
-								children: /* @__PURE__ */ (0, R.jsx)("span", { children: "采集" })
+								children: /* @__PURE__ */ (0, z.jsx)("span", { children: "采集" })
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("button", {
+							/* @__PURE__ */ (0, z.jsxs)("button", {
 								type: "button",
 								role: "tab",
 								"aria-selected": e === "logs",
@@ -18595,47 +19246,47 @@ function sn() {
 								onClick: () => {
 									t("logs"), chrome.runtime.sendMessage({ type: "SENTINEL_CLEAR_BADGE" }).catch(() => {});
 								},
-								children: [/* @__PURE__ */ (0, R.jsx)("span", { children: "记录" }), g.length > 0 && /* @__PURE__ */ (0, R.jsx)("span", {
+								children: [/* @__PURE__ */ (0, z.jsx)("span", { children: "记录" }), ee.length > 0 && /* @__PURE__ */ (0, z.jsx)("span", {
 									className: "sp-badge",
-									children: g.length
+									children: ee.length
 								})]
 							}),
-							/* @__PURE__ */ (0, R.jsx)("button", {
+							/* @__PURE__ */ (0, z.jsx)("button", {
 								type: "button",
 								role: "tab",
 								"aria-selected": e === "clip",
 								className: "sp-nav-btn",
 								onClick: () => t("clip"),
-								children: /* @__PURE__ */ (0, R.jsx)("span", { children: "投喂" })
+								children: /* @__PURE__ */ (0, z.jsx)("span", { children: "投喂" })
 							}),
-							/* @__PURE__ */ (0, R.jsx)("button", {
+							/* @__PURE__ */ (0, z.jsx)("button", {
 								type: "button",
 								role: "tab",
 								"aria-selected": e === "settings",
 								className: "sp-nav-btn",
 								onClick: () => t("settings"),
-								children: /* @__PURE__ */ (0, R.jsx)("span", { children: "设置" })
+								children: /* @__PURE__ */ (0, z.jsx)("span", { children: "设置" })
 							})
 						]
 					})
 				})]
 			}),
-			/* @__PURE__ */ (0, R.jsxs)("main", {
+			/* @__PURE__ */ (0, z.jsxs)("main", {
 				className: "sp-body",
 				children: [
-					k !== null && /* @__PURE__ */ (0, R.jsxs)("div", {
+					N !== null && /* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-card sp-checkpoint-banner",
 						children: [
-							/* @__PURE__ */ (0, R.jsxs)("div", {
+							/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-row-between",
-								children: [/* @__PURE__ */ (0, R.jsxs)("strong", {
+								children: [/* @__PURE__ */ (0, z.jsxs)("strong", {
 									className: "sp-section-title",
-									children: [/* @__PURE__ */ (0, R.jsx)(z, { size: 13 }), " 正在圈选网页元素（键盘直通生效）"]
-								}), /* @__PURE__ */ (0, R.jsx)("button", {
+									children: [/* @__PURE__ */ (0, z.jsx)(qe, { size: 13 }), " 正在圈选网页元素（键盘直通生效）"]
+								}), /* @__PURE__ */ (0, z.jsx)("button", {
 									type: "button",
 									className: "sp-btn ghost sm",
 									onClick: () => {
-										chrome.tabs.sendMessage(k, {
+										chrome.tabs.sendMessage(N, {
 											type: "SENTINEL_PICKER_KEY",
 											key: "Escape"
 										}).catch(() => {}), oe(null);
@@ -18643,59 +19294,59 @@ function sn() {
 									children: "退出圈选"
 								})]
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("p", {
+							/* @__PURE__ */ (0, z.jsxs)("p", {
 								className: "sp-muted",
 								children: [
 									"在网页中",
-									/* @__PURE__ */ (0, R.jsx)("strong", { children: "单击锁定" }),
+									/* @__PURE__ */ (0, z.jsx)("strong", { children: "单击锁定" }),
 									"，",
-									/* @__PURE__ */ (0, R.jsx)("strong", { children: "双击" }),
+									/* @__PURE__ */ (0, z.jsx)("strong", { children: "双击" }),
 									"直接确认；也可用下方微调键："
 								]
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("div", {
+							/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-row",
 								children: [
-									/* @__PURE__ */ (0, R.jsx)("button", {
+									/* @__PURE__ */ (0, z.jsx)("button", {
 										type: "button",
 										className: "sp-btn sm",
-										onClick: () => void chrome.tabs.sendMessage(k, {
+										onClick: () => void chrome.tabs.sendMessage(N, {
 											type: "SENTINEL_PICKER_KEY",
 											key: "ArrowUp"
 										}).catch(() => {}),
 										children: "↑ 扩大一级"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("button", {
+									/* @__PURE__ */ (0, z.jsx)("button", {
 										type: "button",
 										className: "sp-btn sm",
-										onClick: () => void chrome.tabs.sendMessage(k, {
+										onClick: () => void chrome.tabs.sendMessage(N, {
 											type: "SENTINEL_PICKER_KEY",
 											key: "ArrowDown"
 										}).catch(() => {}),
 										children: "↓ 缩小一级"
 									}),
-									se === "rule" && /* @__PURE__ */ (0, R.jsx)("button", {
+									se === "rule" && /* @__PURE__ */ (0, z.jsx)("button", {
 										type: "button",
 										className: "sp-btn sm",
-										onClick: () => void chrome.tabs.sendMessage(k, {
+										onClick: () => void chrome.tabs.sendMessage(N, {
 											type: "SENTINEL_PICKER_KEY",
 											key: "l"
 										}).catch(() => {}),
 										children: "单/列表 (L)"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("button", {
+									/* @__PURE__ */ (0, z.jsx)("button", {
 										type: "button",
 										className: "sp-btn sm",
-										onClick: () => void chrome.tabs.sendMessage(k, {
+										onClick: () => void chrome.tabs.sendMessage(N, {
 											type: "SENTINEL_PICKER_KEY",
 											key: " "
 										}).catch(() => {}),
 										children: "锁定 (空格)"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("button", {
+									/* @__PURE__ */ (0, z.jsx)("button", {
 										type: "button",
 										className: "sp-btn accent sm",
-										onClick: () => void chrome.tabs.sendMessage(k, {
+										onClick: () => void chrome.tabs.sendMessage(N, {
 											type: "SENTINEL_PICKER_KEY",
 											key: "Enter"
 										}).catch(() => {}),
@@ -18705,170 +19356,170 @@ function sn() {
 							})
 						]
 					}),
-					w && /* @__PURE__ */ (0, R.jsx)("div", {
-						role: w.kind === "err" ? "alert" : "status",
-						"aria-live": w.kind === "err" ? "assertive" : "polite",
-						className: `sp-banner ${w.kind === "ok" ? "ok" : w.kind === "err" ? "err" : ""}`,
-						children: w.text
+					D && /* @__PURE__ */ (0, z.jsx)("div", {
+						role: D.kind === "err" ? "alert" : "status",
+						"aria-live": D.kind === "err" ? "assertive" : "polite",
+						className: `sp-banner ${D.kind === "ok" ? "ok" : D.kind === "err" ? "err" : ""}`,
+						children: D.text
 					}),
-					e === "rules" && (ie ? /* @__PURE__ */ (0, R.jsx)(Xt, {
-						initialRule: ie,
-						autoOpenXhrPicker: E,
-						targets: b,
-						pickedElement: D,
-						onClearPicked: () => O(null),
-						onStartPicker: (e) => void ot(e),
-						onSave: lt,
+					e === "rules" && (O ? /* @__PURE__ */ (0, z.jsx)(ln, {
+						initialRule: O,
+						autoOpenXhrPicker: A,
+						targets: C,
+						pickedElement: ae,
+						onClearPicked: () => M(null),
+						onStartPicker: (e) => void mt(e),
+						onSave: vt,
 						onCancel: () => {
-							T(null), ae(!1);
+							k(null), j(!1);
 						}
-					}) : /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [
-						/* @__PURE__ */ (0, R.jsxs)("section", {
+					}) : /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [
+						/* @__PURE__ */ (0, z.jsxs)("section", {
 							className: "sp-card sp-ai-card",
-							children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+							children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-input-wrap",
-								children: [/* @__PURE__ */ (0, R.jsx)("input", {
+								children: [/* @__PURE__ */ (0, z.jsx)("input", {
 									className: "sp-input",
 									style: { paddingRight: 44 },
-									value: le,
-									onChange: (e) => ue(e.target.value),
+									value: de,
+									onChange: (e) => P(e.target.value),
 									onKeyDown: (e) => {
-										e.key === "Enter" && !de && xt();
+										e.key === "Enter" && !fe && Nt();
 									},
 									placeholder: "说一句话，AI 帮配网页监控或变更提醒…"
-								}), /* @__PURE__ */ (0, R.jsx)("span", {
+								}), /* @__PURE__ */ (0, z.jsx)("span", {
 									className: "sp-input-kbd",
 									children: "↵ 回车"
 								})]
-							}), /* @__PURE__ */ (0, R.jsxs)("div", {
+							}), /* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-dock-grid",
 								children: [
-									/* @__PURE__ */ (0, R.jsxs)("button", {
+									/* @__PURE__ */ (0, z.jsxs)("button", {
 										type: "button",
 										className: "sp-btn accent sm",
-										onClick: () => void ot(!0),
-										children: [/* @__PURE__ */ (0, R.jsx)(z, { size: 12 }), " 圈选网页"]
+										onClick: () => void mt(!0),
+										children: [/* @__PURE__ */ (0, z.jsx)(qe, { size: 12 }), " 圈选网页"]
 									}),
-									/* @__PURE__ */ (0, R.jsxs)("button", {
+									/* @__PURE__ */ (0, z.jsxs)("button", {
 										type: "button",
 										className: "sp-btn sm",
-										onClick: () => void st(),
+										onClick: () => void ht(),
 										title: "弹出 1160×740 宽屏 DevTools 接口抓包器，查看完整 JSON 树并勾选字段",
-										children: [/* @__PURE__ */ (0, R.jsx)(Be, { size: 12 }), " 宽屏抓包"]
+										children: [/* @__PURE__ */ (0, z.jsx)(Je, { size: 12 }), " 宽屏抓包"]
 									}),
-									/* @__PURE__ */ (0, R.jsxs)("button", {
+									/* @__PURE__ */ (0, z.jsxs)("button", {
 										type: "button",
 										className: "sp-btn violet sm",
-										disabled: de,
-										onClick: () => void xt(),
+										disabled: fe,
+										onClick: () => void Nt(),
 										children: [
-											/* @__PURE__ */ (0, R.jsx)(Ve, { size: 12 }),
+											/* @__PURE__ */ (0, z.jsx)(Ye, { size: 12 }),
 											" ",
-											de ? "规划中…" : "AI 一键配"
+											fe ? "规划中…" : "AI 一键配"
 										]
 									})
 								]
 							})]
 						}),
-						wt && Et && /* @__PURE__ */ (0, R.jsxs)("div", {
+						Ft && Lt && /* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "sp-quiet-bar",
-							children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+							children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-quiet-bar-top",
-								children: [/* @__PURE__ */ (0, R.jsx)("span", {
+								children: [/* @__PURE__ */ (0, z.jsx)("span", {
 									className: "sp-diode amber",
 									"aria-hidden": "true"
-								}), /* @__PURE__ */ (0, R.jsxs)("span", {
+								}), /* @__PURE__ */ (0, z.jsxs)("span", {
 									className: "sp-quiet-bar-text",
 									children: [
-										/* @__PURE__ */ (0, R.jsx)("strong", { children: "定时巡检已暂停" }),
+										/* @__PURE__ */ (0, z.jsx)("strong", { children: "定时巡检已暂停" }),
 										" · ",
-										wt
+										Ft
 									]
 								})]
-							}), /* @__PURE__ */ (0, R.jsxs)("div", {
+							}), /* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-quiet-bar-actions",
-								children: [/* @__PURE__ */ (0, R.jsx)("button", {
+								children: [/* @__PURE__ */ (0, z.jsx)("button", {
 									type: "button",
 									className: "sp-flat-act",
 									onClick: () => t("settings"),
 									children: "调整免打扰设置"
-								}), /* @__PURE__ */ (0, R.jsx)("button", {
+								}), /* @__PURE__ */ (0, z.jsx)("button", {
 									type: "button",
 									className: "sp-flat-act is-primary",
-									disabled: Dt,
-									onClick: () => void pt(!0),
-									children: Dt ? "巡检中…" : "忽略免打扰立即全检"
+									disabled: Rt,
+									onClick: () => void Tt(!0),
+									children: Rt ? "巡检中…" : "忽略免打扰立即全检"
 								})]
 							})]
 						}),
-						Tt && /* @__PURE__ */ (0, R.jsxs)("div", {
-							className: `sp-patrol-bar${V ? " is-stale" : ""}`,
-							children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+						It && /* @__PURE__ */ (0, z.jsxs)("div", {
+							className: `sp-patrol-bar${Bt ? " is-stale" : ""}`,
+							children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-patrol-left",
-								children: [/* @__PURE__ */ (0, R.jsx)("span", {
-									className: `sp-diode ${Dt ? "orange" : V ? "danger" : "green"}`,
+								children: [/* @__PURE__ */ (0, z.jsx)("span", {
+									className: `sp-diode ${Rt ? "orange" : Bt ? "danger" : "green"}`,
 									"aria-hidden": "true"
-								}), /* @__PURE__ */ (0, R.jsx)("span", {
+								}), /* @__PURE__ */ (0, z.jsx)("span", {
 									className: "sp-patrol-text",
-									children: Dt ? "后台巡检执行中…" : V ? `巡检心跳停滞（上次 ${rn(Ot, p)}）` : Ot ? `后台巡检正常 · 心跳 ${rn(Ot, p)}` : "后台巡检已就绪 · 等待首次心跳"
+									children: Rt ? "后台巡检执行中…" : Bt ? `巡检心跳停滞（上次 ${gn(zt, b)}）` : zt ? `后台巡检正常 · 心跳 ${gn(zt, b)}` : "后台巡检已就绪 · 等待首次心跳"
 								})]
-							}), /* @__PURE__ */ (0, R.jsx)("button", {
+							}), /* @__PURE__ */ (0, z.jsx)("button", {
 								type: "button",
 								className: "sp-flat-act is-primary sp-patrol-btn",
-								disabled: Dt,
-								onClick: () => void pt(!0),
-								children: Dt ? "巡检中…" : V ? "恢复巡检" : "立即全检"
+								disabled: Rt,
+								onClick: () => void Tt(!0),
+								children: Rt ? "巡检中…" : Bt ? "恢复巡检" : "立即全检"
 							})]
 						}),
-						/* @__PURE__ */ (0, R.jsxs)("div", {
+						/* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "sp-section-head",
-							children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+							children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-section-label",
-								children: [/* @__PURE__ */ (0, R.jsx)("span", { children: "监控规则" }), /* @__PURE__ */ (0, R.jsx)("span", {
+								children: [/* @__PURE__ */ (0, z.jsx)("span", { children: "监控规则" }), /* @__PURE__ */ (0, z.jsx)("span", {
 									className: "sp-count-box",
 									children: i.length
 								})]
-							}), /* @__PURE__ */ (0, R.jsxs)("div", {
+							}), /* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-row",
 								style: { gap: 6 },
 								children: [
-									/* @__PURE__ */ (0, R.jsxs)("button", {
+									/* @__PURE__ */ (0, z.jsxs)("button", {
 										type: "button",
 										className: "sp-flat-act is-primary",
 										onClick: () => {
-											ae(!1), T(C());
+											j(!1), k(w());
 										},
-										children: [/* @__PURE__ */ (0, R.jsx)(nt, { size: 11 }), " 新建"]
+										children: [/* @__PURE__ */ (0, z.jsx)(ut, { size: 11 }), " 新建"]
 									}),
-									/* @__PURE__ */ (0, R.jsx)("span", { className: "sp-vsep" }),
-									/* @__PURE__ */ (0, R.jsx)("button", {
+									/* @__PURE__ */ (0, z.jsx)("span", { className: "sp-vsep" }),
+									/* @__PURE__ */ (0, z.jsx)("button", {
 										type: "button",
 										className: "sp-flat-act",
-										onClick: mt,
+										onClick: Et,
 										disabled: i.length === 0,
 										children: "导出"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("button", {
+									/* @__PURE__ */ (0, z.jsx)("button", {
 										type: "button",
 										className: "sp-flat-act",
-										onClick: () => tt.current?.click(),
+										onClick: () => lt.current?.click(),
 										children: "导入"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("input", {
-										ref: tt,
+									/* @__PURE__ */ (0, z.jsx)("input", {
+										ref: lt,
 										type: "file",
 										accept: "application/json",
 										style: { display: "none" },
 										onChange: (e) => {
-											ht(e.target.files?.[0]), e.target.value = "";
+											Dt(e.target.files?.[0]), e.target.value = "";
 										}
 									})
 								]
 							})]
 						}),
-						i.length === 0 ? /* @__PURE__ */ (0, R.jsx)("div", {
+						i.length === 0 ? /* @__PURE__ */ (0, z.jsx)("div", {
 							className: "sp-card",
-							children: /* @__PURE__ */ (0, R.jsx)("p", {
+							children: /* @__PURE__ */ (0, z.jsx)("p", {
 								className: "sp-muted",
 								style: {
 									textAlign: "center",
@@ -18877,75 +19528,75 @@ function sn() {
 								children: "还没有监控规则。打开目标网页，点上方「圈选网页」「宽屏抓包」或选用下方场景模板即可 10 秒建好。"
 							})
 						}) : i.map((e) => {
-							let t = o[e.id], n = t?.lastStatus === "auth_expired", r = t?.lastStatus === "error", i = t?.lastStatus === "skipped", a = !!(e.enabled && (e.scheduleEnabled || e.autoRefreshEnabled) && e.respectQuietHours && wt), s = e.captureMode === "xhr" ? t?.lastXhrRequest ? `${t.lastXhrRequest.method} · 录制接口` : `${e.xhrMethod === "ANY" ? "XHR" : e.xhrMethod} · 接口 JSON` : e.captureMode === "list" ? "DOM Diff" : "DOM 元素", c = tn[e.conditionType] || e.conditionType, l = e.drilldownProfiles?.length || 0, u = l > 0 ? ` · ${l}分型` : "", d = e.scheduleEnabled ? ` · 每${e.scheduleIntervalMin}分巡检` : "", f = e.autoRefreshEnabled ? `${e.autoRefreshIntervalMin || 10}分刷新` : e.captureMode === "xhr" ? "接口监听" : "实时监听", p = e.enabled ? n || r || i || a ? "amber" : "green" : "";
-							return /* @__PURE__ */ (0, R.jsxs)("article", {
+							let t = o[e.id], n = t?.lastStatus === "auth_expired", r = t?.lastStatus === "error", i = t?.lastStatus === "skipped", a = !!(e.enabled && (e.scheduleEnabled || e.autoRefreshEnabled) && e.respectQuietHours && Ft), s = e.captureMode === "xhr" ? t?.lastXhrRequest ? `${t.lastXhrRequest.method} · 录制接口` : `${e.xhrMethod === "ANY" ? "XHR" : e.xhrMethod} · 接口 JSON` : e.captureMode === "list" ? "DOM Diff" : "DOM 元素", c = mn[e.conditionType] || e.conditionType, l = e.drilldownProfiles?.length || 0, u = l > 0 ? ` · ${l}分型` : "", d = e.scheduleEnabled ? ` · 每${e.scheduleIntervalMin}分巡检` : "", f = e.autoRefreshEnabled ? `${e.autoRefreshIntervalMin || 10}分刷新` : e.captureMode === "xhr" ? "接口监听" : "实时监听", p = e.enabled ? n || r || i || a ? "amber" : "green" : "";
+							return /* @__PURE__ */ (0, z.jsxs)("article", {
 								className: `sp-rule-card${n ? " auth-alert" : r || i ? " is-warn" : ""}`,
 								children: [
-									/* @__PURE__ */ (0, R.jsxs)("div", {
+									/* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "sp-rule-head",
-										children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+										children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-rule-title-wrap",
-											children: [/* @__PURE__ */ (0, R.jsx)("span", {
+											children: [/* @__PURE__ */ (0, z.jsx)("span", {
 												className: `sp-diode ${p}`,
 												"aria-hidden": "true"
-											}), /* @__PURE__ */ (0, R.jsx)("span", {
+											}), /* @__PURE__ */ (0, z.jsx)("span", {
 												className: "sp-rule-name",
 												title: e.name,
 												children: e.name
 											})]
-										}), /* @__PURE__ */ (0, R.jsxs)("label", {
+										}), /* @__PURE__ */ (0, z.jsxs)("label", {
 											className: "sp-toggle",
 											title: e.enabled ? "规则已开启（点击暂停）" : "规则已暂停（点击开启）",
-											children: [/* @__PURE__ */ (0, R.jsx)("input", {
+											children: [/* @__PURE__ */ (0, z.jsx)("input", {
 												type: "checkbox",
 												checked: e.enabled,
-												onChange: () => void ut(e)
-											}), /* @__PURE__ */ (0, R.jsx)("span", { className: "sp-toggle-track" })]
+												onChange: () => void yt(e)
+											}), /* @__PURE__ */ (0, z.jsx)("span", { className: "sp-toggle-track" })]
 										})]
 									}),
-									/* @__PURE__ */ (0, R.jsxs)("div", {
+									/* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "sp-rule-strip",
-										children: [/* @__PURE__ */ (0, R.jsxs)("span", {
+										children: [/* @__PURE__ */ (0, z.jsxs)("span", {
 											className: "sp-rule-strip-left",
 											children: [
-												/* @__PURE__ */ (0, R.jsx)("strong", { children: s }),
+												/* @__PURE__ */ (0, z.jsx)("strong", { children: s }),
 												" · ",
 												c,
 												u,
 												d
 											]
-										}), /* @__PURE__ */ (0, R.jsx)("span", {
+										}), /* @__PURE__ */ (0, z.jsx)("span", {
 											className: `sp-rule-strip-right${e.autoRefreshEnabled ? " is-amber" : ""}`,
 											children: f
 										})]
 									}),
-									/* @__PURE__ */ (0, R.jsxs)("div", {
+									/* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "sp-rule-reading",
 										title: t?.lastText || e.urlPattern,
-										children: [/* @__PURE__ */ (0, R.jsxs)("span", {
+										children: [/* @__PURE__ */ (0, z.jsxs)("span", {
 											className: "sp-rule-reading-left",
 											children: [
-												t?.lastItems && t.lastItems.length > 0 ? /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [
+												t?.lastItems && t.lastItems.length > 0 ? /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [
 													"当前 ",
-													/* @__PURE__ */ (0, R.jsx)("strong", { children: t.lastItems.length }),
+													/* @__PURE__ */ (0, z.jsx)("strong", { children: t.lastItems.length }),
 													" 项"
-												] }) : t?.lastText ? /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: ["值 ", t.lastText.slice(0, 18)] }) : e.urlPattern || "任意页面",
+												] }) : t?.lastText ? /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: ["值 ", t.lastText.slice(0, 18)] }) : e.urlPattern || "任意页面",
 												" · ",
-												nn(t?.lastCheckedAt)
+												hn(t?.lastCheckedAt)
 											]
-										}), n ? /* @__PURE__ */ (0, R.jsx)("span", {
+										}), n ? /* @__PURE__ */ (0, z.jsx)("span", {
 											className: "sp-rule-reading-right err",
 											children: "登录态过期"
-										}) : r ? /* @__PURE__ */ (0, R.jsx)("span", {
+										}) : r ? /* @__PURE__ */ (0, z.jsx)("span", {
 											className: "sp-rule-reading-right warn",
 											children: "检测异常"
-										}) : i ? /* @__PURE__ */ (0, R.jsx)("span", {
+										}) : i ? /* @__PURE__ */ (0, z.jsx)("span", {
 											className: "sp-rule-reading-right warn",
 											children: "已跳过"
-										}) : a ? /* @__PURE__ */ (0, R.jsx)("span", {
+										}) : a ? /* @__PURE__ */ (0, z.jsx)("span", {
 											className: "sp-rule-reading-right warn",
 											children: "免打扰暂停"
-										}) : /* @__PURE__ */ (0, R.jsxs)("span", {
+										}) : /* @__PURE__ */ (0, z.jsxs)("span", {
 											className: "sp-rule-reading-right ok",
 											children: [
 												"触发 ",
@@ -18954,32 +19605,32 @@ function sn() {
 											]
 										})]
 									}),
-									t?.lastError && /* @__PURE__ */ (0, R.jsx)("div", {
+									t?.lastError && /* @__PURE__ */ (0, z.jsx)("div", {
 										className: `sp-rule-error${i ? " is-warn" : ""}`,
 										children: t.lastError
 									}),
-									/* @__PURE__ */ (0, R.jsxs)("div", {
+									/* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "sp-rule-foot",
-										children: [/* @__PURE__ */ (0, R.jsxs)("button", {
+										children: [/* @__PURE__ */ (0, z.jsxs)("button", {
 											type: "button",
 											className: "sp-flat-act is-primary",
-											disabled: j === e.id,
-											onClick: () => void ft(e.id),
-											children: [/* @__PURE__ */ (0, R.jsx)(He, { size: 10 }), j === e.id ? "检测中…" : "立即检测"]
-										}), /* @__PURE__ */ (0, R.jsxs)("div", {
+											disabled: le === e.id,
+											onClick: () => void wt(e.id),
+											children: [/* @__PURE__ */ (0, z.jsx)(Xe, { size: 10 }), le === e.id ? "检测中…" : "立即检测"]
+										}), /* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-row",
 											style: { gap: 8 },
-											children: [/* @__PURE__ */ (0, R.jsx)("button", {
+											children: [/* @__PURE__ */ (0, z.jsx)("button", {
 												type: "button",
 												className: "sp-flat-act",
 												onClick: () => {
-													ae(!1), T(e);
+													j(!1), k(e);
 												},
 												children: "编辑"
-											}), /* @__PURE__ */ (0, R.jsx)("button", {
+											}), /* @__PURE__ */ (0, z.jsx)("button", {
 												type: "button",
 												className: "sp-flat-act is-danger",
-												onClick: () => void dt(e.id),
+												onClick: () => void bt(e.id),
 												children: "删除"
 											})]
 										})]
@@ -18987,35 +19638,46 @@ function sn() {
 								]
 							}, e.id);
 						}),
-						/* @__PURE__ */ (0, R.jsxs)("details", {
+						/* @__PURE__ */ (0, z.jsx)(gt, {
+							rules: c,
+							states: d,
+							pickedElement: ae,
+							onClearPicked: () => M(null),
+							onStartPicker: (e) => void mt(e),
+							onSaveRule: xt,
+							onToggleRule: St,
+							onDeleteRule: Ct,
+							onFlash: B
+						}),
+						/* @__PURE__ */ (0, z.jsxs)("details", {
 							className: "sp-preset-disclosure",
 							open: i.length === 0,
-							children: [/* @__PURE__ */ (0, R.jsxs)("summary", { children: [/* @__PURE__ */ (0, R.jsxs)("span", { children: [
+							children: [/* @__PURE__ */ (0, z.jsxs)("summary", { children: [/* @__PURE__ */ (0, z.jsxs)("span", { children: [
 								"场景快速模板（",
-								ne.length,
+								T.length,
 								"）"
-							] }), /* @__PURE__ */ (0, R.jsx)("span", {
+							] }), /* @__PURE__ */ (0, z.jsx)("span", {
 								style: {
 									fontSize: 12,
 									color: "var(--muted)"
 								},
 								children: "列表 · 价格 · 接口"
-							})] }), /* @__PURE__ */ (0, R.jsx)("div", {
+							})] }), /* @__PURE__ */ (0, z.jsx)("div", {
 								className: "sp-preset-grid",
-								children: ne.map((e) => /* @__PURE__ */ (0, R.jsxs)("button", {
+								children: T.map((e) => /* @__PURE__ */ (0, z.jsxs)("button", {
 									type: "button",
 									className: "sp-preset-card",
-									onClick: () => void ct(e.id),
+									onClick: () => void _t(e.id),
 									children: [
-										/* @__PURE__ */ (0, R.jsx)("span", {
+										/* @__PURE__ */ (0, z.jsx)("span", {
 											className: "sp-preset-tag",
 											children: e.badge
 										}),
-										/* @__PURE__ */ (0, R.jsx)("span", {
+										/* @__PURE__ */ (0, z.jsx)("span", {
 											className: "sp-preset-title",
 											children: e.title
 										}),
-										/* @__PURE__ */ (0, R.jsx)("span", {
+										/* @__PURE__ */ (0, z.jsx)("span", {
 											className: "sp-preset-desc",
 											children: e.description
 										})
@@ -19024,35 +19686,35 @@ function sn() {
 							})]
 						})
 					] })),
-					e === "scrape" && /* @__PURE__ */ (0, R.jsx)(en, {
+					e === "scrape" && /* @__PURE__ */ (0, z.jsx)(pn, {
 						settings: n,
-						targets: b,
+						targets: C,
 						defaultSessionKey: n.defaultClipSessionKey,
-						defaultBot: n.defaultClipBot || b?.bots?.find((e) => e.slug === "web-sentinel" || e.id === "plugin-bot-web-sentinel")?.slug || "",
-						pickedElement: D,
-						onClearPicked: () => O(null),
-						onStartPicker: (e) => void ot(e),
+						defaultBot: n.defaultClipBot || C?.bots?.find((e) => e.slug === "web-sentinel" || e.id === "plugin-bot-web-sentinel")?.slug || "",
+						pickedElement: ae,
+						onClearPicked: () => M(null),
+						onStartPicker: (e) => void mt(e),
 						onFlash: B
 					}),
-					e === "logs" && /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+					e === "logs" && /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-section-head",
-						children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+						children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "sp-section-label",
-							children: [/* @__PURE__ */ (0, R.jsx)("span", { children: "变更与触发日志" }), /* @__PURE__ */ (0, R.jsx)("span", {
+							children: [/* @__PURE__ */ (0, z.jsx)("span", { children: "变更与触发日志" }), /* @__PURE__ */ (0, z.jsx)("span", {
 								className: "sp-count-box",
-								children: g.length
+								children: ee.length
 							})]
-						}), g.length > 0 && /* @__PURE__ */ (0, R.jsx)("button", {
+						}), ee.length > 0 && /* @__PURE__ */ (0, z.jsx)("button", {
 							type: "button",
 							className: "sp-flat-act is-danger",
 							onClick: async () => {
-								await Ce(), _([]), B("info", "已清空本地记录");
+								await Te(), te([]), B("info", "已清空本地记录");
 							},
 							children: "清空记录"
 						})]
-					}), g.length === 0 ? /* @__PURE__ */ (0, R.jsx)("div", {
+					}), ee.length === 0 ? /* @__PURE__ */ (0, z.jsx)("div", {
 						className: "sp-card",
-						children: /* @__PURE__ */ (0, R.jsx)("p", {
+						children: /* @__PURE__ */ (0, z.jsx)("p", {
 							className: "sp-muted",
 							style: {
 								textAlign: "center",
@@ -19060,38 +19722,38 @@ function sn() {
 							},
 							children: "暂无捕获记录。当监控网页发生变化或执行快捷投喂时，会实时沉淀在这里。"
 						})
-					}) : g.map((e) => /* @__PURE__ */ (0, R.jsxs)("article", {
+					}) : ee.map((e) => /* @__PURE__ */ (0, z.jsxs)("article", {
 						className: `sp-rule-card${e.authExpired ? " auth-alert" : ""}`,
 						children: [
-							/* @__PURE__ */ (0, R.jsxs)("div", {
+							/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-row-between",
-								children: [/* @__PURE__ */ (0, R.jsx)("strong", {
+								children: [/* @__PURE__ */ (0, z.jsx)("strong", {
 									style: { fontSize: 13.5 },
 									children: e.ruleName
-								}), /* @__PURE__ */ (0, R.jsx)("span", {
+								}), /* @__PURE__ */ (0, z.jsx)("span", {
 									className: "sp-muted sp-mono",
-									children: nn(e.timestamp)
+									children: hn(e.timestamp)
 								})]
 							}),
-							/* @__PURE__ */ (0, R.jsx)("div", {
+							/* @__PURE__ */ (0, z.jsx)("div", {
 								style: { fontSize: 13.5 },
 								children: e.summary
 							}),
-							e.diff?.added_items?.length || e.diff?.removed_items?.length ? /* @__PURE__ */ (0, R.jsxs)("div", {
+							e.diff?.added_items?.length || e.diff?.removed_items?.length ? /* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-diff-box",
-								children: [e.diff.added_items?.map((e, t) => /* @__PURE__ */ (0, R.jsxs)("div", {
+								children: [e.diff.added_items?.map((e, t) => /* @__PURE__ */ (0, z.jsxs)("div", {
 									className: "sp-diff-add",
 									children: ["+ ", e]
-								}, `a-${t}`)), e.diff.removed_items?.map((e, t) => /* @__PURE__ */ (0, R.jsxs)("div", {
+								}, `a-${t}`)), e.diff.removed_items?.map((e, t) => /* @__PURE__ */ (0, z.jsxs)("div", {
 									className: "sp-diff-rem",
 									children: ["- ", e]
 								}, `r-${t}`))]
 							}) : null,
-							/* @__PURE__ */ (0, R.jsxs)("div", {
+							/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-rule-foot",
-								children: [/* @__PURE__ */ (0, R.jsx)("div", {
+								children: [/* @__PURE__ */ (0, z.jsx)("div", {
 									className: "sp-pills",
-									children: e.results.map((e, t) => /* @__PURE__ */ (0, R.jsxs)("span", {
+									children: e.results.map((e, t) => /* @__PURE__ */ (0, z.jsxs)("span", {
 										className: `sp-pill ${e.ok ? "green" : "danger"}`,
 										title: e.detail,
 										children: [
@@ -19100,112 +19762,112 @@ function sn() {
 											e.ok ? "成功" : e.detail
 										]
 									}, t))
-								}), e.pageUrl && /* @__PURE__ */ (0, R.jsxs)("button", {
+								}), e.pageUrl && /* @__PURE__ */ (0, z.jsxs)("button", {
 									type: "button",
 									className: "sp-flat-act is-primary",
 									onClick: () => void chrome.tabs.create({ url: e.pageUrl }),
-									children: ["原网页 ", /* @__PURE__ */ (0, R.jsx)(et, { size: 11 })]
+									children: ["原网页 ", /* @__PURE__ */ (0, z.jsx)(ct, { size: 11 })]
 								})]
 							})
 						]
 					}, e.id))] }),
-					e === "clip" && /* @__PURE__ */ (0, R.jsxs)("div", {
+					e === "clip" && /* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-card",
 						children: [
-							/* @__PURE__ */ (0, R.jsxs)("div", {
+							/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-row-between",
-								children: [/* @__PURE__ */ (0, R.jsx)("strong", {
+								children: [/* @__PURE__ */ (0, z.jsx)("strong", {
 									className: "sp-section-title",
 									children: "当前网页快捷投喂"
-								}), /* @__PURE__ */ (0, R.jsx)("button", {
+								}), /* @__PURE__ */ (0, z.jsx)("button", {
 									type: "button",
 									className: "sp-btn sm",
-									onClick: () => void gt(),
+									onClick: () => void Ot(),
 									children: "读取当前页/选区"
 								})]
 							}),
-							/* @__PURE__ */ (0, R.jsx)("p", {
+							/* @__PURE__ */ (0, z.jsx)("p", {
 								className: "sp-muted",
 								children: "将当前浏览的详情页、报错页或网页选区，连同可见画面截图一键送到星序 Agent、待我决策或微信/钉钉/Telegram。"
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("div", {
+							/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-field",
-								children: [/* @__PURE__ */ (0, R.jsx)("label", {
+								children: [/* @__PURE__ */ (0, z.jsx)("label", {
 									className: "sp-label",
 									children: "附言 / 指令（可选）"
-								}), /* @__PURE__ */ (0, R.jsx)("input", {
+								}), /* @__PURE__ */ (0, z.jsx)("input", {
 									className: "sp-input",
-									value: pe,
-									onChange: (e) => me(e.target.value),
+									value: I,
+									onChange: (e) => L(e.target.value),
 									placeholder: "例如：帮我总结当前页面的关键信息与异常点"
 								})]
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("div", {
+							/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-field",
-								children: [/* @__PURE__ */ (0, R.jsx)("label", {
+								children: [/* @__PURE__ */ (0, z.jsx)("label", {
 									className: "sp-label",
 									children: "投喂内容"
-								}), /* @__PURE__ */ (0, R.jsx)("textarea", {
+								}), /* @__PURE__ */ (0, z.jsx)("textarea", {
 									className: "sp-textarea",
 									style: { minHeight: 86 },
-									value: fe,
-									onChange: (e) => N(e.target.value),
+									value: me,
+									onChange: (e) => F(e.target.value),
 									placeholder: "点右上角「读取当前页/选区」，或直接粘贴文本"
 								})]
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("div", {
+							/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-field",
-								children: [/* @__PURE__ */ (0, R.jsx)("label", {
+								children: [/* @__PURE__ */ (0, z.jsx)("label", {
 									className: "sp-label",
 									children: "目标动作"
-								}), /* @__PURE__ */ (0, R.jsxs)("select", {
+								}), /* @__PURE__ */ (0, z.jsxs)("select", {
 									className: "sp-select",
 									value: he,
-									onChange: (e) => P(e.target.value),
+									onChange: (e) => Oe(e.target.value),
 									children: [
-										/* @__PURE__ */ (0, R.jsx)("option", {
+										/* @__PURE__ */ (0, z.jsx)("option", {
 											value: "agent",
 											children: "发给星序 Agent / 专才 Bot"
 										}),
-										/* @__PURE__ */ (0, R.jsx)("option", {
+										/* @__PURE__ */ (0, z.jsx)("option", {
 											value: "todo",
 											children: "写入「待我决策」个人待办"
 										}),
-										/* @__PURE__ */ (0, R.jsx)("option", {
+										/* @__PURE__ */ (0, z.jsx)("option", {
 											value: "im",
 											children: "转发到微信 / 钉钉 / Telegram"
 										})
 									]
 								})]
 							}),
-							he === "agent" && /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [
-								/* @__PURE__ */ (0, R.jsxs)("select", {
+							he === "agent" && /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [
+								/* @__PURE__ */ (0, z.jsxs)("select", {
 									className: "sp-select",
-									value: Ee,
-									onChange: (e) => De(e.target.value),
+									value: ke,
+									onChange: (e) => Ae(e.target.value),
 									children: [
-										/* @__PURE__ */ (0, R.jsx)("option", {
+										/* @__PURE__ */ (0, z.jsx)("option", {
 											value: "existing",
 											children: "发到已有会话"
 										}),
-										/* @__PURE__ */ (0, R.jsx)("option", {
+										/* @__PURE__ */ (0, z.jsx)("option", {
 											value: "new_session",
 											children: "新建 Agent 会话"
 										}),
-										/* @__PURE__ */ (0, R.jsx)("option", {
+										/* @__PURE__ */ (0, z.jsx)("option", {
 											value: "bot",
 											children: "派单给专才 Bot"
 										})
 									]
 								}),
-								Ee === "existing" && /* @__PURE__ */ (0, R.jsxs)("select", {
+								ke === "existing" && /* @__PURE__ */ (0, z.jsxs)("select", {
 									className: "sp-select",
-									value: Oe,
-									onChange: (e) => ke(e.target.value),
-									children: [/* @__PURE__ */ (0, R.jsx)("option", {
+									value: je,
+									onChange: (e) => Me(e.target.value),
+									children: [/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "",
 										children: "选择星序会话"
-									}), (b?.sessions || []).map((e) => /* @__PURE__ */ (0, R.jsxs)("option", {
+									}), (C?.sessions || []).map((e) => /* @__PURE__ */ (0, z.jsxs)("option", {
 										value: e.key,
 										children: [
 											e.title,
@@ -19215,96 +19877,96 @@ function sn() {
 										]
 									}, e.key))]
 								}),
-								Ee === "new_session" && /* @__PURE__ */ (0, R.jsxs)("select", {
+								ke === "new_session" && /* @__PURE__ */ (0, z.jsxs)("select", {
 									className: "sp-select",
-									value: Ae,
-									onChange: (e) => je(e.target.value),
-									children: [/* @__PURE__ */ (0, R.jsx)("option", {
+									value: Ne,
+									onChange: (e) => Pe(e.target.value),
+									children: [/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "",
 										children: "选择 Agent"
-									}), (b?.agents || []).map((e) => /* @__PURE__ */ (0, R.jsx)("option", {
+									}), (C?.agents || []).map((e) => /* @__PURE__ */ (0, z.jsx)("option", {
 										value: e.id,
 										children: e.name
 									}, e.id))]
 								}),
-								Ee === "bot" && /* @__PURE__ */ (0, R.jsxs)("select", {
+								ke === "bot" && /* @__PURE__ */ (0, z.jsxs)("select", {
 									className: "sp-select",
-									value: Me,
-									onChange: (e) => Ne(e.target.value),
-									children: [/* @__PURE__ */ (0, R.jsx)("option", {
+									value: Fe,
+									onChange: (e) => Ie(e.target.value),
+									children: [/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "",
 										children: "选择 Bot"
-									}), (b?.bots || []).map((e) => /* @__PURE__ */ (0, R.jsx)("option", {
+									}), (C?.bots || []).map((e) => /* @__PURE__ */ (0, z.jsx)("option", {
 										value: e.slug || e.id,
 										children: e.name
 									}, e.id))]
 								})
 							] }),
-							he === "im" && /* @__PURE__ */ (0, R.jsxs)("select", {
+							he === "im" && /* @__PURE__ */ (0, z.jsxs)("select", {
 								className: "sp-select",
-								value: Pe,
-								onChange: (e) => Fe(e.target.value),
+								value: Le,
+								onChange: (e) => ze(e.target.value),
 								children: [
-									/* @__PURE__ */ (0, R.jsx)("option", {
+									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "",
 										children: "默认在线通道"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("option", {
+									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "wechat",
 										children: "微信"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("option", {
+									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "dingtalk",
 										children: "钉钉"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("option", {
+									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "telegram",
 										children: "Telegram"
 									}),
-									/* @__PURE__ */ (0, R.jsx)("option", {
+									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "all",
 										children: "全部在线通道"
 									})
 								]
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("label", {
+							/* @__PURE__ */ (0, z.jsxs)("label", {
 								className: "sp-check",
-								children: [/* @__PURE__ */ (0, R.jsx)("input", {
+								children: [/* @__PURE__ */ (0, z.jsx)("input", {
 									type: "checkbox",
-									checked: Le,
-									onChange: (e) => Ue(e.target.checked)
-								}), /* @__PURE__ */ (0, R.jsx)("span", { children: "附带当前可见网页截图" })]
+									checked: We,
+									onChange: (e) => Ze(e.target.checked)
+								}), /* @__PURE__ */ (0, z.jsx)("span", { children: "附带当前可见网页截图" })]
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("button", {
+							/* @__PURE__ */ (0, z.jsxs)("button", {
 								type: "button",
 								className: "sp-btn accent full",
-								disabled: We,
-								onClick: () => void _t(),
+								disabled: Qe,
+								onClick: () => void kt(),
 								children: [
-									/* @__PURE__ */ (0, R.jsx)(rt, { size: 12 }),
+									/* @__PURE__ */ (0, z.jsx)(dt, { size: 12 }),
 									" ",
-									We ? "正在发送…" : "立即投喂到星序"
+									Qe ? "正在发送…" : "立即投喂到星序"
 								]
 							})
 						]
 					}),
-					e === "settings" && /* @__PURE__ */ (0, R.jsxs)(R.Fragment, { children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+					e === "settings" && /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-card",
 						children: [
-							/* @__PURE__ */ (0, R.jsx)("h3", {
+							/* @__PURE__ */ (0, z.jsx)("h3", {
 								className: "sp-section-title",
 								children: "星序服务连接"
 							}),
-							/* @__PURE__ */ (0, R.jsx)("p", {
+							/* @__PURE__ */ (0, z.jsx)("p", {
 								className: "sp-muted",
 								children: "请打开星序「网页哨兵」页面复制服务地址与配对 Token。"
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("div", {
+							/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-field",
-								children: [/* @__PURE__ */ (0, R.jsx)("label", {
+								children: [/* @__PURE__ */ (0, z.jsx)("label", {
 									className: "sp-label",
 									children: "星序服务地址"
-								}), /* @__PURE__ */ (0, R.jsx)("input", {
+								}), /* @__PURE__ */ (0, z.jsx)("input", {
 									className: "sp-input sp-mono",
 									value: n.serverUrl,
 									onChange: (e) => r((t) => ({
@@ -19314,12 +19976,12 @@ function sn() {
 									placeholder: "http://127.0.0.1:30001"
 								})]
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("div", {
+							/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-field",
-								children: [/* @__PURE__ */ (0, R.jsx)("label", {
+								children: [/* @__PURE__ */ (0, z.jsx)("label", {
 									className: "sp-label",
 									children: "配对 Token（wsnt_...）"
-								}), /* @__PURE__ */ (0, R.jsx)("input", {
+								}), /* @__PURE__ */ (0, z.jsx)("input", {
 									type: "password",
 									className: "sp-input sp-mono",
 									value: n.pairingToken,
@@ -19330,89 +19992,89 @@ function sn() {
 									placeholder: "粘贴星序「网页哨兵」生成的 Token"
 								})]
 							}),
-							/* @__PURE__ */ (0, R.jsx)("button", {
+							/* @__PURE__ */ (0, z.jsx)("button", {
 								type: "button",
 								className: "sp-btn accent full",
-								disabled: Je,
-								onClick: () => void bt(),
-								children: Je ? "连接并同步中…" : "保存设置并测试连接"
+								disabled: nt,
+								onClick: () => void Mt(),
+								children: nt ? "连接并同步中…" : "保存设置并测试连接"
 							}),
-							b && /* @__PURE__ */ (0, R.jsxs)("div", {
+							C && /* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-pills",
 								children: [
-									/* @__PURE__ */ (0, R.jsxs)("span", {
+									/* @__PURE__ */ (0, z.jsxs)("span", {
 										className: "sp-pill green",
-										children: ["Agent: ", b.agents.length]
+										children: ["Agent: ", C.agents.length]
 									}),
-									/* @__PURE__ */ (0, R.jsxs)("span", {
+									/* @__PURE__ */ (0, z.jsxs)("span", {
 										className: "sp-pill blue",
-										children: ["会话: ", b.sessions.length]
+										children: ["会话: ", C.sessions.length]
 									}),
-									/* @__PURE__ */ (0, R.jsxs)("span", {
+									/* @__PURE__ */ (0, z.jsxs)("span", {
 										className: "sp-pill violet",
-										children: ["Bot: ", b.bots.length]
+										children: ["Bot: ", C.bots.length]
 									}),
-									/* @__PURE__ */ (0, R.jsxs)("span", {
+									/* @__PURE__ */ (0, z.jsxs)("span", {
 										className: "sp-pill",
 										children: [
 											"IM: ",
-											b.im_channels.filter((e) => e.ready).length,
+											C.im_channels.filter((e) => e.ready).length,
 											" 在线"
 										]
 									})
 								]
 							}),
-							/* @__PURE__ */ (0, R.jsx)("div", { className: "sp-divider" }),
-							/* @__PURE__ */ (0, R.jsx)("div", {
+							/* @__PURE__ */ (0, z.jsx)("div", { className: "sp-divider" }),
+							/* @__PURE__ */ (0, z.jsx)("div", {
 								className: "sp-row-between",
-								children: /* @__PURE__ */ (0, R.jsxs)("span", {
+								children: /* @__PURE__ */ (0, z.jsxs)("span", {
 									className: "sp-muted",
-									children: ["配置同步（不含连接配对与日志）：", Xe?.revision ? `v${Xe.revision} · ${nn(Xe.syncedAt)}` : "尚未同步"]
+									children: ["配置同步（不含连接配对与日志）：", it?.revision ? `v${it.revision} · ${hn(it.syncedAt)}` : "尚未同步"]
 								})
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("div", {
+							/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-row",
-								children: [/* @__PURE__ */ (0, R.jsx)("button", {
+								children: [/* @__PURE__ */ (0, z.jsx)("button", {
 									type: "button",
 									className: "sp-btn",
-									disabled: Qe || !n.pairingToken.trim(),
-									onClick: () => void yt("auto"),
-									children: Qe ? "同步中…" : "立即同步"
-								}), /* @__PURE__ */ (0, R.jsx)("button", {
+									disabled: ot || !n.pairingToken.trim(),
+									onClick: () => void jt("auto"),
+									children: ot ? "同步中…" : "立即同步"
+								}), /* @__PURE__ */ (0, z.jsx)("button", {
 									type: "button",
 									className: "sp-btn",
-									disabled: Qe || !n.pairingToken.trim(),
-									onClick: () => void yt("pull"),
+									disabled: ot || !n.pairingToken.trim(),
+									onClick: () => void jt("pull"),
 									children: "从星序拉取覆盖"
 								})]
 							})
 						]
-					}), /* @__PURE__ */ (0, R.jsxs)("div", {
+					}), /* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-card",
 						children: [
-							/* @__PURE__ */ (0, R.jsx)("h3", {
+							/* @__PURE__ */ (0, z.jsx)("h3", {
 								className: "sp-section-title",
 								children: "免打扰时段 & 全局脱敏"
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("label", {
+							/* @__PURE__ */ (0, z.jsxs)("label", {
 								className: "sp-check",
-								children: [/* @__PURE__ */ (0, R.jsx)("input", {
+								children: [/* @__PURE__ */ (0, z.jsx)("input", {
 									type: "checkbox",
 									checked: n.quietHoursEnabled,
 									onChange: (e) => r((t) => ({
 										...t,
 										quietHoursEnabled: e.target.checked
 									}))
-								}), /* @__PURE__ */ (0, R.jsx)("span", { children: "启用夜间免打扰（期间不推送通知）" })]
+								}), /* @__PURE__ */ (0, z.jsx)("span", { children: "启用夜间免打扰（期间不推送通知）" })]
 							}),
-							n.quietHoursEnabled && /* @__PURE__ */ (0, R.jsxs)("div", {
+							n.quietHoursEnabled && /* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-field-grid",
-								children: [/* @__PURE__ */ (0, R.jsxs)("div", {
+								children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 									className: "sp-field",
-									children: [/* @__PURE__ */ (0, R.jsx)("label", {
+									children: [/* @__PURE__ */ (0, z.jsx)("label", {
 										className: "sp-label",
 										children: "免打扰开始"
-									}), /* @__PURE__ */ (0, R.jsx)("input", {
+									}), /* @__PURE__ */ (0, z.jsx)("input", {
 										type: "time",
 										className: "sp-input sp-mono",
 										value: n.quietStart,
@@ -19421,12 +20083,12 @@ function sn() {
 											quietStart: e.target.value
 										}))
 									})]
-								}), /* @__PURE__ */ (0, R.jsxs)("div", {
+								}), /* @__PURE__ */ (0, z.jsxs)("div", {
 									className: "sp-field",
-									children: [/* @__PURE__ */ (0, R.jsx)("label", {
+									children: [/* @__PURE__ */ (0, z.jsx)("label", {
 										className: "sp-label",
 										children: "免打扰结束"
-									}), /* @__PURE__ */ (0, R.jsx)("input", {
+									}), /* @__PURE__ */ (0, z.jsx)("input", {
 										type: "time",
 										className: "sp-input sp-mono",
 										value: n.quietEnd,
@@ -19437,34 +20099,34 @@ function sn() {
 									})]
 								})]
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("label", {
+							/* @__PURE__ */ (0, z.jsxs)("label", {
 								className: "sp-check",
-								children: [/* @__PURE__ */ (0, R.jsx)("input", {
+								children: [/* @__PURE__ */ (0, z.jsx)("input", {
 									type: "checkbox",
 									checked: n.workdaysOnly,
 									onChange: (e) => r((t) => ({
 										...t,
 										workdaysOnly: e.target.checked
 									}))
-								}), /* @__PURE__ */ (0, R.jsx)("span", { children: "仅工作日（周一至周五）巡检提醒" })]
+								}), /* @__PURE__ */ (0, z.jsx)("span", { children: "仅工作日（周一至周五）巡检提醒" })]
 							}),
-							/* @__PURE__ */ (0, R.jsx)("div", { className: "sp-divider" }),
-							/* @__PURE__ */ (0, R.jsxs)("div", {
+							/* @__PURE__ */ (0, z.jsx)("div", { className: "sp-divider" }),
+							/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-field",
-								children: [/* @__PURE__ */ (0, R.jsx)("label", {
+								children: [/* @__PURE__ */ (0, z.jsx)("label", {
 									className: "sp-label",
 									children: "右键菜单默认投喂会话"
-								}), /* @__PURE__ */ (0, R.jsxs)("select", {
+								}), /* @__PURE__ */ (0, z.jsxs)("select", {
 									className: "sp-select",
 									value: n.defaultClipSessionKey,
 									onChange: (e) => r((t) => ({
 										...t,
 										defaultClipSessionKey: e.target.value
 									})),
-									children: [/* @__PURE__ */ (0, R.jsx)("option", {
+									children: [/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "",
 										children: "未指定（需先同步会话）"
-									}), (b?.sessions || []).map((e) => /* @__PURE__ */ (0, R.jsxs)("option", {
+									}), (C?.sessions || []).map((e) => /* @__PURE__ */ (0, z.jsxs)("option", {
 										value: e.key,
 										children: [
 											e.title,
@@ -19475,37 +20137,37 @@ function sn() {
 									}, e.key))]
 								})]
 							}),
-							/* @__PURE__ */ (0, R.jsxs)("div", {
+							/* @__PURE__ */ (0, z.jsxs)("div", {
 								className: "sp-field",
-								children: [/* @__PURE__ */ (0, R.jsx)("label", {
+								children: [/* @__PURE__ */ (0, z.jsx)("label", {
 									className: "sp-label",
 									children: "全局脱敏正则（每行一条）"
-								}), /* @__PURE__ */ (0, R.jsx)("textarea", {
+								}), /* @__PURE__ */ (0, z.jsx)("textarea", {
 									className: "sp-textarea",
-									value: Ke,
-									onChange: (e) => qe(e.target.value)
+									value: et,
+									onChange: (e) => tt(e.target.value)
 								})]
 							}),
-							/* @__PURE__ */ (0, R.jsx)("button", {
+							/* @__PURE__ */ (0, z.jsx)("button", {
 								type: "button",
 								className: "sp-btn full",
-								onClick: () => void bt(),
+								onClick: () => void Mt(),
 								children: "保存偏好设置"
 							})
 						]
 					})] })
 				]
 			}),
-			/* @__PURE__ */ (0, R.jsxs)("footer", {
+			/* @__PURE__ */ (0, z.jsxs)("footer", {
 				className: "sp-footer-bar",
-				children: [/* @__PURE__ */ (0, R.jsxs)("span", {
+				children: [/* @__PURE__ */ (0, z.jsxs)("span", {
 					className: "sp-footer-left",
-					children: [/* @__PURE__ */ (0, R.jsx)("span", { className: `sp-diode ${ee ? "green" : "amber"}` }), /* @__PURE__ */ (0, R.jsx)("span", { children: St })]
-				}), /* @__PURE__ */ (0, R.jsx)("span", { children: "ASTRORDER ET66" })]
+					children: [/* @__PURE__ */ (0, z.jsx)("span", { className: `sp-diode ${re ? "green" : "amber"}` }), /* @__PURE__ */ (0, z.jsx)("span", { children: V })]
+				}), /* @__PURE__ */ (0, z.jsx)("span", { children: "ASTRORDER ET66" })]
 			})
 		]
 	});
 }
 // extensions/web-sentinel/src/sidepanel/main.tsx
-var cn = new URLSearchParams(window.location.search).get("mode") === "xhr-picker", ln = document.getElementById("root");
-ln && (0, u.createRoot)(ln).render(/* @__PURE__ */ (0, R.jsx)(l.StrictMode, { children: cn ? /* @__PURE__ */ (0, R.jsx)(Yt, {}) : /* @__PURE__ */ (0, R.jsx)(sn, {}) }));
+var bn = new URLSearchParams(window.location.search).get("mode") === "xhr-picker", xn = document.getElementById("root");
+xn && (0, u.createRoot)(xn).render(/* @__PURE__ */ (0, z.jsx)(l.StrictMode, { children: bn ? /* @__PURE__ */ (0, z.jsx)(cn, {}) : /* @__PURE__ */ (0, z.jsx)(yn, {}) }));

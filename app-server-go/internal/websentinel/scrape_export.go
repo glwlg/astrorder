@@ -230,7 +230,7 @@ func formatScrapeRowsCSVWithBOM(columns []string, rows []map[string]string) ([]b
 }
 
 // exportRemoteScrapeResult writes one dedicated UTF-8 BOM CSV file for a single remote_scrape run
-// (i.e. one parameter set -> one file, such as one SPU per CSV), and trims oversized inline previews
+// (i.e. one parameter set -> one file), and trims oversized inline previews
 // so Agents receive complete data on disk without overflowing context limits.
 func (s *Service) exportRemoteScrapeResult(
 	ctx context.Context,

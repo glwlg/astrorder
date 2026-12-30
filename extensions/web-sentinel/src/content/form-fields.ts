@@ -996,3 +996,779 @@ export async function discoverInteractiveFormFields(
 
   return results
 }
+
+// ============================================================================
+// Universal Complex Dropdown / Custom Popover Option Selector
+// (Native <select>, AntD/Element/Arco/Radix, AND custom SPA card popovers
+//  like custom account/workspace switchers — single-toggle safe, DOM-diff scoped, hover/search/scroll aware)
+// ============================================================================
+
+export interface SelectCustomDropdownOptions {
+  searchDocs?: Document[]
+  timeoutMs?: number
+  setInputValue?: (el: Element, value: string) => boolean
+}
+
+const CUSTOM_OPTION_CANDIDATE_SELECTOR = [
+  'a',
+  'button',
+  'li',
+  '[role="option"]',
+  '[role="menuitem"]',
+  '[role="menuitemradio"]',
+  '[role="radio"]',
+  '[role="tab"]',
+  '[role="button"]',
+  '[class*="item"]',
+  '[class*="option"]',
+  '[class*="card"]',
+  '[class*="mall"]',
+  '[class*="shop"]',
+  '[class*="store"]',
+  '[class*="row"]',
+  'span',
+  'div',
+  'p',
+  'label',
+].join(', ')
+
+const FLOATING_POPUP_SELECTOR = [
+  '[role="menu"]',
+  '[role="listbox"]',
+  '[role="dialog"]',
+  '[class*="popover"]',
+  '[class*="dropdown"]',
+  '[class*="popup"]',
+  '[class*="menu"]',
+  '[class*="overlay"]',
+  '[class*="portal"]',
+  '[class*="tooltip"]',
+  '[class*="modal"]',
+].join(', ')
+
+const STATUS_BADGE_SUFFIX_RE =
+  /(?:\s*(?:当前登录|当前使用|当前店铺|当前选中|当前|已登录|已选中|已选|默认|current|active|selected))+$/i
+
+const TRIGGER_SEMANTIC_CLASS_RE = /(?:account|mall|shop|store|select|dropdown|picker|trigger|switch)/i
+
+const ICON_ONLY_TAGS = new Set(['img', 'svg', 'path', 'use', 'i', 'circle', 'rect', 'g', 'polygon'])
+
+function stripDropdownStatusBadges(raw: string): string {
+  return cleanText(raw).replace(STATUS_BADGE_SUFFIX_RE, '').trim()
+}
+
+function resolveTriggerContainer(el: Element): Element {
+  if (el instanceof HTMLSelectElement) return el
+  if (el.matches(DROPDOWN_TRIGGER_SELECTOR) || el.querySelector(DROPDOWN_TRIGGER_SELECTOR)) {
+    return el
+  }
+  const tag = el.tagName.toLowerCase()
+  const ownText = cleanText(el.textContent)
+  if (!ICON_ONLY_TAGS.has(tag) && ownText.length > 0) {
+    return el
+  }
+  let cur: Element | null = el.parentElement
+  let best: Element = el
+  for (let depth = 0; cur && depth < 3; depth++, cur = cur.parentElement) {
+    const pTag = cur.tagName.toLowerCase()
+    if (pTag === 'body' || pTag === 'html' || pTag === 'header' || pTag === 'nav' || pTag === 'main') {
+      break
+    }
+    const text = cleanText(cur.textContent)
+    if (text.length > 80) break
+    let isPointer = false
+    try {
+      const view = cur.ownerDocument?.defaultView || window
+      isPointer = view.getComputedStyle(cur).cursor === 'pointer'
+    } catch {
+      // ignore
+    }
+    const role = (cur.getAttribute('role') || '').toLowerCase()
+    const cls = String(cur.className || '')
+    const interactive =
+      pTag === 'button' ||
+      pTag === 'a' ||
+      role === 'button' ||
+      role === 'combobox' ||
+      cur.hasAttribute('aria-haspopup') ||
+      cur.hasAttribute('tabindex') ||
+      isPointer ||
+      TRIGGER_SEMANTIC_CLASS_RE.test(cls)
+    if (text.length > 0 && interactive) {
+      best = cur
+      break
+    }
+    if (text.length > 0 && best === el) {
+      best = cur
+    }
+  }
+  return best
+}
+
+function collectRootsWithShadow(docs: Document[]): Array<Document | ShadowRoot> {
+  const roots: Array<Document | ShadowRoot> = []
+  const seen = new Set<Document | ShadowRoot>()
+  const walk = (root: Document | ShadowRoot) => {
+    if (seen.has(root)) return
+    seen.add(root)
+    roots.push(root)
+    try {
+      for (const node of Array.from(root.querySelectorAll('*'))) {
+        if (node.matches(EXTENSION_HOSTS_SELECTOR)) continue
+        if (node.shadowRoot) walk(node.shadowRoot)
+      }
+    } catch {
+      // ignore shadow traversal issues
+    }
+  }
+  for (const doc of docs) {
+    walk(doc)
+  }
+  return roots
+}
+
+function isFloatingLayerElement(el: Element): boolean {
+  if (el.closest(EXTENSION_HOSTS_SELECTOR)) return false
+  const tag = el.tagName.toLowerCase()
+  if (tag === 'body' || tag === 'html') return false
+  try {
+    const view = el.ownerDocument?.defaultView || window
+    const cs = view.getComputedStyle(el)
+    if (cs.position === 'fixed' || cs.position === 'absolute') return true
+    const z = Number.parseInt(cs.zIndex || '', 10)
+    if (Number.isFinite(z) && z >= 10) return true
+  } catch {
+    // ignore
+  }
+  try {
+    if (el.matches(FLOATING_POPUP_SELECTOR)) return true
+  } catch {
+    // ignore
+  }
+  return false
+}
+
+function collectVisibleFloatingContainers(roots: Array<Document | ShadowRoot>): Set<Element> {
+  const out = new Set<Element>()
+  for (const root of roots) {
+    let nodes: NodeListOf<Element>
+    try {
+      nodes = root.querySelectorAll(FLOATING_POPUP_SELECTOR)
+    } catch {
+      continue
+    }
+    for (const node of Array.from(nodes)) {
+      if (node.closest(EXTENSION_HOSTS_SELECTOR)) continue
+      if (isDropdownOptionVisible(node)) {
+        out.add(node)
+      }
+    }
+  }
+  return out
+}
+
+function collectVisibleInputs(roots: Array<Document | ShadowRoot>): HTMLInputElement[] {
+  const out: HTMLInputElement[] = []
+  const seen = new Set<HTMLInputElement>()
+  for (const root of roots) {
+    let nodes: NodeListOf<Element>
+    try {
+      nodes = root.querySelectorAll('input')
+    } catch {
+      continue
+    }
+    for (const node of Array.from(nodes)) {
+      if (!(node instanceof HTMLInputElement) || seen.has(node)) continue
+      if (node.closest(EXTENSION_HOSTS_SELECTOR)) continue
+      const t = (node.type || 'text').toLowerCase()
+      if (t !== 'text' && t !== 'search' && t !== '') continue
+      if (node.disabled || node.readOnly) continue
+      if (!isDropdownOptionVisible(node)) continue
+      seen.add(node)
+      out.push(node)
+    }
+  }
+  return out
+}
+
+function isOptionTextMatch(el: Element, targetLower: string): { tier: number; textLen: number } | null {
+  const rawText = cleanText(el.textContent)
+  const titleAttr = cleanText(
+    el.getAttribute('title') || el.getAttribute('data-title') || el.getAttribute('aria-label'),
+  )
+  if (!rawText && !titleAttr) return null
+  const maxLen = Math.max(targetLower.length * 6, 180)
+  if (rawText.length > maxLen && !titleAttr) return null
+
+  const textLower = rawText.toLowerCase()
+  const titleLower = titleAttr.toLowerCase()
+  if ((rawText && textLower === targetLower) || (titleAttr && titleLower === targetLower)) {
+    return { tier: 1, textLen: rawText.length || titleAttr.length }
+  }
+  const strippedLower = stripDropdownStatusBadges(rawText).toLowerCase()
+  if (strippedLower && strippedLower === targetLower) {
+    return { tier: 2, textLen: rawText.length }
+  }
+  if ((rawText && textLower.includes(targetLower)) || (titleAttr && titleLower.includes(targetLower))) {
+    return { tier: 3, textLen: rawText.length || titleAttr.length }
+  }
+  return null
+}
+
+function collectVisibleTextMatches(roots: Array<Document | ShadowRoot>, targetLower: string): Set<Element> {
+  const out = new Set<Element>()
+  for (const root of roots) {
+    let nodes: NodeListOf<Element>
+    try {
+      nodes = root.querySelectorAll(CUSTOM_OPTION_CANDIDATE_SELECTOR)
+    } catch {
+      continue
+    }
+    for (const node of Array.from(nodes)) {
+      if (node.closest(EXTENSION_HOSTS_SELECTOR)) continue
+      if (!isDropdownOptionVisible(node)) continue
+      if (isOptionTextMatch(node, targetLower)) {
+        out.add(node)
+      }
+    }
+  }
+  return out
+}
+
+function hasClickableBehavior(el: Element, ownTextLen: number): boolean {
+  let cur: Element | null = el
+  for (let depth = 0; cur && depth < 4; depth++, cur = cur.parentElement) {
+    const tag = cur.tagName.toLowerCase()
+    if (tag === 'body' || tag === 'html') break
+    if (depth > 0) {
+      const len = cleanText(cur.textContent).length
+      if (len > Math.max(ownTextLen + 40, ownTextLen * 3, 140)) break
+    }
+    if (tag === 'a' || tag === 'button' || tag === 'li') return true
+    const role = (cur.getAttribute('role') || '').toLowerCase()
+    if (
+      role === 'option' ||
+      role === 'menuitem' ||
+      role === 'menuitemradio' ||
+      role === 'radio' ||
+      role === 'tab' ||
+      role === 'button'
+    ) {
+      return true
+    }
+    if (cur.hasAttribute('onclick') || cur.hasAttribute('tabindex')) return true
+    try {
+      const view = cur.ownerDocument?.defaultView || window
+      if (view.getComputedStyle(cur).cursor === 'pointer') return true
+    } catch {
+      // ignore
+    }
+  }
+  return false
+}
+
+function isInsideAny(el: Element, containers: Set<Element>): boolean {
+  for (const c of containers) {
+    if (c === el || c.contains(el)) return true
+  }
+  return false
+}
+
+function isInsideFloatingAncestry(el: Element): boolean {
+  let cur: Element | null = el
+  for (let depth = 0; cur && depth < 10; depth++, cur = cur.parentElement) {
+    if (isFloatingLayerElement(cur)) return true
+  }
+  return false
+}
+
+function getElementDepth(el: Element): number {
+  let d = 0
+  let cur: Element | null = el
+  while (cur && d < 64) {
+    d++
+    cur = cur.parentElement
+  }
+  return d
+}
+
+function dispatchRealisticOptionClick(rawTarget: Element): void {
+  let target: Element = rawTarget
+  let cur: Element | null = rawTarget
+  for (let depth = 0; cur && depth < 5; depth++, cur = cur.parentElement) {
+    try {
+      const view = cur.ownerDocument?.defaultView || window
+      if (view.getComputedStyle(cur).pointerEvents !== 'none') {
+        target = cur
+        break
+      }
+    } catch {
+      target = cur
+      break
+    }
+  }
+  try {
+    target.scrollIntoView({ behavior: 'instant', block: 'nearest' })
+  } catch {
+    // ignore
+  }
+  const view = target.ownerDocument?.defaultView || window
+  const PointerCtor = (view as unknown as { PointerEvent?: typeof PointerEvent }).PointerEvent
+  const firePointer = (type: string) => {
+    if (typeof PointerCtor === 'function') {
+      try {
+        target.dispatchEvent(new PointerCtor(type, { bubbles: true, cancelable: true, button: 0 }))
+      } catch {
+        // ignore
+      }
+    }
+  }
+  firePointer('pointerdown')
+  try {
+    target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }))
+  } catch {
+    // ignore
+  }
+  firePointer('pointerup')
+  try {
+    target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0 }))
+  } catch {
+    // ignore
+  }
+  try {
+    ;(target as HTMLElement).click()
+  } catch {
+    target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }))
+  }
+}
+
+function collectScrollableContainers(containers: Set<Element>): HTMLElement[] {
+  const out: HTMLElement[] = []
+  const seen = new Set<HTMLElement>()
+  const consider = (el: Element) => {
+    if (!(el instanceof HTMLElement) || seen.has(el)) return
+    if (el.closest(EXTENSION_HOSTS_SELECTOR)) return
+    if (el.scrollHeight > el.clientHeight + 8) {
+      seen.add(el)
+      out.push(el)
+    }
+  }
+  for (const root of containers) {
+    consider(root)
+    try {
+      for (const child of Array.from(root.querySelectorAll('div, ul, section, [class*="list"], [class*="scroll"]'))) {
+        consider(child)
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return out
+}
+
+/**
+ * Selects an option from either a native <select>, a standard UI-library dropdown
+ * (AntD / Element / Arco / Weaver / Radix / ARIA), or a complex custom SPA popover
+ * without ARIA listbox roles (e.g. top-header account/workspace switcher cards).
+ *
+ * Key guarantees:
+ * 1. Never double-clicks a toggle trigger once a popup has already opened.
+ * 2. Snapshots visible matches & floating overlays BEFORE opening, so background
+ *    page text (like scraped table rows) never shadows newly-mounted popover items.
+ * 3. Supports click-triggered, mousedown-triggered, and hover-triggered popovers,
+ *    plus searchable popovers (auto-typing into newly-visible search input) and
+ *    scrollable/virtualized option lists.
+ */
+export async function selectCustomDropdownOption(
+  triggerEl: Element,
+  rawTargetVal: string,
+  opts?: SelectCustomDropdownOptions,
+): Promise<{ ok: boolean; detail?: string }> {
+  const targetVal = cleanText(rawTargetVal)
+  if (!targetVal) {
+    return { ok: false, detail: '下拉选项值为空' }
+  }
+  const targetLower = targetVal.toLowerCase()
+
+  const triggerWrap = resolveTriggerContainer(triggerEl)
+  const currentVal = cleanText(
+    readDropdownCurrentValue(triggerEl) ||
+      (triggerWrap !== triggerEl ? readDropdownCurrentValue(triggerWrap) : '') ||
+      cleanText(triggerEl.textContent) ||
+      (triggerWrap !== triggerEl ? cleanText(triggerWrap.textContent) : ''),
+  )
+  if (
+    currentVal &&
+    (currentVal.toLowerCase() === targetLower ||
+      stripDropdownStatusBadges(currentVal).toLowerCase() === targetLower)
+  ) {
+    return { ok: true, detail: `当前已是「${targetVal}」，无需切换` }
+  }
+
+  try {
+    triggerEl.scrollIntoView({ behavior: 'instant', block: 'center' })
+  } catch {
+    // ignore
+  }
+
+  if (triggerEl instanceof HTMLSelectElement) {
+    const options = Array.from(triggerEl.options)
+    const matchedOpt =
+      options.find((o) => cleanText(o.textContent).toLowerCase() === targetLower || o.value === targetVal) ||
+      options.find((o) => cleanText(o.textContent).toLowerCase().includes(targetLower))
+    if (!matchedOpt) {
+      return { ok: false, detail: `原生下拉框中未找到选项「${targetVal}」` }
+    }
+    triggerEl.value = matchedOpt.value
+    triggerEl.dispatchEvent(new Event('input', { bubbles: true }))
+    triggerEl.dispatchEvent(new Event('change', { bubbles: true }))
+    return { ok: true, detail: `已选择「${cleanText(matchedOpt.textContent) || matchedOpt.value}」` }
+  }
+
+  const baseDocs = opts?.searchDocs?.length ? opts.searchDocs : [triggerEl.ownerDocument || document]
+  const searchDocs = expandSearchDocsWithTop(baseDocs)
+  const timeoutMs = Math.max(250, opts?.timeoutMs ?? 1400)
+
+  const initialRoots = collectRootsWithShadow(searchDocs)
+  const beforeAriaOpts = new Set<HTMLElement>(collectVisiblePopupOptions(searchDocs))
+  const beforeOverlays = collectVisibleFloatingContainers(initialRoots)
+  const beforeTextMatches = collectVisibleTextMatches(initialRoots, targetLower)
+  const beforeInputs = new Set<HTMLInputElement>(collectVisibleInputs(initialRoots))
+
+  const primaryTrigger =
+    (triggerEl.querySelector(DROPDOWN_TRIGGER_SELECTOR) as HTMLElement | null) || (triggerEl as HTMLElement)
+  const addedPopupRoots = new Set<Element>()
+  const shownAttrRoots = new Set<Element>()
+
+  const getFreshOverlays = (roots: Array<Document | ShadowRoot>): Set<Element> => {
+    const fresh = new Set<Element>()
+    for (const ov of collectVisibleFloatingContainers(roots)) {
+      if (!beforeOverlays.has(ov) && ov !== triggerEl && ov !== triggerWrap && !ov.contains(triggerWrap)) {
+        fresh.add(ov)
+      }
+    }
+    for (const added of addedPopupRoots) {
+      if (
+        added.isConnected &&
+        added !== triggerEl &&
+        added !== triggerWrap &&
+        !added.contains(triggerWrap) &&
+        !added.closest(EXTENSION_HOSTS_SELECTOR) &&
+        isDropdownOptionVisible(added) &&
+        (isFloatingLayerElement(added) ||
+          (!triggerWrap.contains(added) && cleanText(added.textContent).length > 0))
+      ) {
+        fresh.add(added)
+      }
+    }
+    for (const changed of shownAttrRoots) {
+      if (
+        changed.isConnected &&
+        changed !== triggerEl &&
+        changed !== triggerWrap &&
+        !changed.contains(triggerWrap) &&
+        !beforeOverlays.has(changed) &&
+        !changed.closest(EXTENSION_HOSTS_SELECTOR) &&
+        isFloatingLayerElement(changed) &&
+        isDropdownOptionVisible(changed)
+      ) {
+        fresh.add(changed)
+      }
+    }
+    return fresh
+  }
+
+  const hasFreshPopupAppeared = (): boolean => {
+    const ariaNow = collectVisiblePopupOptions(searchDocs)
+    if (ariaNow.some((o) => !beforeAriaOpts.has(o))) return true
+    const roots = collectRootsWithShadow(searchDocs)
+    if (getFreshOverlays(roots).size > 0) return true
+    return false
+  }
+
+  const findBestOptionMatch = (freshOnly: boolean, scopeRestrict?: Set<Element>): Element | null => {
+    // 1. Standard ARIA / UI-lib options first (AntD / Element / Arco / Weaver / Radix)
+    const ariaControlled = collectAriaControlledOptionElements(triggerEl, primaryTrigger, searchDocs)
+    const ariaVisible = collectVisiblePopupOptions(searchDocs)
+    const freshAria = [
+      ...ariaControlled.filter((o) => !beforeAriaOpts.has(o)),
+      ...ariaVisible.filter((o) => !beforeAriaOpts.has(o)),
+    ]
+    const ariaPool = freshAria.length > 0 ? freshAria : ariaControlled
+    if (ariaPool.length > 0) {
+      const seenAria = new Set<Element>()
+      const dedupAria: HTMLElement[] = []
+      for (const o of ariaPool) {
+        if (!seenAria.has(o)) {
+          seenAria.add(o)
+          dedupAria.push(o)
+        }
+      }
+      const reversed = [...dedupAria].reverse()
+      const exactAria = reversed.find((o) => cleanText(o.textContent).toLowerCase() === targetLower)
+      if (exactAria) return exactAria
+      const badgeExactAria = reversed.find(
+        (o) => stripDropdownStatusBadges(o.textContent || '').toLowerCase() === targetLower,
+      )
+      if (badgeExactAria) return badgeExactAria
+      const containsAria = reversed.find((o) => cleanText(o.textContent).toLowerCase().includes(targetLower))
+      if (containsAria) return containsAria
+    }
+
+    // 2. Complex custom SPA popovers (no ARIA listbox roles; e.g. top-header card switchers)
+    const roots = collectRootsWithShadow(searchDocs)
+    const freshOverlays = getFreshOverlays(roots)
+
+    type Candidate = {
+      el: Element
+      tier: number
+      inFresh: boolean
+      inFloating: boolean
+      interactive: boolean
+      textLen: number
+      depth: number
+      order: number
+    }
+    const candidates: Candidate[] = []
+    const seen = new Set<Element>()
+    let order = 0
+
+    for (const root of roots) {
+      let nodes: NodeListOf<Element>
+      try {
+        nodes = root.querySelectorAll(CUSTOM_OPTION_CANDIDATE_SELECTOR)
+      } catch {
+        continue
+      }
+      for (const node of Array.from(nodes)) {
+        if (seen.has(node)) continue
+        seen.add(node)
+        if (node === triggerEl || node === triggerWrap) continue
+        if (node.closest(EXTENSION_HOSTS_SELECTOR)) continue
+        if (freshOnly && beforeTextMatches.has(node)) continue
+        if (scopeRestrict && !isInsideAny(node, scopeRestrict)) continue
+        if (!isDropdownOptionVisible(node)) continue
+
+        const m = isOptionTextMatch(node, targetLower)
+        if (!m) continue
+
+        const inFresh = freshOverlays.size > 0 && isInsideAny(node, freshOverlays)
+        const inFloating = inFresh || isInsideFloatingAncestry(node)
+        // When we already saw fresh popup containers open, ignore unrelated fresh non-floating mutations
+        // if better overlay matches exist (handled by sorting).
+        candidates.push({
+          el: node,
+          tier: m.tier,
+          inFresh,
+          inFloating,
+          interactive: hasClickableBehavior(node, m.textLen),
+          textLen: m.textLen,
+          depth: getElementDepth(node),
+          order: order++,
+        })
+      }
+    }
+
+    if (candidates.length === 0) return null
+    candidates.sort((a, b) => {
+      if (a.inFresh !== b.inFresh) return a.inFresh ? -1 : 1
+      if (a.inFloating !== b.inFloating) return a.inFloating ? -1 : 1
+      if (a.tier !== b.tier) return a.tier - b.tier
+      if (a.interactive !== b.interactive) return a.interactive ? -1 : 1
+      if (a.textLen !== b.textLen) return a.textLen - b.textLen
+      if (a.depth !== b.depth) return b.depth - a.depth
+      return b.order - a.order
+    })
+    return candidates[0].el
+  }
+
+  // Attach MutationObserver across searchDocs so we detect newly-mounted popover subtrees in <20ms
+  const observers: MutationObserver[] = []
+  let onDomChange: (() => void) | null = null
+  for (const doc of searchDocs) {
+    const target = doc.body || doc.documentElement
+    if (!target) continue
+    try {
+      const obs = new MutationObserver((records) => {
+        for (const rec of records) {
+          if (rec.type === 'childList') {
+            for (const added of Array.from(rec.addedNodes)) {
+              if (added instanceof Element && !added.closest(EXTENSION_HOSTS_SELECTOR)) {
+                addedPopupRoots.add(added)
+              }
+            }
+          } else if (rec.type === 'attributes' && rec.target instanceof Element) {
+            if (!rec.target.closest(EXTENSION_HOSTS_SELECTOR)) {
+              shownAttrRoots.add(rec.target)
+            }
+          }
+        }
+        onDomChange?.()
+      })
+      obs.observe(target, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['class', 'style', 'aria-expanded', 'aria-controls', 'hidden', 'data-state'],
+      })
+      observers.push(obs)
+    } catch {
+      // ignore restricted docs
+    }
+  }
+
+  const cleanupObservers = () => {
+    onDomChange = null
+    for (const obs of observers) {
+      try {
+        obs.disconnect()
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  const waitForMatch = (maxMs: number, settleAfterPopupMs = 260): Promise<Element | null> =>
+    new Promise((resolve) => {
+      let settled = false
+      let hardTimer: ReturnType<typeof setTimeout> | null = null
+      let popupSettleTimer: ReturnType<typeof setTimeout> | null = null
+
+      const finish = (hit: Element | null) => {
+        if (settled) return
+        settled = true
+        onDomChange = null
+        if (hardTimer !== null) clearTimeout(hardTimer)
+        if (popupSettleTimer !== null) clearTimeout(popupSettleTimer)
+        resolve(hit)
+      }
+
+      const check = () => {
+        const hit = findBestOptionMatch(true)
+        if (hit) {
+          finish(hit)
+          return
+        }
+        if (settleAfterPopupMs > 0 && popupSettleTimer === null && hasFreshPopupAppeared()) {
+          popupSettleTimer = setTimeout(() => {
+            finish(findBestOptionMatch(true))
+          }, settleAfterPopupMs)
+        }
+      }
+
+      onDomChange = check
+      check()
+      if (!settled) {
+        hardTimer = setTimeout(() => finish(findBestOptionMatch(true)), Math.max(60, maxMs))
+      }
+    })
+
+  try {
+    // Phase 1: Single-toggle open (mousedown -> check -> single click ONLY if not already opened)
+    try {
+      primaryTrigger.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }))
+    } catch {
+      // ignore
+    }
+    await yieldUnthrottledTick()
+
+    let chosen: Element | null = findBestOptionMatch(true)
+    if (!chosen) {
+      const openedOnMouseDown =
+        primaryTrigger.getAttribute('aria-expanded') === 'true' ||
+        triggerEl.getAttribute('aria-expanded') === 'true' ||
+        triggerEl.classList.contains('ant-select-open') ||
+        hasFreshPopupAppeared()
+      if (!openedOnMouseDown) {
+        try {
+          primaryTrigger.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0 }))
+          primaryTrigger.click()
+        } catch {
+          // ignore
+        }
+      }
+      chosen = await waitForMatch(timeoutMs, 280)
+    }
+
+    // Phase 2: ONLY if NOTHING opened at all (never toggle-close an already-open popover!),
+    // try clicking resolved interactive wrapper once, or hover-opening menus.
+    if (!chosen && !hasFreshPopupAppeared()) {
+      if (triggerWrap !== primaryTrigger) {
+        try {
+          triggerWrap.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }))
+          ;(triggerWrap as HTMLElement).click()
+        } catch {
+          // ignore
+        }
+        chosen = await waitForMatch(Math.min(600, timeoutMs), 220)
+      }
+    }
+    if (!chosen && !hasFreshPopupAppeared()) {
+      const hoverTargets = triggerWrap !== primaryTrigger ? [primaryTrigger, triggerWrap] : [primaryTrigger]
+      for (const ht of hoverTargets) {
+        try {
+          ht.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false, cancelable: true }))
+          ht.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, cancelable: true }))
+        } catch {
+          // ignore
+        }
+      }
+      chosen = await waitForMatch(Math.min(600, timeoutMs), 220)
+    }
+
+    // Phase 3: Popup IS open, but option wasn't visible yet -> try built-in search input or scrollable list
+    if (!chosen && hasFreshPopupAppeared()) {
+      const roots = collectRootsWithShadow(searchDocs)
+      const freshContainers = getFreshOverlays(roots)
+
+      // 3a. Search input inside newly-opened popover (or searchable combobox inside triggerEl)
+      if (opts?.setInputValue) {
+        const freshInput =
+          collectVisibleInputs(roots).find((inp) => !beforeInputs.has(inp)) ||
+          (triggerEl.querySelector('input:not([type="hidden"])') as HTMLInputElement | null)
+        if (freshInput && !freshInput.disabled && !freshInput.readOnly && isDropdownOptionVisible(freshInput)) {
+          try {
+            freshInput.focus()
+            if (opts.setInputValue(freshInput, targetVal)) {
+              chosen = await waitForMatch(750, 260)
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      // 3b. Scrollable / virtualized list inside newly-opened popover
+      if (!chosen && freshContainers.size > 0) {
+        const scrollers = collectScrollableContainers(freshContainers)
+        for (const sc of scrollers) {
+          if (chosen) break
+          const stepPx = Math.max(120, Math.floor(sc.clientHeight * 0.75))
+          for (let step = 0; step < 6 && !chosen; step++) {
+            const nextTop = Math.min(sc.scrollHeight, sc.scrollTop + stepPx)
+            if (nextTop === sc.scrollTop) break
+            sc.scrollTop = nextTop
+            sc.dispatchEvent(new Event('scroll', { bubbles: false }))
+            await new Promise((r) => setTimeout(r, 120))
+            chosen = findBestOptionMatch(true)
+          }
+        }
+      }
+
+      // 3c. Final check strictly inside fresh popup containers (handles edge cases where
+      //     a cached/re-shown option node existed before opening but inside the fresh overlay)
+      if (!chosen && freshContainers.size > 0) {
+        chosen = findBestOptionMatch(false, freshContainers)
+      }
+    }
+
+    if (!chosen) {
+      return { ok: false, detail: `展开下拉框后未找到选项「${targetVal}」` }
+    }
+
+    dispatchRealisticOptionClick(chosen)
+    return { ok: true, detail: `已选择「${targetVal}」` }
+  } finally {
+    cleanupObservers()
+  }
+}

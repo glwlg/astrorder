@@ -1,6 +1,7 @@
 import type { PushSyncedConfigResult } from './client'
 import { DEFAULT_SETTINGS } from './storage'
 import type {
+  AutoClickRule,
   ConfigSyncMeta,
   ExtensionSettings,
   RemoteSyncedConfig,
@@ -17,6 +18,7 @@ export interface ConfigSyncOutcome {
   revision: number
   rulesCount: number
   scrapeTasksCount: number
+  autoClickRulesCount?: number
   syncedAt?: string
 }
 
@@ -24,6 +26,7 @@ export interface ConfigSyncDeps {
   getSettings: () => Promise<ExtensionSettings>
   getRules: () => Promise<WatchRule[]>
   getScrapeTasks: () => Promise<ScrapeTask[]>
+  getAutoClickRules?: () => Promise<AutoClickRule[]>
   getMeta: () => Promise<ConfigSyncMeta | null>
   saveMeta: (meta: ConfigSyncMeta) => Promise<void>
   applyLocal: (snapshot: SyncedConfigSnapshot, meta: ConfigSyncMeta) => Promise<unknown>
@@ -80,6 +83,7 @@ export function normalizeSnapshot(
     settings: extractSyncableSettings(raw?.settings),
     rules: Array.isArray(raw?.rules) ? raw.rules : [],
     scrape_tasks: Array.isArray(raw?.scrape_tasks) ? raw.scrape_tasks : [],
+    auto_click_rules: Array.isArray(raw?.auto_click_rules) ? raw.auto_click_rules : [],
   }
 }
 
@@ -127,6 +131,7 @@ export function isDefaultEmptySnapshot(snapshot: SyncedConfigSnapshot): boolean 
   return (
     norm.rules.length === 0 &&
     norm.scrape_tasks.length === 0 &&
+    (norm.auto_click_rules?.length || 0) === 0 &&
     hashValue(norm.settings) === DEFAULT_SETTINGS_HASH
   )
 }
@@ -192,6 +197,7 @@ export function mergeSnapshots(
     settings: mergeSyncableSettings(r.settings, l.settings),
     rules: mergeItemsById(r.rules, l.rules),
     scrape_tasks: mergeItemsById(r.scrape_tasks, l.scrape_tasks),
+    auto_click_rules: mergeItemsById(r.auto_click_rules || [], l.auto_click_rules || []),
   }
 }
 
@@ -200,10 +206,11 @@ export async function reconcileConfig(
   opts?: { mode?: ConfigSyncMode },
 ): Promise<ConfigSyncOutcome> {
   const mode: ConfigSyncMode = opts?.mode ?? 'auto'
-  const [settings, rules, scrapeTasks, rawMeta] = await Promise.all([
+  const [settings, rules, scrapeTasks, autoClickRules, rawMeta] = await Promise.all([
     deps.getSettings(),
     deps.getRules(),
     deps.getScrapeTasks(),
+    deps.getAutoClickRules ? deps.getAutoClickRules() : Promise.resolve([] as AutoClickRule[]),
     deps.getMeta(),
   ])
 
@@ -214,6 +221,7 @@ export async function reconcileConfig(
       revision: 0,
       rulesCount: rules.length,
       scrapeTasksCount: scrapeTasks.length,
+      autoClickRulesCount: autoClickRules.length,
     }
   }
 
@@ -225,6 +233,7 @@ export async function reconcileConfig(
     settings: extractSyncableSettings(settings),
     rules,
     scrape_tasks: scrapeTasks,
+    auto_click_rules: autoClickRules,
   })
   const localHash = hashConfigSnapshot(localSnap)
 
@@ -245,6 +254,7 @@ export async function reconcileConfig(
       revision: meta.revision,
       rulesCount: snap.rules.length,
       scrapeTasksCount: snap.scrape_tasks.length,
+      autoClickRulesCount: snap.auto_click_rules?.length || 0,
       syncedAt: meta.syncedAt,
     }
   }

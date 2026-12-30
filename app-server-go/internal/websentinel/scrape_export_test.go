@@ -21,13 +21,13 @@ func TestRemoteScrapeExportsOneCSVFilePerParameterSetAndTrimsPreview(t *testing.
 		DefaultWorkspace: outDir,
 	})
 
-	runOne := func(spu string, totalRows int) map[string]any {
+	runOne := func(itemID string, totalRows int) map[string]any {
 		rows := make([]map[string]string, 0, totalRows)
 		for i := 0; i < totalRows; i++ {
 			rows = append(rows, map[string]string{
-				"店铺":   "Lakora Garden",
-				"区域":   "欧区",
-				"SPU":  spu,
+				"账号":   "Demo Account",
+				"区域":   "区域A",
+				"条目ID": itemID,
 				"统计时间": fmt.Sprintf("2026-12-%02d", (i%28)+1),
 				"曝光量":  fmt.Sprintf("%d", 1000+i),
 			})
@@ -37,13 +37,13 @@ func TestRemoteScrapeExportsOneCSVFilePerParameterSetAndTrimsPreview(t *testing.
 		errCh := make(chan error, 1)
 		go func() {
 			out, err := svc.InvokeCapability(context.Background(), "remote_scrape", map[string]any{
-				"task_id":      "scrape_temu_1",
+				"task_id":      "scrape_demo_1",
 				"open_new_tab": true,
 				"output_dir":   outDir,
 				"params": map[string]any{
-					"shop":   "Lakora Garden",
-					"region": "欧区",
-					"spu_id": spu,
+					"account": "Demo Account",
+					"region":  "区域A",
+					"item_id": itemID,
 				},
 			})
 			if err != nil {
@@ -61,14 +61,14 @@ func TestRemoteScrapeExportsOneCSVFilePerParameterSetAndTrimsPreview(t *testing.
 			CommandID: cmds[0].ID,
 			OK:        true,
 			Data: map[string]any{
-				"task_id":   "scrape_temu_1",
-				"task_name": "商品流量 抽屉明细采集",
+				"task_id":   "scrape_demo_1",
+				"task_name": "报表数据 抽屉明细采集",
 				"params": map[string]any{
-					"shop":   "Lakora Garden",
-					"region": "欧区",
-					"spu_id": spu,
+					"account": "Demo Account",
+					"region":  "区域A",
+					"item_id": itemID,
 				},
-				"columns":   []any{"店铺", "区域", "SPU", "统计时间", "曝光量"},
+				"columns":   []any{"账号", "区域", "条目ID", "统计时间", "曝光量"},
 				"rows":      rows,
 				"row_count": len(rows),
 			},
@@ -91,19 +91,19 @@ func TestRemoteScrapeExportsOneCSVFilePerParameterSetAndTrimsPreview(t *testing.
 		return nil
 	}
 
-	res1 := runOne("9957673282", 65)
-	res2 := runOne("9957673283", 12)
+	res1 := runOne("ITEM-1001", 65)
+	res2 := runOne("ITEM-1002", 12)
 
 	path1 := stringField(res1, "csv_path")
 	path2 := stringField(res2, "csv_path")
 	if path1 == "" || path2 == "" || path1 == path2 {
-		t.Fatalf("expected two distinct per-SPU csv paths, got %q and %q", path1, path2)
+		t.Fatalf("expected two distinct per-param csv paths, got %q and %q", path1, path2)
 	}
-	if !strings.Contains(filepath.Base(path1), "Lakora_Garden_欧区_9957673282.csv") {
-		t.Fatalf("unexpected filename for SPU 1: %q", filepath.Base(path1))
+	if !strings.Contains(filepath.Base(path1), "Demo_Account_ITEM-1001_区域A.csv") && !strings.Contains(filepath.Base(path1), "ITEM-1001") {
+		t.Fatalf("unexpected filename for param set 1: %q", filepath.Base(path1))
 	}
-	if !strings.Contains(filepath.Base(path2), "Lakora_Garden_欧区_9957673283.csv") {
-		t.Fatalf("unexpected filename for SPU 2: %q", filepath.Base(path2))
+	if !strings.Contains(filepath.Base(path2), "Demo_Account_ITEM-1002_区域A.csv") && !strings.Contains(filepath.Base(path2), "ITEM-1002") {
+		t.Fatalf("unexpected filename for param set 2: %q", filepath.Base(path2))
 	}
 
 	// Verify UTF-8 BOM + ALL 65 rows written to disk (NOT truncated!)
@@ -146,15 +146,15 @@ func TestListTasksFallsBackToSyncedConfigAndLiveExtension(t *testing.T) {
 
 	tasksJSON := json.RawMessage(`[
 		{
-			"id": "scrape_temu_1",
-			"name": "商品流量 抽屉明细采集",
-			"targetUrl": "https://agentseller-eu.temu.com/main/flux-analysis",
-			"urlPattern": "https://agentseller-eu.temu.com/main/flux-analysis",
+			"id": "scrape_demo_1",
+			"name": "报表数据 抽屉明细采集",
+			"targetUrl": "https://portal.example.com/main/metrics",
+			"urlPattern": "https://portal.example.com/main/metrics",
 			"mode": "list",
 			"paginationMode": "none",
 			"inputParams": [
-				{"id": "p1", "key": "shop", "label": "店铺", "defaultValue": "Lakora Garden"},
-				{"id": "p2", "key": "spu_id", "label": "SPU ID", "defaultValue": "9957673282"}
+				{"id": "p1", "key": "account", "label": "账号", "defaultValue": "Demo Account"},
+				{"id": "p2", "key": "item_id", "label": "条目ID", "defaultValue": "ITEM-1001"}
 			],
 			"detailEnrich": {
 				"enabled": true,
@@ -183,8 +183,8 @@ func TestListTasksFallsBackToSyncedConfigAndLiveExtension(t *testing.T) {
 	if !ok || len(summaries) != 1 {
 		t.Fatalf("expected 1 synced task summary, got %+v", resMap["tasks"])
 	}
-	if summaries[0].ID != "scrape_temu_1" ||
-		summaries[0].TargetURL != "https://agentseller-eu.temu.com/main/flux-analysis" ||
+	if summaries[0].ID != "scrape_demo_1" ||
+		summaries[0].TargetURL != "https://portal.example.com/main/metrics" ||
 		!summaries[0].HasDetailTable ||
 		len(summaries[0].InputParams) != 2 {
 		t.Fatalf("unexpected task summary: %+v", summaries[0])

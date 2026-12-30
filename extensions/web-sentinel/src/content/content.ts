@@ -22,8 +22,9 @@ import {
   normalizeWebUrl,
   pickBestImageUrl,
 } from '../shared/scrape'
-import { getRules } from '../shared/storage'
+import { getAutoClickRules, getRules } from '../shared/storage'
 import type {
+  AutoClickRule,
   CapturedItemRecord,
   CaptureRect,
   CapturedSnapshot,
@@ -58,6 +59,7 @@ import {
   findDropdownElementByLabel,
   openDropdownAndCollectOptions,
   readDropdownCurrentValue,
+  selectCustomDropdownOption,
 } from './form-fields'
 import {
   collectActionDocs,
@@ -68,6 +70,10 @@ import {
   verifyPostActionOutcome,
   type NetActivityMessage,
 } from './action-verify'
+import {
+  createAutoClickWatcher,
+  filterMatchingAutoClickRules,
+} from './auto-click'
 
 const PICKER_HOST_ID = 'astrorder-web-sentinel-picker-host'
 const TOAST_HOST_ID = 'astrorder-web-sentinel-toast-host'
@@ -1516,6 +1522,14 @@ function startVisualPicker(options: {
       modeTag.textContent = '哨兵动作 · 二次确认按钮'
       modeTag.className = 'tag'
       dockToggleListBtn.style.display = 'none'
+    } else if (purpose === 'auto_click_trigger') {
+      modeTag.textContent = '弹框自动点击 · 触发元素'
+      modeTag.className = 'tag list'
+      dockToggleListBtn.style.display = 'none'
+    } else if (purpose === 'auto_click_target') {
+      modeTag.textContent = '弹框自动点击 · 目标按钮'
+      modeTag.className = 'tag'
+      dockToggleListBtn.style.display = 'none'
     } else {
       modeTag.textContent = listMode ? '星序哨兵 · 列表多行模式' : '星序哨兵 · 单元素模式'
       modeTag.className = listMode ? 'tag list' : 'tag'
@@ -1541,7 +1555,8 @@ function startVisualPicker(options: {
       purpose === 'scrape_next' ||
       purpose === 'scrape_detail_close' ||
       purpose === 'watch_action_button' ||
-      purpose === 'watch_action_confirm'
+      purpose === 'watch_action_confirm' ||
+      purpose === 'auto_click_target'
         ? findClickableElement(currentEl)
         : purpose === 'scrape_detail_table'
           ? currentEl.closest('table, [role="table"], [role="grid"], .ant-table-wrapper, .el-table') || currentEl
@@ -1664,7 +1679,8 @@ function startVisualPicker(options: {
       purpose === 'scrape_next' ||
       purpose === 'scrape_detail_close' ||
       purpose === 'watch_action_button' ||
-      purpose === 'watch_action_confirm'
+      purpose === 'watch_action_confirm' ||
+      purpose === 'auto_click_target'
         ? findClickableElement(currentEl)
         : purpose === 'scrape_detail_table'
           ? currentEl.closest('table, [role="table"], [role="grid"], .ant-table-wrapper, .el-table') || currentEl
@@ -1778,7 +1794,11 @@ function startVisualPicker(options: {
                         : '已选取输入区域（非原生 input/textarea，请核对）'
                       : purpose === 'watch_action_confirm'
                         ? `已选取二次确认按钮「${suggestedName}」`
-                        : `已圈选元素（匹配 ${matched.length} 项），请在侧边栏保存规则`
+                        : purpose === 'auto_click_trigger'
+                          ? `已锁定弹框触发元素「${suggestedName}」`
+                          : purpose === 'auto_click_target'
+                            ? `已锁定弹框自动点击按钮「${suggestedName}」`
+                            : `已圈选元素（匹配 ${matched.length} 项），请在侧边栏保存规则`
     showToast(toastMsg)
     void chrome.runtime.sendMessage({ type: 'SENTINEL_PICK_RESULT', payload: result }).catch(() => {})
   }
@@ -3568,64 +3588,14 @@ async function selectDropdownOptionForScrape(
     return { ok: false, detail: `未找到下拉框${labelHint ? `「${labelHint}」` : ''}` }
   }
 
-  const currentVal = (readDropdownCurrentValue(el) || cleanElementText(el)).trim()
-  if (currentVal && currentVal === targetVal) {
-    return { ok: true, detail: `当前已是「${targetVal}」，无需切换` }
-  }
-
-  try {
-    el.scrollIntoView({ behavior: 'instant', block: 'center' })
-  } catch {
-    // ignore
-  }
-
-  if (el instanceof HTMLSelectElement) {
-    const matchedOpt =
-      Array.from(el.options).find((o) => (o.textContent || '').trim() === targetVal || o.value === targetVal) ||
-      Array.from(el.options).find((o) => (o.textContent || '').trim().includes(targetVal))
-    if (!matchedOpt) {
-      return { ok: false, detail: `原生下拉框中未找到选项「${targetVal}」` }
-    }
-    el.value = matchedOpt.value
-    el.dispatchEvent(new Event('input', { bubbles: true }))
-    el.dispatchEvent(new Event('change', { bubbles: true }))
-    return { ok: true, detail: `已选择「${(matchedOpt.textContent || matchedOpt.value).trim()}」` }
-  }
-
   const searchDocs = [el.ownerDocument, ...collectActionDocs(document)].filter(
     (d, i, arr): d is Document => Boolean(d) && arr.indexOf(d) === i,
   )
-  const { options: openOpts } = await openDropdownAndCollectOptions(el, searchDocs, 1400)
-  const exact = [...openOpts].reverse().find((o) => cleanElementText(o) === targetVal)
-  let chosenOpt: Element | null =
-    exact || [...openOpts].reverse().find((o) => cleanElementText(o).includes(targetVal)) || null
-
-  // Fallback for custom SPA menus/popovers (e.g. Temu top-right shop dropdown) without ARIA listbox roles
-  if (!chosenOpt) {
-    try {
-      ;(el as HTMLElement).click()
-    } catch {
-      // ignore
-    }
-    await new Promise((r) => setTimeout(r, 380))
-    const roots = collectSearchRootsWithFrames(el.ownerDocument || document)
-    const fallbackHit = findElementBySingleNeedle(targetVal, roots, false)
-    if (fallbackHit && fallbackHit !== el && !el.contains(fallbackHit)) {
-      chosenOpt = fallbackHit
-    }
-  }
-
-  if (!chosenOpt) {
-    return { ok: false, detail: `展开下拉框后未找到选项「${targetVal}」` }
-  }
-  try {
-    chosenOpt.scrollIntoView({ behavior: 'instant', block: 'nearest' })
-  } catch {
-    // ignore
-  }
-  chosenOpt.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
-  ;(chosenOpt as HTMLElement).click()
-  return { ok: true, detail: `已选择「${targetVal}」` }
+  return await selectCustomDropdownOption(el, targetVal, {
+    searchDocs,
+    timeoutMs: 1400,
+    setInputValue: (inp, val) => setNativeInputValue(inp, val),
+  })
 }
 
 async function waitForScrapeNetQuiet(maxWaitMs = 2500): Promise<void> {
@@ -4331,7 +4301,35 @@ async function executeActionOnPage(params: {
 }
 
 // Cleanly tear down any older injected instance before binding listeners (prevents duplicate listeners on re-inject)
-const SENTINEL_CONTENT_VERSION = 15
+const SENTINEL_CONTENT_VERSION = 16
+
+const autoClickWatcher = createAutoClickWatcher(document, {
+  isPickerActive: () => Boolean(document.getElementById(PICKER_HOST_ID)),
+  onClicked: (rule, info) => {
+    if (rule.showToast !== false) {
+      showToast(`哨兵已自动点击弹框「${info.ruleName}」→ ${info.matchedText.slice(0, 18)}`)
+    }
+    void chrome.runtime.sendMessage({ type: 'SENTINEL_AUTO_CLICKED', payload: info }).catch(() => {})
+  },
+})
+
+async function reloadAutoClickRules() {
+  try {
+    const all = await getAutoClickRules()
+    const href = window.location.href
+    let topHref = ''
+    if (window.self !== window.top) {
+      try {
+        topHref = window.top?.location?.href || ''
+      } catch {
+        // Cross-origin parent frame; ignore
+      }
+    }
+    autoClickWatcher.updateRules(filterMatchingAutoClickRules(all, href, topHref))
+  } catch {
+    autoClickWatcher.updateRules([])
+  }
+}
 const sentinelWin = window as unknown as { __ASTRORDER_SENTINEL_TEARDOWN__?: () => void }
 if (typeof sentinelWin.__ASTRORDER_SENTINEL_TEARDOWN__ === 'function') {
   try {
@@ -4786,6 +4784,32 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
     return true
   }
 
+  if (message.type === 'SENTINEL_TEST_AUTO_CLICK') {
+    const rule = message.rule as AutoClickRule | undefined
+    if (!rule) {
+      sendResponse({ ok: false, detail: '缺少规则参数' })
+      return false
+    }
+    const res = autoClickWatcher.testRuleOnce(rule)
+    if (window.self !== window.top) {
+      if (res.ok) sendResponse(res)
+      return false
+    }
+    if (res.ok) {
+      sendResponse(res)
+      return false
+    }
+    // Wait briefly in case a same-origin iframe holds the popup and answers first
+    window.setTimeout(() => {
+      try {
+        sendResponse(res)
+      } catch {
+        // ignore if iframe already responded
+      }
+    }, 65)
+    return true
+  }
+
   if (message.type === 'SENTINEL_GET_PAGE_CLIP') {
     if (window.self !== window.top) return false
     const selection = (window.getSelection()?.toString() || '').trim()
@@ -4804,8 +4828,12 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
 }
 
 const handleStorageChanged: Parameters<typeof chrome.storage.onChanged.addListener>[0] = (changes, areaName) => {
-  if (areaName === 'local' && changes.ws_rules_v1) {
+  if (areaName !== 'local') return
+  if (changes.ws_rules_v1) {
     void reloadMatchingRules()
+  }
+  if (changes.ws_auto_click_rules_v1) {
+    void reloadAutoClickRules()
   }
 }
 
@@ -4820,6 +4848,7 @@ sentinelWin.__ASTRORDER_SENTINEL_TEARDOWN__ = () => {
     // ignore
   }
   netActivityTracker.reset()
+  autoClickWatcher.destroy()
   if (mutationTimer) {
     window.clearTimeout(mutationTimer)
     mutationTimer = 0
@@ -4837,3 +4866,4 @@ sentinelWin.__ASTRORDER_SENTINEL_TEARDOWN__ = () => {
 }
 
 void reloadMatchingRules()
+void reloadAutoClickRules()

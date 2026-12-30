@@ -457,21 +457,23 @@ type tokenMeta struct {
 }
 
 // SyncedConfig stores the browser extension's portable configuration snapshot
-// (preferences excluding pairing/connection fields, full watch rules, and scrape tasks).
-// Rules and ScrapeTasks stay opaque JSON arrays so new extension fields round-trip losslessly.
+// (preferences excluding pairing/connection fields, full watch rules, scrape tasks, and auto-click rules).
+// Array fields stay opaque JSON arrays so new extension fields round-trip losslessly.
 type SyncedConfig struct {
-	Revision    int64           `json:"revision"`
-	UpdatedAt   string          `json:"updated_at"`
-	Settings    map[string]any  `json:"settings"`
-	Rules       json.RawMessage `json:"rules"`
-	ScrapeTasks json.RawMessage `json:"scrape_tasks"`
+	Revision       int64           `json:"revision"`
+	UpdatedAt      string          `json:"updated_at"`
+	Settings       map[string]any  `json:"settings"`
+	Rules          json.RawMessage `json:"rules"`
+	ScrapeTasks    json.RawMessage `json:"scrape_tasks"`
+	AutoClickRules json.RawMessage `json:"auto_click_rules,omitempty"`
 }
 
 // SaveSyncedConfigRequest is submitted by the extension to POST /api/v1/web-sentinel/bridge/config.
 type SaveSyncedConfigRequest struct {
-	BaseRevision int64           `json:"base_revision"`
-	Force        bool            `json:"force,omitempty"`
-	Settings     map[string]any  `json:"settings"`
-	Rules        json.RawMessage `json:"rules"`
-	ScrapeTasks  json.RawMessage `json:"scrape_tasks"`
+	BaseRevision   int64           `json:"base_revision"`
+	Force          bool            `json:"force,omitempty"`
+	Settings       map[string]any  `json:"settings"`
+	Rules          json.RawMessage `json:"rules"`
+	ScrapeTasks    json.RawMessage `json:"scrape_tasks"`
+	AutoClickRules json.RawMessage `json:"auto_click_rules,omitempty"`
 }

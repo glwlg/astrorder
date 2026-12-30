@@ -1610,7 +1610,7 @@ export function ScrapePanel({
                       ...(editing.paginationMode !== 'all_matching_tabs' ? { urlPattern: val } : {}),
                     })
                   }}
-                  placeholder="https://agentseller-eu.temu.com/main/flux-analysis"
+                  placeholder="https://portal.example.com/main/list"
                 />
                 <button
                   type="button"
@@ -1647,10 +1647,10 @@ export function ScrapePanel({
               open={Boolean((editing.inputParams?.length || 0) > 0 || (editing.preSteps?.length || 0) > 0)}
             >
               <summary style={{ fontSize: 13, fontWeight: 700, cursor: 'pointer' }}>
-                采集入参 & 前置筛选操作（URL 无入参也能选店铺/站点/填 SPU 查询）
+                采集入参 &amp; 前置筛选操作（URL 无入参也能自动选条件/填值查询）
               </summary>
               <p className="sp-muted" style={{ marginTop: 4 }}>
-                定义每次运行可动态填写的入参（如店铺、区域、SPU ID），在采集前自动操作页面筛选并点击查询，也可在 API 直采请求中以 <code>{'{{参数名}}'}</code> 注入。
+                定义每次运行可动态填写的入参（如账号、区域、筛选编号），在采集前自动操作页面筛选并点击查询，也可在 API 直采请求中以 <code>{'{{参数名}}'}</code> 注入。
               </p>
 
               {/* Part A: Input Params */}
@@ -1664,9 +1664,9 @@ export function ScrapePanel({
                   onClick={() => {
                     const count = (editing.inputParams?.length || 0) + 1
                     const presets: Array<{ key: string; label: string; placeholder: string }> = [
-                      { key: 'shop', label: '店铺', placeholder: '如：Lakora Garden' },
-                      { key: 'region', label: '区域/站点', placeholder: '如：欧区' },
-                      { key: 'spu_id', label: 'SPU ID', placeholder: '如：9957673282' },
+                      { key: 'account', label: '账号/分组', placeholder: '如：示例账号A' },
+                      { key: 'region', label: '区域/站点', placeholder: '如：区域A' },
+                      { key: 'item_id', label: '条目编号', placeholder: '如：ITEM-1001' },
                     ]
                     const pick = presets[count - 1] || {
                       key: `param_${count}`,
@@ -1694,14 +1694,14 @@ export function ScrapePanel({
                       style={{ width: '38%' }}
                       value={p.key}
                       onChange={(e) => updateInputParam(pIdx, { key: e.target.value.replace(/\s+/g, '_') })}
-                      placeholder="变量名 (如 spu_id)"
+                      placeholder="变量名 (如 item_id)"
                     />
                     <input
                       className="sp-input"
                       style={{ flex: 1 }}
                       value={p.label}
                       onChange={(e) => updateInputParam(pIdx, { label: e.target.value })}
-                      placeholder="显示名称 (如 SPU ID)"
+                      placeholder="显示名称 (如 条目编号)"
                     />
                     <button
                       type="button"
@@ -1717,7 +1717,7 @@ export function ScrapePanel({
                       style={{ width: '44%' }}
                       value={p.defaultValue}
                       onChange={(e) => updateInputParam(pIdx, { defaultValue: e.target.value })}
-                      placeholder="默认值 (如 9957673282)"
+                      placeholder="默认值 (如 ITEM-1001)"
                     />
                     <input
                       className="sp-input"
@@ -1731,7 +1731,7 @@ export function ScrapePanel({
                           .filter(Boolean)
                         updateInputParam(pIdx, { options: opts.length > 0 ? opts : undefined })
                       }}
-                      placeholder="可选预设(逗号分隔, 如 全球,美国,欧区)"
+                      placeholder="可选预设(逗号分隔, 如 选项A,选项B,选项C)"
                     />
                   </div>
                 </div>
@@ -1744,7 +1744,7 @@ export function ScrapePanel({
                     checked={editing.attachParamsToRows !== false}
                     onChange={(e) => setEditing({ ...editing, attachParamsToRows: e.target.checked })}
                   />
-                  <span>将本次运行入参自动附带到采集结果列（区分店铺/区域/SPU）</span>
+                  <span>将本次运行入参自动附带到采集结果列（区分不同入参组合）</span>
                 </label>
               )}
 
@@ -1913,10 +1913,10 @@ export function ScrapePanel({
                             }
                             placeholder={
                               step.type === 'click_text'
-                                ? '点击的文字（如 欧区 / 查询 / {{region}}）'
+                                ? '点击的文字（如 选项A / 查询 / {{region}}）'
                                 : step.type === 'select'
-                                  ? '选项文字（如 Lakora Garden / {{shop}}）'
-                                  : '填入内容（如 9957673282 / {{spu_id}}）'
+                                  ? '选项文字（如 示例账号A / {{account}}）'
+                                  : '填入内容（如 ITEM-1001 / {{item_id}}）'
                             }
                           />
                         )}
@@ -2235,13 +2235,13 @@ export function ScrapePanel({
                   </div>
                   {(editing.apiReplay?.method === 'POST' || Boolean(editing.apiReplay?.bodyTemplate)) && (
                     <div className="sp-field">
-                      <label className="sp-label">POST 请求体模板（支持 {'{{入参名}}'} 注入 SPU/站点等筛选条件）</label>
+                      <label className="sp-label">POST 请求体模板（支持 {'{{入参名}}'} 注入筛选条件）</label>
                       <textarea
                         className="sp-textarea"
                         style={{ minHeight: 62, fontFamily: 'var(--mono)', fontSize: 11.5 }}
                         value={editing.apiReplay?.bodyTemplate || ''}
                         onChange={(e) => updateApiReplay({ bodyTemplate: e.target.value })}
-                        placeholder='例如：{"pageNo": 1, "spuIdList": ["{{spu_id}}"]}'
+                        placeholder='例如：{"pageNo": 1, "itemIds": ["{{item_id}}"]}'
                       />
                       {(editing.inputParams?.length || 0) > 0 && (
                         <div className="sp-chip-row">
@@ -2578,7 +2578,7 @@ export function ScrapePanel({
                             className="sp-input"
                             value={editing.detailEnrich.rowMatchColumn || ''}
                             onChange={(e) => updateDetailEnrich({ rowMatchColumn: e.target.value })}
-                            placeholder="如：spuId / goodsName（多页 API 推荐改用「⚡ 详情接口直采」）"
+                            placeholder="如：条目编号 / 名称（多页 API 推荐改用「⚡ 详情接口直采」）"
                           />
                         </div>
                       )}
@@ -2757,7 +2757,7 @@ export function ScrapePanel({
                           className="sp-input"
                           value={editing.detailEnrich.detailApiReplay?.urlTemplate || ''}
                           onChange={(e) => updateDetailApiReplay({ urlTemplate: e.target.value })}
-                          placeholder="https://agentseller-eu.temu.com/api/.../detail"
+                          placeholder="https://portal.example.com/api/.../detail"
                         />
                       </div>
                       <div className="sp-field">
@@ -2767,7 +2767,7 @@ export function ScrapePanel({
                           style={{ minHeight: 58, fontFamily: 'var(--mono)', fontSize: 11.5 }}
                           value={editing.detailEnrich.detailApiReplay?.bodyTemplate || ''}
                           onChange={(e) => updateDetailApiReplay({ bodyTemplate: e.target.value })}
-                          placeholder='例如：{"spuId": "{{row.spuId}}", "siteId": "{{row.siteId}}"}'
+                          placeholder='例如：{"id": "{{row.id}}", "region": "{{param.region}}"}'
                         />
                         <div className="sp-chip-row">
                           {(editing.paginationMode === 'api_replay'

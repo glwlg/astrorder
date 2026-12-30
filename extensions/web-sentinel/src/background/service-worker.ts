@@ -98,6 +98,7 @@ import {
 import {
   appendLog,
   applySyncedConfigToLocal,
+  getAutoClickRules,
   getConfigSyncMeta,
   getLastScrapeResult,
   getPatrolHealth,
@@ -111,6 +112,7 @@ import {
   isScrapeCancelled,
   patchPatrolHealth,
   patchRuleState,
+  recordAutoClickHit,
   saveConfigSyncMeta,
   setLastScrapeResult,
   setScrapeCancelled,
@@ -575,6 +577,7 @@ const configSyncDeps = {
   getSettings,
   getRules,
   getScrapeTasks,
+  getAutoClickRules,
   getMeta: getConfigSyncMeta,
   saveMeta: saveConfigSyncMeta,
   applyLocal: applySyncedConfigToLocal,
@@ -634,7 +637,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   if (changes.ws_config_sync_meta_v1) {
     return
   }
-  if (changes.ws_rules_v1 || changes.ws_scrape_tasks_v1) {
+  if (changes.ws_rules_v1 || changes.ws_scrape_tasks_v1 || changes.ws_auto_click_rules_v1) {
     scheduleConfigSync('push')
     return
   }
@@ -7067,6 +7070,44 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({ ok: true })
       } catch (err) {
         sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) })
+      }
+    })()
+    return true
+  }
+
+  if (message.type === 'SENTINEL_AUTO_CLICKED') {
+    const p = (message.payload || {}) as {
+      ruleId?: string
+      ruleName?: string
+      pageUrl?: string
+      pageTitle?: string
+      matchedText?: string
+      selectorUsed?: string
+    }
+    if (!p.ruleId) {
+      sendResponse({ ok: false })
+      return false
+    }
+    void (async () => {
+      try {
+        await recordAutoClickHit(p.ruleId!, {
+          pageUrl: p.pageUrl || '',
+          matchedText: p.matchedText || '',
+        })
+        await appendLog({
+          id: `aclog_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          ruleId: p.ruleId!,
+          ruleName: p.ruleName || '弹框自动点击',
+          source: 'auto_click',
+          pageUrl: p.pageUrl || '',
+          pageTitle: p.pageTitle || '',
+          summary: `自动点击弹框目标「${(p.matchedText || p.selectorUsed || '按钮').slice(0, 32)}」`,
+          timestamp: new Date().toISOString(),
+          results: [{ channel: 'auto_click', ok: true, detail: p.selectorUsed || '已点击' }],
+        })
+        sendResponse({ ok: true })
+      } catch {
+        sendResponse({ ok: false })
       }
     })()
     return true

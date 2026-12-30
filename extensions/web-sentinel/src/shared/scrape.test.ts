@@ -108,17 +108,17 @@ describe('Web Sentinel Multi-Page Scraper Engine', () => {
   it('resolves runtime params, attaches them to rows, and 1:N expands drawer detail tables cleanly', () => {
     const task = createEmptyScrapeTask({
       inputParams: [
-        createEmptyInputParam({ key: 'shop', label: '店铺', defaultValue: 'Lakora Garden' }),
-        createEmptyInputParam({ key: 'region', label: '区域', defaultValue: '欧区' }),
+        createEmptyInputParam({ key: 'account', label: '账号', defaultValue: 'Demo Account' }),
+        createEmptyInputParam({ key: 'region', label: '区域', defaultValue: '区域A' }),
       ],
       attachParamsToRows: true,
     })
-    const params = resolveRuntimeParams(task, { region: '美国' })
-    expect(params).toEqual({ shop: 'Lakora Garden', region: '美国' })
+    const params = resolveRuntimeParams(task, { region: '区域B' })
+    expect(params).toEqual({ account: 'Demo Account', region: '区域B' })
 
     const parentRows = [
-      { SPU: '9957673282', 经营站点: '德国站', 曝光量: '6123' },
-      { SPU: '9957673282', 经营站点: '法国站', 曝光量: '350' },
+      { 编号: 'ITEM-1001', 分组: '分组1', 曝光量: '6123' },
+      { 编号: 'ITEM-1001', 分组: '分组2', 曝光量: '350' },
     ]
     const tables = new Map<number, { columns: string[]; rows: Array<Record<string, string>> }>([
       [
@@ -134,61 +134,61 @@ describe('Web Sentinel Multi-Page Scraper Engine', () => {
     ])
 
     const expanded = expandRowsWithDetailTable(parentRows, tables, { enabled: true, expandRows: true })
-    expect(expanded).toHaveLength(3) // 2 rows for 德国站 + 1 preserved parent row for 法国站
+    expect(expanded).toHaveLength(3) // 2 rows for 分组1 + 1 preserved parent row for 分组2
     expect(expanded[0]).toEqual({
-      SPU: '9957673282',
-      经营站点: '德国站',
+      编号: 'ITEM-1001',
+      分组: '分组1',
       曝光量: '6123',
       统计时间: '2026-12-28',
       明细_曝光量: '6123',
       点击率: '3.69%',
     })
-    expect(expanded[2]).toEqual({ SPU: '9957673282', 经营站点: '法国站', 曝光量: '350' })
+    expect(expanded[2]).toEqual({ 编号: 'ITEM-1001', 分组: '分组2', 曝光量: '350' })
 
     const withParams = attachRuntimeParamsToRows(expanded, task, params)
-    expect(withParams[0].店铺).toBe('Lakora Garden')
-    expect(withParams[0].区域).toBe('美国')
+    expect(withParams[0].账号).toBe('Demo Account')
+    expect(withParams[0].区域).toBe('区域B')
 
     const nested = expandRowsWithDetailTable(parentRows, tables, {
       enabled: true,
       expandRows: false,
-      tableColumnName: '流量明细',
+      tableColumnName: '明细列表',
     })
     expect(nested).toHaveLength(2)
     expect(nested[0].明细行数).toBe('2')
-    expect(JSON.parse(nested[0].流量明细)).toHaveLength(2)
+    expect(JSON.parse(nested[0].明细列表)).toHaveLength(2)
   })
 
   it('clones scrape tasks deeply with deduplicated copy names and generates Agent schedule prompts', () => {
     const orig = createEmptyScrapeTask({
-      id: 'scrape_temu_1',
-      name: '商品流量 抽屉明细采集',
-      urlPattern: 'https://agentseller-eu.temu.com/main/flux-analysis',
-      targetUrl: 'https://agentseller-eu.temu.com/main/flux-analysis',
+      id: 'scrape_demo_1',
+      name: '报表数据 抽屉明细采集',
+      urlPattern: 'https://portal.example.com/main/metrics',
+      targetUrl: 'https://portal.example.com/main/metrics',
       inputParams: [
-        createEmptyInputParam({ key: 'shop', label: '店铺', defaultValue: 'Lakora Garden' }),
-        createEmptyInputParam({ key: 'region', label: '区域/站点', defaultValue: '欧区' }),
-        createEmptyInputParam({ key: 'spu_id', label: 'SPU ID', defaultValue: '9957673282' }),
+        createEmptyInputParam({ key: 'account', label: '账号', defaultValue: 'Demo Account' }),
+        createEmptyInputParam({ key: 'region', label: '区域/站点', defaultValue: '区域A' }),
+        createEmptyInputParam({ key: 'item_id', label: '条目编号', defaultValue: 'ITEM-1001' }),
       ],
     })
 
-    expect(resolveTaskTargetUrl(orig)).toBe('https://agentseller-eu.temu.com/main/flux-analysis')
+    expect(resolveTaskTargetUrl(orig)).toBe('https://portal.example.com/main/metrics')
     expect(resolveTaskTargetUrl({ urlPattern: 'https://example.com/*', targetUrl: '' })).toBe('')
 
     const copy1 = cloneScrapeTask(orig, [orig.name])
     expect(copy1.id).not.toBe(orig.id)
-    expect(copy1.name).toBe('商品流量 抽屉明细采集 (副本)')
-    copy1.inputParams![0].defaultValue = 'Other Shop'
-    expect(orig.inputParams![0].defaultValue).toBe('Lakora Garden')
+    expect(copy1.name).toBe('报表数据 抽屉明细采集 (副本)')
+    copy1.inputParams![0].defaultValue = 'Other Account'
+    expect(orig.inputParams![0].defaultValue).toBe('Demo Account')
 
     const copy2 = cloneScrapeTask(orig, [orig.name, copy1.name])
-    expect(copy2.name).toBe('商品流量 抽屉明细采集 (副本 2)')
+    expect(copy2.name).toBe('报表数据 抽屉明细采集 (副本 2)')
 
-    const prompt = buildAgentSchedulePrompt(orig, { spu_id: '8888888888' })
-    expect(prompt).toContain('task_id: scrape_temu_1')
-    expect(prompt).toContain('https://agentseller-eu.temu.com/main/flux-analysis')
-    expect(prompt).toContain('Lakora Garden')
-    expect(prompt).toContain('8888888888')
+    const prompt = buildAgentSchedulePrompt(orig, { item_id: 'ITEM-2002' })
+    expect(prompt).toContain('task_id: scrape_demo_1')
+    expect(prompt).toContain('https://portal.example.com/main/metrics')
+    expect(prompt).toContain('Demo Account')
+    expect(prompt).toContain('ITEM-2002')
     expect(prompt).toContain('aoa ext call web-sentinel remote_scrape')
     expect(prompt).toContain('"open_new_tab":true')
     expect(prompt).toContain('csv_path')

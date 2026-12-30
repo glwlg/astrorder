@@ -157,7 +157,7 @@ func (s *Service) Manifest() pluginhost.Manifest {
 						"goal":            "plain-language scraping goal (for ad-hoc mode when task_id/task_name is omitted)",
 						"task_id":         "optional saved scrape task ID to execute directly (supports inputParams, preSteps & drawer table extraction)",
 						"task_name":       "optional saved scrape task name to execute directly",
-						"params":          "optional key-value map of runtime input parameters injected into preSteps / API templates (e.g. {\"shop\":\"Lakora Garden\",\"region\":\"欧区\",\"spu_id\":\"9957673282\"})",
+						"params":          "optional key-value map of runtime input parameters injected into preSteps / API templates (e.g. {\"account\":\"Demo Account\",\"region\":\"区域A\",\"item_id\":\"ITEM-1001\"})",
 						"target_url":      "optional override URL to open for this scrape run",
 						"open_new_tab":    "optional boolean (default true when task has target_url and tab_id is omitted): open a clean dedicated tab and auto-close after scraping",
 						"keep_tab":        "optional boolean (default false): keep the temporary tab open after scraping finishes",

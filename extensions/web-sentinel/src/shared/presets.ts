@@ -1,5 +1,26 @@
 import { DEFAULT_AUTH_REDIRECT_PATTERNS } from './engine'
-import type { RuleActions, WatchRule } from './types'
+import type { AutoClickRule, RuleActions, WatchRule } from './types'
+
+export function createEmptyAutoClickRule(partial?: Partial<AutoClickRule>): AutoClickRule {
+  const now = new Date().toISOString()
+  return {
+    id: `ac_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    name: '新弹框自动点击规则',
+    enabled: true,
+    urlPattern: '',
+    triggerSelector: '',
+    triggerText: '',
+    clickSelector: '',
+    clickText: '',
+    onlyInOverlay: true,
+    delayMs: 300,
+    cooldownSec: 3,
+    showToast: true,
+    createdAt: now,
+    updatedAt: now,
+    ...partial,
+  }
+}
 
 export function createDefaultActions(): RuleActions {
   return {

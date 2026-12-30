@@ -6,6 +6,8 @@ import {
 } from './idb'
 import type {
   AstrorderTargets,
+  AutoClickRule,
+  AutoClickRuleState,
   ConfigSyncMeta,
   EventLogEntry,
   ExtensionSettings,
@@ -31,6 +33,8 @@ const KEY_SCRAPE_PROGRESS = 'ws_scrape_progress_v1'
 const KEY_SCRAPE_LAST_RESULT = 'ws_scrape_last_result_v1'
 const KEY_SCRAPE_CHECKPOINT_META = 'ws_scrape_checkpoint_meta_v1'
 const KEY_SCRAPE_CANCEL = 'ws_scrape_cancel_v1'
+const KEY_AUTO_CLICK_RULES = 'ws_auto_click_rules_v1'
+const KEY_AUTO_CLICK_STATES = 'ws_auto_click_states_v1'
 const KEY_CONFIG_SYNC_META = 'ws_config_sync_meta_v1'
 const MAX_LOGS = 150
 
@@ -295,6 +299,72 @@ export async function setScrapeCancelled(flag: boolean): Promise<void> {
 }
 
 // ============================================================================
+// Popup Auto-Click Rules Storage
+// ============================================================================
+
+export async function getAutoClickRules(): Promise<AutoClickRule[]> {
+  const res = await chrome.storage.local.get(KEY_AUTO_CLICK_RULES)
+  return Array.isArray(res[KEY_AUTO_CLICK_RULES]) ? (res[KEY_AUTO_CLICK_RULES] as AutoClickRule[]) : []
+}
+
+export async function saveAutoClickRules(rules: AutoClickRule[]): Promise<void> {
+  await chrome.storage.local.set({ [KEY_AUTO_CLICK_RULES]: rules })
+}
+
+export async function upsertAutoClickRule(rule: AutoClickRule): Promise<AutoClickRule[]> {
+  const list = await getAutoClickRules()
+  const idx = list.findIndex((r) => r.id === rule.id)
+  const stamped: AutoClickRule = { ...rule, updatedAt: new Date().toISOString() }
+  if (idx >= 0) {
+    list[idx] = stamped
+  } else {
+    list.unshift(stamped)
+  }
+  await saveAutoClickRules(list)
+  return list
+}
+
+export async function deleteAutoClickRule(ruleId: string): Promise<AutoClickRule[]> {
+  const list = (await getAutoClickRules()).filter((r) => r.id !== ruleId)
+  await saveAutoClickRules(list)
+  const states = await getAutoClickStates()
+  if (states[ruleId]) {
+    delete states[ruleId]
+    await chrome.storage.local.set({ [KEY_AUTO_CLICK_STATES]: states })
+  }
+  return list
+}
+
+let autoClickStateQueue: Promise<void> = Promise.resolve()
+
+export async function getAutoClickStates(): Promise<Record<string, AutoClickRuleState>> {
+  const res = await chrome.storage.local.get(KEY_AUTO_CLICK_STATES)
+  return (res[KEY_AUTO_CLICK_STATES] as Record<string, AutoClickRuleState>) || {}
+}
+
+export async function recordAutoClickHit(
+  ruleId: string,
+  info: { pageUrl?: string; matchedText?: string },
+): Promise<AutoClickRuleState> {
+  let next: AutoClickRuleState = { clickCount: 1 }
+  const task = autoClickStateQueue.then(async () => {
+    const states = await getAutoClickStates()
+    const prev = states[ruleId] || { clickCount: 0 }
+    next = {
+      clickCount: (prev.clickCount || 0) + 1,
+      lastClickedAt: Date.now(),
+      lastPageUrl: info.pageUrl || prev.lastPageUrl,
+      lastMatchedText: info.matchedText || prev.lastMatchedText,
+    }
+    states[ruleId] = next
+    await chrome.storage.local.set({ [KEY_AUTO_CLICK_STATES]: states })
+  })
+  autoClickStateQueue = task.catch(() => {})
+  await task
+  return next
+}
+
+// ============================================================================
 // Config Sync Storage
 // ============================================================================
 
@@ -333,6 +403,7 @@ export async function applySyncedConfigToLocal(
     [KEY_SETTINGS]: mergedSettings,
     [KEY_RULES]: Array.isArray(snapshot.rules) ? snapshot.rules : [],
     [KEY_SCRAPE_TASKS]: Array.isArray(snapshot.scrape_tasks) ? snapshot.scrape_tasks : [],
+    [KEY_AUTO_CLICK_RULES]: Array.isArray(snapshot.auto_click_rules) ? snapshot.auto_click_rules : [],
   })
   return mergedSettings
 }

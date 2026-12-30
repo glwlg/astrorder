@@ -5,6 +5,7 @@ import {
   findDropdownElementByLabel,
   inferDropdownLabel,
   isDropdownRequired,
+  selectCustomDropdownOption,
 } from './form-fields'
 
 afterEach(() => {
@@ -308,5 +309,217 @@ describe('Web Sentinel Interactive Dropdown Discovery (form-fields)', () => {
     const fields = await discoverInteractiveFormFields(document)
     expect(fields).toHaveLength(1)
     expect(fields[0].options).toEqual(['普通', '加急'])
+  })
+})
+
+describe('Complex Dropdown / Custom Popover Selection (selectCustomDropdownOption)', () => {
+  it('selects custom account popover option without double-toggle close and ignores background table text', async () => {
+    document.body.innerHTML = `
+      <header class="top-bar">
+        <div class="account-info_wrapper__abc" style="cursor: pointer">
+          <img class="account-info_icon__1" src="avatar.png" />
+          <span class="account-info_name__def">Alpha Team</span>
+        </div>
+      </header>
+      <main>
+        <table>
+          <tbody>
+            <tr><td>ITEM-1001</td><td class="bg-cell">Beta Team</td></tr>
+          </tbody>
+        </table>
+      </main>
+    `
+
+    const wrapper = document.querySelector('.account-info_wrapper__abc') as HTMLElement
+    const img = document.querySelector('img.account-info_icon__1') as HTMLElement
+    const bgCell = document.querySelector('.bg-cell') as HTMLElement
+
+    let bgCellClicks = 0
+    bgCell.addEventListener('click', () => {
+      bgCellClicks++
+    })
+
+    let triggerClicks = 0
+    let switchedTo = ''
+    let portal: HTMLDivElement | null = null
+
+    wrapper.addEventListener('click', () => {
+      triggerClicks++
+      if (portal) {
+        // Second click toggles popover CLOSED
+        portal.remove()
+        portal = null
+        return
+      }
+      portal = document.createElement('div')
+      portal.className = 'account-popover_panel__xyz'
+      portal.style.position = 'fixed'
+      portal.style.zIndex = '1050'
+      portal.innerHTML = `
+        <div class="account-popover_header__1">Alpha Team <span>标准版</span></div>
+        <div class="account-popover_section__2">切换账号</div>
+        <div class="account-popover_list__3">
+          <div class="account-card" style="cursor: pointer" data-account="Alpha Team">
+            <span>Alpha Team</span><span class="badge">当前登录</span>
+          </div>
+          <div class="account-card" style="cursor: pointer" data-account="Beta Team">
+            <span>Beta Team</span>
+          </div>
+          <div class="account-card" style="cursor: pointer" data-account="Gamma Team">
+            <span>Gamma Team</span>
+          </div>
+        </div>
+      `
+      portal.querySelectorAll('.account-card').forEach((card) => {
+        card.addEventListener('click', () => {
+          switchedTo = card.getAttribute('data-account') || ''
+        })
+      })
+      document.body.appendChild(portal)
+    })
+
+    // 1. Selecting already-active option short-circuits cleanly without toggling popover
+    const sameRes = await selectCustomDropdownOption(img, 'Alpha Team', { timeoutMs: 400 })
+    expect(sameRes.ok).toBe(true)
+    expect(sameRes.detail).toContain('无需切换')
+    expect(triggerClicks).toBe(0)
+
+    // 2. Selecting another option opens popover ONCE, ignores background table cell, clicks popover card
+    const res = await selectCustomDropdownOption(img, 'Beta Team', { timeoutMs: 600 })
+    expect(res.ok).toBe(true)
+    expect(triggerClicks).toBe(1)
+    expect(bgCellClicks).toBe(0)
+    expect(switchedTo).toBe('Beta Team')
+  })
+
+  it('supports hover-triggered custom dropdown popovers when click does not open anything', async () => {
+    document.body.innerHTML = `
+      <div class="region-hover-trigger" style="cursor: pointer">
+        <span>区域：区域B</span>
+      </div>
+    `
+    const trigger = document.querySelector('.region-hover-trigger') as HTMLElement
+    let chosen = ''
+    trigger.addEventListener('mouseenter', () => {
+      if (document.querySelector('.hover-menu')) return
+      const menu = document.createElement('div')
+      menu.className = 'hover-menu popover-layer'
+      menu.style.position = 'absolute'
+      menu.innerHTML = `
+        <div class="region-item" style="cursor: pointer">全部</div>
+        <div class="region-item" style="cursor: pointer">区域A</div>
+      `
+      menu.querySelectorAll('.region-item').forEach((it) => {
+        it.addEventListener('click', () => {
+          chosen = (it.textContent || '').trim()
+        })
+      })
+      document.body.appendChild(menu)
+    })
+
+    const res = await selectCustomDropdownOption(trigger, '区域A', { timeoutMs: 400 })
+    expect(res.ok).toBe(true)
+    expect(chosen).toBe('区域A')
+  })
+
+  it('does not let mousedown ripple inside trigger suppress the click that opens a popover', async () => {
+    document.body.innerHTML = `
+      <button class="custom-trigger"><span>分组 A</span></button>
+    `
+    const btn = document.querySelector('.custom-trigger') as HTMLElement
+    btn.addEventListener('mousedown', () => {
+      const ripple = document.createElement('span')
+      ripple.className = 'ripple-wave'
+      btn.appendChild(ripple)
+    })
+    let picked = ''
+    btn.addEventListener('click', () => {
+      const pop = document.createElement('div')
+      pop.className = 'custom-popover'
+      pop.style.position = 'fixed'
+      pop.innerHTML = `<div class="opt" style="cursor: pointer">分组 B</div>`
+      pop.querySelector('.opt')!.addEventListener('click', () => {
+        picked = '分组 B'
+      })
+      document.body.appendChild(pop)
+    })
+
+    const res = await selectCustomDropdownOption(btn, '分组 B', { timeoutMs: 400 })
+    expect(res.ok).toBe(true)
+    expect(picked).toBe('分组 B')
+  })
+
+  it('auto-filters searchable complex popover when target option only renders after searching', async () => {
+    document.body.innerHTML = `
+      <div class="node-picker" style="cursor: pointer">选择节点</div>
+    `
+    const trigger = document.querySelector('.node-picker') as HTMLElement
+    const allNodes = ['节点一号', '节点二号', '节点三号', '节点四号']
+    let picked = ''
+
+    trigger.addEventListener('click', () => {
+      if (document.querySelector('.node-popover')) return
+      const pop = document.createElement('div')
+      pop.className = 'node-popover dropdown-panel'
+      pop.style.position = 'fixed'
+      pop.innerHTML = `
+        <input class="node-search" type="text" placeholder="搜索节点" />
+        <div class="node-list"></div>
+      `
+      const list = pop.querySelector('.node-list') as HTMLElement
+      const renderItems = (items: string[]) => {
+        list.innerHTML = items.map((n) => `<div class="node-row" style="cursor:pointer">${n}</div>`).join('')
+        list.querySelectorAll('.node-row').forEach((row) => {
+          row.addEventListener('click', () => {
+            picked = (row.textContent || '').trim()
+          })
+        })
+      }
+      // Initially only top 2 items rendered (virtualized/truncated)
+      renderItems(allNodes.slice(0, 2))
+      const inp = pop.querySelector('.node-search') as HTMLInputElement
+      inp.addEventListener('input', () => {
+        const q = inp.value.trim()
+        renderItems(allNodes.filter((w) => w.includes(q)))
+      })
+      document.body.appendChild(pop)
+    })
+
+    const res = await selectCustomDropdownOption(trigger, '节点四号', {
+      timeoutMs: 400,
+      setInputValue: (el, val) => {
+        const inp = el as HTMLInputElement
+        inp.value = val
+        inp.dispatchEvent(new Event('input', { bubbles: true }))
+        return true
+      },
+    })
+    expect(res.ok).toBe(true)
+    expect(picked).toBe('节点四号')
+  })
+
+  it('matches badge-suffixed options like "Alpha Team 当前登录" inside pre-mounted hidden popover', async () => {
+    document.body.innerHTML = `
+      <div class="switcher" style="cursor: pointer">切换分组</div>
+      <div class="switcher-popover" style="display: none; position: fixed">
+        <div class="item" style="cursor: pointer">Alpha Team 当前登录</div>
+        <div class="item" style="cursor: pointer">Beta Team</div>
+      </div>
+    `
+    const switcher = document.querySelector('.switcher') as HTMLElement
+    const pop = document.querySelector('.switcher-popover') as HTMLElement
+    let clickedText = ''
+    switcher.addEventListener('click', () => {
+      pop.style.display = pop.style.display === 'none' ? 'block' : 'none'
+    })
+    pop.querySelectorAll('.item').forEach((item) => {
+      item.addEventListener('click', () => {
+        clickedText = (item.textContent || '').trim()
+      })
+    })
+
+    const res = await selectCustomDropdownOption(switcher, 'Alpha Team', { timeoutMs: 400 })
+    expect(res.ok).toBe(true)
+    expect(clickedText).toBe('Alpha Team 当前登录')
   })
 })

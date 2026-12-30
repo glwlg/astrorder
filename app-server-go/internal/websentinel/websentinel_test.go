@@ -411,9 +411,9 @@ func TestAICopilotHeuristicAndClean(t *testing.T) {
 	}
 
 	drawerPlan := svc.PlanWithAI(context.Background(), AIPlanRequest{
-		Goal:      "采集这个商品列表，点每个商品的查看详情弹开抽屉，获取抽屉里的流量明细表格",
+		Goal:      "采集这个数据列表，点每行的查看详情弹开抽屉，获取抽屉里的明细表格",
 		Intent:    "scrape",
-		PageTitle: "商品流量 · 欧区",
+		PageTitle: "业务报表 · 区域A",
 		Candidates: []PageCandidateBlock{
 			{
 				ID:           "cand_1",

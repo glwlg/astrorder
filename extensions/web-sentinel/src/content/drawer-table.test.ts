@@ -42,7 +42,7 @@ describe('Web Sentinel Drawer Detection, Sub-Table Extraction & Pre-Scrape Steps
             <span class="x9f_close_wrap"><svg width="16" height="16"></svg></span>
           </div>
           <div class="x9f_body">
-            <div>免钻孔双层卷帘 SPU ID: 9957673282 经营站点: 德国站</div>
+            <div>示例条目 ID: ITEM-1001 分组: 区域A</div>
           </div>
         </div>
       </div>
@@ -72,12 +72,12 @@ describe('Web Sentinel Drawer Detection, Sub-Table Extraction & Pre-Scrape Steps
     document.body.innerHTML = `
       <table><tbody>
         <tr id="row1">
-          <td>免钻孔双层卷帘 SPU ID: 9957673282</td>
+          <td>示例条目 ID: ITEM-1001</td>
           <td>6123</td>
           <td>
             <div class="_a1"><a class="_b1">查看详情</a></div>
-            <div class="_a1"><a class="_b1">去补货</a></div>
-            <div class="_a1"><a class="_b1">去投放推广</a></div>
+            <div class="_a1"><a class="_b1">操作A</a></div>
+            <div class="_a1"><a class="_b1">操作B</a></div>
           </td>
         </tr>
       </tbody></table>
@@ -87,11 +87,11 @@ describe('Web Sentinel Drawer Detection, Sub-Table Extraction & Pre-Scrape Steps
     expect(target.tagName).toBe('A')
     expect(target.textContent).toBe('查看详情')
 
-    const prefixTarget = findRowDetailClickTarget(row, 'text:去补货', '')
-    expect(prefixTarget.textContent).toBe('去补货')
+    const prefixTarget = findRowDetailClickTarget(row, 'text:操作A', '')
+    expect(prefixTarget.textContent).toBe('操作A')
   })
 
-  it('extracts AntD/Temu split-header drawer table (separate thead & tbody tables, skipping measure rows & checkboxes)', () => {
+  it('extracts split-header drawer table (separate thead & tbody tables, skipping measure rows & checkboxes)', () => {
     document.body.innerHTML = `
       <div id="drawer">
         <div class="beast-table-container">
@@ -179,29 +179,29 @@ describe('Web Sentinel Drawer Detection, Sub-Table Extraction & Pre-Scrape Steps
 
   it('executes pre-scrape SPA filter steps with runtime parameter interpolation', async () => {
     document.body.innerHTML = `
-      <div id="shop-picker">Lakora Garden</div>
+      <div id="account-picker">Demo Account</div>
       <div id="region-bar">
-        <button id="btn-us" type="button">美国</button>
-        <button id="btn-eu" type="button">欧区</button>
+        <button id="btn-b" type="button">区域B</button>
+        <button id="btn-a" type="button">区域A</button>
       </div>
-      <input id="spu-input" value="" />
+      <input id="item-input" value="" />
       <button id="btn-query" type="button">查询</button>
     `
     const clicked: string[] = []
-    document.getElementById('btn-eu')!.addEventListener('click', () => clicked.push('欧区'))
+    document.getElementById('btn-a')!.addEventListener('click', () => clicked.push('区域A'))
     document.getElementById('btn-query')!.addEventListener('click', () => clicked.push('查询'))
     const selectedCalls: string[] = []
     let filledValue = ''
 
     const res = await runScrapeActionSteps(
       [
-        { id: 's1', type: 'select', label: '切换店铺', selector: '#shop-picker', paramKey: 'shop', ms: 100 },
+        { id: 's1', type: 'select', label: '切换账号', selector: '#account-picker', paramKey: 'account', ms: 100 },
         { id: 's2', type: 'click_text', label: '切换区域', paramKey: 'region', ms: 100 },
-        { id: 's3', type: 'fill', label: '输入SPU', selector: '#spu-input', paramKey: 'spu_id', ms: 80 },
+        { id: 's3', type: 'fill', label: '输入编号', selector: '#item-input', paramKey: 'item_id', ms: 80 },
         { id: 's4', type: 'click_text', label: '点击查询', matchText: '查询', ms: 100 },
         { id: 's5', type: 'click', label: '可选元素', selector: '#not-exist', optional: true, ms: 80 },
       ],
-      { shop: 'Lakora Garden', region: '欧区', spu_id: '9957673282' },
+      { account: 'Demo Account', region: '区域A', item_id: 'ITEM-1001' },
       {
         querySelector: (sel) => Array.from(document.querySelectorAll(sel)),
         findByText: (txt) =>
@@ -220,8 +220,8 @@ describe('Web Sentinel Drawer Detection, Sub-Table Extraction & Pre-Scrape Steps
 
     expect(res.ok).toBe(true)
     expect(res.executedCount).toBe(4)
-    expect(selectedCalls).toEqual(['Lakora Garden'])
-    expect(filledValue).toBe('9957673282')
-    expect(clicked).toEqual(['欧区', '查询'])
+    expect(selectedCalls).toEqual(['Demo Account'])
+    expect(filledValue).toBe('ITEM-1001')
+    expect(clicked).toEqual(['区域A', '查询'])
   })
 })
