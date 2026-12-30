@@ -11,6 +11,7 @@ import (
 	"astrorder.dev/app-server/internal/colab"
 	"astrorder.dev/app-server/internal/imbridge"
 	"astrorder.dev/app-server/internal/learning"
+	"astrorder.dev/app-server/internal/mcpgateway"
 	"astrorder.dev/app-server/internal/pluginhost"
 	"astrorder.dev/app-server/internal/websentinel"
 )
@@ -126,6 +127,57 @@ func bindPluginHost(ctx context.Context, mgr *pluginhost.Manager, agentHandler a
 			syncer.TriggerAutoSync(syncCtx)
 		})
 	}
+}
+
+func bindPluginMCPGateway(ctx context.Context, mgr *pluginhost.Manager, mcpGatewayHandler any) {
+	if mgr == nil || mcpGatewayHandler == nil {
+		return
+	}
+	binder, ok := mcpGatewayHandler.(interface {
+		SetPluginMCPProvider(mcpgateway.PluginMCPProvider)
+		TriggerPluginMCPSync(context.Context)
+	})
+	if !ok {
+		return
+	}
+	syncCtx := ctx
+	if syncCtx == nil {
+		syncCtx = context.Background()
+	}
+	binder.SetPluginMCPProvider(mcpgateway.PluginMCPProviderFunc(func(lookupCtx context.Context) []mcpgateway.PluginManagedMCP {
+		entries := mgr.ListEnabledMCPServers(lookupCtx)
+		out := make([]mcpgateway.PluginManagedMCP, 0, len(entries))
+		for _, e := range entries {
+			headers := make(map[string]string, len(e.Headers))
+			for k, v := range e.Headers {
+				headers[k] = v
+			}
+			staticHeaders := make(map[string]string, len(e.StaticHeaders))
+			for k, v := range e.StaticHeaders {
+				staticHeaders[k] = v
+			}
+			out = append(out, mcpgateway.PluginManagedMCP{
+				PluginID:      e.PluginID,
+				PluginName:    e.PluginName,
+				Slug:          e.Slug,
+				DisplayName:   e.DisplayName,
+				Description:   e.Description,
+				UpstreamURL:   e.UpstreamURL,
+				Headers:       headers,
+				StaticHeaders: staticHeaders,
+				RequireAuth:   e.RequireAuth,
+				AutoDispatch:  e.AutoDispatch,
+				Agents:        append([]string(nil), e.Agents...),
+				Configured:    e.Configured,
+				MissingFields: append([]string(nil), e.MissingFields...),
+			})
+		}
+		return out
+	}))
+	mgr.SetOnMCPChanged(func() {
+		binder.TriggerPluginMCPSync(syncCtx)
+	})
+	binder.TriggerPluginMCPSync(syncCtx)
 }
 
 func normalizeLoopbackHostBaseURL(rawBaseURL, listenAddr string) string {

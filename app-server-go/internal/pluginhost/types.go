@@ -171,6 +171,31 @@ type PluginSecretProviderEntry struct {
 	SecretProviderContribution
 }
 
+// PluginMCPServerEntry represents one server-side resolved HTTP / Streamable-HTTP MCP server
+// contributed by an enabled plugin. It holds unredacted upstream headers and MUST NEVER be
+// serialized directly to browser API responses.
+type PluginMCPServerEntry struct {
+	PluginID      string
+	PluginName    string
+	Slug          string
+	DisplayName   string
+	Description   string
+	UpstreamURL   string
+	Headers       map[string]string
+	StaticHeaders map[string]string
+	RequireAuth   bool
+	AutoDispatch  bool
+	Agents        []string
+	Configured    bool
+	MissingFields []string
+}
+
+// BuiltinMCPProvider is an optional interface that a BuiltinPlugin can implement
+// to contribute dynamically resolved MCP servers whenever the plugin is enabled.
+type BuiltinMCPProvider interface {
+	MCPServers(ctx context.Context) []PluginMCPServerEntry
+}
+
 // PluginBotPreset defines a quick-dispatch prompt preset contributed by a plugin Bot.
 type PluginBotPreset struct {
 	ID     string `json:"id"`

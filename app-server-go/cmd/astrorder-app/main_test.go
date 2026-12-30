@@ -271,6 +271,52 @@ func TestRunServerDegradedStartupWhenDaemonUnreachable(t *testing.T) {
 
 	_ = checkGet("/api/v1/preferences", true)
 
+	// Settings → 环境与 Agent 连接 & 模型网关 MUST remain available (not 404) in degraded mode.
+	connsBody := checkGet("/api/v1/connections", true)
+	if !strings.Contains(string(connsBody), `"ssh"`) || !strings.Contains(string(connsBody), `"local"`) {
+		t.Fatalf("unexpected degraded /api/v1/connections body: %s", string(connsBody))
+	}
+	envsBody := checkGet("/api/v1/environments", true)
+	if !strings.Contains(string(envsBody), `"id":"local"`) {
+		t.Fatalf("unexpected degraded /api/v1/environments body: %s", string(envsBody))
+	}
+	_ = checkGet("/api/v1/connections/idle-reconnect", true)
+	_ = checkGet("/api/v1/analytics/config", true)
+
+	// SSH connection CRUD works even while session daemon is offline.
+	saveReq, err := http.NewRequest(http.MethodPut, "http://"+ready.Address+"/api/v1/connections/ssh", strings.NewReader(`{"display_name":"Degraded Lab","host":"10.0.0.5","port":22,"user":"ubuntu"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	saveReq.Header.Set("Authorization", "Bearer "+cfg.BrowserSecret)
+	saveReq.Header.Set("Content-Type", "application/json")
+	saveResp, err := client.Do(saveReq)
+	if err != nil {
+		t.Fatalf("PUT /api/v1/connections/ssh failed: %v", err)
+	}
+	saveBody, _ := io.ReadAll(saveResp.Body)
+	saveResp.Body.Close()
+	if saveResp.StatusCode != http.StatusOK || !strings.Contains(string(saveBody), `"Degraded Lab"`) {
+		t.Fatalf("PUT /api/v1/connections/ssh status=%d body=%s", saveResp.StatusCode, string(saveBody))
+	}
+
+	// Runtime attach while daemon is offline returns 503 daemon_unavailable (not 404).
+	actReq, err := http.NewRequest(http.MethodPost, "http://"+ready.Address+"/api/v1/environments/local/agents/codex/connect", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	actReq.Header.Set("Authorization", "Bearer "+cfg.BrowserSecret)
+	actReq.Header.Set("Content-Type", "application/json")
+	actResp, err := client.Do(actReq)
+	if err != nil {
+		t.Fatalf("POST connect failed: %v", err)
+	}
+	actBody, _ := io.ReadAll(actResp.Body)
+	actResp.Body.Close()
+	if actResp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 daemon_unavailable in degraded mode, got status=%d body=%s", actResp.StatusCode, string(actBody))
+	}
+
 	cancel()
 	select {
 	case runErr := <-result:

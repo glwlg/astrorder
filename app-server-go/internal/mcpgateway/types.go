@@ -38,6 +38,21 @@ type CapabilitiesBridge interface {
 	WriteGatewayMCP(ctx context.Context, targetID, agent, name, gatewayURL string, headers map[string]string, enabled bool) (targetName string, err error)
 }
 
+// TargetMCPInfo describes one reachable machine and its installed agents for MCP auto-sync.
+type TargetMCPInfo struct {
+	TargetID        string
+	TargetName      string
+	InstalledAgents []string
+}
+
+// PluginMCPTargetBridge optionally extends CapabilitiesBridge with multi-machine target
+// discovery and safe gateway-only sync/cleanup for plugin-managed MCP servers.
+type PluginMCPTargetBridge interface {
+	ListMCPTargets(ctx context.Context) ([]TargetMCPInfo, error)
+	SyncPluginGatewayMCP(ctx context.Context, targetID, agent, name, gatewayURL string, headers map[string]string, enabled bool) (status string, err error)
+	RemovePluginGatewayMCP(ctx context.Context, targetID, agent, name, slug string) (removed bool, err error)
+}
+
 // Options configures the MCP Gateway service.
 type Options struct {
 	DataDir      string
@@ -83,6 +98,7 @@ type ServiceRecord struct {
 	Slug               string            `json:"slug"`
 	DisplayName        string            `json:"display_name"`
 	Description        string            `json:"description,omitempty"`
+	ManagedByPlugin    string            `json:"managed_by_plugin,omitempty"`
 	UpstreamURL        string            `json:"upstream_url"`
 	Enabled            bool              `json:"enabled"`
 	RequireAuth        bool              `json:"require_auth"`

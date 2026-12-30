@@ -13,7 +13,14 @@ import (
 
 var (
 	pluginIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,63}$`)
-	knownPerms      = map[string]struct{}{
+	mcpSlugPattern  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,47}$`)
+	knownMCPAgents  = map[string]struct{}{
+		"antigravity": {},
+		"codex":       {},
+		"hermes":      {},
+		"grok":        {},
+	}
+	knownPerms = map[string]struct{}{
 		PermNetworkOutbound:     {},
 		PermWorkspaceGitRead:    {},
 		PermWorkspaceFilesRead:  {},
@@ -103,7 +110,7 @@ type SettingField struct {
 	Step         *float64        `json:"step,omitempty"`
 }
 
-// ContributesSpec declares UI slots, pages, viewers, sidecar panels, appearance packs, agent capabilities, skills, and signal providers.
+// ContributesSpec declares UI slots, pages, viewers, sidecar panels, appearance packs, agent capabilities, skills, MCP servers, and signal providers.
 type ContributesSpec struct {
 	UISlots           []UISlotContribution          `json:"ui_slots,omitempty"`
 	Pages             []PageContribution            `json:"pages,omitempty"`
@@ -112,10 +119,26 @@ type ContributesSpec struct {
 	IconPacks         []IconPackContribution        `json:"icon_packs,omitempty"`
 	Skins             []SkinContribution            `json:"skins,omitempty"`
 	SecretProviders   []SecretProviderContribution  `json:"secret_providers,omitempty"`
+	MCPServers        []MCPServerContribution       `json:"mcp_servers,omitempty"`
 	AgentCapabilities []AgentCapabilityContribution `json:"agent_capabilities,omitempty"`
 	AgentSkills       []string                      `json:"agent_skills,omitempty"`
 	Bots              []BotContribution             `json:"bots,omitempty"`
 	SignalProviders   []SignalProviderContribution  `json:"signal_providers,omitempty"`
+}
+
+// MCPServerContribution declares an HTTP / Streamable-HTTP MCP server contributed by a plugin.
+// URL, Headers, and StaticHeaders values may reference ${setting_key} placeholders resolved
+// strictly server-side from the plugin's own KV settings and encrypted secrets.
+type MCPServerContribution struct {
+	Slug          string            `json:"slug"`
+	DisplayName   string            `json:"display_name,omitempty"`
+	Description   string            `json:"description,omitempty"`
+	URL           string            `json:"url"`
+	Headers       map[string]string `json:"headers,omitempty"`
+	StaticHeaders map[string]string `json:"static_headers,omitempty"`
+	RequireAuth   *bool             `json:"require_auth,omitempty"`
+	AutoDispatch  *bool             `json:"auto_dispatch,omitempty"`
+	Agents        []string          `json:"agents,omitempty"`
 }
 
 // BotSkillContribution declares a workspace SKILL.md seeded into a plugin Bot in plugin.json.
@@ -356,6 +379,45 @@ func (m *Manifest) Normalize() {
 	}
 	m.Settings.UIEntry = strings.TrimSpace(m.Settings.UIEntry)
 	m.Settings.TestEndpoint = strings.TrimSpace(m.Settings.TestEndpoint)
+
+	for i := range m.Contributes.MCPServers {
+		ms := &m.Contributes.MCPServers[i]
+		ms.Slug = strings.ToLower(strings.TrimSpace(ms.Slug))
+		ms.DisplayName = strings.TrimSpace(ms.DisplayName)
+		ms.Description = strings.TrimSpace(ms.Description)
+		ms.URL = strings.TrimSpace(ms.URL)
+		if len(ms.Headers) > 0 {
+			cleaned := make(map[string]string, len(ms.Headers))
+			for k, v := range ms.Headers {
+				ck := strings.TrimSpace(k)
+				cv := strings.TrimSpace(v)
+				if ck != "" && cv != "" {
+					cleaned[ck] = cv
+				}
+			}
+			ms.Headers = cleaned
+		}
+		if len(ms.StaticHeaders) > 0 {
+			cleaned := make(map[string]string, len(ms.StaticHeaders))
+			for k, v := range ms.StaticHeaders {
+				ck := strings.TrimSpace(k)
+				cv := strings.TrimSpace(v)
+				if ck != "" && cv != "" {
+					cleaned[ck] = cv
+				}
+			}
+			ms.StaticHeaders = cleaned
+		}
+		if len(ms.Agents) > 0 {
+			ms.Agents = normalizeLowerStrings(ms.Agents)
+		}
+	}
+	if m.Settings.Mode == SettingsModeSchema &&
+		m.Settings.TestEndpoint == "" &&
+		m.Backend.Type == BackendTypeNone &&
+		len(m.Contributes.MCPServers) > 0 {
+		m.Settings.TestEndpoint = "_mcp/test"
+	}
 
 	if m.Frontend != nil {
 		m.Frontend.Mode = strings.ToLower(strings.TrimSpace(m.Frontend.Mode))
@@ -627,6 +689,48 @@ func (m Manifest) Validate() error {
 	for _, skillPath := range m.Contributes.AgentSkills {
 		if _, err := ValidateRelativePluginPath(skillPath); err != nil {
 			return fmt.Errorf("%w: invalid agent_skills path %q: %v", ErrInvalid, skillPath, err)
+		}
+	}
+
+	// Contributed MCP servers validation.
+	seenMCP := map[string]struct{}{}
+	for _, ms := range m.Contributes.MCPServers {
+		slug := strings.ToLower(strings.TrimSpace(ms.Slug))
+		if !mcpSlugPattern.MatchString(slug) {
+			return fmt.Errorf("%w: invalid mcp_server slug %q (expected 1-48 lowercase [a-z0-9._-])", ErrInvalid, ms.Slug)
+		}
+		if _, dup := seenMCP[slug]; dup {
+			return fmt.Errorf("%w: duplicate mcp_server slug %q", ErrInvalid, slug)
+		}
+		seenMCP[slug] = struct{}{}
+
+		rawURL := strings.TrimSpace(ms.URL)
+		if rawURL == "" {
+			return fmt.Errorf("%w: mcp_server %q url is required", ErrInvalid, slug)
+		}
+		if strings.ContainsAny(rawURL, "\r\n\x00") {
+			return fmt.Errorf("%w: mcp_server %q url contains invalid control characters", ErrInvalid, slug)
+		}
+		if !strings.Contains(rawURL, "${") {
+			parsed, err := url.Parse(rawURL)
+			if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || strings.TrimSpace(parsed.Host) == "" {
+				return fmt.Errorf("%w: mcp_server %q url must be a valid http(s) URL or contain ${setting_key}", ErrInvalid, slug)
+			}
+		}
+		for hk, hv := range ms.Headers {
+			if strings.TrimSpace(hk) == "" || strings.ContainsAny(hk, ":\r\n\x00") || strings.ContainsAny(hv, "\r\n\x00") {
+				return fmt.Errorf("%w: mcp_server %q contains invalid header %q", ErrInvalid, slug, hk)
+			}
+		}
+		for hk, hv := range ms.StaticHeaders {
+			if strings.TrimSpace(hk) == "" || strings.ContainsAny(hk, ":\r\n\x00") || strings.ContainsAny(hv, "\r\n\x00") {
+				return fmt.Errorf("%w: mcp_server %q contains invalid static_header %q", ErrInvalid, slug, hk)
+			}
+		}
+		for _, ag := range ms.Agents {
+			if _, ok := knownMCPAgents[strings.ToLower(strings.TrimSpace(ag))]; !ok {
+				return fmt.Errorf("%w: mcp_server %q specifies unsupported agent %q", ErrInvalid, slug, ag)
+			}
 		}
 	}
 

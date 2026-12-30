@@ -861,6 +861,235 @@ func (v *vaultStore) DeleteService(serviceID string) error {
 	return v.saveIndexLocked()
 }
 
+// UpsertPluginManagedService creates or reconciles a plugin-managed gateway route without ever
+// clobbering a user-created route or rotating the existing gateway bearer token.
+func (v *vaultStore) UpsertPluginManagedService(spec PluginManagedMCP) (ServiceRecord, ServiceVaultPayload, bool, error) {
+	pluginID := strings.TrimSpace(spec.PluginID)
+	if pluginID == "" {
+		return ServiceRecord{}, ServiceVaultPayload{}, false, fmt.Errorf("%w: plugin_id is required", ErrInvalid)
+	}
+	slug, err := normalizeSlug(spec.Slug)
+	if err != nil {
+		return ServiceRecord{}, ServiceVaultPayload{}, false, err
+	}
+	upstreamURL, err := validateHTTPURL(spec.UpstreamURL, "上游 MCP 地址")
+	if err != nil {
+		return ServiceRecord{}, ServiceVaultPayload{}, false, err
+	}
+	if err := checkNoSelfLoop(upstreamURL, slug); err != nil {
+		return ServiceRecord{}, ServiceVaultPayload{}, false, err
+	}
+	displayName := strings.TrimSpace(spec.DisplayName)
+	if displayName == "" {
+		displayName = slug
+	}
+	description := strings.TrimSpace(spec.Description)
+	staticHeaders := cleanStaticHeaders(spec.StaticHeaders)
+	secretHeaders := cleanStaticHeaders(spec.Headers)
+	pluginLabel := strings.TrimSpace(spec.PluginName)
+	if pluginLabel == "" {
+		pluginLabel = pluginID
+	}
+
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if err := v.loadLocked(); err != nil {
+		return ServiceRecord{}, ServiceVaultPayload{}, false, err
+	}
+
+	idx := -1
+	for i := range v.services {
+		if v.services[i].Slug == slug {
+			idx = i
+			break
+		}
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	if idx >= 0 {
+		existing := v.services[idx]
+		if existing.ManagedByPlugin == "" {
+			return ServiceRecord{}, ServiceVaultPayload{}, false, fmt.Errorf("%w: 网关路由 /mcp/%s 已由用户手工配置，插件 %q 跳过托管", ErrConflict, slug, pluginID)
+		}
+		if existing.ManagedByPlugin != pluginID {
+			return ServiceRecord{}, ServiceVaultPayload{}, false, fmt.Errorf("%w: 网关路由 /mcp/%s 已被插件 %q 托管", ErrConflict, slug, existing.ManagedByPlugin)
+		}
+
+		payload, err := v.loadVaultLocked(existing.ID)
+		if err != nil {
+			return ServiceRecord{}, ServiceVaultPayload{}, false, err
+		}
+		if payload.GatewayToken == "" {
+			tok, tokErr := newGatewayToken()
+			if tokErr != nil {
+				return ServiceRecord{}, ServiceVaultPayload{}, false, tokErr
+			}
+			payload.GatewayToken = tok
+		}
+		if payload.AccountSecrets == nil {
+			payload.AccountSecrets = map[string]AccountSecrets{}
+		}
+
+		var prevMeta *AccountMeta
+		activeID := existing.ActiveAccountID
+		for i := range existing.Accounts {
+			if existing.Accounts[i].ID == activeID || (activeID == "" && i == 0) {
+				cp := existing.Accounts[i]
+				prevMeta = &cp
+				activeID = cp.ID
+				break
+			}
+		}
+		prevHeaders := payload.AccountSecrets[activeID].Headers
+		if existing.DisplayName == displayName &&
+			existing.Description == description &&
+			existing.UpstreamURL == upstreamURL &&
+			existing.Enabled &&
+			existing.RequireAuth == spec.RequireAuth &&
+			stringMapEqual(existing.StaticHeaders, staticHeaders) &&
+			stringMapEqual(prevHeaders, secretHeaders) &&
+			existing.GatewayTokenMasked == MaskSecret(payload.GatewayToken) &&
+			prevMeta != nil {
+			return cloneServiceRecord(existing), payload, false, nil
+		}
+
+		cur := cloneServiceRecord(existing)
+		cur.DisplayName = displayName
+		cur.Description = description
+		cur.UpstreamURL = upstreamURL
+		cur.Enabled = true
+		cur.RequireAuth = spec.RequireAuth
+		cur.StaticHeaders = staticHeaders
+		cur.GatewayTokenMasked = MaskSecret(payload.GatewayToken)
+		cur.UpdatedAt = now
+
+		accSec := AccountSecrets{Headers: secretHeaders}
+		accIn := AccountInput{
+			ID:   activeID,
+			Name: "插件托管",
+			Note: "由插件 " + pluginLabel + " 自动维护",
+		}
+		meta := buildAccountMeta(accIn, prevMeta, accSec, now)
+		cur.ActiveAccountID = meta.ID
+		if prevMeta == nil || len(cur.Accounts) == 0 {
+			cur.Accounts = []AccountMeta{meta}
+		} else {
+			replaced := false
+			for i := range cur.Accounts {
+				if cur.Accounts[i].ID == meta.ID {
+					cur.Accounts[i] = meta
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				cur.Accounts = append([]AccountMeta{meta}, cur.Accounts...)
+			}
+		}
+		payload.AccountSecrets[meta.ID] = accSec
+
+		if err := v.saveVaultLocked(cur.ID, payload); err != nil {
+			return ServiceRecord{}, ServiceVaultPayload{}, false, err
+		}
+		v.services[idx] = cur
+		if err := v.saveIndexLocked(); err != nil {
+			return ServiceRecord{}, ServiceVaultPayload{}, false, err
+		}
+		return cloneServiceRecord(cur), payload, true, nil
+	}
+
+	token, err := newGatewayToken()
+	if err != nil {
+		return ServiceRecord{}, ServiceVaultPayload{}, false, err
+	}
+	serviceID := newID("mcpgw")
+	accSec := AccountSecrets{Headers: secretHeaders}
+	accMeta := buildAccountMeta(AccountInput{
+		Name: "插件托管",
+		Note: "由插件 " + pluginLabel + " 自动维护",
+	}, nil, accSec, now)
+
+	rec := ServiceRecord{
+		ID:                 serviceID,
+		Slug:               slug,
+		DisplayName:        displayName,
+		Description:        description,
+		ManagedByPlugin:    pluginID,
+		UpstreamURL:        upstreamURL,
+		Enabled:            true,
+		RequireAuth:        spec.RequireAuth,
+		AutoFailover:       false,
+		StaticHeaders:      staticHeaders,
+		ActiveAccountID:    accMeta.ID,
+		Accounts:           []AccountMeta{accMeta},
+		GatewayTokenMasked: MaskSecret(token),
+		CreatedAt:          now,
+		UpdatedAt:          now,
+	}
+	payload := ServiceVaultPayload{
+		GatewayToken: token,
+		AccountSecrets: map[string]AccountSecrets{
+			accMeta.ID: accSec,
+		},
+	}
+
+	if err := v.saveVaultLocked(serviceID, payload); err != nil {
+		return ServiceRecord{}, ServiceVaultPayload{}, false, err
+	}
+	v.services = append(v.services, rec)
+	if err := v.saveIndexLocked(); err != nil {
+		v.services = v.services[:len(v.services)-1]
+		v.deleteVaultLocked(serviceID)
+		return ServiceRecord{}, ServiceVaultPayload{}, false, err
+	}
+	return cloneServiceRecord(rec), payload, true, nil
+}
+
+// PrunePluginManagedServices removes all plugin-managed gateway routes whose (slug, plugin_id)
+// pair is no longer present in activeBySlug. User-managed routes (ManagedByPlugin == "") are never touched.
+func (v *vaultStore) PrunePluginManagedServices(activeBySlug map[string]string) ([]ServiceRecord, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if err := v.loadLocked(); err != nil {
+		return nil, err
+	}
+	kept := make([]ServiceRecord, 0, len(v.services))
+	removed := []ServiceRecord{}
+	for _, rec := range v.services {
+		if rec.ManagedByPlugin == "" {
+			kept = append(kept, rec)
+			continue
+		}
+		if owner, ok := activeBySlug[rec.Slug]; ok && owner == rec.ManagedByPlugin {
+			kept = append(kept, rec)
+			continue
+		}
+		removed = append(removed, cloneServiceRecord(rec))
+		v.deleteVaultLocked(rec.ID)
+	}
+	if len(removed) == 0 {
+		return nil, nil
+	}
+	v.services = kept
+	if err := v.saveIndexLocked(); err != nil {
+		return nil, err
+	}
+	return removed, nil
+}
+
+func stringMapEqual(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, va := range a {
+		if vb, ok := b[k]; !ok || va != vb {
+			return false
+		}
+	}
+	return true
+}
+
 func (v *vaultStore) GetServiceWithSecretsByID(serviceID string) (ServiceRecord, ServiceVaultPayload, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()

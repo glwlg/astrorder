@@ -136,6 +136,10 @@ func (m *Manager) serveExtensionNamespace(w http.ResponseWriter, r *http.Request
 	if isB {
 		bm := builtin.Manifest()
 		bm.Normalize()
+		if slugFilter, isMCPTest := isBuiltinMCPTestPath(normalizedSubpath); isMCPTest && len(bm.Contributes.MCPServers) > 0 {
+			m.handleBuiltinMCPTest(w, r, bm, slugFilter)
+			return
+		}
 		enabled, err := m.storage.IsEnabled(r.Context(), pluginID, EffectiveDefaultEnabled(SourceBuiltin, bm))
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "Failed to read plugin state")
@@ -149,6 +153,11 @@ func (m *Manager) serveExtensionNamespace(w http.ResponseWriter, r *http.Request
 			return
 		}
 		builtin.ServeExtension(w, r, normalizedSubpath)
+		return
+	}
+
+	if slugFilter, isMCPTest := isBuiltinMCPTestPath(normalizedSubpath); isMCPTest && len(extCopy.manifest.Contributes.MCPServers) > 0 {
+		m.handleBuiltinMCPTest(w, r, extCopy.manifest, slugFilter)
 		return
 	}
 

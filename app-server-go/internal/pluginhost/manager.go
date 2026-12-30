@@ -60,6 +60,7 @@ type Manager struct {
 	rpcClient          *http.Client
 	onSkillsChanged    func()
 	onBotsChanged      func()
+	onMCPChanged       func()
 	onChange           func(ExtensionChangeEvent)
 }
 
@@ -151,6 +152,14 @@ func (m *Manager) SetOnBotsChanged(fn func()) {
 	m.mu.Unlock()
 }
 
+// SetOnMCPChanged registers a non-blocking callback invoked whenever plugin
+// enabled state, installed plugins, or plugin settings/secrets change.
+func (m *Manager) SetOnMCPChanged(fn func()) {
+	m.mu.Lock()
+	m.onMCPChanged = fn
+	m.mu.Unlock()
+}
+
 // SetOnChange registers a callback invoked whenever plugins are installed,
 // updated, uninstalled, enabled, disabled, or reloaded.
 func (m *Manager) SetOnChange(fn func(ExtensionChangeEvent)) {
@@ -159,16 +168,29 @@ func (m *Manager) SetOnChange(fn func(ExtensionChangeEvent)) {
 	m.mu.Unlock()
 }
 
+func (m *Manager) notifyMCPChanged() {
+	m.mu.RLock()
+	mcpFn := m.onMCPChanged
+	m.mu.RUnlock()
+	if mcpFn != nil {
+		go mcpFn()
+	}
+}
+
 func (m *Manager) notifySkillsChanged() {
 	m.mu.RLock()
 	skillFn := m.onSkillsChanged
 	botFn := m.onBotsChanged
+	mcpFn := m.onMCPChanged
 	m.mu.RUnlock()
 	if skillFn != nil {
 		go skillFn()
 	}
 	if botFn != nil {
 		go botFn()
+	}
+	if mcpFn != nil {
+		go mcpFn()
 	}
 }
 
@@ -565,6 +587,7 @@ func (m *Manager) UpdateConfig(ctx context.Context, id string, values map[string
 			return ExtensionConfigView{}, err
 		}
 	}
+	m.notifyMCPChanged()
 	return m.GetConfig(ctx, id)
 }
 
@@ -1240,6 +1263,7 @@ func mergeHybridContributes(backend, frontend ContributesSpec) ContributesSpec {
 		IconPacks:         append([]IconPackContribution(nil), backend.IconPacks...),
 		Skins:             append([]SkinContribution(nil), backend.Skins...),
 		SecretProviders:   append([]SecretProviderContribution(nil), backend.SecretProviders...),
+		MCPServers:        append([]MCPServerContribution(nil), backend.MCPServers...),
 		AgentCapabilities: append([]AgentCapabilityContribution(nil), backend.AgentCapabilities...),
 		AgentSkills:       append([]string(nil), backend.AgentSkills...),
 		SignalProviders:   append([]SignalProviderContribution(nil), backend.SignalProviders...),
@@ -1365,6 +1389,22 @@ func mergeHybridContributes(backend, frontend ContributesSpec) ContributesSpec {
 			} else {
 				indexByID[cp.ID] = len(merged.SecretProviders)
 				merged.SecretProviders = append(merged.SecretProviders, cp)
+			}
+		}
+	}
+
+	if len(frontend.MCPServers) > 0 {
+		indexBySlug := make(map[string]int, len(merged.MCPServers))
+		for i, ms := range merged.MCPServers {
+			indexBySlug[ms.Slug] = i
+		}
+		for _, fms := range frontend.MCPServers {
+			cp := cloneMCPServerContribution(fms)
+			if idx, exists := indexBySlug[cp.Slug]; exists {
+				merged.MCPServers[idx] = cp
+			} else {
+				indexBySlug[cp.Slug] = len(merged.MCPServers)
+				merged.MCPServers = append(merged.MCPServers, cp)
 			}
 		}
 	}

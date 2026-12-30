@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"astrorder.dev/app-server/internal/jsoncodec"
 )
@@ -21,10 +22,15 @@ const maxManageBodyBytes = 1 << 20 // 1 MiB
 
 // Service owns the MCP Gateway vault, streaming reverse proxy, and management HTTP API.
 type Service struct {
-	store      *vaultStore
-	options    Options
-	httpClient *http.Client
-	logger     *slog.Logger
+	store            *vaultStore
+	options          Options
+	httpClient       *http.Client
+	logger           *slog.Logger
+	pluginProviderMu sync.RWMutex
+	pluginProvider   PluginMCPProvider
+	pluginSyncMu     sync.Mutex
+	pluginSyncRun    bool
+	pluginSyncPend   bool
 }
 
 // NewService constructs an MCP Gateway service rooted at <DataDir>/mcp-gateway.

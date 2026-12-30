@@ -514,6 +514,48 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 		toolchainHandler = toolchain.NewHandler(toolchainService, authorizer)
 	}
 
+	// Build degraded-mode handlers (Client: nil) for Settings → 环境与 Agent 连接
+	// and Settings → AI 供应商 / 模型网关 so configuration, CLI discovery, and
+	// SSH CRUD never 404 while the Session Daemon is stopped or reconnecting.
+	var degradedModelHandler http.Handler
+	var degradedConnHandler *connections.Handler
+	if st != nil {
+		var mErr error
+		degradedModelHandler, mErr = modelgateway.NewHandler(modelgateway.Options{
+			Store: st, Client: nil, Authorizer: authorizer, Publisher: eventHub, RemoteExecutable: remoteExecutable,
+			OnConfigSaved: func(ctx context.Context, gwCfg modelgateway.GatewayConfig) {
+				_ = aiprovider.SyncFromModelGateway(ctx, st, gwCfg)
+			},
+		})
+		if mErr != nil {
+			return fmt.Errorf("configure degraded model gateway: %w", mErr)
+		}
+		defer func() {
+			if closer, ok := degradedModelHandler.(interface{ Close(context.Context) error }); ok {
+				closeContext, cancel := context.WithTimeout(context.Background(), gracefulShutdownTimeout)
+				defer cancel()
+				if err := closer.Close(closeContext); err != nil {
+					logger.Warn("close degraded model gateway failed", "error", err)
+				}
+			}
+		}()
+		var cErr error
+		degradedConnHandler, cErr = connections.NewHandler(connections.Options{
+			Store: st, Client: nil, Authorizer: authorizer, Publisher: eventHub,
+			Hooks: connections.NewNativeHookInstaller(hookResolver), RemoteExecutable: remoteExecutable, EnvResolver: envResolver,
+		})
+		if cErr != nil {
+			return fmt.Errorf("configure degraded connections: %w", cErr)
+		}
+		defer func() {
+			closeContext, cancel := context.WithTimeout(context.Background(), gracefulShutdownTimeout)
+			defer cancel()
+			if err := degradedConnHandler.Close(closeContext); err != nil {
+				logger.Warn("close degraded connections failed", "error", err)
+			}
+		}()
+	}
+
 	var ensureHelperFn func(context.Context, string, string) (string, error)
 	var ensureBastionPuttyFn func(context.Context, string) (string, error)
 	var resolveStudioRobotFn func(string, string) string
@@ -720,7 +762,7 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 			)
 			degradedCtx, cancelDegraded := context.WithCancel(serverContext)
 			degradedCancel = cancelDegraded
-			initialHandler, err = buildHTTPHandler(degradedCtx, nil, nil, nil, nil, nil)
+			initialHandler, err = buildHTTPHandler(degradedCtx, nil, nil, nil, degradedModelHandler, degradedConnHandler)
 			if err != nil {
 				cancelDegraded()
 				return fmt.Errorf("configure degraded http handler: %w", err)
@@ -730,7 +772,7 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 	} else {
 		degradedCtx, cancelDegraded := context.WithCancel(serverContext)
 		degradedCancel = cancelDegraded
-		initialHandler, err = buildHTTPHandler(degradedCtx, nil, nil, nil, nil, nil)
+		initialHandler, err = buildHTTPHandler(degradedCtx, nil, nil, nil, degradedModelHandler, degradedConnHandler)
 		if err != nil {
 			cancelDegraded()
 			return fmt.Errorf("configure http handler: %w", err)
@@ -780,7 +822,7 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 							toolchainService.SetDaemonClient(nil)
 						}
 						degradedCtx, cancelDegraded := context.WithCancel(serverContext)
-						if degHandler, hErr := buildHTTPHandler(degradedCtx, nil, nil, nil, nil, nil); hErr == nil {
+						if degHandler, hErr := buildHTTPHandler(degradedCtx, nil, nil, nil, degradedModelHandler, degradedConnHandler); hErr == nil {
 							rootHandler.Swap(degHandler)
 							daemonMu.Lock()
 							prevDegradedCancel := degradedCancel
@@ -1204,4 +1246,28 @@ func (b *capabilitiesMCPBridge) ResolveReachableBaseURL(ctx context.Context, tar
 func (b *capabilitiesMCPBridge) WriteGatewayMCP(ctx context.Context, targetID, agent, name, gatewayURL string, headers map[string]string, enabled bool) (string, error) {
 	_, targetName, err := b.svc.WriteGatewayMCP(ctx, targetID, agent, name, gatewayURL, headers, enabled)
 	return targetName, err
+}
+
+func (b *capabilitiesMCPBridge) ListMCPTargets(ctx context.Context) ([]mcpgateway.TargetMCPInfo, error) {
+	items, err := b.svc.ListMCPTargets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]mcpgateway.TargetMCPInfo, 0, len(items))
+	for _, item := range items {
+		out = append(out, mcpgateway.TargetMCPInfo{
+			TargetID:        item.TargetID,
+			TargetName:      item.TargetName,
+			InstalledAgents: append([]string(nil), item.InstalledAgents...),
+		})
+	}
+	return out, nil
+}
+
+func (b *capabilitiesMCPBridge) SyncPluginGatewayMCP(ctx context.Context, targetID, agent, name, gatewayURL string, headers map[string]string, enabled bool) (string, error) {
+	return b.svc.SyncPluginGatewayMCP(ctx, targetID, agent, name, gatewayURL, headers, enabled)
+}
+
+func (b *capabilitiesMCPBridge) RemovePluginGatewayMCP(ctx context.Context, targetID, agent, name, slug string) (bool, error) {
+	return b.svc.RemovePluginGatewayMCP(ctx, targetID, agent, name, slug)
 }

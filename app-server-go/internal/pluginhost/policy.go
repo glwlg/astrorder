@@ -165,12 +165,22 @@ func (m *Manager) AllowUnsignedESMPlugins(ctx context.Context) (bool, string) {
 
 // effectiveRequiredPermissions returns the permissions that must be granted before
 // the plugin may run. Unsigned external ESM plugins always require explicit ui:slots
-// consent because they execute inside the host page context.
+// consent because they execute inside the host page context. External plugins that
+// contribute MCP servers always require network:outbound and agent:capabilities so
+// users explicitly approve proxying and Agent MCP registration.
 func effectiveRequiredPermissions(source string, manifest Manifest, sigVerified bool) []string {
 	perms := nonNilStrings(manifest.Permissions)
 	if source == SourceExternal && IsFrontendESM(manifest) && !sigVerified {
 		if !hasPermission(perms, PermUISlots) {
 			perms = append(perms, PermUISlots)
+		}
+	}
+	if source == SourceExternal && len(manifest.Contributes.MCPServers) > 0 {
+		if !hasPermission(perms, PermNetworkOutbound) {
+			perms = append(perms, PermNetworkOutbound)
+		}
+		if !hasPermission(perms, PermAgentCapabilities) {
+			perms = append(perms, PermAgentCapabilities)
 		}
 	}
 	return perms
