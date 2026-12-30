@@ -72,6 +72,28 @@ func hasBrowserDOM() bool {
 	return doc.Get("createElement").Type() == js.TypeFunction
 }
 
+// isNestedEmbeddedFrame guards against recursive iframe nesting: if the WASM shell
+// ever renders inside an iframe or with ?embed=1, refuse to spawn nested iframes.
+func isNestedEmbeddedFrame() bool {
+	win := js.Global().Get("window")
+	if win.IsUndefined() || win.IsNull() {
+		return false
+	}
+	top := win.Get("top")
+	self := win.Get("self")
+	if !top.IsUndefined() && !top.IsNull() && !self.IsUndefined() && !self.IsNull() && !self.Equal(top) {
+		return true
+	}
+	loc := win.Get("location")
+	if !loc.IsUndefined() && !loc.IsNull() {
+		search := strings.ToLower(strings.TrimSpace(loc.Get("search").String()))
+		if strings.Contains(search, "embed=1") || strings.Contains(search, "embed=true") {
+			return true
+		}
+	}
+	return false
+}
+
 // SetWindow records the attached *mygo.Window.
 func (h *WebHost) SetWindow(win *mygo.Window) {
 	if h == nil {
@@ -227,12 +249,12 @@ func (h *WebHost) SetFallbackMeta(title, subtitle, localPath string) {
 	}
 }
 
-// Supported reports true when running inside a live browser DOM with document.body available.
+// Supported reports true when running inside a top-level browser DOM with document.body available.
 func (h *WebHost) Supported() bool {
 	if h == nil {
 		return false
 	}
-	return hasBrowserDOM()
+	return hasBrowserDOM() && !isNestedEmbeddedFrame()
 }
 
 // SetEvalJSFn overrides JavaScript evaluation in headless unit tests.
@@ -371,7 +393,7 @@ func (h *WebHost) Ensure(targetURL, bgCSS string) error {
 			title = "星序内嵌视图"
 		}
 		iframe.Set("title", title)
-		iframe.Call("setAttribute", "allow", "clipboard-read; clipboard-write; fullscreen")
+		iframe.Call("setAttribute", "allow", "clipboard-read; clipboard-write; fullscreen; microphone")
 		iframe.Call("setAttribute", "referrerpolicy", "no-referrer-when-downgrade")
 
 		style := iframe.Get("style")

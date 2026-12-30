@@ -1010,7 +1010,7 @@ func (h *hudState) buildAllItems(
 		{"rt-plugins", "layers", "插件与扩展中心", "官方 21 插件与动态第三方 ESM 扩展管理与直达", "21+", "Ctrl+7", "plugins extensions marketplace 插件 扩展", state.RoutePlugins, ""},
 		{"rt-settings-models", "cube", "设置 · 模型与服务", "AI 供应商、默认/嵌入模型与本地内核状态", "", "", "settings models providers 模型 供应商", state.RouteSettings, state.SettingsTabModels},
 		{"rt-settings-secrets", "approval-strict", "设置 · 密钥库 Vault", "零暴露凭据管理、轮换与访问审计", "", "", "settings secrets vault 密钥 凭据", state.RouteSettings, state.SettingsTabSecrets},
-		{"rt-settings-diagnostics", "activity", "设置 · 性能与诊断", "MyGo 原生 P50/P95 帧率与内存遥测仪表盘", "", "", "settings diagnostics perf 诊断 性能", state.RouteSettings, state.SettingsTabDiagnostics},
+		{"rt-settings-diagnostics", "activity", "设置 · 性能与诊断", "原生 P50/P95 帧率与内存遥测仪表盘", "", "", "settings diagnostics perf 诊断 性能", state.RouteSettings, state.SettingsTabDiagnostics},
 		{"rt-ops-bastion", "terminal", "堡垒机 SSH（右侧边栏）", "在会话右侧边栏打开 SSH 终端桥接、高危命令审批与审计日志", "", "", "bastion ssh terminal 堡垒机 终端", state.RouteOps, state.OpsTabBastion},
 		{"rt-ops-colab", "lightning", "Colab GPU 算力台", "按需 WebView 打开 Google Colab GPU 算力队列、抢卡与实时日志", "Web", "", "colab gpu compute 算力 训练", state.RouteOps, state.OpsTabColab},
 		{"rt-ops-gitlab", "git-branch", "GitLab CI（右侧边栏）", "在会话右侧边栏查看 GitLab 流水线、作业与失败日志", "", "", "gitlab ci pipeline 流水线", state.RouteOps, state.OpsTabGitLab},

@@ -127,24 +127,24 @@ type SidebarState struct {
 
 // ComposerState holds the active chat input, staged attachments, model/effort selection, and worktree/goal state.
 type ComposerState struct {
-	Input            string
-	Attachments      []ComposerAttachment
-	SessionRefs      []ComposerSessionRef
-	WorktreePath     string
-	WorktreeBranch   string
-	GoalMode         bool
-	GoalObjective    string
+	Input             string
+	Attachments       []ComposerAttachment
+	SessionRefs       []ComposerSessionRef
+	WorktreePath      string
+	WorktreeBranch    string
+	GoalMode          bool
+	GoalObjective     string
 	SelectedProvider  string
 	SelectedModel     string
 	SelectedEffort    string
 	SupportedEfforts  []string
 	ReasoningReadOnly bool
 	ApprovalMode      string // manual | auto | full_access
-	ModelChoices     []api.ModelChoice
-	ModelGroups      []ModelGroup
-	ModelQuotas      map[string]api.QuotaSummary
-	Sending          bool
-	ActivePopover    string // "" | "model" | "draft" | "approval" | "worktree"
+	ModelChoices      []api.ModelChoice
+	ModelGroups       []ModelGroup
+	ModelQuotas       map[string]api.QuotaSummary
+	Sending           bool
+	ActivePopover     string // "" | "model" | "draft" | "approval" | "worktree"
 }
 
 // SidecarState holds the right-hand tabbed workspace panel state.
@@ -230,15 +230,16 @@ type State struct {
 	SelectedBotID           string
 	BotGroups               map[string]api.BotGroup
 	BotGroupCoordination    map[string]string
+	BotGroupMessages        map[string][]api.BotGroupMessage
 	SelectedBotGroupID      string
 	OfficeProjectKeys       map[string]bool
 	OfficeProjectWorkspaces map[string]bool
 	Sessions                map[string]api.Session // keyed by api.ScopeKey(agentID, sessionID)
-	SessionPins         map[string]bool
-	ReadMarkers         map[string]api.SessionReadMarker
-	LatestNotifications map[string]api.EventNotification
-	UnreadSessions      map[string]bool
-	ActiveSessionKey    string
+	SessionPins             map[string]bool
+	ReadMarkers             map[string]api.SessionReadMarker
+	LatestNotifications     map[string]api.EventNotification
+	UnreadSessions          map[string]bool
+	ActiveSessionKey        string
 
 	// Transcript & live execution state (all keyed by session scope key)
 	Messages             map[string][]api.Message
@@ -247,11 +248,11 @@ type State struct {
 	MessagesLoaded       map[string]bool
 	SessionLastMessageAt map[string]string
 	StreamingMessageIDs  map[string]map[string]bool
-	ProcessSteps        map[string][]ProcessStep
-	Commands            map[string][]api.Command
-	Tasks               map[string][]api.Task
-	Approvals           map[string]api.Approval
-	UsageBySession      map[string]api.SessionUsage
+	ProcessSteps         map[string][]ProcessStep
+	Commands             map[string][]api.Command
+	Tasks                map[string][]api.Task
+	Approvals            map[string]api.Approval
+	UsageBySession       map[string]api.SessionUsage
 
 	// Navigation & plugin registry state (M2)
 	ActiveRoute      Route
@@ -269,18 +270,18 @@ type State struct {
 	CollabStageCollapsed bool
 	Live2DSkins          map[string]string
 	Live2DPaused         bool
-	Drafts            *DraftShelfManager
-	Picker            *PickerState
-	Sidecar           SidecarState
-	SidecarBySession  map[string]SidecarState
-	Lightbox          LightboxState
-	Noosphere         NoosphereState
-	PendingInboxCount int
-	MeetingRecording  bool
-	GroupsBusy        bool
-	Toasts            []Toast
-	Dark              bool
-	PerfHUDVisible    bool
+	Drafts               *DraftShelfManager
+	Picker               *PickerState
+	Sidecar              SidecarState
+	SidecarBySession     map[string]SidecarState
+	Lightbox             LightboxState
+	Noosphere            NoosphereState
+	PendingInboxCount    int
+	MeetingRecording     bool
+	GroupsBusy           bool
+	Toasts               []Toast
+	Dark                 bool
+	PerfHUDVisible       bool
 
 	// Internal event deduplication & transcript LRU eviction state
 	seenEventOrder []string
@@ -340,11 +341,11 @@ func evictOldMessagesLocked(st *State, keepKey string) {
 // Store provides thread-safe access to State with monotonic versioning and
 // subscriber notifications (designed to trigger MyGo win.Invalidate()).
 type Store struct {
-	mu             sync.RWMutex
-	version        uint64
-	state          State
-	nextSubID      uint64
-	listeners      map[uint64]func()
+	mu                    sync.RWMutex
+	version               uint64
+	state                 State
+	nextSubID             uint64
+	listeners             map[uint64]func()
 	toastSeq              atomic.Uint64
 	uiPrefsEnabled        atomic.Bool
 	composerDraftsEnabled atomic.Bool
@@ -370,26 +371,27 @@ func NewStore() *Store {
 			Agents:                  make(map[string]api.Agent),
 			BotGroups:               make(map[string]api.BotGroup),
 			BotGroupCoordination:    make(map[string]string),
+			BotGroupMessages:        make(map[string][]api.BotGroupMessage),
 			PinnedProjects:          make(map[string]bool),
 			ProjectAppearances:      make(map[string]api.ProjectAppearance),
 			OfficeProjectKeys:       make(map[string]bool),
 			OfficeProjectWorkspaces: make(map[string]bool),
 			Sessions:                make(map[string]api.Session),
-			SessionPins:         make(map[string]bool),
-			ReadMarkers:         make(map[string]api.SessionReadMarker),
-			LatestNotifications: make(map[string]api.EventNotification),
-			UnreadSessions:      make(map[string]bool),
-			Messages:             make(map[string][]api.Message),
-			MessageNextCursor:    make(map[string]string),
-			MessagesLoading:      make(map[string]bool),
-			MessagesLoaded:       make(map[string]bool),
-			SessionLastMessageAt: make(map[string]string),
-			StreamingMessageIDs:  make(map[string]map[string]bool),
-			ProcessSteps:        make(map[string][]ProcessStep),
-			Commands:            make(map[string][]api.Command),
-			Tasks:               make(map[string][]api.Task),
-			Approvals:           make(map[string]api.Approval),
-			UsageBySession:      make(map[string]api.SessionUsage),
+			SessionPins:             make(map[string]bool),
+			ReadMarkers:             make(map[string]api.SessionReadMarker),
+			LatestNotifications:     make(map[string]api.EventNotification),
+			UnreadSessions:          make(map[string]bool),
+			Messages:                make(map[string][]api.Message),
+			MessageNextCursor:       make(map[string]string),
+			MessagesLoading:         make(map[string]bool),
+			MessagesLoaded:          make(map[string]bool),
+			SessionLastMessageAt:    make(map[string]string),
+			StreamingMessageIDs:     make(map[string]map[string]bool),
+			ProcessSteps:            make(map[string][]ProcessStep),
+			Commands:                make(map[string][]api.Command),
+			Tasks:                   make(map[string][]api.Task),
+			Approvals:               make(map[string]api.Approval),
+			UsageBySession:          make(map[string]api.SessionUsage),
 			Sidebar: SidebarState{
 				Filter:            FilterAll,
 				CollapsedProjects: make(map[string]bool),
@@ -402,7 +404,7 @@ func NewStore() *Store {
 			ComposerDrafts: make(map[string]ComposerDraft),
 			Live2DSkins:    make(map[string]string),
 			Drafts:         NewDraftShelfManager(),
-			Picker: NewPickerState(),
+			Picker:         NewPickerState(),
 			Sidecar: SidecarState{
 				Tab:   SidecarWelcome,
 				Width: theme.SidecarDefaultWidth,
@@ -702,6 +704,38 @@ func (s *Store) SetMessages(agentID, sessionID string, msgs []api.Message, nextC
 	cp := make([]api.Message, len(msgs))
 	copy(cp, msgs)
 	s.Update(func(st *State) {
+		// Preserve fresh in-flight optimistic user bubbles not yet present in the
+		// fetched native transcript so background refreshes never briefly hide a
+		// just-sent user message.
+		if prev := st.Messages[key]; len(prev) > 0 {
+			now := time.Now()
+			for _, old := range prev {
+				if !strings.HasPrefix(old.ID, "optimistic-") || old.Role != "user" {
+					continue
+				}
+				if old.CreatedAt != "" {
+					if ts, ok := parseEventTime(old.CreatedAt); ok && now.Sub(ts) > 30*time.Second {
+						continue
+					}
+				}
+				matched := false
+				oldText := strings.TrimSpace(old.EffectiveText())
+				for _, m := range cp {
+					if m.Role != "user" || strings.HasPrefix(m.ID, "optimistic-") {
+						continue
+					}
+					if (old.CommandID != "" && m.CommandID == old.CommandID) ||
+						(oldText != "" && strings.TrimSpace(m.EffectiveText()) == oldText) ||
+						(oldText == "" && len(old.Attachments) > 0 && len(m.Attachments) > 0) {
+						matched = true
+						break
+					}
+				}
+				if !matched {
+					cp = append(cp, old)
+				}
+			}
+		}
 		st.Messages[key] = cp
 		st.MessageNextCursor[key] = nextCursor
 		if st.MessagesLoading != nil {

@@ -62,8 +62,8 @@ func TestStaticServingWASMAndHTML(t *testing.T) {
 	if got := resp.Header.Get("Cache-Control"); got != "no-store" {
 		t.Errorf("GET / Cache-Control = %q, want no-store", got)
 	}
-	if got := resp.Header.Get("Cross-Origin-Opener-Policy"); got != "same-origin" {
-		t.Errorf("GET / COOP = %q, want same-origin", got)
+	if got := resp.Header.Get("Cross-Origin-Embedder-Policy"); got != "" {
+		t.Errorf("GET / COEP = %q, want empty", got)
 	}
 	if !bytes.Equal(gotHTML, htmlBody) {
 		t.Errorf("GET / body mismatch: got %q", gotHTML)
@@ -85,8 +85,8 @@ func TestStaticServingWASMAndHTML(t *testing.T) {
 	if got := resp.Header.Get("Cache-Control"); got != "no-store" {
 		t.Errorf("GET /astrorder.wasm Cache-Control = %q, want no-store", got)
 	}
-	if got := resp.Header.Get("Cross-Origin-Opener-Policy"); got != "same-origin" {
-		t.Errorf("GET /astrorder.wasm COOP = %q, want same-origin", got)
+	if got := resp.Header.Get("Cross-Origin-Embedder-Policy"); got != "" {
+		t.Errorf("GET /astrorder.wasm COEP = %q, want empty", got)
 	}
 	if !bytes.Equal(gotWASM, wasmBody) {
 		t.Errorf("GET /astrorder.wasm body mismatch")

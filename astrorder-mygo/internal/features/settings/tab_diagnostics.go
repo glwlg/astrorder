@@ -96,11 +96,11 @@ func calcJankPercent(snap perf.Snapshot) float64 {
 func (p *Page) BuildDiagnosticsMarkdown(snap perf.Snapshot) string {
 	jankPct := calcJankPercent(snap)
 	var b strings.Builder
-	b.WriteString("# 星序 MyGo 性能与诊断报告\n\n")
+	b.WriteString("# 星序性能与诊断报告\n\n")
 	b.WriteString(fmt.Sprintf("- **采样时间**: %s\n", snap.SampledAt.Format(time.RFC3339)))
 	b.WriteString(fmt.Sprintf("- **观察窗口**: %s\n", firstNonEmpty(p.diagnostics.window, "6h")))
 	b.WriteString(fmt.Sprintf("- **构建目标**: %s (%s/%s)\n", BuildTargetLabel(), runtime.GOOS, runtime.GOARCH))
-	b.WriteString("\n## MyGo 原生引擎遥测\n")
+	b.WriteString("\n## 原生引擎遥测\n")
 	b.WriteString("| 指标 | 数值 |\n|---|---|\n")
 	b.WriteString(fmt.Sprintf("| 采样帧数 | %d |\n", snap.FrameCount))
 	b.WriteString(fmt.Sprintf("| Frame P50 | %.1f ms |\n", snap.FrameP50Ms))
@@ -203,7 +203,7 @@ func (p *Page) renderDiagnosticsTab(c *ui.Context, pal theme.Palette, svc ui.Ser
 		})
 
 	// 1. Live MyGo Native Perf Dashboard
-	braunCard(c, pal, "diag-native-card", "MyGo 原生渲染引擎实时性能", "直接读取内部 perf.Collector 滚动帧耗时与进程内存遥测（零额外 WebView 开销）", func() {
+	braunCard(c, pal, "diag-native-card", "原生渲染引擎实时性能", "直接读取内部 perf.Collector 滚动帧耗时与进程内存遥测（零额外 WebView 开销）", func() {
 		if braunButton(c, pal, "diag-reset-local", btnSecondary, "refresh", "重置采样", false).Clicked() {
 			p.collector.Reset()
 			p.pushToast("已重置本地帧率采样窗口", state.ToastInfo)

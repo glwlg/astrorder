@@ -96,21 +96,26 @@ func newHistoryStack[T comparable](maxEntries int) historyStack[T] {
 }
 
 func (h *historyStack[T]) Record(item T, replace func(cur, next T, isOnlyEntry bool) bool) bool {
+	changed, _ := h.RecordWithMode(item, replace)
+	return changed
+}
+
+func (h *historyStack[T]) RecordWithMode(item T, replace func(cur, next T, isOnlyEntry bool) bool) (changed bool, replaced bool) {
 	if h.max <= 0 {
 		h.max = maxNavHistoryEntries
 	}
 	if len(h.items) == 0 || h.index < 0 {
 		h.items = []T{item}
 		h.index = 0
-		return true
+		return true, true
 	}
 	cur := h.items[h.index]
 	if cur == item {
-		return false
+		return false, false
 	}
 	if replace != nil && replace(cur, item, h.index == 0 && len(h.items) == 1) {
 		h.items[h.index] = item
-		return true
+		return true, true
 	}
 	// Truncate forward stack when navigating to a new destination after going Back.
 	if h.index+1 < len(h.items) {
@@ -126,7 +131,7 @@ func (h *historyStack[T]) Record(item T, replace func(cur, next T, isOnlyEntry b
 			h.index = 0
 		}
 	}
-	return true
+	return true, false
 }
 
 func (h *historyStack[T]) CanBack() bool {
@@ -225,6 +230,17 @@ func shouldReplaceNavEntry(cur, next NavHistoryEntry, isOnlyEntry bool) bool {
 		next.Route == state.RouteChat && next.ChatHomeActive && next.RealmID != "" {
 		return true
 	}
+	// 3. Deep-linked /chat/<sessionID> (without agent_id) hydrated once Bootstrap resolves its agent_id.
+	if cur.Route == state.RouteChat && !cur.ChatHomeActive && cur.SessionID != "" && cur.SessionAgentID == "" &&
+		next.Route == state.RouteChat && !next.ChatHomeActive && next.SessionID == cur.SessionID && next.SessionAgentID != "" {
+		return true
+	}
+	// 4. Deep-linked /integrations/<id> hydrated once ListIntegrations fills in its URL/Title.
+	if cur.Route == state.RoutePluginPage && next.Route == state.RoutePluginPage &&
+		cur.PluginPage.PluginID != "" && cur.PluginPage.PluginID == next.PluginPage.PluginID &&
+		cur.PluginPage.URL == "" && next.PluginPage.URL != "" {
+		return true
+	}
 	return false
 }
 
@@ -275,6 +291,14 @@ func (w *Workbench) captureCurrentNavEntry() NavHistoryEntry {
 			}
 		}
 	})
+	if entry.SessionID == "" && ((entry.Route == state.RouteChat && !entry.ChatHomeActive) || (entry.Route == state.RouteNoosphere && entry.SubTab == state.NoosphereTabChat)) {
+		w.mu.Lock()
+		if w.pendingURLSessionID != "" {
+			entry.SessionID = w.pendingURLSessionID
+			entry.SessionAgentID = w.pendingURLAgentID
+		}
+		w.mu.Unlock()
+	}
 	return normalizeNavEntry(entry)
 }
 
@@ -294,11 +318,19 @@ func (w *Workbench) syncNavHistory() {
 
 	entry := w.captureCurrentNavEntry()
 
+	var (
+		changed  bool
+		replaced bool
+	)
 	w.navMu.Lock()
 	if !w.navApplying && w.navBatchDepth == 0 {
-		w.navHist.Record(entry, shouldReplaceNavEntry)
+		changed, replaced = w.navHist.RecordWithMode(entry, shouldReplaceNavEntry)
 	}
 	w.navMu.Unlock()
+
+	if changed {
+		w.syncBrowserURL(entry, replaced)
+	}
 }
 
 // CanGoBack reports whether a previous destination exists in the workbench history stack.
@@ -415,6 +447,7 @@ func (w *Workbench) stepNavHistory(delta int) bool {
 	}
 
 	w.applyNavEntry(target)
+	w.syncBrowserURL(target, true)
 	return true
 }
 

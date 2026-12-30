@@ -662,7 +662,7 @@ func (p *Page) renderGeneralTab(c *ui.Context, pal theme.Palette, svc ui.Service
 
 		braunTextArea(c, pal, "gen-tone", "语气规范", "如：结论先行、量化指标优先、避免空泛套话", &p.general.toneRules, 64)
 		ui.Row(c).FillWidth().Wrap().Gap(10).Children(func() {
-			braunFieldInput(c, pal, "gen-glossary", "专有术语表", "Astrorder, 识海, MyGo", &p.general.glossary, false)
+			braunFieldInput(c, pal, "gen-glossary", "专有术语表", "Astrorder, 识海, 星序", &p.general.glossary, false)
 			braunFieldInput(c, pal, "gen-avoid", "禁用词", "空泛口号, 待定", &p.general.avoidWords, false)
 		})
 

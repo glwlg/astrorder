@@ -131,16 +131,17 @@ type Page struct {
 	botDeleteConfirmName      string
 
 	// --- Groups & Collab Stage tab shared async state (guarded by mu) ---
-	groupsLoaded       bool
-	groupsLoading      bool
-	groupsError        string
-	groups             []api.BotGroup
-	selectedGroupID    string
-	groupMessages      map[string][]api.BotGroupMessage
-	groupMsgsLoading   map[string]bool
-	groupBlackboard    map[string][]api.BlackboardEntry
-	groupsStageOpen    bool
-	groupActionBusy    string
+	groupsLoaded     bool
+	groupsLoading    bool
+	groupsError      string
+	groups           []api.BotGroup
+	selectedGroupID  string
+	groupMessages    map[string][]api.BotGroupMessage
+	groupMsgsLoading map[string]bool
+	groupMsgsError   map[string]string
+	groupBlackboard  map[string][]api.BlackboardEntry
+	groupsStageOpen  bool
+	groupActionBusy  string
 
 	// Groups tab UI-thread form buffers
 	groupComposer          string
@@ -151,11 +152,17 @@ type Page struct {
 	groupMutedLocal        map[string]bool
 	groupCreateOpen        bool
 	groupCreateEpoch       int
+	groupCreateEditingID   string
 	groupCreateName        string
 	groupCreateDesc        string
 	groupCreateMaxHops     string
-	groupCreateMembers     map[string]bool
-	groupCreateCustomAgent string
+	groupCreateDrafts      []groupMemberDraft
+	groupCreateError       string
+	groupCreateBusy        bool
+	groupCreateClosePend   bool
+	groupCreateAsyncErr    string
+	groupPendingSeedKeys   map[string]string // draftKey -> agentID waiting for first options backfill
+	groupAgentOptions      map[string]*groupAgentOptionState
 	groupDeleteConfirmOpen bool
 	groupDeleteConfirmID   string
 	groupDeleteConfirmName string
@@ -192,21 +199,21 @@ type Page struct {
 	studioCacheStoreSkins map[string]string
 
 	// --- IM Bridge tab shared async state (guarded by mu) ---
-	imLoaded          bool
-	imLoading         bool
-	imError           string
-	imOverview        api.IMBridgeOverview
-	imPendingHydrate  bool
-	imQRSession       *api.IMQRLoginSession
-	imQRPolling       bool
-	imQRCancel        context.CancelFunc
-	imQRBitmap        *ui.Bitmap
-	imQRBitmapURL     string
-	imTestResult      string
-	imTestOK          bool
-	imSendResult      string
-	imSendOK          bool
-	imActionBusy      string
+	imLoaded         bool
+	imLoading        bool
+	imError          string
+	imOverview       api.IMBridgeOverview
+	imPendingHydrate bool
+	imQRSession      *api.IMQRLoginSession
+	imQRPolling      bool
+	imQRCancel       context.CancelFunc
+	imQRBitmap       *ui.Bitmap
+	imQRBitmapURL    string
+	imTestResult     string
+	imTestOK         bool
+	imSendResult     string
+	imSendOK         bool
+	imActionBusy     string
 
 	// IM Bridge tab UI-thread form buffers
 	imActiveTab          string // channels | routing | activity
@@ -256,18 +263,18 @@ type Page struct {
 	pushSessionKey       string
 
 	// --- Share Inbox tab shared async state (guarded by mu) ---
-	shareLoaded          bool
-	shareLoading         bool
-	shareError           string
-	shareFilter          string // pending | routed | dismissed | ""
-	shareStatus          api.ShareTargetStatus
-	shareStatusLoaded    bool
-	shareItems           []api.ShareInboxItem
-	sharePendingCount    int
-	selectedShareID      string
-	shareActionBusy      string
-	sharePromotedByItem  map[string][]api.Attachment
-	shareTargetSessKey   string
+	shareLoaded         bool
+	shareLoading        bool
+	shareError          string
+	shareFilter         string // pending | routed | dismissed | ""
+	shareStatus         api.ShareTargetStatus
+	shareStatusLoaded   bool
+	shareItems          []api.ShareInboxItem
+	sharePendingCount   int
+	selectedShareID     string
+	shareActionBusy     string
+	sharePromotedByItem map[string][]api.Attachment
+	shareTargetSessKey  string
 
 	// --- WeChat MP tab shared async state (guarded by mu) ---
 	wxMPLoaded       bool
@@ -318,45 +325,46 @@ func NewPage(store *state.Store, client *api.Client, cb Callbacks) *Page {
 		store = state.NewStore()
 	}
 	return &Page{
-		store:               store,
-		client:              client,
-		cb:                  cb,
-		activeTab:           TabBots,
-		botSubTab:           "dispatch",
+		store:                store,
+		client:               client,
+		cb:                   cb,
+		activeTab:            TabBots,
+		botSubTab:            "dispatch",
 		botOpenAfterDispatch: true,
-		botDocs:             make(map[string]api.BotDocsResponse),
-		botDocsLoading:      make(map[string]bool),
-		botShares:           make(map[string][]api.BotShareBrief),
-		botCreateIcon:       "bot",
-		groupMessages:       make(map[string][]api.BotGroupMessage),
-		groupMsgsLoading:    make(map[string]bool),
-		groupBlackboard:     make(map[string][]api.BlackboardEntry),
-		groupSidecarTab:     "blackboard",
-		groupMutedLocal:     make(map[string]bool),
-		groupCreateMaxHops:  "4",
-		groupCreateMembers:  make(map[string]bool),
-		studioFilter:        "active_priority",
-		studioLoungeEnabled: true,
-		studioSkinOverrides: make(map[string]string),
-		imActiveTab:         "channels",
-		imSelectedChannel:   "wechat",
-		imShowAdvanced:      make(map[string]bool),
-		imAutoForwardImages: true,
-		imNotifyEnabled:     true,
-		imForwardApprovals:  true,
-		imForwardFailures:   true,
-		wxBaseURL:           "https://ilinkai.weixin.qq.com",
-		wxCDNBaseURL:        "https://novac2c.cdn.weixin.qq.com/c2c",
-		wxAutoFlush:         true,
-		tgAPIBase:           "https://api.telegram.org",
-		bindChannel:         "wechat",
-		bindMode:            "bot",
-		pushMode:            "text",
-		shareFilter:         "pending",
-		sharePromotedByItem: make(map[string][]api.Attachment),
-		wxMPMethod:          "POST",
-		wxMPTargetURL:       "https://api.weixin.qq.com/cgi-bin/draft/batchget",
-		wxMPBodyJSON:        `{"offset":0,"count":10,"no_content":1}`,
+		botDocs:              make(map[string]api.BotDocsResponse),
+		botDocsLoading:       make(map[string]bool),
+		botShares:            make(map[string][]api.BotShareBrief),
+		botCreateIcon:        "bot",
+		groupMessages:        make(map[string][]api.BotGroupMessage),
+		groupMsgsLoading:     make(map[string]bool),
+		groupMsgsError:       make(map[string]string),
+		groupBlackboard:      make(map[string][]api.BlackboardEntry),
+		groupSidecarTab:      "blackboard",
+		groupMutedLocal:      make(map[string]bool),
+		groupCreateMaxHops:   "10",
+		groupAgentOptions:    make(map[string]*groupAgentOptionState),
+		studioFilter:         "active_priority",
+		studioLoungeEnabled:  true,
+		studioSkinOverrides:  make(map[string]string),
+		imActiveTab:          "channels",
+		imSelectedChannel:    "wechat",
+		imShowAdvanced:       make(map[string]bool),
+		imAutoForwardImages:  true,
+		imNotifyEnabled:      true,
+		imForwardApprovals:   true,
+		imForwardFailures:    true,
+		wxBaseURL:            "https://ilinkai.weixin.qq.com",
+		wxCDNBaseURL:         "https://novac2c.cdn.weixin.qq.com/c2c",
+		wxAutoFlush:          true,
+		tgAPIBase:            "https://api.telegram.org",
+		bindChannel:          "wechat",
+		bindMode:             "bot",
+		pushMode:             "text",
+		shareFilter:          "pending",
+		sharePromotedByItem:  make(map[string][]api.Attachment),
+		wxMPMethod:           "POST",
+		wxMPTargetURL:        "https://api.weixin.qq.com/cgi-bin/draft/batchget",
+		wxMPBodyJSON:         `{"offset":0,"count":10,"no_content":1}`,
 	}
 }
 
@@ -720,7 +728,7 @@ func (p *Page) renderTopWorkbenchHeader(c *ui.Context, pal theme.Palette, active
 						}
 
 						btn := ui.ButtonBase(c).
-							Key("collab-tab-" + spec.ID).
+							Key("collab-tab-"+spec.ID).
 							Height(30).
 							Padding(0, 11).
 							Gap(6).

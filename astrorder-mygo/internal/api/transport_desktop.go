@@ -298,5 +298,5 @@ func browserOriginFallback() string {
 
 // PlatformTag returns a short human-readable platform identifier.
 func PlatformTag() string {
-	return fmt.Sprintf("MyGo Desktop · %s/%s", runtime.GOOS, runtime.GOARCH)
+	return fmt.Sprintf("Desktop · %s/%s", runtime.GOOS, runtime.GOARCH)
 }

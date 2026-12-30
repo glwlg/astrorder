@@ -121,10 +121,18 @@ type Workbench struct {
 	prefetchMu       sync.Mutex
 	prefetchAt       map[string]time.Time
 
-	navMu         sync.Mutex
-	navHist       historyStack[NavHistoryEntry]
-	navApplying   bool
-	navBatchDepth int
+	navMu               sync.Mutex
+	navHist             historyStack[NavHistoryEntry]
+	navApplying         bool
+	navBatchDepth       int
+	pendingURLSessionID string
+	pendingURLAgentID   string
+	browserURLUnreg     func()
+
+	liveRefreshMu      sync.Mutex
+	liveRefreshPending map[string]*pendingLiveRefresh
+	liveUsageAt        map[string]time.Time
+	wsHadConnected     atomic.Bool
 }
 
 // NewWorkbench constructs a fully wired M2 Workbench bound to store, client, and collector.
@@ -324,6 +332,9 @@ func NewWorkbench(store *state.Store, client *api.Client, collector *perf.Collec
 		OnClose: func() {
 			w.CloseSettings()
 		},
+		OnUpdateDaemon: func() {
+			w.TriggerDaemonUpdate()
+		},
 	})
 	w.settingsPage.SetMainPluginHost(w.pluginHost)
 	w.collabPage = collab.NewPage(store, client, collab.Callbacks{
@@ -401,6 +412,7 @@ func NewWorkbench(store *state.Store, client *api.Client, collector *perf.Collec
 	w.unsubStore = store.Subscribe(func() {
 		w.Invalidate()
 	})
+	w.initBrowserURLSync()
 	w.syncNavHistory()
 
 	return w
@@ -548,6 +560,24 @@ func (w *Workbench) FocusMainWindow() {
 		win.Show()
 		win.Focus()
 	}
+}
+
+func (w *Workbench) mainWindow() *mygo.Window {
+	if w == nil {
+		return nil
+	}
+	w.mu.Lock()
+	win := w.mainWin
+	w.mu.Unlock()
+	return win
+}
+
+// TriggerDaemonUpdate initiates the user-confirmed small-kernel update flow.
+func (w *Workbench) TriggerDaemonUpdate() {
+	if w == nil || w.tray == nil {
+		return
+	}
+	w.tray.TriggerDaemonUpdate()
 }
 
 // OpenBot opens the Specialist Bots workspace and pre-selects botID.
@@ -1270,6 +1300,8 @@ func (w *Workbench) Stop() {
 	if unsubTheme != nil {
 		unsubTheme()
 	}
+	w.stopLiveRefreshTimers()
+	w.closeBrowserURLSync()
 	w.mu.Lock()
 	w.avatarOpen = false
 	w.avatarRealmID = ""
@@ -1349,7 +1381,9 @@ func (w *Workbench) runLifecycle(ctx context.Context) {
 	w.client.SubscribeEvents(
 		ctx,
 		func(ev api.EventEnvelope) {
+			prevStatus, newTurnID := w.capturePreEventRefreshState(ev)
 			w.store.ApplyEvent(ev)
+			w.handleLiveEventRefresh(ctx, ev, prevStatus, newTurnID)
 			if ev.Type == "notification.created" {
 				w.surfaceLiveNotificationInIsland(ev)
 			}
@@ -1390,6 +1424,12 @@ func (w *Workbench) runLifecycle(ctx context.Context) {
 				st.Connected = connected
 				st.ConnectionError = errStr
 			})
+			if connected && w.wsHadConnected.Swap(true) {
+				// Reconnected after disconnect or OS sleep/wake: transient cursor==0
+				// live events (e.g. Codex deltas/tool items) are never replayed from
+				// the cursor log, so resync bootstrap + active transcript immediately.
+				w.triggerResync(ctx)
+			}
 		}),
 	)
 }
@@ -1454,6 +1494,7 @@ func (w *Workbench) hydrateInitial(ctx context.Context) int64 {
 		agentID, sessionID := w.ensureActiveSession(reqCtx, nooMode, realmID)
 		if agentID != "" && sessionID != "" {
 			sessionStarted.Store(true)
+			w.syncNavHistory()
 			w.markSessionLoadingIfUncached(agentID, sessionID)
 			go w.loadSessionDetails(ctx, agentID, sessionID)
 		}
@@ -1499,6 +1540,7 @@ func (w *Workbench) hydrateInitial(ctx context.Context) int64 {
 		defer wg.Done()
 		if integrations, err := w.client.ListIntegrations(reqCtx); err == nil {
 			w.store.SetIntegrations(integrations)
+			w.hydratePendingIntegrationPage(integrations)
 		}
 	}()
 	go func() {
@@ -1551,6 +1593,7 @@ func (w *Workbench) hydrateInitial(ctx context.Context) int64 {
 	if bootApplied.Load() && !sessionStarted.Load() {
 		agentID, sessionID := w.ensureActiveSession(reqCtx, nooMode, realmID)
 		if agentID != "" && sessionID != "" {
+			w.syncNavHistory()
 			w.markSessionLoadingIfUncached(agentID, sessionID)
 			go w.loadSessionDetails(ctx, agentID, sessionID)
 		}
@@ -1584,6 +1627,8 @@ func (w *Workbench) markSessionLoadingIfUncached(agentID, sessionID string) {
 }
 
 func (w *Workbench) ensureActiveSession(ctx context.Context, noosphereMode bool, realmID string) (string, string) {
+	pendingAID, pendingSID := w.consumePendingURLSession()
+
 	var curKey string
 	var curSess api.Session
 	var hasCur bool
@@ -1602,6 +1647,14 @@ func (w *Workbench) ensureActiveSession(ctx context.Context, noosphereMode bool,
 			allSessions = append(allSessions, s)
 		}
 	})
+	if pendingSID != "" {
+		for _, s := range allSessions {
+			if s.ID == pendingSID && (pendingAID == "" || s.AgentID == pendingAID) && s.AgentID != "" {
+				w.store.SetActiveSession(s.AgentID, s.ID)
+				return s.AgentID, s.ID
+			}
+		}
+	}
 	if hasCur && !curSess.Archived {
 		return curSess.AgentID, curSess.ID
 	}

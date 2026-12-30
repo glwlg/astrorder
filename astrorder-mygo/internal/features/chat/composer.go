@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
@@ -509,6 +510,12 @@ func (v *View) renderQueuedCommandsStrip(c *ui.Context, p theme.Palette, snap *v
 				preview = "附件消息"
 			}
 
+			rawErr := strings.TrimSpace(cmd.Error)
+			friendlyErr := ""
+			if isFailed && rawErr != "" {
+				friendlyErr = friendlyCommandError(rawErr)
+			}
+
 			row := ui.Row(c.Key("queued-cmd-"+cmd.ID)).
 				WidthPercent(100).
 				Padding(7, 11).
@@ -517,14 +524,28 @@ func (v *View) renderQueuedCommandsStrip(c *ui.Context, p theme.Palette, snap *v
 				Radius(10).
 				Background(p.CardBg).
 				Border(1, borderCol)
-			if isFailed && strings.TrimSpace(cmd.Error) != "" {
-				row.Tooltip(strings.TrimSpace(cmd.Error))
+			if isFailed && rawErr != "" {
+				row.Tooltip(rawErr)
 			}
 			row.Children(func() {
-					ui.Box(c).Padding(2, 7).Radius(99).Background(tagBg).Shrink(0).Children(func() {
-						ui.Text(c, tagLabel).FontSize(11).FontWeight(700).TextColor(tagFg).SingleLine()
-					})
+				ui.Box(c).Padding(2, 7).Radius(99).Background(tagBg).Shrink(0).Children(func() {
+					ui.Text(c, tagLabel).FontSize(11).FontWeight(700).TextColor(tagFg).SingleLine()
+				})
 
+				if friendlyErr != "" {
+					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+						ui.Text(c, preview).
+							FontSize(12.5).
+							TextColor(p.Ink).
+							SingleLine().
+							Ellipsis("…")
+						ui.Text(c, "原因："+friendlyErr).
+							FontSize(11).
+							TextColor(p.Red).
+							SingleLine().
+							Ellipsis("…")
+					})
+				} else {
 					ui.Text(c, preview).
 						FontSize(12.5).
 						TextColor(p.Ink).
@@ -532,6 +553,7 @@ func (v *View) renderQueuedCommandsStrip(c *ui.Context, p theme.Palette, snap *v
 						Ellipsis("…").
 						Grow(1).
 						MinWidth(0)
+				}
 
 					if len(cmd.Attachments) > 0 {
 						ui.Box(c).Padding(2, 6).Radius(99).Background(p.WellBg).Shrink(0).Children(func() {
@@ -599,6 +621,44 @@ func (v *View) renderQueuedCommandsStrip(c *ui.Context, p theme.Palette, snap *v
 				})
 		}
 	})
+}
+
+func friendlyCommandError(raw string) string {
+	msg := strings.TrimSpace(raw)
+	if msg == "" {
+		return ""
+	}
+	// Unwrap HTTP JSON envelopes like `HTTP 500: {"detail":"..."}` or `{"error":"..."}`.
+	if idx := strings.IndexByte(msg, '{'); idx >= 0 {
+		var envelope struct {
+			Detail  string `json:"detail"`
+			Error   string `json:"error"`
+			Message string `json:"message"`
+		}
+		if json.Unmarshal([]byte(msg[idx:]), &envelope) == nil {
+			for _, candidate := range []string{envelope.Detail, envelope.Error, envelope.Message} {
+				if trimmed := strings.TrimSpace(candidate); trimmed != "" {
+					msg = trimmed
+					break
+				}
+			}
+		}
+	}
+	lower := strings.ToLower(msg)
+	switch {
+	case strings.Contains(lower, "previous input is unconfirmed"):
+		return "上一条消息状态未确认，请先刷新会话或稍后重试"
+	case strings.Contains(lower, "turn is already running") || strings.Contains(lower, "already in progress") || strings.Contains(lower, "requires an idle session"):
+		return "当前会话正在执行中，请等待完成或改为排队/引导发送"
+	case strings.Contains(lower, "not owned by this runtime") || strings.Contains(lower, "session not found") || strings.Contains(lower, "not attached"):
+		return "会话连接已断开，请刷新或重新打开会话后重试"
+	case strings.Contains(lower, "context deadline exceeded") || strings.Contains(lower, "timed out") || strings.Contains(lower, "timeout"):
+		return "发送超时，请检查会话状态后重试"
+	case strings.Contains(lower, "outside allowed") || strings.Contains(lower, "stage attachment") || strings.Contains(lower, "attachment"):
+		return "附件暂存失败：" + msg
+	default:
+		return msg
+	}
 }
 
 func (v *View) renderComposerRow1(c *ui.Context, p theme.Palette, snap *viewSnapshot, effW float32) {

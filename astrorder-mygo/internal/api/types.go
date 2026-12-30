@@ -112,6 +112,63 @@ type Session struct {
 	Tags                    []string `json:"tags,omitempty"`
 }
 
+// flexBool decodes JSON booleans (true/false), SQLite integers (0/1),
+// numeric/boolean strings ("0"/"1"/"true"/"false"), or null.
+type flexBool bool
+
+func (b *flexBool) UnmarshalJSON(data []byte) error {
+	s := strings.TrimSpace(string(data))
+	switch strings.ToLower(s) {
+	case "", "null", "false", "0", `"false"`, `"0"`, `""`:
+		*b = false
+		return nil
+	case "true", "1", `"true"`, `"1"`:
+		*b = true
+		return nil
+	}
+	var n float64
+	if err := json.Unmarshal(data, &n); err == nil {
+		*b = n != 0
+		return nil
+	}
+	var raw bool
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*b = flexBool(raw)
+	return nil
+}
+
+// UnmarshalJSON tolerates raw SQLite integer boolean columns (0/1) in
+// real-time session.upsert events alongside standard JSON booleans.
+func (s *Session) UnmarshalJSON(data []byte) error {
+	type sessionAlias Session
+	aux := struct {
+		*sessionAlias
+		Live            flexBool `json:"live,omitempty"`
+		IsOpen          flexBool `json:"is_open,omitempty"`
+		Ephemeral       flexBool `json:"ephemeral,omitempty"`
+		WorktreeManaged flexBool `json:"worktree_managed,omitempty"`
+		Archived        flexBool `json:"archived,omitempty"`
+	}{
+		sessionAlias:    (*sessionAlias)(s),
+		Live:            flexBool(s.Live),
+		IsOpen:          flexBool(s.IsOpen),
+		Ephemeral:       flexBool(s.Ephemeral),
+		WorktreeManaged: flexBool(s.WorktreeManaged),
+		Archived:        flexBool(s.Archived),
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	s.Live = bool(aux.Live)
+	s.IsOpen = bool(aux.IsOpen)
+	s.Ephemeral = bool(aux.Ephemeral)
+	s.WorktreeManaged = bool(aux.WorktreeManaged)
+	s.Archived = bool(aux.Archived)
+	return nil
+}
+
 // ScopeKey returns the canonical "<agent_id>::<session_id>" composite key.
 func ScopeKey(agentID, sessionID string) string {
 	return agentID + "::" + sessionID

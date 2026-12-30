@@ -74,5 +74,5 @@ func browserOriginFallback() string {
 
 // PlatformTag returns a short human-readable platform identifier.
 func PlatformTag() string {
-	return "MyGo Web · wasm/webgl2"
+	return "Web · wasm/webgl2"
 }

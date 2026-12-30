@@ -213,8 +213,12 @@ func (s *Store) ApplyEvent(ev api.EventEnvelope) bool {
 }
 
 func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
-	// Deduplicate by (agent_id, id) when an event ID is supplied.
-	if ev.ID != "" {
+	// Deduplicate persisted events (ev.Cursor > 0) by (agent_id, id).
+	// Transient live events (ev.Cursor == 0, e.g. message.delta / message.upsert /
+	// task.live / codex.notification) are never replayed from the cursor log, and
+	// coarse OS clock granularity on Windows can cause rapid bursts to share
+	// timestamps if an older server generates UnixNano-based IDs.
+	if ev.ID != "" && ev.Cursor > 0 {
 		dedupKey := ev.AgentID + "\x00" + ev.ID
 		if _, dup := st.seenEventSet[dedupKey]; dup {
 			return false
@@ -302,14 +306,14 @@ func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
 		return true
 
 	case "session.upsert":
-		var sess api.Session
-		if json.Unmarshal(ev.Data, &sess) != nil || sess.ID == "" || sess.AgentID == "" {
+		sess, ok := decodeSessionEvent(ev)
+		if !ok {
 			return false
 		}
 		key := sess.Key()
 		prev, hadPrev := st.Sessions[key]
-		if hadPrev && prev.Ephemeral {
-			sess.Ephemeral = true
+		if hadPrev {
+			sess = mergeSessionMetadata(prev, sess)
 		}
 		// Protect an idle active session from metadata/attach session.upsert announcements
 		// refreshing its timestamp to "刚刚" when no conversation turn occurred.
@@ -430,7 +434,16 @@ func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
 
 	case "task.upsert", "task.live":
 		var task api.Task
-		if json.Unmarshal(ev.Data, &task) != nil || task.ID == "" || task.SessionID == "" || task.AgentID == "" {
+		if json.Unmarshal(ev.Data, &task) != nil || task.ID == "" {
+			return false
+		}
+		if task.SessionID == "" {
+			task.SessionID = ev.SessionID
+		}
+		if task.AgentID == "" {
+			task.AgentID = ev.AgentID
+		}
+		if task.SessionID == "" || task.AgentID == "" {
 			return false
 		}
 		key := api.ScopeKey(task.AgentID, task.SessionID)
@@ -509,7 +522,27 @@ func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
 		}
 		delete(st.BotGroups, gid)
 		delete(st.BotGroupCoordination, gid)
+		delete(st.BotGroupMessages, gid)
 		recomputeGroupsBusyLocked(st)
+		return true
+
+	case "bot_group.message", "group.message":
+		var msg api.BotGroupMessage
+		if json.Unmarshal(ev.Data, &msg) != nil || strings.TrimSpace(msg.ID) == "" || strings.TrimSpace(msg.GroupID) == "" {
+			return false
+		}
+		if st.BotGroupMessages == nil {
+			st.BotGroupMessages = make(map[string][]api.BotGroupMessage)
+		}
+		existing := st.BotGroupMessages[msg.GroupID]
+		for i := range existing {
+			if existing[i].ID == msg.ID {
+				existing[i] = msg
+				st.BotGroupMessages[msg.GroupID] = existing
+				return true
+			}
+		}
+		st.BotGroupMessages[msg.GroupID] = append(existing, msg)
 		return true
 
 	case "git.branch.changed":
@@ -610,12 +643,23 @@ func reduceMessageLocked(st *State, ev api.EventEnvelope) bool {
 		}
 		msg = merged
 	} else if prev != nil && ev.Type == "message.upsert" {
-		if msg.EffectiveText() == "" && prev.EffectiveText() != "" && msg.Role == "assistant" {
-			// Guard against empty upsert clobbering already-streamed content before catch-up arrives.
-			pending = prev.EffectiveText()
+		isToolMsg := msg.Role == "tool" || msg.Kind == "tool" || prev.Role == "tool" || prev.Kind == "tool"
+		if msg.EffectiveText() == "" && prev.EffectiveText() != "" && (msg.Role == "assistant" || isToolMsg) {
+			// Guard against empty upsert clobbering already-streamed assistant text or tool stdout.
+			if msg.Role == "assistant" && !isToolMsg {
+				pending = prev.EffectiveText()
+			} else {
+				pending = ""
+			}
 			msg.Text = prev.EffectiveText()
 		} else {
 			pending = ""
+		}
+		if isToolMsg && msg.Tool == nil && prev.Tool != nil {
+			msg.Tool = prev.Tool
+		}
+		if msg.CompletedAt == "" && prev.CompletedAt != "" {
+			msg.CompletedAt = prev.CompletedAt
 		}
 		if msg.CreatedAt == "" {
 			msg.CreatedAt = prev.CreatedAt
@@ -729,6 +773,122 @@ func commandStateRank(state string) int {
 	default:
 		return 0
 	}
+}
+
+func decodeSessionEvent(ev api.EventEnvelope) (api.Session, bool) {
+	var sess api.Session
+	if err := json.Unmarshal(ev.Data, &sess); err != nil {
+		// Resilient fallback so unexpected optional field types on a live
+		// session.upsert never drop a running -> idle/error status transition.
+		var raw map[string]any
+		if json.Unmarshal(ev.Data, &raw) != nil || raw == nil {
+			return api.Session{}, false
+		}
+		str := func(k string) string {
+			v, _ := raw[k].(string)
+			return strings.TrimSpace(v)
+		}
+		boolVal := func(k string) bool {
+			switch v := raw[k].(type) {
+			case bool:
+				return v
+			case float64:
+				return v != 0
+			case string:
+				l := strings.ToLower(strings.TrimSpace(v))
+				return l == "1" || l == "true"
+			default:
+				return false
+			}
+		}
+		sess = api.Session{
+			ID:                      str("id"),
+			AgentID:                 str("agent_id"),
+			Title:                   str("title"),
+			Workspace:               str("workspace"),
+			Status:                  str("status"),
+			UpdatedAt:               str("updated_at"),
+			CreatedAt:               str("created_at"),
+			LastUserAt:              str("last_user_at"),
+			Live:                    boolVal("live"),
+			IsOpen:                  boolVal("is_open"),
+			Ephemeral:               boolVal("ephemeral"),
+			NativeKind:              str("native_kind"),
+			SourceID:                str("source_id"),
+			ConnectionID:            str("connection_id"),
+			ProfileName:             str("profile_name"),
+			SourceSessionID:         str("source_session_id"),
+			ProjectID:               str("project_id"),
+			ProjectName:             str("project_name"),
+			HistoryState:            str("history_state"),
+			ControlState:            str("control_state"),
+			SelectedApprovalMode:    str("selected_approval_mode"),
+			SelectedModel:           str("selected_model"),
+			SelectedModelProvider:   str("selected_model_provider"),
+			SelectedReasoningEffort: str("selected_reasoning_effort"),
+			ParentSessionID:         firstNonEmptyStr(str("parent_session_id"), str("handoff_from_session_id")),
+			ParentAgentID:           firstNonEmptyStr(str("parent_agent_id"), str("handoff_from_agent_id")),
+			WorktreeRootWorkspace:   str("worktree_root_workspace"),
+			WorktreeBranch:          str("worktree_branch"),
+			WorktreeManaged:         boolVal("worktree_managed"),
+			Archived:                boolVal("archived"),
+			ArchivedAt:              str("archived_at"),
+		}
+	}
+	if sess.ID == "" {
+		sess.ID = strings.TrimSpace(ev.SessionID)
+	}
+	if sess.AgentID == "" {
+		sess.AgentID = strings.TrimSpace(ev.AgentID)
+	}
+	if sess.ID == "" || sess.AgentID == "" {
+		return api.Session{}, false
+	}
+	return sess, true
+}
+
+// mergeSessionMetadata preserves non-empty join-table metadata (e.g. worktree
+// branch, tags, profile, parent lineage) when a raw sessions-table session.upsert
+// event omits those joined fields.
+func mergeSessionMetadata(prev, incoming api.Session) api.Session {
+	if prev.Ephemeral {
+		incoming.Ephemeral = true
+	}
+	if incoming.Title == "" {
+		incoming.Title = prev.Title
+	}
+	if incoming.Workspace == "" {
+		incoming.Workspace = prev.Workspace
+	}
+	if incoming.CreatedAt == "" {
+		incoming.CreatedAt = prev.CreatedAt
+	}
+	if incoming.LastUserAt == "" {
+		incoming.LastUserAt = prev.LastUserAt
+	}
+	if incoming.ProfileName == "" {
+		incoming.ProfileName = prev.ProfileName
+	}
+	if incoming.ParentSessionID == "" {
+		incoming.ParentSessionID = prev.ParentSessionID
+	}
+	if incoming.ParentAgentID == "" {
+		incoming.ParentAgentID = prev.ParentAgentID
+	}
+	sameWorkspace := incoming.Workspace == "" || prev.Workspace == "" || incoming.Workspace == prev.Workspace
+	if sameWorkspace && incoming.WorktreeRootWorkspace == "" && prev.WorktreeRootWorkspace != "" {
+		incoming.WorktreeRootWorkspace = prev.WorktreeRootWorkspace
+	}
+	if sameWorkspace && incoming.WorktreeBranch == "" && prev.WorktreeBranch != "" {
+		incoming.WorktreeBranch = prev.WorktreeBranch
+		if prev.WorktreeManaged {
+			incoming.WorktreeManaged = true
+		}
+	}
+	if len(incoming.Tags) == 0 && len(prev.Tags) > 0 {
+		incoming.Tags = append([]string(nil), prev.Tags...)
+	}
+	return incoming
 }
 
 func decodeCommandEvent(ev api.EventEnvelope) (api.Command, bool) {
@@ -899,14 +1059,25 @@ func deriveProcessSteps(msgs []api.Message, tasks []api.Task) []ProcessStep {
 			toolName, _ := m.Tool["name"].(string)
 			toolStatus, _ := m.Tool["status"].(string)
 			toolCmd, _ := m.Tool["command"].(string)
+			if toolCmd == "" {
+				if args, ok := m.Tool["arguments"].(map[string]any); ok {
+					toolCmd, _ = args["command"].(string)
+				}
+			}
 			toolTitle, _ := m.Tool["title"].(string)
 			step.ToolName = toolName
 			step.Command = toolCmd
+			step.ToolPayload = m.Tool
 			step.Title = firstNonEmptyStr(toolTitle, toolName)
 			if step.Title == "" {
 				step.Title = "工具调用"
 			}
 			step.Detail = strings.TrimSpace(m.EffectiveText())
+			if step.Detail == "" && m.Tool != nil {
+				if out, ok := m.Tool["output"].(string); ok {
+					step.Detail = strings.TrimSpace(out)
+				}
+			}
 			switch strings.ToLower(strings.TrimSpace(toolStatus)) {
 			case "failed", "error":
 				step.Status = "failed"
@@ -938,11 +1109,49 @@ func deriveProcessSteps(msgs []api.Message, tasks []api.Task) []ProcessStep {
 			StartedAt:   t.CreatedAt,
 			CompletedAt: t.UpdatedAt,
 		}
+		if t.Kind == "tool" {
+			step.ToolName = t.Title
+		}
+		if len(t.Progress) > 0 {
+			step.ToolPayload = t.Progress
+			for _, field := range []string{"output", "error", "result"} {
+				if s, ok := t.Progress[field].(string); ok && strings.TrimSpace(s) != "" {
+					step.Detail = strings.TrimSpace(s)
+					break
+				}
+			}
+		}
 		if step.Title == "" {
 			step.Title = "后台任务"
 		}
 		if idx, exists := seen[step.ID]; exists {
-			steps[idx] = step
+			// Merge conservatively so bare task events never erase richer role:"tool" message details.
+			merged := steps[idx]
+			if step.Status != "" && (merged.Status == "" || merged.Status == "recorded" || step.Status == "completed" || step.Status == "failed") {
+				merged.Status = step.Status
+			}
+			if merged.Title == "" || merged.Title == "工具调用" {
+				merged.Title = step.Title
+			}
+			if merged.ToolName == "" {
+				merged.ToolName = step.ToolName
+			}
+			if merged.Command == "" {
+				merged.Command = step.Command
+			}
+			if merged.Detail == "" {
+				merged.Detail = step.Detail
+			}
+			if len(merged.ToolPayload) == 0 && len(step.ToolPayload) > 0 {
+				merged.ToolPayload = step.ToolPayload
+			}
+			if merged.StartedAt == "" {
+				merged.StartedAt = step.StartedAt
+			}
+			if merged.CompletedAt == "" && (step.Status == "completed" || step.Status == "failed") {
+				merged.CompletedAt = step.CompletedAt
+			}
+			steps[idx] = merged
 		} else {
 			seen[step.ID] = len(steps)
 			steps = append(steps, step)

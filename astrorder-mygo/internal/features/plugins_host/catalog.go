@@ -240,23 +240,40 @@ func LookupWebViewPluginByRoute(route state.Route, subTab string) (ViewerSpec, b
 // ViewerSpecForFile constructs a ready-to-launch ViewerSpec for any heavy file
 // recognized by IsHeavyWebFile. Returns (zero, false) for non-heavy files.
 func ViewerSpecForFile(filePath, localPath, sessionID, connectionID string) (ViewerSpec, bool) {
-	kind, ok := IsHeavyWebFile(filePath)
+	trimmedFile := strings.TrimSpace(filePath)
+	resolvedPath := strings.TrimSpace(localPath)
+	if resolvedPath == "" {
+		resolvedPath = trimmedFile
+	}
+	detectTarget := trimmedFile
+	explicitName := ""
+	if strings.HasPrefix(resolvedPath, "/api/v1/attachments/") {
+		if parsed, err := url.Parse(resolvedPath); err == nil {
+			if n := strings.TrimSpace(parsed.Query().Get("name")); n != "" {
+				explicitName = n
+				detectTarget = n
+			}
+			resolvedPath = parsed.Path
+		}
+	}
+	kind, ok := IsHeavyWebFile(detectTarget)
 	if !ok {
 		return ViewerSpec{}, false
 	}
-	norm := strings.ReplaceAll(strings.TrimSpace(filePath), `\`, "/")
-	name := path.Base(norm)
-	if name == "" || name == "." || name == "/" {
-		name = strings.TrimSpace(filePath)
-	}
-
-	resolvedPath := strings.TrimSpace(localPath)
-	if resolvedPath == "" {
-		resolvedPath = strings.TrimSpace(filePath)
+	name := explicitName
+	if name == "" {
+		norm := strings.ReplaceAll(trimmedFile, `\`, "/")
+		name = path.Base(norm)
+		if name == "" || name == "." || name == "/" {
+			name = trimmedFile
+		}
 	}
 
 	q := url.Values{}
 	q.Set("path", resolvedPath)
+	if strings.HasPrefix(resolvedPath, "/api/v1/attachments/") && name != "" {
+		q.Set("name", name)
+	}
 	if s := strings.TrimSpace(sessionID); s != "" {
 		q.Set("session_id", s)
 	}

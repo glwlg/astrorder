@@ -645,10 +645,12 @@ func (c *Client) QueueMessage(ctx context.Context, sessionID, agentID, text stri
 
 // StopSession stops the active turn in a session via POST /api/v1/commands (action:"stop").
 func (c *Client) StopSession(ctx context.Context, sessionID, agentID string) (Command, error) {
+	target := sessionID
 	return c.CreateCommand(ctx, CommandPayload{
 		AgentID:   agentID,
 		SessionID: sessionID,
 		Action:    "stop",
+		TargetID:  &target,
 	})
 }
 
@@ -1121,12 +1123,12 @@ func (c *Client) ReadFileBytes(ctx context.Context, fullPath, sessionID, connect
 
 // SheetTabPreview matches app-server-go's SheetTabPreview from GET /api/v1/office/preview/sheet.
 type SheetTabPreview struct {
-	Name      string  `json:"name"`
+	Name      string   `json:"name"`
 	Columns   []string `json:"columns"`
-	Rows      [][]any `json:"rows"`
-	TotalRows int     `json:"total_rows"`
-	TotalCols int     `json:"total_cols"`
-	Truncated bool    `json:"truncated"`
+	Rows      [][]any  `json:"rows"`
+	TotalRows int      `json:"total_rows"`
+	TotalCols int      `json:"total_cols"`
+	Truncated bool     `json:"truncated"`
 }
 
 // SheetPreviewResponse matches GET /api/v1/office/preview/sheet.

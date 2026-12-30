@@ -251,7 +251,7 @@ func resolveInlinePathWithWorkspace(rawPath, workspace string) string {
 	if strings.Contains(ws, `\`) && !strings.Contains(ws, "/") {
 		return strings.TrimRight(ws, `\`) + `\` + strings.ReplaceAll(p, "/", `\`)
 	}
-	return filepath.Join(ws, p)
+	return path.Join(ws, strings.ReplaceAll(p, `\`, "/"))
 }
 
 func normalizeComparableImageKey(raw string) string {
@@ -611,6 +611,24 @@ func (v *View) openSidecarFile(fullPath string) {
 }
 
 func (v *View) openSidecarForPath(rawPath string) {
+	trimmedRaw := strings.TrimSpace(rawPath)
+	if strings.HasPrefix(trimmedRaw, "/api/v1/attachments/") {
+		name := ""
+		if parsed, err := url.Parse(trimmedRaw); err == nil {
+			name = strings.TrimSpace(parsed.Query().Get("name"))
+		}
+		if classifyFileChip(name, "").SidecarTab == state.SidecarPreview {
+			v.store.Update(func(st *state.State) {
+				if st.Sidecar.SelectedFilePath != trimmedRaw {
+					st.Sidecar.SelectedFileContent = ""
+				}
+				st.Sidecar.SelectedFilePath = trimmedRaw
+				st.Sidecar.Error = ""
+			})
+			v.openSidecar(state.SidecarPreview)
+			return
+		}
+	}
 	clean, line, endLine := parseLocalFileHrefWithLine(rawPath)
 	v.openSidecarForPathAtLine(clean, line, endLine)
 }

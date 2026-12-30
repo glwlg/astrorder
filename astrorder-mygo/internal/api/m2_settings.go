@@ -1,9 +1,11 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -409,11 +411,25 @@ type PluginSidecarPanelContribution struct {
 	Icon       string `json:"icon,omitempty"`
 }
 
+// PluginMCPServerContribution mirrors pluginhost.MCPServerContribution.
+type PluginMCPServerContribution struct {
+	Slug          string            `json:"slug"`
+	DisplayName   string            `json:"display_name,omitempty"`
+	Description   string            `json:"description,omitempty"`
+	URL           string            `json:"url"`
+	Headers       map[string]string `json:"headers,omitempty"`
+	StaticHeaders map[string]string `json:"static_headers,omitempty"`
+	RequireAuth   *bool             `json:"require_auth,omitempty"`
+	AutoDispatch  *bool             `json:"auto_dispatch,omitempty"`
+	Agents        []string          `json:"agents,omitempty"`
+}
+
 // PluginContributesSpec aggregates manifest contributions for a plugin.
 type PluginContributesSpec struct {
 	Pages         []PluginPageContribution         `json:"pages,omitempty"`
 	Viewers       []PluginViewerContribution       `json:"viewers,omitempty"`
 	SidecarPanels []PluginSidecarPanelContribution `json:"sidecar_panels,omitempty"`
+	MCPServers    []PluginMCPServerContribution    `json:"mcp_servers,omitempty"`
 	AgentSkills   []string                         `json:"agent_skills,omitempty"`
 }
 
@@ -615,7 +631,94 @@ type SSHConnectionRecord struct {
 	Workspace   string `json:"workspace,omitempty"`
 	State       string `json:"state,omitempty"`
 	Connected   bool   `json:"connected,omitempty"`
+	Detail      string `json:"detail,omitempty"`
 	Error       string `json:"error,omitempty"`
+}
+
+// UnmarshalJSON supports both flat SSH records and app-server-go's nested settings object.
+func (r *SSHConnectionRecord) UnmarshalJSON(data []byte) error {
+	type rawSSHRecord struct {
+		ID           string `json:"id"`
+		DisplayName  string `json:"display_name,omitempty"`
+		ProfileName  string `json:"profile_name,omitempty"`
+		Kind         string `json:"kind,omitempty"`
+		Host         string `json:"host,omitempty"`
+		Port         int    `json:"port,omitempty"`
+		User         string `json:"user,omitempty"`
+		Username     string `json:"username,omitempty"`
+		KeyPath      string `json:"key_path,omitempty"`
+		IdentityFile string `json:"identity_file,omitempty"`
+		Workspace    string `json:"workspace,omitempty"`
+		State        string `json:"state,omitempty"`
+		Connected    bool   `json:"connected,omitempty"`
+		Detail       string `json:"detail,omitempty"`
+		Error        string `json:"error,omitempty"`
+		Settings     *struct {
+			DisplayName  string `json:"display_name,omitempty"`
+			ProfileName  string `json:"profile_name,omitempty"`
+			Host         string `json:"host,omitempty"`
+			Port         int    `json:"port,omitempty"`
+			User         string `json:"user,omitempty"`
+			Username     string `json:"username,omitempty"`
+			KeyPath      string `json:"key_path,omitempty"`
+			IdentityFile string `json:"identity_file,omitempty"`
+			Workspace    string `json:"workspace,omitempty"`
+		} `json:"settings,omitempty"`
+	}
+	var raw rawSSHRecord
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*r = SSHConnectionRecord{
+		ID:          raw.ID,
+		DisplayName: raw.DisplayName,
+		ProfileName: raw.ProfileName,
+		Kind:        raw.Kind,
+		Host:        raw.Host,
+		Port:        raw.Port,
+		User:        raw.User,
+		Username:    raw.Username,
+		KeyPath:     raw.KeyPath,
+		Workspace:   raw.Workspace,
+		State:       raw.State,
+		Connected:   raw.Connected,
+		Detail:      raw.Detail,
+		Error:       raw.Error,
+	}
+	if r.KeyPath == "" {
+		r.KeyPath = raw.IdentityFile
+	}
+	if raw.Settings != nil {
+		if r.DisplayName == "" {
+			r.DisplayName = raw.Settings.DisplayName
+		}
+		if r.ProfileName == "" {
+			r.ProfileName = raw.Settings.ProfileName
+		}
+		if r.Host == "" {
+			r.Host = raw.Settings.Host
+		}
+		if r.Port == 0 {
+			r.Port = raw.Settings.Port
+		}
+		if r.User == "" {
+			r.User = raw.Settings.User
+		}
+		if r.Username == "" {
+			r.Username = raw.Settings.Username
+		}
+		if r.KeyPath == "" {
+			if raw.Settings.IdentityFile != "" {
+				r.KeyPath = raw.Settings.IdentityFile
+			} else {
+				r.KeyPath = raw.Settings.KeyPath
+			}
+		}
+		if r.Workspace == "" {
+			r.Workspace = raw.Settings.Workspace
+		}
+	}
+	return nil
 }
 
 // ConnectionsSnapshot matches GET /api/v1/connections.
@@ -624,6 +727,46 @@ type ConnectionsSnapshot struct {
 	SSH   []SSHConnectionRecord `json:"ssh,omitempty"`
 	WSL   []map[string]any      `json:"wsl,omitempty"`
 	Codex map[string]any        `json:"codex,omitempty"`
+}
+
+// UnmarshalJSON accepts both flat `"ssh": [...]` arrays and app-server-go's `"ssh": {"items": [...]}` object.
+func (s *ConnectionsSnapshot) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Local map[string]any   `json:"local,omitempty"`
+		SSH   json.RawMessage  `json:"ssh,omitempty"`
+		WSL   []map[string]any `json:"wsl,omitempty"`
+		Codex map[string]any   `json:"codex,omitempty"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	s.Local = raw.Local
+	s.WSL = raw.WSL
+	s.Codex = raw.Codex
+	s.SSH = nil
+	trimmed := bytes.TrimSpace(raw.SSH)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	if trimmed[0] == '[' {
+		var list []SSHConnectionRecord
+		if err := json.Unmarshal(trimmed, &list); err != nil {
+			return err
+		}
+		s.SSH = list
+		return nil
+	}
+	if trimmed[0] == '{' {
+		var obj struct {
+			Items []SSHConnectionRecord `json:"items"`
+		}
+		if err := json.Unmarshal(trimmed, &obj); err != nil {
+			return err
+		}
+		s.SSH = obj.Items
+		return nil
+	}
+	return fmt.Errorf("unexpected ssh connections JSON: %s", string(trimmed))
 }
 
 // EnvironmentInfo matches items in GET /api/v1/environments.
@@ -965,6 +1108,7 @@ type MCPGatewayService struct {
 	Slug               string              `json:"slug"`
 	DisplayName        string              `json:"display_name"`
 	Description        string              `json:"description,omitempty"`
+	ManagedByPlugin    string              `json:"managed_by_plugin,omitempty"`
 	UpstreamURL        string              `json:"upstream_url"`
 	Enabled            bool                `json:"enabled"`
 	RequireAuth        bool                `json:"require_auth"`

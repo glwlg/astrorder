@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -965,4 +966,63 @@ func TestImageViewerRotateDownloadAndQuoteParity(t *testing.T) {
 
 	// Ensure unused helper check stays clean.
 	_ = context.Background()
+}
+
+func TestFileTreeHoverMoreMenuStaysOpenAfterPointerLeavesRow(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/files/tree" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(api.FileTree{
+				Root: "/ws/demo",
+				Items: []api.FileTreeEntry{
+					{Name: "notes.md", Path: "/ws/demo/notes.md", Size: 128},
+				},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	store := newSeededStore()
+	client := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
+	panel := New(store, client)
+	tt := makePanelTester(store, panel, 980, 740)
+	waitUntil(t, tt, store, "tree loaded", func() bool {
+		return tt.HasText("notes.md")
+	})
+
+	rowRect, ok := tt.Find("notes.md")
+	if !ok {
+		t.Fatalf("notes.md row not found; texts=%v", tt.Texts())
+	}
+	tt.Move(rowRect.X+rowRect.W/2, rowRect.Y+rowRect.H/2)
+	tt.Frame()
+
+	if err := tt.Click("操作·notes.md"); err != nil {
+		t.Fatalf("click hover ··· button: %v", err)
+	}
+	if len(tt.Menu()) == 0 {
+		t.Fatalf("expected file tree popover menu to open after clicking ···")
+	}
+
+	// Move pointer completely off the file tree row and pump frames.
+	tt.Move(10, 10)
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+
+	if len(tt.Menu()) == 0 {
+		t.Fatalf("file tree ··· menu vanished prematurely after pointer left row")
+	}
+	if err := tt.ChooseMenuItem("复制相对路径"); err != nil {
+		t.Fatalf("choose 复制相对路径: %v (menu=%v)", err, tt.Menu())
+	}
+	tt.Frame()
+
+	if got := tt.Clipboard(); got != "notes.md" {
+		t.Fatalf("clipboard = %q, want notes.md", got)
+	}
+	if panel.openFileTreeMenuPath != "" {
+		t.Fatalf("expected openFileTreeMenuPath cleared after close, got %q", panel.openFileTreeMenuPath)
+	}
 }

@@ -471,3 +471,22 @@ func TestViewerSpecForFileResolvesFullPathAndEmbedMode(t *testing.T) {
 		}
 	}
 }
+
+func TestViewerSpecForAttachmentVideoURL(t *testing.T) {
+	spec, ok := ViewerSpecForFile(
+		"/api/v1/attachments/3156bbe6?name=Fancun_Rec_20261230_125005.mp4",
+		"/api/v1/attachments/3156bbe6?name=Fancun_Rec_20261230_125005.mp4",
+		"sess-1", "ssh-wsl",
+	)
+	if !ok || spec.Kind != KindVideo {
+		t.Fatalf("expected KindVideo for attachment mp4, got ok=%v kind=%q", ok, spec.Kind)
+	}
+	u, err := url.Parse(spec.TargetURL)
+	if err != nil {
+		t.Fatalf("parse TargetURL: %v", err)
+	}
+	q := u.Query()
+	if q.Get("path") != "/api/v1/attachments/3156bbe6" || q.Get("name") != "Fancun_Rec_20261230_125005.mp4" {
+		t.Fatalf("unexpected attachment preview query: %q", spec.TargetURL)
+	}
+}

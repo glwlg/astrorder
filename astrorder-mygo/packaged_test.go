@@ -308,6 +308,72 @@ echo '{"ok":true,"state":"running"}'
 	}
 }
 
+func TestCtlClientRunRetriesAfterProvisionOnStaleRootError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script mock ctl test runs on Unix")
+	}
+	tmp := t.TempDir()
+	rootDir := filepath.Join(tmp, "server")
+	binDir := filepath.Join(rootDir, "bin")
+	stateDir := filepath.Join(tmp, "state")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prodJSON := filepath.Join(stateDir, "production.json")
+	if err := os.WriteFile(prodJSON, []byte(`{"environment":{"ASTRORDER_PORT":"30001"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(tmp, "provisioned.flag")
+	logFile := filepath.Join(tmp, "ctl.log")
+	mockCtl := filepath.Join(binDir, "astrorderctl")
+	script := `#!/bin/sh
+echo "$@" >> "` + logFile + `"
+if [ "$1" = "provision" ]; then
+  touch "` + marker + `"
+  echo '{"ok":true}'
+  exit 0
+fi
+if [ "$1" = "service" ] && [ "$2" = "app" ] && [ "$3" = "start" ]; then
+  if [ ! -f "` + marker + `" ]; then
+    echo '{"ok":false,"error":"configured App executable must be inside --root (configured=\"/old/astrorder-app\", root=\"` + rootDir + `\")"}'
+    exit 1
+  fi
+  echo '{"ok":true,"state":"running","port":30001}'
+  exit 0
+fi
+echo '{"ok":true,"state":"running"}'
+`
+	if err := os.WriteFile(mockCtl, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ctl := &CtlClient{CtlPath: mockCtl, RootDir: rootDir, StateDir: stateDir}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	res, err := ctl.Run(ctx, "app", "start", false)
+	if err != nil {
+		t.Fatalf("expected Run to self-heal via provision and retry, got error: %v", err)
+	}
+	if res["ok"] != true || res["state"] != "running" {
+		t.Fatalf("unexpected healed Run result: %+v", res)
+	}
+	rawLog, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := string(rawLog)
+	if !strings.Contains(calls, "provision --root "+rootDir) {
+		t.Fatalf("expected provision call during stale-root recovery, got:\n%s", calls)
+	}
+	if strings.Count(calls, "service app start") != 2 {
+		t.Fatalf("expected exactly 2 app start calls (fail + retry), got:\n%s", calls)
+	}
+}
+
 func TestQuickCommandHUDClassicWailsAndStartupBotOfficeHydration(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

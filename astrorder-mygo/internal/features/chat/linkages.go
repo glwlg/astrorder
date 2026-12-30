@@ -1921,6 +1921,9 @@ func (v *View) configureMarkdownLinkages() {
 					v.openSidecarForPathAtLine(fullPath, 0, 0)
 				}
 			}
+			if m.Item("复制文件").Chosen() {
+				v.copyFileLinkToClipboard(curSnap, fullPath)
+			}
 			if m.Item("在右侧代码编辑器打开").Chosen() {
 				if line > 0 {
 					sidecar.QueuePendingLineJump(cleanPath, line, endLine)
@@ -1938,17 +1941,19 @@ func (v *View) configureMarkdownLinkages() {
 				v.openSidecar(state.SidecarFiles)
 			}
 			if m.Item("用系统默认应用打开").Chosen() {
-				go func(fp string) {
-					if err := openPathFunc(fp); err != nil {
-						v.store.PushToast("打开失败："+err.Error(), state.ToastWarning, 3*time.Second)
-						v.invalidate()
-					}
-				}(fullPath)
+				v.openFileLinkWithSystemApp(curSnap, fullPath, "open")
+			}
+			if m.Item("在文件管理器中显示").Chosen() {
+				v.openFileLinkWithSystemApp(curSnap, fullPath, "reveal")
+			}
+			if m.Item("下载到本地").Chosen() {
+				v.downloadFileLink(curSnap, fullPath)
 			}
 			if m.Item("复制文件路径").Chosen() {
 				writeLinkageClipboard(nil, linkagesFor(v), fullPath)
 				v.store.PushToast("已复制路径", state.ToastSuccess, 2*time.Second)
 			}
+			m.Separator()
 		}
 		m.EditItems()
 	}

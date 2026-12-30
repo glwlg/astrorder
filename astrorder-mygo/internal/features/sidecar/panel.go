@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"path"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -138,6 +137,7 @@ type Panel struct {
 	lastFileQuery        string
 	fileSearchMode       string // "name" | "content"
 	hideHiddenFiles      bool
+	openFileTreeMenuPath string
 	selectedTreePath     string
 	allDirsExpanded      bool
 	newFileOpen          bool
@@ -1390,7 +1390,7 @@ func resolveFullPath(workspace, relOrFull string) string {
 	if strings.Contains(workspace, `\`) {
 		return strings.TrimRight(workspace, `\`) + `\` + strings.ReplaceAll(relOrFull, "/", `\`)
 	}
-	return filepath.Join(workspace, relOrFull)
+	return path.Join(workspace, strings.ReplaceAll(relOrFull, `\`, "/"))
 }
 
 func displayRelPath(workspace, fullPath string) string {

@@ -529,7 +529,8 @@ func makeSeededCollabStore(dark bool) *state.Store {
 			},
 		},
 		Tasks: []api.Task{
-			{ID: "tk-1", SessionID: "sess-bot-1", AgentID: "codex-local", Title: "执行全量竞态测试", Status: "running"},
+			{ID: "tk-1", SessionID: "sess-grp-1", AgentID: "codex-local", Title: "执行全量竞态测试", Status: "running"},
+			{ID: "tk-other", SessionID: "sess-bot-1", AgentID: "codex-local", Title: "无关会话任务", Status: "running"},
 		},
 	})
 	st.SetPluginEnabled("wechat-mp-secret", true)
@@ -804,6 +805,12 @@ func TestGroupsAndCollabStageTab(t *testing.T) {
 	waitUntil(t, tt, "sidecar blackboard and tasks loaded", func() bool {
 		return tt.HasText("群聊黑板与成员") && tt.HasText("#release_gate") && tt.HasText("执行全量竞态测试")
 	})
+	if tt.HasText("无关会话任务") {
+		t.Fatalf("expected unrelated session task filtered out of group sidecar")
+	}
+	if !tt.HasText("正在执行任务") {
+		t.Fatalf("expected live per-member activity card showing 正在执行任务")
+	}
 	if err := tt.Click("黑板"); err != nil {
 		t.Fatalf("click 黑板 to close sidecar: %v", err)
 	}
@@ -832,14 +839,24 @@ func TestGroupsAndCollabStageTab(t *testing.T) {
 		return sent == "@研发官 请合并最终回归结果" && tt.HasText("@研发官 请合并最终回归结果")
 	})
 
-	// Create new group via "+ 新建群聊" modal
+	// Create new group via "+ 新建群聊" modal with per-member model / thinking effort / approval policy
 	if err := tt.Click("+ 新建群聊"); err != nil {
 		t.Fatalf("click + 新建群聊: %v", err)
 	}
 	tt.Frame()
+	if !tt.HasText("添加 Agent") && !tt.HasText("手动添加 Agent") {
+		t.Fatalf("expected agent picker in create group modal")
+	}
 	page.groupCreateName = "发布应急响应组"
 	page.groupCreateDesc = "线上变更协同"
+	page.addGroupAgentMember(api.Agent{ID: "codex-local", Kind: "codex", Name: "Codex", ConnectionID: "local", Status: "ready"})
+	page.groupCreateDrafts[0].ModelKey = encodeModelKey("openai", "gpt-5.6-sol")
+	page.groupCreateDrafts[0].Effort = "high"
+	page.groupCreateDrafts[0].Approval = "full_access"
 	tt.Frame()
+	if !tt.HasText("模型") || !tt.HasText("思考强度") || !tt.HasText("审批模式") {
+		t.Fatalf("expected model / thinking effort / approval controls on member card")
+	}
 	if err := tt.Click("创建群聊"); err != nil {
 		t.Fatalf("click 创建群聊: %v", err)
 	}

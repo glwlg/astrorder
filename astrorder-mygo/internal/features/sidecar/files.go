@@ -515,13 +515,17 @@ func (p *Panel) renderFileTree(c *ui.Context, pal theme.Palette, snap panelSnaps
 	}
 
 	gitMap := buildGitStatusMap(snap)
+	seenFileMenu := false
 	ui.Scroll(c).Key("sidecar-file-tree-scroll").Grow(1).FillWidth().Children(func() {
 		ui.Column(c).FillWidth().Padding(4, 6).Gap(1).Children(func() {
 			for _, r := range rows {
-				p.renderFileTreeRow(c, pal, snap, r, query != "", dirLoading[r.entry.Path], gitMap, svc)
+				p.renderFileTreeRow(c, pal, snap, r, query != "", dirLoading[r.entry.Path], gitMap, svc, &seenFileMenu)
 			}
 		})
 	})
+	if !seenFileMenu {
+		p.openFileTreeMenuPath = ""
+	}
 }
 
 func (p *Panel) renderFileTreeRow(
@@ -533,6 +537,7 @@ func (p *Panel) renderFileTreeRow(
 	isLoadingDir bool,
 	gitMap map[string]string,
 	svc ui.Services,
+	seenFileMenu *bool,
 ) {
 	entry := row.entry
 	selected := (!entry.IsDir && snap.sidecar.SelectedFilePath != "" &&
@@ -563,10 +568,12 @@ func (p *Panel) renderFileTreeRow(
 		Label(entry.Name).
 		PopoverMenu(rowMenu, sidecarPopoverMenuOptions(pal))
 
+	menuOpen := p.openFileTreeMenuPath != "" && p.openFileTreeMenuPath == entry.Path
 	hovered := rowEl.Hovered()
+	showActions := hovered || menuOpen
 	if selected {
 		rowEl.Background(pal.SelectedBg)
-	} else if hovered {
+	} else if showActions {
 		rowEl.Background(pal.CardHover)
 	}
 
@@ -627,7 +634,7 @@ func (p *Panel) renderFileTreeRow(
 		}
 
 		// Git status badge (M / A / D / U / R)
-		if gitStatus != "" && !hovered {
+		if gitStatus != "" && !showActions {
 			lbl, fg, bg := gitStatusBadgeStyle(gitStatus, pal)
 			ui.Box(c).
 				Padding(0.5, 4).
@@ -639,7 +646,7 @@ func (p *Panel) renderFileTreeRow(
 				})
 		}
 
-		if hovered {
+		if showActions {
 			// Subtle inline hover actions: Quote/NewFile + "..." context menu button
 			if entry.IsDir {
 				addBtn := ui.ButtonBase(c).
@@ -698,7 +705,7 @@ func (p *Panel) renderFileTreeRow(
 				Label("操作·" + entry.Name).
 				Tooltip("更多操作").
 				Shrink(0)
-			if moreBtn.Hovered() {
+			if moreBtn.Hovered() || menuOpen {
 				moreBtn.Background(pal.SelectedBg)
 			}
 			moreBtn.Children(func() {
@@ -706,8 +713,19 @@ func (p *Panel) renderFileTreeRow(
 					ui.Icon(c, svg).FontSize(11.5).TextColor(pal.Muted)
 				}
 			})
-			moreBtn.PopoverMenuButton(rowMenu, sidecarPopoverMenuButtonOptions(pal))
-			if moreBtn.Clicked() {
+			btnOpen := menuOpen
+			btnOpts := sidecarPopoverMenuButtonOptions(pal)
+			btnOpts.Open = &btnOpen
+			moreBtn.PopoverMenuButton(rowMenu, btnOpts)
+			if btnOpen {
+				p.openFileTreeMenuPath = entry.Path
+				if seenFileMenu != nil {
+					*seenFileMenu = true
+				}
+			} else if p.openFileTreeMenuPath == entry.Path {
+				p.openFileTreeMenuPath = ""
+			}
+			if moreBtn.Clicked() || btnOpen {
 				actionConsumed = true
 			}
 		} else if isLoadingDir {
@@ -961,7 +979,7 @@ func (p *Panel) renderFileViewerTab(c *ui.Context, pal theme.Palette, snap panel
 	}
 
 	ui.Column(c).
-		Key("sidecar-file-viewer-"+filePath).
+		Key("sidecar-file-viewer-" + filePath).
 		Grow(1).
 		FillWidth().
 		MinHeight(0).
@@ -1395,6 +1413,8 @@ func (p *Panel) renderMarkdownReadingView(c *ui.Context, pal theme.Palette, side
 	tocWidth := float32(184)
 	if sidecarWidth < 520 {
 		tocWidth = 152
+	} else if sidecarWidth >= 900 {
+		tocWidth = 220
 	}
 
 	ui.Row(c).
@@ -1539,7 +1559,7 @@ func (p *Panel) renderMarkdownReadingView(c *ui.Context, pal theme.Palette, side
 			p.mdOpts.Theme = theme.MarkdownTheme(pal)
 			p.mdOpts.WrapCode = true
 			ui.Scroll(c).
-				Key("sidecar-md-preview-scroll-"+doc.path).
+				Key("sidecar-md-preview-scroll-" + doc.path).
 				TrackScroll(&doc.previewScroll).
 				Grow(1).
 				FillHeight().
@@ -1548,7 +1568,6 @@ func (p *Panel) renderMarkdownReadingView(c *ui.Context, pal theme.Palette, side
 				Children(func() {
 					ui.Column(c).
 						FillWidth().
-						MaxWidth(820).
 						Padding(22, 28, 36, 28).
 						Children(func() {
 							markdown.View(c, src, &p.mdOpts)

@@ -93,6 +93,12 @@ type Sidebar struct {
 	hoverPrefetchKey     string
 	hoverPrefetchStart   time.Time
 	hoverPrefetchSentKey string
+
+	// Tracks which hover-revealed "⋮" PopoverMenuButton currently has an open menu
+	// (keyed by treeRow.Key), keeping the trigger button mounted after the popup
+	// overlay backdrop covers the row and drops outer.Hovered().
+	openSessMenuKey string
+	openProjMenuKey string
 }
 
 func (s *Sidebar) snapshot(now time.Time) sidebarSnapshot {
@@ -794,21 +800,23 @@ func (s *Sidebar) renderTreeList(c *ui.Context, p theme.Palette, snap *sidebarSn
 	s.listState.Key = func(i int) any { return rows[i].Key }
 
 	var activeDrag *state.SessionDragPayload
+	seenSessMenu := false
+	seenProjMenu := false
 	ui.List(c, &s.listState, len(rows), func(i int) {
 		row := rows[i]
 		switch row.Kind {
 		case rowPinnedHeader:
 			s.renderSectionHeading(c, p, row.Label, row.Count)
 		case rowPinnedSession:
-			if d := s.renderSessionRow(c, p, snap, row.Session, now, false, true); d != nil {
+			if d := s.renderSessionRow(c, p, snap, row.Key, row.Session, now, false, true, &seenSessMenu); d != nil {
 				activeDrag = d
 			}
 		case rowProjectsHeader:
 			s.renderProjectsSectionHeading(c, p, snap, row)
 		case rowProjectHeader:
-			s.renderProjectHeader(c, p, snap, row.Project, row.Expanded)
+			s.renderProjectHeader(c, p, snap, row.Key, row.Project, row.Expanded, &seenProjMenu)
 		case rowProjectSession:
-			if d := s.renderSessionRow(c, p, snap, row.Session, now, true, false); d != nil {
+			if d := s.renderSessionRow(c, p, snap, row.Key, row.Session, now, true, false, &seenSessMenu); d != nil {
 				activeDrag = d
 			}
 		case rowProjectExpandMore:
@@ -816,7 +824,7 @@ func (s *Sidebar) renderTreeList(c *ui.Context, p theme.Palette, snap *sidebarSn
 		case rowBotsHeader:
 			s.renderBotsHeader(c, p, row.Label, row.Expanded)
 		case rowBotSession:
-			if d := s.renderSessionRow(c, p, snap, row.Session, now, true, false); d != nil {
+			if d := s.renderSessionRow(c, p, snap, row.Key, row.Session, now, true, false, &seenSessMenu); d != nil {
 				activeDrag = d
 			}
 		case rowArchivedHeader:
@@ -837,6 +845,12 @@ func (s *Sidebar) renderTreeList(c *ui.Context, p theme.Palette, snap *sidebarSn
 				})
 		}
 	}).Grow(1).FillWidth().Padding(4, 6, 12, 6).Gap(2).Label("会话列表")
+	if !seenSessMenu {
+		s.openSessMenuKey = ""
+	}
+	if !seenProjMenu {
+		s.openProjMenuKey = ""
+	}
 
 	if s.store.SetActiveSessionDrag(activeDrag) {
 		c.Services().Invalidate()
@@ -1035,7 +1049,7 @@ type projectDragPayload struct {
 	Pinned bool
 }
 
-func (s *Sidebar) renderProjectHeader(c *ui.Context, p theme.Palette, snap *sidebarSnapshot, proj *projectGroup, expanded bool) {
+func (s *Sidebar) renderProjectHeader(c *ui.Context, p theme.Palette, snap *sidebarSnapshot, rowKey string, proj *projectGroup, expanded bool, seenProjMenu *bool) {
 	ap, matchedKey, _ := lookupProjectAppearanceWithKey(snap.ProjectAppearances, snap.Agents, proj)
 	if matchedKey == "" {
 		matchedKey = proj.Key
@@ -1117,6 +1131,8 @@ func (s *Sidebar) renderProjectHeader(c *ui.Context, p theme.Palette, snap *side
 		MarginTop(3).
 		PopoverMenu(projMenu, braunPopoverMenuOptions(p))
 
+	projMenuOpen := s.openProjMenuKey != "" && s.openProjMenuKey == rowKey
+	projHovered := outer.Hovered()
 	// Project drag-to-reorder (1:1 SessionRail.tsx project drag reorder)
 	draggedProj, projDragOver := ui.DragOver[projectDragPayload](outer)
 	if droppedProj, ok := ui.Drop[projectDragPayload](outer); ok && droppedProj.Key != proj.Key {
@@ -1124,7 +1140,7 @@ func (s *Sidebar) renderProjectHeader(c *ui.Context, p theme.Palette, snap *side
 	}
 	if projDragOver && draggedProj.Key != proj.Key {
 		outer.BorderWidth(2, 1, 1, 1).BorderColor(p.Orange)
-	} else if outer.Hovered() {
+	} else if projHovered || projMenuOpen {
 		outer.Background(p.CardHover).Border(1, p.BorderStrong)
 	}
 
@@ -1264,7 +1280,8 @@ func (s *Sidebar) renderProjectHeader(c *ui.Context, p theme.Palette, snap *side
 
 		// Hover-revealed quick actions: Bot jump button (if matched) + overflow menu ("⋮").
 		// Placed BEFORE keyed plusBtn so plusBtn stays pinned at its exact right-edge X coordinate and identity.
-		if outer.Hovered() {
+		// Keep mounted while projMenuOpen so the popup overlay backdrop covering outer does not unmount projMoreBtn.
+		if projHovered || projMenuOpen {
 			if proj.MatchedBot != nil {
 				botID := proj.MatchedBot.ID
 				botName := strings.TrimSpace(proj.MatchedBot.Name)
@@ -1306,7 +1323,7 @@ func (s *Sidebar) renderProjectHeader(c *ui.Context, p theme.Palette, snap *side
 				Label("项目操作 " + proj.Label).
 				Tooltip("项目菜单").
 				Shrink(0)
-			if projMoreBtn.Hovered() {
+			if projMoreBtn.Hovered() || projMenuOpen {
 				projMoreBtn.Background(p.WellBg)
 			}
 			projMoreBtn.Children(func() {
@@ -1314,7 +1331,18 @@ func (s *Sidebar) renderProjectHeader(c *ui.Context, p theme.Palette, snap *side
 					ui.Icon(c, ic).FontSize(12).TextColor(p.Muted).Rotate(90)
 				}
 			})
-			projMoreBtn.PopoverMenuButton(projMenu, braunPopoverMenuButtonOptions(p))
+			btnOpen := projMenuOpen
+			btnOpts := braunPopoverMenuButtonOptions(p)
+			btnOpts.Open = &btnOpen
+			projMoreBtn.PopoverMenuButton(projMenu, btnOpts)
+			if btnOpen {
+				s.openProjMenuKey = rowKey
+				if seenProjMenu != nil {
+					*seenProjMenu = true
+				}
+			} else if s.openProjMenuKey == rowKey {
+				s.openProjMenuKey = ""
+			}
 		}
 
 		// Right "+" quick create session button (stationary key & right-edge position)
@@ -1341,7 +1369,7 @@ func (s *Sidebar) renderProjectHeader(c *ui.Context, p theme.Palette, snap *side
 	})
 }
 
-func (s *Sidebar) renderSessionRow(c *ui.Context, p theme.Palette, snap *sidebarSnapshot, sess api.Session, now time.Time, indented, pinned bool) *state.SessionDragPayload {
+func (s *Sidebar) renderSessionRow(c *ui.Context, p theme.Palette, snap *sidebarSnapshot, rowKey string, sess api.Session, now time.Time, indented, pinned bool, seenSessMenu *bool) *state.SessionDragPayload {
 	sessKey := sess.Key()
 	active := snap.ActiveSessionKey == sessKey
 	isUnread := snap.UnreadSessions[sessKey]
@@ -1496,7 +1524,9 @@ func (s *Sidebar) renderSessionRow(c *ui.Context, p theme.Palette, snap *sidebar
 		outer.PopoverMenu(sessMenu, braunPopoverMenuOptions(p))
 	}
 
+	menuOpen := !batchMode && s.openSessMenuKey != "" && s.openSessMenuKey == rowKey
 	hovered := outer.Hovered()
+	showActions := !batchMode && (hovered || menuOpen)
 	if hovered && !active && !batchMode && s.cb.OnPrefetchSession != nil {
 		if s.hoverPrefetchKey != sessKey {
 			s.hoverPrefetchKey = sessKey
@@ -1514,7 +1544,7 @@ func (s *Sidebar) renderSessionRow(c *ui.Context, p theme.Palette, snap *sidebar
 			outer.InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.85)).
 				Shadow(0, 1, 3, 0, ui.RGBA(24, 23, 19, 0.08))
 		}
-	} else if hovered {
+	} else if hovered || menuOpen {
 		outer.Background(p.CardHover).Border(1, p.Border.Alpha(0.75))
 	} else if sess.Status == "running" {
 		outer.Background(p.BlueSoft).Border(1, p.Blue.Alpha(0.28))
@@ -1664,9 +1694,10 @@ func (s *Sidebar) renderSessionRow(c *ui.Context, p theme.Palette, snap *sidebar
 		}
 
 		// Right trailing cluster: hover quick actions (Pin/Unpin + More Menu + Delete) matching SessionRail.tsx,
+		// kept mounted while menuOpen so the popup overlay backdrop dropping outer.Hovered() cannot dismiss the menu;
 		// otherwise crisp relative timestamp + subtle pin pip when pinned.
-		if !batchMode && hovered {
-			ui.Row(c).Gap(1).AlignItems(ui.Center).Shrink(0).Children(func() {
+		if showActions {
+			ui.Row(c.Key("sess-actions:"+sessKey)).Gap(1).AlignItems(ui.Center).Shrink(0).Children(func() {
 				pinTip := "置顶会话"
 				pinAria := "置顶会话 " + title
 				if isPinned {
@@ -1705,7 +1736,7 @@ func (s *Sidebar) renderSessionRow(c *ui.Context, p theme.Palette, snap *sidebar
 					Cursor(ui.CursorPointer).
 					Label("会话操作 " + title).
 					Tooltip("更多操作")
-				if sessMoreBtn.Hovered() {
+				if sessMoreBtn.Hovered() || menuOpen {
 					sessMoreBtn.Background(p.WellBg)
 				}
 				sessMoreBtn.Children(func() {
@@ -1713,7 +1744,18 @@ func (s *Sidebar) renderSessionRow(c *ui.Context, p theme.Palette, snap *sidebar
 						ui.Icon(c, ic).FontSize(11.5).TextColor(p.Muted).Rotate(90)
 					}
 				})
-				sessMoreBtn.PopoverMenuButton(sessMenu, braunPopoverMenuButtonOptions(p))
+				btnOpen := menuOpen
+				btnOpts := braunPopoverMenuButtonOptions(p)
+				btnOpts.Open = &btnOpen
+				sessMoreBtn.PopoverMenuButton(sessMenu, btnOpts)
+				if btnOpen {
+					s.openSessMenuKey = rowKey
+					if seenSessMenu != nil {
+						*seenSessMenu = true
+					}
+				} else if s.openSessMenuKey == rowKey {
+					s.openSessMenuKey = ""
+				}
 
 				delBtn := ui.ButtonBase(c.Key("sess-del:" + sessKey)).
 					Size(20, 20).

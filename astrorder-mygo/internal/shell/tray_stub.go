@@ -11,5 +11,6 @@ type DesktopOptions struct {
 type desktopTrayManager struct{}
 
 func newDesktopTrayManager(_ *Workbench) *desktopTrayManager { return &desktopTrayManager{} }
-func (*desktopTrayManager) Setup(_ DesktopOptions)           {}
-func (*desktopTrayManager) Close()                           {}
+func (*desktopTrayManager) Setup(_ DesktopOptions) {}
+func (*desktopTrayManager) Close()                 {}
+func (*desktopTrayManager) TriggerDaemonUpdate()   {}

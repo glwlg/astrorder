@@ -34,6 +34,7 @@ type Callbacks struct {
 	OnToggleTheme    func()
 	OnTogglePerfHUD  func()
 	OnClose          func()
+	OnUpdateDaemon   func()
 }
 
 // TabGroup categorizes tabs in the 13-Tab Settings Workbench.

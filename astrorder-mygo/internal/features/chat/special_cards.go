@@ -2,6 +2,7 @@ package chat
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -693,6 +694,16 @@ func (v *View) renderFileAttachmentChips(c *ui.Context, p theme.Palette, keyPref
 				if clickable && chip.Clicked() {
 					if targetPath != "" {
 						v.openSidecarForPath(targetPath)
+					} else if meta.SidecarTab == state.SidecarPreview && strings.HasPrefix(strings.TrimSpace(f.URL), "/api/v1/attachments/") {
+						target := strings.TrimSpace(f.URL)
+						if f.Name != "" && !strings.Contains(target, "name=") {
+							sep := "?"
+							if strings.Contains(target, "?") {
+								sep = "&"
+							}
+							target += sep + "name=" + url.QueryEscape(f.Name)
+						}
+						v.openSidecarForPath(target)
 					} else if isSafeAttachmentURL(f.URL, f.MediaType) {
 						resolved := f.URL
 						if v.client != nil {

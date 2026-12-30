@@ -120,10 +120,15 @@ func describeTrayTooltip(appState, daemonState map[string]any) string {
 }
 
 // daemonStopNeedsConfirmation guards user-initiated small-kernel stop/restart/update:
-// active sessions or any non-running/unreadable state requires explicit user confirmation.
+// active sessions or any non-running/non-stopped/unreadable state requires explicit user confirmation.
+// When the daemon is already cleanly stopped (ok==true, state=="stopped"), no sessions can be interrupted.
 func daemonStopNeedsConfirmation(daemon map[string]any) (bool, string) {
 	if daemon == nil {
 		return true, "无法读取小内核权威状态。"
+	}
+	stateVal, _ := daemon["state"].(string)
+	if stateVal == "stopped" && daemon["ok"] == true {
+		return false, ""
 	}
 	active, complete := daemon["active_sessions"].(map[string]any)
 	if !complete {
@@ -132,21 +137,37 @@ func daemonStopNeedsConfirmation(daemon map[string]any) (bool, string) {
 	if len(active) > 0 {
 		return true, fmt.Sprintf("当前有 %d 个运行中或等待审批的会话。", len(active))
 	}
-	if stateVal, _ := daemon["state"].(string); stateVal != "running" {
+	if stateVal != "running" {
 		return true, "无法确认小内核中的会话状态。"
 	}
 	return false, ""
 }
 
+// Testable dialog hooks for desktop tray kernel actions.
+var (
+	trayDialogMessageFn = func(opts mygo.MessageOptions) (mygo.MessageResult, error) {
+		return mygo.Dialog.Message(opts)
+	}
+	trayAppReadyFn = func() bool {
+		return mygo.App.IsReady()
+	}
+	trayAppActivateFn = func() {
+		if mygo.App.IsReady() {
+			mygo.App.Focus()
+		}
+	}
+)
+
 type desktopTrayManager struct {
 	wb *Workbench
 
-	mu          sync.Mutex
-	tray        *mygo.Tray
-	registered  []string
-	pollCancel  context.CancelFunc
-	trayUnclick func()
-	opWorking   atomic.Bool
+	mu             sync.Mutex
+	tray           *mygo.Tray
+	registered     []string
+	pollCancel     context.CancelFunc
+	trayUnclick    func()
+	requestRefresh func()
+	opWorking      atomic.Bool
 }
 
 func newDesktopTrayManager(wb *Workbench) *desktopTrayManager {
@@ -256,7 +277,7 @@ func (m *desktopTrayManager) setupTray() {
 	)
 
 	type kernelControlItems struct {
-		parent, detail, start, restart, stop *mygo.MenuItem
+		parent, detail, start, restart, stop, update *mygo.MenuItem
 	}
 	var kernelControls map[string]kernelControlItems
 
@@ -306,15 +327,17 @@ func (m *desktopTrayManager) setupTray() {
 				restartItem,
 				stopItem,
 			}
+			var updateItem *mygo.MenuItem
 			if target == "daemon" {
+				updateItem = &mygo.MenuItem{
+					Label: trayDaemonUpdateLabel,
+					Click: func(*mygo.MenuItem, *mygo.Window) {
+						m.runKernelAction(ctrl, "daemon", "update", requestRefresh)
+					},
+				}
 				sub = append(sub,
 					mygo.Separator(),
-					&mygo.MenuItem{
-						Label: trayDaemonUpdateLabel,
-						Click: func(*mygo.MenuItem, *mygo.Window) {
-							m.runKernelAction(ctrl, "daemon", "update", requestRefresh)
-						},
-					},
+					updateItem,
 				)
 			}
 			parentItem := &mygo.MenuItem{
@@ -328,6 +351,7 @@ func (m *desktopTrayManager) setupTray() {
 				start:   startItem,
 				restart: restartItem,
 				stop:    stopItem,
+				update:  updateItem,
 			}
 		}
 
@@ -382,10 +406,25 @@ func (m *desktopTrayManager) setupTray() {
 				"app":    trayAppServiceLabel,
 				"daemon": trayDaemonServiceLabel,
 			}
+			tickCount := 0
+			daemonUpdateAvail := false
+			forceUpdateCheck := true
 			for {
 				readCtx, stop := context.WithTimeout(pollCtx, 8*time.Second)
 				status, _ := ctrl.Status(readCtx)
 				stop()
+				if pollCtx.Err() != nil {
+					return
+				}
+				if forceUpdateCheck || tickCount%3 == 0 {
+					chkCtx, chkCancel := context.WithTimeout(pollCtx, 5*time.Second)
+					if upInfo, upErr := ctrl.Run(chkCtx, "daemon", "update-check", false); upErr == nil && upInfo != nil {
+						daemonUpdateAvail = upInfo["update_available"] == true
+					}
+					chkCancel()
+					forceUpdateCheck = false
+				}
+				tickCount++
 				if pollCtx.Err() != nil {
 					return
 				}
@@ -397,6 +436,10 @@ func (m *desktopTrayManager) setupTray() {
 				appDesc := describeKernel(names["app"], appRaw)
 				daemonDesc := describeKernel(names["daemon"], daemonRaw)
 				tooltip := describeTrayTooltip(appRaw, daemonRaw)
+				updateLabel := trayDaemonUpdateLabel
+				if daemonUpdateAvail {
+					updateLabel = trayDaemonUpdateLabel + " · 有新版本"
+				}
 
 				mygo.RunOnMain(func() {
 					if pollCtx.Err() != nil {
@@ -421,6 +464,9 @@ func (m *desktopTrayManager) setupTray() {
 						c.start.SetEnabled(daemonDesc.CanStart)
 						c.restart.SetEnabled(daemonDesc.CanRestart)
 						c.stop.SetEnabled(daemonDesc.CanStop)
+						if c.update != nil {
+							c.update.SetLabel(updateLabel)
+						}
 					}
 					tray.SetToolTip(tooltip)
 				})
@@ -429,6 +475,7 @@ func (m *desktopTrayManager) setupTray() {
 				case <-pollCtx.Done():
 					return
 				case <-refreshCh:
+					forceUpdateCheck = true
 				case <-ticker.C:
 				}
 			}
@@ -439,7 +486,30 @@ func (m *desktopTrayManager) setupTray() {
 	m.tray = tray
 	m.pollCancel = pollCancel
 	m.trayUnclick = unclick
+	m.requestRefresh = requestRefresh
 	m.mu.Unlock()
+}
+
+// TriggerDaemonUpdate invokes the same user-confirmed small-kernel update flow used
+// by the system tray "小内核 → 更新小内核" menu item (e.g., from Settings → 关于与更新).
+func (m *desktopTrayManager) TriggerDaemonUpdate() {
+	if m == nil || m.wb == nil {
+		return
+	}
+	ctrl := m.wb.kernelController()
+	if ctrl == nil {
+		if m.wb.store != nil {
+			m.wb.store.PushToast("当前运行模式未连接本机内核控制器，无法直接更新小内核", state.ToastWarning, 4*time.Second)
+		}
+		return
+	}
+	m.mu.Lock()
+	reqRefresh := m.requestRefresh
+	m.mu.Unlock()
+	if reqRefresh == nil {
+		reqRefresh = func() {}
+	}
+	m.runKernelAction(ctrl, "daemon", "update", reqRefresh)
 }
 
 func (m *desktopTrayManager) copyAccessToken(ctrl KernelController) {
@@ -457,8 +527,34 @@ func (m *desktopTrayManager) copyAccessToken(ctrl KernelController) {
 	m.wb.store.PushToast("已复制网页登录口令到剪贴板", state.ToastSuccess, 3*time.Second)
 }
 
+func (m *desktopTrayManager) foregroundDialogParent() *mygo.Window {
+	if m == nil || m.wb == nil {
+		return nil
+	}
+	// Bring the Astrorder main window to the foreground BEFORE presenting any Windows
+	// modal dialog from a tray menu click — otherwise Windows Foreground Lock leaves
+	// unowned TaskDialogIndirect dialogs hidden behind maximized/other apps.
+	m.wb.FocusMainWindow()
+	trayAppActivateFn()
+	return m.wb.mainWindow()
+}
+
+func (m *desktopTrayManager) showKernelDialog(msgType mygo.MessageType, title, message, detail string) {
+	if !trayAppReadyFn() {
+		return
+	}
+	parent := m.foregroundDialogParent()
+	_, _ = trayDialogMessageFn(mygo.MessageOptions{
+		Parent:  parent,
+		Type:    msgType,
+		Title:   title,
+		Message: message,
+		Detail:  detail,
+	})
+}
+
 func (m *desktopTrayManager) confirmDaemonAction(action, detail string) bool {
-	if !mygo.App.IsReady() {
+	if !trayAppReadyFn() {
 		return false
 	}
 	verb := "停止"
@@ -467,21 +563,31 @@ func (m *desktopTrayManager) confirmDaemonAction(action, detail string) bool {
 	} else if action == "update" {
 		verb = "更新并重启"
 	}
-	res, err := mygo.Dialog.Message(mygo.MessageOptions{
+	parent := m.foregroundDialogParent()
+	// Place Confirm at index 0 and Cancel at index 1 (with Cancel as DefaultButton & CancelButton)
+	// so both Win32 TaskDialogIndirect AND legacy MessageBoxW (MB_OKCANCEL: IDOK=0, IDCANCEL=1)
+	// map button 0 = confirm and button 1 = cancel consistently.
+	res, err := trayDialogMessageFn(mygo.MessageOptions{
+		Parent:        parent,
 		Type:          mygo.MessageQuestion,
 		Title:         "确认操作小内核",
 		Message:       fmt.Sprintf("确认%s小内核？", verb),
 		Detail:        detail + "此操作可能中断正在运行的任务。",
-		Buttons:       []string{"取消", "确认继续"},
-		DefaultButton: 0,
-		CancelButton:  0,
+		Buttons:       []string{"确认继续", "取消"},
+		DefaultButton: 1,
+		CancelButton:  1,
 	})
-	return err == nil && res.Button == 1
+	return err == nil && res.Button == 0
 }
 
 func (m *desktopTrayManager) runKernelAction(ctrl KernelController, target, action string, requestRefresh func()) {
+	if requestRefresh == nil {
+		requestRefresh = func() {}
+	}
 	if !m.opWorking.CompareAndSwap(false, true) {
-		m.wb.store.PushToast("另一个服务操作正在执行，请稍候", state.ToastWarning, 3*time.Second)
+		if m.wb != nil && m.wb.store != nil {
+			m.wb.store.PushToast("另一个服务操作正在执行，请稍候", state.ToastWarning, 3*time.Second)
+		}
 		return
 	}
 	go func() {
@@ -492,13 +598,21 @@ func (m *desktopTrayManager) runKernelAction(ctrl KernelController, target, acti
 		if target == "daemon" {
 			name = trayDaemonServiceLabel
 		}
+		pushToast := func(msg string, kind state.ToastKind, dur time.Duration) {
+			if m.wb != nil && m.wb.store != nil {
+				m.wb.store.PushToast(msg, kind, dur)
+			}
+		}
 
 		if target == "daemon" && action == "update" {
+			pushToast("正在检查小内核更新…", state.ToastInfo, 2500*time.Millisecond)
 			checkCtx, cancelCheck := context.WithTimeout(context.Background(), 10*time.Second)
 			updateInfo, err := ctrl.Run(checkCtx, "daemon", "update-check", false)
 			cancelCheck()
 			if err != nil {
-				mygo.Dialog.Error("小内核更新检查失败", err.Error())
+				log.Printf("astrorder-mygo: daemon update-check failed: %v", err)
+				pushToast("小内核更新检查失败："+err.Error(), state.ToastError, 5*time.Second)
+				m.showKernelDialog(mygo.MessageError, "小内核更新检查失败", "小内核更新检查失败", err.Error())
 				return
 			}
 			if updateInfo["update_available"] != true {
@@ -506,11 +620,9 @@ func (m *desktopTrayManager) runKernelAction(ctrl KernelController, target, acti
 				if msg == "" {
 					msg = "当前小内核已是最新版本，无需更新。"
 				}
-				_, _ = mygo.Dialog.Message(mygo.MessageOptions{
-					Type:    mygo.MessageInfo,
-					Title:   "小内核更新",
-					Message: msg,
-				})
+				log.Printf("astrorder-mygo: daemon update-check: no update available (%s)", msg)
+				pushToast(msg, state.ToastInfo, 4*time.Second)
+				m.showKernelDialog(mygo.MessageInfo, "小内核更新", msg, "")
 				return
 			}
 		}
@@ -526,17 +638,25 @@ func (m *desktopTrayManager) runKernelAction(ctrl KernelController, target, acti
 			}
 			if needed, detail := daemonStopNeedsConfirmation(daemonRaw); needed {
 				if !m.confirmDaemonAction(action, detail) {
+					log.Printf("astrorder-mygo: user cancelled daemon %s (%s)", action, detail)
+					pushToast("已取消"+name+"操作", state.ToastInfo, 2500*time.Millisecond)
 					return
 				}
 				confirmActive = true
 			}
 		}
 
+		if target == "daemon" && action == "update" {
+			pushToast("正在更新并重启小内核，请稍候…", state.ToastInfo, 8*time.Second)
+		}
+
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		result, err := ctrl.Run(ctx, target, action, confirmActive)
 		if err != nil {
-			mygo.Dialog.Error(name+"操作未完成", err.Error())
+			log.Printf("astrorder-mygo: kernel %s %s failed: %v", target, action, err)
+			pushToast(name+"操作失败："+err.Error(), state.ToastError, 5*time.Second)
+			m.showKernelDialog(mygo.MessageError, name+"操作未完成", name+"操作未完成", err.Error())
 			return
 		}
 		if result["ok"] != true && result["state"] != "cancelled" {
@@ -544,7 +664,9 @@ func (m *desktopTrayManager) runKernelAction(ctrl KernelController, target, acti
 			if msg == "" {
 				msg = "操作尚未生效，请稍后刷新状态或重试"
 			}
-			mygo.Dialog.Error(name+"操作未完成", msg)
+			log.Printf("astrorder-mygo: kernel %s %s not ok: %s", target, action, msg)
+			pushToast(name+"操作未完成："+msg, state.ToastError, 5*time.Second)
+			m.showKernelDialog(mygo.MessageError, name+"操作未完成", name+"操作未完成", msg)
 			return
 		}
 		if action == "update" && result["ok"] == true {
@@ -552,13 +674,11 @@ func (m *desktopTrayManager) runKernelAction(ctrl KernelController, target, acti
 			if msg == "" {
 				msg = "小内核更新已完成。"
 			}
-			_, _ = mygo.Dialog.Message(mygo.MessageOptions{
-				Type:    mygo.MessageInfo,
-				Title:   "小内核更新",
-				Message: msg,
-			})
+			log.Printf("astrorder-mygo: daemon update succeeded: %s", msg)
+			pushToast(msg, state.ToastSuccess, 4*time.Second)
+			m.showKernelDialog(mygo.MessageInfo, "小内核更新", msg, "")
 		} else {
-			m.wb.store.PushToast(name+"操作已完成", state.ToastSuccess, 3*time.Second)
+			pushToast(name+"操作已完成", state.ToastSuccess, 3*time.Second)
 		}
 	}()
 }

@@ -241,7 +241,7 @@ func (p *Page) renderNetworkTab(c *ui.Context, pal theme.Palette, svc ui.Service
 		}
 
 		ui.Row(c).FillWidth().Wrap().Gap(10).Children(func() {
-			braunMetricCard(c, pal, "net-m-ep", "当前后端端点", endpointURL, "MyGo Client Endpoint", pal.Ink)
+			braunMetricCard(c, pal, "net-m-ep", "当前后端端点", endpointURL, "Astrorder Client Endpoint", pal.Ink)
 			braunMetricCard(c, pal, "net-m-lan", "局域网访问地址 (LAN)", lanURL, fmt.Sprintf("监听端口 %d", port), pal.Blue)
 		})
 	})

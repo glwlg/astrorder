@@ -1342,13 +1342,13 @@ func (m *MobileApp) renderMoreRootMenu(c *ui.Context, p theme.Palette, snap *mob
 							}
 							ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
 								ui.Text(c, "关于星序 iOS 原生版").FontSize(14.5).FontWeight(600).TextColor(p.Ink).SingleLine()
-								ui.Text(c, "MyGo Metal GPU 原生架构 · 零 WebView").FontSize(11.5).TextColor(p.Muted).SingleLine()
+								ui.Text(c, "原生 GPU 渲染架构 · 零 WebView").FontSize(11.5).TextColor(p.Muted).SingleLine()
 							})
 							mobBadge(c, "iOS", p.Orange, p.OrangeSoft)
 						})
 						if aboutRow.Clicked() {
 							m.triggerHaptic()
-							m.pushToast("星序 iOS 原生版 · MyGo Metal GPU", state.ToastInfo)
+							m.pushToast("星序 iOS 原生版", state.ToastInfo)
 						}
 					})
 			})

@@ -1,10 +1,10 @@
 package collab
 
 import (
+	"context"
 	"fmt"
-	"sort"
-	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
@@ -90,21 +90,18 @@ func (p *Page) loadGroupDetailAsync(groupID string, force bool) {
 		return
 	}
 	p.groupMsgsLoading[groupID] = true
+	delete(p.groupMsgsError, groupID)
 	p.mu.Unlock()
 
 	go func(id string) {
-		ctx, cancel := apiCtx()
-		defer cancel()
-
-		msgs, msgsErr := p.client.ListGroupMessages(ctx, id)
-		grp, grpErr := p.client.GetBotGroup(ctx, id)
-		bb, bbErr := p.client.GetBlackboard(ctx, "group:"+id)
+		// Fetch fast metadata (group header + blackboard) immediately so UI renders
+		// without waiting for suspended member sessions to wake up.
+		metaCtx, metaCancel := apiCtx()
+		grp, grpErr := p.client.GetBotGroup(metaCtx, id)
+		bb, bbErr := p.client.GetBlackboard(metaCtx, "group:"+id)
+		metaCancel()
 
 		p.mu.Lock()
-		delete(p.groupMsgsLoading, id)
-		if msgsErr == nil {
-			p.groupMessages[id] = msgs
-		}
 		if grpErr == nil && grp.ID != "" {
 			for i := range p.groups {
 				if p.groups[i].ID == grp.ID {
@@ -115,6 +112,23 @@ func (p *Page) loadGroupDetailAsync(groupID string, force bool) {
 		}
 		if bbErr == nil {
 			p.groupBlackboard[id] = bb.Entries
+		}
+		p.mu.Unlock()
+		p.invalidate()
+
+		// Cross-machine group message hydration may cold-wake suspended Antigravity/SSH
+		// sessions; allow 60s instead of the default 15s apiCtx() timeout.
+		msgCtx, msgCancel := context.WithTimeout(context.Background(), 60*time.Second)
+		msgs, msgsErr := p.client.ListGroupMessages(msgCtx, id)
+		msgCancel()
+
+		p.mu.Lock()
+		delete(p.groupMsgsLoading, id)
+		if msgsErr == nil {
+			p.groupMessages[id] = msgs
+			delete(p.groupMsgsError, id)
+		} else {
+			p.groupMsgsError[id] = msgsErr.Error()
 		}
 		p.mu.Unlock()
 		p.invalidate()
@@ -187,6 +201,61 @@ func groupMemberToneColor(index int, pal theme.Palette) ui.Color {
 	return palette[index%len(palette)]
 }
 
+func resolveGroupMentionLabel(grp api.BotGroup, raw string) string {
+	t := strings.TrimSpace(strings.TrimPrefix(raw, "@"))
+	if t == "" {
+		return raw
+	}
+	if strings.EqualFold(t, "all") || t == "所有人" {
+		return "所有人"
+	}
+	for _, m := range grp.Members {
+		if (m.ID != "" && m.ID == t) || (m.AgentID != "" && m.AgentID == t) {
+			return memberDisplayName(m)
+		}
+		if m.Alias != nil && strings.EqualFold(strings.TrimSpace(*m.Alias), t) {
+			return strings.TrimSpace(*m.Alias)
+		}
+	}
+	return t
+}
+
+func mergeGroupMessages(base, live []api.BotGroupMessage) []api.BotGroupMessage {
+	if len(live) == 0 {
+		return base
+	}
+	if len(base) == 0 {
+		return append([]api.BotGroupMessage(nil), live...)
+	}
+	out := append([]api.BotGroupMessage(nil), base...)
+	idxByID := make(map[string]int, len(out))
+	for i, m := range out {
+		if m.ID != "" {
+			idxByID[m.ID] = i
+		}
+	}
+	for _, lm := range live {
+		if lm.ID == "" {
+			continue
+		}
+		if idx, ok := idxByID[lm.ID]; ok {
+			out[idx] = lm
+		} else {
+			idxByID[lm.ID] = len(out)
+			out = append(out, lm)
+		}
+	}
+	return out
+}
+
+type groupLiveContext struct {
+	coordination string
+	sessions     map[string]api.Session
+	tasksByScope map[string][]api.Task
+	msgsByScope  map[string][]api.Message
+	approvals    []api.Approval
+}
+
 func (p *Page) renderGroupsTab(c *ui.Context, pal theme.Palette) {
 	p.mu.RLock()
 	groups := append([]api.BotGroup(nil), p.groups...)
@@ -197,21 +266,73 @@ func (p *Page) renderGroupsTab(c *ui.Context, pal theme.Palette) {
 	busy := p.groupActionBusy
 	msgs := append([]api.BotGroupMessage(nil), p.groupMessages[selectedID]...)
 	msgsLoading := p.groupMsgsLoading[selectedID]
+	msgsErr := p.groupMsgsError[selectedID]
 	bbEntries := append([]api.BlackboardEntry(nil), p.groupBlackboard[selectedID]...)
 	p.mu.RUnlock()
 
 	var agents map[string]api.Agent
+	var liveGroups map[string]api.BotGroup
+	var liveCoords map[string]string
+	var liveGroupMsgs []api.BotGroupMessage
 	var allTasks []api.Task
+	live := groupLiveContext{
+		sessions:     make(map[string]api.Session),
+		tasksByScope: make(map[string][]api.Task),
+		msgsByScope:  make(map[string][]api.Message),
+	}
 	if p.store != nil {
 		p.store.Read(func(st *state.State) {
 			agents = make(map[string]api.Agent, len(st.Agents))
 			for k, v := range st.Agents {
 				agents[k] = v
 			}
-			for _, list := range st.Tasks {
-				allTasks = append(allTasks, list...)
+			if len(st.BotGroups) > 0 {
+				liveGroups = make(map[string]api.BotGroup, len(st.BotGroups))
+				for k, v := range st.BotGroups {
+					liveGroups[k] = v
+				}
+			}
+			if len(st.BotGroupCoordination) > 0 {
+				liveCoords = make(map[string]string, len(st.BotGroupCoordination))
+				for k, v := range st.BotGroupCoordination {
+					liveCoords[k] = v
+				}
+			}
+			for k, s := range st.Sessions {
+				live.sessions[k] = s
+			}
+			for k, list := range st.Tasks {
+				cp := append([]api.Task(nil), list...)
+				live.tasksByScope[k] = cp
+				allTasks = append(allTasks, cp...)
+			}
+			for k, list := range st.Messages {
+				if len(list) > 0 {
+					// Keep only tail slice to inspect latest live thinking/tool activity cleanly.
+					start := len(list) - 8
+					if start < 0 {
+						start = 0
+					}
+					live.msgsByScope[k] = append([]api.Message(nil), list[start:]...)
+				}
+			}
+			for _, ap := range st.Approvals {
+				if ap.State == "pending" {
+					live.approvals = append(live.approvals, ap)
+				}
+			}
+			if selectedID != "" && len(st.BotGroupMessages[selectedID]) > 0 {
+				liveGroupMsgs = append([]api.BotGroupMessage(nil), st.BotGroupMessages[selectedID]...)
 			}
 		})
+	}
+
+	// Overlay live SSE bot_group.upsert snapshots onto the local list so active speakers,
+	// hop counts, and member running states update instantaneously.
+	for i := range groups {
+		if lg, ok := liveGroups[groups[i].ID]; ok {
+			groups[i] = lg
+		}
 	}
 
 	var selected *api.BotGroup
@@ -224,6 +345,36 @@ func (p *Page) renderGroupsTab(c *ui.Context, pal theme.Palette) {
 	if selected == nil && len(groups) > 0 {
 		selected = &groups[0]
 		p.selectGroup(selected.ID)
+	}
+	if selected != nil {
+		if selected.ID != selectedID && p.store != nil {
+			p.store.Read(func(st *state.State) {
+				if len(st.BotGroupMessages[selected.ID]) > 0 {
+					liveGroupMsgs = append([]api.BotGroupMessage(nil), st.BotGroupMessages[selected.ID]...)
+				}
+			})
+		}
+		msgs = mergeGroupMessages(msgs, liveGroupMsgs)
+		live.coordination = liveCoords[selected.ID]
+	}
+
+	// Scope sidecar tasks to ONLY sessions belonging to the selected group's members
+	// (avoids leaking hundreds of unrelated global workspace tasks into the group sidecar).
+	var groupTasks []api.Task
+	if selected != nil {
+		memberSessKeys := make(map[string]bool, len(selected.Members))
+		for _, m := range selected.Members {
+			if st, ok := memberStateFor(*selected, m); ok && strings.TrimSpace(st.SessionID) != "" {
+				memberSessKeys[api.ScopeKey(m.AgentID, st.SessionID)] = true
+			}
+		}
+		if len(memberSessKeys) > 0 {
+			for k := range memberSessKeys {
+				groupTasks = append(groupTasks, live.tasksByScope[k]...)
+			}
+		} else {
+			groupTasks = allTasks
+		}
 	}
 
 	// Auto-open right Blackboard Sidecar once when blackboard has entries (matching BotGroupChatPage.tsx).
@@ -299,7 +450,7 @@ func (p *Page) renderGroupsTab(c *ui.Context, pal theme.Palette) {
 								border = pal.Orange
 							}
 							row := ui.ButtonBase(c).
-								Key("group-item-" + g.ID).
+								Key("group-item-"+g.ID).
 								FillWidth().
 								Column().
 								AlignItems(ui.Start).
@@ -387,25 +538,34 @@ func (p *Page) renderGroupsTab(c *ui.Context, pal theme.Palette) {
 			}
 
 			grp := *selected
-			p.renderGroupHeader(c, pal, grp, showSidecar, len(bbEntries), busy)
-			p.renderGroupMemberPills(c, pal, grp, agents)
-			p.renderGroupTranscript(c, pal, grp, msgs, msgsLoading, agents)
+			p.renderGroupHeader(c, pal, grp, live, showSidecar, len(bbEntries), busy)
+			p.renderGroupMemberPills(c, pal, grp, live, agents)
+			p.renderGroupTranscript(c, pal, grp, msgs, msgsLoading, msgsErr, live, agents)
 			p.renderGroupComposer(c, pal, grp, busy)
 		})
 
 		// === Right Group Sidecar Drawer (1:1 GroupSidecarPanel.tsx) ===
 		if selected != nil && showSidecar {
-			p.renderGroupSidecarDrawer(c, pal, *selected, bbEntries, allTasks, agents)
+			p.renderGroupSidecarDrawer(c, pal, *selected, bbEntries, groupTasks, agents)
 		}
 	})
 }
 
-func (p *Page) renderGroupHeader(c *ui.Context, pal theme.Palette, grp api.BotGroup, sidecarOpen bool, bbCount int, busy string) {
+func (p *Page) renderGroupHeader(c *ui.Context, pal theme.Palette, grp api.BotGroup, live groupLiveContext, sidecarOpen bool, bbCount int, busy string) {
 	maxH := grp.MaxHops
 	if maxH <= 0 {
 		maxH = 4
 	}
-	hasLive := len(grp.ActiveSpeakers) > 0 || (grp.ActiveSpeaker != nil && *grp.ActiveSpeaker != "")
+	hasLive := live.coordination == "running" || live.coordination == "deciding" || len(grp.ActiveSpeakers) > 0 || (grp.ActiveSpeaker != nil && *grp.ActiveSpeaker != "")
+	if !hasLive {
+		for _, m := range grp.Members {
+			st, _ := memberStateFor(grp, m)
+			if isMemberSpeakingLive(grp, m, st, live) {
+				hasLive = true
+				break
+			}
+		}
+	}
 	hopRatio := float32(grp.ActiveHop) / float32(maxH)
 	if hopRatio < 0 {
 		hopRatio = 0
@@ -415,7 +575,7 @@ func (p *Page) renderGroupHeader(c *ui.Context, pal theme.Palette, grp api.BotGr
 	}
 
 	ui.Row(c).
-		Key("group-header-" + grp.ID).
+		Key("group-header-"+grp.ID).
 		FillWidth().
 		Padding(12, 18).
 		Gap(12).
@@ -504,6 +664,11 @@ func (p *Page) renderGroupHeader(c *ui.Context, pal theme.Palette, grp api.BotGr
 				p.invalidate()
 			}
 
+			editBtn := keycapBtn(c, pal, "group-edit-btn", "settings", "设置", "群聊设置（成员、模型、思考强度与审批模式）", busy != "")
+			if editBtn.Clicked() {
+				p.openEditGroupModal(grp)
+			}
+
 			stopBtn := keycapBtn(c, pal, "group-stop-btn", "stop", "停止", "停止当前群聊接力发言", busy != "")
 			if stopBtn.Clicked() {
 				p.stopBotGroup(grp.ID)
@@ -524,7 +689,20 @@ func (p *Page) renderGroupHeader(c *ui.Context, pal theme.Palette, grp api.BotGr
 		})
 }
 
-func (p *Page) renderGroupMemberPills(c *ui.Context, pal theme.Palette, grp api.BotGroup, agents map[string]api.Agent) {
+func isMemberSpeakingLive(g api.BotGroup, m api.BotGroupMember, st api.BotGroupMemberState, live groupLiveContext) bool {
+	if isMemberSpeaking(g, m, st) {
+		return true
+	}
+	if strings.TrimSpace(st.SessionID) != "" {
+		if sess, ok := live.sessions[api.ScopeKey(m.AgentID, st.SessionID)]; ok {
+			s := strings.ToLower(strings.TrimSpace(sess.Status))
+			return s == "running" || s == "waiting_approval"
+		}
+	}
+	return false
+}
+
+func (p *Page) renderGroupMemberPills(c *ui.Context, pal theme.Palette, grp api.BotGroup, live groupLiveContext, agents map[string]api.Agent) {
 	allMuted := len(grp.Members) > 0
 	for _, m := range grp.Members {
 		st, _ := memberStateFor(grp, m)
@@ -536,7 +714,7 @@ func (p *Page) renderGroupMemberPills(c *ui.Context, pal theme.Palette, grp api.
 	}
 
 	ui.Row(c).
-		Key("group-members-strip-" + grp.ID).
+		Key("group-members-strip-"+grp.ID).
 		FillWidth().
 		Padding(8, 18).
 		Gap(7).
@@ -549,7 +727,7 @@ func (p *Page) renderGroupMemberPills(c *ui.Context, pal theme.Palette, grp api.
 		Children(func() {
 			// "所有成员" broadcast toggle chip (1:1 GroupChatHeader.tsx)
 			allBtn := ui.ButtonBase(c).
-				Key("group-all-members-" + grp.ID).
+				Key("group-all-members-"+grp.ID).
 				Height(28).
 				Padding(0, 10).
 				Gap(5).
@@ -589,7 +767,7 @@ func (p *Page) renderGroupMemberPills(c *ui.Context, pal theme.Palette, grp api.
 				m := m
 				name := memberDisplayName(m)
 				st, _ := memberStateFor(grp, m)
-				speaking := isMemberSpeaking(grp, m, st)
+				speaking := isMemberSpeakingLive(grp, m, st, live)
 				mk := grp.ID + ":" + m.ID + ":" + m.AgentID
 				muted := st.Muted || p.groupMutedLocal[mk]
 				tone := groupMemberToneColor(idx, pal)
@@ -620,7 +798,7 @@ func (p *Page) renderGroupMemberPills(c *ui.Context, pal theme.Palette, grp api.
 				}
 
 				ui.Row(c).
-					Key("group-member-pill-" + grp.ID + "-" + m.AgentID + "-" + m.ID).
+					Key("group-member-pill-"+grp.ID+"-"+m.AgentID+"-"+m.ID).
 					Height(30).
 					Padding(0, 8, 0, 5).
 					Gap(6).
@@ -713,9 +891,12 @@ func (p *Page) renderGroupTranscript(
 	grp api.BotGroup,
 	msgs []api.BotGroupMessage,
 	loading bool,
+	loadErr string,
+	live groupLiveContext,
 	agents map[string]api.Agent,
 ) {
 	memberIndexByID := make(map[string]int, len(grp.Members))
+	memberSessionOwners := make(map[string]api.BotGroupMember, len(grp.Members))
 	for i, m := range grp.Members {
 		if m.ID != "" {
 			memberIndexByID[m.ID] = i
@@ -723,27 +904,161 @@ func (p *Page) renderGroupTranscript(
 		if m.AgentID != "" {
 			memberIndexByID[m.AgentID] = i
 		}
-	}
-
-	// Collect speaking names for bottom live activity bar
-	var speakingNames []string
-	for _, m := range grp.Members {
-		st, _ := memberStateFor(grp, m)
-		if isMemberSpeaking(grp, m, st) {
-			speakingNames = append(speakingNames, memberDisplayName(m))
+		if st, ok := memberStateFor(grp, m); ok && strings.TrimSpace(st.SessionID) != "" {
+			memberSessionOwners[api.ScopeKey(m.AgentID, st.SessionID)] = m
 		}
 	}
 
+	// Collect pending approvals targeting any member session in this group.
+	var groupApprovals []api.Approval
+	pendingApprovalByScope := make(map[string]api.Approval)
+	for _, ap := range live.approvals {
+		sk := api.ScopeKey(ap.AgentID, ap.SessionID)
+		if _, ok := memberSessionOwners[sk]; ok {
+			groupApprovals = append(groupApprovals, ap)
+			if _, exists := pendingApprovalByScope[sk]; !exists {
+				pendingApprovalByScope[sk] = ap
+			}
+		}
+	}
+
+	// Collect active members (speaking / running / waiting approval) for live per-member activity cards.
+	type activeMemberCard struct {
+		idx      int
+		member   api.BotGroupMember
+		st       api.BotGroupMemberState
+		phase    string // working | thinking | tool | approval
+		title    string
+		detail   string
+		approval bool
+	}
+	var activeCards []activeMemberCard
+	for idx, m := range grp.Members {
+		st, _ := memberStateFor(grp, m)
+		sk := ""
+		if strings.TrimSpace(st.SessionID) != "" {
+			sk = api.ScopeKey(m.AgentID, st.SessionID)
+		}
+		_, hasAppr := pendingApprovalByScope[sk]
+		if !isMemberSpeakingLive(grp, m, st, live) && !hasAppr {
+			continue
+		}
+		phase := "working"
+		title := "正在处理中"
+		detail := "脑力小马达已启动，稍候带着结果回来。"
+		if hasAppr {
+			phase = "approval"
+			title = "等待你的授权"
+			detail = strings.TrimSpace(pendingApprovalByScope[sk].Title)
+			if detail == "" {
+				detail = "需要你点个头，就能继续啦。"
+			}
+		} else if sk != "" {
+			// Inspect live running task first (shows exact shell command / tool being executed!)
+			for ti := len(live.tasksByScope[sk]) - 1; ti >= 0; ti-- {
+				tk := live.tasksByScope[sk][ti]
+				ts := strings.ToLower(strings.TrimSpace(tk.Status))
+				if ts == "running" || ts == "in_progress" || ts == "pending" {
+					phase = "tool"
+					title = "正在执行任务"
+					if strings.TrimSpace(tk.Title) != "" {
+						detail = strings.TrimSpace(tk.Title)
+					} else {
+						detail = "袖子挽好了，正在动手处理。"
+					}
+					break
+				}
+			}
+			// Fall back to latest in-progress session message (thinking / tool)
+			if phase == "working" {
+				smsgs := live.msgsByScope[sk]
+				if len(smsgs) > 0 {
+					last := smsgs[len(smsgs)-1]
+					switch last.Kind {
+					case "thinking":
+						phase = "thinking"
+						title = "正在思考中"
+						detail = "灵感正在连线，稍等一下下。"
+					case "tool":
+						phase = "tool"
+						title = "正在执行任务"
+						if tTitle, _ := last.Tool["title"].(string); strings.TrimSpace(tTitle) != "" {
+							detail = strings.TrimSpace(tTitle)
+						} else {
+							detail = "袖子挽好了，正在动手处理。"
+						}
+					default:
+						if txt := strings.TrimSpace(last.EffectiveText()); txt != "" && last.Role == "assistant" {
+							r := []rune(strings.ReplaceAll(txt, "\n", " "))
+							if len(r) > 96 {
+								detail = string(r[:96]) + "…"
+							} else {
+								detail = string(r)
+							}
+						}
+					}
+				}
+			}
+		}
+		activeCards = append(activeCards, activeMemberCard{
+			idx:      idx,
+			member:   m,
+			st:       st,
+			phase:    phase,
+			title:    title,
+			detail:   detail,
+			approval: hasAppr,
+		})
+	}
+
 	ui.Scroll(c).Key("group-transcript-" + grp.ID).Grow(1).FillWidth().MinHeight(0).Children(func() {
-		ui.Column(c).FillWidth().Padding(18, 22).Gap(14).MaxWidth(980).Children(func() {
+		// Full-width transcript canvas (no narrow left-pinned MaxWidth) so right-aligned
+		// user messages anchor cleanly to the right edge on wide/ultrawide displays.
+		ui.Column(c).FillWidth().Padding(18, 28).Gap(14).Children(func() {
 			if loading && len(msgs) == 0 {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(16, 0).Children(func() {
 					theme.LiveSpinner(c, pal, 14)
-					ui.Text(c, "正在加载群聊消息…").FontSize(12.5).TextColor(pal.Muted)
+					ui.Text(c, "正在加载群聊消息（如成员会话休眠中将自动唤醒）…").FontSize(12.5).TextColor(pal.Muted)
 				})
 				return
 			}
-			if len(msgs) == 0 {
+			if loadErr != "" && len(msgs) == 0 {
+				ui.Column(c).
+					FillWidth().
+					MaxWidth(720).
+					Padding(16, 18).
+					Gap(10).
+					Radius(10).
+					Background(pal.RedSoft).
+					Border(1, pal.Red).
+					Children(func() {
+						ui.Text(c, "加载群聊消息失败").FontSize(13.5).FontWeight(700).TextColor(pal.Red)
+						ui.Text(c, loadErr).FontSize(12).TextColor(pal.Ink)
+						retryBtn := keycapBtn(c, pal, "grp-msgs-retry-"+grp.ID, "refresh", "重新加载", "重新拉取群聊消息", false)
+						if retryBtn.Clicked() {
+							p.loadGroupDetailAsync(grp.ID, true)
+						}
+					})
+				return
+			}
+			if loadErr != "" {
+				ui.Row(c).
+					FillWidth().
+					Padding(8, 12).
+					Gap(10).
+					AlignItems(ui.Center).
+					Radius(8).
+					Background(pal.AmberSoft).
+					Border(1, pal.Amber).
+					Children(func() {
+						ui.Text(c, "同步历史消息异常："+loadErr).FontSize(11.5).TextColor(pal.Amber).Grow(1).MinWidth(0)
+						retryBtn := keycapBtn(c, pal, "grp-msgs-retry-inline-"+grp.ID, "refresh", "重试", "重新同步群聊消息", false)
+						if retryBtn.Clicked() {
+							p.loadGroupDetailAsync(grp.ID, true)
+						}
+					})
+			}
+			if len(msgs) == 0 && len(activeCards) == 0 && len(groupApprovals) == 0 {
 				ui.Column(c).FillWidth().Padding(40, 16).Gap(8).AlignItems(ui.Center).Children(func() {
 					skeuoIcon(c, "chat", "chat", 30, pal.Subtle)
 					ui.Text(c, "群聊暂无消息").FontSize(14).FontWeight(700).TextColor(pal.Muted)
@@ -766,7 +1081,7 @@ func (p *Page) renderGroupTranscript(
 				if isUser {
 					// Right-aligned User Bubble (1:1 GroupChatMessage.tsx)
 					ui.Row(c).Key("group-msg-" + m.ID).FillWidth().Justify(ui.End).Gap(10).AlignItems(ui.Start).Children(func() {
-						ui.Column(c).MaxWidth(640).Gap(4).AlignItems(ui.End).Children(func() {
+						ui.Column(c).MaxWidth(760).Gap(4).AlignItems(ui.End).Children(func() {
 							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 								if m.CreatedAt != "" {
 									ui.Text(c, compactTime(m.CreatedAt)).Font("monospace").FontSize(10).TextColor(pal.Subtle).SingleLine()
@@ -783,7 +1098,7 @@ func (p *Page) renderGroupTranscript(
 									if len(m.Mentions) > 0 {
 										ui.Row(c).Gap(5).Wrap().Children(func() {
 											for _, mt := range m.Mentions {
-												statusPill(c, pal, "@"+mt, pal.Orange, pal.OrangeSoft, false)
+												statusPill(c, pal, "@"+resolveGroupMentionLabel(grp, mt), pal.Orange, pal.OrangeSoft, false)
 											}
 										})
 									}
@@ -829,7 +1144,7 @@ func (p *Page) renderGroupTranscript(
 							agentAvatar(c, agentKindKey(m.SenderID, agents), pal.Dark, 22, tone)
 						})
 
-					ui.Column(c).Grow(1).MinWidth(0).MaxWidth(760).Gap(4).Children(func() {
+					ui.Column(c).Grow(1).MinWidth(0).MaxWidth(920).Gap(4).Children(func() {
 						// Author meta row
 						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
 							ui.Text(c, sender).FontSize(12.5).FontWeight(700).TextColor(pal.Ink).SingleLine()
@@ -842,7 +1157,7 @@ func (p *Page) renderGroupTranscript(
 								statusPill(c, pal, fmt.Sprintf("接力 #%d", m.HopCount), pal.Violet, pal.VioletSoft, false)
 							}
 							for _, mt := range m.Mentions {
-								statusPill(c, pal, "@"+mt, pal.Orange, pal.OrangeSoft, false)
+								statusPill(c, pal, "@"+resolveGroupMentionLabel(grp, mt), pal.Orange, pal.OrangeSoft, false)
 							}
 							ui.Box(c).Grow(1)
 							if m.SessionID != "" && m.SenderID != "" {
@@ -883,29 +1198,156 @@ func (p *Page) renderGroupTranscript(
 				})
 			}
 
-			// Live Activity Bar when members are actively speaking
-			if len(speakingNames) > 0 {
+			// Inline Pending Approval Cards for group members (1:1 BotGroupChatPage.tsx)
+			for _, ap := range groupApprovals {
+				ap := ap
+				owner := memberSessionOwners[api.ScopeKey(ap.AgentID, ap.SessionID)]
+				ownerName := memberDisplayName(owner)
+				apTitle := strings.TrimSpace(ap.Title)
+				if apTitle == "" {
+					apTitle = "等待授权"
+				}
 				ui.Row(c).
-					Key("group-live-activity-" + grp.ID).
-					Padding(8, 12).
-					Gap(8).
+					Key("group-approval-"+ap.ID).
+					FillWidth().
+					Padding(10, 14).
+					Gap(10).
 					AlignItems(ui.Center).
-					Radius(99).
-					Background(pal.BlueSoft).
-					Border(1, pal.Blue).
-					Shrink(0).
+					Radius(10).
+					Background(pal.AmberSoft).
+					Border(1, pal.Amber).
 					Children(func() {
-						theme.LiveSpinner(c, pal, 12)
-						ui.Text(c, strings.Join(speakingNames, "、")+" 正在思考并准备接力发言…").FontSize(11.5).FontWeight(600).TextColor(pal.Blue).SingleLine()
+						ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+								statusPill(c, pal, ownerName+" · 等待授权", pal.Amber, pal.CardBg, true)
+								ui.Text(c, apTitle).FontSize(12.5).FontWeight(700).TextColor(pal.Ink).SingleLine().Ellipsis("…")
+							})
+							if strings.TrimSpace(ap.Detail) != "" {
+								ui.Text(c, strings.TrimSpace(ap.Detail)).Font("monospace").FontSize(11).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+							}
+						})
+						allowBtn := primaryBtn(c, pal, "grp-appr-ok-"+ap.ID, "check", "允许", false)
+						if allowBtn.Clicked() {
+							p.respondGroupApproval(ap, "approve")
+						}
+						denyBtn := dangerBtn(c, pal, "grp-appr-no-"+ap.ID, "x", "拒绝", false)
+						if denyBtn.Clicked() {
+							p.respondGroupApproval(ap, "cancel")
+						}
 					})
+			}
+
+			// Live Per-Member Activity Cards (1:1 GroupChatActivity.tsx + live tool progress!)
+			if live.coordination == "deciding" || len(activeCards) > 0 {
+				ui.Column(c).Key("group-live-activity-" + grp.ID).FillWidth().Gap(8).Children(func() {
+					if live.coordination == "deciding" {
+						ui.Row(c).
+							FillWidth().
+							MaxWidth(760).
+							Padding(10, 14).
+							Gap(10).
+							AlignItems(ui.Center).
+							Radius(10).
+							Background(pal.VioletSoft).
+							Border(1, pal.Violet).
+							Children(func() {
+								theme.LiveSpinner(c, pal, 14)
+								ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+									ui.Text(c, "决策模型 正在思考下一棒").FontSize(12.5).FontWeight(700).TextColor(pal.Violet).SingleLine()
+									ui.Text(c, "接力棒交给谁，正在安排中…").FontSize(11.5).TextColor(pal.Muted).SingleLine()
+								})
+							})
+					}
+					for _, ac := range activeCards {
+						ac := ac
+						name := memberDisplayName(ac.member)
+						tone := groupMemberToneColor(ac.idx, pal)
+						bg, border := pal.CardBg, pal.Border
+						phaseCol, phaseBg := pal.Blue, pal.BlueSoft
+						if ac.approval {
+							bg, border = pal.AmberSoft, pal.Amber
+							phaseCol, phaseBg = pal.Amber, pal.CardBg
+						} else if ac.phase == "tool" {
+							phaseCol, phaseBg = pal.Orange, pal.OrangeSoft
+						} else if ac.phase == "thinking" {
+							phaseCol, phaseBg = pal.Violet, pal.VioletSoft
+						}
+						ui.Row(c).
+							Key("group-activity-"+ac.member.ID+"-"+ac.member.AgentID).
+							FillWidth().
+							MaxWidth(820).
+							Padding(10, 14).
+							Gap(10).
+							AlignItems(ui.Center).
+							Radius(10).
+							Background(bg).
+							Border(1, border).
+							Children(func() {
+								ui.Box(c).
+									Size(28, 28).
+									Radius(99).
+									Background(pal.CanvasBg).
+									Border(1.5, tone).
+									Center().
+									Shrink(0).
+									Children(func() {
+										agentAvatar(c, agentKindKey(ac.member.AgentID, agents), pal.Dark, 19, tone)
+									})
+								ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+									ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+										ui.Text(c, name).FontSize(12.5).FontWeight(700).TextColor(pal.Ink).SingleLine()
+										statusPill(c, pal, ac.title, phaseCol, phaseBg, true)
+										if !ac.approval {
+											theme.LiveSpinner(c, pal, 11)
+										}
+									})
+									ui.Text(c, ac.detail).Font("monospace").FontSize(11).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+								})
+								if strings.TrimSpace(ac.st.SessionID) != "" {
+									goBtn := keycapBtn(c, pal, "grp-act-open-"+ac.member.ID, "external-link", "查看会话", "打开 "+name+" 的实时会话", false)
+									if goBtn.Clicked() {
+										p.openSession(ac.member.AgentID, ac.st.SessionID)
+									}
+								}
+							})
+					}
+				})
 			}
 		})
 	})
 }
 
+func (p *Page) respondGroupApproval(ap api.Approval, action string) {
+	if p.client == nil || strings.TrimSpace(ap.AgentID) == "" || strings.TrimSpace(ap.SessionID) == "" {
+		return
+	}
+	target := strings.TrimSpace(ap.TargetID)
+	if target == "" {
+		target = ap.ID
+	}
+	go func() {
+		ctx, cancel := apiCtx()
+		defer cancel()
+		_, err := p.client.CreateCommand(ctx, api.CommandPayload{
+			AgentID:   ap.AgentID,
+			SessionID: ap.SessionID,
+			Action:    action,
+			TargetID:  &target,
+		})
+		if err != nil {
+			p.pushToast("审批提交失败："+err.Error(), state.ToastError)
+		} else if action == "approve" {
+			p.pushToast("已允许成员继续执行", state.ToastSuccess)
+		} else {
+			p.pushToast("已拒绝该操作", state.ToastInfo)
+		}
+		p.invalidate()
+	}()
+}
+
 func (p *Page) renderGroupComposer(c *ui.Context, pal theme.Palette, grp api.BotGroup, busy string) {
 	ui.Column(c).
-		Key("group-composer-" + grp.ID).
+		Key("group-composer-"+grp.ID).
 		FillWidth().
 		Padding(10, 18, 14, 18).
 		Gap(8).
@@ -919,7 +1361,7 @@ func (p *Page) renderGroupComposer(c *ui.Context, pal theme.Palette, grp api.Bot
 				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
 					ui.Text(c, "快捷提及:").FontSize(11).FontWeight(600).TextColor(pal.Subtle).Shrink(0)
 					allChip := ui.ButtonBase(c).
-						Key("group-mention-all-" + grp.ID).
+						Key("group-mention-all-"+grp.ID).
 						Height(22).
 						Padding(0, 8).
 						Radius(99).
@@ -940,7 +1382,7 @@ func (p *Page) renderGroupComposer(c *ui.Context, pal theme.Palette, grp api.Bot
 						m := m
 						name := memberDisplayName(m)
 						chip := ui.ButtonBase(c).
-							Key("group-quick-mention-" + m.ID + "-" + m.AgentID).
+							Key("group-quick-mention-"+m.ID+"-"+m.AgentID).
 							Height(22).
 							Padding(0, 8).
 							Radius(99).
@@ -1014,7 +1456,7 @@ func (p *Page) renderGroupSidecarDrawer(
 	agents map[string]api.Agent,
 ) {
 	ui.Column(c).
-		Key("group-sidecar-drawer-" + grp.ID).
+		Key("group-sidecar-drawer-"+grp.ID).
 		Width(312).
 		FillHeight().
 		Shrink(0).
@@ -1103,7 +1545,7 @@ func (p *Page) renderGroupSidecarDrawer(
 								stateLbl, fg, bg = "执行异常", pal.Red, pal.RedSoft
 							}
 							ui.Column(c).
-								Key("sidecar-member-" + m.ID + "-" + m.AgentID).
+								Key("sidecar-member-"+m.ID+"-"+m.AgentID).
 								FillWidth().
 								Padding(10, 11).
 								Gap(6).
@@ -1145,7 +1587,7 @@ func (p *Page) renderGroupSidecarDrawer(
 					} else {
 						for _, ent := range bbEntries {
 							ui.Column(c).
-								Key("sidecar-bb-" + ent.Key).
+								Key("sidecar-bb-"+ent.Key).
 								FillWidth().
 								Padding(10, 11).
 								Gap(6).
@@ -1188,7 +1630,7 @@ func (p *Page) renderGroupSidecarDrawer(
 									fg, bg = pal.Amber, pal.AmberSoft
 								}
 								ui.Row(c).
-									Key("sidecar-task-" + tk.ID).
+									Key("sidecar-task-"+tk.ID).
 									FillWidth().
 									Padding(7, 9).
 									Gap(6).
@@ -1206,102 +1648,6 @@ func (p *Page) renderGroupSidecarDrawer(
 				})
 			})
 		})
-}
-
-func (p *Page) openCreateGroupModal() {
-	p.groupCreateName = ""
-	p.groupCreateDesc = ""
-	p.groupCreateMaxHops = "4"
-	p.groupCreateCustomAgent = ""
-	p.groupCreateMembers = make(map[string]bool)
-	if p.store != nil {
-		p.store.Read(func(st *state.State) {
-			count := 0
-			for id := range st.Agents {
-				p.groupCreateMembers[id] = true
-				count++
-				if count >= 2 {
-					break
-				}
-			}
-		})
-	}
-	p.groupCreateEpoch++
-	p.groupCreateOpen = true
-}
-
-func (p *Page) renderCreateGroupModal(c *ui.Context, pal theme.Palette) {
-	ui.DialogBase(c, &p.groupCreateOpen, func(backdrop, panel ui.Element) {
-		backdrop.Background(pal.OverlayBackdrop)
-		panel.Width(480).
-			Padding(20).
-			Gap(12).
-			Radius(14).
-			Background(pal.CardBg).
-			Border(1, pal.BorderStrong)
-
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			skeuoIcon(c, "groups", "orbit", 20, pal.Orange)
-			ui.Text(c, "新建协作群聊").FontSize(15).FontWeight(700).TextColor(pal.Ink).Grow(1)
-			closeBtn := ui.ButtonBase(c).Size(24, 24).Radius(6).Center().Cursor(ui.CursorPointer).Label("关闭新建群聊弹窗")
-			closeBtn.Children(func() { svgIcon(c, "x", 13, pal.Muted) })
-			if closeBtn.Clicked() {
-				p.groupCreateOpen = false
-			}
-		})
-
-		ui.Row(c).FillWidth().Gap(10).Children(func() {
-			ui.Box(c).Grow(1).Children(func() {
-				braunTextField(c, pal, fmt.Sprintf("grp-create-name-%d", p.groupCreateEpoch), "群聊名称 *", "例如：架构评审委员会", &p.groupCreateName, false)
-			})
-			ui.Box(c).Width(110).Children(func() {
-				braunTextField(c, pal, fmt.Sprintf("grp-create-hops-%d", p.groupCreateEpoch), "最大跳数", "4", &p.groupCreateMaxHops, false)
-			})
-		})
-
-		braunTextField(c, pal, fmt.Sprintf("grp-create-desc-%d", p.groupCreateEpoch), "群聊说明", "多智能体协同目标与接力规则", &p.groupCreateDesc, false)
-
-		var agentList []api.Agent
-		if p.store != nil {
-			p.store.Read(func(st *state.State) {
-				for _, ag := range st.Agents {
-					agentList = append(agentList, ag)
-				}
-			})
-		}
-		sort.Slice(agentList, func(i, j int) bool { return agentList[i].ID < agentList[j].ID })
-
-		if len(agentList) > 0 {
-			ui.Column(c).FillWidth().Gap(4).Children(func() {
-				ui.Text(c, "选择群成员 Agent").FontSize(11.5).FontWeight(600).TextColor(pal.Muted)
-				ui.Row(c).Gap(6).Wrap().Children(func() {
-					for _, ag := range agentList {
-						ag := ag
-						name := ag.Name
-						if name == "" {
-							name = ag.ID
-						}
-						if braunTogglePill(c, pal, "grp-member-toggle-"+ag.ID, name, p.groupCreateMembers[ag.ID]) {
-							p.groupCreateMembers[ag.ID] = !p.groupCreateMembers[ag.ID]
-						}
-					}
-				})
-			})
-		}
-
-		braunTextField(c, pal, fmt.Sprintf("grp-create-custom-%d", p.groupCreateEpoch), "附加成员 Agent ID（逗号分隔，可选）", "例如：codex-local, agy-wsl", &p.groupCreateCustomAgent, false)
-
-		ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-			cancelBtn := keycapBtn(c, pal, "grp-create-cancel", "", "取消", "取消新建群聊", false)
-			if cancelBtn.Clicked() {
-				p.groupCreateOpen = false
-			}
-			submitBtn := primaryBtn(c, pal, "grp-create-submit", "check", "创建群聊", strings.TrimSpace(p.groupCreateName) == "")
-			if submitBtn.Clicked() {
-				p.submitCreateGroup()
-			}
-		})
-	})
 }
 
 func (p *Page) renderDeleteGroupConfirmModal(c *ui.Context, pal theme.Palette) {
@@ -1339,74 +1685,6 @@ func (p *Page) renderDeleteGroupConfirmModal(c *ui.Context, pal theme.Palette) {
 }
 
 // --- Groups API Mutations ---
-
-func (p *Page) submitCreateGroup() {
-	name := strings.TrimSpace(p.groupCreateName)
-	if name == "" {
-		return
-	}
-	maxHops, err := strconv.Atoi(strings.TrimSpace(p.groupCreateMaxHops))
-	if err != nil || maxHops <= 0 {
-		maxHops = 4
-	}
-	seen := make(map[string]bool)
-	var members []api.BotGroupMember
-	for aid, checked := range p.groupCreateMembers {
-		if checked && !seen[aid] {
-			seen[aid] = true
-			n := aid
-			members = append(members, api.BotGroupMember{
-				MachineID: "local",
-				AgentID:   aid,
-				Name:      &n,
-			})
-		}
-	}
-	for _, aid := range splitCSV(p.groupCreateCustomAgent) {
-		if !seen[aid] {
-			seen[aid] = true
-			n := aid
-			members = append(members, api.BotGroupMember{
-				MachineID: "local",
-				AgentID:   aid,
-				Name:      &n,
-			})
-		}
-	}
-	desc := strings.TrimSpace(p.groupCreateDesc)
-	p.groupCreateOpen = false
-
-	if p.client == nil {
-		return
-	}
-	p.mu.Lock()
-	p.groupActionBusy = "create"
-	p.mu.Unlock()
-	p.invalidate()
-
-	go func() {
-		ctx, cancel := apiCtx()
-		defer cancel()
-		created, err := p.client.CreateBotGroup(ctx, name, desc, members, maxHops)
-		p.mu.Lock()
-		p.groupActionBusy = ""
-		if err != nil {
-			p.groupsError = "创建群聊失败：" + err.Error()
-		} else {
-			p.groups = append([]api.BotGroup{created}, p.groups...)
-			p.selectedGroupID = created.ID
-			p.groupsError = ""
-		}
-		p.mu.Unlock()
-		if err != nil {
-			p.pushToast("创建群聊失败："+err.Error(), state.ToastError)
-		} else {
-			p.pushToast("已创建协作群聊："+created.Name, state.ToastSuccess)
-			p.loadGroupDetailAsync(created.ID, true)
-		}
-		p.invalidate()
-	}()
-}
 
 func (p *Page) sendGroupMessage(grp api.BotGroup) {
 	text := strings.TrimSpace(p.groupComposer)

@@ -2635,6 +2635,9 @@ func (p *Page) renderCapMCPGatewayTab(
 									}
 									ui.Text(c, firstNonEmpty(srv.DisplayName, srv.Slug)).FontSize(14).FontWeight(700).TextColor(pal.Ink)
 									braunPill(c, cp.elevated, pal.Ink, cp.border, nil, "/mcp/"+srv.Slug)
+									if srv.ManagedByPlugin != "" {
+										braunPill(c, pal.VioletSoft, pal.Violet, pal.Border, nil, "插件托管 · "+srv.ManagedByPlugin)
+									}
 									if srv.Enabled {
 										g := cp.green
 										braunPill(c, cp.greenBg, cp.green, cp.greenBdr, &g, "运行中")

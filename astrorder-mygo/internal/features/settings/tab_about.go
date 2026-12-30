@@ -51,7 +51,7 @@ func buildTargetDescription() string {
 func (p *Page) initAboutDefaults() {
 	p.about = aboutTabState{
 		status: api.AppUpdateStatus{
-			CurrentVersion: "0.2.0-mygo",
+			CurrentVersion: "0.2.0",
 			Platform:       runtime.GOOS,
 			Arch:           runtime.GOARCH,
 			Config: api.AppUpdateConfig{
@@ -177,7 +177,7 @@ func (p *Page) renderAboutTab(c *ui.Context, pal theme.Palette, svc ui.Services)
 	busy, _, _ := p.tabMeta(state.SettingsTabAbout)
 	toks := tokensFor(pal)
 	st := p.about.status
-	ver := strings.TrimPrefix(firstNonEmpty(st.CurrentVersion, "0.2.0-mygo"), "v")
+	ver := strings.TrimPrefix(firstNonEmpty(st.CurrentVersion, "0.2.0"), "v")
 	target := BuildTargetLabel()
 	plat := fmt.Sprintf("%s/%s", firstNonEmpty(st.Platform, runtime.GOOS), firstNonEmpty(st.Arch, runtime.GOARCH))
 	repo := firstNonEmpty(p.about.repo, "glwlg/astrorder")
@@ -235,7 +235,16 @@ func (p *Page) renderAboutTab(c *ui.Context, pal theme.Palette, svc ui.Services)
 		})
 
 		if st.DaemonUpdatePending {
-			braunBanner(c, pal, "about-daemon-pending", "warn", firstNonEmpty(st.DaemonUpdateMessage, "小内核存在已暂存的新版本，请通过系统托盘「小内核 → 更新小内核」手动激活。"))
+			ui.Column(c).FillWidth().Gap(8).Children(func() {
+				braunBanner(c, pal, "about-daemon-pending", "warn", firstNonEmpty(st.DaemonUpdateMessage, "小内核存在已暂存的新版本，请通过系统托盘「小内核 → 更新小内核」或点击下方按钮手动激活。"))
+				if p.cb.OnUpdateDaemon != nil {
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+						if braunButton(c, pal, "about-activate-daemon", btnAccent, "refresh", "立即更新小内核", false).Clicked() {
+							p.cb.OnUpdateDaemon()
+						}
+					})
+				}
+			})
 		}
 	})
 
@@ -321,7 +330,7 @@ func (p *Page) renderAboutTab(c *ui.Context, pal theme.Palette, svc ui.Services)
 
 		// Changelog Viewer (ui/markdown)
 		changelogTitle := "更新日志 (Changelog)"
-		changelogMD := "## 星序 MyGo 原生工作台\n\n- **Braun ET66 原生界面**：全量 13 标签页设置工作台与插件中心原生化，完整适配浅色与深色模式。\n- **双构建目标**：支持 `Desktop Hybrid`（按需惰性 WebView）、`Desktop Pure`（零 WebView2 极简构建）与 `Browser WASM`。\n- **内置性能遥测**：`perf.Collector` 实时统计 Frame P50/P95/Max、Jank 比例、WorkingSet 与 Goroutines。"
+		changelogMD := "## 星序原生工作台\n\n- **Braun ET66 原生界面**：全量 13 标签页设置工作台与插件中心原生化，完整适配浅色与深色模式。\n- **多端统一架构**：覆盖 Windows、macOS、iOS 与浏览器 WebAssembly 统一工作台体验。\n- **内置性能遥测**：`perf.Collector` 实时统计 Frame P50/P95/Max、Jank 比例、WorkingSet 与 Goroutines。"
 		if st.Release != nil && strings.TrimSpace(st.Release.Notes) != "" {
 			changelogTitle = fmt.Sprintf("发布说明 · %s", firstNonEmpty(st.Release.Name, st.Release.Tag, st.Release.Version))
 			changelogMD = st.Release.Notes

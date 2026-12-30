@@ -149,6 +149,8 @@ type BotGroupMember struct {
 	ThinkingEffort   *string `json:"thinking_effort,omitempty"`
 	ApprovalPolicy   *string `json:"approval_policy,omitempty"`
 	Workspace        *string `json:"workspace,omitempty"`
+	SourceSessionID  *string `json:"source_session_id,omitempty"`
+	ForkSessionID    *string `json:"fork_session_id,omitempty"`
 }
 
 // BotGroupMemberState tracks one group member's live status.

@@ -1661,3 +1661,50 @@ func TestM2OpsAndOfficialPluginsRoundtrips(t *testing.T) {
 		t.Fatalf("ListDBXBindings: %+v err=%v", bnds, err)
 	}
 }
+
+func TestConnectionsSnapshotUnmarshalServerObjectAndNestedSettings(t *testing.T) {
+	// 1. Real app-server-go shape: ssh is an object {items: [...]} with nested settings.
+	serverJSON := `{
+		"local": {"kind": "hermes", "state": "error", "detail": "Session daemon client is unavailable"},
+		"ssh": {
+			"state": "configured",
+			"detail": "SSH 配置已保存",
+			"items": [
+				{
+					"id": "ssh-gpu-1",
+					"display_name": "GPU Lab",
+					"state": "configured",
+					"detail": "ready",
+					"settings": {
+						"host": "10.0.0.8",
+						"port": 2222,
+						"user": "ubuntu",
+						"identity_file": "/home/me/.ssh/id_ed25519",
+						"workspace": "/srv/work"
+					}
+				}
+			]
+		}
+	}`
+	var snap ConnectionsSnapshot
+	if err := json.Unmarshal([]byte(serverJSON), &snap); err != nil {
+		t.Fatalf("unmarshal server ConnectionsSnapshot failed: %v", err)
+	}
+	if len(snap.SSH) != 1 {
+		t.Fatalf("expected 1 SSH record, got %d", len(snap.SSH))
+	}
+	rec := snap.SSH[0]
+	if rec.ID != "ssh-gpu-1" || rec.DisplayName != "GPU Lab" || rec.Host != "10.0.0.8" || rec.Port != 2222 || rec.User != "ubuntu" || rec.KeyPath != "/home/me/.ssh/id_ed25519" || rec.Workspace != "/srv/work" {
+		t.Fatalf("nested settings were not unpacked cleanly: %+v", rec)
+	}
+
+	// 2. Flat array shape (backwards compatible with legacy mocks).
+	flatJSON := `{"ssh": [{"id": "ssh-2", "host": "10.0.0.9", "port": 22, "key_path": "/k"}]}`
+	var flat ConnectionsSnapshot
+	if err := json.Unmarshal([]byte(flatJSON), &flat); err != nil {
+		t.Fatalf("unmarshal flat ConnectionsSnapshot failed: %v", err)
+	}
+	if len(flat.SSH) != 1 || flat.SSH[0].Host != "10.0.0.9" || flat.SSH[0].KeyPath != "/k" {
+		t.Fatalf("unexpected flat SSH record: %+v", flat.SSH)
+	}
+}

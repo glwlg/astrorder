@@ -110,14 +110,18 @@ func (p *Page) sshEditorPayload() map[string]any {
 	if err != nil || port <= 0 {
 		port = 22
 	}
-	return map[string]any{
+	payload := map[string]any{
 		"display_name": strings.TrimSpace(p.connections.editName),
 		"host":         strings.TrimSpace(p.connections.editHost),
 		"port":         port,
 		"user":         strings.TrimSpace(p.connections.editUser),
-		"key_path":     strings.TrimSpace(p.connections.editKeyPath),
 		"workspace":    strings.TrimSpace(p.connections.editWork),
 	}
+	if keyPath := strings.TrimSpace(p.connections.editKeyPath); keyPath != "" {
+		payload["identity_file"] = keyPath
+		payload["key_path"] = keyPath
+	}
+	return payload
 }
 
 func (p *Page) saveSSHConnAsync(connID string, payload map[string]any, svc ui.Services) {
@@ -389,6 +393,9 @@ func (p *Page) renderConnectionsTab(c *ui.Context, pal theme.Palette, svc ui.Ser
 										theme.StatusDot(c, dotCol, 6)
 										ui.Text(c, agState).Font("monospace").FontSize(11).TextColor(pal.Muted)
 									})
+									if detail := mapString(ag, "detail"); detail != "" {
+										ui.Text(c, detail).FontSize(11).TextColor(pal.Subtle).SingleLine().Ellipsis("…")
+									}
 								})
 								if braunAccessButton(c, pal, fmt.Sprintf("env-ag-act-%s-%s", env.ID, kind), btnSecondary, "", actionLbl, actionLbl+" "+kind, p.client == nil).Clicked() {
 									go func() {

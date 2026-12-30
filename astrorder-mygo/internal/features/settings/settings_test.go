@@ -1154,7 +1154,7 @@ func TestAll13TabsLightAndDarkWithMockServer(t *testing.T) {
 		state.SettingsTabIntegrations: "Linear",
 		state.SettingsTabShortcuts:    "Alt+Space",
 		state.SettingsTabPlugins:      "Acme 看板",
-		state.SettingsTabDiagnostics:  "MyGo 原生渲染引擎实时性能",
+		state.SettingsTabDiagnostics:  "原生渲染引擎实时性能",
 		state.SettingsTabAbout:        BuildTargetLabel(),
 		state.SettingsTabConnections:  "GPU Node",
 		state.SettingsTabSkills:       "go-test",
@@ -1746,7 +1746,7 @@ func TestRedactionPreviewAndDiagnosticsMarkdownReport(t *testing.T) {
 		t.Fatalf("click 复制 Markdown 报告: %v", err)
 	}
 	clip := tt.Clipboard()
-	for _, needle := range []string{"# 星序 MyGo 性能与诊断报告", "Frame P50", "Frame P95", "Frame Max", "WorkingSet", "Go Heap", "Goroutines", "40.0%"} {
+	for _, needle := range []string{"# 星序性能与诊断报告", "Frame P50", "Frame P95", "Frame Max", "WorkingSet", "Go Heap", "Goroutines", "40.0%"} {
 		if !strings.Contains(clip, needle) {
 			t.Fatalf("expected copied Markdown report to contain %q; got:\n%s", needle, clip)
 		}

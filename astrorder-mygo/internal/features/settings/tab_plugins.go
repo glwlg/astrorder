@@ -1175,6 +1175,17 @@ func (p *Page) renderPluginCard(c *ui.Context, pal theme.Palette, idx int, plug 
 		if plug.Description != "" {
 			ui.Text(c, plug.Description).FontSize(12).LineHeight(1.5).TextColor(pal.Muted)
 		}
+		if plug.Contributes != nil && (len(plug.Contributes.MCPServers) > 0 || len(plug.Contributes.AgentSkills) > 0) {
+			ui.Row(c).FillWidth().Wrap().Gap(5).AlignItems(ui.Center).Children(func() {
+				for _, ms := range plug.Contributes.MCPServers {
+					label := "MCP · /mcp/" + firstNonEmpty(ms.Slug, "server")
+					braunPill(c, pal.OrangeSoft, st.orangeBar, pal.Border, nil, label)
+				}
+				if n := len(plug.Contributes.AgentSkills); n > 0 {
+					braunPill(c, st.inputBg, pal.Muted, pal.Border, nil, fmt.Sprintf("Agent 技能 ×%d", n))
+				}
+			})
+		}
 		if plug.RuntimeError != "" {
 			braunBanner(c, pal, "plug-err-"+plug.ID, "error", plug.RuntimeError)
 		}
@@ -1567,6 +1578,28 @@ func (p *Page) renderPluginConfigDrawerOverlay(c *ui.Context, pal theme.Palette,
 										kind = "success"
 									}
 									braunBanner(c, pal, "plug-drawer-test-res", kind, p.plugins.drawerTestMsg)
+								}
+
+								if plug.Contributes != nil && len(plug.Contributes.MCPServers) > 0 {
+									ui.Column(c).
+										FillWidth().
+										Padding(10, 12).
+										Gap(6).
+										Radius(9).
+										Background(st.inputBg).
+										Border(1, pal.Border).
+										Children(func() {
+											ui.Row(c).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
+												ui.Text(c, "托管 MCP 服务").FontSize(12).FontWeight(650).TextColor(pal.Ink)
+												for _, ms := range plug.Contributes.MCPServers {
+													braunPill(c, pal.OrangeSoft, st.orangeBar, pal.Border, nil, "/mcp/"+firstNonEmpty(ms.Slug, "server"))
+												}
+											})
+											ui.Text(c, "启用插件并保存配置后，星序将自动注册 MCP 网关路由并同步到已安装的 Agent；停用或卸载后自动清理。").
+												FontSize(11.5).
+												LineHeight(1.45).
+												TextColor(pal.Muted)
+										})
 								}
 
 								if len(plug.Permissions) > 0 {

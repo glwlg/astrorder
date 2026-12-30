@@ -1971,6 +1971,11 @@ func (v *View) submitComposer(enqueue bool) {
 				}
 				if cmd.State == "failed" {
 					v.markSessionFailedCommand(cmd.ID)
+					if errText := friendlyCommandError(cmd.Error); errText != "" {
+						v.store.PushToast("发送失败："+errText, state.ToastError, 4*time.Second)
+					} else {
+						v.store.PushToast("发送失败，请查看重试条或稍后重试", state.ToastError, 4*time.Second)
+					}
 				} else {
 					v.clearSessionFailedCommand(cmd.ID)
 				}
@@ -2066,21 +2071,42 @@ func (v *View) sendQueuedCommand(snap *viewSnapshot, cmd api.Command) {
 		} else {
 			v.clearSessionFailedCommand(cmd.ID)
 			v.store.RemoveCommand(aid, sid, cmd.ID)
+			sentFailed := false
 			if sent.ID != "" {
 				if sent.State == "failed" {
+					sentFailed = true
 					v.markSessionFailedCommand(sent.ID)
 				} else {
 					v.clearSessionFailedCommand(sent.ID)
 				}
 				v.store.UpsertCommand(sent)
 			}
-			v.store.PushToast("已立即发出", state.ToastSuccess, 2*time.Second)
+			if sentFailed {
+				if errText := friendlyCommandError(sent.Error); errText != "" {
+					v.store.PushToast("重试失败："+errText, state.ToastError, 4*time.Second)
+				} else {
+					v.store.PushToast("重试失败，请检查会话状态", state.ToastError, 4*time.Second)
+				}
+			} else {
+				if cmd.State == "failed" {
+					// Clear any auto-restored duplicate draft in the composer once retry succeeds.
+					v.store.Update(func(st *state.State) {
+						if st.ActiveSessionKey == api.ScopeKey(aid, sid) && strings.TrimSpace(st.Composer.Input) == strings.TrimSpace(cmd.Text) {
+							st.Composer.Input = ""
+							if len(cmd.Attachments) > 0 && len(st.Composer.Attachments) == len(cmd.Attachments) {
+								st.Composer.Attachments = nil
+							}
+						}
+					})
+				}
+				v.store.PushToast("已立即发出", state.ToastSuccess, 2*time.Second)
+			}
 		}
 		v.invalidate()
 	}()
 }
 
-// editQueuedCommand removes a queued message from the queue and restores its text into the composer.
+// editQueuedCommand removes a queued message from the queue and restores its text and attachments into the composer.
 func (v *View) editQueuedCommand(snap *viewSnapshot, cmd api.Command) {
 	if !snap.HasSession || cmd.ID == "" {
 		return
@@ -2089,13 +2115,47 @@ func (v *View) editQueuedCommand(snap *viewSnapshot, cmd api.Command) {
 	v.store.RemoveCommand(snap.Session.AgentID, snap.Session.ID, cmd.ID)
 	v.store.Update(func(st *state.State) {
 		cur := strings.TrimSpace(st.Composer.Input)
-		next := cmd.Text
-		if cur != "" && next != "" {
-			next = next + "\n" + cur
-		} else if cur != "" {
-			next = cur
+		next := strings.TrimSpace(cmd.Text)
+		switch {
+		case cur != "" && next != "" && cur != next:
+			st.Composer.Input = cmd.Text + "\n" + st.Composer.Input
+		case cur == "" && next != "":
+			st.Composer.Input = cmd.Text
 		}
-		st.Composer.Input = next
+		if len(cmd.Attachments) > 0 {
+			existingByID := make(map[string]bool, len(st.Composer.Attachments))
+			existingByName := make(map[string]bool, len(st.Composer.Attachments))
+			for _, a := range st.Composer.Attachments {
+				if a.Attachment.ID != "" {
+					existingByID[a.Attachment.ID] = true
+				}
+				if a.Attachment.Name != "" {
+					existingByName[a.Attachment.Name] = true
+				}
+			}
+			for idx, att := range cmd.Attachments {
+				if att.ID != "" && existingByID[att.ID] {
+					continue
+				}
+				if att.ID == "" && att.Name != "" && existingByName[att.Name] {
+					continue
+				}
+				key := att.ID
+				if key == "" {
+					key = fmt.Sprintf("restored-%s-%d", cmd.ID, idx)
+				}
+				st.Composer.Attachments = append(st.Composer.Attachments, state.ComposerAttachment{
+					Key:        key,
+					Attachment: att,
+				})
+				if att.ID != "" {
+					existingByID[att.ID] = true
+				}
+				if att.Name != "" {
+					existingByName[att.Name] = true
+				}
+			}
+		}
 	})
 	v.invalidate()
 	if v.client != nil {

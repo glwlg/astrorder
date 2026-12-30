@@ -343,6 +343,12 @@ func (c *CtlClient) Run(ctx context.Context, target, action string, confirmActiv
 		out, err = c.invokeIndependent(ctx, args...)
 	} else {
 		out, err = c.invoke(ctx, args...)
+		if err != nil && target == "app" && (action == "start" || action == "restart") &&
+			strings.Contains(err.Error(), "configured App executable must be inside --root") {
+			if _, provErr := c.Provision(ctx); provErr == nil {
+				out, err = c.invoke(ctx, args...)
+			}
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -667,6 +673,7 @@ func (p *packagedSession) StartBackground(
 		defer cancel()
 
 		var liveURL string
+		var provisionErr error
 		if p.cfg.Backend != nil {
 			liveURL = strings.TrimRight(p.cfg.Backend.String(), "/")
 		}
@@ -675,6 +682,7 @@ func (p *packagedSession) StartBackground(
 				liveURL = provisioned
 			}
 		} else if err != nil {
+			provisionErr = err
 			log.Printf("astrorder-mygo: packaged provision warning: %v", err)
 			if origin, readErr := readProductionOrigin(p.cfg.StateDir); readErr == nil && origin != "" && liveURL == "" {
 				liveURL = origin
@@ -684,7 +692,11 @@ func (p *packagedSession) StartBackground(
 		if err := p.ctl.EnsureKernelsStarted(bootCtx); err != nil {
 			log.Printf("astrorder-mygo: packaged kernel startup error: %v", err)
 			if onError != nil {
-				onError("后台内核启动失败：" + err.Error())
+				msg := "后台内核启动失败：" + err.Error()
+				if provisionErr != nil {
+					msg += "（配置同步失败：" + provisionErr.Error() + "）"
+				}
+				onError(msg)
 			}
 		}
 
