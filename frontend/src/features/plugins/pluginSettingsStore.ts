@@ -9,10 +9,53 @@ export const SIDEBAR_INTEGRATIONS_PLUGIN_ID = 'sidebar-integrations'
 export const WORKSPACE_NOOSPHERE_PLUGIN_ID = 'workspace-noosphere'
 export const WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID = 'workspace-noosphere-avatar'
 
-// Built-in / workspace plugins that default to OFF until explicitly enabled by the user.
+// Built-in / official plugins that default to OFF on fresh installs until explicitly enabled by the user.
+// Keep aligned with plugins/official/*/plugin.json, app-server-go/internal/store/plugin_settings.go,
+// and astrorder-mygo/internal/state/m2_nav.go.
 export const DEFAULT_DISABLED_PLUGIN_IDS = new Set<string>([
+  WORKSPACE_NOOSPHERE_PLUGIN_ID,
   WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID,
+  'workspace-digest',
+  'workspace-groups',
+  'workspace-collab-stage',
+  'workspace-monitor',
+  'workspace-analytics-gateway',
+  'workspace-backups',
+  'workspace-learning-radar',
+  'wechat-mp-secret',
+  'excalidraw-viewer',
+  'three-viewer',
+  'bastion-ssh',
+  'colab-compute',
+  'dbx-viewer',
+  'gitlab-ci-viewer',
+  'desktop-control',
+  'workflow-git-worktree',
+  'voice-input',
+  'voice-tts',
+  'mermaid-viewer',
+  'diff-viewer',
+  'git-diff-viewer',
+  'git-worktrees-viewer',
+  'xterm-viewer',
+  'blackboard-viewer',
+  'memory-viewer',
+  'agent-graph-viewer',
+  'browser-mirror-viewer',
+  'web-ai-viewer',
+  'sidecar-chat-viewer',
 ])
+
+export function isPluginEnabledInMap(
+  pluginId: string,
+  enabledPlugins: Record<string, boolean>,
+): boolean {
+  const val = enabledPlugins[pluginId]
+  if (DEFAULT_DISABLED_PLUGIN_IDS.has(pluginId)) {
+    return val === true
+  }
+  return val !== false
+}
 
 const LEGACY_STORAGE_KEY_ENABLED = 'astrorder:plugins:enabled'
 const LEGACY_STORAGE_KEY_CONFIG = 'astrorder:plugins:config'
@@ -31,6 +74,7 @@ export interface PluginSettingsState {
   // pluginId -> { optionKey: value }
   pluginConfigs: Record<string, Record<string, unknown>>
   hydrated: boolean
+  hydrateFailed: boolean
   loading: boolean
   hydrate: (force?: boolean) => Promise<void>
   togglePlugin: (pluginId: string, enabled?: boolean) => void
@@ -92,12 +136,13 @@ export const usePluginSettingsStore = create<PluginSettingsState>((set, get) => 
   enabledPlugins: {},
   pluginConfigs: {},
   hydrated: false,
+  hydrateFailed: false,
   loading: false,
 
   hydrate: async (force = false) => {
     if (!force && get().hydrated) return
     if (hydrateInFlight) return hydrateInFlight
-    set({ loading: true })
+    set({ loading: true, hydrateFailed: false })
     hydrateInFlight = (async () => {
       try {
         const legacy = readLegacyLocalStorage()
@@ -112,9 +157,9 @@ export const usePluginSettingsStore = create<PluginSettingsState>((set, get) => 
         } else {
           response = await api.getPluginSettings()
         }
-        set({ ...applyResponse(response), hydrated: true, loading: false })
+        set({ ...applyResponse(response), hydrated: true, hydrateFailed: false, loading: false })
       } catch {
-        set({ loading: false })
+        set({ loading: false, hydrateFailed: true })
       } finally {
         hydrateInFlight = null
       }
@@ -182,14 +227,7 @@ export const usePluginSettingsStore = create<PluginSettingsState>((set, get) => 
     }
   },
 
-  isPluginEnabled: (pluginId: string) => {
-    const val = get().enabledPlugins[pluginId]
-    if (DEFAULT_DISABLED_PLUGIN_IDS.has(pluginId)) {
-      return val === true
-    }
-    // 其余内置插件默认均为开启状态 (true)
-    return val !== false
-  },
+  isPluginEnabled: (pluginId: string) => isPluginEnabledInMap(pluginId, get().enabledPlugins),
 
   isAgentEnabled: (kind?: string | null) => {
     const pluginId = agentPluginIdForKind(kind)
@@ -208,6 +246,6 @@ export const usePluginSettingsStore = create<PluginSettingsState>((set, get) => 
   reset: () => {
     hydrateInFlight = null
     writeQueue = Promise.resolve()
-    set({ enabledPlugins: {}, pluginConfigs: {}, hydrated: false, loading: false })
+    set({ enabledPlugins: {}, pluginConfigs: {}, hydrated: false, hydrateFailed: false, loading: false })
   },
 }))

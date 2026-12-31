@@ -802,6 +802,12 @@ class ArtifactViewerRegistry {
   }
 
   private isViewerEnabled(viewer: ArtifactViewer): boolean {
+    if (viewer.source === 'esm' || viewer.source === 'iframe') {
+      const enabledMap = usePluginSettingsStore.getState().enabledPlugins
+      if (enabledMap[viewer.id] === false) return false
+      if (viewer.pluginId && enabledMap[viewer.pluginId] === false) return false
+      return true
+    }
     const isEnabled = usePluginSettingsStore.getState().isPluginEnabled
     if (!isEnabled(viewer.id)) return false
     if (viewer.pluginId && viewer.pluginId !== viewer.id && !isEnabled(viewer.pluginId)) {

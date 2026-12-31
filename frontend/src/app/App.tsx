@@ -30,7 +30,10 @@ import {
   SIDEBAR_INTEGRATIONS_PLUGIN_ID,
   WORKSPACE_NOOSPHERE_PLUGIN_ID,
 } from '../features/plugins/builtinPlugins'
-import { usePluginSettingsStore } from '../features/plugins/pluginSettingsStore'
+import {
+  isPluginEnabledInMap,
+  usePluginSettingsStore,
+} from '../features/plugins/pluginSettingsStore'
 import { APP_PROFILE_SYNC_KEY, useAppProfile } from '../features/office/appProfile'
 import { registerBuiltinWorkspacePages } from '../features/extensions/builtinWorkspacePages'
 import { extensionRegistry, useExtensionRegistryVersion } from '../features/extensions/extensionRegistry'
@@ -40,6 +43,7 @@ import { resolveExtensionPagePath, type ExtensionPageRegistration } from '../fea
 import { clientPerf, PerfProfiler } from '../perf/clientPerf'
 import { subscribeCrossWindowComposerEvents } from '../features/chat/composerEvents'
 import { ShareInboxModal } from '../features/share/ShareInboxModal'
+import { FirstLaunchProfileModal } from '../features/office/FirstLaunchProfileModal'
 
 registerBuiltinWorkspacePages()
 
@@ -95,6 +99,7 @@ function EmbedShellLayout() {
       <ErrorBoundary fallbackTitle="插件页面加载异常">
         <Outlet />
       </ErrorBoundary>
+      <FirstLaunchProfileModal ready hasExistingData />
     </main>
   )
 }
@@ -144,7 +149,10 @@ function DynamicExtensionPageRoute() {
   }, [pageId, pluginId, registryVersion])
 
   if (page) {
-    const disabled = enabledPlugins[page.pluginId] === false
+    const disabled =
+      page.source === 'esm'
+        ? enabledPlugins[page.pluginId] === false
+        : !isPluginEnabledInMap(page.pluginId, enabledPlugins)
     const hiddenByOffice = appProfile === 'office' && Boolean(page.hideInOfficeMode)
     if (disabled || hiddenByOffice) {
       return <Navigate to="/chat" replace />
@@ -160,7 +168,7 @@ function DynamicExtensionPageRoute() {
     extensionItem.enabled &&
     extensionItem.permissions_granted !== false &&
     !(extensionItem.pending_permissions && extensionItem.pending_permissions.length > 0) &&
-    enabledPlugins[extensionItem.id] !== false &&
+    isPluginEnabledInMap(extensionItem.id, enabledPlugins) &&
     !blockedByOfficeManifest,
   )
   const esmSettled = esmState?.status === 'loaded' || esmState?.status === 'error'
@@ -263,12 +271,14 @@ function WorkspacePendingOrRedirect() {
   const extensionItems = useExtensionStore((s) => s.items)
   const esmStates = useExtensionStore((s) => s.esmStates)
   const enabledPlugins = usePluginSettingsStore((s) => s.enabledPlugins)
+  const pluginSettingsHydrated = usePluginSettingsStore((s) => s.hydrated)
+  const pluginSettingsFailed = usePluginSettingsStore((s) => s.hydrateFailed)
   const appProfile = useAppProfile()
 
-  // Wait while official ESM workspace plugins hydrate on direct URL refresh
+  // Wait while plugin settings and official ESM workspace plugins hydrate on direct URL refresh
   // so refreshing `/digest`, `/backups`, `/groups/:id`, `/agent-accounts/*`, etc.
   // never bounces prematurely to `/chat`.
-  if (!extensionsHydrated && !extensionsError) {
+  if ((!extensionsHydrated && !extensionsError) || (!pluginSettingsHydrated && !pluginSettingsFailed)) {
     return <RouteSuspenseFallback />
   }
 
@@ -277,7 +287,7 @@ function WorkspacePendingOrRedirect() {
     if (item.frontend?.mode !== 'esm' || !item.enabled || item.permissions_granted === false) {
       return false
     }
-    if (enabledPlugins[item.id] === false) return false
+    if (!isPluginEnabledInMap(item.id, enabledPlugins)) return false
     const pages = item.contributes?.pages || []
     const hitsPath = pages.some((p) => {
       if (appProfile === 'office' && p.hide_in_office_mode) return false

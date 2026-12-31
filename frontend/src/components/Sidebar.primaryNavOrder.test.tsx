@@ -23,6 +23,17 @@ function createDataTransfer(initial: Record<string, string> = {}) {
   }
 }
 
+const ALL_OPTIN_NAV_PLUGINS: Record<string, boolean> = {
+  'workspace-noosphere': true,
+  'workspace-monitor': true,
+  'workspace-collab-stage': true,
+  'workspace-groups': true,
+  'workspace-analytics-gateway': true,
+  'workspace-backups': true,
+  'workspace-digest': true,
+  'workspace-learning-radar': true,
+}
+
 describe('Sidebar primary nav core ordering & drag reorder', () => {
   beforeEach(() => {
     localStorage.clear()
@@ -61,7 +72,30 @@ describe('Sidebar primary nav core ordering & drag reorder', () => {
     ])
   })
 
+  it('shows minimal curated primary nav on fresh install before opt-in plugins are enabled', () => {
+    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 1080 })
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/chat']}>
+          <MantineProvider>
+            <Sidebar sessions={[]} agents={{}} onSelectSession={() => {}} />
+          </MantineProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    const primaryLabels = Array.from(document.querySelectorAll('.sidebar-primary-nav .sidebar-nav-link')).map(
+      (el) => el.getAttribute('aria-label'),
+    )
+    expect(primaryLabels).toEqual(['会话', 'Bot', '待办', '账号', '会议'])
+  })
+
   it('supports drag-and-drop reordering and persists order without breaking monitor session drop', () => {
+    usePluginSettingsStore.setState({ enabledPlugins: { ...ALL_OPTIN_NAV_PLUGINS } })
     Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 1080 })
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -133,6 +167,7 @@ describe('Sidebar primary nav core ordering & drag reorder', () => {
   })
 
   it('auto-collapses primary nav on short screens, shares scroll with integrations, and removes persistent notification rail button', () => {
+    usePluginSettingsStore.setState({ enabledPlugins: { ...ALL_OPTIN_NAV_PLUGINS } })
     Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 760 })
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 
@@ -193,6 +228,7 @@ describe('Sidebar primary nav core ordering & drag reorder', () => {
   })
 
   it('shows office-ready collaboration modules while hiding dev-only ops modules in global office profile', () => {
+    usePluginSettingsStore.setState({ enabledPlugins: { ...ALL_OPTIN_NAV_PLUGINS } })
     Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 1080 })
     setAppProfile('office', { syncPluginStore: false })
     const queryClient = new QueryClient({

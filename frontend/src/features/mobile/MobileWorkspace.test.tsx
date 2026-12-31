@@ -32,7 +32,7 @@ vi.mock('./mobileOutboxStorage', () => ({
 }))
 vi.mock('../../hooks/useAstrorderData', () => ({ prefetchSessionMessages: vi.fn(), useSessionResources: () => ({ visibleMessages: selectMessages(useAstrorderStore.getState(), 'inert', 'native-test'), messages: { fetchNextPage: vi.fn(), hasNextPage: false }, commands: { isSuccess: true }, tasks: { isSuccess: true } }) }))
 const session = { id: 'native-test', agent_id: 'inert', title: '隔离移动测试', workspace: null, status: 'idle' as const, updated_at: '2026-09-08T00:00:00Z' }
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+afterEach(() => { cleanup(); usePluginSettingsStore.getState().reset(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 function mount() {
   return render(<MantineProvider><QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={['/mobile/chat/native-test?agent_id=inert']}><MobileWorkspace /></MemoryRouter></QueryClientProvider></MantineProvider>)
 }
@@ -1068,6 +1068,7 @@ describe('independent mobile composer', () => {
   })
 
   it('slides between session and group lists inside the unified sidebar drawer', async () => {
+    usePluginSettingsStore.setState({ enabledPlugins: { 'workspace-groups': true } })
     vi.spyOn(api, 'listBotGroups').mockResolvedValue({
       items: [{
         id: 'group-1',
@@ -1177,6 +1178,7 @@ describe('independent mobile composer', () => {
   })
 
   it('strictly obeys global office mode on mobile: hides dev controls/tok-s/worktree and exposes office core entries', async () => {
+    usePluginSettingsStore.setState({ enabledPlugins: { 'workspace-digest': true, 'workspace-groups': true } })
     const agySession = {
       ...session,
       id: 'office-chat-1',
@@ -1379,6 +1381,17 @@ describe('independent mobile composer', () => {
   })
 
   it('navigates all desktop modules and custom integrations from the developer apps sheet while preserving ?view=mobile', async () => {
+    usePluginSettingsStore.setState({
+      enabledPlugins: {
+        'workspace-noosphere': true,
+        'workspace-digest': true,
+        'workspace-groups': true,
+        'workspace-monitor': true,
+        'workspace-analytics-gateway': true,
+        'workspace-backups': true,
+        'workspace-learning-radar': true,
+      },
+    })
     function LocationProbe() {
       const loc = useLocation()
       return <output data-testid="loc">{`${loc.pathname}${loc.search}`}</output>
@@ -1552,6 +1565,14 @@ describe('independent mobile composer', () => {
       vi.spyOn(api, 'listMeetingActionItems').mockResolvedValue({ items: [], open_count: 0 })
 
       setAppProfile('office', { syncPluginStore: false })
+      usePluginSettingsStore.setState({
+        enabledPlugins: {
+          'workspace-backups': true,
+          'workspace-groups': true,
+          'workspace-learning-radar': true,
+          'workspace-analytics-gateway': true,
+        },
+      })
       try {
         render(
           <MantineProvider>
@@ -1747,6 +1768,7 @@ describe('independent mobile composer', () => {
     }
 
     useExtensionStore.getState().reset()
+    usePluginSettingsStore.setState({ enabledPlugins: { 'workspace-digest': true } })
     extensionRegistry.unregisterPage('workspace-digest', 'digest')
     const disposables: Array<{ dispose(): void }> = []
     try {

@@ -103,7 +103,9 @@ function removePluginSettingsEnabled(id: string) {
 }
 
 function syncManagedPluginsEnabled(items: PluginView[]) {
-  const managed = items.filter((item) => item.source === 'official' || item.source === 'external')
+  const managed = items.filter(
+    (item) => item.source === 'builtin' || item.source === 'official' || item.source === 'external',
+  )
   if (managed.length === 0) return
   usePluginSettingsStore.setState((state) => {
     let changed = false

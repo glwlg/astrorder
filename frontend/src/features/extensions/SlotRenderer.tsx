@@ -10,7 +10,10 @@ import {
   type UISlotContribution,
 } from '../../api/extensions'
 import type { Session } from '../../domain/types'
-import { usePluginSettingsStore } from '../plugins/pluginSettingsStore'
+import {
+  isPluginEnabledInMap,
+  usePluginSettingsStore,
+} from '../plugins/pluginSettingsStore'
 import type { ViewerContext } from '../sidecar/types'
 import { extensionRegistry, useExtensionRegistryVersion } from './extensionRegistry'
 import { useExtensionStore } from './extensionStore'
@@ -89,7 +92,7 @@ function isExternalPluginActive(plugin: PluginView, enabledPlugins: Record<strin
   if (plugin.source !== 'external') return false
   if (!plugin.enabled) return false
   if (plugin.permissions_granted === false) return false
-  if (enabledPlugins[plugin.id] === false) return false
+  if (!isPluginEnabledInMap(plugin.id, enabledPlugins)) return false
   return true
 }
 
@@ -205,7 +208,7 @@ export function ComposerStatusBarSlots({
     void registryVersion
     return extensionRegistry
       .getAllBuiltins()
-      .filter((reg) => Boolean(reg.statusBarComponent) && enabledPlugins[reg.pluginId] !== false)
+      .filter((reg) => Boolean(reg.statusBarComponent) && isPluginEnabledInMap(reg.pluginId, enabledPlugins))
   }, [registryVersion, enabledPlugins])
 
   const externalSlots = useMemo(() => {
@@ -275,7 +278,7 @@ export function GitMenuExtensionItems({ session }: { session: Session }) {
     }> = []
 
     for (const reg of extensionRegistry.getAllBuiltins()) {
-      if (enabledPlugins[reg.pluginId] === false) continue
+      if (!isPluginEnabledInMap(reg.pluginId, enabledPlugins)) continue
       const visibleItems = (reg.gitMenuItems || []).filter(
         (item) => !item.requiresWorkspace || Boolean(session.workspace),
       )
@@ -389,7 +392,7 @@ export function useWelcomeMenuExtensions(
     const hasWorkspace = Boolean(session?.workspace)
 
     for (const reg of extensionRegistry.getAllBuiltins()) {
-      if (enabledPlugins[reg.pluginId] === false) continue
+      if (!isPluginEnabledInMap(reg.pluginId, enabledPlugins)) continue
       for (const entry of reg.welcomeMenuItems || []) {
         if (entry.requiresWorkspace && !hasWorkspace) continue
         if (entry.hideInOfficeMode && isOfficeMode) continue

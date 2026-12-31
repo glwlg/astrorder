@@ -15,6 +15,7 @@ import {
   WORKSPACE_GROUPS_PLUGIN_ID,
   WORKSPACE_MEETINGS_PLUGIN_ID,
 } from '../features/plugins/builtinPlugins'
+import { usePluginSettingsStore } from '../features/plugins/pluginSettingsStore'
 import { useMeetingSessionStore } from '../features/meetings/meetingSessionStore'
 import { normalizePrimaryNavOrder, Sidebar } from './Sidebar'
 
@@ -32,6 +33,12 @@ const zeroSessionProject: Project = {
 describe('Sidebar project catalog wiring', () => {
   beforeEach(() => {
     localStorage.setItem('astrorder:sidebar-primary-nav-fold', 'expanded')
+    usePluginSettingsStore.setState({
+      enabledPlugins: {
+        [WORKSPACE_GROUPS_PLUGIN_ID]: true,
+        [WORKSPACE_ANALYTICS_GATEWAY_PLUGIN_ID]: true,
+      },
+    })
     const now = new Date()
     const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
     vi.spyOn(api, 'getAnalyticsUsage').mockResolvedValue({
@@ -45,7 +52,7 @@ describe('Sidebar project catalog wiring', () => {
       ],
     } as unknown as OcxUsageResponse)
   })
-  afterEach(() => { localStorage.removeItem('astrorder:sidebar-primary-nav-fold'); cleanup(); vi.restoreAllMocks(); useAstrorderStore.getState().resetRuntime() })
+  afterEach(() => { localStorage.removeItem('astrorder:sidebar-primary-nav-fold'); usePluginSettingsStore.getState().reset(); cleanup(); vi.restoreAllMocks(); useAstrorderStore.getState().resetRuntime() })
 
   function renderSidebar(projects: Project[] = []) {
     return render(

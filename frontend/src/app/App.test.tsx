@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import { extensionRegistry } from '../features/extensions/extensionRegistry'
 import { useExtensionStore } from '../features/extensions/extensionStore'
+import { usePluginSettingsStore } from '../features/plugins/pluginSettingsStore'
 import type { ExtensionPageComponentProps } from '../features/extensions/types'
 import { useAstrorderStore } from '../state/store'
 
@@ -25,7 +26,7 @@ function renderApp(initialEntries = ['/']) {
   )
 }
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); useExtensionStore.getState().reset(); useAstrorderStore.getState().resetRuntime() })
+afterEach(() => { cleanup(); vi.restoreAllMocks(); usePluginSettingsStore.getState().reset(); useExtensionStore.getState().reset(); useAstrorderStore.getState().resetRuntime() })
 
 describe('isolated browser API fixture scope — not production Agent data', () => {
   it('opens a mobile group notification directly in the group conversation', async () => {
@@ -36,6 +37,7 @@ describe('isolated browser API fixture scope — not production Agent data', () 
       if (url.endsWith('/auth/session')) return json({ authenticated: true })
       if (url.endsWith('/bootstrap')) return json({ protocol_version: 1, agents: [], sessions: [], cursor: 0 })
       if (url.endsWith('/preferences')) return json(emptyPreferences)
+      if (url.endsWith('/plugins/settings')) return json({ enabled: { 'workspace-groups': true }, configs: {} })
       if (url.endsWith('/bot-groups')) return json({ items: [group], count: 1 })
       if (url.endsWith('/bot-groups/group-review')) return json({ group })
       if (url.endsWith('/bot-groups/group-review/messages')) return json({ items: [{ id: 'group-reply', group_id: group.id, sender_type: 'user', sender_id: 'human', text: '群里的最终回复', mentions: [], hop_count: 0, created_at: '' }], count: 1 })
@@ -84,7 +86,8 @@ describe('isolated browser API fixture scope — not production Agent data', () 
     renderApp()
 
     expect(await screen.findByRole('button', { name: '一键配置 AI 助手' }, { timeout: 3000 })).toBeInTheDocument()
-    await waitFor(() => expect(screen.getByRole('link', { name: /矩阵/ })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('link', { name: /账号/ })).toBeInTheDocument())
+    expect(screen.queryByRole('link', { name: /矩阵/ })).not.toBeInTheDocument()
     expect(screen.queryByText('Hermes')).not.toBeInTheDocument()
   })
 
@@ -93,6 +96,7 @@ describe('isolated browser API fixture scope — not production Agent data', () 
       const url = String(input)
       const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200, headers: { 'Content-Type': 'application/json' } })
       if (url.endsWith('/auth/session')) return json({ authenticated: true })
+      if (url.endsWith('/plugins/settings')) return json({ enabled: { 'workspace-monitor': true }, configs: {} })
       if (url.endsWith('/bootstrap')) {
         return json({
           protocol_version: 1,
@@ -158,7 +162,7 @@ describe('isolated browser API fixture scope — not production Agent data', () 
 
     // On PC wide viewport (default jsdom is desktop), /mobile redirects to /chat
     expect(await screen.findByRole('button', { name: '一键配置 AI 助手' })).toBeInTheDocument()
-    await waitFor(() => expect(screen.getAllByRole('link', { name: /矩阵/ })[0]).toBeInTheDocument())
+    await waitFor(() => expect(screen.getAllByRole('link', { name: /账号/ })[0]).toBeInTheDocument())
     expect(screen.queryByRole('heading', { name: '移动工作台' })).not.toBeInTheDocument()
   })
 
@@ -453,5 +457,23 @@ describe('isolated browser API fixture scope — not production Agent data', () 
     } finally {
       document.documentElement.removeAttribute('data-mantine-color-scheme')
     }
+  })
+
+  it('opens OnboardingWizard when clicking 一键配置 AI 助手 inside ?embed=1 shell', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (url.endsWith('/auth/session')) return json({ authenticated: true })
+      if (url.endsWith('/bootstrap')) return json({ protocol_version: 1, agents: [], sessions: [], cursor: 0 })
+      if (url.endsWith('/preferences')) return json(emptyPreferences)
+      if (url.includes('/api/v1/toolchain/status')) return json({ environment_id: 'local', target_kind: 'local', target_name: '本机', os: 'windows', items: [] })
+      return json({ items: [] })
+    })
+    vi.stubGlobal('WebSocket', class { close() {} })
+
+    renderApp(['/?embed=1'])
+    const btn = await screen.findByRole('button', { name: '一键配置 AI 助手' }, { timeout: 3000 })
+    await userEvent.click(btn)
+    expect(await screen.findByText(/欢迎使用星序/, {}, { timeout: 4000 })).toBeInTheDocument()
   })
 })

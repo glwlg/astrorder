@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api/client'
 import { clearStoredAppProfileForTest, setAppProfile } from '../features/office/appProfile'
 import { extensionRegistry } from '../features/extensions/extensionRegistry'
+import { usePluginSettingsStore } from '../features/plugins/pluginSettingsStore'
 import { useAstrorderStore } from '../state/store'
 import { CommandPalette } from './CommandPalette'
 
@@ -19,6 +20,7 @@ describe('CommandPalette', () => {
     cleanup()
     vi.restoreAllMocks()
     clearStoredAppProfileForTest()
+    usePluginSettingsStore.getState().reset()
     useAstrorderStore.getState().resetRuntime()
   })
 
@@ -105,6 +107,7 @@ describe('CommandPalette', () => {
   })
 
   it('exposes office-ready Bot and Learning Radar routes while hiding dev-only routes and using human-friendly copy in global office profile', async () => {
+    usePluginSettingsStore.setState({ enabledPlugins: { 'workspace-learning-radar': true } })
     setAppProfile('office', { syncPluginStore: false })
 
     render(

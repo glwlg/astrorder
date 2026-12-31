@@ -55,6 +55,7 @@ describe('Plugin gating across Sidecar, SessionToolsMenu, and ModelGatewaySettin
   it('hides disabled Sidecar plugins from SidecarWelcomeMenu', () => {
     usePluginSettingsStore.setState({
       enabledPlugins: {
+        [BLACKBOARD_VIEWER_PLUGIN_ID]: true,
         [BROWSER_VIEWER_PLUGIN_ID]: false,
         [XTERM_VIEWER_PLUGIN_ID]: false,
         [MEMORY_VIEWER_PLUGIN_ID]: false,
@@ -326,10 +327,69 @@ describe('Plugin gating across Sidecar, SessionToolsMenu, and ModelGatewaySettin
     expect(artifactViewerRegistry.findViewer(modelArtifact)).toBeNull()
   })
 
-  it('defaults workspace-noosphere to enabled and workspace-noosphere-avatar to disabled', () => {
+  it('enforces curated fresh-install plugin defaults (core ON, opt-in modules OFF)', () => {
     const store = usePluginSettingsStore.getState()
-    expect(store.isPluginEnabled(WORKSPACE_NOOSPHERE_PLUGIN_ID)).toBe(true)
-    expect(store.isPluginEnabled(WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID)).toBe(false)
+    for (const coreOn of [
+      'agent-antigravity',
+      'agent-codex',
+      'agent-hermes',
+      'agent-grok',
+      'workspace-meetings',
+      'workspace-agent-accounts',
+      'im-bridge',
+      'web-sentinel',
+      'command-compression',
+      'code-checkpoints',
+      'sidebar-integrations',
+      'drawio-viewer',
+      'filetree-viewer',
+      'monaco-viewer',
+      'pdf-viewer',
+      'docx-viewer',
+      'sheet-viewer',
+      'pptx-viewer',
+      'html-viewer',
+      'image-viewer',
+      'video-viewer',
+      'audio-viewer',
+    ]) {
+      expect(store.isPluginEnabled(coreOn), `${coreOn} should default ON`).toBe(true)
+    }
+    for (const optInOff of [
+      WORKSPACE_NOOSPHERE_PLUGIN_ID,
+      WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID,
+      'workspace-digest',
+      'workspace-groups',
+      'workspace-collab-stage',
+      'workspace-monitor',
+      'workspace-analytics-gateway',
+      'workspace-backups',
+      'workspace-learning-radar',
+      'wechat-mp-secret',
+      'excalidraw-viewer',
+      'three-viewer',
+      'bastion-ssh',
+      'colab-compute',
+      'dbx-viewer',
+      'gitlab-ci-viewer',
+      'desktop-control',
+      'workflow-git-worktree',
+      'voice-input',
+      'voice-tts',
+      'mermaid-viewer',
+      'diff-viewer',
+      'git-diff-viewer',
+      'git-worktrees-viewer',
+      'xterm-viewer',
+      'blackboard-viewer',
+      'memory-viewer',
+      'agent-graph-viewer',
+      'browser-mirror-viewer',
+      'web-ai-viewer',
+      'sidecar-chat-viewer',
+    ]) {
+      expect(store.isPluginEnabled(optInOff), `${optInOff} should default OFF`).toBe(false)
+    }
 
     vi.spyOn(api, 'updatePluginSettings').mockResolvedValue({
       enabled: { [WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID]: true },

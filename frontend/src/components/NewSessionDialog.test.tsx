@@ -5,8 +5,9 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { api } from '../api/client'
 import type { Agent } from '../domain/types'
 import { agentEnvironment, agentLabel, NewSessionDialog } from './NewSessionDialog'
+import { usePluginSettingsStore } from '../features/plugins/pluginSettingsStore'
 const agents: Record<string, Agent> = Object.fromEntries(['hermes', 'codex'].map(kind => [kind, { id: kind, kind, name: kind, source_id: 'local-' + kind, status: 'ready', capabilities: ['chat'], limitation: null }])) as Record<string, Agent>
-afterEach(() => { cleanup(); vi.restoreAllMocks() })
+afterEach(() => { cleanup(); usePluginSettingsStore.getState().reset(); vi.restoreAllMocks() })
 it('requires explicit Agent selection and uses the returned native ID', async () => {
  const created = { id: 'native-id', agent_id: 'codex', title: 'new', workspace: '/work', status: 'idle' as const, updated_at: '2026-09-09T00:00:00Z' }
  const create = vi.spyOn(api, 'createSession').mockResolvedValue(created)
@@ -46,6 +47,7 @@ it('uses generic labels and treats Agents without a connection as local', () => 
 })
 
 it('allows creating a new Git worktree with ignored env sync when creating a session', async () => {
+ usePluginSettingsStore.setState({ enabledPlugins: { 'workflow-git-worktree': true } })
  vi.spyOn(api, 'listGitWorktrees').mockResolvedValue({
   is_git_repo: true,
   workspace: '/repo/demo',

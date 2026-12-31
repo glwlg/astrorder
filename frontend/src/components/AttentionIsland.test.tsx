@@ -9,6 +9,7 @@ import { api } from '../api/client'
 import { clearIslandNotifications, hasIslandNotificationHost, pushIslandNotification } from '../domain/islandNotifications'
 import { resetSessionUnreadSyncForTest } from '../hooks/useSessionUnread'
 import { useAstrorderStore } from '../state/store'
+import { usePluginSettingsStore } from '../features/plugins/pluginSettingsStore'
 import { AttentionIsland } from './AttentionIsland'
 import { DynamicIslandToastHost } from './DynamicIslandToastHost'
 
@@ -46,6 +47,7 @@ describe('AttentionIsland', () => {
     resetSessionUnreadSyncForTest()
     vi.restoreAllMocks()
     useAstrorderStore.getState().resetRuntime()
+    usePluginSettingsStore.getState().reset()
   })
 
   it('renders nothing when there are no pending approvals or background activity', () => {
@@ -110,6 +112,7 @@ describe('AttentionIsland', () => {
   })
 
   it('shows running background sessions pulse pill, opens tray, and lets users jump or dismiss', async () => {
+    usePluginSettingsStore.setState({ enabledPlugins: { 'workspace-monitor': true } })
     useAstrorderStore.getState().hydrateBootstrap({
       protocol_version: 1,
       cursor: 2,

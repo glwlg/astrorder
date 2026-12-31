@@ -243,10 +243,74 @@ export function OrreryConstellation({
   const isWorkOrPanoramic = realmKind === 'work' || realmKind === 'panoramic'
 
   // Unified Self Sun Anchor ("One Self, Multiple Realms"):
-  // Every Realm orbits the same central owner star. When a non-work Realm (e.g. Life/Invest)
-  // has entities but no realm-local `is_self` record, anchor the owner's central star cleanly
-  // and connect unlinked stars via subtle orbital tethers so nothing floats disconnected.
+  // Every Realm orbits the same central owner star.
+  // - In panoramic (全域) view, merge duplicate per-realm self-person anchors into a single central star
+  //   and remap all connected relations onto it (avoiding 3 duplicate "Me" nodes across realms).
+  // - When a single non-work Realm has entities but no realm-local `is_self` record, anchor the owner's
+  //   virtual central star cleanly and connect unlinked stars via subtle orbital tethers.
   const { effectiveEntities, effectiveRelations } = useMemo(() => {
+    const isSelfPerson = (e: NoosphereEntity) =>
+      Boolean(e.is_self) && (!e.kind || e.kind.toLowerCase() === 'person')
+    const selfPersons = entities.filter(isSelfPerson)
+    if (selfPersons.length > 1) {
+      const deg = new Map<string, number>()
+      for (const r of relations) {
+        deg.set(r.from_id, (deg.get(r.from_id) || 0) + 1)
+        deg.set(r.to_id, (deg.get(r.to_id) || 0) + 1)
+      }
+      const primary = [...selfPersons].sort((a, b) => {
+        const dd = (deg.get(b.id) || 0) - (deg.get(a.id) || 0)
+        if (dd !== 0) return dd
+        const aSum = a.summary?.trim() ? 1 : 0
+        const bSum = b.summary?.trim() ? 1 : 0
+        if (aSum !== bSum) return bSum - aSum
+        const aWork = a.realm_id === 'realm_work' || a.realm_id.toLowerCase().includes('work') ? 1 : 0
+        const bWork = b.realm_id === 'realm_work' || b.realm_id.toLowerCase().includes('work') ? 1 : 0
+        if (aWork !== bWork) return bWork - aWork
+        return (b.importance || 0) - (a.importance || 0) || a.id.localeCompare(b.id)
+      })[0]
+      const remap = new Map<string, string>()
+      let mergedSummary = primary.summary || ''
+      const mergedTags = new Set(primary.tags || [])
+      const mergedAliases = new Set(primary.aliases || [])
+      for (const dup of selfPersons) {
+        if (dup.id === primary.id) continue
+        remap.set(dup.id, primary.id)
+        if (!mergedSummary.trim() && dup.summary?.trim()) mergedSummary = dup.summary
+        for (const t of dup.tags || []) mergedTags.add(t)
+        for (const al of dup.aliases || []) mergedAliases.add(al)
+      }
+      const unifiedPrimary: NoosphereEntity = {
+        ...primary,
+        summary: mergedSummary,
+        tags: [...mergedTags],
+        aliases: [...mergedAliases],
+      }
+      const mergedEntities = entities
+        .filter((e) => !remap.has(e.id))
+        .map((e) => (e.id === primary.id ? unifiedPrimary : e))
+      const seenEdge = new Map<string, number>()
+      const mergedRelations: NoosphereRelation[] = []
+      for (const rel of relations) {
+        const from_id = remap.get(rel.from_id) || rel.from_id
+        const to_id = remap.get(rel.to_id) || rel.to_id
+        if (from_id === to_id) continue
+        const lbl = (rel.label || rel.rel || '').trim().toLowerCase()
+        const k = `${from_id}\0${to_id}\0${lbl}`
+        const nextRel = from_id === rel.from_id && to_id === rel.to_id ? rel : { ...rel, from_id, to_id }
+        const existingIdx = seenEdge.get(k)
+        if (existingIdx !== undefined) {
+          if ((nextRel.weight || 0) > (mergedRelations[existingIdx].weight || 0)) {
+            mergedRelations[existingIdx] = nextRel
+          }
+          continue
+        }
+        seenEdge.set(k, mergedRelations.length)
+        mergedRelations.push(nextRel)
+      }
+      return { effectiveEntities: mergedEntities, effectiveRelations: mergedRelations }
+    }
+
     const hasRealSelf = entities.some((e) => e.is_self)
     const ownerName = (ownerIdentity?.owner_name || '').trim()
     if (hasRealSelf || !ownerName || entities.length === 0) {

@@ -1026,6 +1026,7 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
       liveTextRuntime = snap.live_text || ''
       serverVadActiveRuntime = Boolean(snap.vad_engine || snap.session_id)
       set((prev) => ({
+        activeId: snap.meeting_id || prev.activeId,
         recordState: snap.state,
         nativeServerOwned: true,
         nativeCapsuleActive: hasDesktopNativeCapsule() ? !prev.capsuleHidden : prev.nativeCapsuleActive,
@@ -1138,10 +1139,12 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
         const elapsed = typeof data.elapsed_seconds === 'number' ? data.elapsed_seconds : elapsedRuntime
         elapsedRuntime = elapsed
         const incomingSessionId = typeof data.session_id === 'string' ? data.session_id : ''
+        const incomingMeetingId = typeof data.meeting_id === 'string' ? data.meeting_id.trim() : ''
         set((prev) => {
           const isNewSession = Boolean(incomingSessionId && incomingSessionId !== prev.diarizationSessionId)
           const nextHidden = isNewSession ? false : prev.capsuleHidden
           return {
+            activeId: incomingMeetingId || prev.activeId,
             recordState: nextState,
             nativeServerOwned: true,
             capsuleHidden: nextHidden,
@@ -1750,6 +1753,7 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
         liveTextRuntime = nativeSnap.live_text || ''
         serverVadActiveRuntime = Boolean(nativeSnap.vad_engine || nativeSnap.session_id)
         set({
+          activeId: nativeSnap.meeting_id || get().activeId,
           recordState: nativeSnap.state === 'paused' ? 'paused' : 'recording',
           nativeServerOwned: true,
           meetingCompleted: false,

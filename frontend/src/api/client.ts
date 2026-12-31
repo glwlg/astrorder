@@ -805,23 +805,6 @@ export interface BrowserRedactionSiteRule {
   note?: string
 }
 
-export interface BrowserRedactionFileSandboxMount {
-  id: string
-  source_path: string
-  mount_path?: string
-  note?: string
-  enabled: boolean
-}
-
-export interface BrowserRedactionFileSandboxConfig {
-  enabled: boolean
-  extensions: string[]
-  max_file_mb: number
-  readonly_redacted: boolean
-  redact_filenames?: boolean
-  mounts: BrowserRedactionFileSandboxMount[]
-}
-
 export interface BrowserRedactionConfig {
   config_version?: number
   enabled: boolean
@@ -831,33 +814,7 @@ export interface BrowserRedactionConfig {
   builtin_rules: BrowserRedactionBuiltinRules
   custom_terms: BrowserRedactionCustomTerm[]
   site_rules: BrowserRedactionSiteRule[]
-  file_sandbox?: BrowserRedactionFileSandboxConfig
   updated_at?: string
-}
-
-export interface FileSandboxMountStatus {
-  id: string
-  source_path: string
-  posix_source_path: string
-  mount_path: string
-  windows_mount_unc?: string
-  note?: string
-  mounted: boolean
-  exec_command: string
-  error?: string
-}
-
-export interface FileSandboxStatus {
-  supported: boolean
-  runtime: string
-  wsl_distro?: string
-  binary_found: boolean
-  binary_path?: string
-  fuse_available: boolean
-  bwrap_available: boolean
-  config_file_path?: string
-  detail?: string
-  mounts: FileSandboxMountStatus[]
 }
 
 export interface BrowserRedactionEvent {
@@ -1325,23 +1282,6 @@ export const api = {
     jsonRequest<BrowserRedactionTestResponse>('/browser/redaction/test', payload),
   clearBrowserRedactionEvents: () =>
     request<{ ok: boolean }>('/browser/redaction/events', { method: 'DELETE' }),
-  getBrowserRedactionSandboxStatus: () =>
-    request<FileSandboxStatus>('/browser/redaction/sandbox/status'),
-  mountBrowserRedactionSandbox: (payload: {
-    id?: string
-    source_path: string
-    mount_path?: string
-    note?: string
-  }) =>
-    jsonRequest<{ ok: boolean; status: FileSandboxStatus; config: BrowserRedactionConfig }>(
-      '/browser/redaction/sandbox/mount',
-      payload,
-    ),
-  unmountBrowserRedactionSandbox: (payload: { id: string; remove?: boolean }) =>
-    jsonRequest<{ ok: boolean; status: FileSandboxStatus; config: BrowserRedactionConfig }>(
-      '/browser/redaction/sandbox/unmount',
-      payload,
-    ),
   getPreferences: () => request<WorkspacePreferences>('/preferences'),
   importPreferences: (values: PreferencePatch) => jsonRequest<WorkspacePreferences>('/preferences/import', values),
   updatePreferences: (values: PreferencePatch) => jsonRequest<WorkspacePreferences>('/preferences', values, 'PATCH'),

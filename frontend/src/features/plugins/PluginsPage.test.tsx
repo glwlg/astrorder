@@ -397,7 +397,7 @@ describe('PluginsPage Component', () => {
     vi.spyOn(api, 'getPluginSettings').mockResolvedValue({ enabled: {}, configs: {} })
     vi.spyOn(api, 'getBrowserEngine').mockResolvedValue({ engine: 'browser_use' })
     const updateSpy = vi.spyOn(api, 'updatePluginSettings').mockResolvedValue({
-      enabled: { [WORKSPACE_COLLAB_STAGE_PLUGIN_ID]: false },
+      enabled: { [WORKSPACE_COLLAB_STAGE_PLUGIN_ID]: true },
       configs: {},
     })
     render(<MantineProvider><PluginsPage /></MantineProvider>)
@@ -405,7 +405,7 @@ describe('PluginsPage Component', () => {
     const toggle = await screen.findByRole('switch', { name: '启用 工位小剧场' })
     fireEvent.click(toggle)
     await waitFor(() => expect(updateSpy).toHaveBeenCalledWith({
-      enabled: { [WORKSPACE_COLLAB_STAGE_PLUGIN_ID]: false },
+      enabled: { [WORKSPACE_COLLAB_STAGE_PLUGIN_ID]: true },
     }))
   })
 
@@ -430,7 +430,10 @@ describe('PluginsPage Component', () => {
 
   it('starts the local voice runtime and allows switching voice provider to cloud Whisper', async () => {
     vi.spyOn(api, 'getLocalVoicePlugin').mockResolvedValue(disabledStatus)
-    vi.spyOn(api, 'getPluginSettings').mockResolvedValue({ enabled: {}, configs: {} })
+    vi.spyOn(api, 'getPluginSettings').mockResolvedValue({
+      enabled: { [VOICE_INPUT_PLUGIN_ID]: true },
+      configs: {},
+    })
     vi.spyOn(api, 'getBrowserEngine').mockResolvedValue({ engine: 'browser_use' })
     const setPlugin = vi.spyOn(api, 'setLocalVoicePlugin').mockResolvedValue({
       ...disabledStatus, enabled: true, state: 'running', pid: 1234,

@@ -1,6 +1,9 @@
 import { useSyncExternalStore } from 'react'
 import type { PluginView } from '../../api/extensions'
-import { usePluginSettingsStore } from '../plugins/pluginSettingsStore'
+import {
+  isPluginEnabledInMap,
+  usePluginSettingsStore,
+} from '../plugins/pluginSettingsStore'
 import { artifactViewerRegistry } from '../sidecar/registry'
 import type { ArtifactViewer } from '../sidecar/types'
 import {
@@ -29,8 +32,15 @@ function resolveEnabledMap(options?: ExtensionQueryOptions): Record<string, bool
   return usePluginSettingsStore.getState().enabledPlugins
 }
 
-function isPluginActive(pluginId: string, enabledMap: Record<string, boolean>): boolean {
-  return enabledMap[pluginId] !== false
+function isPluginActive(
+  pluginId: string,
+  enabledMap: Record<string, boolean>,
+  source?: string,
+): boolean {
+  if (source === 'esm') {
+    return enabledMap[pluginId] !== false
+  }
+  return isPluginEnabledInMap(pluginId, enabledMap)
 }
 
 class ExtensionRegistry {
@@ -114,7 +124,7 @@ class ExtensionRegistry {
     const isOffice = resolveOfficeFilter(options)
     const enabledMap = resolveEnabledMap(options)
     return this.getAllPages().filter((page) => {
-      if (!options?.includeDisabled && !isPluginActive(page.pluginId, enabledMap)) {
+      if (!options?.includeDisabled && !isPluginActive(page.pluginId, enabledMap, page.source)) {
         return false
       }
       if (isOffice && page.hideInOfficeMode) {

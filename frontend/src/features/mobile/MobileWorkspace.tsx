@@ -149,7 +149,10 @@ import {
   WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID,
   WORKSPACE_NOOSPHERE_PLUGIN_ID,
 } from '../plugins/builtinPlugins'
-import { usePluginSettingsStore } from '../plugins/pluginSettingsStore'
+import {
+  isPluginEnabledInMap,
+  usePluginSettingsStore,
+} from '../plugins/pluginSettingsStore'
 import { SelfInbox } from '../noosphere/SelfInbox'
 import { registerBuiltinWorkspacePages } from '../extensions/builtinWorkspacePages'
 import { extensionRegistry, useExtensionRegistryVersion } from '../extensions/extensionRegistry'
@@ -485,7 +488,7 @@ export function MobileWorkspace() {
   }, [extensionRegistryVersion, isExtPageRoute, routeExtPageId, routeExtPluginId])
   const effectiveExtPage =
     matchedExtPage &&
-    enabledPlugins[matchedExtPage.pluginId] !== false &&
+    isPluginEnabledInMap(matchedExtPage.pluginId, enabledPlugins) &&
     !(isOfficeMode && matchedExtPage.hideInOfficeMode)
       ? matchedExtPage
       : undefined
@@ -500,7 +503,7 @@ export function MobileWorkspace() {
     routeExtPluginItem.enabled &&
     routeExtPluginItem.permissions_granted !== false &&
     !(routeExtPluginItem.pending_permissions && routeExtPluginItem.pending_permissions.length > 0) &&
-    enabledPlugins[routeExtPluginItem.id] !== false &&
+    isPluginEnabledInMap(routeExtPluginItem.id, enabledPlugins) &&
     !routeExtBlockedByOfficeManifest,
   )
   const isRouteExtSettled =
@@ -537,17 +540,22 @@ export function MobileWorkspace() {
     workspaceRoutePluginItem.enabled &&
     workspaceRoutePluginItem.permissions_granted !== false &&
     !(workspaceRoutePluginItem.pending_permissions && workspaceRoutePluginItem.pending_permissions.length > 0) &&
-    enabledPlugins[workspaceRoutePluginItem.id] !== false,
+    isPluginEnabledInMap(workspaceRoutePluginItem.id, enabledPlugins),
   )
   const isWorkspaceRouteSettled =
     workspaceRouteEsmState?.status === 'loaded' || workspaceRouteEsmState?.status === 'error'
+  const pluginSettingsHydrated = usePluginSettingsStore((s) => s.hydrated)
+  const pluginSettingsFailed = usePluginSettingsStore((s) => s.hydrateFailed)
   const isWorkspacePagePending = Boolean(
     standardWorkspaceRouteMeta &&
     !standardWorkspaceRouteMeta.page &&
     !(isOfficeMode && standardWorkspaceRouteMeta.hideInOfficeMode) &&
-    enabledPlugins[standardWorkspaceRouteMeta.pluginId] !== false &&
-    ((!extensionsHydrated && !extensionsError) ||
-      (isWorkspaceRouteEligibleEsm && !isWorkspaceRouteSettled)),
+    (
+      (!pluginSettingsHydrated && !pluginSettingsFailed) ||
+      (isPluginEnabledInMap(standardWorkspaceRouteMeta.pluginId, enabledPlugins) &&
+        ((!extensionsHydrated && !extensionsError) ||
+          (isWorkspaceRouteEligibleEsm && !isWorkspaceRouteSettled)))
+    ),
   )
   const STANDARD_MOBILE_PAGE_IDS = useMemo(
     () => new Set(['noosphere', 'groups', 'learning', 'analytics', 'backups', 'meetings', 'digest', 'monitor', 'agentAccounts']),

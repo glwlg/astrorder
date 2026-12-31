@@ -21,7 +21,6 @@ import {
   type BrowserRedactionSiteRule,
   type BrowserRedactionStatsResponse,
   type BrowserRedactionTestResponse,
-  type FileSandboxStatus,
 } from '../../api/client'
 import './browserRedactionPage.css'
 
@@ -144,22 +143,6 @@ export function BrowserRedactionPage() {
   const [newSiteDisabled, setNewSiteDisabled] = useState(false)
   const [confirmClear, setConfirmClear] = useState(false)
 
-  // File redaction sandbox (Rust FUSE) state
-  const [sandboxStatus, setSandboxStatus] = useState<FileSandboxStatus | null>(null)
-  const [sandboxBusy, setSandboxBusy] = useState(false)
-  const [newSandboxSource, setNewSandboxSource] = useState('')
-  const [newSandboxNote, setNewSandboxNote] = useState('')
-
-  const loadSandboxStatus = useCallback(async () => {
-    if (typeof api.getBrowserRedactionSandboxStatus !== 'function') return
-    try {
-      const st = await api.getBrowserRedactionSandboxStatus()
-      if (st) setSandboxStatus(st)
-    } catch {
-      // Optional local FUSE capability
-    }
-  }, [])
-
   const loadConfig = useCallback(async () => {
     try {
       const cfg = await api.getBrowserRedactionConfig()
@@ -190,8 +173,7 @@ export function BrowserRedactionPage() {
 
   useEffect(() => {
     void loadConfig()
-    void loadSandboxStatus()
-  }, [loadConfig, loadSandboxStatus])
+  }, [loadConfig])
 
   useEffect(() => {
     void loadStats()
@@ -494,7 +476,6 @@ export function BrowserRedactionPage() {
                 <div className="brd-sub-metrics is-secondary">
                   <span>截图替换 <strong>{stats?.screenshot_hits ?? 0}</strong></span>
                   <span>快照替换 <strong>{stats?.text_hits ?? 0}</strong></span>
-                  <span>文档沙箱 <strong>{stats?.file_hits ?? 0}</strong></span>
                   <span>保护来源 <strong>{stats?.protected_domains ?? 0}</strong></span>
                 </div>
 
@@ -1236,185 +1217,6 @@ export function BrowserRedactionPage() {
                       className="brd-icon-danger"
                       onClick={() => handleDeleteSiteRule(sr.id)}
                       aria-label={`删除站点规则 ${sr.host_pattern}`}
-                    >
-                      <IconTrash size={14} aria-hidden="true" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-
-          {/* Rust FUSE Document Redaction Sandbox (txt / md / csv / log / Office OpenXML) */}
-          <section className="brd-card" aria-label="文档读取脱敏沙箱">
-            <div className="brd-card-head">
-              <div>
-                <h3 className="brd-card-title">文档读取脱敏沙箱（txt / md / Office）</h3>
-                <p className="brd-card-desc">
-                  基于 Rust FUSE 虚拟视图拦截文档读取（.txt / .md / .csv / .log / .docx / .xlsx / .pptx），代码文件与 .git 原速直通；共享上方公司词库并自动热更新。
-                </p>
-              </div>
-              <button
-                type="button"
-                className="brd-link-btn"
-                disabled={sandboxBusy}
-                onClick={() => void loadSandboxStatus()}
-              >
-                检测环境
-              </button>
-            </div>
-
-            <div className="brd-site-flags" style={{ marginBottom: 10 }}>
-              <span className={`brd-tag ${sandboxStatus?.binary_found ? 'is-selector' : 'is-secret'}`}>
-                {sandboxStatus?.binary_found ? 'Rust 引擎就绪' : '未找到 astrorder-redactfs'}
-              </span>
-              <span className={`brd-tag ${sandboxStatus?.fuse_available ? 'is-selector' : 'is-secret'}`}>
-                {sandboxStatus?.fuse_available ? 'FUSE 可用' : 'FUSE 未就绪'}
-              </span>
-              <span className={`brd-tag ${sandboxStatus?.bwrap_available ? 'is-custom' : 'is-pii'}`}>
-                {sandboxStatus?.bwrap_available ? 'bwrap 透明路径覆盖可用' : 'bwrap 未安装'}
-              </span>
-            </div>
-
-            <label className="brd-checkbox-row" style={{ marginBottom: 10 }}>
-              <input
-                type="checkbox"
-                checked={config.file_sandbox?.redact_filenames ?? true}
-                disabled={saving || sandboxBusy}
-                onChange={(e) => {
-                  const nextSandbox = {
-                    enabled: config.file_sandbox?.enabled ?? true,
-                    extensions: config.file_sandbox?.extensions ?? ['txt', 'md', 'markdown', 'csv', 'tsv', 'log', 'docx', 'xlsx', 'pptx'],
-                    max_file_mb: config.file_sandbox?.max_file_mb ?? 30,
-                    readonly_redacted: config.file_sandbox?.readonly_redacted ?? true,
-                    redact_filenames: e.target.checked,
-                    mounts: config.file_sandbox?.mounts ?? [],
-                  }
-                  void persistConfig({ ...config, file_sandbox: nextSandbox })
-                }}
-              />
-              <span>
-                <strong>同步脱敏目录名与文件名</strong>（如 <code>公司名/合同-张三.docx</code> → <code>脱敏词/合同-脱敏.docx</code>，仅在沙箱虚拟视图替换，宿主机原名零改动）
-              </span>
-            </label>
-
-            <div className="brd-site-add">
-              <input
-                type="text"
-                className="brd-input"
-                value={newSandboxSource}
-                onChange={(e) => setNewSandboxSource(e.target.value)}
-                placeholder="需要脱敏保护的文档目录，如 /home/luwei/docs 或 D:\公司资料"
-                aria-label="文档沙箱源目录"
-              />
-              <input
-                type="text"
-                className="brd-input"
-                value={newSandboxNote}
-                onChange={(e) => setNewSandboxNote(e.target.value)}
-                placeholder="备注说明（可选）"
-                aria-label="文档沙箱备注"
-              />
-              <div className="brd-site-flags">
-                <button
-                  type="button"
-                  className="brd-primary-btn"
-                  disabled={sandboxBusy || !sandboxStatus?.supported || !newSandboxSource.trim()}
-                  onClick={async () => {
-                    if (!newSandboxSource.trim()) return
-                    setSandboxBusy(true)
-                    setError('')
-                    try {
-                      const res = await api.mountBrowserRedactionSandbox({
-                        source_path: newSandboxSource.trim(),
-                        note: newSandboxNote.trim(),
-                      })
-                      setSandboxStatus(res.status)
-                      setConfig(res.config)
-                      setNewSandboxSource('')
-                      setNewSandboxNote('')
-                      setSavedNotice('已开启文档脱敏沙箱挂载')
-                      window.setTimeout(() => setSavedNotice(''), 2600)
-                    } catch (err) {
-                      setError(err instanceof Error ? err.message : '开启文档脱敏挂载失败')
-                    } finally {
-                      setSandboxBusy(false)
-                    }
-                  }}
-                >
-                  <IconPlus size={14} aria-hidden="true" />
-                  <span>{sandboxBusy ? '挂载中…' : '开启脱敏挂载'}</span>
-                </button>
-              </div>
-            </div>
-
-            {(sandboxStatus?.mounts?.length ?? 0) > 0 && (
-              <div className="brd-term-list">
-                {sandboxStatus!.mounts.map((mnt) => (
-                  <div key={mnt.id} className="brd-term-row">
-                    <span className={`brd-tag ${mnt.mounted ? 'is-selector' : 'is-pii'}`}>
-                      {mnt.mounted ? '已挂载保护中' : '未挂载'}
-                    </span>
-                    <span className="brd-term-pattern">{mnt.source_path}</span>
-                    <span className="brd-site-sel-preview" title={mnt.mount_path}>
-                      脱敏视图：{mnt.mount_path}
-                    </span>
-                    <button
-                      type="button"
-                      className="brd-link-btn"
-                      onClick={() => {
-                        void navigator.clipboard?.writeText(mnt.mount_path)
-                        setSavedNotice('已复制脱敏目录路径')
-                        window.setTimeout(() => setSavedNotice(''), 2000)
-                      }}
-                    >
-                      复制路径
-                    </button>
-                    <button
-                      type="button"
-                      className="brd-link-btn"
-                      disabled={sandboxBusy}
-                      onClick={async () => {
-                        setSandboxBusy(true)
-                        setError('')
-                        try {
-                          const res = mnt.mounted
-                            ? await api.unmountBrowserRedactionSandbox({ id: mnt.id, remove: false })
-                            : await api.mountBrowserRedactionSandbox({
-                                id: mnt.id,
-                                source_path: mnt.source_path,
-                                mount_path: mnt.mount_path,
-                                note: mnt.note,
-                              })
-                          setSandboxStatus(res.status)
-                          setConfig(res.config)
-                        } catch (err) {
-                          setError(err instanceof Error ? err.message : '操作文档沙箱失败')
-                        } finally {
-                          setSandboxBusy(false)
-                        }
-                      }}
-                    >
-                      {mnt.mounted ? '卸载' : '挂载'}
-                    </button>
-                    <button
-                      type="button"
-                      className="brd-icon-danger"
-                      disabled={sandboxBusy}
-                      aria-label={`移除文档沙箱 ${mnt.source_path}`}
-                      onClick={async () => {
-                        setSandboxBusy(true)
-                        setError('')
-                        try {
-                          const res = await api.unmountBrowserRedactionSandbox({ id: mnt.id, remove: true })
-                          setSandboxStatus(res.status)
-                          setConfig(res.config)
-                        } catch (err) {
-                          setError(err instanceof Error ? err.message : '移除文档沙箱失败')
-                        } finally {
-                          setSandboxBusy(false)
-                        }
-                      }}
                     >
                       <IconTrash size={14} aria-hidden="true" />
                     </button>
