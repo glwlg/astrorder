@@ -187,9 +187,9 @@ func TestCapsuleAutoShowsWhenRecordingStartsFromMeetingsPage(t *testing.T) {
 	}
 	tt.Frame()
 
-	// 1. Click "开始录音" inside Meetings page -> MUST automatically show the floating recording capsule!
-	if err := tt.Click("开始录音"); err != nil {
-		t.Fatalf("click 开始录音: %v", err)
+	// 1. Click "开始新会议录制" inside the opened meeting dock -> MUST automatically show the floating recording capsule!
+	if err := tt.Click("开始新会议录制"); err != nil {
+		t.Fatalf("click 开始新会议录制: %v", err)
 	}
 	waitShellCond(t, tt, 3*time.Second, "capsule auto-shown with live recording telemetry", func() bool {
 		return wb.CapsuleVisible() &&

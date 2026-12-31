@@ -310,13 +310,7 @@ func worktreePluginEnabled(enabledPlugins map[string]bool, isOffice bool) bool {
 	if isOffice {
 		return false
 	}
-	if len(enabledPlugins) == 0 {
-		return true
-	}
-	if flag, ok := enabledPlugins[workflowGitWorktreePluginID]; ok {
-		return flag
-	}
-	return true
+	return state.IsPluginEnabledInMap(enabledPlugins, workflowGitWorktreePluginID)
 }
 
 func defaultGeneratedWorktreeBranch(prefix string) string {

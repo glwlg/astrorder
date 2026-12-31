@@ -1,12 +1,16 @@
 package noosphere_test
 
 import (
+	"bytes"
 	"encoding/json"
+	"image"
+	"image/color"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -239,21 +243,119 @@ func newRichAuditServer() *httptest.Server {
 	}
 
 	selfState := api.NoosphereSelf{
+		OK:          true,
+		Generation:  8,
+		Revision:    186,
 		Summary:     "过去 24 小时共扫描 14 个研发会话与 2 场会议纪要，识别出 2 项高优先级红线预审与 2 条即将到期的跨团队承诺。",
 		Model:       "gemini-2.5-pro",
 		Paused:      false,
 		UnreadCount: 2,
+		RealmIDs:    []string{"work", "life"},
+		Sources:     map[string]string{"work": "工作域", "life": "生活域", "invest": "个人投资域"},
 		Reflection: &api.NoosphereSelfReflection{
 			Understanding: "你近期把最高注意力集中在原生桌面端 1:1 工艺闭环，同时保持了严格的本机零静默发布底线。",
 			Question:      "明天架构评审前，是否希望我提前基于最近 3 次性能数据生成一份 2 分钟版战前简报？",
+			Model:         "gemini-2.5-pro",
+		},
+		Facts: []api.NoosphereSelfFact{
+			{Source: "个人画像", Text: "先验证再扩面，用真实数据与高信噪比原则驱动每一次交付。"},
+			{Source: "工作域目标", Text: "完成原生桌面端全量视觉走查", RealmID: "work", GoalRef: "goal-ui-audit"},
+		},
+		Books: []api.NoosphereSelfBook{
+			{ID: "bk-1", TopicID: "tp-2", Title: "MyGo 分层画布标签避让算法笔记", Status: "已归档", CreatedAt: 1766905200, SHA256: "8f3c2d9a1b4e5f6a7c8d9e0f1a2b3c4d", Kept: true},
+			{ID: "bk-2", Title: "DPI 缩放比例试算公式", Status: "试算通过", CreatedAt: 1766898000, SHA256: "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d", Kept: false},
+		},
+		AvailableAgents: []api.NoosphereSelfAgentOption{
+			{ID: "ag-codex", Name: "Codex", Kind: "codex", ConnectionID: "local", MaskedGateway: true},
+			{ID: "ag-agy", Name: "Antigravity", Kind: "antigravity", ConnectionID: "local"},
+		},
+		ChannelTags: &api.NoosphereSelfChannelTags{
+			AgentMasked:      map[string]bool{"ag-codex": true},
+			SelfHostedModels: []string{"local/qwen-max"},
+		},
+		Activity: &api.NoosphereSelfActivity{
+			Enabled:             true,
+			AgentID:             "ag-codex",
+			AgentKind:           "codex",
+			AgentName:           "Codex",
+			AgentModel:          "gpt-5.4",
+			ApprovalMode:        "auto",
+			NativeSessionActive: true,
+			DailyLimit:          60,
+			Used:                12,
+			Moods:               4,
+			DailyTokenBudget:    100_000_000,
+			TokensUsed:          8_450_000,
+			LastRun:             1766905200,
+			Trigger:             "自主复看",
+			Status:              "已整理 2 条待聊草稿与 1 份书房成果",
+			Study:               true,
+			Experiments:         true,
+			Messaging:           true,
+			Senses:              []string{"projects", "todos", "meetings"},
+			Topics: []api.NoosphereSelfTopic{
+				{
+					ID: "tp-1", Title: "明天 10:00 M2 视觉总验收评审前核对 DPI 实测截图", RealmID: "work", User: true,
+					Note:  "张工尚未回传 Windows 150% 缩放截图，我已为你草拟了一条礼貌简短的催办消息。",
+					Draft: "张工好，明天评审前麻烦把 150% DPI 缩放实测截图发一下，方便我们一起确认字体微调。",
+				},
+				{
+					ID: "tp-2", Title: "沉淀 MyGo GPU 画布零重叠标签排版模式到 L2 经验库", RealmID: "work", Research: true,
+					Note: "在 87 节点压测中，分层玻璃圆盘 + 角度扇区避让算法表现稳定。",
+				},
+			},
+			Sleep: &api.NoosphereSelfSleepView{
+				Enabled:      true,
+				DreamEnabled: true,
+				StartHour:    2,
+				EndHour:      5,
+				LastAt:       1766862000,
+				Status:       "昨晚已合并 2 条重复记忆并绘制 1 幅梦境画卷",
+				Dreams: []api.NoosphereSelfDream{
+					{
+						ID:          "drm-1",
+						Day:         "2026-12-28",
+						Title:       "星图、红线与明天的评审窗",
+						Scene:       "昨夜把 14 个研发会话和 2 场例会串起来时，看见所有高质量交付都落在「小步验证 + 像素验收」的金色交叉点上。",
+						Whisper:     "把视觉快照巡检升级为工作域硬准则，可以提前拦截绝大多数回归。",
+						Seeds:       []string{"视觉验收", "分层星图", "最小改动"},
+						ImageURL:    "/api/v1/noosphere/self/dreams/drm-1/image",
+						ImageModel:  "imagen-3",
+						ImageStatus: "ready",
+					},
+				},
+			},
+			Travel: &api.NoosphereSelfTravelView{
+				Enabled: true,
+				Postcards: []api.NoosphereSelfPostcard{
+					{
+						ID:          "pc-1",
+						Day:         "2026-12-28",
+						Destination: "京都哲学之道",
+						Weather:     "晴 10°C",
+						LocalTime:   "15:40",
+						Happening:   "年末古书市集",
+						Title:       "水渠旁的秩序感",
+						Note:        "沿着水渠走了半小时，想起你常说的「少即是多」——删掉多余的噪音横幅后，页面呼吸感立刻回来了。",
+						Souvenir:    "一枚黄铜书签",
+						ImageURL:    "/api/v1/noosphere/self/travel/pc-1/image",
+						ImageStatus: "ready",
+						Bookmarked:  true,
+					},
+				},
+			},
 		},
 	}
 
 	selfMessages := api.NoosphereSelfMessagesResponse{
+		Revision: 186,
+		Realms:   map[string]string{"work": "工作域", "life": "生活域"},
 		Items: []api.NoosphereSelfMessage{
 			{
 				ID:        "smsg-1",
+				TopicID:   "tp-1",
 				RealmID:   "work",
+				Role:      "assistant",
 				Title:     "夜间梦境整理发现 1 项潜在日程与发布窗口冲突",
 				Body:      "明天上午 10:00 有 M2 视觉总验收评审，但同时有 1 个 GPU 集群扩容预审单标记为上午生效。建议在预审页先暂缓或调整执行窗口。",
 				Origin:    "dream",
@@ -262,7 +364,9 @@ func newRichAuditServer() *httptest.Server {
 			},
 			{
 				ID:        "smsg-2",
+				TopicID:   "tp-2",
 				RealmID:   "work",
+				Role:      "assistant",
 				Title:     "准则校准提醒：MyGo 视觉验收准则已连续 3 次命中",
 				Body:      "你在最近三次审查中均强调了 1440×900 真实截图巡检，建议在脉冲总览中直接采纳该提案并提高权重至 0.95。",
 				Origin:    "reflection",
@@ -271,7 +375,9 @@ func newRichAuditServer() *httptest.Server {
 			},
 			{
 				ID:        "smsg-3",
+				TopicID:   "tp-3",
 				RealmID:   "life",
+				Role:      "assistant",
 				Title:     "本周运动节律已完成 2/3 次",
 				Body:      "周三晚间雨天概率较低，适合安排本周第三次 5km 慢跑。",
 				Origin:    "radar",
@@ -411,55 +517,69 @@ func newRichAuditServer() *httptest.Server {
 	}
 
 	selfFlow := api.NoosphereSelfFlow{
-		Revision:    5,
-		Generation:  2,
-		Paused:      false,
-		Running:     false,
-		Headline:    "聚焦原生桌面端 1:1 工艺收口与识海五大空间对齐",
-		LeadThought: "明天架构评审前，是否希望我提前基于最近 3 次性能数据生成一份 2 分钟版战前简报？",
-		UnreadCount: 2,
+		Revision: 186,
+		Enabled:  true,
+		Running:  false,
+		LastRun:  1766905200,
+		Status:   "已整理 2 条待聊草稿与 1 份书房成果",
+		Runs: []api.NoosphereSelfRunRecord{
+			{ID: "run-1", Generation: 8, TopicID: "tp-1", Trigger: "定时复看", StartedAt: 1766905100, FinishedAt: 1766905142, Requests: 2, State: "completed", Summary: "已起草催办消息草稿"},
+			{ID: "run-2", Generation: 8, TopicID: "tp-2", Trigger: "自主研究", StartedAt: 1766904800, FinishedAt: 1766904910, Requests: 3, State: "completed", BookID: "bk-1", Summary: "已归档到私人书房"},
+		},
 		Topics: []api.NoosphereSelfFlowTopic{
 			{
-				ID:          "tp-1",
-				Title:       "明天 10:00 M2 视觉总验收评审前核对 DPI 实测截图",
-				RealmID:     "work",
-				RealmName:   "工作域",
-				Origin:      "owner",
-				Status:      "active",
-				NeedsReply:  true,
-				UnreadCount: 1,
-				Thought:     "张工尚未回传 Windows 150% 缩放截图，我已为你草拟了一条礼貌简短的催办消息。",
-				Draft:       "张工好，明天评审前麻烦把 150% DPI 缩放实测截图发一下，方便我们一起确认字体微调。",
+				ID:        "tp-1",
+				Title:     "明天 10:00 M2 视觉总验收评审前核对 DPI 实测截图",
+				RealmID:   "work",
+				Realm:     "工作域",
+				Origin:    "你交代的惦记",
+				User:      true,
+				Contacted: true,
+				Note:      "张工尚未回传 Windows 150% 缩放截图，我已为你草拟了一条礼貌简短的催办消息。",
+				Question:  "是否需要把 125% 缩放一起纳入对比？",
+				Draft:     "张工好，明天评审前麻烦把 150% DPI 缩放实测截图发一下，方便我们一起确认字体微调。",
+				CheckedAt: 1766905142,
+				Due:       1766966400,
 			},
 			{
 				ID:        "tp-2",
 				Title:     "沉淀 MyGo GPU 画布零重叠标签排版模式到 L2 经验库",
 				RealmID:   "work",
-				RealmName: "工作域",
-				Origin:    "study",
-				Status:    "exploring",
-				Thought:   "在 87 节点压测中，分层玻璃圆盘 + 角度扇区避让算法表现稳定，适合抽象成团队通用经验。",
+				Realm:     "工作域",
+				Origin:    "自主研究课题",
+				Research:  true,
+				Note:      "在 87 节点压测中，分层玻璃圆盘 + 角度扇区避让算法表现稳定，适合抽象成团队通用经验。",
+				Question:  "是否同时补充极窄窗口下的回退阈值？",
+				CheckedAt: 1766904910,
+				Due:       1766990000,
 			},
 		},
-		Archived: []api.NoosphereSelfFlowTopic{
-			{ID: "tp-old-1", Title: "核对小内核静默重启红线文案", Status: "released"},
+		Released: []api.NoosphereSelfReleasedTopic{
+			{ID: "tp-old-1", RealmID: "work", Realm: "工作域", Title: "核对小内核静默重启红线文案", At: 1766820000},
 		},
-		Dreams: []api.NoosphereSelfDream{
-			{
-				ID:        "drm-1",
-				Title:     "星图、红线与明天的评审窗",
-				Narrative: "昨夜把 14 个研发会话和 2 场例会串起来时，发现所有高质量交付都落在「小步验证 + 像素验收」的交叉点上。",
-				Insight:   "把视觉快照巡检升级为工作域硬准则，可以提前拦截绝大多数回归。",
-			},
+		LatestPostcard: &api.NoosphereSelfPostcard{
+			ID:          "pc-1",
+			Day:         "2026-12-28",
+			Destination: "京都哲学之道",
+			Weather:     "晴 10°C",
+			LocalTime:   "15:40",
+			Happening:   "年末古书市集",
+			Title:       "水渠旁的秩序感",
+			Note:        "沿着水渠走了半小时，想起你常说的「少即是多」——删掉多余的噪音横幅后，页面呼吸感立刻回来了。",
+			Souvenir:    "一枚黄铜书签",
+			ImageURL:    "/api/v1/noosphere/self/travel/pc-1/image",
+			ImageStatus: "ready",
+			Bookmarked:  true,
 		},
-		Postcards: []api.NoosphereSelfPostcard{
-			{
-				ID:          "pc-1",
-				Destination: "京都哲学之道",
-				Region:      "日本 · 京都",
-				Greeting:    "沿着水渠走了半小时，想起你常说的「少即是多」——删掉多余的噪音横幅后，页面呼吸感立刻回来了。",
-				Reflection:  "秩序感来自克制的留白，而不是堆砌更多按钮。",
-			},
+		LatestDream: &api.NoosphereSelfDream{
+			ID:          "drm-1",
+			Day:         "2026-12-28",
+			Title:       "星图、红线与明天的评审窗",
+			Scene:       "昨夜把 14 个研发会话和 2 场例会串起来时，看见所有高质量交付都落在「小步验证 + 像素验收」的金色交叉点上。",
+			Whisper:     "把视觉快照巡检升级为工作域硬准则，可以提前拦截绝大多数回归。",
+			ImageURL:    "/api/v1/noosphere/self/dreams/drm-1/image",
+			ImageModel:  "imagen-3",
+			ImageStatus: "ready",
 		},
 	}
 
@@ -579,6 +699,20 @@ func newRichAuditServer() *httptest.Server {
 		},
 	}
 
+	meetingActions := []api.MeetingActionItem{
+		{
+			ID:           "ma-audit-1",
+			MeetingID:    "mtg-audit-1",
+			MeetingTitle: "M2 视觉总验收评审会",
+			Text:         "同步移动端与桌面端待办筛选一致性验证结论",
+			Owner:        "研发架构组",
+			DueDate:      "2026-12-29",
+			Priority:     "high",
+			Status:       "open",
+			Note:         "重点核对默认视图仅展示未完成待办、会议行动项和异常巡检。",
+		},
+	}
+
 	schedules := []api.SessionSchedule{
 		{
 			ID:           "sch-1",
@@ -609,7 +743,37 @@ func newRichAuditServer() *httptest.Server {
 		},
 	}
 
+	makeGradientPNG := func(top, bot color.RGBA) []byte {
+		img := image.NewRGBA(image.Rect(0, 0, 320, 200))
+		for y := 0; y < 200; y++ {
+			t := float64(y) / 199.0
+			c := color.RGBA{
+				R: uint8(float64(top.R)*(1-t) + float64(bot.R)*t),
+				G: uint8(float64(top.G)*(1-t) + float64(bot.G)*t),
+				B: uint8(float64(top.B)*(1-t) + float64(bot.B)*t),
+				A: 255,
+			}
+			for x := 0; x < 320; x++ {
+				img.SetRGBA(x, y, c)
+			}
+		}
+		var buf bytes.Buffer
+		_ = png.Encode(&buf, img)
+		return buf.Bytes()
+	}
+	postcardPNG := makeGradientPNG(color.RGBA{226, 198, 150, 255}, color.RGBA{72, 92, 108, 255})
+	dreamPNG := makeGradientPNG(color.RGBA{34, 42, 68, 255}, color.RGBA{184, 134, 11, 255})
+
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/image") {
+			w.Header().Set("Content-Type", "image/png")
+			if strings.Contains(r.URL.Path, "/travel/") {
+				_, _ = w.Write(postcardPNG)
+			} else {
+				_, _ = w.Write(dreamPNG)
+			}
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.URL.Path == "/api/v1/noosphere/overview":
@@ -626,6 +790,17 @@ func newRichAuditServer() *httptest.Server {
 			_ = json.NewEncoder(w).Encode(selfFlow)
 		case r.URL.Path == "/api/v1/noosphere/self":
 			_ = json.NewEncoder(w).Encode(selfState)
+		case strings.HasPrefix(r.URL.Path, "/api/v1/noosphere/self/artifacts/"):
+			_ = json.NewEncoder(w).Encode(api.NoosphereStudyArtifact{
+				Title:   "MyGo 分层画布标签避让算法笔记",
+				Kind:    "note",
+				Method:  "采用角度扇区排序与四层垂直偏移，确保 87 节点场景下零文字遮挡。",
+				Limits:  "极端窄屏下仍建议自动折叠低重要度次级标签。",
+				Model:   "gpt-5.4",
+				Sources: []string{"工作域记忆", "压测实录"},
+				Program: "angleStep := 2 * math.Pi / float64(n)",
+				Output:  "87 nodes placed, 0 overlaps",
+			})
 		case r.URL.Path == "/api/v1/noosphere/style-dna":
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "style_dna": styleDNA})
 		case r.URL.Path == "/api/v1/noosphere/self/messages" && r.URL.Query().Get("summary") == "1":
@@ -648,6 +823,8 @@ func newRichAuditServer() *httptest.Server {
 			_ = json.NewEncoder(w).Encode(concierge)
 		case r.URL.Path == "/api/v1/todos":
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": todos, "open_count": 2})
+		case r.URL.Path == "/api/v1/meetings/action-items":
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": meetingActions, "open_count": 1})
 		case r.URL.Path == "/api/v1/schedules":
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": schedules})
 		default:
@@ -788,15 +965,60 @@ func TestAuditSnapshots1440x900(t *testing.T) {
 	})
 	saveAuditSnapshot(t, ttNoo, "noosphere_pulse.png")
 
-	// Flow (分身) Tab
+	// Flow (分身) Tab — capture all 5 editorial sub-tabs (flow / life / self / study / boundaries)
 	nooPage.SetTab(state.NoosphereTabFlow)
 	waitForCondition(t, st, ttNoo, "audit flow loaded", func() bool {
 		return ttNoo.HasText("数字分身在线") &&
-			ttNoo.HasText("夜间梦境整理发现 1 项潜在日程与发布窗口冲突") &&
+			ttNoo.HasText("心流与惦记") &&
+			ttNoo.HasText("梦境与游历") &&
+			ttNoo.HasText("私人书房") &&
+			ttNoo.HasText("边界设置") &&
 			ttNoo.HasText("明天 10:00 M2 视觉总验收评审前核对 DPI 实测截图") &&
-			ttNoo.HasText("会前战报：M2 全站视觉与架构总验收")
+			ttNoo.HasText("《水渠旁的秩序感》")
 	})
 	saveAuditSnapshot(t, ttNoo, "noosphere_flow.png")
+
+	if err := ttNoo.Click("梦境与游历"); err == nil {
+		waitForCondition(t, st, ttNoo, "audit self life loaded", func() bool {
+			return ttNoo.HasText("游历明信片册") && ttNoo.HasText("梦境手记画卷")
+		})
+		saveAuditSnapshot(t, ttNoo, "noosphere_self_life.png")
+	}
+	if err := ttNoo.Click("私人书房"); err == nil {
+		waitForCondition(t, st, ttNoo, "audit self study loaded", func() bool {
+			return ttNoo.HasText("私人书房") && ttNoo.HasText("已保留 · MyGo 分层画布标签避让算法笔记")
+		})
+		_ = ttNoo.Click("MyGo 分层画布标签避让算法笔记")
+		waitForCondition(t, st, ttNoo, "audit study reader loaded", func() bool {
+			return ttNoo.HasText("适用局限")
+		})
+		saveAuditSnapshot(t, ttNoo, "noosphere_self_study.png")
+	}
+	if err := ttNoo.Click("自我认识"); err == nil {
+		waitForCondition(t, st, ttNoo, "audit self profile loaded", func() bool {
+			return ttNoo.HasText("自我认识与试想") && ttNoo.HasText("长期反思")
+		})
+		saveAuditSnapshot(t, ttNoo, "noosphere_self_profile.png")
+	}
+	if err := ttNoo.Click("边界设置"); err == nil {
+		waitForCondition(t, st, ttNoo, "audit self boundaries loaded", func() bool {
+			return ttNoo.HasText("心绪与主动边界") && ttNoo.HasText("共享域与感知边界")
+		})
+		saveAuditSnapshot(t, ttNoo, "noosphere_self_boundaries.png")
+	}
+	if err := ttNoo.Click("识海消息"); err == nil {
+		waitForCondition(t, st, ttNoo, "audit self inbox modal loaded", func() bool {
+			return ttNoo.HasText("夜间梦境整理发现 1 项潜在日程与发布窗口冲突") && ttNoo.HasText("发送回复")
+		})
+		saveAuditSnapshot(t, ttNoo, "noosphere_self_inbox.png")
+		_ = ttNoo.Click("关闭识海消息")
+	}
+	_ = ttNoo.Click("心流与惦记")
+	st.SetDark(true)
+	ttNoo.Frame()
+	saveAuditSnapshot(t, ttNoo, "noosphere_flow_dark.png")
+	st.SetDark(false)
+	ttNoo.Frame()
 
 	// Council (推演) Tab
 	nooPage.SetTab(state.NoosphereTabCouncil)
@@ -852,10 +1074,18 @@ func TestAuditSnapshots1440x900(t *testing.T) {
 	}, 1440, 900, ui.TesterOptions{Now: fixedNow})
 
 	waitForCondition(t, st, ttInbox, "audit inbox loaded", func() bool {
-		return ttInbox.HasText("行动收件箱") &&
+		return ttInbox.HasText("待办与决策中心") &&
 			ttInbox.HasText("执行数据库索引迁移脚本 migrate_v3.sql") &&
 			ttInbox.HasText("完成 Left NavRail / 识海五大页 / 待办 1:1 视觉走查") &&
-			ttInbox.HasText("每日双平台构建与 -race 竞态巡检")
+			ttInbox.HasText("同步移动端与桌面端待办筛选一致性验证结论")
 	})
+	if ttInbox.HasText("整理 87 节点 3D 分层脉络画布渲染性能基线") {
+		t.Fatalf("audit inbox default 全部 view must hide completed todos")
+	}
 	saveAuditSnapshot(t, ttInbox, "audit_todos_inbox.png")
+	st.SetDark(true)
+	ttInbox.Frame()
+	saveAuditSnapshot(t, ttInbox, "audit_todos_inbox_dark.png")
+	st.SetDark(false)
+	ttInbox.Frame()
 }

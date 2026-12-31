@@ -506,10 +506,10 @@ func (p *Page) renderGeneralTab(c *ui.Context, pal theme.Palette, svc ui.Service
 	})
 
 	// 2. 初始化配置向导
-	stSettingRow(c, pal, "gen-wizard-row", "初始化配置向导", "重新运行星序首次引导，检测 AI Agent、常用站点集成与默认模型配置。", false, func() {
+	stSettingRow(c, pal, "gen-wizard-row", "初始化配置向导", "重新检测 AI Agent 引擎、uv / Node.js 本地运行时并支持一键安装配置。", false, func() {
 		if braunButton(c, pal, "gen-rerun-wizard", btnSecondary, "refresh", "重新运行向导", false).Clicked() {
-			p.setTabStatus(state.SettingsTabGeneral, "", "已准备初始化向导：可在「AI 供应商」与「常用集成」中一步完成配置")
-			p.pushToast("已触发初始化配置向导检查", state.ToastInfo)
+			p.OpenPluginsToolchain("local", svc)
+			p.pushToast("已打开「本地运行时与工具链」，可一键检测并安装 AI 引擎与依赖", state.ToastInfo)
 		}
 	})
 

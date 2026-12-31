@@ -693,77 +693,87 @@ func (p *Panel) renderWelcomeMenu(c *ui.Context, pal theme.Palette, snap panelSn
 	items := make([]welcomeMenuItem, 0, 14)
 
 	// 1. AI 网页台
-	items = append(items, welcomeMenuItem{
-		ID:          "webai",
-		Label:       "AI 网页台",
-		Badge:       "Web AI",
-		SkeuoIcon:   "sparkle",
-		FallbackSVG: "sparkles",
-		OnClick: func() {
-			p.OpenPreview(plugins_host.ViewerSpec{
-				Kind:      plugins_host.KindBrowserMirror,
-				PluginID:  "web-ai-viewer",
-				Title:     "AI 网页台",
-				Subtitle:  "ChatGPT · Gemini · Grok · NotebookLM",
-				TargetURL: "https://chatgpt.com",
-			})
-		},
-	})
+	if p.store.IsPluginEnabled("web-ai-viewer") {
+		items = append(items, welcomeMenuItem{
+			ID:          "webai",
+			Label:       "AI 网页台",
+			Badge:       "Web AI",
+			SkeuoIcon:   "sparkle",
+			FallbackSVG: "sparkles",
+			OnClick: func() {
+				p.OpenPreview(plugins_host.ViewerSpec{
+					Kind:      plugins_host.KindBrowserMirror,
+					PluginID:  "web-ai-viewer",
+					Title:     "AI 网页台",
+					Subtitle:  "ChatGPT · Gemini · Grok · NotebookLM",
+					TargetURL: "https://chatgpt.com",
+				})
+			},
+		})
+	}
 
 	// 2. 黑板
-	items = append(items, welcomeMenuItem{
-		ID:          "blackboard",
-		Label:       "黑板",
-		Badge:       "Ctrl+Alt+B",
-		SkeuoIcon:   "blackboard",
-		FallbackSVG: "blackboard",
-		OnClick: func() {
-			p.OpenTab(state.SidecarBlackboard)
-		},
-	})
+	if p.store.IsPluginEnabled("blackboard-viewer") {
+		items = append(items, welcomeMenuItem{
+			ID:          "blackboard",
+			Label:       "黑板",
+			Badge:       "Ctrl+Alt+B",
+			SkeuoIcon:   "blackboard",
+			FallbackSVG: "blackboard",
+			OnClick: func() {
+				p.OpenTab(state.SidecarBlackboard)
+			},
+		})
+	}
 
 	// 3. 知识记忆 (识海)
-	items = append(items, welcomeMenuItem{
-		ID:          "memory",
-		Label:       "知识记忆",
-		Badge:       "Ctrl+Alt+M",
-		SkeuoIcon:   "brain",
-		FallbackSVG: "brain",
-		OnClick: func() {
-			p.navigate(state.RouteNoosphere, state.NoosphereTabPulse)
-		},
-	})
+	if p.store.IsPluginEnabled("memory-viewer") && p.store.IsPluginEnabled("workspace-noosphere") {
+		items = append(items, welcomeMenuItem{
+			ID:          "memory",
+			Label:       "知识记忆",
+			Badge:       "Ctrl+Alt+M",
+			SkeuoIcon:   "brain",
+			FallbackSVG: "brain",
+			OnClick: func() {
+				p.navigate(state.RouteNoosphere, state.NoosphereTabPulse)
+			},
+		})
+	}
 
 	// 4. 文件
-	items = append(items, welcomeMenuItem{
-		ID:          "files",
-		Label:       "文件",
-		Badge:       "Ctrl+Shift+E",
-		SkeuoIcon:   "folder",
-		FallbackSVG: "folder",
-		OnClick: func() {
-			p.OpenTab(state.SidecarFiles)
-		},
-	})
+	if p.store.IsPluginEnabled("filetree-viewer") {
+		items = append(items, welcomeMenuItem{
+			ID:          "files",
+			Label:       "文件",
+			Badge:       "Ctrl+Shift+E",
+			SkeuoIcon:   "folder",
+			FallbackSVG: "folder",
+			OnClick: func() {
+				p.OpenTab(state.SidecarFiles)
+			},
+		})
+	}
 
 	// 5. Worktree 工作区 / 变更与 Diff
-	changesBadge := "并行分支"
-	changesAccent := false
-	if changedCount > 0 {
-		changesBadge = fmt.Sprintf("%d 变更", changedCount)
-		changesAccent = true
+	if p.store.IsPluginEnabled("git-diff-viewer") || p.store.IsPluginEnabled("git-worktrees-viewer") {
+		changesBadge := "并行分支"
+		changesAccent := false
+		if changedCount > 0 {
+			changesBadge = fmt.Sprintf("%d 变更", changedCount)
+			changesAccent = true
+		}
+		items = append(items, welcomeMenuItem{
+			ID:          "changes",
+			Label:       "Worktree 工作区",
+			Badge:       changesBadge,
+			AccentBadge: changesAccent,
+			SkeuoIcon:   "git-branch",
+			FallbackSVG: "file-diff",
+			OnClick: func() {
+				p.OpenTab(state.SidecarChanges)
+			},
+		})
 	}
-	items = append(items, welcomeMenuItem{
-		ID:          "changes",
-		Label:       "Worktree 工作区",
-		Badge:       changesBadge,
-		AccentBadge: changesAccent,
-		SkeuoIcon:   "git-branch",
-		FallbackSVG: "file-diff",
-		OnClick: func() {
-			p.OpenTab(state.SidecarChanges)
-		},
-	})
 
 	// 6. SSH 桥接 (堡垒机)
 	if p.store.IsPluginEnabled("bastion-ssh") {
@@ -850,28 +860,32 @@ func (p *Panel) renderWelcomeMenu(c *ui.Context, pal theme.Palette, snap panelSn
 	}
 
 	// 11. 浏览器
-	items = append(items, welcomeMenuItem{
-		ID:          "browser",
-		Label:       "浏览器",
-		Badge:       "Ctrl+T",
-		SkeuoIcon:   "browser",
-		FallbackSVG: "eye",
-		OnClick: func() {
-			p.OpenTab(state.SidecarPreview)
-		},
-	})
+	if p.store.IsPluginEnabled("browser-mirror-viewer") {
+		items = append(items, welcomeMenuItem{
+			ID:          "browser",
+			Label:       "浏览器",
+			Badge:       "Ctrl+T",
+			SkeuoIcon:   "browser",
+			FallbackSVG: "eye",
+			OnClick: func() {
+				p.OpenTab(state.SidecarPreview)
+			},
+		})
+	}
 
 	// 12. 终端
-	items = append(items, welcomeMenuItem{
-		ID:          "terminal",
-		Label:       "终端",
-		Badge:       "Ctrl+`",
-		SkeuoIcon:   "terminal",
-		FallbackSVG: "terminal",
-		OnClick: func() {
-			p.OpenTab(state.SidecarTerminal)
-		},
-	})
+	if p.store.IsPluginEnabled("xterm-viewer") {
+		items = append(items, welcomeMenuItem{
+			ID:          "terminal",
+			Label:       "终端",
+			Badge:       "Ctrl+`",
+			SkeuoIcon:   "terminal",
+			FallbackSVG: "terminal",
+			OnClick: func() {
+				p.OpenTab(state.SidecarTerminal)
+			},
+		})
+	}
 
 	// 13. 数据库 (DBX 工作台)
 	if p.store.IsPluginEnabled("dbx-viewer") {

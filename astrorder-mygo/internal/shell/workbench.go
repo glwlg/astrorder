@@ -1985,10 +1985,7 @@ func (w *Workbench) ReturnChatHome() {
 		concierge  *api.ConciergeLiveState
 	)
 	w.store.Read(func(st *state.State) {
-		nooEnabled = true
-		if flag, ok := st.EnabledPlugins["workspace-noosphere"]; ok {
-			nooEnabled = flag
-		}
+		nooEnabled = state.IsPluginEnabledInMap(st.EnabledPlugins, "workspace-noosphere")
 		if st.Noosphere.ConciergeBound {
 			nooEnabled = true
 		}

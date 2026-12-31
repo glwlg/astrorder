@@ -215,8 +215,104 @@ func (s *Store) SetPluginEnabled(pluginID string, enabled bool) {
 	})
 }
 
+// DefaultDisabledPluginIDs enumerates built-in and official plugins that default
+// to OFF on fresh installs until explicitly enabled by the user.
+// Keep aligned with app-server-go/internal/store/plugin_settings.go,
+// plugins/official/*/plugin.json, and frontend/src/features/plugins/pluginSettingsStore.ts.
+var DefaultDisabledPluginIDs = map[string]bool{
+	"workspace-noosphere":         true,
+	"workspace-noosphere-avatar":  true,
+	"workspace-digest":            true,
+	"workspace-groups":            true,
+	"workspace-collab-stage":      true,
+	"workspace-monitor":           true,
+	"workspace-analytics-gateway": true,
+	"workspace-backups":           true,
+	"workspace-learning-radar":    true,
+	"wechat-mp-secret":            true,
+	"excalidraw-viewer":           true,
+	"three-viewer":                true,
+	"bastion-ssh":                 true,
+	"colab-compute":               true,
+	"dbx-viewer":                  true,
+	"gitlab-ci-viewer":            true,
+	"desktop-control":             true,
+	"workflow-git-worktree":       true,
+	"voice-input":                 true,
+	"voice-tts":                   true,
+	"mermaid-viewer":              true,
+	"diff-viewer":                 true,
+	"git-diff-viewer":             true,
+	"git-worktrees-viewer":        true,
+	"xterm-viewer":                true,
+	"blackboard-viewer":           true,
+	"memory-viewer":               true,
+	"agent-graph-viewer":          true,
+	"browser-mirror-viewer":       true,
+	"web-ai-viewer":               true,
+	"sidecar-chat-viewer":         true,
+}
+
+// CanonicalAgentKind normalizes agent kind aliases (matching app-server-go/internal/store/plugin_settings.go).
+func CanonicalAgentKind(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "antigravity", "antigravity-ssh", "agy":
+		return "antigravity"
+	case "codex", "codex-ssh":
+		return "codex"
+	case "hermes", "ssh-hermes", "hermes-ssh":
+		return "hermes"
+	case "grok", "grok-ssh":
+		return "grok"
+	default:
+		return strings.ToLower(strings.TrimSpace(kind))
+	}
+}
+
+// AgentPluginID maps an agent kind (or alias) to its built-in agent plugin ID ("agent-<kind>").
+func AgentPluginID(kind string) string {
+	switch CanonicalAgentKind(kind) {
+	case "antigravity", "codex", "hermes", "grok":
+		return "agent-" + CanonicalAgentKind(kind)
+	default:
+		return ""
+	}
+}
+
+// IsAgentKindEnabled reports whether the native Agent engine plugin for kind is enabled.
+func (s *Store) IsAgentKindEnabled(kind string) bool {
+	pid := AgentPluginID(kind)
+	if pid == "" {
+		return true
+	}
+	return s.IsPluginEnabled(pid)
+}
+
+// DefaultPluginEnabled reports whether pluginID defaults to enabled when no
+// explicit toggle has been hydrated or persisted.
+func DefaultPluginEnabled(pluginID string) bool {
+	id := strings.TrimSpace(pluginID)
+	if id == "" {
+		return true
+	}
+	return !DefaultDisabledPluginIDs[id]
+}
+
+// IsPluginEnabledInMap resolves pluginID's effective enabled state from an explicit
+// toggle map, falling back to DefaultPluginEnabled when absent.
+func IsPluginEnabledInMap(enabled map[string]bool, pluginID string) bool {
+	id := strings.TrimSpace(pluginID)
+	if id == "" {
+		return true
+	}
+	if flag, ok := enabled[id]; ok {
+		return flag
+	}
+	return DefaultPluginEnabled(id)
+}
+
 // IsPluginEnabled reports whether pluginID is currently enabled.
-// Matches app-server-go/internal/httpapi/plugin_gate.go defaults (workspace-noosphere-avatar defaults to false).
+// Matches app-server-go/internal/store/plugin_settings.go defaults.
 func (s *Store) IsPluginEnabled(pluginID string) bool {
 	id := strings.TrimSpace(pluginID)
 	if id == "" {
@@ -232,8 +328,5 @@ func (s *Store) IsPluginEnabled(pluginID string) bool {
 			return p.Enabled
 		}
 	}
-	if id == "workspace-noosphere-avatar" || id == "wechat-mp-secret" {
-		return false
-	}
-	return true
+	return DefaultPluginEnabled(id)
 }

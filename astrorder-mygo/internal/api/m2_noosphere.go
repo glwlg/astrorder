@@ -147,17 +147,20 @@ type NoosphereSelfReflection struct {
 
 // NoosphereSelfMessage matches items from GET /api/v1/noosphere/self/messages.
 type NoosphereSelfMessage struct {
-	Cursor    int64  `json:"cursor"`
-	ID        string `json:"id"`
-	TopicID   string `json:"topic_id"`
-	RealmID   string `json:"realm_id"`
-	Title     string `json:"title"`
-	Body      string `json:"body"`
-	Role      string `json:"role"`
-	ReplyTo   string `json:"reply_to,omitempty"`
-	Origin    string `json:"origin"`
-	CreatedAt int64  `json:"created_at"`
-	ReadAt    int64  `json:"read_at"`
+	Cursor        int64  `json:"cursor"`
+	ID            string `json:"id"`
+	TopicID       string `json:"topic_id"`
+	RealmID       string `json:"realm_id"`
+	Title         string `json:"title"`
+	Body          string `json:"body"`
+	Role          string `json:"role"` // assistant | user | receipt
+	ReplyTo       string `json:"reply_to,omitempty"`
+	Origin        string `json:"origin"`
+	CreatedAt     int64  `json:"created_at"`
+	ReadAt        int64  `json:"read_at"`
+	Follow        bool   `json:"follow,omitempty"`
+	AsideOnly     bool   `json:"aside_only,omitempty"`
+	HasCorrection bool   `json:"has_correction,omitempty"`
 }
 
 // NoosphereSelfMessagesResponse matches GET /api/v1/noosphere/self/messages.
@@ -662,66 +665,351 @@ type NoosphereGhostwriteResponse struct {
 	GeneratedAt       string                       `json:"generated_at,omitempty"`
 }
 
-// NoosphereSelfFlowTopic represents a single mindstream topic in GET /api/v1/noosphere/self?flow=1.
-type NoosphereSelfFlowTopic struct {
+// NoosphereSelfDeliverable describes an artifact/session/proposal produced by a self topic.
+type NoosphereSelfDeliverable struct {
+	Kind   string `json:"kind"` // session | file | project | bot | proposal
+	Label  string `json:"label"`
+	Target string `json:"target"`
+}
+
+// NoosphereSelfDelegationRoute configures a tier-specific delegation agent/model route.
+type NoosphereSelfDelegationRoute struct {
+	Tier    string `json:"tier"` // l1_private | l2_standard | l3_complex
+	Label   string `json:"label,omitempty"`
+	AgentID string `json:"agent_id,omitempty"`
+	Provider string `json:"provider,omitempty"`
+	Model   string `json:"model,omitempty"`
+	Effort  string `json:"effort,omitempty"`
+	Purpose string `json:"purpose,omitempty"`
+}
+
+// NoosphereSelfChannelTags controls masked-gateway and self-hosted-model trust tags.
+type NoosphereSelfChannelTags struct {
+	AgentMasked      map[string]bool `json:"agent_masked"`
+	SelfHostedModels []string        `json:"self_hosted_models"`
+}
+
+// NoosphereSelfDelegatedSession summarizes a sub-session delegated by the digital self.
+type NoosphereSelfDelegatedSession struct {
+	Key       string `json:"key"`
+	AgentID   string `json:"agent_id"`
+	SessionID string `json:"session_id"`
+	Title     string `json:"title"`
+	Status    string `json:"status"`
+	UpdatedAt string `json:"updated_at,omitempty"`
+	Tokens    int64  `json:"tokens,omitempty"`
+}
+
+// NoosphereSelfRunRecord records a single private thinking/research execution run.
+type NoosphereSelfRunRecord struct {
+	ID         string `json:"id"`
+	Generation int    `json:"generation"`
+	TopicID    string `json:"topic_id,omitempty"`
+	Trigger    string `json:"trigger,omitempty"`
+	StartedAt  int64  `json:"started_at"`
+	FinishedAt int64  `json:"finished_at,omitempty"`
+	Requests   int    `json:"requests"`
+	Tool       string `json:"tool,omitempty"`  // latest | formula | extract | search | recall
+	State      string `json:"state"`           // running | completed | cancelled | failed | discarded | uncertain
+	Summary    string `json:"summary,omitempty"`
+	BookID     string `json:"book_id,omitempty"`
+}
+
+// NoosphereSelfAgentOption represents a native agent available to run the Self Chamber.
+type NoosphereSelfAgentOption struct {
 	ID            string `json:"id"`
-	Title         string `json:"title"`
-	RealmID       string `json:"realm_id,omitempty"`
-	RealmName     string `json:"realm_name,omitempty"`
-	Origin        string `json:"origin,omitempty"` // owner | self | study | experiment
-	Status        string `json:"status,omitempty"` // active | snoozed | released | exploring
-	Thought       string `json:"thought,omitempty"`
-	Draft         string `json:"draft,omitempty"`
-	UnreadCount   int    `json:"unread_count,omitempty"`
-	NeedsReply    bool   `json:"needs_reply,omitempty"`
-	UpdatedAt     int64  `json:"updated_at,omitempty"`
-	SnoozeUntil   int64  `json:"snooze_until,omitempty"`
-	LastMessageID string `json:"last_message_id,omitempty"`
+	Name          string `json:"name"`
+	Kind          string `json:"kind"`
+	ConnectionID  string `json:"connection_id,omitempty"`
+	Status        string `json:"status,omitempty"`
+	MaskedGateway bool   `json:"masked_gateway,omitempty"`
 }
 
-// NoosphereSelfDream represents a dream entry from SelfChamber / Mindstream.
+// NoosphereSelfSignal is a local sense preview item.
+type NoosphereSelfSignal struct {
+	Ref     string `json:"ref"`
+	RealmID string `json:"realm_id"`
+	Source  string `json:"source"`
+	Text    string `json:"text"`
+}
+
+// NoosphereSelfBook is a shelf entry in NoosphereSelf.Books (Private Study).
+type NoosphereSelfBook struct {
+	TopicID   string `json:"topic_id,omitempty"`
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Status    string `json:"status"`
+	CreatedAt int64  `json:"created_at"`
+	SHA256    string `json:"sha256"`
+	Kept      bool   `json:"kept"`
+}
+
+// NoosphereSelfLongReviewCase is one calibrated decision in a 180-day long review.
+type NoosphereSelfLongReviewCase struct {
+	DecidedAt int64  `json:"decided_at"`
+	Title     string `json:"title"`
+	Verdict   string `json:"verdict"`
+	Outcome   string `json:"outcome"` // accurate | partial | regret
+	Lesson    string `json:"lesson,omitempty"`
+}
+
+// NoosphereSelfLongReviewAnswer holds the synthesized insight of a long review.
+type NoosphereSelfLongReviewAnswer struct {
+	Insight  string `json:"insight"`
+	Earlier  int    `json:"earlier"`
+	Later    int    `json:"later"`
+	Change   string `json:"change,omitempty"`
+	Goal     string `json:"goal,omitempty"`
+	Question string `json:"question,omitempty"`
+}
+
+// NoosphereSelfLongReview matches NoosphereSelf.LongReview.
+type NoosphereSelfLongReview struct {
+	RealmID   string                         `json:"realm_id"`
+	Enabled   bool                           `json:"enabled"`
+	Preview   string                         `json:"preview"`
+	Ready     bool                           `json:"ready"`
+	CheckedAt int64                          `json:"checked_at,omitempty"`
+	Seen      string                         `json:"seen,omitempty"`
+	Cases     []NoosphereSelfLongReviewCase  `json:"cases"`
+	Answer    *NoosphereSelfLongReviewAnswer `json:"answer,omitempty"`
+}
+
+// NoosphereSelfSleepChange describes one memory/principle/knowledge consolidation item.
+type NoosphereSelfSleepChange struct {
+	Kind           string   `json:"kind"` // merge_memories | supersede_memories | merge_principles | merge_knowledge
+	RealmID        string   `json:"realm_id"`
+	KeepID         string   `json:"keep_id,omitempty"`
+	KeepTitle      string   `json:"keep_title,omitempty"`
+	AbsorbedIDs    []string `json:"absorbed_ids"`
+	AbsorbedTitles []string `json:"absorbed_titles,omitempty"`
+	Reason         string   `json:"reason"`
+}
+
+// NoosphereSelfSleepRun describes one nightly or manual sleep consolidation run.
+type NoosphereSelfSleepRun struct {
+	ID               string                     `json:"id"`
+	Day              string                     `json:"day"`
+	Trigger          string                     `json:"trigger"` // auto | manual
+	StartedAt        int64                      `json:"started_at"`
+	FinishedAt       int64                      `json:"finished_at"`
+	Summary          string                     `json:"summary"`
+	MemoriesBefore   int                        `json:"memories_before"`
+	MemoriesAfter    int                        `json:"memories_after"`
+	PrinciplesBefore int                        `json:"principles_before"`
+	PrinciplesAfter  int                        `json:"principles_after"`
+	KnowledgeBefore  int                        `json:"knowledge_before"`
+	KnowledgeAfter   int                        `json:"knowledge_after"`
+	Changes          []NoosphereSelfSleepChange `json:"changes,omitempty"`
+	Undone           bool                       `json:"undone,omitempty"`
+}
+
+// NoosphereSelfDream matches SelfDream from SelfChamber / Mindstream.
 type NoosphereSelfDream struct {
-	ID        string   `json:"id"`
-	Title     string   `json:"title"`
-	Narrative string   `json:"narrative,omitempty"`
-	Summary   string   `json:"summary,omitempty"`
-	Insight   string   `json:"insight,omitempty"`
-	Mood      string   `json:"mood,omitempty"`
-	Status    string   `json:"status,omitempty"` // new | kept | dismissed
-	Symbols   []string `json:"symbols,omitempty"`
-	CreatedAt int64    `json:"created_at,omitempty"`
+	ID          string   `json:"id"`
+	Day         string   `json:"day"`
+	CreatedAt   int64    `json:"created_at,omitempty"`
+	Title       string   `json:"title"`
+	Scene       string   `json:"scene"`
+	Whisper     string   `json:"whisper,omitempty"`
+	Seeds       []string `json:"seeds,omitempty"`
+	TopicIdea   string   `json:"topic_idea,omitempty"`
+	ImageURL    string   `json:"image_url,omitempty"`
+	ImageModel  string   `json:"image_model,omitempty"`
+	ImageStatus string   `json:"image_status,omitempty"` // ready | skipped | failed
+	KeptAsTopic bool     `json:"kept_as_topic,omitempty"`
 }
 
-// NoosphereSelfPostcard represents a travel postcard entry from SelfChamber / Mindstream.
+// NoosphereSelfPostcard matches SelfPostcard from SelfChamber / Mindstream.
 type NoosphereSelfPostcard struct {
 	ID          string `json:"id"`
-	Destination string `json:"destination"`
-	Region      string `json:"region,omitempty"`
-	Greeting    string `json:"greeting,omitempty"`
-	Reflection  string `json:"reflection,omitempty"`
-	Bookmarked  bool   `json:"bookmarked,omitempty"`
-	Status      string `json:"status,omitempty"`
+	Day         string `json:"day"`
 	CreatedAt   int64  `json:"created_at,omitempty"`
+	Destination string `json:"destination"`
+	Country     string `json:"country,omitempty"`
+	Weather     string `json:"weather,omitempty"`
+	LocalTime   string `json:"local_time,omitempty"`
+	Happening   string `json:"happening,omitempty"`
+	Title       string `json:"title"`
+	Note        string `json:"note"`
+	Souvenir    string `json:"souvenir,omitempty"`
+	ImageURL    string `json:"image_url,omitempty"`
+	ImageModel  string `json:"image_model,omitempty"`
+	ImageStatus string `json:"image_status,omitempty"` // ready | skipped | failed
+	Bookmarked  bool   `json:"bookmarked,omitempty"`
+	KeptAsTopic bool   `json:"kept_as_topic,omitempty"`
+}
+
+// NoosphereSelfSleepView matches SelfSleepView inside NoosphereSelf.Activity.
+type NoosphereSelfSleepView struct {
+	Enabled      bool                    `json:"enabled"`
+	DreamEnabled bool                    `json:"dream_enabled"`
+	StartHour    int                     `json:"start_hour"`
+	EndHour      int                     `json:"end_hour"`
+	Running      bool                    `json:"running"`
+	LastDay      string                  `json:"last_day,omitempty"`
+	LastAt       int64                   `json:"last_at,omitempty"`
+	Status       string                  `json:"status,omitempty"`
+	CanUndoID    string                  `json:"can_undo_id,omitempty"`
+	History      []NoosphereSelfSleepRun `json:"history,omitempty"`
+	Dreams       []NoosphereSelfDream    `json:"dreams,omitempty"`
+}
+
+// NoosphereSelfTravelView matches SelfTravelView inside NoosphereSelf.Activity.
+type NoosphereSelfTravelView struct {
+	Enabled     bool                    `json:"enabled"`
+	Running     bool                    `json:"running"`
+	CurrentDest string                  `json:"current_dest,omitempty"`
+	LastAt      int64                   `json:"last_at,omitempty"`
+	Status      string                  `json:"status,omitempty"`
+	Postcards   []NoosphereSelfPostcard `json:"postcards,omitempty"`
+}
+
+// NoosphereSelfTopic matches one topic inside NoosphereSelf.Activity.Topics.
+type NoosphereSelfTopic struct {
+	ID           string                     `json:"id"`
+	Title        string                     `json:"title"`
+	RealmID      string                     `json:"realm_id,omitempty"`
+	User         bool                       `json:"user"`
+	Follow       bool                       `json:"follow,omitempty"`
+	AsideOnly    bool                       `json:"aside_only,omitempty"`
+	Correction   string                     `json:"correction,omitempty"`
+	FeedbackAt   int64                      `json:"feedback_at,omitempty"`
+	GoalRef      string                     `json:"goal_ref,omitempty"`
+	SignalRef    string                     `json:"signal_ref,omitempty"`
+	PublicQuery  string                     `json:"public_query,omitempty"`
+	AgentSession string                     `json:"agent_session,omitempty"`
+	Page         string                     `json:"page,omitempty"`
+	Research     bool                       `json:"research,omitempty"`
+	Note         string                     `json:"note,omitempty"`
+	Previous     string                     `json:"previous,omitempty"`
+	Question     string                     `json:"question,omitempty"`
+	Basis        string                     `json:"basis,omitempty"`
+	Draft        string                     `json:"draft,omitempty"`
+	Due          int64                      `json:"due,omitempty"`
+	Snoozed      bool                       `json:"snoozed,omitempty"`
+	CheckedAt    int64                      `json:"checked_at,omitempty"`
+	Unchanged    int                        `json:"unchanged,omitempty"`
+	Urgent       bool                       `json:"urgent,omitempty"`
+	Deliverables []NoosphereSelfDeliverable `json:"deliverables,omitempty"`
+}
+
+// NoosphereSelfActivity matches NoosphereSelf.Activity.
+type NoosphereSelfActivity struct {
+	Running             bool                            `json:"running,omitempty"`
+	AgentID             string                          `json:"agent_id,omitempty"`
+	AgentKind           string                          `json:"agent_kind,omitempty"`
+	AgentName           string                          `json:"agent_name,omitempty"`
+	AgentProvider       string                          `json:"agent_provider,omitempty"`
+	AgentModel          string                          `json:"agent_model,omitempty"`
+	AgentEffort         string                          `json:"agent_effort,omitempty"`
+	ApprovalMode        string                          `json:"approval_mode,omitempty"` // read_only | auto | full_access
+	NativeSessionActive bool                            `json:"native_session_active,omitempty"`
+	DailyTokenBudget    int64                           `json:"daily_token_budget,omitempty"`
+	TokensUsed          int64                           `json:"tokens_used,omitempty"`
+	DelegationRoutes    []NoosphereSelfDelegationRoute  `json:"delegation_routes,omitempty"`
+	DelegatedSessions   []NoosphereSelfDelegatedSession `json:"delegated_sessions,omitempty"`
+	Senses              []string                        `json:"senses,omitempty"`
+	AgentRuns           []NoosphereSelfRunRecord        `json:"agent_runs,omitempty"`
+	Study               bool                            `json:"study,omitempty"`
+	Experiments         bool                            `json:"experiments,omitempty"`
+	Messaging           bool                            `json:"messaging,omitempty"`
+	QuietUntil          int64                           `json:"quiet_until,omitempty"`
+	Enabled             bool                            `json:"enabled"`
+	DailyLimit          int                             `json:"daily_limit"`
+	Used                int                             `json:"used"`
+	Moods               int                             `json:"moods"`
+	LastRun             int64                           `json:"last_run,omitempty"`
+	Trigger             string                          `json:"trigger,omitempty"`
+	Status              string                          `json:"status,omitempty"`
+	Sleep               *NoosphereSelfSleepView         `json:"sleep,omitempty"`
+	Travel              *NoosphereSelfTravelView        `json:"travel,omitempty"`
+	Topics              []NoosphereSelfTopic            `json:"topics,omitempty"`
+}
+
+// NoosphereSelfFlowTopic matches items in SelfFlow.Topics from GET /api/v1/noosphere/self?flow=1.
+type NoosphereSelfFlowTopic struct {
+	ID           string                     `json:"id"`
+	Title        string                     `json:"title"`
+	RealmID      string                     `json:"realm_id,omitempty"`
+	Realm        string                     `json:"realm,omitempty"`
+	Origin       string                     `json:"origin,omitempty"`
+	Contacted    bool                       `json:"contacted,omitempty"`
+	User         bool                       `json:"user,omitempty"`
+	Follow       bool                       `json:"follow,omitempty"`
+	Due          int64                      `json:"due,omitempty"`
+	Snoozed      bool                       `json:"snoozed,omitempty"`
+	Research     bool                       `json:"research,omitempty"`
+	Note         string                     `json:"note,omitempty"`
+	Previous     string                     `json:"previous,omitempty"`
+	Question     string                     `json:"question,omitempty"`
+	Basis        string                     `json:"basis,omitempty"`
+	Draft        string                     `json:"draft,omitempty"`
+	CheckedAt    int64                      `json:"checked_at,omitempty"`
+	AsideOnly    bool                       `json:"aside_only,omitempty"`
+	Urgent       bool                       `json:"urgent,omitempty"`
+	Deliverables []NoosphereSelfDeliverable `json:"deliverables,omitempty"`
+}
+
+// NoosphereSelfReleasedTopic matches items in SelfFlow.Released.
+type NoosphereSelfReleasedTopic struct {
+	ID      string `json:"id"`
+	RealmID string `json:"realm_id,omitempty"`
+	Realm   string `json:"realm,omitempty"`
+	Title   string `json:"title"`
+	At      int64  `json:"at"`
+	Faded   bool   `json:"faded,omitempty"`
 }
 
 // NoosphereSelfFlow matches GET /api/v1/noosphere/self?flow=1.
 type NoosphereSelfFlow struct {
-	Revision     int                      `json:"revision"`
-	Generation   int                      `json:"generation"`
-	Paused       bool                     `json:"paused"`
-	Running      bool                     `json:"running"`
-	Phase        string                   `json:"phase,omitempty"`
-	StatusText   string                   `json:"status_text,omitempty"`
-	Headline     string                   `json:"headline,omitempty"`
-	LeadThought  string                   `json:"lead_thought,omitempty"`
-	Topics       []NoosphereSelfFlowTopic `json:"topics,omitempty"`
-	Archived     []NoosphereSelfFlowTopic `json:"archived,omitempty"`
-	Dreams       []NoosphereSelfDream     `json:"dreams,omitempty"`
-	Postcards    []NoosphereSelfPostcard  `json:"postcards,omitempty"`
-	UnreadCount  int                      `json:"unread_count,omitempty"`
-	LastSleepAt  int64                    `json:"last_sleep_at,omitempty"`
-	LastDreamAt  int64                    `json:"last_dream_at,omitempty"`
-	LastTravelAt int64                    `json:"last_travel_at,omitempty"`
+	Revision       int                          `json:"revision"`
+	Enabled        bool                         `json:"enabled"`
+	Running        bool                         `json:"running,omitempty"`
+	LastRun        int64                        `json:"last_run,omitempty"`
+	Trigger        string                       `json:"trigger,omitempty"`
+	Status         string                       `json:"status,omitempty"`
+	Runs           []NoosphereSelfRunRecord     `json:"runs,omitempty"`
+	Topics         []NoosphereSelfFlowTopic     `json:"topics,omitempty"`
+	Released       []NoosphereSelfReleasedTopic `json:"released,omitempty"`
+	LatestDream    *NoosphereSelfDream          `json:"latest_dream,omitempty"`
+	LatestPostcard *NoosphereSelfPostcard       `json:"latest_postcard,omitempty"`
+	TravelRunning  bool                         `json:"travel_running,omitempty"`
+	TravelDest     string                       `json:"travel_dest,omitempty"`
+}
+
+// NoosphereStudyReference matches a public web citation inside StudyArtifact.
+type NoosphereStudyReference struct {
+	Title         string `json:"title"`
+	URL           string `json:"url"`
+	FetchedAt     int64  `json:"fetched_at"`
+	ExcerptSHA256 string `json:"excerpt_sha256"`
+	Quote         string `json:"quote"`
+}
+
+// NoosphereStudyCase matches a prototype verification case inside StudyArtifact.
+type NoosphereStudyCase struct {
+	Input string `json:"input"`
+	Want  string `json:"want"`
+}
+
+// NoosphereStudyArtifact matches GET /api/v1/noosphere/self/artifacts/{id}.
+type NoosphereStudyArtifact struct {
+	PublicQuery string                    `json:"public_query,omitempty"`
+	References  []NoosphereStudyReference `json:"references,omitempty"`
+	Title       string                    `json:"title"`
+	Kind        string                    `json:"kind"` // note | source | experiment | formula | extract
+	Method      string                    `json:"method"`
+	Limits      string                    `json:"limits"`
+	Model       string                    `json:"model"`
+	Sources     []string                  `json:"sources,omitempty"`
+	Evidence    string                    `json:"evidence,omitempty"`
+	Page        string                    `json:"page,omitempty"`
+	Excerpt     string                    `json:"excerpt,omitempty"`
+	Program     string                    `json:"program,omitempty"`
+	Output      string                    `json:"output,omitempty"`
+	Cases       []NoosphereStudyCase      `json:"cases,omitempty"`
+	Results     []string                  `json:"results,omitempty"`
 }
 
 // NoosphereVaultExportResponse matches GET /api/v1/noosphere/vault/export.
@@ -1551,28 +1839,46 @@ func (c *Client) NoosphereGhostwrite(ctx context.Context, req NoosphereGhostwrit
 	return res, err
 }
 
-// GetNoosphereSelfFlow fetches the Mindstream flow view via GET /api/v1/noosphere/self?flow=1.
+// GetNoosphereSelfFlow fetches the Mindstream flow view via GET /api/v1/noosphere/self?flow=1&realm_id=...
 func (c *Client) GetNoosphereSelfFlow(ctx context.Context, realmID string) (NoosphereSelfFlow, error) {
 	q := url.Values{}
 	q.Set("flow", "1")
-	if realmID != "" {
-		q.Set("realm_id", realmID)
-	}
+	q.Set("realm_id", realmID)
 	var res NoosphereSelfFlow
 	err := c.doJSON(ctx, http.MethodGet, "/api/v1/noosphere/self?"+q.Encode(), nil, &res)
 	return res, err
 }
 
-// UpdateNoosphereSelfFlow performs a mindstream action via PATCH /api/v1/noosphere/self?flow=1.
+// UpdateNoosphereSelfFlow performs a mindstream action via PATCH /api/v1/noosphere/self?flow=1&realm_id=...
 func (c *Client) UpdateNoosphereSelfFlow(ctx context.Context, realmID string, payload map[string]any) (NoosphereSelfFlow, error) {
 	q := url.Values{}
 	q.Set("flow", "1")
-	if realmID != "" {
-		q.Set("realm_id", realmID)
-	}
+	q.Set("realm_id", realmID)
 	var res NoosphereSelfFlow
 	err := c.doJSON(ctx, http.MethodPatch, "/api/v1/noosphere/self?"+q.Encode(), payload, &res)
 	return res, err
+}
+
+// GetNoosphereStudyArtifact fetches a Private Study artifact via GET /api/v1/noosphere/self/artifacts/{id}.
+func (c *Client) GetNoosphereStudyArtifact(ctx context.Context, id string) (NoosphereStudyArtifact, []byte, error) {
+	raw, _, err := c.doRaw(ctx, http.MethodGet, "/api/v1/noosphere/self/artifacts/"+url.PathEscape(id), nil, "", 8<<20)
+	if err != nil {
+		return NoosphereStudyArtifact{}, nil, err
+	}
+	var doc NoosphereStudyArtifact
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return NoosphereStudyArtifact{}, raw, err
+	}
+	return doc, raw, nil
+}
+
+// TryNoosphereStudyArtifact runs a prototype formula/extract input via POST /api/v1/noosphere/self/artifacts/{id}.
+func (c *Client) TryNoosphereStudyArtifact(ctx context.Context, id, input string) (string, error) {
+	var res struct {
+		Result string `json:"result"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/noosphere/self/artifacts/"+url.PathEscape(id), map[string]any{"input": input}, &res)
+	return res.Result, err
 }
 
 // ExportNoosphereVault exports the Noosphere vault via GET /api/v1/noosphere/vault/export.

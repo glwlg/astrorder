@@ -620,7 +620,7 @@ func (cs *capsuleState) stopRecording() {
 	cs.invalidate()
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		rec, err := cs.wb.client.StopNativeRecording(ctx)
 		cs.mu.Lock()

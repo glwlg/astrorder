@@ -279,37 +279,17 @@ type RedactionSiteRule struct {
 	Note         string   `json:"note,omitempty"`
 }
 
-// RedactionFileSandboxMount represents one selective document redaction sandbox mount.
-type RedactionFileSandboxMount struct {
-	ID         string `json:"id"`
-	SourcePath string `json:"source_path"`
-	MountPath  string `json:"mount_path,omitempty"`
-	Note       string `json:"note,omitempty"`
-	Enabled    bool   `json:"enabled"`
-}
-
-// RedactionFileSandboxConfig controls the Rust FUSE document redaction sandbox.
-type RedactionFileSandboxConfig struct {
-	Enabled          bool                        `json:"enabled"`
-	Extensions       []string                    `json:"extensions"`
-	MaxFileMB        int                         `json:"max_file_mb"`
-	ReadonlyRedacted bool                        `json:"readonly_redacted"`
-	RedactFilenames  bool                        `json:"redact_filenames"`
-	Mounts           []RedactionFileSandboxMount `json:"mounts"`
-}
-
 // BrowserRedactionConfig matches GET/PUT /api/v1/browser/redaction/config.
 type BrowserRedactionConfig struct {
-	ConfigVersion int                        `json:"config_version,omitempty"`
-	Enabled       bool                       `json:"enabled"`
-	Scope         string                     `json:"scope"`       // model_only | all
-	RenderMode    string                     `json:"render_mode"` // inline | label | mask
-	ShowBanner    bool                       `json:"show_banner"`
-	BuiltinRules  RedactionBuiltinRules      `json:"builtin_rules"`
-	CustomTerms   []RedactionCustomTerm      `json:"custom_terms"`
-	SiteRules     []RedactionSiteRule        `json:"site_rules"`
-	FileSandbox   RedactionFileSandboxConfig `json:"file_sandbox"`
-	UpdatedAt     string                     `json:"updated_at,omitempty"`
+	ConfigVersion int                   `json:"config_version,omitempty"`
+	Enabled       bool                  `json:"enabled"`
+	Scope         string                `json:"scope"`       // model_only | all
+	RenderMode    string                `json:"render_mode"` // inline | label | mask
+	ShowBanner    bool                  `json:"show_banner"`
+	BuiltinRules  RedactionBuiltinRules `json:"builtin_rules"`
+	CustomTerms   []RedactionCustomTerm `json:"custom_terms"`
+	SiteRules     []RedactionSiteRule   `json:"site_rules"`
+	UpdatedAt     string                `json:"updated_at,omitempty"`
 }
 
 // BrowserRedactionTestResult matches POST /api/v1/browser/redaction/test.
@@ -771,13 +751,39 @@ func (s *ConnectionsSnapshot) UnmarshalJSON(data []byte) error {
 
 // EnvironmentInfo matches items in GET /api/v1/environments.
 type EnvironmentInfo struct {
-	ID           string           `json:"id"`
-	Kind         string           `json:"kind"` // local | wsl | ssh
-	Name         string           `json:"name"`
-	State        string           `json:"state,omitempty"`
-	OS           string           `json:"os,omitempty"`
-	Detail       string           `json:"detail,omitempty"`
-	Agents       []map[string]any `json:"agents,omitempty"`
+	ID     string           `json:"id"`
+	Kind   string           `json:"kind"` // local | wsl | ssh
+	Name   string           `json:"name"`
+	State  string           `json:"state,omitempty"`
+	OS     string           `json:"os,omitempty"`
+	Detail string           `json:"detail,omitempty"`
+	Agents []map[string]any `json:"agents,omitempty"`
+}
+
+// AgentUpgradeTarget matches items in GET /api/v1/agents/upgrade/targets.
+type AgentUpgradeTarget struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Kind           string `json:"kind"`
+	Status         string `json:"status,omitempty"`
+	ConnectionID   string `json:"connection_id,omitempty"`
+	CurrentVersion string `json:"current_version,omitempty"`
+	LatestVersion  string `json:"latest_version,omitempty"`
+	HasUpdate      bool   `json:"has_update"`
+	VersionError   string `json:"version_error,omitempty"`
+}
+
+// AgentUpgradeJob matches POST/GET /api/v1/agents/upgrade/jobs items.
+type AgentUpgradeJob struct {
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Status    string `json:"status"` // running | completed | failed | cancelled
+	Detail    string `json:"detail,omitempty"`
+	Log       string `json:"log,omitempty"`
+	CreatedAt string `json:"created_at,omitempty"`
+	Current   int    `json:"current"`
+	Total     int    `json:"total"`
+	Target    string `json:"target,omitempty"`
 }
 
 // CapabilityTarget matches GET /api/v1/capabilities/targets & /api/v1/skills/targets items.
@@ -1587,13 +1593,6 @@ func (c *Client) ClearBrowserRedactionEvents(ctx context.Context) error {
 	return c.doJSON(ctx, http.MethodDelete, "/api/v1/browser/redaction/events", nil, nil)
 }
 
-// GetBrowserRedactionSandboxStatus fetches GET /api/v1/browser/redaction/sandbox/status.
-func (c *Client) GetBrowserRedactionSandboxStatus(ctx context.Context) (map[string]any, error) {
-	var res map[string]any
-	err := c.doJSON(ctx, http.MethodGet, "/api/v1/browser/redaction/sandbox/status", nil, &res)
-	return res, err
-}
-
 // --- Integrations (External Web Links) APIs ---
 
 // ListIntegrations fetches GET /api/v1/integrations.
@@ -1952,6 +1951,43 @@ func (c *Client) DeleteSSHConnection(ctx context.Context, connID string) error {
 	return c.doJSON(ctx, http.MethodDelete, "/api/v1/connections/ssh/"+url.PathEscape(connID), nil, nil)
 }
 
+// GetAgentUpgradeTargets inspects installed Agent versions across local & SSH nodes via GET /api/v1/agents/upgrade/targets.
+func (c *Client) GetAgentUpgradeTargets(ctx context.Context) ([]AgentUpgradeTarget, error) {
+	var res struct {
+		Items []AgentUpgradeTarget `json:"items"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/agents/upgrade/targets", nil, &res)
+	return res.Items, err
+}
+
+// StartAgentUpgradeJob starts a batch Agent CLI upgrade job via POST /api/v1/agents/upgrade/jobs.
+func (c *Client) StartAgentUpgradeJob(ctx context.Context, agentIDs []string, title string) (AgentUpgradeJob, error) {
+	var res AgentUpgradeJob
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/agents/upgrade/jobs", map[string]any{
+		"agent_ids": agentIDs,
+		"title":     title,
+	}, &res)
+	return res, err
+}
+
+// ListAgentUpgradeJobs lists server-side Agent upgrade jobs via GET /api/v1/agents/upgrade/jobs.
+func (c *Client) ListAgentUpgradeJobs(ctx context.Context) ([]AgentUpgradeJob, error) {
+	var res struct {
+		Items []AgentUpgradeJob `json:"items"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/agents/upgrade/jobs", nil, &res)
+	return res.Items, err
+}
+
+// CancelAgentUpgradeJob cancels a running Agent upgrade job via POST /api/v1/agents/upgrade/jobs/{id}/cancel.
+func (c *Client) CancelAgentUpgradeJob(ctx context.Context, jobID string) (bool, error) {
+	var res struct {
+		Cancelled bool `json:"cancelled"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/agents/upgrade/jobs/"+url.PathEscape(jobID)+"/cancel", map[string]any{}, &res)
+	return res.Cancelled, err
+}
+
 // --- Skills, Toolchain & RTK APIs ---
 
 // ListSkillTargets fetches GET /api/v1/skills/targets.
@@ -2261,6 +2297,128 @@ func (c *Client) ClearMCPGatewayLogs(ctx context.Context, serviceID string) erro
 	return c.doJSON(ctx, http.MethodPost, "/api/v1/mcp-gateway/logs/clear", payload, nil)
 }
 
+// --- Toolchain / Local Runtimes Types & APIs (/api/v1/toolchain/*) ---
+
+// ToolchainTarget describes a local, WSL, or SSH environment target for toolchain inspection/installation.
+type ToolchainTarget struct {
+	ID           string `json:"id"`
+	Kind         string `json:"kind"` // local | wsl | ssh
+	Name         string `json:"name"`
+	OS           string `json:"os,omitempty"`
+	ConnectionID string `json:"connection_id,omitempty"`
+	Distro       string `json:"distro,omitempty"`
+}
+
+// ToolchainRecipe describes an official or built-in install recipe for one tool or Agent.
+type ToolchainRecipe struct {
+	ID           string `json:"id"`
+	Label        string `json:"label"`
+	Mode         string `json:"mode"` // background | interactive
+	Command      string `json:"command"`
+	Shell        string `json:"shell,omitempty"`
+	RequiresSudo bool   `json:"requires_sudo,omitempty"`
+	Note         string `json:"note,omitempty"`
+}
+
+// ToolchainItemStatus represents one detected tool or Agent runtime in EnvironmentReport.
+type ToolchainItemStatus struct {
+	ID                    string            `json:"id"`
+	Kind                  string            `json:"kind"`  // tool | agent
+	Group                 string            `json:"group,omitempty"` // core | extra
+	PluginID              string            `json:"plugin_id,omitempty"`
+	Name                  string            `json:"name"`
+	Description           string            `json:"description"`
+	Installed             bool              `json:"installed"`
+	InPath                bool              `json:"in_path"`
+	PathHint              string            `json:"path_hint,omitempty"`
+	Readiness             string            `json:"readiness"` // missing | needs_setup | ready | broken
+	ReadinessDetail       string            `json:"readiness_detail,omitempty"`
+	AuthConfigured        *bool             `json:"auth_configured,omitempty"`
+	Version               string            `json:"version,omitempty"`
+	Executable            string            `json:"executable,omitempty"`
+	CustomExecutable      string            `json:"custom_executable,omitempty"`
+	ConfiguredExecutable  string            `json:"configured_executable,omitempty"`
+	RegisteredInDaemon    *bool             `json:"registered_in_daemon,omitempty"`
+	RequiresDaemonRestart bool              `json:"requires_daemon_restart,omitempty"`
+	Dependencies          []string          `json:"dependencies,omitempty"`
+	MissingDependencies   []string          `json:"missing_dependencies,omitempty"`
+	AuthCommand           string            `json:"auth_command,omitempty"`
+	AuthHint              string            `json:"auth_hint,omitempty"`
+	DocsURL               string            `json:"docs_url,omitempty"`
+	Recipes               []ToolchainRecipe `json:"recipes"`
+	Detail                string            `json:"detail,omitempty"`
+}
+
+// ToolchainReport matches GET /api/v1/toolchain/status.
+type ToolchainReport struct {
+	EnvironmentID string                `json:"environment_id"`
+	TargetKind    string                `json:"target_kind"`
+	TargetName    string                `json:"target_name"`
+	OS            string                `json:"os"`
+	Arch          string                `json:"arch,omitempty"`
+	CheckedAt     string                `json:"checked_at"`
+	Items         []ToolchainItemStatus `json:"items"`
+}
+
+// ToolchainNetworkProfile stores persistent proxy & mirror settings for toolchain downloads.
+type ToolchainNetworkProfile struct {
+	ProxyURL string `json:"proxy_url"`
+	Mirror   string `json:"mirror"`
+}
+
+// ToolchainNetworkSettings matches GET/PUT /api/v1/toolchain/network.
+type ToolchainNetworkSettings struct {
+	Default       ToolchainNetworkProfile            `json:"default"`
+	ByEnvironment map[string]ToolchainNetworkProfile `json:"by_environment,omitempty"`
+}
+
+// ToolchainInstallRequest matches POST /api/v1/toolchain/install/jobs.
+type ToolchainInstallRequest struct {
+	EnvironmentID string   `json:"environment_id"`
+	ToolIDs       []string `json:"tool_ids"`
+	RecipeID      string   `json:"recipe_id,omitempty"`
+	CustomCommand string   `json:"custom_command,omitempty"`
+	IncludeDeps   bool     `json:"include_deps"`
+	ProxyURL      string   `json:"proxy_url,omitempty"`
+	Mirror        string   `json:"mirror,omitempty"`
+	SaveNetwork   bool     `json:"save_network,omitempty"`
+	Title         string   `json:"title,omitempty"`
+}
+
+// ToolchainInstallJob matches GET/POST /api/v1/toolchain/install/jobs responses.
+type ToolchainInstallJob struct {
+	ID            string           `json:"id"`
+	Title         string           `json:"title"`
+	EnvironmentID string           `json:"environment_id"`
+	ToolIDs       []string         `json:"tool_ids"`
+	Status        string           `json:"status"` // running | completed | failed | cancelled
+	Detail        string           `json:"detail"`
+	Log           string           `json:"log"`
+	CreatedAt     string           `json:"created_at"`
+	Current       int              `json:"current"`
+	Total         int              `json:"total"`
+	Target        string           `json:"target"`
+	Report        *ToolchainReport `json:"report,omitempty"`
+}
+
+// ToolchainValidateResult matches POST /api/v1/toolchain/validate.
+type ToolchainValidateResult struct {
+	Valid        bool   `json:"valid"`
+	ResolvedPath string `json:"resolved_path,omitempty"`
+	Version      string `json:"version,omitempty"`
+	Output       string `json:"output,omitempty"`
+	Error        string `json:"error,omitempty"`
+}
+
+// ToolchainSaveExecutableResult matches PUT /api/v1/toolchain/executable.
+type ToolchainSaveExecutableResult struct {
+	Saved                 bool                `json:"saved"`
+	DaemonReloaded        bool                `json:"daemon_reloaded,omitempty"`
+	RequiresDaemonRestart bool                `json:"requires_daemon_restart"`
+	Message               string              `json:"message"`
+	Item                  ToolchainItemStatus `json:"item"`
+}
+
 // ListToolchainTargets fetches GET /api/v1/toolchain/targets.
 func (c *Client) ListToolchainTargets(ctx context.Context) (json.RawMessage, error) {
 	var res json.RawMessage
@@ -2268,14 +2426,49 @@ func (c *Client) ListToolchainTargets(ctx context.Context) (json.RawMessage, err
 	return res, err
 }
 
-// GetToolchainStatus fetches GET /api/v1/toolchain/status?target_id=...
-func (c *Client) GetToolchainStatus(ctx context.Context, targetID string) (map[string]any, error) {
+// ListToolchainTargetItems fetches GET /api/v1/toolchain/targets and decodes typed targets.
+func (c *Client) ListToolchainTargetItems(ctx context.Context) ([]ToolchainTarget, error) {
+	raw, err := c.ListToolchainTargets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var wrapped struct {
+		Items []ToolchainTarget `json:"items"`
+	}
+	if json.Unmarshal(raw, &wrapped) == nil && wrapped.Items != nil {
+		return wrapped.Items, nil
+	}
+	var direct []ToolchainTarget
+	if err := json.Unmarshal(raw, &direct); err == nil {
+		return direct, nil
+	}
+	return nil, nil
+}
+
+// GetToolchainStatus fetches GET /api/v1/toolchain/status?environment=...
+func (c *Client) GetToolchainStatus(ctx context.Context, envID string) (map[string]any, error) {
 	pathStr := "/api/v1/toolchain/status"
-	if targetID != "" {
-		pathStr += "?target_id=" + url.QueryEscape(targetID)
+	if strings.TrimSpace(envID) != "" {
+		pathStr += "?environment=" + url.QueryEscape(strings.TrimSpace(envID))
 	}
 	var res map[string]any
 	err := c.doJSON(ctx, http.MethodGet, pathStr, nil, &res)
+	return res, err
+}
+
+// GetToolchainReport fetches typed environment toolchain status via GET /api/v1/toolchain/status.
+func (c *Client) GetToolchainReport(ctx context.Context, envID string, refresh bool) (ToolchainReport, error) {
+	q := url.Values{}
+	if id := strings.TrimSpace(envID); id != "" {
+		q.Set("environment", id)
+	} else {
+		q.Set("environment", "local")
+	}
+	if refresh {
+		q.Set("refresh", "1")
+	}
+	var res ToolchainReport
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/toolchain/status?"+q.Encode(), nil, &res)
 	return res, err
 }
 
@@ -2283,6 +2476,88 @@ func (c *Client) GetToolchainStatus(ctx context.Context, targetID string) (map[s
 func (c *Client) GetToolchainAgentEngines(ctx context.Context) (map[string]any, error) {
 	var res map[string]any
 	err := c.doJSON(ctx, http.MethodGet, "/api/v1/toolchain/agent-engines", nil, &res)
+	return res, err
+}
+
+// GetToolchainNetwork fetches GET /api/v1/toolchain/network.
+func (c *Client) GetToolchainNetwork(ctx context.Context) (ToolchainNetworkSettings, error) {
+	var res ToolchainNetworkSettings
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/toolchain/network", nil, &res)
+	return res, err
+}
+
+// SaveToolchainNetwork saves default or per-environment proxy/mirror via PUT /api/v1/toolchain/network.
+func (c *Client) SaveToolchainNetwork(ctx context.Context, envID, proxyURL, mirror string) (ToolchainNetworkSettings, error) {
+	if strings.TrimSpace(envID) == "" {
+		envID = "default"
+	}
+	var res ToolchainNetworkSettings
+	err := c.doJSON(ctx, http.MethodPut, "/api/v1/toolchain/network", map[string]any{
+		"environment_id": envID,
+		"proxy_url":      strings.TrimSpace(proxyURL),
+		"mirror":         strings.TrimSpace(mirror),
+	}, &res)
+	return res, err
+}
+
+// StartToolchainInstallJob launches an install job via POST /api/v1/toolchain/install/jobs.
+func (c *Client) StartToolchainInstallJob(ctx context.Context, req ToolchainInstallRequest) (ToolchainInstallJob, error) {
+	if strings.TrimSpace(req.EnvironmentID) == "" {
+		req.EnvironmentID = "local"
+	}
+	var res ToolchainInstallJob
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/toolchain/install/jobs", req, &res)
+	return res, err
+}
+
+// ListToolchainInstallJobs lists recent install jobs via GET /api/v1/toolchain/install/jobs.
+func (c *Client) ListToolchainInstallJobs(ctx context.Context) ([]ToolchainInstallJob, error) {
+	var res struct {
+		Items []ToolchainInstallJob `json:"items"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/toolchain/install/jobs", nil, &res)
+	return res.Items, err
+}
+
+// GetToolchainInstallJob polls one install job via GET /api/v1/toolchain/install/jobs/{id}.
+func (c *Client) GetToolchainInstallJob(ctx context.Context, jobID string) (ToolchainInstallJob, error) {
+	var res ToolchainInstallJob
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/toolchain/install/jobs/"+url.PathEscape(jobID), nil, &res)
+	return res, err
+}
+
+// CancelToolchainInstallJob cancels a running install job via POST /api/v1/toolchain/install/jobs/{id}/cancel.
+func (c *Client) CancelToolchainInstallJob(ctx context.Context, jobID string) (ToolchainInstallJob, error) {
+	var res ToolchainInstallJob
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/toolchain/install/jobs/"+url.PathEscape(jobID)+"/cancel", map[string]any{}, &res)
+	return res, err
+}
+
+// ValidateToolchainExecutable checks an executable path via POST /api/v1/toolchain/validate.
+func (c *Client) ValidateToolchainExecutable(ctx context.Context, envID, toolID, execPath string) (ToolchainValidateResult, error) {
+	if strings.TrimSpace(envID) == "" {
+		envID = "local"
+	}
+	var res ToolchainValidateResult
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/toolchain/validate", map[string]any{
+		"environment_id": envID,
+		"tool_id":        toolID,
+		"path":           strings.TrimSpace(execPath),
+	}, &res)
+	return res, err
+}
+
+// SaveToolchainExecutable validates and persists a custom executable path via PUT /api/v1/toolchain/executable.
+func (c *Client) SaveToolchainExecutable(ctx context.Context, envID, toolID, execPath string) (ToolchainSaveExecutableResult, error) {
+	if strings.TrimSpace(envID) == "" {
+		envID = "local"
+	}
+	var res ToolchainSaveExecutableResult
+	err := c.doJSON(ctx, http.MethodPut, "/api/v1/toolchain/executable", map[string]any{
+		"environment_id": envID,
+		"tool_id":        toolID,
+		"path":           strings.TrimSpace(execPath),
+	}, &res)
 	return res, err
 }
 

@@ -56,6 +56,7 @@ func TestComposerRemovesGoalModeButtonAndShowsGitLabStatusPill(t *testing.T) {
 	defer srv.Close()
 
 	st, sess := makeSeededStore()
+	st.SetPluginEnabled("gitlab-ci-viewer", true)
 	st.SetMessages(sess.AgentID, sess.ID, []api.Message{
 		{ID: "m-1", AgentID: sess.AgentID, SessionID: sess.ID, Role: "user", Kind: "message", Text: "检查流水线"},
 	}, "")
@@ -236,6 +237,7 @@ func TestComposerGitLabStatusPillVisibilityAndStatuses(t *testing.T) {
 		defer srv.Close()
 
 		st, sess := makeSeededStore()
+		st.SetPluginEnabled("gitlab-ci-viewer", true)
 		st.SetMessages(sess.AgentID, sess.ID, []api.Message{
 			{ID: "m-1", AgentID: sess.AgentID, SessionID: sess.ID, Role: "user", Kind: "message", Text: "hi"},
 		}, "")
@@ -302,6 +304,7 @@ func TestComposerGitLabStatusPillVisibilityAndStatuses(t *testing.T) {
 		defer srv.Close()
 
 		st, sess := makeSeededStore()
+		st.SetPluginEnabled("gitlab-ci-viewer", true)
 		st.Update(func(s *state.State) {
 			s.Composer.WorktreeBranch = "main"
 		})

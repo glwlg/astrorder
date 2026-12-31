@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"strings"
 	"syscall/js"
-	"time"
 
 	"github.com/coder/websocket"
 )
@@ -56,7 +55,9 @@ func DiscoverConfig() Config {
 
 func defaultHTTPClient() *http.Client {
 	// Go's net/http under js/wasm automatically routes requests through browser fetch().
-	return &http.Client{Timeout: 30 * time.Second}
+	// Per-request context deadlines (with a 25s fallback in Client.doRaw) bound each call
+	// without truncating long-running LLM summarization or audio transcription requests.
+	return &http.Client{}
 }
 
 func wsDialOptions(_, _ string) *websocket.DialOptions {

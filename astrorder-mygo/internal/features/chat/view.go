@@ -111,6 +111,22 @@ type View struct {
 	listScrollActiveAt   time.Time
 	listScrollToEndPend  bool
 
+	// Right-side message quick-jump rail ("星轨时间轴", 1:1 TurnMinimap.tsx)
+	minimapNodesVer       uint64
+	minimapNodesSess      string
+	minimapNodes          []turnMinimapNode
+	minimapVisFirst       int
+	minimapVisLast        int
+	minimapLayoutFirst    int
+	minimapLayoutLast     int
+	minimapActiveID       string
+	minimapPinnedID       string
+	minimapPinnedAt       time.Time
+	minimapPinnedScrollY  float32
+	minimapHighlightID    string
+	minimapHighlightUntil time.Time
+	minimapHoveredID      string
+
 	// Cached stream rows keyed by store version + session key
 	rowsVersion    uint64
 	rowsSessionKey string
@@ -170,6 +186,11 @@ type View struct {
 	agentCommands        map[string][]api.AgentCommand
 	agentMentions        map[string][]api.AgentMention
 	sessionSkills        map[string][]api.SessionSkill
+	fileMentions         map[string][]api.FileTreeEntry
+	fileMentionQuery     map[string]string
+	fileMentionFetching  map[string]bool
+	botsFetchedAt        time.Time
+	botsFetching         bool
 	modelSupportedEffort map[string][]string
 	modelReasoningRO     map[string]bool
 	fetchedMeta          map[string]bool
@@ -293,6 +314,9 @@ func New(store *state.Store, client *api.Client, cb Callbacks) *View {
 		agentCommands:        make(map[string][]api.AgentCommand),
 		agentMentions:        make(map[string][]api.AgentMention),
 		sessionSkills:        make(map[string][]api.SessionSkill),
+		fileMentions:         make(map[string][]api.FileTreeEntry),
+		fileMentionQuery:     make(map[string]string),
+		fileMentionFetching:  make(map[string]bool),
 		modelSupportedEffort: make(map[string][]string),
 		modelReasoningRO:     make(map[string]bool),
 		fetchedMeta:          make(map[string]bool),
@@ -340,6 +364,8 @@ type viewSnapshot struct {
 	CollabStageEnabled   bool
 	CollabStageCollapsed bool
 	GitLabEnabled        bool
+	VoiceInputEnabled    bool
+	GitDiffEnabled       bool
 	GitLabScopeKey       string
 	Live2DPaused         bool
 	Live2DSkins          map[string]string
@@ -360,6 +386,7 @@ type viewSnapshot struct {
 	GitStatus      api.GitStatus
 	Worktrees      []api.GitWorktreeEntry
 	FileTree       api.FileTree
+	Bots           []api.BotSummary
 	SidecarOpen      bool
 	SidecarTab       state.SidecarTab
 	SidebarCollapsed bool
@@ -397,11 +424,18 @@ func (v *View) snapshotPtr() *viewSnapshot {
 		snap.ChatHomeActive = st.Noosphere.ChatHomeActive
 		snap.NoospherePrior = state.NoospherePriorSegments(st)
 		snap.SessionKey = st.ActiveSessionKey
-		snap.CollabStageEnabled = true
+		snap.CollabStageEnabled = state.DefaultPluginEnabled("workspace-collab-stage")
 		if enabled, ok := st.EnabledPlugins["workspace-collab-stage"]; ok {
 			snap.CollabStageEnabled = enabled
+		} else {
+			for _, pl := range st.PluginCatalog {
+				if pl.ID == "workspace-collab-stage" {
+					snap.CollabStageEnabled = pl.Enabled
+					break
+				}
+			}
 		}
-		snap.GitLabEnabled = true
+		snap.GitLabEnabled = state.DefaultPluginEnabled("gitlab-ci-viewer")
 		if enabled, ok := st.EnabledPlugins["gitlab-ci-viewer"]; ok {
 			snap.GitLabEnabled = enabled
 		} else {
@@ -412,6 +446,9 @@ func (v *View) snapshotPtr() *viewSnapshot {
 				}
 			}
 		}
+		snap.VoiceInputEnabled = state.IsPluginEnabledInMap(st.EnabledPlugins, "voice-input")
+		snap.GitDiffEnabled = state.IsPluginEnabledInMap(st.EnabledPlugins, "git-diff-viewer") ||
+			state.IsPluginEnabledInMap(st.EnabledPlugins, "diff-viewer")
 		snap.CollabStageCollapsed = st.CollabStageCollapsed
 		snap.Live2DPaused = st.Live2DPaused
 		if len(st.Live2DSkins) > 0 {
@@ -519,6 +556,7 @@ func (v *View) snapshotPtr() *viewSnapshot {
 		snap.GitStatus = st.Sidecar.GitStatus
 		snap.Worktrees = append([]api.GitWorktreeEntry(nil), st.Sidecar.Worktrees...)
 		snap.FileTree = st.Sidecar.FileTree
+		snap.Bots = append([]api.BotSummary(nil), st.Bots...)
 		snap.SidecarOpen = st.Sidecar.Open
 		snap.SidecarTab = st.Sidecar.Tab
 		snap.SidebarCollapsed = st.Sidebar.Collapsed
@@ -603,6 +641,20 @@ func (v *View) Render(c *ui.Context) {
 		v.listScrollLastRowCnt = 0
 		v.listScrollActiveAt = time.Time{}
 		v.listScrollToEndPend = false
+		v.minimapNodesVer = 0
+		v.minimapNodesSess = ""
+		v.minimapNodes = nil
+		v.minimapVisFirst = 0
+		v.minimapVisLast = -1
+		v.minimapLayoutFirst = 0
+		v.minimapLayoutLast = -1
+		v.minimapActiveID = ""
+		v.minimapPinnedID = ""
+		v.minimapPinnedAt = time.Time{}
+		v.minimapPinnedScrollY = 0
+		v.minimapHighlightID = ""
+		v.minimapHighlightUntil = time.Time{}
+		v.minimapHoveredID = ""
 		clear(v.parsedRowCache)
 		clear(v.timelineCache)
 		v.qcMemoValid = false
@@ -745,7 +797,7 @@ func (v *View) Render(c *ui.Context) {
 			MinHeight(0).
 			WidthPercent(100).
 			Children(func() {
-				v.renderStream(c, p, snap, rows, streamReadingW, streamGutter/2+optPadLeft, streamGutter/2+streamPadRight)
+				v.renderStream(c, p, snap, rows, availW, streamReadingW, streamGutter/2+optPadLeft, streamGutter/2+streamPadRight)
 			})
 		v.renderComposer(c, p, snap, readingW, gutter/2+optPadLeft, gutter/2+optPadRight)
 		if v.changesPanelOpen && !snap.ChatHomeActive {
@@ -1543,24 +1595,104 @@ func (v *View) cachedBytesFor(key, url string) []byte {
 
 func (v *View) pickerSources() state.PickerSources {
 	snap := v.snapshot()
-	return v.pickerSourcesFor(snap.SessionKey, snap.FileTree.Items)
+	return v.pickerSourcesFor(snap.SessionKey, snap.FileTree.Items, snap.Bots)
 }
 
 func (v *View) pickerSourcesFromState(st *state.State) state.PickerSources {
-	return v.pickerSourcesFor(st.ActiveSessionKey, st.Sidecar.FileTree.Items)
+	return v.pickerSourcesFor(st.ActiveSessionKey, st.Sidecar.FileTree.Items, st.Bots)
 }
 
-func (v *View) pickerSourcesFor(sessionKey string, files []api.FileTreeEntry) state.PickerSources {
+func (v *View) pickerSourcesFor(sessionKey string, files []api.FileTreeEntry, bots []api.BotSummary) state.PickerSources {
 	v.metaMu.RLock()
 	cmds := append([]api.AgentCommand(nil), v.agentCommands[sessionKey]...)
 	mentions := append([]api.AgentMention(nil), v.agentMentions[sessionKey]...)
 	skills := append([]api.SessionSkill(nil), v.sessionSkills[sessionKey]...)
+	searchedFiles := append([]api.FileTreeEntry(nil), v.fileMentions[sessionKey]...)
 	v.metaMu.RUnlock()
+	mergedFiles := files
+	if len(searchedFiles) > 0 {
+		mergedFiles = make([]api.FileTreeEntry, 0, len(searchedFiles)+len(files))
+		mergedFiles = append(mergedFiles, searchedFiles...)
+		mergedFiles = append(mergedFiles, files...)
+	}
 	return state.PickerSources{
 		Commands: cmds,
 		Mentions: mentions,
 		Skills:   skills,
-		Files:    files,
+		Bots:     append([]api.BotSummary(nil), bots...),
+		Files:    mergedFiles,
+	}
+}
+
+// ensureMentionSourcesAsync lazily refreshes Specialist Bots and workspace file search results
+// when the user opens or types inside the `@` mention picker (1:1 ChatComposer.tsx useBots/useFileMentions).
+func (v *View) ensureMentionSourcesAsync(snap *viewSnapshot, query string) {
+	if v == nil || v.client == nil {
+		return
+	}
+	now := time.Now()
+	needBots := false
+	v.metaMu.Lock()
+	if !v.botsFetching && (len(snap.Bots) == 0 || now.Sub(v.botsFetchedAt) > 30*time.Second) {
+		v.botsFetching = true
+		needBots = true
+	}
+	needFiles := false
+	sess := snap.Session
+	sessKey := snap.SessionKey
+	cleanQ := strings.TrimSpace(query)
+	if snap.HasSession && sess.ID != "" && !v.fileMentionFetching[sessKey] {
+		if prevQ, ok := v.fileMentionQuery[sessKey]; !ok || prevQ != cleanQ {
+			v.fileMentionFetching[sessKey] = true
+			needFiles = true
+		}
+	}
+	v.metaMu.Unlock()
+
+	if needBots {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			bots, err := v.client.ListBots(ctx)
+			v.metaMu.Lock()
+			v.botsFetching = false
+			if err == nil {
+				v.botsFetchedAt = time.Now()
+			}
+			v.metaMu.Unlock()
+			if err == nil {
+				v.store.Update(func(st *state.State) {
+					st.Bots = append([]api.BotSummary(nil), bots...)
+					if st.Picker != nil && st.Picker.Mode == state.PickerMention {
+						st.Picker.UpdateFromInput(st.Composer.Input, v.pickerSourcesFromState(st))
+					}
+				})
+				v.invalidate()
+			}
+		}()
+	}
+
+	if needFiles {
+		go func(s api.Session, sKey, q string) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			files, err := v.client.SearchFiles(ctx, q, s.ID, s.ConnectionID, 60)
+			v.metaMu.Lock()
+			v.fileMentionFetching[sKey] = false
+			if err == nil {
+				v.fileMentions[sKey] = files
+				v.fileMentionQuery[sKey] = q
+			}
+			v.metaMu.Unlock()
+			if err == nil {
+				v.store.Update(func(st *state.State) {
+					if st.ActiveSessionKey == sKey && st.Picker != nil && st.Picker.Mode == state.PickerMention {
+						st.Picker.UpdateFromInput(st.Composer.Input, v.pickerSourcesFromState(st))
+					}
+				})
+				v.invalidate()
+			}
+		}(sess, sessKey, cleanQ)
 	}
 }
 
@@ -1786,7 +1918,7 @@ func (v *View) submitComposer(enqueue bool) {
 		return
 	}
 
-	text := state.ComposeOutgoingTextWithRefs(rawText, refs)
+	text := state.ComposeOutgoingText(rawText, refs, snap.SessionKey)
 	origAtts := append([]state.ComposerAttachment(nil), atts...)
 	origRefs := append([]state.ComposerSessionRef(nil), refs...)
 	attMeta := make([]api.Attachment, 0, len(origAtts))

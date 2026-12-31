@@ -29,6 +29,13 @@ type SessionDragPayload struct {
 	ProjectName string
 }
 
+// ComposeOutgoingText expands @Bot:<slug> and system mentions (@群星 / @黑板 / @浏览器)
+// and prepends any quoted session reference block, matching composeOutgoingText in ChatComposer.tsx:202-209.
+func ComposeOutgoingText(text string, refs []ComposerSessionRef, sessionKey string) string {
+	processed := ExpandSystemMentions(text, sessionKey)
+	return ComposeOutgoingTextWithRefs(processed, refs)
+}
+
 // ComposeOutgoingTextWithRefs prepends the exact Astrorder session-reference block
 // when sessionRefs is non-empty, matching composeOutgoingText in ChatComposer.tsx:202-209.
 func ComposeOutgoingTextWithRefs(text string, refs []ComposerSessionRef) string {

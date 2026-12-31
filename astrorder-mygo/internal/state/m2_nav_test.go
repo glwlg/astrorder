@@ -107,16 +107,85 @@ func TestM2NavigationAndSidecarTabs(t *testing.T) {
 func TestM2PluginCatalogAndEnabledFlags(t *testing.T) {
 	store := NewStore()
 
-	// Verify backend-aligned defaults before catalog loads.
-	if store.IsPluginEnabled("workspace-noosphere-avatar") {
-		t.Fatal("workspace-noosphere-avatar should default to false")
+	// Verify backend-aligned fresh-install defaults before catalog loads.
+	for _, wantOn := range []string{
+		"agent-antigravity",
+		"agent-codex",
+		"agent-hermes",
+		"agent-grok",
+		"workspace-meetings",
+		"workspace-agent-accounts",
+		"im-bridge",
+		"web-sentinel",
+		"drawio-viewer",
+		"command-compression",
+		"code-checkpoints",
+		"sidebar-integrations",
+		"filetree-viewer",
+		"monaco-viewer",
+		"pdf-viewer",
+		"docx-viewer",
+		"sheet-viewer",
+		"pptx-viewer",
+		"html-viewer",
+		"image-viewer",
+		"video-viewer",
+		"audio-viewer",
+	} {
+		if !store.IsPluginEnabled(wantOn) {
+			t.Fatalf("%s should default to true", wantOn)
+		}
 	}
-	if store.IsPluginEnabled("wechat-mp-secret") {
-		t.Fatal("wechat-mp-secret should default to false")
+	for _, wantOff := range []string{
+		"workspace-noosphere",
+		"workspace-noosphere-avatar",
+		"workspace-digest",
+		"workspace-groups",
+		"workspace-collab-stage",
+		"workspace-monitor",
+		"workspace-analytics-gateway",
+		"workspace-backups",
+		"workspace-learning-radar",
+		"wechat-mp-secret",
+		"excalidraw-viewer",
+		"three-viewer",
+		"bastion-ssh",
+		"colab-compute",
+		"dbx-viewer",
+		"gitlab-ci-viewer",
+		"desktop-control",
+		"workflow-git-worktree",
+		"voice-input",
+		"voice-tts",
+		"mermaid-viewer",
+		"diff-viewer",
+		"git-diff-viewer",
+		"git-worktrees-viewer",
+		"xterm-viewer",
+		"blackboard-viewer",
+		"memory-viewer",
+		"agent-graph-viewer",
+		"browser-mirror-viewer",
+		"web-ai-viewer",
+		"sidecar-chat-viewer",
+	} {
+		if store.IsPluginEnabled(wantOff) {
+			t.Fatalf("%s should default to false", wantOff)
+		}
 	}
-	if !store.IsPluginEnabled("workspace-digest") {
-		t.Fatal("workspace-digest should default to true")
+
+	// Verify native Agent engine helpers respect plugin toggles.
+	if AgentPluginID("agy") != "agent-antigravity" || AgentPluginID("codex") != "agent-codex" {
+		t.Fatalf("unexpected AgentPluginID mapping: agy=%q codex=%q", AgentPluginID("agy"), AgentPluginID("codex"))
 	}
+	if !store.IsAgentKindEnabled("codex") {
+		t.Fatal("codex agent should be enabled by default")
+	}
+	store.SetPluginEnabled("agent-codex", false)
+	if store.IsAgentKindEnabled("codex") {
+		t.Fatal("codex agent should be disabled after agent-codex=false")
+	}
+	store.SetPluginEnabled("agent-codex", true)
 
 	// SetPluginCatalog syncs PluginCatalog and EnabledPlugins.
 	store.SetPluginCatalog([]api.PluginSummary{

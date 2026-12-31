@@ -9,10 +9,12 @@ import (
 	"astrorder.dev/mygo/internal/state"
 )
 
-// PluginFilterCategory enumerates the 5 canonical Plugins Hub filter pills.
+// PluginFilterCategory enumerates the canonical Plugins Hub filter pills.
 const (
 	PluginCatAll       = "all"
 	PluginCatEnabled   = "enabled"
+	PluginCatAgent     = "agent"
+	PluginCatRuntime   = "runtime"
 	PluginCatWorkspace = "workspace"
 	PluginCatViewer    = "viewer"
 	PluginCatExternal  = "external"
@@ -155,6 +157,59 @@ var builtinPluginConfigMeta = map[string]builtinPluginMeta{
 		SettingsTitle:       "网页哨兵 · 浏览器插件配对与事件流",
 		RouteAction:         &pluginRouteLink{Label: "打开哨兵"},
 	},
+	"memory-viewer": {
+		ConfigOptions: []pluginInlineOption{
+			{
+				Key:          "provider",
+				Label:        "工具实现",
+				Description:  "选择跨 Agent 知识库与长期记忆的底层实现，当前由星序原生识海（Noosphere）提供",
+				Type:         "select",
+				DefaultValue: "noosphere",
+				Options: []api.PluginSettingOption{
+					{Label: "识海 (Noosphere)", Value: "noosphere"},
+				},
+			},
+		},
+		SettingsAction: &pluginSettingsLink{Tab: state.SettingsTabModels, Label: "配置向量模型"},
+	},
+	"xterm-viewer": {
+		ConfigOptions: []pluginInlineOption{
+			{
+				Key:          "fontSize",
+				Label:        "终端字体大小",
+				Type:         "number",
+				DefaultValue: 13,
+				Min:          10,
+				Max:          24,
+				Step:         1,
+			},
+			{
+				Key:          "cursorBlink",
+				Label:        "光标呼吸闪烁",
+				Type:         "boolean",
+				DefaultValue: true,
+			},
+		},
+	},
+	"monaco-viewer": {
+		ConfigOptions: []pluginInlineOption{
+			{
+				Key:          "minimap",
+				Label:        "启用代码缩略图 (Minimap)",
+				Type:         "boolean",
+				DefaultValue: true,
+			},
+			{
+				Key:          "fontSize",
+				Label:        "代码字体大小",
+				Type:         "number",
+				DefaultValue: 13,
+				Min:          10,
+				Max:          24,
+				Step:         1,
+			},
+		},
+	},
 }
 
 // nativeRoutesByPlugin maps official workspace & developer plugins with standalone
@@ -194,12 +249,12 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			Name:           "识海 · 个人认知中枢",
 			Version:        "1.0.0",
 			Category:       "workspace",
-			Description:    "领域隔离的个人识海脉络、决策原则、承诺追踪、话术推演与心智胶囊自动注入。",
+			Description:    "领域隔离的个人识海脉络、决策原则、承诺追踪、话术推演与心智胶囊自动注入（默认关闭）。",
 			Author:         "Astrorder",
 			Icon:           "noosphere",
 			Source:         "official",
-			Enabled:        true,
-			DefaultEnabled: boolPtr(true),
+			Enabled:        false,
+			DefaultEnabled: boolPtr(false),
 			RuntimeState:   "builtin",
 			BackendType:    "none",
 			Settings:       settingsModeSpec("none"),
@@ -250,8 +305,8 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			Author:         "Astrorder",
 			Icon:           "file",
 			Source:         "official",
-			Enabled:        true,
-			DefaultEnabled: boolPtr(true),
+			Enabled:        false,
+			DefaultEnabled: boolPtr(false),
 			RuntimeState:   "builtin",
 			BackendType:    "none",
 			Settings:       settingsModeSpec("none"),
@@ -268,8 +323,8 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			Author:         "Astrorder",
 			Icon:           "chat",
 			Source:         "official",
-			Enabled:        true,
-			DefaultEnabled: boolPtr(true),
+			Enabled:        false,
+			DefaultEnabled: boolPtr(false),
 			RuntimeState:   "builtin",
 			BackendType:    "none",
 			Settings:       settingsModeSpec("none"),
@@ -286,8 +341,8 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			Author:         "Astrorder",
 			Icon:           "bot",
 			Source:         "official",
-			Enabled:        true,
-			DefaultEnabled: boolPtr(true),
+			Enabled:        false,
+			DefaultEnabled: boolPtr(false),
 			RuntimeState:   "builtin",
 			BackendType:    "none",
 			Settings:       settingsModeSpec("none"),
@@ -304,8 +359,8 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			Author:         "Astrorder",
 			Icon:           "activity",
 			Source:         "official",
-			Enabled:        true,
-			DefaultEnabled: boolPtr(true),
+			Enabled:        false,
+			DefaultEnabled: boolPtr(false),
 			RuntimeState:   "builtin",
 			BackendType:    "none",
 			Settings:       settingsModeSpec("none"),
@@ -340,8 +395,8 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			Author:         "Astrorder",
 			Icon:           "activity",
 			Source:         "official",
-			Enabled:        true,
-			DefaultEnabled: boolPtr(true),
+			Enabled:        false,
+			DefaultEnabled: boolPtr(false),
 			RuntimeState:   "builtin",
 			BackendType:    "none",
 			Settings:       settingsModeSpec("none"),
@@ -358,8 +413,8 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			Author:         "Astrorder",
 			Icon:           "archive",
 			Source:         "official",
-			Enabled:        true,
-			DefaultEnabled: boolPtr(true),
+			Enabled:        false,
+			DefaultEnabled: boolPtr(false),
 			RuntimeState:   "builtin",
 			BackendType:    "none",
 			Settings:       settingsModeSpec("none"),
@@ -376,8 +431,8 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			Author:         "Astrorder",
 			Icon:           "orbit",
 			Source:         "official",
-			Enabled:        true,
-			DefaultEnabled: boolPtr(true),
+			Enabled:        false,
+			DefaultEnabled: boolPtr(false),
 			RuntimeState:   "builtin",
 			BackendType:    "none",
 			Settings:       settingsModeSpec("none"),
@@ -465,8 +520,8 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			Author:         "Astrorder",
 			Icon:           "edit",
 			Source:         "official",
-			Enabled:        true,
-			DefaultEnabled: boolPtr(true),
+			Enabled:        false,
+			DefaultEnabled: boolPtr(false),
 			RuntimeState:   "ready",
 			BackendType:    "none",
 			Frontend:       &api.PluginFrontendSpec{Mode: "esm", Entry: "ui/entry.js"},
@@ -503,8 +558,8 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			Author:         "Astrorder",
 			Icon:           "terminal",
 			Source:         "official",
-			Enabled:        true,
-			DefaultEnabled: boolPtr(true),
+			Enabled:        false,
+			DefaultEnabled: boolPtr(false),
 			RuntimeState:   "ready",
 			BackendType:    "builtin",
 			Settings:       settingsModeSpec("custom_ui"),
@@ -521,8 +576,8 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			Author:         "Astrorder",
 			Icon:           "rocket",
 			Source:         "official",
-			Enabled:        true,
-			DefaultEnabled: boolPtr(true),
+			Enabled:        false,
+			DefaultEnabled: boolPtr(false),
 			RuntimeState:   "ready",
 			BackendType:    "builtin",
 			Settings:       settingsModeSpec("custom_ui"),
@@ -540,8 +595,8 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			Author:         "Astrorder",
 			Icon:           "file-code",
 			Source:         "official",
-			Enabled:        true,
-			DefaultEnabled: boolPtr(true),
+			Enabled:        false,
+			DefaultEnabled: boolPtr(false),
 			RuntimeState:   "ready",
 			BackendType:    "none",
 			Settings:       settingsModeSpec("none"),
@@ -558,8 +613,8 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			Author:         "Astrorder",
 			Icon:           "git-branch",
 			Source:         "official",
-			Enabled:        true,
-			DefaultEnabled: boolPtr(true),
+			Enabled:        false,
+			DefaultEnabled: boolPtr(false),
 			RuntimeState:   "ready",
 			BackendType:    "builtin",
 			Settings:       settingsModeSpec("custom_ui"),
@@ -620,6 +675,193 @@ func BuiltinSystemPlugins() []api.PluginSummary {
 			BackendType:    "none",
 			Settings:       settingsModeSpec("none"),
 		},
+		{
+			ID:             "workflow-git-worktree",
+			Name:           "Git Worktree 分叉工作区",
+			Version:        "1.0.0",
+			Category:       "development",
+			Description:    "支持从任意会话或回复在独立 Git Worktree 目录创建平行分支；默认关闭以精简会话菜单。",
+			Author:         "Astrorder",
+			Icon:           "git-branch",
+			Source:         "builtin",
+			Enabled:        false,
+			DefaultEnabled: boolPtr(false),
+			RuntimeState:   "builtin",
+			BackendType:    "none",
+			Settings:       settingsModeSpec("none"),
+		},
+		{
+			ID:             "voice-input",
+			Name:           "本地语音听写",
+			Version:        "1.0.0",
+			Category:       "runtime",
+			Description:    "在对话输入框与快捷键中启用本机离线实时语音听写与蓝牙语音直达（默认关闭）。",
+			Author:         "Astrorder",
+			Icon:           "mic",
+			Source:         "builtin",
+			Enabled:        false,
+			DefaultEnabled: boolPtr(false),
+			RuntimeState:   "builtin",
+			BackendType:    "none",
+			Settings:       settingsModeSpec("none"),
+		},
+		{
+			ID:             "voice-tts",
+			Name:           "语音播报 (TTS)",
+			Version:        "1.0.0",
+			Category:       "runtime",
+			Description:    "将助手回复或提醒转为自然语音朗读，支持本机离线语音合成模型（默认关闭）。",
+			Author:         "Astrorder",
+			Icon:           "mic",
+			Source:         "builtin",
+			Enabled:        false,
+			DefaultEnabled: boolPtr(false),
+			RuntimeState:   "builtin",
+			BackendType:    "none",
+			Settings:       settingsModeSpec("none"),
+		},
+	}
+}
+
+// BuiltinAgentPlugins returns the 4 native Agent engine plugins matching
+// frontend/src/features/plugins/agentEngineRegistry.ts 1:1.
+func BuiltinAgentPlugins() []api.PluginSummary {
+	return []api.PluginSummary{
+		{
+			ID:             "agent-antigravity",
+			Name:           "Google Antigravity (agy)",
+			Version:        "1.0.0",
+			Category:       "agent",
+			Description:    "接入 Google Antigravity 原生 CLI Agent，支持多账号配额池、原生 Swarm 观测与深度思考模式。",
+			Author:         "Astrorder",
+			Icon:           "bot",
+			Source:         "builtin",
+			Enabled:        true,
+			DefaultEnabled: boolPtr(true),
+			RuntimeState:   "builtin",
+			BackendType:    "none",
+			Settings:       settingsModeSpec("none"),
+		},
+		{
+			ID:             "agent-codex",
+			Name:           "OpenAI Codex",
+			Version:        "1.0.0",
+			Category:       "agent",
+			Description:    "接入 OpenAI Codex CLI Agent，支持工作区审批、原生桌面观测与 Git Worktree 分叉协作。",
+			Author:         "Astrorder",
+			Icon:           "bot",
+			Source:         "builtin",
+			Enabled:        true,
+			DefaultEnabled: boolPtr(true),
+			RuntimeState:   "builtin",
+			BackendType:    "none",
+			Settings:       settingsModeSpec("none"),
+		},
+		{
+			ID:             "agent-hermes",
+			Name:           "Hermes Agent",
+			Version:        "1.0.0",
+			Category:       "agent",
+			Description:    "接入 NousResearch Hermes Agent，支持本机、WSL 与多台远程 SSH 主机协同。",
+			Author:         "Astrorder",
+			Icon:           "bot",
+			Source:         "builtin",
+			Enabled:        true,
+			DefaultEnabled: boolPtr(true),
+			RuntimeState:   "builtin",
+			BackendType:    "none",
+			Settings:       settingsModeSpec("none"),
+		},
+		{
+			ID:             "agent-grok",
+			Name:           "xAI Grok",
+			Version:        "1.0.0",
+			Category:       "agent",
+			Description:    "接入 xAI Grok 原生命令行 Agent，支持本机与远程 SSH 运行环境。",
+			Author:         "Astrorder",
+			Icon:           "bot",
+			Source:         "builtin",
+			Enabled:        true,
+			DefaultEnabled: boolPtr(true),
+			RuntimeState:   "builtin",
+			BackendType:    "none",
+			Settings:       settingsModeSpec("none"),
+		},
+	}
+}
+
+// BuiltinViewerPlugins returns all 21 built-in sidecar artifact viewer plugins
+// matching frontend/src/features/sidecar/registry.ts 1:1 (default-ON for general
+// office/file/media viewers, default-OFF for developer/advanced viewers).
+func BuiltinViewerPlugins() []api.PluginSummary {
+	mk := func(id, name, cat, icon, desc string, defOn bool, exts ...string) api.PluginSummary {
+		var contribs *api.PluginContributesSpec
+		if len(exts) > 0 {
+			contribs = &api.PluginContributesSpec{
+				Viewers: []api.PluginViewerContribution{{ID: id, Title: name, Extensions: exts}},
+			}
+		}
+		return api.PluginSummary{
+			ID:             id,
+			Name:           name,
+			Version:        "1.0.0",
+			Category:       cat,
+			Description:    desc,
+			Author:         "Astrorder",
+			Icon:           icon,
+			Source:         "builtin",
+			Enabled:        defOn,
+			DefaultEnabled: boolPtr(defOn),
+			RuntimeState:   "builtin",
+			BackendType:    "none",
+			Settings:       settingsModeSpec("none"),
+			Contributes:    contribs,
+		}
+	}
+	return []api.PluginSummary{
+		// Default-ON essential file / office / media viewers (10)
+		mk("filetree-viewer", "工作区文件浏览器", "viewer", "folder", "直观浏览当前会话与工作区的目录树结构，点击文件即可在侧边栏直接打开与预览。", true),
+		mk("monaco-viewer", "代码与文本编辑器", "viewer", "file-code", "全功能代码与文本编辑器，支持语法高亮、缩略图导航、行号与修改写回。", true, ".txt", ".md", ".json", ".go", ".ts", ".py"),
+		mk("pdf-viewer", "PDF 阅读器", "viewer", "file", "调用原生渲染引擎无损预览工作区及远程 PDF 文档，支持搜索与一键引用到对话。", true, ".pdf"),
+		mk("docx-viewer", "Word 文档查看与比对器", "viewer", "file", "零依赖解析并按 A4 纸张排版预览 .docx 文档，支持大纲跳转与红线比对。", true, ".docx"),
+		mk("sheet-viewer", "Excel / CSV 表格查看器", "viewer", "file", "零依赖解析 .xlsx 多工作表与 UTF-8/GBK 编码 .csv/.tsv，支持筛选排序与统计。", true, ".xlsx", ".csv", ".tsv"),
+		mk("pptx-viewer", "PPT 演示预览", "viewer", "file", "预览 PowerPoint (.pptx) 幻灯片页面、表格、插图与演讲备注。", true, ".pptx"),
+		mk("html-viewer", "HTML 页面预览", "viewer", "globe", "在安全隔离视图中实时运行并渲染 HTML 交互原型与汇报页面。", true, ".html", ".htm"),
+		mk("image-viewer", "图片查看器", "viewer", "eye", "预览本地与远程图片，支持适应窗口、原始尺寸和下载。", true, ".png", ".jpg", ".webp", ".svg"),
+		mk("video-viewer", "视频审片台", "viewer", "eye", "流式播放本地与远程视频，支持截帧引用到对话、逐帧步进与字幕联动。", true, ".mp4", ".webm", ".mov"),
+		mk("audio-viewer", "音频试听器", "viewer", "mic", "流式试听配音、配乐与混音音轨，支持倍速播放与时间点引用。", true, ".mp3", ".wav", ".m4a"),
+
+		// Default-OFF developer & advanced workspace viewers (11)
+		mk("mermaid-viewer", "Mermaid 架构图", "diagram", "layers", "基于纯文本代码声明式渲染时序图、流程图与甘特图（默认关闭）。", false, ".mmd", ".mermaid"),
+		mk("diff-viewer", "代码变更比对 (Diff)", "viewer", "git-branch", "按行呈现 Git Patch / Unified Diff 代码补丁，支持高亮与改动统计（默认关闭）。", false, ".diff", ".patch"),
+		mk("git-diff-viewer", "Git 代码变更", "viewer", "git-branch", "浏览工作区未提交的文件变更列表，并查看增删行数及详细 Diff（默认关闭）。", false),
+		mk("git-worktrees-viewer", "Worktree 工作区面板", "viewer", "git-branch", "管理当前 Git 仓库的全部 Worktree 分支、对比合并与失效清理（默认关闭）。", false),
+		mk("xterm-viewer", "交互式终端", "viewer", "terminal", "支持 PTY 虚拟终端交互、ANSI 颜色回显及 Shell 命令行控制（默认关闭）。", false),
+		mk("blackboard-viewer", "共享黑板", "viewer", "layers", "多 Agent 任务协同共享记忆、规格参数与产出物实时看板（默认关闭）。", false),
+		mk("memory-viewer", "识海知识与记忆", "viewer", "noosphere", "原生识海 L1 认知记忆与 L2 经验规范库侧边检索面板（默认关闭）。", false),
+		mk("agent-graph-viewer", "决策与轨迹", "viewer", "activity", "按轮次聚合 Agent 阶段决策、文件影响热图与命令验证追踪（默认关闭）。", false),
+		mk("browser-mirror-viewer", "浏览器自动化", "viewer", "globe", "驱动可视浏览器执行网页任务并在右侧实时镜像画面（默认关闭）。", false),
+		mk("web-ai-viewer", "AI 网页台", "viewer", "sparkles", "在右侧直接使用 ChatGPT、Gemini、Grok、NotebookLM 等网页 AI 调研（默认关闭）。", false),
+		mk("sidecar-chat-viewer", "侧边聊天", "viewer", "chat", "轻量并行的侧边对话窗口，支持与主会话或随身 AI 并行交互（默认关闭）。", false),
+	}
+}
+
+func isAgentEnginePluginID(id string) bool {
+	return agentKindFromPluginID(id) != ""
+}
+
+func agentKindFromPluginID(id string) string {
+	switch strings.ToLower(strings.TrimSpace(id)) {
+	case "agent-antigravity":
+		return "antigravity"
+	case "agent-codex":
+		return "codex"
+	case "agent-hermes":
+		return "hermes"
+	case "agent-grok":
+		return "grok"
+	default:
+		return ""
 	}
 }
 
@@ -698,6 +940,9 @@ func isHeavyViewerPlugin(p api.PluginSummary) bool {
 func pluginFilterCategory(p api.PluginSummary) string {
 	if strings.EqualFold(strings.TrimSpace(p.Source), "external") {
 		return PluginCatExternal
+	}
+	if isAgentEnginePluginID(p.ID) || strings.EqualFold(strings.TrimSpace(p.Category), "agent") {
+		return PluginCatAgent
 	}
 	if isHeavyViewerPlugin(p) {
 		return PluginCatViewer
@@ -780,6 +1025,9 @@ func resolvePluginPageTarget(p api.PluginSummary) (native *nativePluginRoute, dy
 			}
 		}
 	}
+	if strings.EqualFold(strings.TrimSpace(p.Source), "builtin") {
+		return nil, nil
+	}
 	if p.Contributes != nil && len(p.Contributes.Pages) > 0 {
 		pg := p.Contributes.Pages[0]
 		pageID := firstNonEmpty(pg.ID, p.ID)
@@ -793,9 +1041,9 @@ func resolvePluginPageTarget(p api.PluginSummary) (native *nativePluginRoute, dy
 	return nil, nil
 }
 
-// mergePluginCatalog combines the 21 official plugins and built-in system plugins
-// with store catalog, backend extensions list, and enabled flags without losing
-// settings schemas or external entries.
+// mergePluginCatalog combines the 21 official plugins, 4 native Agent engines,
+// built-in system/voice plugins, and 21 built-in sidecar viewers with store catalog,
+// backend extensions list, and enabled flags without losing settings schemas or external entries.
 func mergePluginCatalog(
 	storeCatalog []api.PluginSummary,
 	backendExts []api.PluginSummary,
@@ -803,9 +1051,11 @@ func mergePluginCatalog(
 	storeEnabled map[string]bool,
 ) []api.PluginSummary {
 	official := OfficialPluginCatalog()
+	agents := BuiltinAgentPlugins()
 	builtins := BuiltinSystemPlugins()
-	order := make([]string, 0, len(official)+len(builtins)+len(storeCatalog)+len(backendExts))
-	byID := make(map[string]api.PluginSummary, len(official)+len(builtins)+len(backendExts))
+	viewers := BuiltinViewerPlugins()
+	order := make([]string, 0, len(official)+len(agents)+len(builtins)+len(viewers)+len(storeCatalog)+len(backendExts))
+	byID := make(map[string]api.PluginSummary, len(official)+len(agents)+len(builtins)+len(viewers)+len(backendExts))
 
 	addOrMerge := func(item api.PluginSummary, fromRemote bool) {
 		id := strings.TrimSpace(item.ID)
@@ -915,7 +1165,13 @@ func mergePluginCatalog(
 	for _, item := range official {
 		addOrMerge(item, false)
 	}
+	for _, item := range agents {
+		addOrMerge(item, false)
+	}
 	for _, item := range builtins {
+		addOrMerge(item, false)
+	}
+	for _, item := range viewers {
 		addOrMerge(item, false)
 	}
 	for _, item := range storeCatalog {
@@ -932,9 +1188,10 @@ func mergePluginCatalog(
 		item := byID[id]
 		if flag, ok := enabledOverrides[id]; ok {
 			item.Enabled = flag
-		}
-		if flag, ok := storeEnabled[id]; ok {
+		} else if flag, ok := storeEnabled[id]; ok {
 			item.Enabled = flag
+		} else if !strings.EqualFold(item.Source, "external") && item.DefaultEnabled != nil {
+			item.Enabled = *item.DefaultEnabled
 		}
 		byID[id] = item
 		if strings.EqualFold(item.Source, "external") {

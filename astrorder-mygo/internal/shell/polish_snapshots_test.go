@@ -39,6 +39,14 @@ func TestWorkbenchPolishRoutingSidecarAndSettings(t *testing.T) {
 		s.Sidecar.Tab = state.SidecarWelcome
 		s.Sidecar.OpenTabs = nil
 		s.Sidecar.Width = 540
+		s.EnabledPlugins["web-ai-viewer"] = true
+		s.EnabledPlugins["blackboard-viewer"] = true
+		s.EnabledPlugins["memory-viewer"] = true
+		s.EnabledPlugins["workspace-noosphere"] = true
+		s.EnabledPlugins["bastion-ssh"] = true
+		s.EnabledPlugins["colab-compute"] = true
+		s.EnabledPlugins["gitlab-ci-viewer"] = true
+		s.EnabledPlugins["dbx-viewer"] = true
 	})
 	client := api.NewClientWithHTTP(srv.URL, "polish-test-token", srv.Client())
 	wb := NewWorkbench(st, client, pc)
@@ -283,6 +291,14 @@ func TestWorkbenchPolishVisualSnapshots(t *testing.T) {
 		s.Sidecar.Tab = state.SidecarWelcome
 		s.Sidecar.OpenTabs = nil
 		s.Sidecar.Width = 560
+		s.EnabledPlugins["web-ai-viewer"] = true
+		s.EnabledPlugins["blackboard-viewer"] = true
+		s.EnabledPlugins["memory-viewer"] = true
+		s.EnabledPlugins["workspace-noosphere"] = true
+		s.EnabledPlugins["bastion-ssh"] = true
+		s.EnabledPlugins["colab-compute"] = true
+		s.EnabledPlugins["gitlab-ci-viewer"] = true
+		s.EnabledPlugins["dbx-viewer"] = true
 		s.Sidecar.FileTree = api.FileTree{
 			Root: sessMain.Workspace,
 			Items: []api.FileTreeEntry{

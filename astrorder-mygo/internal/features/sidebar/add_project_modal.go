@@ -472,15 +472,21 @@ func (s *Sidebar) submitAddProject(effectiveAgentID string) {
 			ProjectName: finalName,
 		})
 		if err != nil {
-			// Project itself succeeded; add it to store and show error for initial session.
+			// Project itself succeeded; add it to store, close modal so the user
+			// isn't left looking at a stale "新增项目" dialog (or creating duplicates),
+			// and report why initial session creation failed.
 			s.store.Update(func(st *state.State) {
 				upsertProjectInStore(st, proj)
 			})
 			s.addProj.mu.Lock()
 			s.addProj.submitting = false
-			s.addProj.submitError = "项目已创建，但初始化会话失败：" + err.Error()
+			s.addProj.open = false
+			s.addProj.submitError = ""
 			s.addProj.mu.Unlock()
-			s.store.PushToast("初始化会话失败："+err.Error(), state.ToastError, 3500*time.Millisecond)
+			s.store.PushToast(fmt.Sprintf("项目「%s」已创建，但初始化会话失败：%s", finalName, err.Error()), state.ToastError, 5*time.Second)
+			if s.cb.OnRefresh != nil {
+				s.cb.OnRefresh()
+			}
 			s.requestModalRepaint()
 			return
 		}
@@ -1243,14 +1249,14 @@ func (s *Sidebar) renderAddProjectModal(c *ui.Context, p theme.Palette, snap *si
 							}
 						}
 					})
-
-					if submitError != "" {
-						ui.Row(c).FillWidth().Padding(8, 10).Gap(6).Radius(8).Background(p.WellBg).Border(1, p.Red).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, submitError).FontSize(11.5).TextColor(p.Red)
-						})
-					}
 				})
 			})
+
+		if submitError != "" {
+			ui.Row(c).FillWidth().Padding(8, 10).Gap(6).Radius(8).Background(p.WellBg).Border(1, p.Red).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, submitError).FontSize(11.5).TextColor(p.Red)
+			})
+		}
 
 		// Footer actions
 		ui.Row(c).FillWidth().Justify(ui.End).Gap(8).MarginTop(2).Children(func() {

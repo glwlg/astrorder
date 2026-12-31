@@ -17,11 +17,10 @@ import (
 )
 
 type redactionTabState struct {
-	viewMode      string // "all" | "stats" | "rules"
-	cfg           api.BrowserRedactionConfig
-	stats         map[string]any
-	events        []map[string]any
-	sandboxStatus map[string]any
+	viewMode string // "all" | "stats" | "rules"
+	cfg      api.BrowserRedactionConfig
+	stats    map[string]any
+	events   []map[string]any
 
 	// New custom term form
 	newPattern  string
@@ -86,10 +85,9 @@ func (p *Page) loadRedactionAsync(svc ui.Services) {
 			cfgErr error
 			stats  map[string]any
 			evs    []map[string]any
-			sb     map[string]any
 		)
 		var wg sync.WaitGroup
-		wg.Add(4)
+		wg.Add(3)
 		go func() {
 			defer wg.Done()
 			cfg, cfgErr = p.client.GetBrowserRedactionConfig(ctx)
@@ -101,10 +99,6 @@ func (p *Page) loadRedactionAsync(svc ui.Services) {
 		go func() {
 			defer wg.Done()
 			evs, _ = p.client.ListBrowserRedactionEvents(ctx, 10)
-		}()
-		go func() {
-			defer wg.Done()
-			sb, _ = p.client.GetBrowserRedactionSandboxStatus(ctx)
 		}()
 		wg.Wait()
 
@@ -124,10 +118,6 @@ func (p *Page) loadRedactionAsync(svc ui.Services) {
 		if evs != nil {
 			p.inbox.redactionEvents = evs
 			p.inbox.hasRedactionEvs = true
-		}
-		if sb != nil {
-			p.inbox.sandboxStatus = sb
-			p.inbox.hasSandboxStatus = true
 		}
 		p.mu.Unlock()
 		svc.Invalidate()
@@ -158,10 +148,6 @@ func (p *Page) drainRedactionLocked() {
 	if p.inbox.hasRedactionEvs {
 		p.inbox.hasRedactionEvs = false
 		p.redaction.events = p.inbox.redactionEvents
-	}
-	if p.inbox.hasSandboxStatus {
-		p.inbox.hasSandboxStatus = false
-		p.redaction.sandboxStatus = p.inbox.sandboxStatus
 	}
 }
 
@@ -574,8 +560,8 @@ func (p *Page) renderRedactionTab(c *ui.Context, pal theme.Palette, svc ui.Servi
 		})
 	}
 
-	// 6. 文档读取脱敏沙箱 & 最近事件
-	braunCard(c, pal, "redact-sandbox-card", "文档读取脱敏沙箱", "检查 PDF / Word / Excel 脱敏沙箱运行态并管理近期脱敏拦截记录", func() {
+	// 6. 近期脱敏拦截记录
+	braunCard(c, pal, "redact-events-card", "近期脱敏拦截记录", "查看或清空浏览器截图与页面快照的历史脱敏审计记录", func() {
 		if braunButton(c, pal, "redact-clear-events", btnSecondary, "trash", "清空拦截记录", p.client == nil || len(p.redaction.events) == 0).Clicked() {
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -593,15 +579,7 @@ func (p *Page) renderRedactionTab(c *ui.Context, pal theme.Palette, svc ui.Servi
 			}()
 		}
 	}, func() {
-		sbReady, hasSb := mapBool(p.redaction.sandboxStatus, "ready", "available", "ok", "enabled")
-		sbDot := st.okFg
-		sbText := "沙箱引擎就绪"
-		if hasSb && !sbReady {
-			sbDot = st.warnFg
-			sbText = "沙箱未初始化"
-		}
 		ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-			braunPill(c, st.inputBg, pal.Ink, pal.Border, &sbDot, sbText)
 			braunPill(c, st.inputBg, pal.Muted, pal.Border, nil, fmt.Sprintf("近期脱敏事件：%d 条", len(p.redaction.events)))
 		})
 	})

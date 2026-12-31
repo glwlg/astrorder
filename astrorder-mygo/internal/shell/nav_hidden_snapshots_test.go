@@ -223,6 +223,8 @@ func TestNavRailHiddenInteractionsSnapshots(t *testing.T) {
 			{ID: "nm2", Role: "assistant", Content: "1. 完成 MyGo 左侧导航隐藏交互 1:1 对齐\n2. 核验三端产物与性能埋点\n3. 准备下阶段发布清单", CreatedAt: fixedNow.Add(-7 * time.Minute).Format(time.RFC3339)},
 		}
 		s.ActiveSessionKey = api.ScopeKey("ag-agy", "s-main")
+		s.EnabledPlugins["workspace-analytics-gateway"] = true
+		s.EnabledPlugins["workspace-noosphere"] = true
 	})
 
 	client := api.NewClient(api.Config{BaseURL: srv.URL})

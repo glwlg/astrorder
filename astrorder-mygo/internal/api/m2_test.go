@@ -676,7 +676,7 @@ func TestM2Settings13TabsRoundtrips(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": []SecretAuditRecord{{ID: "au-1", SecretID: "sec-1", Allowed: true}}})
 		case r.URL.Path == "/api/v1/browser/redaction/config":
 			_ = json.NewEncoder(w).Encode(BrowserRedactionConfig{Enabled: true, Scope: "all"})
-		case r.URL.Path == "/api/v1/browser/redaction/stats" || r.URL.Path == "/api/v1/browser/redaction/sandbox/status":
+		case r.URL.Path == "/api/v1/browser/redaction/stats":
 			_ = json.NewEncoder(w).Encode(map[string]any{"redacted_count": 5})
 		case r.URL.Path == "/api/v1/browser/redaction/test":
 			_ = json.NewEncoder(w).Encode(BrowserRedactionTestResult{Redacted: "[EMAIL]", Changed: true, HitCount: 1})
@@ -749,9 +749,33 @@ func TestM2Settings13TabsRoundtrips(t *testing.T) {
 		case r.URL.Path == "/api/v1/skills/search" || r.URL.Path == "/api/v1/skills/install" || r.URL.Path == "/api/v1/skills/remove":
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 		case r.URL.Path == "/api/v1/toolchain/targets":
-			_ = json.NewEncoder(w).Encode([]map[string]any{{"id": "local"}})
-		case r.URL.Path == "/api/v1/toolchain/status" || r.URL.Path == "/api/v1/toolchain/agent-engines":
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []ToolchainTarget{{ID: "local", Kind: "local", Name: "本机"}}})
+		case r.URL.Path == "/api/v1/toolchain/status":
+			_ = json.NewEncoder(w).Encode(ToolchainReport{
+				EnvironmentID: r.URL.Query().Get("environment"),
+				TargetKind:    "local",
+				TargetName:    "本机",
+				OS:            "windows",
+				Arch:          "amd64",
+				Items:         []ToolchainItemStatus{{ID: "uv", Kind: "tool", Group: "core", Name: "uv", Installed: false, Readiness: "missing"}},
+			})
+		case r.URL.Path == "/api/v1/toolchain/agent-engines":
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		case r.URL.Path == "/api/v1/toolchain/network":
+			_ = json.NewEncoder(w).Encode(ToolchainNetworkSettings{Default: ToolchainNetworkProfile{ProxyURL: "http://127.0.0.1:7890", Mirror: "cn"}})
+		case r.URL.Path == "/api/v1/toolchain/install/jobs" && r.Method == http.MethodPost:
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(ToolchainInstallJob{ID: "job-1", Title: "安装 uv", EnvironmentID: "local", ToolIDs: []string{"uv"}, Status: "running", Total: 1})
+		case r.URL.Path == "/api/v1/toolchain/install/jobs" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []ToolchainInstallJob{{ID: "job-1", Status: "completed"}}})
+		case r.URL.Path == "/api/v1/toolchain/install/jobs/job-1" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(ToolchainInstallJob{ID: "job-1", Status: "completed", Detail: "安装结束：成功 1，失败 0"})
+		case r.URL.Path == "/api/v1/toolchain/install/jobs/job-1/cancel" && r.Method == http.MethodPost:
+			_ = json.NewEncoder(w).Encode(ToolchainInstallJob{ID: "job-1", Status: "cancelled"})
+		case r.URL.Path == "/api/v1/toolchain/validate" && r.Method == http.MethodPost:
+			_ = json.NewEncoder(w).Encode(ToolchainValidateResult{Valid: true, ResolvedPath: "/usr/local/bin/uv", Version: "0.13.14"})
+		case r.URL.Path == "/api/v1/toolchain/executable" && r.Method == http.MethodPut:
+			_ = json.NewEncoder(w).Encode(ToolchainSaveExecutableResult{Saved: true, Message: "已保存 uv 路径"})
 		case strings.HasPrefix(r.URL.Path, "/api/v1/rtk/"):
 			_ = json.NewEncoder(w).Encode(RTKStatus{TargetID: "local", Installed: true, Version: "0.9.1"})
 		case r.URL.Path == "/api/v1/network/config":
@@ -874,9 +898,6 @@ func TestM2Settings13TabsRoundtrips(t *testing.T) {
 	}
 	if err := c.ClearBrowserRedactionEvents(ctx); err != nil {
 		t.Fatalf("ClearBrowserRedactionEvents: %v", err)
-	}
-	if _, err := c.GetBrowserRedactionSandboxStatus(ctx); err != nil {
-		t.Fatalf("GetBrowserRedactionSandboxStatus: %v", err)
 	}
 	if ints, err := c.ListIntegrations(ctx); err != nil || len(ints) != 1 {
 		t.Fatalf("ListIntegrations: %+v err=%v", ints, err)
@@ -1008,14 +1029,41 @@ func TestM2Settings13TabsRoundtrips(t *testing.T) {
 	if _, err := c.RemoveSkill(ctx, "local", "go-test"); err != nil {
 		t.Fatalf("RemoveSkill: %v", err)
 	}
-	if _, err := c.ListToolchainTargets(ctx); err != nil {
-		t.Fatalf("ListToolchainTargets: %v", err)
+	if targets, err := c.ListToolchainTargetItems(ctx); err != nil || len(targets) != 1 || targets[0].ID != "local" {
+		t.Fatalf("ListToolchainTargetItems: %+v err=%v", targets, err)
 	}
 	if _, err := c.GetToolchainStatus(ctx, "local"); err != nil {
 		t.Fatalf("GetToolchainStatus: %v", err)
 	}
+	if rep, err := c.GetToolchainReport(ctx, "local", true); err != nil || rep.EnvironmentID != "local" || len(rep.Items) != 1 {
+		t.Fatalf("GetToolchainReport: %+v err=%v", rep, err)
+	}
 	if _, err := c.GetToolchainAgentEngines(ctx); err != nil {
 		t.Fatalf("GetToolchainAgentEngines: %v", err)
+	}
+	if netCfg, err := c.GetToolchainNetwork(ctx); err != nil || netCfg.Default.Mirror != "cn" {
+		t.Fatalf("GetToolchainNetwork: %+v err=%v", netCfg, err)
+	}
+	if _, err := c.SaveToolchainNetwork(ctx, "default", "http://127.0.0.1:7890", "cn"); err != nil {
+		t.Fatalf("SaveToolchainNetwork: %v", err)
+	}
+	if job, err := c.StartToolchainInstallJob(ctx, ToolchainInstallRequest{EnvironmentID: "local", ToolIDs: []string{"uv"}, IncludeDeps: true}); err != nil || job.ID != "job-1" {
+		t.Fatalf("StartToolchainInstallJob: %+v err=%v", job, err)
+	}
+	if jobs, err := c.ListToolchainInstallJobs(ctx); err != nil || len(jobs) != 1 {
+		t.Fatalf("ListToolchainInstallJobs: %+v err=%v", jobs, err)
+	}
+	if job, err := c.GetToolchainInstallJob(ctx, "job-1"); err != nil || job.Status != "completed" {
+		t.Fatalf("GetToolchainInstallJob: %+v err=%v", job, err)
+	}
+	if job, err := c.CancelToolchainInstallJob(ctx, "job-1"); err != nil || job.Status != "cancelled" {
+		t.Fatalf("CancelToolchainInstallJob: %+v err=%v", job, err)
+	}
+	if val, err := c.ValidateToolchainExecutable(ctx, "local", "uv", "/usr/local/bin/uv"); err != nil || !val.Valid {
+		t.Fatalf("ValidateToolchainExecutable: %+v err=%v", val, err)
+	}
+	if saved, err := c.SaveToolchainExecutable(ctx, "local", "uv", "/usr/local/bin/uv"); err != nil || !saved.Saved {
+		t.Fatalf("SaveToolchainExecutable: %+v err=%v", saved, err)
 	}
 	if rtk, err := c.GetRTKStatus(ctx, "local", 7); err != nil || !rtk.Installed {
 		t.Fatalf("GetRTKStatus: %+v err=%v", rtk, err)

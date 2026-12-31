@@ -155,6 +155,7 @@ func TestSQLRunbookSerialPipelineConfirmPersistStaleAndFailStop(t *testing.T) {
 			}},
 		})
 		st.SetActiveSession("agy-1", "sess-rb-1")
+		st.SetPluginEnabled("dbx-viewer", true)
 		msg := api.Message{
 			ID:        "msg-rb-1",
 			Role:      "assistant",
@@ -374,6 +375,7 @@ func TestSQLRunbookLazyDetailPreviewAndProdModals(t *testing.T) {
 		Text:      "执行脚本：\n1. [drop_old.sql](sql/drop_old.sql)\n2. [record.sql](sql/record.sql)",
 	}
 	st.SetMessages("agy-1", "sess-prod-1", []api.Message{msg}, "")
+	st.SetPluginEnabled("dbx-viewer", true)
 
 	cl := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
 	v := New(st, cl, Callbacks{})

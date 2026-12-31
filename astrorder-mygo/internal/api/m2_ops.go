@@ -1129,6 +1129,33 @@ func (c *Client) GetPlatformAccountQuota(ctx context.Context, platform, envID, a
 	return res, err
 }
 
+// SavePlatformAccount saves the active Codex/Grok account into the vault via POST /api/v1/agent-accounts/{platform}?environment_id=...
+func (c *Client) SavePlatformAccount(ctx context.Context, platform, envID, name string) (string, error) {
+	if envID == "" {
+		envID = "local"
+	}
+	var res struct {
+		AccountID string `json:"account_id"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/agent-accounts/"+url.PathEscape(platform)+"?environment_id="+url.QueryEscape(envID), map[string]any{
+		"action": "save",
+		"name":   name,
+	}, &res)
+	return res.AccountID, err
+}
+
+// ImportPlatformAccount imports a raw Codex/Grok credential JSON via POST /api/v1/agent-accounts/{platform}/import.
+func (c *Client) ImportPlatformAccount(ctx context.Context, platform, name, credential string) (string, error) {
+	var res struct {
+		AccountID string `json:"account_id"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/agent-accounts/"+url.PathEscape(platform)+"/import", map[string]any{
+		"name":       name,
+		"credential": credential,
+	}, &res)
+	return res.AccountID, err
+}
+
 // SwitchPlatformAccount switches Codex/Grok active account via POST /api/v1/agent-accounts/{platform}?environment_id=...
 func (c *Client) SwitchPlatformAccount(ctx context.Context, platform, envID, accountID string, confirmActive bool) (AccountSwitchResult, error) {
 	if envID == "" {
@@ -1141,6 +1168,14 @@ func (c *Client) SwitchPlatformAccount(ctx context.Context, platform, envID, acc
 		"confirm_active": confirmActive,
 	}, &res)
 	return res, err
+}
+
+// DeletePlatformAccount deletes a saved Codex/Grok account via POST /api/v1/agent-accounts/{platform} (action:"delete").
+func (c *Client) DeletePlatformAccount(ctx context.Context, platform, accountID string) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/agent-accounts/"+url.PathEscape(platform), map[string]any{
+		"action":     "delete",
+		"account_id": accountID,
+	}, nil)
 }
 
 // --- Analytics Gateway & Model Sync API Methods ---

@@ -224,6 +224,82 @@ func TestAddProjectModalDirectoryTreeMkdirAndSubmit(t *testing.T) {
 	}
 }
 
+func TestAddProjectModalClosesWhenProjectSucceedsButInitialSessionFails(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/files/tree":
+			_ = json.NewEncoder(w).Encode(api.FileTree{
+				Root:  "/work/demo-proj",
+				Items: []api.FileTreeEntry{},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"project": api.Project{
+					ID:          "project:local\x00proj-demo",
+					ProjectID:   "proj-demo",
+					ProjectName: "demo-proj",
+					Workspace:   "/work/demo-proj",
+					SourceID:    "local",
+					AgentID:     "local-codex",
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/sessions":
+			w.WriteHeader(http.StatusBadGateway)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"detail": "codex workspace is outside the allowlist",
+			})
+		default:
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}
+	}))
+	defer srv.Close()
+
+	st := state.NewStore()
+	st.Update(func(s *state.State) {
+		s.Connected = true
+		s.Agents = map[string]api.Agent{
+			"local-codex": {ID: "local-codex", Kind: "codex", Name: "Codex", Status: "ready"},
+		}
+	})
+	client := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
+	sb := sidebar.NewSidebar(st, client, sidebar.Callbacks{})
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		pal := theme.For(false)
+		c.SetTheme(theme.UITheme(false))
+		ui.Row(c).Fill().Background(pal.CanvasBg).Children(func() {
+			sb.View(c)
+		})
+	}, 960, 760)
+
+	if err := tt.Click("新增项目"); err != nil {
+		t.Fatalf("click 新增项目: %v", err)
+	}
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		return tt.HasText("/work/demo-proj")
+	}, "directory tree loaded")
+
+	if err := tt.Click("确定创建项目"); err != nil {
+		t.Fatalf("click 确定创建项目: %v", err)
+	}
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		return !sb.AddProjectModalOpen()
+	}, "AddProjectModal must close once project is created even if initial session fails")
+
+	var foundProject bool
+	st.Read(func(s *state.State) {
+		for _, p := range s.Projects {
+			if p.ProjectID == "proj-demo" {
+				foundProject = true
+			}
+		}
+	})
+	if !foundProject {
+		t.Fatalf("expected created project proj-demo persisted in store")
+	}
+}
+
 func TestNewSessionDialogEnvFilterSwitchAgentNoStaleModelAndWorktree(t *testing.T) {
 	var mu sync.Mutex
 	var gotCreate api.CreateSessionRequest
@@ -325,6 +401,7 @@ func TestNewSessionDialogEnvFilterSwitchAgentNoStaleModelAndWorktree(t *testing.
 			},
 		}
 		s.ActiveSessionKey = api.ScopeKey("ag-codex-local", "s-existing")
+		s.EnabledPlugins["workflow-git-worktree"] = true
 	})
 
 	var selectedAgent, selectedSession string
@@ -628,6 +705,8 @@ func TestSessionContextMenuCopyIDForkHandoffQuoteAndDeleteWorktree(t *testing.T)
 	}
 
 	// 4. 分叉 -> 创建聊天分支 (same workspace)
+	st.SetPluginEnabled("workflow-git-worktree", true)
+	tt.Frame()
 	if err := tt.RightClick("Codex 主会话"); err != nil {
 		t.Fatalf("right-click for direct fork: %v", err)
 	}

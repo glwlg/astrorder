@@ -49,6 +49,13 @@ type pluginsTabState struct {
 	pendingPerms      []string
 	pendingPermDetail string
 
+	// Agent engine disable guard confirmation (when running/waiting sessions exist)
+	pendingDisableAgentID      string
+	pendingDisableAgentName    string
+	pendingDisableAgentRunning int
+	pendingDisableRelatedID    string
+	pendingDisableRelatedLabel string
+
 	// Viewport-anchored floating Braun Config Drawer state
 	drawerOpen         bool
 	drawerPlugin       api.PluginSummary
@@ -64,6 +71,9 @@ type pluginsTabState struct {
 	drawerSecretsSet   map[string]bool
 	drawerNewKey       string
 	drawerNewVal       string
+
+	// Local Runtimes & Toolchain (本地运行时与工具链)
+	tc toolchainRuntimeState
 }
 
 func (p *Page) initPluginsDefaults() {
@@ -77,6 +87,7 @@ func (p *Page) initPluginsDefaults() {
 		inlineDrafts:     map[string]*string{},
 		drawerSecrets:    map[string]string{},
 		drawerSecretsSet: map[string]bool{},
+		tc:               defaultToolchainRuntimeState(),
 	}
 }
 
@@ -200,6 +211,7 @@ func (p *Page) drainPluginsLocked() {
 		p.inbox.pendingPerms = nil
 		p.inbox.pendingPermDetail = ""
 	}
+	p.drainPluginsToolchainLocked()
 }
 
 func (p *Page) applyExtensionConfigToDrawer(resp api.ExtensionConfigResponse, clearSecretDrafts bool) {
@@ -389,6 +401,63 @@ func (p *Page) effectivePlugins() []api.PluginSummary {
 	return mergePluginCatalog(storeCatalog, p.plugins.backendExts, p.plugins.pluginSettings.Enabled, storeEnabled)
 }
 
+func (p *Page) runningSessionsForAgentKind(kind string) int {
+	if p.store == nil {
+		return 0
+	}
+	canon := state.CanonicalAgentKind(kind)
+	if canon == "" {
+		return 0
+	}
+	cnt := 0
+	p.store.Read(func(st *state.State) {
+		for _, sess := range st.Sessions {
+			if sess.Archived || state.IsHiddenRailSession(sess) {
+				continue
+			}
+			if sess.Status != "running" && sess.Status != "waiting_approval" {
+				continue
+			}
+			ag, ok := st.Agents[sess.AgentID]
+			if ok && state.CanonicalAgentKind(ag.Kind) == canon {
+				cnt++
+			}
+		}
+	})
+	return cnt
+}
+
+func (p *Page) isPluginEnabledLocal(pluginID string) bool {
+	if flag, ok := p.plugins.pluginSettings.Enabled[pluginID]; ok {
+		return flag
+	}
+	if p.store != nil {
+		return p.store.IsPluginEnabled(pluginID)
+	}
+	return state.DefaultPluginEnabled(pluginID)
+}
+
+func (p *Page) requestTogglePlugin(plug api.PluginSummary, nextEnabled bool, svc ui.Services) {
+	if isAgentEnginePluginID(plug.ID) && !nextEnabled {
+		kind := agentKindFromPluginID(plug.ID)
+		running := p.runningSessionsForAgentKind(kind)
+		if running > 0 {
+			p.plugins.pendingDisableAgentID = plug.ID
+			p.plugins.pendingDisableAgentName = firstNonEmpty(plug.Name, plug.ID)
+			p.plugins.pendingDisableAgentRunning = running
+			if plug.ID == "agent-antigravity" && p.isPluginEnabledLocal("workspace-agent-accounts") {
+				p.plugins.pendingDisableRelatedID = "workspace-agent-accounts"
+				p.plugins.pendingDisableRelatedLabel = "Agent 多账号与配额池"
+			} else {
+				p.plugins.pendingDisableRelatedID = ""
+				p.plugins.pendingDisableRelatedLabel = ""
+			}
+			return
+		}
+	}
+	p.togglePluginAsync(plug, nextEnabled, nil, svc)
+}
+
 func (p *Page) togglePluginAsync(plug api.PluginSummary, nextEnabled bool, grantPerms []string, svc ui.Services) {
 	if p.store != nil {
 		p.store.SetPluginEnabled(plug.ID, nextEnabled)
@@ -400,6 +469,29 @@ func (p *Page) togglePluginAsync(plug api.PluginSummary, nextEnabled bool, grant
 
 	if p.client == nil {
 		p.pushToast(fmt.Sprintf("已%s插件：%s", map[bool]string{true: "启用", false: "停用"}[nextEnabled], plug.Name), state.ToastSuccess)
+		return
+	}
+
+	// Built-in plugins (Agent engines, system/voice capabilities, sidecar viewers)
+	// persist directly via PUT /api/v1/plugins/settings without hitting extension host runtime.
+	if strings.EqualFold(strings.TrimSpace(plug.Source), "builtin") {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer cancel()
+			if _, pErr := p.client.UpdatePluginSettings(ctx, api.PluginSettingsPatch{
+				Enabled: map[string]bool{plug.ID: nextEnabled},
+			}); pErr != nil {
+				p.setTabStatus(state.SettingsTabPlugins, "切换插件状态失败："+pErr.Error(), "")
+				svc.Invalidate()
+				return
+			}
+			msg := fmt.Sprintf("插件「%s」已%s", firstNonEmpty(plug.Name, plug.ID), map[bool]string{true: "启用", false: "停用"}[nextEnabled])
+			if isAgentEnginePluginID(plug.ID) && !nextEnabled {
+				msg = fmt.Sprintf("已停用 %s，历史会话仍可只读查看", firstNonEmpty(plug.Name, plug.ID))
+			}
+			p.setTabStatus(state.SettingsTabPlugins, "", msg)
+			svc.Invalidate()
+		}()
 		return
 	}
 
@@ -836,6 +928,8 @@ func pluginSkeuoIconStem(plug api.PluginSummary) string {
 		return "history"
 	case "sidebar-integrations":
 		return "plug"
+	case "workflow-git-worktree":
+		return "git-branch"
 	}
 	return ""
 }
@@ -933,6 +1027,32 @@ func (p *Page) renderPluginsTab(c *ui.Context, pal theme.Palette, svc ui.Service
 		})
 	}
 
+	// Agent Engine Disable Guard Banner (matches AgentDisableGuardModal.tsx)
+	if p.plugins.pendingDisableAgentID != "" {
+		aid := p.plugins.pendingDisableAgentID
+		aname := p.plugins.pendingDisableAgentName
+		running := p.plugins.pendingDisableAgentRunning
+		relID := p.plugins.pendingDisableRelatedID
+		relLbl := p.plugins.pendingDisableRelatedLabel
+		detail := fmt.Sprintf("当前有 %d 个「%s」会话正在运行或等待审批。停用后将隐藏新建入口，历史会话仍可只读查看。", running, aname)
+		braunCard(c, pal, "plugins-agent-disable-guard", "确认停用 Agent 引擎 · "+aname, detail, func() {
+			if braunButton(c, pal, "plugins-agent-disable-cancel", btnSecondary, "x", "取消", false).Clicked() {
+				p.plugins.pendingDisableAgentID = ""
+			}
+			if relID != "" {
+				if braunButton(c, pal, "plugins-agent-disable-with-rel", btnDanger, "x", "停用引擎及「"+relLbl+"」", false).Clicked() {
+					p.plugins.pendingDisableAgentID = ""
+					p.togglePluginAsync(api.PluginSummary{ID: aid, Name: aname, Source: "builtin"}, false, nil, svc)
+					p.togglePluginAsync(api.PluginSummary{ID: relID, Name: relLbl, Source: "official"}, false, nil, svc)
+				}
+			}
+			if braunButton(c, pal, "plugins-agent-disable-confirm", btnDanger, "check", "仍停用引擎", false).Clicked() {
+				p.plugins.pendingDisableAgentID = ""
+				p.togglePluginAsync(api.PluginSummary{ID: aid, Name: aname, Source: "builtin"}, false, nil, svc)
+			}
+		}, nil)
+	}
+
 	// Toolbar: search + category tabs + summary pill
 	ui.Column(c).Key("plugins-toolbar").FillWidth().Gap(10).Children(func() {
 		ui.Row(c).FillWidth().Wrap().Gap(10).AlignItems(ui.Center).Children(func() {
@@ -944,12 +1064,17 @@ func (p *Page) renderPluginsTab(c *ui.Context, pal theme.Palette, svc ui.Service
 			if next, changed := braunSegmented(c, pal, "plugins-cat-filter", []segOption{
 				{Value: PluginCatAll, Label: "全部"},
 				{Value: PluginCatEnabled, Label: "已启用"},
+				{Value: PluginCatAgent, Label: "Agent 引擎"},
+				{Value: PluginCatRuntime, Label: "本地运行时与工具链"},
 				{Value: PluginCatWorkspace, Label: "官方工作台"},
 				{Value: PluginCatViewer, Label: "可视化预览器"},
 				{Value: PluginCatExternal, Label: "第三方"},
 			}, p.plugins.category); changed {
 				p.plugins.category = next
 				p.plugins.showMarketplace = false
+				if next == PluginCatRuntime || next == PluginCatAgent {
+					p.loadToolchainAsync(p.plugins.tc.envID, false, svc)
+				}
 			}
 		})
 
@@ -991,13 +1116,33 @@ func (p *Page) renderPluginsTab(c *ui.Context, pal theme.Palette, svc ui.Service
 		return
 	}
 
+	// Local Runtimes & Toolchain view (设置 → 功能与插件 → 本地运行时与工具链)
+	if p.plugins.category == PluginCatRuntime {
+		p.renderPluginsToolchainSection(c, pal, svc)
+		return
+	}
+
 	// Filtered Plugin Cards (2-column responsive Braun tile grid)
 	q := strings.ToLower(strings.TrimSpace(p.plugins.search))
+	if isToolchainSearchQuery(q) {
+		stInlineNotice(c, pal, "plugins-runtime-search-hint",
+			"正在查找本地运行时或 Agent 引擎（如 uv / uvx、Node.js、Git、Codex、Hermes）？",
+			"前往本地运行时与工具链",
+			func() {
+				p.plugins.category = PluginCatRuntime
+				p.loadToolchainAsync(p.plugins.tc.envID, false, svc)
+			},
+		)
+	}
 	filtered := make([]api.PluginSummary, 0, len(all))
 	for _, plug := range all {
 		switch p.plugins.category {
 		case PluginCatEnabled:
 			if !plug.Enabled {
+				continue
+			}
+		case PluginCatAgent:
+			if pluginFilterCategory(plug) != PluginCatAgent {
 				continue
 			}
 		case PluginCatWorkspace:
@@ -1074,6 +1219,10 @@ func (p *Page) renderPluginCard(c *ui.Context, pal theme.Palette, idx int, plug 
 	catBg := st.inputBg
 	catFg := pal.Muted
 	switch pluginFilterCategory(plug) {
+	case PluginCatAgent:
+		catTag = "Agent 引擎"
+		catBg = pal.BlueSoft
+		catFg = pal.Blue
 	case PluginCatViewer:
 		catTag = "可视化预览器"
 		catBg = pal.OrangeSoft
@@ -1103,7 +1252,8 @@ func (p *Page) renderPluginCard(c *ui.Context, pal theme.Palette, idx int, plug 
 	hasPageBtn := plug.Enabled && hasPluginPage(plug)
 	canRestart := strings.EqualFold(plug.BackendType, "process") && plug.Enabled
 	isExternal := strings.EqualFold(plug.Source, "external")
-	showFooter := hasOptions || hasDrawer || hasSettingsLink || hasPageBtn || canRestart || isExternal
+	isAgentEngine := isAgentEnginePluginID(plug.ID)
+	showFooter := hasOptions || hasDrawer || hasSettingsLink || hasPageBtn || canRestart || isExternal || isAgentEngine
 
 	card := ui.Column(c).
 		Key(fmt.Sprintf("plugin-card-%d-%s", idx, plug.ID)).
@@ -1133,6 +1283,12 @@ func (p *Page) renderPluginCard(c *ui.Context, pal theme.Palette, idx int, plug 
 				Center().
 				Shrink(0).
 				Children(func() {
+					if isAgentEngine {
+						if bmp := theme.AgentBrandBitmap(agentKindFromPluginID(plug.ID), pal.Dark); bmp != nil {
+							ui.Image(c, bmp).Size(22, 22).Fit(ui.Contain)
+							return
+						}
+					}
 					if stem := pluginSkeuoIconStem(plug); stem != "" {
 						if bmp := theme.UIIconBitmap(stem); bmp != nil {
 							ui.Image(c, bmp).Size(22, 22).Fit(ui.Contain)
@@ -1168,7 +1324,7 @@ func (p *Page) renderPluginCard(c *ui.Context, pal theme.Palette, idx int, plug 
 			})
 
 			if braunSwitch(c, pal, "plug-sw-"+plug.ID, "开关插件 "+plug.ID, plug.Enabled, false) {
-				p.togglePluginAsync(plug, !plug.Enabled, nil, svc)
+				p.requestTogglePlugin(plug, !plug.Enabled, svc)
 			}
 		})
 
@@ -1289,6 +1445,13 @@ func (p *Page) renderPluginCard(c *ui.Context, pal theme.Palette, idx int, plug 
 						cfgLabel := pluginSettingsButtonLabel(plug)
 						if braunAccessButton(c, pal, "plug-cfg-"+plug.ID, btnSecondary, "sliders", cfgLabel, "配置插件 "+plug.ID, false).Clicked() {
 							p.openPluginConfigDrawer(plug, svc)
+						}
+					}
+
+					if isAgentEngine {
+						if braunAccessButton(c, pal, "plug-agent-tc-"+plug.ID, btnSecondary, "sliders", "安装 / 路径检测", "管理 Agent 运行时 "+plug.ID, false).Clicked() {
+							p.plugins.category = PluginCatRuntime
+							p.loadToolchainAsync(p.plugins.tc.envID, false, svc)
 						}
 					}
 
@@ -1578,6 +1741,14 @@ func (p *Page) renderPluginConfigDrawerOverlay(c *ui.Context, pal theme.Palette,
 										kind = "success"
 									}
 									braunBanner(c, pal, "plug-drawer-test-res", kind, p.plugins.drawerTestMsg)
+									if !p.plugins.drawerTestOK && (strings.Contains(p.plugins.drawerTestMsg, "本地运行时与工具链") || strings.Contains(strings.ToLower(p.plugins.drawerTestMsg), "uvx")) {
+										ui.Row(c).FillWidth().Justify(ui.Start).Children(func() {
+											if braunButton(c, pal, "plug-drawer-goto-runtime", btnAccent, "download", "前往安装 uv / 本地运行时", false).Clicked() {
+												p.closePluginConfigDrawer()
+												p.OpenPluginsToolchain("local", svc)
+											}
+										})
+									}
 								}
 
 								if plug.Contributes != nil && len(plug.Contributes.MCPServers) > 0 {

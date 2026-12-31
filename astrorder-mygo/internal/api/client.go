@@ -104,6 +104,14 @@ func (c *Client) originFor(base string) string {
 }
 
 func (c *Client) doRaw(ctx context.Context, method, pathStr string, body io.Reader, contentType string, maxBytes int64) ([]byte, http.Header, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 25*time.Second)
+		defer cancel()
+	}
 	base, tok := c.Endpoint()
 	if base == "" && !allowRelativeBaseURL {
 		return nil, nil, fmt.Errorf("api: backend URL not configured")

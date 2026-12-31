@@ -167,6 +167,7 @@ func TestWorkbenchNavHistoryRoutesSessionsAndPlugins(t *testing.T) {
 
 func TestWorkbenchNavHistoryReturnChatHomeAndDeletedSessionSkip(t *testing.T) {
 	st := seedNavTestStore(t)
+	st.SetPluginEnabled("workspace-noosphere", true)
 	wb := NewWorkbench(st, nil, nil)
 
 	wb.SelectSession("agy", "sess-1")

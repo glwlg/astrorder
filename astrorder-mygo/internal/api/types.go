@@ -1063,23 +1063,28 @@ type NoosphereOverview struct {
 	GeneratedAt         string                     `json:"generated_at,omitempty"`
 }
 
-// NoosphereSelf matches GET /api/v1/noosphere/self.
+// NoosphereSelf matches GET /api/v1/noosphere/self (and PATCH response).
 type NoosphereSelf struct {
-	OK          bool              `json:"ok,omitempty"`
-	UnreadCount int               `json:"unread_count,omitempty"`
-	Summary     string            `json:"summary,omitempty"`
-	Generation  int               `json:"generation,omitempty"`
-	Revision    int               `json:"revision,omitempty"`
-	Paused      bool              `json:"paused,omitempty"`
-	CreatedAt   string            `json:"created_at,omitempty"`
-	RealmIDs    []string          `json:"realm_ids,omitempty"`
-	Sources     map[string]string `json:"sources,omitempty"`
-	Stale       bool              `json:"stale,omitempty"`
-	Model       string            `json:"model,omitempty"`
-	Preview     string            `json:"preview,omitempty"`
-	Reflection  *NoosphereSelfReflection `json:"reflection,omitempty"`
-	Facts       []NoosphereSelfFact      `json:"facts,omitempty"`
-	Activity    map[string]any           `json:"activity,omitempty"`
+	OK              bool                       `json:"ok,omitempty"`
+	UnreadCount     int                        `json:"unread_count,omitempty"`
+	Summary         string                     `json:"summary,omitempty"`
+	Generation      int                        `json:"generation,omitempty"`
+	Revision        int                        `json:"revision,omitempty"`
+	Paused          bool                       `json:"paused,omitempty"`
+	CreatedAt       string                     `json:"created_at,omitempty"`
+	RealmIDs        []string                   `json:"realm_ids,omitempty"`
+	Sources         map[string]string          `json:"sources,omitempty"`
+	Stale           bool                       `json:"stale,omitempty"`
+	Model           string                     `json:"model,omitempty"`
+	Preview         string                     `json:"preview,omitempty"`
+	Reflection      *NoosphereSelfReflection   `json:"reflection,omitempty"`
+	Facts           []NoosphereSelfFact        `json:"facts,omitempty"`
+	Signals         []NoosphereSelfSignal      `json:"signals,omitempty"`
+	Books           []NoosphereSelfBook        `json:"books,omitempty"`
+	LongReview      *NoosphereSelfLongReview   `json:"long_review,omitempty"`
+	AvailableAgents []NoosphereSelfAgentOption `json:"available_agents,omitempty"`
+	ChannelTags     *NoosphereSelfChannelTags  `json:"channel_tags,omitempty"`
+	Activity        *NoosphereSelfActivity     `json:"activity,omitempty"`
 }
 
 // NoosphereGlance is a compact summary for the top Noosphere glance strip.

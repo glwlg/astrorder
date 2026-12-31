@@ -20,7 +20,7 @@ func (p *Page) combinedSegmentsFor(snap pageSnapshot, selected *api.MeetingRecor
 		rawFallback = strings.TrimSpace(selected.Transcript)
 	}
 	showLive = isRecordingState(snap.Recording.State) &&
-		(selected == nil || snap.Recording.MeetingID == "" || snap.Recording.MeetingID == selected.ID)
+		(selected == nil || (snap.Recording.MeetingID != "" && snap.Recording.MeetingID == selected.ID))
 	if showLive && len(snap.Recording.Segments) > 0 {
 		liveSegs := nativeRecordingToSegments(snap.Recording.Segments)
 		segs = mergeTranscriptSegments(segs, liveSegs)
@@ -471,35 +471,80 @@ func (p *Page) renderTranscriptTab(c *ui.Context, pal theme.Palette, snap pageSn
 }
 
 func (p *Page) renderQuickNoteComposer(c *ui.Context, pal theme.Palette, snap pageSnapshot, selected api.MeetingRecord, keyPrefix string) {
-	ui.Row(c.Key(keyPrefix+"-quick-note-row")).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.TextInput(c.Key(keyPrefix+"-quick-note-input"), &p.quickNoteDraft).
-			Placeholder("补充时间戳笔记…").
-			FontSize(12.5).
-			Height(32).
-			Grow(1).
-			MinWidth(0)
-		addNoteBtn := primaryAccentButton(c, pal, keyPrefix+"-add-note-btn", "plus", "添加笔记", strings.TrimSpace(p.quickNoteDraft) == "").Height(32)
-		if strings.TrimSpace(p.quickNoteDraft) != "" && addNoteBtn.Clicked() {
-			noteText := strings.TrimSpace(p.quickNoteDraft)
-			p.quickNoteDraft = ""
-			sec := int(p.player.snapshot().Position / time.Second)
-			if isRecordingState(snap.Recording.State) && snap.Recording.ElapsedSeconds > sec {
-				sec = snap.Recording.ElapsedSeconds
-			}
-			next := p.mergedRecordForSave(selected)
-			next.Segments = append(append([]api.MeetingTranscriptSegment(nil), next.Segments...), api.MeetingTranscriptSegment{
-				ID:         fmt.Sprintf("note-%d", time.Now().UnixNano()),
-				Timestamp:  formatClock(sec),
-				Seconds:    sec,
-				Speaker:    "笔记",
-				Text:       noteText,
-				Kind:       "note",
-				Bookmarked: true,
-			})
-			next.Transcript = segmentsToTimestampedTranscript(next.Segments, "", 0)
-			p.saveCurrentMeetingAsync(next)
+	submitNote := func() {
+		noteText := strings.TrimSpace(p.quickNoteDraft)
+		if noteText == "" {
+			return
 		}
-	})
+		p.quickNoteDraft = ""
+		sec := int(p.player.snapshot().Position / time.Second)
+		if isRecordingState(snap.Recording.State) && snap.Recording.ElapsedSeconds > sec {
+			sec = snap.Recording.ElapsedSeconds
+		}
+		next := p.mergedRecordForSave(selected)
+		next.Segments = append(append([]api.MeetingTranscriptSegment(nil), next.Segments...), api.MeetingTranscriptSegment{
+			ID:         fmt.Sprintf("note-%d", time.Now().UnixNano()),
+			Timestamp:  formatClock(sec),
+			Seconds:    sec,
+			Speaker:    "笔记",
+			Text:       noteText,
+			Kind:       "note",
+			Bookmarked: true,
+		})
+		next.Transcript = segmentsToTimestampedTranscript(next.Segments, "", 0)
+		p.saveCurrentMeetingAsync(next)
+	}
+
+	ui.Row(c.Key(keyPrefix+"-quick-note-row")).
+		FillWidth().
+		Height(34).
+		Padding(0, 6, 0, 10).
+		Gap(6).
+		AlignItems(ui.Center).
+		Radius(8).
+		Background(pal.CardBg).
+		Border(1, pal.Border).
+		Children(func() {
+			noteIn := ui.TextInput(c.Key(keyPrefix+"-quick-note-input"), &p.quickNoteDraft).
+				Placeholder("记一句会议笔记，按 Enter 插入时间轴…").
+				FontSize(12).
+				TextColor(pal.Ink).
+				PlaceholderColor(pal.Subtle).
+				Background(ui.Transparent).
+				Border(0, ui.Transparent).
+				Grow(1).
+				MinWidth(0)
+			if noteIn.Submitted() {
+				submitNote()
+				return
+			}
+			empty := strings.TrimSpace(p.quickNoteDraft) == ""
+			addNoteBtn := ui.Row(c.Key(keyPrefix+"-add-note-btn")).
+				Height(24).
+				Padding(0, 8).
+				AlignItems(ui.Center).
+				Radius(5).
+				Background(func() ui.Color {
+					if empty {
+						return ui.Transparent
+					}
+					return pal.Orange
+				}()).
+				Cursor(ui.CursorPointer).
+				Disabled(empty).
+				Label("添加笔记").
+				Shrink(0)
+			addNoteBtn.Children(func() {
+				fg := pal.Subtle
+				if !empty {
+					fg = ui.Hex("#FFFFFF")
+				}
+				ui.Text(c, "添加").FontSize(11).Bold().TextColor(fg).NoWrap()
+			})
+			if !empty && addNoteBtn.Clicked() {
+				submitNote()
+			}
+		})
 }
 
 func (p *Page) renderTranscriptSegmentRow(
@@ -564,10 +609,13 @@ func (p *Page) renderTranscriptSegmentRow(
 				ui.Text(c, "★").FontSize(10).TextColor(pal.Orange).NoWrap()
 			}
 		})
+		hasAudio := selected != nil && len(audioAttachmentsOf(*selected)) > 0
 		if tsHit.Clicked() {
 			p.highlightedSegmentID = seg.ID
-			p.player.seekSeconds(seg.Seconds)
-			p.pushToast("已定位音频至 "+ts, state.ToastInfo)
+			if hasAudio {
+				p.player.seekSeconds(seg.Seconds)
+				p.pushToast("已定位音频至 "+ts, state.ToastInfo)
+			}
 		}
 
 		// Segment body: speaker badge / inline speaker editor + text / inline text editor

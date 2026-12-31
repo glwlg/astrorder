@@ -3,6 +3,7 @@ package meetings
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"image/png"
 	"math"
 	"net/http"
@@ -794,7 +795,7 @@ func TestLiveRecordingControlsAndQuickRecord(t *testing.T) {
 			waitUntil(t, tt, 3*time.Second, "recording stopped via TriggerQuickRecord", func() bool {
 				mb.mu.Lock()
 				defer mb.mu.Unlock()
-				return mb.stopCalls == 1 && tt.HasText("开始录音")
+				return mb.stopCalls == 1 && !page.IsRecordingActive() && (tt.HasText("开始新会议录制") || tt.HasText("开始录音"))
 			})
 		})
 	}
@@ -831,13 +832,17 @@ func TestMeetingDetailAllTabsAndActions(t *testing.T) {
 			}
 			tt.Frame()
 
-			// --- Tab 1: 纪要与决策 (minutes) ---
-			for _, expect := range []string{"保存纪要", "生成纪要", "智能分诊", "导出 Markdown", "议题脉络", "关键决策"} {
+			// --- Tab 1: Editorial Studio (Dual-Pane Structured Minutes) ---
+			for _, expect := range []string{"生成纪要", "智能分诊", "导出 Markdown", "议题脉络", "关键决策与风险", "核心摘要", "Markdown 原文"} {
 				if !tt.HasText(expect) {
-					t.Fatalf("[%s] minutes tab missing %q; texts=%v", mode, expect, tt.Texts())
+					t.Fatalf("[%s] minutes studio missing %q; texts=%v", mode, expect, tt.Texts())
 				}
 			}
 
+			// Editing title triggers dirty state -> manual save ("待保存" / "保存纪要") or debounced auto-save
+			page.editTitle = "Q4 架构评审与音频路线图（修订）"
+			page.markEditDirty()
+			tt.Frame()
 			if err := tt.Click("保存纪要"); err != nil {
 				t.Fatalf("[%s] click 保存纪要: %v", mode, err)
 			}
@@ -850,12 +855,25 @@ func TestMeetingDetailAllTabsAndActions(t *testing.T) {
 			if err := tt.Click("生成纪要"); err != nil {
 				t.Fatalf("[%s] click 生成纪要: %v", mode, err)
 			}
-			waitUntil(t, tt, 3*time.Second, "SummarizeMeeting updated markdown", func() bool {
+			waitUntil(t, tt, 3*time.Second, "SummarizeMeeting updated summary", func() bool {
 				mb.mu.Lock()
 				calls := mb.summarizeCalls
 				mb.mu.Unlock()
-				return calls >= 1 && tt.HasText("AI 最新纪要")
+				return calls >= 1 && tt.HasText("AI 提炼完成：波形播放器和远程伴侣已对齐验收标准。")
 			})
+
+			// Switch to Markdown 原文 underline tab inside editorial paper -> verify updated Markdown without duplicating on structured tab!
+			if err := tt.Click("Markdown 原文"); err != nil {
+				t.Fatalf("[%s] click Markdown 原文 tab: %v", mode, err)
+			}
+			tt.Frame()
+			if !tt.HasText("AI 最新纪要") {
+				t.Fatalf("[%s] expected AI 最新纪要 inside Markdown 原文 tab; texts=%v", mode, tt.Texts())
+			}
+			if err := tt.Click("会议纪要"); err != nil {
+				t.Fatalf("[%s] switch back to 会议纪要 tab: %v", mode, err)
+			}
+			tt.Frame()
 
 			if err := tt.Click("智能分诊"); err != nil {
 				t.Fatalf("[%s] click 智能分诊: %v", mode, err)
@@ -871,7 +889,7 @@ func TestMeetingDetailAllTabsAndActions(t *testing.T) {
 				t.Fatalf("[%s] click 导出 Markdown: %v", mode, err)
 			}
 
-			// --- Tab 2: 实时转写 (transcript) ---
+			// --- Tab 2: Expanded Full Transcript View (via left pane 全屏 link) ---
 			if err := tt.Click("实时转写"); err != nil {
 				t.Fatalf("[%s] click 实时转写 tab: %v", mode, err)
 			}
@@ -1153,7 +1171,13 @@ func TestSidebarFiltersAndDeleteConfirmation(t *testing.T) {
 	}
 	tt.Frame()
 
-	// 2-step delete confirmation for mtg-2
+	// Hover row to reveal hover-only delete icon, then 2-step delete confirmation for mtg-2
+	rowRect, ok := tt.Find("客户需求访谈（待整理）")
+	if !ok {
+		t.Fatalf("could not find mtg-2 row rect")
+	}
+	tt.Move(rowRect.X+rowRect.W/2, rowRect.Y+rowRect.H/2)
+	tt.Frame()
 	if err := tt.Click("删除会议 客户需求访谈（待整理）"); err != nil {
 		t.Fatalf("click delete trigger: %v", err)
 	}
@@ -1230,7 +1254,57 @@ func TestAuditMeetingSnapshot1440x900(t *testing.T) {
 		_ = bf.Close()
 	}
 
-	// Select the rich meeting so dual-pane editorial studio (left history rail + waveform player + live transcript timeline + structured minutes/decisions/action items) is captured!
+	// Capture Dual-Pane Editorial Studio for a realistic live-recorded meeting WITHOUT an audio attachment
+	// (verifying ZERO dead "无录音文件 00:00/00:00" waveform deck!)
+	doneFlag := true
+	page.mu.Lock()
+	page.meetings = append([]api.MeetingRecord{{
+		ID:              "mtg-no-audio",
+		Title:           "季度实施准备与里程碑计划沟通会",
+		MeetingDate:     "2026-12-31",
+		DurationSeconds: 2520,
+		Participants:    []string{"林工", "陈敏", "王工"},
+		Summary:         "本次会议明确了第一季度完成基础平台实施与联调准备、第二季度由业务团队分批承接落地的整体节奏，并确认数据治理、监控告警与备份恢复作为高优保障项同步推进。",
+		Topics: []api.MeetingTopic{
+			{Timestamp: "00:48", Title: "一季度实施准备与分工", Detail: "基础设施、数据库中间件与监控平台按模块拆解计划，周五前汇总结算里程碑表。"},
+			{Timestamp: "02:15", Title: "备份恢复与容灾演练", Detail: "核心业务库补齐增量备份校验，下周三完成全链路恢复演练。"},
+		},
+		Decisions: []string{
+			"一季度末完成统一监控与备份恢复基线验收",
+			"各领域本周五前提交细化里程碑甘特图并统一拼装",
+		},
+		Risks: []string{
+			"跨团队接口联调窗口存在重叠，需提前冻结契约版本",
+		},
+		Segments: []api.MeetingTranscriptSegment{
+			{ID: "na-1", Timestamp: "00:12", Seconds: 12, Speaker: "林工", ProfileID: "sp-1", Text: "我们先把一季度实施准备和二季度业务承接的边界对齐一下。"},
+			{ID: "na-2", Timestamp: "00:48", Seconds: 48, Speaker: "王工", ProfileID: "sp-2", Text: "严格意义上分为四大块：基础设施、开发平台、监控体系以及中间件集群。", Bookmarked: true},
+			{ID: "na-3", Timestamp: "01:36", Seconds: 96, Speaker: "陈敏", Text: "我这边把开发平台和告警链路整理成独立方案，周五前合入总里程碑表。"},
+			{ID: "na-4", Timestamp: "02:15", Seconds: 135, Speaker: "林工", ProfileID: "sp-1", Text: "很好，备份恢复演练安排在下周三，确保切换流程全部实测闭环。"},
+		},
+		ActionItems: []api.MeetingActionItem{
+			{ID: "na-act-1", MeetingID: "mtg-no-audio", Text: "汇总四大模块一季度里程碑计划表", Owner: "林工", DueDate: "2027-01-03", Priority: "high", Status: "open"},
+			{ID: "na-act-2", MeetingID: "mtg-no-audio", Text: "完成核心库增量备份与恢复演练验证", Owner: "王工", DueDate: "2027-01-06", Priority: "medium", Status: "open"},
+			{ID: "na-act-3", MeetingID: "mtg-no-audio", Text: "同步接口冻结时间表至业务承接团队", Owner: "陈敏", DueDate: "2027-01-02", Priority: "medium", Status: "done"},
+		},
+		Model:     "deepseek-chat",
+		Completed: &doneFlag,
+	}}, page.meetings...)
+	page.mu.Unlock()
+	tt.Frame()
+	if err := tt.Click("季度实施准备与里程碑计划沟通会"); err != nil {
+		t.Fatalf("select no-audio meeting: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("无录音文件") || tt.HasText("00:00 / 00:00") {
+		t.Fatalf("expected NO dead waveform player for meeting without audio attachments; texts=%v", tt.Texts())
+	}
+	if nf, err := os.Create(filepath.Join(outDir, "audit_meetings_no_audio.png")); err == nil {
+		_ = png.Encode(nf, tt.Image())
+		_ = nf.Close()
+	}
+
+	// Select the rich meeting WITH audio attachment so waveform player + live transcript timeline + structured minutes are captured!
 	if err := tt.Click("Q4 架构评审与音频路线图"); err != nil {
 		t.Fatalf("select meeting for audit snapshot: %v", err)
 	}
@@ -1249,22 +1323,22 @@ func TestAuditMeetingSnapshot1440x900(t *testing.T) {
 		t.Fatalf("encode audit_meetings.png: %v", err)
 	}
 
-	// Capture Transcript Tab snapshot (with speaker filter/batch bar, whispers, timestamped segments)
-	if err := tt.Click("实时转写"); err == nil {
-		tt.Frame()
-		if tf, err := os.Create(filepath.Join(outDir, "audit_meetings_transcript.png")); err == nil {
-			_ = png.Encode(tf, tt.Image())
-			_ = tf.Close()
-		}
+	// Capture Live Recording Dual-Pane Studio + Dark Floating Glass Dock snapshot!
+	page.StartRecording()
+	waitUntil(t, tt, 3*time.Second, "live recording dock visible", func() bool {
+		return tt.HasText("REC") && tt.HasText("结束录音")
+	})
+	tt.Frame()
+	if lf, err := os.Create(filepath.Join(outDir, "audit_meetings_live.png")); err == nil {
+		_ = png.Encode(lf, tt.Image())
+		_ = lf.Close()
 	}
-
-	// Capture Settings Tab snapshot (with AI provider chips, cadence presets, speaker enrollment)
-	if err := tt.Click("录音设置与声纹"); err == nil {
-		tt.Frame()
-		if sf, err := os.Create(filepath.Join(outDir, "audit_meetings_settings.png")); err == nil {
-			_ = png.Encode(sf, tt.Image())
-			_ = sf.Close()
-		}
+	page.StopRecording()
+	waitUntil(t, tt, 3*time.Second, "live recording stopped", func() bool {
+		return !page.IsRecordingActive()
+	})
+	if err := tt.Click("季度实施准备与里程碑计划沟通会"); err != nil {
+		t.Fatalf("reselect no-audio meeting for dark snapshot: %v", err)
 	}
 
 	// Capture Dark Mode Minutes Studio snapshot
@@ -1635,6 +1709,13 @@ func TestParityActionsInboxSyncAndQuickModelConfigModal(t *testing.T) {
 	if page.sortBy != SortByDuration {
 		t.Fatalf("expected sortBy=%q, got %q", SortByDuration, page.sortBy)
 	}
+	// Hover mtg-2 row to reveal hover-only rename icon
+	mtg2Rect, ok := tt.Find("客户需求访谈（待整理）")
+	if !ok {
+		t.Fatalf("could not find mtg-2 row rect")
+	}
+	tt.Move(mtg2Rect.X+mtg2Rect.W/2, mtg2Rect.Y+mtg2Rect.H/2)
+	tt.Frame()
 	if err := tt.Click("重命名会议 客户需求访谈（待整理）"); err != nil {
 		t.Fatalf("click sidebar rename: %v", err)
 	}
@@ -1840,9 +1921,9 @@ func TestDualPaneSpeakerRenameVoiceprintAndCapsuleCallbacks(t *testing.T) {
 		return tt.HasText("王架构师")
 	})
 
-	// 4. Starting recording from Meetings page triggers CapsuleCallbacks with userInitiated=true
-	if err := tt.Click("开始录音"); err != nil {
-		t.Fatalf("click 开始录音: %v", err)
+	// 4. Starting recording from Floating Bottom Dock triggers CapsuleCallbacks with userInitiated=true
+	if err := tt.Click("开始新会议录制"); err != nil {
+		t.Fatalf("click 开始新会议录制: %v", err)
 	}
 	waitUntil(t, tt, 3*time.Second, "capsule callback notified on start", func() bool {
 		cbMu.Lock()
@@ -1869,9 +1950,14 @@ func TestDualPaneSpeakerRenameVoiceprintAndCapsuleCallbacks(t *testing.T) {
 
 	// 5. Historical meeting without diarizationSessionID still surfaces discoverable voiceprint actions
 	page.StopRecording()
-	waitUntil(t, tt, 3*time.Second, "recording stopped", func() bool {
+	waitUntil(t, tt, 3*time.Second, "recording stopped and newly recorded meeting saved", func() bool {
 		return !page.IsRecordingActive()
 	})
+	// Switch back to historical meeting mtg-1 (since StopRecording now saves & auto-selects the new recording).
+	if err := tt.Click("Q4 架构评审与音频路线图"); err != nil {
+		t.Fatalf("re-select historical meeting mtg-1: %v", err)
+	}
+	tt.Frame()
 	page.mu.Lock()
 	page.diarizationSessionID = ""
 	page.mu.Unlock()
@@ -1899,6 +1985,268 @@ func TestDualPaneSpeakerRenameVoiceprintAndCapsuleCallbacks(t *testing.T) {
 						return s.Speaker == "赵明" && s.ProfileID == ""
 					}
 				}
+			}
+		}
+		return false
+	})
+}
+
+func TestHotkeyRecordingWithoutMeetingIDSavesFullTranscriptWithoutDuplicates(t *testing.T) {
+	var mu sync.Mutex
+	nextID := 0
+	var savedMeetings []api.MeetingRecord
+	summarizeCalls := 0
+	firstSumGate := make(chan struct{})
+	firstSumStarted := make(chan struct{})
+	var lastFullTranscript string
+
+	var recState api.NativeRecordingStatus = api.NativeRecordingStatus{State: "idle"}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON := func(v any) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(v)
+		}
+		switch r.URL.Path {
+		case "/api/v1/meetings":
+			switch r.Method {
+			case http.MethodGet:
+				mu.Lock()
+				items := append([]api.MeetingRecord(nil), savedMeetings...)
+				mu.Unlock()
+				writeJSON(map[string]any{"items": items})
+			case http.MethodPost:
+				var rec api.MeetingRecord
+				_ = json.NewDecoder(r.Body).Decode(&rec)
+				mu.Lock()
+				if rec.ID == "" {
+					nextID++
+					rec.ID = fmt.Sprintf("mtg_gen_%d", nextID)
+				}
+				replaced := false
+				for i := range savedMeetings {
+					if savedMeetings[i].ID == rec.ID {
+						savedMeetings[i] = rec
+						replaced = true
+						break
+					}
+				}
+				if !replaced {
+					savedMeetings = append([]api.MeetingRecord{rec}, savedMeetings...)
+				}
+				mu.Unlock()
+				writeJSON(rec)
+			}
+		case "/api/v1/meetings/summarize":
+			var req api.MeetingSummarizeRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			summarizeCalls++
+			callNo := summarizeCalls
+			if !req.Incremental {
+				lastFullTranscript = req.Transcript
+			}
+			mu.Unlock()
+			if callNo == 2 && req.Incremental {
+				close(firstSumStarted)
+				<-firstSumGate
+			}
+			writeJSON(api.MeetingSummarizeResponse{
+				OK:              true,
+				Mode:            "llm",
+				LLMConfigured:   true,
+				Model:           "test-llm",
+				Title:           "季度实施准备沟通会",
+				Summary:         "完整纪要摘要",
+				MinutesMarkdown: "## 季度实施准备沟通会\n\n完整纪要内容。",
+			})
+		case "/api/v1/meetings/settings":
+			writeJSON(api.MeetingSettings{AutoSummarize: true, AutoSummarizeIntervalSec: 15, SummaryStyle: "concise"})
+		case "/api/v1/meetings/action-items":
+			writeJSON(map[string]any{"items": []api.MeetingActionItem{}, "open_count": 0})
+		case "/api/v1/audio/companions":
+			writeJSON(api.AudioCompanionsResponse{})
+		case "/api/v1/audio/local-plugin", "/api/v1/audio/voiceprint-plugin", "/api/v1/audio/tts-plugin":
+			writeJSON(api.AudioPluginStatus{State: "ready", Enabled: true})
+		case "/api/v1/audio/speaker-profiles":
+			writeJSON(map[string]any{"items": []api.SpeakerProfile{}})
+		case "/api/v1/ai-providers":
+			writeJSON(map[string]any{"providers": []api.AIProviderPublic{}})
+		case "/api/v1/audio/native-recording/status":
+			mu.Lock()
+			snap := recState
+			mu.Unlock()
+			writeJSON(snap)
+		case "/api/v1/audio/native-recording/start":
+			// Simulate legacy/empty meeting_id returned on start!
+			mu.Lock()
+			recState = api.NativeRecordingStatus{
+				State:          "recording",
+				SessionID:      "sess-long-01",
+				MeetingID:      "",
+				Title:          "会议纪要 2026-12-31",
+				ElapsedSeconds: 120,
+				Segments: []api.NativeRecordingSegment{
+					{ID: "seg-1", StartSec: 0, EndSec: 60, Speaker: "说话人 1", Text: "一季度完成实施准备，二季度由业务团队承接。"},
+					{ID: "seg-2", StartSec: 60, EndSec: 120, Speaker: "说话人 2", Text: "数据库与中间件排期放在三到六月。"},
+				},
+				SegmentCount: 2,
+			}
+			snap := recState
+			mu.Unlock()
+			writeJSON(snap)
+		case "/api/v1/audio/native-recording/stop":
+			mu.Lock()
+			recState = api.NativeRecordingStatus{
+				State:          "idle",
+				SessionID:      "sess-long-01",
+				MeetingID:      "",
+				Title:          "会议纪要 2026-12-31",
+				ElapsedSeconds: 2520,
+				Completed:      true,
+				Segments: []api.NativeRecordingSegment{
+					{ID: "seg-1", StartSec: 0, EndSec: 60, Speaker: "张三", Text: "一季度完成实施准备，二季度由业务团队承接。"},
+					{ID: "seg-2", StartSec: 60, EndSec: 120, Speaker: "李四", Text: "数据库与中间件排期放在三到六月。"},
+					{ID: "seg-3", StartSec: 2480, EndSec: 2520, Speaker: "张三", Text: "第四十二分钟最终确认各领域提交详细里程碑计划。"},
+				},
+				SegmentCount: 3,
+			}
+			snap := recState
+			mu.Unlock()
+			writeJSON(snap)
+		default:
+			writeJSON(map[string]any{"ok": true})
+		}
+	}))
+	defer srv.Close()
+
+	st := state.NewStore()
+	client := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
+	page := NewPage(st, client)
+	defer page.Close()
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(theme.UITheme(false))
+		page.View(c)
+	}, 1280, 820)
+
+	waitUntil(t, tt, 3*time.Second, "initial load", func() bool {
+		return tt.HasText("开始录音")
+	})
+
+	// 1. Trigger hotkey start from idle (MeetingID == "")
+	page.TriggerQuickRecord()
+	waitUntil(t, tt, 3*time.Second, "recording started", func() bool {
+		return page.IsRecordingActive()
+	})
+
+	// 2. First incremental live auto-summarize creates the meeting and binds activeLiveMeetingID!
+	page.mu.Lock()
+	page.lastAutoSumAt = time.Now().Add(-60 * time.Second)
+	page.mu.Unlock()
+	tt.Frame()
+	waitUntil(t, tt, 3*time.Second, "first incremental auto-summarize saved meeting", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(savedMeetings) == 1 && savedMeetings[0].DurationSeconds == 120
+	})
+
+	// 3. Second incremental live auto-summarize starts while recording continues, then user stops mid-summary!
+	mu.Lock()
+	recState.ElapsedSeconds = 2400
+	recState.Segments = append(recState.Segments, api.NativeRecordingSegment{
+		ID: "seg-2b", StartSec: 1200, EndSec: 1260, Speaker: "说话人 1", Text: "二十分钟补充讨论接口与监控对接细节。",
+	})
+	recState.SegmentCount = len(recState.Segments)
+	mu.Unlock()
+	page.mu.Lock()
+	page.recording = recState
+	page.lastAutoSumAt = time.Now().Add(-60 * time.Second)
+	page.mu.Unlock()
+	tt.Frame()
+
+	select {
+	case <-firstSumStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for second incremental summary to start")
+	}
+
+	// Stop recording while second incremental summary is STILL IN FLIGHT!
+	page.StopRecording()
+	waitUntil(t, tt, 3*time.Second, "recording stopped and full transcript persisted", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return !page.IsRecordingActive() && len(savedMeetings) == 1 && savedMeetings[0].DurationSeconds == 2520
+	})
+
+	// Release in-flight incremental summary -> queued final full summary MUST run and NOT overwrite with stale snapshot!
+	close(firstSumGate)
+	waitUntil(t, tt, 3*time.Second, "queued final full summary completed", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return strings.Contains(lastFullTranscript, "第四十二分钟最终确认") &&
+			len(savedMeetings) == 1 &&
+			savedMeetings[0].Completed != nil && *savedMeetings[0].Completed
+	})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(savedMeetings) != 1 {
+		t.Fatalf("expected strictly 1 meeting (zero duplicates!), got %d: %+v", len(savedMeetings), savedMeetings)
+	}
+	if len(savedMeetings[0].Segments) < 3 {
+		t.Fatalf("expected all 42-minute segments preserved, got %d: %+v", len(savedMeetings[0].Segments), savedMeetings[0].Segments)
+	}
+	if savedMeetings[0].DurationSeconds != 2520 {
+		t.Fatalf("expected full DurationSeconds=2520, got %d", savedMeetings[0].DurationSeconds)
+	}
+}
+
+func TestUnrecoveredCompletedRecordingBannerRecoversFullMeeting(t *testing.T) {
+	mb, srv := newMockMeetingsBackend(t)
+	defer srv.Close()
+
+	// Seed server's /api/v1/audio/native-recording/status with a completed 42-minute recording
+	// whose MeetingID was empty and whose segments are NOT in mb.meetings (exact recovery scenario!).
+	mb.mu.Lock()
+	mb.recording = api.NativeRecordingStatus{
+		State:          "idle",
+		SessionID:      "sess-unrecovered-42m",
+		MeetingID:      "",
+		Title:          "会议纪要 2026-01-15",
+		ElapsedSeconds: 2520,
+		Completed:      true,
+		SegmentCount:   2,
+		Segments: []api.NativeRecordingSegment{
+			{ID: "seg-rec-001", StartSec: 0, EndSec: 45, Speaker: "张工", Text: "第一段讨论季度发布准备。"},
+			{ID: "seg-rec-420", StartSec: 2490, EndSec: 2520, Speaker: "李工", Text: "第四十二分钟总结里程碑交付节点。"},
+		},
+	}
+	mb.mu.Unlock()
+
+	st := state.NewStore()
+	client := api.NewClientWithHTTP(srv.URL, "test-token", srv.Client())
+	page := NewPage(st, client)
+	defer page.Close()
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(theme.UITheme(false))
+		page.View(c)
+	}, 1280, 820)
+
+	waitUntil(t, tt, 3*time.Second, "unrecovered recording banner visible", func() bool {
+		return tt.HasText("恢复并保存会议") && tt.HasText("42:00")
+	})
+
+	if err := tt.Click("恢复并保存会议"); err != nil {
+		t.Fatalf("click 恢复并保存会议: %v", err)
+	}
+
+	waitUntil(t, tt, 3*time.Second, "recovered meeting saved and summarized", func() bool {
+		mb.mu.Lock()
+		defer mb.mu.Unlock()
+		for _, m := range mb.meetings {
+			if m.DurationSeconds == 2520 && len(m.Segments) == 2 {
+				return mb.summarizeCalls >= 1 && !tt.HasText("恢复并保存会议")
 			}
 		}
 		return false

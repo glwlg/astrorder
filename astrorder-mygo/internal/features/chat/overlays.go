@@ -159,16 +159,22 @@ func (v *View) renderPickerOverlay(c *ui.Context, p theme.Palette, snap viewSnap
 
 							// Right category pill
 							if item.Category != "" {
+								catBg := p.WellBg
+								catFg := p.Muted
+								if item.Category == "Bot" {
+									catBg = p.OrangeSoft
+									catFg = p.Orange
+								}
 								ui.Box(c).
 									Padding(2, 7).
 									Radius(5).
-									Background(p.WellBg).
+									Background(catBg).
 									Shrink(0).
 									Children(func() {
 										ui.Text(c, item.Category).
 											FontSize(10.5).
 											FontWeight(600).
-											TextColor(p.Muted).
+											TextColor(catFg).
 											SingleLine()
 									})
 							}

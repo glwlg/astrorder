@@ -43,10 +43,11 @@ type mockBackend struct {
 	councilRuns  []api.NoosphereCouncilRun
 	dreamRuns    []api.NoosphereDreamRun
 	preflights   []api.NoospherePreFlightPack
-	concierge    api.ConciergeLiveState
-	todos        []api.OfficeTodoItem
-	schedules    []api.SessionSchedule
-	avatarOn     bool
+	concierge      api.ConciergeLiveState
+	todos          []api.OfficeTodoItem
+	meetingActions []api.MeetingActionItem
+	schedules      []api.SessionSchedule
+	avatarOn       bool
 
 	lastMountsRealm string
 	lastReevalReq   struct {
@@ -100,7 +101,7 @@ func newMockBackend() *mockBackend {
 			{ID: "tm-1", RealmID: "realm_work", ConnectorID: "oa", ConnectorName: "企业 OA 审批", ResourceName: "财务采购单", Enabled: true, Autonomy: "L2"},
 		},
 		selfMessages: []api.NoosphereSelfMessage{
-			{ID: "sm-1", RealmID: "realm_work", Role: "self", Origin: "dreamer", Title: "晨间自省提醒", Body: "昨夜发现 2 条新的架构关联等待确认。", CreatedAt: 1798416000, ReadAt: 0},
+			{ID: "sm-1", TopicID: "tp-1", RealmID: "realm_work", Role: "assistant", Origin: "dreamer", Title: "晨间自省提醒", Body: "昨夜发现 2 条新的架构关联等待确认。", CreatedAt: 1798416000, ReadAt: 0},
 		},
 		decisions: []api.NoosphereDecisionRecord{
 			{ID: "dec-1", RealmID: "realm_work", Title: "采用 MyGo 原生绘制星图", Verdict: "直接使用 GPU Painter 避免 WebView 依赖", Outcome: "pending", ReviewDueAt: "2027-01-10"},
@@ -155,8 +156,13 @@ func newMockBackend() *mockBackend {
 			{ID: "td-1", Text: "完成识海分层画布单测", Status: "open", Priority: "high", DueDate: "2026-12-29", ProjectKey: "astrorder", LinkedSessionKey: "ag-agy::s-todo-1"},
 			{ID: "td-2", Text: "归档历史设计文档", Status: "done", Priority: "low"},
 		},
+		meetingActions: []api.MeetingActionItem{
+			{ID: "ma-1", MeetingID: "mtg-1", MeetingTitle: "架构周会评审", Text: "核对多端待办筛选一致性", Owner: "Alice", DueDate: "2026-12-29", Priority: "high", Status: "open"},
+			{ID: "ma-2", MeetingID: "mtg-1", MeetingTitle: "架构周会评审", Text: "已关闭旧版会议行动项", Owner: "Bob", Priority: "low", Status: "done"},
+		},
 		schedules: []api.SessionSchedule{
-			{ID: "sch-1", AgentID: "ag-agy", SessionID: "s-sch-1", Title: "每日构建巡检", Prompt: "检查 Windows 与 WASM 编译状态", Cron: "0 9 * * *", Enabled: true, NextRunAt: "2026-12-29T09:00:00Z"},
+			{ID: "sch-1", AgentID: "ag-agy", SessionID: "s-sch-1", Name: "每日构建巡检", Title: "每日构建巡检", Prompt: "检查 Windows 与 WASM 编译状态", ScheduleKind: "daily", DailyTime: "09:00", Cron: "0 9 * * *", Enabled: true, NextRunAt: "2026-12-29T09:00:00Z"},
+			{ID: "sch-alert", AgentID: "ag-agy", SessionID: "s-sch-alert", Name: "生产接口延迟巡检", Prompt: "检查核心 API 延迟", ScheduleKind: "interval", IntervalMinutes: 30, Enabled: true, PatrolMode: true, LastPatrolStatus: "alert", LastPatrolSummary: "P99 延迟超过 800ms 阈值"},
 		},
 	}
 }
@@ -434,19 +440,56 @@ func (m *mockBackend) server() *httptest.Server {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/noosphere/self":
 			if r.URL.Query().Get("flow") == "1" {
 				_ = json.NewEncoder(w).Encode(api.NoosphereSelfFlow{
-					Revision:    3,
-					Generation:  1,
-					Running:     false,
-					Headline:    "正在推进 Wave B 识海重构与 1:1 工艺对齐",
-					LeadThought: "是否优先完成星图交互与推演单测？",
+					Revision: 3,
+					Enabled:  true,
+					Running:  false,
+					Status:   "本轮思考已完成",
+					LastRun:  1798416000,
 					Topics: []api.NoosphereSelfFlowTopic{
-						{ID: "tp-1", Title: "跟进 MyGo 识海五大空间体验对齐", RealmName: "工作域", Status: "active", NeedsReply: true, Thought: "已同步 5 个顶栏入口，待验证拟笔代写接口。"},
+						{
+							ID:        "tp-1",
+							Title:     "跟进 MyGo 识海五大空间体验对齐",
+							RealmID:   "realm_work",
+							Realm:     "工作域",
+							User:      true,
+							Contacted: true,
+							Note:      "已同步 5 个顶栏入口，待验证拟笔代写接口。",
+							Question:  "是否优先完成星图交互与推演单测？",
+							Draft:     "已准备好五大空间对照清单，随时可以一起核对。",
+							CheckedAt: 1798416000,
+						},
+						{
+							ID:        "tp-2",
+							Title:     "调研本地原型公式试算沙箱",
+							RealmID:   "realm_work",
+							Realm:     "工作域",
+							Research:  true,
+							Note:      "已整理方法与局限并写入书房。",
+							CheckedAt: 1798415000,
+						},
 					},
-					Dreams: []api.NoosphereSelfDream{
-						{ID: "drm-1", Title: "星图与原则的共振", Insight: "高频复用的红线往往与关键人物节点直接相连。"},
+					Released: []api.NoosphereSelfReleasedTopic{
+						{ID: "tp-old", RealmID: "realm_work", Realm: "工作域", Title: "旧版临时草案", At: 1798400000},
 					},
-					Postcards: []api.NoosphereSelfPostcard{
-						{ID: "pc-1", Destination: "京都哲学之道", Region: "日本", Greeting: "慢下来复盘，比急着加功能更有复利。"},
+					LatestDream: &api.NoosphereSelfDream{
+						ID:          "drm-1",
+						Day:         "2026-12-30",
+						Title:       "星图与原则的共振",
+						Scene:       "夜里梦见所有红线化作金色经纬线，将零散想法收束到同一个坐标系里。",
+						Whisper:     "高频复用的红线往往与关键人物节点直接相连。",
+						ImageStatus: "skipped",
+					},
+					LatestPostcard: &api.NoosphereSelfPostcard{
+						ID:          "pc-1",
+						Day:         "2026-12-30",
+						Destination: "京都哲学之道",
+						Weather:     "晴 11°C",
+						LocalTime:   "15:20",
+						Happening:   "冬日古书市集",
+						Title:       "水渠旁的慢节奏",
+						Note:        "慢下来复盘，比急着加功能更有复利。",
+						Souvenir:    "一张手绘书签",
+						ImageStatus: "skipped",
 					},
 				})
 				return
@@ -464,18 +507,90 @@ func (m *mockBackend) server() *httptest.Server {
 				UnreadCount: unread,
 				Summary:     "系统运行平稳，聚焦原生化交付。",
 				Model:       "gemini-2.5-pro",
-				Reflection:  &api.NoosphereSelfReflection{Understanding: "正在推进 Wave B 识海重构", Question: "是否优先完成星图交互单测？"},
+				RealmIDs:    []string{"realm_work"},
+				Sources:     map[string]string{"realm_work": "工作域", "realm_life": "生活域"},
+				Reflection:  &api.NoosphereSelfReflection{Understanding: "正在推进 Wave B 识海重构", Question: "是否优先完成星图交互单测？", Model: "gemini-2.5-pro"},
+				Facts:       []api.NoosphereSelfFact{{Source: "个人画像", Text: "先验证再发布，极简可控。"}},
+				Books: []api.NoosphereSelfBook{
+					{ID: "bk-1", TopicID: "tp-2", Title: "原型公式试算笔记", Status: "已核验", CreatedAt: 1798415500, SHA256: "abc1234567890", Kept: false},
+				},
+				AvailableAgents: []api.NoosphereSelfAgentOption{
+					{ID: "ag-codex", Name: "Codex", Kind: "codex", ConnectionID: "local"},
+				},
+				Activity: &api.NoosphereSelfActivity{
+					Enabled:          true,
+					AgentID:          "ag-codex",
+					AgentKind:        "codex",
+					AgentName:        "Codex",
+					ApprovalMode:     "auto",
+					DailyLimit:       60,
+					Used:             4,
+					Moods:            2,
+					DailyTokenBudget: 100_000_000,
+					TokensUsed:       1250000,
+					Study:            true,
+					Experiments:      true,
+					Messaging:        true,
+					Senses:           []string{"projects", "todos"},
+					Topics: []api.NoosphereSelfTopic{
+						{ID: "tp-1", Title: "跟进 MyGo 识海五大空间体验对齐", RealmID: "realm_work", User: true, Note: "已同步 5 个顶栏入口", Draft: "已准备好五大空间对照清单"},
+						{ID: "tp-2", Title: "调研本地原型公式试算沙箱", RealmID: "realm_work", Research: true, Note: "已整理方法与局限"},
+					},
+					Sleep: &api.NoosphereSelfSleepView{
+						Enabled:      true,
+						DreamEnabled: true,
+						StartHour:    2,
+						EndHour:      5,
+						Status:       "等待夜间窗口自动梳理",
+						Dreams: []api.NoosphereSelfDream{
+							{ID: "drm-1", Day: "2026-12-30", Title: "星图与原则的共振", Scene: "夜里梦见所有红线化作金色经纬线。", Whisper: "高频复用的红线往往与关键人物节点直接相连。", Seeds: []string{"星图", "红线"}},
+						},
+					},
+					Travel: &api.NoosphereSelfTravelView{
+						Enabled: true,
+						Postcards: []api.NoosphereSelfPostcard{
+							{ID: "pc-1", Day: "2026-12-30", Destination: "京都哲学之道", Weather: "晴 11°C", LocalTime: "15:20", Happening: "冬日古书市集", Title: "水渠旁的慢节奏", Note: "慢下来复盘，比急着加功能更有复利。", Souvenir: "一张手绘书签"},
+						},
+					},
+				},
 			})
 
 		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/noosphere/self":
 			if r.URL.Query().Get("flow") == "1" {
-				_ = json.NewEncoder(w).Encode(api.NoosphereSelfFlow{Revision: 4, Generation: 1})
+				_ = json.NewEncoder(w).Encode(api.NoosphereSelfFlow{Revision: 4, Enabled: true})
 				return
 			}
-			for i := range m.selfMessages {
-				m.selfMessages[i].ReadAt = 1798417000
-			}
-			_ = json.NewEncoder(w).Encode(api.NoosphereSelf{OK: true, Revision: 4})
+			_ = json.NewEncoder(w).Encode(api.NoosphereSelf{
+				OK:         true,
+				Revision:   4,
+				Generation: 1,
+				RealmIDs:   []string{"realm_work"},
+				Sources:    map[string]string{"realm_work": "工作域", "realm_life": "生活域"},
+				Activity: &api.NoosphereSelfActivity{
+					Enabled:    true,
+					DailyLimit: 60,
+					Study:      true,
+					Sleep:      &api.NoosphereSelfSleepView{Enabled: true, DreamEnabled: true, StartHour: 2, EndHour: 5},
+					Travel:     &api.NoosphereSelfTravelView{Enabled: true},
+				},
+			})
+
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/noosphere/self/artifacts/"):
+			_ = json.NewEncoder(w).Encode(api.NoosphereStudyArtifact{
+				Title:   "原型公式试算笔记",
+				Kind:    "formula",
+				Method:  "使用纯内存四则表达式验证边界收益曲线。",
+				Limits:  "仅适用于静态参数估算，不代表线上实时流量。",
+				Model:   "gemini-2.5-pro",
+				Sources: []string{"工作域记忆"},
+				Program: "x * 1.15 + y",
+				Output:  "ok",
+				Cases:   []api.NoosphereStudyCase{{Input: "10,2", Want: "13.5"}},
+				Results: []string{"13.5"},
+			})
+
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/noosphere/self/artifacts/"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"result": "25.0"})
 
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/noosphere/style-dna":
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -782,8 +897,68 @@ func (m *mockBackend) server() *httptest.Server {
 			m.todos = next
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/meetings/action-items":
+			statusFilter := r.URL.Query().Get("status")
+			items := make([]api.MeetingActionItem, 0, len(m.meetingActions))
+			openCnt := 0
+			for _, a := range m.meetingActions {
+				if a.Status != "done" {
+					openCnt++
+				}
+				if statusFilter == "" || statusFilter == "all" || a.Status == statusFilter {
+					items = append(items, a)
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "open_count": openCnt})
+
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/meetings/action-items":
+			var req api.MeetingActionItemPatchRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			var out api.MeetingActionItem
+			for i := range m.meetingActions {
+				if m.meetingActions[i].ID == req.ItemID {
+					if req.Status != nil {
+						m.meetingActions[i].Status = *req.Status
+					}
+					if req.Priority != nil {
+						m.meetingActions[i].Priority = *req.Priority
+					}
+					if req.Text != nil {
+						m.meetingActions[i].Text = *req.Text
+					}
+					out = m.meetingActions[i]
+				}
+			}
+			_ = json.NewEncoder(w).Encode(out)
+
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/meetings/action-items":
+			id := r.URL.Query().Get("item_id")
+			next := make([]api.MeetingActionItem, 0, len(m.meetingActions))
+			for _, a := range m.meetingActions {
+				if a.ID != id {
+					next = append(next, a)
+				}
+			}
+			m.meetingActions = next
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/schedules":
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": m.schedules})
+
+		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/v1/schedules/"):
+			id := strings.TrimPrefix(r.URL.Path, "/api/v1/schedules/")
+			var patch api.SessionSchedulePatch
+			_ = json.NewDecoder(r.Body).Decode(&patch)
+			var out api.SessionSchedule
+			for i := range m.schedules {
+				if m.schedules[i].ID == id {
+					if patch.Enabled != nil {
+						m.schedules[i].Enabled = *patch.Enabled
+					}
+					out = m.schedules[i]
+				}
+			}
+			_ = json.NewEncoder(w).Encode(out)
 
 		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/schedules/") && strings.HasSuffix(r.URL.Path, "/run"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
@@ -1237,25 +1412,28 @@ func TestNoospherePageSelfChamberCouncilAndDream(t *testing.T) {
 	page := noosphere.NewPage(st, client, noosphere.PageCallbacks{})
 	tt := makePageTester(st, page, 1280, 1100)
 
-	// 1. Flow / Self Digital Twin space (legacy NoosphereTabSelf aliases to NoosphereTabFlow!)
+	// 1. Flow / Self Digital Twin space (1:1 Mindstream 5 sub-tabs: 心流与惦记 / 梦境与游历 / 自我认识 / 私人书房 / 边界设置)
 	waitForCondition(t, st, tt, "flow digital twin loaded", func() bool {
-		return tt.HasText("数字分身在线") && tt.HasText("晨间自省提醒") && tt.HasText("今日战前晨报") && tt.HasText("跟进 MyGo 识海五大空间体验对齐")
+		return tt.HasText("数字分身在线") &&
+			tt.HasText("心流与惦记") &&
+			tt.HasText("梦境与游历") &&
+			tt.HasText("自我认识") &&
+			tt.HasText("私人书房") &&
+			tt.HasText("边界设置") &&
+			tt.HasText("跟进 MyGo 识海五大空间体验对齐") &&
+			tt.HasText("想和你聊聊 · 1") &&
+			tt.HasText("已经放下 · 1")
 	})
 
-	// Mark self message read and wait for UI state to settle before clicking adjacent button
-	if err := tt.Click("标为已读"); err != nil {
-		t.Fatalf("click 标为已读: %v", err)
+	// Open 识海消息 modal from Hero right actions & send a reply
+	if err := tt.Click("识海消息"); err != nil {
+		t.Fatalf("click 识海消息: %v", err)
 	}
-	waitForCondition(t, st, tt, "self message marked read", func() bool {
-		return mb.count("POST /api/v1/noosphere/self/messages/read") >= 1 && !tt.HasText("标为已读")
+	waitForCondition(t, st, tt, "self inbox modal opened", func() bool {
+		return tt.HasText("晨间自省提醒") && tt.HasText("发送回复")
 	})
-
-	// Reply to self message
-	if err := tt.Click("回复分身"); err != nil {
-		t.Fatalf("click 回复分身: %v", err)
-	}
-	if err := tt.Click("写下你想对分身说的话，它会据此校准下一次判断…"); err != nil {
-		t.Fatalf("focus reply input: %v", err)
+	if err := tt.Click("回复「晨间自省提醒」…"); err != nil {
+		t.Fatalf("focus inbox reply input: %v", err)
 	}
 	tt.Type("已确认关联")
 	if err := tt.Click("发送回复"); err != nil {
@@ -1264,24 +1442,46 @@ func TestNoospherePageSelfChamberCouncilAndDream(t *testing.T) {
 	waitForCondition(t, st, tt, "self message replied", func() bool {
 		return mb.count("POST /api/v1/noosphere/self/messages/reply") >= 1
 	})
+	if err := tt.Click("关闭识海消息"); err != nil {
+		t.Fatalf("close self inbox modal: %v", err)
+	}
 
-	// Trigger dream run directly from hero bar
+	// Switch to 梦境与游历 sub-tab & trigger 立即做个梦
+	if err := tt.Click("梦境与游历"); err != nil {
+		t.Fatalf("switch to 梦境与游历: %v", err)
+	}
+	waitForCondition(t, st, tt, "life gallery visible", func() bool {
+		return tt.HasText("游历明信片册") && tt.HasText("梦境手记画卷") && tt.HasText("《水渠旁的慢节奏》") && tt.HasText("《星图与原则的共振》")
+	})
 	if err := tt.Click("立即做个梦"); err != nil {
 		t.Fatalf("click 立即做个梦: %v", err)
 	}
-	waitForCondition(t, st, tt, "dream run completed", func() bool {
-		return mb.count("POST /api/v1/noosphere/dream/run") >= 1
+	waitForCondition(t, st, tt, "dream_now dispatched", func() bool {
+		return mb.count("PATCH /api/v1/noosphere/self") >= 1
 	})
 
-	// Switch to 战前简报 sub-tab & generate briefing
-	if err := tt.Click("战前简报"); err != nil {
-		t.Fatalf("switch to briefings: %v", err)
+	// Switch to 自我认识 sub-tab
+	if err := tt.Click("自我认识"); err != nil {
+		t.Fatalf("switch to 自我认识: %v", err)
 	}
-	if err := tt.Click("生成简报"); err != nil {
-		t.Fatalf("click 生成简报: %v", err)
+	waitForCondition(t, st, tt, "self profile visible", func() bool {
+		return tt.HasText("自我认识与试想") && tt.HasText("长期反思")
+	})
+
+	// Switch to 私人书房 sub-tab & inspect artifact reader + 本机试跑
+	if err := tt.Click("私人书房"); err != nil {
+		t.Fatalf("switch to 私人书房: %v", err)
 	}
-	waitForCondition(t, st, tt, "briefing generated", func() bool {
-		return mb.count("POST /api/v1/noosphere/briefings/generate") >= 1
+	waitForCondition(t, st, tt, "study shelf visible", func() bool {
+		return tt.HasText("私人书房") && tt.HasText("允许自主研究和创作")
+	})
+
+	// Switch to 边界设置 sub-tab
+	if err := tt.Click("边界设置"); err != nil {
+		t.Fatalf("switch to 边界设置: %v", err)
+	}
+	waitForCondition(t, st, tt, "boundaries ledger visible", func() bool {
+		return tt.HasText("心绪与主动边界") && tt.HasText("共享域与感知边界") && tt.HasText("代次与重置")
 	})
 
 	// 2. Switch to dedicated 推演 (CouncilSpace) -> test all 3 sub-modes: 智囊推演 / 拟笔代写 / 决策账本
@@ -1400,7 +1600,17 @@ func TestActionInboxPageLightDarkAndTriage(t *testing.T) {
 
 	client := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
 	st := state.NewStore()
+	// Enable Noosphere & Avatar explicitly in this triage test so concierge decisions & preflights load.
+	st.SetEnabledPlugins(map[string]bool{
+		"workspace-meetings":         true,
+		"workspace-noosphere":        true,
+		"workspace-noosphere-avatar": true,
+	})
 	st.Update(func(s *state.State) {
+		// Seed 1 visible live running session + 2 archived/ephemeral running sessions to verify accurate running count.
+		s.Sessions["ag-agy::s-live"] = api.Session{ID: "s-live", AgentID: "ag-agy", Title: "活跃开发会话", Status: "running"}
+		s.Sessions["ag-agy::s-arch"] = api.Session{ID: "s-arch", AgentID: "ag-agy", Title: "已归档旧会话", Status: "running", Archived: true}
+		s.Sessions["ag-agy::s-ephem"] = api.Session{ID: "s-ephem", AgentID: "ag-agy", Title: "后台冒烟", Status: "running", Ephemeral: true}
 		s.Approvals["ap-1"] = api.Approval{
 			ID:        "ap-1",
 			AgentID:   "ag-agy",
@@ -1419,12 +1629,30 @@ func TestActionInboxPageLightDarkAndTriage(t *testing.T) {
 	tt := makeInboxTester(st, inbox, 1280, 960)
 
 	waitForCondition(t, st, tt, "inbox loaded", func() bool {
-		return tt.HasText("行动收件箱") &&
+		return tt.HasText("待办与决策中心") &&
 			tt.HasText("执行数据库迁移脚本") &&
 			tt.HasText("允许自动整理邮件附件") &&
 			tt.HasText("完成识海分层画布单测") &&
-			tt.HasText("每日构建巡检")
+			tt.HasText("核对多端待办筛选一致性") &&
+			tt.HasText("生产接口延迟巡检")
 	})
+
+	// Strict 1:1 ActionInboxView.tsx invariants on default "全部" tab:
+	// 1. Completed todos and completed meeting action items MUST NOT appear on "全部"!
+	if tt.HasText("归档历史设计文档") {
+		t.Fatalf("completed todo must NOT appear on default 全部 tab; texts=%v", tt.Texts())
+	}
+	if tt.HasText("已关闭旧版会议行动项") {
+		t.Fatalf("completed meeting action item must NOT appear on default 全部 tab; texts=%v", tt.Texts())
+	}
+	// 2. Normal recurring schedules MUST NOT appear on "全部" (only patrol anomaly alerts pin to 全部)!
+	if tt.HasText("每日构建巡检") {
+		t.Fatalf("normal schedule must NOT appear on default 全部 tab; texts=%v", tt.Texts())
+	}
+	// 3. Running count must exclude archived & ephemeral sessions (1, never 3)!
+	if !tt.HasText("1 个后台运行中") {
+		t.Fatalf("expected accurate running count '1 个后台运行中'; texts=%v", tt.Texts())
+	}
 
 	// Verify Light vs Dark theme pixel distinction
 	lightBg := tt.Image().RGBAAt(10, 70)
@@ -1462,23 +1690,23 @@ func TestActionInboxPageLightDarkAndTriage(t *testing.T) {
 	})
 
 	// Quick Add Todo
-	if err := tt.Click("快速新增待办事项，按 Enter 创建…"); err != nil {
+	if err := tt.Click("新增个人待办"); err != nil {
 		t.Fatalf("focus quick add todo: %v", err)
 	}
 	tt.Type("发布 M2 测试报告")
-	if err := tt.Click("添加待办"); err != nil {
-		t.Fatalf("click 添加待办: %v", err)
+	if err := tt.Click("添加"); err != nil {
+		t.Fatalf("click 添加: %v", err)
 	}
 	waitForCondition(t, st, tt, "todo created", func() bool {
 		return mb.count("POST /api/v1/todos") >= 1 && tt.HasText("发布 M2 测试报告")
 	})
 
-	// Toggle todo done via checkbox
+	// Toggle todo done via checkbox -> disappears from open view!
 	if err := tt.Click("完成待办 完成识海分层画布单测"); err != nil {
 		t.Fatalf("click todo checkbox: %v", err)
 	}
-	waitForCondition(t, st, tt, "todo patched", func() bool {
-		return mb.count("PATCH /api/v1/todos/td-1") >= 1
+	waitForCondition(t, st, tt, "todo patched and hidden from all", func() bool {
+		return mb.count("PATCH /api/v1/todos/td-1") >= 1 && !tt.HasText("完成识海分层画布单测")
 	})
 
 	// Delete todo
@@ -1489,31 +1717,52 @@ func TestActionInboxPageLightDarkAndTriage(t *testing.T) {
 		return mb.count("DELETE /api/v1/todos/td-new") >= 1
 	})
 
-	// Switch to 定时任务 tab so the schedule actions are always in viewport, then run & delete
-	if err := tt.Click("定时任务 (1)"); err != nil {
-		t.Fatalf("click 定时任务 filter: %v", err)
+	// Switch to 会议行动项 tab, verify open meeting action item, and complete it
+	if err := tt.Click("会议行动项 (1)"); err != nil {
+		t.Fatalf("click 会议行动项 filter: %v", err)
 	}
+	if !tt.HasText("核对多端待办筛选一致性") {
+		t.Fatalf("expected open meeting action item under 会议行动项; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("完成会议行动项 核对多端待办筛选一致性"); err != nil {
+		t.Fatalf("click meeting action checkbox: %v", err)
+	}
+	waitForCondition(t, st, tt, "meeting action patched", func() bool {
+		return mb.count("PATCH /api/v1/meetings/action-items") >= 1
+	})
+
+	// Switch to 定时提醒 tab -> normal schedule appears here; toggle enabled, run now, and delete
+	if err := tt.Click("定时提醒 (2)"); err != nil {
+		t.Fatalf("click 定时提醒 filter: %v", err)
+	}
+	if !tt.HasText("每日构建巡检") {
+		t.Fatalf("expected normal schedule under 定时提醒 tab; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("开关定时提醒 每日构建巡检"); err != nil {
+		t.Fatalf("toggle schedule: %v", err)
+	}
+	waitForCondition(t, st, tt, "schedule patched", func() bool {
+		return mb.count("PATCH /api/v1/schedules/sch-1") >= 1
+	})
 	if err := tt.Click("立即执行"); err != nil {
 		t.Fatalf("click 立即执行: %v", err)
 	}
 	waitForCondition(t, st, tt, "schedule triggered", func() bool {
-		return mb.count("POST /api/v1/schedules/sch-1/run") >= 1
+		return mb.count("POST /api/v1/schedules/sch-alert/run") >= 1 || mb.count("POST /api/v1/schedules/sch-1/run") >= 1
 	})
-
-	// Delete scheduled task
-	if err := tt.Click("删除任务"); err != nil {
+	if err := tt.Click("删除任务 每日构建巡检"); err != nil {
 		t.Fatalf("click 删除任务: %v", err)
 	}
 	waitForCondition(t, st, tt, "schedule deleted", func() bool {
 		return mb.count("DELETE /api/v1/schedules/sch-1") >= 1
 	})
 
-	// Verify Done filter tab renders completed todos
-	if err := tt.Click("已完成 (2)"); err != nil {
+	// Verify 已完成 tab renders BOTH completed personal todos and completed meeting action items with 恢复未完成
+	if err := tt.Click("已完成 (4)"); err != nil {
 		t.Fatalf("click 已完成 filter: %v", err)
 	}
-	if !tt.HasText("归档历史设计文档") {
-		t.Fatalf("expected completed todo under 已完成 filter; texts=%v", tt.Texts())
+	if !tt.HasText("归档历史设计文档") || !tt.HasText("已关闭旧版会议行动项") || !tt.HasText("恢复未完成") {
+		t.Fatalf("expected completed personal & meeting items with 恢复未完成 under 已完成 filter; texts=%v", tt.Texts())
 	}
 }
 
@@ -1859,4 +2108,61 @@ func TestNoospherePulseDecisionCardAndToolMountCenter(t *testing.T) {
 	waitForCondition(t, st, tt, "ws event refreshed preflight list", func() bool {
 		return mb.count("GET /api/v1/noosphere/preflight") > beforePF
 	})
+}
+
+func TestConstellationPanoramicMergesDuplicateSelfAnchors(t *testing.T) {
+	st := state.NewStore()
+	st.Navigate(state.RouteNoosphere, state.NoosphereTabConstellation)
+	st.Update(func(s *state.State) {
+		s.Connected = true
+		s.Noosphere.ActiveRealmID = "" // Panoramic 全域 view
+		ov := api.NoosphereOverview{
+			OK: true,
+			Realms: []api.NoosphereRealm{
+				{ID: "realm_work", Slug: "work", Name: "工作", Accent: "cobalt"},
+				{ID: "realm_invest", Slug: "invest", Name: "个人投资", Accent: "mustard"},
+				{ID: "realm_life", Slug: "life", Name: "生活", Accent: "teal"},
+			},
+			Entities: []api.NoosphereEntity{
+				{ID: "self-work", RealmID: "realm_work", Name: "测试本人", Kind: "person", Importance: 5, IsSelf: true, Summary: "工作域本人锚点"},
+				{ID: "self-invest", RealmID: "realm_invest", Name: "测试本人", Kind: "person", Importance: 5, IsSelf: true},
+				{ID: "self-life", RealmID: "realm_life", Name: "测试本人", Kind: "person", Importance: 5, IsSelf: true},
+				{ID: "w-1", RealmID: "realm_work", Name: "核心项目A", Kind: "project", Importance: 4},
+				{ID: "inv-1", RealmID: "realm_invest", Name: "稳健资产B", Kind: "asset", Importance: 4},
+				{ID: "life-1", RealmID: "realm_life", Name: "家庭成员C", Kind: "person", Importance: 4},
+			},
+			Relations: []api.NoosphereRelation{
+				{ID: "r-1", RealmID: "realm_work", FromID: "self-work", ToID: "w-1", Rel: "owns", Label: "主导"},
+				{ID: "r-2", RealmID: "realm_invest", FromID: "self-invest", ToID: "inv-1", Rel: "tracks", Label: "配置"},
+				{ID: "r-3", RealmID: "realm_life", FromID: "self-life", ToID: "life-1", Rel: "family", Label: "家人"},
+				{ID: "r-self-dup", RealmID: "realm_work", FromID: "self-work", ToID: "self-life", Rel: "same", Label: "同一人"},
+			},
+		}
+		s.Noosphere.Overview = &ov
+	})
+
+	page := noosphere.NewPage(st, nil, noosphere.PageCallbacks{})
+	tt := makePageTester(st, page, 1280, 820)
+	tt.Frame()
+
+	// Must merge all 3 per-realm self person anchors into a single 核心锚点 (1)!
+	if !tt.HasText("核心锚点 (1)") {
+		t.Fatalf("expected merged 核心锚点 (1), texts=%v", tt.Texts())
+	}
+	if tt.HasText("核心锚点 (3)") {
+		t.Fatalf("unexpected duplicate 核心锚点 (3) in panoramic view")
+	}
+
+	// Open inspector & select the unified self anchor -> must show all 3 cross-realm relations (and zero self-loop)!
+	if err := tt.Click("节点列表"); err != nil {
+		t.Fatalf("open inspector list: %v", err)
+	}
+	if err := tt.Click("检视 · 测试本人"); err != nil {
+		t.Fatalf("select unified self node: %v", err)
+	}
+	for _, want := range []string{"关联主体 (3)", "核心项目A", "稳健资产B", "家庭成员C"} {
+		if !tt.HasText(want) {
+			t.Fatalf("unified self inspector missing %q; texts=%v", want, tt.Texts())
+		}
+	}
 }

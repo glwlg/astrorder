@@ -764,7 +764,7 @@ func (v *View) renderComposerRow1(c *ui.Context, p theme.Palette, snap *viewSnap
 			if changed == 0 && len(snap.GitStatus.Files) > 0 {
 				changed = len(snap.GitStatus.Files)
 			}
-			if !narrowCard || changed > 0 {
+			if snap.GitDiffEnabled && (!narrowCard || changed > 0) {
 				diffBtn := ui.Row(c).
 					Height(26).
 					Padding(0, 6).
@@ -1190,12 +1190,21 @@ func (v *View) renderComposerInput(c *ui.Context, p theme.Palette, snap *viewSna
 		next := v.inputBuf
 		v.lastSyncedStoreInput = next
 		sources := v.pickerSources()
+		var mentionOpen bool
+		var mentionQuery string
 		v.store.Update(func(st *state.State) {
 			st.Composer.Input = next
 			if st.Picker != nil {
 				st.Picker.UpdateFromInput(next, sources)
+				if st.Picker.Mode == state.PickerMention {
+					mentionOpen = true
+					mentionQuery = st.Picker.Query
+				}
 			}
 		})
+		if mentionOpen {
+			v.ensureMentionSourcesAsync(snap, mentionQuery)
+		}
 	}
 }
 
@@ -1397,8 +1406,8 @@ func (v *View) renderComposerRow4(c *ui.Context, p theme.Palette, snap *viewSnap
 			// 7. Dedicated Reasoning Effort Control ("低 / 中 / 高 / 超高"; hidden when unsupported)
 			v.renderEffortTrigger(c, p, snap, compact, narrowCard)
 
-			// 8. Voice / Mic button (yields below 430px to guarantee Send/Stop button never clips)
-			if effW == 0 || effW >= 430 {
+			// 8. Voice / Mic button (gated by voice-input plugin; yields below 430px to guarantee Send/Stop button never clips)
+			if snap.VoiceInputEnabled && (effW == 0 || effW >= 430) {
 				micCol := p.Muted
 				if v.voiceRecording {
 					micCol = p.Orange

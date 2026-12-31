@@ -510,6 +510,11 @@ func TestDBXSQLExecutionAndPluginLinkagesEndToEndUI(t *testing.T) {
 		}},
 	})
 	st.SetActiveSession("agy-1", "sess-sql-1")
+	st.SetEnabledPlugins(map[string]bool{
+		"dbx-viewer":       true,
+		"gitlab-ci-viewer": true,
+		"bastion-ssh":      true,
+	})
 
 	sqlReadOnly := "SELECT region, COUNT(*) AS order_count, SUM(gmv) AS gmv_cny, AVG(latency_ms) AS avg_latency_ms\nFROM orders\nWHERE created_at >= CURRENT_DATE - INTERVAL '7 days'\nGROUP BY region\nORDER BY order_count DESC;"
 	sqlDelete := "DELETE FROM temp_order_locks WHERE id = 99;"

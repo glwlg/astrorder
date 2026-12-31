@@ -151,7 +151,7 @@ type MobileApp struct {
 	nooNewBusy         bool
 	nooNewErr          string
 
-	// On-demand WKWebView overlay state (fullscreen 识海化身 + low-frequency Web/Plugin pages, guarded by mu)
+	// On-demand WKWebView overlay state (fullscreen 识海化身 + low-frequency Web/Plugin/Media pages, guarded by mu)
 	webOverlayOpen       bool
 	webOverlayFullscreen bool
 	webOverlayID         string
@@ -160,6 +160,9 @@ type MobileApp struct {
 	webOverlayExtra      map[string]string
 	webOverlayURL        string
 	webOverlayRev        uint64
+
+	// Pure native mobile file / directory reader overlay (Markdown / SRT / TXT / Code / Folders, guarded by mu)
+	filePreview *mobileFilePreviewState
 
 	// Pending UI actions dispatched safely from background goroutines / WKWebView callbacks onto UI thread (guarded by mu)
 	pendingSelectAgentID   string
@@ -631,7 +634,7 @@ func (m *MobileApp) closeAllMenusAndSheets() {
 func (m *MobileApp) hasAnyOverlayOpen() bool {
 	return m.drawerOpen || m.setupOpen || m.modelSheetOpen || m.attachSheetOpen ||
 		m.globalMenuOpen || m.sessionMenuOpen || m.activeSessionSheet != "" ||
-		m.WebOverlayOpen() ||
+		m.WebOverlayOpen() || m.FilePreviewOpen() ||
 		m.cachedSnap.LightboxOpen ||
 		(m.shareModal != nil && m.shareModal.IsOpen())
 }
@@ -1809,6 +1812,12 @@ func (m *MobileApp) View(c *ui.Context) {
 
 	if m.WebOverlayOpen() {
 		m.renderWebOverlayView(c, p, &snap)
+		m.renderMobileToasts(c, p, &snap)
+		return
+	}
+
+	if m.FilePreviewOpen() {
+		m.renderFilePreviewView(c, p, &snap)
 		m.renderMobileToasts(c, p, &snap)
 		return
 	}

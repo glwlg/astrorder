@@ -27,11 +27,12 @@ type PickerItem struct {
 	SourcePath  string
 }
 
-// PickerSources supplies dynamic backend commands, mentions, skills, and workspace files.
+// PickerSources supplies dynamic backend commands, mentions, skills, Specialist Bots, and workspace files.
 type PickerSources struct {
 	Commands []api.AgentCommand
 	Mentions []api.AgentMention
 	Skills   []api.SessionSkill
+	Bots     []api.BotSummary
 	Files    []api.FileTreeEntry
 }
 
@@ -45,8 +46,12 @@ var builtinSlashCommands = []PickerItem{
 }
 
 var builtinSystemMentions = []PickerItem{
-	{ID: "sys:blackboard", Name: "@黑板", InsertText: "@黑板 ", Description: "作战黑板：读取或写入共享事实、架构决策与工件", Category: "系统", IconName: "blackboard"},
-	{ID: "sys:browser", Name: "@浏览器", InsertText: "@浏览器 ", Description: "浏览器自动化辅助浏览与网页交互", Category: "系统", IconName: "noosphere"},
+	{ID: "sys:blackboard", Name: "@黑板", InsertText: "@黑板 ", Description: "作战黑板：读取或写入共享事实、架构决策与工件（支持 @blackboard）", Category: "系统", IconName: "blackboard"},
+	{ID: "sys:browser", Name: "@浏览器", InsertText: "@浏览器 ", Description: "浏览器自动化辅助浏览与网页交互（支持 @browser）", Category: "系统", IconName: "noosphere"},
+	{ID: "sys:swarm", Name: "@群星", InsertText: "@群星 ", Description: "星序多 Agent 协同：激活主星调度与伴星派生模式（支持 @stars）", Category: "系统", IconName: "orbit"},
+	{ID: "sys:blackboard:arch", Name: "@黑板:架构", InsertText: "@黑板 [架构规范] ", Description: "快捷模板：将架构规范决策写入黑板（ArchitectureFlow / ApiEndpointsCard）", Category: "系统", IconName: "blackboard"},
+	{ID: "sys:blackboard:checklist", Name: "@黑板:清单", InsertText: "@黑板 [任务清单] ", Description: "快捷模板：将开发/任务分解清单写入黑板（Checklist / StepTimeline）", Category: "系统", IconName: "blackboard"},
+	{ID: "sys:blackboard:export", Name: "@黑板:沉淀", InsertText: "@黑板 [固化沉淀] ", Description: "快捷模板：将当前黑板关键事实固化导出为本地 Markdown 文档", Category: "系统", IconName: "blackboard"},
 }
 
 var builtinSkills = []PickerItem{
@@ -127,9 +132,10 @@ func (p *PickerState) UpdateFromInput(input string, sources PickerSources) {
 		return
 	}
 
-	// 2. Trailing "@" mention token (must be at start or preceded by whitespace).
+	// 2. Trailing "@" mention token (matches ChatComposer.tsx /(?:^|[^A-Za-z0-9._%+-])(@[^\s@]*)$/;
+	//    supports start-of-line, whitespace, punctuation, and CJK-adjacent "@bot" while ignoring emails).
 	if idx := strings.LastIndex(input, "@"); idx >= 0 {
-		prevOK := idx == 0 || strings.ContainsRune(" \t\r\n([", rune(input[idx-1]))
+		prevOK := idx == 0 || !isEmailLocalByte(input[idx-1])
 		tail := input[idx+1:]
 		if prevOK && !strings.ContainsAny(tail, " \t\r\n") {
 			q := strings.ToLower(tail)
@@ -315,49 +321,110 @@ func buildCommandItems(sources PickerSources, query string) []PickerItem {
 	return out
 }
 
+func isEmailLocalByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
+		b == '.' || b == '_' || b == '%' || b == '+' || b == '-'
+}
+
 func buildMentionItems(sources PickerSources, query string) []PickerItem {
 	var out []PickerItem
 	seen := make(map[string]bool)
 
+	// 1. Specialist Bots (@Bot:<slug>) appear right at the top (1:1 AgentCommandMenu.tsx).
+	for _, b := range sources.Bots {
+		slug := strings.TrimSpace(b.Slug)
+		if slug == "" {
+			continue
+		}
+		lowSlug := strings.ToLower(slug)
+		key := "@bot:" + lowSlug
+		if seen[key] {
+			continue
+		}
+		desc := strings.TrimSpace(b.Name)
+		if d := strings.TrimSpace(b.Description); d != "" {
+			if desc != "" && desc != d {
+				desc += " · " + d
+			} else if desc == "" {
+				desc = d
+			}
+		}
+		if query != "" &&
+			!strings.Contains("bot", query) &&
+			!strings.Contains("bot:"+lowSlug, query) &&
+			!matchesQuery(query, slug, b.Name, b.Description) {
+			continue
+		}
+		seen[key] = true
+		out = append(out, PickerItem{
+			ID:          "bot:" + lowSlug,
+			Name:        "@Bot:" + slug,
+			InsertText:  "@Bot:" + slug + " ",
+			Description: firstNonEmptyStr(desc, "专才 Bot 派单调用"),
+			Category:    "Bot",
+			IconName:    "bot",
+			SourcePath:  "bot:" + slug,
+		})
+	}
+
+	// 2. Built-in Astrorder system mentions (@黑板 / @浏览器 / @群星 + templates).
 	for _, sys := range builtinSystemMentions {
-		if !matchesQuery(query, sys.Name, sys.Description) {
+		aliasHit := false
+		if query != "" {
+			switch {
+			case strings.HasPrefix(sys.ID, "sys:blackboard") && (strings.Contains("blackboard", query) || strings.Contains("bb", query)):
+				aliasHit = true
+			case sys.ID == "sys:browser" && strings.Contains("browser", query):
+				aliasHit = true
+			case sys.ID == "sys:swarm" && (strings.Contains("stars", query) || strings.Contains("swarm", query)):
+				aliasHit = true
+			}
+		}
+		if !aliasHit && !matchesQuery(query, sys.Name, sys.Description) {
 			continue
 		}
 		seen[strings.ToLower(sys.Name)] = true
 		out = append(out, sys)
 	}
 
+	// 3. Backend session mentions (skills, bots, files).
 	for _, m := range sources.Mentions {
 		name := strings.TrimPrefix(strings.TrimSpace(m.Name), "@")
 		if name == "" {
 			continue
 		}
-		key := "@" + strings.ToLower(name)
-		if seen[key] {
-			continue
-		}
-		if !matchesQuery(query, name, m.Description, m.Path) {
-			continue
-		}
-		seen[key] = true
 		cat := "文件"
 		icon := "file"
+		displayName := "@" + name
 		insert := "@" + name + " "
+		key := "@" + strings.ToLower(name)
 		switch strings.ToLower(m.Kind) {
 		case "skill":
 			cat = "技能"
 			icon = "lightning"
 		case "bot":
-			cat = "助手"
+			slug := strings.TrimPrefix(strings.TrimPrefix(name, "Bot:"), "bot:")
+			displayName = "@Bot:" + slug
+			insert = "@Bot:" + slug + " "
+			key = "@bot:" + strings.ToLower(slug)
+			cat = "Bot"
 			icon = "bot"
 		case "file":
 			if m.Path != "" {
 				insert = "@" + m.Path + " "
 			}
 		}
+		if seen[key] {
+			continue
+		}
+		botQueryHit := strings.EqualFold(m.Kind, "bot") && query != "" && strings.Contains("bot", query)
+		if !botQueryHit && !matchesQuery(query, displayName, name, m.Description, m.Path) {
+			continue
+		}
+		seen[key] = true
 		out = append(out, PickerItem{
 			ID:          "mention:" + key,
-			Name:        "@" + name,
+			Name:        displayName,
 			InsertText:  insert,
 			Description: firstNonEmptyStr(m.Description, m.Path),
 			Category:    cat,

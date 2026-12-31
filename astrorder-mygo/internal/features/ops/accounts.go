@@ -54,6 +54,11 @@ type accountsState struct {
 	importNameBuf string
 	importCredBuf string
 	busyAction    bool
+
+	// Thread-safe file picker inbox (written by picker goroutine under p.mu, drained on UI thread)
+	pickedCredPending bool
+	pickedCredName    string
+	pickedCredBody    string
 }
 
 type accountPlatformMeta struct {
@@ -326,10 +331,22 @@ func (p *Page) fetchAccountQuota(platform, envID, accountID string, fresh bool, 
 	}()
 }
 
-func (p *Page) saveAgyAccount(envID, name string, svc ui.Services) {
+func platformShortLabel(platform string) string {
+	switch platform {
+	case "codex":
+		return "Codex"
+	case "grok":
+		return "Grok"
+	default:
+		return "AGY"
+	}
+}
+
+func (p *Page) saveAccount(platform, envID, name string, svc ui.Services) {
 	if p.client == nil {
 		return
 	}
+	label := platformShortLabel(platform)
 	p.mu.Lock()
 	p.accounts.busyAction = true
 	p.accounts.err = ""
@@ -339,17 +356,25 @@ func (p *Page) saveAgyAccount(envID, name string, svc ui.Services) {
 	go func() {
 		ctx, cancel := opsCtx()
 		defer cancel()
-		id, err := p.client.SaveAgyAccount(ctx, envID, name)
+		var (
+			id  string
+			err error
+		)
+		if platform == "agy" {
+			id, err = p.client.SaveAgyAccount(ctx, envID, name)
+		} else {
+			id, err = p.client.SavePlatformAccount(ctx, platform, envID, name)
+		}
 		p.mu.Lock()
 		p.accounts.busyAction = false
 		if err != nil {
-			p.accounts.err = "保存 AGY 账号失败: " + err.Error()
+			p.accounts.err = "保存 " + label + " 账号失败: " + err.Error()
 		} else {
-			p.accounts.status = "已保存当前 AGY 账号 (" + id + ")"
+			p.accounts.status = "已保存当前 " + label + " 账号 (" + id + ")"
 		}
 		p.mu.Unlock()
 		if err == nil {
-			p.pushToast("已保存当前 AGY 账号", state.ToastSuccess)
+			p.pushToast("已保存当前 "+label+" 账号", state.ToastSuccess)
 			p.loadAccounts(false, svc)
 			return
 		}
@@ -357,10 +382,11 @@ func (p *Page) saveAgyAccount(envID, name string, svc ui.Services) {
 	}()
 }
 
-func (p *Page) importAgyAccount(name, cred string, svc ui.Services) {
+func (p *Page) importAccount(platform, name, cred string, svc ui.Services) {
 	if p.client == nil {
 		return
 	}
+	label := platformShortLabel(platform)
 	p.mu.Lock()
 	p.accounts.busyAction = true
 	p.accounts.err = ""
@@ -370,17 +396,25 @@ func (p *Page) importAgyAccount(name, cred string, svc ui.Services) {
 	go func() {
 		ctx, cancel := opsCtx()
 		defer cancel()
-		id, err := p.client.ImportAgyAccount(ctx, name, cred)
+		var (
+			id  string
+			err error
+		)
+		if platform == "agy" {
+			id, err = p.client.ImportAgyAccount(ctx, name, cred)
+		} else {
+			id, err = p.client.ImportPlatformAccount(ctx, platform, name, cred)
+		}
 		p.mu.Lock()
 		p.accounts.busyAction = false
 		if err != nil {
-			p.accounts.err = "导入 AGY 凭证失败: " + err.Error()
+			p.accounts.err = "导入 " + label + " 凭证失败: " + err.Error()
 		} else {
-			p.accounts.status = "已导入 AGY 账号 (" + id + ")"
+			p.accounts.status = "已导入 " + label + " 账号 (" + id + ")"
 		}
 		p.mu.Unlock()
 		if err == nil {
-			p.pushToast("已导入 AGY 账号", state.ToastSuccess)
+			p.pushToast("已导入 "+label+" 账号", state.ToastSuccess)
 			p.loadAccounts(false, svc)
 			return
 		}
@@ -434,10 +468,11 @@ func (p *Page) switchAccount(platform, envID, accountID string, svc ui.Services)
 	}()
 }
 
-func (p *Page) deleteAgyAccount(accountID string, svc ui.Services) {
+func (p *Page) deleteAccount(platform, accountID string, svc ui.Services) {
 	if p.client == nil || accountID == "" {
 		return
 	}
+	label := platformShortLabel(platform)
 	p.mu.Lock()
 	p.accounts.busyAction = true
 	p.accounts.err = ""
@@ -447,14 +482,23 @@ func (p *Page) deleteAgyAccount(accountID string, svc ui.Services) {
 	go func() {
 		ctx, cancel := opsCtx()
 		defer cancel()
-		err := p.client.DeleteAgyAccount(ctx, accountID)
+		var err error
+		if platform == "agy" {
+			err = p.client.DeleteAgyAccount(ctx, accountID)
+		} else {
+			err = p.client.DeletePlatformAccount(ctx, platform, accountID)
+		}
 		p.mu.Lock()
 		p.accounts.busyAction = false
 		if err != nil {
-			p.accounts.err = "删除 AGY 账号失败: " + err.Error()
+			p.accounts.err = "删除 " + label + " 账号失败: " + err.Error()
 		} else {
-			p.accounts.status = "已删除 AGY 账号 " + accountID
-			delete(p.accounts.agyQuotas, accountID)
+			p.accounts.status = "已删除 " + label + " 账号 " + accountID
+			if platform == "agy" {
+				delete(p.accounts.agyQuotas, accountID)
+			} else {
+				delete(p.accounts.platQuotas, accountID)
+			}
 		}
 		p.mu.Unlock()
 		if err == nil {
@@ -467,6 +511,23 @@ func (p *Page) deleteAgyAccount(accountID string, svc ui.Services) {
 }
 
 func (p *Page) renderAccounts(c *ui.Context, pal theme.Palette, svc ui.Services) {
+	// Drain picked JSON credential file safely onto UI-thread form buffers.
+	p.mu.Lock()
+	if p.accounts.pickedCredPending {
+		p.accounts.pickedCredPending = false
+		pickedName := p.accounts.pickedCredName
+		pickedBody := p.accounts.pickedCredBody
+		p.accounts.pickedCredName = ""
+		p.accounts.pickedCredBody = ""
+		p.mu.Unlock()
+		p.accounts.importCredBuf = pickedBody
+		if strings.TrimSpace(p.accounts.importNameBuf) == "" && pickedName != "" {
+			p.accounts.importNameBuf = pickedName
+		}
+	} else {
+		p.mu.Unlock()
+	}
+
 	p.mu.RLock()
 	loading := p.accounts.loading
 	busy := p.accounts.busyAction
@@ -722,27 +783,23 @@ func (p *Page) renderAccounts(c *ui.Context, pal theme.Palette, svc ui.Services)
 
 			// Secondary Action Row: Save Current | Import | Refresh All | Refresh Settings
 			ui.Row(c).WidthPercent(100).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-				if isAgy {
-					in := opsTextInput(c, pal, "acc-save-name", &p.accounts.saveNameBuf, "保存别名（例如 Work / Primary，留空自动命名）").Grow(1).MinWidth(210)
-					saveBtn := opsButton(c, pal, "acc-save-btn", "plus", "保存当前账号", true, busy)
-					if saveBtn.Clicked() || in.Submitted() {
-						name := strings.TrimSpace(p.accounts.saveNameBuf)
-						if name == "" {
-							name = "Saved Account"
-						}
-						p.saveAgyAccount(envID, name, svc)
-						p.accounts.saveNameBuf = ""
+				in := opsTextInput(c, pal, "acc-save-name", &p.accounts.saveNameBuf, "保存别名（例如 Work / Primary，留空自动命名）").Grow(1).MinWidth(210)
+				saveBtn := opsButton(c, pal, "acc-save-btn", "plus", "保存当前账号", true, busy)
+				if saveBtn.Clicked() || in.Submitted() {
+					name := strings.TrimSpace(p.accounts.saveNameBuf)
+					if name == "" {
+						name = "Saved Account"
 					}
+					p.saveAccount(platform, envID, name, svc)
+					p.accounts.saveNameBuf = ""
+				}
 
-					impBtn := opsButton(c, pal, "acc-import-toggle", "download", "导入凭证", p.accounts.showImport, false)
-					if impBtn.Clicked() {
-						p.accounts.showImport = !p.accounts.showImport
-						if p.accounts.showImport {
-							p.accounts.showRefreshSettings = false
-						}
+				impBtn := opsButton(c, pal, "acc-import-toggle", "download", "导入凭证", p.accounts.showImport, false)
+				if impBtn.Clicked() {
+					p.accounts.showImport = !p.accounts.showImport
+					if p.accounts.showImport {
+						p.accounts.showRefreshSettings = false
 					}
-				} else {
-					ui.Box(c).Grow(1)
 				}
 
 				freshBtn := opsButton(c, pal, "acc-fresh-quota", "refresh", "刷新当前额度", false, loading || busy)
@@ -765,8 +822,8 @@ func (p *Page) renderAccounts(c *ui.Context, pal theme.Palette, svc ui.Services)
 			}
 
 			// Collapsible Import Credentials Drawer (matching AgyAccountImportDialog.tsx)
-			if isAgy && p.accounts.showImport {
-				p.renderAccountImportDrawer(c, pal, svc, busy)
+			if p.accounts.showImport {
+				p.renderAccountImportDrawer(c, pal, svc, platform, busy)
 			}
 		})
 
@@ -846,7 +903,18 @@ func (p *Page) renderAccountRefreshSettings(c *ui.Context, pal theme.Palette) {
 		})
 }
 
-func (p *Page) renderAccountImportDrawer(c *ui.Context, pal theme.Palette, svc ui.Services, busy bool) {
+func (p *Page) renderAccountImportDrawer(c *ui.Context, pal theme.Palette, svc ui.Services, platform string, busy bool) {
+	importTitle := "导入 Antigravity 账号凭证 (JSON)"
+	importPlaceholder := `粘贴导出的凭证 JSON，例如 {"access_token":"...","refresh_token":"..."}`
+	switch platform {
+	case "codex":
+		importTitle = "导入 Codex 账号凭证 (~/.codex/auth.json)"
+		importPlaceholder = `粘贴 ~/.codex/auth.json 内容，例如 {"auth_mode":"chatgpt","tokens":{...}} 或 {"OPENAI_API_KEY":"sk-..."}`
+	case "grok":
+		importTitle = "导入 Grok 账号凭证 (~/.grok/auth.json)"
+		importPlaceholder = `粘贴 ~/.grok/auth.json 凭证 JSON 内容`
+	}
+
 	ui.Column(c).
 		Key("acc-import-form").
 		WidthPercent(100).
@@ -858,7 +926,30 @@ func (p *Page) renderAccountImportDrawer(c *ui.Context, pal theme.Palette, svc u
 		Children(func() {
 			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
 				opsIcon(c, "download", 13.5, pal.Orange)
-				ui.Text(c, "导入 Antigravity 账号凭证 (JSON)").FontSize(12.5).Bold().TextColor(pal.Ink).Grow(1)
+				ui.Text(c, importTitle).FontSize(12.5).Bold().TextColor(pal.Ink).Grow(1)
+				if canPickAccountCredentialFile() {
+					pickBtn := opsButton(c, pal, "acc-import-pick-file", "folder", "选择 JSON 文件", false, busy)
+					if pickBtn.Clicked() {
+						go func() {
+							fname, content, err := pickAccountCredentialFile("选择 " + platformShortLabel(platform) + " 凭证 JSON 文件")
+							if err != nil {
+								p.pushToast(err.Error(), state.ToastError)
+								invalidateSafe(svc)
+								return
+							}
+							if strings.TrimSpace(content) == "" {
+								return
+							}
+							p.mu.Lock()
+							p.accounts.pickedCredBody = content
+							p.accounts.pickedCredName = strings.TrimSuffix(fname, ".json")
+							p.accounts.pickedCredPending = true
+							p.mu.Unlock()
+							p.pushToast("已载入凭证文件："+fname, state.ToastSuccess)
+							invalidateSafe(svc)
+						}()
+					}
+				}
 				closeBtn := opsButton(c, pal, "acc-import-close", "x", "取消", false, false)
 				if closeBtn.Clicked() {
 					p.accounts.showImport = false
@@ -873,7 +964,7 @@ func (p *Page) renderAccountImportDrawer(c *ui.Context, pal theme.Palette, svc u
 				Font("monospace").
 				FontSize(11.5).
 				TextColor(pal.Ink).
-				Placeholder(`粘贴导出的凭证 JSON，例如 {"access_token":"...","refresh_token":"..."}`).
+				Placeholder(importPlaceholder).
 				PlaceholderColor(pal.Subtle).
 				Background(pal.CardBg).
 				Border(1, pal.Border).
@@ -889,7 +980,7 @@ func (p *Page) renderAccountImportDrawer(c *ui.Context, pal theme.Palette, svc u
 					if cred == "" {
 						cred = "{}"
 					}
-					p.importAgyAccount(name, cred, svc)
+					p.importAccount(platform, name, cred, svc)
 					p.accounts.importNameBuf = ""
 					p.accounts.importCredBuf = ""
 					p.accounts.showImport = false
@@ -1113,11 +1204,9 @@ func (p *Page) renderAccountsQuotaTable(
 									p.switchAccount(platform, envID, acc.ID, svc)
 								}
 							}
-							if isAgy {
-								delBtn := opsDangerButton(c, pal, "acc-del-"+acc.ID, "trash", "删除", busy)
-								if delBtn.Clicked() {
-									p.deleteAgyAccount(acc.ID, svc)
-								}
+							delBtn := opsDangerButton(c, pal, "acc-del-"+platform+"-"+acc.ID, "trash", "删除", busy)
+							if delBtn.Clicked() {
+								p.deleteAccount(platform, acc.ID, svc)
 							}
 						})
 					})

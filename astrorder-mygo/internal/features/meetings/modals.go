@@ -293,7 +293,7 @@ func (p *Page) renderModelConfigModal(c *ui.Context, pal theme.Palette, snap pag
 						}
 					})
 
-				// Scrollable Body reusing the shared model/cadence/plugin controls
+				// Scrollable Body reusing the shared model/cadence/plugin/voiceprint controls
 				ui.Scroll(c.Key("model-config-scroll")).
 					Grow(1).
 					FillWidth().
@@ -307,6 +307,29 @@ func (p *Page) renderModelConfigModal(c *ui.Context, pal theme.Palette, snap pag
 								p.renderModelSettingsFields(c, pal, snap, "modal")
 								ui.Divider(c).Background(pal.Border)
 								p.renderQuickVoicePluginsSection(c, pal, snap, "modal")
+								ui.Divider(c).Background(pal.Border)
+								ui.Column(c.Key("model-cfg-voiceprints")).FillWidth().Gap(8).Children(func() {
+									ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+										ui.Text(c, fmt.Sprintf("本地声纹档案 (%d)", len(snap.SpeakerProfiles))).FontSize(12.5).Bold().TextColor(pal.Ink).Grow(1)
+										manageBtn := smallGhostButton(c, pal, "model-cfg-open-vp", "upload", "录入新声纹 →").Height(24).Padding(0, 8)
+										if manageBtn.Clicked() {
+											p.modelConfigModalOpen = false
+											p.SetTab(TabSettings)
+										}
+									})
+									if len(snap.SpeakerProfiles) == 0 {
+										ui.Text(c, "暂无已录入声纹。可在转写时间轴点击任意发言人勾选「记住声纹」，或点击右上角上传人声样本。").
+											FontSize(11.5).
+											LineHeight(1.5).
+											TextColor(pal.Muted).
+											Wrap()
+									} else {
+										for _, prof := range snap.SpeakerProfiles {
+											prof := prof
+											p.renderSpeakerProfileRow(c, pal, prof)
+										}
+									}
+								})
 							})
 					})
 

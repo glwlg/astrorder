@@ -33,7 +33,10 @@ func TestWebViewFivePluginRoutesAndZeroIdleRelease(t *testing.T) {
 	st.Update(func(s *state.State) {
 		s.Dark = false
 		s.PerfHUDVisible = false
+		s.EnabledPlugins["workspace-noosphere"] = true
 		s.EnabledPlugins["workspace-noosphere-avatar"] = true
+		s.EnabledPlugins["workspace-collab-stage"] = true
+		s.EnabledPlugins["colab-compute"] = true
 	})
 
 	client := api.NewClientWithHTTP("http://127.0.0.1:30001", "webview-route-token", nil)

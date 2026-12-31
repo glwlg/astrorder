@@ -161,7 +161,13 @@ func newMockOpsServer() *mockOpsServer {
 					{ID: "cx-2", Name: "Codex Pool B", Email: "codex2@example.com", Current: false},
 				},
 			})
+		case r.Method == http.MethodPost && (r.URL.Path == "/api/v1/agent-accounts/codex/import" || r.URL.Path == "/api/v1/agent-accounts/grok/import"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"account_id": "cx-imported-1"})
 		case r.Method == http.MethodPost && (r.URL.Path == "/api/v1/agent-accounts/codex" || r.URL.Path == "/api/v1/agent-accounts/grok"):
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			act, _ := body["action"].(string)
+			m.record("codex:" + act)
 			_ = json.NewEncoder(w).Encode(api.AccountSwitchResult{AccountID: "cx-2", Restarted: false})
 
 		// 3. Analytics (live Direct Session Usage + CLI Agent Usage + legacy Gateway)
@@ -1075,11 +1081,39 @@ func TestAccountsActions(t *testing.T) {
 		return tt.HasText("Codex Main") && tt.HasText("91%")
 	})
 
+	if err := tt.Click("保存当前账号"); err != nil {
+		t.Fatalf("click codex 保存当前账号: %v", err)
+	}
+	waitUntil(t, tt, "save codex called", func() bool {
+		return mock.count("codex:save") >= 1
+	})
+
+	if err := tt.Click("导入凭证"); err != nil {
+		t.Fatalf("click codex 导入凭证: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("导入 Codex 账号凭证 (~/.codex/auth.json)") {
+		t.Fatalf("expected Codex import drawer header; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("确认导入"); err != nil {
+		t.Fatalf("click codex 确认导入: %v", err)
+	}
+	waitUntil(t, tt, "import codex called", func() bool {
+		return mock.count("POST /api/v1/agent-accounts/codex/import") >= 1
+	})
+
 	if err := tt.Click("切换平台账号"); err != nil {
 		t.Fatalf("click 切换平台账号: %v", err)
 	}
 	waitUntil(t, tt, "switch codex called", func() bool {
-		return mock.count("POST /api/v1/agent-accounts/codex") >= 1
+		return mock.count("codex:switch") >= 1
+	})
+
+	if err := tt.Click("删除"); err != nil {
+		t.Fatalf("click codex 删除: %v", err)
+	}
+	waitUntil(t, tt, "delete codex called", func() bool {
+		return mock.count("codex:delete") >= 1
 	})
 }
 

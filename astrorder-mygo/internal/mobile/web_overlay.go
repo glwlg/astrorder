@@ -34,13 +34,16 @@ func (m *MobileApp) resolveMobileWebURL(relPath string, dark bool, extraParams m
 		return raw
 	}
 	q := parsed.Query()
-	if q.Get("embed") == "" {
-		q.Set("embed", "1")
-	}
-	if dark {
-		q.Set("theme", "dark")
-	} else {
-		q.Set("theme", "light")
+	isRawFile := strings.HasPrefix(strings.ToLower(parsed.Path), "/api/v1/files/raw")
+	if !isRawFile {
+		if q.Get("embed") == "" {
+			q.Set("embed", "1")
+		}
+		if dark {
+			q.Set("theme", "dark")
+		} else {
+			q.Set("theme", "light")
+		}
 	}
 	for k, v := range extraParams {
 		if strings.TrimSpace(v) != "" {
@@ -188,6 +191,7 @@ func (m *MobileApp) WebOverlayURL() string {
 func (m *MobileApp) renderWebOverlayView(c *ui.Context, p theme.Palette, snap *mobileSnap) {
 	m.mu.RLock()
 	fullscreen := m.webOverlayFullscreen
+	overlayID := m.webOverlayID
 	title := m.webOverlayTitle
 	relPath := m.webOverlayRelPath
 	extra := m.webOverlayExtra
@@ -259,13 +263,16 @@ func (m *MobileApp) renderWebOverlayView(c *ui.Context, p theme.Palette, snap *m
 		return
 	}
 
-	// Standard on-demand WebView page (复盘 / Bot 工作室 / 成长雷达 / 备份同步 / 通道 / 哨兵 / 算力 / 工位)
+	// Standard on-demand WebView page (复盘 / Bot 工作室 / 成长雷达 / 备份同步 / 通道 / 哨兵 / 算力 / 工位 / 媒体文件)
+	isVideoMedia := strings.HasPrefix(overlayID, "media-video:")
 	barBg := p.CanvasBg
 	if p.Dark {
 		barBg = p.SidebarBg
 	}
 	bgCSS := bridge.LightDarkBackgroundCSS()
-	if snap.Dark {
+	if isVideoMedia {
+		bgCSS = "#000000"
+	} else if snap.Dark {
 		bgCSS = "#131416"
 	} else {
 		bgCSS = "#F5F4F0"

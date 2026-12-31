@@ -31,9 +31,10 @@ type mockSettingsServer struct {
 	lastRouting     api.OfficeCommandCenterSettings
 	lastGovernance  map[string]any
 	lastRedaction   api.BrowserRedactionConfig
-	lastShortcuts         map[string]any
-	lastPluginCfgPatch    map[string]map[string]any
-	lastExtConfigID       string
+	lastShortcuts          map[string]any
+	lastPluginCfgPatch     map[string]map[string]any
+	lastPluginEnabledPatch map[string]bool
+	lastExtConfigID        string
 	lastExtConfigValues   map[string]any
 	lastExtConfigSecrets  map[string]string
 	lastNetPublic         string
@@ -157,8 +158,6 @@ func newMockSettingsServer(t *testing.T) *mockSettingsServer {
 			})
 		case r.URL.Path == "/api/v1/services/browser-engine":
 			_ = json.NewEncoder(w).Encode(map[string]any{"engine": "browser_use"})
-		case r.URL.Path == "/api/v1/browser/redaction/sandbox/status":
-			_ = json.NewEncoder(w).Encode(map[string]any{"ready": true, "engine": "local-sandbox"})
 
 		// --- Models & Services ---
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/services/providers":
@@ -336,9 +335,9 @@ func newMockSettingsServer(t *testing.T) *mockSettingsServer {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/plugins/settings":
 			_ = json.NewEncoder(w).Encode(api.PluginSettingsView{
 				Enabled: map[string]bool{
-					"workspace-noosphere": true,
+					"workspace-noosphere": false,
 					"drawio-viewer":       true,
-					"excalidraw-viewer":   true,
+					"excalidraw-viewer":   false,
 					"three-viewer":        false,
 					"command-compression": true,
 				},
@@ -365,6 +364,14 @@ func newMockSettingsServer(t *testing.T) *mockSettingsServer {
 				}
 				for k, v := range patch.Configs {
 					m.lastPluginCfgPatch[k] = v
+				}
+			}
+			if len(patch.Enabled) > 0 {
+				if m.lastPluginEnabledPatch == nil {
+					m.lastPluginEnabledPatch = map[string]bool{}
+				}
+				for k, v := range patch.Enabled {
+					m.lastPluginEnabledPatch[k] = v
 				}
 			}
 			m.mu.Unlock()
@@ -1377,8 +1384,8 @@ func TestPluginsHubTogglePermissionGrantConfigAndOpenPage(t *testing.T) {
 	}, 1200, 1400)
 
 	waitUntil(t, tt, 2*time.Second, func() bool {
-		return tt.HasText("Acme 看板") && tt.HasText("共 27 个插件")
-	}, "standalone plugins hub hydration (21 official + 3 builtin + desktop-control + 2 external)")
+		return tt.HasText("Acme 看板") && tt.HasText("共 55 个插件")
+	}, "standalone plugins hub hydration (21 official + 4 agents + 6 system/voice + 21 viewers + desktop-control + 2 external)")
 
 	// 0. Verify 1:1 Config Button Gating: builtin workspace plugins with settings.mode=="none"
 	//    MUST NOT render a fake KV 配置 button, and headless workspace-noosphere-avatar MUST NOT
@@ -1409,9 +1416,9 @@ func TestPluginsHubTogglePermissionGrantConfigAndOpenPage(t *testing.T) {
 		enable  bool
 	}{
 		{"im-bridge", "/im-bridge?embed=1", false},
-		{"workspace-collab-stage", "/studio?embed=1", false},
+		{"workspace-collab-stage", "/studio?embed=1", true},
 		{"web-sentinel", "/web-sentinel?embed=1", false},
-		{"colab-compute", "/colab-compute?embed=1", false},
+		{"colab-compute", "/colab-compute?embed=1", true},
 		{"workspace-noosphere-avatar", "/noosphere/voice?embed=1", true},
 	}
 	for _, wc := range webViewOpenCases {
@@ -1462,12 +1469,14 @@ func TestPluginsHubTogglePermissionGrantConfigAndOpenPage(t *testing.T) {
 		return cfg != nil && cfg["autoCapture"] == false
 	}, "PUT /api/v1/plugins/settings for code-checkpoints.autoCapture")
 
-	// Verify workspace-analytics-gateway has settingsAction (配置网关同步) and routeAction (查看统计).
+	// Verify workspace-analytics-gateway has settingsAction (配置网关同步) and routeAction (查看统计) when enabled.
+	store.SetPluginEnabled("workspace-analytics-gateway", true)
 	pg.plugins.search = "workspace-analytics-gateway"
 	tt.Frame()
 	if !tt.HasText("配置网关同步") || !tt.HasText("查看统计") {
 		t.Fatalf("expected 配置网关同步 & 查看统计 on workspace-analytics-gateway; texts=%v", tt.Texts())
 	}
+	store.SetPluginEnabled("workspace-analytics-gateway", false)
 	pg.plugins.search = ""
 	tt.Frame()
 
@@ -1487,7 +1496,11 @@ func TestPluginsHubTogglePermissionGrantConfigAndOpenPage(t *testing.T) {
 		t.Fatalf("unexpected OnOpenPluginPage event for drawio-viewer: %+v", opened)
 	}
 
-	// Open excalidraw-viewer -> invokes OnOpenPluginPage.
+	// Enable excalidraw-viewer (default off) and open it -> invokes OnOpenPluginPage.
+	if err := tt.Click("开关插件 excalidraw-viewer"); err != nil {
+		t.Fatalf("click 开关插件 excalidraw-viewer: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("打开页面 excalidraw-viewer"); err != nil {
 		t.Fatalf("click 打开页面 excalidraw-viewer: %v", err)
 	}
@@ -1545,9 +1558,13 @@ func TestPluginsHubTogglePermissionGrantConfigAndOpenPage(t *testing.T) {
 		return n == 2 && store.IsPluginEnabled("acme-secure")
 	}, "permission-granted enable for acme-secure")
 
-	// 3. Switch to 官方工作台 -> open native M2 page (workspace-noosphere) & Config Drawer (im-bridge).
+	// 3. Switch to 官方工作台 -> enable opt-in workspace-noosphere, open native M2 page & Config Drawer (im-bridge).
 	if err := tt.Click("官方工作台"); err != nil {
 		t.Fatalf("click 官方工作台: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("开关插件 workspace-noosphere"); err != nil {
+		t.Fatalf("click 开关插件 workspace-noosphere: %v", err)
 	}
 	tt.Frame()
 	if err := tt.Click("打开页面 workspace-noosphere"); err != nil {
@@ -1646,7 +1663,60 @@ func TestPluginsHubTogglePermissionGrantConfigAndOpenPage(t *testing.T) {
 		t.Fatalf("expected floating plugin drawer closed after clicking ×")
 	}
 
+	// 7. Verify 1:1 Native Agent Engine category, default-OFF voice/dev viewers, and Agent Disable Guard.
+	pg.plugins.search = ""
+	pg.plugins.category = PluginCatAgent
+	tt.Frame()
+	for _, wantAgent := range []string{"Google Antigravity (agy)", "OpenAI Codex", "Hermes Agent", "xAI Grok"} {
+		if !tt.HasText(wantAgent) {
+			t.Fatalf("expected native Agent engine %q under Agent 引擎 tab; texts=%v", wantAgent, tt.Texts())
+		}
+	}
+	if tt.HasText("决策与轨迹") {
+		t.Fatalf("viewer plugin agent-graph-viewer (决策与轨迹) must NOT appear under Agent 引擎 tab")
+	}
+	// Verify curated defaults on voice & dev viewers (OFF) vs essential viewers (ON).
+	for _, offID := range []string{"voice-input", "voice-tts", "mermaid-viewer", "diff-viewer", "git-diff-viewer", "xterm-viewer"} {
+		if pg.isPluginEnabledLocal(offID) {
+			t.Fatalf("expected %s to default OFF in curated-v2", offID)
+		}
+	}
+	for _, onID := range []string{"filetree-viewer", "pdf-viewer", "image-viewer", "agent-codex"} {
+		if !pg.isPluginEnabledLocal(onID) {
+			t.Fatalf("expected %s to default ON in curated-v2", onID)
+		}
+	}
+
+	// Seed a running Codex session so toggling agent-codex OFF triggers the Disable Guard banner!
+	store.ApplyBootstrap(api.BootstrapPayload{
+		Agents: []api.Agent{{ID: "codex-1", Kind: "codex", Name: "Codex"}},
+		Sessions: []api.Session{
+			{ID: "sess-run-codex", AgentID: "codex-1", Title: "Active Codex Task", Status: "running"},
+		},
+	})
+	tt.Frame()
+	if err := tt.Click("开关插件 agent-codex"); err != nil {
+		t.Fatalf("click 开关插件 agent-codex: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("确认停用 Agent 引擎") || !tt.HasText("仍停用引擎") {
+		t.Fatalf("expected Agent Disable Guard banner when disabling codex with running session; texts=%v", tt.Texts())
+	}
+	if !pg.isPluginEnabledLocal("agent-codex") {
+		t.Fatalf("agent-codex must stay enabled until disable guard is confirmed")
+	}
+	if err := tt.Click("仍停用引擎"); err != nil {
+		t.Fatalf("click 仍停用引擎: %v", err)
+	}
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		mock.mu.Lock()
+		v, ok := mock.lastPluginEnabledPatch["agent-codex"]
+		mock.mu.Unlock()
+		return ok && !v && !pg.isPluginEnabledLocal("agent-codex")
+	}, "agent-codex disabled via PUT /api/v1/plugins/settings after confirming guard")
+
 	// Render standalone Plugins Hub in Dark theme as well.
+	pg.plugins.category = PluginCatAll
 	pg.plugins.search = ""
 	store.SetDark(true)
 	tt.Frame()
@@ -1675,11 +1745,19 @@ func TestAuditPluginsFixedAndFloatingDrawerSnapshots(t *testing.T) {
 	snapDir := resolveAuditSnapshotDir(t)
 
 	waitUntil(t, tt, 2*time.Second, func() bool {
-		return tt.HasText("识海 · 个人认知中枢") && tt.HasText("打开识海") && tt.HasText("共 27 个插件")
+		return tt.HasText("会议纪要与行动项") && tt.HasText("打开会议") && tt.HasText("共 55 个插件")
 	}, "plugins tab hydration for 1100x760 visual audit")
 	tt.Frame()
 	tt.Frame()
 	writeAuditPNG(t, snapDir, "audit_settings_plugins_fixed.png", tt.Image())
+
+	// Capture dedicated Agent 引擎 tab visual audit snapshot (all 4 native Agent cards + toggles).
+	pg.plugins.category = PluginCatAgent
+	tt.Frame()
+	tt.Frame()
+	writeAuditPNG(t, snapDir, "audit_settings_plugins_agents.png", tt.Image())
+	pg.plugins.category = PluginCatAll
+	tt.Frame()
 
 	// Open the viewport-anchored floating schema drawer for desktop-control directly over the plugins grid!
 	pg.plugins.search = "desktop-control"

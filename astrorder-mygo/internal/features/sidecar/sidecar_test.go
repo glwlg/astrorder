@@ -215,6 +215,16 @@ func newSidecarTestServer(t *testing.T, bbRevision *atomic.Int32) *httptest.Serv
 
 func newSeededStore() *state.Store {
 	store := state.NewStore()
+	// Enable developer/advanced sidecar viewers in the shared sidecar test fixture
+	// so feature tests exercise Changes, Blackboard, Browser, Terminal, and WebAI tabs.
+	store.SetEnabledPlugins(map[string]bool{
+		"git-diff-viewer":       true,
+		"git-worktrees-viewer":  true,
+		"blackboard-viewer":     true,
+		"browser-mirror-viewer": true,
+		"xterm-viewer":          true,
+		"web-ai-viewer":         true,
+	})
 	store.ApplyBootstrap(api.BootstrapPayload{
 		Sessions: []api.Session{
 			{
@@ -1148,6 +1158,12 @@ func TestSidecarWelcomeMenuDynamicTabsAndDevPlugins(t *testing.T) {
 		st.Sidecar.OpenTabs = nil
 		st.Sidecar.Width = 540
 		st.Sidecar.GitStatus.ChangedFiles = 3
+		st.EnabledPlugins["workspace-noosphere"] = true
+		st.EnabledPlugins["memory-viewer"] = true
+		st.EnabledPlugins["bastion-ssh"] = true
+		st.EnabledPlugins["colab-compute"] = true
+		st.EnabledPlugins["gitlab-ci-viewer"] = true
+		st.EnabledPlugins["dbx-viewer"] = true
 	})
 	client := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
 	opsPage := ops.NewPage(store, client, ops.Callbacks{})
@@ -1263,6 +1279,7 @@ func TestSidecarDBXEmbeddedHostRefreshAndRelease(t *testing.T) {
 		st.Sidecar.Tab = state.SidecarWelcome
 		st.Sidecar.OpenTabs = nil
 		st.Sidecar.Width = 480
+		st.EnabledPlugins["dbx-viewer"] = true
 	})
 	client := api.NewClientWithHTTP(srv.URL, "dbx-test-tok", srv.Client())
 	webHost := bridge.NewWebHost()
@@ -1740,4 +1757,44 @@ func TestSidecarLineJumpInlinePreviewDBXHandoffAndSessionGuard(t *testing.T) {
 			t.Fatalf("stale s1 response overwrote s2 sidecar state; texts=%v", tt.Texts())
 		}
 	})
+}
+
+func TestSidecarWelcomeMenuRespectsCuratedDefaults(t *testing.T) {
+	store := state.NewStore()
+	store.ApplyBootstrap(api.BootstrapPayload{
+		Sessions: []api.Session{
+			{ID: "s-fresh", AgentID: "a1", Title: "Fresh Session", Workspace: "/ws/fresh"},
+		},
+	})
+	store.SetActiveSession("a1", "s-fresh")
+	store.ShowSidecarWelcome()
+
+	panel := New(store, nil)
+	defer panel.Release()
+	tt := makePanelTester(store, panel, 960, 720)
+	tt.Frame()
+	tt.Frame()
+
+	// Core essential entries remain visible on fresh curated-v2 install.
+	for _, want := range []string{"文件", "消息通道 (微信/钉钉/TG)", "网页哨兵"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected core welcome launcher item %q on fresh install; texts=%v", want, tt.Texts())
+		}
+	}
+	// Dev/advanced viewers and opt-in modules stay hidden until enabled.
+	for _, hidden := range []string{"Worktree 工作区", "黑板", "终端", "浏览器", "AI 网页台", "识海"} {
+		if tt.HasText(hidden) {
+			t.Fatalf("expected default-OFF welcome launcher item %q to be hidden on fresh install; texts=%v", hidden, tt.Texts())
+		}
+	}
+
+	// Enabling git-diff-viewer + xterm-viewer dynamically reveals them!
+	store.SetEnabledPlugins(map[string]bool{
+		"git-diff-viewer": true,
+		"xterm-viewer":    true,
+	})
+	tt.Frame()
+	if !tt.HasText("Worktree 工作区") || !tt.HasText("终端") {
+		t.Fatalf("expected Worktree 工作区 and 终端 to appear after enabling their plugins; texts=%v", tt.Texts())
+	}
 }

@@ -39,18 +39,18 @@ type navDestination struct {
 // plugins/official/*/plugin.json 1:1 (exact order, labels, and Braun Skeuo icons).
 var primaryNavDestinations = []navDestination{
 	{id: "chat", route: state.RouteChat, subTab: "", label: "会话", skeuoIcon: "chat", fallbackSVG: "chat", tooltip: "会话工作区 (Ctrl+1)"},
-	{id: "noosphere", route: state.RouteNoosphere, subTab: state.NoosphereTabPulse, label: "识海", skeuoIcon: "noosphere", fallbackSVG: "orbit", tooltip: "识海 · 个人认知中枢与脉络 (Ctrl+2)", pluginID: "workspace-noosphere", defaultEnabled: true},
+	{id: "noosphere", route: state.RouteNoosphere, subTab: state.NoosphereTabPulse, label: "识海", skeuoIcon: "noosphere", fallbackSVG: "orbit", tooltip: "识海 · 个人认知中枢与脉络 (Ctrl+2)", pluginID: "workspace-noosphere", defaultEnabled: false},
 	{id: "bots", route: state.RouteCollab, subTab: state.CollabTabBots, label: "Bot", skeuoIcon: "bot", fallbackSVG: "bot", tooltip: "Bot · 专职机器人"},
 	{id: "inbox", route: state.RouteInbox, subTab: "", label: "待办", skeuoIcon: "inbox", fallbackSVG: "inbox", tooltip: "待办收件箱 (Ctrl+3)"},
-	{id: "monitor", route: state.RouteOps, subTab: state.OpsTabMonitor, label: "矩阵", skeuoIcon: "monitor", fallbackSVG: "activity", tooltip: "矩阵 · 多会话监控网格", pluginID: "workspace-monitor", defaultEnabled: true},
-	{id: "groups", route: state.RouteCollab, subTab: state.CollabTabGroups, label: "群聊", skeuoIcon: "groups", fallbackSVG: "bot", tooltip: "群聊协作 · 多 Agent 接力", pluginID: "workspace-groups", defaultEnabled: true},
-	{id: "analytics", route: state.RouteOps, subTab: state.OpsTabAnalytics, label: "统计", skeuoIcon: "analytics", fallbackSVG: "activity", tooltip: "用量统计 · 模型网关与 Token", pluginID: "workspace-analytics-gateway", defaultEnabled: true},
+	{id: "monitor", route: state.RouteOps, subTab: state.OpsTabMonitor, label: "矩阵", skeuoIcon: "monitor", fallbackSVG: "activity", tooltip: "矩阵 · 多会话监控网格", pluginID: "workspace-monitor", defaultEnabled: false},
+	{id: "groups", route: state.RouteCollab, subTab: state.CollabTabGroups, label: "群聊", skeuoIcon: "groups", fallbackSVG: "bot", tooltip: "群聊协作 · 多 Agent 接力", pluginID: "workspace-groups", defaultEnabled: false},
+	{id: "analytics", route: state.RouteOps, subTab: state.OpsTabAnalytics, label: "统计", skeuoIcon: "analytics", fallbackSVG: "activity", tooltip: "用量统计 · 模型网关与 Token", pluginID: "workspace-analytics-gateway", defaultEnabled: false},
 	{id: "accounts", route: state.RouteOps, subTab: state.OpsTabAccounts, label: "账号", skeuoIcon: "accounts", fallbackSVG: "sliders", tooltip: "Agent 账号管理与配额池", pluginID: "workspace-agent-accounts", defaultEnabled: true},
 	{id: "meetings", route: state.RouteMeetings, subTab: "", label: "会议", skeuoIcon: "meetings", fallbackSVG: "mic", tooltip: "会议纪要与录音 (Ctrl+4)", pluginID: "workspace-meetings", defaultEnabled: true},
-	{id: "colab", route: state.RoutePluginPage, subTab: "colabCompute", label: "算力", skeuoIcon: "compute", fallbackSVG: "lightning", tooltip: "Colab 算力台", pluginID: "colab-compute", defaultEnabled: true},
+	{id: "colab", route: state.RoutePluginPage, subTab: "colabCompute", label: "算力", skeuoIcon: "compute", fallbackSVG: "lightning", tooltip: "Colab 算力台", pluginID: "colab-compute", defaultEnabled: false},
 	{id: "im-bridge", route: state.RoutePluginPage, subTab: "imBridge", label: "通道", skeuoIcon: "channels", fallbackSVG: "wifi", tooltip: "消息通道 · 微信/钉钉/Telegram", pluginID: "im-bridge", defaultEnabled: true},
 	{id: "web-sentinel", route: state.RoutePluginPage, subTab: "webSentinel", label: "哨兵", skeuoIcon: "web-sentinel", fallbackSVG: "eye", tooltip: "网页哨兵 · OA 待审批与变更监测", pluginID: "web-sentinel", defaultEnabled: true},
-	{id: "studio", route: state.RoutePluginPage, subTab: "studio", label: "工位", skeuoIcon: "desktop", fallbackSVG: "sparkles", tooltip: "工位大厅 · 协作舞台", pluginID: "workspace-collab-stage", defaultEnabled: true},
+	{id: "studio", route: state.RoutePluginPage, subTab: "studio", label: "工位", skeuoIcon: "desktop", fallbackSVG: "sparkles", tooltip: "工位大厅 · 协作舞台", pluginID: "workspace-collab-stage", defaultEnabled: false},
 	// Opt-in workspace plugins (shown automatically when enabled in store.EnabledPlugins).
 	// Note: 识海化身 is launched fullscreen directly from 识海会话页 (not placed in the Left NavRail).
 	{id: "digest", route: state.RouteOps, subTab: state.OpsTabDigest, label: "复盘", skeuoIcon: "digest", fallbackSVG: "file-text", tooltip: "工作复盘与周报", pluginID: "workspace-digest", defaultEnabled: false},
@@ -206,14 +206,8 @@ func (n *NavRail) snapshot() navRailSnapshot {
 		if len(st.Integrations) > 0 {
 			snap.Integrations = append([]api.IntegrationItem(nil), st.Integrations...)
 		}
-		snap.IntegrationsEnabled = true
-		if flag, ok := snap.EnabledPlugins["sidebar-integrations"]; ok {
-			snap.IntegrationsEnabled = flag
-		}
-		snap.NoosphereEnabled = true
-		if flag, ok := snap.EnabledPlugins["workspace-noosphere"]; ok {
-			snap.NoosphereEnabled = flag
-		}
+		snap.IntegrationsEnabled = state.IsPluginEnabledInMap(snap.EnabledPlugins, "sidebar-integrations")
+		snap.NoosphereEnabled = state.IsPluginEnabledInMap(snap.EnabledPlugins, "workspace-noosphere")
 	})
 	if n.cb.IsMeetingRecording != nil && n.cb.IsMeetingRecording() {
 		snap.MeetingRecording = true

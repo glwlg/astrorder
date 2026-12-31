@@ -1856,11 +1856,40 @@ func (m *MobileApp) renderWorkbenchSheetBody(c *ui.Context, p theme.Palette, sna
 						if e.IsDir {
 							ic = "folder"
 							icCol = p.Orange
+						} else {
+							switch mobClassifyFileKind(e.Path) {
+							case mobFileKindVideo:
+								ic = "video"
+								icCol = p.Orange
+							case mobFileKindImage:
+								ic = "image"
+								icCol = p.Blue
+							case mobFileKindAudio:
+								ic = "music"
+								icCol = p.Orange
+							}
 						}
-						ui.Row(c.Key("mob-file-"+e.Path)).WidthPercent(100).Padding(8, 11).Gap(8).Radius(10).Background(p.CardActive).Border(1, p.Border).AlignItems(ui.Center).Children(func() {
+						rowBtn := ui.ButtonBase(c.Key("mob-file-"+e.Path)).
+							WidthPercent(100).
+							Padding(8, 11).
+							Gap(8).
+							Radius(10).
+							Background(p.CardActive).
+							Border(1, p.Border).
+							AlignItems(ui.Center).
+							Cursor(ui.CursorPointer).
+							Label("打开文件 " + mobNonEmpty(e.Name, e.Path))
+						if rowBtn.Pressed() || rowBtn.Hovered() {
+							rowBtn.Background(p.CardHover)
+						}
+						rowBtn.Children(func() {
 							mobSVGIcon(c, ic, 14, icCol)
 							ui.Text(c, mobNonEmpty(e.Name, e.Path)).Font("monospace").FontSize(12).TextColor(p.Ink).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+							mobSVGIcon(c, "chevron-right", 13, p.Subtle)
 						})
+						if rowBtn.Clicked() {
+							m.openMobileFileLink(e.Path, snap)
+						}
 					}
 				}
 			}

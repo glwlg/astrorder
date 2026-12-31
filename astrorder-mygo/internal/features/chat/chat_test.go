@@ -63,6 +63,10 @@ func makeSeededStore() (*state.Store, api.Session) {
 		Sessions: []api.Session{sess, sess2},
 	})
 	st.SetActiveSession(sess.AgentID, sess.ID)
+	st.SetEnabledPlugins(map[string]bool{
+		"git-diff-viewer": true,
+		"voice-input":     true,
+	})
 	st.Update(func(s *state.State) {
 		s.UsageBySession[sess.Key()] = api.SessionUsage{
 			ContextWindow:   512_000,

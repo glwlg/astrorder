@@ -54,6 +54,145 @@ type stratifiedLayout struct {
 	panoramic bool
 	layers    []stratumMeta
 	nodes     []layoutNode
+	entities  []api.NoosphereEntity
+	relations []api.NoosphereRelation
+	selfRemap map[string]string
+}
+
+// consolidateSelfEntities unifies multiple per-realm "self" person anchors (e.g. Work / Invest / Life)
+// into a single canonical central anchor in panoramic (全域) view, remapping all connected relations
+// onto the primary anchor while dropping self-loops and duplicate edges.
+func consolidateSelfEntities(
+	entities []api.NoosphereEntity,
+	relations []api.NoosphereRelation,
+) ([]api.NoosphereEntity, []api.NoosphereRelation, map[string]string) {
+	isSelfPerson := func(e api.NoosphereEntity) bool {
+		return e.IsSelf && (e.Kind == "" || strings.EqualFold(e.Kind, "person"))
+	}
+
+	var selfIdxs []int
+	for i, e := range entities {
+		if isSelfPerson(e) {
+			selfIdxs = append(selfIdxs, i)
+		}
+	}
+	if len(selfIdxs) <= 1 {
+		return entities, relations, nil
+	}
+
+	rawDeg := make(map[string]int, len(selfIdxs))
+	for _, rel := range relations {
+		rawDeg[rel.FromID]++
+		rawDeg[rel.ToID]++
+	}
+
+	// Pick canonical primary self anchor: highest degree -> non-empty summary -> work realm -> importance -> ID.
+	primaryIdx := selfIdxs[0]
+	betterSelf := func(candIdx, bestIdx int) bool {
+		a, b := entities[candIdx], entities[bestIdx]
+		if rawDeg[a.ID] != rawDeg[b.ID] {
+			return rawDeg[a.ID] > rawDeg[b.ID]
+		}
+		aSum := strings.TrimSpace(a.Summary) != ""
+		bSum := strings.TrimSpace(b.Summary) != ""
+		if aSum != bSum {
+			return aSum
+		}
+		aWork := a.RealmID == "realm_work" || strings.Contains(strings.ToLower(a.RealmID), "work")
+		bWork := b.RealmID == "realm_work" || strings.Contains(strings.ToLower(b.RealmID), "work")
+		if aWork != bWork {
+			return aWork
+		}
+		if a.Importance != b.Importance {
+			return a.Importance > b.Importance
+		}
+		return a.ID < b.ID
+	}
+	for _, idx := range selfIdxs[1:] {
+		if betterSelf(idx, primaryIdx) {
+			primaryIdx = idx
+		}
+	}
+
+	primary := entities[primaryIdx]
+	seenTag := make(map[string]bool, len(primary.Tags))
+	for _, t := range primary.Tags {
+		seenTag[t] = true
+	}
+	seenAlias := make(map[string]bool, len(primary.Aliases))
+	for _, al := range primary.Aliases {
+		seenAlias[al] = true
+	}
+
+	remap := make(map[string]string, len(selfIdxs)-1)
+	for _, idx := range selfIdxs {
+		if idx == primaryIdx {
+			continue
+		}
+		dup := entities[idx]
+		remap[dup.ID] = primary.ID
+		if strings.TrimSpace(primary.Summary) == "" && strings.TrimSpace(dup.Summary) != "" {
+			primary.Summary = dup.Summary
+		}
+		for _, t := range dup.Tags {
+			if t != "" && !seenTag[t] {
+				seenTag[t] = true
+				primary.Tags = append(primary.Tags, t)
+			}
+		}
+		for _, al := range dup.Aliases {
+			if al != "" && !seenAlias[al] {
+				seenAlias[al] = true
+				primary.Aliases = append(primary.Aliases, al)
+			}
+		}
+	}
+
+	mergedEntities := make([]api.NoosphereEntity, 0, len(entities)-len(remap))
+	for i, e := range entities {
+		if i == primaryIdx {
+			mergedEntities = append(mergedEntities, primary)
+			continue
+		}
+		if _, dropped := remap[e.ID]; dropped {
+			continue
+		}
+		mergedEntities = append(mergedEntities, e)
+	}
+
+	type edgeKey struct {
+		from  string
+		to    string
+		label string
+	}
+	seenEdge := make(map[edgeKey]int, len(relations))
+	mergedRelations := make([]api.NoosphereRelation, 0, len(relations))
+	for _, rel := range relations {
+		if mapped, ok := remap[rel.FromID]; ok {
+			rel.FromID = mapped
+		}
+		if mapped, ok := remap[rel.ToID]; ok {
+			rel.ToID = mapped
+		}
+		if rel.FromID == rel.ToID {
+			continue
+		}
+		lbl := strings.TrimSpace(rel.Label)
+		if lbl == "" {
+			lbl = strings.TrimSpace(rel.Rel)
+		}
+		k := edgeKey{from: rel.FromID, to: rel.ToID, label: strings.ToLower(lbl)}
+		if existingIdx, exists := seenEdge[k]; exists {
+			if rel.Weight > mergedRelations[existingIdx].Weight {
+				mergedRelations[existingIdx] = rel
+			}
+			continue
+		}
+		seenEdge[k] = len(mergedRelations)
+		mergedRelations = append(mergedRelations, rel)
+	}
+
+	return mergedEntities, mergedRelations, remap
 }
 
 type projectedNode struct {
@@ -285,11 +424,12 @@ func constellationCacheKey(
 }
 
 func computeStratifiedLayout(
-	entities []api.NoosphereEntity,
-	relations []api.NoosphereRelation,
+	rawEntities []api.NoosphereEntity,
+	rawRelations []api.NoosphereRelation,
 	realms []api.NoosphereRealm,
 	activeRealmID string,
 ) stratifiedLayout {
+	entities, relations, selfRemap := consolidateSelfEntities(rawEntities, rawRelations)
 	panoramic := activeRealmID == "" && len(realms) > 1
 	degree := make(map[string]int, len(entities))
 	for _, rel := range relations {
@@ -647,6 +787,9 @@ func computeStratifiedLayout(
 		panoramic: panoramic,
 		layers:    layers,
 		nodes:     nodes,
+		entities:  entities,
+		relations: relations,
+		selfRemap: selfRemap,
 	}
 }
 
@@ -756,6 +899,12 @@ func (p *Page) cachedStratifiedLayout(snap pageSnapshot) stratifiedLayout {
 
 func (p *Page) renderConstellationTab(c *ui.Context, pal theme.Palette, snap pageSnapshot, svc ui.Services) {
 	layout := p.cachedStratifiedLayout(snap)
+	if mapped, ok := layout.selfRemap[p.constSelectedID]; ok && mapped != "" {
+		p.constSelectedID = mapped
+	}
+	if mapped, ok := layout.selfRemap[p.constHoveredID]; ok && mapped != "" {
+		p.constHoveredID = mapped
+	}
 
 	if p.constZoom <= 0 {
 		p.constZoom = 1.0
@@ -770,7 +919,7 @@ func (p *Page) renderConstellationTab(c *ui.Context, pal theme.Palette, snap pag
 	spotlightEdges := make(map[string]bool)
 	if focusID != "" {
 		spotlightNodes[focusID] = true
-		for _, rel := range snap.overview.Relations {
+		for _, rel := range layout.relations {
 			if rel.FromID == focusID || rel.ToID == focusID {
 				spotlightEdges[rel.ID] = true
 				spotlightNodes[rel.FromID] = true
@@ -794,7 +943,7 @@ func (p *Page) renderConstellationTab(c *ui.Context, pal theme.Palette, snap pag
 				p.renderAddEntityBar(c, pal, snap, svc)
 			}
 			if p.showAddRelation {
-				p.renderAddRelationBar(c, pal, snap, svc)
+				p.renderAddRelationBar(c, pal, snap, layout, svc)
 			}
 
 			ui.Row(c).
@@ -941,8 +1090,8 @@ func (p *Page) renderConstellationToolbar(c *ui.Context, pal theme.Palette, snap
 					if p.newRelFromID == "" && p.constSelectedID != "" {
 						p.newRelFromID = p.constSelectedID
 					}
-					if p.newRelFromID == "" && len(snap.overview.Entities) > 0 {
-						p.newRelFromID = snap.overview.Entities[0].ID
+					if p.newRelFromID == "" && len(layout.entities) > 0 {
+						p.newRelFromID = layout.entities[0].ID
 					}
 				}
 			}
@@ -997,9 +1146,9 @@ func (p *Page) renderAddEntityBar(c *ui.Context, pal theme.Palette, snap pageSna
 		})
 }
 
-func (p *Page) renderAddRelationBar(c *ui.Context, pal theme.Palette, snap pageSnapshot, svc ui.Services) {
+func (p *Page) renderAddRelationBar(c *ui.Context, pal theme.Palette, snap pageSnapshot, layout stratifiedLayout, svc ui.Services) {
 	entityName := func(id string) string {
-		for _, e := range snap.overview.Entities {
+		for _, e := range layout.entities {
 			if e.ID == id {
 				return e.Name
 			}
@@ -1026,7 +1175,7 @@ func (p *Page) renderAddRelationBar(c *ui.Context, pal theme.Palette, snap pageS
 
 			fromBtn := braunBtn(c, pal, "new-rel-from", "", "起点: "+entityName(p.newRelFromID), toneNeutral, 28)
 			fromBtn.PopoverMenuButton(func(m *ui.Menu) {
-				for _, e := range snap.overview.Entities {
+				for _, e := range layout.entities {
 					eid := e.ID
 					if m.Item(e.Name).Radio(p.newRelFromID == eid).Chosen() {
 						p.newRelFromID = eid
@@ -1038,7 +1187,7 @@ func (p *Page) renderAddRelationBar(c *ui.Context, pal theme.Palette, snap pageS
 
 			toBtn := braunBtn(c, pal, "new-rel-to", "", "终点: "+entityName(p.newRelToID), toneNeutral, 28)
 			toBtn.PopoverMenuButton(func(m *ui.Menu) {
-				for _, e := range snap.overview.Entities {
+				for _, e := range layout.entities {
 					eid := e.ID
 					if m.Item(e.Name).Radio(p.newRelToID == eid).Chosen() {
 						p.newRelToID = eid
@@ -1167,7 +1316,7 @@ func (p *Page) renderConstellationCanvas(
 			p.constDragPan = false
 			if wasDrag && !ev.Canceled && !moved {
 				if hitID := p.hitTestNode(ev.X, ev.Y); hitID != "" {
-					p.selectConstellationNode(hitID, snap.overview.Entities)
+					p.selectConstellationNode(hitID, layout.entities)
 					svc.Invalidate()
 				} else if p.constSelectedID != "" {
 					p.constSelectedID = ""
@@ -1353,7 +1502,7 @@ func (p *Page) renderConstellationCanvas(
 		}
 		var activeEdgeLabels []edgeLabelItem
 
-		for i, rel := range snap.overview.Relations {
+		for i, rel := range layout.relations {
 			fromN, okF := projByID[rel.FromID]
 			toN, okT := projByID[rel.ToID]
 			if !okF || !okT {
@@ -1623,9 +1772,9 @@ func (p *Page) renderConstellationCanvas(
 				}
 			}
 		}
-		hudSub := fmt.Sprintf("%d 节点 · %d 关联 · %d 层 · 拖拽旋转 · Shift+拖拽平移 · 滚轮缩放", len(projected), len(snap.overview.Relations), len(visibleLayers))
+		hudSub := fmt.Sprintf("%d 节点 · %d 关联 · %d 层 · 拖拽旋转 · Shift+拖拽平移 · 滚轮缩放", len(projected), len(layout.relations), len(visibleLayers))
 		if !p.constView3D {
-			hudSub = fmt.Sprintf("%d 节点 · %d 关联 · 2D 平面星图 · 拖拽平移 · 滚轮缩放", len(projected), len(snap.overview.Relations))
+			hudSub = fmt.Sprintf("%d 节点 · %d 关联 · 2D 平面星图 · 拖拽平移 · 滚轮缩放", len(projected), len(layout.relations))
 		}
 		hudTitleW := estimateLabelWidth(hudTitle, 12.5)
 		hudSubW := estimateLabelWidth(hudSub, 10.5)
@@ -1975,9 +2124,9 @@ func (p *Page) renderConstellationInspector(
 	svc ui.Services,
 ) {
 	var selected *api.NoosphereEntity
-	entByID := make(map[string]api.NoosphereEntity, len(snap.overview.Entities))
-	for i := range snap.overview.Entities {
-		e := snap.overview.Entities[i]
+	entByID := make(map[string]api.NoosphereEntity, len(layout.entities))
+	for i := range layout.entities {
+		e := layout.entities[i]
 		entByID[e.ID] = e
 		if e.ID == p.constSelectedID {
 			cp := e
@@ -1997,21 +2146,21 @@ func (p *Page) renderConstellationInspector(
 			ui.Scroll(c).Grow(1).FillWidth().Children(func() {
 				ui.Column(c).FillWidth().Padding(14, 14).Gap(12).Children(func() {
 					if selected == nil {
-						braunSectionHeader(c, pal, "orbit", "脉络检视", fmt.Sprintf("%d 节点 · %d 连线 · %d 层", len(snap.overview.Entities), len(snap.overview.Relations), len(layout.layers)), func() {
+						braunSectionHeader(c, pal, "orbit", "脉络检视", fmt.Sprintf("%d 节点 · %d 连线 · %d 层", len(layout.entities), len(layout.relations), len(layout.layers)), func() {
 							closeList := braunBtn(c, pal, "insp-list-close", "x", "", toneNeutral, 24).Label("收起节点列表")
 							if closeList.Clicked() {
 								p.constInspectorOpen = false
 							}
 						})
 
-						if len(snap.overview.Entities) == 0 {
+						if len(layout.entities) == 0 {
 							braunEmpty(c, pal, "orbit", "暂无脉络节点", "点击上方「新建节点」添加人物、项目、系统或目标节点。")
 							return
 						}
 
 						ui.Text(c, "点击画布节点或从下方列表快速聚焦：").FontSize(11.5).TextColor(pal.Muted)
 						ui.Column(c).FillWidth().Gap(6).Children(func() {
-							for _, e := range snap.overview.Entities {
+							for _, e := range layout.entities {
 								e := e
 								if p.constSearch != "" && !entityMatchesSearch(e, strings.ToLower(strings.TrimSpace(p.constSearch))) {
 									continue
@@ -2037,7 +2186,7 @@ func (p *Page) renderConstellationInspector(
 									braunBadge(c, entityKindLabel(e.Kind), pal.Muted, pal.WellBg)
 								})
 								if row.Clicked() {
-									p.selectConstellationNode(e.ID, snap.overview.Entities)
+									p.selectConstellationNode(e.ID, layout.entities)
 								}
 							}
 						})
@@ -2116,7 +2265,7 @@ func (p *Page) renderConstellationInspector(
 
 					// Connected Relations
 					var rels []api.NoosphereRelation
-					for _, rel := range snap.overview.Relations {
+					for _, rel := range layout.relations {
 						if rel.FromID == selected.ID || rel.ToID == selected.ID {
 							rels = append(rels, rel)
 						}

@@ -134,6 +134,9 @@ func makeCombinedView(st *state.Store, rail *sidebar.NavRail, sb *sidebar.Sideba
 
 func TestNavRailAndSidebarLightDarkRendering(t *testing.T) {
 	st := seedWorkbenchStore()
+	st.SetEnabledPlugins(map[string]bool{
+		"workspace-noosphere": true,
+	})
 	var switchedModes []string
 	var perfToggled, themeToggled int
 
@@ -962,7 +965,7 @@ func TestNavRailM2DestinationsBadgesAndUtilities(t *testing.T) {
 		}
 	}
 
-	// Verify full direct Left NavRail renders cleanly with zero vertical overlap at 900px height.
+	// Verify fresh-install Left NavRail only shows the 7 default destinations and hides opt-in modules!
 	tt := ui.NewTesterWith(makeCombinedView(st, rail, sb), 640, 900, ui.TesterOptions{Now: fixedNow})
 
 	// Artificial mega-bucket labels "协作" and "运维" MUST NOT exist on the Left NavRail!
@@ -971,6 +974,30 @@ func TestNavRailM2DestinationsBadgesAndUtilities(t *testing.T) {
 			t.Fatalf("Left NavRail must NOT contain %q; texts=%v", forbidden, tt.Texts())
 		}
 	}
+
+	// Fresh-install minimal NavRail: 3 core + 4 default-enabled workspace plugins.
+	freshNavLabels := []string{"会话", "Bot", "待办", "账号", "会议", "通道", "哨兵"}
+	for _, lbl := range freshNavLabels {
+		if r, ok := tt.Find(lbl); !ok || r.W <= 0 || r.H <= 0 {
+			t.Fatalf("expected fresh-install NavRail destination %q visible, got %+v (texts=%v)", lbl, r, tt.Texts())
+		}
+	}
+	for _, hiddenDefaultOff := range []string{"识海", "矩阵", "群聊", "统计", "算力", "工位", "复盘", "成长", "备份"} {
+		if tt.HasText(hiddenDefaultOff) {
+			t.Fatalf("opt-in workspace plugin %q should be hidden on fresh install; texts=%v", hiddenDefaultOff, tt.Texts())
+		}
+	}
+
+	// Enable the 6 opt-in main-rail plugins and verify full 13-destination ordering, badges, and zero overlap.
+	st.SetEnabledPlugins(map[string]bool{
+		"workspace-noosphere":         true,
+		"workspace-monitor":           true,
+		"workspace-groups":            true,
+		"workspace-analytics-gateway": true,
+		"colab-compute":               true,
+		"workspace-collab-stage":      true,
+	})
+	tt.Frame()
 
 	// Exact 1:1 original Astrorder Left NavRail order & labels (Sidebar.tsx + live /chat)
 	expectedNavLabels := []string{"会话", "识海", "Bot", "待办", "矩阵", "群聊", "统计", "账号", "会议", "算力", "通道", "哨兵", "工位"}

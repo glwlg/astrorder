@@ -52,6 +52,10 @@ func TestNavRailHiddenClickChatEntersNoosphereChatHome(t *testing.T) {
 
 	rail := sidebar.NewNavRail(st, nil, cb)
 	sb := sidebar.NewSidebar(st, nil, cb)
+	st.SetEnabledPlugins(map[string]bool{
+		"workspace-noosphere":         true,
+		"workspace-analytics-gateway": true,
+	})
 	tt := ui.NewTesterWith(makeCombinedView(st, rail, sb), 900, 760, ui.TesterOptions{Now: fixedNow})
 
 	// 1. Clicking 会话 while already inside an active chat session invokes OnReturnChatHome.
@@ -87,6 +91,7 @@ func TestNavRailHiddenClickChatEntersNoosphereChatHome(t *testing.T) {
 
 func TestNavRailHiddenAnalyticsHoverCard(t *testing.T) {
 	st := seedWorkbenchStore()
+	st.SetPluginEnabled("workspace-analytics-gateway", true)
 
 	var usageHits int
 	var mu sync.Mutex
@@ -390,6 +395,8 @@ func TestNavRailHiddenCollapsedSidebarPeekAndLiveDots(t *testing.T) {
 	}
 
 	// Verify live indicator tooltips exist cleanly (sanity check via accessibility tree).
+	st.SetPluginEnabled("workspace-groups", true)
+	tt.Frame()
 	accAll := tt.AccessAll()
 	var foundMeetingRec, foundGroupsBusy bool
 	for _, a := range accAll {

@@ -90,14 +90,7 @@ func (m *MobileApp) ensureMobileMarkdown(p theme.Palette) {
 	m.mdOpts.Extensions = parser.Default
 	m.mdOpts.ShareSelection = true
 	m.mdOpts.OnLink = func(dest string) {
-		lower := strings.ToLower(strings.TrimSpace(dest))
-		if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "mailto:") {
-			go func(u string) {
-				_ = mygo.Shell.OpenExternal(u)
-			}(dest)
-			return
-		}
-		m.pushToast("已复制链接："+dest, state.ToastInfo)
+		m.handleMarkdownLink(dest)
 	}
 }
 
@@ -2963,6 +2956,7 @@ func (m *MobileApp) sendComposerMessage(snap *mobileSnap) {
 		}
 		optimisticAtts = append(optimisticAtts, a)
 	}
+	outgoingText := state.ExpandSystemMentions(text, api.ScopeKey(agentID, sessionID))
 	if m.store != nil {
 		nowStr := time.Now().UTC().Format(time.RFC3339)
 		localMsg := api.Message{
@@ -2971,7 +2965,7 @@ func (m *MobileApp) sendComposerMessage(snap *mobileSnap) {
 			AgentID:     agentID,
 			Role:        "user",
 			Kind:        "message",
-			Text:        text,
+			Text:        outgoingText,
 			Attachments: optimisticAtts,
 			CreatedAt:   nowStr,
 		}
@@ -3033,7 +3027,7 @@ func (m *MobileApp) sendComposerMessage(snap *mobileSnap) {
 		cmd, err := cl.SendMessage(ctx, api.SendMessageRequest{
 			SessionID:     sessionID,
 			AgentID:       agentID,
-			Text:          text,
+			Text:          outgoingText,
 			AttachmentIDs: finalAttIDs,
 			Provider:      provider,
 			Model:         model,

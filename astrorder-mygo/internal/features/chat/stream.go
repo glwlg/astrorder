@@ -837,13 +837,28 @@ func messageToProcessStep(m api.Message, allowRunning bool) state.ProcessStep {
 	return step
 }
 
-func (v *View) renderStream(c *ui.Context, p theme.Palette, snap *viewSnapshot, rows []streamRow, readingW, padLeft, padRight float32) {
+func (v *View) renderStream(c *ui.Context, p theme.Palette, snap *viewSnapshot, rows []streamRow, availW, readingW, padLeft, padRight float32) {
 	// Smooth follow-bottom with zero bouncy overshoot (pure EaseOut curve).
 	if v.listState.Key == nil {
 		v.listState.Key = v.streamRowKey
 	}
 	v.listState.FollowEnd = true
 	v.listState.FollowAnimation = chatFollowAnimation
+
+	now := c.Now()
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if v.minimapHighlightID != "" && !now.Before(v.minimapHighlightUntil) {
+		v.minimapHighlightID = ""
+	}
+	// Commit previous layout pass's visible row span (zero ListState.Visible() double-rebuilds).
+	if v.minimapLayoutFirst <= v.minimapLayoutLast && v.minimapLayoutLast < len(rows) {
+		v.minimapVisFirst = v.minimapLayoutFirst
+		v.minimapVisLast = v.minimapLayoutLast
+	}
+	v.minimapLayoutFirst = len(rows)
+	v.minimapLayoutLast = -1
 
 	paginationChecked := v.streamPaginationCheckedKey == snap.SessionKey
 	fitsViewport := v.listScrollState.MaxY <= 1
@@ -876,6 +891,12 @@ func (v *View) renderStream(c *ui.Context, p theme.Palette, snap *viewSnapshot, 
 		rowPadRight := padRight
 		boundReadingCol := false
 		list := ui.List(listCtx, &v.listState, len(rows), func(i int) {
+			if i < v.minimapLayoutFirst {
+				v.minimapLayoutFirst = i
+			}
+			if i > v.minimapLayoutLast {
+				v.minimapLayoutLast = i
+			}
 			r := &rows[i]
 			ui.Row(c).
 				WidthPercent(100).
@@ -961,6 +982,8 @@ func (v *View) renderStream(c *ui.Context, p theme.Palette, snap *viewSnapshot, 
 					}
 				})
 		}
+		// Right-side message quick-jump rail ("星轨时间轴", 1:1 TurnMinimap.tsx).
+		v.renderTurnMinimap(c, p, snap, rows, availW, atEnd, now)
 	})
 }
 
@@ -1026,14 +1049,18 @@ func (v *View) renderUserMessage(c *ui.Context, p theme.Palette, snap *viewSnaps
 
 	ui.Column(c.Key(cached.uiKey)).WidthPercent(100).AlignItems(ui.End).Gap(5).Children(func() {
 		if hasBubbleContent {
-			ui.Column(c).
+			jumpHighlight := v.minimapHighlightID != "" && v.minimapHighlightID == msg.ID
+			bubble := ui.Column(c).
 				MaxWidth(maxBubbleW).
 				Padding(11, 15).
 				Gap(8).
 				Radius(14, 14, 5, 14).
 				Background(p.UserBubbleBg).
-				Border(1, p.UserBubbleBorder).
-				Children(func() {
+				Border(1, p.UserBubbleBorder)
+			if jumpHighlight {
+				bubble.Border(2, p.Blue).Shadow(0, 0, 0, 3, p.Blue.Alpha(0.28))
+			}
+			bubble.Children(func() {
 					// 1. Optional skill badges stripped from prompt wrapper
 					if len(parsed.SkillBadges) > 0 {
 						ui.Row(c).Wrap().Gap(5).Children(func() {

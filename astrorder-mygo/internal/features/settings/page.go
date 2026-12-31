@@ -69,6 +69,8 @@ var tabAliases = map[string]string{
 	"privacy":           state.SettingsTabRedaction,
 	"browser-redaction": state.SettingsTabRedaction,
 	"extensions":        state.SettingsTabPlugins,
+	"runtime":           state.SettingsTabPlugins,
+	"local-runtime":     state.SettingsTabPlugins,
 	"studio":            state.SettingsTabPlugins,
 	"perf":              state.SettingsTabDiagnostics,
 	"telemetry":         state.SettingsTabDiagnostics,
@@ -86,7 +88,7 @@ var canonicalTabs = []TabSpec{
 	{ID: state.SettingsTabGeneral, Label: "常规与外观", Subtitle: "管理工作模式、桌面启动行为、明暗外观与界面主题配色", Icon: "sliders", SkeuoIcon: "sliders", Group: GroupBasic},
 	{ID: state.SettingsTabModels, Label: "AI 供应商", Subtitle: "可直接对接已接入的 AI 助手引擎（免 API Key）或添加多个 AI 供应商", Icon: "cpu", SkeuoIcon: "compute", Group: GroupBasic},
 	{ID: state.SettingsTabSecrets, Label: "密钥管理", Subtitle: "通用加密密钥保险库：本机加密保存任意平台的密钥并按专才 Bot 最小权限授权", Icon: "approval-strict", SkeuoIcon: "approval-strict", Group: GroupBasic},
-	{ID: state.SettingsTabRedaction, Label: "隐私脱敏", Subtitle: "每张发给模型的浏览器截图、页面快照与文档沙箱都在本机完成敏感词替换", Icon: "shield", SkeuoIcon: "", Group: GroupBasic},
+	{ID: state.SettingsTabRedaction, Label: "隐私脱敏", Subtitle: "每张发给模型的浏览器截图与页面快照都在本机完成敏感词替换", Icon: "shield", SkeuoIcon: "", Group: GroupBasic},
 	{ID: state.SettingsTabIntegrations, Label: "常用集成", Subtitle: "将常用办公站点、在线文档、企业邮箱或内部系统固定到侧边栏", Icon: "external-link", SkeuoIcon: "plug", Group: GroupBasic},
 	{ID: state.SettingsTabShortcuts, Label: "快捷键", Subtitle: "修改后立即生效，自动保存在本机。Mac 使用 Command 代替 Ctrl。", Icon: "keyboard", SkeuoIcon: "keyboard", Group: GroupBasic},
 	{ID: state.SettingsTabPlugins, Label: "功能与插件", Subtitle: "按能力分类管理全部工作台扩展、开发工具与本地运行时", Icon: "puzzle", SkeuoIcon: "plugins", Group: GroupBasic},
@@ -237,8 +239,6 @@ type asyncMailbox struct {
 	redactionTest     api.BrowserRedactionTestResult
 	hasRedactionEvs   bool
 	redactionEvents   []map[string]any
-	hasSandboxStatus  bool
-	sandboxStatus     map[string]any
 
 	// Integrations
 	hasIntegrations bool
@@ -274,6 +274,31 @@ type asyncMailbox struct {
 	pendingPerms       []string
 	pendingPermDetail  string
 
+	// Local Runtimes & Toolchain (/api/v1/toolchain/*)
+	hasToolchainTargets   bool
+	toolchainTargets      []api.ToolchainTarget
+	hasToolchainReport    bool
+	toolchainReportEnv    string
+	toolchainReport       api.ToolchainReport
+	toolchainErr          string
+	hasToolchainNetwork   bool
+	toolchainNetwork      api.ToolchainNetworkSettings
+	hasToolchainNetSaved  bool
+	toolchainNetSaved     api.ToolchainNetworkSettings
+	toolchainNetErr       string
+	hasToolchainJob       bool
+	toolchainJob          api.ToolchainInstallJob
+	toolchainJobErr       string
+	hasToolchainVal       bool
+	toolchainValTool      string
+	toolchainVal          api.ToolchainValidateResult
+	toolchainValErr       string
+	hasToolchainPathSaved bool
+	toolchainPathTool     string
+	toolchainPathRes      api.ToolchainSaveExecutableResult
+	toolchainPathErr      string
+	toolchainPollGen      uint64
+
 	// Diagnostics
 	hasDiagSummary   bool
 	diagSummary      api.ClientPerfSummary
@@ -285,10 +310,17 @@ type asyncMailbox struct {
 	updateStatus    api.AppUpdateStatus
 
 	// Connections
-	hasConnections bool
-	connsSnap      api.ConnectionsSnapshot
-	envs           []api.EnvironmentInfo
-	connTestMsg    map[string]string
+	hasConnections    bool
+	connsSnap         api.ConnectionsSnapshot
+	envs              []api.EnvironmentInfo
+	connTestMsg       map[string]string
+	hasUpgradeTargets bool
+	upgradeTargets    []api.AgentUpgradeTarget
+	upgradeTargetsErr string
+	hasUpgradeJob     bool
+	upgradeJob        *api.AgentUpgradeJob
+	upgradeJobErr     string
+	upgradePollGen    uint64
 
 	// Capability Center (/api/v1/capabilities/* + /api/v1/mcp-gateway/*)
 	hasCapTargets     bool
@@ -377,12 +409,17 @@ func (p *Page) SetTab(tab string) {
 		return
 	}
 	norm := NormalizeTab(tab)
+	clean := strings.ToLower(strings.TrimSpace(tab))
 	p.mu.Lock()
 	p.activeTab = norm
 	if IsAdvancedTab(norm) && p.general.appProfile != "office" {
 		p.settingsMode = SettingsModeAdvanced
 	}
 	p.mu.Unlock()
+	if clean == "runtime" || clean == "local-runtime" {
+		p.plugins.category = PluginCatRuntime
+		p.plugins.showMarketplace = false
+	}
 	if p.store != nil {
 		r, sub := p.store.CurrentRoute()
 		if r == state.RouteSettings && sub != norm {

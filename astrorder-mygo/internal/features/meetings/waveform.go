@@ -660,9 +660,9 @@ func (p *Page) renderWaveformPlayer(c *ui.Context, pal theme.Palette, rec *api.M
 		Border(1, pal.Border).
 		Shrink(0).
 		Children(func() {
-			// Header: track title, format pill, pitch-preserve indicator, speed buttons, download & re-transcribe
+			// Header Row 1: track title + format & pitch badges + file actions (always legible, never squeezed to "...")
 			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Grow(1).MinWidth(140).Children(func() {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Grow(1).MinWidth(200).Children(func() {
 					if svg := theme.Icon("mic"); svg != nil {
 						ui.Icon(c, svg).FontSize(13).TextColor(pal.Orange).Shrink(0)
 					}
@@ -685,7 +685,32 @@ func (p *Page) renderWaveformPlayer(c *ui.Context, pal theme.Palette, rec *api.M
 					}
 				})
 
-				// Audio attachment switcher when multiple audio files exist
+				if activeAtt != nil && rec != nil {
+					reBtn := smallGhostButton(c, pal, "waveform-retranscribe", "refresh", "重新转写").
+						Height(25).
+						Padding(0, 8).
+						Tooltip("使用本地引擎重新对当前录音附件执行分段与声纹转写")
+					if reBtn.Clicked() {
+						p.retranscribeAttachmentAsync(*rec, *activeAtt)
+					}
+					dlBtn := smallGhostButton(c, pal, "waveform-download", "download", "下载音频").
+						Height(25).
+						Padding(0, 8)
+					if dlBtn.Clicked() {
+						p.downloadAudioAttachmentAsync(*activeAtt, c.Services())
+					}
+				}
+
+				if ws.SourceURL != "" {
+					extBtn := smallGhostButton(c, pal, "waveform-open-ext", "external-link", "外部播放").Height(25).Padding(0, 8)
+					if extBtn.Clicked() {
+						p.openExternal(ws.SourceURL, c.Services())
+					}
+				}
+			})
+
+			// Header Row 2: multi-track selector (if >1) + pitch-preserved playback speed strip
+			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
 				if len(audioAtts) > 1 {
 					ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
 						for i, att := range audioAtts {
@@ -695,7 +720,7 @@ func (p *Page) renderWaveformPlayer(c *ui.Context, pal theme.Palette, rec *api.M
 							if att.Name != "" && len([]rune(att.Name)) <= 12 {
 								label = att.Name
 							}
-							btn := segmentedChip(c, pal, fmt.Sprintf("audio-track-%d", i), label, active)
+							btn := segmentedChip(c, pal, fmt.Sprintf("audio-track-%d", i), label, active).Height(22)
 							if btn.Clicked() {
 								p.selectedAudioIdx = i
 								p.syncMeetingAudio(rec)
@@ -704,41 +729,18 @@ func (p *Page) renderWaveformPlayer(c *ui.Context, pal theme.Palette, rec *api.M
 					})
 				}
 
-				// Pitch-preserved speed controls: 0.75x / 1.0x / 1.25x / 1.5x / 2.0x
+				ui.Text(c, "倍速").FontSize(11).TextColor(pal.Subtle).NoWrap()
 				ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(0).Children(func() {
 					for _, spd := range playbackSpeeds {
 						spd := spd
 						lbl := formatSpeedLabel(spd)
 						active := normalizeSpeed(ws.Speed) == spd
-						btn := segmentedChip(c, pal, "speed-"+lbl, lbl, active)
+						btn := segmentedChip(c, pal, "speed-"+lbl, lbl, active).Height(22).Padding(0, 7)
 						if btn.Clicked() {
 							p.player.setSpeed(spd)
 						}
 					}
 				})
-
-				if activeAtt != nil && rec != nil {
-					reBtn := smallGhostButton(c, pal, "waveform-retranscribe", "refresh", "重新转写").
-						Height(26).
-						Padding(0, 8).
-						Tooltip("使用本地引擎重新对当前录音附件执行分段与声纹转写")
-					if reBtn.Clicked() {
-						p.retranscribeAttachmentAsync(*rec, *activeAtt)
-					}
-					dlBtn := smallGhostButton(c, pal, "waveform-download", "download", "下载音频").
-						Height(26).
-						Padding(0, 8)
-					if dlBtn.Clicked() {
-						p.downloadAudioAttachmentAsync(*activeAtt, c.Services())
-					}
-				}
-
-				if ws.SourceURL != "" {
-					extBtn := smallGhostButton(c, pal, "waveform-open-ext", "external-link", "外部播放").Height(26).Padding(0, 8)
-					if extBtn.Clicked() {
-						p.openExternal(ws.SourceURL, c.Services())
-					}
-				}
 			})
 
 			// Main controls + interactive waveform canvas

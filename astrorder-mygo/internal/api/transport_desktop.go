@@ -272,9 +272,11 @@ func discoverTokenViaCtl(stateDir string) string {
 }
 
 func defaultHTTPClient() *http.Client {
+	// Rely on per-request context deadlines (with a 25s fallback in Client.doRaw when ctx
+	// has no deadline) so long-running requests like meeting summarization (130s) or audio
+	// file transcription (120s) are never aborted prematurely at 25s.
 	return &http.Client{
 		Transport: netproxy.Transport().Clone(),
-		Timeout:   25 * time.Second,
 	}
 }
 

@@ -466,7 +466,9 @@ func TestFileExplorerContextMenuActionsAndModals(t *testing.T) {
 		return deletedPath == "/ws/demo/notes.md"
 	})
 
-	// 8. Right-click SQL file -> 在 DBX 数据库中打开
+	// 8. Right-click SQL file -> 在 DBX 数据库中打开 (requires dbx-viewer enabled)
+	store.SetPluginEnabled("dbx-viewer", true)
+	tt.Frame()
 	if err := tt.RightClick("query.sql"); err != nil {
 		t.Fatalf("right click query.sql: %v", err)
 	}

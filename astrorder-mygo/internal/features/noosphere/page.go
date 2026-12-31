@@ -71,15 +71,45 @@ type Page struct {
 	connectors     []api.NoosphereConnectorInfo
 	capsulePreview *api.NoosphereCapsuleResponse
 
-	// Self / Flow domain data
-	selfState    api.NoosphereSelf
-	selfFlow     api.NoosphereSelfFlow
-	selfUnread   int
-	selfMessages []api.NoosphereSelfMessage
-	decisions    api.NoosphereDecisionsResponse
-	briefings    []api.NoosphereBattleBriefing
-	loops        api.NoosphereOpenLoopsResponse
-	dreamRuns    []api.NoosphereDreamRun
+	// Self / Flow / Study / Boundaries / Inbox domain data
+	selfState              api.NoosphereSelf
+	selfFlow               api.NoosphereSelfFlow
+	selfLoadedSelf         bool
+	selfLoadedFlow         bool
+	selfFlowErr            string
+	selfErr                string
+	selfUnread             int
+	selfMessages           []api.NoosphereSelfMessage
+	selfMsgRealms          map[string]string
+	selfMsgRevision        int
+	selfMsgMore            bool
+	selfMsgLoading         bool
+	selfMsgErr             string
+	selfMsgLoadedTopic     string
+	selfActionErr          string
+	selfActionNotice       string
+	selfImages             map[string]*selfCachedImg
+	selfStudyCache         map[string]api.NoosphereStudyArtifact
+	selfStudyRaw           map[string][]byte
+	selfStudyErr           map[string]string
+	selfStudyLoading       map[string]bool
+	selfStudyTryBusy       bool
+	selfStudyTryResult     string
+	selfStudyTryErr        string
+	selfAgentModels        map[string][]api.ModelChoice
+	selfAgentModelsLoading map[string]bool
+	selfAIProviders        []api.AIProviderPublic
+	selfAIProvidersLoaded  bool
+	selfAIProvidersLoading bool
+	selfPollCancel         func()
+	selfPollRealm          string
+	selfInboxSending       bool
+	selfInboxErr           string
+	selfResetScopeDraft    bool
+	decisions              api.NoosphereDecisionsResponse
+	briefings              []api.NoosphereBattleBriefing
+	loops                  api.NoosphereOpenLoopsResponse
+	dreamRuns              []api.NoosphereDreamRun
 
 	// Council & Ghostwrite domain data
 	councilRuns      []api.NoosphereCouncilRun
@@ -214,17 +244,52 @@ type Page struct {
 	newMountRealmID      string
 	mountConfirmDelID    string
 
-	// Flow / Self chamber forms & filters
-	selfSection        string // flow | inbox | life | self | briefings
-	selfMsgFilter      string // all | unread
-	selfReplyTargetID  string
-	selfReplyText      string
-	flowTopicBuf       string
-	flowHoursBuf       string
-	travelDestBuf      string
-	loopFilter         string // kept for compatibility with existing callers
-	briefingKind       string // morning | evening | pre_meeting
-	briefingTopicBuf   string
+	// Flow / Self chamber forms & filters (5 classic tabs: flow | life | self | study | boundaries)
+	selfSection             string // flow | life | self | study | boundaries
+	selfMsgFilter           string // all | unread
+	selfReplyTargetID       string
+	selfReplyText           string
+	flowTopicBuf            string
+	flowRealmBuf            string
+	flowHoursBuf            string
+	flowClearConfirm        bool
+	flowResearchOpen        map[string]bool
+	flowResearchQuery       map[string]string
+	flowResearchPage        map[string]string
+	flowFeedbackOpen        map[string]bool
+	flowFeedbackText        map[string]string
+	flowRunsOpen            map[string]bool
+	travelDestBuf           string
+	lifeOnlyBookmarked      bool
+	selfPreviewImg          *selfImagePreview
+	studySelectedID         string
+	studyTryInput           string
+	studyConfirmDelID       string
+	studyRunsOpen           bool
+	studyRefOpen            map[string]bool
+	selfLongReviewCasesOpen bool
+	selfSelectedRealms      []string
+	selfSelectedRealmsDirty bool
+	selfSelectedSenses      []string
+	selfSelectedSensesDirty bool
+	selfDailyLimitBuf       string
+	selfNewHostedModelBuf   string
+	selfChannelTagsOpen     bool
+	selfSleepHistoryOpen    bool
+	selfSensesPreviewOpen   bool
+	selfInboxOpen           bool
+	selfInboxThreadID       string
+	selfInboxThreadTitle    string
+	selfInboxSelectedTopic  string
+	selfInboxClearedAuto    bool
+	selfInboxPinnedReplyID  string
+	selfInboxReplyDraft     string
+	selfInboxReplyCmdID     string
+	selfInboxFeedbackOpen   bool
+	selfInboxFeedbackText   string
+	loopFilter              string // kept for compatibility with existing callers
+	briefingKind            string // morning | evening | pre_meeting
+	briefingTopicBuf        string
 
 	// Council & Ghostwrite & Decisions forms & filters
 	councilSubMode       string // council | ghostwrite | decisions
@@ -295,10 +360,25 @@ func NewPage(store *state.Store, client *api.Client, cb PageCallbacks) *Page {
 		newMountAutoMode:    "manual",
 		newMountMinConfPct:  90,
 		newMountNotifyIM:    true,
-		selfSection:         "flow",
-		selfMsgFilter:       "all",
-		flowHoursBuf:        "72",
-		loopFilter:          "all",
+		selfSection:             "flow",
+		selfMsgFilter:           "all",
+		flowHoursBuf:            "24",
+		selfDailyLimitBuf:       "6",
+		selfImages:              make(map[string]*selfCachedImg),
+		selfStudyCache:          make(map[string]api.NoosphereStudyArtifact),
+		selfStudyRaw:            make(map[string][]byte),
+		selfStudyErr:            make(map[string]string),
+		selfStudyLoading:        make(map[string]bool),
+		selfAgentModels:         make(map[string][]api.ModelChoice),
+		selfAgentModelsLoading:  make(map[string]bool),
+		flowResearchOpen:        make(map[string]bool),
+		flowResearchQuery:       make(map[string]string),
+		flowResearchPage:        make(map[string]string),
+		flowFeedbackOpen:        make(map[string]bool),
+		flowFeedbackText:        make(map[string]string),
+		flowRunsOpen:            make(map[string]bool),
+		studyRefOpen:            make(map[string]bool),
+		loopFilter:              "all",
 		briefingKind:        "morning",
 		councilSubMode:      "council",
 		councilReviewDays:   14,
@@ -372,14 +452,38 @@ type pageSnapshot struct {
 	connectors     []api.NoosphereConnectorInfo
 	capsulePreview *api.NoosphereCapsuleResponse
 
-	selfState    api.NoosphereSelf
-	selfFlow     api.NoosphereSelfFlow
-	selfUnread   int
-	selfMessages []api.NoosphereSelfMessage
-	decisions    api.NoosphereDecisionsResponse
-	briefings    []api.NoosphereBattleBriefing
-	loops        api.NoosphereOpenLoopsResponse
-	dreamRuns    []api.NoosphereDreamRun
+	selfState              api.NoosphereSelf
+	selfFlow               api.NoosphereSelfFlow
+	selfLoadedSelf         bool
+	selfLoadedFlow         bool
+	selfFlowErr            string
+	selfErr                string
+	selfUnread             int
+	selfMessages           []api.NoosphereSelfMessage
+	selfMsgRealms          map[string]string
+	selfMsgRevision        int
+	selfMsgMore            bool
+	selfMsgLoading         bool
+	selfMsgErr             string
+	selfActionErr          string
+	selfActionNotice       string
+	selfImages             map[string]*selfCachedImg
+	selfStudyCache         map[string]api.NoosphereStudyArtifact
+	selfStudyErr           map[string]string
+	selfStudyLoading       map[string]bool
+	selfStudyTryBusy       bool
+	selfStudyTryResult     string
+	selfStudyTryErr        string
+	selfAgentModels        map[string][]api.ModelChoice
+	selfAgentModelsLoading map[string]bool
+	selfAIProviders        []api.AIProviderPublic
+	selfAIProvidersLoaded  bool
+	selfInboxSending       bool
+	selfInboxErr           string
+	decisions              api.NoosphereDecisionsResponse
+	briefings              []api.NoosphereBattleBriefing
+	loops                  api.NoosphereOpenLoopsResponse
+	dreamRuns              []api.NoosphereDreamRun
 
 	councilRuns      []api.NoosphereCouncilRun
 	styleDNA         api.NoosphereStyleDNAProfile
@@ -453,14 +557,72 @@ func (p *Page) snapshot() pageSnapshot {
 		cp := *p.capsulePreview
 		snap.capsulePreview = &cp
 	}
-	snap.selfState = p.selfState
-	snap.selfFlow = p.selfFlow
-	snap.selfFlow.Topics = append([]api.NoosphereSelfFlowTopic(nil), p.selfFlow.Topics...)
-	snap.selfFlow.Archived = append([]api.NoosphereSelfFlowTopic(nil), p.selfFlow.Archived...)
-	snap.selfFlow.Dreams = append([]api.NoosphereSelfDream(nil), p.selfFlow.Dreams...)
-	snap.selfFlow.Postcards = append([]api.NoosphereSelfPostcard(nil), p.selfFlow.Postcards...)
+	snap.selfState = cloneNoosphereSelf(p.selfState)
+	snap.selfFlow = cloneNoosphereSelfFlow(p.selfFlow)
+	snap.selfLoadedSelf = p.selfLoadedSelf
+	snap.selfLoadedFlow = p.selfLoadedFlow
+	snap.selfFlowErr = p.selfFlowErr
+	snap.selfErr = p.selfErr
 	snap.selfUnread = p.selfUnread
 	snap.selfMessages = append([]api.NoosphereSelfMessage(nil), p.selfMessages...)
+	if len(p.selfMsgRealms) > 0 {
+		snap.selfMsgRealms = make(map[string]string, len(p.selfMsgRealms))
+		for k, v := range p.selfMsgRealms {
+			snap.selfMsgRealms[k] = v
+		}
+	}
+	snap.selfMsgRevision = p.selfMsgRevision
+	snap.selfMsgMore = p.selfMsgMore
+	snap.selfMsgLoading = p.selfMsgLoading
+	snap.selfMsgErr = p.selfMsgErr
+	snap.selfActionErr = p.selfActionErr
+	snap.selfActionNotice = p.selfActionNotice
+	if len(p.selfImages) > 0 {
+		snap.selfImages = make(map[string]*selfCachedImg, len(p.selfImages))
+		for k, v := range p.selfImages {
+			if v != nil {
+				cp := *v
+				snap.selfImages[k] = &cp
+			}
+		}
+	}
+	if len(p.selfStudyCache) > 0 {
+		snap.selfStudyCache = make(map[string]api.NoosphereStudyArtifact, len(p.selfStudyCache))
+		for k, v := range p.selfStudyCache {
+			snap.selfStudyCache[k] = v
+		}
+	}
+	if len(p.selfStudyErr) > 0 {
+		snap.selfStudyErr = make(map[string]string, len(p.selfStudyErr))
+		for k, v := range p.selfStudyErr {
+			snap.selfStudyErr[k] = v
+		}
+	}
+	if len(p.selfStudyLoading) > 0 {
+		snap.selfStudyLoading = make(map[string]bool, len(p.selfStudyLoading))
+		for k, v := range p.selfStudyLoading {
+			snap.selfStudyLoading[k] = v
+		}
+	}
+	snap.selfStudyTryBusy = p.selfStudyTryBusy
+	snap.selfStudyTryResult = p.selfStudyTryResult
+	snap.selfStudyTryErr = p.selfStudyTryErr
+	if len(p.selfAgentModels) > 0 {
+		snap.selfAgentModels = make(map[string][]api.ModelChoice, len(p.selfAgentModels))
+		for k, v := range p.selfAgentModels {
+			snap.selfAgentModels[k] = append([]api.ModelChoice(nil), v...)
+		}
+	}
+	if len(p.selfAgentModelsLoading) > 0 {
+		snap.selfAgentModelsLoading = make(map[string]bool, len(p.selfAgentModelsLoading))
+		for k, v := range p.selfAgentModelsLoading {
+			snap.selfAgentModelsLoading[k] = v
+		}
+	}
+	snap.selfAIProviders = append([]api.AIProviderPublic(nil), p.selfAIProviders...)
+	snap.selfAIProvidersLoaded = p.selfAIProvidersLoaded
+	snap.selfInboxSending = p.selfInboxSending
+	snap.selfInboxErr = p.selfInboxErr
 	snap.decisions = p.decisions
 	snap.decisions.Items = append([]api.NoosphereDecisionRecord(nil), p.decisions.Items...)
 	snap.decisions.Due = append([]api.NoosphereDecisionRecord(nil), p.decisions.Due...)
@@ -528,6 +690,8 @@ func (p *Page) consumePendingUIUpdates() {
 	p.clearRealmForm = false
 	clearFlowTopic := p.clearFlowTopicForm
 	p.clearFlowTopicForm = false
+	resetScope := p.selfResetScopeDraft
+	p.selfResetScopeDraft = false
 	selEnt := p.pendingSelectEntID
 	p.pendingSelectEntID = ""
 	selCouncil := p.pendingCouncilID
@@ -572,6 +736,9 @@ func (p *Page) consumePendingUIUpdates() {
 	if clearReply {
 		p.selfReplyText = ""
 		p.selfReplyTargetID = ""
+		p.selfInboxReplyDraft = ""
+		p.selfInboxReplyCmdID = ""
+		p.selfInboxPinnedReplyID = ""
 	}
 	if clearDec {
 		p.decTitleBuf = ""
@@ -601,6 +768,13 @@ func (p *Page) consumePendingUIUpdates() {
 	if clearFlowTopic {
 		p.flowTopicBuf = ""
 		p.travelDestBuf = ""
+		p.flowClearConfirm = false
+	}
+	if resetScope {
+		p.selfSelectedRealms = nil
+		p.selfSelectedRealmsDirty = false
+		p.selfSelectedSenses = nil
+		p.selfSelectedSensesDirty = false
 	}
 	if selEnt != "" {
 		p.constSelectedID = selEnt
@@ -933,8 +1107,6 @@ func (p *Page) loadSelfChamber(realmID string, svc ui.Services) {
 		flowInfo, fErr := p.client.GetNoosphereSelfFlow(ctx, realmID)
 		msgs, mErr := p.client.ListNoosphereSelfMessages(ctx, 0, "")
 		unread, uErr := p.client.GetNoosphereSelfUnread(ctx)
-		briefs, bErr := p.client.ListNoosphereBriefings(ctx, realmID, 12)
-		dRuns, drErr := p.client.ListNoosphereDreamRuns(ctx, realmID, 10)
 		if p.selfSeq.Load() != seq {
 			return
 		}
@@ -943,23 +1115,29 @@ func (p *Page) loadSelfChamber(realmID string, svc ui.Services) {
 		p.loadingSelf = false
 		if sErr == nil {
 			p.selfState = selfInfo
+			p.selfLoadedSelf = true
+			p.selfErr = ""
+		} else {
+			p.selfErr = sErr.Error()
 		}
 		if fErr == nil {
 			p.selfFlow = flowInfo
+			p.selfLoadedFlow = true
+			p.selfFlowErr = ""
+		} else {
+			p.selfFlowErr = fErr.Error()
 		}
 		if mErr == nil {
 			p.selfMessages = msgs.Items
+			p.selfMsgRealms = msgs.Realms
+			p.selfMsgRevision = msgs.Revision
+			p.selfMsgMore = msgs.More
+			p.selfMsgErr = ""
 		}
 		if uErr == nil {
 			p.selfUnread = unread
-		} else if sErr == nil {
+		} else if sErr == nil && selfInfo.UnreadCount > 0 {
 			p.selfUnread = selfInfo.UnreadCount
-		}
-		if bErr == nil {
-			p.briefings = briefs
-		}
-		if drErr == nil {
-			p.dreamRuns = dRuns
 		}
 		p.mu.Unlock()
 		p.notifyUI(svc)
@@ -1071,9 +1249,6 @@ func (p *Page) countPendingPreFlights(snap pageSnapshot) int {
 func (p *Page) countUnreadSelf(snap pageSnapshot) int {
 	if snap.selfUnread > 0 {
 		return snap.selfUnread
-	}
-	if snap.selfFlow.UnreadCount > 0 {
-		return snap.selfFlow.UnreadCount
 	}
 	n := 0
 	for _, m := range snap.selfMessages {
