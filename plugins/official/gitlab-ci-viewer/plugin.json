@@ -7,7 +7,7 @@
   "description": "直连自建或云端 GitLab，在会话底栏与右侧面板实时追踪 CI 流水线、阶段作业与日志，支持重试、取消、手动触发与引用到对话框",
   "author": "Astrorder",
   "icon": "gitlab",
-  "default_enabled": true,
+  "default_enabled": false,
   "permissions": [],
   "backend": {
     "type": "builtin"

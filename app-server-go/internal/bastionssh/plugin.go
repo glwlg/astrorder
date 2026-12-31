@@ -31,7 +31,7 @@ func (s *Service) Skills() []pluginhost.PluginSkillEntry {
 
 // Manifest declares the builtin Bastion SSH plugin metadata, Sidecar panel, and Agent capabilities.
 func (s *Service) Manifest() pluginhost.Manifest {
-	defaultEnabled := true
+	defaultEnabled := false
 	return pluginhost.Manifest{
 		SchemaVersion:  1,
 		ID:             PluginID,

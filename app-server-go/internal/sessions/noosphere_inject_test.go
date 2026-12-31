@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"astrorder.dev/app-server/internal/noosphere"
+	"astrorder.dev/app-server/internal/store"
 	pb "astrorder.dev/contracts/gen/go/astrorder/sessiond/v1"
 )
 
@@ -112,6 +113,9 @@ func TestNoosphereSessionInjectsBootstrapOnceOnFirstTurnOnly(t *testing.T) {
 	defer closeServer()
 
 	ctx := context.Background()
+	if err := st.SetPreference(ctx, store.PrefPluginsEnabled, map[string]any{"workspace-noosphere": true}, true); err != nil {
+		t.Fatalf("enable workspace-noosphere: %v", err)
+	}
 	repo := noosphere.NewRepository(st, nil)
 	if err := repo.EnsureBootstrapped(ctx); err != nil {
 		t.Fatalf("bootstrap: %v", err)
@@ -218,6 +222,9 @@ func TestManagedRealmWorkspaceAutoRecallsAndEmitsTurn2ScheduleDelta(t *testing.T
 	defer closeServer()
 
 	ctx := context.Background()
+	if err := st.SetPreference(ctx, store.PrefPluginsEnabled, map[string]any{"workspace-noosphere": true}, true); err != nil {
+		t.Fatalf("enable workspace-noosphere: %v", err)
+	}
 	repo := noosphere.NewRepository(st, nil)
 	if err := repo.EnsureBootstrapped(ctx); err != nil {
 		t.Fatalf("bootstrap: %v", err)

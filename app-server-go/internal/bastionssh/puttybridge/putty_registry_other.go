@@ -1,6 +1,6 @@
 //go:build !windows
 
-package bastionssh
+package puttybridge
 
 import "errors"
 

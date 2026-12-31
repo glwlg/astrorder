@@ -17,6 +17,12 @@ func openTestNoosphereStore(t *testing.T) *store.Store {
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
+	if err := st.SetPreference(context.Background(), store.PrefPluginsEnabled, map[string]any{
+		PluginID: true,
+	}, true); err != nil {
+		_ = st.Close()
+		t.Fatalf("enable %s: %v", PluginID, err)
+	}
 	t.Cleanup(func() { _ = st.Close() })
 	return st
 }

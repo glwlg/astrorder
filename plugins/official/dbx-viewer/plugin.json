@@ -7,7 +7,7 @@
   "description": "在右侧工作台嵌入数据库管理工具，支持点击 .sql 文件与独立 SQL 代码块一键载入查询，由你人工选库核对后执行",
   "author": "Astrorder",
   "icon": "database",
-  "default_enabled": true,
+  "default_enabled": false,
   "permissions": [],
   "backend": {
     "type": "none"

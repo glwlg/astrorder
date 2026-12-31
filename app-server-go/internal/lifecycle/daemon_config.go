@@ -9,9 +9,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 
 	"astrorder.dev/app-server/internal/envtarget"
 )
+
+var daemonConfigMu sync.Mutex
 
 type daemonConfigJSON struct {
 	Runtimes    []daemonRuntimeJSON    `json:"runtimes"`
@@ -275,6 +278,8 @@ func ReadLocalRuntimeExecutable(stateDir, kind string) string {
 // entry in session-daemon.json without disturbing existing allowed roots or
 // other runtimes. It returns changed=true when the file was modified.
 func UpsertLocalRuntime(stateDir, rootDir, kind, executable string) (bool, error) {
+	daemonConfigMu.Lock()
+	defer daemonConfigMu.Unlock()
 	if stateDir == "" {
 		return false, fmt.Errorf("stateDir is required")
 	}
@@ -390,6 +395,122 @@ func UpsertLocalRuntime(stateDir, rootDir, kind, executable string) (bool, error
 		_ = privateFile(cfgPath)
 	}
 	return true, nil
+}
+
+// EnsureAllowedWorkspace ensures an existing local workspace directory is
+// covered by every local runtime's allowed roots in session-daemon.json,
+// preserving all other config fields. Returns changed=true when updated.
+func EnsureAllowedWorkspace(stateDir, workspace string) (bool, error) {
+	stateDir = strings.TrimSpace(stateDir)
+	workspace = strings.TrimSpace(workspace)
+	if stateDir == "" || workspace == "" {
+		return false, nil
+	}
+	absWS, err := filepath.Abs(workspace)
+	if err != nil {
+		return false, fmt.Errorf("resolve workspace %q: %w", workspace, err)
+	}
+	info, err := os.Stat(absWS)
+	if err != nil || !info.IsDir() {
+		return false, nil
+	}
+	canonicalWS := absWS
+	if resolved, evalErr := filepath.EvalSymlinks(absWS); evalErr == nil && resolved != "" {
+		canonicalWS = resolved
+	}
+
+	daemonConfigMu.Lock()
+	defer daemonConfigMu.Unlock()
+
+	cfgPath := filepath.Join(stateDir, "session-daemon.json")
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("read session-daemon.json: %w", err)
+	}
+
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &doc); err != nil || doc == nil {
+		return false, fmt.Errorf("parse session-daemon.json: %w", err)
+	}
+	runtimesRaw, ok := doc["runtimes"]
+	if !ok || len(runtimesRaw) == 0 {
+		return false, nil
+	}
+	var runtimes []map[string]json.RawMessage
+	if err := json.Unmarshal(runtimesRaw, &runtimes); err != nil {
+		return false, fmt.Errorf("parse session-daemon.json runtimes: %w", err)
+	}
+
+	changed := false
+	for i := range runtimes {
+		var allowed []string
+		if rawAllowed, exists := runtimes[i]["allowed"]; exists && len(rawAllowed) > 0 {
+			if err := json.Unmarshal(rawAllowed, &allowed); err != nil {
+				continue
+			}
+		}
+		covered := false
+		for _, root := range allowed {
+			if isPathInsideRoot(canonicalWS, root) {
+				covered = true
+				break
+			}
+		}
+		if covered {
+			continue
+		}
+		allowed = append(allowed, canonicalWS)
+		encoded, err := json.Marshal(allowed)
+		if err != nil {
+			return false, fmt.Errorf("marshal allowed roots: %w", err)
+		}
+		runtimes[i]["allowed"] = encoded
+		changed = true
+	}
+	if !changed {
+		return false, nil
+	}
+
+	updatedRuntimes, err := json.Marshal(runtimes)
+	if err != nil {
+		return false, fmt.Errorf("marshal runtimes: %w", err)
+	}
+	doc["runtimes"] = updatedRuntimes
+	data, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return false, fmt.Errorf("marshal session-daemon.json: %w", err)
+	}
+	data = append(data, '\n')
+	if err := atomicWrite(cfgPath, data, 0o600); err != nil {
+		return false, fmt.Errorf("write session-daemon.json: %w", err)
+	}
+	if runtime.GOOS == "windows" {
+		_ = privateFile(cfgPath)
+	}
+	return true, nil
+}
+
+func isPathInsideRoot(candidate, root string) bool {
+	root = strings.TrimSpace(root)
+	if root == "" {
+		return false
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return false
+	}
+	if resolved, evalErr := filepath.EvalSymlinks(absRoot); evalErr == nil && resolved != "" {
+		absRoot = resolved
+	}
+	cand := candidate
+	if runtime.GOOS == "windows" {
+		cand, absRoot = strings.ToLower(cand), strings.ToLower(absRoot)
+	}
+	rel, err := filepath.Rel(absRoot, cand)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) && !filepath.IsAbs(rel)
 }
 
 func sameStringSlice(a, b []string) bool {

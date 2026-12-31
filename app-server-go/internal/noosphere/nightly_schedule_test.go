@@ -17,11 +17,7 @@ import (
 
 func TestEnsureAndSyncRealmNightlyScheduleAndSensoryYield(t *testing.T) {
 	ctx := context.Background()
-	st, err := store.Open(filepath.Join(t.TempDir(), "app.db"))
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	defer st.Close()
+	st := openTestStore(t)
 
 	// 1. Provision nightly schedule for realm_work and verify prompt contents & idempotency
 	sched, created, err := EnsureRealmNightlySchedule(ctx, st, "realm_work", "codex", "sess-work-1")

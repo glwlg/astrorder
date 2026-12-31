@@ -59,15 +59,17 @@ func (s *Service) Skills() []pluginhost.PluginSkillEntry {
 
 // Manifest returns the declarative extension manifest for the builtin GitLab CI plugin.
 func (s *Service) Manifest() pluginhost.Manifest {
+	defaultEnabled := false
 	return pluginhost.Manifest{
-		SchemaVersion: 1,
-		ID:            PluginID,
-		Name:          "GitLab CI 流水线",
-		Version:       "1.0.0",
-		Category:      "development",
-		Description:   "直连自建或云端 GitLab，在会话底栏与右侧面板实时追踪 CI 流水线、阶段作业与日志，并开放给 Agent 排查失败任务",
-		Author:        "Astrorder",
-		Icon:          "gitlab",
+		SchemaVersion:  1,
+		ID:             PluginID,
+		Name:           "GitLab CI 流水线",
+		Version:        "1.0.0",
+		Category:       "development",
+		Description:    "直连自建或云端 GitLab，在会话底栏与右侧面板实时追踪 CI 流水线、阶段作业与日志，并开放给 Agent 排查失败任务",
+		Author:         "Astrorder",
+		Icon:           "gitlab",
+		DefaultEnabled: &defaultEnabled,
 		Permissions: []string{
 			pluginhost.PermNetworkOutbound,
 			pluginhost.PermWorkspaceGitRead,

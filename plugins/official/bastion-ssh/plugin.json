@@ -7,7 +7,7 @@
   "description": "将官方 Xshell / SecureCRT（及可选 PuTTY）中已登录的远程 SSH 终端实时桥接至星序侧边工作台：兼容直连、跳板机与各类单点登录环境，支持代码块纯净命令一键执行、结果回传 Agent、只读自动放行与高危命令强审批。",
   "author": "Astrorder",
   "icon": "xshell-bridge",
-  "default_enabled": true,
+  "default_enabled": false,
   "permissions": [],
   "backend": {
     "type": "builtin"

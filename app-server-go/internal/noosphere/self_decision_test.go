@@ -18,11 +18,7 @@ import (
 
 func TestSelfDecisionGatesAndPlanARedaction(t *testing.T) {
 	ctx := context.Background()
-	st, err := store.Open(t.TempDir() + "/test.sqlite3")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
+	st := openTestStore(t)
 
 	var mu sync.Mutex
 	var capturedBodies []string

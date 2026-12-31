@@ -848,31 +848,32 @@ func renderMemoriesSection(items []Memory, budget int) (string, []Memory, int) {
 }
 
 const (
-	// PluginID is the canonical workspace plugin ID gating Noosphere (default enabled).
+	// PluginID is the canonical workspace plugin ID gating Noosphere (default disabled).
 	PluginID = "workspace-noosphere"
 	// AvatarPluginID is the canonical workspace plugin ID gating Noosphere Avatar / Concierge (default disabled).
 	AvatarPluginID = "workspace-noosphere-avatar"
 )
 
 // IsPluginEnabled reports whether the workspace-noosphere plugin is currently enabled.
-// Missing preference keys default to true.
+// Missing preference keys fall back to store.DefaultPluginEnabled(PluginID) (false).
 func IsPluginEnabled(ctx context.Context, st *store.Store) bool {
+	fallback := store.DefaultPluginEnabled(PluginID)
 	if st == nil {
-		return true
+		return fallback
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	pref, err := st.GetPreference(ctx, store.PrefPluginsEnabled)
 	if err != nil || !pref.Exists {
-		return true
+		return fallback
 	}
 	if saved, ok := pref.Value.(map[string]any); ok {
 		if flag, exists := saved[PluginID].(bool); exists {
 			return flag
 		}
 	}
-	return true
+	return fallback
 }
 
 // IsAvatarPluginEnabled reports whether Noosphere Avatar / Concierge is effectively enabled.

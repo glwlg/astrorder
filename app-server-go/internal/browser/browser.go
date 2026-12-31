@@ -45,9 +45,6 @@ func Registrations() []Registration {
 		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/browser/redaction/test", Auth: "browser", Owner: "go-app"},
 		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/browser/redaction/events", Auth: "browser", Owner: "go-app"},
 		{Kind: "http", Method: http.MethodDelete, Path: "/api/v1/browser/redaction/events", Auth: "browser", Owner: "go-app"},
-		{Kind: "http", Method: http.MethodGet, Path: "/api/v1/browser/redaction/sandbox/status", Auth: "browser", Owner: "go-app"},
-		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/browser/redaction/sandbox/mount", Auth: "browser", Owner: "go-app"},
-		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/browser/redaction/sandbox/unmount", Auth: "browser", Owner: "go-app"},
 		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/system/open-browser", Auth: "browser", Owner: "go-app"},
 	}
 }
@@ -60,8 +57,7 @@ func Matches(method, path string) bool {
 		"/api/v1/browser/page-content",
 		"/api/v1/browser/diagnostics",
 		"/api/v1/browser/tabs/unowned",
-		"/api/v1/browser/redaction/stats",
-		"/api/v1/browser/redaction/sandbox/status":
+		"/api/v1/browser/redaction/stats":
 		return method == http.MethodGet
 	case "/api/v1/browser/redaction/config":
 		return method == http.MethodGet || method == http.MethodPut
@@ -77,8 +73,6 @@ func Matches(method, path string) bool {
 		"/api/v1/browser/tabs/adopt",
 		"/api/v1/browser/tabs/detach",
 		"/api/v1/browser/redaction/test",
-		"/api/v1/browser/redaction/sandbox/mount",
-		"/api/v1/browser/redaction/sandbox/unmount",
 		"/api/v1/system/open-browser":
 		return method == http.MethodPost
 	case "/api/v1/browser/proxy":
@@ -236,12 +230,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			err = h.handleRedactionClear(w, r)
 		}
-	case "/api/v1/browser/redaction/sandbox/status":
-		err = h.handleRedactionSandboxStatus(w, r)
-	case "/api/v1/browser/redaction/sandbox/mount":
-		err = h.handleRedactionSandboxMount(w, r)
-	case "/api/v1/browser/redaction/sandbox/unmount":
-		err = h.handleRedactionSandboxUnmount(w, r)
 	case "/api/v1/system/open-browser":
 		err = h.handleOpenBrowser(w, r)
 	}
@@ -1006,12 +994,6 @@ func (h *Handler) handleRedactionConfigPut(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		return &httpError{status: http.StatusUnprocessableEntity, message: err.Error()}
 	}
-	// Best-effort live sync to astrorder-redactfs config file so active FUSE mounts hot-reload immediately.
-	go func(c RedactionConfig) {
-		syncCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-		defer cancel()
-		_, _ = h.manager.SyncSandboxConfigFile(syncCtx, c)
-	}(saved)
 	writeJSON(w, http.StatusOK, saved)
 	return nil
 }
@@ -1103,66 +1085,6 @@ func (h *Handler) handleRedactionEventIngest(w http.ResponseWriter, r *http.Requ
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-	return nil
-}
-
-func (h *Handler) handleRedactionSandboxStatus(w http.ResponseWriter, r *http.Request) error {
-	status := h.manager.GetFileSandboxStatus(r.Context())
-	writeJSON(w, http.StatusOK, status)
-	return nil
-}
-
-func (h *Handler) handleRedactionSandboxMount(w http.ResponseWriter, r *http.Request) error {
-	var payload struct {
-		ID         string `json:"id"`
-		SourcePath string `json:"source_path"`
-		MountPath  string `json:"mount_path"`
-		Note       string `json:"note"`
-	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512<<10))
-	if err := dec.Decode(&payload); err != nil {
-		return &httpError{status: http.StatusUnprocessableEntity, message: "无效的挂载请求 JSON"}
-	}
-	apiURL := "http://127.0.0.1:30001"
-	if host := strings.TrimSpace(r.Host); host != "" {
-		apiURL = "http://" + host
-	}
-	apiToken := ""
-	if authHdr := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(strings.ToLower(authHdr), "bearer ") {
-		apiToken = strings.TrimSpace(authHdr[7:])
-	}
-	status, cfg, err := h.manager.MountFileSandboxDir(
-		r.Context(), payload.ID, payload.SourcePath, payload.MountPath, payload.Note, apiURL, apiToken,
-	)
-	if err != nil {
-		return &httpError{status: http.StatusBadRequest, message: err.Error()}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":     true,
-		"status": status,
-		"config": cfg,
-	})
-	return nil
-}
-
-func (h *Handler) handleRedactionSandboxUnmount(w http.ResponseWriter, r *http.Request) error {
-	var payload struct {
-		ID     string `json:"id"`
-		Remove bool   `json:"remove"`
-	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512<<10))
-	if err := dec.Decode(&payload); err != nil {
-		return &httpError{status: http.StatusUnprocessableEntity, message: "无效的卸载请求 JSON"}
-	}
-	status, cfg, err := h.manager.UnmountFileSandboxDir(r.Context(), payload.ID, payload.Remove)
-	if err != nil {
-		return &httpError{status: http.StatusBadRequest, message: err.Error()}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":     true,
-		"status": status,
-		"config": cfg,
-	})
 	return nil
 }
 

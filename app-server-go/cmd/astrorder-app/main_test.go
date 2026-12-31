@@ -281,7 +281,21 @@ func TestRunServerDegradedStartupWhenDaemonUnreachable(t *testing.T) {
 		t.Fatalf("unexpected degraded /api/v1/environments body: %s", string(envsBody))
 	}
 	_ = checkGet("/api/v1/connections/idle-reconnect", true)
-	_ = checkGet("/api/v1/analytics/config", true)
+	// Analytics gateway is default-disabled under curated-v2; degraded mode must mount its plugin gate (403, not 404).
+	analyticsReq, err := http.NewRequest(http.MethodGet, "http://"+ready.Address+"/api/v1/analytics/config", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	analyticsReq.Header.Set("Authorization", "Bearer "+cfg.BrowserSecret)
+	analyticsResp, err := client.Do(analyticsReq)
+	if err != nil {
+		t.Fatalf("GET /api/v1/analytics/config failed: %v", err)
+	}
+	analyticsBody, _ := io.ReadAll(analyticsResp.Body)
+	analyticsResp.Body.Close()
+	if analyticsResp.StatusCode != http.StatusForbidden || !strings.Contains(string(analyticsBody), `"workspace-analytics-gateway"`) {
+		t.Fatalf("GET /api/v1/analytics/config status=%d body=%s (expected 403 plugin gate, not 404)", analyticsResp.StatusCode, string(analyticsBody))
+	}
 
 	// SSH connection CRUD works even while session daemon is offline.
 	saveReq, err := http.NewRequest(http.MethodPut, "http://"+ready.Address+"/api/v1/connections/ssh", strings.NewReader(`{"display_name":"Degraded Lab","host":"10.0.0.5","port":22,"user":"ubuntu"}`))

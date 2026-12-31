@@ -6,9 +6,96 @@ import (
 )
 
 const (
-	PrefPluginsEnabled = "plugins:enabled"
-	PrefPluginsConfig  = "plugins:config"
+	PrefPluginsEnabled         = "plugins:enabled"
+	PrefPluginsConfig          = "plugins:config"
+	PrefPluginsDefaultsVersion = "plugins:defaults_version"
+	PluginsDefaultsVersionV1   = "curated-v1"
+	PluginsDefaultsVersionV2   = "curated-v2"
 )
+
+// LegacyDefaultEnabledPluginIDs lists the official plugins whose default changed
+// from enabled to disabled in curated-v1.
+var LegacyDefaultEnabledPluginIDs = []string{
+	"workspace-noosphere",
+	"workspace-digest",
+	"workspace-groups",
+	"workspace-collab-stage",
+	"workspace-monitor",
+	"workspace-analytics-gateway",
+	"workspace-backups",
+	"workspace-learning-radar",
+	"excalidraw-viewer",
+	"bastion-ssh",
+	"colab-compute",
+	"dbx-viewer",
+	"gitlab-ci-viewer",
+}
+
+// LegacyDefaultEnabledPluginIDsV2 lists voice and developer/advanced built-in
+// viewer plugins whose default changed from enabled to disabled in curated-v2.
+var LegacyDefaultEnabledPluginIDsV2 = []string{
+	"voice-input",
+	"voice-tts",
+	"mermaid-viewer",
+	"diff-viewer",
+	"git-diff-viewer",
+	"git-worktrees-viewer",
+	"xterm-viewer",
+	"blackboard-viewer",
+	"memory-viewer",
+	"agent-graph-viewer",
+	"browser-mirror-viewer",
+	"web-ai-viewer",
+	"sidecar-chat-viewer",
+}
+
+// DefaultDisabledPluginIDs enumerates built-in and official plugins that default
+// to OFF on fresh installs until explicitly enabled by the user in plugins:enabled.
+// Keep aligned with plugins/official/*/plugin.json, astrorder-mygo/internal/state/m2_nav.go,
+// and frontend/src/features/plugins/pluginSettingsStore.ts.
+var DefaultDisabledPluginIDs = map[string]bool{
+	"workspace-noosphere":         true,
+	"workspace-noosphere-avatar":  true,
+	"workspace-digest":            true,
+	"workspace-groups":            true,
+	"workspace-collab-stage":      true,
+	"workspace-monitor":           true,
+	"workspace-analytics-gateway": true,
+	"workspace-backups":           true,
+	"workspace-learning-radar":    true,
+	"wechat-mp-secret":            true,
+	"excalidraw-viewer":           true,
+	"three-viewer":                true,
+	"bastion-ssh":                 true,
+	"colab-compute":               true,
+	"dbx-viewer":                  true,
+	"gitlab-ci-viewer":            true,
+	"desktop-control":             true,
+	"workflow-git-worktree":       true,
+	"voice-input":                 true,
+	"voice-tts":                   true,
+	"mermaid-viewer":              true,
+	"diff-viewer":                 true,
+	"git-diff-viewer":             true,
+	"git-worktrees-viewer":        true,
+	"xterm-viewer":                true,
+	"blackboard-viewer":           true,
+	"memory-viewer":               true,
+	"agent-graph-viewer":          true,
+	"browser-mirror-viewer":       true,
+	"web-ai-viewer":               true,
+	"sidecar-chat-viewer":         true,
+}
+
+// DefaultPluginEnabled reports whether pluginID defaults to enabled when no
+// explicit toggle has been persisted in plugins:enabled.
+func DefaultPluginEnabled(pluginID string) bool {
+	id := strings.TrimSpace(pluginID)
+	if id == "" {
+		return true
+	}
+	return !DefaultDisabledPluginIDs[id]
+}
 
 var AgentKinds = []string{"antigravity", "codex", "hermes", "grok"}
 
@@ -209,4 +296,98 @@ func (s *Store) SetAgentPluginEnabled(ctx context.Context, kind string, flag boo
 	}
 	enabled[pluginID] = flag
 	return s.SetPreference(ctx, PrefPluginsEnabled, enabled, true)
+}
+
+// MigrateCuratedPluginDefaults ensures fresh installs use curated defaults
+// (DefaultDisabledPluginIDs OFF) while existing installations upgrading from
+// pre-curated or curated-v1 releases preserve plugins that previously defaulted to ON.
+//
+// Safe and idempotent: guarded by PrefPluginsDefaultsVersion so once recorded,
+// subsequent startups and user toggles are never overwritten.
+func (s *Store) MigrateCuratedPluginDefaults(ctx context.Context) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, nil
+	}
+	verPref, err := s.GetPreference(ctx, PrefPluginsDefaultsVersion)
+	if err != nil {
+		return false, err
+	}
+	curVer := ""
+	if verPref.Exists {
+		if str, ok := verPref.Value.(string); ok {
+			curVer = strings.TrimSpace(str)
+		}
+	}
+	if curVer == PluginsDefaultsVersionV2 {
+		return false, nil
+	}
+
+	var backfillIDs []string
+	if curVer == PluginsDefaultsVersionV1 {
+		// Upgrading from curated-v1 -> curated-v2: preserve existing v1 decisions,
+		// backfill only newly demoted v2 voice/dev viewer defaults.
+		backfillIDs = LegacyDefaultEnabledPluginIDsV2
+	} else {
+		hasLegacy, err := s.hasExistingInstallHistory(ctx)
+		if err != nil {
+			return false, err
+		}
+		if !hasLegacy {
+			if err := s.SetPreference(ctx, PrefPluginsDefaultsVersion, PluginsDefaultsVersionV2, true); err != nil {
+				return false, err
+			}
+			return false, nil
+		}
+		backfillIDs = append(append([]string(nil), LegacyDefaultEnabledPluginIDs...), LegacyDefaultEnabledPluginIDsV2...)
+	}
+
+	enabled := map[string]any{}
+	if pref, err := s.GetPreference(ctx, PrefPluginsEnabled); err != nil {
+		return false, err
+	} else if pref.Exists {
+		if saved, ok := pref.Value.(map[string]any); ok {
+			for k, v := range saved {
+				enabled[k] = v
+			}
+		}
+	}
+
+	changed := false
+	for _, id := range backfillIDs {
+		if _, exists := enabled[id]; !exists {
+			enabled[id] = true
+			changed = true
+		}
+	}
+	if changed {
+		if err := s.SetPreference(ctx, PrefPluginsEnabled, enabled, true); err != nil {
+			return false, err
+		}
+	}
+	if err := s.SetPreference(ctx, PrefPluginsDefaultsVersion, PluginsDefaultsVersionV2, true); err != nil {
+		return false, err
+	}
+	return changed, nil
+}
+
+func (s *Store) hasExistingInstallHistory(ctx context.Context) (bool, error) {
+	checks := []struct {
+		query string
+		args  []any
+	}{
+		{query: `SELECT 1 AS hit FROM sessions LIMIT 1`},
+		{query: `SELECT 1 AS hit FROM projects LIMIT 1`},
+		{query: `SELECT 1 AS hit FROM agents LIMIT 1`},
+		{query: `SELECT 1 AS hit FROM workspace_preferences WHERE "key" != ? LIMIT 1`, args: []any{PrefPluginsDefaultsVersion}},
+	}
+	for _, chk := range checks {
+		row, err := s.QueryRow(ctx, chk.query, chk.args...)
+		if err != nil {
+			return false, err
+		}
+		if row != nil {
+			return true, nil
+		}
+	}
+	return false, nil
 }

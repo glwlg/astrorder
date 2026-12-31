@@ -318,8 +318,8 @@ func (p *fakePublisher) Publish(ctx context.Context, name string, data map[strin
 
 func TestBrowserRegistrationContract(t *testing.T) {
 	registrations := Registrations()
-	if len(registrations) != 25 {
-		t.Fatalf("expected 25 browser registrations, got %d", len(registrations))
+	if len(registrations) != 22 {
+		t.Fatalf("expected 22 browser registrations, got %d", len(registrations))
 	}
 
 	foundScreenshot := false

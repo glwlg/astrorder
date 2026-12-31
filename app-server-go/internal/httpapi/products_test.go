@@ -28,6 +28,11 @@ func TestFormalRouterMountsGroupProduct(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
+	if err := st.SetPreference(context.Background(), store.PrefPluginsEnabled, map[string]any{
+		PluginGroups: true,
+	}, true); err != nil {
+		t.Fatal(err)
+	}
 	cfg := config.Config{BrowserSecret: "fixture"}
 	group, err := botgroups.New(context.Background(), botgroups.Options{Store: st, Controller: groupAgents{}, Authorizer: auth.New(cfg, nil), Publisher: application.NewEventHub(st)})
 	if err != nil {

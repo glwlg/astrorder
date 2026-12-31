@@ -38,6 +38,17 @@ type liveGapError struct {
 func (e *liveGapError) Error() string { return e.err.Error() }
 func (e *liveGapError) Unwrap() error { return e.err }
 
+// cursorFastForwardedError signals that the daemon's retention policy evicted
+// frames before our durable checkpoint and the checkpoint was safely advanced
+// to min_retained_seq_id - 1 so a fresh subscription can resume cleanly.
+type cursorFastForwardedError struct {
+	err      error
+	streamID string
+}
+
+func (e *cursorFastForwardedError) Error() string { return e.err.Error() }
+func (e *cursorFastForwardedError) Unwrap() error { return e.err }
+
 // Publisher broadcasts committed store events without re-inserting them.
 type Publisher interface {
 	PublishCommitted(events []store.Event)
@@ -177,6 +188,8 @@ func (p *Projection) RunReady(ctx context.Context, ready chan<- struct{}) error 
 
 	backoff := p.minBackoff
 	liveGapAttempts := make(map[string]int64)
+	const maxExpiredCursorResyncsPerStream = 8
+	expiredCursorAttempts := make(map[string]int)
 	for {
 		select {
 		case <-ctx.Done():
@@ -193,6 +206,15 @@ func (p *Projection) RunReady(ctx context.Context, ready chan<- struct{}) error 
 			liveGapAttempts[gap.streamID] = gap.expected
 			p.setLastError(err)
 			slog.WarnContext(ctx, "live event gap; requesting durable replay", "stream_id", gap.streamID, "expected_seq", gap.expected)
+			continue
+		}
+		var fastFwd *cursorFastForwardedError
+		if errors.As(err, &fastFwd) {
+			expiredCursorAttempts[fastFwd.streamID]++
+			if expiredCursorAttempts[fastFwd.streamID] > maxExpiredCursorResyncsPerStream {
+				p.setLastError(fastFwd.err)
+				return fastFwd.err
+			}
 			continue
 		}
 		if errors.Is(err, errRetiredStream) {
@@ -449,6 +471,38 @@ func (p *Projection) runSubscription(ctx context.Context, signalReady func()) er
 				if sid != "" && exists && !p.retiredStreams[sid] && requested == resync.RequestedAfterSeqId && resync.MinRetainedSeqId == 0 && resync.CommittedThroughSeqId == 0 && (currentEpoch == "" || currentEpoch == epoch) {
 					p.retiredStreams[sid] = true
 					return errRetiredStream
+				}
+			}
+			if resync != nil && resync.Reason == sessiondv1.ResyncReason_RESYNC_REASON_CURSOR_EXPIRED && !liveBarrierPassed {
+				sid := resync.GetSession().GetSessionId()
+				currentEpoch := resync.GetCurrentDaemonId()
+				minRetained := resync.GetMinRetainedSeqId()
+				committedThrough := resync.GetCommittedThroughSeqId()
+				targetAfter := minRetained - 1
+				if sid != "" && !p.retiredStreams[sid] &&
+					(currentEpoch == "" || currentEpoch == epoch) &&
+					minRetained > 1 && targetAfter <= committedThrough {
+					currentCP, cpErr := p.store.GetCheckpoint(ctx, epoch, sid)
+					if cpErr != nil {
+						return fmt.Errorf("get checkpoint for expired cursor recovery: %w", cpErr)
+					}
+					if resync.GetRequestedAfterSeqId() == currentCP && targetAfter > currentCP {
+						if _, setErr := p.store.SetCheckpoint(ctx, epoch, sid, targetAfter); setErr != nil {
+							return fmt.Errorf("advance retention-expired checkpoint for %s: %w", sid, setErr)
+						}
+						slog.WarnContext(ctx, "daemon retention expired projection cursor; fast-forwarding checkpoint to retained window",
+							"stream_id", sid,
+							"daemon_id", epoch,
+							"previous_seq", currentCP,
+							"new_seq", targetAfter,
+							"min_retained_seq", minRetained,
+							"committed_through_seq", committedThrough,
+						)
+						return &cursorFastForwardedError{
+							streamID: sid,
+							err:      fmt.Errorf("%w: reason=%s stream=%s", ErrResyncRequired, resync.GetReason(), sid),
+						}
+					}
 				}
 			}
 			// Fail clearly without advancing checkpoint

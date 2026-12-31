@@ -7,17 +7,11 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"astrorder.dev/app-server/internal/store"
 )
 
 func TestSelfSleepConsolidatesAndUndoesCleanly(t *testing.T) {
 	ctx := context.Background()
-	st, err := store.Open(t.TempDir() + "/test.sqlite3")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
+	st := openTestStore(t)
 
 	h := NewHandler(Options{Store: st, DataDir: t.TempDir()})
 	nightNow := time.Date(2026, 12, 24, 2, 15, 0, 0, time.Local)

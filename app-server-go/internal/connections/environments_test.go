@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	pb "astrorder.dev/contracts/gen/go/astrorder/sessiond/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestEnvironmentSnapshotIncludesAgentStatesAndConnectionMethod(t *testing.T) {
@@ -59,5 +62,22 @@ func TestEnvironmentSnapshotIncludesAgentStatesAndConnectionMethod(t *testing.T)
 	remote := body.Items[1].Agents
 	if remote[0].Kind != "hermes" || remote[0].State != "connected" || !remote[0].Available || remote[1].Available {
 		t.Fatal("remote kinds share one connected state", remote)
+	}
+}
+
+func TestLocalConnectSpawnUnsupportedReturnsFriendlyHint(t *testing.T) {
+	server := &fakeDaemonService{
+		attachError: status.Error(codes.FailedPrecondition, "daemon command was rejected before a confirmed receipt: runtime does not support spawn"),
+	}
+	handler, _, _ := receiptFixture(t, server)
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/environments/local/agents/codex/connect", nil))
+	if w.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502, got %d body=%s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, "本地运行时与工具链") || !strings.Contains(body, "codex") {
+		t.Fatalf("expected friendly Chinese guidance pointing to 本地运行时与工具链, got %s", body)
 	}
 }

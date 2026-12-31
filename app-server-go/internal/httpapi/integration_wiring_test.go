@@ -54,6 +54,12 @@ func TestHTTPAPIIntegrationWiringDigestGitLabTelemetry(t *testing.T) {
 		t.Fatalf("open store: %v", err)
 	}
 	defer st.Close()
+	if err := st.SetPreference(ctx, store.PrefPluginsEnabled, map[string]any{
+		PluginDigest:       true,
+		"gitlab-ci-viewer": true,
+	}, true); err != nil {
+		t.Fatalf("enable opt-in plugins: %v", err)
+	}
 
 	stubAgent := &stubNotifierAgentAPI{}
 	handler, err := NewHandlerChecked(Options{

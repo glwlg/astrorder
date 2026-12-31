@@ -33,6 +33,7 @@ type Options struct {
 	Authorizer        *auth.Authenticator
 	Publisher         Publisher
 	DefaultWorkspace  string
+	StateDir          string
 	AttachmentsDir    string
 	MaxAttachmentSize int64
 	Resolver          *targetfs.Resolver
@@ -96,6 +97,7 @@ type Handler struct {
 	publisher         Publisher
 	bgTasks           *backgroundTaskManager
 	defaultWorkspace  string
+	stateDir          string
 	attachmentsDir    string
 	maxAttachmentSize int64
 	resolver          *targetfs.Resolver
@@ -136,6 +138,7 @@ func NewHandler(options Options) (http.Handler, error) {
 		publisher:         options.Publisher,
 		bgTasks:           newBackgroundTaskManager(),
 		defaultWorkspace:  options.DefaultWorkspace,
+		stateDir:          options.StateDir,
 		attachmentsDir:    options.AttachmentsDir,
 		maxAttachmentSize: options.MaxAttachmentSize,
 		resolver:          options.Resolver,

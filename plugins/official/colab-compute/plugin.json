@@ -7,7 +7,7 @@
   "description": "直连 Google Colab 官方算力池，提供免配 GCP 授权、防风控退避抢卡（G4 96GB / H100 / A100 / L4 / T4）、Google Drive 模型持久化缓存、Agent 托管执行与自动释放守护",
   "author": "Astrorder",
   "icon": "gpu",
-  "default_enabled": true,
+  "default_enabled": false,
   "permissions": [],
   "backend": {
     "type": "builtin"

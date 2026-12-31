@@ -94,12 +94,8 @@ func TestManagedRealmWorkspacesAutoProvisionRebuildAndPreserveCustomAgentsMD(t *
 
 func TestCrossRealmScheduleRadarBridgesConflictsWithoutLeakingSensitiveBody(t *testing.T) {
 	ctx := context.Background()
-	tmp := t.TempDir()
-	st, err := store.Open(filepath.Join(tmp, "radar.db"))
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	defer st.Close()
+	st := openTestStore(t)
+	var err error
 
 	repo := NewRepository(st, nil)
 	if err := repo.EnsureBootstrapped(ctx); err != nil {

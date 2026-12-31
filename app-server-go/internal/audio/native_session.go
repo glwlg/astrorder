@@ -71,6 +71,7 @@ type nativeRecordingManager struct {
 	transcribeFn     nativeTranscribeFunc
 	listCompanionsFn nativeListCompanionsFunc
 	startCompanionFn nativeStartCompanionFunc
+	persistInterval  time.Duration
 
 	mu              sync.Mutex
 	active          *nativeRecordingSession
@@ -105,11 +106,14 @@ type nativeRecordingSession struct {
 	unregisterD   func()
 	diarizer      *MeetingDiarizer
 
-	paused          atomic.Bool
-	stopping        atomic.Bool
-	pendingBookmark atomic.Bool
-	maxRMSBits      atomic.Uint64
-	lastRMSBits     atomic.Uint64
+	paused             atomic.Bool
+	stopping           atomic.Bool
+	pendingBookmark    atomic.Bool
+	maxRMSBits         atomic.Uint64
+	lastRMSBits        atomic.Uint64
+	dirtySegVer        atomic.Uint64
+	persistedSegVer    atomic.Uint64
+	lastPersistElapsed atomic.Int64
 
 	tracksMu          sync.Mutex
 	tracksWg          sync.WaitGroup
@@ -118,6 +122,7 @@ type nativeRecordingSession struct {
 	companionWaitDone chan struct{}
 	levelDone         chan struct{}
 	elapsedDone       chan struct{}
+	persistDone       chan struct{}
 	closeTracksOnce   sync.Once
 
 	stateMu        sync.Mutex
@@ -404,12 +409,18 @@ func (m *nativeRecordingManager) Start(req NativeRecordingStartRequest) (NativeR
 	if title == "" {
 		title = "会议纪要 " + time.Now().Format("2006-01-02 15:04")
 	}
+	// Always bind a single canonical MeetingID at recording start so hotkey triggers,
+	// periodic auto-save, incremental auto-summarize, and Stop all update ONE meeting.
+	meetingID := strings.TrimSpace(req.MeetingID)
+	if meetingID == "" {
+		meetingID = randomAudioID("mtg")
+	}
 
 	sess := &nativeRecordingSession{
-		mgr:           m,
-		sessionID:     diarizer.SessionID(),
-		meetingID:     strings.TrimSpace(req.MeetingID),
-		title:         title,
+		mgr:            m,
+		sessionID:      diarizer.SessionID(),
+		meetingID:      meetingID,
+		title:          title,
 		mode:          mode,
 		effectiveMode: mode,
 		companionID:   companionID,
@@ -525,6 +536,7 @@ func (m *nativeRecordingManager) Start(req NativeRecordingStartRequest) (NativeR
 					sess.liveText = ""
 					segCount := len(sess.segments)
 					sess.stateMu.Unlock()
+					sess.dirtySegVer.Add(1)
 
 					m.publish("audio.native_recording.segment", map[string]any{
 						"session_id":    sess.sessionID,
@@ -845,6 +857,35 @@ func (m *nativeRecordingManager) Start(req NativeRecordingStartRequest) (NativeR
 		}
 	}()
 
+	// Crash-safe periodic backend auto-persistence (every 15s when new segments arrive)
+	persistEvery := m.persistInterval
+	if persistEvery <= 0 {
+		persistEvery = 15 * time.Second
+	}
+	sess.persistDone = make(chan struct{})
+	go func() {
+		defer close(sess.persistDone)
+		ticker := time.NewTicker(persistEvery)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-captureCtx.Done():
+				return
+			case <-ticker.C:
+				curVer := sess.dirtySegVer.Load()
+				if curVer == 0 {
+					continue
+				}
+				sess.stateMu.Lock()
+				elapsed := sess.elapsedSeconds
+				sess.stateMu.Unlock()
+				if curVer > sess.persistedSegVer.Load() || int64(elapsed)-sess.lastPersistElapsed.Load() >= 15 {
+					sess.persistSnapshot(parentCtx, false)
+				}
+			}
+		}
+	}()
+
 	m.mu.Lock()
 	m.active = sess
 	m.mu.Unlock()
@@ -852,6 +893,32 @@ func (m *nativeRecordingManager) Start(req NativeRecordingStartRequest) (NativeR
 	snap := sess.snapshot()
 	m.publish("audio.native_recording.state", sess.statusMap())
 	return snap, nil
+}
+
+func (s *nativeRecordingSession) persistSnapshot(parentCtx context.Context, finalized bool) {
+	if s == nil || s.mgr == nil || s.mgr.svc == nil {
+		return
+	}
+	hook := s.mgr.svc.getNativeRecordingPersistHook()
+	if hook == nil {
+		return
+	}
+	curVer := s.dirtySegVer.Load()
+	snap := s.snapshot()
+	if len(snap.Segments) == 0 {
+		return
+	}
+	if parentCtx == nil || parentCtx.Err() != nil {
+		parentCtx = context.Background()
+	}
+	pCtx, cancel := context.WithTimeout(parentCtx, 8*time.Second)
+	defer cancel()
+	if err := hook(pCtx, snap, finalized); err != nil {
+		log.Printf("[native-recording] auto-persist meeting=%s finalized=%v segs=%d err=%v", snap.MeetingID, finalized, len(snap.Segments), err)
+		return
+	}
+	s.persistedSegVer.Store(curVer)
+	s.lastPersistElapsed.Store(int64(snap.ElapsedSeconds))
 }
 
 func (m *nativeRecordingManager) Pause() (NativeRecordingStatus, error) {
@@ -869,6 +936,9 @@ func (m *nativeRecordingManager) Pause() (NativeRecordingStatus, error) {
 	}
 	sess.stateMu.Unlock()
 	snap := sess.snapshot()
+	if len(snap.Segments) > 0 {
+		go sess.persistSnapshot(context.Background(), false)
+	}
 	m.publish("audio.native_recording.state", sess.statusMap())
 	return snap, nil
 }
@@ -941,6 +1011,9 @@ func (m *nativeRecordingManager) Stop() (NativeRecordingStatus, error) {
 		if sess.elapsedDone != nil {
 			<-sess.elapsedDone
 		}
+		if sess.persistDone != nil {
+			<-sess.persistDone
+		}
 		sess.tracksMu.Lock()
 		tracks := append([]chan diarizedTrackMsg(nil), sess.activeTracks...)
 		sess.activeTracks = nil
@@ -981,6 +1054,10 @@ func (m *nativeRecordingManager) Stop() (NativeRecordingStatus, error) {
 	sess.liveText = ""
 	sess.stateMu.Unlock()
 	sess.lastRMSBits.Store(0)
+
+	// Unconditionally persist the full finalized transcript + refined speakers + duration
+	// directly on the backend before returning so no UI disconnect or empty meeting_id can ever lose it.
+	sess.persistSnapshot(context.Background(), true)
 
 	finalSnap := sess.snapshot()
 	m.mu.Lock()

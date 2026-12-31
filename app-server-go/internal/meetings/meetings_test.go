@@ -1052,3 +1052,94 @@ func TestMeetingSummarizePromptStaysNeutralAndUnpolluted(t *testing.T) {
 		t.Fatalf("unexpected title: %q", resp.Title)
 	}
 }
+
+func TestUpsertNativeRecordingPreservesMinutesAndMergesSegments(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+
+	// 1. First periodic backend persist creates an in-progress meeting with canonical ID.
+	first, err := UpsertNativeRecording(ctx, st, MeetingRecord{
+		ID:              "mtg_canonical_01",
+		Title:           "会议纪要 2026-01-15 09:47",
+		MeetingDate:     "2026-01-15",
+		DurationSeconds: 120,
+		Segments: []MeetingTranscriptSegment{
+			{ID: "seg_1", Seconds: 0, Speaker: "说话人 1", Text: "先对齐本季度发布计划"},
+			{ID: "seg_2", Seconds: 65, Speaker: "说话人 2", Text: "同意，先把测试环境拆出来"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("first UpsertNativeRecording: %v", err)
+	}
+	if first.ID != "mtg_canonical_01" || first.DurationSeconds != 120 || len(first.Segments) != 2 {
+		t.Fatalf("unexpected first record: %+v", first)
+	}
+	if first.Completed == nil || *first.Completed {
+		t.Fatalf("expected live upserted record Completed=false, got %v", first.Completed)
+	}
+
+	// 2. Simulate incremental AI summary saving structured minutes + real title + action item under the SAME ID.
+	h := NewHandler(Options{Store: st}).(*handler)
+	inProgress := false
+	_, err = h.saveMeeting(ctx, MeetingRecord{
+		ID:              "mtg_canonical_01",
+		Title:           "季度发布准备沟通会",
+		MeetingDate:     "2026-01-15",
+		DurationSeconds: 120,
+		Segments: append(first.Segments, MeetingTranscriptSegment{
+			ID:        "note_1",
+			Timestamp: "02:00",
+			Seconds:   120,
+			Text:      "人工补充笔记：重点关注节点排期",
+			Kind:      "note",
+		}),
+		Summary: "初步对齐发布目标。",
+		ActionItems: []MeetingActionItem{
+			{ID: "act_1", Text: "整理各模块交付计划", Owner: "张三", Priority: "high"},
+		},
+		Completed: &inProgress,
+	})
+	if err != nil {
+		t.Fatalf("saveMeeting incremental: %v", err)
+	}
+
+	// 3. Final Stop backend persist arrives 40 minutes later with refined speakers + new segments + generic title.
+	finalRec, err := UpsertNativeRecording(ctx, st, MeetingRecord{
+		ID:              "mtg_canonical_01",
+		Title:           "会议纪要 2026-01-15 09:47",
+		MeetingDate:     "2026-01-15",
+		DurationSeconds: 2520,
+		Segments: []MeetingTranscriptSegment{
+			{ID: "seg_1", Seconds: 0, Speaker: "张工", ClusterID: "spk_1", Text: "先对齐本季度发布计划"},
+			{ID: "seg_2", Seconds: 65, Speaker: "李工", ClusterID: "spk_2", Text: "同意，先把测试环境拆出来"},
+			{ID: "seg_3", Seconds: 2500, Speaker: "张工", ClusterID: "spk_1", Text: "最后汇总一份完整计划表"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("final UpsertNativeRecording: %v", err)
+	}
+
+	list, err := ListMeetings(ctx, st)
+	if err != nil {
+		t.Fatalf("ListMeetings: %v", err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("expected strictly 1 meeting (zero duplicates), got %d", len(list))
+	}
+	if finalRec.Title != "季度发布准备沟通会" {
+		t.Fatalf("expected AI title preserved, got %q", finalRec.Title)
+	}
+	if finalRec.Summary != "初步对齐发布目标。" || len(finalRec.ActionItems) != 1 {
+		t.Fatalf("expected existing summary and action items preserved, got summary=%q actions=%d", finalRec.Summary, len(finalRec.ActionItems))
+	}
+	if finalRec.DurationSeconds != 2520 {
+		t.Fatalf("expected DurationSeconds=2520, got %d", finalRec.DurationSeconds)
+	}
+	// Must contain all 3 speech segments (with refined speakers) + preserved inline user note!
+	if len(finalRec.Segments) != 4 {
+		t.Fatalf("expected 4 merged segments (3 speech + 1 note), got %d: %+v", len(finalRec.Segments), finalRec.Segments)
+	}
+	if finalRec.Segments[0].Speaker != "张工" || finalRec.Segments[3].ID != "seg_3" {
+		t.Fatalf("expected refined speakers and appended late segment, got %+v", finalRec.Segments)
+	}
+}

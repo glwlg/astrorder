@@ -194,7 +194,17 @@ func (h *Handler) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, statusCode, errMsg)
 		return
 	}
+	if target.Ssh == nil && workspace != "" {
+		h.ensureLocalWorkspaceAllowed(ctx, workspace, false)
+	}
 	receipt, err := h.client.Session.CreateSession(ctx, req)
+	if target.Ssh == nil && workspace != "" && (isWorkspaceOutsideAllowlistErr(err) || isWorkspaceOutsideAllowlistErr(confirmedReceipt(receipt))) {
+		_, reloaded := h.ensureLocalWorkspaceAllowed(ctx, workspace, true)
+		if reloaded {
+			retryReq, _, _ := buildCreateReq(effectiveProvider, effectiveModel, effectiveEffort)
+			receipt, err = h.client.Session.CreateSession(ctx, retryReq)
+		}
+	}
 	if usedRememberedChoice && shouldRetryCreateWithoutRememberedChoice(ctx, receipt, err) {
 		slog.Warn("remembered agent model choice rejected on session create; falling back to native default",
 			"agent_id", payload.AgentID,
@@ -216,10 +226,18 @@ func (h *Handler) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
+		if target.Ssh == nil && isWorkspaceOutsideAllowlistErr(err) {
+			writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("工作区「%s」尚未加入小内核允许目录白名单，已自动写入配置；请通过系统托盘「小内核 → 重启小内核」后重试。", workspace))
+			return
+		}
 		writeJSONError(w, http.StatusBadGateway, "Daemon create session failed: "+err.Error())
 		return
 	}
 	if err := confirmedReceipt(receipt); err != nil {
+		if target.Ssh == nil && isWorkspaceOutsideAllowlistErr(err) {
+			writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("工作区「%s」尚未加入小内核允许目录白名单，已自动写入配置；请通过系统托盘「小内核 → 重启小内核」后重试。", workspace))
+			return
+		}
 		writeJSONError(w, 502, err.Error())
 		return
 	}

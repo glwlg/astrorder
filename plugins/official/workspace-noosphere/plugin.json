@@ -4,10 +4,10 @@
   "name": "识海 · 个人认知中枢",
   "version": "1.0.0",
   "category": "workspace",
-  "description": "领域隔离的个人识海脉络、决策原则、承诺追踪、话术推演与心智胶囊自动注入；默认开启，关闭后隐藏「识海」入口并停止后台记忆整理与预审巡检",
+  "description": "领域隔离的个人识海脉络、决策原则、承诺追踪、话术推演与心智胶囊自动注入；默认关闭，关闭后隐藏「识海」入口并停止后台记忆整理与预审巡检",
   "author": "Astrorder",
   "icon": "sparkles",
-  "default_enabled": true,
+  "default_enabled": false,
   "permissions": [],
   "backend": {
     "type": "none"

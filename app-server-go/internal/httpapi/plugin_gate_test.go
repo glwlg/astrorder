@@ -33,40 +33,48 @@ func TestPluginGateMiddlewareStandalone(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	})
-	wrapped := PluginGateMiddleware(st, PluginBackups)(next)
+	wrappedMeetings := PluginGateMiddleware(st, PluginMeetings)(next)
+	wrappedBackups := PluginGateMiddleware(st, PluginBackups)(next)
 
-	// Enabled by default.
+	// Default-ON plugin (workspace-meetings) allows traffic on fresh install.
+	recMeetings := httptest.NewRecorder()
+	wrappedMeetings.ServeHTTP(recMeetings, httptest.NewRequest(http.MethodGet, "/api/v1/meetings", nil))
+	if recMeetings.Code != http.StatusOK {
+		t.Fatalf("expected 200 by default for %s, got %d", PluginMeetings, recMeetings.Code)
+	}
+
+	// Default-OFF plugin (workspace-backups) returns 403 on fresh install.
 	rec := httptest.NewRecorder()
-	wrapped.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/backups/targets", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 by default, got %d", rec.Code)
-	}
-
-	// Disable -> 403 with plugin_id JSON payload.
-	if err := st.SetPreference(ctx, store.PrefPluginsEnabled, map[string]any{PluginBackups: false}, true); err != nil {
-		t.Fatal(err)
-	}
-	rec2 := httptest.NewRecorder()
-	wrapped.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/api/v1/backups/targets", nil))
-	if rec2.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 when disabled, got %d %s", rec2.Code, rec2.Body.String())
+	wrappedBackups.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/backups/targets", nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 by default for %s, got %d", PluginBackups, rec.Code)
 	}
 	var body map[string]any
-	if err := json.Unmarshal(rec2.Body.Bytes(), &body); err != nil {
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode 403 body: %v", err)
 	}
 	if body["detail"] != "插件已停用" || body["plugin_id"] != PluginBackups {
 		t.Fatalf("unexpected 403 body: %+v", body)
 	}
 
-	// Re-enable -> 200 immediately.
+	// Explicitly enable -> 200 immediately.
 	if err := st.SetPreference(ctx, store.PrefPluginsEnabled, map[string]any{PluginBackups: true}, true); err != nil {
 		t.Fatal(err)
 	}
+	rec2 := httptest.NewRecorder()
+	wrappedBackups.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/api/v1/backups/targets", nil))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("expected 200 after enable, got %d", rec2.Code)
+	}
+
+	// Explicitly disable -> 403 immediately.
+	if err := st.SetPreference(ctx, store.PrefPluginsEnabled, map[string]any{PluginBackups: false}, true); err != nil {
+		t.Fatal(err)
+	}
 	rec3 := httptest.NewRecorder()
-	wrapped.ServeHTTP(rec3, httptest.NewRequest(http.MethodGet, "/api/v1/backups/targets", nil))
-	if rec3.Code != http.StatusOK {
-		t.Fatalf("expected 200 after re-enable, got %d", rec3.Code)
+	wrappedBackups.ServeHTTP(rec3, httptest.NewRequest(http.MethodGet, "/api/v1/backups/targets", nil))
+	if rec3.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when disabled, got %d %s", rec3.Code, rec3.Body.String())
 	}
 }
 
@@ -172,21 +180,22 @@ func TestHTTPAPIBuiltinPluginGatingSettingsToggleAndExtensionChangedEvent(t *tes
 	}
 
 	gatedRoutes := []struct {
-		pluginID string
-		path     string
+		pluginID       string
+		path           string
+		defaultEnabled bool
 	}{
-		{PluginNoosphere, "/api/v1/noosphere/overview"},
-		{PluginLearningRadar, "/api/v1/learning/overview"},
-		{PluginBackups, "/api/v1/backups/targets"},
-		{PluginDigest, "/api/v1/digest/history"},
-		{PluginMeetings, "/api/v1/meetings"},
-		{PluginGroups, "/api/v1/bot-groups"},
-		{PluginAnalyticsGateway, "/api/v1/analytics/config"},
-		{PluginAgentAccounts, "/api/v1/agy-accounts"},
-		{PluginIntegrations, "/api/v1/integrations"},
+		{PluginNoosphere, "/api/v1/noosphere/overview", false},
+		{PluginLearningRadar, "/api/v1/learning/overview", false},
+		{PluginBackups, "/api/v1/backups/targets", false},
+		{PluginDigest, "/api/v1/digest/history", false},
+		{PluginMeetings, "/api/v1/meetings", true},
+		{PluginGroups, "/api/v1/bot-groups", false},
+		{PluginAnalyticsGateway, "/api/v1/analytics/config", false},
+		{PluginAgentAccounts, "/api/v1/agy-accounts", true},
+		{PluginIntegrations, "/api/v1/integrations", true},
 	}
 
-	// 0. Opt-in heavy plugin workspace-noosphere-avatar MUST be disabled by default (403)!
+	// 0. Fresh-install defaults: core routes stay open, opt-in workspace plugins & concierge return 403!
 	defaultAvatarRec := call(http.MethodGet, "/api/v1/concierge/state", "")
 	if defaultAvatarRec.Code != http.StatusForbidden {
 		t.Fatalf("expected %s disabled by default (403), got %d %s", PluginNoosphereAvatar, defaultAvatarRec.Code, defaultAvatarRec.Body.String())
@@ -195,11 +204,41 @@ func TestHTTPAPIBuiltinPluginGatingSettingsToggleAndExtensionChangedEvent(t *tes
 	if err := json.Unmarshal(defaultAvatarRec.Body.Bytes(), &avatarErrBody); err != nil {
 		t.Fatalf("decode default avatar 403: %v", err)
 	}
-	if avatarErrBody["detail"] != "插件已停用" || avatarErrBody["plugin_id"] != PluginNoosphereAvatar {
-		t.Fatalf("unexpected default avatar 403 body: %+v", avatarErrBody)
+	if avatarErrBody["detail"] != "插件已停用" || avatarErrBody["plugin_id"] != PluginNoosphere {
+		t.Fatalf("unexpected default concierge 403 body (parent noosphere disabled first): %+v", avatarErrBody)
 	}
 
-	// Enabling workspace-noosphere-avatar restores /api/v1/concierge/* immediately.
+	// 1. Verify fresh-install default-on vs default-off across all 9 gated workspace routes.
+	for _, tc := range gatedRoutes {
+		rec := call(http.MethodGet, tc.path, "")
+		if tc.defaultEnabled {
+			if rec.Code == http.StatusForbidden {
+				t.Fatalf("expected %s (%s) enabled by default, got 403: %s", tc.pluginID, tc.path, rec.Body.String())
+			}
+		} else {
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("expected %s (%s) disabled by default (403), got %d: %s", tc.pluginID, tc.path, rec.Code, rec.Body.String())
+			}
+		}
+	}
+
+	// Enabling workspace-noosphere alone still keeps concierge blocked until workspace-noosphere-avatar is enabled.
+	rawEnableNoosphere, _ := json.Marshal(map[string]any{
+		"enabled": map[string]bool{PluginNoosphere: true},
+	})
+	if rec := call(http.MethodPut, "/api/v1/plugins/settings", string(rawEnableNoosphere)); rec.Code != http.StatusOK {
+		t.Fatalf("enable noosphere PUT failed: %d %s", rec.Code, rec.Body.String())
+	}
+	avatarOnlyBlocked := call(http.MethodGet, "/api/v1/concierge/state", "")
+	if avatarOnlyBlocked.Code != http.StatusForbidden {
+		t.Fatalf("expected /api/v1/concierge/state still 403 while avatar is off, got %d", avatarOnlyBlocked.Code)
+	}
+	var avatarOnlyErr map[string]any
+	if err := json.Unmarshal(avatarOnlyBlocked.Body.Bytes(), &avatarOnlyErr); err != nil || avatarOnlyErr["plugin_id"] != PluginNoosphereAvatar {
+		t.Fatalf("expected plugin_id=%s when parent noosphere enabled, got %+v err=%v", PluginNoosphereAvatar, avatarOnlyErr, err)
+	}
+
+	// Enabling workspace-noosphere-avatar (with parent noosphere enabled) restores /api/v1/concierge/* immediately.
 	rawEnableAvatar, _ := json.Marshal(map[string]any{
 		"enabled": map[string]bool{PluginNoosphereAvatar: true},
 	})
@@ -211,15 +250,7 @@ func TestHTTPAPIBuiltinPluginGatingSettingsToggleAndExtensionChangedEvent(t *tes
 		t.Fatalf("expected /api/v1/concierge/state enabled after opt-in, got 403: %s", enabledAvatarRec.Body.String())
 	}
 
-	// 1. All 9 default-enabled routes work by default.
-	for _, tc := range gatedRoutes {
-		rec := call(http.MethodGet, tc.path, "")
-		if rec.Code == http.StatusForbidden {
-			t.Fatalf("expected %s (%s) enabled by default, got 403: %s", tc.pluginID, tc.path, rec.Body.String())
-		}
-	}
-
-	// 2. Disable all 9 default-enabled plugins via PUT /api/v1/plugins/settings (must work and invalidate gate immediately!).
+	// 2. Disable all 9 plugins via PUT /api/v1/plugins/settings (must work and invalidate gate immediately!).
 	disablePayload := map[string]any{
 		"enabled": map[string]bool{
 			PluginNoosphere:        false,

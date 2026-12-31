@@ -98,6 +98,10 @@ func TestSelfPerception(t *testing.T) {
 	}, true))
 	_, err = h.repo.AddMemory(ctx, Memory{RealmID: rm.ID, Kind: "event", Title: "移栽", Content: "禁止日程正文", ScheduledDate: "2026-02-04"})
 	check(err)
+	check(st.SetPreference(ctx, store.PrefPluginsEnabled, map[string]any{
+		PluginID:           true,
+		"gitlab-ci-viewer": true,
+	}, true))
 	var mounts []ToolMount
 	var packs []PreFlightPack
 	for _, connector := range []string{"web_sentinel", "gitlab_ci", "workspace_watch"} {

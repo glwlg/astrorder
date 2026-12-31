@@ -69,6 +69,9 @@ func TestMigrateSchedulesHTTPAndAutoMigrationOnCreateSession(t *testing.T) {
 	h, st, _, cleanup := setupTestServer(t, daemon)
 	defer cleanup()
 	ctx := context.Background()
+	if err := st.SetPreference(ctx, store.PrefPluginsEnabled, map[string]any{"workspace-noosphere": true}, true); err != nil {
+		t.Fatalf("enable workspace-noosphere: %v", err)
+	}
 
 	_, _ = st.UpsertAgent(ctx, map[string]any{"id": "agy-1", "kind": "antigravity", "name": "Antigravity", "status": "ready"})
 	_, _ = st.UpsertSession(ctx, map[string]any{"id": "sess-old", "agent_id": "agy-1", "title": "Old Work", "workspace": t.TempDir(), "status": "idle", "control_state": "owned", "updated_at": "2026-12-08T00:00:00Z"})

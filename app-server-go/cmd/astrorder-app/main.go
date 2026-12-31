@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -304,6 +303,12 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 			_ = st.Close()
 			return fmt.Errorf("repair removed Antigravity catalog: %w", err)
 		}
+		if migrated, err := st.MigrateCuratedPluginDefaults(ctx); err != nil {
+			_ = st.Close()
+			return fmt.Errorf("migrate curated plugin defaults: %w", err)
+		} else if migrated {
+			logger.Info("migrated legacy plugin defaults to preserve pre-curated enabled state")
+		}
 		defer func() {
 			if closeErr := st.Close(); closeErr != nil {
 				logger.Warn("failed to close store", "error", closeErr)
@@ -514,6 +519,21 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 		toolchainHandler = toolchain.NewHandler(toolchainService, authorizer)
 	}
 
+	var lastDaemonErr atomic.Value
+	setLastDaemonErr := func(err error) {
+		if err == nil {
+			lastDaemonErr.Store("")
+			return
+		}
+		lastDaemonErr.Store(strings.TrimSpace(err.Error()))
+	}
+	getLastDaemonErr := func() string {
+		if v, ok := lastDaemonErr.Load().(string); ok {
+			return v
+		}
+		return ""
+	}
+
 	// Build degraded-mode handlers (Client: nil) for Settings → 环境与 Agent 连接
 	// and Settings → AI 供应商 / 模型网关 so configuration, CLI discovery, and
 	// SSH CRUD never 404 while the Session Daemon is stopped or reconnecting.
@@ -543,6 +563,7 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 		degradedConnHandler, cErr = connections.NewHandler(connections.Options{
 			Store: st, Client: nil, Authorizer: authorizer, Publisher: eventHub,
 			Hooks: connections.NewNativeHookInstaller(hookResolver), RemoteExecutable: remoteExecutable, EnvResolver: envResolver,
+			DegradedReason: getLastDaemonErr,
 		})
 		if cErr != nil {
 			return fmt.Errorf("configure degraded connections: %w", cErr)
@@ -612,11 +633,25 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 	// connectDaemon establishes a gRPC connection, waits briefly for projection live-ready,
 	// constructs daemon-dependent services + full HTTP handler, and triggers a non-fatal
 	// hot-reload if Astrorder-managed portable runtimes are present.
-	connectDaemon := func(dialTimeout, readyTimeout time.Duration) (*daemonBinding, http.Handler, error) {
+	connectDaemon := func(dialTimeout, readyTimeout time.Duration, allowReloadConfig bool) (*daemonBinding, http.Handler, error) {
+		target := cfg.Daemon.Target
+		credential := cfg.Daemon.Credential
+		if allowReloadConfig {
+			if freshTarget, freshCred := reloadDaemonEndpointFromDisk(cfg); freshTarget != "" && freshCred != "" {
+				if freshTarget != target {
+					logger.Info("reloaded session daemon gRPC target from disk",
+						"previous_target", target,
+						"new_target", freshTarget,
+					)
+				}
+				target = freshTarget
+				credential = freshCred
+			}
+		}
 		dialCtx, cancelDial := context.WithTimeout(serverContext, dialTimeout)
 		client, dialErr := daemonclient.Dial(dialCtx, daemonclient.Config{
-			Target:         cfg.Daemon.Target,
-			Credential:     cfg.Daemon.Credential,
+			Target:         target,
+			Credential:     credential,
 			RequestTimeout: dialTimeout,
 		})
 		cancelDial()
@@ -748,14 +783,16 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 		if readyTimeout <= 0 || readyTimeout == 10*time.Second {
 			readyTimeout = 8 * time.Second
 		}
-		binding, fullHandler, connErr := connectDaemon(dialTimeout, readyTimeout)
+		binding, fullHandler, connErr := connectDaemon(dialTimeout, readyTimeout, false)
 		if connErr == nil {
+			setLastDaemonErr(nil)
 			activeBinding = binding
 			initialHandler = fullHandler
 		} else {
 			if serverContext.Err() != nil {
 				return serverContext.Err()
 			}
+			setLastDaemonErr(connErr)
 			logger.Warn("session daemon unreachable at startup; starting in degraded mode with background reconnect",
 				"target", cfg.Daemon.Target,
 				"error", connErr,
@@ -817,6 +854,7 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 							toClose.close(logger)
 							return
 						}
+						setLastDaemonErr(projErr)
 						logger.Warn("session daemon projection disconnected; switching to degraded mode and reconnecting", "error", projErr)
 						if toolchainService != nil {
 							toolchainService.SetDaemonClient(nil)
@@ -862,11 +900,12 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 				if readyTimeout <= 0 {
 					readyTimeout = 8 * time.Second
 				}
-				nextBinding, fullHandler, connErr := connectDaemon(dialTimeout, readyTimeout)
+				nextBinding, fullHandler, connErr := connectDaemon(dialTimeout, readyTimeout, true)
 				if connErr != nil {
 					if serverContext.Err() != nil {
 						return
 					}
+					setLastDaemonErr(connErr)
 					logger.Warn("background session daemon reconnect attempt failed; will retry",
 						"target", cfg.Daemon.Target,
 						"backoff", backoff.String(),
@@ -879,6 +918,7 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 					continue
 				}
 
+				setLastDaemonErr(nil)
 				rootHandler.Swap(fullHandler)
 				daemonMu.Lock()
 				prevDegradedCancel := degradedCancel
@@ -1035,11 +1075,11 @@ func triggerManagedRuntimesReloadAsync(ctx context.Context, client *daemonclient
 		}
 	}
 	if len(existing) == 0 {
-		// On macOS, an older session-daemon.json generated under a bare GUI PATH
-		// may have zero non-PTY runtimes configured. Trigger a one-shot PATH
-		// probe reload so Homebrew/nvm/fnm/login-shell CLIs are discovered right
-		// away without requiring manual re-discovery.
-		if runtime.GOOS != "darwin" || !daemonConfigLacksLocalAgents(stateDir) {
+		// An empty or freshly recreated session-daemon.json (e.g. after wiping
+		// state dir or under a bare GUI PATH) may have zero local Agent
+		// runtimes configured. Trigger a one-shot PATH probe reload so local
+		// CLIs are discovered right away without requiring manual re-discovery.
+		if !daemonConfigLacksLocalAgents(stateDir) {
 			return
 		}
 	}
@@ -1270,4 +1310,24 @@ func (b *capabilitiesMCPBridge) SyncPluginGatewayMCP(ctx context.Context, target
 
 func (b *capabilitiesMCPBridge) RemovePluginGatewayMCP(ctx context.Context, targetID, agent, name, slug string) (bool, error) {
 	return b.svc.RemovePluginGatewayMCP(ctx, targetID, agent, name, slug)
+}
+
+// reloadDaemonEndpointFromDisk re-reads production.json + encrypted credentials when
+// running from a provisioned state directory so a background reconnect can pick up a
+// freshly re-provisioned Session Daemon port or credential without requiring an App restart.
+func reloadDaemonEndpointFromDisk(cfg config.Config) (string, string) {
+	src := strings.TrimSpace(cfg.SourcePath)
+	if src == "" || !strings.EqualFold(filepath.Base(src), "production.json") {
+		return "", ""
+	}
+	absPath, err := filepath.Abs(src)
+	if err != nil {
+		return "", ""
+	}
+	values, err := lifecycle.OpenEnvironment(filepath.Dir(absPath))
+	if err != nil {
+		return "", ""
+	}
+	return strings.TrimSpace(values["ASTRORDER_SESSION_DAEMON_GRPC_TARGET"]),
+		strings.TrimSpace(values["ASTRORDER_SESSION_DAEMON_GRPC_CREDENTIAL"])
 }

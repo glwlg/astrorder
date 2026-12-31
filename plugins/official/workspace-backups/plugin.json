@@ -7,7 +7,7 @@
   "description": "按计划备份指定项目目录与文件并支持版本回滚和恢复钩子；不需要定时备份时可关闭以隐藏左侧导航",
   "author": "Astrorder",
   "icon": "archive",
-  "default_enabled": true,
+  "default_enabled": false,
   "permissions": [],
   "backend": {
     "type": "none"

@@ -15,6 +15,7 @@ func TestMindRealmsProjectsProposalsCreateAndMigrateSession(t *testing.T) {
 	ctx := context.Background()
 	h, st, _ := setupDelegationTestEnv(t)
 	defer st.Close()
+	enableNoospherePluginForTest(t, st)
 
 	dataDir := t.TempDir()
 	repo := noosphere.NewRepository(st, nil)

@@ -7,7 +7,7 @@
   "description": "轻量自由手绘白板，适合头脑风暴、逻辑设计与自由拓扑标注",
   "author": "Astrorder",
   "icon": "pencil",
-  "default_enabled": true,
+  "default_enabled": false,
   "permissions": [],
   "backend": {
     "type": "none"

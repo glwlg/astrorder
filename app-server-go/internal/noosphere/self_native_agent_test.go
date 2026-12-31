@@ -16,11 +16,7 @@ import (
 
 func TestSelfNativeAgentLifecycle(t *testing.T) {
 	ctx := context.Background()
-	st, err := store.Open(t.TempDir() + "/test.sqlite3")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
+	st := openTestStore(t)
 
 	if _, err := st.UpsertAgent(ctx, map[string]any{
 		"id":            "local-codex",
@@ -184,11 +180,7 @@ func TestSelfNativeAgentLifecycle(t *testing.T) {
 
 func TestSelfNativeDigitalTwinUpgrades(t *testing.T) {
 	ctx := context.Background()
-	st, err := store.Open(t.TempDir() + "/test.sqlite3")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
+	st := openTestStore(t)
 
 	if _, err := st.UpsertAgent(ctx, map[string]any{
 		"id":            "local-codex",
@@ -537,11 +529,7 @@ func TestSelfNativeDigitalTwinUpgrades(t *testing.T) {
 
 func TestSelfNativeRevisitRunsImmediatelyAndRecordsStudyRun(t *testing.T) {
 	ctx := context.Background()
-	st, err := store.Open(t.TempDir() + "/test.sqlite3")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
+	st := openTestStore(t)
 	if _, err := st.UpsertAgent(ctx, map[string]any{
 		"id": "local-hermes", "name": "WSL · Hermes", "kind": "hermes", "connection_id": "local",
 		"status": "ready", "capabilities": map[string]any{}, "control_state": "owned",

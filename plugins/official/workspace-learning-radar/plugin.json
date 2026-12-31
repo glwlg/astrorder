@@ -7,7 +7,7 @@
   "description": "每周定时或手动派发成长导师 Bot 扫描你的真实会话、Git 改动与 CI 失败痕迹，提炼 AI 代写黑盒与高频卡点，提供代码伴学、间隔复习与移动端竖滑刷卡信息流",
   "author": "Astrorder",
   "icon": "compass",
-  "default_enabled": true,
+  "default_enabled": false,
   "permissions": [],
   "backend": {
     "type": "none"

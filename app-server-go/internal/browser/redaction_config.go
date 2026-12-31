@@ -52,46 +52,20 @@ type RedactionSiteRule struct {
 	Note         string   `json:"note,omitempty"`
 }
 
-// RedactionFileSandboxMount represents one user-configured local/WSL document directory
-// projected through the Rust FUSE selective document redaction sandbox (astrorder-redactfs).
-type RedactionFileSandboxMount struct {
-	ID         string `json:"id"`
-	SourcePath string `json:"source_path"`
-	MountPath  string `json:"mount_path,omitempty"`
-	Note       string `json:"note,omitempty"`
-	Enabled    bool   `json:"enabled"`
-}
-
-// RedactionFileSandboxConfig controls the Rust FUSE document-redaction sandbox
-// (txt/md/csv/log/Office OpenXML; source code and .git pass through untouched).
-type RedactionFileSandboxConfig struct {
-	Enabled          bool                        `json:"enabled"`
-	Extensions       []string                    `json:"extensions"`
-	MaxFileMB        int                         `json:"max_file_mb"`
-	ReadonlyRedacted bool                        `json:"readonly_redacted"`
-	RedactFilenames  bool                        `json:"redact_filenames"`
-	Mounts           []RedactionFileSandboxMount `json:"mounts"`
-}
-
-// RedactionConfig controls automatic browser screenshot, DOM snapshot, and document sandbox redaction.
+// RedactionConfig controls automatic browser screenshot and DOM snapshot redaction.
 type RedactionConfig struct {
-	ConfigVersion int                        `json:"config_version,omitempty"`
-	Enabled       bool                       `json:"enabled"`
-	Scope         string                     `json:"scope"`       // "model_only" (default) | "all"
-	RenderMode    string                     `json:"render_mode"` // "inline" (default) | "label" | "mask"
-	ShowBanner    bool                       `json:"show_banner"`
-	BuiltinRules  RedactionBuiltinRules      `json:"builtin_rules"`
-	CustomTerms   []RedactionCustomTerm      `json:"custom_terms"`
-	SiteRules     []RedactionSiteRule        `json:"site_rules"`
-	FileSandbox   RedactionFileSandboxConfig `json:"file_sandbox"`
-	UpdatedAt     string                     `json:"updated_at,omitempty"`
+	ConfigVersion int                   `json:"config_version,omitempty"`
+	Enabled       bool                  `json:"enabled"`
+	Scope         string                `json:"scope"`       // "model_only" (default) | "all"
+	RenderMode    string                `json:"render_mode"` // "inline" (default) | "label" | "mask"
+	ShowBanner    bool                  `json:"show_banner"`
+	BuiltinRules  RedactionBuiltinRules `json:"builtin_rules"`
+	CustomTerms   []RedactionCustomTerm `json:"custom_terms"`
+	SiteRules     []RedactionSiteRule   `json:"site_rules"`
+	UpdatedAt     string                `json:"updated_at,omitempty"`
 }
 
 const currentRedactionConfigVersion = 2
-
-func defaultFileSandboxExtensions() []string {
-	return []string{"txt", "md", "markdown", "csv", "tsv", "log", "docx", "xlsx", "pptx"}
-}
 
 // DefaultRedactionConfig returns safe out-of-the-box privacy redaction settings.
 func DefaultRedactionConfig() RedactionConfig {
@@ -113,14 +87,6 @@ func DefaultRedactionConfig() RedactionConfig {
 		},
 		CustomTerms: []RedactionCustomTerm{},
 		SiteRules:   []RedactionSiteRule{},
-		FileSandbox: RedactionFileSandboxConfig{
-			Enabled:          true,
-			Extensions:       defaultFileSandboxExtensions(),
-			MaxFileMB:        30,
-			ReadonlyRedacted: true,
-			RedactFilenames:  true,
-			Mounts:           []RedactionFileSandboxMount{},
-		},
 	}
 }
 
@@ -230,47 +196,6 @@ func (c *RedactionConfig) NormalizeAndValidate() error {
 		})
 	}
 	c.SiteRules = cleanSites
-
-	// Normalize FileSandbox settings
-	cleanExts := make([]string, 0, len(c.FileSandbox.Extensions))
-	seenExt := make(map[string]bool)
-	for _, rawExt := range c.FileSandbox.Extensions {
-		e := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(rawExt), "."))
-		if e != "" && !seenExt[e] {
-			seenExt[e] = true
-			cleanExts = append(cleanExts, e)
-		}
-	}
-	if len(cleanExts) == 0 {
-		cleanExts = defaultFileSandboxExtensions()
-	}
-	c.FileSandbox.Extensions = cleanExts
-	if c.FileSandbox.MaxFileMB <= 0 {
-		c.FileSandbox.MaxFileMB = 30
-	} else if c.FileSandbox.MaxFileMB > 200 {
-		c.FileSandbox.MaxFileMB = 200
-	}
-	cleanMounts := make([]RedactionFileSandboxMount, 0, len(c.FileSandbox.Mounts))
-	seenMount := make(map[string]bool)
-	for _, m := range c.FileSandbox.Mounts {
-		src := strings.TrimSpace(m.SourcePath)
-		if src == "" {
-			continue
-		}
-		id := strings.TrimSpace(m.ID)
-		if id == "" || seenMount[id] {
-			id = randomShortID("mnt")
-		}
-		seenMount[id] = true
-		cleanMounts = append(cleanMounts, RedactionFileSandboxMount{
-			ID:         id,
-			SourcePath: src,
-			MountPath:  strings.TrimSpace(m.MountPath),
-			Note:       strings.TrimSpace(m.Note),
-			Enabled:    m.Enabled,
-		})
-	}
-	c.FileSandbox.Mounts = cleanMounts
 	return nil
 }
 

@@ -66,6 +66,12 @@ func openConnectorsTestStore(t *testing.T) *store.Store {
 	if err != nil {
 		t.Fatalf("open test store: %v", err)
 	}
+	if err := st.SetPreference(context.Background(), store.PrefPluginsEnabled, map[string]any{
+		PluginNoosphere: true,
+	}, true); err != nil {
+		_ = st.Close()
+		t.Fatalf("enable %s: %v", PluginNoosphere, err)
+	}
 	t.Cleanup(func() { _ = st.Close() })
 	return st
 }

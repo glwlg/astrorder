@@ -22,8 +22,29 @@ func openTestStore(t *testing.T) *store.Store {
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
+	if err := st.SetPreference(context.Background(), store.PrefPluginsEnabled, map[string]any{
+		PluginID: true,
+	}, true); err != nil {
+		_ = st.Close()
+		t.Fatalf("enable %s in test store: %v", PluginID, err)
+	}
 	t.Cleanup(func() { _ = st.Close() })
 	return st
+}
+
+func TestNoosphereDisabledByDefaultOnFreshStore(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "fresh.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	if IsPluginEnabled(ctx, st) {
+		t.Fatalf("expected %s disabled by default on fresh store", PluginID)
+	}
+	if IsAvatarPluginEnabled(ctx, st) {
+		t.Fatalf("expected %s disabled by default on fresh store", AvatarPluginID)
+	}
 }
 
 func TestNoosphereBatchIsolationCapsuleAssimilateAndVault(t *testing.T) {

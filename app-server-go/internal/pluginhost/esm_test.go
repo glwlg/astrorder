@@ -1073,10 +1073,10 @@ func TestBundledOfficialPluginsManifestAndHybridServing(t *testing.T) {
 		hideInOfficeMode bool
 	}{
 		{"three-viewer", BackendTypeNone, false, false, false},
-		{"excalidraw-viewer", BackendTypeNone, true, false, false},
+		{"excalidraw-viewer", BackendTypeNone, false, false, false},
 		{"drawio-viewer", BackendTypeNone, true, false, false},
-		{"gitlab-ci-viewer", BackendTypeBuiltin, true, true, true},
-		{"dbx-viewer", BackendTypeNone, true, false, true},
+		{"gitlab-ci-viewer", BackendTypeBuiltin, false, true, true},
+		{"dbx-viewer", BackendTypeNone, false, false, true},
 	}
 
 	presentIDs := map[string]bool{}

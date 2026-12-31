@@ -22,7 +22,7 @@ func (h *Handler) localConnection(ctx context.Context, kind string) (map[string]
 	}
 	if h.client == nil {
 		result["state"] = "error"
-		result["detail"] = "Session daemon client is unavailable"
+		result["detail"] = h.daemonUnavailableMessage()
 		return result, nil
 	}
 	status, err := h.client.Daemon.GetStatus(ctx, &sessiondv1.GetStatusRequest{})

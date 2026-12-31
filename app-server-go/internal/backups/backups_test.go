@@ -449,7 +449,12 @@ func TestEndToEndLocalDirectoryAndFileBackupWorkflow(t *testing.T) {
 
 func TestSingleFileAndScheduledBackupExecution(t *testing.T) {
 	fixedNow := time.Date(2026, 11, 20, 4, 0, 0, 0, time.UTC)
-	_, svc, _ := openTestService(t, func() time.Time { return fixedNow })
+	st, svc, _ := openTestService(t, func() time.Time { return fixedNow })
+	if err := st.SetPreference(context.Background(), store.PrefPluginsEnabled, map[string]any{
+		PluginID: true,
+	}, true); err != nil {
+		t.Fatalf("enable %s: %v", PluginID, err)
+	}
 
 	workRoot := t.TempDir()
 	singleFile := filepath.Join(workRoot, "credentials.json")

@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"astrorder.dev/app-server/internal/aiprovider"
-	"astrorder.dev/app-server/internal/store"
 )
 
 func TestSelfAttentionRhythm(t *testing.T) {
@@ -405,11 +404,7 @@ func TestAutonomousThoughtDeduplicatesSameBasisAndSimilarTitles(t *testing.T) {
 
 func TestAllowAgentAndRememberSucceedDuringBackgroundTurn(t *testing.T) {
 	ctx := context.Background()
-	st, err := store.Open(t.TempDir() + "/test.sqlite3")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
+	st := openTestStore(t)
 	if _, err := st.UpsertAgent(ctx, map[string]any{
 		"id":            "local-codex",
 		"kind":          "codex",

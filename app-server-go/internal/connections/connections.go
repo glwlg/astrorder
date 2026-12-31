@@ -175,12 +175,15 @@ type Options struct {
 	PlatformQuota PlatformQuotaQuerier
 	// Hooks installs native Codex hooks; nil keeps the observer endpoint inert.
 	Hooks HookInstaller
+	// DegradedReason optionally reports why the Session Daemon client is currently unavailable.
+	DegradedReason func() string
 }
 
 // Handler manages /api/v1/connections, /api/v1/environments, and /api/v1/agents endpoints.
 type Handler struct {
 	store             *store.Store
 	client            *daemonclient.Client
+	degradedReason    func() string
 	authorizer        *auth.Authenticator
 	publisher         Publisher
 	versioner         VersionExecutor
@@ -244,6 +247,7 @@ func NewHandler(opts Options) (*Handler, error) {
 		codexVault:     agentaccounts.NewVault(opts.Store.Path()+".codex-accounts", "Codex", agentaccounts.CodexIdentity),
 		grokVault:      agentaccounts.NewVault(opts.Store.Path()+".grok-accounts", "Grok", agentaccounts.GrokIdentity),
 		client:         opts.Client,
+		degradedReason: opts.DegradedReason,
 		authorizer:     opts.Authorizer,
 		publisher:      opts.Publisher,
 		versioner:      versioner,
@@ -256,6 +260,18 @@ func NewHandler(opts Options) (*Handler, error) {
 		hooks:          opts.Hooks,
 		discovery:      newDiscoveryCache(),
 	}, nil
+}
+
+func (h *Handler) daemonUnavailableMessage() string {
+	const base = "Session daemon client is unavailable"
+	if h == nil || h.degradedReason == nil {
+		return base
+	}
+	reason := strings.TrimSpace(h.degradedReason())
+	if reason == "" {
+		return base
+	}
+	return base + ": " + reason
 }
 
 // Matches checks if the method and path match the connections/environments/agents routes.
@@ -389,6 +405,9 @@ func canonicalMeta(operationID string) *sessiondv1.CommandMeta {
 func formatDaemonRuntimeError(kind, connID string, err error) string {
 	if err == nil {
 		return ""
+	}
+	if (connID == "" || connID == "local") && strings.Contains(strings.ToLower(err.Error()), "runtime does not support spawn") {
+		return fmt.Sprintf("本机尚未安装或未注册 %s 运行时，请先前往「设置 → 功能与插件 → 本地运行时与工具链」一键安装，或点击「探测 Agent」重新扫描。", kind)
 	}
 	if kind == "antigravity" && connID != "" && connID != "local" {
 		if code := status.Code(err); code == codes.InvalidArgument || code == codes.Unimplemented {
@@ -840,7 +859,7 @@ func (h *Handler) changeEnvironmentAgent(ctx context.Context, connID, kind, acti
 	}
 
 	if h.client == nil {
-		return &environmentActionError{http.StatusServiceUnavailable, "daemon_unavailable", "Session daemon client is unavailable"}
+		return &environmentActionError{http.StatusServiceUnavailable, "daemon_unavailable", h.daemonUnavailableMessage()}
 	}
 
 	// Remote codex/grok/antigravity attach needs the actual CLI path: resolve it
@@ -881,6 +900,32 @@ func (h *Handler) changeEnvironmentAgent(ctx context.Context, connID, kind, acti
 			Target:         target,
 			RuntimeControl: true,
 		})
+		if err != nil && connID == "local" && h.client.SupportsReloadConfig() && strings.Contains(strings.ToLower(err.Error()), "runtime does not support spawn") {
+			result := h.probeLocal(ctx)
+			h.discovery.set(discoveryKey("local", nil), result)
+			var extraDirs []string
+			seenDirs := map[string]bool{}
+			for _, exe := range result.Executables {
+				if dir := filepath.Dir(exe); dir != "" && dir != "." && !seenDirs[dir] {
+					seenDirs[dir] = true
+					extraDirs = append(extraDirs, dir)
+				}
+			}
+			reloadCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+			probe := true
+			_, reloadErr := h.client.ReloadConfigWithOptions(reloadCtx, daemonclient.ReloadConfigOptions{
+				ProbePath:     &probe,
+				ExtraPathDirs: extraDirs,
+			})
+			cancel()
+			if reloadErr == nil {
+				receipt, err = h.client.Session.AttachSession(ctx, &sessiondv1.AttachSessionRequest{
+					Session:        expected,
+					Target:         target,
+					RuntimeControl: true,
+				})
+			}
+		}
 		if err != nil {
 			return &environmentActionError{http.StatusBadGateway, "attach_failed", formatDaemonRuntimeError(kind, connID, err)}
 		}
@@ -1107,7 +1152,7 @@ func (h *Handler) handleCodexConnection(w http.ResponseWriter, r *http.Request) 
 
 func (h *Handler) handleConnectCodex(w http.ResponseWriter, r *http.Request) {
 	if h.client == nil {
-		writeError(w, http.StatusServiceUnavailable, "daemon_unavailable", "Session daemon client is unavailable")
+		writeError(w, http.StatusServiceUnavailable, "daemon_unavailable", h.daemonUnavailableMessage())
 		return
 	}
 	expected := &sessiondv1.SessionRef{SessionId: "probe-codex-local"}
@@ -1135,7 +1180,7 @@ func (h *Handler) handleConnectCodex(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleDisconnectCodex(w http.ResponseWriter, r *http.Request) {
 	if h.client == nil {
-		writeError(w, http.StatusServiceUnavailable, "daemon_unavailable", "Session daemon client is unavailable")
+		writeError(w, http.StatusServiceUnavailable, "daemon_unavailable", h.daemonUnavailableMessage())
 		return
 	}
 	opID := fmt.Sprintf("disconnect-codex-%d", time.Now().UnixNano())
@@ -1157,7 +1202,7 @@ func (h *Handler) handleDisconnectCodex(w http.ResponseWriter, r *http.Request) 
 
 func (h *Handler) handleConnectLocal(w http.ResponseWriter, r *http.Request) {
 	if h.client == nil {
-		writeError(w, http.StatusServiceUnavailable, "daemon_unavailable", "Session daemon client is unavailable")
+		writeError(w, http.StatusServiceUnavailable, "daemon_unavailable", h.daemonUnavailableMessage())
 		return
 	}
 	expected := &sessiondv1.SessionRef{SessionId: "probe-hermes-local"}
@@ -1184,7 +1229,7 @@ func (h *Handler) handleConnectLocal(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleDisconnectLocal(w http.ResponseWriter, r *http.Request) {
 	if h.client == nil {
-		writeError(w, http.StatusServiceUnavailable, "daemon_unavailable", "Session daemon client is unavailable")
+		writeError(w, http.StatusServiceUnavailable, "daemon_unavailable", h.daemonUnavailableMessage())
 		return
 	}
 	opID := fmt.Sprintf("disconnect-local-%d", time.Now().UnixNano())
@@ -1381,7 +1426,7 @@ func (h *Handler) handleConnectSSHConnection(w http.ResponseWriter, r *http.Requ
 	actualID, _ := conn["id"].(string)
 
 	if h.client == nil {
-		writeError(w, http.StatusServiceUnavailable, "daemon_unavailable", "Session daemon client is unavailable")
+		writeError(w, http.StatusServiceUnavailable, "daemon_unavailable", h.daemonUnavailableMessage())
 		return
 	}
 
@@ -1433,7 +1478,7 @@ func (h *Handler) handleDisconnectSSHConnection(w http.ResponseWriter, r *http.R
 	actualID, _ := conn["id"].(string)
 
 	if h.client == nil {
-		writeError(w, http.StatusServiceUnavailable, "daemon_unavailable", "Session daemon client is unavailable")
+		writeError(w, http.StatusServiceUnavailable, "daemon_unavailable", h.daemonUnavailableMessage())
 		return
 	}
 

@@ -10,12 +10,32 @@ import (
 	"time"
 
 	"astrorder.dev/app-server/internal/noosphere"
+	"astrorder.dev/app-server/internal/store"
 )
+
+func enableNoospherePluginForTest(t *testing.T, st *store.Store) {
+	t.Helper()
+	if err := st.SetPreference(context.Background(), store.PrefPluginsEnabled, map[string]any{
+		noosphere.PluginID: true,
+	}, true); err != nil {
+		t.Fatalf("enable %s: %v", noosphere.PluginID, err)
+	}
+}
+
+func TestAgentMindBlockedWhenNoosphereDefaultDisabled(t *testing.T) {
+	ctx := context.Background()
+	handler, st, _ := setupDelegationTestEnv(t)
+	defer st.Close()
+	if _, err := handler.Invoke(ctx, "mind.overview", map[string]any{"realm": "work"}); err == nil {
+		t.Fatalf("expected mind.overview to fail with plugin_disabled on fresh store")
+	}
+}
 
 func TestAgentMindLifecycleAndBatchMigration(t *testing.T) {
 	ctx := context.Background()
 	handler, st, _ := setupDelegationTestEnv(t)
 	defer st.Close()
+	enableNoospherePluginForTest(t, st)
 
 	pub := &recordingTodoPublisher{}
 	handler.options.Publisher = pub
@@ -108,6 +128,7 @@ func TestAgentMindSharedRepoConcurrency(t *testing.T) {
 	ctx := context.Background()
 	handler, st, _ := setupDelegationTestEnv(t)
 	defer st.Close()
+	enableNoospherePluginForTest(t, st)
 
 	shared := noosphere.NewRepository(st, nil)
 	handler.SetNoosphereRepository(shared)
@@ -166,6 +187,7 @@ func TestNormalizeEffortForSupportedAndNewMindCapabilities(t *testing.T) {
 
 	h, st, _ := setupDelegationTestEnv(t)
 	defer st.Close()
+	enableNoospherePluginForTest(t, st)
 	h.options.Authorizer = &mockTestAuthorizer{}
 	ctx := context.Background()
 
@@ -211,6 +233,7 @@ func TestAgentMindScheduleDeleteCalibrateBatchAndReflexIsolation(t *testing.T) {
 	ctx := context.Background()
 	h, st, _ := setupDelegationTestEnv(t)
 	defer st.Close()
+	enableNoospherePluginForTest(t, st)
 	h.options.Authorizer = &mockTestAuthorizer{}
 
 	var pushedIM []string
@@ -352,6 +375,7 @@ func TestAgentMindRecallAndKnowledgeLifecycle(t *testing.T) {
 	ctx := context.Background()
 	handler, st, _ := setupDelegationTestEnv(t)
 	defer st.Close()
+	enableNoospherePluginForTest(t, st)
 
 	pub := &recordingTodoPublisher{}
 	handler.options.Publisher = pub
@@ -470,6 +494,7 @@ func TestAgentMindPreFlightResolveWithFormValues(t *testing.T) {
 	ctx := context.Background()
 	handler, st, _ := setupDelegationTestEnv(t)
 	defer st.Close()
+	enableNoospherePluginForTest(t, st)
 
 	repo := noosphere.NewRepository(st, nil)
 	handler.SetNoosphereRepository(repo)

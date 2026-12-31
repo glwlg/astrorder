@@ -220,3 +220,102 @@ func TestNativeRecordingAutoSelectsOnlineCompanionAndDictation(t *testing.T) {
 		t.Fatalf("StopDictation via companion = (%q, %v)", text, err)
 	}
 }
+
+func TestNativeRecordingAutoAssignsCanonicalMeetingIDAndAutoPersists(t *testing.T) {
+	pub := &fakeNativePublisher{}
+	svc := &Service{
+		options:         Options{Publisher: pub},
+		appCtx:          context.Background(),
+		activeStreams:   make(map[int]context.CancelFunc),
+		activeDiarizers: make(map[string]*MeetingDiarizer),
+		sessionCache:    newSessionEmbeddingCache(),
+	}
+	var persistMu sync.Mutex
+	var persistSnapshots []NativeRecordingStatus
+	var finalizedCalls int
+	svc.SetNativeRecordingPersistHook(func(_ context.Context, st NativeRecordingStatus, finalized bool) error {
+		persistMu.Lock()
+		defer persistMu.Unlock()
+		persistSnapshots = append(persistSnapshots, st)
+		if finalized {
+			finalizedCalls++
+		}
+		return nil
+	})
+
+	mgr := newNativeRecordingManager(svc)
+	mgr.persistInterval = 40 * time.Millisecond
+	mgr.captureFn = func(ctx context.Context, loopback bool, onPCM func(pcm16 []byte)) (<-chan error, error) {
+		done := make(chan error, 1)
+		go func() {
+			defer close(done)
+			if loopback {
+				speech := makeSpeechPCM16(VADSampleRate/20, 0.35)
+				silence := make([]byte, (VADSampleRate/20)*2)
+				for i := 0; i < 14; i++ {
+					onPCM(speech)
+					time.Sleep(4 * time.Millisecond)
+				}
+				for i := 0; i < 12; i++ {
+					onPCM(silence)
+					time.Sleep(4 * time.Millisecond)
+				}
+			}
+			<-ctx.Done()
+		}()
+		return done, nil
+	}
+	mgr.transcribeFn = func(_ context.Context, _ []byte) (string, error) {
+		return "后端自动绑定唯一会议ID并定时落盘", nil
+	}
+	svc.nativeRec = mgr
+
+	// Start with EMPTY MeetingID (simulating global Ctrl+Alt+R hotkey from outside Meetings page).
+	st, err := mgr.Start(NativeRecordingStartRequest{Mode: "system"})
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	if st.MeetingID == "" {
+		t.Fatalf("expected backend to auto-assign a canonical MeetingID on Start, got empty")
+	}
+
+	// Wait for periodic auto-persist to run while recording is still active.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		persistMu.Lock()
+		n := len(persistSnapshots)
+		persistMu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	persistMu.Lock()
+	liveCount := len(persistSnapshots)
+	persistMu.Unlock()
+	if liveCount == 0 {
+		t.Fatalf("expected periodic backend auto-persist to run during active recording")
+	}
+
+	stopped, err := mgr.Stop()
+	if err != nil {
+		t.Fatalf("Stop failed: %v", err)
+	}
+	if stopped.MeetingID != st.MeetingID {
+		t.Fatalf("expected Stop MeetingID=%q to match Start MeetingID=%q", stopped.MeetingID, st.MeetingID)
+	}
+
+	persistMu.Lock()
+	defer persistMu.Unlock()
+	if finalizedCalls != 1 {
+		t.Fatalf("expected exactly 1 finalized backend persist call on Stop, got %d", finalizedCalls)
+	}
+	for i, snap := range persistSnapshots {
+		if snap.MeetingID != st.MeetingID {
+			t.Fatalf("persist snapshot[%d] had MeetingID=%q, want canonical %q", i, snap.MeetingID, st.MeetingID)
+		}
+		if len(snap.Segments) == 0 {
+			t.Fatalf("persist snapshot[%d] should never persist empty segments", i)
+		}
+	}
+}

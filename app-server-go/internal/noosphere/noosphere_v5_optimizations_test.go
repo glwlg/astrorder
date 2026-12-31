@@ -2,7 +2,6 @@ package noosphere
 
 import (
 	"context"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -12,11 +11,7 @@ import (
 
 func openV5TestRepo(t *testing.T) (*Repository, *Handler, *store.Store) {
 	t.Helper()
-	st, err := store.Open(filepath.Join(t.TempDir(), "noosphere_v5.db"))
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
+	st := openTestStore(t)
 	h := NewHandler(Options{Store: st})
 	return h.repo, h, st
 }

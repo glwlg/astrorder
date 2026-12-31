@@ -7,7 +7,7 @@
   "description": "在多窗格矩阵视图中同时观察并调度多个会话实时状态；关闭后隐藏左侧「矩阵」导航入口",
   "author": "Astrorder",
   "icon": "layout-grid",
-  "default_enabled": true,
+  "default_enabled": false,
   "permissions": [],
   "backend": {
     "type": "none"

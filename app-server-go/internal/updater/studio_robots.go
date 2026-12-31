@@ -256,6 +256,18 @@ func (s *Service) downloadAndExtractStudioRobots(ctx context.Context, cfg Config
 		return err
 	}
 
+	// Cross-version content-hash fast path: if the cached studio-robots directory was
+	// extracted from the exact same archive SHA-256, refresh .release-version and skip
+	// re-downloading and re-extracting.
+	if hasCachedNonDefaultStudioRobot(targetDir) && isSHA256MarkerMatch(filepath.Join(targetDir, ".archive-sha256"), shaExpected) {
+		ver := resolvedComponentVersion(manifest, s.currentVersion)
+		if ver == "" {
+			ver = "downloaded"
+		}
+		_ = writeFileAtomic(filepath.Join(targetDir, ".release-version"), []byte(ver+"\n"), 0o600)
+		return nil
+	}
+
 	assetsRoot := filepath.Dir(targetDir)
 	if err := os.MkdirAll(assetsRoot, 0o700); err != nil {
 		return fmt.Errorf("创建工作室机器人缓存目录失败: %w", err)
@@ -282,14 +294,14 @@ func (s *Service) downloadAndExtractStudioRobots(ctx context.Context, cfg Config
 		return fmt.Errorf("解压工作室机器人素材包失败: %w", err)
 	}
 
-	ver := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(manifest.Version), "v"), "V")
-	if ver == "" {
-		ver = strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(s.currentVersion), "v"), "V")
-	}
+	ver := resolvedComponentVersion(manifest, s.currentVersion)
 	if ver == "" {
 		ver = "downloaded"
 	}
 	if err := os.WriteFile(filepath.Join(stageDir, ".release-version"), []byte(ver+"\n"), 0o600); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(stageDir, ".archive-sha256"), []byte(shaExpected+"\n"), 0o600); err != nil {
 		return err
 	}
 

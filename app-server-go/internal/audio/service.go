@@ -110,6 +110,10 @@ type Options struct {
 // and returns zero or more real-time tactical whispers to stream back to the meeting UI.
 type MeetingWhisperHook func(ctx context.Context, meetingID, speaker, text string, seconds int) []map[string]any
 
+// NativeRecordingPersistHook persists live/finalized native recording snapshots into meetings storage
+// so long recordings can never be lost or duplicated even when the UI is closed or disconnected.
+type NativeRecordingPersistHook func(ctx context.Context, status NativeRecordingStatus, finalized bool) error
+
 type Service struct {
 	options            Options
 	authorizer         *auth.Authenticator
@@ -123,6 +127,7 @@ type Service struct {
 	sessionCache       *SessionEmbeddingCache
 	ttsSynthesize      TTSSynthesizer
 	meetingWhisperHook MeetingWhisperHook
+	nativePersistHook  NativeRecordingPersistHook
 	hookMu             sync.RWMutex
 	appCtx             context.Context
 	activeStreamsMu             sync.Mutex
@@ -220,6 +225,25 @@ func (s *Service) getMeetingWhisperHook() MeetingWhisperHook {
 	s.hookMu.RLock()
 	defer s.hookMu.RUnlock()
 	return s.meetingWhisperHook
+}
+
+// SetNativeRecordingPersistHook binds backend-owned crash-safe persistence for native meeting recordings.
+func (s *Service) SetNativeRecordingPersistHook(fn NativeRecordingPersistHook) {
+	if s == nil {
+		return
+	}
+	s.hookMu.Lock()
+	defer s.hookMu.Unlock()
+	s.nativePersistHook = fn
+}
+
+func (s *Service) getNativeRecordingPersistHook() NativeRecordingPersistHook {
+	if s == nil {
+		return nil
+	}
+	s.hookMu.RLock()
+	defer s.hookMu.RUnlock()
+	return s.nativePersistHook
 }
 
 // SetBLERemoteRouteMode switches BLE voice remote routing ("concierge" | "auto" | "focused_input").

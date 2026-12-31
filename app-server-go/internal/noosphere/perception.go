@@ -215,7 +215,12 @@ func (r *Repository) selfSignals(ctx context.Context, s *selfSession, realms []R
 	if err != nil {
 		return err
 	}
-	disabled := func(key string) bool { on, known := plugins[key]; return known && !on }
+	disabled := func(key string) bool {
+		if on, known := plugins[key]; known {
+			return !on
+		}
+		return !store.DefaultPluginEnabled(key)
+	}
 	wanted := func(k string) bool { return slices.Contains(s.attention.Senses, k) }
 	var projects map[string]observedProject
 	if wanted("projects") || wanted("todos") || wanted("meetings") {

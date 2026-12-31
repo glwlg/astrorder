@@ -507,3 +507,133 @@ func TestTriggerStudioRobotsPrefetchSingleFlightAndCooldown(t *testing.T) {
 		t.Fatalf("expected 1 archive download after cooldown recovery, got %d", archiveHits.Load())
 	}
 }
+
+func TestEnsureStudioRobotsSkipsRedownloadAcrossVersionsWhenSHA256Unchanged(t *testing.T) {
+	webpV1 := []byte("RIFF\x1a\x00\x00\x00WEBPVP8 v1-bytes")
+	archiveV1, shaV1 := buildTestTarGz(t, map[string][]byte{
+		"codex/working.webp": webpV1,
+	})
+	webpV2 := []byte("RIFF\x1a\x00\x00\x00WEBPVP8 v2-updated-bytes")
+	archiveV2, shaV2 := buildTestTarGz(t, map[string][]byte{
+		"codex/working.webp": webpV2,
+	})
+
+	var manifestHits atomic.Int32
+	var archiveHits atomic.Int32
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/glwlg/astrorder/releases/download/v0.2.3/release-manifest.json":
+			manifestHits.Add(1)
+			_ = json.NewEncoder(w).Encode(ReleaseManifest{
+				Version: "0.2.3",
+				Tag:     "v0.2.3",
+				Components: map[string]ComponentAsset{
+					"studio-robots": {
+						Filename: "astrorder-studio-robots.tar.gz",
+						URL:      server.URL + "/glwlg/astrorder/releases/download/v0.2.3/astrorder-studio-robots.tar.gz",
+						SHA256:   shaV1,
+						Size:     int64(len(archiveV1)),
+						Kind:     "studio-robots-tar-gz",
+					},
+				},
+			})
+		case "/glwlg/astrorder/releases/download/v0.2.4/release-manifest.json":
+			// v0.2.4 reuses v0.2.3 studio-robots URL and SHA-256.
+			manifestHits.Add(1)
+			_ = json.NewEncoder(w).Encode(ReleaseManifest{
+				Version: "0.2.4",
+				Tag:     "v0.2.4",
+				Components: map[string]ComponentAsset{
+					"studio-robots": {
+						Filename: "astrorder-studio-robots.tar.gz",
+						URL:      server.URL + "/glwlg/astrorder/releases/download/v0.2.3/astrorder-studio-robots.tar.gz",
+						SHA256:   shaV1,
+						Size:     int64(len(archiveV1)),
+						Kind:     "studio-robots-tar-gz",
+					},
+				},
+			})
+		case "/glwlg/astrorder/releases/download/v0.2.5/release-manifest.json":
+			manifestHits.Add(1)
+			_ = json.NewEncoder(w).Encode(ReleaseManifest{
+				Version: "0.2.5",
+				Tag:     "v0.2.5",
+				Components: map[string]ComponentAsset{
+					"studio-robots": {
+						Filename: "astrorder-studio-robots.tar.gz",
+						URL:      server.URL + "/glwlg/astrorder/releases/download/v0.2.5/astrorder-studio-robots.tar.gz",
+						SHA256:   shaV2,
+						Size:     int64(len(archiveV2)),
+						Kind:     "studio-robots-tar-gz",
+					},
+				},
+			})
+		case "/glwlg/astrorder/releases/download/v0.2.3/astrorder-studio-robots.tar.gz":
+			archiveHits.Add(1)
+			_, _ = w.Write(archiveV1)
+		case "/glwlg/astrorder/releases/download/v0.2.5/astrorder-studio-robots.tar.gz":
+			archiveHits.Add(1)
+			_, _ = w.Write(archiveV2)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	t.Setenv("ASTRORDER_UPDATE_WEB_BASE", server.URL)
+	stateDir := t.TempDir()
+
+	// 1. Initial download on v0.2.3.
+	svc23 := NewService(Options{
+		StateDir:       stateDir,
+		HTTPClient:     server.Client(),
+		CurrentVersion: "0.2.3",
+		DefaultRepo:    "glwlg/astrorder",
+	})
+	if _, err := svc23.EnsureStudioRobots(context.Background()); err != nil {
+		t.Fatalf("v0.2.3 EnsureStudioRobots failed: %v", err)
+	}
+	if archiveHits.Load() != 1 || manifestHits.Load() != 1 {
+		t.Fatalf("after v0.2.3: archive=%d manifest=%d, want 1/1", archiveHits.Load(), manifestHits.Load())
+	}
+
+	// 2. Upgrade to v0.2.4 where studio-robots SHA-256 is unchanged: checks manifest, skips download.
+	svc24 := NewService(Options{
+		StateDir:       stateDir,
+		HTTPClient:     server.Client(),
+		CurrentVersion: "0.2.4",
+		DefaultRepo:    "glwlg/astrorder",
+	})
+	if _, err := svc24.EnsureStudioRobots(context.Background()); err != nil {
+		t.Fatalf("v0.2.4 EnsureStudioRobots failed: %v", err)
+	}
+	if archiveHits.Load() != 1 || manifestHits.Load() != 2 {
+		t.Fatalf("after v0.2.4: archive=%d manifest=%d, want 1/2", archiveHits.Load(), manifestHits.Load())
+	}
+	// Subsequent call on v0.2.4 hits version marker with zero HTTP requests.
+	if _, err := svc24.EnsureStudioRobots(context.Background()); err != nil {
+		t.Fatalf("v0.2.4 repeat EnsureStudioRobots failed: %v", err)
+	}
+	if archiveHits.Load() != 1 || manifestHits.Load() != 2 {
+		t.Fatalf("after v0.2.4 repeat: archive=%d manifest=%d, want 1/2", archiveHits.Load(), manifestHits.Load())
+	}
+
+	// 3. Upgrade to v0.2.5 where studio-robots SHA-256 actually changed: downloads new pack.
+	svc25 := NewService(Options{
+		StateDir:       stateDir,
+		HTTPClient:     server.Client(),
+		CurrentVersion: "0.2.5",
+		DefaultRepo:    "glwlg/astrorder",
+	})
+	if _, err := svc25.EnsureStudioRobots(context.Background()); err != nil {
+		t.Fatalf("v0.2.5 EnsureStudioRobots failed: %v", err)
+	}
+	if archiveHits.Load() != 2 || manifestHits.Load() != 3 {
+		t.Fatalf("after v0.2.5: archive=%d manifest=%d, want 2/3", archiveHits.Load(), manifestHits.Load())
+	}
+	resolved := svc25.ResolveCachedStudioRobot("codex", "working.webp")
+	if raw, err := os.ReadFile(resolved); err != nil || string(raw) != string(webpV2) {
+		t.Fatalf("expected updated webpV2 on disk: err=%v got=%q", err, string(raw))
+	}
+}

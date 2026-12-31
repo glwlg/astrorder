@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -17,6 +18,11 @@ func TestBackupsRoutesDispatchWithBrowserAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
+	if err := st.SetPreference(context.Background(), store.PrefPluginsEnabled, map[string]any{
+		PluginBackups: true,
+	}, true); err != nil {
+		t.Fatal(err)
+	}
 
 	cfg := testConfig()
 	cfg.DatabasePath = dbPath

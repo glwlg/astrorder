@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"astrorder.dev/app-server/internal/auth"
 	"astrorder.dev/app-server/internal/store"
@@ -257,6 +258,8 @@ func TestApplyScreenshotRedactionRendersTextPillsAndBanner(t *testing.T) {
 
 func TestRedactionHTTPConfigStatsAndTestAPI(t *testing.T) {
 	ctx := context.Background()
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
 	st := openTestRedactionStore(t)
 	pub := &fakePublisher{}
 	handlerRaw, err := NewHandler(Options{
@@ -352,51 +355,18 @@ func TestRedactionHTTPConfigStatsAndTestAPI(t *testing.T) {
 	if err != nil || after.TotalChecked != 0 || after.TotalRedacted != 0 {
 		t.Fatalf("expected 0 events after clear: %+v err=%v", after, err)
 	}
+
+	// Regression guard: NoAutoExec=true must never overwrite $HOME/.astrorder/redactfs-config.json.
+	time.Sleep(150 * time.Millisecond)
+	sandboxCfgPath := filepath.Join(fakeHome, ".astrorder", "redactfs-config.json")
+	if _, statErr := os.Stat(sandboxCfgPath); !os.IsNotExist(statErr) {
+		t.Fatalf("expected NoAutoExec=true PUT not to create %s, got stat err=%v", sandboxCfgPath, statErr)
+	}
 }
 
-func TestRedactionFileSandboxPathAndEventIngest(t *testing.T) {
-	pathCases := map[string]string{
-		`D:\公司文档\合同`:                                   "/mnt/d/公司文档/合同",
-		`c:/Users/luwei/Desktop`:                       "/mnt/c/Users/luwei/Desktop",
-		`\\wsl.localhost\Ubuntu-26.04\home\luwei\docs`: "/home/luwei/docs",
-		`/home/luwei/workspace/docs`:                   "/home/luwei/workspace/docs",
-	}
-	for in, want := range pathCases {
-		if got := ToWSLPOSIXPath(in); got != want {
-			t.Fatalf("ToWSLPOSIXPath(%q) = %q, want %q", in, got, want)
-		}
-	}
-
-	cfg := DefaultRedactionConfig()
-	cfg.CustomTerms = []RedactionCustomTerm{
-		{ID: "t1", Pattern: "郭路伟", Category: "person", Enabled: true},
-	}
-	rawJSON, err := buildSandboxConfigJSON(cfg)
-	if err != nil {
-		t.Fatalf("buildSandboxConfigJSON: %v", err)
-	}
-	var exported map[string]any
-	if err := json.Unmarshal(rawJSON, &exported); err != nil {
-		t.Fatalf("unmarshal exported config: %v", err)
-	}
-	if exported["render_mode"] != "inline" || exported["readonly_redacted"] != true || exported["redact_filenames"] != true {
-		t.Fatalf("unexpected exported sandbox config: %+v", exported)
-	}
-	cfg.FileSandbox.RedactFilenames = false
-	rawJSONOff, err := buildSandboxConfigJSON(cfg)
-	if err != nil {
-		t.Fatalf("buildSandboxConfigJSON(off): %v", err)
-	}
-	var exportedOff map[string]any
-	if err := json.Unmarshal(rawJSONOff, &exportedOff); err != nil {
-		t.Fatalf("unmarshal exported config off: %v", err)
-	}
-	if exportedOff["redact_filenames"] != false {
-		t.Fatalf("expected redact_filenames=false, got %+v", exportedOff["redact_filenames"])
-	}
-
+func TestRedactionEventIngestAndLegacyConfigCompat(t *testing.T) {
 	st := openTestRedactionStore(t)
-	// Verify legacy stored config lacking "redact_filenames" seamlessly defaults to true
+	// Verify legacy stored config containing retired "file_sandbox" loads cleanly without error.
 	legacyRaw := map[string]any{
 		"config_version": 2,
 		"enabled":        true,
@@ -410,8 +380,8 @@ func TestRedactionFileSandboxPathAndEventIngest(t *testing.T) {
 		t.Fatalf("seed legacy config: %v", err)
 	}
 	loadedLegacy := LoadRedactionConfig(context.Background(), st)
-	if !loadedLegacy.FileSandbox.RedactFilenames {
-		t.Fatalf("expected legacy config without redact_filenames to default true")
+	if !loadedLegacy.Enabled {
+		t.Fatalf("expected legacy config with retired file_sandbox field to load cleanly")
 	}
 	pub := &fakePublisher{}
 	handlerRaw, err := NewHandler(Options{
@@ -437,7 +407,7 @@ func TestRedactionFileSandboxPathAndEventIngest(t *testing.T) {
 		"unique_values": 2,
 		"categories": {"人员姓名": 2, "手机号": 2},
 		"items": [
-			{"placeholder": "脱敏词", "category": "person", "category_group": "custom", "category_label": "人员姓名", "rule_name": "郭路伟", "value_hash": "h1", "value_preview": "郭*伟", "count": 2},
+			{"placeholder": "脱敏词", "category": "person", "category_group": "custom", "category_label": "人员姓名", "rule_name": "张工", "value_hash": "h1", "value_preview": "张*", "count": 2},
 			{"placeholder": "13000001111", "category": "phone", "category_group": "pii", "category_label": "手机号", "rule_name": "手机号", "value_hash": "h2", "value_preview": "138****5678", "count": 2}
 		]
 	}`

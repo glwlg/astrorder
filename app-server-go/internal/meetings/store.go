@@ -602,6 +602,206 @@ func (h *handler) saveMeeting(ctx context.Context, rec MeetingRecord) (MeetingRe
 	return rec, nil
 }
 
+func formatMeetingClock(sec int) string {
+	if sec < 0 {
+		sec = 0
+	}
+	h := sec / 3600
+	m := (sec % 3600) / 60
+	s := sec % 60
+	if h > 0 {
+		return fmt.Sprintf("%02d:%02d:%02d", h, m, s)
+	}
+	return fmt.Sprintf("%02d:%02d", m, s)
+}
+
+func buildTranscriptFromSegments(segs []MeetingTranscriptSegment) string {
+	lines := make([]string, 0, len(segs))
+	for _, s := range segs {
+		txt := strings.TrimSpace(s.Text)
+		if txt == "" {
+			continue
+		}
+		ts := strings.TrimSpace(s.Timestamp)
+		if ts == "" {
+			ts = formatMeetingClock(s.Seconds)
+		}
+		prefix := "[" + ts + "]"
+		if s.Kind == "note" {
+			prefix += " [笔记]"
+		}
+		if s.Bookmarked {
+			prefix += " [重点]"
+		}
+		if spk := strings.TrimSpace(s.Speaker); spk != "" {
+			lines = append(lines, fmt.Sprintf("%s %s：%s", prefix, spk, txt))
+		} else {
+			lines = append(lines, fmt.Sprintf("%s %s", prefix, txt))
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// UpsertNativeRecording merges a backend-owned native recording snapshot (live or finalized)
+// into meetings:records under the canonical meeting ID without clobbering existing AI minutes,
+// user-edited metadata, inline notes, or attachments.
+func UpsertNativeRecording(ctx context.Context, st *store.Store, incoming MeetingRecord) (MeetingRecord, error) {
+	if st == nil {
+		return MeetingRecord{}, errors.New("store unavailable")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	id := strings.TrimSpace(incoming.ID)
+	if id == "" {
+		id = randomID("mtg")
+	}
+	cleanedSegs := make([]MeetingTranscriptSegment, 0, len(incoming.Segments))
+	for _, seg := range incoming.Segments {
+		txt := strings.TrimSpace(seg.Text)
+		if txt == "" {
+			continue
+		}
+		segID := strings.TrimSpace(seg.ID)
+		if segID == "" {
+			segID = randomID("seg")
+		}
+		sec := seg.Seconds
+		if sec < 0 {
+			sec = 0
+		}
+		ts := strings.TrimSpace(seg.Timestamp)
+		if ts == "" {
+			ts = formatMeetingClock(sec)
+		}
+		kind := seg.Kind
+		if kind != "note" {
+			kind = "speech"
+		}
+		cleanedSegs = append(cleanedSegs, MeetingTranscriptSegment{
+			ID:         segID,
+			Timestamp:  ts,
+			Seconds:    sec,
+			Speaker:    strings.TrimSpace(seg.Speaker),
+			ClusterID:  strings.TrimSpace(seg.ClusterID),
+			ProfileID:  strings.TrimSpace(seg.ProfileID),
+			Track:      strings.TrimSpace(seg.Track),
+			Text:       txt,
+			Kind:       kind,
+			Bookmarked: seg.Bookmarked,
+		})
+	}
+	if len(cleanedSegs) == 0 {
+		return MeetingRecord{}, nil
+	}
+
+	inTitle := strings.TrimSpace(incoming.Title)
+	if inTitle == "" {
+		inTitle = "会议纪要 " + time.Now().Format("2006-01-02")
+	}
+	inDate := strings.TrimSpace(incoming.MeetingDate)
+	if inDate == "" {
+		inDate = time.Now().Format("2006-01-02")
+	}
+
+	recordsMu.Lock()
+	defer recordsMu.Unlock()
+
+	list, err := loadMeetingsFromStore(ctx, st)
+	if err != nil {
+		return MeetingRecord{}, err
+	}
+
+	var result MeetingRecord
+	replaced := false
+	for i := range list {
+		if list[i].ID != id {
+			continue
+		}
+		existing := list[i]
+		mergedSegs := make([]MeetingTranscriptSegment, len(existing.Segments), len(existing.Segments)+len(cleanedSegs))
+		copy(mergedSegs, existing.Segments)
+		byID := make(map[string]int, len(mergedSegs))
+		for idx, s := range mergedSegs {
+			if s.ID != "" {
+				byID[s.ID] = idx
+			}
+		}
+		for _, seg := range cleanedSegs {
+			if idx, ok := byID[seg.ID]; ok {
+				cur := mergedSegs[idx]
+				merged := seg
+				if merged.Speaker == "" && cur.Speaker != "" {
+					merged.Speaker = cur.Speaker
+				}
+				if merged.ClusterID == "" && cur.ClusterID != "" {
+					merged.ClusterID = cur.ClusterID
+				}
+				if merged.ProfileID == "" && cur.ProfileID != "" {
+					merged.ProfileID = cur.ProfileID
+				}
+				if cur.Bookmarked {
+					merged.Bookmarked = true
+				}
+				mergedSegs[idx] = merged
+			} else {
+				byID[seg.ID] = len(mergedSegs)
+				mergedSegs = append(mergedSegs, seg)
+			}
+		}
+		existing.Segments = mergedSegs
+		existing.Transcript = buildTranscriptFromSegments(mergedSegs)
+		if incoming.DurationSeconds > existing.DurationSeconds {
+			existing.DurationSeconds = incoming.DurationSeconds
+		}
+		if isGenericMeetingTitle(existing.Title) && !isGenericMeetingTitle(inTitle) {
+			existing.Title = inTitle
+		}
+		if existing.Title == "" {
+			existing.Title = inTitle
+		}
+		if existing.MeetingDate == "" {
+			existing.MeetingDate = inDate
+		}
+		existing.UpdatedAt = now
+		list[i] = existing
+		result = existing
+		replaced = true
+		break
+	}
+
+	if !replaced {
+		completed := false
+		result = MeetingRecord{
+			ID:              id,
+			Title:           inTitle,
+			MeetingDate:     inDate,
+			DurationSeconds: incoming.DurationSeconds,
+			Transcript:      buildTranscriptFromSegments(cleanedSegs),
+			Segments:        cleanedSegs,
+			Topics:          []MeetingTopic{},
+			ActionItems:     []MeetingActionItem{},
+			Completed:       &completed,
+			CreatedAt:       now,
+			UpdatedAt:       now,
+		}
+		list = append([]MeetingRecord{result}, list...)
+	}
+
+	sort.Slice(list, func(i, j int) bool {
+		return list[i].UpdatedAt > list[j].UpdatedAt
+	})
+	if len(list) > maxStoredMeetings {
+		list = list[:maxStoredMeetings]
+	}
+	if err := st.SetPreference(ctx, PrefMeetingsRecords, list, true); err != nil {
+		return MeetingRecord{}, err
+	}
+	return result, nil
+}
+
 func (h *handler) deleteMeeting(ctx context.Context, id string) error {
 	if h.store == nil {
 		return errors.New("store unavailable")

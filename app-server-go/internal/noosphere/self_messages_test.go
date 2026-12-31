@@ -195,7 +195,7 @@ func TestSelfMessagesRealmRotationAndRevocation(t *testing.T) {
 	if err := h.commitSelfMessage(ctx, &s, message, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SetPreference(ctx, store.PrefPluginsEnabled, map[string]any{AvatarPluginID: true}, true); err != nil {
+	if err := st.SetPreference(ctx, store.PrefPluginsEnabled, map[string]any{PluginID: true, AvatarPluginID: true}, true); err != nil {
 		t.Fatal(err)
 	}
 	setBinding := func(key string) {

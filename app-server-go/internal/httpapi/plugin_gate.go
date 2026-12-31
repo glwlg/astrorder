@@ -29,12 +29,7 @@ const (
 )
 
 func defaultEnabledForPlugin(pluginID string) bool {
-	switch strings.TrimSpace(pluginID) {
-	case PluginNoosphereAvatar:
-		return false
-	default:
-		return true
-	}
+	return store.DefaultPluginEnabled(pluginID)
 }
 
 // PluginGate evaluates whether a built-in workspace plugin is enabled according to

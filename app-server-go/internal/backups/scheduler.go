@@ -17,19 +17,20 @@ const (
 )
 
 func (s *Service) isPluginEnabled(ctx context.Context) bool {
+	fallback := store.DefaultPluginEnabled(PluginID)
 	if s == nil || s.store == nil {
-		return true
+		return fallback
 	}
 	pref, err := s.store.GetPreference(ctx, store.PrefPluginsEnabled)
 	if err != nil || !pref.Exists {
-		return true
+		return fallback
 	}
 	if saved, ok := pref.Value.(map[string]any); ok {
 		if flag, ok := saved[PluginID].(bool); ok {
 			return flag
 		}
 	}
-	return true
+	return fallback
 }
 
 // NewService constructs a backup service with safe defaults.

@@ -61,30 +61,44 @@ func TestHTTPAPIPluginHostWiringAndGitLabBuiltin(t *testing.T) {
 	}
 	foundGitLab := false
 	foundColab := false
+	foundBastion := false
 	foundIMBridge := false
+	foundWebSentinel := false
 	foundDesktop := false
 	for _, item := range listResp.Items {
-		if item.ID == "gitlab-ci-viewer" && item.Source == "builtin" && item.Enabled {
+		if item.ID == "gitlab-ci-viewer" && item.Source == "builtin" && !item.Enabled && !item.DefaultEnabled {
 			foundGitLab = true
 		}
-		if item.ID == "colab-compute" && item.Source == "builtin" && item.Enabled {
+		if item.ID == "colab-compute" && item.Source == "builtin" && !item.Enabled && !item.DefaultEnabled {
 			foundColab = true
 		}
-		if item.ID == "im-bridge" && item.Source == "builtin" && item.Enabled {
+		if item.ID == "bastion-ssh" && item.Source == "builtin" && !item.Enabled && !item.DefaultEnabled {
+			foundBastion = true
+		}
+		if item.ID == "im-bridge" && item.Source == "builtin" && item.Enabled && item.DefaultEnabled {
 			foundIMBridge = true
+		}
+		if item.ID == "web-sentinel" && item.Source == "builtin" && item.Enabled && item.DefaultEnabled {
+			foundWebSentinel = true
 		}
 		if item.ID == "desktop-control" && item.Source == "builtin" && !item.Enabled && !item.DefaultEnabled {
 			foundDesktop = true
 		}
 	}
 	if !foundGitLab {
-		t.Fatalf("expected enabled builtin gitlab-ci-viewer in /api/v1/extensions, got %+v", listResp.Items)
+		t.Fatalf("expected default-disabled builtin gitlab-ci-viewer in /api/v1/extensions, got %+v", listResp.Items)
 	}
 	if !foundColab {
-		t.Fatalf("expected enabled builtin colab-compute in /api/v1/extensions, got %+v", listResp.Items)
+		t.Fatalf("expected default-disabled builtin colab-compute in /api/v1/extensions, got %+v", listResp.Items)
+	}
+	if !foundBastion {
+		t.Fatalf("expected default-disabled builtin bastion-ssh in /api/v1/extensions, got %+v", listResp.Items)
 	}
 	if !foundIMBridge {
-		t.Fatalf("expected enabled builtin im-bridge in /api/v1/extensions, got %+v", listResp.Items)
+		t.Fatalf("expected default-enabled builtin im-bridge in /api/v1/extensions, got %+v", listResp.Items)
+	}
+	if !foundWebSentinel {
+		t.Fatalf("expected default-enabled builtin web-sentinel in /api/v1/extensions, got %+v", listResp.Items)
 	}
 	if !foundDesktop {
 		t.Fatalf("expected default-disabled builtin desktop-control in /api/v1/extensions, got %+v", listResp.Items)
@@ -98,7 +112,18 @@ func TestHTTPAPIPluginHostWiringAndGitLabBuiltin(t *testing.T) {
 		t.Fatalf("GET bridge.js status=%d body_len=%d", sdkRec.Code, sdkRec.Body.Len())
 	}
 
-	// 3. GET /api/v1/ext/gitlab-ci-viewer/status-pill returns declarative pill JSON.
+	// 3. Opt-in enable gitlab-ci-viewer & colab-compute, then verify status-pill & dynamic catalog exposure.
+	for _, pid := range []string{"gitlab-ci-viewer", "colab-compute"} {
+		enReq := httptest.NewRequest(http.MethodPost, "/api/v1/extensions/"+pid+"/enable", bytes.NewBufferString(`{"enabled":true}`))
+		enReq.Header.Set("Authorization", "Bearer test-browser-secret")
+		enReq.Header.Set("Content-Type", "application/json")
+		enRec := httptest.NewRecorder()
+		handler.ServeHTTP(enRec, enReq)
+		if enRec.Code != http.StatusOK {
+			t.Fatalf("POST enable %s status=%d body=%s", pid, enRec.Code, enRec.Body.String())
+		}
+	}
+
 	pillReq := httptest.NewRequest(http.MethodGet, "/api/v1/ext/gitlab-ci-viewer/status-pill?workspace=/nonexistent", nil)
 	pillReq.Header.Set("Authorization", "Bearer test-browser-secret")
 	pillRec := httptest.NewRecorder()

@@ -39,7 +39,7 @@ func (s *Service) Skills() []pluginhost.PluginSkillEntry {
 
 // Manifest declares the builtin Google Colab Compute plugin metadata, UI slots, and Agent capabilities.
 func (s *Service) Manifest() pluginhost.Manifest {
-	defaultEnabled := true
+	defaultEnabled := false
 	return pluginhost.Manifest{
 		SchemaVersion:  1,
 		ID:             PluginID,

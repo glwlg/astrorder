@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -17,11 +16,7 @@ import (
 
 func openTestV3Repo(t *testing.T, now time.Time) (*store.Store, *Repository, *Handler) {
 	t.Helper()
-	st, err := store.Open(filepath.Join(t.TempDir(), "noosphere_v3.db"))
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
+	st := openTestStore(t)
 	nowFn := func() time.Time { return now }
 	h := NewHandler(Options{
 		Store: st,

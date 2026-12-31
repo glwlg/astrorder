@@ -413,7 +413,7 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 	if options.Store != nil {
 		if sessionHandler == nil {
 			var err error
-			sessionHandler, err = sessions.NewHandler(sessions.Options{Store: options.Store, Client: options.DaemonClient, Authorizer: authenticator, Publisher: eventHub, DefaultWorkspace: options.Config.DefaultWorkspace, AttachmentsDir: options.Config.AttachmentsDir, MaxAttachmentSize: maxAttachmentSize, Resolver: resolver, RemoteExecutable: options.RemoteExecutable})
+			sessionHandler, err = sessions.NewHandler(sessions.Options{Store: options.Store, Client: options.DaemonClient, Authorizer: authenticator, Publisher: eventHub, DefaultWorkspace: options.Config.DefaultWorkspace, StateDir: options.StateDir, AttachmentsDir: options.Config.AttachmentsDir, MaxAttachmentSize: maxAttachmentSize, Resolver: resolver, RemoteExecutable: options.RemoteExecutable})
 			if err != nil {
 				return nil, fmt.Errorf("configure session handler: %w", err)
 			}
@@ -1728,6 +1728,46 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 			}
 			return out
 		})
+		if options.Store != nil {
+			options.AudioService.SetNativeRecordingPersistHook(func(ctx context.Context, st audio.NativeRecordingStatus, _ bool) error {
+				if len(st.Segments) == 0 {
+					return nil
+				}
+				segs := make([]meetings.MeetingTranscriptSegment, 0, len(st.Segments))
+				for _, ls := range st.Segments {
+					txt := strings.TrimSpace(ls.Text)
+					if txt == "" {
+						continue
+					}
+					sec := int(ls.StartSec)
+					if sec < 0 {
+						sec = 0
+					}
+					segs = append(segs, meetings.MeetingTranscriptSegment{
+						ID:         ls.ID,
+						Seconds:    sec,
+						Speaker:    ls.Speaker,
+						ClusterID:  ls.ClusterID,
+						ProfileID:  ls.ProfileID,
+						Track:      ls.Track,
+						Text:       txt,
+						Kind:       "speech",
+						Bookmarked: ls.Bookmarked,
+					})
+				}
+				if len(segs) == 0 {
+					return nil
+				}
+				_, err := meetings.UpsertNativeRecording(ctx, options.Store, meetings.MeetingRecord{
+					ID:              st.MeetingID,
+					Title:           st.Title,
+					MeetingDate:     time.Now().Format("2006-01-02"),
+					DurationSeconds: st.ElapsedSeconds,
+					Segments:        segs,
+				})
+				return err
+			})
+		}
 	}
 
 	var liveSessionSubmit func(ctx context.Context, payload map[string]any) (map[string]any, error)

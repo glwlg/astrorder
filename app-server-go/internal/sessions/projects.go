@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	"astrorder.dev/app-server/internal/lifecycle"
 	sessiondv1 "astrorder.dev/contracts/gen/go/astrorder/sessiond/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -214,8 +216,46 @@ func (h *Handler) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "Failed to upsert project: "+err.Error())
 		return
 	}
+	if sourceID == "local" {
+		h.ensureLocalWorkspaceAllowed(ctx, ws, false)
+	}
 	h.publishEvent(ctx, "project.upsert", canonical)
 	writeJSON(w, http.StatusOK, map[string]any{"project": canonical})
+}
+
+// ensureLocalWorkspaceAllowed makes sure an explicitly added/used local project
+// directory is present in session-daemon.json's allowed roots and triggers a
+// non-disruptive hot ReloadConfig on the Session Daemon when needed.
+func (h *Handler) ensureLocalWorkspaceAllowed(ctx context.Context, workspace string, forceReload bool) (changed bool, reloaded bool) {
+	if strings.TrimSpace(h.stateDir) == "" || strings.TrimSpace(workspace) == "" {
+		return false, false
+	}
+	var err error
+	changed, err = lifecycle.EnsureAllowedWorkspace(h.stateDir, workspace)
+	if err != nil {
+		slog.Warn("failed to update session-daemon.json allowed workspaces",
+			"workspace", workspace,
+			"error", err,
+		)
+		return false, false
+	}
+	if (changed || forceReload) && h.client != nil && h.client.SupportsReloadConfig() {
+		reloadCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if _, reloadErr := h.client.ReloadConfig(reloadCtx); reloadErr != nil {
+			slog.Warn("failed to hot-reload session daemon after updating allowed workspaces",
+				"workspace", workspace,
+				"error", reloadErr,
+			)
+		} else {
+			reloaded = true
+		}
+	}
+	return changed, reloaded
+}
+
+func isWorkspaceOutsideAllowlistErr(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "workspace is outside the allowlist")
 }
 
 type renameProjectPayload struct {

@@ -237,6 +237,14 @@ func (s *Service) downloadAndExtractHelperPack(ctx context.Context, cfg Config, 
 		return err
 	}
 
+	targetDir := filepath.Join(cacheRoot, platform)
+	if isHelperPackContentCached(targetDir, shaExpected) {
+		if ver := resolvedComponentVersion(manifest, s.currentVersion); ver != "" {
+			_ = writeFileAtomic(filepath.Join(targetDir, ".release-version"), []byte(ver+"\n"), 0o600)
+		}
+		return nil
+	}
+
 	if err := os.MkdirAll(cacheRoot, 0o700); err != nil {
 		return fmt.Errorf("创建辅助工具缓存目录失败: %w", err)
 	}
@@ -270,15 +278,14 @@ func (s *Service) downloadAndExtractHelperPack(ctx context.Context, cfg Config, 
 			return err
 		}
 	}
-	ver := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(manifest.Version), "v"), "V")
-	if ver == "" {
-		ver = strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(s.currentVersion), "v"), "V")
-	}
+	ver := resolvedComponentVersion(manifest, s.currentVersion)
 	if err := os.WriteFile(filepath.Join(stageDir, ".release-version"), []byte(ver+"\n"), 0o600); err != nil {
 		return err
 	}
+	if err := os.WriteFile(filepath.Join(stageDir, ".archive-sha256"), []byte(shaExpected+"\n"), 0o600); err != nil {
+		return err
+	}
 
-	targetDir := filepath.Join(cacheRoot, platform)
 	return swapDirectoryAtomic(stageDir, targetDir)
 }
 
@@ -343,6 +350,18 @@ func (s *Service) EnsureBastionPutty(ctx context.Context, destPath string) (stri
 		return "", err
 	}
 
+	// Cross-version content-hash fast path: if the existing putty.exe already matches
+	// the SHA-256 published in the current release manifest, refresh the version marker
+	// and skip re-downloading the executable.
+	if haveExisting {
+		if localSHA, hashErr := ComputeFileSHA256(target); hashErr == nil && strings.EqualFold(localSHA, shaExpected) {
+			if ver := resolvedComponentVersion(manifest, s.currentVersion); ver != "" {
+				_ = writeFileAtomic(versionMarker, []byte(ver+"\n"), 0o600)
+			}
+			return target, nil
+		}
+	}
+
 	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 		return "", fmt.Errorf("创建 PuTTY 桥接目录失败: %w", err)
 	}
@@ -367,12 +386,49 @@ func (s *Service) EnsureBastionPutty(ctx context.Context, destPath string) (stri
 	if err := replaceFileAtomic(tmpPath, target); err != nil {
 		return "", fmt.Errorf("保存 putty.exe 失败: %w", err)
 	}
-	ver := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(manifest.Version), "v"), "V")
-	if ver == "" {
-		ver = strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(s.currentVersion), "v"), "V")
+	if ver := resolvedComponentVersion(manifest, s.currentVersion); ver != "" {
+		_ = writeFileAtomic(versionMarker, []byte(ver+"\n"), 0o600)
 	}
-	_ = writeFileAtomic(versionMarker, []byte(ver+"\n"), 0o600)
 	return target, nil
+}
+
+func resolvedComponentVersion(manifest *ReleaseManifest, fallbackVersion string) string {
+	ver := ""
+	if manifest != nil {
+		ver = strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(manifest.Version), "v"), "V")
+	}
+	if ver == "" {
+		ver = strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(fallbackVersion), "v"), "V")
+	}
+	return ver
+}
+
+func isSHA256MarkerMatch(markerPath, expectedSHA string) bool {
+	if !validSHA256Pattern.MatchString(expectedSHA) {
+		return false
+	}
+	raw, err := os.ReadFile(markerPath)
+	if err != nil {
+		return false
+	}
+	got := strings.ToLower(strings.TrimSpace(string(raw)))
+	return got != "" && got == strings.ToLower(strings.TrimSpace(expectedSHA))
+}
+
+func isHelperPackContentCached(platformDir, expectedSHA string) bool {
+	if !isSHA256MarkerMatch(filepath.Join(platformDir, ".archive-sha256"), expectedSHA) {
+		return false
+	}
+	for name := range allowedHelperArchiveFiles {
+		if name == "SHA256SUMS" {
+			continue
+		}
+		info, err := os.Stat(filepath.Join(platformDir, name))
+		if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Service) isVersionMarkerFresh(markerPath string) bool {

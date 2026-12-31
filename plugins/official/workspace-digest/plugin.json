@@ -7,7 +7,7 @@
   "description": "按时间跨度自动汇总跨项目会话、Git 提交、任务检查点与 SQL 变更记录，套用多套汇报模板一键生成日报/周报/技术复盘并导出 Word、PPT 或 PDF",
   "author": "Astrorder",
   "icon": "notebook",
-  "default_enabled": true,
+  "default_enabled": false,
   "permissions": [],
   "backend": {
     "type": "none"

@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"astrorder.dev/app-server/internal/bastionssh"
+	"astrorder.dev/app-server/internal/bastionssh/puttybridge"
 )
 
 func main() {
@@ -38,7 +38,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	dialCfg, parseErr := bastionssh.ParsePuttyArgs(args, nil)
+	dialCfg, parseErr := puttybridge.ParsePuttyArgs(args, nil)
 	if parseErr != nil {
 		// If user configured a fallback real PuTTY for non-SSH (e.g. Telnet/Serial) or custom args, delegate cleanly.
 		if tryFallbackPutty(tokenCfg.FallbackPuttyPath, args) {
@@ -64,7 +64,7 @@ func main() {
 	if serverURL == "" {
 		serverURL = "http://127.0.0.1:30001"
 	}
-	endpoint := serverURL + bastionssh.HandoffPath
+	endpoint := serverURL + puttybridge.HandoffPath
 
 	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
 	if err != nil {
@@ -122,7 +122,7 @@ func main() {
 	os.Exit(1)
 }
 
-func loadBridgeTokenFile() (*bastionssh.BridgeTokenFile, error) {
+func loadBridgeTokenFile() (*puttybridge.BridgeTokenFile, error) {
 	candidates := []string{}
 	if envPath := strings.TrimSpace(os.Getenv("ASTRORDER_BASTION_TOKEN_FILE")); envPath != "" {
 		candidates = append(candidates, envPath)
@@ -147,7 +147,7 @@ func loadBridgeTokenFile() (*bastionssh.BridgeTokenFile, error) {
 			lastErr = err
 			continue
 		}
-		var cfg bastionssh.BridgeTokenFile
+		var cfg puttybridge.BridgeTokenFile
 		if err := json.Unmarshal(raw, &cfg); err != nil {
 			lastErr = err
 			continue

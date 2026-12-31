@@ -7,7 +7,7 @@
   "description": "对接模型中转网关同步多环境模型目录，并展示每日 Token 用量统计；直连官方模型时可关闭以停止后台轮询",
   "author": "Astrorder",
   "icon": "chart-bar",
-  "default_enabled": true,
+  "default_enabled": false,
   "permissions": [],
   "backend": {
     "type": "none"
