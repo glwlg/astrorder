@@ -3613,6 +3613,7 @@ async function executeScrapeStepsInPage(
   steps: ScrapeActionStep[],
   params: Record<string, string>,
   scopeEl?: Element | null,
+  skipPostWait = false,
 ) {
   return await runScrapeActionSteps(
     steps,
@@ -3645,6 +3646,7 @@ async function executeScrapeStepsInPage(
       setInputValue: (el, val) => setNativeInputValue(el, val),
       selectDropdownOption: (el, val, labelHint) => selectDropdownOptionForScrape(el, val, labelHint),
       waitForNetworkQuiet: (maxMs) => waitForScrapeNetQuiet(maxMs),
+      skipPostWait,
     },
     scopeEl,
   )
@@ -4301,7 +4303,7 @@ async function executeActionOnPage(params: {
 }
 
 // Cleanly tear down any older injected instance before binding listeners (prevents duplicate listeners on re-inject)
-const SENTINEL_CONTENT_VERSION = 16
+const SENTINEL_CONTENT_VERSION = 17
 
 const autoClickWatcher = createAutoClickWatcher(document, {
   isPickerActive: () => Boolean(document.getElementById(PICKER_HOST_ID)),
@@ -4624,7 +4626,7 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
           message.params && typeof message.params === 'object'
             ? (message.params as Record<string, string>)
             : {}
-        const res = await executeScrapeStepsInPage(steps, params, null)
+        const res = await executeScrapeStepsInPage(steps, params, null, Boolean(message.skipPostWait))
         sendResponse(res)
       } catch (err) {
         sendResponse({
@@ -4633,6 +4635,19 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
           logs: [],
           error: err instanceof Error ? err.message : String(err),
         })
+      }
+    })()
+    return true
+  }
+
+  if (message.type === 'SENTINEL_WAIT_NET_QUIET') {
+    if (window.self !== window.top) return false
+    void (async () => {
+      try {
+        await waitForScrapeNetQuiet(Number(message.maxMs) || 2500)
+        sendResponse({ ok: true })
+      } catch {
+        sendResponse({ ok: false })
       }
     })()
     return true

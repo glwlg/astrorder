@@ -818,6 +818,8 @@ export interface ScrapeStepRunnerDeps {
   setInputValue: (el: Element, value: string) => boolean
   selectDropdownOption: (el: Element, value: string, labelHint?: string) => Promise<{ ok: boolean; detail?: string }>
   waitForNetworkQuiet?: (maxMs: number) => Promise<void>
+  /** When true, the caller (service worker) handles post-step wait/network-quiet so page reloads never break the message channel. */
+  skipPostWait?: boolean
 }
 
 export interface ScrapeStepsExecutionResult {
@@ -893,10 +895,12 @@ export async function runScrapeActionSteps(
       ;(clickable as HTMLElement).click()
       executedCount++
       logs.push(`✓ ${stepTitle}：已点击「${text}」`)
-      const settleMs = Math.max(150, Math.min(10_000, step.ms ?? 600))
-      await new Promise((r) => setTimeout(r, settleMs))
-      if (deps.waitForNetworkQuiet) {
-        await deps.waitForNetworkQuiet(Math.min(3500, settleMs + 1800))
+      if (!deps.skipPostWait) {
+        const settleMs = Math.max(150, Math.min(30_000, step.ms ?? 600))
+        await new Promise((r) => setTimeout(r, settleMs))
+        if (deps.waitForNetworkQuiet) {
+          await deps.waitForNetworkQuiet(Math.min(3500, settleMs + 1800))
+        }
       }
       continue
     }
@@ -923,10 +927,12 @@ export async function runScrapeActionSteps(
       ;(target as HTMLElement).click()
       executedCount++
       logs.push(`✓ ${stepTitle}：已点击元素`)
-      const settleMs = Math.max(150, Math.min(10_000, step.ms ?? 600))
-      await new Promise((r) => setTimeout(r, settleMs))
-      if (deps.waitForNetworkQuiet) {
-        await deps.waitForNetworkQuiet(Math.min(3500, settleMs + 1800))
+      if (!deps.skipPostWait) {
+        const settleMs = Math.max(150, Math.min(30_000, step.ms ?? 600))
+        await new Promise((r) => setTimeout(r, settleMs))
+        if (deps.waitForNetworkQuiet) {
+          await deps.waitForNetworkQuiet(Math.min(3500, settleMs + 1800))
+        }
       }
       continue
     }
@@ -962,8 +968,10 @@ export async function runScrapeActionSteps(
       }
       executedCount++
       logs.push(`✓ ${stepTitle}：已填入「${val.slice(0, 40)}」`)
-      const settleMs = Math.max(80, Math.min(5000, step.ms ?? 250))
-      await new Promise((r) => setTimeout(r, settleMs))
+      if (!deps.skipPostWait) {
+        const settleMs = Math.max(80, Math.min(30_000, step.ms ?? 250))
+        await new Promise((r) => setTimeout(r, settleMs))
+      }
       continue
     }
 
@@ -1004,10 +1012,12 @@ export async function runScrapeActionSteps(
       }
       executedCount++
       logs.push(`✓ ${stepTitle}：${selected.detail || `已选择「${val}」`}`)
-      const settleMs = Math.max(200, Math.min(10_000, step.ms ?? 700))
-      await new Promise((r) => setTimeout(r, settleMs))
-      if (deps.waitForNetworkQuiet) {
-        await deps.waitForNetworkQuiet(Math.min(3500, settleMs + 1800))
+      if (!deps.skipPostWait) {
+        const settleMs = Math.max(200, Math.min(30_000, step.ms ?? 700))
+        await new Promise((r) => setTimeout(r, settleMs))
+        if (deps.waitForNetworkQuiet) {
+          await deps.waitForNetworkQuiet(Math.min(3500, settleMs + 1800))
+        }
       }
       continue
     }

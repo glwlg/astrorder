@@ -5,6 +5,12 @@
  */
 import { buildReplayRequest, extractApiRows, extractApiScalarFields } from '../shared/api_replay'
 import {
+  runPreStepsWithReloadResilience,
+  type NavigationObserver,
+  type PreStepsRunnerResult,
+  type SingleStepResponse,
+} from './pre-steps-runner'
+import {
   fetchSyncedConfig,
   ingestPriceSeries,
   pollRemoteCommands,
@@ -140,6 +146,7 @@ import type {
   ScrapeCheckpoint,
   ScrapeField,
   ScrapeResult,
+  ScrapeActionStep,
   ScrapeTask,
   SentinelActionTemplate,
   WatchDrilldownProfile,
@@ -4225,7 +4232,7 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 // Multi-Page Auto-Pagination Structured Scraper ("数据采集")
 // ============================================================================
 
-const REQUIRED_CONTENT_SCRIPT_VERSION = 15
+const REQUIRED_CONTENT_SCRIPT_VERSION = 17
 
 async function ensureContentScriptOnTab(tabId: number): Promise<void> {
   try {
@@ -4241,6 +4248,152 @@ async function ensureContentScriptOnTab(tabId: number): Promise<void> {
   await chrome.scripting.executeScript({
     target: { tabId, allFrames: true },
     files: ['content/content.js'],
+  })
+}
+
+async function waitForTabCompleteIfLoading(tabId: number, timeoutMs = 18_000): Promise<void> {
+  const tab = await chrome.tabs.get(tabId).catch(() => null)
+  if (!tab || tab.status === 'complete') return
+  await waitForTabLoad(tabId, timeoutMs).catch(() => {})
+}
+
+function createTabNavigationObserver(tabId: number): NavigationObserver {
+  let started = false
+  let completed = false
+  let disposed = false
+  let initialUrl = ''
+  const waiters = new Set<() => void>()
+
+  void chrome.tabs
+    .get(tabId)
+    .then((t) => {
+      if (!disposed && t?.url && !initialUrl) {
+        initialUrl = t.url
+      }
+    })
+    .catch(() => {})
+
+  const notifyWaiters = () => {
+    for (const fn of Array.from(waiters)) {
+      try {
+        fn()
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  const onUpdated = (updatedId: number, changeInfo: chrome.tabs.TabChangeInfo) => {
+    if (disposed || updatedId !== tabId) return
+    if (changeInfo.status === 'loading') {
+      started = true
+      completed = false
+      notifyWaiters()
+      return
+    }
+    if (changeInfo.url && initialUrl && changeInfo.url !== initialUrl) {
+      started = true
+      if (changeInfo.status !== 'complete') {
+        completed = false
+      }
+      notifyWaiters()
+    }
+    if (changeInfo.status === 'complete' && started) {
+      completed = true
+      notifyWaiters()
+    }
+  }
+
+  chrome.tabs.onUpdated.addListener(onUpdated)
+
+  return {
+    didStartNavigating: () => started,
+    didCompleteNavigation: () => completed,
+    waitForComplete: async (timeoutMs: number, expectSoon = false) => {
+      if (disposed) return { reloaded: started, timedOut: false }
+      const deadline = Date.now() + Math.max(1000, timeoutMs)
+      const expectDeadline = Date.now() + (expectSoon ? 1400 : 0)
+
+      while (!disposed && Date.now() < deadline) {
+        if (completed) {
+          return { reloaded: true, timedOut: false }
+        }
+        const curTab = await chrome.tabs.get(tabId).catch(() => null)
+        if (!curTab) {
+          return { reloaded: started, timedOut: false }
+        }
+        if (curTab.status === 'loading') {
+          started = true
+          completed = false
+        } else if (curTab.status === 'complete') {
+          if (started) {
+            completed = true
+            return { reloaded: true, timedOut: false }
+          }
+          if (!expectSoon || Date.now() >= expectDeadline) {
+            return { reloaded: expectSoon, timedOut: false }
+          }
+        }
+        const waitSlice = Math.min(250, Math.max(20, deadline - Date.now()))
+        await new Promise<void>((resolve) => {
+          let settled = false
+          const done = () => {
+            if (settled) return
+            settled = true
+            clearTimeout(timer)
+            waiters.delete(done)
+            resolve()
+          }
+          const timer = setTimeout(done, waitSlice)
+          waiters.add(done)
+        })
+      }
+      return { reloaded: started, timedOut: !completed }
+    },
+    dispose: () => {
+      if (disposed) return
+      disposed = true
+      chrome.tabs.onUpdated.removeListener(onUpdated)
+      notifyWaiters()
+      waiters.clear()
+    },
+  }
+}
+
+async function runPreStepsOnTab(
+  tabId: number,
+  steps: ScrapeActionStep[],
+  params: Record<string, string>,
+  opts?: {
+    checkCancelled?: boolean
+    onProgress?: (info: { stepIndex: number; totalSteps: number; message: string }) => Promise<void> | void
+  },
+): Promise<PreStepsRunnerResult> {
+  return await runPreStepsWithReloadResilience(steps, params, {
+    ensureContentScript: () => ensureContentScriptOnTab(tabId),
+    sendSingleStep: async (step, runtimeParams, sendOpts) =>
+      (await chrome.tabs.sendMessage(
+        tabId,
+        {
+          type: 'SENTINEL_RUN_SCRAPE_STEPS',
+          steps: [step],
+          params: runtimeParams,
+          skipPostWait: sendOpts.skipPostWait,
+        },
+        { frameId: 0 },
+      )) as SingleStepResponse | undefined,
+    waitForNetworkQuietOnTab: async (maxMs) => {
+      await chrome.tabs.sendMessage(
+        tabId,
+        { type: 'SENTINEL_WAIT_NET_QUIET', maxMs },
+        { frameId: 0 },
+      )
+    },
+    waitForTabCompleteIfLoading: (timeoutMs) => waitForTabCompleteIfLoading(tabId, timeoutMs),
+    tabExists: async () => Boolean(await chrome.tabs.get(tabId).catch(() => null)),
+    watchNavigation: () => createTabNavigationObserver(tabId),
+    isCancelled: opts?.checkCancelled ? () => isScrapeCancelled() : undefined,
+    onProgress: opts?.onProgress,
   })
 }
 
@@ -4891,9 +5044,8 @@ async function runScrapeTask(
     const settings = await getSettings()
     const effectiveParams = resolveRuntimeParams(effectiveTask, options?.runtimeParams)
 
-    // Pre-Scrape Input Parameters & SPA Filter Steps (runs before page 1 or API replay)
+    // Pre-Scrape Input Parameters & SPA/Full-Reload Filter Steps (runs step-by-step from service worker)
     if (!resume && effectiveTask.preSteps && effectiveTask.preSteps.length > 0) {
-      await ensureContentScriptOnTab(tabId)
       await setScrapeProgress({
         taskId: effectiveTask.id,
         taskName: effectiveTask.name,
@@ -4907,15 +5059,34 @@ async function runScrapeTask(
         startedAt,
         updatedAt: Date.now(),
       })
-      const stepRes = (await chrome.tabs.sendMessage(tabId, {
-        type: 'SENTINEL_RUN_SCRAPE_STEPS',
-        steps: effectiveTask.preSteps,
-        params: effectiveParams,
-      })) as { ok?: boolean; executedCount?: number; logs?: string[]; error?: string } | undefined
-      if (!stepRes?.ok) {
-        throw new Error(stepRes?.error || '前置筛选步骤执行失败，请检查选择器或入参配置')
+      const stepRes = await runPreStepsOnTab(tabId, effectiveTask.preSteps, effectiveParams, {
+        checkCancelled: true,
+        onProgress: async ({ message }) => {
+          await setScrapeProgress({
+            taskId: effectiveTask.id,
+            taskName: effectiveTask.name,
+            status: 'running',
+            currentPage: 0,
+            maxPages,
+            rowCount: collected.length,
+            lastPageAdded: 0,
+            message,
+            previewRows: [],
+            startedAt,
+            updatedAt: Date.now(),
+          })
+        },
+      })
+      if (!stepRes.ok) {
+        if (await isScrapeCancelled()) {
+          stoppedByUser = true
+        } else {
+          throw new Error(stepRes.error || '前置筛选步骤执行失败，请检查选择器或入参配置')
+        }
       }
-      // Refresh tab URL/title if switching shop or region navigated the SPA
+      // Refresh tab URL/title if switching account/region reloaded or navigated the page
+      await waitForTabCompleteIfLoading(tabId, 18_000)
+      await ensureContentScriptOnTab(tabId).catch(() => {})
       const refreshedTab = await chrome.tabs.get(tabId).catch(() => null)
       if (refreshedTab?.url) lastPageUrl = refreshedTab.url
       if (refreshedTab?.title) lastPageTitle = refreshedTab.title
@@ -4923,7 +5094,9 @@ async function runScrapeTask(
     }
 
     // Mode 0: API Protocol Direct Replay (50~100x faster, zero DOM rendering!)
-    if (effectiveTask.paginationMode === 'api_replay') {
+    if (stoppedByUser) {
+      // User cancelled during pre-steps; skip extraction modes cleanly
+    } else if (effectiveTask.paginationMode === 'api_replay') {
       const apiCfg = effectiveTask.apiReplay
       if (!apiCfg?.urlTemplate?.trim()) {
         throw new Error('请先在 API 协议直采设置中选择已录制的接口或填写接口 URL')
@@ -7004,6 +7177,34 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     void (async () => {
       await chrome.storage.local.set({ ws_last_pick_v1: { ...message.payload, pickedAt: Date.now() } })
       sendResponse({ ok: true })
+    })()
+    return true
+  }
+
+  if (message.type === 'SENTINEL_RUN_PRE_STEPS_ON_TAB') {
+    const targetTabId = Number(message.tabId)
+    const steps = Array.isArray(message.steps) ? (message.steps as ScrapeActionStep[]) : []
+    const params =
+      message.params && typeof message.params === 'object'
+        ? (message.params as Record<string, string>)
+        : {}
+    if (!Number.isInteger(targetTabId) || targetTabId <= 0) {
+      sendResponse({ ok: false, executedCount: 0, logs: [], reloadedCount: 0, error: '无效的标签页 ID' })
+      return false
+    }
+    void (async () => {
+      try {
+        const res = await runPreStepsOnTab(targetTabId, steps, params)
+        sendResponse(res)
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          executedCount: 0,
+          logs: [],
+          reloadedCount: 0,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
     })()
     return true
   }

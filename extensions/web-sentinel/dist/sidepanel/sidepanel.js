@@ -35,8 +35,8 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		A: null,
 		T: null,
 		S: null
-	}, w = Object.prototype.hasOwnProperty;
-	function T(e, n, r) {
+	}, ne = Object.prototype.hasOwnProperty;
+	function w(e, n, r) {
 		var i = r.ref;
 		return {
 			$$typeof: t,
@@ -46,13 +46,13 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			props: r
 		};
 	}
-	function ne(e, t) {
-		return T(e.type, t, e.props);
+	function re(e, t) {
+		return w(e.type, t, e.props);
 	}
-	function re(e) {
+	function ie(e) {
 		return typeof e == "object" && !!e && e.$$typeof === t;
 	}
-	function E(e) {
+	function T(e) {
 		var t = {
 			"=": "=0",
 			":": "=2"
@@ -61,11 +61,11 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			return t[e];
 		});
 	}
-	var D = /\/+/g;
-	function ie(e, t) {
-		return typeof e == "object" && e && e.key != null ? E("" + e.key) : t.toString(36);
+	var E = /\/+/g;
+	function ae(e, t) {
+		return typeof e == "object" && e && e.key != null ? T("" + e.key) : t.toString(36);
 	}
-	function O(e) {
+	function D(e) {
 		switch (e.status) {
 			case "fulfilled": return e.value;
 			case "rejected": throw e.reason;
@@ -80,7 +80,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		}
 		throw e;
 	}
-	function k(e, r, i, a, o) {
+	function O(e, r, i, a, o) {
 		var s = typeof e;
 		(s === "undefined" || s === "boolean") && (e = null);
 		var c = !1;
@@ -96,30 +96,30 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 				case n:
 					c = !0;
 					break;
-				case d: return c = e._init, k(c(e._payload), r, i, a, o);
+				case d: return c = e._init, O(c(e._payload), r, i, a, o);
 			}
 		}
-		if (c) return o = o(e), c = a === "" ? "." + ie(e, 0) : a, ee(o) ? (i = "", c != null && (i = c.replace(D, "$&/") + "/"), k(o, r, i, "", function(e) {
+		if (c) return o = o(e), c = a === "" ? "." + ae(e, 0) : a, ee(o) ? (i = "", c != null && (i = c.replace(E, "$&/") + "/"), O(o, r, i, "", function(e) {
 			return e;
-		})) : o != null && (re(o) && (o = ne(o, i + (o.key == null || e && e.key === o.key ? "" : ("" + o.key).replace(D, "$&/") + "/") + c)), r.push(o)), 1;
+		})) : o != null && (ie(o) && (o = re(o, i + (o.key == null || e && e.key === o.key ? "" : ("" + o.key).replace(E, "$&/") + "/") + c)), r.push(o)), 1;
 		c = 0;
 		var l = a === "" ? "." : a + ":";
-		if (ee(e)) for (var u = 0; u < e.length; u++) a = e[u], s = l + ie(a, u), c += k(a, r, i, s, o);
-		else if (u = h(e), typeof u == "function") for (e = u.call(e), u = 0; !(a = e.next()).done;) a = a.value, s = l + ie(a, u++), c += k(a, r, i, s, o);
+		if (ee(e)) for (var u = 0; u < e.length; u++) a = e[u], s = l + ae(a, u), c += O(a, r, i, s, o);
+		else if (u = h(e), typeof u == "function") for (e = u.call(e), u = 0; !(a = e.next()).done;) a = a.value, s = l + ae(a, u++), c += O(a, r, i, s, o);
 		else if (s === "object") {
-			if (typeof e.then == "function") return k(O(e), r, i, a, o);
+			if (typeof e.then == "function") return O(D(e), r, i, a, o);
 			throw r = String(e), Error("Objects are not valid as a React child (found: " + (r === "[object Object]" ? "object with keys {" + Object.keys(e).join(", ") + "}" : r) + "). If you meant to render a collection of children, use an array instead.");
 		}
 		return c;
 	}
-	function A(e, t, n) {
+	function k(e, t, n) {
 		if (e == null) return e;
 		var r = [], i = 0;
-		return k(e, r, "", "", function(e) {
+		return O(e, r, "", "", function(e) {
 			return t.call(n, e, i++);
 		}), r;
 	}
-	function j(e) {
+	function A(e) {
 		if (e._status === -1) {
 			var t = (0, e._result)();
 			t.then(function(n) {
@@ -131,7 +131,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		if (e._status === 1) return e._result.default;
 		throw e._result;
 	}
-	var ae = typeof reportError == "function" ? reportError : function(e) {
+	var oe = typeof reportError == "function" ? reportError : function(e) {
 		if (typeof window == "object" && typeof window.ErrorEvent == "function") {
 			var t = new window.ErrorEvent("error", {
 				bubbles: !0,
@@ -146,54 +146,54 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		}
 		console.error(e);
 	};
-	function M(e) {
+	function j(e) {
 		var t = C.T, n = {};
 		n.types = t === null ? null : t.types, C.T = n;
 		try {
 			var r = e(), i = C.S;
-			i !== null && i(n, r), typeof r == "object" && r && typeof r.then == "function" && r.then(te, ae);
+			i !== null && i(n, r), typeof r == "object" && r && typeof r.then == "function" && r.then(te, oe);
 		} catch (e) {
-			ae(e);
+			oe(e);
 		} finally {
 			t !== null && n.types !== null && (t.types = n.types), C.T = t;
 		}
 	}
-	function N(e) {
+	function M(e) {
 		var t = C.T;
 		if (t !== null) {
 			var n = t.types;
 			n === null ? t.types = [e] : n.indexOf(e) === -1 && n.push(e);
-		} else M(N.bind(null, e));
+		} else j(M.bind(null, e));
 	}
-	var oe = {
-		map: A,
+	var se = {
+		map: k,
 		forEach: function(e, t, n) {
-			A(e, function() {
+			k(e, function() {
 				t.apply(this, arguments);
 			}, n);
 		},
 		count: function(e) {
 			var t = 0;
-			return A(e, function() {
+			return k(e, function() {
 				t++;
 			}), t;
 		},
 		toArray: function(e) {
-			return A(e, function(e) {
+			return k(e, function(e) {
 				return e;
 			}) || [];
 		},
 		only: function(e) {
-			if (!re(e)) throw Error("React.Children.only expected to receive a single React element child.");
+			if (!ie(e)) throw Error("React.Children.only expected to receive a single React element child.");
 			return e;
 		}
 	};
-	e.Activity = f, e.Children = oe, e.Component = y, e.Fragment = r, e.Profiler = a, e.PureComponent = x, e.StrictMode = i, e.Suspense = l, e.ViewTransition = p, e.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE = C, e.__COMPILER_RUNTIME = {
+	e.Activity = f, e.Children = se, e.Component = y, e.Fragment = r, e.Profiler = a, e.PureComponent = x, e.StrictMode = i, e.Suspense = l, e.ViewTransition = p, e.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE = C, e.__COMPILER_RUNTIME = {
 		__proto__: null,
 		c: function(e) {
 			return C.H.useMemoCache(e);
 		}
-	}, e.addTransitionType = N, e.cache = function(e) {
+	}, e.addTransitionType = M, e.cache = function(e) {
 		return function() {
 			return e.apply(null, arguments);
 		};
@@ -202,14 +202,14 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 	}, e.cloneElement = function(e, t, n) {
 		if (e == null) throw Error("The argument must be a React element, but you passed " + e + ".");
 		var r = _({}, e.props), i = e.key;
-		if (t != null) for (a in t.key !== void 0 && (i = "" + t.key), t) !w.call(t, a) || a === "key" || a === "__self" || a === "__source" || a === "ref" && t.ref === void 0 || (r[a] = t[a]);
+		if (t != null) for (a in t.key !== void 0 && (i = "" + t.key), t) !ne.call(t, a) || a === "key" || a === "__self" || a === "__source" || a === "ref" && t.ref === void 0 || (r[a] = t[a]);
 		var a = arguments.length - 2;
 		if (a === 1) r.children = n;
 		else if (1 < a) {
 			for (var o = Array(a), s = 0; s < a; s++) o[s] = arguments[s + 2];
 			r.children = o;
 		}
-		return T(e.type, i, r);
+		return w(e.type, i, r);
 	}, e.createContext = function(e) {
 		return e = {
 			$$typeof: s,
@@ -224,7 +224,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		}, e;
 	}, e.createElement = function(e, t, n) {
 		var r, i = {}, a = null;
-		if (t != null) for (r in t.key !== void 0 && (a = "" + t.key), t) w.call(t, r) && r !== "key" && r !== "__self" && r !== "__source" && (i[r] = t[r]);
+		if (t != null) for (r in t.key !== void 0 && (a = "" + t.key), t) ne.call(t, r) && r !== "key" && r !== "__self" && r !== "__source" && (i[r] = t[r]);
 		var o = arguments.length - 2;
 		if (o === 1) i.children = n;
 		else if (1 < o) {
@@ -232,7 +232,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			i.children = s;
 		}
 		if (e && e.defaultProps) for (r in o = e.defaultProps, o) i[r] === void 0 && (i[r] = o[r]);
-		return T(e, a, i);
+		return w(e, a, i);
 	}, e.createRef = function() {
 		return { current: null };
 	}, e.forwardRef = function(e) {
@@ -240,14 +240,14 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			$$typeof: c,
 			render: e
 		};
-	}, e.isValidElement = re, e.lazy = function(e) {
+	}, e.isValidElement = ie, e.lazy = function(e) {
 		return {
 			$$typeof: d,
 			_payload: {
 				_status: -1,
 				_result: e
 			},
-			_init: j
+			_init: A
 		};
 	}, e.memo = function(e, t) {
 		return {
@@ -255,7 +255,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			type: e,
 			compare: t === void 0 ? null : t
 		};
-	}, e.startTransition = M, e.unstable_useCacheRefresh = function() {
+	}, e.startTransition = j, e.unstable_useCacheRefresh = function() {
 		return C.H.useCacheRefresh();
 	}, e.use = function(e) {
 		return C.H.use(e);
@@ -348,18 +348,18 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 	}
 	function x(e) {
 		if (h = !1, b(e), !m) {
-			if (n(c) !== null) m = !0, S || (S = !0, ne());
+			if (n(c) !== null) m = !0, S || (S = !0, re());
 			else {
 				var t = n(l);
-				t !== null && D(x, t.startTime - e);
+				t !== null && E(x, t.startTime - e);
 			}
 		}
 	}
 	var S = !1, ee = -1, te = 5, C = -1;
-	function w() {
+	function ne() {
 		return g ? !0 : !(e.unstable_now() - C < te);
 	}
-	function T() {
+	function w() {
 		if (g = !1, S) {
 			var t = e.unstable_now();
 			C = t;
@@ -370,7 +370,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 					var a = f;
 					try {
 						t: {
-							for (b(t), d = n(c); d !== null && !(d.expirationTime > t && w());) {
+							for (b(t), d = n(c); d !== null && !(d.expirationTime > t && ne());) {
 								var o = d.callback;
 								if (typeof o == "function") {
 									d.callback = null, f = d.priorityLevel;
@@ -386,7 +386,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 							if (d !== null) i = !0;
 							else {
 								var u = n(l);
-								u !== null && D(x, u.startTime - t), i = !1;
+								u !== null && E(x, u.startTime - t), i = !1;
 							}
 						}
 						break e;
@@ -396,23 +396,23 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 					i = void 0;
 				}
 			} finally {
-				i ? ne() : S = !1;
+				i ? re() : S = !1;
 			}
 		}
 	}
-	var ne;
-	if (typeof y == "function") ne = function() {
-		y(T);
+	var re;
+	if (typeof y == "function") re = function() {
+		y(w);
 	};
 	else if (typeof MessageChannel < "u") {
-		var re = new MessageChannel(), E = re.port2;
-		re.port1.onmessage = T, ne = function() {
-			E.postMessage(null);
+		var ie = new MessageChannel(), T = ie.port2;
+		ie.port1.onmessage = w, re = function() {
+			T.postMessage(null);
 		};
-	} else ne = function() {
-		_(T, 0);
+	} else re = function() {
+		_(w, 0);
 	};
-	function D(t, n) {
+	function E(t, n) {
 		ee = _(function() {
 			t(e.unstable_now());
 		}, n);
@@ -481,8 +481,8 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			startTime: a,
 			expirationTime: s,
 			sortIndex: -1
-		}, a > o ? (r.sortIndex = a, t(l, r), n(c) === null && r === n(l) && (h ? (v(ee), ee = -1) : h = !0, D(x, a - o))) : (r.sortIndex = s, t(c, r), m || p || (m = !0, S || (S = !0, ne()))), r;
-	}, e.unstable_shouldYield = w, e.unstable_wrapCallback = function(e) {
+		}, a > o ? (r.sortIndex = a, t(l, r), n(c) === null && r === n(l) && (h ? (v(ee), ee = -1) : h = !0, E(x, a - o))) : (r.sortIndex = s, t(c, r), m || p || (m = !0, S || (S = !0, re()))), r;
+	}, e.unstable_shouldYield = ne, e.unstable_wrapCallback = function(e) {
 		var t = f;
 		return function() {
 			var n = f;
@@ -792,7 +792,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		while (e && e.tag !== 5 && e.tag !== 27 && e.tag !== 3);
 		return e || null;
 	}
-	function w(e, t, n) {
+	function ne(e, t, n) {
 		for (var r = 0, i = e; i; i = n(i)) r++;
 		i = 0;
 		for (var a = t; a; a = n(a)) i++;
@@ -804,7 +804,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		}
 		return null;
 	}
-	var T = Object.assign, ne = Symbol.for("react.element"), re = Symbol.for("react.transitional.element"), E = Symbol.for("react.portal"), D = Symbol.for("react.fragment"), ie = Symbol.for("react.strict_mode"), O = Symbol.for("react.profiler"), k = Symbol.for("react.consumer"), A = Symbol.for("react.context"), j = Symbol.for("react.forward_ref"), ae = Symbol.for("react.suspense"), M = Symbol.for("react.suspense_list"), N = Symbol.for("react.memo"), oe = Symbol.for("react.lazy"), se = Symbol.for("react.activity"), ce = Symbol.for("react.legacy_hidden"), le = Symbol.for("react.memo_cache_sentinel"), ue = Symbol.for("react.view_transition"), de = Symbol.for("react.recoverable"), P = Symbol.iterator;
+	var w = Object.assign, re = Symbol.for("react.element"), ie = Symbol.for("react.transitional.element"), T = Symbol.for("react.portal"), E = Symbol.for("react.fragment"), ae = Symbol.for("react.strict_mode"), D = Symbol.for("react.profiler"), O = Symbol.for("react.consumer"), k = Symbol.for("react.context"), A = Symbol.for("react.forward_ref"), oe = Symbol.for("react.suspense"), j = Symbol.for("react.suspense_list"), M = Symbol.for("react.memo"), se = Symbol.for("react.lazy"), ce = Symbol.for("react.activity"), le = Symbol.for("react.legacy_hidden"), ue = Symbol.for("react.memo_cache_sentinel"), N = Symbol.for("react.view_transition"), de = Symbol.for("react.recoverable"), P = Symbol.iterator;
 	function fe(e) {
 		return typeof e != "object" || !e ? null : (e = P && e[P] || e["@@iterator"], typeof e == "function" ? e : null);
 	}
@@ -814,23 +814,23 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		if (typeof e == "function") return e.$$typeof === pe ? null : e.displayName || e.name || null;
 		if (typeof e == "string") return e;
 		switch (e) {
-			case D: return "Fragment";
-			case O: return "Profiler";
-			case ie: return "StrictMode";
-			case ae: return "Suspense";
-			case M: return "SuspenseList";
-			case se: return "Activity";
-			case ue: return "ViewTransition";
+			case E: return "Fragment";
+			case D: return "Profiler";
+			case ae: return "StrictMode";
+			case oe: return "Suspense";
+			case j: return "SuspenseList";
+			case ce: return "Activity";
+			case N: return "ViewTransition";
 		}
 		if (typeof e == "object") switch (e.$$typeof) {
-			case E: return "Portal";
-			case A: return e.displayName || "Context";
-			case k: return (e._context.displayName || "Context") + ".Consumer";
-			case j:
+			case T: return "Portal";
+			case k: return e.displayName || "Context";
+			case O: return (e._context.displayName || "Context") + ".Consumer";
+			case A:
 				var t = e.render;
 				return e = e.displayName, e ||= (e = t.displayName || t.name || "", e === "" ? "ForwardRef" : "ForwardRef(" + e + ")");
-			case N: return t = e.displayName || null, t === null ? me(e.type) || "Memo" : t;
-			case oe:
+			case M: return t = e.displayName || null, t === null ? me(e.type) || "Memo" : t;
+			case se:
 				t = e._payload, e = e._init;
 				try {
 					return me(e(t));
@@ -1630,7 +1630,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			for (var o in this._reactName = t, this._targetInst = r, this.type = n, this.nativeEvent = i, this.target = a, this.currentTarget = null, e) e.hasOwnProperty(o) && (t = e[o], this[o] = t ? t(i) : i[o]);
 			return this.isDefaultPrevented = (i.defaultPrevented == null ? !1 === i.returnValue : i.defaultPrevented) ? Mn : Nn, this.isPropagationStopped = Nn, this;
 		}
-		return T(t.prototype, {
+		return w(t.prototype, {
 			preventDefault: function() {
 				this.defaultPrevented = !0;
 				var e = this.nativeEvent;
@@ -1653,10 +1653,10 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		},
 		defaultPrevented: 0,
 		isTrusted: 0
-	}, In = Pn(Fn), Ln = T({}, Fn, {
+	}, In = Pn(Fn), Ln = w({}, Fn, {
 		view: 0,
 		detail: 0
-	}), Rn = Pn(Ln), zn, Bn, Vn, Hn = T({}, Ln, {
+	}), Rn = Pn(Ln), zn, Bn, Vn, Hn = w({}, Ln, {
 		screenX: 0,
 		screenY: 0,
 		clientX: 0,
@@ -1679,13 +1679,13 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		movementY: function(e) {
 			return "movementY" in e ? e.movementY : Bn;
 		}
-	}), Un = Pn(Hn), Wn = Pn(T({}, Hn, { dataTransfer: 0 })), Gn = Pn(T({}, Ln, { relatedTarget: 0 })), Kn = Pn(T({}, Fn, {
+	}), Un = Pn(Hn), Wn = Pn(w({}, Hn, { dataTransfer: 0 })), Gn = Pn(w({}, Ln, { relatedTarget: 0 })), Kn = Pn(w({}, Fn, {
 		animationName: 0,
 		elapsedTime: 0,
 		pseudoElement: 0
-	})), qn = Pn(T({}, Fn, { clipboardData: function(e) {
+	})), qn = Pn(w({}, Fn, { clipboardData: function(e) {
 		return "clipboardData" in e ? e.clipboardData : window.clipboardData;
-	} })), Jn = Pn(T({}, Fn, { data: 0 })), Yn = {
+	} })), Jn = Pn(w({}, Fn, { data: 0 })), Yn = {
 		Esc: "Escape",
 		Spacebar: " ",
 		Left: "ArrowLeft",
@@ -1748,7 +1748,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 	function $n() {
 		return Qn;
 	}
-	var er = Pn(T({}, Ln, {
+	var er = Pn(w({}, Ln, {
 		key: function(e) {
 			if (e.key) {
 				var t = Yn[e.key] || e.key;
@@ -1774,7 +1774,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		which: function(e) {
 			return e.type === "keypress" ? jn(e) : e.type === "keydown" || e.type === "keyup" ? e.keyCode : 0;
 		}
-	})), tr = Pn(T({}, Hn, {
+	})), tr = Pn(w({}, Hn, {
 		pointerId: 0,
 		width: 0,
 		height: 0,
@@ -1785,7 +1785,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		twist: 0,
 		pointerType: 0,
 		isPrimary: 0
-	})), nr = Pn(T({}, Fn, { submitter: 0 })), rr = Pn(T({}, Ln, {
+	})), nr = Pn(w({}, Fn, { submitter: 0 })), rr = Pn(w({}, Ln, {
 		touches: 0,
 		targetTouches: 0,
 		changedTouches: 0,
@@ -1794,11 +1794,11 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		ctrlKey: 0,
 		shiftKey: 0,
 		getModifierState: $n
-	})), ir = Pn(T({}, Fn, {
+	})), ir = Pn(w({}, Fn, {
 		propertyName: 0,
 		elapsedTime: 0,
 		pseudoElement: 0
-	})), ar = Pn(T({}, Hn, {
+	})), ar = Pn(w({}, Hn, {
 		deltaX: function(e) {
 			return "deltaX" in e ? e.deltaX : "wheelDeltaX" in e ? -e.wheelDeltaX : 0;
 		},
@@ -1807,7 +1807,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		},
 		deltaZ: 0,
 		deltaMode: 0
-	})), or = Pn(T({}, Fn, {
+	})), or = Pn(w({}, Fn, {
 		newState: 0,
 		oldState: 0,
 		source: 0
@@ -2145,16 +2145,16 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		if (r = e, typeof r == "function") Ai(r) && (o = 1);
 		else if (typeof r == "string") o = qm(e, n, be.current) ? 26 : e === "html" || e === "head" || e === "body" ? 27 : 5;
 		else e: switch (r) {
-			case se: return e = ki(31, n, t, i), e.elementType = se, e.lanes = a, e;
-			case D: return Pi(n.children, i, a, t);
-			case ie:
+			case ce: return e = ki(31, n, t, i), e.elementType = ce, e.lanes = a, e;
+			case E: return Pi(n.children, i, a, t);
+			case ae:
 				o = 8, i |= 24;
 				break;
-			case O: return e = ki(12, n, t, i | 2), e.elementType = O, e.lanes = a, e;
-			case ae: return e = ki(13, n, t, i), e.elementType = ae, e.lanes = a, e;
-			case M: return e = ki(19, n, t, i), e.elementType = M, e.lanes = a, e;
-			case ce:
-			case ue: return e = i | 32, e = ki(30, n, t, e), e.elementType = ue, e.lanes = a, e.stateNode = {
+			case D: return e = ki(12, n, t, i | 2), e.elementType = D, e.lanes = a, e;
+			case oe: return e = ki(13, n, t, i), e.elementType = oe, e.lanes = a, e;
+			case j: return e = ki(19, n, t, i), e.elementType = j, e.lanes = a, e;
+			case le:
+			case N: return e = i | 32, e = ki(30, n, t, e), e.elementType = N, e.lanes = a, e.stateNode = {
 				autoName: null,
 				paired: null,
 				clones: null,
@@ -2162,19 +2162,19 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			}, e;
 			default:
 				if (typeof r == "object" && r) switch (r.$$typeof) {
-					case A:
+					case k:
 						o = 10;
 						break e;
-					case k:
+					case O:
 						o = 9;
 						break e;
-					case j:
+					case A:
 						o = 11;
 						break e;
-					case N:
+					case M:
 						o = 14;
 						break e;
-					case oe:
+					case se:
 						o = 16, r = null;
 						break e;
 				}
@@ -2433,7 +2433,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			});
 		};
 	}, Ea = t.unstable_scheduleCallback, Da = t.unstable_NormalPriority, Oa = {
-		$$typeof: A,
+		$$typeof: k,
 		Consumer: null,
 		Provider: null,
 		_currentValue: null,
@@ -2590,7 +2590,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		t = t.props.ref, e.ref = t === void 0 ? null : t;
 	}
 	function oo(e, t) {
-		throw t.$$typeof === ne ? Error(s(525)) : (e = Object.prototype.toString.call(t), Error(s(31, e === "[object Object]" ? "object with keys {" + Object.keys(t).join(", ") + "}" : e)));
+		throw t.$$typeof === re ? Error(s(525)) : (e = Object.prototype.toString.call(t), Error(s(31, e === "[object Object]" ? "object with keys {" + Object.keys(t).join(", ") + "}" : e)));
 	}
 	function so(e) {
 		function t(t, n) {
@@ -2622,7 +2622,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		}
 		function l(e, t, n, r) {
 			var a = n.type;
-			return a === D ? (e = d(e, t, n.props.children, r, n.key), ao(e, n), e) : t !== null && (t.elementType === a || typeof a == "object" && a && a.$$typeof === oe && Qa(a) === t.type) ? (t = i(t, n.props), ao(t, n), t.return = e, t) : (t = Ni(n.type, n.key, n.props, null, e.mode, r), ao(t, n), t.return = e, t);
+			return a === E ? (e = d(e, t, n.props.children, r, n.key), ao(e, n), e) : t !== null && (t.elementType === a || typeof a == "object" && a && a.$$typeof === se && Qa(a) === t.type) ? (t = i(t, n.props), ao(t, n), t.return = e, t) : (t = Ni(n.type, n.key, n.props, null, e.mode, r), ao(t, n), t.return = e, t);
 		}
 		function u(e, t, n, r) {
 			return t === null || t.tag !== 4 || t.stateNode.containerInfo !== n.containerInfo || t.stateNode.implementation !== n.implementation ? (t = Li(n, e.mode, r), t.return = e, t) : (t = i(t, n.children || []), t.return = e, t);
@@ -2634,13 +2634,13 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			if (typeof t == "string" && t !== "" || typeof t == "number" || typeof t == "bigint") return t = Fi("" + t, e.mode, n), t.return = e, t;
 			if (typeof t == "object" && t) {
 				switch (t.$$typeof) {
-					case re: return n = Ni(t.type, t.key, t.props, null, e.mode, n), ao(n, t), n.return = e, n;
-					case E: return t = Li(t, e.mode, n), t.return = e, t;
-					case oe: return t = Qa(t), f(e, t, n);
+					case ie: return n = Ni(t.type, t.key, t.props, null, e.mode, n), ao(n, t), n.return = e, n;
+					case T: return t = Li(t, e.mode, n), t.return = e, t;
+					case se: return t = Qa(t), f(e, t, n);
 				}
 				if (F(t) || fe(t)) return t = Pi(t, e.mode, n, null), t.return = e, t;
 				if (typeof t.then == "function") return f(e, io(t), n);
-				if (t.$$typeof === A) return f(e, Ca(e, t), n);
+				if (t.$$typeof === k) return f(e, Ca(e, t), n);
 				oo(e, t);
 			}
 			return null;
@@ -2650,13 +2650,13 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			if (typeof n == "string" && n !== "" || typeof n == "number" || typeof n == "bigint") return i === null ? c(e, t, "" + n, r) : null;
 			if (typeof n == "object" && n) {
 				switch (n.$$typeof) {
-					case re: return n.key === i ? l(e, t, n, r) : null;
-					case E: return n.key === i ? u(e, t, n, r) : null;
-					case oe: return n = Qa(n), p(e, t, n, r);
+					case ie: return n.key === i ? l(e, t, n, r) : null;
+					case T: return n.key === i ? u(e, t, n, r) : null;
+					case se: return n = Qa(n), p(e, t, n, r);
 				}
 				if (F(n) || fe(n)) return i === null ? d(e, t, n, r, null) : null;
 				if (typeof n.then == "function") return p(e, t, io(n), r);
-				if (n.$$typeof === A) return p(e, t, Ca(e, n), r);
+				if (n.$$typeof === k) return p(e, t, Ca(e, n), r);
 				oo(e, n);
 			}
 			return null;
@@ -2665,13 +2665,13 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			if (typeof r == "string" && r !== "" || typeof r == "number" || typeof r == "bigint") return e = e.get(n) || null, c(t, e, "" + r, i);
 			if (typeof r == "object" && r) {
 				switch (r.$$typeof) {
-					case re: return e = e.get(r.key === null ? n : r.key) || null, l(t, e, r, i);
-					case E: return e = e.get(r.key === null ? n : r.key) || null, u(t, e, r, i);
-					case oe: return r = Qa(r), m(e, t, n, r, i);
+					case ie: return e = e.get(r.key === null ? n : r.key) || null, l(t, e, r, i);
+					case T: return e = e.get(r.key === null ? n : r.key) || null, u(t, e, r, i);
+					case se: return r = Qa(r), m(e, t, n, r, i);
 				}
 				if (F(r) || fe(r)) return e = e.get(n) || null, d(t, e, r, i, null);
 				if (typeof r.then == "function") return m(e, t, n, io(r), i);
-				if (r.$$typeof === A) return m(e, t, n, Ca(t, r), i);
+				if (r.$$typeof === k) return m(e, t, n, Ca(t, r), i);
 				oo(t, r);
 			}
 			return null;
@@ -2718,18 +2718,18 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			}), U && Yi(i, g), u;
 		}
 		function _(e, r, a, c) {
-			if (typeof a == "object" && a && a.type === D && a.key === null && a.props.ref === void 0 && (a = a.props.children), typeof a == "object" && a) {
+			if (typeof a == "object" && a && a.type === E && a.key === null && a.props.ref === void 0 && (a = a.props.children), typeof a == "object" && a) {
 				switch (a.$$typeof) {
-					case re:
+					case ie:
 						e: {
 							for (var l = a.key; r !== null;) {
 								if (r.key === l) {
-									if (l = a.type, l === D) {
+									if (l = a.type, l === E) {
 										if (r.tag === 7) {
 											n(e, r.sibling), c = i(r, a.props.children), ao(c, a), c.return = e, e = c;
 											break e;
 										}
-									} else if (r.elementType === l || typeof l == "object" && l && l.$$typeof === oe && Qa(l) === r.type) {
+									} else if (r.elementType === l || typeof l == "object" && l && l.$$typeof === se && Qa(l) === r.type) {
 										n(e, r.sibling), c = i(r, a.props), ao(c, a), c.return = e, e = c;
 										break e;
 									}
@@ -2738,10 +2738,10 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 								}
 								t(e, r), r = r.sibling;
 							}
-							a.type === D ? (c = Pi(a.props.children, e.mode, c, a.key), ao(c, a), c.return = e, e = c) : (c = Ni(a.type, a.key, a.props, null, e.mode, c), ao(c, a), c.return = e, e = c);
+							a.type === E ? (c = Pi(a.props.children, e.mode, c, a.key), ao(c, a), c.return = e, e = c) : (c = Ni(a.type, a.key, a.props, null, e.mode, c), ao(c, a), c.return = e, e = c);
 						}
 						return o(e);
-					case E:
+					case T:
 						e: {
 							for (l = a.key; r !== null;) {
 								if (r.key === l) {
@@ -2757,7 +2757,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 							c = Li(a, e.mode, c), c.return = e, e = c;
 						}
 						return o(e);
-					case oe: return a = Qa(a), _(e, r, a, c);
+					case se: return a = Qa(a), _(e, r, a, c);
 				}
 				if (F(a)) return h(e, r, a, c);
 				if (fe(a)) {
@@ -2765,7 +2765,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 					return a = l.call(a), g(e, r, a, c);
 				}
 				if (typeof a.then == "function") return _(e, r, io(a), c);
-				if (a.$$typeof === A) return _(e, r, Ca(e, a), c);
+				if (a.$$typeof === k) return _(e, r, Ca(e, a), c);
 				oo(e, a);
 			}
 			return typeof a == "string" && a !== "" || typeof a == "number" || typeof a == "bigint" ? (a = "" + a, r !== null && r.tag === 6 ? (n(e, r.sibling), c = i(r, a), c.return = e, e = c) : (n(e, r), c = Fi(a, e.mode, c), c.return = e, e = c), o(e)) : n(e, r);
@@ -2902,7 +2902,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 							case 3: m.flags = m.flags & -65537 | 128;
 							case 0:
 								if (m = h.payload, f = typeof m == "function" ? m.call(g, d, f) : m, f == null) break e;
-								d = T({}, d, f);
+								d = w({}, d, f);
 								break e;
 							case 2: uo = !0;
 						}
@@ -3082,7 +3082,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		if (typeof e == "object" && e) {
 			if (typeof e.then == "function") return os(e);
 			if (e.$$typeof === de) return;
-			if (e.$$typeof === A) return Sa(e);
+			if (e.$$typeof === k) return Sa(e);
 		}
 		throw Error(s(438, String(e)));
 	}
@@ -3100,7 +3100,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		if (t ??= {
 			data: [],
 			index: 0
-		}, n === null && (n = as(), W.updateQueue = n), n.memoCache = t, n = t.data[t.index], n === void 0) for (n = t.data[t.index] = Array(e), r = 0; r < e; r++) n[r] = le;
+		}, n === null && (n = as(), W.updateQueue = n), n.memoCache = t, n = t.data[t.index], n === void 0) for (n = t.data[t.index] = Array(e), r = 0; r < e; r++) n[r] = ue;
 		return t.index++, n;
 	}
 	function ls(e, t) {
@@ -3847,7 +3847,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		useEffectEvent: Bs
 	};
 	function gc(e, t, n, r) {
-		t = e.memoizedState, n = n(r, t), n = n == null ? t : T({}, t, n), e.memoizedState = n, e.lanes === 0 && (e.updateQueue.baseState = n);
+		t = e.memoizedState, n = n(r, t), n = n == null ? t : w({}, t, n), e.memoizedState = n, e.lanes === 0 && (e.updateQueue.baseState = n);
 	}
 	var _c = {
 		enqueueSetState: function(e, t, n) {
@@ -3875,7 +3875,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 	function bc(e, t) {
 		var n = t;
 		if ("ref" in t) for (var r in n = {}, t) r !== "ref" && (n[r] = t[r]);
-		if (e = e.defaultProps) for (var i in n === t && (n = T({}, n)), e) n[i] === void 0 && (n[i] = e[i]);
+		if (e = e.defaultProps) for (var i in n === t && (n = w({}, n)), e) n[i] === void 0 && (n[i] = e[i]);
 		return n;
 	}
 	function xc(e) {
@@ -4368,15 +4368,15 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 					else {
 						if (e != null) {
 							var i = e.$$typeof;
-							if (i === j) {
+							if (i === A) {
 								t.tag = 11, t = Nc(null, t, e, r, n);
 								break e;
 							}
-							if (i === N) {
+							if (i === M) {
 								t.tag = 14, t = Pc(null, t, e, r, n);
 								break e;
 							}
-							if (i === A) {
+							if (i === k) {
 								t.tag = 10, t.type = e, t = ol(null, t, n);
 								break e;
 							}
@@ -6864,7 +6864,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			if (!(t & 7)) {
 				e: {
 					if (c = e === "mouseover" || e === "pointerover", s = e === "mouseout" || e === "pointerout", c && n !== gn && (u = n.relatedTarget || n.fromElement) && (At(u) || u[St])) break e;
-					(s || c) && (u = i.window === i ? i : (c = i.ownerDocument) ? c.defaultView || c.parentWindow : window, s ? (c = n.relatedTarget || n.toElement, s = r, c = c ? At(c) : null, c !== null && (f = l(c), d = c.tag, c !== f || d !== 5 && d !== 27 && d !== 6) && (c = null)) : (s = null, c = r), s !== c && (d = Un, g = "onMouseLeave", p = "onMouseEnter", m = "mouse", (e === "pointerout" || e === "pointerover") && (d = tr, g = "onPointerLeave", p = "onPointerEnter", m = "pointer"), f = s == null ? u : Mt(s), h = c == null ? u : Mt(c), u = new d(g, m + "leave", s, n, i), u.target = f, u.relatedTarget = h, g = null, At(i) === r && (d = new d(p, m + "enter", c, n, i), d.target = h, d.relatedTarget = f, g = d), f = g, d = s && c ? w(s, c, Yf) : null, s !== null && Xf(o, u, s, d, !1), c !== null && f !== null && Xf(o, f, c, d, !0)));
+					(s || c) && (u = i.window === i ? i : (c = i.ownerDocument) ? c.defaultView || c.parentWindow : window, s ? (c = n.relatedTarget || n.toElement, s = r, c = c ? At(c) : null, c !== null && (f = l(c), d = c.tag, c !== f || d !== 5 && d !== 27 && d !== 6) && (c = null)) : (s = null, c = r), s !== c && (d = Un, g = "onMouseLeave", p = "onMouseEnter", m = "mouse", (e === "pointerout" || e === "pointerover") && (d = tr, g = "onPointerLeave", p = "onPointerEnter", m = "pointer"), f = s == null ? u : Mt(s), h = c == null ? u : Mt(c), u = new d(g, m + "leave", s, n, i), u.target = f, u.relatedTarget = h, g = null, At(i) === r && (d = new d(p, m + "enter", c, n, i), d.target = h, d.relatedTarget = f, g = d), f = g, d = s && c ? ne(s, c, Yf) : null, s !== null && Xf(o, u, s, d, !1), c !== null && f !== null && Xf(o, f, c, d, !0)));
 				}
 				e: {
 					if (s = r ? Mt(r) : window, c = s.nodeName && s.nodeName.toLowerCase(), c === "select" || c === "input" && s.type === "file") var _ = Er;
@@ -7680,7 +7680,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		this._scope = document.documentElement, this._selector = "::view-transition-" + e + "(" + t + ")";
 	}
 	Np.prototype.animate = function(e, t) {
-		return t = typeof t == "number" ? { duration: t } : T({}, t), t.pseudoElement = this._selector, this._scope.animate(e, t);
+		return t = typeof t == "number" ? { duration: t } : w({}, t), t.pseudoElement = this._selector, this._scope.animate(e, t);
 	}, Np.prototype.getAnimations = function() {
 		for (var e = this._scope, t = this._selector, n = e.getAnimations({ subtree: !0 }), r = [], i = 0; i < n.length; i++) {
 			var a = n[i].effect;
@@ -7903,7 +7903,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			}
 			return a;
 		}
-		return e & Node.DOCUMENT_POSITION_PRECEDING ? ((t = !!a) && !(t = a === n) && (t = w(n, a, C), t === null ? t = !1 : (h(t, !0, ee, a, n), a = x, x = null, t = a !== null)), t) : e & Node.DOCUMENT_POSITION_FOLLOWING ? ((t = !!a) && !(t = a === r) && (t = w(r, a, C), t === null ? t = !1 : (h(t, !0, te, a, r), a = x, S = x = null, t = a !== null)), t) : !1;
+		return e & Node.DOCUMENT_POSITION_PRECEDING ? ((t = !!a) && !(t = a === n) && (t = ne(n, a, C), t === null ? t = !1 : (h(t, !0, ee, a, n), a = x, x = null, t = a !== null)), t) : e & Node.DOCUMENT_POSITION_FOLLOWING ? ((t = !!a) && !(t = a === r) && (t = ne(r, a, C), t === null ? t = !1 : (h(t, !0, te, a, r), a = x, S = x = null, t = a !== null)), t) : !1;
 	}
 	function Zp(e, t) {
 		var n = e.ownerDocument.createRange();
@@ -8180,7 +8180,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 					break;
 				case "script": a = Rm(e);
 			}
-			if (!(vm.has(a) || (e = T({
+			if (!(vm.has(a) || (e = w({
 				rel: "preload",
 				href: t === "image" && n && n.imageSrcSet ? void 0 : e,
 				as: t
@@ -8205,7 +8205,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 				case "worker":
 				case "script": a = Rm(e);
 			}
-			if (!vm.has(a) && (e = T({
+			if (!vm.has(a) && (e = w({
 				rel: "modulepreload",
 				href: e
 			}, t), vm.set(a, e), n.querySelector(i) === null)) {
@@ -8235,7 +8235,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 				};
 				if (o = r.querySelector(Fm(a))) s.loading = 5;
 				else {
-					e = T({
+					e = w({
 						rel: "stylesheet",
 						href: e,
 						"data-precedence": t
@@ -8263,7 +8263,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		var n = wm;
 		if (n && e) {
 			var r = Nt(n).hoistableScripts, i = Rm(e), a = r.get(i);
-			a || (a = n.querySelector(zm(i)), a || (e = T({
+			a || (a = n.querySelector(zm(i)), a || (e = w({
 				src: e,
 				async: !0
 			}, t), (t = vm.get(i)) && Um(e, t), a = n.createElement("script"), V(a), np(a, "link", e), n.head.appendChild(a)), a = {
@@ -8279,7 +8279,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		var n = wm;
 		if (n && e) {
 			var r = Nt(n).hoistableScripts, i = Rm(e), a = r.get(i);
-			a || (a = n.querySelector(zm(i)), a || (e = T({
+			a || (a = n.querySelector(zm(i)), a || (e = w({
 				src: e,
 				async: !0,
 				type: "module"
@@ -8355,7 +8355,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		return "link[rel=\"stylesheet\"][" + e + "]";
 	}
 	function Im(e) {
-		return T({}, e, {
+		return w({}, e, {
 			"data-precedence": e.precedence,
 			precedence: null
 		});
@@ -8384,7 +8384,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 			case "style":
 				var r = e.querySelector("style[data-href~=\"" + $t(n.href) + "\"]");
 				if (r) return t.instance = r, V(r), r;
-				var i = T({}, n, {
+				var i = w({}, n, {
 					"data-href": n.href,
 					"data-precedence": n.precedence,
 					href: null,
@@ -8400,7 +8400,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 				return o._p = new Promise(function(e, t) {
 					o.onload = e, o.onerror = t;
 				}), np(a, "link", r), t.state.loading |= 4, Vm(a, n.precedence, e), t.instance = a;
-			case "script": return a = Rm(n.src), (i = e.querySelector(zm(a))) ? (t.instance = i, V(i), i) : (r = n, (i = vm.get(a)) && (r = T({}, n), Um(r, i)), e = e.ownerDocument || e, i = e.createElement("script"), V(i), np(i, "link", r), e.head.appendChild(i), t.instance = i);
+			case "script": return a = Rm(n.src), (i = e.querySelector(zm(a))) ? (t.instance = i, V(i), i) : (r = n, (i = vm.get(a)) && (r = w({}, n), Um(r, i)), e = e.ownerDocument || e, i = e.createElement("script"), V(i), np(i, "link", r), e.head.appendChild(i), t.instance = i);
 			case "void": return null;
 			default: throw Error(s(443, t.type));
 		}
@@ -8542,7 +8542,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t, t.exports), e
 		}
 	}
 	var sh = {
-		$$typeof: A,
+		$$typeof: k,
 		Provider: null,
 		Consumer: null,
 		_currentValue: he,
@@ -9209,7 +9209,7 @@ function C() {
 		}
 	};
 }
-function w(e) {
+function ne(e) {
 	let t = (/* @__PURE__ */ new Date()).toISOString();
 	return {
 		id: `rule_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
@@ -9247,7 +9247,7 @@ function w(e) {
 		...e
 	};
 }
-var T = [
+var w = [
 	{
 		id: "oa-approval-list",
 		badge: "列表推荐",
@@ -9255,7 +9255,7 @@ var T = [
 		description: "监控目标列表每一行，出现新增条目时提取 Diff，写入待我决策、灵动岛或消息推送",
 		build: (e) => {
 			let t = C();
-			return t.astrorderTodo.enabled = !0, t.astrorderDynamicIsland.enabled = !0, t.astrorderIM.enabled = !0, w({
+			return t.astrorderTodo.enabled = !0, t.astrorderDynamicIsland.enabled = !0, t.astrorderIM.enabled = !0, ne({
 				name: "列表新增监控",
 				urlPattern: e || "",
 				targetUrl: e || "",
@@ -9275,7 +9275,7 @@ var T = [
 		description: "圈选菜单栏未读数或数量角标，只要数字变大就立即告警",
 		build: (e) => {
 			let t = C();
-			return t.astrorderTodo.enabled = !0, t.astrorderDynamicIsland.enabled = !0, w({
+			return t.astrorderTodo.enabled = !0, t.astrorderDynamicIsland.enabled = !0, ne({
 				name: "数字角标变更提醒",
 				urlPattern: e || "",
 				targetUrl: e || "",
@@ -9295,7 +9295,7 @@ var T = [
 		description: "绕过复杂前端渲染，直接旁路监听页面接口 JSON 字段（如 data.list 或 data.total）",
 		build: (e) => {
 			let t = C();
-			return t.astrorderTodo.enabled = !0, t.astrorderDynamicIsland.enabled = !0, w({
+			return t.astrorderTodo.enabled = !0, t.astrorderDynamicIsland.enabled = !0, ne({
 				name: "SPA 接口列表监听",
 				urlPattern: e || "",
 				targetUrl: e || "",
@@ -9316,7 +9316,7 @@ var T = [
 		description: "页面出现 ERROR / 失败 / 异常 / 紧急等关键词时自动唤醒 Agent 分析排查",
 		build: (e) => {
 			let t = C();
-			return t.astrorderAgent.enabled = !0, t.astrorderDynamicIsland.enabled = !0, t.astrorderDynamicIsland.kind = "task_failed", w({
+			return t.astrorderAgent.enabled = !0, t.astrorderDynamicIsland.enabled = !0, t.astrorderDynamicIsland.kind = "task_failed", ne({
 				name: "页面异常关键词告警",
 				urlPattern: e || "",
 				targetUrl: e || "",
@@ -9327,65 +9327,65 @@ var T = [
 			});
 		}
 	}
-], ne = "astrorder_web_sentinel_db", re = 1, E = "scrape_results", D = "scrape_checkpoints", ie = null;
-function O() {
-	return typeof indexedDB > "u" ? Promise.reject(/* @__PURE__ */ Error("IndexedDB unavailable")) : ie ||= new Promise((e, t) => {
-		let n = indexedDB.open(ne, re);
+], re = "astrorder_web_sentinel_db", ie = 1, T = "scrape_results", E = "scrape_checkpoints", ae = null;
+function D() {
+	return typeof indexedDB > "u" ? Promise.reject(/* @__PURE__ */ Error("IndexedDB unavailable")) : ae ||= new Promise((e, t) => {
+		let n = indexedDB.open(re, ie);
 		n.onupgradeneeded = () => {
 			let e = n.result;
-			e.objectStoreNames.contains(E) || e.createObjectStore(E), e.objectStoreNames.contains(D) || e.createObjectStore(D);
+			e.objectStoreNames.contains(T) || e.createObjectStore(T), e.objectStoreNames.contains(E) || e.createObjectStore(E);
 		}, n.onsuccess = () => e(n.result), n.onerror = () => {
-			ie = null, t(n.error || /* @__PURE__ */ Error("IndexedDB open failed"));
+			ae = null, t(n.error || /* @__PURE__ */ Error("IndexedDB open failed"));
 		};
 	});
 }
-async function k(e, t) {
-	let n = await O();
+async function O(e, t) {
+	let n = await D();
 	return new Promise((r, i) => {
 		let a = n.transaction(e, "readonly").objectStore(e).get(t);
 		a.onsuccess = () => r(a.result ?? null), a.onerror = () => i(a.error);
 	});
 }
-async function A(e, t, n) {
-	let r = await O();
+async function k(e, t, n) {
+	let r = await D();
 	return new Promise((i, a) => {
 		let o = r.transaction(e, "readwrite");
 		o.objectStore(e).put(n, t), o.oncomplete = () => i(), o.onerror = () => a(o.error);
 	});
 }
-async function j(e, t) {
-	let n = await O();
+async function A(e, t) {
+	let n = await D();
 	return new Promise((r, i) => {
 		let a = n.transaction(e, "readwrite");
 		a.objectStore(e).delete(t), a.oncomplete = () => r(), a.onerror = () => i(a.error);
 	});
 }
-async function ae(e) {
+async function oe(e) {
 	try {
-		e ? await A(E, "last", e) : await j(E, "last");
+		e ? await k(T, "last", e) : await A(T, "last");
 	} catch {}
 }
-async function M() {
+async function j() {
 	try {
-		return await k(E, "last");
+		return await O(T, "last");
 	} catch {
 		return null;
 	}
 }
-async function N(e) {
+async function M(e) {
 	try {
-		e ? await A(D, "active", e) : await j(D, "active");
+		e ? await k(E, "active", e) : await A(E, "active");
 	} catch {}
 }
-async function oe() {
+async function se() {
 	try {
-		return await k(D, "active");
+		return await O(E, "active");
 	} catch {
 		return null;
 	}
 }
 // extensions/web-sentinel/src/shared/storage.ts
-var se = "ws_settings_v1", ce = "ws_rules_v1", le = "ws_rule_states_v1", ue = "ws_patrol_health_v1", de = "ws_event_logs_v1", P = "ws_cached_targets_v1", fe = "ws_scrape_tasks_v1", pe = "ws_scrape_progress_v1", me = "ws_scrape_last_result_v1", F = "ws_scrape_checkpoint_meta_v1", I = "ws_auto_click_rules_v1", L = "ws_auto_click_states_v1", he = "ws_config_sync_meta_v1", ge = {
+var ce = "ws_settings_v1", le = "ws_rules_v1", ue = "ws_rule_states_v1", N = "ws_patrol_health_v1", de = "ws_event_logs_v1", P = "ws_cached_targets_v1", fe = "ws_scrape_tasks_v1", pe = "ws_scrape_progress_v1", me = "ws_scrape_last_result_v1", F = "ws_scrape_checkpoint_meta_v1", I = "ws_auto_click_rules_v1", L = "ws_auto_click_states_v1", he = "ws_config_sync_meta_v1", ge = {
 	serverUrl: "http://127.0.0.1:30001",
 	pairingToken: "",
 	quietHoursEnabled: !1,
@@ -9399,21 +9399,21 @@ var se = "ws_settings_v1", ce = "ws_rules_v1", le = "ws_rule_states_v1", ue = "w
 	defaultClipIMChannel: ""
 };
 async function _e() {
-	let e = await chrome.storage.local.get(se);
+	let e = await chrome.storage.local.get(ce);
 	return {
 		...ge,
-		...e[se] || {}
+		...e[ce] || {}
 	};
 }
 async function ve(e) {
-	await chrome.storage.local.set({ [se]: e });
+	await chrome.storage.local.set({ [ce]: e });
 }
 async function ye() {
-	let e = await chrome.storage.local.get(ce);
-	return Array.isArray(e[ce]) ? e[ce] : [];
+	let e = await chrome.storage.local.get(le);
+	return Array.isArray(e[le]) ? e[le] : [];
 }
 async function R(e) {
-	await chrome.storage.local.set({ [ce]: e });
+	await chrome.storage.local.set({ [le]: e });
 }
 async function be(e) {
 	let t = await ye(), n = t.findIndex((t) => t.id === e.id), r = {
@@ -9426,15 +9426,15 @@ async function xe(e) {
 	let t = (await ye()).filter((t) => t.id !== e);
 	await R(t);
 	let n = await Se();
-	return n[e] && (delete n[e], await chrome.storage.local.set({ [le]: n })), t;
+	return n[e] && (delete n[e], await chrome.storage.local.set({ [ue]: n })), t;
 }
 Promise.resolve();
 async function Se() {
-	return (await chrome.storage.local.get(le))[le] || {};
+	return (await chrome.storage.local.get(ue))[ue] || {};
 }
 Promise.resolve();
 async function Ce() {
-	return (await chrome.storage.local.get(ue))[ue] || {};
+	return (await chrome.storage.local.get(N))[N] || {};
 }
 async function we() {
 	let e = await chrome.storage.local.get(de);
@@ -9474,13 +9474,13 @@ async function Ne(e) {
 	e === null ? await chrome.storage.local.remove(pe) : await chrome.storage.local.set({ [pe]: e });
 }
 async function Pe() {
-	let e = await M();
+	let e = await j();
 	if (e) return e;
 	let t = (await chrome.storage.local.get(me))[me];
 	return !t || t.__idb ? null : t;
 }
 async function Fe(e) {
-	if (await ae(e), e === null) await chrome.storage.local.remove(me);
+	if (await oe(e), e === null) await chrome.storage.local.remove(me);
 	else {
 		let t = {
 			__idb: !0,
@@ -9492,10 +9492,10 @@ async function Fe(e) {
 	}
 }
 async function Ie() {
-	return oe();
+	return se();
 }
 async function Le(e) {
-	await N(e), e ? await chrome.storage.local.set({ [F]: {
+	await M(e), e ? await chrome.storage.local.set({ [F]: {
 		taskId: e.taskId,
 		taskName: e.taskName,
 		currentPage: e.currentPage,
@@ -10233,7 +10233,7 @@ function gt({ rules: e, states: t, pickedElement: n, onClearPicked: r, onStartPi
 				h(null);
 			}
 		}
-	}, w = async () => {
+	}, ne = async () => {
 		if (u) {
 			if (!u.clickSelector.trim() && !u.clickText.trim()) c("err", "请至少填写「目标按钮选择器」或「按按钮文字匹配」其中一项");
 			else {
@@ -10519,7 +10519,7 @@ function gt({ rules: e, states: t, pickedElement: n, onClearPicked: r, onStartPi
 							type: "button",
 							className: "sp-btn accent sm",
 							disabled: f,
-							onClick: () => void w(),
+							onClick: () => void ne(),
 							children: f ? "保存中…" : "保存规则"
 						})]
 					})]
@@ -11131,12 +11131,12 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 				...n
 			} : e)
 		}));
-	}, w = (e, t) => {
+	}, ne = (e, t) => {
 		S(e, (e) => ({
 			...e,
 			fields: e.fields.filter((e, n) => n !== t)
 		}));
-	}, T = (e, t) => {
+	}, w = (e, t) => {
 		S(e, (e) => ({
 			...e,
 			fields: e.fields.map((e, n) => n === t ? {
@@ -11144,7 +11144,7 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 				subFields: [...e.subFields || [], Mt({ name: `子项${(e.subFields?.length || 0) + 1}` })]
 			} : e)
 		}));
-	}, ne = (e, t, n, r) => {
+	}, re = (e, t, n, r) => {
 		S(e, (e) => ({
 			...e,
 			fields: e.fields.map((e, i) => i === t ? {
@@ -11155,7 +11155,7 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 				} : e)
 			} : e)
 		}));
-	}, re = (e, t, n) => {
+	}, ie = (e, t, n) => {
 		S(e, (e) => ({
 			...e,
 			fields: e.fields.map((e, r) => r === t ? {
@@ -11163,7 +11163,7 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 				subFields: (e.subFields || []).filter((e, t) => t !== n)
 			} : e)
 		}));
-	}, E = (e) => {
+	}, T = (e) => {
 		S(e, (e) => ({
 			...e,
 			actions: [...e.actions, Pt({
@@ -11175,18 +11175,18 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 				})]
 			})]
 		}));
-	}, D = (e, t, n) => {
+	}, E = (e, t, n) => {
 		S(e, (e) => ({
 			...e,
 			actions: e.actions.map((e) => e.id === t ? n(e) : e)
 		}));
-	}, ie = (e, t) => {
+	}, ae = (e, t) => {
 		S(e, (e) => ({
 			...e,
 			actions: e.actions.filter((e) => e.id !== t)
 		}));
-	}, O = (e, t, n = "click") => {
-		D(e, t, (e) => ({
+	}, D = (e, t, n = "click") => {
+		E(e, t, (e) => ({
 			...e,
 			steps: [...e.steps, V(n === "wait" ? {
 				type: "wait",
@@ -11206,21 +11206,21 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 				selector: ""
 			})]
 		}));
-	}, k = (e, t, n, r) => {
-		D(e, t, (e) => ({
+	}, O = (e, t, n, r) => {
+		E(e, t, (e) => ({
 			...e,
 			steps: e.steps.map((e, t) => t === n ? {
 				...e,
 				...r
 			} : e)
 		}));
-	}, A = (e, t, n) => {
-		D(e, t, (e) => ({
+	}, k = (e, t, n) => {
+		E(e, t, (e) => ({
 			...e,
 			steps: e.steps.filter((e, t) => t !== n)
 		}));
-	}, j = (e, t, n, r) => {
-		D(e, t, (e) => {
+	}, A = (e, t, n, r) => {
+		E(e, t, (e) => {
 			let t = [...e.steps], i = n + r;
 			if (i < 0 || i >= t.length) return e;
 			let [a] = t.splice(n, 1);
@@ -11229,7 +11229,7 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 				steps: t
 			};
 		});
-	}, ae = (e, t, n, r = "single", i) => ({
+	}, oe = (e, t, n, r = "single", i) => ({
 		onMouseEnter: () => {
 			t.trim() && a.onInspect({
 				key: e,
@@ -11952,7 +11952,7 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																type: "button",
 																className: "sp-flat-act is-danger",
 																"aria-label": "删除字段",
-																onClick: () => w(e.id, n),
+																onClick: () => ne(e.id, n),
 																children: /* @__PURE__ */ (0, z.jsx)(et, { size: 12 })
 															})
 														]
@@ -11965,7 +11965,7 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																className: "sp-input sp-mono",
 																style: { flex: 1 },
 																value: t.selector,
-																...ae(i, t.selector, t.name || `详情字段${n + 1}`, o ? "rows" : "single"),
+																...oe(i, t.selector, t.name || `详情字段${n + 1}`, o ? "rows" : "single"),
 																onChange: (r) => {
 																	let s = r.target.value;
 																	C(e.id, n, { selector: s }), s.trim() && a.onInspect({
@@ -12040,7 +12040,7 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																	}), /* @__PURE__ */ (0, z.jsxs)("button", {
 																		type: "button",
 																		className: "sp-flat-act",
-																		onClick: () => T(e.id, n),
+																		onClick: () => w(e.id, n),
 																		children: [/* @__PURE__ */ (0, z.jsx)(ut, { size: 10 }), " 手动加"]
 																	})]
 																})]
@@ -12138,7 +12138,7 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																					fontSize: 11.5
 																				},
 																				value: r.name,
-																				onChange: (t) => ne(e.id, n, o, { name: t.target.value }),
+																				onChange: (t) => re(e.id, n, o, { name: t.target.value }),
 																				placeholder: "如 人名"
 																			}),
 																			/* @__PURE__ */ (0, z.jsx)("input", {
@@ -12148,10 +12148,10 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																					fontSize: 11.5
 																				},
 																				value: r.selector,
-																				...ae(s, r.selector, `${t.name || "列表"} · ${r.name || `子项${o + 1}`}`, "column", t.selector),
+																				...oe(s, r.selector, `${t.name || "列表"} · ${r.name || `子项${o + 1}`}`, "column", t.selector),
 																				onChange: (i) => {
 																					let c = i.target.value;
-																					ne(e.id, n, o, { selector: c }), c.trim() && t.selector.trim() && a.onInspect({
+																					re(e.id, n, o, { selector: c }), c.trim() && t.selector.trim() && a.onInspect({
 																						key: s,
 																						mode: "column",
 																						rowSelector: t.selector.trim(),
@@ -12165,7 +12165,7 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																				type: "button",
 																				className: "sp-flat-act is-danger",
 																				"aria-label": "删除子项",
-																				onClick: () => re(e.id, n, o),
+																				onClick: () => ie(e.id, n, o),
 																				children: /* @__PURE__ */ (0, z.jsx)(et, { size: 11 })
 																			})
 																		]
@@ -12211,7 +12211,7 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 											}), /* @__PURE__ */ (0, z.jsxs)("button", {
 												type: "button",
 												className: "sp-flat-act",
-												onClick: () => E(e.id),
+												onClick: () => T(e.id),
 												children: [/* @__PURE__ */ (0, z.jsx)(ut, { size: 11 }), " 手动添加"]
 											})]
 										})]
@@ -12228,7 +12228,7 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 															className: "sp-input",
 															style: { flex: 1 },
 															value: t.label,
-															onChange: (n) => D(e.id, t.id, (e) => ({
+															onChange: (n) => E(e.id, t.id, (e) => ({
 																...e,
 																label: n.target.value
 															})),
@@ -12238,7 +12238,7 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 															className: "sp-select",
 															style: { width: 82 },
 															value: t.style,
-															onChange: (n) => D(e.id, t.id, (e) => ({
+															onChange: (n) => E(e.id, t.id, (e) => ({
 																...e,
 																style: n.target.value
 															})),
@@ -12261,7 +12261,7 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 															type: "button",
 															className: "sp-flat-act is-danger",
 															"aria-label": "删除动作",
-															onClick: () => ie(e.id, t.id),
+															onClick: () => ae(e.id, t.id),
 															children: /* @__PURE__ */ (0, z.jsx)(et, { size: 12 })
 														})
 													]
@@ -12274,7 +12274,7 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 														value: t.kind,
 														onChange: (n) => {
 															let r = n.target.value;
-															D(e.id, t.id, (e) => ({
+															E(e.id, t.id, (e) => ({
 																...e,
 																kind: r,
 																...r === "api_replay" && !e.api_replay ? { api_replay: {
@@ -12297,7 +12297,7 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 														children: [/* @__PURE__ */ (0, z.jsx)("input", {
 															type: "checkbox",
 															checked: t.high_risk,
-															onChange: (n) => D(e.id, t.id, (e) => ({
+															onChange: (n) => E(e.id, t.id, (e) => ({
 																...e,
 																high_risk: n.target.checked
 															}))
@@ -12312,7 +12312,7 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 														children: [/* @__PURE__ */ (0, z.jsx)("input", {
 															type: "checkbox",
 															checked: t.supports_input,
-															onChange: (n) => D(e.id, t.id, (e) => ({
+															onChange: (n) => E(e.id, t.id, (e) => ({
 																...e,
 																supports_input: n.target.checked,
 																requires_input: n.target.checked ? e.requires_input : !1
@@ -12323,7 +12323,7 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 														children: [/* @__PURE__ */ (0, z.jsx)("input", {
 															type: "checkbox",
 															checked: t.requires_input,
-															onChange: (n) => D(e.id, t.id, (e) => ({
+															onChange: (n) => E(e.id, t.id, (e) => ({
 																...e,
 																requires_input: n.target.checked
 															}))
@@ -12340,7 +12340,7 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 														}), /* @__PURE__ */ (0, z.jsx)("input", {
 															className: "sp-input",
 															value: t.default_input,
-															onChange: (n) => D(e.id, t.id, (e) => ({
+															onChange: (n) => E(e.id, t.id, (e) => ({
 																...e,
 																default_input: n.target.value
 															})),
@@ -12354,7 +12354,7 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 														}), /* @__PURE__ */ (0, z.jsx)("input", {
 															className: "sp-input",
 															value: t.input_placeholder,
-															onChange: (n) => D(e.id, t.id, (e) => ({
+															onChange: (n) => E(e.id, t.id, (e) => ({
 																...e,
 																input_placeholder: n.target.value
 															})),
@@ -12383,8 +12383,8 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 														/* @__PURE__ */ (0, z.jsx)("input", {
 															className: "sp-input sp-mono",
 															value: t.input_selector,
-															...ae(n, t.input_selector, `${t.label || "动作"}输入框`),
-															onChange: (n) => D(e.id, t.id, (e) => ({
+															...oe(n, t.input_selector, `${t.label || "动作"}输入框`),
+															onChange: (n) => E(e.id, t.id, (e) => ({
 																...e,
 																input_selector: n.target.value
 															})),
@@ -12436,7 +12436,7 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																type: "button",
 																className: "sp-flat-act",
 																style: { marginLeft: "auto" },
-																onClick: () => O(e.id, t.id, "click"),
+																onClick: () => D(e.id, t.id, "click"),
 																children: [/* @__PURE__ */ (0, z.jsx)(ut, { size: 11 }), " 步骤"]
 															})
 														]
@@ -12459,7 +12459,7 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																			value: n.type,
 																			onChange: (i) => {
 																				let a = i.target.value;
-																				k(e.id, t.id, r, {
+																				O(e.id, t.id, r, {
 																					type: a,
 																					...a === "wait" ? {
 																						ms: n.ms || 400,
@@ -12500,14 +12500,14 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																			className: "sp-input sp-mono",
 																			style: { flex: 1 },
 																			value: n.ms ?? 400,
-																			onChange: (n) => k(e.id, t.id, r, { ms: Math.max(50, Number(n.target.value) || 400) }),
+																			onChange: (n) => O(e.id, t.id, r, { ms: Math.max(50, Number(n.target.value) || 400) }),
 																			placeholder: "毫秒"
 																		}) : /* @__PURE__ */ (0, z.jsx)("input", {
 																			className: "sp-input sp-mono",
 																			style: { flex: 1 },
 																			value: n.selector || "",
-																			...ae(i, n.selector || "", `步骤 ${r + 1}`),
-																			onChange: (n) => k(e.id, t.id, r, { selector: n.target.value }),
+																			...oe(i, n.selector || "", `步骤 ${r + 1}`),
+																			onChange: (n) => O(e.id, t.id, r, { selector: n.target.value }),
 																			placeholder: n.type === "fill" ? "输入框 CSS 选择器" : n.type === "select" ? "下拉框 CSS 选择器（兼容原生/AntD/Element）" : "按钮 CSS 选择器"
 																		}),
 																		/* @__PURE__ */ (0, z.jsx)("button", {
@@ -12516,7 +12516,7 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																			"aria-label": "上移步骤",
 																			title: "上移",
 																			disabled: r === 0,
-																			onClick: () => j(e.id, t.id, r, -1),
+																			onClick: () => A(e.id, t.id, r, -1),
 																			children: "↑"
 																		}),
 																		/* @__PURE__ */ (0, z.jsx)("button", {
@@ -12525,14 +12525,14 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																			"aria-label": "下移步骤",
 																			title: "下移",
 																			disabled: r === t.steps.length - 1,
-																			onClick: () => j(e.id, t.id, r, 1),
+																			onClick: () => A(e.id, t.id, r, 1),
 																			children: "↓"
 																		}),
 																		/* @__PURE__ */ (0, z.jsx)("button", {
 																			type: "button",
 																			className: "sp-flat-act is-danger",
 																			"aria-label": "删除步骤",
-																			onClick: () => A(e.id, t.id, r),
+																			onClick: () => k(e.id, t.id, r),
 																			children: /* @__PURE__ */ (0, z.jsx)(et, { size: 11 })
 																		})
 																	]
@@ -12546,7 +12546,7 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																		children: [/* @__PURE__ */ (0, z.jsx)("input", {
 																			type: "checkbox",
 																			checked: !!n.optional,
-																			onChange: (n) => k(e.id, t.id, r, { optional: n.target.checked })
+																			onChange: (n) => O(e.id, t.id, r, { optional: n.target.checked })
 																		}), /* @__PURE__ */ (0, z.jsx)("span", { children: n.type === "select" ? "可选（已有选中值或只读时自动跳过）" : "可选（弹窗确认等动态元素）" })]
 																	}), (n.type === "fill" || n.type === "select") && /* @__PURE__ */ (0, z.jsxs)("select", {
 																		className: "sp-select",
@@ -12556,7 +12556,7 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																			fontSize: 12
 																		},
 																		value: n.value_from || (n.type === "select" ? "static" : "user_input"),
-																		onChange: (n) => k(e.id, t.id, r, { value_from: n.target.value }),
+																		onChange: (n) => O(e.id, t.id, r, { value_from: n.target.value }),
 																		children: [/* @__PURE__ */ (0, z.jsx)("option", {
 																			value: "user_input",
 																			children: "取用户输入"
@@ -12569,7 +12569,7 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																(n.type === "fill" || n.type === "select") && (n.value_from || (n.type === "select" ? "static" : "user_input")) === "static" && /* @__PURE__ */ (0, z.jsx)("input", {
 																	className: "sp-input",
 																	value: n.static_value || "",
-																	onChange: (n) => k(e.id, t.id, r, { static_value: n.target.value }),
+																	onChange: (n) => O(e.id, t.id, r, { static_value: n.target.value }),
 																	placeholder: n.type === "select" ? "要选择的下拉选项显示文本（如 二级 / 三级）" : "固定填写的文本内容"
 																}),
 																a.inspectHint?.key === i && /* @__PURE__ */ (0, z.jsx)("div", {
@@ -12589,7 +12589,7 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																className: "sp-select",
 																style: { width: 90 },
 																value: t.api_replay?.method || "POST",
-																onChange: (n) => D(e.id, t.id, (e) => ({
+																onChange: (n) => E(e.id, t.id, (e) => ({
 																	...e,
 																	api_replay: {
 																		url: e.api_replay?.url || "",
@@ -12624,7 +12624,7 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																className: "sp-input sp-mono",
 																style: { flex: 1 },
 																value: t.api_replay?.url || "",
-																onChange: (n) => D(e.id, t.id, (e) => ({
+																onChange: (n) => E(e.id, t.id, (e) => ({
 																	...e,
 																	api_replay: {
 																		method: e.api_replay?.method || "POST",
@@ -12638,7 +12638,7 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 														}),
 														/* @__PURE__ */ (0, z.jsx)(Rt, {
 															headers: t.api_replay?.headers,
-															onChange: (n) => D(e.id, t.id, (e) => ({
+															onChange: (n) => E(e.id, t.id, (e) => ({
 																...e,
 																api_replay: {
 																	url: e.api_replay?.url || "",
@@ -12661,7 +12661,7 @@ function zt({ profiles: e, pickNotice: t, onChange: n, onRequestPick: r, onTestD
 																className: "sp-textarea",
 																style: { minHeight: 54 },
 																value: t.api_replay?.body_template || "",
-																onChange: (n) => D(e.id, t.id, (e) => ({
+																onChange: (n) => E(e.id, t.id, (e) => ({
 																	...e,
 																	api_replay: {
 																		url: e.api_replay?.url || "",
@@ -13281,21 +13281,21 @@ function cn() {
 	let e = (0, l.useMemo)(() => new URLSearchParams(window.location.search), []), t = Number(e.get("tabId") || 0), n = e.get("ruleId") || "", [r, i] = (0, l.useState)([]), [a, o] = (0, l.useState)({
 		url: "",
 		title: ""
-	}), [s, c] = (0, l.useState)(!1), [u, d] = (0, l.useState)(!1), [p, m] = (0, l.useState)(null), [h, g] = (0, l.useState)(""), [_, v] = (0, l.useState)("all"), [y, b] = (0, l.useState)(""), [x, S] = (0, l.useState)("preview"), [ee, te] = (0, l.useState)(""), [C, w] = (0, l.useState)(null), [T, ne] = (0, l.useState)(!1), [re, E] = (0, l.useState)(() => /* @__PURE__ */ new Set(["$root"])), [D, ie] = (0, l.useState)("array"), [O, k] = (0, l.useState)(""), [A, j] = (0, l.useState)([]), [ae, M] = (0, l.useState)(!1), N = (0, l.useRef)(null);
+	}), [s, c] = (0, l.useState)(!1), [u, d] = (0, l.useState)(!1), [p, m] = (0, l.useState)(null), [h, g] = (0, l.useState)(""), [_, v] = (0, l.useState)("all"), [y, b] = (0, l.useState)(""), [x, S] = (0, l.useState)("preview"), [ee, te] = (0, l.useState)(""), [C, ne] = (0, l.useState)(null), [w, re] = (0, l.useState)(!1), [ie, T] = (0, l.useState)(() => /* @__PURE__ */ new Set(["$root"])), [E, ae] = (0, l.useState)("array"), [D, O] = (0, l.useState)(""), [k, A] = (0, l.useState)([]), [oe, j] = (0, l.useState)(!1), M = (0, l.useRef)(null);
 	(0, l.useEffect)(() => {
 		document.title = "星序网页哨兵 · 接口抓包与字段选择器";
 		let e = (e) => {
-			(e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f" && (e.preventDefault(), N.current?.focus(), N.current?.select());
+			(e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f" && (e.preventDefault(), M.current?.focus(), M.current?.select());
 		};
 		return window.addEventListener("keydown", e), () => window.removeEventListener("keydown", e);
 	}, []);
-	let oe = (0, l.useCallback)(async () => {
+	let se = (0, l.useCallback)(async () => {
 		if (t > 0) try {
 			let e = await chrome.tabs.get(t);
 			if (e?.id && e.url && /^https?:\/\//i.test(e.url)) return e.id;
 		} catch {}
 		return (await chrome.tabs.query({ active: !0 })).find((e) => e.id && e.url && /^https?:\/\//i.test(e.url))?.id || null;
-	}, [t]), se = async (e) => {
+	}, [t]), ce = async (e) => {
 		try {
 			let t = await chrome.tabs.sendMessage(e, { type: "SENTINEL_PING" }, { frameId: 0 });
 			if (t?.ok && (t.version || 0) >= 6) return;
@@ -13307,18 +13307,18 @@ function cn() {
 			},
 			files: ["content/content.js"]
 		});
-	}, ce = (0, l.useCallback)(async (e) => {
-		if (b(e.id), ne(!0), e.arrayCandidates.length > 0) {
+	}, le = (0, l.useCallback)(async (e) => {
+		if (b(e.id), re(!0), e.arrayCandidates.length > 0) {
 			let t = e.arrayCandidates[0];
-			ie("array"), k(t.path);
+			ae("array"), O(t.path);
 			let n = t.fields.filter((e) => e.isPrimary).slice(0, 2).map((e) => e.key);
-			j(n.length > 0 ? n : t.fields.slice(0, 1).map((e) => e.key)), M(!1), E(an(t.path, !0));
+			A(n.length > 0 ? n : t.fields.slice(0, 1).map((e) => e.key)), j(!1), T(an(t.path, !0));
 		} else if (e.scalarCandidates.length > 0) {
 			let t = e.scalarCandidates[0];
-			ie("scalar"), k(t.path), j([]), M(t.isNumeric), E(an(t.path, !1));
-		} else ie("custom"), k(""), j([]), M(!1), E(/* @__PURE__ */ new Set(["$root"]));
+			ae("scalar"), O(t.path), A([]), j(t.isNumeric), T(an(t.path, !1));
+		} else ae("custom"), O(""), A([]), j(!1), T(/* @__PURE__ */ new Set(["$root"]));
 		try {
-			let t = await oe();
+			let t = await se();
 			if (!t) return;
 			let n = (await chrome.tabs.sendMessage(t, {
 				type: "SENTINEL_GET_XHR_DETAIL",
@@ -13327,49 +13327,49 @@ function cn() {
 			te(n);
 			try {
 				let e = JSON.parse(n);
-				w(e);
+				ne(e);
 			} catch {
-				w(null);
+				ne(null);
 			}
 		} catch {
-			te(e.rawSnippet || ""), w(null);
+			te(e.rawSnippet || ""), ne(null);
 		} finally {
-			ne(!1);
+			re(!1);
 		}
-	}, [oe]), le = (0, l.useCallback)(async (e = !1) => {
+	}, [se]), ue = (0, l.useCallback)(async (e = !1) => {
 		c(!0), m(null);
 		try {
-			let t = await oe();
+			let t = await se();
 			if (!t) {
 				m("未找到可抓包的网页标签页（请先打开目标业务网页）"), i([]);
 				return;
 			}
-			await se(t);
+			await ce(t);
 			let n = await chrome.tabs.sendMessage(t, { type: "SENTINEL_GET_CAPTURED_XHRS" }, { frameId: 0 }), r = n?.entries || [];
 			if (i(r), o({
 				url: n?.pageUrl || "",
 				title: n?.pageTitle || ""
 			}), r.length > 0 && (!e || !r.some((e) => e.id === y))) {
 				let e = r.find((e) => e.arrayCandidates.length > 0) || r[0];
-				ce(e);
-			} else r.length === 0 && (b(""), w(null), te(""));
+				le(e);
+			} else r.length === 0 && (b(""), ne(null), te(""));
 		} catch {
 			m("无法读取页面抓包记录，请点击右上角「重载网页抓包」重新加载目标网页");
 		} finally {
 			c(!1);
 		}
 	}, [
-		oe,
+		se,
 		y,
-		ce
+		le
 	]);
 	(0, l.useEffect)(() => {
-		le(!1);
+		ue(!1);
 	}, []);
-	let ue = async () => {
+	let N = async () => {
 		d(!0), m(null);
 		try {
-			let e = await oe();
+			let e = await se();
 			if (!e) {
 				m("未找到可刷新的目标网页");
 				return;
@@ -13377,15 +13377,15 @@ function cn() {
 			(await chrome.runtime.sendMessage({
 				type: "SENTINEL_SILENT_RELOAD_TAB",
 				tabId: e
-			}).catch(() => null))?.ok || await chrome.tabs.reload(e), await new Promise((e) => setTimeout(e, 3e3)), await le(!1);
+			}).catch(() => null))?.ok || await chrome.tabs.reload(e), await new Promise((e) => setTimeout(e, 3e3)), await ue(!1);
 		} catch {
 			m("重载目标页失败，请手动刷新目标网页后再点「刷新」");
 		} finally {
 			d(!1);
 		}
 	}, de = async () => {
-		let e = await oe();
-		e && await chrome.tabs.sendMessage(e, { type: "SENTINEL_CLEAR_CAPTURED_XHRS" }, { frameId: 0 }).catch(() => {}), i([]), b(""), w(null), te("");
+		let e = await se();
+		e && await chrome.tabs.sendMessage(e, { type: "SENTINEL_CLEAR_CAPTURED_XHRS" }, { frameId: 0 }).catch(() => {}), i([]), b(""), ne(null), te("");
 	}, P = (0, l.useMemo)(() => r.find((e) => e.id === y) || null, [r, y]), fe = (0, l.useMemo)(() => {
 		let e = h.trim().toLowerCase();
 		return r.filter((t) => !(_ === "array" && t.arrayCandidates.length === 0 || _ === "POST" && t.method !== "POST" || _ === "GET" && t.method !== "GET" || e && !t.searchText.includes(e)));
@@ -13394,49 +13394,49 @@ function cn() {
 		_,
 		h
 	]), pe = (0, l.useMemo)(() => r.filter((e) => e.arrayCandidates.length > 0).length, [r]), me = (0, l.useMemo)(() => r.reduce((e, t) => e + (t.responseSize || 0), 0), [r]), F = (0, l.useMemo)(() => C ? Yt(C, 8) : null, [C]), I = (0, l.useMemo)(() => {
-		if (D !== "array" || !O) return null;
-		let e = (F?.arrayCandidates || P?.arrayCandidates || []).find((e) => e.path === O);
+		if (E !== "array" || !D) return null;
+		let e = (F?.arrayCandidates || P?.arrayCandidates || []).find((e) => e.path === D);
 		if (e) return e;
 		if (C) {
-			let e = f(C, O);
+			let e = f(C, D);
 			if (Array.isArray(e) && e.length > 0) {
 				let t = Yt({ _items: e }, 4).arrayCandidates[0];
 				if (t) return {
 					...t,
-					path: O
+					path: D
 				};
 			}
 		}
 		return null;
 	}, [
+		E,
 		D,
-		O,
 		F,
 		P,
 		C
 	]), L = (0, l.useMemo)(() => {
-		if (D === "array" && I && I.sampleItems.length > 0) {
+		if (E === "array" && I && I.sampleItems.length > 0) {
 			let e = I.sampleItems[0];
-			return (A.length > 0 ? A : I.fields.slice(0, 2).map((e) => e.key)).map((t) => e[t]).filter(Boolean).join(" · ");
+			return (k.length > 0 ? k : I.fields.slice(0, 2).map((e) => e.key)).map((t) => e[t]).filter(Boolean).join(" · ");
 		}
-		if (D === "scalar" && O && C) {
-			let e = f(C, O);
+		if (E === "scalar" && D && C) {
+			let e = f(C, D);
 			if (e != null) return String(e);
 		}
 		return "";
 	}, [
-		D,
+		E,
 		I,
-		A,
-		O,
+		k,
+		D,
 		C
 	]), he = (0, l.useCallback)((e) => {
-		E((t) => {
+		T((t) => {
 			let n = new Set(t);
 			return n.has(e) ? n.delete(e) : n.add(e), n;
 		});
 	}, []), ge = (0, l.useCallback)((e) => {
-		ie("array"), k(e), M(!1), E((t) => {
+		ae("array"), O(e), j(!1), T((t) => {
 			let n = new Set(t);
 			for (let t of an(e, !0)) n.add(t);
 			return n;
@@ -13444,12 +13444,12 @@ function cn() {
 		let t = (F?.arrayCandidates || P?.arrayCandidates || []).find((t) => t.path === e);
 		if (t) {
 			let e = t.fields.filter((e) => e.isPrimary).slice(0, 2).map((e) => e.key);
-			j(e.length > 0 ? e : t.fields.slice(0, 1).map((e) => e.key));
-		} else j([]);
+			A(e.length > 0 ? e : t.fields.slice(0, 1).map((e) => e.key));
+		} else A([]);
 	}, [F, P]), _e = (0, l.useCallback)((e, t) => {
-		ie("array"), M(!1), k((n) => n === e ? (j((e) => e.includes(t) ? e.filter((e) => e !== t) : [...e, t]), n) : (j([t]), e));
+		ae("array"), j(!1), O((n) => n === e ? (A((e) => e.includes(t) ? e.filter((e) => e !== t) : [...e, t]), n) : (A([t]), e));
 	}, []), ve = (0, l.useCallback)((e, t) => {
-		ie("scalar"), k(e), j([]), M(t);
+		ae("scalar"), O(e), A([]), j(t);
 	}, []), ye = async () => {
 		if (!P) return;
 		let e = Xt(P.url), t = P.method === "POST" ? "POST" : P.method === "GET" ? "GET" : "ANY", r = {
@@ -13465,10 +13465,10 @@ function cn() {
 			url: P.url,
 			urlPattern: e,
 			method: t,
-			jsonPath: O.trim(),
-			itemField: D === "array" ? A.join(",") : "",
-			pathKind: D,
-			isNumericScalar: ae,
+			jsonPath: D.trim(),
+			itemField: E === "array" ? k.join(",") : "",
+			pathKind: E,
+			isNumericScalar: oe,
 			request: r,
 			pickedAt: Date.now()
 		};
@@ -13534,7 +13534,7 @@ function cn() {
 									children: /* @__PURE__ */ (0, z.jsx)($e, { size: 12 })
 								}),
 								/* @__PURE__ */ (0, z.jsx)("input", {
-									ref: N,
+									ref: M,
 									className: "sp-input xp-search",
 									value: h,
 									onChange: (e) => g(e.target.value),
@@ -13585,7 +13585,7 @@ function cn() {
 								type: "button",
 								className: "sp-btn sm",
 								disabled: s || u,
-								onClick: () => void le(!0),
+								onClick: () => void ue(!0),
 								children: [
 									/* @__PURE__ */ (0, z.jsx)(Qe, { size: 12 }),
 									" ",
@@ -13596,7 +13596,7 @@ function cn() {
 								type: "button",
 								className: "sp-btn orange-soft sm",
 								disabled: s || u,
-								onClick: () => void ue(),
+								onClick: () => void N(),
 								children: [
 									/* @__PURE__ */ (0, z.jsx)(Je, { size: 12 }),
 									" ",
@@ -13656,7 +13656,7 @@ function cn() {
 									type: "button",
 									className: `xp-list-item ${i ? "is-selected" : ""}`,
 									title: e.url,
-									onClick: () => void ce(e),
+									onClick: () => void le(e),
 									children: [/* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "xp-list-row1",
 										children: [
@@ -13781,7 +13781,7 @@ function cn() {
 											children: "候选数据区:"
 										}),
 										(F?.arrayCandidates || P.arrayCandidates).map((e) => {
-											let t = D === "array" && O === e.path, n = e.path.split(".").pop() || e.path;
+											let t = E === "array" && D === e.path, n = e.path.split(".").pop() || e.path;
 											return /* @__PURE__ */ (0, z.jsxs)("button", {
 												type: "button",
 												className: `xp-jump-chip ${t ? "is-active" : ""}`,
@@ -13796,7 +13796,7 @@ function cn() {
 											}, e.path);
 										}),
 										(F?.scalarCandidates || P.scalarCandidates).slice(0, 3).map((e) => {
-											let t = D === "scalar" && O === e.path, n = e.path.split(".").pop() || e.path;
+											let t = E === "scalar" && D === e.path, n = e.path.split(".").pop() || e.path;
 											return /* @__PURE__ */ (0, z.jsxs)("button", {
 												type: "button",
 												className: `xp-jump-chip ${t ? "is-active" : ""}`,
@@ -13820,19 +13820,19 @@ function cn() {
 										/* @__PURE__ */ (0, z.jsx)("button", {
 											type: "button",
 											className: "sp-flat-act",
-											onClick: () => E(on(C, 4)),
+											onClick: () => T(on(C, 4)),
 											children: "展开 4 层"
 										}),
 										/* @__PURE__ */ (0, z.jsx)("span", { className: "sp-vsep" }),
 										/* @__PURE__ */ (0, z.jsx)("button", {
 											type: "button",
 											className: "sp-flat-act",
-											onClick: () => E(/* @__PURE__ */ new Set(["$root"])),
+											onClick: () => T(/* @__PURE__ */ new Set(["$root"])),
 											children: "折叠全部"
 										})
 									]
 								})]
-							}), T ? /* @__PURE__ */ (0, z.jsx)("div", {
+							}), w ? /* @__PURE__ */ (0, z.jsx)("div", {
 								className: "xp-empty",
 								children: "正在加载完整 JSON 响应…"
 							}) : C === null ? /* @__PURE__ */ (0, z.jsx)("pre", {
@@ -13850,11 +13850,11 @@ function cn() {
 									enclosingArrayPath: rn(C) ? "$" : null,
 									relFieldPath: rn(C) ? "" : null,
 									depth: 0,
-									expanded: re,
+									expanded: ie,
 									onToggleExpand: he,
-									pickedPathKind: D,
-									pickedJsonPath: O,
-									pickedFields: A,
+									pickedPathKind: E,
+									pickedJsonPath: D,
+									pickedFields: k,
 									onPickArray: ge,
 									onToggleArrayField: _e,
 									onPickScalar: ve
@@ -13881,23 +13881,23 @@ function cn() {
 												I.count,
 												" 条）— 勾选需要监控推送的字段"
 											]
-										}), A.length > 0 && /* @__PURE__ */ (0, z.jsx)("button", {
+										}), k.length > 0 && /* @__PURE__ */ (0, z.jsx)("button", {
 											type: "button",
 											className: "sp-flat-act is-danger",
-											onClick: () => j([]),
+											onClick: () => A([]),
 											children: "清空已选"
 										})]
 									}),
 									/* @__PURE__ */ (0, z.jsx)("div", {
 										className: "xp-field-grid",
 										children: I.fields.map((e) => {
-											let t = A.includes(e.key);
+											let t = k.includes(e.key);
 											return /* @__PURE__ */ (0, z.jsxs)("label", {
 												className: `sp-xhr-field-chip ${t ? "is-checked" : ""}`,
 												children: [/* @__PURE__ */ (0, z.jsx)("input", {
 													type: "checkbox",
 													checked: t,
-													onChange: () => j((t) => t.includes(e.key) ? t.filter((t) => t !== e.key) : [...t, e.key])
+													onChange: () => A((t) => t.includes(e.key) ? t.filter((t) => t !== e.key) : [...t, e.key])
 												}), /* @__PURE__ */ (0, z.jsxs)("div", {
 													style: {
 														minWidth: 0,
@@ -13930,7 +13930,7 @@ function cn() {
 									/* @__PURE__ */ (0, z.jsxs)("div", {
 										className: "sp-xhr-preview",
 										children: [/* @__PURE__ */ (0, z.jsx)("strong", { children: "实时摘要预览（新增条目对比与推送格式）：" }), I.sampleItems.slice(0, 6).map((e, t) => {
-											let n = (A.length > 0 ? A : I.fields.slice(0, 2).map((e) => e.key)).map((t) => e[t]).filter(Boolean).join(" · ");
+											let n = (k.length > 0 ? k : I.fields.slice(0, 2).map((e) => e.key)).map((t) => e[t]).filter(Boolean).join(" · ");
 											return /* @__PURE__ */ (0, z.jsxs)("div", { children: [
 												t + 1,
 												". ",
@@ -14053,20 +14053,20 @@ function cn() {
 								children: "JSON 路径"
 							}), /* @__PURE__ */ (0, z.jsx)("input", {
 								className: "sp-input xp-path-input",
-								value: O,
-								onChange: (e) => k(e.target.value),
+								value: D,
+								onChange: (e) => O(e.target.value),
 								placeholder: "点击上方 JSON 树节点自动填入"
 							})]
 						}),
-						D === "array" && /* @__PURE__ */ (0, z.jsx)("div", {
+						E === "array" && /* @__PURE__ */ (0, z.jsx)("div", {
 							className: "xp-chip-row",
-							children: A.map((e) => /* @__PURE__ */ (0, z.jsxs)("span", {
+							children: k.map((e) => /* @__PURE__ */ (0, z.jsxs)("span", {
 								className: "sp-pill green",
 								children: [/* @__PURE__ */ (0, z.jsx)("span", { children: e }), /* @__PURE__ */ (0, z.jsx)("button", {
 									type: "button",
 									className: "xp-chip-x",
 									"aria-label": `移除字段 ${e}`,
-									onClick: () => j((t) => t.filter((t) => t !== e)),
+									onClick: () => A((t) => t.filter((t) => t !== e)),
 									children: "×"
 								})]
 							}, e))
@@ -14099,7 +14099,7 @@ function cn() {
 }
 // extensions/web-sentinel/src/sidepanel/RuleEditor.tsx
 function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r, onClearPicked: i, onStartPicker: a, onSave: o, onCancel: s }) {
-	let [c, u] = (0, l.useState)(e), [d, f] = (0, l.useState)((e.redactPatterns || []).join("\n")), [p, m] = (0, l.useState)(!1), [h, g] = (0, l.useState)(null), [_, v] = (0, l.useState)(!1), [y, b] = (0, l.useState)(null), [x, S] = (0, l.useState)(null), [ee, te] = (0, l.useState)(null), C = (0, l.useRef)(null), w = (0, l.useRef)(null), T = (0, l.useRef)(null), ne = (0, l.useRef)(0), re = (0, l.useRef)(!1), E = (0, l.useRef)(0), D = (0, l.useRef)(null), ie = (0, l.useRef)(null), O = async () => {
+	let [c, u] = (0, l.useState)(e), [d, f] = (0, l.useState)((e.redactPatterns || []).join("\n")), [p, m] = (0, l.useState)(!1), [h, g] = (0, l.useState)(null), [_, v] = (0, l.useState)(!1), [y, b] = (0, l.useState)(null), [x, S] = (0, l.useState)(null), [ee, te] = (0, l.useState)(null), C = (0, l.useRef)(null), ne = (0, l.useRef)(null), w = (0, l.useRef)(null), re = (0, l.useRef)(0), ie = (0, l.useRef)(!1), T = (0, l.useRef)(0), E = (0, l.useRef)(null), ae = (0, l.useRef)(null), D = async () => {
 		let e = (await chrome.tabs.query({
 			active: !0,
 			currentWindow: !0
@@ -14108,8 +14108,8 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 			lastFocusedWindow: !0
 		}))[0];
 		return !e?.id || !e.url || !/^https?:\/\//i.test(e.url) ? null : e;
-	}, k = async (e, t = "focus") => {
-		let n = ++E.current, r = await O();
+	}, O = async (e, t = "focus") => {
+		let n = ++T.current, r = await D();
 		if (e.clear) {
 			b(null), r?.id && chrome.tabs.sendMessage(r.id, {
 				type: "SENTINEL_INSPECT_SELECTOR",
@@ -14117,8 +14117,8 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 			}).catch(() => {});
 			return;
 		}
-		if (t === "hover" ? ie.current = e.key : D.current = e, !r?.id) {
-			n === E.current && b({
+		if (t === "hover" ? ae.current = e.key : E.current = e, !r?.id) {
+			n === T.current && b({
 				key: e.key,
 				ok: !1,
 				text: "请先切到左侧普通网页（http/https）"
@@ -14159,7 +14159,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 					allFrames: !0
 				},
 				files: ["content/content.js"]
-			}), await i()), n !== E.current) return;
+			}), await i()), n !== T.current) return;
 			if (!t) {
 				b({
 					key: e.key,
@@ -14187,25 +14187,25 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 				});
 			}
 		} catch {
-			n === E.current && b({
+			n === T.current && b({
 				key: e.key,
 				ok: !1,
 				text: "无法高亮当前页（请刷新左侧网页后重试）"
 			});
 		}
-	}, A = (e) => {
-		ie.current === e && (ie.current = null), D.current ? k(D.current, "focus") : k({
+	}, k = (e) => {
+		ae.current === e && (ae.current = null), E.current ? O(E.current, "focus") : O({
 			key: e,
 			clear: !0
 		});
-	}, j = (e) => {
-		D.current?.key === e && (D.current = null), ie.current || k({
+	}, A = (e) => {
+		E.current?.key === e && (E.current = null), ae.current || O({
 			key: e,
 			clear: !0
 		});
 	};
 	(0, l.useEffect)(() => () => {
-		k({
+		O({
 			key: "",
 			clear: !0
 		});
@@ -14353,10 +14353,10 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 		let t = r.isLikelyNumericCounter ? `识别为数字角标「${r.sampleText}」，已自动切换为「数字增大」条件` : r.isListMode ? `识别为列表（${r.matchedCount} 条）：${r.sampleItems.slice(0, 2).join(" / ")}` : `单元素预览：「${r.sampleText.slice(0, 80)}」`;
 		g(t), i();
 	}, [r, i]);
-	let ae = async () => {
+	let oe = async () => {
 		v(!0);
 		try {
-			let e = await O();
+			let e = await D();
 			if (!e?.id) {
 				g("未找到当前活动网页标签");
 				return;
@@ -14376,31 +14376,31 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 		} finally {
 			v(!1);
 		}
-	}, M = (e, t) => {
+	}, j = (e, t) => {
 		u((n) => ({
 			...n,
 			[e]: t
 		}));
-	}, N = (e) => {
+	}, M = (e) => {
 		u((t) => ({
 			...t,
 			actions: e(t.actions)
 		}));
-	}, oe = () => {
-		M("fields", [...c.fields, {
+	}, se = () => {
+		j("fields", [...c.fields, {
 			name: "",
 			selector: "",
 			attr: ""
 		}]);
-	}, se = (e, t) => {
+	}, ce = (e, t) => {
 		let n = c.fields.map((n, r) => r === e ? {
 			...n,
 			...t
 		} : n);
-		M("fields", n);
-	}, ce = (e) => {
-		M("fields", c.fields.filter((t, n) => n !== e));
-	}, le = async (e) => {
+		j("fields", n);
+	}, le = (e) => {
+		j("fields", c.fields.filter((t, n) => n !== e));
+	}, ue = async (e) => {
 		e.preventDefault(), m(!0);
 		try {
 			let e = d.split("\n").map((e) => e.trim()).filter(Boolean), t = c.fields.filter((e) => e.name.trim()), n = (c.drilldownProfiles || []).map((e) => ({
@@ -14416,16 +14416,16 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 				fields: t,
 				drilldownProfiles: n
 			};
-			await o(r), w.current && await chrome.runtime.sendMessage({
+			await o(r), ne.current && await chrome.runtime.sendMessage({
 				type: "SENTINEL_SEED_RULE_XHR",
 				ruleId: r.id,
-				request: w.current
+				request: ne.current
 			}).catch(() => {});
 		} finally {
 			m(!1);
 		}
-	}, ue = (0, l.useCallback)((e) => {
-		!e || !e.pickedAt || e.pickedAt <= ne.current || e.ruleId && e.ruleId !== c.id || (ne.current = e.pickedAt, u((t) => {
+	}, N = (0, l.useCallback)((e) => {
+		!e || !e.pickedAt || e.pickedAt <= re.current || e.ruleId && e.ruleId !== c.id || (re.current = e.pickedAt, u((t) => {
 			let n = t.conditionType;
 			return e.pathKind === "array" ? (t.conditionType === "any_change" || t.conditionType === "number_increased") && (n = "list_added") : e.pathKind === "scalar" && e.isNumericScalar && (t.conditionType === "any_change" || t.conditionType === "list_added") && (n = "number_increased"), {
 				...t,
@@ -14438,25 +14438,25 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 				xhrItemField: e.itemField,
 				conditionType: n
 			};
-		}), e.request?.url && (w.current = e.request), te(`已回填 ${e.method} ${e.urlPattern.slice(0, 44)}${e.itemField ? ` · 字段：${e.itemField}` : ""}（已录制真实请求参数）`), chrome.storage.local.remove(Zt).catch(() => {}));
+		}), e.request?.url && (ne.current = e.request), te(`已回填 ${e.method} ${e.urlPattern.slice(0, 44)}${e.itemField ? ` · 字段：${e.itemField}` : ""}（已录制真实请求参数）`), chrome.storage.local.remove(Zt).catch(() => {}));
 	}, [c.id]);
 	(0, l.useEffect)(() => {
 		let e = (e) => {
-			e && typeof e == "object" && e.type === "SENTINEL_XHR_PICKED" && e.selection && ue(e.selection);
+			e && typeof e == "object" && e.type === "SENTINEL_XHR_PICKED" && e.selection && N(e.selection);
 		}, t = (e, t) => {
-			t === "local" && e.ws_picked_xhr_v1?.newValue && ue(e[Zt].newValue);
+			t === "local" && e.ws_picked_xhr_v1?.newValue && N(e[Zt].newValue);
 		};
 		return chrome.runtime.onMessage.addListener(e), chrome.storage.onChanged.addListener(t), () => {
 			chrome.runtime.onMessage.removeListener(e), chrome.storage.onChanged.removeListener(t);
 		};
-	}, [ue]);
+	}, [N]);
 	let de = (0, l.useCallback)(async () => {
-		let e = (await O())?.id || 0, t = chrome.runtime.getURL(`sidepanel/index.html?mode=xhr-picker&tabId=${encodeURIComponent(String(e))}&ruleId=${encodeURIComponent(c.id)}`);
-		if (T.current !== null) try {
-			await chrome.windows.update(T.current, { focused: !0 });
+		let e = (await D())?.id || 0, t = chrome.runtime.getURL(`sidepanel/index.html?mode=xhr-picker&tabId=${encodeURIComponent(String(e))}&ruleId=${encodeURIComponent(c.id)}`);
+		if (w.current !== null) try {
+			await chrome.windows.update(w.current, { focused: !0 });
 			return;
 		} catch {
-			T.current = null;
+			w.current = null;
 		}
 		let n = await chrome.windows.create({
 			url: t,
@@ -14465,17 +14465,17 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 			height: 740,
 			focused: !0
 		});
-		T.current = n?.id ?? null;
+		w.current = n?.id ?? null;
 	}, [c.id]);
 	return (0, l.useEffect)(() => {
-		t && !re.current && (re.current = !0, de());
+		t && !ie.current && (ie.current = !0, de());
 	}, [t, de]), /* @__PURE__ */ (0, z.jsxs)("form", {
 		style: {
 			display: "flex",
 			flexDirection: "column",
 			gap: 10
 		},
-		onSubmit: (e) => void le(e),
+		onSubmit: (e) => void ue(e),
 		children: [
 			/* @__PURE__ */ (0, z.jsxs)("div", {
 				className: "sp-card",
@@ -14541,7 +14541,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 						}), /* @__PURE__ */ (0, z.jsx)("input", {
 							className: "sp-input",
 							value: c.name,
-							onChange: (e) => M("name", e.target.value),
+							onChange: (e) => j("name", e.target.value),
 							placeholder: "例如：目标站点列表新增监控",
 							required: !0
 						})]
@@ -14554,7 +14554,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 						}), /* @__PURE__ */ (0, z.jsx)("input", {
 							className: "sp-input sp-mono",
 							value: c.urlPattern,
-							onChange: (e) => M("urlPattern", e.target.value),
+							onChange: (e) => j("urlPattern", e.target.value),
 							placeholder: "例如：https://app.example.com/list*"
 						})]
 					}),
@@ -14568,7 +14568,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 							}), /* @__PURE__ */ (0, z.jsxs)("select", {
 								className: "sp-select",
 								value: c.captureMode,
-								onChange: (e) => M("captureMode", e.target.value),
+								onChange: (e) => j("captureMode", e.target.value),
 								children: [
 									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "dom",
@@ -14592,7 +14592,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 							}), /* @__PURE__ */ (0, z.jsxs)("select", {
 								className: "sp-select",
 								value: c.conditionType,
-								onChange: (e) => M("conditionType", e.target.value),
+								onChange: (e) => j("conditionType", e.target.value),
 								children: [
 									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "list_added",
@@ -14644,7 +14644,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 						}), /* @__PURE__ */ (0, z.jsx)("input", {
 							className: "sp-input",
 							value: c.conditionValue,
-							onChange: (e) => M("conditionValue", e.target.value),
+							onChange: (e) => j("conditionValue", e.target.value),
 							placeholder: "例如：0 或 紧急|异常|提醒"
 						})]
 					}),
@@ -14687,7 +14687,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 								}), /* @__PURE__ */ (0, z.jsx)("input", {
 									className: "sp-input sp-mono",
 									value: c.xhrUrlPattern,
-									onChange: (e) => M("xhrUrlPattern", e.target.value),
+									onChange: (e) => j("xhrUrlPattern", e.target.value),
 									placeholder: "/api/workflow/todo*"
 								})]
 							}), /* @__PURE__ */ (0, z.jsxs)("div", {
@@ -14698,7 +14698,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 								}), /* @__PURE__ */ (0, z.jsxs)("select", {
 									className: "sp-select",
 									value: c.xhrMethod,
-									onChange: (e) => M("xhrMethod", e.target.value),
+									onChange: (e) => j("xhrMethod", e.target.value),
 									children: [
 										/* @__PURE__ */ (0, z.jsx)("option", {
 											value: "ANY",
@@ -14726,7 +14726,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 								}), /* @__PURE__ */ (0, z.jsx)("input", {
 									className: "sp-input sp-mono",
 									value: c.xhrJsonPath,
-									onChange: (e) => M("xhrJsonPath", e.target.value),
+									onChange: (e) => j("xhrJsonPath", e.target.value),
 									placeholder: "例如：data.list 或 data.total"
 								})]
 							}), /* @__PURE__ */ (0, z.jsxs)("div", {
@@ -14737,7 +14737,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 								}), /* @__PURE__ */ (0, z.jsx)("input", {
 									className: "sp-input sp-mono",
 									value: c.xhrItemField,
-									onChange: (e) => M("xhrItemField", e.target.value),
+									onChange: (e) => j("xhrItemField", e.target.value),
 									placeholder: "例如：title,applicant,amount"
 								})]
 							})]
@@ -14760,7 +14760,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 										type: "button",
 										className: "sp-flat-act is-primary",
 										disabled: _,
-										onClick: () => void ae(),
+										onClick: () => void oe(),
 										children: [
 											/* @__PURE__ */ (0, z.jsx)($e, { size: 11 }),
 											" ",
@@ -14773,21 +14773,21 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 									value: c.captureMode === "list" ? c.itemSelector : c.selector,
 									onMouseEnter: () => {
 										let e = c.captureMode === "list" ? c.itemSelector : c.selector;
-										e.trim() && k({
+										e.trim() && O({
 											key: "main",
 											mode: c.captureMode === "list" ? "rows" : "single",
 											selector: e,
 											label: c.captureMode === "list" ? "监控列表行" : "监控元素"
 										}, "hover");
 									},
-									onMouseLeave: () => A("main"),
-									onFocus: () => void k({
+									onMouseLeave: () => k("main"),
+									onFocus: () => void O({
 										key: "main",
 										mode: c.captureMode === "list" ? "rows" : "single",
 										selector: c.captureMode === "list" ? c.itemSelector : c.selector,
 										label: c.captureMode === "list" ? "监控列表行" : "监控元素"
 									}, "focus"),
-									onClick: () => void k({
+									onClick: () => void O({
 										key: "main",
 										mode: c.captureMode === "list" ? "rows" : "single",
 										selector: c.captureMode === "list" ? c.itemSelector : c.selector,
@@ -14795,14 +14795,14 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 									}, "focus"),
 									onChange: (e) => {
 										let t = e.target.value;
-										c.captureMode === "list" ? M("itemSelector", t) : M("selector", t), k({
+										c.captureMode === "list" ? j("itemSelector", t) : j("selector", t), O({
 											key: "main",
 											mode: c.captureMode === "list" ? "rows" : "single",
 											selector: t,
 											label: c.captureMode === "list" ? "监控列表行" : "监控元素"
 										}, "focus");
 									},
-									onBlur: () => j("main"),
+									onBlur: () => A("main"),
 									placeholder: "悬停或点击此框在页面实时高亮验证"
 								}),
 								y?.key === "main" && /* @__PURE__ */ (0, z.jsx)("div", {
@@ -14823,7 +14823,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 							}), /* @__PURE__ */ (0, z.jsx)("input", {
 								className: "sp-input sp-mono",
 								value: c.iframeUrlFilter,
-								onChange: (e) => M("iframeUrlFilter", e.target.value)
+								onChange: (e) => j("iframeUrlFilter", e.target.value)
 							})]
 						}),
 						/* @__PURE__ */ (0, z.jsxs)("div", {
@@ -14840,7 +14840,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 								}), /* @__PURE__ */ (0, z.jsxs)("button", {
 									type: "button",
 									className: "sp-flat-act is-primary",
-									onClick: oe,
+									onClick: se,
 									children: [/* @__PURE__ */ (0, z.jsx)(ut, { size: 11 }), " 添加字段"]
 								})]
 							}), c.fields.map((e, t) => /* @__PURE__ */ (0, z.jsxs)("div", {
@@ -14858,7 +14858,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 											style: { width: "32%" },
 											placeholder: "字段名",
 											value: e.name,
-											onChange: (e) => se(t, { name: e.target.value })
+											onChange: (e) => ce(t, { name: e.target.value })
 										}),
 										/* @__PURE__ */ (0, z.jsx)("input", {
 											className: "sp-input sp-mono",
@@ -14866,7 +14866,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 											placeholder: "子选择器",
 											value: e.selector,
 											onMouseEnter: () => {
-												e.selector.trim() && k({
+												e.selector.trim() && O({
 													key: `rf_${t}`,
 													mode: c.captureMode === "list" ? "column" : "single",
 													rowSelector: c.captureMode === "list" ? c.itemSelector : "",
@@ -14874,15 +14874,15 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 													label: e.name || `字段${t + 1}`
 												}, "hover");
 											},
-											onMouseLeave: () => A(`rf_${t}`),
-											onFocus: () => void k({
+											onMouseLeave: () => k(`rf_${t}`),
+											onFocus: () => void O({
 												key: `rf_${t}`,
 												mode: c.captureMode === "list" ? "column" : "single",
 												rowSelector: c.captureMode === "list" ? c.itemSelector : "",
 												selector: e.selector,
 												label: e.name || `字段${t + 1}`
 											}, "focus"),
-											onClick: () => void k({
+											onClick: () => void O({
 												key: `rf_${t}`,
 												mode: c.captureMode === "list" ? "column" : "single",
 												rowSelector: c.captureMode === "list" ? c.itemSelector : "",
@@ -14891,7 +14891,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 											}, "focus"),
 											onChange: (n) => {
 												let r = n.target.value;
-												se(t, { selector: r }), k({
+												ce(t, { selector: r }), O({
 													key: `rf_${t}`,
 													mode: c.captureMode === "list" ? "column" : "single",
 													rowSelector: c.captureMode === "list" ? c.itemSelector : "",
@@ -14899,12 +14899,12 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 													label: e.name || `字段${t + 1}`
 												}, "focus");
 											},
-											onBlur: () => j(`rf_${t}`)
+											onBlur: () => A(`rf_${t}`)
 										}),
 										/* @__PURE__ */ (0, z.jsx)("button", {
 											type: "button",
 											className: "sp-btn danger sm",
-											onClick: () => ce(t),
+											onClick: () => le(t),
 											children: "删"
 										})
 									]
@@ -14929,7 +14929,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 						children: [/* @__PURE__ */ (0, z.jsx)("input", {
 							type: "checkbox",
 							checked: c.scheduleEnabled,
-							onChange: (e) => M("scheduleEnabled", e.target.checked)
+							onChange: (e) => j("scheduleEnabled", e.target.checked)
 						}), /* @__PURE__ */ (0, z.jsx)("span", { children: "开启后台定时巡检（关闭目标网页也能自动检查）" })]
 					}),
 					c.scheduleEnabled && /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [/* @__PURE__ */ (0, z.jsxs)("div", {
@@ -14940,7 +14940,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 						}), /* @__PURE__ */ (0, z.jsx)("input", {
 							className: "sp-input sp-mono",
 							value: c.targetUrl,
-							onChange: (e) => M("targetUrl", e.target.value),
+							onChange: (e) => j("targetUrl", e.target.value),
 							placeholder: "https://app.example.com/list"
 						})]
 					}), /* @__PURE__ */ (0, z.jsxs)("div", {
@@ -14956,7 +14956,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 								max: 1440,
 								className: "sp-input sp-mono",
 								value: c.scheduleIntervalMin,
-								onChange: (e) => M("scheduleIntervalMin", Math.max(1, Number(e.target.value) || 5))
+								onChange: (e) => j("scheduleIntervalMin", Math.max(1, Number(e.target.value) || 5))
 							})]
 						}), /* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "sp-field",
@@ -14966,7 +14966,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 							}), /* @__PURE__ */ (0, z.jsxs)("select", {
 								className: "sp-select",
 								value: c.patrolMode,
-								onChange: (e) => M("patrolMode", e.target.value),
+								onChange: (e) => j("patrolMode", e.target.value),
 								children: [
 									/* @__PURE__ */ (0, z.jsx)("option", {
 										value: "auto",
@@ -14990,7 +14990,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 						children: [/* @__PURE__ */ (0, z.jsx)("input", {
 							type: "checkbox",
 							checked: !!c.autoRefreshEnabled,
-							onChange: (e) => M("autoRefreshEnabled", e.target.checked)
+							onChange: (e) => j("autoRefreshEnabled", e.target.checked)
 						}), /* @__PURE__ */ (0, z.jsx)("span", { children: "开启定时刷新页面（防止长驻 / SPA 页面假死收不到变更）" })]
 					}),
 					c.autoRefreshEnabled && /* @__PURE__ */ (0, z.jsxs)("div", {
@@ -15009,7 +15009,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 									max: 1440,
 									className: "sp-input sp-mono",
 									value: c.autoRefreshIntervalMin ?? 10,
-									onChange: (e) => M("autoRefreshIntervalMin", Math.max(1, Number(e.target.value) || 10))
+									onChange: (e) => j("autoRefreshIntervalMin", Math.max(1, Number(e.target.value) || 10))
 								})]
 							}), /* @__PURE__ */ (0, z.jsx)("div", {
 								className: "sp-field",
@@ -15020,7 +15020,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 									children: [/* @__PURE__ */ (0, z.jsx)("input", {
 										type: "checkbox",
 										checked: !!c.autoRefreshSkipActiveTab,
-										onChange: (e) => M("autoRefreshSkipActiveTab", e.target.checked)
+										onChange: (e) => j("autoRefreshSkipActiveTab", e.target.checked)
 									}), /* @__PURE__ */ (0, z.jsx)("span", { children: "停留此页时跳过刷新" })]
 								})
 							})]
@@ -15041,7 +15041,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 								min: 300,
 								className: "sp-input sp-mono",
 								value: c.debounceMs,
-								onChange: (e) => M("debounceMs", Math.max(300, Number(e.target.value) || 1500))
+								onChange: (e) => j("debounceMs", Math.max(300, Number(e.target.value) || 1500))
 							})]
 						}), /* @__PURE__ */ (0, z.jsxs)("div", {
 							className: "sp-field",
@@ -15053,7 +15053,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 								min: 0,
 								className: "sp-input sp-mono",
 								value: c.cooldownSec,
-								onChange: (e) => M("cooldownSec", Math.max(0, Number(e.target.value) || 0))
+								onChange: (e) => j("cooldownSec", Math.max(0, Number(e.target.value) || 0))
 							})]
 						})]
 					}),
@@ -15065,7 +15065,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 								children: [/* @__PURE__ */ (0, z.jsx)("input", {
 									type: "checkbox",
 									checked: c.ignoreFirstSnapshot,
-									onChange: (e) => M("ignoreFirstSnapshot", e.target.checked)
+									onChange: (e) => j("ignoreFirstSnapshot", e.target.checked)
 								}), /* @__PURE__ */ (0, z.jsx)("span", { children: "首次建基线不误报" })]
 							}),
 							/* @__PURE__ */ (0, z.jsxs)("label", {
@@ -15073,7 +15073,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 								children: [/* @__PURE__ */ (0, z.jsx)("input", {
 									type: "checkbox",
 									checked: c.detectAuthExpiry,
-									onChange: (e) => M("detectAuthExpiry", e.target.checked)
+									onChange: (e) => j("detectAuthExpiry", e.target.checked)
 								}), /* @__PURE__ */ (0, z.jsx)("span", { children: "检测 SSO 过期" })]
 							}),
 							/* @__PURE__ */ (0, z.jsxs)("label", {
@@ -15081,7 +15081,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 								children: [/* @__PURE__ */ (0, z.jsx)("input", {
 									type: "checkbox",
 									checked: c.respectQuietHours,
-									onChange: (e) => M("respectQuietHours", e.target.checked)
+									onChange: (e) => j("respectQuietHours", e.target.checked)
 								}), /* @__PURE__ */ (0, z.jsx)("span", { children: "遵守免打扰" })]
 							})
 						]
@@ -15104,7 +15104,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 			/* @__PURE__ */ (0, z.jsx)(zt, {
 				profiles: c.drilldownProfiles || [],
 				pickNotice: x,
-				onChange: (e) => M("drilldownProfiles", e),
+				onChange: (e) => j("drilldownProfiles", e),
 				onRequestPick: (e) => {
 					C.current = e, S(null), a({
 						listMode: e.purpose === "watch_detail_list_row",
@@ -15122,9 +15122,9 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 				},
 				inspect: {
 					inspectHint: y,
-					onInspect: (e, t) => void k(e, t),
-					onLeave: A,
-					onBlur: j
+					onInspect: (e, t) => void O(e, t),
+					onLeave: k,
+					onBlur: A
 				}
 			}),
 			/* @__PURE__ */ (0, z.jsxs)("div", {
@@ -15141,7 +15141,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 							children: [/* @__PURE__ */ (0, z.jsx)("input", {
 								type: "checkbox",
 								checked: c.actions.astrorderTodo.enabled,
-								onChange: (e) => N((t) => ({
+								onChange: (e) => M((t) => ({
 									...t,
 									astrorderTodo: {
 										...t.astrorderTodo,
@@ -15152,7 +15152,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 						}), c.actions.astrorderTodo.enabled && /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [/* @__PURE__ */ (0, z.jsx)("input", {
 							className: "sp-input",
 							value: c.actions.astrorderTodo.titleTemplate,
-							onChange: (e) => N((t) => ({
+							onChange: (e) => M((t) => ({
 								...t,
 								astrorderTodo: {
 									...t.astrorderTodo,
@@ -15166,7 +15166,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 								className: "sp-select",
 								style: { width: "48%" },
 								value: c.actions.astrorderTodo.priority,
-								onChange: (e) => N((t) => ({
+								onChange: (e) => M((t) => ({
 									...t,
 									astrorderTodo: {
 										...t.astrorderTodo,
@@ -15192,7 +15192,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 								children: [/* @__PURE__ */ (0, z.jsx)("input", {
 									type: "checkbox",
 									checked: c.actions.astrorderTodo.dueToday,
-									onChange: (e) => N((t) => ({
+									onChange: (e) => M((t) => ({
 										...t,
 										astrorderTodo: {
 											...t.astrorderTodo,
@@ -15210,7 +15210,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 							children: [/* @__PURE__ */ (0, z.jsx)("input", {
 								type: "checkbox",
 								checked: c.actions.astrorderDynamicIsland.enabled,
-								onChange: (e) => N((t) => ({
+								onChange: (e) => M((t) => ({
 									...t,
 									astrorderDynamicIsland: {
 										...t.astrorderDynamicIsland,
@@ -15227,7 +15227,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 							children: [/* @__PURE__ */ (0, z.jsx)("input", {
 								type: "checkbox",
 								checked: c.actions.astrorderIM.enabled,
-								onChange: (e) => N((t) => ({
+								onChange: (e) => M((t) => ({
 									...t,
 									astrorderIM: {
 										...t.astrorderIM,
@@ -15241,7 +15241,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 								className: "sp-select",
 								style: { width: "58%" },
 								value: c.actions.astrorderIM.channel,
-								onChange: (e) => N((t) => ({
+								onChange: (e) => M((t) => ({
 									...t,
 									astrorderIM: {
 										...t.astrorderIM,
@@ -15275,7 +15275,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 								children: [/* @__PURE__ */ (0, z.jsx)("input", {
 									type: "checkbox",
 									checked: c.actions.astrorderIM.sendScreenshot,
-									onChange: (e) => N((t) => ({
+									onChange: (e) => M((t) => ({
 										...t,
 										astrorderIM: {
 											...t.astrorderIM,
@@ -15288,7 +15288,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 							className: "sp-textarea",
 							style: { minHeight: 54 },
 							value: c.actions.astrorderIM.messageTemplate,
-							onChange: (e) => N((t) => ({
+							onChange: (e) => M((t) => ({
 								...t,
 								astrorderIM: {
 									...t.astrorderIM,
@@ -15304,7 +15304,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 							children: [/* @__PURE__ */ (0, z.jsx)("input", {
 								type: "checkbox",
 								checked: c.actions.astrorderAgent.enabled,
-								onChange: (e) => N((t) => ({
+								onChange: (e) => M((t) => ({
 									...t,
 									astrorderAgent: {
 										...t.astrorderAgent,
@@ -15321,7 +15321,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 								}), /* @__PURE__ */ (0, z.jsxs)("select", {
 									className: "sp-select",
 									value: c.actions.astrorderAgent.mode,
-									onChange: (e) => N((t) => ({
+									onChange: (e) => M((t) => ({
 										...t,
 										astrorderAgent: {
 											...t.astrorderAgent,
@@ -15352,7 +15352,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 								}), /* @__PURE__ */ (0, z.jsxs)("select", {
 									className: "sp-select",
 									value: c.actions.astrorderAgent.sessionKey,
-									onChange: (e) => N((t) => ({
+									onChange: (e) => M((t) => ({
 										...t,
 										astrorderAgent: {
 											...t.astrorderAgent,
@@ -15381,7 +15381,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 								}), /* @__PURE__ */ (0, z.jsxs)("select", {
 									className: "sp-select",
 									value: c.actions.astrorderAgent.agentId,
-									onChange: (e) => N((t) => ({
+									onChange: (e) => M((t) => ({
 										...t,
 										astrorderAgent: {
 											...t.astrorderAgent,
@@ -15410,7 +15410,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 								}), /* @__PURE__ */ (0, z.jsxs)("select", {
 									className: "sp-select",
 									value: c.actions.astrorderAgent.bot,
-									onChange: (e) => N((t) => ({
+									onChange: (e) => M((t) => ({
 										...t,
 										astrorderAgent: {
 											...t.astrorderAgent,
@@ -15438,7 +15438,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 								}), /* @__PURE__ */ (0, z.jsx)("textarea", {
 									className: "sp-textarea",
 									value: c.actions.astrorderAgent.promptTemplate,
-									onChange: (e) => N((t) => ({
+									onChange: (e) => M((t) => ({
 										...t,
 										astrorderAgent: {
 											...t.astrorderAgent,
@@ -15452,7 +15452,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 								children: [/* @__PURE__ */ (0, z.jsx)("input", {
 									type: "checkbox",
 									checked: c.actions.astrorderAgent.attachScreenshot,
-									onChange: (e) => N((t) => ({
+									onChange: (e) => M((t) => ({
 										...t,
 										astrorderAgent: {
 											...t.astrorderAgent,
@@ -15470,7 +15470,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 							children: [/* @__PURE__ */ (0, z.jsx)("input", {
 								type: "checkbox",
 								checked: c.actions.browserNotification.enabled,
-								onChange: (e) => N((t) => ({
+								onChange: (e) => M((t) => ({
 									...t,
 									browserNotification: { enabled: e.target.checked }
 								}))
@@ -15484,7 +15484,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 							children: [/* @__PURE__ */ (0, z.jsx)("input", {
 								type: "checkbox",
 								checked: c.actions.webhook.enabled,
-								onChange: (e) => N((t) => ({
+								onChange: (e) => M((t) => ({
 									...t,
 									webhook: {
 										...t.webhook,
@@ -15495,7 +15495,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 						}), c.actions.webhook.enabled && /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [/* @__PURE__ */ (0, z.jsx)("input", {
 							className: "sp-input sp-mono",
 							value: c.actions.webhook.url,
-							onChange: (e) => N((t) => ({
+							onChange: (e) => M((t) => ({
 								...t,
 								webhook: {
 									...t.webhook,
@@ -15507,7 +15507,7 @@ function ln({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 							className: "sp-textarea",
 							style: { minHeight: 54 },
 							value: c.actions.webhook.bodyTemplate,
-							onChange: (e) => N((t) => ({
+							onChange: (e) => M((t) => ({
 								...t,
 								webhook: {
 									...t.webhook,
@@ -15565,7 +15565,7 @@ async function fn(e) {
 	});
 }
 function pn({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pickedElement: i, onClearPicked: a, onStartPicker: o, onFlash: s }) {
-	let [c, u] = (0, l.useState)([]), [d, f] = (0, l.useState)(null), [p, m] = (0, l.useState)(null), [h, g] = (0, l.useState)(null), [_, v] = (0, l.useState)(null), [y, te] = (0, l.useState)(!1), [C, w] = (0, l.useState)(""), [T, ne] = (0, l.useState)(!1), [re, E] = (0, l.useState)(!1), [D, ie] = (0, l.useState)(null), [O, k] = (0, l.useState)([]), [A, j] = (0, l.useState)(!1), [ae, M] = (0, l.useState)(!1), [N, oe] = (0, l.useState)(!1), [se, ce] = (0, l.useState)({}), le = (0, l.useRef)(null), [ue, de] = (0, l.useState)(null), P = (0, l.useRef)(0), fe = (0, l.useRef)(null), pe = (0, l.useRef)(null), me = async () => {
+	let [c, u] = (0, l.useState)([]), [d, f] = (0, l.useState)(null), [p, m] = (0, l.useState)(null), [h, g] = (0, l.useState)(null), [_, v] = (0, l.useState)(null), [y, te] = (0, l.useState)(!1), [C, ne] = (0, l.useState)(""), [w, re] = (0, l.useState)(!1), [ie, T] = (0, l.useState)(!1), [E, ae] = (0, l.useState)(null), [D, O] = (0, l.useState)([]), [k, A] = (0, l.useState)(!1), [oe, j] = (0, l.useState)(!1), [M, se] = (0, l.useState)(!1), [ce, le] = (0, l.useState)({}), ue = (0, l.useRef)(null), [N, de] = (0, l.useState)(null), P = (0, l.useRef)(0), fe = (0, l.useRef)(null), pe = (0, l.useRef)(null), me = async () => {
 		P.current += 1, de(null);
 		let e = await dn();
 		e?.id && chrome.tabs.sendMessage(e.id, {
@@ -15639,16 +15639,16 @@ function pn({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 		me();
 	}, []);
 	let he = (e) => {
-		if (!ue || ue.key !== e) return null;
-		if (!ue.ok || ue.error) return /* @__PURE__ */ (0, z.jsxs)("div", {
+		if (!N || N.key !== e) return null;
+		if (!N.ok || N.error) return /* @__PURE__ */ (0, z.jsxs)("div", {
 			className: "sp-inspect-hint is-err",
-			children: ["⚠ 选择器无效：", ue.error || "请检查语法"]
+			children: ["⚠ 选择器无效：", N.error || "请检查语法"]
 		});
-		if (ue.matchedCount === 0) return /* @__PURE__ */ (0, z.jsx)("div", {
+		if (N.matchedCount === 0) return /* @__PURE__ */ (0, z.jsx)("div", {
 			className: "sp-inspect-hint is-err",
 			children: "⚠ 当前页命中 0 项（页面已同步检查，请重新点选或调整选择器）"
 		});
-		let t = ue.rowCount > 0 && ue.rowCount !== ue.matchedCount ? `${ue.matchedCount}/${ue.rowCount}` : `${ue.matchedCount}`, n = ue.samples[0] ? ` · 示例：${ue.samples[0]}` : "";
+		let t = N.rowCount > 0 && N.rowCount !== N.matchedCount ? `${N.matchedCount}/${N.rowCount}` : `${N.matchedCount}`, n = N.samples[0] ? ` · 示例：${N.samples[0]}` : "";
 		return /* @__PURE__ */ (0, z.jsxs)("div", {
 			className: "sp-inspect-hint is-ok",
 			children: [
@@ -15685,8 +15685,8 @@ function pn({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 		if (!i) return;
 		let e = i.purpose;
 		if (e !== "scrape_row" && e !== "scrape_field" && e !== "scrape_next" && e !== "scrape_detail_field" && e !== "scrape_detail_click" && e !== "scrape_detail_close" && e !== "scrape_detail_table" && e !== "scrape_detail_step" && e !== "scrape_pre_target") return;
-		let t = le.current;
-		(e === "scrape_pre_target" || e === "scrape_detail_step") && (le.current = null), f((n) => {
+		let t = ue.current;
+		(e === "scrape_pre_target" || e === "scrape_detail_step") && (ue.current = null), f((n) => {
 			let r = n || xt({
 				name: `${i.pageTitle.slice(0, 18)} 采集`,
 				urlPattern: i.pageUrl.split("#")[0],
@@ -15876,12 +15876,12 @@ function pn({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 		if (!e?.id) return s("err", "请先切到需要分析的普通网页（http/https）"), null;
 		await fn(e.id);
 		let t = await chrome.tabs.sendMessage(e.id, { type: "SENTINEL_SNIFF_PAGE" });
-		return !t?.ok || !t.sniff ? (s("err", t?.error || "嗅探当前页面失败，请刷新网页后重试"), null) : (ie(t.sniff), k(t.sniff.recordedApis || []), {
+		return !t?.ok || !t.sniff ? (s("err", t?.error || "嗅探当前页面失败，请刷新网页后重试"), null) : (ae(t.sniff), O(t.sniff.recordedApis || []), {
 			tab: e,
 			sniff: t.sniff
 		});
 	}, ve = async () => {
-		ne(!0);
+		re(!0);
 		try {
 			let e = await _e();
 			if (!e) return;
@@ -15890,11 +15890,11 @@ function pn({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 		} catch (e) {
 			s("err", `嗅探失败：${e instanceof Error ? e.message : String(e)}`);
 		} finally {
-			ne(!1);
+			re(!1);
 		}
 	}, ye = async () => {
 		let t = C.trim() || "抓取当前页面所有商品或表格列表数据，含标题、价格、链接并自动翻页";
-		ne(!0);
+		re(!0);
 		try {
 			let n = await _e();
 			if (!n) return;
@@ -15952,11 +15952,11 @@ function pn({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 		} catch (e) {
 			s("err", `AI 配置失败：${e instanceof Error ? e.message : String(e)}`);
 		} finally {
-			ne(!1);
+			re(!1);
 		}
 	}, R = async () => {
 		let t = C.trim() || "嗅探并采集当前网页的列表及详情数据，整理为结构化 Markdown 表格与 CSV 文件", n = r || "web-sentinel";
-		E(!0);
+		T(!0);
 		try {
 			let r = await _e();
 			if (!r) return;
@@ -15987,16 +15987,16 @@ function pn({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 		} catch (e) {
 			s("err", `派单给哨兵 Bot 失败：${e instanceof Error ? e.message : String(e)}`);
 		} finally {
-			E(!1);
+			T(!1);
 		}
 	}, be = async (e) => {
-		if (!D) return;
-		let t = D.candidates[e];
+		if (!E) return;
+		let t = E.candidates[e];
 		if (!t) return;
-		let n = D.nextPageCandidates[0], r = xt({
-			name: `${D.pageTitle.slice(0, 16)} · ${t.kind === "ecommerce_grid" ? "商品采集" : "列表采集"}`,
-			urlPattern: D.pageUrl.split("#")[0],
-			targetUrl: D.pageUrl.split("#")[0],
+		let n = E.nextPageCandidates[0], r = xt({
+			name: `${E.pageTitle.slice(0, 16)} · ${t.kind === "ecommerce_grid" ? "商品采集" : "列表采集"}`,
+			urlPattern: E.pageUrl.split("#")[0],
+			targetUrl: E.pageUrl.split("#")[0],
 			mode: "list",
 			itemSelector: t.itemSelector,
 			fields: t.fields.map((e) => _t({
@@ -16022,7 +16022,7 @@ function pn({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 		else try {
 			await fn(e.id);
 			let t = (await chrome.tabs.sendMessage(e.id, { type: "SENTINEL_GET_RECORDED_APIS" }))?.apis || [];
-			k(t), s(t.length > 0 ? "ok" : "info", t.length > 0 ? `已捕获 ${t.length} 个列表 JSON 接口，点击任一接口即可 100× 直采` : "暂未录到列表 JSON 接口：请在左侧网页点击一次「下一页」或刷新列表后再点此刷新");
+			O(t), s(t.length > 0 ? "ok" : "info", t.length > 0 ? `已捕获 ${t.length} 个列表 JSON 接口，点击任一接口即可 100× 直采` : "暂未录到列表 JSON 接口：请在左侧网页点击一次「下一页」或刷新列表后再点此刷新");
 		} catch {
 			s("err", "读取页面录制接口失败");
 		}
@@ -16104,17 +16104,17 @@ function pn({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 			urlPattern: e.paginationMode === "all_matching_tabs" && e.urlPattern || t
 		}), s("ok", `已绑定目标网页：${t}`);
 	}, Re = (e, t) => {
-		let n = se[e.id];
+		let n = ce[e.id];
 		return n && Object.prototype.hasOwnProperty.call(n, t.key) ? n[t.key] : t.defaultValue ?? "";
 	}, ze = (e, t, n) => {
-		ce((r) => ({
+		le((r) => ({
 			...r,
 			[e]: {
 				...r[e] || {},
 				[t]: n
 			}
 		}));
-	}, Be = (e) => bt(e, se[e.id]), Ve = async (e) => {
+	}, Be = (e) => bt(e, ce[e.id]), Ve = async (e) => {
 		if (!e.preSteps || e.preSteps.length === 0) {
 			s("info", "尚未配置采集前置操作步骤");
 			return;
@@ -16122,19 +16122,22 @@ function pn({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 		let t = await dn();
 		if (!t?.id) s("err", "请先切到左侧目标网页（http/https）");
 		else {
-			oe(!0);
+			se(!0);
 			try {
-				await fn(t.id);
-				let n = Be(e), r = await chrome.tabs.sendMessage(t.id, {
-					type: "SENTINEL_RUN_SCRAPE_STEPS",
+				let n = Be(e), r = await chrome.runtime.sendMessage({
+					type: "SENTINEL_RUN_PRE_STEPS_ON_TAB",
+					tabId: t.id,
 					steps: e.preSteps,
 					params: n
 				});
-				r?.ok ? s("ok", `前置操作试跑成功（执行 ${r.executedCount || 0} 步）：${(r.logs || []).slice(-2).join(" · ") || "已完成"}`) : s("err", `前置操作失败：${r?.error || "未收到页面响应"}`);
+				if (r?.ok) {
+					let e = r.reloadedCount ? `（自动等待页面刷新 ${r.reloadedCount} 次）` : "";
+					s("ok", `前置操作试跑成功（执行 ${r.executedCount || 0} 步${e}）：${(r.logs || []).slice(-2).join(" · ") || "已完成"}`);
+				} else s("err", `前置操作失败：${r?.error || "未收到页面响应"}`);
 			} catch (e) {
 				s("err", `试跑失败：${e instanceof Error ? e.message : String(e)}`);
 			} finally {
-				oe(!1);
+				se(!1);
 			}
 		}
 	}, He = (e) => {
@@ -16255,7 +16258,7 @@ function pn({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 		}
 	}, Je = async () => {
 		if (h && h.rows.length !== 0) {
-			j(!0);
+			A(!0);
 			try {
 				let t = await S(e, {
 					columns: h.columns,
@@ -16269,12 +16272,12 @@ function pn({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 			} catch (e) {
 				s("err", `AI 清洗拆列失败：${e instanceof Error ? e.message : String(e)}`);
 			} finally {
-				j(!1);
+				A(!1);
 			}
 		}
 	}, et = async () => {
 		if (h && h.rows.length !== 0) {
-			M(!0);
+			j(!0);
 			try {
 				let t = await ee(e, {
 					sourceRule: h.taskName,
@@ -16285,7 +16288,7 @@ function pn({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 			} catch (e) {
 				s("err", `趋势追踪录入失败：${e instanceof Error ? e.message : String(e)}`);
 			} finally {
-				M(!1);
+				j(!1);
 			}
 		}
 	}, ct = async () => {
@@ -16581,9 +16584,9 @@ function pn({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 							fontSize: 13
 						},
 						value: C,
-						onChange: (e) => w(e.target.value),
+						onChange: (e) => ne(e.target.value),
 						onKeyDown: (e) => {
-							e.key !== "Enter" || e.shiftKey || T || re || (e.preventDefault(), ye());
+							e.key !== "Enter" || e.shiftKey || w || ie || (e.preventDefault(), ye());
 						},
 						placeholder: "例如：抓取前 5 页列表与每条详情，提取编号、标题、状态与更新时间…"
 					}),
@@ -16594,41 +16597,41 @@ function pn({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 								type: "button",
 								className: "sp-btn accent sm",
 								style: { flex: 1 },
-								disabled: T || re,
+								disabled: w || ie,
 								title: "直连星序轻量辅助模型秒级填好下方采集表单（不创建 Bot 会话）",
 								onClick: () => void ye(),
 								children: [
 									/* @__PURE__ */ (0, z.jsx)(tt, { size: 11 }),
 									" ",
-									T ? "规划中…" : "AI 极速填表"
+									w ? "规划中…" : "AI 极速填表"
 								]
 							}),
 							/* @__PURE__ */ (0, z.jsxs)("button", {
 								type: "button",
 								className: "sp-btn violet sm",
 								style: { flex: 1 },
-								disabled: T || re,
+								disabled: w || ie,
 								title: "派生「网页哨兵专才」Bot 会话亲自远程采集整理，并在 Bot 工作室保留任务会话记录",
 								onClick: () => void R(),
 								children: [
 									/* @__PURE__ */ (0, z.jsx)(nt, { size: 12 }),
 									" ",
-									re ? "派单中…" : "派给哨兵 Bot"
+									ie ? "派单中…" : "派给哨兵 Bot"
 								]
 							}),
 							/* @__PURE__ */ (0, z.jsxs)("button", {
 								type: "button",
 								className: "sp-btn sm",
-								disabled: T || re,
+								disabled: w || ie,
 								title: "仅嗅探当前页面的表格、商品卡与 JSON 接口",
 								onClick: () => void ve(),
 								children: [/* @__PURE__ */ (0, z.jsx)($e, { size: 12 }), " 嗅探"]
 							})
 						]
 					}),
-					D && (D.candidates.length > 0 || D.recordedApis.length > 0) && /* @__PURE__ */ (0, z.jsxs)("div", {
+					E && (E.candidates.length > 0 || E.recordedApis.length > 0) && /* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-sniff-results",
-						children: [D.candidates.map((e, t) => /* @__PURE__ */ (0, z.jsxs)("button", {
+						children: [E.candidates.map((e, t) => /* @__PURE__ */ (0, z.jsxs)("button", {
 							type: "button",
 							className: "sp-sniff-item",
 							onClick: () => void be(t),
@@ -16642,7 +16645,7 @@ function pn({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 								className: "sp-rule-meta",
 								children: ["字段：", e.fields.map((e) => e.name).join(" · ")]
 							})]
-						}, `${e.itemSelector}-${t}`)), D.recordedApis.slice(0, 2).map((e) => /* @__PURE__ */ (0, z.jsxs)("button", {
+						}, `${e.itemSelector}-${t}`)), E.recordedApis.slice(0, 2).map((e) => /* @__PURE__ */ (0, z.jsxs)("button", {
 							type: "button",
 							className: "sp-sniff-item is-api",
 							onClick: () => Se(e),
@@ -16896,12 +16899,12 @@ function pn({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 									children: [(d.preSteps?.length || 0) > 0 && /* @__PURE__ */ (0, z.jsxs)("button", {
 										type: "button",
 										className: "sp-btn sm",
-										disabled: N,
+										disabled: M,
 										onClick: () => void Ve(d),
 										children: [
 											/* @__PURE__ */ (0, z.jsx)(Xe, { size: 10 }),
 											" ",
-											N ? "试跑中…" : "试跑前置"
+											M ? "试跑中…" : "试跑前置"
 										]
 									}), /* @__PURE__ */ (0, z.jsxs)("button", {
 										type: "button",
@@ -17011,7 +17014,7 @@ function pn({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 												type: "button",
 												className: "sp-btn accent sm",
 												onClick: () => {
-													le.current = {
+													ue.current = {
 														scope: "pre",
 														stepId: e.id
 													}, o({
@@ -17058,7 +17061,7 @@ function pn({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 												}), /* @__PURE__ */ (0, z.jsx)("input", {
 													type: "number",
 													min: 100,
-													max: 15e3,
+													max: 3e4,
 													className: "sp-input",
 													style: {
 														width: 74,
@@ -17191,7 +17194,7 @@ function pn({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 								extractType: e.extractType
 							};
 							return /* @__PURE__ */ (0, z.jsxs)("div", {
-								className: `sp-scrape-field-row ${ue?.key === n ? "is-inspecting" : ""}`,
+								className: `sp-scrape-field-row ${N?.key === n ? "is-inspecting" : ""}`,
 								onMouseEnter: () => void F(r, "hover"),
 								onMouseLeave: () => I(n),
 								children: [
@@ -17329,9 +17332,9 @@ function pn({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 											children: [/* @__PURE__ */ (0, z.jsx)(Qe, { size: 12 }), " 刷新接口列表"]
 										})]
 									}),
-									O.length > 0 && /* @__PURE__ */ (0, z.jsx)("div", {
+									D.length > 0 && /* @__PURE__ */ (0, z.jsx)("div", {
 										className: "sp-sniff-results",
-										children: O.slice(0, 5).map((e) => /* @__PURE__ */ (0, z.jsxs)("button", {
+										children: D.slice(0, 5).map((e) => /* @__PURE__ */ (0, z.jsxs)("button", {
 											type: "button",
 											className: "sp-sniff-item is-api",
 											onClick: () => Se(e),
@@ -17904,7 +17907,7 @@ function pn({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 														type: "button",
 														className: "sp-btn sm",
 														onClick: () => {
-															le.current = {
+															ue.current = {
 																scope: "drawer",
 																stepId: e.id
 															}, o({
@@ -17946,9 +17949,9 @@ function pn({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 												children: [/* @__PURE__ */ (0, z.jsx)(Qe, { size: 12 }), " 刷新接口"]
 											})]
 										}),
-										O.length > 0 && /* @__PURE__ */ (0, z.jsx)("div", {
+										D.length > 0 && /* @__PURE__ */ (0, z.jsx)("div", {
 											className: "sp-sniff-results",
-											children: O.slice(0, 5).map((e) => /* @__PURE__ */ (0, z.jsxs)("button", {
+											children: D.slice(0, 5).map((e) => /* @__PURE__ */ (0, z.jsxs)("button", {
 												type: "button",
 												className: "sp-sniff-item is-api",
 												onClick: () => Mt(e),
@@ -18225,7 +18228,7 @@ function pn({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 										extractType: e.extractType
 									};
 									return /* @__PURE__ */ (0, z.jsxs)("div", {
-										className: `sp-scrape-field-row ${ue?.key === n ? "is-inspecting" : ""}`,
+										className: `sp-scrape-field-row ${N?.key === n ? "is-inspecting" : ""}`,
 										onMouseEnter: () => {
 											e.selector.trim() && F(r, "hover");
 										},
@@ -18674,22 +18677,22 @@ function pn({ settings: e, targets: t, defaultSessionKey: n, defaultBot: r, pick
 						children: [/* @__PURE__ */ (0, z.jsxs)("button", {
 							type: "button",
 							className: "sp-btn violet sm",
-							disabled: A,
+							disabled: k,
 							onClick: () => void Je(),
 							children: [
 								/* @__PURE__ */ (0, z.jsx)(Ye, { size: 11 }),
 								" ",
-								A ? "清洗拆列中…" : "AI 清洗拆列"
+								k ? "清洗拆列中…" : "AI 清洗拆列"
 							]
 						}), /* @__PURE__ */ (0, z.jsxs)("button", {
 							type: "button",
 							className: "sp-btn sm",
-							disabled: ae,
+							disabled: oe,
 							onClick: () => void et(),
 							children: [
 								/* @__PURE__ */ (0, z.jsx)(st, { size: 11 }),
 								" ",
-								ae ? "录入中…" : "纳入价格趋势追踪"
+								oe ? "录入中…" : "纳入价格趋势追踪"
 							]
 						})]
 					}),
@@ -18815,8 +18818,8 @@ function vn(e) {
 	}
 }
 function yn() {
-	let [e, t] = (0, l.useState)("rules"), [n, r] = (0, l.useState)(ge), [i, a] = (0, l.useState)([]), [o, s] = (0, l.useState)({}), [c, u] = (0, l.useState)([]), [d, f] = (0, l.useState)({}), [p, h] = (0, l.useState)({}), [g, _] = (0, l.useState)(!1), [b, S] = (0, l.useState)(() => Date.now()), [ee, te] = (0, l.useState)([]), [C, ne] = (0, l.useState)(null), [re, E] = (0, l.useState)(!1), [D, ie] = (0, l.useState)(null), [O, k] = (0, l.useState)(null), [A, j] = (0, l.useState)(!1), [ae, M] = (0, l.useState)(null), [N, oe] = (0, l.useState)(null), [se, ce] = (0, l.useState)("rule"), [le, ue] = (0, l.useState)(null), [de, P] = (0, l.useState)(""), [fe, pe] = (0, l.useState)(!1), [me, F] = (0, l.useState)(""), [I, L] = (0, l.useState)(""), [he, Oe] = (0, l.useState)("agent"), [ke, Ae] = (0, l.useState)("existing"), [je, Me] = (0, l.useState)(""), [Ne, Pe] = (0, l.useState)(""), [Fe, Ie] = (0, l.useState)(""), [Le, ze] = (0, l.useState)(""), [We, Ze] = (0, l.useState)(!0), [Qe, $e] = (0, l.useState)(!1), [et, tt] = (0, l.useState)(""), [nt, rt] = (0, l.useState)(!1), [it, at] = (0, l.useState)(null), [ot, st] = (0, l.useState)(!1), lt = (0, l.useRef)(null), B = (0, l.useCallback)((e, t) => {
-		ie({
+	let [e, t] = (0, l.useState)("rules"), [n, r] = (0, l.useState)(ge), [i, a] = (0, l.useState)([]), [o, s] = (0, l.useState)({}), [c, u] = (0, l.useState)([]), [d, f] = (0, l.useState)({}), [p, h] = (0, l.useState)({}), [g, _] = (0, l.useState)(!1), [b, S] = (0, l.useState)(() => Date.now()), [ee, te] = (0, l.useState)([]), [C, re] = (0, l.useState)(null), [ie, T] = (0, l.useState)(!1), [E, ae] = (0, l.useState)(null), [D, O] = (0, l.useState)(null), [k, A] = (0, l.useState)(!1), [oe, j] = (0, l.useState)(null), [M, se] = (0, l.useState)(null), [ce, le] = (0, l.useState)("rule"), [ue, N] = (0, l.useState)(null), [de, P] = (0, l.useState)(""), [fe, pe] = (0, l.useState)(!1), [me, F] = (0, l.useState)(""), [I, L] = (0, l.useState)(""), [he, Oe] = (0, l.useState)("agent"), [ke, Ae] = (0, l.useState)("existing"), [je, Me] = (0, l.useState)(""), [Ne, Pe] = (0, l.useState)(""), [Fe, Ie] = (0, l.useState)(""), [Le, ze] = (0, l.useState)(""), [We, Ze] = (0, l.useState)(!0), [Qe, $e] = (0, l.useState)(!1), [et, tt] = (0, l.useState)(""), [nt, rt] = (0, l.useState)(!1), [it, at] = (0, l.useState)(null), [ot, st] = (0, l.useState)(!1), lt = (0, l.useRef)(null), B = (0, l.useCallback)((e, t) => {
+		ae({
 			kind: e,
 			text: t
 		});
@@ -18832,14 +18835,14 @@ function yn() {
 			Ee(),
 			Ue()
 		]);
-		if (r(e), tt((e.globalRedactPatterns || []).join("\n")), Me((t) => t || e.defaultClipSessionKey || ""), Pe((t) => t || e.defaultClipAgentId || ""), Ie((t) => t || e.defaultClipBot || ""), ze((t) => t || e.defaultClipIMChannel || ""), a(t), s(n), u(i), f(o), h(c), te(l), d && ne(d), at(p), e.pairingToken.trim()) try {
-			await v(e), E(!0);
+		if (r(e), tt((e.globalRedactPatterns || []).join("\n")), Me((t) => t || e.defaultClipSessionKey || ""), Pe((t) => t || e.defaultClipAgentId || ""), Ie((t) => t || e.defaultClipBot || ""), ze((t) => t || e.defaultClipIMChannel || ""), a(t), s(n), u(i), f(o), h(c), te(l), d && re(d), at(p), e.pairingToken.trim()) try {
+			await v(e), T(!0);
 			let t = await y(e);
-			ne(t), await De(t);
+			re(t), await De(t);
 			let n = (t.bots || []).find((e) => e.slug === "web-sentinel" || e.id === "plugin-bot-web-sentinel");
 			n && Ie((t) => t || e.defaultClipBot || n.slug || n.id), chrome.runtime.sendMessage({ type: "SENTINEL_PING_REMOTE_BRIDGE" }).catch(() => {});
 		} catch {
-			E(!1);
+			T(!1);
 		}
 	}, []);
 	(0, l.useEffect)(() => {
@@ -18857,7 +18860,7 @@ function yn() {
 				}
 				if (e.ws_config_sync_meta_v1 && at(e.ws_config_sync_meta_v1.newValue || null), e.ws_rules_v1 && a(e.ws_rules_v1.newValue || []), e.ws_rule_states_v1 && s(e.ws_rule_states_v1.newValue || {}), e.ws_auto_click_rules_v1 && u(e.ws_auto_click_rules_v1.newValue || []), e.ws_auto_click_states_v1 && f(e.ws_auto_click_states_v1.newValue || {}), e.ws_patrol_health_v1 && h(e.ws_patrol_health_v1.newValue || {}), e.ws_event_logs_v1 && te(e.ws_event_logs_v1.newValue || []), e.ws_last_pick_v1?.newValue) {
 					let n = e.ws_last_pick_v1.newValue;
-					if (oe(null), M(n), n.purpose === "scrape_row" || n.purpose === "scrape_field" || n.purpose === "scrape_next" || n.purpose === "scrape_detail_field" || n.purpose === "scrape_detail_click" || n.purpose === "scrape_detail_close" || n.purpose === "scrape_detail_table" || n.purpose === "scrape_detail_step" || n.purpose === "scrape_pre_target") {
+					if (se(null), j(n), n.purpose === "scrape_row" || n.purpose === "scrape_field" || n.purpose === "scrape_next" || n.purpose === "scrape_detail_field" || n.purpose === "scrape_detail_click" || n.purpose === "scrape_detail_close" || n.purpose === "scrape_detail_table" || n.purpose === "scrape_detail_step" || n.purpose === "scrape_pre_target") {
 						t("scrape");
 						let e = n.purpose === "scrape_row" ? `已锁定列表行（匹配 ${n.matchedCount} 行）` : n.purpose === "scrape_field" ? `已添加字段「${n.suggestedName || "字段"}」（匹配 ${n.matchedCount} 项）` : n.purpose === "scrape_detail_field" ? `已添加详情页下钻字段「${n.suggestedName || "详情字段"}」` : n.purpose === "scrape_detail_click" ? `已锁定行内点击位置${n.sampleText ? `「${n.sampleText.slice(0, 12)}」` : ""}` : n.purpose === "scrape_detail_close" ? "已锁定抽屉/弹窗关闭按钮" : n.purpose === "scrape_detail_table" ? "已锁定抽屉内数据表格容器" : n.purpose === "scrape_detail_step" ? `已锁定抽屉内操作元素「${n.suggestedName || "按钮"}」` : n.purpose === "scrape_pre_target" ? `已锁定前置筛选元素「${n.suggestedName || "控件"}」` : "已锁定「下一页」翻页按钮";
 						B("ok", e);
@@ -18865,7 +18868,7 @@ function yn() {
 						t("rules");
 						let e = n.purpose === "watch_detail_field" ? `已选取分型详情字段「${n.suggestedName || "详情字段"}」` : n.purpose === "watch_detail_list_row" ? `已锁定列表行容器（命中 ${n.matchedCount} 行），请继续点选行内子项` : n.purpose === "watch_detail_list_subfield" ? `已添加行内子项「${n.suggestedName || "子项"}」（命中 ${n.matchedCount} 项）` : n.purpose === "watch_action_button" ? `已选取页面操作按钮「${n.suggestedName || "操作"}」` : n.purpose === "watch_action_input" ? n.isInputElement ? `已选取意见输入框「${n.suggestedName || "输入框"}」` : "已选取输入区域（非原生 input/textarea，请核对选择器）" : `已选取二次确认按钮「${n.suggestedName || "确认"}」`;
 						B("ok", e);
-					} else n.purpose === "auto_click_trigger" || n.purpose === "auto_click_target" ? (t("rules"), k(null), B("ok", n.purpose === "auto_click_trigger" ? `已锁定弹框触发元素「${(n.sampleText || n.suggestedName || "元素").slice(0, 14)}」` : `已锁定弹框点击按钮「${(n.sampleText || n.suggestedName || "按钮").slice(0, 14)}」，请确认后保存`)) : (t("rules"), j(!1), k((e) => e || w({
+					} else n.purpose === "auto_click_trigger" || n.purpose === "auto_click_target" ? (t("rules"), O(null), B("ok", n.purpose === "auto_click_trigger" ? `已锁定弹框触发元素「${(n.sampleText || n.suggestedName || "元素").slice(0, 14)}」` : `已锁定弹框点击按钮「${(n.sampleText || n.suggestedName || "按钮").slice(0, 14)}」，请确认后保存`)) : (t("rules"), A(!1), O((e) => e || ne({
 						name: `${n.pageTitle.slice(0, 20)} 监控`,
 						urlPattern: n.pageUrl.split("#")[0],
 						targetUrl: n.pageUrl,
@@ -18879,24 +18882,24 @@ function yn() {
 		};
 		chrome.storage.onChanged.addListener(n);
 		let i = (e) => {
-			e?.type === "SENTINEL_PICKER_CLOSED" && oe(null);
+			e?.type === "SENTINEL_PICKER_CLOSED" && se(null);
 		};
 		return chrome.runtime.onMessage.addListener(i), () => {
 			window.clearInterval(e), chrome.storage.onChanged.removeListener(n), chrome.runtime.onMessage.removeListener(i);
 		};
 	}, [ft, B]), (0, l.useEffect)(() => {
-		if (N === null) return;
+		if (M === null) return;
 		let e = (e) => {
-			chrome.tabs.sendMessage(N, {
+			chrome.tabs.sendMessage(M, {
 				type: "SENTINEL_PICKER_KEY",
 				key: e
-			}).catch(() => {}), e === "Escape" && oe(null);
+			}).catch(() => {}), e === "Escape" && se(null);
 		}, t = (t) => {
 			let n = t.target?.tagName?.toLowerCase();
 			n !== "input" && n !== "textarea" && n !== "select" && (t.key === "ArrowUp" || t.key === "ArrowDown" || t.key === "Enter" || t.key === "Escape" || t.key === " " || t.key === "Backspace" || t.key.toLowerCase() === "l" || t.key.toLowerCase() === "r") && (t.preventDefault(), e(t.key));
 		};
 		return window.addEventListener("keydown", t, !0), () => window.removeEventListener("keydown", t, !0);
-	}, [N]);
+	}, [M]);
 	let pt = async () => {
 		let e = await chrome.tabs.query({
 			active: !0,
@@ -18947,12 +18950,12 @@ function yn() {
 					files: ["content/content.js"]
 				});
 			}
-			await chrome.tabs.sendMessage(n.id, r), oe(n.id), ce(t.purpose), B("info", i);
+			await chrome.tabs.sendMessage(n.id, r), se(n.id), le(t.purpose), B("info", i);
 		} catch (e) {
 			B("err", `无法在该页面启动圈选器：${e instanceof Error ? e.message : String(e)}`);
 		}
 	}, ht = async () => {
-		let e = await pt(), t = e?.url && /^https?:\/\//i.test(e.url) ? e.url : "", r = w({
+		let e = await pt(), t = e?.url && /^https?:\/\//i.test(e.url) ? e.url : "", r = ne({
 			name: e?.title ? `${e.title.slice(0, 16)} 接口监听` : "SPA 接口 JSON 监听",
 			urlPattern: t ? t.split("#")[0] : "",
 			targetUrl: t,
@@ -18961,15 +18964,15 @@ function yn() {
 			scheduleEnabled: !0,
 			scheduleIntervalMin: 5
 		});
-		n.defaultClipSessionKey && (r.actions.astrorderAgent.sessionKey = n.defaultClipSessionKey), j(!0), k(r);
+		n.defaultClipSessionKey && (r.actions.astrorderAgent.sessionKey = n.defaultClipSessionKey), A(!0), O(r);
 	}, _t = async (e) => {
-		let t = T.find((t) => t.id === e);
+		let t = w.find((t) => t.id === e);
 		if (!t) return;
 		let r = await pt(), i = r?.url && /^https?:\/\//i.test(r.url) ? r.url : "", a = t.build(i);
-		n.defaultClipSessionKey && (a.actions.astrorderAgent.sessionKey = n.defaultClipSessionKey), j(!1), k(a);
+		n.defaultClipSessionKey && (a.actions.astrorderAgent.sessionKey = n.defaultClipSessionKey), A(!1), O(a);
 	}, vt = async (e) => {
 		let t = await be(e);
-		a(t), k(null), j(!1), B("ok", `已保存规则「${e.name}」`);
+		a(t), O(null), A(!1), B("ok", `已保存规则「${e.name}」`);
 	}, yt = async (e) => {
 		let t = await be({
 			...e,
@@ -18992,7 +18995,7 @@ function yn() {
 		let t = await Ve(e);
 		u(t), B("info", "已删除弹框自动点击规则");
 	}, wt = async (e) => {
-		ue(e);
+		N(e);
 		try {
 			let t = await chrome.runtime.sendMessage({
 				type: "SENTINEL_RUN_RULE_NOW",
@@ -19000,7 +19003,7 @@ function yn() {
 			});
 			t?.ok ? B("ok", `检测结果：${t.summary || t.status}`) : B("err", t?.error || "检测失败");
 		} finally {
-			ue(null);
+			N(null);
 		}
 	}, Tt = async (e = !0) => {
 		_(!0);
@@ -19030,7 +19033,7 @@ function yn() {
 			let r = [...i];
 			for (let e of n) {
 				if (!e || typeof e != "object" || !e.name) continue;
-				let t = w({
+				let t = ne({
 					...e,
 					id: e.id || void 0
 				}), n = r.findIndex((e) => e.id === t.id);
@@ -19103,11 +19106,11 @@ function yn() {
 			...n,
 			globalRedactPatterns: et.split("\n").map((e) => e.trim()).filter(Boolean)
 		};
-		if (await ve(e), r(e), !e.pairingToken.trim()) E(!1), rt(!1), B("info", "设置已保存（未填配对 Token，可使用浏览器通知与 Webhook）");
+		if (await ve(e), r(e), !e.pairingToken.trim()) T(!1), rt(!1), B("info", "设置已保存（未填配对 Token，可使用浏览器通知与 Webhook）");
 		else try {
 			await v(e);
 			let t = await y(e);
-			ne(t), await De(t), E(!0);
+			re(t), await De(t), T(!0);
 			let n = "";
 			try {
 				let e = await chrome.runtime.sendMessage({
@@ -19118,7 +19121,7 @@ function yn() {
 			} catch {}
 			B("ok", `已连通星序！同步到 ${t.agents.length} 个 Agent、${t.sessions.length} 个会话、${t.bots.length} 个 Bot${n}`);
 		} catch (e) {
-			E(!1), B("err", `连接星序失败：${e instanceof Error ? e.message : String(e)}`);
+			T(!1), B("err", `连接星序失败：${e instanceof Error ? e.message : String(e)}`);
 		} finally {
 			rt(!1);
 		}
@@ -19151,7 +19154,7 @@ function yn() {
 				goal: e,
 				mode: "monitor",
 				sniff: r.sniff
-			}), a = C?.bots?.find((e) => e.slug === "web-sentinel" || e.id === "plugin-bot-web-sentinel"), o = w({
+			}), a = C?.bots?.find((e) => e.slug === "web-sentinel" || e.id === "plugin-bot-web-sentinel"), o = ne({
 				name: i.task_name || `${r.sniff.pageTitle.slice(0, 18)} 监控`,
 				urlPattern: r.sniff.pageUrl.split("#")[0],
 				targetUrl: r.sniff.pageUrl,
@@ -19162,7 +19165,7 @@ function yn() {
 				scheduleEnabled: !0,
 				scheduleIntervalMin: 5
 			});
-			a && (o.actions.astrorderAgent.mode = "bot", o.actions.astrorderAgent.bot = a.slug || a.id), j(!1), k(o), i.item_selector && chrome.tabs.sendMessage(t.id, {
+			a && (o.actions.astrorderAgent.mode = "bot", o.actions.astrorderAgent.bot = a.slug || a.id), A(!1), O(o), i.item_selector && chrome.tabs.sendMessage(t.id, {
 				type: "SENTINEL_PREVIEW_HIGHLIGHT",
 				itemSelector: i.item_selector,
 				message: "AI 已锁定监控区域并高亮预览，确认后点击保存规则"
@@ -19197,11 +19200,11 @@ function yn() {
 							}),
 							/* @__PURE__ */ (0, z.jsx)("span", { className: "sp-vsep" }),
 							/* @__PURE__ */ (0, z.jsxs)("span", {
-								className: `sp-conn-inline${re ? " ok" : ""}`,
+								className: `sp-conn-inline${ie ? " ok" : ""}`,
 								children: [/* @__PURE__ */ (0, z.jsx)("span", {
-									className: `sp-diode ${re ? "green" : "amber"}`,
+									className: `sp-diode ${ie ? "green" : "amber"}`,
 									"aria-hidden": "true"
-								}), re ? "已就绪" : "待配对"]
+								}), ie ? "已就绪" : "待配对"]
 							})
 						]
 					}), /* @__PURE__ */ (0, z.jsx)("button", {
@@ -19274,7 +19277,7 @@ function yn() {
 			/* @__PURE__ */ (0, z.jsxs)("main", {
 				className: "sp-body",
 				children: [
-					N !== null && /* @__PURE__ */ (0, z.jsxs)("div", {
+					M !== null && /* @__PURE__ */ (0, z.jsxs)("div", {
 						className: "sp-card sp-checkpoint-banner",
 						children: [
 							/* @__PURE__ */ (0, z.jsxs)("div", {
@@ -19286,10 +19289,10 @@ function yn() {
 									type: "button",
 									className: "sp-btn ghost sm",
 									onClick: () => {
-										chrome.tabs.sendMessage(N, {
+										chrome.tabs.sendMessage(M, {
 											type: "SENTINEL_PICKER_KEY",
 											key: "Escape"
-										}).catch(() => {}), oe(null);
+										}).catch(() => {}), se(null);
 									},
 									children: "退出圈选"
 								})]
@@ -19310,7 +19313,7 @@ function yn() {
 									/* @__PURE__ */ (0, z.jsx)("button", {
 										type: "button",
 										className: "sp-btn sm",
-										onClick: () => void chrome.tabs.sendMessage(N, {
+										onClick: () => void chrome.tabs.sendMessage(M, {
 											type: "SENTINEL_PICKER_KEY",
 											key: "ArrowUp"
 										}).catch(() => {}),
@@ -19319,16 +19322,16 @@ function yn() {
 									/* @__PURE__ */ (0, z.jsx)("button", {
 										type: "button",
 										className: "sp-btn sm",
-										onClick: () => void chrome.tabs.sendMessage(N, {
+										onClick: () => void chrome.tabs.sendMessage(M, {
 											type: "SENTINEL_PICKER_KEY",
 											key: "ArrowDown"
 										}).catch(() => {}),
 										children: "↓ 缩小一级"
 									}),
-									se === "rule" && /* @__PURE__ */ (0, z.jsx)("button", {
+									ce === "rule" && /* @__PURE__ */ (0, z.jsx)("button", {
 										type: "button",
 										className: "sp-btn sm",
-										onClick: () => void chrome.tabs.sendMessage(N, {
+										onClick: () => void chrome.tabs.sendMessage(M, {
 											type: "SENTINEL_PICKER_KEY",
 											key: "l"
 										}).catch(() => {}),
@@ -19337,7 +19340,7 @@ function yn() {
 									/* @__PURE__ */ (0, z.jsx)("button", {
 										type: "button",
 										className: "sp-btn sm",
-										onClick: () => void chrome.tabs.sendMessage(N, {
+										onClick: () => void chrome.tabs.sendMessage(M, {
 											type: "SENTINEL_PICKER_KEY",
 											key: " "
 										}).catch(() => {}),
@@ -19346,7 +19349,7 @@ function yn() {
 									/* @__PURE__ */ (0, z.jsx)("button", {
 										type: "button",
 										className: "sp-btn accent sm",
-										onClick: () => void chrome.tabs.sendMessage(N, {
+										onClick: () => void chrome.tabs.sendMessage(M, {
 											type: "SENTINEL_PICKER_KEY",
 											key: "Enter"
 										}).catch(() => {}),
@@ -19356,22 +19359,22 @@ function yn() {
 							})
 						]
 					}),
-					D && /* @__PURE__ */ (0, z.jsx)("div", {
-						role: D.kind === "err" ? "alert" : "status",
-						"aria-live": D.kind === "err" ? "assertive" : "polite",
-						className: `sp-banner ${D.kind === "ok" ? "ok" : D.kind === "err" ? "err" : ""}`,
-						children: D.text
+					E && /* @__PURE__ */ (0, z.jsx)("div", {
+						role: E.kind === "err" ? "alert" : "status",
+						"aria-live": E.kind === "err" ? "assertive" : "polite",
+						className: `sp-banner ${E.kind === "ok" ? "ok" : E.kind === "err" ? "err" : ""}`,
+						children: E.text
 					}),
-					e === "rules" && (O ? /* @__PURE__ */ (0, z.jsx)(ln, {
-						initialRule: O,
-						autoOpenXhrPicker: A,
+					e === "rules" && (D ? /* @__PURE__ */ (0, z.jsx)(ln, {
+						initialRule: D,
+						autoOpenXhrPicker: k,
 						targets: C,
-						pickedElement: ae,
-						onClearPicked: () => M(null),
+						pickedElement: oe,
+						onClearPicked: () => j(null),
 						onStartPicker: (e) => void mt(e),
 						onSave: vt,
 						onCancel: () => {
-							k(null), j(!1);
+							O(null), A(!1);
 						}
 					}) : /* @__PURE__ */ (0, z.jsxs)(z.Fragment, { children: [
 						/* @__PURE__ */ (0, z.jsxs)("section", {
@@ -19487,7 +19490,7 @@ function yn() {
 										type: "button",
 										className: "sp-flat-act is-primary",
 										onClick: () => {
-											j(!1), k(w());
+											A(!1), O(ne());
 										},
 										children: [/* @__PURE__ */ (0, z.jsx)(ut, { size: 11 }), " 新建"]
 									}),
@@ -19614,9 +19617,9 @@ function yn() {
 										children: [/* @__PURE__ */ (0, z.jsxs)("button", {
 											type: "button",
 											className: "sp-flat-act is-primary",
-											disabled: le === e.id,
+											disabled: ue === e.id,
 											onClick: () => void wt(e.id),
-											children: [/* @__PURE__ */ (0, z.jsx)(Xe, { size: 10 }), le === e.id ? "检测中…" : "立即检测"]
+											children: [/* @__PURE__ */ (0, z.jsx)(Xe, { size: 10 }), ue === e.id ? "检测中…" : "立即检测"]
 										}), /* @__PURE__ */ (0, z.jsxs)("div", {
 											className: "sp-row",
 											style: { gap: 8 },
@@ -19624,7 +19627,7 @@ function yn() {
 												type: "button",
 												className: "sp-flat-act",
 												onClick: () => {
-													j(!1), k(e);
+													A(!1), O(e);
 												},
 												children: "编辑"
 											}), /* @__PURE__ */ (0, z.jsx)("button", {
@@ -19641,8 +19644,8 @@ function yn() {
 						/* @__PURE__ */ (0, z.jsx)(gt, {
 							rules: c,
 							states: d,
-							pickedElement: ae,
-							onClearPicked: () => M(null),
+							pickedElement: oe,
+							onClearPicked: () => j(null),
 							onStartPicker: (e) => void mt(e),
 							onSaveRule: xt,
 							onToggleRule: St,
@@ -19654,7 +19657,7 @@ function yn() {
 							open: i.length === 0,
 							children: [/* @__PURE__ */ (0, z.jsxs)("summary", { children: [/* @__PURE__ */ (0, z.jsxs)("span", { children: [
 								"场景快速模板（",
-								T.length,
+								w.length,
 								"）"
 							] }), /* @__PURE__ */ (0, z.jsx)("span", {
 								style: {
@@ -19664,7 +19667,7 @@ function yn() {
 								children: "列表 · 价格 · 接口"
 							})] }), /* @__PURE__ */ (0, z.jsx)("div", {
 								className: "sp-preset-grid",
-								children: T.map((e) => /* @__PURE__ */ (0, z.jsxs)("button", {
+								children: w.map((e) => /* @__PURE__ */ (0, z.jsxs)("button", {
 									type: "button",
 									className: "sp-preset-card",
 									onClick: () => void _t(e.id),
@@ -19691,8 +19694,8 @@ function yn() {
 						targets: C,
 						defaultSessionKey: n.defaultClipSessionKey,
 						defaultBot: n.defaultClipBot || C?.bots?.find((e) => e.slug === "web-sentinel" || e.id === "plugin-bot-web-sentinel")?.slug || "",
-						pickedElement: ae,
-						onClearPicked: () => M(null),
+						pickedElement: oe,
+						onClearPicked: () => j(null),
 						onStartPicker: (e) => void mt(e),
 						onFlash: B
 					}),
@@ -20162,7 +20165,7 @@ function yn() {
 				className: "sp-footer-bar",
 				children: [/* @__PURE__ */ (0, z.jsxs)("span", {
 					className: "sp-footer-left",
-					children: [/* @__PURE__ */ (0, z.jsx)("span", { className: `sp-diode ${re ? "green" : "amber"}` }), /* @__PURE__ */ (0, z.jsx)("span", { children: V })]
+					children: [/* @__PURE__ */ (0, z.jsx)("span", { className: `sp-diode ${ie ? "green" : "amber"}` }), /* @__PURE__ */ (0, z.jsx)("span", { children: V })]
 				}), /* @__PURE__ */ (0, z.jsx)("span", { children: "ASTRORDER ET66" })]
 			})
 		]

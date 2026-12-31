@@ -1003,15 +1003,19 @@ export function ScrapePanel({
     }
     setTestingPreSteps(true)
     try {
-      await ensureContentOnTab(tab.id)
       const params = collectTaskRuntimeParams(task)
-      const res = (await chrome.tabs.sendMessage(tab.id, {
-        type: 'SENTINEL_RUN_SCRAPE_STEPS',
+      const res = (await chrome.runtime.sendMessage({
+        type: 'SENTINEL_RUN_PRE_STEPS_ON_TAB',
+        tabId: tab.id,
         steps: task.preSteps,
         params,
-      })) as { ok?: boolean; executedCount?: number; logs?: string[]; error?: string } | undefined
+      })) as { ok?: boolean; executedCount?: number; reloadedCount?: number; logs?: string[]; error?: string } | undefined
       if (res?.ok) {
-        onFlash('ok', `前置操作试跑成功（执行 ${res.executedCount || 0} 步）：${(res.logs || []).slice(-2).join(' · ') || '已完成'}`)
+        const reloadHint = res.reloadedCount ? `（自动等待页面刷新 ${res.reloadedCount} 次）` : ''
+        onFlash(
+          'ok',
+          `前置操作试跑成功（执行 ${res.executedCount || 0} 步${reloadHint}）：${(res.logs || []).slice(-2).join(' · ') || '已完成'}`,
+        )
       } else {
         onFlash('err', `前置操作失败：${res?.error || '未收到页面响应'}`)
       }
@@ -1931,7 +1935,7 @@ export function ScrapePanel({
                         <input
                           type="number"
                           min={100}
-                          max={15000}
+                          max={30000}
                           className="sp-input"
                           style={{ width: 74, minBlockSize: 24, padding: '2px 6px', fontSize: 11.5 }}
                           value={step.ms ?? (step.type === 'wait' ? 1000 : 600)}
