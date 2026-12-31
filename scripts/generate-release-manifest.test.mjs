@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -107,6 +108,137 @@ test('generateReleaseManifest indexes on-demand components and delta archives wi
     const sums = readFileSync(path.join(dir, 'SHA256SUMS'), 'utf8').trim().split('\n')
     assert.equal(sums.length, 6)
     assert.ok(!sums.some((l) => l.includes('delta-meta.json')))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('generateReleaseManifest reuses and prunes unchanged on-demand components from previous release', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'astrorder-manifest-reuse-'))
+  try {
+    const puttyBytes = Buffer.from('unchanged-putty-bytes')
+    const robotsBytes = Buffer.from('unchanged-robots-bytes')
+    const newHelperBytes = Buffer.from('updated-helper-bytes-v0.2.4')
+    const shaOf = (buf) => createHash('sha256').update(buf).digest('hex')
+
+    writeFileSync(path.join(dir, 'Astrorder-Setup-0.2.4.exe'), 'nsis-v0.2.4')
+    writeFileSync(path.join(dir, 'astrorder-bastion-putty-windows-amd64.exe'), puttyBytes)
+    writeFileSync(path.join(dir, 'astrorder-studio-robots.tar.gz'), robotsBytes)
+    writeFileSync(path.join(dir, 'astrorder-helpers-linux-amd64.tar.gz'), newHelperBytes)
+
+    const prevManifestPath = path.join(dir, '..', 'prev-manifest-test.json')
+    writeFileSync(
+      prevManifestPath,
+      JSON.stringify({
+        version: '0.2.3',
+        tag: 'v0.2.3',
+        components: {
+          'bastion-putty-windows-amd64': {
+            filename: 'astrorder-bastion-putty-windows-amd64.exe',
+            url: 'https://github.com/glwlg/astrorder/releases/download/v0.2.2/astrorder-bastion-putty-windows-amd64.exe',
+            sha256: shaOf(puttyBytes),
+            size: puttyBytes.length,
+            kind: 'binary',
+          },
+          'studio-robots': {
+            filename: 'astrorder-studio-robots.tar.gz',
+            url: 'https://github.com/glwlg/astrorder/releases/download/v0.1.22/astrorder-studio-robots.tar.gz',
+            sha256: shaOf(robotsBytes),
+            size: robotsBytes.length,
+            kind: 'studio-robots-tar-gz',
+          },
+          'helpers-linux-amd64': {
+            filename: 'astrorder-helpers-linux-amd64.tar.gz',
+            url: 'https://github.com/glwlg/astrorder/releases/download/v0.2.3/astrorder-helpers-linux-amd64.tar.gz',
+            sha256: shaOf(Buffer.from('older-helper-bytes-v0.2.3')),
+            size: 25,
+            kind: 'helpers-tar-gz',
+          },
+        },
+      }),
+    )
+
+    try {
+      execFileSync(
+        process.execPath,
+        [
+          scriptPath,
+          '--dir',
+          dir,
+          '--version',
+          '0.2.4',
+          '--repo',
+          'glwlg/astrorder',
+          '--previous-manifest',
+          prevManifestPath,
+          '--prune-unchanged-components',
+        ],
+        { encoding: 'utf8' },
+      )
+    } finally {
+      rmSync(prevManifestPath, { force: true })
+    }
+
+    const written = JSON.parse(readFileSync(path.join(dir, 'release-manifest.json'), 'utf8'))
+    assert.equal(
+      written.components['bastion-putty-windows-amd64'].url,
+      'https://github.com/glwlg/astrorder/releases/download/v0.2.2/astrorder-bastion-putty-windows-amd64.exe',
+    )
+    assert.equal(written.components['bastion-putty-windows-amd64'].sha256, shaOf(puttyBytes))
+    assert.equal(
+      written.components['studio-robots'].url,
+      'https://github.com/glwlg/astrorder/releases/download/v0.1.22/astrorder-studio-robots.tar.gz',
+    )
+    assert.equal(
+      written.components['helpers-linux-amd64'].url,
+      'https://github.com/glwlg/astrorder/releases/download/v0.2.4/astrorder-helpers-linux-amd64.tar.gz',
+    )
+
+    // Unchanged components are pruned from upload dir and excluded from this release's SHA256SUMS.
+    assert.equal(existsSync(path.join(dir, 'astrorder-bastion-putty-windows-amd64.exe')), false)
+    assert.equal(existsSync(path.join(dir, 'astrorder-studio-robots.tar.gz')), false)
+    assert.equal(existsSync(path.join(dir, 'astrorder-helpers-linux-amd64.tar.gz')), true)
+
+    const sums = readFileSync(path.join(dir, 'SHA256SUMS'), 'utf8').trim().split('\n')
+    assert.equal(sums.length, 2)
+    assert.ok(sums.some((l) => l.endsWith('  Astrorder-Setup-0.2.4.exe')))
+    assert.ok(sums.some((l) => l.endsWith('  astrorder-helpers-linux-amd64.tar.gz')))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('generateReleaseManifest rejects untrusted previous component URL from another repo', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'astrorder-manifest-untrusted-'))
+  try {
+    const puttyBytes = Buffer.from('putty-bytes')
+    const puttySHA = createHash('sha256').update(puttyBytes).digest('hex')
+    writeFileSync(path.join(dir, 'astrorder-bastion-putty-windows-amd64.exe'), puttyBytes)
+
+    const { manifest, reusedComponents } = generateReleaseManifest({
+      dir,
+      version: '0.2.4',
+      repo: 'glwlg/astrorder',
+      previousManifest: {
+        components: {
+          'bastion-putty-windows-amd64': {
+            filename: 'astrorder-bastion-putty-windows-amd64.exe',
+            url: 'https://github.com/evil/repo/releases/download/v0.2.3/astrorder-bastion-putty-windows-amd64.exe',
+            sha256: puttySHA,
+            size: puttyBytes.length,
+            kind: 'binary',
+          },
+        },
+      },
+      pruneUnchangedComponents: true,
+    })
+
+    assert.equal(reusedComponents.length, 0)
+    assert.equal(
+      manifest.components['bastion-putty-windows-amd64'].url,
+      'https://github.com/glwlg/astrorder/releases/download/v0.2.4/astrorder-bastion-putty-windows-amd64.exe',
+    )
+    assert.equal(existsSync(path.join(dir, 'astrorder-bastion-putty-windows-amd64.exe')), true)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

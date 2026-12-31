@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -9,12 +9,39 @@ function hashFile(filePath) {
   return createHash('sha256').update(readFileSync(filePath)).digest('hex')
 }
 
+function resolveReusableComponentURL(prevEntry, { name, sha256, size, kind, repo }) {
+  if (!prevEntry || typeof prevEntry !== 'object') {
+    return ''
+  }
+  const prevSHA = String(prevEntry.sha256 || '').trim().toLowerCase()
+  if (!prevSHA || prevSHA !== sha256.toLowerCase()) {
+    return ''
+  }
+  if (Number(prevEntry.size) !== size) {
+    return ''
+  }
+  if (String(prevEntry.filename || '').trim() !== name) {
+    return ''
+  }
+  if (prevEntry.kind && prevEntry.kind !== kind) {
+    return ''
+  }
+  const prevURL = String(prevEntry.url || '').trim()
+  const expectedPrefix = `https://github.com/${repo}/releases/download/`
+  if (!prevURL.startsWith(expectedPrefix)) {
+    return ''
+  }
+  return prevURL
+}
+
 export function generateReleaseManifest({
   dir,
   version,
   repo = 'glwlg/astrorder',
   notes = '',
   publishedAt = new Date().toISOString(),
+  previousManifest = null,
+  pruneUnchangedComponents = false,
 }) {
   const cleanVersion = String(version || '').trim().replace(/^v/i, '')
   if (!cleanVersion) {
@@ -31,9 +58,49 @@ export function generateReleaseManifest({
   const components = {}
   const delta = {}
   const checksumLines = []
+  const reusedComponents = []
+
+  const prevComponents =
+    previousManifest && typeof previousManifest === 'object' && previousManifest.components && typeof previousManifest.components === 'object'
+      ? previousManifest.components
+      : null
 
   const recordChecksum = (filename, sha256) => {
     checksumLines.push(`${sha256}  ${filename}`)
+  }
+
+  const registerComponent = (key, kind, { name, fullPath, size, sha256 }) => {
+    const reusedURL = resolveReusableComponentURL(prevComponents?.[key], { name, sha256, size, kind, repo })
+    if (reusedURL) {
+      components[key] = {
+        filename: name,
+        url: reusedURL,
+        sha256,
+        size,
+        kind,
+      }
+      reusedComponents.push({
+        key,
+        filename: name,
+        url: reusedURL,
+        sha256,
+        pruned: Boolean(pruneUnchangedComponents),
+      })
+      if (pruneUnchangedComponents) {
+        unlinkSync(fullPath)
+      } else {
+        recordChecksum(name, sha256)
+      }
+      return
+    }
+    components[key] = {
+      filename: name,
+      url: `${baseURL}/${name}`,
+      sha256,
+      size,
+      kind,
+    }
+    recordChecksum(name, sha256)
   }
 
   let deltaMetaMap = null
@@ -113,40 +180,19 @@ export function generateReleaseManifest({
     const helperPackMatch = /^astrorder-helpers-(linux|darwin)-(amd64|arm64)\.tar\.gz$/i.exec(name)
     if (helperPackMatch) {
       const key = `helpers-${helperPackMatch[1].toLowerCase()}-${helperPackMatch[2].toLowerCase()}`
-      components[key] = {
-        filename: name,
-        url: `${baseURL}/${name}`,
-        sha256,
-        size,
-        kind: 'helpers-tar-gz',
-      }
-      recordChecksum(name, sha256)
+      registerComponent(key, 'helpers-tar-gz', { name, fullPath, size, sha256 })
       continue
     }
 
     const puttyMatch = /^astrorder-bastion-putty-(windows)-(amd64|arm64)\.exe$/i.exec(name)
     if (puttyMatch) {
       const key = `bastion-putty-${puttyMatch[1].toLowerCase()}-${puttyMatch[2].toLowerCase()}`
-      components[key] = {
-        filename: name,
-        url: `${baseURL}/${name}`,
-        sha256,
-        size,
-        kind: 'binary',
-      }
-      recordChecksum(name, sha256)
+      registerComponent(key, 'binary', { name, fullPath, size, sha256 })
       continue
     }
 
     if (lower === 'astrorder-studio-robots.tar.gz') {
-      components['studio-robots'] = {
-        filename: name,
-        url: `${baseURL}/${name}`,
-        sha256,
-        size,
-        kind: 'studio-robots-tar-gz',
-      }
-      recordChecksum(name, sha256)
+      registerComponent('studio-robots', 'studio-robots-tar-gz', { name, fullPath, size, sha256 })
       continue
     }
 
@@ -176,7 +222,7 @@ export function generateReleaseManifest({
 
   writeFileSync(path.join(dir, 'SHA256SUMS'), checksumLines.join('\n') + (checksumLines.length ? '\n' : ''))
   writeFileSync(path.join(dir, 'release-manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
-  return { manifest, checksumLines }
+  return { manifest, checksumLines, reusedComponents }
 }
 
 function main(argv) {
@@ -184,9 +230,16 @@ function main(argv) {
   let version = process.env.ASTRORDER_VERSION || ''
   let repo = process.env.ASTRORDER_UPDATE_REPO || 'glwlg/astrorder'
   let notes = ''
+  let previousManifest = null
+  let pruneUnchangedComponents = false
 
-  for (let i = 0; i < argv.length; i += 2) {
+  for (let i = 0; i < argv.length; ) {
     const flag = argv[i]
+    if (flag === '--prune-unchanged-components') {
+      pruneUnchangedComponents = true
+      i += 1
+      continue
+    }
     const value = argv[i + 1]
     if (!value) throw new Error(`Missing value for ${flag}`)
     if (flag === '--dir') dir = path.resolve(value)
@@ -199,8 +252,15 @@ function main(argv) {
         throw new Error(`Notes file not found: ${notesPath}`)
       }
       notes = readFileSync(notesPath, 'utf8').trim()
+    } else if (flag === '--previous-manifest') {
+      const prevPath = path.resolve(value)
+      if (existsSync(prevPath)) {
+        previousManifest = JSON.parse(readFileSync(prevPath, 'utf8'))
+      }
+    } else {
+      throw new Error(`Unknown flag: ${flag}`)
     }
-    else throw new Error(`Unknown flag: ${flag}`)
+    i += 2
   }
 
   if (!version) {
@@ -209,7 +269,21 @@ function main(argv) {
       version = readFileSync(versionFile, 'utf8').trim()
     }
   }
-  const result = generateReleaseManifest({ dir, version, repo, notes })
+  const result = generateReleaseManifest({
+    dir,
+    version,
+    repo,
+    notes,
+    previousManifest,
+    pruneUnchangedComponents,
+  })
+  if (result.reusedComponents.length > 0) {
+    for (const item of result.reusedComponents) {
+      console.error(
+        `[manifest] reused unchanged component ${item.key} from ${item.url} (pruned=${item.pruned})`,
+      )
+    }
+  }
   console.log(JSON.stringify(result.manifest, null, 2))
 }
 

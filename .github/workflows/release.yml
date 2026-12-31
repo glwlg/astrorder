@@ -280,6 +280,7 @@ jobs:
           fi
           ls -lh release-artifacts
       - name: Generate release notes
+        id: release_notes
         shell: bash
         run: |
           TAG="${{ needs.prepare.outputs.tag }}"
@@ -288,6 +289,7 @@ jobs:
           git fetch origin --tags --force >/dev/null 2>&1 || true
           git fetch --tags --unshallow >/dev/null 2>&1 || true
           PREV_TAG="$(git tag --sort=-v:refname 'v*' | grep -vxF "$TAG" | head -n 1 || true)"
+          echo "prev_tag=${PREV_TAG}" >> "$GITHUB_OUTPUT"
           {
             echo "## 更新内容"
             echo ""
@@ -313,13 +315,73 @@ jobs:
           cat release-notes.md
       - name: Generate unified SHA256SUMS and release-manifest.json
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          PREV_TAG="${{ steps.release_notes.outputs.prev_tag }}"
+          REPO="${{ github.repository }}"
+          PREV_MANIFEST_ARGS=()
+          rm -f prev-release-manifest.json
+          if [[ -n "$PREV_TAG" ]]; then
+            if gh release download "$PREV_TAG" -p release-manifest.json -O prev-release-manifest.json >/dev/null 2>&1; then
+              # Verify historical component URLs still exist on GitHub Releases before reusing & pruning.
+              if REPO="$REPO" node -e '
+                const fs = require("node:fs");
+                const { execFileSync } = require("node:child_process");
+                const repo = process.env.REPO || "";
+                const data = JSON.parse(fs.readFileSync("prev-release-manifest.json", "utf8"));
+                const comps = data && typeof data.components === "object" ? data.components : {};
+                const tagAssetsCache = new Map();
+                const hasLiveAsset = (tag, filename) => {
+                  if (!tagAssetsCache.has(tag)) {
+                    try {
+                      const out = execFileSync("gh", ["release", "view", tag, "--repo", repo, "--json", "assets"], { encoding: "utf8" });
+                      const parsed = JSON.parse(out);
+                      tagAssetsCache.set(tag, new Set((parsed.assets || []).map((a) => a.name)));
+                    } catch {
+                      tagAssetsCache.set(tag, new Set());
+                    }
+                  }
+                  return tagAssetsCache.get(tag).has(filename);
+                };
+                const prefix = `https://github.com/${repo}/releases/download/`;
+                for (const [k, v] of Object.entries(comps)) {
+                  const u = String(v && v.url || "");
+                  if (!u.startsWith(prefix)) {
+                    delete comps[k];
+                    continue;
+                  }
+                  const rest = u.slice(prefix.length);
+                  const slash = rest.indexOf("/");
+                  if (slash <= 0) {
+                    delete comps[k];
+                    continue;
+                  }
+                  const tag = decodeURIComponent(rest.slice(0, slash));
+                  const file = decodeURIComponent(rest.slice(slash + 1));
+                  if (!hasLiveAsset(tag, file)) {
+                    console.error(`[manifest] dropping stale previous component ${k}: ${tag}/${file}`);
+                    delete comps[k];
+                  }
+                }
+                fs.writeFileSync("prev-release-manifest.json", JSON.stringify(data, null, 2));
+              '; then
+                PREV_MANIFEST_ARGS=(--previous-manifest prev-release-manifest.json --prune-unchanged-components)
+              else
+                echo "[manifest] warning: could not validate previous release-manifest.json; uploading all components fresh" >&2
+                rm -f prev-release-manifest.json
+              fi
+            else
+              rm -f prev-release-manifest.json
+            fi
+          fi
           node scripts/generate-release-manifest.mjs \
             --dir release-artifacts \
             --version "${{ needs.prepare.outputs.version }}" \
             --repo "${{ github.repository }}" \
-            --notes-file release-notes.md
-          rm -f release-artifacts/delta-meta.json
+            --notes-file release-notes.md \
+            "${PREV_MANIFEST_ARGS[@]}"
+          rm -f release-artifacts/delta-meta.json prev-release-manifest.json
           ls -lh release-artifacts
       - name: Publish GitHub Release
         shell: bash
