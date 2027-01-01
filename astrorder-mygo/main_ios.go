@@ -37,6 +37,15 @@ func main() {
 	mygo.App.OnOpenURL(func(u string) {
 		app.HandleOpenURL(u)
 	})
+	mygo.Power.OnSuspend(func() {
+		app.HandleEnterBackground()
+	})
+	mygo.Power.OnResume(func() {
+		app.HandleForegroundResume("power_resume")
+	})
+	mygo.App.OnDidBecomeActive(func() {
+		app.HandleForegroundResume("did_become_active")
+	})
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		_ = store.FlushComposerDrafts()
 		_ = store.FlushMessageCache()

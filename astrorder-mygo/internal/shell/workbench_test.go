@@ -417,7 +417,8 @@ func makeRichWorkbenchStore(t *testing.T) (*state.Store, *perf.Collector, api.Se
 				{RealmID: "realm-main", AgentID: sessNoosphere.AgentID, SessionID: sessNoosphere.ID, Title: sessNoosphere.Title},
 			},
 		}
-		s.Drafts.Load("proj-astrorder", 3, []api.DraftShelfEntry{
+		draftScope, _, _ := state.ResolveProjectDraftShelf(sessMain, api.Project{}, api.Agent{ID: sessMain.AgentID, ConnectionID: "wsl"})
+		s.Drafts.Load(draftScope, 3, []api.DraftShelfEntry{
 			{
 				ID:      "draft-1",
 				SavedAt: fixedSnapshotNow.Add(-18 * time.Minute).Format(time.RFC3339),
@@ -694,11 +695,13 @@ func TestWorkbenchLiveLifecycleAndWS(t *testing.T) {
 	waitFor(t, 3*time.Second, func() bool {
 		var ok bool
 		store.Read(func(st *state.State) {
+			sess := st.Sessions[st.ActiveSessionKey]
+			draftScope, _, _ := state.ResolveProjectDraftShelf(sess, api.Project{}, st.Agents[sess.AgentID])
 			ok = st.ActiveSessionKey == api.ScopeKey("ag-1", "s-recent") &&
 				len(st.Messages[st.ActiveSessionKey]) == 1 &&
 				len(st.Composer.ModelGroups) > 0 &&
 				st.Sidecar.GitStatus.CurrentBranch == "master" &&
-				st.Drafts.Count("proj-1") == 1 &&
+				st.Drafts.Count(draftScope) == 1 &&
 				st.Noosphere.Glance.ActiveRealmName == "主域"
 		})
 		return ok

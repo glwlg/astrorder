@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"mime"
 	"os"
@@ -394,6 +395,8 @@ type viewSnapshot struct {
 	NoospherePrior   []state.NoospherePriorSegment
 	SiblingCount   int
 	Siblings       []api.Session
+	DraftScope     string
+	DraftLabel     string
 	Drafts         []state.DraftItem
 	DraftOpen      bool
 	PickerOpen     bool
@@ -583,9 +586,11 @@ func (v *View) snapshotPtr() *viewSnapshot {
 			snap.SiblingCount = len(snap.Siblings)
 		}
 
-		pid := projectIDFor(snap.Session, snap.Project)
+		draftScope, draftLabel, _ := state.ResolveProjectDraftShelf(snap.Session, snap.Project, snap.Agent)
+		snap.DraftScope = draftScope
+		snap.DraftLabel = draftLabel
 		if st.Drafts != nil {
-			snap.Drafts = st.Drafts.List(pid)
+			snap.Drafts = st.Drafts.List(draftScope)
 			snap.DraftOpen = st.Drafts.IsPopoverOpen()
 		}
 		if st.Picker != nil {
@@ -1776,6 +1781,10 @@ func (v *View) fetchDraftShelfAsync(projectID string) {
 }
 
 func (v *View) syncDraftShelfAsync(projectID string) {
+	v.syncDraftShelfOpAsync(projectID, "stash", "")
+}
+
+func (v *View) syncDraftShelfOpAsync(projectID, op, removedID string) {
 	if v.client == nil {
 		return
 	}
@@ -1793,11 +1802,62 @@ func (v *View) syncDraftShelfAsync(projectID string) {
 		defer cancel()
 		saved, err := v.client.SaveDraftShelf(ctx, scope, rev, entries)
 		if err != nil {
+			var apiErr *api.APIError
+			if errors.As(err, &apiErr) && apiErr.Status == 409 {
+				remote, gErr := v.client.GetDraftShelf(ctx, scope)
+				if gErr != nil {
+					return
+				}
+				var retryEntries []api.DraftShelfEntry
+				switch op {
+				case "clear":
+					retryEntries = []api.DraftShelfEntry{}
+				case "delete":
+					for _, e := range remote.Entries {
+						if e.ID != removedID {
+							retryEntries = append(retryEntries, e)
+						}
+					}
+					// Also preserve any newly swapped entry created locally during restore.
+					retryEntries = state.MergeDraftShelfEntries(retryEntries, entries)
+					if removedID != "" {
+						filtered := make([]api.DraftShelfEntry, 0, len(retryEntries))
+						for _, e := range retryEntries {
+							if e.ID != removedID {
+								filtered = append(filtered, e)
+							}
+						}
+						retryEntries = filtered
+					}
+				default:
+					retryEntries = state.MergeDraftShelfEntries(remote.Entries, entries)
+				}
+				if retryEntries == nil {
+					retryEntries = []api.DraftShelfEntry{}
+				}
+				saved, err = v.client.SaveDraftShelf(ctx, scope, remote.Revision, retryEntries)
+				if err != nil {
+					v.store.Update(func(st *state.State) {
+						if st.Drafts != nil {
+							st.Drafts.Load(scope, remote.Revision, remote.Entries)
+						}
+					})
+					v.invalidate()
+					return
+				}
+				v.store.Update(func(st *state.State) {
+					if st.Drafts != nil {
+						st.Drafts.Load(scope, saved.Revision, saved.Entries)
+					}
+				})
+				v.invalidate()
+				return
+			}
 			return
 		}
 		v.store.Update(func(st *state.State) {
 			if st.Drafts != nil {
-				st.Drafts.SetRevision(projectID, saved.Revision)
+				st.Drafts.SetRevision(scope, saved.Revision)
 			}
 		})
 	}()

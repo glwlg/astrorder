@@ -207,7 +207,8 @@ func TestDraftShelfInteractions(t *testing.T) {
 	var popOpen bool
 	st.Read(func(s *state.State) {
 		curInput = s.Composer.Input
-		draftCount = s.Drafts.Count("proj-astrorder")
+		scope, _, _ := state.ResolveProjectDraftShelf(s.Sessions[s.ActiveSessionKey], api.Project{}, s.Agents[s.Sessions[s.ActiveSessionKey].AgentID])
+		draftCount = s.Drafts.Count(scope)
 		popOpen = s.Drafts.IsPopoverOpen()
 	})
 	if curInput != "" {
@@ -271,7 +272,8 @@ func TestDraftShelfInteractions(t *testing.T) {
 	st.Read(func(s *state.State) {
 		curInput = s.Composer.Input
 		popOpen = s.Drafts.IsPopoverOpen()
-		shelfItems = s.Drafts.List("proj-astrorder")
+		scope, _, _ := state.ResolveProjectDraftShelf(s.Sessions[s.ActiveSessionKey], api.Project{}, s.Agents[s.Sessions[s.ActiveSessionKey].AgentID])
+		shelfItems = s.Drafts.List(scope)
 	})
 	if curInput != "先暂存这段未完成的架构说明" {
 		t.Fatalf("after restore swap: composer input = %q, want %q", curInput, "先暂存这段未完成的架构说明")
@@ -942,7 +944,8 @@ func TestNarrowSidecarOpenResponsiveLayout(t *testing.T) {
 			s.Composer.SelectedModel = "gemini-neon-xhigh"
 			s.Composer.SelectedEffort = "xhigh"
 			s.Sidecar.Open = true
-			s.Drafts.ClickStashOrToggle("proj-astrorder", "stashed item", nil)
+			scope, _, _ := state.ResolveProjectDraftShelf(s.Sessions[s.ActiveSessionKey], api.Project{}, s.Agents[s.Sessions[s.ActiveSessionKey].AgentID])
+			s.Drafts.ClickStashOrToggle(scope, "stashed item", nil)
 		})
 
 		v := New(st, nil, Callbacks{})

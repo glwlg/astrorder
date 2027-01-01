@@ -56,16 +56,151 @@ func NewDraftShelfManager() *DraftShelfManager {
 	}
 }
 
-// ScopeForProject returns the backend SQLite draft-shelf scope key for a projectID.
+// ScopeForProject returns the backend SQLite draft-shelf scope key for a projectID or canonical scope.
 func ScopeForProject(projectID string) string {
 	pid := strings.TrimSpace(projectID)
 	if pid == "" {
 		return "global"
 	}
-	if strings.HasPrefix(pid, "project:") || strings.HasPrefix(pid, "workspace:") || strings.HasPrefix(pid, "session:") {
+	if strings.HasPrefix(pid, "project-shelf:") ||
+		strings.HasPrefix(pid, "project:") ||
+		strings.HasPrefix(pid, "workspace:") ||
+		strings.HasPrefix(pid, "session:") ||
+		strings.Contains(pid, "::") {
 		return pid
 	}
 	return "project:" + pid
+}
+
+func normalizeDraftWorkspacePath(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	isWindows := (len(trimmed) >= 3 &&
+		((trimmed[0] >= 'a' && trimmed[0] <= 'z') || (trimmed[0] >= 'A' && trimmed[0] <= 'Z')) &&
+		trimmed[1] == ':' && (trimmed[2] == '\\' || trimmed[2] == '/')) ||
+		strings.HasPrefix(trimmed, `\\`) || strings.HasPrefix(trimmed, "//")
+	if !isWindows {
+		cleaned := strings.TrimRight(trimmed, "/")
+		if cleaned == "" {
+			return "/"
+		}
+		return cleaned
+	}
+	norm := strings.ReplaceAll(trimmed, `\`, "/")
+	lower := strings.ToLower(norm)
+	if strings.HasPrefix(lower, "//?/unc/") {
+		norm = "//" + norm[len("//?/unc/"):]
+	} else if len(norm) >= 7 && strings.HasPrefix(norm, "//?/") &&
+		((norm[4] >= 'a' && norm[4] <= 'z') || (norm[4] >= 'A' && norm[4] <= 'Z')) &&
+		norm[5] == ':' && norm[6] == '/' {
+		norm = norm[4:]
+	}
+	return strings.ToLower(strings.TrimRight(norm, "/"))
+}
+
+func draftWorkspaceBasename(raw string) string {
+	norm := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/"), "/")
+	if norm == "" {
+		return ""
+	}
+	if idx := strings.LastIndex(norm, "/"); idx >= 0 && idx+1 < len(norm) {
+		return norm[idx+1:]
+	}
+	return norm
+}
+
+func firstNonEmptyDraftStr(vals ...string) string {
+	for _, v := range vals {
+		if t := strings.TrimSpace(v); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+// ResolveProjectDraftShelf returns the canonical backend SQLite draft-shelf scope
+// matching frontend/src/features/chat/draftShelfScope.ts (1:1 parity across Desktop,
+// Web, and Mobile iOS) so all devices and sessions in the same project share one shelf.
+func ResolveProjectDraftShelf(sess api.Session, proj api.Project, agent api.Agent) (scope string, label string, isProjectScoped bool) {
+	conn := firstNonEmptyDraftStr(sess.ConnectionID, agent.ConnectionID, proj.ConnectionID)
+	location := "connection:local"
+	if conn != "" {
+		location = "connection:" + conn
+	}
+	effectiveWS := firstNonEmptyDraftStr(sess.WorktreeRootWorkspace, sess.Workspace, proj.Workspace)
+	if normWS := normalizeDraftWorkspacePath(effectiveWS); normWS != "" {
+		lbl := firstNonEmptyDraftStr(sess.ProjectName, proj.ProjectName, draftWorkspaceBasename(effectiveWS), normWS)
+		return "project-shelf:" + location + "::ws:" + normWS, lbl, true
+	}
+
+	pid := firstNonEmptyDraftStr(sess.ProjectID, proj.ProjectID, proj.ID)
+	if pid != "" && pid != "__no_project__" {
+		lbl := firstNonEmptyDraftStr(sess.ProjectName, proj.ProjectName, pid)
+		return "project-shelf:" + location + "::pid:" + pid, lbl, true
+	}
+
+	pname := firstNonEmptyDraftStr(sess.ProjectName, proj.ProjectName)
+	if pname != "" && !strings.EqualFold(pname, "home") {
+		return "project-shelf:" + location + "::name:" + strings.ToLower(pname), pname, true
+	}
+
+	if sess.AgentID != "" && sess.ID != "" {
+		return api.ScopeKey(sess.AgentID, sess.ID), "", false
+	}
+	return "global", "", false
+}
+
+// LegacyProjectDraftScopes returns pre-unification draft shelf scopes (such as old
+// MyGo "project:<id>" or per-session "agent::session") that differ from canonical,
+// allowing transparent read/migration when the canonical shelf is still empty.
+func LegacyProjectDraftScopes(sess api.Session, proj api.Project, canonical string) []string {
+	var out []string
+	seen := map[string]bool{canonical: true, "": true}
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" || seen[s] {
+			return
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	for _, pid := range []string{sess.ProjectID, proj.ProjectID, proj.ID} {
+		pid = strings.TrimSpace(pid)
+		if pid != "" && pid != "__no_project__" {
+			add(ScopeForProject(pid))
+		}
+	}
+	if ws := strings.TrimSpace(sess.Workspace); ws != "" {
+		add("workspace:" + ws)
+	}
+	if sess.AgentID != "" && sess.ID != "" {
+		add(api.ScopeKey(sess.AgentID, sess.ID))
+	}
+	return out
+}
+
+// MergeDraftShelfEntries combines remote and local entries by ID (newest first),
+// preserving newly stashed local items on HTTP 409 conflict recovery.
+func MergeDraftShelfEntries(remote, local []api.DraftShelfEntry) []api.DraftShelfEntry {
+	seen := make(map[string]bool, len(remote)+len(local))
+	out := make([]api.DraftShelfEntry, 0, len(remote)+len(local))
+	for _, e := range local {
+		if e.ID == "" || seen[e.ID] {
+			continue
+		}
+		seen[e.ID] = true
+		out = append(out, e)
+	}
+	for _, e := range remote {
+		if e.ID == "" || seen[e.ID] {
+			continue
+		}
+		seen[e.ID] = true
+		out = append(out, e)
+	}
+	return out
 }
 
 func draftHasContent(text string, attachments []ComposerAttachment) bool {

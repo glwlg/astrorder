@@ -1803,10 +1803,18 @@ func (w *Workbench) loadSessionDetails(parentCtx context.Context, agentID, sessi
 
 	var sess api.Session
 	var hasSess bool
-	var projectID string
+	var proj api.Project
+	var ag api.Agent
 	w.store.Read(func(st *state.State) {
 		sess, hasSess = st.Sessions[key]
-		projectID = resolveProjectIDLocked(st, sess)
+		ag = st.Agents[sess.AgentID]
+		for _, p := range st.Projects {
+			if (sess.ProjectID != "" && (p.ProjectID == sess.ProjectID || p.ID == sess.ProjectID)) ||
+				(sess.Workspace != "" && strings.EqualFold(strings.TrimRight(strings.ReplaceAll(p.Workspace, `\`, "/"), "/"), strings.TrimRight(strings.ReplaceAll(sess.Workspace, `\`, "/"), "/"))) {
+				proj = p
+				break
+			}
+		}
 	})
 	if !hasSess {
 		sess = api.Session{ID: sessionID, AgentID: agentID}
@@ -1926,19 +1934,37 @@ func (w *Workbench) loadSessionDetails(parentCtx context.Context, agentID, sessi
 		}()
 	}
 
-	// 5. Project Draft Shelf
-	if projectID != "" {
+	// 5. Project Draft Shelf (canonical scope shared across PC, Mobile, and Web;
+	//    transparently migrates any pre-unification legacy project:<id> drafts).
+	draftScope, _, _ := state.ResolveProjectDraftShelf(sess, proj, ag)
+	if draftScope != "" {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			scope := state.ScopeForProject(projectID)
-			shelf, err := w.client.GetDraftShelf(ctx, scope)
+			shelf, err := w.client.GetDraftShelf(ctx, draftScope)
 			if err != nil || w.sessionLoadSeq.Load() != seq {
+				return
+			}
+			if shelf.Revision == 0 && len(shelf.Entries) == 0 {
+				for _, legacyScope := range state.LegacyProjectDraftScopes(sess, proj, draftScope) {
+					leg, lErr := w.client.GetDraftShelf(ctx, legacyScope)
+					if lErr == nil && len(leg.Entries) > 0 {
+						if migrated, mErr := w.client.SaveDraftShelf(ctx, draftScope, 0, leg.Entries); mErr == nil {
+							shelf = migrated
+							_, _ = w.client.SaveDraftShelf(ctx, legacyScope, leg.Revision, []api.DraftShelfEntry{})
+						} else {
+							shelf.Entries = leg.Entries
+						}
+						break
+					}
+				}
+			}
+			if w.sessionLoadSeq.Load() != seq {
 				return
 			}
 			w.store.Update(func(st *state.State) {
 				if st.Drafts != nil {
-					st.Drafts.Load(projectID, shelf.Revision, shelf.Entries)
+					st.Drafts.Load(draftScope, shelf.Revision, shelf.Entries)
 				}
 			})
 		}()

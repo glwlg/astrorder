@@ -208,8 +208,14 @@ func (v *View) renderPickerOverlay(c *ui.Context, p theme.Palette, snap viewSnap
 // renderDraftShelfOverlay draws the project-scoped Draft Shelf popover above composer.
 func (v *View) renderDraftShelfOverlay(c *ui.Context, p theme.Palette, snap viewSnapshot) {
 	anchor := c.Resolve(v.draftBtnHandle)
-	pid := projectIDFor(snap.Session, snap.Project)
-	projLabel := projectLabelFor(snap.Session, snap.Project)
+	pid := snap.DraftScope
+	if pid == "" {
+		pid = projectIDFor(snap.Session, snap.Project)
+	}
+	projLabel := snap.DraftLabel
+	if projLabel == "" {
+		projLabel = projectLabelFor(snap.Session, snap.Project)
+	}
 	title := "草稿箱"
 	if projLabel != "" {
 		title = "项目草稿箱 · " + projLabel
@@ -291,7 +297,7 @@ func (v *View) renderDraftShelfOverlay(c *ui.Context, p theme.Palette, snap view
 								st.Drafts.ClearProject(pid)
 							})
 							v.store.PushToast("已清空项目草稿箱", state.ToastInfo, 2500*time.Millisecond)
-							v.syncDraftShelfAsync(pid)
+							v.syncDraftShelfOpAsync(pid, "clear", "")
 						}
 					}
 
@@ -391,7 +397,7 @@ func (v *View) renderDraftShelfOverlay(c *ui.Context, p theme.Palette, snap view
 										st.Drafts.DeleteDraft(pid, d.ID)
 									})
 									v.store.PushToast("已删除草稿", state.ToastInfo, 2*time.Second)
-									v.syncDraftShelfAsync(pid)
+									v.syncDraftShelfOpAsync(pid, "delete", d.ID)
 								}
 							})
 						})
@@ -426,7 +432,7 @@ func (v *View) restoreDraft(snap viewSnapshot, pid, draftID string) {
 		if res.ToastMessage != "" {
 			v.store.PushToast(res.ToastMessage, state.ToastSuccess, 3*time.Second)
 		}
-		v.syncDraftShelfAsync(pid)
+		v.syncDraftShelfOpAsync(pid, "delete", draftID)
 	}
 }
 

@@ -46,6 +46,14 @@ type MobileApp struct {
 	unsubTheme             func()
 	userThemeSet           bool
 	resyncing              bool
+	resyncSeq              uint64
+	resyncCancel           context.CancelFunc
+	lifecycleCtx           context.Context
+	wsWakeCh               chan struct{}
+	startedAt              time.Time
+	inBackground           bool
+	suspendedAt            time.Time
+	lastResumeAt           time.Time
 	drawerExpandedProjects map[string]bool
 
 	// UI-thread navigation & sheet state
@@ -291,6 +299,10 @@ type mobileSnap struct {
 	HasSession           bool
 	ProjectName          string
 	ProjectID            string
+	Project              api.Project
+	DraftScope           string
+	DraftLabel           string
+	Drafts               []state.DraftItem
 	Agent                api.Agent
 	Agents               []api.Agent
 	Messages             []api.Message
@@ -299,6 +311,7 @@ type mobileSnap struct {
 	NextCursor           string
 	IsPinned             bool
 	Commands             []api.Command
+	QueuedCommands       []api.Command
 	ProcessSteps         []state.ProcessStep
 	Approvals            []api.Approval
 	PendingApprovals     int
@@ -513,6 +526,11 @@ func (m *MobileApp) Start(ctx context.Context) {
 		m.cancel()
 	}
 	m.cancel = cancel
+	m.lifecycleCtx = runCtx
+	m.startedAt = time.Now()
+	if m.wsWakeCh == nil {
+		m.wsWakeCh = make(chan struct{}, 1)
+	}
 	cl := m.client
 	cfg := m.cfg
 	m.mu.Unlock()
@@ -533,10 +551,16 @@ func (m *MobileApp) Stop() {
 	m.mu.Lock()
 	cancel := m.cancel
 	m.cancel = nil
+	m.lifecycleCtx = nil
+	resyncCancel := m.resyncCancel
+	m.resyncCancel = nil
 	unsubTheme := m.unsubTheme
 	m.unsubTheme = nil
 	m.mu.Unlock()
 
+	if resyncCancel != nil {
+		resyncCancel()
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -549,6 +573,98 @@ func (m *MobileApp) Stop() {
 	if unsubTheme != nil {
 		unsubTheme()
 	}
+}
+
+// HandleEnterBackground records iOS background suspension and flushes local caches
+// so HandleForegroundResume knows the app returned from sleep and must recycle sockets.
+func (m *MobileApp) HandleEnterBackground() {
+	m.mu.Lock()
+	m.inBackground = true
+	m.suspendedAt = time.Now()
+	m.mu.Unlock()
+	if m.store != nil {
+		_ = m.store.FlushComposerDrafts()
+		_ = m.store.FlushMessageCache()
+	}
+}
+
+// HandleForegroundResume recovers immediately when iOS returns from background/sleep:
+// purges dead pooled HTTP sockets, forces the WebSocket subscriber to drop any zombie
+// half-open connection and redial immediately, re-probes LAN/WAN route if dual-route
+// is configured, and re-hydrates sessions, messages, queue, and draft shelf.
+func (m *MobileApp) HandleForegroundResume(reason string) {
+	now := time.Now()
+	m.mu.Lock()
+	wasBackground := m.inBackground
+	startedAt := m.startedAt
+	lastResume := m.lastResumeAt
+	ctx := m.lifecycleCtx
+	cl := m.client
+	cfg := m.cfg
+	wakeCh := m.wsWakeCh
+	if !lastResume.IsZero() && now.Sub(lastResume) < 800*time.Millisecond {
+		m.inBackground = false
+		m.mu.Unlock()
+		return
+	}
+	// Ignore the initial did_become_active callback fired immediately during cold launch.
+	if !wasBackground && !startedAt.IsZero() && now.Sub(startedAt) < 1500*time.Millisecond {
+		m.mu.Unlock()
+		return
+	}
+	m.inBackground = false
+	m.lastResumeAt = now
+	m.mu.Unlock()
+
+	if ctx == nil || ctx.Err() != nil || cl == nil {
+		return
+	}
+	base, _ := cl.Endpoint()
+	if strings.TrimSpace(base) == "" && cfg.LANURL == "" && cfg.WANURL == "" && cfg.ActiveURL == "" {
+		return
+	}
+
+	// 1. Immediately purge stale pooled TCP keep-alive sockets left over from before sleep.
+	cl.CloseIdleConnections()
+
+	// 2. Wake SubscribeEvents so any zombie half-open WebSocket closes and redials immediately.
+	if wakeCh != nil {
+		select {
+		case wakeCh <- struct{}{}:
+		default:
+		}
+	}
+
+	// 3. Re-probe LAN/WAN route (in case Wi-Fi <-> 5G changed during sleep) and force full resync.
+	go func() {
+		if (cfg.LANURL != "" && cfg.WANURL != "" && !strings.EqualFold(cfg.LANURL, cfg.WANURL)) ||
+			(cfg.ActiveURL == "" && (cfg.LANURL != "" || cfg.WANURL != "")) {
+			probeCtx, pCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+			bestURL, kind, err := ProbeBestServerURL(probeCtx, cfg)
+			pCancel()
+			if err == nil && bestURL != "" {
+				curBase, curTok := cl.Endpoint()
+				if !strings.EqualFold(strings.TrimRight(curBase, "/"), strings.TrimRight(bestURL, "/")) {
+					cl.SetEndpoint(bestURL, curTok)
+					m.syncWebHostAuth(bestURL, curTok)
+					m.mu.Lock()
+					if m.client == cl {
+						m.cfg.ActiveURL = bestURL
+						m.routeKind = kind
+					}
+					m.mu.Unlock()
+					if wakeCh != nil {
+						select {
+						case wakeCh <- struct{}{}:
+						default:
+						}
+					}
+				}
+			}
+		}
+		m.triggerResyncForce(ctx, cl, true)
+		m.Invalidate()
+	}()
 }
 
 // HandleOpenURL processes astrorder:// deep links and incoming iOS file:// shares ("Open in Astrorder").
@@ -1113,22 +1229,66 @@ func (m *MobileApp) runLifecycle(ctx context.Context, cl *api.Client, cfg Server
 		m.shareModal.LoadPending(true)
 	}
 
+	m.mu.RLock()
+	wakeCh := m.wsWakeCh
+	m.mu.RUnlock()
+
+	var everConnected atomic.Bool
+	var sawDisconnect atomic.Bool
+
 	cl.SubscribeEvents(
 		ctx,
 		func(ev api.EventEnvelope) {
+			var prevActiveKey string
+			var prevActiveStatus string
+			if m.store != nil {
+				m.store.Read(func(st *state.State) {
+					prevActiveKey = st.ActiveSessionKey
+					if s, ok := st.Sessions[prevActiveKey]; ok {
+						prevActiveStatus = s.Status
+					}
+				})
+			}
+
 			m.store.ApplyEvent(ev)
 			if m.shareModal != nil {
 				m.shareModal.HandleEvent(ev)
 			}
+
 			var needResync bool
+			var activeKey string
+			var curActiveStatus string
+			var activeAgentID string
+			var activeSessionID string
 			m.store.Read(func(st *state.State) {
 				needResync = st.ResyncRequired
+				activeKey = st.ActiveSessionKey
+				if s, ok := st.Sessions[activeKey]; ok {
+					curActiveStatus = s.Status
+					activeAgentID = s.AgentID
+					activeSessionID = s.ID
+				}
 			})
 			if needResync {
 				m.triggerResync(ctx, cl)
+				return
+			}
+			// Refresh active session transcript/commands/usage when a running turn finishes
+			// or Codex emits turn/completed so iOS never stays stuck on stale bubbles.
+			if activeKey != "" && activeAgentID != "" && activeSessionID != "" {
+				evKey := ""
+				if ev.AgentID != "" && ev.SessionID != "" {
+					evKey = api.ScopeKey(ev.AgentID, ev.SessionID)
+				}
+				wasBusy := prevActiveKey == activeKey && (prevActiveStatus == "running" || prevActiveStatus == "waiting_approval")
+				nowIdle := curActiveStatus != "running" && curActiveStatus != "waiting_approval"
+				if (wasBusy && nowIdle) || (ev.Type == "codex.notification" && (evKey == "" || evKey == activeKey) && strings.Contains(string(ev.Data), "turn/completed")) {
+					go m.loadSessionDetails(ctx, cl, activeAgentID, activeSessionID)
+				}
 			}
 		},
 		api.WithInitialCursor(cursor),
+		api.WithWake(wakeCh),
 		api.WithOnStatus(func(connected bool, err error) {
 			errStr := ""
 			if err != nil && !connected {
@@ -1138,6 +1298,14 @@ func (m *MobileApp) runLifecycle(ctx context.Context, cl *api.Client, cfg Server
 				st.Connected = connected
 				st.ConnectionError = errStr
 			})
+			if connected {
+				if everConnected.Swap(true) && sawDisconnect.Swap(false) {
+					// Reconnected after a drop or iOS sleep: immediately resync missed sessions & messages.
+					m.triggerResync(ctx, cl)
+				}
+			} else {
+				sawDisconnect.Store(true)
+			}
 		}),
 	)
 }
@@ -1216,7 +1384,7 @@ func (m *MobileApp) hydrateInitial(ctx context.Context, cl *api.Client) int64 {
 		if agentID != "" && sessionID != "" {
 			sessionStarted.Store(true)
 			m.markSessionLoadingIfUncached(agentID, sessionID)
-			go m.loadSessionDetails(ctx, cl, agentID, sessionID)
+			go m.loadSessionDetails(m.sessionParentCtx(ctx), cl, agentID, sessionID)
 		}
 	}()
 	go func() {
@@ -1278,7 +1446,7 @@ func (m *MobileApp) hydrateInitial(ctx context.Context, cl *api.Client) int64 {
 		agentID, sessionID := m.ensureActiveSession()
 		if agentID != "" && sessionID != "" {
 			m.markSessionLoadingIfUncached(agentID, sessionID)
-			go m.loadSessionDetails(ctx, cl, agentID, sessionID)
+			go m.loadSessionDetails(m.sessionParentCtx(ctx), cl, agentID, sessionID)
 		}
 	}
 
@@ -1329,9 +1497,23 @@ func (m *MobileApp) loadSessionDetails(parentCtx context.Context, cl *api.Client
 	seq := m.sessionLoadSeq.Add(1)
 	key := api.ScopeKey(agentID, sessionID)
 	var isDormant bool
+	var sess api.Session
+	var proj api.Project
+	var ag api.Agent
 	m.store.Read(func(st *state.State) {
 		if s, ok := st.Sessions[key]; ok {
+			sess = s
 			isDormant = s.Status != "running" && s.Status != "waiting_approval"
+		} else {
+			sess = api.Session{ID: sessionID, AgentID: agentID}
+		}
+		ag = st.Agents[sess.AgentID]
+		for _, pr := range st.Projects {
+			if (sess.ProjectID != "" && (pr.ProjectID == sess.ProjectID || pr.ID == sess.ProjectID)) ||
+				(sess.Workspace != "" && strings.EqualFold(strings.TrimRight(strings.ReplaceAll(pr.Workspace, `\`, "/"), "/"), strings.TrimRight(strings.ReplaceAll(sess.Workspace, `\`, "/"), "/"))) {
+				proj = pr
+				break
+			}
 		}
 	})
 
@@ -1435,6 +1617,15 @@ func (m *MobileApp) loadSessionDetails(parentCtx context.Context, cl *api.Client
 		m.fetchSessionApprovalMode(ctx, cl, agentID, sessionID, seq)
 	}()
 
+	// 6. Project Draft Shelf (canonical scope shared with PC & Web, non-blocking)
+	if draftScope, _, _ := state.ResolveProjectDraftShelf(sess, proj, ag); draftScope != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			m.fetchMobileDraftShelf(ctx, cl, sess, proj, ag, draftScope, seq)
+		}()
+	}
+
 	wg.Wait()
 }
 
@@ -1454,23 +1645,53 @@ func (m *MobileApp) refreshAllAsync() {
 	}()
 }
 
+func (m *MobileApp) sessionParentCtx(fallback context.Context) context.Context {
+	m.mu.RLock()
+	lctx := m.lifecycleCtx
+	m.mu.RUnlock()
+	if lctx != nil && lctx.Err() == nil {
+		return lctx
+	}
+	if fallback != nil {
+		return fallback
+	}
+	return context.Background()
+}
+
 func (m *MobileApp) triggerResync(ctx context.Context, cl *api.Client) {
+	m.triggerResyncForce(ctx, cl, false)
+}
+
+func (m *MobileApp) triggerResyncForce(ctx context.Context, cl *api.Client, force bool) {
 	m.mu.Lock()
 	if m.resyncing {
-		m.mu.Unlock()
-		return
+		if !force {
+			m.mu.Unlock()
+			return
+		}
+		if m.resyncCancel != nil {
+			m.resyncCancel()
+		}
 	}
+	m.resyncSeq++
+	mySeq := m.resyncSeq
+	syncCtx, syncCancel := context.WithCancel(ctx)
 	m.resyncing = true
+	m.resyncCancel = syncCancel
 	m.mu.Unlock()
 
-	go func() {
+	go func(seq uint64) {
 		defer func() {
+			syncCancel()
 			m.mu.Lock()
-			m.resyncing = false
+			if m.resyncSeq == seq {
+				m.resyncing = false
+				m.resyncCancel = nil
+			}
 			m.mu.Unlock()
 		}()
-		m.hydrateInitial(ctx, cl)
-	}()
+		m.hydrateInitial(syncCtx, cl)
+	}(mySeq)
 }
 
 func (m *MobileApp) refreshNoosphereAsync() {
@@ -1602,10 +1823,19 @@ func (m *MobileApp) captureSnapshot(c *ui.Context) (mobileSnap, bool) {
 				for _, pr := range st.Projects {
 					if (sess.ProjectID != "" && (pr.ProjectID == sess.ProjectID || pr.ID == sess.ProjectID)) ||
 						(sess.Workspace != "" && strings.EqualFold(strings.TrimRight(strings.ReplaceAll(pr.Workspace, `\`, "/"), "/"), strings.TrimRight(strings.ReplaceAll(sess.Workspace, `\`, "/"), "/"))) {
+						snap.Project = pr
 						snap.ProjectName = strings.TrimSpace(pr.ProjectName)
 						if snap.ProjectID == "" {
 							snap.ProjectID = pr.ProjectID
 						}
+						break
+					}
+				}
+			} else {
+				for _, pr := range st.Projects {
+					if (sess.ProjectID != "" && (pr.ProjectID == sess.ProjectID || pr.ID == sess.ProjectID)) ||
+						(sess.Workspace != "" && strings.EqualFold(strings.TrimRight(strings.ReplaceAll(pr.Workspace, `\`, "/"), "/"), strings.TrimRight(strings.ReplaceAll(sess.Workspace, `\`, "/"), "/"))) {
+						snap.Project = pr
 						break
 					}
 				}
@@ -1618,9 +1848,15 @@ func (m *MobileApp) captureSnapshot(c *ui.Context) (mobileSnap, bool) {
 					snap.ProjectName = cleanWS
 				}
 			}
+			snap.DraftScope, snap.DraftLabel, _ = state.ResolveProjectDraftShelf(snap.Session, snap.Project, snap.Agent)
 		}
 		if st.Drafts != nil {
-			snap.DraftCount = len(st.Drafts.List(snap.ProjectID))
+			scope := snap.DraftScope
+			if scope == "" {
+				scope = state.ScopeForProject(snap.ProjectID)
+			}
+			snap.Drafts = st.Drafts.List(scope)
+			snap.DraftCount = len(snap.Drafts)
 		}
 		if msgs := st.Messages[st.ActiveSessionKey]; len(msgs) > 0 {
 			snap.Messages = append([]api.Message(nil), msgs...)
@@ -1631,6 +1867,11 @@ func (m *MobileApp) captureSnapshot(c *ui.Context) (mobileSnap, bool) {
 		snap.IsPinned = st.SessionPins[st.ActiveSessionKey]
 		if cmds := st.Commands[st.ActiveSessionKey]; len(cmds) > 0 {
 			snap.Commands = append([]api.Command(nil), cmds...)
+			for _, cmd := range cmds {
+				if cmd.State == "queued" {
+					snap.QueuedCommands = append(snap.QueuedCommands, cmd)
+				}
+			}
 		}
 		snap.OfficeMode = m.officeMode
 		snap.OledDark = m.oledDark

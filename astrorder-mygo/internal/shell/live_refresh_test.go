@@ -71,7 +71,12 @@ func TestCodexTurnCompletedTriggersTranscriptCommandsAndUsageRefresh(t *testing.
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if msgHits.Load() > 0 && cmdHits.Load() > 0 && usageHits.Load() > 0 {
+		var ready bool
+		st.Read(func(s *state.State) {
+			key := api.ScopeKey("codex-1", "s-codex")
+			ready = len(s.Messages[key]) == 2 && s.UsageBySession[key].LastInputTokens == 19200
+		})
+		if msgHits.Load() > 0 && cmdHits.Load() > 0 && usageHits.Load() > 0 && ready {
 			break
 		}
 		time.Sleep(25 * time.Millisecond)

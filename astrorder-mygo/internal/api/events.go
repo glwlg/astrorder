@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -22,6 +24,9 @@ type subscribeConfig struct {
 	ssePath       string // optional: if set, stream via HTTP SSE instead of WS /ws/v1/events
 	minBackoff    time.Duration
 	maxBackoff    time.Duration
+	pingInterval  time.Duration
+	pingTimeout   time.Duration
+	wakeCh        <-chan struct{}
 }
 
 // WithInitialCursor starts streaming after the given event cursor (0 starts at live head).
@@ -58,6 +63,25 @@ func WithBackoff(minWait, maxWait time.Duration) SubscribeOption {
 	}
 }
 
+// WithPingInterval customizes the WebSocket application-level Ping liveness
+// heartbeat (native builds only; ignored on js/wasm). Pass interval <= 0 to disable.
+func WithPingInterval(interval, timeout time.Duration) SubscribeOption {
+	return func(cfg *subscribeConfig) {
+		cfg.pingInterval = interval
+		if timeout > 0 {
+			cfg.pingTimeout = timeout
+		}
+	}
+}
+
+// WithWake supplies a trigger channel that immediately tears down any active
+// or sleeping socket and redials without backoff (e.g. on iOS foreground resume).
+func WithWake(ch <-chan struct{}) SubscribeOption {
+	return func(cfg *subscribeConfig) {
+		cfg.wakeCh = ch
+	}
+}
+
 // IssueWSTicket requests a short-lived, single-use WebSocket ticket via POST /api/v1/auth/ws-ticket.
 func (c *Client) IssueWSTicket(ctx context.Context) (string, error) {
 	var res struct {
@@ -74,9 +98,15 @@ func (c *Client) IssueWSTicket(ctx context.Context) (string, error) {
 // against /ws/v1/events (or an SSE path via WithSSEPath) across Desktop and js/wasm.
 // Blocks until ctx is cancelled.
 func (c *Client) SubscribeEvents(ctx context.Context, handler func(EventEnvelope), opts ...SubscribeOption) {
+	defaultPing := 15 * time.Second
+	if runtime.GOOS == "js" {
+		defaultPing = 0
+	}
 	cfg := subscribeConfig{
-		minBackoff: 500 * time.Millisecond,
-		maxBackoff: 5 * time.Second,
+		minBackoff:   500 * time.Millisecond,
+		maxBackoff:   5 * time.Second,
+		pingInterval: defaultPing,
+		pingTimeout:  6 * time.Second,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -91,22 +121,34 @@ func (c *Client) SubscribeEvents(ctx context.Context, handler func(EventEnvelope
 			return
 		}
 		var connectedOnce bool
+		var woke bool
 		var err error
 		if cfg.ssePath != "" {
 			connectedOnce, err = c.consumeSSEOnce(ctx, cfg.ssePath, &cursor, handler, cfg.onStatus)
 		} else {
-			connectedOnce, err = c.consumeWSOnce(ctx, &cursor, handler, cfg.onStatus)
+			connectedOnce, woke, err = c.consumeWSOnce(ctx, &cursor, handler, cfg.onStatus, cfg.pingInterval, cfg.pingTimeout, cfg.wakeCh)
 		}
 		if cfg.onStatus != nil {
 			cfg.onStatus(false, err)
 		}
+		if woke {
+			backoff = cfg.minBackoff
+			c.CloseIdleConnections()
+			continue
+		}
 		if connectedOnce {
 			backoff = cfg.minBackoff
 		}
+		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-time.After(backoff):
+		case <-cfg.wakeCh:
+			timer.Stop()
+			backoff = cfg.minBackoff
+			c.CloseIdleConnections()
+		case <-timer.C:
 			if backoff < cfg.maxBackoff {
 				backoff = min(cfg.maxBackoff, backoff*2)
 			}
@@ -119,14 +161,17 @@ func (c *Client) consumeWSOnce(
 	cursor *int64,
 	handler func(EventEnvelope),
 	onStatus func(bool, error),
-) (bool, error) {
+	pingInterval time.Duration,
+	pingTimeout time.Duration,
+	wakeCh <-chan struct{},
+) (bool, bool, error) {
 	base, tok := c.Endpoint()
 	if base == "" {
 		base = browserOriginFallback()
 	}
 	u, err := url.Parse(base)
 	if err != nil || u.Host == "" {
-		return false, fmt.Errorf("api: invalid backend URL %q for websocket", base)
+		return false, false, fmt.Errorf("api: invalid backend URL %q for websocket", base)
 	}
 	if strings.EqualFold(u.Scheme, "https") {
 		u.Scheme = "wss"
@@ -160,7 +205,7 @@ func (c *Client) consumeWSOnce(
 	conn, _, err := websocket.Dial(dialCtx, u.String(), wsDialOptions(base, tok))
 	cancel()
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	defer conn.CloseNow()
 	conn.SetReadLimit(4 << 20)
@@ -169,10 +214,53 @@ func (c *Client) consumeWSOnce(
 		onStatus(true, nil)
 	}
 
+	wsCtx, wsCancel := context.WithCancel(ctx)
+	defer wsCancel()
+
+	var woken atomic.Bool
+	if runtime.GOOS == "js" {
+		pingInterval = 0
+	}
+	if pingInterval > 0 || wakeCh != nil {
+		go func() {
+			var ticker *time.Ticker
+			var tickCh <-chan time.Time
+			if pingInterval > 0 {
+				ticker = time.NewTicker(pingInterval)
+				defer ticker.Stop()
+				tickCh = ticker.C
+			}
+			for {
+				select {
+				case <-wsCtx.Done():
+					return
+				case <-wakeCh:
+					woken.Store(true)
+					wsCancel()
+					_ = conn.CloseNow()
+					return
+				case <-tickCh:
+					pTimeout := pingTimeout
+					if pTimeout <= 0 {
+						pTimeout = 6 * time.Second
+					}
+					pCtx, pCancel := context.WithTimeout(wsCtx, pTimeout)
+					pingErr := conn.Ping(pCtx)
+					pCancel()
+					if pingErr != nil {
+						wsCancel()
+						_ = conn.CloseNow()
+						return
+					}
+				}
+			}
+		}()
+	}
+
 	for {
-		mt, raw, err := conn.Read(ctx)
+		mt, raw, err := conn.Read(wsCtx)
 		if err != nil {
-			return true, err
+			return true, woken.Load(), err
 		}
 		if mt != websocket.MessageText || len(raw) == 0 {
 			continue

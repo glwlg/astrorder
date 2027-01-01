@@ -69,6 +69,16 @@ func (c *Client) SetEndpoint(baseURL, token string) {
 	c.baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	c.token = strings.TrimSpace(token)
 	c.mu.Unlock()
+	c.CloseIdleConnections()
+}
+
+// CloseIdleConnections drops any pooled keep-alive TCP connections.
+// Critical after iOS background suspension or LAN/WAN transitions so subsequent
+// HTTP requests never stall on dead half-open sockets.
+func (c *Client) CloseIdleConnections() {
+	if c != nil && c.http != nil {
+		c.http.CloseIdleConnections()
+	}
 }
 
 // Endpoint returns the current configured base URL and bearer token.

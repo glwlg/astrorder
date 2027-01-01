@@ -582,6 +582,8 @@ func (m *MobileApp) renderSessionDetailSheets(c *ui.Context, p theme.Palette, sn
 				m.renderGatewaySheetBody(c, p, snap)
 
 			// Session Menu Sheets
+			case "draft-shelf":
+				m.renderDraftShelfSheetBody(c, p, snap)
 			case "outline":
 				m.renderOutlineSheetBody(c, p, snap)
 			case "expanded-editor":

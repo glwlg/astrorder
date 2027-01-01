@@ -1923,6 +1923,9 @@ func (m *MobileApp) renderMobileComposerDock(c *ui.Context, p theme.Palette, sna
 		Gap(6).
 		Shrink(0).
 		Children(func() {
+			// Live queued messages strip synced with PC & Web (1:1 desktop composer queue strip).
+			m.renderMobileQueuedCommandsStrip(c, p, snap)
+
 			// Floating staged attachment thumbnails strip (1:1 Image 2 bottom-left thumbnail with dark × badge!)
 			if hasAttachments {
 				ui.Row(c.Key("mob-staged-attachments")).
@@ -2126,8 +2129,14 @@ func (m *MobileApp) renderMobileComposerDock(c *ui.Context, p theme.Palette, sna
 					} else {
 						sendBg := p.SubmitDisabled
 						sendIconCol := p.Subtle
+						sendLabel := "发送消息"
 						if hasInput {
-							sendBg = ui.Hex("#2563EB")
+							if isRunning {
+								sendBg = p.Orange
+								sendLabel = "加入待发送队列"
+							} else {
+								sendBg = ui.Hex("#2563EB")
+							}
 							sendIconCol = ui.Hex("#FFFFFF")
 						}
 						sendBtn := ui.Box(c).
@@ -2138,7 +2147,7 @@ func (m *MobileApp) renderMobileComposerDock(c *ui.Context, p theme.Palette, sna
 							Center().
 							Cursor(ui.CursorPointer).
 							Shrink(0).
-							Label("发送消息")
+							Label(sendLabel)
 						sendBtn.Children(func() {
 							mobSVGIcon(c, "send", 15, sendIconCol)
 						})
@@ -2643,13 +2652,17 @@ func (m *MobileApp) toggleMobileDraftStash(snap *mobileSnap) {
 	if m.store == nil {
 		return
 	}
+	scope := snap.DraftScope
+	if scope == "" {
+		scope = state.ScopeForProject(snap.ProjectID)
+	}
 	curText := strings.TrimSpace(m.composerInput)
 	hasAtts := len(snap.Composer.Attachments) > 0
 	if curText != "" || hasAtts {
 		var res state.DraftActionResult
 		m.store.Update(func(st *state.State) {
 			if st.Drafts != nil {
-				res = st.Drafts.ClickStashOrToggleWithSession(snap.ProjectID, snap.Session.Title, m.composerInput, st.Composer.Attachments)
+				res = st.Drafts.ClickStashOrToggleWithSession(scope, snap.Session.Title, m.composerInput, st.Composer.Attachments)
 				if res.Action == "stashed" {
 					st.Composer.Input = res.NextText
 					st.Composer.Attachments = res.NextAttachments
@@ -2660,32 +2673,18 @@ func (m *MobileApp) toggleMobileDraftStash(snap *mobileSnap) {
 			m.composerInput = ""
 			m.lastSyncedStoreInput = ""
 			m.triggerHaptic()
-			m.pushToast("已暂存到草稿箱", state.ToastSuccess)
+			m.pushToast("已暂存并同步到项目草稿箱", state.ToastSuccess)
+			m.syncMobileDraftShelfOpAsync(scope, "stash", "")
 		}
 		return
 	}
-	var restored state.DraftActionResult
-	var ok bool
-	m.store.Update(func(st *state.State) {
-		if st.Drafts != nil {
-			list := st.Drafts.List(snap.ProjectID)
-			if len(list) > 0 {
-				restored, ok = st.Drafts.RestoreDraftWithSession(snap.ProjectID, list[0].ID, snap.Session.Title, "", nil)
-				if ok {
-					st.Composer.Input = restored.NextText
-					st.Composer.Attachments = restored.NextAttachments
-				}
-			}
-		}
-	})
-	if ok {
-		m.composerInput = restored.NextText
-		m.lastSyncedStoreInput = restored.NextText
-		m.triggerHaptic()
-		m.pushToast("已恢复最近一条草稿", state.ToastInfo)
-	} else {
-		m.pushToast("草稿箱为空，输入文字或粘贴图片后点击即可暂存", state.ToastInfo)
-	}
+	// Empty composer: open interactive Draft Shelf bottom sheet and refresh from server so
+	// PC/Web/Mobile drafts are immediately visible and selectable.
+	m.closeAllMenusAndSheets()
+	m.activeSessionSheet = "draft-shelf"
+	m.triggerHaptic()
+	m.Invalidate()
+	go m.fetchMobileDraftShelfAsync(snap.Session, snap.Project, snap.Agent, scope)
 }
 
 // tryPasteClipboardImage reads native iOS/desktop clipboard images (UIPasteboard.general via MyGo)
@@ -2957,32 +2956,54 @@ func (m *MobileApp) sendComposerMessage(snap *mobileSnap) {
 		optimisticAtts = append(optimisticAtts, a)
 	}
 	outgoingText := state.ExpandSystemMentions(text, api.ScopeKey(agentID, sessionID))
+	enqueue := snap != nil && (snap.Session.Status == "running" || snap.Session.Status == "waiting_approval")
+	var tempQueueID string
 	if m.store != nil {
 		nowStr := time.Now().UTC().Format(time.RFC3339)
-		localMsg := api.Message{
-			ID:          fmt.Sprintf("mob-local-%d", time.Now().UnixNano()),
-			SessionID:   sessionID,
-			AgentID:     agentID,
-			Role:        "user",
-			Kind:        "message",
-			Text:        outgoingText,
-			Attachments: optimisticAtts,
-			CreatedAt:   nowStr,
+		if enqueue {
+			tempQueueID = fmt.Sprintf("mob-q-%d", time.Now().UnixNano())
+			tempCmd := api.Command{
+				ID:          tempQueueID,
+				SessionID:   sessionID,
+				AgentID:     agentID,
+				Action:      "enqueue",
+				State:       "queued",
+				Text:        outgoingText,
+				Attachments: optimisticAtts,
+				CreatedAt:   nowStr,
+			}
+			m.store.Update(func(st *state.State) {
+				st.Composer.Input = ""
+				st.Composer.Attachments = nil
+			})
+			m.store.UpsertCommand(tempCmd)
+			m.pushToast("已加入待发送队列", state.ToastSuccess)
+		} else {
+			localMsg := api.Message{
+				ID:          fmt.Sprintf("mob-local-%d", time.Now().UnixNano()),
+				SessionID:   sessionID,
+				AgentID:     agentID,
+				Role:        "user",
+				Kind:        "message",
+				Text:        outgoingText,
+				Attachments: optimisticAtts,
+				CreatedAt:   nowStr,
+			}
+			m.store.Update(func(st *state.State) {
+				key := st.ActiveSessionKey
+				if key == "" && agentID != "" && sessionID != "" {
+					key = api.ScopeKey(agentID, sessionID)
+					st.ActiveSessionKey = key
+				}
+				if key != "" {
+					st.Messages[key] = append(st.Messages[key], localMsg)
+				}
+				st.Composer.Input = ""
+				st.Composer.Attachments = nil
+			})
+			m.chatListState.ScrollToEnd()
 		}
-		m.store.Update(func(st *state.State) {
-			key := st.ActiveSessionKey
-			if key == "" && agentID != "" && sessionID != "" {
-				key = api.ScopeKey(agentID, sessionID)
-				st.ActiveSessionKey = key
-			}
-			if key != "" {
-				st.Messages[key] = append(st.Messages[key], localMsg)
-			}
-			st.Composer.Input = ""
-			st.Composer.Attachments = nil
-		})
 	}
-	m.chatListState.ScrollToEnd()
 	m.Invalidate()
 
 	cl := m.Client()
@@ -2993,7 +3014,7 @@ func (m *MobileApp) sendComposerMessage(snap *mobileSnap) {
 	model := snap.Composer.SelectedModel
 	effort := snap.Composer.SelectedEffort
 
-	go func(stagedCopy []state.ComposerAttachment) {
+	go func(stagedCopy []state.ComposerAttachment, shouldEnqueue bool, localQueueID, rawText string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
 
@@ -3032,17 +3053,39 @@ func (m *MobileApp) sendComposerMessage(snap *mobileSnap) {
 			Provider:      provider,
 			Model:         model,
 			Effort:        effort,
+			Enqueue:       shouldEnqueue,
 		})
 		if err != nil {
-			m.pushToast("发送失败："+err.Error(), state.ToastError)
+			if m.store != nil && localQueueID != "" {
+				m.store.RemoveCommand(agentID, sessionID, localQueueID)
+			}
+			if shouldEnqueue {
+				m.pushToast("入队失败："+err.Error(), state.ToastError)
+			} else {
+				m.pushToast("发送失败："+err.Error(), state.ToastError)
+			}
+			if strings.TrimSpace(m.composerInput) == "" && rawText != "" {
+				m.composerInput = rawText
+				m.lastSyncedStoreInput = rawText
+				if m.store != nil {
+					m.store.Update(func(st *state.State) {
+						st.Composer.Input = rawText
+					})
+				}
+			}
 			m.Invalidate()
 			return
 		}
 		if m.store != nil {
-			m.store.UpsertCommand(cmd)
+			if localQueueID != "" && cmd.ID != localQueueID {
+				m.store.RemoveCommand(agentID, sessionID, localQueueID)
+			}
+			if cmd.ID != "" {
+				m.store.UpsertCommand(cmd)
+			}
 		}
 		m.Invalidate()
-	}(staged)
+	}(staged, enqueue, tempQueueID, text)
 }
 
 func (m *MobileApp) stopActiveSession(snap *mobileSnap) {

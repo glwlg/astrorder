@@ -1209,7 +1209,10 @@ func (v *View) renderComposerInput(c *ui.Context, p theme.Palette, snap *viewSna
 }
 
 func (v *View) renderComposerRow4(c *ui.Context, p theme.Palette, snap *viewSnapshot, effW float32) {
-	pid := projectIDFor(snap.Session, snap.Project)
+	pid := snap.DraftScope
+	if pid == "" {
+		pid = projectIDFor(snap.Session, snap.Project)
+	}
 	hasContent := strings.TrimSpace(snap.Composer.Input) != "" || len(snap.Composer.Attachments) > 0 || len(snap.Composer.SessionRefs) > 0
 	isRunning := snap.Session.Status == "running" || snap.Session.Status == "waiting_approval"
 	compact := effW > 0 && effW < 740

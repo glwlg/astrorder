@@ -432,6 +432,21 @@ func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
 		st.Commands[key] = next
 		return true
 
+	case "draft_shelf.updated":
+		if st.Drafts == nil || len(ev.Data) == 0 {
+			return false
+		}
+		var payload struct {
+			Scope    string                `json:"scope"`
+			Revision int64                 `json:"revision"`
+			Entries  []api.DraftShelfEntry `json:"entries"`
+		}
+		if json.Unmarshal(ev.Data, &payload) != nil || strings.TrimSpace(payload.Scope) == "" {
+			return false
+		}
+		st.Drafts.Load(payload.Scope, payload.Revision, payload.Entries)
+		return true
+
 	case "task.upsert", "task.live":
 		var task api.Task
 		if json.Unmarshal(ev.Data, &task) != nil || task.ID == "" {
