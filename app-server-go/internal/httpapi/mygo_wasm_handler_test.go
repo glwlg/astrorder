@@ -87,7 +87,7 @@ func TestRootWebBundleAndEmbeddedPluginAllowlist(t *testing.T) {
 		t.Errorf("GET / body mismatch")
 	}
 
-	// 2. GET /astrorder.wasm serves application/wasm, no-store, uncompressed, without COEP.
+	// 2. GET /astrorder.wasm serves application/wasm, ETag + no-cache (304 revalidation), uncompressed when no sidecars exist, without COEP.
 	wasmResp := request(t, handler, http.MethodGet, "/astrorder.wasm", nil, map[string]string{
 		"Accept-Encoding": "gzip",
 	})
@@ -97,18 +97,73 @@ func TestRootWebBundleAndEmbeddedPluginAllowlist(t *testing.T) {
 	if got := wasmResp.Header().Get("Content-Type"); got != "application/wasm" {
 		t.Errorf("GET /astrorder.wasm Content-Type = %q, want application/wasm", got)
 	}
-	if got := wasmResp.Header().Get("Cache-Control"); got != "no-store" {
-		t.Errorf("GET /astrorder.wasm Cache-Control = %q, want no-store", got)
+	if got := wasmResp.Header().Get("Cache-Control"); got != "no-cache" {
+		t.Errorf("GET /astrorder.wasm Cache-Control = %q, want no-cache", got)
+	}
+	if got := wasmResp.Header().Get("ETag"); got == "" {
+		t.Errorf("GET /astrorder.wasm ETag is empty, want strong ETag")
+	}
+	if got := wasmResp.Header().Get("Vary"); !strings.Contains(got, "Accept-Encoding") {
+		t.Errorf("GET /astrorder.wasm Vary = %q, want Accept-Encoding", got)
 	}
 	if got := wasmResp.Header().Get("Cross-Origin-Embedder-Policy"); got != "" {
 		t.Errorf("GET /astrorder.wasm COEP = %q, want empty", got)
 	}
 	if got := wasmResp.Header().Get("Content-Encoding"); got != "" {
-		t.Errorf("GET /astrorder.wasm Content-Encoding = %q, want empty (uncompressed)", got)
+		t.Errorf("GET /astrorder.wasm Content-Encoding = %q, want empty (no precompressed sidecar)", got)
 	}
 	if !bytes.Equal(wasmResp.Body.Bytes(), wasmBody) {
 		t.Errorf("GET /astrorder.wasm body mismatch (got %d bytes, want %d)", wasmResp.Body.Len(), len(wasmBody))
 	}
+	// 2b. Revalidation with matching ETag returns 304 Not Modified.
+	wasm304 := request(t, handler, http.MethodGet, "/astrorder.wasm", nil, map[string]string{
+		"If-None-Match": wasmResp.Header().Get("ETag"),
+	})
+	if wasm304.Code != http.StatusNotModified {
+		t.Errorf("GET /astrorder.wasm If-None-Match status = %d, want 304", wasm304.Code)
+	}
+
+	// 2c. Pre-compressed .br and .gz sidecars + versioned ?v= query serve Content-Encoding & immutable caching.
+	brBody := []byte("BROTLI-WASM-BYTES")
+	gzBody := []byte("GZIP-WASM-BYTES")
+	if err := os.WriteFile(filepath.Join(wasmDir, "astrorder.wasm.br"), brBody, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wasmDir, "astrorder.wasm.gz"), gzBody, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	brResp := request(t, handler, http.MethodGet, "/astrorder.wasm?v=deadbeef1234", nil, map[string]string{
+		"Accept-Encoding": "gzip, deflate, br",
+	})
+	if brResp.Code != http.StatusOK {
+		t.Fatalf("GET /astrorder.wasm?v=... (br) status = %d, want 200", brResp.Code)
+	}
+	if got := brResp.Header().Get("Content-Type"); got != "application/wasm" {
+		t.Errorf("br Content-Type = %q, want application/wasm", got)
+	}
+	if got := brResp.Header().Get("Content-Encoding"); got != "br" {
+		t.Errorf("br Content-Encoding = %q, want br", got)
+	}
+	if got := brResp.Header().Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
+		t.Errorf("br Cache-Control = %q, want public, max-age=31536000, immutable", got)
+	}
+	if !bytes.Equal(brResp.Body.Bytes(), brBody) {
+		t.Errorf("br body mismatch: got %q, want %q", brResp.Body.Bytes(), brBody)
+	}
+	gzResp := request(t, handler, http.MethodGet, "/astrorder.wasm?v=deadbeef1234", nil, map[string]string{
+		"Accept-Encoding": "gzip, deflate",
+	})
+	if gzResp.Code != http.StatusOK || gzResp.Header().Get("Content-Encoding") != "gzip" || !bytes.Equal(gzResp.Body.Bytes(), gzBody) {
+		t.Errorf("gzip sidecar failed: status=%d enc=%q body=%q", gzResp.Code, gzResp.Header().Get("Content-Encoding"), gzResp.Body.Bytes())
+	}
+	idResp := request(t, handler, http.MethodGet, "/astrorder.wasm?v=deadbeef1234", nil, map[string]string{
+		"Accept-Encoding": "br;q=0, gzip;q=0",
+	})
+	if idResp.Code != http.StatusOK || idResp.Header().Get("Content-Encoding") != "" || !bytes.Equal(idResp.Body.Bytes(), wasmBody) {
+		t.Errorf("q=0 fallback failed: status=%d enc=%q", idResp.Code, idResp.Header().Get("Content-Encoding"))
+	}
+	_ = os.Remove(filepath.Join(wasmDir, "astrorder.wasm.br"))
+	_ = os.Remove(filepath.Join(wasmDir, "astrorder.wasm.gz"))
 
 	// 3. GET /wasm_exec.js serves application/javascript.
 	jsResp := request(t, handler, http.MethodGet, "/wasm_exec.js", nil, nil)

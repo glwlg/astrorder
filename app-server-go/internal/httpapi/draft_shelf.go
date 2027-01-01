@@ -124,6 +124,13 @@ func serveDraftShelf(a *api, w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, 500, "Unable to save drafts")
 			return
 		}
+		if a.eventHub != nil {
+			_ = a.eventHub.Publish(r.Context(), "draft_shelf.updated", map[string]any{
+				"scope":    scope,
+				"revision": result.Revision,
+				"entries":  result.Entries,
+			})
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(result)

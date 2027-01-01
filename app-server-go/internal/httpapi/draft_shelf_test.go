@@ -7,7 +7,9 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"astrorder.dev/app-server/internal/application"
 	"astrorder.dev/app-server/internal/config"
 	"astrorder.dev/app-server/internal/store"
 )
@@ -131,5 +133,45 @@ func TestDraftShelfMetaEndpoint(t *testing.T) {
 	}
 	if bytes.Contains(res.Body.Bytes(), []byte(`AAECA/8=`)) || bytes.Contains(res.Body.Bytes(), []byte(`"entries"`)) {
 		t.Fatalf("meta response leaked attachment payload: %s", res.Body.String())
+	}
+}
+
+func TestDraftShelfPublishesRealtimeUpdateEvent(t *testing.T) {
+	database := filepath.Join(t.TempDir(), "app.db")
+	st, err := store.Open(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	hub := application.NewEventHub(st)
+	ch, unsub := hub.Subscribe()
+	defer unsub()
+
+	handler := NewHandler(Options{
+		Config:   config.Config{BrowserSecret: "fixture"},
+		Store:    st,
+		EventHub: hub,
+	})
+	scope := "project-shelf:connection:local::ws:/workspace/demo"
+	payload := `{"revision":0,"entries":[{"id":"d-1","savedAt":"2026-12-31T10:00:00Z","draft":{"text":"跨端同步草稿","attachments":[]}}]}`
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/draft-shelf?scope="+scope, bytes.NewBufferString(payload))
+	req.Header.Set("Authorization", "Bearer fixture")
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("PUT draft-shelf=%d %s", res.Code, res.Body.String())
+	}
+
+	select {
+	case ev := <-ch:
+		if ev == nil || ev.Type != "draft_shelf.updated" {
+			t.Fatalf("expected draft_shelf.updated event, got %+v", ev)
+		}
+		if gotScope, _ := ev.Data["scope"].(string); gotScope != scope {
+			t.Fatalf("event scope=%q, want %q", gotScope, scope)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for draft_shelf.updated event")
 	}
 }

@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, 
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib'
 import {
   assertDesktopCheckOutput,
   assertPeExecutable,
@@ -491,8 +492,11 @@ function sha256OfFile(filePath) {
   return createHash('sha256').update(readFileSync(filePath)).digest('hex')
 }
 
-function buildWasmIndexHtml({ appVersion: ver, hasIcon }) {
+function buildWasmIndexHtml({ appVersion: ver, hasIcon, wasmVersion = '', wasmRawBytes = 0 }) {
   const safeVersion = String(ver || '0.1.0-dev').replace(/[<>&"']/g, '')
+  const safeWasmVer = String(wasmVersion || '').replace(/[^a-zA-Z0-9._-]/g, '')
+  const verQuery = safeWasmVer ? `?v=${safeWasmVer}` : ''
+  const safeRawBytes = Number.isFinite(wasmRawBytes) && wasmRawBytes > 0 ? Math.floor(wasmRawBytes) : 0
   const iconTag = hasIcon ? '    <link rel="icon" type="image/png" href="/icon.png" />\n' : ''
   return `<!doctype html>
 <html lang="zh-CN">
@@ -657,9 +661,27 @@ ${iconTag}    <style>
         cursor: pointer;
       }
       .boot-retry:hover { border-color: var(--muted); }
-      .is-auth .boot-status { display: none; }
+      .boot-progress {
+        display: none;
+        width: 100%;
+        height: 4px;
+        border-radius: 999px;
+        background: var(--well);
+        overflow: hidden;
+      }
+      .boot-progress.visible { display: block; }
+      .boot-progress-fill {
+        width: 0%;
+        height: 100%;
+        border-radius: 999px;
+        background: var(--accent);
+        transition: width 120ms ease-out;
+      }
+      .is-auth .boot-status,
+      .is-auth .boot-progress { display: none; }
       .is-auth .auth-form { display: flex; }
-      .is-error .boot-status { display: none; }
+      .is-error .boot-status,
+      .is-error .boot-progress { display: none; }
       .is-error .auth-form { display: none; }
       .is-error .boot-error,
       .is-error .boot-retry { display: block; }
@@ -694,6 +716,9 @@ ${iconTag}    <style>
           </svg>
           <span id="boot-label">正在验证会话并加载星序工作台…</span>
         </div>
+        <div class="boot-progress" id="boot-progress" aria-hidden="true">
+          <div class="boot-progress-fill" id="boot-progress-fill"></div>
+        </div>
         <form class="auth-form" id="auth-form">
           <p class="auth-hint">请输入访问口令登录星序工作台（可在桌面端托盘菜单「复制访问令牌」获取）。</p>
           <input class="auth-input" id="auth-token" type="password" autocomplete="current-password" placeholder="粘贴访问令牌…" required />
@@ -704,7 +729,7 @@ ${iconTag}    <style>
         <button class="boot-retry" id="boot-retry" type="button" onclick="location.reload()">重新加载</button>
       </section>
     </main>
-    <script src="/wasm_exec.js"></script>
+    <script src="/wasm_exec.js${verQuery}"></script>
     <script>
       (function () {
         // Proactively clean up any legacy Workbox PWA Service Worker from older releases
@@ -750,6 +775,8 @@ ${iconTag}    <style>
         const bootEl = document.getElementById("astrorder-boot")
         const cardEl = document.getElementById("boot-card")
         const labelEl = document.getElementById("boot-label")
+        const progressEl = document.getElementById("boot-progress")
+        const progressFillEl = document.getElementById("boot-progress-fill")
         const errorEl = document.getElementById("boot-error")
         const authForm = document.getElementById("auth-form")
         const authInput = document.getElementById("auth-token")
@@ -790,7 +817,8 @@ ${iconTag}    <style>
         }
 
         const go = new Go()
-        const wasmUrl = "/astrorder.wasm"
+        const wasmUrl = "/astrorder.wasm${verQuery}"
+        const wasmRawBytes = ${safeRawBytes}
 
         async function exchangeToken(token) {
           const res = await fetch("/api/v1/auth/session", {
@@ -832,10 +860,54 @@ ${iconTag}    <style>
           return false
         }
 
+        function updateProgress(loadedBytes, totalBytes) {
+          if (!totalBytes || totalBytes <= 0) return
+          const pct = Math.max(1, Math.min(100, Math.round((loadedBytes / totalBytes) * 100)))
+          if (progressEl) progressEl.classList.add("visible")
+          if (progressFillEl) progressFillEl.style.width = pct + "%"
+          if (labelEl) {
+            labelEl.textContent = pct >= 100 ? "正在初始化星序工作台…" : "正在加载星序工作台… " + pct + "%"
+          }
+        }
+
+        function wrapProgressResponse(resp) {
+          if (!resp.body || typeof ReadableStream !== "function") return resp
+          const headerLen = Number(resp.headers.get("content-length") || "0")
+          const totalBytes = wasmRawBytes > 0 ? wasmRawBytes : headerLen
+          if (!totalBytes || totalBytes <= 0) return resp
+          const reader = resp.body.getReader()
+          let loaded = 0
+          let lastPaint = 0
+          const stream = new ReadableStream({
+            async pull(controller) {
+              const { done, value } = await reader.read()
+              if (done) {
+                updateProgress(totalBytes, totalBytes)
+                controller.close()
+                return
+              }
+              loaded += value.byteLength
+              const now = performance.now()
+              if (now - lastPaint >= 60 || loaded >= totalBytes) {
+                lastPaint = now
+                updateProgress(loaded, totalBytes)
+              }
+              controller.enqueue(value)
+            },
+            cancel(reason) {
+              return reader.cancel(reason)
+            },
+          })
+          const headers = new Headers(resp.headers)
+          headers.delete("content-encoding")
+          headers.delete("content-length")
+          return new Response(stream, { status: resp.status, statusText: resp.statusText, headers })
+        }
+
         async function instantiateAndRun() {
           if (cardEl) cardEl.classList.remove("is-auth")
           if (labelEl) labelEl.textContent = "正在加载星序工作台…"
-          const resp = await fetch(wasmUrl, { cache: "no-store" })
+          const resp = await fetch(wasmUrl)
           if (!resp.ok) {
             throw new Error("HTTP " + resp.status + " " + resp.statusText + " (" + wasmUrl + ")")
           }
@@ -843,9 +915,9 @@ ${iconTag}    <style>
           let result
           if (typeof WebAssembly.instantiateStreaming === "function" && ct.includes("application/wasm")) {
             try {
-              result = await WebAssembly.instantiateStreaming(resp, go.importObject)
+              result = await WebAssembly.instantiateStreaming(wrapProgressResponse(resp), go.importObject)
             } catch (_streamErr) {
-              const fallbackResp = await fetch(wasmUrl, { cache: "no-store" })
+              const fallbackResp = await fetch(wasmUrl)
               if (!fallbackResp.ok) {
                 throw new Error("HTTP " + fallbackResp.status + " " + fallbackResp.statusText + " (" + wasmUrl + ")")
               }
@@ -853,7 +925,7 @@ ${iconTag}    <style>
               result = await WebAssembly.instantiate(bytes, go.importObject)
             }
           } else {
-            const bytes = await resp.arrayBuffer()
+            const bytes = await wrapProgressResponse(resp).arrayBuffer()
             result = await WebAssembly.instantiate(bytes, go.importObject)
           }
           return go.run(result.instance)
@@ -948,10 +1020,42 @@ function compileWasm() {
     hasIcon = true
   }
 
-  const indexOutPath = path.join(webDistDir, 'index.html')
-  writeFileSync(indexOutPath, buildWasmIndexHtml({ appVersion, hasIcon }), 'utf8')
-
   const wasmStat = statSync(wasmOutPath)
+  const wasmSha256 = sha256OfFile(wasmOutPath)
+  const wasmVersion = wasmSha256.slice(0, 12)
+
+  // Pre-compress WASM and JS runtime sidecars (.br + .gz) so astrorder-app can serve
+  // ~5x smaller Brotli/Gzip payloads with zero runtime CPU cost and immutable caching.
+  const wasmRawBuf = readFileSync(wasmOutPath)
+  const wasmBrPath = `${wasmOutPath}.br`
+  const wasmGzPath = `${wasmOutPath}.gz`
+  writeFileSync(
+    wasmBrPath,
+    brotliCompressSync(wasmRawBuf, {
+      params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 9 },
+    }),
+  )
+  writeFileSync(wasmGzPath, gzipSync(wasmRawBuf, { level: 6 }))
+
+  const wasmExecRawBuf = readFileSync(wasmExecOutPath)
+  writeFileSync(
+    `${wasmExecOutPath}.br`,
+    brotliCompressSync(wasmExecRawBuf, {
+      params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 9 },
+    }),
+  )
+  writeFileSync(`${wasmExecOutPath}.gz`, gzipSync(wasmExecRawBuf, { level: 6 }))
+
+  const wasmBrStat = statSync(wasmBrPath)
+  const wasmGzStat = statSync(wasmGzPath)
+
+  const indexOutPath = path.join(webDistDir, 'index.html')
+  writeFileSync(
+    indexOutPath,
+    buildWasmIndexHtml({ appVersion, hasIcon, wasmVersion, wasmRawBytes: wasmStat.size }),
+    'utf8',
+  )
+
   const wasmExecStat = statSync(wasmExecOutPath)
   const indexStat = statSync(indexOutPath)
 
@@ -962,13 +1066,16 @@ function compileWasm() {
     pure,
     target: 'js/wasm',
     version: appVersion,
+    wasmVersion,
     commit: appCommit,
     buildDate: appBuildDate,
     distDir: webDistDir,
     files: {
       'index.html': { size: indexStat.size, sha256: sha256OfFile(indexOutPath) },
       'wasm_exec.js': { size: wasmExecStat.size, sha256: sha256OfFile(wasmExecOutPath), source: wasmExecSrc },
-      'astrorder.wasm': { size: wasmStat.size, sha256: sha256OfFile(wasmOutPath) },
+      'astrorder.wasm': { size: wasmStat.size, sha256: wasmSha256 },
+      'astrorder.wasm.br': { size: wasmBrStat.size },
+      'astrorder.wasm.gz': { size: wasmGzStat.size },
       ...(hasIcon ? { 'icon.png': { size: statSync(iconOutPath).size } } : {}),
     },
   }

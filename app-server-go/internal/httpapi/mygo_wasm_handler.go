@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -9,7 +10,9 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -286,7 +289,20 @@ func (h *mygoWasmHandler) ServeRoot(w http.ResponseWriter, r *http.Request, shar
 		}
 	}
 
-	f, err := os.Open(resolvedFile)
+	ext := strings.ToLower(filepath.Ext(resolvedFile))
+	servedPath := resolvedFile
+	servedInfo := info
+	encoding := ""
+	if isCompressibleMyGoExt(ext) {
+		w.Header().Add("Vary", "Accept-Encoding")
+		if encPath, encInfo, enc := selectPrecompressedMyGoAsset(root, resolvedFile, info, r.Header.Get("Accept-Encoding")); enc != "" {
+			servedPath = encPath
+			servedInfo = encInfo
+			encoding = enc
+		}
+	}
+
+	f, err := os.Open(servedPath)
 	if err != nil {
 		w.Header().Set("Cache-Control", "no-store")
 		http.Error(w, "Not Found", http.StatusNotFound)
@@ -294,11 +310,16 @@ func (h *mygoWasmHandler) ServeRoot(w http.ResponseWriter, r *http.Request, shar
 	}
 	defer f.Close()
 
-	ext := strings.ToLower(filepath.Ext(resolvedFile))
 	if ct := mygoWasmContentType(ext); ct != "" {
 		w.Header().Set("Content-Type", ct)
 	}
-	w.Header().Set("Cache-Control", mygoWasmCacheControl(ext))
+	if encoding != "" {
+		w.Header().Set("Content-Encoding", encoding)
+	}
+	if ext != ".html" && ext != ".htm" {
+		w.Header().Set("ETag", formatMyGoAssetETag(servedInfo, encoding))
+	}
+	w.Header().Set("Cache-Control", mygoWasmCacheControl(ext, r))
 	// Do NOT send Cross-Origin-Embedder-Policy on the root Web WASM shell:
 	// Go js/wasm is single-threaded (no SharedArrayBuffer), and COEP causes
 	// browsers to refuse loading same-origin embedded iframes (/web-sentinel?embed=1,
@@ -306,7 +327,7 @@ func (h *mygoWasmHandler) ServeRoot(w http.ResponseWriter, r *http.Request, shar
 	// /ext-page/*, /api/v1/plugins/dbx/*) as well as external integrations.
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 
-	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
+	http.ServeContent(w, r, info.Name(), servedInfo.ModTime(), f)
 	return true
 }
 
@@ -504,11 +525,87 @@ func mygoWasmContentType(ext string) string {
 	}
 }
 
-func mygoWasmCacheControl(ext string) string {
+func isCompressibleMyGoExt(ext string) bool {
 	switch ext {
-	case ".html", ".htm", ".wasm":
+	case ".wasm", ".js", ".mjs", ".css", ".svg", ".json":
+		return true
+	default:
+		return false
+	}
+}
+
+func clientAcceptsEncoding(header, target string) bool {
+	for _, raw := range strings.Split(header, ",") {
+		part := strings.TrimSpace(raw)
+		if part == "" {
+			continue
+		}
+		segs := strings.Split(part, ";")
+		enc := strings.ToLower(strings.TrimSpace(segs[0]))
+		if enc != target {
+			continue
+		}
+		q := 1.0
+		for _, param := range segs[1:] {
+			kv := strings.SplitN(strings.TrimSpace(param), "=", 2)
+			if len(kv) == 2 && strings.EqualFold(strings.TrimSpace(kv[0]), "q") {
+				if parsed, err := strconv.ParseFloat(strings.TrimSpace(kv[1]), 64); err == nil {
+					q = parsed
+				}
+			}
+		}
+		return q > 0
+	}
+	return false
+}
+
+func selectPrecompressedMyGoAsset(root, resolvedFile string, origInfo os.FileInfo, acceptEncoding string) (string, os.FileInfo, string) {
+	if acceptEncoding == "" {
+		return "", nil, ""
+	}
+	candidates := []struct {
+		enc    string
+		suffix string
+	}{
+		{enc: "br", suffix: ".br"},
+		{enc: "gzip", suffix: ".gz"},
+	}
+	for _, c := range candidates {
+		if !clientAcceptsEncoding(acceptEncoding, c.enc) {
+			continue
+		}
+		encPath, encInfo, ok := confinedRegularFile(root, resolvedFile+c.suffix)
+		if !ok || encInfo.Size() <= 0 {
+			continue
+		}
+		// Never serve a stale sidecar older than the underlying uncompressed asset.
+		if origInfo != nil && encInfo.ModTime().Add(2*time.Second).Before(origInfo.ModTime()) {
+			continue
+		}
+		return encPath, encInfo, c.enc
+	}
+	return "", nil, ""
+}
+
+func formatMyGoAssetETag(info os.FileInfo, encoding string) string {
+	if info == nil {
+		return ""
+	}
+	suffix := ""
+	if encoding != "" {
+		suffix = "-" + encoding
+	}
+	return fmt.Sprintf(`"%x-%x%s"`, info.Size(), info.ModTime().UnixNano(), suffix)
+}
+
+func mygoWasmCacheControl(ext string, r *http.Request) string {
+	switch ext {
+	case ".html", ".htm":
 		return "no-store"
 	default:
+		if r != nil && r.URL != nil && strings.TrimSpace(r.URL.Query().Get("v")) != "" {
+			return "public, max-age=31536000, immutable"
+		}
 		return "no-cache"
 	}
 }
