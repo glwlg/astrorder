@@ -298,3 +298,96 @@ func TestSpawnRotatesWedgedRouterWithoutKillingSiblingSessions(t *testing.T) {
 	}
 	waitSessionIdle(t, ad, sidA)
 }
+
+func TestSpawnAdoptsCompletedDetachedResumeFlightAfterCallerTimeout(t *testing.T) {
+	var resumeCalls atomic.Int32
+	sid := "7a951ceb-8e3a-49f0-a24f-26e59ea36f53"
+
+	starter := func(_ context.Context, _ sshtrans.CommandSpec) (SSHSession, error) {
+		fake := newFakeAgySSHSession()
+		go func() {
+			serveMockResumeACP(fake.stdinR, fake.stdoutW, 1, func(_ int, gotSID string, _ int) (time.Duration, string) {
+				n := resumeCalls.Add(1)
+				if n > 1 {
+					return 0, fmt.Sprintf("Session %s is already being loaded", gotSID)
+				}
+				return 160 * time.Millisecond, ""
+			}, nil)
+			fake.finishRemote(0)
+		}()
+		return fake, nil
+	}
+	helper := func(_ context.Context, _ map[string]any) (map[string]any, error) {
+		return map[string]any{}, nil
+	}
+
+	reg := core.NewRegistry()
+	mux := core.NewMultiplexRegistry(func(connectionID string, _ map[string]any) (core.Adapter, error) {
+		return NewWithSSH(Config{
+			Executable:   "/home/luwei/.local/bin/agy",
+			Workspace:    "/",
+			Allowed:      []string{"/"},
+			ConnectionID: connectionID,
+		}, starter, helper), nil
+	})
+	defer mux.Close()
+	reg.Register("antigravity-ssh", mux)
+
+	req := core.Request{
+		AgentType: "antigravity-ssh",
+		SessionID: sid,
+		Fields: map[string]any{
+			"cwd": "/work",
+			"params": map[string]any{
+				"connection_id": "ssh-c5f75ce2",
+				"ssh_settings": map[string]any{
+					"host": "127.0.0.1",
+					"user": "luwei",
+				},
+			},
+		},
+	}
+
+	// Caller 1 cancels at 60ms while session/resume takes 160ms. Neither Registry nor
+	// MultiplexRegistry records ownership because Spawn returned DeadlineExceeded.
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel1()
+	if _, err := reg.Spawn(ctx1, req); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected caller 1 DeadlineExceeded, got %v", err)
+	}
+
+	// Wait until the detached flight has completely finished and removed itself from openingFlights.
+	time.Sleep(240 * time.Millisecond)
+
+	// Caller 2 arrives AFTER the detached flight already stored the live idle session in Adapter.
+	// Spawn must adopt that unclaimed live session instead of bricking with "recovery is unsafe".
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel2()
+	res, err := reg.Spawn(ctx2, req)
+	if err != nil {
+		t.Fatalf("caller 2 failed to adopt completed detached flight: %v", err)
+	}
+	if res.SessionID != sid || res.Status != "idle" {
+		t.Fatalf("unexpected adopted result: %+v", res)
+	}
+	if got := resumeCalls.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 session/resume RPC, got %d", got)
+	}
+
+	// Subsequent Command calls through Registry must now succeed normally.
+	if _, err := reg.Command(ctx2, core.Request{
+		AgentType: "antigravity-ssh",
+		SessionID: sid,
+		Action:    "session.model.read",
+	}); err != nil {
+		t.Fatalf("session.model.read failed after adoption: %v", err)
+	}
+	if _, err := reg.Command(ctx2, core.Request{
+		AgentType: "antigravity-ssh",
+		SessionID: sid,
+		Action:    "session.send",
+		Fields:    map[string]any{"text": "hello after adopt"},
+	}); err != nil {
+		t.Fatalf("session.send failed after adoption: %v", err)
+	}
+}

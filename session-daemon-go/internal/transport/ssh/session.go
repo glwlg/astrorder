@@ -6,6 +6,7 @@ import (
 	"io"
 	"os/exec"
 	"sync"
+	"time"
 
 	"astrorder.dev/session-daemon/internal/process"
 )
@@ -34,13 +35,15 @@ type ExitStatus struct {
 
 // Session represents an active or completed SSH execution.
 type Session struct {
-	cmd         *exec.Cmd
-	owner       *process.CommandOwner
-	stdin       io.WriteCloser
-	stdout      io.ReadCloser
-	stderr      *BoundedBuffer
-	ctx         context.Context
-	cancel      context.CancelFunc
+	cmd        *exec.Cmd
+	owner      *process.CommandOwner
+	stdin      io.WriteCloser
+	stdout     io.ReadCloser
+	stderrPipe io.ReadCloser
+	stderr     *BoundedBuffer
+	stderrDone chan struct{}
+	ctx        context.Context
+	cancel     context.CancelFunc
 
 	mu          sync.Mutex
 	closed      bool
@@ -123,6 +126,19 @@ func (s *Session) Wait() (ExitStatus, error) {
 
 func (s *Session) waitInternal() {
 	waitErr := s.cmd.Wait()
+	// Ensure background stderr draining completes before Wait() exposes Stderr().
+	// Because stderr uses an independent os.Pipe(), cmd.Wait() does not close stderrPipe
+	// prematurely and all buffered stderr bytes drain cleanly until EOF.
+	if s.stderrDone != nil {
+		select {
+		case <-s.stderrDone:
+		case <-time.After(2 * time.Second):
+			if s.stderrPipe != nil {
+				_ = s.stderrPipe.Close()
+			}
+			<-s.stderrDone
+		}
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()

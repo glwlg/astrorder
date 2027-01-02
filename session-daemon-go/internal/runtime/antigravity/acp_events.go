@@ -17,11 +17,23 @@ type acpPermissionOption struct {
 }
 
 type pendingApproval struct {
-	id       string
-	rawID    any
-	options  []acpPermissionOption
-	toolCall map[string]any
-	title    string
+	id         string
+	rawID      any
+	options    []acpPermissionOption
+	toolCall   map[string]any
+	title      string
+	responding bool
+}
+
+const (
+	earlyUpdatesMaxKeys   = 32
+	earlyUpdatesMaxPerKey = 64
+	earlyUpdatesTTL       = 2 * time.Minute
+)
+
+type earlyUpdateBucket struct {
+	updates   []map[string]any
+	updatedAt time.Time
 }
 
 type acpToolState struct {
@@ -257,8 +269,33 @@ func (a *Adapter) routeNotification(c *acpClient, method string, params map[stri
 	a.mu.Lock()
 	s := a.sessions[sid]
 	if s == nil && !a.closed {
-		if len(a.earlyUpdates) < 32 && len(a.earlyUpdates[sid]) < 64 {
-			a.earlyUpdates[sid] = append(a.earlyUpdates[sid], update)
+		now := time.Now()
+		for k, bucket := range a.earlyUpdates {
+			if bucket == nil || now.Sub(bucket.updatedAt) > earlyUpdatesTTL {
+				delete(a.earlyUpdates, k)
+			}
+		}
+		bucket := a.earlyUpdates[sid]
+		if bucket == nil {
+			if len(a.earlyUpdates) >= earlyUpdatesMaxKeys {
+				var oldestKey string
+				var oldestAt time.Time
+				for k, b := range a.earlyUpdates {
+					if oldestKey == "" || b.updatedAt.Before(oldestAt) {
+						oldestKey = k
+						oldestAt = b.updatedAt
+					}
+				}
+				if oldestKey != "" {
+					delete(a.earlyUpdates, oldestKey)
+				}
+			}
+			bucket = &earlyUpdateBucket{updatedAt: now}
+			a.earlyUpdates[sid] = bucket
+		}
+		if len(bucket.updates) < earlyUpdatesMaxPerKey {
+			bucket.updates = append(bucket.updates, update)
+			bucket.updatedAt = now
 		}
 		a.mu.Unlock()
 		return
@@ -487,6 +524,43 @@ func (a *Adapter) markLiveActivity(s *session, kind string, update map[string]an
 	}
 }
 
+func (a *Adapter) takeActiveMessageLocked(s *session) (msgID, fullText, thinking string) {
+	msgID = s.activeMsgID
+	fullText = s.activeText.String()
+	thinking = s.activeThinking.String()
+	s.activeMsgID = ""
+	s.activeText.Reset()
+	s.activeThinking.Reset()
+	return msgID, fullText, thinking
+}
+
+func (a *Adapter) emitFinalActiveMessage(s *session, msgID, fullText, thinking string) {
+	if s == nil || msgID == "" || (fullText == "" && thinking == "") {
+		return
+	}
+	item := map[string]any{
+		"id":          msgID,
+		"role":        "assistant",
+		"kind":        "message",
+		"text":        fullText,
+		"attachments": []any{},
+	}
+	if thinking != "" {
+		item["thinking"] = thinking
+	}
+	_ = a.event(s, "message.upsert", item, "")
+}
+
+func (a *Adapter) flushActiveMessage(s *session) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	msgID, fullText, thinking := a.takeActiveMessageLocked(s)
+	s.mu.Unlock()
+	a.emitFinalActiveMessage(s, msgID, fullText, thinking)
+}
+
 func (a *Adapter) handleSessionUpdate(s *session, update map[string]any) {
 	kind := str(update, "sessionUpdate")
 	switch kind {
@@ -502,21 +576,16 @@ func (a *Adapter) handleSessionUpdate(s *session, update map[string]any) {
 		}
 		s.activeText.WriteString(delta)
 		msgID := s.activeMsgID
-		fullText := s.activeText.String()
-		thinking := s.activeThinking.String()
 		s.mu.Unlock()
 
-		item := map[string]any{
+		// Stream O(N) lightweight delta chunks; full message.upsert is flushed once at phase/turn boundaries.
+		_ = a.event(s, "message.delta", map[string]any{
 			"id":          msgID,
 			"role":        "assistant",
 			"kind":        "message",
-			"text":        fullText,
+			"text":        delta,
 			"attachments": []any{},
-		}
-		if thinking != "" {
-			item["thinking"] = thinking
-		}
-		_ = a.event(s, "message.upsert", item, "")
+		}, "")
 
 	case "agent_thought_chunk":
 		delta := extractACPContentText(update["content"])
@@ -525,26 +594,25 @@ func (a *Adapter) handleSessionUpdate(s *session, update map[string]any) {
 		}
 		a.markLiveActivity(s, kind, update)
 		s.mu.Lock()
+		var prevMsgID, prevText, prevThinking string
 		if s.activeText.Len() > 0 {
-			s.activeMsgID = ""
-			s.activeText.Reset()
-			s.activeThinking.Reset()
+			prevMsgID, prevText, prevThinking = a.takeActiveMessageLocked(s)
 		}
 		if s.activeMsgID == "" {
 			s.activeMsgID = s.nextLiveIDLocked()
 		}
 		s.activeThinking.WriteString(delta)
 		msgID := s.activeMsgID
-		fullText := s.activeText.String()
-		thinking := s.activeThinking.String()
 		s.mu.Unlock()
 
-		_ = a.event(s, "message.upsert", map[string]any{
+		a.emitFinalActiveMessage(s, prevMsgID, prevText, prevThinking)
+
+		_ = a.event(s, "message.delta", map[string]any{
 			"id":          msgID,
 			"role":        "assistant",
 			"kind":        "message",
-			"text":        fullText,
-			"thinking":    thinking,
+			"text":        "",
+			"thinking":    delta,
 			"attachments": []any{},
 		}, "")
 
@@ -691,12 +759,10 @@ func (a *Adapter) handleToolCallUpdate(s *session, update map[string]any) {
 		return
 	}
 
-	s.mu.Lock()
-	// Split assistant streaming messages around tool calls.
-	s.activeMsgID = ""
-	s.activeText.Reset()
-	s.activeThinking.Reset()
+	// Flush accumulated assistant message once before splitting around tool calls.
+	a.flushActiveMessage(s)
 
+	s.mu.Lock()
 	if s.toolItems == nil {
 		s.toolItems = make(map[string]*acpToolState)
 	}

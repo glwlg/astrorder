@@ -41,7 +41,7 @@ func (s *Store) AppendAt(daemonID, sessionID, event string, payload map[string]a
 }
 
 func (s *Store) Replay(daemonID, sessionID string, checkpoint int64) ([]Frame, error) {
-	rows, err := s.db.Query(`SELECT seq_id,event,payload,status,timestamp FROM frames WHERE daemon_id=? AND session_id=? AND seq_id>? ORDER BY seq_id`, daemonID, sessionID, checkpoint)
+	rows, err := s.reader().Query(`SELECT seq_id,event,payload,status,timestamp FROM frames WHERE daemon_id=? AND session_id=? AND seq_id>? ORDER BY seq_id`, daemonID, sessionID, checkpoint)
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +62,7 @@ func (s *Store) Replay(daemonID, sessionID string, checkpoint int64) ([]Frame, e
 }
 
 func (s *Store) Latest(daemonID string) ([]Frame, error) {
-	rows, err := s.db.Query(`SELECT c.session_id,COALESCE(w.max_seq,0),c.status,COALESCE((SELECT MIN(seq_id) FROM frames WHERE daemon_id=c.daemon_id AND session_id=c.session_id),w.max_seq+1,0) FROM catalog c LEFT JOIN stream_watermarks w ON w.daemon_id=c.daemon_id AND w.session_id=c.session_id WHERE c.daemon_id=? AND c.retired=0`, daemonID)
+	rows, err := s.reader().Query(`SELECT c.session_id,COALESCE(w.max_seq,0),c.status,COALESCE((SELECT MIN(seq_id) FROM frames WHERE daemon_id=c.daemon_id AND session_id=c.session_id),w.max_seq+1,0) FROM catalog c LEFT JOIN stream_watermarks w ON w.daemon_id=c.daemon_id AND w.session_id=c.session_id WHERE c.daemon_id=? AND c.retired=0`, daemonID)
 	if err != nil {
 		return nil, err
 	}

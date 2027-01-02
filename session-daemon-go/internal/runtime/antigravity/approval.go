@@ -153,7 +153,7 @@ func (a *Adapter) respondApproval(s *session, p map[string]any) (core.Result, er
 	cancelled, _ := p["cancelled"].(bool)
 
 	s.mu.Lock()
-	if s.control || s.readonly || s.deleteOnly || s.closed {
+	if s.control || s.readonly || s.deleteOnly || s.closed || s.closing {
 		s.mu.Unlock()
 		return core.Result{}, core.RejectBeforeDispatch("Antigravity session cannot respond to approvals")
 	}
@@ -163,17 +163,17 @@ func (a *Adapter) respondApproval(s *session, p map[string]any) (core.Result, er
 		s.mu.Unlock()
 		return core.Result{}, core.RejectBeforeDispatch("Antigravity approval request is not pending")
 	}
+	if appr.responding {
+		s.mu.Unlock()
+		return core.Result{}, core.RejectBeforeDispatch("Antigravity approval response is already in flight")
+	}
 	if c == nil || c.exited() {
 		s.mu.Unlock()
 		return core.Result{}, core.ErrSessionNotOwned
 	}
-	delete(s.approvals, approvalID)
-	if len(s.approvals) == 0 && s.promptRunning {
-		s.status = "running"
-	} else if len(s.approvals) == 0 && !s.promptRunning {
-		s.status = "idle"
-	}
-	nextStatus := s.status
+	appr.responding = true
+	rawID := appr.rawID
+	opts := append([]acpPermissionOption(nil), appr.options...)
 	s.mu.Unlock()
 
 	var rpcOutcome map[string]any
@@ -181,14 +181,14 @@ func (a *Adapter) respondApproval(s *session, p map[string]any) (core.Result, er
 	if cancelled {
 		rpcOutcome = map[string]any{"outcome": "cancelled"}
 	} else if decision == "accept" {
-		optID := pickAllowOptionID(appr.options, choice == "session")
+		optID := pickAllowOptionID(opts, choice == "session")
 		rpcOutcome = map[string]any{
 			"outcome":  "selected",
 			"optionId": optID,
 		}
 		resolvedState = "approved"
 	} else {
-		rejOpt := pickRejectOptionID(appr.options)
+		rejOpt := pickRejectOptionID(opts)
 		if rejOpt != "" {
 			rpcOutcome = map[string]any{
 				"outcome":  "selected",
@@ -199,16 +199,33 @@ func (a *Adapter) respondApproval(s *session, p map[string]any) (core.Result, er
 		}
 	}
 
-	if err := c.respond(appr.rawID, map[string]any{"outcome": rpcOutcome}); err != nil {
+	if err := c.respond(rawID, map[string]any{"outcome": rpcOutcome}); err != nil {
+		s.mu.Lock()
+		if cur := s.approvals[approvalID]; cur == appr {
+			cur.responding = false
+		}
+		s.mu.Unlock()
 		return core.Result{}, err
 	}
+
+	s.mu.Lock()
+	delete(s.approvals, approvalID)
+	if len(s.approvals) == 0 {
+		if s.promptRunning || s.reactiveWaiting {
+			s.status = "running"
+		} else if s.status == "waiting_approval" {
+			s.status = "idle"
+		}
+	}
+	nextStatus := s.status
+	s.mu.Unlock()
 
 	_ = a.event(s, "approval.upsert", map[string]any{
 		"id":         approvalID,
 		"agent_id":   a.config.AgentID,
 		"session_id": s.id,
 		"state":      resolvedState,
-		"native_id":  appr.rawID,
+		"native_id":  rawID,
 	}, nextStatus)
 	_ = a.announce(s)
 

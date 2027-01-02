@@ -44,6 +44,20 @@ func TestMain(m *testing.M) {
 				fmt.Fprintln(os.Stderr, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
 			}
 			os.Exit(0)
+		case "burst_stdout_and_stderr":
+			// Emit large stdout + stderr burst then exit immediately to expose cmd.Wait()/pipe races.
+			line := strings.Repeat("A", 1023) + "\n"
+			for i := 0; i < 256; i++ {
+				_, _ = os.Stdout.WriteString(line)
+			}
+			_, _ = os.Stderr.WriteString("STDERR_TAIL_SENTINEL\n")
+			os.Exit(0)
+		case "spam_stdout":
+			chunk := strings.Repeat("X", 8192)
+			for i := 0; i < 256; i++ {
+				_, _ = os.Stdout.WriteString(chunk)
+			}
+			os.Exit(0)
 		}
 		os.Exit(0)
 	}
@@ -727,4 +741,66 @@ func TestRealSSHReadOnlyOptIn(t *testing.T) {
 	if !strings.Contains(string(stdout), "Linux") {
 		t.Fatalf("unexpected stdout: %q", string(stdout))
 	}
+}
+
+func TestExecuteDrainsPipesWithoutWaitRaceAndBoundsStdout(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("fast exit burst does not truncate stdout or stderr", func(t *testing.T) {
+		transport, err := ssh.New(ssh.Config{
+			Host:   "localhost",
+			Binary: self,
+			MockEnv: []string{
+				"ASTRORDER_SSH_TEST_ROLE=burst_stdout_and_stderr",
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		for iter := 0; iter < 5; iter++ {
+			stdout, stderr, status, execErr := transport.Execute(ctx, ssh.CommandSpec{Executable: "dummy"})
+			if execErr != nil {
+				t.Fatalf("iter %d Execute error: %v", iter, execErr)
+			}
+			if !status.ConfirmedRemoteExit || status.ExitCode != 0 {
+				t.Fatalf("iter %d unexpected exit status: %+v", iter, status)
+			}
+			if len(stdout) != 256*1024 {
+				t.Fatalf("iter %d stdout truncated: got %d bytes, want %d", iter, len(stdout), 256*1024)
+			}
+			if !strings.Contains(string(stderr), "STDERR_TAIL_SENTINEL") {
+				t.Fatalf("iter %d stderr tail missing: %q", iter, string(stderr))
+			}
+		}
+	})
+
+	t.Run("stdout exceeding MaxStdoutBytes returns ErrStdoutLimitExceeded", func(t *testing.T) {
+		transport, err := ssh.New(ssh.Config{
+			Host:           "localhost",
+			Binary:         self,
+			MaxStdoutBytes: 32 * 1024,
+			MockEnv: []string{
+				"ASTRORDER_SSH_TEST_ROLE=spam_stdout",
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		stdout, _, _, execErr := transport.Execute(ctx, ssh.CommandSpec{Executable: "dummy"})
+		if !errors.Is(execErr, ssh.ErrStdoutLimitExceeded) {
+			t.Fatalf("expected ErrStdoutLimitExceeded, got err=%v len=%d", execErr, len(stdout))
+		}
+		if len(stdout) != 32*1024 {
+			t.Fatalf("expected bounded stdout len 32768, got %d", len(stdout))
+		}
+	})
 }

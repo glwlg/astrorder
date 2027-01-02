@@ -3,6 +3,7 @@ package grok
 import (
 	nativeprocess "astrorder.dev/session-daemon/internal/process"
 	"astrorder.dev/session-daemon/internal/transport/ssh"
+	"bufio"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -56,6 +57,10 @@ type client struct {
 	closeOnce       sync.Once
 	closeErr        error
 	onClosed        func()
+	onClosedOnce    sync.Once
+	sshClose        func() error
+	stderrBuf       string
+	stderrFn        func() string
 	stdin           io.WriteCloser
 	writeMu         sync.Mutex
 	mu              sync.Mutex
@@ -64,7 +69,8 @@ type client struct {
 	closed          bool
 	transportFailed bool
 	onNotification  func(frame map[string]any)
-	onFailure       func(error)
+	onFailure       func(error) func()
+	terminalEmit    func()
 	events          chan func()
 	eventStop       chan struct{}
 	eventDone       chan struct{}
@@ -146,6 +152,7 @@ func (c *client) failPending(err error) {
 
 func (c *client) readLoop(stdout io.Reader) {
 	decoder := json.NewDecoder(stdout)
+	decoder.UseNumber()
 	for {
 		var frame map[string]any
 		if err := decoder.Decode(&frame); err != nil {
@@ -191,11 +198,48 @@ func (c *client) readLoop(stdout io.Reader) {
 	}
 }
 
+func (c *client) drainStderr(r io.Reader) {
+	scanner := bufio.NewScanner(r)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		if len(line) > 500 {
+			line = line[len(line)-500:]
+		}
+		c.mu.Lock()
+		c.stderrBuf = line
+		c.mu.Unlock()
+	}
+}
+
+func (c *client) transportExited() bool {
+	if c == nil {
+		return true
+	}
+	if c.processDone != nil {
+		select {
+		case <-c.processDone:
+		default:
+			return false
+		}
+	}
+	if c.eventDone != nil {
+		select {
+		case <-c.eventDone:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func (c *client) close() error {
 	c.closeOnce.Do(func() {
 		c.mu.Lock()
 		c.closed = true
-		stdin, owner, done := c.stdin, c.owner, c.processDone
+		stdin, owner, done, sshClose := c.stdin, c.owner, c.processDone, c.sshClose
 		c.mu.Unlock()
 		c.stopOnce.Do(func() { close(c.eventStop) })
 		close(c.done)
@@ -206,13 +250,32 @@ func (c *client) close() error {
 			_ = stdin.Close()
 		}
 		if done != nil {
-			select {
-			case <-done:
-				c.mu.Lock()
-				c.closeErr = errors.Join(c.closeErr, c.cleanupErr)
-				c.mu.Unlock()
-			case <-time.After(5 * time.Second):
-				c.closeErr = errors.Join(c.closeErr, fmt.Errorf("grok native process exit was not confirmed"))
+			if owner == nil && sshClose != nil {
+				select {
+				case <-done:
+					c.mu.Lock()
+					c.closeErr = errors.Join(c.closeErr, c.cleanupErr)
+					c.mu.Unlock()
+				case <-time.After(200 * time.Millisecond):
+					_ = sshClose()
+					select {
+					case <-done:
+						c.mu.Lock()
+						c.closeErr = errors.Join(c.closeErr, c.cleanupErr)
+						c.mu.Unlock()
+					case <-time.After(5 * time.Second):
+						c.closeErr = errors.Join(c.closeErr, fmt.Errorf("grok native process exit was not confirmed"))
+					}
+				}
+			} else {
+				select {
+				case <-done:
+					c.mu.Lock()
+					c.closeErr = errors.Join(c.closeErr, c.cleanupErr)
+					c.mu.Unlock()
+				case <-time.After(5 * time.Second):
+					c.closeErr = errors.Join(c.closeErr, fmt.Errorf("grok native process exit was not confirmed"))
+				}
 			}
 		}
 		select {
@@ -220,8 +283,8 @@ func (c *client) close() error {
 		case <-time.After(time.Second):
 			c.closeErr = errors.Join(c.closeErr, fmt.Errorf("grok projection dispatcher did not exit"))
 		}
-		if c.closeErr == nil && c.onClosed != nil {
-			c.onClosed()
+		if (c.closeErr == nil || c.transportExited()) && c.onClosed != nil {
+			c.onClosedOnce.Do(c.onClosed)
 		}
 	})
 	return c.closeErr
@@ -240,10 +303,23 @@ type promptCaps struct {
 	embeddedContext bool
 }
 
+const (
+	maxCachedToolCalls    = 256
+	historyCacheTTL       = 30 * time.Second
+	maxHistoryCacheSuites = 16
+)
+
+type cachedHistorySnapshot struct {
+	items     []map[string]any
+	fetchedAt time.Time
+	workspace string
+}
+
 type ownedSession struct {
 	failed           bool
 	closed           bool
 	control          bool
+	registered       bool
 	sessionID        string
 	workspace        string
 	client           *client
@@ -251,6 +327,7 @@ type ownedSession struct {
 	status           string
 	promptCancel     context.CancelFunc
 	promptRunning    bool
+	activeCommandID  string
 	models           []map[string]any
 	model            string
 	effort           string
@@ -259,19 +336,25 @@ type ownedSession struct {
 	pendingApprovals map[string]*pendingApproval
 	approvalKinds    map[string]string
 	approvalMode     string
+	availableModes   []string
+	approvalConfigID string
 	promptCaps       promptCaps
+	toolCalls        map[string]map[string]any
+	toolCallOrder    []string
 }
 
 type Adapter struct {
-	clients    map[*client]bool
-	closeOnce  sync.Once
-	closeErr   error
-	config     Config
-	mu         sync.RWMutex
-	sessions   map[string]*ownedSession
-	sshStarter SSHStarter
-	closed     bool
-	opening    map[string]bool
+	clients      map[*client]bool
+	closeOnce    sync.Once
+	closeErr     error
+	config       Config
+	mu           sync.RWMutex
+	sessions     map[string]*ownedSession
+	sshStarter   SSHStarter
+	closed       bool
+	opening      map[string]bool
+	historyMu    sync.Mutex
+	historyCache map[string]*cachedHistorySnapshot
 }
 
 func New(config Config) *Adapter {
@@ -282,10 +365,11 @@ func New(config Config) *Adapter {
 		config.AgentName = "Grok Build"
 	}
 	return &Adapter{
-		config:   config,
-		sessions: make(map[string]*ownedSession),
-		clients:  make(map[*client]bool),
-		opening:  make(map[string]bool),
+		config:       config,
+		sessions:     make(map[string]*ownedSession),
+		clients:      make(map[*client]bool),
+		opening:      make(map[string]bool),
+		historyCache: make(map[string]*cachedHistorySnapshot),
 	}
 }
 
@@ -307,6 +391,11 @@ func (a *Adapter) Create(ctx context.Context, req core.Request) (core.Result, er
 	if err != nil {
 		return core.Result{}, err
 	}
+	defer func() {
+		if initClient != nil {
+			_ = initClient.close()
+		}
+	}()
 
 	initResp, err := initClient.request(ctx, "initialize", initializeParams())
 	if err != nil {
@@ -323,11 +412,11 @@ func (a *Adapter) Create(ctx context.Context, req core.Request) (core.Result, er
 
 	sessionID, _ := newResp["sessionId"].(string)
 	if sessionID == "" {
-		initClient.close()
 		return core.Result{}, fmt.Errorf("grok did not confirm a session ID")
 	}
 
 	_ = initClient.close()
+	initClient = nil
 
 	owned, err := a.openSession(ctx, sessionID, workspace, true)
 	if err != nil {
@@ -387,40 +476,95 @@ func (a *Adapter) Spawn(ctx context.Context, req core.Request) (core.Result, err
 		return core.Result{}, err
 	}
 
-	a.mu.RLock()
-	existing := a.sessions[sessionID]
-	a.mu.RUnlock()
-	if existing != nil {
-		existing.mu.Lock()
-		defer existing.mu.Unlock()
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return core.Result{}, fmt.Errorf("grok adapter is closed")
+	}
+	if a.opening[sessionID] {
+		a.mu.Unlock()
+		return core.Result{}, fmt.Errorf("grok session attach is already in progress")
+	}
+	var dead *ownedSession
+	if existing := a.sessions[sessionID]; existing != nil {
 		if existing.control {
+			a.mu.Unlock()
 			return core.Result{}, fmt.Errorf("grok control session is not a native chat session")
 		}
-		return core.Result{
-			SessionID: sessionID,
-			Status:    existing.status,
-			Payload: map[string]any{
-				"session_id": sessionID,
-				"status":     existing.status,
-				"agent_id":   a.config.AgentID,
-				"model":      existing.model,
-				"effort":     existing.effort,
-			},
-		}, nil
+		existing.mu.Lock()
+		failed := existing.failed || existing.closed || existing.status == "error"
+		status := existing.status
+		model := existing.model
+		effort := existing.effort
+		existing.mu.Unlock()
+		if !failed {
+			agentID := a.config.AgentID
+			a.mu.Unlock()
+			return core.Result{
+				SessionID: sessionID,
+				Status:    status,
+				Payload: map[string]any{
+					"session_id": sessionID,
+					"status":     status,
+					"agent_id":   agentID,
+					"model":      model,
+					"effort":     effort,
+				},
+			}, nil
+		}
+		dead = existing
+	}
+	a.opening[sessionID] = true
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		delete(a.opening, sessionID)
+		a.mu.Unlock()
+	}()
+
+	prevApprovalMode := ""
+	if dead != nil {
+		dead.mu.Lock()
+		prevApprovalMode = dead.approvalMode
+		dead.closed = true
+		if dead.promptCancel != nil {
+			dead.promptCancel()
+			dead.promptCancel = nil
+		}
+		c := dead.client
+		dead.mu.Unlock()
+		if c != nil {
+			if closeErr := c.close(); closeErr != nil && !c.transportExited() {
+				return core.Result{}, fmt.Errorf("grok session %s cleanup is unconfirmed: %w", sessionID, closeErr)
+			}
+		}
+		a.mu.Lock()
+		if a.sessions[sessionID] == dead {
+			delete(a.sessions, sessionID)
+		}
+		a.mu.Unlock()
+		a.invalidateHistoryCache(sessionID)
 	}
 
 	owned, err := a.openSession(ctx, sessionID, workspace, true)
 	if err != nil {
 		return core.Result{}, err
 	}
+	if prevApprovalMode != "" && prevApprovalMode != "manual" {
+		_, _ = a.handleApprovalSet(ctx, owned, sessionID, core.Request{
+			SessionID: sessionID,
+			Action:    "session.approval.set",
+			Fields:    map[string]any{"mode": prevApprovalMode},
+		})
+	}
 
 	owned.mu.Lock()
 	res := core.Result{
 		SessionID: sessionID,
-		Status:    "idle",
+		Status:    owned.status,
 		Payload: map[string]any{
 			"session_id": sessionID,
-			"status":     "idle",
+			"status":     owned.status,
 			"agent_id":   a.config.AgentID,
 			"model":      owned.model,
 			"effort":     owned.effort,
@@ -441,15 +585,18 @@ func (a *Adapter) Command(ctx context.Context, req core.Request) (core.Result, e
 		return core.Result{}, fmt.Errorf("grok session ID is required")
 	}
 
+	action := req.Action
+	if action == "" && req.Fields != nil {
+		if act, ok := req.Fields["action"].(string); ok {
+			action = act
+		}
+	}
+
 	a.mu.RLock()
 	owned := a.sessions[sessionID]
 	a.mu.RUnlock()
 	if owned == nil {
-		act := req.Action
-		if act == "" && req.Fields != nil {
-			act, _ = req.Fields["action"].(string)
-		}
-		if act == "session.delete" {
+		if action == "session.delete" {
 			return a.handleDelete(ctx, nil, sessionID)
 		}
 		return core.Result{}, fmt.Errorf("grok session is not daemon-owned")
@@ -457,15 +604,8 @@ func (a *Adapter) Command(ctx context.Context, req core.Request) (core.Result, e
 	owned.mu.Lock()
 	unavailable := owned.failed || owned.closed
 	owned.mu.Unlock()
-	if unavailable && req.Action != "session.close" && req.Action != "session.delete" {
+	if unavailable && action != "session.close" && action != "session.delete" {
 		return core.Result{}, fmt.Errorf("grok session transport is unavailable")
-	}
-
-	action := req.Action
-	if action == "" && req.Fields != nil {
-		if act, ok := req.Fields["action"].(string); ok {
-			action = act
-		}
 	}
 
 	if owned.control {
@@ -549,15 +689,7 @@ func (a *Adapter) Command(ctx context.Context, req core.Request) (core.Result, e
 		}
 		return core.Result{SessionID: sessionID, Status: status, Payload: payload}, nil
 	case "session.approval.set":
-		mode, _ := req.Fields["mode"].(string)
-		if mode != "manual" && mode != "auto" && mode != "full_access" {
-			return core.Result{}, fmt.Errorf("grok approval mode is invalid")
-		}
-		owned.mu.Lock()
-		owned.approvalMode = mode
-		status := owned.status
-		owned.mu.Unlock()
-		return core.Result{SessionID: sessionID, Status: status, Payload: map[string]any{"mode": mode}}, nil
+		return a.handleApprovalSet(ctx, owned, sessionID, req)
 	case "session.delete":
 		return a.handleDelete(ctx, owned, sessionID)
 	case "session.move_workspace":
@@ -566,6 +698,7 @@ func (a *Adapter) Command(ctx context.Context, req core.Request) (core.Result, e
 		return a.handleHistoryPage(ctx, owned, sessionID, req)
 	case "session.close":
 		owned.mu.Lock()
+		wasFailed := owned.failed
 		owned.closed = true
 		if owned.promptCancel != nil {
 			owned.promptCancel()
@@ -573,7 +706,7 @@ func (a *Adapter) Command(ctx context.Context, req core.Request) (core.Result, e
 		c := owned.client
 		owned.mu.Unlock()
 		if c != nil {
-			if err := c.close(); err != nil {
+			if err := c.close(); err != nil && !(wasFailed && c.transportExited()) {
 				owned.mu.Lock()
 				owned.status = "error"
 				owned.failed = true
@@ -587,6 +720,7 @@ func (a *Adapter) Command(ctx context.Context, req core.Request) (core.Result, e
 			delete(a.sessions, sessionID)
 		}
 		a.mu.Unlock()
+		a.invalidateHistoryCache(sessionID)
 		return core.Result{SessionID: sessionID, Status: "idle", Payload: map[string]any{"status": "idle", "closed": true}}, nil
 	default:
 		return core.Result{}, fmt.Errorf("grok runtime action is unsupported")
@@ -641,6 +775,7 @@ func (a *Adapter) handleSend(owned *ownedSession, sessionID string, req core.Req
 
 	owned.status = "running"
 	owned.promptRunning = true
+	owned.activeCommandID = commandID
 	owned.lastError = ""
 
 	promptCtx, cancel := context.WithCancel(context.Background())
@@ -695,12 +830,14 @@ func (a *Adapter) executePrompt(ctx context.Context, owned *ownedSession, sessio
 		}
 		owned.status = status
 		owned.promptRunning = false
+		owned.activeCommandID = ""
 		cancel := owned.promptCancel
 		owned.promptCancel = nil
 		owned.mu.Unlock()
 		if cancel != nil {
 			cancel()
 		}
+		a.invalidateHistoryCache(sessionID)
 		completedPayload := map[string]any{"agent_id": a.config.AgentID}
 		for k, v := range payload {
 			completedPayload[k] = v
@@ -933,20 +1070,211 @@ func (a *Adapter) handleApprove(owned *ownedSession, sessionID string, req core.
 	}, nil
 }
 
-func findOptionID(params map[string]any, preferredKind, _ string) string {
+func grokToACPMode(mode string, available []string) string {
+	candidates := map[string][]string{
+		"manual":      {"default", "ask", "manual", "plan"},
+		"auto":        {"auto", "accept-edits", "acceptEdits"},
+		"full_access": {"full_access", "bypassPermissions", "bypass", "yolo", "auto"},
+	}[mode]
+	for _, want := range candidates {
+		for _, avail := range available {
+			if strings.EqualFold(avail, want) {
+				return avail
+			}
+		}
+	}
+	if mode == "manual" {
+		return "default"
+	}
+	return "auto"
+}
+
+func grokFromACPMode(acpMode string) string {
+	switch strings.ToLower(strings.TrimSpace(acpMode)) {
+	case "default", "ask", "manual", "plan":
+		return "manual"
+	case "auto", "accept-edits", "acceptedits":
+		return "auto"
+	case "full_access", "bypasspermissions", "bypass", "yolo":
+		return "full_access"
+	default:
+		return ""
+	}
+}
+
+func isUnsupportedModeRPCError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "-32601") ||
+		strings.Contains(msg, "method not found") ||
+		strings.Contains(msg, "not implemented") ||
+		strings.Contains(msg, "unsupported") ||
+		strings.Contains(msg, "unknown mode") ||
+		strings.Contains(msg, "invalid mode") ||
+		strings.Contains(msg, "unknown config")
+}
+
+func autoApprovalResult(mode, method string, params map[string]any) (map[string]any, bool) {
+	if mode != "full_access" && mode != "auto" {
+		return nil, false
+	}
+	if mode == "auto" {
+		toolCall, _ := params["toolCall"].(map[string]any)
+		if toolCall == nil {
+			toolCall, _ = params["tool_call"].(map[string]any)
+		}
+		if toolCall == nil {
+			return nil, false
+		}
+		kind := strings.ToLower(strings.TrimSpace(fmt.Sprint(toolCall["kind"])))
+		switch kind {
+		case "read", "search", "edit", "fetch", "think", "other":
+		default:
+			return nil, false
+		}
+	}
+	switch method {
+	case "session/request_permission":
+		optID := findOptionID(params, "allow_once", "allow")
+		if optID == "" && mode == "full_access" {
+			optID = findOptionID(params, "allow_always", "")
+		}
+		if optID == "" {
+			return nil, false
+		}
+		return map[string]any{
+			"outcome": map[string]any{
+				"outcome":  "selected",
+				"optionId": optID,
+			},
+		}, true
+	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
+		return map[string]any{"decision": "accept"}, true
+	case "item/permissions/requestApproval":
+		if mode != "full_access" {
+			return nil, false
+		}
+		perms, _ := params["permissions"].(map[string]any)
+		if perms == nil {
+			return nil, false
+		}
+		return map[string]any{"permissions": perms, "scope": "turn"}, true
+	default:
+		return nil, false
+	}
+}
+
+func (a *Adapter) handleApprovalSet(ctx context.Context, owned *ownedSession, sessionID string, req core.Request) (core.Result, error) {
+	mode, _ := req.Fields["mode"].(string)
+	if mode != "manual" && mode != "auto" && mode != "full_access" {
+		return core.Result{}, fmt.Errorf("grok approval mode is invalid")
+	}
+
+	owned.mu.Lock()
+	c := owned.client
+	availModes := append([]string(nil), owned.availableModes...)
+	configID := owned.approvalConfigID
+	owned.mu.Unlock()
+
+	if c != nil {
+		var rpcErr error
+		if configID != "" {
+			_, rpcErr = c.request(ctx, "session/set_config_option", map[string]any{
+				"sessionId": sessionID,
+				"configId":  configID,
+				"value":     grokToACPMode(mode, availModes),
+			})
+		} else {
+			_, rpcErr = c.request(ctx, "session/set_mode", map[string]any{
+				"sessionId": sessionID,
+				"modeId":    grokToACPMode(mode, availModes),
+			})
+		}
+		if rpcErr != nil && !isUnsupportedModeRPCError(rpcErr) {
+			return core.Result{}, rpcErr
+		}
+	}
+
+	type resolvedPending struct {
+		approvalID string
+		nativeID   any
+		result     map[string]any
+	}
+	var toResolve []resolvedPending
+
+	owned.mu.Lock()
+	owned.approvalMode = mode
+	if mode == "full_access" && len(owned.pendingApprovals) > 0 {
+		for id, rec := range owned.pendingApprovals {
+			if rec == nil {
+				continue
+			}
+			if res, ok := autoApprovalResult(mode, rec.method, rec.params); ok {
+				toResolve = append(toResolve, resolvedPending{
+					approvalID: id,
+					nativeID:   rec.nativeID,
+					result:     res,
+				})
+			}
+		}
+	}
+	status := owned.status
+	owned.mu.Unlock()
+
+	if len(toResolve) > 0 && c != nil {
+		for _, item := range toResolve {
+			if err := c.send(map[string]any{"jsonrpc": "2.0", "id": item.nativeID, "result": item.result}); err != nil {
+				return core.Result{}, err
+			}
+			owned.mu.Lock()
+			delete(owned.pendingApprovals, item.approvalID)
+			delete(owned.approvalKinds, item.approvalID)
+			if len(owned.pendingApprovals) == 0 && owned.status == "waiting_approval" {
+				if owned.promptRunning {
+					owned.status = "running"
+				} else {
+					owned.status = "idle"
+				}
+			}
+			status = owned.status
+			owned.mu.Unlock()
+			if a.config.Emit != nil {
+				_ = a.config.Emit(sessionID, "grok.approval_resolved", map[string]any{
+					"agent_id":    a.config.AgentID,
+					"session_id":  sessionID,
+					"approval_id": item.approvalID,
+					"decision":    "accept",
+				}, status)
+			}
+		}
+	}
+
+	return core.Result{SessionID: sessionID, Status: status, Payload: map[string]any{"mode": mode}}, nil
+}
+
+func findOptionID(params map[string]any, preferredKind, fallbackKind string) string {
 	rawOpts, _ := params["options"].([]any)
+	fallbackID := ""
 	for _, optVal := range rawOpts {
 		opt, ok := optVal.(map[string]any)
 		if !ok {
 			continue
 		}
 		optID, _ := opt["optionId"].(string)
+		if optID == "" {
+			continue
+		}
 		kind, _ := opt["kind"].(string)
-		if kind == preferredKind && optID != "" {
+		if kind == preferredKind {
 			return optID
 		}
+		if fallbackID == "" && fallbackKind != "" && kind == fallbackKind {
+			fallbackID = optID
+		}
 	}
-	return ""
+	return fallbackID
 }
 
 func (a *Adapter) openSession(ctx context.Context, sessionID, workspace string, load bool) (*ownedSession, error) {
@@ -965,13 +1293,14 @@ func (a *Adapter) openSessionMode(ctx context.Context, sessionID, workspace stri
 		control:          control,
 		pendingApprovals: make(map[string]*pendingApproval),
 		approvalKinds:    make(map[string]string),
+		toolCalls:        make(map[string]map[string]any),
 	}
 
 	onNotif := func(frame map[string]any) {
 		a.handleFrameNotification(owned, sessionID, frame)
 	}
 
-	client, err := a.startClient(ctx, workspace, onNotif, func(err error) { a.failSession(owned, err) })
+	client, err := a.startClient(ctx, workspace, onNotif, func(err error) func() { return a.failSession(owned, err) })
 	if err != nil {
 		return nil, err
 	}
@@ -1004,6 +1333,7 @@ func (a *Adapter) openSessionMode(ctx context.Context, sessionID, workspace stri
 	models := parseModels(initResp)
 	defaultMod := currentModel(initResp)
 	model, effort := parseLoadedSettings(loadedResp, defaultMod)
+	availModes, approvalConfigID, loadedMode := parseApprovalModes(loadedResp)
 	initialCommands := parseCommandsFromSetup(initResp, loadedResp)
 
 	// Resolve model by matching model ID or label
@@ -1021,9 +1351,15 @@ func (a *Adapter) openSessionMode(ctx context.Context, sessionID, workspace stri
 	owned.models = models
 	owned.model = model
 	owned.effort = effort
+	owned.availableModes = availModes
+	owned.approvalConfigID = approvalConfigID
+	if loadedMode != "" && owned.approvalMode == "" {
+		owned.approvalMode = loadedMode
+	}
 	if len(initialCommands) > 0 {
 		owned.commands = initialCommands
 	}
+	owned.registered = true
 	owned.mu.Unlock()
 
 	a.mu.Lock()
@@ -1048,6 +1384,60 @@ func clientPID(c *client) int {
 	return c.command.Process.Pid
 }
 
+func (s *ownedSession) mergeToolCallUpdateLocked(update map[string]any) {
+	if update == nil {
+		return
+	}
+	toolCallID, _ := update["toolCallId"].(string)
+	if toolCallID == "" {
+		toolCallID, _ = update["id"].(string)
+	}
+	if toolCallID == "" {
+		return
+	}
+	if s.toolCalls == nil {
+		s.toolCalls = make(map[string]map[string]any)
+	}
+	cached, exists := s.toolCalls[toolCallID]
+	if !exists {
+		if len(s.toolCallOrder) >= maxCachedToolCalls {
+			evict := s.toolCallOrder[0]
+			s.toolCallOrder = s.toolCallOrder[1:]
+			delete(s.toolCalls, evict)
+		}
+		cached = make(map[string]any, 6)
+		s.toolCalls[toolCallID] = cached
+		s.toolCallOrder = append(s.toolCallOrder, toolCallID)
+	}
+
+	// Preserve non-empty fields from incoming frame into cache, and backfill
+	// omitted fields on incremental tool_call_update frames so downstream
+	// projection never loses rawInput/command/title/kind/locations.
+	for _, field := range []string{"title", "kind", "rawInput", "locations"} {
+		val, present := update[field]
+		isEmpty := !present || val == nil
+		if !isEmpty {
+			if str, ok := val.(string); ok && str == "" {
+				isEmpty = true
+			}
+		}
+		if !isEmpty {
+			cached[field] = val
+		} else if prev, hasPrev := cached[field]; hasPrev && prev != nil {
+			update[field] = prev
+		}
+	}
+	if meta, ok := update["_meta"].(map[string]any); ok && meta != nil {
+		if xTool, ok := meta["x.ai/tool"].(map[string]any); ok && xTool != nil {
+			cached["x.ai/tool"] = xTool
+		} else if prevTool, ok := cached["x.ai/tool"].(map[string]any); ok && prevTool != nil {
+			meta["x.ai/tool"] = prevTool
+		}
+	} else if prevTool, ok := cached["x.ai/tool"].(map[string]any); ok && prevTool != nil {
+		update["_meta"] = map[string]any{"x.ai/tool": prevTool}
+	}
+}
+
 func (a *Adapter) handleFrameNotification(owned *ownedSession, sessionID string, frame map[string]any) {
 	annotateGrokIdentity(sessionID, frame)
 	method, _ := frame["method"].(string)
@@ -1065,22 +1455,35 @@ func (a *Adapter) handleFrameNotification(owned *ownedSession, sessionID string,
 	}
 	nativeID, hasID := frame["id"]
 	_, isApproval := approvalMethods[method]
+	var autoResp map[string]any
 	status := ""
 	if hasID && isApproval {
-		approvalID := "grok:" + nativeRequestID(nativeID)
-		owned.pendingApprovals[approvalID] = &pendingApproval{
-			nativeID:   nativeID,
-			method:     method,
-			params:     params,
-			approvalID: approvalID,
+		if res, ok := autoApprovalResult(owned.approvalMode, method, params); ok && owned.client != nil {
+			autoResp = res
+		} else {
+			approvalID := "grok:" + nativeRequestID(nativeID)
+			if owned.pendingApprovals == nil {
+				owned.pendingApprovals = make(map[string]*pendingApproval)
+			}
+			if owned.approvalKinds == nil {
+				owned.approvalKinds = make(map[string]string)
+			}
+			owned.pendingApprovals[approvalID] = &pendingApproval{
+				nativeID:   nativeID,
+				method:     method,
+				params:     params,
+				approvalID: approvalID,
+			}
+			owned.approvalKinds[approvalID] = method
+			owned.status = "waiting_approval"
+			status = owned.status
 		}
-		owned.approvalKinds[approvalID] = method
-		owned.status = "waiting_approval"
-		status = owned.status
 	}
 	update, _ := params["update"].(map[string]any)
 	if update != nil {
 		switch update["sessionUpdate"] {
+		case "tool_call", "tool_call_update":
+			owned.mergeToolCallUpdateLocked(update)
 		case "available_commands_update":
 			owned.commands = parseCommands(update)
 		case "config_option_update":
@@ -1093,6 +1496,12 @@ func (a *Adapter) handleFrameNotification(owned *ownedSession, sessionID string,
 					if v, ok := update["value"].(string); ok && v != "" {
 						owned.effort = v
 					}
+				} else if owned.approvalConfigID != "" && optID == owned.approvalConfigID {
+					if v, ok := update["value"].(string); ok && v != "" {
+						if mapped := grokFromACPMode(v); mapped != "" && !(owned.approvalMode == "full_access" && mapped == "auto") {
+							owned.approvalMode = mapped
+						}
+					}
 				}
 			}
 		case "current_mode_update", "model_changed":
@@ -1102,6 +1511,11 @@ func (a *Adapter) handleFrameNotification(owned *ownedSession, sessionID string,
 			if e, ok := update["reasoning_effort"].(string); ok && e != "" {
 				owned.effort = e
 			}
+			if cm, ok := update["currentModeId"].(string); ok && cm != "" {
+				if mapped := grokFromACPMode(cm); mapped != "" && !(owned.approvalMode == "full_access" && mapped == "auto") {
+					owned.approvalMode = mapped
+				}
+			}
 		case "retry_state":
 			if update["type"] == "failed" {
 				if msg, ok := update["message"].(string); ok {
@@ -1110,21 +1524,31 @@ func (a *Adapter) handleFrameNotification(owned *ownedSession, sessionID string,
 			}
 		}
 	}
+	c := owned.client
 	owned.mu.Unlock()
+
+	if autoResp != nil && c != nil {
+		if err := c.send(map[string]any{"jsonrpc": "2.0", "id": nativeID, "result": autoResp}); err != nil {
+			c.fail(err)
+		}
+		return
+	}
 	if hasID && !isApproval {
-		if err := owned.client.send(map[string]any{"jsonrpc": "2.0", "id": nativeID, "error": map[string]any{"code": -32601, "message": "server request is not implemented by this runtime"}}); err != nil {
-			owned.client.fail(err)
+		if err := c.send(map[string]any{"jsonrpc": "2.0", "id": nativeID, "error": map[string]any{"code": -32601, "message": "server request is not implemented by this runtime"}}); err != nil {
+			c.fail(err)
 			return
 		}
 	}
 	if a.config.Emit != nil {
 		if err := a.config.Emit(sessionID, "grok.notification", map[string]any{"agent_id": a.config.AgentID, "frame": frame}, status); err != nil {
-			owned.client.fail(err)
+			if c != nil {
+				c.fail(err)
+			}
 		}
 	}
 }
 
-func (a *Adapter) startClient(ctx context.Context, workspace string, onNotification func(map[string]any), onFailure ...func(error)) (*client, error) {
+func (a *Adapter) startClient(ctx context.Context, workspace string, onNotification func(map[string]any), onFailure ...func(error) func()) (*client, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -1154,6 +1578,8 @@ func (a *Adapter) startClient(ctx context.Context, workspace string, onNotificat
 		}
 		c := newClient(nil, sess.Stdin(), onNotification)
 		c.processDone = make(chan struct{})
+		c.sshClose = sess.Close
+		c.stderrFn = func() string { return strings.TrimSpace(string(sess.Stderr())) }
 		if len(onFailure) > 0 {
 			c.onFailure = onFailure[0]
 		}
@@ -1177,7 +1603,11 @@ func (a *Adapter) startClient(ctx context.Context, workspace string, onNotificat
 			c.mu.Unlock()
 			close(c.processDone)
 			if !closed {
-				c.fail(fmt.Errorf("grok native process exited"))
+				exitErr := fmt.Errorf("grok remote SSH process exited (confirmed=%v, code=%d)", exitStatus.ConfirmedRemoteExit, exitStatus.ExitCode)
+				if waitErr != nil {
+					exitErr = fmt.Errorf("grok remote SSH process exited (confirmed=%v, code=%d): %w", exitStatus.ConfirmedRemoteExit, exitStatus.ExitCode, waitErr)
+				}
+				c.fail(exitErr)
 			}
 		}()
 		a.mu.Lock()
@@ -1203,11 +1633,18 @@ func (a *Adapter) startClient(ctx context.Context, workspace string, onNotificat
 		_ = stdin.Close()
 		return nil, err
 	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		_ = stdin.Close()
+		_ = stdout.Close()
+		return nil, err
+	}
 
 	owner, err := nativeprocess.StartOwnedCommand(cmd)
 	if err != nil {
 		_ = stdin.Close()
 		_ = stdout.Close()
+		_ = stderr.Close()
 		return nil, err
 	}
 
@@ -1218,14 +1655,26 @@ func (a *Adapter) startClient(ctx context.Context, workspace string, onNotificat
 		c.onFailure = onFailure[0]
 	}
 	c.onClosed = func() { a.mu.Lock(); delete(a.clients, c); a.mu.Unlock() }
+	go c.drainStderr(stderr)
 	go c.readLoop(stdout)
 	go func() {
 		err := owner.WaitAndClose(cmd)
+		exitCode := -1
+		if cmd.ProcessState != nil {
+			exitCode = cmd.ProcessState.ExitCode()
+		}
 		c.mu.Lock()
 		c.cleanupErr = err
+		closed := c.closed
 		c.mu.Unlock()
 		close(c.processDone)
-		c.fail(fmt.Errorf("grok native process exited"))
+		if !closed {
+			exitErr := fmt.Errorf("grok native process exited (code=%d)", exitCode)
+			if err != nil {
+				exitErr = fmt.Errorf("grok native process exited (code=%d): %w", exitCode, err)
+			}
+			c.fail(exitErr)
+		}
 	}()
 	a.mu.Lock()
 	if a.closed {
@@ -1262,6 +1711,9 @@ func (a *Adapter) Close() error {
 		for c := range clients {
 			a.closeErr = errors.Join(a.closeErr, c.close())
 		}
+		a.historyMu.Lock()
+		a.historyCache = make(map[string]*cachedHistorySnapshot)
+		a.historyMu.Unlock()
 	})
 	return a.closeErr
 }
@@ -1504,6 +1956,58 @@ func parseCommands(update map[string]any) []map[string]any {
 	return result
 }
 
+func parseApprovalModes(loaded map[string]any) (available []string, configID string, current string) {
+	if loaded == nil {
+		return nil, "", ""
+	}
+	if modesObj, ok := loaded["modes"].(map[string]any); ok {
+		if rawList, ok := modesObj["availableModes"].([]any); ok {
+			for _, item := range rawList {
+				if m, ok := item.(map[string]any); ok {
+					if id, _ := m["id"].(string); id != "" {
+						available = append(available, id)
+					} else if id, _ := m["modeId"].(string); id != "" {
+						available = append(available, id)
+					}
+				} else if s, ok := item.(string); ok && s != "" {
+					available = append(available, s)
+				}
+			}
+		}
+		if curID, _ := modesObj["currentModeId"].(string); curID != "" {
+			current = grokFromACPMode(curID)
+		}
+	}
+	if options, ok := loaded["configOptions"].([]any); ok {
+		for _, optVal := range options {
+			opt, ok := optVal.(map[string]any)
+			if !ok {
+				continue
+			}
+			id, _ := opt["id"].(string)
+			switch id {
+			case "approval_mode", "permission_mode", "mode":
+				configID = id
+				if cur, _ := opt["currentValue"].(string); cur != "" && current == "" {
+					current = grokFromACPMode(cur)
+				}
+				if vals, ok := opt["options"].([]any); ok && len(available) == 0 {
+					for _, v := range vals {
+						if vm, ok := v.(map[string]any); ok {
+							if s, _ := vm["value"].(string); s != "" {
+								available = append(available, s)
+							}
+						} else if s, ok := v.(string); ok && s != "" {
+							available = append(available, s)
+						}
+					}
+				}
+			}
+		}
+	}
+	return available, configID, current
+}
+
 func toInt(v any) int {
 	switch val := v.(type) {
 	case int:
@@ -1512,14 +2016,27 @@ func toInt(v any) int {
 		return int(val)
 	case float64:
 		return int(val)
+	case json.Number:
+		if i, err := val.Int64(); err == nil {
+			return int(i)
+		}
+		if f, err := val.Float64(); err == nil {
+			return int(f)
+		}
+		return 0
 	default:
 		return 0
 	}
 }
 
 func nativeRequestID(value any) string {
-	if number, ok := value.(float64); ok && number == float64(int64(number)) {
-		return fmt.Sprintf("%d", int64(number))
+	switch number := value.(type) {
+	case json.Number:
+		return number.String()
+	case float64:
+		if number == float64(int64(number)) {
+			return fmt.Sprintf("%d", int64(number))
+		}
 	}
 	return fmt.Sprint(value)
 }
@@ -1651,6 +2168,7 @@ func (a *Adapter) handleDelete(ctx context.Context, owned *ownedSession, session
 		delete(a.sessions, sessionID)
 		a.mu.Unlock()
 	}
+	a.invalidateHistoryCache(sessionID)
 
 	return core.Result{
 		SessionID: sessionID,
@@ -1660,6 +2178,59 @@ func (a *Adapter) handleDelete(ctx context.Context, owned *ownedSession, session
 			"status":  "idle",
 		},
 	}, nil
+}
+
+func (a *Adapter) invalidateHistoryCache(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	a.historyMu.Lock()
+	delete(a.historyCache, sessionID)
+	a.historyMu.Unlock()
+}
+
+func (a *Adapter) getCachedHistory(sessionID, workspace string) ([]map[string]any, bool) {
+	a.historyMu.Lock()
+	defer a.historyMu.Unlock()
+	entry, ok := a.historyCache[sessionID]
+	if !ok || entry == nil {
+		return nil, false
+	}
+	if entry.workspace != workspace || time.Since(entry.fetchedAt) > historyCacheTTL {
+		delete(a.historyCache, sessionID)
+		return nil, false
+	}
+	out := make([]map[string]any, len(entry.items))
+	copy(out, entry.items)
+	return out, true
+}
+
+func (a *Adapter) putCachedHistory(sessionID, workspace string, items []map[string]any) {
+	a.historyMu.Lock()
+	defer a.historyMu.Unlock()
+	if a.historyCache == nil {
+		a.historyCache = make(map[string]*cachedHistorySnapshot)
+	}
+	if len(a.historyCache) >= maxHistoryCacheSuites {
+		var oldestKey string
+		var oldestTime time.Time
+		for k, v := range a.historyCache {
+			if oldestKey == "" || v.fetchedAt.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = v.fetchedAt
+			}
+		}
+		if oldestKey != "" {
+			delete(a.historyCache, oldestKey)
+		}
+	}
+	copied := make([]map[string]any, len(items))
+	copy(copied, items)
+	a.historyCache[sessionID] = &cachedHistorySnapshot{
+		items:     copied,
+		fetchedAt: time.Now(),
+		workspace: workspace,
+	}
 }
 
 func (a *Adapter) handleHistoryPage(ctx context.Context, owned *ownedSession, sessionID string, req core.Request) (core.Result, error) {
@@ -1697,75 +2268,87 @@ func (a *Adapter) handleHistoryPage(ctx context.Context, owned *ownedSession, se
 		return core.Result{}, err
 	}
 
-	var mu sync.Mutex
-	replayedItems := make([]map[string]any, 0)
-	onNotification := func(frame map[string]any) {
-		params, _ := frame["params"].(map[string]any)
-		if params == nil {
-			return
+	var all []map[string]any
+	cacheHit := false
+	if before != "" {
+		if cached, ok := a.getCachedHistory(sessionID, ws); ok {
+			all = cached
+			cacheHit = true
 		}
-		if sid, _ := params["sessionId"].(string); sid != "" && sid != sessionID {
-			return
+	}
+
+	if !cacheHit {
+		var mu sync.Mutex
+		replayedItems := make([]map[string]any, 0)
+		onNotification := func(frame map[string]any) {
+			params, _ := frame["params"].(map[string]any)
+			if params == nil {
+				return
+			}
+			if sid, _ := params["sessionId"].(string); sid != "" && sid != sessionID {
+				return
+			}
+			if item := grokReplayItem(sessionID, frame); item != nil {
+				mu.Lock()
+				merged := false
+				for _, existing := range replayedItems {
+					if existing["id"] == item["id"] {
+						mergeGrokReplayItem(existing, item)
+						merged = true
+						break
+					}
+				}
+				if !merged {
+					replayedItems = append(replayedItems, item)
+				}
+				mu.Unlock()
+			}
 		}
-		if item := grokReplayItem(sessionID, frame); item != nil {
-			mu.Lock()
-			merged := false
-			for _, existing := range replayedItems {
-				if existing["id"] == item["id"] {
-					mergeGrokReplayItem(existing, item)
-					merged = true
-					break
+
+		tempClient, err := a.startClient(ctx, ws, onNotification)
+		if err != nil {
+			return core.Result{}, err
+		}
+		defer tempClient.close()
+
+		_, err = tempClient.request(ctx, "initialize", initializeParams())
+		if err != nil {
+			return core.Result{}, err
+		}
+
+		loadResp, err := tempClient.request(ctx, "session/load", map[string]any{
+			"sessionId":  sessionID,
+			"cwd":        ws,
+			"mcpServers": []any{},
+		})
+		if err != nil {
+			return core.Result{}, err
+		}
+
+		if err := tempClient.drainEvents(ctx); err != nil {
+			return core.Result{}, err
+		}
+		mu.Lock()
+		if rawItems, ok := loadResp["items"].([]any); ok && len(rawItems) > 0 {
+			replayedItems = nil
+			for i, rVal := range rawItems {
+				if rMap, ok := rVal.(map[string]any); ok {
+					replayedItems = append(replayedItems, normalizeHistoryItem(rMap, i))
 				}
 			}
-			if !merged {
-				replayedItems = append(replayedItems, item)
-			}
-			mu.Unlock()
-		}
-	}
-
-	tempClient, err := a.startClient(ctx, ws, onNotification)
-	if err != nil {
-		return core.Result{}, err
-	}
-	defer tempClient.close()
-
-	_, err = tempClient.request(ctx, "initialize", initializeParams())
-	if err != nil {
-		return core.Result{}, err
-	}
-
-	loadResp, err := tempClient.request(ctx, "session/load", map[string]any{
-		"sessionId":  sessionID,
-		"cwd":        ws,
-		"mcpServers": []any{},
-	})
-	if err != nil {
-		return core.Result{}, err
-	}
-
-	if err := tempClient.drainEvents(ctx); err != nil {
-		return core.Result{}, err
-	}
-	mu.Lock()
-	if rawItems, ok := loadResp["items"].([]any); ok && len(rawItems) > 0 {
-		replayedItems = nil
-		for i, rVal := range rawItems {
-			if rMap, ok := rVal.(map[string]any); ok {
-				replayedItems = append(replayedItems, normalizeHistoryItem(rMap, i))
+		} else if rawMessages, ok := loadResp["messages"].([]any); ok && len(rawMessages) > 0 {
+			replayedItems = nil
+			for i, rVal := range rawMessages {
+				if rMap, ok := rVal.(map[string]any); ok {
+					replayedItems = append(replayedItems, normalizeHistoryItem(rMap, i))
+				}
 			}
 		}
-	} else if rawMessages, ok := loadResp["messages"].([]any); ok && len(rawMessages) > 0 {
-		replayedItems = nil
-		for i, rVal := range rawMessages {
-			if rMap, ok := rVal.(map[string]any); ok {
-				replayedItems = append(replayedItems, normalizeHistoryItem(rMap, i))
-			}
-		}
+		all = make([]map[string]any, len(replayedItems))
+		copy(all, replayedItems)
+		mu.Unlock()
+		a.putCachedHistory(sessionID, ws, all)
 	}
-	all := make([]map[string]any, len(replayedItems))
-	copy(all, replayedItems)
-	mu.Unlock()
 
 	startIndex := len(all)
 	if before != "" {
@@ -1859,6 +2442,11 @@ func normalizeHistoryItem(raw map[string]any, seq int) map[string]any {
 	}
 	item["id"] = idStr
 
+	if _, hasCreatedAt := item["created_at"]; !hasCreatedAt {
+		if ms, ok := parseGrokTimestampMs(meta["agentTimestampMs"]); ok {
+			item["created_at"] = time.UnixMilli(ms).UTC().Format(time.RFC3339Nano)
+		}
+	}
 	if _, hasRole := item["role"]; !hasRole {
 		if t, ok := item["type"].(string); ok && t != "" {
 			item["role"] = t

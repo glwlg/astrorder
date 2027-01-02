@@ -71,17 +71,20 @@ func (f *fakeAgySSHSession) Wait() (sshtrans.ExitStatus, error) {
 
 func (f *fakeAgySSHSession) Close() error {
 	f.mu.Lock()
+	alreadyClosed := f.closed
 	f.closed = true
+	if !alreadyClosed {
+		select {
+		case <-f.done:
+		default:
+			close(f.done)
+		}
+	}
 	f.mu.Unlock()
 	_ = f.stdinW.Close()
 	_ = f.stdinR.Close()
 	_ = f.stdoutW.Close()
 	_ = f.stdoutR.Close()
-	select {
-	case <-f.done:
-	default:
-		close(f.done)
-	}
 	return nil
 }
 

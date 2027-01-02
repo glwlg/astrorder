@@ -2,6 +2,7 @@ package journal
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 )
 
@@ -21,7 +22,7 @@ func (s *Store) Page(daemonID, sessionID string, after, through int64, limit int
 	if after < 0 || through < 0 || limit < 1 || limit > 1000 {
 		return p, fmt.Errorf("invalid replay bounds")
 	}
-	tx, err := s.db.Begin()
+	tx, err := s.reader().Begin()
 	if err != nil {
 		return p, err
 	}
@@ -48,7 +49,17 @@ func (s *Store) Page(daemonID, sessionID string, after, through int64, limit int
 		}
 	}
 	if through > 0 && p.Status == "" {
-		if err = tx.QueryRow(`SELECT status FROM frames WHERE daemon_id=? AND session_id=? AND seq_id=?`, daemonID, sessionID, through).Scan(&p.Status); err != nil {
+		err = tx.QueryRow(`SELECT status FROM frames WHERE daemon_id=? AND session_id=? AND seq_id=?`, daemonID, sessionID, through).Scan(&p.Status)
+		if errors.Is(err, sql.ErrNoRows) {
+			// When after == p.MinSeq-1 and through == after < max, seq_id=through has
+			// already been evicted by retention. Fall back to the nearest retained frame
+			// <= through or catalog status rather than returning sql.ErrNoRows.
+			err = tx.QueryRow(`SELECT status FROM frames WHERE daemon_id=? AND session_id=? AND seq_id<=? ORDER BY seq_id DESC LIMIT 1`, daemonID, sessionID, through).Scan(&p.Status)
+			if errors.Is(err, sql.ErrNoRows) {
+				err = tx.QueryRow(`SELECT COALESCE((SELECT status FROM catalog WHERE daemon_id=? AND session_id=?),'')`, daemonID, sessionID).Scan(&p.Status)
+			}
+		}
+		if err != nil {
 			return p, err
 		}
 	}

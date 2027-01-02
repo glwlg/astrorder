@@ -2,10 +2,64 @@ package grok
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
+	"strings"
 	"time"
 )
+
+func parseGrokTimestampMs(value any) (int64, bool) {
+	switch v := value.(type) {
+	case nil:
+		return 0, false
+	case int64:
+		if v > 0 {
+			return v, true
+		}
+		return 0, false
+	case int:
+		if v > 0 {
+			return int64(v), true
+		}
+		return 0, false
+	case json.Number:
+		if i, err := v.Int64(); err == nil && i > 0 {
+			return i, true
+		}
+		if f, err := v.Float64(); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f > 0 {
+			return int64(math.Round(f)), true
+		}
+		return 0, false
+	case float64:
+		if !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0 {
+			return int64(math.Round(v)), true
+		}
+		return 0, false
+	case string:
+		s := strings.TrimSpace(v)
+		if s == "" {
+			return 0, false
+		}
+		if i, err := strconv.ParseInt(s, 10, 64); err == nil && i > 0 {
+			return i, true
+		}
+		if f, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f > 0 {
+			return int64(math.Round(f)), true
+		}
+		return 0, false
+	default:
+		s := strings.TrimSpace(fmt.Sprint(v))
+		if i, err := strconv.ParseInt(s, 10, 64); err == nil && i > 0 {
+			return i, true
+		}
+		if f, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f > 0 {
+			return int64(math.Round(f)), true
+		}
+		return 0, false
+	}
+}
 
 // Native stream and tool identities are shared by live projection and replay.
 func annotateGrokIdentity(sessionID string, frame map[string]any) {
@@ -77,7 +131,7 @@ func grokReplayItem(sessionID string, frame map[string]any) map[string]any {
 	}
 	kind, _ := update["sessionUpdate"].(string)
 	item := map[string]any{"id": id, "_meta": meta, "role": "assistant", "kind": "message", "text": grokText(update["content"])}
-	if ms, err := strconv.ParseInt(fmt.Sprint(meta["agentTimestampMs"]), 10, 64); err == nil {
+	if ms, ok := parseGrokTimestampMs(meta["agentTimestampMs"]); ok {
 		item["created_at"] = time.UnixMilli(ms).UTC().Format(time.RFC3339Nano)
 	}
 	switch kind {
@@ -118,7 +172,19 @@ func mergeGrokReplayItem(old, item map[string]any) {
 	if item["kind"] == "tool" {
 		a, _ := old["tool"].(map[string]any)
 		b, _ := item["tool"].(map[string]any)
+		if a == nil {
+			a = map[string]any{}
+			old["tool"] = a
+		}
 		for k, v := range b {
+			if v == nil {
+				continue
+			}
+			if str, ok := v.(string); ok && str == "" {
+				if existing, has := a[k].(string); has && existing != "" {
+					continue
+				}
+			}
 			a[k] = v
 		}
 		if text, _ := item["text"].(string); text != "" {

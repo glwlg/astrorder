@@ -91,6 +91,7 @@ func (a *Adapter) handleMoveWorkspace(ctx context.Context, owned *ownedSession, 
 		delete(a.sessions, sessionID)
 	}
 	a.mu.Unlock()
+	a.invalidateHistoryCache(sessionID)
 
 	if err := a.verifySessionWorkspace(ctx, sessionID, targetWS); err != nil {
 		return core.Result{}, fmt.Errorf("Grok failed to verify target workspace: %w", err)

@@ -1,6 +1,7 @@
 package hermes
 
 import (
+	"fmt"
 	"log"
 	"strings"
 )
@@ -50,17 +51,18 @@ func (a *Adapter) queueEventTo(msg *rpcMessage, queue chan *rpcMessage, stop cha
 	case queue <- msg:
 		return true
 	default:
-		a.mu.Lock()
-		a.failed = true
-		for _, s := range a.sessions {
-			s.Status = "error"
-		}
-		stdin, cmd, sshSess := a.stdin, a.cmd, a.sshSession
+		a.mu.RLock()
+		stdin, cmd, sshSess, canonicalSock := a.stdin, a.cmd, a.sshSession, a.canonicalSocket
 		agentID := a.config.AgentID
-		a.mu.Unlock()
+		a.mu.RUnlock()
+		overflowErr := fmt.Errorf("hermes event queue overflow (cap=%d)", cap(queue))
 		log.Printf("hermes: event queue overflow (cap=%d) agent=%s; failing transport", cap(queue), agentID)
+		a.failTransportWithReason(sshSess, "queue_overflow", overflowErr)
 		if stdin != nil {
 			_ = stdin.Close()
+		}
+		if canonicalSock != nil {
+			_ = canonicalSock.Close()
 		}
 		if cmd != nil && cmd.Process != nil {
 			_ = cmd.Process.Kill()
@@ -92,7 +94,10 @@ func extractMessageDelta(msg *rpcMessage) (sessionID, text string, ok bool) {
 }
 
 func (a *Adapter) dispatchEvents(queue chan *rpcMessage, stop, done chan struct{}) {
-	defer close(done)
+	defer func() {
+		a.flushTerminalErrors()
+		a.closeEventDone(done)
+	}()
 	var peeked *rpcMessage
 	for {
 		var msg *rpcMessage

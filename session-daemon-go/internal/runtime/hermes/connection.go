@@ -3,7 +3,9 @@ package hermes
 import (
 	core "astrorder.dev/session-daemon/internal/runtime"
 	"context"
+	"errors"
 	"fmt"
+	"time"
 )
 
 func runtimeControl(r core.Request) bool {
@@ -81,24 +83,151 @@ func (a *Adapter) Query(ctx context.Context, r core.Request) (map[string]any, er
 	return map[string]any{"result": result}, nil
 }
 
-func (p *Isolated) Query(ctx context.Context, r core.Request) (map[string]any, error) {
-	p.mu.Lock()
-	var control *Adapter
-	for _, w := range p.workers {
-		for _, s := range w.Snapshot() {
-			if s.Payload["runtime_control"] == true {
-				control = w
-				break
-			}
-		}
-		if control != nil {
-			break
+func (a *Adapter) isUnavailable() bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.failed || a.closed
+}
+
+func (a *Adapter) isControlWorker(sessionID string) bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	s := a.sessions[sessionID]
+	return s != nil && s.Metadata != nil && s.Metadata["runtime_control"] == true
+}
+
+func (p *Isolated) findControlWorkerLocked() (string, *Adapter) {
+	for id, w := range p.workers {
+		if w != nil && w.isControlWorker(id) {
+			return id, w
 		}
 	}
-	closed := p.closed
+	return "", nil
+}
+
+func (p *Isolated) healControlWorker(ctx context.Context, controlID string, dead *Adapter) (*Adapter, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		p.mu.Lock()
+		if p.closed || p.disconnecting {
+			p.mu.Unlock()
+			return nil, fmt.Errorf("Hermes control connection is not ready")
+		}
+		if cur := p.workers[controlID]; cur != dead {
+			p.mu.Unlock()
+			if cur == nil {
+				return nil, fmt.Errorf("Hermes control connection is not ready")
+			}
+			return cur, nil
+		}
+		if waitCh := p.controlHealCh; waitCh != nil {
+			p.mu.Unlock()
+			select {
+			case <-waitCh:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		if p.attaching[controlID] || p.deleting[controlID] {
+			p.mu.Unlock()
+			return nil, fmt.Errorf("Hermes control connection is busy")
+		}
+		healCh := make(chan struct{})
+		p.controlHealCh = healCh
+		p.attaching[controlID] = true
+		p.mu.Unlock()
+
+		releaseHeal := func() {
+			p.mu.Lock()
+			if p.controlHealCh == healCh {
+				p.controlHealCh = nil
+			}
+			delete(p.attaching, controlID)
+			p.mu.Unlock()
+			close(healCh)
+		}
+		defer releaseHeal()
+
+		if closeErr := dead.Close(); closeErr != nil {
+			return nil, fmt.Errorf("failed to retire failed Hermes control worker: %w", closeErr)
+		}
+		dead.mu.RLock()
+		eventDone := dead.eventDone
+		dead.mu.RUnlock()
+		if eventDone != nil {
+			timer := time.NewTimer(2 * time.Second)
+			select {
+			case <-eventDone:
+				timer.Stop()
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-timer.C:
+				return nil, fmt.Errorf("Hermes failed control projection did not exit")
+			}
+		}
+
+		replacement := New(p.config)
+		p.mu.Lock()
+		if p.closed || p.disconnecting {
+			p.mu.Unlock()
+			_ = replacement.Close()
+			return nil, fmt.Errorf("Hermes pool is closed")
+		}
+		p.starting[replacement] = true
+		p.mu.Unlock()
+
+		spawnReq := core.Request{
+			SessionID: controlID,
+			Fields: map[string]any{
+				"params": map[string]any{"runtime_control": true},
+			},
+		}
+		_, err := replacement.Spawn(ctx, spawnReq)
+		if err != nil {
+			p.mu.Lock()
+			delete(p.starting, replacement)
+			p.mu.Unlock()
+			return nil, errors.Join(err, replacement.Close())
+		}
+
+		p.mu.Lock()
+		delete(p.starting, replacement)
+		if p.closed || p.disconnecting || p.workers[controlID] != dead {
+			p.mu.Unlock()
+			return nil, errors.Join(fmt.Errorf("Hermes control ownership changed during recovery"), replacement.Close())
+		}
+		p.workers[controlID] = replacement
+		p.mu.Unlock()
+		return replacement, nil
+	}
+}
+
+func (p *Isolated) Query(ctx context.Context, r core.Request) (map[string]any, error) {
+	p.mu.Lock()
+	controlID, control := p.findControlWorkerLocked()
+	closed := p.closed || p.disconnecting
 	p.mu.Unlock()
 	if closed || control == nil {
 		return nil, fmt.Errorf("Hermes control connection is not ready")
 	}
-	return control.Query(ctx, r)
+	if control.isUnavailable() {
+		healed, err := p.healControlWorker(ctx, controlID, control)
+		if err != nil {
+			return nil, err
+		}
+		return healed.Query(ctx, r)
+	}
+	res, err := control.Query(ctx, r)
+	if err != nil && ctx.Err() == nil && control.isUnavailable() {
+		healed, healErr := p.healControlWorker(ctx, controlID, control)
+		if healErr != nil {
+			return nil, err
+		}
+		return healed.Query(ctx, r)
+	}
+	return res, err
 }

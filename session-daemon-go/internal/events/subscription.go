@@ -3,7 +3,7 @@ package events
 import "fmt"
 
 const (
-	defaultReplaySubscriptionCapacity = 256
+	defaultReplaySubscriptionCapacity = 2048
 	maxReplaySubscriptionCapacity     = 65536
 )
 
@@ -42,14 +42,13 @@ func (j *Journal) BeginSubscription(capacity int) (ReplaySubscription, error) {
 		return ReplaySubscription{}, fmt.Errorf("event storage unavailable")
 	}
 
-	subscription := &Subscription{frames: make(chan Frame, capacity)}
-	subscription.healthy.Store(true)
+	subscription := newSubscription(capacity)
 	j.subscribers[subscription] = struct{}{}
 
 	sessions, err := j.snapshotSessionsLocked()
 	if err != nil {
 		delete(j.subscribers, subscription)
-		subscription.healthy.Store(false)
+		subscription.markUnhealthy()
 		j.storageFailed = true
 		return ReplaySubscription{}, err
 	}

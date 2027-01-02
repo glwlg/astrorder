@@ -21,7 +21,17 @@ func (c *client) queueEvent(event func()) bool {
 	}
 }
 func (c *client) dispatchEvents() {
-	defer close(c.eventDone)
+	defer func() {
+		c.mu.Lock()
+		emit := c.terminalEmit
+		c.terminalEmit = nil
+		closed := c.closed
+		c.mu.Unlock()
+		if !closed && emit != nil {
+			emit()
+		}
+		close(c.eventDone)
+	}()
 	for {
 		select {
 		case <-c.eventStop:

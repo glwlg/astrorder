@@ -20,6 +20,7 @@ type Isolated struct {
 	disconnecting bool
 	inflight      map[string]int
 	deleting      map[string]bool
+	controlHealCh chan struct{}
 }
 
 func NewIsolated(config Config) *Isolated {

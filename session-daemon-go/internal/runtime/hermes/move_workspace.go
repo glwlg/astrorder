@@ -27,7 +27,11 @@ func sameMoveWorkspacePath(a, b string) bool {
 }
 
 func updateHermesStateDBWorkspace(ctx context.Context, dbPath, sessionID, workspace string) error {
-	db, err := sql.Open("sqlite", dbPath)
+	absPath, err := filepath.Abs(dbPath)
+	if err != nil {
+		return fmt.Errorf("resolve Hermes state.db: %w", err)
+	}
+	db, err := sql.Open("sqlite", hermesSQLiteURI(absPath, false))
 	if err != nil {
 		return fmt.Errorf("open Hermes state.db: %w", err)
 	}
@@ -73,7 +77,7 @@ func (a *Adapter) handleMoveWorkspace(ctx context.Context, session *SessionState
 	}
 
 	a.mu.Lock()
-	if session.Status != "idle" || session.sending || len(a.pending) != 0 || len(a.pendingApprovals) != 0 {
+	if session.Status != "idle" || session.sending || len(a.pending) != 0 || a.hasPendingApprovalsLocked(session.SessionID) {
 		a.mu.Unlock()
 		return core.Result{}, core.RejectBeforeDispatch("Hermes session must be idle before moving workspace")
 	}

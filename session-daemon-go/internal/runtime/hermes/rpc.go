@@ -52,62 +52,84 @@ type approvalRecord struct {
 }
 
 func (a *Adapter) startProcess(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	a.mu.Lock()
-	if a.closed {
-		a.mu.Unlock()
-		return fmt.Errorf("hermes adapter is closed")
-	}
-	if a.failed {
-		if a.sshStarter != nil && a.exitedForReattachLocked() {
-			oldSess := a.resetExitedSSHTransportLocked()
-			agentID := a.config.AgentID
-			a.mu.Unlock()
-			if oldSess != nil {
-				_ = oldSess.Close()
-			}
-			log.Printf("hermes: resetting exited remote SSH transport for reconnect agent=%s", agentID)
-			a.mu.Lock()
-			if a.closed {
-				a.mu.Unlock()
-				return fmt.Errorf("hermes adapter is closed")
-			}
-			if a.failed {
-				a.mu.Unlock()
-				return fmt.Errorf("hermes adapter is closed")
-			}
-		} else {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		a.mu.Lock()
+		if a.closed {
 			a.mu.Unlock()
 			return fmt.Errorf("hermes adapter is closed")
 		}
-	}
-	if a.canonicalSocket != nil {
-		ready, done := a.readyCh, a.processDone
-		a.mu.Unlock()
-		return waitGatewayReady(ctx, ready, done)
-	}
-	if a.cmd != nil && a.cmd.Process != nil {
-		ready, done := a.readyCh, a.processDone
-		a.mu.Unlock()
-		return waitGatewayReady(ctx, ready, done)
-	}
-	if a.sshSession != nil {
-		ready, done := a.readyCh, a.processDone
-		a.mu.Unlock()
-		return waitGatewayReady(ctx, ready, done)
-	}
-
-	if a.sshStarter != nil {
-		spec := ssh.CommandSpec{
-			Executable: a.config.Executable,
-			Args:       a.config.Arguments,
-			Dir:        a.config.Workspace,
+		if waitCh := a.startingCh; waitCh != nil {
+			a.mu.Unlock()
+			select {
+			case <-waitCh:
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		}
+		if a.failed {
+			if a.sshStarter != nil && a.exitedForReattachLocked() {
+				oldSess := a.resetExitedSSHTransportLocked()
+				agentID := a.config.AgentID
+				startCh := make(chan struct{})
+				a.startingCh = startCh
+				a.mu.Unlock()
+				if oldSess != nil {
+					_ = oldSess.Close()
+				}
+				log.Printf("hermes: resetting exited remote SSH transport for reconnect agent=%s", agentID)
+				return a.launchTransport(ctx, startCh)
+			}
+			a.mu.Unlock()
+			return fmt.Errorf("hermes adapter is closed")
+		}
+		if a.canonicalSocket != nil || (a.cmd != nil && a.cmd.Process != nil) || a.sshSession != nil {
+			ready, done := a.readyCh, a.processDone
+			a.mu.Unlock()
+			return waitGatewayReady(ctx, ready, done)
+		}
+		startCh := make(chan struct{})
+		a.startingCh = startCh
+		a.mu.Unlock()
+		return a.launchTransport(ctx, startCh)
+	}
+}
+
+func (a *Adapter) releaseStartupSlot(startCh chan struct{}) {
+	a.mu.Lock()
+	if a.startingCh == startCh {
+		a.startingCh = nil
+	}
+	a.mu.Unlock()
+	select {
+	case <-startCh:
+	default:
+		close(startCh)
+	}
+}
+
+func (a *Adapter) launchTransport(ctx context.Context, startCh chan struct{}) error {
+	defer a.releaseStartupSlot(startCh)
+
+	a.mu.RLock()
+	sshStarter := a.sshStarter
+	cfg := a.config
+	a.mu.RUnlock()
+
+	if sshStarter != nil {
+		spec := ssh.CommandSpec{
+			Executable: cfg.Executable,
+			Args:       cfg.Arguments,
+			Dir:        cfg.Workspace,
+		}
+		// Dial SSH outside a.mu so Snapshot() and concurrent callers never block on network I/O.
 		// Close retires the owned transport independently of this request.
-		sess, err := a.sshStarter(context.WithoutCancel(ctx), spec)
+		sess, err := sshStarter(context.WithoutCancel(ctx), spec)
 		if err != nil {
+			a.mu.Lock()
 			if len(a.sessions) > 0 {
 				a.restoreExitedSSHTransportLocked()
 			}
@@ -116,6 +138,12 @@ func (a *Adapter) startProcess(ctx context.Context) error {
 		}
 		readyCh := make(chan struct{})
 		processDone := make(chan struct{})
+		a.mu.Lock()
+		if a.closed {
+			a.mu.Unlock()
+			_ = sess.Close()
+			return fmt.Errorf("hermes adapter is closed")
+		}
 		eventQueue := a.eventQueue
 		eventStop := a.eventStop
 		eventDone := a.eventDone
@@ -124,7 +152,11 @@ func (a *Adapter) startProcess(ctx context.Context) error {
 		a.stdout = sess.Stdout()
 		a.readyCh = readyCh
 		a.processDone = processDone
+		if a.startingCh == startCh {
+			a.startingCh = nil
+		}
 		a.mu.Unlock()
+		close(startCh)
 
 		go a.readStdoutSession(sess.Stdout(), sess, eventQueue, eventStop, eventDone)
 		go func() {
@@ -134,21 +166,28 @@ func (a *Adapter) startProcess(ctx context.Context) error {
 				stderr = stderr[len(stderr)-300:]
 			}
 			a.mu.Lock()
-			if a.sshSession == sess {
-				a.failed = true
-				if stderr != "" {
-					a.stderrBuf = stderr
-				}
+			if a.sshSession == sess && stderr != "" {
+				a.stderrBuf = stderr
 			}
+			closed := a.closed
+			a.mu.Unlock()
+			if waitErr != nil || status.ExitCode != 0 {
+				log.Printf("hermes: remote SSH transport exited agent=%s confirmed=%v code=%d err=%v stderr=%q", cfg.AgentID, status.ConfirmedRemoteExit, status.ExitCode, waitErr, stderr)
+			}
+			if !closed {
+				exitErr := fmt.Errorf("remote Hermes SSH transport exited (confirmed=%v, code=%d)", status.ConfirmedRemoteExit, status.ExitCode)
+				if waitErr != nil {
+					exitErr = fmt.Errorf("remote Hermes SSH transport exited (confirmed=%v, code=%d): %w", status.ConfirmedRemoteExit, status.ExitCode, waitErr)
+				}
+				a.failTransportWithReason(sess, "ssh_disconnect", exitErr)
+			}
+			a.mu.Lock()
 			select {
 			case <-processDone:
 			default:
 				close(processDone)
 			}
 			a.mu.Unlock()
-			if waitErr != nil || status.ExitCode != 0 {
-				log.Printf("hermes: remote SSH transport exited agent=%s confirmed=%v code=%d err=%v stderr=%q", a.config.AgentID, status.ConfirmedRemoteExit, status.ExitCode, waitErr, stderr)
-			}
 		}()
 
 		// Transport-owned startup watchdog: a single caller cancelling or hitting its own
@@ -164,32 +203,43 @@ func (a *Adapter) startProcess(ctx context.Context) error {
 			}
 		}()
 
-		if err := waitGatewayReady(ctx, readyCh, processDone); err != nil {
-			return err
-		}
-		return nil
+		return waitGatewayReady(ctx, readyCh, processDone)
 	}
 
-	if a.config.Executable == "" {
-		a.mu.Unlock()
+	if cfg.Executable == "" {
 		return fmt.Errorf("hermes executable is not configured")
 	}
 
-	if arguments, ok := canonicalDiscoveryArguments(a.config.Arguments); ok {
+	if arguments, ok := canonicalDiscoveryArguments(cfg.Arguments); ok {
 		transport, err := a.discoverCanonical(ctx, arguments)
 		if err != nil {
-			a.mu.Unlock()
 			return err
+		}
+		readyCh, processDone := make(chan struct{}), make(chan struct{})
+		a.mu.Lock()
+		if a.closed {
+			a.mu.Unlock()
+			_ = transport.Close()
+			return fmt.Errorf("hermes adapter is closed")
 		}
 		a.canonical = true
 		a.canonicalSocket = transport
 		a.stdin, a.stdout = transport, transport
-		a.readyCh, a.processDone = make(chan struct{}), make(chan struct{})
+		a.readyCh, a.processDone = readyCh, processDone
+		if a.startingCh == startCh {
+			a.startingCh = nil
+		}
 		a.mu.Unlock()
+		close(startCh)
+
 		go func() {
 			a.readStdout(transport)
 			_ = transport.Close()
-			close(a.processDone)
+			select {
+			case <-processDone:
+			default:
+				close(processDone)
+			}
 		}()
 		if _, err := a.rpc(ctx, "ping", map[string]any{}); err != nil {
 			_ = transport.Close()
@@ -197,36 +247,33 @@ func (a *Adapter) startProcess(ctx context.Context) error {
 		}
 		a.mu.Lock()
 		select {
-		case <-a.readyCh:
+		case <-readyCh:
 		default:
-			close(a.readyCh)
+			close(readyCh)
 		}
 		a.mu.Unlock()
-		return waitGatewayReady(ctx, a.readyCh, a.processDone)
+		return waitGatewayReady(ctx, readyCh, processDone)
 	}
 
-	cmd := exec.Command(a.config.Executable, a.config.Arguments...)
-	if a.config.Workspace != "" {
-		cmd.Dir = a.config.Workspace
+	cmd := exec.Command(cfg.Executable, cfg.Arguments...)
+	if cfg.Workspace != "" {
+		cmd.Dir = cfg.Workspace
 	}
-	cmd.Env = nativeprocess.NativeEnvironment(a.config.Environment)
+	cmd.Env = nativeprocess.NativeEnvironment(cfg.Environment)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		a.mu.Unlock()
 		return fmt.Errorf("stdin pipe failed: %w", err)
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		_ = stdin.Close()
-		a.mu.Unlock()
 		return fmt.Errorf("stdout pipe failed: %w", err)
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		_ = stdin.Close()
 		_ = stdout.Close()
-		a.mu.Unlock()
 		return fmt.Errorf("stderr pipe failed: %w", err)
 	}
 
@@ -235,24 +282,39 @@ func (a *Adapter) startProcess(ctx context.Context) error {
 		_ = stdin.Close()
 		_ = stdout.Close()
 		_ = stderr.Close()
-		a.mu.Unlock()
 		return fmt.Errorf("failed to start hermes process: %w", err)
 	}
 
+	readyCh := make(chan struct{})
+	processDone := make(chan struct{})
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		_ = stdin.Close()
+		_ = stdout.Close()
+		_ = stderr.Close()
+		_ = owner.Close()
+		_ = cmd.Wait()
+		return fmt.Errorf("hermes adapter is closed")
+	}
 	a.cmd = cmd
 	a.owner = owner
 	a.stdin = stdin
 	a.stdout = stdout
 	a.stderr = stderr
-	a.readyCh = make(chan struct{})
-	a.processDone = make(chan struct{})
+	a.readyCh = readyCh
+	a.processDone = processDone
+	if a.startingCh == startCh {
+		a.startingCh = nil
+	}
 	a.mu.Unlock()
+	close(startCh)
 
 	go a.drainStderr(stderr)
 	go a.readStdout(stdout)
-	go a.waitProcess(cmd)
+	go a.waitProcess(cmd, processDone)
 
-	return waitGatewayReady(ctx, a.readyCh, a.processDone)
+	return waitGatewayReady(ctx, readyCh, processDone)
 }
 
 func waitGatewayReady(ctx context.Context, ready, done <-chan struct{}) error {
@@ -294,27 +356,43 @@ func (a *Adapter) lastStderr() string {
 	return a.stderrBuf
 }
 
-func (a *Adapter) waitProcess(cmd *exec.Cmd) {
+func (a *Adapter) waitProcess(cmd *exec.Cmd, processDone chan struct{}) {
 	a.mu.RLock()
 	owner := a.owner
 	a.mu.RUnlock()
 	var cleanupErr error
+	var waitErr error
 	if owner != nil {
 		cleanupErr = owner.WaitAndClose(cmd)
 	} else {
-		_ = cmd.Wait()
+		waitErr = cmd.Wait()
+	}
+	exitCode := -1
+	if cmd.ProcessState != nil {
+		exitCode = cmd.ProcessState.ExitCode()
+	}
+	exitErr := fmt.Errorf("native Hermes process exited (code=%d)", exitCode)
+	if waitErr != nil {
+		exitErr = fmt.Errorf("native Hermes process exited (code=%d): %w", exitCode, waitErr)
+	} else if cleanupErr != nil {
+		exitErr = fmt.Errorf("native Hermes process exited (code=%d): %w", exitCode, cleanupErr)
 	}
 	a.mu.Lock()
 	a.cleanupErr = cleanupErr
-	close(a.processDone)
+	closed := a.closed
+	a.mu.Unlock()
+	if !closed {
+		a.failTransportWithReason(nil, "process_exit", exitErr)
+	}
+	a.mu.Lock()
 	for id, req := range a.pending {
 		close(req.ch)
 		delete(a.pending, id)
 	}
-	for _, s := range a.sessions {
-		if s.Status == "running" || s.Status == "waiting_approval" {
-			s.Status = "error"
-		}
+	select {
+	case <-processDone:
+	default:
+		close(processDone)
 	}
 	a.mu.Unlock()
 }
@@ -328,9 +406,13 @@ func (a *Adapter) readStdout(r io.Reader) {
 
 func (a *Adapter) readStdoutSession(r io.Reader, sshSess SSHSession, queue chan *rpcMessage, stop, done chan struct{}) {
 	transportErr := fmt.Errorf("native Hermes stdout closed")
-	defer func() { a.failTransportForSession(sshSess, transportErr) }()
+	failReason := "transport_eof"
+	defer func() { a.failTransportWithReason(sshSess, failReason, transportErr) }()
 	a.mu.Lock()
-	a.eventOnce.Do(func() { go a.dispatchEvents(queue, stop, done) })
+	a.eventOnce.Do(func() {
+		a.eventStarted = true
+		go a.dispatchEvents(queue, stop, done)
+	})
 	a.mu.Unlock()
 	scanner := bufio.NewScanner(r)
 	buf := make([]byte, 64*1024)
@@ -384,6 +466,7 @@ func (a *Adapter) readStdoutSession(r io.Reader, sshSess SSHSession, queue chan 
 		}
 	}
 	if err := scanner.Err(); err != nil {
+		failReason = "transport_read_error"
 		transportErr = fmt.Errorf("native Hermes stdout read failed: %w", err)
 		if sshSess != nil {
 			go func() { _ = sshSess.Close() }()
@@ -447,34 +530,51 @@ func (a *Adapter) handleGatewayEvent(params map[string]any) {
 			a.handleServerRequest(&rpcMessage{Method: "approval.request", ID: payload["prompt_id"], Params: data})
 			return
 		}
-		if eventType == "approval.settled" {
-			payload, _ := params["payload"].(map[string]any)
-			key := fmt.Sprint(payload["prompt_id"])
-			a.mu.Lock()
-			record := a.pendingApprovals[key]
-			if record == nil || record.SessionID != params["session_id"] {
-				a.mu.Unlock()
-				return
+	}
+	if eventType == "approval.settled" {
+		payload, _ := params["payload"].(map[string]any)
+		key := ""
+		for _, field := range []string{"prompt_id", "request_id", "approval_id"} {
+			if val, ok := payload[field]; ok && val != nil {
+				if s := strings.TrimSpace(fmt.Sprint(val)); s != "" && s != "<nil>" {
+					key = s
+					break
+				}
 			}
-			delete(a.pendingApprovals, key)
-			session := a.sessions[record.SessionID]
+		}
+		if key == "" {
+			return
+		}
+		sid, _ := params["session_id"].(string)
+		a.mu.Lock()
+		durableID := a.resolveSessionIDLocked(sid)
+		record := a.pendingApprovals[key]
+		if record == nil || record.SessionID != durableID {
+			a.mu.Unlock()
+			return
+		}
+		delete(a.pendingApprovals, key)
+		session := a.sessions[record.SessionID]
+		current := "idle"
+		if session != nil {
 			if session.Status == "waiting_approval" {
 				session.Status = "running"
 				for _, pending := range a.pendingApprovals {
-					if pending.SessionID == record.SessionID {
+					if pending != nil && pending.SessionID == record.SessionID {
 						session.Status = "waiting_approval"
+						break
 					}
 				}
 			}
-			current := session.Status
-			a.mu.Unlock()
-			if a.config.Emit != nil {
-				if err := a.config.Emit(record.SessionID, "hermes.approval_resolved", map[string]any{"agent_id": a.config.AgentID, "session_id": record.SessionID, "approval_id": key, "native_id": record.NativeID, "state": "resolved"}, current); err != nil {
-					a.failCloseSession(record.SessionID, err)
-				}
-			}
-			return
+			current = session.Status
 		}
+		a.mu.Unlock()
+		if a.config.Emit != nil {
+			if err := a.config.Emit(record.SessionID, "hermes.approval_resolved", map[string]any{"agent_id": a.config.AgentID, "session_id": record.SessionID, "approval_id": key, "native_id": record.NativeID, "state": "resolved"}, current); err != nil {
+				a.failCloseSession(record.SessionID, err)
+			}
+		}
+		return
 	}
 	if strings.HasPrefix(eventType, "hermes.") && eventType != "hermes.compaction" {
 		sid, _ := params["session_id"].(string)
@@ -583,11 +683,15 @@ func (a *Adapter) handleGatewayEvent(params map[string]any) {
 
 	case "message.complete":
 		sid, _ := params["session_id"].(string)
-		a.mu.Lock()
-		durableID := a.handleToSession[sid]
-		if durableID == "" {
-			durableID = sid
+		rawPayload, _ := params["payload"].(map[string]any)
+		normalizedPayload := make(map[string]any, len(rawPayload)+2)
+		for k, v := range rawPayload {
+			normalizedPayload[k] = v
 		}
+		normalizeHermesCompletePayload(normalizedPayload)
+
+		a.mu.Lock()
+		durableID := a.resolveSessionIDLocked(sid)
 		session := a.sessions[durableID]
 		if session == nil || a.closed || a.failed {
 			a.mu.Unlock()
@@ -595,19 +699,38 @@ func (a *Adapter) handleGatewayEvent(params map[string]any) {
 		}
 		matches := true
 		if a.canonical && session.CommandID != "" {
-			payload, _ := params["payload"].(map[string]any)
-			turn, _ := payload["persisted_turn"].(map[string]any)
+			turn, _ := normalizedPayload["persisted_turn"].(map[string]any)
 			submission, _ := turn["submission_id"].(string)
-			admission, _ := payload["admission_id"].(string)
-			matches = session.SubmissionID != "" && submission == session.SubmissionID || session.AdmissionID != "" && admission == session.AdmissionID
-			if !matches && admission != "" && session.completions != nil && len(session.completions) < 16 {
-				// A terminal error can have no persisted rows. Hold its exact
-				// admission until prompt.submit returns the matching receipt.
-				session.completions[admission] = params
+			admission, _ := normalizedPayload["admission_id"].(string)
+			explicitMatch := (submission != "" && session.SubmissionID != "" && submission == session.SubmissionID) ||
+				(admission != "" && session.AdmissionID != "" && admission == session.AdmissionID)
+			explicitForeign := (submission != "" && session.SubmissionID != "" && submission != session.SubmissionID) ||
+				(admission != "" && session.AdmissionID != "" && admission != session.AdmissionID)
+			promptInFlight := session.completions != nil
+
+			if explicitMatch {
+				matches = true
+			} else if explicitForeign {
+				matches = false
+			} else if promptInFlight && (admission != "" || isHermesFailurePayload(normalizedPayload)) {
+				// Early completion racing prompt.submit reply: hold until prompt.submit
+				// returns the matching receipt so we neither misattribute nor emit twice.
+				if len(session.completions) < 16 {
+					session.completions[admission] = params
+				}
+				a.mu.Unlock()
+				return
+			} else if !promptInFlight {
+				// Fallback attribution for the session's single active turn when canonical
+				// Hermes omits submission_id/admission_id (e.g. failed turn without persisted rows).
+				matches = true
+			} else {
+				matches = false
 			}
 		}
 		commandID := ""
 		streamID := ""
+		var clearedApprovals []clearedApproval
 		if matches {
 			session.Status = "idle"
 			commandID = session.CommandID
@@ -616,6 +739,8 @@ func (a *Adapter) handleGatewayEvent(params map[string]any) {
 			session.StreamID = ""
 			session.SubmissionID = ""
 			session.AdmissionID = ""
+			session.completions = nil
+			clearedApprovals = a.clearPendingApprovalsLocked(durableID)
 		}
 		currentStatus := session.Status
 		emit := a.config.Emit
@@ -623,15 +748,22 @@ func (a *Adapter) handleGatewayEvent(params map[string]any) {
 		a.mu.Unlock()
 
 		if emit != nil && durableID != "" {
-			payload := map[string]any{
-				"agent_id":   agentID,
-				"session_id": durableID,
-			}
-			if p, ok := params["payload"].(map[string]any); ok {
-				for k, v := range p {
-					payload[k] = v
+			for _, appr := range clearedApprovals {
+				if appr.resolving {
+					continue
+				}
+				if err := emit(durableID, "hermes.approval_resolved", map[string]any{
+					"agent_id":    agentID,
+					"session_id":  durableID,
+					"approval_id": appr.key,
+					"native_id":   appr.nativeID,
+					"state":       "resolved",
+				}, currentStatus); err != nil {
+					a.failCloseSession(durableID, err)
+					return
 				}
 			}
+			payload := normalizedPayload
 			payload["agent_id"], payload["session_id"] = agentID, durableID
 			if payload["usage"] != nil {
 				if err := emit(durableID, "hermes.notification", map[string]any{"agent_id": agentID, "session_id": durableID, "frame": map[string]any{"type": "session.usage", "payload": payload}}, currentStatus); err != nil {
@@ -710,10 +842,13 @@ func (a *Adapter) handleServerRequest(msg *rpcMessage) {
 			session.Status = "waiting_approval"
 		}
 		emit := a.config.Emit
+		agentID := a.config.AgentID
 		a.mu.Unlock()
 
 		if emit != nil && durableID != "" {
 			err := emit(durableID, "hermes.approval_request", map[string]any{
+				"agent_id":    agentID,
+				"session_id":  durableID,
 				"approval_id": approvalKey,
 				"native_id":   nativeID,
 				"method":      method,

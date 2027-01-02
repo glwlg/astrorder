@@ -4,6 +4,7 @@ import (
 	core "astrorder.dev/session-daemon/internal/runtime"
 	"context"
 	"os"
+	"sync"
 	"testing"
 	"time"
 )
@@ -11,11 +12,12 @@ import (
 func TestHermesPoolWaitsForRetiredProjectionBeforeReattach(t *testing.T) {
 	root := t.TempDir()
 	entered, release := make(chan struct{}), make(chan struct{})
+	var enteredOnce sync.Once
 	p := NewIsolated(Config{Executable: os.Args[0], Arguments: []string{"-test.run=TestHermesAdapterOwnsMultipleSessions"}, Environment: []string{"ASTRORDER_HERMES_HELPER=1"}, Workspace: root, Allowed: []string{root}, Emit: func(_ string, event string, _ map[string]any, _ string) error {
 		if event == "runtime.owner" {
 			return nil
 		}
-		close(entered)
+		enteredOnce.Do(func() { close(entered) })
 		<-release
 		return nil
 	}})

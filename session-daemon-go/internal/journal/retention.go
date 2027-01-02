@@ -21,9 +21,15 @@ const (
 	defaultRetentionMaxAgeSec    int64 = 604800
 )
 
+type streamKey struct {
+	daemonID  string
+	sessionID string
+}
+
 func migrateRetention(db *sql.DB) error {
 	_, err := db.Exec(`
  CREATE TABLE IF NOT EXISTS stream_watermarks(daemon_id TEXT NOT NULL,session_id TEXT NOT NULL,max_seq INTEGER NOT NULL,bytes INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(daemon_id,session_id));
+ CREATE INDEX IF NOT EXISTS ix_stream_watermarks_bytes ON stream_watermarks(bytes);
  CREATE TABLE IF NOT EXISTS frame_retention(frame_rowid INTEGER PRIMARY KEY,bytes INTEGER NOT NULL,received REAL NOT NULL);
  CREATE INDEX IF NOT EXISTS frame_retention_age ON frame_retention(received);
  CREATE INDEX IF NOT EXISTS frame_retention_age_id ON frame_retention(received,frame_rowid,bytes);
@@ -61,24 +67,29 @@ func (s *Store) SetRetention(r Retention) error {
 	if _, err = tx.Exec(`UPDATE retention_settings SET total_bytes=?,session_bytes=?,max_age=?,last_prune=0 WHERE id=1`, r.TotalBytes, r.SessionBytes, r.MaxAge.Seconds()); err != nil {
 		return err
 	}
-	if err = pruneFrames(tx, time.Now(), true); err != nil {
+	if err = pruneFrames(tx, time.Now(), true, nil); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
 func (s *Store) Prune(now time.Time) error {
+	opCfg := s.operationRetentionConfig()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if err = pruneFrames(tx, now, true); err != nil {
+	if err = pruneFrames(tx, now, true, nil); err != nil {
+		return err
+	}
+	if _, err = pruneOperationsTx(tx, now, opCfg); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
+	s.lastOpPrune.Store(now.UnixNano())
 	_, _ = s.db.Exec(`PRAGMA incremental_vacuum(128)`)
 	return nil
 }
@@ -109,7 +120,7 @@ func deleteFrameRowIDs(tx *sql.Tx, rowIDs []int64) error {
 	return nil
 }
 
-func pruneFrames(tx *sql.Tx, now time.Time, force bool) error {
+func pruneFrames(tx *sql.Tx, now time.Time, force bool, touched []streamKey) error {
 	var total, perSession int64
 	var age, last float64
 	if err := tx.QueryRow(`SELECT total_bytes,session_bytes,max_age,last_prune FROM retention_settings WHERE id=1`).Scan(&total, &perSession, &age, &last); err != nil {
@@ -125,29 +136,48 @@ func pruneFrames(tx *sql.Tx, now time.Time, force bool) error {
 		}
 	}
 
-	// Enforce per-session byte cap via O(k) primary-key prefix scan instead of full-session window scan.
+	// Enforce per-session byte cap without scanning all historical streams:
+	// - On incremental AppendBatch (force==false, len(touched)>0), probe only the
+	//   exact touched streams via PRIMARY KEY lookup.
+	// - On full Prune/SetRetention, query via ix_stream_watermarks_bytes index.
 	type overStream struct {
 		daemonID  string
 		sessionID string
 		bytes     int64
 	}
-	rows, err := tx.Query(`SELECT daemon_id,session_id,bytes FROM stream_watermarks WHERE bytes>?`, perSession)
-	if err != nil {
-		return err
-	}
 	var streams []overStream
-	for rows.Next() {
-		var st overStream
-		if err = rows.Scan(&st.daemonID, &st.sessionID, &st.bytes); err != nil {
-			rows.Close()
+	if !force && len(touched) > 0 {
+		for _, sk := range touched {
+			var b int64
+			err := tx.QueryRow(`SELECT bytes FROM stream_watermarks WHERE daemon_id=? AND session_id=?`, sk.daemonID, sk.sessionID).Scan(&b)
+			if err == sql.ErrNoRows {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if b > perSession {
+				streams = append(streams, overStream{daemonID: sk.daemonID, sessionID: sk.sessionID, bytes: b})
+			}
+		}
+	} else {
+		rows, err := tx.Query(`SELECT daemon_id,session_id,bytes FROM stream_watermarks WHERE bytes>?`, perSession)
+		if err != nil {
 			return err
 		}
-		streams = append(streams, st)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
+		for rows.Next() {
+			var st overStream
+			if err = rows.Scan(&st.daemonID, &st.sessionID, &st.bytes); err != nil {
+				rows.Close()
+				return err
+			}
+			streams = append(streams, st)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
 	}
 	for _, stream := range streams {
 		need := stream.bytes - perSession

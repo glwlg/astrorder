@@ -18,11 +18,12 @@ import (
 // canonicalTransport owns only a viewer socket. Closing it never stops the
 // profile's shared Hermes authority or its admitted work.
 type canonicalTransport struct {
-	conn   *websocket.Conn
-	reader *io.PipeReader
-	writer *io.PipeWriter
-	cancel context.CancelFunc
-	once   sync.Once
+	conn     *websocket.Conn
+	reader   *io.PipeReader
+	writer   *io.PipeWriter
+	lifetime context.Context
+	cancel   context.CancelFunc
+	once     sync.Once
 }
 
 func dialCanonical(ctx context.Context, url string, protocols []string) (*canonicalTransport, error) {
@@ -37,7 +38,7 @@ func dialCanonical(ctx context.Context, url string, protocols []string) (*canoni
 	conn.SetReadLimit(32 * 1024 * 1024)
 	reader, writer := io.Pipe()
 	lifetime, cancel := context.WithCancel(context.Background())
-	t := &canonicalTransport{conn: conn, reader: reader, writer: writer, cancel: cancel}
+	t := &canonicalTransport{conn: conn, reader: reader, writer: writer, lifetime: lifetime, cancel: cancel}
 	go func() {
 		defer writer.Close()
 		for {
@@ -55,7 +56,11 @@ func dialCanonical(ctx context.Context, url string, protocols []string) (*canoni
 }
 func (t *canonicalTransport) Read(p []byte) (int, error) { return t.reader.Read(p) }
 func (t *canonicalTransport) Write(p []byte) (int, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	parent := t.lifetime
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
 	if err := t.conn.Write(ctx, websocket.MessageText, bytes.TrimSpace(p)); err != nil {
 		return 0, err

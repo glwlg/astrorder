@@ -47,6 +47,7 @@ type SessionState struct {
 	Effort       string
 	Metadata     map[string]any
 	resumePermit chan struct{}
+	errorEmitted bool
 }
 
 type Adapter struct {
@@ -64,6 +65,7 @@ type Adapter struct {
 	stderr           io.ReadCloser
 	readyCh          chan struct{}
 	processDone      chan struct{}
+	startingCh       chan struct{}
 	stderrBuf        string
 	closed           bool
 	failed           bool
@@ -74,6 +76,10 @@ type Adapter struct {
 	eventStop        chan struct{}
 	eventDone        chan struct{}
 	eventStopOnce    sync.Once
+	eventDoneOnce    sync.Once
+	eventStarted     bool
+	terminalErrors   []terminalSessionError
+	historyDB        historyDBCache
 	sessions         map[string]*SessionState
 	handleToSession  map[string]string
 	pending          map[string]pendingRequest
@@ -173,6 +179,7 @@ func (a *Adapter) ensureHandle(ctx context.Context, session *SessionState) (stri
 	} else if session.Status == "error" {
 		session.Status = "idle"
 	}
+	session.errorEmitted = false
 	if session.Metadata != nil {
 		delete(session.Metadata, "transport_error")
 		delete(session.Metadata, "last_error")
@@ -438,7 +445,7 @@ func (a *Adapter) Command(ctx context.Context, req core.Request) (result core.Re
 		return a.handleMoveWorkspace(ctx, session, req)
 	case "session.close":
 		a.mu.Lock()
-		if session.Status != "idle" || session.sending || len(a.pending) != 0 || len(a.pendingApprovals) != 0 {
+		if session.Status != "idle" || session.sending || len(a.pending) != 0 || a.hasPendingApprovalsLocked(session.SessionID) {
 			a.mu.Unlock()
 			return core.Result{}, core.ErrRuntimeBusy
 		}
@@ -635,13 +642,30 @@ func (a *Adapter) handleSend(ctx context.Context, session *SessionState, req cor
 	response, err := a.rpc(ctx, "prompt.submit", submitParams)
 	if err != nil {
 		a.mu.Lock()
+		cmdID := session.CommandID
+		session.CommandID = ""
+		session.StreamID = ""
+		session.SubmissionID = ""
+		session.AdmissionID = ""
+		session.completions = nil
 		if !a.failed && !a.closed {
 			session.Status = "error"
+			if session.Metadata == nil {
+				session.Metadata = map[string]any{}
+			}
 			session.Metadata["last_error"] = err.Error()
 		}
 		a.mu.Unlock()
 		if a.config.Emit != nil {
-			if emitErr := a.config.Emit(session.SessionID, "session.error", map[string]any{"agent_id": a.config.AgentID, "session_id": session.SessionID}, "error"); emitErr != nil {
+			payload := map[string]any{
+				"agent_id":   a.config.AgentID,
+				"session_id": session.SessionID,
+				"error":      err.Error(),
+			}
+			if cmdID != "" {
+				payload["command_id"] = cmdID
+			}
+			if emitErr := a.config.Emit(session.SessionID, "session.error", payload, "error"); emitErr != nil {
 				return core.Result{}, fmt.Errorf("prompt.submit failed: %w; status publish failed: %v", err, emitErr)
 			}
 		}
@@ -649,15 +673,25 @@ func (a *Adapter) handleSend(ctx context.Context, session *SessionState, req cor
 	}
 
 	a.mu.Lock()
-	var completion map[string]any
+	var matchedCompletion map[string]any
+	var foreignCompletions []map[string]any
 	if a.canonical && session.CommandID != "" {
 		session.AdmissionID, _ = response["admission_id"].(string)
-		completion = session.completions[session.AdmissionID]
+		for admID, ev := range session.completions {
+			if (session.AdmissionID != "" && admID == session.AdmissionID) || (session.AdmissionID == "" && admID == "") {
+				matchedCompletion = ev
+			} else {
+				foreignCompletions = append(foreignCompletions, ev)
+			}
+		}
 	}
 	session.completions = nil
 	a.mu.Unlock()
-	if completion != nil {
-		a.handleGatewayEvent(completion)
+	for _, ev := range foreignCompletions {
+		a.handleGatewayEvent(ev)
+	}
+	if matchedCompletion != nil {
+		a.handleGatewayEvent(matchedCompletion)
 	}
 	a.mu.RLock()
 	status := session.Status
@@ -783,9 +817,26 @@ func (a *Adapter) handleInterrupt(ctx context.Context, session *SessionState) (c
 
 	a.mu.Lock()
 	session.Status = "idle"
+	session.CommandID = ""
 	session.StreamID = ""
+	session.SubmissionID = ""
+	session.AdmissionID = ""
+	session.completions = nil
+	clearedApprovals := a.clearPendingApprovalsLocked(session.SessionID)
 	a.mu.Unlock()
 	if a.config.Emit != nil {
+		for _, appr := range clearedApprovals {
+			if appr.resolving {
+				continue
+			}
+			_ = a.config.Emit(session.SessionID, "hermes.approval_resolved", map[string]any{
+				"agent_id":    a.config.AgentID,
+				"session_id":  session.SessionID,
+				"approval_id": appr.key,
+				"native_id":   appr.nativeID,
+				"state":       "rejected",
+			}, "idle")
+		}
 		if err := a.config.Emit(session.SessionID, "session.idle", map[string]any{"agent_id": a.config.AgentID, "session_id": session.SessionID}, "idle"); err != nil {
 			a.failCloseSession(session.SessionID, err)
 			return core.Result{}, err
@@ -876,6 +927,7 @@ func (a *Adapter) handleDelete(ctx context.Context, session *SessionState) (core
 	}
 
 	a.mu.Lock()
+	a.clearPendingApprovalsLocked(session.SessionID)
 	delete(a.sessions, session.SessionID)
 	if session.Handle != "" {
 		delete(a.handleToSession, session.Handle)
@@ -1311,7 +1363,7 @@ func (a *Adapter) handleHistoryPage(ctx context.Context, session *SessionState, 
 	dbPath := a.historyDBPath()
 
 	if dbPath != "" && !strings.HasPrefix(before, "hermes-rpc:") {
-		page, err := readNativePage(ctx, dbPath, session.SessionID, "hermes-local", before, limit)
+		page, err := a.readNativePage(ctx, dbPath, session.SessionID, "hermes-local", before, limit)
 		if err == nil {
 			if before == "" {
 				a.mu.RLock()
@@ -1388,17 +1440,29 @@ func (a *Adapter) Close() error {
 		return err
 	}
 	a.closed = true
+	a.terminalErrors = nil
 	a.eventStopOnce.Do(func() { close(a.eventStop) })
+	eventStarted := a.eventStarted
+	eventDone := a.eventDone
 	cmd := a.cmd
 	owner := a.owner
 	sshSess := a.sshSession
 	stdin := a.stdin
+	canonicalSock := a.canonicalSocket
 	processDone := a.processDone
 	a.cmd = nil
 	a.sshSession = nil
 	a.stdin = nil
+	a.canonicalSocket = nil
 	a.mu.Unlock()
 
+	if !eventStarted {
+		a.closeEventDone(eventDone)
+	}
+	a.historyDB.close()
+	if canonicalSock != nil {
+		_ = canonicalSock.Close()
+	}
 	if stdin != nil {
 		_ = stdin.Close()
 	}

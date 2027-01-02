@@ -27,8 +27,8 @@ func TestBeginSubscriptionValidatesCapacityAndUsesControlledDefault(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := cap(result.Subscription.frames); got != 256 {
-		t.Fatalf("default capacity = %d, want 256", got)
+	if got := cap(result.Subscription.frames); got != 2048 {
+		t.Fatalf("default capacity = %d, want 2048", got)
 	}
 	j.Unsubscribe(result.Subscription)
 

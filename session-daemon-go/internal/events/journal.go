@@ -19,8 +19,19 @@ type Frame struct {
 }
 
 type Subscription struct {
-	frames  chan Frame
-	healthy atomic.Bool
+	frames        chan Frame
+	healthy       atomic.Bool
+	unhealthy     chan struct{}
+	unhealthyOnce sync.Once
+}
+
+func newSubscription(capacity int) *Subscription {
+	subscription := &Subscription{
+		frames:    make(chan Frame, capacity),
+		unhealthy: make(chan struct{}),
+	}
+	subscription.healthy.Store(true)
+	return subscription
 }
 
 func (subscription *Subscription) Frames() <-chan Frame {
@@ -29,6 +40,21 @@ func (subscription *Subscription) Frames() <-chan Frame {
 
 func (subscription *Subscription) Healthy() bool {
 	return subscription.healthy.Load()
+}
+
+// Unhealthy returns a channel that closes as soon as the subscription overflows
+// or is otherwise invalidated, eliminating polling tickers in stream loops.
+func (subscription *Subscription) Unhealthy() <-chan struct{} {
+	return subscription.unhealthy
+}
+
+func (subscription *Subscription) markUnhealthy() {
+	subscription.healthy.Store(false)
+	subscription.unhealthyOnce.Do(func() {
+		if subscription.unhealthy != nil {
+			close(subscription.unhealthy)
+		}
+	})
 }
 
 type Journal struct {
@@ -157,7 +183,7 @@ func (journal *Journal) publishCommitted(frame Frame) {
 		select {
 		case subscriber.frames <- frame:
 		default:
-			subscriber.healthy.Store(false)
+			subscriber.markUnhealthy()
 			delete(journal.subscribers, subscriber)
 		}
 	}
@@ -168,8 +194,7 @@ func (journal *Journal) Subscribe() *Subscription {
 }
 
 func (journal *Journal) SubscribeWithCapacity(capacity int) *Subscription {
-	subscription := &Subscription{frames: make(chan Frame, capacity)}
-	subscription.healthy.Store(true)
+	subscription := newSubscription(capacity)
 	journal.mu.Lock()
 	journal.subscribers[subscription] = struct{}{}
 	journal.mu.Unlock()

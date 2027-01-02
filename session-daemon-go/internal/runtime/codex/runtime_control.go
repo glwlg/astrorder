@@ -188,12 +188,59 @@ func (a *Adapter) Shutdown(ctx context.Context) ([]string, error) {
 		a.mu.Unlock()
 		return nil, fmt.Errorf("codex runtime has an attach in progress; disconnect refused")
 	}
+	type sessionEntry struct {
+		id string
+		s  *adapterSession
+	}
 	sessions := make(map[string]*adapterSession, len(a.sessions))
+	var unconfirmedRemote []sessionEntry
 	for id, s := range a.sessions {
 		sessions[id] = s
+		status := s.runtime.Status()
+		if status == "idle" {
+			continue
+		}
+		if s.control && status == "error" {
+			continue
+		}
+		if s.runtime.recoverable() {
+			continue
+		}
+		if a.starter != nil && s.runtime.isRemoteFailed() {
+			unconfirmedRemote = append(unconfirmedRemote, sessionEntry{id: id, s: s})
+			continue
+		}
+		a.mu.Unlock()
+		return nil, fmt.Errorf("codex session %s is not idle; stop it before disconnecting", id)
 	}
-	for id, s := range sessions {
-		if s.runtime.Status() != "idle" {
+	if len(unconfirmedRemote) > 0 {
+		a.mu.Unlock()
+		confirmedRemote := make(map[string]*adapterSession, len(unconfirmedRemote))
+		for _, entry := range unconfirmedRemote {
+			entry.s.runtime.waitRetiredRemote(ctx)
+			state, _ := a.probeRemoteThread(ctx, entry.id, a.config.Workspace)
+			if state == remoteProbeActive {
+				return nil, fmt.Errorf("codex session %s is not idle; stop it before disconnecting", entry.id)
+			}
+			entry.s.runtime.confirmRemoteRecovery()
+			confirmedRemote[entry.id] = entry.s
+		}
+		a.mu.Lock()
+		if a.closed {
+			a.mu.Unlock()
+			return nil, fmt.Errorf("codex adapter is closed")
+		}
+		if len(a.opening) > 0 {
+			a.mu.Unlock()
+			return nil, fmt.Errorf("codex runtime has an attach in progress; disconnect refused")
+		}
+		sessions = make(map[string]*adapterSession, len(a.sessions))
+		for id, s := range a.sessions {
+			sessions[id] = s
+			status := s.runtime.Status()
+			if status == "idle" || (s.control && status == "error") || s.runtime.recoverable() || confirmedRemote[id] == s {
+				continue
+			}
 			a.mu.Unlock()
 			return nil, fmt.Errorf("codex session %s is not idle; stop it before disconnecting", id)
 		}

@@ -41,6 +41,10 @@ type Config struct {
 	// MaxStderrBytes is the maximum number of stderr bytes to buffer. Defaults to 64KB.
 	MaxStderrBytes int
 
+	// MaxStdoutBytes is the maximum number of stdout bytes Execute will buffer.
+	// Defaults to 16 MiB to protect the daemon from unbounded remote output.
+	MaxStdoutBytes int
+
 	// MockEnv is used for testing subprocess trees without touching production.
 	MockEnv []string
 }

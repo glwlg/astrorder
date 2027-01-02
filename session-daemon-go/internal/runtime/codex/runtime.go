@@ -11,7 +11,9 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"reflect"
 	platform "runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +31,10 @@ type Notification struct {
 	SessionID  string
 	Method     string
 	ApprovalID string
+	RequestID  any
+	Decision   string
+	TurnID     string
+	Tool       map[string]any
 	Status     string
 	Frame      map[string]any
 }
@@ -56,16 +62,17 @@ type Request struct {
 }
 
 type Command struct {
-	CommandID   string
-	Input       []map[string]any
-	Options     map[string]any
-	Action      string
-	SessionID   string
-	TurnID      string
-	Text        string
-	ApprovalID  string
-	Decision    string
-	Permissions map[string]any
+	CommandID      string
+	Input          []map[string]any
+	Options        map[string]any
+	DefaultOptions map[string]any
+	Action         string
+	SessionID      string
+	TurnID         string
+	Text           string
+	ApprovalID     string
+	Decision       string
+	Permissions    map[string]any
 }
 
 type Result struct {
@@ -82,53 +89,79 @@ type pendingRequest struct {
 	err      chan error
 }
 
+type approvalResolution struct {
+	decision  string
+	commandID string
+}
+
+type trackedToolItem struct {
+	turnID    string
+	commandID string
+	tool      map[string]any
+}
+
 type Runtime struct {
 	config Config
 
-	mu               sync.Mutex
-	writeMu          sync.Mutex
-	approvalMu       sync.Mutex
-	transportFailed  bool
-	command          *exec.Cmd
-	sshSession       SSHSession
-	sshStarter       SSHStarter
-	stdin            io.WriteCloser
-	pending          map[int]pendingRequest
-	pendingHooks     map[string]bool
-	pendingApprovals map[string]any
-	inputQuestions   map[string]map[string]bool
-	approvalKinds    map[string]string
-	notifications    chan Notification
-	done             chan struct{}
-	eventDone        chan struct{}
-	processDone      chan struct{}
-	exitConfirmed    bool
-	nextID           int
-	sessionID        string
-	activeTurnID     string
-	turnRevision     uint64
-	freshEmpty       bool // native thread/start proved empty, before any history mutation
-	emptyRevision    uint64
-	completedTurns   map[string]string
-	starting         bool
-	status           string
-	closed           bool
-	initialized      map[string]any
-	pendingCommandID string
-	turnCommands     map[string]string
+	mu                sync.Mutex
+	writeMu           sync.Mutex
+	approvalMu        sync.Mutex
+	transportFailed   bool
+	command           *exec.Cmd
+	sshSession        SSHSession
+	sshStarter        SSHStarter
+	stdin             io.WriteCloser
+	pending           map[int]pendingRequest
+	pendingHooks      map[string]bool
+	pendingApprovals  map[string]any
+	inputQuestions    map[string]map[string]bool
+	approvalKinds     map[string]string
+	resolvedApprovals map[string]approvalResolution
+	itemTools         map[string]trackedToolItem
+	activeTurnOptions map[string]any
+	turnChanged       chan struct{}
+	notifications     chan Notification
+	done              chan struct{}
+	eventDone         chan struct{}
+	processDone       chan struct{}
+	exitConfirmed     bool
+	nextID            int
+	sessionID         string
+	activeTurnID      string
+	turnRevision      uint64
+	freshEmpty        bool // native thread/start proved empty, before any history mutation
+	emptyRevision     uint64
+	completedTurns    map[string]string
+	starting          bool
+	status            string
+	closed            bool
+	initialized       map[string]any
+	pendingCommandID  string
+	turnCommands      map[string]string
 }
 
 func New(config Config) *Runtime {
 	r := &Runtime{
 		config: config, pending: map[int]pendingRequest{},
-		completedTurns:   map[string]string{},
-		turnCommands:     map[string]string{},
-		pendingApprovals: map[string]any{}, nextID: 1, status: "idle",
+		completedTurns:    map[string]string{},
+		turnCommands:      map[string]string{},
+		pendingApprovals:  map[string]any{},
+		resolvedApprovals: map[string]approvalResolution{},
+		itemTools:         map[string]trackedToolItem{},
+		turnChanged:       make(chan struct{}),
+		nextID:            1, status: "idle",
 		inputQuestions: map[string]map[string]bool{},
 		approvalKinds:  map[string]string{}, notifications: make(chan Notification, 256), done: make(chan struct{}), eventDone: make(chan struct{}),
 	}
 	go r.dispatchNotifications()
 	return r
+}
+
+func (runtime *Runtime) signalTurnChangedLocked() {
+	if runtime.turnChanged != nil {
+		close(runtime.turnChanged)
+	}
+	runtime.turnChanged = make(chan struct{})
 }
 
 func (runtime *Runtime) LocalPID() int {
@@ -391,6 +424,7 @@ func (runtime *Runtime) Command(ctx context.Context, command Command) (Result, e
 		}
 		runtime.mu.Lock()
 		activeTurn := runtime.activeTurnID
+		activeOpts := cloneMap(runtime.activeTurnOptions)
 		idleOnly := command.Options["idle_only"] == true
 		if idleOnly && (runtime.status != "idle" || activeTurn != "") {
 			runtime.mu.Unlock()
@@ -398,14 +432,25 @@ func (runtime *Runtime) Command(ctx context.Context, command Command) (Result, e
 		}
 		runtime.mu.Unlock()
 		if activeTurn != "" {
+			if conflicts := conflictingSteerOptions(command.Options, command.DefaultOptions, activeOpts); len(conflicts) > 0 {
+				return Result{}, fmt.Errorf("codex implicit steer cannot apply turn options (%s) while a turn is active; wait for idle or use queued send", strings.Join(conflicts, ", "))
+			}
 			command.Input = inputs
 			command.TurnID = activeTurn
 			return runtime.steer(ctx, command)
 		}
 		params := map[string]any{"threadId": command.SessionID, "input": inputs}
+		effectiveOpts := map[string]any{}
+		for key, value := range command.DefaultOptions {
+			if key != "idle_only" {
+				params[key] = value
+				effectiveOpts[key] = cloneAny(value)
+			}
+		}
 		for key, value := range command.Options {
 			if key != "idle_only" {
 				params[key] = value
+				effectiveOpts[key] = cloneAny(value)
 			}
 		}
 		runtime.mu.Lock()
@@ -429,7 +474,9 @@ func (runtime *Runtime) Command(ctx context.Context, command Command) (Result, e
 		if status == "" {
 			status = "running"
 			runtime.activeTurnID = turnID
-			if len(runtime.pendingApprovals) > 0 {
+			runtime.activeTurnOptions = effectiveOpts
+			runtime.signalTurnChangedLocked()
+			if len(runtime.pendingApprovals) > 0 || len(runtime.pendingHooks) > 0 {
 				status = "waiting_approval"
 			}
 		}
@@ -439,14 +486,20 @@ func (runtime *Runtime) Command(ctx context.Context, command Command) (Result, e
 	case "session.steer":
 		return runtime.steer(ctx, command)
 	case "session.interrupt":
-		if command.TurnID == "" {
+		turnID := command.TurnID
+		if turnID == "" {
+			runtime.mu.Lock()
+			turnID = runtime.activeTurnID
+			runtime.mu.Unlock()
+		}
+		if turnID == "" {
 			return Result{}, fmt.Errorf("codex interrupt requires a turn id")
 		}
-		if _, err := runtime.request(ctx, "turn/interrupt", map[string]any{"threadId": command.SessionID, "turnId": command.TurnID}); err != nil {
+		if _, err := runtime.request(ctx, "turn/interrupt", map[string]any{"threadId": command.SessionID, "turnId": turnID}); err != nil {
 			return Result{}, err
 		}
 		runtime.setStatus("idle")
-		return Result{SessionID: command.SessionID, Status: "idle", Accepted: true}, nil
+		return Result{SessionID: command.SessionID, TurnID: turnID, Status: "idle", Accepted: true}, nil
 	case "session.approve":
 		return runtime.approve(command)
 	case "session.delete":
@@ -525,7 +578,31 @@ func (runtime *Runtime) approve(command Command) (Result, error) {
 		}
 		result = map[string]any{"permissions": permissions, "scope": "turn"}
 	}
+	// Record the approval resolution BEFORE writing the JSON-RPC response so the
+	// reader goroutine cannot race ahead on serverRequest/resolved and miss the
+	// mapped decision / command_id.
+	runtime.mu.Lock()
+	if runtime.resolvedApprovals == nil {
+		runtime.resolvedApprovals = map[string]approvalResolution{}
+	}
+	if len(runtime.resolvedApprovals) >= 64 {
+		runtime.resolvedApprovals = map[string]approvalResolution{}
+	}
+	prevResolution, hadPrevResolution := runtime.resolvedApprovals[command.ApprovalID]
+	runtime.resolvedApprovals[command.ApprovalID] = approvalResolution{
+		decision:  command.Decision,
+		commandID: command.CommandID,
+	}
+	runtime.mu.Unlock()
+
 	if err := runtime.send(map[string]any{"id": nativeID, "result": result}); err != nil {
+		runtime.mu.Lock()
+		if hadPrevResolution {
+			runtime.resolvedApprovals[command.ApprovalID] = prevResolution
+		} else {
+			delete(runtime.resolvedApprovals, command.ApprovalID)
+		}
+		runtime.mu.Unlock()
 		return Result{}, err
 	}
 	runtime.mu.Lock()
@@ -783,20 +860,58 @@ func (runtime *Runtime) handleNotification(method string, frame map[string]any) 
 	if turnID == "" {
 		turnID, _ = params["turnId"].(string)
 	}
-	commandID := runtime.turnCommands[turnID]
-	if commandID == "" && turnID != "" && runtime.pendingCommandID != "" {
-		commandID = runtime.pendingCommandID
-		runtime.turnCommands[turnID] = commandID
+	item, _ := params["item"].(map[string]any)
+	itemID, _ := params["itemId"].(string)
+	if itemID == "" {
+		itemID, _ = params["id"].(string)
 	}
-	if item, ok := params["item"].(map[string]any); ok && item["type"] == "userMessage" {
+	if itemID == "" && item != nil {
+		itemID, _ = item["id"].(string)
+	}
+	effectiveTurnID := turnID
+	if effectiveTurnID == "" && itemID != "" {
+		if tracked, ok := runtime.itemTools[itemID]; ok && tracked.turnID != "" {
+			effectiveTurnID = tracked.turnID
+		}
+	}
+	if effectiveTurnID == "" && runtime.activeTurnID != "" {
+		effectiveTurnID = runtime.activeTurnID
+	}
+	commandID := ""
+	if itemID != "" {
+		if tracked, ok := runtime.itemTools[itemID]; ok && tracked.commandID != "" {
+			commandID = tracked.commandID
+		}
+	}
+	if commandID == "" && effectiveTurnID != "" {
+		commandID = runtime.turnCommands[effectiveTurnID]
+	}
+	if commandID == "" && effectiveTurnID != "" && runtime.pendingCommandID != "" {
+		commandID = runtime.pendingCommandID
+		runtime.turnCommands[effectiveTurnID] = commandID
+	}
+	if commandID == "" && runtime.pendingCommandID != "" {
+		commandID = runtime.pendingCommandID
+	}
+	if item != nil && item["type"] == "userMessage" {
 		if clientID, _ := item["clientId"].(string); clientID != "" {
 			commandID = clientID
 		}
 	}
+	var (
+		requestID   any
+		decision    string
+		toolSummary map[string]any
+		notifTurnID string
+	)
 	switch method {
 	case "turn/started":
 		runtime.turnRevision++
 		runtime.activeTurnID, runtime.status = turnID, "running"
+		if len(runtime.pendingApprovals) > 0 || len(runtime.pendingHooks) > 0 {
+			runtime.status = "waiting_approval"
+		}
+		runtime.signalTurnChangedLocked()
 	case "hook/started", "hook/completed":
 		run, _ := params["run"].(map[string]any)
 		id, _ := run["id"].(string)
@@ -815,23 +930,103 @@ func (runtime *Runtime) handleNotification(method string, frame map[string]any) 
 				runtime.status = "running"
 			}
 		}
+	case "item/started":
+		if itemID != "" && item != nil {
+			if summary := codexRuntimeToolSummary(method, item); summary != nil {
+				if runtime.itemTools == nil {
+					runtime.itemTools = map[string]trackedToolItem{}
+				}
+				if len(runtime.itemTools) >= 256 {
+					runtime.itemTools = map[string]trackedToolItem{}
+				}
+				runtime.itemTools[itemID] = trackedToolItem{
+					turnID:    effectiveTurnID,
+					commandID: commandID,
+					tool:      cloneMap(summary),
+				}
+				toolSummary = summary
+				notifTurnID = effectiveTurnID
+			}
+		}
+	case "item/completed":
+		if itemID != "" && item != nil {
+			if summary := codexRuntimeToolSummary(method, item); summary != nil {
+				toolSummary = summary
+				notifTurnID = effectiveTurnID
+			}
+			delete(runtime.itemTools, itemID)
+		}
+	case "item/commandExecution/outputDelta", "item/fileChange/outputDelta", "item/mcpToolCall/progress":
+		if itemID != "" {
+			if tracked, ok := runtime.itemTools[itemID]; ok && tracked.tool != nil {
+				toolSummary = cloneMap(tracked.tool)
+			}
+		}
+		if toolSummary == nil {
+			toolSummary = codexFallbackDeltaTool(method)
+		}
+		notifTurnID = effectiveTurnID
 	case "turn/completed":
 		runtime.turnRevision++
+		prevTurn := runtime.activeTurnID
 		runtime.pendingHooks = nil
 		runtime.activeTurnID, runtime.status = "", "idle"
+		runtime.activeTurnOptions = nil
 		if turn["status"] == "failed" {
 			runtime.status = "error"
+		}
+		if turnID == "" || turnID == prevTurn {
+			runtime.pendingApprovals = map[string]any{}
+			runtime.approvalKinds = map[string]string{}
+			runtime.inputQuestions = map[string]map[string]bool{}
 		}
 		if len(runtime.completedTurns) >= 32 {
 			runtime.completedTurns = map[string]string{}
 		}
 		runtime.completedTurns[turnID] = runtime.status
 		delete(runtime.turnCommands, turnID)
+		for id, tracked := range runtime.itemTools {
+			if turnID == "" || tracked.turnID == "" || tracked.turnID == turnID {
+				delete(runtime.itemTools, id)
+			}
+		}
+		runtime.signalTurnChangedLocked()
 	case "serverRequest/resolved":
-		if id, ok := params["requestId"]; ok {
-			delete(runtime.pendingApprovals, "codex:"+nativeRequestID(id))
-			delete(runtime.approvalKinds, "codex:"+nativeRequestID(id))
-			delete(runtime.inputQuestions, "codex:"+nativeRequestID(id))
+		var reqID any
+		if id, ok := params["requestId"]; ok && id != nil {
+			reqID = id
+		} else if id, ok := params["request_id"]; ok && id != nil {
+			reqID = id
+		}
+		var recorded approvalResolution
+		var hasRecorded bool
+		if reqID != nil {
+			approvalID = "codex:" + nativeRequestID(reqID)
+			delete(runtime.pendingApprovals, approvalID)
+			delete(runtime.approvalKinds, approvalID)
+			delete(runtime.inputQuestions, approvalID)
+			recorded, hasRecorded = runtime.resolvedApprovals[approvalID]
+			delete(runtime.resolvedApprovals, approvalID)
+		}
+		requestID = reqID
+		// Only attribute command_id to the approval command itself, never the active turn command.
+		commandID = ""
+		if hasRecorded && recorded.commandID != "" {
+			commandID = recorded.commandID
+		}
+		rawDecision, _ := params["decision"].(string)
+		if rawDecision == "" && hasRecorded {
+			rawDecision = recorded.decision
+		}
+		decision = normalizeApprovalDecision(rawDecision)
+		if decision != "" && params != nil {
+			if existing, _ := params["decision"].(string); existing == "" {
+				clonedFrame := cloneMap(frame)
+				clonedParams := cloneMap(params)
+				clonedParams["decision"] = decision
+				clonedFrame["params"] = clonedParams
+				frame = clonedFrame
+			}
 		}
 		if len(runtime.pendingApprovals) == 0 && len(runtime.pendingHooks) == 0 {
 			runtime.status = "idle"
@@ -847,7 +1042,18 @@ func (runtime *Runtime) handleNotification(method string, frame map[string]any) 
 		_ = runtime.send(map[string]any{"id": id, "error": map[string]any{"code": -32601, "message": "server request is not implemented by this runtime"}})
 	}
 	if hasCallback {
-		notification := Notification{CommandID: commandID, SessionID: sessionID, Method: method, ApprovalID: approvalID, Status: status, Frame: frame}
+		notification := Notification{
+			CommandID:  commandID,
+			SessionID:  sessionID,
+			Method:     method,
+			ApprovalID: approvalID,
+			RequestID:  requestID,
+			Decision:   decision,
+			TurnID:     notifTurnID,
+			Tool:       toolSummary,
+			Status:     status,
+			Frame:      frame,
+		}
 		// Apply backpressure to native stdout instead of terminating a healthy
 		// turn when a burst temporarily outruns durable event delivery.
 		select {
@@ -914,6 +1120,7 @@ func (runtime *Runtime) Close() {
 	}
 	runtime.closed = true
 	runtime.status = "error"
+	runtime.signalTurnChangedLocked()
 	close(runtime.done)
 	command, sshSess, stdin, processDone := runtime.command, runtime.sshSession, runtime.stdin, runtime.processDone
 	runtime.command, runtime.sshSession, runtime.stdin = nil, nil, nil
@@ -932,5 +1139,186 @@ func (runtime *Runtime) Close() {
 			_ = command.Process.Kill()
 			<-processDone
 		}
+	}
+}
+
+func normalizeApprovalDecision(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "accept", "accepted", "approve", "approved", "allow", "allowed", "accept_for_session", "acceptforsession":
+		return "approved"
+	case "decline", "declined", "reject", "rejected", "deny", "denied", "cancel", "canceled", "cancelled":
+		return "rejected"
+	default:
+		return ""
+	}
+}
+
+func conflictingSteerOptions(explicit, defaults, active map[string]any) []string {
+	var conflicts []string
+	seen := map[string]bool{}
+	for key, val := range explicit {
+		if key == "idle_only" {
+			continue
+		}
+		if !optionMatches(active, key, val) {
+			conflicts = append(conflicts, key)
+			seen[key] = true
+		}
+	}
+	if active != nil {
+		for key, val := range defaults {
+			if key == "idle_only" || seen[key] {
+				continue
+			}
+			if _, overridden := explicit[key]; overridden {
+				continue
+			}
+			if !optionMatches(active, key, val) {
+				conflicts = append(conflicts, key)
+				seen[key] = true
+			}
+		}
+	}
+	sort.Strings(conflicts)
+	return conflicts
+}
+
+func optionMatches(active map[string]any, key string, want any) bool {
+	if active == nil {
+		return false
+	}
+	got, exists := active[key]
+	if !exists {
+		return false
+	}
+	return reflect.DeepEqual(got, want)
+}
+
+func codexRuntimeToolSummary(method string, item map[string]any) map[string]any {
+	if item == nil {
+		return nil
+	}
+	itemType, _ := item["type"].(string)
+	rawStatus, _ := item["status"].(string)
+	status := codexRuntimeToolStatus(method, rawStatus)
+	switch itemType {
+	case "commandExecution":
+		cmd, _ := item["command"].(string)
+		args := map[string]any{"command": cmd}
+		if cwd, _ := item["cwd"].(string); cwd != "" {
+			args["cwd"] = cwd
+		}
+		tool := map[string]any{"name": "commandExecution", "arguments": args, "status": status}
+		if code, ok := item["exitCode"]; ok && code != nil {
+			tool["exit_code"] = code
+		}
+		return tool
+	case "fileChange":
+		changes, _ := item["changes"].([]any)
+		if changes == nil {
+			changes = []any{}
+		}
+		return map[string]any{"name": "fileChange", "arguments": map[string]any{"changes": cloneSlice(changes)}, "status": status}
+	case "mcpToolCall":
+		toolName, _ := item["tool"].(string)
+		name := "mcp:" + toolName
+		if server, _ := item["server"].(string); server != "" {
+			name = "mcp:" + server + "/" + toolName
+		}
+		args := cloneAny(item["arguments"])
+		if args == nil {
+			args = map[string]any{}
+		}
+		return map[string]any{"name": name, "arguments": args, "status": status}
+	case "webSearch":
+		args := map[string]any{}
+		if query, _ := item["query"].(string); query != "" {
+			args["query"] = query
+		}
+		return map[string]any{"name": "web_search", "arguments": args, "status": status}
+	case "dynamicToolCall":
+		name, _ := item["tool"].(string)
+		if name == "" {
+			name = "tool"
+		}
+		args := cloneAny(item["arguments"])
+		if args == nil {
+			args = map[string]any{}
+		}
+		return map[string]any{"name": name, "arguments": args, "status": status}
+	case "collabAgentToolCall", "subAgentActivity":
+		name, _ := item["tool"].(string)
+		if name == "" {
+			name = itemType
+		}
+		return map[string]any{"name": name, "arguments": cloneMap(item), "status": status}
+	default:
+		return nil
+	}
+}
+
+func codexFallbackDeltaTool(method string) map[string]any {
+	switch method {
+	case "item/commandExecution/outputDelta":
+		return map[string]any{"name": "commandExecution", "arguments": map[string]any{}, "status": "running"}
+	case "item/fileChange/outputDelta":
+		return map[string]any{"name": "fileChange", "arguments": map[string]any{"changes": []any{}}, "status": "running"}
+	case "item/mcpToolCall/progress":
+		return map[string]any{"name": "mcp", "arguments": map[string]any{}, "status": "running"}
+	default:
+		return nil
+	}
+}
+
+func codexRuntimeToolStatus(method, raw string) string {
+	if raw == "" {
+		if method == "item/completed" {
+			raw = "completed"
+		} else {
+			raw = "inProgress"
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "inprogress", "in_progress", "running", "pending":
+		return "running"
+	case "failed", "declined", "error", "cancelled", "canceled":
+		return "failed"
+	case "completed", "succeeded":
+		return "completed"
+	default:
+		return raw
+	}
+}
+
+func cloneMap(in map[string]any) map[string]any {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = cloneAny(v)
+	}
+	return out
+}
+
+func cloneSlice(in []any) []any {
+	if in == nil {
+		return nil
+	}
+	out := make([]any, len(in))
+	for i, v := range in {
+		out[i] = cloneAny(v)
+	}
+	return out
+}
+
+func cloneAny(v any) any {
+	switch typed := v.(type) {
+	case map[string]any:
+		return cloneMap(typed)
+	case []any:
+		return cloneSlice(typed)
+	default:
+		return v
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -149,12 +150,16 @@ func (a *Adapter) open(ctx context.Context, r core.Request, resume bool) (core.R
 			return core.Result{}, fmt.Errorf("codex workspace is invalid")
 		}
 	}
+	forceReattach, _ := r.Fields["force_reattach"].(bool)
 	params := map[string]any{}
 	raw, exists := r.Fields["params"]
 	if exists {
 		object, ok := raw.(map[string]any)
 		if !ok {
 			return core.Result{}, fmt.Errorf("codex params must be an object")
+		}
+		if fr, ok := object["force_reattach"].(bool); ok && fr {
+			forceReattach = true
 		}
 		for _, key := range []string{"model", "modelProvider", "approvalPolicy", "sandbox", "baseInstructions", "developerInstructions", "ephemeral"} {
 			if value, ok := object[key]; ok {
@@ -199,6 +204,7 @@ func (a *Adapter) open(ctx context.Context, r core.Request, resume bool) (core.R
 		return core.Result{}, fmt.Errorf("codex adapter is closed")
 	}
 	var retired *adapterSession
+	var unconfirmedRemote *adapterSession
 	if resume {
 		if r.SessionID == "" || len(r.SessionID) > 256 {
 			a.mu.Unlock()
@@ -209,19 +215,19 @@ func (a *Adapter) open(ctx context.Context, r core.Request, resume bool) (core.R
 			return core.Result{}, fmt.Errorf("codex session already attached")
 		}
 		if existing := a.sessions[r.SessionID]; existing != nil {
-			if !existing.runtime.recoverable() {
+			if existing.runtime.recoverable() {
+				retired = existing
+				delete(a.sessions, r.SessionID)
+			} else if a.starter != nil && existing.runtime.isRemoteFailed() {
+				unconfirmedRemote = existing
+			} else {
 				a.mu.Unlock()
 				return core.Result{}, fmt.Errorf("codex session already attached; native exit or projection completion is unconfirmed")
 			}
-			retired = existing
-			delete(a.sessions, r.SessionID)
 		}
 		a.opening[r.SessionID] = true
 	}
 	a.mu.Unlock()
-	if retired != nil {
-		retired.runtime.Close()
-	}
 	if resume {
 		defer func() {
 			a.mu.Lock()
@@ -233,6 +239,37 @@ func (a *Adapter) open(ctx context.Context, r core.Request, resume bool) (core.R
 			}
 			a.mu.Unlock()
 		}()
+	}
+	if unconfirmedRemote != nil {
+		if forceReattach {
+			unconfirmedRemote.runtime.Close()
+		}
+		if !unconfirmedRemote.runtime.waitRetiredRemote(ctx) && !forceReattach {
+			return core.Result{}, fmt.Errorf("codex session already attached; native exit or projection completion is unconfirmed")
+		}
+		if !forceReattach {
+			state, probeErr := a.probeRemoteThread(ctx, r.SessionID, cwd)
+			switch state {
+			case remoteProbeActive:
+				return core.Result{}, fmt.Errorf("codex remote session is still active; wait for completion or use force_reattach")
+			case remoteProbeUnreachable:
+				return core.Result{}, fmt.Errorf("codex remote recovery probe failed: %w", probeErr)
+			}
+		}
+		unconfirmedRemote.runtime.confirmRemoteRecovery()
+		a.mu.Lock()
+		if a.closed {
+			a.mu.Unlock()
+			return core.Result{}, fmt.Errorf("codex adapter is closed")
+		}
+		if a.sessions[r.SessionID] == unconfirmedRemote {
+			retired = unconfirmedRemote
+			delete(a.sessions, r.SessionID)
+		}
+		a.mu.Unlock()
+	}
+	if retired != nil {
+		retired.runtime.Close()
 	}
 	config := a.config
 	var rt *Runtime
@@ -246,6 +283,21 @@ func (a *Adapter) open(ctx context.Context, r core.Request, resume bool) (core.R
 		}
 		if n.ApprovalID != "" {
 			payload["approval_id"] = n.ApprovalID
+		}
+		if n.RequestID != nil {
+			payload["request_id"] = n.RequestID
+		}
+		if n.Decision != "" {
+			payload["decision"] = n.Decision
+		}
+		if n.TurnID != "" {
+			payload["turn_id"] = n.TurnID
+		}
+		if n.Tool != nil {
+			payload["tool"] = n.Tool
+		}
+		if n.Method == "serverRequest/resolved" && n.Status != "" {
+			payload["status"] = n.Status
 		}
 		event, status := "codex.notification", n.Status
 		if n.Method == "runtime/closed" {
@@ -379,11 +431,22 @@ func (a *Adapter) Command(ctx context.Context, r core.Request) (core.Result, err
 		return a.controlCommand(ctx, s, r)
 	}
 	rt := s.runtime
-	if r.Action == "session.model.read" && rt.recoverable() {
-		// Let the App's exact-identity attach path restore this persisted thread.
-		return core.Result{}, core.ErrSessionNotOwned
+	if r.Action == "session.model.read" {
+		if rt.isRemoteFailed() && !rt.recoverable() && !rt.retiredUnconfirmedRemote() {
+			rt.waitRetiredRemote(ctx)
+		}
+		if rt.recoverable() || rt.retiredUnconfirmedRemote() {
+			// Let the App's exact-identity attach path restore this persisted thread.
+			return core.Result{}, core.ErrSessionNotOwned
+		}
 	}
 	if err := rt.transportError(); err != nil {
+		if r.Action == "session.close" {
+			return a.closeDeadSession(ctx, s, rt, r)
+		}
+		if r.Action == "session.delete" {
+			return a.deleteDeadSession(ctx, s, rt, r)
+		}
 		return core.Result{}, err
 	}
 	if err = rt.requireSession(r.SessionID); err != nil {
@@ -401,15 +464,13 @@ func (a *Adapter) Command(ctx context.Context, r core.Request) (core.Result, err
 		if err != nil {
 			return core.Result{}, err
 		}
-		command.Options = map[string]any{}
 		s.mu.Lock()
 		approval := s.approval
 		s.mu.Unlock()
 		if defaults, ok := approvalTurnOptions(approval); ok {
-			for key, value := range defaults {
-				command.Options[key] = value
-			}
+			command.DefaultOptions = defaults
 		}
+		command.Options = map[string]any{}
 		for _, field := range []string{"params", "options"} {
 			options, exists := fields[field]
 			if !exists {
@@ -430,25 +491,22 @@ func (a *Adapter) Command(ctx context.Context, r core.Request) (core.Result, err
 		command.Decision, _ = fields["decision"].(string)
 		command.Permissions, _ = fields["permissions"].(map[string]any)
 		command.Options, _ = fields["user_input"].(map[string]any)
-	case "session.interrupt", "session.steer":
-		turn, _ := fields["turn_id"].(string)
-		rt.mu.Lock()
-		active := rt.activeTurnID
-		rt.mu.Unlock()
-		if turn == "" || turn != active {
-			return core.Result{}, fmt.Errorf("codex turn is not the active daemon-owned turn")
+	case "session.interrupt":
+		requestedTurn, _ := fields["turn_id"].(string)
+		turn, err := waitInterruptTurn(ctx, s, rt, requestedTurn)
+		if err != nil {
+			return core.Result{}, err
 		}
-		if r.Action == "session.interrupt" {
-			method = "turn/interrupt"
-			params["turnId"] = turn
-		} else {
-			command.TurnID = turn
-			command.Input, err = adapterInput(rt, fields)
-			if err != nil {
-				return core.Result{}, err
-			}
-		}
+		method = "turn/interrupt"
+		params["turnId"] = turn
 		payload["turn_id"] = turn
+		payload["accepted"] = true
+	case "session.steer":
+		command.TurnID, _ = fields["turn_id"].(string)
+		command.Input, err = adapterInput(rt, fields)
+		if err != nil {
+			return core.Result{}, err
+		}
 		payload["accepted"] = true
 	case "session.compact":
 		method = "thread/compact/start"
@@ -688,7 +746,7 @@ func (a *Adapter) Command(ctx context.Context, r core.Request) (core.Result, err
 			inputRevision = rt.turnRevision
 			rt.mu.Unlock()
 			options, _ := fields["params"].(map[string]any)
-			if options["idle_only"] == true && (active || activeTurn != "" || s.mutating) {
+			if (options["idle_only"] == true || command.Options["idle_only"] == true) && (active || activeTurn != "" || s.mutating) {
 				s.mu.Unlock()
 				return core.Result{}, fmt.Errorf("queued send requires an idle session")
 			}
@@ -696,6 +754,14 @@ func (a *Adapter) Command(ctx context.Context, r core.Request) (core.Result, err
 			if (r.Action == "session.send" || r.Action == "session.steer") && s.inputUnconfirmed && activeTurn == "" && inputRevision <= s.unconfirmedRevision {
 				s.mu.Unlock()
 				return core.Result{}, fmt.Errorf("codex previous input is unconfirmed; reconcile before sending another turn")
+			}
+			if r.Action == "session.steer" {
+				if activeTurn == "" || (command.TurnID != "" && command.TurnID != activeTurn) {
+					s.mu.Unlock()
+					return core.Result{}, fmt.Errorf("codex turn is not the active daemon-owned turn")
+				}
+				command.TurnID = activeTurn
+				payload["turn_id"] = activeTurn
 			}
 			if s.mutating || (active && !canSteer) {
 				s.mu.Unlock()
@@ -793,6 +859,9 @@ func isConfirmedCodexRejection(err error) bool {
 		return true
 	}
 	msg := err.Error()
+	if strings.HasPrefix(msg, "codex implicit steer cannot apply turn options") {
+		return true
+	}
 	switch msg {
 	case "codex prompt must be non-empty",
 		"queued send requires an idle session",
@@ -837,27 +906,38 @@ func adapterInput(rt *Runtime, fields map[string]any) ([]map[string]any, error) 
 				return nil, fmt.Errorf("codex image URL is invalid")
 			}
 		case "localImage":
-			path, ok := item["path"].(string)
-			if !ok {
+			rawPath, ok := item["path"].(string)
+			if !ok || rawPath == "" {
 				return nil, fmt.Errorf("codex local image path is invalid")
 			}
-			absolute, err := filepath.Abs(path)
-			if err != nil {
-				return nil, err
+			if rt != nil && rt.sshStarter != nil {
+				if strings.ContainsRune(rawPath, 0) || !strings.HasPrefix(rawPath, "/") {
+					return nil, fmt.Errorf("remote codex local image must be an absolute POSIX path")
+				}
+				clean := path.Clean(rawPath)
+				if clean == "/" || !rt.allowedRemote(clean) {
+					return nil, fmt.Errorf("codex local image is outside allowed paths")
+				}
+				item = map[string]any{"type": "localImage", "path": clean}
+			} else {
+				absolute, err := filepath.Abs(rawPath)
+				if err != nil {
+					return nil, err
+				}
+				resolved, err := filepath.EvalSymlinks(absolute)
+				if err != nil {
+					return nil, err
+				}
+				info, err := os.Stat(resolved)
+				if err != nil || info.IsDir() || !rt.allowed(resolved) {
+					return nil, fmt.Errorf("codex local image is outside allowed paths")
+				}
+				item = map[string]any{"type": "localImage", "path": resolved}
 			}
-			resolved, err := filepath.EvalSymlinks(absolute)
-			if err != nil {
-				return nil, err
-			}
-			info, err := os.Stat(resolved)
-			if err != nil || info.IsDir() || !rt.allowed(resolved) {
-				return nil, fmt.Errorf("codex local image is outside allowed paths")
-			}
-			item = map[string]any{"type": "localImage", "path": resolved}
 		case "skill", "mention":
 			name, ok := item["name"].(string)
-			path, pathOK := item["path"].(string)
-			if !ok || !pathOK || name == "" || path == "" {
+			refPath, pathOK := item["path"].(string)
+			if !ok || !pathOK || name == "" || refPath == "" {
 				return nil, fmt.Errorf("codex input reference is invalid")
 			}
 		default:
@@ -931,4 +1011,164 @@ func (a *Adapter) Close() error {
 		s.runtime.Close()
 	}
 	return nil
+}
+
+func waitInterruptTurn(ctx context.Context, s *adapterSession, rt *Runtime, requestedTurn string) (string, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		s.mu.Lock()
+		mutating := s.mutating
+		mutationDone := s.mutationDone
+		s.mu.Unlock()
+
+		rt.mu.Lock()
+		if rt.closed || rt.transportFailed {
+			rt.mu.Unlock()
+			return "", rt.transportError()
+		}
+		active := rt.activeTurnID
+		turnChanged := rt.turnChanged
+		rt.mu.Unlock()
+
+		if active != "" {
+			if requestedTurn != "" && requestedTurn != active {
+				return "", fmt.Errorf("codex turn is not the active daemon-owned turn")
+			}
+			return active, nil
+		}
+		if !mutating || mutationDone == nil {
+			return "", fmt.Errorf("codex turn is not the active daemon-owned turn")
+		}
+		select {
+		case <-mutationDone:
+		case <-turnChanged:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+}
+
+func (a *Adapter) closeDeadSession(ctx context.Context, s *adapterSession, rt *Runtime, r core.Request) (core.Result, error) {
+	if err := ctx.Err(); err != nil {
+		return core.Result{}, err
+	}
+	force := r.Fields["force"] == true || r.Fields["force_close"] == true
+	if rt.isRemoteFailed() {
+		if force {
+			rt.Close()
+		}
+		rt.waitRetiredRemote(ctx)
+	}
+	if !rt.recoverable() && !rt.retiredUnconfirmedRemote() && !(force && rt.isRemoteFailed()) {
+		return core.Result{}, rt.transportError()
+	}
+	s.mu.Lock()
+	if s.mutating {
+		s.mu.Unlock()
+		return core.Result{}, core.ErrRuntimeBusy
+	}
+	s.mutating = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.mutating = false
+		s.mu.Unlock()
+	}()
+
+	unconfirmed := false
+	if !rt.recoverable() && !force && a.starter != nil {
+		state, probeErr := a.probeRemoteThread(ctx, r.SessionID, a.config.Workspace)
+		if state == remoteProbeActive {
+			return core.Result{}, core.ErrRuntimeBusy
+		}
+		if probeErr != nil {
+			unconfirmed = true
+		}
+	}
+	rt.confirmRemoteRecovery()
+	rt.Close()
+	select {
+	case <-rt.eventDone:
+	case <-ctx.Done():
+		return core.Result{}, ctx.Err()
+	}
+	a.mu.Lock()
+	if a.sessions[r.SessionID] == s {
+		delete(a.sessions, r.SessionID)
+	}
+	a.mu.Unlock()
+	payload := map[string]any{"closed": true}
+	if unconfirmed {
+		payload["unconfirmed_remote_exit"] = true
+	}
+	return core.Result{SessionID: r.SessionID, Status: "idle", Payload: payload}, nil
+}
+
+func (a *Adapter) deleteDeadSession(ctx context.Context, s *adapterSession, rt *Runtime, r core.Request) (core.Result, error) {
+	if err := ctx.Err(); err != nil {
+		return core.Result{}, err
+	}
+	force := r.Fields["force"] == true
+	if a.starter == nil && !force {
+		return core.Result{}, rt.transportError()
+	}
+	if rt.isRemoteFailed() {
+		if force {
+			rt.Close()
+		}
+		rt.waitRetiredRemote(ctx)
+	}
+	if !rt.recoverable() && !rt.retiredUnconfirmedRemote() && !(force && rt.isRemoteFailed()) {
+		return core.Result{}, rt.transportError()
+	}
+	s.mu.Lock()
+	if s.mutating {
+		s.mu.Unlock()
+		return core.Result{}, fmt.Errorf("codex session has pending mutation")
+	}
+	s.mutating = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.mutating = false
+		s.mu.Unlock()
+	}()
+
+	localOnly := false
+	if !force && a.starter != nil {
+		state, _ := a.probeRemoteThread(ctx, r.SessionID, a.config.Workspace)
+		switch state {
+		case remoteProbeActive:
+			return core.Result{}, fmt.Errorf("codex session is active")
+		case remoteProbeIdle:
+			if err := a.deleteRemoteThread(ctx, r.SessionID, a.config.Workspace); err != nil {
+				var rpcErr *nativeRPCError
+				if errors.As(err, &rpcErr) {
+					return core.Result{}, err
+				}
+				localOnly = true
+			}
+		case remoteProbeUnreachable:
+			localOnly = true
+		}
+	}
+	rt.confirmRemoteRecovery()
+	rt.Close()
+	select {
+	case <-rt.eventDone:
+	case <-ctx.Done():
+		return core.Result{}, ctx.Err()
+	}
+	a.mu.Lock()
+	if a.sessions[r.SessionID] == s {
+		delete(a.sessions, r.SessionID)
+	}
+	a.mu.Unlock()
+	payload := map[string]any{"deleted": r.SessionID}
+	if localOnly {
+		payload["local_cleanup_only"] = true
+	}
+	return core.Result{SessionID: r.SessionID, Status: "idle", Payload: payload}, nil
 }

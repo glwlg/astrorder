@@ -36,4 +36,7 @@ var (
 
 	// ErrSessionClosed is returned when an operation is attempted on a locally closed session.
 	ErrSessionClosed = errors.New("ssh: session closed locally")
+
+	// ErrStdoutLimitExceeded is returned by Execute when remote stdout exceeds MaxStdoutBytes.
+	ErrStdoutLimitExceeded = errors.New("ssh: stdout exceeded maximum byte limit")
 )

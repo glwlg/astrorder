@@ -89,7 +89,9 @@ func (service *service) Subscribe(request *sessiondv1.SubscribeRequest, stream g
 	if err != nil {
 		if err.Error() == "daemon epoch changed" {
 			current := plan.DaemonID
-			return service.sendAndFinish(stream, "resync", &sessiondv1.EventStreamFrame{Frame: &sessiondv1.EventStreamFrame_ResyncRequired{ResyncRequired: &sessiondv1.ResyncRequired{
+			sender := newEventStreamSender(service, stream)
+			defer sender.close()
+			return sender.send("resync", &sessiondv1.EventStreamFrame{Frame: &sessiondv1.EventStreamFrame_ResyncRequired{ResyncRequired: &sessiondv1.ResyncRequired{
 				Reason:          sessiondv1.ResyncReason_RESYNC_REASON_DAEMON_EPOCH_CHANGED,
 				CurrentDaemonId: &current,
 			}}})
@@ -98,13 +100,22 @@ func (service *service) Subscribe(request *sessiondv1.SubscribeRequest, stream g
 	}
 	defer service.daemon.EndReplay(plan)
 
-	for sessionID, after := range plan.Cursors {
+	sender := newEventStreamSender(service, stream)
+	defer sender.close()
+
+	cursorSessionIDs := make([]string, 0, len(plan.Cursors))
+	for sessionID := range plan.Cursors {
+		cursorSessionIDs = append(cursorSessionIDs, sessionID)
+	}
+	sort.Strings(cursorSessionIDs)
+	for _, sessionID := range cursorSessionIDs {
+		after := plan.Cursors[sessionID]
 		boundary, exists := plan.Sessions[sessionID]
 		if !exists {
-			return service.sendAndFinish(stream, "resync", resyncFrame(sessionID, after, 0, 0, sessiondv1.ResyncReason_RESYNC_REASON_UNKNOWN_SESSION, nil))
+			return sender.send("resync", resyncFrame(sessionID, after, 0, 0, sessiondv1.ResyncReason_RESYNC_REASON_UNKNOWN_SESSION, nil))
 		}
 		if after > boundary.MaxSeqID || (boundary.MinSeqID > 0 && after < boundary.MinSeqID-1) {
-			return service.sendAndFinish(stream, "resync", resyncFrame(sessionID, after, boundary.MinSeqID, boundary.MaxSeqID, sessiondv1.ResyncReason_RESYNC_REASON_CURSOR_EXPIRED, nil))
+			return sender.send("resync", resyncFrame(sessionID, after, boundary.MinSeqID, boundary.MaxSeqID, sessiondv1.ResyncReason_RESYNC_REASON_CURSOR_EXPIRED, nil))
 		}
 	}
 
@@ -128,7 +139,7 @@ func (service *service) Subscribe(request *sessiondv1.SubscribeRequest, stream g
 				ReplayThroughSeqId: boundary.MaxSeqID,
 			})
 		}
-		if err := service.send(stream, "snapshot", &sessiondv1.EventStreamFrame{Frame: &sessiondv1.EventStreamFrame_Snapshot{Snapshot: snapshot}}); err != nil {
+		if err := sender.send("snapshot", &sessiondv1.EventStreamFrame{Frame: &sessiondv1.EventStreamFrame_Snapshot{Snapshot: snapshot}}); err != nil {
 			return err
 		}
 	}
@@ -147,7 +158,7 @@ func (service *service) Subscribe(request *sessiondv1.SubscribeRequest, stream g
 				return status.Error(codes.Unavailable, pageErr.Error())
 			}
 			if page.MinSeq > 0 && after < page.MinSeq-1 {
-				return service.sendAndFinish(stream, "resync", resyncFrame(sessionID, after, page.MinSeq, boundary.MaxSeqID, sessiondv1.ResyncReason_RESYNC_REASON_CURSOR_EXPIRED, nil))
+				return sender.send("resync", resyncFrame(sessionID, after, page.MinSeq, boundary.MaxSeqID, sessiondv1.ResyncReason_RESYNC_REASON_CURSOR_EXPIRED, nil))
 			}
 			if len(page.Frames) == 0 && page.HasMore {
 				return status.Error(codes.Internal, "replay page made no progress")
@@ -157,7 +168,7 @@ func (service *service) Subscribe(request *sessiondv1.SubscribeRequest, stream g
 				if convertErr != nil {
 					return status.Error(codes.Unavailable, convertErr.Error())
 				}
-				if err := service.send(stream, "replay", &sessiondv1.EventStreamFrame{Frame: &sessiondv1.EventStreamFrame_Replay{Replay: envelope}}); err != nil {
+				if err := sender.send("replay", &sessiondv1.EventStreamFrame{Frame: &sessiondv1.EventStreamFrame_Replay{Replay: envelope}}); err != nil {
 					return err
 				}
 				after = frame.SeqID
@@ -168,7 +179,7 @@ func (service *service) Subscribe(request *sessiondv1.SubscribeRequest, stream g
 			}
 		}
 		if !plan.Subscription.Healthy() {
-			return service.sendOverflow(stream, lastEmitted)
+			return service.sendOverflow(sender, lastEmitted)
 		}
 	}
 
@@ -179,32 +190,32 @@ func (service *service) Subscribe(request *sessiondv1.SubscribeRequest, stream g
 			ReplayThroughSeqId: plan.Sessions[sessionID].MaxSeqID,
 		})
 	}
-	if err := service.send(stream, "live-ready", &sessiondv1.EventStreamFrame{Frame: &sessiondv1.EventStreamFrame_LiveReady{LiveReady: ready}}); err != nil {
+	if err := sender.send("live-ready", &sessiondv1.EventStreamFrame{Frame: &sessiondv1.EventStreamFrame_LiveReady{LiveReady: ready}}); err != nil {
 		return err
 	}
 	if !plan.Subscription.Healthy() {
-		return service.sendOverflow(stream, lastEmitted)
+		return service.sendOverflow(sender, lastEmitted)
 	}
 
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
+	unhealthy := plan.Subscription.Unhealthy()
 	for {
+		if !plan.Subscription.Healthy() {
+			return service.sendOverflow(sender, lastEmitted)
+		}
 		select {
 		case <-stream.Context().Done():
 			return stream.Context().Err()
+		case <-unhealthy:
+			return service.sendOverflow(sender, lastEmitted)
 		case frame := <-plan.Subscription.Frames():
 			envelope, convertErr := service.eventEnvelope(plan.DaemonID, frame)
 			if convertErr != nil {
 				return status.Error(codes.Unavailable, convertErr.Error())
 			}
-			if err := service.send(stream, "live", &sessiondv1.EventStreamFrame{Frame: &sessiondv1.EventStreamFrame_Live{Live: envelope}}); err != nil {
+			if err := sender.send("live", &sessiondv1.EventStreamFrame{Frame: &sessiondv1.EventStreamFrame_Live{Live: envelope}}); err != nil {
 				return err
 			}
 			lastEmitted[frame.SessionID] = frame.SeqID
-		case <-ticker.C:
-			if !plan.Subscription.Healthy() {
-				return service.sendOverflow(stream, lastEmitted)
-			}
 		}
 	}
 }
@@ -298,35 +309,104 @@ func (service *service) runSendHook(kind string) error {
 	})
 }
 
-func (service *service) send(stream grpc.ServerStreamingServer[sessiondv1.EventStreamFrame], kind string, frame *sessiondv1.EventStreamFrame) error {
-	if err := service.runSendHook(kind); err != nil {
+// eventStreamSender reuses a single background sender goroutine and a single
+// resettable timer for the full lifetime of a Subscribe stream, eliminating
+// per-frame goroutine and timer allocations while preserving strict sendTimeout
+// cancellation when a slow TCP peer stalls HTTP/2 flow control.
+type eventStreamSender struct {
+	service *service
+	stream  grpc.ServerStreamingServer[sessiondv1.EventStreamFrame]
+	reqCh   chan *sessiondv1.EventStreamFrame
+	errCh   chan error
+	stopCh  chan struct{}
+	timer   *time.Timer
+}
+
+func newEventStreamSender(service *service, stream grpc.ServerStreamingServer[sessiondv1.EventStreamFrame]) *eventStreamSender {
+	timer := time.NewTimer(time.Hour)
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
+		}
+	}
+	sender := &eventStreamSender{
+		service: service,
+		stream:  stream,
+		reqCh:   make(chan *sessiondv1.EventStreamFrame, 1),
+		errCh:   make(chan error, 1),
+		stopCh:  make(chan struct{}),
+		timer:   timer,
+	}
+	go sender.run()
+	return sender
+}
+
+func (s *eventStreamSender) run() {
+	ctxDone := s.stream.Context().Done()
+	for {
+		select {
+		case <-s.stopCh:
+			return
+		case <-ctxDone:
+			return
+		case frame := <-s.reqCh:
+			s.errCh <- s.stream.Send(frame)
+		}
+	}
+}
+
+func (s *eventStreamSender) close() {
+	close(s.stopCh)
+	if !s.timer.Stop() {
+		select {
+		case <-s.timer.C:
+		default:
+		}
+	}
+}
+
+func (s *eventStreamSender) send(kind string, frame *sessiondv1.EventStreamFrame) error {
+	if err := s.service.runSendHook(kind); err != nil {
 		return err
 	}
-	// At most one send is in flight per subscription. On timeout the handler
-	// returns, gRPC cancels its transport context, and the blocked sender exits.
-	// Waiting for Send here would prevent that cancellation from ever happening.
-	done := make(chan error, 1)
-	go func() { done <- stream.Send(frame) }()
-	timer := time.NewTimer(service.options.sendTimeout)
-	defer timer.Stop()
+	if err := s.stream.Context().Err(); err != nil {
+		return err
+	}
+	s.reqCh <- frame
+	s.timer.Reset(s.service.options.sendTimeout)
 	select {
-	case err := <-done:
+	case err := <-s.errCh:
+		if !s.timer.Stop() {
+			select {
+			case <-s.timer.C:
+			default:
+			}
+		}
 		if err != nil {
 			return err
 		}
-		return stream.Context().Err()
-	case <-stream.Context().Done():
-		return stream.Context().Err()
-	case <-timer.C:
+		return s.stream.Context().Err()
+	case <-s.stream.Context().Done():
+		if !s.timer.Stop() {
+			select {
+			case <-s.timer.C:
+			default:
+			}
+		}
+		return s.stream.Context().Err()
+	case <-s.timer.C:
 		return status.Error(codes.DeadlineExceeded, "event stream send timed out")
 	}
 }
 
-func (service *service) sendAndFinish(stream grpc.ServerStreamingServer[sessiondv1.EventStreamFrame], kind string, frame *sessiondv1.EventStreamFrame) error {
-	return service.send(stream, kind, frame)
+func (service *service) send(stream grpc.ServerStreamingServer[sessiondv1.EventStreamFrame], kind string, frame *sessiondv1.EventStreamFrame) error {
+	sender := newEventStreamSender(service, stream)
+	defer sender.close()
+	return sender.send(kind, frame)
 }
 
-func (service *service) sendOverflow(stream grpc.ServerStreamingServer[sessiondv1.EventStreamFrame], lastEmitted map[string]int64) error {
+func (service *service) sendOverflow(sender *eventStreamSender, lastEmitted map[string]int64) error {
 	ids := make([]string, 0, len(lastEmitted))
 	for id := range lastEmitted {
 		ids = append(ids, id)
@@ -336,7 +416,7 @@ func (service *service) sendOverflow(stream grpc.ServerStreamingServer[sessiondv
 	for _, id := range ids {
 		overflow.LastEmitted = append(overflow.LastEmitted, &sessiondv1.SessionCursor{Session: &sessiondv1.SessionRef{SessionId: id}, AfterSeqId: lastEmitted[id]})
 	}
-	return service.sendAndFinish(stream, "overflow", &sessiondv1.EventStreamFrame{Frame: &sessiondv1.EventStreamFrame_Overflow{Overflow: overflow}})
+	return sender.send("overflow", &sessiondv1.EventStreamFrame{Frame: &sessiondv1.EventStreamFrame_Overflow{Overflow: overflow}})
 }
 
 func resyncFrame(sessionID string, after, minimum, through int64, reason sessiondv1.ResyncReason, current *string) *sessiondv1.EventStreamFrame {

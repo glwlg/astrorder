@@ -2,7 +2,7 @@ package journal
 
 // RetiredSessions restores rejection fences before any live event is admitted.
 func (s *Store) RetiredSessions(daemonID string) ([]string, error) {
-	rows, err := s.db.Query(`SELECT session_id FROM catalog WHERE daemon_id=? AND retired=1`, daemonID)
+	rows, err := s.reader().Query(`SELECT session_id FROM catalog WHERE daemon_id=? AND retired=1`, daemonID)
 	if err != nil {
 		return nil, err
 	}

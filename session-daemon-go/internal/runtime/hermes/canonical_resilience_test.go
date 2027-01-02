@@ -29,9 +29,11 @@ func startInlineRPC(a *Adapter, handler func(method string, params map[string]an
 			method, _ := req["method"].(string)
 			params, _ := req["params"].(map[string]any)
 			res, rpcErr := handler(method, params)
-			a.mu.RLock()
-			pending := a.pending[req["id"].(string)]
-			a.mu.RUnlock()
+			idStr := req["id"].(string)
+			a.mu.Lock()
+			pending := a.pending[idStr]
+			delete(a.pending, idStr)
+			a.mu.Unlock()
 			pending.ch <- &rpcMessage{Result: res, Error: rpcErr}
 		}
 	}()

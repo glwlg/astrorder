@@ -114,3 +114,84 @@ func canonicalResult(method string, result map[string]any) map[string]any {
 	}
 	return result
 }
+
+func extractHermesErrorMessage(raw any) (string, string) {
+	switch v := raw.(type) {
+	case nil:
+		return "", ""
+	case string:
+		return strings.TrimSpace(v), ""
+	case map[string]any:
+		code, _ := v["code"].(string)
+		if code == "" && v["code"] != nil {
+			code = strings.TrimSpace(fmt.Sprint(v["code"]))
+		}
+		for _, field := range []string{"message", "detail", "error", "reason", "description"} {
+			if val, ok := v[field]; ok && val != nil {
+				if msg, nestedCode := extractHermesErrorMessage(val); msg != "" {
+					if code == "" {
+						code = nestedCode
+					}
+					return msg, code
+				}
+			}
+		}
+		if code != "" {
+			return code, code
+		}
+		if len(v) > 0 {
+			return fmt.Sprint(v), ""
+		}
+		return "", ""
+	default:
+		s := strings.TrimSpace(fmt.Sprint(v))
+		if s == "" || s == "<nil>" {
+			return "", ""
+		}
+		return s, ""
+	}
+}
+
+func isHermesFailurePayload(payload map[string]any) bool {
+	if payload == nil {
+		return false
+	}
+	outcome, _ := payload["outcome"].(string)
+	status, _ := payload["status"].(string)
+	reason, _ := payload["failure_reason"].(string)
+	surface, _ := payload["error_surface"].(map[string]any)
+	errMsg, _ := extractHermesErrorMessage(payload["error"])
+	return outcome == "failed" || status == "error" || status == "failed" ||
+		errMsg != "" || strings.TrimSpace(reason) != "" || len(surface) > 0
+}
+
+// normalizeHermesCompletePayload flattens structured error objects (e.g.
+// {"code":"rate_limit","message":"..."}) into a string error while preserving
+// the original structure in error_detail so downstream projection always
+// classifies failed turns accurately.
+func normalizeHermesCompletePayload(payload map[string]any) {
+	if payload == nil {
+		return
+	}
+	rawErr, exists := payload["error"]
+	if !exists || rawErr == nil {
+		return
+	}
+	if _, isStr := rawErr.(string); isStr {
+		return
+	}
+	msg, code := extractHermesErrorMessage(rawErr)
+	if msg == "" {
+		return
+	}
+	payload["error_detail"] = rawErr
+	payload["error"] = msg
+	if code != "" {
+		if existingReason, _ := payload["failure_reason"].(string); strings.TrimSpace(existingReason) == "" {
+			payload["failure_reason"] = code
+		}
+	}
+	if existingOutcome, _ := payload["outcome"].(string); strings.TrimSpace(existingOutcome) == "" {
+		payload["outcome"] = "failed"
+	}
+}

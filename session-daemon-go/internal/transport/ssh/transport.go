@@ -4,11 +4,14 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"time"
 
 	"astrorder.dev/session-daemon/internal/process"
 )
+
+const defaultMaxExecuteStdoutBytes = 16 * 1024 * 1024
 
 // Transport manages remote command execution over OpenSSH.
 type Transport struct {
@@ -50,29 +53,39 @@ func (t *Transport) Start(ctx context.Context, spec CommandSpec) (*Session, erro
 		return nil, err
 	}
 
-	stdout, err := cmd.StdoutPipe()
+	// Use explicit os.Pipe pairs instead of cmd.StdoutPipe / cmd.StderrPipe so
+	// background cmd.Wait() never closes the read ends out from under active
+	// stdout/stderr readers before buffered kernel pipe bytes drain to EOF.
+	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
 		_ = stdin.Close()
 		cancel()
 		return nil, err
 	}
-
-	stderrPipe, err := cmd.StderrPipe()
+	stderrR, stderrW, err := os.Pipe()
 	if err != nil {
 		_ = stdin.Close()
-		_ = stdout.Close()
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
 		cancel()
 		return nil, err
 	}
+	cmd.Stdout = stdoutW
+	cmd.Stderr = stderrW
 
 	owner, err := process.StartOwnedCommand(cmd)
 	if err != nil {
 		_ = stdin.Close()
-		_ = stdout.Close()
-		_ = stderrPipe.Close()
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
+		_ = stderrR.Close()
+		_ = stderrW.Close()
 		cancel()
 		return nil, err
 	}
+	// Close parent copies of write ends immediately so EOF is delivered as soon as the child exits.
+	_ = stdoutW.Close()
+	_ = stderrW.Close()
 
 	maxStderr := t.config.MaxStderrBytes
 	if maxStderr <= 0 {
@@ -81,22 +94,25 @@ func (t *Transport) Start(ctx context.Context, spec CommandSpec) (*Session, erro
 	stderrBuf := NewBoundedBuffer(maxStderr)
 
 	sess := &Session{
-		cmd:    cmd,
-		owner:  owner,
-		stdin:  stdin,
-		stdout: stdout,
-		stderr: stderrBuf,
-		ctx:    childCtx,
-		cancel: cancel,
-		done:   make(chan struct{}),
+		cmd:        cmd,
+		owner:      owner,
+		stdin:      stdin,
+		stdout:     stdoutR,
+		stderrPipe: stderrR,
+		stderr:     stderrBuf,
+		stderrDone: make(chan struct{}),
+		ctx:        childCtx,
+		cancel:     cancel,
+		done:       make(chan struct{}),
 	}
 
-	// Drain stderr in background to avoid pipe deadlocks and store bounded output
+	// Drain stderr in background to avoid pipe deadlocks and store bounded output.
 	go func() {
-		defer stderrPipe.Close()
+		defer close(sess.stderrDone)
+		defer stderrR.Close()
 		buf := make([]byte, 4096)
 		for {
-			n, readErr := stderrPipe.Read(buf)
+			n, readErr := stderrR.Read(buf)
 			if n > 0 {
 				_, _ = stderrBuf.Write(buf[:n])
 			}
@@ -147,7 +163,7 @@ func (t *Transport) Start(ctx context.Context, spec CommandSpec) (*Session, erro
 }
 
 // Execute is a convenience helper that runs a command to completion, returning
-// captured stdout, stderr, and ExitStatus.
+// captured bounded stdout, bounded stderr, and ExitStatus.
 func (t *Transport) Execute(ctx context.Context, spec CommandSpec) ([]byte, []byte, ExitStatus, error) {
 	sess, err := t.Start(ctx, spec)
 	if err != nil {
@@ -155,9 +171,19 @@ func (t *Transport) Execute(ctx context.Context, spec CommandSpec) ([]byte, []by
 	}
 	defer sess.Close()
 
-	stdoutBytes, readErr := io.ReadAll(sess.Stdout())
-	status, waitErr := sess.Wait()
+	maxStdout := t.config.MaxStdoutBytes
+	if maxStdout <= 0 {
+		maxStdout = defaultMaxExecuteStdoutBytes
+	}
 
+	stdoutBytes, readErr := io.ReadAll(io.LimitReader(sess.Stdout(), int64(maxStdout)+1))
+	if len(stdoutBytes) > maxStdout {
+		_ = sess.Close()
+		status, _ := sess.Wait()
+		return stdoutBytes[:maxStdout], sess.Stderr(), status, fmt.Errorf("%w (%d bytes)", ErrStdoutLimitExceeded, maxStdout)
+	}
+
+	status, waitErr := sess.Wait()
 	if readErr != nil && waitErr == nil {
 		return stdoutBytes, sess.Stderr(), status, readErr
 	}

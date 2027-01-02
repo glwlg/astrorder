@@ -102,6 +102,7 @@ type acpClient struct {
 	binaryFingerprint string
 	stdin             io.WriteCloser
 	done              chan struct{}
+	doneOnce          sync.Once
 
 	writeMu sync.Mutex
 
@@ -607,6 +608,15 @@ func (c *acpClient) exited() bool {
 	}
 }
 
+func (c *acpClient) closeDone() {
+	if c == nil || c.done == nil {
+		return
+	}
+	c.doneOnce.Do(func() {
+		close(c.done)
+	})
+}
+
 func (c *acpClient) remoteExitConfirmed() bool {
 	if c == nil {
 		return false
@@ -716,7 +726,7 @@ func (c *acpClient) respondError(rawID any, code int, message string) error {
 }
 
 func (c *acpClient) readLoop(stdout io.Reader) {
-	defer close(c.done)
+	defer c.closeDone()
 	scan := bufio.NewScanner(stdout)
 	scan.Buffer(make([]byte, 65536), 64_000_000)
 
@@ -803,6 +813,10 @@ func (c *acpClient) readLoop(stdout io.Reader) {
 	for _, ch := range pending {
 		ch <- acpCallResult{err: failErr}
 	}
+
+	// Mark transport exited before emitting failure events so immediate Spawn
+	// reconnect attempts triggered by handleClientExit observe transportExited()==true.
+	c.closeDone()
 
 	if !wasClosed {
 		reason := "Antigravity ACP transport closed"
@@ -923,9 +937,11 @@ func (c *acpClient) stopActive(ctx context.Context) error {
 		}
 		// Send EOF to the ACP worker even if a conversation is still active.
 		// Closing the local SSH process cannot prove the worker exited.
+		c.writeMu.Lock()
 		if c.stdin != nil {
 			_ = c.stdin.Close()
 		}
+		c.writeMu.Unlock()
 		select {
 		case <-c.done:
 		case <-ctx.Done():

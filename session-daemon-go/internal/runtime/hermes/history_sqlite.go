@@ -6,11 +6,95 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
+
+const hermesSQLiteBusyTimeoutMs = 5000
+
+type historyDBCache struct {
+	mu   sync.Mutex
+	path string
+	info os.FileInfo
+	db   *sql.DB
+}
+
+func hermesSQLiteURI(absPath string, readOnly bool) string {
+	uriPath := filepath.ToSlash(absPath)
+	if !strings.HasPrefix(uriPath, "/") {
+		uriPath = "/" + uriPath
+	}
+	u := url.URL{Scheme: "file", Path: uriPath}
+	q := u.Query()
+	if readOnly {
+		q.Set("mode", "ro")
+		q.Add("_pragma", "query_only(1)")
+	}
+	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", hermesSQLiteBusyTimeoutMs))
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+func openHermesReadOnlyDB(absPath string) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", hermesSQLiteURI(absPath, true))
+	if err != nil {
+		return nil, fmt.Errorf("failed to open sqlite database: %w", err)
+	}
+	db.SetMaxOpenConns(4)
+	db.SetMaxIdleConns(2)
+	db.SetConnMaxIdleTime(30 * time.Second)
+	return db, nil
+}
+
+func (c *historyDBCache) get(dbPath string) (*sql.DB, error) {
+	absPath, err := filepath.Abs(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(absPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to stat sqlite database: %w", err)
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.db != nil && c.path == absPath && c.info != nil && os.SameFile(c.info, info) {
+		return c.db, nil
+	}
+	oldDB := c.db
+	c.db = nil
+	c.path = ""
+	c.info = nil
+	if oldDB != nil {
+		_ = oldDB.Close()
+	}
+	db, err := openHermesReadOnlyDB(absPath)
+	if err != nil {
+		return nil, err
+	}
+	c.db = db
+	c.path = absPath
+	c.info = info
+	return db, nil
+}
+
+func (c *historyDBCache) close() {
+	c.mu.Lock()
+	db := c.db
+	c.db = nil
+	c.path = ""
+	c.info = nil
+	c.mu.Unlock()
+	if db != nil {
+		_ = db.Close()
+	}
+}
 
 type Cursor struct {
 	Session string `json:"session"`
@@ -18,7 +102,28 @@ type Cursor struct {
 	Before  int64  `json:"before"`
 }
 
+func (a *Adapter) readNativePage(ctx context.Context, dbPath string, sessionID string, sourceID string, before string, limit int) (map[string]any, error) {
+	db, err := a.historyDB.get(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	return readNativePageWithDB(ctx, db, sessionID, sourceID, before, limit)
+}
+
 func readNativePage(ctx context.Context, dbPath string, sessionID string, sourceID string, before string, limit int) (map[string]any, error) {
+	absPath, err := filepath.Abs(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	db, err := openHermesReadOnlyDB(absPath)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	return readNativePageWithDB(ctx, db, sessionID, sourceID, before, limit)
+}
+
+func readNativePageWithDB(ctx context.Context, db *sql.DB, sessionID string, sourceID string, before string, limit int) (map[string]any, error) {
 	if limit < 1 || limit > 200 {
 		return nil, fmt.Errorf("invalid page size")
 	}
@@ -48,24 +153,12 @@ func readNativePage(ctx context.Context, dbPath string, sessionID string, source
 		boundary = cursor.Before
 	}
 
-	absPath, err := filepath.Abs(dbPath)
-	if err != nil {
-		return nil, err
-	}
-
-	dsn := fmt.Sprintf("file:%s?mode=ro", absPath)
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		return nil, fmt.Errorf("failed to open sqlite database: %w", err)
-	}
-	defer db.Close()
-
 	if _, err := db.ExecContext(ctx, "PRAGMA query_only=ON"); err != nil {
 		return nil, fmt.Errorf("pragma query_only failed: %w", err)
 	}
 
 	var dummy int
-	err = db.QueryRowContext(ctx, "SELECT 1 FROM sessions WHERE id = ?", sessionID).Scan(&dummy)
+	err := db.QueryRowContext(ctx, "SELECT 1 FROM sessions WHERE id = ?", sessionID).Scan(&dummy)
 	if err == sql.ErrNoRows {
 		return nil, fmt.Errorf("native session does not exist")
 	} else if err != nil {

@@ -40,7 +40,7 @@ type Adapter struct {
 	drainingClients       map[*acpClient]struct{}
 	perSessionUnsupported bool
 	sessions              map[string]*session
-	earlyUpdates          map[string][]map[string]any
+	earlyUpdates          map[string]*earlyUpdateBucket
 	opening               map[string]bool
 	openingFlights        map[string]*openSessionFlight
 	closed                bool
@@ -92,6 +92,7 @@ type session struct {
 	model, effort      string
 	mode, command      string
 	control, closed    bool
+	closing            bool
 	readonly           bool
 	deleteOnly         bool
 	deletePending      bool
@@ -129,6 +130,7 @@ type session struct {
 	cumReasonTokens    int64
 	cumTotalTokens     int64
 	isResumed          bool
+	unclaimedDetached  bool // protected by Adapter.mu: detached openSessionFlight completed after all callers canceled
 	lastUsageSync      time.Time
 
 	eventCh   chan func()
@@ -243,7 +245,7 @@ func New(c Config) *Adapter {
 	return &Adapter{
 		config:         c,
 		sessions:       map[string]*session{},
-		earlyUpdates:   map[string][]map[string]any{},
+		earlyUpdates:   map[string]*earlyUpdateBucket{},
 		opening:        map[string]bool{},
 		openingFlights: map[string]*openSessionFlight{},
 		catalog:        map[string]string{},
@@ -652,6 +654,17 @@ func (a *Adapter) Spawn(ctx context.Context, r core.Request) (core.Result, error
 	}
 	a.mu.Lock()
 	previous := a.sessions[r.SessionID]
+	if previous != nil && !previous.deleteOnly && !previous.transportExited() && previous.unclaimedDetached {
+		previous.mu.Lock()
+		canAdopt := !previous.closed && previous.status != "error"
+		previous.mu.Unlock()
+		if canAdopt {
+			previous.unclaimedDetached = false
+			res := a.result(previous)
+			a.mu.Unlock()
+			return res, nil
+		}
+	}
 	a.mu.Unlock()
 
 	if delOnly, _ := p["delete_only"].(bool); delOnly {
@@ -691,6 +704,13 @@ func (a *Adapter) Spawn(ctx context.Context, r core.Request) (core.Result, error
 	if existingFlight != nil {
 		select {
 		case <-existingFlight.done:
+			if existingFlight.err == nil {
+				a.mu.Lock()
+				if cur := a.sessions[r.SessionID]; cur != nil {
+					cur.unclaimedDetached = false
+				}
+				a.mu.Unlock()
+			}
 			return existingFlight.res, existingFlight.err
 		case <-ctx.Done():
 			return core.Result{}, ctx.Err()
@@ -769,6 +789,13 @@ func (a *Adapter) openSession(ctx context.Context, id string, p map[string]any, 
 		a.mu.Unlock()
 		select {
 		case <-existing.done:
+			if existing.err == nil {
+				a.mu.Lock()
+				if cur := a.sessions[id]; cur != nil {
+					cur.unclaimedDetached = false
+				}
+				a.mu.Unlock()
+			}
 			return existing.res, existing.err
 		case <-ctx.Done():
 			return core.Result{}, ctx.Err()
@@ -809,6 +836,11 @@ func (a *Adapter) openSession(ctx context.Context, id string, p map[string]any, 
 		a.mu.Lock()
 		flight.res = res
 		flight.err = openErr
+		if openErr == nil {
+			if cur := a.sessions[id]; cur != nil && !cur.deleteOnly && !cur.transportExited() {
+				cur.unclaimedDetached = true
+			}
+		}
 		delete(a.opening, id)
 		if a.openingFlights[id] == flight {
 			delete(a.openingFlights, id)
@@ -819,6 +851,13 @@ func (a *Adapter) openSession(ctx context.Context, id string, p map[string]any, 
 
 	select {
 	case <-flight.done:
+		if flight.err == nil {
+			a.mu.Lock()
+			if cur := a.sessions[id]; cur != nil {
+				cur.unclaimedDetached = false
+			}
+			a.mu.Unlock()
+		}
 		return flight.res, flight.err
 	case <-ctx.Done():
 		return core.Result{}, ctx.Err()
@@ -1025,7 +1064,10 @@ func (a *Adapter) runOpenSession(ctx context.Context, id, cwd, reqModel, reqEffo
 		return core.Result{}, fmt.Errorf("Antigravity identity already owned or adapter closed")
 	}
 	a.sessions[sess.id] = sess
-	early := a.earlyUpdates[sess.id]
+	var early []map[string]any
+	if bucket := a.earlyUpdates[sess.id]; bucket != nil {
+		early = bucket.updates
+	}
 	delete(a.earlyUpdates, sess.id)
 	a.mu.Unlock()
 
@@ -1047,6 +1089,16 @@ func (a *Adapter) runOpenSession(ctx context.Context, id, cwd, reqModel, reqEffo
 
 	_ = a.emitOwner(sess, "idle", "")
 	if err := a.announce(sess); err != nil {
+		a.mu.Lock()
+		if a.sessions[sess.id] == sess {
+			if previous != nil && previous != sess {
+				a.sessions[sess.id] = previous
+			} else {
+				delete(a.sessions, sess.id)
+			}
+		}
+		a.mu.Unlock()
+		cleanupNew()
 		return core.Result{}, err
 	}
 	return a.result(sess), nil
@@ -1218,7 +1270,7 @@ func (s *session) hasPendingReactiveAskLocked() bool {
 // transport. Transport-exited error sessions return false so ambiguous crashes
 // still go through explicit recovery.
 func (s *session) isSettledIdleOrErrorLocked() bool {
-	if s.promptRunning || s.activePrompts > 0 || s.command != "" {
+	if s.closed || s.closing || s.promptRunning || s.activePrompts > 0 || s.command != "" {
 		return false
 	}
 	return s.status == "idle" || (s.status == "error" && s.client != nil && !s.client.exited())
@@ -1302,11 +1354,13 @@ func (a *Adapter) failSession(s *session, reason string) {
 	id := s.id
 	pending := s.approvals
 	s.approvals = make(map[string]*pendingApproval)
+	flushMsgID, flushText, flushThinking := a.takeActiveMessageLocked(s)
 	s.mu.Unlock()
 
 	if id == "" {
 		return
 	}
+	a.emitFinalActiveMessage(s, flushMsgID, flushText, flushThinking)
 	for appID, appr := range pending {
 		_ = a.event(s, "approval.upsert", map[string]any{
 			"id":         appID,
@@ -1327,6 +1381,8 @@ var (
 	stuckPromptCheckInterval         = 5 * time.Second
 	stuckPromptSilenceGrace          = 10 * time.Second
 	stuckPromptIdlePolls             = 2
+	reactiveMonitorMaxSilence        = 15 * time.Minute
+	reactiveMonitorMaxTotal          = 2 * time.Hour
 	askQuestionPendingReleaseGraceNS atomic.Int64
 	askQuestionReleaseWaitTimeoutNS  atomic.Int64
 )
@@ -1642,14 +1698,14 @@ waitLoop:
 		awaitingInput := err == nil && cmdState == "completed" && (s.hasPendingAskQuestionLocked() || autoReleasedAsk)
 		hasBgTool := err == nil && cmdState == "completed" && !awaitingInput && s.hasBackgroundToolOutputLocked()
 
-		s.activeMsgID = ""
-		s.activeText.Reset()
-		s.activeThinking.Reset()
+		flushMsgID, flushText, flushThinking := a.takeActiveMessageLocked(s)
 
 		pending := s.approvals
 		s.approvals = make(map[string]*pendingApproval)
 		sid := s.id
 		s.mu.Unlock()
+
+		a.emitFinalActiveMessage(s, flushMsgID, flushText, flushThinking)
 
 		for appID, appr := range pending {
 			_ = a.event(s, "approval.upsert", map[string]any{
@@ -1744,14 +1800,49 @@ func (a *Adapter) monitorReactiveCompletion(s *session, c *acpClient, gen uint64
 		800 * time.Millisecond,
 		1200 * time.Millisecond,
 	}
+	startedAt := time.Now()
+	maxSilence := reactiveMonitorMaxSilence
+	if maxSilence <= 0 {
+		maxSilence = 15 * time.Minute
+	}
+	maxTotal := reactiveMonitorMaxTotal
+	if maxTotal <= 0 {
+		maxTotal = 2 * time.Hour
+	}
+
+	timer := time.NewTimer(delays[0])
+	defer func() {
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+	}()
+
+	var clientDone <-chan struct{}
+	if c != nil {
+		clientDone = c.done
+	}
+
 	step := 0
 	for {
-		delay := delays[len(delays)-1]
-		if step < len(delays) {
-			delay = delays[step]
-			step++
+		if step > 0 {
+			delay := delays[len(delays)-1]
+			if step < len(delays) {
+				delay = delays[step]
+			}
+			timer.Reset(delay)
 		}
-		time.Sleep(delay)
+		step++
+
+		select {
+		case <-timer.C:
+		case <-s.eventStop:
+			return
+		case <-clientDone:
+			return
+		}
 
 		s.mu.Lock()
 		if s.closed || s.client != c || !s.reactiveWaiting || s.reactiveMonitorGen != gen {
@@ -1768,20 +1859,23 @@ func (a *Adapter) monitorReactiveCompletion(s *session, c *acpClient, gen uint64
 			return
 		}
 
-		checkCtx, checkCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		active := a.isConversationStillActive(checkCtx, sid)
-		checkCancel()
+		hardTimedOut := time.Since(startedAt) >= maxTotal || (!lastUpd.IsZero() && time.Since(lastUpd) >= maxSilence)
+		if !hardTimedOut {
+			checkCtx, checkCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			active := a.isConversationStillActive(checkCtx, sid)
+			checkCancel()
 
-		if active {
-			if cancelReq && !cancelAt.IsZero() && time.Since(cancelAt) > 3*time.Second && time.Since(lastUpd) > 1500*time.Millisecond {
-				active = false
-			} else {
+			if active {
+				if cancelReq && !cancelAt.IsZero() && time.Since(cancelAt) > 3*time.Second && time.Since(lastUpd) > 1500*time.Millisecond {
+					active = false
+				} else {
+					continue
+				}
+			}
+
+			if !lastUpd.IsZero() && time.Since(lastUpd) < 350*time.Millisecond {
 				continue
 			}
-		}
-
-		if !lastUpd.IsZero() && time.Since(lastUpd) < 350*time.Millisecond {
-			continue
 		}
 
 		done := make(chan bool, 1)
@@ -1792,7 +1886,7 @@ func (a *Adapter) monitorReactiveCompletion(s *session, c *acpClient, gen uint64
 				done <- true
 				return
 			}
-			if !s.lastUpdateAt.IsZero() && time.Since(s.lastUpdateAt) < 300*time.Millisecond {
+			if !hardTimedOut && !s.lastUpdateAt.IsZero() && time.Since(s.lastUpdateAt) < 300*time.Millisecond {
 				s.mu.Unlock()
 				done <- false
 				return
@@ -1804,10 +1898,10 @@ func (a *Adapter) monitorReactiveCompletion(s *session, c *acpClient, gen uint64
 			s.cancelRequested = false
 			s.command = ""
 			s.status = "idle"
-			s.activeMsgID = ""
-			s.activeText.Reset()
-			s.activeThinking.Reset()
+			flushMsgID, flushText, flushThinking := a.takeActiveMessageLocked(s)
 			s.mu.Unlock()
+
+			a.emitFinalActiveMessage(s, flushMsgID, flushText, flushThinking)
 
 			uCtx, uCancel := context.WithTimeout(context.Background(), 4*time.Second)
 			a.emitSessionUsageSnapshot(uCtx, s)
@@ -1841,6 +1935,8 @@ func (a *Adapter) monitorReactiveCompletion(s *session, c *acpClient, gen uint64
 				return
 			}
 		case <-s.eventDone:
+			return
+		case <-clientDone:
 			return
 		}
 	}
@@ -2101,7 +2197,7 @@ func (a *Adapter) Command(ctx context.Context, r core.Request) (core.Result, err
 		s.mu.Lock()
 		c := s.client
 		allowImages := c == nil || c.promptImage
-		if s.closed || s.deletePending || s.rotating || c == nil || c.exited() {
+		if s.closed || s.closing || s.deletePending || s.rotating || c == nil || c.exited() {
 			s.mu.Unlock()
 			return core.Result{}, core.RejectBeforeDispatch("Antigravity conversation is not idle")
 		}
@@ -2158,9 +2254,7 @@ func (a *Adapter) Command(ctx context.Context, r core.Request) (core.Result, err
 			}
 			s.inFlightCommands[seq] = cmdID
 		}
-		s.activeMsgID = ""
-		s.activeText.Reset()
-		s.activeThinking.Reset()
+		flushMsgID, flushText, flushThinking := a.takeActiveMessageLocked(s)
 		if !steering {
 			preserved := make(map[string]*acpToolState)
 			for k, st := range s.toolItems {
@@ -2171,6 +2265,8 @@ func (a *Adapter) Command(ctx context.Context, r core.Request) (core.Result, err
 			s.toolItems = preserved
 		}
 		s.mu.Unlock()
+
+		a.emitFinalActiveMessage(s, flushMsgID, flushText, flushThinking)
 
 		if prevReactiveCmd != "" {
 			_ = a.event(s, "command.upsert", map[string]any{
@@ -2194,14 +2290,10 @@ func (a *Adapter) Command(ctx context.Context, r core.Request) (core.Result, err
 			s.mu.Unlock()
 			return core.Result{}, core.RejectBeforeDispatch("Antigravity active or ambiguous session cannot close")
 		}
-		s.closed = true
-		s.askReleaseSeq = 0
-		s.askReleasing = false
-		s.notifyPromptIdleLocked()
+		s.closing = true
 		c := s.client
 		isRealSession := !s.control && !s.readonly && !s.deleteOnly
 		s.mu.Unlock()
-		s.stopWorker()
 
 		if isRealSession && c != nil && !c.exited() && c.hasClose {
 			closeCtx, closeCancel := context.WithTimeout(ctx, 5*time.Second)
@@ -2210,12 +2302,28 @@ func (a *Adapter) Command(ctx context.Context, r core.Request) (core.Result, err
 			if closeErr != nil && !c.exited() {
 				var rpcErr *acpRPCError
 				if !asACPRPCError(closeErr, &rpcErr) || rpcErr.Code != -32601 {
+					// Roll back closing state so failed RPC does not leave a permanent zombie session.
+					s.mu.Lock()
+					s.closing = false
+					s.mu.Unlock()
 					return core.Result{}, closeErr
 				}
 			}
 		}
+
+		s.mu.Lock()
+		s.closing = false
+		s.closed = true
+		s.askReleaseSeq = 0
+		s.askReleasing = false
+		s.notifyPromptIdleLocked()
+		s.mu.Unlock()
+		s.stopWorker()
+
 		a.mu.Lock()
-		delete(a.sessions, s.id)
+		if a.sessions[s.id] == s {
+			delete(a.sessions, s.id)
+		}
 		a.mu.Unlock()
 		a.maybeReapDrainingClient(c)
 		result.Payload["closed"] = true

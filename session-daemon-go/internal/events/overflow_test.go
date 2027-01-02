@@ -11,6 +11,11 @@ func TestFullSubscriberIsDisconnectedInsteadOfDroppingFrames(t *testing.T) {
 	if subscriber.Healthy() {
 		t.Fatal("a subscriber that cannot keep up remained connected after a frame would have been dropped")
 	}
+	select {
+	case <-subscriber.Unhealthy():
+	default:
+		t.Fatal("Unhealthy() channel was not closed immediately on subscriber overflow")
+	}
 	replay := journal.After("session-1", 0)
 	if len(replay) != 2 || replay[0].SeqID != 1 || replay[1].SeqID != 2 {
 		t.Fatalf("disconnect did not preserve replayable frames: %+v", replay)
