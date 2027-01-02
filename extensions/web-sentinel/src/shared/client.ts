@@ -365,13 +365,15 @@ export async function pollRemoteCommands(
   if (!base || !settings.pairingToken.trim()) {
     return { ok: false, commands: [] }
   }
+  const clampedWait = Math.max(0, Math.min(30, Math.floor(Number.isFinite(waitSec) ? waitSec : 0)))
   const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), Math.max(10_000, (waitSec + 10) * 1000))
+  const timer = setTimeout(() => ctrl.abort(), Math.max(10_000, (clampedWait + 10) * 1000))
+  const query = clampedWait > 0 ? `?wait=${clampedWait}` : ''
   try {
-    const resp = await fetch(`${base}/api/v1/web-sentinel/bridge/commands/poll`, {
+    const resp = await fetch(`${base}/api/v1/web-sentinel/bridge/commands/poll${query}`, {
       method: 'POST',
       headers: bridgeHeaders(settings.pairingToken),
-      body: JSON.stringify({ tabs, wait_sec: waitSec }),
+      body: JSON.stringify({ tabs, wait_sec: clampedWait }),
       signal: ctrl.signal,
     })
     return await readJsonResponse<{ ok: boolean; commands: RemoteCommand[] }>(resp)

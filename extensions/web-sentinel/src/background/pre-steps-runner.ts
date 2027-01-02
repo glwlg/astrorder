@@ -13,6 +13,12 @@ export interface NavigationObserver {
   /** True once the tab has finished loading after a navigation started. */
   didCompleteNavigation: () => boolean
   /**
+   * Actively probes (via `chrome.tabs.get` and `tabs.onUpdated`) for up to `probeMs`
+   * to confirm whether a real page navigation/reload started, distinguishing genuine
+   * reloads from content-script disconnects or crashes on the same idle page.
+   */
+  confirmNavigation?: (probeMs?: number) => Promise<boolean>
+  /**
    * Waits until an in-flight (or imminent, when `expectSoon` is true) tab reload/navigation
    * finishes (`status === 'complete'`), or resolves cleanly after the timeout.
    */
@@ -52,8 +58,11 @@ export interface PreStepsRunnerResult {
 
 const TAB_CLOSED_ERROR_RE = /no tab with id|tab was closed|tabs cannot be edited right now/i
 
+const CONTENT_SCRIPT_DISCONNECTED_ERROR_RE =
+  /receiving end does not exist|could not establish connection/i
+
 const NAV_CHANNEL_ERROR_RE =
-  /message channel closed before a response was received|message port closed before a response was received|receiving end does not exist|could not establish connection|the frame was removed|frame .* was removed|back\/forward cache|bfcache|disconnected port/i
+  /message channel closed before a response was received|message port closed before a response was received|the frame was removed|frame .* was removed|back\/forward cache|bfcache|disconnected port/i
 
 const TRANSIENT_NOT_FOUND_RE = /未找到|未在页面找到|未选到|not found/i
 
@@ -62,9 +71,16 @@ export function isTabClosedError(err: unknown): boolean {
   return TAB_CLOSED_ERROR_RE.test(msg)
 }
 
+export function isContentScriptDisconnectedError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '')
+  if (TAB_CLOSED_ERROR_RE.test(msg)) return false
+  return CONTENT_SCRIPT_DISCONNECTED_ERROR_RE.test(msg)
+}
+
 export function isNavigationChannelError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err || '')
   if (TAB_CLOSED_ERROR_RE.test(msg)) return false
+  if (CONTENT_SCRIPT_DISCONNECTED_ERROR_RE.test(msg)) return false
   return NAV_CHANNEL_ERROR_RE.test(msg)
 }
 
@@ -221,6 +237,8 @@ export async function runPreStepsWithReloadResilience(
       let stepCompleted = false
       let stepTriggeredReload = false
       let stepError = ''
+      let disconnectRetries = 0
+      const maxDisconnectRetries = 3
 
       while (!stepCompleted) {
         if (await deps.isCancelled?.()) {
@@ -233,13 +251,54 @@ export async function runPreStepsWithReloadResilience(
           if (isTabClosedError(err) || !(await deps.tabExists())) {
             return { ok: false, executedCount, logs, reloadedCount, error: '目标标签页已关闭' }
           }
+          // Content script was never reached ("receiving end does not exist" / "could not establish connection").
+          // NEVER misclassify this as a successful page reload — wait if a real navigation is underway,
+          // otherwise re-inject the content script and retry the step.
+          if (isContentScriptDisconnectedError(err)) {
+            const navInProgress =
+              nav.didStartNavigating() || (nav.confirmNavigation ? await nav.confirmNavigation(350) : false)
+            if (disconnectRetries < maxDisconnectRetries) {
+              disconnectRetries++
+              if (navInProgress) {
+                reloadedCount++
+                justReloaded = true
+                await nav.waitForComplete(Math.max(18_000, settleMs + 10_000), false)
+              }
+              await ensureContentScriptWithRetry(deps, sleep, 8, pollMs)
+              continue
+            }
+            return {
+              ok: false,
+              executedCount,
+              logs,
+              reloadedCount,
+              error: `${stepTitle}：内容脚本失联，重试注入后仍无法执行（${err instanceof Error ? err.message : String(err)}）`,
+            }
+          }
           if (isNavigationChannelError(err) || nav.didStartNavigating()) {
-            // The action triggered a hard page reload or navigation, tearing down the old content script.
-            stepTriggeredReload = true
-            stepCompleted = true
-            executedCount++
-            logs.push(`✓ ${stepTitle}：已触发页面刷新/跳转`)
-            break
+            // Confirm that a genuine page reload/navigation actually occurred (rather than a content-script crash
+            // or detached subframe on an idle page).
+            const confirmedReload =
+              nav.didStartNavigating() || (nav.confirmNavigation ? await nav.confirmNavigation(450) : true)
+            if (confirmedReload) {
+              stepTriggeredReload = true
+              stepCompleted = true
+              executedCount++
+              logs.push(`✓ ${stepTitle}：已触发页面刷新/跳转`)
+              break
+            }
+            if (disconnectRetries < maxDisconnectRetries) {
+              disconnectRetries++
+              await ensureContentScriptWithRetry(deps, sleep, 8, pollMs)
+              continue
+            }
+            return {
+              ok: false,
+              executedCount,
+              logs,
+              reloadedCount,
+              error: `${stepTitle}：内容脚本通道中断且未检测到页面刷新/跳转（${err instanceof Error ? err.message : String(err)}）`,
+            }
           }
           return {
             ok: false,

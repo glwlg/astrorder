@@ -9,6 +9,7 @@ export const WS_CLOSE_UNAUTHORIZED = 4401
 
 export const WS_PING_INTERVAL_MS = 20_000
 export const WS_PONG_TIMEOUT_MS = 10_000
+export const WS_WELCOME_TIMEOUT_MS = 8_000
 export const WS_BACKOFF_INITIAL_MS = 1_000
 export const WS_BACKOFF_MAX_MS = 15_000
 export const WS_OPEN_FAILURES_FOR_HTTP_FALLBACK = 3
@@ -83,6 +84,7 @@ export interface SentinelWsBridgeOptions {
   timers?: Partial<WsBridgeTimers>
   pingIntervalMs?: number
   pongTimeoutMs?: number
+  welcomeTimeoutMs?: number
   initialBackoffMs?: number
   maxBackoffMs?: number
   openFailuresForFallback?: number
@@ -167,6 +169,7 @@ export class SentinelWsBridge {
   private readonly timers: WsBridgeTimers
   private readonly pingIntervalMs: number
   private readonly pongTimeoutMs: number
+  private readonly welcomeTimeoutMs: number
   private readonly initialBackoffMs: number
   private readonly maxBackoffMs: number
   private readonly openFailuresForFallback: number
@@ -182,6 +185,7 @@ export class SentinelWsBridge {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private pingTimer: ReturnType<typeof setInterval> | null = null
   private pongWatchdogTimer: ReturnType<typeof setTimeout> | null = null
+  private welcomeWatchdogTimer: ReturnType<typeof setTimeout> | null = null
 
   private reconnectAttempt = 0
   private consecutiveOpenFailures = 0
@@ -191,6 +195,7 @@ export class SentinelWsBridge {
     this.timers = { ...DEFAULT_TIMERS, ...(options.timers || {}) }
     this.pingIntervalMs = options.pingIntervalMs ?? WS_PING_INTERVAL_MS
     this.pongTimeoutMs = options.pongTimeoutMs ?? WS_PONG_TIMEOUT_MS
+    this.welcomeTimeoutMs = options.welcomeTimeoutMs ?? WS_WELCOME_TIMEOUT_MS
     this.initialBackoffMs = options.initialBackoffMs ?? WS_BACKOFF_INITIAL_MS
     this.maxBackoffMs = options.maxBackoffMs ?? WS_BACKOFF_MAX_MS
     this.openFailuresForFallback = options.openFailuresForFallback ?? WS_OPEN_FAILURES_FOR_HTTP_FALLBACK
@@ -381,7 +386,7 @@ export class SentinelWsBridge {
     }
 
     this.ws = socket
-    let everOpened = false
+    let everAuthenticated = false
     let closeHandled = false
 
     const handleClose = (ev?: WsCloseEventLike) => {
@@ -401,7 +406,7 @@ export class SentinelWsBridge {
         return
       }
 
-      if (!everOpened) {
+      if (!everAuthenticated) {
         this.consecutiveOpenFailures += 1
         if (this.consecutiveOpenFailures >= this.openFailuresForFallback) {
           this.options.onHttpFallback?.()
@@ -411,22 +416,35 @@ export class SentinelWsBridge {
       this.scheduleReconnect()
     }
 
+    const forceCloseBrokenSocket = (code: number, reason: string) => {
+      if (this.disposed || this.ws !== socket) return
+      try {
+        socket.close(code, reason)
+      } catch {
+        // ignore close errors
+      }
+      handleClose({ code, reason })
+    }
+
     socket.onopen = () => {
       if (this.disposed || this.ws !== socket) return
-      everOpened = true
-      this.consecutiveOpenFailures = 0
 
       const sendHelloAndStartPing = (tabs: WsBridgeTabSummary[]) => {
         if (this.disposed || this.ws !== socket || socket.readyState !== WS_READY_STATE_OPEN) {
           return
         }
-        this.sendJsonFrameOnSocket(socket, {
+        const sent = this.sendJsonFrameOnSocket(socket, {
           type: 'hello',
           token,
           version: this.options.getVersion(),
           tabs,
         })
-        this.startPingTimer(socket, () => handleClose({ code: 4000, reason: 'pong timeout' }))
+        if (!sent) {
+          forceCloseBrokenSocket(4001, 'hello send failed')
+          return
+        }
+        this.armWelcomeWatchdog(socket, () => forceCloseBrokenSocket(4001, 'welcome timeout'))
+        this.startPingTimer(socket, (reason = 'pong timeout') => forceCloseBrokenSocket(4000, reason))
       }
 
       try {
@@ -462,10 +480,12 @@ export class SentinelWsBridge {
       const type = typeof frame.type === 'string' ? frame.type : ''
 
       if (type === 'welcome') {
+        everAuthenticated = true
         this.authenticated = true
         this.reconnectAttempt = 0
         this.consecutiveOpenFailures = 0
         this.authPausedKey = null
+        this.clearWelcomeWatchdog()
         this.clearPongWatchdog()
         this.sendCatalogOnWelcome(socket)
         try {
@@ -556,8 +576,12 @@ export class SentinelWsBridge {
     }
   }
 
-  private startPingTimer(socket: WsBridgeSocket, onPongTimeout: () => void): void {
-    this.stopHeartbeatTimers()
+  private startPingTimer(socket: WsBridgeSocket, onBroken: (reason?: string) => void): void {
+    if (this.pingTimer !== null) {
+      this.timers.clearInterval(this.pingTimer)
+      this.pingTimer = null
+    }
+    this.clearPongWatchdog()
     this.pingTimer = this.timers.setInterval(() => {
       if (this.disposed || this.ws !== socket || socket.readyState !== WS_READY_STATE_OPEN) {
         this.stopHeartbeatTimers()
@@ -572,8 +596,11 @@ export class SentinelWsBridge {
           type: 'ping',
           tabs,
         })
-        if (!sent) return
-        this.armPongWatchdog(socket, onPongTimeout)
+        if (!sent) {
+          onBroken('ping send failed')
+          return
+        }
+        this.armPongWatchdog(socket, () => onBroken('pong timeout'))
       }
 
       try {
@@ -596,16 +623,27 @@ export class SentinelWsBridge {
     }, this.pingIntervalMs)
   }
 
+  private armWelcomeWatchdog(socket: WsBridgeSocket, onWelcomeTimeout: () => void): void {
+    this.clearWelcomeWatchdog()
+    this.welcomeWatchdogTimer = this.timers.setTimeout(() => {
+      this.welcomeWatchdogTimer = null
+      if (this.disposed || this.ws !== socket || this.authenticated) return
+      onWelcomeTimeout()
+    }, this.welcomeTimeoutMs)
+  }
+
+  private clearWelcomeWatchdog(): void {
+    if (this.welcomeWatchdogTimer !== null) {
+      this.timers.clearTimeout(this.welcomeWatchdogTimer)
+      this.welcomeWatchdogTimer = null
+    }
+  }
+
   private armPongWatchdog(socket: WsBridgeSocket, onPongTimeout: () => void): void {
     this.clearPongWatchdog()
     this.pongWatchdogTimer = this.timers.setTimeout(() => {
       this.pongWatchdogTimer = null
       if (this.disposed || this.ws !== socket) return
-      try {
-        socket.close(4000, 'pong timeout')
-      } catch {
-        // ignore close errors
-      }
       onPongTimeout()
     }, this.pongTimeoutMs)
   }
@@ -622,6 +660,7 @@ export class SentinelWsBridge {
       this.timers.clearInterval(this.pingTimer)
       this.pingTimer = null
     }
+    this.clearWelcomeWatchdog()
     this.clearPongWatchdog()
   }
 
@@ -668,8 +707,17 @@ export class SentinelWsBridge {
   }
 
   private sendJsonFrame(payload: Record<string, unknown>): boolean {
-    if (!this.ws || this.ws.readyState !== WS_READY_STATE_OPEN) return false
-    return this.sendJsonFrameOnSocket(this.ws, payload)
+    const socket = this.ws
+    if (!socket || socket.readyState !== WS_READY_STATE_OPEN) return false
+    const sent = this.sendJsonFrameOnSocket(socket, payload)
+    if (!sent && this.ws === socket) {
+      try {
+        socket.close(4000, 'send failed')
+      } catch {
+        // ignore close errors
+      }
+    }
+    return sent
   }
 
   private sendJsonFrameOnSocket(socket: WsBridgeSocket, payload: Record<string, unknown>): boolean {

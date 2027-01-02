@@ -275,9 +275,23 @@ func (s *Service) InvokeCapability(ctx context.Context, capID string, payload ma
 		if !res.OK {
 			return nil, errors.New(nonEmpty(res.Error, "浏览器页面嗅探失败"))
 		}
+		sniffURL := nonEmpty(stringField(res.Data, "page_url"), stringField(res.Data, "url"))
+		sniffTitle := nonEmpty(stringField(res.Data, "page_title"), stringField(res.Data, "title"))
+		sniffRed := s.newRedactor(ctx, "websentinel:sniff", sniffURL, sniffTitle, "websentinel.sniff", "page_content")
+		redactedData, _ := sniffRed.Any(res.Data, sniffStructuralKeys).(map[string]any)
+		sniffRed.RecordAudit(ctx, PluginID, "页面嗅探样本")
+		if redactedData != nil {
+			return redactedData, nil
+		}
 		return res.Data, nil
 
 	case "remote_scrape":
+		if outputDir, outputPath := strings.TrimSpace(stringField(payload, "output_dir")), strings.TrimSpace(stringField(payload, "output_path")); outputDir != "" || outputPath != "" {
+			baseDir := s.defaultScrapeExportBaseDir(ctx)
+			if _, pathErr := resolveControlledExportPath(baseDir, outputDir, outputPath, "scrape.csv", time.Now()); pathErr != nil {
+				return nil, pathErr
+			}
+		}
 		scrapeTimeout := 600 * time.Second
 		if payload != nil {
 			if rawSec, ok := payload["timeout_sec"]; ok {
@@ -309,7 +323,9 @@ func (s *Service) InvokeCapability(ctx context.Context, capID string, payload ma
 		if !res.OK {
 			return nil, errors.New(nonEmpty(res.Error, "远程浏览器采集失败"))
 		}
-		s.exportRemoteScrapeResult(ctx, payload, res.Data)
+		if err := s.exportRemoteScrapeResult(ctx, payload, res.Data); err != nil {
+			return nil, err
+		}
 		return res.Data, nil
 
 	case "price_history":
@@ -753,19 +769,40 @@ func (s *Service) ServeBridge(w http.ResponseWriter, r *http.Request) {
 		return
 
 	case clean == "/commands/poll" && (r.Method == http.MethodGet || r.Method == http.MethodPost):
+		bodyWaitSec := 0
 		if r.Method == http.MethodPost {
 			var hb struct {
-				Tabs []BrowserTabSummary `json:"tabs"`
+				Tabs    []BrowserTabSummary `json:"tabs"`
+				WaitSec int                 `json:"wait_sec"`
+				Wait    int                 `json:"wait"`
 			}
-			if json.NewDecoder(io.LimitReader(r.Body, 256*1024)).Decode(&hb) == nil && hb.Tabs != nil {
-				s.RecordExtensionHeartbeat(hb.Tabs)
+			if json.NewDecoder(io.LimitReader(r.Body, 256*1024)).Decode(&hb) == nil {
+				if hb.Tabs != nil {
+					s.RecordExtensionHeartbeat(hb.Tabs)
+				}
+				if hb.WaitSec > 0 {
+					bodyWaitSec = hb.WaitSec
+				} else if hb.Wait > 0 {
+					bodyWaitSec = hb.Wait
+				}
 			}
 		}
 		waitSec := 0
-		if q := strings.TrimSpace(r.URL.Query().Get("wait")); q != "" {
-			if n, err := strconv.Atoi(q); err == nil && n > 0 {
-				waitSec = n
+		for _, param := range []string{"wait", "wait_sec"} {
+			if q := strings.TrimSpace(r.URL.Query().Get(param)); q != "" {
+				if n, err := strconv.Atoi(q); err == nil && n > 0 {
+					waitSec = n
+					break
+				}
 			}
+		}
+		if waitSec <= 0 && bodyWaitSec > 0 {
+			waitSec = bodyWaitSec
+		}
+		if waitSec < 0 {
+			waitSec = 0
+		} else if waitSec > maxPollWaitSeconds {
+			waitSec = maxPollWaitSeconds
 		}
 		cmds := s.PollCommands(r.Context(), time.Duration(waitSec)*time.Second)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "commands": cmds})

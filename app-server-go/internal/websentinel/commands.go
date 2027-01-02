@@ -13,6 +13,7 @@ import (
 
 const (
 	maxCommandQueueLen   = 32
+	maxPollWaitSeconds   = 30
 	defaultCommandWait   = 60 * time.Second
 	defaultActionTimeout = 55 * time.Second
 	extensionOnlineGrace = 45 * time.Second
@@ -129,8 +130,11 @@ func (s *Service) RecordExtensionHeartbeat(tabs []BrowserTabSummary) {
 }
 
 func (s *Service) extensionStatusLocked() (online bool, transport string, lastSeen string, tabs []BrowserTabSummary) {
-	if len(s.wsClients) > 0 {
-		ts := s.lastExtensionSeen
+	if latest := s.latestWSClientLocked(); latest != nil {
+		ts := latest.lastSeen
+		if ts.IsZero() {
+			ts = s.lastExtensionSeen
+		}
 		if ts.IsZero() {
 			ts = time.Now()
 		}
@@ -153,16 +157,20 @@ func (s *Service) extensionStatusLocked() (online bool, transport string, lastSe
 // ExtensionStatus reports whether a browser extension is connected (via WebSocket or recent HTTP poll) and its known tabs.
 func (s *Service) ExtensionStatus() (bool, string, []BrowserTabSummary) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	stale := s.pruneStaleWSClientsLocked(time.Now())
 	online, _, lastSeen, tabs := s.extensionStatusLocked()
+	s.mu.Unlock()
+	closeStaleWSClients(stale)
 	return online, lastSeen, tabs
 }
 
 // ExtensionTransport reports the active extension bridge transport ("websocket", "http_poll", or "offline").
 func (s *Service) ExtensionTransport() string {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	stale := s.pruneStaleWSClientsLocked(time.Now())
 	_, transport, _, _ := s.extensionStatusLocked()
+	s.mu.Unlock()
+	closeStaleWSClients(stale)
 	return transport
 }
 
@@ -214,8 +222,12 @@ func (s *Service) enqueuePendingLocked(cmd RemoteCommand) {
 }
 
 func (s *Service) latestWSClientLocked() *wsBridgeClient {
+	now := time.Now()
 	var latest *wsBridgeClient
 	for c := range s.wsClients {
+		if !s.isWSClientFreshLocked(c, now) {
+			continue
+		}
 		if latest == nil || c.seq > latest.seq {
 			latest = c
 		}
@@ -255,8 +267,8 @@ func (s *Service) PollCommands(ctx context.Context, wait time.Duration) []Remote
 	if wait <= 0 {
 		return []RemoteCommand{}
 	}
-	if wait > 15*time.Second {
-		wait = 15 * time.Second
+	if wait > maxPollWaitSeconds*time.Second {
+		wait = maxPollWaitSeconds * time.Second
 	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
@@ -314,18 +326,21 @@ func (s *Service) DispatchRemoteCommand(ctx context.Context, action string, payl
 		s.cmdWaiters = map[string]*pendingCommandWaiter{}
 	}
 	s.cmdWaiters[cmd.ID] = waiter
+	staleClients := s.pruneStaleWSClientsLocked(time.Now())
 	wsClient := s.latestWSClientLocked()
 	if wsClient == nil {
 		s.enqueuePendingLocked(cmd)
 	}
 	s.mu.Unlock()
+	closeStaleWSClients(staleClients)
 
 	if wsClient != nil {
 		if err := wsClient.sendJSON(ctx, map[string]any{
 			"type":    "command",
 			"command": cmd,
 		}); err != nil {
-			s.logger.Warn("web-sentinel ws command push failed, falling back to pending queue", "command_id", cmd.ID, "error", err)
+			s.logger.Warn("web-sentinel ws command push failed, evicting dead client and falling back to pending queue", "command_id", cmd.ID, "error", err)
+			s.evictWSClient(wsClient)
 			s.mu.Lock()
 			if s.cmdWaiters[cmd.ID] == waiter {
 				s.enqueuePendingLocked(cmd)
@@ -432,15 +447,24 @@ func (s *Service) ExecuteRemoteAction(ctx context.Context, req RemoteActionReque
 		out.Error = strings.TrimSpace(stringField(res.Data, "error"))
 	}
 
+	actionRed := s.newRedactor(ctx, "websentinel:action", nonEmpty(out.PageURL, req.DetailURL), req.ItemTitle, "websentinel.action", "page_content")
+	out.Detail = actionRed.Text(out.Detail)
+	out.Error = actionRed.Text(out.Error)
+	out.PageURL = actionRed.URL(out.PageURL)
+
 	if shotB64 := strings.TrimSpace(stringField(res.Data, "screenshot_base64")); shotB64 != "" && s.options.AttachmentSaver != nil {
-		attID, shotURL := s.saveBase64Screenshot(ctx, shotB64, fmt.Sprintf("web-sentinel-action-%s", randomCommandID()))
-		if attID != "" {
-			out.AttachmentID = attID
-		}
-		if shotURL != "" {
-			out.ScreenshotURL = shotURL
+		shotB64, _ = actionRed.Screenshot(shotB64)
+		if shotB64 != "" {
+			attID, shotURL := s.saveBase64Screenshot(ctx, shotB64, fmt.Sprintf("web-sentinel-action-%s", randomCommandID()))
+			if attID != "" {
+				out.AttachmentID = attID
+			}
+			if shotURL != "" {
+				out.ScreenshotURL = shotURL
+			}
 		}
 	}
+	actionRed.RecordAudit(ctx, PluginID, "远程网页操作结果")
 
 	if !out.OK {
 		code := strings.ToLower(strings.TrimSpace(stringField(res.Data, "error_code")))
@@ -561,15 +585,27 @@ func (s *Service) RefreshItemDetail(ctx context.Context, req RemoteDetailRefresh
 		out.Error = strings.TrimSpace(stringField(res.Data, "error"))
 	}
 
+	refreshRed := s.newRedactor(ctx, "websentinel:refresh", nonEmpty(out.DetailURL, req.DetailURL), req.ItemTitle, "websentinel.refresh", "page_content")
+	out.DetailURL = refreshRed.URL(out.DetailURL)
+	out.DetailBody = refreshRed.Text(out.DetailBody)
+	out.Error = refreshRed.Text(out.Error)
+	if len(out.DetailFields) > 0 {
+		out.DetailFields = refreshRed.StringMap(out.DetailFields)
+	}
+
 	if shotB64 := strings.TrimSpace(stringField(res.Data, "screenshot_base64")); shotB64 != "" && s.options.AttachmentSaver != nil {
-		attID, shotURL := s.saveBase64Screenshot(ctx, shotB64, fmt.Sprintf("web-sentinel-refresh-%s", randomCommandID()))
-		if attID != "" {
-			out.AttachmentID = attID
-		}
-		if shotURL != "" {
-			out.ScreenshotURL = shotURL
+		shotB64, _ = refreshRed.Screenshot(shotB64)
+		if shotB64 != "" {
+			attID, shotURL := s.saveBase64Screenshot(ctx, shotB64, fmt.Sprintf("web-sentinel-refresh-%s", randomCommandID()))
+			if attID != "" {
+				out.AttachmentID = attID
+			}
+			if shotURL != "" {
+				out.ScreenshotURL = shotURL
+			}
 		}
 	}
+	refreshRed.RecordAudit(ctx, PluginID, "详情页刷新结果")
 
 	if !out.OK {
 		code := strings.ToLower(strings.TrimSpace(stringField(res.Data, "error_code")))

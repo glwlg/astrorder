@@ -159,9 +159,15 @@ func (s *Service) resolveHelperLLM(ctx context.Context) aiprovider.ResolvedModel
 	return aiprovider.ResolveDefault(ctx, s.options.Store)
 }
 
-func (s *Service) callHelperJSON(ctx context.Context, systemPrompt, userPrompt string, maxTokens int) (string, bool, error) {
+func (s *Service) callHelperJSON(ctx context.Context, systemPrompt, userPrompt string, maxTokens int, sensitivityInputs ...string) (string, bool, error) {
 	cfg := s.resolveHelperLLM(ctx)
 	if !cfg.IsConfigured() {
+		return "", false, nil
+	}
+	if s.shouldBlockExternalHelperLLM(ctx, cfg, sensitivityInputs...) {
+		if s.logger != nil {
+			s.logger.Warn("web-sentinel blocked unmasked external helper LLM call due to governance sensitivity rules", "provider", cfg.ProviderID, "model", cfg.Model)
+		}
 		return "", false, nil
 	}
 	client := &http.Client{Timeout: 45 * time.Second}
@@ -206,16 +212,18 @@ func extractJSONObjectString(raw string) string {
 func (s *Service) PlanWithAI(ctx context.Context, req AIPlanRequest) AIPlanResponse {
 	fallback := buildHeuristicPlan(req)
 
+	red := s.newRedactor(ctx, "websentinel:ai_plan", req.PageURL, req.PageTitle, "websentinel.ai_copilot", "page_content")
 	compactReq, _ := json.Marshal(map[string]any{
-		"goal":         strings.TrimSpace(req.Goal),
+		"goal":         red.Text(strings.TrimSpace(req.Goal)),
 		"intent":       req.Intent,
-		"page_url":     req.PageURL,
-		"page_title":   req.PageTitle,
-		"candidates":   req.Candidates,
-		"next_buttons": req.NextButtons,
-		"recent_apis":  req.RecentAPIs,
-		"dom_outline":  truncateRunes(req.DOMOutline, 2500),
+		"page_url":     red.URL(req.PageURL),
+		"page_title":   red.Text(req.PageTitle),
+		"candidates":   redactCandidateBlocks(red, req.Candidates),
+		"next_buttons": redactNextButtons(red, req.NextButtons),
+		"recent_apis":  redactRecordedAPIs(red, req.RecentAPIs),
+		"dom_outline":  red.Text(truncateRunes(req.DOMOutline, 2500)),
 	})
+	red.RecordAudit(ctx, PluginID, "AI 采集规划")
 
 	sysPrompt := `你是「星序网页哨兵」AI 采集与监控架构师。用户是完全不懂 CSS 选择器的小白，请你根据用户的一句话需求和页面嗅探到的候选数据块，返回一个严格合法的 JSON 配置对象（不要输出任何 Markdown 围栏或多余文字）。
 
@@ -264,7 +272,7 @@ func (s *Service) PlanWithAI(ctx context.Context, req AIPlanRequest) AIPlanRespo
 3. 若页面是电商商品网格（kind=product_grid 或 ecommerce_grid），开启 pre_scroll_page=true，价格字段设 extract_type="price"，默认 deliver_format="csv"。
 4. 根据用户 goal 里的数字（如“前3页”“前10页”）准确设置 max_pages。`
 
-	rawJSON, usedLLM, err := s.callHelperJSON(ctx, sysPrompt, string(compactReq), 1800)
+	rawJSON, usedLLM, err := s.callHelperJSON(ctx, sysPrompt, string(compactReq), 1800, req.Goal, req.PageTitle, req.PageURL, req.DOMOutline)
 	if err != nil || !usedLLM || rawJSON == "" {
 		return fallback
 	}
@@ -535,11 +543,22 @@ func (s *Service) HealSelectorWithAI(ctx context.Context, req AIHealRequest) AIH
 		Explanation: "已根据页面结构自动匹配最接近的新主列表选择器",
 	}
 
-	compact, _ := json.Marshal(req)
+	red := s.newRedactor(ctx, "websentinel:ai_heal", req.PageURL, req.PageTitle, "websentinel.ai_copilot", "page_content")
+	redactedReq := AIHealRequest{
+		OldSelector:  req.OldSelector,
+		RuleName:     red.Text(req.RuleName),
+		SampleBefore: red.Text(req.SampleBefore),
+		PageURL:      red.URL(req.PageURL),
+		PageTitle:    red.Text(req.PageTitle),
+		Candidates:   redactCandidateBlocks(red, req.Candidates),
+		DOMOutline:   red.Text(req.DOMOutline),
+	}
+	compact, _ := json.Marshal(redactedReq)
+	red.RecordAudit(ctx, PluginID, "AI 选择器自愈")
 	sysPrompt := `你是网页 CSS 选择器自愈专家。用户原有选择器失效（页面改版），请根据旧选择器、改版前样本与当前页面探测到的候选块，返回最可靠的新选择器 JSON：
 {"new_selector": "精确 CSS 选择器", "confidence": "high|medium|low", "explanation": "简短中文原因"}`
 
-	rawJSON, usedLLM, err := s.callHelperJSON(ctx, sysPrompt, string(compact), 600)
+	rawJSON, usedLLM, err := s.callHelperJSON(ctx, sysPrompt, string(compact), 600, req.RuleName, req.SampleBefore, req.PageTitle, req.PageURL, req.DOMOutline)
 	if err != nil || !usedLLM || rawJSON == "" {
 		return fallback
 	}
@@ -572,10 +591,23 @@ func (s *Service) CleanRowsWithAI(ctx context.Context, req AICleanRequest) AICle
 	}
 
 	instruction := nonEmpty(strings.TrimSpace(req.Instruction), "从商品/记录标题中提取结构化列：品牌、型号/规格、颜色/属性、亮点标签")
+	red := s.newRedactor(ctx, "websentinel:ai_clean", "", "AI 数据清洗", "websentinel.ai_copilot", "page_content")
+	redactedBatch := make([]map[string]string, len(targetRows))
+	sensitivityInputs := make([]string, 0, len(targetRows)+1)
+	sensitivityInputs = append(sensitivityInputs, instruction)
+	for i, row := range targetRows {
+		redactedBatch[i] = red.StringMap(row)
+		for _, v := range row {
+			if strings.TrimSpace(v) != "" {
+				sensitivityInputs = append(sensitivityInputs, v)
+			}
+		}
+	}
 	payloadJSON, _ := json.Marshal(map[string]any{
-		"instruction": instruction,
-		"rows":        targetRows,
+		"instruction": red.Text(instruction),
+		"rows":        redactedBatch,
 	})
+	red.RecordAudit(ctx, PluginID, "AI 数据清洗")
 
 	sysPrompt := `你是电商与办公数据清洗专家。请根据用户指令对输入 rows 数组的每一行进行结构化拆列清洗，返回一个严格合法的 JSON 对象（禁止 Markdown 围栏）：
 {
@@ -587,7 +619,7 @@ func (s *Service) CleanRowsWithAI(ctx context.Context, req AICleanRequest) AICle
 }
 要求：patches 数组长度必须与输入 rows 完全一致，按原顺序一一对应，提取不到的填 ""。`
 
-	rawJSON, usedLLM, err := s.callHelperJSON(ctx, sysPrompt, string(payloadJSON), 3600)
+	rawJSON, usedLLM, err := s.callHelperJSON(ctx, sysPrompt, string(payloadJSON), 3600, sensitivityInputs...)
 	if err == nil && usedLLM && rawJSON != "" {
 		var aiOut struct {
 			AddedColumns []string            `json:"added_columns"`
@@ -599,11 +631,11 @@ func (s *Service) CleanRowsWithAI(ctx context.Context, req AICleanRequest) AICle
 			for i, row := range req.Rows {
 				cp := make(map[string]string, len(row)+len(aiOut.AddedColumns))
 				for k, v := range row {
-					cp[k] = v
+					cp[k] = red.Text(v)
 				}
 				if i < len(aiOut.Patches) {
 					for _, col := range aiOut.AddedColumns {
-						cp[col] = strings.TrimSpace(aiOut.Patches[i][col])
+						cp[col] = red.Text(strings.TrimSpace(aiOut.Patches[i][col]))
 					}
 				}
 				enriched[i] = cp

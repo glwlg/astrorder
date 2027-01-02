@@ -12,18 +12,95 @@ import (
 )
 
 const (
-	wsBridgeReadLimit   = 16 << 20 // 16 MiB for verification screenshots
-	wsHandshakeTimeout  = 5 * time.Second
-	wsWriteTimeout      = 10 * time.Second
-	wsCloseUnauthorized = websocket.StatusCode(4401)
+	wsBridgeReadLimit     = 16 << 20 // 16 MiB for verification screenshots
+	wsHandshakeTimeout    = 5 * time.Second
+	wsWriteTimeout        = 10 * time.Second
+	wsDefaultReadTimeout  = 45 * time.Second
+	wsDefaultPingInterval = 20 * time.Second
+	wsDefaultPingTimeout  = 10 * time.Second
+	wsCloseUnauthorized   = websocket.StatusCode(4401)
 )
 
 type wsBridgeClient struct {
 	conn        *websocket.Conn
 	sendMu      sync.Mutex
 	connectedAt time.Time
+	lastSeen    time.Time // protected by Service.mu
 	seq         uint64
 	version     string
+}
+
+func (s *Service) wsTimeoutsLocked() (readTimeout, pingInterval, pingTimeout time.Duration) {
+	readTimeout = s.wsReadTimeout
+	if readTimeout <= 0 {
+		readTimeout = wsDefaultReadTimeout
+	}
+	pingInterval = s.wsPingInterval
+	if pingInterval <= 0 {
+		pingInterval = wsDefaultPingInterval
+	}
+	pingTimeout = s.wsPingTimeout
+	if pingTimeout <= 0 {
+		pingTimeout = wsDefaultPingTimeout
+	}
+	return readTimeout, pingInterval, pingTimeout
+}
+
+func (s *Service) isWSClientFreshLocked(c *wsBridgeClient, now time.Time) bool {
+	if c == nil {
+		return false
+	}
+	readTimeout, _, _ := s.wsTimeoutsLocked()
+	last := c.lastSeen
+	if last.IsZero() {
+		last = c.connectedAt
+	}
+	if last.IsZero() {
+		return false
+	}
+	return now.Sub(last) <= readTimeout
+}
+
+func (s *Service) pruneStaleWSClientsLocked(now time.Time) []*wsBridgeClient {
+	if len(s.wsClients) == 0 {
+		return nil
+	}
+	var stale []*wsBridgeClient
+	for c := range s.wsClients {
+		if !s.isWSClientFreshLocked(c, now) {
+			delete(s.wsClients, c)
+			stale = append(stale, c)
+		}
+	}
+	if len(stale) > 0 && len(s.wsClients) == 0 {
+		s.lastWSDisconnected = now
+	}
+	return stale
+}
+
+func closeStaleWSClients(clients []*wsBridgeClient) {
+	for _, c := range clients {
+		if c != nil && c.conn != nil {
+			_ = c.conn.CloseNow()
+		}
+	}
+}
+
+func (s *Service) evictWSClient(client *wsBridgeClient) {
+	if client == nil {
+		return
+	}
+	s.mu.Lock()
+	if _, ok := s.wsClients[client]; ok {
+		delete(s.wsClients, client)
+		if len(s.wsClients) == 0 {
+			s.lastWSDisconnected = time.Now()
+		}
+	}
+	s.mu.Unlock()
+	if client.conn != nil {
+		_ = client.conn.CloseNow()
+	}
 }
 
 func (c *wsBridgeClient) sendJSON(ctx context.Context, payload any) error {
@@ -157,7 +234,9 @@ func (s *Service) serveBridgeWS(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.wsSeq++
 	client.connectedAt = now
+	client.lastSeen = now
 	client.seq = s.wsSeq
+	readTimeout, pingInterval, pingTimeout := s.wsTimeoutsLocked()
 	if s.wsClients == nil {
 		s.wsClients = map[*wsBridgeClient]struct{}{}
 	}
@@ -201,11 +280,51 @@ func (s *Service) serveBridgeWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	connCtx, connCancel := context.WithCancel(ctx)
+	pingDone := make(chan struct{})
+	go func() {
+		defer close(pingDone)
+		ticker := time.NewTicker(pingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-connCtx.Done():
+				return
+			case <-ticker.C:
+				pingCtx, pingCancel := context.WithTimeout(connCtx, pingTimeout)
+				pingErr := conn.Ping(pingCtx)
+				pingCancel()
+				if pingErr != nil {
+					connCancel()
+					_ = conn.CloseNow()
+					return
+				}
+				now := time.Now()
+				s.mu.Lock()
+				client.lastSeen = now
+				s.lastExtensionSeen = now
+				s.mu.Unlock()
+			}
+		}
+	}()
+	defer func() {
+		connCancel()
+		_ = conn.CloseNow()
+		<-pingDone
+	}()
+
 	for {
-		_, raw, err := conn.Read(ctx)
+		readCtx, readCancel := context.WithTimeout(connCtx, readTimeout)
+		_, raw, err := conn.Read(readCtx)
+		readCancel()
 		if err != nil {
 			return
 		}
+		recvAt := time.Now()
+		s.mu.Lock()
+		client.lastSeen = recvAt
+		s.lastExtensionSeen = recvAt
+		s.mu.Unlock()
 		var frame wsClientFrame
 		if err := json.Unmarshal(raw, &frame); err != nil {
 			continue

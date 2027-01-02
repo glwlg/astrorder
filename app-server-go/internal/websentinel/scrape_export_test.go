@@ -190,3 +190,100 @@ func TestListTasksFallsBackToSyncedConfigAndLiveExtension(t *testing.T) {
 		t.Fatalf("unexpected task summary: %+v", summaries[0])
 	}
 }
+
+func TestScrapeExportBlocksPathTraversalAndSymlinkEscape(t *testing.T) {
+	st := openTestStore(t)
+	parentDir := t.TempDir()
+	workspaceDir := filepath.Join(parentDir, "workspace")
+	outsideDir := filepath.Join(parentDir, "outside")
+	if err := os.MkdirAll(workspaceDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Create a symlink inside workspace pointing outside workspace.
+	symlinkDir := filepath.Join(workspaceDir, "escape-link")
+	if err := os.Symlink(outsideDir, symlinkDir); err != nil {
+		t.Fatalf("create symlink dir: %v", err)
+	}
+	outsideFile := filepath.Join(outsideDir, "victim.csv")
+	if err := os.WriteFile(outsideFile, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symlinkFile := filepath.Join(workspaceDir, "victim-link.csv")
+	if err := os.Symlink(outsideFile, symlinkFile); err != nil {
+		t.Fatalf("create symlink file: %v", err)
+	}
+
+	svc := NewService(Options{
+		Store:            st,
+		DefaultWorkspace: workspaceDir,
+	})
+
+	sampleData := func() map[string]any {
+		return map[string]any{
+			"task_name": "test-export",
+			"columns":   []any{"col1"},
+			"rows":      []map[string]string{{"col1": "val1"}},
+		}
+	}
+
+	// All traversal, absolute outside, symlink escape, and non-CSV targets MUST fail.
+	badCases := []struct {
+		name    string
+		payload map[string]any
+	}{
+		{name: "relative_dotdot_output_path", payload: map[string]any{"output_path": "../outside/pwn.csv"}},
+		{name: "nested_dotdot_output_path", payload: map[string]any{"output_path": "exports/../../outside/pwn.csv"}},
+		{name: "backslash_dotdot_output_path", payload: map[string]any{"output_path": `..\..\outside\pwn.csv`}},
+		{name: "absolute_outside_output_path", payload: map[string]any{"output_path": filepath.Join(outsideDir, "abs.csv")}},
+		{name: "relative_dotdot_output_dir", payload: map[string]any{"output_dir": "../outside"}},
+		{name: "absolute_outside_output_dir", payload: map[string]any{"output_dir": outsideDir}},
+		{name: "symlink_dir_output_dir", payload: map[string]any{"output_dir": "escape-link"}},
+		{name: "symlink_dir_output_path", payload: map[string]any{"output_path": "escape-link/pwn.csv"}},
+		{name: "symlink_file_output_path", payload: map[string]any{"output_path": "victim-link.csv"}},
+		{name: "non_csv_extension", payload: map[string]any{"output_path": "pwn.sh"}},
+		{name: "hidden_dotfile", payload: map[string]any{"output_path": ".bashrc"}},
+		{name: "null_byte_path", payload: map[string]any{"output_path": "bad\x00.csv"}},
+	}
+
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := svc.exportRemoteScrapeResult(context.Background(), tc.payload, sampleData())
+			if err == nil {
+				t.Fatalf("expected exportRemoteScrapeResult to reject %s (%+v)", tc.name, tc.payload)
+			}
+			// Also verify remote_scrape capability rejects early before dispatching command.
+			if _, capErr := svc.InvokeCapability(context.Background(), "remote_scrape", tc.payload); capErr == nil {
+				t.Fatalf("expected remote_scrape capability to reject %s early", tc.name)
+			}
+		})
+	}
+
+	// Victim file outside workspace must remain untouched.
+	gotVictim, err := os.ReadFile(outsideFile)
+	if err != nil || string(gotVictim) != "original" {
+		t.Fatalf("outside victim file was modified: %q err=%v", string(gotVictim), err)
+	}
+	entries, _ := os.ReadDir(outsideDir)
+	if len(entries) != 1 || entries[0].Name() != "victim.csv" {
+		t.Fatalf("unexpected files created in outsideDir: %+v", entries)
+	}
+
+	// Legitimate relative export inside workspace must succeed.
+	okData := sampleData()
+	if err := svc.exportRemoteScrapeResult(context.Background(), map[string]any{
+		"output_dir":  "exports/2026-12-30",
+		"output_path": "report",
+	}, okData); err != nil {
+		t.Fatalf("expected legitimate in-workspace export to succeed, got %v", err)
+	}
+	gotPath := stringField(okData, "csv_path")
+	if !strings.HasSuffix(gotPath, filepath.Join("exports", "2026-12-30", "report.csv")) {
+		t.Fatalf("unexpected exported csv_path: %q", gotPath)
+	}
+	if _, err := os.Stat(gotPath); err != nil {
+		t.Fatalf("expected exported CSV file to exist at %q: %v", gotPath, err)
+	}
+}

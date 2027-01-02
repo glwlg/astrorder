@@ -70,7 +70,8 @@ describe('Web Sentinel Interactive Dropdown Discovery (form-fields)', () => {
     })
     expect(fields[0].current_value).toBeUndefined()
     // Popup must be closed after discovery probe
-    expect(portalEl?.classList.contains('ant-select-dropdown-hidden')).toBe(true)
+    const finalPortal = portalEl as HTMLDivElement | null
+    expect(finalPortal?.classList.contains('ant-select-dropdown-hidden')).toBe(true)
 
     // Label fallback finds the exact dropdown even if selector shifts
     const byLabel = findDropdownElementByLabel('影响范围', document)
@@ -271,7 +272,8 @@ describe('Web Sentinel Interactive Dropdown Discovery (form-fields)', () => {
       options: ['一级', '二级', '三级', '紧急'],
       required: true,
     })
-    expect(popupEl?.classList.contains('ant-select-dropdown-hidden')).toBe(true)
+    const finalPopup = popupEl as HTMLDivElement | null
+    expect(finalPopup?.classList.contains('ant-select-dropdown-hidden')).toBe(true)
   })
 
   it('does not double-toggle AntD v4/v5 dropdowns that open on mousedown', async () => {
@@ -521,5 +523,89 @@ describe('Complex Dropdown / Custom Popover Selection (selectCustomDropdownOptio
     const res = await selectCustomDropdownOption(switcher, 'Alpha Team', { timeoutMs: 400 })
     expect(res.ok).toBe(true)
     expect(clickedText).toBe('Alpha Team 当前登录')
+  })
+
+  it('stays fast on large DOM pages with rapid MutationObserver bursts by coalescing and scoping to fresh overlays', async () => {
+    const bulkRows = Array.from({ length: 800 }, (_, i) => `<div class="erp-row"><span>订单行 #${i}</span></div>`).join('')
+    document.body.innerHTML = `
+      <div class="erp-shell">${bulkRows}</div>
+      <div class="shop-switcher" style="cursor: pointer">当前：一店</div>
+    `
+    const switcher = document.querySelector('.shop-switcher') as HTMLElement
+    let picked = ''
+
+    switcher.addEventListener('click', () => {
+      // Simulate heavy React/Vue background noise mutations followed by the real popover
+      const shell = document.querySelector('.erp-shell')!
+      for (let i = 0; i < 30; i++) {
+        const badge = document.createElement('span')
+        badge.textContent = `状态更新 ${i}`
+        shell.appendChild(badge)
+      }
+      const pop = document.createElement('div')
+      pop.className = 'shop-popover dropdown-panel'
+      pop.style.position = 'fixed'
+      pop.innerHTML = `
+        <div class="shop-opt" style="cursor: pointer">一店</div>
+        <div class="shop-opt" style="cursor: pointer">旗舰二店</div>
+      `
+      pop.querySelectorAll('.shop-opt').forEach((opt) => {
+        opt.addEventListener('click', () => {
+          picked = (opt.textContent || '').trim()
+        })
+      })
+      document.body.appendChild(pop)
+    })
+
+    const t0 = Date.now()
+    const res = await selectCustomDropdownOption(switcher, '旗舰二店', { timeoutMs: 400 })
+    const elapsed = Date.now() - t0
+    expect(res.ok).toBe(true)
+    expect(picked).toBe('旗舰二店')
+    expect(elapsed).toBeLessThan(350)
+  })
+
+  it('scrolls virtualized popover options in hidden/background tabs without stalling on setTimeout clamping', async () => {
+    document.body.innerHTML = `<div class="virt-trigger" style="cursor: pointer">选择仓库</div>`
+    const trigger = document.querySelector('.virt-trigger') as HTMLElement
+    const hiddenDesc = Object.getOwnPropertyDescriptor(document, 'hidden')
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true })
+
+    let picked = ''
+    try {
+      trigger.addEventListener('click', () => {
+        const pop = document.createElement('div')
+        pop.className = 'virt-popover dropdown-panel'
+        pop.style.position = 'fixed'
+        const list = document.createElement('div')
+        list.className = 'virt-list'
+        Object.defineProperty(list, 'clientHeight', { configurable: true, value: 160 })
+        Object.defineProperty(list, 'scrollHeight', { configurable: true, value: 640 })
+        list.innerHTML = `<div class="virt-opt" style="cursor:pointer">仓库 1</div>`
+        list.addEventListener('scroll', () => {
+          if (list.scrollTop > 0) {
+            list.innerHTML = `<div class="virt-opt" style="cursor:pointer">华南总仓</div>`
+            list.querySelector('.virt-opt')!.addEventListener('click', () => {
+              picked = '华南总仓'
+            })
+          }
+        })
+        pop.appendChild(list)
+        document.body.appendChild(pop)
+      })
+
+      const t0 = Date.now()
+      const res = await selectCustomDropdownOption(trigger, '华南总仓', { timeoutMs: 300 })
+      const elapsed = Date.now() - t0
+      expect(res.ok).toBe(true)
+      expect(picked).toBe('华南总仓')
+      expect(elapsed).toBeLessThan(500)
+    } finally {
+      if (hiddenDesc) {
+        Object.defineProperty(document, 'hidden', hiddenDesc)
+      } else {
+        Object.defineProperty(document, 'hidden', { configurable: true, get: () => false })
+      }
+    }
   })
 })

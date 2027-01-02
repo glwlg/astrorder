@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"astrorder.dev/app-server/internal/browser"
 	"astrorder.dev/app-server/internal/imbridge"
 	"astrorder.dev/app-server/internal/pluginhost"
 	"astrorder.dev/app-server/internal/settingsapi"
@@ -34,9 +35,10 @@ var templateTokenRe = regexp.MustCompile(`\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}`)
 // Service manages pairing tokens, browser extension event ingestion, downstream
 // Agent/Bot/Todo/DynamicIsland/IM dispatch, and observability for Web Sentinel.
 type Service struct {
-	options Options
-	storage *pluginhost.Storage
-	logger  *slog.Logger
+	options  Options
+	storage  *pluginhost.Storage
+	logger   *slog.Logger
+	redactor *browser.RedactionRegistry
 
 	mu                sync.Mutex
 	pluginEnabled     bool
@@ -52,6 +54,9 @@ type Service struct {
 	pollWaiters        []chan struct{}
 	wsClients          map[*wsBridgeClient]struct{}
 	wsSeq              uint64
+	wsReadTimeout      time.Duration
+	wsPingInterval     time.Duration
+	wsPingTimeout      time.Duration
 	lastWSDisconnected time.Time
 	lastExtensionSeen  time.Time
 	extensionTabs      []BrowserTabSummary
@@ -68,6 +73,7 @@ func NewService(opts Options) *Service {
 		options:       opts,
 		storage:       st,
 		logger:        logger,
+		redactor:      browser.NewRedactionRegistry(),
 		pluginEnabled: true,
 		events:        []EventRecord{},
 		catalog:       []WatchRuleCatalogEntry{},
@@ -311,9 +317,11 @@ func (s *Service) Overview(ctx context.Context) Overview {
 	distDir := s.resolveExtensionDistDir()
 	zipReady := distDir != ""
 	s.mu.Lock()
+	staleWS := s.pruneStaleWSClientsLocked(time.Now())
 	extOnline, extTransport, extLastSeen, extTabs := s.extensionStatusLocked()
 	seriesCount := len(s.series)
 	s.mu.Unlock()
+	closeStaleWSClients(staleWS)
 
 	var botInfo *PluginBotInfo
 	if s.options.BotController != nil {
@@ -1136,6 +1144,12 @@ func (s *Service) IngestEvent(ctx context.Context, req IngestEventRequest) (Even
 			req.Source = "dom"
 		}
 	}
+
+	// Enforce global privacy redaction (builtin PII/secrets + custom terms + vault secrets + site policy)
+	// before persisting event records, saving screenshots/datasets, or dispatching to Agent/Todo/IM.
+	red := s.newRedactor(ctx, "websentinel:event:"+strings.TrimSpace(req.RuleID), req.PageURL, req.PageTitle, "websentinel.event", "page_content")
+	req = redactIngestRequest(red, req)
+
 	ruleName := nonEmpty(strings.TrimSpace(req.RuleName), "网页哨兵")
 	summary := buildEventSummary(req)
 
@@ -1307,6 +1321,7 @@ func (s *Service) IngestEvent(ctx context.Context, req IngestEventRequest) (Even
 	}
 
 	// 6. Persist into ring buffer & notify Astrorder UI via EventHub
+	red.RecordAudit(ctx, PluginID, "网页哨兵事件")
 	s.mu.Lock()
 	s.events = append([]EventRecord{record}, s.events...)
 	if len(s.events) > maxPersistedEvents {
@@ -1397,10 +1412,13 @@ func (s *Service) saveBase64Screenshot(ctx context.Context, rawShot, namePrefix 
 
 func (s *Service) executeAgentAction(ctx context.Context, req IngestEventRequest, rec EventRecord) ActionOutcome {
 	spec := req.Actions.Agent
+	red := s.newRedactor(ctx, nonEmpty(strings.TrimSpace(spec.SessionKey), "websentinel:agent"), rec.PageURL, rec.PageTitle, "websentinel.agent", "page_content")
 	prompt := RenderTemplate(spec.PromptTemplate, req)
 	if prompt == "" {
 		prompt = buildDefaultAgentPrompt(req)
 	}
+	prompt = red.Text(prompt)
+	defer red.RecordAudit(ctx, nonEmpty(strings.TrimSpace(spec.AgentID), PluginID), "网页哨兵 Agent 派发")
 	mode := strings.ToLower(strings.TrimSpace(spec.Mode))
 	if mode == "" {
 		if strings.TrimSpace(spec.Bot) != "" {
@@ -1635,6 +1653,7 @@ func (s *Service) executeIMAction(ctx context.Context, req IngestEventRequest, r
 	if s.options.IM == nil {
 		return ActionOutcome{Kind: "im", Status: "error", Error: "消息通道（im-bridge）未启用或未配置"}
 	}
+	red := s.newRedactor(ctx, "websentinel:im", rec.PageURL, rec.PageTitle, "websentinel.im", "page_content")
 	msg := RenderTemplate(spec.MessageTemplate, req)
 	if msg == "" {
 		lines := []string{
@@ -1649,6 +1668,8 @@ func (s *Service) executeIMAction(ctx context.Context, req IngestEventRequest, r
 		}
 		msg = strings.Join(lines, "\n")
 	}
+	msg = red.Text(msg)
+	defer red.RecordAudit(ctx, PluginID, "网页哨兵 IM 推送")
 
 	res, err := s.options.IM.Send(ctx, imbridge.SendRequest{
 		Channel:     strings.TrimSpace(spec.Channel),

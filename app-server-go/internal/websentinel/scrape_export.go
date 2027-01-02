@@ -229,20 +229,199 @@ func formatScrapeRowsCSVWithBOM(columns []string, rows []map[string]string) ([]b
 	return buf.Bytes(), nil
 }
 
-// exportRemoteScrapeResult writes one dedicated UTF-8 BOM CSV file for a single remote_scrape run
-// (i.e. one parameter set -> one file), and trims oversized inline previews
-// so Agents receive complete data on disk without overflowing context limits.
+func isPathWithinRoot(root, candidate string, allowEqual bool) bool {
+	absRoot, err1 := filepath.Abs(root)
+	absCand, err2 := filepath.Abs(candidate)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absRoot, absCand)
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return allowEqual
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return false
+	}
+	return true
+}
+
+// evalSymlinksWithMissingTail resolves symlinks for the deepest existing ancestor of p
+// and re-attaches the non-existent tail so containment checks catch symlink escapes even
+// before target directories or files are created.
+func evalSymlinksWithMissingTail(p string) (string, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	curr := filepath.Clean(abs)
+	var tail []string
+	for {
+		resolved, evalErr := filepath.EvalSymlinks(curr)
+		if evalErr == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return filepath.Clean(resolved), nil
+		}
+		if !os.IsNotExist(evalErr) {
+			return "", evalErr
+		}
+		parent := filepath.Dir(curr)
+		if parent == curr {
+			return abs, nil
+		}
+		tail = append(tail, filepath.Base(curr))
+		curr = parent
+	}
+}
+
+func validateExportPathFragment(raw string) error {
+	if strings.ContainsRune(raw, 0) {
+		return fmt.Errorf("%w: export path contains null byte", ErrInvalid)
+	}
+	// Reject Windows-style traversal segments even when running on POSIX hosts.
+	norm := strings.ReplaceAll(raw, "\\", "/")
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == ".." {
+			return fmt.Errorf("%w: export path must not contain '..' traversal segments", ErrInvalid)
+		}
+	}
+	return nil
+}
+
+// resolveControlledExportPath confines output_dir and output_path strictly inside baseDir,
+// blocking directory traversal, absolute paths outside baseDir, symlink escapes, and non-CSV targets.
+func resolveControlledExportPath(baseDir, outputDir, outputPath, autoName string, now time.Time) (string, error) {
+	cleanBase := strings.TrimSpace(baseDir)
+	if cleanBase == "" {
+		cleanBase = filepath.Join(os.TempDir(), "astrorder-web-sentinel")
+	}
+	absBase, err := filepath.Abs(cleanBase)
+	if err != nil {
+		return "", fmt.Errorf("%w: resolve export base directory: %v", ErrInvalid, err)
+	}
+	realBase, err := evalSymlinksWithMissingTail(absBase)
+	if err != nil {
+		return "", fmt.Errorf("%w: resolve export base symlinks: %v", ErrInvalid, err)
+	}
+
+	rawOutDir := strings.TrimSpace(outputDir)
+	rawOutPath := strings.TrimSpace(outputPath)
+	if rawOutDir != "" {
+		if err := validateExportPathFragment(rawOutDir); err != nil {
+			return "", err
+		}
+	}
+	if rawOutPath != "" {
+		if err := validateExportPathFragment(rawOutPath); err != nil {
+			return "", err
+		}
+	}
+
+	resolveSubDir := func(rawDir string) (string, error) {
+		cleanDir := filepath.Clean(rawDir)
+		var candidate string
+		if filepath.IsAbs(cleanDir) {
+			candidate = cleanDir
+		} else {
+			candidate = filepath.Join(absBase, cleanDir)
+		}
+		if !isPathWithinRoot(absBase, candidate, true) {
+			return "", fmt.Errorf("%w: output_dir %q escapes controlled export directory", ErrInvalid, rawDir)
+		}
+		realCand, evalErr := evalSymlinksWithMissingTail(candidate)
+		if evalErr != nil {
+			return "", fmt.Errorf("%w: invalid output_dir %q: %v", ErrInvalid, rawDir, evalErr)
+		}
+		if !isPathWithinRoot(realBase, realCand, true) {
+			return "", fmt.Errorf("%w: output_dir %q resolves outside controlled export directory", ErrInvalid, rawDir)
+		}
+		return realCand, nil
+	}
+
+	var candidateTarget string
+	if rawOutPath != "" {
+		cleanOut := filepath.Clean(rawOutPath)
+		if filepath.IsAbs(cleanOut) {
+			candidateTarget = cleanOut
+		} else if rawOutDir != "" {
+			dir, dirErr := resolveSubDir(rawOutDir)
+			if dirErr != nil {
+				return "", dirErr
+			}
+			candidateTarget = filepath.Join(dir, cleanOut)
+		} else {
+			candidateTarget = filepath.Join(absBase, cleanOut)
+		}
+		baseName := filepath.Base(candidateTarget)
+		if baseName == "" || baseName == "." || baseName == ".." || strings.HasPrefix(baseName, ".") {
+			return "", fmt.Errorf("%w: invalid export filename %q", ErrInvalid, baseName)
+		}
+		ext := filepath.Ext(baseName)
+		if ext == "" {
+			candidateTarget += ".csv"
+		} else if !strings.EqualFold(ext, ".csv") {
+			return "", fmt.Errorf("%w: export output_path must use .csv extension (got %q)", ErrInvalid, ext)
+		}
+	} else {
+		var dir string
+		if rawOutDir != "" {
+			resolvedDir, dirErr := resolveSubDir(rawOutDir)
+			if dirErr != nil {
+				return "", dirErr
+			}
+			dir = resolvedDir
+		} else {
+			dir = filepath.Join(realBase, "exports", now.Format("2006-01-02"))
+		}
+		candidateTarget = filepath.Join(dir, autoName)
+	}
+
+	absTarget, err := filepath.Abs(candidateTarget)
+	if err != nil {
+		return "", fmt.Errorf("%w: resolve export path: %v", ErrInvalid, err)
+	}
+	if !isPathWithinRoot(absBase, absTarget, false) && !isPathWithinRoot(realBase, absTarget, false) {
+		return "", fmt.Errorf("%w: output_path %q escapes controlled export directory", ErrInvalid, rawOutPath)
+	}
+
+	// Reject existing symlinks or directories directly at the target path.
+	if linfo, lerr := os.Lstat(absTarget); lerr == nil {
+		if linfo.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("%w: export target must not be a symlink", ErrInvalid)
+		}
+		if linfo.IsDir() {
+			return "", fmt.Errorf("%w: export target is a directory", ErrInvalid)
+		}
+	}
+
+	realTarget, err := evalSymlinksWithMissingTail(absTarget)
+	if err != nil {
+		return "", fmt.Errorf("%w: resolve export target symlinks: %v", ErrInvalid, err)
+	}
+	if !isPathWithinRoot(realBase, realTarget, false) {
+		return "", fmt.Errorf("%w: output_path %q resolves outside controlled export directory", ErrInvalid, rawOutPath)
+	}
+	return realTarget, nil
+}
+
+// exportRemoteScrapeResult redacts scraped rows with Astrorder's global privacy engine,
+// writes one dedicated UTF-8 BOM CSV file inside the controlled export directory,
+// and trims oversized inline previews so Agents receive complete data on disk safely.
 func (s *Service) exportRemoteScrapeResult(
 	ctx context.Context,
 	payload map[string]any,
 	data map[string]any,
-) {
+) error {
 	if len(data) == 0 {
-		return
+		return nil
 	}
 	columns, rows := extractScrapeColumnsAndRows(data)
 	if len(rows) == 0 || len(columns) == 0 {
-		return
+		return nil
 	}
 
 	params := extractStringMapFromAny(payload["params"])
@@ -253,62 +432,47 @@ func (s *Service) exportRemoteScrapeResult(
 	}
 
 	now := time.Now()
+	pageURL := nonEmpty(stringField(data, "page_url"), stringField(payload, "target_url"))
 	taskName := strings.TrimSpace(stringField(data, "task_name"))
-	autoName := buildPerParamCSVFileName(now, taskName, params)
 
+	// Apply global privacy redaction BEFORE writing CSV to disk and BEFORE returning inline rows to Agent.
+	red := s.newRedactor(ctx, "websentinel:scrape", pageURL, taskName, "websentinel.scrape", "file")
+	taskName = red.Text(taskName)
+	if taskName != "" {
+		data["task_name"] = taskName
+	}
+	if len(params) > 0 {
+		params = red.StringMap(params)
+	}
+	redactedRows := make([]map[string]string, len(rows))
+	for i, row := range rows {
+		redactedRows[i] = red.StringMap(row)
+	}
+	rows = redactedRows
+	red.RecordAudit(ctx, PluginID, "网页采集落盘数据")
+
+	autoName := buildPerParamCSVFileName(now, taskName, params)
 	baseDir := s.defaultScrapeExportBaseDir(ctx)
 	outputPath := strings.TrimSpace(stringField(payload, "output_path"))
 	outputDir := strings.TrimSpace(stringField(payload, "output_dir"))
 
-	var targetPath string
-	if outputPath != "" {
-		cleanOut := filepath.Clean(outputPath)
-		if !filepath.IsAbs(cleanOut) {
-			if outputDir != "" {
-				dir := filepath.Clean(outputDir)
-				if !filepath.IsAbs(dir) {
-					dir = filepath.Join(baseDir, dir)
-				}
-				cleanOut = filepath.Join(dir, cleanOut)
-			} else {
-				cleanOut = filepath.Join(baseDir, cleanOut)
-			}
-		}
-		if strings.EqualFold(filepath.Ext(cleanOut), "") {
-			cleanOut += ".csv"
-		}
-		targetPath = cleanOut
-	} else {
-		dir := ""
-		if outputDir != "" {
-			cleanDir := filepath.Clean(outputDir)
-			if filepath.IsAbs(cleanDir) {
-				dir = cleanDir
-			} else {
-				dir = filepath.Join(baseDir, cleanDir)
-			}
-		} else {
-			dir = filepath.Join(baseDir, "exports", now.Format("2006-01-02"))
-		}
-		targetPath = filepath.Join(dir, autoName)
-	}
-
-	if absPath, err := filepath.Abs(targetPath); err == nil {
-		targetPath = absPath
+	targetPath, err := resolveControlledExportPath(baseDir, outputDir, outputPath, autoName, now)
+	if err != nil {
+		return err
 	}
 
 	csvBytes, err := formatScrapeRowsCSVWithBOM(columns, rows)
 	if err != nil {
 		s.logger.Warn("format remote scrape csv failed", "error", err)
-		return
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
 		s.logger.Warn("create remote scrape export dir failed", "dir", filepath.Dir(targetPath), "error", err)
-		return
+		return err
 	}
 	if err := os.WriteFile(targetPath, csvBytes, 0o644); err != nil {
 		s.logger.Warn("write remote scrape csv failed", "path", targetPath, "error", err)
-		return
+		return err
 	}
 
 	data["csv_path"] = targetPath
@@ -329,7 +493,10 @@ func (s *Service) exportRemoteScrapeResult(
 			targetPath,
 			remoteScrapeInlinePreviewCap,
 		)
+	} else {
+		data["rows"] = rows
 	}
+	return nil
 }
 
 func decodeSyncedScrapeTaskSummaries(raw json.RawMessage) []SavedScrapeTaskSummary {

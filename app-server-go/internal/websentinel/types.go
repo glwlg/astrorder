@@ -108,19 +108,20 @@ type BotDispatchResult struct {
 
 // Options configures the builtin Web Sentinel plugin service.
 type Options struct {
-	Store            *store.Store
-	SessionSubmit    SessionSubmitter
-	SessionSpawner   SessionSpawner
-	AttachmentSaver  AttachmentSaver
-	EventPub         EventPublisher
-	IM               IMSender
-	BotDispatcher    BotDispatcher
-	BotController    PluginBotController
-	TodoCreator      TodoCreator
-	DefaultWorkspace string
-	ServerURL        string
-	ExtensionDistDir string
-	Logger           *slog.Logger
+	Store               *store.Store
+	SessionSubmit       SessionSubmitter
+	SessionSpawner      SessionSpawner
+	AttachmentSaver     AttachmentSaver
+	EventPub            EventPublisher
+	IM                  IMSender
+	BotDispatcher       BotDispatcher
+	BotController       PluginBotController
+	TodoCreator         TodoCreator
+	SecretValueProvider func() map[string]string
+	DefaultWorkspace    string
+	ServerURL           string
+	ExtensionDistDir    string
+	Logger              *slog.Logger
 }
 
 // EventDiff summarizes what changed on a monitored webpage or API response.

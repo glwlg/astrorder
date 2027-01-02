@@ -10,6 +10,7 @@ import {
   WS_READY_STATE_CLOSED,
   WS_READY_STATE_CONNECTING,
   WS_READY_STATE_OPEN,
+  WS_WELCOME_TIMEOUT_MS,
   type WsBridgeSocket,
   type WsCloseEventLike,
   type WsMessageEventLike,
@@ -452,6 +453,99 @@ describe('SentinelWsBridge', () => {
     expect(MockWebSocket.instances).toHaveLength(countBeforeDrop)
     await vi.advanceTimersByTimeAsync(1)
     expect(MockWebSocket.instances).toHaveLength(countBeforeDrop + 1)
+
+    bridge.dispose()
+  })
+
+  it('closes socket via welcome watchdog when server drops hello/welcome and triggers HTTP fallback after 3 timeouts', async () => {
+    vi.useFakeTimers()
+    const onHttpFallback = vi.fn()
+
+    const bridge = new SentinelWsBridge({
+      getSettings: () => makeSettings(),
+      getTabs: () => [],
+      getCatalogRules: () => [],
+      getVersion: () => '2.3.0',
+      onCommand: vi.fn(),
+      postResultFallback: vi.fn().mockResolvedValue(undefined),
+      syncCatalogFallback: vi.fn().mockResolvedValue({ ok: true }),
+      onHttpFallback,
+      WebSocketCtor: MockWebSocket,
+    })
+
+    await bridge.ensureConnected()
+    const expectedBackoffs = [1_000, 2_000, 4_000]
+    for (let i = 0; i < 3; i++) {
+      const sock = MockWebSocket.instances[i]
+      expect(sock).toBeDefined()
+      sock.simulateOpen()
+      expect(sock.sent[0]).toMatchObject({ type: 'hello' })
+
+      // Just before 8s welcome watchdog -> still open waiting for welcome
+      await vi.advanceTimersByTimeAsync(WS_WELCOME_TIMEOUT_MS - 1)
+      expect(sock.readyState).toBe(WS_READY_STATE_OPEN)
+      expect(bridge.isConnected()).toBe(false)
+
+      // At 8s -> welcome watchdog closes socket with 4001 and schedules reconnect
+      await vi.advanceTimersByTimeAsync(1)
+      expect(sock.readyState).toBe(WS_READY_STATE_CLOSED)
+      expect(sock.closedWith.some((c) => c.code === 4001 && c.reason === 'welcome timeout')).toBe(true)
+
+      if (i < 2) {
+        expect(onHttpFallback).not.toHaveBeenCalled()
+      } else {
+        expect(onHttpFallback).toHaveBeenCalledTimes(1)
+      }
+
+      await vi.advanceTimersByTimeAsync(expectedBackoffs[i])
+      expect(MockWebSocket.instances).toHaveLength(i + 2)
+    }
+
+    // Welcome arriving before 8s cancels the watchdog and keeps connection alive
+    const healthySock = MockWebSocket.instances[3]
+    healthySock.simulateOpen()
+    await vi.advanceTimersByTimeAsync(WS_WELCOME_TIMEOUT_MS / 2)
+    healthySock.simulateMessage({ type: 'welcome' })
+    expect(bridge.isConnected()).toBe(true)
+    await vi.advanceTimersByTimeAsync(WS_WELCOME_TIMEOUT_MS)
+    expect(bridge.isConnected()).toBe(true)
+    expect(healthySock.closedWith).toHaveLength(0)
+
+    bridge.dispose()
+  })
+
+  it('closes broken socket and schedules reconnect immediately when ping send throws', async () => {
+    vi.useFakeTimers()
+
+    const bridge = new SentinelWsBridge({
+      getSettings: () => makeSettings(),
+      getTabs: () => [],
+      getCatalogRules: () => [],
+      getVersion: () => '2.3.0',
+      onCommand: vi.fn(),
+      postResultFallback: vi.fn().mockResolvedValue(undefined),
+      syncCatalogFallback: vi.fn().mockResolvedValue({ ok: true }),
+      WebSocketCtor: MockWebSocket,
+    })
+
+    await bridge.ensureConnected()
+    const sock1 = MockWebSocket.instances[0]
+    sock1.simulateOpen()
+    sock1.simulateMessage({ type: 'welcome' })
+    expect(bridge.isConnected()).toBe(true)
+
+    // Simulate half-open broken socket whose send() throws during periodic ping
+    sock1.send = () => {
+      throw new Error('broken pipe')
+    }
+
+    await vi.advanceTimersByTimeAsync(WS_PING_INTERVAL_MS)
+    expect(bridge.isConnected()).toBe(false)
+    expect(sock1.closedWith.some((c) => c.code === 4000 && c.reason === 'ping send failed')).toBe(true)
+
+    // Reconnects after initial 1s backoff
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(MockWebSocket.instances).toHaveLength(2)
 
     bridge.dispose()
   })

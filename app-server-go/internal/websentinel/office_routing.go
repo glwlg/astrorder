@@ -107,6 +107,7 @@ func (s *Service) maybeRouteToOfficeHub(ctx context.Context, req IngestEventRequ
 		return &out
 	}
 
+	red := s.newRedactor(ctx, cfg.SessionKey, rec.PageURL, rec.PageTitle, "websentinel.office_hub", "page_content")
 	prompt := RenderTemplate(cfg.PromptTemplate, req)
 	if prompt == "" {
 		lines := []string{
@@ -131,6 +132,8 @@ func (s *Service) maybeRouteToOfficeHub(ctx context.Context, req IngestEventRequ
 		}
 		prompt = strings.Join(lines, "\n")
 	}
+	prompt = red.Text(prompt)
+	red.RecordAudit(ctx, strings.TrimSpace(parts[0]), "办公指挥中枢 OA 摘要")
 
 	payload := map[string]any{
 		"id":         "wsnt-hub-" + rec.ID,
@@ -172,14 +175,21 @@ func (s *Service) checkSentinelNoiseGate(ctx context.Context, rec EventRecord) (
 	if s == nil || s.options.Store == nil {
 		return "", false
 	}
+	red := s.newRedactor(ctx, "websentinel:noise_gate", rec.PageURL, rec.PageTitle, "websentinel.office_hub", "page_content")
+	redRuleName := red.Text(rec.RuleName)
+	redPageTitle := red.Text(rec.PageTitle)
+	redSummary := red.Text(rec.Summary)
+	redAdded := red.StringSlice(rec.Diff.AddedItems)
+	redRemoved := red.StringSlice(rec.Diff.RemovedItems)
+	red.RecordAudit(ctx, PluginID, "OA 噪音门控摘要")
 	res, err := decision.Evaluate(ctx, s.options.Store, decision.EvalRequest{
 		Feature: "websentinel.noise_gate",
 		State: map[string]any{
-			"rule_name":   rec.RuleName,
-			"page_title":  rec.PageTitle,
-			"summary":     rec.Summary,
-			"added_items": rec.Diff.AddedItems,
-			"removed":     rec.Diff.RemovedItems,
+			"rule_name":   redRuleName,
+			"page_title":  redPageTitle,
+			"summary":     redSummary,
+			"added_items": redAdded,
+			"removed":     redRemoved,
 		},
 		Questions: map[string]any{
 			"signal_type": map[string]any{
@@ -192,7 +202,7 @@ func (s *Service) checkSentinelNoiseGate(ctx context.Context, rec EventRecord) (
 				},
 			},
 		},
-		CacheKey:           rec.RuleName + "|" + rec.Summary,
+		CacheKey:           redRuleName + "|" + redSummary,
 		CacheTTL:           3 * time.Minute,
 		Timeout:            6 * time.Second,
 		RequireSafeChannel: true,

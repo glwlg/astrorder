@@ -74,6 +74,7 @@ import {
   createAutoClickWatcher,
   filterMatchingAutoClickRules,
 } from './auto-click'
+import { createSpaRouteWatcher } from './spa-route-watcher'
 
 const PICKER_HOST_ID = 'astrorder-web-sentinel-picker-host'
 const TOAST_HOST_ID = 'astrorder-web-sentinel-toast-host'
@@ -2036,6 +2037,13 @@ async function reloadMatchingRules() {
         r.enabled &&
         (matchesUrlPattern(href, r.urlPattern) || (topHref ? matchesUrlPattern(topHref, r.urlPattern) : false)),
     )
+    const activeIds = new Set(activeRules.map((r) => r.id))
+    for (const [ruleId, timerId] of Array.from(debounceTimers.entries())) {
+      if (!activeIds.has(ruleId)) {
+        window.clearTimeout(timerId)
+        debounceTimers.delete(ruleId)
+      }
+    }
     reconcileObserver()
     // Initial check on load for DOM/List rules
     for (const rule of activeRules) {
@@ -2172,18 +2180,19 @@ function recordCapturedXhrEntry(msg: {
       fromIframe: window.self !== window.top,
     }
     upsertCapturedXhrEntry(entry, msg.bodyText)
-    if (window.self !== window.top && window.top) {
+    if (window.self !== window.top) {
+      // Route iframe XHR entries via privileged extension IPC instead of window.top.postMessage(..., '*')
+      // so parent-frame page scripts cannot eavesdrop on iframe API responses.
       try {
-        window.top.postMessage(
-          {
-            __astrorderSentinelIframeXhr: 1,
+        void chrome.runtime
+          .sendMessage({
+            type: 'SENTINEL_IFRAME_XHR',
             entry,
             bodyText: msg.bodyText.slice(0, 256 * 1024),
-          },
-          '*',
-        )
+          })
+          .catch(() => {})
       } catch {
-        // ignore cross-frame postMessage errors
+        // ignore extension messaging errors
       }
     }
   } catch {
@@ -2282,23 +2291,25 @@ function replayApiFetchViaMainWorld(req: {
   body?: string
 }): Promise<{ ok: boolean; status: number; text: string; error?: string }> {
   return new Promise((resolve) => {
+    const port = ensureNetworkHookBridge()
+    if (!port) {
+      resolve({ ok: false, status: 0, text: '', error: '安全通信通道未建立（当前页面源受限）' })
+      return
+    }
     const reqId = `rep_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
     const timer = window.setTimeout(() => {
       pendingReplayResolvers.delete(reqId)
       resolve({ ok: false, status: 0, text: '', error: '页面主世界 API 回放超时 (15s)' })
     }, 15000)
     pendingReplayResolvers.set(reqId, { resolve, timer })
-    window.postMessage(
-      {
-        __astrorderSentinelReplayReq: 1,
-        reqId,
-        url: req.url,
-        method: req.method,
-        headers: req.headers || {},
-        body: req.body,
-      },
-      '*',
-    )
+    port.postMessage({
+      __astrorderSentinelReplayReq: 1,
+      reqId,
+      url: req.url,
+      method: req.method,
+      headers: req.headers || {},
+      body: req.body,
+    })
   })
 }
 
@@ -2836,37 +2847,74 @@ function previewHighlightSelectors(itemSelector: string, nextSelector?: string, 
 
 const netActivityTracker = createNetActivityTracker()
 
-// Listen for MAIN-world XHR / Fetch JSON tap, network activity tracker, iframe XHR mirror AND API Replay responses
-const handleWindowMessage = (event: MessageEvent) => {
-  const data = event.data as Record<string, unknown> | null
+let netHookBridgePort: MessagePort | null = null
+let netCaptureSessionActive = false
+
+function shouldEnableNetBodyCapture(): boolean {
+  return netCaptureSessionActive || activeRules.some((r) => r.captureMode === 'xhr')
+}
+
+function getOwnSafeOrigin(): string | null {
+  try {
+    const origin = window.location?.origin
+    if (!origin || origin === 'null') return null
+    return origin
+  } catch {
+    return null
+  }
+}
+
+function syncNetworkHookCaptureState() {
+  const port = ensureNetworkHookBridge()
+  if (!port) return
+  try {
+    port.postMessage({
+      __astrorderSentinelBridgeConfig: 1,
+      captureBodies: shouldEnableNetBodyCapture(),
+    })
+  } catch {
+    // ignore closed port
+  }
+}
+
+function ensureNetworkHookBridge(): MessagePort | null {
+  if (netHookBridgePort) return netHookBridgePort
+  const targetOrigin = getOwnSafeOrigin()
+  if (!targetOrigin || typeof MessageChannel === 'undefined') return null
+  try {
+    const channel = new MessageChannel()
+    channel.port1.onmessage = (ev: MessageEvent) => {
+      handlePrivateBridgeData(ev.data)
+    }
+    channel.port1.start()
+    netHookBridgePort = channel.port1
+    window.postMessage(
+      {
+        __astrorderSentinelBridgeInit: 1,
+        captureBodies: shouldEnableNetBodyCapture(),
+      },
+      targetOrigin,
+      [channel.port2],
+    )
+    return netHookBridgePort
+  } catch {
+    return null
+  }
+}
+
+function handlePrivateBridgeData(raw: unknown) {
+  const data = raw as Record<string, unknown> | null
   if (!data || typeof data !== 'object') return
 
   if (data.__astrorderSentinelNetActivity === 1) {
-    const sameOriginSource =
-      event.source === window ||
-      (Boolean(event.origin) && event.origin === window.location.origin)
-    if (sameOriginSource) {
-      netActivityTracker.record(data as NetActivityMessage)
-    }
+    netActivityTracker.record(data as NetActivityMessage)
     return
   }
 
-  if (window.self === window.top && data.__astrorderSentinelIframeXhr === 1 && data.entry && typeof data.entry === 'object') {
-    const iframeEntry = data.entry as CapturedXhrEntry
-    const iframeBody = typeof data.bodyText === 'string' ? data.bodyText : ''
-    if (iframeEntry.url && iframeEntry.method) {
-      upsertCapturedXhrEntry(iframeEntry, iframeBody)
-      recordRawXhrRequest({
-        url: iframeEntry.url,
-        method: iframeEntry.method,
-        requestHeaders: iframeEntry.requestHeaders,
-        requestBody: iframeEntry.requestBody,
-      })
-    }
+  if (data.__astrorderSentinelRouteChange === 1) {
+    spaRouteWatcher.notifyPossibleChange()
     return
   }
-
-  if (event.source !== window) return
 
   if (data.__astrorderSentinelReplayRes === 1 && typeof data.reqId === 'string') {
     const pending = pendingReplayResolvers.get(data.reqId)
@@ -2894,7 +2942,7 @@ const handleWindowMessage = (event: MessageEvent) => {
   }
   if (msg.__astrorderSentinelNet !== 1 || !msg.url) return
 
-  // Always record structured JSON API calls, interactive XHR picker entries & raw XHR replay blueprints
+  // Record sanitized JSON API calls, interactive XHR picker entries & raw XHR replay blueprints
   const recordedXhr = recordRawXhrRequest({
     url: msg.url,
     method: msg.method,
@@ -2967,6 +3015,25 @@ const handleWindowMessage = (event: MessageEvent) => {
     } catch {
       // Ignore non-JSON payloads
     }
+  }
+}
+
+// Listen only for pre-bridge same-window/same-origin activity ticks; all sensitive bodies & replays
+// traverse the private MessageChannel port established in ensureNetworkHookBridge().
+const handleWindowMessage = (event: MessageEvent) => {
+  if (event.source !== window) return
+  const expectedOrigin = getOwnSafeOrigin()
+  if (!expectedOrigin || event.origin !== expectedOrigin) return
+  const data = event.data as Record<string, unknown> | null
+  if (!data || typeof data !== 'object') return
+
+  if (data.__astrorderSentinelNetActivity === 1) {
+    netActivityTracker.record(data as NetActivityMessage)
+    return
+  }
+
+  if (data.__astrorderSentinelRouteChange === 1) {
+    spaRouteWatcher.notifyPossibleChange()
   }
 }
 window.addEventListener('message', handleWindowMessage)
@@ -4315,6 +4382,15 @@ const autoClickWatcher = createAutoClickWatcher(document, {
   },
 })
 
+const spaRouteWatcher = createSpaRouteWatcher(
+  window,
+  () => {
+    void reloadMatchingRules().then(() => syncNetworkHookCaptureState())
+    void reloadAutoClickRules()
+  },
+  { hookHistory: true },
+)
+
 async function reloadAutoClickRules() {
   try {
     const all = await getAutoClickRules()
@@ -4466,6 +4542,8 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
   }
 
   if (message.type === 'SENTINEL_SNIFF_PAGE') {
+    netCaptureSessionActive = true
+    syncNetworkHookCaptureState()
     try {
       const sniff = sniffCurrentPage()
       if (window.self !== window.top) {
@@ -4496,12 +4574,16 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
   }
 
   if (message.type === 'SENTINEL_GET_RECORDED_APIS') {
+    netCaptureSessionActive = true
+    syncNetworkHookCaptureState()
     if (window.self !== window.top) return false
     sendResponse({ ok: true, apis: recordedApiCalls.slice(0, 15) })
     return false
   }
 
   if (message.type === 'SENTINEL_GET_CAPTURED_XHRS') {
+    netCaptureSessionActive = true
+    syncNetworkHookCaptureState()
     if (window.self !== window.top) return false
     sendResponse({
       ok: true,
@@ -4839,13 +4921,36 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
     return false
   }
 
+  if (message.type === 'SENTINEL_URL_CHANGED') {
+    const nextUrl = typeof message.url === 'string' ? message.url : undefined
+    spaRouteWatcher.notifyPossibleChange(nextUrl)
+    sendResponse({ ok: true })
+    return false
+  }
+
+  if (message.type === 'SENTINEL_IFRAME_XHR_RELAY' && window.self === window.top) {
+    const iframeEntry = message.entry as CapturedXhrEntry | undefined
+    const iframeBody = typeof message.bodyText === 'string' ? message.bodyText : ''
+    if (iframeEntry && iframeEntry.url && iframeEntry.method) {
+      upsertCapturedXhrEntry(iframeEntry, iframeBody)
+      recordRawXhrRequest({
+        url: iframeEntry.url,
+        method: iframeEntry.method,
+        requestHeaders: iframeEntry.requestHeaders,
+        requestBody: iframeEntry.requestBody,
+      })
+    }
+    sendResponse({ ok: true })
+    return false
+  }
+
   return false
 }
 
 const handleStorageChanged: Parameters<typeof chrome.storage.onChanged.addListener>[0] = (changes, areaName) => {
   if (areaName !== 'local') return
   if (changes.ws_rules_v1) {
-    void reloadMatchingRules()
+    void reloadMatchingRules().then(() => syncNetworkHookCaptureState())
   }
   if (changes.ws_auto_click_rules_v1) {
     void reloadAutoClickRules()
@@ -4859,10 +4964,15 @@ sentinelWin.__ASTRORDER_SENTINEL_TEARDOWN__ = () => {
     window.removeEventListener('message', handleWindowMessage)
     chrome.runtime.onMessage.removeListener(handleRuntimeMessage)
     chrome.storage.onChanged.removeListener(handleStorageChanged)
+    if (netHookBridgePort) {
+      netHookBridgePort.close()
+      netHookBridgePort = null
+    }
   } catch {
     // ignore
   }
   netActivityTracker.reset()
+  spaRouteWatcher.destroy()
   autoClickWatcher.destroy()
   if (mutationTimer) {
     window.clearTimeout(mutationTimer)
@@ -4880,5 +4990,6 @@ sentinelWin.__ASTRORDER_SENTINEL_TEARDOWN__ = () => {
   stopVisualPicker()
 }
 
-void reloadMatchingRules()
+ensureNetworkHookBridge()
+void reloadMatchingRules().then(() => syncNetworkHookCaptureState())
 void reloadAutoClickRules()

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ScrapeActionStep } from '../shared/types'
 import {
+  isContentScriptDisconnectedError,
   isNavigationChannelError,
   isTabClosedError,
   runPreStepsWithReloadResilience,
@@ -8,15 +9,27 @@ import {
   type PreStepsRunnerDeps,
 } from './pre-steps-runner'
 
-function createFakeNavObserver(initial?: { started?: boolean; completed?: boolean }) {
+function createFakeNavObserver(initial?: { started?: boolean; completed?: boolean; confirmResult?: boolean }) {
   let started = Boolean(initial?.started)
   let completed = Boolean(initial?.completed)
   let disposed = false
   let waitCalls = 0
+  let confirmCalls = 0
 
   const observer: NavigationObserver = {
     didStartNavigating: () => started,
     didCompleteNavigation: () => completed,
+    confirmNavigation:
+      initial?.confirmResult !== undefined
+        ? async () => {
+            confirmCalls++
+            const confirmed = Boolean(initial.confirmResult)
+            if (confirmed) {
+              started = true
+            }
+            return started || confirmed
+          }
+        : undefined,
     waitForComplete: async () => {
       waitCalls++
       started = true
@@ -33,20 +46,30 @@ function createFakeNavObserver(initial?: { started?: boolean; completed?: boolea
       started = true
     },
     getWaitCalls: () => waitCalls,
+    getConfirmCalls: () => confirmCalls,
     isDisposed: () => disposed,
   }
 }
 
 describe('pre-steps-runner reload resilience', () => {
-  it('classifies navigation channel teardown vs tab closed errors accurately', () => {
+  it('classifies navigation channel teardown vs content-script disconnect vs tab closed errors accurately', () => {
     expect(
       isNavigationChannelError(
         new Error('A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received'),
       ),
     ).toBe(true)
-    expect(isNavigationChannelError(new Error('Could not establish connection. Receiving end does not exist.'))).toBe(true)
     expect(isNavigationChannelError(new Error('The frame was removed.'))).toBe(true)
+
+    // Receiving end missing / could not establish connection MUST be classified as disconnect, NOT reload!
+    expect(isNavigationChannelError(new Error('Could not establish connection. Receiving end does not exist.'))).toBe(
+      false,
+    )
+    expect(
+      isContentScriptDisconnectedError(new Error('Could not establish connection. Receiving end does not exist.')),
+    ).toBe(true)
+
     expect(isNavigationChannelError(new Error('No tab with id: 123.'))).toBe(false)
+    expect(isContentScriptDisconnectedError(new Error('No tab with id: 123.'))).toBe(false)
     expect(isTabClosedError(new Error('No tab with id: 123.'))).toBe(true)
   })
 
@@ -206,5 +229,81 @@ describe('pre-steps-runner reload resilience', () => {
     expect(res.reloadedCount).toBe(1)
     expect(res.executedCount).toBe(2)
     expect(sendSingleStep).toHaveBeenCalledTimes(1)
+  })
+
+  it('re-injects and retries instead of faking reload success when content script disconnects without navigation', async () => {
+    const steps: ScrapeActionStep[] = [
+      { id: 's1', type: 'select', label: '切换店铺', selector: '.shop-switcher', paramKey: 'shop', ms: 200 },
+    ]
+    let ensureCalls = 0
+    let attempts = 0
+    const sendSingleStep = vi.fn(async () => {
+      attempts++
+      if (attempts === 1) {
+        throw new Error('Could not establish connection. Receiving end does not exist.')
+      }
+      return { ok: true, executedCount: 1, logs: ['✓ 切换店铺：已选择「二店」'] }
+    })
+
+    const nav = createFakeNavObserver({ confirmResult: false })
+    const res = await runPreStepsWithReloadResilience(steps, { shop: '二店' }, {
+      ensureContentScript: async () => {
+        ensureCalls++
+      },
+      sendSingleStep,
+      waitForTabCompleteIfLoading: async () => {},
+      tabExists: async () => true,
+      watchNavigation: () => nav.observer,
+      sleep: async () => {},
+      pollIntervalMs: 20,
+    })
+
+    expect(res.ok).toBe(true)
+    expect(res.reloadedCount).toBe(0)
+    expect(res.executedCount).toBe(1)
+    expect(sendSingleStep).toHaveBeenCalledTimes(2)
+    expect(ensureCalls).toBeGreaterThanOrEqual(2)
+    expect(res.logs.join('\n')).not.toContain('已触发页面刷新/跳转')
+    expect(res.logs.join('\n')).toContain('已选择「二店」')
+  })
+
+  it('fails honestly when content script stays disconnected or channel closes without any page navigation', async () => {
+    const steps: ScrapeActionStep[] = [
+      { id: 's1', type: 'click', label: '切换店铺', selector: '.shop-btn', ms: 200 },
+    ]
+
+    // Case A: persistent "Receiving end does not exist"
+    const resDisconnected = await runPreStepsWithReloadResilience(steps, {}, {
+      ensureContentScript: async () => {},
+      sendSingleStep: async () => {
+        throw new Error('Could not establish connection. Receiving end does not exist.')
+      },
+      waitForTabCompleteIfLoading: async () => {},
+      tabExists: async () => true,
+      watchNavigation: () => createFakeNavObserver({ confirmResult: false }).observer,
+      sleep: async () => {},
+      pollIntervalMs: 20,
+    })
+    expect(resDisconnected.ok).toBe(false)
+    expect(resDisconnected.executedCount).toBe(0)
+    expect(resDisconnected.reloadedCount).toBe(0)
+    expect(resDisconnected.error).toContain('内容脚本失联')
+
+    // Case B: channel closed mid-flight, but confirmNavigation confirms NO reload/URL change occurred
+    const resCrashNoNav = await runPreStepsWithReloadResilience(steps, {}, {
+      ensureContentScript: async () => {},
+      sendSingleStep: async () => {
+        throw new Error('The message channel closed before a response was received')
+      },
+      waitForTabCompleteIfLoading: async () => {},
+      tabExists: async () => true,
+      watchNavigation: () => createFakeNavObserver({ confirmResult: false }).observer,
+      sleep: async () => {},
+      pollIntervalMs: 20,
+    })
+    expect(resCrashNoNav.ok).toBe(false)
+    expect(resCrashNoNav.executedCount).toBe(0)
+    expect(resCrashNoNav.reloadedCount).toBe(0)
+    expect(resCrashNoNav.error).toContain('未检测到页面刷新/跳转')
   })
 })

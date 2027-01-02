@@ -4066,6 +4066,9 @@ function kickWatchdogIfStale() {
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === REMOTE_BRIDGE_ALARM_NAME) {
     void wsBridge.ensureConnected({ force: true })
+    if (!wsBridge.isConnected() && !wsBridge.isAuthPaused() && wsBridge.getConsecutiveOpenFailures() >= 3) {
+      void ensureHttpPollFallback()
+    }
     return
   }
   if (alarm.name !== PATROL_ALARM_NAME) return
@@ -4309,6 +4312,42 @@ function createTabNavigationObserver(tabId: number): NavigationObserver {
   return {
     didStartNavigating: () => started,
     didCompleteNavigation: () => completed,
+    confirmNavigation: async (probeMs = 450) => {
+      if (started) return true
+      if (disposed) return false
+      const deadline = Date.now() + Math.max(80, probeMs)
+      while (!disposed) {
+        if (started) return true
+        const curTab = await chrome.tabs.get(tabId).catch(() => null)
+        if (!curTab) return false
+        if (curTab.status === 'loading') {
+          started = true
+          completed = false
+          return true
+        }
+        if (curTab.url && initialUrl && curTab.url !== initialUrl) {
+          started = true
+          completed = curTab.status === 'complete'
+          return true
+        }
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) break
+        const waitSlice = Math.min(80, remaining)
+        await new Promise<void>((resolve) => {
+          let settled = false
+          const done = () => {
+            if (settled) return
+            settled = true
+            clearTimeout(timer)
+            waiters.delete(done)
+            resolve()
+          }
+          const timer = setTimeout(done, waitSlice)
+          waiters.add(done)
+        })
+      }
+      return started
+    },
     waitForComplete: async (timeoutMs: number, expectSoon = false) => {
       if (disposed) return { reloaded: started, timedOut: false }
       const deadline = Date.now() + Math.max(1000, timeoutMs)
@@ -4331,7 +4370,7 @@ function createTabNavigationObserver(tabId: number): NavigationObserver {
             return { reloaded: true, timedOut: false }
           }
           if (!expectSoon || Date.now() >= expectDeadline) {
-            return { reloaded: expectSoon, timedOut: false }
+            return { reloaded: started, timedOut: false }
           }
         }
         const waitSlice = Math.min(250, Math.max(20, deadline - Date.now()))
@@ -6825,6 +6864,7 @@ async function ensureHttpPollFallback(): Promise<void> {
   remotePollRunning = true
   try {
     let consecutiveErrors = 0
+    let consecutiveFastEmpties = 0
     // Fallback HTTP long-poll ONLY used when persistent WebSocket fails to upgrade 3x in a row
     // (e.g. restrictive corporate proxy stripping WS); stops immediately once WS reconnects.
     for (let round = 0; round < 10; round++) {
@@ -6837,9 +6877,12 @@ async function ensureHttpPollFallback(): Promise<void> {
       }
       try {
         const tabs = await collectOpenTabSummaries()
+        const startedAt = Date.now()
         const res = await pollRemoteCommands(settings, tabs, 14)
+        const elapsedMs = Date.now() - startedAt
         consecutiveErrors = 0
         if (res.commands && res.commands.length > 0) {
+          consecutiveFastEmpties = 0
           for (const cmd of res.commands) {
             if (cmd.expires_at) {
               const expMs = Date.parse(cmd.expires_at)
@@ -6849,6 +6892,12 @@ async function ensureHttpPollFallback(): Promise<void> {
             }
             void executeRemoteCommand(settings, cmd)
           }
+        } else if (elapsedMs < 1_000) {
+          // Guard against proxy/server short-circuiting long-poll: back off so 10 rounds never burn in <100ms.
+          consecutiveFastEmpties += 1
+          await new Promise((r) => setTimeout(r, Math.min(5_000, 1_000 * consecutiveFastEmpties)))
+        } else {
+          consecutiveFastEmpties = 0
         }
       } catch {
         consecutiveErrors += 1
@@ -6863,8 +6912,25 @@ async function ensureHttpPollFallback(): Promise<void> {
   }
 }
 
-// Keep newly loaded watched tabs exempt from Chrome/Edge Memory Saver discarding
+// Keep newly loaded watched tabs exempt from Chrome/Edge Memory Saver discarding,
+// and notify content scripts on SPA URL transitions (`history.pushState`/`replaceState`/hash).
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.url && /^https?:\/\//i.test(changeInfo.url)) {
+    void chrome.tabs
+      .sendMessage(tabId, {
+        type: 'SENTINEL_URL_CHANGED',
+        url: changeInfo.url,
+      })
+      .catch(() => {})
+    if (tab.autoDiscardable !== false) {
+      void (async () => {
+        const rules = await getRules()
+        if (rules.some((r) => r.enabled && findMatchingOpenTabs(r, [tab]).length > 0)) {
+          await chrome.tabs.update(tabId, { autoDiscardable: false }).catch(() => {})
+        }
+      })()
+    }
+  }
   if (changeInfo.status !== 'complete' || !tab.url || !/^https?:\/\//i.test(tab.url)) return
   void wsBridge.ensureConnected()
   if (tab.autoDiscardable === false) return

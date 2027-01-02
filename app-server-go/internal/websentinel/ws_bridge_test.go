@@ -625,3 +625,238 @@ func TestWSBridgeFlushesPendingOnConnectAndPrefersLatestClient(t *testing.T) {
 		return !online
 	}, "instant offline after last WS client disconnects")
 }
+
+func TestHTTPCommandsPollSupportsBodyWaitSecAndQueryWait(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	st := openTestStore(t)
+	svc := NewService(Options{Store: st})
+	token, _, err := svc.EnsureToken(ctx)
+	if err != nil {
+		t.Fatalf("EnsureToken: %v", err)
+	}
+	srv, _ := newBridgeTestServer(t, svc)
+
+	doPoll := func(pathSuffix, body string) (time.Duration, []RemoteCommand) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+BridgePrefix+"/commands/poll"+pathSuffix, strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("new poll req: %v", err)
+		}
+		req.Header.Set("Origin", "chrome-extension://abcdefghijklmnop")
+		req.Header.Set("X-Web-Sentinel-Token", token)
+		req.Header.Set("Content-Type", "application/json")
+		started := time.Now()
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatalf("do poll req: %v", err)
+		}
+		defer resp.Body.Close()
+		elapsed := time.Since(started)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("poll status=%d, want 200", resp.StatusCode)
+		}
+		var out struct {
+			OK       bool            `json:"ok"`
+			Commands []RemoteCommand `json:"commands"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode poll response: %v", err)
+		}
+		if !out.OK {
+			t.Fatalf("expected ok=true in poll response")
+		}
+		return elapsed, out.Commands
+	}
+
+	// 1. Body-only wait_sec=1 must genuinely long-poll (not return in <100ms) and wake on command dispatch.
+	type pollRes struct {
+		elapsed time.Duration
+		cmds    []RemoteCommand
+	}
+	resCh := make(chan pollRes, 1)
+	go func() {
+		elapsed, cmds := doPoll("", `{"tabs":[{"id":1,"title":"ERP","url":"https://erp.local"}],"wait_sec":1}`)
+		resCh <- pollRes{elapsed: elapsed, cmds: cmds}
+	}()
+
+	waitUntil(t, 2*time.Second, func() bool {
+		svc.mu.Lock()
+		defer svc.mu.Unlock()
+		return len(svc.pollWaiters) == 1
+	}, "body wait_sec long-poll waiter registered")
+
+	dispatchDone := make(chan struct{})
+	go func() {
+		defer close(dispatchDone)
+		_, _ = svc.DispatchRemoteCommand(ctx, "list_tabs", nil, 3*time.Second)
+	}()
+
+	got := <-resCh
+	if len(got.cmds) != 1 || got.cmds[0].Action != "list_tabs" {
+		t.Fatalf("expected 1 list_tabs command woken via body wait_sec, got %+v", got.cmds)
+	}
+	_ = svc.CompleteRemoteCommand(RemoteCommandResult{CommandID: got.cmds[0].ID, OK: true})
+	<-dispatchDone
+
+	// 2. Idle body wait_sec=1 blocks ~1s instead of spinning immediately.
+	idleElapsed, idleCmds := doPoll("", `{"tabs":[],"wait_sec":1}`)
+	if len(idleCmds) != 0 {
+		t.Fatalf("expected 0 idle commands, got %+v", idleCmds)
+	}
+	if idleElapsed < 750*time.Millisecond {
+		t.Fatalf("expected body wait_sec=1 to long-poll ~1s, returned too fast in %v", idleElapsed)
+	}
+
+	// 3. Query ?wait=1 also long-polls when body omits wait_sec.
+	queryElapsed, queryCmds := doPoll("?wait=1", `{"tabs":[]}`)
+	if len(queryCmds) != 0 {
+		t.Fatalf("expected 0 idle commands on ?wait=1, got %+v", queryCmds)
+	}
+	if queryElapsed < 750*time.Millisecond {
+		t.Fatalf("expected ?wait=1 to long-poll ~1s, returned too fast in %v", queryElapsed)
+	}
+}
+
+func TestWSBridgeReadTimeoutEvictsZombieClient(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	st := openTestStore(t)
+	svc := NewService(Options{Store: st})
+	svc.mu.Lock()
+	svc.wsReadTimeout = 180 * time.Millisecond
+	svc.wsPingInterval = 5 * time.Second // isolate read-timeout path
+	svc.wsPingTimeout = 1 * time.Second
+	svc.mu.Unlock()
+
+	token, _, err := svc.EnsureToken(ctx)
+	if err != nil {
+		t.Fatalf("EnsureToken: %v", err)
+	}
+	_, wsURL := newBridgeTestServer(t, svc)
+	extHeaders := http.Header{"Origin": []string{"chrome-extension://abcdefghijklmnop"}}
+
+	conn, _, err := dialWSBridge(t, ctx, wsURL, extHeaders)
+	if err != nil {
+		t.Fatalf("dial ws: %v", err)
+	}
+	defer conn.CloseNow()
+
+	writeWSJSON(t, ctx, conn, map[string]any{"type": "hello", "token": token})
+	_ = readWSJSON(t, ctx, conn) // welcome
+	if online, _, _ := svc.ExtensionStatus(); !online {
+		t.Fatal("expected online right after hello/welcome")
+	}
+
+	// Stay completely silent past wsReadTimeout -> server must evict zombie client and go offline.
+	waitUntil(t, 2*time.Second, func() bool {
+		svc.mu.Lock()
+		n := len(svc.wsClients)
+		svc.mu.Unlock()
+		online, _, _ := svc.ExtensionStatus()
+		return n == 0 && !online
+	}, "zombie client evicted after read timeout")
+}
+
+func TestWSBridgeServerPingTimeoutEvictsUnresponsiveClient(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	st := openTestStore(t)
+	svc := NewService(Options{Store: st})
+	svc.mu.Lock()
+	svc.wsReadTimeout = 10 * time.Second
+	svc.wsPingInterval = 80 * time.Millisecond
+	svc.wsPingTimeout = 120 * time.Millisecond
+	svc.mu.Unlock()
+
+	token, _, err := svc.EnsureToken(ctx)
+	if err != nil {
+		t.Fatalf("EnsureToken: %v", err)
+	}
+	_, wsURL := newBridgeTestServer(t, svc)
+	extHeaders := http.Header{"Origin": []string{"chrome-extension://abcdefghijklmnop"}}
+
+	conn, _, err := dialWSBridge(t, ctx, wsURL, extHeaders)
+	if err != nil {
+		t.Fatalf("dial ws: %v", err)
+	}
+	defer conn.CloseNow()
+
+	writeWSJSON(t, ctx, conn, map[string]any{"type": "hello", "token": token})
+	_ = readWSJSON(t, ctx, conn) // welcome
+
+	// Do NOT call conn.Read() on client side -> client never answers server Ping control frames.
+	waitUntil(t, 2*time.Second, func() bool {
+		svc.mu.Lock()
+		n := len(svc.wsClients)
+		svc.mu.Unlock()
+		online, _, _ := svc.ExtensionStatus()
+		return n == 0 && !online
+	}, "unresponsive half-open client evicted by server ping timeout")
+}
+
+func TestWSBridgeStaleClientPrunedOnDispatchFallsBackToPendingQueue(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	st := openTestStore(t)
+	svc := NewService(Options{Store: st})
+	token, _, err := svc.EnsureToken(ctx)
+	if err != nil {
+		t.Fatalf("EnsureToken: %v", err)
+	}
+	_, wsURL := newBridgeTestServer(t, svc)
+	extHeaders := http.Header{"Origin": []string{"chrome-extension://abcdefghijklmnop"}}
+
+	conn, _, err := dialWSBridge(t, ctx, wsURL, extHeaders)
+	if err != nil {
+		t.Fatalf("dial ws: %v", err)
+	}
+	defer conn.CloseNow()
+
+	writeWSJSON(t, ctx, conn, map[string]any{"type": "hello", "token": token})
+	_ = readWSJSON(t, ctx, conn)
+
+	// Artificially age client.lastSeen beyond wsDefaultReadTimeout to simulate a stuck socket before timeout fires.
+	svc.mu.Lock()
+	for c := range svc.wsClients {
+		c.lastSeen = time.Now().Add(-2 * time.Minute)
+	}
+	svc.lastExtensionSeen = time.Now().Add(-2 * time.Minute)
+	svc.mu.Unlock()
+
+	if online, _, _ := svc.ExtensionStatus(); online {
+		t.Fatal("expected ExtensionStatus to treat stale WS client as offline and prune it")
+	}
+
+	// Re-insert a stale client directly to verify DispatchRemoteCommand prunes it and queues for HTTP poll.
+	staleClient := &wsBridgeClient{
+		connectedAt: time.Now().Add(-2 * time.Minute),
+		lastSeen:    time.Now().Add(-2 * time.Minute),
+		seq:         999,
+	}
+	svc.mu.Lock()
+	svc.wsClients[staleClient] = struct{}{}
+	svc.mu.Unlock()
+
+	done := make(chan struct{})
+	var gotRes RemoteCommandResult
+	var gotErr error
+	go func() {
+		defer close(done)
+		gotRes, gotErr = svc.DispatchRemoteCommand(ctx, "list_tabs", nil, 3*time.Second)
+	}()
+
+	cmds := svc.PollCommands(ctx, 2*time.Second)
+	if len(cmds) != 1 || cmds[0].Action != "list_tabs" {
+		t.Fatalf("expected stale WS client to be skipped so HTTP PollCommands receives command, got %+v", cmds)
+	}
+	_ = svc.CompleteRemoteCommand(RemoteCommandResult{CommandID: cmds[0].ID, OK: true, Data: map[string]any{"via": "http"}})
+	<-done
+	if gotErr != nil || !gotRes.OK || gotRes.Data["via"] != "http" {
+		t.Fatalf("unexpected fallback result: res=%+v err=%v", gotRes, gotErr)
+	}
+}

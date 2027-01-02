@@ -1215,6 +1215,36 @@ function isOptionTextMatch(el: Element, targetLower: string): { tier: number; te
   return null
 }
 
+function collectShadowRootsUnderElement(
+  el: Element,
+  roots: Array<Document | ShadowRoot>,
+  seen: Set<Document | ShadowRoot>,
+) {
+  const walkRoot = (root: ShadowRoot) => {
+    if (seen.has(root)) return
+    seen.add(root)
+    roots.push(root)
+    try {
+      for (const child of Array.from(root.querySelectorAll('*'))) {
+        if (child.matches(EXTENSION_HOSTS_SELECTOR)) continue
+        if (child.shadowRoot) walkRoot(child.shadowRoot)
+      }
+    } catch {
+      // ignore shadow traversal issues
+    }
+  }
+  if (el.matches(EXTENSION_HOSTS_SELECTOR)) return
+  if (el.shadowRoot) walkRoot(el.shadowRoot)
+  try {
+    for (const child of Array.from(el.querySelectorAll('*'))) {
+      if (child.matches(EXTENSION_HOSTS_SELECTOR)) continue
+      if (child.shadowRoot) walkRoot(child.shadowRoot)
+    }
+  } catch {
+    // ignore shadow traversal issues
+  }
+}
+
 function collectVisibleTextMatches(roots: Array<Document | ShadowRoot>, targetLower: string): Set<Element> {
   const out = new Set<Element>()
   for (const root of roots) {
@@ -1225,11 +1255,10 @@ function collectVisibleTextMatches(roots: Array<Document | ShadowRoot>, targetLo
       continue
     }
     for (const node of Array.from(nodes)) {
+      if (!isOptionTextMatch(node, targetLower)) continue
       if (node.closest(EXTENSION_HOSTS_SELECTOR)) continue
       if (!isDropdownOptionVisible(node)) continue
-      if (isOptionTextMatch(node, targetLower)) {
-        out.add(node)
-      }
+      out.add(node)
     }
   }
   return out
@@ -1430,6 +1459,22 @@ export async function selectCustomDropdownOption(
   const timeoutMs = Math.max(250, opts?.timeoutMs ?? 1400)
 
   const initialRoots = collectRootsWithShadow(searchDocs)
+  const knownRoots: Array<Document | ShadowRoot> = [...initialRoots]
+  const knownRootSet = new Set<Document | ShadowRoot>(initialRoots)
+  const pendingShadowScan = new Set<Element>()
+
+  const getCachedRootsWithShadow = (): Array<Document | ShadowRoot> => {
+    if (pendingShadowScan.size > 0) {
+      for (const el of Array.from(pendingShadowScan)) {
+        pendingShadowScan.delete(el)
+        if (el.isConnected) {
+          collectShadowRootsUnderElement(el, knownRoots, knownRootSet)
+        }
+      }
+    }
+    return knownRoots
+  }
+
   const beforeAriaOpts = new Set<HTMLElement>(collectVisiblePopupOptions(searchDocs))
   const beforeOverlays = collectVisibleFloatingContainers(initialRoots)
   const beforeTextMatches = collectVisibleTextMatches(initialRoots, targetLower)
@@ -1481,7 +1526,7 @@ export async function selectCustomDropdownOption(
   const hasFreshPopupAppeared = (): boolean => {
     const ariaNow = collectVisiblePopupOptions(searchDocs)
     if (ariaNow.some((o) => !beforeAriaOpts.has(o))) return true
-    const roots = collectRootsWithShadow(searchDocs)
+    const roots = getCachedRootsWithShadow()
     if (getFreshOverlays(roots).size > 0) return true
     return false
   }
@@ -1516,7 +1561,7 @@ export async function selectCustomDropdownOption(
     }
 
     // 2. Complex custom SPA popovers (no ARIA listbox roles; e.g. top-header card switchers)
-    const roots = collectRootsWithShadow(searchDocs)
+    const roots = getCachedRootsWithShadow()
     const freshOverlays = getFreshOverlays(roots)
 
     type Candidate = {
@@ -1529,33 +1574,30 @@ export async function selectCustomDropdownOption(
       depth: number
       order: number
     }
-    const candidates: Candidate[] = []
-    const seen = new Set<Element>()
-    let order = 0
 
-    for (const root of roots) {
-      let nodes: NodeListOf<Element>
-      try {
-        nodes = root.querySelectorAll(CUSTOM_OPTION_CANDIDATE_SELECTOR)
-      } catch {
-        continue
-      }
-      for (const node of Array.from(nodes)) {
-        if (seen.has(node)) continue
+    const collectCandidatesFromScopes = (
+      scopes: Iterable<Document | ShadowRoot | Element>,
+      forceInFresh: boolean,
+      restrict?: Set<Element>,
+    ): Candidate[] => {
+      const candidates: Candidate[] = []
+      const seen = new Set<Element>()
+      let order = 0
+
+      const inspectNode = (node: Element) => {
+        if (seen.has(node)) return
         seen.add(node)
-        if (node === triggerEl || node === triggerWrap) continue
-        if (node.closest(EXTENSION_HOSTS_SELECTOR)) continue
-        if (freshOnly && beforeTextMatches.has(node)) continue
-        if (scopeRestrict && !isInsideAny(node, scopeRestrict)) continue
-        if (!isDropdownOptionVisible(node)) continue
-
+        if (node === triggerEl || node === triggerWrap) return
+        if (freshOnly && beforeTextMatches.has(node)) return
+        // Cheap text filter BEFORE expensive getComputedStyle visibility checks.
         const m = isOptionTextMatch(node, targetLower)
-        if (!m) continue
+        if (!m) return
+        if (node.closest(EXTENSION_HOSTS_SELECTOR)) return
+        if (restrict && !isInsideAny(node, restrict)) return
+        if (!isDropdownOptionVisible(node)) return
 
-        const inFresh = freshOverlays.size > 0 && isInsideAny(node, freshOverlays)
+        const inFresh = forceInFresh || (freshOverlays.size > 0 && isInsideAny(node, freshOverlays))
         const inFloating = inFresh || isInsideFloatingAncestry(node)
-        // When we already saw fresh popup containers open, ignore unrelated fresh non-floating mutations
-        // if better overlay matches exist (handled by sorting).
         candidates.push({
           el: node,
           tier: m.tier,
@@ -1567,19 +1609,57 @@ export async function selectCustomDropdownOption(
           order: order++,
         })
       }
+
+      for (const scope of scopes) {
+        if (scope instanceof Element) {
+          try {
+            if (scope.matches(CUSTOM_OPTION_CANDIDATE_SELECTOR)) {
+              inspectNode(scope)
+            }
+          } catch {
+            // ignore
+          }
+        }
+        let nodes: NodeListOf<Element>
+        try {
+          nodes = scope.querySelectorAll(CUSTOM_OPTION_CANDIDATE_SELECTOR)
+        } catch {
+          continue
+        }
+        for (const node of Array.from(nodes)) {
+          inspectNode(node)
+        }
+      }
+      return candidates
     }
 
-    if (candidates.length === 0) return null
-    candidates.sort((a, b) => {
-      if (a.inFresh !== b.inFresh) return a.inFresh ? -1 : 1
-      if (a.inFloating !== b.inFloating) return a.inFloating ? -1 : 1
-      if (a.tier !== b.tier) return a.tier - b.tier
-      if (a.interactive !== b.interactive) return a.interactive ? -1 : 1
-      if (a.textLen !== b.textLen) return a.textLen - b.textLen
-      if (a.depth !== b.depth) return b.depth - a.depth
-      return b.order - a.order
-    })
-    return candidates[0].el
+    const pickBest = (candidates: Candidate[]): Element | null => {
+      if (candidates.length === 0) return null
+      candidates.sort((a, b) => {
+        if (a.inFresh !== b.inFresh) return a.inFresh ? -1 : 1
+        if (a.inFloating !== b.inFloating) return a.inFloating ? -1 : 1
+        if (a.tier !== b.tier) return a.tier - b.tier
+        if (a.interactive !== b.interactive) return a.interactive ? -1 : 1
+        if (a.textLen !== b.textLen) return a.textLen - b.textLen
+        if (a.depth !== b.depth) return b.depth - a.depth
+        return b.order - a.order
+      })
+      return candidates[0].el
+    }
+
+    // Fast path: when explicit scopeRestrict is provided, scan ONLY those containers.
+    if (scopeRestrict && scopeRestrict.size > 0) {
+      return pickBest(collectCandidatesFromScopes(scopeRestrict, false))
+    }
+
+    // Fast path: candidates inside freshOverlays strictly outrank non-fresh candidates,
+    // so scan the tiny newly-mounted popover containers first to avoid whole-document scans.
+    if (freshOverlays.size > 0) {
+      const freshHit = pickBest(collectCandidatesFromScopes(freshOverlays, true))
+      if (freshHit) return freshHit
+    }
+
+    return pickBest(collectCandidatesFromScopes(roots, false))
   }
 
   // Attach MutationObserver across searchDocs so we detect newly-mounted popover subtrees in <20ms
@@ -1595,6 +1675,7 @@ export async function selectCustomDropdownOption(
             for (const added of Array.from(rec.addedNodes)) {
               if (added instanceof Element && !added.closest(EXTENSION_HOSTS_SELECTOR)) {
                 addedPopupRoots.add(added)
+                pendingShadowScan.add(added)
               }
             }
           } else if (rec.type === 'attributes' && rec.target instanceof Element) {
@@ -1628,11 +1709,23 @@ export async function selectCustomDropdownOption(
     }
   }
 
+  const isDocHidden = (): boolean => {
+    try {
+      return Boolean((triggerEl.ownerDocument || document).hidden)
+    } catch {
+      return false
+    }
+  }
+
   const waitForMatch = (maxMs: number, settleAfterPopupMs = 260): Promise<Element | null> =>
     new Promise((resolve) => {
       let settled = false
       let hardTimer: ReturnType<typeof setTimeout> | null = null
       let popupSettleTimer: ReturnType<typeof setTimeout> | null = null
+      let throttleTimer: ReturnType<typeof setTimeout> | null = null
+      let tickScheduled = false
+      let lastCheckAt = 0
+      const THROTTLE_MS = 48
 
       const finish = (hit: Element | null) => {
         if (settled) return
@@ -1640,10 +1733,13 @@ export async function selectCustomDropdownOption(
         onDomChange = null
         if (hardTimer !== null) clearTimeout(hardTimer)
         if (popupSettleTimer !== null) clearTimeout(popupSettleTimer)
+        if (throttleTimer !== null) clearTimeout(throttleTimer)
         resolve(hit)
       }
 
-      const check = () => {
+      const runCheck = () => {
+        if (settled) return
+        lastCheckAt = Date.now()
         const hit = findBestOptionMatch(true)
         if (hit) {
           finish(hit)
@@ -1656,8 +1752,28 @@ export async function selectCustomDropdownOption(
         }
       }
 
-      onDomChange = check
-      check()
+      const scheduleCoalescedCheck = () => {
+        if (settled || tickScheduled || throttleTimer !== null) return
+        const elapsed = Date.now() - lastCheckAt
+        // In hidden/background tabs, coalesce via MessageChannel (unthrottled) so Chrome's
+        // 1,000ms setTimeout clamping never stalls dropdown detection; in foreground tabs,
+        // coalesce bursts to at most once every ~48ms to avoid main-thread stalls on huge DOMs.
+        if (elapsed >= THROTTLE_MS || isDocHidden()) {
+          tickScheduled = true
+          void yieldUnthrottledTick().then(() => {
+            tickScheduled = false
+            runCheck()
+          })
+          return
+        }
+        throttleTimer = setTimeout(() => {
+          throttleTimer = null
+          runCheck()
+        }, Math.max(12, THROTTLE_MS - elapsed))
+      }
+
+      onDomChange = scheduleCoalescedCheck
+      runCheck()
       if (!settled) {
         hardTimer = setTimeout(() => finish(findBestOptionMatch(true)), Math.max(60, maxMs))
       }
@@ -1718,7 +1834,7 @@ export async function selectCustomDropdownOption(
 
     // Phase 3: Popup IS open, but option wasn't visible yet -> try built-in search input or scrollable list
     if (!chosen && hasFreshPopupAppeared()) {
-      const roots = collectRootsWithShadow(searchDocs)
+      const roots = getCachedRootsWithShadow()
       const freshContainers = getFreshOverlays(roots)
 
       // 3a. Search input inside newly-opened popover (or searchable combobox inside triggerEl)
@@ -1749,8 +1865,19 @@ export async function selectCustomDropdownOption(
             if (nextTop === sc.scrollTop) break
             sc.scrollTop = nextTop
             sc.dispatchEvent(new Event('scroll', { bubbles: false }))
-            await new Promise((r) => setTimeout(r, 120))
+            await yieldUnthrottledTick()
             chosen = findBestOptionMatch(true)
+            if (!chosen) {
+              if (isDocHidden()) {
+                // Avoid Chrome's 1,000ms background-tab setTimeout clamp; yield extra unthrottled ticks instead.
+                for (let t = 0; t < 2 && !chosen; t++) {
+                  await yieldUnthrottledTick()
+                  chosen = findBestOptionMatch(true)
+                }
+              } else {
+                chosen = await waitForMatch(120, 0)
+              }
+            }
           }
         }
       }

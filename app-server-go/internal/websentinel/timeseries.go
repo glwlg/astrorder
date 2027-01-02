@@ -190,6 +190,8 @@ func (s *Service) IngestSeries(ctx context.Context, req SeriesIngestRequest) Ser
 	alerts := []SeriesAlert{}
 	ingested := 0
 
+	red := s.newRedactor(ctx, "websentinel:series", "", req.TaskName, "websentinel.series", "page_content")
+
 	s.mu.Lock()
 	if s.series == nil {
 		s.series = map[string]TrackedItem{}
@@ -199,10 +201,13 @@ func (s *Service) IngestSeries(ctx context.Context, req SeriesIngestRequest) Ser
 		if !ok {
 			continue
 		}
-		title := nonEmpty(strings.TrimSpace(row.Title), strings.TrimSpace(row.URL), "未命名商品")
+		redTitle := red.Text(strings.TrimSpace(row.Title))
+		redURL := red.URL(strings.TrimSpace(row.URL))
+		redShop := red.Text(strings.TrimSpace(row.Shop))
+		title := nonEmpty(redTitle, redURL, "未命名商品")
 		key := strings.TrimSpace(row.Key)
 		if key == "" {
-			key = makeItemKey(row.URL, title)
+			key = makeItemKey(row.URL, strings.TrimSpace(row.Title))
 		}
 
 		existing, exists := s.series[key]
@@ -210,8 +215,8 @@ func (s *Service) IngestSeries(ctx context.Context, req SeriesIngestRequest) Ser
 			s.series[key] = TrackedItem{
 				Key:           key,
 				Title:         title,
-				URL:           strings.TrimSpace(row.URL),
-				Shop:          strings.TrimSpace(row.Shop),
+				URL:           redURL,
+				Shop:          redShop,
 				ImageURL:      strings.TrimSpace(row.ImageURL),
 				Unit:          nonEmpty(strings.TrimSpace(row.Unit), "¥"),
 				CurrentValue:  val,
@@ -237,11 +242,11 @@ func (s *Service) IngestSeries(ctx context.Context, req SeriesIngestRequest) Ser
 		if title != "" {
 			existing.Title = title
 		}
-		if strings.TrimSpace(row.URL) != "" {
-			existing.URL = strings.TrimSpace(row.URL)
+		if redURL != "" {
+			existing.URL = redURL
 		}
-		if strings.TrimSpace(row.Shop) != "" {
-			existing.Shop = strings.TrimSpace(row.Shop)
+		if redShop != "" {
+			existing.Shop = redShop
 		}
 		if strings.TrimSpace(row.ImageURL) != "" {
 			existing.ImageURL = strings.TrimSpace(row.ImageURL)
@@ -313,6 +318,7 @@ func (s *Service) IngestSeries(ctx context.Context, req SeriesIngestRequest) Ser
 	total := len(s.series)
 	s.persistSeriesLocked(ctx)
 	s.mu.Unlock()
+	red.RecordAudit(ctx, PluginID, "价格趋势追踪")
 
 	if len(alerts) > 0 {
 		lines := make([]string, 0, len(alerts)+1)
