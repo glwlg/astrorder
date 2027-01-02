@@ -1,6 +1,7 @@
 package connections
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1350,16 +1351,82 @@ func (h *Handler) handleSaveSSHConnection(w http.ResponseWriter, r *http.Request
 }
 
 func (h *Handler) handleTestSSHConnection(w http.ResponseWriter, r *http.Request, connID string) {
-	conn, err := h.store.GetSSHConnection(r.Context(), connID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
-		return
+	var (
+		payload    map[string]any
+		hasPayload bool
+	)
+	if r.Body != nil {
+		rawBody, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_body", "Failed to read request body")
+			return
+		}
+		if len(bytes.TrimSpace(rawBody)) > 0 {
+			dec := json.NewDecoder(bytes.NewReader(rawBody))
+			dec.UseNumber()
+			if err := dec.Decode(&payload); err != nil || payload == nil {
+				writeError(w, http.StatusUnprocessableEntity, "invalid_settings", "Invalid SSH test payload")
+				return
+			}
+			var extra any
+			if err := dec.Decode(&extra); err != io.EOF {
+				writeError(w, http.StatusUnprocessableEntity, "invalid_settings", "Unexpected trailing JSON data")
+				return
+			}
+			hasPayload = len(payload) > 0
+		}
 	}
-	if conn == nil {
-		writeError(w, http.StatusNotFound, "connection_not_found", "Connection not found")
-		return
+
+	var (
+		conn        map[string]any
+		settings    map[string]any
+		persistToDB bool
+	)
+	if hasPayload {
+		// When client submits explicit form fields:
+		// - For a new unsaved connection (connID == ""), NEVER fall back to GetSSHConnection(ctx, "") (LIMIT 1).
+		// - For an existing connection (connID != ""), load saved fields as base and overlay submitted form edits.
+		settings = make(map[string]any)
+		if connID != "" {
+			var err error
+			conn, err = h.store.GetSSHConnection(r.Context(), connID)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+				return
+			}
+			if conn == nil {
+				writeError(w, http.StatusNotFound, "connection_not_found", "Connection not found")
+				return
+			}
+			if existingSettings, ok := conn["settings"].(map[string]any); ok {
+				for k, v := range existingSettings {
+					settings[k] = v
+				}
+			}
+		}
+		for k, v := range payload {
+			settings[k] = v
+		}
+		if _, hasIDFile := payload["identity_file"]; !hasIDFile {
+			if kp, ok := payload["key_path"]; ok {
+				settings["identity_file"] = kp
+			}
+		}
+	} else {
+		var err error
+		conn, err = h.store.GetSSHConnection(r.Context(), connID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+			return
+		}
+		if conn == nil {
+			writeError(w, http.StatusNotFound, "connection_not_found", "Connection not found")
+			return
+		}
+		settings, _ = conn["settings"].(map[string]any)
+		persistToDB = true
 	}
-	settings, _ := conn["settings"].(map[string]any)
+
 	validated, err := validateSSHSettings(settings)
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, "invalid_settings", err.Error())
@@ -1395,6 +1462,19 @@ func (h *Handler) handleTestSSHConnection(w http.ResponseWriter, r *http.Request
 		if !errors.As(err, &exitError) || ctx.Err() != nil {
 			statusCode, detail = http.StatusServiceUnavailable, "SSH 配置校验未完成或 OpenSSH 客户端不可用。"
 		}
+	}
+	if !persistToDB {
+		if err != nil {
+			writeError(w, statusCode, "validation_failed", detail)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"state":    state,
+			"detail":   detail,
+			"settings": validated,
+		})
+		return
 	}
 	actualID, _ := conn["id"].(string)
 	updated, storeErr := h.store.UpdateSSHConnectionState(r.Context(), actualID, state, detail, nil)

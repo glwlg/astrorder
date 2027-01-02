@@ -23,6 +23,9 @@ const (
 	conciergeShortFollowupWindow = 8 * time.Second
 )
 
+// startConciergeNativeCapture defaults to startWASAPICapture and can be overridden in unit tests.
+var startConciergeNativeCapture = startWASAPICapture
+
 // ownerVoiceprintCheck holds the decision returned by verifyOwnerVoiceprint.
 type ownerVoiceprintCheck struct {
 	Accepted       bool
@@ -177,6 +180,25 @@ func verifyOwnerVoiceprint(
 // real-time RMS audio-level feedback, echo-safe mute control, and 3D-Speaker CAM++
 // Owner Voiceprint Gating so only the owner's voice is transcribed and sent to the Avatar.
 func (s *Service) handleConciergeVoiceStream(conn *websocket.Conn, r *http.Request) {
+	if s == nil || conn == nil || r == nil {
+		return
+	}
+	var wsWriteMu sync.Mutex
+	sendJSON := func(v any) error {
+		wsWriteMu.Lock()
+		defer wsWriteMu.Unlock()
+		return writeWSJSON(conn, v)
+	}
+	if s.plugin == nil {
+		_ = sendJSON(map[string]any{
+			"type":    "error",
+			"code":    "asr_unavailable",
+			"message": "本地流式语音转写引擎未就绪。",
+		})
+		_ = conn.Close(websocket.StatusTryAgainLater, "ASR unavailable")
+		return
+	}
+
 	q := r.URL.Query()
 	capture := strings.ToLower(strings.TrimSpace(q.Get("capture")))
 	if capture != "native" {
@@ -237,14 +259,10 @@ func (s *Service) handleConciergeVoiceStream(conn *websocket.Conn, r *http.Reque
 		}
 	}
 
-	var wsWriteMu sync.Mutex
-	sendJSON := func(v any) error {
-		wsWriteMu.Lock()
-		defer wsWriteMu.Unlock()
-		return writeWSJSON(conn, v)
+	var profiles []SpeakerProfile
+	if s.speakerProfiles != nil {
+		profiles, _ = s.speakerProfiles.List(ctx)
 	}
-
-	profiles, _ := s.speakerProfiles.List(ctx)
 	owner := resolveOwnerVoiceprint(profiles, reqOwnerID, reqOwnerName)
 	vpReady := s.voiceprint != nil && s.voiceprint.IsReady()
 	vpGated := gateEnabled && vpReady && owner != nil
@@ -256,8 +274,25 @@ func (s *Service) handleConciergeVoiceStream(conn *websocket.Conn, r *http.Reque
 		MaxSpeechDuration:  16.0,
 		WindowSize:         vadFrameSize,
 	}
-	vad, usedNeuralVAD := s.voiceprint.NewVAD(vadCfg)
+	var (
+		vad           VADSession
+		usedNeuralVAD bool
+	)
+	if s.voiceprint != nil {
+		vad, usedNeuralVAD = s.voiceprint.NewVAD(vadCfg)
+	}
+	if vad == nil {
+		vad = NewBoundedVAD(NewAdaptiveVAD(vadCfg), vadCfg)
+		usedNeuralVAD = false
+	}
 	defer vad.Close()
+
+	transcribePCM := func(runCtx context.Context, pcm []byte) (string, error) {
+		if s.plugin == nil {
+			return "", errors.New("本地流式语音转写引擎未就绪")
+		}
+		return s.plugin.TranscribePCM(runCtx, pcm)
+	}
 
 	var (
 		muted           atomic.Bool
@@ -267,9 +302,7 @@ func (s *Service) handleConciergeVoiceStream(conn *websocket.Conn, r *http.Reque
 		workerWg        sync.WaitGroup
 		vpMu            sync.RWMutex
 		lastRejectedEmb []float32
-		early           = newEarlyTranscriber(earlyDefaultPauseMs, func(runCtx context.Context, pcm []byte) (string, error) {
-			return s.plugin.TranscribePCM(runCtx, pcm)
-		})
+		early           = newEarlyTranscriber(earlyDefaultPauseMs, transcribePCM)
 	)
 	defer early.Reset()
 	gateOn.Store(gateEnabled)
@@ -313,20 +346,29 @@ func (s *Service) handleConciergeVoiceStream(conn *websocket.Conn, r *http.Reque
 	)
 
 	if capture == "native" {
-		doneCh, err := startWASAPICapture(captureCtx, false, func(pcm []byte) {
+		doneCh, err := startConciergeNativeCapture(captureCtx, false, func(pcm []byte) {
 			enqueuePCM(pcm)
 		})
 		if err != nil {
-			micAvailable = false
-			effectiveMode = "none"
+			code := "capture_lost"
+			msg := "本机麦克风启动失败：" + err.Error()
+			micNotice = err.Error()
 			if errors.Is(err, ErrNoCaptureDevice) {
+				code = "no_native_mic"
 				micNotice = "no_native_mic"
-			} else {
-				micNotice = err.Error()
+				msg = "未检测到可用的本机麦克风，已停止聆听。"
 			}
-		} else {
-			captureDone = doneCh
+			_ = sendJSON(map[string]any{
+				"type":          "error",
+				"code":          code,
+				"message":       msg,
+				"mic_available": false,
+				"mic_notice":    micNotice,
+			})
+			_ = conn.Close(websocket.StatusNormalClosure, "Capture Unavailable")
+			return
 		}
+		captureDone = doneCh
 	}
 
 	vadLabel := "adaptive"
@@ -357,6 +399,38 @@ func (s *Service) handleConciergeVoiceStream(conn *websocket.Conn, r *http.Reque
 			<-captureDone
 		}
 		return
+	}
+
+	var (
+		captureLost   atomic.Bool
+		captureExited chan struct{}
+	)
+	if captureDone != nil {
+		captureExited = make(chan struct{})
+		go func() {
+			defer close(captureExited)
+			capErr, _ := <-captureDone
+			if captureCtx.Err() == nil {
+				captureLost.Store(true)
+				cancelCapture()
+				log.Printf("[concierge-stream] native mic capture lost: err=%v", capErr)
+				msg := "麦克风连接已断开，已停止聆听。"
+				if capErr != nil {
+					msg = "麦克风连接已断开（" + capErr.Error() + "），已停止聆听。"
+				}
+				_ = sendJSON(map[string]any{
+					"type":     "speech_state",
+					"speaking": false,
+				})
+				_ = sendJSON(map[string]any{
+					"type":          "error",
+					"code":          "capture_lost",
+					"message":       msg,
+					"mic_available": false,
+				})
+				cancel()
+			}
+		}()
 	}
 
 	// Real-time RMS audio meter at ~15fps so the 3D holographic sphere pulses organically with live voice.
@@ -434,7 +508,7 @@ func (s *Service) handleConciergeVoiceStream(conn *websocket.Conn, r *http.Reque
 			text, earlyHit := early.Take(ctx)
 			if !earlyHit {
 				var err error
-				text, err = s.plugin.TranscribePCM(ctx, ck.PCM16)
+				text, err = transcribePCM(ctx, ck.PCM16)
 				if err != nil {
 					if ctx.Err() == nil {
 						log.Printf("[concierge-stream] TranscribePCM bytes=%d err=%v", len(ck.PCM16), err)
@@ -489,8 +563,8 @@ func (s *Service) handleConciergeVoiceStream(conn *websocket.Conn, r *http.Reque
 	shutdown := func() {
 		stopOnce.Do(func() {
 			cancelCapture()
-			if captureDone != nil {
-				<-captureDone
+			if captureExited != nil {
+				<-captureExited
 			}
 			<-levelDone
 			close(pcmCh)
@@ -500,6 +574,9 @@ func (s *Service) handleConciergeVoiceStream(conn *websocket.Conn, r *http.Reque
 	defer func() {
 		cancel()
 		shutdown()
+		if captureLost.Load() {
+			_ = conn.Close(websocket.StatusNormalClosure, "Capture Lost")
+		}
 	}()
 
 	for {

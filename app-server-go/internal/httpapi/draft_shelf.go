@@ -125,10 +125,15 @@ func serveDraftShelf(a *api, w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if a.eventHub != nil {
+			// Broadcast only lightweight change metadata so up to 128MB base64 draft
+			// attachments never bloat SQLite events or stall slow WebSocket clients.
 			_ = a.eventHub.Publish(r.Context(), "draft_shelf.updated", map[string]any{
-				"scope":    scope,
-				"revision": result.Revision,
-				"entries":  result.Entries,
+				"scope":      scope,
+				"scope_key":  scope,
+				"revision":   result.Revision,
+				"version":    result.Revision,
+				"count":      len(result.Entries),
+				"updated_at": time.Now().UTC().Format(time.RFC3339Nano),
 			})
 		}
 	}

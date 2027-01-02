@@ -183,6 +183,29 @@ func TestWorktreeFallbackResolvesRawExistsStageAndOpen(t *testing.T) {
 	if forbiddenTreeRes.Code != http.StatusForbidden {
 		t.Fatalf("tree on unrelated directory expected 403, got %d: %s", forbiddenTreeRes.Code, forbiddenTreeRes.Body.String())
 	}
+
+	// 10. Mutations (mkdir, write, rename, delete) inside a registered linked worktree succeed.
+	wtMkdir := call(t, handler, http.MethodPost, "/api/v1/files/mkdir",
+		strings.NewReader(`{"parent_path":`+quote(wtDir)+`,"name":"wt-sub","session_id":"sess-wave4"}`))
+	if wtMkdir.Code != http.StatusOK {
+		t.Fatalf("worktree mkdir expected 200, got %d: %s", wtMkdir.Code, wtMkdir.Body.String())
+	}
+	wtFile := filepath.Join(wtDir, "wt-sub", "draft.go")
+	wtWrite := call(t, handler, http.MethodPost, "/api/v1/system/write-file",
+		strings.NewReader(`{"path":`+quote(wtFile)+`,"content":"package wt\n","session_id":"sess-wave4"}`))
+	if wtWrite.Code != http.StatusOK {
+		t.Fatalf("worktree write expected 200, got %d: %s", wtWrite.Code, wtWrite.Body.String())
+	}
+	wtRename := call(t, handler, http.MethodPost, "/api/v1/files/rename",
+		strings.NewReader(`{"path":`+quote(wtFile)+`,"name":"final.go","session_id":"sess-wave4"}`))
+	if wtRename.Code != http.StatusOK {
+		t.Fatalf("worktree rename expected 200, got %d: %s", wtRename.Code, wtRename.Body.String())
+	}
+	wtDelete := call(t, handler, http.MethodPost, "/api/v1/files/delete",
+		strings.NewReader(`{"path":`+quote(filepath.Join(wtDir, "wt-sub"))+`,"session_id":"sess-wave4"}`))
+	if wtDelete.Code != http.StatusOK {
+		t.Fatalf("worktree delete expected 200, got %d: %s", wtDelete.Code, wtDelete.Body.String())
+	}
 }
 
 func TestRegisteredShadowCloneFallbackResolvesRawAndExists(t *testing.T) {

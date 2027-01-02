@@ -62,6 +62,7 @@ func (s *Service) effectiveVoiceProgressTimingsLocked() VoiceProgressTimings {
 
 type voiceProgressTracker struct {
 	turnID     string
+	realmKey   string
 	watchID    string
 	childKey   string
 	userText   string
@@ -93,7 +94,11 @@ type voiceProgressTracker struct {
 	timerSeq uint64
 }
 
-func (s *Service) startVoiceProgressTracker(turnID, userText, source string, _ Settings) {
+func (s *Service) startVoiceProgressTracker(turnID, userText, source string, settings Settings) {
+	s.startVoiceProgressTrackerForRealm(turnID, "", userText, source, settings)
+}
+
+func (s *Service) startVoiceProgressTrackerForRealm(turnID, realmKey, userText, source string, _ Settings) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -101,6 +106,7 @@ func (s *Service) startVoiceProgressTracker(turnID, userText, source string, _ S
 	timings := s.effectiveVoiceProgressTimingsLocked()
 	tr := &voiceProgressTracker{
 		turnID:        strings.TrimSpace(turnID),
+		realmKey:      strings.TrimSpace(realmKey),
 		userText:      strings.TrimSpace(userText),
 		userIntent:    extractVoiceUserIntent(userText),
 		source:        strings.TrimSpace(source),
@@ -116,6 +122,24 @@ func (s *Service) startVoiceProgressTracker(turnID, userText, source string, _ S
 func (s *Service) stopVoiceProgress() {
 	s.mu.Lock()
 	s.stopVoiceProgressLocked()
+	s.mu.Unlock()
+}
+
+func (s *Service) stopVoiceProgressForRealm(realmKey string) {
+	realmKey = strings.TrimSpace(realmKey)
+	s.mu.Lock()
+	if s.voiceProgress != nil && (realmKey == "" || s.voiceProgress.realmKey == realmKey) {
+		s.stopVoiceProgressLocked()
+	}
+	s.mu.Unlock()
+}
+
+func (s *Service) stopVoiceProgressForTurn(turnID string) {
+	turnID = strings.TrimSpace(turnID)
+	s.mu.Lock()
+	if s.voiceProgress != nil && (turnID == "" || s.voiceProgress.turnID == turnID) {
+		s.stopVoiceProgressLocked()
+	}
 	s.mu.Unlock()
 }
 

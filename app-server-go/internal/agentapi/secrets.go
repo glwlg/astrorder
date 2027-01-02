@@ -26,29 +26,51 @@ func (h *Handler) SetSecretBroker(broker SecretBroker) {
 	h.options.SecretBroker = broker
 }
 
-func (h *Handler) resolveSecretCaller(ctx context.Context, payload map[string]any) (secrets.CallerContext, error) {
-	callerAID, _ := payload["caller_agent_id"].(string)
-	callerSID, _ := payload["caller_session_id"].(string)
-	callerConn, _ := payload["caller_connection_id"].(string)
-	caller := secrets.CallerContext{
-		AgentID:      strings.TrimSpace(callerAID),
-		SessionID:    strings.TrimSpace(callerSID),
-		ConnectionID: strings.TrimSpace(callerConn),
+func (h *Handler) resolveSecretCaller(ctx context.Context, payload map[string]any) (secrets.CallerContext, map[string]any, error) {
+	verifiedCaller, verifiedSession := verifiedCallerFromContext(ctx)
+	if verifiedCaller == nil || verifiedSession == nil {
+		return secrets.CallerContext{}, nil, NewAgentApiError("invalid_caller", "secrets capabilities require a validated caller session")
 	}
-	if caller.AgentID != "" && caller.SessionID != "" && h.options.Store != nil {
-		if sess, err := h.options.Store.GetSession(ctx, caller.AgentID, caller.SessionID); err == nil && sess != nil {
-			if ws, ok := sess["workspace"].(string); ok {
-				caller.Workspace = strings.TrimSpace(ws)
-			}
-			if root, ok := sess["worktree_root_workspace"].(string); ok {
-				caller.WorktreeRoot = strings.TrimSpace(root)
-			}
-			if cid, ok := sess["connection_id"].(string); ok && strings.TrimSpace(cid) != "" {
-				caller.ConnectionID = strings.TrimSpace(cid)
-			}
+
+	sessAgentID, _ := verifiedSession["agent_id"].(string)
+	if sessAgentID != verifiedCaller.AgentID {
+		return secrets.CallerContext{}, nil, NewAgentApiError("forbidden", "caller session ownership mismatch")
+	}
+
+	connID := verifiedCaller.ConnectionID
+	if cid, ok := verifiedSession["connection_id"].(string); ok && strings.TrimSpace(cid) != "" {
+		connID = NormalizeConnectionID(cid)
+	}
+
+	workspace, _ := verifiedSession["workspace"].(string)
+	workspace = strings.TrimSpace(workspace)
+	if workspace == "" {
+		return secrets.CallerContext{}, nil, NewAgentApiError("forbidden", "verified caller session has no bound workspace")
+	}
+
+	worktreeRoot, _ := verifiedSession["worktree_root_workspace"].(string)
+	worktreeRoot = strings.TrimSpace(worktreeRoot)
+
+	// Reject any attempt to override verified workspace/connection in payload.
+	if rawWS, exists := payload["workspace"]; exists && rawWS != nil {
+		if wsOverride, ok := rawWS.(string); ok && strings.TrimSpace(wsOverride) != "" && !sameNormalizedWorkspace(wsOverride, workspace) {
+			return secrets.CallerContext{}, nil, NewAgentApiError("forbidden", "workspace override conflicts with verified caller session")
 		}
 	}
-	return caller, nil
+	if rawConn, exists := payload["connection_id"]; exists && rawConn != nil {
+		if connOverride, ok := rawConn.(string); ok && strings.TrimSpace(connOverride) != "" && NormalizeConnectionID(connOverride) != connID {
+			return secrets.CallerContext{}, nil, NewAgentApiError("forbidden", "connection_id override conflicts with verified caller session")
+		}
+	}
+
+	caller := secrets.CallerContext{
+		AgentID:      verifiedCaller.AgentID,
+		SessionID:    verifiedCaller.SessionID,
+		ConnectionID: connID,
+		Workspace:    workspace,
+		WorktreeRoot: worktreeRoot,
+	}
+	return caller, verifiedSession, nil
 }
 
 func mapSecretError(err error) error {
@@ -68,12 +90,12 @@ func mapSecretError(err error) error {
 }
 
 func (h *Handler) invokeSecretsList(ctx context.Context, payload map[string]any) (any, error) {
-	if h.options.SecretBroker == nil {
-		return map[string]any{"items": []any{}}, nil
-	}
-	caller, err := h.resolveSecretCaller(ctx, payload)
+	caller, _, err := h.resolveSecretCaller(ctx, payload)
 	if err != nil {
 		return nil, err
+	}
+	if h.options.SecretBroker == nil {
+		return map[string]any{"items": []any{}}, nil
 	}
 	items, err := h.options.SecretBroker.ListAuthorizedForCaller(ctx, caller)
 	if err != nil {
@@ -86,12 +108,12 @@ func (h *Handler) invokeSecretsList(ctx context.Context, payload map[string]any)
 }
 
 func (h *Handler) invokeSecretsToken(ctx context.Context, payload map[string]any) (any, error) {
-	if h.options.SecretBroker == nil {
-		return nil, NewAgentApiError("unavailable", "Secrets service is not configured")
-	}
-	caller, err := h.resolveSecretCaller(ctx, payload)
+	caller, _, err := h.resolveSecretCaller(ctx, payload)
 	if err != nil {
 		return nil, err
+	}
+	if h.options.SecretBroker == nil {
+		return nil, NewAgentApiError("unavailable", "Secrets service is not configured")
 	}
 	req := secrets.TokenRequest{}
 	req.Alias, _ = payload["alias"].(string)
@@ -104,12 +126,12 @@ func (h *Handler) invokeSecretsToken(ctx context.Context, payload map[string]any
 }
 
 func (h *Handler) invokeSecretsHTTP(ctx context.Context, payload map[string]any) (any, error) {
-	if h.options.SecretBroker == nil {
-		return nil, NewAgentApiError("unavailable", "Secrets service is not configured")
-	}
-	caller, err := h.resolveSecretCaller(ctx, payload)
+	caller, _, err := h.resolveSecretCaller(ctx, payload)
 	if err != nil {
 		return nil, err
+	}
+	if h.options.SecretBroker == nil {
+		return nil, NewAgentApiError("unavailable", "Secrets service is not configured")
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -127,12 +149,12 @@ func (h *Handler) invokeSecretsHTTP(ctx context.Context, payload map[string]any)
 }
 
 func (h *Handler) invokeSecretsGateway(ctx context.Context, payload map[string]any) (any, error) {
-	if h.options.SecretBroker == nil {
-		return nil, NewAgentApiError("unavailable", "Secrets service is not configured")
-	}
-	caller, err := h.resolveSecretCaller(ctx, payload)
+	caller, _, err := h.resolveSecretCaller(ctx, payload)
 	if err != nil {
 		return nil, err
+	}
+	if h.options.SecretBroker == nil {
+		return nil, NewAgentApiError("unavailable", "Secrets service is not configured")
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -150,14 +172,23 @@ func (h *Handler) invokeSecretsGateway(ctx context.Context, payload map[string]a
 }
 
 func (h *Handler) invokeSecretsExecLease(ctx context.Context, payload map[string]any) (any, error) {
-	if h.options.SecretBroker == nil {
-		return nil, NewAgentApiError("unavailable", "Secrets service is not configured")
-	}
-	caller, err := h.resolveSecretCaller(ctx, payload)
+	caller, sess, err := h.resolveSecretCaller(ctx, payload)
 	if err != nil {
 		return nil, err
 	}
+	if archivedAt, _ := sess["archived_at"].(string); strings.TrimSpace(archivedAt) != "" {
+		return nil, NewAgentApiError("forbidden", "archived sessions cannot request secrets.exec_lease")
+	}
+	if ctrlState, _ := sess["control_state"].(string); strings.EqualFold(strings.TrimSpace(ctrlState), "external") {
+		return nil, NewAgentApiError("forbidden", "external unowned sessions cannot request secrets.exec_lease")
+	}
+	if h.options.SecretBroker == nil {
+		return nil, NewAgentApiError("unavailable", "Secrets service is not configured")
+	}
 	alias, _ := payload["alias"].(string)
+	if strings.TrimSpace(alias) == "" {
+		return nil, NewAgentApiError("invalid_input", "alias is required for secrets.exec_lease")
+	}
 	cmdHint, _ := payload["command"].(string)
 	res, err := h.options.SecretBroker.IssueExecLease(ctx, caller, alias, cmdHint)
 	if err != nil {

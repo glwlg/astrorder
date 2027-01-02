@@ -20,7 +20,7 @@ func TestSelfLongReview(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 5, 20, 12, 0, 0, 0, time.Local)
 	st := openTestStore(t)
-	h := NewHandler(Options{Store: st, DataDir: t.TempDir(), Now: func() time.Time { return now }})
+	h := NewHandler(Options{Store: st, DataDir: t.TempDir(), Now: func() time.Time { return now }, Authorizer: allowAllAuth{}})
 	r := h.repo
 	var calls atomic.Int32
 	var stopRevision int
@@ -202,7 +202,7 @@ func TestSelfLongReview(t *testing.T) {
 func TestSelfMindstream(t *testing.T) {
 	ctx := context.Background()
 	clock := time.Date(2026, 4, 1, 12, 0, 0, 0, time.Local)
-	h := NewHandler(Options{Store: openTestStore(t), DataDir: t.TempDir(), Now: func() time.Time { return clock }})
+	h := NewHandler(Options{Store: openTestStore(t), DataDir: t.TempDir(), Now: func() time.Time { return clock }, Authorizer: allowAllAuth{}})
 	realm, err := h.repo.UpsertRealm(ctx, Realm{ID: "realm_garden", Name: "园艺", Isolation: "shared"})
 	if err != nil {
 		t.Fatal(err)
@@ -317,7 +317,7 @@ func TestSelfReviewDecay(t *testing.T) {
 
 func TestSelfGoalBinding(t *testing.T) {
 	ctx := context.Background()
-	h := NewHandler(Options{Store: openTestStore(t), DataDir: t.TempDir()})
+	h := NewHandler(Options{Store: openTestStore(t), DataDir: t.TempDir(), Authorizer: allowAllAuth{}})
 	realm, err := h.repo.UpsertRealm(ctx, Realm{ID: "realm_garden", Name: "园艺", Isolation: "shared"})
 	if err != nil {
 		t.Fatal(err)
@@ -368,7 +368,7 @@ func TestSelfFeedbackAndAside(t *testing.T) {
 	ctx := context.Background()
 	clock := time.Date(2026, 2, 10, 11, 0, 0, 0, time.Local)
 	st := openTestStore(t)
-	opts := Options{Store: st, DataDir: t.TempDir(), Now: func() time.Time { return clock }}
+	opts := Options{Store: st, DataDir: t.TempDir(), Now: func() time.Time { return clock }, Authorizer: allowAllAuth{}}
 	h := NewHandler(opts)
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

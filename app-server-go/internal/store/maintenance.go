@@ -46,6 +46,8 @@ func DefaultCompactOptions() CompactOptions {
 // CompactResult summarizes storage maintenance work performed.
 type CompactResult struct {
 	PrunedTasks          int64 `json:"pruned_tasks"`
+	PrunedEvents         int64 `json:"pruned_events"`
+	PrunedApprovals      int64 `json:"pruned_approvals"`
 	CompactedMessages    int64 `json:"compacted_messages"`
 	ReclaimedMessageByte int64 `json:"reclaimed_message_bytes"`
 	BeforeBytes          int64 `json:"before_bytes"`
@@ -87,6 +89,18 @@ func (s *Store) CompactStorage(ctx context.Context, opts CompactOptions) (Compac
 	}
 	res.CompactedMessages = compacted
 	res.ReclaimedMessageByte = reclaimed
+
+	prunedEvents, err := s.PruneEvents(ctx)
+	if err != nil {
+		return res, err
+	}
+	res.PrunedEvents = prunedEvents
+
+	prunedApprovals, err := s.PruneResolvedApprovals(ctx, 200)
+	if err != nil {
+		return res, err
+	}
+	res.PrunedApprovals = prunedApprovals
 
 	if _, err := s.db.ExecContext(ctx, "PRAGMA optimize"); err != nil {
 		return res, fmt.Errorf("pragma optimize: %w", err)

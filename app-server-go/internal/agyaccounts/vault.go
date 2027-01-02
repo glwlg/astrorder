@@ -5,8 +5,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -93,7 +93,8 @@ func (v *Vault) list() ([]Entry, error) {
 		}
 		rec, identity, err := v.load(id)
 		if err != nil {
-			return nil, fmt.Errorf("read stored AGY account: %w", err)
+			slog.Warn("skipping corrupted AGY account vault record", "account_id", id, "file", file.Name(), "error", err)
+			continue
 		}
 		items = append(items, Entry{ID: id, Name: rec.Name, Identity: identity})
 	}

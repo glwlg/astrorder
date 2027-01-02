@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"strings"
+	"unicode/utf8"
 )
 
 type MessageSearchHit struct {
@@ -61,9 +62,22 @@ func buildSearchSnippet(text string, terms []string) string {
 	return snippet
 }
 
+func buildTrigramFTSQuery(terms []string) string {
+	quoted := make([]string, 0, len(terms))
+	for _, term := range terms {
+		if utf8.RuneCountInString(term) < 3 {
+			continue
+		}
+		escaped := strings.ReplaceAll(term, `"`, `""`)
+		quoted = append(quoted, `"`+escaped+`"`)
+	}
+	return strings.Join(quoted, " ")
+}
+
 // SearchMessages performs case-insensitive multi-term search across persisted
-// session transcript messages, capping hits per session so results span
-// multiple matching conversations.
+// session transcript messages, using the trigram FTS5 index (messages_fts) when
+// any query term has >= 3 runes and ix_messages_kind_created otherwise, while
+// capping hits per session so results span multiple matching conversations.
 func (s *Store) SearchMessages(ctx context.Context, rawQuery string, limit int) ([]MessageSearchHit, error) {
 	fields := strings.Fields(strings.TrimSpace(rawQuery))
 	if len(fields) == 0 {
@@ -76,9 +90,17 @@ func (s *Store) SearchMessages(ctx context.Context, rawQuery string, limit int) 
 		limit = 20
 	}
 
+	ftsQuery := buildTrigramFTSQuery(fields)
+
 	var where strings.Builder
+	args := make([]any, 0, len(fields)+2)
+	fromClause := `FROM messages m`
+	if ftsQuery != "" {
+		fromClause = `FROM messages_fts f JOIN messages m ON m.row_id = f.rowid`
+		where.WriteString(`messages_fts MATCH ? AND `)
+		args = append(args, ftsQuery)
+	}
 	where.WriteString(`m.kind = 'message' AND COALESCE(s.ephemeral, 0) = 0 AND COALESCE(s.native_kind, '') NOT IN ('subagent', 'smoke', 'noosphere_self')`)
-	args := make([]any, 0, len(fields)+1)
 	for _, term := range fields {
 		where.WriteString(` AND lower(m.text) LIKE lower(?) ESCAPE '\'`)
 		args = append(args, escapeLikeTerm(term))
@@ -102,14 +124,14 @@ func (s *Store) SearchMessages(ctx context.Context, rawQuery string, limit int) 
 			COALESCE(s.workspace, ''),
 			COALESCE(a.kind, ''),
 			COALESCE(a.name, '')
-		FROM messages m
+		` + fromClause + `
 		JOIN sessions s ON s.agent_id = m.agent_id AND s.id = m.session_id
 		LEFT JOIN agents a ON a.id = m.agent_id
 		WHERE ` + where.String() + `
 		ORDER BY m.created_at DESC
 		LIMIT ?`
 
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.readPool().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

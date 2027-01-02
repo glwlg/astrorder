@@ -286,15 +286,16 @@ func (r *Repository) RunDreamCycle(ctx context.Context, httpClient *http.Client,
 		}
 	}
 
-	// Step 4: Optionally warm morning battle briefing
+	// Step 4: Optionally warm morning battle briefing (silent cache warm only; never swallows 08:45 delivery)
 	briefingWarmed := false
 	if req.WarmBriefing {
 		if _, bErr := r.GenerateBattleBriefing(ctx, httpClient, GenerateBriefingRequest{
-			RealmID: realmID,
-			Kind:    "morning",
+			RealmID:  realmID,
+			Kind:     "morning",
+			WarmOnly: true,
 		}); bErr == nil {
 			briefingWarmed = true
-			highlights = append(highlights, "已生成次日晨间简报")
+			highlights = append(highlights, "已预热次日晨间简报")
 		}
 	}
 

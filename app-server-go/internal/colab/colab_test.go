@@ -2206,3 +2206,106 @@ func TestDrivePreauthCancelStillReleasesTempCPU(t *testing.T) {
 		t.Fatalf("expected temp CPU %q released on cancel, got %v", ep, unassigned)
 	}
 }
+
+func TestColabDisabledSkipsStartupResumeAndBlocksRequests(t *testing.T) {
+	mock := newMockColabServer(t)
+	dbPath := filepath.Join(t.TempDir(), "colab_gate.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	// 1. Seed a connected account and a persisted queued job while enabled.
+	mock.assignResponder = func(acc string, attempt int) (int, map[string]any) {
+		return http.StatusServiceUnavailable, map[string]any{}
+	}
+	svc1 := NewService(Options{
+		Store:             st,
+		ColabDomain:       mock.server.URL,
+		ColabPAAPI:        mock.server.URL,
+		ColabPublicAPI:    mock.server.URL,
+		OAuthTokenURI:     mock.server.URL + "/oauth/token",
+		UserInfoURI:       mock.server.URL + "/oauth/userinfo",
+		HTTPClient:        mock.server.Client(),
+		KeepAliveInterval: 50 * time.Millisecond,
+		MinBackoff:        30 * time.Millisecond,
+	})
+	if _, err := svc1.ExchangeAuthCode(context.Background(), "gate-code"); err != nil {
+		t.Fatalf("ExchangeAuthCode: %v", err)
+	}
+	unlimited := 0
+	mountDrive := false
+	job, err := svc1.CreateJob(context.Background(), CreateJobRequest{
+		Title:          "停用时不续排测试",
+		Mode:           "interactive",
+		GPUPriority:    []string{"G4"},
+		MountDrive:     &mountDrive,
+		MaxWaitMinutes: &unlimited,
+	})
+	if err != nil {
+		t.Fatalf("CreateJob: %v", err)
+	}
+	closeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	_ = svc1.Close(closeCtx)
+	cancel()
+
+	// 2. Restart with colab-compute DISABLED: must NOT allocate GPU, and HTTP/capability must reject!
+	mock.mu.Lock()
+	callsBeforeRestart := len(mock.assignAttempts)
+	mock.assignResponder = nil
+	mock.mu.Unlock()
+
+	enabled := false
+	svc2 := NewService(Options{
+		Store:             st,
+		IsEnabled:         func(context.Context) bool { return enabled },
+		ColabDomain:       mock.server.URL,
+		ColabPAAPI:        mock.server.URL,
+		ColabPublicAPI:    mock.server.URL,
+		OAuthTokenURI:     mock.server.URL + "/oauth/token",
+		UserInfoURI:       mock.server.URL + "/oauth/userinfo",
+		HTTPClient:        mock.server.Client(),
+		KeepAliveInterval: 50 * time.Millisecond,
+		MinBackoff:        25 * time.Millisecond,
+	})
+	t.Cleanup(func() {
+		cctx, cc := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cc()
+		_ = svc2.Close(cctx)
+	})
+
+	time.Sleep(180 * time.Millisecond)
+	mock.mu.Lock()
+	callsWhileDisabled := len(mock.assignAttempts)
+	mock.mu.Unlock()
+	if callsWhileDisabled != callsBeforeRestart {
+		t.Fatalf("expected 0 GPU assign calls while colab-compute is disabled, got +%d", callsWhileDisabled-callsBeforeRestart)
+	}
+
+	// ServeExtension returns 403 while disabled.
+	rec := httptest.NewRecorder()
+	svc2.ServeExtension(rec, httptest.NewRequest(http.MethodGet, "/api/v1/ext/colab-compute/overview", nil), "/overview")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on ServeExtension while disabled, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// InvokeCapability returns ErrDisabled while disabled.
+	if _, capErr := svc2.InvokeCapability(context.Background(), "status", map[string]any{"refresh": false}); !errors.Is(capErr, ErrDisabled) {
+		t.Fatalf("expected ErrDisabled from InvokeCapability while disabled, got %v", capErr)
+	}
+
+	// 3. Re-enabling via OnEnabledChanged(ctx, true) resumes the persisted queued job!
+	enabled = true
+	svc2.OnEnabledChanged(context.Background(), true)
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		cur, gErr := svc2.GetJob(job.ID)
+		if gErr == nil && cur.State == JobStateRunning && cur.AssignedGPU == "G4" {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	cur, _ := svc2.GetJob(job.ID)
+	t.Fatalf("expected queued job to resume after OnEnabledChanged(true); final=%+v", cur)
+}

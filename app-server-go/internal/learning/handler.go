@@ -28,9 +28,10 @@ type Service struct {
 	location      *time.Location
 	schedulerTick time.Duration
 	wakeCh        chan struct{}
-	dispatching   atomic.Bool
-	lastFailedAt  atomic.Int64
-	wg            sync.WaitGroup
+	dispatching      atomic.Bool
+	lastFailedAt     atomic.Int64
+	consecutiveFails atomic.Int32
+	wg               sync.WaitGroup
 }
 
 func NewService(options Options) *Service {

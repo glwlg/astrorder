@@ -280,6 +280,19 @@ func (r *remoteFileSystem) Mkdir(ctx context.Context, request MkdirRequest) (Inf
 	return result, err
 }
 
+func (r *remoteFileSystem) Rename(ctx context.Context, request RenameRequest) (Info, error) {
+	var result Info
+	err := r.invokeJSON(ctx, "rename", request, &result)
+	return result, err
+}
+
+func (r *remoteFileSystem) Delete(ctx context.Context, request DeleteRequest) error {
+	var result struct {
+		OK bool `json:"ok"`
+	}
+	return r.invokeJSON(ctx, "delete", request, &result)
+}
+
 func (r *remoteFileSystem) Search(ctx context.Context, request SearchRequest) (SearchResult, error) {
 	var result SearchResult
 	err := r.invokeJSON(ctx, "search", request, &result)

@@ -12,7 +12,80 @@ import (
 	"time"
 )
 
-var nativeAttachLocks sync.Map
+type keyedLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// keyedMutex provides per-key mutual exclusion with reference-counted cleanup
+// so transient session/handoff/approval keys are deleted once released.
+type keyedMutex struct {
+	mu      sync.Mutex
+	entries map[string]*keyedLockEntry
+}
+
+func newKeyedMutex() *keyedMutex {
+	return &keyedMutex{entries: make(map[string]*keyedLockEntry)}
+}
+
+func (k *keyedMutex) acquireEntry(key string) *keyedLockEntry {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.entries == nil {
+		k.entries = make(map[string]*keyedLockEntry)
+	}
+	e := k.entries[key]
+	if e == nil {
+		e = &keyedLockEntry{}
+		k.entries[key] = e
+	}
+	e.refs++
+	return e
+}
+
+func (k *keyedMutex) releaseEntry(key string, e *keyedLockEntry) {
+	k.mu.Lock()
+	e.refs--
+	if e.refs == 0 && k.entries[key] == e {
+		delete(k.entries, key)
+	}
+	k.mu.Unlock()
+}
+
+func (k *keyedMutex) Lock(key string) func() {
+	e := k.acquireEntry(key)
+	e.mu.Lock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			e.mu.Unlock()
+			k.releaseEntry(key, e)
+		})
+	}
+}
+
+func (k *keyedMutex) TryLock(key string) (func(), bool) {
+	e := k.acquireEntry(key)
+	if !e.mu.TryLock() {
+		k.releaseEntry(key, e)
+		return nil, false
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			e.mu.Unlock()
+			k.releaseEntry(key, e)
+		})
+	}, true
+}
+
+func (k *keyedMutex) Len() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return len(k.entries)
+}
+
+var nativeAttachLocks = newKeyedMutex()
 
 // ReadModel checks the live binding. A missing Hermes binding can be reopened
 // from its exact persisted session without resubmitting the previous command.
@@ -121,10 +194,8 @@ func (h *Handler) bindNativeSessionInternal(ctx context.Context, session map[str
 		return err
 	}
 	key := h.client.DaemonID() + "\x00" + aid + "\x00" + nativeID
-	value, _ := nativeAttachLocks.LoadOrStore(key, &sync.Mutex{})
-	lock := value.(*sync.Mutex)
-	lock.Lock()
-	defer lock.Unlock()
+	unlock := nativeAttachLocks.Lock(key)
+	defer unlock()
 	_, err = h.client.Runtime.ReadModel(ctx, &pb.ReadModelRequest{Session: ref})
 	if !recoverable(err) {
 		return err

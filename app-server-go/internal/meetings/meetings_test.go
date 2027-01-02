@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1141,5 +1142,100 @@ func TestUpsertNativeRecordingPreservesMinutesAndMergesSegments(t *testing.T) {
 	}
 	if finalRec.Segments[0].Speaker != "张工" || finalRec.Segments[3].ID != "seg_3" {
 		t.Fatalf("expected refined speakers and appended late segment, got %+v", finalRec.Segments)
+	}
+}
+
+// [MT-06] Verify concurrent read/write operations on meetings records are race-free.
+func TestMeetingsConcurrentReadWriteRaceSafety(t *testing.T) {
+	st := openTestStore(t)
+	h := NewHandler(Options{Store: st, Authorizer: allowAllAuth{}}).(*handler)
+	ctx := context.Background()
+
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			id := "mtg_race_" + string(rune('a'+idx))
+			for j := 0; j < 5; j++ {
+				_, _ = UpsertNativeRecording(ctx, st, MeetingRecord{
+					ID:    id,
+					Title: "并发会议",
+					Segments: []MeetingTranscriptSegment{
+						{ID: "seg_1", Seconds: j, Text: "并发写入测试"},
+					},
+				})
+				_, _ = AttachMeetingAttachment(ctx, st, id, "并发会议", 12, MeetingAttachment{
+					ID:        "att_" + id,
+					Name:      "rec.wav",
+					MediaType: "audio/wav",
+					URL:       "/api/v1/attachments/att_" + id,
+					SizeBytes: 1024,
+				})
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, BasePath, nil))
+				_, _, _ = ListActionItems(ctx, st, "all")
+				h.SetSessionSubmitter(func(context.Context, map[string]any) (map[string]any, error) { return nil, nil })
+			}
+		}(i)
+	}
+	wg.Wait()
+}
+
+// [MT-03 / MT-09] Verify AttachMeetingAttachment works with 0 segments and meeting.completed
+// still fires when final summary succeeds after an earlier Completed=true save with empty minutes.
+func TestAttachMeetingAttachmentAndCompletedRetryEvent(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+
+	// 1. Attach WAV audio even when ASR yielded 0 segments
+	attached, err := AttachMeetingAttachment(ctx, st, "mtg_zero_seg", "纯音频留存", 45, MeetingAttachment{
+		ID:        "att_wav_1",
+		Name:      "纯音频留存.wav",
+		MediaType: "audio/wav",
+		URL:       "/api/v1/attachments/att_wav_1",
+		SizeBytes: 88244,
+	})
+	if err != nil {
+		t.Fatalf("AttachMeetingAttachment: %v", err)
+	}
+	if len(attached.Attachments) != 1 || attached.Attachments[0].ID != "att_wav_1" {
+		t.Fatalf("expected attached wav, got %+v", attached.Attachments)
+	}
+
+	// 2. Simulate final summary failing: meeting saved as Completed=true with NO minutes yet.
+	pub := &captureMeetingEventPub{}
+	h := NewHandler(Options{
+		Store:    st,
+		EventPub: pub,
+	}).(*handler)
+	done := true
+	_, err = h.saveMeeting(ctx, MeetingRecord{
+		ID:          "mtg_retry_sum",
+		Title:       "总结重试测试",
+		MeetingDate: "2026-12-28",
+		Completed:   &done,
+	})
+	if err != nil {
+		t.Fatalf("saveMeeting without minutes: %v", err)
+	}
+	if len(pub.events) != 0 {
+		t.Fatalf("expected 0 completed events without substantive minutes, got %d", len(pub.events))
+	}
+
+	// 3. Retry summary succeeds later -> MUST publish meeting.completed!
+	_, err = h.saveMeeting(ctx, MeetingRecord{
+		ID:              "mtg_retry_sum",
+		Title:           "总结重试测试",
+		MeetingDate:     "2026-12-28",
+		Summary:         "重试后成功生成完整纪要。",
+		MinutesMarkdown: "# 总结重试测试\n\n重试后成功生成完整纪要。",
+		Completed:       &done,
+	})
+	if err != nil {
+		t.Fatalf("saveMeeting retry with minutes: %v", err)
+	}
+	if len(pub.events) != 1 || pub.events[0].typ != "meeting.completed" {
+		t.Fatalf("expected 1 meeting.completed event after summary retry succeeded, got %v", pub.events)
 	}
 }

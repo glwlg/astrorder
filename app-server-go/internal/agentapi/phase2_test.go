@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"astrorder.dev/app-server/internal/auth"
 	"astrorder.dev/app-server/internal/daemonclient"
 	"astrorder.dev/app-server/internal/settingsapi"
 	"astrorder.dev/app-server/internal/store"
@@ -195,7 +196,8 @@ func TestPhase2SharedProfilePackAndHighSensitivityGuardrail(t *testing.T) {
 	}
 	_, _, _, _ = st.SetProjectTags(ctx, pRow["id"].(string), "proj-trust", "local", "", projWS, []string{"办公", "公司"})
 
-	_, err = h.Invoke(ctx, "governance.update", map[string]any{
+	adminCtx := WithPrincipal(ctx, auth.PrincipalBrowser)
+	_, err = h.Invoke(adminCtx, "governance.update", map[string]any{
 		"tag":                  "公司",
 		"shared_profile_paths": []string{profPath},
 	})
@@ -308,7 +310,7 @@ func TestPhase2SharedProfilePackAndHighSensitivityGuardrail(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.Invoke(ctx, "governance.update", map[string]any{
+	if _, err := h.Invoke(adminCtx, "governance.update", map[string]any{
 		"agent_masked":       map[string]any{"local-codex": true, "local-antigravity": false},
 		"self_hosted_models": []string{"group/gl-max"},
 	}); err != nil {

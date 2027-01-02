@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"astrorder.dev/app-server/internal/store"
 )
 
 const (
@@ -56,8 +58,10 @@ type Service struct {
 	pipeCacheMu    sync.Mutex
 	pipeCache      map[string]cachedPipelinesResponse
 	pipeFlights    map[string]*pipelinesFlight
-	pipeCacheEpoch uint64
-	watcher        *PipelineWatchManager
+	pipeCacheEpoch   uint64
+	watcher          *PipelineWatchManager
+	enabledMu        sync.RWMutex
+	disabledExplicit *bool
 }
 
 func NewService(options Options) *Service {
@@ -120,6 +124,42 @@ func Matches(method, reqPath string) bool {
 	return false
 }
 
+func (s *Service) isPluginEnabled(ctx context.Context) bool {
+	if s == nil {
+		return false
+	}
+	if s.options.IsEnabled != nil {
+		return s.options.IsEnabled(ctx)
+	}
+	s.enabledMu.RLock()
+	override := s.disabledExplicit
+	s.enabledMu.RUnlock()
+	if override != nil {
+		return *override
+	}
+	if s.options.Store != nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if pref, err := s.options.Store.GetPreference(ctx, store.PrefPluginsEnabled); err == nil && pref.Exists {
+			if saved, ok := pref.Value.(map[string]any); ok {
+				if flag, exists := saved[PluginID].(bool); exists {
+					return flag
+				}
+			}
+		}
+	}
+	return true
+}
+
+func writePluginDisabledError(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusForbidden, map[string]any{
+		"detail":    "插件已停用",
+		"plugin_id": PluginID,
+	})
+}
+
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.options.Authorizer == nil {
 		writeJSONError(w, http.StatusServiceUnavailable, "Authentication is not configured")
@@ -127,6 +167,10 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if failure := s.options.Authorizer.AuthorizeBrowser(r); failure != nil {
 		writeJSONError(w, failure.Status, failure.Detail)
+		return
+	}
+	if !s.isPluginEnabled(r.Context()) {
+		writePluginDisabledError(w)
 		return
 	}
 	s.serveRoutes(w, r, strings.TrimRight(r.URL.Path, "/"))

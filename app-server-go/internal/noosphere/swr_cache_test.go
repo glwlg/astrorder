@@ -17,7 +17,7 @@ func TestOverviewAndSayDoGapSWRCacheAndInvalidation(t *testing.T) {
 	}
 	defer st.Close()
 
-	h := NewHandler(Options{Store: st})
+	h := NewHandler(Options{Store: st, Authorizer: allowAllAuth{}})
 
 	// 1. Cold overview populates cache + returns ETag.
 	req1 := httptest.NewRequest(http.MethodGet, "/api/v1/noosphere/overview", nil)

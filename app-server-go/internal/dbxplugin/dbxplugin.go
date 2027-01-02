@@ -41,6 +41,7 @@ type BrowserAuthorizer interface {
 type Options struct {
 	Store           *store.Store
 	Authorizer      BrowserAuthorizer
+	IsEnabled       func(context.Context) bool
 	DefaultUpstream string
 	BrowserSecret   string
 	AuditDir        string
@@ -65,6 +66,7 @@ type StatusResponse struct {
 type handler struct {
 	store           *store.Store
 	authorizer      BrowserAuthorizer
+	isEnabled       func(context.Context) bool
 	defaultUpstream string
 	browserSecret   string
 	auditDir        string
@@ -110,6 +112,7 @@ func NewHandler(options Options) http.Handler {
 	return &handler{
 		store:           options.Store,
 		authorizer:      options.Authorizer,
+		isEnabled:       options.IsEnabled,
 		defaultUpstream: defUpstream,
 		browserSecret:   options.BrowserSecret,
 		auditDir:        strings.TrimSpace(options.AuditDir),
@@ -130,12 +133,42 @@ func Matches(method, requestPath string) bool {
 	return requestPath == BasePath || strings.HasPrefix(requestPath, BasePath+"/")
 }
 
+func (h *handler) isPluginEnabled(ctx context.Context) bool {
+	if h == nil {
+		return false
+	}
+	if h.isEnabled != nil {
+		return h.isEnabled(ctx)
+	}
+	if h.store != nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if pref, err := h.store.GetPreference(ctx, store.PrefPluginsEnabled); err == nil && pref.Exists {
+			if saved, ok := pref.Value.(map[string]any); ok {
+				if flag, exists := saved[PluginID].(bool); exists {
+					return flag
+				}
+			}
+		}
+	}
+	return true
+}
+
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.authorizer != nil {
 		if failure := h.authorizer.AuthorizeBrowser(r); failure != nil {
 			writeJSON(w, failure.Status, map[string]string{"detail": failure.Detail})
 			return
 		}
+	}
+	if !h.isPluginEnabled(r.Context()) {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"detail":    "插件已停用",
+			"plugin_id": PluginID,
+		})
+		return
 	}
 	if r.URL.Path == StatusPath {
 		h.serveStatus(w, r)

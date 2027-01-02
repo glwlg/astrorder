@@ -199,6 +199,10 @@ func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request, subpath
 		writeJSONError(w, http.StatusNotFound, "Not Found")
 		return
 	}
+	if !s.isPluginEnabled() && clean != "/status-pill" && clean != "/overview" {
+		writeServiceError(w, ErrDisabled)
+		return
+	}
 
 	switch {
 	case clean == "/status-pill" && r.Method == http.MethodGet:
@@ -397,6 +401,9 @@ func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request, subpath
 
 // InvokeCapability executes Agent-invoked capabilities exposed by im-bridge.
 func (s *Service) InvokeCapability(ctx context.Context, capID string, payload map[string]any) (any, error) {
+	if !s.isPluginEnabled() {
+		return nil, ErrDisabled
+	}
 	switch strings.TrimSpace(capID) {
 	case "status":
 		ov := s.Overview(ctx)

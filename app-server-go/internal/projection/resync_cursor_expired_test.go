@@ -296,26 +296,72 @@ func TestCursorExpiredRetentionRecovery(t *testing.T) {
 }
 
 func TestCursorExpiredGuardrailsStayFatal(t *testing.T) {
-	t.Run("cursor ahead of daemon watermark stays fatal", func(t *testing.T) {
+	t.Run("cursor ahead of daemon watermark resets checkpoint and marks history stale", func(t *testing.T) {
 		epoch := "epoch-cursor-ahead"
 		h := startRetiredHarness(t, epoch, map[string]int64{"ahead-stream": 50})
+		if _, err := h.store.UpsertSession(context.Background(), map[string]any{
+			"id":            "ahead-stream",
+			"agent_id":      "agent-1",
+			"title":         "Ahead Stream",
+			"status":        "idle",
+			"history_state": "available",
+			"updated_at":    "2026-12-30T00:00:00Z",
+		}); err != nil {
+			t.Fatal(err)
+		}
 		fake := &fakeEventsServer{daemonID: epoch}
 		fake.subscribe = func(req *pb.SubscribeRequest, stream grpc.ServerStreamingServer[pb.EventStreamFrame]) error {
-			h.attempts.Add(1)
-			return stream.Send(resyncFrame("ahead-stream", 50, 1, 40, pb.ResyncReason_RESYNC_REASON_CURSOR_EXPIRED, nil))
+			attempt := h.attempts.Add(1)
+			cursors := make(map[string]int64, len(req.Cursors))
+			for _, cur := range req.Cursors {
+				cursors[cur.Session.GetSessionId()] = cur.AfterSeqId
+			}
+			if attempt == 1 {
+				if cursors["ahead-stream"] != 50 {
+					t.Errorf("expected initial cursor 50, got %d", cursors["ahead-stream"])
+				}
+				return stream.Send(resyncFrame("ahead-stream", 50, 1, 40, pb.ResyncReason_RESYNC_REASON_CURSOR_EXPIRED, nil))
+			}
+			if cursors["ahead-stream"] != 40 {
+				t.Errorf("expected reset cursor 40 on attempt %d, got %d", attempt, cursors["ahead-stream"])
+			}
+			for _, frame := range successFrames(epoch, "ahead-stream", 40) {
+				if err := stream.Send(frame); err != nil {
+					return err
+				}
+			}
+			if err := stream.Send(&pb.EventStreamFrame{Frame: &pb.EventStreamFrame_Live{Live: &pb.EventEnvelope{
+				DaemonId:      epoch,
+				Session:       &pb.SessionRef{SessionId: "ahead-stream"},
+				SeqId:         41,
+				EventType:     "ping",
+				NativePayload: makeNativePayload(map[string]any{}),
+			}}}); err != nil {
+				return err
+			}
+			<-stream.Context().Done()
+			return stream.Context().Err()
 		}
 		h.run(t, fake)
-		err := h.waitSettled(t, false)
-		if !strings.Contains(err.Error(), "reason=RESYNC_REASON_CURSOR_EXPIRED") {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if h.attempts.Load() != 1 {
-			t.Fatalf("ahead cursor must fail immediately, attempts=%d", h.attempts.Load())
+		h.waitSettled(t, true)
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if cp, err := h.store.GetCheckpoint(context.Background(), epoch, "ahead-stream"); err == nil && cp == 41 {
+				h.cancel()
+				<-h.done
+				if h.attempts.Load() != 2 {
+					t.Fatalf("expected 2 subscription attempts, got %d", h.attempts.Load())
+				}
+				sess, err := h.store.GetSession(context.Background(), "agent-1", "ahead-stream")
+				if err != nil || sess == nil || sess["history_state"] != "stale" {
+					t.Fatalf("expected session history_state='stale', got %+v err=%v", sess, err)
+				}
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
 		cp, _ := h.store.GetCheckpoint(context.Background(), epoch, "ahead-stream")
-		if cp != 50 {
-			t.Fatalf("checkpoint regressed from 50 to %d", cp)
-		}
+		t.Fatalf("live frame 41 did not commit after ahead-cursor reset: cp=%d", cp)
 	})
 
 	t.Run("foreign daemon epoch stays fatal", func(t *testing.T) {

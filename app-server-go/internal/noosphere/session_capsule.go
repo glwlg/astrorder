@@ -394,7 +394,7 @@ func BuildCrossRealmScheduleDelta(ctx context.Context, st *store.Store, agentID,
 		effectiveRealm = repo.ResolveRealmID(ctx, effectiveRealm)
 	}
 
-	hints := repo.CollectCrossRealmScheduleHints(ctx, effectiveRealm, 14)
+	hints := repo.collectCrossRealmScheduleHintsForPrompt(ctx, effectiveRealm, 14)
 	nextHash := hashCrossRealmScheduleHints(hints)
 	prevHash := GetSessionScheduleRadarHash(ctx, st, agentID, sessionID)
 
@@ -560,8 +560,36 @@ func buildCrossRealmScheduleRadar(ctx context.Context, repo *Repository, current
 	if maxRunes <= 0 {
 		maxRunes = 480
 	}
-	hints := repo.CollectCrossRealmScheduleHints(ctx, currentRealmID, 14)
+	hints := repo.collectCrossRealmScheduleHintsForPrompt(ctx, currentRealmID, 14)
 	return formatScheduleHintLines(hints, maxRunes)
+}
+
+// collectCrossRealmScheduleHintsForPrompt filters strict-isolation and high-sensitivity realms
+// even when currentRealmID is empty so prompt injection never leaks private realm schedules.
+func (r *Repository) collectCrossRealmScheduleHintsForPrompt(ctx context.Context, currentRealmID string, windowDays int) []CrossRealmScheduleHint {
+	hints := r.CollectCrossRealmScheduleHints(ctx, currentRealmID, windowDays)
+	if r == nil || strings.TrimSpace(currentRealmID) != "" {
+		return hints
+	}
+	realms, err := r.ListRealms(ctx)
+	if err != nil {
+		return hints
+	}
+	blocked := make(map[string]bool, len(realms))
+	for _, rm := range realms {
+		if strings.EqualFold(strings.TrimSpace(rm.Isolation), "strict") ||
+			strings.EqualFold(strings.TrimSpace(rm.Sensitivity), "high") {
+			blocked[rm.ID] = true
+		}
+	}
+	out := make([]CrossRealmScheduleHint, 0, len(hints))
+	for _, h := range hints {
+		if h.Source == "realm_memory" && blocked[h.RealmID] {
+			continue
+		}
+		out = append(out, h)
+	}
+	return out
 }
 
 func formatScheduleHintLines(hints []CrossRealmScheduleHint, maxRunes int) string {
@@ -676,9 +704,20 @@ func (r *Repository) CollectCrossRealmScheduleHints(ctx context.Context, current
 	collected := make([]scoredHint, 0, 16)
 
 	// 1. Peer Realms' schedule-eligible memories (load ALL memories per realm, never truncated at 40 by pinned notes).
+	// Strict-isolation and high-sensitivity peer realms are strictly filtered out on cross-realm queries
+	// so private/strictly-isolated schedule titles never leak into another realm or external Agent prompt.
 	for _, rm := range realms {
-		if rm.Archived || (resolvedCurrent != "" && rm.ID == resolvedCurrent) {
+		if rm.Archived {
 			continue
+		}
+		if resolvedCurrent != "" {
+			if rm.ID == resolvedCurrent {
+				continue
+			}
+			if strings.EqualFold(strings.TrimSpace(rm.Isolation), "strict") ||
+				strings.EqualFold(strings.TrimSpace(rm.Sensitivity), "high") {
+				continue
+			}
 		}
 		mems, mErr := r.ListMemories(ctx, rm.ID, 0)
 		if mErr != nil {

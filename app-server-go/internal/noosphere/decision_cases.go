@@ -46,13 +46,16 @@ type DecisionCase struct {
 }
 
 // AgreementStats summarizes human-vs-brain alignment for a mount or (mount, subtype) slice.
+// AutoExecuted cases are excluded from alignment calculations and tracked separately in AutoExecutedCount.
 type AgreementStats struct {
 	Total             int     `json:"total"`
+	HumanTotal        int     `json:"human_total,omitempty"`
+	AutoExecutedCount int     `json:"auto_executed_count,omitempty"`
 	Agreed            int     `json:"agreed"`
 	Overridden        int     `json:"overridden"`
-	AgreementRate     float64 `json:"agreement_rate"`     // 0..1
-	ConsecutiveAgreed int     `json:"consecutive_agreed"` // most recent unbroken streak of agreed cases
-	ReadyForAuto      bool    `json:"ready_for_auto"`     // ConsecutiveAgreed >= 8 && AgreementRate >= 0.90
+	AgreementRate     float64 `json:"agreement_rate"`     // 0..1 (human-reviewed only)
+	ConsecutiveAgreed int     `json:"consecutive_agreed"` // most recent unbroken streak of human-reviewed agreed cases
+	ReadyForAuto      bool    `json:"ready_for_auto"`     // HumanTotal >= minStreak && ConsecutiveAgreed >= minStreak && AgreementRate >= 0.90
 	LastDecidedAt     string  `json:"last_decided_at,omitempty"`
 }
 
@@ -109,6 +112,10 @@ func (r *Repository) RecordDecisionCase(ctx context.Context, in DecisionCase) (D
 	in.UserOptionLabel = strings.TrimSpace(in.UserOptionLabel)
 	in.UserInput = trimRunes(strings.TrimSpace(in.UserInput), 300)
 	in.UserReason = trimRunes(strings.TrimSpace(in.UserReason), 360)
+	// Hard invariant: unreviewed auto-executions must never fabricate Agreed=true.
+	if in.AutoExecuted {
+		in.Agreed = false
+	}
 	if strings.TrimSpace(in.CreatedAt) == "" {
 		in.CreatedAt = r.nowRFC3339()
 	}
@@ -447,7 +454,9 @@ func ComputeAgreementStatsWithMinStreak(cases []DecisionCase, mountID, subtypeID
 	mountID = strings.TrimSpace(mountID)
 	subtypeID = strings.TrimSpace(subtypeID)
 
-	matched := make([]DecisionCase, 0, len(cases))
+	humanMatched := make([]DecisionCase, 0, len(cases))
+	autoCount := 0
+	latestAutoAt := ""
 	for _, c := range cases {
 		if mountID != "" && c.MountID != mountID {
 			continue
@@ -455,27 +464,43 @@ func ComputeAgreementStatsWithMinStreak(cases []DecisionCase, mountID, subtypeID
 		if subtypeID != "" && !strings.EqualFold(strings.TrimSpace(c.SubtypeID), subtypeID) {
 			continue
 		}
-		matched = append(matched, c)
+		if c.AutoExecuted {
+			autoCount++
+			if c.CreatedAt > latestAutoAt {
+				latestAutoAt = c.CreatedAt
+			}
+			continue
+		}
+		humanMatched = append(humanMatched, c)
 	}
-	if len(matched) == 0 {
-		return AgreementStats{}
+	if len(humanMatched) == 0 {
+		return AgreementStats{
+			AutoExecutedCount: autoCount,
+			LastDecidedAt:     latestAutoAt,
+		}
 	}
 
 	// Sort newest-first by CreatedAt while preserving original order on equal timestamps
 	// (stored cases are already newest-first).
-	sort.SliceStable(matched, func(i, j int) bool {
-		if matched[i].CreatedAt != matched[j].CreatedAt {
-			return matched[i].CreatedAt > matched[j].CreatedAt
+	sort.SliceStable(humanMatched, func(i, j int) bool {
+		if humanMatched[i].CreatedAt != humanMatched[j].CreatedAt {
+			return humanMatched[i].CreatedAt > humanMatched[j].CreatedAt
 		}
 		return false
 	})
 
+	lastAt := humanMatched[0].CreatedAt
+	if latestAutoAt > lastAt {
+		lastAt = latestAutoAt
+	}
 	stats := AgreementStats{
-		Total:         len(matched),
-		LastDecidedAt: matched[0].CreatedAt,
+		Total:             len(humanMatched),
+		HumanTotal:        len(humanMatched),
+		AutoExecutedCount: autoCount,
+		LastDecidedAt:     lastAt,
 	}
 	streakBroken := false
-	for _, c := range matched {
+	for _, c := range humanMatched {
 		if c.Agreed && !c.TimingDrift {
 			stats.Agreed++
 			if !streakBroken {
@@ -486,7 +511,7 @@ func ComputeAgreementStatsWithMinStreak(cases []DecisionCase, mountID, subtypeID
 			streakBroken = true
 		}
 	}
-	stats.AgreementRate = float64(stats.Agreed) / float64(stats.Total)
-	stats.ReadyForAuto = stats.ConsecutiveAgreed >= minStreak && stats.AgreementRate >= defaultAutoReadyMinRate
+	stats.AgreementRate = float64(stats.Agreed) / float64(stats.HumanTotal)
+	stats.ReadyForAuto = stats.HumanTotal >= minStreak && stats.ConsecutiveAgreed >= minStreak && stats.AgreementRate >= defaultAutoReadyMinRate
 	return stats
 }

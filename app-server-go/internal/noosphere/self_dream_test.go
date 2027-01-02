@@ -24,7 +24,7 @@ func TestSelfDreamGeneratesImageServesPrivatelyAndForgetsCleanly(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
-	h := NewHandler(Options{Store: st, DataDir: t.TempDir()})
+	h := NewHandler(Options{Store: st, DataDir: t.TempDir(), Authorizer: allowAllAuth{}})
 	h.repo.now = func() time.Time { return time.Date(2026, 12, 24, 9, 0, 0, 0, time.Local) }
 
 	// Valid minimal PNG header + IHDR (> 16 bytes)
@@ -125,6 +125,11 @@ func TestSelfDreamGeneratesImageServesPrivatelyAndForgetsCleanly(t *testing.T) {
 	s, err := h.repo.loadSelf(ctx)
 	if err != nil {
 		t.Fatalf("load self: %v", err)
+	}
+	gov := store.DefaultProjectGovernanceConfig()
+	gov.SelfHostedModels = []string{"gemini-4-neon-xhigh"}
+	if _, err := st.SaveProjectGovernance(ctx, gov); err != nil {
+		t.Fatalf("save governance: %v", err)
 	}
 	s.Realms = []string{"realm_work"}
 	s.attention.AgentID = "ssh-agy-1"

@@ -41,20 +41,26 @@ func TestNativeSubagentsRemainActiveAfterSpawnToolCompletes(t *testing.T) {
 					return err
 				}
 				live := false
+				liveToolMsg := false
 				for _, event := range events {
+					if event.Type == "message.upsert" && event.Data["role"] == "tool" {
+						liveToolMsg = true
+					}
 					raw, _ := json.Marshal(event.Data)
 					if strings.Contains(string(raw), "private subagent transcript") {
-						if event.Type == "codex.notification" {
-							continue
-						}
-						if event.Type != "task.live" {
+						if !store.IsTransientEvent(event.Type) {
 							return fmt.Errorf("subagent transcript entered durable event: %s", event.Type)
 						}
-						live = true
+						if event.Type == "task.live" {
+							live = true
+						}
 					}
 				}
 				if !live {
 					return fmt.Errorf("subagent output missing from live event")
+				}
+				if source == "codex" && !liveToolMsg {
+					return fmt.Errorf("codex collabAgentToolCall missing live tool message.upsert")
 				}
 				for _, e := range events {
 					if e.Type == "task.upsert" && e.Data["kind"] == "subagent" && e.Data["status"] == state && e.Data["target_id"] != nil {

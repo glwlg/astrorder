@@ -25,7 +25,7 @@ func openPreFlightAITestEnv(t *testing.T) (*Repository, *Handler, *store.Store) 
 		t.Fatalf("open store: %v", err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	h := NewHandler(Options{Store: st})
+	h := NewHandler(Options{Store: st, Authorizer: allowAllAuth{}})
 	ctx := context.Background()
 	if err := h.repo.EnsureBootstrapped(ctx); err != nil {
 		t.Fatalf("bootstrap: %v", err)
@@ -607,7 +607,7 @@ func TestPreFlightSensitiveRealmBlocksUnmaskedAndAutoDiscoversSafeProvider(t *te
 	// Re-evaluate the previously blocked pack via HTTP endpoint -> should now succeed via safe local provider!
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/noosphere/preflight/"+blockedPack.ID+"/reevaluate", bytes.NewReader([]byte(`{}`)))
 	rec := httptest.NewRecorder()
-	h := NewHandler(Options{Store: st})
+	h := NewHandler(Options{Store: st, Authorizer: allowAllAuth{}})
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("reevaluate HTTP status=%d body=%s", rec.Code, rec.Body.String())

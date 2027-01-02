@@ -35,7 +35,7 @@ func (p *eventRecorder) Publish(_ context.Context, name string, _ map[string]any
 
 func TestRegistrationsExposeGitRoutes(t *testing.T) {
 	registrations := Registrations()
-	if len(registrations) != 13 {
+	if len(registrations) != 16 {
 		t.Fatalf("registrations=%#v", registrations)
 	}
 	seen := make(map[string]bool, len(registrations))
@@ -46,6 +46,9 @@ func TestRegistrationsExposeGitRoutes(t *testing.T) {
 		seen[registration.Method+" "+registration.Path] = true
 	}
 	for _, want := range []string{
+		"POST /api/v1/git/stage",
+		"POST /api/v1/git/unstage",
+		"POST /api/v1/git/discard",
 		"POST /api/v1/git/worktrees/managed",
 		"DELETE /api/v1/git/worktrees/managed",
 		"POST /api/v1/git/worktrees/sync-main",
@@ -218,6 +221,209 @@ func TestWriteTargetErrorMapsContextCancellationAndTimeout(t *testing.T) {
 	writeTargetError(timeout, context.DeadlineExceeded)
 	if timeout.Code != http.StatusGatewayTimeout {
 		t.Fatalf("timeout status=%d want 504 body=%s", timeout.Code, timeout.Body.String())
+	}
+}
+
+func TestParseStatusAndComputeStatusRenamesAndPerFileNumstat(t *testing.T) {
+	repository := initRepository(t)
+	if err := os.WriteFile(filepath.Join(repository, "base.txt"), []byte("base\nline2\nline3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitCommand(t, repository, "add", "base.txt")
+	runGitCommand(t, repository, "-c", "user.name=Astrorder Test", "-c", "user.email=test@invalid", "commit", "-qm", "more lines")
+
+	// Rename base.txt -> renamed.txt and add one line.
+	runGitCommand(t, repository, "mv", "base.txt", "renamed.txt")
+	if err := os.WriteFile(filepath.Join(repository, "renamed.txt"), []byte("base\nline2\nline3\nline4\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitCommand(t, repository, "add", "renamed.txt")
+
+	handler := testGitHandler(repository, nil)
+	res := gitCall(t, handler, http.MethodGet, "/api/v1/git/status?workspace="+queryEscape(repository), nil)
+	if res.Code != http.StatusOK {
+		t.Fatalf("status=%d %s", res.Code, res.Body.String())
+	}
+	var status statusResponse
+	if err := json.Unmarshal(res.Body.Bytes(), &status); err != nil {
+		t.Fatal(err)
+	}
+	if len(status.Files) != 1 {
+		t.Fatalf("expected 1 renamed file, got %+v", status.Files)
+	}
+	f := status.Files[0]
+	if f.Path != "renamed.txt" || f.OldPath != "base.txt" || f.Status != "renamed" || f.IndexStatus != "R" || !f.Staged || f.Unstaged {
+		t.Fatalf("unexpected renamed file entry: %+v", f)
+	}
+	if f.Insertions != 1 || f.Deletions != 0 {
+		t.Fatalf("expected per-file numstat +1/-0 for renamed.txt, got %+v", f)
+	}
+
+	// Diff on the new path succeeds (not 404).
+	diffRes := gitCall(t, handler, http.MethodGet, "/api/v1/git/diff-raw?workspace="+queryEscape(repository)+"&path=renamed.txt", nil)
+	if diffRes.Code != http.StatusOK || !strings.Contains(diffRes.Body.String(), "+line4") {
+		t.Fatalf("renamed diff=%d %s", diffRes.Code, diffRes.Body.String())
+	}
+}
+
+func TestGitDiffScopeAndMMShowsBothStagedAndUnstaged(t *testing.T) {
+	repository := initRepository(t)
+	initial := "line1\nline2\nline3\nline4\nline5\n"
+	if err := os.WriteFile(filepath.Join(repository, "multi.txt"), []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitCommand(t, repository, "add", "multi.txt")
+	runGitCommand(t, repository, "-c", "user.name=Astrorder Test", "-c", "user.email=test@invalid", "commit", "-qm", "add multi")
+
+	// Stage change on line1, then make unstaged change on line5 -> MM.
+	if err := os.WriteFile(filepath.Join(repository, "multi.txt"), []byte("LINE1_STAGED\nline2\nline3\nline4\nline5\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitCommand(t, repository, "add", "multi.txt")
+	if err := os.WriteFile(filepath.Join(repository, "multi.txt"), []byte("LINE1_STAGED\nline2\nline3\nline4\nLINE5_UNSTAGED\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	handler := testGitHandler(repository, nil)
+	baseURL := "/api/v1/git/diff-raw?workspace=" + queryEscape(repository) + "&path=multi.txt"
+
+	// Default (all) shows BOTH staged and unstaged hunks.
+	allRes := gitCall(t, handler, http.MethodGet, baseURL, nil)
+	if allRes.Code != http.StatusOK || !strings.Contains(allRes.Body.String(), "+LINE1_STAGED") || !strings.Contains(allRes.Body.String(), "+LINE5_UNSTAGED") {
+		t.Fatalf("MM default diff must include both hunks: %d %s", allRes.Code, allRes.Body.String())
+	}
+
+	// scope=staged shows ONLY staged hunk.
+	stagedRes := gitCall(t, handler, http.MethodGet, baseURL+"&scope=staged", nil)
+	if stagedRes.Code != http.StatusOK || !strings.Contains(stagedRes.Body.String(), "+LINE1_STAGED") || strings.Contains(stagedRes.Body.String(), "+LINE5_UNSTAGED") {
+		t.Fatalf("staged diff=%d %s", stagedRes.Code, stagedRes.Body.String())
+	}
+
+	// scope=unstaged shows ONLY unstaged hunk.
+	unstagedRes := gitCall(t, handler, http.MethodGet, baseURL+"&scope=unstaged", nil)
+	if unstagedRes.Code != http.StatusOK || strings.Contains(unstagedRes.Body.String(), "+LINE1_STAGED") || !strings.Contains(unstagedRes.Body.String(), "+LINE5_UNSTAGED") {
+		t.Fatalf("unstaged diff=%d %s", unstagedRes.Code, unstagedRes.Body.String())
+	}
+
+	// Unborn HEAD AM fallback merges staged + unstaged without error.
+	unborn := t.TempDir()
+	runGitCommand(t, unborn, "init", "-q")
+	if err := os.WriteFile(filepath.Join(unborn, "draft.txt"), []byte("staged_part\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitCommand(t, unborn, "add", "draft.txt")
+	if err := os.WriteFile(filepath.Join(unborn, "draft.txt"), []byte("staged_part\nunstaged_part\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unbornRes := gitCall(t, testGitHandler(unborn, nil), http.MethodGet, "/api/v1/git/diff-raw?workspace="+queryEscape(unborn)+"&path=draft.txt", nil)
+	if unbornRes.Code != http.StatusOK || !strings.Contains(unbornRes.Body.String(), "+staged_part") || !strings.Contains(unbornRes.Body.String(), "+unstaged_part") {
+		t.Fatalf("unborn AM diff=%d %s", unbornRes.Code, unbornRes.Body.String())
+	}
+}
+
+func TestGitDiffUntrackedBinaryAndLargeFileProtection(t *testing.T) {
+	repository := initRepository(t)
+	if err := os.WriteFile(filepath.Join(repository, "blob.bin"), []byte{'P', 'N', 'G', 0x00, 0x01, 0x02}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	largePayload := strings.Repeat("0123456789abcdef\n", 140000) // > 2 MiB
+	if err := os.WriteFile(filepath.Join(repository, "huge.log"), []byte(largePayload), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	handler := testGitHandler(repository, nil)
+
+	binRes := gitCall(t, handler, http.MethodGet, "/api/v1/git/diff-raw?workspace="+queryEscape(repository)+"&path=blob.bin", nil)
+	if binRes.Code != http.StatusOK || binRes.Body.String() != "Binary files /dev/null and b/blob.bin differ\n" {
+		t.Fatalf("binary untracked diff=%d %q", binRes.Code, binRes.Body.String())
+	}
+
+	largeRes := gitCall(t, handler, http.MethodGet, "/api/v1/git/diff-raw?workspace="+queryEscape(repository)+"&path=huge.log", nil)
+	if largeRes.Code != http.StatusOK || len(largeRes.Body.Bytes()) > 1024 || !strings.Contains(largeRes.Body.String(), "2 MiB") {
+		t.Fatalf("large untracked diff=%d len=%d body=%q", largeRes.Code, largeRes.Body.Len(), largeRes.Body.String())
+	}
+}
+
+func TestGitHTTPStageUnstageDiscardAndUntrackedSafety(t *testing.T) {
+	repository := initRepository(t)
+	publisher := &eventRecorder{}
+	handler := testGitHandler(repository, publisher)
+
+	if err := os.WriteFile(filepath.Join(repository, "base.txt"), []byte("changed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repository, "scratch.txt"), []byte("temp\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Prime status cache first.
+	prime := gitCall(t, handler, http.MethodGet, "/api/v1/git/status?workspace="+queryEscape(repository), nil)
+	if prime.Code != http.StatusOK {
+		t.Fatalf("prime status=%d", prime.Code)
+	}
+
+	// 1. Stage base.txt.
+	stageBody := `{"workspace":` + quote(repository) + `,"path":"base.txt"}`
+	stageRes := gitCall(t, handler, http.MethodPost, "/api/v1/git/stage", strings.NewReader(stageBody))
+	if stageRes.Code != http.StatusOK {
+		t.Fatalf("stage=%d %s", stageRes.Code, stageRes.Body.String())
+	}
+	afterStage := gitCall(t, handler, http.MethodGet, "/api/v1/git/status?workspace="+queryEscape(repository), nil)
+	var st statusResponse
+	if err := json.Unmarshal(afterStage.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.StagedCount != 1 || st.UnstagedCount != 0 {
+		t.Fatalf("expected base.txt staged after cache invalidation, got %+v", st)
+	}
+
+	// 2. Unstage base.txt.
+	unstageRes := gitCall(t, handler, http.MethodPost, "/api/v1/git/unstage", strings.NewReader(stageBody))
+	if unstageRes.Code != http.StatusOK {
+		t.Fatalf("unstage=%d %s", unstageRes.Code, unstageRes.Body.String())
+	}
+	afterUnstage := gitCall(t, handler, http.MethodGet, "/api/v1/git/status?workspace="+queryEscape(repository), nil)
+	if err := json.Unmarshal(afterUnstage.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.StagedCount != 0 || st.UnstagedCount != 1 {
+		t.Fatalf("expected base.txt unstaged, got %+v", st)
+	}
+
+	// 3. Attempting untracked=true discard on a TRACKED file must fail (400) and preserve it.
+	badDiscard := gitCall(t, handler, http.MethodPost, "/api/v1/git/discard", strings.NewReader(`{"workspace":`+quote(repository)+`,"path":"base.txt","untracked":true}`))
+	if badDiscard.Code != http.StatusBadRequest {
+		t.Fatalf("untracked discard on tracked file expected 400, got %d %s", badDiscard.Code, badDiscard.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(repository, "base.txt")); err != nil {
+		t.Fatalf("tracked file was wrongly deleted: %v", err)
+	}
+
+	// 4. Discard tracked base.txt restores original committed content.
+	discardTracked := gitCall(t, handler, http.MethodPost, "/api/v1/git/discard", strings.NewReader(`{"workspace":`+quote(repository)+`,"path":"base.txt"}`))
+	if discardTracked.Code != http.StatusOK {
+		t.Fatalf("discard tracked=%d %s", discardTracked.Code, discardTracked.Body.String())
+	}
+	if got, err := os.ReadFile(filepath.Join(repository, "base.txt")); err != nil || string(got) != "base\n" {
+		t.Fatalf("discarded content=%q err=%v", got, err)
+	}
+
+	// 5. Discard untracked scratch.txt with untracked=true deletes it cleanly.
+	discardUntracked := gitCall(t, handler, http.MethodPost, "/api/v1/git/discard", strings.NewReader(`{"workspace":`+quote(repository)+`,"path":"scratch.txt","untracked":true}`))
+	if discardUntracked.Code != http.StatusOK {
+		t.Fatalf("discard untracked=%d %s", discardUntracked.Code, discardUntracked.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(repository, "scratch.txt")); !os.IsNotExist(err) {
+		t.Fatalf("untracked file remained: %v", err)
+	}
+
+	// Verify git.status.changed published for all 4 successful mutations.
+	if len(publisher.names) != 4 {
+		t.Fatalf("expected 4 git.status.changed events, got %v", publisher.names)
+	}
+	for _, name := range publisher.names {
+		if name != "git.status.changed" {
+			t.Fatalf("unexpected event %q in %v", name, publisher.names)
+		}
 	}
 }
 

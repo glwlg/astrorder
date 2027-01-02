@@ -1716,19 +1716,85 @@ func (r *Repository) ResolveProposal(ctx context.Context, id, action string, ove
 		for k, v := range overrides {
 			mergedPayload[k] = v
 		}
-		// The proposal editor sends title/summary, not name/content.
-		if strings.HasPrefix(prop.DedupeKey, reviewProposalPrefix) {
-			if prop.Kind == "entity" {
-				mergedPayload["name"] = stringFromMap(mergedPayload, "title", prop.Title)
+		// The proposal editor sends title/summary overrides for all proposal kinds
+		// (entity/principle/relation/memory/knowledge/review). Map non-empty overrides
+		// into each kind's target fields unless the caller explicitly overrode the native field.
+		overrideTitle, hasOverrideTitle := overrideNonEmptyString(overrides, "title")
+		overrideSummary, hasOverrideSummary := overrideNonEmptyString(overrides, "summary")
+		switch prop.Kind {
+		case "entity":
+			if hasOverrideTitle && !hasOverrideNonEmptyString(overrides, "name") {
+				mergedPayload["name"] = overrideTitle
 			}
-			if prop.Kind == "memory" {
-				mergedPayload["content"] = stringFromMap(mergedPayload, "summary", prop.Summary)
+			if hasOverrideSummary {
+				mergedPayload["summary"] = overrideSummary
+			}
+		case "principle":
+			if hasOverrideTitle {
+				mergedPayload["title"] = overrideTitle
+			}
+			if hasOverrideSummary && !hasOverrideNonEmptyString(overrides, "statement") {
+				mergedPayload["statement"] = overrideSummary
+			}
+		case "relation":
+			if hasOverrideTitle && !hasOverrideNonEmptyString(overrides, "label") {
+				mergedPayload["label"] = overrideTitle
+			}
+			if hasOverrideSummary && !hasOverrideNonEmptyString(overrides, "note") {
+				mergedPayload["note"] = overrideSummary
+			}
+		case "knowledge":
+			if hasOverrideTitle {
+				mergedPayload["title"] = overrideTitle
+			}
+			if hasOverrideSummary {
+				if !hasOverrideNonEmptyString(overrides, "l0_summary") {
+					mergedPayload["l0_summary"] = overrideSummary
+				}
+				if !hasOverrideNonEmptyString(overrides, "body") && !hasOverrideNonEmptyString(overrides, "content") {
+					mergedPayload["body"] = overrideSummary
+				}
+			}
+		default: // memory / chronicle / review
+			if hasOverrideTitle {
+				mergedPayload["title"] = overrideTitle
+			}
+			if hasOverrideSummary && !hasOverrideNonEmptyString(overrides, "content") {
+				mergedPayload["content"] = overrideSummary
+			}
+		}
+		// Keep the persisted proposal record aligned with the user's edited title/summary for audit history.
+		if hasOverrideTitle {
+			prop.Title = overrideTitle
+		} else if prop.Kind == "entity" {
+			if n, ok := overrideNonEmptyString(overrides, "name"); ok {
+				prop.Title = n
+			}
+		} else if prop.Kind == "relation" {
+			if l, ok := overrideNonEmptyString(overrides, "label"); ok {
+				prop.Title = l
+			}
+		}
+		if hasOverrideSummary {
+			prop.Summary = overrideSummary
+		} else if prop.Kind == "principle" {
+			if s, ok := overrideNonEmptyString(overrides, "statement"); ok {
+				prop.Summary = s
+			}
+		} else if prop.Kind == "relation" {
+			if n, ok := overrideNonEmptyString(overrides, "note"); ok {
+				prop.Summary = n
+			}
+		} else if prop.Kind == "memory" || prop.Kind == "" {
+			if c, ok := overrideNonEmptyString(overrides, "content"); ok {
+				prop.Summary = c
 			}
 		}
 		switch prop.Kind {
 		case "entity":
 			ent := Entity{
-				RealmID:   prop.RealmID,
+				ID:        stringFromMap(mergedPayload, "id", ""),
+				RealmID:   stringFromMap(mergedPayload, "realm_id", prop.RealmID),
 				Kind:      stringFromMap(mergedPayload, "kind", "concept"),
 				Name:      stringFromMap(mergedPayload, "name", prop.Title),
 				Summary:   stringFromMap(mergedPayload, "summary", prop.Summary),
@@ -1748,6 +1814,7 @@ func (r *Repository) ResolveProposal(ctx context.Context, id, action string, ove
 			committed = saved
 		case "principle":
 			pri := Principle{
+				ID:         stringFromMap(mergedPayload, "id", ""),
 				RealmID:    stringFromMap(mergedPayload, "realm_id", prop.RealmID),
 				Category:   stringFromMap(mergedPayload, "category", "heuristic"),
 				Title:      stringFromMap(mergedPayload, "title", prop.Title),
@@ -1767,6 +1834,7 @@ func (r *Repository) ResolveProposal(ctx context.Context, id, action string, ove
 			committed = saved
 		case "relation":
 			rel := Relation{
+				ID:        stringFromMap(mergedPayload, "id", ""),
 				RealmID:   stringFromMap(mergedPayload, "realm_id", prop.RealmID),
 				FromID:    stringFromMap(mergedPayload, "from_id", ""),
 				ToID:      stringFromMap(mergedPayload, "to_id", ""),
@@ -1781,6 +1849,27 @@ func (r *Repository) ResolveProposal(ctx context.Context, id, action string, ove
 				rel.Weight = 3
 			}
 			saved, cErr := r.upsertRelationLocked(ctx, rel)
+			if cErr != nil {
+				return Proposal{}, nil, cErr
+			}
+			committed = saved
+		case "knowledge":
+			kn := KnowledgeItem{
+				ID:         stringFromMap(mergedPayload, "id", ""),
+				RealmID:    stringFromMap(mergedPayload, "realm_id", prop.RealmID),
+				ProjectKey: stringFromMap(mergedPayload, "project_key", ""),
+				TopicKey:   stringFromMap(mergedPayload, "topic_key", ""),
+				Kind:       stringFromMap(mergedPayload, "kind", "experience"),
+				Title:      stringFromMap(mergedPayload, "title", prop.Title),
+				L0Summary:  stringFromMap(mergedPayload, "l0_summary", stringFromMap(mergedPayload, "summary", prop.Summary)),
+				L1Overview: stringFromMap(mergedPayload, "l1_overview", ""),
+				Body:       stringFromMap(mergedPayload, "body", stringFromMap(mergedPayload, "content", prop.Summary)),
+				Tags:       stringsFromMap(mergedPayload, "tags"),
+				Status:     stringFromMap(mergedPayload, "status", "active"),
+				SourceRef:  prop.DedupeKey,
+				Provenance: prop.Provenance,
+			}
+			saved, cErr := r.upsertKnowledgeLocked(ctx, kn)
 			if cErr != nil {
 				return Proposal{}, nil, cErr
 			}
@@ -1980,13 +2069,87 @@ func (r *Repository) ResolveProposalsBatch(ctx context.Context, req BatchResolve
 
 // --- Soul Vault Export & Import ---
 
+// VaultImportPartialError reports partial write failures encountered during non-replace (merge)
+// Vault import so callers never mistake dropped rows for a clean import.
+type VaultImportPartialError struct {
+	FailedCount int
+	Errors      []string
+	FirstErr    error
+}
+
+func (e *VaultImportPartialError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if len(e.Errors) == 0 {
+		return fmt.Sprintf("vault import merge completed with %d write error(s)", e.FailedCount)
+	}
+	return fmt.Sprintf("vault import merge completed with %d write error(s): %s", e.FailedCount, strings.Join(e.Errors, "; "))
+}
+
+func (e *VaultImportPartialError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.FirstErr
+}
+
+// ComputeFastVaultChecksum computes a deterministic 16-hex vault fingerprint directly from
+// already-loaded overview state plus a single lightweight SQLite knowledge aggregate query,
+// avoiding mutex contention and full-database ExportVault JSON serialization on overview builds.
+func (r *Repository) ComputeFastVaultChecksum(
+	ctx context.Context,
+	identity Identity,
+	meta Meta,
+	realms []Realm,
+	entities []Entity,
+	principles []Principle,
+	memories []Memory,
+	relations []Relation,
+) string {
+	h := sha256.New()
+	writeStr := func(s string) {
+		_, _ = h.Write([]byte(s))
+		_, _ = h.Write([]byte{0})
+	}
+	writeStr(identity.OwnerName)
+	writeStr(identity.UpdatedAt)
+	writeStr(meta.LastImportedAt)
+	writeStr(fmt.Sprintf("c=%d;d=%d", meta.TotalConfirmed, meta.TotalDismissed))
+	for _, rm := range realms {
+		writeStr("rm:" + rm.ID + ":" + rm.UpdatedAt + ":" + rm.Isolation + ":" + rm.Sensitivity)
+	}
+	for _, e := range entities {
+		writeStr("e:" + e.ID + ":" + e.UpdatedAt + ":" + e.Name)
+	}
+	for _, p := range principles {
+		writeStr(fmt.Sprintf("p:%s:%s:%v:%.2f", p.ID, p.UpdatedAt, p.Active, p.Confidence))
+	}
+	for _, m := range memories {
+		writeStr("m:" + m.ID + ":" + m.UpdatedAt + ":" + m.Title)
+	}
+	for _, rel := range relations {
+		writeStr("r:" + rel.ID + ":" + rel.UpdatedAt + ":" + rel.Label)
+	}
+	if r != nil && r.store != nil && r.store.DB() != nil {
+		var kCount int
+		var kMaxUpdated string
+		if err := r.store.DB().QueryRowContext(ctx, `SELECT count(*), coalesce(max(updated_at), '') FROM noosphere_knowledge`).Scan(&kCount, &kMaxUpdated); err == nil {
+			writeStr(fmt.Sprintf("k:%d:%s", kCount, kMaxUpdated))
+		}
+	}
+	sum := h.Sum(nil)
+	return hex.EncodeToString(sum[:8])
+}
+
 func (r *Repository) ExportVault(ctx context.Context) (VaultSnapshot, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if err := r.ensureBootstrappedLocked(ctx); err != nil {
+		r.mu.Unlock()
 		return VaultSnapshot{}, err
 	}
 	if err := r.ensureSQLMigratedLocked(ctx); err != nil {
+		r.mu.Unlock()
 		return VaultSnapshot{}, err
 	}
 	id, _, _ := loadJSONPref[Identity](ctx, r.store, PrefIdentity)
@@ -2007,10 +2170,13 @@ func (r *Repository) ExportVault(ctx context.Context) (VaultSnapshot, error) {
 		principles, _ = sqlListPrinciples(ctx, r.store.DB(), "", true)
 		knowledge, _ = sqlListKnowledge(ctx, r.store.DB(), KnowledgeFilter{Status: "all", Limit: 0})
 	}
+	exportedAt := r.nowRFC3339()
+	// Release mutex before CPU-bound full-vault JSON marshaling and SHA-256 hashing.
+	r.mu.Unlock()
 
 	snap := VaultSnapshot{
 		Schema:     VaultSchemaVersion,
-		ExportedAt: r.nowRFC3339(),
+		ExportedAt: exportedAt,
 		Identity:   id,
 		Realms:     nonNilSlice(realms),
 		Entities:   nonNilSlice(entities),
@@ -2108,24 +2274,42 @@ func (r *Repository) ExportBiographyMarkdown(ctx context.Context) (string, error
 	return b.String(), nil
 }
 
+func saveJSONPrefTx(ctx context.Context, tx *sql.Tx, key string, value any) error {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx,
+		`INSERT INTO workspace_preferences("key", value) VALUES(?, ?) ON CONFLICT("key") DO UPDATE SET value = excluded.value`,
+		key, string(encoded),
+	)
+	return err
+}
+
 func (r *Repository) ImportVault(ctx context.Context, snap VaultSnapshot, replace bool) (VaultSnapshot, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if snap.Schema != "" && !strings.HasPrefix(snap.Schema, "astrorder.noosphere.") {
+		r.mu.Unlock()
 		return VaultSnapshot{}, fmt.Errorf("%w: unsupported vault schema %q", ErrInvalidInput, snap.Schema)
 	}
 	if r.store == nil || r.store.DB() == nil {
+		r.mu.Unlock()
 		return VaultSnapshot{}, errors.New("store unavailable")
 	}
+	now := r.nowRFC3339()
+	var partialErr *VaultImportPartialError
 	if replace {
-		if err := saveJSONPref(ctx, r.store, PrefIdentity, snap.Identity); err != nil {
-			return VaultSnapshot{}, err
-		}
-		if err := saveJSONPref(ctx, r.store, PrefRealms, nonNilSlice(snap.Realms)); err != nil {
-			return VaultSnapshot{}, err
-		}
-		now := r.nowRFC3339()
+		meta, _, _ := loadJSONPref[Meta](ctx, r.store, PrefMeta)
+		meta.LastImportedAt = now
+		// Perform preference writes AND table replacement inside a single atomic DB transaction
+		// so any mid-import failure rolls back Identity/Realms/Meta together with all core tables.
 		if err := r.store.WithTx(ctx, func(tx *sql.Tx) error {
+			if err := saveJSONPrefTx(ctx, tx, PrefIdentity, snap.Identity); err != nil {
+				return err
+			}
+			if err := saveJSONPrefTx(ctx, tx, PrefRealms, nonNilSlice(snap.Realms)); err != nil {
+				return err
+			}
 			for _, tbl := range []string{
 				"noosphere_entities",
 				"noosphere_relations",
@@ -2256,26 +2440,50 @@ func (r *Repository) ImportVault(ctx context.Context, snap VaultSnapshot, replac
 					return err
 				}
 			}
-			_, err := tx.ExecContext(ctx,
+			if _, err := tx.ExecContext(ctx,
 				`INSERT INTO workspace_preferences("key", value) VALUES(?, 'true') ON CONFLICT("key") DO UPDATE SET value = excluded.value`,
 				PrefSQLMigratedV1,
-			)
-			return err
+			); err != nil {
+				return err
+			}
+			return saveJSONPrefTx(ctx, tx, PrefMeta, meta)
 		}); err != nil {
+			r.mu.Unlock()
 			return VaultSnapshot{}, err
 		}
 		r.sqlMigrated = true
 	} else {
 		if err := r.ensureBootstrappedLocked(ctx); err != nil {
+			r.mu.Unlock()
 			return VaultSnapshot{}, err
 		}
 		if err := r.ensureSQLMigratedLocked(ctx); err != nil {
+			r.mu.Unlock()
 			return VaultSnapshot{}, err
 		}
-		if strings.TrimSpace(snap.Identity.OwnerName) != "" {
-			_ = saveJSONPref(ctx, r.store, PrefIdentity, snap.Identity)
+		recordMergeErr := func(label string, err error) {
+			if err == nil {
+				return
+			}
+			if partialErr == nil {
+				partialErr = &VaultImportPartialError{FirstErr: err}
+			}
+			partialErr.FailedCount++
+			if len(partialErr.Errors) < 12 {
+				partialErr.Errors = append(partialErr.Errors, fmt.Sprintf("%s: %v", label, err))
+			}
 		}
-		existingRealms, _, _ := loadJSONPref[[]Realm](ctx, r.store, PrefRealms)
+		if strings.TrimSpace(snap.Identity.OwnerName) != "" {
+			if err := saveJSONPref(ctx, r.store, PrefIdentity, snap.Identity); err != nil {
+				r.mu.Unlock()
+				return VaultSnapshot{}, err
+			}
+		}
+		existingRealms, _, err := loadJSONPref[[]Realm](ctx, r.store, PrefRealms)
+		if err != nil {
+			r.mu.Unlock()
+			return VaultSnapshot{}, err
+		}
 		realmMap := map[string]int{}
 		for i, rm := range existingRealms {
 			realmMap[rm.ID] = i
@@ -2287,28 +2495,65 @@ func (r *Repository) ImportVault(ctx context.Context, snap VaultSnapshot, replac
 				existingRealms = append(existingRealms, rm)
 			}
 		}
-		_ = saveJSONPref(ctx, r.store, PrefRealms, existingRealms)
-		for _, e := range snap.Entities {
-			_, _ = r.upsertEntityLocked(ctx, e)
+		if err := saveJSONPref(ctx, r.store, PrefRealms, existingRealms); err != nil {
+			r.mu.Unlock()
+			return VaultSnapshot{}, err
 		}
-		for _, rel := range snap.Relations {
-			_, _ = r.upsertRelationLocked(ctx, rel)
+		for i, e := range snap.Entities {
+			if _, uErr := r.upsertEntityLocked(ctx, e); uErr != nil {
+				recordMergeErr(fmt.Sprintf("entity[%d](%s)", i, strings.TrimSpace(e.Name)), uErr)
+			}
 		}
-		for _, mem := range snap.Memories {
-			_, _ = r.addMemoryLocked(ctx, mem)
+		for i, rel := range snap.Relations {
+			if _, uErr := r.upsertRelationLocked(ctx, rel); uErr != nil {
+				recordMergeErr(fmt.Sprintf("relation[%d](%s->%s)", i, strings.TrimSpace(rel.FromID), strings.TrimSpace(rel.ToID)), uErr)
+			}
 		}
-		for _, pri := range snap.Principles {
-			_, _ = r.upsertPrincipleLocked(ctx, pri)
+		for i, mem := range snap.Memories {
+			if _, uErr := r.addMemoryLocked(ctx, mem); uErr != nil {
+				recordMergeErr(fmt.Sprintf("memory[%d](%s)", i, strings.TrimSpace(mem.Title)), uErr)
+			}
 		}
-		for _, know := range snap.Knowledge {
-			_, _ = r.upsertKnowledgeLocked(ctx, know)
+		for i, pri := range snap.Principles {
+			if _, uErr := r.upsertPrincipleLocked(ctx, pri); uErr != nil {
+				recordMergeErr(fmt.Sprintf("principle[%d](%s)", i, strings.TrimSpace(pri.Title)), uErr)
+			}
+		}
+		for i, know := range snap.Knowledge {
+			if _, uErr := r.upsertKnowledgeLocked(ctx, know); uErr != nil {
+				recordMergeErr(fmt.Sprintf("knowledge[%d](%s)", i, strings.TrimSpace(know.Title)), uErr)
+			}
+		}
+		if err := r.updateMetaLocked(ctx, func(m *Meta) { m.LastImportedAt = now }); err != nil {
+			recordMergeErr("meta", err)
 		}
 	}
-	_ = r.updateMetaLocked(ctx, func(m *Meta) { m.LastImportedAt = r.nowRFC3339() })
 	r.mu.Unlock()
-	out, err := r.ExportVault(ctx)
-	r.mu.Lock()
-	return out, err
+	out, expErr := r.ExportVault(ctx)
+	if partialErr != nil {
+		return out, partialErr
+	}
+	return out, expErr
+}
+
+func overrideNonEmptyString(m map[string]any, key string) (string, bool) {
+	if m == nil {
+		return "", false
+	}
+	v, ok := m[key].(string)
+	if !ok {
+		return "", false
+	}
+	trimmed := strings.TrimSpace(v)
+	if trimmed == "" {
+		return "", false
+	}
+	return trimmed, true
+}
+
+func hasOverrideNonEmptyString(m map[string]any, key string) bool {
+	_, ok := overrideNonEmptyString(m, key)
+	return ok
 }
 
 func nonNilSlice[T any](in []T) []T {

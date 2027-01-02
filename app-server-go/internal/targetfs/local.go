@@ -600,8 +600,7 @@ func (l *localFileSystem) walkTree(ctx context.Context, root string, depth int, 
 		node := queue[head]
 		onReveal := reveal != "" && (samePath(node.entry.Path, reveal) || within(reveal, node.entry.Path))
 		if node.depth <= 0 && !onReveal {
-			empty := []Entry{}
-			node.entry.Children = &empty
+			truncated = true // Children stays unset: the client loads it on demand.
 			continue
 		}
 		if remaining <= 0 && !onReveal {
@@ -684,42 +683,67 @@ func (l *localFileSystem) Search(ctx context.Context, request SearchRequest) (Se
 		limit = 100
 	}
 	query := strings.ToLower(strings.TrimSpace(request.Query))
+	querySlash := strings.ReplaceAll(query, `\`, "/")
+	includeHidden := request.IncludeHidden || strings.HasPrefix(querySlash, ".") || strings.Contains(querySlash, "/.")
 	items := make([]SearchItem, 0, limit)
 	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if walkErr != nil {
+			if path == root {
+				return walkErr
+			}
+			if entry != nil && entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		if path == root {
 			return nil
 		}
 		name := entry.Name()
 		if entry.IsDir() {
-			if searchIgnored[name] || strings.HasPrefix(name, ".") {
+			if name == ".git" {
+				return filepath.SkipDir
+			}
+			if !includeHidden {
+				if searchIgnored[name] || strings.HasPrefix(name, ".") {
+					return filepath.SkipDir
+				}
+			} else if !strings.HasPrefix(name, ".") && searchIgnored[name] {
 				return filepath.SkipDir
 			}
 			canonical, evalErr := filepath.EvalSymlinks(path)
-			if evalErr != nil {
-				return evalErr
-			}
-			if !withinAny(canonical, l.roots) {
-				return errorf(403, "path_out_of_scope", "Search encountered a path outside allowed workspaces", nil)
+			if evalErr != nil || !withinAny(canonical, l.roots) {
+				return filepath.SkipDir
 			}
 			return nil
 		}
-		if strings.HasPrefix(name, ".") || (query != "" && !strings.Contains(strings.ToLower(name), query)) {
+		if entry.Type()&fs.ModeSymlink != 0 {
+			canonical, evalErr := filepath.EvalSymlinks(path)
+			if evalErr != nil || !withinAny(canonical, l.roots) {
+				return nil
+			}
+			if stat, statErr := os.Stat(canonical); statErr != nil || stat.IsDir() {
+				return nil
+			}
+		}
+		if !includeHidden && strings.HasPrefix(name, ".") {
+			return nil
+		}
+		relative, relErr := filepath.Rel(root, path)
+		if relErr != nil {
+			return nil
+		}
+		relSlash := filepath.ToSlash(relative)
+		if querySlash != "" && !strings.Contains(strings.ToLower(name), querySlash) && !strings.Contains(strings.ToLower(relSlash), querySlash) {
 			return nil
 		}
 		if len(items) >= limit {
 			return fs.SkipAll
 		}
-		relative, relErr := filepath.Rel(root, path)
-		if relErr != nil {
-			return relErr
-		}
-		items = append(items, SearchItem{Name: name, Path: filepath.ToSlash(path), RelativePath: filepath.ToSlash(relative)})
+		items = append(items, SearchItem{Name: name, Path: filepath.ToSlash(path), RelativePath: relSlash})
 		return nil
 	})
 	if err != nil {
@@ -869,6 +893,17 @@ func (l *localFileSystem) ExecGit(ctx context.Context, request GitRequest) (GitR
 			return GitResult{}, err
 		}
 	}
+	if len(request.Paths) > 0 {
+		cleaned := make([]string, 0, len(request.Paths))
+		for _, item := range request.Paths {
+			cleanItem, cleanErr := cleanGitPath(item)
+			if cleanErr != nil {
+				return GitResult{}, cleanErr
+			}
+			cleaned = append(cleaned, cleanItem)
+		}
+		request.Paths = cleaned
+	}
 	info, err := os.Stat(workspace)
 	if err != nil || !info.IsDir() {
 		return GitResult{}, errorf(422, "invalid_workspace", "无法读取该工作区的 Git 状态；请确认会话工作区目录。", err)
@@ -904,16 +939,41 @@ func (l *localFileSystem) ExecGit(ctx context.Context, request GitRequest) (GitR
 	if request.Operation == GitCheckout {
 		check := exec.CommandContext(ctx, l.gitBinary, "check-ref-format", "--branch", request.Branch)
 		check.Dir = workspace
+		configureChildProcess(check)
 		if output, checkErr := check.CombinedOutput(); checkErr != nil {
 			return GitResult{ExitCode: exitCode(checkErr), Stderr: output}, nil
 		}
 	}
-	command := exec.CommandContext(ctx, l.gitBinary, args...)
+	result, err := runLocalGitCommand(ctx, l.gitBinary, workspace, args...)
+	if err != nil {
+		return GitResult{}, err
+	}
+	if request.Operation == GitUnstage && result.ExitCode != 0 {
+		// On a repository with an unborn HEAD (no commits yet), `git reset HEAD` fails;
+		// verify HEAD is unborn and fall back to `git rm --cached`.
+		headCheck, headErr := runLocalGitCommand(ctx, l.gitBinary, workspace, "rev-parse", "--verify", "HEAD")
+		if headErr == nil && headCheck.ExitCode != 0 {
+			fallbackArgs := []string{"rm", "--cached"}
+			if request.All {
+				fallbackArgs = append(fallbackArgs, "-r", "--", ".")
+			} else {
+				fallbackArgs = append(fallbackArgs, "--")
+				fallbackArgs = append(fallbackArgs, gitTargetPaths(request)...)
+			}
+			return runLocalGitCommand(ctx, l.gitBinary, workspace, fallbackArgs...)
+		}
+	}
+	return result, nil
+}
+
+func runLocalGitCommand(ctx context.Context, gitBinary, workspace string, args ...string) (GitResult, error) {
+	command := exec.CommandContext(ctx, gitBinary, args...)
 	command.Dir = workspace
+	configureChildProcess(command)
 	var stdout, stderr strings.Builder
 	command.Stdout = &stdout
 	command.Stderr = &stderr
-	err = command.Run()
+	err := command.Run()
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return GitResult{}, ctxErr
 	}
@@ -924,6 +984,22 @@ func (l *localFileSystem) ExecGit(ctx context.Context, request GitRequest) (GitR
 		}
 	}
 	return GitResult{ExitCode: exitCode(err), Stdout: []byte(stdout.String()), Stderr: []byte(stderr.String())}, nil
+}
+
+func gitTargetPaths(request GitRequest) []string {
+	paths := make([]string, 0, len(request.Paths)+1)
+	seen := make(map[string]bool, len(request.Paths)+1)
+	if request.Path != "" {
+		paths = append(paths, request.Path)
+		seen[request.Path] = true
+	}
+	for _, p := range request.Paths {
+		if p != "" && !seen[p] {
+			seen[p] = true
+			paths = append(paths, p)
+		}
+	}
+	return paths
 }
 
 func gitArgs(request GitRequest) ([]string, error) {
@@ -948,6 +1024,8 @@ func gitArgs(request GitRequest) ([]string, error) {
 		args := []string{"diff"}
 		if request.Cached {
 			args = append(args, "--cached")
+		} else if request.AgainstHead {
+			args = append(args, "HEAD")
 		}
 		if request.BaseBranch != "" {
 			args = append(args, request.BaseBranch+"...HEAD")
@@ -969,6 +1047,30 @@ func gitArgs(request GitRequest) ([]string, error) {
 			return []string{"checkout", "-b", request.Branch}, nil
 		}
 		return []string{"checkout", request.Branch}, nil
+	case GitStage:
+		if request.All {
+			return []string{"add", "-A"}, nil
+		}
+		paths := gitTargetPaths(request)
+		if len(paths) == 0 {
+			return nil, errorf(400, "git_path_required", "Git path is required", nil)
+		}
+		return append([]string{"add", "--"}, paths...), nil
+	case GitUnstage:
+		if request.All {
+			return []string{"reset", "HEAD"}, nil
+		}
+		paths := gitTargetPaths(request)
+		if len(paths) == 0 {
+			return nil, errorf(400, "git_path_required", "Git path is required", nil)
+		}
+		return append([]string{"reset", "HEAD", "--"}, paths...), nil
+	case GitDiscard:
+		paths := gitTargetPaths(request)
+		if len(paths) == 0 {
+			return nil, errorf(400, "git_path_required", "Git path is required", nil)
+		}
+		return append([]string{"checkout", "--"}, paths...), nil
 	default:
 		return nil, errorf(400, "unsupported_git_operation", "Unsupported Git operation", nil)
 	}

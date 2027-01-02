@@ -125,8 +125,15 @@ func channelDisplayLabel(ch string) string {
 		return "自主浏览"
 	case "browser.page_content":
 		return "页面正文"
+	case "browser.external":
+		return "外部通道"
+	case "websentinel.event", "websentinel.agent", "websentinel.im", "websentinel.office_hub",
+		"websentinel.scrape", "websentinel.ai_copilot", "websentinel.sniff", "websentinel.action",
+		"websentinel.refresh", "websentinel.series":
+		return "网页哨兵"
 	case "file.sandbox":
-		return "文档沙箱"
+		// Read-only legacy display label for historical audit records persisted before retirement.
+		return "历史文档沙箱（已下线）"
 	default:
 		if ch == "" {
 			return "浏览器"

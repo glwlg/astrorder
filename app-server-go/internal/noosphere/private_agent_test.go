@@ -20,7 +20,7 @@ func TestSelfPrivateAgent(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
 	now := time.Date(2026, 2, 10, 10, 0, 0, 0, time.Local)
-	opts := Options{Store: st, DataDir: t.TempDir(), Now: func() time.Time { return now }}
+	opts := Options{Store: st, DataDir: t.TempDir(), Now: func() time.Time { return now }, Authorizer: allowAllAuth{}}
 	h := NewHandler(opts)
 	var calls atomic.Int32
 	started, stopped := make(chan struct{}), make(chan struct{})
@@ -219,7 +219,7 @@ func TestSelfPrivateAgentRealmRecallIsolation(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
 	now := time.Date(2026, 2, 10, 10, 0, 0, 0, time.Local)
-	opts := Options{Store: st, DataDir: t.TempDir(), Now: func() time.Time { return now }}
+	opts := Options{Store: st, DataDir: t.TempDir(), Now: func() time.Time { return now }, Authorizer: allowAllAuth{}}
 	h := NewHandler(opts)
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

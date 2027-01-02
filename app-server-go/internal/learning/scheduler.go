@@ -13,6 +13,7 @@ const (
 	PluginID                       = "workspace-learning-radar"
 	defaultSchedulerTick           = 30 * time.Second
 	defaultSchedulerFailureBackoff = 15 * time.Minute
+	maxSchedulerFailuresPerDay     = 3
 )
 
 func (s *Service) isPluginEnabled(ctx context.Context) bool {
@@ -38,6 +39,7 @@ func (s *Service) WakeScheduler() {
 		return
 	}
 	s.lastFailedAt.Store(0)
+	s.consecutiveFails.Store(0)
 	select {
 	case s.wakeCh <- struct{}{}:
 	default:
@@ -46,6 +48,11 @@ func (s *Service) WakeScheduler() {
 
 // RunScheduler drives weekly automated Bot scans, stale-run timeout expiry, and due review updates.
 func (s *Service) RunScheduler(ctx context.Context) {
+	defer func() {
+		if r := recover(); r != nil && s.logger != nil {
+			s.logger.Error("learning radar scheduler panic recovered", "panic", r)
+		}
+	}()
 	s.tick(ctx)
 	ticker := time.NewTicker(s.schedulerTick)
 	defer ticker.Stop()
@@ -92,8 +99,21 @@ func (s *Service) tick(ctx context.Context) {
 		return
 	}
 	if lastFail := s.lastFailedAt.Load(); lastFail > 0 {
-		if s.now().UTC().Sub(time.Unix(0, lastFail)) < defaultSchedulerFailureBackoff {
-			return
+		failCount := s.consecutiveFails.Load()
+		if failCount >= maxSchedulerFailuresPerDay {
+			lastDay := time.Unix(0, lastFail).In(s.location).Format("2006-01-02")
+			if lastDay == s.now().In(s.location).Format("2006-01-02") {
+				return
+			}
+			s.consecutiveFails.Store(0)
+		} else {
+			backoff := defaultSchedulerFailureBackoff
+			if failCount > 1 {
+				backoff = defaultSchedulerFailureBackoff * time.Duration(1<<(failCount-1))
+			}
+			if s.now().UTC().Sub(time.Unix(0, lastFail)) < backoff {
+				return
+			}
 		}
 	}
 
@@ -105,6 +125,15 @@ func (s *Service) tick(ctx context.Context) {
 	go func() {
 		defer s.wg.Done()
 		defer s.dispatching.Store(false)
+		defer func() {
+			if r := recover(); r != nil {
+				s.lastFailedAt.Store(s.now().UTC().UnixNano())
+				s.consecutiveFails.Add(1)
+				if s.logger != nil {
+					s.logger.Error("scheduled learning radar dispatch panic recovered", "panic", r)
+				}
+			}
+		}()
 		_, dispatchErr := s.DispatchScan(ctx, TriggerScanRequest{
 			LookbackDays: cfg.LookbackDays,
 			BotID:        cfg.MentorBotID,
@@ -112,10 +141,12 @@ func (s *Service) tick(ctx context.Context) {
 		})
 		if dispatchErr != nil {
 			s.lastFailedAt.Store(s.now().UTC().UnixNano())
+			s.consecutiveFails.Add(1)
 			s.logger.Warn("scheduled learning radar scan failed", "error", dispatchErr)
 			return
 		}
 		s.lastFailedAt.Store(0)
+		s.consecutiveFails.Store(0)
 	}()
 }
 

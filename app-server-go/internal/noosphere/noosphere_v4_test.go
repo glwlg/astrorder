@@ -19,8 +19,9 @@ func setupV4Fixture(t *testing.T) (*Handler, *Repository, Entity, Entity, Entity
 	st := openTestStore(t)
 	now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 	h := NewHandler(Options{
-		Store: st,
-		Now:   func() time.Time { return now },
+		Store:      st,
+		Now:        func() time.Time { return now },
+		Authorizer: allowAllAuth{},
 	})
 	repo := h.Repository()
 	ctx := context.Background()

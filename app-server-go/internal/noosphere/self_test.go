@@ -39,7 +39,7 @@ func selfRequest(t *testing.T, h *Handler, body string, status int) selfSession 
 func TestSelfChamberPrivateLifecycle(t *testing.T) {
 	st, dir := openTestStore(t), t.TempDir()
 	ctx := context.Background()
-	opts := Options{Store: st, DataDir: dir}
+	opts := Options{Store: st, DataDir: dir, Authorizer: allowAllAuth{}}
 	h := NewHandler(opts)
 	if s := selfRequest(t, h, "", 200); s.Generation != 0 || len(s.Facts) != 0 {
 		t.Fatal(s)
@@ -156,7 +156,7 @@ func TestSelfTrialModelResponses(t *testing.T) {
 		}
 		return http.DefaultTransport.RoundTrip(req)
 	})}
-	h := NewHandler(Options{Store: st, DataDir: t.TempDir(), HTTPClient: client})
+	h := NewHandler(Options{Store: st, DataDir: t.TempDir(), HTTPClient: client, Authorizer: allowAllAuth{}})
 	_, err := aiprovider.SaveConfig(ctx, st, aiprovider.Config{DefaultReasoning: "medium", DefaultProviderID: "local", DefaultModel: "group/flash", Providers: []aiprovider.Provider{{ID: "local", Name: "测试", Protocol: "openai", Enabled: true, Models: []string{"group/flash"}, BaseURL: srv.URL + "/v1"}}})
 	if err != nil {
 		t.Fatal(err)
@@ -186,7 +186,7 @@ func TestSelfTrialModelResponses(t *testing.T) {
 func TestSelfChamberManualTurn(t *testing.T) {
 	st := openTestStore(t)
 	ctx := context.Background()
-	h := NewHandler(Options{Store: st, DataDir: t.TempDir()})
+	h := NewHandler(Options{Store: st, DataDir: t.TempDir(), Authorizer: allowAllAuth{}})
 	var calls atomic.Int32
 	entered, release := make(chan struct{}), make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -273,7 +273,7 @@ func TestSelfChamberManualTurn(t *testing.T) {
 
 func TestSelfChamberRejectUnmanagedWorkspace(t *testing.T) {
 	dir := t.TempDir()
-	h := NewHandler(Options{Store: openTestStore(t), DataDir: dir})
+	h := NewHandler(Options{Store: openTestStore(t), DataDir: dir, Authorizer: allowAllAuth{}})
 	root := filepath.Join(dir, "noosphere-self")
 	if err := os.Mkdir(root, 0700); err != nil {
 		t.Fatal(err)
@@ -297,7 +297,7 @@ func TestSelfChamberRejectUnmanagedWorkspace(t *testing.T) {
 func TestSelfEnabledStaysFreshWhenAuthorizedMemoriesGrow(t *testing.T) {
 	st := openTestStore(t)
 	ctx := context.Background()
-	h := NewHandler(Options{Store: st, DataDir: t.TempDir()})
+	h := NewHandler(Options{Store: st, DataDir: t.TempDir(), Authorizer: allowAllAuth{}})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"{\"understanding\":\"持续演进中\",\"question\":\"\"}"}}]}`)
 	}))

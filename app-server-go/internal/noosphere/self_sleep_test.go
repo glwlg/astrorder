@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"astrorder.dev/app-server/internal/store"
 )
 
 func TestSelfSleepConsolidatesAndUndoesCleanly(t *testing.T) {
@@ -134,7 +136,12 @@ func TestSelfSleepConsolidatesAndUndoesCleanly(t *testing.T) {
 		return SelfNativeTurnResult{SessionID: "slp-sess-1", Content: string(b)}, nil
 	}, nil)
 
-	// Initialize chamber, bind native agent (self-hosted trusted for realm_work), and enable autonomous thinking
+	// Initialize chamber, bind self-hosted native agent, authorize realm_work, and enable autonomous thinking
+	gov := store.DefaultProjectGovernanceConfig()
+	gov.SelfHostedModels = []string{"gemini-4-neon-xhigh"}
+	if _, err := st.SaveProjectGovernance(ctx, gov); err != nil {
+		t.Fatal(err)
+	}
 	rev0 := 0
 	if err := h.updateSelf(ctx, selfAction{Action: "initialize", Revision: &rev0, Realms: []string{}}); err != nil {
 		t.Fatal(err)
@@ -143,10 +150,25 @@ func TestSelfSleepConsolidatesAndUndoesCleanly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.Realms = []string{"realm_work"}
-	s.attention.AgentID = "ssh-agy-1"
-	s.attention.AgentModel = "gemini-4-neon-xhigh"
-	s.attention.ApprovalMode = "auto"
+	rev1 := s.Revision
+	if err := h.updateSelf(ctx, selfAction{
+		Action: "set_agent", Revision: &rev1,
+		AgentID: "ssh-agy-1", AgentModel: "gemini-4-neon-xhigh", ApprovalMode: "auto",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s, err = h.repo.loadSelf(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev2 := s.Revision
+	if err := h.updateSelf(ctx, selfAction{Action: "refresh", Revision: &rev2, Realms: []string{"realm_work"}}); err != nil {
+		t.Fatal(err)
+	}
+	s, err = h.repo.loadSelf(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	s.attention.Enabled = true
 	s.attention.Limit = 24
 	s.attention.Day = nightNow.Format(time.DateOnly)

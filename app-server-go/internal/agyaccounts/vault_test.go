@@ -81,3 +81,51 @@ func TestImportLegacyAccountSnapshot(t *testing.T) {
 		t.Fatal("legacy snapshot did not preserve the original token")
 	}
 }
+
+func TestVaultSkipsCorruptedSealedRecordOnListAndSave(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "vault")
+	vault := New(dir)
+
+	cred1 := []byte(`{"token":{"access_token":"healthy-1"},"id_token_email":"one@example.test"}`)
+	id1, err := vault.Save("健康账号 1", cred1)
+	if err != nil {
+		t.Fatalf("save healthy account: %v", err)
+	}
+
+	// Write a corrupted/truncated .sealed file with a valid 32-hex ID.
+	badID := "deadbeefdeadbeefdeadbeefdeadbeef"
+	badPath := filepath.Join(dir, badID+".sealed")
+	if err := os.WriteFile(badPath, []byte("not-valid-ciphertext"), 0600); err != nil {
+		t.Fatalf("write corrupted file: %v", err)
+	}
+
+	// List must skip the corrupted record instead of failing the whole pool.
+	items, err := vault.List()
+	if err != nil {
+		t.Fatalf("List failed when corrupted .sealed file exists: %v", err)
+	}
+	if len(items) != 1 || items[0].ID != id1 {
+		t.Fatalf("expected only healthy account %s, got %+v", id1, items)
+	}
+
+	// Save must still succeed and add a second healthy account without deadlock.
+	cred2 := []byte(`{"token":{"access_token":"healthy-2"},"id_token_email":"two@example.test"}`)
+	id2, err := vault.Save("健康账号 2", cred2)
+	if err != nil {
+		t.Fatalf("Save failed when corrupted .sealed file exists: %v", err)
+	}
+	items, err = vault.List()
+	if err != nil {
+		t.Fatalf("List after save failed: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("expected 2 healthy accounts, got %+v", items)
+	}
+	if _, err := vault.Credential(id2); err != nil {
+		t.Fatalf("Credential for newly saved account failed: %v", err)
+	}
+	// Corrupted entry can still be cleaned up directly via Delete.
+	if err := vault.Delete(badID); err != nil {
+		t.Fatalf("Delete corrupted account failed: %v", err)
+	}
+}

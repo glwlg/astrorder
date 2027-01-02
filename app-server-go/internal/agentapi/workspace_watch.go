@@ -5,14 +5,23 @@ import (
 	"errors"
 	"strings"
 
+	"astrorder.dev/app-server/internal/targetfs"
 	"astrorder.dev/app-server/internal/workspacewatch"
 )
+
+func (h *Handler) fallbackWatchService() *workspacewatch.Service {
+	opts := workspacewatch.Options{Store: h.options.Store}
+	if r, ok := h.options.FileResolver.(*targetfs.Resolver); ok {
+		opts.Resolver = r
+	}
+	return workspacewatch.NewService(opts)
+}
 
 func (h *Handler) invokeWorkspaceWatchList(ctx context.Context, payload map[string]any) (any, error) {
 	if h.options.WatchList != nil {
 		return h.options.WatchList(ctx, payload)
 	}
-	svc := workspacewatch.NewService(workspacewatch.Options{Store: h.options.Store})
+	svc := h.fallbackWatchService()
 	rules, defaultSK, events, err := svc.List(ctx)
 	if err != nil {
 		return nil, err
@@ -30,7 +39,7 @@ func (h *Handler) invokeWorkspaceWatchAdd(ctx context.Context, payload map[strin
 	if h.options.WatchAdd != nil {
 		return h.options.WatchAdd(ctx, payload)
 	}
-	svc := workspacewatch.NewService(workspacewatch.Options{Store: h.options.Store})
+	svc := h.fallbackWatchService()
 	return InvokeWorkspaceWatchAdd(ctx, svc, payload)
 }
 
@@ -38,7 +47,7 @@ func (h *Handler) invokeWorkspaceWatchRemove(ctx context.Context, payload map[st
 	if h.options.WatchRemove != nil {
 		return h.options.WatchRemove(ctx, payload)
 	}
-	svc := workspacewatch.NewService(workspacewatch.Options{Store: h.options.Store})
+	svc := h.fallbackWatchService()
 	return InvokeWorkspaceWatchRemove(ctx, svc, payload)
 }
 
@@ -93,6 +102,9 @@ func InvokeWorkspaceWatchAdd(ctx context.Context, svc *workspacewatch.Service, p
 
 	rule, err := svc.Add(ctx, req)
 	if err != nil {
+		if errors.Is(err, workspacewatch.ErrWatchPathForbidden) {
+			return nil, NewAgentApiError("forbidden", err.Error())
+		}
 		if errors.Is(err, workspacewatch.ErrWatchPathRequired) || errors.Is(err, workspacewatch.ErrWatchPathInvalid) || strings.Contains(err.Error(), "格式无效") {
 			return nil, NewAgentApiError("invalid_input", err.Error())
 		}

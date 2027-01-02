@@ -39,8 +39,9 @@ func (e *liveGapError) Error() string { return e.err.Error() }
 func (e *liveGapError) Unwrap() error { return e.err }
 
 // cursorFastForwardedError signals that the daemon's retention policy evicted
-// frames before our durable checkpoint and the checkpoint was safely advanced
-// to min_retained_seq_id - 1 so a fresh subscription can resume cleanly.
+// frames before our durable checkpoint (or the checkpoint was ahead of the daemon
+// watermark after journal recovery) and the checkpoint was safely reconciled so a
+// fresh subscription can resume cleanly.
 type cursorFastForwardedError struct {
 	err      error
 	streamID string
@@ -48,6 +49,22 @@ type cursorFastForwardedError struct {
 
 func (e *cursorFastForwardedError) Error() string { return e.err.Error() }
 func (e *cursorFastForwardedError) Unwrap() error { return e.err }
+
+// streamOverflowError signals that the daemon's per-subscription live queue
+// overflowed. Projection recovers in-place by re-subscribing from its durable
+// checkpoints instead of tearing down the daemon client into degraded mode.
+type streamOverflowError struct {
+	reason        string
+	queueCapacity uint32
+	lastEmitted   int
+}
+
+func (e *streamOverflowError) Error() string {
+	if e.reason != "" {
+		return fmt.Sprintf("daemon stream overflow (capacity=%d): %s", e.queueCapacity, e.reason)
+	}
+	return fmt.Sprintf("daemon stream overflow (capacity=%d)", e.queueCapacity)
+}
 
 // Publisher broadcasts committed store events without re-inserting them.
 type Publisher interface {
@@ -173,9 +190,18 @@ func (p *Projection) RunReady(ctx context.Context, ready chan<- struct{}) error 
 		p.mu.Unlock()
 	}()
 
+	backoff := p.minBackoff
+	liveGapAttempts := make(map[string]int64)
+	const maxExpiredCursorResyncsPerStream = 8
+	expiredCursorAttempts := make(map[string]int)
+	consecutiveOverflows := 0
+
 	var readyOnce sync.Once
 	signalReady := func() {
 		p.setLastError(nil)
+		backoff = p.minBackoff
+		consecutiveOverflows = 0
+		clear(expiredCursorAttempts)
 		if ready != nil {
 			readyOnce.Do(func() {
 				select {
@@ -186,10 +212,6 @@ func (p *Projection) RunReady(ctx context.Context, ready chan<- struct{}) error 
 		}
 	}
 
-	backoff := p.minBackoff
-	liveGapAttempts := make(map[string]int64)
-	const maxExpiredCursorResyncsPerStream = 8
-	expiredCursorAttempts := make(map[string]int)
 	for {
 		select {
 		case <-ctx.Done():
@@ -206,6 +228,32 @@ func (p *Projection) RunReady(ctx context.Context, ready chan<- struct{}) error 
 			liveGapAttempts[gap.streamID] = gap.expected
 			p.setLastError(err)
 			slog.WarnContext(ctx, "live event gap; requesting durable replay", "stream_id", gap.streamID, "expected_seq", gap.expected)
+			continue
+		}
+		var overflow *streamOverflowError
+		if errors.As(err, &overflow) {
+			consecutiveOverflows++
+			slog.WarnContext(ctx, "daemon event stream overflow; re-subscribing from durable checkpoints",
+				"queue_capacity", overflow.queueCapacity,
+				"last_emitted_streams", overflow.lastEmitted,
+				"reason", overflow.reason,
+				"consecutive_overflows", consecutiveOverflows,
+			)
+			if consecutiveOverflows == 1 {
+				continue
+			}
+			pause := 50 * time.Millisecond
+			for i := 2; i < consecutiveOverflows && pause < time.Second; i++ {
+				pause *= 2
+			}
+			if pause > time.Second {
+				pause = time.Second
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(pause):
+			}
 			continue
 		}
 		var fastFwd *cursorFastForwardedError
@@ -479,14 +527,13 @@ func (p *Projection) runSubscription(ctx context.Context, signalReady func()) er
 				minRetained := resync.GetMinRetainedSeqId()
 				committedThrough := resync.GetCommittedThroughSeqId()
 				targetAfter := minRetained - 1
-				if sid != "" && !p.retiredStreams[sid] &&
-					(currentEpoch == "" || currentEpoch == epoch) &&
-					minRetained > 1 && targetAfter <= committedThrough {
+				if sid != "" && !p.retiredStreams[sid] && (currentEpoch == "" || currentEpoch == epoch) {
 					currentCP, cpErr := p.store.GetCheckpoint(ctx, epoch, sid)
 					if cpErr != nil {
 						return fmt.Errorf("get checkpoint for expired cursor recovery: %w", cpErr)
 					}
-					if resync.GetRequestedAfterSeqId() == currentCP && targetAfter > currentCP {
+					if minRetained > 1 && targetAfter <= committedThrough &&
+						resync.GetRequestedAfterSeqId() == currentCP && targetAfter > currentCP {
 						if _, setErr := p.store.SetCheckpoint(ctx, epoch, sid, targetAfter); setErr != nil {
 							return fmt.Errorf("advance retention-expired checkpoint for %s: %w", sid, setErr)
 						}
@@ -503,18 +550,62 @@ func (p *Projection) runSubscription(ctx context.Context, signalReady func()) er
 							err:      fmt.Errorf("%w: reason=%s stream=%s", ErrResyncRequired, resync.GetReason(), sid),
 						}
 					}
+					// Cursor ahead of daemon watermark (e.g. daemon journal rebuilt or restored):
+					// atomically reset the stream checkpoint to committedThrough and mark matching
+					// session history stale so native history is re-read instead of infinite degraded loops.
+					if committedThrough >= 0 && resync.GetRequestedAfterSeqId() == currentCP && currentCP > committedThrough {
+						if resetErr := p.resetAheadCheckpoint(ctx, epoch, sid, committedThrough); resetErr != nil {
+							return fmt.Errorf("reset ahead checkpoint for %s: %w", sid, resetErr)
+						}
+						slog.WarnContext(ctx, "projection cursor ahead of daemon watermark; resetting checkpoint and marking history stale",
+							"stream_id", sid,
+							"daemon_id", epoch,
+							"previous_seq", currentCP,
+							"new_seq", committedThrough,
+							"min_retained_seq", minRetained,
+						)
+						return &cursorFastForwardedError{
+							streamID: sid,
+							err:      fmt.Errorf("%w: reason=%s stream=%s", ErrResyncRequired, resync.GetReason(), sid),
+						}
+					}
 				}
 			}
 			// Fail clearly without advancing checkpoint
 			return fmt.Errorf("%w: reason=%s stream=%s", ErrResyncRequired, resync.GetReason(), resync.GetSession().GetSessionId())
 
 		case *sessiondv1.EventStreamFrame_Overflow:
-			return fmt.Errorf("%w: daemon stream overflow", ErrResyncRequired)
+			ov := f.Overflow
+			return &streamOverflowError{
+				reason:        ov.GetReason(),
+				queueCapacity: ov.GetQueueCapacity(),
+				lastEmitted:   len(ov.GetLastEmitted()),
+			}
 
 		default:
 			return fmt.Errorf("%w: unrecognized stream frame type", ErrCorruptedFrame)
 		}
 	}
+}
+
+func (p *Projection) resetAheadCheckpoint(ctx context.Context, epoch, streamID string, seq int64) error {
+	return p.store.WithTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO daemon_checkpoints(daemon_id,session_id,seq_id,updated_at)
+			 VALUES(?,?,?,datetime('now'))
+			 ON CONFLICT(daemon_id,session_id) DO UPDATE SET seq_id=excluded.seq_id,updated_at=excluded.updated_at`,
+			epoch, streamID, seq,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE sessions SET history_state='stale' WHERE id=? OR source_session_id=?`,
+			streamID, streamID,
+		); err != nil {
+			return err
+		}
+		return nil
+	})
 }
 
 func (p *Projection) processEnvelope(
@@ -694,7 +785,7 @@ func (p *Projection) dispatchEnvelopeTx(
 		return projectOwnershipLostTx(ctx, tx, streamID, payloadMap, env.GetOwnershipLost())
 
 	case "codex.notification":
-		return projectCodexNotificationTx(ctx, tx, streamID, agentID, payloadMap)
+		return projectCodexNotificationWithStatusTx(ctx, tx, streamID, agentID, payloadMap, env.GetStatus())
 
 	case "codex.command_complete":
 		return projectCodexCommandCompleteTx(ctx, tx, streamID, payloadMap)
@@ -986,7 +1077,7 @@ func truncateCodepoints(s string, max int) string {
 }
 
 func findMatchingApprovalID(ctx context.Context, tx *sql.Tx, agentID, sessionID string, reqID any) (string, error) {
-	rows, err := queryRows(ctx, tx, `SELECT value FROM workspace_preferences WHERE instr("key", 'approval:') = 1`)
+	rows, err := queryRows(ctx, tx, `SELECT value FROM workspace_preferences WHERE "key" >= 'approval:' AND "key" < 'approval;'`)
 	if err != nil {
 		return "", fmt.Errorf("query approval preferences: %w", err)
 	}
@@ -1018,6 +1109,26 @@ func findMatchingApprovalID(ctx context.Context, tx *sql.Tx, agentID, sessionID 
 		}
 	}
 	return matched, nil
+}
+
+func hasOtherPendingApprovalTx(ctx context.Context, tx *sql.Tx, agentID, sessionID, excludeID string) (bool, error) {
+	rows, err := queryRows(ctx, tx, `SELECT value FROM workspace_preferences WHERE "key" >= 'approval:' AND "key" < 'approval;'`)
+	if err != nil {
+		return false, fmt.Errorf("query pending approval preferences: %w", err)
+	}
+	for _, row := range rows {
+		val, ok := row["value"].(map[string]any)
+		if !ok {
+			continue
+		}
+		if val["agent_id"] == agentID && val["session_id"] == sessionID && val["state"] == "pending" {
+			id, _ := val["id"].(string)
+			if excludeID == "" || id != excludeID {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 func projectSimpleSessionStatusTx(
@@ -1052,24 +1163,86 @@ func projectSimpleSessionStatusTx(
 		return nil, fmt.Errorf("update session status %s: %w", newStatus, err)
 	}
 
+	var events []store.Event
+	if newStatus == "error" {
+		if cleanup, cErr := cleanupPendingApprovalsTx(ctx, tx, ident.AgentID, ident.SessionID, "rejected"); cErr != nil {
+			return nil, fmt.Errorf("cleanup pending approvals on session error: %w", cErr)
+		} else {
+			events = append(events, cleanup...)
+		}
+		errMsg := extractErrorSummary(payload)
+		cmdID, _ := payload["command_id"].(string)
+		failedIDs := map[string]bool{}
+		if cmdID != "" {
+			if res, uErr := tx.ExecContext(ctx,
+				`UPDATE commands SET state='failed',error=?,updated_at=datetime('now')
+				 WHERE agent_id=? AND session_id=? AND id=? AND state NOT IN ('completed','failed','cancelled')`,
+				errMsg, ident.AgentID, ident.SessionID, cmdID,
+			); uErr == nil {
+				if n, _ := res.RowsAffected(); n > 0 {
+					failedIDs[cmdID] = true
+				}
+			}
+		}
+		if activeRows, qErr := queryRows(ctx, tx,
+			`SELECT id FROM commands WHERE agent_id=? AND session_id=? AND (state='running' OR (state IN ('received','queued','accepted') AND action NOT IN ('stop','approve','cancel')))`,
+			ident.AgentID, ident.SessionID,
+		); qErr == nil && len(activeRows) > 0 {
+			if _, uErr := tx.ExecContext(ctx,
+				`UPDATE commands SET state='failed',error=?,updated_at=datetime('now')
+				 WHERE agent_id=? AND session_id=? AND (state='running' OR (state IN ('received','queued','accepted') AND action NOT IN ('stop','approve','cancel')))`,
+				errMsg, ident.AgentID, ident.SessionID,
+			); uErr == nil {
+				for _, row := range activeRows {
+					if id := fmt.Sprint(row["id"]); id != "" {
+						failedIDs[id] = true
+					}
+				}
+			}
+		}
+		for id := range failedIDs {
+			if cmdRows, qErr := queryRows(ctx, tx, "SELECT * FROM commands WHERE agent_id=? AND session_id=? AND id=?", ident.AgentID, ident.SessionID, id); qErr == nil && len(cmdRows) > 0 {
+				events = append(events, store.Event{
+					ID:        nextProjectionEventID("cmd-" + id),
+					Type:      "command.upsert",
+					AgentID:   ident.AgentID,
+					SessionID: ident.SessionID,
+					Data:      cmdRows[0],
+				})
+			}
+		}
+	}
+
 	sessRows, err := queryRows(ctx, tx, "SELECT * FROM sessions WHERE agent_id=? AND id=?", ident.AgentID, ident.SessionID)
 	if err != nil {
 		return nil, fmt.Errorf("query session: %w", err)
 	}
 
-	var events []store.Event
 	if len(sessRows) > 0 {
 		events = append(events, sessionUpsertEvent(ident.AgentID, ident.SessionID, sessRows[0]))
 	}
 
 	events = append(events, store.Event{
-		ID:        fmt.Sprintf("%s-%s-%d", eventType, ident.SessionID, time.Now().UnixNano()),
+		ID:        nextProjectionEventID(eventType + "-" + ident.SessionID),
 		Type:      eventType,
 		AgentID:   ident.AgentID,
 		SessionID: ident.SessionID,
 		Data:      payload,
 	})
 	return events, nil
+}
+
+func extractErrorSummary(payload map[string]any) string {
+	if payload == nil {
+		return "session error"
+	}
+	if msg := extractStructuredErrorText(payload["error"]); msg != "" {
+		return msg
+	}
+	if reason, _ := payload["reason"].(string); strings.TrimSpace(reason) != "" {
+		return strings.TrimSpace(reason)
+	}
+	return "session error"
 }
 
 func isSessionSleptTx(ctx context.Context, tx *sql.Tx, agentID, sessionID string) bool {
@@ -1491,7 +1664,7 @@ func projectConnectorEventTx(ctx context.Context, tx *sql.Tx, streamID, agentID 
 			})
 		}
 
-	case "message.upsert":
+	case "message.upsert", "message.delta":
 		msgID, _ := data["id"].(string)
 		if msgID != "" && evAgentID != "" && sid != "" {
 			data["agent_id"] = evAgentID
@@ -1502,9 +1675,13 @@ func projectConnectorEventTx(ctx context.Context, tx *sql.Tx, streamID, agentID 
 			if data["attachments"] == nil {
 				data["attachments"] = []any{}
 			}
+			prefix := "msg-" + msgID
+			if evType == "message.delta" {
+				prefix = "msg-delta-" + msgID
+			}
 			events = append(events, store.Event{
-				ID:        fmt.Sprintf("msg-%s-%d", msgID, time.Now().UnixNano()),
-				Type:      "message.upsert",
+				ID:        nextProjectionEventID(prefix),
+				Type:      evType,
 				AgentID:   evAgentID,
 				SessionID: sid,
 				Data:      data,
@@ -1879,6 +2056,23 @@ WHERE agent_id=? AND session_id=? AND state IN ('received','queued','accepted','
 }
 
 func projectCodexNotificationTx(ctx context.Context, tx *sql.Tx, streamID, agentID string, payload map[string]any) ([]store.Event, error) {
+	return projectCodexNotificationWithStatusTx(ctx, tx, streamID, agentID, payload, sessiondv1.SessionStatus_SESSION_STATUS_UNSPECIFIED)
+}
+
+func resolveCodexCommandIDTx(ctx context.Context, tx *sql.Tx, aid, sid string, payload map[string]any) any {
+	commandID, _ := payload["command_id"].(string)
+	if commandID == "" && aid != "" && sid != "" {
+		var activeCmdID sql.NullString
+		_ = tx.QueryRowContext(ctx, `SELECT id FROM commands WHERE agent_id=? AND session_id=? AND state='running' ORDER BY created_at DESC LIMIT 1`, aid, sid).Scan(&activeCmdID)
+		commandID = activeCmdID.String
+	}
+	if commandID != "" {
+		return commandID
+	}
+	return nil
+}
+
+func projectCodexNotificationWithStatusTx(ctx context.Context, tx *sql.Tx, streamID, agentID string, payload map[string]any, envStatus sessiondv1.SessionStatus) ([]store.Event, error) {
 	frame, _ := payload["frame"].(map[string]any)
 	if frame == nil {
 		frame = payload
@@ -2141,38 +2335,114 @@ func projectCodexNotificationTx(ctx context.Context, tx *sql.Tx, streamID, agent
 	case "serverRequest/resolved":
 		if explicitAgent != "" && explicitSession != "" {
 			decision, _ := params["decision"].(string)
-			appState := "approved"
-			if decision == "reject" || decision == "rejected" {
-				appState = "rejected"
+			if decision == "" {
+				decision, _ = payload["decision"].(string)
 			}
+			appState := "approved"
+			switch strings.ToLower(strings.TrimSpace(decision)) {
+			case "reject", "rejected", "decline", "declined", "cancel", "canceled", "cancelled", "deny", "denied":
+				appState = "rejected"
+			case "resolved":
+				appState = "resolved"
+			}
+			if stateOverride, _ := payload["state"].(string); strings.TrimSpace(stateOverride) != "" {
+				switch strings.ToLower(strings.TrimSpace(stateOverride)) {
+				case "reject", "rejected", "decline", "declined", "cancel", "canceled", "cancelled", "deny", "denied":
+					appState = "rejected"
+				case "approved", "accepted":
+					appState = "approved"
+				case "resolved":
+					appState = "resolved"
+				}
+			}
+
 			appID, _ := payload["approval_id"].(string)
 			reqID := params["requestId"]
+			if reqID == nil {
+				reqID = params["request_id"]
+			}
+			if reqID == nil {
+				reqID = payload["request_id"]
+			}
+			if reqID == nil {
+				reqID = payload["native_id"]
+			}
 			if appID == "" && reqID != nil {
 				// Search stored pending approvals for exact native_id matching reqID
-				appID, err = findMatchingApprovalID(ctx, tx, explicitAgent, explicitSession, reqID)
-				if err != nil {
-					return nil, err
+				var matchErr error
+				appID, matchErr = findMatchingApprovalID(ctx, tx, explicitAgent, explicitSession, reqID)
+				if matchErr != nil {
+					slog.WarnContext(ctx, "codex serverRequest/resolved approval lookup warning; ignoring idempotently",
+						"agent_id", explicitAgent, "session_id", explicitSession, "request_id", reqID, "error", matchErr)
+					appID = ""
 				}
 			}
 			if appID == "" {
-				return nil, fmt.Errorf("%w: serverRequest/resolved cannot resolve approval ID for request %v", ErrCorruptedFrame, reqID)
+				// Never return ErrCorruptedFrame on missing/already-settled approval ID;
+				// that would fatally kill Projection.Run() and degrade the whole app-server.
+				slog.WarnContext(ctx, "codex serverRequest/resolved has no matching pending approval; ignoring idempotently",
+					"agent_id", explicitAgent, "session_id", explicitSession, "request_id", reqID)
+			} else {
+				appData := map[string]any{
+					"id":         appID,
+					"agent_id":   explicitAgent,
+					"session_id": explicitSession,
+					"state":      appState,
+				}
+				if reqID != nil {
+					appData["native_id"] = reqID
+				}
+				events = append(events, store.Event{
+					ID:        nextProjectionEventID("approval-" + appID),
+					Type:      "approval.upsert",
+					AgentID:   explicitAgent,
+					SessionID: explicitSession,
+					Data:      appData,
+				})
 			}
-			appData := map[string]any{
-				"id":         appID,
-				"agent_id":   explicitAgent,
-				"session_id": explicitSession,
-				"state":      appState,
+
+			// Restore session status out of waiting_approval once no pending approvals remain.
+			sessRows, qErr := queryRows(ctx, tx, "SELECT * FROM sessions WHERE agent_id=? AND id=?", explicitAgent, explicitSession)
+			if qErr != nil {
+				return nil, fmt.Errorf("query session after codex approval resolved: %w", qErr)
 			}
-			if reqID != nil {
-				appData["native_id"] = reqID
+			if len(sessRows) > 0 {
+				curStatus := fmt.Sprint(sessRows[0]["status"])
+				targetStatus := ""
+				switch envStatus {
+				case sessiondv1.SessionStatus_SESSION_STATUS_WAITING_APPROVAL:
+					targetStatus = "waiting_approval"
+				case sessiondv1.SessionStatus_SESSION_STATUS_RUNNING:
+					targetStatus = "running"
+				case sessiondv1.SessionStatus_SESSION_STATUS_IDLE:
+					targetStatus = "idle"
+				case sessiondv1.SessionStatus_SESSION_STATUS_ERROR:
+					targetStatus = "error"
+				default:
+					if explicitSt, _ := payload["status"].(string); explicitSt == "waiting_approval" || explicitSt == "running" || explicitSt == "idle" || explicitSt == "error" {
+						targetStatus = explicitSt
+					} else if curStatus == "waiting_approval" {
+						hasOther, pErr := hasOtherPendingApprovalTx(ctx, tx, explicitAgent, explicitSession, appID)
+						if pErr != nil {
+							return nil, pErr
+						}
+						if hasOther {
+							targetStatus = "waiting_approval"
+						} else {
+							targetStatus = "running"
+						}
+					}
+				}
+				if targetStatus != "" && targetStatus != curStatus {
+					if uErr := updateSessionStatusTx(ctx, tx, explicitAgent, explicitSession, targetStatus); uErr != nil {
+						return nil, fmt.Errorf("restore codex session status after approval: %w", uErr)
+					}
+					if updatedSess, rErr := queryRows(ctx, tx, "SELECT * FROM sessions WHERE agent_id=? AND id=?", explicitAgent, explicitSession); rErr == nil && len(updatedSess) > 0 {
+						events = append(events, sessionUpsertEvent(explicitAgent, explicitSession, updatedSess[0]))
+					}
+				}
 			}
-			events = append(events, store.Event{
-				ID:        fmt.Sprintf("approval-%s-%d", appID, time.Now().UnixNano()),
-				Type:      "approval.upsert",
-				AgentID:   explicitAgent,
-				SessionID: explicitSession,
-				Data:      appData,
-			})
+
 			cmdID, _ := payload["command_id"].(string)
 			if cmdID != "" {
 				if _, err := tx.ExecContext(ctx, `UPDATE commands SET state='completed',error=NULL,updated_at=datetime('now') WHERE agent_id=? AND session_id=? AND id=?`, explicitAgent, explicitSession, cmdID); err != nil {
@@ -2192,16 +2462,27 @@ func projectCodexNotificationTx(ctx context.Context, tx *sql.Tx, streamID, agent
 		if item, ok := params["item"].(map[string]any); ok && explicitAgent != "" && explicitSession != "" {
 			itemID, _ := item["id"].(string)
 			itemType, _ := item["type"].(string)
+			turnID := params["turnId"]
+			if turnID == nil {
+				turnID = payload["turn_id"]
+			}
 			if images := CodexGeneratedImages(item, explicitSession, itemID); itemID != "" && len(images) > 0 {
 				event := liveMessageEvent(explicitAgent, explicitSession, itemID, "assistant", "message", "", nil, false)
 				event.Data["attachments"] = images
-				event.Data["turn_id"] = params["turnId"]
+				event.Data["turn_id"] = turnID
 				return []store.Event{event}, nil
 			}
 			if itemType == "collabAgentToolCall" || itemType == "subAgentActivity" {
-				return projectCodexSubagentsTx(ctx, tx, explicitSession, explicitAgent, item)
-			}
-			if itemID != "" {
+				subEvents, err := projectCodexSubagentsTx(ctx, tx, explicitSession, explicitAgent, item)
+				if err != nil {
+					return nil, err
+				}
+				events = append(events, subEvents...)
+				cmdIDParam := resolveCodexCommandIDTx(ctx, tx, explicitAgent, explicitSession, payload)
+				if toolMsg, ok := codexLiveToolMessageEvent(explicitAgent, explicitSession, method, turnID, cmdIDParam, item); ok {
+					events = append(events, toolMsg)
+				}
+			} else if itemID != "" {
 				if itemType == "agentMessage" || itemType == "userMessage" || itemType == "reasoning" || itemType == "plan" {
 					text, _ := item["text"].(string)
 					if itemType == "userMessage" && text == "" {
@@ -2215,18 +2496,9 @@ func projectCodexNotificationTx(ctx context.Context, tx *sql.Tx, streamID, agent
 					if itemType == "userMessage" {
 						role = "user"
 					}
-					var activeCmdID sql.NullString
-					commandID, _ := payload["command_id"].(string)
-					if commandID == "" {
-						_ = tx.QueryRowContext(ctx, `SELECT id FROM commands WHERE agent_id=? AND session_id=? AND state='running' ORDER BY created_at DESC LIMIT 1`, explicitAgent, explicitSession).Scan(&activeCmdID)
-						commandID = activeCmdID.String
-					}
-					var cmdIDParam any
-					if commandID != "" {
-						cmdIDParam = commandID
-					}
+					cmdIDParam := resolveCodexCommandIDTx(ctx, tx, explicitAgent, explicitSession, payload)
 					event := liveMessageEvent(explicitAgent, explicitSession, itemID, role, kind, text, cmdIDParam, false)
-					event.Data["turn_id"] = params["turnId"]
+					event.Data["turn_id"] = turnID
 					if itemType == "agentMessage" {
 						event.Data["delivery"] = item["delivery"]
 						event.Data["questions"] = item["questions"]
@@ -2237,9 +2509,9 @@ func projectCodexNotificationTx(ctx context.Context, tx *sql.Tx, streamID, agent
 					events = append(events, event)
 					if method == "item/completed" && itemType == "userMessage" {
 						clientID, _ := item["clientId"].(string)
-						turnID, _ := params["turnId"].(string)
-						if clientID != "" && turnID != "" {
-							original, err := codexTurnCommandTx(ctx, tx, explicitAgent, explicitSession, turnID)
+						turnIDStr, _ := turnID.(string)
+						if clientID != "" && turnIDStr != "" {
+							original, err := codexTurnCommandTx(ctx, tx, explicitAgent, explicitSession, turnIDStr)
 							if err != nil {
 								return nil, err
 							}
@@ -2258,26 +2530,40 @@ func projectCodexNotificationTx(ctx context.Context, tx *sql.Tx, streamID, agent
 						return nil, err
 					}
 					events = append(events, taskEvents...)
-					if toolMsg, ok := codexLiveToolMessageEvent(explicitAgent, explicitSession, method, params["turnId"], item); ok {
+					cmdIDParam := resolveCodexCommandIDTx(ctx, tx, explicitAgent, explicitSession, payload)
+					if toolMsg, ok := codexLiveToolMessageEvent(explicitAgent, explicitSession, method, turnID, cmdIDParam, item); ok {
 						events = append(events, toolMsg)
 					}
 				}
 			}
 		}
 
-	case "item/commandExecution/outputDelta":
+	case "item/commandExecution/outputDelta", "item/fileChange/outputDelta", "item/mcpToolCall/progress":
 		itemID, _ := params["itemId"].(string)
 		if itemID == "" {
 			itemID, _ = params["id"].(string)
+		}
+		if itemID == "" {
+			itemID, _ = params["callId"].(string)
 		}
 		delta, _ := params["delta"].(string)
 		if delta == "" {
 			delta, _ = params["text"].(string)
 		}
+		if delta == "" && method == "item/mcpToolCall/progress" {
+			if msg, _ := params["message"].(string); msg != "" {
+				delta = msg
+			} else if prog, ok := params["progress"]; ok && prog != nil {
+				delta = codexLiveJSONText(prog)
+			}
+		}
 		if itemID != "" && delta != "" && explicitAgent != "" && explicitSession != "" {
-			event := liveMessageEvent(explicitAgent, explicitSession, itemID, "tool", "tool", delta, nil, true)
-			event.Data["turn_id"] = params["turnId"]
-			events = append(events, event)
+			turnID := params["turnId"]
+			if turnID == nil {
+				turnID = payload["turn_id"]
+			}
+			cmdIDParam := resolveCodexCommandIDTx(ctx, tx, explicitAgent, explicitSession, payload)
+			events = append(events, codexLiveToolDeltaEvent(explicitAgent, explicitSession, method, itemID, turnID, cmdIDParam, delta, payload, params))
 		}
 
 	case "item/agentMessage/delta", "item/reasoning/delta", "item/plan/delta":
@@ -2378,14 +2664,34 @@ WHERE agent_id=? AND session_id=? AND id=? AND state NOT IN ('completed','failed
 			return nil, fmt.Errorf("query session status: %w", qErr)
 		}
 		if len(sessRows) > 0 {
-			curStatus := fmt.Sprint(sessRows[0]["status"])
 			targetStatus := "idle"
-			if envStatus == sessiondv1.SessionStatus_SESSION_STATUS_WAITING_APPROVAL || curStatus == "waiting_approval" {
+			switch envStatus {
+			case sessiondv1.SessionStatus_SESSION_STATUS_WAITING_APPROVAL:
 				targetStatus = "waiting_approval"
-			} else if envStatus == sessiondv1.SessionStatus_SESSION_STATUS_RUNNING {
+			case sessiondv1.SessionStatus_SESSION_STATUS_RUNNING:
 				targetStatus = "running"
-			} else if envStatus == sessiondv1.SessionStatus_SESSION_STATUS_ERROR {
+			case sessiondv1.SessionStatus_SESSION_STATUS_ERROR:
 				targetStatus = "error"
+			case sessiondv1.SessionStatus_SESSION_STATUS_IDLE:
+				targetStatus = "idle"
+			default:
+				if failed {
+					targetStatus = "error"
+				}
+			}
+
+			// When Hermes reaches a terminal idle/error state, settle any lingering
+			// pending approvals so sessions never deadlock in waiting_approval.
+			if targetStatus == "idle" || targetStatus == "error" {
+				settleState := "resolved"
+				if targetStatus == "error" || failed {
+					settleState = "rejected"
+				}
+				cleanup, cErr := cleanupPendingApprovalsTx(ctx, tx, agentID, sid, settleState)
+				if cErr != nil {
+					return nil, fmt.Errorf("cleanup hermes pending approvals: %w", cErr)
+				}
+				events = append(events, cleanup...)
 			}
 
 			execErr := updateSessionStatusTx(ctx, tx, agentID, sid, targetStatus)

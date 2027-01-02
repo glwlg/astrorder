@@ -50,7 +50,7 @@ func TestSelfPerception(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 2, 2, 10, 0, 0, 0, time.Local)
 	st := openTestStore(t)
-	opts := Options{Store: st, DataDir: t.TempDir(), Now: func() time.Time { return now }}
+	opts := Options{Store: st, DataDir: t.TempDir(), Now: func() time.Time { return now }, Authorizer: allowAllAuth{}}
 	h := NewHandler(opts)
 	check := func(err error) {
 		t.Helper()

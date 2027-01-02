@@ -1,6 +1,7 @@
 package agentapi
 
 import (
+	"astrorder.dev/app-server/internal/auth"
 	"astrorder.dev/app-server/internal/store"
 	pb "astrorder.dev/contracts/gen/go/astrorder/sessiond/v1"
 	"bytes"
@@ -41,7 +42,7 @@ func TestEveryNonSessionCapabilityThroughHTTPInvoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := handler.(*Handler)
-	h.options.Authorizer = &mockTestAuthorizer{}
+	h.options.Authorizer = &mockBrowserTestAuthorizer{}
 
 	call := func(t *testing.T, id string, input map[string]any) map[string]any {
 		t.Helper()
@@ -129,3 +130,13 @@ func TestEveryNonSessionCapabilityThroughHTTPInvoke(t *testing.T) {
 	t.Logf("HTTP invoke coverage: %d/%d", len(seen), 36)
 }
 func strptr(s string) *string { return &s }
+
+type mockBrowserTestAuthorizer struct{}
+
+func (m *mockBrowserTestAuthorizer) AuthorizeAgent(_ *http.Request) (auth.Principal, *auth.Error) {
+	return auth.PrincipalBrowser, nil
+}
+
+func (m *mockBrowserTestAuthorizer) AuthorizeBrowser(_ *http.Request) *auth.Error {
+	return nil
+}

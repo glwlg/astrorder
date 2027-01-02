@@ -135,7 +135,10 @@ func (s *Store) PendingCommands(ctx context.Context, agentID string) ([]map[stri
 
 // ActiveCommands returns commands whose dispatch result remains non-terminal.
 func (s *Store) ActiveCommands(ctx context.Context) ([]map[string]any, error) {
-	rows, err := s.QueryRows(ctx, "SELECT * FROM commands WHERE state IN ('received','queued','accepted','running') ORDER BY row_id")
+	rows, err := queryRows(ctx, s.readPool(), `SELECT * FROM commands
+WHERE state IN ('received','queued','accepted','running','unknown','failed')
+  AND state IN ('received','queued','accepted','running')
+ORDER BY row_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +147,14 @@ func (s *Store) ActiveCommands(ctx context.Context) ([]map[string]any, error) {
 
 // QueueCommands includes unresolved and failed queue receipts for cross-device recovery.
 func (s *Store) QueueCommands(ctx context.Context) ([]map[string]any, error) {
-	rows, err := s.QueryRows(ctx, "SELECT * FROM commands WHERE state IN ('received','queued','accepted','running') OR (action='enqueue' AND state IN ('failed','unknown')) ORDER BY row_id")
+	return queueCommandsQuery(ctx, s.readPool())
+}
+
+func queueCommandsQuery(ctx context.Context, db queryer) ([]map[string]any, error) {
+	rows, err := queryRows(ctx, db, `SELECT * FROM commands
+WHERE state IN ('received','queued','accepted','running','unknown','failed')
+  AND (state IN ('received','queued','accepted','running') OR action='enqueue')
+ORDER BY row_id`)
 	if err != nil {
 		return nil, err
 	}

@@ -22,6 +22,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -564,11 +565,14 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		}
 	}
 
+	pluginGate := NewPluginGate(options.Store, defaultPluginGateCacheTTL)
+
 	dbxHandler := options.DbxPlugin
 	if dbxHandler == nil {
 		dbxHandler = dbxplugin.NewHandler(dbxplugin.Options{
 			Store:         options.Store,
 			Authorizer:    authenticator,
+			IsEnabled:     func(ctx context.Context) bool { return pluginGate.IsEnabled(ctx, PluginDBXViewer) },
 			BrowserSecret: options.Config.BrowserSecret,
 			AuditDir:      dbxAuditDir,
 			Logger:        logger,
@@ -850,7 +854,6 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		})
 		ownsPluginHost = true
 	}
-	pluginGate := NewPluginGate(options.Store, defaultPluginGateCacheTTL)
 	var pluginCloser *pluginHostCloser
 	var imBridgeSvc *imbridge.Service
 	if pluginMgr != nil {
@@ -937,6 +940,7 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 			Authorizer: authenticator,
 			Resolver:   resolver,
 			EventPub:   eventHub,
+			IsEnabled:  func(ctx context.Context) bool { return pluginGate.IsEnabled(ctx, PluginGitLabCI) },
 			Context:    options.Context,
 		})
 		if n, ok := agentHandler.(gitlabci.SessionNotifier); ok {
@@ -983,6 +987,7 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		colabSvc := colab.NewService(colab.Options{
 			Store:          options.Store,
 			Authorizer:     authenticator,
+			IsEnabled:      func(ctx context.Context) bool { return pluginGate.IsEnabled(ctx, PluginColabCompute) },
 			Resolver:       resolver,
 			EventPublisher: eventHub,
 			Context:        options.Context,
@@ -1045,6 +1050,9 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 				EventPub:      eventHub,
 				ExtraDueItems: extraDue,
 				SendIM: func(ctx context.Context, channel, target, text string) error {
+					if pluginGate != nil && !pluginGate.IsEnabled(ctx, PluginIMBridge) {
+						return imbridge.ErrDisabled
+					}
 					_, sendErr := imSvc.Send(ctx, imbridge.SendRequest{
 						Channel:     channel,
 						Target:      target,
@@ -1257,6 +1265,7 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		workspaceWatchSvc = workspacewatch.NewService(workspacewatch.Options{
 			Store:         options.Store,
 			Authorizer:    authenticator,
+			IsEnabled:     func(ctx context.Context) bool { return pluginGate.IsEnabled(ctx, PluginWorkspaceMonitor) },
 			Resolver:      resolver,
 			SessionSubmit: watchSubmit,
 			EventPub:      eventHub,
@@ -1271,6 +1280,9 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		}); ok {
 			binder.SetWorkspaceWatchCallbacks(
 				func(ctx context.Context, _ map[string]any) (any, error) {
+					if pluginGate != nil && !pluginGate.IsEnabled(ctx, PluginWorkspaceMonitor) {
+						return nil, agentapi.NewAgentApiError("plugin_disabled", "插件「监控室」已停用（workspace-monitor）")
+					}
 					rules, defaultSK, events, err := workspaceWatchSvc.List(ctx)
 					if err != nil {
 						return nil, err
@@ -1284,9 +1296,15 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 					}, nil
 				},
 				func(ctx context.Context, payload map[string]any) (any, error) {
+					if pluginGate != nil && !pluginGate.IsEnabled(ctx, PluginWorkspaceMonitor) {
+						return nil, agentapi.NewAgentApiError("plugin_disabled", "插件「监控室」已停用（workspace-monitor）")
+					}
 					return agentapi.InvokeWorkspaceWatchAdd(ctx, workspaceWatchSvc, payload)
 				},
 				func(ctx context.Context, payload map[string]any) (any, error) {
+					if pluginGate != nil && !pluginGate.IsEnabled(ctx, PluginWorkspaceMonitor) {
+						return nil, agentapi.NewAgentApiError("plugin_disabled", "插件「监控室」已停用（workspace-monitor）")
+					}
 					return agentapi.InvokeWorkspaceWatchRemove(ctx, workspaceWatchSvc, payload)
 				},
 			)
@@ -1511,6 +1529,7 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 				Prompt:             req.Prompt,
 				RealmID:            req.RealmID,
 				VoiceMode:          req.VoiceMode,
+				ApprovalMode:       req.ApprovalMode,
 			})
 			if err != nil {
 				return concierge.StewardTurnResult{}, err
@@ -2027,6 +2046,9 @@ func (a *api) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 		return
 	}
 	if a.dbxPlugin != nil && dbxplugin.Matches(request.Method, request.URL.Path) {
+		if !a.allowPluginRequest(response, request, PluginDBXViewer) {
+			return
+		}
 		a.dbxPlugin.ServeHTTP(response, request)
 		return
 	}
@@ -2051,6 +2073,9 @@ func (a *api) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 		return
 	}
 	if a.gitlab != nil && gitlabci.Matches(request.Method, request.URL.Path) {
+		if !a.allowPluginRequest(response, request, PluginGitLabCI) {
+			return
+		}
 		a.gitlab.ServeHTTP(response, request)
 		return
 	}
@@ -2080,6 +2105,9 @@ func (a *api) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 		return
 	}
 	if a.workspaceWatch != nil && workspacewatch.Matches(request.Method, request.URL.Path) {
+		if !a.allowPluginRequest(response, request, PluginWorkspaceMonitor) {
+			return
+		}
 		a.workspaceWatch.ServeHTTP(response, request)
 		return
 	}
@@ -2245,6 +2273,9 @@ func (a *api) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 			a.mygoWasm.ServeLegacyRedirect(response, request)
 			return
 		}
+		if (request.Method == http.MethodGet || request.Method == http.MethodHead) && a.mygoWasm.ServeMobileDesktopSwitch(response, request) {
+			return
+		}
 		if (request.Method == http.MethodGet || request.Method == http.MethodHead) && !isEmbeddedLegacyWebRoute(request) {
 			if a.mygoWasm.ServeRoot(response, request, a.static) {
 				return
@@ -2321,8 +2352,17 @@ func (a *api) serveAuthSession(response http.ResponseWriter, request *http.Reque
 			writeJSONError(response, http.StatusServiceUnavailable, "Authentication is not configured")
 			return
 		}
-		if !a.auth.IsAllowedOrigin(request.Context(), request.Header.Get("Origin"), request.Host) {
+		if !a.auth.IsAllowedOriginForRequest(request) {
 			writeJSONError(response, http.StatusForbidden, "Origin is not allowed")
+			return
+		}
+		if allowed, retryAfter := a.auth.CheckLoginRateLimit(request); !allowed {
+			if secs := int(retryAfter.Seconds()); secs > 0 {
+				response.Header().Set("Retry-After", strconv.Itoa(secs))
+			} else {
+				response.Header().Set("Retry-After", "1")
+			}
+			writeJSONError(response, http.StatusTooManyRequests, "Too many failed login attempts; please retry later")
 			return
 		}
 		var payload struct {
@@ -2334,25 +2374,32 @@ func (a *api) serveAuthSession(response http.ResponseWriter, request *http.Reque
 			writeJSONError(response, http.StatusUnprocessableEntity, "Invalid request")
 			return
 		}
-		if !constantTimeEqual(payload.Token, a.config.BrowserSecret) {
-			writeJSONError(response, http.StatusUnauthorized, "Invalid authentication token")
+		if retryAfter, failure := a.auth.VerifyBrowserLogin(request, payload.Token); failure != nil {
+			if retryAfter > 0 {
+				secs := int(retryAfter.Seconds())
+				if secs < 1 {
+					secs = 1
+				}
+				response.Header().Set("Retry-After", strconv.Itoa(secs))
+			}
+			writeAuthError(response, failure)
 			return
 		}
-		setBrowserCookie(response, payload.Token)
+		setBrowserCookie(response, request, payload.Token)
 		writeJSON(response, http.StatusOK, map[string]bool{"authenticated": true})
 	case http.MethodGet:
 		authenticated := a.auth.IsBrowserAuthenticated(request)
 		if a.auth.IsBrowserBearer(request) {
-			setBrowserCookie(response, a.config.BrowserSecret)
+			setBrowserCookie(response, request, a.config.BrowserSecret)
 			authenticated = true
 		}
 		writeJSON(response, http.StatusOK, map[string]bool{"authenticated": authenticated})
 	case http.MethodDelete:
-		if !a.auth.IsAllowedOrigin(request.Context(), request.Header.Get("Origin"), request.Host) {
+		if !a.auth.IsAllowedOriginForRequest(request) {
 			writeJSONError(response, http.StatusForbidden, "Origin is not allowed")
 			return
 		}
-		deleteBrowserCookie(response)
+		deleteBrowserCookie(response, request)
 		response.WriteHeader(http.StatusNoContent)
 	default:
 		methodNotAllowed(response, http.MethodPost, http.MethodGet, http.MethodDelete)
@@ -2434,27 +2481,16 @@ func constantTimeEqual(left, right string) bool {
 	return len(left) == len(right) && subtle.ConstantTimeCompare([]byte(left), []byte(right)) == 1
 }
 
-func setBrowserCookie(response http.ResponseWriter, token string) {
-	http.SetCookie(response, &http.Cookie{
-		Name:     auth.CookieName,
-		Value:    token,
-		Path:     "/",
-		MaxAge:   60 * 60 * 24 * 30,
-		HttpOnly: true,
-		Secure:   false,
-		SameSite: http.SameSiteLaxMode,
-	})
+func isHTTPSRequest(r *http.Request) bool {
+	return auth.IsSecureRequest(r)
 }
 
-func deleteBrowserCookie(response http.ResponseWriter) {
-	http.SetCookie(response, &http.Cookie{
-		Name:     auth.CookieName,
-		Path:     "/",
-		MaxAge:   -1,
-		Expires:  time.Unix(1, 0).UTC(),
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-	})
+func setBrowserCookie(response http.ResponseWriter, request *http.Request, token string) {
+	auth.SetBrowserCookie(response, request, token)
+}
+
+func deleteBrowserCookie(response http.ResponseWriter, request *http.Request) {
+	auth.DeleteBrowserCookie(response, request)
 }
 
 func isReservedPath(requestPath string) bool {
@@ -2696,7 +2732,7 @@ func cors(authenticator *auth.Authenticator, next http.Handler) http.Handler {
 			return
 		}
 		origin := request.Header.Get("Origin")
-		allowed := origin != "" && authenticator.IsCORSOrigin(request.Context(), origin, request.Host)
+		allowed := origin != "" && authenticator.IsCORSOriginForRequest(request)
 		if allowed {
 			response.Header().Set("Access-Control-Allow-Origin", origin)
 			response.Header().Set("Access-Control-Allow-Credentials", "true")

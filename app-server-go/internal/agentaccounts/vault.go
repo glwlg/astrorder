@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -114,7 +115,8 @@ func (v *Vault) list() ([]Entry, error) {
 		}
 		rec, identity, meta, err := v.load(id)
 		if err != nil {
-			return nil, fmt.Errorf("read stored %s account: %w", v.label, err)
+			slog.Warn("skipping corrupted agent account vault record", "platform", v.label, "account_id", id, "file", file.Name(), "error", err)
+			continue
 		}
 		items = append(items, Entry{
 			ID:       id,

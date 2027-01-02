@@ -244,6 +244,15 @@ func TestManagedRealmWorkspaceAutoRecallsAndEmitsTurn2ScheduleDelta(t *testing.T
 				t.Fatalf("UpsertRealm life: %v", err)
 			}
 		}
+		if rm.ID == "realm_work" {
+			// NS-10 enforces that strict/high-sensitivity realms never leak cross-realm schedule hints.
+			// Explicitly opt realm_work into shared/normal isolation for this cross-realm schedule delta test.
+			rm.Isolation = "shared"
+			rm.Sensitivity = "normal"
+			if _, err := repo.UpsertRealm(ctx, rm); err != nil {
+				t.Fatalf("UpsertRealm work: %v", err)
+			}
+		}
 	}
 	_, _ = repo.AddMemory(ctx, noosphere.Memory{
 		RealmID: "realm_life",

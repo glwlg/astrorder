@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"astrorder.dev/app-server/internal/meetings"
 	"astrorder.dev/app-server/internal/store"
 )
 
@@ -401,30 +402,32 @@ func (s *Service) CollectEvidencePack(
 
 	// Channel 4: Meetings & Office Docs
 	if cfg.SignalSources.Meetings {
-		if pref, err := s.options.Store.GetPreference(ctx, "meetings:records:v1"); err == nil && pref.Exists && pref.Value != nil {
-			if rawItems := extractSliceMap(pref.Value); len(rawItems) > 0 {
-				b := ensureBucket("", "会议与办公文档", "")
-				if b != nil {
-					for _, m := range rawItems {
-						ts, ok := parseAnyTime(nonEmpty(strVal(m["updated_at"]), strVal(m["created_at"])))
-						if ok && (ts.Before(fromTime) || ts.After(toTime)) {
-							continue
-						}
-						title := strings.TrimSpace(strVal(m["title"]))
-						if title == "" {
-							continue
-						}
-						summary := truncateText(collapseSpaces(strVal(m["summary"])), 200)
-						b.MeetingsDocs = append(b.MeetingsDocs, MeetingDocClue{
-							Kind:      "meeting",
-							Title:     title,
-							Summary:   summary,
-							Timestamp: nonEmpty(strVal(m["updated_at"]), strVal(m["created_at"])),
-						})
-						pack.EvidenceCount++
-						if len(b.MeetingsDocs) >= 8 {
-							break
-						}
+		if records, err := meetings.ListMeetings(ctx, s.options.Store); err == nil && len(records) > 0 {
+			b := ensureBucket("", "会议与办公文档", "")
+			if b != nil {
+				for _, m := range records {
+					rawTS := nonEmpty(nonEmpty(m.UpdatedAt, m.CreatedAt), m.MeetingDate)
+					if rawTS == "" {
+						continue
+					}
+					ts, ok := parseAnyTime(rawTS)
+					if !ok || ts.Before(fromTime) || ts.After(toTime) {
+						continue
+					}
+					title := strings.TrimSpace(m.Title)
+					if title == "" {
+						continue
+					}
+					summary := truncateText(collapseSpaces(nonEmpty(m.Summary, m.MinutesMarkdown)), 200)
+					b.MeetingsDocs = append(b.MeetingsDocs, MeetingDocClue{
+						Kind:      "meeting",
+						Title:     title,
+						Summary:   summary,
+						Timestamp: rawTS,
+					})
+					pack.EvidenceCount++
+					if len(b.MeetingsDocs) >= 8 {
+						break
 					}
 				}
 			}
@@ -459,6 +462,7 @@ func collectLocalGitCommits(ctx context.Context, workspace string, since time.Ti
 		"--pretty=format:@@@%H|%aI|%s",
 		"--name-only",
 	)
+	configureSubprocess(cmd)
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	if err := cmd.Run(); err != nil {
@@ -590,6 +594,7 @@ func parseAnyTime(v any) (time.Time, bool) {
 			"2006-01-02 15:04:05.999999999-07:00",
 			"2006-01-02 15:04:05Z07:00",
 			"2006-01-02 15:04:05",
+			"2006-01-02",
 		} {
 			if parsed, err := time.Parse(layout, s); err == nil {
 				return parsed.UTC(), true

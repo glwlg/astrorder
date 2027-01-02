@@ -30,6 +30,7 @@ import (
 )
 
 const (
+	PluginID                = "workspace-monitor"
 	BasePath                = "/api/v1/workspace-watches"
 	PrefWorkspaceWatches    = "workspace:watches"
 	PrefOfficeCommandCenter = "office:command_center"
@@ -46,9 +47,11 @@ const (
 )
 
 var (
-	ErrWatchNotFound     = errors.New("未找到对应目录监听规则")
-	ErrWatchPathRequired = errors.New("监听目录路径不能为空")
-	ErrWatchPathInvalid  = errors.New("监听目录路径必须为绝对路径")
+	ErrWatchNotFound      = errors.New("未找到对应目录监听规则")
+	ErrWatchPathRequired  = errors.New("监听目录路径不能为空")
+	ErrWatchPathInvalid   = errors.New("监听目录路径必须为绝对路径")
+	ErrWatchPathForbidden = errors.New("监听目录路径超出允许的工作区范围")
+	ErrDisabled           = errors.New("workspace-monitor plugin is disabled")
 )
 
 // BrowserAuthorizer matches settingsapi / httpapi browser auth.
@@ -68,7 +71,9 @@ type SessionSubmitter func(ctx context.Context, payload map[string]any) (map[str
 type Options struct {
 	Store         *store.Store
 	Authorizer    BrowserAuthorizer
+	IsEnabled     func(context.Context) bool
 	Resolver      *targetfs.Resolver
+	AllowedRoots  []string
 	SessionSubmit SessionSubmitter
 	EventPub      Publisher
 	PollInterval  time.Duration
@@ -182,7 +187,17 @@ func NewService(options Options) *Service {
 		logger = slog.Default()
 	}
 	return &Service{
-		options:      options,
+		options: Options{
+			Store:         options.Store,
+			Authorizer:    options.Authorizer,
+			IsEnabled:     options.IsEnabled,
+			Resolver:      options.Resolver,
+			AllowedRoots:  append([]string(nil), options.AllowedRoots...),
+			SessionSubmit: options.SessionSubmit,
+			EventPub:      options.EventPub,
+			PollInterval:  options.PollInterval,
+			Logger:        options.Logger,
+		},
 		logger:       logger,
 		runtimeState: map[string]*ruleRuntimeState{},
 		recentEvents: []FileEvent{},
@@ -370,6 +385,9 @@ func (s *Service) Add(ctx context.Context, req AddRequest) (WatchRule, error) {
 	if connID == "local" {
 		connID = ""
 	}
+	if err := s.validateWatchPath(ctx, connID, cleanPath); err != nil {
+		return WatchRule{}, err
+	}
 	recursive := true
 	if req.Recursive != nil {
 		recursive = *req.Recursive
@@ -547,6 +565,32 @@ func (s *Service) Update(ctx context.Context, id string, req UpdateRequest) (Wat
 		}
 		rule.Enabled = *req.Enabled
 	}
+	if req.Path != nil || req.ConnectionID != nil || (req.Enabled != nil && *req.Enabled) {
+		valConn := rule.ConnectionID
+		valPath := rule.Path
+		s.mu.Unlock()
+		if err := s.validateWatchPath(ctx, valConn, valPath); err != nil {
+			return WatchRule{}, err
+		}
+		s.mu.Lock()
+		// Re-load rules after releasing lock so concurrent mutations are preserved.
+		rules, err = s.loadRulesLocked(ctx)
+		if err != nil {
+			s.mu.Unlock()
+			return WatchRule{}, err
+		}
+		idx = -1
+		for i := range rules {
+			if rules[i].ID == cleanID {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			s.mu.Unlock()
+			return WatchRule{}, ErrWatchNotFound
+		}
+	}
 	rule.UpdatedAt = s.nowFunc().Format(time.RFC3339)
 	rules[idx] = rule
 	if err := s.saveRulesLocked(ctx, rules); err != nil {
@@ -702,10 +746,35 @@ func (s *Service) ensureRuntimeLocked(ruleID string) *ruleRuntimeState {
 	return rt
 }
 
+func (s *Service) isPluginEnabled(ctx context.Context) bool {
+	if s == nil {
+		return false
+	}
+	if s.options.IsEnabled != nil {
+		return s.options.IsEnabled(ctx)
+	}
+	if s.options.Store != nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if pref, err := s.options.Store.GetPreference(ctx, store.PrefPluginsEnabled); err == nil && pref.Exists {
+			if saved, ok := pref.Value.(map[string]any); ok {
+				if flag, exists := saved[PluginID].(bool); exists {
+					return flag
+				}
+			}
+		}
+	}
+	return true
+}
+
 // ScanOnce runs one full scan + debounce flush pass across all enabled watch rules.
 // Exported for deterministic unit testing.
 func (s *Service) ScanOnce(ctx context.Context) {
 	if s == nil || s.options.Store == nil {
+		return
+	}
+	if !s.isPluginEnabled(ctx) {
 		return
 	}
 	s.mu.Lock()
@@ -851,41 +920,195 @@ func ShouldIgnorePath(name, relPath string, isDir bool, extraPatterns []string) 
 	return false
 }
 
-func (s *Service) scanRuleSnapshot(ctx context.Context, rule WatchRule) (map[string]fileFingerprint, error) {
-	useRemote := rule.ConnectionID != "" && rule.ConnectionID != targetfs.LocalConnectionID
-	if !useRemote && runtime.GOOS == "windows" && strings.HasPrefix(rule.Path, "/") {
-		useRemote = true
+func isRemoteWatchPath(connID, rawPath string) bool {
+	c := strings.TrimSpace(connID)
+	if c != "" && c != targetfs.LocalConnectionID {
+		return true
 	}
-	if useRemote {
-		return s.scanRemoteSnapshot(ctx, rule)
-	}
-	return scanLocalSnapshot(rule)
+	return runtime.GOOS == "windows" && strings.HasPrefix(strings.TrimSpace(rawPath), "/")
 }
 
-func scanLocalSnapshot(rule WatchRule) (map[string]fileFingerprint, error) {
-	info, err := os.Stat(rule.Path)
+func hasDotDotPathSegment(rawPath string) bool {
+	norm := strings.ReplaceAll(strings.TrimSpace(rawPath), "\\", "/")
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func canonicalExistingDir(raw string) (string, error) {
+	abs, err := filepath.Abs(filepath.Clean(strings.TrimSpace(raw)))
+	if err != nil {
+		return "", err
+	}
+	canonical, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(canonical)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("监听路径不是目录: %s", raw)
+	}
+	return filepath.Clean(canonical), nil
+}
+
+func isPathWithinRoot(candidate, root string) bool {
+	rel, err := filepath.Rel(root, candidate)
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	return true
+}
+
+func validateLocalPathWithinAllowedRoots(rawPath string, allowedRoots []string) (string, error) {
+	canonical, err := canonicalExistingDir(rawPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", fmt.Errorf("%w: %v", ErrWatchPathInvalid, err)
+		}
+		return "", err
+	}
+	if len(allowedRoots) == 0 {
+		return canonical, nil
+	}
+	for _, rawRoot := range allowedRoots {
+		if strings.TrimSpace(rawRoot) == "" {
+			continue
+		}
+		canonicalRoot, rootErr := canonicalExistingDir(rawRoot)
+		if rootErr != nil {
+			continue
+		}
+		if isPathWithinRoot(canonical, canonicalRoot) {
+			return canonical, nil
+		}
+	}
+	return "", ErrWatchPathForbidden
+}
+
+func (s *Service) validateWatchPath(ctx context.Context, connID, rawPath string) error {
+	cleanPath := strings.TrimSpace(rawPath)
+	if cleanPath == "" {
+		return ErrWatchPathRequired
+	}
+	if !isAbsoluteWatchPath(cleanPath) {
+		return ErrWatchPathInvalid
+	}
+	if hasDotDotPathSegment(cleanPath) {
+		return ErrWatchPathForbidden
+	}
+
+	if isRemoteWatchPath(connID, cleanPath) {
+		if s.options.Resolver == nil {
+			return errors.New("远程文件系统解析器不可用")
+		}
+		cleanConn := strings.TrimSpace(connID)
+		if cleanConn == "" {
+			return errors.New("远程监听规则必须显式指定 connection_id")
+		}
+		checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		// Never inject unauthorized ExtraRoots; enforce the connection's AllowedRoots sandbox.
+		if _, err := s.options.Resolver.Resolve(checkCtx, targetfs.ResolveRequest{
+			Workspace:    cleanPath,
+			ConnectionID: cleanConn,
+		}); err != nil {
+			return mapResolverWatchError(err)
+		}
+		return nil
+	}
+
+	if len(s.options.AllowedRoots) > 0 {
+		if _, err := validateLocalPathWithinAllowedRoots(cleanPath, s.options.AllowedRoots); err != nil {
+			return err
+		}
+	}
+	if s.options.Resolver != nil {
+		// Delegate through targetfs.Resolver (EvalSymlinks + filepath.Rel against AllowedRoots)
+		// without injecting ExtraRoots.
+		if _, err := s.options.Resolver.Resolve(ctx, targetfs.ResolveRequest{
+			Workspace:    cleanPath,
+			ConnectionID: targetfs.LocalConnectionID,
+		}); err != nil {
+			return mapResolverWatchError(err)
+		}
+	}
+	return nil
+}
+
+func mapResolverWatchError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var fsErr *targetfs.Error
+	if errors.As(err, &fsErr) {
+		switch fsErr.Status {
+		case http.StatusForbidden:
+			return fmt.Errorf("%w: %s", ErrWatchPathForbidden, fsErr.Detail)
+		case http.StatusUnprocessableEntity:
+			return fmt.Errorf("%w: %s", ErrWatchPathInvalid, fsErr.Detail)
+		}
+	}
+	return err
+}
+
+func (s *Service) scanRuleSnapshot(ctx context.Context, rule WatchRule) (map[string]fileFingerprint, error) {
+	if isRemoteWatchPath(rule.ConnectionID, rule.Path) {
+		return s.scanRemoteSnapshot(ctx, rule)
+	}
+	return s.scanLocalSnapshot(ctx, rule)
+}
+
+func (s *Service) scanLocalSnapshot(ctx context.Context, rule WatchRule) (map[string]fileFingerprint, error) {
+	if err := s.validateWatchPath(ctx, targetfs.LocalConnectionID, rule.Path); err != nil {
+		return nil, err
+	}
+	rootCanonical, err := canonicalExistingDir(rule.Path)
 	if err != nil {
 		return nil, fmt.Errorf("无法访问监听目录: %w", err)
 	}
-	if !info.IsDir() {
-		return nil, fmt.Errorf("监听路径不是目录: %s", rule.Path)
-	}
 
 	snap := make(map[string]fileFingerprint)
-	rootClean := filepath.Clean(rule.Path)
 	count := 0
 
-	walkErr := filepath.WalkDir(rootClean, func(curPath string, d fs.DirEntry, err error) error {
+	walkErr := filepath.WalkDir(rootCanonical, func(curPath string, d fs.DirEntry, err error) error {
 		if err != nil {
-			if curPath == rootClean {
+			if curPath == rootCanonical {
 				return err
 			}
 			return nil
 		}
-		if curPath == rootClean {
+		if curPath == rootCanonical {
 			return nil
 		}
-		rel, rErr := filepath.Rel(rootClean, curPath)
+		if !isPathWithinRoot(curPath, rootCanonical) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		// Prevent symlink escapes outside the watched canonical root or AllowedRoots.
+		if d.Type()&os.ModeSymlink != 0 {
+			resolvedTarget, symErr := filepath.EvalSymlinks(curPath)
+			if symErr != nil || !isPathWithinRoot(filepath.Clean(resolvedTarget), rootCanonical) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+		}
+		rel, rErr := filepath.Rel(rootCanonical, curPath)
 		if rErr != nil {
 			return nil
 		}
@@ -903,7 +1126,7 @@ func scanLocalSnapshot(rule WatchRule) (map[string]fileFingerprint, error) {
 			return nil
 		}
 		if count >= maxScannedFilesPerWatch {
-			return nil
+			return fs.SkipAll
 		}
 		fi, infoErr := d.Info()
 		if infoErr != nil {
@@ -926,36 +1149,24 @@ func (s *Service) scanRemoteSnapshot(ctx context.Context, rule WatchRule) (map[s
 	if s.options.Resolver == nil {
 		return nil, errors.New("远程文件系统解析器不可用")
 	}
-	connID := strings.TrimSpace(rule.ConnectionID)
-	if connID == "" && s.options.Store != nil {
-		if conns, err := s.options.Store.ListSSHConnections(ctx); err == nil {
-			for _, c := range conns {
-				st, _ := c["state"].(string)
-				id, _ := c["id"].(string)
-				if id != "" && (strings.EqualFold(st, "ready") || strings.EqualFold(st, "connected")) {
-					connID = id
-					break
-				}
-			}
-			if connID == "" && len(conns) > 0 {
-				connID, _ = conns[0]["id"].(string)
-			}
-		}
+	if hasDotDotPathSegment(rule.Path) {
+		return nil, ErrWatchPathForbidden
 	}
+	connID := strings.TrimSpace(rule.ConnectionID)
 	if connID == "" {
-		return nil, errors.New("未找到可用于监听 POSIX 路径的 WSL/SSH 连接")
+		return nil, errors.New("远程监听规则必须显式指定 connection_id")
 	}
 
 	scanCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
+	// Strictly enforce Resolver AllowedRoots without injecting unauthorized ExtraRoots.
 	resolved, err := s.options.Resolver.Resolve(scanCtx, targetfs.ResolveRequest{
 		Workspace:    rule.Path,
 		ConnectionID: connID,
-		ExtraRoots:   []string{rule.Path},
 	})
 	if err != nil {
-		return nil, err
+		return nil, mapResolverWatchError(err)
 	}
 	depth := 1
 	if rule.Recursive {
@@ -1161,11 +1372,21 @@ func Matches(method, reqPath string) bool {
 }
 
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if s.options.Authorizer != nil {
-		if failure := s.options.Authorizer.AuthorizeBrowser(r); failure != nil {
-			writeJSON(w, failure.Status, map[string]string{"detail": failure.Detail})
-			return
-		}
+	if s.options.Authorizer == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "Authentication is not configured"})
+		return
+	}
+	if failure := s.options.Authorizer.AuthorizeBrowser(r); failure != nil {
+		writeJSON(w, failure.Status, map[string]string{"detail": failure.Detail})
+		return
+	}
+	if !s.isPluginEnabled(r.Context()) {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"detail":    "插件已停用",
+			"plugin_id": PluginID,
+		})
+		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	clean := strings.TrimRight(r.URL.Path, "/")
@@ -1193,7 +1414,10 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			rule, err := s.Add(r.Context(), req)
 			if err != nil {
 				status := http.StatusInternalServerError
-				if errors.Is(err, ErrWatchPathRequired) || errors.Is(err, ErrWatchPathInvalid) || strings.Contains(err.Error(), "格式无效") || strings.Contains(err.Error(), "最多可配置") {
+				switch {
+				case errors.Is(err, ErrWatchPathForbidden):
+					status = http.StatusForbidden
+				case errors.Is(err, ErrWatchPathRequired), errors.Is(err, ErrWatchPathInvalid), strings.Contains(err.Error(), "格式无效"), strings.Contains(err.Error(), "最多可配置"):
 					status = http.StatusUnprocessableEntity
 				}
 				writeJSON(w, status, map[string]string{"detail": err.Error()})
@@ -1214,11 +1438,14 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			rule, err := s.Update(r.Context(), id, req)
 			if err != nil {
-				if errors.Is(err, ErrWatchNotFound) {
-					writeJSON(w, http.StatusNotFound, map[string]string{"detail": err.Error()})
-					return
+				status := http.StatusUnprocessableEntity
+				switch {
+				case errors.Is(err, ErrWatchNotFound):
+					status = http.StatusNotFound
+				case errors.Is(err, ErrWatchPathForbidden):
+					status = http.StatusForbidden
 				}
-				writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"detail": err.Error()})
+				writeJSON(w, status, map[string]string{"detail": err.Error()})
 				return
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "item": rule})

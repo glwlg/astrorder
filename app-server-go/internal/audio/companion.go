@@ -30,8 +30,11 @@ const (
 	companionHelloTimeout    = 8 * time.Second
 	companionStartTimeout    = 6 * time.Second
 	companionPingInterval    = 20 * time.Second
+	companionIdleDisconnect  = 55 * time.Second
 	companionReadLimitBytes  = 1024 * 1024
 	companionStopDrainWindow = 400 * time.Millisecond
+
+	PrefAudioPreferredVoiceCompanion = "audio:preferred_voice_companion"
 )
 
 // StartWASAPICapture exposes the platform WASAPI capture routine for reuse by
@@ -165,8 +168,9 @@ type companionPeer struct {
 	version              string
 	systemAudioSupported bool
 	micSupported         bool
-	connectedAt          time.Time
-	lastSeenAt           time.Time
+	connectedAt      time.Time
+	lastSeenAt       time.Time
+	lastActivityNano atomic.Int64
 
 	conn    *websocket.Conn
 	writeMu sync.Mutex
@@ -215,11 +219,12 @@ func (p *companionPeer) snapshot() AudioCompanionInfo {
 // AudioCompanionManager supervises remote Windows audio companion connections
 // and bridges their live WASAPI PCM16 streams into local-stream sessions.
 type AudioCompanionManager struct {
-	publisher  Publisher
-	appCtx     context.Context
-	mu         sync.RWMutex
-	peers      map[string]*companionPeer
-	seqCounter atomic.Uint32
+	publisher        Publisher
+	appCtx           context.Context
+	preferredVoiceFn func() string
+	mu               sync.RWMutex
+	peers            map[string]*companionPeer
+	seqCounter       atomic.Uint32
 }
 
 func newAudioCompanionManager(publisher Publisher, appCtx context.Context) *AudioCompanionManager {
@@ -271,10 +276,14 @@ func (m *AudioCompanionManager) publishChanged() {
 	if m == nil || m.publisher == nil {
 		return
 	}
-	_ = m.publisher.Publish(m.appCtx, "audio.companions_changed", map[string]any{
+	payload := map[string]any{
 		"companions":       m.List(),
 		"binary_available": findCompanionBinaryPath() != "",
-	})
+	}
+	if m.preferredVoiceFn != nil {
+		payload["preferred_voice_companion_id"] = m.preferredVoiceFn()
+	}
+	_ = m.publisher.Publish(m.appCtx, "audio.companions_changed", payload)
 }
 
 // Close terminates all connected companion WebSockets cleanly on shutdown.
@@ -523,6 +532,7 @@ func (m *AudioCompanionManager) HandleWS(w http.ResponseWriter, r *http.Request,
 		lastSeenAt:           now,
 		conn:                 conn,
 	}
+	peer.lastActivityNano.Store(now.UnixNano())
 
 	m.mu.Lock()
 	replaced := m.peers[peerID]
@@ -567,6 +577,11 @@ func (m *AudioCompanionManager) HandleWS(w http.ResponseWriter, r *http.Request,
 			case <-loopCtx.Done():
 				return
 			case <-ticker.C:
+				if lastNano := peer.lastActivityNano.Load(); lastNano > 0 && time.Since(time.Unix(0, lastNano)) > companionIdleDisconnect {
+					log.Printf("[audio-companion] keepalive timeout id=%s name=%q", peer.id, peer.name)
+					loopCancel()
+					return
+				}
 				if err := peer.sendJSON(CompanionControlMessage{Type: "ping"}); err != nil {
 					loopCancel()
 					return
@@ -587,6 +602,7 @@ func (m *AudioCompanionManager) HandleWS(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		if mt == websocket.MessageBinary {
+			peer.lastActivityNano.Store(time.Now().UTC().UnixNano())
 			track, seq, pcm, ok := DecodeCompanionPCMFrame(data)
 			if !ok || len(pcm) == 0 {
 				continue
@@ -600,6 +616,7 @@ func (m *AudioCompanionManager) HandleWS(w http.ResponseWriter, r *http.Request,
 			continue
 		}
 		if mt == websocket.MessageText {
+			peer.lastActivityNano.Store(time.Now().UTC().UnixNano())
 			var msg CompanionControlMessage
 			if err := json.Unmarshal(data, &msg); err != nil {
 				continue
@@ -734,6 +751,69 @@ func findCompanionBinaryPath() string {
 	return ""
 }
 
+func (s *Service) restorePreferredVoiceCompanion(ctx context.Context) {
+	if s == nil || s.options.Store == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	pref, err := s.options.Store.GetPreference(ctx, PrefAudioPreferredVoiceCompanion)
+	if err != nil || !pref.Exists || pref.Value == nil {
+		return
+	}
+	var id string
+	switch v := pref.Value.(type) {
+	case string:
+		id = strings.TrimSpace(v)
+	case map[string]any:
+		if raw, ok := v["companion_id"].(string); ok {
+			id = strings.TrimSpace(raw)
+		}
+	}
+	s.prefVoiceCompMu.Lock()
+	s.preferredVoiceCompID = id
+	s.prefVoiceCompMu.Unlock()
+}
+
+// PreferredVoiceCompanionID returns the persisted preferred remote audio companion ID for voice input.
+func (s *Service) PreferredVoiceCompanionID(ctx context.Context) string {
+	if s == nil {
+		return ""
+	}
+	s.prefVoiceCompMu.RLock()
+	id := s.preferredVoiceCompID
+	s.prefVoiceCompMu.RUnlock()
+	return id
+}
+
+// SetPreferredVoiceCompanionID persists the preferred remote audio companion ID for voice dictation
+// (empty string resets to automatic selection; "local" forces local microphone).
+func (s *Service) SetPreferredVoiceCompanionID(ctx context.Context, companionID string) error {
+	if s == nil {
+		return errors.New("audio service unavailable")
+	}
+	clean := strings.TrimSpace(companionID)
+	s.prefVoiceCompMu.Lock()
+	s.preferredVoiceCompID = clean
+	s.prefVoiceCompMu.Unlock()
+	if s.options.Store != nil {
+		if ctx == nil || ctx.Err() != nil {
+			ctx = context.Background()
+		}
+		if err := s.options.Store.SetPreference(ctx, PrefAudioPreferredVoiceCompanion, map[string]any{
+			"companion_id": clean,
+			"updated_at":   time.Now().UTC().Format(time.RFC3339),
+		}, true); err != nil {
+			return err
+		}
+	}
+	if s.companions != nil {
+		s.companions.publishChanged()
+	}
+	return nil
+}
+
 func (s *Service) handleCompanionsList(w http.ResponseWriter, r *http.Request) {
 	if s.authorizer == nil {
 		writeJSONError(w, http.StatusServiceUnavailable, "Authentication is not configured")
@@ -744,8 +824,54 @@ func (s *Service) handleCompanionsList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"companions":       s.companions.List(),
-		"binary_available": findCompanionBinaryPath() != "",
+		"companions":                   s.companions.List(),
+		"binary_available":             findCompanionBinaryPath() != "",
+		"preferred_voice_companion_id": s.PreferredVoiceCompanionID(r.Context()),
+	})
+}
+
+func (s *Service) handleCompanionPreferenceGet(w http.ResponseWriter, r *http.Request) {
+	if s.authorizer == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "Authentication is not configured")
+		return
+	}
+	if failure := s.authorizer.AuthorizeBrowser(r); failure != nil {
+		writeJSONError(w, failure.Status, failure.Detail)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"preferred_voice_companion_id": s.PreferredVoiceCompanionID(r.Context()),
+	})
+}
+
+func (s *Service) handleCompanionPreferencePut(w http.ResponseWriter, r *http.Request) {
+	if s.authorizer == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "Authentication is not configured")
+		return
+	}
+	if failure := s.authorizer.AuthorizeBrowser(r); failure != nil {
+		writeJSONError(w, failure.Status, failure.Detail)
+		return
+	}
+	var req struct {
+		CompanionID               string `json:"companion_id"`
+		PreferredVoiceCompanionID string `json:"preferred_voice_companion_id"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+	target := strings.TrimSpace(req.CompanionID)
+	if target == "" {
+		target = strings.TrimSpace(req.PreferredVoiceCompanionID)
+	}
+	if err := s.SetPreferredVoiceCompanionID(r.Context(), target); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":                           true,
+		"preferred_voice_companion_id": s.PreferredVoiceCompanionID(r.Context()),
 	})
 }
 

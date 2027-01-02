@@ -177,6 +177,7 @@ type EventPublisher interface {
 type Options struct {
 	Store           *store.Store
 	Authorizer      BrowserAuthorizer
+	IsEnabled       func(context.Context) bool
 	Resolver        *targetfs.Resolver
 	HTTPClient      *http.Client
 	SessionNotifier SessionNotifier

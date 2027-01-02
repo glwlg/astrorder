@@ -195,6 +195,7 @@ type GenerateBriefingRequest struct {
 	Topic            string   `json:"topic,omitempty"`
 	Participants     []string `json:"participants,omitempty"`
 	BroadcastAvatar  bool     `json:"broadcast_avatar,omitempty"`
+	WarmOnly         bool     `json:"warm_only,omitempty"`
 	AllowExternalLLM bool     `json:"allow_external_llm,omitempty"`
 }
 

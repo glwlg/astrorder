@@ -38,8 +38,9 @@ func TestMobileStateSyncAndProactiveNotice(t *testing.T) {
 	}
 
 	h := NewHandler(Options{
-		Store:     st,
-		Noosphere: repo,
+		Store:      st,
+		Noosphere:  repo,
+		Authorizer: allowAllAuth{},
 	})
 	svc := h.Service()
 

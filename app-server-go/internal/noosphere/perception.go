@@ -137,7 +137,8 @@ func (r *Repository) observedProjects(ctx context.Context, s *selfSession, realm
 	if err != nil {
 		return nil, err
 	}
-	selfHosted := r.selfBrainIsSelfHosted(ctx, s)
+	brainTrust := r.selfBrainTrust(ctx, s)
+	selfHosted := brainTrust == "self_hosted"
 	out := map[string]observedProject{}
 	// The desktop inbox and meetings store project_id, not the composite
 	// table key. Count ambiguous aliases before excluding any sensitive row.
@@ -170,7 +171,7 @@ func (r *Repository) observedProjects(ctx context.Context, s *selfSession, realm
 			continue
 		}
 		business, _ := store.ResolveProjectTags(tags, store.OfficeModeRegistry{}, key, id, source, conn, ws)
-		if !selfHosted && slices.Contains(business, "公司") {
+		if !selfHosted && brainTrust != "masked_gateway" && slices.Contains(business, "公司") {
 			continue
 		}
 		business = slices.DeleteFunc(business, func(tag string) bool { return tag == store.OfficeTagLabel })

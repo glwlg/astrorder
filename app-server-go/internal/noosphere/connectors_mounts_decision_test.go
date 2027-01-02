@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -531,11 +532,13 @@ func TestTwoTierReasoningAndGuardedAutoExecutionGuardrails(t *testing.T) {
 		t.Fatalf("expected dynamic recommended_option question sent to decision model, got %+v", lastQuestions)
 	}
 
-	// Seed 1 historical case for subtype "leave" so it's now seen (Total >= 1)
-	_, _ = repo.RecordDecisionCase(ctx, DecisionCase{
-		RealmID: "realm_work", MountID: mount.ID, ConnectorID: "web_sentinel", ResourceID: "rule_oa", SubtypeID: "leave",
-		ItemTitle: "历史请假单", UserOptionID: "approve", UserOptionLabel: "同意", UserReason: "合规年假直接批", Agreed: true,
-	})
+	// Seed defaultAutoReadyMinStreak (8) human-reviewed agreed cases for subtype "leave" so ReadyForAuto passes.
+	for i := 0; i < defaultAutoReadyMinStreak; i++ {
+		_, _ = repo.RecordDecisionCase(ctx, DecisionCase{
+			RealmID: "realm_work", MountID: mount.ID, ConnectorID: "web_sentinel", ResourceID: "rule_oa", SubtypeID: "leave",
+			ItemTitle: fmt.Sprintf("历史请假单 #%d", i+1), UserOptionID: "approve", UserOptionLabel: "同意", UserReason: "合规年假直接批", Agreed: true,
+		})
+	}
 
 	// Guardrail 1: HighRisk option ("reject") -> MUST NOT auto-execute!
 	nextAnswers = map[string]any{
@@ -1474,19 +1477,21 @@ func TestFormFieldsSanitizationAutoExecGuardrailAndActForwarding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpsertToolMount: %v", err)
 	}
-	// Seed 1 historical case so subtype is seen (ReadyForAuto guardrail passes)
-	if _, err := repo.RecordDecisionCase(ctx, DecisionCase{
-		RealmID:         "realm_work",
-		MountID:         mount.ID,
-		ConnectorID:     "web_sentinel",
-		SubtypeID:       "oa_change",
-		ItemTitle:       "历史变更 #1",
-		BrainOptionID:   "approve",
-		BrainConfidence: 0.95,
-		UserOptionID:    "approve",
-		Agreed:          true,
-	}); err != nil {
-		t.Fatalf("seed case: %v", err)
+	// Seed defaultAutoReadyMinStreak (8) historical human-agreed cases so ReadyForAuto guardrail passes.
+	for i := 0; i < defaultAutoReadyMinStreak; i++ {
+		if _, err := repo.RecordDecisionCase(ctx, DecisionCase{
+			RealmID:         "realm_work",
+			MountID:         mount.ID,
+			ConnectorID:     "web_sentinel",
+			SubtypeID:       "oa_change",
+			ItemTitle:       fmt.Sprintf("历史变更 #%d", i+1),
+			BrainOptionID:   "approve",
+			BrainConfidence: 0.95,
+			UserOptionID:    "approve",
+			Agreed:          true,
+		}); err != nil {
+			t.Fatalf("seed case %d: %v", i, err)
+		}
 	}
 
 	formFields := []FormFieldSpec{

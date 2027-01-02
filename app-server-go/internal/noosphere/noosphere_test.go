@@ -204,7 +204,7 @@ func TestNoosphereBatchIsolationCapsuleAssimilateAndVault(t *testing.T) {
 	}
 
 	// 6. HTTP overview & batch endpoints smoke check
-	h := NewHandler(Options{Store: st})
+	h := NewHandler(Options{Store: st, Authorizer: allowAllAuth{}})
 	req := httptest.NewRequest(http.MethodGet, BasePath+"/overview?realm_id=work", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)

@@ -1202,7 +1202,7 @@ func (h *Handler) isWebSentinelEventNoise(ctx context.Context, req CreatePreFlig
 }
 
 // runProactiveClockLoop evaluates the daily schedule once per minute:
-// 03:00 Nightly Dreamer, 08:45 Morning Battle Brief, 18:30 Evening Battle Brief.
+// 03:00 Nightly Dreamer (with sleep/wake catch-up window), 08:45 Morning Battle Brief, 18:30 Evening Battle Brief.
 func (h *Handler) runProactiveClockLoop(ctx context.Context) {
 	var turns sync.WaitGroup
 	defer turns.Wait()
@@ -1216,6 +1216,11 @@ func (h *Handler) runProactiveClockLoop(ctx context.Context) {
 			if h.selfMu.TryLock() {
 				turns.Go(func() {
 					defer h.selfMu.Unlock()
+					defer func() {
+						if rec := recover(); rec != nil && h.logger != nil {
+							h.logger.Error("noosphere private clock panic recovered", "panic", fmt.Sprint(rec))
+						}
+					}()
 					// Allow the clock to persist the outcome after a model timeout.
 					turnCtx, stop := context.WithTimeout(ctx, selfNativeTurnTimeout+15*time.Second)
 					defer stop()
@@ -1224,12 +1229,21 @@ func (h *Handler) runProactiveClockLoop(ctx context.Context) {
 					}
 				})
 			}
-			tickCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-			h.checkProactiveClock(tickCtx, h.repo.now())
-			cancel()
+			h.runProactiveClockTickSafe(ctx)
 		}
 	}
 }
+
+func (h *Handler) runProactiveClockTickSafe(ctx context.Context) {
+	defer func() {
+		if rec := recover(); rec != nil && h.logger != nil {
+			h.logger.Error("noosphere proactive clock panic recovered", "panic", fmt.Sprint(rec))
+		}
+	}()
+	h.checkProactiveClock(ctx, h.repo.now())
+}
+
+const proactivePerRealmTimeout = 90 * time.Second
 
 func (h *Handler) checkProactiveClock(ctx context.Context, now time.Time) {
 	if h == nil || h.repo == nil || !h.isPluginEnabled(ctx) {
@@ -1261,9 +1275,13 @@ func (h *Handler) checkProactiveClock(ctx context.Context, now time.Time) {
 		return ""
 	}
 
-	// 1. Multi-Realm Nightly Dreamer (default 03:00, triggers within a 20-min window once per day per realm)
-	if cfg.EnableDreamer && isWithinScheduleWindow(localNow, cfg.DreamHour, cfg.DreamMinute, 20) {
+	// 1. Multi-Realm Nightly Dreamer (default 03:00, triggers within scheduled 20-min window
+	//    or wake-from-sleep catch-up window up to 10:30 local time if not yet run today).
+	if cfg.EnableDreamer && isWithinDreamScheduleOrCatchup(localNow, cfg.DreamHour, cfg.DreamMinute) {
 		for _, rm := range activeRealms {
+			if ctx.Err() != nil {
+				return
+			}
 			if HasActiveRealmNightlySchedule(ctx, h.store, rm) {
 				continue
 			}
@@ -1271,11 +1289,13 @@ func (h *Handler) checkProactiveClock(ctx context.Context, now time.Time) {
 			if sameCalendarDay(lastDream, nowRFC) {
 				continue
 			}
-			run, err := h.repo.RunDreamCycle(ctx, h.httpClient, DreamRunRequest{
+			realmCtx, realmCancel := context.WithTimeout(ctx, proactivePerRealmTimeout)
+			run, err := h.repo.RunDreamCycle(realmCtx, h.httpClient, DreamRunRequest{
 				RealmID:      rm.ID,
 				Trigger:      "scheduled",
 				WarmBriefing: cfg.EnableBriefings,
 			})
+			realmCancel()
 			if err == nil {
 				h.notifyChanged(ctx, "dream", run.RealmID)
 				if h.onProactiveNotice != nil && run.CreatedProposals > 0 {
@@ -1286,20 +1306,46 @@ func (h *Handler) checkProactiveClock(ctx context.Context, now time.Time) {
 				}
 			}
 		}
+		// Refresh meta after Dreamer so Morning Briefing sees newly warmed drafts without swallowing delivery.
+		meta, _ = h.repo.GetMeta(ctx)
 	}
 
-	// 2. Multi-Realm Morning Briefing (default 08:45)
+	// 2. Multi-Realm Morning Briefing (default 08:45).
+	//    Separates silent 03:00 WarmBriefing from formal 08:45 delivery/broadcast/IM push:
+	//    if already warmed today, reuses the pre-warmed briefing and delivers it cleanly.
 	if cfg.EnableBriefings && isWithinScheduleWindow(localNow, cfg.MorningHour, cfg.MorningMinute, 20) {
 		for _, rm := range activeRealms {
-			lastMorning := realmTimestamp(meta.RealmLastMorningBriefAt, meta.LastMorningBriefAt, rm.ID)
-			if sameCalendarDay(lastMorning, nowRFC) {
+			if ctx.Err() != nil {
+				return
+			}
+			lastDelivered := realmTimestamp(meta.RealmLastMorningDeliveredAt, meta.LastMorningDeliveredAt, rm.ID)
+			if sameCalendarDay(lastDelivered, nowRFC) {
 				continue
 			}
-			brief, err := h.repo.GenerateBattleBriefing(ctx, h.httpClient, GenerateBriefingRequest{
-				RealmID:         rm.ID,
-				Kind:            "morning",
-				BroadcastAvatar: rm.ID == "realm_work",
-			})
+			// Legacy compatibility: if a pre-upgrade Meta recorded RealmLastMorningBriefAt today
+			// WITHOUT a warm-only marker, treat as already delivered.
+			lastWarmed := realmTimestamp(meta.RealmLastMorningWarmedAt, meta.LastMorningWarmedAt, rm.ID)
+			lastLegacyBrief := realmTimestamp(meta.RealmLastMorningBriefAt, meta.LastMorningBriefAt, rm.ID)
+			if lastDelivered == "" && !sameCalendarDay(lastWarmed, nowRFC) && sameCalendarDay(lastLegacyBrief, nowRFC) {
+				continue
+			}
+
+			realmCtx, realmCancel := context.WithTimeout(ctx, proactivePerRealmTimeout)
+			var brief BattleBriefing
+			var err error
+			if warmed, ok := h.repo.FindTodaysBattleBriefing(realmCtx, rm.ID, "morning", nowRFC); ok {
+				brief, err = h.repo.MarkMorningBriefingDelivered(realmCtx, warmed, rm.ID == "realm_work", nowRFC)
+			} else {
+				brief, err = h.repo.GenerateBattleBriefing(realmCtx, h.httpClient, GenerateBriefingRequest{
+					RealmID:         rm.ID,
+					Kind:            "morning",
+					BroadcastAvatar: rm.ID == "realm_work",
+				})
+				if err == nil {
+					brief, _ = h.repo.MarkMorningBriefingDelivered(realmCtx, brief, rm.ID == "realm_work", brief.GeneratedAt)
+				}
+			}
+			realmCancel()
 			if err == nil {
 				h.notifyChanged(ctx, "briefing", brief.RealmID)
 				if h.onProactiveNotice != nil && rm.ID == "realm_work" {
@@ -1317,15 +1363,20 @@ func (h *Handler) checkProactiveClock(ctx context.Context, now time.Time) {
 	// 3. Multi-Realm Evening Briefing (default 18:30)
 	if cfg.EnableBriefings && isWithinScheduleWindow(localNow, cfg.EveningHour, cfg.EveningMinute, 20) {
 		for _, rm := range activeRealms {
+			if ctx.Err() != nil {
+				return
+			}
 			lastEvening := realmTimestamp(meta.RealmLastEveningBriefAt, meta.LastEveningBriefAt, rm.ID)
 			if sameCalendarDay(lastEvening, nowRFC) {
 				continue
 			}
-			brief, err := h.repo.GenerateBattleBriefing(ctx, h.httpClient, GenerateBriefingRequest{
+			realmCtx, realmCancel := context.WithTimeout(ctx, proactivePerRealmTimeout)
+			brief, err := h.repo.GenerateBattleBriefing(realmCtx, h.httpClient, GenerateBriefingRequest{
 				RealmID:         rm.ID,
 				Kind:            "evening",
 				BroadcastAvatar: rm.ID == "realm_work",
 			})
+			realmCancel()
 			if err == nil {
 				h.notifyChanged(ctx, "briefing", brief.RealmID)
 				if h.onProactiveNotice != nil && rm.ID == "realm_work" {
@@ -1345,7 +1396,9 @@ func (h *Handler) checkProactiveClock(ctx context.Context, now time.Time) {
 	if cfg.IMBridgeEnabled {
 		scheduledIMSender = h.getIMSender()
 	}
-	reflexLogs := h.repo.EvaluateScheduledStandingOrders(ctx, now, scheduledIMSender, h.getWarRoomDelegator())
+	orderCtx, orderCancel := context.WithTimeout(ctx, 60*time.Second)
+	reflexLogs := h.repo.EvaluateScheduledStandingOrders(orderCtx, now, scheduledIMSender, h.getWarRoomDelegator())
+	orderCancel()
 	for _, rl := range reflexLogs {
 		h.notifyChanged(ctx, "reflex_log", rl.RealmID)
 	}
@@ -1355,4 +1408,26 @@ func isWithinScheduleWindow(localNow time.Time, hour, minute, windowMins int) bo
 	target := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), hour, minute, 0, 0, localNow.Location())
 	diff := localNow.Sub(target)
 	return diff >= 0 && diff < time.Duration(windowMins)*time.Minute
+}
+
+// isWithinDreamScheduleOrCatchup returns true during the normal 20-minute dream window OR
+// during the post-sleep wake catch-up window (from scheduled dream time until 10:30 local time,
+// or up to 4 hours after scheduled time when configured later in the morning).
+func isWithinDreamScheduleOrCatchup(localNow time.Time, dreamHour, dreamMinute int) bool {
+	if isWithinScheduleWindow(localNow, dreamHour, dreamMinute, 20) {
+		return true
+	}
+	target := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), dreamHour, dreamMinute, 0, 0, localNow.Location())
+	if localNow.Before(target) {
+		return false
+	}
+	catchupEnd := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 10, 30, 0, 0, localNow.Location())
+	if target.Add(4 * time.Hour).After(catchupEnd) {
+		catchupEnd = target.Add(4 * time.Hour)
+		dayEnd := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 23, 59, 59, 0, localNow.Location())
+		if catchupEnd.After(dayEnd) {
+			catchupEnd = dayEnd
+		}
+	}
+	return localNow.Before(catchupEnd)
 }

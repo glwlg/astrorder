@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,7 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"astrorder.dev/app-server/internal/auth"
+	"astrorder.dev/app-server/internal/config"
 	"astrorder.dev/app-server/internal/store"
+	"astrorder.dev/app-server/internal/targetfs"
 )
 
 func TestWorkspaceWatchDebounceIgnoreSensitivityAndRecovery(t *testing.T) {
@@ -128,8 +132,10 @@ func TestWorkspaceWatchDebounceIgnoreSensitivityAndRecovery(t *testing.T) {
 	}
 
 	// Simulate App Server restart: new Service instance loads persisted rules from SQLite
+	authorizer := auth.New(config.Config{BrowserSecret: "watch-secret"}, nil)
 	svc2 := NewService(Options{
-		Store: st,
+		Store:      st,
+		Authorizer: authorizer,
 		SessionSubmit: func(_ context.Context, payload map[string]any) (map[string]any, error) {
 			mu.Lock()
 			submitted = append(submitted, payload)
@@ -150,8 +156,9 @@ func TestWorkspaceWatchDebounceIgnoreSensitivityAndRecovery(t *testing.T) {
 		t.Fatalf("restart must not replay pre-existing files, got %d total events", len(submitted))
 	}
 
-	// HTTP CRUD smoke check
+	// HTTP CRUD smoke check with authenticated browser credential
 	req := httptest.NewRequest(http.MethodGet, BasePath, nil)
+	req.Header.Set("Authorization", "Bearer watch-secret")
 	w := httptest.NewRecorder()
 	svc2.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
@@ -160,6 +167,7 @@ func TestWorkspaceWatchDebounceIgnoreSensitivityAndRecovery(t *testing.T) {
 
 	patchBody, _ := json.Marshal(map[string]any{"enabled": false})
 	req = httptest.NewRequest(http.MethodPatch, BasePath+"/"+rule.ID, bytes.NewReader(patchBody))
+	req.Header.Set("Authorization", "Bearer watch-secret")
 	w = httptest.NewRecorder()
 	svc2.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
@@ -167,6 +175,7 @@ func TestWorkspaceWatchDebounceIgnoreSensitivityAndRecovery(t *testing.T) {
 	}
 
 	req = httptest.NewRequest(http.MethodDelete, BasePath+"/"+rule.ID, nil)
+	req.Header.Set("Authorization", "Bearer watch-secret")
 	w = httptest.NewRecorder()
 	svc2.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
@@ -175,5 +184,240 @@ func TestWorkspaceWatchDebounceIgnoreSensitivityAndRecovery(t *testing.T) {
 	rulesAfter, _, _, _ := svc2.List(ctx)
 	if len(rulesAfter) != 0 {
 		t.Fatalf("expected 0 rules after delete, got %d", len(rulesAfter))
+	}
+}
+
+func TestWorkspaceWatchServeHTTPFailClosed(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "watch-auth.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// 1. Authorizer == nil MUST fail closed with 503 on all methods.
+	noAuthSvc := NewService(Options{Store: st})
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodGet, BasePath, ""},
+		{http.MethodPost, BasePath, `{"path":"/tmp"}`},
+		{http.MethodPatch, BasePath + "/watch_1", `{"enabled":false}`},
+		{http.MethodDelete, BasePath + "/watch_1", ""},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		w := httptest.NewRecorder()
+		noAuthSvc.ServeHTTP(w, req)
+		if w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s %s with nil authorizer = %d, want 503 (body=%s)", tc.method, tc.path, w.Code, w.Body.String())
+		}
+	}
+
+	// 2. Configured authorizer rejects unauthenticated requests with 401.
+	authSvc := NewService(Options{
+		Store:      st,
+		Authorizer: auth.New(config.Config{BrowserSecret: "watch-secret"}, nil),
+	})
+	unauthReq := httptest.NewRequest(http.MethodGet, BasePath, nil)
+	w := httptest.NewRecorder()
+	authSvc.ServeHTTP(w, unauthReq)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET = %d, want 401", w.Code)
+	}
+}
+
+func TestWorkspaceWatchAllowedRootsSandboxAndSymlinkEscape(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "watch-sandbox.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	base := t.TempDir()
+	allowedRoot := filepath.Join(base, "allowed")
+	allowedSub := filepath.Join(allowedRoot, "project-a")
+	outsideDir := filepath.Join(base, "outside")
+	for _, dir := range []string{allowedRoot, allowedSub, outsideDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(outsideDir, "secret.txt"), []byte("top-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Symlink placed inside allowedRoot pointing outside allowedRoot.
+	escapeDirLink := filepath.Join(allowedRoot, "escape-link")
+	if err := os.Symlink(outsideDir, escapeDirLink); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	// Symlink file placed inside allowedSub pointing to outside secret.
+	escapeFileLink := filepath.Join(allowedSub, "leaked.txt")
+	if err := os.Symlink(filepath.Join(outsideDir, "secret.txt"), escapeFileLink); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+
+	resolver := targetfs.NewResolver(targetfs.ResolverOptions{
+		Store:        st,
+		AllowedRoots: []string{allowedRoot},
+	})
+	authorizer := auth.New(config.Config{BrowserSecret: "watch-secret"}, nil)
+
+	svc := NewService(Options{
+		Store:        st,
+		Authorizer:   authorizer,
+		Resolver:     resolver,
+		AllowedRoots: []string{allowedRoot},
+	})
+
+	// 1. Subdirectory inside AllowedRoots succeeds via HTTP POST.
+	bodyOK, _ := json.Marshal(map[string]any{"path": allowedSub, "name": "Project A"})
+	reqOK := httptest.NewRequest(http.MethodPost, BasePath, bytes.NewReader(bodyOK))
+	reqOK.Header.Set("Authorization", "Bearer watch-secret")
+	wOK := httptest.NewRecorder()
+	svc.ServeHTTP(wOK, reqOK)
+	if wOK.Code != http.StatusCreated {
+		t.Fatalf("allowed path POST = %d body=%s", wOK.Code, wOK.Body.String())
+	}
+	var created struct {
+		Item WatchRule `json:"item"`
+	}
+	if err := json.Unmarshal(wOK.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Outside dir, dot-dot traversal, and symlink escaping AllowedRoots MUST be rejected 403.
+	forbiddenPaths := []struct {
+		name string
+		path string
+	}{
+		{"outside_dir", outsideDir},
+		{"dotdot_traversal", allowedRoot + "/../outside"},
+		{"symlink_escape", escapeDirLink},
+	}
+	for _, tc := range forbiddenPaths {
+		t.Run("add_"+tc.name, func(t *testing.T) {
+			if _, err := svc.Add(ctx, AddRequest{Path: tc.path}); !errors.Is(err, ErrWatchPathForbidden) {
+				t.Fatalf("Add(%s=%q) err = %v, want ErrWatchPathForbidden", tc.name, tc.path, err)
+			}
+			body, _ := json.Marshal(map[string]any{"path": tc.path})
+			req := httptest.NewRequest(http.MethodPost, BasePath, bytes.NewReader(body))
+			req.Header.Set("Authorization", "Bearer watch-secret")
+			w := httptest.NewRecorder()
+			svc.ServeHTTP(w, req)
+			if w.Code != http.StatusForbidden {
+				t.Fatalf("POST %s = %d, want 403 (body=%s)", tc.name, w.Code, w.Body.String())
+			}
+		})
+	}
+
+	// 3. PATCH trying to move existing watch rule outside AllowedRoots MUST be rejected 403.
+	patchBody, _ := json.Marshal(map[string]any{"path": escapeDirLink})
+	patchReq := httptest.NewRequest(http.MethodPatch, BasePath+"/"+created.Item.ID, bytes.NewReader(patchBody))
+	patchReq.Header.Set("Authorization", "Bearer watch-secret")
+	patchW := httptest.NewRecorder()
+	svc.ServeHTTP(patchW, patchReq)
+	if patchW.Code != http.StatusForbidden {
+		t.Fatalf("PATCH symlink escape = %d, want 403 (body=%s)", patchW.Code, patchW.Body.String())
+	}
+
+	// 4. Symlink file inside allowedSub pointing outside allowedRoot MUST be skipped during scan.
+	snap, err := svc.scanLocalSnapshot(ctx, created.Item)
+	if err != nil {
+		t.Fatalf("scanLocalSnapshot failed: %v", err)
+	}
+	if _, leaked := snap["leaked.txt"]; leaked {
+		t.Fatalf("symlink escaping allowedRoot leaked into snapshot: %+v", snap)
+	}
+
+	// 5. Pre-persisted out-of-scope rule in SQLite MUST NOT be scanned by ScanOnce.
+	if err := st.SetPreference(ctx, PrefWorkspaceWatches, []WatchRule{{
+		ID:      "watch_legacy_escape",
+		Path:    outsideDir,
+		Enabled: true,
+	}}, true); err != nil {
+		t.Fatal(err)
+	}
+	svc.ScanOnce(ctx)
+	rules, _, _, err := svc.List(ctx)
+	if err != nil || len(rules) != 1 {
+		t.Fatalf("List failed: rules=%+v err=%v", rules, err)
+	}
+	if rules[0].LastError == "" {
+		t.Fatalf("expected legacy out-of-scope rule scan to fail closed with LastError, got %+v", rules[0])
+	}
+}
+
+func TestWorkspaceWatchDisabledGateBlocksHTTPAndBackgroundScan(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "watch_gate.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	watchDir := t.TempDir()
+	submittedCount := 0
+	enabled := false
+	authenticator := auth.New(config.Config{BrowserSecret: "watch-gate-secret"}, nil)
+
+	svc := NewService(Options{
+		Store:        st,
+		Authorizer:   authenticator,
+		AllowedRoots: []string{watchDir},
+		IsEnabled:    func(context.Context) bool { return enabled },
+		SessionSubmit: func(_ context.Context, _ map[string]any) (map[string]any, error) {
+			submittedCount++
+			return map[string]any{"state": "accepted"}, nil
+		},
+	})
+
+	// 1. Seed a rule directly in SQLite and verify ScanOnce skips scanning while disabled.
+	if err := st.SetPreference(ctx, PrefWorkspaceWatches, []WatchRule{{
+		ID:              "watch_disabled_test",
+		Path:            watchDir,
+		DebounceSeconds: 1,
+		Enabled:         true,
+	}}, true); err != nil {
+		t.Fatal(err)
+	}
+	svc.ScanOnce(ctx)
+	rules, _, _, err := svc.List(ctx)
+	if err != nil || len(rules) != 1 {
+		t.Fatalf("List failed: %+v err=%v", rules, err)
+	}
+	if rules[0].LastScanAt != "" {
+		t.Fatalf("expected ScanOnce to skip scanning while workspace-monitor is disabled, got LastScanAt=%q", rules[0].LastScanAt)
+	}
+
+	// 2. HTTP endpoints return 403 while disabled.
+	req := httptest.NewRequest(http.MethodGet, BasePath, nil)
+	req.Header.Set("Authorization", "Bearer watch-gate-secret")
+	rec := httptest.NewRecorder()
+	svc.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on GET %s when disabled, got %d body=%s", BasePath, rec.Code, rec.Body.String())
+	}
+	var errBody map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &errBody); err != nil || errBody["plugin_id"] != PluginID {
+		t.Fatalf("unexpected disabled 403 body: %+v err=%v", errBody, err)
+	}
+
+	// 3. Re-enabling immediately restores HTTP & scanning.
+	enabled = true
+	okRec := httptest.NewRecorder()
+	svc.ServeHTTP(okRec, req)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 after re-enable, got %d body=%s", okRec.Code, okRec.Body.String())
+	}
+	svc.ScanOnce(ctx)
+	rulesAfter, _, _, _ := svc.List(ctx)
+	if rulesAfter[0].LastScanAt == "" {
+		t.Fatalf("expected ScanOnce to run after re-enable")
+	}
+	if submittedCount != 0 {
+		t.Fatalf("expected 0 notifications on initial baseline scan, got %d", submittedCount)
 	}
 }

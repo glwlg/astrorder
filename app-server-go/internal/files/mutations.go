@@ -29,11 +29,17 @@ func (h *Handler) rename(response http.ResponseWriter, request *http.Request) er
 	if err := decodeJSON(response, request, &payload); err != nil {
 		return err
 	}
-	targetPath := targetfs.CleanPath(payload.Path)
+	targetPath := normalizeRemotePOSIXPath(targetfs.CleanPath(payload.Path), payload.ConnectionID)
 	if targetPath == "" {
 		return &targetfs.Error{Status: 400, Code: "path_required", Detail: "Path is required"}
 	}
-	resolved, err := h.resolve(request.Context(), fileParent(targetPath), payload.SessionID, payload.ConnectionID)
+	resolved, err := h.resolveWithWorktreeScope(request.Context(), fileParent(targetPath), payload.SessionID, payload.ConnectionID)
+	if err != nil {
+		if rootResolved, rootErr := h.resolveWithWorktreeScope(request.Context(), targetPath, payload.SessionID, payload.ConnectionID); rootErr == nil {
+			resolved = rootResolved
+			err = nil
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -70,15 +76,15 @@ func (h *Handler) delete(response http.ResponseWriter, request *http.Request) er
 	if err := decodeJSON(response, request, &payload); err != nil {
 		return err
 	}
-	targetPath := targetfs.CleanPath(payload.Path)
+	targetPath := normalizeRemotePOSIXPath(targetfs.CleanPath(payload.Path), payload.ConnectionID)
 	if targetPath == "" {
 		return &targetfs.Error{Status: 400, Code: "path_required", Detail: "Path is required"}
 	}
-	resolved, err := h.resolve(request.Context(), fileParent(targetPath), payload.SessionID, payload.ConnectionID)
+	resolved, err := h.resolveWithWorktreeScope(request.Context(), fileParent(targetPath), payload.SessionID, payload.ConnectionID)
 	if err != nil {
 		// If targetPath itself is a workspace root directory, parent lies outside allowed roots;
 		// resolve targetPath directly so mutator.Delete can reject deleting the root with 400.
-		if rootResolved, rootErr := h.resolve(request.Context(), targetPath, payload.SessionID, payload.ConnectionID); rootErr == nil {
+		if rootResolved, rootErr := h.resolveWithWorktreeScope(request.Context(), targetPath, payload.SessionID, payload.ConnectionID); rootErr == nil {
 			resolved = rootResolved
 			err = nil
 		}
@@ -127,12 +133,13 @@ func (h *Handler) upload(response http.ResponseWriter, request *http.Request) er
 	}
 	sessionID := strings.TrimSpace(request.FormValue("session_id"))
 	connectionID := strings.TrimSpace(request.FormValue("connection_id"))
+	parent = normalizeRemotePOSIXPath(parent, connectionID)
 	overwrite := strings.EqualFold(strings.TrimSpace(request.FormValue("overwrite")), "true") || strings.TrimSpace(request.FormValue("overwrite")) == "1"
 
 	if parent == "" && sessionID == "" {
 		return &targetfs.Error{Status: 400, Code: "parent_required", Detail: "缺少目标目录参数"}
 	}
-	resolved, err := h.resolve(request.Context(), parent, sessionID, connectionID)
+	resolved, err := h.resolveWithWorktreeScope(request.Context(), parent, sessionID, connectionID)
 	if err != nil {
 		return err
 	}
@@ -168,7 +175,7 @@ func (h *Handler) upload(response http.ResponseWriter, request *http.Request) er
 		return &targetfs.Error{Status: 413, Code: "file_too_large", Detail: "单个文件不能超过 50 MB"}
 	}
 
-	destPath := filepath.Join(targetDir, cleanName)
+	destPath := targetfs.JoinPath(resolved, targetDir, cleanName)
 	if !overwrite {
 		ext := filepath.Ext(cleanName)
 		stem := strings.TrimSuffix(cleanName, ext)
@@ -176,7 +183,7 @@ func (h *Handler) upload(response http.ResponseWriter, request *http.Request) er
 			if _, statErr := resolved.FileSystem.Stat(request.Context(), destPath); statErr != nil {
 				break
 			}
-			destPath = filepath.Join(targetDir, fmt.Sprintf("%s (%d)%s", stem, attempt, ext))
+			destPath = targetfs.JoinPath(resolved, targetDir, fmt.Sprintf("%s (%d)%s", stem, attempt, ext))
 		}
 	}
 

@@ -293,6 +293,15 @@ func (s *Service) Manifest() pluginhost.Manifest {
 
 // ServeExtension handles authenticated HTTP requests routed under /api/v1/ext/colab-compute/*.
 func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request, subpath string) {
+	if !s.isPluginEnabled(r.Context()) {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"detail":    "插件已停用",
+			"plugin_id": PluginID,
+			"error":     ErrDisabled.Error(),
+		})
+		return
+	}
 	clean := "/" + strings.Trim(strings.TrimSpace(subpath), "/")
 	if clean == "/" {
 		writeJSONError(w, http.StatusNotFound, "Not Found")
@@ -686,6 +695,9 @@ func (s *Service) handleStatusPill(w http.ResponseWriter, r *http.Request) {
 
 // InvokeCapability executes an Agent capability call via astrorder-agent.
 func (s *Service) InvokeCapability(ctx context.Context, capID string, payload map[string]any) (any, error) {
+	if !s.isPluginEnabled(ctx) {
+		return nil, ErrDisabled
+	}
 	switch strings.TrimSpace(capID) {
 	case "status":
 		if parseBool(payload["refresh"], true) {
@@ -945,6 +957,8 @@ func writeServiceError(w http.ResponseWriter, err error) {
 		writeJSONError(w, http.StatusUnauthorized, err.Error())
 	case errors.Is(err, ErrNotFound):
 		writeJSONError(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, ErrDisabled):
+		writeJSONError(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, ErrConflict):
 		writeJSONError(w, http.StatusConflict, err.Error())
 	default:

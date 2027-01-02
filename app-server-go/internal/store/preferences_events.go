@@ -13,6 +13,22 @@ type Preference struct {
 	Exists bool
 }
 
+// prefixUpperBound returns the exclusive upper bound string for a B-Tree
+// prefix range scan ("key" >= prefix AND "key" < upper).
+func prefixUpperBound(prefix string) (string, bool) {
+	if prefix == "" {
+		return "", false
+	}
+	buf := []byte(prefix)
+	for i := len(buf) - 1; i >= 0; i-- {
+		if buf[i] < 0xff {
+			buf[i]++
+			return string(buf[:i+1]), true
+		}
+	}
+	return "", false
+}
+
 // GetPreference returns a JSON-decoded value while preserving tombstone presence.
 func (s *Store) GetPreference(ctx context.Context, key string) (Preference, error) {
 	row, err := s.QueryRow(ctx, `SELECT "key",value FROM workspace_preferences WHERE "key"=?`, key)
@@ -35,7 +51,32 @@ func (s *Store) ListPreferences(ctx context.Context) (map[string]any, error) {
 	return result, nil
 }
 
+// ListPreferencesByPrefix returns workspace preferences matching prefix using
+// a primary-key B-Tree range scan without decoding unrelated large blobs.
+func (s *Store) ListPreferencesByPrefix(ctx context.Context, prefix string) (map[string]any, error) {
+	if prefix == "" {
+		return s.ListPreferences(ctx)
+	}
+	upper, ok := prefixUpperBound(prefix)
+	var rows []map[string]any
+	var err error
+	if ok {
+		rows, err = queryRows(ctx, s.readPool(), `SELECT "key",value FROM workspace_preferences WHERE "key">=? AND "key"<? ORDER BY "key"`, prefix, upper)
+	} else {
+		rows, err = queryRows(ctx, s.readPool(), `SELECT "key",value FROM workspace_preferences WHERE "key">=? ORDER BY "key"`, prefix)
+	}
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[string]any, len(rows))
+	for _, row := range rows {
+		result[row["key"].(string)] = row["value"]
+	}
+	return result, nil
+}
+
 // SetPreference writes JSON. When overwrite is false an existing tombstone or value wins.
+// Unchanged JSON payloads skip the conflicting row update to reduce WAL write amplification.
 func (s *Store) SetPreference(ctx context.Context, key string, value any, overwrite bool) error {
 	if key == "" || len(key) > 1100 {
 		return errors.New("preference key must be 1-1100 bytes")
@@ -46,7 +87,7 @@ func (s *Store) SetPreference(ctx context.Context, key string, value any, overwr
 	}
 	conflict := "DO NOTHING"
 	if overwrite {
-		conflict = "DO UPDATE SET value=excluded.value"
+		conflict = "DO UPDATE SET value=excluded.value WHERE workspace_preferences.value IS NOT excluded.value"
 	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO workspace_preferences("key",value) VALUES(?,?) ON CONFLICT("key") `+conflict, key, encoded)
 	return err
@@ -123,7 +164,14 @@ func (s *Store) ReplayEvents(ctx context.Context, after int64) (bool, []Event, e
 	}
 	oldest, _ := integer(bounds["oldest"], 0)
 	latest, _ := integer(bounds["latest"], 0)
-	if after > latest || (oldest != 0 && after < oldest-1) {
+	effectiveOldest := oldest
+	if s.eventRetention > 0 && latest > s.eventRetention {
+		logicalOldest := latest - s.eventRetention + 1
+		if logicalOldest > effectiveOldest {
+			effectiveOldest = logicalOldest
+		}
+	}
+	if after > latest || (effectiveOldest != 0 && after < effectiveOldest-1) {
 		return true, []Event{}, nil
 	}
 	rows, err := s.QueryRows(ctx, "SELECT * FROM events WHERE cursor>? ORDER BY cursor", after)
@@ -144,6 +192,45 @@ func (s *Store) ReplayEvents(ctx context.Context, after int64) (bool, []Event, e
 		result = append(result, event)
 	}
 	return false, result, nil
+}
+
+// PruneEvents physically deletes events older than the configured eventRetention window.
+func (s *Store) PruneEvents(ctx context.Context) (int64, error) {
+	if s.eventRetention <= 0 {
+		return 0, nil
+	}
+	var deleted int64
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		var latest int64
+		if err := tx.QueryRowContext(ctx, "SELECT coalesce(max(cursor),0) FROM events").Scan(&latest); err != nil {
+			return err
+		}
+		cutoff := latest - s.eventRetention + 1
+		if cutoff <= 1 {
+			return nil
+		}
+		res, err := tx.ExecContext(ctx, "DELETE FROM events WHERE cursor<?", cutoff)
+		if err != nil {
+			return err
+		}
+		deleted, _ = res.RowsAffected()
+		return nil
+	})
+	return deleted, err
+}
+
+func eventPruneBatch(retention int64) int64 {
+	if retention <= 16 {
+		return 1
+	}
+	batch := retention / 10
+	if batch < 16 {
+		batch = 16
+	}
+	if batch > 100 {
+		batch = 100
+	}
+	return batch
 }
 
 // GetCheckpoint returns zero when a daemon epoch/stream has no durable checkpoint.
@@ -272,11 +359,18 @@ func insertEventTx(ctx context.Context, tx *sql.Tx, event Event, retention int64
 		return nil, nil
 	}
 	if event.Type == "session.upsert" {
-		dataCopy := make(map[string]any, len(event.Data)+2)
+		dataCopy := make(map[string]any, len(event.Data)+3)
 		for k, v := range event.Data {
 			dataCopy[k] = v
 		}
-		for _, boolKey := range []string{"archived", "ephemeral", "handoff_context_consumed", "worktree_managed", "live", "is_open"} {
+		if rawHandoff, hasRaw := dataCopy["handoff_context"]; hasRaw {
+			if _, hasFlag := dataCopy["has_handoff_context"]; !hasFlag {
+				hc, _ := rawHandoff.(string)
+				dataCopy["has_handoff_context"] = len(hc) > 0
+			}
+			delete(dataCopy, "handoff_context")
+		}
+		for _, boolKey := range []string{"archived", "ephemeral", "handoff_context_consumed", "has_handoff_context", "worktree_managed", "live", "is_open"} {
 			if raw, exists := dataCopy[boolKey]; exists && raw != nil {
 				if normalized, convErr := boolValue(raw, false); convErr == nil {
 					dataCopy[boolKey] = normalized
@@ -348,7 +442,7 @@ WHERE agent_id=? AND session_id=? AND cursor NOT IN (
 		}
 	}
 	cutoff := cursor - retention + 1
-	if retention > 0 && cutoff > 1 {
+	if retention > 0 && cutoff > 1 && cursor%eventPruneBatch(retention) == 0 {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM events WHERE cursor<?", cutoff); err != nil {
 			return nil, err
 		}

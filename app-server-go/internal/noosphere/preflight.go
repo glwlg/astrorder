@@ -776,8 +776,15 @@ func (r *Repository) tryGuardedAutoExecute(ctx context.Context, pack PreFlightPa
 		return pack, false
 	}
 
-	// Guardrail 4: Never auto-execute a brand-new unseen subtype (agreementStats.Total >= 1)
-	if pack.AgreementStats == nil || pack.AgreementStats.Total < 1 {
+	// Guardrail 4: Require verified human alignment history (sufficient sample size,
+	// agreement rate >= defaultAutoReadyMinRate, and zero recent overrides across the
+	// consecutive streak; auto-executed cases never count toward readiness).
+	if pack.AgreementStats == nil ||
+		!pack.AgreementStats.ReadyForAuto ||
+		pack.AgreementStats.HumanTotal < defaultAutoReadyMinStreak ||
+		pack.AgreementStats.ConsecutiveAgreed < defaultAutoReadyMinStreak ||
+		pack.AgreementStats.AgreementRate < defaultAutoReadyMinRate ||
+		pack.AgreementStats.Agreed <= 0 {
 		return pack, false
 	}
 
@@ -838,7 +845,6 @@ func (r *Repository) tryGuardedAutoExecute(ctx context.Context, pack PreFlightPa
 	}
 
 	now := r.nowRFC3339()
-	agreed := true
 	r.mu.Lock()
 	all := r.loadAllPreFlightPacks(ctx)
 	for i := range all {
@@ -850,7 +856,8 @@ func (r *Repository) tryGuardedAutoExecute(ctx context.Context, pack PreFlightPa
 			all[i].ChosenOptionLabel = opt.Label
 			all[i].UserInput = effectiveInput
 			all[i].FormValues = effectiveFormValues
-			all[i].AgreedWithBrain = &agreed
+			// Never fabricate human agreement on unreviewed auto-executions.
+			all[i].AgreedWithBrain = nil
 			all[i].ExecutionStatus = "succeeded"
 			all[i].ExecutionDetail = execRes.Detail
 			all[i].ExecutionError = ""
@@ -889,7 +896,7 @@ func (r *Repository) tryGuardedAutoExecute(ctx context.Context, pack PreFlightPa
 			UserOptionLabel:  opt.Label,
 			UserInput:        effectiveInput,
 			FormValues:       effectiveFormValues,
-			Agreed:           true,
+			Agreed:           false,
 			AutoExecuted:     true,
 		})
 	}

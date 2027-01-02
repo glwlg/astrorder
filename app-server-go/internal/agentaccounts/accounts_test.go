@@ -164,6 +164,46 @@ func TestVaultSaveDeduplicateListAndDelete(t *testing.T) {
 	}
 }
 
+func TestVaultSkipsCorruptedSealedRecordOnListAndSave(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "codex-vault")
+	vault := NewVault(dir, "Codex", CodexIdentity)
+	credA := []byte(`{"auth_mode":"apikey","OPENAI_API_KEY":"sk-healthy-a"}`)
+	idA, err := vault.Save("健康账号 A", credA)
+	if err != nil {
+		t.Fatalf("save A: %v", err)
+	}
+
+	// Inject a corrupted .sealed file matching accountIDPattern.
+	badID := "0123456789abcdef0123456789abcdef"
+	if err := os.WriteFile(filepath.Join(dir, badID+".sealed"), []byte("corrupted-sealed-blob"), 0600); err != nil {
+		t.Fatalf("write corrupted file: %v", err)
+	}
+
+	items, err := vault.List()
+	if err != nil {
+		t.Fatalf("List failed with corrupted .sealed file: %v", err)
+	}
+	if len(items) != 1 || items[0].ID != idA {
+		t.Fatalf("expected healthy account %s, got %+v", idA, items)
+	}
+
+	credB := []byte(`{"auth_mode":"apikey","OPENAI_API_KEY":"sk-healthy-b"}`)
+	idB, err := vault.Save("健康账号 B", credB)
+	if err != nil {
+		t.Fatalf("Save failed with corrupted .sealed file: %v", err)
+	}
+	items, err = vault.List()
+	if err != nil || len(items) != 2 {
+		t.Fatalf("expected 2 healthy accounts after save, got items=%+v err=%v", items, err)
+	}
+	if got, err := vault.Credential(idB); err != nil || string(got) != string(credB) {
+		t.Fatalf("Credential(idB) mismatch: err=%v got=%q", err, string(got))
+	}
+	if err := vault.Delete(badID); err != nil {
+		t.Fatalf("Delete corrupted account failed: %v", err)
+	}
+}
+
 func TestParseCodexQuotaResponses(t *testing.T) {
 	id2, id3 := 2, 3
 	accResp := rpcEnvelope{

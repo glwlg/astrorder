@@ -608,24 +608,276 @@ func TestPrimaryWebServesSelfUnregisteringSWToPreventEmbedRecursion(t *testing.T
 		t.Fatalf("NewHandlerChecked: %v", err)
 	}
 
-	swResp := request(t, handler, http.MethodGet, "/sw.js", nil, nil)
-	if swResp.Code != http.StatusOK {
-		t.Fatalf("GET /sw.js = %d", swResp.Code)
-	}
-	if !strings.Contains(swResp.Body.String(), "self.registration.unregister()") {
-		t.Fatalf("GET /sw.js must serve self-unregistering cleanup worker, got: %q", swResp.Body.String())
-	}
-	if got := swResp.Header().Get("Cache-Control"); got != "no-store" {
-		t.Fatalf("GET /sw.js Cache-Control = %q, want no-store", got)
+	for _, swPath := range []string{"/sw.js", "/sw-astrorder.js"} {
+		swResp := request(t, handler, http.MethodGet, swPath, nil, nil)
+		if swResp.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d", swPath, swResp.Code)
+		}
+		body := swResp.Body.String()
+		if !strings.Contains(body, "self.registration.unregister()") {
+			t.Fatalf("GET %s must serve self-unregistering cleanup worker, got: %q", swPath, body)
+		}
+		if strings.Contains(body, "includeUncontrolled") || strings.Contains(body, "client.navigate") {
+			t.Fatalf("GET %s must never force-navigate uncontrolled windows (causes /mobile reload loop and desktop WASM reloads): %q", swPath, body)
+		}
+		if got := swResp.Header().Get("Cache-Control"); got != "no-store" {
+			t.Fatalf("GET %s Cache-Control = %q, want no-store", swPath, got)
+		}
+		if got := swResp.Header().Get("X-Astrorder-SW-Disabled"); got != "1" {
+			t.Fatalf("GET %s X-Astrorder-SW-Disabled = %q, want 1", swPath, got)
+		}
 	}
 
 	regResp := request(t, handler, http.MethodGet, "/registerSW.js", nil, nil)
 	if regResp.Code != http.StatusOK || strings.Contains(regResp.Body.String(), "serviceWorker.register") {
 		t.Fatalf("GET /registerSW.js must be disabled no-op, got status=%d body=%q", regResp.Code, regResp.Body.String())
 	}
+	if got := regResp.Header().Get("X-Astrorder-SW-Disabled"); got != "1" {
+		t.Fatalf("GET /registerSW.js X-Astrorder-SW-Disabled = %q, want 1", got)
+	}
 
 	embedResp := request(t, handler, http.MethodGet, "/settings?tab=redaction&embed=1", nil, nil)
 	if embedResp.Code != http.StatusOK || !strings.Contains(embedResp.Body.String(), "Legacy React") {
 		t.Fatalf("GET /settings?tab=redaction&embed=1 must serve legacy React SPA, got status=%d body=%q", embedResp.Code, embedResp.Body.String())
+	}
+}
+
+func TestMyGoWasmQRLoginAllowlist(t *testing.T) {
+	wasmDir := t.TempDir()
+	createTestMyGoWasmBundle(t, wasmDir)
+
+	staticDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(staticDir, "index.html"), []byte("<main>QR React SPA</main>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := testConfig()
+	cfg.StaticDir = staticDir
+	handler, err := NewHandlerChecked(Options{
+		Config:      cfg,
+		MyGoWasmDir: wasmDir,
+	})
+	if err != nil {
+		t.Fatalf("NewHandlerChecked: %v", err)
+	}
+
+	iphoneUA := "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+	androidUA := "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+	for _, tc := range []struct {
+		name string
+		path string
+		ua   string
+	}{
+		{"desktop /auth/qr", "/auth/qr", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0"},
+		{"iphone /auth/qr", "/auth/qr", iphoneUA},
+		{"android /auth/qr/scan", "/auth/qr/scan", androidUA},
+		{"iphone /auth/qr/scan", "/auth/qr/scan", iphoneUA},
+		{"legacy /qr-login", "/qr-login", iphoneUA},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := request(t, handler, http.MethodGet, tc.path, nil, map[string]string{
+				"User-Agent": tc.ua,
+			})
+			if resp.Code != http.StatusOK {
+				t.Fatalf("GET %s status = %d (Location=%q), want 200", tc.path, resp.Code, resp.Header().Get("Location"))
+			}
+			if !strings.Contains(resp.Body.String(), "QR React SPA") {
+				t.Fatalf("GET %s served wrong body: %q", tc.path, resp.Body.String())
+			}
+		})
+	}
+}
+
+func TestMyGoWasmMobileRedirectAndDesktopSwitch(t *testing.T) {
+	wasmDir := t.TempDir()
+	htmlBody, wasmBody, _ := createTestMyGoWasmBundle(t, wasmDir)
+
+	staticDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(staticDir, "index.html"), []byte("<main>Mobile React SPA</main>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := testConfig()
+	cfg.StaticDir = staticDir
+	handler, err := NewHandlerChecked(Options{
+		Config:      cfg,
+		MyGoWasmDir: wasmDir,
+	})
+	if err != nil {
+		t.Fatalf("NewHandlerChecked: %v", err)
+	}
+
+	iphoneUA := "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+	androidUA := "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+	wechatUA := "Mozilla/5.0 (Linux; Android 14; 23116PN5BC) AppleWebKit/537.36 (KHTML, like Gecko) Mobile Safari/537.36 MicroMessenger/8.0.50"
+	ipadUA := "Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+	desktopUA := "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+	// 1. Mobile UAs on / and /chat/:id redirect 302 to /mobile (avoiding 50MB desktop WASM).
+	for _, tc := range []struct {
+		name    string
+		path    string
+		headers map[string]string
+		wantLoc string
+	}{
+		{"iphone root", "/", map[string]string{"User-Agent": iphoneUA}, "/mobile"},
+		{"android root", "/", map[string]string{"User-Agent": androidUA}, "/mobile"},
+		{"wechat root", "/", map[string]string{"User-Agent": wechatUA}, "/mobile"},
+		{"client hint mobile", "/", map[string]string{"Sec-CH-UA-Mobile": "?1"}, "/mobile"},
+		{"android deep chat link", "/chat/sess-42?agent_id=codex", map[string]string{"User-Agent": androidUA}, "/mobile/chat/sess-42?agent_id=codex"},
+		{"iphone settings fallback", "/settings", map[string]string{"User-Agent": iphoneUA}, "/mobile"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := request(t, handler, http.MethodGet, tc.path, nil, tc.headers)
+			if resp.Code != http.StatusFound || resp.Header().Get("Location") != tc.wantLoc {
+				t.Fatalf("GET %s = %d Location=%q, want 302 %q", tc.path, resp.Code, resp.Header().Get("Location"), tc.wantLoc)
+			}
+			if got := resp.Header().Get("Cache-Control"); got != "no-store" {
+				t.Errorf("GET %s Cache-Control = %q, want no-store", tc.path, got)
+			}
+			vary := strings.Join(resp.Header().Values("Vary"), ", ")
+			if !strings.Contains(vary, "User-Agent") || !strings.Contains(vary, "Sec-CH-UA-Mobile") {
+				t.Errorf("GET %s Vary = %q, want User-Agent and Sec-CH-UA-Mobile", tc.path, vary)
+			}
+		})
+	}
+
+	// 2. Desktop UAs, iPad, and Sec-CH-UA-Mobile:?0 stay on Desktop WASM.
+	for _, tc := range []struct {
+		name    string
+		headers map[string]string
+	}{
+		{"desktop chrome", map[string]string{"User-Agent": desktopUA}},
+		{"ipad", map[string]string{"User-Agent": ipadUA}},
+		{"request desktop site hint", map[string]string{"User-Agent": androidUA, "Sec-CH-UA-Mobile": "?0"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := request(t, handler, http.MethodGet, "/", nil, tc.headers)
+			if resp.Code != http.StatusOK || !bytes.Equal(resp.Body.Bytes(), htmlBody) {
+				t.Fatalf("GET / (%s) = %d, want 200 Desktop WASM", tc.name, resp.Code)
+			}
+		})
+	}
+
+	// 3. Explicit ?desktop=1 / ?view=desktop bypasses mobile redirect and persists desktop cookie.
+	for _, optPath := range []string{"/?desktop=1", "/?view=desktop"} {
+		resp := request(t, handler, http.MethodGet, optPath, nil, map[string]string{"User-Agent": iphoneUA})
+		if resp.Code != http.StatusOK || !bytes.Equal(resp.Body.Bytes(), htmlBody) {
+			t.Fatalf("GET %s (iphone) = %d, want 200 Desktop WASM", optPath, resp.Code)
+		}
+		if !strings.Contains(resp.Header().Get("Set-Cookie"), webViewPrefCookieName+"="+webViewPrefDesktop) {
+			t.Fatalf("GET %s missing desktop preference cookie: %q", optPath, resp.Header().Get("Set-Cookie"))
+		}
+	}
+
+	// 4. Persisted desktop cookie keeps phone on Desktop WASM without repeating ?desktop=1.
+	cookieResp := request(t, handler, http.MethodGet, "/", nil, map[string]string{
+		"User-Agent": iphoneUA,
+		"Cookie":     webViewPrefCookieName + "=" + webViewPrefDesktop,
+	})
+	if cookieResp.Code != http.StatusOK || !bytes.Equal(cookieResp.Body.Bytes(), htmlBody) {
+		t.Fatalf("GET / with desktop cookie = %d, want 200 Desktop WASM", cookieResp.Code)
+	}
+
+	// 5. Explicit ?desktop=0 or ?view=mobile clears desktop cookie and returns to /mobile.
+	backMobile := request(t, handler, http.MethodGet, "/?desktop=0", nil, map[string]string{
+		"User-Agent": iphoneUA,
+		"Cookie":     webViewPrefCookieName + "=" + webViewPrefDesktop,
+	})
+	if backMobile.Code != http.StatusFound || backMobile.Header().Get("Location") != "/mobile" {
+		t.Fatalf("GET /?desktop=0 = %d Location=%q, want 302 /mobile", backMobile.Code, backMobile.Header().Get("Location"))
+	}
+	if !strings.Contains(backMobile.Header().Get("Set-Cookie"), "Max-Age=0") {
+		t.Fatalf("GET /?desktop=0 must clear desktop cookie, got %q", backMobile.Header().Get("Set-Cookie"))
+	}
+
+	// 6. Switch-back from /mobile?desktop=1 or /mobile/chat/s-1?view=desktop sets desktop cookie and redirects to desktop shell.
+	switchRoot := request(t, handler, http.MethodGet, "/mobile?desktop=1", nil, map[string]string{"User-Agent": iphoneUA})
+	if switchRoot.Code != http.StatusFound || switchRoot.Header().Get("Location") != "/" {
+		t.Fatalf("GET /mobile?desktop=1 = %d Location=%q, want 302 /", switchRoot.Code, switchRoot.Header().Get("Location"))
+	}
+	if !strings.Contains(switchRoot.Header().Get("Set-Cookie"), webViewPrefCookieName+"="+webViewPrefDesktop) {
+		t.Fatalf("GET /mobile?desktop=1 missing desktop cookie: %q", switchRoot.Header().Get("Set-Cookie"))
+	}
+	switchChat := request(t, handler, http.MethodGet, "/mobile/chat/s-1?view=desktop&agent_id=codex", nil, map[string]string{"User-Agent": iphoneUA})
+	if switchChat.Code != http.StatusFound || switchChat.Header().Get("Location") != "/chat/s-1?agent_id=codex" {
+		t.Fatalf("GET /mobile/chat/s-1?view=desktop = %d Location=%q, want 302 /chat/s-1?agent_id=codex", switchChat.Code, switchChat.Header().Get("Location"))
+	}
+
+	// 7. Static WASM assets are never redirected on mobile UA (needed when phone uses ?desktop=1).
+	wasmAsset := request(t, handler, http.MethodGet, "/astrorder.wasm", nil, map[string]string{"User-Agent": iphoneUA})
+	if wasmAsset.Code != http.StatusOK || !bytes.Equal(wasmAsset.Body.Bytes(), wasmBody) {
+		t.Fatalf("GET /astrorder.wasm (iphone) = %d, want 200", wasmAsset.Code)
+	}
+
+	// 8. When StaticDir is unavailable, mobile UA must NOT redirect to a nonexistent /mobile.
+	wasmOnlyHandler := NewHandler(Options{Config: testConfig(), MyGoWasmDir: wasmDir})
+	noStaticResp := request(t, wasmOnlyHandler, http.MethodGet, "/", nil, map[string]string{"User-Agent": iphoneUA})
+	if noStaticResp.Code != http.StatusOK || !bytes.Equal(noStaticResp.Body.Bytes(), htmlBody) {
+		t.Fatalf("GET / without StaticDir = %d, want 200 WASM fallback", noStaticResp.Code)
+	}
+}
+
+func TestMyGoWasmXForwardedHostAndSecureCookie(t *testing.T) {
+	handler := NewHandler(Options{Config: testConfig()})
+
+	// 1. Reverse-proxied POST /api/v1/auth/session with X-Forwarded-Host + X-Forwarded-Proto: https.
+	loginResp := request(t, handler, http.MethodPost, "/api/v1/auth/session", strings.NewReader(`{"token":"browser-secret"}`), map[string]string{
+		"Origin":            "https://ao.651971564.xyz",
+		"X-Forwarded-Host":  "ao.651971564.xyz, 127.0.0.1:30002",
+		"X-Forwarded-Proto": "https",
+		"Content-Type":      "application/json",
+	})
+	if loginResp.Code != http.StatusOK {
+		t.Fatalf("proxied login = %d %s, want 200", loginResp.Code, loginResp.Body.String())
+	}
+	if sc := loginResp.Header().Get("Set-Cookie"); !strings.Contains(sc, "Secure") || !strings.Contains(sc, "HttpOnly") {
+		t.Fatalf("proxied HTTPS login cookie missing Secure/HttpOnly: %q", sc)
+	}
+
+	// 2. Mismatched Origin or malformed X-Forwarded-Host is still rejected with 403.
+	badOrigin := request(t, handler, http.MethodPost, "/api/v1/auth/session", strings.NewReader(`{"token":"browser-secret"}`), map[string]string{
+		"Origin":           "https://evil.tld",
+		"X-Forwarded-Host": "ao.651971564.xyz",
+		"Content-Type":     "application/json",
+	})
+	if badOrigin.Code != http.StatusForbidden {
+		t.Fatalf("mismatched Origin = %d, want 403", badOrigin.Code)
+	}
+	malformedXFH := request(t, handler, http.MethodPost, "/api/v1/auth/session", strings.NewReader(`{"token":"browser-secret"}`), map[string]string{
+		"Origin":           "https://evil.tld",
+		"X-Forwarded-Host": "evil.tld/injected",
+		"Content-Type":     "application/json",
+	})
+	if malformedXFH.Code != http.StatusForbidden {
+		t.Fatalf("malformed X-Forwarded-Host = %d, want 403", malformedXFH.Code)
+	}
+
+	// 3. Reverse-proxied QR create accepts X-Forwarded-Host and sets Secure cookie on HTTPS.
+	qrResp := request(t, handler, http.MethodPost, "/api/v1/auth/qr/create", strings.NewReader(`{}`), map[string]string{
+		"Origin":            "https://ao.651971564.xyz",
+		"X-Forwarded-Host":  "ao.651971564.xyz",
+		"X-Forwarded-Proto": "https",
+		"Content-Type":      "application/json",
+	})
+	if qrResp.Code != http.StatusOK {
+		t.Fatalf("proxied QR create = %d %s, want 200", qrResp.Code, qrResp.Body.String())
+	}
+	if sc := qrResp.Header().Get("Set-Cookie"); !strings.Contains(sc, "Secure") {
+		t.Fatalf("proxied HTTPS QR cookie missing Secure: %q", sc)
+	}
+
+	// 4. Reverse-proxied DELETE /api/v1/auth/session accepts X-Forwarded-Host and clears Secure cookie.
+	logoutResp := request(t, handler, http.MethodDelete, "/api/v1/auth/session", nil, map[string]string{
+		"Origin":            "https://ao.651971564.xyz",
+		"X-Forwarded-Host":  "ao.651971564.xyz",
+		"X-Forwarded-Proto": "https",
+	})
+	if logoutResp.Code != http.StatusNoContent {
+		t.Fatalf("proxied logout = %d, want 204", logoutResp.Code)
+	}
+	if sc := logoutResp.Header().Get("Set-Cookie"); !strings.Contains(sc, "Secure") || !strings.Contains(sc, "Max-Age=0") {
+		t.Fatalf("proxied HTTPS logout cookie invalid: %q", sc)
 	}
 }

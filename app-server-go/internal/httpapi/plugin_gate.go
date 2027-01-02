@@ -24,6 +24,11 @@ const (
 	PluginAnalyticsGateway = "workspace-analytics-gateway"
 	PluginAgentAccounts    = "workspace-agent-accounts"
 	PluginIntegrations     = "sidebar-integrations"
+	PluginDBXViewer        = "dbx-viewer"
+	PluginGitLabCI         = "gitlab-ci-viewer"
+	PluginWorkspaceMonitor = "workspace-monitor"
+	PluginColabCompute     = "colab-compute"
+	PluginIMBridge         = "im-bridge"
 
 	defaultPluginGateCacheTTL = 2 * time.Second
 )
@@ -40,6 +45,7 @@ type PluginGate struct {
 	ttl   time.Duration
 
 	mu        sync.RWMutex
+	gen       uint64
 	cached    map[string]bool
 	expiresAt time.Time
 }
@@ -62,6 +68,7 @@ func (g *PluginGate) Invalidate() {
 		return
 	}
 	g.mu.Lock()
+	g.gen++
 	g.cached = nil
 	g.expiresAt = time.Time{}
 	g.mu.Unlock()
@@ -90,6 +97,7 @@ func (g *PluginGate) IsEnabled(ctx context.Context, pluginID string) bool {
 		}
 		return fallback
 	}
+	gen := g.gen
 	g.mu.RUnlock()
 
 	snapshot, err := loadPluginEnabledSnapshot(ctx, g.store)
@@ -98,9 +106,11 @@ func (g *PluginGate) IsEnabled(ctx context.Context, pluginID string) bool {
 	}
 
 	g.mu.Lock()
-	g.cached = snapshot
-	g.expiresAt = time.Now().Add(g.ttl)
-	flag, exists := g.cached[id]
+	if g.gen == gen {
+		g.cached = snapshot
+		g.expiresAt = time.Now().Add(g.ttl)
+	}
+	flag, exists := snapshot[id]
 	g.mu.Unlock()
 	if exists {
 		return flag

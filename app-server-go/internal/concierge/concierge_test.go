@@ -11,11 +11,22 @@ import (
 	"testing"
 	"time"
 
+	"astrorder.dev/app-server/internal/auth"
 	"astrorder.dev/app-server/internal/noosphere"
 	"astrorder.dev/app-server/internal/settingsapi"
 	"astrorder.dev/app-server/internal/store"
 	"astrorder.dev/app-server/internal/targetfs"
 )
+
+type allowAllAuth struct{}
+
+func (allowAllAuth) AuthorizeBrowser(*http.Request) *auth.Error { return nil }
+
+type denyAllAuth struct{}
+
+func (denyAllAuth) AuthorizeBrowser(*http.Request) *auth.Error {
+	return &auth.Error{Status: http.StatusUnauthorized, Detail: "Unauthorized"}
+}
 
 type capturePublisher struct {
 	mu     sync.Mutex
@@ -288,8 +299,9 @@ func TestBLERemoteHookAndHTTPHandler(t *testing.T) {
 	defer cancel()
 
 	h := NewHandler(Options{
-		Context: ctx,
-		Store:   st,
+		Context:    ctx,
+		Store:      st,
+		Authorizer: allowAllAuth{},
 	})
 	svc := h.Service()
 
@@ -596,5 +608,44 @@ func TestConciergeFailedLoadNeverOverwritesPersistedSettings(t *testing.T) {
 	}
 	if snapOK.RealmSessionKeys["realm_work"] != seeded.StewardSessionKey {
 		t.Fatalf("realm_session_keys lost: %+v", snapOK.RealmSessionKeys)
+	}
+}
+
+// NS-12: Verify Concierge HTTP routes fail-closed when Authorizer is nil or rejects requests.
+func TestConciergeHTTPAuthFailClosed(t *testing.T) {
+	st := openTestStore(t)
+
+	// 1. Nil Authorizer MUST return 503 Service Unavailable (never fail-open).
+	hNil := NewHandler(Options{Store: st})
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodGet, BasePath + "/state", ""},
+		{http.MethodGet, BasePath + "/settings", ""},
+		{http.MethodPost, BasePath + "/utterance", `{"text":"hello"}`},
+	} {
+		rec := httptest.NewRecorder()
+		hNil.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body)))
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s %s with nil authorizer: got %d (%s), want 503", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 2. Denying Authorizer returns 401 Unauthorized.
+	hDeny := NewHandler(Options{Store: st, Authorizer: denyAllAuth{}})
+	recDeny := httptest.NewRecorder()
+	hDeny.ServeHTTP(recDeny, httptest.NewRequest(http.MethodGet, BasePath+"/state", nil))
+	if recDeny.Code != http.StatusUnauthorized {
+		t.Fatalf("GET /state with deny authorizer: got %d (%s), want 401", recDeny.Code, recDeny.Body.String())
+	}
+
+	// 3. Valid Authorizer succeeds with 200 OK.
+	hOK := NewHandler(Options{Store: st, Authorizer: allowAllAuth{}})
+	recOK := httptest.NewRecorder()
+	hOK.ServeHTTP(recOK, httptest.NewRequest(http.MethodGet, BasePath+"/state", nil))
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("GET /state with allow authorizer: got %d (%s), want 200", recOK.Code, recOK.Body.String())
 	}
 }

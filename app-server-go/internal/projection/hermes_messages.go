@@ -6,10 +6,37 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
 )
+
+func extractStructuredErrorText(raw any) string {
+	switch v := raw.(type) {
+	case nil:
+		return ""
+	case string:
+		return strings.TrimSpace(v)
+	case map[string]any:
+		for _, k := range []string{"message", "detail", "error", "reason"} {
+			if s := extractStructuredErrorText(v[k]); s != "" {
+				return s
+			}
+		}
+		if code, ok := v["code"]; ok && code != nil {
+			if s := strings.TrimSpace(fmt.Sprint(code)); s != "" {
+				return s
+			}
+		}
+		if b, err := json.Marshal(v); err == nil {
+			return strings.TrimSpace(string(b))
+		}
+	default:
+		return strings.TrimSpace(fmt.Sprint(v))
+	}
+	return ""
+}
 
 func hermesCommandFailure(payload map[string]any) (bool, string) {
 	if payload == nil {
@@ -17,7 +44,10 @@ func hermesCommandFailure(payload map[string]any) (bool, string) {
 	}
 	outcome, _ := payload["outcome"].(string)
 	status, _ := payload["status"].(string)
-	rawErr, _ := payload["error"].(string)
+	rawErr := extractStructuredErrorText(payload["error"])
+	if rawErr == "" {
+		rawErr = extractStructuredErrorText(payload["error_detail"])
+	}
 	reason, _ := payload["failure_reason"].(string)
 	surface, _ := payload["error_surface"].(map[string]any)
 	surfaceCode := ""

@@ -191,6 +191,13 @@ func (r *Repository) PublishBattleBriefing(ctx context.Context, req PublishBrief
 				m.RealmLastMorningBriefAt = map[string]string{}
 			}
 			m.RealmLastMorningBriefAt[realmID] = now
+			if req.BroadcastAvatar {
+				m.LastMorningDeliveredAt = now
+				if m.RealmLastMorningDeliveredAt == nil {
+					m.RealmLastMorningDeliveredAt = map[string]string{}
+				}
+				m.RealmLastMorningDeliveredAt[realmID] = now
+			}
 		}
 	})
 	r.mu.Unlock()
@@ -619,11 +626,27 @@ func (r *Repository) GenerateBattleBriefing(ctx context.Context, httpClient *htt
 	if kind == "morning" || kind == "evening" {
 		meta, _ := r.GetMeta(ctx)
 		if kind == "morning" {
-			meta.LastMorningBriefAt = brief.GeneratedAt
-			if meta.RealmLastMorningBriefAt == nil {
-				meta.RealmLastMorningBriefAt = map[string]string{}
+			if req.WarmOnly {
+				// Silent 03:00 pre-warm only updates warmed timestamp so 08:45 formal delivery & IM push still fire.
+				meta.LastMorningWarmedAt = brief.GeneratedAt
+				if meta.RealmLastMorningWarmedAt == nil {
+					meta.RealmLastMorningWarmedAt = map[string]string{}
+				}
+				meta.RealmLastMorningWarmedAt[realmID] = brief.GeneratedAt
+			} else {
+				meta.LastMorningBriefAt = brief.GeneratedAt
+				if meta.RealmLastMorningBriefAt == nil {
+					meta.RealmLastMorningBriefAt = map[string]string{}
+				}
+				meta.RealmLastMorningBriefAt[realmID] = brief.GeneratedAt
+				if req.BroadcastAvatar {
+					meta.LastMorningDeliveredAt = brief.GeneratedAt
+					if meta.RealmLastMorningDeliveredAt == nil {
+						meta.RealmLastMorningDeliveredAt = map[string]string{}
+					}
+					meta.RealmLastMorningDeliveredAt[realmID] = brief.GeneratedAt
+				}
 			}
-			meta.RealmLastMorningBriefAt[realmID] = brief.GeneratedAt
 		} else {
 			meta.LastEveningBriefAt = brief.GeneratedAt
 			if meta.RealmLastEveningBriefAt == nil {
@@ -634,6 +657,57 @@ func (r *Repository) GenerateBattleBriefing(ctx context.Context, httpClient *htt
 		_ = r.SaveMeta(ctx, meta)
 	}
 	return brief, nil
+}
+
+// FindTodaysBattleBriefing returns an existing briefing of the given kind for realmID generated on
+// the same local calendar day as nowRFC, allowing 08:45 morning delivery to reuse a 03:00 pre-warmed draft.
+func (r *Repository) FindTodaysBattleBriefing(ctx context.Context, realmRef, kind, nowRFC string) (BattleBriefing, bool) {
+	items, err := r.ListBattleBriefings(ctx, realmRef, 12)
+	if err != nil {
+		return BattleBriefing{}, false
+	}
+	realmID := r.ResolveRealmID(ctx, realmRef)
+	if realmID == "" {
+		realmID = strings.TrimSpace(realmRef)
+	}
+	wantKind := strings.ToLower(strings.TrimSpace(kind))
+	for _, b := range items {
+		if b.RealmID == realmID && strings.EqualFold(b.Kind, wantKind) && sameCalendarDay(b.GeneratedAt, nowRFC) {
+			return b, true
+		}
+	}
+	return BattleBriefing{}, false
+}
+
+// MarkMorningBriefingDelivered persists formal morning briefing delivery state (reusing a pre-warmed
+// draft when present) and records RealmLastMorningDeliveredAt / RealmLastMorningBriefAt.
+func (r *Repository) MarkMorningBriefingDelivered(ctx context.Context, brief BattleBriefing, broadcastAvatar bool, deliveredAt string) (BattleBriefing, error) {
+	if strings.TrimSpace(deliveredAt) == "" {
+		deliveredAt = r.nowRFC3339()
+	}
+	if broadcastAvatar && !brief.Broadcasted {
+		brief.Broadcasted = true
+		_ = r.saveBattleBriefing(ctx, brief)
+	}
+	realmID := strings.TrimSpace(brief.RealmID)
+	if realmID == "" {
+		realmID = "realm_work"
+	}
+	r.mu.Lock()
+	err := r.updateMetaLocked(ctx, func(m *Meta) {
+		m.LastMorningBriefAt = deliveredAt
+		if m.RealmLastMorningBriefAt == nil {
+			m.RealmLastMorningBriefAt = map[string]string{}
+		}
+		m.RealmLastMorningBriefAt[realmID] = deliveredAt
+		m.LastMorningDeliveredAt = deliveredAt
+		if m.RealmLastMorningDeliveredAt == nil {
+			m.RealmLastMorningDeliveredAt = map[string]string{}
+		}
+		m.RealmLastMorningDeliveredAt[realmID] = deliveredAt
+	})
+	r.mu.Unlock()
+	return brief, err
 }
 
 func buildPreMeetingSummary(topic string, people, loops, redlines []BriefingBullet) string {

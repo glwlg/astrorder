@@ -654,7 +654,7 @@ func (f embedTestRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, erro
 
 func TestNoosphereUnifiedMemoryHTTPRoutes(t *testing.T) {
 	st := openUnifiedMemoryTestStore(t)
-	h := NewHandler(Options{Store: st})
+	h := NewHandler(Options{Store: st, Authorizer: allowAllAuth{}})
 
 	doReq := func(method, path string, body any) (int, map[string]any) {
 		t.Helper()

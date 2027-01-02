@@ -433,11 +433,53 @@ func TestRedactionEventIngestAndLegacyConfigCompat(t *testing.T) {
 	}
 	foundTarget := false
 	for _, tgt := range stats.FlowTargets {
-		if tgt.ID == "file.sandbox" && tgt.Label == "文档沙箱" && tgt.Hits == 4 {
+		if tgt.ID == "file.sandbox" && tgt.Label == "历史文档沙箱（已下线）" && tgt.Hits == 4 {
 			foundTarget = true
 		}
 	}
 	if !foundTarget {
-		t.Fatalf("expected file.sandbox -> 文档沙箱 flow target, got %+v", stats.FlowTargets)
+		t.Fatalf("expected file.sandbox -> 历史文档沙箱（已下线） read-only legacy label, got %+v", stats.FlowTargets)
+	}
+
+	// Empty channel/agent_name must NOT fall back to retired file.sandbox / 文档沙箱.
+	emptyBody := `{
+		"url": "https://erp.example.com/orders",
+		"title": "订单列表",
+		"hit_count": 2,
+		"unique_values": 1,
+		"items": [
+			{"placeholder": "13000001111", "category": "phone", "category_group": "pii", "category_label": "手机号", "rule_name": "手机号", "value_hash": "h3", "value_preview": "138****9999", "count": 2}
+		]
+	}`
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/browser/redaction/events", strings.NewReader(emptyBody))
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("POST /events (empty defaults) status=%d body=%s", rec2.Code, rec2.Body.String())
+	}
+	statsReq2 := httptest.NewRequest(http.MethodGet, "/api/v1/browser/redaction/stats?days=7", nil)
+	statsRec2 := httptest.NewRecorder()
+	h.ServeHTTP(statsRec2, statsReq2)
+	var stats2 RedactionStatsResponse
+	if err := json.Unmarshal(statsRec2.Body.Bytes(), &stats2); err != nil {
+		t.Fatalf("decode stats2: %v", err)
+	}
+	foundExternal := false
+	for _, tgt := range stats2.FlowTargets {
+		if tgt.ID == "browser.external" && tgt.Label == "外部通道" && tgt.Hits == 2 {
+			foundExternal = true
+		}
+	}
+	if !foundExternal {
+		t.Fatalf("expected empty-channel event to fall back to browser.external -> 外部通道, got %+v", stats2.FlowTargets)
+	}
+	foundUnknownAgent := false
+	for _, ev := range stats2.Events {
+		if ev.Channel == "browser.external" && ev.AgentName == "未知来源" {
+			foundUnknownAgent = true
+		}
+	}
+	if !foundUnknownAgent {
+		t.Fatalf("expected empty agent_name to default to 未知来源, got events=%+v", stats2.Events)
 	}
 }

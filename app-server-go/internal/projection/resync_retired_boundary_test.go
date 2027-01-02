@@ -437,7 +437,7 @@ func TestRetiredStreamExplicitResumePreservesSequence(t *testing.T) {
 	t.Fatal("resume marker did not advance exact next sequence")
 }
 
-func TestProjectionStreamOverflowStaysFatal(t *testing.T) {
+func TestProjectionStreamOverflowRecoversInPlace(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "overflow.db"))
@@ -446,11 +446,66 @@ func TestProjectionStreamOverflowStaysFatal(t *testing.T) {
 	}
 	defer st.Close()
 	epoch := "epoch-overflow"
-	fake := &fakeEventsServer{daemonID: epoch, frames: []*pb.EventStreamFrame{
-		{Frame: &pb.EventStreamFrame_Snapshot{Snapshot: &pb.StateSnapshot{DaemonId: epoch}}},
-		{Frame: &pb.EventStreamFrame_LiveReady{LiveReady: &pb.LiveReady{DaemonId: epoch}}},
-		{Frame: &pb.EventStreamFrame_Overflow{Overflow: &pb.StreamOverflow{QueueCapacity: 16, Reason: "fixture overflow"}}},
-	}}
+	var attempts atomic.Int32
+	fake := &fakeEventsServer{daemonID: epoch}
+	fake.subscribe = func(req *pb.SubscribeRequest, stream grpc.ServerStreamingServer[pb.EventStreamFrame]) error {
+		n := attempts.Add(1)
+		cursors := make(map[string]int64, len(req.Cursors))
+		for _, cur := range req.Cursors {
+			cursors[cur.Session.GetSessionId()] = cur.AfterSeqId
+		}
+		if n == 1 {
+			if err := stream.Send(&pb.EventStreamFrame{Frame: &pb.EventStreamFrame_Snapshot{Snapshot: &pb.StateSnapshot{
+				DaemonId: epoch,
+				Sessions: []*pb.SessionSnapshot{{Session: &pb.SessionRef{SessionId: "s-ov"}, MinSeqId: 1, ReplayThroughSeqId: 1}},
+			}}}); err != nil {
+				return err
+			}
+			if err := stream.Send(&pb.EventStreamFrame{Frame: &pb.EventStreamFrame_Replay{Replay: &pb.EventEnvelope{
+				DaemonId: epoch, Session: &pb.SessionRef{SessionId: "s-ov"}, SeqId: 1, EventType: "ping", NativePayload: makeNativePayload(map[string]any{}),
+			}}}); err != nil {
+				return err
+			}
+			if err := stream.Send(&pb.EventStreamFrame{Frame: &pb.EventStreamFrame_LiveReady{LiveReady: &pb.LiveReady{
+				DaemonId: epoch, Watermarks: []*pb.SessionWatermark{{Session: &pb.SessionRef{SessionId: "s-ov"}, ReplayThroughSeqId: 1}},
+			}}}); err != nil {
+				return err
+			}
+			return stream.Send(&pb.EventStreamFrame{Frame: &pb.EventStreamFrame_Overflow{Overflow: &pb.StreamOverflow{
+				QueueCapacity: 16,
+				Reason:        "fixture overflow",
+				LastEmitted:   []*pb.SessionCursor{{Session: &pb.SessionRef{SessionId: "s-ov"}, AfterSeqId: 1}},
+			}}})
+		}
+		if cursors["s-ov"] != 1 {
+			t.Errorf("expected resubscribe cursor=1 after overflow, got %d", cursors["s-ov"])
+		}
+		if err := stream.Send(&pb.EventStreamFrame{Frame: &pb.EventStreamFrame_Snapshot{Snapshot: &pb.StateSnapshot{
+			DaemonId: epoch,
+			Sessions: []*pb.SessionSnapshot{{Session: &pb.SessionRef{SessionId: "s-ov"}, MinSeqId: 1, ReplayThroughSeqId: 3}},
+		}}}); err != nil {
+			return err
+		}
+		for seq := int64(2); seq <= 3; seq++ {
+			if err := stream.Send(&pb.EventStreamFrame{Frame: &pb.EventStreamFrame_Replay{Replay: &pb.EventEnvelope{
+				DaemonId: epoch, Session: &pb.SessionRef{SessionId: "s-ov"}, SeqId: seq, EventType: "ping", NativePayload: makeNativePayload(map[string]any{}),
+			}}}); err != nil {
+				return err
+			}
+		}
+		if err := stream.Send(&pb.EventStreamFrame{Frame: &pb.EventStreamFrame_LiveReady{LiveReady: &pb.LiveReady{
+			DaemonId: epoch, Watermarks: []*pb.SessionWatermark{{Session: &pb.SessionRef{SessionId: "s-ov"}, ReplayThroughSeqId: 3}},
+		}}}); err != nil {
+			return err
+		}
+		if err := stream.Send(&pb.EventStreamFrame{Frame: &pb.EventStreamFrame_Live{Live: &pb.EventEnvelope{
+			DaemonId: epoch, Session: &pb.SessionRef{SessionId: "s-ov"}, SeqId: 4, EventType: "ping", NativePayload: makeNativePayload(map[string]any{}),
+		}}}); err != nil {
+			return err
+		}
+		<-stream.Context().Done()
+		return stream.Context().Err()
+	}
 	address, stop := startFakeEventsServer(t, fake)
 	defer stop()
 	client, err := daemonclient.Dial(ctx, daemonclient.Config{Target: address, Credential: "fixture"})
@@ -462,10 +517,31 @@ func TestProjectionStreamOverflowStaysFatal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = proj.Run(ctx)
-	if err == nil || !projection.IsFatalProjectionError(err) || !strings.Contains(err.Error(), "overflow") {
-		t.Fatalf("expected fatal overflow error, got: %v", err)
+	runCtx, runCancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- proj.Run(runCtx) }()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if cp, err := st.GetCheckpoint(ctx, epoch, "s-ov"); err == nil && cp == 4 {
+			runCancel()
+			if runErr := <-done; runErr != nil && runErr != context.Canceled {
+				t.Fatalf("unexpected run error after overflow recovery: %v", runErr)
+			}
+			if attempts.Load() != 2 {
+				t.Fatalf("expected 2 subscription attempts, got %d", attempts.Load())
+			}
+			return
+		}
+		select {
+		case runErr := <-done:
+			t.Fatalf("overflow fatally terminated projection instead of recovering: %v", runErr)
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
+	runCancel()
+	<-done
+	t.Fatal("projection did not recover and commit live frame 4 after stream overflow")
 }
 
 func TestProjectionUnknownFrameStaysFatal(t *testing.T) {

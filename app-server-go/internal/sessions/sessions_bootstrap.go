@@ -3,21 +3,34 @@ package sessions
 import (
 	"net/http"
 	"sort"
+	"strings"
 
 	"astrorder.dev/app-server/internal/notifications"
+	"astrorder.dev/app-server/internal/store"
 	sessiondv1 "astrorder.dev/contracts/gen/go/astrorder/sessiond/v1"
 )
 
 func (h *Handler) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	agents, err := h.store.ListCurrentAgents(ctx)
+	includeArchived := true
+	if raw := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("include_archived"))); raw == "0" || raw == "false" {
+		includeArchived = false
+	}
+
+	// Capture agents, projects, slim sessions (without heavy handoff_context blobs),
+	// pending approvals, queued commands, disabled connections, read markers, and
+	// event cursor in one consistent read-only SQLite WAL transaction snapshot.
+	snap, err := h.store.BootstrapSnapshot(ctx, store.BootstrapSnapshotOptions{
+		IncludeArchived: includeArchived,
+	})
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "Failed to list agents: "+err.Error())
+		writeJSONError(w, http.StatusInternalServerError, "Failed to read bootstrap snapshot: "+err.Error())
 		return
 	}
+
 	// Enrich effective agents (ensure capabilities are sorted and present)
-	effectiveAgents := make([]map[string]any, len(agents))
-	for i, a := range agents {
+	effectiveAgents := make([]map[string]any, len(snap.Agents))
+	for i, a := range snap.Agents {
 		eff := make(map[string]any)
 		for k, v := range a {
 			eff[k] = v
@@ -79,61 +92,49 @@ func (h *Handler) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		effectiveAgents[i] = eff
 	}
 
-	projects, err := h.store.ListProjects(ctx)
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "Failed to list projects: "+err.Error())
-		return
+	// Only reconcile legacy Hermes attachment rejections when the single snapshot
+	// actually contains a matching candidate (avoiding double commands scans & GET writes).
+	commands := snap.Commands
+	const legacyRejectionPrefix = "Native result is unconfirmed: native command outcome is uncertain: " + hermesAttachmentGuidanceRejection
+	needsRejectionReconcile := false
+	for _, row := range commands {
+		if row["action"] == "enqueue" && row["state"] == "unknown" && row["error"] == legacyRejectionPrefix {
+			needsRejectionReconcile = true
+			break
+		}
+	}
+	if needsRejectionReconcile {
+		if err := h.reconcileHermesAttachmentRejections(ctx); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "Failed to reconcile queued commands: "+err.Error())
+			return
+		}
+		commands, err = h.store.QueueCommands(ctx)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "Failed to read queued commands")
+			return
+		}
 	}
 
-	sessionsList, err := h.store.ListSessions(ctx, "")
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "Failed to list sessions: "+err.Error())
-		return
-	}
-
-	h.repairSessionTitles(ctx, sessionsList)
-	disabledConnections, cursor, err := h.store.DisabledAgentConnectionsAtCursor(ctx)
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "Failed to read Agent connection choices")
-		return
-	}
-
-	approvals, err := h.store.PendingApprovals(ctx)
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "Failed to read native approvals")
-		return
-	}
-
-	if err := h.reconcileHermesAttachmentRejections(ctx); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "Failed to reconcile queued commands: "+err.Error())
-		return
-	}
-	commands, err := h.store.QueueCommands(ctx)
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "Failed to read queued commands")
-		return
-	}
-	notices, err := notifications.Latest(ctx, h.store, cursor)
+	notices, err := notifications.Latest(ctx, h.store, snap.Cursor)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "Failed to read session notifications")
 		return
 	}
-	readMarkers, err := ReadSessionReadMarkers(ctx, h.store)
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "Failed to read session read markers")
-		return
+	readMarkers := map[string]SessionReadMarker{}
+	if snap.ReadMarkersPref.Exists && snap.ReadMarkersPref.Value != nil {
+		readMarkers = decodeSessionReadMarkers(snap.ReadMarkersPref.Value)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"disabled_agent_connections": disabledConnections,
+		"disabled_agent_connections": snap.DisabledConnections,
 		"notifications":              notices,
 		"session_read_markers":       readMarkers,
 		"commands":                   commands,
 		"protocol_version":           1,
 		"agents":                     effectiveAgents,
-		"projects":                   projects,
-		"sessions":                   sessionsList,
-		"cursor":                     cursor,
-		"approvals":                  approvals,
+		"projects":                   snap.Projects,
+		"sessions":                   snap.Sessions,
+		"cursor":                     snap.Cursor,
+		"approvals":                  snap.Approvals,
 	})
 }
 
@@ -180,22 +181,17 @@ func (h *Handler) handleOpenSessions(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Also check store for sessions currently running or waiting_approval
-	sessions, err := h.store.ListSessions(ctx, "")
+	// Query only active sessions via ix_sessions_status instead of loading all sessions.
+	activeSessions, err := h.store.ListActiveSessionRefs(ctx)
 	if err == nil {
-		for _, s := range sessions {
-			status, _ := s["status"].(string)
-			if status == "running" || status == "waiting_approval" {
-				aid, _ := s["agent_id"].(string)
-				sid, _ := s["id"].(string)
-				key := aid + "::" + sid
-				if !seen[key] {
-					seen[key] = true
-					items = append(items, map[string]string{
-						"agent_id": aid,
-						"id":       sid,
-					})
-				}
+		for _, s := range activeSessions {
+			key := s.AgentID + "::" + s.ID
+			if !seen[key] {
+				seen[key] = true
+				items = append(items, map[string]string{
+					"agent_id": s.AgentID,
+					"id":       s.ID,
+				})
 			}
 		}
 	}

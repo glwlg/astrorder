@@ -156,3 +156,55 @@ func TestStatusReadsDynamicPluginConfig(t *testing.T) {
 		t.Fatalf("unexpected status response: %+v", status)
 	}
 }
+
+func TestDBXPluginDisabledGateBlocksProxyStatusAndExec(t *testing.T) {
+	upstreamHits := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		upstreamHits++
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	st, err := store.Open(t.TempDir() + "/gate.db")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	enabled := false
+	h := NewHandler(Options{
+		Store:           st,
+		Authorizer:      newTestAuthenticator(),
+		IsEnabled:       func(context.Context) bool { return enabled },
+		DefaultUpstream: upstream.URL,
+		BrowserSecret:   "top-secret-token",
+	})
+
+	for _, path := range []string{StatusPath, BasePath + "/", ExecBasePath + "/connections"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer top-secret-token")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for %s when disabled, got %d body=%s", path, rec.Code, rec.Body.String())
+		}
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body["plugin_id"] != PluginID {
+			t.Fatalf("unexpected 403 body for %s: %+v err=%v", path, body, err)
+		}
+	}
+	if upstreamHits != 0 {
+		t.Fatalf("expected 0 upstream hits while disabled, got %d", upstreamHits)
+	}
+
+	// Enabling restores access immediately
+	enabled = true
+	req := httptest.NewRequest(http.MethodGet, BasePath+"/", nil)
+	req.Header.Set("Authorization", "Bearer top-secret-token")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || upstreamHits != 1 {
+		t.Fatalf("expected 200 and 1 upstream hit after enable, got code=%d hits=%d", rec.Code, upstreamHits)
+	}
+}

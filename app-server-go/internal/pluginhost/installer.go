@@ -87,6 +87,10 @@ func (m *Manager) InstallFromDir(ctx context.Context, srcDir string) (PluginView
 // InstallFromZip validates and installs an external plugin from a .zip / .astrpkg archive
 // with strict zip-slip protection, symlink rejection, and size/file limits.
 func (m *Manager) InstallFromZip(ctx context.Context, r io.ReaderAt, size int64) (PluginView, error) {
+	return m.installFromZip(ctx, r, size, "")
+}
+
+func (m *Manager) installFromZip(ctx context.Context, r io.ReaderAt, size int64, expectedPluginID string) (PluginView, error) {
 	if strings.TrimSpace(m.pluginsDir) == "" {
 		return PluginView{}, fmt.Errorf("%w: plugins directory is not configured", ErrInvalid)
 	}
@@ -187,6 +191,9 @@ func (m *Manager) InstallFromZip(ctx context.Context, r io.ReaderAt, size int64)
 	manifest, err := LoadManifestFile(filepath.Join(stageDir, "plugin.json"))
 	if err != nil {
 		return PluginView{}, err
+	}
+	if expID := strings.TrimSpace(expectedPluginID); expID != "" && manifest.ID != expID {
+		return PluginView{}, fmt.Errorf("%w: downloaded archive contains plugin %q instead of expected %q", ErrInvalid, manifest.ID, expID)
 	}
 	if IsReservedPluginID(manifest.ID) || m.isBuiltin(manifest.ID) || m.isOfficial(manifest.ID) {
 		return PluginView{}, fmt.Errorf("%w: cannot overwrite builtin, official, or reserved plugin %q", ErrConflict, manifest.ID)

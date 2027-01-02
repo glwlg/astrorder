@@ -230,3 +230,50 @@ func TestGitLabBuiltinPluginInvokeCapabilityAndCollectSignals(t *testing.T) {
 		t.Fatalf("expected empty signals for unrelated kind, got %+v err=%v", other, err)
 	}
 }
+
+func TestGitLabPluginDisabledGateBlocksHTTPExtensionAndCapabilities(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "gate.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	enabled := false
+	svc := NewService(Options{
+		Store:      st,
+		Authorizer: allowBrowserAuth{},
+		IsEnabled:  func(context.Context) bool { return enabled },
+	})
+
+	// 1. Direct HTTP route /api/v1/gitlab/watch returns 403 when disabled
+	rec := httptest.NewRecorder()
+	svc.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/gitlab/watch", nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on ServeHTTP when disabled, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var errBody map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &errBody); err != nil || errBody["plugin_id"] != PluginID {
+		t.Fatalf("unexpected disabled 403 body: %+v err=%v", errBody, err)
+	}
+
+	// 2. ServeExtension returns 403 when disabled
+	extRec := httptest.NewRecorder()
+	svc.ServeExtension(extRec, httptest.NewRequest(http.MethodGet, "/instances", nil), "/instances")
+	if extRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on ServeExtension when disabled, got %d body=%s", extRec.Code, extRec.Body.String())
+	}
+
+	// 3. InvokeCapability returns ErrDisabled
+	if _, capErr := svc.InvokeCapability(ctx, "pipelines", map[string]any{}); capErr == nil || !strings.Contains(capErr.Error(), "disabled") {
+		t.Fatalf("expected ErrDisabled from InvokeCapability, got %v", capErr)
+	}
+
+	// 4. Re-enabling immediately restores HTTP route
+	enabled = true
+	okRec := httptest.NewRecorder()
+	svc.ServeHTTP(okRec, httptest.NewRequest(http.MethodGet, "/api/v1/gitlab/watch", nil))
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 after re-enable, got %d body=%s", okRec.Code, okRec.Body.String())
+	}
+}

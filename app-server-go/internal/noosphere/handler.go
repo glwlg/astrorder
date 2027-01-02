@@ -600,11 +600,13 @@ func (h *Handler) notifyChanged(ctx context.Context, kind string, realmID string
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if h.auth != nil {
-		if authErr := h.auth.AuthorizeBrowser(r); authErr != nil {
-			writeErr(w, authErr.Status, authErr.Error())
-			return
-		}
+	if h == nil || h.auth == nil {
+		writeErr(w, http.StatusServiceUnavailable, "Authentication is not configured")
+		return
+	}
+	if authErr := h.auth.AuthorizeBrowser(r); authErr != nil {
+		writeErr(w, authErr.Status, authErr.Error())
+		return
 	}
 	// Any mutating Noosphere request immediately invalidates the short overview cache.
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -1246,6 +1248,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			snap, err := h.repo.ImportVault(r.Context(), req.Vault, req.Replace)
 			if err != nil {
+				var partialErr *VaultImportPartialError
+				if errors.As(err, &partialErr) {
+					h.notifyChanged(r.Context(), "vault", "")
+					writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+						"ok":           false,
+						"error":        partialErr.Error(),
+						"failed_count": partialErr.FailedCount,
+						"errors":       partialErr.Errors,
+						"vault":        snap,
+					})
+					return
+				}
 				writeDomainErr(w, err)
 				return
 			}
@@ -2418,7 +2432,7 @@ func (h *Handler) buildOverviewJSON(ctx context.Context, activeRealmID string) (
 	proposals, _ := h.repo.ListProposals(ctx, activeRealmID, "pending")
 
 	liveSessions, liveTodos := h.collectLiveSignals(ctx, realms, activeRealmID)
-	vaultSnap, _ := h.repo.ExportVault(ctx)
+	checksum := h.repo.ComputeFastVaultChecksum(ctx, identity, meta, realms, allEntities, allPrinciples, allMemories, relations)
 
 	// Compute vitality score per realm and overall sync gauge (0..100)
 	realmVitality := map[string]float64{}
@@ -2454,11 +2468,6 @@ func (h *Handler) buildOverviewJSON(ctx context.Context, activeRealmID string) (
 	} else {
 		syncScore = math.Min(100, 18+float64(len(allEntities))*1.6+float64(len(allPrinciples))*5.5+float64(len(allMemories))*2.5+float64(meta.TotalConfirmed)*2.0)
 		syncScore = math.Round(syncScore)
-	}
-
-	checksum := vaultSnap.Checksum
-	if len(checksum) > 16 {
-		checksum = checksum[:16]
 	}
 
 	decStats, _ := h.repo.ComputeDecisionStats(ctx, activeRealmID)

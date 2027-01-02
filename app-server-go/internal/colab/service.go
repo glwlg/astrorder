@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"astrorder.dev/app-server/internal/pluginhost"
+	"astrorder.dev/app-server/internal/store"
 	"astrorder.dev/app-server/internal/targetfs"
 )
 
@@ -81,6 +82,7 @@ type Service struct {
 	cachedHTTPClient       *http.Client
 	cachedWSClient         *http.Client
 	cachedProxyURL         string
+	pluginEnabledOverride  *bool
 	closed                 bool
 	wg                     sync.WaitGroup
 }
@@ -124,9 +126,39 @@ func NewService(opts Options) *Service {
 		s.account = acc
 		s.mu.Unlock()
 	}
-	s.resumePersistedQueuedJobs()
-	s.reattachPersistedRunningRuntimes()
+	if s.isPluginEnabled(context.Background()) {
+		s.resumePersistedQueuedJobs()
+		s.reattachPersistedRunningRuntimes()
+	}
 	return s
+}
+
+func (s *Service) isPluginEnabled(ctx context.Context) bool {
+	if s == nil {
+		return false
+	}
+	if s.options.IsEnabled != nil {
+		return s.options.IsEnabled(ctx)
+	}
+	s.mu.Lock()
+	override := s.pluginEnabledOverride
+	s.mu.Unlock()
+	if override != nil {
+		return *override
+	}
+	if s.options.Store != nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if pref, err := s.options.Store.GetPreference(ctx, store.PrefPluginsEnabled); err == nil && pref.Exists {
+			if saved, ok := pref.Value.(map[string]any); ok {
+				if flag, exists := saved[PluginID].(bool); exists {
+					return flag
+				}
+			}
+		}
+	}
+	return true
 }
 
 // SetSessionNotifier binds the Astrorder Agent session wakeup notifier.
@@ -358,6 +390,9 @@ func (s *Service) loadPersistedState(ctx context.Context) {
 }
 
 func (s *Service) resumePersistedQueuedJobs() {
+	if !s.isPluginEnabled(context.Background()) {
+		return
+	}
 	type resumeItem struct {
 		id         string
 		ctx        context.Context
@@ -407,6 +442,9 @@ func (s *Service) resumePersistedQueuedJobs() {
 }
 
 func (s *Service) reattachPersistedRunningRuntimes() {
+	if !s.isPluginEnabled(context.Background()) {
+		return
+	}
 	s.mu.Lock()
 	if s.closed || !s.account.Connected {
 		s.mu.Unlock()
@@ -498,10 +536,20 @@ func (s *Service) persistStateLocked() {
 	_ = s.options.Store.SetPreference(ctx, prefColabStateKey, generic, true)
 }
 
-// OnEnabledChanged cancels background acquisition/keepalive loops when the plugin is disabled.
-func (s *Service) OnEnabledChanged(_ context.Context, enabled bool) {
+// OnEnabledChanged cancels background acquisition/keepalive loops when the plugin is disabled,
+// and resumes persisted queued jobs / running runtimes when re-enabled.
+func (s *Service) OnEnabledChanged(ctx context.Context, enabled bool) {
+	flag := enabled
+	s.mu.Lock()
+	s.pluginEnabledOverride = &flag
+	s.mu.Unlock()
 	if !enabled {
 		s.cancelAllBackground("plugin_disabled")
+		return
+	}
+	if s.isPluginEnabled(ctx) {
+		s.resumePersistedQueuedJobs()
+		s.reattachPersistedRunningRuntimes()
 	}
 }
 

@@ -78,6 +78,46 @@ func TestRemoteStageCanRepeatWithoutOverwritingPriorCopy(t *testing.T) {
 	}
 }
 
+func TestRemoteFileSystemRenameAndDeleteFilesAndDirectories(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "remote-dir")
+	if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sub", "note.txt"), []byte("remote"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	filesystem, err := NewRemote(RemoteOptions{
+		Workspace:   root,
+		AllowedRoots: []string{root},
+		Command:     []string{os.Args[0], "-test.run=TestRemoteHelperProcess", "--"},
+		Environment: []string{"GO_WANT_F07_HELPER=1"},
+		StageRoots:  []string{root},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := filesystem.(*remoteFileSystem)
+	ctx := context.Background()
+
+	renamed, err := remote.Rename(ctx, RenameRequest{Path: dir, Name: "remote-dir-v2"})
+	if err != nil || !renamed.IsDir || renamed.Name != "remote-dir-v2" {
+		t.Fatalf("remote rename dir=%+v err=%v", renamed, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "remote-dir-v2", "sub", "note.txt")); err != nil || string(data) != "remote" {
+		t.Fatalf("remote renamed content=%q err=%v", data, err)
+	}
+	if err := remote.Delete(ctx, DeleteRequest{Path: root}); err == nil {
+		t.Fatal("remote delete of workspace root must fail")
+	}
+	if err := remote.Delete(ctx, DeleteRequest{Path: renamed.Path}); err != nil {
+		t.Fatalf("remote delete dir failed: %v", err)
+	}
+	if _, err := os.Stat(renamed.Path); !os.IsNotExist(err) {
+		t.Fatalf("remote deleted dir remains: %v", err)
+	}
+}
+
 func TestRemoteHelperProcess(t *testing.T) {
 	if os.Getenv("GO_WANT_F07_HELPER") != "1" {
 		return

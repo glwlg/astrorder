@@ -74,7 +74,16 @@ func NewHandler(options Options) http.Handler {
 
 // SetSessionSubmitter binds the command submitter used for silent calibration pushes.
 func (h *handler) SetSessionSubmitter(fn func(ctx context.Context, payload map[string]any) (map[string]any, error)) {
+	h.mu.Lock()
 	h.sessionSubmit = fn
+	h.mu.Unlock()
+}
+
+func (h *handler) getSessionSubmitter() func(ctx context.Context, payload map[string]any) (map[string]any, error) {
+	h.mu.Lock()
+	fn := h.sessionSubmit
+	h.mu.Unlock()
+	return fn
 }
 
 // Matches reports whether this package owns the requested method and path.
@@ -186,6 +195,26 @@ func (h *handler) handleDeleteMeeting(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
 }
 
+func upstreamStatusForError(err error) int {
+	if err == nil {
+		return http.StatusOK
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return http.StatusGatewayTimeout
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "请先开始实时录制") || strings.Contains(msg, "无效") || strings.Contains(msg, "缺少") {
+		return http.StatusBadRequest
+	}
+	if strings.Contains(msg, "超时") || strings.Contains(strings.ToLower(msg), "deadline exceeded") {
+		return http.StatusGatewayTimeout
+	}
+	if strings.Contains(msg, "模型") || strings.Contains(msg, "LLM") || strings.Contains(msg, "HTTP ") || strings.Contains(msg, "连接") || strings.Contains(msg, "上游") {
+		return http.StatusBadGateway
+	}
+	return http.StatusBadRequest
+}
+
 func (h *handler) handleSummarize(w http.ResponseWriter, r *http.Request) {
 	var req SummarizeRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONReqBytes)).Decode(&req); err != nil {
@@ -194,7 +223,7 @@ func (h *handler) handleSummarize(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := h.Summarize(r.Context(), req)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+		writeJSONError(w, upstreamStatusForError(err), err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -219,7 +248,7 @@ func (h *handler) handleTriage(w http.ResponseWriter, r *http.Request) {
 		HTTPClient:          h.httpClient,
 	})
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+		writeJSONError(w, upstreamStatusForError(err), err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

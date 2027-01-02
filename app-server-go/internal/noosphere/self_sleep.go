@@ -855,6 +855,25 @@ func (h *Handler) runSelfSleep(ctx context.Context, s *selfSession, now time.Tim
 	if err := r.selfSources(ctx, s); err != nil {
 		return err
 	}
+	authorizedRealms := make([]string, 0, len(s.Realms))
+	for _, rid := range s.Realms {
+		if strings.TrimSpace(s.Sources[rid]) != "" {
+			authorizedRealms = append(authorizedRealms, rid)
+		}
+	}
+	if len(authorizedRealms) == 0 {
+		a.SleepState.WantNow = false
+		a.SleepState.Running = false
+		if trigger == "auto" {
+			a.SleepState.LastDay = now.Local().Format(time.DateOnly)
+		}
+		if len(s.Realms) == 0 {
+			a.SleepState.Status = "未授权任何共享域，本次睡眠整理已跳过"
+		} else {
+			a.SleepState.Status = "当前思考引擎无权访问已选共享域，本次睡眠整理已跳过"
+		}
+		return r.saveSelf(ctx, s, false)
+	}
 	model, ok := r.selfModel(ctx, s)
 	if !ok {
 		a.SleepState.WantNow = false
@@ -884,23 +903,19 @@ func (h *Handler) runSelfSleep(ctx context.Context, s *selfSession, now time.Tim
 	defer h.invalidateOverviewCache()
 	turnCtx = withSelfSleepTurn(turnCtx, s)
 
-	realms := slices.Clone(s.Realms)
-	if len(realms) == 0 {
-		realms = []string{"realm_work"}
-	}
 	var allChanges []selfSleepChange
 	var allUndo []selfSleepUndoItem
 	var memB, memA, priB, priA, knowB, knowA int
 	var lastErr error
 	remainingOps := maxSleepChangesPerRun
 
-	for _, rid := range realms {
+	for _, rid := range authorizedRealms {
 		if remainingOps <= 0 {
 			break
 		}
-		name := s.Sources[rid]
-		if name == "" {
-			name = rid
+		name, ok := s.Sources[rid]
+		if !ok || strings.TrimSpace(name) == "" {
+			continue
 		}
 		ch, undo, mb, ma, pb, pa, kb, ka, err := r.runSelfSleepRealm(turnCtx, model, rid, name, now, remainingOps)
 		memB += mb

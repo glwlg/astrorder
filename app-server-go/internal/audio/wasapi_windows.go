@@ -20,6 +20,7 @@ var (
 	ErrNoCaptureDevice        = errors.New("未检测到可用的音频输入设备")
 	ErrNoRenderDevice         = errors.New("未检测到可用的系统音频播放设备（扬声器或耳机）")
 	ErrSystemAudioUnsupported = errors.New("当前系统不支持系统声音回环采集")
+	ErrDeviceInvalidated      = errors.New("音频采集设备已失效或断开")
 )
 
 func isSystemAudioCaptureSupported() bool {
@@ -48,8 +49,10 @@ const (
 	waveFormatPCM              = 0x0001
 	waveFormatIEEEFloat        = 0x0003
 	waveFormatExtensible       = 0xFFFE
-	hrElementNotFound          = 0x80070490
-	hrChangedMode              = 0x80010106
+	hrElementNotFound         = 0x80070490
+	hrChangedMode             = 0x80010106
+	audclntEDeviceInvalidated = 0x88890004
+	audclntEServiceNotRunning = 0x88890010
 )
 
 var (
@@ -323,7 +326,12 @@ func startWASAPICapture(ctx context.Context, loopback bool, onPCM func(pcm16 []b
 					uintptr(unsafe.Pointer(&packetFrames)),
 				)
 				if isHRFailure(hr) {
-					done <- fmt.Errorf("WASAPI GetNextPacketSize failed: 0x%08x", uint32(hr))
+					code := uint32(hr)
+					if code == audclntEDeviceInvalidated || code == audclntEServiceNotRunning {
+						done <- fmt.Errorf("%w (WASAPI GetNextPacketSize 0x%08x)", ErrDeviceInvalidated, code)
+					} else {
+						done <- fmt.Errorf("WASAPI GetNextPacketSize failed: 0x%08x", code)
+					}
 					close(done)
 					return
 				}
@@ -346,7 +354,12 @@ func startWASAPICapture(ctx context.Context, loopback bool, onPCM func(pcm16 []b
 					uintptr(unsafe.Pointer(&qpcPos)),
 				)
 				if isHRFailure(hr) {
-					done <- fmt.Errorf("WASAPI GetBuffer failed: 0x%08x", uint32(hr))
+					code := uint32(hr)
+					if code == audclntEDeviceInvalidated || code == audclntEServiceNotRunning {
+						done <- fmt.Errorf("%w (WASAPI GetBuffer 0x%08x)", ErrDeviceInvalidated, code)
+					} else {
+						done <- fmt.Errorf("WASAPI GetBuffer failed: 0x%08x", code)
+					}
 					close(done)
 					return
 				}

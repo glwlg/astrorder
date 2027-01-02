@@ -213,6 +213,16 @@ func (s *Service) OnEnabledChanged(_ context.Context, enabled bool) {
 	}
 }
 
+func (s *Service) isPluginEnabled() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	enabled := s.pluginEnabled && !s.closed
+	s.mu.Unlock()
+	return enabled
+}
+
 // Close shuts down all background channel runners and event listeners cleanly.
 func (s *Service) Close(_ context.Context) error {
 	s.mu.Lock()
@@ -573,6 +583,9 @@ func (s *Service) BoundSessionKeys() []string {
 
 // StatusPill returns a compact declarative pill payload for Astrorder's status bar.
 func (s *Service) StatusPill(ctx context.Context) pluginhost.DeclarativePillPayload {
+	if !s.isPluginEnabled() {
+		return pluginhost.DeclarativePillPayload{Visible: false}
+	}
 	ov := s.Overview(ctx)
 	connected := 0
 	errored := 0
@@ -1617,6 +1630,9 @@ func (s *Service) isDuplicateInbound(channel, msgID string) bool {
 }
 
 func (s *Service) handleInboundMessage(ctx context.Context, msg InboundMessage) {
+	if !s.isPluginEnabled() {
+		return
+	}
 	if s.isDuplicateInbound(msg.Channel, msg.MessageID) {
 		return
 	}
@@ -1625,52 +1641,57 @@ func (s *Service) handleInboundMessage(ctx context.Context, msg InboundMessage) 
 	var queuedToFlush []PendingPush
 	var shouldReplyAllowDenied bool
 	s.mu.Lock()
+	if !s.pluginEnabled || s.closed {
+		s.mu.Unlock()
+		return
+	}
 	if !s.isSenderAllowedLocked(msg) {
 		shouldReplyAllowDenied = true
-	}
-	// Record known target & auto-populate default target on first contact.
-	tKey := targetKey(msg.Channel, msg.TargetID)
-	prev := s.targets[tKey]
-	display := firstNonEmpty(msg.SenderName, prev.DisplayName, msg.TargetID)
-	s.targets[tKey] = KnownTarget{
-		Channel:       msg.Channel,
-		TargetID:      msg.TargetID,
-		DisplayName:   display,
-		ChatType:      firstNonEmpty(msg.ChatType, "direct"),
-		HasContext:    msg.Channel == ChannelWeChat && msg.ContextToken != "",
-		LastMessageAt: nowISO(),
-	}
-	switch msg.Channel {
-	case ChannelWeChat:
-		if s.config.WeChat.DefaultUserID == "" {
-			s.config.WeChat.DefaultUserID = msg.TargetID
+	} else {
+		// Record known target & auto-populate default target only for authorized senders.
+		tKey := targetKey(msg.Channel, msg.TargetID)
+		prev := s.targets[tKey]
+		display := firstNonEmpty(msg.SenderName, prev.DisplayName, msg.TargetID)
+		s.targets[tKey] = KnownTarget{
+			Channel:       msg.Channel,
+			TargetID:      msg.TargetID,
+			DisplayName:   display,
+			ChatType:      firstNonEmpty(msg.ChatType, "direct"),
+			HasContext:    msg.Channel == ChannelWeChat && msg.ContextToken != "",
+			LastMessageAt: nowISO(),
 		}
-		if msg.ContextToken != "" {
-			s.wechatContexts[msg.TargetID] = WeChatContextRecord{
-				UserID:       msg.TargetID,
-				ContextToken: msg.ContextToken,
-				UpdatedAt:    nowISO(),
+		switch msg.Channel {
+		case ChannelWeChat:
+			if s.config.WeChat.DefaultUserID == "" {
+				s.config.WeChat.DefaultUserID = msg.TargetID
 			}
-			if s.config.WeChat.AutoFlushQueued && len(s.pendingPushes[msg.TargetID]) > 0 {
-				nowUnix := time.Now().Unix()
-				for _, item := range s.pendingPushes[msg.TargetID] {
-					if item.ExpiresAt >= nowUnix {
-						queuedToFlush = append(queuedToFlush, item)
-					}
+			if msg.ContextToken != "" {
+				s.wechatContexts[msg.TargetID] = WeChatContextRecord{
+					UserID:       msg.TargetID,
+					ContextToken: msg.ContextToken,
+					UpdatedAt:    nowISO(),
 				}
-				delete(s.pendingPushes, msg.TargetID)
+				if s.config.WeChat.AutoFlushQueued && len(s.pendingPushes[msg.TargetID]) > 0 {
+					nowUnix := time.Now().Unix()
+					for _, item := range s.pendingPushes[msg.TargetID] {
+						if item.ExpiresAt >= nowUnix {
+							queuedToFlush = append(queuedToFlush, item)
+						}
+					}
+					delete(s.pendingPushes, msg.TargetID)
+				}
+			}
+		case ChannelDingTalk:
+			if s.config.DingTalk.DefaultTarget == "" {
+				s.config.DingTalk.DefaultTarget = msg.TargetID
+			}
+		case ChannelTelegram:
+			if s.config.Telegram.DefaultChatID == "" {
+				s.config.Telegram.DefaultChatID = msg.TargetID
 			}
 		}
-	case ChannelDingTalk:
-		if s.config.DingTalk.DefaultTarget == "" {
-			s.config.DingTalk.DefaultTarget = msg.TargetID
-		}
-	case ChannelTelegram:
-		if s.config.Telegram.DefaultChatID == "" {
-			s.config.Telegram.DefaultChatID = msg.TargetID
-		}
+		s.persistStateLocked()
 	}
-	s.persistStateLocked()
 	s.mu.Unlock()
 
 	if shouldReplyAllowDenied {
@@ -2111,7 +2132,25 @@ func isTransientBusyOrLoadingSubmitError(ctx context.Context, err error) bool {
 	return false
 }
 
+func isGroupInboundMessage(msg InboundMessage) bool {
+	target := strings.TrimSpace(msg.TargetID)
+	if strings.EqualFold(strings.TrimSpace(msg.ChatType), "group") {
+		return true
+	}
+	if strings.HasPrefix(target, "group:") {
+		return true
+	}
+	if msg.Channel == ChannelTelegram && strings.HasPrefix(target, "-") {
+		return true
+	}
+	return false
+}
+
 func (s *Service) isSenderAllowedLocked(msg InboundMessage) bool {
+	sender := strings.TrimSpace(msg.SenderID)
+	target := strings.TrimSpace(msg.TargetID)
+	isGroup := isGroupInboundMessage(msg)
+
 	var list []string
 	switch msg.Channel {
 	case ChannelWeChat:
@@ -2121,12 +2160,101 @@ func (s *Service) isSenderAllowedLocked(msg InboundMessage) bool {
 	case ChannelTelegram:
 		list = s.config.Telegram.AllowedChatIDs
 	}
-	if len(list) == 0 {
+	if len(list) > 0 {
+		for _, item := range list {
+			trimmed := strings.TrimSpace(item)
+			if trimmed == "" {
+				continue
+			}
+			if trimmed == "*" || trimmed == target || (sender != "" && (trimmed == sender || trimmed == "user:"+sender)) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Secure default when allowlist is empty: never allow arbitrary strangers.
+	switch msg.Channel {
+	case ChannelWeChat:
+		def := strings.TrimSpace(s.config.WeChat.DefaultUserID)
+		if def != "" {
+			if sender != "" {
+				return sender == def
+			}
+			return target == def
+		}
+		if !isGroup && target != "" {
+			if _, bound := s.bindings[targetKey(ChannelWeChat, target)]; bound {
+				return true
+			}
+		}
+		return false
+	case ChannelDingTalk:
+		if isGroup {
+			return false
+		}
+		def := strings.TrimSpace(s.config.DingTalk.DefaultTarget)
+		if def != "" && (def == target || (sender != "" && (def == sender || def == "user:"+sender))) {
+			return true
+		}
+		if target != "" {
+			if _, bound := s.bindings[targetKey(ChannelDingTalk, target)]; bound {
+				return true
+			}
+		}
+		return false
+	case ChannelTelegram:
+		if isGroup {
+			return false
+		}
+		def := strings.TrimSpace(s.config.Telegram.DefaultChatID)
+		if def != "" && def == target && (sender == "" || sender == def) {
+			return true
+		}
+		if target != "" {
+			if _, bound := s.bindings[targetKey(ChannelTelegram, target)]; bound {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+// isPrivilegedSenderAllowed verifies that high-risk slash commands (/approve, /ok, /reject, /no, /get, /file)
+// are issued by an individually authorized sender rather than inherited from a group chat ID allowlist.
+func (s *Service) isPrivilegedSenderAllowed(msg InboundMessage) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.isSenderAllowedLocked(msg) {
+		return false
+	}
+	sender := strings.TrimSpace(msg.SenderID)
+	target := strings.TrimSpace(msg.TargetID)
+	isGroup := isGroupInboundMessage(msg)
+	if !isGroup && (sender == "" || sender == target || "user:"+sender == target) {
 		return true
+	}
+	if sender == "" {
+		return false
+	}
+	var list []string
+	switch msg.Channel {
+	case ChannelWeChat:
+		list = s.config.WeChat.AllowedUsers
+		if len(list) == 0 {
+			def := strings.TrimSpace(s.config.WeChat.DefaultUserID)
+			return def != "" && sender == def
+		}
+	case ChannelDingTalk:
+		list = s.config.DingTalk.AllowedSenders
+	case ChannelTelegram:
+		list = s.config.Telegram.AllowedChatIDs
 	}
 	for _, item := range list {
 		trimmed := strings.TrimSpace(item)
-		if trimmed == "*" || trimmed == msg.TargetID || trimmed == msg.SenderID {
+		if trimmed == "*" || trimmed == sender || trimmed == "user:"+sender {
 			return true
 		}
 	}
@@ -2421,7 +2549,7 @@ func (s *Service) HasPendingIMReply(agentID, sessionID, turnID string) bool {
 	tid := strings.TrimSpace(turnID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed {
+	if s.closed || !s.pluginEnabled {
 		return false
 	}
 	r, ok := s.pendingReplies[sKey]
@@ -2504,6 +2632,9 @@ func (s *Service) handleLiveMessageEvent(ev *store.Event) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.pluginEnabled || s.closed {
+		return
+	}
 	route, ok := s.pendingReplies[sKey]
 	if !ok {
 		return
@@ -2527,6 +2658,9 @@ func (s *Service) handleLiveMessageEvent(ev *store.Event) {
 }
 
 func (s *Service) handleNotificationEvent(ctx context.Context, ev *store.Event) {
+	if !s.isPluginEnabled() {
+		return
+	}
 	data := ev.Data
 	if data == nil {
 		return
@@ -2887,6 +3021,9 @@ func (s *Service) lookupSessionWorkspace(ctx context.Context, agentID, sessionID
 
 // Send dispatches text, image, generated/loaded QR code, or file to one or all configured IM channels.
 func (s *Service) Send(ctx context.Context, req SendRequest) (*SendResult, error) {
+	if !s.isPluginEnabled() {
+		return nil, ErrDisabled
+	}
 	hasMediaSource := strings.TrimSpace(req.FilePath) != "" ||
 		strings.TrimSpace(req.AttachmentID) != "" ||
 		strings.TrimSpace(req.SourceURL) != "" ||

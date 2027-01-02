@@ -47,3 +47,32 @@ func TestFileMutationsRejectUnsafeTargets(t *testing.T) {
  if response.Code != 404 { t.Fatalf("remote fallback: %d %s", response.Code,response.Body.String()) }
  if _, err := os.Stat(file); err != nil { t.Fatal("unknown connection deleted local file",err) }
 }
+
+func TestFileRenameAndDeleteDirectoriesAndLinkedWorktreeMutations(t *testing.T) {
+ root := t.TempDir()
+ sub := filepath.Join(root, "dirA")
+ if err := os.MkdirAll(filepath.Join(sub, "child"), 0o755); err != nil { t.Fatal(err) }
+ if err := os.WriteFile(filepath.Join(sub, "child", "data.txt"), []byte("ok"), 0o600); err != nil { t.Fatal(err) }
+ handler := testHandler(root, fakeStore{session: map[string]any{"workspace": root, "connection_id": "local"}}, &eventRecorder{}, nil)
+
+ // Rename directory via HTTP.
+ res := call(t, handler, http.MethodPost, "/api/v1/files/rename", strings.NewReader(`{"path":`+quote(sub)+`,"name":"dirB"}`))
+ if res.Code != http.StatusOK { t.Fatalf("rename dir=%d %s", res.Code, res.Body.String()) }
+ renamed := filepath.Join(root, "dirB")
+ if data, err := os.ReadFile(filepath.Join(renamed, "child", "data.txt")); err != nil || string(data) != "ok" {
+  t.Fatalf("renamed dir content=%q %v", data, err)
+ }
+ // Renaming workspace root fails with 400.
+ res = call(t, handler, http.MethodPost, "/api/v1/files/rename", strings.NewReader(`{"path":`+quote(root)+`,"name":"bad"}`))
+ if res.Code != http.StatusBadRequest { t.Fatalf("rename root expected 400, got %d %s", res.Code, res.Body.String()) }
+
+ // Delete non-empty directory via HTTP.
+ res = call(t, handler, http.MethodPost, "/api/v1/files/delete", strings.NewReader(`{"path":`+quote(renamed)+`}`))
+ if res.Code != http.StatusOK { t.Fatalf("delete dir=%d %s", res.Code, res.Body.String()) }
+ if _, err := os.Stat(renamed); !os.IsNotExist(err) { t.Fatalf("deleted dir still exists: %v", err) }
+
+ // Mkdir accepts session_id.
+ res = call(t, handler, http.MethodPost, "/api/v1/files/mkdir", strings.NewReader(`{"parent_path":`+quote(root)+`,"name":"with-session","session_id":"s","connection_id":"local"}`))
+ if res.Code != http.StatusOK { t.Fatalf("mkdir with session_id=%d %s", res.Code, res.Body.String()) }
+ if _, err := os.Stat(filepath.Join(root, "with-session")); err != nil { t.Fatal(err) }
+}

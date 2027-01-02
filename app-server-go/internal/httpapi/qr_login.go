@@ -62,7 +62,7 @@ func serveQRLogin(a *api, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// These browser-only POSTs require an explicit origin, including for cookies.
-	if r.Header.Get("Origin") == "" || !a.auth.IsAllowedOrigin(r.Context(), r.Header.Get("Origin"), r.Host) {
+	if r.Header.Get("Origin") == "" || !a.auth.IsAllowedOriginForRequest(r) {
 		writeJSONError(w, 403, "Origin is not allowed")
 		return
 	}
@@ -129,8 +129,8 @@ func serveQRLogin(a *api, w http.ResponseWriter, r *http.Request) {
 		result := map[string]any{"status": item.status}
 		if item.status == "approved" {
 			delete(q.items, payload.ID)
-			setBrowserCookie(w, a.config.BrowserSecret)
-			http.SetCookie(w, &http.Cookie{Name: qrCookieName, Path: "/api/v1/auth/qr", MaxAge: -1, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode})
+			setBrowserCookie(w, r, a.config.BrowserSecret)
+			http.SetCookie(w, &http.Cookie{Name: qrCookieName, Path: "/api/v1/auth/qr", MaxAge: -1, HttpOnly: true, Secure: isHTTPSRequest(r), SameSite: http.SameSiteStrictMode})
 			result["authenticated"] = true
 		}
 		writeJSON(w, 200, result)
@@ -218,6 +218,6 @@ func (a *api) createQRLogin(w http.ResponseWriter, r *http.Request) {
 	code := fmt.Sprintf("%06d", (uint32(sum[0])<<16|uint32(sum[1])<<8|uint32(sum[2]))%1000000)
 	item := &qrLogin{binding: sha256.Sum256([]byte(binding)), scanHash: sha256.Sum256([]byte(secret)), expires: now.Add(qrLifetime), status: "pending", code: code, device: device, ip: ip}
 	q.items[id] = item
-	http.SetCookie(w, &http.Cookie{Name: qrCookieName, Value: binding, Path: "/api/v1/auth/qr", MaxAge: int(qrLifetime.Seconds()), HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode})
+	http.SetCookie(w, &http.Cookie{Name: qrCookieName, Value: binding, Path: "/api/v1/auth/qr", MaxAge: int(qrLifetime.Seconds()), HttpOnly: true, Secure: isHTTPSRequest(r), SameSite: http.SameSiteStrictMode})
 	writeJSON(w, 200, map[string]any{"id": id, "scan_secret": secret, "expires_at": item.expires.UTC().Format(time.RFC3339), "confirmation_code": code})
 }

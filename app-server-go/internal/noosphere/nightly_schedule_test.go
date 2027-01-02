@@ -51,8 +51,9 @@ func TestEnsureAndSyncRealmNightlyScheduleAndSensoryYield(t *testing.T) {
 	// 2. SyncRealmNightlyScheduleTimes + PUT /api/v1/noosphere/schedule updates DailyTime & NextRunAt
 	fixedNow := time.Date(2026, 12, 8, 3, 5, 0, 0, time.Local)
 	h := NewHandler(Options{
-		Store: st,
-		Now:   func() time.Time { return fixedNow },
+		Store:      st,
+		Now:        func() time.Time { return fixedNow },
+		Authorizer: allowAllAuth{},
 	})
 	triggeredID := ""
 	h.SetScheduleRunner(func(_ context.Context, scheduleID string) (map[string]any, error) {

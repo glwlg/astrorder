@@ -16,7 +16,7 @@ import (
 )
 
 // CurrentSchemaVersion is the schema version understood by this package.
-const CurrentSchemaVersion = 18
+const CurrentSchemaVersion = 19
 
 // SchemaMode controls whether opening a store may migrate its schema.
 type SchemaMode uint8
@@ -38,6 +38,7 @@ type Options struct {
 // Store owns the App SQLite connection pool and registered frame projections.
 type Store struct {
 	db             *sql.DB
+	readDB         *sql.DB
 	path           string
 	eventRetention int64
 	projections    map[string]*Projector
@@ -115,11 +116,36 @@ func OpenWithOptions(path string, options Options) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	readDB, readErr := sql.Open("sqlite", sqliteReadOnlyDSN(absolute))
+	if readErr != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open read pool: %w", readErr)
+	}
+	readDB.SetMaxOpenConns(maxOpen)
+	readDB.SetMaxIdleConns(maxOpen)
+	if pingErr := readDB.Ping(); pingErr != nil {
+		_ = readDB.Close()
+		_ = db.Close()
+		return nil, fmt.Errorf("open read pool: %w", pingErr)
+	}
+	store.readDB = readDB
 	return store, nil
 }
 
 func sqliteDSN(path string) string {
 	return sqliteDSNWithMode(path, SchemaMigrate)
+}
+
+func sqliteReadOnlyDSN(path string) string {
+	fileURL := &url.URL{Scheme: "file", Opaque: filepath.ToSlash(path)}
+	query := fileURL.Query()
+	query.Set("mode", "ro")
+	query.Add("_pragma", "busy_timeout(30000)")
+	query.Add("_pragma", "query_only(1)")
+	query.Add("_pragma", "cache_size(-65536)")
+	query.Add("_pragma", "temp_store(MEMORY)")
+	fileURL.RawQuery = query.Encode()
+	return fileURL.String()
 }
 
 func sqliteDSNWithMode(path string, mode SchemaMode) string {
@@ -147,12 +173,45 @@ func (s *Store) Close() error {
 	if s == nil || s.db == nil {
 		return nil
 	}
+	var readErr error
+	if s.readDB != nil && s.readDB != s.db {
+		readErr = s.readDB.Close()
+		s.readDB = nil
+	}
 	_, _ = s.db.Exec("PRAGMA optimize")
-	return s.db.Close()
+	writeErr := s.db.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	return readErr
+}
+
+func (s *Store) readPool() *sql.DB {
+	if s.readDB != nil {
+		return s.readDB
+	}
+	return s.db
 }
 
 // DB exposes the underlying pool for integration code that needs typed SQL.
 func (s *Store) DB() *sql.DB { return s.db }
+
+// WithReadTx runs fn inside one consistent read-only WAL snapshot transaction
+// without acquiring a SQLite writer lock.
+func (s *Store) WithReadTx(ctx context.Context, fn func(*sql.Tx) error) error {
+	if fn == nil {
+		return errors.New("transaction callback is required")
+	}
+	tx, err := s.readPool().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
 // WithTx runs fn in one transaction and rolls back on any returned error.
 func (s *Store) WithTx(ctx context.Context, fn func(*sql.Tx) error) error {

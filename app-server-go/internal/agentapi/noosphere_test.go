@@ -264,7 +264,7 @@ func TestAgentMindScheduleDeleteCalibrateBatchAndReflexIsolation(t *testing.T) {
 		t.Fatalf("expected enriched RealmID=realm_work & 2 Entities, got %+v", batchResp)
 	}
 
-	// 2. Capture time-blocking work event & verify privacy-safe mind.schedule from life realm
+	// 2. Capture time-blocking work event & verify NS-10 strict-isolation filtering + shared bridging
 	futureDate := time.Now().AddDate(0, 0, 2).Format("2006-01-02")
 	addMemRaw, err := h.Invoke(ctx, "mind.memories.add", map[string]any{
 		"realm":          "work",
@@ -281,6 +281,29 @@ func TestAgentMindScheduleDeleteCalibrateBatchAndReflexIsolation(t *testing.T) {
 	savedMem := addMemRaw.(map[string]any)["memory"].(noosphere.Memory)
 	if savedMem.ScheduledDate != futureDate || savedMem.TimeRange != "09:00-12:00" || !savedMem.TimeBlocking {
 		t.Fatalf("expected structured schedule fields persisted, got %+v", savedMem)
+	}
+
+	// Default realm_work has Isolation="strict": cross-realm mind.schedule from realm_life MUST NOT leak it.
+	strictSchedRaw, err := h.Invoke(ctx, "mind.schedule", map[string]any{"realm": "life", "days": 14})
+	if err != nil {
+		t.Fatalf("mind.schedule (strict) failed: %v", err)
+	}
+	strictSchedBytes, _ := json.Marshal(strictSchedRaw)
+	if strings.Contains(string(strictSchedBytes), "周日机房演练值守") {
+		t.Fatalf("strict-isolation realm_work MUST NOT leak into realm_life schedule: %s", string(strictSchedBytes))
+	}
+
+	// Once realm_work is explicitly marked Isolation="shared", privacy-safe title+date bridges without body.
+	repo := noosphere.NewRepository(st, nil)
+	if realms, rErr := repo.ListRealms(ctx); rErr == nil {
+		for _, rm := range realms {
+			if rm.ID == "realm_work" {
+				rm.Isolation = "shared"
+				if _, uErr := repo.UpsertRealm(ctx, rm); uErr != nil {
+					t.Fatalf("UpsertRealm realm_work shared: %v", uErr)
+				}
+			}
+		}
 	}
 
 	schedRaw, err := h.Invoke(ctx, "mind.schedule", map[string]any{"realm": "life", "days": 14})

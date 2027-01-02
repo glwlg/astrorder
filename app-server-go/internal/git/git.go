@@ -24,6 +24,7 @@ import (
 
 const (
 	maxJSONBody          = 1024 * 1024
+	maxUntrackedDiffBytes = 2 << 20 // 2 MiB
 	gitStatusCacheTTL    = 5 * time.Second
 	gitStatusStaleTTL    = 60 * time.Second
 	gitWorktreesCacheTTL = 15 * time.Second
@@ -44,6 +45,9 @@ func Registrations() []Registration {
 		{Kind: "http", Method: http.MethodGet, Path: "/api/v1/git/status", Auth: "browser", Owner: "go-app"},
 		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/git/branch", Auth: "browser", Owner: "go-app"},
 		{Kind: "http", Method: http.MethodGet, Path: "/api/v1/git/diff-raw", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/git/stage", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/git/unstage", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/git/discard", Auth: "browser", Owner: "go-app"},
 		{Kind: "http", Method: http.MethodGet, Path: "/api/v1/git/worktrees", Auth: "browser", Owner: "go-app"},
 		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/git/worktrees", Auth: "browser", Owner: "go-app"},
 		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/git/worktrees/remove", Auth: "browser", Owner: "go-app"},
@@ -254,6 +258,12 @@ func (h *Handler) ServeHTTP(response http.ResponseWriter, request *http.Request)
 		err = h.branch(response, request)
 	case "/api/v1/git/diff-raw":
 		err = h.diff(response, request)
+	case "/api/v1/git/stage":
+		err = h.stage(response, request)
+	case "/api/v1/git/unstage":
+		err = h.unstage(response, request)
+	case "/api/v1/git/discard":
+		err = h.discard(response, request)
 	case "/api/v1/git/worktrees":
 		if request.Method == http.MethodGet {
 			err = h.listWorktrees(response, request)
@@ -285,9 +295,15 @@ func (h *Handler) ServeHTTP(response http.ResponseWriter, request *http.Request)
 }
 
 type changedFile struct {
-	Path   string `json:"path"`
-	Status string `json:"status"`
-	Staged bool   `json:"staged"`
+	Path           string `json:"path"`
+	OldPath        string `json:"old_path,omitempty"`
+	Status         string `json:"status"`
+	IndexStatus    string `json:"index_status,omitempty"`
+	WorktreeStatus string `json:"worktree_status,omitempty"`
+	Staged         bool   `json:"staged"`
+	Unstaged       bool   `json:"unstaged"`
+	Insertions     int    `json:"insertions"`
+	Deletions      int    `json:"deletions"`
 }
 
 type statusResponse struct {
@@ -439,6 +455,7 @@ func computeGitStatus(ctx context.Context, resolved targetfs.Resolved, baseBranc
 		return statusResponse{}, err
 	}
 	insertions, deletions := 0, 0
+	perFileStats := make(map[string]fileNumstat)
 	for _, entry := range []struct {
 		result targetfs.GitResult
 		err    error
@@ -452,12 +469,24 @@ func computeGitStatus(ctx context.Context, resolved targetfs.Resolved, baseBranc
 		if entry.result.ExitCode != 0 {
 			return statusResponse{}, gitStatusError(entry.result)
 		}
-		added, removed, parseErr := parseNumstat(entry.result.Stdout)
+		added, removed, byFile, parseErr := parseNumstatByFile(entry.result.Stdout)
 		if parseErr != nil {
 			return statusResponse{}, parseErr
 		}
 		insertions += added
 		deletions += removed
+		for filePath, stat := range byFile {
+			cur := perFileStats[filePath]
+			cur.insertions += stat.insertions
+			cur.deletions += stat.deletions
+			perFileStats[filePath] = cur
+		}
+	}
+	for i := range files {
+		if stat, ok := perFileStats[files[i].Path]; ok {
+			files[i].Insertions = stat.insertions
+			files[i].Deletions = stat.deletions
+		}
 	}
 	ahead, behind := 0, 0
 	if ranAheadBehind {
@@ -535,46 +564,124 @@ func (h *Handler) diff(response http.ResponseWriter, request *http.Request) erro
 		path = clean
 	}
 	base := query.Get("base_branch")
-	result, err := runGit(request.Context(), resolved, targetfs.GitRequest{Operation: targetfs.GitDiff, Workspace: resolved.Workspace, Path: path, BaseBranch: base})
-	if err != nil {
-		return err
+	scope := strings.ToLower(strings.TrimSpace(query.Get("scope")))
+	switch scope {
+	case "", "all", "staged", "unstaged":
+	default:
+		return &targetfs.Error{Status: 400, Code: "invalid_git_scope", Detail: "scope must be all, staged, or unstaged"}
 	}
-	if result.ExitCode != 0 {
-		return gitCommandError(result)
-	}
-	output := result.Stdout
-	if len(bytes.TrimSpace(output)) == 0 && base == "" {
-		result, err = runGit(request.Context(), resolved, targetfs.GitRequest{Operation: targetfs.GitDiff, Workspace: resolved.Workspace, Path: path, Cached: true})
-		if err != nil {
-			return err
+
+	var output []byte
+	ctx := request.Context()
+
+	switch {
+	case base != "":
+		result, runErr := runGit(ctx, resolved, targetfs.GitRequest{Operation: targetfs.GitDiff, Workspace: resolved.Workspace, Path: path, BaseBranch: base})
+		if runErr != nil {
+			return runErr
 		}
 		if result.ExitCode != 0 {
 			return gitCommandError(result)
 		}
 		output = result.Stdout
+		if len(bytes.TrimSpace(output)) == 0 && path != "" {
+			untrackedOut, handled, uErr := h.diffUntrackedIfApplicable(ctx, resolved, path, true)
+			if uErr != nil {
+				return uErr
+			}
+			if handled {
+				output = untrackedOut
+			}
+		}
+
+	case scope == "staged":
+		result, runErr := runGit(ctx, resolved, targetfs.GitRequest{Operation: targetfs.GitDiff, Workspace: resolved.Workspace, Path: path, Cached: true})
+		if runErr != nil {
+			return runErr
+		}
+		if result.ExitCode != 0 {
+			return gitCommandError(result)
+		}
+		output = result.Stdout
+		if len(bytes.TrimSpace(output)) == 0 && path != "" {
+			statusResult, statusErr := runGit(ctx, resolved, targetfs.GitRequest{Operation: targetfs.GitPathStatus, Workspace: resolved.Workspace, Path: path})
+			if statusErr != nil {
+				return statusErr
+			}
+			if statusResult.ExitCode != 0 {
+				return gitCommandError(statusResult)
+			}
+			if len(bytes.TrimSpace(statusResult.Stdout)) == 0 {
+				return &targetfs.Error{Status: 404, Code: "git_path_not_found", Detail: "Git path was not found"}
+			}
+		}
+
+	case scope == "unstaged":
+		result, runErr := runGit(ctx, resolved, targetfs.GitRequest{Operation: targetfs.GitDiff, Workspace: resolved.Workspace, Path: path, Cached: false})
+		if runErr != nil {
+			return runErr
+		}
+		if result.ExitCode != 0 {
+			return gitCommandError(result)
+		}
+		output = result.Stdout
+		if len(bytes.TrimSpace(output)) == 0 && path != "" {
+			untrackedOut, handled, uErr := h.diffUntrackedIfApplicable(ctx, resolved, path, false)
+			if uErr != nil {
+				return uErr
+			}
+			if handled {
+				output = untrackedOut
+			}
+		}
+
+	default:
+		// scope == "" or "all": combine staged + unstaged via `git diff HEAD` when both exist.
+		unstagedRes, unstagedErr := runGit(ctx, resolved, targetfs.GitRequest{Operation: targetfs.GitDiff, Workspace: resolved.Workspace, Path: path, Cached: false})
+		if unstagedErr != nil {
+			return unstagedErr
+		}
+		if unstagedRes.ExitCode != 0 {
+			return gitCommandError(unstagedRes)
+		}
+		stagedRes, stagedErr := runGit(ctx, resolved, targetfs.GitRequest{Operation: targetfs.GitDiff, Workspace: resolved.Workspace, Path: path, Cached: true})
+		if stagedErr != nil {
+			return stagedErr
+		}
+		if stagedRes.ExitCode != 0 {
+			return gitCommandError(stagedRes)
+		}
+		hasUnstaged := len(bytes.TrimSpace(unstagedRes.Stdout)) > 0
+		hasStaged := len(bytes.TrimSpace(stagedRes.Stdout)) > 0
+		switch {
+		case hasUnstaged && hasStaged:
+			headRes, headErr := runGit(ctx, resolved, targetfs.GitRequest{Operation: targetfs.GitDiff, Workspace: resolved.Workspace, Path: path, AgainstHead: true})
+			if headErr == nil && headRes.ExitCode == 0 && len(bytes.TrimSpace(headRes.Stdout)) > 0 {
+				output = headRes.Stdout
+			} else {
+				var combined bytes.Buffer
+				combined.Write(stagedRes.Stdout)
+				if len(stagedRes.Stdout) > 0 && stagedRes.Stdout[len(stagedRes.Stdout)-1] != '\n' {
+					combined.WriteByte('\n')
+				}
+				combined.Write(unstagedRes.Stdout)
+				output = combined.Bytes()
+			}
+		case hasUnstaged:
+			output = unstagedRes.Stdout
+		case hasStaged:
+			output = stagedRes.Stdout
+		case path != "":
+			untrackedOut, handled, uErr := h.diffUntrackedIfApplicable(ctx, resolved, path, true)
+			if uErr != nil {
+				return uErr
+			}
+			if handled {
+				output = untrackedOut
+			}
+		}
 	}
-	if len(bytes.TrimSpace(output)) == 0 && path != "" {
-		statusResult, statusErr := runGit(request.Context(), resolved, targetfs.GitRequest{Operation: targetfs.GitPathStatus, Workspace: resolved.Workspace, Path: path})
-		if statusErr != nil {
-			return statusErr
-		}
-		if statusResult.ExitCode != 0 {
-			return gitCommandError(statusResult)
-		}
-		if !isUntracked(statusResult.Stdout) {
-			return &targetfs.Error{Status: 404, Code: "git_path_not_found", Detail: "Git path was not found"}
-		}
-		readResult, readErr := resolved.FileSystem.Read(request.Context(), filepath.Join(resolved.Workspace, filepath.FromSlash(path)))
-		if readErr != nil {
-			return readErr
-		}
-		defer readResult.Reader.Close()
-		content, readErr := io.ReadAll(readResult.Reader)
-		if readErr != nil {
-			return &targetfs.Error{Status: 500, Code: "read_failed", Detail: "Failed to read untracked file", Err: readErr}
-		}
-		output = untrackedDiff(path, content)
-	}
+
 	if len(bytes.TrimSpace(output)) == 0 {
 		output = []byte("No changes detected.")
 	}
@@ -584,8 +691,237 @@ func (h *Handler) diff(response http.ResponseWriter, request *http.Request) erro
 	return err
 }
 
+func (h *Handler) diffUntrackedIfApplicable(ctx context.Context, resolved targetfs.Resolved, path string, requireUntracked bool) ([]byte, bool, error) {
+	statusResult, statusErr := runGit(ctx, resolved, targetfs.GitRequest{Operation: targetfs.GitPathStatus, Workspace: resolved.Workspace, Path: path})
+	if statusErr != nil {
+		return nil, false, statusErr
+	}
+	if statusResult.ExitCode != 0 {
+		return nil, false, gitCommandError(statusResult)
+	}
+	if !isUntracked(statusResult.Stdout) {
+		if requireUntracked || len(bytes.TrimSpace(statusResult.Stdout)) == 0 {
+			return nil, false, &targetfs.Error{Status: 404, Code: "git_path_not_found", Detail: "Git path was not found"}
+		}
+		return nil, false, nil
+	}
+	readResult, readErr := resolved.FileSystem.Read(ctx, targetfs.JoinPath(resolved, resolved.Workspace, path))
+	if readErr != nil {
+		return nil, false, readErr
+	}
+	defer readResult.Reader.Close()
+	content, readErr := io.ReadAll(io.LimitReader(readResult.Reader, maxUntrackedDiffBytes+1))
+	if readErr != nil {
+		return nil, false, &targetfs.Error{Status: 500, Code: "read_failed", Detail: "Failed to read untracked file", Err: readErr}
+	}
+	if bytes.IndexByte(content, 0) >= 0 {
+		return []byte(fmt.Sprintf("Binary files /dev/null and b/%s differ\n", path)), true, nil
+	}
+	if len(content) > maxUntrackedDiffBytes {
+		return []byte(fmt.Sprintf("diff --git a/%s b/%s\nnew file mode 100644\n--- /dev/null\n+++ b/%s\nUntracked file exceeds %d MiB preview limit; diff omitted.\n", path, path, path, maxUntrackedDiffBytes>>20)), true, nil
+	}
+	return untrackedDiff(path, content), true, nil
+}
+
+type fileDeleter interface {
+	Delete(context.Context, targetfs.DeleteRequest) error
+}
+
+func collectGitPaths(single string, many []string) ([]string, error) {
+	raw := make([]string, 0, len(many)+1)
+	if strings.TrimSpace(single) != "" {
+		raw = append(raw, single)
+	}
+	raw = append(raw, many...)
+	seen := make(map[string]bool, len(raw))
+	cleaned := make([]string, 0, len(raw))
+	for _, item := range raw {
+		clean, err := cleanGitPath(item)
+		if err != nil {
+			return nil, err
+		}
+		if !seen[clean] {
+			seen[clean] = true
+			cleaned = append(cleaned, clean)
+		}
+	}
+	return cleaned, nil
+}
+
+func (h *Handler) publishStatusChanged(ctx context.Context, resolved targetfs.Resolved, action string) error {
+	if h.options.Publisher == nil {
+		return nil
+	}
+	if err := h.options.Publisher.Publish(ctx, "git.status.changed", map[string]any{
+		"workspace":     resolved.Workspace,
+		"connection_id": resolved.ConnectionID,
+		"action":        action,
+	}); err != nil {
+		return &targetfs.Error{Status: 500, Code: "publish_failed", Detail: "Git status change could not be published", Err: err}
+	}
+	return nil
+}
+
+func (h *Handler) stage(response http.ResponseWriter, request *http.Request) error {
+	var payload struct {
+		Workspace    string   `json:"workspace"`
+		SessionID    string   `json:"session_id"`
+		ConnectionID string   `json:"connection_id"`
+		Path         string   `json:"path"`
+		Paths        []string `json:"paths"`
+		All          bool     `json:"all"`
+	}
+	if err := decodeJSON(response, request, &payload); err != nil {
+		return err
+	}
+	paths, err := collectGitPaths(payload.Path, payload.Paths)
+	if err != nil {
+		return err
+	}
+	if !payload.All && len(paths) == 0 {
+		return &targetfs.Error{Status: 400, Code: "git_path_required", Detail: "At least one path or all=true is required"}
+	}
+	resolved, err := h.resolve(request, payload.Workspace, payload.SessionID, payload.ConnectionID)
+	if err != nil {
+		return err
+	}
+	result, err := runGit(request.Context(), resolved, targetfs.GitRequest{
+		Operation: targetfs.GitStage,
+		Workspace: resolved.Workspace,
+		Paths:     paths,
+		All:       payload.All,
+	})
+	if err != nil {
+		return err
+	}
+	if result.ExitCode != 0 {
+		return gitCommandError(result)
+	}
+	h.invalidateConnectionCache(resolved.ConnectionID)
+	if err := h.publishStatusChanged(request.Context(), resolved, "stage"); err != nil {
+		return err
+	}
+	writeJSON(response, http.StatusOK, map[string]string{"status": "ok"})
+	return nil
+}
+
+func (h *Handler) unstage(response http.ResponseWriter, request *http.Request) error {
+	var payload struct {
+		Workspace    string   `json:"workspace"`
+		SessionID    string   `json:"session_id"`
+		ConnectionID string   `json:"connection_id"`
+		Path         string   `json:"path"`
+		Paths        []string `json:"paths"`
+		All          bool     `json:"all"`
+	}
+	if err := decodeJSON(response, request, &payload); err != nil {
+		return err
+	}
+	paths, err := collectGitPaths(payload.Path, payload.Paths)
+	if err != nil {
+		return err
+	}
+	if !payload.All && len(paths) == 0 {
+		return &targetfs.Error{Status: 400, Code: "git_path_required", Detail: "At least one path or all=true is required"}
+	}
+	resolved, err := h.resolve(request, payload.Workspace, payload.SessionID, payload.ConnectionID)
+	if err != nil {
+		return err
+	}
+	result, err := runGit(request.Context(), resolved, targetfs.GitRequest{
+		Operation: targetfs.GitUnstage,
+		Workspace: resolved.Workspace,
+		Paths:     paths,
+		All:       payload.All,
+	})
+	if err != nil {
+		return err
+	}
+	if result.ExitCode != 0 {
+		return gitCommandError(result)
+	}
+	h.invalidateConnectionCache(resolved.ConnectionID)
+	if err := h.publishStatusChanged(request.Context(), resolved, "unstage"); err != nil {
+		return err
+	}
+	writeJSON(response, http.StatusOK, map[string]string{"status": "ok"})
+	return nil
+}
+
+func (h *Handler) discard(response http.ResponseWriter, request *http.Request) error {
+	var payload struct {
+		Workspace    string   `json:"workspace"`
+		SessionID    string   `json:"session_id"`
+		ConnectionID string   `json:"connection_id"`
+		Path         string   `json:"path"`
+		Paths        []string `json:"paths"`
+		Untracked    bool     `json:"untracked"`
+	}
+	if err := decodeJSON(response, request, &payload); err != nil {
+		return err
+	}
+	paths, err := collectGitPaths(payload.Path, payload.Paths)
+	if err != nil {
+		return err
+	}
+	if len(paths) == 0 {
+		return &targetfs.Error{Status: 400, Code: "git_path_required", Detail: "At least one path is required"}
+	}
+	resolved, err := h.resolve(request, payload.Workspace, payload.SessionID, payload.ConnectionID)
+	if err != nil {
+		return err
+	}
+	ctx := request.Context()
+	if payload.Untracked {
+		deleter, ok := resolved.FileSystem.(fileDeleter)
+		if !ok {
+			return &targetfs.Error{Status: 501, Code: "delete_unsupported", Detail: "Current environment does not support deleting untracked files"}
+		}
+		for _, p := range paths {
+			statusResult, statusErr := runGit(ctx, resolved, targetfs.GitRequest{
+				Operation: targetfs.GitPathStatus,
+				Workspace: resolved.Workspace,
+				Path:      p,
+			})
+			if statusErr != nil {
+				return statusErr
+			}
+			if statusResult.ExitCode != 0 {
+				return gitCommandError(statusResult)
+			}
+			if !isUntracked(statusResult.Stdout) {
+				return &targetfs.Error{Status: 400, Code: "git_not_untracked", Detail: "Only untracked files can be deleted when untracked=true"}
+			}
+		}
+		for _, p := range paths {
+			fullPath := targetfs.JoinPath(resolved, resolved.Workspace, p)
+			if err := deleter.Delete(ctx, targetfs.DeleteRequest{Path: fullPath}); err != nil {
+				return err
+			}
+		}
+	} else {
+		result, runErr := runGit(ctx, resolved, targetfs.GitRequest{
+			Operation: targetfs.GitDiscard,
+			Workspace: resolved.Workspace,
+			Paths:     paths,
+		})
+		if runErr != nil {
+			return runErr
+		}
+		if result.ExitCode != 0 {
+			return gitCommandError(result)
+		}
+	}
+	h.invalidateConnectionCache(resolved.ConnectionID)
+	if err := h.publishStatusChanged(ctx, resolved, "discard"); err != nil {
+		return err
+	}
+	writeJSON(response, http.StatusOK, map[string]string{"status": "ok"})
+	return nil
+}
+
 func cleanGitPath(value string) (string, error) {
-	if strings.ContainsRune(value, 0) || filepath.IsAbs(value) {
+	if strings.ContainsRune(value, 0) || filepath.IsAbs(value) || (len(value) >= 2 && value[1] == ':') || strings.HasPrefix(value, `/`) || strings.HasPrefix(value, `\\`) {
 		return "", &targetfs.Error{Status: 400, Code: "invalid_git_path", Detail: "Git path must be relative to the workspace"}
 	}
 	clean := filepath.Clean(value)
@@ -626,6 +962,24 @@ func parseBranches(output []byte) (string, []string) {
 	return current, branches
 }
 
+func classifyGitFileStatus(x, y byte) string {
+	if x == '?' && y == '?' {
+		return "untracked"
+	}
+	switch {
+	case x == 'R' || y == 'R':
+		return "renamed"
+	case x == 'C' || y == 'C':
+		return "copied"
+	case x == 'A' || y == 'A':
+		return "added"
+	case x == 'D' || y == 'D':
+		return "deleted"
+	default:
+		return "modified"
+	}
+}
+
 func parseStatus(output []byte) ([]changedFile, int, int, int, error) {
 	if len(output) == 0 {
 		return []changedFile{}, 0, 0, 0, nil
@@ -642,39 +996,69 @@ func parseStatus(output []byte) ([]changedFile, int, int, int, error) {
 			return nil, 0, 0, 0, &targetfs.Error{Status: 502, Code: "invalid_git_status", Detail: "Git returned malformed status output"}
 		}
 		x, y := field[0], field[1]
-		path := string(field[3:])
-		if x == 'R' || x == 'C' {
+		newPath := string(field[3:])
+		oldPath := ""
+		if x == 'R' || x == 'C' || y == 'R' || y == 'C' {
 			if index+1 >= len(fields) || len(fields[index+1]) == 0 {
 				return nil, 0, 0, 0, &targetfs.Error{Status: 502, Code: "invalid_git_status", Detail: "Git returned an incomplete rename status"}
 			}
-			path = string(fields[index+1])
+			oldPath = string(fields[index+1])
 			index++
 		}
-		status := "modified"
-		isStaged := x != ' ' && x != '?'
+		indexStatus := ""
+		if x != ' ' {
+			indexStatus = string(x)
+		}
+		worktreeStatus := ""
+		if y != ' ' {
+			worktreeStatus = string(y)
+		}
+		isStaged := false
+		isUnstaged := false
 		if x == '?' && y == '?' {
 			untracked++
-			status = "untracked"
 		} else {
-			if isStaged {
+			if x != ' ' && x != '?' {
+				isStaged = true
 				staged++
-				status = "staged"
 			}
-			if y != ' ' {
+			if y != ' ' && y != '?' {
+				isUnstaged = true
 				unstaged++
-				if !isStaged {
-					status = "modified"
-				}
 			}
 		}
-		files = append(files, changedFile{Path: path, Status: status, Staged: isStaged})
+		files = append(files, changedFile{
+			Path:           newPath,
+			OldPath:        oldPath,
+			Status:         classifyGitFileStatus(x, y),
+			IndexStatus:    indexStatus,
+			WorktreeStatus: worktreeStatus,
+			Staged:         isStaged,
+			Unstaged:       isUnstaged,
+		})
 	}
 	return files, staged, unstaged, untracked, nil
 }
 
+type fileNumstat struct {
+	insertions int
+	deletions  int
+}
+
 func parseNumstat(output []byte) (int, int, error) {
+	ins, del, _, err := parseNumstatByFile(output)
+	return ins, del, err
+}
+
+func parseNumstatByFile(output []byte) (int, int, map[string]fileNumstat, error) {
 	insertions, deletions := 0, 0
-	for _, line := range strings.Split(strings.TrimRight(string(output), "\x00\r\n"), "\x00") {
+	byFile := make(map[string]fileNumstat)
+	if len(output) == 0 {
+		return 0, 0, byFile, nil
+	}
+	fields := bytes.Split(output, []byte{0})
+	for i := 0; i < len(fields); i++ {
+		line := string(fields[i])
 		if line == "" {
 			continue
 		}
@@ -682,22 +1066,37 @@ func parseNumstat(output []byte) (int, int, error) {
 		if len(parts) < 3 {
 			continue
 		}
+		added, removed := 0, 0
 		if parts[0] != "-" {
 			value, err := strconv.Atoi(parts[0])
 			if err != nil {
-				return 0, 0, &targetfs.Error{Status: 502, Code: "invalid_git_numstat", Detail: "Git returned malformed insertion count", Err: err}
+				return 0, 0, nil, &targetfs.Error{Status: 502, Code: "invalid_git_numstat", Detail: "Git returned malformed insertion count", Err: err}
 			}
-			insertions += value
+			added = value
 		}
 		if parts[1] != "-" {
 			value, err := strconv.Atoi(parts[1])
 			if err != nil {
-				return 0, 0, &targetfs.Error{Status: 502, Code: "invalid_git_numstat", Detail: "Git returned malformed deletion count", Err: err}
+				return 0, 0, nil, &targetfs.Error{Status: 502, Code: "invalid_git_numstat", Detail: "Git returned malformed deletion count", Err: err}
 			}
-			deletions += value
+			removed = value
+		}
+		filePath := parts[2]
+		if filePath == "" && i+2 < len(fields) {
+			// Under -z, renamed/copied entries emit: "<added>\t<deleted>\t\0<old_path>\0<new_path>\0"
+			filePath = string(fields[i+2])
+			i += 2
+		}
+		insertions += added
+		deletions += removed
+		if filePath != "" {
+			cur := byFile[filePath]
+			cur.insertions += added
+			cur.deletions += removed
+			byFile[filePath] = cur
 		}
 	}
-	return insertions, deletions, nil
+	return insertions, deletions, byFile, nil
 }
 
 func parseAheadBehind(output []byte) (int, int) {

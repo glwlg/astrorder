@@ -318,7 +318,7 @@ func (r *Repository) buildResolvedDelegationRoutes(ctx context.Context, s *selfS
 	}
 	brainTrust := "external"
 	if s != nil {
-		brainTrust = govCfg.ChannelTrust(s.attention.AgentID, s.attention.AgentKind, s.attention.AgentModel)
+		brainTrust = r.selfBrainTrust(ctx, s)
 	}
 	if s == nil || len(s.attention.DelegationRoutes) == 0 {
 		return nil, brainTrust
@@ -670,97 +670,160 @@ func (r *Repository) readSelfAgenda(ctx context.Context, connID string) string {
 }
 
 // buildNativeWorldPulse feeds the native digital twin real live metadata from
-// Astrorder (projects, active sessions, open todos, bots, own delegated children,
-// and own AGENDA.md) without leaking raw chat bodies or high-sensitivity content.
+// Astrorder (authorized projects, active sessions, open todos, own delegated children,
+// and own AGENDA.md) strictly scoped to authorized realms and channel trust boundaries.
 func (r *Repository) buildNativeWorldPulse(ctx context.Context, s *selfSession) map[string]any {
 	if r == nil || r.store == nil || s == nil {
 		return nil
 	}
+	if s.Sources == nil || len(s.realmList) == 0 {
+		if err := r.selfSources(ctx, s); err != nil {
+			return nil
+		}
+	}
 	pulse := map[string]any{}
-	selfHosted := r.selfBrainIsSelfHosted(ctx, s)
-	if rows, err := r.store.DB().QueryContext(ctx, `
-		SELECT COALESCE(name, workspace), COALESCE(tags, ''), COALESCE(sensitivity, 'normal')
-		FROM projects
-		WHERE COALESCE(archived, 0) = 0
-		ORDER BY COALESCE(updated_at, created_at) DESC
-		LIMIT 12`); err == nil {
-		defer rows.Close()
+	brainTrust := r.selfBrainTrust(ctx, s)
+	selfHosted := brainTrust == "self_hosted"
+	gov, err := r.store.ReadProjectGovernance(ctx)
+	if err != nil {
+		gov = store.DefaultProjectGovernanceConfig()
+	}
+	isSensitiveText := func(pathOrWS, text string) bool {
+		if selfHosted {
+			return len(store.MatchSensitivityRules(gov.SensitivityRules, "", pathOrWS, text)) > 0
+		}
+		return store.EvaluateSensitivity(gov, "", "", "", pathOrWS, text, nil).Hit
+	}
+
+	if projects, projErr := r.observedProjects(ctx, s, s.realmList, gov); projErr == nil && len(projects) > 0 {
+		seenProj := map[string]bool{}
+		nameToProj := map[string]observedProject{}
+		ambiguousNames := map[string]bool{}
+		uniqueList := make([]observedProject, 0, len(projects))
+		for _, p := range projects {
+			dedupeKey := p.realm + "\x00" + p.workspace + "\x00" + p.name
+			if seenProj[dedupeKey] {
+				continue
+			}
+			seenProj[dedupeKey] = true
+			uniqueList = append(uniqueList, p)
+			if existing, exists := nameToProj[p.name]; exists && existing.workspace != p.workspace {
+				ambiguousNames[p.name] = true
+			} else {
+				nameToProj[p.name] = p
+			}
+		}
+		sort.Slice(uniqueList, func(i, j int) bool {
+			if uniqueList[i].name != uniqueList[j].name {
+				return uniqueList[i].name < uniqueList[j].name
+			}
+			return uniqueList[i].workspace < uniqueList[j].workspace
+		})
 		var projs []string
-		for rows.Next() {
-			var name, tags, sens string
-			if rows.Scan(&name, &tags, &sens) != nil {
-				continue
-			}
-			if !selfHosted && strings.EqualFold(strings.TrimSpace(sens), "high") {
-				continue
-			}
-			name = trimRunes(strings.TrimSpace(name), 48)
+		for _, p := range uniqueList {
+			name := trimRunes(strings.TrimSpace(p.name), 48)
 			if name == "" {
 				continue
 			}
-			if strings.TrimSpace(tags) != "" && tags != "[]" {
-				projs = append(projs, name+" ("+trimRunes(tags, 32)+")")
-			} else {
-				projs = append(projs, name)
+			projs = append(projs, name)
+			if len(projs) >= 12 {
+				break
 			}
 		}
 		if len(projs) > 0 {
 			pulse["active_projects"] = projs
 		}
-	}
-	if rows, err := r.store.DB().QueryContext(ctx, `
-		SELECT COALESCE(title, id), COALESCE(project_name, ''), COALESCE(status, 'idle'), COALESCE(updated_at, '')
-		FROM sessions
-		WHERE COALESCE(archived, 0) = 0 AND COALESCE(ephemeral, 0) = 0
-		  AND COALESCE(native_kind, '') NOT IN ('subagent', 'smoke', 'noosphere_self')
-		ORDER BY julianday(updated_at) DESC
-		LIMIT 10`); err == nil {
-		defer rows.Close()
-		var sessList []map[string]string
-		for rows.Next() {
-			var title, proj, status, updated string
-			if rows.Scan(&title, &proj, &status, &updated) != nil {
-				continue
-			}
-			title = trimRunes(strings.TrimSpace(title), 64)
-			if title == "" {
-				continue
-			}
-			item := map[string]string{"title": title, "status": status}
-			if strings.TrimSpace(proj) != "" {
-				item["project"] = trimRunes(strings.TrimSpace(proj), 32)
-			}
-			sessList = append(sessList, item)
-		}
-		if len(sessList) > 0 {
-			pulse["recent_sessions"] = sessList
-		}
-	}
-	if pref, err := r.store.GetPreference(ctx, "office:todos"); err == nil && pref.Exists && pref.Value != nil {
-		if raw, mErr := json.Marshal(pref.Value); mErr == nil {
-			var todos []struct {
-				Text     string `json:"text"`
-				Status   string `json:"status"`
-				Priority string `json:"priority"`
-				Project  string `json:"project"`
-			}
-			if json.Unmarshal(raw, &todos) == nil {
-				var open []string
-				for _, td := range todos {
-					if td.Status == "done" || strings.TrimSpace(td.Text) == "" {
-						continue
-					}
-					line := trimRunes(strings.TrimSpace(td.Text), 64)
-					if td.Project != "" {
-						line = "[" + trimRunes(td.Project, 20) + "] " + line
-					}
-					open = append(open, line)
-					if len(open) >= 8 {
-						break
-					}
+
+		if rows, err := r.store.DB().QueryContext(ctx, `
+			SELECT p.id, COALESCE(s.title, s.id), COALESCE(p.project_name, s.project_name, ''), COALESCE(s.status, 'idle'), COALESCE(s.updated_at, '')
+			FROM sessions s
+			JOIN projects p
+			  ON p.source_id = s.source_id
+			 AND p.project_id = s.project_id
+			 AND coalesce(p.connection_id, '') = coalesce(s.connection_id, '')
+			 AND p.workspace = s.workspace
+			WHERE COALESCE(s.archived, 0) = 0
+			  AND COALESCE(s.ephemeral, 0) = 0
+			  AND COALESCE(s.native_kind, '') NOT IN ('subagent', 'smoke', 'noosphere_self')
+			  AND s.title NOT LIKE '识海化身%'
+			  AND s.title NOT LIKE 'noosphere avatar%'
+			ORDER BY julianday(s.updated_at) DESC
+			LIMIT 40`); err == nil {
+			defer rows.Close()
+			var sessList []map[string]string
+			for rows.Next() {
+				var pid, title, projName, status, updated string
+				if rows.Scan(&pid, &title, &projName, &status, &updated) != nil {
+					continue
 				}
-				if len(open) > 0 {
-					pulse["open_todos"] = open
+				proj, ok := projects[pid]
+				if !ok {
+					continue
+				}
+				title = trimRunes(strings.TrimSpace(title), 64)
+				if title == "" || isSensitiveText(proj.workspace, title) {
+					continue
+				}
+				item := map[string]string{"title": title, "status": status}
+				displayProj := strings.TrimSpace(proj.name)
+				if displayProj == "" {
+					displayProj = strings.TrimSpace(projName)
+				}
+				if displayProj != "" {
+					item["project"] = trimRunes(displayProj, 32)
+				}
+				sessList = append(sessList, item)
+				if len(sessList) >= 10 {
+					break
+				}
+			}
+			if len(sessList) > 0 {
+				pulse["recent_sessions"] = sessList
+			}
+		}
+
+		if pref, err := r.store.GetPreference(ctx, "office:todos"); err == nil && pref.Exists && pref.Value != nil {
+			if raw, mErr := json.Marshal(pref.Value); mErr == nil {
+				var todos []struct {
+					Text       string `json:"text"`
+					Status     string `json:"status"`
+					Priority   string `json:"priority"`
+					Project    string `json:"project"`
+					ProjectKey string `json:"project_key"`
+					SourcePath string `json:"source_path"`
+				}
+				if json.Unmarshal(raw, &todos) == nil {
+					var open []string
+					for _, td := range todos {
+						if td.Status == "done" || strings.TrimSpace(td.Text) == "" {
+							continue
+						}
+						projKey := strings.TrimSpace(td.ProjectKey)
+						if projKey == "" {
+							projKey = strings.TrimSpace(td.Project)
+						}
+						if projKey == "" {
+							continue
+						}
+						proj, ok := projects[projKey]
+						if !ok && !ambiguousNames[projKey] {
+							proj, ok = nameToProj[projKey]
+						}
+						if !ok {
+							continue
+						}
+						if isSensitiveText(td.SourcePath, td.Text) || isSensitiveText(proj.workspace, td.Text) {
+							continue
+						}
+						line := "[" + trimRunes(proj.name, 20) + "] " + trimRunes(strings.TrimSpace(td.Text), 64)
+						open = append(open, line)
+						if len(open) >= 8 {
+							break
+						}
+					}
+					if len(open) > 0 {
+						pulse["open_todos"] = open
+					}
 				}
 			}
 		}

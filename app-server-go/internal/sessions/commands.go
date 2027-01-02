@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"sort"
 	"strings"
-	"sync"
 )
 
 type commandError struct {
@@ -205,10 +204,8 @@ func (h *Handler) submitStored(ctx context.Context, command map[string]any) (map
 	case "send", "enqueue":
 		// Keep the one-shot handoff claim serialized with native dispatch. Unknown
 		// outcomes retain the claim; only definitive rejection makes it pending.
-		lockValue, _ := nativeAttachLocks.LoadOrStore("handoff-send\x00"+aid+"\x00"+sid, &sync.Mutex{})
-		lock := lockValue.(*sync.Mutex)
-		lock.Lock()
-		defer lock.Unlock()
+		unlock := nativeAttachLocks.Lock("handoff-send\x00" + aid + "\x00" + sid)
+		defer unlock()
 		if err = h.ensureNativeBinding(ctx, session); err != nil {
 			if _, storageErr := setState("failed", err); storageErr != nil {
 				return nil, storageErr

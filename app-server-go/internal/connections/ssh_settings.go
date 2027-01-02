@@ -3,6 +3,8 @@ package connections
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -106,6 +108,16 @@ func validateSSHSettings(raw map[string]any) (map[string]any, error) {
 	}
 	if user := settings["user"].(string); user != "" && !sshNamePattern.MatchString(user) {
 		return nil, fmt.Errorf("invalid SSH username")
+	}
+	if settings["identity_file"] == "" {
+		if kp, err := sshText(raw, "key_path", 1024); err == nil && kp != "" {
+			settings["identity_file"] = kp
+		}
+	}
+	if idFile := settings["identity_file"].(string); strings.HasPrefix(idFile, "~/") || strings.HasPrefix(idFile, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+			settings["identity_file"] = filepath.Join(home, idFile[2:])
+		}
 	}
 	for _, key := range []string{"identity_file", "hermes_path", "workspace"} {
 		text := settings[key].(string)

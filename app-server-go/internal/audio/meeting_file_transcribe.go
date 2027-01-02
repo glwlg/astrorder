@@ -33,12 +33,13 @@ type DiarizedMeetingSegment struct {
 }
 
 type MeetingTranscribeResponse struct {
-	SessionID       string                   `json:"session_id"`
-	Text            string                   `json:"text"`
-	DurationSeconds int                      `json:"duration_seconds"`
-	VADEngine       string                   `json:"vad_engine"`
-	VoiceprintReady bool                     `json:"voiceprint_ready"`
-	Segments        []DiarizedMeetingSegment `json:"segments"`
+	SessionID       string                     `json:"session_id"`
+	Text            string                     `json:"text"`
+	DurationSeconds int                        `json:"duration_seconds"`
+	VADEngine       string                     `json:"vad_engine"`
+	VoiceprintReady bool                       `json:"voiceprint_ready"`
+	Segments        []DiarizedMeetingSegment   `json:"segments"`
+	AudioAttachment *NativeRecordingAttachment `json:"audio_attachment,omitempty"`
 }
 
 func formatMeetingClock(sec int) string {
@@ -71,6 +72,16 @@ func (s *Service) handleTranscribeMeeting(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	skipAttachment := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("skip_attachment")), "1") ||
+		strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("skip_attachment")), "true")
+	saveAttachmentIfNeeded := func() *NativeRecordingAttachment {
+		if skipAttachment {
+			return nil
+		}
+		att, _ := s.saveUploadedAudioAttachment(r.Context(), fileName, fileMime, fileData)
+		return att
+	}
+
 	pcm16, decErr := decodeAudioFileTo16kMonoPCM16(r.Context(), fileData, fileName, fileMime)
 	if decErr != nil {
 		// Graceful fallback for non-WAV files when ffmpeg is unavailable on host.
@@ -98,6 +109,7 @@ func (s *Service) handleTranscribeMeeting(w http.ResponseWriter, r *http.Request
 				VADEngine:       "fallback",
 				VoiceprintReady: s.voiceprint != nil && s.voiceprint.IsReady(),
 				Segments:        segs,
+				AudioAttachment: saveAttachmentIfNeeded(),
 			})
 			return
 		}
@@ -110,10 +122,14 @@ func (s *Service) handleTranscribeMeeting(w http.ResponseWriter, r *http.Request
 		writeJSONError(w, http.StatusBadGateway, "会议录音分段转写失败: "+err.Error())
 		return
 	}
+	resp.AudioAttachment = saveAttachmentIfNeeded()
 	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Service) transcribeMeetingPCM16(ctx context.Context, pcm16 []byte) (MeetingTranscribeResponse, error) {
+	if s == nil || s.plugin == nil {
+		return MeetingTranscribeResponse{}, errors.New("本地语音转写引擎未初始化")
+	}
 	durationSec := len(pcm16) / (VADSampleRate * 2)
 
 	vadCfg := VADConfig{
@@ -123,7 +139,15 @@ func (s *Service) transcribeMeetingPCM16(ctx context.Context, pcm16 []byte) (Mee
 		MaxSpeechDuration:  8.0,
 		WindowSize:         vadFrameSize,
 	}
-	vad, neural := s.voiceprint.NewVAD(vadCfg)
+	var (
+		vad    VADSession
+		neural bool
+	)
+	if s.voiceprint != nil {
+		vad, neural = s.voiceprint.NewVAD(vadCfg)
+	} else {
+		vad = NewAdaptiveVAD(vadCfg)
+	}
 	defer vad.Close()
 
 	vadEngine := "adaptive"
@@ -161,7 +185,10 @@ func (s *Service) transcribeMeetingPCM16(ctx context.Context, pcm16 []byte) (Mee
 		}
 	}
 
-	profiles, _ := s.speakerProfiles.List(ctx)
+	var profiles []SpeakerProfile
+	if s.speakerProfiles != nil {
+		profiles, _ = s.speakerProfiles.List(ctx)
+	}
 	diarizer := newMeetingDiarizer("", s.voiceprint, s.sessionCache, profiles)
 
 	segments := make([]DiarizedMeetingSegment, 0, len(chunks))
@@ -236,7 +263,14 @@ func (s *Service) handleVoiceprintPluginGet(w http.ResponseWriter, r *http.Reque
 		writeJSONError(w, failure.Status, failure.Detail)
 		return
 	}
-	count := s.speakerProfiles.Count(r.Context())
+	if s.voiceprint == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "本地声纹识别引擎未初始化")
+		return
+	}
+	count := 0
+	if s.speakerProfiles != nil {
+		count = s.speakerProfiles.Count(r.Context())
+	}
 	writeJSON(w, http.StatusOK, s.voiceprint.Status(count))
 }
 
@@ -249,8 +283,12 @@ func (s *Service) handleVoiceprintPluginPut(w http.ResponseWriter, r *http.Reque
 		writeJSONError(w, failure.Status, failure.Detail)
 		return
 	}
+	if s.voiceprint == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "本地声纹识别引擎未初始化")
+		return
+	}
 	var req localPluginUpdateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
@@ -265,7 +303,10 @@ func (s *Service) handleVoiceprintPluginPut(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
-	count := s.speakerProfiles.Count(r.Context())
+	count := 0
+	if s.speakerProfiles != nil {
+		count = s.speakerProfiles.Count(r.Context())
+	}
 	writeJSON(w, http.StatusOK, s.voiceprint.Status(count))
 }
 

@@ -92,9 +92,10 @@ func registerNoosphereConnectors(h *noosphere.Handler, deps noosphereConnectorDe
 		delegate:   deps.ConciergeDelegate,
 	})
 	h.RegisterConnector(&workspaceWatchToolConnector{
-		svc:      deps.WorkspaceWatch,
-		store:    deps.Store,
-		delegate: deps.ConciergeDelegate,
+		svc:        deps.WorkspaceWatch,
+		store:      deps.Store,
+		pluginGate: deps.PluginGate,
+		delegate:   deps.ConciergeDelegate,
 	})
 }
 
@@ -1660,9 +1661,10 @@ func (c *learningRadarToolConnector) ExecuteAction(ctx context.Context, req noos
 // ---------------------------------------------------------------------------
 
 type workspaceWatchToolConnector struct {
-	svc      *workspacewatch.Service
-	store    *store.Store
-	delegate concierge.SessionDelegator
+	svc        *workspacewatch.Service
+	store      *store.Store
+	pluginGate *PluginGate
+	delegate   concierge.SessionDelegator
 }
 
 func (c *workspaceWatchToolConnector) ID() string { return "workspace_watch" }
@@ -1738,21 +1740,31 @@ func (c *workspaceWatchToolConnector) Info(ctx context.Context) noosphere.Connec
 		Subtypes:    subtypes,
 	})
 
+	pluginEnabled := c.pluginGate == nil || c.pluginGate.IsEnabled(ctx, PluginWorkspaceMonitor)
 	info := noosphere.ConnectorInfo{
 		ID:          "workspace_watch",
 		Name:        "目录文件哨兵",
 		Description: "监控本地与远程工作区关键文件变更（含敏感度命中），一键派发 Agent 分析影响",
 		Icon:        "folder",
-		Available:   c.svc != nil || c.store != nil,
+		Available:   pluginEnabled && (c.svc != nil || c.store != nil),
 		Resources:   resources,
 	}
-	if !info.Available {
+	if !pluginEnabled {
+		info.UnavailableReason = "插件「监控室（workspace-monitor）」已停用，请在插件中心启用"
+	} else if !info.Available {
 		info.UnavailableReason = "目录文件哨兵服务未初始化"
 	}
 	return info
 }
 
 func (c *workspaceWatchToolConnector) ExecuteAction(ctx context.Context, req noosphere.ActionExecutionRequest) (noosphere.ActionExecutionResult, error) {
+	if c.pluginGate != nil && !c.pluginGate.IsEnabled(ctx, PluginWorkspaceMonitor) {
+		return noosphere.ActionExecutionResult{
+			OK:        false,
+			Error:     "插件「监控室（workspace-monitor）」已停用",
+			ErrorCode: "plugin_disabled",
+		}, nil
+	}
 	if isIgnoreDecisionOption(req.Option) {
 		return noosphere.ActionExecutionResult{OK: true, Detail: "已忽略该目录文件变更"}, nil
 	}

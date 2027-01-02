@@ -95,9 +95,10 @@ type ListResult struct {
 }
 
 type SearchRequest struct {
-	Root  string `json:"root"`
-	Query string `json:"query"`
-	Limit int    `json:"limit"`
+	Root          string `json:"root"`
+	Query         string `json:"query"`
+	Limit         int    `json:"limit"`
+	IncludeHidden bool   `json:"include_hidden,omitempty"`
 }
 
 type SearchItem struct {
@@ -135,6 +136,9 @@ const (
 	GitDiff        GitOperation = "diff"
 	GitPathStatus  GitOperation = "path_status"
 	GitCheckout    GitOperation = "checkout"
+	GitStage       GitOperation = "stage"
+	GitUnstage     GitOperation = "unstage"
+	GitDiscard     GitOperation = "discard"
 	// GitSnapshotReadonly is a typed, read-only composite operation: it returns
 	// a canonical JSON WorkspaceSnapshot in GitResult.Stdout. Local targets run
 	// it directly; remote targets run the identical operation inside the target
@@ -156,6 +160,9 @@ type GitRequest struct {
 	Operation       GitOperation `json:"operation"`
 	Workspace       string       `json:"workspace"`
 	Path            string       `json:"path,omitempty"`
+	Paths           []string     `json:"paths,omitempty"`
+	All             bool         `json:"all,omitempty"`
+	AgainstHead     bool         `json:"against_head,omitempty"`
 	BaseBranch      string       `json:"base_branch,omitempty"`
 	Branch          string       `json:"branch,omitempty"`
 	Cached          bool         `json:"cached,omitempty"`

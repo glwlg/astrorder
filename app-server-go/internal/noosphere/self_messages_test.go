@@ -44,7 +44,7 @@ func TestSelfMessagesDeliveryReplayReadReply(t *testing.T) {
 		t.Fatal(err)
 	}
 	events := &inboxEvents{}
-	opts := Options{Store: st, DataDir: t.TempDir(), Now: func() time.Time { return clock }, Publisher: events}
+	opts := Options{Store: st, DataDir: t.TempDir(), Now: func() time.Time { return clock }, Publisher: events, Authorizer: allowAllAuth{}}
 	h := NewHandler(opts)
 	if _, err := h.repo.SaveIdentity(ctx, Identity{OwnerName: "不应流出"}); err != nil {
 		t.Fatal(err)
@@ -177,7 +177,7 @@ func TestSelfMessagesDeliveryReplayReadReply(t *testing.T) {
 func TestSelfMessagesRealmRotationAndRevocation(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
-	h := NewHandler(Options{Store: st, DataDir: t.TempDir()})
+	h := NewHandler(Options{Store: st, DataDir: t.TempDir(), Authorizer: allowAllAuth{}})
 	ws := "/home/fixture/.astrorder/noosphere-realms/garden"
 	realm, err := h.repo.UpsertRealm(ctx, Realm{ID: "realm_garden", Slug: "garden", Name: "园艺", Isolation: "shared", ManagedWorkspace: ws})
 	if err != nil {

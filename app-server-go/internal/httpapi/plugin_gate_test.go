@@ -193,6 +193,9 @@ func TestHTTPAPIBuiltinPluginGatingSettingsToggleAndExtensionChangedEvent(t *tes
 		{PluginAnalyticsGateway, "/api/v1/analytics/config", false},
 		{PluginAgentAccounts, "/api/v1/agy-accounts", true},
 		{PluginIntegrations, "/api/v1/integrations", true},
+		{PluginGitLabCI, "/api/v1/gitlab/watch", false},
+		{PluginDBXViewer, "/api/v1/plugins/dbx-status", false},
+		{PluginWorkspaceMonitor, "/api/v1/workspace-watches", false},
 	}
 
 	// 0. Fresh-install defaults: core routes stay open, opt-in workspace plugins & concierge return 403!
@@ -262,6 +265,11 @@ func TestHTTPAPIBuiltinPluginGatingSettingsToggleAndExtensionChangedEvent(t *tes
 			PluginAnalyticsGateway: false,
 			PluginAgentAccounts:    false,
 			PluginIntegrations:     false,
+			PluginGitLabCI:         false,
+			PluginDBXViewer:        false,
+			PluginWorkspaceMonitor: false,
+			PluginColabCompute:     false,
+			PluginIMBridge:         false,
 		},
 	}
 	rawDisable, _ := json.Marshal(disablePayload)
@@ -309,6 +317,29 @@ func TestHTTPAPIBuiltinPluginGatingSettingsToggleAndExtensionChangedEvent(t *tes
 		t.Fatalf("expected /api/v1/model-sync/targets to be gated with 403, got %d %s", syncRec.Code, syncRec.Body.String())
 	}
 
+	// DBX exec & reverse-proxy routes MUST be gated with 403 when dbx-viewer is disabled!
+	for _, dbxPath := range []string{"/api/v1/plugins/dbx-exec/connections", "/api/v1/plugins/dbx/"} {
+		dbxRec := call(http.MethodGet, dbxPath, "")
+		if dbxRec.Code != http.StatusForbidden {
+			t.Fatalf("expected %s gated with 403 when %s disabled, got %d %s", dbxPath, PluginDBXViewer, dbxRec.Code, dbxRec.Body.String())
+		}
+	}
+
+	// Builtin extension HTTP routes (/api/v1/ext/colab-compute/* & /api/v1/ext/im-bridge/*) MUST return 403 when disabled!
+	for _, extCase := range []struct {
+		pluginID string
+		path     string
+	}{
+		{PluginColabCompute, "/api/v1/ext/colab-compute/overview"},
+		{PluginIMBridge, "/api/v1/ext/im-bridge/overview"},
+		{PluginGitLabCI, "/api/v1/ext/gitlab-ci-viewer/instances"},
+	} {
+		extRec := call(http.MethodGet, extCase.path, "")
+		if extRec.Code != http.StatusForbidden {
+			t.Fatalf("expected %s gated with 403 when %s disabled, got %d %s", extCase.path, extCase.pluginID, extRec.Code, extRec.Body.String())
+		}
+	}
+
 	// Settings GET MUST remain accessible so user can inspect and re-enable plugins!
 	getSettingsRec := call(http.MethodGet, "/api/v1/plugins/settings", "")
 	if getSettingsRec.Code != http.StatusOK {
@@ -318,16 +349,30 @@ func TestHTTPAPIBuiltinPluginGatingSettingsToggleAndExtensionChangedEvent(t *tes
 	// 4. Re-enable via PUT /api/v1/plugins/settings -> immediate cache invalidation restores access!
 	enablePayload := map[string]any{
 		"enabled": map[string]bool{
-			PluginBackups:       true,
-			PluginIntegrations:  true,
-			PluginLearningRadar: true,
+			PluginBackups:          true,
+			PluginIntegrations:     true,
+			PluginLearningRadar:    true,
+			PluginGitLabCI:         true,
+			PluginDBXViewer:        true,
+			PluginWorkspaceMonitor: true,
+			PluginColabCompute:     true,
+			PluginIMBridge:         true,
 		},
 	}
 	rawEnable, _ := json.Marshal(enablePayload)
 	if rec := call(http.MethodPut, "/api/v1/plugins/settings", string(rawEnable)); rec.Code != http.StatusOK {
 		t.Fatalf("re-enable PUT failed: %d %s", rec.Code, rec.Body.String())
 	}
-	for _, path := range []string{"/api/v1/backups/targets", "/api/v1/integrations", "/api/v1/learning/overview"} {
+	for _, path := range []string{
+		"/api/v1/backups/targets",
+		"/api/v1/integrations",
+		"/api/v1/learning/overview",
+		"/api/v1/gitlab/watch",
+		"/api/v1/plugins/dbx-status",
+		"/api/v1/workspace-watches",
+		"/api/v1/ext/colab-compute/overview",
+		"/api/v1/ext/im-bridge/overview",
+	} {
 		rec := call(http.MethodGet, path, "")
 		if rec.Code == http.StatusForbidden {
 			t.Fatalf("expected %s to recover immediately after re-enable, got 403", path)

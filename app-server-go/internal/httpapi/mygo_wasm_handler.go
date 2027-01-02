@@ -16,11 +16,14 @@ import (
 )
 
 const (
-	legacyWebMountPath   = "/mygo"
-	legacyWebMountPrefix = "/mygo/"
-	webBundleEnvVar      = "ASTRORDER_WEB_DIR"
-	legacyWebBundleEnv   = "ASTRORDER_MYGO_WASM_DIR"
-	webBundleMissingHint = "Astrorder Web bundle is not available on disk.\n"
+	legacyWebMountPath    = "/mygo"
+	legacyWebMountPrefix  = "/mygo/"
+	webBundleEnvVar       = "ASTRORDER_WEB_DIR"
+	legacyWebBundleEnv    = "ASTRORDER_MYGO_WASM_DIR"
+	webBundleMissingHint  = "Astrorder Web bundle is not available on disk.\n"
+	webViewPrefCookieName = "astrorder_web_view"
+	webViewPrefDesktop    = "desktop"
+	webViewPrefMobile     = "mobile"
 )
 
 type mygoWasmHandler struct {
@@ -87,12 +90,191 @@ func isEmbeddedLegacyWebRoute(r *http.Request) bool {
 		return true
 	case clean == "/noosphere/voice" || strings.HasPrefix(clean, "/noosphere/voice/"):
 		return true
+	case clean == "/auth/qr" || strings.HasPrefix(clean, "/auth/qr/"):
+		return true
 	case clean == "/qr-login" || strings.HasPrefix(clean, "/qr-login/"):
 		return true
 	case clean == "/mobile" || strings.HasPrefix(clean, "/mobile/"):
 		return true
 	}
 	return false
+}
+
+// isMobileBrowserRequest detects mobile phone browsers (via Client Hints and User-Agent)
+// so root desktop WASM routes can redirect to the lightweight /mobile SPA instead of
+// forcing a ~50MB WASM download onto 390px phone screens. Tablets (iPad) and desktop
+// "Request Desktop Site" (Sec-CH-UA-Mobile: ?0) stay on desktop WASM.
+func isMobileBrowserRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	chMobile := strings.TrimSpace(r.Header.Get("Sec-CH-UA-Mobile"))
+	if chMobile == "?1" {
+		return true
+	}
+	if chMobile == "?0" {
+		return false
+	}
+	ua := strings.ToLower(strings.TrimSpace(r.UserAgent()))
+	if ua == "" {
+		return false
+	}
+	if strings.Contains(ua, "ipad") {
+		return false
+	}
+	if strings.Contains(ua, "iphone") || strings.Contains(ua, "ipod") {
+		return true
+	}
+	if strings.Contains(ua, "windows phone") || strings.Contains(ua, "iemobile") ||
+		strings.Contains(ua, "blackberry") || strings.Contains(ua, "bb10") ||
+		strings.Contains(ua, "opera mini") || strings.Contains(ua, "opera mobi") {
+		return true
+	}
+	if strings.Contains(ua, "android") && strings.Contains(ua, "mobile") {
+		return true
+	}
+	if (strings.Contains(ua, "harmonyos") || strings.Contains(ua, "openharmony")) &&
+		(strings.Contains(ua, "mobile") || strings.Contains(ua, "phone")) {
+		return true
+	}
+	if strings.Contains(ua, "mobile/") {
+		return true
+	}
+	return false
+}
+
+// parseWebViewQueryOverride interprets explicit desktop/mobile view switching query parameters:
+//   - ?desktop=1 | ?desktop=true | ?view=desktop -> "desktop"
+//   - ?desktop=0 | ?desktop=false | ?view=mobile -> "mobile"
+func parseWebViewQueryOverride(r *http.Request) string {
+	if r == nil || r.URL == nil {
+		return ""
+	}
+	q := r.URL.Query()
+	switch strings.ToLower(strings.TrimSpace(q.Get("desktop"))) {
+	case "1", "true":
+		return webViewPrefDesktop
+	case "0", "false":
+		return webViewPrefMobile
+	}
+	switch strings.ToLower(strings.TrimSpace(q.Get("view"))) {
+	case webViewPrefDesktop:
+		return webViewPrefDesktop
+	case webViewPrefMobile:
+		return webViewPrefMobile
+	}
+	return ""
+}
+
+func webViewCookiePref(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	c, err := r.Cookie(webViewPrefCookieName)
+	if err != nil {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Value)) {
+	case webViewPrefDesktop:
+		return webViewPrefDesktop
+	case webViewPrefMobile:
+		return webViewPrefMobile
+	default:
+		return ""
+	}
+}
+
+func setWebViewPrefCookie(w http.ResponseWriter, r *http.Request, pref string) {
+	if pref == webViewPrefDesktop {
+		http.SetCookie(w, &http.Cookie{
+			Name:     webViewPrefCookieName,
+			Value:    webViewPrefDesktop,
+			Path:     "/",
+			MaxAge:   60 * 60 * 24 * 30,
+			HttpOnly: false,
+			Secure:   isHTTPSRequest(r),
+			SameSite: http.SameSiteLaxMode,
+		})
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     webViewPrefCookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		Expires:  time.Unix(1, 0).UTC(),
+		HttpOnly: false,
+		Secure:   isHTTPSRequest(r),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func isDocumentNavigationRequest(r *http.Request) bool {
+	if r == nil {
+		return true
+	}
+	dest := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Dest")))
+	if dest == "" || dest == "document" || dest == "empty" {
+		return true
+	}
+	return false
+}
+
+func mobileRedirectTarget(r *http.Request) string {
+	clean := path.Clean("/" + strings.ReplaceAll(r.URL.Path, `\`, "/"))
+	targetPath := "/mobile"
+	if clean == "/chat" || strings.HasPrefix(clean, "/chat/") {
+		targetPath = "/mobile" + clean
+	}
+	q := r.URL.Query()
+	q.Del("desktop")
+	if encoded := q.Encode(); encoded != "" {
+		return targetPath + "?" + encoded
+	}
+	return targetPath
+}
+
+func desktopSwitchTarget(r *http.Request) string {
+	clean := path.Clean("/" + strings.ReplaceAll(r.URL.Path, `\`, "/"))
+	targetPath := "/"
+	if strings.HasPrefix(clean, "/mobile/") {
+		rest := strings.TrimPrefix(clean, "/mobile")
+		if rest == "/chat" || strings.HasPrefix(rest, "/chat/") {
+			targetPath = rest
+		}
+	}
+	q := r.URL.Query()
+	q.Del("desktop")
+	q.Del("view")
+	if encoded := q.Encode(); encoded != "" {
+		return targetPath + "?" + encoded
+	}
+	return targetPath
+}
+
+// ServeMobileDesktopSwitch handles explicit desktop switch-back requests arriving on
+// /mobile (e.g. /mobile?desktop=1 or /mobile?view=desktop) by persisting the desktop
+// view cookie and redirecting back to the root Web WASM shell.
+func (h *mygoWasmHandler) ServeMobileDesktopSwitch(w http.ResponseWriter, r *http.Request) bool {
+	if h == nil || r == nil || r.URL == nil {
+		return false
+	}
+	clean := path.Clean("/" + strings.ReplaceAll(r.URL.Path, `\`, "/"))
+	if clean != "/mobile" && !strings.HasPrefix(clean, "/mobile/") {
+		return false
+	}
+	if parseWebViewQueryOverride(r) != webViewPrefDesktop {
+		return false
+	}
+	if h.resolveRoot() == "" {
+		return false
+	}
+	setWebViewPrefCookie(w, r, webViewPrefDesktop)
+	appendVary(w.Header(), "User-Agent")
+	appendVary(w.Header(), "Sec-CH-UA-Mobile")
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, desktopSwitchTarget(r), http.StatusFound)
+	return true
 }
 
 // resolveRoot resolves the primary Web WASM bundle directory using strict precedence:
@@ -290,6 +472,26 @@ func (h *mygoWasmHandler) ServeRoot(w http.ResponseWriter, r *http.Request, shar
 	}
 
 	ext := strings.ToLower(filepath.Ext(resolvedFile))
+	if (ext == ".html" || ext == ".htm") && sharedStatic != nil && isDocumentNavigationRequest(r) {
+		appendVary(w.Header(), "User-Agent")
+		appendVary(w.Header(), "Sec-CH-UA-Mobile")
+		override := parseWebViewQueryOverride(r)
+		switch override {
+		case webViewPrefDesktop:
+			setWebViewPrefCookie(w, r, webViewPrefDesktop)
+		case webViewPrefMobile:
+			setWebViewPrefCookie(w, r, webViewPrefMobile)
+			w.Header().Set("Cache-Control", "no-store")
+			http.Redirect(w, r, mobileRedirectTarget(r), http.StatusFound)
+			return true
+		default:
+			if webViewCookiePref(r) != webViewPrefDesktop && isMobileBrowserRequest(r) {
+				w.Header().Set("Cache-Control", "no-store")
+				http.Redirect(w, r, mobileRedirectTarget(r), http.StatusFound)
+				return true
+			}
+		}
+	}
 	servedPath := resolvedFile
 	servedInfo := info
 	encoding := ""
@@ -333,8 +535,11 @@ func (h *mygoWasmHandler) ServeRoot(w http.ResponseWriter, r *http.Request, shar
 
 var errMyGoBundleIndexMissing = errors.New("web bundle index.html missing")
 
+// primaryWebSWCleanupScript intentionally clears legacy caches and unregisters
+// without scanning uncontrolled clients or forcing client navigation, so /mobile
+// never enters a reload loop and open desktop WASM tabs are never disrupted.
 const primaryWebSWCleanupScript = `// Self-unregistering cleanup worker for Astrorder primary Web mode.
-// Prevents legacy Workbox navigateFallback('/index.html') from hijacking ?embed=1 routes.
+// Prevents legacy Workbox precaching from hijacking ?embed=1 routes.
 self.addEventListener('install', () => {
   self.skipWaiting();
 });
@@ -346,12 +551,6 @@ self.addEventListener('activate', (event) => {
     } catch (_) {}
     try {
       await self.registration.unregister();
-    } catch (_) {}
-    try {
-      const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-      for (const client of clients) {
-        try { await client.navigate(client.url); } catch (_) {}
-      }
     } catch (_) {}
   })());
 });
@@ -374,6 +573,7 @@ func servePrimaryWebSWCleanup(w http.ResponseWriter, r *http.Request, subPath st
 	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Astrorder-SW-Disabled", "1")
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
 		_, _ = io.WriteString(w, body)

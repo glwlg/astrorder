@@ -17,6 +17,258 @@ import (
 	"astrorder.dev/app-server/internal/store"
 )
 
+type (
+	principalContextKey      struct{}
+	callerClaimsContextKey   struct{}
+	verifiedCallerContextKey struct{}
+	headerAgentIDContextKey  struct{}
+)
+
+type verifiedCallerContextValue struct {
+	caller  *Caller
+	session map[string]any
+}
+
+// WithPrincipal attaches the authenticated HTTP/channel principal to ctx.
+func WithPrincipal(ctx context.Context, principal auth.Principal) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, principalContextKey{}, principal)
+}
+
+func principalFromContext(ctx context.Context) (auth.Principal, bool) {
+	if ctx == nil {
+		return "", false
+	}
+	p, ok := ctx.Value(principalContextKey{}).(auth.Principal)
+	return p, ok && p != ""
+}
+
+// WithCallerClaims attaches cryptographically verified session token claims to ctx.
+func WithCallerClaims(ctx context.Context, claims *auth.CallerClaims) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if claims == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, callerClaimsContextKey{}, claims)
+}
+
+func callerClaimsFromContext(ctx context.Context) *auth.CallerClaims {
+	if ctx == nil {
+		return nil
+	}
+	claims, _ := ctx.Value(callerClaimsContextKey{}).(*auth.CallerClaims)
+	return claims
+}
+
+func withVerifiedCaller(ctx context.Context, caller *Caller, session map[string]any) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, verifiedCallerContextKey{}, verifiedCallerContextValue{
+		caller:  caller,
+		session: session,
+	})
+}
+
+func verifiedCallerFromContext(ctx context.Context) (*Caller, map[string]any) {
+	if ctx == nil {
+		return nil, nil
+	}
+	v, ok := ctx.Value(verifiedCallerContextKey{}).(verifiedCallerContextValue)
+	if !ok {
+		return nil, nil
+	}
+	return v.caller, v.session
+}
+
+func withHeaderAgentID(ctx context.Context, agentID string) context.Context {
+	if strings.TrimSpace(agentID) == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, headerAgentIDContextKey{}, strings.TrimSpace(agentID))
+}
+
+func headerAgentIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(headerAgentIDContextKey{}).(string)
+	return v
+}
+
+var rawCallerFieldNames = []string{
+	"caller_agent_id",
+	"caller_session_id",
+	"caller_connection_id",
+	"caller_profile_name",
+	"caller_runtime",
+}
+
+func hasRawCallerFields(payload map[string]any) bool {
+	for _, k := range rawCallerFieldNames {
+		if _, exists := payload[k]; exists {
+			return true
+		}
+	}
+	return false
+}
+
+func hasHighRiskRawCallerFields(payload map[string]any) bool {
+	for _, k := range rawCallerFieldNames[1:] {
+		if _, exists := payload[k]; exists {
+			return true
+		}
+	}
+	return false
+}
+
+func sameNormalizedWorkspace(a, b string) bool {
+	na := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(a), "\\", "/"), "/")
+	nb := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(b), "\\", "/"), "/")
+	if na == "" || nb == "" {
+		return false
+	}
+	return strings.EqualFold(na, nb)
+}
+
+func isSessionScopedBlackboardRequest(payload map[string]any) bool {
+	if rawNS, ok := payload["namespace"].(string); ok && strings.TrimSpace(rawNS) != "" {
+		ns := strings.TrimSpace(rawNS)
+		if strings.HasPrefix(ns, "session:") {
+			return true
+		}
+		return false
+	}
+	if rawSK, ok := payload["session_key"].(string); ok && strings.TrimSpace(rawSK) != "" {
+		sk := strings.TrimSpace(rawSK)
+		if strings.HasPrefix(sk, "group::") || strings.HasPrefix(sk, "swarm::") {
+			return false
+		}
+		return true
+	}
+	if rawGroup, ok := payload["group_id"].(string); ok && strings.TrimSpace(rawGroup) != "" {
+		return false
+	}
+	if rawParent, ok := payload["parent_key"].(string); ok && strings.TrimSpace(rawParent) != "" {
+		return false
+	}
+	// Neither explicit group/swarm/global namespace nor group_id/parent_key: defaults to caller session scope.
+	return true
+}
+
+func requiresVerifiedCaller(capability string, principal auth.Principal, hasPrincipal bool, payload map[string]any) bool {
+	isBrowserAdmin := hasPrincipal && principal == auth.PrincipalBrowser
+	if strings.HasPrefix(capability, "secrets.") {
+		return true
+	}
+	switch capability {
+	case "swarm.lock.acquire", "swarm.lock.release", "swarm.telemetry.report", "swarm.sos.escalate":
+		return !isBrowserAdmin
+	case "swarm.sos.resolve", "swarm.milestone.declare", "swarm.milestone.resolve":
+		return hasPrincipal && !isBrowserAdmin
+	case "blackboard.get", "blackboard.set", "blackboard.delete", "blackboard.auto_render":
+		if isBrowserAdmin {
+			return false
+		}
+		if isSessionScopedBlackboardRequest(payload) {
+			return true
+		}
+		if aid, _ := payload["agent_id"].(string); strings.TrimSpace(aid) != "" {
+			return true
+		}
+		if sid, _ := payload["session_id"].(string); strings.TrimSpace(sid) != "" {
+			return true
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+func isAdminOnlyCapability(capability string) bool {
+	switch capability {
+	case "governance.update", "plugins.configure":
+		return true
+	default:
+		return false
+	}
+}
+
+func (h *Handler) validateBlackboardCallerOwnership(ctx context.Context, caller *Caller, payload map[string]any) error {
+	callerSK := caller.AgentID + "::" + caller.SessionID
+
+	if rawNS, exists := payload["namespace"]; exists && rawNS != nil {
+		ns, ok := rawNS.(string)
+		if !ok {
+			return NewAgentApiError("invalid_input", "namespace must be a string")
+		}
+		nsTrim := strings.TrimSpace(ns)
+		if strings.HasPrefix(nsTrim, "session:") {
+			ref := strings.TrimPrefix(nsTrim, "session:")
+			if ref != "" && ref != "default" {
+				if strings.Contains(ref, "::") {
+					if ref != callerSK {
+						return NewAgentApiError("invalid_caller", fmt.Sprintf("namespace '%s' conflicts with caller '%s'", nsTrim, callerSK))
+					}
+				} else if ref != caller.SessionID {
+					return NewAgentApiError("invalid_caller", fmt.Sprintf("namespace '%s' conflicts with caller session '%s'", nsTrim, caller.SessionID))
+				}
+			}
+		}
+	}
+
+	if rawSK, exists := payload["session_key"]; exists && rawSK != nil {
+		if skStr, ok := rawSK.(string); ok && skStr != "" && !strings.Contains(skStr, "::") && skStr != caller.SessionID {
+			return NewAgentApiError("invalid_caller", fmt.Sprintf("session_key '%s' conflicts with caller session '%s'", skStr, caller.SessionID))
+		}
+	}
+
+	// Enforce Bot Group / Swarm blackboard isolation when the caller session is explicitly bound to a scope.
+	if h.options.Store == nil {
+		return nil
+	}
+	pref, err := h.options.Store.GetPreference(ctx, "blackboard_scope:"+callerSK)
+	if err != nil || !pref.Exists {
+		return nil
+	}
+	boundScope, _ := pref.Value.(string)
+	boundScope = strings.TrimSpace(boundScope)
+	if boundScope == "" {
+		return nil
+	}
+
+	targetScope := ""
+	if ns, ok := payload["namespace"].(string); ok {
+		nsTrim := strings.TrimSpace(ns)
+		if strings.HasPrefix(nsTrim, "group:") || strings.HasPrefix(nsTrim, "swarm:") {
+			targetScope = nsTrim
+		}
+	}
+	if targetScope == "" {
+		if sk, ok := payload["session_key"].(string); ok {
+			skTrim := strings.TrimSpace(sk)
+			if strings.HasPrefix(skTrim, "group::") {
+				targetScope = "group:" + strings.TrimPrefix(skTrim, "group::")
+			} else if strings.HasPrefix(skTrim, "swarm::") {
+				targetScope = "swarm:" + strings.TrimPrefix(skTrim, "swarm::")
+			}
+		}
+	}
+	if targetScope == "" {
+		if gid, ok := payload["group_id"].(string); ok && strings.TrimSpace(gid) != "" {
+			targetScope = "group:" + strings.TrimSpace(gid)
+		}
+	}
+	if targetScope != "" && (strings.HasPrefix(boundScope, "group:") || strings.HasPrefix(boundScope, "swarm:")) && targetScope != boundScope {
+		return NewAgentApiError("forbidden", fmt.Sprintf("caller '%s' is bound to blackboard scope '%s' and cannot access '%s'", callerSK, boundScope, targetScope))
+	}
+	return nil
+}
+
 func (h *Handler) Invoke(ctx context.Context, capability string, payload map[string]any) (any, error) {
 	return h.invoke(ctx, capability, payload, nil)
 }
@@ -26,17 +278,102 @@ func (h *Handler) invoke(ctx context.Context, capability string, payload map[str
 		payload = map[string]any{}
 	}
 
-	// If caller is provided, parse and validate it, and inject verified caller metadata
-	if rawCaller, hasCaller := payload["caller"]; hasCaller {
+	principal, hasPrincipal := principalFromContext(ctx)
+	tokenClaims := callerClaimsFromContext(ctx)
+	headerAgentID := headerAgentIDFromContext(ctx)
+	isBrowserAdmin := hasPrincipal && principal == auth.PrincipalBrowser
+
+	// Admin-only governance & global configuration mutations cannot be executed by Agents/Connectors.
+	if isAdminOnlyCapability(capability) {
+		if !isBrowserAdmin {
+			return nil, NewAgentApiError("forbidden", fmt.Sprintf("%s requires browser administrator authorization", capability))
+		}
+		if tokenClaims != nil {
+			return nil, NewAgentApiError("forbidden", fmt.Sprintf("%s cannot be invoked with an agent caller token", capability))
+		}
+		if _, hasCaller := payload["caller"]; hasCaller || hasRawCallerFields(payload) {
+			return nil, NewAgentApiError("forbidden", fmt.Sprintf("%s cannot be invoked on behalf of an agent caller", capability))
+		}
+	}
+
+	var (
+		caller        *Caller
+		callerSession map[string]any
+	)
+
+	// Resolve and validate caller identity:
+	// 1. Cryptographically signed caller token claims take absolute precedence and cannot be spoofed.
+	// 2. Explicit payload["caller"] must pass ParseCaller + ValidateCaller.
+	// 3. Omitting payload["caller"] NEVER bypasses ValidateCaller for protected capabilities or raw caller_* fields.
+	if tokenClaims != nil {
+		boundCaller := &Caller{
+			AgentID:      tokenClaims.AgentID,
+			ConnectionID: tokenClaims.ConnectionID,
+			ProfileName:  tokenClaims.ProfileName,
+			Runtime:      tokenClaims.Runtime,
+			SessionID:    tokenClaims.SessionID,
+		}
+		if rawCaller, hasCaller := payload["caller"]; hasCaller {
+			if rawCaller == nil {
+				return nil, NewAgentApiError("invalid_caller", "caller cannot be null")
+			}
+			parsedCaller, err := ParseCaller(rawCaller)
+			if err != nil {
+				return nil, err
+			}
+			if *parsedCaller != *boundCaller {
+				return nil, NewAgentApiError("forbidden", "caller identity conflicts with authenticated session token")
+			}
+		}
+		sess, vErr := h.ValidateCaller(ctx, boundCaller)
+		if vErr != nil {
+			return nil, vErr
+		}
+		if tokenClaims.Workspace != "" {
+			if sessWS, _ := sess["workspace"].(string); strings.TrimSpace(sessWS) != "" && !sameNormalizedWorkspace(sessWS, tokenClaims.Workspace) {
+				return nil, NewAgentApiError("forbidden", "caller session workspace conflicts with authenticated session token")
+			}
+		}
+		caller = boundCaller
+		callerSession = sess
+	} else if rawCaller, hasCaller := payload["caller"]; hasCaller {
 		if rawCaller == nil {
 			return nil, NewAgentApiError("invalid_caller", "caller cannot be null")
 		}
-		caller, err := ParseCaller(rawCaller)
+		parsedCaller, err := ParseCaller(rawCaller)
 		if err != nil {
 			return nil, err
 		}
-		if _, vErr := h.ValidateCaller(ctx, caller); vErr != nil {
+		sess, vErr := h.ValidateCaller(ctx, parsedCaller)
+		if vErr != nil {
 			return nil, vErr
+		}
+		caller = parsedCaller
+		callerSession = sess
+	} else {
+		// Reject unverified caller_* field injection when payload["caller"] is omitted.
+		if hasPrincipal && hasRawCallerFields(payload) {
+			return nil, NewAgentApiError("invalid_caller", "caller object is required; raw caller_* fields without validated caller are rejected")
+		}
+		if !hasPrincipal {
+			if strings.HasPrefix(capability, "secrets.") || strings.HasPrefix(capability, "swarm.") ||
+				strings.HasPrefix(capability, "schedules.") || strings.HasPrefix(capability, "governance.") ||
+				capability == "sessions.delegate" {
+				if hasRawCallerFields(payload) {
+					return nil, NewAgentApiError("invalid_caller", "caller object is required; raw caller_* fields without validated caller are rejected")
+				}
+			} else if strings.HasPrefix(capability, "blackboard.") && hasHighRiskRawCallerFields(payload) {
+				return nil, NewAgentApiError("invalid_caller", "caller object is required; raw caller_* fields without validated caller are rejected")
+			}
+		}
+		if requiresVerifiedCaller(capability, principal, hasPrincipal, payload) {
+			return nil, NewAgentApiError("invalid_caller", fmt.Sprintf("%s requires a validated caller object", capability))
+		}
+	}
+
+	if caller != nil {
+		if headerAgentID != "" && headerAgentID != caller.AgentID {
+			return nil, NewAgentApiError("invalid_caller", fmt.Sprintf("x-astrorder-agent-id '%s' conflicts with caller '%s'", headerAgentID, caller.AgentID))
 		}
 		if verifiedCaller != nil {
 			*verifiedCaller = caller
@@ -104,6 +441,9 @@ func (h *Handler) invoke(ctx context.Context, capability string, payload map[str
 		isSchedules := strings.HasPrefix(capability, "schedules.")
 
 		if isBlackboard {
+			if err := h.validateBlackboardCallerOwnership(ctx, caller, payload); err != nil {
+				return nil, err
+			}
 			// Only default session_key = callerSK when namespace, session_key, group_id, and parent_key are ALL absent
 			hasNS := payload["namespace"] != nil && payload["namespace"] != ""
 			hasSK := payload["session_key"] != nil && payload["session_key"] != ""
@@ -161,6 +501,8 @@ func (h *Handler) invoke(ctx context.Context, capability string, payload map[str
 				return nil, NewAgentApiError("invalid_caller", fmt.Sprintf("session_id '%s' conflicts with caller session '%s'", sid, caller.SessionID))
 			}
 		}
+
+		ctx = withVerifiedCaller(ctx, caller, callerSession)
 	}
 
 	if strings.HasPrefix(capability, "mind.") && !noosphere.IsPluginEnabled(ctx, h.options.Store) {
@@ -485,8 +827,13 @@ func agentJSON(w http.ResponseWriter, status int, value any) {
 func agentError(w http.ResponseWriter, err error) {
 	code := 400
 	var apiError *AgentApiError
-	if errors.As(err, &apiError) && apiError.Code == "not_found" {
-		code = 404
+	if errors.As(err, &apiError) {
+		switch apiError.Code {
+		case "not_found":
+			code = http.StatusNotFound
+		case "forbidden":
+			code = http.StatusForbidden
+		}
 	}
 	agentJSON(w, code, map[string]any{"detail": err.Error()})
 }
@@ -517,27 +864,46 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		agentJSON(w, 503, map[string]any{"detail": "Authentication is not configured"})
 		return
 	}
+	type callerTokenAuthorizer interface {
+		AuthorizeAgentCaller(r *http.Request) (auth.Principal, *auth.CallerClaims, *auth.Error)
+	}
+	var (
+		principal    auth.Principal
+		callerClaims *auth.CallerClaims
+	)
 	if path == "/api/v1/blackboard" || path == "/api/v1/agent/usage" {
 		if failure := h.options.Authorizer.AuthorizeBrowser(r); failure != nil {
 			agentJSON(w, failure.Status, map[string]any{"detail": failure.Detail})
 			return
 		}
+		principal = auth.PrincipalBrowser
 	} else {
-		if _, failure := h.options.Authorizer.AuthorizeAgent(r); failure != nil {
+		var failure *auth.Error
+		if cta, ok := h.options.Authorizer.(callerTokenAuthorizer); ok {
+			principal, callerClaims, failure = cta.AuthorizeAgentCaller(r)
+		} else {
+			principal, failure = h.options.Authorizer.AuthorizeAgent(r)
+		}
+		if failure != nil {
 			agentJSON(w, failure.Status, map[string]any{"detail": failure.Detail})
 			return
 		}
 	}
-	caller := r.Header.Get("x-astrorder-agent-id")
+	reqCtx := WithPrincipal(r.Context(), principal)
+	if callerClaims != nil {
+		reqCtx = WithCallerClaims(reqCtx, callerClaims)
+	}
+	// Never trust unauthenticated x-astrorder-agent-id header to derive caller_agent_id;
+	// pass it only for conflict detection when a validated caller is present.
+	if hdrAgent := strings.TrimSpace(r.Header.Get("x-astrorder-agent-id")); hdrAgent != "" {
+		reqCtx = withHeaderAgentID(reqCtx, hdrAgent)
+	}
 	var verifiedCaller *Caller
 	invoke := func(capability string, payload map[string]any) (any, error) {
 		if payload == nil {
 			payload = map[string]any{}
 		}
-		if caller != "" && payload["caller_agent_id"] == nil {
-			payload["caller_agent_id"] = caller
-		}
-		return h.invoke(r.Context(), capability, payload, &verifiedCaller)
+		return h.invoke(reqCtx, capability, payload, &verifiedCaller)
 	}
 	switch {
 	case path == "/api/v1/agent/catalog":

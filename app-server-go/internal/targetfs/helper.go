@@ -147,6 +147,33 @@ func ServeHelper(ctx context.Context, input io.Reader, output io.Writer) error {
 			return writeHelperError(output, err)
 		}
 		return writeHelperJSON(output, result)
+	case "rename":
+		var payload RenameRequest
+		if err := json.Unmarshal(scope.Request, &payload); err != nil {
+			return writeHelperError(output, errorf(400, "invalid_request", "Rename request is invalid", err))
+		}
+		local, ok := filesystem.(*localFileSystem)
+		if !ok {
+			return writeHelperError(output, errorf(501, "rename_unsupported", "Rename is unavailable", nil))
+		}
+		result, err := local.Rename(ctx, payload)
+		if err != nil {
+			return writeHelperError(output, err)
+		}
+		return writeHelperJSON(output, result)
+	case "delete":
+		var payload DeleteRequest
+		if err := json.Unmarshal(scope.Request, &payload); err != nil {
+			return writeHelperError(output, errorf(400, "invalid_request", "Delete request is invalid", err))
+		}
+		local, ok := filesystem.(*localFileSystem)
+		if !ok {
+			return writeHelperError(output, errorf(501, "delete_unsupported", "Delete is unavailable", nil))
+		}
+		if err := local.Delete(ctx, payload); err != nil {
+			return writeHelperError(output, err)
+		}
+		return writeHelperJSON(output, map[string]bool{"ok": true})
 	case "search":
 		var payload SearchRequest
 		if err := json.Unmarshal(scope.Request, &payload); err != nil {

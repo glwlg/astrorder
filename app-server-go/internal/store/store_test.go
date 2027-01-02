@@ -606,7 +606,7 @@ func assertCanonicalSchema(ctx context.Context, t *testing.T, st *Store) error {
 		"agent_connection_choices", "agent_invocation_usage", "agents", "attachments",
 		"backup_jobs", "backup_versions", "browser_redaction_events", "commands", "connection_history",
 		"daemon_checkpoints", "delegation_edges", "delegation_operations", "draft_shelves",
-		"events", "messages",
+		"events", "messages", "messages_fts",
 		"noosphere_embeddings", "noosphere_entities", "noosphere_fts", "noosphere_knowledge",
 		"noosphere_memories", "noosphere_messages", "noosphere_principles", "noosphere_relations", "noosphere_self_sessions",
 		"projects", "review_relay_bindings", "review_relay_runs",
@@ -630,10 +630,10 @@ func assertCanonicalSchema(ctx context.Context, t *testing.T, st *Store) error {
 	}
 	wantIndices := []string{
 		"ix_agent_invocation_usage_created_at",
-		"ix_agents_connection_id", "ix_agents_source_id", "ix_backup_jobs_next_run_at", "ix_backup_versions_job_id", "ix_browser_redaction_events_created", "ix_browser_redaction_events_domain", "ix_commands_action_scope", "ix_commands_agent_id", "ix_commands_scope_row", "ix_commands_session_id",
+		"ix_agents_connection_id", "ix_agents_source_id", "ix_backup_jobs_next_run_at", "ix_backup_versions_job_id", "ix_browser_redaction_events_created", "ix_browser_redaction_events_domain", "ix_commands_action_scope", "ix_commands_active_state", "ix_commands_agent_id", "ix_commands_scope_row", "ix_commands_session_id",
 		"ix_connection_history_connection_id", "ix_delegation_edges_parent", "ix_delegation_operations_caller",
-		"ix_events_agent_id", "ix_events_session_id", "ix_messages_agent_id",
-		"ix_messages_scope_row", "ix_messages_session_id",
+		"ix_events_agent_id", "ix_events_event_id", "ix_events_session_id", "ix_messages_agent_id",
+		"ix_messages_kind_created", "ix_messages_scope_row", "ix_messages_session_id",
 		"ix_noosphere_embeddings_model", "ix_noosphere_embeddings_scope",
 		"ix_noosphere_entities_realm", "ix_noosphere_entities_source_ref",
 		"ix_noosphere_knowledge_scope", "ix_noosphere_knowledge_topic",
@@ -644,9 +644,9 @@ func assertCanonicalSchema(ctx context.Context, t *testing.T, st *Store) error {
 		"ix_projects_agent_id", "ix_projects_connection_id", "ix_projects_source_id",
 		"ix_review_relay_runs_source_agent_id", "ix_review_relay_runs_source_session_id", "ix_session_checkpoints_session", "ix_session_notifications_scope", "ix_session_schedules_due", "ix_session_schedules_session", "ix_session_worktrees_root", "ix_sessions_agent_id",
 		"ix_sessions_connection_id", "ix_sessions_handoff_from_agent_id", "ix_sessions_handoff_from_session_id",
-		"ix_sessions_project_id", "ix_sessions_source_id", "ix_sessions_source_session_id", "ix_sessions_updated_row", "ix_tasks_agent_id",
+		"ix_sessions_project_id", "ix_sessions_source_id", "ix_sessions_source_session_id", "ix_sessions_status", "ix_sessions_updated_row", "ix_sessions_workspace", "ix_tasks_agent_id",
 		"ix_tasks_scope_status_updated", "ix_tasks_scope_updated_row", "ix_tasks_session_id", "ix_tasks_status", "ix_token_metrics_agent_id", "ix_token_metrics_date", "ix_token_metrics_model",
-		"ix_token_metrics_session_id",
+		"ix_token_metrics_session_id", "ix_workspace_preferences_pending_approvals",
 	}
 	rows, err = st.QueryRows(ctx, "SELECT name FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%' AND sql IS NOT NULL ORDER BY name")
 	if err != nil {
@@ -706,7 +706,7 @@ func rawSnapshotFromDB(t *testing.T, db *sql.DB) map[string][][]any {
 	_ = tableRows.Close()
 	result := make(map[string][][]any, len(tables))
 	for _, table := range tables {
-		if isVirtualShadowTable(table) {
+		if isVirtualTable(table) || isVirtualShadowTable(table) {
 			continue
 		}
 		rows, err := db.Query(`SELECT * FROM "` + strings.ReplaceAll(table, `"`, `""`) + `" ORDER BY rowid`)
@@ -788,6 +788,15 @@ func ids(rows []map[string]any) string {
 		result[i] = rows[i]["id"].(string)
 	}
 	return strings.Join(result, ",")
+}
+
+func isVirtualTable(name string) bool {
+	for _, vt := range virtualTables {
+		if name == vt.Name {
+			return true
+		}
+	}
+	return false
 }
 
 func isVirtualShadowTable(name string) bool {

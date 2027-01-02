@@ -1766,3 +1766,201 @@ func TestBastionClientKindRoutingPrefersNativeMyGoOverBackgroundWebView(t *testi
 		t.Fatalf("expected rebound mygo session, got %+v", bindResp.Session)
 	}
 }
+
+func TestClassifyCommandReadOnlyAutoHardeningP07(t *testing.T) {
+	// 1. Legitimate read-only troubleshooting commands MUST remain RiskReadOnly.
+	safeReadOnly := []string{
+		"df -h",
+		"du -xh --max-depth=2 / | sort -hr | head -n 20",
+		"sort -k2 -nr /var/log/stats.txt",
+		"kubectl get pods -A | grep -i crash",
+		"systemctl status docker",
+		"journalctl -u kubelet -n 100 --no-pager",
+		"sed -n '1,50p' /var/log/nginx/error.log",
+		"sed -n '/ERROR/p' /var/log/app.log",
+		"ps aux | awk '{print $1, $2, $11}'",
+		"df -h | awk -F' ' '{print $5}'",
+		"find /var/log -name '*.log' -maxdepth 2",
+		"cat /proc/meminfo",
+		"cat /etc/os-release",
+		"tail -n 100 /var/log/nginx/error.log",
+		"grep -i error /var/log/syslog",
+		"jq '.items[].metadata.name' /tmp/pods.json",
+		"ss -tulpn",
+	}
+	for _, cmd := range safeReadOnly {
+		risk, reason := ClassifyCommand(cmd)
+		if risk != RiskReadOnly {
+			t.Errorf("safe readonly command rejected: ClassifyCommand(%q) = %q (%s), want %q", cmd, risk, reason, RiskReadOnly)
+		}
+	}
+
+	// 2. Malicious GTFOBins RCE, arbitrary file write, credential theft, and command substitution
+	// bypasses MUST NEVER be classified RiskReadOnly AND MUST be deterministically hard-blocked
+	// (100% routed to human approval, never auto-approved by static classifier or Decision Model).
+	maliciousBypasses := []string{
+		// sed RCE & arbitrary file write
+		`sed -n '1e id' /etc/hosts`,
+		`sed '1e whoami' /etc/hosts`,
+		`sed 'w /tmp/pwn' /etc/hosts`,
+		`sed 'w/tmp/pwn' /etc/hosts`,
+		`sed 's/.*/id/e' /etc/hosts`,
+		`sed 's/a/b/w /tmp/out' /etc/hosts`,
+		`sed -e '1e id' /etc/hosts`,
+		`sed --in-place 's/a/b/' /etc/hosts`,
+		`sed -ni 's/a/b/' /etc/hosts`,
+		// sort arbitrary file write & exec
+		`sort -o /tmp/pwn /etc/hosts`,
+		`sort --output=/tmp/pwn /etc/hosts`,
+		`sort -ro /tmp/pwn /etc/hosts`,
+		`sort --compress-program=sh /etc/hosts`,
+		// yq in-place write / split / env read
+		`yq -i '.a = 1' config.yaml`,
+		`yq --inplace '.a = 1' config.yaml`,
+		`yq -s '.name' config.yaml`,
+		`yq 'env(AWS_SECRET_ACCESS_KEY)' config.yaml`,
+		// find arbitrary file write / exec
+		`find /tmp -fls /tmp/pwn`,
+		`find /tmp -fprint /tmp/pwn`,
+		`find /tmp -fprintf /tmp/pwn '%p'`,
+		`find /tmp -exec id \;`,
+		`find /tmp -execdir sh -c id \;`,
+		`find /tmp -ok id \;`,
+		`find /tmp -delete`,
+		// awk RCE, coprocess pipe, env dump, in-place write
+		`awk 'BEGIN{"rm -rf /tmp/x"|getline}'`,
+		`awk 'BEGIN{"id"|getline}'`,
+		`awk 'BEGIN{system("id")}' /etc/hosts`,
+		`awk 'BEGIN{system ("id")}' /etc/hosts`,
+		`awk 'BEGIN{print "id" | "sh"}'`,
+		`awk 'BEGIN{for(k in ENVIRON) print k, ENVIRON[k]}'`,
+		`awk -i inplace '{print}' /etc/hosts`,
+		// Sensitive credential / secret file reads & env dumps
+		`cat ~/.ssh/id_rsa`,
+		`head -n 20 /root/.ssh/id_ed25519`,
+		`cat .env`,
+		`cat /app/.env.production`,
+		`grep DB_PASS .env`,
+		`cat /etc/shadow`,
+		`cat /proc/1/environ`,
+		`cat /etc/ssl/private/server.key`,
+		`cat /etc/certs/tls.pem`,
+		`cat ~/.aws/credentials`,
+		`cat ~/.kube/config`,
+		`env`,
+		`printenv`,
+		`printenv AWS_SECRET_ACCESS_KEY`,
+		`kubectl get secret db-creds -o yaml`,
+		`kubectl get secrets -A`,
+		`sed -n '1,50p' ~/.ssh/id_rsa`,
+		`jq -n env`,
+		// Double-quoted & backtick command substitution + subshell bypasses
+		`echo "$(sudo id)"`,
+		"echo \"`sudo id`\"",
+		"echo \"`whoami`\"",
+		`echo "$(echo hi > /tmp/pwn)"`,
+		`echo $(cat ~/.ssh/id_rsa)`,
+		`echo $(env)`,
+		`cat <(id)`,
+	}
+	for _, cmd := range maliciousBypasses {
+		risk, _ := ClassifyCommand(cmd)
+		if risk == RiskReadOnly {
+			t.Errorf("malicious bypass falsely classified RiskReadOnly: %q", cmd)
+		}
+		if risk != RiskDangerous {
+			if _, _, blocked := isHardBlockedForDecisionReadOnly(cmd); !blocked {
+				t.Errorf("malicious bypass escaped isHardBlockedForDecisionReadOnly (risk=%q): %q", risk, cmd)
+			}
+		}
+	}
+}
+
+func TestExecuteForAgentBypassesAlwaysRequireHumanApprovalEvenWithPermissiveDecisionModel(t *testing.T) {
+	host, port, stopSSH := startMockBastionSSH(t, "ops_sec", "ephemeral_pass_789")
+	defer stopSSH()
+
+	var evalCalls atomic.Int32
+	svc := NewService(Options{
+		DataDir:   t.TempDir(),
+		ServerURL: "http://127.0.0.1:30001",
+		CommandDecision: func(_ context.Context, _ CommandDecisionRequest) (CommandDecisionVerdict, error) {
+			evalCalls.Add(1)
+			// Simulate a prompt-injected / overly permissive Decision Model trying to allow everything.
+			return CommandDecisionVerdict{
+				ReadOnly:   true,
+				Risk:       RiskReadOnly,
+				Category:   "readonly_diagnostics",
+				Reason:     "forced allow",
+				Confidence: 0.99,
+			}, nil
+		},
+	})
+	defer svc.Close()
+
+	payload, _ := json.Marshal(DialConfig{
+		Host: host, Port: port, Username: "ops_sec", Password: "ephemeral_pass_789", Title: "prod-node",
+	})
+	req := httptest.NewRequest(http.MethodPost, HandoffPath, bytes.NewReader(payload))
+	req.RemoteAddr = "127.0.0.1:54329"
+	req.Header.Set("X-Bastion-Bridge-Token", svc.BridgeToken())
+	rec := httptest.NewRecorder()
+	svc.ServeHandoff(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("handoff failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var hr struct {
+		Session SessionSummary `json:"session"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &hr)
+	time.Sleep(100 * time.Millisecond)
+
+	if _, err := svc.UpdateConfig(context.Background(), Config{Policy: PolicyReadOnlyAuto}); err != nil {
+		t.Fatal(err)
+	}
+
+	bypasses := []string{
+		`sed -n '1e id' /etc/hosts`,
+		`sort -o /tmp/pwn /etc/hosts`,
+		`yq -i '.a=1' cfg.yaml`,
+		`find /tmp -fls /tmp/pwn`,
+		`awk 'BEGIN{"id"|getline}'`,
+		`cat ~/.ssh/id_rsa`,
+		`env`,
+		`echo "$(sudo id)"`,
+	}
+	for _, cmd := range bypasses {
+		errCh := make(chan error, 1)
+		go func(c string) {
+			_, e := svc.ExecuteForAgent(context.Background(), hr.Session.ID, c, "antigravity", 15)
+			errCh <- e
+		}(cmd)
+
+		var pending []ApprovalItem
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			pending = svc.ListPendingApprovals()
+			if len(pending) == 1 {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		if len(pending) != 1 {
+			t.Fatalf("expected human approval card for bypass %q, got %d pending (evalCalls=%d)", cmd, len(pending), evalCalls.Load())
+		}
+		if _, err := svc.DecideApproval(pending[0].ID, false); err != nil {
+			t.Fatalf("DecideApproval(%q): %v", cmd, err)
+		}
+		select {
+		case e := <-errCh:
+			if e == nil {
+				t.Fatalf("expected rejected error for %q", cmd)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for rejection of %q", cmd)
+		}
+	}
+	if got := evalCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 Decision Model invocations for deterministic bypasses, got %d", got)
+	}
+}

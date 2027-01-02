@@ -49,6 +49,7 @@ type StewardTurnRequest struct {
 	Prompt             string
 	RealmID            string
 	VoiceMode          bool
+	ApprovalMode       string
 }
 
 const voiceDialoguePromptPrefix = "[语音对话模式：用户当前正在与你进行语音交互，你的回复将直接通过语音朗读给用户听。请用自然口语直接回答核心结论与最多 2～3 个简明要点，控制在 180 字以内；禁止使用 Markdown 符号（如 **、#、代码块）、长编号清单或“直接选编号”等纯文字排版引导语。如需控制电脑或打开视频/音乐/网页供用户观看，可自主调用 `aoa desktop avatar-display --mode mini|hidden|fullscreen` 调整桌面全息化身形态（fullscreen 全屏、mini 角落迷你球、hidden 完全隐藏但保持语音收音与播报待命）；例如打开视频或看网页时主动切到 hidden 或 mini，避免执行完毕后遮挡画面。]\n\n"
@@ -345,13 +346,19 @@ func (h *Handler) SendToStewardSession(ctx context.Context, req StewardTurnReque
 	if realmForBootstrap == "" {
 		realmForBootstrap = "auto"
 	}
+	approvalMode := strings.ToLower(strings.TrimSpace(req.ApprovalMode))
+	switch approvalMode {
+	case "full_access", "auto", "manual":
+	default:
+		approvalMode = "auto"
+	}
 	spawnPayload := map[string]any{
 		"operation_id":       req.OperationID,
 		"agent_id":           agentID,
 		"title":              "New Session",
 		"workspace":          workspace,
 		"prompt":             outboundPrompt,
-		"approval_mode":      "full_access",
+		"approval_mode":      approvalMode,
 		"noosphere_realm_id": realmForBootstrap,
 	}
 	if m := strings.TrimSpace(req.Model); m != "" {

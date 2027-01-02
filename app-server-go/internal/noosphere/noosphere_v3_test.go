@@ -19,8 +19,9 @@ func openTestV3Repo(t *testing.T, now time.Time) (*store.Store, *Repository, *Ha
 	st := openTestStore(t)
 	nowFn := func() time.Time { return now }
 	h := NewHandler(Options{
-		Store: st,
-		Now:   nowFn,
+		Store:      st,
+		Now:        nowFn,
+		Authorizer: allowAllAuth{},
 	})
 	repo := h.Repository()
 	ctx := context.Background()

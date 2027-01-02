@@ -81,9 +81,7 @@ type Service struct {
 	avatarDisplaySource  string
 	avatarDisplayAt      string
 	onAvatarDisplayFn    func(mode string)
-	stewardBusy          bool
-	stewardWatchID       string
-	stewardPendingSource string
+	stewardTurns         map[string]*stewardTurnState
 	lastRoutedRealmID    string
 	lastRoutedRealmName  string
 	lastRoutingSource    string
@@ -182,14 +180,77 @@ func shouldSpeakForSourceWithMeeting(source string, settings Settings, meetingSi
 	}
 }
 
-// IsStewardBusy reports whether a bound persistent Steward turn is currently running.
+type stewardTurnState struct {
+	RealmKey      string
+	SessionKey    string
+	WatchID       string
+	TurnID        string
+	PendingSource string
+	StartedAt     time.Time
+}
+
+func canonicalStewardTurnKey(realmID string) string {
+	k := strings.TrimSpace(realmID)
+	if k == "" {
+		return "default"
+	}
+	return k
+}
+
+func (s *Service) isStewardBusyLocked() bool {
+	return len(s.stewardTurns) > 0
+}
+
+func (s *Service) clearAllStewardTurnsLocked() {
+	s.stewardTurns = nil
+	s.stopVoiceProgressLocked()
+}
+
+func (s *Service) clearRealmStewardTurnLocked(realmID string) {
+	key := canonicalStewardTurnKey(realmID)
+	if s.stewardTurns != nil {
+		if turn, ok := s.stewardTurns[key]; ok {
+			delete(s.stewardTurns, key)
+			if s.voiceProgress != nil && (s.voiceProgress.realmKey == key || (turn != nil && turn.TurnID != "" && s.voiceProgress.turnID == turn.TurnID)) {
+				s.stopVoiceProgressLocked()
+			}
+			return
+		}
+	}
+	if s.voiceProgress != nil && s.voiceProgress.realmKey == key {
+		s.stopVoiceProgressLocked()
+	}
+}
+
+func (s *Service) matchStewardTurnLocked(watch WatchCompletion) (string, *stewardTurnState) {
+	if len(s.stewardTurns) == 0 {
+		return "", nil
+	}
+	if watch.WatchID != "" {
+		for k, tr := range s.stewardTurns {
+			if tr != nil && tr.WatchID != "" && tr.WatchID == watch.WatchID {
+				return k, tr
+			}
+		}
+	}
+	if watch.ChildKey != "" {
+		for k, tr := range s.stewardTurns {
+			if tr != nil && tr.SessionKey != "" && tr.SessionKey == watch.ChildKey {
+				return k, tr
+			}
+		}
+	}
+	return "", nil
+}
+
+// IsStewardBusy reports whether any bound persistent Steward turn is currently running.
 func (s *Service) IsStewardBusy() bool {
 	if s == nil {
 		return false
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.stewardBusy
+	return s.isStewardBusyLocked()
 }
 
 // SetOnAvatarDisplayChange registers a hook notified whenever the avatar display mode
@@ -433,9 +494,7 @@ func (s *Service) UpdateSettings(ctx context.Context, patch SettingsPatch) Setti
 		next.StewardSessionTitle = ""
 		next.RealmSessionKeys = nil
 		next.RealmSessionTitles = nil
-		s.stewardBusy = false
-		s.stewardWatchID = ""
-		s.stopVoiceProgressLocked()
+		s.clearAllStewardTurnsLocked()
 	}
 	if patch.RealmSessionKeys != nil {
 		next.RealmSessionKeys = cloneStringMap(patch.RealmSessionKeys)
@@ -459,9 +518,11 @@ func (s *Service) UpdateSettings(ctx context.Context, patch SettingsPatch) Setti
 		if key == "" {
 			next.StewardSessionTitle = ""
 		}
-		s.stewardBusy = false
-		s.stewardWatchID = ""
-		s.stopVoiceProgressLocked()
+		if patch.RealmSessionRealmID != nil && cleanRealmHint(*patch.RealmSessionRealmID) != "" {
+			s.clearRealmStewardTurnLocked(cleanRealmHint(*patch.RealmSessionRealmID))
+		} else {
+			s.clearAllStewardTurnsLocked()
+		}
 		if patch.RealmSessionRealmID != nil {
 			if targetRealm := cleanRealmHint(*patch.RealmSessionRealmID); targetRealm != "" {
 				if next.RealmSessionKeys == nil {
@@ -889,7 +950,7 @@ func (s *Service) OnWatchCompleted(ctx context.Context, watch WatchCompletion) {
 	s.loadPersistentState(ctx)
 	now := s.nowRFC3339()
 
-	// Check if this completion belongs to the bound persistent Steward session turn (across any realm)!
+	// Check if this completion belongs to any in-flight or bound persistent Steward session turn (across any realm)!
 	s.mu.RLock()
 	matchesRealmSession := false
 	if watch.ChildKey != "" && len(s.settings.RealmSessionKeys) > 0 {
@@ -900,9 +961,10 @@ func (s *Service) OnWatchCompleted(ctx context.Context, watch WatchCompletion) {
 			}
 		}
 	}
+	_, matchedTurn := s.matchStewardTurnLocked(watch)
 	isSteward := watch.ParentKey == ParentKeySteward ||
-		(s.stewardWatchID != "" && watch.WatchID == s.stewardWatchID) ||
-		(s.stewardBusy && ((s.settings.StewardSessionKey != "" && watch.ChildKey == s.settings.StewardSessionKey) || matchesRealmSession))
+		matchedTurn != nil ||
+		(s.isStewardBusyLocked() && ((s.settings.StewardSessionKey != "" && watch.ChildKey == s.settings.StewardSessionKey) || matchesRealmSession))
 	s.mu.RUnlock()
 	if isSteward {
 		s.handleStewardTurnCompleted(ctx, watch)
@@ -1241,9 +1303,11 @@ func (s *Service) newStewardSessionForRealm(ctx context.Context, realmID string,
 		}
 		targetRealm = resetRealm
 	}
-	s.stewardBusy = false
-	s.stewardWatchID = ""
-	s.stopVoiceProgressLocked()
+	if resetAll {
+		s.clearAllStewardTurnsLocked()
+	} else {
+		s.clearRealmStewardTurnLocked(firstNonEmpty(targetRealm, s.settings.ActiveRealmID))
+	}
 	settings := cloneSettings(s.settings)
 	s.persistLocked(ctx)
 	s.mu.Unlock()
@@ -1524,11 +1588,52 @@ func (s *Service) sendToBoundSteward(ctx context.Context, text, source, realmID 
 		}
 	}
 
+	// NS-10 Steward High-Sensitivity & Strict-Isolation Guard:
+	// Inspect target Realm sensitivity/isolation before dispatching to the bound Steward Agent.
+	var targetRealm *noosphere.Realm
+	if s.noosphere != nil && routed.ID != "" {
+		if realms, rErr := s.noosphere.ListRealms(ctx); rErr == nil {
+			for i := range realms {
+				if realms[i].ID == routed.ID {
+					cp := realms[i]
+					targetRealm = &cp
+					break
+				}
+			}
+		}
+	}
+	requiresSensitivityGuard := noosphere.RealmRequiresSensitivityGuard(ctx, s.store, targetRealm, text)
+	strictIsolation := targetRealm != nil && strings.EqualFold(strings.TrimSpace(targetRealm.Isolation), "strict")
+	if requiresSensitivityGuard && s.store != nil {
+		if blocked, reason := s.checkStewardSensitivityGuard(ctx, settings, targetRealm); blocked {
+			shouldSpeak := s.shouldSpeakForSource(source, settings)
+			s.recordReply(ctx, reason, shouldSpeak, source, 0)
+			return UtteranceResponse{
+				OK:                false,
+				SpokenReply:       reason,
+				ShouldSpeak:       shouldSpeak,
+				RoutedRealmID:     routed.ID,
+				RoutedRealmName:   routed.Name,
+				RoutingSource:     routed.Source,
+				RoutingConfidence: routed.Confidence,
+				State:             s.Snapshot(ctx),
+			}, fmt.Errorf("sensitive_realm_guard: %s", reason)
+		}
+	}
+
+	// Never hardcode full_access for Steward sessions: default to "auto", and enforce "manual"
+	// approval guard for high-sensitivity or strict-isolation realms so writes require confirmation.
+	approvalMode := "auto"
+	if requiresSensitivityGuard || strictIsolation {
+		approvalMode = "manual"
+	}
+
+	realmKey := canonicalStewardTurnKey(routed.ID)
 	opID := randomID("stwd")
 	if voiceMode && s.shouldSpeakForSource(source, settings) {
-		s.startVoiceProgressTracker(opID, text, source, settings)
+		s.startVoiceProgressTrackerForRealm(opID, realmKey, text, source, settings)
 	} else {
-		s.stopVoiceProgress()
+		s.stopVoiceProgressForRealm(realmKey)
 	}
 
 	res, err := s.sendToSteward(ctx, StewardTurnRequest{
@@ -1545,9 +1650,10 @@ func (s *Service) sendToBoundSteward(ctx context.Context, text, source, realmID 
 		Prompt:             text,
 		RealmID:            routed.ID,
 		VoiceMode:          voiceMode,
+		ApprovalMode:       approvalMode,
 	})
 	if err != nil {
-		s.stopVoiceProgress()
+		s.stopVoiceProgressForTurn(opID)
 		fallback := fmt.Sprintf("连接绑定项目化身失败（%s），请检查执行体是否在线。", err.Error())
 		shouldSpeak := s.shouldSpeakForSource(source, settings)
 		s.recordReply(ctx, fallback, shouldSpeak, source, 0)
@@ -1581,9 +1687,17 @@ func (s *Service) sendToBoundSteward(ctx context.Context, text, source, realmID 
 	s.lastRoutedRealmID = routed.ID
 	s.lastRoutedRealmName = routed.Name
 	s.lastRoutingSource = routed.Source
-	s.stewardBusy = true
-	s.stewardWatchID = res.WatchID
-	s.stewardPendingSource = source
+	if s.stewardTurns == nil {
+		s.stewardTurns = make(map[string]*stewardTurnState)
+	}
+	s.stewardTurns[realmKey] = &stewardTurnState{
+		RealmKey:      realmKey,
+		SessionKey:    res.SessionKey,
+		WatchID:       res.WatchID,
+		TurnID:        opID,
+		PendingSource: source,
+		StartedAt:     s.now(),
+	}
 	if s.voiceProgress != nil && s.voiceProgress.turnID == opID {
 		s.voiceProgress.watchID = res.WatchID
 		s.voiceProgress.childKey = res.SessionKey
@@ -1664,16 +1778,67 @@ func (s *Service) sendToBoundSteward(ctx context.Context, text, source, realmID 
 	}, nil
 }
 
+func (s *Service) checkStewardSensitivityGuard(ctx context.Context, settings Settings, targetRealm *noosphere.Realm) (bool, string) {
+	if s == nil || s.store == nil {
+		return false, ""
+	}
+	agentID := strings.TrimSpace(settings.BoundAgentID)
+	if agentID == "" {
+		return false, ""
+	}
+	ag, err := s.store.GetAgent(ctx, agentID)
+	if err != nil || ag == nil {
+		return false, ""
+	}
+	kind, _ := ag["kind"].(string)
+	govCfg, gErr := s.store.ReadProjectGovernance(ctx)
+	if gErr != nil {
+		return false, ""
+	}
+	trust := govCfg.ChannelTrust(agentID, kind, strings.TrimSpace(settings.BoundModel))
+	if trust == "self_hosted" || trust == "masked_gateway" {
+		return false, ""
+	}
+	realmLabel := "高敏识海域"
+	if targetRealm != nil && strings.TrimSpace(targetRealm.Name) != "" {
+		realmLabel = targetRealm.Name + "域"
+	}
+	agentLabel := firstNonEmpty(stringVal(ag, "name"), agentID)
+	return true, fmt.Sprintf("当前「%s」受高敏隐私保护，已拦截向未脱敏外部执行体「%s」发送消息；请改用内网自建模型或已脱敏通道后再试。", realmLabel, agentLabel)
+}
+
 func (s *Service) handleStewardTurnCompleted(ctx context.Context, watch WatchCompletion) {
 	s.mu.Lock()
-	s.stopVoiceProgressLocked()
-	pendingSource := s.stewardPendingSource
+	matchedKey, matchedTurn := s.matchStewardTurnLocked(watch)
+	pendingSource := ""
+	if matchedTurn != nil {
+		pendingSource = matchedTurn.PendingSource
+		delete(s.stewardTurns, matchedKey)
+	} else if len(s.stewardTurns) == 1 && watch.ParentKey == ParentKeySteward {
+		// Fallback when a legacy caller didn't populate WatchID/ChildKey on a single active turn.
+		for k, tr := range s.stewardTurns {
+			if tr != nil {
+				pendingSource = tr.PendingSource
+				matchedTurn = tr
+			}
+			delete(s.stewardTurns, k)
+		}
+	}
 	if pendingSource == "" {
 		pendingSource = "text"
 	}
-	s.stewardBusy = false
-	s.stewardWatchID = ""
-	s.stewardPendingSource = ""
+	// Only cancel the active voice progress tracker if it belongs to this completing turn,
+	// preserving concurrent turns running in other Realms.
+	if s.voiceProgress != nil {
+		tr := s.voiceProgress
+		sameTurn := (matchedTurn != nil && matchedTurn.TurnID != "" && tr.turnID == matchedTurn.TurnID) ||
+			(watch.WatchID != "" && tr.watchID != "" && tr.watchID == watch.WatchID) ||
+			(watch.ChildKey != "" && tr.childKey != "" && tr.childKey == watch.ChildKey) ||
+			(matchedKey != "" && tr.realmKey == matchedKey)
+		if sameTurn {
+			s.stopVoiceProgressLocked()
+		}
+	}
 	settings := cloneSettings(s.settings)
 	s.mu.Unlock()
 

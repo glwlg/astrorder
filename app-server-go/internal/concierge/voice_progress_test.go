@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -351,9 +352,9 @@ func TestVoiceProgressMutedAndMeetingSilentSuppressCues(t *testing.T) {
 	}
 
 	// 2. Meeting silent starts mid-turn
-	meetingSilent := false
+	var meetingSilent atomic.Bool
 	pub2 := &progressRecordingPublisher{}
-	svc2, _, calls2 := newBoundVoiceTestService(t, pub2, func() bool { return meetingSilent })
+	svc2, _, calls2 := newBoundVoiceTestService(t, pub2, func() bool { return meetingSilent.Load() })
 	svc2.SetVoiceProgressTimings(VoiceProgressTimings{
 		FirstToolDelay:    40 * time.Millisecond,
 		ThinkingOnlyDelay: 80 * time.Millisecond,
@@ -362,7 +363,7 @@ func TestVoiceProgressMutedAndMeetingSilentSuppressCues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HandleUtterance meeting: %v", err)
 	}
-	meetingSilent = true
+	meetingSilent.Store(true)
 	svc2.OnWatchProgress(ctx, WatchActivity{
 		TurnID:    (*calls2)[0].OperationID,
 		WatchID:   "watch-" + (*calls2)[0].OperationID,

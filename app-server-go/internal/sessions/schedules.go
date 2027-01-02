@@ -853,9 +853,8 @@ func (h *Handler) ensureScheduleFullAccessApproval(ctx context.Context, agent, s
 		nativeID = sid
 	}
 	ref := buildSessionRef(aid, nativeID, stringValue(session, "connection_id"))
-	lock := h.approvalSelectionLock(aid, sid)
-	lock.Lock()
-	defer lock.Unlock()
+	unlock := h.lockApprovalSelection(aid, sid)
+	defer unlock()
 	if current, err := h.store.GetSession(ctx, aid, sid); err == nil && current != nil && strings.TrimSpace(stringValue(current, "selected_approval_mode")) != "" {
 		return
 	}

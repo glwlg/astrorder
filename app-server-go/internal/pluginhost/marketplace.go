@@ -10,9 +10,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -204,8 +203,80 @@ func (m *Manager) SaveRegistries(ctx context.Context, sources []PluginRegistrySo
 	return result, nil
 }
 
-// validateRegistryURL allows http/https URLs (blocking link-local cloud metadata endpoints)
-// and local file:// JSON index paths for offline/enterprise testing.
+var blockedMarketplacePrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),       // "This host on this network"
+	netip.MustParsePrefix("10.0.0.0/8"),      // RFC 1918 private
+	netip.MustParsePrefix("100.64.0.0/10"),   // RFC 6598 CGNAT / shared address space
+	netip.MustParsePrefix("127.0.0.0/8"),     // IPv4 loopback
+	netip.MustParsePrefix("169.254.0.0/16"),  // IPv4 link-local / cloud metadata
+	netip.MustParsePrefix("172.16.0.0/12"),   // RFC 1918 private
+	netip.MustParsePrefix("192.0.0.0/24"),    // IETF protocol assignments
+	netip.MustParsePrefix("192.0.2.0/24"),    // TEST-NET-1
+	netip.MustParsePrefix("192.168.0.0/16"),  // RFC 1918 private
+	netip.MustParsePrefix("198.18.0.0/15"),   // Benchmarking
+	netip.MustParsePrefix("198.51.100.0/24"), // TEST-NET-2
+	netip.MustParsePrefix("203.0.113.0/24"),  // TEST-NET-3
+	netip.MustParsePrefix("224.0.0.0/4"),     // Multicast
+	netip.MustParsePrefix("240.0.0.0/4"),     // Reserved / broadcast
+	netip.MustParsePrefix("::/128"),          // IPv6 unspecified
+	netip.MustParsePrefix("::1/128"),         // IPv6 loopback
+	netip.MustParsePrefix("100::/64"),        // IPv6 discard-only
+	netip.MustParsePrefix("2001:db8::/32"),   // IPv6 documentation
+	netip.MustParsePrefix("fc00::/7"),        // IPv6 unique local (ULA)
+	netip.MustParsePrefix("fe80::/10"),       // IPv6 link-local
+	netip.MustParsePrefix("ff00::/8"),        // IPv6 multicast
+}
+
+func isBlockedMarketplaceIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
+	}
+	addr = addr.Unmap()
+	if !addr.IsValid() ||
+		!addr.IsGlobalUnicast() ||
+		addr.IsLoopback() ||
+		addr.IsPrivate() ||
+		addr.IsLinkLocalUnicast() ||
+		addr.IsLinkLocalMulticast() ||
+		addr.IsInterfaceLocalMulticast() ||
+		addr.IsMulticast() ||
+		addr.IsUnspecified() {
+		return true
+	}
+	for _, pfx := range blockedMarketplacePrefixes {
+		if pfx.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func isBlockedMarketplaceHost(host string) bool {
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if h == "" {
+		return true
+	}
+	if h == "localhost" ||
+		strings.HasSuffix(h, ".localhost") ||
+		h == "metadata" ||
+		h == "metadata.google.internal" ||
+		strings.HasSuffix(h, ".internal") ||
+		h == "ip6-localhost" ||
+		h == "ip6-loopback" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return isBlockedMarketplaceIP(ip)
+	}
+	return false
+}
+
+// validateRegistryURL allows public http/https URLs (plus builtin://official).
+// Local file://, loopback, private RFC1918/ULA, link-local, and cloud metadata endpoints are strictly rejected.
 func validateRegistryURL(raw string) error {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -214,45 +285,95 @@ func validateRegistryURL(raw string) error {
 	if trimmed == "builtin://official" {
 		return nil
 	}
+	return validateRemoteMarketplaceURL(trimmed)
+}
+
+// validateRemoteMarketplaceURL validates a remote http/https marketplace registry or plugin archive URL.
+func validateRemoteMarketplaceURL(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fmt.Errorf("%w: URL is required", ErrInvalid)
+	}
+	if trimmed == "builtin://official" {
+		return fmt.Errorf("%w: builtin official plugins are already bundled locally", ErrInvalid)
+	}
 	u, err := url.Parse(trimmed)
 	if err != nil {
 		return fmt.Errorf("%w: invalid URL %q: %v", ErrInvalid, raw, err)
 	}
-	scheme := strings.ToLower(u.Scheme)
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
 	switch scheme {
 	case "http", "https":
 		host := strings.ToLower(strings.TrimSpace(u.Hostname()))
 		if host == "" {
 			return fmt.Errorf("%w: URL host is required", ErrInvalid)
 		}
-		if ip := net.ParseIP(host); ip != nil && ip.IsLinkLocalUnicast() {
-			return fmt.Errorf("%w: link-local metadata address %q is not allowed", ErrPermissionDenied, host)
+		if u.User != nil {
+			return fmt.Errorf("%w: embedded URL credentials are not allowed", ErrPermissionDenied)
 		}
-		if host == "metadata.google.internal" || host == "metadata" {
-			return fmt.Errorf("%w: metadata host %q is not allowed", ErrPermissionDenied, host)
+		if isBlockedMarketplaceHost(host) {
+			return fmt.Errorf("%w: target host %q is not allowed for remote marketplace requests", ErrPermissionDenied, host)
 		}
 		return nil
 	case "file":
-		if strings.TrimSpace(u.Path) == "" {
-			return fmt.Errorf("%w: file registry URL requires a path", ErrInvalid)
-		}
-		return nil
+		return fmt.Errorf("%w: file:// URLs are not allowed for remote marketplace endpoints (use local install instead)", ErrPermissionDenied)
 	default:
-		return fmt.Errorf("%w: unsupported registry URL scheme %q (expected https, http, or file)", ErrInvalid, u.Scheme)
+		return fmt.Errorf("%w: unsupported URL scheme %q (expected https or http)", ErrInvalid, u.Scheme)
 	}
 }
 
-func marketplaceHTTPClient(timeout time.Duration) *http.Client {
+func (m *Manager) marketplaceHTTPClient(timeout time.Duration) *http.Client {
 	dialer := &net.Dialer{Timeout: 8 * time.Second}
+	lookupIP := m.marketplaceLookupIP
+	if lookupIP == nil {
+		lookupIP = net.DefaultResolver.LookupIPAddr
+	}
+	rawDial := m.marketplaceDial
+	if rawDial == nil {
+		rawDial = dialer.DialContext
+	}
 	transport := &http.Transport{
+		Proxy: nil, // Never route marketplace requests through an arbitrary proxy bypassing IP checks.
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			host, _, err := net.SplitHostPort(addr)
-			if err == nil {
-				if ip := net.ParseIP(host); ip != nil && ip.IsLinkLocalUnicast() {
-					return nil, fmt.Errorf("%w: blocked link-local address %s", ErrPermissionDenied, host)
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, fmt.Errorf("%w: invalid target address %q", ErrInvalid, addr)
+			}
+			cleanHost := strings.TrimSpace(host)
+			if isBlockedMarketplaceHost(cleanHost) {
+				return nil, fmt.Errorf("%w: blocked non-public host %q", ErrPermissionDenied, cleanHost)
+			}
+			var targetIPs []net.IP
+			if parsed := net.ParseIP(cleanHost); parsed != nil {
+				if isBlockedMarketplaceIP(parsed) {
+					return nil, fmt.Errorf("%w: blocked non-public IP address %s", ErrPermissionDenied, parsed.String())
+				}
+				targetIPs = []net.IP{parsed}
+			} else {
+				ipAddrs, lookupErr := lookupIP(ctx, cleanHost)
+				if lookupErr != nil {
+					return nil, fmt.Errorf("resolve host %q: %w", cleanHost, lookupErr)
+				}
+				if len(ipAddrs) == 0 {
+					return nil, fmt.Errorf("resolve host %q: no IP addresses returned", cleanHost)
+				}
+				targetIPs = make([]net.IP, 0, len(ipAddrs))
+				for _, ia := range ipAddrs {
+					if isBlockedMarketplaceIP(ia.IP) {
+						return nil, fmt.Errorf("%w: host %q resolved to blocked non-public IP %s", ErrPermissionDenied, cleanHost, ia.IP.String())
+					}
+					targetIPs = append(targetIPs, ia.IP)
 				}
 			}
-			return dialer.DialContext(ctx, network, addr)
+			var lastErr error
+			for _, ip := range targetIPs {
+				conn, dialErr := rawDial(ctx, network, net.JoinHostPort(ip.String(), port))
+				if dialErr == nil {
+					return conn, nil
+				}
+				lastErr = dialErr
+			}
+			return nil, lastErr
 		},
 	}
 	return &http.Client{
@@ -260,9 +381,9 @@ func marketplaceHTTPClient(timeout time.Duration) *http.Client {
 		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
-				return fmt.Errorf("too many redirects")
+				return fmt.Errorf("%w: too many redirects", ErrInvalid)
 			}
-			return validateRegistryURL(req.URL.String())
+			return validateRemoteMarketplaceURL(req.URL.String())
 		},
 	}
 }
@@ -304,7 +425,7 @@ func (m *Manager) FetchMarketplace(ctx context.Context) (MarketplaceResponse, er
 		if reg.URL == "builtin://official" {
 			entries = m.buildBuiltinMarketplaceEntries(installedList, reg)
 		} else {
-			entries, fetchErr = fetchRemoteRegistryEntries(ctx, reg)
+			entries, fetchErr = m.fetchRemoteRegistryEntries(ctx, reg)
 		}
 		if fetchErr != nil {
 			st.Error = fetchErr.Error()
@@ -399,42 +520,31 @@ func (m *Manager) buildBuiltinMarketplaceEntries(installed []PluginView, reg Plu
 	return entries
 }
 
-func fetchRemoteRegistryEntries(ctx context.Context, reg PluginRegistrySource) ([]MarketplacePluginEntry, error) {
-	if err := validateRegistryURL(reg.URL); err != nil {
+func (m *Manager) fetchRemoteRegistryEntries(ctx context.Context, reg PluginRegistrySource) ([]MarketplacePluginEntry, error) {
+	if err := validateRemoteMarketplaceURL(reg.URL); err != nil {
 		return nil, err
 	}
 	u, _ := url.Parse(reg.URL)
-	var raw []byte
-	var err error
-
-	if strings.EqualFold(u.Scheme, "file") {
-		localPath := fileURLToPath(u)
-		raw, err = os.ReadFile(localPath)
-		if err != nil {
-			return nil, fmt.Errorf("read local registry %q: %w", localPath, err)
-		}
-	} else {
-		client := marketplaceHTTPClient(defaultRegistryTimeout)
-		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, reg.URL, nil)
-		if reqErr != nil {
-			return nil, reqErr
-		}
-		req.Header.Set("Accept", "application/json")
-		resp, doErr := client.Do(req)
-		if doErr != nil {
-			return nil, fmt.Errorf("fetch registry %q: %w", reg.Name, doErr)
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, fmt.Errorf("registry %q returned HTTP %d", reg.Name, resp.StatusCode)
-		}
-		raw, err = io.ReadAll(io.LimitReader(resp.Body, maxRegistryIndexBytes+1))
-		if err != nil {
-			return nil, err
-		}
-		if len(raw) > maxRegistryIndexBytes {
-			return nil, fmt.Errorf("registry index exceeds %d byte limit", maxRegistryIndexBytes)
-		}
+	client := m.marketplaceHTTPClient(defaultRegistryTimeout)
+	req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, reg.URL, nil)
+	if reqErr != nil {
+		return nil, reqErr
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, doErr := client.Do(req)
+	if doErr != nil {
+		return nil, fmt.Errorf("fetch registry %q: %w", reg.Name, doErr)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("registry %q returned HTTP %d", reg.Name, resp.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxRegistryIndexBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxRegistryIndexBytes {
+		return nil, fmt.Errorf("registry index exceeds %d byte limit", maxRegistryIndexBytes)
 	}
 
 	var idx MarketplaceRegistryIndex
@@ -464,63 +574,39 @@ func fetchRemoteRegistryEntries(ctx context.Context, reg PluginRegistrySource) (
 	return out, nil
 }
 
-func fileURLToPath(u *url.URL) string {
-	p := u.Path
-	if len(p) >= 3 && p[0] == '/' && p[2] == ':' {
-		p = p[1:]
-	}
-	return filepath.FromSlash(p)
-}
-
-// InstallFromRemote downloads a plugin archive from downloadURL (http/https/file),
-// verifies expectedSHA256 when provided, and installs it atomically via InstallFromZip.
+// InstallFromRemote downloads a plugin archive from a public http/https downloadURL,
+// verifies expectedSHA256 when provided, validates expectedPluginID in the staging
+// directory BEFORE touching any installed plugin directory, and commits atomically.
 func (m *Manager) InstallFromRemote(ctx context.Context, downloadURL, expectedSHA256, expectedPluginID string) (PluginView, error) {
 	cleanURL := strings.TrimSpace(downloadURL)
-	if err := validateRegistryURL(cleanURL); err != nil {
+	if err := validateRemoteMarketplaceURL(cleanURL); err != nil {
 		return PluginView{}, err
 	}
-	if cleanURL == "builtin://official" {
-		return PluginView{}, fmt.Errorf("%w: builtin official plugins are already bundled locally", ErrInvalid)
+	if expID := strings.TrimSpace(expectedPluginID); expID != "" {
+		if err := ValidatePluginID(expID); err != nil {
+			return PluginView{}, fmt.Errorf("%w: invalid expected plugin_id %q", ErrInvalid, expID)
+		}
 	}
 
-	u, _ := url.Parse(cleanURL)
-	var data []byte
-	var err error
-
-	if strings.EqualFold(u.Scheme, "file") {
-		localPath := fileURLToPath(u)
-		info, statErr := os.Stat(localPath)
-		if statErr != nil {
-			return PluginView{}, fmt.Errorf("%w: archive not found: %v", ErrInvalid, statErr)
-		}
-		if info.Size() > maxArchiveUploadSz {
-			return PluginView{}, fmt.Errorf("%w: plugin archive exceeds %d byte limit", ErrInvalid, maxArchiveUploadSz)
-		}
-		data, err = os.ReadFile(localPath)
-		if err != nil {
-			return PluginView{}, fmt.Errorf("read local plugin archive: %w", err)
-		}
-	} else {
-		client := marketplaceHTTPClient(defaultDownloadTimeout)
-		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, cleanURL, nil)
-		if reqErr != nil {
-			return PluginView{}, reqErr
-		}
-		resp, doErr := client.Do(req)
-		if doErr != nil {
-			return PluginView{}, fmt.Errorf("download plugin archive: %w", doErr)
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return PluginView{}, fmt.Errorf("download plugin archive failed with HTTP %d", resp.StatusCode)
-		}
-		data, err = io.ReadAll(io.LimitReader(resp.Body, maxArchiveUploadSz+1))
-		if err != nil {
-			return PluginView{}, fmt.Errorf("read plugin archive stream: %w", err)
-		}
-		if int64(len(data)) > maxArchiveUploadSz {
-			return PluginView{}, fmt.Errorf("%w: downloaded plugin archive exceeds %d byte limit", ErrInvalid, maxArchiveUploadSz)
-		}
+	client := m.marketplaceHTTPClient(defaultDownloadTimeout)
+	req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, cleanURL, nil)
+	if reqErr != nil {
+		return PluginView{}, reqErr
+	}
+	resp, doErr := client.Do(req)
+	if doErr != nil {
+		return PluginView{}, fmt.Errorf("download plugin archive: %w", doErr)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return PluginView{}, fmt.Errorf("download plugin archive failed with HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxArchiveUploadSz+1))
+	if err != nil {
+		return PluginView{}, fmt.Errorf("read plugin archive stream: %w", err)
+	}
+	if int64(len(data)) > maxArchiveUploadSz {
+		return PluginView{}, fmt.Errorf("%w: downloaded plugin archive exceeds %d byte limit", ErrInvalid, maxArchiveUploadSz)
 	}
 
 	if expected := strings.ToLower(strings.TrimSpace(expectedSHA256)); expected != "" {
@@ -531,13 +617,7 @@ func (m *Manager) InstallFromRemote(ctx context.Context, downloadURL, expectedSH
 		}
 	}
 
-	view, err := m.InstallFromZip(ctx, bytes.NewReader(data), int64(len(data)))
-	if err != nil {
-		return PluginView{}, err
-	}
-	if expID := strings.TrimSpace(expectedPluginID); expID != "" && view.ID != expID {
-		_ = m.Uninstall(ctx, view.ID)
-		return PluginView{}, fmt.Errorf("%w: downloaded archive contains plugin %q instead of expected %q", ErrInvalid, view.ID, expID)
-	}
-	return view, nil
+	// Stage, unpack, validate manifest & expectedPluginID completely BEFORE committing.
+	// Never commit first and call m.Uninstall() afterward.
+	return m.installFromZip(ctx, bytes.NewReader(data), int64(len(data)), expectedPluginID)
 }

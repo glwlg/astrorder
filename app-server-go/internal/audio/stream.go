@@ -369,6 +369,7 @@ func (s *Service) handleDiarizedMeetingStream(conn *websocket.Conn, r *http.Requ
 		mode = "browser"
 	}
 	micSource := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mic_source")))
+	streamMeetingID := strings.TrimSpace(r.URL.Query().Get("meeting_id"))
 	offsetSec, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("offset_sec")))
 	if offsetSec < 0 {
 		offsetSec = 0
@@ -387,7 +388,10 @@ func (s *Service) handleDiarizedMeetingStream(conn *websocket.Conn, r *http.Requ
 		return writeWSJSON(conn, v)
 	}
 
-	profiles, _ := s.speakerProfiles.List(ctx)
+	var profiles []SpeakerProfile
+	if s.speakerProfiles != nil {
+		profiles, _ = s.speakerProfiles.List(ctx)
+	}
 	diarizer := newMeetingDiarizer("", s.voiceprint, s.sessionCache, profiles)
 	if s.options.Store != nil {
 		if pref, err := s.options.Store.GetPreference(ctx, "noosphere:identity"); err == nil && pref.Exists && pref.Value != nil {
@@ -530,18 +534,24 @@ func (s *Service) handleDiarizedMeetingStream(conn *websocket.Conn, r *http.Requ
 						"bookmarked": segBookmarked,
 					})
 					if whisperHook := s.getMeetingWhisperHook(); whisperHook != nil {
-						go func(mID, spk, txt string, sec int, sID string) {
+						whisperTargetID := streamMeetingID
+						if whisperTargetID == "" {
+							whisperTargetID = diarizer.SessionID()
+						}
+						go func(mID, sID, spk, txt string, sec int, segKey string) {
 							wCtx, wCancel := context.WithTimeout(ctx, 5*time.Second)
 							defer wCancel()
 							whispers := whisperHook(wCtx, mID, spk, txt, sec)
 							if len(whispers) > 0 {
 								_ = sendJSON(map[string]any{
 									"type":       "whisper",
-									"segment_id": sID,
+									"meeting_id": mID,
+									"session_id": sID,
+									"segment_id": segKey,
 									"whispers":   whispers,
 								})
 							}
-						}(diarizer.SessionID(), assign.Speaker, text, segSec, segID)
+						}(whisperTargetID, diarizer.SessionID(), assign.Speaker, text, segSec, segID)
 					}
 				}
 			}

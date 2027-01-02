@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -290,6 +291,25 @@ func (r *Resolver) helperPath(ctx context.Context, key string, run shellRunner) 
 
 func CleanPath(value string) string {
 	return cleanInputPath(value)
+}
+
+// JoinPath joins path elements using POSIX slash rules for remote/WSL or POSIX
+// workspaces and host filepath rules for local non-POSIX workspaces.
+func JoinPath(resolved Resolved, elem ...string) string {
+	if len(elem) == 0 {
+		return ""
+	}
+	usePOSIX := (resolved.Kind != "" && resolved.Kind != "local") ||
+		strings.HasPrefix(resolved.Workspace, "/") ||
+		strings.HasPrefix(elem[0], "/")
+	if usePOSIX {
+		parts := make([]string, len(elem))
+		for i, part := range elem {
+			parts[i] = strings.ReplaceAll(part, `\`, "/")
+		}
+		return path.Join(parts...)
+	}
+	return filepath.Join(elem...)
 }
 
 func cleanInputPath(value string) string {

@@ -355,8 +355,14 @@ func (r *Repository) deleteDreamImageFile(filename string) {
 }
 
 func (r *Repository) sampleDreamSeeds(ctx context.Context, s *selfSession) []map[string]string {
+	if s.Sources == nil {
+		_ = r.selfSources(ctx, s)
+	}
 	var recentMem, olderMem []Memory
 	for _, rid := range s.Realms {
+		if strings.TrimSpace(s.Sources[rid]) == "" {
+			continue
+		}
 		list, err := r.ListMemories(ctx, rid, 80)
 		if err != nil {
 			continue
@@ -398,6 +404,9 @@ func (r *Repository) sampleDreamSeeds(ctx context.Context, s *selfSession) []map
 		})
 	}
 	for _, rid := range s.Realms {
+		if strings.TrimSpace(s.Sources[rid]) == "" {
+			continue
+		}
 		pris, err := r.ListPrinciples(ctx, rid, false)
 		if err != nil || len(pris) == 0 {
 			continue

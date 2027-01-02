@@ -51,11 +51,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusServiceUnavailable, "Concierge service is not configured")
 		return
 	}
-	if h.svc.authorizer != nil {
-		if failure := h.svc.authorizer.AuthorizeBrowser(r); failure != nil {
-			writeJSONError(w, failure.Status, failure.Detail)
-			return
-		}
+	if h.svc.authorizer == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "Authentication is not configured")
+		return
+	}
+	if failure := h.svc.authorizer.AuthorizeBrowser(r); failure != nil {
+		writeJSONError(w, failure.Status, failure.Detail)
+		return
 	}
 
 	clean := strings.TrimRight(r.URL.Path, "/")

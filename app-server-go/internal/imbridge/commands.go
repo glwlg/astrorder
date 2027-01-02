@@ -109,14 +109,26 @@ func (s *Service) handleSlashCommand(ctx context.Context, msg InboundMessage, ra
 		return true
 
 	case "/approve", "/ok":
+		if !s.isPrivilegedSenderAllowed(msg) {
+			s.denyPrivilegedCommand(ctx, msg, cmd)
+			return true
+		}
 		s.handleApprovalDecision(ctx, msg, chatKey, rest, true)
 		return true
 
 	case "/reject", "/no":
+		if !s.isPrivilegedSenderAllowed(msg) {
+			s.denyPrivilegedCommand(ctx, msg, cmd)
+			return true
+		}
 		s.handleApprovalDecision(ctx, msg, chatKey, rest, false)
 		return true
 
 	case "/get", "/file":
+		if !s.isPrivilegedSenderAllowed(msg) {
+			s.denyPrivilegedCommand(ctx, msg, cmd)
+			return true
+		}
 		s.handleGetFileCommand(ctx, msg, rest)
 		return true
 
@@ -134,6 +146,18 @@ func (s *Service) handleSlashCommand(ctx context.Context, msg InboundMessage, ra
 	default:
 		return false
 	}
+}
+
+func (s *Service) denyPrivilegedCommand(ctx context.Context, msg InboundMessage, cmd string) {
+	_ = s.replyToInbound(ctx, msg, fmt.Sprintf("安全限制：群聊或非本人会话中执行 %s 需发送者个人 ID 在白名单内。", cmd))
+	s.appendLog(MessageLogEntry{
+		Direction: "inbound",
+		Channel:   msg.Channel,
+		TargetID:  msg.TargetID,
+		Kind:      "command",
+		Summary:   fmt.Sprintf("拦截未授权高危指令 %s（sender=%s）", cmd, msg.SenderID),
+		Status:    "error",
+	})
 }
 
 func buildHelpText() string {

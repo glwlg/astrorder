@@ -21,6 +21,7 @@ var (
 	ErrNotFound = errors.New("not found")
 	ErrInvalid  = errors.New("invalid input")
 	ErrConflict = errors.New("conflict")
+	ErrDisabled = errors.New("gitlab-ci-viewer plugin is disabled")
 )
 
 // BrowserAuthorizer authorizes browser HTTP requests.
@@ -58,6 +59,7 @@ type Options struct {
 	HTTPClient      *http.Client
 	SessionNotifier SessionNotifier
 	EventPub        EventPublisher
+	IsEnabled       func(context.Context) bool
 	Context         context.Context
 }
 

@@ -1982,7 +1982,8 @@ func TestBotBindingAndSlashNewSessionFlow(t *testing.T) {
 		t.Fatalf("unexpected binding after /bind 2: %+v", b)
 	}
 
-	// 10. Unbound second chat uses Settings.DefaultBotID automatically on first message!
+	// 10. Unbound second chat (explicitly allowlisted) uses Settings.DefaultBotID automatically on first message!
+	_ = svc.UpdateTelegramConfig(ctx, TelegramConfigUpdate{AllowedChatIDs: []string{"888", "999"}})
 	svc.UpdateSettings(Settings{DefaultBotID: "bot-ops"})
 	svc.handleInboundMessage(ctx, InboundMessage{
 		Channel: ChannelTelegram, TargetID: "999", SenderID: "999", MessageID: "m9", Text: "新窗口首条消息",
@@ -2326,5 +2327,207 @@ func TestSend_ProactiveNotificationRespectsGlobalAndChannelMutes(t *testing.T) {
 	defer mu.Unlock()
 	if len(tgTexts) != 2 || tgTexts[0] != "用户显式手动转发测试" || tgTexts[1] != "【识海 L3 预审提醒】允许发出" {
 		t.Fatalf("unexpected telegram delivered texts: %v", tgTexts)
+	}
+}
+
+func TestSenderAllowlistSecureByDefaultAndGroupPrivilegedGuard(t *testing.T) {
+	var (
+		mu            sync.Mutex
+		tgReplies     []string
+		submittedCmds []map[string]any
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/sendMessage") {
+			var body struct {
+				Text string `json:"text"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			tgReplies = append(tgReplies, body.Text)
+			mu.Unlock()
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": map[string]any{"message_id": 1}})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": []any{}})
+	}))
+	defer srv.Close()
+
+	st := openTestStore(t)
+	_ = st.SetPreference(context.Background(), `approval:["codex","sess-sec","ap-99"]`, map[string]any{
+		"id": "ap-99", "agent_id": "codex", "session_id": "sess-sec",
+		"state": "pending", "title": "危险操作", "detail": "rm -rf /tmp/test",
+	}, true)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc := NewService(Options{
+		Store:      st,
+		HTTPClient: srv.Client(),
+		Context:    ctx,
+		SessionSubmit: func(_ context.Context, payload map[string]any) (map[string]any, error) {
+			mu.Lock()
+			submittedCmds = append(submittedCmds, payload)
+			mu.Unlock()
+			return map[string]any{"state": "accepted"}, nil
+		},
+	})
+	defer svc.Close(context.Background())
+
+	// 1. WeChat with empty AllowedUsers: only QR-logged-in DefaultUserID is allowed; stranger is blocked without hijacking DefaultUserID.
+	enabled := true
+	wxSelf := "owner@im.wechat"
+	_ = svc.UpdateWeChatConfig(ctx, WeChatConfigUpdate{Enabled: &enabled, DefaultUserID: &wxSelf})
+	svc.mu.Lock()
+	if !svc.isSenderAllowedLocked(InboundMessage{Channel: ChannelWeChat, TargetID: wxSelf, SenderID: wxSelf}) {
+		svc.mu.Unlock()
+		t.Fatalf("expected WeChat DefaultUserID to be allowed when AllowedUsers is empty")
+	}
+	if svc.isSenderAllowedLocked(InboundMessage{Channel: ChannelWeChat, TargetID: "stranger@im.wechat", SenderID: "stranger@im.wechat"}) {
+		svc.mu.Unlock()
+		t.Fatalf("expected WeChat stranger to be denied when AllowedUsers is empty")
+	}
+	svc.mu.Unlock()
+
+	// 2. Telegram with empty AllowedChatIDs: unknown direct chat & group chat are blocked; DefaultChatID is allowed.
+	apiBase := srv.URL
+	tok := "tg-sec"
+	ownerChat := "1001"
+	_ = svc.UpdateTelegramConfig(ctx, TelegramConfigUpdate{Enabled: &enabled, APIBaseURL: &apiBase, BotToken: &tok, DefaultChatID: &ownerChat})
+	svc.handleInboundMessage(ctx, InboundMessage{
+		Channel: ChannelTelegram, TargetID: "99999", SenderID: "99999", MessageID: "sec-1", Text: "/ok ap-99",
+	})
+	mu.Lock()
+	if len(submittedCmds) != 0 {
+		mu.Unlock()
+		t.Fatalf("stranger was allowed to execute /ok when AllowedChatIDs was empty: %+v", submittedCmds)
+	}
+	mu.Unlock()
+
+	// 3. Whitelisting a group chat ID allows normal /status in the group,
+	// but MUST block high-risk /ok and /get unless SenderID is personally in AllowedChatIDs.
+	_ = svc.UpdateTelegramConfig(ctx, TelegramConfigUpdate{AllowedChatIDs: []string{"-100500"}})
+	svc.handleInboundMessage(ctx, InboundMessage{
+		Channel: ChannelTelegram, TargetID: "-100500", SenderID: "member-42", ChatType: "group", MessageID: "grp-1", Text: "/status",
+	})
+	svc.handleInboundMessage(ctx, InboundMessage{
+		Channel: ChannelTelegram, TargetID: "-100500", SenderID: "member-42", ChatType: "group", MessageID: "grp-2", Text: "/ok ap-99",
+	})
+	svc.handleInboundMessage(ctx, InboundMessage{
+		Channel: ChannelTelegram, TargetID: "-100500", SenderID: "member-42", ChatType: "group", MessageID: "grp-3", Text: "/get README.md",
+	})
+	mu.Lock()
+	if len(submittedCmds) != 0 {
+		mu.Unlock()
+		t.Fatalf("group member without personal allowlist entry executed privileged command: %+v", submittedCmds)
+	}
+	sawDenied := false
+	for _, r := range tgReplies {
+		if strings.Contains(r, "安全限制") {
+			sawDenied = true
+			break
+		}
+	}
+	mu.Unlock()
+	if !sawDenied {
+		t.Fatalf("expected security restriction reply for group /ok and /get, got %v", tgReplies)
+	}
+
+	// 4. Adding SenderID personally to AllowedChatIDs authorizes /ok in the group.
+	_ = svc.UpdateTelegramConfig(ctx, TelegramConfigUpdate{AllowedChatIDs: []string{"-100500", "member-42"}})
+	svc.handleInboundMessage(ctx, InboundMessage{
+		Channel: ChannelTelegram, TargetID: "-100500", SenderID: "member-42", ChatType: "group", MessageID: "grp-4", Text: "/ok ap-99",
+	})
+	mu.Lock()
+	if len(submittedCmds) != 1 || submittedCmds[0]["action"] != "approve" {
+		mu.Unlock()
+		t.Fatalf("expected personally allowlisted group sender to approve, got %+v", submittedCmds)
+	}
+	mu.Unlock()
+}
+
+func TestPluginDisabledGatesEventsSendAndInbound(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		tgTexts []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/sendMessage") {
+			var body struct {
+				Text string `json:"text"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			tgTexts = append(tgTexts, body.Text)
+			mu.Unlock()
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": map[string]any{"message_id": 1}})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": []any{}})
+	}))
+	defer srv.Close()
+
+	st := openTestStore(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc := NewService(Options{
+		Store:      st,
+		HTTPClient: srv.Client(),
+		Context:    ctx,
+	})
+	defer svc.Close(context.Background())
+
+	enabled := true
+	apiBase := srv.URL
+	tok := "tg-gate"
+	chatID := "5566"
+	_ = svc.UpdateTelegramConfig(ctx, TelegramConfigUpdate{Enabled: &enabled, APIBaseURL: &apiBase, BotToken: &tok, DefaultChatID: &chatID})
+	on := true
+	svc.UpdateSettings(Settings{
+		DefaultPushChannel: ChannelTelegram,
+		Notifications: NotificationPolicy{
+			Enabled:            &on,
+			ForwardApprovals:   true,
+			ForwardCompletions: true,
+			ForwardFailures:    true,
+		},
+	})
+
+	// Disable plugin via lifecycle hook.
+	svc.OnEnabledChanged(ctx, false)
+
+	if pill := svc.StatusPill(ctx); pill.Visible {
+		t.Fatalf("expected hidden status pill when plugin disabled, got %+v", pill)
+	}
+	if _, err := svc.Send(ctx, SendRequest{Channel: ChannelTelegram, Text: "blocked"}); !errors.Is(err, ErrDisabled) {
+		t.Fatalf("expected ErrDisabled from Send when plugin disabled, got %v", err)
+	}
+	if _, err := svc.InvokeCapability(ctx, "send_text", map[string]any{"text": "blocked"}); !errors.Is(err, ErrDisabled) {
+		t.Fatalf("expected ErrDisabled from InvokeCapability when plugin disabled, got %v", err)
+	}
+	rec := httptest.NewRecorder()
+	svc.ServeExtension(rec, httptest.NewRequest(http.MethodPost, "/api/v1/ext/im-bridge/send", strings.NewReader(`{"text":"blocked"}`)), "/send")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 from ServeExtension /send when disabled, got %d", rec.Code)
+	}
+
+	// Notification events and inbound messages must be completely ignored when disabled.
+	svc.handleNotificationEvent(ctx, &store.Event{
+		Type: "notification.created",
+		Data: map[string]any{
+			"kind":       "task_failed",
+			"title":      "任务失败",
+			"message":    "插件停用时严禁外发",
+			"agent_id":   "codex",
+			"session_id": "s-disabled",
+		},
+	})
+	svc.handleInboundMessage(ctx, InboundMessage{
+		Channel: ChannelTelegram, TargetID: chatID, SenderID: chatID, MessageID: "dis-1", Text: "/status",
+	})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(tgTexts) != 0 {
+		t.Fatalf("expected zero outbound IM messages while plugin disabled, got %v", tgTexts)
 	}
 }

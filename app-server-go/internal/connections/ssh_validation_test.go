@@ -121,3 +121,155 @@ func TestSSHValidationUnavailableDoesNotReportSuccess(t *testing.T) {
 		t.Fatal(w.Code, w.Body.String())
 	}
 }
+
+func TestSSHTestUsesSubmittedFormPayloadForNewAndExistingConnections(t *testing.T) {
+	t.Run("new connection with empty db tests submitted payload without 404", func(t *testing.T) {
+		root := t.TempDir()
+		st, err := store.Open(filepath.Join(root, "empty.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+
+		argvFile := filepath.Join(root, "argv.json")
+		t.Setenv("ASTRORDER_SSH_VALIDATION_ARGV", argvFile)
+
+		h, err := connections.NewHandler(connections.Options{Store: st, SSHBinary: os.Args[0]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := `{"host":"10.20.30.40","port":2222,"user":"ops","identity_file":"/tmp/test-key"}`
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/connections/ssh/test", strings.NewReader(body)))
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200 for new SSH form test on empty db, got %d %s", w.Code, w.Body.String())
+		}
+		raw, err := os.ReadFile(argvFile)
+		if err != nil {
+			t.Fatalf("OpenSSH not executed: %v", err)
+		}
+		var argv []string
+		if err := json.Unmarshal(raw, &argv); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"-G", "-p", "2222", "-l", "ops", "-i", "/tmp/test-key", "10.20.30.40"}
+		if !reflect.DeepEqual(argv, want) {
+			t.Fatalf("got argv=%v, want %v", argv, want)
+		}
+	})
+
+	t.Run("new connection with existing db rows does not fall back to first saved host", func(t *testing.T) {
+		root := t.TempDir()
+		st, err := store.Open(filepath.Join(root, "populated.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+
+		_, err = st.SaveSSHConnection(context.Background(), map[string]any{
+			"id": "existing-first", "host": "old-host.invalid", "user": "olduser", "port": 22, "state": "configured",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		argvFile := filepath.Join(root, "argv.json")
+		t.Setenv("ASTRORDER_SSH_VALIDATION_ARGV", argvFile)
+		h, err := connections.NewHandler(connections.Options{Store: st, SSHBinary: os.Args[0]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := `{"host":"new-server.example","port":2200,"user":"alice"}`
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/connections/ssh/test", strings.NewReader(body)))
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d %s", w.Code, w.Body.String())
+		}
+		raw, err := os.ReadFile(argvFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var argv []string
+		_ = json.Unmarshal(raw, &argv)
+		want := []string{"-G", "-p", "2200", "-l", "alice", "new-server.example"}
+		if !reflect.DeepEqual(argv, want) {
+			t.Fatalf("new SSH test tested wrong host: got=%v want=%v", argv, want)
+		}
+		stored, err := st.GetSSHConnection(context.Background(), "existing-first")
+		if err != nil || stored["state"] != "configured" {
+			t.Fatalf("unrelated DB row was mutated by unsaved form test: %+v err=%v", stored, err)
+		}
+	})
+
+	t.Run("editing existing connection tests unsaved form overrides", func(t *testing.T) {
+		root := t.TempDir()
+		st, err := store.Open(filepath.Join(root, "edit.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+
+		_, err = st.SaveSSHConnection(context.Background(), map[string]any{
+			"id": "conn-1", "host": "old.invalid", "user": "saveduser", "port": 22, "state": "configured",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		argvFile := filepath.Join(root, "argv.json")
+		t.Setenv("ASTRORDER_SSH_VALIDATION_ARGV", argvFile)
+		h, err := connections.NewHandler(connections.Options{Store: st, SSHBinary: os.Args[0]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := `{"host":"edited.example","port":2299}`
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/connections/ssh/conn-1/test", strings.NewReader(body)))
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d %s", w.Code, w.Body.String())
+		}
+		raw, err := os.ReadFile(argvFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var argv []string
+		_ = json.Unmarshal(raw, &argv)
+		want := []string{"-G", "-p", "2299", "-l", "saveduser", "edited.example"}
+		if !reflect.DeepEqual(argv, want) {
+			t.Fatalf("edit SSH test ignored submitted overrides: got=%v want=%v", argv, want)
+		}
+	})
+
+	t.Run("tilde identity_file expands cleanly", func(t *testing.T) {
+		root := t.TempDir()
+		st, err := store.Open(filepath.Join(root, "tilde.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+
+		homeDir := filepath.Join(root, "fakehome")
+		t.Setenv("HOME", homeDir)
+		argvFile := filepath.Join(root, "argv.json")
+		t.Setenv("ASTRORDER_SSH_VALIDATION_ARGV", argvFile)
+
+		h, err := connections.NewHandler(connections.Options{Store: st, SSHBinary: os.Args[0]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := `{"host":"tilde.example","port":22,"identity_file":"~/.ssh/id_ed25519"}`
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/connections/ssh/test", strings.NewReader(body)))
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200 for tilde identity_file, got %d %s", w.Code, w.Body.String())
+		}
+		raw, _ := os.ReadFile(argvFile)
+		var argv []string
+		_ = json.Unmarshal(raw, &argv)
+		wantKey := filepath.Join(homeDir, ".ssh/id_ed25519")
+		want := []string{"-G", "-p", "22", "-i", wantKey, "tilde.example"}
+		if !reflect.DeepEqual(argv, want) {
+			t.Fatalf("got argv=%v want=%v", argv, want)
+		}
+	})
+}

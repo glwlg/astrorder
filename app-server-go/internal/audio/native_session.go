@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"math"
 	"net/http"
@@ -11,6 +12,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"astrorder.dev/app-server/internal/meetings"
+	"astrorder.dev/app-server/internal/store"
 )
 
 // NativeRecordingSegment is a finalized utterance captured by the backend-owned
@@ -54,11 +58,20 @@ type NativeRecordingStatus struct {
 	LiveText       string                   `json:"live_text,omitempty"`
 	LiveStartSec   int                      `json:"live_start_sec,omitempty"`
 	SegmentCount   int                      `json:"segment_count"`
-	Segments       []NativeRecordingSegment `json:"segments,omitempty"`
-	Notices        []string                 `json:"notices,omitempty"`
-	Completed      bool                     `json:"completed,omitempty"`
-	LastError      string                   `json:"last_error,omitempty"`
+	Segments        []NativeRecordingSegment   `json:"segments,omitempty"`
+	Notices         []string                   `json:"notices,omitempty"`
+	AudioAttachment *NativeRecordingAttachment `json:"audio_attachment,omitempty"`
+	Completed       bool                       `json:"completed,omitempty"`
+	LastError       string                     `json:"last_error,omitempty"`
 }
+
+const (
+	defaultChunkTranscribeTimeout = 30 * time.Second
+	defaultStopDrainTimeout       = 35 * time.Second
+	defaultCompanionIdleTimeout   = 15 * time.Second
+	defaultWASAPIReconnectDelay   = 350 * time.Millisecond
+	maxWASAPIReconnectAttempts    = 2
+)
 
 type nativeCaptureFunc func(ctx context.Context, loopback bool, onPCM func(pcm16 []byte)) (<-chan error, error)
 type nativeTranscribeFunc func(ctx context.Context, pcm16 []byte) (string, error)
@@ -66,15 +79,23 @@ type nativeListCompanionsFunc func() []AudioCompanionInfo
 type nativeStartCompanionFunc func(ctx context.Context, companionID, mode string, onPCM func(track byte, pcm []byte)) (CompanionCaptureResult, error)
 
 type nativeRecordingManager struct {
-	svc              *Service
-	captureFn        nativeCaptureFunc
-	transcribeFn     nativeTranscribeFunc
-	listCompanionsFn nativeListCompanionsFunc
-	startCompanionFn nativeStartCompanionFunc
-	persistInterval  time.Duration
+	svc                    *Service
+	captureFn              nativeCaptureFunc
+	transcribeFn           nativeTranscribeFunc
+	listCompanionsFn       nativeListCompanionsFunc
+	startCompanionFn       nativeStartCompanionFunc
+	persistInterval        time.Duration
+	chunkTranscribeTimeout time.Duration
+	stopDrainTimeout       time.Duration
+	companionIdleTimeout   time.Duration
+	wasapiReconnectDelay   time.Duration
 
 	mu              sync.Mutex
 	active          *nativeRecordingSession
+	starting        bool
+	startingCancel  context.CancelFunc
+	startingDone    chan struct{}
+	lastStartErr    error
 	last            NativeRecordingStatus
 	lastCompanionID string
 
@@ -114,26 +135,32 @@ type nativeRecordingSession struct {
 	dirtySegVer        atomic.Uint64
 	persistedSegVer    atomic.Uint64
 	lastPersistElapsed atomic.Int64
+	lastPCMUnixNano    atomic.Int64
+	liveLocalTracks    atomic.Int32
 
-	tracksMu          sync.Mutex
+	wavWriter *recordingWAVWriter
+
+	tracksMu          sync.RWMutex
+	tracksClosed      bool
 	tracksWg          sync.WaitGroup
+	captureSuperWg    sync.WaitGroup
 	activeTracks      []chan diarizedTrackMsg
-	captureDoneChans  []<-chan error
 	companionWaitDone chan struct{}
 	levelDone         chan struct{}
 	elapsedDone       chan struct{}
 	persistDone       chan struct{}
 	closeTracksOnce   sync.Once
 
-	stateMu        sync.Mutex
-	state          string
-	elapsedSeconds int
-	liveText       string
-	liveStartSec   int
-	segments       []NativeRecordingSegment
-	notices        []string
-	lastError      string
-	completed      bool
+	stateMu         sync.Mutex
+	state           string
+	elapsedSeconds  int
+	liveText        string
+	liveStartSec    int
+	segments        []NativeRecordingSegment
+	notices         []string
+	audioAttachment *NativeRecordingAttachment
+	lastError       string
+	completed       bool
 }
 
 func newNativeRecordingManager(svc *Service) *nativeRecordingManager {
@@ -176,10 +203,20 @@ func (m *nativeRecordingManager) pickAutoCompanion(requireMic bool) (AudioCompan
 		return AudioCompanionInfo{}, false
 	}
 	m.mu.Lock()
-	preferred := m.lastCompanionID
+	lastUsed := m.lastCompanionID
 	m.mu.Unlock()
 
-	var preferredMatch *AudioCompanionInfo
+	preferredVoice := ""
+	if m.svc != nil {
+		preferredVoice = strings.TrimSpace(m.svc.PreferredVoiceCompanionID(context.Background()))
+	}
+	// If user explicitly pinned local microphone for voice dictation, respect it.
+	if requireMic && strings.EqualFold(preferredVoice, "local") {
+		return AudioCompanionInfo{}, false
+	}
+
+	var voicePrefMatch *AudioCompanionInfo
+	var lastUsedMatch *AudioCompanionInfo
 	var micMatch *AudioCompanionInfo
 	var firstIdle *AudioCompanionInfo
 	for i := range list {
@@ -190,9 +227,12 @@ func (m *nativeRecordingManager) pickAutoCompanion(requireMic bool) (AudioCompan
 		if requireMic && !c.MicSupported {
 			continue
 		}
-		if preferred != "" && c.ID == preferred {
-			preferredMatch = c
+		if preferredVoice != "" && !strings.EqualFold(preferredVoice, "local") && c.ID == preferredVoice {
+			voicePrefMatch = c
 			break
+		}
+		if lastUsed != "" && c.ID == lastUsed && lastUsedMatch == nil {
+			lastUsedMatch = c
 		}
 		if c.MicSupported && micMatch == nil {
 			micMatch = c
@@ -201,8 +241,11 @@ func (m *nativeRecordingManager) pickAutoCompanion(requireMic bool) (AudioCompan
 			firstIdle = c
 		}
 	}
-	if preferredMatch != nil {
-		return *preferredMatch, true
+	if voicePrefMatch != nil {
+		return *voicePrefMatch, true
+	}
+	if lastUsedMatch != nil {
+		return *lastUsedMatch, true
 	}
 	if micMatch != nil {
 		return *micMatch, true
@@ -223,10 +266,14 @@ func (m *nativeRecordingManager) publish(eventType string, payload map[string]an
 func (m *nativeRecordingManager) Status() NativeRecordingStatus {
 	m.mu.Lock()
 	active := m.active
+	starting := m.starting
 	last := m.last
 	m.mu.Unlock()
 	if active != nil {
 		return active.snapshot()
+	}
+	if starting {
+		return NativeRecordingStatus{State: "starting"}
 	}
 	return last
 }
@@ -234,7 +281,19 @@ func (m *nativeRecordingManager) Status() NativeRecordingStatus {
 func (m *nativeRecordingManager) Close() {
 	m.mu.Lock()
 	active := m.active
+	starting := m.starting
+	startCancel := m.startingCancel
+	startDone := m.startingDone
 	m.mu.Unlock()
+	if starting && startCancel != nil {
+		startCancel()
+		if startDone != nil {
+			<-startDone
+		}
+		m.mu.Lock()
+		active = m.active
+		m.mu.Unlock()
+	}
 	if active != nil {
 		_, _ = m.Stop()
 	}
@@ -248,6 +307,22 @@ func (m *nativeRecordingManager) Close() {
 	}
 }
 
+func (s *nativeRecordingSession) appendNotice(msg string) {
+	msg = strings.TrimSpace(msg)
+	if msg == "" {
+		return
+	}
+	s.stateMu.Lock()
+	for _, existing := range s.notices {
+		if existing == msg {
+			s.stateMu.Unlock()
+			return
+		}
+	}
+	s.notices = append(s.notices, msg)
+	s.stateMu.Unlock()
+}
+
 func (s *nativeRecordingSession) snapshot() NativeRecordingStatus {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
@@ -255,25 +330,31 @@ func (s *nativeRecordingSession) snapshot() NativeRecordingStatus {
 	copy(segs, s.segments)
 	notices := make([]string, len(s.notices))
 	copy(notices, s.notices)
+	var attCopy *NativeRecordingAttachment
+	if s.audioAttachment != nil {
+		cp := *s.audioAttachment
+		attCopy = &cp
+	}
 	return NativeRecordingStatus{
-		State:          s.state,
-		SessionID:      s.sessionID,
-		MeetingID:      s.meetingID,
-		Title:          s.title,
-		Mode:           s.mode,
-		EffectiveMode:  s.effectiveMode,
-		CompanionID:    s.companionID,
-		CompanionName:  s.companionName,
-		VadEngine:      s.vadEngine,
-		ElapsedSeconds: s.elapsedSeconds,
-		RMS:            math.Float64frombits(s.lastRMSBits.Load()),
-		LiveText:       s.liveText,
-		LiveStartSec:   s.liveStartSec,
-		SegmentCount:   len(segs),
-		Segments:       segs,
-		Notices:        notices,
-		Completed:      s.completed,
-		LastError:      s.lastError,
+		State:           s.state,
+		SessionID:       s.sessionID,
+		MeetingID:       s.meetingID,
+		Title:           s.title,
+		Mode:            s.mode,
+		EffectiveMode:   s.effectiveMode,
+		CompanionID:     s.companionID,
+		CompanionName:   s.companionName,
+		VadEngine:       s.vadEngine,
+		ElapsedSeconds:  s.elapsedSeconds,
+		RMS:             math.Float64frombits(s.lastRMSBits.Load()),
+		LiveText:        s.liveText,
+		LiveStartSec:    s.liveStartSec,
+		SegmentCount:    len(segs),
+		Segments:        segs,
+		Notices:         notices,
+		AudioAttachment: attCopy,
+		Completed:       s.completed,
+		LastError:       s.lastError,
 	}
 }
 
@@ -302,15 +383,19 @@ func (s *nativeRecordingSession) recordRMS(pcm []byte) {
 }
 
 func (s *nativeRecordingSession) enqueuePCM(ch chan diarizedTrackMsg, pcm []byte) {
-	if len(pcm) == 0 || s.paused.Load() {
+	if len(pcm) == 0 || s.paused.Load() || s.stopping.Load() {
 		return
 	}
 	copied := make([]byte, len(pcm))
 	copy(copied, pcm)
-	select {
-	case ch <- diarizedTrackMsg{pcm: copied}:
-	default:
+	s.tracksMu.RLock()
+	if !s.tracksClosed {
+		select {
+		case ch <- diarizedTrackMsg{pcm: copied}:
+		default:
+		}
 	}
+	s.tracksMu.RUnlock()
 }
 
 func (m *nativeRecordingManager) Start(req NativeRecordingStartRequest) (NativeRecordingStatus, error) {
@@ -320,16 +405,75 @@ func (m *nativeRecordingManager) Start(req NativeRecordingStartRequest) (NativeR
 		m.mu.Unlock()
 		return snap, nil
 	}
+	if m.starting {
+		waitCh := m.startingDone
+		m.mu.Unlock()
+		if waitCh != nil {
+			<-waitCh
+		}
+		m.mu.Lock()
+		if m.active != nil {
+			snap := m.active.snapshot()
+			m.mu.Unlock()
+			return snap, nil
+		}
+		err := m.lastStartErr
+		m.mu.Unlock()
+		if err != nil {
+			return NativeRecordingStatus{State: "idle"}, err
+		}
+		return NativeRecordingStatus{State: "idle"}, errors.New("录音启动已取消")
+	}
+
+	parentCtx := context.Background()
+	if m.svc != nil && m.svc.appCtx != nil {
+		parentCtx = m.svc.appCtx
+	}
+	ctx, cancel := context.WithCancel(parentCtx)
+	doneCh := make(chan struct{})
+	m.starting = true
+	m.startingCancel = cancel
+	m.startingDone = doneCh
+	m.lastStartErr = nil
 	m.mu.Unlock()
+
+	return m.startClaimed(req, parentCtx, ctx, cancel, doneCh)
+}
+
+func (m *nativeRecordingManager) startClaimed(
+	req NativeRecordingStartRequest,
+	parentCtx context.Context,
+	ctx context.Context,
+	cancel context.CancelFunc,
+	doneCh chan struct{},
+) (NativeRecordingStatus, error) {
+	promoted := false
+	var startErr error
+	defer func() {
+		if !promoted {
+			cancel()
+			m.mu.Lock()
+			if m.startingDone == doneCh {
+				m.starting = false
+				m.startingCancel = nil
+				m.startingDone = nil
+				m.lastStartErr = startErr
+			}
+			m.mu.Unlock()
+			close(doneCh)
+		}
+	}()
 
 	if m.svc != nil && m.svc.plugin != nil {
 		st := m.svc.plugin.Status()
 		pluginState, _ := st["state"].(string)
 		if pluginState == "starting" || pluginState == "installing" {
-			return NativeRecordingStatus{State: "idle"}, errors.New("本地语音转写引擎正在加载中，请稍候几秒再试")
+			startErr = errors.New("本地语音转写引擎正在加载中，请稍候几秒再试")
+			return NativeRecordingStatus{State: "idle"}, startErr
 		}
 		if pluginState != "" && pluginState != "running" {
-			return NativeRecordingStatus{State: "idle"}, errors.New("本地语音转写引擎未启动，请先启用本地语音转写")
+			startErr = errors.New("本地语音转写引擎未启动，请先启用本地语音转写")
+			return NativeRecordingStatus{State: "idle"}, startErr
 		}
 	}
 
@@ -361,11 +505,6 @@ func (m *nativeRecordingManager) Start(req NativeRecordingStartRequest) (NativeR
 		offsetSec = 0
 	}
 
-	parentCtx := context.Background()
-	if m.svc != nil && m.svc.appCtx != nil {
-		parentCtx = m.svc.appCtx
-	}
-	ctx, cancel := context.WithCancel(parentCtx)
 	captureCtx, cancelCapture := context.WithCancel(ctx)
 
 	var unregisterStream func()
@@ -421,19 +560,32 @@ func (m *nativeRecordingManager) Start(req NativeRecordingStartRequest) (NativeR
 		sessionID:      diarizer.SessionID(),
 		meetingID:      meetingID,
 		title:          title,
-		mode:          mode,
-		effectiveMode: mode,
-		companionID:   companionID,
-		offsetSec:     offsetSec,
-		ctx:           ctx,
-		cancel:        cancel,
-		captureCtx:    captureCtx,
-		cancelCapture: cancelCapture,
-		unregister:    unregisterStream,
-		unregisterD:   unregisterDiarizer,
-		diarizer:      diarizer,
-		state:         "recording",
+		mode:           mode,
+		effectiveMode:  mode,
+		companionID:    companionID,
+		offsetSec:      offsetSec,
+		ctx:            ctx,
+		cancel:         cancel,
+		captureCtx:     captureCtx,
+		cancelCapture:  cancelCapture,
+		unregister:     unregisterStream,
+		unregisterD:    unregisterDiarizer,
+		diarizer:       diarizer,
+		state:          "recording",
 		elapsedSeconds: offsetSec,
+	}
+	sess.lastPCMUnixNano.Store(time.Now().UnixNano())
+	if attDir := m.svc.attachmentsDir(); attDir != "" {
+		if writer, wErr := newRecordingWAVWriter(attDir, mode == "dual"); wErr == nil {
+			sess.wavWriter = writer
+		} else {
+			log.Printf("[native-recording] init wav recorder failed dir=%q err=%v", attDir, wErr)
+		}
+	}
+
+	chunkTimeout := m.chunkTranscribeTimeout
+	if chunkTimeout <= 0 {
+		chunkTimeout = defaultChunkTranscribeTimeout
 	}
 
 	vadCfg := VADConfig{
@@ -498,9 +650,15 @@ func (m *nativeRecordingManager) Start(req NativeRecordingStartRequest) (NativeR
 					if len(sub.PCM16) < (VADSampleRate/4)*2 {
 						continue
 					}
-					text, err := m.transcribeFn(ctx, sub.PCM16)
+					tCtx, tCancel := context.WithTimeout(ctx, chunkTimeout)
+					text, err := m.transcribeFn(tCtx, sub.PCM16)
+					timedOut := errors.Is(err, context.DeadlineExceeded) || tCtx.Err() == context.DeadlineExceeded
+					tCancel()
 					if err != nil {
-						if ctx.Err() == nil {
+						if timedOut && ctx.Err() == nil {
+							log.Printf("[native-recording] TranscribePCM timeout track=%s bytes=%d timeout=%s", trackName, len(sub.PCM16), chunkTimeout)
+							sess.appendNotice("部分语音转写超时，原始音频已完整保留可供回放与重新转写")
+						} else if ctx.Err() == nil {
 							log.Printf("[native-recording] TranscribePCM track=%s bytes=%d err=%v", trackName, len(sub.PCM16), err)
 						}
 						continue
@@ -547,18 +705,23 @@ func (m *nativeRecordingManager) Start(req NativeRecordingStartRequest) (NativeR
 
 					if m.svc != nil {
 						if whisperHook := m.svc.getMeetingWhisperHook(); whisperHook != nil {
-							go func(mID, spk, txt string, sec int, sID string) {
+							whisperMeetingID := sess.meetingID
+							if whisperMeetingID == "" {
+								whisperMeetingID = sess.sessionID
+							}
+							go func(mID, sID, spk, txt string, sec int, segKey string) {
 								wCtx, wCancel := context.WithTimeout(ctx, 5*time.Second)
 								defer wCancel()
 								whispers := whisperHook(wCtx, mID, spk, txt, sec)
 								if len(whispers) > 0 {
 									m.publish("audio.native_recording.whisper", map[string]any{
-										"session_id": sess.sessionID,
-										"segment_id": sID,
+										"meeting_id": mID,
+										"session_id": sID,
+										"segment_id": segKey,
 										"whispers":   whispers,
 									})
 								}
-							}(sess.sessionID, assign.Speaker, text, int(segStart), segID)
+							}(whisperMeetingID, sess.sessionID, assign.Speaker, text, int(segStart), segID)
 						}
 					}
 				}
@@ -675,7 +838,15 @@ func (m *nativeRecordingManager) Start(req NativeRecordingStartRequest) (NativeR
 	cleanupOnError := func() {
 		cancelCapture()
 		cancel()
+		sess.captureSuperWg.Wait()
+		if sess.companionWaitDone != nil {
+			select {
+			case <-sess.companionWaitDone:
+			case <-time.After(2 * time.Second):
+			}
+		}
 		sess.tracksMu.Lock()
+		sess.tracksClosed = true
 		tracks := append([]chan diarizedTrackMsg(nil), sess.activeTracks...)
 		sess.activeTracks = nil
 		sess.tracksMu.Unlock()
@@ -683,14 +854,146 @@ func (m *nativeRecordingManager) Start(req NativeRecordingStartRequest) (NativeR
 			close(ch)
 		}
 		sess.tracksWg.Wait()
+		if sess.wavWriter != nil {
+			sess.wavWriter.Discard()
+		}
 		unregisterDiarizer()
 		unregisterStream()
+	}
+
+	publishAlert := func(code, severity, message string) {
+		m.publish("audio.native_recording.alert", map[string]any{
+			"session_id": sess.sessionID,
+			"meeting_id": sess.meetingID,
+			"code":       code,
+			"severity":   severity,
+			"message":    message,
+		})
+	}
+
+	recordAndEnqueue := func(trackName string, ch chan diarizedTrackMsg, pcm []byte) {
+		if len(pcm) == 0 {
+			return
+		}
+		sess.lastPCMUnixNano.Store(time.Now().UnixNano())
+		if !sess.paused.Load() {
+			sess.recordRMS(pcm)
+			if sess.wavWriter != nil {
+				sess.wavWriter.WriteTrack(trackName, pcm)
+			}
+			sess.enqueuePCM(ch, pcm)
+		}
+	}
+
+	superviseLocalTrack := func(trackName string, loopback bool, ch chan diarizedTrackMsg, initialDone <-chan error) {
+		sess.liveLocalTracks.Add(1)
+		sess.captureSuperWg.Add(1)
+		go func(doneCh <-chan error) {
+			defer sess.captureSuperWg.Done()
+			reconnectDelay := m.wasapiReconnectDelay
+			if reconnectDelay <= 0 {
+				reconnectDelay = defaultWASAPIReconnectDelay
+			}
+			trackLabel := "麦克风"
+			if loopback {
+				trackLabel = "系统声音"
+			}
+			for {
+				var capErr error
+				select {
+				case err, ok := <-doneCh:
+					if !ok && captureCtx.Err() != nil {
+						return
+					}
+					capErr = err
+				case <-captureCtx.Done():
+					if doneCh != nil {
+						select {
+						case <-doneCh:
+						case <-time.After(2 * time.Second):
+						}
+					}
+					return
+				}
+				if captureCtx.Err() != nil || sess.stopping.Load() {
+					return
+				}
+				// Unexpected capture exit (e.g. AUDCLNT_E_DEVICE_INVALIDATED on headset/mic switch):
+				// attempt bounded auto-reconnect before degrading or finalizing the session.
+				reconnected := false
+				var lastReconnectErr error
+				for attempt := 1; attempt <= maxWASAPIReconnectAttempts; attempt++ {
+					wait := reconnectDelay * time.Duration(attempt)
+					select {
+					case <-captureCtx.Done():
+						return
+					case <-time.After(wait):
+					}
+					if sess.stopping.Load() {
+						return
+					}
+					nextDone, rErr := m.captureFn(captureCtx, loopback, func(pcm []byte) {
+						recordAndEnqueue(trackName, ch, pcm)
+					})
+					if rErr == nil {
+						doneCh = nextDone
+						reconnected = true
+						notice := fmt.Sprintf("音频设备已自动重连（%s），继续录制", trackLabel)
+						sess.appendNotice(notice)
+						log.Printf("[native-recording] reconnected track=%s attempt=%d", trackName, attempt)
+						m.publish("audio.native_recording.state", sess.statusMap())
+						break
+					}
+					lastReconnectErr = rErr
+				}
+				if reconnected {
+					continue
+				}
+
+				// Reconnect exhausted: degrade if another track is still healthy, or cleanly finalize.
+				errDetail := "设备已断开"
+				if capErr != nil {
+					errDetail = capErr.Error()
+				} else if lastReconnectErr != nil {
+					errDetail = lastReconnectErr.Error()
+				}
+				remaining := sess.liveLocalTracks.Add(-1)
+				if remaining > 0 {
+					fallbackMode := "system"
+					fallbackLabel := "仅系统声音"
+					if loopback {
+						fallbackMode = "mic"
+						fallbackLabel = "仅麦克风"
+					}
+					notice := fmt.Sprintf("本机%s已断开（%s），已自动降级为「%s」继续录制", trackLabel, errDetail, fallbackLabel)
+					sess.stateMu.Lock()
+					sess.effectiveMode = fallbackMode
+					sess.stateMu.Unlock()
+					sess.appendNotice(notice)
+					if sess.wavWriter != nil {
+						sess.wavWriter.SetSingleTrack()
+					}
+					publishAlert("track_degraded", "warning", notice)
+					m.publish("audio.native_recording.state", sess.statusMap())
+					return
+				}
+
+				fatalMsg := fmt.Sprintf("本机%s采集意外中断（%s），已自动结束并保存已录内容", trackLabel, errDetail)
+				sess.appendNotice(fatalMsg)
+				publishAlert("capture_lost", "error", fatalMsg)
+				go func() {
+					_, _ = m.stopSession(sess, fatalMsg)
+				}()
+				return
+			}
+		}(initialDone)
 	}
 
 	if companionID != "" {
 		if m.startCompanionFn == nil {
 			cleanupOnError()
-			return NativeRecordingStatus{State: "idle"}, errors.New("音频伴侣管理器未初始化")
+			startErr = errors.New("音频伴侣管理器未初始化")
+			return NativeRecordingStatus{State: "idle"}, startErr
 		}
 		var sysCh, micCh chan diarizedTrackMsg
 		if mode == "system" || mode == "dual" {
@@ -700,40 +1003,95 @@ func (m *nativeRecordingManager) Start(req NativeRecordingStartRequest) (NativeR
 			micCh = spawnTrack("mic")
 		}
 		capRes, capErr := m.startCompanionFn(captureCtx, companionID, mode, func(track byte, pcm []byte) {
-			sess.recordRMS(pcm)
 			switch track {
 			case CompanionTrackSystem:
 				if sysCh != nil {
-					sess.enqueuePCM(sysCh, pcm)
+					recordAndEnqueue("system", sysCh, pcm)
 				} else if micCh != nil {
-					sess.enqueuePCM(micCh, pcm)
+					recordAndEnqueue("mic", micCh, pcm)
 				}
 			default:
 				if micCh != nil {
-					sess.enqueuePCM(micCh, pcm)
+					recordAndEnqueue("mic", micCh, pcm)
 				} else if sysCh != nil {
-					sess.enqueuePCM(sysCh, pcm)
+					recordAndEnqueue("system", sysCh, pcm)
 				}
 			}
 		})
 		if capErr != nil {
 			cleanupOnError()
-			return NativeRecordingStatus{State: "idle"}, capErr
+			startErr = capErr
+			return NativeRecordingStatus{State: "idle"}, startErr
 		}
 		sess.companionName = capRes.CompanionName
 		sess.effectiveMode = capRes.EffectiveMode
+		if sess.wavWriter != nil && capRes.EffectiveMode != "dual" {
+			sess.wavWriter.SetSingleTrack()
+		}
 		if autoCompanionNotice != "" {
 			sess.notices = append(sess.notices, autoCompanionNotice)
 		}
 		sess.notices = append(sess.notices, capRes.Notices...)
 		sess.companionWaitDone = make(chan struct{})
+		idleTimeout := m.companionIdleTimeout
+		if idleTimeout <= 0 {
+			idleTimeout = defaultCompanionIdleTimeout
+		}
+		checkInterval := idleTimeout / 3
+		if checkInterval < 20*time.Millisecond {
+			checkInterval = 20 * time.Millisecond
+		}
+		if checkInterval > 2*time.Second {
+			checkInterval = 2 * time.Second
+		}
 		go func() {
 			defer close(sess.companionWaitDone)
-			if err, ok := <-capRes.Done; ok && err != nil && captureCtx.Err() == nil {
-				sess.stateMu.Lock()
-				sess.lastError = err.Error()
-				sess.stateMu.Unlock()
-				m.publish("audio.native_recording.state", sess.statusMap())
+			ticker := time.NewTicker(checkInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case err, ok := <-capRes.Done:
+					if captureCtx.Err() != nil || sess.stopping.Load() {
+						return
+					}
+					reason := "远程音频伴侣连接中断"
+					if ok && err != nil {
+						reason = err.Error()
+					}
+					fatalMsg := fmt.Sprintf("远程音频伴侣中断（%s），已自动结束并保存已录内容", reason)
+					sess.appendNotice(fatalMsg)
+					publishAlert("companion_disconnected", "error", fatalMsg)
+					go func() {
+						_, _ = m.stopSession(sess, fatalMsg)
+					}()
+					return
+				case <-ticker.C:
+					if captureCtx.Err() != nil || sess.stopping.Load() {
+						return
+					}
+					if sess.paused.Load() {
+						sess.lastPCMUnixNano.Store(time.Now().UnixNano())
+						continue
+					}
+					lastNano := sess.lastPCMUnixNano.Load()
+					if lastNano > 0 && time.Since(time.Unix(0, lastNano)) >= idleTimeout {
+						fatalMsg := fmt.Sprintf("远程音频伴侣「%s」超过 %ds 无音频输入，已自动结束并保存已录内容", sess.companionName, max(1, int(idleTimeout.Seconds())))
+						sess.appendNotice(fatalMsg)
+						publishAlert("companion_timeout", "error", fatalMsg)
+						go func() {
+							_, _ = m.stopSession(sess, fatalMsg)
+						}()
+						return
+					}
+				case <-captureCtx.Done():
+					if capRes.Done != nil {
+						select {
+						case <-capRes.Done:
+						case <-time.After(2 * time.Second):
+						}
+					}
+					return
+				}
 			}
 		}()
 	} else {
@@ -741,43 +1099,42 @@ func (m *nativeRecordingManager) Start(req NativeRecordingStartRequest) (NativeR
 		case "system":
 			sysCh := spawnTrack("system")
 			doneCh, err := m.captureFn(captureCtx, true, func(pcm []byte) {
-				sess.recordRMS(pcm)
-				sess.enqueuePCM(sysCh, pcm)
+				recordAndEnqueue("system", sysCh, pcm)
 			})
 			if err != nil {
 				cleanupOnError()
-				return NativeRecordingStatus{State: "idle"}, errors.New("无法开启系统声音采集：" + err.Error())
+				startErr = errors.New("无法开启系统声音采集：" + err.Error())
+				return NativeRecordingStatus{State: "idle"}, startErr
 			}
-			sess.captureDoneChans = append(sess.captureDoneChans, doneCh)
+			superviseLocalTrack("system", true, sysCh, doneCh)
 
 		case "mic":
 			micCh := spawnTrack("mic")
 			doneCh, err := m.captureFn(captureCtx, false, func(pcm []byte) {
-				sess.recordRMS(pcm)
-				sess.enqueuePCM(micCh, pcm)
+				recordAndEnqueue("mic", micCh, pcm)
 			})
 			if err != nil {
 				cleanupOnError()
-				return NativeRecordingStatus{State: "idle"}, errors.New("无法开启本机麦克风采集：" + err.Error())
+				startErr = errors.New("无法开启本机麦克风采集：" + err.Error())
+				return NativeRecordingStatus{State: "idle"}, startErr
 			}
-			sess.captureDoneChans = append(sess.captureDoneChans, doneCh)
+			superviseLocalTrack("mic", false, micCh, doneCh)
 
 		default: // dual
 			sysCh := spawnTrack("system")
 			sysDone, err := m.captureFn(captureCtx, true, func(pcm []byte) {
-				sess.recordRMS(pcm)
-				sess.enqueuePCM(sysCh, pcm)
+				recordAndEnqueue("system", sysCh, pcm)
 			})
 			if err != nil {
 				cleanupOnError()
-				return NativeRecordingStatus{State: "idle"}, errors.New("无法开启系统声音采集：" + err.Error())
+				startErr = errors.New("无法开启系统声音采集：" + err.Error())
+				return NativeRecordingStatus{State: "idle"}, startErr
 			}
-			sess.captureDoneChans = append(sess.captureDoneChans, sysDone)
+			superviseLocalTrack("system", true, sysCh, sysDone)
 
 			micCh := spawnTrack("mic")
 			micDone, micErr := m.captureFn(captureCtx, false, func(pcm []byte) {
-				sess.recordRMS(pcm)
-				sess.enqueuePCM(micCh, pcm)
+				recordAndEnqueue("mic", micCh, pcm)
 			})
 			if micErr != nil {
 				close(micCh)
@@ -790,13 +1147,16 @@ func (m *nativeRecordingManager) Start(req NativeRecordingStartRequest) (NativeR
 				}
 				sess.tracksMu.Unlock()
 				sess.effectiveMode = "system"
+				if sess.wavWriter != nil {
+					sess.wavWriter.SetSingleTrack()
+				}
 				if errors.Is(micErr, ErrNoCaptureDevice) {
 					sess.notices = append(sess.notices, "未检测到可用麦克风，已自动以「仅系统声音」模式录制")
 				} else {
 					sess.notices = append(sess.notices, "本地麦克风暂不可用，已自动以「仅系统声音」模式录制")
 				}
 			} else {
-				sess.captureDoneChans = append(sess.captureDoneChans, micDone)
+				superviseLocalTrack("mic", false, micCh, micDone)
 			}
 		}
 	}
@@ -886,9 +1246,27 @@ func (m *nativeRecordingManager) Start(req NativeRecordingStartRequest) (NativeR
 		}
 	}()
 
+	// Final check before promoting to active: Stop() or Close() may have cancelled startup.
+	if ctx.Err() != nil {
+		cleanupOnError()
+		startErr = errors.New("录音启动已取消")
+		return NativeRecordingStatus{State: "idle"}, startErr
+	}
+
 	m.mu.Lock()
+	if ctx.Err() != nil {
+		m.mu.Unlock()
+		cleanupOnError()
+		startErr = errors.New("录音启动已取消")
+		return NativeRecordingStatus{State: "idle"}, startErr
+	}
 	m.active = sess
+	m.starting = false
+	m.startingCancel = nil
+	m.startingDone = nil
+	promoted = true
 	m.mu.Unlock()
+	close(doneCh)
 
 	snap := sess.snapshot()
 	m.publish("audio.native_recording.state", sess.statusMap())
@@ -950,6 +1328,7 @@ func (m *nativeRecordingManager) Resume() (NativeRecordingStatus, error) {
 	if sess == nil {
 		return m.Status(), errors.New("当前没有进行中的原生录音")
 	}
+	sess.lastPCMUnixNano.Store(time.Now().UnixNano())
 	sess.paused.Store(false)
 	sess.stateMu.Lock()
 	if sess.state == "paused" {
@@ -969,23 +1348,40 @@ func (m *nativeRecordingManager) Bookmark() (NativeRecordingStatus, error) {
 		return m.Status(), errors.New("当前没有进行中的原生录音")
 	}
 	sess.pendingBookmark.Store(true)
-	sess.tracksMu.Lock()
-	tracks := append([]chan diarizedTrackMsg(nil), sess.activeTracks...)
-	sess.tracksMu.Unlock()
-	for _, ch := range tracks {
-		select {
-		case ch <- diarizedTrackMsg{flush: true, bookmarked: true}:
-		default:
+	sess.tracksMu.RLock()
+	if !sess.tracksClosed {
+		for _, ch := range sess.activeTracks {
+			select {
+			case ch <- diarizedTrackMsg{flush: true, bookmarked: true}:
+			default:
+			}
 		}
 	}
+	sess.tracksMu.RUnlock()
 	return sess.snapshot(), nil
 }
 
 func (m *nativeRecordingManager) Stop() (NativeRecordingStatus, error) {
+	return m.stopSession(nil, "")
+}
+
+func (m *nativeRecordingManager) stopSession(expected *nativeRecordingSession, errReason string) (NativeRecordingStatus, error) {
 	m.mu.Lock()
+	if m.active == nil && m.starting && expected == nil {
+		cancel := m.startingCancel
+		done := m.startingDone
+		m.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+		if done != nil {
+			<-done
+		}
+		m.mu.Lock()
+	}
 	sess := m.active
 	m.mu.Unlock()
-	if sess == nil {
+	if sess == nil || (expected != nil && sess != expected) {
 		return m.Status(), nil
 	}
 	if !sess.stopping.CompareAndSwap(false, true) {
@@ -994,16 +1390,25 @@ func (m *nativeRecordingManager) Stop() (NativeRecordingStatus, error) {
 
 	sess.stateMu.Lock()
 	sess.state = "stopping"
+	if strings.TrimSpace(errReason) != "" {
+		sess.lastError = strings.TrimSpace(errReason)
+	}
 	sess.stateMu.Unlock()
 	m.publish("audio.native_recording.state", sess.statusMap())
 
+	drainTimeout := m.stopDrainTimeout
+	if drainTimeout <= 0 {
+		drainTimeout = defaultStopDrainTimeout
+	}
+
 	sess.closeTracksOnce.Do(func() {
 		sess.cancelCapture()
-		for _, d := range sess.captureDoneChans {
-			<-d
-		}
+		sess.captureSuperWg.Wait()
 		if sess.companionWaitDone != nil {
-			<-sess.companionWaitDone
+			select {
+			case <-sess.companionWaitDone:
+			case <-time.After(3 * time.Second):
+			}
 		}
 		if sess.levelDone != nil {
 			<-sess.levelDone
@@ -1015,13 +1420,35 @@ func (m *nativeRecordingManager) Stop() (NativeRecordingStatus, error) {
 			<-sess.persistDone
 		}
 		sess.tracksMu.Lock()
+		sess.tracksClosed = true
 		tracks := append([]chan diarizedTrackMsg(nil), sess.activeTracks...)
 		sess.activeTracks = nil
 		sess.tracksMu.Unlock()
 		for _, ch := range tracks {
 			close(ch)
 		}
-		sess.tracksWg.Wait()
+
+		waitDone := make(chan struct{})
+		go func() {
+			sess.tracksWg.Wait()
+			close(waitDone)
+		}()
+		select {
+		case <-waitDone:
+		case <-time.After(drainTimeout):
+			log.Printf("[native-recording] stop drain timeout after %s meeting=%s; forcing cancellation", drainTimeout, sess.meetingID)
+			sess.appendNotice("收尾转写超时，已强制结束录音并保留完整原始音频")
+			sess.stateMu.Lock()
+			if sess.lastError == "" {
+				sess.lastError = "收尾语音转写超时，原始音频已完整保留，可稍后重新转写"
+			}
+			sess.stateMu.Unlock()
+			sess.cancel()
+			select {
+			case <-waitDone:
+			case <-time.After(2 * time.Second):
+			}
+		}
 	})
 
 	if refined := sess.diarizer.RefineAll(); len(refined) > 0 {
@@ -1044,6 +1471,24 @@ func (m *nativeRecordingManager) Stop() (NativeRecordingStatus, error) {
 		})
 	}
 
+	// Finalize recorded WAV audio and persist into Astrorder's attachment store before returning.
+	var storedAtt *NativeRecordingAttachment
+	if sess.wavWriter != nil {
+		var st *store.Store
+		if m.svc != nil {
+			st = m.svc.options.Store
+		}
+		att, wErr := sess.wavWriter.FinalizeAndStore(context.Background(), st, sess.title)
+		if wErr != nil {
+			log.Printf("[native-recording] finalize wav attachment failed meeting=%s err=%v", sess.meetingID, wErr)
+		} else if att != nil {
+			storedAtt = att
+			sess.stateMu.Lock()
+			sess.audioAttachment = att
+			sess.stateMu.Unlock()
+		}
+	}
+
 	sess.cancel()
 	sess.unregisterD()
 	sess.unregister()
@@ -1052,12 +1497,31 @@ func (m *nativeRecordingManager) Stop() (NativeRecordingStatus, error) {
 	sess.state = "idle"
 	sess.completed = true
 	sess.liveText = ""
+	elapsedSec := sess.elapsedSeconds
 	sess.stateMu.Unlock()
 	sess.lastRMSBits.Store(0)
 
 	// Unconditionally persist the full finalized transcript + refined speakers + duration
 	// directly on the backend before returning so no UI disconnect or empty meeting_id can ever lose it.
 	sess.persistSnapshot(context.Background(), true)
+
+	// Always attach the persisted WAV audio file to the canonical meeting record in meetings:records
+	// so waveform playback & click-to-seek work even if the UI was disconnected or ASR yielded 0 segments.
+	if storedAtt != nil && m.svc != nil && m.svc.options.Store != nil {
+		attCtx, attCancel := context.WithTimeout(context.Background(), 8*time.Second)
+		_, attErr := meetings.AttachMeetingAttachment(attCtx, m.svc.options.Store, sess.meetingID, sess.title, elapsedSec, meetings.MeetingAttachment{
+			ID:        storedAtt.ID,
+			Name:      storedAtt.Name,
+			MediaType: storedAtt.MediaType,
+			URL:       storedAtt.URL,
+			SizeBytes: storedAtt.SizeBytes,
+			CreatedAt: storedAtt.CreatedAt,
+		})
+		attCancel()
+		if attErr != nil {
+			log.Printf("[native-recording] attach meeting audio failed meeting=%s att=%s err=%v", sess.meetingID, storedAtt.ID, attErr)
+		}
+	}
 
 	finalSnap := sess.snapshot()
 	m.mu.Lock()
@@ -1074,6 +1538,10 @@ func (m *nativeRecordingManager) Stop() (NativeRecordingStatus, error) {
 // --- Native WASAPI Mic Dictation (for FluidUI Chat & Command HUD) ---
 
 func (m *nativeRecordingManager) StartDictation() error {
+	return m.StartDictationWithCompanion("")
+}
+
+func (m *nativeRecordingManager) StartDictationWithCompanion(explicitCompanionID string) error {
 	m.dictMu.Lock()
 	if m.dictCancel != nil {
 		m.dictMu.Unlock()
@@ -1100,10 +1568,20 @@ func (m *nativeRecordingManager) StartDictation() error {
 
 	var done <-chan error
 	var err error
-	// If an online remote Audio Companion with a microphone is connected (e.g.
-	// office laptop companion while RDPing into a mic-less home desktop), prefer
-	// it cleanly and fall back to local WASAPI mic if unavailable.
-	if comp, ok := m.pickAutoCompanion(true); ok && m.startCompanionFn != nil {
+	targetCompID := strings.TrimSpace(explicitCompanionID)
+	if strings.EqualFold(targetCompID, "local") {
+		done, err = m.captureFn(ctx, false, appendPCM)
+	} else if targetCompID != "" && m.startCompanionFn != nil {
+		if capRes, compErr := m.startCompanionFn(ctx, targetCompID, "mic", func(_ byte, pcm []byte) {
+			appendPCM(pcm)
+		}); compErr == nil {
+			done = capRes.Done
+		} else {
+			done, err = m.captureFn(ctx, false, appendPCM)
+		}
+	} else if comp, ok := m.pickAutoCompanion(true); ok && m.startCompanionFn != nil {
+		// If an online remote Audio Companion with a microphone is connected (or pinned via
+		// preferred_voice_companion_id), prefer it cleanly and fall back to local WASAPI mic.
 		if capRes, compErr := m.startCompanionFn(ctx, comp.ID, "mic", func(_ byte, pcm []byte) {
 			appendPCM(pcm)
 		}); compErr == nil {
@@ -1190,7 +1668,7 @@ func (s *Service) handleNativeRecordingStart(w http.ResponseWriter, r *http.Requ
 	}
 	var req NativeRecordingStartRequest
 	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req)
 	}
 	snap, err := s.nativeRec.Start(req)
 	if err != nil {
@@ -1232,7 +1710,13 @@ func (s *Service) handleNativeDictationStart(w http.ResponseWriter, r *http.Requ
 	if !s.authorizeAudioBrowser(w, r) {
 		return
 	}
-	if err := s.nativeRec.StartDictation(); err != nil {
+	var req struct {
+		CompanionID string `json:"companion_id"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req)
+	}
+	if err := s.nativeRec.StartDictationWithCompanion(req.CompanionID); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}

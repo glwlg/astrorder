@@ -53,8 +53,16 @@ type sessionPlaceholderState struct {
 	touchedAt time.Time
 }
 
-// redactionRegistry keeps deterministic session-scoped placeholder mappings so the same
+// RedactionRegistry keeps deterministic session-scoped placeholder mappings so the same
 // company name / phone / token maps consistently across screenshots & DOM snapshots.
+type RedactionRegistry = redactionRegistry
+
+// NewRedactionRegistry creates a standalone session-scoped placeholder registry for
+// cross-package callers (such as Web Sentinel) sharing the global redaction engine.
+func NewRedactionRegistry() *RedactionRegistry {
+	return newRedactionRegistry()
+}
+
 type redactionRegistry struct {
 	mu       sync.Mutex
 	sessions map[string]*sessionPlaceholderState
@@ -874,6 +882,9 @@ func RedactText(
 	if !cfg.Enabled || text == "" {
 		return text
 	}
+	if reg == nil {
+		reg = newRedactionRegistry()
+	}
 	matches := findTextMatches(text, cfg, vaultSecrets)
 	if len(matches) == 0 {
 		return text
@@ -913,6 +924,11 @@ func RedactText(
 		out.WriteString(text[cursor:])
 	}
 	return out.String()
+}
+
+// BuildRedactionSummary converts an accumulated hit map into a structured RedactionSummary.
+func BuildRedactionSummary(enabled bool, itemsMap map[string]*RedactedHitItem, kindLabel string) *RedactionSummary {
+	return buildRedactionSummary(enabled, itemsMap, kindLabel)
 }
 
 func buildRedactionSummary(enabled bool, itemsMap map[string]*RedactedHitItem, kindLabel string) *RedactionSummary {
@@ -1038,6 +1054,11 @@ func isSiteRedactionDisabled(pageURL string, cfg RedactionConfig) bool {
 		}
 	}
 	return false
+}
+
+// MatchSiteRedactionPolicy evaluates configured site rules against pageURL.
+func MatchSiteRedactionPolicy(pageURL string, cfg RedactionConfig) (selectors []string, fullPage bool, disabled bool) {
+	return matchingSitePolicy(pageURL, cfg)
 }
 
 func matchingSitePolicy(pageURL string, cfg RedactionConfig) (selectors []string, fullPage bool, disabled bool) {

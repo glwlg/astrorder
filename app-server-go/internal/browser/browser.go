@@ -1057,13 +1057,13 @@ func (h *Handler) handleRedactionEventIngest(w http.ResponseWriter, r *http.Requ
 		return &httpError{status: http.StatusUnprocessableEntity, message: "无效的脱敏事件 JSON"}
 	}
 	if strings.TrimSpace(ev.Channel) == "" {
-		ev.Channel = "file.sandbox"
+		ev.Channel = "browser.external"
 	}
 	if strings.TrimSpace(ev.Kind) == "" {
-		ev.Kind = "file"
+		ev.Kind = "text"
 	}
 	if strings.TrimSpace(ev.AgentName) == "" {
-		ev.AgentName = "文档沙箱"
+		ev.AgentName = "未知来源"
 	}
 	if ev.UniqueValues == 0 && len(ev.Items) > 0 {
 		ev.UniqueValues = len(ev.Items)

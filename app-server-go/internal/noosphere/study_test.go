@@ -147,7 +147,7 @@ func TestStudyLifecycle(t *testing.T) {
 	ctx := context.Background()
 	st, dir := openTestStore(t), t.TempDir()
 	now := time.Date(2026, 1, 2, 10, 0, 0, 0, time.Local)
-	opts := Options{Store: st, DataDir: dir, Now: func() time.Time { return now }}
+	opts := Options{Store: st, DataDir: dir, Now: func() time.Time { return now }, Authorizer: allowAllAuth{}}
 	h := NewHandler(opts)
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

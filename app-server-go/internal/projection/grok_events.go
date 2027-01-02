@@ -124,9 +124,22 @@ func handleGrokNotificationTx(ctx context.Context, tx *sql.Tx, streamID string, 
 			}
 
 			// Cleanup running tool tasks only; never mark unfinished plan tasks as completed!
+			runningToolRows, _ := queryRows(ctx, tx, `SELECT id FROM tasks WHERE agent_id=? AND session_id=? AND kind='tool' AND status='running'`, agentID, sid)
 			_, err = tx.ExecContext(ctx, `UPDATE tasks SET status=?,updated_at=datetime('now') WHERE agent_id=? AND session_id=? AND kind='tool' AND status='running'`, toolEndStatus, agentID, sid)
 			if err != nil {
 				return nil, fmt.Errorf("update grok tool tasks: %w", err)
+			}
+			for _, row := range runningToolRows {
+				tid := fmt.Sprint(row["id"])
+				if updatedTasks, qErr := queryRows(ctx, tx, "SELECT * FROM tasks WHERE agent_id=? AND session_id=? AND id=?", agentID, sid, tid); qErr == nil && len(updatedTasks) > 0 {
+					events = append(events, store.Event{
+						ID:        nextProjectionEventID("task-" + tid),
+						Type:      "task.upsert",
+						AgentID:   agentID,
+						SessionID: sid,
+						Data:      updatedTasks[0],
+					})
+				}
 			}
 
 			// Cleanup pending approvals on completion
@@ -297,7 +310,7 @@ func projectGrokApprovalResolvedTx(ctx context.Context, tx *sql.Tx, streamID str
 		currentStatus = "error"
 	default:
 		// Check remaining pending approvals
-		pendingRows, err := queryRows(ctx, tx, `SELECT value FROM workspace_preferences WHERE instr("key", 'approval:') = 1`)
+		pendingRows, err := queryRows(ctx, tx, `SELECT value FROM workspace_preferences WHERE "key" >= 'approval:' AND "key" < 'approval;'`)
 		if err != nil {
 			return nil, err
 		}
@@ -346,6 +359,17 @@ func projectGrokToolCallTx(ctx context.Context, tx *sql.Tx, sid, aid string, fra
 	var prevProg map[string]any
 	if prevProgressRaw.Valid && prevProgressRaw.String != "" {
 		prevProg = decodeTaskProgress(prevProgressRaw.String)
+	}
+	if cached := liveToolMetaCache.get("grok", aid, sid, toolCallId); cached != nil {
+		if prevProg == nil {
+			prevProg = cached
+		} else {
+			for k, v := range cached {
+				if prevProg[k] == nil {
+					prevProg[k] = v
+				}
+			}
+		}
 	}
 
 	kind, _ := update["kind"].(string)
@@ -434,6 +458,11 @@ func projectGrokToolCallTx(ctx context.Context, tx *sql.Tx, sid, aid string, fra
 	if cmdStr == nil && prevCommand.Valid && prevCommand.String != "" {
 		cmdStr = prevCommand.String
 	}
+	if cmdStr == nil && prevProg != nil {
+		if c, ok := prevProg["command"].(string); ok && c != "" {
+			cmdStr = c
+		}
+	}
 
 	locations := update["locations"]
 	if locations == nil && prevProg != nil {
@@ -449,12 +478,18 @@ func projectGrokToolCallTx(ctx context.Context, tx *sql.Tx, sid, aid string, fra
 		"source":        "grok",
 		"native_status": rawStatus,
 		"tool_call_id":  toolCallId,
+		"command":       cmdStr,
 		"arguments":     rawInput,
 		"input":         rawInput,
 		"output":        outputText,
 		"result":        rawOutput,
 		"diff":          diffs,
 		"locations":     locations,
+	}
+	if taskStatus == "completed" || taskStatus == "failed" || taskStatus == "cancelled" {
+		liveToolMetaCache.del("grok", aid, sid, toolCallId)
+	} else {
+		liveToolMetaCache.put("grok", aid, sid, toolCallId, progress)
 	}
 
 	taskPayload := map[string]any{
@@ -598,7 +633,7 @@ func projectGrokUsageMetricsTx(ctx context.Context, tx *sql.Tx, sid, aid string,
 }
 
 func cleanupPendingApprovalsTx(ctx context.Context, tx *sql.Tx, aid, sid, state string) ([]store.Event, error) {
-	rows, err := queryRows(ctx, tx, `SELECT value FROM workspace_preferences WHERE instr("key", 'approval:') = 1`)
+	rows, err := queryRows(ctx, tx, `SELECT value FROM workspace_preferences WHERE "key" >= 'approval:' AND "key" < 'approval;'`)
 	if err != nil {
 		return nil, err
 	}

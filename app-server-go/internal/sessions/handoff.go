@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	pb "astrorder.dev/contracts/gen/go/astrorder/sessiond/v1"
@@ -322,12 +321,11 @@ func (h *Handler) handoff(ctx context.Context, sid string, req handoffRequest) (
 	fingerprint := fmt.Sprintf("%x", sha256.Sum256(fingerprintBytes))
 	key := handoffOperationKey(req.OperationID)
 	// Serialize duplicate HTTP requests, including retries while a summary runs.
-	value, _ := nativeAttachLocks.LoadOrStore(key, &sync.Mutex{})
-	lock := value.(*sync.Mutex)
-	if !lock.TryLock() {
+	unlock, ok := nativeAttachLocks.TryLock(key)
+	if !ok {
 		return nil, commandFailure(409, "Handoff is already running")
 	}
-	defer lock.Unlock()
+	defer unlock()
 	prior, err := h.store.GetPreference(ctx, key)
 	if err != nil {
 		return nil, err

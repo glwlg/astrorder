@@ -14,6 +14,7 @@ import (
 
 	"astrorder.dev/app-server/internal/auth"
 	"astrorder.dev/app-server/internal/bots"
+	"astrorder.dev/app-server/internal/meetings"
 	"astrorder.dev/app-server/internal/store"
 	"astrorder.dev/app-server/internal/targetfs"
 )
@@ -330,5 +331,66 @@ func TestCollectEvidencePackUsesGenericFailureSignals(t *testing.T) {
 	f := pack.Projects[0].Failures[0]
 	if f.Kind != "gitlab_ci" || f.Title != "GitLab CI Pipeline #88 失败 (main)" {
 		t.Fatalf("unexpected failure clue: %+v", f)
+	}
+}
+
+// [DL-03 / DL-07] Verify Channel 4 reads canonical "meetings:records" key via meetings.ListMeetings
+// and skips invalid/out-of-window timestamps cleanly.
+func TestCollectEvidencePackReadsCanonicalMeetingsRecordsKey(t *testing.T) {
+	tmp := t.TempDir()
+	st, err := store.Open(filepath.Join(tmp, "app.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+
+	nowRef := time.Now().UTC()
+	recentTS := nowRef.Add(-2 * time.Hour).Format(time.RFC3339)
+	oldTS := nowRef.AddDate(0, 0, -30).Format(time.RFC3339)
+
+	// Store meetings directly under canonical meetings.PrefMeetingsRecords ("meetings:records").
+	records := []meetings.MeetingRecord{
+		{
+			ID:          "mtg-recent",
+			Title:       "微服务架构演进评审",
+			MeetingDate: nowRef.Format("2006-01-02"),
+			Summary:     "讨论 gRPC 网关限流与服务治理方案",
+			UpdatedAt:   recentTS,
+		},
+		{
+			ID:          "mtg-old",
+			Title:       "历史旧会议",
+			MeetingDate: nowRef.AddDate(0, 0, -30).Format("2006-01-02"),
+			Summary:     "应被 7 天窗口过滤",
+			UpdatedAt:   oldTS,
+		},
+		{
+			ID:        "mtg-corrupt-ts",
+			Title:     "坏时间戳会议",
+			Summary:   "无效时间戳应被跳过",
+			UpdatedAt: "not-a-timestamp",
+		},
+	}
+	if err := st.SetPreference(ctx, meetings.PrefMeetingsRecords, records, true); err != nil {
+		t.Fatalf("seed meetings:records: %v", err)
+	}
+
+	svc := NewService(Options{
+		Store: st,
+		Now:   func() time.Time { return nowRef },
+	})
+	cfg := DefaultConfig(nowRef, time.UTC)
+	pack, err := svc.CollectEvidencePack(ctx, "run-mtg", "manual", 7, nil, cfg, "")
+	if err != nil {
+		t.Fatalf("CollectEvidencePack: %v", err)
+	}
+
+	var found []MeetingDocClue
+	for _, p := range pack.Projects {
+		found = append(found, p.MeetingsDocs...)
+	}
+	if len(found) != 1 || found[0].Title != "微服务架构演进评审" {
+		t.Fatalf("expected exactly 1 recent meeting clue from meetings:records, got %+v", found)
 	}
 }

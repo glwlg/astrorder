@@ -39,6 +39,12 @@ func TestSelfNativeAgentLifecycle(t *testing.T) {
 	if _, err := h.repo.SaveIdentity(ctx, Identity{OwnerName: "陆远", Tagline: "系统架构师"}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := h.repo.UpsertRealm(ctx, Realm{
+		ID: "realm_lab", Name: "公开实验", Isolation: "shared", Sensitivity: "normal",
+		ProjectNames: []string{"星序工作台"},
+	}); err != nil {
+		t.Fatalf("upsert shared realm: %v", err)
+	}
 
 	var calls []SelfNativeTurnRequest
 	var closed []string
@@ -193,15 +199,15 @@ func TestSelfNativeDigitalTwinUpgrades(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("upsert agent: %v", err)
 	}
-	// Seed a real project + open todo + AGENDA.md so world_pulse populates
+	// Seed a real project + open todo + AGENDA.md inside an explicitly authorized shared realm so world_pulse populates
 	if _, err := st.UpsertProject(ctx, map[string]any{
-		"project_id": "proj-1", "source_id": "local", "name": "星序工作台", "workspace": "/tmp/ws", "sensitivity": "normal",
-		"created_at": time.Now().UTC().Format(time.RFC3339), "updated_at": time.Now().UTC().Format(time.RFC3339),
+		"project_id": "proj-1", "source_id": "local", "project_name": "星序工作台", "workspace": "/tmp/ws",
+		"updated_at": time.Now().UTC().Format(time.RFC3339),
 	}); err != nil {
 		t.Fatalf("upsert project: %v", err)
 	}
 	if err := st.SetPreference(ctx, "office:todos", []map[string]any{
-		{"text": "优化会议纪要导出", "status": "open", "project": "星序工作台"},
+		{"text": "优化会议纪要导出", "status": "open", "project": "星序工作台", "project_key": "proj-1"},
 	}, false); err != nil {
 		t.Fatalf("set todos: %v", err)
 	}
@@ -227,6 +233,12 @@ func TestSelfNativeDigitalTwinUpgrades(t *testing.T) {
 	})
 	if _, err := h.repo.SaveIdentity(ctx, Identity{OwnerName: "陆远", Tagline: "系统架构师"}); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := h.repo.UpsertRealm(ctx, Realm{
+		ID: "realm_lab", Name: "公开实验", Isolation: "shared", Sensitivity: "normal",
+		ProjectNames: []string{"星序工作台"},
+	}); err != nil {
+		t.Fatalf("upsert shared realm: %v", err)
 	}
 
 	var callMu sync.Mutex
@@ -259,7 +271,7 @@ func TestSelfNativeDigitalTwinUpgrades(t *testing.T) {
 
 	// 1. Initialize & bind native agent -> AGENTS.md mentions aoa & defaults to 100M token budget
 	rev := 0
-	if err := h.updateSelf(ctx, selfAction{Action: "initialize", Revision: &rev}); err != nil {
+	if err := h.updateSelf(ctx, selfAction{Action: "initialize", Revision: &rev, Realms: []string{"realm_lab"}}); err != nil {
 		t.Fatalf("initialize: %v", err)
 	}
 	s, _ := h.repo.loadSelf(ctx)
@@ -452,17 +464,18 @@ func TestSelfNativeDigitalTwinUpgrades(t *testing.T) {
 		t.Fatalf("expected tiered routes & trust labels in AGENTS.md, got: %s", guide2)
 	}
 
-	// 7. Native Agent brain unlocks all unarchived realms (including work/life/invest)
-	// even when switching to Antigravity / external models, while HTTP-only mode keeps strict isolation.
+	// 7. Self-hosted native brain (group/gl-max in SelfHostedModels) unlocks all unarchived realms
+	// (including work/life/invest), while switching to an unmasked external native Agent (wsl-agy)
+	// MUST revoke high-sensitivity/strict realms and pause autonomous thinking until reconfirmed.
 	if _, err := h.repo.ListRealms(ctx); err != nil {
 		t.Fatalf("ListRealms seed: %v", err)
 	}
 	s, _ = h.repo.loadSelf(ctx)
 	if err := h.repo.selfEvidence(ctx, &s); err != nil {
-		t.Fatalf("selfEvidence native: %v", err)
+		t.Fatalf("selfEvidence native self-hosted: %v", err)
 	}
 	if s.Sources["realm_work"] == "" || s.Sources["realm_life"] == "" || s.Sources["realm_invest"] == "" {
-		t.Fatalf("expected native brain to unlock work/life/invest realms, got sources=%+v", s.Sources)
+		t.Fatalf("expected self-hosted native brain to unlock work/life/invest realms, got sources=%+v", s.Sources)
 	}
 	rev = s.Revision
 	if err := h.updateSelf(ctx, selfAction{Action: "refresh", Revision: &rev, Realms: []string{"realm_work", "realm_life"}}); err != nil {
@@ -475,7 +488,7 @@ func TestSelfNativeDigitalTwinUpgrades(t *testing.T) {
 	if err := h.updateSelf(ctx, selfAction{Action: "enable", Revision: &rev, Preview: s.Preview, Limit: 24, Unmetered: true}); err != nil {
 		t.Fatalf("re-enable with work+life: %v", err)
 	}
-	// Switching to another native Agent / external model (e.g. Antigravity) keeps realms & autonomous thinking active
+	// Switching to an external unmasked native Agent (wsl-agy / gemini-4-neon-xhigh) MUST revoke work/life realms
 	s, _ = h.repo.loadSelf(ctx)
 	rev = s.Revision
 	if err := h.updateSelf(ctx, selfAction{
@@ -489,14 +502,33 @@ func TestSelfNativeDigitalTwinUpgrades(t *testing.T) {
 		t.Fatalf("switch to antigravity native agent: %v", err)
 	}
 	s, _ = h.repo.loadSelf(ctx)
-	if !s.attention.Enabled {
-		t.Fatalf("expected autonomous thinking to stay enabled when switching to Antigravity native agent")
+	if s.attention.Enabled {
+		t.Fatalf("expected autonomous thinking to be disabled when switching to external unmasked native agent with work/life realms")
 	}
 	if err := h.repo.selfEvidence(ctx, &s); err != nil {
 		t.Fatalf("selfEvidence antigravity: %v", err)
 	}
-	if s.scopeLost || s.Sources["realm_work"] == "" || s.Sources["realm_life"] == "" {
-		t.Fatalf("expected native Antigravity brain to keep work/life realms, got scopeLost=%v sources=%+v", s.scopeLost, s.Sources)
+	if !s.scopeLost || s.Sources["realm_work"] != "" || s.Sources["realm_life"] != "" {
+		t.Fatalf("expected external native Antigravity brain to revoke work/life realms, got scopeLost=%v sources=%+v", s.scopeLost, s.Sources)
+	}
+	// Switch back to self-hosted Hermes + re-enable before testing transient failure backoff below.
+	rev = s.Revision
+	if err := h.updateSelf(ctx, selfAction{
+		Action:        "set_agent",
+		Revision:      &rev,
+		AgentID:       "wsl-hermes",
+		AgentProvider: "magpie",
+		AgentModel:    "group/gl-max",
+		ApprovalMode:  "auto",
+	}); err != nil {
+		t.Fatalf("switch back to self-hosted hermes: %v", err)
+	}
+	s, _ = h.repo.loadSelf(ctx)
+	_ = h.repo.selfEvidence(ctx, &s)
+	h.repo.selfModel(ctx, &s)
+	rev = s.Revision
+	if err := h.updateSelf(ctx, selfAction{Action: "enable", Revision: &rev, Preview: s.Preview, Limit: 24, Unmetered: true}); err != nil {
+		t.Fatalf("re-enable self-hosted hermes: %v", err)
 	}
 
 	// 8. Transient native agent failures back off for 30 min and only disable after 3 consecutive failures

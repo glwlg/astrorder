@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"astrorder.dev/app-server/internal/store"
@@ -129,10 +128,8 @@ func (h *Handler) archiveSession(ctx context.Context, agentID, sessionID string)
 		return nil, false, commandFailure(http.StatusConflict, archiveBusyMessage)
 	}
 
-	lockVal, _ := nativeAttachLocks.LoadOrStore("handoff-send\x00"+agentID+"\x00"+sessionID, &sync.Mutex{})
-	lock := lockVal.(*sync.Mutex)
-	lock.Lock()
-	defer lock.Unlock()
+	unlock := nativeAttachLocks.Lock("handoff-send\x00" + agentID + "\x00" + sessionID)
+	defer unlock()
 
 	session, err = h.store.GetSession(ctx, agentID, sessionID)
 	if err != nil {

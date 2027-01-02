@@ -12,7 +12,7 @@ import (
 func openV5TestRepo(t *testing.T) (*Repository, *Handler, *store.Store) {
 	t.Helper()
 	st := openTestStore(t)
-	h := NewHandler(Options{Store: st})
+	h := NewHandler(Options{Store: st, Authorizer: allowAllAuth{}})
 	return h.repo, h, st
 }
 

@@ -642,6 +642,7 @@ func (h *Handler) execRepoGitDirect(ctx context.Context, resolved targetfs.Resol
 		cmd := exec.CommandContext(ctx, "git", args...)
 		cmd.Dir = repoDir
 		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+		configureChildProcess(cmd)
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout
 		cmd.Stderr = &stderr

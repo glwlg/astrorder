@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"astrorder.dev/app-server/internal/targetfs"
@@ -110,5 +111,51 @@ func TestRemoteProjectBrowserDefaultsToHomeHidesHiddenAndSupportsTilde(t *testin
 	}
 	if filepath.Clean(hiddenRes.Root) != filepath.Clean(filepath.Join(fakeHome, ".config")) || len(hiddenRes.Items) != 1 || hiddenRes.Items[0].Name != "app" {
 		t.Fatalf("unexpected tilde hidden listing: %+v", hiddenRes)
+	}
+}
+
+func TestRemoteFileRenameAndDeleteHTTPViaHelper(t *testing.T) {
+	root := t.TempDir()
+	subDir := filepath.Join(root, "remote-folder")
+	if err := os.MkdirAll(subDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "item.txt"), []byte("payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ASTRORDER_TEST_BROWSE_HELPER", "1")
+	resolver := targetfs.NewResolver(targetfs.ResolverOptions{
+		Store: fakeStore{connection: map[string]any{
+			"settings": map[string]any{
+				"host":      "example.test",
+				"workspace": root,
+			},
+		}},
+		SSHBinary:  executable,
+		HelperPath: "fixture",
+	})
+	handler := NewHandler(Options{Authorizer: allowBrowser{}, Resolver: resolver})
+
+	renameRes := call(t, handler, http.MethodPost, "/api/v1/files/rename",
+		strings.NewReader(`{"path":`+quote(subDir)+`,"name":"remote-renamed","connection_id":"remote"}`))
+	if renameRes.Code != http.StatusOK {
+		t.Fatalf("remote rename=%d %s", renameRes.Code, renameRes.Body.String())
+	}
+	renamedDir := filepath.Join(root, "remote-renamed")
+	if data, err := os.ReadFile(filepath.Join(renamedDir, "item.txt")); err != nil || string(data) != "payload" {
+		t.Fatalf("remote renamed dir content=%q err=%v", data, err)
+	}
+
+	delRes := call(t, handler, http.MethodPost, "/api/v1/files/delete",
+		strings.NewReader(`{"path":`+quote(renamedDir)+`,"connection_id":"remote"}`))
+	if delRes.Code != http.StatusOK {
+		t.Fatalf("remote delete=%d %s", delRes.Code, delRes.Body.String())
+	}
+	if _, err := os.Stat(renamedDir); !os.IsNotExist(err) {
+		t.Fatalf("remote deleted dir remains: %v", err)
 	}
 }

@@ -768,9 +768,8 @@ func (h *Handler) handleSetSessionApprovalMode(w http.ResponseWriter, r *http.Re
 		writeJSONError(w, http.StatusBadGateway, "Native session binding unavailable: "+err.Error())
 		return
 	}
-	lock := h.approvalSelectionLock(payload.AgentID, sessionID)
-	lock.Lock()
-	defer lock.Unlock()
+	unlock := h.lockApprovalSelection(payload.AgentID, sessionID)
+	defer unlock()
 	receipt, err := h.client.Runtime.SetApprovalMode(ctx, &sessiondv1.SetApprovalModeRequest{
 		Meta:    meta,
 		Session: ref,

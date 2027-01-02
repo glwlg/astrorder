@@ -101,6 +101,18 @@ func TestCrossRealmScheduleRadarBridgesConflictsWithoutLeakingSensitiveBody(t *t
 	if err := repo.EnsureBootstrapped(ctx); err != nil {
 		t.Fatalf("EnsureBootstrapped: %v", err)
 	}
+	// Mark realm_work as shared so this test exercises shared-realm schedule conflict bridging
+	// while strict-isolation / high-sensitivity realms remain filtered out (NS-10).
+	if realms, err := repo.ListRealms(ctx); err == nil {
+		for _, rm := range realms {
+			if rm.ID == "realm_work" {
+				rm.Isolation = "shared"
+				if _, uErr := repo.UpsertRealm(ctx, rm); uErr != nil {
+					t.Fatalf("UpsertRealm realm_work shared: %v", uErr)
+				}
+			}
+		}
+	}
 
 	// Work Realm has a Sunday overtime event containing sensitive internal body text
 	_, err = repo.AddMemory(ctx, Memory{

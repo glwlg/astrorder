@@ -4,7 +4,6 @@ import (
 	pb "astrorder.dev/contracts/gen/go/astrorder/sessiond/v1"
 	"context"
 	"log/slog"
-	"sync"
 	"time"
 )
 
@@ -129,33 +128,39 @@ func (h *Handler) reclaimIdle(ctx context.Context, now time.Time, since map[stri
 		if now.Sub(start) < threshold {
 			continue
 		}
-		value, _ := nativeAttachLocks.LoadOrStore("handoff-send\x00"+aid+"\x00"+sid, &sync.Mutex{})
-		lock := value.(*sync.Mutex)
-		if !lock.TryLock() {
+		unlock, ok := nativeAttachLocks.TryLock("handoff-send\x00" + aid + "\x00" + sid)
+		if !ok {
 			delete(since, key)
 			continue
 		}
-		// Hold the viewer lock through close so a concurrent renewal cannot be lost.
-		h.views.mu.Lock()
-		if h.views.until[key].After(now) {
-			h.views.mu.Unlock()
-			lock.Unlock()
+		// Snapshot lease state without holding the global view lock across SQLite or gRPC I/O.
+		genBefore, inactive := h.views.checkInactiveAndGen(key, now)
+		if !inactive {
+			unlock()
 			delete(since, key)
 			continue
 		}
 		if err := h.store.SetPreference(ctx, sleepPreferenceKey(aid, sid), true, true); err != nil {
-			h.views.mu.Unlock()
-			lock.Unlock()
+			unlock()
 			return err
 		}
+		// Re-verify lease generation before closing so a concurrent view renewal aborts sleep.
+		genCheck, stillInactive := h.views.checkInactiveAndGen(key, now)
+		if !stillInactive || genCheck != genBefore {
+			_, _ = h.store.DeletePreference(ctx, sleepPreferenceKey(aid, sid))
+			unlock()
+			delete(since, key)
+			continue
+		}
 		receipt, closeErr := h.client.Session.CloseSession(ctx, &pb.CloseSessionRequest{Meta: newCommandMeta("", ""), Session: s.Session})
-		if closeErr != nil || confirmedReceipt(receipt) != nil {
+		genAfter, postInactive := h.views.checkInactiveAndGen(key, now)
+		renewedDuringClose := !postInactive || genAfter != genBefore
+		if closeErr != nil || confirmedReceipt(receipt) != nil || renewedDuringClose {
 			_, _ = h.store.DeletePreference(ctx, sleepPreferenceKey(aid, sid))
 		}
-		h.views.mu.Unlock()
-		lock.Unlock()
+		unlock()
 		delete(since, key)
-		if closeErr == nil && confirmedReceipt(receipt) == nil {
+		if closeErr == nil && confirmedReceipt(receipt) == nil && !renewedDuringClose {
 			slog.Info("idle session suspended", "agent_id", aid, "session_id", sid, "kind", kind)
 		}
 	}

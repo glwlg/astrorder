@@ -24,7 +24,7 @@ func TestSelfTravelGeneratesFilmPostcardServesPrivatelyAndManagesBookmarkAndDele
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
-	h := NewHandler(Options{Store: st, DataDir: t.TempDir()})
+	h := NewHandler(Options{Store: st, DataDir: t.TempDir(), Authorizer: allowAllAuth{}})
 	h.repo.now = func() time.Time { return time.Date(2026, 12, 24, 15, 30, 0, 0, time.Local) }
 
 	// Minimal valid JPEG header (>16 bytes)

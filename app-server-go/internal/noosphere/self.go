@@ -16,6 +16,7 @@ import (
 
 	"astrorder.dev/app-server/internal/aiprovider"
 	"astrorder.dev/app-server/internal/llmcompat"
+	"astrorder.dev/app-server/internal/store"
 )
 
 // The app database belongs to one owner. The greatest generation is current.
@@ -223,35 +224,71 @@ func (r *Repository) loadSelf(ctx context.Context) (selfSession, error) {
 	return s, err
 }
 
-func (r *Repository) selfBrainIsSelfHosted(ctx context.Context, s *selfSession) bool {
+// selfBrainTrust classifies the active digital-self brain channel into three tiers:
+// - "self_hosted": model is explicitly listed in govCfg.SelfHostedModels (data stays in-domain)
+// - "masked_gateway": native agent traverses a verified masking gateway
+// - "external": unmasked external cloud channel
+func (r *Repository) selfBrainTrust(ctx context.Context, s *selfSession) string {
 	if r == nil || r.store == nil || s == nil {
-		return false
-	}
-	// Native Agent brains (Antigravity / Codex / Hermes / Grok) are explicitly
-	// chosen by the owner; allow selecting any unarchived realm instead of
-	// locking out work/life/invest realms when switching off a self-hosted model.
-	if s.attention.isNativeAgent() {
-		return true
-	}
-	model := strings.TrimSpace(s.attention.AgentModel)
-	if model == "" {
-		return false
+		return "external"
 	}
 	govCfg, err := r.store.ReadProjectGovernance(ctx)
 	if err != nil {
-		return false
+		return "external"
 	}
-	return govCfg.IsModelSelfHosted(model)
+	model := strings.TrimSpace(s.attention.AgentModel)
+	if s.attention.isNativeAgent() {
+		agentID := strings.TrimSpace(s.attention.AgentID)
+		agentKind := strings.TrimSpace(s.attention.AgentKind)
+		if agentKind == "" {
+			if agent, aErr := r.store.GetAgent(ctx, agentID); aErr == nil && agent != nil {
+				agentKind, _ = agent["kind"].(string)
+			}
+		}
+		return govCfg.ChannelTrust(agentID, agentKind, model)
+	}
+	resolvedModel := model
+	if resolvedModel == "" {
+		if pid := strings.TrimSpace(s.attention.AgentProvider); pid != "" {
+			if m, ok := aiprovider.Resolve(ctx, r.store, pid, ""); ok {
+				resolvedModel = strings.TrimSpace(m.Model)
+			}
+		} else {
+			m := resolveDefaultHelperLLM(ctx, r.store)
+			resolvedModel = strings.TrimSpace(m.Model)
+		}
+	}
+	if resolvedModel != "" && govCfg.IsModelSelfHosted(resolvedModel) {
+		return "self_hosted"
+	}
+	return "external"
 }
 
-func (r *Repository) shareableSelfSource(ctx context.Context, realm Realm, allowSelfHosted bool) bool {
+func (r *Repository) selfBrainIsSelfHosted(ctx context.Context, s *selfSession) bool {
+	return r.selfBrainTrust(ctx, s) == "self_hosted"
+}
+
+func (r *Repository) shareableSelfSource(ctx context.Context, realm Realm, trust string) bool {
 	if realm.Archived || realm.ID == "" {
 		return false
 	}
-	if allowSelfHosted {
+	if trust == "self_hosted" {
 		return true
 	}
-	return realm.Isolation == "shared" && realm.Sensitivity == "normal" && !RealmRequiresSensitivityGuard(ctx, r.store, &realm, "")
+	if realm.Isolation != "shared" || realm.Sensitivity != "normal" {
+		return false
+	}
+	if trust == "masked_gateway" {
+		if r != nil && r.store != nil {
+			if govCfg, err := r.store.ReadProjectGovernance(ctx); err == nil {
+				if len(store.MatchSensitivityRules(govCfg.SensitivityRules, realm.ID, "", realm.Name)) > 0 {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return !RealmRequiresSensitivityGuard(ctx, r.store, &realm, "")
 }
 
 func (r *Repository) selfSources(ctx context.Context, s *selfSession) error {
@@ -260,10 +297,10 @@ func (r *Repository) selfSources(ctx context.Context, s *selfSession) error {
 	if err != nil {
 		return err
 	}
-	allowSelfHosted := r.selfBrainIsSelfHosted(ctx, s)
+	brainTrust := r.selfBrainTrust(ctx, s)
 	s.realmList = realms
 	for _, realm := range realms {
-		if r.shareableSelfSource(ctx, realm, allowSelfHosted) {
+		if r.shareableSelfSource(ctx, realm, brainTrust) {
 			s.Sources[realm.ID] = realm.Name
 		}
 	}

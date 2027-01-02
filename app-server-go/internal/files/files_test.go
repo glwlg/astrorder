@@ -2,6 +2,8 @@ package files
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -492,6 +495,197 @@ func TestOpenFileStagesRemoteTargetBeforeInvokingNativeOpener(t *testing.T) {
 	dirRes := call(t, handler, http.MethodPost, "/api/v1/system/open-file", strings.NewReader(body))
 	if dirRes.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for remote directory open, got %d %s", dirRes.Code, dirRes.Body.String())
+	}
+}
+
+func TestFilesRawEnforcesSandboxCSPAndNosniff(t *testing.T) {
+	root := t.TempDir()
+	fixtures := []struct {
+		name      string
+		body      string
+		expectCSP bool
+	}{
+		{name: "poc.html", body: "<html><body><script>alert(1)</script></body></html>", expectCSP: true},
+		{name: "poc.htm", body: "<html><body>hi</body></html>", expectCSP: true},
+		{name: "poc.xhtml", body: "<html xmlns='http://www.w3.org/1999/xhtml'></html>", expectCSP: true},
+		{name: "icon.svg", body: `<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>`, expectCSP: true},
+		{name: "feed.xml", body: `<?xml version="1.0"?><root/>`, expectCSP: true},
+		{name: "sniffed_no_ext", body: "<!DOCTYPE html><html><script>alert(1)</script></html>", expectCSP: true},
+		{name: "notes.txt", body: "plain text content", expectCSP: false},
+		{name: "clip.mp4", body: "0123456789abcdef", expectCSP: false},
+	}
+	for _, f := range fixtures {
+		if err := os.WriteFile(filepath.Join(root, f.name), []byte(f.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	handler := testHandler(root, fakeStore{}, nil, nil)
+
+	for _, f := range fixtures {
+		rawURL := "/api/v1/files/raw?path=" + queryEscape(filepath.Join(root, f.name))
+
+		// Verify GET response headers
+		res := call(t, handler, http.MethodGet, rawURL, nil)
+		if res.Code != http.StatusOK {
+			t.Fatalf("%s GET status=%d body=%s", f.name, res.Code, res.Body.String())
+		}
+		if got := res.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Fatalf("%s GET X-Content-Type-Options=%q, want nosniff", f.name, got)
+		}
+		if got := res.Header().Get("Referrer-Policy"); got != "no-referrer" {
+			t.Fatalf("%s GET Referrer-Policy=%q, want no-referrer", f.name, got)
+		}
+		csp := res.Header().Get("Content-Security-Policy")
+		if f.expectCSP {
+			if !strings.Contains(csp, "sandbox") || !strings.Contains(csp, "default-src 'none'") {
+				t.Fatalf("%s GET Content-Security-Policy=%q, want strict sandbox CSP", f.name, csp)
+			}
+			if strings.Contains(csp, "allow-scripts") || strings.Contains(csp, "allow-same-origin") {
+				t.Fatalf("%s GET Content-Security-Policy=%q must NOT grant allow-scripts or allow-same-origin", f.name, csp)
+			}
+		} else if csp != "" {
+			t.Fatalf("%s GET unexpected CSP=%q for non-scriptable file", f.name, csp)
+		}
+
+		// Verify HEAD response headers match security policy
+		headRes := call(t, handler, http.MethodHead, rawURL, nil)
+		if headRes.Code != http.StatusOK {
+			t.Fatalf("%s HEAD status=%d", f.name, headRes.Code)
+		}
+		if got := headRes.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Fatalf("%s HEAD X-Content-Type-Options=%q, want nosniff", f.name, got)
+		}
+		if f.expectCSP && filepath.Ext(f.name) != "" {
+			headCSP := headRes.Header().Get("Content-Security-Policy")
+			if !strings.Contains(headCSP, "sandbox") || !strings.Contains(headCSP, "default-src 'none'") {
+				t.Fatalf("%s HEAD Content-Security-Policy=%q, want strict sandbox CSP", f.name, headCSP)
+			}
+		}
+	}
+
+	// Verify Range request on SVG also carries strict sandbox CSP + nosniff.
+	svgURL := "/api/v1/files/raw?path=" + queryEscape(filepath.Join(root, "icon.svg"))
+	req := httptest.NewRequest(http.MethodGet, svgURL, nil)
+	req.Header.Set("Range", "bytes=0-15")
+	rangeRes := httptest.NewRecorder()
+	handler.ServeHTTP(rangeRes, req)
+	if rangeRes.Code != http.StatusPartialContent {
+		t.Fatalf("SVG Range status=%d", rangeRes.Code)
+	}
+	if got := rangeRes.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("SVG Range nosniff=%q", got)
+	}
+	if got := rangeRes.Header().Get("Content-Security-Policy"); !strings.Contains(got, "sandbox") || !strings.Contains(got, "default-src 'none'") {
+		t.Fatalf("SVG Range CSP=%q", got)
+	}
+}
+
+func TestWriteFileHardeningExtensionsPermissionsLargeBodyAndConflict(t *testing.T) {
+	root := t.TempDir()
+	handler := testHandler(root, fakeStore{}, &eventRecorder{}, nil)
+
+	// 1. Broadened text extensions and extensionless/dotfile text names succeed.
+	for _, rel := range []string{
+		"App.java", "Comp.vue", "App.svelte", "index.php", "data.csv", "data.tsv",
+		"Makefile", "Dockerfile", "Dockerfile.prod", "LICENSE", "README", "CODEOWNERS",
+		".gitignore", ".env.local", ".env.example", "go.mod", "api.proto", "schema.graphql",
+	} {
+		target := filepath.Join(root, rel)
+		body := `{"path":` + quote(target) + `,"content":"hello\n"}`
+		res := call(t, handler, http.MethodPost, "/api/v1/system/write-file", strings.NewReader(body))
+		if res.Code != http.StatusOK {
+			t.Fatalf("write allowed text %s failed: %d %s", rel, res.Code, res.Body.String())
+		}
+	}
+
+	// 2. Binary extensions are rejected with 403.
+	for _, rel := range []string{"evil.exe", "lib.so", "pic.png", "doc.pdf", "arch.zip", "app.wasm", "db.sqlite", "book.xlsx", "README.pdf"} {
+		target := filepath.Join(root, rel)
+		body := `{"path":` + quote(target) + `,"content":"abc"}`
+		res := call(t, handler, http.MethodPost, "/api/v1/system/write-file", strings.NewReader(body))
+		if res.Code != http.StatusForbidden {
+			t.Fatalf("binary extension %s expected 403, got %d %s", rel, res.Code, res.Body.String())
+		}
+	}
+
+	// 3. Content with NUL byte is rejected with 400.
+	nulBody := `{"path":` + quote(filepath.Join(root, "bad.txt")) + `,"content":"abc\u0000def"}`
+	nulRes := call(t, handler, http.MethodPost, "/api/v1/system/write-file", strings.NewReader(nulBody))
+	if nulRes.Code != http.StatusBadRequest {
+		t.Fatalf("NUL content expected 400, got %d %s", nulRes.Code, nulRes.Body.String())
+	}
+
+	// 4. Existing file permissions (+x) are preserved across writes.
+	scriptPath := filepath.Join(root, "run.sh")
+	if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\necho v1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	res := call(t, handler, http.MethodPost, "/api/v1/system/write-file", strings.NewReader(`{"path":`+quote(scriptPath)+`,"content":"#!/bin/sh\necho v2\n"}`))
+	if res.Code != http.StatusOK {
+		t.Fatalf("write script failed: %d %s", res.Code, res.Body.String())
+	}
+	var writeResp struct {
+		Status  string `json:"status"`
+		Path    string `json:"path"`
+		MtimeMs int64  `json:"mtime_ms"`
+		SHA256  string `json:"sha256"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &writeResp); err != nil {
+		t.Fatal(err)
+	}
+	wantSum := sha256.Sum256([]byte("#!/bin/sh\necho v2\n"))
+	if writeResp.Status != "ok" || writeResp.MtimeMs <= 0 || writeResp.SHA256 != hex.EncodeToString(wantSum[:]) {
+		t.Fatalf("unexpected write response: %+v", writeResp)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(scriptPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm()&0o111 == 0 {
+			t.Fatalf("executable bit stripped: mode=%o", info.Mode().Perm())
+		}
+	}
+
+	// 5. Optimistic concurrency conflict returns 409 with current_mtime_ms and current_sha256.
+	staleMtime := writeResp.MtimeMs - 5000
+	conflictReq := `{"path":` + quote(scriptPath) + `,"content":"#!/bin/sh\necho overwrite\n","expected_mtime_ms":` + strconv.FormatInt(staleMtime, 10) + `}`
+	conflictRes := call(t, handler, http.MethodPost, "/api/v1/system/write-file", strings.NewReader(conflictReq))
+	if conflictRes.Code != http.StatusConflict {
+		t.Fatalf("stale mtime expected 409, got %d %s", conflictRes.Code, conflictRes.Body.String())
+	}
+	var conflictBody struct {
+		Detail         string `json:"detail"`
+		Code           string `json:"code"`
+		CurrentMtimeMs int64  `json:"current_mtime_ms"`
+		CurrentSHA256  string `json:"current_sha256"`
+	}
+	if err := json.Unmarshal(conflictRes.Body.Bytes(), &conflictBody); err != nil {
+		t.Fatal(err)
+	}
+	if conflictBody.Code != "file_conflict" || conflictBody.CurrentMtimeMs != writeResp.MtimeMs || conflictBody.CurrentSHA256 != writeResp.SHA256 {
+		t.Fatalf("unexpected 409 body: %+v", conflictBody)
+	}
+	// Stale expected_sha256 also returns 409.
+	shaConflictReq := `{"path":` + quote(scriptPath) + `,"content":"#!/bin/sh\necho overwrite\n","expected_sha256":"0000000000000000000000000000000000000000000000000000000000000000"}`
+	shaConflictRes := call(t, handler, http.MethodPost, "/api/v1/system/write-file", strings.NewReader(shaConflictReq))
+	if shaConflictRes.Code != http.StatusConflict {
+		t.Fatalf("stale sha256 expected 409, got %d %s", shaConflictRes.Code, shaConflictRes.Body.String())
+	}
+	// Matching mtime + sha256 succeeds.
+	okReq := `{"path":` + quote(scriptPath) + `,"content":"#!/bin/sh\necho v3\n","expected_mtime_ms":` + strconv.FormatInt(writeResp.MtimeMs, 10) + `,"expected_sha256":` + quote(writeResp.SHA256) + `}`
+	okRes := call(t, handler, http.MethodPost, "/api/v1/system/write-file", strings.NewReader(okReq))
+	if okRes.Code != http.StatusOK {
+		t.Fatalf("matching optimistic write failed: %d %s", okRes.Code, okRes.Body.String())
+	}
+
+	// 6. Write body > 1 MiB (e.g. 1.5 MiB) succeeds under maxWriteJSONBody (16 MiB).
+	bigContent := strings.Repeat("a", 1500*1024)
+	bigReq, _ := json.Marshal(map[string]any{"path": filepath.Join(root, "big.log"), "content": bigContent})
+	bigRes := call(t, handler, http.MethodPost, "/api/v1/system/write-file", strings.NewReader(string(bigReq)))
+	if bigRes.Code != http.StatusOK {
+		t.Fatalf("1.5 MiB write failed: %d %s", bigRes.Code, bigRes.Body.String())
 	}
 }
 

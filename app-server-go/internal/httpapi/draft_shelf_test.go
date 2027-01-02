@@ -154,7 +154,8 @@ func TestDraftShelfPublishesRealtimeUpdateEvent(t *testing.T) {
 		EventHub: hub,
 	})
 	scope := "project-shelf:connection:local::ws:/workspace/demo"
-	payload := `{"revision":0,"entries":[{"id":"d-1","savedAt":"2026-12-31T10:00:00Z","draft":{"text":"跨端同步草稿","attachments":[]}}]}`
+	const sentinelImage = "AAECA/8AAQID/w=="
+	payload := `{"revision":0,"entries":[{"id":"d-1","savedAt":"2026-12-31T10:00:00Z","draft":{"text":"跨端同步草稿","attachments":[{"key":"img","file":{"name":"shot.png","type":"image/png","lastModified":123,"data":"` + sentinelImage + `"}}]}}]}`
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/draft-shelf?scope="+scope, bytes.NewBufferString(payload))
 	req.Header.Set("Authorization", "Bearer fixture")
 	res := httptest.NewRecorder()
@@ -170,6 +171,28 @@ func TestDraftShelfPublishesRealtimeUpdateEvent(t *testing.T) {
 		}
 		if gotScope, _ := ev.Data["scope"].(string); gotScope != scope {
 			t.Fatalf("event scope=%q, want %q", gotScope, scope)
+		}
+		if gotScopeKey, _ := ev.Data["scope_key"].(string); gotScopeKey != scope {
+			t.Fatalf("event scope_key=%q, want %q", gotScopeKey, scope)
+		}
+		if _, hasEntries := ev.Data["entries"]; hasEntries {
+			t.Fatalf("draft_shelf.updated event must NOT embed entries payload: %+v", ev.Data)
+		}
+		if rev, _ := ev.Data["revision"].(int64); rev != 1 {
+			t.Fatalf("event revision=%#v, want 1", ev.Data["revision"])
+		}
+		if ver, _ := ev.Data["version"].(int64); ver != 1 {
+			t.Fatalf("event version=%#v, want 1", ev.Data["version"])
+		}
+		if cnt, _ := ev.Data["count"].(int64); cnt != 1 {
+			t.Fatalf("event count=%#v, want 1", ev.Data["count"])
+		}
+		if ts, _ := ev.Data["updated_at"].(string); ts == "" {
+			t.Fatalf("event updated_at missing: %+v", ev.Data)
+		}
+		var leaked int
+		if err := st.DB().QueryRow(`SELECT COUNT(*) FROM events WHERE data LIKE ?`, "%"+sentinelImage+"%").Scan(&leaked); err != nil || leaked != 0 {
+			t.Fatalf("base64 draft attachment leaked into events table: count=%d err=%v", leaked, err)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for draft_shelf.updated event")

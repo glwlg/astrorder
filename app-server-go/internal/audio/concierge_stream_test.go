@@ -2,8 +2,15 @@ package audio
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 )
 
 type stubVoiceprintEngine struct {
@@ -151,4 +158,235 @@ func TestClaimNativeConciergeStreamEvictsPreviousAndMeetingPreempts(t *testing.T
 	}
 	release2()
 	unregisterMeeting()
+}
+
+func dialConciergeVoiceTestStream(t *testing.T, svc *Service, query string) (*websocket.Conn, <-chan struct{}, func()) {
+	t.Helper()
+	handlerDone := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			close(handlerDone)
+			return
+		}
+		defer func() {
+			_ = conn.CloseNow()
+			close(handlerDone)
+		}()
+		svc.handleConciergeVoiceStream(conn, r)
+	}))
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/audio/local-stream?mode=concierge"
+	if query != "" {
+		wsURL += "&" + query
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		srv.Close()
+		t.Fatalf("websocket.Dial: %v", err)
+	}
+	cleanup := func() {
+		_ = conn.CloseNow()
+		select {
+		case <-handlerDone:
+		case <-time.After(3 * time.Second):
+			t.Error("handleConciergeVoiceStream did not exit cleanly")
+		}
+		srv.Close()
+	}
+	return conn, handlerDone, cleanup
+}
+
+func readWSMessageOfTypes(t *testing.T, conn *websocket.Conn, wantTypes ...string) map[string]any {
+	t.Helper()
+	want := make(map[string]bool, len(wantTypes))
+	for _, tp := range wantTypes {
+		want[tp] = true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	for {
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("expected WS message of types %v, got read err: %v", wantTypes, err)
+		}
+		var msg map[string]any
+		if err := json.Unmarshal(data, &msg); err != nil {
+			continue
+		}
+		tp, _ := msg["type"].(string)
+		if want[tp] {
+			return msg
+		}
+	}
+}
+
+func waitWSClosed(t *testing.T, conn *websocket.Conn) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	for {
+		_, _, err := conn.Read(ctx)
+		if err != nil {
+			return
+		}
+	}
+}
+
+// NS-04: Verify handleConciergeVoiceStream handles nil plugin, nil voiceprint,
+// and nil speakerProfiles cleanly without panicking.
+func TestConciergeVoiceStreamNilDependenciesNoPanic(t *testing.T) {
+	// 1. s.plugin == nil -> sends structured error frame and closes WS cleanly without panic.
+	svcNilPlugin := &Service{
+		activeStreams: make(map[int]context.CancelFunc),
+	}
+	conn1, done1, cleanup1 := dialConciergeVoiceTestStream(t, svcNilPlugin, "capture=browser")
+	errMsg := readWSMessageOfTypes(t, conn1, "error")
+	if errMsg["code"] != "asr_unavailable" {
+		t.Fatalf("expected error code asr_unavailable, got %+v", errMsg)
+	}
+	waitWSClosed(t, conn1)
+	select {
+	case <-done1:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected handler to exit immediately when plugin is nil")
+	}
+	cleanup1()
+
+	// 2. s.plugin != nil, but s.voiceprint == nil and s.speakerProfiles == nil ->
+	//    falls back to adaptive VAD, serves ready, accepts control/binary frames, and stops cleanly.
+	mgr, err := newLocalR2T2Manager(Options{ResourceDir: t.TempDir()}, context.Background())
+	if err != nil {
+		t.Fatalf("newLocalR2T2Manager: %v", err)
+	}
+	svcNoVP := &Service{
+		plugin:        mgr,
+		activeStreams: make(map[int]context.CancelFunc),
+	}
+	conn2, done2, cleanup2 := dialConciergeVoiceTestStream(t, svcNoVP, "capture=browser")
+	defer cleanup2()
+
+	ready := readWSMessageOfTypes(t, conn2, "ready")
+	if ready["vad_engine"] != "adaptive" || ready["voiceprint_ready"] != false || ready["voiceprint_gated"] != false {
+		t.Fatalf("unexpected ready frame with nil voiceprint/speakerProfiles: %+v", ready)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	// Exercise binary PCM frame + control commands with nil voiceprint & speakerProfiles.
+	if err := conn2.Write(ctx, websocket.MessageBinary, make([]byte, 640)); err != nil {
+		t.Fatalf("write binary PCM: %v", err)
+	}
+	for _, ctrl := range []string{
+		`{"type":"mute","muted":true}`,
+		`{"type":"set_gate","enabled":true}`,
+		`{"type":"enroll_last"}`,
+		`{"type":"stop"}`,
+	} {
+		if err := conn2.Write(ctx, websocket.MessageText, []byte(ctrl)); err != nil {
+			t.Fatalf("write ctrl %s: %v", ctrl, err)
+		}
+	}
+	_ = readWSMessageOfTypes(t, conn2, "done")
+	waitWSClosed(t, conn2)
+	select {
+	case <-done2:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected handler to exit cleanly on stop")
+	}
+}
+
+// NS-04: Verify native WASAPI capture startup failure and mid-stream disconnect
+// notify the frontend with an error frame and exit listening cleanly (no zombie state).
+func TestConciergeVoiceStreamNativeCaptureFailureAndDisconnect(t *testing.T) {
+	origCapture := startConciergeNativeCapture
+	t.Cleanup(func() { startConciergeNativeCapture = origCapture })
+
+	mgr, err := newLocalR2T2Manager(Options{ResourceDir: t.TempDir()}, context.Background())
+	if err != nil {
+		t.Fatalf("newLocalR2T2Manager: %v", err)
+	}
+	svc := &Service{
+		plugin:        mgr,
+		activeStreams: make(map[int]context.CancelFunc),
+	}
+
+	// 1. Startup failure (ErrNoCaptureDevice) -> sends error frame immediately & exits (no fake ready/zombie state).
+	startConciergeNativeCapture = func(_ context.Context, _ bool, _ func([]byte)) (<-chan error, error) {
+		return nil, ErrNoCaptureDevice
+	}
+	conn1, done1, cleanup1 := dialConciergeVoiceTestStream(t, svc, "capture=native")
+	errMsg1 := readWSMessageOfTypes(t, conn1, "error")
+	if errMsg1["code"] != "no_native_mic" || errMsg1["mic_available"] != false {
+		t.Fatalf("expected no_native_mic error frame on startup failure, got %+v", errMsg1)
+	}
+	waitWSClosed(t, conn1)
+	select {
+	case <-done1:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected handler to exit immediately on capture startup failure")
+	}
+	cleanup1()
+
+	// 2. Mid-stream WASAPI device invalidation -> emits error(capture_lost) and exits listening cleanly!
+	capDone := make(chan error, 1)
+	startConciergeNativeCapture = func(ctx context.Context, _ bool, onPCM func([]byte)) (<-chan error, error) {
+		onPCM(make([]byte, 320))
+		return capDone, nil
+	}
+	conn2, done2, cleanup2 := dialConciergeVoiceTestStream(t, svc, "capture=native")
+	defer cleanup2()
+
+	ready := readWSMessageOfTypes(t, conn2, "ready")
+	if ready["capture_mode"] != "native" || ready["mic_available"] != true {
+		t.Fatalf("expected ready native capture, got %+v", ready)
+	}
+
+	// Simulate Bluetooth headset disconnect / AUDCLNT_E_DEVICE_INVALIDATED.
+	capDone <- errors.New("WASAPI GetBuffer failed: 0x88890004")
+	close(capDone)
+
+	errMsg2 := readWSMessageOfTypes(t, conn2, "error")
+	if errMsg2["code"] != "capture_lost" || errMsg2["mic_available"] != false {
+		t.Fatalf("expected capture_lost error frame on mid-stream disconnect, got %+v", errMsg2)
+	}
+	if msgStr, _ := errMsg2["message"].(string); !strings.Contains(msgStr, "麦克风连接已断开") {
+		t.Fatalf("expected descriptive Chinese disconnect message, got %q", msgStr)
+	}
+	waitWSClosed(t, conn2)
+	select {
+	case <-done2:
+	case <-time.After(3 * time.Second):
+		t.Fatal("zombie state: handleConciergeVoiceStream did not exit after WASAPI capture loss")
+	}
+
+	// 3. Normal client stop during native capture -> clean done without spurious capture_lost error.
+	startConciergeNativeCapture = func(ctx context.Context, _ bool, _ func([]byte)) (<-chan error, error) {
+		ch := make(chan error, 1)
+		go func() {
+			<-ctx.Done()
+			ch <- nil
+			close(ch)
+		}()
+		return ch, nil
+	}
+	conn3, done3, cleanup3 := dialConciergeVoiceTestStream(t, svc, "capture=native")
+	defer cleanup3()
+	_ = readWSMessageOfTypes(t, conn3, "ready")
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := conn3.Write(ctx, websocket.MessageText, []byte(`{"type":"stop"}`)); err != nil {
+		t.Fatalf("write stop: %v", err)
+	}
+	got := readWSMessageOfTypes(t, conn3, "done", "error")
+	if got["type"] != "done" {
+		t.Fatalf("expected clean done on client stop, got %+v", got)
+	}
+	waitWSClosed(t, conn3)
+	select {
+	case <-done3:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected clean exit on client stop")
+	}
 }

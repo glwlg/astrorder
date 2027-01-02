@@ -86,7 +86,7 @@ AND NOT EXISTS (SELECT 1 FROM commands prior WHERE prior.agent_id=commands.agent
 AND NOT EXISTS (SELECT 1 FROM commands busy WHERE busy.agent_id=commands.agent_id AND busy.session_id=commands.session_id AND (busy.state IN ('received','running','unknown') OR (busy.state='accepted' AND busy.action IN ('send','enqueue'))))
 AND EXISTS (SELECT 1 FROM sessions WHERE sessions.agent_id=commands.agent_id AND sessions.id=commands.session_id AND sessions.control_state='owned' AND coalesce(nullif(sessions.source_session_id,''),sessions.id)=? AND coalesce(sessions.connection_id,'')=?)
 AND EXISTS (SELECT 1 FROM agents WHERE agents.id=commands.agent_id AND agents.status='ready' AND agents.kind=?)
-AND NOT EXISTS (SELECT 1 FROM workspace_preferences p WHERE instr(p."key",'approval:')=1 AND json_extract(p.value,'$.agent_id')=commands.agent_id AND json_extract(p.value,'$.session_id')=commands.session_id AND json_extract(p.value,'$.state')='pending')`,
+AND NOT EXISTS (SELECT 1 FROM workspace_preferences p WHERE p."key">='approval:' AND p."key"<'approval;' AND json_extract(p.value,'$.state')='pending' AND json_extract(p.value,'$.agent_id')=commands.agent_id AND json_extract(p.value,'$.session_id')=commands.session_id)`,
 			nowDatabaseTime(), aid, sid, cid, sourceSessionID, connectionID, agentKind)
 		if err != nil {
 			return err

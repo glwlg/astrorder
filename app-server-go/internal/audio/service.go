@@ -46,6 +46,7 @@ func Registrations() []Registration {
 		{Kind: "http", Method: http.MethodPatch, Path: "/api/v1/audio/speaker-profiles", Auth: "browser", Owner: "go-app"},
 		{Kind: "http", Method: http.MethodDelete, Path: "/api/v1/audio/speaker-profiles", Auth: "browser", Owner: "go-app"},
 		{Kind: "http", Method: http.MethodGet, Path: "/api/v1/audio/companions", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPut, Path: "/api/v1/audio/companions/preference", Auth: "browser", Owner: "go-app"},
 		{Kind: "http", Method: http.MethodGet, Path: "/api/v1/audio/companion/download", Auth: "browser", Owner: "go-app"},
 		{Kind: "websocket", Method: http.MethodGet, Path: "/api/v1/audio/companion/ws", Auth: "browser", Owner: "go-app"},
 		{Kind: "websocket", Method: http.MethodGet, Path: "/api/v1/audio/local-stream", Auth: "browser", Owner: "go-app"},
@@ -72,7 +73,11 @@ func Matches(method, path string) bool {
 		return method == http.MethodPost
 	case "/api/v1/audio/speaker-profiles":
 		return method == http.MethodGet || method == http.MethodPost || method == http.MethodPatch || method == http.MethodDelete
-	case "/api/v1/audio/companions", "/api/v1/audio/companion/download":
+	case "/api/v1/audio/companions":
+		return method == http.MethodGet || method == http.MethodHead || method == http.MethodPut
+	case "/api/v1/audio/companions/preference":
+		return method == http.MethodGet || method == http.MethodPut
+	case "/api/v1/audio/companion/download":
 		return method == http.MethodGet || method == http.MethodHead
 	case "/api/v1/audio/companion/ws", "/api/v1/audio/local-stream":
 		return method == http.MethodGet || method == "WS"
@@ -97,6 +102,7 @@ type Options struct {
 	Authorizer       *auth.Authenticator
 	Publisher        Publisher
 	ResourceDir      string
+	AttachmentsDir   string
 	VoiceprintDir    string
 	TTSDir           string
 	HTTPClient       *http.Client
@@ -140,6 +146,8 @@ type Service struct {
 	streamWg                    sync.WaitGroup
 	activeDiarizersMu    sync.RWMutex
 	activeDiarizers      map[string]*MeetingDiarizer
+	prefVoiceCompMu      sync.RWMutex
+	preferredVoiceCompID string
 }
 
 func NewService(options Options) (*Service, error) {
@@ -172,6 +180,12 @@ func NewService(options Options) (*Service, error) {
 		activeDiarizers: make(map[string]*MeetingDiarizer),
 	}
 	service.nativeRec = newNativeRecordingManager(service)
+	if service.companions != nil {
+		service.companions.preferredVoiceFn = func() string {
+			return service.PreferredVoiceCompanionID(appCtx)
+		}
+	}
+	service.restorePreferredVoiceCompanion(appCtx)
 
 	// Restore startup state preserving user preference without implicit download
 	if err := service.plugin.Restore(appCtx); err != nil {
@@ -546,12 +560,25 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/api/v1/audio/speaker-profiles":
 		s.handleSpeakerProfiles(w, r)
 	case "/api/v1/audio/companions":
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			w.Header().Set("Allow", "GET, HEAD")
+		switch r.Method {
+		case http.MethodGet, http.MethodHead:
+			s.handleCompanionsList(w, r)
+		case http.MethodPut:
+			s.handleCompanionPreferencePut(w, r)
+		default:
+			w.Header().Set("Allow", "GET, HEAD, PUT")
 			writeJSONError(w, http.StatusMethodNotAllowed, "Method Not Allowed")
-			return
 		}
-		s.handleCompanionsList(w, r)
+	case "/api/v1/audio/companions/preference":
+		switch r.Method {
+		case http.MethodGet:
+			s.handleCompanionPreferenceGet(w, r)
+		case http.MethodPut:
+			s.handleCompanionPreferencePut(w, r)
+		default:
+			w.Header().Set("Allow", "GET, PUT")
+			writeJSONError(w, http.StatusMethodNotAllowed, "Method Not Allowed")
+		}
 	case "/api/v1/audio/companion/download":
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
@@ -661,7 +688,7 @@ func (s *Service) handleLocalPluginPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req localPluginUpdateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
@@ -709,7 +736,7 @@ func (s *Service) handleBLERemotePut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req bleRemoteUpdateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
@@ -744,7 +771,7 @@ func (s *Service) handleBLERemoteTrigger(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req bleRemoteTriggerRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}

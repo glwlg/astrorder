@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -55,8 +56,10 @@ type Manager struct {
 	sigCacheMu         sync.RWMutex
 	sigCache           map[string]cachedPluginSignature
 	appProfileOverride string
-	renameFn           func(oldPath, newPath string) error
-	logger             *slog.Logger
+	renameFn            func(oldPath, newPath string) error
+	marketplaceLookupIP func(ctx context.Context, host string) ([]net.IPAddr, error)
+	marketplaceDial     func(ctx context.Context, network, addr string) (net.Conn, error)
+	logger              *slog.Logger
 	rpcClient          *http.Client
 	onSkillsChanged    func()
 	onBotsChanged      func()

@@ -3,17 +3,15 @@ package sessions
 import (
 	"context"
 	"fmt"
-	"sync"
 
 	pb "astrorder.dev/contracts/gen/go/astrorder/sessiond/v1"
 )
 
 // Serialize restores with explicit selections so an older read cannot overwrite
 // a newly confirmed choice. The store, rather than a caller's snapshot, owns it.
-func (h *Handler) approvalSelectionLock(agentID, sessionID string) *sync.Mutex {
+func (h *Handler) lockApprovalSelection(agentID, sessionID string) func() {
 	key := "approval\x00" + h.client.DaemonID() + "\x00" + agentID + "\x00" + sessionID
-	value, _ := nativeAttachLocks.LoadOrStore(key, &sync.Mutex{})
-	return value.(*sync.Mutex)
+	return nativeAttachLocks.Lock(key)
 }
 
 func (h *Handler) restoreCodexApproval(ctx context.Context, session map[string]any) error {
@@ -29,9 +27,8 @@ func (h *Handler) restoreCodexApproval(ctx context.Context, session map[string]a
 	if kind != "codex" && kind != "antigravity" {
 		return nil
 	}
-	lock := h.approvalSelectionLock(aid, sid)
-	lock.Lock()
-	defer lock.Unlock()
+	unlock := h.lockApprovalSelection(aid, sid)
+	defer unlock()
 	current, err := h.store.GetSession(ctx, aid, sid)
 	if err != nil {
 		return err

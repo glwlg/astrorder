@@ -17,7 +17,7 @@ func TestOverviewCacheETagAndWriteInvalidation(t *testing.T) {
 	}
 	defer st.Close()
 
-	h := NewHandler(Options{Store: st})
+	h := NewHandler(Options{Store: st, Authorizer: allowAllAuth{}})
 
 	// 1. Cold overview populates cache and returns ETag.
 	rec1 := httptest.NewRecorder()

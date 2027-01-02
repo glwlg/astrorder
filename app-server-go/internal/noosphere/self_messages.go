@@ -369,12 +369,12 @@ func (h *Handler) realmReplyKey(ctx context.Context, s *selfSession, rid string)
 	if !IsManagedNoosphereWorkspace(ws) {
 		return "", errSelfConflict
 	}
-	allowSelfHosted := h.repo.selfBrainIsSelfHosted(ctx, s)
+	brainTrust := h.repo.selfBrainTrust(ctx, s)
 	for _, realm := range realms {
 		if realm.ID != rid || realm.ManagedWorkspace != ws {
 			continue
 		}
-		if !h.repo.shareableSelfSource(ctx, realm, allowSelfHosted) {
+		if !h.repo.shareableSelfSource(ctx, realm, brainTrust) {
 			return "", errSelfConflict
 		}
 		bothLocal := (realm.ManagedConnectionID == "" || realm.ManagedConnectionID == "local") && (conn == "" || conn == "local")

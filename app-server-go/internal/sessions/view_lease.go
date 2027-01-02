@@ -32,6 +32,8 @@ type viewerLeaseRecord struct {
 type viewLeases struct {
 	mu           sync.Mutex
 	until        map[string]time.Time
+	keyGen       map[string]uint64
+	gen          uint64
 	viewers      map[string]viewerLeaseRecord
 	lastKey      string
 	lastAt       time.Time
@@ -53,13 +55,19 @@ func (v *viewLeases) touchWithDevice(key string, now time.Time, isLocal bool, cl
 	if v.until == nil {
 		v.until = make(map[string]time.Time)
 	}
+	if v.keyGen == nil {
+		v.keyGen = make(map[string]uint64)
+	}
 	for k, t := range v.until {
 		if !t.After(now) {
 			delete(v.until, k)
+			delete(v.keyGen, k)
 		}
 	}
 	expires := now.Add(90 * time.Second)
 	v.until[key] = expires
+	v.gen++
+	v.keyGen[key] = v.gen
 	v.lastKey = key
 	v.lastAt = now
 	if isLocal {
@@ -118,6 +126,17 @@ func (v *viewLeases) active(key string, now time.Time) bool {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.until[key].After(now)
+}
+
+// checkInactiveAndGen atomically verifies that key has no active lease at now
+// and returns its monotonic renewal generation without holding v.mu across I/O.
+func (v *viewLeases) checkInactiveAndGen(key string, now time.Time) (uint64, bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.until[key].After(now) {
+		return 0, false
+	}
+	return v.keyGen[key], true
 }
 
 func (v *viewLeases) activeViewers(now time.Time) []ActiveViewer {

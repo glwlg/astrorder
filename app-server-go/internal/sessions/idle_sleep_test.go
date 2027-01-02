@@ -3,6 +3,8 @@ package sessions
 import (
 	pb "astrorder.dev/contracts/gen/go/astrorder/sessiond/v1"
 	"context"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 )
@@ -249,5 +251,108 @@ func TestIdleSleepAntigravityAfter15MinutesProtectsViewApprovalAndResumesCleanly
 				t.Fatalf("expected sleep marker to be cleared on explicit wake")
 			}
 		})
+	}
+}
+
+func TestIdleSleepDoesNotBlockViewLeasesDuringCloseRPC(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(70000, 0)
+	closeStarted := make(chan struct{})
+	releaseClose := make(chan struct{})
+
+	snap := refreshOwnedSnapshot("native-slow", "a", nil, pb.RuntimeKind_RUNTIME_KIND_CODEX, pb.SessionStatus_SESSION_STATUS_IDLE)
+	srv := &mockDaemonServer{
+		protocolMinor: 2,
+		statusCb: func() (*pb.GetStatusResponse, error) {
+			return &pb.GetStatusResponse{DaemonId: "test-daemon", Sessions: []*pb.SessionSnapshot{snap}}, nil
+		},
+		closeCb: func(r *pb.CloseSessionRequest) (*pb.CommandReceipt, error) {
+			close(closeStarted)
+			<-releaseClose
+			return &pb.CommandReceipt{
+				OperationState: pb.OperationState_OPERATION_STATE_COMPLETED,
+				Outcome:        &pb.CommandReceipt_Completed{Completed: &pb.CommandResult{Accepted: true}},
+			}, nil
+		},
+	}
+	h, st, _, cleanup := setupTestServer(t, srv)
+	defer cleanup()
+	seedRefreshAgent(t, st, "a", "codex", "")
+	seedRefreshSession(t, st, "a", "display-slow", map[string]any{"source_session_id": "native-slow", "status": "idle"})
+
+	since := map[string]time.Time{}
+	if err := h.reclaimIdle(ctx, now, since); err != nil {
+		t.Fatal(err)
+	}
+
+	reclaimDone := make(chan error, 1)
+	go func() {
+		reclaimDone <- h.reclaimIdle(ctx, now.Add(11*time.Minute), since)
+	}()
+
+	select {
+	case <-closeStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("CloseSession was not called")
+	}
+
+	// While CloseSession is blocked, view-lease renewals and presence reads MUST NOT block.
+	leaseDone := make(chan struct{})
+	go func() {
+		h.views.touchWithDevice("other::sess", now.Add(11*time.Minute), true, "cli-1", "桌面端", "Other")
+		_ = h.views.activeViewers(now.Add(11 * time.Minute))
+		// Also renew the closing session itself so reclaimIdle rolls back the sleep marker.
+		h.views.touch("a::display-slow", now.Add(11*time.Minute))
+		close(leaseDone)
+	}()
+
+	select {
+	case <-leaseDone:
+	case <-time.After(150 * time.Millisecond):
+		close(releaseClose)
+		t.Fatal("viewLeases blocked while CloseSession RPC was in flight")
+	}
+
+	close(releaseClose)
+	if err := <-reclaimDone; err != nil {
+		t.Fatal(err)
+	}
+
+	// Because the viewer renewed the lease during CloseSession, sleep preference must be cleared.
+	pref, err := st.GetPreference(ctx, sleepPreferenceKey("a", "display-slow"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pref.Exists {
+		t.Fatalf("expected sleep marker to be rolled back on concurrent view renewal, got %+v", pref)
+	}
+}
+
+func TestKeyedMutexCleansUpKeysAfterUnlock(t *testing.T) {
+	km := newKeyedMutex()
+	var wg sync.WaitGroup
+	const workers = 16
+	const keysPerWorker = 25
+
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < keysPerWorker; i++ {
+				key := fmt.Sprintf("key-%d-%d", id%4, i)
+				unlock := km.Lock(key)
+				if _, ok := km.TryLock(key); ok {
+					t.Errorf("TryLock succeeded while key %q was held", key)
+				}
+				unlock()
+				// Calling unlock twice must be idempotent and not underflow refs.
+				unlock()
+			}
+		}(w)
+	}
+	wg.Wait()
+
+	if got := km.Len(); got != 0 {
+		t.Fatalf("keyedMutex leaked %d entries after all unlocks", got)
 	}
 }

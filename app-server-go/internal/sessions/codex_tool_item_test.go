@@ -50,3 +50,49 @@ func TestProjectHistoryItemCodexToolsCarryNameAndArguments(t *testing.T) {
 		t.Fatalf("mcp tool = %+v", tool)
 	}
 }
+
+func TestCodexToolFromItemSubagentOutputsAndStatusNormalization(t *testing.T) {
+	// collabAgentToolCall without agentsStates must NOT produce literal "null".
+	subEmpty := projectHistoryItem(map[string]any{
+		"id": "sub-1", "type": "collabAgentToolCall", "tool": "spawnAgent", "status": "in_progress",
+	}, "a", "s", "native", "a", "codex")
+	if len(subEmpty) != 1 {
+		t.Fatalf("rows = %d", len(subEmpty))
+	}
+	subTool, _ := subEmpty[0]["tool"].(map[string]any)
+	if subTool["name"] != "spawnAgent" || subTool["status"] != "running" {
+		t.Fatalf("subagent tool = %+v", subTool)
+	}
+	if subEmpty[0]["text"] != "" {
+		t.Fatalf("expected empty text when agentsStates is absent, got %q", subEmpty[0]["text"])
+	}
+
+	// subAgentActivity with message fallback and succeeded status.
+	subAct := projectHistoryItem(map[string]any{
+		"id": "sub-2", "type": "subAgentActivity", "status": "succeeded", "message": "child finished",
+	}, "a", "s", "native", "a", "codex")
+	subActTool, _ := subAct[0]["tool"].(map[string]any)
+	if subActTool["name"] != "subAgentActivity" || subActTool["status"] != "completed" || subAct[0]["text"] != "child finished" {
+		t.Fatalf("subAgentActivity = %+v", subAct[0])
+	}
+
+	// fileChange with aggregatedOutput and error status.
+	fc := projectHistoryItem(map[string]any{
+		"id": "fc-2", "type": "fileChange", "status": "error", "aggregatedOutput": "patch rejected",
+		"changes": []any{map[string]any{"path": "b.go"}},
+	}, "a", "s", "native", "a", "codex")
+	fcTool, _ := fc[0]["tool"].(map[string]any)
+	if fcTool["status"] != "failed" || fc[0]["text"] != "patch rejected" {
+		t.Fatalf("fileChange = %+v", fc[0])
+	}
+
+	// mcpToolCall with progressMessage while running.
+	mcpProg := projectHistoryItem(map[string]any{
+		"id": "m-2", "type": "mcpToolCall", "server": "git", "tool": "diff", "status": "in_progress",
+		"progressMessage": "reading repo...",
+	}, "a", "s", "native", "a", "codex")
+	mcpTool, _ := mcpProg[0]["tool"].(map[string]any)
+	if mcpTool["status"] != "running" || mcpProg[0]["text"] != "reading repo..." {
+		t.Fatalf("mcp progress = %+v", mcpProg[0])
+	}
+}

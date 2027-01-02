@@ -610,6 +610,12 @@ PRIMARY KEY (scope)
 }
 
 var virtualTables = []virtualTableDefinition{
+	{Name: "messages_fts", Create: `CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+	text,
+	content='messages',
+	content_rowid='row_id',
+	tokenize='trigram'
+)`},
 	{Name: "noosphere_fts", Create: `CREATE VIRTUAL TABLE IF NOT EXISTS noosphere_fts USING fts5(
 	item_type UNINDEXED,
 	item_id UNINDEXED,
@@ -631,6 +637,7 @@ var indices = []string{
 	"CREATE INDEX IF NOT EXISTS ix_browser_redaction_events_created ON browser_redaction_events (created_at_ms)",
 	"CREATE INDEX IF NOT EXISTS ix_browser_redaction_events_domain ON browser_redaction_events (domain, created_at_ms)",
 	"CREATE INDEX IF NOT EXISTS ix_commands_action_scope ON commands (action, agent_id, session_id, created_at)",
+	"CREATE INDEX IF NOT EXISTS ix_commands_active_state ON commands (row_id, state) WHERE state IN ('received','queued','accepted','running','unknown','failed')",
 	"CREATE INDEX IF NOT EXISTS ix_commands_agent_id ON commands (agent_id)",
 	"CREATE INDEX IF NOT EXISTS ix_commands_scope_row ON commands (agent_id, session_id, row_id)",
 	"CREATE INDEX IF NOT EXISTS ix_commands_session_id ON commands (session_id)",
@@ -638,8 +645,10 @@ var indices = []string{
 	"CREATE INDEX IF NOT EXISTS ix_delegation_edges_parent ON delegation_edges (parent_agent_id, parent_session_id)",
 	"CREATE INDEX IF NOT EXISTS ix_delegation_operations_caller ON delegation_operations (caller_agent_id, caller_session_id)",
 	"CREATE INDEX IF NOT EXISTS ix_events_agent_id ON events (agent_id)",
+	"CREATE INDEX IF NOT EXISTS ix_events_event_id ON events (event_id, agent_id)",
 	"CREATE INDEX IF NOT EXISTS ix_events_session_id ON events (session_id)",
 	"CREATE INDEX IF NOT EXISTS ix_messages_agent_id ON messages (agent_id)",
+	"CREATE INDEX IF NOT EXISTS ix_messages_kind_created ON messages (kind, created_at)",
 	"CREATE INDEX IF NOT EXISTS ix_messages_scope_row ON messages (agent_id, session_id, row_id)",
 	"CREATE INDEX IF NOT EXISTS ix_messages_session_id ON messages (session_id)",
 	"CREATE INDEX IF NOT EXISTS ix_noosphere_embeddings_model ON noosphere_embeddings (model, item_type)",
@@ -674,7 +683,9 @@ var indices = []string{
 	"CREATE INDEX IF NOT EXISTS ix_sessions_project_id ON sessions (project_id)",
 	"CREATE INDEX IF NOT EXISTS ix_sessions_source_id ON sessions (source_id)",
 	"CREATE INDEX IF NOT EXISTS ix_sessions_source_session_id ON sessions (source_session_id)",
+	"CREATE INDEX IF NOT EXISTS ix_sessions_status ON sessions (status)",
 	"CREATE INDEX IF NOT EXISTS ix_sessions_updated_row ON sessions (updated_at, row_id)",
+	"CREATE INDEX IF NOT EXISTS ix_sessions_workspace ON sessions (workspace) WHERE workspace IS NOT NULL AND workspace != ''",
 	"CREATE INDEX IF NOT EXISTS ix_tasks_agent_id ON tasks (agent_id)",
 	"CREATE INDEX IF NOT EXISTS ix_tasks_scope_status_updated ON tasks (agent_id, session_id, status, updated_at, row_id)",
 	"CREATE INDEX IF NOT EXISTS ix_tasks_scope_updated_row ON tasks (agent_id, session_id, updated_at, row_id)",
@@ -684,6 +695,22 @@ var indices = []string{
 	"CREATE INDEX IF NOT EXISTS ix_token_metrics_date ON token_metrics (date)",
 	"CREATE INDEX IF NOT EXISTS ix_token_metrics_model ON token_metrics (model)",
 	"CREATE INDEX IF NOT EXISTS ix_token_metrics_session_id ON token_metrics (session_id)",
+	`CREATE INDEX IF NOT EXISTS ix_workspace_preferences_pending_approvals ON workspace_preferences ("key") WHERE "key" >= 'approval:' AND "key" < 'approval;' AND json_extract(value, '$.state') = 'pending'`,
+}
+
+var messageFTSTriggers = []string{
+	`CREATE TRIGGER IF NOT EXISTS messages_fts_ai AFTER INSERT ON messages WHEN new.kind = 'message' BEGIN
+	INSERT INTO messages_fts(rowid, text) VALUES (new.row_id, new.text);
+END`,
+	`CREATE TRIGGER IF NOT EXISTS messages_fts_ad AFTER DELETE ON messages WHEN old.kind = 'message' BEGIN
+	INSERT INTO messages_fts(messages_fts, rowid, text) VALUES ('delete', old.row_id, old.text);
+END`,
+	`CREATE TRIGGER IF NOT EXISTS messages_fts_au_del AFTER UPDATE OF kind, text ON messages WHEN old.kind = 'message' BEGIN
+	INSERT INTO messages_fts(messages_fts, rowid, text) VALUES ('delete', old.row_id, old.text);
+END`,
+	`CREATE TRIGGER IF NOT EXISTS messages_fts_au_ins AFTER UPDATE OF kind, text ON messages WHEN new.kind = 'message' BEGIN
+	INSERT INTO messages_fts(rowid, text) VALUES (new.row_id, new.text);
+END`,
 }
 
 func migrateSchema(ctx context.Context, db *sql.DB) error {
@@ -723,6 +750,14 @@ func migrateSchema(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	if version < 4 {
+		for _, trig := range []string{"messages_fts_ai", "messages_fts_ad", "messages_fts_au_del", "messages_fts_au_ins"} {
+			if _, err := tx.ExecContext(ctx, `DROP TRIGGER IF EXISTS `+trig); err != nil {
+				return fmt.Errorf("drop trigger %s before rebuild: %w", trig, err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS messages_fts`); err != nil {
+			return fmt.Errorf("drop messages_fts before rebuild: %w", err)
+		}
 		if err := migrateNativeIdentity(ctx, tx); err != nil {
 			return err
 		}
@@ -735,9 +770,26 @@ func migrateSchema(ctx context.Context, db *sql.DB) error {
 			return fmt.Errorf("create index: %w", err)
 		}
 	}
+	var messagesFTSEarly bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages_fts')`).Scan(&messagesFTSEarly); err != nil {
+		return fmt.Errorf("check messages_fts existence: %w", err)
+	}
 	for _, vtable := range virtualTables {
 		if _, err := tx.ExecContext(ctx, vtable.Create); err != nil {
 			return fmt.Errorf("create virtual table %s: %w", vtable.Name, err)
+		}
+	}
+	for _, trigger := range messageFTSTriggers {
+		if _, err := tx.ExecContext(ctx, trigger); err != nil {
+			return fmt.Errorf("create messages_fts trigger: %w", err)
+		}
+	}
+	if !messagesFTSEarly || version < 19 {
+		var indexedCount int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages_fts_docsize`).Scan(&indexedCount); err == nil && indexedCount == 0 {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO messages_fts(rowid, text) SELECT row_id, text FROM messages WHERE kind = 'message'`); err != nil {
+				return fmt.Errorf("backfill messages_fts: %w", err)
+			}
 		}
 	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", CurrentSchemaVersion)); err != nil {
@@ -1000,16 +1052,50 @@ func expectedTableDefinition(table tableDefinition) (tableDefinitionShape, error
 func expectedIndexShape(statement string) (indexDefinitionShape, error) {
 	fields := strings.Fields(statement)
 	name := fields[5]
-	open := strings.LastIndex(statement, "(")
-	close := strings.LastIndex(statement, ")")
-	if open < 0 || close <= open {
+	upper := strings.ToUpper(statement)
+	onIdx := strings.Index(upper, " ON ")
+	if onIdx < 0 {
 		return indexDefinitionShape{}, fmt.Errorf("invalid canonical index %s", name)
 	}
-	columns := strings.Split(statement[open+1:close], ",")
-	for i := range columns {
-		columns[i] = strings.Trim(strings.TrimSpace(columns[i]), `"`)
+	rest := statement[onIdx+4:]
+	open := strings.IndexByte(rest, '(')
+	if open < 0 {
+		return indexDefinitionShape{}, fmt.Errorf("invalid canonical index %s", name)
 	}
-	return indexDefinitionShape{Columns: columns}, nil
+	depth := 0
+	closeIdx := -1
+	for i := open; i < len(rest); i++ {
+		switch rest[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				closeIdx = i
+			}
+		}
+		if closeIdx >= 0 {
+			break
+		}
+	}
+	if closeIdx <= open {
+		return indexDefinitionShape{}, fmt.Errorf("invalid canonical index %s", name)
+	}
+	rawCols := strings.Split(rest[open+1:closeIdx], ",")
+	columns := make([]string, len(rawCols))
+	for i, col := range rawCols {
+		parts := strings.Fields(strings.TrimSpace(col))
+		if len(parts) == 0 {
+			return indexDefinitionShape{}, fmt.Errorf("invalid canonical index column in %s", name)
+		}
+		columns[i] = strings.Trim(parts[0], `"`)
+	}
+	afterCols := strings.ToUpper(rest[closeIdx+1:])
+	return indexDefinitionShape{
+		Unique:  strings.Contains(upper[:onIdx], " UNIQUE "),
+		Partial: strings.Contains(afterCols, " WHERE "),
+		Columns: columns,
+	}, nil
 }
 
 func virtualTableSQL(ctx context.Context, db queryer, name string) (string, error) {

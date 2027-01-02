@@ -138,6 +138,7 @@ type StewardTurnRequest struct {
 	Prompt             string
 	RealmID            string
 	VoiceMode          bool
+	ApprovalMode       string
 }
 
 // StewardTurnResult reports the persistent Steward session key and active reply watcher.

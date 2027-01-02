@@ -67,6 +67,15 @@ func sessionWire(row map[string]any) (map[string]any, error) {
 	if result["worktree_branch"] == "" {
 		result["worktree_branch"] = nil
 	}
+	if rawHas, exists := result["has_handoff_context"]; exists {
+		result["has_handoff_context"], err = boolValue(rawHas, false)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		hc, _ := result["handoff_context"].(string)
+		result["has_handoff_context"] = len(hc) > 0
+	}
 	return result, nil
 }
 

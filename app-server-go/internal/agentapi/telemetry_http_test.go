@@ -1,6 +1,7 @@
 package agentapi
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -15,11 +16,35 @@ import (
 )
 
 func TestTelemetryHTTPInvokeJsonNumber(t *testing.T) {
+	ctx := context.Background()
 	st, err := store.Open(filepath.Join(t.TempDir(), "app.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer st.Close()
+
+	if _, err := st.UpsertAgent(ctx, map[string]any{
+		"id":            "agent-http",
+		"kind":          "codex",
+		"name":          "HTTP Agent",
+		"status":        "ready",
+		"connection_id": "local",
+		"profile_name":  "default",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, sid := range []string{"session-1", "session-clamp", "session-clamp-zero"} {
+		if _, err := st.UpsertSession(ctx, map[string]any{
+			"id":         sid,
+			"agent_id":   "agent-http",
+			"title":      sid,
+			"workspace":  t.TempDir(),
+			"status":     "idle",
+			"updated_at": "2026-10-20T00:00:00Z",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	h, err := NewHandler(Options{
 		Store:      st,
@@ -42,8 +67,18 @@ func TestTelemetryHTTPInvokeJsonNumber(t *testing.T) {
 		return w.Code, result
 	}
 
+	callerJSON := func(sid string) string {
+		return `"caller":{"agent_id":"agent-http","connection_id":"local","profile_name":"default","runtime":"codex","session_id":"` + sid + `"}`
+	}
+
+	// 0. Omitting caller as PrincipalConnector must be rejected (D4-01).
+	status, noCallerRes := call(`{"capability":"swarm.telemetry.report","input":{"key":"agent-http::session-1","progress":100}}`)
+	if status != http.StatusBadRequest {
+		t.Fatalf("expected 400 when omitting caller for swarm.telemetry.report, got %d: %+v", status, noCallerRes)
+	}
+
 	// 1. Report telemetry with integer 100 in JSON payload (decoded via decodeAgent UseNumber() as json.Number)
-	status, result := call(`{"capability":"swarm.telemetry.report","input":{"key":"agent-http::session-1","progress":100,"phase":"executing","status":"ok","summary":"testing 100"}}`)
+	status, result := call(`{"capability":"swarm.telemetry.report","input":{` + callerJSON("session-1") + `,"key":"agent-http::session-1","progress":100,"phase":"executing","status":"ok","summary":"testing 100"}}`)
 	if status != 200 {
 		t.Fatalf("expected status 200, got %d: %+v", status, result)
 	}
@@ -57,7 +92,7 @@ func TestTelemetryHTTPInvokeJsonNumber(t *testing.T) {
 	}
 
 	// 2. Read back via swarm.telemetry.get
-	status, getResult := call(`{"capability":"swarm.telemetry.get","input":{"key":"agent-http::session-1"}}`)
+	status, getResult := call(`{"capability":"swarm.telemetry.get","input":{` + callerJSON("session-1") + `,"key":"agent-http::session-1"}}`)
 	if status != 200 {
 		t.Fatalf("expected status 200 for get, got %d: %+v", status, getResult)
 	}
@@ -70,7 +105,7 @@ func TestTelemetryHTTPInvokeJsonNumber(t *testing.T) {
 	}
 
 	// 3. Test clamp > 100 (e.g. 150) -> clamps to 100
-	status, clampResult := call(`{"capability":"swarm.telemetry.report","input":{"key":"agent-http::session-clamp","progress":150}}`)
+	status, clampResult := call(`{"capability":"swarm.telemetry.report","input":{` + callerJSON("session-clamp") + `,"key":"agent-http::session-clamp","progress":150}}`)
 	if status != 200 {
 		t.Fatalf("expected status 200, got %d: %+v", status, clampResult)
 	}
@@ -80,7 +115,7 @@ func TestTelemetryHTTPInvokeJsonNumber(t *testing.T) {
 	}
 
 	// 4. Test clamp < 0 (e.g. -20) -> clamps to 0
-	status, clampZeroResult := call(`{"capability":"swarm.telemetry.report","input":{"key":"agent-http::session-clamp-zero","progress":-20}}`)
+	status, clampZeroResult := call(`{"capability":"swarm.telemetry.report","input":{` + callerJSON("session-clamp-zero") + `,"key":"agent-http::session-clamp-zero","progress":-20}}`)
 	if status != 200 {
 		t.Fatalf("expected status 200, got %d: %+v", status, clampZeroResult)
 	}

@@ -186,14 +186,14 @@ func TestAgentSelfSchedulesLifecycleAndSessionIsolation(t *testing.T) {
 		"caller":  otherCaller,
 		"id":      createdResp.Schedule.ID,
 		"enabled": false,
-	}); w.Code != http.StatusBadRequest {
-		t.Fatalf("expected cross-session update rejection, got %d %s", w.Code, w.Body.String())
+	}); w.Code != http.StatusForbidden {
+		t.Fatalf("expected cross-session update rejection (403), got %d %s", w.Code, w.Body.String())
 	}
 	if w := invokeHTTP("schedules.delete", map[string]any{
 		"caller": otherCaller,
 		"id":     createdResp.Schedule.ID,
-	}); w.Code != http.StatusBadRequest {
-		t.Fatalf("expected cross-session delete rejection, got %d %s", w.Code, w.Body.String())
+	}); w.Code != http.StatusForbidden {
+		t.Fatalf("expected cross-session delete rejection (403), got %d %s", w.Code, w.Body.String())
 	}
 
 	// 7. Self pauses, then switches to interval, then deletes.

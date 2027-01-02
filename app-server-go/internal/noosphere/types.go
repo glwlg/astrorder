@@ -174,17 +174,21 @@ type Proposal struct {
 
 // Meta holds Noosphere engine telemetry like last assimilation and V3 proactive cycle timestamps.
 type Meta struct {
-	LastAssimilatedAt       string            `json:"last_assimilated_at,omitempty"`
-	LastAutoRunAt           string            `json:"last_auto_run_at,omitempty"`
-	LastImportedAt          string            `json:"last_imported_at,omitempty"`
-	LastDreamedAt           string            `json:"last_dreamed_at,omitempty"`
-	LastMorningBriefAt      string            `json:"last_morning_brief_at,omitempty"`
-	LastEveningBriefAt      string            `json:"last_evening_brief_at,omitempty"`
-	RealmLastDreamedAt      map[string]string `json:"realm_last_dreamed_at,omitempty"`
-	RealmLastMorningBriefAt map[string]string `json:"realm_last_morning_brief_at,omitempty"`
-	RealmLastEveningBriefAt map[string]string `json:"realm_last_evening_brief_at,omitempty"`
-	TotalConfirmed          int               `json:"total_confirmed"`
-	TotalDismissed          int               `json:"total_dismissed"`
+	LastAssimilatedAt           string            `json:"last_assimilated_at,omitempty"`
+	LastAutoRunAt               string            `json:"last_auto_run_at,omitempty"`
+	LastImportedAt              string            `json:"last_imported_at,omitempty"`
+	LastDreamedAt               string            `json:"last_dreamed_at,omitempty"`
+	LastMorningBriefAt          string            `json:"last_morning_brief_at,omitempty"`
+	LastMorningWarmedAt         string            `json:"last_morning_warmed_at,omitempty"`
+	LastMorningDeliveredAt      string            `json:"last_morning_delivered_at,omitempty"`
+	LastEveningBriefAt          string            `json:"last_evening_brief_at,omitempty"`
+	RealmLastDreamedAt          map[string]string `json:"realm_last_dreamed_at,omitempty"`
+	RealmLastMorningBriefAt     map[string]string `json:"realm_last_morning_brief_at,omitempty"`
+	RealmLastMorningWarmedAt    map[string]string `json:"realm_last_morning_warmed_at,omitempty"`
+	RealmLastMorningDeliveredAt map[string]string `json:"realm_last_morning_delivered_at,omitempty"`
+	RealmLastEveningBriefAt     map[string]string `json:"realm_last_evening_brief_at,omitempty"`
+	TotalConfirmed              int               `json:"total_confirmed"`
+	TotalDismissed              int               `json:"total_dismissed"`
 }
 
 // LiveSessionLink is a lightweight projection of an active/recent Astrorder session associated with a Realm.

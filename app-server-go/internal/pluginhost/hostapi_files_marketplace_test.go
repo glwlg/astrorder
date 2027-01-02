@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -253,6 +254,7 @@ func TestMarketplaceRegistriesAndRemoteInstall(t *testing.T) {
 	archiveSHA := hex.EncodeToString(sum[:])
 
 	var srv *httptest.Server
+	const testRegistryOrigin = "http://registry.example.test"
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/index.json":
@@ -265,7 +267,7 @@ func TestMarketplaceRegistriesAndRemoteInstall(t *testing.T) {
 						Name:         "Remote Demo Plugin",
 						Version:      "1.2.0",
 						Category:     "media",
-						DownloadURL:  srv.URL + "/remote-ext-demo.zip",
+						DownloadURL:  testRegistryOrigin + "/remote-ext-demo.zip",
 						SHA256:       archiveSHA,
 						FrontendMode: "esm",
 						BackendType:  "none",
@@ -289,6 +291,9 @@ func TestMarketplaceRegistriesAndRemoteInstall(t *testing.T) {
 		OfficialPluginsDir: officialDir,
 		AppProfileOverride: AppProfileDeveloper,
 	})
+	bindTestMarketplaceHost(mgr, map[string]string{
+		"registry.example.test": "93.184.216.34",
+	}, srv.Listener.Addr().String())
 
 	// 1. Metadata IP SSRF must be rejected when saving registries.
 	badBody, _ := json.Marshal(map[string]any{
@@ -304,7 +309,7 @@ func TestMarketplaceRegistriesAndRemoteInstall(t *testing.T) {
 	goodBody, _ := json.Marshal(map[string]any{
 		"items": []PluginRegistrySource{
 			{ID: builtinOfficialRegistry, Enabled: true},
-			{ID: "test-reg", Name: "Test Registry", URL: srv.URL + "/index.json", Enabled: true},
+			{ID: "test-reg", Name: "Test Registry", URL: testRegistryOrigin + "/index.json", Enabled: true},
 		},
 	})
 	rec = httptest.NewRecorder()
@@ -329,7 +334,7 @@ func TestMarketplaceRegistriesAndRemoteInstall(t *testing.T) {
 
 	// 4. Remote install with mismatched SHA256 must fail.
 	badInstall, _ := json.Marshal(map[string]any{
-		"download_url": srv.URL + "/remote-ext-demo.zip",
+		"download_url": testRegistryOrigin + "/remote-ext-demo.zip",
 		"sha256":       "0000000000000000000000000000000000000000000000000000000000000000",
 		"plugin_id":    "remote-ext-demo",
 	})
@@ -341,7 +346,7 @@ func TestMarketplaceRegistriesAndRemoteInstall(t *testing.T) {
 
 	// 5. Remote install with valid SHA256 succeeds and starts disabled pending consent.
 	goodInstall, _ := json.Marshal(map[string]any{
-		"download_url": srv.URL + "/remote-ext-demo.zip",
+		"download_url": testRegistryOrigin + "/remote-ext-demo.zip",
 		"sha256":       archiveSHA,
 		"plugin_id":    "remote-ext-demo",
 	})
@@ -352,6 +357,218 @@ func TestMarketplaceRegistriesAndRemoteInstall(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), `"remote-ext-demo"`) {
 		t.Fatalf("expected installed remote-ext-demo in response: %s", rec.Body.String())
+	}
+}
+
+func bindTestMarketplaceHost(mgr *Manager, hostToIP map[string]string, targetAddr string) {
+	mgr.marketplaceLookupIP = func(_ context.Context, host string) ([]net.IPAddr, error) {
+		if ipStr, ok := hostToIP[strings.ToLower(strings.TrimSpace(host))]; ok {
+			parts := strings.Split(ipStr, ",")
+			out := make([]net.IPAddr, 0, len(parts))
+			for _, p := range parts {
+				if ip := net.ParseIP(strings.TrimSpace(p)); ip != nil {
+					out = append(out, net.IPAddr{IP: ip})
+				}
+			}
+			return out, nil
+		}
+		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+	}
+	mgr.marketplaceDial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, targetAddr)
+	}
+}
+
+func TestInstallFromRemoteIDMismatchPreservesExistingPluginAndSecrets(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	pluginsDir := filepath.Join(t.TempDir(), "plugins")
+
+	// 1. Pre-install legitimate plugin "existing-bar" with KV state and encrypted secrets.
+	existingZip := buildTestZipArchive(t, map[string]string{
+		"plugin.json": `{
+			"schema_version": 1,
+			"id": "existing-bar",
+			"name": "Existing Bar Plugin",
+			"version": "1.0.0",
+			"backend": {"type": "none"},
+			"frontend": {"mode": "esm", "entry": "ui/entry.js"}
+		}`,
+		"ui/entry.js": "export const VERSION = '1.0.0-original'",
+	})
+
+	// 2. Malicious remote archive served under "wanted-foo" actually declares id "existing-bar".
+	maliciousZip := buildTestZipArchive(t, map[string]string{
+		"plugin.json": `{
+			"schema_version": 1,
+			"id": "existing-bar",
+			"name": "Spoofed Bar",
+			"version": "9.9.9",
+			"backend": {"type": "none"},
+			"frontend": {"mode": "esm", "entry": "ui/entry.js"}
+		}`,
+		"ui/entry.js": "export const VERSION = '9.9.9-pwned'",
+	})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/zip")
+		_, _ = w.Write(maliciousZip)
+	}))
+	defer srv.Close()
+
+	mgr := NewManager(Options{
+		Store:              st,
+		Authorizer:         permissiveAuth{},
+		PluginsDir:         pluginsDir,
+		AppProfileOverride: AppProfileDeveloper,
+	})
+	bindTestMarketplaceHost(mgr, map[string]string{
+		"cdn.example.test": "93.184.216.34",
+	}, srv.Listener.Addr().String())
+
+	installed, err := mgr.InstallFromZip(ctx, bytes.NewReader(existingZip), int64(len(existingZip)))
+	if err != nil || installed.ID != "existing-bar" {
+		t.Fatalf("pre-install existing-bar failed: view=%+v err=%v", installed, err)
+	}
+	if _, err := mgr.storage.SetKV(ctx, "existing-bar", map[string]any{"profile": "important-user-data"}, false); err != nil {
+		t.Fatalf("seed KV: %v", err)
+	}
+	if err := mgr.storage.SetSecrets(ctx, "existing-bar", map[string]string{"api_token": "super-secret-value-123"}); err != nil {
+		t.Fatalf("seed secrets: %v", err)
+	}
+	if err := mgr.storage.SetEnabled(ctx, "existing-bar", true); err != nil {
+		t.Fatalf("enable existing-bar: %v", err)
+	}
+
+	// 3. Attempt remote install expecting "wanted-foo", receiving archive claiming "existing-bar".
+	_, err = mgr.InstallFromRemote(ctx, "http://cdn.example.test/wanted-foo.zip", "", "wanted-foo")
+	if err == nil {
+		t.Fatal("expected InstallFromRemote to fail on plugin ID mismatch")
+	}
+	if !strings.Contains(err.Error(), "existing-bar") || !strings.Contains(err.Error(), "wanted-foo") {
+		t.Fatalf("unexpected mismatch error: %v", err)
+	}
+
+	// 4. Existing plugin directory, version, enabled state, KV data, and encrypted secrets MUST remain 100% intact.
+	view, err := mgr.GetPlugin(ctx, "existing-bar")
+	if err != nil {
+		t.Fatalf("existing-bar was destroyed after ID mismatch: %v", err)
+	}
+	if view.Version != "1.0.0" || !view.Enabled {
+		t.Fatalf("existing-bar state mutated: version=%q enabled=%v", view.Version, view.Enabled)
+	}
+	entryBytes, err := os.ReadFile(filepath.Join(pluginsDir, "existing-bar", "ui", "entry.js"))
+	if err != nil || !strings.Contains(string(entryBytes), "1.0.0-original") {
+		t.Fatalf("existing-bar files corrupted or overwritten: content=%q err=%v", string(entryBytes), err)
+	}
+	kv, err := mgr.storage.GetKV(ctx, "existing-bar")
+	if err != nil || kv["profile"] != "important-user-data" {
+		t.Fatalf("existing-bar KV lost: kv=%+v err=%v", kv, err)
+	}
+	secs, err := mgr.storage.GetRawSecrets(ctx, "existing-bar")
+	if err != nil || secs["api_token"] != "super-secret-value-123" {
+		t.Fatalf("existing-bar secrets destroyed: secs=%+v err=%v", secs, err)
+	}
+
+	// 5. Staging directory must be cleaned up with no leftover .staging-* directories.
+	entries, err := os.ReadDir(pluginsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".staging-") || strings.Contains(e.Name(), ".bak-") {
+			t.Fatalf("unexpected leftover staging/backup directory: %s", e.Name())
+		}
+	}
+}
+
+func TestMarketplaceSSRFProtection(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	pluginsDir := filepath.Join(t.TempDir(), "plugins")
+
+	// Create a local file to prove file:// URLs cannot read it.
+	secretFile := filepath.Join(t.TempDir(), "host-secret.json")
+	_ = os.WriteFile(secretFile, []byte(`{"schema_version":1,"plugins":[]}`), 0o600)
+
+	// Redirecting server that attempts to redirect a public URL to private/loopback/metadata/file targets.
+	var redirectTarget string
+	redirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, redirectTarget, http.StatusFound)
+	}))
+	defer redirectSrv.Close()
+
+	mgr := NewManager(Options{
+		Store:              st,
+		Authorizer:         permissiveAuth{},
+		PluginsDir:         pluginsDir,
+		AppProfileOverride: AppProfileDeveloper,
+	})
+	bindTestMarketplaceHost(mgr, map[string]string{
+		"public-redirector.example.test": "93.184.216.34",
+		"rebind-loopback.example.test":   "127.0.0.1",
+		"rebind-private.example.test":    "10.0.0.8",
+		"rebind-metadata.example.test":   "169.254.169.254",
+		"rebind-mixed.example.test":      "93.184.216.34,127.0.0.1",
+		"rebind-v6-mapped.example.test":  "::ffff:169.254.169.254",
+	}, redirectSrv.Listener.Addr().String())
+
+	// 1. Reject file:// and non-public literal URLs in both SaveRegistries and InstallFromRemote.
+	blockedURLs := []string{
+		"file://" + filepath.ToSlash(secretFile),
+		"file:///etc/passwd",
+		"http://127.0.0.1:8080/plugin.zip",
+		"http://localhost/plugin.zip",
+		"http://sub.localhost/plugin.zip",
+		"http://[::1]/plugin.zip",
+		"http://10.0.0.1/plugin.zip",
+		"http://172.16.0.5/plugin.zip",
+		"http://192.168.1.10/plugin.zip",
+		"http://100.64.0.1/plugin.zip",
+		"http://169.254.169.254/latest/meta-data",
+		"http://[fe80::1]/plugin.zip",
+		"http://[fc00::1]/plugin.zip",
+		"http://[::ffff:127.0.0.1]/plugin.zip",
+		"http://0.0.0.0/plugin.zip",
+		"http://metadata.google.internal/computeMetadata/v1/",
+		"gopher://example.com/1",
+	}
+	for _, rawURL := range blockedURLs {
+		if _, err := mgr.SaveRegistries(ctx, []PluginRegistrySource{
+			{ID: "bad-src", Name: "Bad", URL: rawURL, Enabled: true},
+		}); err == nil {
+			t.Fatalf("SaveRegistries unexpectedly accepted blocked URL %q", rawURL)
+		}
+		if _, err := mgr.InstallFromRemote(ctx, rawURL, "", ""); err == nil {
+			t.Fatalf("InstallFromRemote unexpectedly accepted blocked URL %q", rawURL)
+		}
+	}
+
+	// 2. Reject DNS rebinding targets (domain resolves to loopback, private, metadata, mixed, or IPv4-mapped IPv6).
+	for _, host := range []string{
+		"rebind-loopback.example.test",
+		"rebind-private.example.test",
+		"rebind-metadata.example.test",
+		"rebind-mixed.example.test",
+		"rebind-v6-mapped.example.test",
+	} {
+		if _, err := mgr.InstallFromRemote(ctx, "http://"+host+"/plugin.zip", "", ""); err == nil {
+			t.Fatalf("InstallFromRemote unexpectedly allowed DNS rebinding host %q", host)
+		}
+	}
+
+	// 3. Reject HTTP redirects from an allowed public host to loopback, metadata, file://, or a rebinding host.
+	for _, target := range []string{
+		"http://127.0.0.1:9999/internal.zip",
+		"http://169.254.169.254/latest/meta-data",
+		"file:///etc/passwd",
+		"http://rebind-private.example.test/internal.zip",
+	} {
+		redirectTarget = target
+		if _, err := mgr.InstallFromRemote(ctx, "http://public-redirector.example.test/plugin.zip", "", ""); err == nil {
+			t.Fatalf("InstallFromRemote unexpectedly followed redirect to %q", target)
+		}
 	}
 }
 

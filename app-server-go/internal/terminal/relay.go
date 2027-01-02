@@ -2,6 +2,7 @@
 package terminal
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,10 +10,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"astrorder.dev/app-server/internal/auth"
@@ -38,8 +42,17 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if r.Authorizer == nil {
+		http.Error(w, "Authentication is not configured", http.StatusServiceUnavailable)
+		return
+	}
 	if failure := r.Authorizer.AuthorizeBrowserWebSocket(request); failure != nil {
 		http.Error(w, failure.Detail, failure.Status)
+		return
+	}
+	acceptOptions, originErr := acceptOptionsForRequest(request)
+	if originErr != nil {
+		http.Error(w, originErr.Error(), http.StatusForbidden)
 		return
 	}
 	open, err := r.resolve(request)
@@ -55,7 +68,9 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 			return
 		}
 	}
-	conn, err := websocket.Accept(w, request, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	protocol := strings.ToLower(strings.TrimSpace(request.URL.Query().Get("protocol")))
+	framed := protocol == "framed" || protocol == "v2"
+	conn, err := websocket.Accept(w, request, acceptOptions)
 	if err != nil {
 		return
 	}
@@ -80,9 +95,19 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		_ = conn.Close(websocket.StatusInternalError, "Daemon terminal open was not confirmed")
 		return
 	}
+	if framed {
+		if err = writeControlJSON(ctx, conn, openedControlEvent{
+			Type:                  "opened",
+			StreamID:              streamID,
+			ReplayThroughChunkSeq: first.GetOpened().GetReplayThroughChunkSeq(),
+		}); err != nil {
+			_ = conn.Close(websocket.StatusInternalError, "Daemon terminal open event failed")
+			return
+		}
+	}
 	done := make(chan error, 1)
 	go func() {
-		err := relayOutput(ctx, conn, stream, streamID)
+		err := relayOutput(ctx, conn, stream, streamID, framed)
 		done <- err
 		cancel()
 	}()
@@ -93,13 +118,8 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		}
 		frame := &sessiondv1.TerminalClientFrame{TerminalStreamId: streamID, Frame: &sessiondv1.TerminalClientFrame_Input{Input: &sessiondv1.TerminalInput{Data: data}}}
 		explicitClose := false
-		if kind == websocket.MessageText && len(data) > 0 && data[0] == '{' {
-			var control struct {
-				Type string `json:"type"`
-				Cols uint32 `json:"cols"`
-				Rows uint32 `json:"rows"`
-			}
-			if json.Unmarshal(data, &control) == nil {
+		if kind == websocket.MessageText {
+			if control, ok := parseControlFrame(data); ok {
 				switch control.Type {
 				case "resize":
 					frame.Frame = &sessiondv1.TerminalClientFrame_Resize{Resize: &sessiondv1.TerminalResize{Cols: control.Cols, Rows: control.Rows}}
@@ -109,6 +129,9 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 					frame.Frame = &sessiondv1.TerminalClientFrame_Close{Close: &sessiondv1.TerminalClose{Reason: "Browser explicitly closed terminal"}}
 					explicitClose = true
 				}
+			} else if framed {
+				// In framed protocol, MessageText is reserved strictly for control frames.
+				continue
 			}
 		}
 		if err = stream.Send(frame); err != nil {
@@ -126,9 +149,106 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	}
 }
 
-func relayOutput(ctx context.Context, conn *websocket.Conn, stream grpc.BidiStreamingClient[sessiondv1.TerminalClientFrame, sessiondv1.TerminalServerFrame], id string) error {
+func acceptOptionsForRequest(request *http.Request) (*websocket.AcceptOptions, error) {
+	origin := strings.TrimSpace(request.Header.Get("Origin"))
+	if origin == "" {
+		return nil, nil
+	}
+	if strings.EqualFold(origin, "null") {
+		return nil, errors.New("Origin is not allowed")
+	}
+	originURL, err := url.Parse(origin)
+	if err != nil || originURL.Host == "" {
+		return nil, errors.New("Origin is not allowed")
+	}
+	return &websocket.AcceptOptions{OriginPatterns: []string{originURL.Host}}, nil
+}
+
+type clientControlFrame struct {
+	Type string `json:"type"`
+	Cols uint32 `json:"cols"`
+	Rows uint32 `json:"rows"`
+}
+
+func parseControlFrame(data []byte) (clientControlFrame, bool) {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return clientControlFrame{}, false
+	}
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
+	decoder.DisallowUnknownFields()
+	var control clientControlFrame
+	if err := decoder.Decode(&control); err != nil {
+		return clientControlFrame{}, false
+	}
+	var trailing any
+	if decoder.Decode(&trailing) != io.EOF {
+		return clientControlFrame{}, false
+	}
+	switch control.Type {
+	case "resize":
+		if control.Cols == 0 || control.Rows == 0 {
+			return clientControlFrame{}, false
+		}
+		return control, true
+	case "interrupt", "close":
+		if control.Cols != 0 || control.Rows != 0 {
+			return clientControlFrame{}, false
+		}
+		return control, true
+	default:
+		return clientControlFrame{}, false
+	}
+}
+
+type openedControlEvent struct {
+	Type                  string `json:"type"`
+	StreamID              string `json:"stream_id"`
+	ReplayThroughChunkSeq int64  `json:"replay_through_chunk_seq"`
+}
+
+type cursorControlEvent struct {
+	Type string `json:"type"`
+	Seq  int64  `json:"seq"`
+}
+
+type exitControlEvent struct {
+	Type   string `json:"type"`
+	Reason string `json:"reason"`
+}
+
+func writeControlJSON(ctx context.Context, conn *websocket.Conn, payload any) error {
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	writeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return conn.Write(writeCtx, websocket.MessageText, encoded)
+}
+
+func formatExitReason(exit *sessiondv1.TerminalExit) string {
+	if exit == nil {
+		return "exited"
+	}
+	switch exit.GetCause() {
+	case sessiondv1.TerminalExitCause_TERMINAL_EXIT_CAUSE_EXPLICIT_CLOSE:
+		return "explicit_close"
+	case sessiondv1.TerminalExitCause_TERMINAL_EXIT_CAUSE_TRANSPORT_FAILURE:
+		return "transport_failure"
+	case sessiondv1.TerminalExitCause_TERMINAL_EXIT_CAUSE_NATIVE_EXIT:
+		if exit.ExitCode != nil {
+			return fmt.Sprintf("exited with code %d", exit.GetExitCode())
+		}
+		return "exited"
+	default:
+		return "exited"
+	}
+}
+
+func relayOutput(ctx context.Context, conn *websocket.Conn, stream grpc.BidiStreamingClient[sessiondv1.TerminalClientFrame, sessiondv1.TerminalServerFrame], id string, framed bool) error {
 	var carry []byte
-	write := func(data []byte, final bool) error {
+	writeLegacyText := func(data []byte, final bool) error {
 		carry = append(carry, data...)
 		end := 0
 		for end < len(carry) {
@@ -159,12 +279,34 @@ func relayOutput(ctx context.Context, conn *websocket.Conn, stream grpc.BidiStre
 		}
 		switch payload := frame.Frame.(type) {
 		case *sessiondv1.TerminalServerFrame_Output:
-			if err = write(payload.Output.Data, false); err != nil {
-				return err
+			if framed {
+				if len(payload.Output.Data) > 0 {
+					writeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+					writeErr := conn.Write(writeCtx, websocket.MessageBinary, payload.Output.Data)
+					cancel()
+					if writeErr != nil {
+						return writeErr
+					}
+				}
+				if seq := payload.Output.GetChunkSeq(); seq > 0 {
+					if err = writeControlJSON(ctx, conn, cursorControlEvent{Type: "cursor", Seq: seq}); err != nil {
+						return err
+					}
+				}
+			} else {
+				if err = writeLegacyText(payload.Output.Data, false); err != nil {
+					return err
+				}
 			}
 		case *sessiondv1.TerminalServerFrame_Exit:
-			if err = write(nil, true); err != nil {
-				return err
+			if framed {
+				if err = writeControlJSON(ctx, conn, exitControlEvent{Type: "exit", Reason: formatExitReason(payload.Exit)}); err != nil {
+					return err
+				}
+			} else {
+				if err = writeLegacyText(nil, true); err != nil {
+					return err
+				}
 			}
 			return conn.Close(websocket.StatusNormalClosure, "Terminal exited")
 		case *sessiondv1.TerminalServerFrame_Overflow:
@@ -234,7 +376,20 @@ func (r *Relay) resolve(request *http.Request) (*sessiondv1.OpenTerminal, error)
 	if agentID == "" || len(agentID) > 256 || len(sid) > 256 {
 		return nil, errors.New("Invalid terminal identity")
 	}
-	digest := sha256.Sum256([]byte(agentID + "\x00" + sid))
+	terminalID := strings.TrimSpace(request.URL.Query().Get("terminal_id"))
+	if len(terminalID) > 128 {
+		return nil, errors.New("Invalid terminal_id")
+	}
+	for _, r := range terminalID {
+		if unicode.IsControl(r) {
+			return nil, errors.New("Invalid terminal_id")
+		}
+	}
+	identity := agentID + "\x00" + sid
+	if terminalID != "" {
+		identity += "\x00" + terminalID
+	}
+	digest := sha256.Sum256([]byte(identity))
 	open := &sessiondv1.OpenTerminal{Target: &sessiondv1.RuntimeTarget{Runtime: sessiondv1.RuntimeKind_RUNTIME_KIND_PTY}, Session: &sessiondv1.SessionRef{SessionId: fmt.Sprintf("pty-%x", digest[:24])}, Cwd: workspace, Cols: 80, Rows: 24}
 	if strings.HasPrefix(connectionID, "wsl:") {
 		distro := strings.TrimPrefix(connectionID, "wsl:")
@@ -243,10 +398,14 @@ func (r *Relay) resolve(request *http.Request) (*sessiondv1.OpenTerminal, error)
 			return nil, err
 		}
 		open.Executable = &argv[0]
-		if request.URL.Query().Get("session_id") == "" {
-			open.Args = []string{"-d", distro, "--exec", "/bin/sh", "-l"}
+		wslWorkspace := ""
+		if request.URL.Query().Get("session_id") != "" {
+			wslWorkspace = strings.TrimSpace(workspace)
+		}
+		if wslWorkspace == "" {
+			open.Args = []string{"-d", distro}
 		} else {
-			open.Args = []string{"-d", distro, "--cd", workspace, "--exec", "/bin/sh", "-l"}
+			open.Args = []string{"-d", distro, "--cd", wslWorkspace}
 		}
 		open.Cwd = r.DefaultWorkspace
 	} else if connectionID != "" && connectionID != "local" {

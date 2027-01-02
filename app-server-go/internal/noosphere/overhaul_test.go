@@ -23,6 +23,18 @@ func TestCollectCrossRealmScheduleHints_No40CapTodosMeetingsAndHTTP(t *testing.T
 	repo, h, st := openPreFlightAITestEnv(t)
 	ctx := context.Background()
 
+	// Mark realm_work as shared so cross-realm schedule bridging tests work under NS-10 strict-isolation filtering.
+	if realms, err := repo.ListRealms(ctx); err == nil {
+		for _, rm := range realms {
+			if rm.ID == "realm_work" {
+				rm.Isolation = "shared"
+				if _, uErr := repo.UpsertRealm(ctx, rm); uErr != nil {
+					t.Fatalf("UpsertRealm realm_work shared: %v", uErr)
+				}
+			}
+		}
+	}
+
 	// Seed 45 pinned work notes to verify CollectCrossRealmScheduleHints does NOT truncate at 40!
 	for i := 0; i < 45; i++ {
 		_, err := repo.AddMemory(ctx, Memory{

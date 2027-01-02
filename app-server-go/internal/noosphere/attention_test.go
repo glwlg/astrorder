@@ -92,7 +92,7 @@ func TestSelfAttentionTurns(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
 	now := time.Date(2026, 1, 2, 9, 0, 0, 0, time.Local)
-	opts := Options{Store: st, DataDir: t.TempDir(), Now: func() time.Time { return now }}
+	opts := Options{Store: st, DataDir: t.TempDir(), Now: func() time.Time { return now }, Authorizer: allowAllAuth{}}
 	h := NewHandler(opts)
 	voice := false
 	h.SetSelfVoiceActive(func() bool { return voice })
@@ -220,7 +220,7 @@ func TestSelfAttentionPauseFromOpenPanel(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
 	clock := time.Date(2026, 3, 8, 10, 0, 0, 0, time.Local)
-	h := NewHandler(Options{Store: st, DataDir: t.TempDir(), Now: func() time.Time { return clock }})
+	h := NewHandler(Options{Store: st, DataDir: t.TempDir(), Now: func() time.Time { return clock }, Authorizer: allowAllAuth{}})
 	entered, cancelled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		_, _ = io.Copy(io.Discard, req.Body)
@@ -269,7 +269,7 @@ func TestSelfAttentionPauseFromOpenPanel(t *testing.T) {
 
 func TestSelfAttentionInterruptedReservation(t *testing.T) {
 	ctx := context.Background()
-	opts := Options{Store: openTestStore(t), DataDir: t.TempDir()}
+	opts := Options{Store: openTestStore(t), DataDir: t.TempDir(), Authorizer: allowAllAuth{}}
 	h := NewHandler(opts)
 	selfRequest(t, h, `{"revision":0,"action":"initialize"}`, 200)
 	s, err := h.repo.loadSelf(ctx)

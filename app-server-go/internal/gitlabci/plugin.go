@@ -31,6 +31,10 @@ var (
 
 // OnEnabledChanged cancels active background pipeline watches if the plugin is disabled.
 func (s *Service) OnEnabledChanged(_ context.Context, enabled bool) {
+	flag := enabled
+	s.enabledMu.Lock()
+	s.disabledExplicit = &flag
+	s.enabledMu.Unlock()
 	if !enabled && s.watcher != nil {
 		s.watcher.CancelAll("plugin_disabled")
 	}
@@ -233,6 +237,10 @@ func (s *Service) Manifest() pluginhost.Manifest {
 
 // ServeExtension handles authenticated extension proxy requests routed under /api/v1/ext/gitlab-ci-viewer/*.
 func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request, subpath string) {
+	if !s.isPluginEnabled(r.Context()) {
+		writePluginDisabledError(w)
+		return
+	}
 	trimmed := strings.Trim(strings.TrimSpace(subpath), "/")
 	if trimmed == "" {
 		writeJSONError(w, http.StatusNotFound, "Not Found")
@@ -342,6 +350,9 @@ func statusPillMeta(status string) pillVisualMeta {
 
 // InvokeCapability dispatches agent capabilities declared by the GitLab CI plugin.
 func (s *Service) InvokeCapability(ctx context.Context, capID string, payload map[string]any) (any, error) {
+	if !s.isPluginEnabled(ctx) {
+		return nil, ErrDisabled
+	}
 	switch strings.TrimSpace(capID) {
 	case "pipelines":
 		return s.QueryPipelines(ctx, buildQueryTargetFromPayload(payload))

@@ -24,7 +24,7 @@ const (
 )
 
 var (
-	recordsMu sync.Mutex
+	recordsMu sync.RWMutex
 
 	ErrMeetingNotFound    = errors.New("未找到对应会议记录")
 	ErrActionItemNotFound = errors.New("未找到对应行动项")
@@ -337,8 +337,8 @@ func loadMeetingsFromStore(ctx context.Context, st *store.Store) ([]MeetingRecor
 
 // ListMeetings returns all stored meeting records sorted newest-first.
 func ListMeetings(ctx context.Context, st *store.Store) ([]MeetingRecord, error) {
-	recordsMu.Lock()
-	defer recordsMu.Unlock()
+	recordsMu.RLock()
+	defer recordsMu.RUnlock()
 	return loadMeetingsFromStore(ctx, st)
 }
 
@@ -348,8 +348,8 @@ func GetMeeting(ctx context.Context, st *store.Store, id string) (MeetingRecord,
 	if cleanID == "" {
 		return MeetingRecord{}, ErrMeetingNotFound
 	}
-	recordsMu.Lock()
-	defer recordsMu.Unlock()
+	recordsMu.RLock()
+	defer recordsMu.RUnlock()
 	list, err := loadMeetingsFromStore(ctx, st)
 	if err != nil {
 		return MeetingRecord{}, err
@@ -363,6 +363,8 @@ func GetMeeting(ctx context.Context, st *store.Store, id string) (MeetingRecord,
 }
 
 func (h *handler) loadMeetings(ctx context.Context) ([]MeetingRecord, error) {
+	recordsMu.RLock()
+	defer recordsMu.RUnlock()
 	return loadMeetingsFromStore(ctx, h.store)
 }
 
@@ -509,17 +511,22 @@ func (h *handler) saveMeeting(ctx context.Context, rec MeetingRecord) (MeetingRe
 		return MeetingRecord{}, err
 	}
 	replaced := false
-	wasCompleted := false
+	wasCompletedWithMinutes := false
 	for i := range list {
 		if list[i].ID == rec.ID {
 			if list[i].CreatedAt != "" {
 				rec.CreatedAt = list[i].CreatedAt
 			}
-			if list[i].Completed != nil && *list[i].Completed {
-				wasCompleted = true
+			existingDone := list[i].Completed != nil && *list[i].Completed
+			existingSubstantive := strings.TrimSpace(list[i].Summary) != "" ||
+				strings.TrimSpace(list[i].MinutesMarkdown) != "" ||
+				len(list[i].ActionItems) > 0 ||
+				len(list[i].Decisions) > 0
+			if existingDone && existingSubstantive {
+				wasCompletedWithMinutes = true
 			}
 			// Preserve completed=true once finalized unless caller explicitly overrides it.
-			if rec.Completed == nil && wasCompleted {
+			if rec.Completed == nil && existingDone {
 				done := true
 				rec.Completed = &done
 			}
@@ -548,7 +555,7 @@ func (h *handler) saveMeeting(ctx context.Context, rec MeetingRecord) (MeetingRe
 	if rec.Completed != nil {
 		isCompleted = *rec.Completed
 	}
-	if h.eventPub != nil && isCompleted && hasSubstantiveMinutes && !wasCompleted {
+	if h.eventPub != nil && isCompleted && hasSubstantiveMinutes && !wasCompletedWithMinutes {
 		evSummary := rec.Summary
 		if evSummary == "" {
 			evSummary = rec.MinutesMarkdown
@@ -642,6 +649,70 @@ func buildTranscriptFromSegments(segs []MeetingTranscriptSegment) string {
 	return strings.Join(lines, "\n")
 }
 
+func sanitizeMeetingAttachments(atts []MeetingAttachment, now string) []MeetingAttachment {
+	cleaned := make([]MeetingAttachment, 0, len(atts))
+	seen := make(map[string]bool, len(atts))
+	for _, att := range atts {
+		id := strings.TrimSpace(att.ID)
+		url := strings.TrimSpace(att.URL)
+		name := strings.TrimSpace(att.Name)
+		if id == "" || name == "" || !strings.HasPrefix(url, "/api/v1/attachments/") || strings.Contains(url, "..") || seen[id] {
+			continue
+		}
+		seen[id] = true
+		created := strings.TrimSpace(att.CreatedAt)
+		if created == "" {
+			created = now
+		}
+		size := att.SizeBytes
+		if size < 0 {
+			size = 0
+		}
+		cleaned = append(cleaned, MeetingAttachment{
+			ID:        id,
+			Name:      name,
+			MediaType: strings.TrimSpace(att.MediaType),
+			URL:       url,
+			SizeBytes: size,
+			CreatedAt: created,
+		})
+	}
+	return cleaned
+}
+
+func mergeMeetingAttachments(existing, incoming []MeetingAttachment, now string) []MeetingAttachment {
+	if len(incoming) == 0 {
+		return existing
+	}
+	combined := make([]MeetingAttachment, 0, len(existing)+len(incoming))
+	combined = append(combined, existing...)
+	combined = append(combined, incoming...)
+	return sanitizeMeetingAttachments(combined, now)
+}
+
+// AttachMeetingAttachment links a persisted attachment (such as a recorded WAV audio file)
+// onto the canonical meeting record without clobbering transcript segments, minutes, or action items.
+func AttachMeetingAttachment(ctx context.Context, st *store.Store, meetingID, title string, durationSec int, att MeetingAttachment) (MeetingRecord, error) {
+	if st == nil {
+		return MeetingRecord{}, errors.New("store unavailable")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	cleaned := sanitizeMeetingAttachments([]MeetingAttachment{att}, now)
+	if len(cleaned) == 0 {
+		return MeetingRecord{}, errors.New("无效的会议附件")
+	}
+	return UpsertNativeRecording(ctx, st, MeetingRecord{
+		ID:              meetingID,
+		Title:           title,
+		MeetingDate:     time.Now().Format("2006-01-02"),
+		DurationSeconds: durationSec,
+		Attachments:     cleaned,
+	})
+}
+
 // UpsertNativeRecording merges a backend-owned native recording snapshot (live or finalized)
 // into meetings:records under the canonical meeting ID without clobbering existing AI minutes,
 // user-edited metadata, inline notes, or attachments.
@@ -693,7 +764,8 @@ func UpsertNativeRecording(ctx context.Context, st *store.Store, incoming Meetin
 			Bookmarked: seg.Bookmarked,
 		})
 	}
-	if len(cleanedSegs) == 0 {
+	cleanedAtts := sanitizeMeetingAttachments(incoming.Attachments, now)
+	if len(cleanedSegs) == 0 && len(cleanedAtts) == 0 {
 		return MeetingRecord{}, nil
 	}
 
@@ -721,38 +793,43 @@ func UpsertNativeRecording(ctx context.Context, st *store.Store, incoming Meetin
 			continue
 		}
 		existing := list[i]
-		mergedSegs := make([]MeetingTranscriptSegment, len(existing.Segments), len(existing.Segments)+len(cleanedSegs))
-		copy(mergedSegs, existing.Segments)
-		byID := make(map[string]int, len(mergedSegs))
-		for idx, s := range mergedSegs {
-			if s.ID != "" {
-				byID[s.ID] = idx
+		if len(cleanedSegs) > 0 {
+			mergedSegs := make([]MeetingTranscriptSegment, len(existing.Segments), len(existing.Segments)+len(cleanedSegs))
+			copy(mergedSegs, existing.Segments)
+			byID := make(map[string]int, len(mergedSegs))
+			for idx, s := range mergedSegs {
+				if s.ID != "" {
+					byID[s.ID] = idx
+				}
 			}
-		}
-		for _, seg := range cleanedSegs {
-			if idx, ok := byID[seg.ID]; ok {
-				cur := mergedSegs[idx]
-				merged := seg
-				if merged.Speaker == "" && cur.Speaker != "" {
-					merged.Speaker = cur.Speaker
+			for _, seg := range cleanedSegs {
+				if idx, ok := byID[seg.ID]; ok {
+					cur := mergedSegs[idx]
+					merged := seg
+					if merged.Speaker == "" && cur.Speaker != "" {
+						merged.Speaker = cur.Speaker
+					}
+					if merged.ClusterID == "" && cur.ClusterID != "" {
+						merged.ClusterID = cur.ClusterID
+					}
+					if merged.ProfileID == "" && cur.ProfileID != "" {
+						merged.ProfileID = cur.ProfileID
+					}
+					if cur.Bookmarked {
+						merged.Bookmarked = true
+					}
+					mergedSegs[idx] = merged
+				} else {
+					byID[seg.ID] = len(mergedSegs)
+					mergedSegs = append(mergedSegs, seg)
 				}
-				if merged.ClusterID == "" && cur.ClusterID != "" {
-					merged.ClusterID = cur.ClusterID
-				}
-				if merged.ProfileID == "" && cur.ProfileID != "" {
-					merged.ProfileID = cur.ProfileID
-				}
-				if cur.Bookmarked {
-					merged.Bookmarked = true
-				}
-				mergedSegs[idx] = merged
-			} else {
-				byID[seg.ID] = len(mergedSegs)
-				mergedSegs = append(mergedSegs, seg)
 			}
+			existing.Segments = mergedSegs
+			existing.Transcript = buildTranscriptFromSegments(mergedSegs)
 		}
-		existing.Segments = mergedSegs
-		existing.Transcript = buildTranscriptFromSegments(mergedSegs)
+		if len(cleanedAtts) > 0 {
+			existing.Attachments = mergeMeetingAttachments(existing.Attachments, cleanedAtts, now)
+		}
 		if incoming.DurationSeconds > existing.DurationSeconds {
 			existing.DurationSeconds = incoming.DurationSeconds
 		}
@@ -783,6 +860,7 @@ func UpsertNativeRecording(ctx context.Context, st *store.Store, incoming Meetin
 			Segments:        cleanedSegs,
 			Topics:          []MeetingTopic{},
 			ActionItems:     []MeetingActionItem{},
+			Attachments:     cleanedAtts,
 			Completed:       &completed,
 			CreatedAt:       now,
 			UpdatedAt:       now,
@@ -827,9 +905,9 @@ func (h *handler) deleteMeeting(ctx context.Context, id string) error {
 
 // ListActionItems returns flattened meeting action items filtered by status ("all" | "open" | "done").
 func ListActionItems(ctx context.Context, st *store.Store, statusFilter string) ([]MeetingActionItem, int, error) {
-	recordsMu.Lock()
+	recordsMu.RLock()
 	list, err := loadMeetingsFromStore(ctx, st)
-	recordsMu.Unlock()
+	recordsMu.RUnlock()
 	if err != nil {
 		return nil, 0, err
 	}
@@ -1196,7 +1274,7 @@ func FeedbackActionItem(
 }
 
 func (h *handler) feedbackActionItem(ctx context.Context, req ActionItemFeedbackRequest) (MeetingActionItem, settingsapi.TodoFeedbackRecord, string, string, error) {
-	return FeedbackActionItem(ctx, h.store, req, "meeting_ui", h.sessionSubmit)
+	return FeedbackActionItem(ctx, h.store, req, "meeting_ui", h.getSessionSubmitter())
 }
 
 // ClaimDueActionItemReminders atomically claims due open meeting action item reminders

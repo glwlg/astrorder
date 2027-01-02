@@ -385,8 +385,9 @@ func (s *Service) Snapshot(ctx context.Context) LiveState {
 		lastReplyCopy = &cp
 	}
 
+	stewardBusy := s.isStewardBusyLocked()
 	var progressCueCopy *ProgressCueSnapshot
-	if s.stewardBusy && s.progressCue != nil {
+	if stewardBusy && s.progressCue != nil {
 		cp := *s.progressCue
 		progressCueCopy = &cp
 	}
@@ -404,7 +405,7 @@ func (s *Service) Snapshot(ctx context.Context) LiveState {
 		avatarState = AvatarStateListening
 	case len(decisions) > 0:
 		avatarState = AvatarStateApproval
-	case s.stewardBusy || len(activeJobs) > 0:
+	case stewardBusy || len(activeJobs) > 0:
 		avatarState = AvatarStateWorking
 	case unreadBriefings > 0 && s.hasFreshBriefingLocked():
 		avatarState = AvatarStateBriefing
@@ -440,7 +441,7 @@ func (s *Service) Snapshot(ctx context.Context) LiveState {
 		},
 		MeetingSilent:       meetingSilent,
 		BoundMode:           settingsCopy.HasBoundSteward(),
-		StewardBusy:         s.stewardBusy,
+		StewardBusy:         stewardBusy,
 		StewardSessionKey:   settingsCopy.StewardSessionKey,
 		StewardSessionTitle: settingsCopy.StewardSessionTitle,
 		ActiveRealmID:       settingsCopy.ActiveRealmID,

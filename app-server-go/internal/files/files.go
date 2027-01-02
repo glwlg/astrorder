@@ -2,21 +2,26 @@ package files
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"mime"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"astrorder.dev/app-server/internal/auth"
 	"astrorder.dev/app-server/internal/jsoncodec"
@@ -25,6 +30,7 @@ import (
 
 const (
 	maxJSONBody          = 1024 * 1024
+	maxWriteJSONBody     = 16 << 20 // 16 MiB
 	existsPathCacheTTL   = 60 * time.Second
 	existsPathCacheMax   = 1024
 	existsMaxConcurrency = 8
@@ -246,6 +252,16 @@ func (h *Handler) resolve(ctx context.Context, workspace, sessionID, connectionI
 	})
 }
 
+func (h *Handler) resolveWithWorktreeScope(ctx context.Context, workspace, sessionID, connectionID string) (targetfs.Resolved, error) {
+	resolved, err := h.resolve(ctx, workspace, sessionID, connectionID)
+	if err != nil && isWorkspaceOutOfScopeError(err) && h.options.Resolver != nil {
+		if wtResolved, ok := h.resolveLinkedWorktreeScope(ctx, workspace, sessionID, connectionID); ok {
+			return wtResolved, nil
+		}
+	}
+	return resolved, err
+}
+
 func (h *Handler) tree(response http.ResponseWriter, request *http.Request) error {
 	query := request.URL.Query()
 	depth := 6
@@ -436,7 +452,12 @@ func (h *Handler) search(response http.ResponseWriter, request *http.Request) er
 	if err != nil {
 		return err
 	}
-	result, err := resolved.FileSystem.Search(request.Context(), targetfs.SearchRequest{Root: resolved.Workspace, Query: query.Get("q"), Limit: limit})
+	result, err := resolved.FileSystem.Search(request.Context(), targetfs.SearchRequest{
+		Root:          resolved.Workspace,
+		Query:         query.Get("q"),
+		Limit:         limit,
+		IncludeHidden: queryBool(query.Get("include_hidden")),
+	})
 	if err != nil {
 		return err
 	}
@@ -579,13 +600,14 @@ func (h *Handler) mkdir(response http.ResponseWriter, request *http.Request) err
 	var payload struct {
 		ParentPath   string `json:"parent_path"`
 		Name         string `json:"name"`
+		SessionID    string `json:"session_id"`
 		ConnectionID string `json:"connection_id"`
 	}
 	if err := decodeJSON(response, request, &payload); err != nil {
 		return err
 	}
-	parent := targetfs.CleanPath(payload.ParentPath)
-	resolved, err := h.resolve(request.Context(), parent, "", payload.ConnectionID)
+	parent := normalizeRemotePOSIXPath(targetfs.CleanPath(payload.ParentPath), payload.ConnectionID)
+	resolved, err := h.resolveWithWorktreeScope(request.Context(), parent, payload.SessionID, payload.ConnectionID)
 	if err != nil {
 		return err
 	}
@@ -838,6 +860,61 @@ func mediaContentTypeFallback(name, detected string) string {
 	return "application/octet-stream"
 }
 
+const rawActiveDocumentCSP = "sandbox; default-src 'none'; img-src 'self' data: blob:; style-src 'unsafe-inline'"
+
+func applyRawSecurityHeaders(response http.ResponseWriter, fileName, contentType string) {
+	response.Header().Set("X-Content-Type-Options", "nosniff")
+	response.Header().Set("Referrer-Policy", "no-referrer")
+	if isScriptableDocumentType(fileName, contentType) {
+		response.Header().Set("Content-Security-Policy", rawActiveDocumentCSP)
+	}
+}
+
+func isScriptableDocumentType(fileName, contentType string) bool {
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(fileName))) {
+	case ".html", ".htm", ".xhtml", ".xht", ".shtml", ".shtm",
+		".svg", ".svgz",
+		".xml", ".xsl", ".xslt", ".xsd", ".dtd", ".rdf", ".rss", ".atom", ".mathml", ".mml", ".xul",
+		".mhtml", ".mht",
+		".swf":
+		return true
+	}
+
+	rawCT := strings.TrimSpace(contentType)
+	if rawCT == "" {
+		return false
+	}
+	mediaType, _, err := mime.ParseMediaType(rawCT)
+	if err != nil {
+		if semi := strings.IndexByte(rawCT, ';'); semi >= 0 {
+			mediaType = rawCT[:semi]
+		} else {
+			mediaType = rawCT
+		}
+	}
+	mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+	switch mediaType {
+	case "text/html",
+		"application/xhtml+xml",
+		"image/svg+xml",
+		"text/xml",
+		"application/xml",
+		"text/xsl",
+		"application/xslt+xml",
+		"application/rss+xml",
+		"application/atom+xml",
+		"application/rdf+xml",
+		"application/mathml+xml",
+		"application/vnd.mozilla.xul+xml",
+		"multipart/related",
+		"message/rfc822",
+		"application/x-mimearchive",
+		"application/x-shockwave-flash":
+		return true
+	}
+	return strings.HasSuffix(mediaType, "+xml")
+}
+
 // parseSingleByteRange parses an RFC 9110 single byte range header ("bytes=start-end",
 // "bytes=start-", or "bytes=-suffix"). ok=false means ignore Range (treat as full 200);
 // unsatisfiable=true means respond 416 Range Not Satisfiable.
@@ -948,6 +1025,7 @@ func (h *Handler) raw(response http.ResponseWriter, request *http.Request) error
 		}
 		ct := mediaContentTypeFallback(info.Name, mime.TypeByExtension(filepath.Ext(info.Name)))
 		response.Header().Set("Content-Type", ct)
+		applyRawSecurityHeaders(response, info.Name, ct)
 		response.Header().Set("Accept-Ranges", "bytes")
 		response.Header().Set("Content-Length", strconv.FormatInt(info.Size, 10))
 		setFileMtimeHeader(response, info.ModTime)
@@ -992,7 +1070,9 @@ func (h *Handler) raw(response http.ResponseWriter, request *http.Request) error
 								return skipErr
 							}
 						}
-						response.Header().Set("Content-Type", mediaContentTypeFallback(full.Info.Name, full.ContentType))
+						ct := mediaContentTypeFallback(full.Info.Name, full.ContentType)
+						response.Header().Set("Content-Type", ct)
+						applyRawSecurityHeaders(response, full.Info.Name, ct)
 						response.Header().Set("Accept-Ranges", "bytes")
 						response.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, info.Size))
 						response.Header().Set("Content-Length", strconv.FormatInt(chunkLen, 10))
@@ -1006,7 +1086,9 @@ func (h *Handler) raw(response http.ResponseWriter, request *http.Request) error
 					return rangeErr
 				}
 				defer result.Reader.Close()
-				response.Header().Set("Content-Type", mediaContentTypeFallback(result.Info.Name, result.ContentType))
+				ct := mediaContentTypeFallback(result.Info.Name, result.ContentType)
+				response.Header().Set("Content-Type", ct)
+				applyRawSecurityHeaders(response, result.Info.Name, ct)
 				response.Header().Set("Accept-Ranges", "bytes")
 				response.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, info.Size))
 				response.Header().Set("Content-Length", strconv.FormatInt(chunkLen, 10))
@@ -1027,6 +1109,7 @@ func (h *Handler) raw(response http.ResponseWriter, request *http.Request) error
 	defer result.Reader.Close()
 	contentType := mediaContentTypeFallback(result.Info.Name, result.ContentType)
 	response.Header().Set("Content-Type", contentType)
+	applyRawSecurityHeaders(response, result.Info.Name, contentType)
 	response.Header().Set("Accept-Ranges", "bytes")
 	setFileMtimeHeader(response, result.Info.ModTime)
 	if download {
@@ -1156,46 +1239,184 @@ func (h *Handler) open(response http.ResponseWriter, request *http.Request) erro
 }
 
 var writeExtensions = map[string]bool{
-	".drawio": true, ".xml": true, ".svg": true, ".json": true, ".md": true, ".txt": true,
-	".py": true, ".ts": true, ".tsx": true, ".js": true, ".jsx": true, ".rs": true, ".go": true,
-	".c": true, ".cpp": true, ".h": true, ".css": true, ".scss": true, ".less": true, ".html": true,
-	".sql": true, ".yaml": true, ".yml": true, ".sh": true, ".bash": true, ".bat": true, ".ps1": true,
-	".toml": true, ".ini": true, ".env": true, ".dockerfile": true, ".mmd": true, ".excalidraw": true,
+	".drawio": true, ".xml": true, ".svg": true, ".json": true, ".jsonc": true, ".json5": true, ".jsonl": true, ".ndjson": true,
+	".md": true, ".mdx": true, ".txt": true, ".rst": true, ".adoc": true, ".org": true, ".tex": true, ".bib": true,
+	".py": true, ".pyi": true, ".ts": true, ".tsx": true, ".mts": true, ".cts": true,
+	".js": true, ".jsx": true, ".mjs": true, ".cjs": true, ".vue": true, ".svelte": true, ".astro": true,
+	".rs": true, ".go": true, ".java": true, ".kt": true, ".kts": true, ".swift": true, ".scala": true, ".cs": true,
+	".rb": true, ".php": true, ".lua": true, ".dart": true, ".zig": true, ".r": true, ".jl": true, ".pl": true, ".pm": true,
+	".ex": true, ".exs": true, ".erl": true, ".hrl": true, ".clj": true, ".cljs": true, ".hs": true, ".ml": true, ".mli": true,
+	".fs": true, ".fsx": true, ".groovy": true, ".gradle": true, ".nim": true, ".odin": true, ".gleam": true,
+	".c": true, ".cpp": true, ".cc": true, ".cxx": true, ".h": true, ".hpp": true, ".hh": true, ".hxx": true, ".m": true, ".mm": true,
+	".css": true, ".scss": true, ".sass": true, ".less": true, ".styl": true, ".html": true, ".htm": true, ".xhtml": true,
+	".sql": true, ".yaml": true, ".yml": true, ".toml": true, ".ini": true, ".conf": true, ".cfg": true, ".properties": true,
+	".csv": true, ".tsv": true, ".log": true, ".diff": true, ".patch": true, ".mod": true, ".sum": true, ".lock": true,
+	".proto": true, ".graphql": true, ".gql": true, ".prisma": true, ".tf": true, ".tfvars": true, ".hcl": true, ".nix": true, ".cue": true, ".cmake": true, ".mk": true,
+	".sh": true, ".bash": true, ".zsh": true, ".fish": true, ".bat": true, ".cmd": true, ".ps1": true, ".psm1": true,
+	".env": true, ".dockerfile": true, ".dockerignore": true, ".gitignore": true, ".gitattributes": true, ".editorconfig": true,
+	".mmd": true, ".mermaid": true, ".excalidraw": true, ".dot": true, ".gv": true, ".puml": true, ".d2": true,
+	".srt": true, ".vtt": true, ".service": true, ".plist": true, ".tmpl": true, ".tpl": true, ".gotmpl": true, ".j2": true,
+	".glsl": true, ".wgsl": true, ".hlsl": true, ".vert": true, ".frag": true, ".sol": true, ".obj": true, ".mtl": true,
+}
+
+var blockedWriteExtensions = map[string]bool{
+	".exe": true, ".dll": true, ".so": true, ".dylib": true, ".bin": true, ".o": true, ".a": true, ".lib": true, ".msi": true, ".dmg": true, ".iso": true, ".deb": true, ".rpm": true,
+	".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true, ".bmp": true, ".ico": true, ".tif": true, ".tiff": true, ".avif": true, ".heic": true, ".psd": true,
+	".pdf": true, ".doc": true, ".docx": true, ".xls": true, ".xlsx": true, ".ppt": true, ".pptx": true, ".epub": true,
+	".zip": true, ".tar": true, ".gz": true, ".tgz": true, ".bz2": true, ".xz": true, ".7z": true, ".rar": true, ".zst": true,
+	".wasm": true, ".class": true, ".jar": true, ".war": true, ".ear": true, ".pyc": true, ".pyo": true, ".whl": true,
+	".db": true, ".sqlite": true, ".sqlite3": true, ".parquet": true,
+	".mp3": true, ".mp4": true, ".m4a": true, ".m4v": true, ".mov": true, ".avi": true, ".mkv": true, ".webm": true, ".wav": true, ".flac": true, ".ogg": true, ".ogv": true, ".aac": true, ".opus": true,
+	".ttf": true, ".otf": true, ".woff": true, ".woff2": true, ".eot": true,
+}
+
+var writeFilenames = map[string]bool{
+	"makefile": true, "gnumakefile": true, "dockerfile": true, "containerfile": true,
+	"jenkinsfile": true, "vagrantfile": true, "procfile": true, "brewfile": true,
+	"gemfile": true, "rakefile": true, "podfile": true, "fastfile": true,
+	"justfile": true, "taskfile": true, "caddyfile": true, "earthfile": true,
+	"license": true, "licence": true, "readme": true, "changelog": true,
+	"codeowners": true, "authors": true, "notice": true, "contributing": true,
+	"security": true, "cmakelists.txt": true, "build": true, "workspace": true,
+	".gitignore": true, ".gitattributes": true, ".gitmodules": true, ".dockerignore": true,
+	".editorconfig": true, ".npmignore": true, ".prettierignore": true, ".eslintignore": true,
+	".helmignore": true, ".env": true, ".bashrc": true, ".zshrc": true, ".profile": true,
+	".bash_profile": true, ".zprofile": true, ".npmrc": true, ".yarnrc": true, ".nvmrc": true,
+	".prettierrc": true, ".eslintrc": true, ".babelrc": true, ".clang-format": true, ".clang-tidy": true,
+	".tool-versions": true, ".python-version": true, ".node-version": true, ".ruby-version": true, ".go-version": true,
+}
+
+func isAllowedWritePath(rawPath string) bool {
+	base := rawPath
+	if idx := strings.LastIndexAny(base, `/\`); idx >= 0 {
+		base = base[idx+1:]
+	}
+	lowerBase := strings.ToLower(strings.TrimSpace(base))
+	if lowerBase == "" || lowerBase == "." || lowerBase == ".." {
+		return false
+	}
+	ext := strings.ToLower(path.Ext(lowerBase))
+	if blockedWriteExtensions[ext] {
+		return false
+	}
+	if writeExtensions[ext] || writeFilenames[lowerBase] {
+		return true
+	}
+	for _, prefix := range []string{
+		".env.", "dockerfile.", "makefile.", "containerfile.", "jenkinsfile.", "vagrantfile.",
+		"readme.", "license.", "licence.", "changelog.",
+	} {
+		if strings.HasPrefix(lowerBase, prefix) {
+			return true
+		}
+	}
+	for _, suffix := range []string{
+		".env.example", ".env.local", ".env.sample", ".env.template",
+	} {
+		if strings.HasSuffix(lowerBase, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func readFileSHA256(ctx context.Context, filesystem targetfs.FileSystem, filePath string) (string, error) {
+	readRes, err := filesystem.Read(ctx, filePath)
+	if err != nil {
+		return "", err
+	}
+	defer readRes.Reader.Close()
+	hasher := sha256.New()
+	if _, err := io.Copy(hasher, readRes.Reader); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
 func (h *Handler) write(response http.ResponseWriter, request *http.Request) error {
 	var payload struct {
-		Path         string  `json:"path"`
-		Content      *string `json:"content"`
-		SessionID    string  `json:"session_id"`
-		ConnectionID string  `json:"connection_id"`
+		Path            string  `json:"path"`
+		Content         *string `json:"content"`
+		SessionID       string  `json:"session_id"`
+		ConnectionID    string  `json:"connection_id"`
+		ExpectedMtimeMs *int64  `json:"expected_mtime_ms,omitempty"`
+		ExpectedSHA256  string  `json:"expected_sha256,omitempty"`
 	}
-	if err := decodeJSON(response, request, &payload); err != nil {
+	if err := decodeJSONWithLimit(response, request, maxWriteJSONBody, &payload); err != nil {
 		return err
 	}
-	path := targetfs.CleanPath(payload.Path)
-	if path == "" || payload.Content == nil {
+	targetPath := normalizeRemotePOSIXPath(targetfs.CleanPath(payload.Path), payload.ConnectionID)
+	if targetPath == "" || payload.Content == nil {
 		return &targetfs.Error{Status: 400, Code: "path_content_required", Detail: "Path and content are required"}
 	}
-	extension := strings.ToLower(filepath.Ext(path))
-	if extension == "" && strings.HasPrefix(strings.ToLower(filepath.Base(path)), "dockerfile") {
-		extension = ".dockerfile"
+	if !isAllowedWritePath(targetPath) {
+		return &targetfs.Error{Status: 403, Code: "extension_not_allowed", Detail: fmt.Sprintf("Extension %s is not allowed for write", filepath.Ext(targetPath))}
 	}
-	if !writeExtensions[extension] {
-		return &targetfs.Error{Status: 403, Code: "extension_not_allowed", Detail: fmt.Sprintf("Extension %s is not allowed for write", filepath.Ext(path))}
+	content := *payload.Content
+	if strings.IndexByte(content, 0) >= 0 || !utf8.ValidString(content) {
+		return &targetfs.Error{Status: 400, Code: "invalid_text_content", Detail: "File content contains NUL bytes or invalid UTF-8"}
 	}
-	resolved, err := h.resolve(request.Context(), fileParent(path), payload.SessionID, payload.ConnectionID)
+	resolved, err := h.resolveWithWorktreeScope(request.Context(), fileParent(targetPath), payload.SessionID, payload.ConnectionID)
 	if err != nil {
 		return err
 	}
-	info, err := resolved.FileSystem.WriteAtomic(request.Context(), path, strings.NewReader(*payload.Content), 0o600)
+
+	writeMode := fs.FileMode(0o600)
+	existingInfo, statErr := resolved.FileSystem.Stat(request.Context(), targetPath)
+	if statErr == nil {
+		if existingInfo.IsDir {
+			return &targetfs.Error{Status: 400, Code: "is_directory", Detail: "Cannot write text content to a directory"}
+		}
+		if perm := existingInfo.Mode.Perm(); perm != 0 {
+			writeMode = perm
+		}
+		expectedSHA := strings.ToLower(strings.TrimSpace(payload.ExpectedSHA256))
+		checkMtime := payload.ExpectedMtimeMs != nil
+		checkSHA := expectedSHA != ""
+		if checkMtime || checkSHA {
+			currentMtimeMs := infoModTimeMs(existingInfo.ModTime)
+			currentSHA := ""
+			conflict := false
+			if checkMtime && currentMtimeMs != *payload.ExpectedMtimeMs {
+				conflict = true
+			}
+			if checkSHA || conflict {
+				if sha, shaErr := readFileSHA256(request.Context(), resolved.FileSystem, targetPath); shaErr == nil {
+					currentSHA = sha
+				}
+			}
+			if checkSHA && currentSHA != expectedSHA {
+				conflict = true
+			}
+			if conflict {
+				writeJSON(response, http.StatusConflict, map[string]any{
+					"detail":           "文件已被外部修改，请刷新或确认覆盖",
+					"code":             "file_conflict",
+					"current_mtime_ms": currentMtimeMs,
+					"current_sha256":   currentSHA,
+				})
+				return nil
+			}
+		}
+	} else if !targetfs.IsNotFound(statErr) {
+		return statErr
+	}
+
+	info, err := resolved.FileSystem.WriteAtomic(request.Context(), targetPath, strings.NewReader(content), writeMode)
 	if err != nil {
 		return err
 	}
+	sum := sha256.Sum256([]byte(content))
+	writtenSHA := hex.EncodeToString(sum[:])
 	if err := h.publish(request.Context(), "files.changed", map[string]any{"action": "write", "path": info.Path, "connection_id": resolved.ConnectionID}); err != nil {
 		return err
 	}
-	writeJSON(response, http.StatusOK, map[string]any{"status": "ok", "path": info.Path})
+	writeJSON(response, http.StatusOK, map[string]any{
+		"status":   "ok",
+		"path":     info.Path,
+		"mtime_ms": infoModTimeMs(info.ModTime),
+		"sha256":   writtenSHA,
+	})
 	return nil
 }
 
@@ -1214,7 +1435,11 @@ func (h *Handler) publish(ctx context.Context, event string, data map[string]any
 }
 
 func decodeJSON(response http.ResponseWriter, request *http.Request, destination any) error {
-	decoder := json.NewDecoder(http.MaxBytesReader(response, request.Body, maxJSONBody))
+	return decodeJSONWithLimit(response, request, maxJSONBody, destination)
+}
+
+func decodeJSONWithLimit(response http.ResponseWriter, request *http.Request, limit int64, destination any) error {
+	decoder := json.NewDecoder(http.MaxBytesReader(response, request.Body, limit))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(destination); err != nil {
 		return &targetfs.Error{Status: 400, Code: "invalid_json", Detail: "Invalid JSON", Err: err}

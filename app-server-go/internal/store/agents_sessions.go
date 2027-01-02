@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -171,6 +172,29 @@ FROM sessions s
 LEFT JOIN delegation_edges e ON s.agent_id=e.child_agent_id AND s.id=e.child_session_id
 LEFT JOIN session_worktrees w ON s.agent_id=w.agent_id AND s.id=w.session_id`
 
+// sessionListSelectJoin projects list/bootstrap rows without reading or transmitting
+// large handoff_context text blobs (served on demand via /sessions/{id}/handoff-context).
+const sessionListSelectJoin = `SELECT
+s.row_id, s.id, s.agent_id, s.title, s.workspace, s.status, s.source_id, s.connection_id,
+s.source_session_id, s.project_id, s.project_name, s.history_state, s.native_kind,
+s.ephemeral, s.control_state, s.runtime_owner, s.selected_model_provider, s.selected_model,
+s.selected_reasoning_effort, s.selected_approval_mode, s.handoff_from_agent_id,
+s.handoff_from_session_id,
+CASE WHEN s.handoff_context IS NOT NULL AND trim(s.handoff_context) != '' THEN 1 ELSE 0 END AS has_handoff_context,
+s.handoff_context_consumed, s.updated_at, s.archived, s.archived_at,
+e.parent_agent_id AS delegation_parent_agent_id, e.parent_session_id AS delegation_parent_session_id,
+w.root_workspace AS worktree_root_workspace, w.branch AS worktree_branch, COALESCE(w.managed, 0) AS worktree_managed
+FROM sessions s
+LEFT JOIN delegation_edges e ON s.agent_id=e.child_agent_id AND s.id=e.child_session_id
+LEFT JOIN session_worktrees w ON s.agent_id=w.agent_id AND s.id=w.session_id`
+
+// ActiveSessionRef identifies a session currently in running or waiting_approval status.
+type ActiveSessionRef struct {
+	AgentID string
+	ID      string
+	Status  string
+}
+
 // GetSession resolves only the exact (agentID, sessionID) composite identity.
 func (s *Store) GetSession(ctx context.Context, agentID, sessionID string) (map[string]any, error) {
 	row, err := s.QueryRow(ctx, sessionSelectJoin+`
@@ -192,21 +216,48 @@ WHERE s.id=? ORDER BY s.row_id DESC LIMIT 1`, sessionID)
 	return sessionWire(row)
 }
 
-// ListSessions returns public sessions newest-first; an empty agentID lists all agents.
-// Private Noosphere digital twin chamber sessions (native_kind='noosphere_self') are excluded.
+// ListSessions returns public sessions newest-first without heavy handoff_context blobs;
+// an empty agentID lists all agents. Private Noosphere digital twin chamber sessions
+// (native_kind='noosphere_self') are excluded.
 func (s *Store) ListSessions(ctx context.Context, agentID string) ([]map[string]any, error) {
-	query := sessionSelectJoin + " WHERE COALESCE(s.native_kind, '') != ?"
+	return listSessionsQuery(ctx, s.readPool(), agentID, true)
+}
+
+func listSessionsQuery(ctx context.Context, db queryer, agentID string, includeArchived bool) ([]map[string]any, error) {
+	query := sessionListSelectJoin + " WHERE COALESCE(s.native_kind, '') != ?"
 	args := []any{PrivateNoosphereSelfKind}
+	if !includeArchived {
+		query += " AND COALESCE(s.archived, 0) = 0"
+	}
 	if agentID != "" {
 		query += " AND s.agent_id=?"
 		args = append(args, agentID)
 	}
 	query += " ORDER BY s.updated_at DESC,s.row_id DESC"
-	rows, err := s.QueryRows(ctx, query, args...)
+	rows, err := queryRows(ctx, db, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	return wireRows(rows, sessionWire)
+}
+
+// ListActiveSessionRefs returns sessions currently in running or waiting_approval
+// status using ix_sessions_status instead of scanning all sessions.
+func (s *Store) ListActiveSessionRefs(ctx context.Context) ([]ActiveSessionRef, error) {
+	rows, err := s.readPool().QueryContext(ctx, `SELECT agent_id, id, status FROM sessions WHERE status IN ('running','waiting_approval')`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ActiveSessionRef, 0, 16)
+	for rows.Next() {
+		var ref ActiveSessionRef
+		if err := rows.Scan(&ref.AgentID, &ref.ID, &ref.Status); err != nil {
+			return nil, err
+		}
+		out = append(out, ref)
+	}
+	return out, rows.Err()
 }
 
 // CountOtherSessionsUsingWorkspace counts sessions other than (excludeAgentID, excludeSessionID)
@@ -502,11 +553,38 @@ func DeleteSessionTx(ctx context.Context, tx *sql.Tx, agentID, sessionID string)
 		}
 	}
 	prefix := agentID + "::" + sessionID
+	pairJSONBytes, _ := json.Marshal([]string{agentID, sessionID})
+	pairJSON := string(pairJSONBytes)
+
+	// Delete exact per-session preference keys via primary-key lookups.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_preferences WHERE "key" IN (?,?,?,?,?,?,?,?,?)`,
+		"blackboard_scope:"+prefix,
+		nativeTurnKey(agentID, sessionID),
+		NativeTurnCommandKey(agentID, sessionID),
+		SessionTitleKey(agentID, sessionID),
+		"session_sleep:"+pairJSON,
+		"session_sleep:"+agentID+":"+sessionID,
+		"session_speed:"+agentID+"\x00"+sessionID,
+		"native_plan_revision:"+pairJSON,
+		"noosphere:session_"+prefix,
+	); err != nil {
+		return false, err
+	}
+	// Delete prefix-scoped per-session keys using primary-key B-Tree ranges instead of instr().
+	for _, prefPrefix := range []string{
+		"blackboard:session:" + prefix + ":",
+		"blackboard:swarm:" + prefix + ":",
+	} {
+		if upper, ok := prefixUpperBound(prefPrefix); ok {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_preferences WHERE "key">=? AND "key"<?`, prefPrefix, upper); err != nil {
+				return false, err
+			}
+		}
+	}
+	// Delete durable approval rows belonging to this session using the approval: B-Tree range.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_preferences
-WHERE instr(key, ?)=1 OR instr(key, ?)=1 OR key=? OR key=? OR key=? OR key=?
-OR (instr(key, 'approval:')=1 AND json_extract(value, '$.agent_id')=? AND json_extract(value, '$.session_id')=?)`,
-		"blackboard:session:"+prefix+":", "blackboard:swarm:"+prefix+":", "blackboard_scope:"+prefix,
-		nativeTurnKey(agentID, sessionID), NativeTurnCommandKey(agentID, sessionID), SessionTitleKey(agentID, sessionID), agentID, sessionID); err != nil {
+WHERE "key">=? AND "key"<? AND json_extract(value, '$.agent_id')=? AND json_extract(value, '$.session_id')=?`,
+		approvalKeyPrefix, approvalKeyUpper, agentID, sessionID); err != nil {
 		return false, err
 	}
 	result, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE agent_id=? AND id=?", agentID, sessionID)

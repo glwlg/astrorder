@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"astrorder.dev/app-server/internal/auth"
 	"astrorder.dev/app-server/internal/store"
 	"astrorder.dev/app-server/internal/targetfs"
 )
@@ -608,6 +609,17 @@ func (h *Handler) invokeGovernanceGet(ctx context.Context, payload map[string]an
 }
 
 func (h *Handler) invokeGovernanceUpdate(ctx context.Context, payload map[string]any) (any, error) {
+	principal, hasPrincipal := principalFromContext(ctx)
+	if !hasPrincipal || principal != auth.PrincipalBrowser {
+		return nil, NewAgentApiError("forbidden", "governance.update 仅限管理员浏览器授权通道修改，禁止 Agent 直接修改或删除全局脱敏规则与可信通道配置")
+	}
+	if callerClaimsFromContext(ctx) != nil {
+		return nil, NewAgentApiError("forbidden", "governance.update 禁止通过 Agent 会话令牌调用")
+	}
+	if _, hasCaller := payload["caller"]; hasCaller || hasRawCallerFields(payload) {
+		return nil, NewAgentApiError("forbidden", "governance.update 禁止由 Agent 会话调用")
+	}
+
 	cfg, err := h.options.Store.ReadProjectGovernance(ctx)
 	if err != nil {
 		return nil, err
