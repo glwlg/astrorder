@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
@@ -26,7 +27,7 @@ func (p *Page) loadGroups(force bool) {
 	p.groupsLoading = true
 	p.groupsError = ""
 	p.mu.Unlock()
-	p.invalidate()
+	p.notify()
 
 	go func() {
 		ctx, cancel := apiCtx()
@@ -58,7 +59,7 @@ func (p *Page) loadGroups(force bool) {
 			targetID = p.selectedGroupID
 		}
 		p.mu.Unlock()
-		p.invalidate()
+		p.notify()
 
 		if targetID != "" {
 			p.loadGroupDetailAsync(targetID, force)
@@ -67,6 +68,10 @@ func (p *Page) loadGroups(force bool) {
 }
 
 func (p *Page) selectGroup(groupID string) {
+	p.selectGroupInternal(groupID, true)
+}
+
+func (p *Page) selectGroupInternal(groupID string, fromUI bool) {
 	if groupID == "" {
 		return
 	}
@@ -74,7 +79,9 @@ func (p *Page) selectGroup(groupID string) {
 	changed := p.selectedGroupID != groupID
 	p.selectedGroupID = groupID
 	p.mu.Unlock()
-	p.invalidate()
+	if fromUI {
+		p.bump()
+	}
 	if changed {
 		p.loadGroupDetailAsync(groupID, false)
 	}
@@ -114,7 +121,7 @@ func (p *Page) loadGroupDetailAsync(groupID string, force bool) {
 			p.groupBlackboard[id] = bb.Entries
 		}
 		p.mu.Unlock()
-		p.invalidate()
+		p.notify()
 
 		// Cross-machine group message hydration may cold-wake suspended Antigravity/SSH
 		// sessions; allow 60s instead of the default 15s apiCtx() timeout.
@@ -131,7 +138,7 @@ func (p *Page) loadGroupDetailAsync(groupID string, force bool) {
 			p.groupMsgsError[id] = msgsErr.Error()
 		}
 		p.mu.Unlock()
-		p.invalidate()
+		p.notify()
 	}(groupID)
 }
 
@@ -178,25 +185,25 @@ func isMemberSpeaking(g api.BotGroup, m api.BotGroupMember, st api.BotGroupMembe
 	return s == "speaking" || s == "running" || s == "working" || s == "thinking"
 }
 
-func groupMemberToneColor(index int, pal theme.Palette) ui.Color {
+func groupMemberToneColor(index int, pal theme.Palette) style.Color {
 	if pal.Dark {
-		palette := []ui.Color{
-			ui.RGB(246, 146, 86),
-			ui.RGB(116, 178, 255),
-			ui.RGB(94, 212, 166),
-			ui.RGB(192, 148, 255),
-			ui.RGB(246, 186, 86),
-			ui.RGB(244, 134, 172),
+		palette := []style.Color{
+			style.RGB(246, 146, 86),
+			style.RGB(116, 178, 255),
+			style.RGB(94, 212, 166),
+			style.RGB(192, 148, 255),
+			style.RGB(246, 186, 86),
+			style.RGB(244, 134, 172),
 		}
 		return palette[index%len(palette)]
 	}
-	palette := []ui.Color{
-		ui.RGB(217, 83, 30),
-		ui.RGB(37, 99, 235),
-		ui.RGB(15, 118, 110),
-		ui.RGB(124, 58, 237),
-		ui.RGB(180, 83, 9),
-		ui.RGB(190, 24, 93),
+	palette := []style.Color{
+		style.RGB(217, 83, 30),
+		style.RGB(37, 99, 235),
+		style.RGB(15, 118, 110),
+		style.RGB(124, 58, 237),
+		style.RGB(180, 83, 9),
+		style.RGB(190, 24, 93),
 	}
 	return palette[index%len(palette)]
 }
@@ -256,7 +263,7 @@ type groupLiveContext struct {
 	approvals    []api.Approval
 }
 
-func (p *Page) renderGroupsTab(c *ui.Context, pal theme.Palette) {
+func (p *Page) renderGroupsTab(pal theme.Palette, availW float32) {
 	p.mu.RLock()
 	groups := append([]api.BotGroup(nil), p.groups...)
 	selectedID := p.selectedGroupID
@@ -275,6 +282,7 @@ func (p *Page) renderGroupsTab(c *ui.Context, pal theme.Palette) {
 	var liveCoords map[string]string
 	var liveGroupMsgs []api.BotGroupMessage
 	var allTasks []api.Task
+	var storeSelectedGroupID string
 	live := groupLiveContext{
 		sessions:     make(map[string]api.Session),
 		tasksByScope: make(map[string][]api.Task),
@@ -282,6 +290,7 @@ func (p *Page) renderGroupsTab(c *ui.Context, pal theme.Palette) {
 	}
 	if p.store != nil {
 		p.store.Read(func(st *state.State) {
+			storeSelectedGroupID = strings.TrimSpace(st.SelectedBotGroupID)
 			agents = make(map[string]api.Agent, len(st.Agents))
 			for k, v := range st.Agents {
 				agents[k] = v
@@ -327,6 +336,35 @@ func (p *Page) renderGroupsTab(c *ui.Context, pal theme.Palette) {
 		})
 	}
 
+	// Consume external BotGroup deep-link / notification jump target (st.SelectedBotGroupID).
+	if storeSelectedGroupID != "" {
+		if p.store != nil {
+			p.store.Update(func(st *state.State) {
+				if strings.TrimSpace(st.SelectedBotGroupID) == storeSelectedGroupID {
+					st.SelectedBotGroupID = ""
+				}
+			})
+		}
+		if storeSelectedGroupID != selectedID {
+			p.selectGroupInternal(storeSelectedGroupID, false)
+			p.mu.RLock()
+			selectedID = p.selectedGroupID
+			msgs = append([]api.BotGroupMessage(nil), p.groupMessages[selectedID]...)
+			msgsLoading = p.groupMsgsLoading[selectedID]
+			msgsErr = p.groupMsgsError[selectedID]
+			bbEntries = append([]api.BlackboardEntry(nil), p.groupBlackboard[selectedID]...)
+			p.mu.RUnlock()
+			if p.store != nil {
+				liveGroupMsgs = nil
+				p.store.Read(func(st *state.State) {
+					if len(st.BotGroupMessages[selectedID]) > 0 {
+						liveGroupMsgs = append([]api.BotGroupMessage(nil), st.BotGroupMessages[selectedID]...)
+					}
+				})
+			}
+		}
+	}
+
 	// Overlay live SSE bot_group.upsert snapshots onto the local list so active speakers,
 	// hop counts, and member running states update instantaneously.
 	for i := range groups {
@@ -344,7 +382,7 @@ func (p *Page) renderGroupsTab(c *ui.Context, pal theme.Palette) {
 	}
 	if selected == nil && len(groups) > 0 {
 		selected = &groups[0]
-		p.selectGroup(selected.ID)
+		p.selectGroupInternal(selected.ID, false)
 	}
 	if selected != nil {
 		if selected.ID != selectedID && p.store != nil {
@@ -386,56 +424,44 @@ func (p *Page) renderGroupsTab(c *ui.Context, pal theme.Palette) {
 		p.groupSidecarTab = "blackboard"
 	}
 
-	availW, _ := c.Size()
 	showSidecar := (p.groupSidecarOpen || stageOpen) && (availW == 0 || availW >= 900)
 
-	ui.Row(c).Fill().MinWidth(0).MinHeight(0).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0)).Children(func() {
 		// === Left Group Rail (264px, 1:1 BotGroupRail.tsx / GroupsPage.tsx) ===
-		ui.Column(c).
+		ui.Column().
 			Key("collab-groups-rail").
-			Width(264).
-			FillHeight().
-			Shrink(0).
-			Background(pal.SidebarBg).
-			BorderWidth(0, 1, 0, 0).
-			BorderColor(pal.Border).
+			Style(style.Width(264), style.Height(style.Fill), style.NoShrink(true), style.Background(pal.SidebarBg), style.BorderColor(pal.Border), style.BorderWidth(0, 1, 0, 0)).
 			Children(func() {
-				ui.Row(c).
-					FillWidth().
-					Padding(14, 14, 12, 14).
-					Gap(8).
-					AlignItems(ui.Center).
-					BorderWidth(0, 0, 1, 0).
-					BorderColor(pal.Border).
-					Shrink(0).
+				ui.Row().
+					Style(style.Width(style.Fill), style.Padding(14, 14, 12, 14), style.Gap(8), style.Align(style.Center), style.BorderColor(pal.Border), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 					Children(func() {
-						skeuoIcon(c, "groups", "orbit", 20, pal.Orange)
-						ui.Text(c, "群聊").FontSize(14.5).FontWeight(700).TextColor(pal.Ink).SingleLine()
-						ui.Box(c).Padding(1, 7).Radius(99).Background(pal.WellBg).Shrink(0).Children(func() {
-							ui.Text(c, fmt.Sprintf("%d", len(groups))).Font("monospace").FontSize(10.5).FontWeight(700).TextColor(pal.Muted).SingleLine()
+						skeuoIcon("groups", "orbit", 20, pal.Orange)
+						ui.Text("群聊").Style(style.FontSize(14.5), style.FontWeight(700), style.TextColor(pal.Ink), style.SingleLine(true))
+						ui.Box().Style(style.Padding(1, 7), style.Radius(99), style.Background(pal.WellBg), style.NoShrink(true)).Children(func() {
+							ui.Textf("%d", len(groups)).Style(style.Font("monospace"), style.FontSize(10.5), style.FontWeight(700), style.TextColor(pal.Muted), style.SingleLine(true))
 						})
-						ui.Box(c).Grow(1)
-						newBtn := primaryBtn(c, pal, "groups-open-create", "plus", "新建", false)
+						ui.Box().Style(style.Grow(1))
+						newBtn := primaryBtn(pal, "groups-open-create", "plus", "新建", false)
 						newBtn.Label("+ 新建群聊")
-						if newBtn.Clicked() {
+						newBtn.OnClick(func() {
 							p.openCreateGroupModal()
-						}
+						})
 					})
 
-				ui.Scroll(c).Key("collab-groups-list-scroll").Grow(1).FillWidth().Children(func() {
-					ui.Column(c).FillWidth().Padding(10, 10).Gap(7).Children(func() {
+				ui.ScrollView().Key("collab-groups-list-scroll").Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Padding(10, 10), style.Gap(7)).Children(func() {
 						if groupsLoading && len(groups) == 0 {
-							ui.Row(c).Padding(18, 10).Gap(8).AlignItems(ui.Center).Children(func() {
-								theme.LiveSpinner(c, pal, 14)
-								ui.Text(c, "正在加载协作群聊…").FontSize(12).TextColor(pal.Muted)
+							ui.Row().Style(style.Padding(18, 10), style.Gap(8), style.Align(style.Center)).Children(func() {
+								theme.LiveSpinner(pal, 14)
+								ui.Text("正在加载协作群聊…").Style(style.FontSize(12), style.TextColor(pal.Muted))
 							})
 							return
 						}
 						if len(groups) == 0 {
-							ui.Column(c).FillWidth().Padding(24, 10).Gap(8).AlignItems(ui.Center).Children(func() {
-								skeuoIcon(c, "groups", "orbit", 28, pal.Subtle)
-								ui.Text(c, "暂无协作群聊").FontSize(12.5).FontWeight(650).TextColor(pal.Muted)
-								ui.Text(c, "点击「新建」将多个智能体拉入同一群聊通过 @提及 接力协作。").FontSize(11).TextColor(pal.Subtle).Wrap()
+							ui.Column().Style(style.Width(style.Fill), style.Padding(24, 10), style.Gap(8), style.Align(style.Center)).Children(func() {
+								skeuoIcon("groups", "orbit", 28, pal.Subtle)
+								ui.Text("暂无协作群聊").Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(pal.Muted))
+								ui.Text("点击「新建」将多个智能体拉入同一群聊通过 @提及 接力协作。").Style(style.FontSize(11), style.TextColor(pal.Subtle))
 							})
 							return
 						}
@@ -449,109 +475,108 @@ func (p *Page) renderGroupsTab(c *ui.Context, pal theme.Palette) {
 								bg = pal.SelectedBg
 								border = pal.Orange
 							}
-							row := ui.ButtonBase(c).
-								Key("group-item-"+g.ID).
-								FillWidth().
-								Column().
-								AlignItems(ui.Start).
-								Padding(10, 11).
-								Gap(6).
-								Radius(10).
-								Background(bg).
-								Border(1, border).
-								Cursor(ui.CursorPointer).
-								Label(g.Name)
-							if !isAct && row.Hovered() {
-								row.Background(pal.CardHover).Border(1, pal.BorderStrong)
+							rowAttrs := []style.Attr{
+								style.Width(style.Fill),
+								style.Direction(style.Vertical),
+								style.Align(style.Start),
+								style.Padding(10, 11),
+								style.Gap(6),
+								style.Radius(10),
+								style.Background(bg),
+								style.BorderWidth(1),
+								style.BorderColor(border),
+								style.Cursor(style.CursorPointer),
 							}
+							if !isAct {
+								rowAttrs = append(rowAttrs, style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)))
+							}
+							row := ui.ButtonBase().
+								Key("group-item-" + g.ID).
+								Style(rowAttrs...).
+								Label(g.Name)
 							row.Children(func() {
-								ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+								ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
 									if hasLive {
-										theme.LiveSpinner(c, pal, 12)
+										theme.LiveSpinner(pal, 12)
 									} else {
-										skeuoIcon(c, "groups", "orbit", 15, pal.Orange)
+										skeuoIcon("groups", "orbit", 15, pal.Orange)
 									}
-									ui.Text(c, g.Name).FontSize(13).FontWeight(650).TextColor(pal.Ink).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-									ui.Box(c).Padding(1, 6).Radius(99).Background(pal.WellBg).Shrink(0).Children(func() {
-										ui.Text(c, fmt.Sprintf("%d 人", len(g.Members))).FontSize(10).FontWeight(600).TextColor(pal.Muted).SingleLine()
+									ui.Text(g.Name).Style(style.FontSize(13), style.FontWeight(650), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+									ui.Box().Style(style.Padding(1, 6), style.Radius(99), style.Background(pal.WellBg), style.NoShrink(true)).Children(func() {
+										ui.Textf("%d 人", len(g.Members)).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(pal.Muted), style.SingleLine(true))
 									})
 								})
 
 								// Mini member avatar strip
 								if len(g.Members) > 0 {
-									ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
+									ui.Row().Style(style.Width(style.Fill), style.Gap(4), style.Align(style.Center)).Children(func() {
 										limit := len(g.Members)
 										if limit > 4 {
 											limit = 4
 										}
 										var names []string
 										for idx, m := range g.Members[:limit] {
-											ui.Box(c).
-												Size(18, 18).
-												Radius(99).
-												Background(pal.CanvasBg).
-												Border(1, groupMemberToneColor(idx, pal)).
-												Center().
-												Shrink(0).
+											ui.Box().
+												Style(style.Width(18), style.Height(18), style.Radius(99), style.Background(pal.CanvasBg), style.BorderWidth(1), style.BorderColor(groupMemberToneColor(idx, pal)), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
 												Children(func() {
-													agentAvatar(c, agentKindKey(m.AgentID, agents), pal.Dark, 14, pal.Muted)
+													agentAvatar(agentKindKey(m.AgentID, agents), pal.Dark, 14, pal.Muted)
 												})
 											names = append(names, memberDisplayName(m))
 										}
-										ui.Text(c, strings.Join(names, " · ")).FontSize(10.5).TextColor(pal.Muted).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+										ui.Text(strings.Join(names, " · ")).Style(style.FontSize(10.5), style.TextColor(pal.Muted), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 									})
 								}
 
 								if g.Description != "" {
-									ui.Text(c, g.Description).FontSize(11).TextColor(pal.Subtle).SingleLine().Ellipsis("…")
+									ui.Text(g.Description).Style(style.FontSize(11), style.TextColor(pal.Subtle), style.SingleLine(true), style.Ellipsis("…"))
 								}
 								maxH := g.MaxHops
 								if maxH <= 0 {
 									maxH = 4
 								}
-								ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-									ui.Text(c, fmt.Sprintf("接力 %d/%d", g.ActiveHop, maxH)).Font("monospace").FontSize(10).TextColor(pal.Subtle)
+								ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+									ui.Textf("接力 %d/%d", g.ActiveHop, maxH).Style(style.Font("monospace"), style.FontSize(10), style.TextColor(pal.Subtle))
 									if hasLive {
-										statusPill(c, pal, "接力发言中", pal.Blue, pal.BlueSoft, true)
+										statusPill(pal, "接力发言中", pal.Blue, pal.BlueSoft, true)
 									}
 								})
 							})
-							if row.Clicked() {
+							row.OnClick(func() {
 								p.selectGroup(g.ID)
-							}
+							})
 						}
 					})
 				})
 			})
 
 		// === Center Main Chat Stage (1:1 BotGroupChatPage.tsx) ===
-		ui.Column(c).Grow(1).FillHeight().MinWidth(0).MinHeight(0).Background(pal.CanvasBg).Children(func() {
+		ui.Column().Style(style.Grow(1), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0), style.Background(pal.CanvasBg)).Children(func() {
 			if groupsErr != "" {
-				ui.Box(c).FillWidth().Padding(12, 16, 0, 16).Shrink(0).Children(func() {
-					renderErrorBanner(c, pal, groupsErr)
+				ui.Box().Style(style.Width(style.Fill), style.Padding(12, 16, 0, 16), style.NoShrink(true)).Children(func() {
+					renderErrorBanner(pal, groupsErr)
 				})
 			}
 
 			if selected == nil {
-				renderEmptyPane(c, pal, "orbit", "选择或新建协作群聊", "支持多位专才 Agent 在同一群聊内通过 @提及 自主接力协作，并共享群黑板状态。")
+				renderEmptyPane(pal, "orbit", "选择或新建协作群聊", "支持多位专才 Agent 在同一群聊内通过 @提及 自主接力协作，并共享群黑板状态。")
 				return
 			}
 
 			grp := *selected
-			p.renderGroupHeader(c, pal, grp, live, showSidecar, len(bbEntries), busy)
-			p.renderGroupMemberPills(c, pal, grp, live, agents)
-			p.renderGroupTranscript(c, pal, grp, msgs, msgsLoading, msgsErr, live, agents)
-			p.renderGroupComposer(c, pal, grp, busy)
+			p.renderGroupHeader(pal, grp, live, showSidecar, len(bbEntries), busy)
+			p.renderGroupMemberPills(pal, grp, live, agents)
+			p.renderGroupTranscript(pal, grp, msgs, msgsLoading, msgsErr, live, agents)
+			p.renderGroupComposer(pal, grp, busy)
 		})
 
 		// === Right Group Sidecar Drawer (1:1 GroupSidecarPanel.tsx) ===
 		if selected != nil && showSidecar {
-			p.renderGroupSidecarDrawer(c, pal, *selected, bbEntries, groupTasks, agents)
+			p.renderGroupSidecarDrawer(pal, *selected, bbEntries, groupTasks, agents)
 		}
 	})
 }
 
-func (p *Page) renderGroupHeader(c *ui.Context, pal theme.Palette, grp api.BotGroup, live groupLiveContext, sidecarOpen bool, bbCount int, busy string) {
+func (p *Page) renderGroupHeader(pal theme.Palette, grp api.BotGroup, live groupLiveContext, sidecarOpen bool, bbCount int, busy string) {
 	maxH := grp.MaxHops
 	if maxH <= 0 {
 		maxH = 4
@@ -574,42 +599,30 @@ func (p *Page) renderGroupHeader(c *ui.Context, pal theme.Palette, grp api.BotGr
 		hopRatio = 1
 	}
 
-	ui.Row(c).
+	ui.Row().
 		Key("group-header-"+grp.ID).
-		FillWidth().
-		Padding(12, 18).
-		Gap(12).
-		AlignItems(ui.Center).
-		Background(pal.CardBg).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.Border).
-		Shrink(0).
+		Style(style.Width(style.Fill), style.Padding(12, 18), style.Gap(12), style.Align(style.Center), style.Background(pal.CardBg), style.BorderColor(pal.Border), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
-			ui.Box(c).
-				Size(36, 36).
-				Radius(10).
-				Background(pal.OrangeSoft).
-				Border(1, pal.Border).
-				Center().
-				Shrink(0).
+			ui.Box().
+				Style(style.Width(36), style.Height(36), style.Radius(10), style.Background(pal.OrangeSoft), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
 				Children(func() {
-					skeuoIcon(c, "groups", "orbit", 22, pal.Orange)
+					skeuoIcon("groups", "orbit", 22, pal.Orange)
 				})
 
-			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-					ui.Text(c, grp.Name).FontSize(15.5).FontWeight(750).TextColor(pal.Ink).SingleLine().Ellipsis("…")
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					ui.Text(grp.Name).Style(style.FontSize(15.5), style.FontWeight(750), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"))
 					if hasLive {
-						statusPill(c, pal, "接力发言中", pal.Blue, pal.BlueSoft, true)
+						statusPill(pal, "接力发言中", pal.Blue, pal.BlueSoft, true)
 					} else {
-						statusPill(c, pal, "就绪", pal.Emerald, pal.EmeraldSoft, true)
+						statusPill(pal, "就绪", pal.Emerald, pal.EmeraldSoft, true)
 					}
 					// Drawn Hop Progress pill (1:1 GroupChatHeader.tsx)
-					ui.Row(c).Padding(3, 8).Gap(6).AlignItems(ui.Center).Radius(7).Background(pal.LCDBg).Shrink(0).Children(func() {
-						ui.Text(c, fmt.Sprintf("%d 位成员 · 接力 %d/%d", len(grp.Members), grp.ActiveHop, maxH)).
-							Font("monospace").FontSize(10.5).FontWeight(700).TextColor(pal.LCDInk).SingleLine()
-						ui.Box(c).Size(36, 5).Draw(func(painter *ui.Painter, rect ui.Rect) {
-							painter.Fill(rect, ui.RGBA(255, 255, 255, 0.20), 2.5)
+					ui.Row().Style(style.Padding(3, 8), style.Gap(6), style.Align(style.Center), style.Radius(7), style.Background(pal.LCDBg), style.NoShrink(true)).Children(func() {
+						ui.Textf("%d 位成员 · 接力 %d/%d", len(grp.Members), grp.ActiveHop, maxH).
+							Style(style.Font("monospace"), style.FontSize(10.5), style.FontWeight(700), style.TextColor(pal.LCDInk), style.SingleLine(true))
+						ui.Box().Style(style.Width(36), style.Height(5)).Draw(func(painter *ui.Painter, rect ui.Rect) {
+							painter.Fill(rect, style.RGBA(255, 255, 255, 0.20), 2.5)
 							if hopRatio > 0 {
 								fill := ui.Rect{X: rect.X, Y: rect.Y, W: rect.W * hopRatio, H: rect.H}
 								painter.Fill(fill, pal.Orange, 2.5)
@@ -618,74 +631,79 @@ func (p *Page) renderGroupHeader(c *ui.Context, pal theme.Palette, grp api.BotGr
 					})
 				})
 				if grp.Description != "" {
-					ui.Text(c, grp.Description).FontSize(11.5).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+					ui.Text(grp.Description).Style(style.FontSize(11.5), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 				}
 			})
 
 			// Right Header Actions: 黑板 (GroupSidecarPanel toggle) + 停止 + 重试 + 删除
-			bbBtn := ui.ButtonBase(c).
-				Key("group-toggle-sidecar").
-				Height(30).
-				Padding(0, 11).
-				Gap(5).
-				AlignItems(ui.Center).
-				Radius(8).
-				Cursor(ui.CursorPointer).
-				Label("黑板").
-				Checked(sidecarOpen).
-				Shrink(0)
-			if sidecarOpen {
-				bbBtn.Background(pal.OrangeSoft).Border(1, pal.Orange)
-			} else {
-				bbBtn.Background(pal.CardBg).Border(1, pal.Border)
-				if bbBtn.Hovered() {
-					bbBtn.Background(pal.CardHover).Border(1, pal.BorderStrong)
-				}
+			bbAttrs := []style.Attr{
+				style.Height(30),
+				style.Padding(0, 11),
+				style.Gap(5),
+				style.Align(style.Center),
+				style.Radius(8),
+				style.BorderWidth(1),
+				style.Cursor(style.CursorPointer),
+				style.NoShrink(true),
 			}
+			if sidecarOpen {
+				bbAttrs = append(bbAttrs, style.Background(pal.OrangeSoft), style.BorderColor(pal.Orange))
+			} else {
+				bbAttrs = append(bbAttrs,
+					style.Background(pal.CardBg),
+					style.BorderColor(pal.Border),
+					style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)),
+				)
+			}
+			bbBtn := ui.ButtonBase().
+				Key("group-toggle-sidecar").
+				Style(bbAttrs...).
+				Label("黑板").
+				Checked(sidecarOpen)
 			bbBtn.Children(func() {
-				skeuoIcon(c, "blackboard", "blackboard", 15, pal.Orange)
+				skeuoIcon("blackboard", "blackboard", 15, pal.Orange)
 				fg := pal.Ink
 				if sidecarOpen {
 					fg = pal.Orange
 				}
-				ui.Text(c, "黑板").FontSize(12).FontWeight(650).TextColor(fg).SingleLine()
+				ui.Text("黑板").Style(style.FontSize(12), style.FontWeight(650), style.TextColor(fg), style.SingleLine(true))
 				if bbCount > 0 {
-					ui.Box(c).Padding(0, 5).Radius(99).Background(pal.VioletSoft).Shrink(0).Children(func() {
-						ui.Text(c, fmt.Sprintf("%d", bbCount)).Font("monospace").FontSize(10).FontWeight(700).TextColor(pal.Violet).SingleLine()
+					ui.Box().Style(style.Padding(0, 5), style.Radius(99), style.Background(pal.VioletSoft), style.NoShrink(true)).Children(func() {
+						ui.Textf("%d", bbCount).Style(style.Font("monospace"), style.FontSize(10), style.FontWeight(700), style.TextColor(pal.Violet), style.SingleLine(true))
 					})
 				}
 			})
-			if bbBtn.Clicked() {
+			bbBtn.OnClick(func() {
 				p.groupSidecarInit = true
 				p.groupSidecarOpen = !sidecarOpen
 				p.mu.Lock()
 				p.groupsStageOpen = false
 				p.mu.Unlock()
-				p.invalidate()
-			}
+				p.bump()
+			})
 
-			editBtn := keycapBtn(c, pal, "group-edit-btn", "settings", "设置", "群聊设置（成员、模型、思考强度与审批模式）", busy != "")
-			if editBtn.Clicked() {
+			editBtn := keycapBtn(pal, "group-edit-btn", "settings", "设置", "群聊设置（成员、模型、思考强度与审批模式）", busy != "")
+			editBtn.OnClick(func() {
 				p.openEditGroupModal(grp)
-			}
+			})
 
-			stopBtn := keycapBtn(c, pal, "group-stop-btn", "stop", "停止", "停止当前群聊接力发言", busy != "")
-			if stopBtn.Clicked() {
+			stopBtn := keycapBtn(pal, "group-stop-btn", "stop", "停止", "停止当前群聊接力发言", busy != "")
+			stopBtn.OnClick(func() {
 				p.stopBotGroup(grp.ID)
-			}
+			})
 
-			retryBtn := keycapBtn(c, pal, "group-retry-btn", "refresh", "重试", "重试群聊协调接力", busy != "")
-			if retryBtn.Clicked() {
+			retryBtn := keycapBtn(pal, "group-retry-btn", "refresh", "重试", "重试群聊协调接力", busy != "")
+			retryBtn.OnClick(func() {
 				p.retryBotGroup(grp.ID)
-			}
+			})
 
-			delBtn := dangerBtn(c, pal, "group-delete-btn", "trash", "删除", busy != "")
+			delBtn := dangerBtn(pal, "group-delete-btn", "trash", "删除", busy != "")
 			delBtn.Label("删除群聊")
-			if delBtn.Clicked() {
+			delBtn.OnClick(func() {
 				p.groupDeleteConfirmID = grp.ID
 				p.groupDeleteConfirmName = grp.Name
-				p.groupDeleteConfirmOpen = true
-			}
+				p.setGroupDeleteConfirmOpen(true)
+			})
 		})
 }
 
@@ -702,44 +720,43 @@ func isMemberSpeakingLive(g api.BotGroup, m api.BotGroupMember, st api.BotGroupM
 	return false
 }
 
-func (p *Page) renderGroupMemberPills(c *ui.Context, pal theme.Palette, grp api.BotGroup, live groupLiveContext, agents map[string]api.Agent) {
+func groupMemberKey(m api.BotGroupMember) string {
+	if id := strings.TrimSpace(m.ID); id != "" {
+		return id
+	}
+	return strings.TrimSpace(m.AgentID)
+}
+
+func (p *Page) renderGroupMemberPills(pal theme.Palette, grp api.BotGroup, live groupLiveContext, agents map[string]api.Agent) {
 	allMuted := len(grp.Members) > 0
 	for _, m := range grp.Members {
 		st, _ := memberStateFor(grp, m)
-		mk := grp.ID + ":" + m.ID + ":" + m.AgentID
-		if !st.Muted && !p.groupMutedLocal[mk] {
+		if !st.Muted {
 			allMuted = false
 			break
 		}
 	}
 
-	ui.Row(c).
+	ui.Row().
 		Key("group-members-strip-"+grp.ID).
-		FillWidth().
-		Padding(8, 18).
-		Gap(7).
-		Wrap().
-		AlignItems(ui.Center).
-		Background(pal.SidebarBg).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.Border).
-		Shrink(0).
+		Style(style.Width(style.Fill), style.Padding(8, 18), style.Gap(7), style.Wrap(true), style.Align(style.Center), style.Background(pal.SidebarBg), style.BorderColor(pal.Border), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
-			// "所有成员" broadcast toggle chip (1:1 GroupChatHeader.tsx)
-			allBtn := ui.ButtonBase(c).
+			// "所有成员" broadcast mute toggle chip (1:1 GroupChatHeader.tsx)
+			allBtn := ui.ButtonBase().
 				Key("group-all-members-"+grp.ID).
-				Height(28).
-				Padding(0, 10).
-				Gap(5).
-				AlignItems(ui.Center).
-				Radius(99).
-				Background(pal.CardBg).
-				Border(1, pal.Border).
-				Cursor(ui.CursorPointer).
+				Style(
+					style.Height(28),
+					style.Padding(0, 10),
+					style.Gap(5),
+					style.Align(style.Center),
+					style.Radius(99),
+					style.Background(pal.CardBg),
+					style.BorderWidth(1),
+					style.BorderColor(pal.Border),
+					style.Cursor(style.CursorPointer),
+					style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)),
+				).
 				Label("所有成员")
-			if allBtn.Hovered() {
-				allBtn.Background(pal.CardHover).Border(1, pal.BorderStrong)
-			}
 			allBtn.Children(func() {
 				ic := "at-sign"
 				col := pal.Orange
@@ -747,19 +764,22 @@ func (p *Page) renderGroupMemberPills(c *ui.Context, pal theme.Palette, grp api.
 					ic = "slash"
 					col = pal.Subtle
 				}
-				svgIcon(c, ic, 12.5, col)
-				ui.Text(c, "所有成员").FontSize(11.5).FontWeight(650).TextColor(pal.Ink).SingleLine()
+				svgIcon(ic, 12.5, col)
+				ui.Text("所有成员").Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(pal.Ink), style.SingleLine(true))
 			})
-			if allBtn.Clicked() {
+			allBtn.OnClick(func() {
 				nextMute := !allMuted
+				changes := make(map[string]bool, len(grp.Members))
 				for _, m := range grp.Members {
-					mk := grp.ID + ":" + m.ID + ":" + m.AgentID
-					p.groupMutedLocal[mk] = nextMute
+					if key := groupMemberKey(m); key != "" {
+						changes[key] = nextMute
+					}
 				}
-			}
+				p.updateGroupMemberMutes(grp.ID, changes)
+			})
 
 			if len(grp.Members) == 0 {
-				ui.Text(c, "暂无成员").FontSize(11.5).TextColor(pal.Subtle)
+				ui.Text("暂无成员").Style(style.FontSize(11.5), style.TextColor(pal.Subtle))
 				return
 			}
 
@@ -768,8 +788,7 @@ func (p *Page) renderGroupMemberPills(c *ui.Context, pal theme.Palette, grp api.
 				name := memberDisplayName(m)
 				st, _ := memberStateFor(grp, m)
 				speaking := isMemberSpeakingLive(grp, m, st, live)
-				mk := grp.ID + ":" + m.ID + ":" + m.AgentID
-				muted := st.Muted || p.groupMutedLocal[mk]
+				muted := st.Muted
 				tone := groupMemberToneColor(idx, pal)
 
 				bg := pal.CardBg
@@ -797,88 +816,74 @@ func (p *Page) renderGroupMemberPills(c *ui.Context, pal theme.Palette, grp api.
 					badgeBg = pal.WellBg
 				}
 
-				ui.Row(c).
+				ui.Row().
 					Key("group-member-pill-"+grp.ID+"-"+m.AgentID+"-"+m.ID).
-					Height(30).
-					Padding(0, 8, 0, 5).
-					Gap(6).
-					AlignItems(ui.Center).
-					Radius(99).
-					Background(bg).
-					Border(1, border).
-					Shrink(0).
+					Style(style.Height(30), style.Padding(0, 8, 0, 5), style.Gap(6), style.Align(style.Center), style.Radius(99), style.Background(bg), style.BorderWidth(1), style.BorderColor(border), style.NoShrink(true)).
 					Children(func() {
 						// Avatar ring
-						ui.Box(c).
-							Size(20, 20).
-							Radius(99).
-							Background(pal.CanvasBg).
-							Border(1.5, tone).
-							Center().
-							Shrink(0).
+						ui.Box().
+							Style(style.Width(20), style.Height(20), style.Radius(99), style.Background(pal.CanvasBg), style.BorderWidth(1.5), style.BorderColor(tone), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
 							Children(func() {
 								if speaking {
-									theme.LiveSpinner(c, pal, 11)
+									theme.LiveSpinner(pal, 11)
 								} else {
-									agentAvatar(c, agentKindKey(m.AgentID, agents), pal.Dark, 15, tone)
+									agentAvatar(agentKindKey(m.AgentID, agents), pal.Dark, 15, tone)
 								}
 							})
 
-						mentionBtn := ui.ButtonBase(c).
-							Cursor(ui.CursorPointer).
+						mentionBtn := ui.ButtonBase().
+							Style(style.Cursor(style.CursorPointer)).
 							Label("@" + name).
 							Tooltip("点击在输入框中 @" + name)
 						mentionBtn.Children(func() {
-							ui.Text(c, name).FontSize(12).FontWeight(650).TextColor(pal.Ink).SingleLine()
+							ui.Text(name).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(pal.Ink), style.SingleLine(true))
 						})
-						if mentionBtn.Clicked() {
+						mentionBtn.OnClick(func() {
 							tag := "@" + name + " "
-							if !strings.Contains(p.groupComposer, tag) {
-								p.groupComposer = strings.TrimSpace(p.groupComposer + " " + tag)
-								if p.groupComposer != "" {
-									p.groupComposer += " "
+							next := p.groupComposer
+							if !strings.Contains(next, tag) {
+								next = strings.TrimSpace(next + " " + tag)
+								if next != "" {
+									next += " "
 								}
 							}
+							p.setStrField("group-composer-input", &p.groupComposer, next)
 							p.groupTargetMemberID = m.ID
-						}
+						})
 
-						ui.Box(c).Padding(1, 6).Radius(99).Background(badgeBg).Shrink(0).Children(func() {
-							ui.Text(c, badgeText).FontSize(10).FontWeight(650).TextColor(badgeCol).SingleLine()
+						ui.Box().Style(style.Padding(1, 6), style.Radius(99), style.Background(badgeBg), style.NoShrink(true)).Children(func() {
+							ui.Text(badgeText).Style(style.FontSize(10), style.FontWeight(650), style.TextColor(badgeCol), style.SingleLine(true))
 						})
 
 						// Mute toggle button
-						muteBtn := ui.ButtonBase(c).
-							Size(18, 18).
-							Radius(4).
-							Center().
-							Cursor(ui.CursorPointer).
+						muteBtn := ui.ButtonBase().
+							Style(style.Width(18), style.Height(18), style.Radius(4), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).
 							Label("禁言切换 " + name).
 							Tooltip("切换该成员群聊禁言状态")
 						muteBtn.Children(func() {
 							if muted {
-								svgIcon(c, "slash", 11, pal.Subtle)
+								svgIcon("slash", 11, pal.Subtle)
 							} else {
-								svgIcon(c, "mic", 11, pal.Muted)
+								svgIcon("mic", 11, pal.Muted)
 							}
 						})
-						if muteBtn.Clicked() {
-							p.groupMutedLocal[mk] = !muted
-						}
+						muteBtn.OnClick(func() {
+							if key := groupMemberKey(m); key != "" {
+								p.updateGroupMemberMutes(grp.ID, map[string]bool{key: !muted})
+							}
+						})
 
 						if st.SessionID != "" {
-							openBtn := ui.ButtonBase(c).
-								Size(18, 18).
-								Radius(4).
-								Center().
-								Cursor(ui.CursorPointer).
+							openBtn := ui.ButtonBase().
+								Style(style.Width(18), style.Height(18), style.Radius(4), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).
 								Label("查看成员会话 " + name).
 								Tooltip("打开该成员会话")
 							openBtn.Children(func() {
-								svgIcon(c, "external-link", 11, pal.Muted)
+								svgIcon("external-link", 11, pal.Muted)
 							})
-							if openBtn.Clicked() {
+							openBtn.OnClick(func() {
 								p.openSession(m.AgentID, st.SessionID)
-							}
+							})
 						}
 					})
 			}
@@ -886,7 +891,7 @@ func (p *Page) renderGroupMemberPills(c *ui.Context, pal theme.Palette, grp api.
 }
 
 func (p *Page) renderGroupTranscript(
-	c *ui.Context,
+
 	pal theme.Palette,
 	grp api.BotGroup,
 	msgs []api.BotGroupMessage,
@@ -1011,58 +1016,46 @@ func (p *Page) renderGroupTranscript(
 		})
 	}
 
-	ui.Scroll(c).Key("group-transcript-" + grp.ID).Grow(1).FillWidth().MinHeight(0).Children(func() {
+	ui.ScrollView().Key("group-transcript-"+grp.ID).Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
 		// Full-width transcript canvas (no narrow left-pinned MaxWidth) so right-aligned
 		// user messages anchor cleanly to the right edge on wide/ultrawide displays.
-		ui.Column(c).FillWidth().Padding(18, 28).Gap(14).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Padding(18, 28), style.Gap(14)).Children(func() {
 			if loading && len(msgs) == 0 {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(16, 0).Children(func() {
-					theme.LiveSpinner(c, pal, 14)
-					ui.Text(c, "正在加载群聊消息（如成员会话休眠中将自动唤醒）…").FontSize(12.5).TextColor(pal.Muted)
+				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Padding(16, 0)).Children(func() {
+					theme.LiveSpinner(pal, 14)
+					ui.Text("正在加载群聊消息（如成员会话休眠中将自动唤醒）…").Style(style.FontSize(12.5), style.TextColor(pal.Muted))
 				})
 				return
 			}
 			if loadErr != "" && len(msgs) == 0 {
-				ui.Column(c).
-					FillWidth().
-					MaxWidth(720).
-					Padding(16, 18).
-					Gap(10).
-					Radius(10).
-					Background(pal.RedSoft).
-					Border(1, pal.Red).
+				ui.Column().
+					Style(style.Width(style.Fill), style.MaxWidth(720), style.Padding(16, 18), style.Gap(10), style.Radius(10), style.Background(pal.RedSoft), style.BorderWidth(1), style.BorderColor(pal.Red)).
 					Children(func() {
-						ui.Text(c, "加载群聊消息失败").FontSize(13.5).FontWeight(700).TextColor(pal.Red)
-						ui.Text(c, loadErr).FontSize(12).TextColor(pal.Ink)
-						retryBtn := keycapBtn(c, pal, "grp-msgs-retry-"+grp.ID, "refresh", "重新加载", "重新拉取群聊消息", false)
-						if retryBtn.Clicked() {
+						ui.Text("加载群聊消息失败").Style(style.FontSize(13.5), style.FontWeight(700), style.TextColor(pal.Red))
+						ui.Text(loadErr).Style(style.FontSize(12), style.TextColor(pal.Ink))
+						retryBtn := keycapBtn(pal, "grp-msgs-retry-"+grp.ID, "refresh", "重新加载", "重新拉取群聊消息", false)
+						retryBtn.OnClick(func() {
 							p.loadGroupDetailAsync(grp.ID, true)
-						}
+						})
 					})
 				return
 			}
 			if loadErr != "" {
-				ui.Row(c).
-					FillWidth().
-					Padding(8, 12).
-					Gap(10).
-					AlignItems(ui.Center).
-					Radius(8).
-					Background(pal.AmberSoft).
-					Border(1, pal.Amber).
+				ui.Row().
+					Style(style.Width(style.Fill), style.Padding(8, 12), style.Gap(10), style.Align(style.Center), style.Radius(8), style.Background(pal.AmberSoft), style.BorderWidth(1), style.BorderColor(pal.Amber)).
 					Children(func() {
-						ui.Text(c, "同步历史消息异常："+loadErr).FontSize(11.5).TextColor(pal.Amber).Grow(1).MinWidth(0)
-						retryBtn := keycapBtn(c, pal, "grp-msgs-retry-inline-"+grp.ID, "refresh", "重试", "重新同步群聊消息", false)
-						if retryBtn.Clicked() {
+						ui.Text("同步历史消息异常："+loadErr).Style(style.FontSize(11.5), style.TextColor(pal.Amber), style.Grow(1), style.MinWidth(0))
+						retryBtn := keycapBtn(pal, "grp-msgs-retry-inline-"+grp.ID, "refresh", "重试", "重新同步群聊消息", false)
+						retryBtn.OnClick(func() {
 							p.loadGroupDetailAsync(grp.ID, true)
-						}
+						})
 					})
 			}
 			if len(msgs) == 0 && len(activeCards) == 0 && len(groupApprovals) == 0 {
-				ui.Column(c).FillWidth().Padding(40, 16).Gap(8).AlignItems(ui.Center).Children(func() {
-					skeuoIcon(c, "chat", "chat", 30, pal.Subtle)
-					ui.Text(c, "群聊暂无消息").FontSize(14).FontWeight(700).TextColor(pal.Muted)
-					ui.Text(c, "在下方输入框发送指令或点击 @成员 触发多智能体接力讨论。").FontSize(12).TextColor(pal.Subtle)
+				ui.Column().Style(style.Width(style.Fill), style.Padding(40, 16), style.Gap(8), style.Align(style.Center)).Children(func() {
+					skeuoIcon("chat", "chat", 30, pal.Subtle)
+					ui.Text("群聊暂无消息").Style(style.FontSize(14), style.FontWeight(700), style.TextColor(pal.Muted))
+					ui.Text("在下方输入框发送指令或点击 @成员 触发多智能体接力讨论。").Style(style.FontSize(12), style.TextColor(pal.Subtle))
 				})
 				return
 			}
@@ -1080,43 +1073,34 @@ func (p *Page) renderGroupTranscript(
 
 				if isUser {
 					// Right-aligned User Bubble (1:1 GroupChatMessage.tsx)
-					ui.Row(c).Key("group-msg-" + m.ID).FillWidth().Justify(ui.End).Gap(10).AlignItems(ui.Start).Children(func() {
-						ui.Column(c).MaxWidth(760).Gap(4).AlignItems(ui.End).Children(func() {
-							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Row().Key("group-msg-"+m.ID).Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(10), style.Align(style.Start)).Children(func() {
+						ui.Column().Style(style.MaxWidth(760), style.Gap(4), style.Align(style.End)).Children(func() {
+							ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 								if m.CreatedAt != "" {
-									ui.Text(c, compactTime(m.CreatedAt)).Font("monospace").FontSize(10).TextColor(pal.Subtle).SingleLine()
+									ui.Text(compactTime(m.CreatedAt)).Style(style.Font("monospace"), style.FontSize(10), style.TextColor(pal.Subtle), style.SingleLine(true))
 								}
-								ui.Text(c, sender).FontSize(11.5).FontWeight(700).TextColor(pal.Ink).SingleLine()
+								ui.Text(sender).Style(style.FontSize(11.5), style.FontWeight(700), style.TextColor(pal.Ink), style.SingleLine(true))
 							})
-							ui.Column(c).
-								Padding(10, 14).
-								Gap(6).
-								Radius(12, 4, 12, 12).
-								Background(pal.UserBubbleBg).
-								Border(1, pal.UserBubbleBorder).
+							ui.Column().
+								Style(style.Padding(10, 14), style.Gap(6), style.Background(pal.UserBubbleBg), style.BorderWidth(1), style.BorderColor(pal.UserBubbleBorder), style.Radius(12, 4, 12, 12)).
 								Children(func() {
 									if len(m.Mentions) > 0 {
-										ui.Row(c).Gap(5).Wrap().Children(func() {
+										ui.Row().Style(style.Gap(5), style.Wrap(true)).Children(func() {
 											for _, mt := range m.Mentions {
-												statusPill(c, pal, "@"+resolveGroupMentionLabel(grp, mt), pal.Orange, pal.OrangeSoft, false)
+												statusPill(pal, "@"+resolveGroupMentionLabel(grp, mt), pal.Orange, pal.OrangeSoft, false)
 											}
 										})
 									}
 									if strings.TrimSpace(m.Text) != "" {
-										markdown.View(c, m.Text, &p.mdOpts)
+										markdown.View(m.Text, &p.mdOpts)
 									}
 								})
 						})
 
-						ui.Box(c).
-							Size(30, 30).
-							Radius(99).
-							Background(pal.OrangeSoft).
-							Border(1, pal.Orange).
-							Center().
-							Shrink(0).
+						ui.Box().
+							Style(style.Width(30), style.Height(30), style.Radius(99), style.Background(pal.OrangeSoft), style.BorderWidth(1), style.BorderColor(pal.Orange), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
 							Children(func() {
-								ui.Text(c, "你").FontSize(11.5).FontWeight(700).TextColor(pal.Orange)
+								ui.Text("你").Style(style.FontSize(11.5), style.FontWeight(700), style.TextColor(pal.Orange))
 							})
 					})
 					continue
@@ -1131,67 +1115,52 @@ func (p *Page) renderGroupTranscript(
 				}
 				tone := groupMemberToneColor(mIdx, pal)
 
-				ui.Row(c).Key("group-msg-" + m.ID).FillWidth().Gap(10).AlignItems(ui.Start).Children(func() {
+				ui.Row().Key("group-msg-"+m.ID).Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Start)).Children(func() {
 					// Agent circular avatar
-					ui.Box(c).
-						Size(32, 32).
-						Radius(99).
-						Background(pal.CardBg).
-						Border(1.5, tone).
-						Center().
-						Shrink(0).
+					ui.Box().
+						Style(style.Width(32), style.Height(32), style.Radius(99), style.Background(pal.CardBg), style.BorderWidth(1.5), style.BorderColor(tone), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
 						Children(func() {
-							agentAvatar(c, agentKindKey(m.SenderID, agents), pal.Dark, 22, tone)
+							agentAvatar(agentKindKey(m.SenderID, agents), pal.Dark, 22, tone)
 						})
 
-					ui.Column(c).Grow(1).MinWidth(0).MaxWidth(920).Gap(4).Children(func() {
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.MaxWidth(920), style.Gap(4)).Children(func() {
 						// Author meta row
-						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-							ui.Text(c, sender).FontSize(12.5).FontWeight(700).TextColor(pal.Ink).SingleLine()
+						ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+							ui.Text(sender).Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(pal.Ink), style.SingleLine(true))
 							if m.SenderID != "" {
-								ui.Box(c).Padding(1, 6).Radius(5).Background(pal.WellBg).Shrink(0).Children(func() {
-									ui.Text(c, formatAgentKindLabel(m.SenderID, agents)).FontSize(10).FontWeight(600).TextColor(pal.Muted).SingleLine()
+								ui.Box().Style(style.Padding(1, 6), style.Radius(5), style.Background(pal.WellBg), style.NoShrink(true)).Children(func() {
+									ui.Text(formatAgentKindLabel(m.SenderID, agents)).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(pal.Muted), style.SingleLine(true))
 								})
 							}
 							if m.HopCount > 0 {
-								statusPill(c, pal, fmt.Sprintf("接力 #%d", m.HopCount), pal.Violet, pal.VioletSoft, false)
+								statusPill(pal, fmt.Sprintf("接力 #%d", m.HopCount), pal.Violet, pal.VioletSoft, false)
 							}
 							for _, mt := range m.Mentions {
-								statusPill(c, pal, "@"+resolveGroupMentionLabel(grp, mt), pal.Orange, pal.OrangeSoft, false)
+								statusPill(pal, "@"+resolveGroupMentionLabel(grp, mt), pal.Orange, pal.OrangeSoft, false)
 							}
-							ui.Box(c).Grow(1)
+							ui.Box().Style(style.Grow(1))
 							if m.SessionID != "" && m.SenderID != "" {
-								openSess := ui.ButtonBase(c).
-									Height(22).
-									Padding(0, 7).
-									Radius(6).
-									Background(pal.WellBg).
-									Center().
-									Cursor(ui.CursorPointer).
+								openSess := ui.ButtonBase().
+									Style(style.Height(22), style.Padding(0, 7), style.Radius(6), style.Background(pal.WellBg), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).
 									Label("打开消息会话 " + m.ID)
 								openSess.Children(func() {
-									ui.Text(c, "查看会话").FontSize(10.5).FontWeight(600).TextColor(pal.Muted).SingleLine()
+									ui.Text("查看会话").Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(pal.Muted), style.SingleLine(true))
 								})
-								if openSess.Clicked() {
+								openSess.OnClick(func() {
 									p.openSession(m.SenderID, m.SessionID)
-								}
+								})
 							}
 							if m.CreatedAt != "" {
-								ui.Text(c, compactTime(m.CreatedAt)).Font("monospace").FontSize(10).TextColor(pal.Subtle).SingleLine()
+								ui.Text(compactTime(m.CreatedAt)).Style(style.Font("monospace"), style.FontSize(10), style.TextColor(pal.Subtle), style.SingleLine(true))
 							}
 						})
 
 						// Message Card
-						ui.Column(c).
-							FillWidth().
-							Padding(11, 14).
-							Gap(6).
-							Radius(4, 12, 12, 12).
-							Background(pal.CardBg).
-							Border(1, pal.Border).
+						ui.Column().
+							Style(style.Width(style.Fill), style.Padding(11, 14), style.Gap(6), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Radius(4, 12, 12, 12)).
 							Children(func() {
 								if strings.TrimSpace(m.Text) != "" {
-									markdown.View(c, m.Text, &p.mdOpts).FillWidth()
+									markdown.View(m.Text, &p.mdOpts).Style(style.Width(style.Fill))
 								}
 							})
 					})
@@ -1207,54 +1176,41 @@ func (p *Page) renderGroupTranscript(
 				if apTitle == "" {
 					apTitle = "等待授权"
 				}
-				ui.Row(c).
+				ui.Row().
 					Key("group-approval-"+ap.ID).
-					FillWidth().
-					Padding(10, 14).
-					Gap(10).
-					AlignItems(ui.Center).
-					Radius(10).
-					Background(pal.AmberSoft).
-					Border(1, pal.Amber).
+					Style(style.Width(style.Fill), style.Padding(10, 14), style.Gap(10), style.Align(style.Center), style.Radius(10), style.Background(pal.AmberSoft), style.BorderWidth(1), style.BorderColor(pal.Amber)).
 					Children(func() {
-						ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-								statusPill(c, pal, ownerName+" · 等待授权", pal.Amber, pal.CardBg, true)
-								ui.Text(c, apTitle).FontSize(12.5).FontWeight(700).TextColor(pal.Ink).SingleLine().Ellipsis("…")
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+							ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+								statusPill(pal, ownerName+" · 等待授权", pal.Amber, pal.CardBg, true)
+								ui.Text(apTitle).Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"))
 							})
 							if strings.TrimSpace(ap.Detail) != "" {
-								ui.Text(c, strings.TrimSpace(ap.Detail)).Font("monospace").FontSize(11).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+								ui.Text(strings.TrimSpace(ap.Detail)).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 							}
 						})
-						allowBtn := primaryBtn(c, pal, "grp-appr-ok-"+ap.ID, "check", "允许", false)
-						if allowBtn.Clicked() {
+						allowBtn := primaryBtn(pal, "grp-appr-ok-"+ap.ID, "check", "允许", false)
+						allowBtn.OnClick(func() {
 							p.respondGroupApproval(ap, "approve")
-						}
-						denyBtn := dangerBtn(c, pal, "grp-appr-no-"+ap.ID, "x", "拒绝", false)
-						if denyBtn.Clicked() {
+						})
+						denyBtn := dangerBtn(pal, "grp-appr-no-"+ap.ID, "x", "拒绝", false)
+						denyBtn.OnClick(func() {
 							p.respondGroupApproval(ap, "cancel")
-						}
+						})
 					})
 			}
 
 			// Live Per-Member Activity Cards (1:1 GroupChatActivity.tsx + live tool progress!)
 			if live.coordination == "deciding" || len(activeCards) > 0 {
-				ui.Column(c).Key("group-live-activity-" + grp.ID).FillWidth().Gap(8).Children(func() {
+				ui.Column().Key("group-live-activity-"+grp.ID).Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 					if live.coordination == "deciding" {
-						ui.Row(c).
-							FillWidth().
-							MaxWidth(760).
-							Padding(10, 14).
-							Gap(10).
-							AlignItems(ui.Center).
-							Radius(10).
-							Background(pal.VioletSoft).
-							Border(1, pal.Violet).
+						ui.Row().
+							Style(style.Width(style.Fill), style.MaxWidth(760), style.Padding(10, 14), style.Gap(10), style.Align(style.Center), style.Radius(10), style.Background(pal.VioletSoft), style.BorderWidth(1), style.BorderColor(pal.Violet)).
 							Children(func() {
-								theme.LiveSpinner(c, pal, 14)
-								ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-									ui.Text(c, "决策模型 正在思考下一棒").FontSize(12.5).FontWeight(700).TextColor(pal.Violet).SingleLine()
-									ui.Text(c, "接力棒交给谁，正在安排中…").FontSize(11.5).TextColor(pal.Muted).SingleLine()
+								theme.LiveSpinner(pal, 14)
+								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+									ui.Text("决策模型 正在思考下一棒").Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(pal.Violet), style.SingleLine(true))
+									ui.Text("接力棒交给谁，正在安排中…").Style(style.FontSize(11.5), style.TextColor(pal.Muted), style.SingleLine(true))
 								})
 							})
 					}
@@ -1272,42 +1228,30 @@ func (p *Page) renderGroupTranscript(
 						} else if ac.phase == "thinking" {
 							phaseCol, phaseBg = pal.Violet, pal.VioletSoft
 						}
-						ui.Row(c).
+						ui.Row().
 							Key("group-activity-"+ac.member.ID+"-"+ac.member.AgentID).
-							FillWidth().
-							MaxWidth(820).
-							Padding(10, 14).
-							Gap(10).
-							AlignItems(ui.Center).
-							Radius(10).
-							Background(bg).
-							Border(1, border).
+							Style(style.Width(style.Fill), style.MaxWidth(820), style.Padding(10, 14), style.Gap(10), style.Align(style.Center), style.Radius(10), style.Background(bg), style.BorderWidth(1), style.BorderColor(border)).
 							Children(func() {
-								ui.Box(c).
-									Size(28, 28).
-									Radius(99).
-									Background(pal.CanvasBg).
-									Border(1.5, tone).
-									Center().
-									Shrink(0).
+								ui.Box().
+									Style(style.Width(28), style.Height(28), style.Radius(99), style.Background(pal.CanvasBg), style.BorderWidth(1.5), style.BorderColor(tone), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
 									Children(func() {
-										agentAvatar(c, agentKindKey(ac.member.AgentID, agents), pal.Dark, 19, tone)
+										agentAvatar(agentKindKey(ac.member.AgentID, agents), pal.Dark, 19, tone)
 									})
-								ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-									ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-										ui.Text(c, name).FontSize(12.5).FontWeight(700).TextColor(pal.Ink).SingleLine()
-										statusPill(c, pal, ac.title, phaseCol, phaseBg, true)
+								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+									ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+										ui.Text(name).Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(pal.Ink), style.SingleLine(true))
+										statusPill(pal, ac.title, phaseCol, phaseBg, true)
 										if !ac.approval {
-											theme.LiveSpinner(c, pal, 11)
+											theme.LiveSpinner(pal, 11)
 										}
 									})
-									ui.Text(c, ac.detail).Font("monospace").FontSize(11).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+									ui.Text(ac.detail).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 								})
 								if strings.TrimSpace(ac.st.SessionID) != "" {
-									goBtn := keycapBtn(c, pal, "grp-act-open-"+ac.member.ID, "external-link", "查看会话", "打开 "+name+" 的实时会话", false)
-									if goBtn.Clicked() {
+									goBtn := keycapBtn(pal, "grp-act-open-"+ac.member.ID, "external-link", "查看会话", "打开 "+name+" 的实时会话", false)
+									goBtn.OnClick(func() {
 										p.openSession(ac.member.AgentID, ac.st.SessionID)
-									}
+									})
 								}
 							})
 					}
@@ -1341,159 +1285,129 @@ func (p *Page) respondGroupApproval(ap api.Approval, action string) {
 		} else {
 			p.pushToast("已拒绝该操作", state.ToastInfo)
 		}
-		p.invalidate()
+		p.notify()
 	}()
 }
 
-func (p *Page) renderGroupComposer(c *ui.Context, pal theme.Palette, grp api.BotGroup, busy string) {
-	ui.Column(c).
+func (p *Page) renderGroupComposer(pal theme.Palette, grp api.BotGroup, busy string) {
+	compSig := p.strSig("group-composer-input", &p.groupComposer)
+
+	ui.Column().
 		Key("group-composer-"+grp.ID).
-		FillWidth().
-		Padding(10, 18, 14, 18).
-		Gap(8).
-		Background(pal.SidebarBg).
-		BorderWidth(1, 0, 0, 0).
-		BorderColor(pal.Border).
-		Shrink(0).
+		Style(style.Width(style.Fill), style.Padding(10, 18, 14, 18), style.Gap(8), style.Background(pal.SidebarBg), style.BorderColor(pal.Border), style.NoShrink(true), style.BorderWidth(1, 0, 0, 0)).
 		Children(func() {
 			// Quick @mention pill bar
 			if len(grp.Members) > 0 {
-				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-					ui.Text(c, "快捷提及:").FontSize(11).FontWeight(600).TextColor(pal.Subtle).Shrink(0)
-					allChip := ui.ButtonBase(c).
+				ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					ui.Text("快捷提及:").Style(style.FontSize(11), style.FontWeight(600), style.TextColor(pal.Subtle), style.NoShrink(true))
+					allChip := ui.ButtonBase().
 						Key("group-mention-all-"+grp.ID).
-						Height(22).
-						Padding(0, 8).
-						Radius(99).
-						Background(pal.CardBg).
-						Border(1, pal.Border).
-						Center().
-						Cursor(ui.CursorPointer).
+						Style(style.Height(22), style.Padding(0, 8), style.Radius(99), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).
 						Label("@所有人")
 					allChip.Children(func() {
-						ui.Text(c, "@所有人").FontSize(10.5).FontWeight(650).TextColor(pal.Orange).SingleLine()
+						ui.Text("@所有人").Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(pal.Orange), style.SingleLine(true))
 					})
-					if allChip.Clicked() {
-						if !strings.Contains(p.groupComposer, "@所有人") {
-							p.groupComposer = strings.TrimSpace("@所有人 "+p.groupComposer) + " "
+					allChip.OnClick(func() {
+						next := p.groupComposer
+						if !strings.Contains(next, "@所有人") {
+							next = strings.TrimSpace("@所有人 "+next) + " "
+							p.setStrField("group-composer-input", &p.groupComposer, next)
 						}
-					}
+					})
 					for _, m := range grp.Members {
 						m := m
 						name := memberDisplayName(m)
-						chip := ui.ButtonBase(c).
+						chip := ui.ButtonBase().
 							Key("group-quick-mention-"+m.ID+"-"+m.AgentID).
-							Height(22).
-							Padding(0, 8).
-							Radius(99).
-							Background(pal.CardBg).
-							Border(1, pal.Border).
-							Center().
-							Cursor(ui.CursorPointer).
+							Style(style.Height(22), style.Padding(0, 8), style.Radius(99), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).
 							Label("快捷@" + name)
 						chip.Children(func() {
-							ui.Text(c, "@"+name).FontSize(10.5).FontWeight(600).TextColor(pal.Ink).SingleLine()
+							ui.Text("@"+name).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(pal.Ink), style.SingleLine(true))
 						})
-						if chip.Clicked() {
+						chip.OnClick(func() {
 							tag := "@" + name + " "
-							if !strings.Contains(p.groupComposer, tag) {
-								p.groupComposer = strings.TrimSpace(p.groupComposer+" "+tag) + " "
+							next := p.groupComposer
+							if !strings.Contains(next, tag) {
+								next = strings.TrimSpace(next+" "+tag) + " "
+								p.setStrField("group-composer-input", &p.groupComposer, next)
 							}
 							p.groupTargetMemberID = m.ID
-						}
+						})
 					}
 				})
 			}
 
 			// Elevated composer card
-			ui.Column(c).
-				FillWidth().
-				Padding(9, 12).
-				Gap(8).
-				Radius(13).
-				Background(pal.CardBg).
-				Border(1, pal.BorderStrong).
+			ui.Column().
+				Style(style.Width(style.Fill), style.Padding(9, 12), style.Gap(8), style.Radius(13), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.BorderStrong)).
 				Children(func() {
-					ta := ui.TextAreaBase(c.Key("group-composer-input"), &p.groupComposer).
-						FillWidth().
-						MinHeight(44).
-						MaxHeight(124).
-						FontSize(13).
-						LineHeight(1.5).
-						TextColor(pal.Ink).
+					ui.TextAreaBase(compSig).
 						Placeholder("向群聊发送消息，输入 @成员名 定向触发接力协作…").
-						PlaceholderColor(pal.Subtle).
-						Label("群聊消息输入框")
-					ta.OnTextKey(func(k ui.TextKey) bool {
-						if k.Key == ui.KeyEnter && k.Mods == 0 {
-							text := strings.TrimSpace(k.Text())
-							if text != "" {
-								p.groupComposer = text
-								p.sendGroupMessage(grp)
+						OnChange(func() {
+							p.groupComposer = compSig.Peek()
+						}).
+						OnTextKey(func(k ui.TextKey) bool {
+							if k.Key == ui.KeyEnter && k.Mods == 0 {
+								text := strings.TrimSpace(k.Text())
+								if text != "" {
+									p.groupComposer = text
+									p.sendGroupMessage(grp)
+								}
+								return true
 							}
-							return true
-						}
-						return false
-					})
+							return false
+						}).
+						Key("group-composer-input").
+						Style(style.Width(style.Fill), style.MinHeight(44), style.MaxHeight(124), style.FontSize(13), style.LineHeight(1.5), style.TextColor(pal.Ink), style.PlaceholderColor(pal.Subtle)).
+						Label("群聊消息输入框")
 
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-						ui.Text(c, "Enter 发送 · Shift + Enter 换行").FontSize(11).TextColor(pal.Subtle).Grow(1)
-						sendBtn := primaryBtn(c, pal, "group-send-btn", "send", "发送群消息", busy == "send" || strings.TrimSpace(p.groupComposer) == "")
-						if sendBtn.Clicked() {
-							p.sendGroupMessage(grp)
-						}
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+						ui.Text("Enter 发送 · Shift + Enter 换行").Style(style.FontSize(11), style.TextColor(pal.Subtle), style.Grow(1))
+						ui.Dynamic(func() {
+							txt := compSig.Get()
+							sendBtn := primaryBtn(pal, "group-send-btn", "send", "发送群消息", busy == "send" || strings.TrimSpace(txt) == "")
+							sendBtn.OnClick(func() {
+								p.sendGroupMessage(grp)
+							})
+						})
 					})
 				})
 		})
 }
 
 func (p *Page) renderGroupSidecarDrawer(
-	c *ui.Context,
 	pal theme.Palette,
 	grp api.BotGroup,
 	bbEntries []api.BlackboardEntry,
 	allTasks []api.Task,
 	agents map[string]api.Agent,
 ) {
-	ui.Column(c).
+	ui.Column().
 		Key("group-sidecar-drawer-"+grp.ID).
-		Width(312).
-		FillHeight().
-		Shrink(0).
-		Background(pal.CardBg).
-		BorderWidth(0, 0, 0, 1).
-		BorderColor(pal.Border).
+		Style(style.Width(312), style.Height(style.Fill), style.NoShrink(true), style.Background(pal.CardBg), style.BorderColor(pal.Border), style.BorderWidth(0, 0, 0, 1)).
 		Children(func() {
 			// Drawer Header
-			ui.Row(c).
-				FillWidth().
-				Padding(12, 14).
-				Gap(8).
-				AlignItems(ui.Center).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(pal.Border).
-				Shrink(0).
+			ui.Row().
+				Style(style.Width(style.Fill), style.Padding(12, 14), style.Gap(8), style.Align(style.Center), style.BorderColor(pal.Border), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 				Children(func() {
-					skeuoIcon(c, "blackboard", "blackboard", 18, pal.Violet)
-					ui.Text(c, "群聊黑板与成员").FontSize(13.5).FontWeight(700).TextColor(pal.Ink).Grow(1)
-					closeBtn := ui.ButtonBase(c).
-						Size(24, 24).
-						Radius(6).
-						Center().
-						Cursor(ui.CursorPointer).
+					skeuoIcon("blackboard", "blackboard", 18, pal.Violet)
+					ui.Text("群聊黑板与成员").Style(style.FontSize(13.5), style.FontWeight(700), style.TextColor(pal.Ink), style.Grow(1))
+					closeBtn := ui.ButtonBase().
+						Style(style.Width(24), style.Height(24), style.Radius(6), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).
 						Label("关闭群聊侧栏")
-					closeBtn.Children(func() { svgIcon(c, "x", 13, pal.Muted) })
-					if closeBtn.Clicked() {
+					closeBtn.Children(func() { svgIcon("x", 13, pal.Muted) })
+					closeBtn.OnClick(func() {
 						p.groupSidecarInit = true
 						p.groupSidecarOpen = false
 						p.mu.Lock()
 						p.groupsStageOpen = false
 						p.mu.Unlock()
-					}
+						p.bump()
+					})
 				})
 
 			// 2-Segment Switcher: 群聊黑板 | 成员工位
-			ui.Row(c).FillWidth().Padding(8, 12).Gap(4).BorderWidth(0, 0, 1, 0).BorderColor(pal.Border).Shrink(0).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Padding(8, 12), style.Gap(4), style.BorderColor(pal.Border), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).Children(func() {
 				for _, tab := range []struct {
 					ID    string
 					Label string
@@ -1503,34 +1417,26 @@ func (p *Page) renderGroupSidecarDrawer(
 				} {
 					tab := tab
 					sel := p.groupSidecarTab == tab.ID
-					btn := ui.ButtonBase(c).
-						Key("group-sidecar-tab-" + tab.ID).
-						Grow(1).
-						Height(28).
-						Radius(7).
-						Center().
-						Cursor(ui.CursorPointer).
-						Label(tab.Label)
+					bg, border, fg := pal.WellBg, pal.Border, pal.Muted
 					if sel {
-						btn.Background(pal.OrangeSoft).Border(1, pal.Orange)
-					} else {
-						btn.Background(pal.WellBg).Border(1, pal.Border)
+						bg, border, fg = pal.OrangeSoft, pal.Orange, pal.Orange
 					}
+					btn := ui.ButtonBase().
+						Key("group-sidecar-tab-"+tab.ID).
+						Style(style.Grow(1), style.Height(28), style.Radius(7), style.Background(bg), style.BorderWidth(1), style.BorderColor(border), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).
+						Label(tab.Label)
 					btn.Children(func() {
-						fg := pal.Muted
-						if sel {
-							fg = pal.Orange
-						}
-						ui.Text(c, tab.Label).FontSize(11.5).FontWeight(650).TextColor(fg).SingleLine()
+						ui.Text(tab.Label).Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(fg), style.SingleLine(true))
 					})
-					if btn.Clicked() {
+					btn.OnClick(func() {
 						p.groupSidecarTab = tab.ID
-					}
+						p.bump()
+					})
 				}
 			})
 
-			ui.Scroll(c).Key("group-sidecar-scroll-" + p.groupSidecarTab).Grow(1).FillWidth().Children(func() {
-				ui.Column(c).FillWidth().Padding(12, 12).Gap(10).Children(func() {
+			ui.ScrollView().Key("group-sidecar-scroll-"+p.groupSidecarTab).Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Padding(12, 12), style.Gap(10)).Children(func() {
 					if p.groupSidecarTab == "members" {
 						for idx, m := range grp.Members {
 							m := m
@@ -1544,32 +1450,27 @@ func (p *Page) renderGroupSidecarDrawer(
 							} else if st.LastError != "" {
 								stateLbl, fg, bg = "执行异常", pal.Red, pal.RedSoft
 							}
-							ui.Column(c).
+							ui.Column().
 								Key("sidecar-member-"+m.ID+"-"+m.AgentID).
-								FillWidth().
-								Padding(10, 11).
-								Gap(6).
-								Radius(9).
-								Background(pal.CanvasBg).
-								Border(1, pal.Border).
+								Style(style.Width(style.Fill), style.Padding(10, 11), style.Gap(6), style.Radius(9), style.Background(pal.CanvasBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 								Children(func() {
-									ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Children(func() {
-										ui.Box(c).Size(24, 24).Radius(99).Background(pal.CardBg).Border(1.5, tone).Center().Shrink(0).Children(func() {
-											agentAvatar(c, agentKindKey(m.AgentID, agents), pal.Dark, 17, tone)
+									ui.Row().Style(style.Width(style.Fill), style.Gap(7), style.Align(style.Center)).Children(func() {
+										ui.Box().Style(style.Width(24), style.Height(24), style.Radius(99), style.Background(pal.CardBg), style.BorderWidth(1.5), style.BorderColor(tone), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+											agentAvatar(agentKindKey(m.AgentID, agents), pal.Dark, 17, tone)
 										})
-										ui.Text(c, name).FontSize(12.5).FontWeight(700).TextColor(pal.Ink).Grow(1).SingleLine().Ellipsis("…")
-										statusPill(c, pal, stateLbl, fg, bg, true)
+										ui.Text(name).Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(pal.Ink), style.Grow(1), style.SingleLine(true), style.Ellipsis("…"))
+										statusPill(pal, stateLbl, fg, bg, true)
 									})
-									ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-										ui.Text(c, formatAgentKindLabel(m.AgentID, agents)).Font("monospace").FontSize(10.5).TextColor(pal.Subtle).Grow(1).SingleLine()
+									ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+										ui.Text(formatAgentKindLabel(m.AgentID, agents)).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Subtle), style.Grow(1), style.SingleLine(true))
 										if st.SessionID != "" {
-											goBtn := ui.ButtonBase(c).Cursor(ui.CursorPointer).Label("工位跳转 " + name)
+											goBtn := ui.ButtonBase().Style(style.Cursor(style.CursorPointer)).Label("工位跳转 " + name)
 											goBtn.Children(func() {
-												ui.Text(c, "进入会话 →").FontSize(11).FontWeight(650).TextColor(pal.Orange).SingleLine()
+												ui.Text("进入会话 →").Style(style.FontSize(11), style.FontWeight(650), style.TextColor(pal.Orange), style.SingleLine(true))
 											})
-											if goBtn.Clicked() {
+											goBtn.OnClick(func() {
 												p.openSession(m.AgentID, st.SessionID)
-											}
+											})
 										}
 									})
 								})
@@ -1579,28 +1480,23 @@ func (p *Page) renderGroupSidecarDrawer(
 
 					// Blackboard Tab (default)
 					if len(bbEntries) == 0 {
-						ui.Column(c).FillWidth().Padding(20, 12).Gap(6).Radius(9).Background(pal.CanvasBg).Border(1, pal.Border).AlignItems(ui.Center).Children(func() {
-							skeuoIcon(c, "blackboard", "blackboard", 22, pal.Subtle)
-							ui.Text(c, "群聊黑板为空").FontSize(12.5).FontWeight(650).TextColor(pal.Muted)
-							ui.Text(c, "当群成员写入共享状态、审查结论或发布门禁键值时，将实时同步展示在此。").FontSize(11).TextColor(pal.Subtle).Wrap()
+						ui.Column().Style(style.Width(style.Fill), style.Padding(20, 12), style.Gap(6), style.Radius(9), style.Background(pal.CanvasBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center)).Children(func() {
+							skeuoIcon("blackboard", "blackboard", 22, pal.Subtle)
+							ui.Text("群聊黑板为空").Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(pal.Muted))
+							ui.Text("当群成员写入共享状态、审查结论或发布门禁键值时，将实时同步展示在此。").Style(style.FontSize(11), style.TextColor(pal.Subtle))
 						})
 					} else {
 						for _, ent := range bbEntries {
-							ui.Column(c).
+							ui.Column().
 								Key("sidecar-bb-"+ent.Key).
-								FillWidth().
-								Padding(10, 11).
-								Gap(6).
-								Radius(9).
-								Background(pal.CanvasBg).
-								Border(1, pal.Border).
+								Style(style.Width(style.Fill), style.Padding(10, 11), style.Gap(6), style.Radius(9), style.Background(pal.CanvasBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 								Children(func() {
-									ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-										statusPill(c, pal, "#"+ent.Key, pal.Violet, pal.VioletSoft, false)
-										ui.Box(c).Grow(1)
+									ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+										statusPill(pal, "#"+ent.Key, pal.Violet, pal.VioletSoft, false)
+										ui.Box().Style(style.Grow(1))
 									})
 									if strings.TrimSpace(ent.Value) != "" {
-										markdown.View(c, strings.TrimSpace(ent.Value), &p.mdOpts).FillWidth()
+										markdown.View(strings.TrimSpace(ent.Value), &p.mdOpts).Style(style.Width(style.Fill))
 									}
 								})
 						}
@@ -1608,10 +1504,10 @@ func (p *Page) renderGroupSidecarDrawer(
 
 					// Related active workspace tasks
 					if len(allTasks) > 0 {
-						ui.Column(c).FillWidth().Gap(6).Padding(6, 0, 0, 0).BorderWidth(1, 0, 0, 0).BorderColor(pal.Border).Children(func() {
-							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-								skeuoIcon(c, "tasks", "tasks", 14, pal.Orange)
-								ui.Text(c, fmt.Sprintf("协作任务进度 (%d)", len(allTasks))).FontSize(12).FontWeight(700).TextColor(pal.Ink)
+						ui.Column().Style(style.Width(style.Fill), style.Gap(6), style.Padding(6, 0, 0, 0), style.BorderColor(pal.Border), style.BorderWidth(1, 0, 0, 0)).Children(func() {
+							ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+								skeuoIcon("tasks", "tasks", 14, pal.Orange)
+								ui.Textf("协作任务进度 (%d)", len(allTasks)).Style(style.FontSize(12), style.FontWeight(700), style.TextColor(pal.Ink))
 							})
 							limit := len(allTasks)
 							if limit > 5 {
@@ -1629,18 +1525,12 @@ func (p *Page) renderGroupSidecarDrawer(
 								case "waiting_approval":
 									fg, bg = pal.Amber, pal.AmberSoft
 								}
-								ui.Row(c).
+								ui.Row().
 									Key("sidecar-task-"+tk.ID).
-									FillWidth().
-									Padding(7, 9).
-									Gap(6).
-									AlignItems(ui.Center).
-									Radius(8).
-									Background(pal.CanvasBg).
-									Border(1, pal.Border).
+									Style(style.Width(style.Fill), style.Padding(7, 9), style.Gap(6), style.Align(style.Center), style.Radius(8), style.Background(pal.CanvasBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 									Children(func() {
-										statusPill(c, pal, tk.Status, fg, bg, true)
-										ui.Text(c, tk.Title).FontSize(11.5).FontWeight(550).TextColor(pal.Ink).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+										statusPill(pal, tk.Status, fg, bg, true)
+										ui.Text(tk.Title).Style(style.FontSize(11.5), style.FontWeight(550), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 									})
 							}
 						})
@@ -1650,66 +1540,190 @@ func (p *Page) renderGroupSidecarDrawer(
 		})
 }
 
-func (p *Page) renderDeleteGroupConfirmModal(c *ui.Context, pal theme.Palette) {
-	ui.DialogBase(c, &p.groupDeleteConfirmOpen, func(backdrop, panel ui.Element) {
-		backdrop.Background(pal.OverlayBackdrop)
-		panel.Width(380).
-			Padding(20).
-			Gap(12).
-			Radius(14).
-			Background(pal.CardBg).
-			Border(1, pal.Red)
+func (p *Page) renderDeleteGroupConfirmModal() {
+	p.initSignals()
+	c := ui.Current()
 
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			svgIcon(c, "alert-triangle", 18, pal.Red)
-			ui.Text(c, "确认删除群聊").FontSize(15).FontWeight(700).TextColor(pal.Ink)
-		})
-		ui.Text(c, fmt.Sprintf("确定要删除协作群聊「%s」吗？群聊历史消息与接力配置将被移除。", p.groupDeleteConfirmName)).
-			FontSize(12.5).
-			TextColor(pal.Muted).
-			Wrap()
+	ui.DialogBase(p.groupDeleteConfirmOpenSig, func(backdrop, panel ui.Element) {
+		backdrop.Style(style.Background(theme.ColorOverlayBackdrop))
+		panel.Style(
+			style.Width(380),
+			style.Padding(20),
+			style.Gap(12),
+			style.Radius(14),
+			style.Background(theme.ColorCardBg),
+			style.BorderWidth(1),
+			style.BorderColor(theme.ColorRed),
+		)
 
-		ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-			cancelBtn := keycapBtn(c, pal, "grp-delete-cancel", "", "取消", "取消删除群聊", false)
-			if cancelBtn.Clicked() {
-				p.groupDeleteConfirmOpen = false
-			}
-			confirmBtn := dangerBtn(c, pal, "grp-delete-confirm", "trash", "确认删除", false)
-			if confirmBtn.Clicked() {
-				id := p.groupDeleteConfirmID
-				p.groupDeleteConfirmOpen = false
-				p.deleteBotGroup(id)
-			}
+		ui.Dynamic(func() {
+			p.localRev().Track()
+			pal := theme.For(p.trackDark(c))
+
+			ui.Column().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+					svgIcon("alert-triangle", 18, pal.Red)
+					ui.Text("确认删除群聊").Style(style.FontSize(15), style.FontWeight(700), style.TextColor(pal.Ink))
+				})
+				ui.Textf("确定要删除协作群聊「%s」吗？群聊历史消息与接力配置将被移除。", p.groupDeleteConfirmName).
+					Style(style.FontSize(12.5), style.TextColor(pal.Muted))
+
+				ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(8)).Children(func() {
+					cancelBtn := keycapBtn(pal, "grp-delete-cancel", "", "取消", "取消删除群聊", false)
+					cancelBtn.OnClick(func() {
+						p.setGroupDeleteConfirmOpen(false)
+					})
+					confirmBtn := dangerBtn(pal, "grp-delete-confirm", "trash", "确认删除", false)
+					confirmBtn.OnClick(func() {
+						id := p.groupDeleteConfirmID
+						p.setGroupDeleteConfirmOpen(false)
+						p.deleteBotGroup(id)
+					})
+				})
+			})
 		})
 	})
 }
 
 // --- Groups API Mutations ---
 
+func cloneGroupMemberStates(src map[string]api.BotGroupMemberState) map[string]api.BotGroupMemberState {
+	out := make(map[string]api.BotGroupMemberState, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
+}
+
+func (p *Page) updateGroupMemberMutes(groupID string, changes map[string]bool) {
+	if strings.TrimSpace(groupID) == "" || len(changes) == 0 {
+		return
+	}
+	if p.client == nil {
+		p.mu.Lock()
+		for i := range p.groups {
+			if p.groups[i].ID == groupID {
+				nextStates := cloneGroupMemberStates(p.groups[i].MemberStates)
+				for mid, muted := range changes {
+					st := nextStates[mid]
+					st.Muted = muted
+					nextStates[mid] = st
+				}
+				p.groups[i].MemberStates = nextStates
+				break
+			}
+		}
+		p.mu.Unlock()
+		p.bump()
+		return
+	}
+
+	p.mu.Lock()
+	p.groupActionBusy = "mute"
+	p.mu.Unlock()
+	p.bump()
+
+	go func() {
+		ctx, cancel := apiCtx()
+		defer cancel()
+		updated, err := p.client.UpdateBotGroup(ctx, groupID, map[string]any{
+			"member_mutes": changes,
+		})
+		p.mu.Lock()
+		p.groupActionBusy = ""
+		if err == nil {
+			for i := range p.groups {
+				if p.groups[i].ID == groupID {
+					if updated.ID != "" {
+						p.groups[i] = updated
+					} else {
+						nextStates := cloneGroupMemberStates(p.groups[i].MemberStates)
+						for mid, muted := range changes {
+							st := nextStates[mid]
+							st.Muted = muted
+							nextStates[mid] = st
+						}
+						p.groups[i].MemberStates = nextStates
+						updated = p.groups[i]
+					}
+					break
+				}
+			}
+		}
+		p.mu.Unlock()
+		if err == nil && p.store != nil && updated.ID != "" {
+			p.store.Update(func(st *state.State) {
+				if st.BotGroups != nil {
+					if _, exists := st.BotGroups[updated.ID]; exists {
+						st.BotGroups[updated.ID] = updated
+					}
+				}
+			})
+		}
+		if err != nil {
+			p.pushToast("更新成员禁言状态失败："+err.Error(), state.ToastError)
+		}
+		p.notify()
+	}()
+}
+
+func extractGroupMentions(grp api.BotGroup, text string) []string {
+	lowerText := strings.ToLower(text)
+	mentionAll := strings.Contains(text, "@所有人") || strings.Contains(lowerText, "@all")
+	var mentions []string
+	seen := make(map[string]bool, len(grp.Members))
+	add := func(key string) {
+		key = strings.TrimSpace(key)
+		if key == "" || seen[key] {
+			return
+		}
+		seen[key] = true
+		mentions = append(mentions, key)
+	}
+	if mentionAll {
+		for _, m := range grp.Members {
+			st, _ := memberStateFor(grp, m)
+			if st.Muted {
+				continue
+			}
+			add(groupMemberKey(m))
+		}
+		return mentions
+	}
+	for _, m := range grp.Members {
+		matched := false
+		if name := memberDisplayName(m); name != "" && strings.Contains(lowerText, "@"+strings.ToLower(name)) {
+			matched = true
+		}
+		if !matched && m.Name != nil && strings.TrimSpace(*m.Name) != "" && strings.Contains(lowerText, "@"+strings.ToLower(strings.TrimSpace(*m.Name))) {
+			matched = true
+		}
+		if !matched && m.ID != "" && strings.Contains(lowerText, "@"+strings.ToLower(strings.TrimSpace(m.ID))) {
+			matched = true
+		}
+		if matched {
+			add(groupMemberKey(m))
+		}
+	}
+	return mentions
+}
+
 func (p *Page) sendGroupMessage(grp api.BotGroup) {
 	text := strings.TrimSpace(p.groupComposer)
 	if p.client == nil || text == "" {
 		return
 	}
-	var mentions []string
-	for _, m := range grp.Members {
-		name := memberDisplayName(m)
-		if name != "" && strings.Contains(text, "@"+name) {
-			mentions = append(mentions, m.AgentID)
-		}
-	}
+	mentions := extractGroupMentions(grp, text)
 	req := api.SendGroupMessageRequest{
 		Text:           text,
 		TargetMemberID: p.groupTargetMemberID,
 		Mentions:       mentions,
 	}
-	p.groupComposer = ""
-	p.groupTargetMemberID = ""
 
 	p.mu.Lock()
 	p.groupActionBusy = "send"
 	p.mu.Unlock()
-	p.invalidate()
+	p.bump()
 
 	go func() {
 		ctx, cancel := apiCtx()
@@ -1718,6 +1732,7 @@ func (p *Page) sendGroupMessage(grp api.BotGroup) {
 		p.mu.Lock()
 		p.groupActionBusy = ""
 		if err == nil {
+			p.groupClearComposerPend = true
 			if msg.Text == "" {
 				msg.Text = text
 			}
@@ -1732,7 +1747,7 @@ func (p *Page) sendGroupMessage(grp api.BotGroup) {
 		} else {
 			p.pushToast("群消息已发送", state.ToastSuccess)
 		}
-		p.invalidate()
+		p.notify()
 	}()
 }
 
@@ -1743,7 +1758,7 @@ func (p *Page) stopBotGroup(groupID string) {
 	p.mu.Lock()
 	p.groupActionBusy = "stop"
 	p.mu.Unlock()
-	p.invalidate()
+	p.bump()
 
 	go func() {
 		ctx, cancel := apiCtx()
@@ -1765,7 +1780,7 @@ func (p *Page) stopBotGroup(groupID string) {
 		} else {
 			p.pushToast("已停止当前群聊接力", state.ToastInfo)
 		}
-		p.invalidate()
+		p.notify()
 	}()
 }
 
@@ -1776,7 +1791,7 @@ func (p *Page) retryBotGroup(groupID string) {
 	p.mu.Lock()
 	p.groupActionBusy = "retry"
 	p.mu.Unlock()
-	p.invalidate()
+	p.bump()
 
 	go func() {
 		ctx, cancel := apiCtx()
@@ -1798,7 +1813,7 @@ func (p *Page) retryBotGroup(groupID string) {
 		} else {
 			p.pushToast("已触发群聊重新协调", state.ToastSuccess)
 		}
-		p.invalidate()
+		p.notify()
 	}()
 }
 
@@ -1809,7 +1824,7 @@ func (p *Page) deleteBotGroup(groupID string) {
 	p.mu.Lock()
 	p.groupActionBusy = "delete"
 	p.mu.Unlock()
-	p.invalidate()
+	p.bump()
 
 	go func() {
 		ctx, cancel := apiCtx()
@@ -1841,6 +1856,6 @@ func (p *Page) deleteBotGroup(groupID string) {
 		} else {
 			p.pushToast("群聊已删除", state.ToastInfo)
 		}
-		p.invalidate()
+		p.notify()
 	}()
 }

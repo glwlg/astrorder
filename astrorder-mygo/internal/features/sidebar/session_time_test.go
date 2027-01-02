@@ -13,6 +13,7 @@ import (
 )
 
 func TestSidebarOpeningOldSessionShowsLatestMessageTimeAndPreservesOrder(t *testing.T) {
+	ui.TakeTurn(t)
 	now := fixedNow
 	recentAt := now.Add(-5 * time.Minute).Format(time.RFC3339)
 	oldAt := now.Add(-72 * time.Hour).Format(time.RFC3339)
@@ -90,6 +91,7 @@ func TestSidebarOpeningOldSessionShowsLatestMessageTimeAndPreservesOrder(t *test
 	rail := sidebar.NewNavRail(st, nil, sidebar.Callbacks{})
 	sb := sidebar.NewSidebar(st, nil, sidebar.Callbacks{})
 	tt := ui.NewTesterWith(makeCombinedView(st, rail, sb), 640, 680, ui.TesterOptions{Now: now})
+	t.Cleanup(tt.Close)
 
 	if tt.HasText("刚刚") {
 		t.Fatalf("opening older session must NOT display '刚刚'; rendered texts=%v", tt.Texts())

@@ -107,10 +107,10 @@ func TestWorkbenchNavHistoryRoutesSessionsAndPlugins(t *testing.T) {
 
 	// Step all the way Back verifying each destination matches in reverse order.
 	wantBack := []struct {
-		route   state.Route
-		sub     string
-		sessID  string
-		plugin  string
+		route  state.Route
+		sub    string
+		sessID string
+		plugin string
 	}{
 		{state.RoutePluginPage, "editor", "", "drawio-viewer"},
 		{state.RoutePlugins, "", "", ""},
@@ -207,11 +207,14 @@ func TestWorkbenchNavHistoryReturnChatHomeAndDeletedSessionSkip(t *testing.T) {
 }
 
 func TestWorkbenchMouseSideButtonsAndOverlayPrecedenceUI(t *testing.T) {
+	ui.TakeTurn(t)
 	st := seedNavTestStore(t)
 	wb := NewWorkbench(st, nil, nil)
+	defer wb.Stop()
 	wb.SelectSession("agy", "sess-1")
 
 	tt := ui.NewTester(wb.View, 1280, 820)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	// Navigate via shortcuts and direct methods across sessions & routes.
@@ -306,4 +309,5 @@ func TestWorkbenchMouseSideButtonsAndOverlayPrecedenceUI(t *testing.T) {
 	if rt, _ := st.CurrentRoute(); rt != state.RouteNoosphere {
 		t.Fatalf("KeyBack closing Lightbox should not navigate away, got route=%q", rt)
 	}
+	assertCleanShellReactivity(t, tt)
 }

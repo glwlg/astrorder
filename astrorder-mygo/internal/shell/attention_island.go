@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -19,7 +20,10 @@ import (
 
 // attentionIslandResumeMin guarantees a minimum visible grace period after hover/expand ends
 // before an active Dynamic Island toast auto-dismisses (1:1 NOTICE_RESUME_MIN_MS).
-const attentionIslandResumeMin = 1500 * time.Millisecond
+const (
+	attentionIslandResumeMin = 1500 * time.Millisecond
+	maxIslandDropdownItems   = 30
+)
 
 type attentionIslandItem struct {
 	key              string
@@ -35,18 +39,72 @@ type attentionIslandItem struct {
 	approvalTargetID string
 	approvalDetail   string
 	isUserInput      bool
+	canInlineApprove bool
 }
 
 type attentionIslandState struct {
 	expanded        bool
 	dismissedSig    string
 	lastVisibleSign string
-	shellHandle     ui.Handle
 	hovered         bool
 	toastPaused     bool
 
 	mu            sync.Mutex
+	shellEl       ui.Element
 	busyApprovals map[string]bool
+	rev           *state.LocalRev
+}
+
+func (w *Workbench) islandRev() *state.LocalRev {
+	if w == nil {
+		return nil
+	}
+	w.island.mu.Lock()
+	if w.island.rev == nil {
+		w.island.rev = state.NewLocalRev()
+	}
+	r := w.island.rev
+	w.island.mu.Unlock()
+	return r
+}
+
+func (w *Workbench) islandExpanded() bool {
+	if w == nil {
+		return false
+	}
+	w.island.mu.Lock()
+	exp := w.island.expanded
+	w.island.mu.Unlock()
+	return exp
+}
+
+func (w *Workbench) setIslandExpanded(expanded bool) {
+	if w == nil {
+		return
+	}
+	w.island.mu.Lock()
+	w.island.expanded = expanded
+	w.island.mu.Unlock()
+}
+
+func (w *Workbench) setIslandShellEl(el ui.Element) {
+	if w == nil {
+		return
+	}
+	w.island.mu.Lock()
+	w.island.shellEl = el
+	w.island.mu.Unlock()
+}
+
+func (w *Workbench) clearIslandShellEl(el ui.Element) {
+	if w == nil {
+		return
+	}
+	w.island.mu.Lock()
+	if w.island.shellEl == el {
+		w.island.shellEl = ui.Element{}
+	}
+	w.island.mu.Unlock()
 }
 
 func (w *Workbench) isApprovalBusy(apID string) bool {
@@ -63,28 +121,38 @@ func (w *Workbench) setApprovalBusy(apID string, busy bool) bool {
 		return false
 	}
 	w.island.mu.Lock()
-	defer w.island.mu.Unlock()
 	if w.island.busyApprovals == nil {
 		w.island.busyApprovals = make(map[string]bool)
 	}
 	if busy {
 		if w.island.busyApprovals[apID] {
+			w.island.mu.Unlock()
 			return false
 		}
 		w.island.busyApprovals[apID] = true
+		w.island.mu.Unlock()
+		w.islandRev().Notify()
 		return true
 	}
 	delete(w.island.busyApprovals, apID)
+	w.island.mu.Unlock()
+	w.islandRev().Notify()
 	return true
 }
 
 // AttentionIslandBounds returns the committed window-space bounds of the top-center
 // Dynamic Island capsule (or an empty rect when hidden).
-func (w *Workbench) AttentionIslandBounds(c *ui.Context) ui.Rect {
-	if w == nil || c == nil {
+func (w *Workbench) AttentionIslandBounds() ui.Rect {
+	if w == nil {
 		return ui.Rect{}
 	}
-	return w.island.shellHandle.Bounds(c)
+	w.island.mu.Lock()
+	el := w.island.shellEl
+	w.island.mu.Unlock()
+	if !el.Valid() {
+		return ui.Rect{}
+	}
+	return el.Bounds()
 }
 
 func isUserInputApproval(ap api.Approval) bool {
@@ -293,8 +361,35 @@ func (w *Workbench) surfaceLiveNotificationInIsland(ev api.EventEnvelope) {
 	if msg == "" {
 		return
 	}
+	// Emit native OS desktop notification when main window is hidden/unfocused.
+	emitOSNotice := func() {
+		if !w.shouldEmitSystemNotification() {
+			return
+		}
+		var notifID string
+		if groupID != "" {
+			notifID = EncodeNotificationID("group", groupID, "")
+		} else if strings.TrimSpace(notice.AgentID) != "" && strings.TrimSpace(notice.SessionID) != "" {
+			if notice.Kind == "approval_pending" {
+				notifID = EncodeNotificationID("approval", notice.AgentID, notice.SessionID)
+			} else {
+				notifID = EncodeNotificationID("session", notice.AgentID, notice.SessionID)
+			}
+		} else {
+			notifID = EncodeNotificationID("inbox", "", "")
+		}
+		urgent := notice.Kind == "approval_pending" || notice.Kind == "task_failed" || notice.Kind == "error"
+		notifTitle := title
+		notifBody := body
+		if notifTitle == "" {
+			notifTitle = WindowTitle
+			notifBody = msg
+		}
+		_ = w.DispatchDesktopNotification(notifID, notifTitle, notifBody, urgent)
+	}
+
 	// Avoid popping a redundant task_completed banner when the user is already watching
-	// that exact session stream live in Chat.
+	// that exact session stream live in Chat (still emit OS notification if window is hidden/inactive).
 	if groupID == "" && notice.AgentID != "" && notice.SessionID != "" && notice.Kind == "task_completed" {
 		targetKey := api.ScopeKey(notice.AgentID, notice.SessionID)
 		var viewingTarget bool
@@ -304,6 +399,7 @@ func (w *Workbench) surfaceLiveNotificationInIsland(ev api.EventEnvelope) {
 			viewingTarget = isChat && !st.Noosphere.ChatHomeActive && st.ActiveSessionKey == targetKey
 		})
 		if viewingTarget {
+			emitOSNotice()
 			return
 		}
 	}
@@ -335,6 +431,19 @@ func (w *Workbench) surfaceLiveNotificationInIsland(ev api.EventEnvelope) {
 		}
 	}
 	w.store.PushWindowNavToast(state.ToastWindowMain, msg, kind, dur, target)
+	emitOSNotice()
+}
+
+func agentSupportsInlineApprovals(ag api.Agent, hasAg bool) bool {
+	if !hasAg || len(ag.Capabilities) == 0 {
+		return true
+	}
+	for _, capName := range ag.Capabilities {
+		if strings.EqualFold(strings.TrimSpace(capName), "approvals") {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *Workbench) collectAttentionItems(snap shellSnapshot) (items []attentionIslandItem, runningCount int, waitingCount int, unreadCount int, activeGroupCount int) {
@@ -386,10 +495,8 @@ func (w *Workbench) collectAttentionItems(snap shellSnapshot) (items []attention
 			if title == "" {
 				title = "待审批会话"
 			}
-			agKind := ""
-			if ag, ok := st.Agents[ap.AgentID]; ok {
-				agKind = ag.Kind
-			}
+			ag, hasAg := st.Agents[ap.AgentID]
+			agKind := ag.Kind
 			targetID := strings.TrimSpace(ap.TargetID)
 			if targetID == "" {
 				targetID = ap.ID
@@ -407,6 +514,7 @@ func (w *Workbench) collectAttentionItems(snap shellSnapshot) (items []attention
 				approvalTargetID: targetID,
 				approvalDetail:   approvalSummaryText(ap),
 				isUserInput:      isUserInputApproval(ap),
+				canInlineApprove: agentSupportsInlineApprovals(ag, hasAg),
 			})
 		}
 
@@ -521,9 +629,9 @@ func (w *Workbench) collectAttentionItems(snap shellSnapshot) (items []attention
 	return items, runningCount, waitingCount, unreadCount, activeGroupCount
 }
 
-func scheduleToastWakeup(c *ui.Context, toasts []state.Toast, now time.Time) {
-	if c == nil || len(toasts) == 0 {
-		return
+func soonestToastDuration(toasts []state.Toast, now time.Time) time.Duration {
+	if len(toasts) == 0 {
+		return 0
 	}
 	var soonest time.Duration
 	for _, t := range toasts {
@@ -538,11 +646,149 @@ func scheduleToastWakeup(c *ui.Context, toasts []state.Toast, now time.Time) {
 			soonest = rem
 		}
 	}
-	if soonest > 0 {
-		if soonest > 30*time.Second {
-			soonest = 30 * time.Second
+	if soonest > 30*time.Second {
+		soonest = 30 * time.Second
+	}
+	return soonest
+}
+
+type islandSnapshot struct {
+	dark             bool
+	mainToasts       []state.Toast
+	items            []attentionIslandItem
+	runningCount     int
+	waitingCount     int
+	unreadCount      int
+	activeGroupCount int
+	sig              string
+	hasItems         bool
+	hasToast         bool
+	itemsVisible     bool
+	visible          bool
+	isExpanded       bool
+	activeToast      state.Toast
+}
+
+func (w *Workbench) computeIslandSnapshot() islandSnapshot {
+	snap := w.snapshot()
+	var mainToasts []state.Toast
+	w.store.Read(func(st *state.State) {
+		mainToasts = state.FilterToastsForWindow(st.Toasts, state.ToastWindowMain)
+	})
+	items, runningCount, waitingCount, unreadCount, activeGroupCount := w.collectAttentionItems(snap)
+	hasItems := len(items) > 0
+	var sig string
+	if hasItems {
+		sig = fmt.Sprintf("%d:%d:%d:%d:%s", waitingCount, runningCount, unreadCount, len(items), items[0].itemKey)
+	}
+	dismissed := w.island.dismissedSig
+	if !hasItems || (dismissed != "" && dismissed != sig) {
+		dismissed = ""
+	}
+	hasToast := len(mainToasts) > 0
+	itemsVisible := hasItems && (waitingCount > 0 || dismissed == "" || dismissed != sig)
+	visible := hasToast || itemsVisible
+	isExpanded := w.islandExpanded() && hasItems && visible
+	var activeToast state.Toast
+	if hasToast {
+		activeToast = mainToasts[len(mainToasts)-1]
+	}
+	return islandSnapshot{
+		dark:             snap.Dark,
+		mainToasts:       mainToasts,
+		items:            items,
+		runningCount:     runningCount,
+		waitingCount:     waitingCount,
+		unreadCount:      unreadCount,
+		activeGroupCount: activeGroupCount,
+		sig:              sig,
+		hasItems:         hasItems,
+		hasToast:         hasToast,
+		itemsVisible:     itemsVisible,
+		visible:          visible,
+		isExpanded:       isExpanded,
+		activeToast:      activeToast,
+	}
+}
+
+type islandToastWatchKey struct {
+	toastsVer   uint64
+	islandVer   uint64
+	itemsVer    uint64
+	tick        uint64
+	hovered     bool
+	shouldPause bool
+	hasItems    bool
+	sig         string
+	visible     bool
+}
+
+type islandRenderKey struct {
+	dark             bool
+	visible          bool
+	isExpanded       bool
+	hasToast         bool
+	toastCount       int
+	activeToastID    string
+	activeToastMsg   string
+	activeToastKind  state.ToastKind
+	activeToastNav   bool
+	hasItems         bool
+	itemsVisible     bool
+	runningCount     int
+	waitingCount     int
+	unreadCount      int
+	activeGroupCount int
+	itemsDetailSig   string
+	winW             int
+}
+
+func (w *Workbench) buildIslandRenderKey(is islandSnapshot, winW float32) islandRenderKey {
+	var b strings.Builder
+	limit := len(is.items)
+	if limit > maxIslandDropdownItems {
+		limit = maxIslandDropdownItems
+	}
+	for i := 0; i < limit; i++ {
+		it := is.items[i]
+		b.WriteString(it.itemKey)
+		b.WriteByte('|')
+		b.WriteString(it.status)
+		b.WriteByte('|')
+		b.WriteString(it.title)
+		b.WriteByte('|')
+		b.WriteString(it.approvalDetail)
+		b.WriteByte('|')
+		b.WriteString(it.agentKind)
+		if it.isUserInput {
+			b.WriteString("|u")
 		}
-		c.After(soonest)
+		if it.canInlineApprove {
+			b.WriteString("|a")
+		}
+		if it.approvalID != "" && w.isApprovalBusy(it.approvalID) {
+			b.WriteString("|b")
+		}
+		b.WriteByte(';')
+	}
+	return islandRenderKey{
+		dark:             is.dark,
+		visible:          is.visible,
+		isExpanded:       is.isExpanded,
+		hasToast:         is.hasToast,
+		toastCount:       len(is.mainToasts),
+		activeToastID:    is.activeToast.ID,
+		activeToastMsg:   is.activeToast.Message,
+		activeToastKind:  is.activeToast.Kind,
+		activeToastNav:   is.activeToast.Target.Navigable(),
+		hasItems:         is.hasItems,
+		itemsVisible:     is.itemsVisible,
+		runningCount:     is.runningCount,
+		waitingCount:     is.waitingCount,
+		unreadCount:      is.unreadCount,
+		activeGroupCount: is.activeGroupCount,
+		itemsDetailSig:   b.String(),
+		winW:             int(winW),
 	}
 }
 
@@ -556,815 +802,1004 @@ func scheduleToastWakeup(c *ui.Context, toasts []state.Toast, now time.Time) {
 //   - Expanded tray supports inline Approve/Reject on pending approvals without switching active chat,
 //     plus active Bot Groups navigation to RouteCollab / CollabTabGroups
 //   - Outside click and Escape cleanly collapse the expanded tray; × dismisses toast or passive pill
-func (w *Workbench) renderAttentionIsland(c *ui.Context, pal theme.Palette, snap shellSnapshot) {
-	now := c.Now()
-	if now.IsZero() {
-		now = time.Now()
-	}
-
-	// If the tray is already expanded, freeze main-window toasts before pruning so an open tray
-	// never loses a toast mid-inspection.
-	if w.island.expanded {
-		w.store.PauseWindowToasts(state.ToastWindowMain, now)
-	}
-
-	// Prune expired (unpaused) toasts and read active main-window notifications.
-	w.store.PruneExpiredToasts(now)
-	var mainToasts []state.Toast
-	w.store.Read(func(st *state.State) {
-		mainToasts = state.FilterToastsForWindow(st.Toasts, state.ToastWindowMain)
-	})
-
-	// Schedule automatic wake-up for the soonest-expiring active (unpaused) toast.
-	scheduleToastWakeup(c, mainToasts, now)
-
-	items, runningCount, waitingCount, unreadCount, activeGroupCount := w.collectAttentionItems(snap)
-	hasItems := len(items) > 0
-	var sig string
-	if !hasItems {
-		w.island.expanded = false
-		w.island.dismissedSig = ""
-	} else {
-		// Build stable signature so passive dismissal resets automatically when new activity arrives.
-		sig = fmt.Sprintf("%d:%d:%d:%d:%s", waitingCount, runningCount, unreadCount, len(items), items[0].itemKey)
-		if w.island.dismissedSig != "" && w.island.dismissedSig != sig {
-			w.island.dismissedSig = ""
-		}
-	}
-
-	hasToast := len(mainToasts) > 0
-	itemsVisible := hasItems && (waitingCount > 0 || w.island.dismissedSig == "" || w.island.dismissedSig != sig)
-	if !hasToast && !itemsVisible {
-		w.island.expanded = false
-		w.island.hovered = false
-		w.island.toastPaused = false
+func (w *Workbench) renderAttentionIsland() {
+	c := ui.Current()
+	if w == nil || c == nil {
 		return
 	}
-	if itemsVisible {
-		w.island.lastVisibleSign = sig
+	rev := w.islandRev()
+	rev.BindUIContext(c)
+
+	sizeReader := c.Size()
+	titleBarReader := c.TitleBar()
+	hoverSig := ui.NewSignal(false)
+	toastTickSig := ui.NewSignal(uint64(0))
+
+	trackIslandDeps := func() {
+		rev.Track()
+		_ = w.store.ToastsSig().Get()
+		_ = w.store.ApprovalsSig().Get()
+		_ = w.store.SessionsSig().Get()
+		_ = w.store.ActiveSessionSig().Get()
+		_ = w.store.RouteSig().Get()
+		_ = w.store.CollabSig().Get()
+		_ = w.store.NoosphereSig().Get()
 	}
 
-	var activeToast state.Toast
-	if hasToast {
-		activeToast = mainToasts[len(mainToasts)-1]
+	// Reactive toast expiration, hover/expand pause-resume state machine, and dismissed-sig reset.
+	ui.Watch(func() islandToastWatchKey {
+		tv := w.store.ToastsSig().Get()
+		iv := rev.Get()
+		itemsVer := w.store.ApprovalsSig().Get() ^ w.store.SessionsSig().Get() ^ w.store.ActiveSessionSig().Get() ^ w.store.RouteSig().Get() ^ w.store.CollabSig().Get() ^ w.store.NoosphereSig().Get()
+		tk := toastTickSig.Get()
+		hovered := hoverSig.Get()
+		is := w.computeIslandSnapshot()
+		shouldPause := is.visible && (hovered || (w.islandExpanded() && is.hasItems))
+		return islandToastWatchKey{
+			toastsVer:   tv,
+			islandVer:   iv,
+			itemsVer:    itemsVer,
+			tick:        tk,
+			hovered:     hovered,
+			shouldPause: shouldPause,
+			hasItems:    is.hasItems,
+			sig:         is.sig,
+			visible:     is.visible,
+		}
+	}, func(k, _ islandToastWatchKey) {
+		now := c.Now()
+		if now.IsZero() {
+			now = time.Now()
+		}
+
+		// Sync passive dismissal / collapse flags safely outside view body.
+		islandDirty := false
+		if !k.hasItems {
+			if w.islandExpanded() {
+				w.setIslandExpanded(false)
+				islandDirty = true
+			}
+			if w.island.dismissedSig != "" {
+				w.island.dismissedSig = ""
+			}
+		} else if w.island.dismissedSig != "" && w.island.dismissedSig != k.sig {
+			w.island.dismissedSig = ""
+			islandDirty = true
+		}
+		if !k.visible {
+			if w.islandExpanded() {
+				w.setIslandExpanded(false)
+				islandDirty = true
+			}
+			w.island.hovered = false
+			if k.hovered {
+				hoverSig.Set(false)
+			}
+		} else if k.sig != "" {
+			w.island.lastVisibleSign = k.sig
+		}
+
+		// Hover & expand countdown pause/resume state machine (1:1 AttentionIsland.tsx):
+		// While pointer hovers the Dynamic Island OR the expanded tray is open, freeze
+		// main-window toast expiration; upon leave + collapse, resume with >= 1500ms grace.
+		var mainToasts []state.Toast
+		w.store.Read(func(st *state.State) {
+			mainToasts = state.FilterToastsForWindow(st.Toasts, state.ToastWindowMain)
+		})
+		if len(mainToasts) > 0 {
+			if k.shouldPause {
+				w.store.PauseWindowToasts(state.ToastWindowMain, now)
+				w.island.toastPaused = true
+			} else {
+				wasPaused := w.island.toastPaused
+				if !wasPaused {
+					for _, t := range mainToasts {
+						if t.Paused {
+							wasPaused = true
+							break
+						}
+					}
+				}
+				if wasPaused {
+					w.island.toastPaused = false
+					w.store.ResumeWindowToasts(state.ToastWindowMain, now, attentionIslandResumeMin)
+				}
+			}
+		} else {
+			w.island.toastPaused = false
+		}
+
+		// Prune any already-expired (unpaused) toasts across all windows.
+		w.store.PruneExpiredToasts(now)
+
+		if islandDirty {
+			rev.Bump()
+		}
+
+		// Schedule automatic wake-up for the soonest-expiring active (unpaused) toast across all windows.
+		var allToasts []state.Toast
+		w.store.Read(func(st *state.State) {
+			allToasts = append([]state.Toast(nil), st.Toasts...)
+		})
+		if soonest := soonestToastDuration(allToasts, now); soonest > 0 {
+			cancel := c.After(soonest, func() {
+				pruneNow := c.Now()
+				if pruneNow.IsZero() {
+					pruneNow = time.Now()
+				}
+				w.store.PruneExpiredToasts(pruneNow)
+				toastTickSig.Update(func(n uint64) uint64 { return n + 1 })
+			})
+			ui.OnCleanup(cancel)
+		}
+	})
+
+	// Comparable render-key memo suppresses redundant DOM rebuilds when hover or
+	// PauseWindowToasts/ResumeWindowToasts updates toast metadata without changing
+	// visible island content (preserving pointer press/click continuity on buttons).
+	renderKeyMemo := ui.NewMemo(func() islandRenderKey {
+		trackIslandDeps()
+		_ = w.store.DarkSig().Get()
+		winW := sizeReader.Get().Width
+		return w.buildIslandRenderKey(w.computeIslandSnapshot(), winW)
+	})
+
+	visibleMemo := ui.NewMemo(func() bool {
+		return renderKeyMemo.Get().visible
+	})
+
+	ui.Show(visibleMemo, func() {
+		ui.Overlay(func() {
+			ui.Column().Key("attention-island-wrap").
+				Style(
+					style.Position(style.Absolute),
+					style.Left(0),
+					style.Right(0),
+					style.Align(style.Center),
+					style.Dynamic(func() style.Attr {
+						w.localRev().Track()
+						topOffset := float32(6)
+						if w.mainWindow() != nil && runtime.GOOS != "js" {
+							tbH := BraunTitleBarHeight
+							if bar := titleBarReader.Get(); bar.Height > tbH {
+								tbH = bar.Height
+							}
+							topOffset = (tbH - 28) / 2
+							if topOffset < 3 {
+								topOffset = 3
+							}
+						}
+						return style.Top(topOffset)
+					}),
+				).
+				PassThrough(true).
+				Children(func() {
+					var shellEl ui.Element
+					shell := ui.Column().Key("attention-island-shell").
+						Ref(&shellEl).
+						Style(
+							style.BorderWidth(1),
+							style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 26, Spread: -4, Color: style.RGBA(0, 0, 0, 0.34)}),
+							style.Dynamic(func() style.Attr {
+								rk := renderKeyMemo.Get()
+								winW := float32(rk.winW)
+
+								pillBg := style.Hex("#181A20")
+								pillBorder := style.RGBA(255, 255, 255, 0.14)
+								if rk.dark {
+									pillBg = style.Hex("#1E2028")
+									pillBorder = style.RGBA(255, 255, 255, 0.18)
+								}
+								if rk.hasToast {
+									_, toastAccent := islandToastTheme(rk.activeToastKind)
+									pillBorder = toastAccent.Alpha(0.50)
+								}
+
+								maxCapsuleW := float32(460)
+								if winW > 32 && winW-24 < maxCapsuleW {
+									maxCapsuleW = winW - 24
+								}
+								expandedW := float32(404)
+								if winW > 32 && winW-24 < expandedW {
+									expandedW = winW - 24
+								}
+								if rk.hasToast && expandedW < 404 && winW > 440 {
+									expandedW = 404
+								}
+
+								if rk.isExpanded {
+									return style.Of(
+										style.Background(pillBg),
+										style.BorderColor(pillBorder),
+										style.Width(expandedW),
+										style.Padding(6, 8, 8, 8),
+										style.Gap(6),
+										style.Radius(16),
+									)
+								}
+								if rk.hasToast {
+									return style.Of(
+										style.Background(pillBg),
+										style.BorderColor(pillBorder),
+										style.MaxWidth(maxCapsuleW),
+										style.MinHeight(34),
+										style.Padding(5, 9, 5, 10),
+										style.Radius(18),
+									)
+								}
+								return style.Of(
+									style.Background(pillBg),
+									style.BorderColor(pillBorder),
+									style.MaxWidth(maxCapsuleW),
+									style.Height(28),
+									style.Padding(0, 8, 0, 10),
+									style.Radius(99),
+									style.Justify(style.Center),
+								)
+							}),
+						).
+						Role(ui.RoleStatus).
+						Label("星序灵动岛").
+						OnHover(func(in bool) {
+							if w.island.hovered != in {
+								w.island.hovered = in
+								hoverSig.Set(in)
+							}
+						}).
+						OnPressOutside(func() {
+							if w.islandExpanded() {
+								w.setIslandExpanded(false)
+								rev.Bump()
+							}
+						})
+
+					w.setIslandShellEl(shellEl)
+					ui.OnCleanup(func() {
+						w.clearIslandShellEl(shellEl)
+					})
+
+					shell.Children(func() {
+						ui.Dynamic(func() {
+							rk := renderKeyMemo.Get()
+							if !rk.visible {
+								return
+							}
+							pal := theme.For(rk.dark)
+							winW := float32(rk.winW)
+							is := w.computeIslandSnapshot()
+							if !is.visible {
+								return
+							}
+
+							pillInk := style.Hex("#F4F5F7")
+							pillMuted := style.Hex("#9CA3AF")
+
+							maxCapsuleW := float32(460)
+							if winW > 32 && winW-24 < maxCapsuleW {
+								maxCapsuleW = winW - 24
+							}
+							expandedW := float32(404)
+							if winW > 32 && winW-24 < expandedW {
+								expandedW = winW - 24
+							}
+							if is.hasToast && expandedW < 404 && winW > 440 {
+								expandedW = 404
+							}
+
+							if is.hasToast {
+								w.renderIslandToastRow(is, maxCapsuleW, expandedW, pillInk, pillMuted, rev)
+							} else {
+								w.renderIslandStatusRow(pal, is, pillInk, pillMuted, rev)
+							}
+
+							if is.isExpanded {
+								w.renderIslandDropdown(pal, is, pillInk, pillMuted, rev)
+							}
+						})
+					})
+				})
+		})
+	})
+}
+
+func islandToastTheme(kind state.ToastKind) (iconName string, accent style.Color) {
+	iconName = "info"
+	accent = style.Hex("#60A5FA")
+	switch kind {
+	case state.ToastSuccess:
+		iconName = "check-circle"
+		accent = style.Hex("#5AC485")
+	case state.ToastWarning:
+		iconName = "alert-triangle"
+		accent = style.Hex("#E5B25D")
+	case state.ToastError:
+		iconName = "x-circle"
+		accent = style.Hex("#F07D4B")
+	}
+	return iconName, accent
+}
+
+func (w *Workbench) renderIslandToastRow(
+	is islandSnapshot,
+	maxCapsuleW, expandedW float32,
+	pillInk, pillMuted style.Color,
+	rev *state.LocalRev,
+) {
+	toastIconName, toastAccent := islandToastTheme(is.activeToast.Kind)
+	toastMsgMaxW := maxCapsuleW - 110
+	if is.isExpanded {
+		toastMsgMaxW = expandedW - 110
+	}
+	if toastMsgMaxW < 120 {
+		toastMsgMaxW = 120
 	}
 
+	rowAttrs := []style.Attr{style.Gap(8), style.Align(style.Center)}
+	if is.isExpanded {
+		rowAttrs = append(rowAttrs, style.Width(style.Fill))
+	}
+	ui.Row().Key("attention-island-toast").
+		Style(rowAttrs...).
+		Children(func() {
+			// Semantic emblem badge
+			ui.Box().
+				Style(
+					style.Width(22),
+					style.Height(22),
+					style.Radius(11),
+					style.Background(toastAccent.Alpha(0.18)),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.NoShrink(true),
+				).
+				Children(func() {
+					if ic := theme.Icon(toastIconName); ic != nil {
+						ui.Icon(ic).Style(style.Width(12.5), style.Height(12.5), style.TextColor(toastAccent))
+					} else {
+						ui.Box().Style(style.Width(7), style.Height(7), style.Radius(4), style.Background(toastAccent))
+					}
+				})
+
+			if is.activeToast.Target.Navigable() {
+				navAttrs := []style.Attr{
+					style.Gap(5),
+					style.Padding(2, 6),
+					style.Radius(8),
+					style.Align(style.Center),
+					style.Cursor(style.CursorPointer),
+					style.Hover(style.Background(style.RGBA(255, 255, 255, 0.10))),
+				}
+				if is.isExpanded {
+					navAttrs = append(navAttrs, style.Grow(1), style.MinWidth(0))
+				}
+				msgAttrs := []style.Attr{style.FontSize(12), style.FontWeight(550), style.TextColor(pillInk), style.MaxWidth(toastMsgMaxW)}
+				if is.isExpanded {
+					msgAttrs = append(msgAttrs, style.Grow(1), style.MinWidth(0))
+				}
+				target := is.activeToast.Target
+				toastID := is.activeToast.ID
+				ui.ButtonBase().Key("attention-island-toast-nav").
+					Style(navAttrs...).
+					Label("点击跳转").
+					Tooltip("点击跳转").
+					OnClick(func() {
+						w.setIslandExpanded(false)
+						w.island.toastPaused = false
+						rev.Bump()
+						w.store.DismissToast(toastID)
+						w.navigateToastTarget(target)
+					}).
+					Children(func() {
+						ui.Text(is.activeToast.Message).Style(msgAttrs...)
+						if ic := theme.Icon("chevron-right"); ic != nil {
+							ui.Icon(ic).Style(style.FontSize(11), style.TextColor(pillMuted), style.NoShrink(true))
+						}
+					})
+			} else {
+				msgAttrs := []style.Attr{style.FontSize(12), style.FontWeight(550), style.TextColor(pillInk), style.MaxWidth(toastMsgMaxW)}
+				if is.isExpanded {
+					msgAttrs = append(msgAttrs, style.Grow(1), style.MinWidth(0))
+				}
+				ui.Text(is.activeToast.Message).Style(msgAttrs...)
+			}
+
+			if len(is.mainToasts) > 1 {
+				ui.Box().
+					Style(style.Padding(1, 6), style.Radius(99), style.Background(toastAccent.Alpha(0.20)), style.NoShrink(true)).
+					Children(func() {
+						ui.Textf("+%d", len(is.mainToasts)-1).
+							Style(style.Font("monospace"), style.FontSize(10.5), style.FontWeight(700), style.TextColor(toastAccent), style.SingleLine(true))
+					})
+			}
+
+			if is.hasItems {
+				expIcon := "chevron-down"
+				expLabel := "展开活动会话列表"
+				if is.isExpanded {
+					expIcon = "chevron-up"
+					expLabel = "收起活动会话列表"
+				}
+				ui.ButtonBase().Key("attention-island-expand").
+					Style(
+						style.Width(20),
+						style.Height(20),
+						style.Radius(10),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Hover(style.Background(style.RGBA(255, 255, 255, 0.12))),
+						style.Cursor(style.CursorPointer),
+						style.NoShrink(true),
+					).
+					Label(expLabel).
+					Tooltip(expLabel).
+					OnClick(func() {
+						w.setIslandExpanded(!w.islandExpanded())
+						rev.Bump()
+					}).
+					Children(func() {
+						if ic := theme.Icon(expIcon); ic != nil {
+							ui.Icon(ic).Style(style.FontSize(11), style.TextColor(pillMuted))
+						}
+					})
+			}
+
+			toastID := is.activeToast.ID
+			ui.ButtonBase().Key("attention-island-toast-dismiss").
+				Style(
+					style.Width(20),
+					style.Height(20),
+					style.Radius(10),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.Hover(style.Background(style.RGBA(255, 255, 255, 0.12))),
+					style.Cursor(style.CursorPointer),
+					style.NoShrink(true),
+				).
+				Label("关闭通知").
+				Tooltip("关闭通知").
+				OnClick(func() {
+					w.store.DismissToast(toastID)
+				}).
+				Children(func() {
+					if ic := theme.Icon("x"); ic != nil {
+						ui.Icon(ic).Style(style.FontSize(11), style.TextColor(pillMuted))
+					}
+				})
+		})
+}
+
+func (w *Workbench) renderIslandStatusRow(
+	pal theme.Palette,
+	is islandSnapshot,
+	pillInk, pillMuted style.Color,
+	rev *state.LocalRev,
+) {
 	var (
 		lead                attentionIslandItem
 		dotCol              = pal.Blue
 		statusLabel         = "有未读回复"
 		headline            string
-		runningSessionCount = runningCount - activeGroupCount
+		runningSessionCount = is.runningCount - is.activeGroupCount
 	)
-	if hasItems {
-		lead = items[0]
+	if is.hasItems {
+		lead = is.items[0]
 		switch {
-		case waitingCount > 0:
+		case is.waitingCount > 0:
 			dotCol = pal.Amber
-			statusLabel = fmt.Sprintf("%d 项待审批", waitingCount)
+			statusLabel = fmt.Sprintf("%d 项待审批", is.waitingCount)
 		case lead.status == "group_running":
-			dotCol = ui.Hex("#A78BFA")
+			dotCol = style.Hex("#A78BFA")
 			statusLabel = "群聊 · 运行中"
-		case runningCount > 1:
+		case is.runningCount > 1:
 			dotCol = pal.Blue
 			statusLabel = "正在执行"
-		case runningCount == 1:
+		case is.runningCount == 1:
 			dotCol = pal.Orange
 			statusLabel = "正在执行"
-		case unreadCount > 0:
+		case is.unreadCount > 0:
 			dotCol = pal.Emerald
-			statusLabel = fmt.Sprintf("%d 条未读", unreadCount)
+			statusLabel = fmt.Sprintf("%d 条未读", is.unreadCount)
 		}
 
 		headline = lead.title
-		if waitingCount == 0 {
+		if is.waitingCount == 0 {
 			switch {
-			case runningSessionCount > 1 && activeGroupCount == 0:
+			case runningSessionCount > 1 && is.activeGroupCount == 0:
 				headline = fmt.Sprintf("%d 个会话运行中", runningSessionCount)
-			case runningSessionCount == 0 && activeGroupCount > 1:
-				headline = fmt.Sprintf("%d 个群聊运行中", activeGroupCount)
-			case runningSessionCount > 0 && activeGroupCount > 0:
-				headline = fmt.Sprintf("%d 项运行中", runningCount)
+			case runningSessionCount == 0 && is.activeGroupCount > 1:
+				headline = fmt.Sprintf("%d 个群聊运行中", is.activeGroupCount)
+			case runningSessionCount > 0 && is.activeGroupCount > 0:
+				headline = fmt.Sprintf("%d 项运行中", is.runningCount)
 			}
 		}
-		if unreadCount > 0 && (runningCount > 0 || waitingCount > 0) {
+		if is.unreadCount > 0 && (is.runningCount > 0 || is.waitingCount > 0) {
 			switch {
-			case waitingCount > 0:
-				statusLabel = fmt.Sprintf("待审批 · %d 未读", unreadCount)
+			case is.waitingCount > 0:
+				statusLabel = fmt.Sprintf("待审批 · %d 未读", is.unreadCount)
 			case lead.status == "group_running":
-				statusLabel = fmt.Sprintf("群聊运行中 · %d 未读", unreadCount)
+				statusLabel = fmt.Sprintf("群聊运行中 · %d 未读", is.unreadCount)
 			default:
-				statusLabel = fmt.Sprintf("运行中 · %d 未读", unreadCount)
+				statusLabel = fmt.Sprintf("运行中 · %d 未读", is.unreadCount)
 			}
 		}
 	}
 
-	pillBg := ui.Hex("#181A20")
-	pillBorder := ui.RGBA(255, 255, 255, 0.14)
-	pillInk := ui.Hex("#F4F5F7")
-	pillMuted := ui.Hex("#9CA3AF")
-	pillShadow := ui.RGBA(0, 0, 0, 0.34)
-	if pal.Dark {
-		pillBg = ui.Hex("#1E2028")
-		pillBorder = ui.RGBA(255, 255, 255, 0.18)
+	headerAttrs := []style.Attr{style.Height(26), style.Gap(6), style.Align(style.Center)}
+	if is.isExpanded {
+		headerAttrs = append(headerAttrs, style.Width(style.Fill), style.Padding(0, 2, 0, 4))
 	}
 
-	// Semantic accent for active toast notification.
-	toastIconName := "info"
-	toastAccent := ui.Hex("#60A5FA")
-	if hasToast {
-		switch activeToast.Kind {
-		case state.ToastSuccess:
-			toastIconName = "check-circle"
-			toastAccent = ui.Hex("#5AC485")
-		case state.ToastWarning:
-			toastIconName = "alert-triangle"
-			toastAccent = ui.Hex("#E5B25D")
-		case state.ToastError:
-			toastIconName = "x-circle"
-			toastAccent = ui.Hex("#F07D4B")
-		}
-		pillBorder = toastAccent.Alpha(0.50)
-	}
+	// Background session status header row: clicking the pill ONLY toggles expand/collapse!
+	ui.Row().Key("attention-island-pill").
+		Style(headerAttrs...).
+		Children(func() {
+			expIcon := "chevron-down"
+			toggleLabel := "展开活动会话列表"
+			toggleTip := "点击展开活动会话列表"
+			if is.isExpanded {
+				expIcon = "chevron-up"
+				toggleLabel = "收起活动会话列表"
+				toggleTip = "点击收起活动会话列表"
+			}
 
-	pulseOn := (now.UnixMilli()/700)%2 == 1
-	if !hasToast && itemsVisible && (runningCount > 0 || waitingCount > 0) {
-		c.After(700 * time.Millisecond)
-	}
+			toggleAttrs := []style.Attr{style.Height(26), style.Gap(6), style.Align(style.Center), style.Cursor(style.CursorPointer)}
+			if is.isExpanded {
+				toggleAttrs = append(toggleAttrs, style.Grow(1), style.MinWidth(0))
+			}
 
-	winW, _ := c.Size()
-	maxCapsuleW := float32(460)
-	if winW > 32 && winW-24 < maxCapsuleW {
-		maxCapsuleW = winW - 24
-	}
-	expandedW := float32(404)
-	if winW > 32 && winW-24 < expandedW {
-		expandedW = winW - 24
-	}
-	if hasToast && expandedW < 404 && winW > 440 {
-		expandedW = 404
-	}
-
-	isExpanded := w.island.expanded && hasItems
-	topOffset := float32(6)
-	w.mu.Lock()
-	hasTitleBar := w.mainWin != nil && runtime.GOOS != "js"
-	w.mu.Unlock()
-	if hasTitleBar {
-		tbH := BraunTitleBarHeight
-		if bar := c.TitleBar(); bar.Height > tbH {
-			tbH = bar.Height
-		}
-		topOffset = (tbH - 28) / 2 // docks centered inside the 34px Braun custom titlebar bezel
-		if topOffset < 3 {
-			topOffset = 3
-		}
-	}
-
-	// Strictly centered relative to FULL window width (1:1 attentionIsland.css left: 50%).
-	ui.Overlay(c, func() {
-		ui.Column(c.Key("attention-island-wrap")).
-			Absolute().
-			Top(topOffset).
-			Left(0).
-			Right(0).
-			AlignItems(ui.Center).
-			PassThrough().
-			Children(func() {
-				shell := ui.Column(c.Key("attention-island-shell")).
-					Bind(&w.island.shellHandle).
-					Background(pillBg).
-					Border(1, pillBorder).
-					Shadow(0, 10, 26, -4, pillShadow).
-					Role(ui.RoleStatus).
-					Label("星序灵动岛")
-
-				if isExpanded {
-					shell.Width(expandedW).
-						Padding(6, 8, 8, 8).
-						Gap(6).
-						Radius(16)
-				} else if hasToast {
-					shell.MaxWidth(maxCapsuleW).
-						MinHeight(34).
-						Padding(5, 9, 5, 10).
-						Radius(18)
-				} else {
-					shell.MaxWidth(maxCapsuleW).
-						Height(28).
-						Padding(0, 8, 0, 10).
-						Radius(99).
-						Justify(ui.Center)
-				}
-
-				shell.Children(func() {
-					if hasToast {
-						// Foregrounded in-app notification row popping directly out of the Dynamic Island.
-						toastMsgMaxW := maxCapsuleW - 110
-						if isExpanded {
-							toastMsgMaxW = expandedW - 110
-						}
-						if toastMsgMaxW < 120 {
-							toastMsgMaxW = 120
-						}
-
-						toastRow := ui.Row(c.Key("attention-island-toast")).
-							Gap(8).
-							AlignItems(ui.Center)
-						if isExpanded {
-							toastRow.FillWidth()
-						}
-						toastRow.Children(func() {
-							// Semantic emblem badge
-							ui.Box(c).
-								Size(22, 22).
-								Radius(11).
-								Background(toastAccent.Alpha(0.18)).
-								Center().
-								Shrink(0).
-								Children(func() {
-									if ic := theme.Icon(toastIconName); ic != nil {
-										ui.Icon(c, ic).Size(12.5, 12.5).TextColor(toastAccent)
-									} else {
-										ui.Box(c).Size(7, 7).Radius(4).Background(toastAccent)
-									}
-								})
-
-							if activeToast.Target.Navigable() {
-								navBtn := ui.ButtonBase(c.Key("attention-island-toast-nav")).
-									Gap(5).
-									Padding(2, 6).
-									Radius(8).
-									AlignItems(ui.Center).
-									Cursor(ui.CursorPointer).
-									Label("点击跳转").
-									Tooltip("点击跳转")
-								if isExpanded {
-									navBtn.Grow(1).MinWidth(0)
-								}
-								if navBtn.Hovered() {
-									navBtn.Background(ui.RGBA(255, 255, 255, 0.10))
-								}
-								chevronCol := pillMuted
-								if navBtn.Hovered() {
-									chevronCol = pillInk
-								}
-								navBtn.Children(func() {
-									msgTxt := ui.Text(c, activeToast.Message).
-										FontSize(12).
-										FontWeight(550).
-										TextColor(pillInk).
-										MaxWidth(toastMsgMaxW).
-										Wrap()
-									if isExpanded {
-										msgTxt.Grow(1).MinWidth(0)
-									}
-									if ic := theme.Icon("chevron-right"); ic != nil {
-										ui.Icon(c, ic).FontSize(11).TextColor(chevronCol).Shrink(0)
-									}
-								})
-								if navBtn.Clicked() {
-									target := activeToast.Target
-									w.island.expanded = false
-									w.island.toastPaused = false
-									w.store.DismissToast(activeToast.ID)
-									w.navigateToastTarget(target)
-								}
-							} else {
-								msgTxt := ui.Text(c, activeToast.Message).
-									FontSize(12).
-									FontWeight(550).
-									TextColor(pillInk).
-									MaxWidth(toastMsgMaxW).
-									Wrap()
-								if isExpanded {
-									msgTxt.Grow(1).MinWidth(0)
-								}
+			ui.ButtonBase().Key("attention-island-toggle").
+				Style(toggleAttrs...).
+				Label(toggleLabel).
+				Tooltip(toggleTip).
+				OnClick(func() {
+					w.setIslandExpanded(!w.islandExpanded())
+					rev.Bump()
+				}).
+				Children(func() {
+					// GPU-driven pulsing LED dot (zero Go timer wakeups, AnimationFrameRate(2))
+					isPulsing := is.runningCount > 0 || is.waitingCount > 0
+					baseDot := dotCol
+					dot := ui.Box().Style(
+						style.Width(7),
+						style.Height(7),
+						style.Radius(4),
+						style.NoShrink(true),
+					)
+					if isPulsing {
+						dot.Draw(func(painter *ui.Painter, r ui.Rect) {
+							alpha := float32(0.95)
+							if (painter.Now().UnixMilli()/700)%2 == 1 {
+								alpha = 0.45
 							}
-
-							if len(mainToasts) > 1 {
-								ui.Box(c).
-									Padding(1, 6).
-									Radius(99).
-									Background(toastAccent.Alpha(0.20)).
-									Shrink(0).
-									Children(func() {
-										ui.Text(c, fmt.Sprintf("+%d", len(mainToasts)-1)).
-											Font("monospace").
-											FontSize(10.5).
-											FontWeight(700).
-											TextColor(toastAccent).
-											SingleLine()
-									})
-							}
-
-							if hasItems {
-								expIcon := "chevron-down"
-								expLabel := "展开活动会话列表"
-								if isExpanded {
-									expIcon = "chevron-up"
-									expLabel = "收起活动会话列表"
-								}
-								expBtn := ui.ButtonBase(c.Key("attention-island-expand")).
-									Size(20, 20).
-									Radius(10).
-									AlignItems(ui.Center).
-									Justify(ui.Center).
-									Cursor(ui.CursorPointer).
-									Shrink(0).
-									Label(expLabel).
-									Tooltip(expLabel)
-								if expBtn.Hovered() {
-									expBtn.Background(ui.RGBA(255, 255, 255, 0.12))
-								}
-								expBtn.Children(func() {
-									if ic := theme.Icon(expIcon); ic != nil {
-										ui.Icon(c, ic).FontSize(11).TextColor(pillMuted)
-									}
-								})
-								if expBtn.Clicked() {
-									w.island.expanded = !w.island.expanded
-								}
-							}
-
-							dismissBtn := ui.ButtonBase(c.Key("attention-island-toast-dismiss")).
-								Size(20, 20).
-								Radius(10).
-								AlignItems(ui.Center).
-								Justify(ui.Center).
-								Cursor(ui.CursorPointer).
-								Shrink(0).
-								Label("关闭通知").
-								Tooltip("关闭通知")
-							if dismissBtn.Hovered() {
-								dismissBtn.Background(ui.RGBA(255, 255, 255, 0.12))
-							}
-							dismissBtn.Children(func() {
-								if ic := theme.Icon("x"); ic != nil {
-									ui.Icon(c, ic).FontSize(11).TextColor(pillMuted)
-								}
-							})
-							if dismissBtn.Clicked() {
-								w.store.DismissToast(activeToast.ID)
-							}
+							painter.Fill(r, baseDot.Alpha(alpha), r.W/2)
+							painter.AnimationFrameRate(2)
 						})
 					} else {
-						// Background session status header row: clicking the pill ONLY toggles expand/collapse!
-						headerRow := ui.Row(c.Key("attention-island-pill")).
-							Height(26).
-							Gap(6).
-							AlignItems(ui.Center)
-						if isExpanded {
-							headerRow.FillWidth().Padding(0, 2, 0, 4)
-						}
-						headerRow.Children(func() {
-							expIcon := "chevron-down"
-							toggleLabel := "展开活动会话列表"
-							toggleTip := "点击展开活动会话列表"
-							if isExpanded {
-								expIcon = "chevron-up"
-								toggleLabel = "收起活动会话列表"
-								toggleTip = "点击收起活动会话列表"
-							}
-
-							toggleBtn := ui.ButtonBase(c.Key("attention-island-toggle")).
-								Height(26).
-								Gap(6).
-								AlignItems(ui.Center).
-								Cursor(ui.CursorPointer).
-								Label(toggleLabel).
-								Tooltip(toggleTip)
-							if isExpanded {
-								toggleBtn.Grow(1).MinWidth(0)
-							}
-							toggleBtn.Children(func() {
-								// Pulsing status dot
-								dotAlpha := float32(0.95)
-								if (runningCount > 0 || waitingCount > 0) && !pulseOn {
-									dotAlpha = 0.45
-								}
-								ui.Box(c).Size(7, 7).Radius(4).Background(dotCol.Alpha(dotAlpha)).Shrink(0)
-
-								if lead.groupID != "" {
-									if ic := theme.Icon("orbit"); ic != nil {
-										ui.Icon(c, ic).Size(13, 13).TextColor(dotCol).Shrink(0)
-									}
-								} else if bmp := theme.AgentBrandBitmap(lead.agentKind, true); bmp != nil {
-									ui.Image(c, bmp).Size(14, 14).Fit(ui.Contain).Radius(3).Shrink(0)
-								}
-								titleTxt := ui.Text(c, headline).
-									FontSize(11.5).
-									FontWeight(650).
-									TextColor(pillInk).
-									SingleLine().
-									Ellipsis("…")
-								if isExpanded {
-									titleTxt.MinWidth(0).Shrink(1)
-								} else {
-									titleTxt.MaxWidth(155)
-								}
-								ui.Text(c, "·").FontSize(11).TextColor(pillMuted).SingleLine().Shrink(0)
-								ui.Text(c, statusLabel).
-									FontSize(11).
-									TextColor(pillMuted).
-									SingleLine().
-									Shrink(0)
-								if isExpanded {
-									ui.Spacer(c)
-								}
-								if ic := theme.Icon(expIcon); ic != nil {
-									ui.Icon(c, ic).FontSize(11).TextColor(pillMuted).Shrink(0)
-								}
-							})
-							if toggleBtn.Clicked() {
-								w.island.expanded = !w.island.expanded
-							}
-
-							// Dismiss × button (hides passive status pill until new activity arrives;
-							// never suppresses pending approvals requiring explicit action).
-							if waitingCount == 0 {
-								closeBtn := ui.ButtonBase(c.Key("attention-island-dismiss")).
-									Size(18, 18).
-									Radius(9).
-									AlignItems(ui.Center).
-									Justify(ui.Center).
-									Cursor(ui.CursorPointer).
-									Shrink(0).
-									Label("暂时隐藏状态岛").
-									Tooltip("暂时隐藏")
-								if closeBtn.Hovered() {
-									closeBtn.Background(ui.RGBA(255, 255, 255, 0.12))
-								}
-								closeBtn.Children(func() {
-									if ic := theme.Icon("x"); ic != nil {
-										ui.Icon(c, ic).FontSize(10.5).TextColor(pillMuted)
-									}
-								})
-								if closeBtn.Clicked() {
-									w.island.expanded = false
-									w.island.dismissedSig = sig
-								}
-							}
-						})
+						dot.Style(style.Background(baseDot.Alpha(0.95)))
 					}
 
-					// Integrated expanded session tray (morphs directly inside the centered island card)
-					if isExpanded {
-						ui.Box(c).FillWidth().Height(1).Background(ui.RGBA(255, 255, 255, 0.10))
+					if lead.groupID != "" {
+						if ic := theme.Icon("orbit"); ic != nil {
+							ui.Icon(ic).Style(style.Width(13), style.Height(13), style.TextColor(dotCol), style.NoShrink(true))
+						}
+					} else if bmp := theme.AgentBrandBitmap(lead.agentKind, true); bmp != nil {
+						ui.Image(bmp).Fit(ui.Contain).Style(style.Width(14), style.Height(14), style.Radius(3), style.NoShrink(true))
+					}
 
-						ui.Column(c.Key("attention-island-dropdown")).
-							FillWidth().
-							MaxHeight(320).
-							Gap(4).
-							Children(func() {
-								// Compact tray header with count & optional "全部已读" action
-								ui.Row(c).FillWidth().Padding(0, 4, 2, 4).AlignItems(ui.Center).Children(func() {
-									ui.Text(c, fmt.Sprintf("活动会话 (%d)", len(items))).
-										FontSize(10.5).
-										FontWeight(650).
-										TextColor(pillMuted).
-										SingleLine()
-									ui.Spacer(c)
-									if unreadCount > 0 {
-										markAll := ui.ButtonBase(c.Key("attention-island-mark-all-read")).
-											Height(20).
-											Padding(0, 6).
-											Radius(6).
-											AlignItems(ui.Center).
-											Cursor(ui.CursorPointer).
-											Label("全部已读")
-										if markAll.Hovered() {
-											markAll.Background(ui.RGBA(255, 255, 255, 0.10))
-										}
-										markAll.Children(func() {
-											ui.Text(c, "全部已读").FontSize(10.5).FontWeight(600).TextColor(pillMuted).SingleLine()
-										})
-										if markAll.Clicked() {
-											markers := make(map[string]api.SessionReadMarker)
-											w.store.Update(func(st *state.State) {
-												if st.ReadMarkers == nil {
-													st.ReadMarkers = make(map[string]api.SessionReadMarker)
-												}
-												for _, it := range items {
-													if it.groupID != "" || !st.UnreadSessions[it.key] {
-														continue
-													}
-													delete(st.UnreadSessions, it.key)
-													cur := st.Cursor
-													nKey := it.key
-													if n, ok := st.LatestNotifications[it.key]; ok {
-														if n.Cursor > cur {
-															cur = n.Cursor
-														}
-														if strings.TrimSpace(n.Key) != "" {
-															nKey = strings.TrimSpace(n.Key)
-														}
-													}
-													m := api.SessionReadMarker{NoticeKey: nKey, Cursor: cur}
-													st.ReadMarkers[it.key] = m
-													markers[it.key] = m
-												}
-											})
-											if w.client != nil && len(markers) > 0 {
-												go func(batch map[string]api.SessionReadMarker) {
-													rCtx, rCancel := context.WithTimeout(context.Background(), 8*time.Second)
-													defer rCancel()
-													_, _ = w.client.MarkAllSessionsRead(rCtx, batch)
-												}(markers)
-											}
-											if runningCount == 0 && waitingCount == 0 {
-												w.island.expanded = false
-											}
-										}
-									}
-								})
-
-								limit := len(items)
-								if limit > 8 {
-									limit = 8
-								}
-								for i := 0; i < limit; i++ {
-									it := items[i]
-									if it.approvalID != "" && !it.isUserInput {
-										w.renderIslandApprovalRow(c, pal, it, pillInk, pillMuted)
-										continue
-									}
-									if it.groupID != "" {
-										groupDot := ui.Hex("#A78BFA")
-										row := ui.ButtonBase(c.Key("island-item-"+it.itemKey)).
-											FillWidth().
-											Height(32).
-											Padding(0, 8).
-											Gap(7).
-											Radius(8).
-											AlignItems(ui.Center).
-											Cursor(ui.CursorPointer).
-											Label("切换到 " + it.title)
-										if row.Hovered() {
-											row.Background(ui.RGBA(255, 255, 255, 0.10))
-										}
-										row.Children(func() {
-											ui.Box(c).Size(6, 6).Radius(3).Background(groupDot).Shrink(0)
-											if ic := theme.Icon("orbit"); ic != nil {
-												ui.Icon(c, ic).Size(13.5, 13.5).TextColor(groupDot).Shrink(0)
-											}
-											ui.Text(c, it.title).
-												FontSize(12).
-												TextColor(pillInk).
-												Grow(1).
-												MinWidth(0).
-												SingleLine().
-												Ellipsis("…")
-											ui.Box(c).
-												Padding(2, 6).
-												Radius(99).
-												Background(groupDot.Alpha(0.18)).
-												Shrink(0).
-												Children(func() {
-													ui.Text(c, "群聊 · 运行中").FontSize(10).FontWeight(650).TextColor(groupDot).SingleLine()
-												})
-										})
-										if row.Clicked() {
-											w.island.expanded = false
-											w.OpenBotGroup(it.groupID)
-										}
-										continue
-									}
-
-									itDot := pal.Emerald
-									itTag := "未读"
-									switch it.status {
-									case "waiting_approval":
-										itDot = pal.Amber
-										itTag = "待审批"
-										if it.isUserInput {
-											itTag = "待回答"
-										}
-									case "running":
-										itDot = pal.Orange
-										itTag = "运行中"
-									}
-									row := ui.ButtonBase(c.Key("island-item-"+it.itemKey)).
-										FillWidth().
-										Height(32).
-										Padding(0, 8).
-										Gap(7).
-										Radius(8).
-										AlignItems(ui.Center).
-										Cursor(ui.CursorPointer).
-										Label("切换到 " + it.title)
-									if row.Hovered() {
-										row.Background(ui.RGBA(255, 255, 255, 0.10))
-									}
-									row.Children(func() {
-										ui.Box(c).Size(6, 6).Radius(3).Background(itDot).Shrink(0)
-										if bmp := theme.AgentBrandBitmap(it.agentKind, true); bmp != nil {
-											ui.Image(c, bmp).Size(14, 14).Fit(ui.Contain).Radius(3).Shrink(0)
-										}
-										ui.Text(c, it.title).
-											FontSize(12).
-											TextColor(pillInk).
-											Grow(1).
-											MinWidth(0).
-											SingleLine().
-											Ellipsis("…")
-										ui.Box(c).
-											Padding(2, 6).
-											Radius(99).
-											Background(itDot.Alpha(0.16)).
-											Shrink(0).
-											Children(func() {
-												ui.Text(c, itTag).FontSize(10).FontWeight(650).TextColor(itDot).SingleLine()
-											})
-									})
-									if row.Clicked() {
-										w.island.expanded = false
-										w.OpenSessionInChat(it.agentID, it.sessionID)
-									}
-								}
-							})
+					titleAttrs := []style.Attr{style.FontSize(11.5), style.FontWeight(650), style.TextColor(pillInk), style.SingleLine(true), style.Ellipsis("…")}
+					if is.isExpanded {
+						titleAttrs = append(titleAttrs, style.MinWidth(0), style.Shrink(1))
+					} else {
+						titleAttrs = append(titleAttrs, style.MaxWidth(155))
+					}
+					ui.Text(headline).Style(titleAttrs...)
+					ui.Text("·").Style(style.FontSize(11), style.TextColor(pillMuted), style.SingleLine(true), style.NoShrink(true))
+					ui.Text(statusLabel).
+						Style(style.FontSize(11), style.TextColor(pillMuted), style.SingleLine(true), style.NoShrink(true))
+					if is.isExpanded {
+						ui.Spacer()
+					}
+					if ic := theme.Icon(expIcon); ic != nil {
+						ui.Icon(ic).Style(style.FontSize(11), style.TextColor(pillMuted), style.NoShrink(true))
 					}
 				})
 
-				// Collapse expanded tray cleanly on Escape or outside click (never interferes when collapsed).
-				if isExpanded {
-					if shell.OverlayShortcut(0, ui.KeyEscape) || shell.PressedOutside() {
-						w.island.expanded = false
-					}
-				}
-
-				// Hover & expand countdown pause/resume state machine (1:1 AttentionIsland.tsx):
-				// While pointer hovers the Dynamic Island OR the expanded tray is open, freeze
-				// main-window toast expiration; upon leave + collapse, resume with >= 1500ms grace.
-				hovered := shell.Hovered()
-				w.island.hovered = hovered
-				shouldPause := hovered || (w.island.expanded && hasItems)
-				if hasToast {
-					if shouldPause {
-						w.store.PauseWindowToasts(state.ToastWindowMain, now)
-						w.island.toastPaused = true
-					} else {
-						wasPaused := w.island.toastPaused
-						if !wasPaused {
-							for _, t := range mainToasts {
-								if t.Paused {
-									wasPaused = true
-									break
-								}
-							}
+			// Dismiss × button (hides passive status pill until new activity arrives;
+			// never suppresses pending approvals requiring explicit action).
+			if is.waitingCount == 0 {
+				sig := is.sig
+				ui.ButtonBase().Key("attention-island-dismiss").
+					Style(
+						style.Width(18),
+						style.Height(18),
+						style.Radius(9),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Hover(style.Background(style.RGBA(255, 255, 255, 0.12))),
+						style.Cursor(style.CursorPointer),
+						style.NoShrink(true),
+					).
+					Label("暂时隐藏状态岛").
+					Tooltip("暂时隐藏").
+					OnClick(func() {
+						w.setIslandExpanded(false)
+						w.island.dismissedSig = sig
+						rev.Bump()
+					}).
+					Children(func() {
+						if ic := theme.Icon("x"); ic != nil {
+							ui.Icon(ic).Style(style.FontSize(10.5), style.TextColor(pillMuted))
 						}
-						if wasPaused {
-							w.island.toastPaused = false
-							if w.store.ResumeWindowToasts(state.ToastWindowMain, now, attentionIslandResumeMin) > 0 {
-								var refreshed []state.Toast
-								w.store.Read(func(st *state.State) {
-									refreshed = state.FilterToastsForWindow(st.Toasts, state.ToastWindowMain)
-								})
-								scheduleToastWakeup(c, refreshed, now)
-							}
-						}
-					}
-				} else {
-					w.island.toastPaused = false
-				}
-			})
-	})
+					})
+			}
+		})
 }
 
-func (w *Workbench) renderIslandApprovalRow(c *ui.Context, pal theme.Palette, it attentionIslandItem, pillInk, pillMuted ui.Color) {
+func (w *Workbench) renderIslandDropdown(
+	pal theme.Palette,
+	is islandSnapshot,
+	pillInk, pillMuted style.Color,
+	rev *state.LocalRev,
+) {
+	ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(style.RGBA(255, 255, 255, 0.10)))
+
+	// Collapse expanded tray cleanly on Escape (only active while expanded dropdown is mounted).
+	ui.Column().Key("attention-island-dropdown").
+		Style(style.Width(style.Fill), style.MaxHeight(320), style.Gap(4)).
+		OverlayShortcut(0, ui.KeyEscape, func() {
+			if w.islandExpanded() {
+				w.setIslandExpanded(false)
+				rev.Bump()
+			}
+		}).
+		Children(func() {
+			// Compact tray header with count & optional "全部已读" action
+			ui.Row().Style(style.Width(style.Fill), style.Padding(0, 4, 2, 4), style.Align(style.Center)).Children(func() {
+				ui.Textf("活动会话 (%d)", len(is.items)).
+					Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(pillMuted), style.SingleLine(true))
+				ui.Spacer()
+				if is.unreadCount > 0 {
+					itemsCopy := append([]attentionIslandItem(nil), is.items...)
+					runningCount := is.runningCount
+					waitingCount := is.waitingCount
+					ui.ButtonBase().Key("attention-island-mark-all-read").
+						Style(
+							style.Height(20),
+							style.Padding(0, 6),
+							style.Radius(6),
+							style.Align(style.Center),
+							style.Hover(style.Background(style.RGBA(255, 255, 255, 0.10))),
+							style.Cursor(style.CursorPointer),
+						).
+						Label("全部已读").
+						OnClick(func() {
+							markers := make(map[string]api.SessionReadMarker)
+							w.store.Update(func(st *state.State) {
+								if st.ReadMarkers == nil {
+									st.ReadMarkers = make(map[string]api.SessionReadMarker)
+								}
+								for _, it := range itemsCopy {
+									if it.groupID != "" || !st.UnreadSessions[it.key] {
+										continue
+									}
+									delete(st.UnreadSessions, it.key)
+									cur := st.Cursor
+									nKey := it.key
+									if n, ok := st.LatestNotifications[it.key]; ok {
+										if n.Cursor > cur {
+											cur = n.Cursor
+										}
+										if strings.TrimSpace(n.Key) != "" {
+											nKey = strings.TrimSpace(n.Key)
+										}
+									}
+									m := api.SessionReadMarker{NoticeKey: nKey, Cursor: cur}
+									st.ReadMarkers[it.key] = m
+									markers[it.key] = m
+								}
+							})
+							if w.client != nil && len(markers) > 0 {
+								go func(batch map[string]api.SessionReadMarker) {
+									rCtx, rCancel := context.WithTimeout(context.Background(), 8*time.Second)
+									defer rCancel()
+									_, _ = w.client.MarkAllSessionsRead(rCtx, batch)
+								}(markers)
+							}
+							if runningCount == 0 && waitingCount == 0 {
+								w.setIslandExpanded(false)
+								rev.Bump()
+							}
+						}).
+						Children(func() {
+							ui.Text("全部已读").Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(pillMuted), style.SingleLine(true))
+						})
+				}
+			})
+
+			ui.ScrollView().Key("attention-island-dropdown-scroll").
+				Style(style.Width(style.Fill), style.MaxHeight(276), style.Overflow(style.Clip)).
+				Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+						limit := len(is.items)
+						if limit > maxIslandDropdownItems {
+							limit = maxIslandDropdownItems
+						}
+						for i := 0; i < limit; i++ {
+							it := is.items[i]
+							if it.approvalID != "" && !it.isUserInput {
+								w.renderIslandApprovalRow(pal, it, pillInk, pillMuted, rev)
+								continue
+							}
+							if it.groupID != "" {
+								groupDot := style.Hex("#A78BFA")
+								gid := it.groupID
+								ui.ButtonBase().Key("island-item-"+it.itemKey).
+									Style(
+										style.Width(style.Fill),
+										style.Height(32),
+										style.Padding(0, 8),
+										style.Gap(7),
+										style.Radius(8),
+										style.Align(style.Center),
+										style.Hover(style.Background(style.RGBA(255, 255, 255, 0.10))),
+										style.Cursor(style.CursorPointer),
+									).
+									Label("切换到 " + it.title).
+									OnClick(func() {
+										w.setIslandExpanded(false)
+										rev.Bump()
+										w.OpenBotGroup(gid)
+									}).
+									Children(func() {
+										ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(groupDot), style.NoShrink(true))
+										if ic := theme.Icon("orbit"); ic != nil {
+											ui.Icon(ic).Style(style.Width(13.5), style.Height(13.5), style.TextColor(groupDot), style.NoShrink(true))
+										}
+										ui.Text(it.title).
+											Style(style.FontSize(12), style.TextColor(pillInk), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+										ui.Box().
+											Style(style.Padding(2, 6), style.Radius(99), style.Background(groupDot.Alpha(0.18)), style.NoShrink(true)).
+											Children(func() {
+												ui.Text("群聊 · 运行中").Style(style.FontSize(10), style.FontWeight(650), style.TextColor(groupDot), style.SingleLine(true))
+											})
+									})
+								continue
+							}
+
+							itDot := pal.Emerald
+							itTag := "未读"
+							switch it.status {
+							case "waiting_approval":
+								itDot = pal.Amber
+								itTag = "待审批"
+								if it.isUserInput {
+									itTag = "待回答"
+								}
+							case "running":
+								itDot = pal.Orange
+								itTag = "运行中"
+							}
+							aid := it.agentID
+							sid := it.sessionID
+							ui.ButtonBase().Key("island-item-"+it.itemKey).
+								Style(
+									style.Width(style.Fill),
+									style.Height(32),
+									style.Padding(0, 8),
+									style.Gap(7),
+									style.Radius(8),
+									style.Align(style.Center),
+									style.Hover(style.Background(style.RGBA(255, 255, 255, 0.10))),
+									style.Cursor(style.CursorPointer),
+								).
+								Label("切换到 " + it.title).
+								OnClick(func() {
+									w.setIslandExpanded(false)
+									rev.Bump()
+									w.OpenSessionInChat(aid, sid)
+								}).
+								Children(func() {
+									ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(itDot), style.NoShrink(true))
+									if bmp := theme.AgentBrandBitmap(it.agentKind, true); bmp != nil {
+										ui.Image(bmp).Fit(ui.Contain).Style(style.Width(14), style.Height(14), style.Radius(3), style.NoShrink(true))
+									}
+									ui.Text(it.title).
+										Style(style.FontSize(12), style.TextColor(pillInk), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+									ui.Box().
+										Style(style.Padding(2, 6), style.Radius(99), style.Background(itDot.Alpha(0.16)), style.NoShrink(true)).
+										Children(func() {
+											ui.Text(itTag).Style(style.FontSize(10), style.FontWeight(650), style.TextColor(itDot), style.SingleLine(true))
+										})
+								})
+						}
+						if len(is.items) > limit {
+							remaining := len(is.items) - limit
+							ui.ButtonBase().Key("attention-island-more-inbox").
+								Style(
+									style.Width(style.Fill),
+									style.Height(28),
+									style.Padding(0, 8),
+									style.Radius(7),
+									style.Align(style.Center),
+									style.Justify(style.Center),
+									style.Hover(style.Background(style.RGBA(255, 255, 255, 0.08))),
+									style.Cursor(style.CursorPointer),
+								).
+								Label("前往待办与审批收件箱查看全部").
+								OnClick(func() {
+									w.setIslandExpanded(false)
+									rev.Bump()
+									w.Navigate(state.RouteInbox, "")
+								}).
+								Children(func() {
+									ui.Textf("还有 %d 项，前往收件箱查看全部 →", remaining).
+										Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(pillMuted), style.SingleLine(true))
+								})
+						}
+					})
+				})
+		})
+}
+
+func (w *Workbench) renderIslandApprovalRow(pal theme.Palette, it attentionIslandItem, pillInk, pillMuted style.Color, rev *state.LocalRev) {
 	busy := w.isApprovalBusy(it.approvalID)
 
-	ui.Row(c.Key("island-approval-row-"+it.approvalID)).
-		FillWidth().
-		Padding(6, 7, 6, 7).
-		Gap(6).
-		Radius(9).
-		Background(ui.RGBA(255, 255, 255, 0.05)).
-		Border(1, pal.Amber.Alpha(0.32)).
-		AlignItems(ui.Center).
+	ui.Row().Key("island-approval-row-"+it.approvalID).
+		Style(
+			style.Width(style.Fill),
+			style.Padding(6, 7, 6, 7),
+			style.Gap(6),
+			style.Radius(9),
+			style.Background(style.RGBA(255, 255, 255, 0.05)),
+			style.BorderWidth(1),
+			style.BorderColor(pal.Amber.Alpha(0.32)),
+			style.Align(style.Center),
+		).
 		Children(func() {
-			navBtn := ui.ButtonBase(c.Key("island-item-"+it.itemKey)).
-				Grow(1).
-				MinWidth(0).
-				Padding(2, 4).
-				Radius(6).
-				Cursor(ui.CursorPointer).
+			aid := it.agentID
+			sid := it.sessionID
+			ui.ButtonBase().Key("island-item-"+it.itemKey).
+				Style(
+					style.Grow(1),
+					style.MinWidth(0),
+					style.Padding(2, 4),
+					style.Radius(6),
+					style.Hover(style.Background(style.RGBA(255, 255, 255, 0.08))),
+					style.Cursor(style.CursorPointer),
+				).
 				Label("切换到 " + it.title).
-				Tooltip("点击跳转到会话")
-			if navBtn.Hovered() {
-				navBtn.Background(ui.RGBA(255, 255, 255, 0.08))
-			}
-			navBtn.Children(func() {
-				ui.Column(c).FillWidth().Gap(2).MinWidth(0).Children(func() {
-					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).MinWidth(0).Children(func() {
-						ui.Box(c).Size(6, 6).Radius(3).Background(pal.Amber).Shrink(0)
-						if bmp := theme.AgentBrandBitmap(it.agentKind, true); bmp != nil {
-							ui.Image(c, bmp).Size(13, 13).Fit(ui.Contain).Radius(3).Shrink(0)
+				Tooltip("点击跳转到会话").
+				OnClick(func() {
+					w.setIslandExpanded(false)
+					rev.Bump()
+					w.OpenSessionInChat(aid, sid)
+				}).
+				Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Gap(2), style.MinWidth(0)).Children(func() {
+						ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center), style.MinWidth(0)).Children(func() {
+							ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(pal.Amber), style.NoShrink(true))
+							if bmp := theme.AgentBrandBitmap(it.agentKind, true); bmp != nil {
+								ui.Image(bmp).Fit(ui.Contain).Style(style.Width(13), style.Height(13), style.Radius(3), style.NoShrink(true))
+							}
+							ui.Text(it.title).
+								Style(style.FontSize(12), style.FontWeight(600), style.TextColor(pillInk), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+						})
+						if it.approvalDetail != "" {
+							ui.Text(it.approvalDetail).
+								Style(style.FontSize(10.5), style.TextColor(pillMuted), style.Width(style.Fill), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 						}
-						ui.Text(c, it.title).
-							FontSize(12).
-							FontWeight(600).
-							TextColor(pillInk).
-							Grow(1).
-							MinWidth(0).
-							SingleLine().
-							Ellipsis("…")
 					})
-					if it.approvalDetail != "" {
-						ui.Text(c, it.approvalDetail).
-							FontSize(10.5).
-							TextColor(pillMuted).
-							FillWidth().
-							MinWidth(0).
-							SingleLine().
-							Ellipsis("…")
-					}
 				})
-			})
-			if navBtn.Clicked() {
-				w.island.expanded = false
-				w.OpenSessionInChat(it.agentID, it.sessionID)
+
+			if !it.canInlineApprove {
+				ui.ButtonBase().Key("island-open-approval-"+it.approvalID).
+					Style(
+						style.Height(24),
+						style.Padding(0, 9),
+						style.Radius(6),
+						style.Background(pal.Amber.Alpha(0.18)),
+						style.BorderWidth(1),
+						style.BorderColor(pal.Amber.Alpha(0.45)),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Cursor(style.CursorPointer),
+						style.Hover(style.Background(pal.Amber.Alpha(0.28))),
+						style.NoShrink(true),
+					).
+					Label("前往处理 " + it.title).
+					Tooltip("该引擎不支持快捷审批，前往会话处理").
+					OnClick(func() {
+						w.setIslandExpanded(false)
+						rev.Bump()
+						w.OpenSessionInChat(aid, sid)
+					}).
+					Children(func() {
+						ui.Text("前往处理").
+							Style(style.FontSize(11), style.FontWeight(650), style.TextColor(pal.Amber), style.SingleLine(true))
+					})
+				return
 			}
 
-			ui.Row(c).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
-				approveBg := ui.Hex("#1E8452")
+			ui.Row().Style(style.Gap(5), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				approveBg := style.Hex("#1E8452")
 				approveLabel := "批准"
 				if busy {
 					approveBg = approveBg.Alpha(0.55)
 					approveLabel = "处理中"
 				}
-				approveBtn := ui.ButtonBase(c.Key("island-approve-"+it.approvalID)).
-					Height(24).
-					Padding(0, 8).
-					Gap(3).
-					Radius(6).
-					AlignItems(ui.Center).
-					Justify(ui.Center).
+				approveAttrs := []style.Attr{
+					style.Height(24),
+					style.Padding(0, 8),
+					style.Gap(3),
+					style.Radius(6),
+					style.Background(approveBg),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.NoShrink(true),
+				}
+				if !busy {
+					approveAttrs = append(approveAttrs, style.Cursor(style.CursorPointer), style.Hover(style.Background(style.Hex("#259B61"))))
+				}
+				ui.ButtonBase().Key("island-approve-" + it.approvalID).
+					Style(approveAttrs...).
 					Label("批准 " + it.title).
 					Tooltip("批准执行").
-					Shrink(0)
-				if !busy {
-					approveBtn.Cursor(ui.CursorPointer)
-					if approveBtn.Hovered() {
-						approveBg = ui.Hex("#259B61")
-					}
-				}
-				approveBtn.Background(approveBg)
-				approveBtn.Children(func() {
-					if !busy {
-						if ic := theme.Icon("check"); ic != nil {
-							ui.Icon(c, ic).Size(10.5, 10.5).TextColor(ui.Hex("#FFFFFF")).Shrink(0)
+					Disabled(busy).
+					OnClick(func() {
+						if !busy {
+							w.handleIslandApprovalDecision(it, true)
 						}
-					}
-					ui.Text(c, approveLabel).
-						FontSize(11).
-						FontWeight(650).
-						TextColor(ui.Hex("#FFFFFF")).
-						SingleLine()
-				})
-				if !busy && approveBtn.Clicked() {
-					w.handleIslandApprovalDecision(it, true)
-				}
+					}).
+					Children(func() {
+						if !busy {
+							if ic := theme.Icon("check"); ic != nil {
+								ui.Icon(ic).Style(style.Width(10.5), style.Height(10.5), style.TextColor(style.Hex("#FFFFFF")), style.NoShrink(true))
+							}
+						}
+						ui.Text(approveLabel).
+							Style(style.FontSize(11), style.FontWeight(650), style.TextColor(style.Hex("#FFFFFF")), style.SingleLine(true))
+					})
 
-				rejectBg := ui.RGBA(239, 68, 68, 0.16)
-				rejectBorder := ui.Hex("#EF4444").Alpha(0.55)
-				rejectInk := ui.Hex("#FCA5A5")
+				rejectBg := style.RGBA(239, 68, 68, 0.16)
+				rejectBorder := style.Hex("#EF4444").Alpha(0.55)
+				rejectInk := style.Hex("#FCA5A5")
 				if busy {
 					rejectBg = rejectBg.Alpha(0.50)
 					rejectBorder = rejectBorder.Alpha(0.45)
 					rejectInk = rejectInk.Alpha(0.55)
 				}
-				rejectBtn := ui.ButtonBase(c.Key("island-reject-"+it.approvalID)).
-					Height(24).
-					Padding(0, 8).
-					Gap(3).
-					Radius(6).
-					Border(1, rejectBorder).
-					AlignItems(ui.Center).
-					Justify(ui.Center).
+				rejectAttrs := []style.Attr{
+					style.Height(24),
+					style.Padding(0, 8),
+					style.Gap(3),
+					style.Radius(6),
+					style.Background(rejectBg),
+					style.BorderWidth(1),
+					style.BorderColor(rejectBorder),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.NoShrink(true),
+				}
+				if !busy {
+					rejectAttrs = append(rejectAttrs, style.Cursor(style.CursorPointer), style.Hover(style.Background(style.RGBA(239, 68, 68, 0.28))))
+				}
+				ui.ButtonBase().Key("island-reject-" + it.approvalID).
+					Style(rejectAttrs...).
 					Label("拒绝 " + it.title).
 					Tooltip("拒绝执行").
-					Shrink(0)
-				if !busy {
-					rejectBtn.Cursor(ui.CursorPointer)
-					if rejectBtn.Hovered() {
-						rejectBg = ui.RGBA(239, 68, 68, 0.28)
-					}
-				}
-				rejectBtn.Background(rejectBg)
-				rejectBtn.Children(func() {
-					if ic := theme.Icon("x"); ic != nil {
-						ui.Icon(c, ic).Size(10.5, 10.5).TextColor(rejectInk).Shrink(0)
-					}
-					ui.Text(c, "拒绝").
-						FontSize(11).
-						FontWeight(650).
-						TextColor(rejectInk).
-						SingleLine()
-				})
-				if !busy && rejectBtn.Clicked() {
-					w.handleIslandApprovalDecision(it, false)
-				}
+					Disabled(busy).
+					OnClick(func() {
+						if !busy {
+							w.handleIslandApprovalDecision(it, false)
+						}
+					}).
+					Children(func() {
+						if ic := theme.Icon("x"); ic != nil {
+							ui.Icon(ic).Style(style.Width(10.5), style.Height(10.5), style.TextColor(rejectInk), style.NoShrink(true))
+						}
+						ui.Text("拒绝").
+							Style(style.FontSize(11), style.FontWeight(650), style.TextColor(rejectInk), style.SingleLine(true))
+					})
 			})
 		})
 }

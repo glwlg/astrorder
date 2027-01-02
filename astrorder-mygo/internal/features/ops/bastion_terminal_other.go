@@ -7,7 +7,7 @@ import (
 	"syscall/js"
 
 	"github.com/coder/websocket"
-	"github.com/egoist/mygo/ui"
+	s "github.com/egoist/mygo/style"
 
 	"astrorder.dev/mygo/internal/api"
 	"astrorder.dev/mygo/internal/theme"
@@ -28,28 +28,27 @@ func bastionWSOriginFallback() string {
 	return strings.TrimRight(loc.Get("origin").String(), "/")
 }
 
-func (p *Page) bastionIsAppReady() bool                                 { return false }
-func (p *Page) bastionEnsureTerminal(string, bool, ui.Services)         {}
-func (p *Page) bastionReconnectTerminal(sessionID string, svc ui.Services) {
-	p.refreshBastionTail(sessionID, svc)
+func (p *Page) bastionIsAppReady() bool            { return false }
+func (p *Page) bastionEnsureTerminal(string, bool) {}
+
+func (p *Page) bastionReconnectTerminal(sessionID string) {
+	p.refreshBastionTail(sessionID)
 }
-func (p *Page) bastionCloseTerminal(string)                 {}
-func (p *Page) bastionCloseAllTerminals()                   {}
-func (p *Page) bastionClearTerminal(string) bool            { return false }
-func (p *Page) bastionSendInterrupt(string, ui.Services) bool { return false }
+func (p *Page) bastionCloseTerminal(string)      {}
+func (p *Page) bastionCloseAllTerminals()        {}
+func (p *Page) bastionClearTerminal(string) bool { return false }
+func (p *Page) bastionSendInterrupt(string) bool { return false }
 
 func (p *Page) bastionLiveStatus(string) (hasLive, hasTerm, connected, starting, exited bool, errMsg, liveTail string) {
 	return false, false, false, false, false, "", ""
 }
 
 func (p *Page) renderBastionTerminalViewport(
-	c *ui.Context,
 	pal theme.Palette,
-	_ ui.Services,
 	selected *api.BastionSessionSummary,
 	tailOutput string,
 	termH float32,
-	_, stageHeaderBg, stageBorder ui.Color,
+	_, stageHeaderBg, stageBorder s.Color,
 ) {
 	displayOut := tailOutput
 	if displayOut == "" && selected != nil && selected.TailPreview != "" {
@@ -61,5 +60,5 @@ func (p *Page) renderBastionTerminalViewport(
 	} else if selected.State != "" && !strings.EqualFold(selected.State, "connected") {
 		hint = "该 SSH 桥接会话已断开"
 	}
-	renderBastionFallbackViewport(c, pal, selected, displayOut, termH, stageHeaderBg, stageBorder, hint)
+	p.renderBastionFallbackViewport(pal, selected, displayOut, termH, stageHeaderBg, stageBorder, hint)
 }

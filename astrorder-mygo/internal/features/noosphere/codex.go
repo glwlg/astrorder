@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -13,7 +14,7 @@ import (
 	"astrorder.dev/mygo/internal/theme"
 )
 
-func (p *Page) renderCodexTab(c *ui.Context, pal theme.Palette, snap pageSnapshot, svc ui.Services) {
+func (p *Page) renderCodexTab(pal theme.Palette, snap pageSnapshot) {
 	if p.codexSection == "" || p.codexSection == "split" {
 		p.codexSection = "all"
 	}
@@ -23,98 +24,105 @@ func (p *Page) renderCodexTab(c *ui.Context, pal theme.Palette, snap pageSnapsho
 		mounts = snap.overview.Mounts
 	}
 
-	braunEditorialScroll(c, pal, "codex-scroll", 1160, func() {
+	searchSig := p.textSigInit(sigCodexSearch, p.codexSearch)
+
+	braunEditorialScroll(pal, "codex-scroll", 1160, func() {
 		// 1. Editorial Header + Segmented View Mode + Search
-		ui.Row(c.Key("codex-header")).FillWidth().AlignItems(ui.Center).Gap(12).Wrap().Children(func() {
-			ui.Column(c).Grow(1).MinWidth(240).Gap(3).Children(func() {
-				ui.Text(c, "CODEX & CHRONICLE · 准则与档案").Font("monospace").FontSize(10).FontWeight(700).TextColor(nooGold(pal)).SingleLine()
-				ui.Text(c, "准则与记忆库").FontSize(19).FontWeight(720).TextColor(pal.Ink).SingleLine()
-				ui.Text(c, "管理不可逾越的红线、权衡准则、记忆时间轴、经验库 (L2) 与工具挂载").FontSize(12).TextColor(pal.Muted)
+		ui.Row().Key("codex-header").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12), s.Wrap(true)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(240), s.Gap(3)).Children(func() {
+				ui.Text("CODEX & CHRONICLE · 准则与档案").Style(s.Font("monospace"), s.FontSize(10), s.FontWeight(700), s.TextColor(nooGold(pal)), s.SingleLine(true))
+				ui.Text("准则与记忆库").Style(s.FontSize(19), s.FontWeight(720), s.TextColor(pal.Ink), s.SingleLine(true))
+				ui.Text("管理不可逾越的红线、权衡准则、记忆时间轴、经验库 (L2) 与工具挂载").Style(s.FontSize(12), s.TextColor(pal.Muted))
 			})
 
-			braunSegmentedTabs(c, pal, "codex-view", []segTabItem{
+			braunSegmentedTabs(pal, "codex-view", []segTabItem{
 				{ID: "all", Label: "全部"},
 				{ID: "core", Label: "核心准则", Count: len(snap.overview.Principles)},
 				{ID: "knowledge", Label: "记忆与知识", Count: len(snap.overview.Memories) + len(snap.knowledge)},
 				{ID: "mounts", Label: "工具挂载", Count: len(mounts)},
 			}, p.codexSection, func(next string) {
 				p.codexSection = next
+				p.bump()
 			})
 
-			ui.Box(c).Width(220).Shrink(0).Children(func() {
-				braunInput(c, pal, "codex-search", &p.codexSearch, "搜索准则、记忆、经验或工具…")
+			ui.Box().Style(s.Width(220), s.NoShrink(true)).Children(func() {
+				braunInput(pal, "codex-search", searchSig, "搜索准则、记忆、经验或工具…").OnChange(func() {
+					p.codexSearch = searchSig.Peek()
+				})
 			})
 		})
 
-		q := strings.ToLower(strings.TrimSpace(p.codexSearch))
-
 		// 2. Personal Profile Banner (in all & core)
 		if p.codexSection == "all" || p.codexSection == "core" {
-			p.renderCodexIdentityBanner(c, pal, snap, svc)
+			p.renderCodexIdentityBanner(pal, snap)
 		}
 
-		// 3. Body Layouts
-		switch p.codexSection {
-		case "core":
-			p.renderCodexPrinciplesCard(c, pal, snap, q, svc)
-			p.renderCodexArchiveCard(c, pal, snap, svc)
-		case "knowledge":
-			ui.Row(c.Key("codex-kn-grid")).FillWidth().Gap(14).AlignItems(ui.Start).Children(func() {
-				ui.Column(c).Grow(52).Basis(0).MinWidth(360).Children(func() {
-					p.renderCodexMemoriesCard(c, pal, snap, q, svc)
+		// 3. Body Layouts — wrapped in ui.Dynamic tracking searchSig so live filtering never steals input focus
+		ui.Dynamic(func() {
+			q := strings.ToLower(strings.TrimSpace(searchSig.Get()))
+			switch p.codexSection {
+			case "core":
+				p.renderCodexPrinciplesCard(pal, snap, q)
+				p.renderCodexArchiveCard(pal, snap)
+			case "knowledge":
+				ui.Row().Key("codex-kn-grid").Style(s.Width(s.Fill), s.Gap(14), s.Align(s.Start)).Children(func() {
+					ui.Column().Style(s.Grow(52), s.Basis(0), s.MinWidth(360)).Children(func() {
+						p.renderCodexMemoriesCard(pal, snap, q)
+					})
+					ui.Column().Style(s.Grow(48), s.Basis(0), s.MinWidth(340)).Children(func() {
+						p.renderCodexKnowledgeCard(pal, snap, q)
+					})
 				})
-				ui.Column(c).Grow(48).Basis(0).MinWidth(340).Children(func() {
-					p.renderCodexKnowledgeCard(c, pal, snap, q, svc)
+			case "mounts":
+				p.renderCodexMountsCard(pal, snap, mounts, q)
+			default:
+				// "全部": Clean 2-col architectural split (Principles + Archive on left; Memories + L2 Knowledge + Tool Mounts on right)
+				ui.Row().Key("codex-all-grid").Style(s.Width(s.Fill), s.Gap(14), s.Align(s.Start)).Children(func() {
+					ui.Column().Style(s.Grow(52), s.Basis(0), s.MinWidth(380), s.Gap(14)).Children(func() {
+						p.renderCodexPrinciplesCard(pal, snap, q)
+						p.renderCodexKnowledgeCard(pal, snap, q)
+					})
+					ui.Column().Style(s.Grow(48), s.Basis(0), s.MinWidth(340), s.Gap(14)).Children(func() {
+						p.renderCodexMemoriesCard(pal, snap, q)
+						p.renderCodexMountsCard(pal, snap, mounts, q)
+						p.renderCodexArchiveCard(pal, snap)
+					})
 				})
-			})
-		case "mounts":
-			p.renderCodexMountsCard(c, pal, snap, mounts, q, svc)
-		default:
-			// "全部": Clean 2-col architectural split (Principles + Archive on left; Memories + L2 Knowledge + Tool Mounts on right)
-			ui.Row(c.Key("codex-all-grid")).FillWidth().Gap(14).AlignItems(ui.Start).Children(func() {
-				ui.Column(c).Grow(52).Basis(0).MinWidth(380).Gap(14).Children(func() {
-					p.renderCodexPrinciplesCard(c, pal, snap, q, svc)
-					p.renderCodexKnowledgeCard(c, pal, snap, q, svc)
-				})
-				ui.Column(c).Grow(48).Basis(0).MinWidth(340).Gap(14).Children(func() {
-					p.renderCodexMemoriesCard(c, pal, snap, q, svc)
-					p.renderCodexMountsCard(c, pal, snap, mounts, q, svc)
-					p.renderCodexArchiveCard(c, pal, snap, svc)
-				})
-			})
-		}
+			}
+		})
 	})
 }
 
-func (p *Page) renderCodexIdentityBanner(c *ui.Context, pal theme.Palette, snap pageSnapshot, svc ui.Services) {
+func (p *Page) renderCodexIdentityBanner(pal theme.Palette, snap pageSnapshot) {
 	id := snap.overview.Identity
 	name := firstNonEmpty(id.OwnerName, id.Name, "识海主理人")
 	tagline := firstNonEmpty(id.Tagline, id.Role, "尚未填写个人定位与座右铭")
 
-	braunCard(c, pal, "codex-identity-banner", func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Wrap().Children(func() {
-			braunNoosphereCrest(c, pal, 30)
-			ui.Column(c).Grow(1).MinWidth(200).Gap(2).Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-					ui.Text(c, "个人画像 · "+name).FontSize(14.5).FontWeight(700).TextColor(pal.Ink)
+	braunCard(pal, "codex-identity-banner", func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12), s.Wrap(true)).Children(func() {
+			braunNoosphereCrest(pal, 30)
+			ui.Column().Style(s.Grow(1), s.MinWidth(200), s.Gap(2)).Children(func() {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+					ui.Text("个人画像 · "+name).Style(s.FontSize(14.5), s.FontWeight(700), s.TextColor(pal.Ink))
 					if id.VoiceStyle != "" {
-						braunBadge(c, "语态："+truncateRunes(id.VoiceStyle, 18), nooGold(pal), nooGoldSoft(pal))
+						braunBadge("语态："+truncateRunes(id.VoiceStyle, 18), nooGold(pal), nooGoldSoft(pal))
 					}
 				})
-				ui.Text(c, tagline).FontSize(12).TextColor(pal.Muted)
+				ui.Text(tagline).Style(s.FontSize(12), s.TextColor(pal.Muted))
 			})
 
 			capLbl := "预览上下文"
 			if p.showCapsulePreview {
 				capLbl = "收起预览"
 			}
-			if braunBtn(c, pal, "codex-preview-capsule", "eye", capLbl, toneNeutral, 28).Clicked() {
+			braunBtn(pal, "codex-preview-capsule", "eye", capLbl, toneNeutral, 28).OnClick(func() {
 				p.showCapsulePreview = !p.showCapsulePreview
 				if p.showCapsulePreview && snap.capsulePreview == nil {
-					p.loadCapsulePreview(snap.activeRealmID, svc)
+					p.loadCapsulePreview(snap.activeRealmID)
 				}
-			}
-			if braunBtn(c, pal, "codex-edit-identity", "edit", "编辑画像", toneNeutral, 28).Clicked() {
+				p.bump()
+			})
+			braunBtn(pal, "codex-edit-identity", "edit", "编辑画像", toneNeutral, 28).OnClick(func() {
 				p.editingIdentity = !p.editingIdentity
 				if p.editingIdentity {
 					p.idNameBuf = id.Name
@@ -123,72 +131,81 @@ func (p *Page) renderCodexIdentityBanner(c *ui.Context, pal theme.Palette, snap 
 					p.idTaglineBuf = id.Tagline
 					p.idBioBuf = id.Bio
 					p.idVoiceBuf = id.VoiceStyle
+					p.setTextVal(sigIDName, id.Name)
+					p.setTextVal(sigIDOwner, id.OwnerName)
+					p.setTextVal(sigIDRole, id.Role)
+					p.setTextVal(sigIDTagline, id.Tagline)
+					p.setTextVal(sigIDBio, id.Bio)
+					p.setTextVal(sigIDVoice, id.VoiceStyle)
 				}
-			}
+				p.bump()
+			})
 		})
 
 		if len(id.CoreValues) > 0 {
-			ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true)).Children(func() {
 				for i, v := range id.CoreValues {
 					if i >= 6 {
 						break
 					}
-					braunBadge(c, v, pal.Emerald, pal.EmeraldSoft)
+					braunBadge(v, pal.Emerald, pal.EmeraldSoft)
 				}
 			})
 		}
 
 		if p.editingIdentity {
-			braunSubCard(c, pal, "codex-id-editor", func() {
-				ui.Row(c).FillWidth().Gap(8).Children(func() {
-					ui.Column(c).Grow(1).Gap(4).Children(func() {
-						ui.Text(c, "称呼").FontSize(11).TextColor(pal.Subtle)
-						braunInput(c, pal, "codex-id-owner", &p.idOwnerBuf, "你的称呼")
+			braunSubCard(pal, "codex-id-editor", func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.Gap(4)).Children(func() {
+						ui.Text("称呼").Style(s.FontSize(11), s.TextColor(pal.Subtle))
+						braunInput(pal, "codex-id-owner", p.textSig(sigIDOwner), "你的称呼")
 					})
-					ui.Column(c).Grow(1).Gap(4).Children(func() {
-						ui.Text(c, "表达风格").FontSize(11).TextColor(pal.Subtle)
-						braunInput(c, pal, "codex-id-voice", &p.idVoiceBuf, "如：简洁直给、结论先行")
+					ui.Column().Style(s.Grow(1), s.Gap(4)).Children(func() {
+						ui.Text("表达风格").Style(s.FontSize(11), s.TextColor(pal.Subtle))
+						braunInput(pal, "codex-id-voice", p.textSig(sigIDVoice), "如：简洁直给、结论先行")
 					})
 				})
-				braunInput(c, pal, "codex-id-tagline", &p.idTaglineBuf, "一句座右铭或长期主线…")
-				ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-					if braunBtn(c, pal, "codex-id-cancel", "", "取消", toneNeutral, 26).Clicked() {
+				braunInput(pal, "codex-id-tagline", p.textSig(sigIDTagline), "一句座右铭或长期主线…")
+				ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
+					braunBtn(pal, "codex-id-cancel", "", "取消", toneNeutral, 26).OnClick(func() {
 						p.editingIdentity = false
-					}
-					if braunBtn(c, pal, "codex-id-save", "check", "保存画像", tonePrimary, 26).Clicked() {
+						p.bump()
+					})
+					braunBtn(pal, "codex-id-save", "check", "保存画像", tonePrimary, 26).OnClick(func() {
 						updated := id
-						updated.OwnerName = strings.TrimSpace(p.idOwnerBuf)
-						updated.VoiceStyle = strings.TrimSpace(p.idVoiceBuf)
-						updated.Tagline = strings.TrimSpace(p.idTaglineBuf)
-						p.saveIdentity(updated, svc)
+						updated.OwnerName = strings.TrimSpace(p.textVal(sigIDOwner))
+						updated.VoiceStyle = strings.TrimSpace(p.textVal(sigIDVoice))
+						updated.Tagline = strings.TrimSpace(p.textVal(sigIDTagline))
+						p.saveIdentity(updated)
 						p.editingIdentity = false
-					}
+						p.bump()
+					})
 				})
 			})
 		}
 
 		if p.showCapsulePreview {
-			braunSubCard(c, pal, "codex-capsule-preview", func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-					ui.Text(c, "认知胶囊上下文预览").FontSize(12).FontWeight(650).TextColor(nooGold(pal)).Grow(1)
+			braunSubCard(pal, "codex-capsule-preview", func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.Text("认知胶囊上下文预览").Style(s.FontSize(12), s.FontWeight(650), s.TextColor(nooGold(pal)), s.Grow(1))
 					if snap.capsulePreview != nil {
-						braunMonoBadge(c, fmt.Sprintf("%d 字符 · %d 原则 · %d 记忆", snap.capsulePreview.CharCount, snap.capsulePreview.PrincipleCount, snap.capsulePreview.MemoryCount), pal.Muted, pal.WellBg)
-						if braunBtn(c, pal, "codex-copy-capsule", "copy", "复制上下文", toneGhost, 24).Clicked() {
-							copyWithToast(c, p.store, snap.capsulePreview.Text, "认知胶囊上下文")
-						}
+						braunMonoBadge(fmt.Sprintf("%d 字符 · %d 原则 · %d 记忆", snap.capsulePreview.CharCount, snap.capsulePreview.PrincipleCount, snap.capsulePreview.MemoryCount), pal.Muted, pal.WellBg)
+						braunBtn(pal, "codex-copy-capsule", "copy", "复制上下文", toneGhost, 24).OnClick(func() {
+							copyWithToast(p.store, snap.capsulePreview.Text, "认知胶囊上下文")
+						})
 					}
 				})
 				if snap.capsulePreview == nil {
-					ui.Text(c, "正在装配当前领域的识海上下文胶囊…").FontSize(12).TextColor(pal.Subtle)
+					ui.Text("正在装配当前领域的识海上下文胶囊…").Style(s.FontSize(12), s.TextColor(pal.Subtle))
 				} else {
-					ui.Text(c, truncateRunes(snap.capsulePreview.Text, 500)).Font("monospace").FontSize(11).TextColor(pal.Ink).LineHeight(1.45)
+					ui.Text(truncateRunes(snap.capsulePreview.Text, 500)).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(pal.Ink), s.LineHeight(1.45))
 				}
 			})
 		}
 	})
 }
 
-func (p *Page) renderCodexPrinciplesCard(c *ui.Context, pal theme.Palette, snap pageSnapshot, q string, svc ui.Services) {
+func (p *Page) renderCodexPrinciplesCard(pal theme.Palette, snap pageSnapshot, q string) {
 	cats := []struct{ id, label string }{
 		{"all", "全部"},
 		{"redline", "红线"},
@@ -212,82 +229,131 @@ func (p *Page) renderCodexPrinciplesCard(c *ui.Context, pal theme.Palette, snap 
 		filtered = append(filtered, pr)
 	}
 
-	braunCard(c, pal, "codex-principles-card", func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "核心准则").FontSize(15).FontWeight(700).TextColor(pal.Ink)
-					braunMonoBadge(c, fmt.Sprintf("%d 条", len(filtered)), nooGold(pal), nooGoldSoft(pal))
+	braunCard(pal, "codex-principles-card", func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Text("核心准则").Style(s.FontSize(15), s.FontWeight(700), s.TextColor(pal.Ink))
+					braunMonoBadge(fmt.Sprintf("%d 条", len(filtered)), nooGold(pal), nooGoldSoft(pal))
 				})
-				ui.Text(c, "所有推演、代写与预审都会自动检视你的红线与启发式原则").FontSize(11.5).TextColor(pal.Muted)
+				ui.Text("所有推演、代写与预审都会自动检视你的红线与启发式原则").Style(s.FontSize(11.5), s.TextColor(pal.Muted))
 			})
 			addLbl := "新建准则"
 			if p.showAddPrinciple {
 				addLbl = "收起表单"
 			}
-			if braunBtn(c, pal, "codex-add-pr-toggle", "plus", addLbl, tonePrimary, 28).Clicked() {
+			braunBtn(pal, "codex-add-pr-toggle", "plus", addLbl, tonePrimary, 28).OnClick(func() {
 				p.showAddPrinciple = !p.showAddPrinciple
 				if !p.showAddPrinciple {
 					p.editPrincipleID = ""
+					p.editPrincipleOrig = nil
+					p.prScopeUniversal = false
+				} else {
+					p.editPrincipleID = ""
+					p.editPrincipleOrig = nil
+					p.prScopeUniversal = (snap.activeRealmID == "")
 				}
-			}
+				p.bump()
+			})
 		})
 
 		// Exact 5 category filter pills: 全部 / 红线 / 启发式 / 边界 / 语态 / 价值观
-		ui.Row(c).FillWidth().Gap(5).Wrap().Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Wrap(true)).Children(func() {
 			for _, cat := range cats {
-				if braunFilterPill(c, pal, "codex-pr-cat-"+cat.id, cat.label, p.codexPrCatFilter == cat.id).Clicked() {
+				cat := cat
+				braunFilterPill(pal, "codex-pr-cat-"+cat.id, cat.label, p.codexPrCatFilter == cat.id).OnClick(func() {
 					p.codexPrCatFilter = cat.id
-				}
+					p.bump()
+				})
 			}
 		})
 
 		// Inline Add / Edit Principle Form
 		if p.showAddPrinciple {
-			braunSubCard(c, pal, "codex-pr-form", func() {
-				ui.Row(c).FillWidth().Gap(5).Wrap().Children(func() {
+			braunSubCard(pal, "codex-pr-form", func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Wrap(true), s.Align(s.Center)).Children(func() {
 					for _, cat := range cats[1:] {
-						if braunFilterPill(c, pal, "codex-pr-form-cat-"+cat.id, cat.label, p.prCategoryBuf == cat.id).Clicked() {
+						cat := cat
+						braunFilterPill(pal, "codex-pr-form-cat-"+cat.id, cat.label, p.prCategoryBuf == cat.id).OnClick(func() {
 							p.prCategoryBuf = cat.id
+							p.bump()
+						})
+					}
+					ui.Box().Style(s.Grow(1))
+					braunFilterPill(pal, "codex-pr-scope-universal", "全域通用", p.prScopeUniversal).OnClick(func() {
+						p.prScopeUniversal = true
+						p.bump()
+					})
+					if snap.activeRealmID != "" || (p.editPrincipleOrig != nil && p.editPrincipleOrig.RealmID != "") {
+						realmScopeID := snap.activeRealmID
+						if p.editPrincipleOrig != nil && p.editPrincipleOrig.RealmID != "" {
+							realmScopeID = p.editPrincipleOrig.RealmID
 						}
+						braunFilterPill(pal, "codex-pr-scope-realm", realmDisplayName(snap.overview.Realms, realmScopeID), !p.prScopeUniversal).OnClick(func() {
+							p.prScopeUniversal = false
+							p.bump()
+						})
 					}
 				})
-				braunInput(c, pal, "codex-pr-title", &p.prTitleBuf, "准则标题（如：任何对外报价须经书面确认）")
-				braunTextArea(c, pal, "codex-pr-stmt", &p.prStatementBuf, "清晰陈述这条准则的触发条件与要求…", 58)
-				braunInput(c, pal, "codex-pr-rat", &p.prRationaleBuf, "背后的原因或踩坑教训（可选）")
-				ui.Row(c).FillWidth().Justify(ui.End).Gap(6).Children(func() {
-					if braunBtn(c, pal, "codex-pr-cancel", "", "取消", toneNeutral, 26).Clicked() {
+				braunInput(pal, "codex-pr-title", p.textSig(sigPrTitle), "准则标题（如：任何对外报价须经书面确认）")
+				braunTextArea(pal, "codex-pr-stmt", p.textSig(sigPrStatement), "清晰陈述这条准则的触发条件与要求…", 58)
+				braunInput(pal, "codex-pr-rat", p.textSig(sigPrRationale), "背后的原因或踩坑教训（可选）")
+				ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(6)).Children(func() {
+					braunBtn(pal, "codex-pr-cancel", "", "取消", toneNeutral, 26).OnClick(func() {
 						p.showAddPrinciple = false
 						p.editPrincipleID = ""
-					}
+						p.editPrincipleOrig = nil
+						p.prScopeUniversal = false
+						p.bump()
+					})
 					saveLbl := "保存准则"
 					if p.editPrincipleID != "" {
 						saveLbl = "更新准则"
 					}
-					if braunBtn(c, pal, "codex-pr-save", "check", saveLbl, tonePrimary, 26).Clicked() && strings.TrimSpace(p.prTitleBuf) != "" {
-						p.upsertPrinciple(api.NoospherePrinciple{
-							ID:         p.editPrincipleID,
-							RealmID:    snap.activeRealmID,
-							Category:   p.prCategoryBuf,
-							Title:      strings.TrimSpace(p.prTitleBuf),
-							Statement:  strings.TrimSpace(p.prStatementBuf),
-							Rationale:  strings.TrimSpace(p.prRationaleBuf),
-							Confidence: 0.9,
-							Active:     true,
-						}, svc)
-					}
+					braunBtn(pal, "codex-pr-save", "check", saveLbl, tonePrimary, 26).OnClick(func() {
+						title := strings.TrimSpace(p.textVal(sigPrTitle))
+						if title == "" {
+							return
+						}
+						var next api.NoospherePrinciple
+						if p.editPrincipleID != "" && p.editPrincipleOrig != nil && p.editPrincipleOrig.ID == p.editPrincipleID {
+							// NS-08: Preserve original Confidence, Active, Tags, EvidenceCount and scope on edit.
+							next = *p.editPrincipleOrig
+							if p.prScopeUniversal {
+								next.RealmID = ""
+							} else if next.RealmID == "" {
+								next.RealmID = snap.activeRealmID
+							}
+						} else {
+							realmID := snap.activeRealmID
+							if p.prScopeUniversal {
+								realmID = ""
+							}
+							next = api.NoospherePrinciple{
+								ID:         p.editPrincipleID,
+								RealmID:    realmID,
+								Confidence: 0.9,
+								Active:     true,
+							}
+						}
+						next.Category = p.prCategoryBuf
+						next.Title = title
+						next.Statement = strings.TrimSpace(p.textVal(sigPrStatement))
+						next.Rationale = strings.TrimSpace(p.textVal(sigPrRationale))
+						p.upsertPrinciple(next)
+					})
 				})
 			})
 		}
 
 		if len(filtered) == 0 {
-			ui.Box(c).FillWidth().Padding(18, 12).Radius(9).Background(pal.WellBg).Border(1, pal.Border).Center().Children(func() {
-				ui.Text(c, "当前分类下暂无准则，点击「新建准则」沉淀第一条原则。").FontSize(12).TextColor(pal.Subtle)
+			ui.Box().Style(s.Width(s.Fill), s.Padding(18, 12), s.Radius(9), s.Background(pal.WellBg), s.BorderWidth(1), s.BorderColor(pal.Border), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Text("当前分类下暂无准则，点击「新建准则」沉淀第一条原则。").Style(s.FontSize(12), s.TextColor(pal.Subtle))
 			})
 			return
 		}
 
-		ui.Column(c).FillWidth().Gap(9).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(9)).Children(func() {
 			for _, pr := range filtered {
 				pr := pr
 				catLbl, catFg, catBg := principleCategoryMeta(pal, pr.Category)
@@ -295,48 +361,55 @@ func (p *Page) renderCodexPrinciplesCard(c *ui.Context, pal theme.Palette, snap 
 				if !pr.Active {
 					acc = pal.Subtle
 				}
-				braunAccentCard(c, pal, "codex-pr-"+pr.ID, acc, func() {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
-						braunBadge(c, catLbl, catFg, catBg)
-						ui.Text(c, pr.Title).FontSize(13).FontWeight(660).TextColor(pal.Ink).Grow(1).SingleLine().Ellipsis("…")
+				braunAccentCard(pal, "codex-pr-"+pr.ID, acc, func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
+						braunBadge(catLbl, catFg, catBg)
+						ui.Text(pr.Title).Style(s.FontSize(13), s.FontWeight(660), s.TextColor(pal.Ink), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
 						if !pr.Active {
-							braunBadge(c, "已停用", pal.Subtle, pal.WellBg)
+							braunBadge("已停用", pal.Subtle, pal.WellBg)
 						}
 						if pr.Confidence > 0 {
-							braunMiniConfidenceRing(c, pal, normalizeSyncPct(pr.Confidence), catFg)
+							braunMiniConfidenceRing(pal, normalizeSyncPct(pr.Confidence), catFg)
 						}
 					})
 					if pr.Statement != "" {
-						ui.Text(c, pr.Statement).FontSize(12.2).TextColor(pal.Ink).LineHeight(1.48)
+						ui.Text(pr.Statement).Style(s.FontSize(12.2), s.TextColor(pal.Ink), s.LineHeight(1.48))
 					}
 					if pr.Rationale != "" {
-						ui.Text(c, "依据："+pr.Rationale).FontSize(11.5).TextColor(pal.Muted).LineHeight(1.4)
+						ui.Text("依据："+pr.Rationale).Style(s.FontSize(11.5), s.TextColor(pal.Muted), s.LineHeight(1.4))
 					}
-					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 						if pr.RealmID != "" {
-							braunMonoBadge(c, realmDisplayName(snap.overview.Realms, pr.RealmID), pal.Subtle, pal.WellBg)
+							braunMonoBadge(realmDisplayName(snap.overview.Realms, pr.RealmID), pal.Subtle, pal.WellBg)
 						}
-						ui.Box(c).Grow(1)
+						ui.Box().Style(s.Grow(1))
 						togLbl := "停用"
 						if !pr.Active {
 							togLbl = "启用"
 						}
-						if braunBtn(c, pal, "pr-toggle-"+pr.ID, "", togLbl, toneGhost, 24).Clicked() {
+						braunBtn(pal, "pr-toggle-"+pr.ID, "", togLbl, toneGhost, 24).OnClick(func() {
 							upd := pr
 							upd.Active = !pr.Active
-							p.upsertPrinciple(upd, svc)
-						}
-						if braunBtn(c, pal, "pr-edit-"+pr.ID, "edit", "编辑", toneGhost, 24).Label("编辑准则 " + pr.Title).Clicked() {
+							p.upsertPrinciple(upd)
+						})
+						braunBtn(pal, "pr-edit-"+pr.ID, "edit", "编辑", toneGhost, 24).Label("编辑准则 " + pr.Title).OnClick(func() {
+							cp := pr
 							p.showAddPrinciple = true
 							p.editPrincipleID = pr.ID
+							p.editPrincipleOrig = &cp
+							p.prScopeUniversal = (strings.TrimSpace(pr.RealmID) == "")
 							p.prTitleBuf = pr.Title
 							p.prCategoryBuf = pr.Category
 							p.prStatementBuf = pr.Statement
 							p.prRationaleBuf = pr.Rationale
-						}
-						if braunBtn(c, pal, "pr-del-"+pr.ID, "trash", "删除", toneDanger, 24).Label("删除准则 " + pr.Title).Clicked() {
-							p.deletePrinciple(pr.ID, snap.activeRealmID, svc)
-						}
+							p.setTextVal(sigPrTitle, pr.Title)
+							p.setTextVal(sigPrStatement, pr.Statement)
+							p.setTextVal(sigPrRationale, pr.Rationale)
+							p.bump()
+						})
+						braunBtn(pal, "pr-del-"+pr.ID, "trash", "删除", toneDanger, 24).Label("删除准则 " + pr.Title).OnClick(func() {
+							p.deletePrinciple(pr.ID, snap.activeRealmID)
+						})
 					})
 				})
 			}
@@ -344,7 +417,7 @@ func (p *Page) renderCodexPrinciplesCard(c *ui.Context, pal theme.Palette, snap 
 	})
 }
 
-func (p *Page) renderCodexMemoriesCard(c *ui.Context, pal theme.Palette, snap pageSnapshot, q string, svc ui.Services) {
+func (p *Page) renderCodexMemoriesCard(pal theme.Palette, snap pageSnapshot, q string) {
 	kinds := []struct{ id, label string }{
 		{"all", "全部"},
 		{"decision", "决策"},
@@ -369,124 +442,181 @@ func (p *Page) renderCodexMemoriesCard(c *ui.Context, pal theme.Palette, snap pa
 		filtered = append(filtered, m)
 	}
 
-	braunCard(c, pal, "codex-memories-card", func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "记忆时间轴").FontSize(15).FontWeight(700).TextColor(pal.Ink)
-					braunMonoBadge(c, fmt.Sprintf("%d 条", len(filtered)), pal.Blue, pal.BlueSoft)
+	braunCard(pal, "codex-memories-card", func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Text("记忆时间轴").Style(s.FontSize(15), s.FontWeight(700), s.TextColor(pal.Ink))
+					braunMonoBadge(fmt.Sprintf("%d 条", len(filtered)), pal.Blue, pal.BlueSoft)
 				})
-				ui.Text(c, "按时间沉淀决策节点、洞察、事件与偏好校准").FontSize(11.5).TextColor(pal.Muted)
+				ui.Text("按时间沉淀决策节点、洞察、事件与偏好校准").Style(s.FontSize(11.5), s.TextColor(pal.Muted))
 			})
 			addLbl := "新增记忆"
 			if p.showAddCodexMem {
 				addLbl = "收起"
 			}
-			if braunBtn(c, pal, "codex-add-mem-toggle", "plus", addLbl, toneNeutral, 28).Clicked() {
+			braunBtn(pal, "codex-add-mem-toggle", "plus", addLbl, toneNeutral, 28).OnClick(func() {
 				p.showAddCodexMem = !p.showAddCodexMem
 				if !p.showAddCodexMem {
 					p.editMemID = ""
 				}
-			}
+				p.bump()
+			})
 		})
 
-		ui.Row(c).FillWidth().Gap(5).Wrap().Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Wrap(true)).Children(func() {
 			for _, k := range kinds {
-				if braunFilterPill(c, pal, "codex-mem-k-"+k.id, k.label, p.codexMemKindFilter == k.id).Clicked() {
+				k := k
+				braunFilterPill(pal, "codex-mem-k-"+k.id, k.label, p.codexMemKindFilter == k.id).OnClick(func() {
 					p.codexMemKindFilter = k.id
-				}
+					p.bump()
+				})
 			}
 		})
 
 		if p.showAddCodexMem {
-			braunSubCard(c, pal, "codex-mem-form", func() {
-				ui.Row(c).FillWidth().Gap(5).Wrap().Children(func() {
+			braunSubCard(pal, "codex-mem-form", func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Wrap(true)).Children(func() {
 					for _, k := range kinds[1:] {
-						if braunFilterPill(c, pal, "codex-mem-fk-"+k.id, k.label, p.codexMemKindBuf == k.id).Clicked() {
+						k := k
+						braunFilterPill(pal, "codex-mem-fk-"+k.id, k.label, p.codexMemKindBuf == k.id).OnClick(func() {
 							p.codexMemKindBuf = k.id
-						}
+							p.bump()
+						})
 					}
 				})
-				braunInput(c, pal, "codex-mem-title", &p.codexMemTitleBuf, "记忆标题")
-				braunTextArea(c, pal, "codex-mem-content", &p.codexMemContentBuf, "完整记录事实背景、结论或洞察…", 58)
-				ui.Row(c).FillWidth().Justify(ui.End).Gap(6).Children(func() {
-					if braunBtn(c, pal, "codex-mem-cancel", "", "取消", toneNeutral, 26).Clicked() {
+				braunInput(pal, "codex-mem-title", p.textSig(sigCodexMemTitle), "记忆标题")
+				braunTextArea(pal, "codex-mem-content", p.textSig(sigCodexMemContent), "完整记录事实背景、结论或洞察…", 58)
+				ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(6)).Children(func() {
+					braunBtn(pal, "codex-mem-cancel", "", "取消", toneNeutral, 26).OnClick(func() {
 						p.showAddCodexMem = false
 						p.editMemID = ""
-					}
-					if braunBtn(c, pal, "codex-mem-save", "check", "保存记忆", tonePrimary, 26).Clicked() && strings.TrimSpace(p.codexMemContentBuf) != "" {
-						title := strings.TrimSpace(p.codexMemTitleBuf)
-						content := strings.TrimSpace(p.codexMemContentBuf)
+						p.editMemOrig = nil
+						p.bump()
+					})
+					braunBtn(pal, "codex-mem-save", "check", "保存记忆", tonePrimary, 26).OnClick(func() {
+						content := strings.TrimSpace(p.textVal(sigCodexMemContent))
+						if content == "" {
+							return
+						}
+						title := strings.TrimSpace(p.textVal(sigCodexMemTitle))
 						if title == "" {
 							title = truncateRunes(content, 28)
 						}
+						realmID := snap.activeRealmID
 						req := api.NoosphereCaptureRequest{
 							ID:      p.editMemID,
-							RealmID: snap.activeRealmID,
+							RealmID: realmID,
 							Kind:    p.codexMemKindBuf,
 							Title:   title,
 							Content: content,
 						}
-						if p.editMemID != "" {
-							p.updateMemory(req, svc)
-						} else {
-							p.captureMemory(req, svc)
+						if p.editMemID != "" && p.editMemOrig != nil && p.editMemOrig.ID == p.editMemID {
+							if p.editMemOrig.RealmID != "" {
+								req.RealmID = p.editMemOrig.RealmID
+							}
+							req.Impact = p.editMemOrig.Impact
+							req.Status = p.editMemOrig.Status
+							req.OccurredAt = p.editMemOrig.OccurredAt
+							req.ScheduledDate = p.editMemOrig.ScheduledDate
+							req.TimeRange = p.editMemOrig.TimeRange
+							req.TimeBlocking = p.editMemOrig.TimeBlocking
+							req.Tags = append([]string(nil), p.editMemOrig.Tags...)
+							req.EntityIDs = append([]string(nil), p.editMemOrig.EntityIDs...)
+							req.Pinned = p.editMemOrig.Pinned
 						}
-					}
+						if p.editMemID != "" {
+							p.updateMemory(req)
+						} else {
+							p.captureMemory(req)
+						}
+					})
 				})
 			})
 		}
 
 		if len(filtered) == 0 {
-			ui.Box(c).FillWidth().Padding(18, 12).Radius(9).Background(pal.WellBg).Border(1, pal.Border).Center().Children(func() {
-				ui.Text(c, "暂无匹配的记忆条目。").FontSize(12).TextColor(pal.Subtle)
+			ui.Box().Style(s.Width(s.Fill), s.Padding(18, 12), s.Radius(9), s.Background(pal.WellBg), s.BorderWidth(1), s.BorderColor(pal.Border), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Text("暂无匹配的记忆条目。").Style(s.FontSize(12), s.TextColor(pal.Subtle))
 			})
 			return
 		}
 
-		ui.Column(c).FillWidth().Gap(8).Children(func() {
+		memLimit := p.codexMemLimit
+		if memLimit <= 0 {
+			memLimit = 12
+		}
+		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 			for i, m := range filtered {
-				if i >= 12 {
+				if i >= memLimit {
 					break
 				}
 				m := m
-				braunSubCard(c, pal, "codex-mem-"+m.ID, func() {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-						braunBadge(c, memoryKindLabel(m.Kind), pal.Blue, pal.BlueSoft)
-						ui.Text(c, m.Title).FontSize(13).FontWeight(650).TextColor(pal.Ink).Grow(1).SingleLine().Ellipsis("…")
+				braunSubCard(pal, "codex-mem-"+m.ID, func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+						braunBadge(memoryKindLabel(m.Kind), pal.Blue, pal.BlueSoft)
+						ui.Text(m.Title).Style(s.FontSize(13), s.FontWeight(650), s.TextColor(pal.Ink), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
 						if m.Pinned {
-							braunBadge(c, "置顶", nooGold(pal), nooGoldSoft(pal))
+							braunBadge("置顶", nooGold(pal), nooGoldSoft(pal))
 						}
 						if m.CreatedAt != "" {
-							ui.Text(c, formatCompactTime(m.CreatedAt)).Font("monospace").FontSize(10.5).TextColor(pal.Subtle).Shrink(0)
+							ui.Text(formatCompactTime(m.CreatedAt)).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(pal.Subtle), s.NoShrink(true))
 						}
 					})
 					if m.Content != "" {
-						ui.Text(c, m.Content).FontSize(12).TextColor(pal.Muted).LineHeight(1.45)
+						ui.Text(m.Content).Style(s.FontSize(12), s.TextColor(pal.Muted), s.LineHeight(1.45))
 					}
-					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 						if m.RealmID != "" {
-							braunMonoBadge(c, realmDisplayName(snap.overview.Realms, m.RealmID), pal.Subtle, pal.WellBg)
+							braunMonoBadge(realmDisplayName(snap.overview.Realms, m.RealmID), pal.Subtle, pal.WellBg)
 						}
-						ui.Box(c).Grow(1)
-						if braunBtn(c, pal, "mem-edit-"+m.ID, "edit", "编辑", toneGhost, 24).Label("编辑记忆 " + m.Title).Clicked() {
+						ui.Box().Style(s.Grow(1))
+						braunBtn(pal, "mem-edit-"+m.ID, "edit", "编辑", toneGhost, 24).Label("编辑记忆 " + m.Title).OnClick(func() {
+							cp := m
 							p.showAddCodexMem = true
 							p.editMemID = m.ID
+							p.editMemOrig = &cp
 							p.codexMemTitleBuf = m.Title
 							p.codexMemKindBuf = m.Kind
 							p.codexMemContentBuf = m.Content
-						}
-						if braunBtn(c, pal, "mem-del-"+m.ID, "trash", "删除", toneDanger, 24).Label("删除记忆 " + m.Title).Clicked() {
-							p.deleteMemory(m.ID, snap.activeRealmID, svc)
-						}
+							p.setTextVal(sigCodexMemTitle, m.Title)
+							p.setTextVal(sigCodexMemContent, m.Content)
+							p.bump()
+						})
+						braunBtn(pal, "mem-del-"+m.ID, "trash", "删除", toneDanger, 24).Label("删除记忆 " + m.Title).OnClick(func() {
+							p.deleteMemory(m.ID, snap.activeRealmID)
+						})
 					})
+				})
+			}
+			if len(filtered) > memLimit || memLimit > 12 {
+				ui.Row().Key("codex-mem-pagination").Style(s.Width(s.Fill), s.Justify(s.Center), s.Align(s.Center), s.Gap(8), s.Padding(4, 0, 0, 0)).Children(func() {
+					if len(filtered) > memLimit {
+						rem := len(filtered) - memLimit
+						braunBtn(pal, "codex-mem-load-more", "chevron-down", fmt.Sprintf("加载更多（剩余 %d 条）", rem), toneNeutral, 28).OnClick(func() {
+							p.codexMemLimit = memLimit + 20
+							p.bump()
+						})
+						if rem > 20 {
+							braunBtn(pal, "codex-mem-show-all", "", fmt.Sprintf("展开全部 (%d)", len(filtered)), toneGhost, 28).OnClick(func() {
+								p.codexMemLimit = len(filtered)
+								p.bump()
+							})
+						}
+					}
+					if memLimit > 12 {
+						braunBtn(pal, "codex-mem-collapse", "", "收起", toneGhost, 28).OnClick(func() {
+							p.codexMemLimit = 12
+							p.bump()
+						})
+					}
 				})
 			}
 		})
 	})
 }
 
-func (p *Page) renderCodexKnowledgeCard(c *ui.Context, pal theme.Palette, snap pageSnapshot, q string, svc ui.Services) {
+func (p *Page) renderCodexKnowledgeCard(pal theme.Palette, snap pageSnapshot, q string) {
 	kinds := []struct{ id, label string }{
 		{"all", "全部"},
 		{"experience", "排障经验"},
@@ -513,122 +643,149 @@ func (p *Page) renderCodexKnowledgeCard(c *ui.Context, pal theme.Palette, snap p
 		filtered = append(filtered, k)
 	}
 
-	braunCard(c, pal, "codex-knowledge-card", func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "经验库 (L2)").FontSize(15).FontWeight(700).TextColor(pal.Ink)
-					braunMonoBadge(c, fmt.Sprintf("%d 条", len(filtered)), pal.Violet, pal.VioletSoft)
+	braunCard(pal, "codex-knowledge-card", func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Text("经验库 (L2)").Style(s.FontSize(15), s.FontWeight(700), s.TextColor(pal.Ink))
+					braunMonoBadge(fmt.Sprintf("%d 条", len(filtered)), pal.Violet, pal.VioletSoft)
 				})
-				ui.Text(c, "结构化排障经验、复用模式与跨项目工程规范").FontSize(11.5).TextColor(pal.Muted)
+				ui.Text("结构化排障经验、复用模式与跨项目工程规范").Style(s.FontSize(11.5), s.TextColor(pal.Muted))
 			})
 			addLbl := "新建经验"
 			if p.showAddKnowledge {
 				addLbl = "收起"
 			}
-			if braunBtn(c, pal, "codex-add-kn-toggle", "plus", addLbl, toneNeutral, 28).Clicked() {
+			braunBtn(pal, "codex-add-kn-toggle", "plus", addLbl, toneNeutral, 28).OnClick(func() {
 				p.showAddKnowledge = !p.showAddKnowledge
 				if !p.showAddKnowledge {
 					p.editKnowledgeID = ""
 				}
-			}
+				p.bump()
+			})
 		})
 
-		ui.Row(c).FillWidth().Gap(5).Wrap().Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Wrap(true)).Children(func() {
 			for _, k := range kinds {
-				if braunFilterPill(c, pal, "codex-kn-k-"+k.id, k.label, p.codexKnKindFilter == k.id).Clicked() {
+				k := k
+				braunFilterPill(pal, "codex-kn-k-"+k.id, k.label, p.codexKnKindFilter == k.id).OnClick(func() {
 					p.codexKnKindFilter = k.id
-				}
+					p.bump()
+				})
 			}
 		})
 
 		if p.showAddKnowledge {
-			braunSubCard(c, pal, "codex-kn-form", func() {
-				ui.Row(c).FillWidth().Gap(5).Wrap().Children(func() {
+			braunSubCard(pal, "codex-kn-form", func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Wrap(true)).Children(func() {
 					for _, k := range kinds[1:] {
-						if braunFilterPill(c, pal, "codex-kn-fk-"+k.id, k.label, p.knKindBuf == k.id).Clicked() {
+						k := k
+						braunFilterPill(pal, "codex-kn-fk-"+k.id, k.label, p.knKindBuf == k.id).OnClick(func() {
 							p.knKindBuf = k.id
-						}
+							p.bump()
+						})
 					}
 				})
-				braunInput(c, pal, "codex-kn-title", &p.knTitleBuf, "经验标题（如：WASM 构建环境变量检查清单）")
-				braunInput(c, pal, "codex-kn-summary", &p.knSummaryBuf, "L0 一句话摘要")
-				braunTextArea(c, pal, "codex-kn-body", &p.knContentBuf, "详细步骤、前置条件与复现结论…", 62)
-				ui.Row(c).FillWidth().Justify(ui.End).Gap(6).Children(func() {
-					if braunBtn(c, pal, "codex-kn-cancel", "", "取消", toneNeutral, 26).Clicked() {
+				braunInput(pal, "codex-kn-title", p.textSig(sigKnTitle), "经验标题（如：WASM 构建环境变量检查清单）")
+				braunInput(pal, "codex-kn-summary", p.textSig(sigKnSummary), "L0 一句话摘要")
+				braunTextArea(pal, "codex-kn-body", p.textSig(sigKnContent), "详细步骤、前置条件与复现结论…", 62)
+				ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(6)).Children(func() {
+					braunBtn(pal, "codex-kn-cancel", "", "取消", toneNeutral, 26).OnClick(func() {
 						p.showAddKnowledge = false
 						p.editKnowledgeID = ""
-					}
-					if braunBtn(c, pal, "codex-kn-save", "check", "保存经验", tonePrimary, 26).Clicked() && strings.TrimSpace(p.knTitleBuf) != "" {
-						p.upsertKnowledge(api.NoosphereKnowledgeItem{
-							ID:        p.editKnowledgeID,
-							RealmID:   snap.activeRealmID,
-							Kind:      p.knKindBuf,
-							Title:     strings.TrimSpace(p.knTitleBuf),
-							Summary:   strings.TrimSpace(p.knSummaryBuf),
-							L0Summary: strings.TrimSpace(p.knSummaryBuf),
-							Content:   strings.TrimSpace(p.knContentBuf),
-							Body:      strings.TrimSpace(p.knContentBuf),
-							Status:    "active",
-						}, svc)
-					}
+						p.editKnowledgeOrig = nil
+						p.bump()
+					})
+					braunBtn(pal, "codex-kn-save", "check", "保存经验", tonePrimary, 26).OnClick(func() {
+						title := strings.TrimSpace(p.textVal(sigKnTitle))
+						if title == "" {
+							return
+						}
+						sum := strings.TrimSpace(p.textVal(sigKnSummary))
+						body := strings.TrimSpace(p.textVal(sigKnContent))
+						var next api.NoosphereKnowledgeItem
+						if p.editKnowledgeID != "" && p.editKnowledgeOrig != nil && p.editKnowledgeOrig.ID == p.editKnowledgeID {
+							// NS-08: Preserve original RealmID, Status (e.g. stale/superseded), Tags and provenance on edit.
+							next = *p.editKnowledgeOrig
+						} else {
+							next = api.NoosphereKnowledgeItem{
+								ID:      p.editKnowledgeID,
+								RealmID: snap.activeRealmID,
+								Status:  "active",
+							}
+						}
+						next.Kind = p.knKindBuf
+						next.Title = title
+						next.Summary = sum
+						next.L0Summary = sum
+						next.Content = body
+						next.Body = body
+						p.upsertKnowledge(next)
+					})
 				})
 			})
 		}
 
 		if len(filtered) == 0 {
-			ui.Box(c).FillWidth().Padding(18, 12).Radius(9).Background(pal.WellBg).Border(1, pal.Border).Center().Children(func() {
-				ui.Text(c, "暂无匹配的 L2 经验条目，点击「新建经验」沉淀团队与个人可复用方法。").FontSize(12).TextColor(pal.Subtle)
+			ui.Box().Style(s.Width(s.Fill), s.Padding(18, 12), s.Radius(9), s.Background(pal.WellBg), s.BorderWidth(1), s.BorderColor(pal.Border), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Text("暂无匹配的 L2 经验条目，点击「新建经验」沉淀团队与个人可复用方法。").Style(s.FontSize(12), s.TextColor(pal.Subtle))
 			})
 			return
 		}
 
-		ui.Column(c).FillWidth().Gap(8).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 			for _, k := range filtered {
 				k := k
 				expanded := p.knExpandedID == k.ID
 				stLbl, stFg, stBg := statusColors(pal, firstNonEmpty(k.Status, "active"))
 
-				braunSubCard(c, pal, "codex-kn-"+k.ID, func() {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-						braunBadge(c, knowledgeKindLabel(k.Kind), pal.Violet, pal.VioletSoft)
-						ui.Text(c, k.Title).FontSize(13).FontWeight(650).TextColor(pal.Ink).Grow(1).SingleLine().Ellipsis("…")
-						braunBadge(c, stLbl, stFg, stBg)
+				braunSubCard(pal, "codex-kn-"+k.ID, func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+						braunBadge(knowledgeKindLabel(k.Kind), pal.Violet, pal.VioletSoft)
+						ui.Text(k.Title).Style(s.FontSize(13), s.FontWeight(650), s.TextColor(pal.Ink), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
+						braunBadge(stLbl, stFg, stBg)
 					})
 					if sum := knowledgeSummaryText(k); sum != "" {
-						ui.Text(c, sum).FontSize(12).TextColor(pal.Muted).LineHeight(1.44)
+						ui.Text(sum).Style(s.FontSize(12), s.TextColor(pal.Muted), s.LineHeight(1.44))
 					}
 					if expanded {
 						if body := knowledgeBodyText(k); body != "" {
-							ui.Box(c).FillWidth().Padding(8, 10).Radius(7).Background(pal.CardBg).Border(1, pal.Border).Children(func() {
-								ui.Text(c, body).FontSize(11.8).TextColor(pal.Ink).LineHeight(1.48)
+							ui.Box().Style(s.Width(s.Fill), s.Padding(8, 10), s.Radius(7), s.Background(pal.CardBg), s.BorderWidth(1), s.BorderColor(pal.Border)).Children(func() {
+								ui.Text(body).Style(s.FontSize(11.8), s.TextColor(pal.Ink), s.LineHeight(1.48))
 							})
 						}
 					}
-					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 						expLbl := "展开正文"
 						if expanded {
 							expLbl = "收起正文"
 						}
-						if braunBtn(c, pal, "kn-exp-"+k.ID, "", expLbl, toneGhost, 24).Clicked() {
+						braunBtn(pal, "kn-exp-"+k.ID, "", expLbl, toneGhost, 24).OnClick(func() {
 							if expanded {
 								p.knExpandedID = ""
 							} else {
 								p.knExpandedID = k.ID
 							}
-						}
-						ui.Box(c).Grow(1)
-						if braunBtn(c, pal, "kn-edit-"+k.ID, "edit", "编辑", toneGhost, 24).Label("编辑经验 " + k.Title).Clicked() {
+							p.bump()
+						})
+						ui.Box().Style(s.Grow(1))
+						braunBtn(pal, "kn-edit-"+k.ID, "edit", "编辑", toneGhost, 24).Label("编辑经验 " + k.Title).OnClick(func() {
+							cp := k
 							p.showAddKnowledge = true
 							p.editKnowledgeID = k.ID
+							p.editKnowledgeOrig = &cp
 							p.knTitleBuf = k.Title
 							p.knKindBuf = firstNonEmpty(k.Kind, "experience")
 							p.knSummaryBuf = knowledgeSummaryText(k)
 							p.knContentBuf = knowledgeBodyText(k)
-						}
-						if braunBtn(c, pal, "kn-del-"+k.ID, "trash", "删除", toneDanger, 24).Label("删除经验 " + k.Title).Clicked() {
-							p.deleteKnowledge(k.ID, snap.activeRealmID, svc)
-						}
+							p.setTextVal(sigKnTitle, k.Title)
+							p.setTextVal(sigKnSummary, p.knSummaryBuf)
+							p.setTextVal(sigKnContent, p.knContentBuf)
+							p.bump()
+						})
+						braunBtn(pal, "kn-del-"+k.ID, "trash", "删除", toneDanger, 24).Label("删除经验 " + k.Title).OnClick(func() {
+							p.deleteKnowledge(k.ID, snap.activeRealmID)
+						})
 					})
 				})
 			}
@@ -636,30 +793,30 @@ func (p *Page) renderCodexKnowledgeCard(c *ui.Context, pal theme.Palette, snap p
 	})
 }
 
-func (p *Page) renderCodexMountsCard(c *ui.Context, pal theme.Palette, snap pageSnapshot, mounts []api.NoosphereToolMount, q string, svc ui.Services) {
-	p.renderToolMountCenterCard(c, pal, snap, mounts, q, "codex-tmc", svc)
+func (p *Page) renderCodexMountsCard(pal theme.Palette, snap pageSnapshot, mounts []api.NoosphereToolMount, q string) {
+	p.renderToolMountCenterCard(pal, snap, mounts, q, "codex-tmc")
 }
 
-func (p *Page) renderCodexArchiveCard(c *ui.Context, pal theme.Palette, snap pageSnapshot, svc ui.Services) {
-	braunCard(c, pal, "codex-archive-card", func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
-			ui.Column(c).Grow(1).MinWidth(200).Gap(2).Children(func() {
-				ui.Text(c, "档案与备份").FontSize(14.5).FontWeight(700).TextColor(pal.Ink)
-				ui.Text(c, fmt.Sprintf("全本地存储 · %d 节点 · %d 原则 · %d 记忆 · %d 经验", max(snap.overview.Stats.EntityCount, len(snap.overview.Entities)), max(snap.overview.Stats.PrincipleCount, len(snap.overview.Principles)), max(snap.overview.Stats.MemoryCount, len(snap.overview.Memories)), len(snap.knowledge))).FontSize(11.5).TextColor(pal.Muted)
+func (p *Page) renderCodexArchiveCard(pal theme.Palette, snap pageSnapshot) {
+	braunCard(pal, "codex-archive-card", func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(200), s.Gap(2)).Children(func() {
+				ui.Text("档案与备份").Style(s.FontSize(14.5), s.FontWeight(700), s.TextColor(pal.Ink))
+				ui.Textf("全本地存储 · %d 节点 · %d 原则 · %d 记忆 · %d 经验", max(snap.overview.Stats.EntityCount, len(snap.overview.Entities)), max(snap.overview.Stats.PrincipleCount, len(snap.overview.Principles)), max(snap.overview.Stats.MemoryCount, len(snap.overview.Memories)), len(snap.knowledge)).Style(s.FontSize(11.5), s.TextColor(pal.Muted))
 			})
-			if braunBtn(c, pal, "codex-export-json", "download", "导出 JSON", toneNeutral, 28).Clicked() {
-				p.exportVault(c, "json", svc)
-			}
-			if braunBtn(c, pal, "codex-export-md", "file-text", "导出传记 MD", toneNeutral, 28).Clicked() {
-				p.exportVault(c, "markdown", svc)
-			}
+			braunBtn(pal, "codex-export-json", "download", "导出 JSON", toneNeutral, 28).OnClick(func() {
+				p.exportVault("json")
+			})
+			braunBtn(pal, "codex-export-md", "file-text", "导出传记 MD", toneNeutral, 28).OnClick(func() {
+				p.exportVault("markdown")
+			})
 		})
 	})
 }
 
 // --- Async Codex Actions ---
 
-func (p *Page) loadCapsulePreview(realmID string, svc ui.Services) {
+func (p *Page) loadCapsulePreview(realmID string) {
 	if !canFetchClient(p.client) {
 		p.mu.Lock()
 		p.capsulePreview = &api.NoosphereCapsuleResponse{
@@ -670,7 +827,7 @@ func (p *Page) loadCapsulePreview(realmID string, svc ui.Services) {
 			Text:           "# 识海认知胶囊（本地预览）\n已载入当前领域的个人画像、核心红线与高权重记忆摘要。",
 		}
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -681,21 +838,22 @@ func (p *Page) loadCapsulePreview(realmID string, svc ui.Services) {
 			if p.store != nil {
 				p.store.PushToast("读取上下文胶囊失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
 		cp := capResp
 		p.capsulePreview = &cp
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 	}()
 }
 
-func (p *Page) exportVault(c *ui.Context, format string, svc ui.Services) {
+func (p *Page) exportVault(format string) {
+	c := ui.Current()
 	if !canFetchClient(p.client) {
 		raw, _ := json.MarshalIndent(p.snapshot().overview, "", "  ")
-		copyWithToast(c, p.store, string(raw), "识海档案备份")
+		copyWithToastCtx(c, p.store, string(raw), "识海档案备份")
 		return
 	}
 	go func() {
@@ -706,7 +864,7 @@ func (p *Page) exportVault(c *ui.Context, format string, svc ui.Services) {
 			if p.store != nil {
 				p.store.PushToast("导出识海档案失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		out := res.Markdown
@@ -714,17 +872,19 @@ func (p *Page) exportVault(c *ui.Context, format string, svc ui.Services) {
 			b, _ := json.MarshalIndent(res.Vault, "", "  ")
 			out = string(b)
 		}
-		if out != "" {
-			svc.WriteClipboard(out)
+		if out != "" && c != nil {
+			c.Post(func() {
+				c.WriteClipboard(out)
+			})
 		}
 		if p.store != nil {
 			p.store.PushToast("已导出识海档案并复制到剪贴板", state.ToastSuccess, 3*time.Second)
 		}
-		svc.Invalidate()
+		p.notifyUI()
 	}()
 }
 
-func (p *Page) upsertPrinciple(pr api.NoospherePrinciple, svc ui.Services) {
+func (p *Page) upsertPrinciple(pr api.NoospherePrinciple) {
 	if !canFetchClient(p.client) {
 		if pr.ID == "" {
 			pr.ID = fmt.Sprintf("pr-local-%d", time.Now().UnixNano())
@@ -743,7 +903,7 @@ func (p *Page) upsertPrinciple(pr api.NoospherePrinciple, svc ui.Services) {
 		}
 		p.clearPrincipleForm = true
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -754,7 +914,7 @@ func (p *Page) upsertPrinciple(pr api.NoospherePrinciple, svc ui.Services) {
 			if p.store != nil {
 				p.store.PushToast("保存准则失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
@@ -774,11 +934,12 @@ func (p *Page) upsertPrinciple(pr api.NoospherePrinciple, svc ui.Services) {
 		if p.store != nil {
 			p.store.PushToast("已保存准则", state.ToastSuccess, 2*time.Second)
 		}
-		p.loadOverview(pr.RealmID, svc)
+		p.notifyUI()
+		p.loadOverview(p.currentActiveRealmID())
 	}()
 }
 
-func (p *Page) deletePrinciple(id, realmID string, svc ui.Services) {
+func (p *Page) deletePrinciple(id, realmID string) {
 	if !canFetchClient(p.client) {
 		p.mu.Lock()
 		next := make([]api.NoospherePrinciple, 0, len(p.overview.Principles))
@@ -789,7 +950,7 @@ func (p *Page) deletePrinciple(id, realmID string, svc ui.Services) {
 		}
 		p.overview.Principles = next
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -799,7 +960,7 @@ func (p *Page) deletePrinciple(id, realmID string, svc ui.Services) {
 			if p.store != nil {
 				p.store.PushToast("删除准则失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
@@ -814,11 +975,12 @@ func (p *Page) deletePrinciple(id, realmID string, svc ui.Services) {
 		if p.store != nil {
 			p.store.PushToast("已删除准则", state.ToastSuccess, 2*time.Second)
 		}
-		p.loadOverview(realmID, svc)
+		p.notifyUI()
+		p.loadOverview(p.currentActiveRealmID())
 	}()
 }
 
-func (p *Page) updateMemory(req api.NoosphereCaptureRequest, svc ui.Services) {
+func (p *Page) updateMemory(req api.NoosphereCaptureRequest) {
 	if !canFetchClient(p.client) {
 		p.mu.Lock()
 		for i := range p.overview.Memories {
@@ -830,7 +992,7 @@ func (p *Page) updateMemory(req api.NoosphereCaptureRequest, svc ui.Services) {
 		}
 		p.clearCaptureForm = true
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -841,7 +1003,7 @@ func (p *Page) updateMemory(req api.NoosphereCaptureRequest, svc ui.Services) {
 			if p.store != nil {
 				p.store.PushToast("更新记忆失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
@@ -855,11 +1017,12 @@ func (p *Page) updateMemory(req api.NoosphereCaptureRequest, svc ui.Services) {
 		if p.store != nil {
 			p.store.PushToast("已更新记忆", state.ToastSuccess, 2*time.Second)
 		}
-		p.loadOverview(req.RealmID, svc)
+		p.notifyUI()
+		p.loadOverview(p.currentActiveRealmID())
 	}()
 }
 
-func (p *Page) deleteMemory(id, realmID string, svc ui.Services) {
+func (p *Page) deleteMemory(id, realmID string) {
 	if !canFetchClient(p.client) {
 		p.mu.Lock()
 		next := make([]api.NoosphereMemory, 0, len(p.overview.Memories))
@@ -870,7 +1033,7 @@ func (p *Page) deleteMemory(id, realmID string, svc ui.Services) {
 		}
 		p.overview.Memories = next
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -880,7 +1043,7 @@ func (p *Page) deleteMemory(id, realmID string, svc ui.Services) {
 			if p.store != nil {
 				p.store.PushToast("删除记忆失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
@@ -895,11 +1058,12 @@ func (p *Page) deleteMemory(id, realmID string, svc ui.Services) {
 		if p.store != nil {
 			p.store.PushToast("已删除记忆", state.ToastSuccess, 2*time.Second)
 		}
-		p.loadOverview(realmID, svc)
+		p.notifyUI()
+		p.loadOverview(p.currentActiveRealmID())
 	}()
 }
 
-func (p *Page) upsertKnowledge(item api.NoosphereKnowledgeItem, svc ui.Services) {
+func (p *Page) upsertKnowledge(item api.NoosphereKnowledgeItem) {
 	if !canFetchClient(p.client) {
 		if item.ID == "" {
 			item.ID = fmt.Sprintf("kn-local-%d", time.Now().UnixNano())
@@ -918,7 +1082,7 @@ func (p *Page) upsertKnowledge(item api.NoosphereKnowledgeItem, svc ui.Services)
 		}
 		p.clearKnowledgeForm = true
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -929,7 +1093,7 @@ func (p *Page) upsertKnowledge(item api.NoosphereKnowledgeItem, svc ui.Services)
 			if p.store != nil {
 				p.store.PushToast("保存经验失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
@@ -949,11 +1113,12 @@ func (p *Page) upsertKnowledge(item api.NoosphereKnowledgeItem, svc ui.Services)
 		if p.store != nil {
 			p.store.PushToast("已保存经验条目", state.ToastSuccess, 2*time.Second)
 		}
-		p.loadCodex(item.RealmID, svc)
+		p.notifyUI()
+		p.loadCodex(p.currentActiveRealmID())
 	}()
 }
 
-func (p *Page) deleteKnowledge(id, realmID string, svc ui.Services) {
+func (p *Page) deleteKnowledge(id, realmID string) {
 	if !canFetchClient(p.client) {
 		p.mu.Lock()
 		next := make([]api.NoosphereKnowledgeItem, 0, len(p.knowledge))
@@ -964,7 +1129,7 @@ func (p *Page) deleteKnowledge(id, realmID string, svc ui.Services) {
 		}
 		p.knowledge = next
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -974,7 +1139,7 @@ func (p *Page) deleteKnowledge(id, realmID string, svc ui.Services) {
 			if p.store != nil {
 				p.store.PushToast("删除经验失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
@@ -989,11 +1154,12 @@ func (p *Page) deleteKnowledge(id, realmID string, svc ui.Services) {
 		if p.store != nil {
 			p.store.PushToast("已删除经验条目", state.ToastSuccess, 2*time.Second)
 		}
-		p.loadCodex(realmID, svc)
+		p.notifyUI()
+		p.loadCodex(p.currentActiveRealmID())
 	}()
 }
 
-func (p *Page) upsertMount(mount api.NoosphereToolMount, svc ui.Services) {
+func (p *Page) upsertMount(mount api.NoosphereToolMount) {
 	if !canFetchClient(p.client) {
 		if mount.ID == "" {
 			mount.ID = fmt.Sprintf("mount-local-%d", time.Now().UnixNano())
@@ -1011,7 +1177,7 @@ func (p *Page) upsertMount(mount api.NoosphereToolMount, svc ui.Services) {
 			p.mounts = append([]api.NoosphereToolMount{mount}, p.mounts...)
 		}
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -1022,7 +1188,7 @@ func (p *Page) upsertMount(mount api.NoosphereToolMount, svc ui.Services) {
 			if p.store != nil {
 				p.store.PushToast("更新挂载失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
@@ -1041,11 +1207,11 @@ func (p *Page) upsertMount(mount api.NoosphereToolMount, svc ui.Services) {
 		if p.store != nil {
 			p.store.PushToast("已保存工具挂载", state.ToastSuccess, 2*time.Second)
 		}
-		p.notifyUI(svc)
+		p.notifyUI()
 	}()
 }
 
-func (p *Page) deleteMount(id, realmID string, svc ui.Services) {
+func (p *Page) deleteMount(id, realmID string) {
 	if !canFetchClient(p.client) {
 		p.mu.Lock()
 		next := make([]api.NoosphereToolMount, 0, len(p.mounts))
@@ -1056,7 +1222,7 @@ func (p *Page) deleteMount(id, realmID string, svc ui.Services) {
 		}
 		p.mounts = next
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -1066,7 +1232,7 @@ func (p *Page) deleteMount(id, realmID string, svc ui.Services) {
 			if p.store != nil {
 				p.store.PushToast("移除挂载失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
@@ -1078,6 +1244,7 @@ func (p *Page) deleteMount(id, realmID string, svc ui.Services) {
 		}
 		p.mounts = next
 		p.mu.Unlock()
-		p.loadCodex(realmID, svc)
+		p.notifyUI()
+		p.loadCodex(p.currentActiveRealmID())
 	}()
 }

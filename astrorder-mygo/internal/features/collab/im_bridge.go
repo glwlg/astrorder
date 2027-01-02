@@ -2,10 +2,12 @@ package collab
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -25,7 +27,7 @@ func (p *Page) loadIMBridge(force bool) {
 	p.imLoading = true
 	p.imError = ""
 	p.mu.Unlock()
-	p.invalidate()
+	p.notify()
 
 	go func() {
 		ctx, cancel := apiCtx()
@@ -46,7 +48,7 @@ func (p *Page) loadIMBridge(force bool) {
 			}
 		}
 		p.mu.Unlock()
-		p.invalidate()
+		p.notify()
 	}()
 }
 
@@ -56,19 +58,35 @@ func (p *Page) hydrateIMFormsLocked(ov api.IMBridgeOverview) {
 	if cfg == nil {
 		return
 	}
-	if v, ok := cfg["default_push_channel"].(string); ok {
+	settingsSrc := cfg
+	if nested, ok := cfg["settings"].(map[string]any); ok && nested != nil {
+		settingsSrc = nested
+	}
+	if v, ok := settingsSrc["default_push_channel"].(string); ok {
+		p.imDefaultPushChannel = v
+	} else if v, ok := cfg["default_push_channel"].(string); ok {
 		p.imDefaultPushChannel = v
 	}
-	if v, ok := cfg["default_bot_id"].(string); ok {
+	if v, ok := settingsSrc["default_bot_id"].(string); ok {
+		p.imDefaultBotID = v
+	} else if v, ok := cfg["default_bot_id"].(string); ok {
 		p.imDefaultBotID = v
 	}
-	if v, ok := cfg["default_session_key"].(string); ok {
+	if v, ok := settingsSrc["default_session_key"].(string); ok {
+		p.imDefaultSessionKey = v
+	} else if v, ok := cfg["default_session_key"].(string); ok {
 		p.imDefaultSessionKey = v
 	}
-	if v, ok := cfg["auto_forward_images"].(bool); ok {
+	if v, ok := settingsSrc["auto_forward_images"].(bool); ok {
+		p.imAutoForwardImages = v
+	} else if v, ok := cfg["auto_forward_images"].(bool); ok {
 		p.imAutoForwardImages = v
 	}
-	if notif, ok := cfg["notifications"].(map[string]any); ok {
+	notif, ok := settingsSrc["notifications"].(map[string]any)
+	if !ok || notif == nil {
+		notif, _ = cfg["notifications"].(map[string]any)
+	}
+	if notif != nil {
 		if v, ok := notif["enabled"].(bool); ok {
 			p.imNotifyEnabled = v
 		}
@@ -172,29 +190,29 @@ func imChannelLabel(ch string) string {
 	}
 }
 
-func imChannelMeta(ch string, pal theme.Palette) (short, sub string, fg, bg ui.Color) {
+func imChannelMeta(ch string, pal theme.Palette) (short, sub string, fg, bg style.Color) {
 	switch strings.ToLower(strings.TrimSpace(ch)) {
 	case "wechat":
 		if pal.Dark {
-			return "微", "官方 iLink Bot", ui.RGB(94, 224, 146), ui.RGB(20, 52, 34)
+			return "微", "官方 iLink Bot", style.RGB(94, 224, 146), style.RGB(20, 52, 34)
 		}
-		return "微", "官方 iLink Bot", ui.RGB(7, 158, 78), ui.RGB(232, 248, 238)
+		return "微", "官方 iLink Bot", style.RGB(7, 158, 78), style.RGB(232, 248, 238)
 	case "dingtalk":
 		if pal.Dark {
-			return "钉", "Stream 机器人", ui.RGB(116, 178, 255), ui.RGB(24, 42, 72)
+			return "钉", "Stream 机器人", style.RGB(116, 178, 255), style.RGB(24, 42, 72)
 		}
-		return "钉", "Stream 机器人", ui.RGB(22, 119, 255), ui.RGB(235, 244, 255)
+		return "钉", "Stream 机器人", style.RGB(22, 119, 255), style.RGB(235, 244, 255)
 	case "telegram":
 		if pal.Dark {
-			return "TG", "Bot API 长轮询", ui.RGB(108, 206, 248), ui.RGB(20, 48, 66)
+			return "TG", "Bot API 长轮询", style.RGB(108, 206, 248), style.RGB(20, 48, 66)
 		}
-		return "TG", "Bot API 长轮询", ui.RGB(14, 134, 196), ui.RGB(234, 247, 254)
+		return "TG", "Bot API 长轮询", style.RGB(14, 134, 196), style.RGB(234, 247, 254)
 	default:
 		return "IM", "外部通道", pal.Orange, pal.OrangeSoft
 	}
 }
 
-func imStateBadge(stateStr string, pal theme.Palette) (label string, fg, bg ui.Color) {
+func imStateBadge(stateStr string, pal theme.Palette) (label string, fg, bg style.Color) {
 	switch strings.ToLower(strings.TrimSpace(stateStr)) {
 	case "connected":
 		return "在线", pal.Emerald, pal.EmeraldSoft
@@ -211,7 +229,7 @@ func imStateBadge(stateStr string, pal theme.Palette) (label string, fg, bg ui.C
 	}
 }
 
-func qrStatusLabel(status string, pal theme.Palette) (string, ui.Color, ui.Color) {
+func qrStatusLabel(status string, pal theme.Palette) (string, style.Color, style.Color) {
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "wait", "waiting":
 		return "等待微信扫码…", pal.Blue, pal.BlueSoft
@@ -242,23 +260,55 @@ var imQuickCommands = []struct {
 
 const imBridgeMaxW float32 = 1200
 
-func imCard(c *ui.Context, pal theme.Palette, key string, fn func()) {
-	ui.Column(c).
+func imCard(pal theme.Palette, key string, fn func()) {
+	ui.Column().
 		Key(key).
-		FillWidth().
-		Padding(18, 20).
-		Gap(12).
-		Radius(13).
-		Background(pal.CardBg).
-		Border(1, pal.Border).
+		Style(style.Width(style.Fill), style.Padding(18, 20), style.Gap(12), style.Radius(13), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 		Children(fn)
 }
 
-func imAccentBar(c *ui.Context, col ui.Color) {
-	ui.Box(c).Size(3.5, 14).Radius(99).Background(col).Shrink(0)
+func imAccentBar(col style.Color) {
+	ui.Box().Style(style.Width(3.5), style.Height(14), style.Radius(99), style.Background(col), style.NoShrink(true))
 }
 
-func (p *Page) renderIMBridgeTab(c *ui.Context, pal theme.Palette) {
+func imSubmitBtn(pal theme.Palette, key, iconName, label string, busy, ready bool) ui.Element {
+	visualDisabled := busy || !ready
+	bg := pal.Orange
+	fg := pal.SubmitInk
+	if visualDisabled {
+		bg = pal.SubmitDisabled
+		fg = pal.Subtle
+	}
+	attrs := []style.Attr{
+		style.Height(30),
+		style.Padding(0, 12),
+		style.Gap(5),
+		style.Align(style.Center),
+		style.Radius(8),
+		style.Background(bg),
+		style.NoShrink(true),
+	}
+	if !visualDisabled {
+		attrs = append(attrs,
+			style.Cursor(style.CursorPointer),
+			style.Hover(style.Opacity(0.92)),
+		)
+	}
+	el := ui.ButtonBase().
+		Key(key).
+		Style(attrs...).
+		Label(label).
+		Disabled(busy)
+	el.Children(func() {
+		if iconName != "" {
+			svgIcon(iconName, 13, fg)
+		}
+		ui.Text(label).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(fg), style.SingleLine(true))
+	})
+	return el
+}
+
+func (p *Page) renderIMBridgeTab(pal theme.Palette, availW float32) {
 	p.mu.RLock()
 	ov := p.imOverview
 	imErr := p.imError
@@ -297,50 +347,39 @@ func (p *Page) renderIMBridgeTab(c *ui.Context, pal theme.Palette) {
 		}
 	}
 
-	availW, _ := c.Size()
 	threeColStrip := availW == 0 || availW >= 820
 	wideSplit := availW == 0 || availW >= 960
 
-	ui.Column(c).Key("collab-im-bridge-root").Fill().MinWidth(0).MinHeight(0).Background(pal.CanvasBg).Children(func() {
+	ui.Column().Key("collab-im-bridge-root").Style(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0), style.Background(pal.CanvasBg)).Children(func() {
 		// === Full-Bleed Editorial Masthead with Centered MaxWidth(1200) Inner Rail ===
-		ui.Column(c).
+		ui.Column().
 			Key("im-bridge-masthead").
-			FillWidth().
-			AlignItems(ui.Center).
-			Padding(16, 24).
-			Background(pal.CardBg).
-			BorderWidth(0, 0, 1, 0).
-			BorderColor(pal.Border).
-			Shrink(0).
+			Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(16, 24), style.Background(pal.CardBg), style.BorderColor(pal.Border), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 			Children(func() {
-				ui.Row(c).
+				ui.Row().
 					Key("im-bridge-masthead-inner").
-					FillWidth().
-					MaxWidth(imBridgeMaxW).
-					Gap(16).
-					AlignItems(ui.Center).
-					Wrap().
+					Style(style.Width(style.Fill), style.MaxWidth(imBridgeMaxW), style.Gap(16), style.Align(style.Center), style.Wrap(true)).
 					Children(func() {
-						ui.Row(c).Gap(12).AlignItems(ui.Center).Grow(1).MinWidth(260).Children(func() {
-							ui.Box(c).Size(38, 38).Radius(10).Background(pal.OrangeSoft).Border(1, pal.Border).Center().Shrink(0).Children(func() {
-								skeuoIcon(c, "channels", "wifi", 22, pal.Orange)
+						ui.Row().Style(style.Gap(12), style.Align(style.Center), style.Grow(1), style.MinWidth(260)).Children(func() {
+							ui.Box().Style(style.Width(38), style.Height(38), style.Radius(10), style.Background(pal.OrangeSoft), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+								skeuoIcon("channels", "wifi", 22, pal.Orange)
 							})
-							ui.Column(c).Gap(3).Grow(1).MinWidth(0).Children(func() {
-								ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-									ui.Text(c, "消息通道").FontSize(18).FontWeight(750).TextColor(pal.Ink).SingleLine()
+							ui.Column().Style(style.Gap(3), style.Grow(1), style.MinWidth(0)).Children(func() {
+								ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+									ui.Text("消息通道").Style(style.FontSize(18), style.FontWeight(750), style.TextColor(pal.Ink), style.SingleLine(true))
 									onFg, onBg := pal.Muted, pal.WellBg
 									if onlineCount > 0 {
 										onFg, onBg = pal.Emerald, pal.EmeraldSoft
 									}
-									statusPill(c, pal, fmt.Sprintf("%d / 3 在线", onlineCount), onFg, onBg, true)
+									statusPill(pal, fmt.Sprintf("%d / 3 在线", onlineCount), onFg, onBg, true)
 								})
-								ui.Text(c, "通过微信、钉钉或 Telegram 远程操控星序、路由专才 Bot 与接收主动推送").FontSize(12).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+								ui.Text("通过微信、钉钉或 Telegram 远程操控星序、路由专才 Bot 与接收主动推送").Style(style.FontSize(12), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 							})
 						})
 
 						// 3-Segment Tab Bar + Refresh Action (aligned cleanly to right rail)
-						ui.Row(c).Gap(10).AlignItems(ui.Center).Shrink(0).Children(func() {
-							ui.Row(c).Padding(3, 3).Gap(3).Radius(10).Background(pal.WellBg).Border(1, pal.Border).AlignItems(ui.Center).Shrink(0).Children(func() {
+						ui.Row().Style(style.Gap(10), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+							ui.Row().Style(style.Padding(3, 3), style.Gap(3), style.Radius(10), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 								tabs := []struct {
 									ID    string
 									Label string
@@ -353,83 +392,85 @@ func (p *Page) renderIMBridgeTab(c *ui.Context, pal theme.Palette) {
 								for _, tb := range tabs {
 									tb := tb
 									active := p.imActiveTab == tb.ID
-									btn := ui.ButtonBase(c).
-										Key("im-tab-" + tb.ID).
-										Height(28).
-										Padding(0, 12).
-										Gap(5).
-										AlignItems(ui.Center).
-										Radius(7).
-										Cursor(ui.CursorPointer).
-										Label(tb.Label).
-										Checked(active).
-										Shrink(0)
-									if active {
-										btn.Background(pal.CardBg).Border(1, pal.BorderStrong)
-									} else if btn.Hovered() {
-										btn.Background(pal.CardHover)
+									btnAttrs := []style.Attr{
+										style.Height(28),
+										style.Padding(0, 12),
+										style.Gap(5),
+										style.Align(style.Center),
+										style.Radius(7),
+										style.BorderWidth(1),
+										style.Cursor(style.CursorPointer),
+										style.NoShrink(true),
 									}
+									if active {
+										btnAttrs = append(btnAttrs, style.Background(pal.CardBg), style.BorderColor(pal.BorderStrong))
+									} else {
+										btnAttrs = append(btnAttrs,
+											style.BorderColor(style.Transparent),
+											style.Hover(style.Background(pal.CardHover), style.BorderColor(style.Transparent)),
+										)
+									}
+									btn := ui.ButtonBase().
+										Key("im-tab-" + tb.ID).
+										Style(btnAttrs...).
+										Label(tb.Label).
+										Checked(active)
+
 									btn.Children(func() {
 										fg := pal.Muted
+										weight := style.Weight(550)
 										if active {
 											fg = pal.Ink
+											weight = style.Weight(700)
 										}
-										t := ui.Text(c, tb.Label).FontSize(12).TextColor(fg).SingleLine()
-										if active {
-											t.FontWeight(700)
-										} else {
-											t.FontWeight(550)
-										}
+										ui.Text(tb.Label).Style(style.FontSize(12), style.FontWeight(weight), style.TextColor(fg), style.SingleLine(true))
 										if tb.Count > 0 {
-											ui.Box(c).Padding(0, 5).Radius(99).Background(pal.WellBg).Shrink(0).Children(func() {
-												ui.Text(c, fmt.Sprintf("%d", tb.Count)).Font("monospace").FontSize(10).FontWeight(700).TextColor(pal.Muted).SingleLine()
+											ui.Box().Style(style.Padding(0, 5), style.Radius(99), style.Background(pal.WellBg), style.NoShrink(true)).Children(func() {
+												ui.Textf("%d", tb.Count).Style(style.Font("monospace"), style.FontSize(10), style.FontWeight(700), style.TextColor(pal.Muted), style.SingleLine(true))
 											})
 										}
 									})
-									if btn.Clicked() {
+									btn.OnClick(func() {
 										p.imActiveTab = tb.ID
-									}
+										p.bump()
+									})
 								}
 							})
 
-							refBtn := keycapBtn(c, pal, "im-bridge-refresh", "refresh", "刷新", "刷新消息通道状态与收发日志", imLoading)
-							if refBtn.Clicked() {
+							refBtn := keycapBtn(pal, "im-bridge-refresh", "refresh", "刷新", "刷新消息通道状态与收发日志", imLoading)
+							refBtn.OnClick(func() {
 								p.loadIMBridge(true)
-							}
+							})
 						})
 					})
 			})
 
 		// === Centered Scrollable Body (MaxWidth(1200) symmetrically aligned with masthead) ===
-		ui.Scroll(c).Key("collab-im-bridge-scroll-" + p.imActiveTab).Grow(1).FillWidth().MinHeight(0).Children(func() {
-			ui.Column(c).
+		ui.ScrollView().Key("collab-im-bridge-scroll-"+p.imActiveTab).Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
+			ui.Column().
 				Key("im-bridge-body-center").
-				FillWidth().
-				AlignItems(ui.Center).
-				Padding(22, 24, 40, 24).
+				Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(22, 24, 40, 24)).
 				Children(func() {
-					ui.Column(c).
+					ui.Column().
 						Key("im-bridge-container").
-						FillWidth().
-						MaxWidth(imBridgeMaxW).
-						Gap(18).
+						Style(style.Width(style.Fill), style.MaxWidth(imBridgeMaxW), style.Gap(18)).
 						Children(func() {
-							renderErrorBanner(c, pal, imErr)
+							renderErrorBanner(pal, imErr)
 
 							if imLoading && !ov.PluginEnabled && len(ov.Channels) == 0 {
-								ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-									theme.LiveSpinner(c, pal, 15)
-									ui.Text(c, "正在加载消息通道与路由状态…").FontSize(12.5).TextColor(pal.Muted)
+								ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+									theme.LiveSpinner(pal, 15)
+									ui.Text("正在加载消息通道与路由状态…").Style(style.FontSize(12.5), style.TextColor(pal.Muted))
 								})
 							}
 
 							switch p.imActiveTab {
 							case "routing":
-								p.renderIMRoutingTab(c, pal, ov, busy, wideSplit)
+								p.renderIMRoutingTab(pal, ov, busy, wideSplit)
 							case "activity":
-								p.renderIMActivityTab(c, pal, ov, busy, sendRes, sendOK, wideSplit)
+								p.renderIMActivityTab(pal, ov, busy, sendRes, sendOK, wideSplit)
 							default:
-								p.renderIMChannelsTab(c, pal, chanMap, ov, qrSess, qrBmp, qrPolling, busy, testRes, testOK, threeColStrip, wideSplit)
+								p.renderIMChannelsTab(pal, chanMap, ov, qrSess, qrBmp, qrPolling, busy, testRes, testOK, threeColStrip, wideSplit)
 							}
 						})
 				})
@@ -438,7 +479,6 @@ func (p *Page) renderIMBridgeTab(c *ui.Context, pal theme.Palette) {
 }
 
 func (p *Page) renderIMChannelsTab(
-	c *ui.Context,
 	pal theme.Palette,
 	chanMap map[string]api.IMChannelStatus,
 	ov api.IMBridgeOverview,
@@ -451,92 +491,99 @@ func (p *Page) renderIMChannelsTab(
 	wideSplit bool,
 ) {
 	// 1. 3-Column Equal-Width Channel Selector Strip (1:1 ImBridgePage.tsx)
+	c := ui.Current()
 	if threeColStrip {
-		ui.Row(c).Key("im-channel-strip").FillWidth().Gap(14).AlignItems(ui.Stretch).Children(func() {
+		ui.Row().Key("im-channel-strip").Style(style.Width(style.Fill), style.Gap(14), style.Align(style.Stretch)).Children(func() {
 			for _, id := range []string{"wechat", "dingtalk", "telegram"} {
-				p.renderIMChannelSelectorCard(c, pal, chanMap[id], p.imSelectedChannel == id, true)
+				p.renderIMChannelSelectorCard(pal, chanMap[id], p.imSelectedChannel == id, true)
 			}
 		})
 	} else {
-		ui.Column(c).Key("im-channel-strip").FillWidth().Gap(10).Children(func() {
+		ui.Column().Key("im-channel-strip").Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
 			for _, id := range []string{"wechat", "dingtalk", "telegram"} {
-				p.renderIMChannelSelectorCard(c, pal, chanMap[id], p.imSelectedChannel == id, false)
+				p.renderIMChannelSelectorCard(pal, chanMap[id], p.imSelectedChannel == id, false)
 			}
 		})
 	}
 
 	// 2. Proportional 2-Column Main Grid (~1.5fr Inspector | ~1fr Operational Sidecards)
 	renderLeftInspector := func() {
-		p.renderIMChannelEditor(c, pal, chanMap[p.imSelectedChannel], qrSess, qrBmp, qrPolling, busy, testRes, testOK)
+		p.renderIMChannelEditor(pal, chanMap[p.imSelectedChannel], qrSess, qrBmp, qrPolling, busy, testRes, testOK)
 	}
 
 	renderRightSidecards := func() {
 		// Sidecard 1: Global Active Notifications
-		imCard(c, pal, "im-side-notify", func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Padding(0, 0, 10, 0).BorderWidth(0, 0, 1, 0).BorderColor(pal.Border).Children(func() {
+		imCard(pal, "im-side-notify", func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Padding(0, 0, 10, 0), style.BorderColor(pal.Border), style.BorderWidth(0, 0, 1, 0)).Children(func() {
 				barCol := pal.Amber
 				if p.imNotifyEnabled {
 					barCol = pal.Emerald
 				}
-				imAccentBar(c, barCol)
-				ui.Text(c, "全局主动通知").FontSize(13.5).FontWeight(700).TextColor(pal.Ink).Grow(1)
-				if braunTogglePill(c, pal, "im-quick-notify-toggle", func() string {
-					if p.imNotifyEnabled {
-						return "已开启"
-					}
-					return "已关闭"
-				}(), p.imNotifyEnabled) {
-					p.imNotifyEnabled = !p.imNotifyEnabled
+				imAccentBar(barCol)
+				ui.Text("全局主动通知").Style(style.FontSize(13.5), style.FontWeight(700), style.TextColor(pal.Ink), style.Grow(1))
+				notifyLbl := "已关闭"
+				if p.imNotifyEnabled {
+					notifyLbl = "已开启"
 				}
+				braunTogglePill(pal, "im-quick-notify-toggle", notifyLbl, p.imNotifyEnabled, func() {
+					p.imNotifyEnabled = !p.imNotifyEnabled
+					p.saveIMGlobalSettings()
+				})
 			})
-			ui.Row(c).FillWidth().Padding(9, 11).Gap(6).Wrap().AlignItems(ui.Center).Radius(9).Background(pal.CanvasBg).Border(1, pal.Border).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Padding(9, 11), style.Gap(6), style.Wrap(true), style.Align(style.Center), style.Radius(9), style.Background(pal.CanvasBg), style.BorderWidth(1), style.BorderColor(pal.Border)).Children(func() {
 				if p.imNotifyEnabled {
 					if p.imForwardApprovals {
-						statusPill(c, pal, "审批等待", pal.Amber, pal.AmberSoft, true)
+						statusPill(pal, "审批等待", pal.Amber, pal.AmberSoft, true)
 					}
 					if p.imForwardFailures {
-						statusPill(c, pal, "任务失败", pal.Red, pal.RedSoft, true)
+						statusPill(pal, "任务失败", pal.Red, pal.RedSoft, true)
 					}
 					if p.imForwardCompletions {
-						statusPill(c, pal, "任务完成", pal.Emerald, pal.EmeraldSoft, true)
+						statusPill(pal, "任务完成", pal.Emerald, pal.EmeraldSoft, true)
 					}
 					if !p.imForwardApprovals && !p.imForwardFailures && !p.imForwardCompletions {
-						ui.Text(c, "未勾选事件提醒类型").FontSize(11.5).TextColor(pal.Subtle)
+						ui.Text("未勾选事件提醒类型").Style(style.FontSize(11.5), style.TextColor(pal.Subtle))
 					}
 				} else {
-					ui.Text(c, "已关闭全局主动推送，双向对话与手动发图不受影响").FontSize(11.5).TextColor(pal.Subtle).Wrap()
+					ui.Text("已关闭全局主动推送，双向对话与手动发图不受影响").Style(style.FontSize(11.5), style.TextColor(pal.Subtle))
 				}
 			})
-			ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-				link := ui.ButtonBase(c).Cursor(ui.CursorPointer).Label("详细策略")
-				link.Children(func() { ui.Text(c, "详细策略 →").FontSize(11.5).FontWeight(650).TextColor(pal.Orange).SingleLine() })
-				if link.Clicked() {
+			ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
+				link := ui.ButtonBase().Style(style.Cursor(style.CursorPointer)).Label("详细策略")
+				link.Children(func() {
+					ui.Text("详细策略 →").Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(pal.Orange), style.SingleLine(true))
+				})
+				link.OnClick(func() {
 					p.imActiveTab = "routing"
-				}
+					p.bump()
+				})
 			})
 		})
 
 		// Sidecard 2: Current Bindings + IM Quick Commands Grid
-		imCard(c, pal, "im-side-bindings", func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Padding(0, 0, 10, 0).BorderWidth(0, 0, 1, 0).BorderColor(pal.Border).Children(func() {
-				imAccentBar(c, pal.Blue)
-				ui.Text(c, fmt.Sprintf("当前通道绑定 (%d)", len(ov.Bindings))).FontSize(13.5).FontWeight(700).TextColor(pal.Ink).Grow(1)
-				link := ui.ButtonBase(c).Cursor(ui.CursorPointer).Label("管理全部绑定")
-				link.Children(func() { ui.Text(c, "管理全部 →").FontSize(11.5).FontWeight(650).TextColor(pal.Orange).SingleLine() })
-				if link.Clicked() {
+		imCard(pal, "im-side-bindings", func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Padding(0, 0, 10, 0), style.BorderColor(pal.Border), style.BorderWidth(0, 0, 1, 0)).Children(func() {
+				imAccentBar(pal.Blue)
+				ui.Textf("当前通道绑定 (%d)", len(ov.Bindings)).Style(style.FontSize(13.5), style.FontWeight(700), style.TextColor(pal.Ink), style.Grow(1))
+				link := ui.ButtonBase().Style(style.Cursor(style.CursorPointer)).Label("管理全部绑定")
+				link.Children(func() {
+					ui.Text("管理全部 →").Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(pal.Orange), style.SingleLine(true))
+				})
+				link.OnClick(func() {
 					p.imActiveTab = "routing"
-				}
+					p.bump()
+				})
 			})
 			if len(ov.Bindings) == 0 {
-				ui.Box(c).FillWidth().Padding(10, 12).Radius(9).Background(pal.CanvasBg).Border(1, pal.Border).Children(func() {
-					ui.Text(c, "暂未配置显式聊天路由绑定，收到消息将走默认路由。").FontSize(11.5).TextColor(pal.Subtle).Wrap()
+				ui.Box().Style(style.Width(style.Fill), style.Padding(10, 12), style.Radius(9), style.Background(pal.CanvasBg), style.BorderWidth(1), style.BorderColor(pal.Border)).Children(func() {
+					ui.Text("暂未配置显式聊天路由绑定，收到消息将走默认路由。").Style(style.FontSize(11.5), style.TextColor(pal.Subtle))
 				})
 			} else {
 				limit := len(ov.Bindings)
 				if limit > 3 {
 					limit = 3
 				}
-				ui.Column(c).FillWidth().Gap(6).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 					for _, b := range ov.Bindings[:limit] {
 						disp := b.DisplayName
 						if disp == "" {
@@ -549,46 +596,49 @@ func (p *Page) renderIMChannelsTab(
 						if target == "" {
 							target = b.BotID
 						}
-						ui.Row(c).FillWidth().Padding(8, 10).Gap(8).AlignItems(ui.Center).Radius(8).Background(pal.CanvasBg).Border(1, pal.Border).Children(func() {
-							ui.Text(c, disp).FontSize(12).FontWeight(650).TextColor(pal.Ink).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-							ui.Text(c, "→ "+target).FontSize(11.5).FontWeight(600).TextColor(pal.Orange).SingleLine().Ellipsis("…")
+						ui.Row().Style(style.Width(style.Fill), style.Padding(8, 10), style.Gap(8), style.Align(style.Center), style.Radius(8), style.Background(pal.CanvasBg), style.BorderWidth(1), style.BorderColor(pal.Border)).Children(func() {
+							ui.Text(disp).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+							ui.Text("→ "+target).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Orange), style.SingleLine(true), style.Ellipsis("…"))
 						})
 					}
 				})
 			}
 
 			// IM Quick Slash Commands (exact 50/50 2-column clickable copy grid)
-			ui.Column(c).FillWidth().Gap(8).Padding(10, 0, 0, 0).BorderWidth(1, 0, 0, 0).BorderColor(pal.Border).Children(func() {
-				ui.Text(c, "IM 快捷指令（点击复制）").FontSize(11.5).FontWeight(700).TextColor(pal.Muted)
+			ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(10, 0, 0, 0), style.BorderColor(pal.Border), style.BorderWidth(1, 0, 0, 0)).Children(func() {
+				ui.Text("IM 快捷指令（点击复制）").Style(style.FontSize(11.5), style.FontWeight(700), style.TextColor(pal.Muted))
 				for i := 0; i < len(imQuickCommands); i += 2 {
-					ui.Row(c).FillWidth().Gap(8).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 						for j := i; j < i+2 && j < len(imQuickCommands); j++ {
 							cmd := imQuickCommands[j]
-							btn := ui.ButtonBase(c).
-								Key("im-cmd-" + cmd.Cmd).
-								Grow(1).
-								Basis(0).
-								MinWidth(0).
-								Column().
-								AlignItems(ui.Start).
-								Padding(8, 10).
-								Gap(3).
-								Radius(8).
-								Background(pal.CanvasBg).
-								Border(1, pal.Border).
-								Cursor(ui.CursorPointer).
+							btn := ui.ButtonBase().
+								Key("im-cmd-"+cmd.Cmd).
+								Style(
+									style.Grow(1),
+									style.Basis(0),
+									style.MinWidth(0),
+									style.Direction(style.Vertical),
+									style.Align(style.Start),
+									style.Padding(8, 10),
+									style.Gap(3),
+									style.Radius(8),
+									style.Background(pal.CanvasBg),
+									style.BorderWidth(1),
+									style.BorderColor(pal.Border),
+									style.Cursor(style.CursorPointer),
+									style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.Orange)),
+								).
 								Label("复制指令 " + cmd.Cmd)
-							if btn.Hovered() {
-								btn.Background(pal.CardHover).Border(1, pal.Orange)
-							}
 							btn.Children(func() {
-								ui.Text(c, cmd.Cmd).Font("monospace").FontSize(11.5).FontWeight(700).TextColor(pal.Orange).SingleLine()
-								ui.Text(c, cmd.Desc).FontSize(10.5).TextColor(pal.Subtle).SingleLine().Ellipsis("…")
+								ui.Text(cmd.Cmd).Style(style.Font("monospace"), style.FontSize(11.5), style.FontWeight(700), style.TextColor(pal.Orange), style.SingleLine(true))
+								ui.Text(cmd.Desc).Style(style.FontSize(10.5), style.TextColor(pal.Subtle), style.SingleLine(true), style.Ellipsis("…"))
 							})
-							if btn.Clicked() {
-								c.WriteClipboard(cmd.Cmd)
+							btn.OnClick(func() {
+								if c != nil {
+									c.WriteClipboard(cmd.Cmd)
+								}
 								p.pushToast("已复制 IM 指令："+cmd.Cmd, state.ToastSuccess)
-							}
+							})
 						}
 					})
 				}
@@ -596,36 +646,39 @@ func (p *Page) renderIMChannelsTab(
 		})
 
 		// Sidecard 3: Recent Traffic Activity
-		imCard(c, pal, "im-side-logs", func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Padding(0, 0, 10, 0).BorderWidth(0, 0, 1, 0).BorderColor(pal.Border).Children(func() {
-				imAccentBar(c, pal.Emerald)
-				ui.Text(c, "最近收发动态").FontSize(13.5).FontWeight(700).TextColor(pal.Ink).Grow(1)
-				link := ui.ButtonBase(c).Cursor(ui.CursorPointer).Label("全部记录")
-				link.Children(func() { ui.Text(c, "全部记录 →").FontSize(11.5).FontWeight(650).TextColor(pal.Orange).SingleLine() })
-				if link.Clicked() {
+		imCard(pal, "im-side-logs", func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Padding(0, 0, 10, 0), style.BorderColor(pal.Border), style.BorderWidth(0, 0, 1, 0)).Children(func() {
+				imAccentBar(pal.Emerald)
+				ui.Text("最近收发动态").Style(style.FontSize(13.5), style.FontWeight(700), style.TextColor(pal.Ink), style.Grow(1))
+				link := ui.ButtonBase().Style(style.Cursor(style.CursorPointer)).Label("全部记录")
+				link.Children(func() {
+					ui.Text("全部记录 →").Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(pal.Orange), style.SingleLine(true))
+				})
+				link.OnClick(func() {
 					p.imActiveTab = "activity"
-				}
+					p.bump()
+				})
 			})
 			if len(ov.RecentLogs) == 0 {
-				ui.Text(c, "暂无消息通道收发记录。").FontSize(11.5).TextColor(pal.Subtle)
+				ui.Text("暂无消息通道收发记录。").Style(style.FontSize(11.5), style.TextColor(pal.Subtle))
 			} else {
 				limit := len(ov.RecentLogs)
 				if limit > 4 {
 					limit = 4
 				}
-				ui.Column(c).FillWidth().Gap(6).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 					for _, lg := range ov.RecentLogs[:limit] {
 						dirText, dirFg, dirBg := "发", pal.Orange, pal.OrangeSoft
 						if strings.EqualFold(lg.Direction, "in") || strings.EqualFold(lg.Direction, "inbound") {
 							dirText, dirFg, dirBg = "收", pal.Blue, pal.BlueSoft
 						}
-						ui.Row(c).FillWidth().Padding(8, 10).Gap(8).AlignItems(ui.Center).Radius(8).Background(pal.CanvasBg).Border(1, pal.Border).Children(func() {
-							ui.Box(c).Size(22, 22).Radius(6).Background(dirBg).Center().Shrink(0).Children(func() {
-								ui.Text(c, dirText).FontSize(10).FontWeight(750).TextColor(dirFg)
+						ui.Row().Style(style.Width(style.Fill), style.Padding(8, 10), style.Gap(8), style.Align(style.Center), style.Radius(8), style.Background(pal.CanvasBg), style.BorderWidth(1), style.BorderColor(pal.Border)).Children(func() {
+							ui.Box().Style(style.Width(22), style.Height(22), style.Radius(6), style.Background(dirBg), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+								ui.Text(dirText).Style(style.FontSize(10), style.FontWeight(750), style.TextColor(dirFg))
 							})
-							ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-								ui.Text(c, lg.Summary).FontSize(12).FontWeight(550).TextColor(pal.Ink).SingleLine().Ellipsis("…")
-								ui.Text(c, imChannelLabel(lg.Channel)+" · "+compactTime(lg.Timestamp)).Font("monospace").FontSize(10).TextColor(pal.Subtle).SingleLine()
+							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+								ui.Text(lg.Summary).Style(style.FontSize(12), style.FontWeight(550), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"))
+								ui.Text(imChannelLabel(lg.Channel)+" · "+compactTime(lg.Timestamp)).Style(style.Font("monospace"), style.FontSize(10), style.TextColor(pal.Subtle), style.SingleLine(true))
 							})
 						})
 					}
@@ -635,19 +688,19 @@ func (p *Page) renderIMChannelsTab(
 	}
 
 	if wideSplit {
-		ui.Row(c).Key("im-channels-grid").FillWidth().Gap(20).AlignItems(ui.Start).Children(func() {
-			ui.Column(c).Key("im-channels-left").Grow(15).Basis(0).MinWidth(0).Gap(16).Children(renderLeftInspector)
-			ui.Column(c).Key("im-channels-right").Grow(10).Basis(0).MinWidth(300).Gap(16).Children(renderRightSidecards)
+		ui.Row().Key("im-channels-grid").Style(style.Width(style.Fill), style.Gap(20), style.Align(style.Start)).Children(func() {
+			ui.Column().Key("im-channels-left").Style(style.Grow(15), style.Basis(0), style.MinWidth(0), style.Gap(16)).Children(renderLeftInspector)
+			ui.Column().Key("im-channels-right").Style(style.Grow(10), style.Basis(0), style.MinWidth(300), style.Gap(16)).Children(renderRightSidecards)
 		})
 	} else {
-		ui.Column(c).Key("im-channels-grid").FillWidth().Gap(16).Children(func() {
+		ui.Column().Key("im-channels-grid").Style(style.Width(style.Fill), style.Gap(16)).Children(func() {
 			renderLeftInspector()
 			renderRightSidecards()
 		})
 	}
 }
 
-func (p *Page) renderIMChannelSelectorCard(c *ui.Context, pal theme.Palette, ch api.IMChannelStatus, selected bool, equalRow bool) {
+func (p *Page) renderIMChannelSelectorCard(pal theme.Palette, ch api.IMChannelStatus, selected bool, equalRow bool) {
 	lbl, fg, bg := imStateBadge(ch.State, pal)
 	short, sub, chFg, chBg := imChannelMeta(ch.Channel, pal)
 	title := ch.Label
@@ -663,36 +716,41 @@ func (p *Page) renderIMChannelSelectorCard(c *ui.Context, pal theme.Palette, ch 
 		cardBg = pal.SelectedBg
 	}
 
-	card := ui.ButtonBase(c).
-		Key("im-channel-card-" + ch.Channel).
-		Column().
-		AlignItems(ui.Start).
-		Justify(ui.SpaceBetween).
-		Padding(14, 16).
-		Gap(10).
-		Radius(12).
-		Background(cardBg).
-		Border(borderW, cardBorder).
-		Cursor(ui.CursorPointer).
-		Label("选择通道 " + title)
+	cardAttrs := []style.Attr{
+		style.Direction(style.Vertical),
+		style.Align(style.Start),
+		style.Justify(style.SpaceBetween),
+		style.Padding(14, 16),
+		style.Gap(10),
+		style.Radius(12),
+		style.Background(cardBg),
+		style.BorderWidth(borderW),
+		style.BorderColor(cardBorder),
+		style.Cursor(style.CursorPointer),
+	}
 	if equalRow {
-		card.Grow(1).Basis(0).MinWidth(0)
+		cardAttrs = append(cardAttrs, style.Grow(1), style.Basis(0), style.MinWidth(0))
 	} else {
-		card.FillWidth()
+		cardAttrs = append(cardAttrs, style.Width(style.Fill))
 	}
-	if !selected && card.Hovered() {
-		card.Background(pal.CardHover).Border(1, pal.BorderStrong)
+	if !selected {
+		cardAttrs = append(cardAttrs, style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)))
 	}
+
+	card := ui.ButtonBase().
+		Key("im-channel-card-" + ch.Channel).
+		Style(cardAttrs...).
+		Label("选择通道 " + title)
 	card.Children(func() {
-		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Box(c).Size(34, 34).Radius(9).Background(chBg).Border(1, chFg).Center().Shrink(0).Children(func() {
-				ui.Text(c, short).FontSize(13).FontWeight(800).TextColor(chFg).SingleLine()
+		ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
+			ui.Box().Style(style.Width(34), style.Height(34), style.Radius(9), style.Background(chBg), style.BorderWidth(1), style.BorderColor(chFg), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+				ui.Text(short).Style(style.FontSize(13), style.FontWeight(800), style.TextColor(chFg), style.SingleLine(true))
 			})
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, title).FontSize(13.5).FontWeight(700).TextColor(pal.Ink).SingleLine().Ellipsis("…")
-				ui.Text(c, sub).FontSize(11).TextColor(pal.Subtle).SingleLine().Ellipsis("…")
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+				ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(700), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"))
+				ui.Text(sub).Style(style.FontSize(11), style.TextColor(pal.Subtle), style.SingleLine(true), style.Ellipsis("…"))
 			})
-			statusPill(c, pal, lbl, fg, bg, true)
+			statusPill(pal, lbl, fg, bg, true)
 		})
 
 		var meta []string
@@ -717,74 +775,63 @@ func (p *Page) renderIMChannelSelectorCard(c *ui.Context, pal theme.Palette, ch 
 			}
 		}
 
-		ui.Row(c).
-			FillWidth().
-			Padding(8, 0, 0, 0).
-			Gap(8).
-			AlignItems(ui.Center).
-			BorderWidth(1, 0, 0, 0).
-			BorderColor(pal.Border).
+		ui.Row().
+			Style(style.Width(style.Fill), style.Padding(8, 0, 0, 0), style.Gap(8), style.Align(style.Center), style.BorderColor(pal.Border), style.BorderWidth(1, 0, 0, 0)).
 			Children(func() {
-				ui.Text(c, strings.Join(meta, " · ")).FontSize(11).TextColor(pal.Muted).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+				ui.Text(strings.Join(meta, " · ")).Style(style.FontSize(11), style.TextColor(pal.Muted), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 				if selected {
-					ui.Text(c, "当前查看").FontSize(11).FontWeight(700).TextColor(pal.Orange).Shrink(0)
+					ui.Text("当前查看").Style(style.FontSize(11), style.FontWeight(700), style.TextColor(pal.Orange), style.NoShrink(true))
 				} else {
-					ui.Text(c, "配置 →").FontSize(11).FontWeight(600).TextColor(pal.Subtle).Shrink(0)
+					ui.Text("配置 →").Style(style.FontSize(11), style.FontWeight(600), style.TextColor(pal.Subtle), style.NoShrink(true))
 				}
 			})
 	})
-	if card.Clicked() {
+	card.OnClick(func() {
 		p.imSelectedChannel = ch.Channel
 		p.mu.Lock()
 		p.imTestResult = ""
 		p.mu.Unlock()
-	}
+		p.bump()
+	})
 }
 
-func (p *Page) renderIMChannelEditor(c *ui.Context, pal theme.Palette, ch api.IMChannelStatus, qrSess *api.IMQRLoginSession, qrBmp *ui.Bitmap, qrPolling bool, busy, testRes string, testOK bool) {
+func (p *Page) renderIMChannelEditor(pal theme.Palette, ch api.IMChannelStatus, qrSess *api.IMQRLoginSession, qrBmp *ui.Bitmap, qrPolling bool, busy, testRes string, testOK bool) {
 	short, sub, chFg, chBg := imChannelMeta(ch.Channel, pal)
 	lbl, fg, bg := imStateBadge(ch.State, pal)
 
-	imCard(c, pal, "im-channel-editor-"+ch.Channel, func() {
+	imCard(pal, "im-channel-editor-"+ch.Channel, func() {
 		// Inspector Header
-		ui.Row(c).FillWidth().Padding(0, 0, 12, 0).Gap(10).AlignItems(ui.Center).Wrap().BorderWidth(0, 0, 1, 0).BorderColor(pal.Border).Children(func() {
-			ui.Box(c).Size(36, 36).Radius(9).Background(chBg).Border(1, chFg).Center().Shrink(0).Children(func() {
-				ui.Text(c, short).FontSize(13).FontWeight(800).TextColor(chFg).SingleLine()
+		ui.Row().Style(style.Width(style.Fill), style.Padding(0, 0, 12, 0), style.Gap(10), style.Align(style.Center), style.Wrap(true), style.BorderColor(pal.Border), style.BorderWidth(0, 0, 1, 0)).Children(func() {
+			ui.Box().Style(style.Width(36), style.Height(36), style.Radius(9), style.Background(chBg), style.BorderWidth(1), style.BorderColor(chFg), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+				ui.Text(short).Style(style.FontSize(13), style.FontWeight(800), style.TextColor(chFg), style.SingleLine(true))
 			})
-			ui.Column(c).Grow(1).MinWidth(160).Gap(2).Children(func() {
-				ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, imChannelLabel(ch.Channel)).FontSize(15).FontWeight(750).TextColor(pal.Ink)
-					statusPill(c, pal, lbl, fg, bg, true)
+			ui.Column().Style(style.Grow(1), style.MinWidth(160), style.Gap(2)).Children(func() {
+				ui.Row().Style(style.Gap(7), style.Align(style.Center)).Children(func() {
+					ui.Text(imChannelLabel(ch.Channel)).Style(style.FontSize(15), style.FontWeight(750), style.TextColor(pal.Ink))
+					statusPill(pal, lbl, fg, bg, true)
 				})
-				ui.Text(c, sub).FontSize(11.5).TextColor(pal.Subtle)
+				ui.Text(sub).Style(style.FontSize(11.5), style.TextColor(pal.Subtle))
 			})
 
 			if ch.Channel == "dingtalk" || ch.Channel == "telegram" {
-				testBtn := keycapBtn(c, pal, "im-test-channel-"+ch.Channel, "bolt", "测试连接", "校验当前通道鉴权与连通性", busy != "")
-				if testBtn.Clicked() {
+				testBtn := keycapBtn(pal, "im-test-channel-"+ch.Channel, "bolt", "测试连接", "校验当前通道鉴权与连通性", busy != "")
+				testBtn.OnClick(func() {
 					p.testIMChannel(ch.Channel)
-				}
+				})
 			}
-			reconnBtn := keycapBtn(c, pal, "im-reconnect-channel-"+ch.Channel, "refresh", "重连", "重新建立通道长连接 / 轮询", busy != "")
-			if reconnBtn.Clicked() {
+			reconnBtn := keycapBtn(pal, "im-reconnect-channel-"+ch.Channel, "refresh", "重连", "重新建立通道长连接 / 轮询", busy != "")
+			reconnBtn.OnClick(func() {
 				p.reconnectIMChannel(ch.Channel)
-			}
+			})
 		})
 
-		renderInfoBanner(c, pal, testOK, testRes)
+		renderInfoBanner(pal, testOK, testRes)
 
 		// Recessed Telemetry Well (1:1 ImBridgePage.tsx)
-		ui.Row(c).
-			FillWidth().
-			Padding(12, 14).
-			Gap(10).
-			AlignItems(ui.Center).
-			Wrap().
-			Radius(10).
-			Background(pal.SidebarBg).
-			Border(1, pal.Border).
+		ui.Row().
+			Style(style.Width(style.Fill), style.Padding(12, 14), style.Gap(10), style.Align(style.Center), style.Wrap(true), style.Radius(10), style.Background(pal.SidebarBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 			Children(func() {
-				theme.StatusDot(c, fg, 8)
+				theme.StatusDot(fg, 8)
 				detail := ch.StatusDetail
 				if detail == "" {
 					if ch.State == "connected" {
@@ -793,276 +840,271 @@ func (p *Page) renderIMChannelEditor(c *ui.Context, pal theme.Palette, ch api.IM
 						detail = "请完善下方凭据或扫码登录后保存配置"
 					}
 				}
-				ui.Text(c, detail).FontSize(12.5).FontWeight(550).TextColor(pal.Ink).Grow(1).MinWidth(180).Wrap()
+				ui.Text(detail).Style(style.FontSize(12.5), style.FontWeight(550), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(180))
 				if ch.AccountLabel != "" {
-					ui.Box(c).Padding(2, 8).Radius(6).Background(pal.CardBg).Border(1, pal.Border).Shrink(0).Children(func() {
-						ui.Text(c, ch.AccountLabel).Font("monospace").FontSize(10.5).TextColor(pal.Muted).SingleLine()
+					ui.Box().Style(style.Padding(2, 8), style.Radius(6), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.NoShrink(true)).Children(func() {
+						ui.Text(ch.AccountLabel).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Muted), style.SingleLine(true))
 					})
 				}
 				if ch.Channel == "wechat" {
 					if ch.ContextPrimed {
-						statusPill(c, pal, "主动推送上下文已激活", pal.Emerald, pal.EmeraldSoft, false)
+						statusPill(pal, "主动推送上下文已激活", pal.Emerald, pal.EmeraldSoft, false)
 					} else {
-						statusPill(c, pal, "待激活推送上下文", pal.Amber, pal.AmberSoft, false)
+						statusPill(pal, "待激活推送上下文", pal.Amber, pal.AmberSoft, false)
 					}
 				}
 			})
 
 		switch ch.Channel {
 		case "wechat":
-			p.renderWeChatEditorFields(c, pal, qrSess, qrBmp, qrPolling, busy)
+			p.renderWeChatEditorFields(pal, qrSess, qrBmp, qrPolling, busy)
 		case "dingtalk":
-			p.renderDingTalkEditorFields(c, pal, ch)
+			p.renderDingTalkEditorFields(pal, ch)
 		case "telegram":
-			p.renderTelegramEditorFields(c, pal, ch)
+			p.renderTelegramEditorFields(pal, ch)
 		}
 
 		// Inspector Footer
-		ui.Row(c).
-			FillWidth().
-			Padding(12, 0, 0, 0).
-			Gap(10).
-			AlignItems(ui.Center).
-			BorderWidth(1, 0, 0, 0).
-			BorderColor(pal.Border).
+		ui.Row().
+			Style(style.Width(style.Fill), style.Padding(12, 0, 0, 0), style.Gap(10), style.Align(style.Center), style.BorderColor(pal.Border), style.BorderWidth(1, 0, 0, 0)).
 			Children(func() {
-				ui.Text(c, "修改凭据或白名单后点击保存，通道将在后台热重启。").FontSize(11.5).TextColor(pal.Subtle).Grow(1)
-				saveBtn := primaryBtn(c, pal, "im-save-channel-"+ch.Channel, "check", "保存通道配置", busy != "")
-				if saveBtn.Clicked() {
+				ui.Text("修改凭据或白名单后点击保存，通道将在后台热重启。").Style(style.FontSize(11.5), style.TextColor(pal.Subtle), style.Grow(1))
+				saveBtn := primaryBtn(pal, "im-save-channel-"+ch.Channel, "check", "保存通道配置", busy != "")
+				saveBtn.OnClick(func() {
 					p.saveIMChannelConfig(ch.Channel)
-				}
+				})
 			})
 	})
 }
 
-func (p *Page) renderWeChatEditorFields(c *ui.Context, pal theme.Palette, qrSess *api.IMQRLoginSession, qrBmp *ui.Bitmap, qrPolling bool, busy string) {
+func (p *Page) renderWeChatEditorFields(pal theme.Palette, qrSess *api.IMQRLoginSession, qrBmp *ui.Bitmap, qrPolling bool, busy string) {
 	// WeChat official iLink Bot QR Studio
-	ui.Column(c).
+	ui.Column().
 		Key("wx-qr-login-panel").
-		FillWidth().
-		Padding(12, 14).
-		Gap(10).
-		Radius(10).
-		Background(pal.CanvasBg).
-		Border(1, pal.Border).
+		Style(style.Width(style.Fill), style.Padding(12, 14), style.Gap(10), style.Radius(10), style.Background(pal.CanvasBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 		Children(func() {
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-				svgIcon(c, "sparkle", 14.5, pal.Emerald)
-				ui.Text(c, "微信官方 iLink Bot 扫码登录").FontSize(13).FontWeight(700).TextColor(pal.Ink)
+			ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				svgIcon("sparkle", 14.5, pal.Emerald)
+				ui.Text("微信官方 iLink Bot 扫码登录").Style(style.FontSize(13), style.FontWeight(700), style.TextColor(pal.Ink))
 				if qrPolling {
-					theme.LiveSpinner(c, pal, 12)
-					ui.Text(c, "实时轮询中…").FontSize(11).TextColor(pal.Blue)
+					theme.LiveSpinner(pal, 12)
+					ui.Text("实时轮询中…").Style(style.FontSize(11), style.TextColor(pal.Blue))
 				}
-				ui.Box(c).Grow(1)
+				ui.Box().Style(style.Grow(1))
 
-				startQR := primaryBtn(c, pal, "wx-start-qr-btn", "bolt", "扫码登录", busy == "wx-qr")
-				if startQR.Clicked() {
+				startQR := primaryBtn(pal, "wx-start-qr-btn", "bolt", "扫码登录", busy == "wx-qr")
+				startQR.OnClick(func() {
 					p.startWeChatQR()
-				}
-				pollQR := keycapBtn(c, pal, "wx-poll-qr-btn", "refresh", "刷新扫码状态", "立即查询微信二维码确认状态", busy == "wx-qr")
-				if pollQR.Clicked() {
+				})
+				pollQR := keycapBtn(pal, "wx-poll-qr-btn", "refresh", "刷新扫码状态", "立即查询微信二维码确认状态", busy == "wx-qr")
+				pollQR.OnClick(func() {
 					p.pollWeChatQRStatusOnce()
-				}
+				})
 			})
 
 			if qrSess != nil {
 				lbl, fg, bg := qrStatusLabel(qrSess.Status, pal)
-				ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Wrap().Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center), style.Wrap(true)).Children(func() {
 					if qrBmp != nil {
-						ui.Image(c, qrBmp).Size(128, 128).Radius(8).Border(1, pal.Border)
+						ui.Image(qrBmp).Style(style.Width(128), style.Height(128), style.Radius(8), style.BorderWidth(1), style.BorderColor(pal.Border))
 					} else {
-						ui.Column(c).
-							Size(108, 108).
-							Radius(8).
-							Background(pal.CardBg).
-							Border(1, pal.BorderStrong).
-							Center().
-							Padding(8).
-							Gap(4).
+						ui.Column().
+							Style(style.Width(108), style.Height(108), style.Radius(8), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.BorderStrong), style.Align(style.Center), style.Justify(style.Center), style.Padding(8), style.Gap(4)).
 							Children(func() {
-								svgIcon(c, "wifi", 22, fg)
-								ui.Text(c, "iLink QR").Font("monospace").FontSize(11).FontWeight(700).TextColor(pal.Ink)
+								svgIcon("wifi", 22, fg)
+								ui.Text("iLink QR").Style(style.Font("monospace"), style.FontSize(11), style.FontWeight(700), style.TextColor(pal.Ink))
 								if qrSess.ID != "" {
-									ui.Text(c, qrSess.ID).Font("monospace").FontSize(9.5).TextColor(pal.Subtle).SingleLine().Ellipsis("…")
+									ui.Text(qrSess.ID).Style(style.Font("monospace"), style.FontSize(9.5), style.TextColor(pal.Subtle), style.SingleLine(true), style.Ellipsis("…"))
 								}
 							})
 					}
 
-					ui.Column(c).Grow(1).MinWidth(200).Gap(5).Children(func() {
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							statusPill(c, pal, lbl, fg, bg, true)
+					ui.Column().Style(style.Grow(1), style.MinWidth(200), style.Gap(5)).Children(func() {
+						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+							statusPill(pal, lbl, fg, bg, true)
 							if qrSess.BotID != "" {
-								ui.Text(c, "BotID: "+qrSess.BotID).Font("monospace").FontSize(11).TextColor(pal.Muted)
+								ui.Text("BotID: "+qrSess.BotID).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted))
 							}
 						})
 						if qrSess.Message != "" {
-							ui.Text(c, qrSess.Message).FontSize(12).TextColor(pal.Ink).Wrap()
+							ui.Text(qrSess.Message).Style(style.FontSize(12), style.TextColor(pal.Ink))
 						}
 						if qrSess.QRContent != "" {
-							ui.Box(c).Padding(6, 8).Radius(6).Background(pal.CodeBg).Border(1, pal.CodeBorder).Children(func() {
-								ui.Text(c, qrSess.QRContent).Font("monospace").FontSize(10.5).TextColor(pal.Muted).Selectable().Wrap()
+							ui.Box().Style(style.Padding(6, 8), style.Radius(6), style.Background(pal.CodeBg), style.BorderWidth(1), style.BorderColor(pal.CodeBorder)).Children(func() {
+								ui.Text(qrSess.QRContent).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Muted)).Selectable()
 							})
 						}
 						if qrSess.Error != "" {
-							ui.Text(c, qrSess.Error).FontSize(11.5).TextColor(pal.Red).Wrap()
+							ui.Text(qrSess.Error).Style(style.FontSize(11.5), style.TextColor(pal.Red))
 						}
 					})
 				})
 			} else {
-				ui.Text(c, "点击「扫码登录」获取微信 iLink 官方登录二维码；扫码确认后在微信向机器人发送任意消息即可激活主动推送。").
-					FontSize(11.5).TextColor(pal.Muted).Wrap()
+				ui.Text("点击「扫码登录」获取微信 iLink 官方登录二维码；扫码确认后在微信向机器人发送任意消息即可激活主动推送。").
+					Style(style.FontSize(11.5), style.TextColor(pal.Muted))
 			}
 		})
 
 	// Structured toggles
-	ui.Row(c).FillWidth().Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
-		if braunTogglePill(c, pal, "wx-toggle-enabled", "启用微信通道", p.wxEnabled) {
+	ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Wrap(true), style.Align(style.Center)).Children(func() {
+		braunTogglePill(pal, "wx-toggle-enabled", "启用微信通道", p.wxEnabled, func() {
 			p.wxEnabled = !p.wxEnabled
-		}
-		if braunTogglePill(c, pal, "wx-toggle-autoflush", "上线自动补发队列", p.wxAutoFlush) {
+			p.bump()
+		})
+		braunTogglePill(pal, "wx-toggle-autoflush", "上线自动补发队列", p.wxAutoFlush, func() {
 			p.wxAutoFlush = !p.wxAutoFlush
-		}
-		if braunTogglePill(c, pal, "wx-toggle-mute", "静音通知推送", p.wxMute) {
+			p.bump()
+		})
+		braunTogglePill(pal, "wx-toggle-mute", "静音通知推送", p.wxMute, func() {
 			p.wxMute = !p.wxMute
-		}
+			p.bump()
+		})
 	})
 
-	ui.Row(c).FillWidth().Gap(12).Wrap().Children(func() {
-		ui.Box(c).Grow(1).Basis(0).MinWidth(200).Children(func() {
-			braunTextField(c, pal, "wx-default-user", "默认接收用户 ID", "微信 user_id（可选）", &p.wxDefaultUser, false)
+	ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Wrap(true)).Children(func() {
+		ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(200)).Children(func() {
+			p.braunTextField(pal, "wx-default-user", "默认接收用户 ID", "微信 user_id（可选）", &p.wxDefaultUser, false)
 		})
-		ui.Box(c).Grow(1).Basis(0).MinWidth(200).Children(func() {
-			braunTextField(c, pal, "wx-allowed-users", "白名单用户（逗号分隔）", "留空表示仅当前扫码账号", &p.wxAllowedUsers, false)
+		ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(200)).Children(func() {
+			p.braunTextField(pal, "wx-allowed-users", "白名单用户（逗号分隔）", "留空表示仅当前扫码账号", &p.wxAllowedUsers, false)
 		})
 	})
 
 	// Collapsible Advanced Disclosure
-	p.renderIMAdvancedDisclosure(c, pal, "wechat", func() {
-		ui.Row(c).FillWidth().Gap(12).Wrap().Children(func() {
-			ui.Box(c).Grow(1).Basis(0).MinWidth(200).Children(func() {
-				braunTextField(c, pal, "wx-base-url", "iLink API 地址", "https://ilinkai.weixin.qq.com", &p.wxBaseURL, false)
+	p.renderIMAdvancedDisclosure(pal, "wechat", func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Wrap(true)).Children(func() {
+			ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(200)).Children(func() {
+				p.braunTextField(pal, "wx-base-url", "iLink API 地址", "https://ilinkai.weixin.qq.com", &p.wxBaseURL, false)
 			})
-			ui.Box(c).Grow(1).Basis(0).MinWidth(200).Children(func() {
-				braunTextField(c, pal, "wx-cdn-base-url", "CDN 附件地址", "https://novac2c.cdn.weixin.qq.com/c2c", &p.wxCDNBaseURL, false)
+			ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(200)).Children(func() {
+				p.braunTextField(pal, "wx-cdn-base-url", "CDN 附件地址", "https://novac2c.cdn.weixin.qq.com/c2c", &p.wxCDNBaseURL, false)
 			})
 		})
 	})
 }
 
-func (p *Page) renderDingTalkEditorFields(c *ui.Context, pal theme.Palette, ch api.IMChannelStatus) {
-	ui.Row(c).FillWidth().Gap(8).Wrap().Children(func() {
-		if braunTogglePill(c, pal, "dt-toggle-enabled", "启用钉钉 Stream 通道", p.dtEnabled) {
+func (p *Page) renderDingTalkEditorFields(pal theme.Palette, ch api.IMChannelStatus) {
+	ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Wrap(true)).Children(func() {
+		braunTogglePill(pal, "dt-toggle-enabled", "启用钉钉 Stream 通道", p.dtEnabled, func() {
 			p.dtEnabled = !p.dtEnabled
-		}
-		if braunTogglePill(c, pal, "dt-toggle-mute", "静音通知推送", p.dtMute) {
-			p.dtMute = !p.dtMute
-		}
-	})
-	ui.Row(c).FillWidth().Gap(12).Wrap().Children(func() {
-		ui.Box(c).Grow(1).Basis(0).MinWidth(180).Children(func() {
-			braunTextField(c, pal, "dt-client-id", "Client ID (AppKey)", "dingxxxxxxxx", &p.dtClientID, false)
+			p.bump()
 		})
-		ui.Box(c).Grow(1).Basis(0).MinWidth(180).Children(func() {
+		braunTogglePill(pal, "dt-toggle-mute", "静音通知推送", p.dtMute, func() {
+			p.dtMute = !p.dtMute
+			p.bump()
+		})
+	})
+	ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Wrap(true)).Children(func() {
+		ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(180)).Children(func() {
+			p.braunTextField(pal, "dt-client-id", "Client ID (AppKey)", "dingxxxxxxxx", &p.dtClientID, false)
+		})
+		ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(180)).Children(func() {
 			ph := "输入 Client Secret（留空保持不变）"
 			if ch.MaskedSecret != "" {
 				ph = "已配置: " + ch.MaskedSecret
 			}
-			braunTextField(c, pal, "dt-client-secret", "Client Secret", ph, &p.dtClientSecret, true)
+			p.braunTextField(pal, "dt-client-secret", "Client Secret", ph, &p.dtClientSecret, true)
 		})
-		ui.Box(c).Grow(1).Basis(0).MinWidth(160).Children(func() {
-			braunTextField(c, pal, "dt-robot-code", "Robot Code", "机器人编码", &p.dtRobotCode, false)
+		ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(160)).Children(func() {
+			p.braunTextField(pal, "dt-robot-code", "Robot Code", "机器人编码", &p.dtRobotCode, false)
 		})
 	})
-	p.renderIMAdvancedDisclosure(c, pal, "dingtalk", func() {
-		ui.Row(c).FillWidth().Gap(12).Wrap().Children(func() {
-			ui.Box(c).Grow(1).Basis(0).MinWidth(200).Children(func() {
-				braunTextField(c, pal, "dt-default-target", "默认推送目标 (Conversation / Staff ID)", "openConversationId 或 userId", &p.dtDefaultTarget, false)
+	p.renderIMAdvancedDisclosure(pal, "dingtalk", func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Wrap(true)).Children(func() {
+			ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(200)).Children(func() {
+				p.braunTextField(pal, "dt-default-target", "默认推送目标 (Conversation / Staff ID)", "openConversationId 或 userId", &p.dtDefaultTarget, false)
 			})
-			ui.Box(c).Grow(1).Basis(0).MinWidth(200).Children(func() {
-				braunTextField(c, pal, "dt-allowed-senders", "白名单发送者（逗号分隔）", "staffId1, staffId2", &p.dtAllowedSenders, false)
+			ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(200)).Children(func() {
+				p.braunTextField(pal, "dt-allowed-senders", "白名单发送者（逗号分隔）", "留空仅允许默认目标/已绑定私聊，填 * 允许全部", &p.dtAllowedSenders, false)
 			})
 		})
 	})
 }
 
-func (p *Page) renderTelegramEditorFields(c *ui.Context, pal theme.Palette, ch api.IMChannelStatus) {
-	ui.Row(c).FillWidth().Gap(8).Wrap().Children(func() {
-		if braunTogglePill(c, pal, "tg-toggle-enabled", "启用 Telegram Bot 通道", p.tgEnabled) {
+func (p *Page) renderTelegramEditorFields(pal theme.Palette, ch api.IMChannelStatus) {
+	ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Wrap(true)).Children(func() {
+		braunTogglePill(pal, "tg-toggle-enabled", "启用 Telegram Bot 通道", p.tgEnabled, func() {
 			p.tgEnabled = !p.tgEnabled
-		}
-		if braunTogglePill(c, pal, "tg-toggle-mute", "静音通知推送", p.tgMute) {
+			p.bump()
+		})
+		braunTogglePill(pal, "tg-toggle-mute", "静音通知推送", p.tgMute, func() {
 			p.tgMute = !p.tgMute
-		}
+			p.bump()
+		})
 	})
-	ui.Row(c).FillWidth().Gap(12).Wrap().Children(func() {
-		ui.Box(c).Grow(1).Basis(0).MinWidth(200).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Wrap(true)).Children(func() {
+		ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(200)).Children(func() {
 			ph := "123456:ABC-DEF...（留空保持不变）"
 			if ch.MaskedSecret != "" {
 				ph = "已配置: " + ch.MaskedSecret
 			}
-			braunTextField(c, pal, "tg-bot-token", "Bot Token", ph, &p.tgBotToken, true)
+			p.braunTextField(pal, "tg-bot-token", "Bot Token", ph, &p.tgBotToken, true)
 		})
-		ui.Box(c).Grow(1).Basis(0).MinWidth(200).Children(func() {
-			braunTextField(c, pal, "tg-default-chat", "默认 Chat ID", "例如：123456789", &p.tgDefaultChatID, false)
+		ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(200)).Children(func() {
+			p.braunTextField(pal, "tg-default-chat", "默认 Chat ID", "例如：123456789", &p.tgDefaultChatID, false)
 		})
 	})
-	p.renderIMAdvancedDisclosure(c, pal, "telegram", func() {
-		ui.Row(c).FillWidth().Gap(12).Wrap().Children(func() {
-			ui.Box(c).Grow(1).Basis(0).MinWidth(180).Children(func() {
-				braunTextField(c, pal, "tg-api-base", "API Base URL", "https://api.telegram.org", &p.tgAPIBase, false)
+	p.renderIMAdvancedDisclosure(pal, "telegram", func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Wrap(true)).Children(func() {
+			ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(180)).Children(func() {
+				p.braunTextField(pal, "tg-api-base", "API Base URL", "https://api.telegram.org", &p.tgAPIBase, false)
 			})
-			ui.Box(c).Grow(1).Basis(0).MinWidth(180).Children(func() {
-				braunTextField(c, pal, "tg-proxy-url", "代理地址（可选）", "http://127.0.0.1:7890", &p.tgProxyURL, false)
+			ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(180)).Children(func() {
+				p.braunTextField(pal, "tg-proxy-url", "代理地址（可选）", "http://127.0.0.1:7890", &p.tgProxyURL, false)
 			})
-			ui.Box(c).Grow(1).Basis(0).MinWidth(180).Children(func() {
-				braunTextField(c, pal, "tg-allowed-chats", "白名单 Chat IDs（逗号分隔）", "留空允许全部", &p.tgAllowedChats, false)
+			ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(180)).Children(func() {
+				p.braunTextField(pal, "tg-allowed-chats", "白名单 Chat IDs（逗号分隔）", "留空仅允许默认目标/已绑定私聊，填 * 允许全部", &p.tgAllowedChats, false)
 			})
 		})
 	})
 }
 
-func (p *Page) renderIMAdvancedDisclosure(c *ui.Context, pal theme.Palette, ch string, body func()) {
+func (p *Page) renderIMAdvancedDisclosure(pal theme.Palette, ch string, body func()) {
 	open := p.imShowAdvanced[ch]
-	toggle := ui.ButtonBase(c).
-		Key("im-adv-toggle-" + ch).
-		FillWidth().
-		Height(28).
-		Padding(0, 6).
-		Gap(6).
-		AlignItems(ui.Center).
-		Justify(ui.Start).
-		Radius(7).
-		Cursor(ui.CursorPointer).
+	toggle := ui.ButtonBase().
+		Key("im-adv-toggle-"+ch).
+		Style(
+			style.Width(style.Fill),
+			style.Height(28),
+			style.Padding(0, 6),
+			style.Gap(6),
+			style.Align(style.Center),
+			style.Justify(style.Start),
+			style.Radius(7),
+			style.Cursor(style.CursorPointer),
+			style.Hover(style.Background(pal.CardHover)),
+		).
 		Label("高级配置 " + ch)
-	if toggle.Hovered() {
-		toggle.Background(pal.CardHover)
-	}
 	toggle.Children(func() {
 		ic := "chevron-right"
 		if open {
 			ic = "chevron-down"
 		}
-		svgIcon(c, ic, 12.5, pal.Subtle)
-		ui.Text(c, "高级配置（代理 / API 地址 / 白名单）").FontSize(12).FontWeight(600).TextColor(pal.Muted)
+		svgIcon(ic, 12.5, pal.Subtle)
+		ui.Text("高级配置（代理 / API 地址 / 白名单）").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(pal.Muted))
 	})
-	if toggle.Clicked() {
+	toggle.OnClick(func() {
+		if p.imShowAdvanced == nil {
+			p.imShowAdvanced = make(map[string]bool)
+		}
 		p.imShowAdvanced[ch] = !open
-	}
+		p.bump()
+	})
 	if open {
-		ui.Column(c).FillWidth().Padding(10, 12).Gap(10).Radius(9).Background(pal.SidebarBg).Border(1, pal.Border).Children(body)
+		ui.Column().Style(style.Width(style.Fill), style.Padding(10, 12), style.Gap(10), style.Radius(9), style.Background(pal.SidebarBg), style.BorderWidth(1), style.BorderColor(pal.Border)).Children(body)
 	}
 }
 
-func (p *Page) renderIMRoutingTab(c *ui.Context, pal theme.Palette, ov api.IMBridgeOverview, busy string, wideSplit bool) {
+func (p *Page) renderIMRoutingTab(pal theme.Palette, ov api.IMBridgeOverview, busy string, wideSplit bool) {
 	renderLeftPolicy := func() {
-		imCard(c, pal, "im-global-routing-policy", func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Padding(0, 0, 10, 0).BorderWidth(0, 0, 1, 0).BorderColor(pal.Border).Children(func() {
-				imAccentBar(c, pal.Orange)
-				ui.Text(c, "默认路由与主动提醒策略").FontSize(14.5).FontWeight(700).TextColor(pal.Ink)
+		imCard(pal, "im-global-routing-policy", func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Padding(0, 0, 10, 0), style.BorderColor(pal.Border), style.BorderWidth(0, 0, 1, 0)).Children(func() {
+				imAccentBar(pal.Orange)
+				ui.Text("默认路由与主动提醒策略").Style(style.FontSize(14.5), style.FontWeight(700), style.TextColor(pal.Ink))
 			})
-			ui.Column(c).FillWidth().Gap(10).Children(func() {
-				ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "默认推送通道:").FontSize(12).FontWeight(600).TextColor(pal.Muted)
+			ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+				ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
+					ui.Text("默认推送通道:").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(pal.Muted))
 					for _, opt := range []struct{ ID, Label string }{
 						{"", "自动"},
 						{"wechat", "微信"},
@@ -1071,105 +1113,118 @@ func (p *Page) renderIMRoutingTab(c *ui.Context, pal theme.Palette, ov api.IMBri
 					} {
 						opt := opt
 						sel := p.imDefaultPushChannel == opt.ID
-						btn := ui.ButtonBase(c).Key("im-def-ch-" + opt.ID).Height(26).Padding(0, 10).Radius(7).Center().Cursor(ui.CursorPointer).Label("默认通道 " + opt.Label)
+						bg, border, fg := pal.CanvasBg, pal.Border, pal.Muted
 						if sel {
-							btn.Background(pal.OrangeSoft).Border(1, pal.Orange)
-						} else {
-							btn.Background(pal.CanvasBg).Border(1, pal.Border)
+							bg, border, fg = pal.OrangeSoft, pal.Orange, pal.Orange
 						}
+						btn := ui.ButtonBase().
+							Key("im-def-ch-"+opt.ID).
+							Style(style.Height(26), style.Padding(0, 10), style.Radius(7), style.Background(bg), style.BorderWidth(1), style.BorderColor(border), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).
+							Label("默认通道 " + opt.Label)
 						btn.Children(func() {
-							fg := pal.Muted
-							if sel {
-								fg = pal.Orange
-							}
-							ui.Text(c, opt.Label).FontSize(11.5).FontWeight(600).TextColor(fg).SingleLine()
+							ui.Text(opt.Label).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
 						})
-						if btn.Clicked() {
+						btn.OnClick(func() {
 							p.imDefaultPushChannel = opt.ID
-						}
+							p.bump()
+						})
 					}
 				})
-				braunTextField(c, pal, "im-def-bot", "默认归属 Bot ID", "未绑定聊天的默认承接专才 Bot", &p.imDefaultBotID, false)
-				braunTextField(c, pal, "im-def-sess", "默认会话 Key", "agent::session（可选）", &p.imDefaultSessionKey, false)
+				p.braunTextField(pal, "im-def-bot", "默认归属 Bot ID", "未绑定聊天的默认承接专才 Bot", &p.imDefaultBotID, false)
+				p.braunTextField(pal, "im-def-sess", "默认会话 Key", "agent::session（可选）", &p.imDefaultSessionKey, false)
 			})
-			ui.Column(c).FillWidth().Gap(8).Padding(10, 0, 0, 0).BorderWidth(1, 0, 0, 0).BorderColor(pal.Border).Children(func() {
-				ui.Text(c, "事件推送开关").FontSize(12).FontWeight(700).TextColor(pal.Muted)
-				ui.Row(c).Gap(8).Wrap().Children(func() {
-					if braunTogglePill(c, pal, "im-pol-notify", "启用主动通知", p.imNotifyEnabled) {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(10, 0, 0, 0), style.BorderColor(pal.Border), style.BorderWidth(1, 0, 0, 0)).Children(func() {
+				ui.Text("事件推送开关").Style(style.FontSize(12), style.FontWeight(700), style.TextColor(pal.Muted))
+				ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
+					braunTogglePill(pal, "im-pol-notify", "启用主动通知", p.imNotifyEnabled, func() {
 						p.imNotifyEnabled = !p.imNotifyEnabled
-					}
-					if braunTogglePill(c, pal, "im-pol-img", "自动转发图片", p.imAutoForwardImages) {
+						p.bump()
+					})
+					braunTogglePill(pal, "im-pol-img", "自动转发图片", p.imAutoForwardImages, func() {
 						p.imAutoForwardImages = !p.imAutoForwardImages
-					}
-					if braunTogglePill(c, pal, "im-pol-appr", "转发审批等待", p.imForwardApprovals) {
+						p.bump()
+					})
+					braunTogglePill(pal, "im-pol-appr", "转发审批等待", p.imForwardApprovals, func() {
 						p.imForwardApprovals = !p.imForwardApprovals
-					}
-					if braunTogglePill(c, pal, "im-pol-fail", "转发失败告警", p.imForwardFailures) {
+						p.bump()
+					})
+					braunTogglePill(pal, "im-pol-fail", "转发失败告警", p.imForwardFailures, func() {
 						p.imForwardFailures = !p.imForwardFailures
-					}
-					if braunTogglePill(c, pal, "im-pol-done", "转发完成通知", p.imForwardCompletions) {
+						p.bump()
+					})
+					braunTogglePill(pal, "im-pol-done", "转发完成通知", p.imForwardCompletions, func() {
 						p.imForwardCompletions = !p.imForwardCompletions
-					}
+						p.bump()
+					})
 				})
 			})
+			ui.Row().
+				Style(style.Width(style.Fill), style.Padding(10, 0, 0, 0), style.Gap(10), style.Align(style.Center), style.BorderColor(pal.Border), style.BorderWidth(1, 0, 0, 0)).
+				Children(func() {
+					ui.Text("保存全局默认路由与主动提醒开关，重启后保持生效。").Style(style.FontSize(11.5), style.TextColor(pal.Subtle), style.Grow(1))
+					saveSettingsBtn := primaryBtn(pal, "im-save-settings", "check", "保存全局设置", busy == "save-settings")
+					saveSettingsBtn.OnClick(func() {
+						p.saveIMGlobalSettings()
+					})
+				})
 		})
 	}
 
 	renderRightBindings := func() {
-		p.renderIMBindingsCard(c, pal, ov.Bindings, ov.Targets, busy)
+		p.renderIMBindingsCard(pal, ov.Bindings, ov.Targets, busy)
 	}
 
 	if wideSplit {
-		ui.Row(c).Key("im-routing-grid").FillWidth().Gap(20).AlignItems(ui.Start).Children(func() {
-			ui.Column(c).Key("im-routing-left").Grow(10).Basis(0).MinWidth(0).Children(renderLeftPolicy)
-			ui.Column(c).Key("im-routing-right").Grow(12).Basis(0).MinWidth(0).Children(renderRightBindings)
+		ui.Row().Key("im-routing-grid").Style(style.Width(style.Fill), style.Gap(20), style.Align(style.Start)).Children(func() {
+			ui.Column().Key("im-routing-left").Style(style.Grow(10), style.Basis(0), style.MinWidth(0)).Children(renderLeftPolicy)
+			ui.Column().Key("im-routing-right").Style(style.Grow(12), style.Basis(0), style.MinWidth(0)).Children(renderRightBindings)
 		})
 	} else {
-		ui.Column(c).Key("im-routing-grid").FillWidth().Gap(16).Children(func() {
+		ui.Column().Key("im-routing-grid").Style(style.Width(style.Fill), style.Gap(16)).Children(func() {
 			renderLeftPolicy()
 			renderRightBindings()
 		})
 	}
 }
 
-func (p *Page) renderIMActivityTab(c *ui.Context, pal theme.Palette, ov api.IMBridgeOverview, busy, sendRes string, sendOK bool, wideSplit bool) {
+func (p *Page) renderIMActivityTab(pal theme.Palette, ov api.IMBridgeOverview, busy, sendRes string, sendOK bool, wideSplit bool) {
 	if wideSplit {
-		ui.Row(c).Key("im-activity-grid").FillWidth().Gap(20).AlignItems(ui.Start).Children(func() {
-			ui.Column(c).Key("im-activity-left").Grow(12).Basis(0).MinWidth(0).Children(func() {
-				p.renderIMQuickPushCard(c, pal, ov.Targets, busy, sendRes, sendOK)
+		ui.Row().Key("im-activity-grid").Style(style.Width(style.Fill), style.Gap(20), style.Align(style.Start)).Children(func() {
+			ui.Column().Key("im-activity-left").Style(style.Grow(12), style.Basis(0), style.MinWidth(0)).Children(func() {
+				p.renderIMQuickPushCard(pal, ov.Targets, busy, sendRes, sendOK)
 			})
-			ui.Column(c).Key("im-activity-right").Grow(10).Basis(0).MinWidth(0).Children(func() {
-				p.renderIMLogsCard(c, pal, ov.RecentLogs)
+			ui.Column().Key("im-activity-right").Style(style.Grow(10), style.Basis(0), style.MinWidth(0)).Children(func() {
+				p.renderIMLogsCard(pal, ov.RecentLogs)
 			})
 		})
 	} else {
-		ui.Column(c).Key("im-activity-grid").FillWidth().Gap(16).Children(func() {
-			p.renderIMQuickPushCard(c, pal, ov.Targets, busy, sendRes, sendOK)
-			p.renderIMLogsCard(c, pal, ov.RecentLogs)
+		ui.Column().Key("im-activity-grid").Style(style.Width(style.Fill), style.Gap(16)).Children(func() {
+			p.renderIMQuickPushCard(pal, ov.Targets, busy, sendRes, sendOK)
+			p.renderIMLogsCard(pal, ov.RecentLogs)
 		})
 	}
 }
 
-func (p *Page) renderIMBindingsCard(c *ui.Context, pal theme.Palette, bindings []api.IMChatBinding, targets []api.IMKnownTarget, busy string) {
-	imCard(c, pal, "im-bindings-card", func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Padding(0, 0, 10, 0).BorderWidth(0, 0, 1, 0).BorderColor(pal.Border).Children(func() {
-			imAccentBar(c, pal.Blue)
-			ui.Text(c, fmt.Sprintf("IM 聊天 ↔ Bot（项目）绑定 (%d)", len(bindings))).FontSize(14.5).FontWeight(700).TextColor(pal.Ink)
-			ui.Box(c).Grow(1)
-			ui.Text(c, "将外部 IM 会话精准路由至指定专才 Bot 或固定会话").FontSize(11.5).TextColor(pal.Subtle).SingleLine().Ellipsis("…")
+func (p *Page) renderIMBindingsCard(pal theme.Palette, bindings []api.IMChatBinding, targets []api.IMKnownTarget, busy string) {
+	imCard(pal, "im-bindings-card", func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Padding(0, 0, 10, 0), style.BorderColor(pal.Border), style.BorderWidth(0, 0, 1, 0)).Children(func() {
+			imAccentBar(pal.Blue)
+			ui.Textf("IM 聊天 ↔ Bot（项目）绑定 (%d)", len(bindings)).Style(style.FontSize(14.5), style.FontWeight(700), style.TextColor(pal.Ink))
+			ui.Box().Style(style.Grow(1))
+			ui.Text("将外部 IM 会话精准路由至指定专才 Bot 或固定会话").Style(style.FontSize(11.5), style.TextColor(pal.Subtle), style.SingleLine(true), style.Ellipsis("…"))
 		})
 
 		if len(bindings) == 0 {
-			ui.Box(c).FillWidth().Padding(10, 12).Radius(8).Background(pal.CanvasBg).Border(1, pal.Border).Children(func() {
-				ui.Text(c, "暂无显式路由绑定。可在下方新增 IM 目标与 Bot/会话的映射关系。").FontSize(12).TextColor(pal.Subtle)
+			ui.Box().Style(style.Width(style.Fill), style.Padding(10, 12), style.Radius(8), style.Background(pal.CanvasBg), style.BorderWidth(1), style.BorderColor(pal.Border)).Children(func() {
+				ui.Text("暂无显式路由绑定。可在下方新增 IM 目标与 Bot/会话的映射关系。").Style(style.FontSize(12), style.TextColor(pal.Subtle))
 			})
 		} else {
-			ui.Column(c).FillWidth().Radius(9).Border(1, pal.Border).Clip().Children(func() {
-				ui.Row(c).FillWidth().Padding(7, 12).Gap(10).Background(pal.SidebarBg).BorderWidth(0, 0, 1, 0).BorderColor(pal.Border).Children(func() {
-					ui.Text(c, "通道").FontSize(11).FontWeight(700).TextColor(pal.Muted).Width(96)
-					ui.Text(c, "目标接收方").FontSize(11).FontWeight(700).TextColor(pal.Muted).Grow(1)
-					ui.Text(c, "绑定 Bot / 会话").FontSize(11).FontWeight(700).TextColor(pal.Muted).Grow(1)
-					ui.Text(c, "操作").FontSize(11).FontWeight(700).TextColor(pal.Muted).Width(78)
+			ui.Column().Style(style.Width(style.Fill), style.Radius(9), style.BorderWidth(1), style.BorderColor(pal.Border), style.Overflow(style.Clip)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Padding(7, 12), style.Gap(10), style.Background(pal.SidebarBg), style.BorderColor(pal.Border), style.BorderWidth(0, 0, 1, 0)).Children(func() {
+					ui.Text("通道").Style(style.FontSize(11), style.FontWeight(700), style.TextColor(pal.Muted), style.Width(96))
+					ui.Text("目标接收方").Style(style.FontSize(11), style.FontWeight(700), style.TextColor(pal.Muted), style.Grow(1))
+					ui.Text("绑定 Bot / 会话").Style(style.FontSize(11), style.FontWeight(700), style.TextColor(pal.Muted), style.Grow(1))
+					ui.Text("操作").Style(style.FontSize(11), style.FontWeight(700), style.TextColor(pal.Muted), style.Width(78))
 				})
 				for i, b := range bindings {
 					b := b
@@ -1177,28 +1232,22 @@ func (p *Page) renderIMBindingsCard(c *ui.Context, pal theme.Palette, bindings [
 					if i%2 == 1 {
 						rowBg = pal.CanvasBg
 					}
-					ui.Row(c).
-						Key("im-binding-row-" + b.Key).
-						FillWidth().
-						Padding(8, 12).
-						Gap(10).
-						AlignItems(ui.Center).
-						Background(rowBg).
-						BorderWidth(0, 0, 1, 0).
-						BorderColor(pal.Border).
+					ui.Row().
+						Key("im-binding-row-"+b.Key).
+						Style(style.Width(style.Fill), style.Padding(8, 12), style.Gap(10), style.Align(style.Center), style.Background(rowBg), style.BorderColor(pal.Border), style.BorderWidth(0, 0, 1, 0)).
 						Children(func() {
-							ui.Box(c).Width(96).Children(func() {
-								statusPill(c, pal, imChannelLabel(b.Channel), pal.Blue, pal.BlueSoft, false)
+							ui.Box().Style(style.Width(96)).Children(func() {
+								statusPill(pal, imChannelLabel(b.Channel), pal.Blue, pal.BlueSoft, false)
 							})
-							ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
 								disp := b.DisplayName
 								if disp == "" {
 									disp = b.TargetID
 								}
-								ui.Text(c, disp).FontSize(12.5).FontWeight(600).TextColor(pal.Ink).SingleLine().Ellipsis("…")
-								ui.Text(c, b.TargetID).Font("monospace").FontSize(10.5).TextColor(pal.Subtle).SingleLine().Ellipsis("…")
+								ui.Text(disp).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"))
+								ui.Text(b.TargetID).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Subtle), style.SingleLine(true), style.Ellipsis("…"))
 							})
-							ui.Row(c).Grow(1).MinWidth(0).Gap(6).AlignItems(ui.Center).Children(func() {
+							ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(6), style.Align(style.Center)).Children(func() {
 								targetLbl := b.BotName
 								if targetLbl == "" {
 									targetLbl = b.BotID
@@ -1217,30 +1266,25 @@ func (p *Page) renderIMBindingsCard(c *ui.Context, pal theme.Palette, bindings [
 								if targetLbl == "" {
 									targetLbl = "(默认路由)"
 								}
-								ui.Text(c, targetLbl).FontSize(12).TextColor(pal.Ink).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+								ui.Text(targetLbl).Style(style.FontSize(12), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 								if aid, sid, ok := parseScopeKey(b.SessionKey); ok {
-									jump := ui.ButtonBase(c).
-										Height(22).
-										Padding(0, 7).
-										Radius(5).
-										Background(pal.WellBg).
-										Center().
-										Cursor(ui.CursorPointer).
+									jump := ui.ButtonBase().
+										Style(style.Height(22), style.Padding(0, 7), style.Radius(5), style.Background(pal.WellBg), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).
 										Label("打开绑定会话 " + b.Key)
 									jump.Children(func() {
-										ui.Text(c, "跳转").FontSize(10.5).TextColor(pal.Orange).SingleLine()
+										ui.Text("跳转").Style(style.FontSize(10.5), style.TextColor(pal.Orange), style.SingleLine(true))
 									})
-									if jump.Clicked() {
+									jump.OnClick(func() {
 										p.openSession(aid, sid)
-									}
+									})
 								}
 							})
-							ui.Box(c).Width(78).Children(func() {
-								del := dangerBtn(c, pal, "im-del-binding-"+b.Key, "trash", "解绑", busy != "")
+							ui.Box().Style(style.Width(78)).Children(func() {
+								del := dangerBtn(pal, "im-del-binding-"+b.Key, "trash", "解绑", busy != "")
 								del.Label("删除绑定 " + b.Key)
-								if del.Clicked() {
+								del.OnClick(func() {
 									p.deleteIMBinding(b.Key)
-								}
+								})
 							})
 						})
 				}
@@ -1248,45 +1292,32 @@ func (p *Page) renderIMBindingsCard(c *ui.Context, pal theme.Palette, bindings [
 		}
 
 		// Upsert binding form
-		ui.Column(c).
-			FillWidth().
-			Padding(10, 12).
-			Gap(8).
-			Radius(9).
-			Background(pal.SidebarBg).
-			Border(1, pal.Border).
+		ui.Column().
+			Style(style.Width(style.Fill), style.Padding(10, 12), style.Gap(8), style.Radius(9), style.Background(pal.SidebarBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 			Children(func() {
-				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-					ui.Text(c, "新增 / 更新绑定:").FontSize(12).FontWeight(650).TextColor(pal.Ink)
+				ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					ui.Text("新增 / 更新绑定:").Style(style.FontSize(12), style.FontWeight(650), style.TextColor(pal.Ink))
 					for _, chID := range []string{"wechat", "dingtalk", "telegram"} {
 						chID := chID
 						sel := p.bindChannel == chID
-						btn := ui.ButtonBase(c).
-							Key("im-bind-ch-" + chID).
-							Height(24).
-							Padding(0, 9).
-							Radius(6).
-							Center().
-							Cursor(ui.CursorPointer).
-							Label("绑定通道 " + chID)
+						bg, border, fg := pal.CardBg, pal.Border, pal.Muted
 						if sel {
-							btn.Background(pal.OrangeSoft).Border(1, pal.Orange)
-						} else {
-							btn.Background(pal.CardBg).Border(1, pal.Border)
+							bg, border, fg = pal.OrangeSoft, pal.Orange, pal.Orange
 						}
+						btn := ui.ButtonBase().
+							Key("im-bind-ch-"+chID).
+							Style(style.Height(24), style.Padding(0, 9), style.Radius(6), style.Background(bg), style.BorderWidth(1), style.BorderColor(border), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).
+							Label("绑定通道 " + chID)
 						btn.Children(func() {
-							fg := pal.Muted
-							if sel {
-								fg = pal.Orange
-							}
-							ui.Text(c, imChannelLabel(chID)).FontSize(11).FontWeight(600).TextColor(fg).SingleLine()
+							ui.Text(imChannelLabel(chID)).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
 						})
-						if btn.Clicked() {
+						btn.OnClick(func() {
 							p.bindChannel = chID
-						}
+							p.bump()
+						})
 					}
 
-					ui.Box(c).Grow(1)
+					ui.Box().Style(style.Grow(1))
 					// Bind Mode pills: Bot vs Fixed Session
 					for _, bm := range []struct{ ID, Label string }{
 						{"bot", "绑定 Bot"},
@@ -1294,28 +1325,27 @@ func (p *Page) renderIMBindingsCard(c *ui.Context, pal theme.Palette, bindings [
 					} {
 						bm := bm
 						sel := p.bindMode == bm.ID
-						btn := ui.ButtonBase(c).Key("im-bind-mode-" + bm.ID).Height(24).Padding(0, 8).Radius(6).Center().Cursor(ui.CursorPointer).Label(bm.Label)
+						bg, border, fg := pal.WellBg, pal.Border, pal.Muted
 						if sel {
-							btn.Background(pal.CardBg).Border(1, pal.Orange)
-						} else {
-							btn.Background(pal.WellBg).Border(1, pal.Border)
+							bg, border, fg = pal.CardBg, pal.Orange, pal.Orange
 						}
+						btn := ui.ButtonBase().
+							Key("im-bind-mode-"+bm.ID).
+							Style(style.Height(24), style.Padding(0, 8), style.Radius(6), style.Background(bg), style.BorderWidth(1), style.BorderColor(border), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).
+							Label(bm.Label)
 						btn.Children(func() {
-							fg := pal.Muted
-							if sel {
-								fg = pal.Orange
-							}
-							ui.Text(c, bm.Label).FontSize(10.5).FontWeight(650).TextColor(fg).SingleLine()
+							ui.Text(bm.Label).Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(fg), style.SingleLine(true))
 						})
-						if btn.Clicked() {
+						btn.OnClick(func() {
 							p.bindMode = bm.ID
-						}
+							p.bump()
+						})
 					}
 				})
 
 				if len(targets) > 0 {
-					ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "已识别的联系目标:").FontSize(11).TextColor(pal.Subtle)
+					ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
+						ui.Text("已识别的联系目标:").Style(style.FontSize(11), style.TextColor(pal.Subtle))
 						limit := len(targets)
 						if limit > 6 {
 							limit = 6
@@ -1326,60 +1356,64 @@ func (p *Page) renderIMBindingsCard(c *ui.Context, pal theme.Palette, bindings [
 							if lbl == "" {
 								lbl = t.TargetID
 							}
-							chip := ui.ButtonBase(c).
-								Key("im-known-target-" + t.Channel + "-" + t.TargetID).
-								Height(22).
-								Padding(0, 7).
-								Radius(99).
-								Background(pal.CardBg).
-								Border(1, pal.Border).
-								Center().
-								Cursor(ui.CursorPointer).
+							chip := ui.ButtonBase().
+								Key("im-known-target-"+t.Channel+"-"+t.TargetID).
+								Style(style.Height(22), style.Padding(0, 7), style.Radius(99), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).
 								Label("选用目标 " + lbl)
 							chip.Children(func() {
-								ui.Text(c, lbl).FontSize(10.5).TextColor(pal.Ink).SingleLine()
+								ui.Text(lbl).Style(style.FontSize(10.5), style.TextColor(pal.Ink), style.SingleLine(true))
 							})
-							if chip.Clicked() {
+							chip.OnClick(func() {
 								p.bindChannel = t.Channel
-								p.bindTargetID = t.TargetID
-							}
+								p.setStrField("im-bind-target-input", &p.bindTargetID, t.TargetID)
+								p.bump()
+							})
 						}
 					})
 				}
 
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.End).Wrap().Children(func() {
-					ui.Box(c).Grow(1).MinWidth(160).Children(func() {
-						braunTextField(c, pal, "im-bind-target-input", "目标 ID (Chat/User ID) *", "例如：chat-12345", &p.bindTargetID, false)
+				bindTargetSig := p.strSig("im-bind-target-input", &p.bindTargetID)
+				isSessionBind := strings.EqualFold(strings.TrimSpace(p.bindMode), "session")
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.End), style.Wrap(true)).Children(func() {
+					ui.Box().Style(style.Grow(1), style.MinWidth(160)).Children(func() {
+						p.braunTextField(pal, "im-bind-target-input", "目标 ID (Chat/User ID) *", "例如：chat-12345", &p.bindTargetID, false)
 					})
-					ui.Box(c).Grow(1).MinWidth(150).Children(func() {
-						braunTextField(c, pal, "im-bind-bot-input", "绑定 Bot ID（可选）", "bot-1", &p.bindBotID, false)
-					})
-					ui.Box(c).Grow(1).MinWidth(170).Children(func() {
-						braunTextField(c, pal, "im-bind-session-input", "绑定 Session Key（可选）", "agent::session", &p.bindSessionKey, false)
-					})
-					saveBind := primaryBtn(c, pal, "im-bind-submit", "plus", "保存绑定", busy != "" || strings.TrimSpace(p.bindTargetID) == "")
-					if saveBind.Clicked() {
-						p.upsertIMBinding()
+					if !isSessionBind {
+						ui.Box().Style(style.Grow(1), style.MinWidth(150)).Children(func() {
+							p.braunTextField(pal, "im-bind-bot-input", "绑定 Bot ID *", "bot-1", &p.bindBotID, false)
+						})
+					} else {
+						ui.Box().Style(style.Grow(1), style.MinWidth(170)).Children(func() {
+							p.braunTextField(pal, "im-bind-session-input", "绑定 Session Key *", "agent::session", &p.bindSessionKey, false)
+						})
 					}
+					ui.Dynamic(func() {
+						targetVal := bindTargetSig.Get()
+						saveBind := imSubmitBtn(pal, "im-bind-submit", "plus", "保存绑定", busy != "", strings.TrimSpace(targetVal) != "")
+						saveBind.OnClick(func() {
+							p.upsertIMBinding()
+						})
+					})
 				})
 			})
 	})
 }
 
-func (p *Page) renderIMQuickPushCard(c *ui.Context, pal theme.Palette, targets []api.IMKnownTarget, busy, sendRes string, sendOK bool) {
-	imCard(c, pal, "im-quick-push-card", func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Padding(0, 0, 10, 0).BorderWidth(0, 0, 1, 0).BorderColor(pal.Border).Children(func() {
-			imAccentBar(c, pal.Orange)
-			ui.Text(c, "快捷发送测试").FontSize(14.5).FontWeight(700).TextColor(pal.Ink)
-			ui.Box(c).Grow(1)
-			ui.Text(c, "直连 IM Bridge 将文本、图片或文件推送到外部聊天").FontSize(11.5).TextColor(pal.Subtle).SingleLine().Ellipsis("…")
+func (p *Page) renderIMQuickPushCard(pal theme.Palette, targets []api.IMKnownTarget, busy, sendRes string, sendOK bool) {
+	c := ui.Current()
+	imCard(pal, "im-quick-push-card", func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Padding(0, 0, 10, 0), style.BorderColor(pal.Border), style.BorderWidth(0, 0, 1, 0)).Children(func() {
+			imAccentBar(pal.Orange)
+			ui.Text("快捷发送测试").Style(style.FontSize(14.5), style.FontWeight(700), style.TextColor(pal.Ink))
+			ui.Box().Style(style.Grow(1))
+			ui.Text("直连 IM Bridge 将文本、图片或文件推送到外部聊天").Style(style.FontSize(11.5), style.TextColor(pal.Subtle), style.SingleLine(true), style.Ellipsis("…"))
 		})
 
-		renderInfoBanner(c, pal, sendOK, sendRes)
+		renderInfoBanner(pal, sendOK, sendRes)
 
 		// 4-Mode Segmented Track (1:1 ImBridgePage.tsx)
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-			ui.Row(c).Padding(2, 2).Gap(2).Radius(8).Background(pal.WellBg).Border(1, pal.Border).Shrink(0).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+			ui.Row().Style(style.Padding(2, 2), style.Gap(2), style.Radius(8), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.NoShrink(true)).Children(func() {
 				for _, m := range []struct{ ID, Label string }{
 					{"text", "发文字"},
 					{"image", "发图片"},
@@ -1388,24 +1422,31 @@ func (p *Page) renderIMQuickPushCard(c *ui.Context, pal theme.Palette, targets [
 				} {
 					m := m
 					sel := p.pushMode == m.ID || (p.pushMode == "" && m.ID == "text")
-					mb := ui.ButtonBase(c).Key("im-push-mode-" + m.ID).Height(25).Padding(0, 10).Radius(6).Center().Cursor(ui.CursorPointer).Label("发送模式 " + m.Label)
+					mbAttrs := []style.Attr{
+						style.Height(25),
+						style.Padding(0, 10),
+						style.Radius(6),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Cursor(style.CursorPointer),
+					}
+					fg := pal.Muted
 					if sel {
-						mb.Background(pal.CardBg).Border(1, pal.BorderStrong)
+						mbAttrs = append(mbAttrs, style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.BorderStrong))
+						fg = pal.Ink
 					}
+					mb := ui.ButtonBase().Key("im-push-mode-" + m.ID).Style(mbAttrs...).Label("发送模式 " + m.Label)
 					mb.Children(func() {
-						fg := pal.Muted
-						if sel {
-							fg = pal.Ink
-						}
-						ui.Text(c, m.Label).FontSize(11.5).FontWeight(650).TextColor(fg).SingleLine()
+						ui.Text(m.Label).Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(fg), style.SingleLine(true))
 					})
-					if mb.Clicked() {
+					mb.OnClick(func() {
 						p.pushMode = m.ID
-					}
+						p.bump()
+					})
 				}
 			})
 
-			ui.Box(c).Grow(1)
+			ui.Box().Style(style.Grow(1))
 
 			// Push channel selector
 			for _, opt := range []struct{ ID, Label string }{
@@ -1416,45 +1457,69 @@ func (p *Page) renderIMQuickPushCard(c *ui.Context, pal theme.Palette, targets [
 			} {
 				opt := opt
 				sel := (p.pushChannel == "" && opt.ID == "all") || p.pushChannel == opt.ID
-				btn := ui.ButtonBase(c).
-					Key("im-push-ch-" + opt.ID).
-					Height(25).
-					Padding(0, 9).
-					Radius(7).
-					Center().
-					Cursor(ui.CursorPointer).
-					Label("推送通道 " + opt.Label)
+				bg, border, fg := pal.CanvasBg, pal.Border, pal.Muted
 				if sel {
-					btn.Background(pal.OrangeSoft).Border(1, pal.Orange)
-				} else {
-					btn.Background(pal.CanvasBg).Border(1, pal.Border)
+					bg, border, fg = pal.OrangeSoft, pal.Orange, pal.Orange
 				}
+				btn := ui.ButtonBase().
+					Key("im-push-ch-"+opt.ID).
+					Style(style.Height(25), style.Padding(0, 9), style.Radius(7), style.Background(bg), style.BorderWidth(1), style.BorderColor(border), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).
+					Label("推送通道 " + opt.Label)
 				btn.Children(func() {
-					fg := pal.Muted
-					if sel {
-						fg = pal.Orange
-					}
-					ui.Text(c, opt.Label).FontSize(11).FontWeight(600).TextColor(fg).SingleLine()
+					ui.Text(opt.Label).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
 				})
-				if btn.Clicked() {
+				btn.OnClick(func() {
 					p.pushChannel = opt.ID
-				}
+					p.bump()
+				})
 			}
 		})
 
-		ui.Row(c).FillWidth().Gap(10).Wrap().Children(func() {
-			ui.Box(c).Grow(1).Basis(0).MinWidth(160).Children(func() {
-				braunTextField(c, pal, "im-push-target-input", "目标接收人 / 群 ID（可选）", "留空使用通道默认目标", &p.pushTarget, false)
+		mode := strings.ToLower(strings.TrimSpace(p.pushMode))
+		if mode == "" {
+			mode = "text"
+		}
+		pushAttSig := p.strSig("im-push-att-input", &p.pushAttachmentID)
+		pushTextSig := p.strSig("im-push-text-input", &p.pushText)
+		pushQRSig := p.strSig("im-push-qr-input", &p.pushQRContent)
+
+		attLabel := "附件 ID / 文件标识（可选）"
+		attPlaceholder := "例如：att-001"
+		textLabel := "推送消息内容"
+		textPlaceholder := "输入要发送到外部 IM 的文本通知、链接或文件说明…"
+		switch mode {
+		case "image":
+			attLabel = "图片附件 ID / 本地路径 / URL *"
+			attPlaceholder = "att-001、/path/shot.png 或 https://..."
+			textLabel = "图片附言（可选）"
+			textPlaceholder = "输入随图发送的说明文案…"
+		case "file":
+			attLabel = "文件附件 ID / 工作区路径 *"
+			attPlaceholder = "att-001 或 ./dist/report.pdf"
+			textLabel = "文件说明（可选）"
+			textPlaceholder = "输入随文件发送的备注说明…"
+		}
+
+		ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Wrap(true)).Children(func() {
+			ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(160)).Children(func() {
+				p.braunTextField(pal, "im-push-target-input", "目标接收人 / 群 ID（可选）", "留空使用通道默认目标", &p.pushTarget, false)
 			})
-			ui.Box(c).Grow(1).Basis(0).MinWidth(160).Children(func() {
-				braunTextField(c, pal, "im-push-att-input", "附件 ID / 文件标识（可选）", "例如：att-001", &p.pushAttachmentID, false)
-			})
-			ui.Box(c).Grow(1).Basis(0).MinWidth(160).Children(func() {
-				braunTextField(c, pal, "im-push-sess-input", "关联会话 Key（可选）", "agent::session", &p.pushSessionKey, false)
+			if mode != "qr" {
+				ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(160)).Children(func() {
+					p.braunTextField(pal, "im-push-att-input", attLabel, attPlaceholder, &p.pushAttachmentID, false)
+				})
+			}
+			ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(160)).Children(func() {
+				p.braunTextField(pal, "im-push-sess-input", "关联会话 Key（可选）", "agent::session", &p.pushSessionKey, false)
 			})
 		})
 
-		braunTextArea(c, pal, "im-push-text-input", "推送消息内容", "输入要发送到外部 IM 的文本通知、链接或文件说明…", &p.pushText, 76, 150, false)
+		if mode == "qr" {
+			p.braunTextField(pal, "im-push-qr-input", "二维码链接 / 文本内容 *", "https://example.com 或任意要生成二维码的文本", &p.pushQRContent, false)
+			p.braunTextField(pal, "im-push-caption-input", "二维码说明文案（可选）", "扫码查看预览链接", &p.pushCaption, false)
+		} else {
+			p.braunTextArea(pal, "im-push-text-input", textLabel, textPlaceholder, &p.pushText, 76, 150, false)
+		}
 
 		cliHint := "aoa im send --channel " + func() string {
 			if p.pushChannel == "" || p.pushChannel == "all" {
@@ -1462,35 +1527,48 @@ func (p *Page) renderIMQuickPushCard(c *ui.Context, pal theme.Palette, targets [
 			}
 			return p.pushChannel
 		}() + ` --text "任务执行完毕"`
-		ui.Row(c).FillWidth().Padding(7, 10).Gap(8).AlignItems(ui.Center).Radius(8).Background(pal.LCDBg).Children(func() {
-			ui.Text(c, cliHint).Font("monospace").FontSize(10.5).TextColor(pal.LCDInk).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-			cp := ui.ButtonBase(c).Cursor(ui.CursorPointer).Label("复制推送命令")
-			cp.Children(func() { svgIcon(c, "copy", 12, pal.LCDInk) })
-			if cp.Clicked() {
-				c.WriteClipboard(cliHint)
+		ui.Row().Style(style.Width(style.Fill), style.Padding(7, 10), style.Gap(8), style.Align(style.Center), style.Radius(8), style.Background(pal.LCDBg)).Children(func() {
+			ui.Text(cliHint).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.LCDInk), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+			cp := ui.ButtonBase().Style(style.Cursor(style.CursorPointer)).Label("复制推送命令")
+			cp.Children(func() { svgIcon("copy", 12, pal.LCDInk) })
+			cp.OnClick(func() {
+				if c != nil {
+					c.WriteClipboard(cliHint)
+				}
 				p.pushToast("已复制 CLI 推送命令", state.ToastSuccess)
-			}
+			})
 		})
 
-		ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-			canSend := strings.TrimSpace(p.pushText) != "" || strings.TrimSpace(p.pushAttachmentID) != ""
-			sendBtn := primaryBtn(c, pal, "im-push-send-btn", "send", "立即推送", busy == "send" || !canSend)
-			if sendBtn.Clicked() {
-				p.sendIMMessage()
-			}
+		ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(8)).Children(func() {
+			ui.Dynamic(func() {
+				txt := pushTextSig.Get()
+				att := pushAttSig.Get()
+				qr := pushQRSig.Get()
+				canSend := strings.TrimSpace(txt) != "" || strings.TrimSpace(att) != ""
+				switch mode {
+				case "qr":
+					canSend = strings.TrimSpace(qr) != "" || strings.TrimSpace(txt) != ""
+				case "image", "file":
+					canSend = strings.TrimSpace(att) != ""
+				}
+				sendBtn := imSubmitBtn(pal, "im-push-send-btn", "send", "立即推送", busy == "send", canSend)
+				sendBtn.OnClick(func() {
+					p.sendIMMessage()
+				})
+			})
 		})
 	})
 }
 
-func (p *Page) renderIMLogsCard(c *ui.Context, pal theme.Palette, logs []api.IMMessageLogEntry) {
-	imCard(c, pal, "im-logs-card", func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Padding(0, 0, 10, 0).BorderWidth(0, 0, 1, 0).BorderColor(pal.Border).Children(func() {
-			imAccentBar(c, pal.Emerald)
-			ui.Text(c, fmt.Sprintf("最近收发与推送记录 (%d)", len(logs))).FontSize(14.5).FontWeight(700).TextColor(pal.Ink)
+func (p *Page) renderIMLogsCard(pal theme.Palette, logs []api.IMMessageLogEntry) {
+	imCard(pal, "im-logs-card", func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Padding(0, 0, 10, 0), style.BorderColor(pal.Border), style.BorderWidth(0, 0, 1, 0)).Children(func() {
+			imAccentBar(pal.Emerald)
+			ui.Textf("最近收发与推送记录 (%d)", len(logs)).Style(style.FontSize(14.5), style.FontWeight(700), style.TextColor(pal.Ink))
 		})
 		if len(logs) == 0 {
-			ui.Box(c).FillWidth().Padding(16, 12).Radius(8).Background(pal.CanvasBg).Border(1, pal.Border).Children(func() {
-				ui.Text(c, "暂无消息收发日志。触发测试推送或从外部 IM 发消息后将实时记录。").FontSize(12).TextColor(pal.Subtle).Wrap()
+			ui.Box().Style(style.Width(style.Fill), style.Padding(16, 12), style.Radius(8), style.Background(pal.CanvasBg), style.BorderWidth(1), style.BorderColor(pal.Border)).Children(func() {
+				ui.Text("暂无消息收发日志。触发测试推送或从外部 IM 发消息后将实时记录。").Style(style.FontSize(12), style.TextColor(pal.Subtle))
 			})
 			return
 		}
@@ -1498,7 +1576,7 @@ func (p *Page) renderIMLogsCard(c *ui.Context, pal theme.Palette, logs []api.IMM
 		if limit > 15 {
 			limit = 15
 		}
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 			for _, lg := range logs[:limit] {
 				fg, bg := pal.Emerald, pal.EmeraldSoft
 				if lg.Error != "" || strings.EqualFold(lg.Status, "failed") || strings.EqualFold(lg.Status, "error") {
@@ -1510,26 +1588,20 @@ func (p *Page) renderIMLogsCard(c *ui.Context, pal theme.Palette, logs []api.IMM
 				if strings.EqualFold(lg.Direction, "in") || strings.EqualFold(lg.Direction, "inbound") {
 					dirText, dirFg, dirBg = "收", pal.Blue, pal.BlueSoft
 				}
-				ui.Row(c).
-					Key("im-log-" + lg.ID).
-					FillWidth().
-					Padding(8, 10).
-					Gap(8).
-					AlignItems(ui.Center).
-					Radius(8).
-					Background(pal.CanvasBg).
-					Border(1, pal.Border).
+				ui.Row().
+					Key("im-log-"+lg.ID).
+					Style(style.Width(style.Fill), style.Padding(8, 10), style.Gap(8), style.Align(style.Center), style.Radius(8), style.Background(pal.CanvasBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 					Children(func() {
-						ui.Box(c).Size(22, 22).Radius(6).Background(dirBg).Center().Shrink(0).Children(func() {
-							ui.Text(c, dirText).FontSize(10.5).FontWeight(750).TextColor(dirFg)
+						ui.Box().Style(style.Width(22), style.Height(22), style.Radius(6), style.Background(dirBg), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+							ui.Text(dirText).Style(style.FontSize(10.5), style.FontWeight(750), style.TextColor(dirFg))
 						})
-						ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-							ui.Text(c, lg.Summary).FontSize(12).FontWeight(550).TextColor(pal.Ink).SingleLine().Ellipsis("…")
-							ui.Text(c, imChannelLabel(lg.Channel)+" · "+lg.TargetID).Font("monospace").FontSize(10).TextColor(pal.Subtle).SingleLine().Ellipsis("…")
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+							ui.Text(lg.Summary).Style(style.FontSize(12), style.FontWeight(550), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"))
+							ui.Text(imChannelLabel(lg.Channel)+" · "+lg.TargetID).Style(style.Font("monospace"), style.FontSize(10), style.TextColor(pal.Subtle), style.SingleLine(true), style.Ellipsis("…"))
 						})
-						statusPill(c, pal, lg.Status, fg, bg, false)
+						statusPill(pal, lg.Status, fg, bg, false)
 						if lg.Timestamp != "" {
-							ui.Text(c, compactTime(lg.Timestamp)).Font("monospace").FontSize(10).TextColor(pal.Subtle).Shrink(0)
+							ui.Text(compactTime(lg.Timestamp)).Style(style.Font("monospace"), style.FontSize(10), style.TextColor(pal.Subtle), style.NoShrink(true))
 						}
 					})
 			}
@@ -1549,7 +1621,7 @@ func (p *Page) startWeChatQR() {
 	p.mu.Lock()
 	p.imActionBusy = "wx-qr"
 	p.mu.Unlock()
-	p.invalidate()
+	p.bump()
 
 	go func() {
 		ctx, cancel := apiCtx()
@@ -1567,14 +1639,14 @@ func (p *Page) startWeChatQR() {
 		p.mu.Unlock()
 		if err != nil {
 			p.pushToast("获取二维码失败："+err.Error(), state.ToastError)
-			p.invalidate()
+			p.notify()
 			return
 		}
 		p.pushToast("已生成微信 iLink 登录二维码，请扫码确认", state.ToastInfo)
 		if sess.QRImageURL != "" {
 			p.fetchQRBitmapAsync(sess.QRImageURL)
 		}
-		p.invalidate()
+		p.notify()
 		st := strings.ToLower(strings.TrimSpace(sess.Status))
 		if st == "wait" || st == "waiting" || st == "scaned" || st == "scanned" {
 			p.startWeChatQRPolling()
@@ -1606,14 +1678,14 @@ func (p *Page) startWeChatQRPolling() {
 	p.imQRCancel = cancel
 	p.imQRPolling = true
 	p.mu.Unlock()
-	p.invalidate()
+	p.notify()
 
 	go func() {
 		defer func() {
 			p.mu.Lock()
 			p.imQRPolling = false
 			p.mu.Unlock()
-			p.invalidate()
+			p.notify()
 		}()
 		ticker := time.NewTicker(1500 * time.Millisecond)
 		defer ticker.Stop()
@@ -1664,33 +1736,55 @@ func (p *Page) applyQRSessionUpdate(sess api.IMQRLoginSession) (terminal bool) {
 		p.stopWeChatQRPolling()
 		p.pushToast("微信 iLink Bot 登录成功", state.ToastSuccess)
 		p.loadIMBridge(true)
-		p.invalidate()
+		p.notify()
 		return true
 	case "expired", "error":
 		p.stopWeChatQRPolling()
-		p.invalidate()
+		p.notify()
 		return true
 	default:
-		p.invalidate()
+		p.notify()
 		return false
 	}
 }
 
+func decodeDataURLBytes(rawURL string) ([]byte, bool) {
+	trimmed := strings.TrimSpace(rawURL)
+	if !strings.HasPrefix(strings.ToLower(trimmed), "data:") {
+		return nil, false
+	}
+	comma := strings.IndexByte(trimmed, ',')
+	if comma < 0 || comma >= len(trimmed)-1 {
+		return nil, true
+	}
+	meta := strings.ToLower(trimmed[5:comma])
+	payload := strings.TrimSpace(trimmed[comma+1:])
+	if !strings.Contains(meta, ";base64") {
+		return []byte(payload), true
+	}
+	cleaned := strings.NewReplacer("\r", "", "\n", "", " ", "").Replace(payload)
+	if raw, err := base64.StdEncoding.DecodeString(cleaned); err == nil {
+		return raw, true
+	}
+	if raw, err := base64.RawStdEncoding.DecodeString(cleaned); err == nil {
+		return raw, true
+	}
+	return nil, true
+}
+
 func (p *Page) fetchQRBitmapAsync(imgURL string) {
-	if p.client == nil || strings.TrimSpace(imgURL) == "" {
+	u := strings.TrimSpace(imgURL)
+	if u == "" {
 		return
 	}
 	p.mu.RLock()
-	already := p.imQRBitmapURL == imgURL && p.imQRBitmap != nil
+	already := p.imQRBitmapURL == u && p.imQRBitmap != nil
 	p.mu.RUnlock()
 	if already {
 		return
 	}
-	go func(u string) {
-		ctx, cancel := apiCtx()
-		defer cancel()
-		raw, err := p.client.FetchBytes(ctx, u)
-		if err != nil || len(raw) == 0 {
+	if raw, isDataURL := decodeDataURLBytes(u); isDataURL {
+		if len(raw) == 0 {
 			return
 		}
 		bmp, err := ui.DecodeBitmap(raw)
@@ -1701,8 +1795,97 @@ func (p *Page) fetchQRBitmapAsync(imgURL string) {
 		p.imQRBitmap = bmp
 		p.imQRBitmapURL = u
 		p.mu.Unlock()
-		p.invalidate()
-	}(imgURL)
+		p.notify()
+		return
+	}
+	if p.client == nil {
+		return
+	}
+	go func(target string) {
+		ctx, cancel := apiCtx()
+		defer cancel()
+		raw, err := p.client.FetchBytes(ctx, target)
+		if err != nil || len(raw) == 0 {
+			return
+		}
+		bmp, err := ui.DecodeBitmap(raw)
+		if err != nil || bmp == nil {
+			return
+		}
+		p.mu.Lock()
+		p.imQRBitmap = bmp
+		p.imQRBitmapURL = target
+		p.mu.Unlock()
+		p.notify()
+	}(u)
+}
+
+func (p *Page) saveIMGlobalSettings() {
+	if p.client == nil {
+		p.bump()
+		return
+	}
+	notifyEnabled := p.imNotifyEnabled
+	req := api.IMBridgeSettings{
+		DefaultPushChannel: strings.TrimSpace(p.imDefaultPushChannel),
+		DefaultBotID:       strings.TrimSpace(p.imDefaultBotID),
+		DefaultSessionKey:  strings.TrimSpace(p.imDefaultSessionKey),
+		AutoForwardImages:  p.imAutoForwardImages,
+		Notifications: api.IMNotificationPolicy{
+			Enabled:            &notifyEnabled,
+			ForwardApprovals:   p.imForwardApprovals,
+			ForwardCompletions: p.imForwardCompletions,
+			ForwardFailures:    p.imForwardFailures,
+		},
+	}
+
+	p.mu.Lock()
+	p.imActionBusy = "save-settings"
+	p.imError = ""
+	p.mu.Unlock()
+	p.bump()
+
+	go func() {
+		ctx, cancel := apiCtx()
+		defer cancel()
+		saved, err := p.client.UpdateIMBridgeSettings(ctx, req)
+		p.mu.Lock()
+		p.imActionBusy = ""
+		if err != nil {
+			p.imError = "保存全局路由与通知设置失败：" + err.Error()
+		} else {
+			p.imError = ""
+			nextCfg := make(map[string]any, len(p.imOverview.Config)+1)
+			for k, v := range p.imOverview.Config {
+				nextCfg[k] = v
+			}
+			savedEnabled := notifyEnabled
+			if saved.Notifications.Enabled != nil {
+				savedEnabled = *saved.Notifications.Enabled
+			}
+			nextCfg["settings"] = map[string]any{
+				"default_push_channel": saved.DefaultPushChannel,
+				"default_bot_id":       saved.DefaultBotID,
+				"default_session_key":  saved.DefaultSessionKey,
+				"auto_forward_images":  saved.AutoForwardImages,
+				"notifications": map[string]any{
+					"enabled":             savedEnabled,
+					"forward_approvals":   saved.Notifications.ForwardApprovals,
+					"forward_completions": saved.Notifications.ForwardCompletions,
+					"forward_failures":    saved.Notifications.ForwardFailures,
+				},
+			}
+			p.imOverview.Config = nextCfg
+			p.imPendingHydrate = true
+		}
+		p.mu.Unlock()
+		if err != nil {
+			p.pushToast("保存全局设置失败："+err.Error(), state.ToastError)
+		} else {
+			p.pushToast("全局路由与通知策略已保存", state.ToastSuccess)
+		}
+		p.notify()
+	}()
 }
 
 func (p *Page) saveIMChannelConfig(channel string) {
@@ -1733,7 +1916,6 @@ func (p *Page) saveIMChannelConfig(channel string) {
 		if sec := strings.TrimSpace(p.dtClientSecret); sec != "" {
 			cfg["client_secret"] = sec
 		}
-		p.dtClientSecret = ""
 	case "telegram":
 		cfg = map[string]any{
 			"enabled":            p.tgEnabled,
@@ -1746,7 +1928,6 @@ func (p *Page) saveIMChannelConfig(channel string) {
 		if tok := strings.TrimSpace(p.tgBotToken); tok != "" {
 			cfg["bot_token"] = tok
 		}
-		p.tgBotToken = ""
 	default:
 		return
 	}
@@ -1754,7 +1935,7 @@ func (p *Page) saveIMChannelConfig(channel string) {
 	p.mu.Lock()
 	p.imActionBusy = "save-" + channel
 	p.mu.Unlock()
-	p.invalidate()
+	p.bump()
 
 	go func() {
 		ctx, cancel := apiCtx()
@@ -1766,6 +1947,9 @@ func (p *Page) saveIMChannelConfig(channel string) {
 			p.imOverview = ov
 			p.imPendingHydrate = true
 			p.imError = ""
+			if channel == "dingtalk" || channel == "telegram" {
+				p.imClearSecretChannel = channel
+			}
 		} else {
 			p.imError = "保存通道配置失败：" + err.Error()
 		}
@@ -1775,7 +1959,7 @@ func (p *Page) saveIMChannelConfig(channel string) {
 		} else {
 			p.pushToast(imChannelLabel(channel)+" 配置已保存", state.ToastSuccess)
 		}
-		p.invalidate()
+		p.notify()
 	}()
 }
 
@@ -1787,7 +1971,7 @@ func (p *Page) testIMChannel(channel string) {
 	p.imActionBusy = "test-" + channel
 	p.imTestResult = ""
 	p.mu.Unlock()
-	p.invalidate()
+	p.bump()
 
 	go func() {
 		ctx, cancel := apiCtx()
@@ -1818,7 +2002,7 @@ func (p *Page) testIMChannel(channel string) {
 		} else {
 			p.pushToast(imChannelLabel(channel)+" 连接测试通过", state.ToastSuccess)
 		}
-		p.invalidate()
+		p.notify()
 	}()
 }
 
@@ -1829,7 +2013,7 @@ func (p *Page) reconnectIMChannel(channel string) {
 	p.mu.Lock()
 	p.imActionBusy = "reconnect-" + channel
 	p.mu.Unlock()
-	p.invalidate()
+	p.bump()
 
 	go func() {
 		ctx, cancel := apiCtx()
@@ -1852,7 +2036,7 @@ func (p *Page) reconnectIMChannel(channel string) {
 		} else {
 			p.pushToast(imChannelLabel(channel)+" 已触发重连", state.ToastSuccess)
 		}
-		p.invalidate()
+		p.notify()
 	}()
 }
 
@@ -1868,16 +2052,17 @@ func (p *Page) upsertIMBinding() {
 	if target == "" {
 		return
 	}
-	botID := strings.TrimSpace(p.bindBotID)
-	sessKey := strings.TrimSpace(p.bindSessionKey)
-	p.bindTargetID = ""
-	p.bindBotID = ""
-	p.bindSessionKey = ""
+	var botID, sessKey string
+	if strings.EqualFold(strings.TrimSpace(p.bindMode), "session") {
+		sessKey = strings.TrimSpace(p.bindSessionKey)
+	} else {
+		botID = strings.TrimSpace(p.bindBotID)
+	}
 
 	p.mu.Lock()
 	p.imActionBusy = "bind"
 	p.mu.Unlock()
-	p.invalidate()
+	p.bump()
 
 	go func() {
 		ctx, cancel := apiCtx()
@@ -1886,6 +2071,7 @@ func (p *Page) upsertIMBinding() {
 		p.mu.Lock()
 		p.imActionBusy = ""
 		if err == nil {
+			p.imClearBindPend = true
 			if binding.Key == "" {
 				binding.Key = ch + ":" + target
 			}
@@ -1907,7 +2093,7 @@ func (p *Page) upsertIMBinding() {
 		} else {
 			p.pushToast("已保存 IM 路由绑定："+binding.Key, state.ToastSuccess)
 		}
-		p.invalidate()
+		p.notify()
 	}()
 }
 
@@ -1918,7 +2104,7 @@ func (p *Page) deleteIMBinding(key string) {
 	p.mu.Lock()
 	p.imActionBusy = "del-bind"
 	p.mu.Unlock()
-	p.invalidate()
+	p.bump()
 
 	go func() {
 		ctx, cancel := apiCtx()
@@ -1941,7 +2127,7 @@ func (p *Page) deleteIMBinding(key string) {
 		} else {
 			p.pushToast("已删除路由绑定："+key, state.ToastInfo)
 		}
-		p.invalidate()
+		p.notify()
 	}()
 }
 
@@ -1949,24 +2135,83 @@ func (p *Page) sendIMMessage() {
 	if p.client == nil {
 		return
 	}
+	mode := strings.ToLower(strings.TrimSpace(p.pushMode))
+	if mode == "" {
+		mode = "text"
+	}
 	req := api.IMSendRequest{
-		Channel:      strings.TrimSpace(p.pushChannel),
-		Target:       strings.TrimSpace(p.pushTarget),
-		Text:         strings.TrimSpace(p.pushText),
-		AttachmentID: strings.TrimSpace(p.pushAttachmentID),
-		SessionKey:   strings.TrimSpace(p.pushSessionKey),
+		Channel:    strings.TrimSpace(p.pushChannel),
+		Target:     strings.TrimSpace(p.pushTarget),
+		SessionKey: strings.TrimSpace(p.pushSessionKey),
 	}
-	if req.Text == "" && req.AttachmentID == "" {
-		return
+	switch mode {
+	case "qr":
+		req.Kind = "qr"
+		content := strings.TrimSpace(p.pushQRContent)
+		if content == "" {
+			content = strings.TrimSpace(p.pushText)
+		}
+		req.Content = content
+		req.Caption = strings.TrimSpace(p.pushCaption)
+		if req.Content == "" {
+			return
+		}
+	case "image":
+		req.Kind = "image"
+		att := strings.TrimSpace(p.pushAttachmentID)
+		lowerAtt := strings.ToLower(att)
+		switch {
+		case strings.HasPrefix(lowerAtt, "http://") || strings.HasPrefix(lowerAtt, "https://"):
+			req.ImageURL = att
+		case strings.ContainsAny(att, `/\`):
+			req.FilePath = att
+		default:
+			req.AttachmentID = att
+		}
+		capText := strings.TrimSpace(p.pushCaption)
+		if capText == "" {
+			capText = strings.TrimSpace(p.pushText)
+		}
+		req.Caption = capText
+		req.Text = strings.TrimSpace(p.pushText)
+		if req.ImageURL == "" && req.FilePath == "" && req.AttachmentID == "" {
+			return
+		}
+	case "file":
+		req.Kind = "file"
+		att := strings.TrimSpace(p.pushAttachmentID)
+		if strings.ContainsAny(att, `/\`) {
+			req.FilePath = att
+		} else {
+			req.AttachmentID = att
+		}
+		capText := strings.TrimSpace(p.pushCaption)
+		if capText == "" {
+			capText = strings.TrimSpace(p.pushText)
+		}
+		req.Caption = capText
+		req.Text = strings.TrimSpace(p.pushText)
+		if req.FilePath == "" && req.AttachmentID == "" {
+			return
+		}
+	default:
+		req.Text = strings.TrimSpace(p.pushText)
+		req.AttachmentID = strings.TrimSpace(p.pushAttachmentID)
+		if req.AttachmentID != "" {
+			req.Kind = "auto"
+		} else {
+			req.Kind = "text"
+		}
+		if req.Text == "" && req.AttachmentID == "" {
+			return
+		}
 	}
-	p.pushText = ""
-	p.pushAttachmentID = ""
 
 	p.mu.Lock()
 	p.imActionBusy = "send"
 	p.imSendResult = ""
 	p.mu.Unlock()
-	p.invalidate()
+	p.bump()
 
 	go func() {
 		ctx, cancel := apiCtx()
@@ -1978,6 +2223,7 @@ func (p *Page) sendIMMessage() {
 			p.imSendOK = false
 			p.imSendResult = "推送失败：" + err.Error()
 		} else {
+			p.imClearSendPend = true
 			p.imSendOK = true
 			if hint, ok := res["hint"].(string); ok && hint != "" {
 				p.imSendResult = "已发送：" + hint
@@ -1993,6 +2239,6 @@ func (p *Page) sendIMMessage() {
 		} else {
 			p.pushToast("已推送到 "+imChannelLabel(req.Channel), state.ToastSuccess)
 		}
-		p.invalidate()
+		p.notify()
 	}()
 }

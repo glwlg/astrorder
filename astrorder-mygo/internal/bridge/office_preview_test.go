@@ -59,6 +59,20 @@ func TestResolveWindowsOpenPath(t *testing.T) {
 			wantPath:   "",
 			wantRemote: true,
 		},
+		{
+			raw:        "/home/dev/report.docx",
+			conn:       "8f4c1a2e-9b3d-4c5e-a123-456789abcdef",
+			fallback:   "Ubuntu-24.04",
+			wantPath:   "",
+			wantRemote: true,
+		},
+		{
+			raw:        "/home/dev/spec.xlsx",
+			conn:       "prod-east-1",
+			fallback:   "Ubuntu",
+			wantPath:   "",
+			wantRemote: true,
+		},
 	}
 
 	for _, tc := range cases {

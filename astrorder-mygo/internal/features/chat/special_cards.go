@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
@@ -22,24 +22,21 @@ var doubleCheckSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/
 var foldDividerSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v6l3 -3m-6 0l3 3"/><path d="M12 21v-6l3 3m-6 0l3 -3"/><path d="M4 12h1"/><path d="M9 12h1"/><path d="M14 12h1"/><path d="M19 12h1"/></svg>`))
 
 // renderDateDivider renders a subtle horizontal date divider ("— 2026/12/28 —").
-func (v *View) renderDateDivider(c *ui.Context, p theme.Palette, label string) {
+func (v *View) renderDateDivider(p theme.Palette, label string) {
 	if label == "" {
 		return
 	}
-	ui.Row(c).
-		WidthPercent(100).
-		AlignItems(ui.Center).
-		Gap(12).
-		Padding(4, 0, 8, 0).
+	ui.Row().
+		Style(s.Width(s.Percent(100)), s.Align(s.Center), s.Gap(12), s.Padding(4, 0, 8, 0)).
 		Children(func() {
-			ui.Box(c).Grow(1).Height(1).Background(p.Border)
-			ui.Text(c, label).Font("monospace").FontSize(11).TextColor(p.Subtle).SingleLine().Shrink(0)
-			ui.Box(c).Grow(1).Height(1).Background(p.Border)
+			ui.Box().Style(s.Grow(1), s.Height(1), s.Background(p.Border))
+			ui.Text(label).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(p.Subtle), s.SingleLine(true), s.NoShrink(true))
+			ui.Box().Style(s.Grow(1), s.Height(1), s.Background(p.Border))
 		})
 }
 
 // renderCompactionDivider mirrors frontend/src/features/chat/CompactionDivider.tsx 1:1.
-func (v *View) renderCompactionDivider(c *ui.Context, p theme.Palette, msg api.Message) {
+func (v *View) renderCompactionDivider(p theme.Palette, msg api.Message) {
 	text := strings.TrimSpace(msg.EffectiveText())
 	isLiveCompacting := text == "正在压缩上下文"
 	isFailed := text == "上下文压缩失败" || text == "上下文压缩状态未确认"
@@ -62,86 +59,69 @@ func (v *View) renderCompactionDivider(c *ui.Context, p theme.Palette, msg api.M
 	noticeKey := "compaction:" + msg.ID
 	detailOpen := v.expandedNotices[noticeKey]
 
-	ui.Column(c.Key("compaction-"+msg.ID)).
-		WidthPercent(100).
-		AlignItems(ui.Center).
-		Gap(6).
-		Padding(4, 0).
+	ui.Column().Key("compaction-"+msg.ID).
+		Style(s.Width(s.Percent(100)), s.Align(s.Center), s.Gap(6), s.Padding(4, 0)).
 		Children(func() {
-			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(10).Children(func() {
-				ui.Box(c).Grow(1).Height(1).Background(p.Border)
-				pill := ui.Row(c).
-					Height(26).
-					Padding(0, 11).
-					Gap(6).
-					AlignItems(ui.Center).
-					Radius(99).
-					Background(p.CardBg).
-					Border(1, p.Border).
-					Shrink(0)
-				if hasDetail {
-					pill.Cursor(ui.CursorPointer)
-					if pill.Hovered() {
-						pill.Background(p.CardHover)
-					}
+			ui.Row().Style(s.Width(s.Percent(100)), s.Align(s.Center), s.Gap(10)).Children(func() {
+				ui.Box().Style(s.Grow(1), s.Height(1), s.Background(p.Border))
+				pillAttrs := []s.Attr{
+					s.Height(26), s.Padding(0, 11), s.Gap(6), s.Align(s.Center),
+					s.Radius(99), s.Background(p.CardBg), s.BorderWidth(1), s.BorderColor(p.Border), s.NoShrink(true),
 				}
+				if hasDetail {
+					pillAttrs = append(pillAttrs, s.Cursor(s.CursorPointer), s.Hover(s.Background(p.CardHover)))
+				}
+				pill := ui.Row().Style(pillAttrs...)
 				pill.Children(func() {
 					if isLiveCompacting {
-						theme.LiveSpinner(c, p, 12)
+						theme.LiveSpinner(p, 12)
 					} else {
-						ui.Icon(c, foldDividerSVG).Size(13, 13).TextColor(pillColor).Shrink(0)
+						ui.Icon(foldDividerSVG).Style(s.Width(13), s.Height(13), s.TextColor(pillColor), s.NoShrink(true))
 					}
-					ui.Text(c, pillLabel).FontSize(11.5).FontWeight(600).TextColor(pillColor).SingleLine()
+					ui.Text(pillLabel).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(pillColor), s.SingleLine(true))
 					if hasDetail {
 						chev := "chevron-right"
 						if detailOpen {
 							chev = "chevron-down"
 						}
-						svgIcon(c, chev, 11.5, p.Subtle)
+						svgIcon(chev, 11.5, p.Subtle)
 					}
 				})
-				if hasDetail && pill.Clicked() {
-					v.expandedNotices[noticeKey] = !detailOpen
+				if hasDetail {
+					pill.OnClick(func() {
+						v.expandedNotices[noticeKey] = !detailOpen
+						v.streamRev.Bump()
+					})
 				}
-				ui.Box(c).Grow(1).Height(1).Background(p.Border)
+				ui.Box().Style(s.Grow(1), s.Height(1), s.Background(p.Border))
 			})
 
 			if hasDetail {
-				toggleBtn := ui.Row(c).
-					Padding(2, 8).
-					Gap(4).
-					AlignItems(ui.Center).
-					Radius(6).
-					Cursor(ui.CursorPointer)
-				if toggleBtn.Hovered() {
-					toggleBtn.Background(p.CardHover)
-				}
+				toggleBtn := ui.Row().
+					Style(
+						s.Padding(2, 8), s.Gap(4), s.Align(s.Center), s.Radius(6),
+						s.Hover(s.Background(p.CardHover)),
+						s.Cursor(s.CursorPointer),
+					)
 				toggleBtn.Children(func() {
 					lbl := "查看压缩摘要与详情"
 					if detailOpen {
 						lbl = "收起压缩摘要"
 					}
-					ui.Text(c, lbl).FontSize(11).TextColor(p.Subtle).SingleLine()
+					ui.Text(lbl).Style(s.FontSize(11), s.TextColor(p.Subtle), s.SingleLine(true))
 				})
-				if toggleBtn.Clicked() {
+				toggleBtn.OnClick(func() {
 					v.expandedNotices[noticeKey] = !detailOpen
-				}
+					v.streamRev.Bump()
+				})
 
 				if detailOpen {
-					ui.Box(c).
-						WidthPercent(100).
-						Padding(10, 12).
-						Radius(9).
-						Background(p.CodeBg).
-						Border(1, p.CodeBorder).
+					ui.Box().
+						Style(s.Width(s.Percent(100)), s.Padding(10, 12), s.Radius(9), s.Background(p.CodeBg), s.BorderWidth(1), s.BorderColor(p.CodeBorder)).
 						Children(func() {
-							ui.Text(c, text).
-								Font("monospace").
-								FontSize(11.5).
-								LineHeight(1.5).
-								TextColor(p.Muted).
-								Selectable().
-								Wrap()
+							ui.Text(text).
+								Style(s.Font("monospace"), s.FontSize(11.5), s.LineHeight(1.5), s.TextColor(p.Muted)).
+								Selectable()
 						})
 				}
 			}
@@ -149,7 +129,8 @@ func (v *View) renderCompactionDivider(c *ui.Context, p theme.Palette, msg api.M
 }
 
 // renderHandoffSummaryCard mirrors frontend/src/features/chat/HandoffSummaryCard.tsx 1:1.
-func (v *View) renderHandoffSummaryCard(c *ui.Context, p theme.Palette, msg api.Message) {
+// Supports lazy GetSessionHandoffContext hydration on expand, source session jump, and copy (CHAT-P1-20).
+func (v *View) renderHandoffSummaryCard(p theme.Palette, msg api.Message) {
 	raw := strings.TrimSpace(msg.EffectiveText())
 	body := raw
 	for _, prefix := range []string{"<!-- astrorder:handoff -->", "[HANDOFF SUMMARY]", "[SESSION HANDOFF]"} {
@@ -158,195 +139,198 @@ func (v *View) renderHandoffSummaryCard(c *ui.Context, p theme.Palette, msg api.
 		}
 	}
 
+	snap := v.snapshotPtr()
+	v.handoffMu.RLock()
+	hc, hasHC := v.handoffBySession[snap.SessionKey]
+	hcLoading := v.handoffLoading[snap.SessionKey]
+	hcErr := v.handoffErr[snap.SessionKey]
+	v.handoffMu.RUnlock()
+
+	if body == "" && hasHC && hc.Available && strings.TrimSpace(hc.Summary) != "" {
+		body = strings.TrimSpace(hc.Summary)
+	}
+
 	noticeKey := "handoff:" + msg.ID
 	open := v.expandedNotices[noticeKey]
+	sess := snap.Session
 
-	ui.Column(c.Key("handoff-"+msg.ID)).
-		WidthPercent(100).
-		Radius(11).
-		Background(p.CardBg).
-		Border(1, p.Border).
-		Clip().
+	ui.Column().Key("handoff-"+msg.ID).
+		Style(s.Width(s.Percent(100)), s.Radius(11), s.Background(p.CardBg), s.BorderWidth(1), s.BorderColor(p.Border), s.Overflow(s.Clip)).
 		Children(func() {
-			hdr := ui.Row(c).
-				WidthPercent(100).
-				Padding(9, 12).
-				Gap(7).
-				AlignItems(ui.Center).
-				Cursor(ui.CursorPointer)
-			if hdr.Hovered() {
-				hdr.Background(p.CardHover)
-			}
+			hdr := ui.Row().
+				Style(
+					s.Width(s.Percent(100)), s.Padding(9, 12), s.Gap(7), s.Align(s.Center),
+					s.Hover(s.Background(p.CardHover)),
+					s.Cursor(s.CursorPointer),
+				)
 			hdr.Children(func() {
 				chev := "chevron-right"
 				if open {
 					chev = "chevron-down"
 				}
-				svgIcon(c, chev, 13, p.Muted)
-				svgIcon(c, "handoff", 14, p.Violet)
-				ui.Text(c, "交接摘要").FontSize(12.5).FontWeight(650).TextColor(p.Ink).SingleLine()
-				ui.Box(c).Padding(1, 7).Radius(99).Background(p.EmeraldSoft).Shrink(0).Children(func() {
-					ui.Text(c, "已注入上下文").FontSize(10.5).FontWeight(600).TextColor(p.Emerald).SingleLine()
-				})
-				ui.Spacer(c)
-				copyBtn := ui.Row(c).Padding(2, 7).Gap(4).Radius(6).AlignItems(ui.Center).Cursor(ui.CursorPointer)
-				if copyBtn.Hovered() {
-					copyBtn.Background(p.WellBg)
+				svgIcon(chev, 13, p.Muted)
+				svgIcon("handoff", 14, p.Violet)
+				ui.Text("交接摘要").Style(s.FontSize(12.5), s.FontWeight(650), s.TextColor(p.Ink), s.SingleLine(true))
+				if hasHC && hc.SourceAgentKind != "" {
+					ui.Text("来自 "+cleanAuthorKindLabel(hc.SourceAgentKind)).Style(s.FontSize(11.5), s.TextColor(p.Muted), s.SingleLine(true))
 				}
+				ui.Box().Style(s.Padding(1, 7), s.Radius(99), s.Background(p.EmeraldSoft), s.NoShrink(true)).Children(func() {
+					ui.Text("已注入上下文").Style(s.FontSize(10.5), s.FontWeight(600), s.TextColor(p.Emerald), s.SingleLine(true))
+				})
+				ui.Spacer()
+				copyBtn := ui.Row().Style(
+					s.Padding(2, 7), s.Gap(4), s.Radius(6), s.Align(s.Center),
+					s.Hover(s.Background(p.WellBg)),
+					s.Cursor(s.CursorPointer),
+				)
 				copyBtn.Children(func() {
-					svgIcon(c, "copy", 12, p.Muted)
-					ui.Text(c, "复制摘要").FontSize(11).TextColor(p.Muted).SingleLine()
+					svgIcon("copy", 12, p.Muted)
+					ui.Text("复制摘要").Style(s.FontSize(11), s.TextColor(p.Muted), s.SingleLine(true))
 				})
-				if copyBtn.Clicked() {
-					mygo.Clipboard.WriteText(body)
+				copyBtn.OnClick(func() {
+					writeClipboardText(body)
 					v.store.PushToast("已复制交接摘要", state.ToastSuccess, 2*time.Second)
-				}
+				})
 			})
-			if hdr.Clicked() {
-				v.expandedNotices[noticeKey] = !open
-			}
+			hdr.OnClick(func() {
+				nextOpen := !open
+				v.expandedNotices[noticeKey] = nextOpen
+				if nextOpen && snap.HasSession && v.client != nil && !hasHC {
+					v.ensureSessionHandoffContextAsync(sess, false)
+				}
+				v.streamRev.Bump()
+			})
 
-			if open && body != "" {
-				ui.Column(c).
-					WidthPercent(100).
-					Padding(10, 14).
-					BorderWidth(1, 0, 0, 0).
-					BorderColor(p.Border).
+			if open {
+				ui.Column().
+					Style(s.Width(s.Percent(100)), s.Padding(10, 14), s.Gap(8), s.BorderColor(p.Border), s.BorderWidth(1, 0, 0, 0)).
 					Children(func() {
-						markdown.View(c, body, &v.mdOpts)
+						if hasHC && hc.Mode != "" {
+							ui.Text(handoffModeLabel(hc.Mode)).Style(s.FontSize(11), s.FontWeight(650), s.TextColor(p.Subtle))
+						}
+						if body != "" {
+							markdown.View(body, &v.mdOpts)
+						} else if hcLoading {
+							ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+								theme.LiveSpinner(p, 12)
+								ui.Text("正在拉取完整交接摘要…").Style(s.FontSize(12), s.TextColor(p.Muted))
+							})
+						} else if hcErr != "" {
+							ui.Text("拉取交接摘要失败："+hcErr).Style(s.FontSize(12), s.TextColor(p.Red))
+						}
 					})
 			}
 		})
 }
 
 // renderSystemNoticeRow renders system / model-switch / native notices cleanly without ugly raw envelopes.
-func (v *View) renderSystemNoticeRow(c *ui.Context, p theme.Palette, msg api.Message) {
+func (v *View) renderSystemNoticeRow(p theme.Palette, msg api.Message) {
 	raw := strings.TrimSpace(msg.EffectiveText())
 	if raw == "" {
 		return
 	}
 	if isCompactionMessage(msg) {
-		v.renderCompactionDivider(c, p, msg)
+		v.renderCompactionDivider(p, msg)
 		return
 	}
 	if isModelChangeNotice(raw) {
-		v.renderCollapsibleNoticePill(c, p, "model:"+msg.ID, "模型已切换", raw, "sliders", p.Muted)
+		v.renderCollapsibleNoticePill(p, "model:"+msg.ID, "模型已切换", raw, "sliders", p.Muted)
 		return
 	}
 	if isHandoffMessage(msg) {
-		v.renderHandoffSummaryCard(c, p, msg)
+		v.renderHandoffSummaryCard(p, msg)
 		return
 	}
 	// General clean system notice bar
-	ui.Row(c.Key("sys-"+msg.ID)).
-		WidthPercent(100).
-		Justify(ui.Center).
+	ui.Row().Key("sys-"+msg.ID).
+		Style(s.Width(s.Percent(100)), s.Justify(s.Center)).
 		Children(func() {
-			ui.Row(c).
-				MaxWidth(760).
-				Padding(6, 12).
-				Gap(7).
-				AlignItems(ui.Center).
-				Radius(9).
-				Background(p.CardActive).
-				Border(1, p.Border).
+			ui.Row().
+				Style(s.MaxWidth(760), s.Padding(6, 12), s.Gap(7), s.Align(s.Center), s.Radius(9), s.Background(p.CardActive), s.BorderWidth(1), s.BorderColor(p.Border)).
 				Children(func() {
-					svgIcon(c, "info", 13.5, p.Muted)
-					ui.Text(c, raw).FontSize(12).LineHeight(1.5).TextColor(p.Muted).Wrap().Shrink(1).MinWidth(0)
+					svgIcon("info", 13.5, p.Muted)
+					ui.Text(raw).Style(s.FontSize(12), s.LineHeight(1.5), s.TextColor(p.Muted), s.Shrink(1), s.MinWidth(0))
 				})
 		})
 }
 
-func (v *View) renderCollapsibleNoticePill(c *ui.Context, p theme.Palette, noticeKey, summary, detail, iconName string, accent ui.Color) {
+func (v *View) renderCollapsibleNoticePill(p theme.Palette, noticeKey, summary, detail, iconName string, accent s.Color) {
 	open := v.expandedNotices[noticeKey]
-	ui.Column(c.Key(noticeKey)).
-		WidthPercent(100).
-		AlignItems(ui.Start).
-		Gap(5).
+	ui.Column().Key(noticeKey).
+		Style(s.Width(s.Percent(100)), s.Align(s.Start), s.Gap(5)).
 		Children(func() {
-			btn := ui.Row(c).
-				Height(28).
-				Padding(0, 10).
-				Gap(6).
-				AlignItems(ui.Center).
-				Radius(8).
-				Background(p.CardActive).
-				Border(1, p.Border).
-				Cursor(ui.CursorPointer)
-			if btn.Hovered() {
-				btn.Background(p.CardHover)
-			}
+			btn := ui.Row().
+				Style(
+					s.Height(28), s.Padding(0, 10), s.Gap(6), s.Align(s.Center), s.Radius(8),
+					s.Background(p.CardActive), s.BorderWidth(1), s.BorderColor(p.Border),
+					s.Hover(s.Background(p.CardHover)),
+					s.Cursor(s.CursorPointer),
+				)
 			btn.Children(func() {
 				chev := "chevron-right"
 				if open {
 					chev = "chevron-down"
 				}
-				svgIcon(c, chev, 12, p.Muted)
+				svgIcon(chev, 12, p.Muted)
 				if iconName != "" {
-					svgIcon(c, iconName, 13, accent)
+					svgIcon(iconName, 13, accent)
 				}
-				ui.Text(c, summary).FontSize(12).FontWeight(600).TextColor(p.Muted).SingleLine()
+				ui.Text(summary).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(p.Muted), s.SingleLine(true))
 			})
-			if btn.Clicked() {
+			btn.OnClick(func() {
 				v.expandedNotices[noticeKey] = !open
-			}
+				v.streamRev.Bump()
+			})
 			if open && strings.TrimSpace(detail) != "" {
-				ui.Box(c).
-					WidthPercent(100).
-					Padding(8, 12).
-					Radius(8).
-					Background(p.CodeBg).
-					Border(1, p.CodeBorder).
+				ui.Box().
+					Style(s.Width(s.Percent(100)), s.Padding(8, 12), s.Radius(8), s.Background(p.CodeBg), s.BorderWidth(1), s.BorderColor(p.CodeBorder)).
 					Children(func() {
-						ui.Text(c, detail).Font("monospace").FontSize(11.5).LineHeight(1.48).TextColor(p.Muted).Selectable().Wrap()
+						ui.Text(detail).Style(s.Font("monospace"), s.FontSize(11.5), s.LineHeight(1.48), s.TextColor(p.Muted)).Selectable()
 					})
 			}
 		})
 }
 
 // renderInterruptedNotice mirrors MessageBody.tsx lines 75-78 ("本轮已中断" + "查看原始记录").
-func (v *View) renderInterruptedNotice(c *ui.Context, p theme.Palette, msg api.Message) {
+func (v *View) renderInterruptedNotice(p theme.Palette, msg api.Message) {
 	noticeKey := "interrupted:" + msg.ID
 	open := v.expandedNotices[noticeKey]
-	ui.Column(c.Key(noticeKey)).WidthPercent(100).AlignItems(ui.Start).Gap(6).Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
-			ui.Row(c).
-				Height(28).
-				Padding(0, 10).
-				Gap(6).
-				AlignItems(ui.Center).
-				Radius(8).
-				Background(p.AmberSoft).
+	ui.Column().Key(noticeKey).Style(s.Width(s.Percent(100)), s.Align(s.Start), s.Gap(6)).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(10)).Children(func() {
+			ui.Row().
+				Style(s.Height(28), s.Padding(0, 10), s.Gap(6), s.Align(s.Center), s.Radius(8), s.Background(p.AmberSoft)).
 				Children(func() {
-					svgIcon(c, "stop", 12.5, p.Amber)
-					ui.Text(c, "本轮已中断").FontSize(12.5).FontWeight(600).TextColor(p.Amber).SingleLine()
+					svgIcon("stop", 12.5, p.Amber)
+					ui.Text("本轮已中断").Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(p.Amber), s.SingleLine(true))
 				})
-			rawBtn := ui.Row(c).Padding(3, 8).Gap(4).Radius(6).AlignItems(ui.Center).Cursor(ui.CursorPointer)
-			if rawBtn.Hovered() {
-				rawBtn.Background(p.CardHover)
-			}
+			rawBtn := ui.Row().Style(
+				s.Padding(3, 8), s.Gap(4), s.Radius(6), s.Align(s.Center),
+				s.Hover(s.Background(p.CardHover)),
+				s.Cursor(s.CursorPointer),
+			)
 			rawBtn.Children(func() {
 				chev := "chevron-right"
 				if open {
 					chev = "chevron-down"
 				}
-				svgIcon(c, chev, 11.5, p.Subtle)
-				ui.Text(c, "查看原始记录").FontSize(11.5).TextColor(p.Muted).SingleLine()
+				svgIcon(chev, 11.5, p.Subtle)
+				ui.Text("查看原始记录").Style(s.FontSize(11.5), s.TextColor(p.Muted), s.SingleLine(true))
 			})
-			if rawBtn.Clicked() {
+			rawBtn.OnClick(func() {
 				v.expandedNotices[noticeKey] = !open
-			}
+				v.streamRev.Bump()
+			})
 		})
 		if open {
-			ui.Box(c).Padding(6, 10).Radius(7).Background(p.CodeBg).Border(1, p.CodeBorder).Children(func() {
-				ui.Text(c, strings.TrimSpace(msg.EffectiveText())).Font("monospace").FontSize(11.5).TextColor(p.Muted).Selectable()
+			ui.Box().Style(s.Padding(6, 10), s.Radius(7), s.Background(p.CodeBg), s.BorderWidth(1), s.BorderColor(p.CodeBorder)).Children(func() {
+				ui.Text(strings.TrimSpace(msg.EffectiveText())).Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(p.Muted)).Selectable()
 			})
 		}
 	})
 }
 
 // renderCodeCommentsCard mirrors frontend/src/components/CodeCommentsBlock.tsx 1:1.
-func (v *View) renderCodeCommentsCard(c *ui.Context, p theme.Palette, msgID string, comments []codeCommentItem) {
+func (v *View) renderCodeCommentsCard(p theme.Palette, msgID string, comments []codeCommentItem) {
 	if len(comments) == 0 {
 		return
 	}
@@ -355,35 +339,26 @@ func (v *View) renderCodeCommentsCard(c *ui.Context, p theme.Palette, msgID stri
 		headerTitle = "1 comment"
 	}
 
-	ui.Column(c.Key("code-comments-"+msgID)).
-		WidthPercent(100).
-		Radius(10).
-		Background(p.CardBg).
-		Border(1, p.Border).
-		Clip().
+	ui.Column().Key("code-comments-"+msgID).
+		Style(s.Width(s.Percent(100)), s.Radius(10), s.Background(p.CardBg), s.BorderWidth(1), s.BorderColor(p.Border), s.Overflow(s.Clip)).
 		Children(func() {
 			// Header bar
-			ui.Row(c).
-				WidthPercent(100).
-				Padding(7, 11).
-				Gap(7).
-				AlignItems(ui.Center).
-				Background(p.CardActive).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(p.Border).
+			ui.Row().
+				Style(s.Width(s.Percent(100)), s.Padding(7, 11), s.Gap(7), s.Align(s.Center), s.Background(p.CardActive), s.BorderColor(p.Border), s.BorderWidth(0, 0, 1, 0)).
 				Children(func() {
-					svgIcon(c, "chat", 13.5, p.Muted)
-					ui.Text(c, headerTitle).FontSize(12).FontWeight(650).TextColor(p.Ink).SingleLine()
-					ui.Spacer(c)
-					copyBtn := ui.Row(c).Padding(2, 7).Gap(4).Radius(6).AlignItems(ui.Center).Cursor(ui.CursorPointer)
-					if copyBtn.Hovered() {
-						copyBtn.Background(p.CardHover)
-					}
+					svgIcon("chat", 13.5, p.Muted)
+					ui.Text(headerTitle).Style(s.FontSize(12), s.FontWeight(650), s.TextColor(p.Ink), s.SingleLine(true))
+					ui.Spacer()
+					copyBtn := ui.Row().Style(
+						s.Padding(2, 7), s.Gap(4), s.Radius(6), s.Align(s.Center),
+						s.Hover(s.Background(p.CardHover)),
+						s.Cursor(s.CursorPointer),
+					)
 					copyBtn.Children(func() {
-						svgIcon(c, "copy", 12, p.Muted)
-						ui.Text(c, "复制").FontSize(11).TextColor(p.Muted).SingleLine()
+						svgIcon("copy", 12, p.Muted)
+						ui.Text("复制").Style(s.FontSize(11), s.TextColor(p.Muted), s.SingleLine(true))
 					})
-					if copyBtn.Clicked() {
+					copyBtn.OnClick(func() {
 						var sb strings.Builder
 						for i, cm := range comments {
 							if i > 0 {
@@ -405,13 +380,13 @@ func (v *View) renderCodeCommentsCard(c *ui.Context, p theme.Palette, msgID stri
 							}
 							fmt.Fprintf(&sb, "### [%s] %s\n\n位置：`%s`\n\n问题描述：%s", pri, cleanTitle, loc, cm.Body)
 						}
-						mygo.Clipboard.WriteText(sb.String())
+						writeClipboardText(sb.String())
 						v.store.PushToast("已复制审查注释", state.ToastSuccess, 2*time.Second)
-					}
+					})
 				})
 
 			// Comment rows
-			ui.Column(c).WidthPercent(100).Padding(4, 6).Gap(2).Children(func() {
+			ui.Column().Style(s.Width(s.Percent(100)), s.Padding(4, 6), s.Gap(2)).Children(func() {
 				for idx, cm := range comments {
 					idx := idx
 					cm := cm
@@ -435,49 +410,43 @@ func (v *View) renderCodeCommentsCard(c *ui.Context, p theme.Palette, msgID stri
 					cleanFile := cleanCodeCommentFilePath(cm.File)
 					displayFile := displayCodeCommentFile(cleanFile, cm.Start, cm.End)
 
-					ui.Column(c.Key(rowKey)).WidthPercent(100).Children(func() {
-						row := ui.Row(c).
-							WidthPercent(100).
-							Padding(5, 6).
-							Gap(8).
-							AlignItems(ui.Center).
-							Radius(6).
-							Cursor(ui.CursorPointer)
-						if row.Hovered() {
-							row.Background(p.CardHover)
-						}
+					ui.Column().Key(rowKey).Style(s.Width(s.Percent(100))).Children(func() {
+						row := ui.Row().
+							Style(
+								s.Width(s.Percent(100)), s.Padding(5, 6), s.Gap(8), s.Align(s.Center), s.Radius(6),
+								s.Hover(s.Background(p.CardHover)),
+								s.Cursor(s.CursorPointer),
+							)
 						row.Children(func() {
-							ui.Box(c).Padding(1, 5).Radius(4).Background(priBg).Shrink(0).Children(func() {
-								ui.Text(c, priLabel).Font("monospace").FontSize(10.5).FontWeight(700).TextColor(priFg).SingleLine()
+							ui.Box().Style(s.Padding(1, 5), s.Radius(4), s.Background(priBg), s.NoShrink(true)).Children(func() {
+								ui.Text(priLabel).Style(s.Font("monospace"), s.FontSize(10.5), s.FontWeight(700), s.TextColor(priFg), s.SingleLine(true))
 							})
-							ui.Text(c, cleanTitle).
-								FontSize(12.5).
-								FontWeight(550).
-								TextColor(p.Ink).
-								SingleLine().
-								Ellipsis("…").
-								Grow(1).
-								MinWidth(0)
+							ui.Text(cleanTitle).
+								Style(s.FontSize(12.5), s.FontWeight(550), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0))
 							if displayFile != "" {
-								fileLink := ui.Row(c).Padding(1, 6).Radius(5).Background(p.WellBg).Cursor(ui.CursorPointer).Shrink(0)
+								fileLink := ui.Row().Style(s.Padding(1, 6), s.Radius(5), s.Background(p.WellBg), s.Cursor(s.CursorPointer), s.NoShrink(true))
 								fileLink.Tooltip(cleanFile)
 								fileLink.Children(func() {
-									ui.Text(c, displayFile).Font("monospace").FontSize(11).TextColor(p.Muted).SingleLine()
+									ui.Text(displayFile).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(p.Muted), s.SingleLine(true))
 								})
-								if fileLink.Clicked() && cleanFile != "" {
-									v.openSidecarForPathAtLine(cleanFile, cm.Start, cm.End)
+								if cleanFile != "" {
+									fileLink.OnClick(func() {
+										v.openSidecarForPathAtLine(cleanFile, cm.Start, cm.End)
+									})
 								}
 							}
 						})
-						if row.Clicked() && strings.TrimSpace(cm.Body) != "" {
-							v.expandedCodeComments[rowKey] = !open
+						if strings.TrimSpace(cm.Body) != "" {
+							row.OnClick(func() {
+								v.expandedCodeComments[rowKey] = !open
+								v.streamRev.Bump()
+							})
 						}
 						if open && strings.TrimSpace(cm.Body) != "" {
-							ui.Box(c).
-								WidthPercent(100).
-								Padding(6, 10, 8, 36).
+							ui.Box().
+								Style(s.Width(s.Percent(100)), s.Padding(6, 10, 8, 36)).
 								Children(func() {
-									ui.Text(c, cm.Body).FontSize(12).LineHeight(1.5).TextColor(p.Muted).Selectable().Wrap()
+									ui.Text(cm.Body).Style(s.FontSize(12), s.LineHeight(1.5), s.TextColor(p.Muted)).Selectable()
 								})
 						}
 					})
@@ -487,7 +456,7 @@ func (v *View) renderCodeCommentsCard(c *ui.Context, p theme.Palette, msgID stri
 }
 
 // renderNoosphereSyncReceipt mirrors frontend/src/features/chat/NoosphereSyncReceipt.tsx 1:1.
-func (v *View) renderNoosphereSyncReceipt(c *ui.Context, p theme.Palette, msgID string, receipt *noosphereSyncReceipt) {
+func (v *View) renderNoosphereSyncReceipt(p theme.Palette, msgID string, receipt *noosphereSyncReceipt) {
 	if receipt == nil {
 		return
 	}
@@ -499,40 +468,23 @@ func (v *View) renderNoosphereSyncReceipt(c *ui.Context, p theme.Palette, msgID 
 	noticeKey := "noo-receipt:" + msgID
 	expanded := v.expandedNotices[noticeKey]
 
-	ui.Column(c.Key(noticeKey)).
-		WidthPercent(100).
-		Radius(9).
-		Background(p.CardActive).
-		Border(1, p.Border).
-		Clip().
+	ui.Column().Key(noticeKey).
+		Style(s.Width(s.Percent(100)), s.Radius(9), s.Background(p.CardActive), s.BorderWidth(1), s.BorderColor(p.Border), s.Overflow(s.Clip)).
 		Children(func() {
-			ui.Row(c).
-				WidthPercent(100).
-				Padding(6, 10).
-				Gap(7).
-				AlignItems(ui.Center).
+			ui.Row().
+				Style(s.Width(s.Percent(100)), s.Padding(6, 10), s.Gap(7), s.Align(s.Center)).
 				Children(func() {
-					svgIcon(c, "noosphere", 14, p.Violet)
-					ui.Text(c, "已同步识海").FontSize(11.5).FontWeight(650).TextColor(p.Ink).SingleLine().Shrink(0)
-					ui.Text(c, strings.Join(badges, " · ")).
-						FontSize(11.5).
-						TextColor(p.Muted).
-						SingleLine().
-						Ellipsis("…").
-						Grow(1).
-						MinWidth(0)
+					svgIcon("noosphere", 14, p.Violet)
+					ui.Text("已同步识海").Style(s.FontSize(11.5), s.FontWeight(650), s.TextColor(p.Ink), s.SingleLine(true), s.NoShrink(true))
+					ui.Text(strings.Join(badges, " · ")).
+						Style(s.FontSize(11.5), s.TextColor(p.Muted), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0))
 					if hasDetails {
-						detBtn := ui.Row(c).
-							Height(22).
-							Padding(0, 7).
-							Gap(3).
-							AlignItems(ui.Center).
-							Radius(6).
-							Cursor(ui.CursorPointer).
-							Shrink(0)
-						if detBtn.Hovered() {
-							detBtn.Background(p.CardHover)
-						}
+						detBtn := ui.Row().
+							Style(
+								s.Height(22), s.Padding(0, 7), s.Gap(3), s.Align(s.Center), s.Radius(6),
+								s.Hover(s.Background(p.CardHover)),
+								s.Cursor(s.CursorPointer), s.NoShrink(true),
+							)
 						detBtn.Children(func() {
 							chev := "chevron-right"
 							lbl := "明细"
@@ -540,86 +492,74 @@ func (v *View) renderNoosphereSyncReceipt(c *ui.Context, p theme.Palette, msgID 
 								chev = "chevron-down"
 								lbl = "收起"
 							}
-							svgIcon(c, chev, 11, p.Muted)
-							ui.Text(c, lbl).FontSize(11).TextColor(p.Muted).SingleLine()
+							svgIcon(chev, 11, p.Muted)
+							ui.Text(lbl).Style(s.FontSize(11), s.TextColor(p.Muted), s.SingleLine(true))
 						})
-						if detBtn.Clicked() {
+						detBtn.OnClick(func() {
 							v.expandedNotices[noticeKey] = !expanded
-						}
+							v.streamRev.Bump()
+						})
 					}
-					openNooBtn := ui.Row(c).
+					openNooBtn := ui.Row().
 						Key("noo-receipt-open-"+msgID).
-						Height(22).
-						Padding(0, 7).
-						Gap(3).
-						AlignItems(ui.Center).
-						Radius(6).
-						Cursor(ui.CursorPointer).
+						Style(
+							s.Height(22), s.Padding(0, 7), s.Gap(3), s.Align(s.Center), s.Radius(6),
+							s.Hover(s.Background(p.VioletSoft)),
+							s.Cursor(s.CursorPointer), s.NoShrink(true),
+						).
 						Tooltip("打开识海查看同步详情").
-						Label("前往识海").
-						Shrink(0)
-					if openNooBtn.Hovered() {
-						openNooBtn.Background(p.VioletSoft)
-					}
+						Label("前往识海")
 					openNooBtn.Children(func() {
-						ui.Text(c, "前往识海").FontSize(11).FontWeight(600).TextColor(p.Violet).SingleLine()
-						svgIcon(c, "external-link", 10.5, p.Violet)
+						ui.Text("前往识海").Style(s.FontSize(11), s.FontWeight(600), s.TextColor(p.Violet), s.SingleLine(true))
+						svgIcon("external-link", 10.5, p.Violet)
 					})
-					if openNooBtn.Clicked() {
+					openNooBtn.OnClick(func() {
 						v.navigateToNoosphere(receipt.PrimaryRealmID, state.NoosphereTabCodex)
-					}
+					})
 				})
 
 			if expanded && hasDetails {
-				ui.Column(c).
-					WidthPercent(100).
-					Padding(8, 10).
-					Gap(6).
-					BorderWidth(1, 0, 0, 0).
-					BorderColor(p.Border).
+				ui.Column().
+					Style(s.Width(s.Percent(100)), s.Padding(8, 10), s.Gap(6), s.BorderColor(p.Border), s.BorderWidth(1, 0, 0, 0)).
 					Children(func() {
 						if len(receipt.EntityRefs) > 0 {
-							ui.Row(c).WidthPercent(100).Wrap().Gap(5).Children(func() {
+							ui.Row().Style(s.Width(s.Percent(100)), s.Wrap(true), s.Gap(5)).Children(func() {
 								limit := len(receipt.EntityRefs)
 								if limit > 14 {
 									limit = 14
 								}
 								for idx, ref := range receipt.EntityRefs[:limit] {
 									ref := ref
-									chip := ui.Row(c).
+									chip := ui.Row().
 										Key(fmt.Sprintf("noo-ent-%s-%d", msgID, idx)).
-										Padding(2, 8).
-										Gap(4).
-										AlignItems(ui.Center).
-										Radius(99).
-										Background(p.VioletSoft).
-										Border(1, p.Violet.Alpha(0.25)).
-										Cursor(ui.CursorPointer).
+										Style(
+											s.Padding(2, 8), s.Gap(4), s.Align(s.Center), s.Radius(99),
+											s.Background(p.VioletSoft), s.BorderWidth(1), s.BorderColor(p.Violet.Alpha(0.25)),
+											s.Hover(s.BorderColor(p.Violet)),
+											s.Cursor(s.CursorPointer),
+										).
 										Tooltip("在识海星图查看实体：" + ref.Label).
 										Label(ref.Label)
-									if chip.Hovered() {
-										chip.Border(1, p.Violet)
-									}
 									chip.Children(func() {
-										ui.Text(c, ref.Label).FontSize(11).FontWeight(550).TextColor(p.Violet).SingleLine()
+										ui.Text(ref.Label).Style(s.FontSize(11), s.FontWeight(550), s.TextColor(p.Violet), s.SingleLine(true))
 									})
-									if chip.Clicked() {
+									chip.OnClick(func() {
 										realm := ref.RealmID
 										if realm == "" {
 											realm = receipt.PrimaryRealmID
 										}
 										v.navigateToNoosphere(realm, state.NoosphereTabConstellation)
-									}
+									})
 								}
 								if len(receipt.EntityRefs) > limit {
-									ui.Text(c, fmt.Sprintf("+%d 更多", len(receipt.EntityRefs)-limit)).FontSize(11).TextColor(p.Subtle).SingleLine()
+									ui.Textf("+%d 更多", len(receipt.EntityRefs)-limit).Style(s.FontSize(11), s.TextColor(p.Subtle), s.SingleLine(true))
 								}
 							})
 						}
 						if len(receipt.Notes) > 0 {
-							ui.Column(c).WidthPercent(100).Gap(3).Children(func() {
+							ui.Column().Style(s.Width(s.Percent(100)), s.Gap(3)).Children(func() {
 								for _, note := range receipt.Notes {
-									ui.Text(c, "• "+note).FontSize(11.5).TextColor(p.Muted).Wrap()
+									ui.Text("• "+note).Style(s.FontSize(11.5), s.TextColor(p.Muted))
 								}
 							})
 						}
@@ -633,19 +573,17 @@ func (v *View) renderNoosphereSyncReceipt(c *ui.Context, p theme.Palette, msgID 
 // renderFileAttachmentChips renders inside-bubble (or beneath-message) clickable file chips
 // with type-specific icons, semantic accent tints, tooltips ("在右侧打开视频审片台：..."),
 // and Sidecar preview routing.
-func (v *View) renderFileAttachmentChips(c *ui.Context, p theme.Palette, keyPrefix string, files []extractedFileRef) {
+func (v *View) renderFileAttachmentChips(p theme.Palette, keyPrefix string, files []extractedFileRef) {
 	if len(files) == 0 {
 		return
 	}
 	chipBg := p.CardBg
 	if p.Dark {
-		chipBg = ui.Hex("#1A1C22")
+		chipBg = s.Hex("#1A1C22")
 	}
 
-	ui.Row(c.Key(keyPrefix+"-files")).
-		Wrap().
-		Gap(6).
-		AlignItems(ui.Center).
+	ui.Row().Key(keyPrefix+"-files").
+		Style(s.Wrap(true), s.Gap(6), s.Align(s.Center)).
 		Children(func() {
 			for idx, f := range files {
 				f := f
@@ -657,62 +595,51 @@ func (v *View) renderFileAttachmentChips(c *ui.Context, p theme.Palette, keyPref
 				}
 				clickable := targetPath != "" || isSafeAttachmentURL(f.URL, f.MediaType)
 
-				chip := ui.Row(c.Key(fmt.Sprintf("%s-chip-%d-%s", keyPrefix, idx, f.Name))).
-					Height(28).
-					Padding(0, 9).
-					Gap(6).
-					AlignItems(ui.Center).
-					Radius(8).
-					Background(chipBg).
-					Border(1, p.Border).
+				chipAttrs := []s.Attr{
+					s.Height(28), s.Padding(0, 9), s.Gap(6), s.Align(s.Center),
+					s.Radius(8), s.Background(chipBg), s.BorderWidth(1), s.BorderColor(p.Border),
+				}
+				if clickable {
+					chipAttrs = append(chipAttrs,
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(p.CardHover), s.BorderColor(accent.Alpha(0.65))),
+					)
+				}
+				chip := ui.Row().Key(fmt.Sprintf("%s-chip-%d-%s", keyPrefix, idx, f.Name)).
+					Style(chipAttrs...).
 					Tooltip(meta.Tooltip).
 					Label(f.Name)
-				if clickable {
-					chip.Cursor(ui.CursorPointer)
-					if chip.Hovered() {
-						chip.Background(p.CardHover).Border(1, accent.Alpha(0.65))
-					}
-				}
 				chip.Children(func() {
-					svgIcon(c, meta.SVGIcon, 14, accent)
-					ui.Text(c, f.Name).
-						FontSize(12).
-						FontWeight(550).
-						TextColor(p.Ink).
-						SingleLine().
-						MaxWidth(260).
-						Ellipsis("…")
+					svgIcon(meta.SVGIcon, 14, accent)
+					ui.Text(f.Name).
+						Style(s.FontSize(12), s.FontWeight(550), s.TextColor(p.Ink), s.SingleLine(true), s.MaxWidth(260), s.Ellipsis("…"))
 					if f.Size > 0 {
-						ui.Text(c, formatByteSize(f.Size)).
-							Font("monospace").
-							FontSize(10.5).
-							TextColor(p.Subtle).
-							SingleLine().
-							Shrink(0)
+						ui.Text(formatByteSize(f.Size)).
+							Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(p.Subtle), s.SingleLine(true), s.NoShrink(true))
 					}
 				})
-				if clickable && chip.Clicked() {
-					if targetPath != "" {
-						v.openSidecarForPath(targetPath)
-					} else if meta.SidecarTab == state.SidecarPreview && strings.HasPrefix(strings.TrimSpace(f.URL), "/api/v1/attachments/") {
-						target := strings.TrimSpace(f.URL)
-						if f.Name != "" && !strings.Contains(target, "name=") {
-							sep := "?"
-							if strings.Contains(target, "?") {
-								sep = "&"
+				if clickable {
+					chip.OnClick(func() {
+						if targetPath != "" {
+							v.openSidecarForPath(targetPath)
+						} else if meta.SidecarTab == state.SidecarPreview && strings.HasPrefix(strings.TrimSpace(f.URL), "/api/v1/attachments/") {
+							target := strings.TrimSpace(f.URL)
+							if f.Name != "" && !strings.Contains(target, "name=") {
+								sep := "?"
+								if strings.Contains(target, "?") {
+									sep = "&"
+								}
+								target += sep + "name=" + url.QueryEscape(f.Name)
 							}
-							target += sep + "name=" + url.QueryEscape(f.Name)
+							v.openSidecarForPath(target)
+						} else if isSafeAttachmentURL(f.URL, f.MediaType) {
+							resolved := f.URL
+							if v.client != nil {
+								resolved = v.client.ResolveURL(resolved)
+							}
+							v.openExternalURLWithFeedback(resolved)
 						}
-						v.openSidecarForPath(target)
-					} else if isSafeAttachmentURL(f.URL, f.MediaType) {
-						resolved := f.URL
-						if v.client != nil {
-							resolved = v.client.ResolveURL(resolved)
-						}
-						go func(u string) {
-							_ = mygo.Shell.OpenExternal(u)
-						}(resolved)
-					}
+					})
 				}
 			}
 		})
@@ -720,7 +647,7 @@ func (v *View) renderFileAttachmentChips(c *ui.Context, p theme.Palette, keyPref
 
 // renderBubbleImageThumbnails renders clickable image thumbnails inside a user bubble
 // (combining safe msg.Attachments images and extracted @image/[Image attached at:]/mentioned images).
-func (v *View) renderBubbleImageThumbnails(c *ui.Context, p theme.Palette, snap viewSnapshot, msgID string, atts []api.Attachment, extracted []inlineImageRef) {
+func (v *View) renderBubbleImageThumbnails(p theme.Palette, snap viewSnapshot, msgID string, atts []api.Attachment, extracted []inlineImageRef) {
 	type thumbItem struct {
 		key      string
 		name     string
@@ -776,7 +703,7 @@ func (v *View) renderBubbleImageThumbnails(c *ui.Context, p theme.Palette, snap 
 		})
 	}
 
-	ui.Row(c.Key("bubble-imgs-"+msgID)).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+	ui.Row().Key("bubble-imgs-"+msgID).Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
 		for idx, it := range items {
 			idx := idx
 			it := it
@@ -788,49 +715,42 @@ func (v *View) renderBubbleImageThumbnails(c *ui.Context, p theme.Palette, snap 
 				bmp = v.getOrFetchBitmap(it.key, it.url, nil)
 			}
 
-			thumb := ui.Column(c.Key(fmt.Sprintf("bubble-img-%s-%d", msgID, idx))).
-				Padding(3).
-				Gap(3).
-				Radius(9).
-				Background(p.CardBg).
-				Border(1, p.Border).
-				Cursor(ui.CursorPointer).
+			thumb := ui.Column().Key(fmt.Sprintf("bubble-img-%s-%d", msgID, idx)).
+				Style(
+					s.Padding(3), s.Gap(3), s.Radius(9), s.Background(p.CardBg),
+					s.BorderWidth(1), s.BorderColor(p.Border),
+					s.Hover(s.BorderColor(p.Blue)),
+					s.Cursor(s.CursorPointer),
+				).
 				Tooltip("查看图片：" + it.name).
 				Label("查看图片：" + it.name)
-			if thumb.Hovered() {
-				thumb.Border(1, p.Blue)
-			}
 			thumb.Children(func() {
 				if bmp != nil {
-					ui.Image(c, bmp).Size(148, 100).Fit(ui.Contain).Radius(6)
+					ui.Image(bmp).Fit(ui.Contain).Style(s.Width(148), s.Height(100), s.Radius(6))
 				} else {
-					ui.Column(c).
-						Size(148, 80).
-						Radius(6).
-						Background(p.WellBg).
-						Justify(ui.Center).
-						AlignItems(ui.Center).
-						Gap(4).
+					ui.Column().
+						Style(s.Width(148), s.Height(80), s.Radius(6), s.Background(p.WellBg), s.Justify(s.Center), s.Align(s.Center), s.Gap(4)).
 						Children(func() {
 							if loading {
-								theme.LiveSpinner(c, p, 16)
+								theme.LiveSpinner(p, 16)
 							} else {
-								svgIcon(c, "image", 18, p.Muted)
+								svgIcon("image", 18, p.Muted)
 							}
 							if it.name != "" {
-								ui.Text(c, it.name).FontSize(10.5).TextColor(p.Muted).SingleLine().Ellipsis("…").MaxWidth(132)
+								ui.Text(it.name).Style(s.FontSize(10.5), s.TextColor(p.Muted), s.SingleLine(true), s.Ellipsis("…"), s.MaxWidth(132))
 							}
 						})
 				}
 			})
-			if thumb.Clicked() {
-				for gi := range gallery {
-					if len(gallery[gi].Bytes) == 0 && gi < len(items) {
-						gallery[gi].Bytes = v.cachedBytesFor(items[gi].key, items[gi].url)
+			thumb.OnClick(func() {
+				lbGallery := append([]state.LightboxImage(nil), gallery...)
+				for gi := range lbGallery {
+					if len(lbGallery[gi].Bytes) == 0 && gi < len(items) {
+						lbGallery[gi].Bytes = v.cachedBytesFor(items[gi].key, items[gi].url)
 					}
 				}
-				v.openLightbox(gallery, idx)
-			}
+				v.openLightbox(lbGallery, idx)
+			})
 		}
 	})
 }

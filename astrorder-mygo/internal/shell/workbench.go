@@ -8,6 +8,7 @@ package shell
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"runtime"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -90,9 +92,9 @@ type Workbench struct {
 	mu                  sync.Mutex
 	mainWin             *mygo.Window
 	invalidateFn        func()
-	fallbackInvalFn     func()
 	unsubStore          func()
 	unsubTheme          func()
+	shellRev            *state.LocalRev
 	cancel              context.CancelFunc
 	resyncing           bool
 	userThemeSet        bool
@@ -113,6 +115,17 @@ type Workbench struct {
 	kernelCtrl          KernelController
 	quitFn              func()
 	trayRefreshFn       func()
+	appProfile          string // authoritative global work mode: "developer" | "office"
+	appProfileSeq       atomic.Uint64
+	themeMode           string // "system" | "light" | "dark"
+	oledBlack           bool
+	accentPreset        string
+	desktopNotify       bool
+	appearanceSeq       atomic.Uint64
+	shellPrefsEnabled   atomic.Bool
+	shortcutBindings    map[string]string
+	shortcutRev         *state.LocalRev
+	nativeHooks         desktopNativeHooks
 
 	sessionLoadSeq   atomic.Uint64
 	quotaCacheMu     sync.Mutex
@@ -170,9 +183,15 @@ func NewWorkbench(store *state.Store, client *api.Client, collector *perf.Collec
 		webHost:           webHost,
 		officePreview:     officePreview,
 		pluginHost:        pluginHost,
+		shellRev:          state.NewLocalRev(),
 		prevNonPluginRt:   state.RouteChat,
 		prevNonSettingsRt: state.RouteChat,
 		navHist:           newHistoryStack[NavHistoryEntry](maxNavHistoryEntries),
+		themeMode:         "system",
+		accentPreset:      theme.AccentPresetDefault,
+		desktopNotify:     true,
+		shortcutBindings:  DefaultWorkbenchShortcuts(),
+		shortcutRev:       state.NewLocalRev(),
 	}
 
 	w.capsule = newCapsuleState(w)
@@ -261,6 +280,9 @@ func NewWorkbench(store *state.Store, client *api.Client, collector *perf.Collec
 		OnToggleTheme: func() {
 			w.ToggleTheme()
 		},
+		OnAppProfileChange: func(mode string) {
+			w.SetAppProfile(mode)
+		},
 		OnFocusSearch: func() {
 			w.Invalidate()
 		},
@@ -273,9 +295,9 @@ func NewWorkbench(store *state.Store, client *api.Client, collector *perf.Collec
 		IsGroupsBusy: func() bool {
 			return w.collabPage != nil && w.collabPage.HasActiveGroupTask()
 		},
-		RenderPeekContent: func(c *ui.Context) {
+		RenderPeekContent: func() {
 			if w.sidebar != nil {
-				w.sidebar.ViewPeekContent(c)
+				w.sidebar.ViewPeekContent()
 			}
 		},
 	}
@@ -302,6 +324,17 @@ func NewWorkbench(store *state.Store, client *api.Client, collector *perf.Collec
 		w.webHost.SetOnOpenNoosphere(func(targetPath string) {
 			w.handleAvatarOpenNoosphere(targetPath)
 		})
+		w.webHost.SetOnNavigate(func(targetPath string) {
+			w.HandleNotificationDeepLink(targetPath)
+		})
+		w.webHost.SetOnOpenSettings(func(tab, _ string) {
+			w.OpenSettings(tab)
+		})
+		w.webHost.SetOnEscape(func() {
+			if w.NoosphereAvatarOpen() {
+				w.CloseNoosphereAvatar()
+			}
+		})
 	}
 	w.noospherePage = noosphere.NewPage(store, client, noosphere.PageCallbacks{
 		OnOpenSession: func(agentID, sessionID string) {
@@ -316,6 +349,9 @@ func NewWorkbench(store *state.Store, client *api.Client, collector *perf.Collec
 	})
 	w.inboxPage = noosphere.NewInboxPage(store, client, func(agentID, sessionID string) {
 		w.OpenSessionInChat(agentID, sessionID)
+	})
+	w.inboxPage.SetOnOpenMeeting(func(meetingID string) {
+		w.OpenMeeting(meetingID)
 	})
 	w.meetingsPage = meetings.NewPage(store, client)
 	w.bindMeetingsCapsule()
@@ -337,6 +373,22 @@ func NewWorkbench(store *state.Store, client *api.Client, collector *perf.Collec
 		},
 	})
 	w.settingsPage.SetMainPluginHost(w.pluginHost)
+	w.settingsPage.SetAppProfileChangeCallback(func(mode string) {
+		w.SetAppProfile(mode)
+	})
+	w.settingsPage.SetAppearanceChangeCallback(func(a settings.AppearanceState) {
+		w.SetAppearance(a)
+	})
+	w.settingsPage.SetDesktopNotifyChangeCallback(func(enabled bool) {
+		w.SetDesktopNotifyEnabled(enabled)
+	})
+	w.settingsPage.SetTestNotificationCallback(func() error {
+		return w.SendTestDesktopNotification()
+	})
+	w.settingsPage.SetShortcutsChangeCallback(func(bindings map[string]string) {
+		w.ApplyShortcutBindings(bindings, true)
+	})
+	w.appProfile = "developer"
 	w.collabPage = collab.NewPage(store, client, collab.Callbacks{
 		OnOpenSession: func(agentID, sessionID string) {
 			w.OpenSessionInChat(agentID, sessionID)
@@ -474,31 +526,42 @@ func (w *Workbench) SyncPendingShareInbox() {
 	}
 }
 
-// SetInvalidate binds the window invalidation callback triggered on store updates.
+func (w *Workbench) localRev() *state.LocalRev {
+	if w == nil {
+		return nil
+	}
+	w.mu.Lock()
+	if w.shellRev == nil {
+		w.shellRev = state.NewLocalRev()
+	}
+	r := w.shellRev
+	w.mu.Unlock()
+	return r
+}
+
+// SetInvalidate binds an optional invalidation callback triggered on store updates.
 func (w *Workbench) SetInvalidate(fn func()) {
 	w.mu.Lock()
 	w.invalidateFn = fn
 	w.mu.Unlock()
 }
 
-// Invalidate requests a repaint of the attached window or headless UI surface.
+// Invalidate invokes any explicitly bound invalidation callback (compatibility hook for tests).
 func (w *Workbench) Invalidate() {
 	w.mu.Lock()
 	fn := w.invalidateFn
-	if fn == nil {
-		fn = w.fallbackInvalFn
-	}
 	w.mu.Unlock()
 	if fn != nil {
 		fn()
 	}
-	if w.settingsWin != nil {
-		w.settingsWin.Invalidate()
+	if w.hud != nil {
+		w.hud.invalidatePlatformIfVisible()
 	}
 }
 
 // AttachWindow binds a live mygo.Window to the Workbench, attaching the lazy WebHost,
-// synchronizing system dark/light appearance, and wiring window invalidation.
+// synchronizing persisted/system dark/light appearance, wiring file-drop handling,
+// and activating OS network/power/display listeners.
 func (w *Workbench) AttachWindow(win *mygo.Window) {
 	if win == nil {
 		return
@@ -513,7 +576,7 @@ func (w *Workbench) AttachWindow(win *mygo.Window) {
 	if w.officePreview != nil {
 		w.officePreview.SetWindow(win)
 	}
-	w.SetInvalidate(win.Invalidate)
+	w.localRev().Notify()
 	w.bindWindowFileDrop(win)
 	if win.Title() != WindowTitle {
 		win.SetTitle(WindowTitle)
@@ -522,13 +585,23 @@ func (w *Workbench) AttachWindow(win *mygo.Window) {
 		_ = win.SetIcon(iconBytes)
 	}
 	if mygo.App.IsReady() {
-		w.SyncSystemTheme()
+		w.mu.Lock()
+		mode := settings.NormalizeThemeMode(w.themeMode)
+		w.mu.Unlock()
+		w.applyThemeModeToStoreAndOS(mode)
 		off := mygo.Theme.OnUpdated(func() {
 			w.mu.Lock()
-			override := w.userThemeSet
+			curMode := settings.NormalizeThemeMode(w.themeMode)
+			override := w.userThemeSet || curMode != "system"
 			w.mu.Unlock()
 			if !override && mygo.App.IsReady() {
 				w.store.SetDark(mygo.Theme.IsDark())
+				if w.capsule != nil {
+					w.capsule.invalidate()
+				}
+				if w.hud != nil {
+					w.hud.invalidatePlatformIfVisible()
+				}
 			}
 		})
 		w.mu.Lock()
@@ -537,6 +610,37 @@ func (w *Workbench) AttachWindow(win *mygo.Window) {
 		}
 		w.unsubTheme = off
 		w.mu.Unlock()
+		w.setupDesktopNativeHooks()
+	}
+}
+
+// OnMainWindowHidden releases idle embedded WebView2 / Office IPreviewHandler resources
+// when the main window is hidden into the system tray so background memory drops cleanly
+// without interrupting active meeting recordings or real-time event streams.
+func (w *Workbench) OnMainWindowHidden() {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	hadAvatar := w.avatarOpen
+	w.avatarOpen = false
+	w.avatarRealmID = ""
+	w.mu.Unlock()
+	if hadAvatar {
+		w.localRev().Notify()
+	}
+	w.releasePluginWebView()
+	if w.webHost != nil {
+		w.webHost.Release()
+	}
+	if w.sidecar != nil {
+		w.sidecar.ReleasePreview()
+	}
+	if w.settingsPage != nil {
+		w.settingsPage.ReleaseRedactionWebView()
+	}
+	if w.officePreview != nil {
+		w.officePreview.SetOverlayOccluded(true)
 	}
 }
 
@@ -559,6 +663,8 @@ func (w *Workbench) FocusMainWindow() {
 		}
 		win.Show()
 		win.Focus()
+		w.localRev().Notify()
+		w.Invalidate()
 	}
 }
 
@@ -732,13 +838,13 @@ func (w *Workbench) UpdateEndpoint(ctx context.Context, baseURL, token string) {
 }
 
 // SyncSystemTheme reads mygo.Theme.IsDark() when running inside a live mygo.App
-// and applies it to store.Dark unless the user explicitly toggled theme already.
+// and applies it to store.Dark unless the user explicitly configured light/dark mode.
 func (w *Workbench) SyncSystemTheme() {
 	if !mygo.App.IsReady() {
 		return
 	}
 	w.mu.Lock()
-	override := w.userThemeSet
+	override := w.userThemeSet || settings.NormalizeThemeMode(w.themeMode) != "system"
 	w.mu.Unlock()
 	if override {
 		return
@@ -746,26 +852,87 @@ func (w *Workbench) SyncSystemTheme() {
 	w.store.SetDark(mygo.Theme.IsDark())
 }
 
-// ToggleTheme switches Light/Dark mode and syncs the native window appearance if active.
+// ToggleTheme switches Light/Dark mode, syncs native window appearance across all windows,
+// and persists the choice locally and to backend preferences.
 func (w *Workbench) ToggleTheme() {
+	var curDark bool
+	w.store.Read(func(st *state.State) {
+		curDark = st.Dark
+	})
+	appear := w.Appearance()
+	if curDark {
+		appear.ThemeMode = "light"
+	} else {
+		appear.ThemeMode = "dark"
+	}
+	w.SetAppearance(appear)
+}
+
+// AppProfile returns the authoritative global work mode ("developer" or "office").
+func (w *Workbench) AppProfile() string {
+	if w == nil {
+		return "developer"
+	}
 	w.mu.Lock()
-	w.userThemeSet = true
+	mode := w.appProfile
+	w.mu.Unlock()
+	return normalizeWorkbenchAppProfile(mode)
+}
+
+// SetAppProfile updates the single authoritative global work mode ("developer" | "office"),
+// synchronizes Sidebar, NavRail, Settings, and QuickHUD, and persists it to backend plugin config
+// configs["app-profile"]["mode"].
+func (w *Workbench) SetAppProfile(mode string) {
+	if w == nil {
+		return
+	}
+	w.appProfileSeq.Add(1)
+	w.applyAppProfile(mode, true)
+}
+
+func normalizeWorkbenchAppProfile(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), "office") {
+		return "office"
+	}
+	return "developer"
+}
+
+func (w *Workbench) applyAppProfile(mode string, persist bool) {
+	norm := normalizeWorkbenchAppProfile(mode)
+	w.mu.Lock()
+	w.appProfile = norm
 	w.mu.Unlock()
 
-	var dark bool
-	w.store.Update(func(st *state.State) {
-		st.Dark = !st.Dark
-		dark = st.Dark
-	})
-	if mygo.App.IsReady() {
-		if dark {
-			mygo.Theme.SetSource(mygo.ThemeDark)
-		} else {
-			mygo.Theme.SetSource(mygo.ThemeLight)
-		}
+	if w.sidebar != nil {
+		w.sidebar.SetAppProfile(norm)
 	}
-	if w.capsule != nil {
-		w.capsule.invalidate()
+	if w.navRail != nil {
+		w.navRail.SetAppProfile(norm)
+	}
+	if w.settingsPage != nil {
+		w.settingsPage.SyncAppProfile(norm)
+	}
+	w.localRev().Notify()
+	if w.hud != nil {
+		w.hud.notify()
+	}
+	w.Invalidate()
+
+	if persist && w.client != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_, err := w.client.UpdatePluginSettings(ctx, api.PluginSettingsPatch{
+				Configs: map[string]map[string]any{
+					"app-profile": {
+						"mode": norm,
+					},
+				},
+			})
+			if err != nil && w.store != nil {
+				w.store.PushToast("保存工作模式失败："+err.Error(), state.ToastWarning, 3500*time.Millisecond)
+			}
+		}()
 	}
 }
 
@@ -1052,15 +1219,7 @@ func (w *Workbench) openExternalURL(targetURL string) (err error) {
 	if fn != nil {
 		return fn(targetURL)
 	}
-	if !mygo.App.IsReady() {
-		return nil
-	}
-	defer func() {
-		if r := recover(); r != nil {
-			err = fmt.Errorf("%v", r)
-		}
-	}()
-	return mygo.Shell.OpenExternal(targetURL)
+	return bridge.OpenExternal(targetURL, ui.Current())
 }
 
 // OpenPluginBySummary launches any official or third-party plugin via its native M2 route
@@ -1103,11 +1262,20 @@ func (w *Workbench) releasePluginWebView() {
 // zero Sidebar, and zero PluginHost toolbar). The Avatar can collapse itself via
 // window.__astrorderCloseAvatar() / postMessage / Esc / Mouse Back (Task #15).
 func (w *Workbench) OpenNoosphereAvatar(realmID string) {
+	// NS-13: Respect workspace-noosphere-avatar plugin disable gate.
+	if w.store != nil && !w.store.IsPluginEnabled("workspace-noosphere-avatar") {
+		w.store.PushToast("「识海化身」插件已停用，请在设置中启用后再打开", state.ToastWarning, 3*time.Second)
+		return
+	}
 	realmID = strings.TrimSpace(realmID)
 	if realmID == "" && w.store != nil {
 		w.store.Read(func(st *state.State) {
 			realmID = strings.TrimSpace(st.Noosphere.ActiveRealmID)
 		})
+	}
+	if w.webHost != nil && w.client != nil {
+		base, tok := w.client.Endpoint()
+		w.webHost.SetAuthCookie(base, tok)
 	}
 	if w.hud != nil && w.hud.IsOpen() {
 		w.hud.Close()
@@ -1125,6 +1293,7 @@ func (w *Workbench) OpenNoosphereAvatar(realmID string) {
 	if w.settingsWin != nil && w.settingsWin.IsOpen() {
 		w.FocusMainWindow()
 	}
+	w.localRev().Notify()
 	w.Invalidate()
 }
 
@@ -1142,6 +1311,7 @@ func (w *Workbench) CloseNoosphereAvatar() {
 	if w.webHost != nil {
 		w.webHost.Release()
 	}
+	w.localRev().Notify()
 	w.Invalidate()
 }
 
@@ -1190,12 +1360,10 @@ func (w *Workbench) resolveNoosphereAvatarURL(realmID string, dark bool) string 
 	if w.client == nil {
 		return rel
 	}
-	base, tok := w.client.Endpoint()
+	// NS-13: Never put plaintext Bearer token into URL query parameters; authentication is
+	// established via WebHost SetAuthCookie (HttpOnly session cookie on Desktop) or same-origin cookies on WASM.
+	base, _ := w.client.Endpoint()
 	base = strings.TrimRight(strings.TrimSpace(base), "/")
-	if tok = strings.TrimSpace(tok); tok != "" {
-		q.Set("token", tok)
-		rel = "/noosphere/voice?" + q.Encode()
-	}
 	if base == "" {
 		return rel
 	}
@@ -1231,6 +1399,10 @@ func (w *Workbench) syncPageSubTab(route state.Route, subTab string) {
 	case state.RouteInbox:
 		if w.inboxPage != nil && w.client != nil {
 			w.inboxPage.Refresh()
+		}
+	case state.RouteMeetings:
+		if sub != "" && w.meetingsPage != nil {
+			w.meetingsPage.SelectMeetingByID(sub)
 		}
 	case state.RouteCollab:
 		if sub != "" && w.collabPage != nil {
@@ -1289,17 +1461,24 @@ func (w *Workbench) Stop() {
 	w.cancel = nil
 	unsubTheme := w.unsubTheme
 	w.unsubTheme = nil
+	unsubStore := w.unsubStore
+	w.unsubStore = nil
 	w.mu.Unlock()
 
 	if cancel != nil {
 		cancel()
 	}
+	if unsubStore != nil {
+		unsubStore()
+	}
 	if w.store != nil {
 		_ = w.store.FlushComposerDrafts()
+		_ = w.store.FlushMessageCache()
 	}
 	if unsubTheme != nil {
 		unsubTheme()
 	}
+	w.closeDesktopNativeHooks()
 	w.stopLiveRefreshTimers()
 	w.closeBrowserURLSync()
 	w.mu.Lock()
@@ -1384,6 +1563,9 @@ func (w *Workbench) runLifecycle(ctx context.Context) {
 			prevStatus, newTurnID := w.capturePreEventRefreshState(ev)
 			w.store.ApplyEvent(ev)
 			w.handleLiveEventRefresh(ctx, ev, prevStatus, newTurnID)
+			if ev.Type == "draft_shelf.updated" {
+				w.handleDraftShelfUpdatedEvent(ctx, ev)
+			}
 			if ev.Type == "notification.created" {
 				w.surfaceLiveNotificationInIsland(ev)
 			}
@@ -1524,6 +1706,8 @@ func (w *Workbench) hydrateInitial(ctx context.Context) int64 {
 	}()
 	go func() {
 		defer wg.Done()
+		profileSeq := w.appProfileSeq.Load()
+		appearSeq := w.appearanceSeq.Load()
 		if plugCfg, err := w.client.GetPluginSettings(reqCtx); err == nil {
 			if len(plugCfg.Enabled) > 0 {
 				w.store.SetEnabledPlugins(plugCfg.Enabled)
@@ -1533,6 +1717,27 @@ func (w *Workbench) hydrateInitial(ctx context.Context) int64 {
 					st.OfficeProjectKeys = officeKeys
 					st.OfficeProjectWorkspaces = officeWorkspaces
 				})
+			}
+			if profile, hasProfile := parseAppProfileConfig(plugCfg.Configs); hasProfile && w.appProfileSeq.Load() == profileSeq {
+				w.applyAppProfile(profile, false)
+			}
+			if appear, desktopNotify, hasAppear := parseAppearanceConfig(plugCfg.Configs); hasAppear && w.appearanceSeq.Load() == appearSeq {
+				w.applyAppearance(appear, false)
+				if desktopNotify != nil {
+					w.mu.Lock()
+					w.desktopNotify = *desktopNotify
+					w.mu.Unlock()
+					if w.settingsPage != nil {
+						w.settingsPage.SyncDesktopNotify(*desktopNotify)
+					}
+				}
+				_ = w.SaveShellPrefs()
+			}
+			if sc, hasSC := parseShortcutBindingsConfig(plugCfg.Configs); hasSC {
+				w.ApplyShortcutBindings(sc, false)
+				if w.settingsPage != nil {
+					w.settingsPage.SyncShortcutBindings(sc)
+				}
 			}
 		}
 	}()
@@ -1821,7 +2026,11 @@ func (w *Workbench) loadSessionDetails(parentCtx context.Context, agentID, sessi
 	}
 	isDormant := sess.Status != "running" && sess.Status != "waiting_approval"
 
-	ctx, cancel := context.WithTimeout(parentCtx, 15*time.Second)
+	loadTimeout := 15 * time.Second
+	if isDormant {
+		loadTimeout = 45 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, loadTimeout)
 	defer cancel()
 
 	// Renew backend view lease asynchronously so app-server keeps this session warm.
@@ -1982,6 +2191,82 @@ func (w *Workbench) loadSessionDetails(parentCtx context.Context, agentID, sessi
 	}()
 
 	wg.Wait()
+}
+
+func (w *Workbench) handleDraftShelfUpdatedEvent(ctx context.Context, ev api.EventEnvelope) {
+	if w.client == nil || w.store == nil || len(ev.Data) == 0 {
+		return
+	}
+	var meta struct {
+		Scope    string          `json:"scope"`
+		ScopeKey string          `json:"scope_key"`
+		Revision int64           `json:"revision"`
+		Version  int64           `json:"version"`
+		Entries  json.RawMessage `json:"entries"`
+	}
+	if json.Unmarshal(ev.Data, &meta) != nil {
+		return
+	}
+	// If entries were already embedded, reducer.go hydrated Store.Drafts directly.
+	if len(meta.Entries) > 0 && string(meta.Entries) != "null" {
+		return
+	}
+	scope := strings.TrimSpace(meta.Scope)
+	if scope == "" {
+		scope = strings.TrimSpace(meta.ScopeKey)
+	}
+	if scope == "" {
+		return
+	}
+	rev := meta.Revision
+	if rev == 0 && meta.Version > 0 {
+		rev = meta.Version
+	}
+	var shouldFetch bool
+	w.store.Read(func(st *state.State) {
+		if st.Drafts == nil {
+			return
+		}
+		curRev := st.Drafts.Revision(scope)
+		if rev > 0 && curRev >= rev {
+			return
+		}
+		if curRev > 0 {
+			shouldFetch = true
+			return
+		}
+		if sess, ok := st.Sessions[st.ActiveSessionKey]; ok {
+			var proj api.Project
+			for _, pr := range st.Projects {
+				if sess.ProjectID != "" && (pr.ProjectID == sess.ProjectID || pr.ID == sess.ProjectID) {
+					proj = pr
+					break
+				}
+			}
+			ag := st.Agents[sess.AgentID]
+			activeScope, _, _ := state.ResolveProjectDraftShelf(sess, proj, ag)
+			if activeScope == scope {
+				shouldFetch = true
+			}
+		}
+	})
+	if !shouldFetch {
+		return
+	}
+	go func() {
+		fetchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		shelf, err := w.client.GetDraftShelf(fetchCtx, scope)
+		if err != nil {
+			return
+		}
+		w.store.Update(func(st *state.State) {
+			if st.Drafts != nil && shelf.Revision >= st.Drafts.Revision(scope) {
+				st.Drafts.Load(scope, shelf.Revision, shelf.Entries)
+			}
+		})
+		w.Invalidate()
+	}()
 }
 
 func (w *Workbench) shouldFetchQuota(route string) bool {
@@ -2883,8 +3168,36 @@ func (w *Workbench) isChatLayout(snap shellSnapshot) bool {
 	return false
 }
 
-// View renders the complete Astrorder MyGo M2 workbench into c.
-func (w *Workbench) View(c *ui.Context) {
+type routeLifecycleKey struct {
+	route      state.Route
+	subTab     string
+	avatarOpen bool
+	pluginPage state.ActivePluginPage
+	activeSess string
+	chatHome   bool
+	realmID    string
+}
+
+type routeViewKey struct {
+	route      state.Route
+	subTab     string
+	pluginPage state.ActivePluginPage
+}
+
+type sidecarSplitKey struct {
+	winW             float32
+	sidebarCollapsed bool
+	isChat           bool
+}
+
+// View mounts the retained Astrorder MyGo M2 workbench tree once into the active window.
+// All top-level chrome (Titlebar, NavRail, Sidebar, ChatView, Sidecar, and route pages)
+// stay stably mounted and react cleanly to domain-scoped signals without rebuilding the shell.
+func (w *Workbench) View() {
+	c := ui.Current()
+	if w == nil || c == nil {
+		return
+	}
 	frameStart := time.Now()
 	defer func() {
 		if w.perf != nil {
@@ -2892,463 +3205,556 @@ func (w *Workbench) View(c *ui.Context) {
 		}
 	}()
 
-	// Capture ui.Services().Invalidate as a fallback invalidator for headless tests.
-	svc := c.Services()
-	w.mu.Lock()
-	if w.fallbackInvalFn == nil {
-		w.fallbackInvalFn = svc.Invalidate
+	// Bind store and shell-local reactive contexts + window theme once on mount.
+	w.store.BindUIContext(c)
+	w.localRev().BindUIContext(c)
+	w.shortcutLocalRev().BindUIContext(c)
+	w.islandRev().BindUIContext(c)
+	if w.hud != nil {
+		w.hud.localRev().BindUIContext(c)
 	}
-	w.mu.Unlock()
+	if w.capsule != nil {
+		w.capsule.localRev().BindUIContext(c)
+	}
+	theme.BindWindowTheme(c, w.store.DarkSig())
 
-	snap := w.snapshot()
+	// 1. Route / WebView / Sidecar lifecycle & browser navigation history Watch.
+	ui.Watch(func() routeLifecycleKey {
+		_ = w.store.RouteSig().Get()
+		_ = w.store.ActiveSessionSig().Get()
+		_ = w.store.NoosphereSig().Get()
+		w.localRev().Track()
 
-	// Normalize any direct store.Navigate calls targeting WebView-routed plugins
-	// (e.g. Studio/IM Bridge/Colab/Web Sentinel) into RoutePluginPage cleanly.
-	if spec, ok := plugins_host.LookupWebViewPluginByRoute(snap.ActiveRoute, snap.ActiveSubTab); ok {
-		w.store.OpenPluginPage(spec.PluginID, spec.PageID, spec.Title, spec.TargetURL)
-		snap = w.snapshot()
-	}
+		var k routeLifecycleKey
+		w.store.Read(func(st *state.State) {
+			k.route = st.ActiveRoute
+			if k.route == "" {
+				k.route = state.RouteChat
+			}
+			k.subTab = strings.TrimSpace(st.ActiveSubTab)
+			k.pluginPage = st.ActivePluginPage
+			k.activeSess = st.ActiveSessionKey
+			k.chatHome = st.Noosphere.ChatHomeActive
+			k.realmID = strings.TrimSpace(st.Noosphere.ActiveRealmID)
+		})
+		k.avatarOpen = w.NoosphereAvatarOpen()
+		return k
+	}, func(cur, _ routeLifecycleKey) {
+		snap := w.snapshot()
 
-	// Release WebView2 / WASM iframe immediately whenever any store mutation leaves
-	// RoutePluginPage or leaves the Chat layout (where Sidecar Preview/DBX may be mounted).
-	isChat := w.isChatLayout(snap)
-	w.mu.Lock()
-	prevRendered := w.lastRenderedRt
-	prevChat := w.lastRenderedChat
-	prevAvatar := w.lastRenderedAvatar
-	w.lastRenderedRt = snap.ActiveRoute
-	w.lastRenderedChat = isChat
-	w.lastRenderedAvatar = snap.AvatarOpen
-	w.mu.Unlock()
-	if prevRendered == state.RoutePluginPage && snap.ActiveRoute != state.RoutePluginPage && !snap.AvatarOpen {
-		w.releasePluginWebView()
-	}
-	if prevRendered == state.RouteSettings && snap.ActiveRoute != state.RouteSettings && !snap.AvatarOpen && w.settingsPage != nil {
-		w.settingsPage.ReleaseRedactionWebView()
-	}
-	if prevAvatar && !snap.AvatarOpen && snap.ActiveRoute != state.RoutePluginPage && w.webHost != nil {
-		w.webHost.Release()
-	}
-	if prevChat && !isChat && w.sidecar != nil {
-		if snap.ActiveRoute == state.RoutePluginPage || snap.AvatarOpen {
-			w.sidecar.ClearPreviewActive()
-		} else {
-			w.sidecar.ReleasePreview()
+		// Normalize any direct store.Navigate calls targeting WebView-routed plugins
+		// (e.g. Studio/IM Bridge/Colab/Web Sentinel) into RoutePluginPage cleanly.
+		if spec, ok := plugins_host.LookupWebViewPluginByRoute(snap.ActiveRoute, snap.ActiveSubTab); ok {
+			w.store.OpenPluginPage(spec.PluginID, spec.PageID, spec.Title, spec.TargetURL)
+			snap = w.snapshot()
 		}
-	}
+
+		// Release WebView2 / WASM iframe immediately whenever any store mutation leaves
+		// RoutePluginPage or leaves the Chat layout (where Sidecar Preview/DBX may be mounted).
+		isChat := w.isChatLayout(snap)
+		w.mu.Lock()
+		prevRendered := w.lastRenderedRt
+		prevChat := w.lastRenderedChat
+		prevAvatar := w.lastRenderedAvatar
+		w.lastRenderedRt = snap.ActiveRoute
+		w.lastRenderedChat = isChat
+		w.lastRenderedAvatar = snap.AvatarOpen
+		w.mu.Unlock()
+
+		if prevRendered == state.RoutePluginPage && snap.ActiveRoute != state.RoutePluginPage && !snap.AvatarOpen {
+			w.releasePluginWebView()
+		}
+		if prevRendered == state.RouteSettings && snap.ActiveRoute != state.RouteSettings && !snap.AvatarOpen && w.settingsPage != nil {
+			w.settingsPage.ReleaseRedactionWebView()
+		}
+		if prevAvatar && !snap.AvatarOpen && snap.ActiveRoute != state.RoutePluginPage && w.webHost != nil {
+			w.webHost.Release()
+		}
+		if prevChat && !isChat && w.sidecar != nil {
+			if snap.ActiveRoute == state.RoutePluginPage || snap.AvatarOpen {
+				w.sidecar.ClearPreviewActive()
+			} else {
+				w.sidecar.ReleasePreview()
+			}
+		}
+
+		// Keep browser-style navigation history synced with any direct route/session state changes.
+		w.syncNavHistory()
+	})
+
+	// 2. Native OS Office IPreviewHandler & embedded WebHost occlusion sync Watch.
 	if w.officePreview != nil {
-		occluded := !isChat || !snap.SidecarOpen || snap.LightboxOpen || snap.QuickHUDOpen || snap.AvatarOpen ||
-			(w.sidebar != nil && w.sidebar.HasOpenModal()) ||
-			(w.shareModal != nil && w.shareModal.IsOpen()) ||
-			(w.chatView != nil && w.chatView.HasActiveSQLModal())
-		w.officePreview.SetOverlayOccluded(occluded)
+		ui.Watch(func() bool {
+			_ = w.store.RouteSig().Get()
+			_ = w.store.SidecarSig().Get()
+			_ = w.store.OverlaySig().Get()
+			w.localRev().Track()
+			w.islandRev().Track()
+			if w.hud != nil {
+				w.hud.localRev().Track()
+			}
+			snap := w.snapshot()
+			isChat := w.isChatLayout(snap)
+			return !isChat || !snap.SidecarOpen || snap.LightboxOpen || snap.QuickHUDOpen || snap.AvatarOpen ||
+				(w.sidebar != nil && w.sidebar.HasOpenModal()) ||
+				(w.shareModal != nil && w.shareModal.IsOpen()) ||
+				(w.chatView != nil && w.chatView.HasActiveSQLModal()) ||
+				w.islandExpanded()
+		}, func(occluded, _ bool) {
+			w.officePreview.SetOverlayOccluded(occluded)
+		})
+	}
+	if w.webHost != nil {
+		ui.Watch(func() bool {
+			_ = w.store.OverlaySig().Get()
+			w.localRev().Track()
+			w.islandRev().Track()
+			if w.hud != nil {
+				w.hud.localRev().Track()
+			}
+			snap := w.snapshot()
+			return snap.LightboxOpen || snap.QuickHUDOpen ||
+				(w.sidebar != nil && w.sidebar.HasOpenModal()) ||
+				(w.shareModal != nil && w.shareModal.IsOpen()) ||
+				(w.chatView != nil && w.chatView.HasActiveSQLModal()) ||
+				w.islandExpanded()
+		}, func(occluded, _ bool) {
+			w.webHost.SetOverlayOccluded(occluded)
+		})
 	}
 
-	pal := theme.For(snap.Dark)
-	c.SetTheme(theme.UITheme(snap.Dark))
+	// 3. Global window keyboard & mouse navigation shortcuts (declarative 1.0 bindings).
+	w.registerShortcuts()
 
-	// Keep browser-style navigation history synced with any direct route/session state changes
-	// before evaluating Back/Forward mouse side buttons and keyboard shortcuts.
-	w.syncNavHistory()
-
-	// Global window shortcuts (yield automatically when modal Lightbox handles them).
-	w.handleShortcuts(c, snap)
-
-	// Re-check avatar state if handleShortcuts collapsed it on this frame.
-	if snap.AvatarOpen && !w.NoosphereAvatarOpen() {
-		snap.AvatarOpen = false
-	}
-
-	// Main horizontal Braun ET66 M2 workbench shell: optional 34px custom Braun desktop
-	// titlebar (only when a live native desktop window is attached; browser WASM & headless
-	// tests keep full-bleed layout) + NavRail + Active Route Workspace.
-	// When Noosphere Avatar is open (Task #15), it fills 100% of the window below the 34px
-	// titlebar with ZERO NavRail, ZERO Sidebar, and ZERO PluginHost toolbar chrome!
-	w.mu.Lock()
-	win := w.mainWin
-	w.mu.Unlock()
-
-	if win != nil && runtime.GOOS != "js" {
-		ui.Column(c.Key("workbench-window-frame")).
-			Fill().
-			Background(pal.CanvasBg).
-			Children(func() {
-				renderBraunTitleBar(c, pal, titleBarActions{
-					KeyPrefix:    "main-tb",
-					Tag:          "ASTRORDER",
-					ShowControls: true,
-					IsMaximized: func() bool {
-						return win.IsMaximized()
-					},
-					OnMinimize: func() {
-						win.Minimize()
-					},
-					OnToggleMax: func() {
-						win.ToggleMaximize()
-					},
-					OnClose: func() {
-						win.Close()
-					},
-				})
-				if snap.AvatarOpen {
-					w.renderFullscreenAvatar(c, pal, snap, true)
-				} else {
-					ui.Row(c).
-						Key("workbench-root").
-						Grow(1).
-						MinHeight(0).
-						FillWidth().
-						Background(pal.CanvasBg).
-						Children(func() {
-							// 1. Far-left 56px Braun NavRail (persistent across all routes)
-							w.navRail.View(c)
-
-							// 2. Active Route Workspace
-							w.renderActiveRoute(c, pal, snap)
-						})
-				}
-			})
-	} else {
-		if snap.AvatarOpen {
-			w.renderFullscreenAvatar(c, pal, snap, false)
-		} else {
-			ui.Row(c).
-				Key("workbench-root").
-				Fill().
-				Background(pal.CanvasBg).
-				Children(func() {
-					// 1. Far-left 56px Braun NavRail (persistent across all routes)
-					w.navRail.View(c)
-
-					// 2. Active Route Workspace
-					w.renderActiveRoute(c, pal, snap)
-				})
+	// 4. Retained main horizontal Braun ET66 M2 workbench shell:
+	//    optional 34px custom Braun desktop titlebar + NavRail + Active Route Workspace.
+	//    When Noosphere Avatar is open (Task #15), it fills 100% of the window below the 34px
+	//    titlebar with ZERO NavRail, ZERO Sidebar, and ZERO PluginHost toolbar chrome!
+	hasTitleBarMemo := ui.NewMemo(func() bool {
+		w.localRev().Track()
+		return w.mainWindow() != nil && runtime.GOOS != "js"
+	})
+	avatarOpenMemo := ui.NewMemo(func() bool {
+		w.localRev().Track()
+		return w.NoosphereAvatarOpen()
+	})
+	notAvatarOpenMemo := ui.NewMemo(func() bool {
+		return !avatarOpenMemo.Get()
+	})
+	perfHUDVisibleMemo := ui.NewMemo(func() bool {
+		_ = w.store.OverlaySig().Get()
+		var vis bool
+		w.store.Read(func(st *state.State) { vis = st.PerfHUDVisible })
+		return vis
+	})
+	chatOverlaysMemo := ui.NewMemo(func() bool {
+		_ = w.store.RouteSig().Get()
+		if avatarOpenMemo.Get() {
+			return false
 		}
-	}
+		return w.isChatLayout(w.snapshot())
+	})
 
-	// Floating Overlay Stack (strict z-order, zero layout shift):
+	ui.Column().Key("workbench-window-frame").
+		Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.ColorCanvasBg)).
+		Children(func() {
+			ui.Show(hasTitleBarMemo, func() {
+				w.renderMainTitleBar()
+			})
+
+			ui.Show(avatarOpenMemo, func() {
+				w.renderFullscreenAvatar(hasTitleBarMemo.Peek())
+			}, func() {
+				ui.Row().
+					Key("workbench-root").
+					Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Background(theme.ColorCanvasBg)).
+					Children(func() {
+						// 1. Far-left 56px Braun NavRail (stably mounted across all routes)
+						w.navRail.View()
+
+						// 2. Active Route Workspace (remounts only when route key changes)
+						w.renderActiveRouteHost()
+					})
+			})
+		})
+
+	// Floating Overlay Stack (strict z-order, each independently reactive, zero layout shift):
 	// 0. Top-center Floating Attention Island (suppressed during fullscreen Avatar immersion)
-	if !snap.AvatarOpen {
-		w.renderAttentionIsland(c, pal, snap)
-	}
+	ui.Show(notAvatarOpenMemo, func() {
+		w.renderAttentionIsland()
+	})
 	// 1. Braun LCD Performance HUD badge
-	if snap.PerfHUDVisible {
-		w.renderPerfHUD(c, pal, snap)
-	}
+	ui.Show(perfHUDVisibleMemo, func() {
+		w.renderPerfHUD()
+	})
 	// 2. In-window Floating Recording Capsule fallback (WASM / headless)
 	if w.capsule != nil {
-		w.capsule.ViewOverlay(c, pal)
+		w.capsule.ViewOverlay()
 	}
 	// 3. Chat Popovers (when on chat/noosphere-chat; main-window toasts route via Attention Island)
-	if !snap.AvatarOpen && w.isChatLayout(snap) {
-		w.chatView.RenderOverlays(c)
-	}
+	ui.Show(chatOverlaysMemo, func() {
+		w.chatView.RenderOverlays()
+	})
 	// 4. Quick Command HUD Spotlight Overlay (Alt+Space)
-	if w.hud != nil && snap.QuickHUDOpen {
-		w.hud.ViewOverlay(c, pal)
+	if w.hud != nil {
+		w.hud.ViewOverlay()
 	}
 	// 4.5. Sidebar Braun Modals (Add Project, New Session + Worktree, Rename, Appearance)
 	if w.sidebar != nil {
-		w.sidebar.RenderModals(c)
+		w.sidebar.RenderModals()
 	}
 	// 5. Global Share Inbox Routing Modal (Windows ShareTarget / WeChat / iOS forwards)
 	if w.shareModal != nil {
-		w.shareModal.View(c, pal, false)
+		w.shareModal.View(theme.Adaptive(), false)
 	}
 	// 6. Full-viewport Lightbox modal (topmost)
-	w.lightbox.View(c)
+	w.lightbox.View()
 }
 
-func (w *Workbench) renderFullscreenAvatar(c *ui.Context, pal theme.Palette, snap shellSnapshot, underTitlebar bool) {
-	avatarURL := w.resolveNoosphereAvatarURL(snap.AvatarRealmID, snap.Dark)
-	cosmicBg := ui.RGB(2, 8, 20)
-
-	host := ui.Column(c.Key("noosphere-avatar-fullscreen")).
-		Background(cosmicBg).
-		Role(ui.RoleRegion).
-		Label("识海化身全屏视图")
-	if underTitlebar {
-		host.Grow(1).MinHeight(0).FillWidth()
-	} else {
-		host.Fill()
+func (w *Workbench) renderMainTitleBar() {
+	win := w.mainWindow()
+	if win == nil {
+		return
 	}
-
-	host.Children(func() {
-		if w.webHost != nil && w.webHost.Supported() {
-			ui.Box(c.Key("noosphere-avatar-webview-host")).
-				Grow(1).
-				FillWidth().
-				MinHeight(0).
-				Background(cosmicBg).
-				Children(func() {
-					w.webHost.Render(c, avatarURL, "#020814")
-				})
-			return
-		}
-
-		// Headless / no-webview fallback preview: full-bleed cosmic holographic canvas
-		// with self-collapse button invoking WebHost.TriggerCloseRequest() so the exact
-		// JS->Go collapse pipeline is exercised cleanly in headless tests & previews.
-		ui.Row(c).
-			FillWidth().
-			Padding(16, 20).
-			AlignItems(ui.Center).
-			Children(func() {
-				collapseBtn := ui.ButtonBase(c.Key("avatar-self-collapse-btn")).
-					Height(34).
-					Padding(0, 14).
-					Gap(6).
-					Radius(99).
-					Background(ui.RGBA(255, 255, 255, 0.08)).
-					Border(1, ui.RGBA(255, 255, 255, 0.16)).
-					AlignItems(ui.Center).
-					Cursor(ui.CursorPointer).
-					Label("收起化身").
-					Tooltip("收起全屏识海化身并返回识海会话 (Esc)")
-				if collapseBtn.Hovered() {
-					collapseBtn.Background(ui.RGBA(255, 255, 255, 0.16))
-				}
-				collapseBtn.Children(func() {
-					if ic := theme.Icon("x"); ic != nil {
-						ui.Icon(c, ic).FontSize(14).TextColor(ui.RGB(236, 244, 255))
-					}
-					ui.Text(c, "收起化身").FontSize(12.5).FontWeight(650).TextColor(ui.RGB(236, 244, 255)).SingleLine()
-				})
-				if collapseBtn.Clicked() {
-					if w.webHost != nil {
-						w.webHost.TriggerCloseRequest()
-					} else {
-						w.CloseNoosphereAvatar()
-					}
-				}
-
-				ui.Spacer(c)
-
-				fullNooBtn := ui.ButtonBase(c.Key("avatar-open-noosphere-btn")).
-					Height(34).
-					Padding(0, 14).
-					Gap(6).
-					Radius(99).
-					Background(ui.RGBA(124, 92, 255, 0.18)).
-					Border(1, ui.RGBA(124, 92, 255, 0.45)).
-					AlignItems(ui.Center).
-					Cursor(ui.CursorPointer).
-					Label("打开完整识海")
-				fullNooBtn.Children(func() {
-					ui.Text(c, "完整识海").FontSize(12.5).FontWeight(600).TextColor(ui.RGB(220, 214, 255)).SingleLine()
-				})
-				if fullNooBtn.Clicked() {
-					w.handleAvatarOpenNoosphere("/mobile/noosphere")
-				}
-			})
-
-		ui.Column(c).
-			Grow(1).
-			FillWidth().
-			Center().
-			Gap(16).
-			Children(func() {
-				// Luminous holographic concentric orb
-				ui.Box(c).
-					Size(176, 176).
-					Radius(88).
-					Background(ui.RGBA(88, 128, 255, 0.12)).
-					Border(1.5, ui.RGBA(124, 168, 255, 0.42)).
-					Center().
-					Children(func() {
-						ui.Box(c).
-							Size(116, 116).
-							Radius(58).
-							Background(ui.RGBA(124, 92, 255, 0.24)).
-							Border(1.5, ui.RGBA(164, 142, 255, 0.65)).
-							Center().
-							Children(func() {
-								ui.Box(c).
-									Size(52, 52).
-									Radius(26).
-									Background(ui.RGBA(110, 231, 255, 0.78))
-							})
-					})
-				ui.Text(c, "识海化身 · 全屏语音沉浸模式").
-					FontSize(18).
-					FontWeight(700).
-					TextColor(ui.RGB(240, 246, 255)).
-					SingleLine()
-				ui.Text(c, "无侧栏 · 无导航轨 · 支持化身自主收起或按 Esc 退回识海会话").
-					FontSize(12.5).
-					TextColor(ui.RGBA(205, 220, 248, 0.75)).
-					SingleLine()
-				ui.Box(c).
-					Padding(5, 12).
-					Radius(99).
-					Background(ui.RGBA(255, 255, 255, 0.06)).
-					Border(1, ui.RGBA(255, 255, 255, 0.12)).
-					Children(func() {
-						ui.Text(c, bridge.RedactURLForDisplay(avatarURL)).
-							Font("monospace").
-							FontSize(11).
-							TextColor(ui.RGBA(168, 206, 255, 0.85)).
-							SingleLine()
-					})
-			})
+	renderBraunTitleBar(w.store.DarkSig(), titleBarActions{
+		KeyPrefix:    "main-tb",
+		Tag:          "ASTRORDER",
+		ShowControls: true,
+		IsMaximized: func() bool {
+			return win.IsMaximized()
+		},
+		OnMinimize: func() {
+			win.Minimize()
+		},
+		OnToggleMax: func() {
+			win.ToggleMaximize()
+		},
+		OnClose: func() {
+			win.Close()
+		},
 	})
 }
 
-func (w *Workbench) renderActiveRoute(c *ui.Context, pal theme.Palette, snap shellSnapshot) {
-	switch snap.ActiveRoute {
-	case state.RouteNoosphere:
-		if snap.ActiveSubTab == state.NoosphereTabChat {
-			w.renderChatWorkspace(c, pal, true)
+func (w *Workbench) renderFullscreenAvatar(underTitlebar bool) {
+	c := ui.Current()
+	cosmicBg := style.RGB(2, 8, 20)
+
+	// Esc collapses fullscreen Avatar while mounted (yields to Lightbox/ShareModal if open).
+	ui.Shortcut(0, ui.KeyEscape, func() {
+		if c != nil && c.ShortcutRepeated() {
 			return
 		}
-		ui.Box(c.Key("route-noosphere-host")).
-			Grow(1).
-			FillHeight().
-			MinWidth(0).
-			Children(func() {
-				w.noospherePage.View(c)
-			})
+		snap := w.snapshot()
+		if snap.LightboxOpen || (w.shareModal != nil && w.shareModal.IsOpen()) {
+			return
+		}
+		w.CloseNoosphereAvatar()
+	})
 
-	case state.RouteInbox:
-		ui.Box(c.Key("route-inbox-host")).
-			Grow(1).
-			FillHeight().
-			MinWidth(0).
-			Children(func() {
-				w.inboxPage.View(c)
-			})
+	hostAttrs := []style.Attr{style.Background(cosmicBg)}
+	if underTitlebar {
+		hostAttrs = append(hostAttrs, style.Grow(1), style.MinHeight(0), style.Width(style.Fill))
+	} else {
+		hostAttrs = append(hostAttrs, style.Width(style.Fill), style.Height(style.Fill))
+	}
 
-	case state.RouteMeetings:
-		ui.Box(c.Key("route-meetings-host")).
-			Grow(1).
-			FillHeight().
-			MinWidth(0).
-			Children(func() {
-				w.meetingsPage.View(c)
-			})
+	ui.Column().Key("noosphere-avatar-fullscreen").
+		Style(hostAttrs...).
+		Role(ui.RoleRegion).
+		Label("识海化身全屏视图").
+		Children(func() {
+			ui.Dynamic(func() {
+				w.localRev().Track()
+				dark := w.store.DarkSig().Get()
+				_ = w.store.NoosphereSig().Get()
+				snap := w.snapshot()
+				avatarURL := w.resolveNoosphereAvatarURL(snap.AvatarRealmID, dark)
 
+				if w.webHost != nil && w.webHost.Supported() {
+					ui.Box().Key("noosphere-avatar-webview-host").
+						Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.Background(cosmicBg)).
+						Children(func() {
+							w.webHost.Render(avatarURL, "#020814")
+						})
+					return
+				}
+
+				// Headless / no-webview fallback preview: full-bleed cosmic holographic canvas
+				// with self-collapse button invoking WebHost.TriggerCloseRequest() so the exact
+				// JS->Go collapse pipeline is exercised cleanly in headless tests & previews.
+				ui.Row().
+					Style(style.Width(style.Fill), style.Padding(16, 20), style.Align(style.Center)).
+					Children(func() {
+						ui.ButtonBase().Key("avatar-self-collapse-btn").
+							Style(
+								style.Height(34),
+								style.Padding(0, 14),
+								style.Gap(6),
+								style.Radius(99),
+								style.Background(style.RGBA(255, 255, 255, 0.08)),
+								style.Hover(style.Background(style.RGBA(255, 255, 255, 0.16))),
+								style.BorderWidth(1),
+								style.BorderColor(style.RGBA(255, 255, 255, 0.16)),
+								style.Align(style.Center),
+								style.Cursor(style.CursorPointer),
+							).
+							Label("收起化身").
+							Tooltip("收起全屏识海化身并返回识海会话 (Esc)").
+							OnClick(func() {
+								if w.webHost != nil {
+									w.webHost.TriggerCloseRequest()
+								} else {
+									w.CloseNoosphereAvatar()
+								}
+							}).
+							Children(func() {
+								if ic := theme.Icon("x"); ic != nil {
+									ui.Icon(ic).Style(style.FontSize(14), style.TextColor(style.RGB(236, 244, 255)))
+								}
+								ui.Text("收起化身").Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(style.RGB(236, 244, 255)), style.SingleLine(true))
+							})
+
+						ui.Spacer()
+
+						ui.ButtonBase().Key("avatar-open-noosphere-btn").
+							Style(
+								style.Height(34),
+								style.Padding(0, 14),
+								style.Gap(6),
+								style.Radius(99),
+								style.Background(style.RGBA(124, 92, 255, 0.18)),
+								style.Hover(style.Background(style.RGBA(124, 92, 255, 0.28))),
+								style.BorderWidth(1),
+								style.BorderColor(style.RGBA(124, 92, 255, 0.45)),
+								style.Align(style.Center),
+								style.Cursor(style.CursorPointer),
+							).
+							Label("打开完整识海").
+							OnClick(func() {
+								w.handleAvatarOpenNoosphere("/mobile/noosphere")
+							}).
+							Children(func() {
+								ui.Text("完整识海").Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(style.RGB(220, 214, 255)), style.SingleLine(true))
+							})
+					})
+
+				ui.Column().
+					Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(16)).
+					Children(func() {
+						// Luminous holographic concentric orb
+						ui.Box().
+							Style(style.Width(176), style.Height(176), style.Radius(88), style.Background(style.RGBA(88, 128, 255, 0.12)), style.BorderWidth(1.5), style.BorderColor(style.RGBA(124, 168, 255, 0.42)), style.Align(style.Center), style.Justify(style.Center)).
+							Children(func() {
+								ui.Box().
+									Style(style.Width(116), style.Height(116), style.Radius(58), style.Background(style.RGBA(124, 92, 255, 0.24)), style.BorderWidth(1.5), style.BorderColor(style.RGBA(164, 142, 255, 0.65)), style.Align(style.Center), style.Justify(style.Center)).
+									Children(func() {
+										ui.Box().
+											Style(style.Width(52), style.Height(52), style.Radius(26), style.Background(style.RGBA(110, 231, 255, 0.78)))
+									})
+							})
+						ui.Text("识海化身 · 全屏语音沉浸模式").
+							Style(style.FontSize(18), style.FontWeight(700), style.TextColor(style.RGB(240, 246, 255)), style.SingleLine(true))
+						ui.Text("无侧栏 · 无导航轨 · 支持化身自主收起或按 Esc 退回识海会话").
+							Style(style.FontSize(12.5), style.TextColor(style.RGBA(205, 220, 248, 0.75)), style.SingleLine(true))
+						ui.Box().
+							Style(style.Padding(5, 12), style.Radius(99), style.Background(style.RGBA(255, 255, 255, 0.06)), style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, 0.12))).
+							Children(func() {
+								ui.Text(bridge.RedactURLForDisplay(avatarURL)).
+									Style(style.Font("monospace"), style.FontSize(11), style.TextColor(style.RGBA(168, 206, 255, 0.85)), style.SingleLine(true))
+							})
+					})
+			})
+		})
+}
+
+func (w *Workbench) currentRouteViewKey() routeViewKey {
+	_ = w.store.RouteSig().Get()
+	var (
+		rt  state.Route
+		sub string
+		pg  state.ActivePluginPage
+	)
+	w.store.Read(func(st *state.State) {
+		rt = st.ActiveRoute
+		sub = strings.TrimSpace(st.ActiveSubTab)
+		pg = st.ActivePluginPage
+	})
+	if rt == "" {
+		rt = state.RouteChat
+	}
+	if rt == state.RouteNoosphere && sub == state.NoosphereTabChat {
+		return routeViewKey{route: state.RouteChat}
+	}
+	switch rt {
+	case state.RouteChat:
+		return routeViewKey{route: state.RouteChat}
 	case state.RouteCollab:
-		sub := snap.ActiveSubTab
 		if sub == "" {
 			sub = state.CollabTabBots
 		}
-		ui.Box(c.Key("route-collab-host")).
-			Grow(1).
-			FillHeight().
-			MinWidth(0).
-			Children(func() {
-				w.collabPage.ViewSingleTab(c, sub)
-			})
-
+		return routeViewKey{route: state.RouteCollab, subTab: sub}
 	case state.RouteOps:
-		sub := snap.ActiveSubTab
 		if sub == "" {
 			sub = state.OpsTabMonitor
 		}
-		if sub == state.OpsTabMonitor {
-			// Match real Astrorder builtinWorkspacePages.ts (矩阵 hasSecondaryPanel: true).
-			w.sidebar.View(c)
-		}
-		ui.Box(c.Key("route-ops-host")).
-			Grow(1).
-			FillHeight().
-			MinWidth(0).
-			Children(func() {
-				w.opsPage.ViewSingleTab(c, sub)
-			})
-
-	case state.RoutePlugins:
-		ui.Box(c.Key("route-plugins-host")).
-			Grow(1).
-			FillHeight().
-			MinWidth(0).
-			Children(func() {
-				w.settingsPage.ViewPluginsOnly(c)
-			})
-
-	case state.RouteSettings:
-		ui.Box(c.Key("route-settings-host")).
-			Grow(1).
-			FillHeight().
-			MinWidth(0).
-			Children(func() {
-				w.settingsPage.View(c)
-			})
-
+		return routeViewKey{route: state.RouteOps, subTab: sub}
 	case state.RoutePluginPage:
-		spec := viewerSpecFromActivePluginPage(snap.ActivePluginPage)
-		ui.Box(c.Key("route-plugin-page-host")).
-			Grow(1).
-			FillHeight().
-			MinWidth(0).
-			Children(func() {
-				w.pluginHost.View(c, spec, func() {
-					w.NavigateBackFromPluginPage()
-				})
-			})
-
+		return routeViewKey{route: state.RoutePluginPage, pluginPage: pg}
 	default:
-		w.renderChatWorkspace(c, pal, snap.NoosphereMode)
+		return routeViewKey{route: rt}
 	}
 }
 
-func (w *Workbench) renderChatWorkspace(c *ui.Context, pal theme.Palette, showGlanceBar bool) {
-	// Collapsible 272px Session & Project Sidebar
-	w.sidebar.View(c)
+func (w *Workbench) renderActiveRouteHost() {
+	ui.DynamicOn(w.currentRouteViewKey, func(k routeViewKey) {
+		switch k.route {
+		case state.RouteNoosphere:
+			ui.Box().Key("route-noosphere-host").
+				Style(style.Grow(1), style.Height(style.Fill), style.MinWidth(0)).
+				Children(func() {
+					w.noospherePage.View()
+				})
+
+		case state.RouteInbox:
+			ui.Box().Key("route-inbox-host").
+				Style(style.Grow(1), style.Height(style.Fill), style.MinWidth(0)).
+				Children(func() {
+					w.inboxPage.View()
+				})
+
+		case state.RouteMeetings:
+			ui.Box().Key("route-meetings-host").
+				Style(style.Grow(1), style.Height(style.Fill), style.MinWidth(0)).
+				Children(func() {
+					w.meetingsPage.View()
+				})
+
+		case state.RouteCollab:
+			sub := k.subTab
+			if sub == "" {
+				sub = state.CollabTabBots
+			}
+			ui.Box().Key("route-collab-host").
+				Style(style.Grow(1), style.Height(style.Fill), style.MinWidth(0)).
+				Children(func() {
+					w.collabPage.ViewSingleTab(sub)
+				})
+
+		case state.RouteOps:
+			sub := k.subTab
+			if sub == "" {
+				sub = state.OpsTabMonitor
+			}
+			if sub == state.OpsTabMonitor {
+				// Match real Astrorder builtinWorkspacePages.ts (矩阵 hasSecondaryPanel: true).
+				w.sidebar.View()
+			}
+			ui.Box().Key("route-ops-host").
+				Style(style.Grow(1), style.Height(style.Fill), style.MinWidth(0)).
+				Children(func() {
+					w.opsPage.ViewSingleTab(sub)
+				})
+
+		case state.RoutePlugins:
+			ui.Box().Key("route-plugins-host").
+				Style(style.Grow(1), style.Height(style.Fill), style.MinWidth(0)).
+				Children(func() {
+					w.settingsPage.ViewPluginsOnly()
+				})
+
+		case state.RouteSettings:
+			ui.Box().Key("route-settings-host").
+				Style(style.Grow(1), style.Height(style.Fill), style.MinWidth(0)).
+				Children(func() {
+					w.settingsPage.View()
+				})
+
+		case state.RoutePluginPage:
+			spec := viewerSpecFromActivePluginPage(k.pluginPage)
+			ui.Box().Key("route-plugin-page-host").
+				Style(style.Grow(1), style.Height(style.Fill), style.MinWidth(0)).
+				Children(func() {
+					w.pluginHost.View(spec, func() {
+						w.NavigateBackFromPluginPage()
+					})
+				})
+
+		default:
+			w.renderChatWorkspace()
+		}
+	})
+}
+
+func (w *Workbench) renderChatWorkspace() {
+	c := ui.Current()
+	sizeReader := c.Size()
+
+	// Collapsible 272px Session & Project Sidebar (stably mounted)
+	w.sidebar.View()
+
+	showGlanceBarMemo := ui.NewMemo(func() bool {
+		_ = w.store.RouteSig().Get()
+		_ = w.store.NoosphereSig().Get()
+		snap := w.snapshot()
+		return (snap.ActiveRoute == state.RouteNoosphere && snap.ActiveSubTab == state.NoosphereTabChat) || snap.NoosphereMode
+	})
 
 	// Central Column: optional Noosphere GlanceBar + centered 1280px reading-column Chat View
-	ui.Column(c).
+	ui.Column().
 		Key("workbench-center").
-		Grow(1).
-		FillHeight().
-		MinWidth(0).
-		Background(pal.CanvasBg).
+		Style(style.Grow(1), style.Height(style.Fill), style.MinWidth(0), style.Background(theme.ColorCanvasBg)).
 		Children(func() {
-			if showGlanceBar {
-				w.glanceBar.View(c)
-			}
-			ui.Box(c).
+			ui.Show(showGlanceBarMemo, func() {
+				w.glanceBar.View()
+			})
+			ui.Box().
 				Key("workbench-chat-host").
-				Grow(1).
-				FillWidth().
-				MinHeight(0).
-				MinWidth(0).
+				Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.MinWidth(0)).
 				Children(func() {
-					w.chatView.Render(c)
+					w.chatView.Render()
 				})
 		})
 
-	// Compute live window-aware split ceiling so Sidecar can expand flexibly up to
-	// ~80% of the workspace on wide monitors while preserving a clean usable Chat column.
-	winW, _ := c.Size()
-	var sidebarCollapsed bool
-	w.store.Read(func(st *state.State) {
-		sidebarCollapsed = st.Sidebar.Collapsed
+	// Compute live window-aware split ceiling reactively whenever window width or sidebar collapse changes
+	// so Sidecar can expand flexibly up to ~80% of the workspace on wide monitors while preserving a clean usable Chat column.
+	ui.Watch(func() sidecarSplitKey {
+		winW := sizeReader.Get().Width
+		_ = w.store.SidebarSig().Get()
+		var sidebarCollapsed bool
+		w.store.Read(func(st *state.State) {
+			sidebarCollapsed = st.Sidebar.Collapsed
+		})
+		return sidecarSplitKey{
+			winW:             winW,
+			sidebarCollapsed: sidebarCollapsed,
+			isChat:           true,
+		}
+	}, func(k, _ sidecarSplitKey) {
+		leftChrome := theme.NavRailWidth
+		if !k.sidebarCollapsed {
+			leftChrome += theme.SidebarWidth
+		}
+		availSplitW := k.winW - leftChrome
+		if availSplitW > 0 {
+			minChatW := theme.ChatMinSplitWidth
+			if availSplitW < theme.SidecarMinWidth+minChatW {
+				minChatW = max(float32(280), availSplitW-theme.SidecarMinWidth)
+			}
+			maxSidecarW := availSplitW - minChatW
+			if maxSidecarW < theme.SidecarMinWidth {
+				maxSidecarW = theme.SidecarMinWidth
+			}
+			if maxSidecarW > theme.SidecarMaxWidth {
+				maxSidecarW = theme.SidecarMaxWidth
+			}
+			w.sidecar.SetViewportSplitBounds(availSplitW, maxSidecarW)
+		} else {
+			w.sidecar.SetViewportSplitBounds(0, 0)
+		}
 	})
-	leftChrome := theme.NavRailWidth
-	if !sidebarCollapsed {
-		leftChrome += theme.SidebarWidth
-	}
-	availSplitW := winW - leftChrome
-	if availSplitW > 0 {
-		minChatW := theme.ChatMinSplitWidth
-		if availSplitW < theme.SidecarMinWidth+minChatW {
-			minChatW = max(float32(280), availSplitW-theme.SidecarMinWidth)
-		}
-		maxSidecarW := availSplitW - minChatW
-		if maxSidecarW < theme.SidecarMinWidth {
-			maxSidecarW = theme.SidecarMinWidth
-		}
-		if maxSidecarW > theme.SidecarMaxWidth {
-			maxSidecarW = theme.SidecarMaxWidth
-		}
-		w.sidecar.SetViewportSplitBounds(availSplitW, maxSidecarW)
-	} else {
-		w.sidecar.SetViewportSplitBounds(0, 0)
-	}
 
 	// Resizable Right Sidecar body (Tabbed Welcome Launcher + Files / Changes / Blackboard / Preview / Terminal / 5 Dev Plugins)
-	w.sidecar.View(c)
+	w.sidecar.View()
 }
 
 func viewerSpecFromActivePluginPage(pg state.ActivePluginPage) plugins_host.ViewerSpec {
@@ -3394,59 +3800,82 @@ func viewerSpecFromActivePluginPage(pg state.ActivePluginPage) plugins_host.View
 	return spec
 }
 
-func (w *Workbench) handleShortcuts(c *ui.Context, snap shellSnapshot) {
-	// Lightbox & ShareInbox modals handle Escape and input keys exclusively.
-	if snap.LightboxOpen || (w.shareModal != nil && w.shareModal.IsOpen()) {
-		return
+func (w *Workbench) canNavigateShortcutRoute(route state.Route) bool {
+	if w == nil || w.store == nil {
+		return true
 	}
-
-	// While Fullscreen Noosphere Avatar is open, Esc or Mouse Back immediately collapses it.
-	if snap.AvatarOpen {
-		if c.Shortcut(0, ui.KeyEscape) && !c.ShortcutRepeated() {
-			w.CloseNoosphereAvatar()
-			return
+	if route == state.RouteOps && w.AppProfile() == "office" {
+		return false
+	}
+	pluginID := ""
+	switch route {
+	case state.RouteNoosphere:
+		pluginID = "workspace-noosphere"
+	case state.RouteMeetings:
+		pluginID = "workspace-meetings"
+	case state.RouteOps:
+		pluginID = "workspace-monitor"
+	}
+	if pluginID == "" {
+		return true
+	}
+	allowed := true
+	w.store.Read(func(st *state.State) {
+		if enabled, explicit := st.EnabledPlugins[pluginID]; explicit && !enabled {
+			allowed = false
 		}
-		if navBack, _ := navShortcutTriggered(c); navBack {
-			w.CloseNoosphereAvatar()
-			return
+	})
+	return allowed
+}
+
+func (w *Workbench) registerShortcuts() {
+	c := ui.Current()
+	if c == nil {
+		return
+	}
+	modalBlocked := func(snap shellSnapshot) bool {
+		return snap.LightboxOpen || (w.shareModal != nil && w.shareModal.IsOpen())
+	}
+	runGlobal := func(fn func(snap shellSnapshot)) func() {
+		return func() {
+			if c.ShortcutRepeated() {
+				return
+			}
+			snap := w.snapshot()
+			if modalBlocked(snap) || snap.AvatarOpen || snap.QuickHUDOpen {
+				return
+			}
+			fn(snap)
 		}
-		return
-	}
-
-	// Alt+Space: toggle Braun Spotlight Quick Command HUD
-	if c.Shortcut(ui.Alt, ui.KeySpace) && !c.ShortcutRepeated() {
-		w.ToggleQuickHUD()
-		return
-	}
-
-	// While Quick HUD is open, let Quick HUD handle Up/Down/Enter/Esc exclusively.
-	if snap.QuickHUDOpen {
-		return
 	}
 
 	// Mouse Back / Forward side buttons (ui.KeyBack / ui.KeyForward) and browser
 	// keyboard equivalents (Alt+Left / Alt+Right on Windows/Linux, Cmd+[ / Cmd+] on macOS).
-	if navBack, navForward := navShortcutTriggered(c); navBack {
-		w.GoBack()
-		return
-	} else if navForward {
-		w.GoForward()
-		return
-	}
+	registerNavShortcuts(
+		func() {
+			snap := w.snapshot()
+			if modalBlocked(snap) {
+				return
+			}
+			if snap.AvatarOpen {
+				w.CloseNoosphereAvatar()
+				return
+			}
+			if snap.QuickHUDOpen {
+				return
+			}
+			w.GoBack()
+		},
+		func() {
+			snap := w.snapshot()
+			if modalBlocked(snap) || snap.AvatarOpen || snap.QuickHUDOpen {
+				return
+			}
+			w.GoForward()
+		},
+	)
 
-	// Ctrl+Alt+R: Quick Record toggle + Floating Recording Capsule
-	if c.Shortcut(ui.Ctrl|ui.Alt, ui.KeyR) && !c.ShortcutRepeated() {
-		w.TriggerQuickRecordWithCapsule()
-		return
-	}
-
-	// Cmd/Ctrl+R: refresh current window & active workspace data
-	if c.Shortcut(ui.Cmd, ui.KeyR) && !c.ShortcutRepeated() {
-		w.RefreshWindow()
-		return
-	}
-
-	// Cmd/Ctrl+1..7: instant top-level route switching
+	// Cmd/Ctrl+1..7: instant top-level route switching (respects explicit plugin & office gates).
 	routeKeys := []struct {
 		key    ui.Key
 		route  state.Route
@@ -3461,119 +3890,280 @@ func (w *Workbench) handleShortcuts(c *ui.Context, snap shellSnapshot) {
 		{ui.Key7, state.RoutePlugins, ""},
 	}
 	for _, rk := range routeKeys {
-		if c.Shortcut(ui.Cmd, rk.key) && !c.ShortcutRepeated() {
+		rk := rk
+		ui.Shortcut(ui.Cmd, rk.key, runGlobal(func(_ shellSnapshot) {
+			if !w.canNavigateShortcutRoute(rk.route) {
+				return
+			}
 			w.Navigate(rk.route, rk.subTab)
-			return
-		}
+		}))
 	}
 
-	// Cmd/Ctrl+,: open native 13-Tab Settings Workbench
-	if c.Shortcut(ui.Cmd, ui.KeyComma) && !c.ShortcutRepeated() {
-		w.OpenSettings(state.SettingsTabGeneral)
-		return
-	}
-
-	// CmdOrCtrl+K: focus sidebar session search (switching to Chat if on another route)
-	if c.Shortcut(ui.Cmd, ui.KeyK) && !c.ShortcutRepeated() {
+	// CmdOrCtrl+Shift+F: expand sidebar (if collapsed) and focus sidebar session filter.
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyF, runGlobal(func(snap shellSnapshot) {
 		if !w.isChatLayout(snap) {
 			w.Navigate(state.RouteChat, "")
 		}
-		w.sidebar.FocusSearch()
-		return
-	}
-	// CmdOrCtrl+B: toggle collapsible sidebar
-	if c.Shortcut(ui.Cmd, ui.KeyB) && !c.ShortcutRepeated() {
-		w.store.Update(func(st *state.State) {
-			st.Sidebar.Collapsed = !st.Sidebar.Collapsed
-		})
-		return
-	}
-	// CmdOrCtrl+\: toggle right Sidecar panel
-	if c.Shortcut(ui.Cmd, ui.KeyBackslash) && !c.ShortcutRepeated() {
-		w.store.ToggleSidecar()
-		return
-	}
-	// CmdOrCtrl+Shift+D: toggle Braun Dark / Light theme
-	if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyD) && !c.ShortcutRepeated() {
-		w.ToggleTheme()
-		return
-	}
-	// F12 or CmdOrCtrl+Shift+P: toggle Braun Perf HUD
-	if (c.Shortcut(0, ui.KeyF12) || c.Shortcut(ui.Cmd|ui.Shift, ui.KeyP)) && !c.ShortcutRepeated() {
+		if w.sidebar != nil {
+			w.sidebar.FocusSearch()
+		}
+	}))
+
+	// Secondary Perf HUD fallback shortcut (CmdOrCtrl+Shift+P).
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyP, runGlobal(func(_ shellSnapshot) {
 		w.TogglePerfHUD()
-		return
-	}
+	}))
 
-	if w.isChatLayout(snap) {
-		// Route media paste & picker navigation keys to chatView.HandleKey when not swallowed by text focus.
-		if c.Shortcut(ui.Cmd, ui.KeyV) && !c.ShortcutRepeated() {
-			w.chatView.HandleKey(c, ui.Cmd, ui.KeyV)
-			return
+	// CmdOrCtrl+V: route media paste to chatView when on chat layout.
+	ui.Shortcut(ui.Cmd, ui.KeyV, runGlobal(func(snap shellSnapshot) {
+		if w.isChatLayout(snap) {
+			w.chatView.HandleKey(ui.Cmd, ui.KeyV)
 		}
-		if snap.PickerOpen {
-			for _, k := range []ui.Key{ui.KeyUp, ui.KeyDown, ui.KeyEnter, ui.KeyTab, ui.KeyEscape} {
-				if c.Shortcut(0, k) {
-					if w.chatView.HandleKey(c, 0, k) {
-						return
-					}
-				}
+	}))
+
+	// Live customizable shortcuts (synchronized from Settings -> 快捷键 & ShellPrefs).
+	// Rebinds automatically whenever ApplyShortcutBindings or OS global hotkey registration changes.
+	ui.Dynamic(func() {
+		w.shortcutLocalRev().Track()
+
+		bindCustom := func(actionID string, handler func()) {
+			mods, key, ok := ParseShortcutAccelerator(w.ShortcutBinding(actionID))
+			if !ok {
+				return
 			}
+			ui.Shortcut(mods, key, handler)
 		}
-	}
-}
 
-func (w *Workbench) renderGlobalToasts(c *ui.Context, pal theme.Palette) {
-	w.renderWindowToasts(c, pal, state.ToastWindowMain)
-}
+		// Quick Command HUD (default Alt+Space): only register window-level binding when
+		// OS-level GlobalShortcut is NOT active so a single press never double-toggles.
+		if w.tray == nil || !w.tray.IsActionGloballyRegistered("quickHud") {
+			bindCustom("quickHud", func() {
+				if c.ShortcutRepeated() {
+					return
+				}
+				snap := w.snapshot()
+				if modalBlocked(snap) || snap.AvatarOpen {
+					return
+				}
+				w.ToggleQuickHUD()
+			})
+		}
 
-func (w *Workbench) renderWindowToasts(c *ui.Context, pal theme.Palette, windowID string) {
-	now := c.Now()
-	if now.IsZero() {
-		now = time.Now()
-	}
-	w.store.PruneExpiredToasts(now)
-	var toasts []state.Toast
-	w.store.Read(func(st *state.State) {
-		toasts = state.FilterToastsForWindow(st.Toasts, windowID)
+		// MT-04: Quick Record toggle + Floating Recording Capsule (default Ctrl+Alt+R).
+		// Strictly skip window-level binding whenever OS GlobalShortcut is active so pressing
+		// Ctrl+Alt+R with the window focused NEVER triggers duplicate recordings!
+		if w.tray == nil || !w.tray.IsActionGloballyRegistered("startMeetingRecording") {
+			bindCustom("startMeetingRecording", runGlobal(func(_ shellSnapshot) {
+				w.TriggerQuickRecordWithCapsule()
+			}))
+		}
+
+		// Command Palette / Global Search (default Ctrl+K — SHELL-P1-02): toggles Quick Command HUD.
+		bindCustom("search", func() {
+			if c.ShortcutRepeated() {
+				return
+			}
+			snap := w.snapshot()
+			if modalBlocked(snap) || snap.AvatarOpen {
+				return
+			}
+			w.ToggleQuickHUD()
+		})
+
+		// New Session dialog (default Ctrl+N).
+		bindCustom("newSession", runGlobal(func(_ shellSnapshot) {
+			w.Navigate(state.RouteChat, "")
+			w.CreateNewSession("")
+		}))
+
+		// Refresh current window & active workspace (default Ctrl+R).
+		bindCustom("refresh", runGlobal(func(_ shellSnapshot) {
+			w.RefreshWindow()
+		}))
+
+		// Open Settings Workbench (default Ctrl+,).
+		bindCustom("settings", runGlobal(func(_ shellSnapshot) {
+			w.OpenSettings(state.SettingsTabGeneral)
+		}))
+
+		// Toggle collapsible sidebar and persist collapse preference (default Ctrl+B — SHELL-P1-05).
+		bindCustom("sidebar", runGlobal(func(_ shellSnapshot) {
+			w.store.Update(func(st *state.State) {
+				st.Sidebar.Collapsed = !st.Sidebar.Collapsed
+			})
+			_ = w.store.SaveUIPrefs()
+		}))
+
+		// Toggle right Sidecar panel (default Ctrl+\).
+		bindCustom("sidecar", runGlobal(func(_ shellSnapshot) {
+			w.store.ToggleSidecar()
+		}))
+
+		// Toggle Light / Dark theme (default Ctrl+Shift+D).
+		bindCustom("toggleTheme", runGlobal(func(_ shellSnapshot) {
+			w.ToggleTheme()
+		}))
+
+		// Toggle Braun Perf HUD (default F12).
+		bindCustom("togglePerfHud", runGlobal(func(_ shellSnapshot) {
+			w.TogglePerfHUD()
+		}))
+
+		// Auxiliary workspace shortcuts from Settings -> 快捷键.
+		bindCustom("chat", runGlobal(func(_ shellSnapshot) {
+			w.Navigate(state.RouteChat, "")
+		}))
+		bindCustom("monitor", runGlobal(func(_ shellSnapshot) {
+			if !w.canNavigateShortcutRoute(state.RouteOps) {
+				return
+			}
+			w.Navigate(state.RouteOps, state.OpsTabMonitor)
+		}))
+		bindCustom("fileTree", runGlobal(func(snap shellSnapshot) {
+			if !w.isChatLayout(snap) {
+				w.Navigate(state.RouteChat, "")
+			}
+			if w.sidecar != nil {
+				w.sidecar.OpenTab(state.SidecarFiles)
+			}
+		}))
+		bindCustom("terminal", runGlobal(func(snap shellSnapshot) {
+			if w.AppProfile() == "office" {
+				return
+			}
+			if !w.isChatLayout(snap) {
+				w.Navigate(state.RouteChat, "")
+			}
+			if w.sidecar != nil {
+				w.sidecar.OpenTab(state.SidecarTerminal)
+			}
+		}))
+		bindCustom("blackboard", runGlobal(func(snap shellSnapshot) {
+			if !w.isChatLayout(snap) {
+				w.Navigate(state.RouteChat, "")
+			}
+			if w.sidecar != nil {
+				w.sidecar.OpenTab(state.SidecarBlackboard)
+			}
+		}))
 	})
-	if len(toasts) == 0 {
+
+	// Chat slash/mention picker navigation keys: mounted ONLY while PickerOpen is true.
+	pickerActiveMemo := ui.NewMemo(func() bool {
+		_ = w.store.RouteSig().Get()
+		_ = w.store.ComposerSig().Get()
+		_ = w.store.OverlaySig().Get()
+		w.localRev().Track()
+		if w.hud != nil {
+			w.hud.localRev().Track()
+		}
+		snap := w.snapshot()
+		return !modalBlocked(snap) && !snap.AvatarOpen && !snap.QuickHUDOpen && w.isChatLayout(snap) && snap.PickerOpen
+	})
+	ui.Show(pickerActiveMemo, func() {
+		for _, k := range []ui.Key{ui.KeyUp, ui.KeyDown, ui.KeyEnter, ui.KeyTab, ui.KeyEscape} {
+			key := k
+			ui.Shortcut(0, key, func() {
+				w.chatView.HandleKey(0, key)
+			})
+		}
+	})
+}
+
+func (w *Workbench) renderGlobalToasts() {
+	w.renderWindowToasts(state.ToastWindowMain)
+}
+
+type windowToastWatchKey struct {
+	toastsVer uint64
+	tick      uint64
+}
+
+func (w *Workbench) renderWindowToasts(windowID string) {
+	c := ui.Current()
+	if w == nil || c == nil {
 		return
 	}
-	c.After(500 * time.Millisecond)
+	toastTickSig := ui.NewSignal(uint64(0))
 
-	ui.Overlay(c, func() {
-		ui.Column(c.Key("global-toasts")).
-			Absolute().
-			Top(14).
-			Right(18).
-			Gap(6).
-			AlignItems(ui.End).
-			PassThrough().
-			Children(func() {
-				for _, t := range toasts {
-					dotCol := pal.Blue
-					switch t.Kind {
-					case state.ToastSuccess:
-						dotCol = pal.Emerald
-					case state.ToastWarning:
-						dotCol = pal.Amber
-					case state.ToastError:
-						dotCol = pal.Red
-					}
-					ui.Row(c.Key("toast-"+t.ID)).
-						Padding(8, 12).
-						Gap(8).
-						AlignItems(ui.Center).
-						Radius(9).
-						Background(pal.ToastBg).
-						Border(1, pal.BorderStrong).
-						Shadow(0, 8, 22, -4, ui.RGBA(0, 0, 0, 0.28)).
-						Children(func() {
-							theme.StatusDot(c, dotCol, 7)
-							ui.Text(c, t.Message).FontSize(12).TextColor(pal.ToastInk).SingleLine()
-						})
+	ui.Watch(func() windowToastWatchKey {
+		return windowToastWatchKey{
+			toastsVer: w.store.ToastsSig().Get(),
+			tick:      toastTickSig.Get(),
+		}
+	}, func(_, _ windowToastWatchKey) {
+		now := c.Now()
+		if now.IsZero() {
+			now = time.Now()
+		}
+		w.store.PruneExpiredToasts(now)
+		var toasts []state.Toast
+		w.store.Read(func(st *state.State) {
+			toasts = state.FilterToastsForWindow(st.Toasts, windowID)
+		})
+		if soonest := soonestToastDuration(toasts, now); soonest > 0 {
+			cancel := c.After(soonest, func() {
+				pruneNow := c.Now()
+				if pruneNow.IsZero() {
+					pruneNow = time.Now()
 				}
+				w.store.PruneExpiredToasts(pruneNow)
+				toastTickSig.Update(func(n uint64) uint64 { return n + 1 })
 			})
+			ui.OnCleanup(cancel)
+		}
+	})
+
+	hasToastsMemo := ui.NewMemo(func() bool {
+		_ = w.store.ToastsSig().Get()
+		var has bool
+		w.store.Read(func(st *state.State) {
+			has = len(state.FilterToastsForWindow(st.Toasts, windowID)) > 0
+		})
+		return has
+	})
+
+	ui.Show(hasToastsMemo, func() {
+		ui.Overlay(func() {
+			ui.Column().Key("global-toasts").
+				Style(style.Position(style.Absolute), style.Top(14), style.Right(18), style.Gap(6), style.Align(style.End)).
+				PassThrough(true).
+				Children(func() {
+					ui.Dynamic(func() {
+						_ = w.store.ToastsSig().Get()
+						var toasts []state.Toast
+						w.store.Read(func(st *state.State) {
+							toasts = state.FilterToastsForWindow(st.Toasts, windowID)
+						})
+						for _, t := range toasts {
+							dotCol := theme.ColorBlue
+							switch t.Kind {
+							case state.ToastSuccess:
+								dotCol = theme.ColorEmerald
+							case state.ToastWarning:
+								dotCol = theme.ColorAmber
+							case state.ToastError:
+								dotCol = theme.ColorRed
+							}
+							ui.Row().Key("toast-"+t.ID).
+								Style(
+									style.Padding(8, 12),
+									style.Gap(8),
+									style.Align(style.Center),
+									style.Radius(9),
+									style.Background(theme.ColorToastBg),
+									style.BorderWidth(1),
+									style.BorderColor(theme.ColorBorderStrong),
+									style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 22, Spread: -4, Color: style.RGBA(0, 0, 0, 0.28)}),
+								).
+								Children(func() {
+									theme.StatusDot(dotCol, 7)
+									ui.Text(t.Message).Style(style.FontSize(12), style.TextColor(theme.ColorToastInk), style.SingleLine(true))
+								})
+						}
+					})
+				})
+		})
 	})
 }
 
@@ -3589,7 +4179,9 @@ func (w *Workbench) samplePerf(now time.Time) perf.Snapshot {
 	snap := w.lastPerfSnap
 	w.mu.Unlock()
 	if need {
-		snap = w.perf.Snapshot()
+		// FastSnapshot never invokes STW runtime.ReadMemStats on the UI thread;
+		// heap/WS values are refreshed asynchronously off the UI thread.
+		snap = w.perf.FastSnapshot()
 		w.mu.Lock()
 		w.lastPerfSnap = snap
 		w.lastPerfSampleAt = now
@@ -3599,150 +4191,193 @@ func (w *Workbench) samplePerf(now time.Time) perf.Snapshot {
 }
 
 // renderPerfHUD draws a sleek floating Braun ET66 dark LCD Performance HUD badge.
-// On Chat routes with Sidebar open it docks inside the 272px sidebar footer;
-// on collapsed Sidebar or non-chat routes it floats cleanly without overlapping sub-rails.
-func (w *Workbench) renderPerfHUD(c *ui.Context, pal theme.Palette, snap shellSnapshot) {
-	ps := w.samplePerf(c.Now())
-	c.After(time.Second)
-
-	ledColor := pal.Emerald
-	if ps.FrameP95Ms >= 50 {
-		ledColor = pal.Red
-	} else if ps.FrameP95Ms >= 16.7 {
-		ledColor = pal.Amber
+// Memory/runtime telemetry is sampled on a background goroutine (never STW on the UI thread)
+// and pushed into perfSnapSig via c.Post so measuring performance never causes frame drops.
+func (w *Workbench) renderPerfHUD() {
+	c := ui.Current()
+	if w == nil || c == nil {
+		return
 	}
+	initialSnap := w.samplePerf(c.Now())
+	perfSnapSig := ui.NewSignal(initialSnap).OwnedWrite()
 
-	shadow := ui.RGBA(0, 0, 0, 0.22)
-	if pal.Dark {
-		shadow = ui.RGBA(0, 0, 0, 0.50)
-	}
-
-	chatWithSidebar := w.isChatLayout(snap) && !snap.SidebarCollapsed
-
-	ui.Overlay(c, func() {
-		if chatWithSidebar {
-			// Dock cleanly ABOVE the 38px sidebar connection/mode footer so "● 已连接 | </> 研发" is never obscured.
-			hud := ui.Column(c.Key("braun-perf-hud")).
-				Absolute().
-				Left(theme.NavRailWidth + 10).
-				Bottom(44).
-				Width(theme.SidebarWidth - 20).
-				Padding(7, 9).
-				Gap(4).
-				Radius(9).
-				Background(pal.LCDBg).
-				Border(1, pal.BorderStrong).
-				Shadow(0, 6, 18, -4, shadow).
-				Role(ui.RoleStatus).
-				Label("性能监控 HUD")
-
-			hud.Children(func() {
-				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-					theme.StatusDot(c, ledColor, 6)
-					ui.Text(c, "PERF").
-						Font("monospace").
-						FontSize(10).
-						FontWeight(700).
-						TextColor(pal.Orange).
-						SingleLine()
-					ui.Box(c).Width(1).Height(10).Background(ui.RGBA(255, 255, 255, 0.14))
-					hudMetric(c, pal, "P50", fmt.Sprintf("%.1fms", ps.FrameP50Ms))
-					hudMetric(c, pal, "P95", fmt.Sprintf("%.1fms", ps.FrameP95Ms))
-					ui.Spacer(c)
-					w.renderPerfCloseBtn(c, pal)
-				})
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					hudMetric(c, pal, "Heap", fmt.Sprintf("%.1fM", ps.GoHeapMB))
-					if ps.WorkingSetMB > 0 {
-						hudMetric(c, pal, "WS", fmt.Sprintf("%.1fM", ps.WorkingSetMB))
+	stopCh := make(chan struct{})
+	var alive atomic.Bool
+	alive.Store(true)
+	var stopOnce sync.Once
+	ui.OnCleanup(func() {
+		alive.Store(false)
+		stopOnce.Do(func() { close(stopCh) })
+	})
+	if w.perf != nil {
+		collector := w.perf
+		go func() {
+			postSnap := func() {
+				if !alive.Load() {
+					return
+				}
+				sampled := collector.Snapshot()
+				c.Post(func() {
+					if alive.Load() {
+						perfSnapSig.Set(sampled)
 					}
-					ui.Spacer(c)
-					hudMetric(c, pal, "G", fmt.Sprintf("%d", ps.Goroutines))
 				})
-			})
-			return
-		}
-
-		// Compact single-row Braun LCD strip (bottom-right on non-chat pages; top-left on collapsed Chat)
-		hud := ui.Row(c.Key("braun-perf-hud")).
-			Absolute().
-			Height(28).
-			Padding(0, 8, 0, 10).
-			Gap(8).
-			AlignItems(ui.Center).
-			Radius(8).
-			Background(pal.LCDBg).
-			Border(1, pal.BorderStrong).
-			Shadow(0, 6, 18, -4, shadow).
-			Role(ui.RoleStatus).
-			Label("性能监控 HUD")
-		if w.isChatLayout(snap) {
-			topOffset := theme.ChatHeaderHeight + 10
-			if snap.NoosphereMode {
-				topOffset += noosphereGlanceBarHeight
 			}
-			hud.Top(topOffset).Left(theme.NavRailWidth + 16)
-		} else {
-			hud.Bottom(12).Right(16)
-		}
-
-		hud.Children(func() {
-			theme.StatusDot(c, ledColor, 6.5)
-			ui.Text(c, "PERF").
-				Font("monospace").
-				FontSize(10).
-				FontWeight(700).
-				TextColor(pal.Orange).
-				SingleLine()
-			ui.Box(c).Width(1).Height(12).Background(ui.RGBA(255, 255, 255, 0.14))
-			hudMetric(c, pal, "P50", fmt.Sprintf("%.1fms", ps.FrameP50Ms))
-			hudMetric(c, pal, "P95", fmt.Sprintf("%.1fms", ps.FrameP95Ms))
-			hudMetric(c, pal, "Heap", fmt.Sprintf("%.1fMB", ps.GoHeapMB))
-			if ps.WorkingSetMB > 0 {
-				hudMetric(c, pal, "WS", fmt.Sprintf("%.1fMB", ps.WorkingSetMB))
+			postSnap()
+			ticker := time.NewTicker(time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stopCh:
+					return
+				case <-ticker.C:
+					postSnap()
+				}
 			}
-			hudMetric(c, pal, "G", fmt.Sprintf("%d", ps.Goroutines))
-			w.renderPerfCloseBtn(c, pal)
+		}()
+	}
+
+	ui.Overlay(func() {
+		ui.Dynamic(func() {
+			ps := perfSnapSig.Get()
+			_ = w.store.RouteSig().Get()
+			_ = w.store.SidebarSig().Get()
+			_ = w.store.NoosphereSig().Get()
+			dark := w.store.DarkSig().Get()
+
+			snap := w.snapshot()
+
+			ledColor := theme.ColorEmerald
+			if ps.FrameP95Ms >= 50 {
+				ledColor = theme.ColorRed
+			} else if ps.FrameP95Ms >= 16.7 {
+				ledColor = theme.ColorAmber
+			}
+
+			shadow := style.RGBA(0, 0, 0, 0.22)
+			if dark {
+				shadow = style.RGBA(0, 0, 0, 0.50)
+			}
+
+			chatWithSidebar := w.isChatLayout(snap) && !snap.SidebarCollapsed
+			if chatWithSidebar {
+				// Dock cleanly ABOVE the 38px sidebar connection/mode footer so "● 已连接 | </> 研发" is never obscured.
+				hud := ui.Column().Key("braun-perf-hud").
+					Style(
+						style.Position(style.Absolute),
+						style.Left(theme.NavRailWidth+10),
+						style.Bottom(44),
+						style.Width(theme.SidebarWidth-20),
+						style.Padding(7, 9),
+						style.Gap(4),
+						style.Radius(9),
+						style.Background(theme.ColorLCDBg),
+						style.BorderWidth(1),
+						style.BorderColor(theme.ColorBorderStrong),
+						style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 18, Spread: -4, Color: shadow}),
+					).
+					Role(ui.RoleStatus).
+					Label("性能监控 HUD")
+
+				hud.Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+						theme.StatusDot(ledColor, 6)
+						ui.Text("PERF").
+							Style(style.Font("monospace"), style.FontSize(10), style.FontWeight(700), style.TextColor(theme.ColorOrange), style.SingleLine(true))
+						ui.Box().Style(style.Width(1), style.Height(10), style.Background(style.RGBA(255, 255, 255, 0.14)))
+						hudMetric("P50", fmt.Sprintf("%.1fms", ps.FrameP50Ms))
+						hudMetric("P95", fmt.Sprintf("%.1fms", ps.FrameP95Ms))
+						ui.Spacer()
+						w.renderPerfCloseBtn()
+					})
+					ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+						hudMetric("Heap", fmt.Sprintf("%.1fM", ps.GoHeapMB))
+						if ps.WorkingSetMB > 0 {
+							hudMetric("WS", fmt.Sprintf("%.1fM", ps.WorkingSetMB))
+						}
+						ui.Spacer()
+						hudMetric("G", fmt.Sprintf("%d", ps.Goroutines))
+					})
+				})
+				return
+			}
+
+			// Compact single-row Braun LCD strip (bottom-right on non-chat pages; top-left on collapsed Chat)
+			hudAttrs := []style.Attr{
+				style.Position(style.Absolute),
+				style.Height(28),
+				style.Padding(0, 8, 0, 10),
+				style.Gap(8),
+				style.Align(style.Center),
+				style.Radius(8),
+				style.Background(theme.ColorLCDBg),
+				style.BorderWidth(1),
+				style.BorderColor(theme.ColorBorderStrong),
+				style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 18, Spread: -4, Color: shadow}),
+			}
+			if w.isChatLayout(snap) {
+				topOffset := theme.ChatHeaderHeight + 10
+				if snap.NoosphereMode {
+					topOffset += noosphereGlanceBarHeight
+				}
+				hudAttrs = append(hudAttrs, style.Top(topOffset), style.Left(theme.NavRailWidth+16))
+			} else {
+				hudAttrs = append(hudAttrs, style.Bottom(12), style.Right(16))
+			}
+
+			ui.Row().Key("braun-perf-hud").
+				Style(hudAttrs...).
+				Role(ui.RoleStatus).
+				Label("性能监控 HUD").
+				Children(func() {
+					theme.StatusDot(ledColor, 6.5)
+					ui.Text("PERF").
+						Style(style.Font("monospace"), style.FontSize(10), style.FontWeight(700), style.TextColor(theme.ColorOrange), style.SingleLine(true))
+					ui.Box().Style(style.Width(1), style.Height(12), style.Background(style.RGBA(255, 255, 255, 0.14)))
+					hudMetric("P50", fmt.Sprintf("%.1fms", ps.FrameP50Ms))
+					hudMetric("P95", fmt.Sprintf("%.1fms", ps.FrameP95Ms))
+					hudMetric("Heap", fmt.Sprintf("%.1fMB", ps.GoHeapMB))
+					if ps.WorkingSetMB > 0 {
+						hudMetric("WS", fmt.Sprintf("%.1fMB", ps.WorkingSetMB))
+					}
+					hudMetric("G", fmt.Sprintf("%d", ps.Goroutines))
+					w.renderPerfCloseBtn()
+				})
 		})
 	})
 }
 
-func (w *Workbench) renderPerfCloseBtn(c *ui.Context, pal theme.Palette) {
-	closeBtn := ui.Box(c).
+func (w *Workbench) renderPerfCloseBtn() {
+	ui.Box().
 		Key("perf-hud-close").
-		Size(18, 18).
-		Radius(5).
-		Center().
-		Cursor(ui.CursorPointer).
+		Style(
+			style.Width(18),
+			style.Height(18),
+			style.Radius(5),
+			style.Align(style.Center),
+			style.Justify(style.Center),
+			style.Hover(style.Background(style.RGBA(255, 255, 255, 0.12))),
+			style.Cursor(style.CursorPointer),
+		).
 		Role(ui.RoleButton).
 		Label("关闭性能面板").
-		Tooltip("关闭性能监控 HUD (F12)")
-	if closeBtn.Hovered() {
-		closeBtn.Background(ui.RGBA(255, 255, 255, 0.12))
-	}
-	closeBtn.Children(func() {
-		if ic := theme.Icon("x"); ic != nil {
-			ui.Icon(c, ic).FontSize(11).TextColor(pal.LCDMuted)
-		}
-	})
-	if closeBtn.Clicked() {
-		w.store.TogglePerfHUD()
-	}
+		Tooltip("关闭性能监控 HUD (F12)").
+		OnClick(func() {
+			w.store.TogglePerfHUD()
+		}).
+		Children(func() {
+			if ic := theme.Icon("x"); ic != nil {
+				ui.Icon(ic).Style(style.FontSize(11), style.TextColor(theme.ColorLCDMuted))
+			}
+		})
 }
 
-func hudMetric(c *ui.Context, pal theme.Palette, label, val string) {
-	ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(0).Children(func() {
-		ui.Text(c, label).
-			Font("monospace").
-			FontSize(10).
-			TextColor(pal.LCDMuted).
-			SingleLine()
-		ui.Text(c, val).
-			Font("monospace").
-			FontSize(10.5).
-			FontWeight(650).
-			TextColor(pal.LCDInk).
-			SingleLine()
+func hudMetric(label, val string) {
+	ui.Row().Style(style.Gap(3), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		ui.Text(label).
+			Style(style.Font("monospace"), style.FontSize(10), style.TextColor(theme.ColorLCDMuted), style.SingleLine(true))
+		ui.Text(val).
+			Style(style.Font("monospace"), style.FontSize(10.5), style.FontWeight(650), style.TextColor(theme.ColorLCDInk), style.SingleLine(true))
 	})
 }
 
@@ -3797,6 +4432,30 @@ func extractStringSliceAny(raw any) []string {
 		return out
 	default:
 		return nil
+	}
+}
+
+// parseAppProfileConfig extracts the persisted global work profile ("developer" | "office")
+// from GET /api/v1/plugins/settings (configs["app-profile"]["mode"]).
+func parseAppProfileConfig(configs map[string]map[string]any) (string, bool) {
+	if len(configs) == 0 {
+		return "", false
+	}
+	cfg, exists := configs["app-profile"]
+	if !exists || cfg == nil {
+		return "", false
+	}
+	raw, ok := cfg["mode"].(string)
+	if !ok {
+		return "", false
+	}
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "office":
+		return "office", true
+	case "developer":
+		return "developer", true
+	default:
+		return "", false
 	}
 }
 

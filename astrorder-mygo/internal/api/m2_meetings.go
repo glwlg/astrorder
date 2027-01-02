@@ -239,10 +239,11 @@ type NativeRecordingStatus struct {
 	LiveText       string                   `json:"live_text,omitempty"`
 	LiveStartSec   int                      `json:"live_start_sec,omitempty"`
 	SegmentCount   int                      `json:"segment_count"`
-	Segments       []NativeRecordingSegment `json:"segments,omitempty"`
-	Notices        []string                 `json:"notices,omitempty"`
-	Completed      bool                     `json:"completed,omitempty"`
-	LastError      string                   `json:"last_error,omitempty"`
+	Segments        []NativeRecordingSegment `json:"segments,omitempty"`
+	Notices         []string                 `json:"notices,omitempty"`
+	AudioAttachment *MeetingAttachment       `json:"audio_attachment,omitempty"`
+	Completed       bool                     `json:"completed,omitempty"`
+	LastError       string                   `json:"last_error,omitempty"`
 }
 
 // NativeDictationStopResult matches POST /api/v1/audio/native-dictation/stop.
@@ -269,8 +270,9 @@ type AudioCompanionInfo struct {
 
 // AudioCompanionsResponse matches GET /api/v1/audio/companions.
 type AudioCompanionsResponse struct {
-	Companions      []AudioCompanionInfo `json:"companions"`
-	BinaryAvailable bool                 `json:"binary_available"`
+	Companions                []AudioCompanionInfo `json:"companions"`
+	BinaryAvailable           bool                 `json:"binary_available"`
+	PreferredVoiceCompanionID string               `json:"preferred_voice_companion_id,omitempty"`
 }
 
 // AudioPluginStatus matches GET/PUT /api/v1/audio/local-plugin, voiceprint-plugin, tts-plugin.
@@ -342,6 +344,7 @@ type MeetingTranscribeResponse struct {
 	VadEngine       string                     `json:"vad_engine"`
 	VoiceprintReady bool                       `json:"voiceprint_ready"`
 	Segments        []MeetingTranscriptSegment `json:"segments"`
+	AudioAttachment *MeetingAttachment         `json:"audio_attachment,omitempty"`
 }
 
 // --- Meetings API Methods ---
@@ -543,6 +546,19 @@ func (c *Client) ListAudioCompanions(ctx context.Context) (AudioCompanionsRespon
 	return res, err
 }
 
+// SetPreferredVoiceCompanion persists the preferred remote audio companion ID for voice input
+// via PUT /api/v1/audio/companions/preference (empty string restores automatic selection).
+func (c *Client) SetPreferredVoiceCompanion(ctx context.Context, companionID string) (string, error) {
+	var res struct {
+		OK                        bool   `json:"ok"`
+		PreferredVoiceCompanionID string `json:"preferred_voice_companion_id"`
+	}
+	err := c.doJSON(ctx, http.MethodPut, "/api/v1/audio/companions/preference", map[string]any{
+		"companion_id": strings.TrimSpace(companionID),
+	}, &res)
+	return res.PreferredVoiceCompanionID, err
+}
+
 // CompanionDownloadURL returns the backend URL for downloading astrorder-companion.exe.
 func (c *Client) CompanionDownloadURL() string {
 	return c.ResolveURL("/api/v1/audio/companion/download")
@@ -707,6 +723,13 @@ func (c *Client) EnrollSpeakerProfileFromAudio(ctx context.Context, name, fileNa
 
 // TranscribeMeetingAudio uploads an audio file for diarized meeting transcription via POST /api/v1/audio/transcribe-meeting.
 func (c *Client) TranscribeMeetingAudio(ctx context.Context, fileName string, data []byte) (MeetingTranscribeResponse, error) {
+	return c.TranscribeMeetingAudioWithOpts(ctx, fileName, data, false)
+}
+
+// TranscribeMeetingAudioWithOpts uploads an audio file for diarized meeting transcription via
+// POST /api/v1/audio/transcribe-meeting, optionally skipping server-side attachment creation
+// when re-transcribing an already-attached recording.
+func (c *Client) TranscribeMeetingAudioWithOpts(ctx context.Context, fileName string, data []byte, skipAttachment bool) (MeetingTranscribeResponse, error) {
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	if strings.TrimSpace(fileName) == "" {
@@ -718,7 +741,11 @@ func (c *Client) TranscribeMeetingAudio(ctx context.Context, fileName string, da
 	if err := mw.Close(); err != nil {
 		return MeetingTranscribeResponse{}, err
 	}
-	raw, _, err := c.doRaw(ctx, http.MethodPost, "/api/v1/audio/transcribe-meeting", &buf, mw.FormDataContentType(), 24<<20)
+	endpoint := "/api/v1/audio/transcribe-meeting"
+	if skipAttachment {
+		endpoint += "?skip_attachment=1"
+	}
+	raw, _, err := c.doRaw(ctx, http.MethodPost, endpoint, &buf, mw.FormDataContentType(), 24<<20)
 	if err != nil {
 		return MeetingTranscribeResponse{}, err
 	}

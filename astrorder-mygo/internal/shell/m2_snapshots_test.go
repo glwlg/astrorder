@@ -446,7 +446,7 @@ func newM2ShowcaseServer(t *testing.T) *httptest.Server {
 		case p == "/api/v1/office/governance":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"enabled": true, "require_desensitization": true,
-				"sensitivity_rules": []string{"finance/", "hr/", "secrets/"},
+				"sensitivity_rules":  []string{"finance/", "hr/", "secrets/"},
 				"self_hosted_models": []string{"qwen3-coder-intranet"},
 			})
 		case p == "/api/v1/plugins/settings":
@@ -542,7 +542,7 @@ func newM2ShowcaseServer(t *testing.T) *httptest.Server {
 					{
 						ID: "sec-gh", Slug: "github_pat", Name: "GitHub Release Token",
 						ProviderID: "github", Enabled: true, AllowedHosts: []string{"api.github.com"},
-						Fields: []api.SecretFieldMeta{{Key: "token", Sensitive: true, MaskedPreview: "ghp_••••8812", HasValue: true}},
+						Fields:    []api.SecretFieldMeta{{Key: "token", Sensitive: true, MaskedPreview: "ghp_••••8812", HasValue: true}},
 						BoundBots: []api.SecretBoundBot{{BotID: "bot-1", BotName: "代码评审专员", Alias: "github_pat"}},
 					},
 				},
@@ -708,6 +708,7 @@ func settleFrames(tt *ui.Tester, wait time.Duration, frames int) {
 // Recording Capsule, RoutePluginPage lazy WebHost mount + automatic WebView2 Release
 // on route leave, and Start(ctx) plugin catalog/settings hydration.
 func TestWorkbenchM2RoutesShortcutsAndWebViewRelease(t *testing.T) {
+	ui.TakeTurn(t)
 	srv := newM2ShowcaseServer(t)
 	defer srv.Close()
 
@@ -721,6 +722,7 @@ func TestWorkbenchM2RoutesShortcutsAndWebViewRelease(t *testing.T) {
 	defer wb.Stop()
 
 	tt := ui.NewTesterWith(wb.View, 1440, 900, ui.TesterOptions{Now: fixedSnapshotNow})
+	t.Cleanup(tt.Close)
 	settleFrames(tt, 0, 2)
 
 	// 1. Cmd/Ctrl+1..7 route switching
@@ -817,11 +819,13 @@ func TestWorkbenchM2RoutesShortcutsAndWebViewRelease(t *testing.T) {
 	if threeEnabled {
 		t.Fatalf("hydrateInitial did not apply GetPluginSettings enabled flags (three-viewer should be false)")
 	}
+	assertCleanShellReactivity(t, tt)
 }
 
 // TestWorkbenchM2VisualSnapshots captures all 8 full-window 1440x900 PNG visual snapshots
 // of the complete M2 Astrorder MyGo workspaces for mandatory pixel-level self-audit.
 func TestWorkbenchM2VisualSnapshots(t *testing.T) {
+	ui.TakeTurn(t)
 	snapDir := strings.TrimSpace(os.Getenv("ASTRORDER_M2_SNAPSHOT_DIR"))
 	if snapDir == "" {
 		snapDir = m2SnapshotDir
@@ -851,6 +855,7 @@ func TestWorkbenchM2VisualSnapshots(t *testing.T) {
 	defer wb.Stop()
 
 	tt := ui.NewTesterWith(wb.View, 1440, 900, ui.TesterOptions{Now: fixedSnapshotNow})
+	t.Cleanup(tt.Close)
 	tt.Advance(260 * time.Millisecond)
 	settleFrames(tt, 30*time.Millisecond, 3)
 
@@ -936,4 +941,5 @@ func TestWorkbenchM2VisualSnapshots(t *testing.T) {
 	}, "Quick HUD Spotlight hydration")
 	settleFrames(tt, 20*time.Millisecond, 2)
 	saveSnapshotPNG(t, snapDir, "m2_08_quick_hud.png", tt.Image())
+	assertCleanShellReactivity(t, tt)
 }

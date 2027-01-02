@@ -11,7 +11,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/egoist/mygo/ui"
+	mygostyle "github.com/egoist/mygo/style"
 
 	"astrorder.dev/mygo/internal/api"
 	"astrorder.dev/mygo/internal/theme"
@@ -432,7 +432,7 @@ func parseParticipantsCSV(s string) []string {
 	return out
 }
 
-func speakerToneColor(speaker, owner string, pal theme.Palette) ui.Color {
+func speakerToneColor(speaker, owner string, pal theme.Palette) mygostyle.Color {
 	sp := strings.TrimSpace(speaker)
 	if sp == "" {
 		return pal.Muted
@@ -440,7 +440,7 @@ func speakerToneColor(speaker, owner string, pal theme.Palette) ui.Color {
 	if sp == "我" || (strings.TrimSpace(owner) != "" && sp == strings.TrimSpace(owner)) {
 		return pal.Orange
 	}
-	tones := []ui.Color{pal.Blue, pal.Emerald, pal.Violet, pal.Amber, pal.Red}
+	tones := []mygostyle.Color{pal.Blue, pal.Emerald, pal.Violet, pal.Amber, pal.Red}
 	var h uint32
 	for i := 0; i < len(sp); i++ {
 		h = h*31 + uint32(sp[i])

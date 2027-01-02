@@ -24,26 +24,26 @@ import (
 type mockSettingsServer struct {
 	srv *httptest.Server
 
-	mu              sync.Mutex
-	calls           map[string]int
-	kernelOpCalls   int
-	lastProfile     api.OfficePersonaProfile
-	lastRouting     api.OfficeCommandCenterSettings
-	lastGovernance  map[string]any
-	lastRedaction   api.BrowserRedactionConfig
+	mu                     sync.Mutex
+	calls                  map[string]int
+	kernelOpCalls          int
+	lastProfile            api.OfficePersonaProfile
+	lastRouting            api.OfficeCommandCenterSettings
+	lastGovernance         map[string]any
+	lastRedaction          api.BrowserRedactionConfig
 	lastShortcuts          map[string]any
 	lastPluginCfgPatch     map[string]map[string]any
 	lastPluginEnabledPatch map[string]bool
 	lastExtConfigID        string
-	lastExtConfigValues   map[string]any
-	lastExtConfigSecrets  map[string]string
-	lastNetPublic         string
-	extGrantedPerms   []string
-	rtkCodexEnabled   bool
-	capDispatchJobs   []api.CapabilityDispatchJob
-	capMCPEnabled     map[string]bool
-	capPluginEnabled  map[string]bool
-	gwActiveAccountID string
+	lastExtConfigValues    map[string]any
+	lastExtConfigSecrets   map[string]string
+	lastNetPublic          string
+	extGrantedPerms        []string
+	rtkCodexEnabled        bool
+	capDispatchJobs        []api.CapabilityDispatchJob
+	capMCPEnabled          map[string]bool
+	capPluginEnabled       map[string]bool
+	gwActiveAccountID      string
 }
 
 func newMockSettingsServer(t *testing.T) *mockSettingsServer {
@@ -186,14 +186,14 @@ func newMockSettingsServer(t *testing.T) *mockSettingsServer {
 						SensitiveSafe: true,
 					},
 				},
-				DefaultProviderID:      "prov-openai",
-				DefaultModel:           "gpt-5",
-				DefaultReasoning:       "high",
-				EffectiveConfigured:    true,
-				EffectiveProviderName:  "OpenAI Primary",
-				EffectiveModel:         "gpt-5",
-				EmbeddingProviderID:    "prov-openai",
-				EmbeddingModel:         "text-embedding-3-small",
+				DefaultProviderID:       "prov-openai",
+				DefaultModel:            "gpt-5",
+				DefaultReasoning:        "high",
+				EffectiveConfigured:     true,
+				EffectiveProviderName:   "OpenAI Primary",
+				EffectiveModel:          "gpt-5",
+				EmbeddingProviderID:     "prov-openai",
+				EmbeddingModel:          "text-embedding-3-small",
 				EffectiveEmbeddingModel: "text-embedding-3-small",
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/services/providers":
@@ -578,8 +578,20 @@ func newMockSettingsServer(t *testing.T) *mockSettingsServer {
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/telemetry/client-perf/dashboard":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"fps_avg": 60.0,
-				"health":  map[string]any{"grade": "healthy"},
+				"window_hours": 6,
+				"sample_count": 12,
+				"client_count": 2,
+				"health":       map[string]any{"grade": "healthy", "reasons": []any{}},
+				"loaf":         map[string]any{"per_hour": 2.0, "blocking_sec_per_hour": 0.4, "max_ms": 62.0},
+				"inp":          map[string]any{"p95_ms": 48.0, "poor_count": 0},
+				"api": map[string]any{
+					"total_requests": 80,
+					"total_errors":   0,
+					"total_5xx":      0,
+					"top_by_p95": []map[string]any{
+						{"route": "GET /api/v1/bootstrap", "count": 20, "p50_ms": 18, "p95_ms": 42, "max_ms": 65, "error_count": 0, "count_5xx": 0},
+					},
+				},
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/telemetry/client-perf":
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
@@ -1102,6 +1114,19 @@ func waitUntil(t *testing.T, tt *ui.Tester, timeout time.Duration, cond func() b
 	}
 }
 
+func assertCleanUI(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected Untracked signal reads (%d): %v", len(u), u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("unexpected OwnedWrites (%d): %v", len(ow), ow)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("unexpected StaticEffects (%d): %v", len(se), se)
+	}
+}
+
 func TestNormalizeTabAndOfficialCatalogCounts(t *testing.T) {
 	tabs := AllTabs()
 	if len(tabs) != 13 {
@@ -1158,7 +1183,7 @@ func TestAll13TabsLightAndDarkWithMockServer(t *testing.T) {
 		state.SettingsTabModels:       "OpenAI Primary",
 		state.SettingsTabSecrets:      "GitHub Token",
 		state.SettingsTabRedaction:    "文字替换原理与实时试测",
-		state.SettingsTabIntegrations: "Linear",
+		state.SettingsTabIntegrations: "https://linear.app",
 		state.SettingsTabShortcuts:    "Alt+Space",
 		state.SettingsTabPlugins:      "Acme 看板",
 		state.SettingsTabDiagnostics:  "原生渲染引擎实时性能",
@@ -1175,6 +1200,7 @@ func TestAll13TabsLightAndDarkWithMockServer(t *testing.T) {
 			themeName = "dark"
 		}
 		t.Run(themeName, func(t *testing.T) {
+			ui.TakeTurn(t)
 			store := state.NewStore()
 			store.SetDark(dark)
 			store.Update(func(st *state.State) {
@@ -1190,12 +1216,14 @@ func TestAll13TabsLightAndDarkWithMockServer(t *testing.T) {
 				OnClose: func() { closed = true },
 			})
 
-			tt := ui.NewTester(func(c *ui.Context) {
+			tt := ui.NewTester(func() {
+				c := ui.Current()
 				var isDark bool
 				store.Read(func(st *state.State) { isDark = st.Dark })
 				c.SetTheme(theme.UITheme(isDark))
-				pg.View(c)
+				pg.View()
 			}, 1440, 900)
+			t.Cleanup(tt.Close)
 			tt.Frame()
 
 			// Verify 1:1 WebView rail starts in Basic mode with [一般配置 | 高级配置] + 展开高级与开发配置 (4).
@@ -1255,6 +1283,7 @@ func TestAll13TabsLightAndDarkWithMockServer(t *testing.T) {
 			if !closed {
 				t.Fatalf("expected OnClose callback to fire")
 			}
+			assertCleanUI(t, tt)
 		})
 	}
 
@@ -1268,6 +1297,7 @@ func TestAll13TabsLightAndDarkWithMockServer(t *testing.T) {
 }
 
 func TestGeneralTabThemePerfHUDAndOfficePersistence(t *testing.T) {
+	ui.TakeTurn(t)
 	mock := newMockSettingsServer(t)
 	store := state.NewStore()
 	client := api.NewClientWithHTTP(mock.srv.URL, "tok", mock.srv.Client())
@@ -1285,12 +1315,14 @@ func TestGeneralTabThemePerfHUDAndOfficePersistence(t *testing.T) {
 		},
 	})
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		var isDark bool
 		store.Read(func(st *state.State) { isDark = st.Dark })
 		c.SetTheme(theme.UITheme(isDark))
-		pg.View(c)
+		pg.View()
 	}, 1240, 2800)
+	t.Cleanup(tt.Close)
 
 	waitUntil(t, tt, 2*time.Second, func() bool {
 		return mock.callCount("GET /api/v1/office/profile") > 0 && tt.HasText("财务报表收件目录")
@@ -1357,9 +1389,11 @@ func TestGeneralTabThemePerfHUDAndOfficePersistence(t *testing.T) {
 	if pg.SettingsMode() != SettingsModeBasic {
 		t.Fatalf("expected Office Mode to force SettingsModeBasic")
 	}
+	assertCleanUI(t, tt)
 }
 
 func TestPluginsHubTogglePermissionGrantConfigAndOpenPage(t *testing.T) {
+	ui.TakeTurn(t)
 	mock := newMockSettingsServer(t)
 	store := state.NewStore()
 	client := api.NewClientWithHTTP(mock.srv.URL, "tok", mock.srv.Client())
@@ -1376,12 +1410,14 @@ func TestPluginsHubTogglePermissionGrantConfigAndOpenPage(t *testing.T) {
 	})
 
 	// Test standalone ViewPluginsOnly (RoutePlugins) across Light & Dark.
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		var isDark bool
 		store.Read(func(st *state.State) { isDark = st.Dark })
 		c.SetTheme(theme.UITheme(isDark))
-		pg.ViewPluginsOnly(c)
+		pg.ViewPluginsOnly()
 	}, 1200, 1400)
+	t.Cleanup(tt.Close)
 
 	waitUntil(t, tt, 2*time.Second, func() bool {
 		return tt.HasText("Acme 看板") && tt.HasText("共 55 个插件")
@@ -1398,12 +1434,14 @@ func TestPluginsHubTogglePermissionGrantConfigAndOpenPage(t *testing.T) {
 		"workspace-noosphere-avatar",
 	} {
 		pg.plugins.search = noCfgID
+		pg.bumpUI()
 		tt.Frame()
 		if err := tt.Click("配置插件 " + noCfgID); err == nil {
 			t.Fatalf("plugin %q must NOT render a fake KV 配置 button", noCfgID)
 		}
 	}
 	pg.plugins.search = "workspace-noosphere-avatar"
+	pg.bumpUI()
 	tt.Frame()
 	if err := tt.Click("打开页面 workspace-noosphere-avatar"); err == nil {
 		t.Fatalf("disabled plugin workspace-noosphere-avatar must NOT render 打开页面 button before enabled")
@@ -1423,6 +1461,7 @@ func TestPluginsHubTogglePermissionGrantConfigAndOpenPage(t *testing.T) {
 	}
 	for _, wc := range webViewOpenCases {
 		pg.plugins.search = wc.id
+		pg.bumpUI()
 		tt.Frame()
 		if wc.enable {
 			store.SetPluginEnabled(wc.id, true)
@@ -1445,6 +1484,7 @@ func TestPluginsHubTogglePermissionGrantConfigAndOpenPage(t *testing.T) {
 
 	// Verify code-checkpoints inline collapsible 参数配置 (2) right inside its card!
 	pg.plugins.search = "code-checkpoints"
+	pg.bumpUI()
 	tt.Frame()
 	if err := tt.Click("配置插件 code-checkpoints"); err == nil {
 		t.Fatalf("code-checkpoints must use inline 参数配置, not a KV drawer 配置 button")
@@ -1472,12 +1512,14 @@ func TestPluginsHubTogglePermissionGrantConfigAndOpenPage(t *testing.T) {
 	// Verify workspace-analytics-gateway has settingsAction (配置网关同步) and routeAction (查看统计) when enabled.
 	store.SetPluginEnabled("workspace-analytics-gateway", true)
 	pg.plugins.search = "workspace-analytics-gateway"
+	pg.bumpUI()
 	tt.Frame()
 	if !tt.HasText("配置网关同步") || !tt.HasText("查看统计") {
 		t.Fatalf("expected 配置网关同步 & 查看统计 on workspace-analytics-gateway; texts=%v", tt.Texts())
 	}
 	store.SetPluginEnabled("workspace-analytics-gateway", false)
 	pg.plugins.search = ""
+	pg.bumpUI()
 	tt.Frame()
 
 	// 1. Filter to 可视化预览器 and click 打开页面 on drawio-viewer -> invokes OnOpenPluginPage.
@@ -1577,6 +1619,7 @@ func TestPluginsHubTogglePermissionGrantConfigAndOpenPage(t *testing.T) {
 
 	// Filter via search box to locate im-bridge cleanly in viewport, then open viewport-anchored Config Drawer.
 	pg.plugins.search = "im-bridge"
+	pg.bumpUI()
 	tt.Frame()
 	if err := tt.Click("配置插件 im-bridge"); err != nil {
 		t.Fatalf("click 配置插件 im-bridge: %v", err)
@@ -1600,6 +1643,7 @@ func TestPluginsHubTogglePermissionGrantConfigAndOpenPage(t *testing.T) {
 	//    Verify 配置 opens viewport-anchored floating drawer overlay with typed schema controls
 	//    (select, string, number, boolean, secret with masked badge), test endpoint, and typed save!
 	pg.plugins.search = "desktop-control"
+	pg.bumpUI()
 	tt.Frame()
 	if !tt.HasText("配置") {
 		t.Fatalf("expected schema plugin desktop-control to render 配置 button; texts=%v", tt.Texts())
@@ -1630,6 +1674,7 @@ func TestPluginsHubTogglePermissionGrantConfigAndOpenPage(t *testing.T) {
 			pg.plugins.drawerSchemaFields[i].SecretDraft = "sk-rotated-secret-xyz"
 		}
 	}
+	pg.bumpUI()
 	tt.Frame()
 
 	// Test connection endpoint -> POST /api/v1/ext/desktop-control/test-connection
@@ -1666,6 +1711,7 @@ func TestPluginsHubTogglePermissionGrantConfigAndOpenPage(t *testing.T) {
 	// 7. Verify 1:1 Native Agent Engine category, default-OFF voice/dev viewers, and Agent Disable Guard.
 	pg.plugins.search = ""
 	pg.plugins.category = PluginCatAgent
+	pg.bumpUI()
 	tt.Frame()
 	for _, wantAgent := range []string{"Google Antigravity (agy)", "OpenAI Codex", "Hermes Agent", "xAI Grok"} {
 		if !tt.HasText(wantAgent) {
@@ -1719,16 +1765,19 @@ func TestPluginsHubTogglePermissionGrantConfigAndOpenPage(t *testing.T) {
 	pg.plugins.category = PluginCatAll
 	pg.plugins.search = ""
 	store.SetDark(true)
+	pg.bumpUI()
 	tt.Frame()
 	if !tt.HasText("插件与扩展中心") {
 		t.Fatalf("expected standalone plugins hub in dark mode")
 	}
+	assertCleanUI(t, tt)
 }
 
 // TestAuditPluginsFixedAndFloatingDrawerSnapshots captures 1100x760 visual audit PNGs:
 // 1. audit_settings_plugins_fixed.png (clean cards without blanket config buttons)
 // 2. audit_settings_plugin_drawer.png (viewport-anchored right-side floating schema drawer overlay)
 func TestAuditPluginsFixedAndFloatingDrawerSnapshots(t *testing.T) {
+	ui.TakeTurn(t)
 	mock := newMockSettingsServer(t)
 	store := state.NewStore()
 	store.SetDark(false)
@@ -1737,10 +1786,12 @@ func TestAuditPluginsFixedAndFloatingDrawerSnapshots(t *testing.T) {
 	pg := NewPage(store, client, perf.NewCollector(32), Callbacks{OnClose: func() {}})
 	pg.SetTab(state.SettingsTabPlugins)
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		pg.View(c)
+		pg.View()
 	}, 1100, 760)
+	t.Cleanup(tt.Close)
 
 	snapDir := resolveAuditSnapshotDir(t)
 
@@ -1753,14 +1804,17 @@ func TestAuditPluginsFixedAndFloatingDrawerSnapshots(t *testing.T) {
 
 	// Capture dedicated Agent 引擎 tab visual audit snapshot (all 4 native Agent cards + toggles).
 	pg.plugins.category = PluginCatAgent
+	pg.bumpUI()
 	tt.Frame()
 	tt.Frame()
 	writeAuditPNG(t, snapDir, "audit_settings_plugins_agents.png", tt.Image())
 	pg.plugins.category = PluginCatAll
+	pg.bumpUI()
 	tt.Frame()
 
 	// Open the viewport-anchored floating schema drawer for desktop-control directly over the plugins grid!
 	pg.plugins.search = "desktop-control"
+	pg.bumpUI()
 	tt.Frame()
 	if err := tt.Click("配置插件 desktop-control"); err != nil {
 		t.Fatalf("click 配置插件 desktop-control for drawer snapshot: %v", err)
@@ -1770,12 +1824,14 @@ func TestAuditPluginsFixedAndFloatingDrawerSnapshots(t *testing.T) {
 	}, "floating schema drawer hydration for snapshot")
 	// Clear search behind backdrop so the full 2-column plugins grid shows cleanly behind the semi-transparent overlay!
 	pg.plugins.search = ""
+	pg.bumpUI()
 	tt.Frame()
 	tt.Frame()
 	writeAuditPNG(t, snapDir, "audit_settings_plugin_drawer.png", tt.Image())
 }
 
 func TestRedactionPreviewAndDiagnosticsMarkdownReport(t *testing.T) {
+	ui.TakeTurn(t)
 	mock := newMockSettingsServer(t)
 	store := state.NewStore()
 	client := api.NewClientWithHTTP(mock.srv.URL, "tok", mock.srv.Client())
@@ -1789,10 +1845,12 @@ func TestRedactionPreviewAndDiagnosticsMarkdownReport(t *testing.T) {
 	pg := NewPage(store, client, collector, Callbacks{})
 	pg.SetTab(state.SettingsTabRedaction)
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		pg.View(c)
+		pg.View()
 	}, 1200, 1200)
+	t.Cleanup(tt.Close)
 
 	waitUntil(t, tt, 2*time.Second, func() bool {
 		return tt.HasText("Project-Orion")
@@ -1817,8 +1875,8 @@ func TestRedactionPreviewAndDiagnosticsMarkdownReport(t *testing.T) {
 	// Switch to Diagnostics tab and verify perf metrics + Copy Markdown Report.
 	pg.SetTab(state.SettingsTabDiagnostics)
 	waitUntil(t, tt, 2*time.Second, func() bool {
-		return tt.HasText("40.0%") && tt.HasText("平均帧率: 60.0 FPS")
-	}, "diagnostics perf readout (2/5 = 40.0% jank + backend 60 FPS)")
+		return tt.HasText("40.0%") && tt.HasText("自检评级: healthy") && tt.HasText("GET /api/v1/bootstrap")
+	}, "diagnostics perf readout (2/5 = 40.0% jank + backend real telemetry & slow API)")
 
 	if err := tt.Click("复制 Markdown 报告"); err != nil {
 		t.Fatalf("click 复制 Markdown 报告: %v", err)
@@ -1829,19 +1887,23 @@ func TestRedactionPreviewAndDiagnosticsMarkdownReport(t *testing.T) {
 			t.Fatalf("expected copied Markdown report to contain %q; got:\n%s", needle, clip)
 		}
 	}
+	assertCleanUI(t, tt)
 }
 
 func TestModelsSecretsShortcutsIntegrationsRTKAndNetworkActions(t *testing.T) {
+	ui.TakeTurn(t)
 	mock := newMockSettingsServer(t)
 	store := state.NewStore()
 	store.Update(func(st *state.State) { st.Connected = true })
 	client := api.NewClientWithHTTP(mock.srv.URL, "tok", mock.srv.Client())
 	pg := NewPage(store, client, perf.NewCollector(32), Callbacks{})
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(true))
-		pg.View(c)
+		pg.View()
 	}, 1240, 1280)
+	t.Cleanup(tt.Close)
 
 	// 1. Models: verify basic mode footer notice, expand Advanced, test provider connectivity.
 	pg.SetTab(state.SettingsTabModels)
@@ -1895,7 +1957,7 @@ func TestModelsSecretsShortcutsIntegrationsRTKAndNetworkActions(t *testing.T) {
 	// 4. Integrations: test connection.
 	pg.SetTab(state.SettingsTabIntegrations)
 	waitUntil(t, tt, 2*time.Second, func() bool {
-		return tt.HasText("Linear")
+		return tt.HasText("Linear") && tt.HasText("https://linear.app")
 	}, "integrations hydration")
 	if err := tt.Click("测试集成 Linear"); err != nil {
 		t.Fatalf("click 测试集成 Linear: %v", err)
@@ -1981,17 +2043,21 @@ func TestModelsSecretsShortcutsIntegrationsRTKAndNetworkActions(t *testing.T) {
 	waitUntil(t, tt, 2*time.Second, func() bool {
 		return mock.callCount("PATCH /api/v1/secrets/sec-1") > 0
 	}, "PATCH /api/v1/secrets/sec-1")
+	assertCleanUI(t, tt)
 }
 
 func TestOfflineLocalRedactionPreviewAndZeroPanics(t *testing.T) {
+	ui.TakeTurn(t)
 	store := state.NewStore()
 	pg := NewPage(store, nil, nil, Callbacks{})
 	pg.SetTab(state.SettingsTabRedaction)
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		pg.View(c)
+		pg.View()
 	}, 1100, 1280)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	if err := tt.Click("测试脱敏效果"); err != nil {
@@ -2007,17 +2073,22 @@ func TestOfflineLocalRedactionPreviewAndZeroPanics(t *testing.T) {
 		pg.SetTab(spec.ID)
 		tt.Frame()
 	}
-	// Nil-context guard checks.
-	pg.View(nil)
-	pg.ViewPluginsOnly(nil)
-	tt2 := ui.NewTester(func(c *ui.Context) {
+	// Nil-receiver guard checks inside a window context.
+	tt2 := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(true))
-		pg.ViewPluginsOnly(c)
+		var nilPage *Page
+		nilPage.View()
+		nilPage.ViewPluginsOnly()
+		pg.ViewPluginsOnly()
 	}, 1000, 760)
+	t.Cleanup(tt2.Close)
 	tt2.Frame()
 	if !tt2.HasText("插件与扩展中心") {
 		t.Fatalf("expected standalone plugins header offline")
 	}
+	assertCleanUI(t, tt)
+	assertCleanUI(t, tt2)
 }
 
 const auditSnapshotDir = "/home/luwei/.gemini/antigravity-cli/brain/3585f94c-84bd-49ef-8cab-8ae9a602189d/snapshots"
@@ -2071,6 +2142,7 @@ func writeAuditPNG(t *testing.T, dir, filename string, img *image.RGBA) {
 // 3. audit_settings_plugins.png (功能与插件)
 // 4. audit_settings_connections.png (环境与 Agent 连接)
 func TestAuditSettingsVisualSnapshots(t *testing.T) {
+	ui.TakeTurn(t)
 	mock := newMockSettingsServer(t)
 	store := state.NewStore()
 	store.SetDark(false)
@@ -2087,10 +2159,12 @@ func TestAuditSettingsVisualSnapshots(t *testing.T) {
 	})
 	pg.SetSettingsMode(SettingsModeAdvanced)
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		pg.View(c)
+		pg.View()
 	}, 1440, 900)
+	t.Cleanup(tt.Close)
 
 	snapDir := resolveAuditSnapshotDir(t)
 
@@ -2142,16 +2216,19 @@ func TestAuditSettingsVisualSnapshots(t *testing.T) {
 }
 
 func TestCapabilitiesCenterFullWorkflow(t *testing.T) {
+	ui.TakeTurn(t)
 	mock := newMockSettingsServer(t)
 	store := state.NewStore()
 	client := api.NewClientWithHTTP(mock.srv.URL, "cap-token", mock.srv.Client())
 	pg := NewPage(store, client, perf.NewCollector(32), Callbacks{})
 	pg.SetTab(state.SettingsTabSkills)
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		pg.View(c)
+		pg.View()
 	}, 1440, 900)
+	t.Cleanup(tt.Close)
 
 	waitUntil(t, tt, 2*time.Second, func() bool {
 		return mock.callCount("GET /api/v1/capabilities/targets") > 0 &&
@@ -2355,18 +2432,22 @@ func TestCapabilitiesCenterFullWorkflow(t *testing.T) {
 	waitUntil(t, tt, 2*time.Second, func() bool {
 		return mock.callCount("POST /api/v1/capabilities/marketplaces/update") > 0
 	}, "POST /api/v1/capabilities/marketplaces/update")
+	assertCleanUI(t, tt)
 }
 
 func TestSettingsWindowScopedFloatingToastsZeroLayoutShift(t *testing.T) {
+	ui.TakeTurn(t)
 	store := state.NewStore()
 	pg := NewPage(store, nil, perf.NewCollector(16), Callbacks{})
 
 	// 1. Standalone Settings window routes toasts to ToastWindowSettings only (never Main window),
 	//    and renders zero in-flow notice/error banners.
-	ttStandalone := ui.NewTester(func(c *ui.Context) {
+	ttStandalone := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		pg.ViewStandalone(c, nil)
+		pg.ViewStandalone(nil)
 	}, 1200, 800)
+	t.Cleanup(ttStandalone.Close)
 	ttStandalone.Frame()
 
 	pg.setTabStatus(state.SettingsTabGeneral, "", "独立设置窗口提示")
@@ -2389,10 +2470,12 @@ func TestSettingsWindowScopedFloatingToastsZeroLayoutShift(t *testing.T) {
 	}
 
 	// 2. Embedded modal View routes toasts to ToastWindowMain only.
-	ttMain := ui.NewTester(func(c *ui.Context) {
+	ttMain := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		pg.View(c)
+		pg.View()
 	}, 1200, 800)
+	t.Cleanup(ttMain.Close)
 	ttMain.Frame()
 
 	pg.setTabStatus(state.SettingsTabSkills, "主窗口错误提示", "")

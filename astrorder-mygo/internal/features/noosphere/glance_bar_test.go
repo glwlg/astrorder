@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -16,20 +17,20 @@ import (
 	"astrorder.dev/mygo/internal/theme"
 )
 
-func makeGlanceView(st *state.Store, bar *noosphere.GlanceBar) func(*ui.Context) {
-	return func(c *ui.Context) {
-		var dark bool
-		st.Read(func(s *state.State) { dark = s.Dark })
-		c.SetTheme(theme.UITheme(dark))
-		p := theme.For(dark)
-		ui.Column(c).Fill().Background(p.CanvasBg).Children(func() {
-			bar.View(c)
-			ui.Box(c).Grow(1)
+func makeGlanceView(st *state.Store, bar *noosphere.GlanceBar) func() {
+	return func() {
+		c := ui.Current()
+		st.BindUIContext(c)
+		theme.BindWindowTheme(c, st.DarkSig())
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.ColorCanvasBg)).Children(func() {
+			bar.View()
+			ui.Box().Style(style.Grow(1))
 		})
 	}
 }
 
 func TestGlanceBarLightDarkAndRealmSwitch(t *testing.T) {
+	ui.TakeTurn(t)
 	st := state.NewStore()
 	st.Update(func(s *state.State) {
 		s.Connected = true
@@ -68,6 +69,10 @@ func TestGlanceBarLightDarkAndRealmSwitch(t *testing.T) {
 	})
 
 	tt := ui.NewTester(makeGlanceView(st, bar), 960, 140)
+	t.Cleanup(func() {
+		assertCleanSignals(t, tt)
+		tt.Close()
+	})
 
 	for _, want := range []string{"识海", "工作域", "在线", "待决决策", "4", "活跃简报", "2", "记忆 12 · 准则 5", "打开识海对话"} {
 		if !tt.HasText(want) {
@@ -105,6 +110,7 @@ func TestGlanceBarLightDarkAndRealmSwitch(t *testing.T) {
 }
 
 func TestGlanceBarRefreshAndLookupNoosphereChatSession(t *testing.T) {
+	ui.TakeTurn(t)
 	var mu sync.Mutex
 	var overviewHits, selfHits int
 	openCh := make(chan [2]string, 1)
@@ -201,6 +207,10 @@ func TestGlanceBarRefreshAndLookupNoosphereChatSession(t *testing.T) {
 		openCh <- [2]string{agentID, sessionID}
 	})
 	tt := ui.NewTester(makeGlanceView(st, bar), 960, 140)
+	t.Cleanup(func() {
+		assertCleanSignals(t, tt)
+		tt.Close()
+	})
 
 	// Trigger Refresh button and wait reactively on Store subscriber (no sleep polling)
 	updatedCh := make(chan struct{}, 8)
@@ -251,9 +261,14 @@ func TestGlanceBarRefreshAndLookupNoosphereChatSession(t *testing.T) {
 }
 
 func TestGlanceBarMissingSessionPushesToast(t *testing.T) {
+	ui.TakeTurn(t)
 	st := state.NewStore()
 	bar := noosphere.NewGlanceBar(st, nil, nil)
 	tt := ui.NewTester(makeGlanceView(st, bar), 800, 120)
+	t.Cleanup(func() {
+		assertCleanSignals(t, tt)
+		tt.Close()
+	})
 
 	if err := tt.Click("打开识海对话"); err != nil {
 		t.Fatalf("click 打开识海对话: %v", err)
@@ -266,6 +281,7 @@ func TestGlanceBarMissingSessionPushesToast(t *testing.T) {
 }
 
 func TestGlanceBarUnifiedChatHomeAvatarAndNewChatConfigurator(t *testing.T) {
+	ui.TakeTurn(t)
 	st := state.NewStore()
 	st.Update(func(s *state.State) {
 		s.Connected = true
@@ -296,6 +312,7 @@ func TestGlanceBarUnifiedChatHomeAvatarAndNewChatConfigurator(t *testing.T) {
 		s.Composer.SelectedModel = "gemini-neon-high"
 		s.Composer.SelectedEffort = "high"
 		s.Composer.ApprovalMode = "auto"
+		s.EnabledPlugins["workspace-noosphere-avatar"] = true
 		s.Composer.ModelChoices = []api.ModelChoice{
 			{Provider: "antigravity", Model: "gemini-neon-low", Label: "Gemini Neon (low)"},
 			{Provider: "antigravity", Model: "gemini-neon-high", Label: "Gemini Neon (high)"},
@@ -320,6 +337,10 @@ func TestGlanceBarUnifiedChatHomeAvatarAndNewChatConfigurator(t *testing.T) {
 	})
 
 	tt := ui.NewTester(makeGlanceView(st, bar), 1100, 660)
+	t.Cleanup(func() {
+		assertCleanSignals(t, tt)
+		tt.Close()
+	})
 	tt.Frame()
 
 	// Task #15: 化身 button must be rendered inside 识海会话页 top header.

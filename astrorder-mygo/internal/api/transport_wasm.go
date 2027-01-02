@@ -13,44 +13,88 @@ import (
 
 const allowRelativeBaseURL = true
 
+func safeReadBrowserLocation() (search, origin string) {
+	defer func() {
+		if recover() != nil {
+			search = ""
+			origin = ""
+		}
+	}()
+	loc := js.Global().Get("location")
+	if loc.IsUndefined() || loc.IsNull() {
+		return "", ""
+	}
+	if s := loc.Get("search"); s.Type() == js.TypeString {
+		search = s.String()
+	}
+	if o := loc.Get("origin"); o.Type() == js.TypeString {
+		origin = strings.TrimRight(strings.TrimSpace(o.String()), "/")
+	}
+	return search, origin
+}
+
+func safeReadLocalStorageItem(key string) (val string) {
+	defer func() {
+		if recover() != nil {
+			val = ""
+		}
+	}()
+	ls := js.Global().Get("localStorage")
+	if ls.IsUndefined() || ls.IsNull() {
+		return ""
+	}
+	v := ls.Call("getItem", key)
+	if v.IsNull() || v.IsUndefined() || v.Type() != js.TypeString {
+		return ""
+	}
+	return strings.TrimSpace(v.String())
+}
+
+func scrubTokenQueryParamFromURL() {
+	defer func() { _ = recover() }()
+	win := js.Global().Get("window")
+	if win.IsUndefined() || win.IsNull() {
+		return
+	}
+	loc := win.Get("location")
+	hist := win.Get("history")
+	if loc.IsUndefined() || loc.IsNull() || hist.IsUndefined() || hist.IsNull() {
+		return
+	}
+	rawSearch := ""
+	if s := loc.Get("search"); s.Type() == js.TypeString {
+		rawSearch = s.String()
+	}
+	q, err := url.ParseQuery(strings.TrimPrefix(rawSearch, "?"))
+	if err != nil || !q.Has("token") {
+		return
+	}
+	q.Del("token")
+	nextPath := "/"
+	if p := loc.Get("pathname"); p.Type() == js.TypeString && p.String() != "" {
+		nextPath = p.String()
+	}
+	if enc := q.Encode(); enc != "" {
+		nextPath += "?" + enc
+	}
+	if h := loc.Get("hash"); h.Type() == js.TypeString && h.String() != "" {
+		nextPath += h.String()
+	}
+	hist.Call("replaceState", nil, "", nextPath)
+}
+
 // DiscoverConfig resolves the backend URL and optional token in browser WASM builds:
 // - Defaults to same-origin relative requests ("") so reverse-proxied deployments work zero-config.
-// - Supports ?api=<url> (or ?backend=<url>) and ?token=<tok> query parameters.
-// - Falls back to localStorage ("astrorder:token" / "astrorder_token").
+// - Supports ?api=<url> (or ?backend=<url>) strictly limited to same-origin or loopback addresses.
+// - Reads optional ?token=<tok> and scrubs it from browser history; otherwise falls back to
+//   localStorage ("astrorder:token" / "astrorder_token") with panic recovery.
 func DiscoverConfig() Config {
-	loc := js.Global().Get("location")
-	search := ""
-	if !loc.IsUndefined() && !loc.IsNull() {
-		search = loc.Get("search").String()
+	search, origin := safeReadBrowserLocation()
+	cfg, hadQueryToken := DiscoverBrowserConfig(search, origin, safeReadLocalStorageItem)
+	if hadQueryToken {
+		scrubTokenQueryParamFromURL()
 	}
-	baseURL := "" // empty => relative same-origin "/"
-	token := ""
-	if q, err := url.ParseQuery(strings.TrimPrefix(search, "?")); err == nil {
-		if u := firstNonEmpty(q.Get("api"), q.Get("backend")); u != "" {
-			baseURL = strings.TrimRight(strings.TrimSpace(u), "/")
-		}
-		if t := strings.TrimSpace(q.Get("token")); t != "" {
-			token = t
-		}
-	}
-	if token == "" {
-		ls := js.Global().Get("localStorage")
-		if !ls.IsUndefined() && !ls.IsNull() {
-			for _, key := range []string{"astrorder:token", "astrorder_token"} {
-				v := ls.Call("getItem", key)
-				if !v.IsNull() && !v.IsUndefined() {
-					if s := strings.TrimSpace(v.String()); s != "" {
-						token = s
-						break
-					}
-				}
-			}
-		}
-	}
-	return Config{
-		BaseURL: baseURL,
-		Token:   token,
-	}
+	return cfg
 }
 
 func defaultHTTPClient() *http.Client {
@@ -66,11 +110,8 @@ func wsDialOptions(_, _ string) *websocket.DialOptions {
 }
 
 func browserOriginFallback() string {
-	loc := js.Global().Get("location")
-	if loc.IsUndefined() || loc.IsNull() {
-		return ""
-	}
-	return strings.TrimRight(loc.Get("origin").String(), "/")
+	_, origin := safeReadBrowserLocation()
+	return origin
 }
 
 // PlatformTag returns a short human-readable platform identifier.

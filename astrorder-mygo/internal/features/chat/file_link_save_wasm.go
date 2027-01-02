@@ -2,8 +2,24 @@
 
 package chat
 
-import "errors"
+import (
+	"os"
+	"strings"
 
-func defaultSaveFileLink(_, _, _ string, _ []byte) (bool, string, error) {
-	return false, "", errors.New("浏览器模式请使用「复制文件路径」或从右侧文件栏下载")
+	"astrorder.dev/mygo/internal/bridge"
+)
+
+func defaultSaveFileLink(_, suggestedName, stagedLocalPath string, data []byte) (bool, string, error) {
+	if len(data) == 0 && strings.TrimSpace(stagedLocalPath) != "" {
+		raw, err := os.ReadFile(strings.TrimSpace(stagedLocalPath))
+		if err != nil {
+			return false, "", err
+		}
+		data = raw
+	}
+	safeName := bridge.SanitizeDownloadFilename(suggestedName)
+	if err := bridge.TriggerBrowserDownload(safeName, "", data); err != nil {
+		return false, "", err
+	}
+	return true, safeName, nil
 }

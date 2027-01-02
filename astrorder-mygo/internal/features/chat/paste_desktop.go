@@ -20,11 +20,15 @@ func (v *View) installPlatformPasteHook() {
 // Returns true if media was attached (suppressing text paste), false to let normal text paste proceed.
 func (v *View) tryPasteMediaFromClipboard() bool {
 	if files, err := mygo.Clipboard.ReadFiles(); err == nil && len(files) > 0 {
-		v.AttachFiles(files)
-		v.store.PushToast(fmt.Sprintf("已粘贴 %d 个文件附件", len(files)), state.ToastSuccess, 2500*time.Millisecond)
+		v.stageLocalFiles(files, "剪贴板")
 		return true
 	}
 	if imgBytes := mygo.Clipboard.ReadImage(); len(imgBytes) > 0 {
+		if int64(len(imgBytes)) > maxDroppedFileBytes {
+			v.store.PushToast("剪贴板图片超过 20 MB 上限", state.ToastError, 3500*time.Millisecond)
+			v.invalidate()
+			return true
+		}
 		name := fmt.Sprintf("clipboard-%s.png", time.Now().Format("150405"))
 		v.stageAttachmentBytes(name, detectMediaType(name, imgBytes), "", imgBytes)
 		v.store.PushToast("已粘贴剪贴板图片", state.ToastSuccess, 2500*time.Millisecond)
@@ -42,14 +46,21 @@ func (v *View) saveOrCopyMarkdown(suggestedName, content string) {
 			{Name: "Markdown", Extensions: []string{"md"}},
 		},
 	})
+	if err == nil && path == "" {
+		// User explicitly canceled the save dialog — do not overwrite clipboard or toast success.
+		return
+	}
 	if err == nil && path != "" {
-		if wErr := os.WriteFile(path, []byte(content), 0o644); wErr == nil {
-			v.store.PushToast("已导出 Markdown："+suggestedName, state.ToastSuccess, 3*time.Second)
+		if wErr := os.WriteFile(path, []byte(content), 0o644); wErr != nil {
+			v.store.PushToast("导出 Markdown 失败："+wErr.Error(), state.ToastError, 3500*time.Millisecond)
 			v.invalidate()
 			return
 		}
+		v.store.PushToast("已导出 Markdown："+suggestedName, state.ToastSuccess, 3*time.Second)
+		v.invalidate()
+		return
 	}
-	// Fallback (or when running headless / canceled dialog): copy Markdown to clipboard.
+	// Fallback only when native Save dialog itself is unavailable (e.g. headless environment).
 	mygo.Clipboard.WriteText(content)
 	v.store.PushToast("已复制会话 Markdown 到剪贴板", state.ToastSuccess, 3*time.Second)
 	v.invalidate()
@@ -64,12 +75,19 @@ func (v *View) saveOrOpenImage(suggestedName, fallbackPath string, data []byte) 
 				{Name: "Images", Extensions: []string{"png", "jpg", "jpeg", "webp", "gif", "bmp"}},
 			},
 		})
+		if err == nil && savePath == "" {
+			// User canceled save dialog.
+			return
+		}
 		if err == nil && savePath != "" {
-			if wErr := os.WriteFile(savePath, data, 0o644); wErr == nil {
-				v.store.PushToast("已保存图片："+suggestedName, state.ToastSuccess, 3*time.Second)
+			if wErr := os.WriteFile(savePath, data, 0o644); wErr != nil {
+				v.store.PushToast("保存图片失败："+wErr.Error(), state.ToastError, 3500*time.Millisecond)
 				v.invalidate()
 				return
 			}
+			v.store.PushToast("已保存图片："+suggestedName, state.ToastSuccess, 3*time.Second)
+			v.invalidate()
+			return
 		}
 	}
 	if fallbackPath != "" {

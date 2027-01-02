@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -24,8 +25,9 @@ type serverOption struct {
 type addProjectModalState struct {
 	mu sync.Mutex
 
-	open  bool
-	epoch int
+	open      bool
+	epoch     int
+	syncEpoch uint64
 
 	spaceKind    string // "dev" | "office"
 	connectionID string // "local" or remote connection_id
@@ -70,7 +72,7 @@ func (s *Sidebar) OpenAddProjectModal() {
 	})
 
 	initialSpace := "dev"
-	if s.officeMode {
+	if s.IsOfficeProfile() {
 		initialSpace = "office"
 	}
 	baseServers := buildAddProjectServerOptions(nil, agents)
@@ -83,6 +85,7 @@ func (s *Sidebar) OpenAddProjectModal() {
 	s.addProj.mu.Lock()
 	s.addProj.open = true
 	s.addProj.epoch++
+	s.addProj.syncEpoch++
 	s.addProj.spaceKind = initialSpace
 	s.addProj.connectionID = "local"
 	s.addProj.servers = baseServers
@@ -266,6 +269,7 @@ func (s *Sidebar) loadAddProjectDirectory(connectionID, pathQuery string) {
 				s.addProj.projectName = base
 			}
 		}
+		s.addProj.syncEpoch++
 		s.addProj.mu.Unlock()
 		s.requestModalRepaint()
 	}()
@@ -302,6 +306,7 @@ func (s *Sidebar) createAddProjectSubdir() {
 		}
 		s.addProj.newDirName = ""
 		s.addProj.creatingDir = false
+		s.addProj.syncEpoch++
 		createdPath := strings.TrimSpace(res.Path)
 		s.addProj.mu.Unlock()
 
@@ -372,6 +377,7 @@ func (s *Sidebar) loadAddProjectDirectoryAndSelect(connectionID, dirPath, select
 				s.addProj.projectName = base
 			}
 		}
+		s.addProj.syncEpoch++
 		s.addProj.mu.Unlock()
 		s.requestModalRepaint()
 	}()
@@ -440,24 +446,35 @@ func (s *Sidebar) submitAddProject(effectiveAgentID string) {
 		}
 
 		if isOffice {
-			s.store.Update(func(st *state.State) {
-				if st.OfficeProjectKeys == nil {
-					st.OfficeProjectKeys = make(map[string]bool)
+			projKey := ""
+			if proj.ProjectID != "" {
+				src := proj.SourceID
+				if src == "" {
+					src = "local"
 				}
-				if st.OfficeProjectWorkspaces == nil {
-					st.OfficeProjectWorkspaces = make(map[string]bool)
-				}
-				if proj.ProjectID != "" {
-					src := proj.SourceID
-					if src == "" {
-						src = "local"
-					}
-					st.OfficeProjectKeys["project:"+src+"\x00"+proj.ProjectID] = true
-				}
-				if wsKey := workspaceKeyExact(selectedPath); wsKey != "" {
-					st.OfficeProjectWorkspaces[wsKey] = true
-				}
-			})
+				projKey = "project:" + src + "\x00" + proj.ProjectID
+			}
+			keys, workspaces := s.store.SetProjectOfficeMode(projKey, selectedPath, true)
+			if trimmedProjWS := strings.TrimSpace(proj.Workspace); trimmedProjWS != "" &&
+				workspaceKeyExact(trimmedProjWS) != workspaceKeyExact(selectedPath) {
+				keys, workspaces = s.store.SetProjectOfficeMode(projKey, trimmedProjWS, true)
+			}
+			if _, persistErr := s.client.UpdatePluginSettings(ctx, api.PluginSettingsPatch{
+				Configs: map[string]map[string]any{
+					"office-workspace-mode": {
+						"projects": map[string]any{
+							"keys":       keys,
+							"workspaces": workspaces,
+						},
+					},
+				},
+			}); persistErr != nil {
+				s.store.PushToast(
+					"办公空间已创建，但同步办公空间标记失败："+persistErr.Error()+"（请在右键菜单重试切换为办公模式）",
+					state.ToastWarning,
+					4500*time.Millisecond,
+				)
+			}
 		}
 
 		sessionTitle := "新会话"
@@ -589,38 +606,9 @@ func readyAgentsForConnection(agents map[string]api.Agent, enabledPlugins map[st
 	return out
 }
 
-func (s *Sidebar) renderAddProjectModal(c *ui.Context, p theme.Palette, snap *sidebarSnapshot) {
-	s.addProj.mu.Lock()
-	if !s.addProj.open {
-		s.addProj.mu.Unlock()
-		return
-	}
-	open := s.addProj.open
-	epoch := s.addProj.epoch
-	spaceKind := s.addProj.spaceKind
-	connID := s.addProj.connectionID
-	servers := append([]serverOption(nil), s.addProj.servers...)
-	loadingServers := s.addProj.loadingServers
-	currentPath := s.addProj.currentPath
-	pathInput := s.addProj.pathInput
-	parentPath := s.addProj.parentPath
-	drives := append([]string(nil), s.addProj.drives...)
-	dirItems := append([]api.FileTreeEntry(nil), s.addProj.dirItems...)
-	selectedPath := s.addProj.selectedPath
-	loadingTree := s.addProj.loadingTree
-	treeError := s.addProj.treeError
-	creatingDir := s.addProj.creatingDir
-	newDirName := s.addProj.newDirName
-	submittingDir := s.addProj.submittingDir
-	projectName := s.addProj.projectName
-	selectedAgentID := s.addProj.selectedAgentID
-	submitting := s.addProj.submitting
-	submitError := s.addProj.submitError
-	s.addProj.mu.Unlock()
-
-	isOffice := spaceKind == "office"
+func (s *Sidebar) resolveAddProjectAgents(snap *sidebarSnapshot, spaceKind, connID, selectedAgentID string) ([]api.Agent, string) {
 	effectiveConnForAgents := connID
-	if isOffice {
+	if spaceKind == "office" {
 		effectiveConnForAgents = "local"
 	}
 	agentChoices := readyAgentsForConnection(snap.Agents, snap.EnabledPlugins, effectiveConnForAgents)
@@ -642,678 +630,937 @@ func (s *Sidebar) renderAddProjectModal(c *ui.Context, p theme.Palette, snap *si
 			effectiveAgentID = ""
 		}
 	}
+	return agentChoices, effectiveAgentID
+}
 
-	ui.DialogBase(c.Key("add-project-dialog"), &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(p.OverlayBackdrop)
-		shadow := ui.RGBA(18, 19, 24, 0.24)
-		if p.Dark {
-			shadow = ui.RGBA(0, 0, 0, 0.62)
+func (s *Sidebar) renderAddProjectModal() {
+	isOpen := func() bool {
+		return s.AddProjectModalOpen()
+	}
+	canDismiss := func() bool {
+		s.addProj.mu.Lock()
+		defer s.addProj.mu.Unlock()
+		return !s.addProj.submitting
+	}
+	onDismiss := func() {
+		s.addProj.mu.Lock()
+		if !s.addProj.submitting {
+			s.addProj.open = false
 		}
-		panel.Width(560).
-			MaxHeight(680).
-			Padding(18).
-			Gap(12).
-			Radius(12).
-			Background(p.CardBg).
-			Border(1, p.BorderStrong).
-			Shadow(0, 18, 42, -8, shadow)
+		s.addProj.mu.Unlock()
+	}
 
-		// Header
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				icName := "folder-open"
-				title := "新增项目"
-				if isOffice {
-					icName = "briefcase"
-					title = "新建办公空间"
-				}
-				if ic := theme.Icon(icName); ic != nil {
-					ui.Icon(c, ic).FontSize(17).TextColor(p.Orange)
-				}
-				ui.Text(c, title).FontSize(15).FontWeight(680).TextColor(p.Ink)
-			})
-			closeBtn := ui.ButtonBase(c.Key("add-proj-close")).
-				Size(26, 26).
-				Radius(6).
-				AlignItems(ui.Center).
-				Justify(ui.Center).
-				Cursor(ui.CursorPointer).
-				Label("关闭新增项目弹窗")
-			if closeBtn.Hovered() {
-				closeBtn.Background(p.CardHover)
-			}
-			closeBtn.Children(func() {
-				if ic := theme.Icon("x"); ic != nil {
-					ui.Icon(c, ic).FontSize(14).TextColor(p.Muted)
-				}
-			})
-			if closeBtn.Clicked() && !submitting {
-				open = false
-			}
+	renderBraunDialog(s.modalRev(), isOpen, canDismiss, onDismiss, func(backdrop, panel ui.Element) {
+		c := ui.Current()
+
+		newDirSig := syncTextSignal(s.modalRev(), func() (string, uint64) {
+			s.addProj.mu.Lock()
+			defer s.addProj.mu.Unlock()
+			return s.addProj.newDirName, s.addProj.syncEpoch
+		})
+		pathSig := syncTextSignal(s.modalRev(), func() (string, uint64) {
+			s.addProj.mu.Lock()
+			defer s.addProj.mu.Unlock()
+			return s.addProj.pathInput, s.addProj.syncEpoch
+		})
+		nameSig := syncTextSignal(s.modalRev(), func() (string, uint64) {
+			s.addProj.mu.Lock()
+			defer s.addProj.mu.Unlock()
+			return s.addProj.projectName, s.addProj.syncEpoch
 		})
 
-		// Scrollable form body
-		ui.Scroll(c.Key("add-proj-scroll")).
-			FillWidth().
-			MaxHeight(520).
-			Children(func() {
-				ui.Column(c).FillWidth().Gap(12).Padding(0, 2, 2, 0).Children(func() {
-					// 0. Space kind toggle cards (办公空间 vs 开发项目)
-					ui.Row(c).FillWidth().Gap(10).Children(func() {
-						renderSpaceKindCard := func(kind, iconName, heading, desc string) {
-							active := spaceKind == kind
-							card := ui.ButtonBase(c.Key("add-proj-kind-"+kind)).
-								Grow(1).
-								MinWidth(0).
-								Padding(10, 12).
-								Gap(8).
-								Radius(10).
-								AlignItems(ui.Start).
-								Cursor(ui.CursorPointer).
-								Label(heading).
-								Checked(active)
-							if active {
-								card.Background(p.SelectedBg).Border(1.5, p.Orange)
-							} else if card.Hovered() {
-								card.Background(p.CardHover).Border(1, p.BorderStrong)
-							} else {
-								card.Background(p.WellBg).Border(1, p.Border)
-							}
-							card.Children(func() {
-								if ic := theme.Icon(iconName); ic != nil {
-									fg := p.Muted
-									if active {
-										fg = p.Orange
-									}
-									ui.Icon(c, ic).FontSize(16).TextColor(fg).MarginTop(1).Shrink(0)
-								}
-								ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-									ui.Text(c, heading).FontSize(12.5).FontWeight(640).TextColor(p.Ink).SingleLine()
-									ui.Text(c, desc).FontSize(11).TextColor(p.Muted).LineHeight(1.35)
-								})
-							})
-							if card.Clicked() && !submitting && spaceKind != kind {
-								prevConn := connID
-								nextConn := connID
-								if kind == "office" {
-									nextConn = "local"
-								}
-								s.addProj.mu.Lock()
-								s.addProj.spaceKind = kind
-								s.addProj.connectionID = nextConn
-								s.addProj.mu.Unlock()
-								if nextConn != prevConn {
-									s.resetAndReloadAddProjectConn(nextConn)
-								}
-							}
-						}
-						renderSpaceKindCard("office", "briefcase", "办公空间", "聚焦文档、资料与日程整理，自动隐藏研发工具")
-						renderSpaceKindCard("dev", "code", "开发项目", "完整研发工作台：文件树、Git、终端与远端服务器")
-					})
+		backdrop.Style(style.Background(func() style.Color {
+			return s.modalPalette().OverlayBackdrop
+		}))
+		panel.Key("add-project-dialog").Style(
+			style.Width(560),
+			style.MaxHeight(680),
+			style.Padding(18),
+			style.Gap(12),
+			style.Radius(12),
+			style.BorderWidth(1),
+			style.Background(func() style.Color { return s.modalPalette().CardBg }),
+			style.BorderColor(func() style.Color { return s.modalPalette().BorderStrong }),
+			style.Shadow(func() []style.BoxShadow {
+				return []style.BoxShadow{modalPanelShadow(s.modalPalette().Dark)}
+			}),
+		)
 
-					// 1. Server selector (developer mode only)
-					if !isOffice {
-						ui.Column(c).FillWidth().Gap(5).Children(func() {
-							lblRow := "1. 选择运行服务器"
-							if loadingServers {
-								lblRow = "1. 选择运行服务器（加载中…）"
-							}
-							ui.Text(c, lblRow).FontSize(12).FontWeight(620).TextColor(p.Ink)
+		// Header
+		ui.Dynamic(func() {
+			s.modalRev().Track()
+			p := s.modalPalette()
 
-							selVal := connID
-							sel := ui.SelectBase(c.Key("add-proj-server-sel"), &selVal)
-							curLbl := "本机 (Local)"
-							for _, opt := range servers {
-								if opt.Value == selVal {
-									curLbl = opt.Label
-									break
-								}
-							}
-							sel.Trigger.
-								FillWidth().
-								Height(34).
-								Padding(0, 10).
-								Gap(6).
-								Radius(8).
-								Background(p.WellBg).
-								Border(1, p.Border).
-								AlignItems(ui.Center).
-								Justify(ui.SpaceBetween).
-								Cursor(ui.CursorPointer).
-								Label("选择运行服务器").
-								Children(func() {
-									ui.Row(c).Gap(6).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-										if ic := theme.Icon("server"); ic != nil {
-											ui.Icon(c, ic).FontSize(13).TextColor(p.Muted).Shrink(0)
-										}
-										ui.Text(c, curLbl).FontSize(12.5).TextColor(p.Ink).SingleLine().Grow(1).MinWidth(0)
-									})
-									if ic := theme.Icon("chevron-down"); ic != nil {
-										ui.Icon(c, ic).FontSize(12).TextColor(p.Muted).Shrink(0)
-									}
-								})
-							if sel.Trigger.Hovered() {
-								sel.Trigger.Background(p.CardHover).Border(1, p.BorderStrong)
-							}
-							sel.Popup(func(pop ui.Element) {
-								pop.MarginTop(4).MinWidth(260).Padding(4).Radius(10).Background(p.CardBg).Border(1, p.BorderStrong)
-								for _, opt := range servers {
-									chosen := opt.Value == selVal
-									it := sel.Item(opt.Value).Padding(7, 10).Radius(6).Gap(6).AlignItems(ui.Center).Cursor(ui.CursorPointer)
-									if it.Highlighted() {
-										it.Background(p.CardHover)
-									} else if chosen {
-										it.Background(p.SelectedBg)
-									}
-									it.Children(func() {
-										txt := ui.Text(c, opt.Label).FontSize(12.5).TextColor(p.Ink).SingleLine().Grow(1)
-										if chosen {
-											txt.FontWeight(600).TextColor(p.Orange)
-											if ic := theme.Icon("check"); ic != nil {
-												ui.Icon(c, ic).FontSize(12).TextColor(p.Orange).Shrink(0)
-											}
-										}
-									})
-								}
-							})
-							if sel.Trigger.Changed() && selVal != connID {
-								s.resetAndReloadAddProjectConn(selVal)
-							}
-						})
+			s.addProj.mu.Lock()
+			spaceKind := s.addProj.spaceKind
+			submitting := s.addProj.submitting
+			s.addProj.mu.Unlock()
+
+			isOffice := spaceKind == "office"
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					icName := "folder-open"
+					title := "新增项目"
+					if isOffice {
+						icName = "briefcase"
+						title = "新建办公空间"
 					}
+					if ic := theme.Icon(icName); ic != nil {
+						ui.Icon(ic).Style(style.FontSize(17), style.TextColor(p.Orange))
+					}
+					ui.Text(title).Style(style.FontSize(15), style.FontWeight(680), style.TextColor(p.Ink))
+				})
+				closeBtn := ui.ButtonBase().Key("add-proj-close").
+					Style(
+						style.Width(26),
+						style.Height(26),
+						style.Radius(6),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Cursor(style.CursorPointer),
+						style.Hover(style.Background(p.CardHover)),
+					).
+					Label("关闭新增项目弹窗").
+					Disabled(submitting)
+				closeBtn.Children(func() {
+					if ic := theme.Icon("x"); ic != nil {
+						ui.Icon(ic).Style(style.FontSize(14), style.TextColor(p.Muted))
+					}
+				})
+				closeBtn.OnClick(func() {
+					s.addProj.mu.Lock()
+					if !s.addProj.submitting {
+						s.addProj.open = false
+					}
+					s.addProj.mu.Unlock()
+					s.bumpModal()
+				})
+			})
+		})
 
-					// 2. Folder browser
-					ui.Column(c).FillWidth().Gap(6).Children(func() {
-						stepTitle := "2. 选择项目文件夹"
-						if isOffice {
-							stepTitle = "1. 选择工作文件夹"
-						}
-						ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-							ui.Text(c, stepTitle).FontSize(12).FontWeight(620).TextColor(p.Ink)
+		// Scrollable form body (ScrollView kept stable outside ui.Dynamic)
+		ui.ScrollView().Key("add-proj-scroll").
+			Style(style.Width(style.Fill), style.MaxHeight(520)).
+			Children(func() {
+				ui.Dynamic(func() {
+					s.modalRev().Track()
+					p := s.modalPalette()
+					snap := s.modalSnapshot(c)
 
-							mkdirToggle := ui.ButtonBase(c.Key("add-proj-mkdir-toggle")).
-								Height(24).
-								Padding(0, 8).
-								Gap(4).
-								Radius(6).
-								Background(p.WellBg).
-								Border(1, p.Border).
-								AlignItems(ui.Center).
-								Cursor(ui.CursorPointer).
-								Label("新建文件夹").
-								Disabled(currentPath == "" || loadingTree || submitting)
-							if mkdirToggle.Hovered() {
-								mkdirToggle.Background(p.CardHover).Border(1, p.BorderStrong)
-							}
-							mkdirToggle.Children(func() {
-								if ic := theme.Icon("plus"); ic != nil {
-									ui.Icon(c, ic).FontSize(11.5).TextColor(p.Orange)
+					s.addProj.mu.Lock()
+					epoch := s.addProj.epoch
+					spaceKind := s.addProj.spaceKind
+					connID := s.addProj.connectionID
+					servers := append([]serverOption(nil), s.addProj.servers...)
+					loadingServers := s.addProj.loadingServers
+					currentPath := s.addProj.currentPath
+					parentPath := s.addProj.parentPath
+					drives := append([]string(nil), s.addProj.drives...)
+					dirItems := append([]api.FileTreeEntry(nil), s.addProj.dirItems...)
+					selectedPath := s.addProj.selectedPath
+					loadingTree := s.addProj.loadingTree
+					treeError := s.addProj.treeError
+					creatingDir := s.addProj.creatingDir
+					submittingDir := s.addProj.submittingDir
+					selectedAgentID := s.addProj.selectedAgentID
+					submitting := s.addProj.submitting
+					s.addProj.mu.Unlock()
+
+					isOffice := spaceKind == "office"
+					agentChoices, effectiveAgentID := s.resolveAddProjectAgents(&snap, spaceKind, connID, selectedAgentID)
+
+					ui.Column().Style(style.Width(style.Fill), style.Gap(12), style.Padding(0, 2, 2, 0)).Children(func() {
+						// 0. Space kind toggle cards (办公空间 vs 开发项目)
+						ui.Row().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+							renderSpaceKindCard := func(kind, iconName, heading, desc string) {
+								active := spaceKind == kind
+								cardAttrs := []style.Attr{
+									style.Grow(1),
+									style.MinWidth(0),
+									style.Padding(10, 12),
+									style.Gap(8),
+									style.Radius(10),
+									style.Align(style.Start),
+									style.Cursor(style.CursorPointer),
 								}
-								ui.Text(c, "新建文件夹").FontSize(11).FontWeight(560).TextColor(p.Ink)
-							})
-							if mkdirToggle.Clicked() {
-								s.addProj.mu.Lock()
-								s.addProj.creatingDir = !s.addProj.creatingDir
-								s.addProj.newDirName = ""
-								s.addProj.mu.Unlock()
-							}
-						})
-
-						// Inline mkdir row
-						if creatingDir {
-							ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Padding(6, 8).Radius(8).Background(p.WellBg).Border(1, p.Border).Children(func() {
-								dirDraft := newDirName
-								in := ui.TextInput(c.Key(fmt.Sprintf("add-proj-mkdir-in-%d", epoch)), &dirDraft).
-									Grow(1).
-									MinWidth(0).
-									Placeholder("输入新文件夹名称…").
-									Label("新文件夹名称")
-								if in.Changed() {
-									s.addProj.mu.Lock()
-									s.addProj.newDirName = dirDraft
-									s.addProj.mu.Unlock()
+								if active {
+									cardAttrs = append(cardAttrs,
+										style.Background(p.SelectedBg),
+										style.BorderWidth(1.5),
+										style.BorderColor(p.Orange),
+									)
+								} else {
+									cardAttrs = append(cardAttrs,
+										style.Background(p.WellBg),
+										style.BorderWidth(1),
+										style.BorderColor(p.Border),
+										style.Hover(style.Background(p.CardHover), style.BorderColor(p.BorderStrong)),
+									)
 								}
-								if in.Submitted() {
-									s.createAddProjectSubdir()
-								}
-
-								okDir := ui.ButtonBase(c.Key("add-proj-mkdir-ok")).
-									Height(28).
-									Padding(0, 10).
-									Radius(6).
-									Background(p.Orange).
-									AlignItems(ui.Center).
-									Cursor(ui.CursorPointer).
-									Label("确认新建文件夹").
-									Disabled(strings.TrimSpace(dirDraft) == "" || submittingDir)
-								okDir.Children(func() {
-									lbl := "创建"
-									if submittingDir {
-										lbl = "创建中…"
-									}
-									ui.Text(c, lbl).FontSize(11.5).FontWeight(600).TextColor(p.SubmitInk)
-								})
-								if okDir.Clicked() {
-									s.createAddProjectSubdir()
-								}
-
-								cancelDir := ui.ButtonBase(c.Key("add-proj-mkdir-cancel")).
-									Height(28).
-									Padding(0, 8).
-									Radius(6).
-									Background(p.CardBg).
-									Border(1, p.Border).
-									AlignItems(ui.Center).
-									Cursor(ui.CursorPointer).
-									Label("取消新建文件夹")
-								cancelDir.Children(func() {
-									ui.Text(c, "取消").FontSize(11.5).TextColor(p.Muted)
-								})
-								if cancelDir.Clicked() {
-									s.addProj.mu.Lock()
-									s.addProj.creatingDir = false
-									s.addProj.newDirName = ""
-									s.addProj.mu.Unlock()
-								}
-							})
-						}
-
-						// Path navigation bar
-						ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
-							upBtn := ui.ButtonBase(c.Key("add-proj-up")).
-								Height(32).
-								Padding(0, 8).
-								Radius(7).
-								Background(p.WellBg).
-								Border(1, p.Border).
-								AlignItems(ui.Center).
-								Cursor(ui.CursorPointer).
-								Label("返回上一级").
-								Tooltip("返回上一级目录").
-								Disabled(parentPath == "" || loadingTree)
-							if upBtn.Hovered() && parentPath != "" {
-								upBtn.Background(p.CardHover).Border(1, p.BorderStrong)
-							}
-							upBtn.Children(func() {
-								ui.Text(c, "↑ 上级").FontSize(11.5).TextColor(p.Ink).SingleLine()
-							})
-							if upBtn.Clicked() && parentPath != "" {
-								s.selectAddProjectFolder(parentPath)
-								s.loadAddProjectDirectory(connID, parentPath)
-							}
-
-							pathDraft := pathInput
-							pathIn := ui.TextInput(c.Key(fmt.Sprintf("add-proj-path-%d", epoch)), &pathDraft).
-								Grow(1).
-								MinWidth(0).
-								Placeholder("输入或浏览服务器绝对路径…").
-								Label("项目路径")
-							if pathIn.Changed() {
-								s.addProj.mu.Lock()
-								s.addProj.pathInput = pathDraft
-								s.addProj.selectedPath = strings.TrimSpace(pathDraft)
-								if !s.addProj.projectNameCustomized {
-									if base := folderBasename(pathDraft); base != "" {
-										s.addProj.projectName = base
-									}
-								}
-								s.addProj.mu.Unlock()
-							}
-							if pathIn.Submitted() {
-								s.loadAddProjectDirectory(connID, pathDraft)
-							}
-
-							goBtn := ui.ButtonBase(c.Key("add-proj-go")).
-								Height(32).
-								Padding(0, 10).
-								Radius(7).
-								Background(p.WellBg).
-								Border(1, p.Border).
-								AlignItems(ui.Center).
-								Cursor(ui.CursorPointer).
-								Label("前往目录").
-								Disabled(loadingTree)
-							if goBtn.Hovered() {
-								goBtn.Background(p.CardHover).Border(1, p.BorderStrong)
-							}
-							goBtn.Children(func() {
-								ui.Text(c, "前往").FontSize(11.5).FontWeight(560).TextColor(p.Ink)
-							})
-							if goBtn.Clicked() {
-								s.loadAddProjectDirectory(connID, pathDraft)
-							}
-
-							refBtn := ui.ButtonBase(c.Key("add-proj-refresh")).
-								Size(32, 32).
-								Radius(7).
-								Background(p.WellBg).
-								Border(1, p.Border).
-								AlignItems(ui.Center).
-								Justify(ui.Center).
-								Cursor(ui.CursorPointer).
-								Label("刷新目录").
-								Tooltip("刷新当前目录").
-								Disabled(loadingTree)
-							if refBtn.Hovered() {
-								refBtn.Background(p.CardHover).Border(1, p.BorderStrong)
-							}
-							refBtn.Children(func() {
-								if ic := theme.Icon("refresh"); ic != nil {
-									ui.Icon(c, ic).FontSize(13).TextColor(p.Muted)
-								}
-							})
-							if refBtn.Clicked() {
-								s.loadAddProjectDirectory(connID, currentPath)
-							}
-						})
-
-						// Windows drive chips
-						if len(drives) > 0 {
-							ui.Row(c).FillWidth().Gap(5).Wrap().AlignItems(ui.Center).Children(func() {
-								ui.Text(c, "磁盘:").FontSize(11).TextColor(p.Muted)
-								for _, drv := range drives {
-									d := drv
-									activeDrv := strings.HasPrefix(strings.ToLower(currentPath), strings.ToLower(strings.TrimRight(d, `\/`)))
-									chip := ui.ButtonBase(c.Key("add-proj-drv-"+d)).
-										Height(22).
-										Padding(0, 7).
-										Radius(5).
-										AlignItems(ui.Center).
-										Cursor(ui.CursorPointer).
-										Label("磁盘 " + d)
-									if activeDrv {
-										chip.Background(p.SelectedBg).Border(1, p.Orange)
-									} else {
-										chip.Background(p.WellBg).Border(1, p.Border)
-									}
-									chip.Children(func() {
-										fg := p.Ink
-										if activeDrv {
+								card := ui.ButtonBase().Key("add-proj-kind-" + kind).
+									Style(cardAttrs...).
+									Label(heading).
+									Checked(active)
+								card.Children(func() {
+									if ic := theme.Icon(iconName); ic != nil {
+										fg := p.Muted
+										if active {
 											fg = p.Orange
 										}
-										ui.Text(c, d).FontSize(11).Font("monospace").TextColor(fg)
-									})
-									if chip.Clicked() {
-										s.loadAddProjectDirectory(connID, d)
+										ui.Icon(ic).Style(style.FontSize(16), style.TextColor(fg), style.Margin(1, 0, 0, 0), style.NoShrink(true))
 									}
-								}
-							})
-						}
-
-						// Directory list container
-						ui.Box(c).
-							FillWidth().
-							Height(168).
-							Radius(8).
-							Background(p.WellBg).
-							Border(1, p.Border).
-							Padding(4).
-							Children(func() {
-								if loadingTree {
-									ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-										ui.Text(c, "正在加载目录列表…").FontSize(12).TextColor(p.Muted)
+									ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+										ui.Text(heading).Style(style.FontSize(12.5), style.FontWeight(640), style.TextColor(p.Ink), style.SingleLine(true))
+										ui.Text(desc).Style(style.FontSize(11), style.TextColor(p.Muted), style.LineHeight(1.35))
 									})
-								} else if treeError != "" {
-									ui.Column(c).Fill().Padding(10).AlignItems(ui.Center).Justify(ui.Center).Gap(6).Children(func() {
-										ui.Text(c, treeError).FontSize(11.5).TextColor(p.Red)
-									})
-								} else if len(dirItems) == 0 {
-									ui.Column(c).Fill().Padding(10).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-										msg := "当前目录下没有子文件夹，可直接使用当前目录"
-										if currentPath == "" {
-											msg = "输入路径并点击「前往」浏览目录"
-										}
-										ui.Text(c, msg).FontSize(11.5).TextColor(p.Muted)
-									})
-								} else {
-									ui.Scroll(c.Key("add-proj-dir-scroll")).Fill().Children(func() {
-										ui.Column(c).FillWidth().Gap(2).Children(func() {
-											for _, item := range dirItems {
-												it := item
-												isSel := workspaceKeyExact(selectedPath) == workspaceKeyExact(it.Path)
-												row := ui.Row(c.Key("add-proj-dir-"+it.Path)).
-													FillWidth().
-													Height(30).
-													Padding(0, 6).
-													Gap(6).
-													Radius(6).
-													AlignItems(ui.Center)
-												if isSel {
-													row.Background(p.SelectedBg).Border(1, p.Orange)
-												} else if row.Hovered() {
-													row.Background(p.CardHover)
-												}
-												row.Children(func() {
-													pickBtn := ui.ButtonBase(c.Key("add-proj-pick-"+it.Path)).
-														Grow(1).
-														MinWidth(0).
-														FillHeight().
-														Gap(6).
-														AlignItems(ui.Center).
-														Cursor(ui.CursorPointer).
-														Label("选择目录 " + it.Name)
-													pickBtn.Children(func() {
-														if ic := theme.Icon("folder"); ic != nil {
-															fg := p.Muted
-															if isSel {
-																fg = p.Orange
-															}
-															ui.Icon(c, ic).FontSize(13.5).TextColor(fg).Shrink(0)
-														}
-														txt := ui.Text(c, it.Name).FontSize(12.5).TextColor(p.Ink).SingleLine().Grow(1).MinWidth(0)
-														if isSel {
-															txt.FontWeight(620)
-														}
-													})
-													if pickBtn.Clicked() {
-														s.selectAddProjectFolder(it.Path)
-													}
-
-													enterBtn := ui.ButtonBase(c.Key("add-proj-enter-"+it.Path)).
-														Height(22).
-														Padding(0, 7).
-														Radius(5).
-														Background(p.CardBg).
-														Border(1, p.Border).
-														AlignItems(ui.Center).
-														Cursor(ui.CursorPointer).
-														Label("进入 " + it.Name).
-														Shrink(0)
-													if enterBtn.Hovered() {
-														enterBtn.Background(p.CardHover).Border(1, p.BorderStrong)
-													}
-													enterBtn.Children(func() {
-														ui.Text(c, "进入").FontSize(11).TextColor(p.Muted)
-													})
-													if enterBtn.Clicked() {
-														s.selectAddProjectFolder(it.Path)
-														s.loadAddProjectDirectory(connID, it.Path)
-													}
-												})
-											}
-										})
-									})
-								}
-							})
-
-						// Selected path confirmation strip
-						if selectedPath != "" {
-							ui.Row(c).FillWidth().Padding(6, 9).Gap(6).Radius(7).Background(p.WellBg).Border(1, p.Border).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, "已选目录:").FontSize(11).FontWeight(600).TextColor(p.Muted).Shrink(0)
-								ui.Text(c, selectedPath).FontSize(11.5).Font("monospace").TextColor(p.Ink).SingleLine().Grow(1).MinWidth(0)
-							})
-						}
-					})
-
-					// 3. Project display name
-					ui.Column(c).FillWidth().Gap(5).Children(func() {
-						stepLabel := "3. 项目展示名称"
-						placeholder := "例如：astrorder"
-						if isOffice {
-							stepLabel = "2. 工作空间名称"
-							placeholder = "例如：我的工作文档"
-						}
-						ui.Text(c, stepLabel).FontSize(12).FontWeight(620).TextColor(p.Ink)
-						nameDraft := projectName
-						nameIn := ui.TextInput(c.Key(fmt.Sprintf("add-proj-name-%d", epoch)), &nameDraft).
-							FillWidth().
-							Placeholder(placeholder).
-							Label(stepLabel)
-						if nameIn.Changed() {
-							s.addProj.mu.Lock()
-							s.addProj.projectName = nameDraft
-							s.addProj.projectNameCustomized = strings.TrimSpace(nameDraft) != ""
-							s.addProj.mu.Unlock()
-						}
-					})
-
-					// 4. Initial Agent selector
-					ui.Column(c).FillWidth().Gap(5).Children(func() {
-						stepLabel := "4. 初始智能体"
-						if isOffice {
-							stepLabel = "3. 默认 AI 助手"
-						}
-						ui.Text(c, stepLabel).FontSize(12).FontWeight(620).TextColor(p.Ink)
-
-						if len(agentChoices) == 0 {
-							ui.Row(c).FillWidth().Padding(9, 10).Gap(8).Radius(8).Background(p.WellBg).Border(1, p.Red).AlignItems(ui.Center).Children(func() {
-								if ic := theme.Icon("alert-triangle"); ic != nil {
-									ui.Icon(c, ic).FontSize(14).TextColor(p.Red).Shrink(0)
-								}
-								ui.Text(c, "当前环境下暂无就绪的可用智能体，请先在设置中启用或连接智能体。").FontSize(11.5).TextColor(p.Red)
-							})
-						} else {
-							agVal := effectiveAgentID
-							sel := ui.SelectBase(c.Key("add-proj-agent-sel"), &agVal)
-							curAg := agentChoices[0]
-							for _, ag := range agentChoices {
-								if ag.ID == agVal {
-									curAg = ag
-									break
-								}
+								})
+								card.OnClick(func() {
+									if submitting || spaceKind == kind {
+										return
+									}
+									prevConn := connID
+									nextConn := connID
+									if kind == "office" {
+										nextConn = "local"
+									}
+									s.addProj.mu.Lock()
+									s.addProj.spaceKind = kind
+									s.addProj.connectionID = nextConn
+									s.addProj.mu.Unlock()
+									if nextConn != prevConn {
+										s.resetAndReloadAddProjectConn(nextConn)
+									}
+									s.bumpModal()
+								})
 							}
-							sel.Trigger.
-								FillWidth().
-								Height(34).
-								Padding(0, 10).
-								Gap(6).
-								Radius(8).
-								Background(p.WellBg).
-								Border(1, p.Border).
-								AlignItems(ui.Center).
-								Justify(ui.SpaceBetween).
-								Cursor(ui.CursorPointer).
-								Label(stepLabel).
-								Children(func() {
-									ui.Row(c).Gap(7).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-										if bmp := theme.AgentBrandBitmap(curAg.Kind, p.Dark); bmp != nil {
-											ui.Image(c, bmp).Size(15, 15).Fit(ui.Contain).Shrink(0)
-										}
-										ui.Text(c, formatAddProjectAgentLabel(curAg)).FontSize(12.5).TextColor(p.Ink).SingleLine().Grow(1).MinWidth(0)
-									})
-									if ic := theme.Icon("chevron-down"); ic != nil {
-										ui.Icon(c, ic).FontSize(12).TextColor(p.Muted).Shrink(0)
+							renderSpaceKindCard("office", "briefcase", "办公空间", "聚焦文档、资料与日程整理，自动隐藏研发工具")
+							renderSpaceKindCard("dev", "code", "开发项目", "完整研发工作台：文件树、Git、终端与远端服务器")
+						})
+
+						// 1. Server selector (developer mode only)
+						if !isOffice {
+							ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
+								lblRow := "1. 选择运行服务器"
+								if loadingServers {
+									lblRow = "1. 选择运行服务器（加载中…）"
+								}
+								ui.Text(lblRow).Style(style.FontSize(12), style.FontWeight(620), style.TextColor(p.Ink))
+
+								selSig := ui.NewSignal(connID).OwnedWrite()
+								selMounted := false
+								ui.Watch(selSig.Get, func(next, _ string) {
+									if !selMounted {
+										selMounted = true
+										return
+									}
+									if next != connID {
+										s.resetAndReloadAddProjectConn(next)
+										s.bumpModal()
 									}
 								})
-							if sel.Trigger.Hovered() {
-								sel.Trigger.Background(p.CardHover).Border(1, p.BorderStrong)
-							}
-							sel.Popup(func(pop ui.Element) {
-								pop.MarginTop(4).MinWidth(280).Padding(4).Radius(10).Background(p.CardBg).Border(1, p.BorderStrong)
-								for _, ag := range agentChoices {
-									chosen := ag.ID == agVal
-									it := sel.Item(ag.ID).Padding(7, 10).Radius(6).Gap(7).AlignItems(ui.Center).Cursor(ui.CursorPointer)
-									if it.Highlighted() {
-										it.Background(p.CardHover)
-									} else if chosen {
-										it.Background(p.SelectedBg)
+
+								sel := ui.SelectBase(selSig)
+								curLbl := "本机 (Local)"
+								for _, opt := range servers {
+									if opt.Value == connID {
+										curLbl = opt.Label
+										break
 									}
-									it.Children(func() {
-										if bmp := theme.AgentBrandBitmap(ag.Kind, p.Dark); bmp != nil {
-											ui.Image(c, bmp).Size(15, 15).Fit(ui.Contain).Shrink(0)
-										}
-										txt := ui.Text(c, formatAddProjectAgentLabel(ag)).FontSize(12.5).TextColor(p.Ink).SingleLine().Grow(1)
-										if chosen {
-											txt.FontWeight(600).TextColor(p.Orange)
-											if ic := theme.Icon("check"); ic != nil {
-												ui.Icon(c, ic).FontSize(12).TextColor(p.Orange).Shrink(0)
+								}
+								sel.Trigger.Key("add-proj-server-sel").
+									Style(
+										style.Width(style.Fill),
+										style.Height(34),
+										style.Padding(0, 10),
+										style.Gap(6),
+										style.Radius(8),
+										style.Background(p.WellBg),
+										style.BorderWidth(1),
+										style.BorderColor(p.Border),
+										style.Align(style.Center),
+										style.Justify(style.SpaceBetween),
+										style.Cursor(style.CursorPointer),
+										style.Hover(style.Background(p.CardHover), style.BorderColor(p.BorderStrong)),
+									).
+									Label("选择运行服务器").
+									Children(func() {
+										ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
+											if ic := theme.Icon("server"); ic != nil {
+												ui.Icon(ic).Style(style.FontSize(13), style.TextColor(p.Muted), style.NoShrink(true))
 											}
+											ui.Text(curLbl).Style(style.FontSize(12.5), style.TextColor(p.Ink), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+										})
+										if ic := theme.Icon("chevron-down"); ic != nil {
+											ui.Icon(ic).Style(style.FontSize(12), style.TextColor(p.Muted), style.NoShrink(true))
 										}
 									})
-								}
+								sel.Popup(func(pop ui.Element) {
+									pop.Style(
+										style.Margin(4, 0, 0, 0),
+										style.MinWidth(260),
+										style.Padding(4),
+										style.Radius(10),
+										style.Background(p.CardBg),
+										style.BorderWidth(1),
+										style.BorderColor(p.BorderStrong),
+									)
+									for _, opt := range servers {
+										chosen := opt.Value == connID
+										itemBg := style.Transparent
+										if chosen {
+											itemBg = p.SelectedBg
+										}
+										it := sel.Item(opt.Value).Style(
+											style.Padding(7, 10),
+											style.Radius(6),
+											style.Gap(6),
+											style.Align(style.Center),
+											style.Cursor(style.CursorPointer),
+											style.Background(itemBg),
+											style.Hover(style.Background(p.CardHover)),
+											style.Focused(style.Background(p.CardHover)),
+										)
+										it.Children(func() {
+											txtColor := p.Ink
+											txtWeight := style.Weight(400)
+											if chosen {
+												txtColor = p.Orange
+												txtWeight = 600
+											}
+											ui.Text(opt.Label).Style(
+												style.FontSize(12.5),
+												style.FontWeight(txtWeight),
+												style.TextColor(txtColor),
+												style.SingleLine(true),
+												style.Grow(1),
+											)
+											if chosen {
+												if ic := theme.Icon("check"); ic != nil {
+													ui.Icon(ic).Style(style.FontSize(12), style.TextColor(p.Orange), style.NoShrink(true))
+												}
+											}
+										})
+									}
+								})
 							})
-							if sel.Trigger.Changed() {
-								s.addProj.mu.Lock()
-								s.addProj.selectedAgentID = agVal
-								s.addProj.mu.Unlock()
-							}
 						}
+
+						// 2. Folder browser
+						ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+							stepTitle := "2. 选择项目文件夹"
+							if isOffice {
+								stepTitle = "1. 选择工作文件夹"
+							}
+							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+								ui.Text(stepTitle).Style(style.FontSize(12), style.FontWeight(620), style.TextColor(p.Ink))
+
+								mkdirToggle := ui.ButtonBase().Key("add-proj-mkdir-toggle").
+									Style(
+										style.Height(24),
+										style.Padding(0, 8),
+										style.Gap(4),
+										style.Radius(6),
+										style.Background(p.WellBg),
+										style.BorderWidth(1),
+										style.BorderColor(p.Border),
+										style.Align(style.Center),
+										style.Cursor(style.CursorPointer),
+										style.Hover(style.Background(p.CardHover), style.BorderColor(p.BorderStrong)),
+									).
+									Label("新建文件夹").
+									Disabled(currentPath == "" || loadingTree || submitting)
+								mkdirToggle.Children(func() {
+									if ic := theme.Icon("plus"); ic != nil {
+										ui.Icon(ic).Style(style.FontSize(11.5), style.TextColor(p.Orange))
+									}
+									ui.Text("新建文件夹").Style(style.FontSize(11), style.FontWeight(560), style.TextColor(p.Ink))
+								})
+								mkdirToggle.OnClick(func() {
+									s.addProj.mu.Lock()
+									s.addProj.creatingDir = !s.addProj.creatingDir
+									s.addProj.newDirName = ""
+									s.addProj.syncEpoch++
+									s.addProj.mu.Unlock()
+									s.bumpModal()
+								})
+							})
+
+							// Inline mkdir row
+							if creatingDir {
+								ui.Row().Style(
+									style.Width(style.Fill),
+									style.Gap(6),
+									style.Align(style.Center),
+									style.Padding(6, 8),
+									style.Radius(8),
+									style.Background(p.WellBg),
+									style.BorderWidth(1),
+									style.BorderColor(p.Border),
+								).Children(func() {
+									ui.TextInput(newDirSig).
+										Placeholder("输入新文件夹名称…").
+										OnChange(func() {
+											val := newDirSig.Peek()
+											s.addProj.mu.Lock()
+											s.addProj.newDirName = val
+											s.addProj.mu.Unlock()
+										}).
+										OnSubmit(func() {
+											s.createAddProjectSubdir()
+										}).
+										Key(fmt.Sprintf("add-proj-mkdir-in-%d", epoch)).
+										Style(style.Grow(1), style.MinWidth(0)).
+										Label("新文件夹名称")
+
+									okDir := ui.ButtonBase().Key("add-proj-mkdir-ok").
+										Style(
+											style.Height(28),
+											style.Padding(0, 10),
+											style.Radius(6),
+											style.Background(p.Orange),
+											style.Align(style.Center),
+											style.Cursor(style.CursorPointer),
+											style.Disabled(style.Opacity(0.5)),
+										).
+										Label("确认新建文件夹").
+										Disabled(func() bool {
+											return submittingDir || strings.TrimSpace(newDirSig.Get()) == ""
+										})
+									okDir.Children(func() {
+										lbl := "创建"
+										if submittingDir {
+											lbl = "创建中…"
+										}
+										ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(p.SubmitInk))
+									})
+									okDir.OnClick(func() {
+										s.createAddProjectSubdir()
+									})
+
+									cancelDir := ui.ButtonBase().Key("add-proj-mkdir-cancel").
+										Style(
+											style.Height(28),
+											style.Padding(0, 8),
+											style.Radius(6),
+											style.Background(p.CardBg),
+											style.BorderWidth(1),
+											style.BorderColor(p.Border),
+											style.Align(style.Center),
+											style.Cursor(style.CursorPointer),
+											style.Hover(style.Background(p.CardHover)),
+										).
+										Label("取消新建文件夹")
+									cancelDir.Children(func() {
+										ui.Text("取消").Style(style.FontSize(11.5), style.TextColor(p.Muted))
+									})
+									cancelDir.OnClick(func() {
+										s.addProj.mu.Lock()
+										s.addProj.creatingDir = false
+										s.addProj.newDirName = ""
+										s.addProj.syncEpoch++
+										s.addProj.mu.Unlock()
+										s.bumpModal()
+									})
+								})
+							}
+
+							// Path navigation bar
+							ui.Row().Style(style.Width(style.Fill), style.Gap(5), style.Align(style.Center)).Children(func() {
+								upAttrs := []style.Attr{
+									style.Height(32),
+									style.Padding(0, 8),
+									style.Radius(7),
+									style.Background(p.WellBg),
+									style.BorderWidth(1),
+									style.BorderColor(p.Border),
+									style.Align(style.Center),
+									style.Cursor(style.CursorPointer),
+								}
+								if parentPath != "" {
+									upAttrs = append(upAttrs, style.Hover(style.Background(p.CardHover), style.BorderColor(p.BorderStrong)))
+								}
+								upBtn := ui.ButtonBase().Key("add-proj-up").
+									Style(upAttrs...).
+									Label("返回上一级").
+									Tooltip("返回上一级目录").
+									Disabled(parentPath == "" || loadingTree)
+								upBtn.Children(func() {
+									ui.Text("↑ 上级").Style(style.FontSize(11.5), style.TextColor(p.Ink), style.SingleLine(true))
+								})
+								upBtn.OnClick(func() {
+									if parentPath != "" {
+										s.selectAddProjectFolder(parentPath)
+										s.loadAddProjectDirectory(connID, parentPath)
+									}
+								})
+
+								ui.TextInput(pathSig).
+									Placeholder("输入或浏览服务器绝对路径…").
+									OnChange(func() {
+										val := pathSig.Peek()
+										var autoName string
+										s.addProj.mu.Lock()
+										s.addProj.pathInput = val
+										s.addProj.selectedPath = strings.TrimSpace(val)
+										if !s.addProj.projectNameCustomized {
+											if base := folderBasename(val); base != "" {
+												s.addProj.projectName = base
+												autoName = base
+											}
+										}
+										s.addProj.mu.Unlock()
+										if autoName != "" && nameSig.Peek() != autoName {
+											nameSig.Set(autoName)
+										}
+									}).
+									OnSubmit(func() {
+										s.loadAddProjectDirectory(connID, pathSig.Peek())
+									}).
+									Key(fmt.Sprintf("add-proj-path-%d", epoch)).
+									Style(style.Grow(1), style.MinWidth(0)).
+									Label("项目路径")
+
+								goBtn := ui.ButtonBase().Key("add-proj-go").
+									Style(
+										style.Height(32),
+										style.Padding(0, 10),
+										style.Radius(7),
+										style.Background(p.WellBg),
+										style.BorderWidth(1),
+										style.BorderColor(p.Border),
+										style.Align(style.Center),
+										style.Cursor(style.CursorPointer),
+										style.Hover(style.Background(p.CardHover), style.BorderColor(p.BorderStrong)),
+									).
+									Label("前往目录").
+									Disabled(loadingTree)
+								goBtn.Children(func() {
+									ui.Text("前往").Style(style.FontSize(11.5), style.FontWeight(560), style.TextColor(p.Ink))
+								})
+								goBtn.OnClick(func() {
+									s.loadAddProjectDirectory(connID, pathSig.Peek())
+								})
+
+								refBtn := ui.ButtonBase().Key("add-proj-refresh").
+									Style(
+										style.Width(32),
+										style.Height(32),
+										style.Radius(7),
+										style.Background(p.WellBg),
+										style.BorderWidth(1),
+										style.BorderColor(p.Border),
+										style.Align(style.Center),
+										style.Justify(style.Center),
+										style.Cursor(style.CursorPointer),
+										style.Hover(style.Background(p.CardHover), style.BorderColor(p.BorderStrong)),
+									).
+									Label("刷新目录").
+									Tooltip("刷新当前目录").
+									Disabled(loadingTree)
+								refBtn.Children(func() {
+									if ic := theme.Icon("refresh"); ic != nil {
+										ui.Icon(ic).Style(style.FontSize(13), style.TextColor(p.Muted))
+									}
+								})
+								refBtn.OnClick(func() {
+									s.loadAddProjectDirectory(connID, currentPath)
+								})
+							})
+
+							// Windows drive chips
+							if len(drives) > 0 {
+								ui.Row().Style(style.Width(style.Fill), style.Gap(5), style.Wrap(true), style.Align(style.Center)).Children(func() {
+									ui.Text("磁盘:").Style(style.FontSize(11), style.TextColor(p.Muted))
+									for _, drv := range drives {
+										d := drv
+										activeDrv := strings.HasPrefix(strings.ToLower(currentPath), strings.ToLower(strings.TrimRight(d, `\/`)))
+										chipAttrs := []style.Attr{
+											style.Height(22),
+											style.Padding(0, 7),
+											style.Radius(5),
+											style.Align(style.Center),
+											style.Cursor(style.CursorPointer),
+											style.BorderWidth(1),
+										}
+										if activeDrv {
+											chipAttrs = append(chipAttrs, style.Background(p.SelectedBg), style.BorderColor(p.Orange))
+										} else {
+											chipAttrs = append(chipAttrs, style.Background(p.WellBg), style.BorderColor(p.Border), style.Hover(style.Background(p.CardHover), style.BorderColor(p.BorderStrong)))
+										}
+										chip := ui.ButtonBase().Key("add-proj-drv-" + d).
+											Style(chipAttrs...).
+											Label("磁盘 " + d)
+										chip.Children(func() {
+											fg := p.Ink
+											if activeDrv {
+												fg = p.Orange
+											}
+											ui.Text(d).Style(style.FontSize(11), style.Font("monospace"), style.TextColor(fg))
+										})
+										chip.OnClick(func() {
+											s.loadAddProjectDirectory(connID, d)
+										})
+									}
+								})
+							}
+
+							// Directory list container
+							ui.Box().
+								Style(style.Width(style.Fill), style.Height(168), style.Radius(8), style.Background(p.WellBg), style.BorderWidth(1), style.BorderColor(p.Border), style.Padding(4)).
+								Children(func() {
+									if loadingTree {
+										ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+											ui.Text("正在加载目录列表…").Style(style.FontSize(12), style.TextColor(p.Muted))
+										})
+									} else if treeError != "" {
+										ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(10), style.Align(style.Center), style.Justify(style.Center), style.Gap(6)).Children(func() {
+											ui.Text(treeError).Style(style.FontSize(11.5), style.TextColor(p.Red))
+										})
+									} else if len(dirItems) == 0 {
+										ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(10), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+											msg := "当前目录下没有子文件夹，可直接使用当前目录"
+											if currentPath == "" {
+												msg = "输入路径并点击「前往」浏览目录"
+											}
+											ui.Text(msg).Style(style.FontSize(11.5), style.TextColor(p.Muted))
+										})
+									} else {
+										ui.ScrollView().Key("add-proj-dir-scroll").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+											ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+												for _, item := range dirItems {
+													it := item
+													isSel := workspaceKeyExact(selectedPath) == workspaceKeyExact(it.Path)
+													rowAttrs := []style.Attr{
+														style.Width(style.Fill),
+														style.Height(30),
+														style.Padding(0, 6),
+														style.Gap(6),
+														style.Radius(6),
+														style.Align(style.Center),
+													}
+													if isSel {
+														rowAttrs = append(rowAttrs,
+															style.Background(p.SelectedBg),
+															style.BorderWidth(1),
+															style.BorderColor(p.Orange),
+														)
+													} else {
+														rowAttrs = append(rowAttrs, style.Hover(style.Background(p.CardHover)))
+													}
+													row := ui.Row().Key("add-proj-dir-" + it.Path).Style(rowAttrs...)
+													row.Children(func() {
+														pickBtn := ui.ButtonBase().Key("add-proj-pick-"+it.Path).
+															Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Gap(6), style.Align(style.Center), style.Cursor(style.CursorPointer)).
+															Label("选择目录 " + it.Name)
+														pickBtn.Children(func() {
+															if ic := theme.Icon("folder"); ic != nil {
+																fg := p.Muted
+																if isSel {
+																	fg = p.Orange
+																}
+																ui.Icon(ic).Style(style.FontSize(13.5), style.TextColor(fg), style.NoShrink(true))
+															}
+															txtWeight := style.Weight(400)
+															if isSel {
+																txtWeight = 620
+															}
+															ui.Text(it.Name).Style(style.FontSize(12.5), style.FontWeight(txtWeight), style.TextColor(p.Ink), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+														})
+														pickBtn.OnClick(func() {
+															s.selectAddProjectFolder(it.Path)
+														})
+
+														enterBtn := ui.ButtonBase().Key("add-proj-enter-"+it.Path).
+															Style(
+																style.Height(22),
+																style.Padding(0, 7),
+																style.Radius(5),
+																style.Background(p.CardBg),
+																style.BorderWidth(1),
+																style.BorderColor(p.Border),
+																style.Align(style.Center),
+																style.Cursor(style.CursorPointer),
+																style.NoShrink(true),
+																style.Hover(style.Background(p.CardHover), style.BorderColor(p.BorderStrong)),
+															).
+															Label("进入 " + it.Name)
+														enterBtn.Children(func() {
+															ui.Text("进入").Style(style.FontSize(11), style.TextColor(p.Muted))
+														})
+														enterBtn.OnClick(func() {
+															s.selectAddProjectFolder(it.Path)
+															s.loadAddProjectDirectory(connID, it.Path)
+														})
+													})
+												}
+											})
+										})
+									}
+								})
+
+							// Selected path confirmation strip
+							selectedDisplay := func() string {
+								if v := strings.TrimSpace(pathSig.Get()); v != "" {
+									return v
+								}
+								return strings.TrimSpace(selectedPath)
+							}
+							ui.Show(func() bool { return selectedDisplay() != "" }, func() {
+								ui.Row().Style(
+									style.Width(style.Fill),
+									style.Padding(6, 9),
+									style.Gap(6),
+									style.Radius(7),
+									style.Background(p.WellBg),
+									style.BorderWidth(1),
+									style.BorderColor(p.Border),
+									style.Align(style.Center),
+								).Children(func() {
+									ui.Text("已选目录:").Style(style.FontSize(11), style.FontWeight(600), style.TextColor(p.Muted), style.NoShrink(true))
+									ui.Text(selectedDisplay).Style(style.FontSize(11.5), style.Font("monospace"), style.TextColor(p.Ink), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+								})
+							})
+						})
+
+						// 3. Project display name
+						ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
+							stepLabel := "3. 项目展示名称"
+							placeholder := "例如：astrorder"
+							if isOffice {
+								stepLabel = "2. 工作空间名称"
+								placeholder = "例如：我的工作文档"
+							}
+							ui.Text(stepLabel).Style(style.FontSize(12), style.FontWeight(620), style.TextColor(p.Ink))
+							ui.TextInput(nameSig).
+								Placeholder(placeholder).
+								OnChange(func() {
+									val := nameSig.Peek()
+									s.addProj.mu.Lock()
+									s.addProj.projectName = val
+									s.addProj.projectNameCustomized = strings.TrimSpace(val) != ""
+									s.addProj.mu.Unlock()
+								}).
+								Key(fmt.Sprintf("add-proj-name-%d", epoch)).
+								Style(style.Width(style.Fill)).
+								Label(stepLabel)
+						})
+
+						// 4. Initial Agent selector
+						ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
+							stepLabel := "4. 初始智能体"
+							if isOffice {
+								stepLabel = "3. 默认 AI 助手"
+							}
+							ui.Text(stepLabel).Style(style.FontSize(12), style.FontWeight(620), style.TextColor(p.Ink))
+
+							if len(agentChoices) == 0 {
+								ui.Row().Style(style.Width(style.Fill), style.Padding(9, 10), style.Gap(8), style.Radius(8), style.Background(p.WellBg), style.BorderWidth(1), style.BorderColor(p.Red), style.Align(style.Center)).Children(func() {
+									if ic := theme.Icon("alert-triangle"); ic != nil {
+										ui.Icon(ic).Style(style.FontSize(14), style.TextColor(p.Red), style.NoShrink(true))
+									}
+									ui.Text("当前环境下暂无就绪的可用智能体，请先在设置中启用或连接智能体。").Style(style.FontSize(11.5), style.TextColor(p.Red))
+								})
+							} else {
+								agSig := ui.NewSignal(effectiveAgentID).OwnedWrite()
+								agMounted := false
+								ui.Watch(agSig.Get, func(next, _ string) {
+									if !agMounted {
+										agMounted = true
+										return
+									}
+									if next != effectiveAgentID {
+										s.addProj.mu.Lock()
+										s.addProj.selectedAgentID = next
+										s.addProj.mu.Unlock()
+										s.bumpModal()
+									}
+								})
+
+								sel := ui.SelectBase(agSig)
+								curAg := agentChoices[0]
+								for _, ag := range agentChoices {
+									if ag.ID == effectiveAgentID {
+										curAg = ag
+										break
+									}
+								}
+								sel.Trigger.Key("add-proj-agent-sel").
+									Style(
+										style.Width(style.Fill),
+										style.Height(34),
+										style.Padding(0, 10),
+										style.Gap(6),
+										style.Radius(8),
+										style.Background(p.WellBg),
+										style.BorderWidth(1),
+										style.BorderColor(p.Border),
+										style.Align(style.Center),
+										style.Justify(style.SpaceBetween),
+										style.Cursor(style.CursorPointer),
+										style.Hover(style.Background(p.CardHover), style.BorderColor(p.BorderStrong)),
+									).
+									Label(stepLabel).
+									Children(func() {
+										ui.Row().Style(style.Gap(7), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
+											if bmp := theme.AgentBrandBitmap(curAg.Kind, p.Dark); bmp != nil {
+												ui.Image(bmp).Fit(ui.Contain).Style(style.Width(15), style.Height(15), style.NoShrink(true))
+											}
+											ui.Text(formatAddProjectAgentLabel(curAg)).Style(style.FontSize(12.5), style.TextColor(p.Ink), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+										})
+										if ic := theme.Icon("chevron-down"); ic != nil {
+											ui.Icon(ic).Style(style.FontSize(12), style.TextColor(p.Muted), style.NoShrink(true))
+										}
+									})
+								sel.Popup(func(pop ui.Element) {
+									pop.Style(
+										style.Margin(4, 0, 0, 0),
+										style.MinWidth(280),
+										style.Padding(4),
+										style.Radius(10),
+										style.Background(p.CardBg),
+										style.BorderWidth(1),
+										style.BorderColor(p.BorderStrong),
+									)
+									for _, ag := range agentChoices {
+										chosen := ag.ID == effectiveAgentID
+										itemBg := style.Transparent
+										if chosen {
+											itemBg = p.SelectedBg
+										}
+										it := sel.Item(ag.ID).Style(
+											style.Padding(7, 10),
+											style.Radius(6),
+											style.Gap(7),
+											style.Align(style.Center),
+											style.Cursor(style.CursorPointer),
+											style.Background(itemBg),
+											style.Hover(style.Background(p.CardHover)),
+											style.Focused(style.Background(p.CardHover)),
+										)
+										it.Children(func() {
+											if bmp := theme.AgentBrandBitmap(ag.Kind, p.Dark); bmp != nil {
+												ui.Image(bmp).Fit(ui.Contain).Style(style.Width(15), style.Height(15), style.NoShrink(true))
+											}
+											txtColor := p.Ink
+											txtWeight := style.Weight(400)
+											if chosen {
+												txtColor = p.Orange
+												txtWeight = 600
+											}
+											ui.Text(formatAddProjectAgentLabel(ag)).Style(
+												style.FontSize(12.5),
+												style.FontWeight(txtWeight),
+												style.TextColor(txtColor),
+												style.SingleLine(true),
+												style.Grow(1),
+											)
+											if chosen {
+												if ic := theme.Icon("check"); ic != nil {
+													ui.Icon(ic).Style(style.FontSize(12), style.TextColor(p.Orange), style.NoShrink(true))
+												}
+											}
+										})
+									}
+								})
+							}
+						})
 					})
 				})
 			})
 
-		if submitError != "" {
-			ui.Row(c).FillWidth().Padding(8, 10).Gap(6).Radius(8).Background(p.WellBg).Border(1, p.Red).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, submitError).FontSize(11.5).TextColor(p.Red)
-			})
-		}
+		// Submit error + Footer actions
+		ui.Dynamic(func() {
+			s.modalRev().Track()
+			p := s.modalPalette()
+			snap := s.modalSnapshot(c)
 
-		// Footer actions
-		ui.Row(c).FillWidth().Justify(ui.End).Gap(8).MarginTop(2).Children(func() {
-			cancelBtn := ui.ButtonBase(c.Key("add-proj-cancel")).
-				Height(32).
-				Padding(0, 14).
-				Radius(8).
-				Background(p.CardBg).
-				Border(1, p.Border).
-				AlignItems(ui.Center).
-				Cursor(ui.CursorPointer).
-				Label("取消新增项目").
-				Disabled(submitting)
-			if cancelBtn.Hovered() {
-				cancelBtn.Background(p.CardHover)
-			}
-			cancelBtn.Children(func() {
-				ui.Text(c, "取消").FontSize(12.5).TextColor(p.Ink)
-			})
-			if cancelBtn.Clicked() {
-				open = false
+			s.addProj.mu.Lock()
+			spaceKind := s.addProj.spaceKind
+			connID := s.addProj.connectionID
+			selectedPath := s.addProj.selectedPath
+			selectedAgentID := s.addProj.selectedAgentID
+			submitting := s.addProj.submitting
+			submitError := s.addProj.submitError
+			s.addProj.mu.Unlock()
+
+			isOffice := spaceKind == "office"
+			_, effectiveAgentID := s.resolveAddProjectAgents(&snap, spaceKind, connID, selectedAgentID)
+
+			if submitError != "" {
+				ui.Row().Style(style.Width(style.Fill), style.Padding(8, 10), style.Gap(6), style.Radius(8), style.Background(p.WellBg), style.BorderWidth(1), style.BorderColor(p.Red), style.Align(style.Center)).Children(func() {
+					ui.Text(submitError).Style(style.FontSize(11.5), style.TextColor(p.Red))
+				})
 			}
 
-			canSubmit := !submitting && (strings.TrimSpace(selectedPath) != "" || strings.TrimSpace(pathInput) != "") && effectiveAgentID != ""
-			submitLabel := "确定创建项目"
-			if isOffice {
-				submitLabel = "创建办公空间"
-			}
-			if submitting {
-				submitLabel = "创建中…"
-			}
-			okBtn := ui.ButtonBase(c.Key("add-proj-submit")).
-				Height(32).
-				Padding(0, 16).
-				Radius(8).
-				Background(p.Orange).
-				AlignItems(ui.Center).
-				Cursor(ui.CursorPointer).
-				Label(submitLabel).
-				Disabled(!canSubmit)
-			if !canSubmit {
-				okBtn.Opacity(0.5)
-			}
-			okBtn.Children(func() {
-				ui.Text(c, submitLabel).FontSize(12.5).FontWeight(620).TextColor(p.SubmitInk)
+			ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(8), style.Margin(2, 0, 0, 0)).Children(func() {
+				cancelBtn := ui.ButtonBase().Key("add-proj-cancel").
+					Style(
+						style.Height(32),
+						style.Padding(0, 14),
+						style.Radius(8),
+						style.Background(p.CardBg),
+						style.BorderWidth(1),
+						style.BorderColor(p.Border),
+						style.Align(style.Center),
+						style.Cursor(style.CursorPointer),
+						style.Hover(style.Background(p.CardHover)),
+					).
+					Label("取消新增项目").
+					Disabled(submitting)
+				cancelBtn.Children(func() {
+					ui.Text("取消").Style(style.FontSize(12.5), style.TextColor(p.Ink))
+				})
+				cancelBtn.OnClick(func() {
+					s.addProj.mu.Lock()
+					if !s.addProj.submitting {
+						s.addProj.open = false
+					}
+					s.addProj.mu.Unlock()
+					s.bumpModal()
+				})
+
+				canSubmitTrack := func() bool {
+					if submitting || effectiveAgentID == "" {
+						return false
+					}
+					return strings.TrimSpace(pathSig.Get()) != "" || strings.TrimSpace(selectedPath) != ""
+				}
+				canSubmitPeek := func() bool {
+					if submitting || effectiveAgentID == "" {
+						return false
+					}
+					return strings.TrimSpace(pathSig.Peek()) != "" || strings.TrimSpace(selectedPath) != ""
+				}
+				submitLabel := "确定创建项目"
+				if isOffice {
+					submitLabel = "创建办公空间"
+				}
+				if submitting {
+					submitLabel = "创建中…"
+				}
+				okBtn := ui.ButtonBase().Key("add-proj-submit").
+					Style(
+						style.Height(32),
+						style.Padding(0, 16),
+						style.Radius(8),
+						style.Background(p.Orange),
+						style.Align(style.Center),
+						style.Cursor(style.CursorPointer),
+						style.Disabled(style.Opacity(0.5)),
+					).
+					Label(submitLabel).
+					Disabled(func() bool { return !canSubmitTrack() })
+				okBtn.Children(func() {
+					ui.Text(submitLabel).Style(style.FontSize(12.5), style.FontWeight(620), style.TextColor(p.SubmitInk))
+				})
+				okBtn.OnClick(func() {
+					if canSubmitPeek() {
+						s.submitAddProject(effectiveAgentID)
+					}
+				})
 			})
-			if okBtn.Clicked() && canSubmit {
-				s.submitAddProject(effectiveAgentID)
-			}
 		})
 	})
-
-	if !open && !submitting {
-		s.addProj.mu.Lock()
-		s.addProj.open = false
-		s.addProj.mu.Unlock()
-	}
 }
 
 func (s *Sidebar) resetAndReloadAddProjectConn(nextConn string) {
@@ -1331,7 +1578,9 @@ func (s *Sidebar) resetAndReloadAddProjectConn(nextConn string) {
 	s.addProj.newDirName = ""
 	s.addProj.treeError = ""
 	s.addProj.selectedAgentID = ""
+	s.addProj.syncEpoch++
 	s.addProj.mu.Unlock()
+	s.requestModalRepaint()
 	s.loadAddProjectDirectory(nextConn, "")
 }
 
@@ -1344,7 +1593,9 @@ func (s *Sidebar) selectAddProjectFolder(folderPath string) {
 			s.addProj.projectName = base
 		}
 	}
+	s.addProj.syncEpoch++
 	s.addProj.mu.Unlock()
+	s.bumpModal()
 }
 
 func formatAddProjectAgentLabel(ag api.Agent) string {

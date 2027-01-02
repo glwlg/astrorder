@@ -6,11 +6,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
 
+	"astrorder.dev/mygo/internal/bridge"
 	"astrorder.dev/mygo/internal/state"
 )
 
@@ -146,6 +148,22 @@ func (v *View) downloadFileLink(snap viewSnapshot, fullPath string) {
 	name := baseNameOfPath(fullPath)
 	if name == "" {
 		name = "download.bin"
+	}
+	if runtime.GOOS == "js" {
+		if v.client == nil {
+			v.store.PushToast("离线模式下无法下载文件", state.ToastWarning, 3*time.Second)
+			v.invalidate()
+			return
+		}
+		baseURL, tok := v.client.Endpoint()
+		dlURL := bridge.BuildRawFileDownloadURL(baseURL, fullPath, snap.Session.ID, snap.Session.ConnectionID, tok)
+		if err := bridge.TriggerBrowserDownloadURL(dlURL, name); err != nil {
+			v.store.PushToast("下载文件失败："+err.Error(), state.ToastError, 4*time.Second)
+		} else {
+			v.store.PushToast("已开始下载："+name, state.ToastSuccess, 2500*time.Millisecond)
+		}
+		v.invalidate()
+		return
 	}
 	go func() {
 		var stagedPath string

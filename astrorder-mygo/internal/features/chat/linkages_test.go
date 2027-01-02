@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"context"
 	"encoding/json"
 	"image/png"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
@@ -306,6 +308,7 @@ func TestExtractMessageLinkagesAndClassifiers(t *testing.T) {
 }
 
 func TestDBXSQLExecutionAndPluginLinkagesEndToEndUI(t *testing.T) {
+	ui.TakeTurn(t)
 	var (
 		mu              sync.Mutex
 		execReqs        []api.DBXExecRequest
@@ -567,32 +570,43 @@ func TestDBXSQLExecutionAndPluginLinkagesEndToEndUI(t *testing.T) {
 	// Dedicated harness that invokes ensureMarkdownOptions + configureMarkdownLinkages +
 	// markdown.View + renderMessageLinkages + renderNoosphereSyncReceipt so this test verifies
 	// every linkage end-to-end both before and after chat/stream.go hooks are wired.
-	renderLinkageView := func(c *ui.Context) {
+	renderLinkageView := func() {
+		c := ui.Current()
+		v.bindContexts(c)
 		p := theme.For(false)
 		c.SetTheme(theme.UITheme(false))
 		snap := v.snapshot()
-		v.ensureMarkdownOptions(c, p, &snap)
+		v.ensureMarkdownOptions(p, &snap)
 		v.configureMarkdownLinkages()
 		parsed := parseAssistantMessageBody(msg, snap.Session)
 
-		ui.Scroll(c.Key("linkage-test-scroll")).Fill().Background(p.CanvasBg).Children(func() {
-			ui.Column(c).WidthPercent(100).Padding(20, 28).Gap(12).Children(func() {
-				markdown.View(c, parsed.CleanText, &v.mdOpts)
-				v.renderMessageLinkages(c, p, &snap, msg, parsed)
-				v.renderNoosphereSyncReceipt(c, p, msg.ID, &noosphereSyncReceipt{
-					EntitiesCount:  2,
-					PrimaryRealmID: "realm_commerce",
-					EntityRefs: []noosphereSyncEntityRef{
-						{ID: "ent_orders_engine", Label: "订单引擎", RealmID: "realm_commerce"},
-						{ID: "ent_risk_limit", Label: "风控限流", RealmID: "realm_commerce"},
-					},
+		ui.ScrollView().Key("linkage-test-scroll").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.CanvasBg)).Children(func() {
+			ui.Column().Style(style.Width(style.Percent(100)), style.Padding(20, 28), style.Gap(12)).Children(func() {
+				markdown.View(parsed.CleanText, &v.mdOpts)
+				ui.Dynamic(func() {
+					_ = v.store.RevSig().Get()
+					v.linkagesRev.Track()
+					v.streamRev.Track()
+					v.localRev.Track()
+					curSnap := v.snapshot()
+					curP := theme.For(curSnap.Dark)
+					v.renderMessageLinkages(curP, &curSnap, msg, parsed)
+					v.renderNoosphereSyncReceipt(curP, msg.ID, &noosphereSyncReceipt{
+						EntitiesCount:  2,
+						PrimaryRealmID: "realm_commerce",
+						EntityRefs: []noosphereSyncEntityRef{
+							{ID: "ent_orders_engine", Label: "订单引擎", RealmID: "realm_commerce"},
+							{ID: "ent_risk_limit", Label: "风控限流", RealmID: "realm_commerce"},
+						},
+					})
+					v.renderFooterLinkageActions(curP, msg.ID, parsed.CleanText)
 				})
-				v.renderFooterLinkageActions(c, p, msg.ID, parsed.CleanText)
 			})
 		})
 	}
 
 	tt := ui.NewTester(renderLinkageView, 1280, 1020)
+	t.Cleanup(tt.Close)
 	rt := linkagesFor(v)
 
 	// Wait for DBX project binding hydration.
@@ -844,7 +858,7 @@ func TestDBXSQLExecutionAndPluginLinkagesEndToEndUI(t *testing.T) {
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	v.fillBastionTerminal(nil, bSessions[0], "uptime")
+	v.fillBastionTerminal(bSessions[0], "uptime")
 	deadline = time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		mu.Lock()
@@ -882,14 +896,16 @@ func TestDBXSQLExecutionAndPluginLinkagesEndToEndUI(t *testing.T) {
 		t.Fatalf("expected drawio inline preview handoff, got %q", selPath)
 	}
 
-	// 10. Verify REAL chat.View.Render(c) live integration (with @chat-scroll-perf's 3 hooks)!
+	// 10. Verify REAL chat.View.Render() live integration!
 	st.Navigate(state.RouteChat, "")
 	st.SetCollabStageCollapsed(true)
-	fullTT := ui.NewTester(func(c *ui.Context) {
+	fullTT := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		v.Render(c)
-		v.RenderOverlays(c)
+		v.Render()
+		v.RenderOverlays()
 	}, 1280, 960)
+	t.Cleanup(fullTT.Close)
 	fullTT.Frame()
 	fullTT.Frame()
 	for _, want := range []string{"Orders Analytics PG · commerce_prod", "执行 SQL", "执行成功", "华东大区", "¥486,920.00", "交付执行清单 · 3 步 SQL", "按序串行执行", "GitLab Pipeline #9042"} {
@@ -910,5 +926,131 @@ func TestDBXSQLExecutionAndPluginLinkagesEndToEndUI(t *testing.T) {
 			t.Fatalf("encode png: %v", err)
 		}
 		_ = f.Close()
+	}
+}
+
+func TestMarkdown10StreamRevealedOnLinkLoadImageAndCodeWrap(t *testing.T) {
+	ui.TakeTurn(t)
+	st, sess := makeSeededStore()
+
+	// 1. Live streaming markdown.Stream + md.Revealed() lifecycle
+	st.Update(func(s *state.State) {
+		key := sess.Key()
+		if cur, ok := s.Sessions[key]; ok {
+			cur.Status = "running"
+			s.Sessions[key] = cur
+		}
+		s.Messages[key] = []api.Message{
+			{ID: "u-s1", AgentID: sess.AgentID, SessionID: sess.ID, Role: "user", Kind: "message", Text: "流式测试"},
+			{ID: "a-s1", AgentID: sess.AgentID, SessionID: sess.ID, Role: "assistant", Kind: "message", Text: "第一段输出\n\n```go\nconst longLine = \"0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz\"\n"},
+		}
+		s.StreamingMessageIDs[key] = map[string]bool{"a-s1": true}
+	})
+
+	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(makeTinyPNG(t))
+	}))
+	defer imgSrv.Close()
+
+	client := api.NewClientWithHTTP(imgSrv.URL, "tok", imgSrv.Client())
+	v := New(st, client, Callbacks{})
+	defer resetLinkagesForTest(v)
+
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		c.SetTheme(theme.UITheme(false))
+		v.Render()
+		v.RenderOverlays()
+	}, 1280, 900)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	tt.Advance(150 * time.Millisecond)
+
+	// Finish stream -> closing fence arrives + reveal finishes -> footer & wrap toggle active.
+	st.Update(func(s *state.State) {
+		key := sess.Key()
+		if cur, ok := s.Sessions[key]; ok {
+			cur.Status = "idle"
+			s.Sessions[key] = cur
+		}
+		s.Messages[key][1].Text = "第一段输出\n\n```go\nconst longLine = \"0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz\"\n```\n\n参考 [官方文档](https://example.com/docs) 全部完成。"
+		delete(s.StreamingMessageIDs, key)
+	})
+	tt.Frame()
+	tt.Advance(2 * time.Second)
+	tt.Frame()
+
+	if !tt.HasText("全部完成。") {
+		t.Fatalf("expected completed streamed markdown text, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("换行") {
+		t.Fatalf("expected code block 换行 toggle button, texts=%v", tt.Texts())
+	}
+
+	// 2. Toggle code block Wrap <-> Scroll while keeping ShareSelection intact
+	if err := tt.Click("换行"); err != nil {
+		t.Fatalf("click 换行 failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("滚动") {
+		t.Fatalf("expected wrap button flipped to 滚动, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("滚动"); err != nil {
+		t.Fatalf("click 滚动 failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("换行") {
+		t.Fatalf("expected wrap button flipped back to 换行, texts=%v", tt.Texts())
+	}
+
+	// 3. OnLink bool contract: clicking external link opens via bridge.OpenExternal -> c.OpenURL;
+	// #anchor -> false (framework handles), unsafe/http/file -> true.
+	if err := tt.Click("官方文档"); err != nil {
+		t.Fatalf("click markdown external link failed: %v", err)
+	}
+	tt.Frame()
+	if urls := tt.OpenedURLs(); len(urls) == 0 || urls[len(urls)-1] != "https://example.com/docs" {
+		t.Fatalf("expected OpenedURLs to contain https://example.com/docs, got %v", urls)
+	}
+	if v.mdOpts.OnLink == nil {
+		t.Fatal("expected v.mdOpts.OnLink initialized")
+	}
+	if handled := v.mdOpts.OnLink("#section-heading"); handled {
+		t.Fatal("expected OnLink(#section-heading) to return false so framework scrolls to anchor")
+	}
+	if handled := v.mdOpts.OnLink("javascript:alert(1)"); !handled {
+		t.Fatal("expected OnLink(javascript:...) to return true (suppressed)")
+	}
+	if handled := v.mdOpts.OnLink("https://example.com/docs"); !handled {
+		t.Fatal("expected OnLink(https://...) to return true")
+	}
+	if handled := v.mdOpts.OnLink("internal/features/chat/linkages.go:42"); !handled {
+		t.Fatal("expected OnLink(local file) to return true")
+	}
+
+	// 4. LoadImage(ctx, url) loads image cleanly and respects canceled ctx
+	if v.mdOpts.LoadImage == nil {
+		t.Fatal("expected v.mdOpts.LoadImage initialized")
+	}
+	src, err := v.mdOpts.LoadImage(context.Background(), imgSrv.URL+"/pic.png")
+	if err != nil || src == nil {
+		t.Fatalf("LoadImage valid URL failed: src=%v err=%v", src, err)
+	}
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := v.mdOpts.LoadImage(canceledCtx, imgSrv.URL+"/uncached-canceled.png"); err == nil {
+		t.Fatal("expected LoadImage with canceled context to return error")
+	}
+
+	// 5. Verify zero 1.0 reactive diagnostics violations
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Fatalf("unexpected owned writes: %v", ow)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("unexpected static effects: %v", se)
 	}
 }

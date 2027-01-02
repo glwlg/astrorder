@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo/ui"
+	_ "golang.org/x/image/webp"
 
 	"astrorder.dev/mygo/resources/icons"
 )

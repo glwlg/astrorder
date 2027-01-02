@@ -1,8 +1,12 @@
 package collab
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
 	"image/png"
 	"math"
 	"net/http"
@@ -537,6 +541,30 @@ func makeSeededCollabStore(dark bool) *state.Store {
 	return st
 }
 
+func assertNoReactivityIssues(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked signal reads (%d): %v", len(u), u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("unexpected owned-signal writes (%d): %v", len(w), w)
+	}
+	if s := tt.StaticEffects(); len(s) > 0 {
+		t.Errorf("unexpected static effects (%d): %v", len(s), s)
+	}
+}
+
+func newCollabTester(t *testing.T, view func(), w, h int) *ui.Tester {
+	t.Helper()
+	ui.TakeTurn(t)
+	tt := ui.NewTester(view, float32(w), float32(h))
+	t.Cleanup(func() {
+		assertNoReactivityIssues(t, tt)
+		tt.Close()
+	})
+	return tt
+}
+
 func waitUntil(t *testing.T, tt *ui.Tester, desc string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
@@ -584,9 +612,10 @@ func TestAllFiveTabsLightAndDarkThemes(t *testing.T) {
 			page := NewPage(store, client, Callbacks{})
 			defer page.Close()
 
-			tt := ui.NewTester(func(c *ui.Context) {
+			tt := newCollabTester(t, func() {
+				c := ui.Current()
 				c.SetTheme(theme.UITheme(tc.dark))
-				page.View(c)
+				page.View()
 			}, 1440, 1100)
 
 			// 1. Bots tab (default)
@@ -652,9 +681,10 @@ func TestBotsTabCRUDPersonaSecretsAndSessionJump(t *testing.T) {
 	})
 	defer page.Close()
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newCollabTester(t, func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.View(c)
+		page.View()
 	}, 1440, 1600)
 
 	waitUntil(t, tt, "initial bots loaded", func() bool {
@@ -663,11 +693,13 @@ func TestBotsTabCRUDPersonaSecretsAndSessionJump(t *testing.T) {
 
 	// 0. Search filtering hides non-matching bots and restores when cleared
 	page.botSearch = "公众号"
+	page.bump()
 	tt.Frame()
 	if tt.HasText("代码评审专员") && !tt.HasText("公众号发布助手") {
 		t.Fatalf("expected search filter to match 公众号发布助手")
 	}
 	page.botSearch = ""
+	page.bump()
 	tt.Frame()
 
 	// 1. Switch to AGENTS.md tab, save persona & toggle preview
@@ -676,6 +708,7 @@ func TestBotsTabCRUDPersonaSecretsAndSessionJump(t *testing.T) {
 	}
 	tt.Frame()
 	page.botAgentsDraft = "# 角色定位\n更新后的架构审查规则与安全边界。"
+	page.bump()
 	tt.Frame()
 	if err := tt.Click("保存人设"); err != nil {
 		t.Fatalf("click 保存人设: %v", err)
@@ -739,6 +772,7 @@ func TestBotsTabCRUDPersonaSecretsAndSessionJump(t *testing.T) {
 	page.botCreateName = "自动化测试专员"
 	page.botCreateSlug = "qa-bot"
 	page.botCreateWorkspace = "/workspace/qa"
+	page.bump()
 	tt.Frame()
 	if err := tt.Click("确认创建"); err != nil {
 		t.Fatalf("click 确认创建: %v", err)
@@ -772,6 +806,7 @@ func TestBotsTabCRUDPersonaSecretsAndSessionJump(t *testing.T) {
 	}
 	tt.Frame()
 	page.botInvokePrompt = "巡检构建状态"
+	page.bump()
 	tt.Frame()
 	if err := tt.Click("派发任务"); err != nil {
 		t.Fatalf("click 派发任务: %v", err)
@@ -792,9 +827,10 @@ func TestGroupsAndCollabStageTab(t *testing.T) {
 	defer page.Close()
 	page.SetTab(TabGroups)
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newCollabTester(t, func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(true))
-		page.View(c)
+		page.View()
 	}, 1440, 1100)
 
 	waitUntil(t, tt, "group messages loaded", func() bool {
@@ -828,6 +864,7 @@ func TestGroupsAndCollabStageTab(t *testing.T) {
 
 	// Send group message via bottom composer
 	page.groupComposer = "@研发官 请合并最终回归结果"
+	page.bump()
 	tt.Frame()
 	if err := tt.Click("发送群消息"); err != nil {
 		t.Fatalf("click 发送群消息: %v", err)
@@ -869,14 +906,22 @@ func TestGroupsAndCollabStageTab(t *testing.T) {
 		t.Fatalf("click 停止: %v", err)
 	}
 	waitUntil(t, tt, "group stopped", func() bool {
-		return mock.hasHit("POST /api/v1/bot-groups/grp-new/stop")
+		page.mu.Lock()
+		busy := page.groupActionBusy
+		page.mu.Unlock()
+		return mock.hasHit("POST /api/v1/bot-groups/grp-new/stop") && busy == ""
 	})
+	tt.Frame()
 	if err := tt.Click("重试"); err != nil {
 		t.Fatalf("click 重试: %v", err)
 	}
 	waitUntil(t, tt, "group retried", func() bool {
-		return mock.hasHit("POST /api/v1/bot-groups/grp-new/retry")
+		page.mu.Lock()
+		busy := page.groupActionBusy
+		page.mu.Unlock()
+		return mock.hasHit("POST /api/v1/bot-groups/grp-new/retry") && busy == ""
 	})
+	tt.Frame()
 	if err := tt.Click("删除群聊"); err != nil {
 		t.Fatalf("click 删除群聊: %v", err)
 	}
@@ -900,9 +945,10 @@ func TestIMBridgeTabQRConfigBindingsAndQuickPush(t *testing.T) {
 	defer page.Close()
 	page.SetTab(TabIMBridge)
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newCollabTester(t, func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.View(c)
+		page.View()
 	}, 1440, 1800)
 
 	waitUntil(t, tt, "im-bridge overview loaded", func() bool {
@@ -950,13 +996,15 @@ func TestIMBridgeTabQRConfigBindingsAndQuickPush(t *testing.T) {
 	page.bindChannel = "wechat"
 	page.bindTargetID = "wx-user-88"
 	page.bindBotID = "bot-1"
+	page.bump()
 	tt.Frame()
 	if err := tt.Click("保存绑定"); err != nil {
 		t.Fatalf("click 保存绑定: %v", err)
 	}
 	waitUntil(t, tt, "binding upserted", func() bool {
-		return mock.hasHit("PUT /api/v1/ext/im-bridge/bindings") && tt.HasText("wx-user-88")
+		return mock.hasHit("PUT /api/v1/ext/im-bridge/bindings") && tt.HasText("删除绑定 wechat:wx-user-88")
 	})
+	tt.Frame()
 
 	if err := tt.Click("删除绑定 wechat:wx-user-88"); err != nil {
 		t.Fatalf("click 删除绑定: %v", err)
@@ -974,6 +1022,7 @@ func TestIMBridgeTabQRConfigBindingsAndQuickPush(t *testing.T) {
 	page.pushTarget = "998877"
 	page.pushText = "构建完成，请查收产物"
 	page.pushAttachmentID = "att-release-zip"
+	page.bump()
 	tt.Frame()
 	if err := tt.Click("立即推送"); err != nil {
 		t.Fatalf("click 立即推送: %v", err)
@@ -1004,9 +1053,10 @@ func TestShareInboxTabStatusPromoteDismissAndDelete(t *testing.T) {
 	defer page.Close()
 	page.SetTab(TabShare)
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newCollabTester(t, func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.View(c)
+		page.View()
 	}, 1440, 1100)
 
 	waitUntil(t, tt, "share inbox loaded", func() bool {
@@ -1018,8 +1068,12 @@ func TestShareInboxTabStatusPromoteDismissAndDelete(t *testing.T) {
 		t.Fatalf("click 转入会话/提升附件: %v", err)
 	}
 	waitUntil(t, tt, "share promoted", func() bool {
-		return mock.hasHit("POST /api/v1/share-inbox/si-1/promote-attachments") && tt.HasText("已提升 1 个附件")
+		page.mu.Lock()
+		busy := page.shareActionBusy
+		page.mu.Unlock()
+		return mock.hasHit("POST /api/v1/share-inbox/si-1/promote-attachments") && tt.HasText("已提升 1 个附件") && busy == ""
 	})
+	tt.Frame()
 	if jumpedAgent == "" || jumpedSession == "" {
 		t.Fatalf("expected OnOpenSession to fire on promote, got (%q, %q)", jumpedAgent, jumpedSession)
 	}
@@ -1029,16 +1083,24 @@ func TestShareInboxTabStatusPromoteDismissAndDelete(t *testing.T) {
 		t.Fatalf("click 转发微信: %v", err)
 	}
 	waitUntil(t, tt, "imShare forward sent", func() bool {
-		return mock.hasHit("POST /api/v1/ext/im-bridge/send")
+		page.mu.Lock()
+		busy := page.shareActionBusy
+		page.mu.Unlock()
+		return mock.hasHit("POST /api/v1/ext/im-bridge/send") && busy == ""
 	})
+	tt.Frame()
 
 	// 3. Dismiss first item
 	if err := tt.Click("忽略"); err != nil {
 		t.Fatalf("click 忽略: %v", err)
 	}
 	waitUntil(t, tt, "share dismissed", func() bool {
-		return mock.hasHit("POST /api/v1/share-inbox/si-1/dismiss") && !tt.HasText("Q4 产品发布素材包")
+		page.mu.Lock()
+		busy := page.shareActionBusy
+		page.mu.Unlock()
+		return mock.hasHit("POST /api/v1/share-inbox/si-1/dismiss") && !tt.HasText("Q4 产品发布素材包") && busy == ""
 	})
+	tt.Frame()
 
 	// 4. Delete second item
 	if err := tt.Click("删除"); err != nil {
@@ -1060,9 +1122,10 @@ func TestWeChatMPTabBrokerReadinessAndProxyTest(t *testing.T) {
 	defer page.Close()
 	page.SetTab(TabWeChatMP)
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newCollabTester(t, func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(true))
-		page.View(c)
+		page.View()
 	}, 1440, 1400)
 
 	waitUntil(t, tt, "wechat-mp status loaded", func() bool {
@@ -1114,15 +1177,19 @@ func TestOfflineAndNilSafety(t *testing.T) {
 
 	for _, dark := range []bool{false, true} {
 		for _, tab := range []string{TabBots, TabGroups, TabIMBridge, TabShare, TabWeChatMP} {
-			page.SetTab(tab)
-			tt := ui.NewTester(func(c *ui.Context) {
-				c.SetTheme(theme.UITheme(dark))
-				page.View(c)
-			}, 1280, 800)
-			tt.Frame()
-			if !tt.HasText("协作与 IM 中心") {
-				t.Fatalf("expected top header in offline mode tab=%s dark=%v", tab, dark)
-			}
+			name := fmt.Sprintf("dark_%v_%s", dark, tab)
+			t.Run(name, func(t *testing.T) {
+				page.SetTab(tab)
+				tt := newCollabTester(t, func() {
+					c := ui.Current()
+					c.SetTheme(theme.UITheme(dark))
+					page.View()
+				}, 1280, 800)
+				tt.Frame()
+				if !tt.HasText("协作与 IM 中心") {
+					t.Fatalf("expected top header in offline mode tab=%s dark=%v", tab, dark)
+				}
+			})
 		}
 	}
 }
@@ -1150,14 +1217,17 @@ func TestCollabViewSingleTabAll6Workspaces(t *testing.T) {
 			})
 			defer page.Close()
 
-			activeTab := TabBots
-			tt := ui.NewTester(func(c *ui.Context) {
+			activeTab := ui.NewSignal(TabBots)
+			tt := newCollabTester(t, func() {
+				c := ui.Current()
 				c.SetTheme(theme.UITheme(tc.dark))
-				page.ViewSingleTab(c, activeTab)
+				ui.Dynamic(func() {
+					page.ViewSingleTab(activeTab.Get())
+				})
 			}, 1360, 1000)
 
 			// 1. Bots directly (no top 5-domain mega-bucket tab bar)
-			activeTab = TabBots
+			activeTab.Set(TabBots)
 			waitUntil(t, tt, "single bots loaded", func() bool {
 				return tt.HasText("代码评审专员") && tt.HasText("任务派单台") && tt.HasText("总览与派单")
 			})
@@ -1166,7 +1236,7 @@ func TestCollabViewSingleTabAll6Workspaces(t *testing.T) {
 			}
 
 			// 2. Stage directly ("stage" shows authentic 1:1 Studio Floor "工位大厅")
-			activeTab = TabStage
+			activeTab.Set(TabStage)
 			waitUntil(t, tt, "single stage loaded", func() bool {
 				return tt.HasText("工位大厅") &&
 					tt.HasText("发布评审群") &&
@@ -1186,7 +1256,7 @@ func TestCollabViewSingleTabAll6Workspaces(t *testing.T) {
 			}
 
 			// 3. Groups directly (after stage, groups renders cleanly without top mega-bucket bar)
-			activeTab = TabGroups
+			activeTab.Set(TabGroups)
 			waitUntil(t, tt, "single groups loaded", func() bool {
 				return tt.HasText("发布评审群") && tt.HasText("审查结论")
 			})
@@ -1195,7 +1265,7 @@ func TestCollabViewSingleTabAll6Workspaces(t *testing.T) {
 			}
 
 			// 4. IM Bridge directly (also test hyphenated alias "im-bridge")
-			activeTab = state.CollabTabIMBridge
+			activeTab.Set(state.CollabTabIMBridge)
 			waitUntil(t, tt, "single im_bridge loaded", func() bool {
 				return tt.HasText("消息通道") && tt.HasText("微信 iLink Bot") && tt.HasText("通道管理")
 			})
@@ -1204,7 +1274,7 @@ func TestCollabViewSingleTabAll6Workspaces(t *testing.T) {
 			}
 
 			// 5. Share Inbox directly
-			activeTab = TabShare
+			activeTab.Set(TabShare)
 			waitUntil(t, tt, "single share loaded", func() bool {
 				return tt.HasText("Q4 产品发布素材包") && tt.HasText("已注册 (windows)")
 			})
@@ -1213,7 +1283,7 @@ func TestCollabViewSingleTabAll6Workspaces(t *testing.T) {
 			}
 
 			// 6. WeChat MP directly (hyphenated alias "wechat-mp")
-			activeTab = state.CollabTabWeChatMP
+			activeTab.Set(state.CollabTabWeChatMP)
 			waitUntil(t, tt, "single wechat_mp loaded", func() bool {
 				return tt.HasText("微信公众号零明文发布中枢 (wechat-mp-secret)") && tt.HasText("星序官方公众号")
 			})
@@ -1297,10 +1367,13 @@ func TestAuditSnapshots1440x900(t *testing.T) {
 	page := NewPage(store, client, Callbacks{})
 	defer page.Close()
 
-	activeTab := TabBots
-	tt := ui.NewTester(func(c *ui.Context) {
+	activeTab := ui.NewSignal(TabBots)
+	tt := newCollabTester(t, func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.ViewSingleTab(c, activeTab)
+		ui.Dynamic(func() {
+			page.ViewSingleTab(activeTab.Get())
+		})
 	}, 1440, 900)
 
 	writePNG := func(name string) {
@@ -1316,28 +1389,28 @@ func TestAuditSnapshots1440x900(t *testing.T) {
 	}
 
 	// 1. Bots
-	activeTab = TabBots
+	activeTab.Set(TabBots)
 	waitUntil(t, tt, "audit bots", func() bool {
 		return tt.HasText("代码评审专员") && tt.HasText("PR 深度审查") && tt.HasText("Go 竞态审计")
 	})
 	writePNG("audit_bots.png")
 
 	// 2. Groups
-	activeTab = TabGroups
+	activeTab.Set(TabGroups)
 	waitUntil(t, tt, "audit groups", func() bool {
 		return tt.HasText("发布评审群") && tt.HasText("群聊黑板与成员") && tt.HasText("#release_gate")
 	})
 	writePNG("audit_groups.png")
 
 	// 3. IM Bridge
-	activeTab = state.CollabTabIMBridge
+	activeTab.Set(state.CollabTabIMBridge)
 	waitUntil(t, tt, "audit im_bridge", func() bool {
 		return tt.HasText("消息通道") && tt.HasText("微信 iLink Bot") && tt.HasText("IM 快捷指令（点击复制）")
 	})
 	writePNG("audit_im_bridge.png")
 
 	// 4. Studio Floor
-	activeTab = TabStage
+	activeTab.Set(TabStage)
 	waitUntil(t, tt, "audit studio", func() bool {
 		return tt.HasText("工位大厅") && tt.HasText("茶水吧台") && tt.HasText("PR #42 架构审查")
 	})
@@ -1532,10 +1605,13 @@ func TestWideScreen1920x1080ChannelsAndBotsCentered(t *testing.T) {
 	defer page.Close()
 
 	const winW, winH = 1920, 1080
-	activeTab := state.CollabTabIMBridge
-	tt := ui.NewTester(func(c *ui.Context) {
+	activeTab := ui.NewSignal(state.CollabTabIMBridge)
+	tt := newCollabTester(t, func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.ViewSingleTab(c, activeTab)
+		ui.Dynamic(func() {
+			page.ViewSingleTab(activeTab.Get())
+		})
 	}, winW, winH)
 
 	snapDir := resolveWideSnapshotDir(t)
@@ -1552,7 +1628,7 @@ func TestWideScreen1920x1080ChannelsAndBotsCentered(t *testing.T) {
 	}
 
 	// ==================== 1. IM Bridge (1920x1080) ====================
-	activeTab = state.CollabTabIMBridge
+	activeTab.Set(state.CollabTabIMBridge)
 	waitUntil(t, tt, "wide im_bridge loaded", func() bool {
 		return tt.HasText("消息通道") && tt.HasText("微信 iLink Bot") && tt.HasText("Telegram Bot") && tt.HasText("IM 快捷指令（点击复制）")
 	})
@@ -1629,7 +1705,7 @@ func TestWideScreen1920x1080ChannelsAndBotsCentered(t *testing.T) {
 	}
 
 	// ==================== 2. Bots Studio (1920x1080) ====================
-	activeTab = TabBots
+	activeTab.Set(TabBots)
 	waitUntil(t, tt, "wide bots loaded with sidebar SelectedBotID synced", func() bool {
 		return tt.HasText("星序原生研发官") && tt.HasText("1920×1080 宽屏居中布局改造") && tt.HasText("1:1 宽屏走查")
 	})
@@ -2201,9 +2277,10 @@ func TestStudioFloorCleanVisualAuditSnapshot(t *testing.T) {
 	page := NewPage(store, nil, Callbacks{})
 	defer page.Close()
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newCollabTester(t, func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.ViewSingleTab(c, TabStage)
+		page.ViewSingleTab(TabStage)
 	}, 1440, 900)
 	tt.Frame()
 
@@ -2243,4 +2320,525 @@ func TestStudioFloorCleanVisualAuditSnapshot(t *testing.T) {
 		t.Fatalf("close %s: %v", snapPath, err)
 	}
 	t.Logf("wrote clean studio floor visual audit snapshot: %s", snapPath)
+}
+
+func TestWave3CollabContractAndUXFixes(t *testing.T) {
+	// 1x1 PNG data URL for verifying local WeChat QR decoding without HTTP fetch.
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	img.Set(0, 0, color.RGBA{0, 0, 0, 255})
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatalf("encode test png: %v", err)
+	}
+	qrDataURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBuf.Bytes())
+
+	var (
+		mu               sync.Mutex
+		savedSettings    api.IMBridgeSettings
+		settingsPutCount int
+		lastGroupPatch   map[string]any
+		lastGroupSend    api.SendGroupMessageRequest
+		failGroupSend    bool
+		failBotInvoke    bool
+		failIMSend       bool
+		lastIMSend       api.IMSendRequest
+		lastIMBindBody   map[string]any
+		deliverableHits  int
+	)
+	aliceName := "架构师"
+	bobName := "研发官"
+	groups := []api.BotGroup{
+		{
+			ID:      "grp-1",
+			Name:    "一号群",
+			MaxHops: 4,
+			Members: []api.BotGroupMember{
+				{ID: "m-1", AgentID: "codex-local", Name: &aliceName},
+				{ID: "m-2", AgentID: "codex-local", Name: &bobName},
+			},
+			MemberStates: map[string]api.BotGroupMemberState{
+				"m-1": {Status: "idle", Muted: true},
+				"m-2": {Status: "idle", Muted: false},
+			},
+		},
+		{
+			ID:      "grp-2",
+			Name:    "目标深链群",
+			MaxHops: 4,
+			Members: []api.BotGroupMember{
+				{ID: "m-3", AgentID: "agy-wsl", Name: &bobName},
+			},
+		},
+	}
+
+	bots := []api.BotSummary{
+		{
+			ID:             "bot-1",
+			Slug:           "reviewer",
+			Name:           "评审员",
+			Description:    "初始简介",
+			Workspace:      "/workspace/app",
+			DefaultAgentID: "codex-local",
+		},
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/bots":
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": bots})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/bots":
+			var req api.CreateBotRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			created := api.BotSummary{
+				ID:             "bot-created-1",
+				Slug:           req.Slug,
+				Name:           req.Name,
+				Description:    req.Description,
+				Workspace:      req.Workspace,
+				DefaultAgentID: req.DefaultAgentID,
+			}
+			bots = append([]api.BotSummary{created}, bots...)
+			_ = json.NewEncoder(w).Encode(map[string]any{"bot": created})
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/bots/bot-1":
+			var patch map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&patch)
+			updated := bots[len(bots)-1]
+			if v, ok := patch["name"].(string); ok {
+				updated.Name = v
+			}
+			if v, ok := patch["description"].(string); ok {
+				updated.Description = v
+			}
+			if v, ok := patch["office_mode"].(bool); ok {
+				updated.OfficeMode = v
+			}
+			bots[len(bots)-1] = updated
+			_ = json.NewEncoder(w).Encode(map[string]any{"bot": updated})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/docs"):
+			_ = json.NewEncoder(w).Encode(api.BotDocsResponse{AgentsMD: "# Role"})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/shares"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []api.BotShareBrief{}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/secrets":
+			_ = json.NewEncoder(w).Encode(api.SecretsListResponse{})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/bots/bot-1/invoke":
+			if failBotInvoke {
+				w.WriteHeader(http.StatusBadGateway)
+				_ = json.NewEncoder(w).Encode(map[string]any{"detail": "invoke boom"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":     true,
+				"job_id": "job-20270102-150000-abcdef",
+				"session": map[string]any{
+					"id":       "sess-inv-99",
+					"agent_id": "codex-local",
+				},
+			})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/deliverables"):
+			deliverableHits++
+			_ = json.NewEncoder(w).Encode(api.BotJobDeliverablesResponse{
+				JobID:     "job-20270102-150000-abcdef",
+				OutputDir: "/workspace/app/output/job-20270102-150000-abcdef",
+				Items: []api.BotDeliverableItem{
+					{
+						Name:         "release-report.pdf",
+						Path:         "/workspace/app/output/release-report.pdf",
+						RelativePath: "output/release-report.pdf",
+						Size:         12288,
+						Kind:         "document",
+						RawURL:       "/api/v1/files/raw?path=output/release-report.pdf",
+					},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/bot-groups":
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": groups})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/bot-groups/") && strings.HasSuffix(r.URL.Path, "/messages"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []api.BotGroupMessage{}})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/bot-groups/"):
+			gid := strings.TrimPrefix(r.URL.Path, "/api/v1/bot-groups/")
+			for _, g := range groups {
+				if g.ID == gid {
+					_ = json.NewEncoder(w).Encode(g)
+					return
+				}
+			}
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/v1/bot-groups/"):
+			gid := strings.TrimPrefix(r.URL.Path, "/api/v1/bot-groups/")
+			var patch map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&patch)
+			lastGroupPatch = patch
+			for i := range groups {
+				if groups[i].ID == gid {
+					if mutes, ok := patch["member_mutes"].(map[string]any); ok {
+						for mid, v := range mutes {
+							if b, ok := v.(bool); ok {
+								st := groups[i].MemberStates[mid]
+								st.Muted = b
+								groups[i].MemberStates[mid] = st
+							}
+						}
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "group": groups[i]})
+					return
+				}
+			}
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/messages"):
+			if failGroupSend {
+				w.WriteHeader(http.StatusInternalServerError)
+				_ = json.NewEncoder(w).Encode(map[string]any{"detail": "send failed"})
+				return
+			}
+			_ = json.NewDecoder(r.Body).Decode(&lastGroupSend)
+			_ = json.NewEncoder(w).Encode(api.BotGroupMessage{
+				ID:         "gm-ok",
+				SenderType: "user",
+				Text:       lastGroupSend.Text,
+				Mentions:   lastGroupSend.Mentions,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/blackboard":
+			_ = json.NewEncoder(w).Encode(api.BlackboardResponse{})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/ext/im-bridge/overview":
+			_ = json.NewEncoder(w).Encode(api.IMBridgeOverview{
+				PluginEnabled: true,
+				Config: map[string]any{
+					"settings": map[string]any{
+						"default_push_channel": "telegram",
+						"default_bot_id":       "bot-1",
+						"default_session_key":  "codex-local::sess-b",
+						"auto_forward_images":  false,
+						"notifications": map[string]any{
+							"enabled":             false,
+							"forward_approvals":   true,
+							"forward_completions": true,
+							"forward_failures":    false,
+						},
+					},
+				},
+				Channels: []api.IMChannelStatus{
+					{Channel: "wechat", Label: "微信 iLink Bot", Enabled: true, State: "connected"},
+					{Channel: "dingtalk", Label: "钉钉 Stream", State: "unconfigured"},
+					{Channel: "telegram", Label: "Telegram Bot", Enabled: true, State: "connected"},
+				},
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/ext/im-bridge/settings":
+			_ = json.NewDecoder(r.Body).Decode(&savedSettings)
+			settingsPutCount++
+			_ = json.NewEncoder(w).Encode(savedSettings)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/ext/im-bridge/channels/wechat/qr-start":
+			_ = json.NewEncoder(w).Encode(api.IMQRLoginSession{
+				ID:         "qr-dataurl-1",
+				Status:     "wait",
+				QRImageURL: qrDataURL,
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/ext/im-bridge/bindings":
+			_ = json.NewDecoder(r.Body).Decode(&lastIMBindBody)
+			_ = json.NewEncoder(w).Encode(api.IMChatBinding{
+				Key:        "telegram:chat-77",
+				Channel:    "telegram",
+				TargetID:   "chat-77",
+				SessionKey: fmt.Sprint(lastIMBindBody["session_key"]),
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/ext/im-bridge/send":
+			if failIMSend {
+				w.WriteHeader(http.StatusBadGateway)
+				_ = json.NewEncoder(w).Encode(map[string]any{"detail": "im send failed"})
+				return
+			}
+			_ = json.NewDecoder(r.Body).Decode(&lastIMSend)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/share-inbox/status":
+			_ = json.NewEncoder(w).Encode(api.ShareTargetStatus{Platform: "windows", Supported: true, Registered: true})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/share-inbox":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"pending_count": 1,
+				"items": []api.ShareInboxItem{
+					{ID: "si-9", Title: "分享素材", Text: "来自微信的新素材", URL: "https://example.com/asset", Status: "pending"},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/share-inbox/si-9/promote-attachments":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"attachments": []api.Attachment{{ID: "att-share-9", Name: "spec.png"}},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	store := state.NewStore()
+	store.ApplyBootstrap(api.BootstrapPayload{
+		Agents: []api.Agent{
+			{ID: "codex-local", Kind: "codex", Name: "Codex", Status: "ready"},
+			{ID: "agy-wsl", Kind: "antigravity", Name: "Antigravity", Status: "ready"},
+		},
+		Sessions: []api.Session{
+			{ID: "sess-a", AgentID: "codex-local", Title: "旧会话 A", Workspace: "/workspace/old", UpdatedAt: "2026-12-28T01:00:00Z"},
+			{ID: "sess-b", AgentID: "codex-local", Title: "目标会话 B", Workspace: "/workspace/app", UpdatedAt: "2026-12-28T09:00:00Z"},
+		},
+	})
+	// Seed active session A with draft-A and session B with existing draft-B.
+	store.SetActiveSession("codex-local", "sess-a")
+	store.Update(func(st *state.State) {
+		st.Composer.Input = "draft-in-A"
+		if st.ComposerDrafts == nil {
+			st.ComposerDrafts = make(map[string]state.ComposerDraft)
+		}
+		st.ComposerDrafts["codex-local::sess-b"] = state.ComposerDraft{Text: "draft-in-B"}
+	})
+
+	client := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
+	var openedAgent, openedSession string
+	page := NewPage(store, client, Callbacks{
+		OnOpenSession: func(agentID, sessionID string) {
+			openedAgent, openedSession = agentID, sessionID
+		},
+	})
+	defer page.Close()
+
+	tt := newCollabTester(t, func() {
+		c := ui.Current()
+		c.SetTheme(theme.UITheme(false))
+		page.View()
+	}, 1440, 1200)
+
+	// --- [P0-3 + P1-8] Bots wrapped {"bot":...}, OfficeMode + empty clear, openAfterDispatch, deliverables ---
+	waitUntil(t, tt, "bots loaded", func() bool { return tt.HasText("评审员") })
+
+	// CreateBot unwraps {"bot": ...}
+	page.botCreateName = "包装契约专员"
+	page.botCreateSlug = "wrapped-bot"
+	page.botCreateWorkspace = "/workspace/wrapped"
+	page.submitCreateBot()
+	waitUntil(t, tt, "wrapped created bot populated", func() bool {
+		page.mu.RLock()
+		defer page.mu.RUnlock()
+		return len(page.bots) == 2 && page.bots[0].ID == "bot-created-1" && page.bots[0].Name == "包装契约专员"
+	})
+
+	// UpdateBot unwraps {"bot": ...}, supports OfficeMode=true and clearing Description to ""
+	page.selectBot("bot-1")
+	tt.Frame()
+	page.botEditName = "评审员 Pro"
+	page.botEditDesc = ""
+	page.botEditOfficeMode = true
+	page.updateBotProfile("bot-1")
+	waitUntil(t, tt, "bot updated with office mode and cleared description", func() bool {
+		page.mu.RLock()
+		defer page.mu.RUnlock()
+		for _, b := range page.bots {
+			if b.ID == "bot-1" {
+				return b.Name == "评审员 Pro" && b.Description == "" && b.OfficeMode
+			}
+		}
+		return false
+	})
+
+	// InvokeBot failure preserves prompt; success clears prompt AND triggers openSession for nested session.id
+	mu.Lock()
+	failBotInvoke = true
+	mu.Unlock()
+	page.setStrField("bot-invoke-input", &page.botInvokePrompt, "检查发布产物")
+	page.invokeBot(api.BotSummary{ID: "bot-1", DefaultAgentID: "codex-local"}, "检查发布产物")
+	waitUntil(t, tt, "failed invoke finished", func() bool {
+		page.mu.RLock()
+		defer page.mu.RUnlock()
+		return page.botActionBusy == ""
+	})
+	if page.botInvokePrompt != "检查发布产物" {
+		t.Fatalf("expected failed invoke to preserve prompt, got %q", page.botInvokePrompt)
+	}
+	mu.Lock()
+	failBotInvoke = false
+	mu.Unlock()
+	page.botOpenAfterDispatch = true
+	page.invokeBot(api.BotSummary{ID: "bot-1", DefaultAgentID: "codex-local"}, "检查发布产物")
+	waitUntil(t, tt, "invoke jumps to nested session and clears prompt", func() bool {
+		return openedAgent == "codex-local" && openedSession == "sess-inv-99" && page.botInvokePrompt == ""
+	})
+
+	// Deliverables drawer fetches real API items
+	if err := tt.Click("查看产物 目标会话 B"); err != nil {
+		t.Fatalf("click 查看产物: %v", err)
+	}
+	waitUntil(t, tt, "real deliverable item rendered", func() bool {
+		mu.Lock()
+		hits := deliverableHits
+		mu.Unlock()
+		return hits >= 1 && tt.HasText("release-report.pdf")
+	})
+
+	// --- [P1-1] Share Inbox switches to target session B BEFORE mutating composer ---
+	page.SetTab(TabShare)
+	waitUntil(t, tt, "share item loaded", func() bool { return tt.HasText("分享素材") })
+	page.promoteShareItem(api.ShareInboxItem{
+		ID:   "si-9",
+		Text: "来自微信的新素材",
+		URL:  "https://example.com/asset",
+	}, "codex-local::sess-b")
+	waitUntil(t, tt, "share promoted to sess-b", func() bool {
+		var curKey, curInput string
+		var draftA state.ComposerDraft
+		var attCnt int
+		store.Read(func(st *state.State) {
+			curKey = st.ActiveSessionKey
+			curInput = st.Composer.Input
+			attCnt = len(st.Composer.Attachments)
+			draftA = st.ComposerDrafts["codex-local::sess-a"]
+		})
+		return curKey == "codex-local::sess-b" &&
+			strings.Contains(curInput, "draft-in-B") &&
+			strings.Contains(curInput, "来自微信的新素材") &&
+			attCnt == 1 &&
+			draftA.Text == "draft-in-A" &&
+			len(draftA.Attachments) == 0
+	})
+
+	// --- [P1-7 + P2-2] Groups mute persistence, SelectedBotGroupID deep link, @ mentions m.ID + @所有人 ---
+	page.SetTab(TabGroups)
+	waitUntil(t, tt, "groups loaded", func() bool { return tt.HasText("一号群") })
+
+	// Unmuting server-muted member m-1 calls PATCH with member_mutes:{"m-1":false}
+	if err := tt.Click("禁言切换 架构师"); err != nil {
+		t.Fatalf("click 禁言切换 架构师: %v", err)
+	}
+	waitUntil(t, tt, "member mute PATCH persisted", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if lastGroupPatch == nil {
+			return false
+		}
+		mutes, _ := lastGroupPatch["member_mutes"].(map[string]any)
+		v, ok := mutes["m-1"].(bool)
+		return ok && !v
+	})
+
+	// Failed group send preserves composer; success sends m.ID ("m-2", NOT AgentID "codex-local")
+	mu.Lock()
+	failGroupSend = true
+	mu.Unlock()
+	page.setStrField("group-composer-input", &page.groupComposer, "@研发官 核查构建")
+	page.sendGroupMessage(groups[0])
+	waitUntil(t, tt, "failed group send settled", func() bool {
+		page.mu.RLock()
+		defer page.mu.RUnlock()
+		return page.groupActionBusy == ""
+	})
+	if page.groupComposer != "@研发官 核查构建" {
+		t.Fatalf("expected failed group send to preserve composer, got %q", page.groupComposer)
+	}
+	mu.Lock()
+	failGroupSend = false
+	mu.Unlock()
+	page.sendGroupMessage(groups[0])
+	waitUntil(t, tt, "group mention sent member ID m-2", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(lastGroupSend.Mentions) == 1 && lastGroupSend.Mentions[0] == "m-2" && page.groupComposer == ""
+	})
+
+	// @所有人 broadcasts all unmuted member IDs
+	allMentions := extractGroupMentions(groups[0], "@所有人 请同步")
+	if len(allMentions) != 2 || allMentions[0] != "m-1" || allMentions[1] != "m-2" {
+		t.Fatalf("expected @所有人 to mention [m-1 m-2], got %v", allMentions)
+	}
+
+	// Store SelectedBotGroupID deep link switches active group
+	store.Update(func(st *state.State) {
+		st.SelectedBotGroupID = "grp-2"
+	})
+	tt.Frame()
+	waitUntil(t, tt, "deep link switched to grp-2", func() bool {
+		page.mu.RLock()
+		sel := page.selectedGroupID
+		page.mu.RUnlock()
+		var rem string
+		store.Read(func(st *state.State) { rem = st.SelectedBotGroupID })
+		return sel == "grp-2" && rem == ""
+	})
+
+	// --- [P0-6 + P1-5] IM Bridge nested settings hydration & save, data URL QR decode, qr push & session bind ---
+	page.SetTab(TabIMBridge)
+	waitUntil(t, tt, "im bridge nested settings hydrated", func() bool {
+		return page.imLoaded && page.imDefaultPushChannel == "telegram" && page.imDefaultBotID == "bot-1" && !page.imNotifyEnabled && !page.imAutoForwardImages
+	})
+
+	// Save global routing & notification settings via PUT /settings
+	if err := tt.Click("路由与通知"); err != nil {
+		t.Fatalf("click 路由与通知: %v", err)
+	}
+	tt.Frame()
+	page.imNotifyEnabled = true
+	page.imForwardFailures = true
+	if err := tt.Click("保存全局设置"); err != nil {
+		t.Fatalf("click 保存全局设置: %v", err)
+	}
+	waitUntil(t, tt, "PUT /settings completed", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return settingsPutCount >= 1 &&
+			savedSettings.DefaultPushChannel == "telegram" &&
+			savedSettings.Notifications.Enabled != nil && *savedSettings.Notifications.Enabled &&
+			savedSettings.Notifications.ForwardFailures
+	})
+
+	// bindMode == "session" sends session_key and clears bot_id
+	page.bindChannel = "telegram"
+	page.bindMode = "session"
+	page.bindTargetID = "chat-77"
+	page.bindBotID = "stale-bot"
+	page.bindSessionKey = "codex-local::sess-b"
+	page.upsertIMBinding()
+	waitUntil(t, tt, "session mode binding submitted", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return lastIMBindBody != nil &&
+			fmt.Sprint(lastIMBindBody["session_key"]) == "codex-local::sess-b" &&
+			fmt.Sprint(lastIMBindBody["bot_id"]) == ""
+	})
+
+	// Local data:image/png;base64 QR decode works without HTTP fetch
+	page.fetchQRBitmapAsync(qrDataURL)
+	page.mu.RLock()
+	qrBmp := page.imQRBitmap
+	page.mu.RUnlock()
+	if qrBmp == nil {
+		t.Fatalf("expected WeChat data:image/png;base64 QR decoded locally into non-nil bitmap")
+	}
+
+	// pushMode == "qr" sends kind="qr" + content + caption, and failed send preserves input
+	mu.Lock()
+	failIMSend = true
+	mu.Unlock()
+	page.pushMode = "qr"
+	page.pushChannel = "wechat"
+	page.setStrField("im-push-qr-input", &page.pushQRContent, "https://astrorder.dev/preview/1")
+	page.setStrField("im-push-caption-input", &page.pushCaption, "扫码预览")
+	page.sendIMMessage()
+	waitUntil(t, tt, "failed IM send settled", func() bool {
+		page.mu.RLock()
+		defer page.mu.RUnlock()
+		return page.imActionBusy == ""
+	})
+	if page.pushQRContent != "https://astrorder.dev/preview/1" {
+		t.Fatalf("expected failed IM send to preserve qr content, got %q", page.pushQRContent)
+	}
+	mu.Lock()
+	failIMSend = false
+	mu.Unlock()
+	page.sendIMMessage()
+	waitUntil(t, tt, "qr push sent and inputs cleared", func() bool {
+		mu.Lock()
+		sent := lastIMSend
+		mu.Unlock()
+		return sent.Kind == "qr" &&
+			sent.Content == "https://astrorder.dev/preview/1" &&
+			sent.Caption == "扫码预览" &&
+			page.pushQRContent == ""
+	})
 }

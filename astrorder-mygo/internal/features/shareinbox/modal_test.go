@@ -21,6 +21,7 @@ import (
 )
 
 func TestShareInboxModalReceiveRouteAndIngest(t *testing.T) {
+	ui.TakeTurn(t)
 	var (
 		mu              sync.Mutex
 		promotedFiles   []string
@@ -149,7 +150,9 @@ func TestShareInboxModalReceiveRouteAndIngest(t *testing.T) {
 	var opened [2]string
 	modal := shareinbox.NewModal(st, client, shareinbox.Callbacks{
 		OnOpenSession: func(aid, sid string) {
+			mu.Lock()
 			opened = [2]string{aid, sid}
+			mu.Unlock()
 		},
 	})
 
@@ -171,11 +174,14 @@ func TestShareInboxModalReceiveRouteAndIngest(t *testing.T) {
 	}
 
 	// 2. Render modal and send immediately to selected existing session
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		st.BindUIContext(c)
+		theme.BindWindowTheme(c, st.DarkSig())
 		pal := theme.For(false)
-		c.SetTheme(theme.UITheme(false))
-		modal.View(c, pal, false)
+		modal.View(pal, false)
 	}, 900, 800)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	if !tt.HasText("收到外部转发") || !tt.HasText("微信") || !tt.HasText("评估报告.pdf") {
@@ -187,8 +193,10 @@ func TestShareInboxModalReceiveRouteAndIngest(t *testing.T) {
 
 	deadline = time.Now().Add(3 * time.Second)
 	for modal.IsOpen() && time.Now().Before(deadline) {
+		tt.Frame()
 		time.Sleep(15 * time.Millisecond)
 	}
+	tt.Frame()
 	if modal.IsOpen() {
 		t.Fatalf("expected modal to close after routing the only pending item")
 	}
@@ -199,6 +207,7 @@ func TestShareInboxModalReceiveRouteAndIngest(t *testing.T) {
 	gotAtts := append([]string(nil), sentAttIDs...)
 	gotDismissStatus := dismissStatus
 	gotDismissTarget := dismissTarget
+	gotOpened := opened
 	mu.Unlock()
 
 	// Smart file selection must pick extracted f-pdf over wrapper f-zip!
@@ -214,8 +223,8 @@ func TestShareInboxModalReceiveRouteAndIngest(t *testing.T) {
 	if gotDismissStatus != "routed" || !strings.Contains(gotDismissTarget, "sess-1") {
 		t.Fatalf("expected routed dismiss, got status=%q target=%q", gotDismissStatus, gotDismissTarget)
 	}
-	if opened[0] != "ag-agy" || opened[1] != "sess-1" {
-		t.Fatalf("expected OnOpenSession(ag-agy, sess-1), got %v", opened)
+	if gotOpened[0] != "ag-agy" || gotOpened[1] != "sess-1" {
+		t.Fatalf("expected OnOpenSession(ag-agy, sess-1), got %v", gotOpened)
 	}
 
 	// 3. Realtime WebSocket share_inbox.received event opens modal immediately + route to Todo
@@ -243,8 +252,10 @@ func TestShareInboxModalReceiveRouteAndIngest(t *testing.T) {
 	}
 	deadline = time.Now().Add(3 * time.Second)
 	for modal.IsOpen() && time.Now().Before(deadline) {
+		tt.Frame()
 		time.Sleep(15 * time.Millisecond)
 	}
+	tt.Frame()
 	mu.Lock()
 	gotTodo := createdTodoText
 	mu.Unlock()
@@ -264,8 +275,10 @@ func TestShareInboxModalReceiveRouteAndIngest(t *testing.T) {
 	modal.IngestFile(context.Background(), "iOS 外部应用", staged)
 	deadline = time.Now().Add(3 * time.Second)
 	for !modal.IsOpen() && time.Now().Before(deadline) {
+		tt.Frame()
 		time.Sleep(15 * time.Millisecond)
 	}
+	tt.Frame()
 	if !modal.IsOpen() {
 		t.Fatalf("expected modal to open after iOS IngestFile")
 	}
@@ -275,5 +288,15 @@ func TestShareInboxModalReceiveRouteAndIngest(t *testing.T) {
 	mu.Unlock()
 	if gotFile != "receipt.pdf" || gotSrc != "iOS 外部应用" {
 		t.Fatalf("expected stripped filename receipt.pdf and source iOS 外部应用, got file=%q src=%q", gotFile, gotSrc)
+	}
+
+	if got := tt.Untracked(); len(got) != 0 {
+		t.Fatalf("unexpected untracked reads: %v", got)
+	}
+	if got := tt.OwnedWrites(); len(got) != 0 {
+		t.Fatalf("unexpected owned writes: %v", got)
+	}
+	if got := tt.StaticEffects(); len(got) != 0 {
+		t.Fatalf("unexpected static effects: %v", got)
 	}
 }

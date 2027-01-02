@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -14,171 +15,155 @@ import (
 	"astrorder.dev/mygo/internal/theme"
 )
 
-func (p *Page) renderSettingsTab(c *ui.Context, pal theme.Palette, snap pageSnapshot) {
+func (p *Page) renderSettingsTab(pal theme.Palette, snap pageSnapshot) {
 	// 1. Meeting Summary Model & Preferences Card
-	ui.Column(c.Key("meetings-settings-llm-card")).
-		FillWidth().
-		Padding(16, 18).
-		Gap(12).
-		Radius(10).
-		Background(pal.CardBg).
-		Border(1, pal.Border).
+	ui.Column().Key("meetings-settings-llm-card").
+		Style(style.Width(style.Fill), style.Padding(16, 18), style.Gap(12), style.Radius(10), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 		Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
-				ui.Text(c, "会议总结模型与自动化配置").FontSize(13.5).Bold().TextColor(pal.Ink)
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
+				ui.Text("会议总结模型与自动化配置").Style(style.FontSize(13.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink))
 				if snap.LoadingSettings || snap.LoadingProviders {
-					theme.LiveSpinner(c, pal, 13)
+					theme.LiveSpinner(pal, 13)
 				}
-				ui.Spacer(c)
+				ui.Spacer()
 				if eff := strings.TrimSpace(snap.Settings.EffectiveModel); eff != "" {
-					badgePill(c, pal, "当前生效: "+eff, pal.EmeraldSoft, pal.Emerald)
+					badgePill(pal, "当前生效: "+eff, pal.EmeraldSoft, pal.Emerald)
 				}
-				manageBtn := smallGhostButton(c, pal, "settings-manage-providers", "external-link", "管理 AI 供应商")
-				if manageBtn.Clicked() && p.store != nil {
-					p.store.OpenSettings(state.SettingsTabModels)
-				}
-				refBtn := smallGhostButton(c, pal, "settings-refresh-btn", "refresh", "刷新配置")
-				if refBtn.Clicked() {
+				manageBtn := smallGhostButton(pal, "settings-manage-providers", "external-link", "管理 AI 供应商")
+				manageBtn.OnClick(func() {
+					if p.store != nil {
+						p.store.OpenSettings(state.SettingsTabModels)
+					}
+				})
+				refBtn := smallGhostButton(pal, "settings-refresh-btn", "refresh", "刷新配置")
+				refBtn.OnClick(func() {
 					p.refreshSettingsAndPluginsAsync()
 					p.refreshAIProvidersAsync()
-				}
+				})
 			})
 
-			p.renderModelSettingsFields(c, pal, snap, "tab")
+			p.renderModelSettingsFields(pal, snap, "tab")
 
 			// Test & Save Buttons + Test Connectivity Result
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
 				testLabel := "测试连接"
 				if snap.TestingSettings {
 					testLabel = "测试中…"
 				}
-				testBtn := smallGhostButton(c, pal, "settings-test-btn", "bolt", testLabel)
-				if !snap.TestingSettings && testBtn.Clicked() {
-					p.testMeetingSettingsAsync()
-				}
+				testBtn := smallGhostButton(pal, "settings-test-btn", "bolt", testLabel).Disabled(snap.TestingSettings)
+				testBtn.OnClick(func() {
+					if !snap.TestingSettings {
+						p.testMeetingSettingsAsync()
+					}
+				})
 
 				saveLabel := "保存设置"
 				if snap.SavingSettings {
 					saveLabel = "保存中…"
 				}
-				saveBtn := primaryAccentButton(c, pal, "settings-save-btn", "check", saveLabel, snap.SavingSettings).Height(28)
-				if !snap.SavingSettings && saveBtn.Clicked() {
-					p.saveMeetingSettingsAsync()
-				}
+				saveBtn := primaryAccentButton(pal, "settings-save-btn", "check", saveLabel, snap.SavingSettings).Style(style.Height(28))
+				saveBtn.OnClick(func() {
+					if !snap.SavingSettings {
+						p.saveMeetingSettingsAsync()
+					}
+				})
 
 				if tr := snap.SettingsTestResult; tr != nil {
 					if tr.OK {
-						badgePill(c, pal, fmt.Sprintf("连接正常 · %s (%dms)", tr.Model, tr.LatencyMs), pal.EmeraldSoft, pal.Emerald)
+						badgePill(pal, fmt.Sprintf("连接正常 · %s (%dms)", tr.Model, tr.LatencyMs), pal.EmeraldSoft, pal.Emerald)
 					} else {
-						badgePill(c, pal, "连接失败: "+tr.Error, pal.RedSoft, pal.Red)
+						badgePill(pal, "连接失败: "+tr.Error, pal.RedSoft, pal.Red)
 					}
 				}
 			})
 		})
 
 	// 2. Local Voice / Voiceprint / Local TTS Plugins Card
-	ui.Column(c.Key("meetings-settings-plugins-card")).
-		FillWidth().
-		Padding(16, 18).
-		Gap(10).
-		Radius(10).
-		Background(pal.CardBg).
-		Border(1, pal.Border).
+	ui.Column().Key("meetings-settings-plugins-card").
+		Style(style.Width(style.Fill), style.Padding(16, 18), style.Gap(10), style.Radius(10), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 		Children(func() {
-			ui.Text(c, "本地语音、声纹分离与 TTS 插件").FontSize(13.5).Bold().TextColor(pal.Ink)
-			p.renderQuickVoicePluginsSection(c, pal, snap, "tab")
-			p.renderPluginToggleRow(c, pal, "tab-local-tts", "本地语音合成",
+			ui.Text("本地语音、声纹分离与 TTS 插件").Style(style.FontSize(13.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink))
+			p.renderQuickVoicePluginsSection(pal, snap, "tab")
+			p.renderPluginToggleRow(pal, "tab-local-tts", "本地语音合成",
 				"本地离线 TTS 语音播报与朗读引擎", snap.LocalTTSPlugin, false, func(enable bool) {
 					p.togglePluginAsync("local-tts", enable)
 				}, nil)
 		})
 
 	// 3. Speaker Profiles (Voiceprint Registry + Audio Enrollment) Card
-	ui.Column(c.Key("meetings-settings-speakers-card")).
-		FillWidth().
-		Padding(16, 18).
-		Gap(10).
-		Radius(10).
-		Background(pal.CardBg).
-		Border(1, pal.Border).
+	ui.Column().Key("meetings-settings-speakers-card").
+		Style(style.Width(style.Fill), style.Padding(16, 18), style.Gap(10), style.Radius(10), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 		Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
-				ui.Text(c, fmt.Sprintf("声纹说话人档案 (%d)", len(snap.SpeakerProfiles))).FontSize(13.5).Bold().TextColor(pal.Ink)
-				ui.Spacer(c)
-				ui.Text(c, "支持上传人声样本录入、inline 重命名与清理").FontSize(11.5).TextColor(pal.Muted)
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
+				ui.Textf("声纹说话人档案 (%d)", len(snap.SpeakerProfiles)).Style(style.FontSize(13.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink))
+				ui.Spacer()
+				ui.Text("支持上传人声样本录入、inline 重命名与清理").Style(style.FontSize(11.5), style.TextColor(pal.Muted))
 			})
 
 			// Upload 3~15s audio sample to enroll speaker profile (1:1 MeetingModelConfigPopover.tsx:533-581)
 			vpReady := strings.EqualFold(strings.TrimSpace(snap.VoiceprintPlugin.State), "ready")
 			if !vpReady && p.client != nil {
-				ui.Row(c.Key("speaker-vp-not-ready-hint")).
-					FillWidth().
-					Padding(8, 10).
-					Gap(8).
-					AlignItems(ui.Center).
-					Radius(8).
-					Background(pal.AmberSoft).
-					Border(1, pal.Amber).
+				ui.Row().Key("speaker-vp-not-ready-hint").
+					Style(style.Width(style.Fill), style.Padding(8, 10), style.Gap(8), style.Align(style.Center), style.Radius(8), style.Background(pal.AmberSoft), style.BorderWidth(1), style.BorderColor(pal.Amber)).
 					Children(func() {
-						ui.Text(c, "提示：声纹分离插件尚未就绪，开启后可在会议转写中自动识别发言人并一键「记住声纹」。").
-							FontSize(11.5).TextColor(pal.Ink).Grow(1).MinWidth(0)
-						enBtn := smallGhostButton(c, pal, "speaker-card-enable-vp", "mic", "立即启用声纹").Height(24).Padding(0, 8)
-						if enBtn.Clicked() {
+						ui.Text("提示：声纹分离插件尚未就绪，开启后可在会议转写中自动识别发言人并一键「记住声纹」。").
+							Style(style.FontSize(11.5), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(0))
+						enBtn := smallGhostButton(pal, "speaker-card-enable-vp", "mic", "立即启用声纹").Style(style.Height(24), style.Padding(0, 8))
+						enBtn.OnClick(func() {
 							p.togglePluginAsync("voiceprint", true)
-						}
+						})
 					})
 			}
-			ui.Row(c.Key("speaker-enroll-bar")).
-				FillWidth().
-				Padding(9, 12).
-				Gap(8).
-				AlignItems(ui.Center).
-				Wrap().
-				Radius(8).
-				Background(pal.WellBg).
-				Border(1, pal.Border).
+			ui.Row().Key("speaker-enroll-bar").
+				Style(style.Width(style.Fill), style.Padding(9, 12), style.Gap(8), style.Align(style.Center), style.Wrap(true), style.Radius(8), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 				Children(func() {
-					ui.Text(c, "录入新声纹：").FontSize(12).Bold().TextColor(pal.Ink).NoWrap()
-					enrollIn := ui.TextInput(c.Key("speaker-enroll-name-input"), &p.enrollSpeakerName).
+					ui.Text("录入新声纹：").Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.NoWrap(true))
+					submitEnroll := func() {
+						if snap.EnrollingSpeaker {
+							return
+						}
+						name := strings.TrimSpace(p.enrollSpeakerNameSig.Peek())
+						if name == "" {
+							return
+						}
+						p.enrollSpeakerNameSig.Set("")
+						p.enrollSpeakerAudioAsync(name)
+					}
+					ui.TextInput(p.enrollSpeakerNameSig).
 						Placeholder("输入发言人姓名（如 张三）…").
-						FontSize(12).
-						Height(28).
-						Grow(1).
-						MinWidth(150)
+						OnSubmit(submitEnroll).
+						Key("speaker-enroll-name-input").
+						Style(style.FontSize(12), style.Height(28), style.Grow(1), style.MinWidth(150))
 					enrollLbl := "上传声纹样本"
 					if snap.EnrollingSpeaker {
 						enrollLbl = "提取中…"
 					}
-					enrollDisabled := snap.EnrollingSpeaker || strings.TrimSpace(p.enrollSpeakerName) == ""
-					enrollBtn := primaryAccentButton(c, pal, "speaker-enroll-upload-btn", "upload", enrollLbl, enrollDisabled).
-						Height(28).
+					enrollBtn := primaryAccentButtonReactive(pal, "speaker-enroll-upload-btn", "upload", enrollLbl, func() bool {
+						return snap.EnrollingSpeaker || strings.TrimSpace(p.enrollSpeakerNameSig.Get()) == ""
+					}).
+						Style(style.Height(28)).
 						Tooltip("上传 3~15 秒清晰人声 WAV/MP3/M4A 样本录入本地声纹库")
-					if !enrollDisabled && (enrollBtn.Clicked() || enrollIn.Submitted()) {
-						name := strings.TrimSpace(p.enrollSpeakerName)
-						p.enrollSpeakerName = ""
-						p.enrollSpeakerAudioAsync(name)
-					}
+					enrollBtn.OnClick(submitEnroll)
 				})
 
 			if len(snap.SpeakerProfiles) == 0 {
-				ui.Column(c).FillWidth().Padding(16, 8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "暂无已注册声纹档案。开启声纹插件并上传样本或在转写中标注发言人后会自动积累声纹。").
-						FontSize(12).
-						TextColor(pal.Muted)
+				ui.Column().Style(style.Width(style.Fill), style.Padding(16, 8), style.Align(style.Center)).Children(func() {
+					ui.Text("暂无已注册声纹档案。开启声纹插件并上传样本或在转写中标注发言人后会自动积累声纹。").
+						Style(style.FontSize(12), style.TextColor(pal.Muted))
 				})
 			} else {
 				for _, prof := range snap.SpeakerProfiles {
 					prof := prof
-					p.renderSpeakerProfileRow(c, pal, prof)
+					p.renderSpeakerProfileRow(pal, prof)
 				}
 			}
 		})
 }
 
-func (p *Page) renderModelSettingsFields(c *ui.Context, pal theme.Palette, snap pageSnapshot, prefix string) {
+func (p *Page) renderModelSettingsFields(pal theme.Palette, snap pageSnapshot, prefix string) {
 	// Model source chips
-	ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-		ui.Text(c, "模型来源：").FontSize(12).TextColor(pal.Muted).NoWrap()
+	ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+		ui.Text("模型来源：").Style(style.FontSize(12), style.TextColor(pal.Muted), style.NoWrap(true))
 		sources := []struct {
 			id, label string
 		}{
@@ -186,24 +171,25 @@ func (p *Page) renderModelSettingsFields(c *ui.Context, pal theme.Palette, snap 
 			{"provider", "指定供应商"},
 			{"custom", "自定义接口"},
 		}
-		for _, s := range sources {
-			s := s
-			chip := segmentedChip(c, pal, prefix+"-settings-src-"+s.id, s.label, p.settingsModelSource == s.id)
-			if chip.Clicked() {
-				p.settingsModelSource = s.id
-				if s.id == "provider" && p.settingsProviderID == "" && len(snap.AIProviders) > 0 {
-					p.settingsProviderID = snap.AIProviders[0].ID
-					if p.settingsModel == "" && len(snap.AIProviders[0].Models) > 0 {
-						p.settingsModel = snap.AIProviders[0].Models[0]
+		for _, src := range sources {
+			src := src
+			chip := segmentedChip(pal, prefix+"-settings-src-"+src.id, src.label, p.settingsModelSource == src.id)
+			chip.OnClick(func() {
+				p.settingsModelSource = src.id
+				if src.id == "provider" && p.settingsProviderIDSig.Peek() == "" && len(snap.AIProviders) > 0 {
+					p.settingsProviderIDSig.Set(snap.AIProviders[0].ID)
+					if p.settingsModelSig.Peek() == "" && len(snap.AIProviders[0].Models) > 0 {
+						p.settingsModelSig.Set(snap.AIProviders[0].Models[0])
 					}
 				}
-			}
+				p.bump()
+			})
 		}
 	})
 
 	// Global source status summary
 	if p.settingsModelSource == "global" {
-		ui.Row(c).FillWidth().Padding(8, 10).Gap(8).AlignItems(ui.Center).Radius(8).Background(pal.WellBg).Border(1, pal.Border).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Padding(8, 10), style.Gap(8), style.Align(style.Center), style.Radius(8), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border)).Children(func() {
 			dotCol := pal.Subtle
 			txt := "尚未配置默认 AI 供应商"
 			if snap.Settings.GlobalConfigured || snap.Settings.GlobalModel != "" {
@@ -218,13 +204,15 @@ func (p *Page) renderModelSettingsFields(c *ui.Context, pal theme.Palette, snap 
 					txt = "复用全局默认：" + gm
 				}
 			}
-			theme.StatusDot(c, dotCol, 7)
-			ui.Text(c, txt).FontSize(12).TextColor(pal.Ink).Grow(1).MinWidth(0)
+			theme.StatusDot(dotCol, 7)
+			ui.Text(txt).Style(style.FontSize(12), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(0))
 			if prefix == "modal" {
-				tBtn := smallGhostButton(c, pal, prefix+"-inline-test", "bolt", "测试").Height(24).Padding(0, 8)
-				if !snap.TestingSettings && tBtn.Clicked() {
-					p.testMeetingSettingsAsync()
-				}
+				tBtn := smallGhostButton(pal, prefix+"-inline-test", "bolt", "测试").Style(style.Height(24), style.Padding(0, 8)).Disabled(snap.TestingSettings)
+				tBtn.OnClick(func() {
+					if !snap.TestingSettings {
+						p.testMeetingSettingsAsync()
+					}
+				})
 			}
 		})
 	}
@@ -233,8 +221,9 @@ func (p *Page) renderModelSettingsFields(c *ui.Context, pal theme.Palette, snap 
 	var selectedProvider *api.AIProviderPublic
 	if p.settingsModelSource == "provider" {
 		if len(snap.AIProviders) > 0 {
+			curProvID := p.settingsProviderIDSig.Peek()
 			for i := range snap.AIProviders {
-				if snap.AIProviders[i].ID == p.settingsProviderID {
+				if snap.AIProviders[i].ID == curProvID {
 					cp := snap.AIProviders[i]
 					selectedProvider = &cp
 					break
@@ -244,51 +233,58 @@ func (p *Page) renderModelSettingsFields(c *ui.Context, pal theme.Palette, snap 
 				cp := snap.AIProviders[0]
 				selectedProvider = &cp
 			}
-			ui.Column(c).FillWidth().Gap(6).Children(func() {
-				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-					ui.Text(c, "已启用供应商：").FontSize(11.5).TextColor(pal.Muted).NoWrap()
+			ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					ui.Text("已启用供应商：").Style(style.FontSize(11.5), style.TextColor(pal.Muted), style.NoWrap(true))
 					for _, prov := range snap.AIProviders {
 						prov := prov
 						active := selectedProvider != nil && prov.ID == selectedProvider.ID
-						chip := segmentedChip(c, pal, prefix+"-prov-"+prov.ID, providerOptionLabel(prov), active)
-						if chip.Clicked() {
-							p.settingsProviderID = prov.ID
+						chip := segmentedChip(pal, prefix+"-prov-"+prov.ID, providerOptionLabel(prov), active)
+						chip.OnClick(func() {
+							p.settingsProviderIDSig.Set(prov.ID)
 							if len(prov.Models) > 0 {
+								curModel := p.settingsModelSig.Peek()
 								found := false
 								for _, m := range prov.Models {
-									if m == p.settingsModel {
+									if m == curModel {
 										found = true
 										break
 									}
 								}
 								if !found {
-									p.settingsModel = prov.Models[0]
+									p.settingsModelSig.Set(prov.Models[0])
 								}
 							}
-						}
+							p.bump()
+						})
 					}
 				})
 
 				// Available model quick chips + fetch models button
 				if selectedProvider != nil {
-					ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Wrap().Children(func() {
+					provID := selectedProvider.ID
+					ui.Row().Style(style.Width(style.Fill), style.Gap(5), style.Align(style.Center), style.Wrap(true)).Children(func() {
 						fetchLbl := "拉取模型列表"
 						if snap.FetchingModels {
 							fetchLbl = "拉取中…"
 						}
-						fetchBtn := smallGhostButton(c, pal, prefix+"-fetch-models", "refresh", fetchLbl).Height(24).Padding(0, 8)
-						if !snap.FetchingModels && fetchBtn.Clicked() {
-							p.fetchProviderModelsAsync(selectedProvider.ID)
-						}
+						fetchBtn := smallGhostButton(pal, prefix+"-fetch-models", "refresh", fetchLbl).Style(style.Height(24), style.Padding(0, 8)).Disabled(snap.FetchingModels)
+						fetchBtn.OnClick(func() {
+							if !snap.FetchingModels {
+								p.fetchProviderModelsAsync(provID)
+							}
+						})
 						for idx, m := range selectedProvider.Models {
 							m := m
 							if idx >= 8 {
 								break
 							}
-							mChip := segmentedChip(c, pal, fmt.Sprintf("%s-prov-model-%d", prefix, idx), m, p.settingsModel == m).Height(22)
-							if mChip.Clicked() {
-								p.settingsModel = m
-							}
+							mChip := segmentedChipReactive(pal, fmt.Sprintf("%s-prov-model-%d", prefix, idx), m, func() bool {
+								return p.settingsModelSig.Get() == m
+							}).Style(style.Height(22))
+							mChip.OnClick(func() {
+								p.settingsModelSig.Set(m)
+							})
 						}
 					})
 				}
@@ -297,64 +293,59 @@ func (p *Page) renderModelSettingsFields(c *ui.Context, pal theme.Palette, snap 
 	}
 
 	// Model / BaseURL / APIKey / Owner inputs
-	ui.Row(c).FillWidth().Gap(10).Wrap().Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Wrap(true)).Children(func() {
 		if p.settingsModelSource == "provider" && len(snap.AIProviders) == 0 {
-			ui.Column(c).Grow(1).MinWidth(180).Gap(4).Children(func() {
-				ui.Text(c, "供应商 ID").FontSize(11).TextColor(pal.Muted)
-				ui.TextInput(c.Key(prefix+"-settings-provider-id"), &p.settingsProviderID).
+			ui.Column().Style(style.Grow(1), style.MinWidth(180), style.Gap(4)).Children(func() {
+				ui.Text("供应商 ID").Style(style.FontSize(11), style.TextColor(pal.Muted))
+				ui.TextInput(p.settingsProviderIDSig).
 					Placeholder("例如 openai / deepseek").
-					FontSize(12).
-					Height(30).
-					FillWidth()
+					Key(prefix+"-settings-provider-id").
+					Style(style.FontSize(12), style.Height(30), style.Width(style.Fill))
 			})
 		}
 		if p.settingsModelSource == "custom" {
-			ui.Column(c).Grow(2).MinWidth(200).Gap(4).Children(func() {
-				ui.Text(c, "自定义 Base URL").FontSize(11).TextColor(pal.Muted)
-				ui.TextInput(c.Key(prefix+"-settings-base-url"), &p.settingsBaseURL).
+			ui.Column().Style(style.Grow(2), style.MinWidth(200), style.Gap(4)).Children(func() {
+				ui.Text("自定义 Base URL").Style(style.FontSize(11), style.TextColor(pal.Muted))
+				ui.TextInput(p.settingsBaseURLSig).
 					Placeholder("https://api.example.com/v1").
-					FontSize(12).
-					Height(30).
-					FillWidth()
+					Key(prefix+"-settings-base-url").
+					Style(style.FontSize(12), style.Height(30), style.Width(style.Fill))
 			})
-			ui.Column(c).Grow(1).MinWidth(180).Gap(4).Children(func() {
+			ui.Column().Style(style.Grow(1), style.MinWidth(180), style.Gap(4)).Children(func() {
 				lbl := "API Key"
 				if snap.Settings.APIKeySet && snap.Settings.APIKeyPreview != "" {
 					lbl += "（已配置 " + snap.Settings.APIKeyPreview + "）"
 				}
-				ui.Text(c, lbl).FontSize(11).TextColor(pal.Muted)
-				ui.TextInput(c.Key(prefix+"-settings-api-key"), &p.settingsAPIKey).
+				ui.Text(lbl).Style(style.FontSize(11), style.TextColor(pal.Muted))
+				ui.TextInput(p.settingsAPIKeySig).
 					Placeholder("留空保持现有密钥").
-					Password().
-					FontSize(12).
-					Height(30).
-					FillWidth()
+					Password(true).
+					Key(prefix+"-settings-api-key").
+					Style(style.FontSize(12), style.Height(30), style.Width(style.Fill))
 			})
 		}
-		ui.Column(c).Grow(1).MinWidth(180).Gap(4).Children(func() {
-			ui.Text(c, "指定模型名称").FontSize(11).TextColor(pal.Muted)
-			ui.TextInput(c.Key(prefix+"-settings-model-name"), &p.settingsModel).
+		ui.Column().Style(style.Grow(1), style.MinWidth(180), style.Gap(4)).Children(func() {
+			ui.Text("指定模型名称").Style(style.FontSize(11), style.TextColor(pal.Muted))
+			ui.TextInput(p.settingsModelSig).
 				Placeholder(snap.Settings.GlobalModel).
-				FontSize(12).
-				Height(30).
-				FillWidth()
+				Key(prefix+"-settings-model-name").
+				Style(style.FontSize(12), style.Height(30), style.Width(style.Fill))
 		})
 		if prefix == "tab" {
-			ui.Column(c).Grow(1).MinWidth(160).Gap(4).Children(func() {
-				ui.Text(c, "本机说话人姓名（Owner）").FontSize(11).TextColor(pal.Muted)
-				ui.TextInput(c.Key(prefix+"-settings-owner-name"), &p.settingsOwnerName).
+			ui.Column().Style(style.Grow(1), style.MinWidth(160), style.Gap(4)).Children(func() {
+				ui.Text("本机说话人姓名（Owner）").Style(style.FontSize(11), style.TextColor(pal.Muted))
+				ui.TextInput(p.settingsOwnerNameSig).
 					Placeholder("例如：陆微").
-					FontSize(12).
-					Height(30).
-					FillWidth()
+					Key(prefix+"-settings-owner-name").
+					Style(style.FontSize(12), style.Height(30), style.Width(style.Fill))
 			})
 		}
 	})
 
 	// Summary Style + Auto Summarize Toggle + 20s/30s/60s/手动 Quick Presets (1:1 MeetingModelConfigPopover.tsx:395-436)
-	ui.Column(c).FillWidth().Gap(8).Children(func() {
-		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Wrap().Children(func() {
-			ui.Text(c, "纪要风格：").FontSize(12).TextColor(pal.Muted).NoWrap()
+	ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center), style.Wrap(true)).Children(func() {
+			ui.Text("纪要风格：").Style(style.FontSize(12), style.TextColor(pal.Muted), style.NoWrap(true))
 			styles := []struct {
 				id, label string
 			}{
@@ -364,43 +355,47 @@ func (p *Page) renderModelSettingsFields(c *ui.Context, pal theme.Palette, snap 
 			}
 			for _, st := range styles {
 				st := st
-				chip := segmentedChip(c, pal, prefix+"-settings-style-"+st.id, st.label, p.settingsSummaryStyle == st.id)
-				if chip.Clicked() {
+				chip := segmentedChip(pal, prefix+"-settings-style-"+st.id, st.label, p.settingsSummaryStyle == st.id)
+				chip.OnClick(func() {
 					p.settingsSummaryStyle = st.id
-				}
+					p.bump()
+				})
 			}
 		})
 
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-			ui.Checkbox(c.Key(prefix+"-settings-auto-summarize"), &p.settingsAutoSummarize, "边转写边总结")
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+			ui.Checkbox(p.settingsAutoSummarizeSig, "边转写边总结").Key(prefix + "-settings-auto-summarize")
 			for _, sec := range []int{20, 30, 60} {
 				secStr := strconv.Itoa(sec)
-				active := p.settingsAutoSummarize && strings.TrimSpace(p.settingsAutoInterval) == secStr
-				chip := segmentedChip(c, pal, prefix+"-cadence-"+secStr, secStr+"s", active).Height(24)
-				if chip.Clicked() {
-					p.settingsAutoSummarize = true
-					p.settingsAutoInterval = secStr
-				}
+				chip := segmentedChipReactive(pal, prefix+"-cadence-"+secStr, secStr+"s", func() bool {
+					return p.settingsAutoSummarizeSig.Get() && strings.TrimSpace(p.settingsAutoIntervalSig.Get()) == secStr
+				}).Style(style.Height(24))
+				chip.OnClick(func() {
+					p.settingsAutoSummarizeSig.Set(true)
+					p.settingsAutoIntervalSig.Set(secStr)
+				})
 			}
-			manChip := segmentedChip(c, pal, prefix+"-cadence-manual", "手动", !p.settingsAutoSummarize).Height(24)
-			if manChip.Clicked() {
-				p.settingsAutoSummarize = false
-			}
-			if p.settingsAutoSummarize && prefix == "tab" {
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "自定义(秒)").FontSize(11).TextColor(pal.Muted).NoWrap()
-					ui.TextInput(c.Key(prefix+"-settings-auto-interval"), &p.settingsAutoInterval).
-						Font("monospace").
-						FontSize(12).
-						Width(54).
-						Height(26)
+			manChip := segmentedChipReactive(pal, prefix+"-cadence-manual", "手动", func() bool {
+				return !p.settingsAutoSummarizeSig.Get()
+			}).Style(style.Height(24))
+			manChip.OnClick(func() {
+				p.settingsAutoSummarizeSig.Set(false)
+			})
+			if prefix == "tab" {
+				ui.Show(func() bool { return p.settingsAutoSummarizeSig.Get() }, func() {
+					ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
+						ui.Text("自定义(秒)").Style(style.FontSize(11), style.TextColor(pal.Muted), style.NoWrap(true))
+						ui.TextInput(p.settingsAutoIntervalSig).
+							Key(prefix+"-settings-auto-interval").
+							Style(style.Font("monospace"), style.FontSize(12), style.Width(54), style.Height(26))
+					})
 				})
 			}
 		})
 	})
 }
 
-func (p *Page) renderQuickVoicePluginsSection(c *ui.Context, pal theme.Palette, snap pageSnapshot, prefix string) {
+func (p *Page) renderQuickVoicePluginsSection(pal theme.Palette, snap pageSnapshot, prefix string) {
 	lvDesc := "离线实时 ASR 与 VAD 引擎（无需上传云端）"
 	if strings.TrimSpace(snap.LocalVoicePlugin.Device) != "" {
 		lvDesc = "本地加速设备：" + snap.LocalVoicePlugin.Device + " · " + lvDesc
@@ -411,20 +406,19 @@ func (p *Page) renderQuickVoicePluginsSection(c *ui.Context, pal theme.Palette, 
 		restartFn = func() { p.restartLocalVoicePluginAsync() }
 	}
 
-	p.renderPluginToggleRow(c, pal, prefix+"-local-voice", "本地语音识别",
+	p.renderPluginToggleRow(pal, prefix+"-local-voice", "本地语音识别",
 		lvDesc, snap.LocalVoicePlugin, snap.RestartingVoice, func(enable bool) {
 			p.togglePluginAsync("local-voice", enable)
 		}, restartFn)
 
 	vpDesc := "按人声停顿切句并自动区分多位发言人（Silero VAD · CAM++）"
-	p.renderPluginToggleRow(c, pal, prefix+"-voiceprint", "声纹分离插件",
+	p.renderPluginToggleRow(pal, prefix+"-voiceprint", "声纹分离插件",
 		vpDesc, snap.VoiceprintPlugin, false, func(enable bool) {
 			p.togglePluginAsync("voiceprint", enable)
 		}, nil)
 }
 
 func (p *Page) renderPluginToggleRow(
-	c *ui.Context,
 	pal theme.Palette,
 	key, title, desc string,
 	st api.AudioPluginStatus,
@@ -446,141 +440,146 @@ func (p *Page) renderPluginToggleRow(
 		stFg = pal.Red
 	}
 
-	ui.Row(c.Key("plugin-row-"+key)).
-		FillWidth().
-		Padding(10, 12).
-		Gap(10).
-		AlignItems(ui.Center).
-		Radius(8).
-		Background(pal.CardActive).
-		Border(1, pal.Border).
+	ui.Row().Key("plugin-row-"+key).
+		Style(style.Width(style.Fill), style.Padding(10, 12), style.Gap(10), style.Align(style.Center), style.Radius(8), style.Background(pal.CardActive), style.BorderWidth(1), style.BorderColor(pal.Border)).
 		Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-					ui.Text(c, title).FontSize(12.5).Bold().TextColor(pal.Ink)
-					badgePill(c, pal, pluginStateLabel(st), stBg, stFg)
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					ui.Text(title).Style(style.FontSize(12.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink))
+					badgePill(pal, pluginStateLabel(st), stBg, stFg)
 					if strings.TrimSpace(st.Model) != "" {
-						badgePill(c, pal, st.Model, pal.WellBg, pal.Muted)
+						badgePill(pal, st.Model, pal.WellBg, pal.Muted)
 					}
 					if st.SystemAudioSupported {
-						badgePill(c, pal, "支持系统声环回", pal.BlueSoft, pal.Blue)
+						badgePill(pal, "支持系统声环回", pal.BlueSoft, pal.Blue)
 					}
 					if st.ProfileCount > 0 {
-						badgePill(c, pal, fmt.Sprintf("%d 声纹", st.ProfileCount), pal.VioletSoft, pal.Violet)
+						badgePill(pal, fmt.Sprintf("%d 声纹", st.ProfileCount), pal.VioletSoft, pal.Violet)
 					}
 				})
-				ui.Text(c, desc).FontSize(11.5).TextColor(pal.Muted)
+				ui.Text(desc).Style(style.FontSize(11.5), style.TextColor(pal.Muted))
 				if strings.TrimSpace(st.Error) != "" {
-					ui.Text(c, "错误："+st.Error).FontSize(11).TextColor(pal.Red)
+					ui.Text("错误："+st.Error).Style(style.FontSize(11), style.TextColor(pal.Red))
 				}
 			})
 
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				if onRestart != nil {
 					rLbl := "重启引擎"
 					if busy {
 						rLbl = "重启中…"
 					}
-					rBtn := smallGhostButton(c, pal, "plugin-restart-"+key, "refresh", rLbl).Disabled(busy)
-					if !busy && rBtn.Clicked() {
-						onRestart()
-					}
+					rBtn := smallGhostButton(pal, "plugin-restart-"+key, "refresh", rLbl).Disabled(busy)
+					rBtn.OnClick(func() {
+						if !busy {
+							onRestart()
+						}
+					})
 				}
 				actionLabel := "启用"
 				if st.Enabled {
 					actionLabel = "停用"
 				}
-				btn := smallGhostButton(c, pal, "plugin-toggle-"+key, "sliders", actionLabel+" "+title).Disabled(busy)
-				if !busy && btn.Clicked() {
-					onToggle(!st.Enabled)
-				}
+				nextEnable := !st.Enabled
+				btn := smallGhostButton(pal, "plugin-toggle-"+key, "sliders", actionLabel+" "+title).Disabled(busy)
+				btn.OnClick(func() {
+					if !busy {
+						onToggle(nextEnable)
+					}
+				})
 			})
 		})
 }
 
-func (p *Page) renderSpeakerProfileRow(c *ui.Context, pal theme.Palette, prof api.SpeakerProfile) {
+func (p *Page) renderSpeakerProfileRow(pal theme.Palette, prof api.SpeakerProfile) {
 	renaming := p.renamingProfileID == prof.ID
 	confirmingDel := p.confirmDeleteProfID == prof.ID
 
-	ui.Row(c.Key("speaker-prof-"+prof.ID)).
-		FillWidth().
-		Padding(9, 12).
-		Gap(10).
-		AlignItems(ui.Center).
-		Radius(8).
-		Background(pal.CardActive).
-		Border(1, pal.Border).
+	ui.Row().Key("speaker-prof-"+prof.ID).
+		Style(style.Width(style.Fill), style.Padding(9, 12), style.Gap(10), style.Align(style.Center), style.Radius(8), style.Background(pal.CardActive), style.BorderWidth(1), style.BorderColor(pal.Border)).
 		Children(func() {
-			theme.StatusDot(c, speakerToneColor(prof.Name, p.settingsOwnerName, pal), 8)
+			theme.StatusDot(speakerToneColor(prof.Name, p.settingsOwnerNameSig.Peek(), pal), 8)
 
 			if renaming {
-				ui.TextInput(c.Key("speaker-rename-input-"+prof.ID), &p.renameProfileDraft).
-					Placeholder("输入新说话人名称…").
-					FontSize(12.5).
-					Height(28).
-					Grow(1).
-					MinWidth(120)
-				saveBtn := primaryAccentButton(c, pal, "speaker-rename-save-"+prof.ID, "check", "保存名称", strings.TrimSpace(p.renameProfileDraft) == "").Height(28)
-				if strings.TrimSpace(p.renameProfileDraft) != "" && saveBtn.Clicked() {
-					newName := strings.TrimSpace(p.renameProfileDraft)
+				submitRename := func() {
+					newName := strings.TrimSpace(p.renameProfileDraftSig.Peek())
+					if newName == "" {
+						return
+					}
 					p.renamingProfileID = ""
+					p.bump()
 					p.renameSpeakerProfileAsync(prof.ID, newName)
 				}
-				cancelBtn := smallGhostButton(c, pal, "speaker-rename-cancel-"+prof.ID, "", "取消").Height(28)
-				if cancelBtn.Clicked() {
+				ui.TextInput(p.renameProfileDraftSig).
+					Placeholder("输入新说话人名称…").
+					OnSubmit(submitRename).
+					Key("speaker-rename-input-"+prof.ID).
+					Style(style.FontSize(12.5), style.Height(28), style.Grow(1), style.MinWidth(120))
+				saveBtn := primaryAccentButtonReactive(pal, "speaker-rename-save-"+prof.ID, "check", "保存名称", func() bool {
+					return strings.TrimSpace(p.renameProfileDraftSig.Get()) == ""
+				}).Style(style.Height(28))
+				saveBtn.OnClick(submitRename)
+				cancelBtn := smallGhostButton(pal, "speaker-rename-cancel-"+prof.ID, "", "取消").Style(style.Height(28))
+				cancelBtn.OnClick(func() {
 					p.renamingProfileID = ""
-				}
+					p.bump()
+				})
 				return
 			}
 
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, prof.Name).FontSize(13).Bold().TextColor(pal.Ink)
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+				ui.Text(prof.Name).Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(pal.Ink))
 				meta := fmt.Sprintf("样本数 %d · 维度 %d", prof.SampleCount, prof.Dim)
 				if prof.UpdatedAt != "" {
 					meta += " · 更新于 " + prof.UpdatedAt
 				}
-				ui.Text(c, meta).FontSize(11).TextColor(pal.Muted)
+				ui.Text(meta).Style(style.FontSize(11), style.TextColor(pal.Muted))
 			})
 
 			if confirmingDel {
-				okBtn := dangerButton(c, pal, "speaker-del-ok-"+prof.ID, "trash", "确认删除声纹", false).Height(26)
-				if okBtn.Clicked() {
+				okBtn := dangerButton(pal, "speaker-del-ok-"+prof.ID, "trash", "确认删除声纹", false).Style(style.Height(26))
+				okBtn.OnClick(func() {
 					p.confirmDeleteProfID = ""
+					p.bump()
 					p.deleteSpeakerProfileAsync(prof.ID)
-				}
-				cancelBtn := smallGhostButton(c, pal, "speaker-del-cancel-"+prof.ID, "", "取消").Height(26)
-				if cancelBtn.Clicked() {
+				})
+				cancelBtn := smallGhostButton(pal, "speaker-del-cancel-"+prof.ID, "", "取消").Style(style.Height(26))
+				cancelBtn.OnClick(func() {
 					p.confirmDeleteProfID = ""
-				}
+					p.bump()
+				})
 			} else {
-				renBtn := smallGhostButton(c, pal, "speaker-rename-btn-"+prof.ID, "edit", "重命名").Height(26)
-				if renBtn.Clicked() {
+				renBtn := smallGhostButton(pal, "speaker-rename-btn-"+prof.ID, "edit", "重命名").Style(style.Height(26))
+				renBtn.OnClick(func() {
 					p.renamingProfileID = prof.ID
-					p.renameProfileDraft = prof.Name
+					p.renameProfileDraftSig.Set(prof.Name)
 					p.confirmDeleteProfID = ""
-				}
-				delBtn := smallGhostButton(c, pal, "speaker-del-btn-"+prof.ID, "trash", "删除声纹").Height(26)
-				if delBtn.Clicked() {
+					p.bump()
+				})
+				delBtn := smallGhostButton(pal, "speaker-del-btn-"+prof.ID, "trash", "删除声纹").Style(style.Height(26))
+				delBtn.OnClick(func() {
 					p.confirmDeleteProfID = prof.ID
-				}
+					p.bump()
+				})
 			}
 		})
 }
 
 func (p *Page) buildSettingsPayload() api.MeetingSettings {
-	interval, err := strconv.Atoi(strings.TrimSpace(p.settingsAutoInterval))
+	p.initFormSignals()
+	interval, err := strconv.Atoi(strings.TrimSpace(p.settingsAutoIntervalSig.Peek()))
 	if err != nil || interval < 10 {
 		interval = 30
 	}
 	return api.MeetingSettings{
 		ModelSource:              p.settingsModelSource,
-		ProviderID:               strings.TrimSpace(p.settingsProviderID),
-		BaseURL:                  strings.TrimSpace(p.settingsBaseURL),
-		APIKey:                   strings.TrimSpace(p.settingsAPIKey),
-		Model:                    strings.TrimSpace(p.settingsModel),
-		OwnerName:                strings.TrimSpace(p.settingsOwnerName),
+		ProviderID:               strings.TrimSpace(p.settingsProviderIDSig.Peek()),
+		BaseURL:                  strings.TrimSpace(p.settingsBaseURLSig.Peek()),
+		APIKey:                   strings.TrimSpace(p.settingsAPIKeySig.Peek()),
+		Model:                    strings.TrimSpace(p.settingsModelSig.Peek()),
+		OwnerName:                strings.TrimSpace(p.settingsOwnerNameSig.Peek()),
 		SummaryStyle:             p.settingsSummaryStyle,
-		AutoSummarize:            p.settingsAutoSummarize,
+		AutoSummarize:            p.settingsAutoSummarizeSig.Peek(),
 		AutoSummarizeIntervalSec: interval,
 	}
 }

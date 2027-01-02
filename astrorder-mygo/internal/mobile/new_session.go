@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -170,6 +171,72 @@ func pickBestMobileAgentForEnv(agentsMap map[string]api.Agent, preferredID, envC
 	return choices[0].ID
 }
 
+func (m *MobileApp) newSessWorkspaceText() string {
+	if m.newSessWorkspaceSig != nil {
+		return m.newSessWorkspaceSig.Peek()
+	}
+	return ""
+}
+
+func (m *MobileApp) setNewSessWorkspace(v string) {
+	if m.newSessWorkspaceSig != nil {
+		m.newSessWorkspaceSig.Set(v)
+	}
+}
+
+func (m *MobileApp) newSessTitleText() string {
+	if m.newSessTitleSig != nil {
+		return m.newSessTitleSig.Peek()
+	}
+	return ""
+}
+
+func (m *MobileApp) setNewSessTitle(v string) {
+	if m.newSessTitleSig != nil {
+		m.newSessTitleSig.Set(v)
+	}
+}
+
+func (m *MobileApp) setNewSessSearch(v string) {
+	if m.newSessSearchSig != nil {
+		m.newSessSearchSig.Set(v)
+	}
+}
+
+func (m *MobileApp) readNewSessProjectsAndAgents() ([]mobileProjectGroup, map[string]api.Agent) {
+	var (
+		projects  []mobileProjectGroup
+		agentsMap map[string]api.Agent
+	)
+	if m.store != nil {
+		m.store.Read(func(st *state.State) {
+			projects = collectAllMobileProjectsLocked(st)
+			agentsMap = make(map[string]api.Agent, len(st.Agents))
+			for id, ag := range st.Agents {
+				agentsMap[id] = ag
+			}
+		})
+	}
+	return projects, agentsMap
+}
+
+func (m *MobileApp) resolveNewSessAgents(agentsMap map[string]api.Agent) ([]api.Agent, string, bool) {
+	envFilter := ""
+	if m.newSessProjectKey != mobNewSessionCustomProjectKey {
+		envFilter = m.newSessConnID
+	}
+	choices := mobEligibleAgentsForEnv(agentsMap, envFilter)
+	for _, ag := range choices {
+		if ag.ID == m.newSessAgentID {
+			return choices, ag.ID, true
+		}
+	}
+	if len(choices) > 0 {
+		return choices, choices[0].ID, true
+	}
+	return choices, m.newSessAgentID, false
+}
+
 // openNewSessionSheet opens the native Mobile New Session bottom sheet.
 // When target is non-nil (e.g. tapping '+' on a project group in the drawer), that project
 // is pre-selected immediately — no need to open an existing session of that project first!
@@ -178,14 +245,21 @@ func pickBestMobileAgentForEnv(agentsMap map[string]api.Agent, preferredID, envC
 func (m *MobileApp) openNewSessionSheet(target *mobileProjectGroup) {
 	m.closeAllMenusAndSheets()
 	m.drawerOpen = false
-	m.edgeDragOffset = ui.Point{}
+	m.postUI(func() {
+		if m.edgeDragOffsetSig != nil {
+			m.edgeDragOffsetSig.Set(ui.Point{})
+		}
+		if m.drawerPanelOffsetSig != nil {
+			m.drawerPanelOffsetSig.Set(ui.Point{})
+		}
+	})
 
 	var (
-		projects    []mobileProjectGroup
-		agentsMap   map[string]api.Agent
-		activeSess  api.Session
-		hasActive   bool
-		chosen      *mobileProjectGroup
+		projects   []mobileProjectGroup
+		agentsMap  map[string]api.Agent
+		activeSess api.Session
+		hasActive  bool
+		chosen     *mobileProjectGroup
 	)
 	if m.store != nil {
 		m.store.Read(func(st *state.State) {
@@ -232,9 +306,9 @@ func (m *MobileApp) openNewSessionSheet(target *mobileProjectGroup) {
 		}
 	}
 
-	m.newSessTitle = ""
+	m.setNewSessTitle("")
 	m.newSessApprovalMode = ""
-	m.newSessSearch = ""
+	m.setNewSessSearch("")
 	m.newSessWorkspaceEdit = false
 	// When opened from global '+' (target == nil), show project picker expanded immediately so user
 	// can pick ANY project in 1 tap. When opened from a specific project's '+' button in the drawer,
@@ -257,7 +331,7 @@ func (m *MobileApp) openNewSessionSheet(target *mobileProjectGroup) {
 		m.newSessProjectKey = mobNewSessionCustomProjectKey
 		m.newSessProjectID = ""
 		m.newSessProjectName = ""
-		m.newSessWorkspace = ""
+		m.setNewSessWorkspace("")
 		m.newSessWorkspaceEdit = true
 		m.newSessConnID = ""
 		prefAgent := ""
@@ -268,6 +342,8 @@ func (m *MobileApp) openNewSessionSheet(target *mobileProjectGroup) {
 	}
 
 	m.activeSessionSheet = "new-session"
+	m.notifyDrawer()
+	m.notifySheet()
 	m.Invalidate()
 }
 
@@ -288,8 +364,9 @@ func (m *MobileApp) applyNewSessionProjectSelection(g *mobileProjectGroup, agent
 		m.newSessProjectID = ""
 	}
 	m.newSessProjectName = g.Label
-	m.newSessWorkspace = g.effectiveWorkspace()
-	m.newSessWorkspaceEdit = m.newSessWorkspace == ""
+	ws := g.effectiveWorkspace()
+	m.setNewSessWorkspace(ws)
+	m.newSessWorkspaceEdit = ws == ""
 	m.newSessConnID = g.effectiveConnectionID(agentsMap)
 	if preferredAgent == "" {
 		preferredAgent = g.preferredAgentID(agentsMap)
@@ -297,548 +374,784 @@ func (m *MobileApp) applyNewSessionProjectSelection(g *mobileProjectGroup, agent
 	m.newSessAgentID = pickBestMobileAgentForEnv(agentsMap, preferredAgent, m.newSessConnID)
 }
 
-func (m *MobileApp) renderNewSessionSheetBody(c *ui.Context, p theme.Palette, snap *mobileSnap) {
+func (m *MobileApp) renderNewSessionSheetBody(p theme.Palette, snap *mobileSnap) {
+	c := ui.Current()
+	sizeReader := c.Size()
+	safeReader := c.SafeArea()
+
+	officeMode := snap != nil && snap.OfficeMode
 	titleText := "新建会话"
 	submitText := "创建会话"
-	if snap.OfficeMode {
+	if officeMode {
 		titleText = "新建对话"
 		submitText = "开始对话"
 	}
-	m.renderDetailSheetHeader(c, p, "plus", titleText)
+	m.renderDetailSheetHeader(p, "plus", titleText)
 
-	var (
-		projects  []mobileProjectGroup
-		agentsMap map[string]api.Agent
-	)
-	if m.store != nil {
-		m.store.Read(func(st *state.State) {
-			projects = collectAllMobileProjectsLocked(st)
-			agentsMap = make(map[string]api.Agent, len(st.Agents))
-			for id, ag := range st.Agents {
-				agentsMap[id] = ag
-			}
-		})
-	}
-
-	m.mu.RLock()
-	busy := m.newSessBusy
-	errMsg := m.newSessErr
-	m.mu.RUnlock()
-
-	envFilter := ""
-	if m.newSessProjectKey != mobNewSessionCustomProjectKey {
-		envFilter = m.newSessConnID
-	}
-	agentChoices := mobEligibleAgentsForEnv(agentsMap, envFilter)
-	agentValid := false
-	for _, ag := range agentChoices {
-		if ag.ID == m.newSessAgentID {
-			agentValid = true
-			break
-		}
-	}
-	if !agentValid && len(agentChoices) > 0 {
-		m.newSessAgentID = agentChoices[0].ID
-		agentValid = true
-	}
-
-	scrollMaxH := max(float32(220), snap.ViewportH*0.64)
-	ui.Scroll(c.Key("mob-new-sess-scroll")).WidthPercent(100).MaxHeight(scrollMaxH).Children(func() {
-		ui.Column(c).WidthPercent(100).Gap(12).PaddingBottom(4).Children(func() {
-			if errMsg != "" {
-				ui.Box(c).WidthPercent(100).Padding(8, 11).Radius(10).Background(p.RedSoft).Border(1, p.Red).Children(func() {
-					ui.Text(c, errMsg).FontSize(12).TextColor(p.Red).Wrap()
-				})
-			}
-
-			// 1. Target Project Picker (works directly for ANY project without pre-opening a session!)
-			projSectionLabel := "目标项目"
-			if snap.OfficeMode {
-				projSectionLabel = "工作空间"
-			}
-			var selectedGroup *mobileProjectGroup
-			for i := range projects {
-				if projects[i].Key == m.newSessProjectKey {
-					selectedGroup = &projects[i]
-					break
-				}
-			}
-			ui.Column(c.Key("mob-new-sess-projects")).WidthPercent(100).Gap(6).Children(func() {
-				ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Children(func() {
-					ui.Text(c, projSectionLabel).FontSize(12).FontWeight(650).TextColor(p.Muted).Grow(1).SingleLine()
-					if len(projects) > 0 {
-						mobBadge(c, fmt.Sprintf("%d 个项目", len(projects)), p.Muted, p.WellBg)
-					}
-					toggleLabel := "切换项目"
-					if m.newSessProjPickerOpen {
-						toggleLabel = "收起"
-					}
-					togBtn := ui.Row(c.Key("mob-new-sess-proj-toggle")).
-						Height(22).
-						Padding(0, 8).
-						Gap(3).
-						Radius(99).
-						Background(p.WellBg).
-						Border(1, p.Border).
-						AlignItems(ui.Center).
-						Cursor(ui.CursorPointer).
-						Label(toggleLabel)
-					if togBtn.Hovered() || togBtn.Pressed() {
-						togBtn.Background(p.CardHover)
-					}
-					togBtn.Children(func() {
-						chev := "chevron-down"
-						if m.newSessProjPickerOpen {
-							chev = "chevron-up"
-						}
-						ui.Text(c, toggleLabel).FontSize(11).FontWeight(620).TextColor(p.Orange).SingleLine()
-						mobSVGIcon(c, chev, 11, p.Orange)
-					})
-					if togBtn.Clicked() && !busy {
-						m.triggerHaptic()
-						m.newSessProjPickerOpen = !m.newSessProjPickerOpen
-						m.Invalidate()
-					}
-				})
-
-				// Compact summary card for currently bound project when list is collapsed
-				if !m.newSessProjPickerOpen {
-					selLabel := "自定义工作区路径"
-					selWS := strings.TrimSpace(m.newSessWorkspace)
-					selEnv := strings.TrimSpace(m.newSessConnID)
-					var selAp api.ProjectAppearance
-					if selectedGroup != nil {
-						selLabel = selectedGroup.Label
-						selAp = selectedGroup.Appearance
-						if selWS == "" {
-							selWS = selectedGroup.effectiveWorkspace()
-						}
-						if selEnv == "" {
-							selEnv = selectedGroup.effectiveConnectionID(agentsMap)
-						}
-					} else if strings.TrimSpace(m.newSessProjectName) != "" {
-						selLabel = strings.TrimSpace(m.newSessProjectName)
-					}
-					tint := theme.ProjectTintColor(selAp.Color, p.Dark)
-					summaryCard := ui.Row(c.Key("mob-new-proj-summary")).
-						WidthPercent(100).
-						MinHeight(44).
-						Padding(7, 10).
-						Gap(8).
-						AlignItems(ui.Center).
-						Radius(11).
-						Background(p.SelectedBg).
-						Border(1, p.Orange).
-						Cursor(ui.CursorPointer).
-						Label("当前项目 " + selLabel)
-					summaryCard.Children(func() {
-						if m.newSessProjectKey == mobNewSessionCustomProjectKey {
-							mobSVGIcon(c, "folder-open", 16, p.Orange)
-						} else {
-							renderMobileProjectIcon(c, p, selAp, tint, true)
-						}
-						ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-							ui.Row(c).WidthPercent(100).Gap(5).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, selLabel).FontSize(13.5).FontWeight(680).TextColor(p.Ink).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-								if selEnv != "" && selEnv != "local" {
-									mobBadge(c, selEnv, p.Blue, p.BlueSoft)
-								}
-							})
-							if selWS != "" {
-								ui.Text(c, selWS).Font("monospace").FontSize(10.5).TextColor(p.Muted).SingleLine().Ellipsis("…")
-							}
-						})
-						mobSVGIcon(c, "chevron-down", 14, p.Muted)
-					})
-					if summaryCard.Clicked() && !busy {
-						m.triggerHaptic()
-						m.newSessProjPickerOpen = true
-						m.Invalidate()
-					}
-				} else {
-					if len(projects) > 5 {
-						ui.Row(c).
-							WidthPercent(100).
-							Height(34).
-							Padding(0, 10).
-							Gap(6).
-							AlignItems(ui.Center).
-							Radius(9).
-							Background(p.WellBg).
-							Border(1, p.Border).
-							Children(func() {
-								mobSVGIcon(c, "search", 13.5, p.Subtle)
-								ui.TextInputBase(c.Key("mob-new-sess-proj-search"), &m.newSessSearch).
-									Grow(1).
-									MinWidth(0).
-									FontSize(13).
-									TextColor(p.Ink).
-									Placeholder("筛选项目名称或路径…").
-									PlaceholderColor(p.Subtle).
-									FocusRing(false).
-									Label("筛选项目")
-							})
-					}
-
-					q := strings.ToLower(strings.TrimSpace(m.newSessSearch))
-					filtered := make([]mobileProjectGroup, 0, len(projects))
-					for _, g := range projects {
-						if q == "" ||
-							strings.Contains(strings.ToLower(g.Label), q) ||
-							strings.Contains(strings.ToLower(g.effectiveWorkspace()), q) {
-							filtered = append(filtered, g)
-						}
-					}
-
-					// Bounded inner scroll keeps Agent & Create controls visible even with 20+ projects.
-					ui.Scroll(c.Key("mob-new-sess-proj-list")).WidthPercent(100).MaxHeight(156).Children(func() {
-						ui.Column(c).WidthPercent(100).Gap(5).Children(func() {
-							for i := range filtered {
-								g := filtered[i]
-								isSel := m.newSessProjectKey == g.Key
-								bg := p.CardActive
-								bd := p.Border
-								if isSel {
-									bg = p.SelectedBg
-									bd = p.Orange
-								}
-								tint := theme.ProjectTintColor(g.Appearance.Color, p.Dark)
-								ws := g.effectiveWorkspace()
-								env := g.effectiveConnectionID(agentsMap)
-
-								row := ui.Row(c.Key("mob-new-proj-"+g.Key)).
-									WidthPercent(100).
-									MinHeight(42).
-									Padding(7, 10).
-									Gap(8).
-									AlignItems(ui.Center).
-									Radius(11).
-									Background(bg).
-									Border(1, bd).
-									Cursor(ui.CursorPointer).
-									Label("选择项目 " + g.Label)
-								if !busy && !isSel && (row.Hovered() || row.Pressed()) {
-									row.Background(p.CardHover)
-								}
-								row.Children(func() {
-									renderMobileProjectIcon(c, p, g.Appearance, tint, isSel)
-									ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-										ui.Row(c).WidthPercent(100).Gap(5).AlignItems(ui.Center).Children(func() {
-											ui.Text(c, g.Label).FontSize(13.5).FontWeight(650).TextColor(p.Ink).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-											if env != "" && env != "local" {
-												mobBadge(c, env, p.Blue, p.BlueSoft)
-											}
-										})
-										if ws != "" {
-											ui.Text(c, ws).Font("monospace").FontSize(10.5).TextColor(p.Muted).SingleLine().Ellipsis("…")
-										}
-									})
-									if isSel {
-										mobSVGIcon(c, "check", 15, p.Orange)
-									}
-								})
-								if row.Clicked() && !busy {
-									m.triggerHaptic()
-									gCopy := g
-									m.applyNewSessionProjectSelection(&gCopy, agentsMap, "")
-									if len(projects) > 4 {
-										m.newSessProjPickerOpen = false
-									}
-									m.Invalidate()
-								}
-							}
-
-							// Custom / unbound workspace choice
-							isCustom := m.newSessProjectKey == mobNewSessionCustomProjectKey
-							customBg := p.CardActive
-							customBd := p.Border
-							if isCustom {
-								customBg = p.SelectedBg
-								customBd = p.Orange
-							}
-							customRow := ui.Row(c.Key("mob-new-proj-custom")).
-								WidthPercent(100).
-								MinHeight(38).
-								Padding(6, 10).
-								Gap(8).
-								AlignItems(ui.Center).
-								Radius(11).
-								Background(customBg).
-								Border(1, customBd).
-								Cursor(ui.CursorPointer).
-								Label("自定义工作区")
-							if !busy && !isCustom && (customRow.Hovered() || customRow.Pressed()) {
-								customRow.Background(p.CardHover)
-							}
-							customRow.Children(func() {
-								mobSVGIcon(c, "folder-open", 15, p.Muted)
-								ui.Text(c, "自定义工作区路径").FontSize(13).FontWeight(600).TextColor(p.Ink).Grow(1).MinWidth(0).SingleLine()
-								if isCustom {
-									mobSVGIcon(c, "check", 15, p.Orange)
-								}
-							})
-							if customRow.Clicked() && !busy {
-								m.triggerHaptic()
-								m.applyNewSessionProjectSelection(nil, agentsMap, "")
-								m.Invalidate()
-							}
-						})
-					})
-				}
-			})
-
-			// 2. Agent Picker (filtered to selected project's environment)
-			agentTitle := "选择 Agent"
-			if snap.OfficeMode {
-				agentTitle = "AI 助手"
-			}
-			ui.Column(c.Key("mob-new-sess-agents")).WidthPercent(100).Gap(6).Children(func() {
-				ui.Text(c, agentTitle).FontSize(12).FontWeight(650).TextColor(p.Muted).SingleLine()
-				if len(agentChoices) == 0 {
-					ui.Box(c).WidthPercent(100).Padding(10, 12).Radius(10).Background(p.WellBg).Children(func() {
-						ui.Text(c, "该环境暂无可用 Agent，请先在连接管理中接入。").FontSize(12).TextColor(p.Muted).Wrap()
-					})
-				} else {
-					ui.Column(c).WidthPercent(100).Gap(5).Children(func() {
-						for _, ag := range agentChoices {
-							ag := ag
-							isSel := ag.ID == m.newSessAgentID
-							bg := p.CardActive
-							bd := p.Border
-							if isSel {
-								bg = p.SelectedBg
-								bd = p.Orange
-							}
-							row := ui.Row(c.Key("mob-new-agent-"+ag.ID)).
-								WidthPercent(100).
-								MinHeight(40).
-								Padding(7, 10).
-								Gap(8).
-								AlignItems(ui.Center).
-								Radius(11).
-								Background(bg).
-								Border(1, bd).
-								Cursor(ui.CursorPointer).
-								Label(mobFormatAgentOptionLabel(ag))
-							if !busy && !isSel && (row.Hovered() || row.Pressed()) {
-								row.Background(p.CardHover)
-							}
-							row.Children(func() {
-								if bmp := theme.AgentBrandBitmap(ag.Kind, p.Dark); bmp != nil {
-									ui.Image(c, bmp).Size(18, 18).Fit(ui.Contain).Radius(4).Shrink(0)
-								} else {
-									mobSVGIcon(c, "cpu", 15, p.Orange)
-								}
-								ui.Text(c, mobFormatAgentOptionLabel(ag)).
-									FontSize(13).
-									FontWeight(620).
-									TextColor(p.Ink).
-									Grow(1).
-									MinWidth(0).
-									SingleLine().
-									Ellipsis("…")
-								if isSel {
-									mobSVGIcon(c, "check", 15, p.Orange)
-								}
-							})
-							if row.Clicked() && !busy {
-								m.triggerHaptic()
-								m.newSessAgentID = ag.ID
-								m.Invalidate()
-							}
-						}
-					})
-				}
-			})
-
-			// 3. Optional Initial Session Permission Mode
-			ui.Column(c.Key("mob-new-sess-approval")).WidthPercent(100).Gap(6).Children(func() {
-				ui.Text(c, "初始会话权限").FontSize(12).FontWeight(650).TextColor(p.Muted).SingleLine()
-				apChoices := []struct {
-					key   string
-					label string
-					col   ui.Color
-				}{
-					{"", "默认", p.Muted},
-					{"manual", "请求批准", p.Blue},
-					{"auto", "帮我批准", p.Emerald},
-					{"full_access", "完全访问", p.Orange},
-				}
-				ui.Row(c).WidthPercent(100).Padding(3).Gap(4).Radius(11).Background(p.WellBg).Children(func() {
-					for _, opt := range apChoices {
-						opt := opt
-						sel := m.newSessApprovalMode == opt.key
-						seg := ui.Row(c.Key("mob-new-ap-"+mobNonEmpty(opt.key, "default"))).
-							Grow(1).
-							Height(34).
-							Radius(8).
-							Justify(ui.Center).
-							AlignItems(ui.Center).
-							Cursor(ui.CursorPointer).
-							Label("初始权限 " + opt.label)
-						if sel {
-							seg.Background(p.CardBg).Border(1.5, opt.col)
-						}
-						seg.Children(func() {
-							fg := p.Muted
-							if sel {
-								fg = p.Ink
-								if opt.key == "full_access" {
-									fg = p.Orange
-								}
-							}
-							ui.Text(c, opt.label).FontSize(11.5).FontWeight(650).TextColor(fg).SingleLine()
-						})
-						if seg.Clicked() && !busy {
-							m.triggerHaptic()
-							m.newSessApprovalMode = opt.key
-							m.Invalidate()
-						}
-					}
-				})
-			})
-
-			// 4. Optional Session Title
-			titleFieldLabel := "会话名称（选填）"
-			titlePlaceholder := "留空由 Agent 自动命名"
-			if snap.OfficeMode {
-				titleFieldLabel = "对话标题（选填）"
-				titlePlaceholder = "留空自动命名"
-			}
-			ui.Column(c).WidthPercent(100).Gap(5).Children(func() {
-				ui.Text(c, titleFieldLabel).FontSize(12).FontWeight(650).TextColor(p.Muted).SingleLine()
-				ui.Box(c).WidthPercent(100).Padding(9, 11).Radius(10).Background(p.WellBg).Border(1, p.BorderStrong).Children(func() {
-					ui.TextInputBase(c.Key("mob-new-sess-title"), &m.newSessTitle).
-						WidthPercent(100).
-						FontSize(13.5).
-						LineHeight(1.38).
-						TextColor(p.Ink).
-						Placeholder(titlePlaceholder).
-						PlaceholderColor(p.Subtle).
-						FocusRing(false).
-						Label(titleFieldLabel)
-				})
-			})
-
-			// 5. Workspace Path (read-only chip for bound project with toggle, editable for custom/empty)
-			wsLabel := "工作区"
-			if snap.OfficeMode {
-				wsLabel = "工作文件夹"
-			}
-			ui.Column(c).WidthPercent(100).Gap(5).Children(func() {
-				ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, wsLabel).FontSize(12).FontWeight(650).TextColor(p.Muted).Grow(1).SingleLine()
-					if !m.newSessWorkspaceEdit && strings.TrimSpace(m.newSessWorkspace) != "" {
-						editBtn := ui.Row(c.Key("mob-new-sess-ws-edit")).
-							Padding(2, 7).
-							Radius(6).
-							Cursor(ui.CursorPointer).
-							Label("修改工作区路径")
-						if editBtn.Hovered() || editBtn.Pressed() {
-							editBtn.Background(p.WellBg)
-						}
-						editBtn.Children(func() {
-							ui.Text(c, "修改").FontSize(11).FontWeight(620).TextColor(p.Orange).SingleLine()
-						})
-						if editBtn.Clicked() && !busy {
-							m.newSessWorkspaceEdit = true
-							m.Invalidate()
-						}
-					}
-				})
-				if m.newSessWorkspaceEdit || strings.TrimSpace(m.newSessWorkspace) == "" {
-					ui.Box(c).WidthPercent(100).Padding(9, 11).Radius(10).Background(p.WellBg).Border(1, p.BorderStrong).Children(func() {
-						ui.TextInputBase(c.Key("mob-new-sess-workspace"), &m.newSessWorkspace).
-							WidthPercent(100).
-							Font("monospace").
-							FontSize(12.5).
-							LineHeight(1.38).
-							TextColor(p.Ink).
-							Placeholder("使用所选 Agent 环境的路径").
-							PlaceholderColor(p.Subtle).
-							FocusRing(false).
-							Label("工作区路径")
-					})
-				} else {
-					ui.Row(c).
-						WidthPercent(100).
-						Padding(8, 11).
-						Gap(6).
-						Radius(10).
-						Background(p.WellBg).
-						Border(1, p.Border).
-						AlignItems(ui.Center).
-						Children(func() {
-							mobSVGIcon(c, "folder", 13.5, p.Muted)
-							ui.Text(c, m.newSessWorkspace).
-								Font("monospace").
-								FontSize(12).
-								TextColor(p.Ink).
-								Grow(1).
-								MinWidth(0).
-								SingleLine().
-								Ellipsis("…")
-						})
-				}
-			})
-		})
+	projPickerOpenMemo := ui.NewMemo(func() bool {
+		m.sheetRev.Track()
+		return m.newSessProjPickerOpen
 	})
 
-	// Pinned Footer: [取消] [创建会话]
-	canSubmit := !busy && agentValid && strings.TrimSpace(m.newSessAgentID) != ""
-	ui.Row(c).WidthPercent(100).Gap(8).PaddingTop(4).Children(func() {
-		cancelBtn := ui.Row(c.Key("mob-new-sess-cancel")).
-			Width(96).
-			Height(42).
-			Radius(11).
-			Background(p.WellBg).
-			Border(1, p.BorderStrong).
-			Justify(ui.Center).
-			AlignItems(ui.Center).
-			Cursor(ui.CursorPointer).
-			Label("取消")
-		if cancelBtn.Hovered() || cancelBtn.Pressed() {
-			cancelBtn.Background(p.CardHover)
+	hasManyProjectsMemo := ui.NewMemo(func() bool {
+		m.sheetRev.Track()
+		if m.store != nil {
+			_ = m.store.SessionsSig().Get()
 		}
-		cancelBtn.Children(func() {
-			ui.Text(c, "取消").FontSize(14).FontWeight(650).TextColor(p.Ink).SingleLine()
-		})
-		if cancelBtn.Clicked() && !busy {
-			m.activeSessionSheet = ""
-			m.Invalidate()
-		}
+		projects, _ := m.readNewSessProjectsAndAgents()
+		return len(projects) > 5
+	})
 
-		subBg := p.SubmitDisabled
-		subFg := p.Subtle
-		if canSubmit {
-			subBg = p.Orange
-			subFg = ui.Hex("#FFFFFF")
+	wsEditableMemo := ui.NewMemo(func() bool {
+		m.sheetRev.Track()
+		ws := ""
+		if m.newSessWorkspaceSig != nil {
+			ws = m.newSessWorkspaceSig.Get()
 		}
-		confirmBtn := ui.Row(c.Key("mob-new-sess-submit")).
-			Grow(1).
-			Height(42).
-			Radius(11).
-			Gap(6).
-			Background(subBg).
-			Justify(ui.Center).
-			AlignItems(ui.Center).
-			Cursor(ui.CursorPointer).
-			Label(submitText)
-		if canSubmit && confirmBtn.Pressed() {
-			confirmBtn.Background(p.Orange.Alpha(0.86))
-		}
-		confirmBtn.Children(func() {
-			if busy {
-				theme.LiveSpinner(c, p, 14)
-				ui.Text(c, "创建中…").FontSize(14).FontWeight(700).TextColor(ui.Hex("#FFFFFF")).SingleLine()
-			} else {
-				mobSVGIcon(c, "plus", 15, subFg)
-				ui.Text(c, submitText).FontSize(14).FontWeight(700).TextColor(subFg).SingleLine()
-			}
+		return m.newSessWorkspaceEdit || strings.TrimSpace(ws) == ""
+	})
+
+	showWsEditBtnMemo := ui.NewMemo(func() bool {
+		return !wsEditableMemo.Get()
+	})
+
+	ui.ScrollView().Key("mob-new-sess-scroll").
+		Style(
+			style.Width(style.Percent(100)),
+			style.Dynamic(func() style.Attr {
+				vh := sizeReader.Get().Height
+				sa := safeReader.Get()
+				if vh <= 0 && snap != nil {
+					vh = snap.ViewportH
+				}
+				avail := vh - sa.Top - sa.Bottom - 170
+				capH := min(max(float32(160), vh*0.64), max(float32(160), avail))
+				return style.MaxHeight(capH)
+			}),
+		).
+		Children(func() {
+			ui.Column().Style(style.Width(style.Percent(100)), style.Gap(12), style.Padding(0, 0, 4, 0)).Children(func() {
+				// Error banner
+				ui.Dynamic(func() {
+					m.sheetRev.Track()
+					curP := m.currentPalette()
+					m.mu.RLock()
+					errMsg := m.newSessErr
+					m.mu.RUnlock()
+					if errMsg == "" {
+						return
+					}
+					ui.Box().Style(style.Width(style.Percent(100)), style.Padding(8, 11), style.Radius(10), style.Background(curP.RedSoft), style.BorderWidth(1), style.BorderColor(curP.Red)).Children(func() {
+						ui.Text(errMsg).Style(style.FontSize(12), style.TextColor(curP.Red))
+					})
+				})
+
+				// 1. Target Project Picker (works directly for ANY project without pre-opening a session!)
+				projSectionLabel := "目标项目"
+				if officeMode {
+					projSectionLabel = "工作空间"
+				}
+				ui.Column().Key("mob-new-sess-projects").Style(style.Width(style.Percent(100)), style.Gap(6)).Children(func() {
+					// Header row: label + count badge + expand/collapse toggle
+					ui.Dynamic(func() {
+						m.sheetRev.Track()
+						if m.store != nil {
+							_ = m.store.SessionsSig().Get()
+						}
+						curP := m.currentPalette()
+						projects, _ := m.readNewSessProjectsAndAgents()
+						m.mu.RLock()
+						busy := m.newSessBusy
+						m.mu.RUnlock()
+
+						ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(6)).Children(func() {
+							ui.Text(projSectionLabel).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(curP.Muted), style.Grow(1), style.SingleLine(true))
+							if len(projects) > 0 {
+								mobBadge(fmt.Sprintf("%d 个项目", len(projects)), curP.Muted, curP.WellBg)
+							}
+							toggleLabel := "切换项目"
+							if m.newSessProjPickerOpen {
+								toggleLabel = "收起"
+							}
+							togBtn := ui.Row().Key("mob-new-sess-proj-toggle").
+								Style(
+									style.Height(32),
+									style.Padding(0, 10),
+									style.Gap(3),
+									style.Radius(99),
+									style.Background(curP.WellBg),
+									style.BorderWidth(1),
+									style.BorderColor(curP.Border),
+									style.Align(style.Center),
+									style.Cursor(style.CursorPointer),
+									style.Hover(style.Background(curP.CardHover)),
+									style.Pressed(style.Background(curP.CardHover)),
+								).
+								Label(toggleLabel)
+							togBtn.Children(func() {
+								chev := "chevron-down"
+								if m.newSessProjPickerOpen {
+									chev = "chevron-up"
+								}
+								ui.Text(toggleLabel).Style(style.FontSize(11), style.FontWeight(620), style.TextColor(curP.Orange), style.SingleLine(true))
+								mobSVGIcon(chev, 11, curP.Orange)
+							})
+							togBtn.OnClick(func() {
+								if busy {
+									return
+								}
+								m.triggerHaptic()
+								m.newSessProjPickerOpen = !m.newSessProjPickerOpen
+								m.notifySheet()
+							})
+						})
+					})
+
+					// Expanded project picker vs compact summary card
+					ui.Show(projPickerOpenMemo, func() {
+						// Stable search input (never wrapped in a ui.Dynamic tracking newSessSearchSig!)
+						ui.Show(hasManyProjectsMemo, func() {
+							ui.Row().
+								Style(
+									style.Width(style.Percent(100)),
+									style.Height(34),
+									style.Padding(0, 10),
+									style.Gap(6),
+									style.Align(style.Center),
+									style.Radius(9),
+									style.BorderWidth(1),
+									style.Dynamic(func() style.Attr {
+										curP := m.currentPalette()
+										return style.Of(style.Background(curP.WellBg), style.BorderColor(curP.Border))
+									}),
+								).
+								Children(func() {
+									if ic := theme.Icon("search"); ic != nil {
+										ui.Icon(ic).Style(
+											style.FontSize(13.5),
+											style.TextColor(func() style.Color { return m.currentPalette().Subtle }),
+											style.NoShrink(true),
+										)
+									}
+									if m.newSessSearchSig != nil {
+										ui.TextInputBase(m.newSessSearchSig).
+											Placeholder("筛选项目名称或路径…").
+											Key("mob-new-sess-proj-search").
+											Style(
+												style.Grow(1),
+												style.MinWidth(0),
+												style.FontSize(13),
+												style.TextColor(func() style.Color { return m.currentPalette().Ink }),
+												style.PlaceholderColor(func() style.Color { return m.currentPalette().Subtle }),
+											).
+											FocusRing(false).
+											Label("筛选项目")
+									}
+								})
+						})
+
+						// Bounded inner scroll keeps Agent & Create controls visible even with 20+ projects.
+						ui.ScrollView().Key("mob-new-sess-proj-list").Style(style.Width(style.Percent(100)), style.MaxHeight(156)).Children(func() {
+							ui.Column().Style(style.Width(style.Percent(100)), style.Gap(5)).Children(func() {
+								ui.Dynamic(func() {
+									m.sheetRev.Track()
+									if m.store != nil {
+										_ = m.store.SessionsSig().Get()
+									}
+									curP := m.currentPalette()
+									rawQ := ""
+									if m.newSessSearchSig != nil {
+										rawQ = m.newSessSearchSig.Get()
+									}
+									q := strings.ToLower(strings.TrimSpace(rawQ))
+									projects, agentsMap := m.readNewSessProjectsAndAgents()
+									m.mu.RLock()
+									busy := m.newSessBusy
+									m.mu.RUnlock()
+
+									filtered := make([]mobileProjectGroup, 0, len(projects))
+									for _, g := range projects {
+										if q == "" ||
+											strings.Contains(strings.ToLower(g.Label), q) ||
+											strings.Contains(strings.ToLower(g.effectiveWorkspace()), q) {
+											filtered = append(filtered, g)
+										}
+									}
+
+									for i := range filtered {
+										g := filtered[i]
+										isSel := m.newSessProjectKey == g.Key
+										bg := curP.CardActive
+										bd := curP.Border
+										if isSel {
+											bg = curP.SelectedBg
+											bd = curP.Orange
+										}
+										tint := theme.ProjectTintColor(g.Appearance.Color, curP.Dark)
+										ws := g.effectiveWorkspace()
+										env := g.effectiveConnectionID(agentsMap)
+
+										rowAttrs := []style.Attr{
+											style.Width(style.Percent(100)),
+											style.MinHeight(42),
+											style.Padding(7, 10),
+											style.Gap(8),
+											style.Align(style.Center),
+											style.Radius(11),
+											style.Background(bg),
+											style.BorderWidth(1),
+											style.BorderColor(bd),
+											style.Cursor(style.CursorPointer),
+										}
+										if !busy && !isSel {
+											rowAttrs = append(rowAttrs,
+												style.Hover(style.Background(curP.CardHover)),
+												style.Pressed(style.Background(curP.CardHover)),
+											)
+										}
+										row := ui.Row().Key("mob-new-proj-" + g.Key).
+											Style(rowAttrs...).
+											Label("选择项目 " + g.Label)
+										row.Children(func() {
+											renderMobileProjectIcon(curP, g.Appearance, tint, isSel)
+											ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+												ui.Row().Style(style.Width(style.Percent(100)), style.Gap(5), style.Align(style.Center)).Children(func() {
+													ui.Text(g.Label).Style(style.FontSize(13.5), style.FontWeight(650), style.TextColor(curP.Ink), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
+													if env != "" && env != "local" {
+														mobBadge(env, curP.Blue, curP.BlueSoft)
+													}
+												})
+												if ws != "" {
+													ui.Text(ws).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(curP.Muted), style.SingleLine(true), style.Ellipsis("…"))
+												}
+											})
+											if isSel {
+												mobSVGIcon("check", 15, curP.Orange)
+											}
+										})
+										gCopy := g
+										row.OnClick(func() {
+											if busy {
+												return
+											}
+											m.triggerHaptic()
+											m.applyNewSessionProjectSelection(&gCopy, agentsMap, "")
+											if len(projects) > 4 {
+												m.newSessProjPickerOpen = false
+											}
+											m.notifySheet()
+										})
+									}
+
+									// Custom / unbound workspace choice
+									isCustom := m.newSessProjectKey == mobNewSessionCustomProjectKey
+									customBg := curP.CardActive
+									customBd := curP.Border
+									if isCustom {
+										customBg = curP.SelectedBg
+										customBd = curP.Orange
+									}
+									customAttrs := []style.Attr{
+										style.Width(style.Percent(100)),
+										style.MinHeight(38),
+										style.Padding(6, 10),
+										style.Gap(8),
+										style.Align(style.Center),
+										style.Radius(11),
+										style.Background(customBg),
+										style.BorderWidth(1),
+										style.BorderColor(customBd),
+										style.Cursor(style.CursorPointer),
+									}
+									if !busy && !isCustom {
+										customAttrs = append(customAttrs,
+											style.Hover(style.Background(curP.CardHover)),
+											style.Pressed(style.Background(curP.CardHover)),
+										)
+									}
+									customRow := ui.Row().Key("mob-new-proj-custom").
+										Style(customAttrs...).
+										Label("自定义工作区")
+									customRow.Children(func() {
+										mobSVGIcon("folder-open", 15, curP.Muted)
+										ui.Text("自定义工作区路径").Style(style.FontSize(13), style.FontWeight(600), style.TextColor(curP.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+										if isCustom {
+											mobSVGIcon("check", 15, curP.Orange)
+										}
+									})
+									customRow.OnClick(func() {
+										if busy {
+											return
+										}
+										m.triggerHaptic()
+										m.applyNewSessionProjectSelection(nil, agentsMap, "")
+										m.notifySheet()
+									})
+								})
+							})
+						})
+					}, func() {
+						// Compact summary card for currently bound project when list is collapsed
+						ui.Dynamic(func() {
+							m.sheetRev.Track()
+							if m.store != nil {
+								_ = m.store.SessionsSig().Get()
+							}
+							curP := m.currentPalette()
+							projects, agentsMap := m.readNewSessProjectsAndAgents()
+							m.mu.RLock()
+							busy := m.newSessBusy
+							m.mu.RUnlock()
+
+							var selectedGroup *mobileProjectGroup
+							for i := range projects {
+								if projects[i].Key == m.newSessProjectKey {
+									selectedGroup = &projects[i]
+									break
+								}
+							}
+							selLabel := "自定义工作区路径"
+							wsRaw := ""
+							if m.newSessWorkspaceSig != nil {
+								wsRaw = m.newSessWorkspaceSig.Get()
+							}
+							selWS := strings.TrimSpace(wsRaw)
+							selEnv := strings.TrimSpace(m.newSessConnID)
+							var selAp api.ProjectAppearance
+							if selectedGroup != nil {
+								selLabel = selectedGroup.Label
+								selAp = selectedGroup.Appearance
+								if selWS == "" {
+									selWS = selectedGroup.effectiveWorkspace()
+								}
+								if selEnv == "" {
+									selEnv = selectedGroup.effectiveConnectionID(agentsMap)
+								}
+							} else if strings.TrimSpace(m.newSessProjectName) != "" {
+								selLabel = strings.TrimSpace(m.newSessProjectName)
+							}
+							tint := theme.ProjectTintColor(selAp.Color, curP.Dark)
+							summaryCard := ui.Row().Key("mob-new-proj-summary").
+								Style(style.Width(style.Percent(100)), style.MinHeight(44), style.Padding(7, 10), style.Gap(8), style.Align(style.Center), style.Radius(11), style.Background(curP.SelectedBg), style.BorderWidth(1), style.BorderColor(curP.Orange), style.Cursor(style.CursorPointer)).
+								Label("当前项目 " + selLabel)
+							summaryCard.Children(func() {
+								if m.newSessProjectKey == mobNewSessionCustomProjectKey {
+									mobSVGIcon("folder-open", 16, curP.Orange)
+								} else {
+									renderMobileProjectIcon(curP, selAp, tint, true)
+								}
+								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+									ui.Row().Style(style.Width(style.Percent(100)), style.Gap(5), style.Align(style.Center)).Children(func() {
+										ui.Text(selLabel).Style(style.FontSize(13.5), style.FontWeight(680), style.TextColor(curP.Ink), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
+										if selEnv != "" && selEnv != "local" {
+											mobBadge(selEnv, curP.Blue, curP.BlueSoft)
+										}
+									})
+									if selWS != "" {
+										ui.Text(selWS).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(curP.Muted), style.SingleLine(true), style.Ellipsis("…"))
+									}
+								})
+								mobSVGIcon("chevron-down", 14, curP.Muted)
+							})
+							summaryCard.OnClick(func() {
+								if busy {
+									return
+								}
+								m.triggerHaptic()
+								m.newSessProjPickerOpen = true
+								m.notifySheet()
+							})
+						})
+					})
+				})
+
+				// 2. Agent Picker (filtered to selected project's environment)
+				agentTitle := "选择 Agent"
+				if officeMode {
+					agentTitle = "AI 助手"
+				}
+				ui.Column().Key("mob-new-sess-agents").Style(style.Width(style.Percent(100)), style.Gap(6)).Children(func() {
+					ui.Dynamic(func() {
+						m.sheetRev.Track()
+						if m.store != nil {
+							_ = m.store.SessionsSig().Get()
+						}
+						curP := m.currentPalette()
+						_, agentsMap := m.readNewSessProjectsAndAgents()
+						agentChoices, selectedAgentID, _ := m.resolveNewSessAgents(agentsMap)
+						m.mu.RLock()
+						busy := m.newSessBusy
+						m.mu.RUnlock()
+
+						ui.Text(agentTitle).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(curP.Muted), style.SingleLine(true))
+						if len(agentChoices) == 0 {
+							ui.Box().Style(style.Width(style.Percent(100)), style.Padding(10, 12), style.Radius(10), style.Background(curP.WellBg)).Children(func() {
+								ui.Text("该环境暂无可用 Agent，请先在连接管理中接入。").Style(style.FontSize(12), style.TextColor(curP.Muted))
+							})
+							return
+						}
+						ui.Column().Style(style.Width(style.Percent(100)), style.Gap(5)).Children(func() {
+							for _, ag := range agentChoices {
+								ag := ag
+								isSel := ag.ID == selectedAgentID
+								bg := curP.CardActive
+								bd := curP.Border
+								if isSel {
+									bg = curP.SelectedBg
+									bd = curP.Orange
+								}
+								rowAttrs := []style.Attr{
+									style.Width(style.Percent(100)),
+									style.MinHeight(40),
+									style.Padding(7, 10),
+									style.Gap(8),
+									style.Align(style.Center),
+									style.Radius(11),
+									style.Background(bg),
+									style.BorderWidth(1),
+									style.BorderColor(bd),
+									style.Cursor(style.CursorPointer),
+								}
+								if !busy && !isSel {
+									rowAttrs = append(rowAttrs,
+										style.Hover(style.Background(curP.CardHover)),
+										style.Pressed(style.Background(curP.CardHover)),
+									)
+								}
+								row := ui.Row().Key("mob-new-agent-" + ag.ID).
+									Style(rowAttrs...).
+									Label(mobFormatAgentOptionLabel(ag))
+								row.Children(func() {
+									if bmp := theme.AgentBrandBitmap(ag.Kind, curP.Dark); bmp != nil {
+										ui.Image(bmp).Fit(ui.Contain).Style(style.Width(18), style.Height(18), style.Radius(4), style.NoShrink(true))
+									} else {
+										mobSVGIcon("cpu", 15, curP.Orange)
+									}
+									ui.Text(mobFormatAgentOptionLabel(ag)).
+										Style(style.FontSize(13), style.FontWeight(620), style.TextColor(curP.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+									if isSel {
+										mobSVGIcon("check", 15, curP.Orange)
+									}
+								})
+								row.OnClick(func() {
+									if busy {
+										return
+									}
+									m.triggerHaptic()
+									m.newSessAgentID = ag.ID
+									m.notifySheet()
+								})
+							}
+						})
+					})
+				})
+
+				// 3. Optional Initial Session Permission Mode
+				ui.Column().Key("mob-new-sess-approval").Style(style.Width(style.Percent(100)), style.Gap(6)).Children(func() {
+					ui.Dynamic(func() {
+						m.sheetRev.Track()
+						curP := m.currentPalette()
+						m.mu.RLock()
+						busy := m.newSessBusy
+						m.mu.RUnlock()
+
+						ui.Text("初始会话权限").Style(style.FontSize(12), style.FontWeight(650), style.TextColor(curP.Muted), style.SingleLine(true))
+						apChoices := []struct {
+							key   string
+							label string
+							col   style.Color
+						}{
+							{"", "默认", curP.Muted},
+							{"manual", "请求批准", curP.Blue},
+							{"auto", "帮我批准", curP.Emerald},
+							{"full_access", "完全访问", curP.Orange},
+						}
+						ui.Row().Style(style.Width(style.Percent(100)), style.Padding(3), style.Gap(4), style.Radius(11), style.Background(curP.WellBg)).Children(func() {
+							for _, opt := range apChoices {
+								opt := opt
+								sel := m.newSessApprovalMode == opt.key
+								segAttrs := []style.Attr{
+									style.Grow(1),
+									style.Height(40),
+									style.Radius(8),
+									style.Justify(style.Center),
+									style.Align(style.Center),
+									style.Cursor(style.CursorPointer),
+								}
+								if sel {
+									segAttrs = append(segAttrs, style.Background(curP.CardBg), style.BorderWidth(1.5), style.BorderColor(opt.col))
+								} else if !busy {
+									segAttrs = append(segAttrs,
+										style.Hover(style.Background(curP.CardHover)),
+										style.Pressed(style.Background(curP.CardHover)),
+									)
+								}
+								seg := ui.Row().Key("mob-new-ap-" + mobNonEmpty(opt.key, "default")).
+									Style(segAttrs...).
+									Label("初始权限 " + opt.label)
+								seg.Children(func() {
+									fg := curP.Muted
+									if sel {
+										fg = curP.Ink
+										if opt.key == "full_access" {
+											fg = curP.Orange
+										}
+									}
+									ui.Text(opt.label).Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(fg), style.SingleLine(true))
+								})
+								seg.OnClick(func() {
+									if busy {
+										return
+									}
+									m.triggerHaptic()
+									m.newSessApprovalMode = opt.key
+									m.notifySheet()
+								})
+							}
+						})
+					})
+				})
+
+				// 4. Optional Session Title (stable input so typing never loses focus)
+				titleFieldLabel := "会话名称（选填）"
+				titlePlaceholder := "留空由 Agent 自动命名"
+				if officeMode {
+					titleFieldLabel = "对话标题（选填）"
+					titlePlaceholder = "留空自动命名"
+				}
+				ui.Column().Style(style.Width(style.Percent(100)), style.Gap(5)).Children(func() {
+					ui.Text(titleFieldLabel).Style(
+						style.FontSize(12),
+						style.FontWeight(650),
+						style.TextColor(func() style.Color { return m.currentPalette().Muted }),
+						style.SingleLine(true),
+					)
+					ui.Box().
+						Style(
+							style.Width(style.Percent(100)),
+							style.Padding(9, 11),
+							style.Radius(10),
+							style.BorderWidth(1),
+							style.Dynamic(func() style.Attr {
+								curP := m.currentPalette()
+								return style.Of(style.Background(curP.WellBg), style.BorderColor(curP.BorderStrong))
+							}),
+						).
+						Children(func() {
+							if m.newSessTitleSig != nil {
+								ui.TextInputBase(m.newSessTitleSig).
+									Placeholder(titlePlaceholder).
+									Key("mob-new-sess-title").
+									Style(
+										style.Width(style.Percent(100)),
+										style.FontSize(13.5),
+										style.LineHeight(1.38),
+										style.TextColor(func() style.Color { return m.currentPalette().Ink }),
+										style.PlaceholderColor(func() style.Color { return m.currentPalette().Subtle }),
+									).
+									FocusRing(false).
+									Label(titleFieldLabel)
+							}
+						})
+				})
+
+				// 5. Workspace Path (read-only chip for bound project with toggle, stable editable input for custom/empty)
+				wsLabel := "工作区"
+				if officeMode {
+					wsLabel = "工作文件夹"
+				}
+				ui.Column().Style(style.Width(style.Percent(100)), style.Gap(5)).Children(func() {
+					ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center)).Children(func() {
+						ui.Text(wsLabel).Style(
+							style.FontSize(12),
+							style.FontWeight(650),
+							style.TextColor(func() style.Color { return m.currentPalette().Muted }),
+							style.Grow(1),
+							style.SingleLine(true),
+						)
+						ui.Show(showWsEditBtnMemo, func() {
+							ui.Dynamic(func() {
+								m.sheetRev.Track()
+								curP := m.currentPalette()
+								m.mu.RLock()
+								busy := m.newSessBusy
+								m.mu.RUnlock()
+
+								editBtn := ui.Row().Key("mob-new-sess-ws-edit").
+									Style(
+										style.Padding(2, 7),
+										style.Radius(6),
+										style.Cursor(style.CursorPointer),
+										style.Hover(style.Background(curP.WellBg)),
+										style.Pressed(style.Background(curP.WellBg)),
+									).
+									Label("修改工作区路径")
+								editBtn.Children(func() {
+									ui.Text("修改").Style(style.FontSize(11), style.FontWeight(620), style.TextColor(curP.Orange), style.SingleLine(true))
+								})
+								editBtn.OnClick(func() {
+									if busy {
+										return
+									}
+									m.newSessWorkspaceEdit = true
+									m.notifySheet()
+								})
+							})
+						})
+					})
+
+					ui.Show(wsEditableMemo, func() {
+						ui.Box().
+							Style(
+								style.Width(style.Percent(100)),
+								style.Padding(9, 11),
+								style.Radius(10),
+								style.BorderWidth(1),
+								style.Dynamic(func() style.Attr {
+									curP := m.currentPalette()
+									return style.Of(style.Background(curP.WellBg), style.BorderColor(curP.BorderStrong))
+								}),
+							).
+							Children(func() {
+								if m.newSessWorkspaceSig != nil {
+									ui.TextInputBase(m.newSessWorkspaceSig).
+										Placeholder("使用所选 Agent 环境的路径").
+										Key("mob-new-sess-workspace").
+										Style(
+											style.Width(style.Percent(100)),
+											style.Font("monospace"),
+											style.FontSize(12.5),
+											style.LineHeight(1.38),
+											style.TextColor(func() style.Color { return m.currentPalette().Ink }),
+											style.PlaceholderColor(func() style.Color { return m.currentPalette().Subtle }),
+										).
+										FocusRing(false).
+										Label("工作区路径")
+								}
+							})
+					}, func() {
+						ui.Row().
+							Style(
+								style.Width(style.Percent(100)),
+								style.Padding(8, 11),
+								style.Gap(6),
+								style.Radius(10),
+								style.BorderWidth(1),
+								style.Align(style.Center),
+								style.Dynamic(func() style.Attr {
+									curP := m.currentPalette()
+									return style.Of(style.Background(curP.WellBg), style.BorderColor(curP.Border))
+								}),
+							).
+							Children(func() {
+								if ic := theme.Icon("folder"); ic != nil {
+									ui.Icon(ic).Style(
+										style.FontSize(13.5),
+										style.TextColor(func() style.Color { return m.currentPalette().Muted }),
+										style.NoShrink(true),
+									)
+								}
+								if m.newSessWorkspaceSig != nil {
+									ui.Text(m.newSessWorkspaceSig).
+										Style(
+											style.Font("monospace"),
+											style.FontSize(12),
+											style.TextColor(func() style.Color { return m.currentPalette().Ink }),
+											style.Grow(1),
+											style.MinWidth(0),
+											style.SingleLine(true),
+											style.Ellipsis("…"),
+										)
+								}
+							})
+					})
+				})
+			})
 		})
-		if confirmBtn.Clicked() && canSubmit {
-			m.submitNewSessionSheet()
+
+	// Pinned Footer: [取消] [创建会话]
+	ui.Dynamic(func() {
+		m.sheetRev.Track()
+		if m.store != nil {
+			_ = m.store.SessionsSig().Get()
 		}
+		curP := m.currentPalette()
+		_, agentsMap := m.readNewSessProjectsAndAgents()
+		_, selectedAgentID, agentValid := m.resolveNewSessAgents(agentsMap)
+		m.mu.RLock()
+		busy := m.newSessBusy
+		m.mu.RUnlock()
+
+		canSubmit := !busy && agentValid && strings.TrimSpace(selectedAgentID) != ""
+		ui.Row().Style(style.Width(style.Percent(100)), style.Gap(8), style.Padding(4, 0, 0, 0)).Children(func() {
+			cancelAttrs := []style.Attr{
+				style.Width(96),
+				style.Height(44),
+				style.Radius(11),
+				style.Background(curP.WellBg),
+				style.BorderWidth(1),
+				style.BorderColor(curP.BorderStrong),
+				style.Justify(style.Center),
+				style.Align(style.Center),
+				style.Cursor(style.CursorPointer),
+			}
+			if !busy {
+				cancelAttrs = append(cancelAttrs,
+					style.Hover(style.Background(curP.CardHover)),
+					style.Pressed(style.Background(curP.CardHover)),
+				)
+			}
+			cancelBtn := ui.Row().Key("mob-new-sess-cancel").
+				Style(cancelAttrs...).
+				Label("取消")
+			cancelBtn.Children(func() {
+				ui.Text("取消").Style(style.FontSize(14), style.FontWeight(650), style.TextColor(curP.Ink), style.SingleLine(true))
+			})
+			cancelBtn.OnClick(func() {
+				if busy {
+					return
+				}
+				m.activeSessionSheet = ""
+				m.notifySheet()
+			})
+
+			subBg := curP.SubmitDisabled
+			subFg := curP.Subtle
+			if canSubmit {
+				subBg = curP.Orange
+				subFg = style.Hex("#FFFFFF")
+			}
+			confirmAttrs := []style.Attr{
+				style.Grow(1),
+				style.Height(44),
+				style.Radius(11),
+				style.Gap(6),
+				style.Background(subBg),
+				style.Justify(style.Center),
+				style.Align(style.Center),
+				style.Cursor(style.CursorPointer),
+			}
+			if canSubmit {
+				confirmAttrs = append(confirmAttrs, style.Pressed(style.Background(curP.Orange.Alpha(0.86))))
+			}
+			confirmBtn := ui.Row().Key("mob-new-sess-submit").
+				Style(confirmAttrs...).
+				Label(submitText)
+			confirmBtn.Children(func() {
+				if busy {
+					theme.LiveSpinner(curP, 14)
+					ui.Text("创建中…").Style(style.FontSize(14), style.FontWeight(700), style.TextColor(style.Hex("#FFFFFF")), style.SingleLine(true))
+				} else {
+					mobSVGIcon("plus", 15, subFg)
+					ui.Text(submitText).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(subFg), style.SingleLine(true))
+				}
+			})
+			confirmBtn.OnClick(func() {
+				if canSubmit {
+					m.submitNewSessionSheet()
+				}
+			})
+		})
 	})
 }
 
@@ -850,14 +1163,22 @@ func (m *MobileApp) submitNewSessionSheet() {
 	}
 	agentID := strings.TrimSpace(m.newSessAgentID)
 	if agentID == "" {
+		_, agentsMap := m.readNewSessProjectsAndAgents()
+		_, resolved, ok := m.resolveNewSessAgents(agentsMap)
+		if ok {
+			agentID = strings.TrimSpace(resolved)
+			m.newSessAgentID = agentID
+		}
+	}
+	if agentID == "" {
 		m.pushToast("请先选择可用 Agent", state.ToastWarning)
 		return
 	}
 
 	req := api.CreateSessionRequest{
 		AgentID:   agentID,
-		Workspace: strings.TrimSpace(m.newSessWorkspace),
-		Title:     strings.TrimSpace(m.newSessTitle),
+		Workspace: strings.TrimSpace(m.newSessWorkspaceText()),
+		Title:     strings.TrimSpace(m.newSessTitleText()),
 	}
 	if m.newSessProjectKey != mobNewSessionCustomProjectKey {
 		if pid := strings.TrimSpace(m.newSessProjectID); pid != "" && pid != "__no_project__" {
@@ -878,6 +1199,7 @@ func (m *MobileApp) submitNewSessionSheet() {
 	m.newSessRev++
 	m.mu.Unlock()
 	m.triggerHaptic()
+	m.notifySheet()
 	m.Invalidate()
 
 	go func() {
@@ -891,6 +1213,7 @@ func (m *MobileApp) submitNewSessionSheet() {
 			m.newSessRev++
 			m.mu.Unlock()
 			m.pushToast("新建会话失败："+err.Error(), state.ToastError)
+			m.notifySheet()
 			m.Invalidate()
 			return
 		}
@@ -921,6 +1244,7 @@ func (m *MobileApp) submitNewSessionSheet() {
 		} else {
 			m.pushToast("已新建会话", state.ToastSuccess)
 		}
+		m.notifySheet()
 		m.Invalidate()
 	}()
 }

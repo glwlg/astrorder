@@ -2,10 +2,13 @@ package chat
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -20,6 +23,7 @@ type asyncQuestionFormState struct {
 	SingleValues map[int]string
 	MultiValues  map[int][]string
 	CustomValues map[int]string
+	CustomSigs   map[int]*ui.Signal[string]
 	Busy         bool
 	Error        string
 	Sent         bool
@@ -45,13 +49,39 @@ type syncUserInputQuestion struct {
 type syncUserInputFormState struct {
 	Choices          map[string]string
 	CustomValues     map[string]string
+	CustomSigs       map[string]*ui.Signal[string]
 	Busy             bool
 	Sent             bool
 	Skipped          bool
 	Error            string
 	SubmittedSummary map[string]string
 	SubmissionID     string
+	SubmittedSkip    bool
 	SubmittedAnswers map[string]api.UserInputAnswer
+}
+
+func cloneUserInputAnswers(in map[string]api.UserInputAnswer) map[string]api.UserInputAnswer {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]api.UserInputAnswer, len(in))
+	for k, v := range in {
+		out[k] = api.UserInputAnswer{Answers: append([]string(nil), v.Answers...)}
+	}
+	return out
+}
+
+func userInputAnswersEqual(a, b map[string]api.UserInputAnswer) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, va := range a {
+		vb, ok := b[k]
+		if !ok || !slices.Equal(va.Answers, vb.Answers) {
+			return false
+		}
+	}
+	return true
 }
 
 func (v *View) asyncQuestionFormFor(msgID string) *asyncQuestionFormState {
@@ -66,10 +96,25 @@ func (v *View) asyncQuestionFormFor(msgID string) *asyncQuestionFormState {
 			SingleValues: make(map[int]string),
 			MultiValues:  make(map[int][]string),
 			CustomValues: make(map[int]string),
+			CustomSigs:   make(map[int]*ui.Signal[string]),
 		}
 		v.asyncQuestionForms[msgID] = st
 	}
 	return st
+}
+
+func (v *View) asyncQuestionCustomSig(st *asyncQuestionFormState, qi int) *ui.Signal[string] {
+	v.metaMu.Lock()
+	defer v.metaMu.Unlock()
+	if st.CustomSigs == nil {
+		st.CustomSigs = make(map[int]*ui.Signal[string])
+	}
+	if sig, ok := st.CustomSigs[qi]; ok && sig != nil {
+		return sig
+	}
+	sig := ui.NewSignal(st.CustomValues[qi]).OwnedWrite()
+	st.CustomSigs[qi] = sig
+	return sig
 }
 
 func (v *View) syncUserInputFormFor(approvalID string) *syncUserInputFormState {
@@ -83,11 +128,26 @@ func (v *View) syncUserInputFormFor(approvalID string) *syncUserInputFormState {
 		st = &syncUserInputFormState{
 			Choices:          make(map[string]string),
 			CustomValues:     make(map[string]string),
+			CustomSigs:       make(map[string]*ui.Signal[string]),
 			SubmittedSummary: make(map[string]string),
 		}
 		v.syncUserInputForms[approvalID] = st
 	}
 	return st
+}
+
+func (v *View) syncUserInputCustomSig(st *syncUserInputFormState, qID string) *ui.Signal[string] {
+	v.metaMu.Lock()
+	defer v.metaMu.Unlock()
+	if st.CustomSigs == nil {
+		st.CustomSigs = make(map[string]*ui.Signal[string])
+	}
+	if sig, ok := st.CustomSigs[qID]; ok && sig != nil {
+		return sig
+	}
+	sig := ui.NewSignal(st.CustomValues[qID]).OwnedWrite()
+	st.CustomSigs[qID] = sig
+	return sig
 }
 
 func sameAsyncQuestionMessage(a, b api.Message) bool {
@@ -255,52 +315,56 @@ func toggleStr(list []string, target string) []string {
 	return out
 }
 
-func renderUserInputRadioDot(c *ui.Context, p theme.Palette, checked bool) {
-	box := ui.Box(c).
-		Size(14, 14).
-		Radius(99).
-		Margin(3, 0, 0, 0).
-		Background(p.CardBg).
-		Shrink(0)
+func renderUserInputRadioDot(p theme.Palette, checked bool) {
+	bw := float32(1.25)
+	bc := p.Muted
 	if checked {
-		box.Border(4, p.Ink)
-	} else {
-		box.Border(1.25, p.Muted)
+		bw = 4
+		bc = p.Ink
 	}
+	ui.Box().Style(
+		style.Width(14), style.Height(14), style.Radius(99), style.Margin(3, 0, 0, 0),
+		style.Background(p.CardBg), style.BorderWidth(bw), style.BorderColor(bc), style.NoShrink(true),
+	)
 }
 
-func renderUserInputCheckboxBox(c *ui.Context, p theme.Palette, checked bool) {
-	box := ui.Box(c).
-		Size(14, 14).
-		Radius(3).
-		Margin(3, 0, 0, 0).
-		Center().
-		Shrink(0)
+func renderUserInputRadioDotReactive(p theme.Palette, checked func() bool) {
+	ui.Box().Style(
+		style.Width(14), style.Height(14), style.Radius(99), style.Margin(3, 0, 0, 0),
+		style.Background(p.CardBg), style.BorderWidth(1.25), style.BorderColor(p.Muted),
+		style.When(checked, style.BorderWidth(4), style.BorderColor(p.Ink)),
+		style.NoShrink(true),
+	)
+}
+
+func renderUserInputCheckboxBox(p theme.Palette, checked bool) {
+	bg, bc := p.CardBg, p.Muted
 	if checked {
-		box.Background(p.Ink).Border(1.25, p.Ink)
+		bg, bc = p.Ink, p.Ink
+	}
+	box := ui.Box().Style(
+		style.Width(14), style.Height(14), style.Radius(3), style.Margin(3, 0, 0, 0),
+		style.Align(style.Center), style.Justify(style.Center),
+		style.Background(bg), style.BorderWidth(1.25), style.BorderColor(bc), style.NoShrink(true),
+	)
+	if checked {
 		box.Children(func() {
-			svgIcon(c, "check", 9.5, p.CardBg)
+			svgIcon("check", 9.5, p.CardBg)
 		})
-	} else {
-		box.Background(p.CardBg).Border(1.25, p.Muted)
 	}
 }
 
-func renderUserInputAnsweredBlock(c *ui.Context, p theme.Palette, answerText string) {
-	ui.Row(c).
-		WidthPercent(100).
-		Radius(7).
-		Background(p.EmeraldSoft.Alpha(0.5)).
-		Border(1, p.Emerald.Alpha(0.3)).
-		Clip().
+func renderUserInputAnsweredBlock(p theme.Palette, answerText string) {
+	ui.Row().
+		Style(style.Width(style.Percent(100)), style.Radius(7), style.Background(p.EmeraldSoft.Alpha(0.5)), style.BorderWidth(1), style.BorderColor(p.Emerald.Alpha(0.3)), style.Overflow(style.Clip)).
 		Children(func() {
-			ui.Box(c).Width(3).AlignSelf(ui.Stretch).Background(p.Emerald).Shrink(0)
-			ui.Column(c).Grow(1).MinWidth(0).Padding(8, 11).Gap(4).Children(func() {
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-					svgIcon(c, "check", 12, p.Emerald)
-					ui.Text(c, "我的回答").FontSize(11.5).FontWeight(650).TextColor(p.Emerald).NoWrap()
+			ui.Box().Style(style.Width(3), style.AlignSelf(style.Stretch), style.Background(p.Emerald), style.NoShrink(true))
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Padding(8, 11), style.Gap(4)).Children(func() {
+				ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
+					svgIcon("check", 12, p.Emerald)
+					ui.Text("我的回答").Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(p.Emerald), style.NoWrap(true))
 				})
-				ui.Text(c, answerText).FontSize(13.5).LineHeight(1.55).TextColor(p.Ink).Wrap()
+				ui.Text(answerText).Style(style.FontSize(13.5), style.LineHeight(1.55), style.TextColor(p.Ink))
 			})
 		})
 }
@@ -312,7 +376,7 @@ func renderUserInputAnsweredBlock(c *ui.Context, p theme.Palette, answerText str
 //   - Always-present "自行填写" custom answer input under every question
 //   - Multi-question hairline dividers, multi-select support, right-aligned "发送回答" button
 //   - Answered receipt view with green left-accent "✓ 我的回答" cards
-func (v *View) renderAsyncQuestionCard(c *ui.Context, p theme.Palette, snap viewSnapshot, msg api.Message, continued bool) {
+func (v *View) renderAsyncQuestionCard(p theme.Palette, snap viewSnapshot, msg api.Message, continued bool) {
 	if len(msg.Questions) == 0 {
 		return
 	}
@@ -337,11 +401,12 @@ func (v *View) renderAsyncQuestionCard(c *ui.Context, p theme.Palette, snap view
 	for k, val := range st.MultiValues {
 		multiCopy[k] = append([]string(nil), val...)
 	}
-	customCopy := make(map[int]string, len(st.CustomValues))
-	for k, val := range st.CustomValues {
-		customCopy[k] = val
-	}
 	v.metaMu.RUnlock()
+
+	customSigs := make([]*ui.Signal[string], len(msg.Questions))
+	for i := range msg.Questions {
+		customSigs[i] = v.asyncQuestionCustomSig(st, i)
+	}
 
 	cmdSent := savedCmd != nil && (savedCmd.State == "accepted" || savedCmd.State == "running" || savedCmd.State == "completed")
 	sent := sentLocal || cmdSent
@@ -356,63 +421,76 @@ func (v *View) renderAsyncQuestionCard(c *ui.Context, p theme.Palette, snap view
 		rawAnswer = findNextUserReplyText(snap.Messages, msg)
 	}
 
-	answerAt := func(idx int) string {
+	liveAnswerAt := func(idx int, track bool) string {
+		var cust string
+		if track {
+			cust = customSigs[idx].Get()
+		} else {
+			cust = customSigs[idx].Peek()
+		}
 		q := msg.Questions[idx]
+		v.metaMu.RLock()
 		if q.MultiSelect {
-			var parts []string
-			for _, item := range multiCopy[idx] {
+			multi := st.MultiValues[idx]
+			parts := make([]string, 0, len(multi)+1)
+			for _, item := range multi {
 				if trimmed := strings.TrimSpace(item); trimmed != "" {
 					parts = append(parts, trimmed)
 				}
 			}
-			if cust := strings.TrimSpace(customCopy[idx]); cust != "" {
-				parts = append(parts, cust)
+			v.metaMu.RUnlock()
+			if trimmedCust := strings.TrimSpace(cust); trimmedCust != "" {
+				parts = append(parts, trimmedCust)
 			}
 			return strings.Join(parts, "；")
 		}
-		if s := strings.TrimSpace(singleCopy[idx]); s != "" {
-			return s
+		single := st.SingleValues[idx]
+		v.metaMu.RUnlock()
+		if trimmedCust := strings.TrimSpace(cust); trimmedCust != "" {
+			return trimmedCust
 		}
-		return strings.TrimSpace(customCopy[idx])
+		return strings.TrimSpace(single)
 	}
 
-	valid := len(msg.Questions) > 0
-	for i := range msg.Questions {
-		if answerAt(i) == "" {
-			valid = false
-			break
+	checkValid := func(track bool) bool {
+		if len(msg.Questions) == 0 {
+			return false
 		}
+		ok := true
+		for i := range msg.Questions {
+			if liveAnswerAt(i, track) == "" {
+				ok = false
+			}
+		}
+		return ok
 	}
+	isValidTracked := func() bool { return checkValid(true) }
+	isValidPeek := func() bool { return checkValid(false) }
 
 	submitAnswers := func() {
-		if busy || closed || !valid {
+		if busy || closed || !isValidPeek() {
 			return
 		}
 		var replyText string
 		if len(msg.Questions) == 1 {
-			replyText = answerAt(0)
+			replyText = liveAnswerAt(0, false)
 		} else {
 			parts := make([]string, 0, len(msg.Questions))
 			for i, q := range msg.Questions {
-				parts = append(parts, q.Title+"\n"+answerAt(i))
+				parts = append(parts, q.Title+"\n"+liveAnswerAt(i, false))
 			}
 			replyText = strings.Join(parts, "\n\n")
 		}
 		v.submitAsyncQuestionAnswer(snap, msg, st, replyText)
 	}
 
-	ui.Column(c.Key("async-q-"+msg.ID)).
-		WidthPercent(100).
-		MaxWidth(720).
-		Padding(14, 16).
-		Radius(10).
-		Background(p.CardBg).
-		Border(1, p.Border).
+	ui.Column().Key("async-q-"+msg.ID).
+		Style(style.Width(style.Percent(100)), style.MaxWidth(720), style.Padding(14, 16), style.Radius(10), style.Background(p.CardBg), style.BorderWidth(1), style.BorderColor(p.Border)).
 		Children(func() {
 			// Heading: [IconMessageQuestion] {sender} 向你提问
-			ui.Row(c).Gap(7).AlignItems(ui.Center).Margin(0, 0, 12, 0).Children(func() {
-				ui.Icon(c, messageQuestionSVG).FontSize(16).TextColor(p.Muted)
-				ui.Text(c, sender+" 向你提问").FontSize(12).FontWeight(550).TextColor(p.Muted).SingleLine()
+			ui.Row().Style(style.Gap(7), style.Align(style.Center), style.Margin(0, 0, 12, 0)).Children(func() {
+				ui.Icon(messageQuestionSVG).Style(style.FontSize(16), style.TextColor(p.Muted))
+				ui.Text(sender+" 向你提问").Style(style.FontSize(12), style.FontWeight(550), style.TextColor(p.Muted), style.SingleLine(true))
 			})
 
 			if closed {
@@ -422,114 +500,138 @@ func (v *View) renderAsyncQuestionCard(c *ui.Context, p theme.Palette, snap view
 				} else if msg.Answered {
 					statusText = "此问题已回答。"
 				}
-				ui.Text(c, statusText).FontSize(12).TextColor(p.Muted).Margin(0, 0, 10, 0).Wrap()
+				ui.Text(statusText).Style(style.FontSize(12), style.TextColor(p.Muted), style.Margin(0, 0, 10, 0))
 
 				perQ, fallback := parseAsyncQuestionAnswers(msg.Questions, rawAnswer)
-				ui.Column(c).WidthPercent(100).Gap(10).Children(func() {
+				ui.Column().Style(style.Width(style.Percent(100)), style.Gap(10)).Children(func() {
 					for qi, q := range msg.Questions {
-						item := ui.Column(c.Key(fmt.Sprintf("aq-done-%s-%d", msg.ID, qi))).WidthPercent(100).Gap(6)
+						itemAttrs := []style.Attr{style.Width(style.Percent(100)), style.Gap(6)}
 						if qi > 0 {
-							item.Padding(10, 0, 0, 0).BorderWidth(1, 0, 0, 0).BorderColor(p.Border)
+							itemAttrs = append(itemAttrs, style.Padding(10, 0, 0, 0), style.BorderWidth(1, 0, 0, 0), style.BorderColor(p.Border))
 						}
-						item.Children(func() {
-							ui.Text(c, q.Title).FontSize(14).FontWeight(550).LineHeight(1.55).TextColor(p.Ink).Wrap()
+						ui.Column().Key(fmt.Sprintf("aq-done-%s-%d", msg.ID, qi)).Style(itemAttrs...).Children(func() {
+							ui.Text(q.Title).Style(style.FontSize(14), style.FontWeight(550), style.LineHeight(1.55), style.TextColor(p.Ink))
 							if qi < len(perQ) && perQ[qi] != "" {
-								renderUserInputAnsweredBlock(c, p, perQ[qi])
+								renderUserInputAnsweredBlock(p, perQ[qi])
 							}
 						})
 					}
 					if fallback != "" {
-						renderUserInputAnsweredBlock(c, p, fallback)
+						renderUserInputAnsweredBlock(p, fallback)
 					}
 				})
 				return
 			}
 
 			// Interactive questions form
-			ui.Column(c).WidthPercent(100).Children(func() {
+			ui.Column().Style(style.Width(style.Percent(100))).Children(func() {
 				for qi, q := range msg.Questions {
 					qi := qi
 					q := q
+					sig := customSigs[qi]
 					fieldKey := fmt.Sprintf("%s:%d", msg.ID, qi)
-					field := ui.Column(c.Key("aq-field-"+fieldKey)).WidthPercent(100)
+					fieldAttrs := []style.Attr{style.Width(style.Percent(100))}
 					if qi > 0 {
-						field.Margin(16, 0, 0, 0).Padding(14, 0, 0, 0).BorderWidth(1, 0, 0, 0).BorderColor(p.Border)
+						fieldAttrs = append(fieldAttrs, style.Margin(16, 0, 0, 0), style.Padding(14, 0, 0, 0), style.BorderWidth(1, 0, 0, 0), style.BorderColor(p.Border))
 					}
-					field.Children(func() {
+					ui.Column().Key("aq-field-" + fieldKey).Style(fieldAttrs...).Children(func() {
 						// Question title (<legend>)
-						ui.Text(c, q.Title).
-							FontSize(14).
-							FontWeight(550).
-							LineHeight(1.55).
-							TextColor(p.Ink).
-							Margin(0, 0, 10, 0).
-							Wrap()
+						ui.Text(q.Title).
+							Style(style.FontSize(14), style.FontWeight(550), style.LineHeight(1.55), style.TextColor(p.Ink), style.Margin(0, 0, 10, 0))
 
 						// Vertical full-width option rows (.user-input-options)
 						if len(q.Options) > 0 {
-							ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
+							ui.Column().Style(style.Width(style.Percent(100)), style.Gap(6)).Children(func() {
 								for oi, opt := range q.Options {
 									oi := oi
 									opt := opt
-									var checked bool
-									if q.MultiSelect {
-										checked = containsStr(multiCopy[qi], opt)
-									} else {
-										checked = singleCopy[qi] == opt
-									}
-									optBg := p.CardBg
-									optBd := p.Border
-									if checked {
-										optBg = p.WellBg
-										optBd = p.Muted
-									}
 									role := ui.RoleRadio
 									if q.MultiSelect {
 										role = ui.RoleCheckBox
 									}
-									row := ui.Row(c.Key(fmt.Sprintf("aq-opt-%s-%d", fieldKey, oi))).
-										WidthPercent(100).
-										MinHeight(38).
-										Padding(8, 11).
-										Gap(9).
-										AlignItems(ui.Start).
-										Radius(7).
-										Background(optBg).
-										Border(1, optBd).
+
+									var rowAttrs []style.Attr
+									var radioChecked func() bool
+									var multiChecked bool
+									if q.MultiSelect {
+										multiChecked = containsStr(multiCopy[qi], opt)
+										optBg, optBd := p.CardBg, p.Border
+										if multiChecked {
+											optBg, optBd = p.WellBg, p.Muted
+										}
+										rowAttrs = []style.Attr{
+											style.Width(style.Percent(100)), style.MinHeight(38), style.Padding(8, 11),
+											style.Gap(9), style.Align(style.Start), style.Radius(7),
+											style.Background(optBg), style.BorderWidth(1), style.BorderColor(optBd),
+										}
+										if !busy {
+											rowAttrs = append(rowAttrs, style.Cursor(style.CursorPointer))
+											if !multiChecked {
+												rowAttrs = append(rowAttrs, style.Hover(style.Background(p.WellBg.Alpha(0.7))))
+											}
+										}
+									} else if singleCopy[qi] == opt {
+										radioChecked = func() bool {
+											return sig.Get() == ""
+										}
+										rowAttrs = []style.Attr{
+											style.Width(style.Percent(100)), style.MinHeight(38), style.Padding(8, 11),
+											style.Gap(9), style.Align(style.Start), style.Radius(7),
+											style.Background(p.CardBg), style.BorderWidth(1), style.BorderColor(p.Border),
+											style.When(radioChecked, style.Background(p.WellBg), style.BorderColor(p.Muted)),
+										}
+										if !busy {
+											rowAttrs = append(rowAttrs,
+												style.Cursor(style.CursorPointer),
+												style.When(func() bool { return !radioChecked() }, style.Hover(style.Background(p.WellBg.Alpha(0.7)))),
+											)
+										}
+									} else {
+										rowAttrs = []style.Attr{
+											style.Width(style.Percent(100)), style.MinHeight(38), style.Padding(8, 11),
+											style.Gap(9), style.Align(style.Start), style.Radius(7),
+											style.Background(p.CardBg), style.BorderWidth(1), style.BorderColor(p.Border),
+										}
+										if !busy {
+											rowAttrs = append(rowAttrs,
+												style.Cursor(style.CursorPointer),
+												style.Hover(style.Background(p.WellBg.Alpha(0.7))),
+											)
+										}
+									}
+
+									row := ui.Row().Key(fmt.Sprintf("aq-opt-%s-%d", fieldKey, oi)).
+										Style(rowAttrs...).
 										Disabled(busy).
 										Role(role).
 										Label(opt)
-									if !busy {
-										row.Cursor(ui.CursorPointer)
-										if !checked && row.Hovered() {
-											row.Background(p.WellBg.Alpha(0.7))
-										}
-									}
 									row.Children(func() {
 										if q.MultiSelect {
-											renderUserInputCheckboxBox(c, p, checked)
+											renderUserInputCheckboxBox(p, multiChecked)
+										} else if radioChecked != nil {
+											renderUserInputRadioDotReactive(p, radioChecked)
 										} else {
-											renderUserInputRadioDot(c, p, checked)
+											renderUserInputRadioDot(p, false)
 										}
-										ui.Text(c, opt).
-											FontSize(13.5).
-											LineHeight(1.5).
-											TextColor(p.Ink).
-											Wrap().
-											Grow(1).
-											MinWidth(0)
+										ui.Text(opt).
+											Style(style.FontSize(13.5), style.LineHeight(1.5), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0))
 									})
-									if row.Clicked() && !busy {
-										v.metaMu.Lock()
-										if q.MultiSelect {
-											st.MultiValues[qi] = toggleStr(st.MultiValues[qi], opt)
-										} else {
-											st.SingleValues[qi] = opt
-											st.CustomValues[qi] = ""
-										}
-										st.Error = ""
-										v.metaMu.Unlock()
-										v.invalidate()
+									if !busy {
+										row.OnClick(func() {
+											v.metaMu.Lock()
+											if q.MultiSelect {
+												st.MultiValues[qi] = toggleStr(st.MultiValues[qi], opt)
+											} else {
+												st.SingleValues[qi] = opt
+												st.CustomValues[qi] = ""
+											}
+											st.Error = ""
+											v.metaMu.Unlock()
+											if !q.MultiSelect {
+												sig.Set("")
+											}
+											v.streamRev.Bump()
+										})
 									}
 								}
 							})
@@ -544,91 +646,103 @@ func (v *View) renderAsyncQuestionCard(c *ui.Context, p theme.Palette, snap view
 								placeholder = "也可以输入其他回答…"
 							}
 						}
-						customVal := customCopy[qi]
-						prevCustom := customVal
 
-						ui.Column(c).WidthPercent(100).Gap(5).Margin(10, 0, 0, 0).Children(func() {
-							ui.Text(c, "自行填写").FontSize(12).TextColor(p.Muted).SingleLine()
-							inputWrap := ui.Row(c.Key("aq-custom-wrap-"+fieldKey)).
-								WidthPercent(100).
-								Height(36).
-								Padding(0, 10).
-								AlignItems(ui.Center).
-								Radius(7).
-								Background(p.CardBg).
-								Border(1, p.Border)
-							if customVal != "" {
-								inputWrap.Border(1, p.Muted)
-							}
-							var inEl ui.Element
-							inputWrap.Children(func() {
-								inEl = ui.TextInputBase(c.Key("aq-custom-"+fieldKey), &customVal).
-									Grow(1).
-									MinWidth(0).
-									FontSize(13).
-									TextColor(p.Ink).
-									Placeholder(placeholder).
-									PlaceholderColor(p.Subtle).
-									Label(q.Title + " 自行填写").
-									Disabled(busy)
-							})
-							if customVal != prevCustom {
-								v.metaMu.Lock()
-								st.CustomValues[qi] = customVal
-								if !q.MultiSelect {
-									st.SingleValues[qi] = customVal
-								}
-								st.Error = ""
-								v.metaMu.Unlock()
-							}
-							if inEl.Submitted() && valid && !busy {
-								submitAnswers()
-							}
+						ui.Column().Style(style.Width(style.Percent(100)), style.Gap(5), style.Margin(10, 0, 0, 0)).Children(func() {
+							ui.Text("自行填写").Style(style.FontSize(12), style.TextColor(p.Muted), style.SingleLine(true))
+							ui.Row().Key("aq-custom-wrap-"+fieldKey).
+								Style(
+									style.Width(style.Percent(100)), style.Height(36), style.Padding(0, 10),
+									style.Align(style.Center), style.Radius(7),
+									style.Background(p.CardBg), style.BorderWidth(1),
+									style.BorderColor(func() style.Color {
+										if sig.Get() != "" {
+											return p.Muted
+										}
+										return p.Border
+									}),
+								).
+								Children(func() {
+									ui.TextInputBase(sig).
+										Placeholder(placeholder).
+										OnChange(func() {
+											val := sig.Peek()
+											v.metaMu.Lock()
+											st.CustomValues[qi] = val
+											if !q.MultiSelect {
+												st.SingleValues[qi] = val
+											}
+											st.Error = ""
+											v.metaMu.Unlock()
+										}).
+										OnSubmit(func() {
+											if !busy && isValidPeek() {
+												submitAnswers()
+											}
+										}).
+										Key("aq-custom-"+fieldKey).
+										Style(style.Grow(1), style.MinWidth(0), style.FontSize(13), style.TextColor(p.Ink), style.PlaceholderColor(p.Subtle)).
+										Label(q.Title + " 自行填写").
+										Disabled(busy)
+								})
 						})
 					})
 				}
 
 				if strings.TrimSpace(errText) != "" {
-					ui.Text(c, errText).FontSize(12).TextColor(p.Red).Margin(10, 0, 0, 0).Wrap()
+					ui.Text(errText).Style(style.FontSize(12), style.TextColor(p.Red), style.Margin(10, 0, 0, 0))
 				}
 
 				// Right-aligned actions bar (.user-input-actions)
-				ui.Row(c).WidthPercent(100).Justify(ui.End).Gap(8).Margin(12, 0, 0, 0).Children(func() {
-					disabled := busy || !valid
-					btnLbl := "发送回答"
+				ui.Row().Style(style.Width(style.Percent(100)), style.Justify(style.End), style.Gap(8), style.Margin(12, 0, 0, 0)).Children(func() {
 					if busy {
-						btnLbl = "发送中…"
+						submitBtn := ui.Row().Key("aq-submit-"+msg.ID).
+							Style(
+								style.MinHeight(32), style.Padding(5, 14), style.Align(style.Center), style.Radius(7),
+								style.Background(p.WellBg.Alpha(0.55)), style.BorderWidth(1), style.BorderColor(p.Border),
+							).
+							Disabled(true).
+							Role(ui.RoleButton).
+							Label("发送中…")
+						submitBtn.Children(func() {
+							ui.Text("发送中…").Style(style.FontSize(12.5), style.FontWeight(550), style.TextColor(p.Subtle), style.NoWrap(true))
+						})
+						return
 					}
-					btnBg := p.WellBg
-					btnBd := p.BorderStrong
-					btnInk := p.Ink
-					if disabled {
-						btnBg = p.WellBg.Alpha(0.55)
-						btnBd = p.Border
-						btnInk = p.Subtle
-					}
-					submitBtn := ui.Row(c.Key("aq-submit-"+msg.ID)).
-						MinHeight(32).
-						Padding(5, 14).
-						AlignItems(ui.Center).
-						Radius(7).
-						Background(btnBg).
-						Border(1, btnBd).
-						Disabled(disabled).
+					isDisabled := func() bool { return !isValidTracked() }
+					isEnabled := func() bool { return isValidTracked() }
+					submitBtn := ui.Row().Key("aq-submit-"+msg.ID).
+						Style(
+							style.MinHeight(32), style.Padding(5, 14), style.Align(style.Center), style.Radius(7),
+							style.Background(p.WellBg), style.BorderWidth(1), style.BorderColor(p.BorderStrong),
+							style.When(isDisabled,
+								style.Background(p.WellBg.Alpha(0.55)),
+								style.BorderColor(p.Border),
+							),
+							style.When(isEnabled,
+								style.Cursor(style.CursorPointer),
+								style.Hover(style.BorderColor(p.Muted), style.Background(p.CardHover)),
+							),
+						).
+						Disabled(isDisabled).
 						Role(ui.RoleButton).
-						Label(btnLbl)
-					if !disabled {
-						submitBtn.Cursor(ui.CursorPointer)
-						if submitBtn.Hovered() {
-							submitBtn.Border(1, p.Muted).Background(p.CardHover)
-						}
-					}
+						Label("发送回答")
 					submitBtn.Children(func() {
-						ui.Text(c, btnLbl).FontSize(12.5).FontWeight(550).TextColor(btnInk).NoWrap()
+						ui.Text("发送回答").Style(
+							style.FontSize(12.5), style.FontWeight(550),
+							style.TextColor(func() style.Color {
+								if isDisabled() {
+									return p.Subtle
+								}
+								return p.Ink
+							}),
+							style.NoWrap(true),
+						)
 					})
-					if submitBtn.Clicked() && !disabled {
-						submitAnswers()
-					}
+					submitBtn.OnClick(func() {
+						if isValidPeek() {
+							submitAnswers()
+						}
+					})
 				})
 			})
 		})
@@ -645,7 +759,7 @@ func (v *View) submitAsyncQuestionAnswer(snap viewSnapshot, msg api.Message, st 
 		st.SentText = replyText
 		st.Error = ""
 		v.metaMu.Unlock()
-		v.invalidate()
+		v.streamRev.Bump()
 		return
 	}
 
@@ -675,7 +789,7 @@ func (v *View) submitAsyncQuestionAnswer(snap viewSnapshot, msg api.Message, st 
 		st.SubmittedID = cmdID
 	}
 	v.metaMu.Unlock()
-	v.invalidate()
+	v.streamRev.Bump()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -697,7 +811,7 @@ func (v *View) submitAsyncQuestionAnswer(snap viewSnapshot, msg api.Message, st 
 			st.SubmittedID = ""
 			st.Error = err.Error()
 			v.metaMu.Unlock()
-			v.invalidate()
+			v.streamRev.Notify()
 			return
 		}
 		v.store.UpsertCommand(cmd)
@@ -712,7 +826,7 @@ func (v *View) submitAsyncQuestionAnswer(snap viewSnapshot, msg api.Message, st 
 			st.SubmittedID = ""
 			st.Error = errMsg
 			v.metaMu.Unlock()
-			v.invalidate()
+			v.streamRev.Notify()
 			return
 		}
 
@@ -722,14 +836,14 @@ func (v *View) submitAsyncQuestionAnswer(snap viewSnapshot, msg api.Message, st 
 		st.SentText = replyText
 		st.Error = ""
 		v.metaMu.Unlock()
-		v.invalidate()
+		v.streamRev.Notify()
 
 		// Pull latest messages in background so the transcript reflects the user reply.
 		mCtx, mCancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer mCancel()
 		if items, nextCursor, mErr := v.client.ListMessages(mCtx, sessionID, agentID, "", 80); mErr == nil && len(items) > 0 {
 			v.store.SetMessages(agentID, sessionID, items, nextCursor)
-			v.invalidate()
+			v.streamRev.Notify()
 		}
 	}()
 }
@@ -799,7 +913,7 @@ func parseSyncUserInputQuestions(ap api.Approval) []syncUserInputQuestion {
 }
 
 // renderSyncUserInputCard mirrors frontend/src/components/UserInputCard.tsx 1:1.
-func (v *View) renderSyncUserInputCard(c *ui.Context, p theme.Palette, snap *viewSnapshot, ap api.Approval) {
+func (v *View) renderSyncUserInputCard(p theme.Palette, snap *viewSnapshot, ap api.Approval) {
 	questions := parseSyncUserInputQuestions(ap)
 	st := v.syncUserInputFormFor(ap.ID)
 
@@ -812,41 +926,76 @@ func (v *View) renderSyncUserInputCard(c *ui.Context, p theme.Palette, snap *vie
 	for k, val := range st.Choices {
 		choicesCopy[k] = val
 	}
-	customCopy := make(map[string]string, len(st.CustomValues))
-	for k, val := range st.CustomValues {
-		customCopy[k] = val
-	}
 	summaryCopy := make(map[string]string, len(st.SubmittedSummary))
 	for k, val := range st.SubmittedSummary {
 		summaryCopy[k] = val
 	}
 	v.metaMu.RUnlock()
 
-	valid := len(questions) > 0
+	customSigs := make(map[string]*ui.Signal[string], len(questions))
+	hasCustomInput := false
 	for _, q := range questions {
-		ch := choicesCopy[q.ID]
-		if len(q.Options) == 0 || ch == "__other" {
-			if strings.TrimSpace(customCopy[q.ID]) == "" {
-				valid = false
-				break
-			}
-		} else if strings.TrimSpace(ch) == "" {
-			valid = false
-			break
+		customSigs[q.ID] = v.syncUserInputCustomSig(st, q.ID)
+		if len(q.Options) == 0 || choicesCopy[q.ID] == "__other" {
+			hasCustomInput = true
 		}
 	}
+
+	checkValid := func(track bool) bool {
+		if len(questions) == 0 {
+			return false
+		}
+		activeChoices := choicesCopy
+		if !track {
+			v.metaMu.RLock()
+			activeChoices = make(map[string]string, len(st.Choices))
+			for k, val := range st.Choices {
+				activeChoices[k] = val
+			}
+			v.metaMu.RUnlock()
+		}
+		ok := true
+		for _, q := range questions {
+			ch := activeChoices[q.ID]
+			if len(q.Options) == 0 || ch == "__other" {
+				var cust string
+				if track {
+					cust = customSigs[q.ID].Get()
+				} else {
+					cust = customSigs[q.ID].Peek()
+				}
+				if strings.TrimSpace(cust) == "" {
+					ok = false
+				}
+			} else if strings.TrimSpace(ch) == "" {
+				ok = false
+			}
+		}
+		return ok
+	}
+	isValidTracked := func() bool { return checkValid(true) }
+	isValidPeek := func() bool { return checkValid(false) }
 
 	submitSync := func(skip bool) {
 		if busy || sent {
 			return
 		}
+		if !skip && !isValidPeek() {
+			return
+		}
 		answers := make(map[string]api.UserInputAnswer, len(questions))
 		summary := make(map[string]string, len(questions))
 		if !skip {
+			v.metaMu.RLock()
+			liveChoices := make(map[string]string, len(st.Choices))
+			for k, val := range st.Choices {
+				liveChoices[k] = val
+			}
+			v.metaMu.RUnlock()
 			for _, q := range questions {
-				val := choicesCopy[q.ID]
+				val := liveChoices[q.ID]
 				if len(q.Options) == 0 || val == "__other" {
-					val = strings.TrimSpace(customCopy[q.ID])
+					val = strings.TrimSpace(customSigs[q.ID].Peek())
 				}
 				answers[q.ID] = api.UserInputAnswer{Answers: []string{val}}
 				if val != "" {
@@ -861,17 +1010,12 @@ func (v *View) renderSyncUserInputCard(c *ui.Context, p theme.Palette, snap *vie
 		v.submitSyncUserInput(snap, ap, st, skip, answers, summary)
 	}
 
-	ui.Column(c.Key("user-input-"+ap.ID)).
-		WidthPercent(100).
-		MaxWidth(720).
-		Padding(14, 16).
-		Radius(10).
-		Background(p.CardBg).
-		Border(1, p.Border).
+	ui.Column().Key("user-input-"+ap.ID).
+		Style(style.Width(style.Percent(100)), style.MaxWidth(720), style.Padding(14, 16), style.Radius(10), style.Background(p.CardBg), style.BorderWidth(1), style.BorderColor(p.Border)).
 		Children(func() {
-			ui.Row(c).Gap(7).AlignItems(ui.Center).Margin(0, 0, 12, 0).Children(func() {
-				ui.Icon(c, messageQuestionSVG).FontSize(16).TextColor(p.Muted)
-				ui.Text(c, "Codex 等待你的回答").FontSize(12).FontWeight(550).TextColor(p.Muted).SingleLine()
+			ui.Row().Style(style.Gap(7), style.Align(style.Center), style.Margin(0, 0, 12, 0)).Children(func() {
+				ui.Icon(messageQuestionSVG).Style(style.FontSize(16), style.TextColor(p.Muted))
+				ui.Text("Codex 等待你的回答").Style(style.FontSize(12), style.FontWeight(550), style.TextColor(p.Muted), style.SingleLine(true))
 			})
 
 			if sent {
@@ -879,18 +1023,18 @@ func (v *View) renderSyncUserInputCard(c *ui.Context, p theme.Palette, snap *vie
 				if skipped {
 					statusMsg = "已跳过回答，等待 Codex 继续。"
 				}
-				ui.Text(c, statusMsg).FontSize(12).TextColor(p.Muted).Margin(0, 0, 10, 0).Wrap()
+				ui.Text(statusMsg).Style(style.FontSize(12), style.TextColor(p.Muted), style.Margin(0, 0, 10, 0))
 				if !skipped && len(questions) > 0 {
-					ui.Column(c).WidthPercent(100).Gap(10).Children(func() {
+					ui.Column().Style(style.Width(style.Percent(100)), style.Gap(10)).Children(func() {
 						for qi, q := range questions {
-							item := ui.Column(c.Key(fmt.Sprintf("ui-done-%s-%d", ap.ID, qi))).WidthPercent(100).Gap(6)
+							itemAttrs := []style.Attr{style.Width(style.Percent(100)), style.Gap(6)}
 							if qi > 0 {
-								item.Padding(10, 0, 0, 0).BorderWidth(1, 0, 0, 0).BorderColor(p.Border)
+								itemAttrs = append(itemAttrs, style.Padding(10, 0, 0, 0), style.BorderWidth(1, 0, 0, 0), style.BorderColor(p.Border))
 							}
-							item.Children(func() {
-								ui.Text(c, q.Question).FontSize(14).FontWeight(550).LineHeight(1.55).TextColor(p.Ink).Wrap()
+							ui.Column().Key(fmt.Sprintf("ui-done-%s-%d", ap.ID, qi)).Style(itemAttrs...).Children(func() {
+								ui.Text(q.Question).Style(style.FontSize(14), style.FontWeight(550), style.LineHeight(1.55), style.TextColor(p.Ink))
 								if ans := summaryCopy[q.ID]; ans != "" {
-									renderUserInputAnsweredBlock(c, p, ans)
+									renderUserInputAnsweredBlock(p, ans)
 								}
 							})
 						}
@@ -899,19 +1043,20 @@ func (v *View) renderSyncUserInputCard(c *ui.Context, p theme.Palette, snap *vie
 				return
 			}
 
-			ui.Column(c).WidthPercent(100).Children(func() {
+			ui.Column().Style(style.Width(style.Percent(100))).Children(func() {
 				for qi, q := range questions {
 					qi := qi
 					q := q
-					field := ui.Column(c.Key(fmt.Sprintf("ui-field-%s-%s", ap.ID, q.ID))).WidthPercent(100)
+					sig := customSigs[q.ID]
+					fieldAttrs := []style.Attr{style.Width(style.Percent(100))}
 					if qi > 0 {
-						field.Margin(16, 0, 0, 0).Padding(14, 0, 0, 0).BorderWidth(1, 0, 0, 0).BorderColor(p.Border)
+						fieldAttrs = append(fieldAttrs, style.Margin(16, 0, 0, 0), style.Padding(14, 0, 0, 0), style.BorderWidth(1, 0, 0, 0), style.BorderColor(p.Border))
 					}
-					field.Children(func() {
-						ui.Text(c, q.Question).FontSize(14).FontWeight(550).LineHeight(1.55).TextColor(p.Ink).Margin(0, 0, 10, 0).Wrap()
+					ui.Column().Key(fmt.Sprintf("ui-field-%s-%s", ap.ID, q.ID)).Style(fieldAttrs...).Children(func() {
+						ui.Text(q.Question).Style(style.FontSize(14), style.FontWeight(550), style.LineHeight(1.55), style.TextColor(p.Ink), style.Margin(0, 0, 10, 0))
 
 						if len(q.Options) > 0 {
-							ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
+							ui.Column().Style(style.Width(style.Percent(100)), style.Gap(6)).Children(func() {
 								for oi, opt := range q.Options {
 									oi := oi
 									opt := opt
@@ -920,39 +1065,42 @@ func (v *View) renderSyncUserInputCard(c *ui.Context, p theme.Palette, snap *vie
 									if checked {
 										optBg, optBd = p.WellBg, p.Muted
 									}
-									row := ui.Row(c.Key(fmt.Sprintf("ui-opt-%s-%s-%d", ap.ID, q.ID, oi))).
-										WidthPercent(100).
-										MinHeight(38).
-										Padding(8, 11).
-										Gap(9).
-										AlignItems(ui.Start).
-										Radius(7).
-										Background(optBg).
-										Border(1, optBd).
+									rowAttrs := []style.Attr{
+										style.Width(style.Percent(100)), style.MinHeight(38), style.Padding(8, 11),
+										style.Gap(9), style.Align(style.Start), style.Radius(7),
+										style.Background(optBg), style.BorderWidth(1), style.BorderColor(optBd),
+									}
+									if !busy {
+										rowAttrs = append(rowAttrs, style.Cursor(style.CursorPointer))
+										if !checked {
+											rowAttrs = append(rowAttrs, style.Hover(style.Background(p.WellBg.Alpha(0.7))))
+										}
+									}
+									row := ui.Row().Key(fmt.Sprintf("ui-opt-%s-%s-%d", ap.ID, q.ID, oi)).
+										Style(rowAttrs...).
 										Disabled(busy).
 										Role(ui.RoleRadio).
 										Label(opt.Label)
-									if !busy {
-										row.Cursor(ui.CursorPointer)
-										if !checked && row.Hovered() {
-											row.Background(p.WellBg.Alpha(0.7))
-										}
-									}
 									row.Children(func() {
-										renderUserInputRadioDot(c, p, checked)
-										ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-											ui.Text(c, opt.Label).FontSize(13.5).LineHeight(1.5).TextColor(p.Ink).Wrap()
+										renderUserInputRadioDot(p, checked)
+										ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+											ui.Text(opt.Label).Style(style.FontSize(13.5), style.LineHeight(1.5), style.TextColor(p.Ink))
 											if strings.TrimSpace(opt.Description) != "" {
-												ui.Text(c, opt.Description).FontSize(12).LineHeight(1.45).TextColor(p.Muted).Wrap()
+												ui.Text(opt.Description).Style(style.FontSize(12), style.LineHeight(1.45), style.TextColor(p.Muted))
 											}
 										})
 									})
-									if row.Clicked() && !busy {
-										v.metaMu.Lock()
-										st.Choices[q.ID] = opt.Label
-										st.Error = ""
-										v.metaMu.Unlock()
-										v.invalidate()
+									if !busy {
+										row.OnClick(func() {
+											v.metaMu.Lock()
+											st.Choices[q.ID] = opt.Label
+											st.SubmissionID = ""
+											st.SubmittedAnswers = nil
+											st.SubmittedSkip = false
+											st.Error = ""
+											v.metaMu.Unlock()
+											v.streamRev.Bump()
+										})
 									}
 								}
 
@@ -962,137 +1110,185 @@ func (v *View) renderSyncUserInputCard(c *ui.Context, p theme.Palette, snap *vie
 									if otherChecked {
 										optBg, optBd = p.WellBg, p.Muted
 									}
-									otherRow := ui.Row(c.Key(fmt.Sprintf("ui-other-%s-%s", ap.ID, q.ID))).
-										WidthPercent(100).
-										MinHeight(38).
-										Padding(8, 11).
-										Gap(9).
-										AlignItems(ui.Start).
-										Radius(7).
-										Background(optBg).
-										Border(1, optBd).
+									otherAttrs := []style.Attr{
+										style.Width(style.Percent(100)), style.MinHeight(38), style.Padding(8, 11),
+										style.Gap(9), style.Align(style.Start), style.Radius(7),
+										style.Background(optBg), style.BorderWidth(1), style.BorderColor(optBd),
+									}
+									if !busy {
+										otherAttrs = append(otherAttrs, style.Cursor(style.CursorPointer))
+										if !otherChecked {
+											otherAttrs = append(otherAttrs, style.Hover(style.Background(p.WellBg.Alpha(0.7))))
+										}
+									}
+									otherRow := ui.Row().Key(fmt.Sprintf("ui-other-%s-%s", ap.ID, q.ID)).
+										Style(otherAttrs...).
 										Disabled(busy).
 										Role(ui.RoleRadio).
 										Label("自行填写")
-									if !busy {
-										otherRow.Cursor(ui.CursorPointer)
-										if !otherChecked && otherRow.Hovered() {
-											otherRow.Background(p.WellBg.Alpha(0.7))
-										}
-									}
 									otherRow.Children(func() {
-										renderUserInputRadioDot(c, p, otherChecked)
-										ui.Text(c, "自行填写").FontSize(13.5).LineHeight(1.5).TextColor(p.Ink).Wrap().Grow(1).MinWidth(0)
+										renderUserInputRadioDot(p, otherChecked)
+										ui.Text("自行填写").Style(style.FontSize(13.5), style.LineHeight(1.5), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0))
 									})
-									if otherRow.Clicked() && !busy {
-										v.metaMu.Lock()
-										st.Choices[q.ID] = "__other"
-										st.Error = ""
-										v.metaMu.Unlock()
-										v.invalidate()
+									if !busy {
+										otherRow.OnClick(func() {
+											v.metaMu.Lock()
+											st.Choices[q.ID] = "__other"
+											st.SubmissionID = ""
+											st.SubmittedAnswers = nil
+											st.SubmittedSkip = false
+											st.Error = ""
+											v.metaMu.Unlock()
+											v.streamRev.Bump()
+										})
 									}
 								}
 							})
 						}
 
 						if len(q.Options) == 0 || choicesCopy[q.ID] == "__other" {
-							customVal := customCopy[q.ID]
-							prevCustom := customVal
-							ui.Row(c.Key(fmt.Sprintf("ui-custom-wrap-%s-%s", ap.ID, q.ID))).
-								WidthPercent(100).
-								Height(36).
-								Margin(10, 0, 0, 0).
-								Padding(0, 10).
-								AlignItems(ui.Center).
-								Radius(7).
-								Background(p.CardBg).
-								Border(1, p.Border).
+							ui.Row().Key(fmt.Sprintf("ui-custom-wrap-%s-%s", ap.ID, q.ID)).
+								Style(
+									style.Width(style.Percent(100)), style.Height(36), style.Margin(10, 0, 0, 0),
+									style.Padding(0, 10), style.Align(style.Center), style.Radius(7),
+									style.Background(p.CardBg), style.BorderWidth(1),
+									style.BorderColor(func() style.Color {
+										if sig.Get() != "" {
+											return p.Muted
+										}
+										return p.Border
+									}),
+								).
 								Children(func() {
-									inEl := ui.TextInputBase(c.Key(fmt.Sprintf("ui-custom-%s-%s", ap.ID, q.ID)), &customVal).
-										Grow(1).
-										MinWidth(0).
-										FontSize(13).
-										TextColor(p.Ink).
+									in := ui.TextInputBase(sig).
 										Placeholder("输入你的回答…").
-										PlaceholderColor(p.Subtle).
+										OnChange(func() {
+											val := sig.Peek()
+											v.metaMu.Lock()
+											st.CustomValues[q.ID] = val
+											st.SubmissionID = ""
+											st.SubmittedAnswers = nil
+											st.SubmittedSkip = false
+											st.Error = ""
+											v.metaMu.Unlock()
+										}).
+										OnSubmit(func() {
+											if !busy && isValidPeek() {
+												submitSync(false)
+											}
+										})
+									if q.IsSecret {
+										in.Password(true)
+									}
+									in.Key(fmt.Sprintf("ui-custom-%s-%s", ap.ID, q.ID)).
+										Style(style.Grow(1), style.MinWidth(0), style.FontSize(13), style.TextColor(p.Ink), style.PlaceholderColor(p.Subtle)).
 										Label(q.Question).
 										Disabled(busy)
-									if q.IsSecret {
-										inEl.Password()
-									}
-									if customVal != prevCustom {
-										v.metaMu.Lock()
-										st.CustomValues[q.ID] = customVal
-										st.Error = ""
-										v.metaMu.Unlock()
-									}
-									if inEl.Submitted() && valid && !busy {
-										submitSync(false)
-									}
 								})
 						}
 					})
 				}
 
 				if strings.TrimSpace(errText) != "" {
-					ui.Text(c, errText).FontSize(12).TextColor(p.Red).Margin(10, 0, 0, 0).Wrap()
+					ui.Text(errText).Style(style.FontSize(12), style.TextColor(p.Red), style.Margin(10, 0, 0, 0))
 				}
 
-				ui.Row(c).WidthPercent(100).Justify(ui.End).Gap(8).Margin(12, 0, 0, 0).Children(func() {
-					skipBtn := ui.Row(c.Key("ui-skip-"+ap.ID)).
-						MinHeight(32).
-						Padding(5, 12).
-						AlignItems(ui.Center).
-						Radius(7).
-						Background(p.CardBg).
-						Border(1, p.Border).
+				ui.Row().Style(style.Width(style.Percent(100)), style.Justify(style.End), style.Gap(8), style.Margin(12, 0, 0, 0)).Children(func() {
+					skipAttrs := []style.Attr{
+						style.MinHeight(32), style.Padding(5, 12), style.Align(style.Center), style.Radius(7),
+						style.Background(p.CardBg), style.BorderWidth(1), style.BorderColor(p.Border),
+					}
+					if !busy {
+						skipAttrs = append(skipAttrs,
+							style.Cursor(style.CursorPointer),
+							style.Hover(style.BorderColor(p.Muted)),
+						)
+					}
+					skipBtn := ui.Row().Key("ui-skip-" + ap.ID).
+						Style(skipAttrs...).
 						Disabled(busy).
 						Role(ui.RoleButton).
 						Label("跳过")
-					if !busy {
-						skipBtn.Cursor(ui.CursorPointer)
-						if skipBtn.Hovered() {
-							skipBtn.Border(1, p.Muted)
-						}
-					}
 					skipBtn.Children(func() {
-						ui.Text(c, "跳过").FontSize(12.5).FontWeight(550).TextColor(p.Ink).NoWrap()
+						ui.Text("跳过").Style(style.FontSize(12.5), style.FontWeight(550), style.TextColor(p.Ink), style.NoWrap(true))
 					})
-					if skipBtn.Clicked() && !busy {
-						submitSync(true)
+					if !busy {
+						skipBtn.OnClick(func() {
+							submitSync(true)
+						})
 					}
 
-					disabled := busy || !valid
 					btnLbl := "发送回答"
 					if busy {
 						btnLbl = "发送中…"
 					}
-					btnBg, btnBd, btnInk := p.WellBg, p.BorderStrong, p.Ink
-					if disabled {
-						btnBg, btnBd, btnInk = p.WellBg.Alpha(0.55), p.Border, p.Subtle
+					if busy || !hasCustomInput {
+						disabled := busy || !isValidPeek()
+						btnBg, btnBd, btnInk := p.WellBg, p.BorderStrong, p.Ink
+						if disabled {
+							btnBg, btnBd, btnInk = p.WellBg.Alpha(0.55), p.Border, p.Subtle
+						}
+						submitAttrs := []style.Attr{
+							style.MinHeight(32), style.Padding(5, 14), style.Align(style.Center), style.Radius(7),
+							style.Background(btnBg), style.BorderWidth(1), style.BorderColor(btnBd),
+						}
+						if !disabled {
+							submitAttrs = append(submitAttrs,
+								style.Cursor(style.CursorPointer),
+								style.Hover(style.BorderColor(p.Muted), style.Background(p.CardHover)),
+							)
+						}
+						submitBtn := ui.Row().Key("ui-submit-" + ap.ID).
+							Style(submitAttrs...).
+							Disabled(disabled).
+							Role(ui.RoleButton).
+							Label(btnLbl)
+						submitBtn.Children(func() {
+							ui.Text(btnLbl).Style(style.FontSize(12.5), style.FontWeight(550), style.TextColor(btnInk), style.NoWrap(true))
+						})
+						if !disabled {
+							submitBtn.OnClick(func() {
+								submitSync(false)
+							})
+						}
+						return
 					}
-					submitBtn := ui.Row(c.Key("ui-submit-"+ap.ID)).
-						MinHeight(32).
-						Padding(5, 14).
-						AlignItems(ui.Center).
-						Radius(7).
-						Background(btnBg).
-						Border(1, btnBd).
-						Disabled(disabled).
+
+					isDisabled := func() bool { return !isValidTracked() }
+					isEnabled := func() bool { return isValidTracked() }
+					submitBtn := ui.Row().Key("ui-submit-"+ap.ID).
+						Style(
+							style.MinHeight(32), style.Padding(5, 14), style.Align(style.Center), style.Radius(7),
+							style.Background(p.WellBg), style.BorderWidth(1), style.BorderColor(p.BorderStrong),
+							style.When(isDisabled,
+								style.Background(p.WellBg.Alpha(0.55)),
+								style.BorderColor(p.Border),
+							),
+							style.When(isEnabled,
+								style.Cursor(style.CursorPointer),
+								style.Hover(style.BorderColor(p.Muted), style.Background(p.CardHover)),
+							),
+						).
+						Disabled(isDisabled).
 						Role(ui.RoleButton).
 						Label(btnLbl)
-					if !disabled {
-						submitBtn.Cursor(ui.CursorPointer)
-						if submitBtn.Hovered() {
-							submitBtn.Border(1, p.Muted).Background(p.CardHover)
-						}
-					}
 					submitBtn.Children(func() {
-						ui.Text(c, btnLbl).FontSize(12.5).FontWeight(550).TextColor(btnInk).NoWrap()
+						ui.Text(btnLbl).Style(
+							style.FontSize(12.5), style.FontWeight(550),
+							style.TextColor(func() style.Color {
+								if isDisabled() {
+									return p.Subtle
+								}
+								return p.Ink
+							}),
+							style.NoWrap(true),
+						)
 					})
-					if submitBtn.Clicked() && !disabled {
-						submitSync(false)
-					}
+					submitBtn.OnClick(func() {
+						if isValidPeek() {
+							submitSync(false)
+						}
+					})
 				})
 			})
 		})
@@ -1106,7 +1302,7 @@ func (v *View) submitSyncUserInput(snap *viewSnapshot, ap api.Approval, st *sync
 		st.SubmittedSummary = summary
 		st.Error = ""
 		v.metaMu.Unlock()
-		v.invalidate()
+		v.streamRev.Bump()
 		return
 	}
 	sid := strings.TrimSpace(ap.SessionID)
@@ -1125,14 +1321,15 @@ func (v *View) submitSyncUserInput(snap *viewSnapshot, ap api.Approval, st *sync
 	}
 	st.Busy = true
 	st.Error = ""
-	if st.SubmissionID == "" {
-		st.SubmissionID = fmt.Sprintf("ui-%s-%d", ap.ID, time.Now().UnixMilli())
-		st.SubmittedAnswers = answers
+	if st.SubmissionID == "" || st.SubmittedSkip != skip || !userInputAnswersEqual(st.SubmittedAnswers, answers) {
+		st.SubmissionID = fmt.Sprintf("ui-%s-%d", ap.ID, time.Now().UnixNano())
+		st.SubmittedAnswers = cloneUserInputAnswers(answers)
+		st.SubmittedSkip = skip
 	}
 	subID := st.SubmissionID
-	subAns := st.SubmittedAnswers
+	subAns := cloneUserInputAnswers(st.SubmittedAnswers)
 	v.metaMu.Unlock()
-	v.invalidate()
+	v.streamRev.Bump()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -1144,19 +1341,29 @@ func (v *View) submitSyncUserInput(snap *viewSnapshot, ap api.Approval, st *sync
 			Answers:   subAns,
 		})
 		if err != nil {
+			var apiErr *api.APIError
+			clearSubmission := errors.As(err, &apiErr) && apiErr.Status >= 400 && apiErr.Status < 500
 			v.metaMu.Lock()
 			st.Busy = false
 			st.Error = err.Error()
+			if clearSubmission {
+				st.SubmissionID = ""
+				st.SubmittedAnswers = nil
+				st.SubmittedSkip = false
+			}
 			v.metaMu.Unlock()
-			v.invalidate()
+			v.streamRev.Notify()
 			return
 		}
 		if !accepted {
 			v.metaMu.Lock()
 			st.Busy = false
+			st.SubmissionID = ""
+			st.SubmittedAnswers = nil
+			st.SubmittedSkip = false
 			st.Error = "回答尚未确认"
 			v.metaMu.Unlock()
-			v.invalidate()
+			v.streamRev.Notify()
 			return
 		}
 		v.metaMu.Lock()
@@ -1172,6 +1379,6 @@ func (v *View) submitSyncUserInput(snap *viewSnapshot, ap api.Approval, st *sync
 				s.Approvals[ap.ID] = cur
 			}
 		})
-		v.invalidate()
+		v.streamRev.Notify()
 	}()
 }

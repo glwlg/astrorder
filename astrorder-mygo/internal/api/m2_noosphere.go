@@ -590,19 +590,22 @@ type NoosphereCouncilMatrix struct {
 
 // NoosphereCouncilRun matches GET /api/v1/noosphere/council/runs and POST /api/v1/noosphere/council/deliberate.
 type NoosphereCouncilRun struct {
-	ID                string                 `json:"id"`
-	RealmID           string                 `json:"realm_id"`
-	RealmName         string                 `json:"realm_name,omitempty"`
-	Prompt            string                 `json:"prompt"`
-	Mode              string                 `json:"mode"`
-	Model             string                 `json:"model,omitempty"`
-	DurationMs        int64                  `json:"duration_ms"`
-	Seats             []NoosphereCouncilSeat `json:"seats"`
-	Matrix            NoosphereCouncilMatrix `json:"matrix"`
-	MatchedPrinciples []NoospherePrinciple   `json:"matched_principles,omitempty"`
-	MatchedEntities   []NoosphereEntity      `json:"matched_entities,omitempty"`
-	DecisionID        string                 `json:"decision_id,omitempty"`
-	CreatedAt         string                 `json:"created_at"`
+	ID                      string                 `json:"id"`
+	RealmID                 string                 `json:"realm_id"`
+	RealmName               string                 `json:"realm_name,omitempty"`
+	Prompt                  string                 `json:"prompt"`
+	Mode                    string                 `json:"mode"`
+	Model                   string                 `json:"model,omitempty"`
+	SecurityChannel         string                 `json:"security_channel,omitempty"`
+	SecurityBlockedExternal bool                   `json:"security_blocked_external,omitempty"`
+	SecurityWarning         string                 `json:"security_warning,omitempty"`
+	DurationMs              int64                  `json:"duration_ms"`
+	Seats                   []NoosphereCouncilSeat `json:"seats"`
+	Matrix                  NoosphereCouncilMatrix `json:"matrix"`
+	MatchedPrinciples       []NoospherePrinciple   `json:"matched_principles,omitempty"`
+	MatchedEntities         []NoosphereEntity      `json:"matched_entities,omitempty"`
+	DecisionID              string                 `json:"decision_id,omitempty"`
+	CreatedAt               string                 `json:"created_at"`
 }
 
 // NoosphereVoiceSample matches items from /api/v1/noosphere/style/samples.

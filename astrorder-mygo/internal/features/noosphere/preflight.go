@@ -10,9 +10,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
+	"astrorder.dev/mygo/internal/bridge"
 	"astrorder.dev/mygo/internal/state"
 	"astrorder.dev/mygo/internal/theme"
 )
@@ -25,7 +27,7 @@ import (
 var (
 	preFlightActTimeout        = 120 * time.Second
 	preFlightReevaluateTimeout = 120 * time.Second
-	preFlightCreateTimeout     = 75 * time.Second
+	preFlightCreateTimeout     = 120 * time.Second
 )
 
 var (
@@ -124,7 +126,7 @@ func formatPreFlightActionError(err error, isSentinel bool) string {
 	return err.Error()
 }
 
-func (p *Page) renderPreFlightTab(c *ui.Context, pal theme.Palette, snap pageSnapshot, svc ui.Services) {
+func (p *Page) renderPreFlightTab(pal theme.Palette, snap pageSnapshot) {
 	items := snap.preflights.Items
 	if len(items) == 0 && len(snap.overview.PreFlightPacks) > 0 {
 		items = snap.overview.PreFlightPacks
@@ -134,38 +136,32 @@ func (p *Page) renderPreFlightTab(c *ui.Context, pal theme.Palette, snap pageSna
 	pendingCnt := 0
 	redlineCnt := 0
 	for _, pf := range items {
-		isPending := pf.Status == "" || pf.Status == "pending"
+		normStatus := strings.ToLower(strings.TrimSpace(pf.Status))
+		if normStatus == "" {
+			normStatus = "pending"
+		}
+		isPending := normStatus == "pending"
 		if isPending {
 			pendingCnt++
 			if len(pf.TriggeredRedlines) > 0 {
 				redlineCnt++
 			}
 		}
-		if p.pfStatusFilter == "all" || strings.EqualFold(pf.Status, p.pfStatusFilter) {
+		if p.pfStatusFilter == "all" || strings.EqualFold(normStatus, p.pfStatusFilter) {
 			filtered = append(filtered, pf)
 		}
 	}
 
-	ui.Column(c).
+	ui.Column().
 		Key("noosphere-preflight-root").
-		Grow(1).
-		FillWidth().
-		MinHeight(0).
+		Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
 		Children(func() {
 			// Toolbar: status filters + redline alert counter + New PreFlight toggle
-			ui.Row(c).
+			ui.Row().
 				Key("preflight-toolbar").
-				FillWidth().
-				Padding(8, 20).
-				Gap(8).
-				Background(pal.SidebarBg).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(pal.Border).
-				AlignItems(ui.Center).
-				Wrap().
-				Shrink(0).
+				Style(style.Width(style.Fill), style.Padding(8, 20), style.Gap(8), style.Background(pal.SidebarBg), style.BorderColor(pal.Border), style.Align(style.Center), style.Wrap(true), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 				Children(func() {
-					ui.Row(c).Padding(2, 2).Gap(2).Radius(8).Background(pal.WellBg).Border(1, pal.Border).Shrink(0).Children(func() {
+					ui.Row().Style(style.Padding(2, 2), style.Gap(2), style.Radius(8), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.NoShrink(true)).Children(func() {
 						for _, flt := range []struct{ id, lbl string }{
 							{"all", fmt.Sprintf("全部 (%d)", len(items))},
 							{"pending", fmt.Sprintf("待判断 (%d)", pendingCnt)},
@@ -173,41 +169,44 @@ func (p *Page) renderPreFlightTab(c *ui.Context, pal theme.Palette, snap pageSna
 							{"rejected", "已退回"},
 							{"resolved", "已处理"},
 						} {
-							btn := braunFilterPill(c, pal, "pf-flt-"+flt.id, flt.lbl, p.pfStatusFilter == flt.id)
-							if btn.Clicked() {
+							flt := flt
+							btn := braunFilterPill(pal, "pf-flt-"+flt.id, flt.lbl, p.pfStatusFilter == flt.id)
+							btn.OnClick(func() {
 								p.pfStatusFilter = flt.id
-							}
+								p.bump()
+							})
 						}
 					})
 					if redlineCnt > 0 {
-						braunBadge(c, fmt.Sprintf("红线告警 %d", redlineCnt), pal.Red, pal.RedSoft)
+						braunBadge(fmt.Sprintf("红线告警 %d", redlineCnt), pal.Red, pal.RedSoft)
 					}
-					ui.Box(c).Grow(1)
+					ui.Box().Style(style.Grow(1))
 					newLbl := "新建研判"
 					if p.showNewPF {
 						newLbl = "收起表单"
 					}
-					newBtn := braunBtn(c, pal, "pf-new-toggle", "plus", newLbl, tonePrimary, 28)
-					if newBtn.Clicked() {
+					newBtn := braunBtn(pal, "pf-new-toggle", "plus", newLbl, tonePrimary, 28)
+					newBtn.OnClick(func() {
 						p.showNewPF = !p.showNewPF
-					}
+						p.bump()
+					})
 				})
 
-			ui.Scroll(c).Key("preflight-scroll").Grow(1).FillWidth().Children(func() {
-				ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(16, 20, 28, 20).Children(func() {
-					ui.Column(c).FillWidth().MaxWidth(1040).Gap(14).Children(func() {
+			ui.ScrollView().Key("preflight-scroll").Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(16, 20, 28, 20)).Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.MaxWidth(1040), style.Gap(14)).Children(func() {
 						if p.showNewPF {
-							p.renderCreatePreFlightCard(c, pal, snap, svc)
+							p.renderCreatePreFlightCard(pal, snap)
 						}
 
 						if len(filtered) == 0 {
-							braunEmpty(c, pal, "approval-strict", "暂无符合条件的决策记录", "点击「新建研判」提交事项进行准则红线核验，或在工具挂载中心接入外部审批源。")
+							braunEmpty(pal, "approval-strict", "暂无符合条件的决策记录", "点击「新建研判」提交事项进行准则红线核验，或在工具挂载中心接入外部审批源。")
 							return
 						}
 
-						ui.Column(c).FillWidth().Gap(12).Children(func() {
+						ui.Column().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
 							for _, pf := range filtered {
-								p.renderPreFlightPackCard(c, pal, snap, pf, "tab", svc)
+								p.renderPreFlightPackCard(pal, snap, pf, "tab")
 							}
 						})
 					})
@@ -216,33 +215,36 @@ func (p *Page) renderPreFlightTab(c *ui.Context, pal theme.Palette, snap pageSna
 		})
 }
 
-func (p *Page) renderCreatePreFlightCard(c *ui.Context, pal theme.Palette, snap pageSnapshot, svc ui.Services) {
-	braunCard(c, pal, "pf-create-card", func() {
-		braunSkeuoSectionHeader(c, pal, "approval-strict", "plus", "新建识海研判", "自动比对你的个人硬底线、领域原则与历史决策先例", nil)
-		ui.Row(c).FillWidth().Gap(8).Wrap().Children(func() {
-			braunInput(c, pal, "pf-title-in", &p.pfTitleBuf, "预审标题（例如：批准供应商采购合同）").Grow(1).Basis(260)
-			braunInput(c, pal, "pf-proj-in", &p.pfProjectBuf, "关联项目（可选）").Width(160)
-			ui.Row(c).Padding(2, 2).Gap(2).Radius(7).Background(pal.WellBg).Border(1, pal.Border).Shrink(0).Children(func() {
-				l2 := braunFilterPill(c, pal, "pf-auto-l2", "L2 建议", p.pfAutonomyBuf != "L3")
-				if l2.Clicked() {
+func (p *Page) renderCreatePreFlightCard(pal theme.Palette, snap pageSnapshot) {
+	braunCard(pal, "pf-create-card", func() {
+		braunSkeuoSectionHeader(pal, "approval-strict", "plus", "新建识海研判", "自动比对你的个人硬底线、领域原则与历史决策先例", nil)
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Wrap(true)).Children(func() {
+			braunInput(pal, "pf-title-in", p.textSig(sigPFTitle), "预审标题（例如：批准供应商采购合同）").Style(style.Grow(1), style.Basis(260))
+			braunInput(pal, "pf-proj-in", p.textSig(sigPFProject), "关联项目（可选）").Style(style.Width(160))
+			ui.Row().Style(style.Padding(2, 2), style.Gap(2), style.Radius(7), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.NoShrink(true)).Children(func() {
+				l2 := braunFilterPill(pal, "pf-auto-l2", "L2 建议", p.pfAutonomyBuf != "L3")
+				l2.OnClick(func() {
 					p.pfAutonomyBuf = "L2"
-				}
-				l3 := braunFilterPill(c, pal, "pf-auto-l3", "L3 强审", p.pfAutonomyBuf == "L3")
-				if l3.Clicked() {
+					p.bump()
+				})
+				l3 := braunFilterPill(pal, "pf-auto-l3", "L3 强审", p.pfAutonomyBuf == "L3")
+				l3.OnClick(func() {
 					p.pfAutonomyBuf = "L3"
-				}
+					p.bump()
+				})
 			})
 		})
-		braunTextArea(c, pal, "pf-summary-in", &p.pfSummaryBuf, "描述待研判的动作详情、潜在影响与上下文…", 68)
-		ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-			cancel := braunBtn(c, pal, "pf-create-cancel", "", "取消", toneNeutral, 28)
-			if cancel.Clicked() {
+		braunTextArea(pal, "pf-summary-in", p.textSig(sigPFSummary), "描述待研判的动作详情、潜在影响与上下文…", 68)
+		ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(8)).Children(func() {
+			cancel := braunBtn(pal, "pf-create-cancel", "", "取消", toneNeutral, 28)
+			cancel.OnClick(func() {
 				p.showNewPF = false
-			}
-			submit := braunBtn(c, pal, "pf-create-submit", "check", "提交预审", tonePrimary, 28)
-			if submit.Clicked() {
-				title := strings.TrimSpace(p.pfTitleBuf)
-				summary := strings.TrimSpace(p.pfSummaryBuf)
+				p.bump()
+			})
+			submit := braunBtn(pal, "pf-create-submit", "check", "提交预审", tonePrimary, 28)
+			submit.OnClick(func() {
+				title := strings.TrimSpace(p.textVal(sigPFTitle))
+				summary := strings.TrimSpace(p.textVal(sigPFSummary))
 				if title != "" {
 					p.createPreFlight(api.NoosphereCreatePreFlightRequest{
 						RealmID:       snap.activeRealmID,
@@ -250,22 +252,20 @@ func (p *Page) renderCreatePreFlightCard(c *ui.Context, pal theme.Palette, snap 
 						AutonomyLevel: p.pfAutonomyBuf,
 						Title:         title,
 						Summary:       summary,
-						ProjectName:   strings.TrimSpace(p.pfProjectBuf),
-					}, svc)
+						ProjectName:   strings.TrimSpace(p.textVal(sigPFProject)),
+					})
 				}
-			}
+			})
 		})
 	})
 }
 
 // renderPreFlightPackCard renders a 1:1 native DecisionCard matching frontend/src/features/noosphere/DecisionCard.tsx.
 func (p *Page) renderPreFlightPackCard(
-	c *ui.Context,
 	pal theme.Palette,
 	snap pageSnapshot,
 	pf api.NoospherePreFlightPack,
 	keyScope string,
-	svc ui.Services,
 ) {
 	if keyScope == "" {
 		keyScope = "dc"
@@ -374,87 +374,90 @@ func (p *Page) renderPreFlightPackCard(
 	hasSafeSourceURL := isSafeExternalURL(pf.SourceURL)
 	hasExpandableDetails := len(detailKeys) > 0 || strings.TrimSpace(pf.DetailBody) != "" || hasSafeSourceURL
 
-	ui.Column(c.Key("pf-pack-" + kp)).
-		FillWidth().
-		Radius(12).
-		Background(pal.CardBg).
-		Border(1, pal.Border).
-		Padding(13, 15, 13, 18).
-		Gap(9).
+	openSourceURL := func() {
+		if p.cb.OnOpenExternal != nil {
+			p.cb.OnOpenExternal(pf.SourceURL)
+			return
+		}
+		if err := bridge.OpenExternal(pf.SourceURL, ui.Current()); err != nil {
+			copyWithToast(p.store, pf.SourceURL, "原页链接")
+		}
+	}
+
+	ui.Column().Key("pf-pack-"+kp).
+		Style(style.Width(style.Fill), style.Radius(12), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Padding(13, 15, 13, 18), style.Gap(9)).
 		Children(func() {
 			// 3.5px semantic left rail
-			ui.Box(c).
-				Absolute().
-				Left(0).
-				Top(10).
-				Bottom(10).
-				Width(3.5).
-				Radius(0, 3, 3, 0).
-				Background(accent)
+			ui.Box().
+				Style(style.Position(style.Absolute), style.Left(0), style.Top(10), style.Bottom(10), style.Width(3.5), style.Background(accent), style.Radius(0, 3, 3, 0))
 
 			// 1. Header Row: source + status + agreement stats | tier + refresh detail + reevaluate + timestamp
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
 				// Source pill
 				if sourceText != "" {
-					ui.Row(c).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
+					ui.Row().Style(style.Gap(5), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 						if ic := theme.Icon(resolveConnectorIconName(firstNonEmpty(pf.ConnectorID, pf.Source))); ic != nil {
-							ui.Icon(c, ic).FontSize(12.5).TextColor(pal.Muted).Shrink(0)
+							ui.Icon(ic).Style(style.FontSize(12.5), style.TextColor(pal.Muted), style.NoShrink(true))
 						}
-						ui.Text(c, sourceText).FontSize(11.5).FontWeight(620).TextColor(pal.Ink).SingleLine().Ellipsis("…")
+						ui.Text(sourceText).Style(style.FontSize(11.5), style.FontWeight(620), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"))
 					})
 				}
 
-				braunBadge(c, stLbl, stFg, stBg)
+				braunBadge(stLbl, stFg, stBg)
 
 				// Per-card agreement stats pill (e.g. "一致率 82% · 97/119")
 				if pf.AgreementStats != nil && pf.AgreementStats.Total > 0 {
 					ratePct := int(math.Round(pf.AgreementStats.AgreementRate * 100))
-					braunMonoBadge(c, fmt.Sprintf("一致率 %d%% · %d/%d", ratePct, pf.AgreementStats.Agreed, pf.AgreementStats.Total), pal.Emerald, pal.EmeraldSoft)
+					braunMonoBadge(fmt.Sprintf("一致率 %d%% · %d/%d", ratePct, pf.AgreementStats.Agreed, pf.AgreementStats.Total), pal.Emerald, pal.EmeraldSoft)
 				}
 
 				if pf.AgreementStats != nil && pf.AgreementStats.ReadyForAuto && !pf.AutoExecuted {
-					braunBadge(c, "可开启自动托管", nooGold(pal), nooGoldSoft(pal))
+					braunBadge("可开启自动托管", nooGold(pal), nooGoldSoft(pal))
 				}
 
 				if pf.ProjectName != "" && sourceText == "" {
-					braunMonoBadge(c, pf.ProjectName, pal.Muted, pal.WellBg)
+					braunMonoBadge(pf.ProjectName, pal.Muted, pal.WellBg)
 				}
 
-				ui.Box(c).Grow(1)
+				ui.Box().Style(style.Grow(1))
 
 				// Right header controls: Tier badge + 刷新详情 + 重审 + timestamp
 				if tierLbl != "" {
-					braunMonoBadge(c, tierLbl, tierFg, tierBg)
+					braunMonoBadge(tierLbl, tierFg, tierBg)
 				}
 
 				if isPending && isSentinelSource {
-					refDetBtn := braunBtn(c, pal, "pf-refdet-"+kp, "refresh", "刷新详情", toneNeutral, 24).
+					refDetBtn := braunBtn(pal, "pf-refdet-"+kp, "refresh", "刷新详情", toneNeutral, 24).
 						Label("刷新详情 " + pf.Title).
 						Tooltip("通过网页哨兵重新抓取最新详情字段（如流转意见）并重新研判")
-					if refDetBtn.Clicked() && !busy {
-						p.reevaluatePreFlight(pf.ID, snap.activeRealmID, true, svc)
-					}
+					refDetBtn.OnClick(func() {
+						if !p.isPreFlightBusy(pf.ID) {
+							p.reevaluatePreFlight(pf.ID, snap.activeRealmID, true)
+						}
+					})
 				}
 
 				if isPending {
-					reevalBtn := braunBtn(c, pal, "pf-reeval-"+kp, "refresh", "重审", toneGhost, 24).
+					reevalBtn := braunBtn(pal, "pf-reeval-"+kp, "refresh", "重审", toneGhost, 24).
 						Label("重新评估 " + pf.Title).
 						Tooltip("使用当前识海准则重新研判")
-					if reevalBtn.Clicked() && !busy {
-						p.reevaluatePreFlight(pf.ID, snap.activeRealmID, false, svc)
-					}
+					reevalBtn.OnClick(func() {
+						if !p.isPreFlightBusy(pf.ID) {
+							p.reevaluatePreFlight(pf.ID, snap.activeRealmID, false)
+						}
+					})
 				}
 
 				if pf.CreatedAt != "" {
-					ui.Text(c, formatDecisionTimestamp(pf.CreatedAt)).Font("monospace").FontSize(10.5).TextColor(pal.Subtle).SingleLine().Shrink(0)
+					ui.Text(formatDecisionTimestamp(pf.CreatedAt)).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Subtle), style.SingleLine(true), style.NoShrink(true))
 				}
 			})
 
 			// 2. Title & Summary
-			ui.Column(c).FillWidth().Gap(3).Children(func() {
-				ui.Text(c, pf.Title).FontSize(14).FontWeight(700).TextColor(pal.Ink).LineHeight(1.35)
+			ui.Column().Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
+				ui.Text(pf.Title).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(pal.Ink), style.LineHeight(1.35))
 				if strings.TrimSpace(pf.Summary) != "" && strings.TrimSpace(pf.Summary) != strings.TrimSpace(pf.Title) {
-					ui.Text(c, pf.Summary).FontSize(12.2).TextColor(pal.Muted).LineHeight(1.42)
+					ui.Text(pf.Summary).Style(style.FontSize(12.2), style.TextColor(pal.Muted), style.LineHeight(1.42))
 				}
 			})
 
@@ -465,44 +468,46 @@ func (p *Page) renderPreFlightPackCard(
 				if expanded {
 					detIcon = "chevron-down"
 				}
-				toggleRow := ui.ButtonBase(c.Key("pf-detail-tog-" + kp)).
-					FillWidth().
-					Padding(5, 8).
-					Gap(6).
-					Radius(7).
-					Background(pal.WellBg).
-					Border(1, pal.Border).
-					AlignItems(ui.Center).
-					Cursor(ui.CursorPointer).
+				toggleRow := ui.ButtonBase().Key("pf-detail-tog-"+kp).
+					Style(
+						style.Width(style.Fill),
+						style.Padding(5, 8),
+						style.Gap(6),
+						style.Radius(7),
+						style.Background(pal.WellBg),
+						style.BorderWidth(1),
+						style.BorderColor(pal.Border),
+						style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)),
+						style.Align(style.Center),
+						style.Cursor(style.CursorPointer),
+					).
 					Label("查看详情 " + pf.Title)
-				if toggleRow.Hovered() {
-					toggleRow.Background(pal.CardHover).Border(1, pal.BorderStrong)
-				}
 				toggleRow.Children(func() {
 					if ic := theme.Icon(detIcon); ic != nil {
-						ui.Icon(c, ic).FontSize(12).TextColor(pal.Muted).Shrink(0)
+						ui.Icon(ic).Style(style.FontSize(12), style.TextColor(pal.Muted), style.NoShrink(true))
 					}
-					ui.Text(c, "查看详情").FontSize(11.8).FontWeight(600).TextColor(pal.Ink).SingleLine()
+					ui.Text("查看详情").Style(style.FontSize(11.8), style.FontWeight(600), style.TextColor(pal.Ink), style.SingleLine(true))
 					if len(detailKeys) > 0 {
-						ui.Text(c, fmt.Sprintf("（%d 项字段）", len(detailKeys))).Font("monospace").FontSize(11).TextColor(pal.Subtle).SingleLine()
+						ui.Textf("（%d 项字段）", len(detailKeys)).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Subtle), style.SingleLine(true))
 					}
 					if pf.DetailRefreshedAt != "" {
-						ui.Text(c, "· 更新于 "+formatDecisionTimestamp(pf.DetailRefreshedAt)).Font("monospace").FontSize(10.8).TextColor(pal.Emerald).SingleLine()
+						ui.Text("· 更新于 "+formatDecisionTimestamp(pf.DetailRefreshedAt)).Style(style.Font("monospace"), style.FontSize(10.8), style.TextColor(pal.Emerald), style.SingleLine(true))
 					}
-					ui.Box(c).Grow(1)
+					ui.Box().Style(style.Grow(1))
 				})
-				if toggleRow.Clicked() {
+				toggleRow.OnClick(func() {
 					if p.pfExpandedDetail == nil {
 						p.pfExpandedDetail = make(map[string]bool)
 					}
 					p.pfExpandedDetail[pf.ID] = !expanded
-				}
+					p.bump()
+				})
 
 				if expanded {
-					braunSubCard(c, pal, "pf-detail-box-"+kp, func() {
+					braunSubCard(pal, "pf-detail-box-"+kp, func() {
 						if strings.TrimSpace(pf.DetailRefreshNote) != "" {
-							ui.Box(c).FillWidth().Padding(5, 8).Radius(6).Background(pal.EmeraldSoft).Children(func() {
-								ui.Text(c, pf.DetailRefreshNote).FontSize(11).TextColor(pal.Emerald)
+							ui.Box().Style(style.Width(style.Fill), style.Padding(5, 8), style.Radius(6), style.Background(pal.EmeraldSoft)).Children(func() {
+								ui.Text(pf.DetailRefreshNote).Style(style.FontSize(11), style.TextColor(pal.Emerald))
 							})
 						}
 						for idx, k := range detailKeys {
@@ -510,46 +515,32 @@ func (p *Page) renderPreFlightPackCard(
 							lines := splitMultilineLines(val)
 							if len(lines) > 1 {
 								// Multiline structured list (e.g. OA 流转意见) gets full-width stacked layout!
-								ui.Column(c.Key(fmt.Sprintf("pf-df-%s-%d", kp, idx))).
-									FillWidth().
-									Padding(6, 8).
-									Radius(7).
-									Background(pal.CardBg).
-									Border(1, pal.Border).
-									Gap(4).
+								ui.Column().Key(fmt.Sprintf("pf-df-%s-%d", kp, idx)).
+									Style(style.Width(style.Fill), style.Padding(6, 8), style.Radius(7), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Gap(4)).
 									Children(func() {
-										ui.Text(c, k).FontSize(11).FontWeight(650).TextColor(pal.Muted)
+										ui.Text(k).Style(style.FontSize(11), style.FontWeight(650), style.TextColor(pal.Muted))
 										for li, line := range lines {
-											ui.Row(c.Key(fmt.Sprintf("pf-dfl-%s-%d-%d", kp, idx, li))).
-												FillWidth().
-												Gap(6).
-												AlignItems(ui.Start).
+											ui.Row().Key(fmt.Sprintf("pf-dfl-%s-%d-%d", kp, idx, li)).
+												Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Start)).
 												Children(func() {
-													ui.Text(c, "•").FontSize(11.5).TextColor(pal.Subtle).Shrink(0)
-													ui.Text(c, line).FontSize(11.5).TextColor(pal.Ink).LineHeight(1.45).Grow(1)
+													ui.Text("•").Style(style.FontSize(11.5), style.TextColor(pal.Subtle), style.NoShrink(true))
+													ui.Text(line).Style(style.FontSize(11.5), style.TextColor(pal.Ink), style.LineHeight(1.45), style.Grow(1))
 												})
 										}
 									})
 							} else {
-								ui.Row(c.Key(fmt.Sprintf("pf-df-%s-%d", kp, idx))).FillWidth().Gap(8).AlignItems(ui.Start).Children(func() {
-									ui.Text(c, k).FontSize(11.3).FontWeight(620).TextColor(pal.Muted).Width(96).Shrink(0)
-									ui.Text(c, strings.TrimSpace(val)).FontSize(11.5).TextColor(pal.Ink).LineHeight(1.42).Grow(1)
+								ui.Row().Key(fmt.Sprintf("pf-df-%s-%d", kp, idx)).Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Start)).Children(func() {
+									ui.Text(k).Style(style.FontSize(11.3), style.FontWeight(620), style.TextColor(pal.Muted), style.Width(96), style.NoShrink(true))
+									ui.Text(strings.TrimSpace(val)).Style(style.FontSize(11.5), style.TextColor(pal.Ink), style.LineHeight(1.42), style.Grow(1))
 								})
 							}
 						}
 						if strings.TrimSpace(pf.DetailBody) != "" {
-							ui.Text(c, strings.TrimSpace(pf.DetailBody)).FontSize(11.5).TextColor(pal.Muted).LineHeight(1.45)
+							ui.Text(strings.TrimSpace(pf.DetailBody)).Style(style.FontSize(11.5), style.TextColor(pal.Muted), style.LineHeight(1.45))
 						}
 						if hasSafeSourceURL {
-							ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-								openBtn := braunBtn(c, pal, "pf-src-url-"+kp, "external-link", "打开原页", toneGhost, 24)
-								if openBtn.Clicked() {
-									if p.cb.OnOpenExternal != nil {
-										p.cb.OnOpenExternal(pf.SourceURL)
-									} else {
-										copyWithToast(c, p.store, pf.SourceURL, "原页链接")
-									}
-								}
+							ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+								braunBtn(pal, "pf-src-url-"+kp, "external-link", "打开原页", toneGhost, 24).OnClick(openSourceURL)
 							})
 						}
 					})
@@ -593,28 +584,23 @@ func (p *Page) renderPreFlightPackCard(
 					headCol = pal.Amber
 				}
 
-				ui.Column(c.Key("pf-rec-" + kp)).
-					FillWidth().
-					Padding(10, 12).
-					Gap(6).
-					Radius(9).
-					Background(boxBg).
-					Border(1, boxBorder).
+				ui.Column().Key("pf-rec-"+kp).
+					Style(style.Width(style.Fill), style.Padding(10, 12), style.Gap(6), style.Radius(9), style.Background(boxBg), style.BorderWidth(1), style.BorderColor(boxBorder)).
 					Children(func() {
 						if recommendedText != "" {
 							recLine := "识海建议：" + recommendedText
 							if pct := formatConfidencePct(pf.Confidence); pct != "" {
 								recLine += " · 置信度 " + pct
 							}
-							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
 								if ic := theme.Icon(headIcon); ic != nil {
-									ui.Icon(c, ic).FontSize(13.5).TextColor(headCol).Shrink(0)
+									ui.Icon(ic).Style(style.FontSize(13.5), style.TextColor(headCol), style.NoShrink(true))
 								}
-								ui.Text(c, recLine).FontSize(12.5).FontWeight(680).TextColor(pal.Ink).Grow(1)
+								ui.Text(recLine).Style(style.FontSize(12.5), style.FontWeight(680), style.TextColor(pal.Ink), style.Grow(1))
 							})
 						}
 						if separateReasoning != "" {
-							ui.Text(c, separateReasoning).FontSize(12).TextColor(pal.Ink).LineHeight(1.45)
+							ui.Text(separateReasoning).Style(style.FontSize(12), style.TextColor(pal.Ink), style.LineHeight(1.45))
 						}
 						if isPending && strings.TrimSpace(pf.UserDeferredAt) != "" {
 							deferMsg := fmt.Sprintf("已标记暂缓等待（%s）", formatDecisionTimestamp(pf.UserDeferredAt))
@@ -623,31 +609,31 @@ func (p *Page) renderPreFlightPackCard(
 							} else {
 								deferMsg += " · 等待流转意见更新后自动重审"
 							}
-							ui.Row(c).FillWidth().Padding(5, 8).Radius(6).Background(pal.CardBg).Border(1, pal.Amber.Alpha(0.35)).Gap(6).AlignItems(ui.Center).Children(func() {
+							ui.Row().Style(style.Width(style.Fill), style.Padding(5, 8), style.Radius(6), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Amber.Alpha(0.35)), style.Gap(6), style.Align(style.Center)).Children(func() {
 								if ic := theme.Icon("clock"); ic != nil {
-									ui.Icon(c, ic).FontSize(12).TextColor(pal.Amber).Shrink(0)
+									ui.Icon(ic).Style(style.FontSize(12), style.TextColor(pal.Amber), style.NoShrink(true))
 								}
-								ui.Text(c, deferMsg).FontSize(11.3).TextColor(pal.Ink).Grow(1)
+								ui.Text(deferMsg).Style(style.FontSize(11.3), style.TextColor(pal.Ink), style.Grow(1))
 							})
 						}
 						if len(pf.TriggeredRedlines) > 0 || len(pf.MatchedPrinciples) > 0 {
-							ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
+							ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Wrap(true)).Children(func() {
 								for i, rl := range pf.TriggeredRedlines {
 									if i >= 3 {
 										break
 									}
-									braunBadge(c, "触发红线："+rl, pal.Red, pal.RedSoft)
+									braunBadge("触发红线："+rl, pal.Red, pal.RedSoft)
 								}
 								for i, mp := range pf.MatchedPrinciples {
 									if i >= 3 {
 										break
 									}
-									braunBadge(c, "参考准则："+mp, pal.Violet, pal.VioletSoft)
+									braunBadge("参考准则："+mp, pal.Violet, pal.VioletSoft)
 								}
 							})
 						}
 						if strings.TrimSpace(pf.PrecedentSummary) != "" {
-							ui.Text(c, "相似先例："+strings.TrimSpace(pf.PrecedentSummary)).FontSize(11.3).TextColor(pal.Subtle).LineHeight(1.4)
+							ui.Text("相似先例："+strings.TrimSpace(pf.PrecedentSummary)).Style(style.FontSize(11.3), style.TextColor(pal.Subtle), style.LineHeight(1.4))
 						}
 					})
 			}
@@ -658,35 +644,24 @@ func (p *Page) renderPreFlightPackCard(
 				if errText == "" {
 					errText = firstNonEmpty(pf.ExecutionError, "外部工具执行未完成，请重试或前往原页手动处理")
 				}
-				ui.Row(c.Key("pf-err-"+kp)).
-					FillWidth().
-					Padding(8, 10).
-					Radius(8).
-					Background(pal.RedSoft).
-					Border(1, pal.Red.Alpha(0.4)).
-					Gap(8).
-					AlignItems(ui.Center).
-					Wrap().
+				ui.Row().Key("pf-err-"+kp).
+					Style(style.Width(style.Fill), style.Padding(8, 10), style.Radius(8), style.Background(pal.RedSoft), style.BorderWidth(1), style.BorderColor(pal.Red.Alpha(0.4)), style.Gap(8), style.Align(style.Center), style.Wrap(true)).
 					Children(func() {
 						if ic := theme.Icon("alert-triangle"); ic != nil {
-							ui.Icon(c, ic).FontSize(13.5).TextColor(pal.Red).Shrink(0)
+							ui.Icon(ic).Style(style.FontSize(13.5), style.TextColor(pal.Red), style.NoShrink(true))
 						}
-						ui.Text(c, "执行未完成："+errText).FontSize(11.8).FontWeight(580).TextColor(pal.Red).Grow(1)
+						ui.Text("执行未完成："+errText).Style(style.FontSize(11.8), style.FontWeight(580), style.TextColor(pal.Red), style.Grow(1))
 						retryLbl := "一键重试"
 						if busy {
 							retryLbl = "重试中…"
 						}
-						if braunBtn(c, pal, "pf-retry-"+kp, "refresh", retryLbl, toneDanger, 25).Clicked() && !busy {
-							p.retryPreFlight(pf, formFields, snap.activeRealmID, svc)
-						}
-						if hasSafeSourceURL {
-							if braunBtn(c, pal, "pf-err-open-"+kp, "external-link", "打开原页手动处理", toneGhost, 25).Clicked() {
-								if p.cb.OnOpenExternal != nil {
-									p.cb.OnOpenExternal(pf.SourceURL)
-								} else {
-									copyWithToast(c, p.store, pf.SourceURL, "原页链接")
-								}
+						braunBtn(pal, "pf-retry-"+kp, "refresh", retryLbl, toneDanger, 25).OnClick(func() {
+							if !p.isPreFlightBusy(pf.ID) {
+								p.retryPreFlight(pf, formFields, snap.activeRealmID)
 							}
+						})
+						if hasSafeSourceURL {
+							braunBtn(pal, "pf-err-open-"+kp, "external-link", "打开原页手动处理", toneGhost, 25).OnClick(openSourceURL)
 						}
 					})
 			}
@@ -712,29 +687,29 @@ func (p *Page) renderPreFlightPackCard(
 							}
 						}
 					}
-					ui.Row(c.Key("pf-form-" + kp)).FillWidth().Gap(8).Wrap().Children(func() {
+					ui.Row().Key("pf-form-"+kp).Style(style.Width(style.Fill), style.Gap(8), style.Wrap(true)).Children(func() {
 						for _, ff := range formFields {
 							ff := ff
 							curVal := vals[ff.Key]
 							pageVal := resolvePageFormValue(ff, pf.DetailFields)
 							lbl := firstNonEmpty(ff.Label, ff.Key)
-							ui.Column(c).Grow(1).MinWidth(160).Gap(3).Children(func() {
-								ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-									ui.Text(c, lbl).FontSize(11.2).FontWeight(620).TextColor(pal.Ink)
+							ui.Column().Style(style.Grow(1), style.MinWidth(160), style.Gap(3)).Children(func() {
+								ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+									ui.Text(lbl).Style(style.FontSize(11.2), style.FontWeight(620), style.TextColor(pal.Ink))
 									if ff.Required && pageVal == "" {
-										ui.Text(c, "*").FontSize(11.5).FontWeight(700).TextColor(pal.Red)
+										ui.Text("*").Style(style.FontSize(11.5), style.FontWeight(700), style.TextColor(pal.Red))
 									}
 									if curVal != "" && pf.DraftFormValues[ff.Key] == curVal {
-										braunBadge(c, "识海预选", pal.Violet, pal.VioletSoft)
+										braunBadge("识海预选", pal.Violet, pal.VioletSoft)
 									} else if curVal != "" && pageVal == curVal {
-										braunBadge(c, "原页已选", pal.Emerald, pal.EmeraldSoft)
+										braunBadge("原页已选", pal.Emerald, pal.EmeraldSoft)
 									}
 								})
 								btnTxt := curVal
 								if btnTxt == "" {
 									btnTxt = firstNonEmpty(ff.Placeholder, "请选择"+lbl+"…")
 								}
-								selBtn := mountSelectBtn(c, pal, "pf-ff-"+kp+"-"+ff.Key, btnTxt)
+								selBtn := mountSelectBtn(pal, "pf-ff-"+kp+"-"+ff.Key, btnTxt)
 								selBtn.PopoverMenuButton(func(m *ui.Menu) {
 									opts := ff.Options
 									if curVal != "" {
@@ -751,9 +726,10 @@ func (p *Page) renderPreFlightPackCard(
 									}
 									for _, optVal := range opts {
 										optVal := optVal
-										if m.Item(optVal).Radio(curVal == optVal).Chosen() {
+										m.Item(optVal).Radio(curVal == optVal).OnClick(func() {
 											vals[ff.Key] = optVal
-										}
+											p.bump()
+										})
 									}
 								}, popoverMenuOpts(pal))
 							})
@@ -774,44 +750,57 @@ func (p *Page) renderPreFlightPackCard(
 						}
 						p.pfUserInputByID[pf.ID] = val
 					}
+					userInSig := p.textSigInit("pf-user-in:"+pf.ID, val)
 					ph := "填写审批意见或回复内容…"
 					if defaultInputOpt != nil && strings.TrimSpace(defaultInputOpt.InputPlaceholder) != "" {
 						ph = defaultInputOpt.InputPlaceholder
 					}
-					ui.Column(c).FillWidth().Gap(3).Children(func() {
-						ui.Text(c, "处理意见 / 回复内容").FontSize(11).FontWeight(600).TextColor(pal.Muted)
-						in := braunInput(c, pal, "pf-user-in-"+kp, &val, ph).FillWidth()
-						if in.Changed() {
-							p.pfUserInputByID[pf.ID] = val
-						}
+					ui.Column().Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
+						ui.Text("处理意见 / 回复内容").Style(style.FontSize(11), style.FontWeight(600), style.TextColor(pal.Muted))
+						braunInput(pal, "pf-user-in-"+kp, userInSig, ph).
+							OnChange(func() {
+								if p.pfUserInputByID == nil {
+									p.pfUserInputByID = make(map[string]string)
+								}
+								p.pfUserInputByID[pf.ID] = userInSig.Peek()
+							}).
+							Style(style.Width(style.Fill))
 					})
 				}
 
 				// Collapsible "+ 顺手教识海一句理由（可选）" (1:1 Image 1)
 				if p.pfReasonOpenByID != nil && p.pfReasonOpenByID[pf.ID] {
+					if p.pfNoteByID == nil {
+						p.pfNoteByID = make(map[string]string)
+					}
 					note := p.pfNoteByID[pf.ID]
-					ui.Column(c).FillWidth().Gap(3).Children(func() {
-						ui.Text(c, "顺手教识海一句理由（可选，用于下次自动对齐你的标准）").FontSize(11).TextColor(pal.Muted)
-						noteIn := braunInput(c, pal, "pf-note-"+kp, &note, "例如：非核心项目例行申请可直接同意，或涉及公网变更必须退回").FillWidth()
-						if noteIn.Changed() {
-							p.pfNoteByID[pf.ID] = note
-						}
+					noteSig := p.textSigInit("pf-note:"+pf.ID, note)
+					ui.Column().Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
+						ui.Text("顺手教识海一句理由（可选，用于下次自动对齐你的标准）").Style(style.FontSize(11), style.TextColor(pal.Muted))
+						braunInput(pal, "pf-note-"+kp, noteSig, "例如：非核心项目例行申请可直接同意，或涉及公网变更必须退回").
+							OnChange(func() {
+								if p.pfNoteByID == nil {
+									p.pfNoteByID = make(map[string]string)
+								}
+								p.pfNoteByID[pf.ID] = noteSig.Peek()
+							}).
+							Style(style.Width(style.Fill))
 					})
 				} else {
-					ui.Row(c).FillWidth().Justify(ui.Start).Children(func() {
-						reasonToggle := ui.ButtonBase(c.Key("pf-reason-tog-" + kp)).
-							Padding(2, 0).
-							Cursor(ui.CursorPointer).
+					ui.Row().Style(style.Width(style.Fill), style.Justify(style.Start)).Children(func() {
+						reasonToggle := ui.ButtonBase().Key("pf-reason-tog-"+kp).
+							Style(style.Padding(2, 0), style.Cursor(style.CursorPointer)).
 							Label("顺手教识海一句理由")
 						reasonToggle.Children(func() {
-							ui.Text(c, "+ 顺手教识海一句理由（可选）").FontSize(11.5).TextColor(pal.Subtle).SingleLine()
+							ui.Text("+ 顺手教识海一句理由（可选）").Style(style.FontSize(11.5), style.TextColor(pal.Subtle), style.SingleLine(true))
 						})
-						if reasonToggle.Clicked() {
+						reasonToggle.OnClick(func() {
 							if p.pfReasonOpenByID == nil {
 								p.pfReasonOpenByID = make(map[string]bool)
 							}
 							p.pfReasonOpenByID[pf.ID] = true
-						}
+							p.bump()
+						})
 					})
 				}
 
@@ -825,45 +814,60 @@ func (p *Page) renderPreFlightPackCard(
 						dReason = "等待其他小组长在流转意见中同意后再放行"
 						p.pfDeferReasonByID[pf.ID] = dReason
 					}
-					braunSubCard(c, pal, "pf-defer-panel-"+kp, func() {
-						ui.Text(c, "说明暂缓原因（卡片保持待审、不调用外部审批，同时作为纠偏样本教给识海）").
-							FontSize(11).TextColor(pal.Muted)
+					deferSig := p.textSigInit("pf-defer:"+pf.ID, dReason)
+					braunSubCard(pal, "pf-defer-panel-"+kp, func() {
+						ui.Text("说明暂缓原因（卡片保持待审、不调用外部审批，同时作为纠偏样本教给识海）").
+							Style(style.FontSize(11), style.TextColor(pal.Muted))
 						presets := []string{
 							"等待其他小组长在流转意见中同意后再放行",
 							"前置审批或附件信息待补充，先暂缓观察",
 						}
-						ui.Row(c).FillWidth().Gap(5).Wrap().Children(func() {
+						ui.Row().Style(style.Width(style.Fill), style.Gap(5), style.Wrap(true)).Children(func() {
 							for pi, preset := range presets {
 								preset := preset
-								if braunFilterPill(c, pal, fmt.Sprintf("pf-def-pre-%s-%d", kp, pi), preset, dReason == preset).Clicked() {
+								braunFilterPill(pal, fmt.Sprintf("pf-def-pre-%s-%d", kp, pi), preset, dReason == preset).OnClick(func() {
+									if p.pfDeferReasonByID == nil {
+										p.pfDeferReasonByID = make(map[string]string)
+									}
 									p.pfDeferReasonByID[pf.ID] = preset
-									dReason = preset
-								}
+									deferSig.Set(preset)
+									p.bump()
+								})
 							}
 						})
-						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-							in := braunInput(c, pal, "pf-def-in-"+kp, &dReason, "填写暂缓理由…").Grow(1)
-							if in.Changed() {
-								p.pfDeferReasonByID[pf.ID] = dReason
-							}
-							if braunBtn(c, pal, "pf-def-ok-"+kp, "clock", "确认暂缓", toneAccentSoft, 28).Clicked() && !busy {
-								reason := strings.TrimSpace(firstNonEmpty(dReason, p.pfNoteByID[pf.ID], "前置条件未满足（等待流转意见更新后再处理）"))
+						ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+							braunInput(pal, "pf-def-in-"+kp, deferSig, "填写暂缓理由…").
+								OnChange(func() {
+									if p.pfDeferReasonByID == nil {
+										p.pfDeferReasonByID = make(map[string]string)
+									}
+									p.pfDeferReasonByID[pf.ID] = deferSig.Peek()
+								}).
+								Style(style.Grow(1))
+							braunBtn(pal, "pf-def-ok-"+kp, "clock", "确认暂缓", toneAccentSoft, 28).OnClick(func() {
+								if p.isPreFlightBusy(pf.ID) {
+									return
+								}
+								curReason := firstNonEmpty(p.pfDeferReasonByID[pf.ID], deferSig.Peek())
+								reason := strings.TrimSpace(firstNonEmpty(curReason, p.pfNoteByID[pf.ID], "前置条件未满足（等待流转意见更新后再处理）"))
 								p.pfDeferOpenByID[pf.ID] = false
+								p.bump()
 								p.actPreFlight(pf.ID, api.NoospherePreFlightActRequest{
 									Action:     "defer",
 									OptionID:   "wait",
 									UserReason: reason,
-								}, snap.activeRealmID, svc)
-							}
-							if braunBtn(c, pal, "pf-def-no-"+kp, "", "取消", toneGhost, 28).Clicked() {
+								}, snap.activeRealmID)
+							})
+							braunBtn(pal, "pf-def-no-"+kp, "", "取消", toneGhost, 28).OnClick(func() {
 								p.pfDeferOpenByID[pf.ID] = false
-							}
+								p.bump()
+							})
 						})
 					})
 				}
 
 				// Action Button Row (1:1 DecisionCard.tsx)
-				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
 					if hasDynamicOptions {
 						for _, opt := range pf.Options {
 							opt := opt
@@ -893,44 +897,62 @@ func (p *Page) renderPreFlightPackCard(
 							if isRec {
 								lbl = opt.Label + " · 推荐"
 							}
-							btn := braunBtn(c, pal, "pf-opt-"+kp+"-"+opt.ID, icon, lbl, bTone, 28).Label(opt.Label)
-							if btn.Clicked() && !busy {
-								p.submitDynamicOption(pf, opt, formFields, snap.activeRealmID, svc)
-							}
+							btn := braunBtn(pal, "pf-opt-"+kp+"-"+opt.ID, icon, lbl, bTone, 28).Label(opt.Label)
+							btn.OnClick(func() {
+								if !p.isPreFlightBusy(pf.ID) {
+									p.submitDynamicOption(pf, opt, formFields, snap.activeRealmID)
+								}
+							})
 						}
 					} else {
 						switch tone {
 						case "danger":
-							if braunBtn(c, pal, "pf-rej-"+kp, "alert-triangle", "一键退回并附理由", toneDanger, 28).Clicked() && !busy {
-								p.submitLegacyAction(pf, "reject", formFields, snap.activeRealmID, svc)
-							}
-							if braunBtn(c, pal, "pf-esc-"+kp, "", "转入推演", toneGhost, 28).Clicked() && !busy {
-								p.submitLegacyAction(pf, "escalate_council", formFields, snap.activeRealmID, svc)
-							}
-							if braunBtn(c, pal, "pf-ok-"+kp, "", "仍批准放行", toneGhost, 28).Clicked() && !busy {
-								p.submitLegacyAction(pf, "approve", formFields, snap.activeRealmID, svc)
-							}
+							braunBtn(pal, "pf-rej-"+kp, "alert-triangle", "一键退回并附理由", toneDanger, 28).OnClick(func() {
+								if !p.isPreFlightBusy(pf.ID) {
+									p.submitLegacyAction(pf, "reject", formFields, snap.activeRealmID)
+								}
+							})
+							braunBtn(pal, "pf-esc-"+kp, "", "转入推演", toneGhost, 28).OnClick(func() {
+								if !p.isPreFlightBusy(pf.ID) {
+									p.submitLegacyAction(pf, "escalate_council", formFields, snap.activeRealmID)
+								}
+							})
+							braunBtn(pal, "pf-ok-"+kp, "", "仍批准放行", toneGhost, 28).OnClick(func() {
+								if !p.isPreFlightBusy(pf.ID) {
+									p.submitLegacyAction(pf, "approve", formFields, snap.activeRealmID)
+								}
+							})
 						case "dispatch":
-							if braunBtn(c, pal, "pf-disp-"+kp, "", "派发修复", toneAccentSoft, 28).Clicked() && !busy {
-								p.submitLegacyAction(pf, "dispatch_fix", formFields, snap.activeRealmID, svc)
-							}
-							if braunBtn(c, pal, "pf-dis-"+kp, "", "忽略", toneGhost, 28).Clicked() && !busy {
-								p.submitLegacyAction(pf, "dismiss", formFields, snap.activeRealmID, svc)
-							}
+							braunBtn(pal, "pf-disp-"+kp, "", "派发修复", toneAccentSoft, 28).OnClick(func() {
+								if !p.isPreFlightBusy(pf.ID) {
+									p.submitLegacyAction(pf, "dispatch_fix", formFields, snap.activeRealmID)
+								}
+							})
+							braunBtn(pal, "pf-dis-"+kp, "", "忽略", toneGhost, 28).OnClick(func() {
+								if !p.isPreFlightBusy(pf.ID) {
+									p.submitLegacyAction(pf, "dismiss", formFields, snap.activeRealmID)
+								}
+							})
 						default:
 							okLbl := "确认放行"
 							if tone == "approve" && pf.ScopeRelevance == "out_of_scope" {
 								okLbl = "轻量放行"
 							}
-							if braunBtn(c, pal, "pf-ok-"+kp, "check", okLbl, toneSuccess, 28).Clicked() && !busy {
-								p.submitLegacyAction(pf, "approve", formFields, snap.activeRealmID, svc)
-							}
-							if braunBtn(c, pal, "pf-rej-"+kp, "x", "退回", toneDanger, 28).Clicked() && !busy {
-								p.submitLegacyAction(pf, "reject", formFields, snap.activeRealmID, svc)
-							}
-							if braunBtn(c, pal, "pf-dis-"+kp, "", "忽略", toneGhost, 28).Clicked() && !busy {
-								p.submitLegacyAction(pf, "dismiss", formFields, snap.activeRealmID, svc)
-							}
+							braunBtn(pal, "pf-ok-"+kp, "check", okLbl, toneSuccess, 28).OnClick(func() {
+								if !p.isPreFlightBusy(pf.ID) {
+									p.submitLegacyAction(pf, "approve", formFields, snap.activeRealmID)
+								}
+							})
+							braunBtn(pal, "pf-rej-"+kp, "x", "退回", toneDanger, 28).OnClick(func() {
+								if !p.isPreFlightBusy(pf.ID) {
+									p.submitLegacyAction(pf, "reject", formFields, snap.activeRealmID)
+								}
+							})
+							braunBtn(pal, "pf-dis-"+kp, "", "忽略", toneGhost, 28).OnClick(func() {
+								if !p.isPreFlightBusy(pf.ID) {
+									p.submitLegacyAction(pf, "dismiss", formFields, snap.activeRealmID)
+								}
+							})
 						}
 					}
 
@@ -939,7 +961,10 @@ func (p *Page) renderPreFlightPackCard(
 						if p.pfDeferOpenByID != nil && p.pfDeferOpenByID[pf.ID] {
 							defTone = toneAccentSoft
 						}
-						if braunBtn(c, pal, "pf-defer-btn-"+kp, "clock", "暂缓等待", defTone, 28).Clicked() && !busy {
+						braunBtn(pal, "pf-defer-btn-"+kp, "clock", "暂缓等待", defTone, 28).OnClick(func() {
+							if p.isPreFlightBusy(pf.ID) {
+								return
+							}
 							if p.pfDeferOpenByID == nil {
 								p.pfDeferOpenByID = make(map[string]bool)
 							}
@@ -949,17 +974,20 @@ func (p *Page) renderPreFlightPackCard(
 								if p.pfDeferReasonByID == nil {
 									p.pfDeferReasonByID = make(map[string]string)
 								}
-								p.pfDeferReasonByID[pf.ID] = strings.TrimSpace(p.pfNoteByID[pf.ID])
+								noteVal := strings.TrimSpace(p.pfNoteByID[pf.ID])
+								p.pfDeferReasonByID[pf.ID] = noteVal
+								p.setTextVal("pf-defer:"+pf.ID, noteVal)
 							}
-						}
+							p.bump()
+						})
 					}
 
-					ui.Box(c).Grow(1)
+					ui.Box().Style(style.Grow(1))
 
 					if aid, sid, ok := parseScopeSessionKey(pf.SessionKey); ok {
-						if braunBtn(c, pal, "pf-jump-"+kp, "chat", "查看会话", toneGhost, 26).Clicked() {
+						braunBtn(pal, "pf-jump-"+kp, "chat", "查看会话", toneGhost, 26).OnClick(func() {
 							p.dispatchOpenSession(aid, sid)
-						}
+						})
 					}
 				})
 
@@ -976,53 +1004,47 @@ func (p *Page) renderPreFlightPackCard(
 							progMsg = "正在下发指令至浏览器哨兵…"
 						}
 					}
-					ui.Row(c.Key("pf-prog-"+kp)).
-						FillWidth().
-						Padding(6, 10).
-						Radius(7).
-						Background(pal.WellBg).
-						Border(1, pal.Border).
-						Gap(8).
-						AlignItems(ui.Center).
+					ui.Row().Key("pf-prog-"+kp).
+						Style(style.Width(style.Fill), style.Padding(6, 10), style.Radius(7), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Gap(8), style.Align(style.Center)).
 						Children(func() {
-							theme.LiveSpinner(c, pal, 13)
-							ui.Text(c, progMsg).FontSize(11.5).TextColor(pal.Muted)
+							theme.LiveSpinner(pal, 13)
+							ui.Text(progMsg).Style(style.FontSize(11.5), style.TextColor(pal.Muted))
 						})
 				}
 			} else if isAutoReconciled {
 				// Auto-reconciled receipt
-				braunSubCard(c, pal, "pf-rcpt-"+kp, func() {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-						ui.Text(c, "上游已处理 · 自动销项").FontSize(12).FontWeight(640).TextColor(pal.Ink).Grow(1)
+				braunSubCard(pal, "pf-rcpt-"+kp, func() {
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+						ui.Text("上游已处理 · 自动销项").Style(style.FontSize(12), style.FontWeight(640), style.TextColor(pal.Ink), style.Grow(1))
 						if pf.ResolvedAt != "" {
-							ui.Text(c, formatDecisionTimestamp(pf.ResolvedAt)).Font("monospace").FontSize(10.5).TextColor(pal.Subtle)
+							ui.Text(formatDecisionTimestamp(pf.ResolvedAt)).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Subtle))
 						}
 					})
 					if det := firstNonEmpty(pf.ExecutionDetail, pf.ResolutionNote); det != "" {
-						ui.Text(c, det).FontSize(11.5).TextColor(pal.Muted)
+						ui.Text(det).Style(style.FontSize(11.5), style.TextColor(pal.Muted))
 					}
 				})
 			} else {
 				// Resolved Receipt (1:1 DecisionCard.tsx)
-				braunSubCard(c, pal, "pf-rcpt-"+kp, func() {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
+				braunSubCard(pal, "pf-rcpt-"+kp, func() {
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
 						chosen := firstNonEmpty(pf.ChosenOptionLabel, legacyDecisionStatusLabel(pf.Status))
-						ui.Text(c, "执行动作："+chosen).FontSize(12).FontWeight(650).TextColor(pal.Ink)
+						ui.Text("执行动作："+chosen).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(pal.Ink))
 						if pf.AutoExecuted {
-							braunBadge(c, "已由识海自动执行", pal.Emerald, pal.EmeraldSoft)
+							braunBadge("已由识海自动执行", pal.Emerald, pal.EmeraldSoft)
 						}
 						if pf.AgreedWithBrain != nil {
 							if pf.TimingDrift {
-								braunBadge(c, "时机错位（详情更新后放行）", pal.Amber, pal.AmberSoft)
+								braunBadge("时机错位（详情更新后放行）", pal.Amber, pal.AmberSoft)
 							} else if *pf.AgreedWithBrain {
-								braunBadge(c, "与识海一致", pal.Emerald, pal.EmeraldSoft)
+								braunBadge("与识海一致", pal.Emerald, pal.EmeraldSoft)
 							} else {
-								braunBadge(c, "已纠偏学习", pal.Orange, pal.OrangeSoft)
+								braunBadge("已纠偏学习", pal.Orange, pal.OrangeSoft)
 							}
 						}
-						ui.Box(c).Grow(1)
+						ui.Box().Style(style.Grow(1))
 						if pf.ResolvedAt != "" {
-							ui.Text(c, formatDecisionTimestamp(pf.ResolvedAt)).Font("monospace").FontSize(10.5).TextColor(pal.Subtle)
+							ui.Text(formatDecisionTimestamp(pf.ResolvedAt)).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Subtle))
 						}
 					})
 					if len(pf.FormValues) > 0 {
@@ -1035,16 +1057,16 @@ func (p *Page) renderPreFlightPackCard(
 						for _, k := range fKeys {
 							parts = append(parts, k+"："+pf.FormValues[k])
 						}
-						ui.Text(c, "已选表单："+strings.Join(parts, " · ")).FontSize(11.5).TextColor(pal.Muted)
+						ui.Text("已选表单："+strings.Join(parts, " · ")).Style(style.FontSize(11.5), style.TextColor(pal.Muted))
 					}
 					if strings.TrimSpace(pf.UserInput) != "" {
-						ui.Text(c, "提交内容："+pf.UserInput).FontSize(11.5).TextColor(pal.Muted)
+						ui.Text("提交内容："+pf.UserInput).Style(style.FontSize(11.5), style.TextColor(pal.Muted))
 					}
 					if strings.TrimSpace(pf.UserReason) != "" {
-						ui.Text(c, "教学理由："+pf.UserReason).FontSize(11.5).TextColor(pal.Muted)
+						ui.Text("教学理由："+pf.UserReason).Style(style.FontSize(11.5), style.TextColor(pal.Muted))
 					}
 					if det := firstNonEmpty(pf.ExecutionDetail, pf.ResolutionNote); det != "" {
-						ui.Text(c, "执行回执："+det).FontSize(11.5).TextColor(pal.Muted)
+						ui.Text("执行回执："+det).Style(style.FontSize(11.5), style.TextColor(pal.Muted))
 					}
 				})
 			}
@@ -1056,7 +1078,6 @@ func (p *Page) submitDynamicOption(
 	opt api.NoosphereDecisionOption,
 	formFields []api.NoosphereFormFieldSpec,
 	realmID string,
-	svc ui.Services,
 ) {
 	low := strings.ToLower(opt.ID + " " + opt.Label)
 	isRejectOrIgnore := opt.NoExternalExec || opt.Style == "danger" ||
@@ -1110,14 +1131,13 @@ func (p *Page) submitDynamicOption(
 	if opt.SupportsInput || opt.RequiresInput {
 		req.UserInput = userIn
 	}
-	p.actPreFlight(pf.ID, req, realmID, svc)
+	p.actPreFlight(pf.ID, req, realmID)
 }
 
 func (p *Page) retryPreFlight(
 	pf api.NoospherePreFlightPack,
 	formFields []api.NoosphereFormFieldSpec,
 	realmID string,
-	svc ui.Services,
 ) {
 	// 1:1 with NoospherePage.tsx: if the previous failure was client/network-side (e.g. timeout)
 	// and the server did not persist ExecutionStatus="failed", replay the exact original request
@@ -1125,7 +1145,7 @@ func (p *Page) retryPreFlight(
 	if pf.ExecutionStatus != "failed" {
 		if lastReq, ok := loadPreFlightActReq(p, pf.ID); ok && (lastReq.OptionID != "" || lastReq.Action != "") {
 			lastReq.RetryOnly = false
-			p.actPreFlight(pf.ID, lastReq, realmID, svc)
+			p.actPreFlight(pf.ID, lastReq, realmID)
 			return
 		}
 	}
@@ -1154,7 +1174,7 @@ func (p *Page) retryPreFlight(
 	if reason := strings.TrimSpace(p.pfNoteByID[pf.ID]); reason != "" && reason != strings.TrimSpace(pf.UserReason) {
 		req.UserReason = reason
 	}
-	p.actPreFlight(pf.ID, req, realmID, svc)
+	p.actPreFlight(pf.ID, req, realmID)
 }
 
 func (p *Page) submitLegacyAction(
@@ -1162,7 +1182,6 @@ func (p *Page) submitLegacyAction(
 	action string,
 	formFields []api.NoosphereFormFieldSpec,
 	realmID string,
-	svc ui.Services,
 ) {
 	var formVals map[string]string
 	if action != "dismiss" && action != "escalate_council" && len(formFields) > 0 {
@@ -1194,12 +1213,12 @@ func (p *Page) submitLegacyAction(
 		Note:       note,
 		UserReason: reason,
 		FormValues: formVals,
-	}, realmID, svc)
+	}, realmID)
 }
 
 // --- Async PreFlight Actions ---
 
-func (p *Page) createPreFlight(req api.NoosphereCreatePreFlightRequest, svc ui.Services) {
+func (p *Page) createPreFlight(req api.NoosphereCreatePreFlightRequest) {
 	if !canFetchClient(p.client) {
 		p.mu.Lock()
 		p.preflights.Items = append([]api.NoospherePreFlightPack{{
@@ -1212,7 +1231,7 @@ func (p *Page) createPreFlight(req api.NoosphereCreatePreFlightRequest, svc ui.S
 		}}, p.preflights.Items...)
 		p.clearPreFlightForm = true
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -1223,7 +1242,7 @@ func (p *Page) createPreFlight(req api.NoosphereCreatePreFlightRequest, svc ui.S
 			if p.store != nil {
 				p.store.PushToast("创建研判单失败: "+formatPreFlightActionError(err, false), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
@@ -1233,7 +1252,7 @@ func (p *Page) createPreFlight(req api.NoosphereCreatePreFlightRequest, svc ui.S
 		if p.store != nil {
 			p.store.PushToast("已创建识海研判单", state.ToastSuccess, 2*time.Second)
 		}
-		p.loadPreFlights(req.RealmID, svc)
+		p.loadPreFlights(p.currentActiveRealmID())
 	}()
 }
 
@@ -1266,7 +1285,7 @@ func (p *Page) applyUpdatedPreFlightLocked(id string, pack api.NoospherePreFligh
 	}
 }
 
-func (p *Page) actPreFlight(id string, req api.NoospherePreFlightActRequest, realmID string, svc ui.Services) {
+func (p *Page) actPreFlight(id string, req api.NoospherePreFlightActRequest, realmID string) {
 	if !canFetchClient(p.client) {
 		p.mu.Lock()
 		for i := range p.preflights.Items {
@@ -1285,7 +1304,7 @@ func (p *Page) actPreFlight(id string, req api.NoospherePreFlightActRequest, rea
 			}
 		}
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	if !req.RetryOnly && (req.OptionID != "" || req.Action != "") && req.Action != "defer" && req.Action != "wait" {
@@ -1299,7 +1318,7 @@ func (p *Page) actPreFlight(id string, req api.NoospherePreFlightActRequest, rea
 	delete(p.pfErrByID, id)
 	isSentinel := p.isSentinelPreFlightLocked(id)
 	p.mu.Unlock()
-	p.notifyUI(svc)
+	p.notifyUI()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), preFlightActTimeout)
@@ -1317,9 +1336,9 @@ func (p *Page) actPreFlight(id string, req api.NoospherePreFlightActRequest, rea
 			if p.store != nil {
 				p.store.PushToast("执行操作失败: "+errMsg, state.ToastError, 4500*time.Millisecond)
 			}
-			p.notifyUI(svc)
+			p.notifyUI()
 			// Re-sync server truth in case the backend persisted failure or completed right at disconnect.
-			p.loadPreFlights(realmID, svc)
+			p.loadPreFlights(realmID)
 			return
 		}
 		if pack.ExecutionStatus != "failed" {
@@ -1345,19 +1364,20 @@ func (p *Page) actPreFlight(id string, req api.NoospherePreFlightActRequest, rea
 			p.store.PushToast(msg, kind, 2800*time.Millisecond)
 		}
 		// Refresh both preflights and tool mounts using fresh contexts so agreement rates update immediately.
-		p.loadPreFlights(realmID, svc)
+		activeRealm := p.currentActiveRealmID()
+		p.loadPreFlights(activeRealm)
 		mountCtx, mountCancel := apiCtx()
 		defer mountCancel()
-		if mounts, mErr := p.client.ListNoosphereToolMounts(mountCtx, realmID); mErr == nil {
+		if mounts, mErr := p.client.ListNoosphereToolMounts(mountCtx, activeRealm); mErr == nil {
 			p.mu.Lock()
 			p.mounts = mounts
 			p.mu.Unlock()
-			p.notifyUI(svc)
+			p.notifyUI()
 		}
 	}()
 }
 
-func (p *Page) reevaluatePreFlight(id, realmID string, refreshDetail bool, svc ui.Services) {
+func (p *Page) reevaluatePreFlight(id, realmID string, refreshDetail bool) {
 	if !canFetchClient(p.client) {
 		return
 	}
@@ -1372,7 +1392,7 @@ func (p *Page) reevaluatePreFlight(id, realmID string, refreshDetail bool, svc u
 	p.pfBusyByID[id] = busyTag
 	delete(p.pfErrByID, id)
 	p.mu.Unlock()
-	p.notifyUI(svc)
+	p.notifyUI()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), preFlightReevaluateTimeout)
@@ -1391,7 +1411,7 @@ func (p *Page) reevaluatePreFlight(id, realmID string, refreshDetail bool, svc u
 				}
 				p.store.PushToast(lbl+errMsg, state.ToastError, 4000*time.Millisecond)
 			}
-			p.notifyUI(svc)
+			p.notifyUI()
 			return
 		}
 		p.applyUpdatedPreFlightLocked(id, pack)
@@ -1403,7 +1423,7 @@ func (p *Page) reevaluatePreFlight(id, realmID string, refreshDetail bool, svc u
 			}
 			p.store.PushToast(msg, state.ToastSuccess, 2500*time.Millisecond)
 		}
-		p.loadPreFlights(realmID, svc)
+		p.loadPreFlights(p.currentActiveRealmID())
 	}()
 }
 
@@ -1414,7 +1434,7 @@ func decisionStatusPill(
 	pf api.NoospherePreFlightPack,
 	isPending, isAutoReconciled, isExecFailed, busy, hasInlineErr, hasDynOpts bool,
 	tone string,
-) (string, ui.Color, ui.Color) {
+) (string, style.Color, style.Color) {
 	if isExecFailed || (isPending && hasInlineErr) {
 		return "执行未完成", pal.Red, pal.RedSoft
 	}
@@ -1466,7 +1486,7 @@ func decisionStatusPill(
 	return "待我判断", pal.Amber, pal.AmberSoft
 }
 
-func decisionTierBadge(pal theme.Palette, pf api.NoospherePreFlightPack) (string, ui.Color, ui.Color) {
+func decisionTierBadge(pal theme.Palette, pf api.NoospherePreFlightPack) (string, style.Color, style.Color) {
 	switch strings.ToLower(strings.TrimSpace(pf.ReasoningTier)) {
 	case "flagship":
 		return "主力研判", pal.Violet, pal.VioletSoft
@@ -1485,7 +1505,7 @@ func decisionTierBadge(pal theme.Palette, pf api.NoospherePreFlightPack) (string
 	case "local":
 		return "本地研判", pal.Subtle, pal.WellBg
 	}
-	return "", ui.Color{}, ui.Color{}
+	return "", style.Color{}, style.Color{}
 }
 
 func fallbackDecisionSourceLabel(src string) string {
@@ -1530,6 +1550,16 @@ func legacyDecisionStatusLabel(status string) string {
 	default:
 		return status
 	}
+}
+
+func (p *Page) isPreFlightBusy(id string) bool {
+	if p == nil || id == "" {
+		return false
+	}
+	p.mu.RLock()
+	busy := p.pfBusyByID != nil && p.pfBusyByID[id] != ""
+	p.mu.RUnlock()
+	return busy
 }
 
 func formatDecisionTimestamp(iso string) string {

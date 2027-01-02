@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"astrorder.dev/mygo/internal/api"
 	"astrorder.dev/mygo/internal/theme"
 )
@@ -35,8 +37,18 @@ const (
 	SidecarChanges    SidecarTab = "changes"
 	SidecarBlackboard SidecarTab = "blackboard"
 	SidecarPreview    SidecarTab = "preview"
+	SidecarWebAI      SidecarTab = "webai"
 	SidecarTerminal   SidecarTab = "terminal"
 )
+
+// PendingWebAIAsk carries a queued prompt/message handoff from Chat to the Sidecar WebAI tab.
+type PendingWebAIAsk struct {
+	Seq         uint64
+	Text        string
+	ProviderID  string
+	ProviderIDs []string
+	CreatedAt   time.Time
+}
 
 // ToastKind classifies floating toast severity.
 type ToastKind string
@@ -134,12 +146,16 @@ type ComposerState struct {
 	WorktreeBranch    string
 	GoalMode          bool
 	GoalObjective     string
-	SelectedProvider  string
-	SelectedModel     string
-	SelectedEffort    string
-	SupportedEfforts  []string
-	ReasoningReadOnly bool
-	ApprovalMode      string // manual | auto | full_access
+	SelectedProvider     string
+	SelectedModel        string
+	SelectedEffort       string
+	SupportedEfforts     []string
+	ReasoningReadOnly    bool
+	ModelReadOnly        bool
+	SessionModelReadOnly bool
+	ModelDeferred        bool
+	ModelReadOnlyDetail  string
+	ApprovalMode         string // manual | auto | full_access
 	ModelChoices      []api.ModelChoice
 	ModelGroups       []ModelGroup
 	ModelQuotas       map[string]api.QuotaSummary
@@ -161,6 +177,7 @@ type SidecarState struct {
 	SelectedDiff        string
 	Worktrees           []api.GitWorktreeEntry
 	Blackboard          []api.BlackboardEntry
+	PendingWebAIAsk     *PendingWebAIAsk
 	Loading             bool
 	Error               string
 }
@@ -347,6 +364,7 @@ type Store struct {
 	nextSubID             uint64
 	listeners             map[uint64]func()
 	toastSeq              atomic.Uint64
+	webAIAskSeq           atomic.Uint64
 	uiPrefsEnabled        atomic.Bool
 	composerDraftsEnabled atomic.Bool
 	draftSaveMu           sync.Mutex
@@ -360,6 +378,7 @@ type Store struct {
 	msgCacheDirty         bool
 	activeSessionDrag     atomic.Pointer[SessionDragPayload]
 	nowFunc               func() time.Time
+	signals               signalBridge
 }
 
 // NewStore creates an initialized Store with sensible Braun workbench defaults.
@@ -367,6 +386,9 @@ func NewStore() *Store {
 	return &Store{
 		listeners: make(map[uint64]func()),
 		nowFunc:   time.Now,
+		signals: signalBridge{
+			activeRoute: RouteChat,
+		},
 		state: State{
 			Agents:                  make(map[string]api.Agent),
 			BotGroups:               make(map[string]api.BotGroup),
@@ -453,16 +475,24 @@ func (s *Store) Subscribe(fn func()) func() {
 	}
 }
 
-func (s *Store) notifyLocked() []func() {
+func (s *Store) notifyDomainsLocked(domains SignalDomain) ([]func(), []*ui.Context) {
 	s.version++
+	toPost := s.signals.bump(
+		domains,
+		s.version,
+		s.state.Dark,
+		s.state.ActiveSessionKey,
+		s.state.ActiveRoute,
+		s.state.Connected,
+	)
 	if len(s.listeners) == 0 {
-		return nil
+		return nil, toPost
 	}
 	cbs := make([]func(), 0, len(s.listeners))
 	for _, fn := range s.listeners {
 		cbs = append(cbs, fn)
 	}
-	return cbs
+	return cbs, toPost
 }
 
 func fireListeners(cbs []func()) {
@@ -479,9 +509,23 @@ func (s *Store) Read(fn func(st *State)) {
 }
 
 // Update executes fn under an exclusive write lock, automatically syncs session-scoped
-// composer drafts and per-session Sidecar state, increments Version, and notifies subscribers.
+// composer drafts and per-session Sidecar state, increments Version, bumps affected
+// domain signals (conservatively including map/pointer-backed domains so in-place map
+// mutations never miss a notification), and notifies subscribers.
 func (s *Store) Update(fn func(st *State)) {
+	s.updateWithDomains(DomainMutableMaps, fn)
+}
+
+// UpdateDomains behaves like Update but limits domain signal bumps to explicitDomains
+// unioned with any detected scalar/value diffs (Dark, ActiveSessionKey, Route, Sidecar,
+// Composer, Toasts, Overlay, Connection, MeetingRecording, Collab flags).
+func (s *Store) UpdateDomains(explicitDomains SignalDomain, fn func(st *State)) {
+	s.updateWithDomains(explicitDomains, fn)
+}
+
+func (s *Store) updateWithDomains(explicitDomains SignalDomain, fn func(st *State)) {
 	s.mu.Lock()
+	prevExact := captureExactStateDigest(&s.state)
 	prevKey := s.state.ActiveSessionKey
 	prevSidecarScope := s.state.sidecarScope
 	if prevSidecarScope == "" {
@@ -600,11 +644,14 @@ func (s *Store) Update(fn func(st *State)) {
 		}
 	}
 
-	cbs := s.notifyLocked()
+	curExact := captureExactStateDigest(&s.state)
+	domains := explicitDomains | diffExactStateDomains(prevExact, curExact, sidecarMutated, composerMutated)
+	cbs, toPost := s.notifyDomainsLocked(domains)
 	s.mu.Unlock()
 	if needDraftSave {
 		s.scheduleComposerDraftSave(immediateDraftSave)
 	}
+	scheduleSignalFlushes(s, toPost)
 	fireListeners(cbs)
 }
 
@@ -638,7 +685,8 @@ func (s *Store) SetActiveSession(agentID, sessionID string) {
 	key := api.ScopeKey(agentID, sessionID)
 	validKey := strings.TrimSpace(agentID) != "" && strings.TrimSpace(sessionID) != "" && key != ""
 	var lastSessionChanged bool
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainActiveSession|DomainSessions|DomainSidebar|DomainSidecar|DomainComposer|DomainDrafts|DomainNoosphere, func(st *State) {
+		prevKey := st.ActiveSessionKey
 		st.ActiveSessionKey = key
 		if validKey && st.LastActiveSessionKey != key {
 			st.LastActiveSessionKey = key
@@ -663,14 +711,32 @@ func (s *Store) SetActiveSession(agentID, sessionID string) {
 				st.ReadMarkers[key] = api.SessionReadMarker{NoticeKey: nKey, Cursor: cur}
 			}
 		}
+		switchedSession := prevKey != "" && key != prevKey
+		if switchedSession {
+			// Clear previous session's model/effort/readonly/approval state so nothing leaks across sessions.
+			st.Composer.SelectedProvider = ""
+			st.Composer.SelectedModel = ""
+			st.Composer.SelectedEffort = ""
+			st.Composer.ModelChoices = nil
+			st.Composer.ModelGroups = nil
+			st.Composer.SupportedEfforts = nil
+			st.Composer.ReasoningReadOnly = false
+			st.Composer.ModelReadOnly = false
+			st.Composer.SessionModelReadOnly = false
+			st.Composer.ModelDeferred = false
+			st.Composer.ModelReadOnlyDetail = ""
+			st.Composer.ApprovalMode = ""
+			st.Composer.WorktreePath = ""
+			st.Composer.WorktreeBranch = ""
+		}
 		if sess, ok := st.Sessions[key]; ok {
-			if sess.SelectedModelProvider != "" {
+			if sess.SelectedModelProvider != "" || switchedSession {
 				st.Composer.SelectedProvider = sess.SelectedModelProvider
 			}
-			if sess.SelectedModel != "" {
+			if sess.SelectedModel != "" || switchedSession {
 				st.Composer.SelectedModel = sess.SelectedModel
 			}
-			if sess.SelectedReasoningEffort != "" {
+			if sess.SelectedReasoningEffort != "" || switchedSession {
 				st.Composer.SelectedEffort = sess.SelectedReasoningEffort
 			}
 			st.Composer.ApprovalMode = sess.SelectedApprovalMode
@@ -686,7 +752,7 @@ func (s *Store) SetActiveSession(agentID, sessionID string) {
 // SetMessagesLoading marks whether a session's initial transcript page is currently in flight.
 func (s *Store) SetMessagesLoading(agentID, sessionID string, loading bool) {
 	key := api.ScopeKey(agentID, sessionID)
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainMessages, func(st *State) {
 		if st.MessagesLoading == nil {
 			st.MessagesLoading = make(map[string]bool)
 		}
@@ -703,7 +769,7 @@ func (s *Store) SetMessages(agentID, sessionID string, msgs []api.Message, nextC
 	key := api.ScopeKey(agentID, sessionID)
 	cp := make([]api.Message, len(msgs))
 	copy(cp, msgs)
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainMessages|DomainTasks|DomainSessions|DomainSidebar, func(st *State) {
 		// Preserve fresh in-flight optimistic user bubbles not yet present in the
 		// fetched native transcript so background refreshes never briefly hide a
 		// just-sent user message.
@@ -769,7 +835,7 @@ func (s *Store) SetMessages(agentID, sessionID string, msgs []api.Message, nextC
 // SetCommands replaces the cached command list for a session.
 func (s *Store) SetCommands(agentID, sessionID string, cmds []api.Command) {
 	key := api.ScopeKey(agentID, sessionID)
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainMessages|DomainTasks, func(st *State) {
 		cp := make([]api.Command, len(cmds))
 		copy(cp, cmds)
 		st.Commands[key] = cp
@@ -784,7 +850,7 @@ func (s *Store) UpsertCommand(cmd api.Command) {
 		return
 	}
 	key := api.ScopeKey(cmd.AgentID, cmd.SessionID)
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainMessages|DomainTasks, func(st *State) {
 		next, _ := upsertCommandInSlice(st.Commands[key], cmd)
 		st.Commands[key] = next
 	})
@@ -793,7 +859,7 @@ func (s *Store) UpsertCommand(cmd api.Command) {
 // RemoveCommand deletes a command by ID from its session queue.
 func (s *Store) RemoveCommand(agentID, sessionID, commandID string) {
 	key := api.ScopeKey(agentID, sessionID)
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainMessages|DomainTasks, func(st *State) {
 		list := st.Commands[key]
 		if len(list) == 0 {
 			return
@@ -845,7 +911,7 @@ func IsHiddenRailSession(sess api.Session) bool {
 
 // SetSessionModels updates the available models and recomputes Antigravity ModelGroups.
 func (s *Store) SetSessionModels(choices []api.ModelChoice, binding *api.SessionModelBinding) {
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainComposer|DomainDrafts, func(st *State) {
 		st.Composer.ModelChoices = append([]api.ModelChoice(nil), choices...)
 		st.Composer.ModelGroups = GroupModels(choices, st.Composer.ModelQuotas)
 		if binding != nil {
@@ -860,13 +926,60 @@ func (s *Store) SetSessionModels(choices []api.ModelChoice, binding *api.Session
 			}
 			st.Composer.SupportedEfforts = append([]string(nil), binding.SupportedEfforts...)
 			st.Composer.ReasoningReadOnly = binding.ReasoningReadOnly
+			st.Composer.ModelReadOnly = binding.ModelReadOnly
+			st.Composer.SessionModelReadOnly = binding.ReadOnly
+			st.Composer.ModelDeferred = binding.Deferred
+			st.Composer.ModelReadOnlyDetail = strings.TrimSpace(binding.Detail)
 		}
 	})
 }
 
+// RestoreSessionComposerDraft persists a rolled-back composer draft for a target session
+// (either into the active Composer if still active, or into ComposerDrafts[sessionKey]
+// with durable persistence scheduled immediately so cross-session failures never lose text).
+func (s *Store) RestoreSessionComposerDraft(sessionKey, text string, atts []ComposerAttachment, refs []ComposerSessionRef) {
+	if s == nil || strings.TrimSpace(sessionKey) == "" {
+		return
+	}
+	var persistOffSession bool
+	s.updateWithDomains(DomainComposer|DomainDrafts, func(st *State) {
+		if st.ActiveSessionKey == sessionKey {
+			if st.Composer.Input == "" {
+				st.Composer.Input = text
+			}
+			if len(st.Composer.Attachments) == 0 && len(atts) > 0 {
+				st.Composer.Attachments = cloneAttachments(atts)
+			}
+			if len(st.Composer.SessionRefs) == 0 && len(refs) > 0 {
+				st.Composer.SessionRefs = cloneSessionRefs(refs)
+			}
+			return
+		}
+		if st.ComposerDrafts == nil {
+			st.ComposerDrafts = make(map[string]ComposerDraft)
+		}
+		existing := st.ComposerDrafts[sessionKey]
+		if existing.Text == "" {
+			existing.Text = text
+		}
+		if len(existing.Attachments) == 0 && len(atts) > 0 {
+			existing.Attachments = cloneAttachments(atts)
+		}
+		if len(existing.SessionRefs) == 0 && len(refs) > 0 {
+			existing.SessionRefs = cloneSessionRefs(refs)
+		}
+		existing.UpdatedAt = s.nowFunc()
+		st.ComposerDrafts[sessionKey] = existing
+		persistOffSession = true
+	})
+	if persistOffSession {
+		s.scheduleComposerDraftSave(true)
+	}
+}
+
 // SetModelQuota updates the quota summary for a model route and refreshes ModelGroups.
 func (s *Store) SetModelQuota(modelRoute string, summary api.QuotaSummary) {
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainComposer|DomainDrafts, func(st *State) {
 		if st.Composer.ModelQuotas == nil {
 			st.Composer.ModelQuotas = make(map[string]api.QuotaSummary)
 		}
@@ -1054,7 +1167,7 @@ func (s *Store) SetIntegrations(items []api.IntegrationItem) {
 	sort.SliceStable(cp, func(i, j int) bool {
 		return cp[i].Order < cp[j].Order
 	})
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainPlugins|DomainSidebar, func(st *State) {
 		st.Integrations = cp
 	})
 }
@@ -1110,7 +1223,7 @@ func recomputeGroupsBusyLocked(st *State) {
 
 // SetBotGroups replaces the cached BotGroups map from GET /api/v1/bot-groups and syncs GroupsBusy.
 func (s *Store) SetBotGroups(groups []api.BotGroup) {
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainCollab|DomainSidebar, func(st *State) {
 		next := make(map[string]api.BotGroup, len(groups))
 		for _, g := range groups {
 			if strings.TrimSpace(g.ID) != "" {
@@ -1159,7 +1272,7 @@ func (s *Store) PushWindowNavToast(win ToastWindow, message string, kind ToastKi
 	}
 	now := s.nowFunc()
 	var id string
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainToasts, func(st *State) {
 		for i := range st.Toasts {
 			if NormalizeToastWindow(st.Toasts[i].Window) == windowID && st.Toasts[i].Message == message {
 				st.Toasts[i].Kind = kind
@@ -1212,8 +1325,9 @@ func (s *Store) PauseWindowToasts(win ToastWindow, now time.Time) int {
 		changed++
 	}
 	if changed > 0 {
-		cbs := s.notifyLocked()
+		cbs, toPost := s.notifyDomainsLocked(DomainToasts)
 		s.mu.Unlock()
+		scheduleSignalFlushes(s, toPost)
 		fireListeners(cbs)
 		return changed
 	}
@@ -1246,8 +1360,9 @@ func (s *Store) ResumeWindowToasts(win ToastWindow, now time.Time, minRemaining 
 		changed++
 	}
 	if changed > 0 {
-		cbs := s.notifyLocked()
+		cbs, toPost := s.notifyDomainsLocked(DomainToasts)
 		s.mu.Unlock()
+		scheduleSignalFlushes(s, toPost)
 		fireListeners(cbs)
 		return changed
 	}
@@ -1278,7 +1393,7 @@ func FilterToastsForWindow(toasts []Toast, windowID string) []Toast {
 
 // DismissToast removes a specific toast by ID.
 func (s *Store) DismissToast(id string) {
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainToasts, func(st *State) {
 		next := st.Toasts[:0]
 		for _, t := range st.Toasts {
 			if t.ID != id {
@@ -1307,8 +1422,9 @@ func (s *Store) PruneExpiredToasts(now time.Time) int {
 		}
 		if removed > 0 {
 			s.state.Toasts = next
-			cbs := s.notifyLocked()
+			cbs, toPost := s.notifyDomainsLocked(DomainToasts)
 			s.mu.Unlock()
+			scheduleSignalFlushes(s, toPost)
 			fireListeners(cbs)
 			return removed
 		}
@@ -1321,21 +1437,21 @@ func (s *Store) PruneExpiredToasts(now time.Time) int {
 
 // SetDark sets Light/Dark theme mode.
 func (s *Store) SetDark(dark bool) {
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainTheme, func(st *State) {
 		st.Dark = dark
 	})
 }
 
 // ToggleTheme toggles between Braun Light and Dark modes.
 func (s *Store) ToggleTheme() {
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainTheme, func(st *State) {
 		st.Dark = !st.Dark
 	})
 }
 
 // TogglePerfHUD toggles the PerfHUD overlay visibility.
 func (s *Store) TogglePerfHUD() {
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainOverlay, func(st *State) {
 		st.PerfHUDVisible = !st.PerfHUDVisible
 	})
 }
@@ -1344,7 +1460,7 @@ func (s *Store) TogglePerfHUD() {
 // non-empty tabs into OpenTabs if not already present). Passing SidecarWelcome ("")
 // opens the centered Welcome Launcher Menu.
 func (s *Store) OpenSidecar(tab SidecarTab) {
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainSidecar, func(st *State) {
 		st.Sidecar.Open = true
 		if tab != SidecarWelcome {
 			st.Sidecar.OpenTabs = ensureSidecarTab(st.Sidecar.OpenTabs, tab)
@@ -1353,10 +1469,66 @@ func (s *Store) OpenSidecar(tab SidecarTab) {
 	})
 }
 
+// OpenWebAI opens the Sidecar AI Web Desk tab (SidecarWebAI) and optionally queues
+// a PendingWebAIAsk prompt handoff targeting one or more WebAI providers.
+func (s *Store) OpenWebAI(providerID string, providerIDs []string, askText string) {
+	if s == nil {
+		return
+	}
+	trimmed := strings.TrimSpace(askText)
+	if runes := []rune(trimmed); len(runes) > 12000 {
+		trimmed = string(runes[:12000])
+	}
+	pid := strings.TrimSpace(providerID)
+	var cleanIDs []string
+	for _, id := range providerIDs {
+		if c := strings.TrimSpace(id); c != "" {
+			cleanIDs = append(cleanIDs, c)
+		}
+	}
+	if pid == "" && len(cleanIDs) > 0 {
+		pid = cleanIDs[0]
+	}
+	var pending *PendingWebAIAsk
+	if trimmed != "" || pid != "" || len(cleanIDs) > 0 {
+		pending = &PendingWebAIAsk{
+			Seq:         s.webAIAskSeq.Add(1),
+			Text:        trimmed,
+			ProviderID:  pid,
+			ProviderIDs: cleanIDs,
+			CreatedAt:   s.nowFunc(),
+		}
+	}
+	s.updateWithDomains(DomainSidecar, func(st *State) {
+		st.Sidecar.Open = true
+		st.Sidecar.OpenTabs = ensureSidecarTab(st.Sidecar.OpenTabs, SidecarWebAI)
+		st.Sidecar.Tab = SidecarWebAI
+		if pending != nil {
+			st.Sidecar.PendingWebAIAsk = pending
+		}
+	})
+}
+
+// ClearPendingWebAIAsk clears the active session's PendingWebAIAsk once consumed by Sidecar.
+// When seq > 0, only clears if the queued ask matches seq so newer asks are never dropped.
+func (s *Store) ClearPendingWebAIAsk(seq uint64) {
+	if s == nil {
+		return
+	}
+	s.updateWithDomains(DomainSidecar, func(st *State) {
+		if st.Sidecar.PendingWebAIAsk == nil {
+			return
+		}
+		if seq == 0 || st.Sidecar.PendingWebAIAsk.Seq == seq {
+			st.Sidecar.PendingWebAIAsk = nil
+		}
+	})
+}
+
 // ShowSidecarWelcome opens Sidecar on the centered Welcome Launcher Menu while
 // preserving any already-open tabs in the horizontal tab bar.
 func (s *Store) ShowSidecarWelcome() {
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainSidecar, func(st *State) {
 		st.Sidecar.Open = true
 		st.Sidecar.Tab = SidecarWelcome
 		st.Sidecar.Error = ""
@@ -1366,7 +1538,7 @@ func (s *Store) ShowSidecarWelcome() {
 // CloseSidecar collapses the active session's right Sidecar panel while preserving
 // its open tabs and selections for when the panel is reopened in that session.
 func (s *Store) CloseSidecar() {
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainSidecar, func(st *State) {
 		st.Sidecar.Open = false
 	})
 }
@@ -1374,7 +1546,7 @@ func (s *Store) CloseSidecar() {
 // SetSidecarTab selects a tab in the active session's Sidecar without changing Open
 // (appending non-welcome tabs into OpenTabs if not already present).
 func (s *Store) SetSidecarTab(tab SidecarTab) {
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainSidecar, func(st *State) {
 		if tab != SidecarWelcome {
 			st.Sidecar.OpenTabs = ensureSidecarTab(st.Sidecar.OpenTabs, tab)
 		}
@@ -1471,6 +1643,13 @@ func cloneSidecarState(sc SidecarState) SidecarState {
 	} else {
 		cp.Blackboard = nil
 	}
+	if sc.PendingWebAIAsk != nil {
+		askCopy := *sc.PendingWebAIAsk
+		if len(sc.PendingWebAIAsk.ProviderIDs) > 0 {
+			askCopy.ProviderIDs = append([]string(nil), sc.PendingWebAIAsk.ProviderIDs...)
+		}
+		cp.PendingWebAIAsk = &askCopy
+	}
 	return cp
 }
 
@@ -1489,6 +1668,7 @@ func sidecarHasSessionState(sc SidecarState) bool {
 		sc.GitStatus.ChangedFiles > 0 ||
 		len(sc.Worktrees) > 0 ||
 		len(sc.Blackboard) > 0 ||
+		sc.PendingWebAIAsk != nil ||
 		sc.Error != ""
 }
 
@@ -1553,6 +1733,11 @@ func sidecarStateHeaderChanged(prev, cur SidecarState) bool {
 	if len(prev.Blackboard) != len(cur.Blackboard) ||
 		(len(prev.Blackboard) > 0 && &prev.Blackboard[0] != &cur.Blackboard[0]) {
 		return true
+	}
+	if prev.PendingWebAIAsk != cur.PendingWebAIAsk {
+		if prev.PendingWebAIAsk == nil || cur.PendingWebAIAsk == nil || prev.PendingWebAIAsk.Seq != cur.PendingWebAIAsk.Seq {
+			return true
+		}
 	}
 	return false
 }
@@ -1640,7 +1825,7 @@ func syncSidecarSessionLocked(st *State, prevScope string, prevSidecar SidecarSt
 // CloseSidecarTab closes a single tab from Sidecar.OpenTabs. If it was active,
 // Sidecar switches to an adjacent remaining tab or falls back to the Welcome Menu.
 func (s *Store) CloseSidecarTab(tab SidecarTab) {
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainSidecar, func(st *State) {
 		idx := -1
 		for i, t := range st.Sidecar.OpenTabs {
 			if t == tab {
@@ -1684,7 +1869,7 @@ func ensureSidecarTab(tabs []SidecarTab, tab SidecarTab) []SidecarTab {
 
 // ToggleSidecar toggles Sidecar visibility.
 func (s *Store) ToggleSidecar() {
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainSidecar, func(st *State) {
 		st.Sidecar.Open = !st.Sidecar.Open
 	})
 }
@@ -1697,7 +1882,7 @@ func (s *Store) SetSidecarWidth(w float32) {
 	if w > theme.SidecarMaxWidth {
 		w = theme.SidecarMaxWidth
 	}
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainSidecar, func(st *State) {
 		st.Sidecar.Width = w
 	})
 }
@@ -1713,7 +1898,7 @@ func (s *Store) OpenLightbox(images []LightboxImage, index int) {
 	if index >= len(images) {
 		index = len(images) - 1
 	}
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainOverlay, func(st *State) {
 		st.Lightbox = LightboxState{
 			Open:   true,
 			Images: append([]LightboxImage(nil), images...),
@@ -1725,7 +1910,7 @@ func (s *Store) OpenLightbox(images []LightboxImage, index int) {
 
 // CloseLightbox closes the Lightbox overlay.
 func (s *Store) CloseLightbox() {
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainOverlay, func(st *State) {
 		st.Lightbox.Open = false
 		st.Lightbox.Zoom = 1.0
 		st.Lightbox.PanX = 0
@@ -1735,7 +1920,7 @@ func (s *Store) CloseLightbox() {
 
 // LightboxStep advances or rewinds the Lightbox gallery index with wraparound.
 func (s *Store) LightboxStep(delta int) {
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainOverlay, func(st *State) {
 		n := len(st.Lightbox.Images)
 		if !st.Lightbox.Open || n == 0 {
 			return
@@ -1753,7 +1938,7 @@ func (s *Store) LightboxStep(delta int) {
 
 // LightboxZoom adjusts Lightbox zoom within [0.5, 4.0].
 func (s *Store) LightboxZoom(delta float32) {
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainOverlay, func(st *State) {
 		if !st.Lightbox.Open {
 			return
 		}
@@ -1818,7 +2003,7 @@ func (s *Store) ArchiveNoosphereSessionHistory(realmID string, seg NoospherePrio
 	if seg.RealmID == "" {
 		seg.RealmID = realmID
 	}
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainNoosphere, func(st *State) {
 		upsertNoospherePriorSegmentLocked(st, realmID, seg)
 		if realmID != "" {
 			upsertNoospherePriorSegmentLocked(st, "", seg)
@@ -1831,7 +2016,7 @@ func (s *Store) ClearNoosphereArchivedHistory(realmID string) {
 	if s == nil {
 		return
 	}
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainNoosphere, func(st *State) {
 		if st.Noosphere.ArchivedHistory == nil {
 			return
 		}

@@ -6,10 +6,10 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
-	"astrorder.dev/mygo/internal/bridge"
 	"astrorder.dev/mygo/internal/state"
 	"astrorder.dev/mygo/internal/theme"
 )
@@ -34,7 +34,7 @@ func (p *Page) initIntegrationsDefaults() {
 	}
 }
 
-func (p *Page) loadIntegrationsAsync(svc ui.Services) {
+func (p *Page) loadIntegrationsAsync() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -49,7 +49,7 @@ func (p *Page) loadIntegrationsAsync(svc ui.Services) {
 			delete(p.inbox.tabErr, state.SettingsTabIntegrations)
 		}
 		p.mu.Unlock()
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
@@ -73,7 +73,7 @@ func (p *Page) drainIntegrationsLocked() {
 	}
 }
 
-func (p *Page) saveIntegrationAsync(item api.IntegrationItem, svc ui.Services) {
+func (p *Page) saveIntegrationAsync(item api.IntegrationItem) {
 	if p.client == nil {
 		if item.ID == "" {
 			item.ID = fmt.Sprintf("int-local-%d", len(p.integrations.items)+1)
@@ -88,11 +88,13 @@ func (p *Page) saveIntegrationAsync(item api.IntegrationItem, svc ui.Services) {
 		}
 		p.integrations.editorOpen = false
 		p.pushToast("外部集成已保存", state.ToastSuccess)
+		p.bumpUI()
 		return
 	}
 	p.mu.Lock()
 	p.inbox.tabBusy[state.SettingsTabIntegrations] = true
 	p.mu.Unlock()
+	p.bumpUI()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -107,7 +109,7 @@ func (p *Page) saveIntegrationAsync(item api.IntegrationItem, svc ui.Services) {
 			p.inbox.tabBusy[state.SettingsTabIntegrations] = false
 			p.inbox.tabErr[state.SettingsTabIntegrations] = "保存集成失败：" + err.Error()
 			p.mu.Unlock()
-			svc.Invalidate()
+			p.notifyAsync()
 			return
 		}
 		items, lErr := p.client.ListIntegrations(ctx)
@@ -120,11 +122,11 @@ func (p *Page) saveIntegrationAsync(item api.IntegrationItem, svc ui.Services) {
 		p.inbox.tabNotice[state.SettingsTabIntegrations] = "外部集成已保存"
 		p.mu.Unlock()
 		p.pushToast("外部集成已保存", state.ToastSuccess)
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) deleteIntegrationAsync(id string, svc ui.Services) {
+func (p *Page) deleteIntegrationAsync(id string) {
 	if p.client == nil {
 		next := make([]api.IntegrationItem, 0, len(p.integrations.items))
 		for _, it := range p.integrations.items {
@@ -133,11 +135,13 @@ func (p *Page) deleteIntegrationAsync(id string, svc ui.Services) {
 			}
 		}
 		p.integrations.items = next
+		p.bumpUI()
 		return
 	}
 	p.mu.Lock()
 	p.inbox.tabBusy[state.SettingsTabIntegrations] = true
 	p.mu.Unlock()
+	p.bumpUI()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -146,7 +150,7 @@ func (p *Page) deleteIntegrationAsync(id string, svc ui.Services) {
 			p.inbox.tabBusy[state.SettingsTabIntegrations] = false
 			p.inbox.tabErr[state.SettingsTabIntegrations] = "删除集成失败：" + err.Error()
 			p.mu.Unlock()
-			svc.Invalidate()
+			p.notifyAsync()
 			return
 		}
 		items, lErr := p.client.ListIntegrations(ctx)
@@ -158,18 +162,20 @@ func (p *Page) deleteIntegrationAsync(id string, svc ui.Services) {
 		}
 		p.inbox.tabNotice[state.SettingsTabIntegrations] = "已移除外部集成"
 		p.mu.Unlock()
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) testIntegrationAsync(key, rawURL string, fillEditor bool, svc ui.Services) {
+func (p *Page) testIntegrationAsync(key, rawURL string, fillEditor bool) {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
 		p.integrations.testResults[key] = "请先填写目标 URL"
+		p.bumpUI()
 		return
 	}
 	if p.client == nil {
 		p.integrations.testResults[key] = "URL 格式有效（离线模式）"
+		p.bumpUI()
 		return
 	}
 	go func() {
@@ -196,11 +202,11 @@ func (p *Page) testIntegrationAsync(key, rawURL string, fillEditor bool, svc ui.
 		p.mu.Lock()
 		p.inbox.intTestMsg[key] = msg
 		p.mu.Unlock()
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) renderIntegrationsTab(c *ui.Context, pal theme.Palette, svc ui.Services) {
+func (p *Page) renderIntegrationsTab(pal theme.Palette) {
 	busy, _, _ := p.tabMeta(state.SettingsTabIntegrations)
 	st := tokensFor(pal)
 
@@ -212,13 +218,13 @@ func (p *Page) renderIntegrationsTab(c *ui.Context, pal theme.Palette, svc ui.Se
 	}
 
 	// 1:1 WebView heading (IntegrationsSettingsPage.tsx)
-	settingsPageHeading(c, pal, "常用网站与集成", "将常用办公站点、在线文档、企业邮箱、监控面板或内部系统固定到侧边栏（/api/v1/integrations）", busy, func() {
-		braunPill(c, st.inputBg, pal.Muted, pal.Border, nil, fmt.Sprintf("侧栏显示 %d / 共 %d", visibleCount, len(p.integrations.items)))
+	settingsPageHeading(pal, "常用网站与集成", "将常用办公站点、在线文档、企业邮箱、监控面板或内部系统固定到侧边栏（/api/v1/integrations）", busy, func() {
+		braunPill(st.inputBg, pal.Muted, pal.Border, nil, fmt.Sprintf("侧栏显示 %d / 共 %d", visibleCount, len(p.integrations.items)))
 		lbl := "添加集成"
 		if p.integrations.editorOpen {
 			lbl = "收起编辑"
 		}
-		if braunButton(c, pal, "int-toggle-editor", btnAccent, "plus", lbl, false).Clicked() {
+		braunButton(pal, "int-toggle-editor", btnAccent, "plus", lbl, false).OnClick(func() {
 			if p.integrations.editorOpen {
 				p.integrations.editorOpen = false
 			} else {
@@ -230,60 +236,59 @@ func (p *Page) renderIntegrationsTab(c *ui.Context, pal theme.Palette, svc ui.Se
 				p.integrations.editIcon = ""
 				p.integrations.editVisible = true
 			}
-		}
+			p.bumpUI()
+		})
 	})
 
 	if p.integrations.editorOpen {
-		p.renderIntegrationEditor(c, pal, svc)
+		p.renderIntegrationEditor(pal)
 	}
 
 	if len(p.integrations.items) == 0 {
-		braunCard(c, pal, "integrations-empty-card", "尚未添加常用集成", "点击右上角「添加集成」即可将 Linear、Grafana、企业 OA、在线文档或自托管服务固定到工作台侧栏。", nil, nil)
+		braunCard(pal, "integrations-empty-card", "尚未添加常用集成", "点击右上角「添加集成」即可将 Linear、Grafana、企业 OA、在线文档或自托管服务固定到工作台侧栏。", nil, nil)
 		return
 	}
 
-	ui.Column(c).Key("integrations-list").FillWidth().Gap(10).Children(func() {
+	ui.Column().Key("integrations-list").Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 		for i, item := range p.integrations.items {
 			item := item
-			card := ui.Column(c).
+			card := ui.Column().
 				Key(fmt.Sprintf("int-card-%d-%s", i, item.ID)).
-				FillWidth().
-				Padding(14, 16).
-				Gap(8).
-				Radius(11).
-				Background(st.paperBg).
-				Border(1, pal.Border)
-			card.Shadow(0, 1, 2, 0, st.cardShadow)
+				Style(
+					s.Width(s.Fill), s.Padding(14, 16), s.Gap(8), s.Radius(11),
+					s.Background(st.paperBg), s.BorderWidth(1), s.BorderColor(pal.Border),
+					s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: st.cardShadow}),
+				)
 			card.Children(func() {
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 					dot := st.okFg
 					if !item.Visible {
 						dot = pal.Subtle
 					}
-					theme.StatusDot(c, dot, 8)
-					ui.Text(c, firstNonEmpty(item.Name, item.URL)).FontSize(13.5).Bold().TextColor(pal.Ink)
+					theme.StatusDot(dot, 8)
+					ui.Text(firstNonEmpty(item.Name, item.URL)).Style(s.FontSize(13.5), s.FontWeight(s.Bold), s.TextColor(pal.Ink))
 					modeLbl := "应用内嵌"
 					if strings.EqualFold(item.OpenMode, "external") {
 						modeLbl = "外部打开"
 					}
-					braunPill(c, st.inputBg, pal.Muted, pal.Border, nil, modeLbl)
-					ui.Box(c).Grow(1)
-					if braunSwitch(c, pal, "int-vis-"+item.ID, "启用集成 "+item.Name, item.Visible, false) {
+					braunPill(st.inputBg, pal.Muted, pal.Border, nil, modeLbl)
+					ui.Box().Style(s.Grow(1))
+					braunSwitch(pal, "int-vis-"+item.ID, "启用集成 "+item.Name, item.Visible, false, func() {
 						updated := item
 						updated.Visible = !item.Visible
-						p.saveIntegrationAsync(updated, svc)
-					}
-					if braunAccessButton(c, pal, "int-test-"+item.ID, btnSecondary, "bolt", "测试连接", "测试集成 "+item.Name, false).Clicked() {
-						p.testIntegrationAsync(item.ID, item.URL, false, svc)
-					}
-					if braunAccessButton(c, pal, "int-open-"+item.ID, btnSecondary, "external-link", "打开", "打开集成 "+item.Name, false).Clicked() {
+						p.saveIntegrationAsync(updated)
+					})
+					braunAccessButton(pal, "int-test-"+item.ID, btnSecondary, "bolt", "测试连接", "测试集成 "+item.Name, false).OnClick(func() {
+						p.testIntegrationAsync(item.ID, item.URL, false)
+					})
+					braunAccessButton(pal, "int-open-"+item.ID, btnSecondary, "external-link", "打开", "打开集成 "+item.Name, false).OnClick(func() {
 						if strings.EqualFold(item.OpenMode, "embed") && p.cb.OnOpenPluginPage != nil {
 							p.cb.OnOpenPluginPage("integration-"+item.ID, item.ID, item.Name, item.URL)
 						} else {
-							_ = bridge.OpenExternal(item.URL, svc)
+							openExternalURL(item.URL)
 						}
-					}
-					if braunAccessButton(c, pal, "int-edit-"+item.ID, btnSecondary, "edit", "编辑", "编辑集成 "+item.Name, false).Clicked() {
+					})
+					braunAccessButton(pal, "int-edit-"+item.ID, btnSecondary, "edit", "编辑", "编辑集成 "+item.Name, false).OnClick(func() {
 						p.integrations.editorOpen = true
 						p.integrations.editID = item.ID
 						p.integrations.editName = item.Name
@@ -291,70 +296,72 @@ func (p *Page) renderIntegrationsTab(c *ui.Context, pal theme.Palette, svc ui.Se
 						p.integrations.editMode = firstNonEmpty(item.OpenMode, "embed")
 						p.integrations.editIcon = firstNonEmpty(item.IconValue, item.AutoIconValue)
 						p.integrations.editVisible = item.Visible
-					}
-					if braunAccessButton(c, pal, "int-del-"+item.ID, btnDanger, "trash", "删除", "删除集成 "+item.Name, false).Clicked() {
-						p.deleteIntegrationAsync(item.ID, svc)
-					}
+						p.bumpUI()
+					})
+					braunAccessButton(pal, "int-del-"+item.ID, btnDanger, "trash", "删除", "删除集成 "+item.Name, false).OnClick(func() {
+						p.deleteIntegrationAsync(item.ID)
+					})
 				})
 
-				ui.Text(c, item.URL).Font("monospace").FontSize(11.5).TextColor(pal.Muted).SingleLine().TruncateMiddle()
+				ui.Text(item.URL).Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(pal.Muted), s.SingleLine(true)).TruncateMiddle()
 				if msg := p.integrations.testResults[item.ID]; msg != "" {
-					braunBanner(c, pal, "int-test-res-"+item.ID, "info", msg)
+					braunBanner(pal, "int-test-res-"+item.ID, "info", msg)
 				}
 			})
 		}
 	})
 }
 
-func (p *Page) renderIntegrationEditor(c *ui.Context, pal theme.Palette, svc ui.Services) {
+func (p *Page) renderIntegrationEditor(pal theme.Palette) {
 	st := tokensFor(pal)
 	heading := "新增外部集成"
 	if p.integrations.editID != "" {
 		heading = "编辑外部集成 · " + p.integrations.editID
 	}
-	ui.Column(c).
+	ui.Column().
 		Key("int-editor").
-		FillWidth().
-		Padding(14, 16).
-		Gap(10).
-		Radius(11).
-		Background(st.inputBg).
-		Border(1, st.orangeBar).
+		Style(s.Width(s.Fill), s.Padding(14, 16), s.Gap(10), s.Radius(11), s.Background(st.inputBg), s.BorderWidth(1), s.BorderColor(st.orangeBar)).
 		Children(func() {
-			ui.Text(c, heading).FontSize(13.5).Bold().TextColor(pal.Ink)
-			ui.Row(c).FillWidth().Wrap().Gap(10).Children(func() {
-				braunFieldInput(c, pal, "int-ed-name", "显示名称", "如：Linear / Grafana / 企业 OA", &p.integrations.editName, false)
-				braunFieldInput(c, pal, "int-ed-url", "目标地址 URL", "https://linear.app", &p.integrations.editURL, false)
+			ui.Text(heading).Style(s.FontSize(13.5), s.FontWeight(s.Bold), s.TextColor(pal.Ink))
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(10)).Children(func() {
+				braunFieldInput(pal, "int-ed-name", "显示名称", "如：Linear / Grafana / 企业 OA", &p.integrations.editName, false, p.bumpInput)
+				braunFieldInput(pal, "int-ed-url", "目标地址 URL", "https://linear.app", &p.integrations.editURL, false, p.bumpInput)
 			})
-			braunRow(c, pal, "int-ed-mode-row", "打开方式", "选择在工作台内嵌打开或在系统浏览器打开", func() {
-				if next, changed := braunSegmented(c, pal, "int-ed-mode", []segOption{
+			braunRow(pal, "int-ed-mode-row", "打开方式", "选择在工作台内嵌打开或在系统浏览器打开", func() {
+				braunSegmented(pal, "int-ed-mode", []segOption{
 					{Value: "embed", Label: "应用内嵌"},
 					{Value: "external", Label: "外部打开"},
-				}, p.integrations.editMode); changed {
+				}, p.integrations.editMode, func(next string) {
 					p.integrations.editMode = next
-				}
+					p.bumpUI()
+				})
 			})
-			ui.Row(c).FillWidth().Wrap().Gap(10).AlignItems(ui.Center).Children(func() {
-				braunFieldInput(c, pal, "int-ed-icon", "图标名称 / Emoji（可选）", "留空自动探测站点图标", &p.integrations.editIcon, false)
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "在侧边栏显示").FontSize(12).TextColor(pal.Muted)
-					if braunSwitch(c, pal, "int-ed-vis", "侧边栏可见", p.integrations.editVisible, false) {
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(10), s.Align(s.Center)).Children(func() {
+				braunFieldInput(pal, "int-ed-icon", "图标名称 / Emoji（可选）", "留空自动探测站点图标", &p.integrations.editIcon, false)
+				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.Text("在侧边栏显示").Style(s.FontSize(12), s.TextColor(pal.Muted))
+					braunSwitch(pal, "int-ed-vis", "侧边栏可见", p.integrations.editVisible, false, func() {
 						p.integrations.editVisible = !p.integrations.editVisible
-					}
+						p.bumpUI()
+					})
 				})
 			})
 			if msg := p.integrations.testResults["__editor__"]; msg != "" {
-				braunBanner(c, pal, "int-ed-test-msg", "info", msg)
+				braunBanner(pal, "int-ed-test-msg", "info", msg)
 			}
-			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-				if braunButton(c, pal, "int-ed-probe", btnSecondary, "bolt", "检测连接与元信息", strings.TrimSpace(p.integrations.editURL) == "").Clicked() {
-					p.testIntegrationAsync("__editor__", p.integrations.editURL, true, svc)
-				}
-				if braunButton(c, pal, "int-ed-cancel", btnSecondary, "", "取消", false).Clicked() {
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
+				braunButton(pal, "int-ed-probe", btnSecondary, "bolt", "检测连接与元信息", p.bindInputDisabled(func() bool {
+					return strings.TrimSpace(p.integrations.editURL) == ""
+				})).OnClick(func() {
+					p.testIntegrationAsync("__editor__", p.integrations.editURL, true)
+				})
+				braunButton(pal, "int-ed-cancel", btnSecondary, "", "取消", false).OnClick(func() {
 					p.integrations.editorOpen = false
-				}
-				disabled := strings.TrimSpace(p.integrations.editName) == "" || strings.TrimSpace(p.integrations.editURL) == ""
-				if braunButton(c, pal, "int-ed-save", btnPrimary, "check", "保存集成", disabled).Clicked() {
+					p.bumpUI()
+				})
+				braunButton(pal, "int-ed-save", btnPrimary, "check", "保存集成", p.bindInputDisabled(func() bool {
+					return strings.TrimSpace(p.integrations.editName) == "" || strings.TrimSpace(p.integrations.editURL) == ""
+				})).OnClick(func() {
 					p.integrations.editorOpen = false
 					p.saveIntegrationAsync(api.IntegrationItem{
 						ID:        p.integrations.editID,
@@ -363,8 +370,8 @@ func (p *Page) renderIntegrationEditor(c *ui.Context, pal theme.Palette, svc ui.
 						OpenMode:  p.integrations.editMode,
 						IconValue: strings.TrimSpace(p.integrations.editIcon),
 						Visible:   p.integrations.editVisible,
-					}, svc)
-				}
+					})
+				})
 			})
 		})
 }

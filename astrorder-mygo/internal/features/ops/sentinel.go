@@ -2,13 +2,11 @@ package ops
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"sort"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -35,9 +33,10 @@ type sentinelState struct {
 	err     string
 	status  string
 
-	subTab      string // "overview" | "setup" | "events" | "prices"
-	eventFilter string // "all" | "oa" | "api" | "dom" | "auth"
-	priceSearch string
+	subTab         string // "overview" | "setup" | "events" | "prices"
+	eventFilter    string // "all" | "oa" | "api" | "dom" | "auth"
+	priceSearch    string
+	priceSearchSig *ui.Signal[string]
 
 	overview     api.WebSentinelOverview
 	pendingOA    []api.NoospherePreFlightPack
@@ -46,10 +45,10 @@ type sentinelState struct {
 	ensuredToken string
 
 	// Dynamic OA form dropdown specs & user values keyed by preflight pack ID
-	oaFormFields   map[string][]sentinelFormField
-	oaFormValues   map[string]map[string]string
-	oaDraftOrigin  map[string]map[string]string // "ai" | "page"
-	oaFormErrors   map[string]string
+	oaFormFields  map[string][]sentinelFormField
+	oaFormValues  map[string]map[string]string
+	oaDraftOrigin map[string]map[string]string // "ai" | "page"
+	oaFormErrors  map[string]string
 
 	// UI-thread buffers
 	oaReasonBuf string
@@ -59,44 +58,27 @@ func (p *Page) fetchSentinelOAFormMeta(ctx context.Context) (fields map[string][
 	if p.client == nil {
 		return nil, nil
 	}
-	base, tok := p.client.Endpoint()
-	if strings.TrimSpace(base) == "" {
+	items, err := p.client.ListWebSentinelOAFormMeta(ctx, 20)
+	if err != nil || len(items) == 0 {
 		return nil, nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/v1/noosphere/preflight?limit=20", nil)
-	if err != nil {
-		return nil, nil
-	}
-	if tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, nil
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return nil, nil
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	if err != nil {
-		return nil, nil
-	}
-	var payload struct {
-		Items []struct {
-			ID              string              `json:"id"`
-			FormFields      []sentinelFormField `json:"form_fields"`
-			DraftFormValues map[string]string   `json:"draft_form_values"`
-		} `json:"items"`
-	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, nil
-	}
-	fields = make(map[string][]sentinelFormField)
-	drafts = make(map[string]map[string]string)
-	for _, it := range payload.Items {
+	fields = make(map[string][]sentinelFormField, len(items))
+	drafts = make(map[string]map[string]string, len(items))
+	for _, it := range items {
 		if len(it.FormFields) > 0 {
-			fields[it.ID] = it.FormFields
+			converted := make([]sentinelFormField, len(it.FormFields))
+			for i, ff := range it.FormFields {
+				converted[i] = sentinelFormField{
+					Key:          ff.Key,
+					Label:        ff.Label,
+					Kind:         ff.Kind,
+					Options:      ff.Options,
+					CurrentValue: ff.CurrentValue,
+					Required:     ff.Required,
+					Placeholder:  ff.Placeholder,
+				}
+			}
+			fields[it.ID] = converted
 		}
 		if len(it.DraftFormValues) > 0 {
 			drafts[it.ID] = it.DraftFormValues
@@ -105,7 +87,7 @@ func (p *Page) fetchSentinelOAFormMeta(ctx context.Context) (fields map[string][
 	return fields, drafts
 }
 
-func (p *Page) loadSentinel(svc ui.Services) {
+func (p *Page) loadSentinel() {
 	if p.client == nil {
 		return
 	}
@@ -113,7 +95,7 @@ func (p *Page) loadSentinel(svc ui.Services) {
 	p.sentinel.loading = true
 	p.sentinel.err = ""
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func() {
 		ctx, cancel := opsCtx()
@@ -192,11 +174,11 @@ func (p *Page) loadSentinel(svc ui.Services) {
 		}
 		p.sentinel.err = strings.Join(errs, " | ")
 		p.mu.Unlock()
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
-func (p *Page) actOnSentinelOA(preflightID, action, optionID, reason string, formVals map[string]string, svc ui.Services) {
+func (p *Page) actOnSentinelOA(preflightID, action, optionID, reason string, formVals map[string]string) {
 	if p.client == nil || preflightID == "" {
 		return
 	}
@@ -207,7 +189,7 @@ func (p *Page) actOnSentinelOA(preflightID, action, optionID, reason string, for
 		delete(p.sentinel.oaFormErrors, preflightID)
 	}
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	var clonedVals map[string]string
 	if len(formVals) > 0 {
@@ -263,11 +245,11 @@ func (p *Page) actOnSentinelOA(preflightID, action, optionID, reason string, for
 		if err == nil {
 			p.pushToast("OA 审批指令已提交", state.ToastSuccess)
 		}
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
-func (p *Page) clearSentinelEvents(svc ui.Services) {
+func (p *Page) clearSentinelEvents() {
 	if p.client == nil {
 		return
 	}
@@ -275,7 +257,7 @@ func (p *Page) clearSentinelEvents(svc ui.Services) {
 	p.sentinel.busy = true
 	p.sentinel.err = ""
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func() {
 		ctx, cancel := opsCtx()
@@ -293,11 +275,11 @@ func (p *Page) clearSentinelEvents(svc ui.Services) {
 		if err == nil {
 			p.pushToast("已清空监控事件流", state.ToastInfo)
 		}
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
-func (p *Page) deleteSentinelSeries(key string, svc ui.Services) {
+func (p *Page) deleteSentinelSeries(key string) {
 	if p.client == nil || key == "" {
 		return
 	}
@@ -305,7 +287,7 @@ func (p *Page) deleteSentinelSeries(key string, svc ui.Services) {
 	p.sentinel.busy = true
 	p.sentinel.err = ""
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func() {
 		ctx, cancel := opsCtx()
@@ -329,11 +311,11 @@ func (p *Page) deleteSentinelSeries(key string, svc ui.Services) {
 		if err == nil {
 			p.pushToast("已移除价格追踪项", state.ToastInfo)
 		}
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
-func (p *Page) ensureSentinelToken(svc ui.Services) {
+func (p *Page) ensureSentinelToken() {
 	if p.client == nil {
 		return
 	}
@@ -341,7 +323,7 @@ func (p *Page) ensureSentinelToken(svc ui.Services) {
 	p.sentinel.busy = true
 	p.sentinel.err = ""
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func() {
 		ctx, cancel := opsCtx()
@@ -363,11 +345,11 @@ func (p *Page) ensureSentinelToken(svc ui.Services) {
 		if err == nil {
 			p.pushToast("配对令牌已生成", state.ToastSuccess)
 		}
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
-func (p *Page) renderSentinel(c *ui.Context, pal theme.Palette, svc ui.Services) {
+func (p *Page) renderSentinel(pal theme.Palette) {
 	p.mu.RLock()
 	loading := p.sentinel.loading
 	busy := p.sentinel.busy
@@ -398,7 +380,7 @@ func (p *Page) renderSentinel(c *ui.Context, pal theme.Palette, svc ui.Services)
 	}
 	p.mu.RUnlock()
 
-	compact := p.isCompact(c)
+	compact := p.isCompact()
 
 	pendingOA := 0
 	for _, oa := range oas {
@@ -409,42 +391,42 @@ func (p *Page) renderSentinel(c *ui.Context, pal theme.Palette, svc ui.Services)
 
 	// 1:1 Precision Command Header matching WebSentinelPage.tsx
 	if !compact && !p.inUnifiedView {
-		ui.Column(c).Key("sen-command-header").WidthPercent(100).Gap(10).Children(func() {
+		ui.Column().Key("sen-command-header").Style(style.Width(style.Percent(100)), style.Gap(10)).Children(func() {
 			opsPageHeroHeader(
-				c, pal, "sen-hero", "web-sentinel", "eye",
+				pal, "sen-hero", "web-sentinel", "eye",
 				"网页哨兵",
 				"零凭据复用浏览器登录态：自动捕获企业 OA 待办 Diff 审批、接口变更与历史价格走势",
 				func() {
-					opsPill(c, pal, "WEB.SENTINEL · V2.1", pal.WellBg, pal.Muted)
+					opsPill(pal, "WEB.SENTINEL · V2.1", pal.WellBg, pal.Muted)
 					if ov.TokenConfigured {
-						opsPill(c, pal, "桥接就绪", pal.EmeraldSoft, pal.Emerald)
+						opsPill(pal, "桥接就绪", pal.EmeraldSoft, pal.Emerald)
 					} else {
-						opsPill(c, pal, "待配对", pal.AmberSoft, pal.Amber)
+						opsPill(pal, "待配对", pal.AmberSoft, pal.Amber)
 					}
 					extBg, extFg, extText := pal.AmberSoft, pal.Amber, "扩展离线"
 					if ov.ExtensionOnline {
 						extBg, extFg = pal.EmeraldSoft, pal.Emerald
 						extText = fmt.Sprintf("扩展在线 · %d 标签页", len(ov.ExtensionTabs))
 					}
-					ui.Row(c).Padding(2, 8).Gap(5).Radius(99).Background(extBg).AlignItems(ui.Center).Shrink(0).Children(func() {
-						theme.StatusDot(c, extFg, 6)
-						ui.Text(c, extText).FontSize(10.5).Bold().TextColor(extFg).SingleLine()
+					ui.Row().Style(style.Padding(2, 8), style.Gap(5), style.Radius(99), style.Background(extBg), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+						theme.StatusDot(extFg, 6)
+						ui.Text(extText).Style(style.FontSize(10.5), style.FontWeight(style.Bold), style.TextColor(extFg), style.SingleLine(true))
 					})
 				},
 				func() {
 					if loading {
-						theme.LiveSpinner(c, pal, 14)
+						theme.LiveSpinner(pal, 14)
 					}
-					refBtn := opsButton(c, pal, "sen-top-refresh", "refresh", "刷新", false, loading)
-					if refBtn.Clicked() {
-						p.loadSentinel(svc)
-					}
+					refBtn := opsButton(pal, "sen-top-refresh", "refresh", "刷新", false, loading)
+					refBtn.OnClick(func() {
+						p.loadSentinel()
+					})
 				},
 			)
 
 			// 4-Tab Swiss Sub-navigation matching WebSentinelPage.tsx
-			ui.Row(c).Key("sen-subtabs").WidthPercent(100).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-				opsSegmentedWell(c, pal, "sen-tabs-well", func() {
+			ui.Row().Key("sen-subtabs").Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(8), style.Align(style.Center)).Children(func() {
+				opsSegmentedWell(pal, "sen-tabs-well", func() {
 					for _, tb := range []struct {
 						id    string
 						label string
@@ -455,20 +437,21 @@ func (p *Page) renderSentinel(c *ui.Context, pal theme.Palette, svc ui.Services)
 						{"prices", fmt.Sprintf("价格趋势 (%d)", len(series))},
 					} {
 						tb := tb
-						seg := opsSegItem(c, pal, "sen-tab-"+tb.id, tb.label, subTab == tb.id)
-						if seg.Clicked() {
+						seg := opsSegItem(pal, "sen-tab-"+tb.id, tb.label, subTab == tb.id)
+						seg.OnClick(func() {
 							p.mu.Lock()
 							p.sentinel.subTab = tb.id
 							p.mu.Unlock()
-						}
+							p.bump()
+						})
 					}
 				})
 			})
 		})
 	}
 
-	opsErrorBanner(c, pal, errMsg, func() { p.loadSentinel(svc) })
-	opsStatusBanner(c, pal, statusMsg)
+	opsErrorBanner(pal, errMsg, func() { p.loadSentinel() })
+	opsStatusBanner(pal, statusMsg)
 
 	// 4-Column Telemetry Strip
 	extState := "离线"
@@ -483,36 +466,36 @@ func (p *Page) renderSentinel(c *ui.Context, pal theme.Palette, svc ui.Services)
 			allTimeLowCnt++
 		}
 	}
-	ui.Row(c).Key("sen-kpi-strip").WidthPercent(100).Wrap().Gap(8).Children(func() {
-		opsStatTileCompact(c, pal, "sen-kpi-ext", "BRIDGE & DELIVERY", extState, nonEmpty(ov.ExtensionTransport, fmt.Sprintf("%d 个活跃标签页", len(ov.ExtensionTabs))), extColor, compact)
-		opsStatTileCompact(c, pal, "sen-kpi-oa", "PENDING OA", fmt.Sprintf("%d", pendingOA), fmt.Sprintf("共 %d 条决策记录", len(oas)), condColor(pendingOA > 0, pal.Orange, pal.Emerald), compact)
-		opsStatTileCompact(c, pal, "sen-kpi-ev", "TODAY CAPTURES", fmt.Sprintf("%d", ov.Stats.TotalEvents), fmt.Sprintf("今日 %d · 鉴权告警 %d", ov.Stats.TodayEvents, ov.Stats.AuthAlerts), pal.Blue, compact)
-		opsStatTileCompact(c, pal, "sen-kpi-series", "PRICE WATCHER", fmt.Sprintf("%d", maxInt(ov.TrackedSeriesCount, len(series))), fmt.Sprintf("破史低 %d · IM 推送 %d", allTimeLowCnt, ov.Stats.IMPushes), pal.Violet, compact)
+	ui.Row().Key("sen-kpi-strip").Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(8)).Children(func() {
+		opsStatTileCompact(pal, "sen-kpi-ext", "BRIDGE & DELIVERY", extState, nonEmpty(ov.ExtensionTransport, fmt.Sprintf("%d 个活跃标签页", len(ov.ExtensionTabs))), extColor, compact)
+		opsStatTileCompact(pal, "sen-kpi-oa", "PENDING OA", fmt.Sprintf("%d", pendingOA), fmt.Sprintf("共 %d 条决策记录", len(oas)), condColor(pendingOA > 0, pal.Orange, pal.Emerald), compact)
+		opsStatTileCompact(pal, "sen-kpi-ev", "TODAY CAPTURES", fmt.Sprintf("%d", ov.Stats.TotalEvents), fmt.Sprintf("今日 %d · 鉴权告警 %d", ov.Stats.TodayEvents, ov.Stats.AuthAlerts), pal.Blue, compact)
+		opsStatTileCompact(pal, "sen-kpi-series", "PRICE WATCHER", fmt.Sprintf("%d", maxInt(ov.TrackedSeriesCount, len(series))), fmt.Sprintf("破史低 %d · IM 推送 %d", allTimeLowCnt, ov.Stats.IMPushes), pal.Violet, compact)
 	})
 
 	renderBridgeCard := func() {
-		opsCardCompact(c, pal, "sen-bridge-card", compact, func() {
-			opsSectionHeaderCompact(c, pal, "wifi", "浏览器扩展桥接与活跃标签页", "Chrome/Edge 扩展零凭据直采内部 OA、接口 JSON 与商品价格", compact, func() {
-				tokBtn := opsButton(c, pal, "sen-ensure-token", "check", "生成配对令牌", false, busy)
-				if tokBtn.Clicked() {
-					p.ensureSentinelToken(svc)
-				}
+		opsCardCompact(pal, "sen-bridge-card", compact, func() {
+			opsSectionHeaderCompact(pal, "wifi", "浏览器扩展桥接与活跃标签页", "Chrome/Edge 扩展零凭据直采内部 OA、接口 JSON 与商品价格", compact, func() {
+				tokBtn := opsButton(pal, "sen-ensure-token", "check", "生成配对令牌", false, busy)
+				tokBtn.OnClick(func() {
+					p.ensureSentinelToken()
+				})
 				if p.client != nil {
 					zipURL := p.client.WebSentinelExtensionZipURL()
-					dlBtn := opsButton(c, pal, "sen-download-ext", "download", "下载浏览器扩展", true, false)
-					if dlBtn.Clicked() {
+					dlBtn := opsButton(pal, "sen-download-ext", "download", "下载浏览器扩展", true, false)
+					dlBtn.OnClick(func() {
 						if p.cb.OnOpenWebViewer != nil {
 							p.openWebViewer("Web Sentinel 浏览器扩展下载", zipURL)
 						} else {
 							p.pushToast("扩展下载地址: "+zipURL, state.ToastInfo)
 						}
-					}
+					})
 				}
 			})
 
 			// 3-Step Pairing Stepper (WebSentinelPage.tsx)
 			if !compact {
-				ui.Row(c).WidthPercent(100).Wrap().Gap(8).Children(func() {
+				ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(8)).Children(func() {
 					for _, st := range []struct {
 						num, title, desc string
 						done             bool
@@ -521,20 +504,13 @@ func (p *Page) renderSentinel(c *ui.Context, pal theme.Palette, svc ui.Services)
 						{"02", "鉴权通信", "复制配对令牌完成 WebSocket 握手", ov.TokenConfigured},
 						{"03", "圈选 / 抓包", "在 OA 或电商页启动实时哨兵嗅探", ov.ExtensionOnline},
 					} {
-						ui.Row(c).
-							Grow(1).
-							MinWidth(180).
-							Radius(8).
-							Background(pal.WellBg).
-							Border(1, condColor(st.done, pal.Emerald, pal.Border)).
-							Padding(8, 10).
-							Gap(8).
-							AlignItems(ui.Center).
+						ui.Row().
+							Style(style.Grow(1), style.MinWidth(180), style.Radius(8), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(condColor(st.done, pal.Emerald, pal.Border)), style.Padding(8, 10), style.Gap(8), style.Align(style.Center)).
 							Children(func() {
-								opsPill(c, pal, st.num, condColor(st.done, pal.EmeraldSoft, pal.CardBg), condColor(st.done, pal.Emerald, pal.Muted))
-								ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-									ui.Text(c, st.title).FontSize(12).Bold().TextColor(pal.Ink).SingleLine()
-									ui.Text(c, st.desc).FontSize(10.5).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+								opsPill(pal, st.num, condColor(st.done, pal.EmeraldSoft, pal.CardBg), condColor(st.done, pal.Emerald, pal.Muted))
+								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+									ui.Text(st.title).Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.SingleLine(true))
+									ui.Text(st.desc).Style(style.FontSize(10.5), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 								})
 							})
 					}
@@ -542,55 +518,49 @@ func (p *Page) renderSentinel(c *ui.Context, pal theme.Palette, svc ui.Services)
 			}
 
 			// Token & Status Well
-			ui.Row(c).WidthPercent(100).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
 				if ov.TokenConfigured {
-					opsPill(c, pal, "令牌已配置: "+nonEmpty(ov.TokenPreview, "***"), pal.EmeraldSoft, pal.Emerald)
+					opsPill(pal, "令牌已配置: "+nonEmpty(ov.TokenPreview, "***"), pal.EmeraldSoft, pal.Emerald)
 				} else {
-					opsPill(c, pal, "尚未配置配对令牌", pal.AmberSoft, pal.Amber)
+					opsPill(pal, "尚未配置配对令牌", pal.AmberSoft, pal.Amber)
 				}
 				if ensuredToken != "" {
-					opsPill(c, pal, "Token Ready", pal.BlueSoft, pal.Blue)
+					opsPill(pal, "Token Ready", pal.BlueSoft, pal.Blue)
 				}
 				if ov.ExtensionZipReady {
-					opsPill(c, pal, "extension.zip 就绪", pal.WellBg, pal.Muted)
+					opsPill(pal, "extension.zip 就绪", pal.WellBg, pal.Muted)
 				}
 			})
 
 			// Live Browser Tabs List (matching WebSentinelPage.tsx extension_tabs)
 			if len(ov.ExtensionTabs) > 0 {
-				ui.Column(c).WidthPercent(100).Gap(5).Children(func() {
-					ui.Text(c, fmt.Sprintf("在线浏览器标签页 (%d)", len(ov.ExtensionTabs))).FontSize(11).Bold().TextColor(pal.Muted)
+				ui.Column().Style(style.Width(style.Percent(100)), style.Gap(5)).Children(func() {
+					ui.Textf("在线浏览器标签页 (%d)", len(ov.ExtensionTabs)).Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(pal.Muted))
 					limit := len(ov.ExtensionTabs)
 					if compact && limit > 4 {
 						limit = 4
 					}
 					for i := 0; i < limit; i++ {
 						tab := ov.ExtensionTabs[i]
-						ui.Row(c).
+						ui.Row().
 							Key(fmt.Sprintf("sen-ext-tab-%d-%d", tab.TabID, i)).
-							WidthPercent(100).
-							Radius(7).
-							Background(pal.CardActive).
-							Border(1, condColor(tab.Active, pal.Emerald, pal.Border)).
-							Padding(6, 10).
-							Gap(8).
-							AlignItems(ui.Center).
+							Style(style.Width(style.Percent(100)), style.Radius(7), style.Background(pal.CardActive), style.BorderWidth(1), style.BorderColor(condColor(tab.Active, pal.Emerald, pal.Border)), style.Padding(6, 10), style.Gap(8), style.Align(style.Center)).
 							Children(func() {
-								theme.StatusDot(c, condColor(tab.Active, pal.Emerald, pal.Subtle), 7)
-								ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-									ui.Text(c, nonEmpty(tab.Title, fmt.Sprintf("Tab #%d", tab.TabID))).FontSize(12).Bold().TextColor(pal.Ink).SingleLine().Ellipsis("…")
+								theme.StatusDot(condColor(tab.Active, pal.Emerald, pal.Subtle), 7)
+								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+									ui.Text(nonEmpty(tab.Title, fmt.Sprintf("Tab #%d", tab.TabID))).Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"))
 									if tab.URL != "" {
-										ui.Text(c, tab.URL).Font("monospace").FontSize(10.5).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+										ui.Text(tab.URL).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 									}
 								})
 								if tab.Active {
-									opsPill(c, pal, "当前聚焦", pal.EmeraldSoft, pal.Emerald)
+									opsPill(pal, "当前聚焦", pal.EmeraldSoft, pal.Emerald)
 								}
 								if tab.URL != "" && p.cb.OnOpenWebViewer != nil {
-									openTabBtn := opsButton(c, pal, fmt.Sprintf("sen-tab-open-%d", i), "external-link", "查看", false, false)
-									if openTabBtn.Clicked() {
+									openTabBtn := opsButton(pal, fmt.Sprintf("sen-tab-open-%d", i), "external-link", "查看", false, false)
+									openTabBtn.OnClick(func() {
 										p.openWebViewer(nonEmpty(tab.Title, "哨兵标签页"), tab.URL)
-									}
+									})
 								}
 							})
 					}
@@ -600,22 +570,22 @@ func (p *Page) renderSentinel(c *ui.Context, pal theme.Palette, svc ui.Services)
 	}
 
 	renderOACard := func() {
-		opsCardCompact(c, pal, "sen-oa-card", compact, func() {
-			opsSectionHeaderCompact(c, pal, "approval-strict", "待审批 OA 决策 Diff 卡片", "支持变更 Diff 核验、表单下拉字段选择与一键批准/驳回 (noosphere/preflight)", compact, func() {
-				opsPill(c, pal, fmt.Sprintf("%d 待处理", pendingOA), pal.OrangeSoft, pal.Orange)
+		opsCardCompact(pal, "sen-oa-card", compact, func() {
+			opsSectionHeaderCompact(pal, "approval-strict", "待审批 OA 决策 Diff 卡片", "支持变更 Diff 核验、表单下拉字段选择与一键批准/驳回 (noosphere/preflight)", compact, func() {
+				opsPill(pal, fmt.Sprintf("%d 待处理", pendingOA), pal.OrangeSoft, pal.Orange)
 			})
 
-			ui.Row(c).WidthPercent(100).MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "审批意见:").FontSize(12).TextColor(pal.Muted).Shrink(0)
-				opsTextInput(c, pal, "sen-oa-reason", &p.sentinel.oaReasonBuf, "输入审批备注（可选，如 LGTM / 同意立项）").Grow(1).MinWidth(0)
+			ui.Row().Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Text("审批意见:").Style(style.FontSize(12), style.TextColor(pal.Muted), style.NoShrink(true))
+				opsTextInput(pal, "sen-oa-reason", &p.sentinel.oaReasonBuf, "输入审批备注（可选，如 LGTM / 同意立项）").Style(style.Grow(1), style.MinWidth(0))
 			})
 
 			if len(oas) == 0 {
-				opsEmptyState(c, pal, "check-circle", "暂无待审批 OA 单据", "网页哨兵捕获到新 OA 流程后将自动推送 Diff 卡片与必填表单")
+				opsEmptyState(pal, "check-circle", "暂无待审批 OA 单据", "网页哨兵捕获到新 OA 流程后将自动推送 Diff 卡片与必填表单")
 				return
 			}
 
-			ui.Column(c).WidthPercent(100).Gap(10).Children(func() {
+			ui.Column().Style(style.Width(style.Percent(100)), style.Gap(10)).Children(func() {
 				for _, oa := range oas {
 					oa := oa
 					isPending := oa.Status == "" || strings.EqualFold(oa.Status, "pending")
@@ -623,54 +593,48 @@ func (p *Page) renderSentinel(c *ui.Context, pal theme.Palette, svc ui.Services)
 					formErr := formErrCopy[oa.ID]
 					origins := originCopy[oa.ID]
 
-					ui.Column(c).
+					ui.Column().
 						Key("sen-oa-"+oa.ID).
-						WidthPercent(100).
-						MinWidth(0).
-						Radius(9).
-						Background(pal.CardActive).
-						Border(1, condColor(isPending, pal.Orange, pal.Border)).
-						Padding(11, 13).
-						Gap(8).
+						Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Radius(9), style.Background(pal.CardActive), style.BorderWidth(1), style.BorderColor(condColor(isPending, pal.Orange, pal.Border)), style.Padding(11, 13), style.Gap(8)).
 						Children(func() {
 							// Card Header
-							ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-								opsStatusBadge(c, pal, nonEmpty(oa.Status, "pending"))
+							ui.Row().Style(style.Width(style.Percent(100)), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+								opsStatusBadge(pal, nonEmpty(oa.Status, "pending"))
 								if oa.AutonomyLevel != "" {
-									opsPill(c, pal, oa.AutonomyLevel, pal.VioletSoft, pal.Violet)
+									opsPill(pal, oa.AutonomyLevel, pal.VioletSoft, pal.Violet)
 								}
 								if oa.ConnectorName != "" || oa.Source != "" {
-									opsPill(c, pal, nonEmpty(oa.ConnectorName, oa.Source), pal.BlueSoft, pal.Blue)
+									opsPill(pal, nonEmpty(oa.ConnectorName, oa.Source), pal.BlueSoft, pal.Blue)
 								}
-								ui.Text(c, nonEmpty(oa.Title, oa.ID)).FontSize(13.5).Bold().TextColor(pal.Ink).Grow(1).MinWidth(120).SingleLine().Ellipsis("…")
-								ui.Text(c, formatCompactTime(oa.CreatedAt)).Font("monospace").FontSize(11).TextColor(pal.Subtle)
+								ui.Text(nonEmpty(oa.Title, oa.ID)).Style(style.FontSize(13.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(120), style.SingleLine(true), style.Ellipsis("…"))
+								ui.Text(formatCompactTime(oa.CreatedAt)).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Subtle))
 							})
 
 							if oa.Summary != "" {
-								ui.Text(c, oa.Summary).FontSize(12).TextColor(pal.Muted).Wrap()
+								ui.Text(oa.Summary).Style(style.FontSize(12), style.TextColor(pal.Muted))
 							}
 
 							// Triggered Redlines
 							if len(oa.TriggeredRedlines) > 0 {
-								ui.Row(c).WidthPercent(100).Wrap().Gap(5).Children(func() {
+								ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(5)).Children(func() {
 									for _, rl := range oa.TriggeredRedlines {
-										opsPill(c, pal, "红线: "+rl, pal.RedSoft, pal.Red)
+										opsPill(pal, "红线: "+rl, pal.RedSoft, pal.Red)
 									}
 								})
 							}
 
 							// Structured Key-Value Detail Fields
 							if len(oa.DetailFields) > 0 {
-								ui.Row(c).WidthPercent(100).Wrap().Gap(6).Children(func() {
+								ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(6)).Children(func() {
 									keys := make([]string, 0, len(oa.DetailFields))
 									for k := range oa.DetailFields {
 										keys = append(keys, k)
 									}
 									sort.Strings(keys)
 									for _, k := range keys {
-										ui.Row(c).Radius(6).Background(pal.WellBg).Border(1, pal.Border).Padding(4, 8).Gap(5).Children(func() {
-											ui.Text(c, k+":").FontSize(11).Bold().TextColor(pal.Muted)
-											ui.Text(c, oa.DetailFields[k]).Font("monospace").FontSize(11).TextColor(pal.Ink)
+										ui.Row().Style(style.Radius(6), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Padding(4, 8), style.Gap(5)).Children(func() {
+											ui.Text(k+":").Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(pal.Muted))
+											ui.Text(oa.DetailFields[k]).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Ink))
 										})
 									}
 								})
@@ -678,7 +642,7 @@ func (p *Page) renderSentinel(c *ui.Context, pal theme.Palette, svc ui.Services)
 
 							// Color-Coded OA Diff Block (- red / + emerald)
 							if strings.TrimSpace(oa.DetailBody) != "" {
-								renderSentinelDiffBlock(c, pal, "sen-oa-diff-"+oa.ID, oa.DetailBody)
+								renderSentinelDiffBlock(pal, "sen-oa-diff-"+oa.ID, oa.DetailBody)
 							}
 
 							// Interactive OA Form Dropdowns (1:1 with DecisionCard.tsx form_fields!)
@@ -696,40 +660,33 @@ func (p *Page) renderSentinel(c *ui.Context, pal theme.Palette, svc ui.Services)
 								}
 								p.mu.Unlock()
 
-								ui.Column(c).
+								ui.Column().
 									Key("sen-oa-form-"+oa.ID).
-									WidthPercent(100).
-									Radius(8).
-									Background(pal.WellBg).
-									Border(1, pal.Border).
-									Padding(9, 11).
-									Gap(8).
+									Style(style.Width(style.Percent(100)), style.Radius(8), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Padding(9, 11), style.Gap(8)).
 									Children(func() {
-										ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Children(func() {
-											opsIcon(c, "sliders", 12.5, pal.Orange)
-											ui.Text(c, "审批表单字段（将回填至企业 OA 页面）").FontSize(11.5).Bold().TextColor(pal.Ink)
+										ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(6)).Children(func() {
+											opsIcon("sliders", 12.5, pal.Orange)
+											ui.Text("审批表单字段（将回填至企业 OA 页面）").Style(style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink))
 										})
-										ui.Row(c).WidthPercent(100).Wrap().Gap(10).Children(func() {
+										ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(10)).Children(func() {
 											for _, fld := range fields {
 												fld := fld
 												val := curVals[fld.Key]
 												origin := origins[fld.Key]
-												ui.Column(c).
+												ui.Column().
 													Key("sen-oa-fld-"+oa.ID+"-"+fld.Key).
-													Grow(1).
-													MinWidth(condFloat(compact, 180, 210)).
-													Gap(4).
+													Style(style.Grow(1), style.MinWidth(condFloat(compact, 180, 210)), style.Gap(4)).
 													Children(func() {
-														ui.Row(c).WidthPercent(100).Gap(5).AlignItems(ui.Center).Children(func() {
+														ui.Row().Style(style.Width(style.Percent(100)), style.Gap(5), style.Align(style.Center)).Children(func() {
 															lbl := nonEmpty(fld.Label, fld.Key)
 															if fld.Required {
 																lbl += " *"
 															}
-															ui.Text(c, lbl).FontSize(11.5).Bold().TextColor(condColor(fld.Required && strings.TrimSpace(val) == "", pal.Red, pal.Ink)).SingleLine()
+															ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(condColor(fld.Required && strings.TrimSpace(val) == "", pal.Red, pal.Ink)), style.SingleLine(true))
 															if origin == "ai" {
-																opsPill(c, pal, "识海预选", pal.EmeraldSoft, pal.Emerald)
+																opsPill(pal, "识海预选", pal.EmeraldSoft, pal.Emerald)
 															} else if origin == "page" {
-																opsPill(c, pal, "原页已选", pal.CardBg, pal.Muted)
+																opsPill(pal, "原页已选", pal.CardBg, pal.Muted)
 															}
 														})
 														if len(fld.Options) > 0 || fld.Kind == "select" || fld.Kind == "radio" {
@@ -738,7 +695,7 @@ func (p *Page) renderSentinel(c *ui.Context, pal theme.Palette, svc ui.Services)
 																opts = append(opts, opsSelectOption{Value: o, Label: o})
 															}
 															opsSelect(
-																c, pal,
+																pal,
 																"sen-oa-sel-"+oa.ID+"-"+fld.Key,
 																&val,
 																nonEmpty(fld.Placeholder, "请选择 "+nonEmpty(fld.Label, fld.Key)),
@@ -756,29 +713,47 @@ func (p *Page) renderSentinel(c *ui.Context, pal theme.Palette, svc ui.Services)
 																		delete(p.sentinel.oaFormErrors, oa.ID)
 																	}
 																	p.mu.Unlock()
+																	p.bump()
 																},
 															)
 														} else {
-															opsTextInput(c, pal, "sen-oa-in-"+oa.ID+"-"+fld.Key, &val, nonEmpty(fld.Placeholder, "输入 "+nonEmpty(fld.Label, fld.Key))).WidthPercent(100)
-															if val != curVals[fld.Key] {
-																p.mu.Lock()
-																p.sentinel.oaFormValues[oa.ID][fld.Key] = val
-																p.mu.Unlock()
-															}
+															oaID := oa.ID
+															fldKey := fld.Key
+															opsTextInputOpts(
+																pal,
+																"sen-oa-in-"+oaID+"-"+fldKey,
+																&val,
+																nonEmpty(fld.Placeholder, "输入 "+nonEmpty(fld.Label, fldKey)),
+																func(next string) {
+																	p.mu.Lock()
+																	if p.sentinel.oaFormValues == nil {
+																		p.sentinel.oaFormValues = make(map[string]map[string]string)
+																	}
+																	if p.sentinel.oaFormValues[oaID] == nil {
+																		p.sentinel.oaFormValues[oaID] = make(map[string]string)
+																	}
+																	p.sentinel.oaFormValues[oaID][fldKey] = next
+																	if p.sentinel.oaFormErrors != nil {
+																		delete(p.sentinel.oaFormErrors, oaID)
+																	}
+																	p.mu.Unlock()
+																},
+																nil,
+															).Style(style.Width(style.Percent(100)))
 														}
 													})
 											}
 										})
 										if formErr != "" {
-											ui.Text(c, formErr).FontSize(11.5).Bold().TextColor(pal.Red).Wrap()
+											ui.Text(formErr).Style(style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(pal.Red))
 										}
 									})
 							}
 
 							if oa.Recommendation != "" {
-								ui.Row(c).WidthPercent(100).Radius(7).Background(pal.BlueSoft).Padding(7, 10).Gap(6).AlignItems(ui.Center).Children(func() {
-									opsIcon(c, "sparkles", 13, pal.Blue)
-									ui.Text(c, "AI 建议: "+oa.Recommendation).FontSize(11.5).TextColor(pal.Blue).Wrap().Grow(1).MinWidth(0)
+								ui.Row().Style(style.Width(style.Percent(100)), style.Radius(7), style.Background(pal.BlueSoft), style.Padding(7, 10), style.Gap(6), style.Align(style.Center)).Children(func() {
+									opsIcon("sparkles", 13, pal.Blue)
+									ui.Text("AI 建议: "+oa.Recommendation).Style(style.FontSize(11.5), style.TextColor(pal.Blue), style.Grow(1), style.MinWidth(0))
 								})
 							}
 
@@ -807,42 +782,44 @@ func (p *Page) renderSentinel(c *ui.Context, pal theme.Palette, svc ui.Services)
 											}
 											p.sentinel.oaFormErrors[oa.ID] = "请先选择必填字段: " + strings.Join(missing, "、")
 											p.mu.Unlock()
-											svc.Invalidate()
+											p.bump()
 											return
 										}
 									}
 								}
-								p.actOnSentinelOA(oa.ID, action, optID, reason, formVals, svc)
+								p.actOnSentinelOA(oa.ID, action, optID, reason, formVals)
 							}
 
-							ui.Row(c).WidthPercent(100).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(8), style.Align(style.Center)).Children(func() {
 								if oa.SourceURL != "" && p.cb.OnOpenWebViewer != nil {
-									srcBtn := opsButton(c, pal, "sen-oa-src-"+oa.ID, "external-link", "查看原页面", false, false)
-									if srcBtn.Clicked() {
+									srcBtn := opsButton(pal, "sen-oa-src-"+oa.ID, "external-link", "查看原页面", false, false)
+									srcBtn.OnClick(func() {
 										p.openWebViewer(oa.Title, oa.SourceURL)
-									}
+									})
 								}
-								ui.Box(c).Grow(1)
+								ui.Box().Style(style.Grow(1))
 								if isPending {
-									reason := strings.TrimSpace(p.sentinel.oaReasonBuf)
 									if len(oa.Options) > 0 {
 										for _, opt := range oa.Options {
 											opt := opt
 											isPrimary := opt.ID == oa.RecommendedOptionID
-											actBtn := opsButton(c, pal, "sen-oa-opt-"+oa.ID+"-"+opt.ID, "check", nonEmpty(opt.Label, opt.ID), isPrimary, busy)
-											if actBtn.Clicked() {
+											actBtn := opsButton(pal, "sen-oa-opt-"+oa.ID+"-"+opt.ID, "check", nonEmpty(opt.Label, opt.ID), isPrimary, busy)
+											actBtn.OnClick(func() {
+												reason := strings.TrimSpace(p.sentinel.oaReasonBuf)
 												submitWithValidation("approve", opt.ID, reason)
-											}
+											})
 										}
 									} else {
-										okBtn := opsButton(c, pal, "sen-oa-approve-"+oa.ID, "check", "批准 OA", true, busy)
-										if okBtn.Clicked() {
+										okBtn := opsButton(pal, "sen-oa-approve-"+oa.ID, "check", "批准 OA", true, busy)
+										okBtn.OnClick(func() {
+											reason := strings.TrimSpace(p.sentinel.oaReasonBuf)
 											submitWithValidation("approve", "", nonEmpty(reason, "LGTM"))
-										}
-										rejBtn := opsDangerButton(c, pal, "sen-oa-reject-"+oa.ID, "x", "驳回 OA", busy)
-										if rejBtn.Clicked() {
+										})
+										rejBtn := opsDangerButton(pal, "sen-oa-reject-"+oa.ID, "x", "驳回 OA", busy)
+										rejBtn.OnClick(func() {
+											reason := strings.TrimSpace(p.sentinel.oaReasonBuf)
 											submitWithValidation("reject", "", nonEmpty(reason, "rejected"))
-										}
+										})
 									}
 								}
 							})
@@ -854,20 +831,20 @@ func (p *Page) renderSentinel(c *ui.Context, pal theme.Palette, svc ui.Services)
 
 	renderEventsCard := func() {
 		filteredEvents := filterSentinelEvents(events, evFilter)
-		opsCardCompact(c, pal, "sen-events-card", compact, func() {
-			opsSectionHeaderCompact(c, pal, "activity", "网页监控事件流", fmt.Sprintf("显示 %d / %d 条变更", len(filteredEvents), len(events)), compact, func() {
+		opsCardCompact(pal, "sen-events-card", compact, func() {
+			opsSectionHeaderCompact(pal, "activity", "网页监控事件流", fmt.Sprintf("显示 %d / %d 条变更", len(filteredEvents), len(events)), compact, func() {
 				if len(events) > 0 {
-					clrBtn := opsDangerButton(c, pal, "sen-clear-events", "trash", "清空事件", busy)
-					if clrBtn.Clicked() {
-						p.clearSentinelEvents(svc)
-					}
+					clrBtn := opsDangerButton(pal, "sen-clear-events", "trash", "清空事件", busy)
+					clrBtn.OnClick(func() {
+						p.clearSentinelEvents()
+					})
 				}
 			})
 
 			// Source Filter Pills (WebSentinelPage.tsx)
 			if !compact && len(events) > 0 {
-				ui.Row(c).WidthPercent(100).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-					opsSegmentedWell(c, pal, "sen-ev-filter-well", func() {
+				ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
+					opsSegmentedWell(pal, "sen-ev-filter-well", func() {
 						for _, f := range []struct{ id, label string }{
 							{"all", "全部"},
 							{"oa", "OA / 审批"},
@@ -876,53 +853,48 @@ func (p *Page) renderSentinel(c *ui.Context, pal theme.Palette, svc ui.Services)
 							{"auth", "登录预警"},
 						} {
 							f := f
-							seg := opsSegItem(c, pal, "sen-evf-"+f.id, f.label, evFilter == f.id)
-							if seg.Clicked() {
+							seg := opsSegItem(pal, "sen-evf-"+f.id, f.label, evFilter == f.id)
+							seg.OnClick(func() {
 								p.mu.Lock()
 								p.sentinel.eventFilter = f.id
 								p.mu.Unlock()
-							}
+								p.bump()
+							})
 						}
 					})
 				})
 			}
 
 			if len(filteredEvents) == 0 {
-				opsEmptyState(c, pal, "activity", "暂无监控事件", "浏览器哨兵捕获到页面或接口 Diff 后将在此实时展示")
+				opsEmptyState(pal, "activity", "暂无监控事件", "浏览器哨兵捕获到页面或接口 Diff 后将在此实时展示")
 				return
 			}
 
-			ui.Column(c).WidthPercent(100).Gap(7).Children(func() {
+			ui.Column().Style(style.Width(style.Percent(100)), style.Gap(7)).Children(func() {
 				for _, ev := range filteredEvents {
 					ev := ev
-					ui.Column(c).
+					ui.Column().
 						Key("sen-ev-"+ev.ID).
-						WidthPercent(100).
-						MinWidth(0).
-						Radius(8).
-						Background(pal.CardActive).
-						Border(1, condColor(ev.AuthExpired, pal.Red, pal.Border)).
-						Padding(9, 11).
-						Gap(5).
+						Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Radius(8), style.Background(pal.CardActive), style.BorderWidth(1), style.BorderColor(condColor(ev.AuthExpired, pal.Red, pal.Border)), style.Padding(9, 11), style.Gap(5)).
 						Children(func() {
-							ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-								opsPill(c, pal, nonEmpty(ev.Source, "web"), pal.BlueSoft, pal.Blue)
+							ui.Row().Style(style.Width(style.Percent(100)), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+								opsPill(pal, nonEmpty(ev.Source, "web"), pal.BlueSoft, pal.Blue)
 								if ev.AuthExpired {
-									opsPill(c, pal, "登录态过期", pal.RedSoft, pal.Red)
+									opsPill(pal, "登录态过期", pal.RedSoft, pal.Red)
 								}
-								ui.Text(c, nonEmpty(ev.RuleName, ev.PageTitle, ev.ID)).FontSize(12).Bold().TextColor(pal.Ink).Grow(1).MinWidth(100).SingleLine().Ellipsis("…")
-								ui.Text(c, formatCompactTime(ev.Timestamp)).Font("monospace").FontSize(10.5).TextColor(pal.Subtle)
+								ui.Text(nonEmpty(ev.RuleName, ev.PageTitle, ev.ID)).Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(100), style.SingleLine(true), style.Ellipsis("…"))
+								ui.Text(formatCompactTime(ev.Timestamp)).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Subtle))
 							})
 							if ev.Summary != "" {
-								ui.Text(c, ev.Summary).FontSize(11.5).TextColor(pal.Muted).Wrap()
+								ui.Text(ev.Summary).Style(style.FontSize(11.5), style.TextColor(pal.Muted))
 							}
 							if ev.Diff.Before != "" || ev.Diff.After != "" {
-								ui.Column(c).WidthPercent(100).Radius(6).Background(pal.WellBg).Padding(5, 8).Gap(2).Children(func() {
+								ui.Column().Style(style.Width(style.Percent(100)), style.Radius(6), style.Background(pal.WellBg), style.Padding(5, 8), style.Gap(2)).Children(func() {
 									if ev.Diff.Before != "" {
-										ui.Text(c, "- "+ev.Diff.Before).Font("monospace").FontSize(11).TextColor(pal.Red).Wrap()
+										ui.Text("- "+ev.Diff.Before).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Red))
 									}
 									if ev.Diff.After != "" {
-										ui.Text(c, "+ "+ev.Diff.After).Font("monospace").FontSize(11).TextColor(pal.Emerald).Wrap()
+										ui.Text("+ "+ev.Diff.After).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Emerald))
 									}
 								})
 							}
@@ -933,81 +905,83 @@ func (p *Page) renderSentinel(c *ui.Context, pal theme.Palette, svc ui.Services)
 	}
 
 	renderSeriesCard := func() {
-		opsCardCompact(c, pal, "sen-series-card", compact, func() {
-			opsSectionHeaderCompact(c, pal, "bolt", "价格与指标追踪序列", fmt.Sprintf("共 %d 条追踪项", len(series)), compact, nil)
+		opsCardCompact(pal, "sen-series-card", compact, func() {
+			opsSectionHeaderCompact(pal, "bolt", "价格与指标追踪序列", fmt.Sprintf("共 %d 条追踪项", len(series)), compact, nil)
+			if p.sentinel.priceSearchSig == nil {
+				p.sentinel.priceSearchSig = ui.NewSignal(p.sentinel.priceSearch).OwnedWrite()
+			} else if p.sentinel.priceSearchSig.Peek() != p.sentinel.priceSearch {
+				p.sentinel.priceSearchSig.Set(p.sentinel.priceSearch)
+			}
+			priceSig := p.sentinel.priceSearchSig
 			if !compact && len(series) > 1 {
-				opsTextInput(c, pal, "sen-price-search", &p.sentinel.priceSearch, "筛选商品标题或店铺…").WidthPercent(100)
+				opsTextInputSig(pal, "sen-price-search", priceSig, &p.sentinel.priceSearch, "筛选商品标题或店铺…", nil, nil).Style(style.Width(style.Percent(100)))
 			}
-			q := strings.ToLower(strings.TrimSpace(p.sentinel.priceSearch))
-			var filteredSeries []api.WebSentinelTrackedSeries
-			for _, s := range series {
-				if q != "" && !strings.Contains(strings.ToLower(s.Title+" "+s.Shop+" "+s.Key), q) {
-					continue
+			ui.Dynamic(func() {
+				q := strings.ToLower(strings.TrimSpace(priceSig.Get()))
+				var filteredSeries []api.WebSentinelTrackedSeries
+				for _, s := range series {
+					if q != "" && !strings.Contains(strings.ToLower(s.Title+" "+s.Shop+" "+s.Key), q) {
+						continue
+					}
+					filteredSeries = append(filteredSeries, s)
 				}
-				filteredSeries = append(filteredSeries, s)
-			}
-			if len(filteredSeries) == 0 {
-				opsEmptyState(c, pal, "bolt", "暂无价格追踪序列", "在网页哨兵扩展中勾选商品价格或指标即可自动追踪历史走势")
-				return
-			}
-			ui.Column(c).WidthPercent(100).Gap(9).Children(func() {
-				for _, s := range filteredSeries {
-					s := s
-					deltaCol := pal.Muted
-					sparkCol := pal.Orange
-					if s.DeltaPercent < 0 {
-						deltaCol = pal.Emerald
-						sparkCol = pal.Emerald
-					} else if s.DeltaPercent > 0 {
-						deltaCol = pal.Red
-						sparkCol = pal.Red
-					}
-					vals := make([]float64, 0, len(s.Points))
-					for _, pt := range s.Points {
-						vals = append(vals, pt.Value)
-					}
-					if len(vals) == 0 && s.CurrentValue > 0 {
-						vals = []float64{s.CurrentValue}
-					}
+				if len(filteredSeries) == 0 {
+					opsEmptyState(pal, "bolt", "暂无价格追踪序列", "在网页哨兵扩展中勾选商品价格或指标即可自动追踪历史走势")
+					return
+				}
+				ui.Column().Style(style.Width(style.Percent(100)), style.Gap(9)).Children(func() {
+					for _, s := range filteredSeries {
+						s := s
+						deltaCol := pal.Muted
+						sparkCol := pal.Orange
+						if s.DeltaPercent < 0 {
+							deltaCol = pal.Emerald
+							sparkCol = pal.Emerald
+						} else if s.DeltaPercent > 0 {
+							deltaCol = pal.Red
+							sparkCol = pal.Red
+						}
+						vals := make([]float64, 0, len(s.Points))
+						for _, pt := range s.Points {
+							vals = append(vals, pt.Value)
+						}
+						if len(vals) == 0 && s.CurrentValue > 0 {
+							vals = []float64{s.CurrentValue}
+						}
 
-					ui.Column(c).
-						Key("sen-ser-"+s.Key).
-						WidthPercent(100).
-						MinWidth(0).
-						Radius(9).
-						Background(pal.CardActive).
-						Border(1, condColor(s.IsAllTimeLow, pal.Emerald, pal.Border)).
-						Padding(10, 12).
-						Gap(7).
-						Children(func() {
-							ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-								ui.Text(c, nonEmpty(s.Title, s.Key)).FontSize(12.5).Bold().TextColor(pal.Ink).Grow(1).MinWidth(100).SingleLine().Ellipsis("…")
-								if s.IsAllTimeLow {
-									opsPill(c, pal, "破史低 · 历史新低", pal.EmeraldSoft, pal.Emerald)
-								}
-								if s.Shop != "" {
-									opsPill(c, pal, s.Shop, pal.WellBg, pal.Muted)
-								}
+						ui.Column().
+							Key("sen-ser-"+s.Key).
+							Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Radius(9), style.Background(pal.CardActive), style.BorderWidth(1), style.BorderColor(condColor(s.IsAllTimeLow, pal.Emerald, pal.Border)), style.Padding(10, 12), style.Gap(7)).
+							Children(func() {
+								ui.Row().Style(style.Width(style.Percent(100)), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+									ui.Text(nonEmpty(s.Title, s.Key)).Style(style.FontSize(12.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(100), style.SingleLine(true), style.Ellipsis("…"))
+									if s.IsAllTimeLow {
+										opsPill(pal, "破史低 · 历史新低", pal.EmeraldSoft, pal.Emerald)
+									}
+									if s.Shop != "" {
+										opsPill(pal, s.Shop, pal.WellBg, pal.Muted)
+									}
+								})
+								opsSparkline(pal, "sen-spark-"+s.Key, vals, sparkCol, 46)
+								ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(8), style.Align(style.Center)).Children(func() {
+									ui.Textf("%s%.2f", s.Unit, s.CurrentValue).Style(style.Font("monospace"), style.FontSize(16), style.FontWeight(style.Bold), style.TextColor(pal.Orange))
+									ui.Textf("%+.1f%%", s.DeltaPercent).Style(style.Font("monospace"), style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(deltaCol))
+									ui.Textf("区间 %.2f ~ %.2f (%d 点)", s.MinValue, s.MaxValue, len(s.Points)).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Muted), style.Grow(1), style.MinWidth(100), style.SingleLine(true), style.Ellipsis("…"))
+									delBtn := opsDangerButton(pal, "sen-del-ser-"+s.Key, "trash", "移除追踪", busy)
+									delBtn.OnClick(func() {
+										p.deleteSentinelSeries(s.Key)
+									})
+								})
 							})
-							opsSparkline(c, pal, "sen-spark-"+s.Key, vals, sparkCol, 46)
-							ui.Row(c).WidthPercent(100).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, fmt.Sprintf("%s%.2f", s.Unit, s.CurrentValue)).Font("monospace").FontSize(16).Bold().TextColor(pal.Orange)
-								ui.Text(c, fmt.Sprintf("%+.1f%%", s.DeltaPercent)).Font("monospace").FontSize(11.5).Bold().TextColor(deltaCol)
-								ui.Text(c, fmt.Sprintf("区间 %.2f ~ %.2f (%d 点)", s.MinValue, s.MaxValue, len(s.Points))).Font("monospace").FontSize(10.5).TextColor(pal.Muted).Grow(1).MinWidth(100).SingleLine().Ellipsis("…")
-								delBtn := opsDangerButton(c, pal, "sen-del-ser-"+s.Key, "trash", "移除追踪", busy)
-								if delBtn.Clicked() {
-									p.deleteSentinelSeries(s.Key, svc)
-								}
-							})
-						})
-				}
+					}
+				})
 			})
 		})
 	}
 
 	// Compact Sidecar mode surfaces Pending OA Diff cards immediately above the fold
 	if compact {
-		ui.Column(c).WidthPercent(100).MinWidth(0).Gap(10).Children(func() {
+		ui.Column().Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Gap(10)).Children(func() {
 			renderOACard()
 			renderEventsCard()
 			renderSeriesCard()
@@ -1027,29 +1001,23 @@ func (p *Page) renderSentinel(c *ui.Context, pal theme.Palette, svc ui.Services)
 	default:
 		// "overview": Full command workbench with OA Diff & Dropdowns + Bridge + Events/Prices split
 		renderOACard()
-		ui.Row(c).WidthPercent(100).Wrap().Gap(12).AlignItems(ui.Start).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(340).Children(renderEventsCard)
-			ui.Column(c).Grow(1).MinWidth(340).Children(renderSeriesCard)
+		ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(12), style.Align(style.Start)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.MinWidth(340)).Children(renderEventsCard)
+			ui.Column().Style(style.Grow(1), style.MinWidth(340)).Children(renderSeriesCard)
 		})
 		renderBridgeCard()
 	}
 }
 
-func renderSentinelDiffBlock(c *ui.Context, pal theme.Palette, key, body string) {
+func renderSentinelDiffBlock(pal theme.Palette, key, body string) {
 	lines := strings.Split(strings.TrimRight(body, "\n"), "\n")
-	ui.Column(c).
+	ui.Column().
 		Key(key).
-		WidthPercent(100).
-		Radius(8).
-		Background(pal.CodeBg).
-		Border(1, pal.CodeBorder).
-		Padding(8, 10).
-		Gap(2).
-		Clip().
+		Style(style.Width(style.Percent(100)), style.Radius(8), style.Background(pal.CodeBg), style.BorderWidth(1), style.BorderColor(pal.CodeBorder), style.Padding(8, 10), style.Gap(2), style.Overflow(style.Clip)).
 		Children(func() {
 			for i, line := range lines {
 				trimmed := strings.TrimSpace(line)
-				rowBg := ui.Color{}
+				rowBg := style.Color{}
 				fg := pal.Ink
 				if strings.HasPrefix(trimmed, "-") {
 					rowBg = pal.RedSoft
@@ -1061,12 +1029,13 @@ func renderSentinelDiffBlock(c *ui.Context, pal theme.Palette, key, body string)
 					rowBg = pal.BlueSoft
 					fg = pal.Blue
 				}
-				r := ui.Row(c).Key(fmt.Sprintf("%s-l-%d", key, i)).WidthPercent(100).Padding(2, 6).Radius(4)
-				if rowBg != (ui.Color{}) {
-					r.Background(rowBg)
+				rAttrs := []style.Attr{style.Width(style.Percent(100)), style.Padding(2, 6), style.Radius(4)}
+				if rowBg != (style.Color{}) {
+					rAttrs = append(rAttrs, style.Background(rowBg))
 				}
+				r := ui.Row().Key(fmt.Sprintf("%s-l-%d", key, i)).Style(rAttrs...)
 				r.Children(func() {
-					ui.Text(c, line).Font("monospace").FontSize(11.5).TextColor(fg).Wrap().Grow(1).MinWidth(0)
+					ui.Text(line).Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(fg), style.Grow(1), style.MinWidth(0))
 				})
 			}
 		})

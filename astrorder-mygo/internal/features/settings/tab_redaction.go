@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -75,7 +76,7 @@ func (p *Page) initRedactionDefaults() {
 	}
 }
 
-func (p *Page) loadRedactionAsync(svc ui.Services) {
+func (p *Page) loadRedactionAsync() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -120,7 +121,7 @@ func (p *Page) loadRedactionAsync(svc ui.Services) {
 			p.inbox.hasRedactionEvs = true
 		}
 		p.mu.Unlock()
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
@@ -151,15 +152,17 @@ func (p *Page) drainRedactionLocked() {
 	}
 }
 
-func (p *Page) saveRedactionAsync(cfg api.BrowserRedactionConfig, svc ui.Services) {
+func (p *Page) saveRedactionAsync(cfg api.BrowserRedactionConfig) {
 	if p.client == nil {
 		p.redaction.cfg = cfg
 		p.setTabStatus(state.SettingsTabRedaction, "", "隐私脱敏配置已更新")
+		p.bumpUI()
 		return
 	}
 	p.mu.Lock()
 	p.inbox.tabBusy[state.SettingsTabRedaction] = true
 	p.mu.Unlock()
+	p.bumpUI()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -177,7 +180,7 @@ func (p *Page) saveRedactionAsync(cfg api.BrowserRedactionConfig, svc ui.Service
 		if err == nil {
 			p.pushToast("隐私脱敏配置已保存", state.ToastSuccess)
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
@@ -248,9 +251,10 @@ func localRedactPreview(sample string, cfg api.BrowserRedactionConfig) api.Brows
 	return res
 }
 
-func (p *Page) testRedactionAsync(text, host string, cfg api.BrowserRedactionConfig, svc ui.Services) {
+func (p *Page) testRedactionAsync(text, host string, cfg api.BrowserRedactionConfig) {
 	p.redaction.testResult = localRedactPreview(text, cfg)
 	p.redaction.hasTested = true
+	p.bumpUI()
 
 	if p.client == nil {
 		return
@@ -268,7 +272,7 @@ func (p *Page) testRedactionAsync(text, host string, cfg api.BrowserRedactionCon
 			p.inbox.hasRedactionTest = true
 			p.mu.Unlock()
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
@@ -282,113 +286,108 @@ func countEnabledBuiltinRules(r api.RedactionBuiltinRules) int {
 	return n
 }
 
-func (p *Page) renderRedactionTab(c *ui.Context, pal theme.Palette, svc ui.Services) {
+func (p *Page) renderRedactionTab(pal theme.Palette) {
 	cfg := &p.redaction.cfg
 	busy, _, _ := p.tabMeta(state.SettingsTabRedaction)
 	st := tokensFor(pal)
 
 	// 1:1 WebView heading (BrowserRedactionPage.tsx)
-	settingsPageHeading(c, pal, "隐私脱敏", "每张发给模型的浏览器截图、页面快照与文档沙箱都在本机完成敏感词替换，原文绝不外泄", busy, func() {
-		if next, changed := braunSegmented(c, pal, "redact-view-seg", []segOption{
+	settingsPageHeading(pal, "隐私脱敏", "每张发给模型的浏览器截图、页面快照与网页哨兵采集内容都在本机完成敏感词替换，原文绝不外泄", busy, func() {
+		braunSegmented(pal, "redact-view-seg", []segOption{
 			{Value: "all", Label: "全部"},
 			{Value: "stats", Label: "脱敏统计"},
 			{Value: "rules", Label: "规则与词库"},
-		}, p.redaction.viewMode); changed {
+		}, p.redaction.viewMode, func(next string) {
 			p.redaction.viewMode = next
-		}
-		if braunButton(c, pal, "redact-save-btn", btnPrimary, "check", "保存脱敏配置", false).Clicked() {
-			p.saveRedactionAsync(*cfg, svc)
-		}
+			p.bumpUI()
+		})
+		braunButton(pal, "redact-save-btn", btnPrimary, "check", "保存脱敏配置", false).OnClick(func() {
+			p.saveRedactionAsync(*cfg)
+		})
 	})
 
 	showStats := p.redaction.viewMode == "all" || p.redaction.viewMode == "stats"
 	showRules := p.redaction.viewMode == "all" || p.redaction.viewMode == "rules"
 
 	// 1. Hero Overview Card ("没让模型看到的" + master toggle + key counters)
-	braunCard(c, pal, "redact-hero-card", "没让模型看到的", "本地零泄露拦截总览 · 开启后自动遮罩浏览器截图、DOM 快照与文档沙箱中的高敏信息", func() {
+	braunCard(pal, "redact-hero-card", "没让模型看到的", "本地零泄露拦截总览 · 开启后自动遮罩浏览器截图、DOM 快照与网页哨兵中的高敏信息", func() {
 		statusLbl := "已停用"
 		dot := pal.Subtle
 		if cfg.Enabled {
 			statusLbl = "保护中"
 			dot = st.okFg
 		}
-		braunPill(c, st.inputBg, dot, pal.Border, &dot, statusLbl)
-		if braunSwitch(c, pal, "redact-master-sw", "启用隐私脱敏总开关", cfg.Enabled, false) {
+		braunPill(st.inputBg, dot, pal.Border, &dot, statusLbl)
+		braunSwitch(pal, "redact-master-sw", "启用隐私脱敏总开关", cfg.Enabled, false, func() {
 			cfg.Enabled = !cfg.Enabled
-			p.saveRedactionAsync(*cfg, svc)
-		}
+			p.saveRedactionAsync(*cfg)
+		})
 	}, func() {
 		if showStats {
 			totalHits := firstNonEmpty(mapString(p.redaction.stats, "redacted_count", "total_hits"), "0")
-			ui.Row(c).FillWidth().Wrap().Gap(10).Children(func() {
-				braunMetricCard(c, pal, "redact-m-hits", "累计拦截脱敏", totalHits+" 次", "未发送至云端模型的敏感片段", st.okFg)
-				braunMetricCard(c, pal, "redact-m-builtin", "已启用内置规则", fmt.Sprintf("%d / 8", countEnabledBuiltinRules(cfg.BuiltinRules)), "凭据与个人隐私 (PII)", st.orangeBar)
-				braunMetricCard(c, pal, "redact-m-custom", "自定义词条", fmt.Sprintf("%d 条", len(cfg.CustomTerms)), fmt.Sprintf("站点规则 %d 条", len(cfg.SiteRules)), pal.Blue)
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(10)).Children(func() {
+				braunMetricCard(pal, "redact-m-hits", "累计拦截脱敏", totalHits+" 次", "未发送至云端模型的敏感片段", st.okFg)
+				braunMetricCard(pal, "redact-m-builtin", "已启用内置规则", fmt.Sprintf("%d / 8", countEnabledBuiltinRules(cfg.BuiltinRules)), "凭据与个人隐私 (PII)", st.orangeBar)
+				braunMetricCard(pal, "redact-m-custom", "自定义词条", fmt.Sprintf("%d 条", len(cfg.CustomTerms)), fmt.Sprintf("站点规则 %d 条", len(cfg.SiteRules)), pal.Blue)
 			})
 		}
 
-		braunRow(c, pal, "redact-scope-row", "生效范围", "选择仅对发往大模型的数据脱敏，或在所有视图全局脱敏", func() {
-			if next, changed := braunSegmented(c, pal, "redact-scope-seg", []segOption{
+		braunRow(pal, "redact-scope-row", "生效范围", "选择仅对发往大模型的数据脱敏，或在所有视图全局脱敏", func() {
+			braunSegmented(pal, "redact-scope-seg", []segOption{
 				{Value: "model_only", Label: "仅对模型"},
 				{Value: "all", Label: "全局脱敏"},
-			}, cfg.Scope); changed {
+			}, cfg.Scope, func(next string) {
 				cfg.Scope = next
-			}
+				p.bumpUI()
+			})
 		})
 
-		braunRow(c, pal, "redact-render-row", "替换呈现方式", "选择敏感信息被替换后的占位形态", func() {
-			if next, changed := braunSegmented(c, pal, "redact-render-seg", []segOption{
+		braunRow(pal, "redact-render-row", "替换呈现方式", "选择敏感信息被替换后的占位形态", func() {
+			braunSegmented(pal, "redact-render-seg", []segOption{
 				{Value: "inline", Label: "行内占位"},
 				{Value: "label", Label: "语义标签"},
 				{Value: "mask", Label: "星号遮罩"},
-			}, cfg.RenderMode); changed {
+			}, cfg.RenderMode, func(next string) {
 				cfg.RenderMode = next
-			}
+				p.bumpUI()
+			})
 		})
 	})
 
 	// 2. 文字替换原理与实时试测 (Live Preview Tester)
 	if showStats {
-		braunCard(c, pal, "redact-preview-card", "文字替换原理与实时试测", "输入测试文本并点击「测试脱敏效果」，即时查看本机替换结果与命中分类（/api/v1/browser/redaction/test）", func() {
-			if braunButton(c, pal, "redact-run-test", btnPrimary, "eye", "测试脱敏效果", false).Clicked() {
-				p.testRedactionAsync(p.redaction.sampleText, strings.TrimSpace(p.redaction.sampleHost), *cfg, svc)
-			}
+		braunCard(pal, "redact-preview-card", "文字替换原理与实时试测", "输入测试文本并点击「测试脱敏效果」，即时查看本机替换结果与命中分类（/api/v1/browser/redaction/test）", func() {
+			braunButton(pal, "redact-run-test", btnPrimary, "eye", "测试脱敏效果", false).OnClick(func() {
+				p.testRedactionAsync(p.redaction.sampleText, strings.TrimSpace(p.redaction.sampleHost), *cfg)
+			})
 		}, func() {
-			braunFieldInput(c, pal, "redact-sample-host", "模拟站点域名（可选）", "oa.company.local", &p.redaction.sampleHost, false)
-			braunTextArea(c, pal, "redact-sample-input", "待测原始文本", "输入包含邮箱、手机号、密钥或自定义词的文本…", &p.redaction.sampleText, 72)
+			braunFieldInput(pal, "redact-sample-host", "模拟站点域名（可选）", "oa.company.local", &p.redaction.sampleHost, false)
+			braunTextArea(pal, "redact-sample-input", "待测原始文本", "输入包含邮箱、手机号、密钥或自定义词的文本…", &p.redaction.sampleText, 72)
 
 			if p.redaction.hasTested {
 				res := p.redaction.testResult
-				ui.Column(c).
+				ui.Column().
 					Key("redact-preview-output").
-					FillWidth().
-					Padding(12).
-					Gap(8).
-					Radius(9).
-					Background(pal.CodeBg).
-					Border(1, pal.CodeBorder).
+					Style(s.Width(s.Fill), s.Padding(12), s.Gap(8), s.Radius(9), s.Background(pal.CodeBg), s.BorderWidth(1), s.BorderColor(pal.CodeBorder)).
 					Children(func() {
-						ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, "脱敏后输出").FontSize(12).Bold().TextColor(pal.Ink)
+						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
+							ui.Text("脱敏后输出").Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(pal.Ink))
 							hitCol := st.okFg
 							if res.HitCount == 0 && !res.Changed {
 								hitCol = pal.Muted
 							}
-							braunPill(c, st.paperBg, hitCol, pal.Border, nil, fmt.Sprintf("命中 %d 处", res.HitCount))
+							braunPill(st.paperBg, hitCol, pal.Border, nil, fmt.Sprintf("命中 %d 处", res.HitCount))
 							cats := make([]string, 0, len(res.ByCategory))
 							for cat := range res.ByCategory {
 								cats = append(cats, cat)
 							}
 							sort.Strings(cats)
 							for _, cat := range cats {
-								braunPill(c, pal.OrangeSoft, st.orangeBar, st.orangeBar, nil, fmt.Sprintf("%s: %d", cat, res.ByCategory[cat]))
+								braunPill(pal.OrangeSoft, st.orangeBar, st.orangeBar, nil, fmt.Sprintf("%s: %d", cat, res.ByCategory[cat]))
 							}
 						})
-						ui.Text(c, firstNonEmpty(res.Redacted, "(空)")).
-							Font("monospace").
-							FontSize(12.5).
-							LineHeight(1.55).
-							TextColor(pal.Ink)
+						ui.Text(firstNonEmpty(res.Redacted, "(空)")).
+							Style(s.Font("monospace"), s.FontSize(12.5), s.LineHeight(1.55), s.TextColor(pal.Ink))
 					})
 			}
 		})
@@ -396,11 +395,13 @@ func (p *Page) renderRedactionTab(c *ui.Context, pal theme.Palette, svc ui.Servi
 
 	if showRules {
 		// 3. 公司数据与自定义词库（「你的词」）
-		braunCard(c, pal, "redact-custom-card", "公司数据与自定义词库（「你的词」）", "添加公司代号、内部项目名、人名或正则表达式规则，命中即替换为语义占位符", nil, func() {
-			ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.End).Children(func() {
-				braunFieldInput(c, pal, "redact-new-pat", "匹配词 / 正则", "如：Project-Orion", &p.redaction.newPattern, false)
-				braunFieldInput(c, pal, "redact-new-lbl", "替换标签（可选）", "PROJECT", &p.redaction.newLabel, false)
-				if braunButton(c, pal, "redact-add-term", btnAccent, "plus", "添加规则", strings.TrimSpace(p.redaction.newPattern) == "").Clicked() {
+		braunCard(pal, "redact-custom-card", "公司数据与自定义词库（「你的词」）", "添加公司代号、内部项目名、人名或正则表达式规则，命中即替换为语义占位符", nil, func() {
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8), s.Align(s.End)).Children(func() {
+				braunFieldInput(pal, "redact-new-pat", "匹配词 / 正则", "如：Project-Orion", &p.redaction.newPattern, false, p.bumpInput)
+				braunFieldInput(pal, "redact-new-lbl", "替换标签（可选）", "PROJECT", &p.redaction.newLabel, false)
+				braunButton(pal, "redact-add-term", btnAccent, "plus", "添加规则", p.bindInputDisabled(func() bool {
+					return strings.TrimSpace(p.redaction.newPattern) == ""
+				})).OnClick(func() {
 					term := api.RedactionCustomTerm{
 						ID:            fmt.Sprintf("term-%d", time.Now().UnixNano()),
 						Pattern:       strings.TrimSpace(p.redaction.newPattern),
@@ -413,64 +414,71 @@ func (p *Page) renderRedactionTab(c *ui.Context, pal theme.Palette, svc ui.Servi
 					cfg.CustomTerms = append(cfg.CustomTerms, term)
 					p.redaction.newPattern = ""
 					p.redaction.newLabel = ""
-					p.saveRedactionAsync(*cfg, svc)
-				}
+					p.saveRedactionAsync(*cfg)
+				})
 			})
 
-			ui.Row(c).FillWidth().Wrap().Gap(10).AlignItems(ui.Center).Children(func() {
-				if next, changed := braunSegmented(c, pal, "redact-new-cat", []segOption{
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(10), s.Align(s.Center)).Children(func() {
+				braunSegmented(pal, "redact-new-cat", []segOption{
 					{Value: "company", Label: "公司"},
 					{Value: "project", Label: "项目"},
 					{Value: "person", Label: "人名"},
 					{Value: "domain", Label: "域名"},
 					{Value: "custom", Label: "自定义"},
-				}, p.redaction.newCategory); changed {
+				}, p.redaction.newCategory, func(next string) {
 					p.redaction.newCategory = next
-				}
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "正则").FontSize(12).TextColor(pal.Muted)
-					if braunSwitch(c, pal, "redact-new-regex", "正则模式", p.redaction.newIsRegex, false) {
+					p.bumpUI()
+				})
+				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.Text("正则").Style(s.FontSize(12), s.TextColor(pal.Muted))
+					braunSwitch(pal, "redact-new-regex", "正则模式", p.redaction.newIsRegex, false, func() {
 						p.redaction.newIsRegex = !p.redaction.newIsRegex
-					}
+						p.bumpUI()
+					})
 				})
 			})
 
 			if len(cfg.CustomTerms) == 0 {
-				ui.Text(c, "尚未添加自定义脱敏规则。").FontSize(12).TextColor(pal.Subtle)
+				ui.Text("尚未添加自定义脱敏规则。").Style(s.FontSize(12), s.TextColor(pal.Subtle))
 			} else {
 				for i := 0; i < len(cfg.CustomTerms); i++ {
 					term := cfg.CustomTerms[i]
-					ui.Row(c).
+					termID := term.ID
+					ui.Row().
 						Key(fmt.Sprintf("redact-term-%d-%s", i, term.ID)).
-						FillWidth().
-						Padding(8, 10).
-						Gap(8).
-						AlignItems(ui.Center).
-						Radius(8).
-						Background(st.inputBg).
-						Border(1, pal.Border).
+						Style(s.Width(s.Fill), s.Padding(8, 10), s.Gap(8), s.Align(s.Center), s.Radius(8), s.Background(st.inputBg), s.BorderWidth(1), s.BorderColor(pal.Border)).
 						Children(func() {
-							ui.Text(c, term.Pattern).Font("monospace").FontSize(12.5).Bold().TextColor(pal.Ink).Grow(1).MinWidth(0)
-							braunPill(c, st.keyBg, pal.Muted, pal.Border, nil, firstNonEmpty(term.Category, "custom"))
+							ui.Text(term.Pattern).Style(s.Font("monospace"), s.FontSize(12.5), s.FontWeight(s.Bold), s.TextColor(pal.Ink), s.Grow(1), s.MinWidth(0))
+							braunPill(st.keyBg, pal.Muted, pal.Border, nil, firstNonEmpty(term.Category, "custom"))
 							if term.IsRegex {
-								braunPill(c, pal.VioletSoft, pal.Violet, pal.Violet, nil, "Regex")
+								braunPill(pal.VioletSoft, pal.Violet, pal.Violet, nil, "Regex")
 							}
-							if braunSwitch(c, pal, "redact-term-en-"+term.ID, "启用规则 "+term.Pattern, term.Enabled, false) {
-								cfg.CustomTerms[i].Enabled = !cfg.CustomTerms[i].Enabled
-								p.saveRedactionAsync(*cfg, svc)
-							}
-							if braunAccessButton(c, pal, "redact-term-del-"+term.ID, btnDanger, "trash", "删除", "删除规则 "+term.Pattern, false).Clicked() {
-								cfg.CustomTerms = append(cfg.CustomTerms[:i], cfg.CustomTerms[i+1:]...)
-								p.saveRedactionAsync(*cfg, svc)
-								return
-							}
+							braunSwitch(pal, "redact-term-en-"+term.ID, "启用规则 "+term.Pattern, term.Enabled, false, func() {
+								for j := range cfg.CustomTerms {
+									if cfg.CustomTerms[j].ID == termID {
+										cfg.CustomTerms[j].Enabled = !cfg.CustomTerms[j].Enabled
+										break
+									}
+								}
+								p.saveRedactionAsync(*cfg)
+							})
+							braunAccessButton(pal, "redact-term-del-"+term.ID, btnDanger, "trash", "删除", "删除规则 "+term.Pattern, false).OnClick(func() {
+								next := make([]api.RedactionCustomTerm, 0, len(cfg.CustomTerms))
+								for _, t := range cfg.CustomTerms {
+									if t.ID != termID {
+										next = append(next, t)
+									}
+								}
+								cfg.CustomTerms = next
+								p.saveRedactionAsync(*cfg)
+							})
 						})
 				}
 			}
 		})
 
 		// 4. 内置机密与个人隐私规则 (2-col clean Braun grid)
-		braunCard(c, pal, "redact-builtin-card", "内置机密与个人隐私规则", "按类别启用或关闭凭据、密钥库值与常见个人隐私 (PII) 自动识别器", nil, func() {
+		braunCard(pal, "redact-builtin-card", "内置机密与个人隐私规则", "按类别启用或关闭凭据、密钥库值与常见个人隐私 (PII) 自动识别器", nil, func() {
 			items := []struct {
 				key   string
 				label string
@@ -485,40 +493,37 @@ func (p *Page) renderRedactionTab(c *ui.Context, pal theme.Palette, svc ui.Servi
 				{"email", "电子邮箱", &cfg.BuiltinRules.Email},
 				{"ip", "内网私有 IP", &cfg.BuiltinRules.PrivateIP},
 			}
-			ui.Row(c).FillWidth().Wrap().Gap(8).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8)).Children(func() {
 				for _, it := range items {
 					it := it
-					ui.Row(c).
+					ui.Row().
 						Key("redact-bi-"+it.key).
-						MinWidth(240).
-						Grow(1).
-						Padding(9, 12).
-						Gap(8).
-						AlignItems(ui.Center).
-						Radius(8).
-						Background(st.inputBg).
-						Border(1, pal.Border).
+						Style(s.MinWidth(240), s.Grow(1), s.Padding(9, 12), s.Gap(8), s.Align(s.Center), s.Radius(8), s.Background(st.inputBg), s.BorderWidth(1), s.BorderColor(pal.Border)).
 						Children(func() {
-							ui.Text(c, it.label).FontSize(12.5).FontWeight(550).TextColor(pal.Ink).Grow(1)
-							if braunSwitch(c, pal, "redact-bi-sw-"+it.key, it.label, *it.val, false) {
+							ui.Text(it.label).Style(s.FontSize(12.5), s.FontWeight(550), s.TextColor(pal.Ink), s.Grow(1))
+							braunSwitch(pal, "redact-bi-sw-"+it.key, it.label, *it.val, false, func() {
 								*it.val = !*it.val
-							}
+								p.bumpUI()
+							})
 						})
 				}
 			})
 		})
 
 		// 5. 站点级脱敏规则 (Site Rules)
-		braunCard(c, pal, "redact-site-card", "站点级脱敏规则", "按域名配置整页遮罩或特定站点启用状态", nil, func() {
-			ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.End).Children(func() {
-				braunFieldInput(c, pal, "redact-site-host", "目标站点匹配 (Host Pattern)", "如：*.internal.corp / oa.company.local", &p.redaction.newSiteHost, false)
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "整页遮罩").FontSize(12).TextColor(pal.Muted)
-					if braunSwitch(c, pal, "redact-site-full", "整页遮罩模式", p.redaction.newSiteFullPage, false) {
+		braunCard(pal, "redact-site-card", "站点级脱敏规则", "按域名配置整页遮罩或特定站点启用状态", nil, func() {
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8), s.Align(s.End)).Children(func() {
+				braunFieldInput(pal, "redact-site-host", "目标站点匹配 (Host Pattern)", "如：*.internal.corp / oa.company.local", &p.redaction.newSiteHost, false, p.bumpInput)
+				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.Text("整页遮罩").Style(s.FontSize(12), s.TextColor(pal.Muted))
+					braunSwitch(pal, "redact-site-full", "整页遮罩模式", p.redaction.newSiteFullPage, false, func() {
 						p.redaction.newSiteFullPage = !p.redaction.newSiteFullPage
-					}
+						p.bumpUI()
+					})
 				})
-				if braunButton(c, pal, "redact-add-site", btnSecondary, "plus", "添加站点", strings.TrimSpace(p.redaction.newSiteHost) == "").Clicked() {
+				braunButton(pal, "redact-add-site", btnSecondary, "plus", "添加站点", p.bindInputDisabled(func() bool {
+					return strings.TrimSpace(p.redaction.newSiteHost) == ""
+				})).OnClick(func() {
 					cfg.SiteRules = append(cfg.SiteRules, api.RedactionSiteRule{
 						ID:           fmt.Sprintf("site-%d", time.Now().UnixNano()),
 						HostPattern:  strings.TrimSpace(p.redaction.newSiteHost),
@@ -527,42 +532,47 @@ func (p *Page) renderRedactionTab(c *ui.Context, pal theme.Palette, svc ui.Servi
 					})
 					p.redaction.newSiteHost = ""
 					p.redaction.newSiteFullPage = false
-					p.saveRedactionAsync(*cfg, svc)
-				}
+					p.saveRedactionAsync(*cfg)
+				})
 			})
 			for i := 0; i < len(cfg.SiteRules); i++ {
 				sr := cfg.SiteRules[i]
-				ui.Row(c).
+				srID := sr.ID
+				ui.Row().
 					Key(fmt.Sprintf("redact-sr-%d-%s", i, sr.ID)).
-					FillWidth().
-					Padding(8, 10).
-					Gap(8).
-					AlignItems(ui.Center).
-					Radius(8).
-					Background(st.inputBg).
-					Border(1, pal.Border).
+					Style(s.Width(s.Fill), s.Padding(8, 10), s.Gap(8), s.Align(s.Center), s.Radius(8), s.Background(st.inputBg), s.BorderWidth(1), s.BorderColor(pal.Border)).
 					Children(func() {
-						ui.Text(c, sr.HostPattern).Font("monospace").FontSize(12).Bold().TextColor(pal.Ink).Grow(1).MinWidth(0)
+						ui.Text(sr.HostPattern).Style(s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(pal.Ink), s.Grow(1), s.MinWidth(0))
 						if sr.FullPageMask {
-							braunPill(c, st.warnBg, st.warnFg, st.warnBorder, nil, "整页遮罩")
+							braunPill(st.warnBg, st.warnFg, st.warnBorder, nil, "整页遮罩")
 						}
-						if braunSwitch(c, pal, "redact-sr-en-"+sr.ID, "启用站点规则 "+sr.HostPattern, sr.Enabled, false) {
-							cfg.SiteRules[i].Enabled = !cfg.SiteRules[i].Enabled
-							p.saveRedactionAsync(*cfg, svc)
-						}
-						if braunAccessButton(c, pal, "redact-sr-del-"+sr.ID, btnDanger, "trash", "删除", "删除站点规则 "+sr.HostPattern, false).Clicked() {
-							cfg.SiteRules = append(cfg.SiteRules[:i], cfg.SiteRules[i+1:]...)
-							p.saveRedactionAsync(*cfg, svc)
-							return
-						}
+						braunSwitch(pal, "redact-sr-en-"+sr.ID, "启用站点规则 "+sr.HostPattern, sr.Enabled, false, func() {
+							for j := range cfg.SiteRules {
+								if cfg.SiteRules[j].ID == srID {
+									cfg.SiteRules[j].Enabled = !cfg.SiteRules[j].Enabled
+									break
+								}
+							}
+							p.saveRedactionAsync(*cfg)
+						})
+						braunAccessButton(pal, "redact-sr-del-"+sr.ID, btnDanger, "trash", "删除", "删除站点规则 "+sr.HostPattern, false).OnClick(func() {
+							next := make([]api.RedactionSiteRule, 0, len(cfg.SiteRules))
+							for _, r := range cfg.SiteRules {
+								if r.ID != srID {
+									next = append(next, r)
+								}
+							}
+							cfg.SiteRules = next
+							p.saveRedactionAsync(*cfg)
+						})
 					})
 			}
 		})
 	}
 
 	// 6. 近期脱敏拦截记录
-	braunCard(c, pal, "redact-events-card", "近期脱敏拦截记录", "查看或清空浏览器截图与页面快照的历史脱敏审计记录", func() {
-		if braunButton(c, pal, "redact-clear-events", btnSecondary, "trash", "清空拦截记录", p.client == nil || len(p.redaction.events) == 0).Clicked() {
+	braunCard(pal, "redact-events-card", "近期脱敏拦截记录", "查看或清空浏览器截图与页面快照的历史脱敏审计记录", func() {
+		braunButton(pal, "redact-clear-events", btnSecondary, "trash", "清空拦截记录", p.client == nil || len(p.redaction.events) == 0).OnClick(func() {
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 				defer cancel()
@@ -575,12 +585,12 @@ func (p *Page) renderRedactionTab(c *ui.Context, pal theme.Palette, svc ui.Servi
 					p.inbox.tabNotice[state.SettingsTabRedaction] = "已清空脱敏拦截记录"
 					p.mu.Unlock()
 				}
-				svc.Invalidate()
+				p.notifyAsync()
 			}()
-		}
+		})
 	}, func() {
-		ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-			braunPill(c, st.inputBg, pal.Muted, pal.Border, nil, fmt.Sprintf("近期脱敏事件：%d 条", len(p.redaction.events)))
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
+			braunPill(st.inputBg, pal.Muted, pal.Border, nil, fmt.Sprintf("近期脱敏事件：%d 条", len(p.redaction.events)))
 		})
 	})
 }

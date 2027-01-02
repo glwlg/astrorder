@@ -109,7 +109,7 @@ func (s *Store) Navigate(route Route, subTab string) {
 		route = RouteChat
 	}
 	subTab = strings.TrimSpace(subTab)
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainRoute|DomainSidebar, func(st *State) {
 		sameRoute := st.ActiveRoute == route
 		st.ActiveRoute = route
 		switch {
@@ -138,7 +138,7 @@ func (s *Store) OpenSettings(tab string) {
 
 // OpenPluginPage navigates to RoutePluginPage and records the target dynamic plugin page metadata.
 func (s *Store) OpenPluginPage(pluginID, pageID, title, targetURL string) {
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainRoute|DomainSidebar|DomainPlugins, func(st *State) {
 		st.ActiveRoute = RoutePluginPage
 		st.ActiveSubTab = strings.TrimSpace(pageID)
 		st.ActivePluginPage = ActivePluginPage{
@@ -164,7 +164,7 @@ func (s *Store) CurrentRoute() (Route, string) {
 
 // SetPluginCatalog replaces the cached plugin catalog and syncs EnabledPlugins flags from it.
 func (s *Store) SetPluginCatalog(items []api.PluginSummary) {
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainPlugins|DomainSidebar, func(st *State) {
 		st.PluginCatalog = append([]api.PluginSummary(nil), items...)
 		if st.EnabledPlugins == nil {
 			st.EnabledPlugins = make(map[string]bool, len(items))
@@ -179,7 +179,7 @@ func (s *Store) SetPluginCatalog(items []api.PluginSummary) {
 
 // SetEnabledPlugins merges or replaces the built-in/extension enabled plugin toggles map.
 func (s *Store) SetEnabledPlugins(enabled map[string]bool) {
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainPlugins|DomainSidebar, func(st *State) {
 		if st.EnabledPlugins == nil {
 			st.EnabledPlugins = make(map[string]bool, len(enabled))
 		}
@@ -202,7 +202,7 @@ func (s *Store) SetPluginEnabled(pluginID string, enabled bool) {
 	if id == "" {
 		return
 	}
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainPlugins|DomainSidebar, func(st *State) {
 		if st.EnabledPlugins == nil {
 			st.EnabledPlugins = make(map[string]bool)
 		}

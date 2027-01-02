@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/markdown/parser"
@@ -43,6 +45,12 @@ type Page struct {
 	store  *state.Store
 	client *api.Client
 
+	// Reactive local revision bridges (thread-safe coalesced UI notifications).
+	rev         *state.LocalRev // structural workbench / async state updates
+	recLevelRev *state.LocalRev // high-frequency live recording RMS & elapsed clock updates
+	waveRev     *state.LocalRev // audio waveform playback / seek / speed / peak updates
+	autoSaveRev *state.LocalRev // inline edit dirty / saving indicator updates
+
 	// Guarded shared state (mutated by background HTTP/audio goroutines and read via snapshot in View).
 	mu                      sync.RWMutex
 	capsuleCB               CapsuleCallbacks
@@ -73,69 +81,69 @@ type Page struct {
 	lastSyncedAt            string
 	lastAutoSumAt           time.Time
 	lastSumChars            int
+	lastSumSegIDs           map[string]struct{}
 	lastPluginPoll          time.Time
 	lastWhisperSegCnt       int
 	diarizationSessionID    string
 	activeLiveMeetingID     string
 	pendingFinalFull        *api.MeetingRecord
-	lastQuickRecordAt       time.Time
-	lastQuickRecordState    string
+	failedSummaryMeetingID  string
+	failedSummaryErr        string
+	quickRecordEpoch        time.Time
+	quickRecordDebounce     time.Duration
+	lastQuickRecordNano     atomic.Int64
 	dismissedRecoveryKey    string
 	meetings                []api.MeetingRecord
-	recording            api.NativeRecordingStatus
-	lastRecPoll          time.Time
-	recordingPolling     bool
-	companions           []api.AudioCompanionInfo
-	companionBinaryOK    bool
-	networkCfg           api.NetworkConfig
-	globalActionItems    []api.MeetingActionItem
-	globalOpenActions    int
-	settings             api.MeetingSettings
-	settingsTestResult   *api.MeetingSettingsTestResponse
-	aiProviders          []api.AIProviderPublic
-	localVoicePlugin     api.AudioPluginStatus
-	voiceprintPlugin     api.AudioPluginStatus
-	localTTSPlugin       api.AudioPluginStatus
-	speakerProfiles      []api.SpeakerProfile
-	whispers             []api.NoosphereMeetingWhisper
-	triageResult         map[string]any
-	triageMeetingID      string
-	pendingSyncSelected  bool
-	pendingClearSelected bool
-	pendingSyncSettings  bool
-	pendingSyncPairing   bool
-	pendingSelectID      string
-	syncedCaptureMode    string
-	syncedCompanionID    string
-	syncedMeetingID      string
-	syncedMeetingTitle   string
-	syncedSummaryStyle   string
+	recording               api.NativeRecordingStatus
+	lastRecPoll             time.Time
+	recordingPolling        bool
+	companions              []api.AudioCompanionInfo
+	companionBinaryOK       bool
+	preferredVoiceCompID    string // preferred remote companion ID for voice input dictation (persisted on backend)
+	networkCfg              api.NetworkConfig
+	globalActionItems       []api.MeetingActionItem
+	globalOpenActions       int
+	settings                api.MeetingSettings
+	settingsTestResult      *api.MeetingSettingsTestResponse
+	aiProviders             []api.AIProviderPublic
+	localVoicePlugin        api.AudioPluginStatus
+	voiceprintPlugin        api.AudioPluginStatus
+	localTTSPlugin          api.AudioPluginStatus
+	speakerProfiles         []api.SpeakerProfile
+	whispers                []api.NoosphereMeetingWhisper
+	triageResult            map[string]any
+	triageMeetingID         string
+	pendingSyncSelected     bool
+	pendingClearSelected    bool
+	pendingRestoreDirty     bool
+	pendingSyncSettings     bool
+	pendingSyncPairing      bool
+	pendingSelectID         string
+	syncedCaptureMode       string
+	syncedCompanionID       string
+	syncedMeetingID         string
+	syncedMeetingTitle      string
+	syncedSummaryStyle      string
 
 	// Audio waveform player (owns its own internal lock)
 	player *waveformPlayer
 
-	// UI-thread-only view & input state (read/written exclusively inside View or synchronously before first View).
+	// UI-thread-only view & navigation state (read/written on UI thread or before first View).
 	activeTab             string // TabMinutes | TabTranscript | TabActions | TabSettings
 	sidebarCollapsed      bool
 	statusFilter          string // FilterAll | FilterRecording | FilterPending | FilterCompleted
 	sortBy                string // SortByDate | SortByDuration | SortByTitle
-	searchQuery           string
 	selectedMeetingID     string
 	confirmDeleteID       string
 	renamingMeetingID     string
-	renameMeetingDraft    string
 	selectedCompanionID   string // "" / "local" or remote companion ID
-	preferredVoiceCompID  string // preferred remote companion ID for voice input dictation
 	captureMode           string // CaptureDual | CaptureSystem | CaptureMic
 	companionModalOpen    bool
 	modelConfigModalOpen  bool
 	dispatchModalOpen     bool
 	dispatchTitle         string
 	dispatchPayload       string
-	dispatchSearch        string
-	pairingServerURL      string
 	pairingToken          string
-	pairingDeviceLabel    string
 	selectedAudioIdx      int
 	highlightedSegmentID  string
 	docTab                string // "structured" | "transcript" | "markdown"
@@ -145,72 +153,77 @@ type Page struct {
 	minutesEditMode       bool
 	exportScope           string // ExportScopeMinutes | ExportScopeTranscript | ExportScopeCombined
 	workspacePickerOpen   bool
-	editTitle             string
-	editDate              string
-	editParticipants      string
 	editProjectKey        string
 	editWorkspace         string
-	editNotes             string
-	editMarkdown          string
-	blankTitle            string
 	blankPasteMode        bool
-	blankPasteDraft       string
 	followScroll          bool
 	transcriptViewMode    string // "timestamped" | "plain"
-	transcriptSearch      string
-	transcriptSpeakerFilt   string
-	speakerBatchRename      string
-	speakerBatchSaveVp      bool
-	showAllSingletons       bool
+	transcriptSpeakerFilt string
+	showAllSingletons     bool
 	editingSegID          string
-	editingSegText        string
 	editingSpeakerSegID   string
 	editingSpeakerOrig    string
-	editingSpeakerText    string
-	editingSpeakerBatch   bool
-	editingSpeakerSaveVp  bool
-	quickNoteDraft        string
 	actionsScopeAll       bool
 	actionsStatusFilter   string // "all" | "open" | "done"
-	actionsSearch         string
 	actionsPriorityFilt   string // "" | "high" | "medium" | "low"
 	actionsTrackedOnly    bool
 	addingAction          bool
-	newActionText         string
-	newActionOwner        string
-	newActionDue          string
 	newActionPriority     string
-	newActionTrackInbox   bool
 	editingActionID       string
-	editActionText        string
-	editActionOwner       string
-	editActionDue         string
 	editActionPriority    string
 	settingsModelSource   string
-	settingsProviderID    string
-	settingsBaseURL       string
-	settingsAPIKey        string
-	settingsModel         string
-	settingsOwnerName     string
 	settingsSummaryStyle  string
-	settingsAutoSummarize bool
-	settingsAutoInterval  string
-	enrollSpeakerName     string
 	renamingProfileID     string
-	renameProfileDraft    string
 	confirmDeleteProfID   string
 
-	// Persistent UI handles & markdown options
-	waveHandle    ui.Handle
+	// Reactive form text & checkbox signals bound directly to ui.TextInput / ui.TextArea / ui.Checkbox.
+	searchQuerySig           *ui.Signal[string]
+	renameMeetingDraftSig    *ui.Signal[string]
+	dispatchSearchSig        *ui.Signal[string]
+	pairingServerURLSig      *ui.Signal[string]
+	pairingDeviceLabelSig    *ui.Signal[string]
+	editTitleSig             *ui.Signal[string]
+	editDateSig              *ui.Signal[string]
+	editParticipantsSig      *ui.Signal[string]
+	editNotesSig             *ui.Signal[string]
+	editMarkdownSig          *ui.Signal[string]
+	blankTitleSig            *ui.Signal[string]
+	blankPasteDraftSig       *ui.Signal[string]
+	transcriptSearchSig      *ui.Signal[string]
+	speakerBatchRenameSig    *ui.Signal[string]
+	speakerBatchSaveVpSig    *ui.Signal[bool]
+	editingSegTextSig        *ui.Signal[string]
+	editingSpeakerTextSig    *ui.Signal[string]
+	editingSpeakerBatchSig   *ui.Signal[bool]
+	editingSpeakerSaveVpSig  *ui.Signal[bool]
+	quickNoteDraftSig        *ui.Signal[string]
+	actionsSearchSig         *ui.Signal[string]
+	newActionTextSig         *ui.Signal[string]
+	newActionOwnerSig        *ui.Signal[string]
+	newActionDueSig          *ui.Signal[string]
+	newActionTrackInboxSig   *ui.Signal[bool]
+	editActionTextSig        *ui.Signal[string]
+	editActionOwnerSig       *ui.Signal[string]
+	editActionDueSig         *ui.Signal[string]
+	settingsProviderIDSig    *ui.Signal[string]
+	settingsBaseURLSig       *ui.Signal[string]
+	settingsAPIKeySig        *ui.Signal[string]
+	settingsModelSig         *ui.Signal[string]
+	settingsOwnerNameSig     *ui.Signal[string]
+	settingsAutoSummarizeSig *ui.Signal[bool]
+	settingsAutoIntervalSig  *ui.Signal[string]
+	enrollSpeakerNameSig     *ui.Signal[string]
+	renameProfileDraftSig    *ui.Signal[string]
+
+	// Markdown options
 	mdOpts        markdown.Options
 	mdDark        bool
 	mdInitialized bool
 
-	// Services & testable platform hooks
-	svcMu               sync.RWMutex
-	services            ui.Services
-	hasServices         bool
-	openExternalFn      func(string, ui.Services) error
+	// Active UI context reference (for external link fallback) & testable platform hooks.
+	uiCtxMu             sync.RWMutex
+	uiCtx               *ui.Context
+	openExternalFn      func(string, *ui.Context) error
 	pickAudioFileFn     func() (pickedFile, error)
 	pickAttachFilesFn   func() ([]pickedFile, error)
 	pickSpeakerSampleFn func() (pickedFile, error)
@@ -222,35 +235,224 @@ func NewPage(store *state.Store, client *api.Client) *Page {
 	if store == nil {
 		store = state.NewStore()
 	}
-	return &Page{
+	p := &Page{
 		store:                   store,
 		client:                  client,
+		rev:                     state.NewLocalRev(),
+		recLevelRev:             state.NewLocalRev(),
+		waveRev:                 state.NewLocalRev(),
+		autoSaveRev:             state.NewLocalRev(),
 		player:                  newWaveformPlayer(),
 		segmentSpeakerOverrides: make(map[string]speakerOverride),
 		clusterSpeakerOverrides: make(map[string]speakerOverride),
+		lastSumSegIDs:           make(map[string]struct{}),
+		quickRecordEpoch:        time.Now(),
+		quickRecordDebounce:     600 * time.Millisecond,
 		activeTab:               TabMinutes,
 		docTab:                  "structured",
 		statusFilter:            FilterAll,
-		sortBy:               SortByDate,
-		captureMode:          CaptureDual,
-		pairingDeviceLabel:   "公司笔记本",
-		exportScope:          ExportScopeMinutes,
-		followScroll:         true,
-		transcriptViewMode:   "timestamped",
-		actionsStatusFilter:  "all",
-		newActionPriority:    "medium",
-		newActionTrackInbox:  true,
-		settingsModelSource:  "global",
-		settingsSummaryStyle: "concise",
-		settingsAutoInterval: "30",
-		syncedCaptureMode:    CaptureDual,
-		syncedSummaryStyle:   "concise",
-		openExternalFn:       bridge.OpenExternal,
-		pickAudioFileFn:      defaultPickAudioFile,
-		pickAttachFilesFn:    defaultPickAttachmentFiles,
-		pickSpeakerSampleFn:  defaultPickAudioFile,
-		saveFileFn:           defaultSaveFile,
+		sortBy:                  SortByDate,
+		captureMode:             CaptureDual,
+		exportScope:             ExportScopeMinutes,
+		followScroll:            true,
+		transcriptViewMode:      "timestamped",
+		actionsStatusFilter:     "all",
+		newActionPriority:       "medium",
+		settingsModelSource:     "global",
+		settingsSummaryStyle:    "concise",
+		syncedCaptureMode:       CaptureDual,
+		syncedSummaryStyle:      "concise",
+		openExternalFn:          bridge.OpenExternal,
+		pickAudioFileFn:         defaultPickAudioFile,
+		pickAttachFilesFn:       defaultPickAttachmentFiles,
+		pickSpeakerSampleFn:     defaultPickAudioFile,
+		saveFileFn:              defaultSaveFile,
 	}
+	p.initFormSignals()
+	return p
+}
+
+func (p *Page) initFormSignals() {
+	if p == nil {
+		return
+	}
+	if p.searchQuerySig == nil {
+		p.searchQuerySig = ui.NewSignal("").OwnedWrite()
+	}
+	if p.renameMeetingDraftSig == nil {
+		p.renameMeetingDraftSig = ui.NewSignal("").OwnedWrite()
+	}
+	if p.dispatchSearchSig == nil {
+		p.dispatchSearchSig = ui.NewSignal("").OwnedWrite()
+	}
+	if p.pairingServerURLSig == nil {
+		p.pairingServerURLSig = ui.NewSignal("").OwnedWrite()
+	}
+	if p.pairingDeviceLabelSig == nil {
+		p.pairingDeviceLabelSig = ui.NewSignal("公司笔记本").OwnedWrite()
+	}
+	if p.editTitleSig == nil {
+		p.editTitleSig = ui.NewSignal("").OwnedWrite()
+	}
+	if p.editDateSig == nil {
+		p.editDateSig = ui.NewSignal("").OwnedWrite()
+	}
+	if p.editParticipantsSig == nil {
+		p.editParticipantsSig = ui.NewSignal("").OwnedWrite()
+	}
+	if p.editNotesSig == nil {
+		p.editNotesSig = ui.NewSignal("").OwnedWrite()
+	}
+	if p.editMarkdownSig == nil {
+		p.editMarkdownSig = ui.NewSignal("").OwnedWrite()
+	}
+	if p.blankTitleSig == nil {
+		p.blankTitleSig = ui.NewSignal("").OwnedWrite()
+	}
+	if p.blankPasteDraftSig == nil {
+		p.blankPasteDraftSig = ui.NewSignal("").OwnedWrite()
+	}
+	if p.transcriptSearchSig == nil {
+		p.transcriptSearchSig = ui.NewSignal("").OwnedWrite()
+	}
+	if p.speakerBatchRenameSig == nil {
+		p.speakerBatchRenameSig = ui.NewSignal("").OwnedWrite()
+	}
+	if p.speakerBatchSaveVpSig == nil {
+		p.speakerBatchSaveVpSig = ui.NewSignal(false).OwnedWrite()
+	}
+	if p.editingSegTextSig == nil {
+		p.editingSegTextSig = ui.NewSignal("").OwnedWrite()
+	}
+	if p.editingSpeakerTextSig == nil {
+		p.editingSpeakerTextSig = ui.NewSignal("").OwnedWrite()
+	}
+	if p.editingSpeakerBatchSig == nil {
+		p.editingSpeakerBatchSig = ui.NewSignal(false).OwnedWrite()
+	}
+	if p.editingSpeakerSaveVpSig == nil {
+		p.editingSpeakerSaveVpSig = ui.NewSignal(false).OwnedWrite()
+	}
+	if p.quickNoteDraftSig == nil {
+		p.quickNoteDraftSig = ui.NewSignal("").OwnedWrite()
+	}
+	if p.actionsSearchSig == nil {
+		p.actionsSearchSig = ui.NewSignal("").OwnedWrite()
+	}
+	if p.newActionTextSig == nil {
+		p.newActionTextSig = ui.NewSignal("").OwnedWrite()
+	}
+	if p.newActionOwnerSig == nil {
+		p.newActionOwnerSig = ui.NewSignal("").OwnedWrite()
+	}
+	if p.newActionDueSig == nil {
+		p.newActionDueSig = ui.NewSignal("").OwnedWrite()
+	}
+	if p.newActionTrackInboxSig == nil {
+		p.newActionTrackInboxSig = ui.NewSignal(true).OwnedWrite()
+	}
+	if p.editActionTextSig == nil {
+		p.editActionTextSig = ui.NewSignal("").OwnedWrite()
+	}
+	if p.editActionOwnerSig == nil {
+		p.editActionOwnerSig = ui.NewSignal("").OwnedWrite()
+	}
+	if p.editActionDueSig == nil {
+		p.editActionDueSig = ui.NewSignal("").OwnedWrite()
+	}
+	if p.settingsProviderIDSig == nil {
+		p.settingsProviderIDSig = ui.NewSignal("").OwnedWrite()
+	}
+	if p.settingsBaseURLSig == nil {
+		p.settingsBaseURLSig = ui.NewSignal("").OwnedWrite()
+	}
+	if p.settingsAPIKeySig == nil {
+		p.settingsAPIKeySig = ui.NewSignal("").OwnedWrite()
+	}
+	if p.settingsModelSig == nil {
+		p.settingsModelSig = ui.NewSignal("").OwnedWrite()
+	}
+	if p.settingsOwnerNameSig == nil {
+		p.settingsOwnerNameSig = ui.NewSignal("").OwnedWrite()
+	}
+	if p.settingsAutoSummarizeSig == nil {
+		p.settingsAutoSummarizeSig = ui.NewSignal(false).OwnedWrite()
+	}
+	if p.settingsAutoIntervalSig == nil {
+		p.settingsAutoIntervalSig = ui.NewSignal("30").OwnedWrite()
+	}
+	if p.enrollSpeakerNameSig == nil {
+		p.enrollSpeakerNameSig = ui.NewSignal("").OwnedWrite()
+	}
+	if p.renameProfileDraftSig == nil {
+		p.renameProfileDraftSig = ui.NewSignal("").OwnedWrite()
+	}
+}
+
+func (p *Page) localRev() *state.LocalRev {
+	p.mu.Lock()
+	if p.rev == nil {
+		p.rev = state.NewLocalRev()
+	}
+	r := p.rev
+	p.mu.Unlock()
+	return r
+}
+
+func (p *Page) recLevelLocalRev() *state.LocalRev {
+	p.mu.Lock()
+	if p.recLevelRev == nil {
+		p.recLevelRev = state.NewLocalRev()
+	}
+	r := p.recLevelRev
+	p.mu.Unlock()
+	return r
+}
+
+func (p *Page) waveLocalRev() *state.LocalRev {
+	p.mu.Lock()
+	if p.waveRev == nil {
+		p.waveRev = state.NewLocalRev()
+	}
+	r := p.waveRev
+	p.mu.Unlock()
+	return r
+}
+
+func (p *Page) autoSaveLocalRev() *state.LocalRev {
+	p.mu.Lock()
+	if p.autoSaveRev == nil {
+		p.autoSaveRev = state.NewLocalRev()
+	}
+	r := p.autoSaveRev
+	p.mu.Unlock()
+	return r
+}
+
+func (p *Page) bindUIContext(c *ui.Context) {
+	if p == nil || c == nil {
+		return
+	}
+	p.uiCtxMu.Lock()
+	p.uiCtx = c
+	p.uiCtxMu.Unlock()
+	ui.OnCleanup(func() {
+		p.uiCtxMu.Lock()
+		if p.uiCtx == c {
+			p.uiCtx = nil
+		}
+		p.uiCtxMu.Unlock()
+	})
+}
+
+func (p *Page) currentUIContext() *ui.Context {
+	if p == nil {
+		return nil
+	}
+	p.uiCtxMu.RLock()
+	c := p.uiCtx
+	p.uiCtxMu.RUnlock()
+	return c
 }
 
 // Close releases active audio stream resources.
@@ -418,7 +620,10 @@ func (p *Page) ApplyRecordingEvent(ev api.EventEnvelope) {
 		if err := json.Unmarshal(ev.Data, &st); err != nil {
 			return
 		}
+		var unexpectedStop bool
+		var stopErrMsg string
 		p.mu.Lock()
+		wasRecording := isRecordingState(p.recording.State)
 		if st.SessionID != "" && st.SessionID != p.diarizationSessionID {
 			p.diarizationSessionID = st.SessionID
 			p.activeLiveMeetingID = strings.TrimSpace(st.MeetingID)
@@ -431,10 +636,83 @@ func (p *Page) ApplyRecordingEvent(ev api.EventEnvelope) {
 		p.applySpeakerOverridesToRecordingLocked(&st)
 		p.recording = st
 		p.lastRecPoll = time.Now()
+		if wasRecording && !isRecordingState(st.State) {
+			unexpectedStop = true
+			if msg := strings.TrimSpace(st.LastError); msg != "" {
+				stopErrMsg = msg
+				p.lastError = msg
+			}
+		}
 		p.mu.Unlock()
 		p.syncStoreRecordingFlag(isRecordingState(st.State))
 		p.notifyRecordingStatus(st, false)
+		if unexpectedStop {
+			if stopErrMsg != "" {
+				p.pushToast(stopErrMsg, state.ToastError)
+			}
+			p.refreshMeetingsAsync()
+		}
+		p.recLevelLocalRev().Notify()
 		p.invalidate()
+	case "audio.native_recording.alert":
+		var payload struct {
+			Code     string `json:"code"`
+			Severity string `json:"severity"`
+			Message  string `json:"message"`
+		}
+		if err := json.Unmarshal(ev.Data, &payload); err != nil || strings.TrimSpace(payload.Message) == "" {
+			return
+		}
+		msg := strings.TrimSpace(payload.Message)
+		kind := state.ToastWarning
+		if strings.EqualFold(payload.Severity, "error") {
+			kind = state.ToastError
+			p.mu.Lock()
+			p.lastError = msg
+			p.mu.Unlock()
+		}
+		p.pushToast(msg, kind)
+		p.invalidate()
+	case "audio.native_recording.whisper":
+		var payload struct {
+			MeetingID string                        `json:"meeting_id"`
+			SessionID string                        `json:"session_id"`
+			SegmentID string                        `json:"segment_id"`
+			Whispers  []api.NoosphereMeetingWhisper `json:"whispers"`
+		}
+		if err := json.Unmarshal(ev.Data, &payload); err != nil || len(payload.Whispers) == 0 {
+			return
+		}
+		var redlineAlert string
+		p.mu.Lock()
+		activeMtg := strings.TrimSpace(p.activeLiveMeetingID)
+		if activeMtg == "" {
+			activeMtg = strings.TrimSpace(p.recording.MeetingID)
+		}
+		activeSess := strings.TrimSpace(p.diarizationSessionID)
+		if activeSess == "" {
+			activeSess = strings.TrimSpace(p.recording.SessionID)
+		}
+		// Accept if event matches active live recording or currently viewed meeting (or when no scope is set).
+		matches := (payload.MeetingID == "" && payload.SessionID == "") ||
+			(payload.MeetingID != "" && (payload.MeetingID == activeMtg || payload.MeetingID == p.syncedMeetingID)) ||
+			(payload.SessionID != "" && payload.SessionID == activeSess)
+		if matches {
+			added := p.mergeWhispersLocked(payload.Whispers)
+			for _, w := range added {
+				if (w.Kind == "redline_alert" || strings.EqualFold(w.Severity, "high")) && strings.TrimSpace(w.Headline) != "" {
+					redlineAlert = strings.TrimSpace(w.Headline)
+					break
+				}
+			}
+		}
+		p.mu.Unlock()
+		if redlineAlert != "" {
+			p.pushToast("识海红线提醒："+redlineAlert, state.ToastWarning)
+		}
+		if matches {
+			p.invalidate()
+		}
 	case "audio.native_recording.speakers":
 		var payload struct {
 			Assignments []struct {
@@ -496,7 +774,8 @@ func (p *Page) ApplyRecordingEvent(ev api.EventEnvelope) {
 		st := cloneRecordingStatus(p.recording)
 		p.mu.Unlock()
 		p.notifyRecordingStatus(st, false)
-		p.invalidate()
+		// Notify only high-frequency recording telemetry bindings & RMS canvas repaints (zero full-page remounts).
+		p.recLevelLocalRev().Notify()
 	case "audio.native_recording.partial":
 		var payload struct {
 			Text     string `json:"text"`
@@ -610,25 +889,52 @@ func (p *Page) IsRecordingActive() bool {
 	return st == "recording" || st == "paused" || st == "starting"
 }
 
+func (p *Page) recordingTelemetrySnapshot() (rms float32, elapsed int, active bool) {
+	if p == nil {
+		return 0, 0, false
+	}
+	p.mu.RLock()
+	rms = float32(clampFloat64(p.recording.RMS, 0, 1))
+	elapsed = p.recording.ElapsedSeconds
+	st := strings.ToLower(strings.TrimSpace(p.recording.State))
+	p.mu.RUnlock()
+	active = st == "recording"
+	return rms, elapsed, active
+}
+
 // TriggerQuickRecord implements the global Ctrl+Alt+R quick-recording toggle:
 // starts a fresh native recording when idle, resumes when paused, or stops when actively recording.
+// Uses an unconditional atomic monotonic debounce (600ms default) plus busy/transition state guards
+// so duplicate desktop global-hotkey + window-shortcut firings can never start-then-immediately-stop
+// or trigger concurrent Start calls.
 func (p *Page) TriggerQuickRecord() {
 	if p == nil {
 		return
 	}
+	debounce := p.quickRecordDebounce
+	if debounce <= 0 {
+		debounce = 600 * time.Millisecond
+	}
+	nowNano := time.Since(p.quickRecordEpoch).Nanoseconds()
+	if nowNano <= 0 {
+		nowNano = 1
+	}
+	for {
+		prev := p.lastQuickRecordNano.Load()
+		if prev > 0 && time.Duration(nowNano-prev) < debounce {
+			return
+		}
+		if p.lastQuickRecordNano.CompareAndSwap(prev, nowNano) {
+			break
+		}
+	}
+
 	p.mu.Lock()
 	if p.recordingBusy {
 		p.mu.Unlock()
 		return
 	}
 	recState := strings.ToLower(strings.TrimSpace(p.recording.State))
-	now := time.Now()
-	if recState == p.lastQuickRecordState && !p.lastQuickRecordAt.IsZero() && now.Sub(p.lastQuickRecordAt) < 400*time.Millisecond {
-		p.mu.Unlock()
-		return
-	}
-	p.lastQuickRecordState = recState
-	p.lastQuickRecordAt = now
 	p.mu.Unlock()
 
 	switch recState {
@@ -643,21 +949,18 @@ func (p *Page) TriggerQuickRecord() {
 	}
 }
 
-func (p *Page) setServices(svc ui.Services) {
-	p.svcMu.Lock()
-	p.services = svc
-	p.hasServices = true
-	p.svcMu.Unlock()
+func (p *Page) invalidate() {
+	if p == nil {
+		return
+	}
+	p.localRev().Notify()
 }
 
-func (p *Page) invalidate() {
-	p.svcMu.RLock()
-	has := p.hasServices
-	svc := p.services
-	p.svcMu.RUnlock()
-	if has {
-		svc.Invalidate()
+func (p *Page) bump() {
+	if p == nil {
+		return
 	}
+	p.localRev().Bump()
 }
 
 func (p *Page) pushToast(msg string, kind state.ToastKind) {
@@ -681,78 +984,87 @@ func (p *Page) syncStoreRecordingFlag(active bool) {
 	}
 }
 
-func (p *Page) openExternal(targetURL string, svc ui.Services) {
+func (p *Page) openExternal(targetURL string, c *ui.Context) {
 	targetURL = strings.TrimSpace(targetURL)
 	if targetURL == "" {
 		return
+	}
+	if c == nil {
+		c = p.currentUIContext()
 	}
 	fn := p.openExternalFn
 	if fn == nil {
 		fn = bridge.OpenExternal
 	}
-	if err := fn(targetURL, svc); err != nil {
+	if err := fn(targetURL, c); err != nil {
 		p.pushToast("无法打开外部链接："+err.Error(), state.ToastWarning)
 	}
 }
 
-func (p *Page) isDark(c *ui.Context) bool {
+func (p *Page) isDark() bool {
 	if p != nil && p.store != nil {
-		var dark bool
-		p.store.Read(func(st *state.State) {
-			dark = st.Dark
-		})
-		return dark
+		return p.store.DarkSig().Get()
 	}
-	if c != nil && c.Theme() != nil {
+	if c := ui.Current(); c != nil && c.Theme() != nil {
 		return c.Theme().Dark
 	}
 	return false
 }
 
+func (p *Page) isDarkPeek() bool {
+	if p != nil && p.store != nil {
+		return p.store.DarkSig().Peek()
+	}
+	return false
+}
+
 type pageSnapshot struct {
-	Meetings             []api.MeetingRecord
-	Recording            api.NativeRecordingStatus
-	Companions           []api.AudioCompanionInfo
-	CompanionBinaryOK    bool
-	NetworkCfg           api.NetworkConfig
-	GlobalActions        []api.MeetingActionItem
-	GlobalOpenActions    int
-	Settings             api.MeetingSettings
-	SettingsTestResult   *api.MeetingSettingsTestResponse
-	AIProviders          []api.AIProviderPublic
-	LocalVoicePlugin     api.AudioPluginStatus
-	VoiceprintPlugin     api.AudioPluginStatus
-	LocalTTSPlugin       api.AudioPluginStatus
-	SpeakerProfiles      []api.SpeakerProfile
-	Whispers             []api.NoosphereMeetingWhisper
-	TriageResult         map[string]any
-	TriageMeetingID      string
-	DiarizationSessionID string
-	ActiveLiveMeetingID  string
-	DismissedRecoveryKey string
-	MeetingsLoaded       bool
-	AutoSaveStatus       string
-	LastSavedAt          string
-	LastSyncedAt         string
-	LastAutoSumAt        time.Time
-	LoadingMeetings      bool
-	LoadingCompanions    bool
-	LoadingActions       bool
-	LoadingSettings      bool
-	LoadingProviders     bool
-	FetchingModels       bool
-	RecordingBusy        bool
-	TranscribingFile     bool
-	UploadingAttachments bool
-	EnrollingSpeaker     bool
-	RestartingVoice      bool
-	Summarizing          bool
-	FinalizingSummary    bool
-	Triaging             bool
-	SavingMeeting        bool
-	TestingSettings      bool
-	SavingSettings       bool
-	LastError            string
+	Meetings               []api.MeetingRecord
+	Recording              api.NativeRecordingStatus
+	Companions             []api.AudioCompanionInfo
+	CompanionBinaryOK      bool
+	PreferredVoiceCompID   string
+	NetworkCfg             api.NetworkConfig
+	GlobalActions          []api.MeetingActionItem
+	GlobalOpenActions      int
+	Settings               api.MeetingSettings
+	SettingsTestResult     *api.MeetingSettingsTestResponse
+	AIProviders            []api.AIProviderPublic
+	LocalVoicePlugin       api.AudioPluginStatus
+	VoiceprintPlugin       api.AudioPluginStatus
+	LocalTTSPlugin         api.AudioPluginStatus
+	SpeakerProfiles        []api.SpeakerProfile
+	Whispers               []api.NoosphereMeetingWhisper
+	TriageResult           map[string]any
+	TriageMeetingID        string
+	DiarizationSessionID   string
+	ActiveLiveMeetingID    string
+	FailedSummaryMeetingID string
+	FailedSummaryErr       string
+	DismissedRecoveryKey   string
+	MeetingsLoaded         bool
+	AutoSaveStatus         string
+	LastSavedAt            string
+	LastSyncedAt           string
+	LastAutoSumAt          time.Time
+	LoadingMeetings        bool
+	LoadingCompanions      bool
+	LoadingActions         bool
+	LoadingSettings        bool
+	LoadingProviders       bool
+	FetchingModels         bool
+	RecordingBusy          bool
+	TranscribingFile       bool
+	UploadingAttachments   bool
+	EnrollingSpeaker       bool
+	RestartingVoice        bool
+	Summarizing            bool
+	FinalizingSummary      bool
+	Triaging               bool
+	SavingMeeting          bool
+	TestingSettings        bool
+	SavingSettings         bool
+	LastError              string
 }
 
 func cloneMeetingRecord(m api.MeetingRecord) api.MeetingRecord {
@@ -795,10 +1107,9 @@ func cloneRecordingStatus(r api.NativeRecordingStatus) api.NativeRecordingStatus
 func (p *Page) snapshot() pageSnapshot {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	meetingsCopy := make([]api.MeetingRecord, len(p.meetings))
-	for i, m := range p.meetings {
-		meetingsCopy[i] = cloneMeetingRecord(m)
-	}
+	// p.meetings is maintained copy-on-write immutable, so sharing the slice header here
+	// eliminates 12Hz full deep-copies of up to 200 meetings during live recording level updates.
+	meetingsCopy := p.meetings
 	provsCopy := make([]api.AIProviderPublic, len(p.aiProviders))
 	for i, pr := range p.aiProviders {
 		cp := pr
@@ -808,47 +1119,50 @@ func (p *Page) snapshot() pageSnapshot {
 		provsCopy[i] = cp
 	}
 	snap := pageSnapshot{
-		Meetings:             meetingsCopy,
-		Recording:            cloneRecordingStatus(p.recording),
-		Companions:           append([]api.AudioCompanionInfo(nil), p.companions...),
-		CompanionBinaryOK:    p.companionBinaryOK,
-		NetworkCfg:           p.networkCfg,
-		GlobalActions:        append([]api.MeetingActionItem(nil), p.globalActionItems...),
-		GlobalOpenActions:    p.globalOpenActions,
-		Settings:             p.settings,
-		AIProviders:          provsCopy,
-		LocalVoicePlugin:     p.localVoicePlugin,
-		VoiceprintPlugin:     p.voiceprintPlugin,
-		LocalTTSPlugin:       p.localTTSPlugin,
-		SpeakerProfiles:      append([]api.SpeakerProfile(nil), p.speakerProfiles...),
-		Whispers:             append([]api.NoosphereMeetingWhisper(nil), p.whispers...),
-		TriageMeetingID:      p.triageMeetingID,
-		DiarizationSessionID: p.diarizationSessionID,
-		ActiveLiveMeetingID:  p.activeLiveMeetingID,
-		DismissedRecoveryKey: p.dismissedRecoveryKey,
-		MeetingsLoaded:       p.meetingsLoaded,
-		AutoSaveStatus:       p.autoSaveStatus,
-		LastSavedAt:          p.lastSavedAt,
-		LastSyncedAt:         p.lastSyncedAt,
-		LastAutoSumAt:        p.lastAutoSumAt,
-		LoadingMeetings:      p.loadingMeetings,
-		LoadingCompanions:    p.loadingCompanions,
-		LoadingActions:       p.loadingActions,
-		LoadingSettings:      p.loadingSettings,
-		LoadingProviders:     p.loadingProviders,
-		FetchingModels:       p.fetchingModels,
-		RecordingBusy:        p.recordingBusy,
-		TranscribingFile:     p.transcribingFile,
-		UploadingAttachments: p.uploadingAttachments,
-		EnrollingSpeaker:     p.enrollingSpeaker,
-		RestartingVoice:      p.restartingVoice,
-		Summarizing:          p.summarizing,
-		FinalizingSummary:    p.finalizingSummary,
-		Triaging:             p.triaging,
-		SavingMeeting:        p.savingMeeting,
-		TestingSettings:      p.testingSettings,
-		SavingSettings:       p.savingSettings,
-		LastError:            p.lastError,
+		Meetings:               meetingsCopy,
+		Recording:              cloneRecordingStatus(p.recording),
+		Companions:             append([]api.AudioCompanionInfo(nil), p.companions...),
+		CompanionBinaryOK:      p.companionBinaryOK,
+		PreferredVoiceCompID:   p.preferredVoiceCompID,
+		NetworkCfg:             p.networkCfg,
+		GlobalActions:          append([]api.MeetingActionItem(nil), p.globalActionItems...),
+		GlobalOpenActions:      p.globalOpenActions,
+		Settings:               p.settings,
+		AIProviders:            provsCopy,
+		LocalVoicePlugin:       p.localVoicePlugin,
+		VoiceprintPlugin:       p.voiceprintPlugin,
+		LocalTTSPlugin:         p.localTTSPlugin,
+		SpeakerProfiles:        append([]api.SpeakerProfile(nil), p.speakerProfiles...),
+		Whispers:               append([]api.NoosphereMeetingWhisper(nil), p.whispers...),
+		TriageMeetingID:        p.triageMeetingID,
+		DiarizationSessionID:   p.diarizationSessionID,
+		ActiveLiveMeetingID:    p.activeLiveMeetingID,
+		FailedSummaryMeetingID: p.failedSummaryMeetingID,
+		FailedSummaryErr:       p.failedSummaryErr,
+		DismissedRecoveryKey:   p.dismissedRecoveryKey,
+		MeetingsLoaded:         p.meetingsLoaded,
+		AutoSaveStatus:         p.autoSaveStatus,
+		LastSavedAt:            p.lastSavedAt,
+		LastSyncedAt:           p.lastSyncedAt,
+		LastAutoSumAt:          p.lastAutoSumAt,
+		LoadingMeetings:        p.loadingMeetings,
+		LoadingCompanions:      p.loadingCompanions,
+		LoadingActions:         p.loadingActions,
+		LoadingSettings:        p.loadingSettings,
+		LoadingProviders:       p.loadingProviders,
+		FetchingModels:         p.fetchingModels,
+		RecordingBusy:          p.recordingBusy,
+		TranscribingFile:       p.transcribingFile,
+		UploadingAttachments:   p.uploadingAttachments,
+		EnrollingSpeaker:       p.enrollingSpeaker,
+		RestartingVoice:        p.restartingVoice,
+		Summarizing:            p.summarizing,
+		FinalizingSummary:      p.finalizingSummary,
+		Triaging:               p.triaging,
+		SavingMeeting:          p.savingMeeting,
+		TestingSettings:        p.testingSettings,
+		SavingSettings:         p.savingSettings,
+		LastError:              p.lastError,
 	}
 	if p.settingsTestResult != nil {
 		cp := *p.settingsTestResult
@@ -887,15 +1201,22 @@ func (p *Page) syncPendingFormDrafts(snap pageSnapshot) {
 	p.mu.Lock()
 	syncSel := p.pendingSyncSelected
 	clearSel := p.pendingClearSelected
+	restoreDirty := p.pendingRestoreDirty
 	syncSet := p.pendingSyncSettings
 	syncPair := p.pendingSyncPairing
 	selectID := p.pendingSelectID
 	p.pendingSyncSelected = false
 	p.pendingClearSelected = false
+	p.pendingRestoreDirty = false
 	p.pendingSyncSettings = false
 	p.pendingSyncPairing = false
 	p.pendingSelectID = ""
 	p.mu.Unlock()
+
+	if restoreDirty {
+		p.editDirty = true
+		p.editDirtyAt = time.Now()
+	}
 
 	if clearSel {
 		p.startBlankNewMeeting()
@@ -905,6 +1226,12 @@ func (p *Page) syncPendingFormDrafts(snap pageSnapshot) {
 		if rec := p.findMeeting(snap.Meetings, selectID); rec != nil {
 			p.selectMeeting(*rec)
 			syncSel = false
+		} else if len(snap.Meetings) == 0 || snap.LoadingMeetings {
+			p.mu.Lock()
+			if p.pendingSelectID == "" {
+				p.pendingSelectID = selectID
+			}
+			p.mu.Unlock()
 		}
 	}
 	if syncSel && !p.editDirty {
@@ -921,9 +1248,10 @@ func (p *Page) syncPendingFormDrafts(snap pageSnapshot) {
 }
 
 func (p *Page) syncRecordingInputsToLocked() {
-	title := strings.TrimSpace(p.editTitle)
+	p.initFormSignals()
+	title := strings.TrimSpace(p.editTitleSig.Peek())
 	if title == "" {
-		title = strings.TrimSpace(p.blankTitle)
+		title = strings.TrimSpace(p.blankTitleSig.Peek())
 	}
 	p.mu.Lock()
 	p.syncedCaptureMode = p.captureMode
@@ -935,55 +1263,59 @@ func (p *Page) syncRecordingInputsToLocked() {
 }
 
 func (p *Page) populateMeetingForm(rec api.MeetingRecord) {
-	p.editTitle = rec.Title
-	p.editDate = rec.MeetingDate
-	if p.editDate == "" {
-		p.editDate = todayDateString()
+	p.initFormSignals()
+	p.editTitleSig.Set(rec.Title)
+	d := rec.MeetingDate
+	if d == "" {
+		d = todayDateString()
 	}
-	p.editParticipants = strings.Join(rec.Participants, "、")
+	p.editDateSig.Set(d)
+	p.editParticipantsSig.Set(strings.Join(rec.Participants, "、"))
 	p.editProjectKey = rec.ProjectKey
 	p.editWorkspace = rec.Workspace
-	p.editNotes = rec.Summary
-	p.editMarkdown = rec.MinutesMarkdown
+	p.editNotesSig.Set(rec.Summary)
+	p.editMarkdownSig.Set(rec.MinutesMarkdown)
 }
 
 func (p *Page) populateSettingsForm(st api.MeetingSettings) {
+	p.initFormSignals()
 	src := strings.TrimSpace(st.ModelSource)
 	if src == "" {
 		src = "global"
 	}
 	p.settingsModelSource = src
-	p.settingsProviderID = st.ProviderID
-	p.settingsBaseURL = st.BaseURL
-	p.settingsModel = st.Model
-	p.settingsOwnerName = st.OwnerName
-	style := strings.TrimSpace(st.SummaryStyle)
-	if style == "" {
-		style = "concise"
+	p.settingsProviderIDSig.Set(st.ProviderID)
+	p.settingsBaseURLSig.Set(st.BaseURL)
+	p.settingsModelSig.Set(st.Model)
+	p.settingsOwnerNameSig.Set(st.OwnerName)
+	stStyle := strings.TrimSpace(st.SummaryStyle)
+	if stStyle == "" {
+		stStyle = "concise"
 	}
-	p.settingsSummaryStyle = style
-	p.settingsAutoSummarize = st.AutoSummarize
+	p.settingsSummaryStyle = stStyle
+	p.settingsAutoSummarizeSig.Set(st.AutoSummarize)
 	if st.AutoSummarizeIntervalSec > 0 {
-		p.settingsAutoInterval = fmt.Sprintf("%d", st.AutoSummarizeIntervalSec)
+		p.settingsAutoIntervalSig.Set(fmt.Sprintf("%d", st.AutoSummarizeIntervalSec))
 	} else {
-		p.settingsAutoInterval = "30"
+		p.settingsAutoIntervalSig.Set("30")
 	}
 }
 
 func (p *Page) populatePairingForm(cfg api.NetworkConfig) {
-	if p.pairingServerURL == "" {
+	p.initFormSignals()
+	if p.pairingServerURLSig.Peek() == "" {
 		switch {
 		case strings.TrimSpace(cfg.PublicURL) != "":
-			p.pairingServerURL = strings.TrimSpace(cfg.PublicURL)
+			p.pairingServerURLSig.Set(strings.TrimSpace(cfg.PublicURL))
 		case strings.TrimSpace(cfg.LocalIP) != "":
 			port := cfg.Port
 			if port <= 0 {
 				port = 30001
 			}
-			p.pairingServerURL = fmt.Sprintf("http://%s:%d", strings.TrimSpace(cfg.LocalIP), port)
+			p.pairingServerURLSig.Set(fmt.Sprintf("http://%s:%d", strings.TrimSpace(cfg.LocalIP), port))
 		case p.client != nil:
 			base, _ := p.client.Endpoint()
-			p.pairingServerURL = base
+			p.pairingServerURLSig.Set(base)
 		}
 	}
 	if p.pairingToken == "" {
@@ -1016,14 +1348,17 @@ func (p *Page) ensureMarkdownOptions(pal theme.Palette) {
 	mt.Checkbox = pal.Orange
 	p.mdOpts.Theme = mt
 	p.mdOpts.Extensions = parser.Default
-	p.mdOpts.ShareSelection = true
-	p.mdOpts.OnLink = func(dest string) {
-		if ui.SafeToOpen(dest) {
-			p.svcMu.RLock()
-			svc := p.services
-			p.svcMu.RUnlock()
-			p.openExternal(dest, svc)
+	// Standalone minutes document: let markdown.View own its Selectable container,
+	// clipboard CopyData (text/HTML/Markdown), Shift+Cmd+C, and right-click context menu.
+	p.mdOpts.ShareSelection = false
+	p.mdOpts.OnLink = func(dest string) bool {
+		if strings.HasPrefix(strings.TrimSpace(dest), "#") {
+			return false
 		}
+		if ui.SafeToOpen(dest) {
+			p.openExternal(dest, p.currentUIContext())
+		}
+		return true
 	}
 }
 
@@ -1043,6 +1378,7 @@ func (p *Page) findMeeting(list []api.MeetingRecord, id string) *api.MeetingReco
 func (p *Page) markEditDirty() {
 	p.editDirty = true
 	p.editDirtyAt = time.Now()
+	p.autoSaveLocalRev().Notify()
 }
 
 func (p *Page) flushDirtyEdits(snap pageSnapshot) {
@@ -1051,11 +1387,31 @@ func (p *Page) flushDirtyEdits(snap pageSnapshot) {
 	}
 	if prev := p.findMeeting(snap.Meetings, p.selectedMeetingID); prev != nil {
 		p.editDirty = false
+		p.autoSaveLocalRev().Notify()
 		p.saveCurrentMeetingOptsAsync(*prev, true)
 	}
 }
 
+// SelectMeetingByID selects a meeting by ID (immediately once meetings are hydrated,
+// or deferred until the initial list loads) for Action Inbox / QuickHUD / notification deep links.
+func (p *Page) SelectMeetingByID(id string) {
+	if p == nil {
+		return
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return
+	}
+	p.mu.Lock()
+	p.pendingSelectID = id
+	p.selectedMeetingID = id
+	p.mu.Unlock()
+	p.ensureInitialLoad()
+	p.invalidate()
+}
+
 func (p *Page) selectMeeting(rec api.MeetingRecord) {
+	p.initFormSignals()
 	p.selectedMeetingID = rec.ID
 	p.activeTab = TabMinutes
 	p.docTab = "structured"
@@ -1068,15 +1424,17 @@ func (p *Page) selectMeeting(rec api.MeetingRecord) {
 	p.workspacePickerOpen = false
 	p.highlightedSegmentID = ""
 	p.transcriptSpeakerFilt = ""
-	p.speakerBatchRename = ""
+	p.speakerBatchRenameSig.Set("")
 	p.editingSegID = ""
 	p.editingSpeakerSegID = ""
 	p.populateMeetingForm(rec)
 	p.syncMeetingAudio(&rec)
+	p.syncRecordingInputsToLocked()
 	p.refreshWhispersAsync(rec.ID)
 }
 
 func (p *Page) startBlankNewMeeting() {
+	p.initFormSignals()
 	p.selectedMeetingID = ""
 	p.activeTab = TabMinutes
 	p.docTab = "structured"
@@ -1088,17 +1446,17 @@ func (p *Page) startBlankNewMeeting() {
 	p.minutesEditMode = false
 	p.workspacePickerOpen = false
 	p.blankPasteMode = false
-	p.blankPasteDraft = ""
-	p.blankTitle = ""
-	p.editTitle = ""
-	p.editDate = todayDateString()
-	p.editParticipants = ""
+	p.blankPasteDraftSig.Set("")
+	p.blankTitleSig.Set("")
+	p.editTitleSig.Set("")
+	p.editDateSig.Set(todayDateString())
+	p.editParticipantsSig.Set("")
 	p.editProjectKey = ""
 	p.editWorkspace = ""
-	p.editNotes = ""
-	p.editMarkdown = ""
+	p.editNotesSig.Set("")
+	p.editMarkdownSig.Set("")
 	p.transcriptSpeakerFilt = ""
-	p.speakerBatchRename = ""
+	p.speakerBatchRenameSig.Set("")
 	p.editingSegID = ""
 	p.editingSpeakerSegID = ""
 	p.mu.Lock()
@@ -1107,6 +1465,7 @@ func (p *Page) startBlankNewMeeting() {
 	p.triageMeetingID = ""
 	p.mu.Unlock()
 	p.player.clear(0)
+	p.syncRecordingInputsToLocked()
 }
 
 func pluginBusyState(st api.AudioPluginStatus) bool {
@@ -1115,249 +1474,336 @@ func pluginBusyState(st api.AudioPluginStatus) bool {
 }
 
 // View renders the complete Braun ET66 Meetings, Recording, Audio Companion & Waveform Player workbench.
-func (p *Page) View(c *ui.Context) {
+func (p *Page) View() {
+	c := ui.Current()
 	if p == nil || c == nil {
 		return
 	}
-	p.setServices(c.Services())
+	p.initFormSignals()
+	rev := p.localRev()
+	recLevelRev := p.recLevelLocalRev()
+	waveRev := p.waveLocalRev()
+	autoSaveRev := p.autoSaveLocalRev()
+
+	if p.store != nil {
+		p.store.BindUIContext(c)
+	}
+	rev.BindUIContext(c)
+	recLevelRev.BindUIContext(c)
+	waveRev.BindUIContext(c)
+	autoSaveRev.BindUIContext(c)
+	p.bindUIContext(c)
 	p.ensureInitialLoad()
 
-	dark := p.isDark(c)
-	pal := theme.For(dark)
-	p.ensureMarkdownOptions(pal)
+	// Mirror UI-thread recording inputs so TriggerQuickRecord() is race-free from any goroutine.
+	ui.Effect(func() {
+		rev.Track()
+		_ = p.editTitleSig.Get()
+		_ = p.blankTitleSig.Get()
+		p.syncRecordingInputsToLocked()
+	})
 
-	snap := p.snapshot()
-	p.syncPendingFormDrafts(snap)
-
-	// Schedule 1Hz live polling while native recording is active, plus auto-summarize cadence.
-	if isRecordingState(snap.Recording.State) && p.client != nil {
-		c.After(time.Second)
-		p.maybePollRecordingStatus()
-		p.maybeAutoSummarizeLive(snap)
-	}
-	// Schedule 1.5s polling while local ASR or voiceprint plugin is installing/starting.
-	if p.client != nil && (pluginBusyState(snap.LocalVoicePlugin) || pluginBusyState(snap.VoiceprintPlugin)) {
-		c.After(1500 * time.Millisecond)
-		p.maybePollPluginStatus()
-	}
-
-	availW, _ := c.Size()
-	compact := availW > 0 && availW < 900
-	sidebarW := float32(248)
-	if compact {
-		sidebarW = 216
-	}
-
-	selected := p.findMeeting(snap.Meetings, p.selectedMeetingID)
-	recordingActive := isRecordingState(snap.Recording.State)
-	hasContent := selected != nil || recordingActive
-
-	// 1.2s debounced auto-save for inline meeting edits (matching original MeetingsPage.tsx auto-save).
-	if p.editDirty && selected != nil && !snap.SavingMeeting {
-		rem := 1200*time.Millisecond - time.Since(p.editDirtyAt)
-		if rem > 0 {
-			c.After(rem)
-		} else {
-			p.editDirty = false
-			p.saveCurrentMeetingOptsAsync(*selected, true)
+	// 1Hz live polling while native recording is active, plus rolling auto-summarize cadence.
+	var recTimerCancel func()
+	stopRecTimer := func() {
+		if recTimerCancel != nil {
+			recTimerCancel()
+			recTimerCancel = nil
 		}
 	}
+	ui.OnCleanup(stopRecTimer)
 
-	ui.Column(c.Key("meetings-workbench-root")).
-		Fill().
-		Background(pal.CardBg).
-		MinWidth(0).
+	var scheduleRecTick func()
+	scheduleRecTick = func() {
+		stopRecTimer()
+		recTimerCancel = c.After(time.Second, func() {
+			recTimerCancel = nil
+			snap := p.snapshot()
+			if !isRecordingState(snap.Recording.State) || p.client == nil {
+				return
+			}
+			p.maybePollRecordingStatus()
+			p.maybeAutoSummarizeLive(snap)
+			scheduleRecTick()
+		})
+	}
+	ui.Effect(func() {
+		rev.Track()
+		if p.store != nil {
+			_ = p.store.MeetingsSig().Get()
+		}
+		snap := p.snapshot()
+		if isRecordingState(snap.Recording.State) && p.client != nil {
+			p.maybePollRecordingStatus()
+			p.maybeAutoSummarizeLive(snap)
+			if recTimerCancel == nil {
+				scheduleRecTick()
+			}
+		} else {
+			stopRecTimer()
+		}
+	})
+
+	// 1.5s polling while local ASR or voiceprint plugin is installing/starting.
+	var pluginTimerCancel func()
+	stopPluginTimer := func() {
+		if pluginTimerCancel != nil {
+			pluginTimerCancel()
+			pluginTimerCancel = nil
+		}
+	}
+	ui.OnCleanup(stopPluginTimer)
+
+	var schedulePluginTick func()
+	schedulePluginTick = func() {
+		stopPluginTimer()
+		pluginTimerCancel = c.After(1500*time.Millisecond, func() {
+			pluginTimerCancel = nil
+			snap := p.snapshot()
+			if p.client == nil || (!pluginBusyState(snap.LocalVoicePlugin) && !pluginBusyState(snap.VoiceprintPlugin)) {
+				return
+			}
+			p.maybePollPluginStatus()
+			schedulePluginTick()
+		})
+	}
+	ui.Effect(func() {
+		rev.Track()
+		snap := p.snapshot()
+		if p.client != nil && (pluginBusyState(snap.LocalVoicePlugin) || pluginBusyState(snap.VoiceprintPlugin)) {
+			p.maybePollPluginStatus()
+			if pluginTimerCancel == nil {
+				schedulePluginTick()
+			}
+		} else {
+			stopPluginTimer()
+		}
+	})
+
+	// 1.2s debounced auto-save for inline meeting edits (matching original MeetingsPage.tsx auto-save).
+	var autoSaveTimerCancel func()
+	stopAutoSaveTimer := func() {
+		if autoSaveTimerCancel != nil {
+			autoSaveTimerCancel()
+			autoSaveTimerCancel = nil
+		}
+	}
+	ui.OnCleanup(stopAutoSaveTimer)
+
+	ui.Effect(func() {
+		autoSaveRev.Track()
+		rev.Track()
+		snap := p.snapshot()
+		selected := p.findMeeting(snap.Meetings, p.selectedMeetingID)
+		if !p.editDirty || selected == nil || snap.SavingMeeting || snap.AutoSaveStatus == "error" {
+			stopAutoSaveTimer()
+			return
+		}
+		rem := 1200*time.Millisecond - time.Since(p.editDirtyAt)
+		if rem <= 0 {
+			stopAutoSaveTimer()
+			p.editDirty = false
+			p.saveCurrentMeetingOptsAsync(*selected, true)
+			return
+		}
+		stopAutoSaveTimer()
+		autoSaveTimerCancel = c.After(rem, func() {
+			autoSaveTimerCancel = nil
+			curSnap := p.snapshot()
+			curSel := p.findMeeting(curSnap.Meetings, p.selectedMeetingID)
+			if p.editDirty && curSel != nil && !curSnap.SavingMeeting && curSnap.AutoSaveStatus != "error" {
+				p.editDirty = false
+				p.saveCurrentMeetingOptsAsync(*curSel, true)
+			}
+		})
+	})
+
+	// Drain pending async form-sync flags outside ui.Dynamic so signal writes run in Watch.apply.
+	ui.Watch(func() uint64 {
+		v := rev.Get()
+		if p.store != nil {
+			v ^= p.store.MeetingsSig().Get()
+		}
+		return v
+	}, func(_, _ uint64) {
+		p.syncPendingFormDrafts(p.snapshot())
+	})
+
+	sizeReader := c.Size()
+	compactMemo := ui.NewMemo(func() bool {
+		availW := sizeReader.Get().Width
+		return availW > 0 && availW < 900
+	})
+
+	ui.Column().Key("meetings-workbench-root").
+		Style(
+			mygostyle.Width(mygostyle.Fill),
+			mygostyle.Height(mygostyle.Fill),
+			mygostyle.Background(func() mygostyle.Color { return theme.For(p.isDark()).CardBg }),
+			mygostyle.MinWidth(0),
+		).
 		Children(func() {
-			// 1. Single Minimalist 48px Editorial Top Bar (1:1 MeetingsPage.tsx topbar)
-			p.renderEditorialTopBar(c, pal, snap, selected, compact)
+			ui.Dynamic(func() {
+				rev.Track()
+				if p.store != nil {
+					_ = p.store.MeetingsSig().Get()
+				}
+				dark := p.isDark()
+				pal := theme.For(dark)
+				p.ensureMarkdownOptions(pal)
 
-			// 2. Main Split Body: Collapsible 248px History Rail + Full-Height Stage
-			ui.Row(c.Key("meetings-body-split")).
-				Grow(1).
-				FillWidth().
-				MinHeight(0).
-				Children(func() {
-					// Left Collapsible History Rail
-					if !p.sidebarCollapsed {
-						p.renderSidebar(c, pal, snap, sidebarW)
-					}
+				snap := p.snapshot()
 
-					// Right Main Stage
-					ui.Column(c.Key("meetings-detail-pane")).
-						Grow(1).
-						FillHeight().
-						MinWidth(0).
-						MinHeight(0).
-						Background(pal.CardBg).
-						Children(func() {
-							p.renderUnrecoveredRecordingBanner(c, pal, snap)
+				compact := compactMemo.Get()
+				sidebarW := float32(248)
+				if compact {
+					sidebarW = 216
+				}
 
-							if snap.LastError != "" {
-								ui.Row(c.Key("meetings-error-banner")).
-									FillWidth().
-									Padding(7, 16).
-									Gap(8).
-									AlignItems(ui.Center).
-									Background(pal.RedSoft).
-									BorderWidth(0, 0, 1, 0).
-									BorderColor(pal.Red).
-									Shrink(0).
-									Children(func() {
-										if svg := theme.Icon("alert-triangle"); svg != nil {
-											ui.Icon(c, svg).FontSize(13).TextColor(pal.Red).Shrink(0)
-										}
-										ui.Text(c, snap.LastError).FontSize(12).TextColor(pal.Ink).Grow(1).MinWidth(0)
-										dismissBtn := smallGhostButton(c, pal, "meetings-err-dismiss", "x", "关闭提示")
-										if dismissBtn.Clicked() {
-											p.mu.Lock()
-											p.lastError = ""
-											p.mu.Unlock()
-										}
-									})
-							}
+				selected := p.findMeeting(snap.Meetings, p.selectedMeetingID)
+				recordingActive := isRecordingState(snap.Recording.State)
+				hasContent := selected != nil || recordingActive
 
-							if recordingActive && len(snap.Recording.Notices) > 0 {
-								ui.Row(c.Key("meetings-live-notices")).
-									FillWidth().
-									Padding(5, 16).
-									Gap(8).
-									AlignItems(ui.Center).
-									Background(pal.BlueSoft).
-									BorderWidth(0, 0, 1, 0).
-									BorderColor(pal.Border).
-									Shrink(0).
-									Children(func() {
-										badgePill(c, pal, "录制提示", pal.Blue, ui.Hex("#FFFFFF"))
-										ui.Text(c, strings.Join(snap.Recording.Notices, " · ")).
-											FontSize(11.5).
-											TextColor(pal.Ink).
-											SingleLine().
-											Ellipsis("…").
-											Grow(1).
-											MinWidth(0)
-									})
-							}
+				// 1. Single Minimalist 48px Editorial Top Bar (1:1 MeetingsPage.tsx topbar)
+				p.renderEditorialTopBar(pal, snap, selected, compact)
 
-							// Stage Router:
-							// - Sub-pages (Full Transcript / Global Actions / Settings & Voiceprints) with slim return bar
-							// - State A: Airy Zen Blank Launch Canvas (when no meeting open and not recording)
-							// - State B: True Independent Dual-Pane Editorial Studio + Floating Bottom Glass Dock
-							switch p.activeTab {
-							case TabTranscript, TabActions, TabSettings:
-								p.renderSubPageHeader(c, pal, snap, selected)
-								ui.Scroll(c.Key("meetings-subpage-scroll")).
-									Grow(1).
-									FillWidth().
-									MinHeight(0).
-									Background(pal.CanvasBg).
-									Children(func() {
-										ui.Column(c.Key("meetings-subpage-inner")).
-											FillWidth().
-											Padding(16, 22, 32, 22).
-											Gap(14).
-											Children(func() {
-												if selected != nil && p.activeTab == TabTranscript && len(audioAttachmentsOf(*selected)) > 0 {
-													p.renderWaveformPlayer(c, pal, selected)
-												}
-												switch p.activeTab {
-												case TabTranscript:
-													p.renderTranscriptTab(c, pal, snap, selected)
-												case TabActions:
-													p.renderActionsTab(c, pal, snap, selected)
-												case TabSettings:
-													p.renderSettingsTab(c, pal, snap)
-												}
+				// 2. Main Split Body: Collapsible 248px History Rail + Full-Height Stage
+				ui.Row().Key("meetings-body-split").
+					Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(0)).
+					Children(func() {
+						// Left Collapsible History Rail
+						if !p.sidebarCollapsed {
+							p.renderSidebar(pal, snap, sidebarW)
+						}
+
+						// Right Main Stage
+						ui.Column().Key("meetings-detail-pane").
+							Style(mygostyle.Grow(1), mygostyle.Height(mygostyle.Fill), mygostyle.MinWidth(0), mygostyle.MinHeight(0), mygostyle.Background(pal.CardBg)).
+							Children(func() {
+								p.renderUnrecoveredRecordingBanner(pal, snap)
+								p.renderFailedSummaryBanner(pal, snap, selected)
+
+								if snap.LastError != "" {
+									ui.Row().Key("meetings-error-banner").
+										Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(7, 16), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center), mygostyle.Background(pal.RedSoft), mygostyle.BorderColor(pal.Red), mygostyle.NoShrink(true), mygostyle.BorderWidth(0, 0, 1, 0)).
+										Children(func() {
+											if svg := theme.Icon("alert-triangle"); svg != nil {
+												ui.Icon(svg).Style(mygostyle.FontSize(13), mygostyle.TextColor(pal.Red), mygostyle.NoShrink(true))
+											}
+											ui.Text(snap.LastError).Style(mygostyle.FontSize(12), mygostyle.TextColor(pal.Ink), mygostyle.Grow(1), mygostyle.MinWidth(0))
+											dismissBtn := smallGhostButton(pal, "meetings-err-dismiss", "x", "关闭提示")
+											dismissBtn.OnClick(func() {
+												p.mu.Lock()
+												p.lastError = ""
+												p.mu.Unlock()
+												p.bump()
 											})
-									})
-							default:
-								if !hasContent {
-									ui.Scroll(c.Key("meetings-blank-scroll")).
-										Grow(1).
-										FillWidth().
-										MinHeight(0).
-										Background(pal.CardBg).
-										Children(func() {
-											ui.Column(c.Key("meetings-blank-center")).
-												FillWidth().
-												Padding(44, 28, 48, 28).
-												AlignItems(ui.Center).
-												Children(func() {
-													p.renderBlankWelcomeView(c, pal, snap)
-												})
-										})
-								} else {
-									// State B: Full-Height Independent Dual-Pane Studio (floating glass dock sits centered inside right editorial paper)
-									ui.Box(c.Key("meetings-studio-stage")).
-										Grow(1).
-										FillWidth().
-										MinHeight(0).
-										Children(func() {
-											p.renderDualPaneStudio(c, pal, snap, selected)
 										})
 								}
-							}
-						})
-				})
+
+								if recordingActive && len(snap.Recording.Notices) > 0 {
+									ui.Row().Key("meetings-live-notices").
+										Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(5, 16), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center), mygostyle.Background(pal.BlueSoft), mygostyle.BorderColor(pal.Border), mygostyle.NoShrink(true), mygostyle.BorderWidth(0, 0, 1, 0)).
+										Children(func() {
+											badgePill(pal, "录制提示", pal.Blue, mygostyle.Hex("#FFFFFF"))
+											ui.Text(strings.Join(snap.Recording.Notices, " · ")).
+												Style(mygostyle.FontSize(11.5), mygostyle.TextColor(pal.Ink), mygostyle.SingleLine(true), mygostyle.Ellipsis("…"), mygostyle.Grow(1), mygostyle.MinWidth(0))
+										})
+								}
+
+								// Stage Router:
+								// - Sub-pages (Full Transcript / Global Actions / Settings & Voiceprints) with slim return bar
+								// - State A: Airy Zen Blank Launch Canvas (when no meeting open and not recording)
+								// - State B: True Independent Dual-Pane Editorial Studio + Floating Bottom Glass Dock
+								switch p.activeTab {
+								case TabTranscript, TabActions, TabSettings:
+									p.renderSubPageHeader(pal, snap, selected)
+									ui.ScrollView().Key("meetings-subpage-scroll").
+										Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(0), mygostyle.Background(pal.CanvasBg)).
+										Children(func() {
+											ui.Column().Key("meetings-subpage-inner").
+												Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(16, 22, 32, 22), mygostyle.Gap(14)).
+												Children(func() {
+													if selected != nil && p.activeTab == TabTranscript && len(audioAttachmentsOf(*selected)) > 0 {
+														p.renderWaveformPlayer(pal, selected)
+													}
+													switch p.activeTab {
+													case TabTranscript:
+														p.renderTranscriptTab(pal, snap, selected)
+													case TabActions:
+														p.renderActionsTab(pal, snap, selected)
+													case TabSettings:
+														p.renderSettingsTab(pal, snap)
+													}
+												})
+										})
+								default:
+									if !hasContent {
+										ui.ScrollView().Key("meetings-blank-scroll").
+											Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(0), mygostyle.Background(pal.CardBg)).
+											Children(func() {
+												ui.Column().Key("meetings-blank-center").
+													Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(44, 28, 48, 28), mygostyle.Align(mygostyle.Center)).
+													Children(func() {
+														p.renderBlankWelcomeView(pal, snap)
+													})
+											})
+									} else {
+										// State B: Full-Height Independent Dual-Pane Studio (floating glass dock sits centered inside right editorial paper)
+										ui.Box().Key("meetings-studio-stage").
+											Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(0)).
+											Children(func() {
+												p.renderDualPaneStudio(pal, snap, selected)
+											})
+									}
+								}
+							})
+					})
+
+				// 3. Overlays: Remote Audio Companion Modal, Quick Model/ASR Config Modal, Share-to-Chat Modal
+				if p.companionModalOpen {
+					p.renderCompanionModal(pal, snap)
+				}
+				if p.modelConfigModalOpen {
+					p.renderModelConfigModal(pal, snap)
+				}
+				if p.dispatchModalOpen {
+					p.renderDispatchChatModal(pal)
+				}
+			})
 		})
-
-	// 3. Overlays: Remote Audio Companion Modal, Quick Model/ASR Config Modal, Share-to-Chat Modal
-	if p.companionModalOpen {
-		p.renderCompanionModal(c, pal, snap)
-	}
-	if p.modelConfigModalOpen {
-		p.renderModelConfigModal(c, pal, snap)
-	}
-	if p.dispatchModalOpen {
-		p.renderDispatchChatModal(c, pal)
-	}
-
-	// Mirror UI-thread recording inputs so TriggerQuickRecord() is race-free from any goroutine.
-	p.syncRecordingInputsToLocked()
 }
 
 // renderSubPageHeader renders a slim 40px return & sub-view switcher ONLY when the user
 // opens the expanded Full Transcript, Global Action Items, or Full Settings & Voiceprints view.
-func (p *Page) renderSubPageHeader(c *ui.Context, pal theme.Palette, snap pageSnapshot, selected *api.MeetingRecord) {
+func (p *Page) renderSubPageHeader(pal theme.Palette, snap pageSnapshot, selected *api.MeetingRecord) {
 	openActions := snap.GlobalOpenActions
 	if selected != nil {
 		openActions = openActionCount(*selected)
 	}
 
-	ui.Row(c.Key("meetings-subpage-header")).
-		FillWidth().
-		Height(40).
-		Padding(0, 18).
-		Gap(8).
-		AlignItems(ui.Center).
-		Background(pal.SidebarBg).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.Border).
-		Shrink(0).
+	ui.Row().Key("meetings-subpage-header").
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(40), mygostyle.Padding(0, 18), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center), mygostyle.Background(pal.SidebarBg), mygostyle.BorderColor(pal.Border), mygostyle.NoShrink(true), mygostyle.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
-			backBtn := ui.Row(c.Key("meetings-subpage-back")).
-				Height(26).
-				Padding(0, 9).
-				Gap(5).
-				AlignItems(ui.Center).
-				Radius(6).
-				Background(ui.Transparent).
-				Cursor(ui.CursorPointer).
-				Label("返回会议工作台").
-				Shrink(0)
-			if backBtn.Hovered() {
-				backBtn.Background(pal.CardHover)
-			}
+			backBtn := ui.Row().Key("meetings-subpage-back").
+				Style(
+					mygostyle.Height(26), mygostyle.Padding(0, 9), mygostyle.Gap(5),
+					mygostyle.Align(mygostyle.Center), mygostyle.Radius(6),
+					mygostyle.Background(mygostyle.Transparent),
+					mygostyle.Hover(mygostyle.Background(pal.CardHover)),
+					mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true),
+				).Label("返回会议工作台")
 			backBtn.Children(func() {
 				if svg := theme.Icon("chevron-left"); svg != nil {
-					ui.Icon(c, svg).FontSize(13).TextColor(pal.Muted)
+					ui.Icon(svg).Style(mygostyle.FontSize(13), mygostyle.TextColor(pal.Muted))
 				}
-				ui.Text(c, "返回会议工作台").FontSize(12).Bold().TextColor(pal.Ink).NoWrap()
+				ui.Text("返回会议工作台").Style(mygostyle.FontSize(12), mygostyle.FontWeight(mygostyle.Bold), mygostyle.TextColor(pal.Ink), mygostyle.NoWrap(true))
 			})
-			if backBtn.Clicked() {
+			backBtn.OnClick(func() {
 				p.SetTab(TabMinutes)
-			}
+			})
 
-			ui.Box(c).Size(1, 14).Background(pal.Border).Shrink(0)
+			ui.Box().Style(mygostyle.Width(1), mygostyle.Height(14), mygostyle.Background(pal.Border), mygostyle.NoShrink(true))
 
 			tabs := []struct {
 				id    string
@@ -1372,42 +1818,35 @@ func (p *Page) renderSubPageHeader(c *ui.Context, pal theme.Palette, snap pageSn
 				t := t
 				active := p.activeTab == t.id
 				fg := pal.Muted
-				bg := ui.Transparent
+				bg := mygostyle.Transparent
+				border := mygostyle.Transparent
+				weight := mygostyle.Regular
 				if active {
 					fg = pal.Ink
 					bg = pal.CardBg
+					border = pal.Border
+					weight = mygostyle.Bold
 				}
-				el := ui.Row(c.Key("meetings-subtab-"+t.id)).
-					Height(26).
-					Padding(0, 10).
-					Gap(5).
-					AlignItems(ui.Center).
-					Radius(6).
-					Background(bg).
-					Border(1, func() ui.Color {
-						if active {
-							return pal.Border
-						}
-						return ui.Transparent
-					}()).
-					Label(t.label).
-					Cursor(ui.CursorPointer).
-					Shrink(0)
-				if !active && el.Hovered() {
-					el.Background(pal.CardHover)
+				elStyle := []mygostyle.Attr{
+					mygostyle.Height(26), mygostyle.Padding(0, 10), mygostyle.Gap(5),
+					mygostyle.Align(mygostyle.Center), mygostyle.Radius(6),
+					mygostyle.Background(bg), mygostyle.BorderWidth(1), mygostyle.BorderColor(border),
+					mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true),
 				}
+				if !active {
+					elStyle = append(elStyle, mygostyle.Hover(mygostyle.Background(pal.CardHover)))
+				}
+				el := ui.Row().Key("meetings-subtab-" + t.id).
+					Style(elStyle...).Label(t.label)
 				el.Children(func() {
-					txt := ui.Text(c, t.label).FontSize(12).TextColor(fg).NoWrap()
-					if active {
-						txt.Bold()
-					}
+					ui.Text(t.label).Style(mygostyle.FontSize(12), mygostyle.FontWeight(weight), mygostyle.TextColor(fg), mygostyle.NoWrap(true))
 					if t.badge > 0 {
-						badgePill(c, pal, fmt.Sprintf("%d", t.badge), pal.OrangeSoft, pal.Orange)
+						badgePill(pal, fmt.Sprintf("%d", t.badge), pal.OrangeSoft, pal.Orange)
 					}
 				})
-				if el.Clicked() {
+				el.OnClick(func() {
 					p.SetTab(t.id)
-				}
+				})
 			}
 		})
 }
@@ -1491,6 +1930,7 @@ func (p *Page) refreshRecordingStatusAsync() {
 				p.refreshWhispersAsync(pollWhisperMtg)
 			}
 		}
+		p.recLevelLocalRev().Notify()
 		p.invalidate()
 	}()
 }
@@ -1535,8 +1975,26 @@ func (p *Page) maybeAutoSummarizeLive(snap pageSnapshot) {
 		p.mu.Unlock()
 		return
 	}
+	deltaSegs := make([]api.MeetingTranscriptSegment, 0, len(liveSegs))
+	for _, seg := range liveSegs {
+		if seg.ID != "" {
+			if _, seen := p.lastSumSegIDs[seg.ID]; seen {
+				continue
+			}
+		}
+		deltaSegs = append(deltaSegs, seg)
+	}
+	deltaTranscript := strings.TrimSpace(segmentsToTimestampedTranscript(deltaSegs, snap.Recording.LiveText, snap.Recording.LiveStartSec))
 	p.lastAutoSumAt = time.Now()
 	p.lastSumChars = charLen
+	if p.lastSumSegIDs == nil {
+		p.lastSumSegIDs = make(map[string]struct{}, len(liveSegs))
+	}
+	for _, seg := range liveSegs {
+		if seg.ID != "" {
+			p.lastSumSegIDs[seg.ID] = struct{}{}
+		}
+	}
 	p.mu.Unlock()
 
 	targetID := strings.TrimSpace(snap.Recording.MeetingID)
@@ -1564,7 +2022,7 @@ func (p *Page) maybeAutoSummarizeLive(snap pageSnapshot) {
 		}
 		rec.Completed = &inProgress
 	}
-	p.summarizeMeetingOptsAsync(rec, true, false, true)
+	p.summarizeMeetingDeltaOptsAsync(rec, true, false, true, deltaTranscript)
 }
 
 func (p *Page) refreshCompanionsAsync() {
@@ -1588,8 +2046,51 @@ func (p *Page) refreshCompanionsAsync() {
 		if err == nil {
 			p.companions = res.Companions
 			p.companionBinaryOK = res.BinaryAvailable
+			p.preferredVoiceCompID = strings.TrimSpace(res.PreferredVoiceCompanionID)
 		}
 		p.mu.Unlock()
+		p.invalidate()
+	}()
+}
+
+func (p *Page) setPreferredVoiceCompanionAsync(targetID, displayName string) {
+	targetID = strings.TrimSpace(targetID)
+	p.mu.Lock()
+	prev := p.preferredVoiceCompID
+	p.preferredVoiceCompID = targetID
+	p.mu.Unlock()
+	p.invalidate()
+
+	if p.client == nil {
+		if targetID == "" {
+			p.pushToast("对话语音输入已恢复自动模式", state.ToastInfo)
+		} else {
+			p.pushToast("对话语音输入已指定优先使用「"+displayName+"」麦克风", state.ToastSuccess)
+		}
+		return
+	}
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		persisted, err := p.client.SetPreferredVoiceCompanion(ctx, targetID)
+		if err != nil {
+			p.mu.Lock()
+			p.preferredVoiceCompID = prev
+			p.lastError = "保存语音输入麦偏好失败：" + err.Error()
+			p.mu.Unlock()
+			p.pushToast("保存语音输入麦失败："+err.Error(), state.ToastError)
+			p.invalidate()
+			return
+		}
+		p.mu.Lock()
+		p.preferredVoiceCompID = strings.TrimSpace(persisted)
+		p.mu.Unlock()
+		if persisted == "" {
+			p.pushToast("对话语音输入已恢复自动模式", state.ToastInfo)
+		} else {
+			p.pushToast("对话语音输入已持久化优先使用「"+displayName+"」麦克风", state.ToastSuccess)
+		}
 		p.invalidate()
 	}()
 }
@@ -1676,6 +2177,35 @@ func (p *Page) refreshAIProvidersAsync() {
 	}()
 }
 
+func (p *Page) mergeWhispersLocked(incoming []api.NoosphereMeetingWhisper) []api.NoosphereMeetingWhisper {
+	if len(incoming) == 0 {
+		return nil
+	}
+	existing := make(map[string]struct{}, len(p.whispers))
+	for _, w := range p.whispers {
+		if w.ID != "" {
+			existing[w.ID] = struct{}{}
+		}
+	}
+	added := make([]api.NoosphereMeetingWhisper, 0, len(incoming))
+	for _, w := range incoming {
+		if w.ID != "" {
+			if _, ok := existing[w.ID]; ok {
+				continue
+			}
+			existing[w.ID] = struct{}{}
+		}
+		added = append(added, w)
+	}
+	if len(added) > 0 {
+		p.whispers = append(added, p.whispers...)
+		if len(p.whispers) > 32 {
+			p.whispers = p.whispers[:32]
+		}
+	}
+	return added
+}
+
 func (p *Page) refreshWhispersAsync(meetingID string) {
 	if p.client == nil {
 		return
@@ -1688,7 +2218,11 @@ func (p *Page) refreshWhispersAsync(meetingID string) {
 			return
 		}
 		p.mu.Lock()
-		p.whispers = items
+		if len(items) > 0 {
+			p.mergeWhispersLocked(items)
+		} else if !isRecordingState(p.recording.State) {
+			p.whispers = nil
+		}
 		p.mu.Unlock()
 		p.invalidate()
 	}()
@@ -1756,130 +2290,181 @@ func (p *Page) refreshSettingsAndPluginsAsync() {
 
 // --- Shared Braun ET66 UI Primitives ---
 
-func badgePill(c *ui.Context, pal theme.Palette, label string, bg, fg ui.Color) {
-	ui.Row(c).
-		Height(20).
-		Padding(0, 7).
-		AlignItems(ui.Center).
-		Radius(10).
-		Background(bg).
-		Shrink(0).
+func badgePill(pal theme.Palette, label string, bg, fg mygostyle.Color) {
+	ui.Row().
+		Style(mygostyle.Height(20), mygostyle.Padding(0, 7), mygostyle.Align(mygostyle.Center), mygostyle.Radius(10), mygostyle.Background(bg), mygostyle.NoShrink(true)).
 		Children(func() {
-			ui.Text(c, label).FontSize(10.5).Bold().TextColor(fg).NoWrap()
+			ui.Text(label).Style(mygostyle.FontSize(10.5), mygostyle.FontWeight(mygostyle.Bold), mygostyle.TextColor(fg), mygostyle.NoWrap(true))
 		})
 }
 
-func segmentedChip(c *ui.Context, pal theme.Palette, key, label string, active bool) ui.Element {
+func segmentedChip(pal theme.Palette, key, label string, active bool) ui.Element {
 	bg := pal.CardBg
 	fg := pal.Muted
 	border := pal.Border
+	weight := mygostyle.Regular
 	if active {
 		bg = pal.OrangeSoft
 		fg = pal.Orange
 		border = pal.Orange
+		weight = mygostyle.Bold
 	}
-	el := ui.Row(c.Key(key)).
-		Height(26).
-		Padding(0, 9).
-		AlignItems(ui.Center).
-		Radius(6).
-		Background(bg).
-		Border(1, border).
-		Label(label).
-		Cursor(ui.CursorPointer).
-		Shrink(0)
-	if !active && el.Hovered() {
-		el.Background(pal.CardHover).Border(1, pal.BorderStrong)
+	attrs := []mygostyle.Attr{
+		mygostyle.Height(26), mygostyle.Padding(0, 9), mygostyle.Align(mygostyle.Center),
+		mygostyle.Radius(6), mygostyle.Background(bg), mygostyle.BorderWidth(1), mygostyle.BorderColor(border),
+		mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true),
 	}
+	if !active {
+		attrs = append(attrs, mygostyle.Hover(mygostyle.Background(pal.CardHover), mygostyle.BorderColor(pal.BorderStrong)))
+	}
+	el := ui.Row().Key(key).Style(attrs...).Label(label)
 	el.Children(func() {
-		txt := ui.Text(c, label).FontSize(11.5).TextColor(fg).NoWrap()
-		if active {
-			txt.Bold()
-		}
+		ui.Text(label).Style(mygostyle.FontSize(11.5), mygostyle.FontWeight(weight), mygostyle.TextColor(fg), mygostyle.NoWrap(true))
 	})
 	return el
 }
 
-func smallGhostButton(c *ui.Context, pal theme.Palette, key, iconName, label string) ui.Element {
-	el := ui.Row(c.Key(key)).
-		Height(28).
-		Padding(0, 9).
-		Gap(5).
-		AlignItems(ui.Center).
-		Radius(7).
-		Background(pal.CardBg).
-		Border(1, pal.Border).
-		Label(label).
-		Cursor(ui.CursorPointer).
-		Shrink(0)
-	if el.Hovered() {
-		el.Background(pal.CardHover).Border(1, pal.BorderStrong)
-	}
+func segmentedChipReactive(pal theme.Palette, key, label string, activeFn func() bool) ui.Element {
+	el := ui.Row().Key(key).
+		Style(
+			mygostyle.Height(26), mygostyle.Padding(0, 9), mygostyle.Align(mygostyle.Center),
+			mygostyle.Radius(6), mygostyle.BorderWidth(1),
+			mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true),
+			mygostyle.Background(func() mygostyle.Color {
+				if activeFn() {
+					return pal.OrangeSoft
+				}
+				return pal.CardBg
+			}),
+			mygostyle.BorderColor(func() mygostyle.Color {
+				if activeFn() {
+					return pal.Orange
+				}
+				return pal.Border
+			}),
+		).Label(label)
+	el.Children(func() {
+		ui.Text(label).Style(
+			mygostyle.FontSize(11.5),
+			mygostyle.FontWeight(func() mygostyle.Weight {
+				if activeFn() {
+					return mygostyle.Bold
+				}
+				return mygostyle.Regular
+			}),
+			mygostyle.TextColor(func() mygostyle.Color {
+				if activeFn() {
+					return pal.Orange
+				}
+				return pal.Muted
+			}),
+			mygostyle.NoWrap(true),
+		)
+	})
+	return el
+}
+
+func smallGhostButton(pal theme.Palette, key, iconName, label string) ui.Element {
+	el := ui.Row().Key(key).
+		Style(
+			mygostyle.Height(28), mygostyle.Padding(0, 9), mygostyle.Gap(5),
+			mygostyle.Align(mygostyle.Center), mygostyle.Radius(7),
+			mygostyle.Background(pal.CardBg), mygostyle.BorderWidth(1), mygostyle.BorderColor(pal.Border),
+			mygostyle.Hover(mygostyle.Background(pal.CardHover), mygostyle.BorderColor(pal.BorderStrong)),
+			mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true),
+		).Label(label)
 	el.Children(func() {
 		if svg := theme.Icon(iconName); svg != nil {
-			ui.Icon(c, svg).FontSize(12.5).TextColor(pal.Muted)
+			ui.Icon(svg).Style(mygostyle.FontSize(12.5), mygostyle.TextColor(pal.Muted))
 		}
-		ui.Text(c, label).FontSize(11.5).TextColor(pal.Ink).NoWrap()
+		ui.Text(label).Style(mygostyle.FontSize(11.5), mygostyle.TextColor(pal.Ink), mygostyle.NoWrap(true))
 	})
 	return el
 }
 
-func primaryAccentButton(c *ui.Context, pal theme.Palette, key, iconName, label string, disabled bool) ui.Element {
+func primaryAccentButton(pal theme.Palette, key, iconName, label string, disabled bool) ui.Element {
 	bg := pal.Orange
-	fg := ui.Hex("#FFFFFF")
+	fg := mygostyle.Hex("#FFFFFF")
+	cur := mygostyle.CursorPointer
 	if disabled {
 		bg = pal.SubmitDisabled
 		fg = pal.Subtle
+		cur = mygostyle.CursorDefault
 	}
-	el := ui.Row(c.Key(key)).
-		Height(32).
-		Padding(0, 12).
-		Gap(6).
-		AlignItems(ui.Center).
-		Justify(ui.Center).
-		Radius(8).
-		Background(bg).
-		Label(label).
-		Disabled(disabled).
-		Shrink(0)
-	if !disabled {
-		el.Cursor(ui.CursorPointer)
-	}
+	el := ui.Row().Key(key).
+		Style(
+			mygostyle.Height(32), mygostyle.Padding(0, 12), mygostyle.Gap(6),
+			mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center),
+			mygostyle.Radius(8), mygostyle.Background(bg), mygostyle.Cursor(cur),
+			mygostyle.NoShrink(true),
+		).Label(label).
+		Disabled(disabled)
 	el.Children(func() {
 		if svg := theme.Icon(iconName); svg != nil {
-			ui.Icon(c, svg).FontSize(13.5).TextColor(fg)
+			ui.Icon(svg).Style(mygostyle.FontSize(13.5), mygostyle.TextColor(fg))
 		}
-		ui.Text(c, label).FontSize(12.5).Bold().TextColor(fg).NoWrap()
+		ui.Text(label).Style(mygostyle.FontSize(12.5), mygostyle.FontWeight(mygostyle.Bold), mygostyle.TextColor(fg), mygostyle.NoWrap(true))
 	})
 	return el
 }
 
-func dangerButton(c *ui.Context, pal theme.Palette, key, iconName, label string, disabled bool) ui.Element {
+func primaryAccentButtonReactive(pal theme.Palette, key, iconName, label string, disabledFn func() bool) ui.Element {
+	el := ui.Row().Key(key).
+		Style(
+			mygostyle.Height(32), mygostyle.Padding(0, 12), mygostyle.Gap(6),
+			mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center),
+			mygostyle.Radius(8), mygostyle.NoShrink(true),
+			mygostyle.Background(func() mygostyle.Color {
+				if disabledFn() {
+					return pal.SubmitDisabled
+				}
+				return pal.Orange
+			}),
+			mygostyle.Cursor(func() mygostyle.CursorShape {
+				if disabledFn() {
+					return mygostyle.CursorDefault
+				}
+				return mygostyle.CursorPointer
+			}),
+		).Label(label).
+		Disabled(disabledFn)
+	el.Children(func() {
+		fg := func() mygostyle.Color {
+			if disabledFn() {
+				return pal.Subtle
+			}
+			return mygostyle.Hex("#FFFFFF")
+		}
+		if svg := theme.Icon(iconName); svg != nil {
+			ui.Icon(svg).Style(mygostyle.FontSize(13.5), mygostyle.TextColor(fg))
+		}
+		ui.Text(label).Style(mygostyle.FontSize(12.5), mygostyle.FontWeight(mygostyle.Bold), mygostyle.TextColor(fg), mygostyle.NoWrap(true))
+	})
+	return el
+}
+
+func dangerButton(pal theme.Palette, key, iconName, label string, disabled bool) ui.Element {
 	bg := pal.Red
-	fg := ui.Hex("#FFFFFF")
+	fg := mygostyle.Hex("#FFFFFF")
+	cur := mygostyle.CursorPointer
 	if disabled {
 		bg = pal.SubmitDisabled
 		fg = pal.Subtle
+		cur = mygostyle.CursorDefault
 	}
-	el := ui.Row(c.Key(key)).
-		Height(30).
-		Padding(0, 11).
-		Gap(5).
-		AlignItems(ui.Center).
-		Justify(ui.Center).
-		Radius(7).
-		Background(bg).
-		Label(label).
-		Disabled(disabled).
-		Shrink(0)
-	if !disabled {
-		el.Cursor(ui.CursorPointer)
-	}
+	el := ui.Row().Key(key).
+		Style(
+			mygostyle.Height(30), mygostyle.Padding(0, 11), mygostyle.Gap(5),
+			mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center),
+			mygostyle.Radius(7), mygostyle.Background(bg), mygostyle.Cursor(cur),
+			mygostyle.NoShrink(true),
+		).Label(label).
+		Disabled(disabled)
 	el.Children(func() {
 		if svg := theme.Icon(iconName); svg != nil {
-			ui.Icon(c, svg).FontSize(13).TextColor(fg)
+			ui.Icon(svg).Style(mygostyle.FontSize(13), mygostyle.TextColor(fg))
 		}
-		ui.Text(c, label).FontSize(12).Bold().TextColor(fg).NoWrap()
+		ui.Text(label).Style(mygostyle.FontSize(12), mygostyle.FontWeight(mygostyle.Bold), mygostyle.TextColor(fg), mygostyle.NoWrap(true))
 	})
 	return el
 }

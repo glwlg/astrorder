@@ -36,12 +36,36 @@ const (
 
 // ServerConfig stores persisted iOS server routing and native preferences.
 type ServerConfig struct {
-	LANURL         string `json:"lan_url,omitempty"`
-	WANURL         string `json:"wan_url,omitempty"`
-	ActiveURL      string `json:"active_url,omitempty"`
-	Token          string `json:"token,omitempty"`
-	BiometricLock  bool   `json:"biometric_lock,omitempty"`
-	VoiceKeepAlive bool   `json:"voice_keep_alive,omitempty"`
+	LANURL               string `json:"lan_url,omitempty"`
+	WANURL               string `json:"wan_url,omitempty"`
+	ActiveURL            string `json:"active_url,omitempty"`
+	Token                string `json:"token,omitempty"`
+	BiometricLock        bool   `json:"biometric_lock,omitempty"`
+	VoiceKeepAlive       bool   `json:"voice_keep_alive,omitempty"`
+	ThemeMode            string `json:"theme_mode,omitempty"` // ""|"auto"|"light"|"dark"
+	OledDark             bool   `json:"oled_dark,omitempty"`
+	OfficeMode           bool   `json:"office_mode,omitempty"`
+	NotificationsEnabled bool   `json:"notifications_enabled,omitempty"`
+}
+
+// ErrProbeUnauthorized indicates the probed server responded with HTTP 401
+// (reachable Astrorder/protected host, but token is missing or invalid).
+var ErrProbeUnauthorized = errors.New("服务端可达但访问令牌无效 (HTTP 401)")
+
+const mobileSecretsService = "dev.astrorder.mobile"
+const mobileSecretsTokenKey = "server_token"
+
+func normalizeMobileThemeMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "light":
+		return "light"
+	case "dark":
+		return "dark"
+	case "auto", "system":
+		return "auto"
+	default:
+		return ""
+	}
 }
 
 // Normalize cleans all URL and token fields in place and fills ActiveURL if empty.
@@ -51,6 +75,10 @@ func (c ServerConfig) normalized() ServerConfig {
 	out.WANURL = normalizeServerURL(out.WANURL)
 	out.ActiveURL = normalizeServerURL(out.ActiveURL)
 	out.Token = strings.TrimSpace(out.Token)
+	out.ThemeMode = normalizeMobileThemeMode(out.ThemeMode)
+	if out.ThemeMode == "light" {
+		out.OledDark = false
+	}
 	if out.ActiveURL == "" {
 		if out.LANURL != "" {
 			out.ActiveURL = out.LANURL
@@ -70,17 +98,48 @@ func LoadServerConfig() ServerConfig {
 	if err != nil || p == "" {
 		return ServerConfig{}
 	}
+	var loaded ServerConfig
+	var hasLoaded bool
 	if raw, err := os.ReadFile(p); err == nil && len(raw) > 0 {
 		var cfg ServerConfig
 		if err := json.Unmarshal(raw, &cfg); err == nil {
-			norm := cfg.normalized()
-			if norm.ActiveURL != "" || norm.LANURL != "" || norm.WANURL != "" || norm.Token != "" {
-				return norm
+			loaded = cfg.normalized()
+			hasLoaded = true
+			if loaded.Token == "" && runtime.GOOS == "ios" && mygo.App.IsReady() {
+				if sec, sErr := mygo.Secrets.Service(mobileSecretsService).Get(mobileSecretsTokenKey); sErr == nil && len(sec) > 0 {
+					loaded.Token = strings.TrimSpace(string(sec))
+				}
+			}
+			if loaded.ActiveURL != "" || loaded.LANURL != "" || loaded.WANURL != "" || loaded.Token != "" {
+				return loaded
 			}
 		}
 	}
 	if migrated, ok := loadLegacySwiftIOSConfig(filepath.Dir(p)); ok {
-		return migrated
+		if hasLoaded {
+			if loaded.ThemeMode != "" {
+				migrated.ThemeMode = loaded.ThemeMode
+			}
+			if loaded.OledDark {
+				migrated.OledDark = true
+			}
+			if loaded.OfficeMode {
+				migrated.OfficeMode = true
+			}
+			if loaded.NotificationsEnabled {
+				migrated.NotificationsEnabled = true
+			}
+			if loaded.BiometricLock {
+				migrated.BiometricLock = true
+			}
+			if loaded.VoiceKeepAlive {
+				migrated.VoiceKeepAlive = true
+			}
+		}
+		return migrated.normalized()
+	}
+	if hasLoaded {
+		return loaded
 	}
 	return ServerConfig{}
 }
@@ -201,7 +260,18 @@ func SaveServerConfig(cfg ServerConfig) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	encoded, err := json.MarshalIndent(norm, "", "  ")
+	toDisk := norm
+	if runtime.GOOS == "ios" && mygo.App.IsReady() {
+		secStore := mygo.Secrets.Service(mobileSecretsService)
+		if norm.Token != "" {
+			if secErr := secStore.Set(mobileSecretsTokenKey, []byte(norm.Token)); secErr == nil {
+				toDisk.Token = ""
+			}
+		} else {
+			_ = secStore.Delete(mobileSecretsTokenKey)
+		}
+	}
+	encoded, err := json.MarshalIndent(toDisk, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -365,15 +435,35 @@ func probeHealthEndpoint(ctx context.Context, baseURL, token string) (bool, erro
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return false, fmt.Errorf("无效地址: %s", baseURL)
 	}
-	u.Path = strings.TrimRight(u.Path, "/") + "/api/v1/health"
+	// Real Astrorder app-server serves GET /health; legacy mocks may serve GET /api/v1/health.
+	status, ok, pErr := probeHealthPath(ctx, u, "/health", token)
+	if ok {
+		return true, nil
+	}
+	if status == http.StatusNotFound {
+		_, ok2, pErr2 := probeHealthPath(ctx, u, "/api/v1/health", token)
+		if ok2 {
+			return true, nil
+		}
+		if pErr2 != nil {
+			return false, pErr2
+		}
+	}
+	return false, pErr
+}
+
+func probeHealthPath(ctx context.Context, baseParsed *url.URL, suffix, token string) (int, bool, error) {
+	u := *baseParsed
+	u.Path = strings.TrimRight(u.Path, "/") + suffix
 	u.RawQuery = ""
 	u.Fragment = ""
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return false, err
+		return 0, false, err
 	}
 	req.Header.Set("Cache-Control", "no-cache")
+	req.Header.Set("Accept", "application/json")
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -389,15 +479,47 @@ func probeHealthEndpoint(ctx context.Context, baseURL, token string) (bool, erro
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return false, err
+		return 0, false, err
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
 
-	if resp.StatusCode >= 200 && resp.StatusCode <= 499 {
-		return true, nil
+	if resp.StatusCode == http.StatusUnauthorized {
+		return resp.StatusCode, false, ErrProbeUnauthorized
 	}
-	return false, fmt.Errorf("HTTP %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		return resp.StatusCode, false, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	if !isValidAstrorderHealthBody(body) {
+		return resp.StatusCode, false, errors.New("非星序健康检查响应")
+	}
+	return resp.StatusCode, true, nil
+}
+
+func isValidAstrorderHealthBody(body []byte) bool {
+	trimmed := strings.TrimSpace(string(body))
+	if trimmed == "" || !strings.HasPrefix(trimmed, "{") {
+		return false
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &payload); err != nil || payload == nil {
+		return false
+	}
+	if svc, ok := payload["service"].(string); ok && strings.TrimSpace(svc) != "" {
+		if !strings.Contains(strings.ToLower(svc), "astrorder") {
+			return false
+		}
+	}
+	if st, ok := payload["status"].(string); ok {
+		low := strings.ToLower(strings.TrimSpace(st))
+		if low == "ok" || low == "healthy" || low == "ready" {
+			return true
+		}
+	}
+	if okFlag, ok := payload["ok"].(bool); ok && okFlag {
+		return true
+	}
+	return false
 }
 
 // normalizeServerURL mirrors ServerConfigStore.parseInput: supports JSON QR payloads,
@@ -639,4 +761,227 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// --- Persistent Incoming Share Queue (P0-5 & P2-5) ---
+
+type pendingShareEntry struct {
+	Kind      string `json:"kind"` // "file" | "text"
+	FilePath  string `json:"file_path,omitempty"`
+	Title     string `json:"title,omitempty"`
+	Text      string `json:"text,omitempty"`
+	URL       string `json:"url,omitempty"`
+	CreatedAt string `json:"created_at,omitempty"`
+}
+
+var pendingShareDiskMu sync.Mutex
+
+// resolveIncomingLocalFilePath resolves a local file path coming from iOS
+// mygo.App.OnOpenFile or file:// URLs, decoding percent-encoded CJK and space
+// characters when needed.
+func resolveIncomingLocalFilePath(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(strings.ToLower(s), "file://") {
+		if u, err := url.Parse(s); err == nil && u.Path != "" {
+			s = u.Path
+		} else {
+			s = strings.TrimPrefix(s, "file://")
+			s = strings.TrimPrefix(s, "FILE://")
+		}
+	}
+	if _, err := os.Stat(s); err == nil {
+		return s
+	}
+	if unesc, err := url.PathUnescape(s); err == nil && unesc != "" {
+		if _, stErr := os.Stat(unesc); stErr == nil {
+			return unesc
+		}
+		return unesc
+	}
+	return s
+}
+
+func pendingShareBaseDir() (string, error) {
+	if override := strings.TrimSpace(os.Getenv("ASTRORDER_MOBILE_SHARE_DIR")); override != "" {
+		return override, nil
+	}
+	cfgPath, err := serverConfigFilePath()
+	if err != nil || cfgPath == "" {
+		return "", errors.New("mobile: unable to resolve persistent share directory")
+	}
+	return filepath.Join(filepath.Dir(cfgPath), "pending-shares"), nil
+}
+
+func pendingShareQueuePath() (string, error) {
+	dir, err := pendingShareBaseDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "queue.v1.json"), nil
+}
+
+func stagePendingShareFileToDisk(srcPath string) (string, error) {
+	resolved := resolveIncomingLocalFilePath(srcPath)
+	if resolved == "" {
+		return "", errors.New("empty share file path")
+	}
+	baseDir, err := pendingShareBaseDir()
+	if err != nil {
+		return resolved, err
+	}
+	filesDir := filepath.Join(baseDir, "astrorder-incoming-share")
+	if err := os.MkdirAll(filesDir, 0o700); err != nil {
+		return resolved, err
+	}
+	cleanSrc := filepath.Clean(resolved)
+	cleanFilesDir := filepath.Clean(filesDir)
+	if strings.HasPrefix(cleanSrc, cleanFilesDir+string(os.PathSeparator)) {
+		return cleanSrc, nil
+	}
+
+	fi, err := os.Stat(cleanSrc)
+	if err != nil || fi.IsDir() {
+		return cleanSrc, err
+	}
+	src, err := os.Open(cleanSrc)
+	if err != nil {
+		return cleanSrc, err
+	}
+	defer src.Close()
+
+	baseName := filepath.Base(cleanSrc)
+	if baseName == "" || baseName == "." || baseName == string(os.PathSeparator) {
+		baseName = "shared-file"
+	}
+	itemDir := filepath.Join(filesDir, fmt.Sprintf("%d", time.Now().UnixNano()))
+	if err := os.MkdirAll(itemDir, 0o700); err != nil {
+		return cleanSrc, err
+	}
+	dest := filepath.Join(itemDir, baseName)
+	dst, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return cleanSrc, err
+	}
+	buf := make([]byte, 64*1024)
+	if _, err := io.CopyBuffer(dst, src, buf); err != nil {
+		_ = dst.Close()
+		_ = os.Remove(dest)
+		return cleanSrc, err
+	}
+	if err := dst.Close(); err != nil {
+		_ = os.Remove(dest)
+		return cleanSrc, err
+	}
+	// Remove transient tmp copy once safely persisted in App Support.
+	if strings.Contains(cleanSrc, "astrorder-incoming-share") {
+		_ = os.Remove(cleanSrc)
+	}
+	return dest, nil
+}
+
+func loadPendingSharesFromDisk() []pendingShareEntry {
+	pendingShareDiskMu.Lock()
+	defer pendingShareDiskMu.Unlock()
+	p, err := pendingShareQueuePath()
+	if err != nil || p == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	var entries []pendingShareEntry
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return nil
+	}
+	out := make([]pendingShareEntry, 0, len(entries))
+	for _, e := range entries {
+		switch e.Kind {
+		case "file":
+			if strings.TrimSpace(e.FilePath) != "" {
+				out = append(out, e)
+			}
+		case "text":
+			if strings.TrimSpace(e.Title) != "" || strings.TrimSpace(e.Text) != "" || strings.TrimSpace(e.URL) != "" {
+				out = append(out, e)
+			}
+		}
+	}
+	return out
+}
+
+func savePendingSharesToDisk(entries []pendingShareEntry) error {
+	pendingShareDiskMu.Lock()
+	defer pendingShareDiskMu.Unlock()
+	p, err := pendingShareQueuePath()
+	if err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	encoded, err := json.MarshalIndent(entries, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, encoded, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, p); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func pruneStalePendingShareFiles(keep []pendingShareEntry, maxAge time.Duration) {
+	baseDir, err := pendingShareBaseDir()
+	if err != nil || baseDir == "" {
+		return
+	}
+	keepFiles := make(map[string]bool, len(keep))
+	keepDirs := make(map[string]bool, len(keep))
+	for _, e := range keep {
+		if e.Kind == "file" && e.FilePath != "" {
+			clean := filepath.Clean(e.FilePath)
+			keepFiles[clean] = true
+			keepDirs[filepath.Dir(clean)] = true
+		}
+	}
+	cutoff := time.Now().Add(-maxAge)
+	for _, sub := range []string{"astrorder-incoming-share", "files"} {
+		dir := filepath.Join(baseDir, sub)
+		ents, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, ent := range ents {
+			full := filepath.Clean(filepath.Join(dir, ent.Name()))
+			if ent.IsDir() {
+				if keepDirs[full] {
+					continue
+				}
+				if fi, err := ent.Info(); err == nil && fi.ModTime().Before(cutoff) {
+					_ = os.RemoveAll(full)
+				}
+				continue
+			}
+			if keepFiles[full] {
+				continue
+			}
+			if fi, err := ent.Info(); err == nil && fi.ModTime().Before(cutoff) {
+				_ = os.Remove(full)
+			}
+		}
+	}
 }

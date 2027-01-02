@@ -6,6 +6,7 @@ import (
 	"context"
 	"log"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -70,6 +71,9 @@ func main() {
 
 	cfg := api.DiscoverConfig()
 	pkgSess.ApplyDiscovery(&cfg, pkgArgs)
+	if runtime.GOOS == "js" {
+		api.SanitizeBrowserConfig(&cfg)
+	}
 
 	store := state.NewStore()
 	store.EnableUIPrefsPersistence(true)
@@ -87,6 +91,8 @@ func main() {
 	client := api.NewClient(cfg)
 	collector := perf.NewCollector(256)
 	wb := shell.NewWorkbench(store, client, collector)
+	wb.EnableShellPrefsPersistence(true)
+	_ = wb.LoadShellPrefs()
 
 	wb.SetClassicWailsLauncher(pkgSess.ClassicWailsLauncher())
 	wb.SetClassicWailsAvailable(pkgSess.HasClassicWails)
@@ -94,8 +100,19 @@ func main() {
 		wb.SetKernelController(ctrl)
 	}
 
-	if !pkgSess.AcquireSingleInstance(func() {
+	// Register OS notification click & custom URL scheme deep links BEFORE mygo.App.Run().
+	mygo.App.OnNotificationClick(func(id string) {
+		wb.HandleNotificationClick(id)
+	})
+	mygo.App.OnOpenURL(func(rawURL string) {
+		wb.HandleNotificationDeepLink(rawURL)
+	})
+
+	if !pkgSess.AcquireSingleInstance(func(args []string) {
 		wb.FocusMainWindow()
+		if notifArg := shell.ExtractNotificationArg(args); notifArg != "" {
+			wb.HandleNotificationDeepLink(notifArg)
+		}
 		wb.SyncPendingShareInbox()
 	}) {
 		return
@@ -126,16 +143,21 @@ func main() {
 
 	mygo.App.WhenReady(func() {
 		bridge.SyncWebViewLocaleFromApp()
+		if opts.Packaged && runtime.GOOS != "js" {
+			_ = mygo.App.RegisterURLScheme("astrorder")
+		}
 		tbStyle := mygo.TitleBarHidden
 		if runtime.GOOS == "darwin" {
 			tbStyle = mygo.TitleBarHiddenInset
 		}
+		startHidden := opts.EnableTray && runtime.GOOS != "js" && mygo.App.WasOpenedAtLogin() && strings.TrimSpace(opts.Notification) == ""
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:             shell.WindowTitle,
 			Width:             1440,
 			Height:            900,
 			MinWidth:          960,
 			MinHeight:         640,
+			Hidden:            startHidden,
 			TitleBarStyle:     tbStyle,
 			TitleBarHeight:    int(shell.BraunTitleBarHeight),
 			HideWindowButtons: runtime.GOOS != "darwin",
@@ -148,6 +170,7 @@ func main() {
 			win.OnClose(func(e *mygo.CloseEvent) {
 				if !quitting.Load() {
 					e.PreventDefault()
+					wb.OnMainWindowHidden()
 					win.Hide()
 				}
 			})
@@ -161,6 +184,9 @@ func main() {
 			wb.Stop()
 		})
 		wb.Start(ctx)
+		if notifArg := strings.TrimSpace(opts.Notification); notifArg != "" {
+			wb.HandleNotificationDeepLink(notifArg)
+		}
 		pkgSess.StartBackground(
 			ctx,
 			client,

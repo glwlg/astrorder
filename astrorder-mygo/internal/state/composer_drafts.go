@@ -165,7 +165,7 @@ func (s *Store) UpdateComposerAttachment(sessionKey, attKey string, uploaded api
 		return
 	}
 	var inactiveUpdated bool
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainComposer|DomainDrafts, func(st *State) {
 		targetKey := strings.TrimSpace(sessionKey)
 		if targetKey == "" {
 			targetKey = st.ActiveSessionKey
@@ -267,8 +267,9 @@ func (s *Store) LoadComposerDrafts() error {
 			s.state.Composer.SessionRefs = cloneSessionRefs(draft.SessionRefs)
 		}
 	}
-	cbs := s.notifyLocked()
+	cbs, toPost := s.notifyDomainsLocked(DomainComposer | DomainDrafts)
 	s.mu.Unlock()
+	scheduleSignalFlushes(s, toPost)
 	fireListeners(cbs)
 	return nil
 }

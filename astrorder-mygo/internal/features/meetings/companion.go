@@ -1,9 +1,9 @@
 package meetings
 
 import (
-	"fmt"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -11,107 +11,93 @@ import (
 	"astrorder.dev/mygo/internal/theme"
 )
 
-func (p *Page) renderCompanionModal(c *ui.Context, pal theme.Palette, snap pageSnapshot) {
+func (p *Page) renderCompanionModal(pal theme.Palette, snap pageSnapshot) {
+	c := ui.Current()
 	// Populate pairing defaults lazily if still empty.
-	if p.pairingServerURL == "" && p.client != nil {
+	if p.pairingServerURLSig.Peek() == "" && p.client != nil {
 		p.populatePairingForm(snap.NetworkCfg)
 	}
-	pairingCode := buildCompanionPairingCode(p.pairingServerURL, p.pairingToken, p.pairingDeviceLabel)
 	downloadURL := ""
 	if p.client != nil {
 		downloadURL = p.client.CompanionDownloadURL()
 	}
 
-	winW, winH := c.Size()
-	modalW := float32(640)
-	if winW > 48 && modalW > winW-32 {
-		modalW = winW - 32
-	}
-	maxModalH := float32(640)
-	if winH > 64 && maxModalH > winH-48 {
-		maxModalH = winH - 48
+	sizeReader := c.Size()
+	modalWAttr := s.Width(func() float32 {
+		winW := sizeReader.Get().Width
+		modalW := float32(640)
+		if winW > 48 && modalW > winW-32 {
+			modalW = winW - 32
+		}
+		return modalW
+	})
+	maxModalHAttr := s.MaxHeight(func() float32 {
+		winH := sizeReader.Get().Height
+		maxModalH := float32(640)
+		if winH > 64 && maxModalH > winH-48 {
+			maxModalH = winH - 48
+		}
+		return maxModalH
+	})
+
+	closeModal := func() {
+		p.companionModalOpen = false
+		p.bump()
 	}
 
-	ui.Overlay(c, func() {
-		backdrop := ui.Column(c.Key("companion-modal-backdrop")).
-			Fill().
-			Center().
-			Padding(20).
-			Background(pal.OverlayBackdrop)
+	ui.Overlay(func() {
+		backdrop := ui.Column().Key("companion-modal-backdrop").
+			Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(20), s.Background(pal.OverlayBackdrop))
 
 		backdrop.Children(func() {
-			panel := ui.Column(c.Key("companion-modal-panel")).
-				Width(modalW).
-				MaxHeight(maxModalH).
-				Radius(12).
-				Background(pal.CardBg).
-				Border(1, pal.BorderStrong).
-				Shadow(0, 16, 40, -6, ui.RGBA(0, 0, 0, 0.35)).
-				Clip()
+			panel := ui.Column().Key("companion-modal-panel").
+				Style(modalWAttr, maxModalHAttr, s.Radius(12), s.Background(pal.CardBg), s.BorderWidth(1), s.BorderColor(pal.BorderStrong), s.Shadow(s.BoxShadow{X: 0, Y: 16, Blur: 40, Spread: -6, Color: s.RGBA(0, 0, 0, 0.35)}), s.Overflow(s.Clip)).
+				OverlayShortcut(0, ui.KeyEscape, closeModal).
+				OnPressOutside(closeModal)
 
 			panel.Children(func() {
 				// Modal Header
-				ui.Row(c.Key("companion-modal-header")).
-					FillWidth().
-					Padding(14, 18).
-					Gap(10).
-					AlignItems(ui.Center).
-					Background(pal.CardActive).
-					BorderWidth(0, 0, 1, 0).
-					BorderColor(pal.Border).
-					Shrink(0).
+				ui.Row().Key("companion-modal-header").
+					Style(s.Width(s.Fill), s.Padding(14, 18), s.Gap(10), s.Align(s.Center), s.Background(pal.CardActive), s.BorderColor(pal.Border), s.NoShrink(true), s.BorderWidth(0, 0, 1, 0)).
 					Children(func() {
-						ui.Box(c).
-							Size(32, 32).
-							Radius(8).
-							Background(pal.OrangeSoft).
-							Border(1, pal.Border).
-							Center().
-							Shrink(0).
+						ui.Box().
+							Style(s.Width(32), s.Height(32), s.Radius(8), s.Background(pal.OrangeSoft), s.BorderWidth(1), s.BorderColor(pal.Border), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).
 							Children(func() {
 								if bmp := theme.UIIconBitmap("channels"); bmp != nil {
-									ui.Image(c, bmp).Size(20, 20).Fit(ui.Contain)
+									ui.Image(bmp).Fit(ui.Contain).Style(s.Width(20), s.Height(20))
 								} else if svg := theme.Icon("wifi"); svg != nil {
-									ui.Icon(c, svg).FontSize(15).TextColor(pal.Orange)
+									ui.Icon(svg).Style(s.FontSize(15), s.TextColor(pal.Orange))
 								}
 							})
-						ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-							ui.Text(c, "远程音频伴侣（RDP 跨机采音）").FontSize(14.5).Bold().TextColor(pal.Ink)
-							ui.Text(c, "在公司笔记本运行轻量伴侣，即可在远程桌面内一键遥控原生双轨录音与语音输入").FontSize(11.5).TextColor(pal.Muted)
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+							ui.Text("远程音频伴侣（RDP 跨机采音）").Style(s.FontSize(14.5), s.FontWeight(s.Bold), s.TextColor(pal.Ink))
+							ui.Text("在公司笔记本运行轻量伴侣，即可在远程桌面内一键遥控原生双轨录音与语音输入").Style(s.FontSize(11.5), s.TextColor(pal.Muted))
 						})
 
-						refBtn := smallGhostButton(c, pal, "companion-refresh-btn", "refresh", "刷新设备")
-						if refBtn.Clicked() {
+						refBtn := smallGhostButton(pal, "companion-refresh-btn", "refresh", "刷新设备")
+						refBtn.OnClick(func() {
 							p.refreshCompanionsAsync()
 							p.refreshNetworkConfigAsync()
-						}
+						})
 
-						closeBtn := smallGhostButton(c, pal, "companion-close-btn", "x", "关闭伴侣面板")
-						if closeBtn.Clicked() {
-							p.companionModalOpen = false
-						}
+						closeBtn := smallGhostButton(pal, "companion-close-btn", "x", "关闭伴侣面板")
+						closeBtn.OnClick(closeModal)
 					})
 
 				// Scrollable Modal Body
-				ui.Scroll(c.Key("companion-modal-scroll")).
-					Grow(1).
-					FillWidth().
-					MinHeight(0).
+				ui.ScrollView().Key("companion-modal-scroll").
+					Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).
 					Children(func() {
-						ui.Column(c.Key("companion-modal-body")).
-							FillWidth().
-							Padding(16, 18).
-							Gap(14).
+						ui.Column().Key("companion-modal-body").
+							Style(s.Width(s.Fill), s.Padding(16, 18), s.Gap(14)).
 							Children(func() {
 								// Recording Source Selection Section: Local vs Remote Companions
-								ui.Column(c.Key("companion-sources-section")).FillWidth().Gap(8).Children(func() {
-									ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-										ui.Text(c, fmt.Sprintf("录音采集源 · 在线伴侣 (%d)", len(snap.Companions))).
-											FontSize(12.5).
-											Bold().
-											TextColor(pal.Ink)
+								ui.Column().Key("companion-sources-section").Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+									ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+										ui.Textf("录音采集源 · 在线伴侣 (%d)", len(snap.Companions)).
+											Style(s.FontSize(12.5), s.FontWeight(s.Bold), s.TextColor(pal.Ink))
 										if snap.LoadingCompanions {
-											theme.LiveSpinner(c, pal, 13)
+											theme.LiveSpinner(pal, 13)
 										}
 									})
 
@@ -123,181 +109,146 @@ func (p *Page) renderCompanionModal(c *ui.Context, pal theme.Palette, snap pageS
 										localBorder = pal.Orange
 										localBg = pal.OrangeSoft
 									}
-									ui.Row(c.Key("companion-source-local")).
-										FillWidth().
-										Padding(10, 12).
-										Gap(10).
-										AlignItems(ui.Center).
-										Radius(8).
-										Background(localBg).
-										Border(1, localBorder).
+									ui.Row().Key("companion-source-local").
+										Style(s.Width(s.Fill), s.Padding(10, 12), s.Gap(10), s.Align(s.Center), s.Radius(8), s.Background(localBg), s.BorderWidth(1), s.BorderColor(localBorder)).
 										Children(func() {
-											theme.StatusDot(c, pal.Emerald, 8)
-											ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-												ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-													ui.Text(c, "本机设备（Local WASAPI）").FontSize(13).Bold().TextColor(pal.Ink)
-													badgePill(c, pal, "默认本地", pal.WellBg, pal.Muted)
+											theme.StatusDot(pal.Emerald, 8)
+											ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+												ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+													ui.Text("本机设备（Local WASAPI）").Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(pal.Ink))
+													badgePill(pal, "默认本地", pal.WellBg, pal.Muted)
 												})
-												ui.Text(c, "直接采集当前主机的麦克风与系统环回音频").FontSize(11.5).TextColor(pal.Muted)
+												ui.Text("直接采集当前主机的麦克风与系统环回音频").Style(s.FontSize(11.5), s.TextColor(pal.Muted))
 											})
 											if localSelected {
-												badgePill(c, pal, "当前录音源 ✓", pal.Orange, ui.Hex("#FFFFFF"))
+												badgePill(pal, "当前录音源 ✓", pal.Orange, s.Hex("#FFFFFF"))
 											} else {
-												useLocalBtn := smallGhostButton(c, pal, "companion-pick-local", "mic", "使用本机设备")
-												if useLocalBtn.Clicked() {
+												useLocalBtn := smallGhostButton(pal, "companion-pick-local", "mic", "使用本机设备")
+												useLocalBtn.OnClick(func() {
 													p.selectedCompanionID = "local"
+													p.syncRecordingInputsToLocked()
 													p.pushToast("会议录音源已切回本机设备", state.ToastSuccess)
-												}
+													p.bump()
+												})
 											}
 										})
 
 									// Connected Remote Companions List
 									if len(snap.Companions) == 0 {
-										ui.Row(c.Key("companion-empty-card")).
-											FillWidth().
-											Padding(12, 14).
-											Gap(8).
-											AlignItems(ui.Center).
-											Radius(8).
-											Background(pal.WellBg).
-											Border(1, pal.Border).
+										ui.Row().Key("companion-empty-card").
+											Style(s.Width(s.Fill), s.Padding(12, 14), s.Gap(8), s.Align(s.Center), s.Radius(8), s.Background(pal.WellBg), s.BorderWidth(1), s.BorderColor(pal.Border)).
 											Children(func() {
 												if svg := theme.Icon("wifi-off"); svg != nil {
-													ui.Icon(c, svg).FontSize(15).TextColor(pal.Subtle).Shrink(0)
+													ui.Icon(svg).Style(s.FontSize(15), s.TextColor(pal.Subtle), s.NoShrink(true))
 												}
-												ui.Text(c, "暂无在线远程音频伴侣。在目标设备下载并运行 astrorder-companion.exe 完成配对后会自动显示在此处。").
-													FontSize(12).
-													LineHeight(1.5).
-													TextColor(pal.Muted).
-													Grow(1).
-													MinWidth(0)
+												ui.Text("暂无在线远程音频伴侣。在目标设备下载并运行 astrorder-companion.exe 完成配对后会自动显示在此处。").
+													Style(s.FontSize(12), s.LineHeight(1.5), s.TextColor(pal.Muted), s.Grow(1), s.MinWidth(0))
 											})
 									} else {
 										for _, comp := range snap.Companions {
 											comp := comp
-											p.renderCompanionRow(c, pal, comp, snap.Recording)
+											p.renderCompanionRow(pal, comp, snap.Recording, snap.PreferredVoiceCompID)
 										}
 									}
 								})
 
-								ui.Divider(c).Background(pal.Border)
+								ui.Divider().Style(s.Background(pal.Border))
 
 								// 1-Click Download & Pairing Guide Section
-								ui.Column(c.Key("companion-pairing-guide")).FillWidth().Gap(10).Children(func() {
-									ui.Text(c, "安装与配对指南").FontSize(13).Bold().TextColor(pal.Ink)
+								ui.Column().Key("companion-pairing-guide").Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+									ui.Text("安装与配对指南").Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(pal.Ink))
 
 									// Step 1: Download companion binary
-									ui.Row(c.Key("companion-step-1")).
-										FillWidth().
-										Padding(10, 12).
-										Gap(10).
-										AlignItems(ui.Center).
-										Radius(8).
-										Background(pal.CardActive).
-										Border(1, pal.Border).
+									ui.Row().Key("companion-step-1").
+										Style(s.Width(s.Fill), s.Padding(10, 12), s.Gap(10), s.Align(s.Center), s.Radius(8), s.Background(pal.CardActive), s.BorderWidth(1), s.BorderColor(pal.Border)).
 										Children(func() {
-											ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-												ui.Text(c, "1. 下载并运行 astrorder-companion.exe").FontSize(12.5).Bold().TextColor(pal.Ink)
-												ui.Text(c, "单文件托盘程序，支持一键开启 Windows 开机自启与低延迟原生 WASAPI 双轨采音。").
-													FontSize(11.5).
-													TextColor(pal.Muted)
+											ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+												ui.Text("1. 下载并运行 astrorder-companion.exe").Style(s.FontSize(12.5), s.FontWeight(s.Bold), s.TextColor(pal.Ink))
+												ui.Text("单文件托盘程序，支持一键开启 Windows 开机自启与低延迟原生 WASAPI 双轨采音。").
+													Style(s.FontSize(11.5), s.TextColor(pal.Muted))
 											})
 											dlDisabled := downloadURL == "" || !snap.CompanionBinaryOK
 											dlLabel := "下载伴侣程序"
 											if !snap.CompanionBinaryOK && downloadURL != "" {
 												dlLabel = "服务端未构建伴侣"
 											}
-											dlBtn := primaryAccentButton(c, pal, "companion-download-btn", "download", dlLabel, dlDisabled)
-											if !dlDisabled && dlBtn.Clicked() {
-												p.openExternal(downloadURL, c.Services())
+											dlBtn := primaryAccentButton(pal, "companion-download-btn", "download", dlLabel, dlDisabled)
+											dlBtn.OnClick(func() {
+												if dlDisabled {
+													return
+												}
+												p.openExternal(downloadURL, c)
 												p.pushToast("正在打开远程音频伴侣下载链接", state.ToastInfo)
-											}
+											})
 										})
 
 									// Step 2: Pairing URL + Device Label + Copy Pairing Code
-									ui.Column(c.Key("companion-step-2")).
-										FillWidth().
-										Padding(10, 12).
-										Gap(8).
-										Radius(8).
-										Background(pal.CardActive).
-										Border(1, pal.Border).
+									ui.Column().Key("companion-step-2").
+										Style(s.Width(s.Fill), s.Padding(10, 12), s.Gap(8), s.Radius(8), s.Background(pal.CardActive), s.BorderWidth(1), s.BorderColor(pal.Border)).
 										Children(func() {
-											ui.Text(c, "2. 核对服务地址并复制一键配对口令").FontSize(12.5).Bold().TextColor(pal.Ink)
-											ui.Row(c).FillWidth().Gap(8).Children(func() {
-												ui.Column(c).Grow(2).MinWidth(0).Gap(4).Children(func() {
-													ui.Text(c, "星序服务地址（目标设备可访问）").FontSize(11).TextColor(pal.Muted)
-													ui.TextInput(c.Key("companion-server-url-input"), &p.pairingServerURL).
-														Placeholder("例如 https://astrorder.example.com").
-														FontSize(12).
-														Height(30).
-														FillWidth()
+											ui.Text("2. 核对服务地址并复制一键配对口令").Style(s.FontSize(12.5), s.FontWeight(s.Bold), s.TextColor(pal.Ink))
+											ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+												ui.Column().Style(s.Grow(2), s.MinWidth(0), s.Gap(4)).Children(func() {
+													ui.Text("星序服务地址（目标设备可访问）").Style(s.FontSize(11), s.TextColor(pal.Muted))
+													ui.TextInput(p.pairingServerURLSig).
+														Placeholder("例如 https://astrorder.example.com").Key("companion-server-url-input").
+														Style(s.FontSize(12), s.Height(30), s.Width(s.Fill))
 												})
-												ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-													ui.Text(c, "设备显示名称").FontSize(11).TextColor(pal.Muted)
-													ui.TextInput(c.Key("companion-device-label-input"), &p.pairingDeviceLabel).
-														Placeholder("公司笔记本").
-														FontSize(12).
-														Height(30).
-														FillWidth()
+												ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+													ui.Text("设备显示名称").Style(s.FontSize(11), s.TextColor(pal.Muted))
+													ui.TextInput(p.pairingDeviceLabelSig).
+														Placeholder("公司笔记本").Key("companion-device-label-input").
+														Style(s.FontSize(12), s.Height(30), s.Width(s.Fill))
 												})
 											})
 
-											if isLoopbackURL(p.pairingServerURL) {
-												ui.Row(c).FillWidth().Padding(6, 8).Gap(6).AlignItems(ui.Center).Radius(6).Background(pal.AmberSoft).Children(func() {
+											ui.Show(func() bool { return isLoopbackURL(p.pairingServerURLSig.Get()) }, func() {
+												ui.Row().Style(s.Width(s.Fill), s.Padding(6, 8), s.Gap(6), s.Align(s.Center), s.Radius(6), s.Background(pal.AmberSoft)).Children(func() {
 													if svg := theme.Icon("alert-triangle"); svg != nil {
-														ui.Icon(c, svg).FontSize(13).TextColor(pal.Amber).Shrink(0)
+														ui.Icon(svg).Style(s.FontSize(13), s.TextColor(pal.Amber), s.NoShrink(true))
 													}
-													ui.Text(c, "当前为本机回环地址，跨机连接请改为局域网 IP / Tailscale 或公网域名。").
-														FontSize(11.5).
-														TextColor(pal.Ink).
-														Grow(1).
-														MinWidth(0)
+													ui.Text("当前为本机回环地址，跨机连接请改为局域网 IP / Tailscale 或公网域名。").
+														Style(s.FontSize(11.5), s.TextColor(pal.Ink), s.Grow(1), s.MinWidth(0))
 												})
-											}
+											})
 
-											ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-												preview := pairingCode
-												if preview == "" {
-													preview = "请先填写服务地址与访问令牌以生成配对口令"
-												}
-												ui.Text(c, preview).
-													Font("monospace").
-													FontSize(11).
-													TextColor(pal.Muted).
-													SingleLine().
-													TruncateMiddle().
-													Grow(1).
-													MinWidth(0)
+											ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+												ui.Text(func() string {
+													code := buildCompanionPairingCode(p.pairingServerURLSig.Get(), p.pairingToken, p.pairingDeviceLabelSig.Get())
+													if code == "" {
+														return "请先填写服务地址与访问令牌以生成配对口令"
+													}
+													return code
+												}).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(pal.Muted), s.SingleLine(true), s.Grow(1), s.MinWidth(0)).TruncateMiddle()
 
-												copyDisabled := pairingCode == ""
-												copyBtn := primaryAccentButton(c, pal, "companion-copy-pair-btn", "copy", "复制配对口令", copyDisabled)
-												if !copyDisabled && copyBtn.Clicked() {
-													c.WriteClipboard(pairingCode)
+												copyBtn := primaryAccentButtonReactive(pal, "companion-copy-pair-btn", "copy", "复制配对口令", func() bool {
+													return buildCompanionPairingCode(p.pairingServerURLSig.Get(), p.pairingToken, p.pairingDeviceLabelSig.Get()) == ""
+												})
+												copyBtn.OnClick(func() {
+													code := buildCompanionPairingCode(p.pairingServerURLSig.Peek(), p.pairingToken, p.pairingDeviceLabelSig.Peek())
+													if code == "" {
+														return
+													}
+													c.WriteClipboard(code)
 													p.pushToast("已复制配对口令，粘贴到伴侣设置页即可自动连接", state.ToastSuccess)
-												}
+												})
 											})
 										})
 
 									// Step 3: Usage hint
-									ui.Text(c, "3. 配对成功后，设备会自动出现在上方列表，点击「设为录音源」即可直接开始跨机双轨录制。").
-										FontSize(11.5).
-										TextColor(pal.Muted)
+									ui.Text("3. 配对成功后，设备会自动出现在上方列表，点击「设为录音源」即可直接开始跨机双轨录制。").
+										Style(s.FontSize(11.5), s.TextColor(pal.Muted))
 								})
 							})
 					})
 			})
-
-			if panel.OverlayShortcut(0, ui.KeyEscape) || panel.PressedOutside() {
-				p.companionModalOpen = false
-			}
 		})
 	})
 }
 
-func (p *Page) renderCompanionRow(c *ui.Context, pal theme.Palette, comp api.AudioCompanionInfo, rec api.NativeRecordingStatus) {
+func (p *Page) renderCompanionRow(pal theme.Palette, comp api.AudioCompanionInfo, rec api.NativeRecordingStatus, preferredVoiceCompID string) {
 	isSelected := p.selectedCompanionID == comp.ID
-	isVoiceTarget := p.preferredVoiceCompID == comp.ID
+	isVoiceTarget := preferredVoiceCompID == comp.ID
 	bg := pal.CardBg
 	border := pal.Border
 	if isSelected {
@@ -328,73 +279,73 @@ func (p *Page) renderCompanionRow(c *ui.Context, pal theme.Palette, comp api.Aud
 	}
 	metaParts = append(metaParts, companionLatencyText(comp))
 
-	ui.Row(c.Key("companion-device-"+comp.ID)).
-		FillWidth().
-		Padding(10, 12).
-		Gap(10).
-		AlignItems(ui.Center).
-		Radius(8).
-		Background(bg).
-		Border(1, border).
+	ui.Row().Key("companion-device-"+comp.ID).
+		Style(s.Width(s.Fill), s.Padding(10, 12), s.Gap(10), s.Align(s.Center), s.Radius(8), s.Background(bg), s.BorderWidth(1), s.BorderColor(border)).
 		Children(func() {
-			theme.StatusDot(c, statusDot, 8)
-			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-					ui.Text(c, comp.Name).FontSize(13).Bold().TextColor(pal.Ink).NoWrap()
-					badgePill(c, pal, statusText, statusBg, statusFg)
+			theme.StatusDot(statusDot, 8)
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+					ui.Text(comp.Name).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(pal.Ink), s.NoWrap(true))
+					badgePill(pal, statusText, statusBg, statusFg)
 					if comp.SystemAudioSupported {
-						badgePill(c, pal, "WASAPI 双轨", pal.BlueSoft, pal.Blue)
+						badgePill(pal, "WASAPI 双轨", pal.BlueSoft, pal.Blue)
 					}
 					if comp.MicSupported {
-						badgePill(c, pal, "麦克风就绪", pal.WellBg, pal.Muted)
+						badgePill(pal, "麦克风就绪", pal.WellBg, pal.Muted)
 					}
 				})
-				ui.Text(c, strings.Join(metaParts, " · ")).FontSize(11).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+				ui.Text(strings.Join(metaParts, " · ")).Style(s.FontSize(11), s.TextColor(pal.Muted), s.SingleLine(true), s.Ellipsis("…"))
 				// Show live mic level bar when this companion is actively capturing
 				if comp.Capturing && rec.CompanionID == comp.ID {
-					rmsVal := float32(clampFloat64(rec.RMS, 0, 1))
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "实时电平").FontSize(10.5).TextColor(pal.Muted).NoWrap()
-						ui.Box(c.Key("companion-rms-"+comp.ID)).
-							Size(96, 12).
-							Radius(4).
-							Background(pal.LCDBg).
+					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+						ui.Text("实时电平").Style(s.FontSize(10.5), s.TextColor(pal.Muted), s.NoWrap(true))
+						var rmsEl ui.Element
+						ui.Box().Key("companion-rms-"+comp.ID).
+							Ref(&rmsEl).
+							Style(s.Width(96), s.Height(12), s.Radius(4), s.Background(pal.LCDBg)).
 							Draw(func(painter *ui.Painter, r ui.Rect) {
-								drawRMSLevelMeter(painter, r, pal, rmsVal, true)
+								rmsVal, _, _ := p.recordingTelemetrySnapshot()
+								drawRMSLevelMeter(painter, r, theme.For(p.isDarkPeek()), rmsVal, true)
 							})
+						ui.Effect(func() {
+							p.recLevelLocalRev().Track()
+							rmsEl.Repaint()
+						})
 					})
 				}
 			})
 
-			ui.Column(c).Gap(5).AlignItems(ui.End).Shrink(0).Children(func() {
+			ui.Column().Style(s.Gap(5), s.Align(s.End), s.NoShrink(true)).Children(func() {
 				if isSelected {
-					btn := primaryAccentButton(c, pal, "companion-selected-"+comp.ID, "check", "当前录音源", false).Height(26)
-					if btn.Clicked() {
+					btn := primaryAccentButton(pal, "companion-selected-"+comp.ID, "check", "当前录音源", false).Style(s.Height(26))
+					btn.OnClick(func() {
 						p.selectedCompanionID = "local"
+						p.syncRecordingInputsToLocked()
 						p.pushToast("已切回本机录音设备", state.ToastInfo)
-					}
+						p.bump()
+					})
 				} else {
-					btn := smallGhostButton(c, pal, "companion-pick-"+comp.ID, "mic", "设为录音源").Height(26)
-					if btn.Clicked() {
+					btn := smallGhostButton(pal, "companion-pick-"+comp.ID, "mic", "设为录音源").Style(s.Height(26))
+					btn.OnClick(func() {
 						p.selectedCompanionID = comp.ID
+						p.syncRecordingInputsToLocked()
 						p.pushToast("录音源已切换为「"+comp.Name+"」", state.ToastSuccess)
-					}
+						p.bump()
+					})
 				}
 
 				voiceLabel := "设为语音输入麦"
 				if isVoiceTarget {
 					voiceLabel = "语音输入优先 ✓"
 				}
-				voiceBtn := segmentedChip(c, pal, "companion-voice-"+comp.ID, voiceLabel, isVoiceTarget).Height(24)
-				if voiceBtn.Clicked() {
+				voiceBtn := segmentedChip(pal, "companion-voice-"+comp.ID, voiceLabel, isVoiceTarget).Style(s.Height(24))
+				voiceBtn.OnClick(func() {
 					if isVoiceTarget {
-						p.preferredVoiceCompID = ""
-						p.pushToast("对话语音输入已恢复自动模式", state.ToastInfo)
+						p.setPreferredVoiceCompanionAsync("", comp.Name)
 					} else {
-						p.preferredVoiceCompID = comp.ID
-						p.pushToast("对话语音输入已指定优先使用「"+comp.Name+"」麦克风", state.ToastSuccess)
+						p.setPreferredVoiceCompanionAsync(comp.ID, comp.Name)
 					}
-				}
+				})
 			})
 		})
 }

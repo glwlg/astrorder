@@ -8,10 +8,12 @@ import (
 	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync"
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -66,6 +68,7 @@ func waitForCondition(t *testing.T, tt *ui.Tester, desc string, cond func() bool
 }
 
 func TestLightboxOpenAsyncDecodeZoomPanStepCopyAndClose(t *testing.T) {
+	ui.TakeTurn(t)
 	png1 := makeTestPNG(t, 320, 200, color.RGBA{R: 217, G: 83, B: 30, A: 255})
 	png2 := makeTestPNG(t, 240, 360, color.RGBA{R: 43, G: 122, B: 75, A: 255})
 	png3 := makeTestPNG(t, 256, 256, color.RGBA{R: 37, G: 99, B: 235, A: 255})
@@ -91,28 +94,38 @@ func TestLightboxOpenAsyncDecodeZoomPanStepCopyAndClose(t *testing.T) {
 	var hookMu sync.Mutex
 	var copiedPNG []byte
 	var openedURL string
-	overlay.copyImageFn = func(data []byte, _ ui.Services) error {
+	var openedLocalPath string
+	var openedLocalName string
+	overlay.copyImageFn = func(data []byte, _ *ui.Context) error {
 		hookMu.Lock()
 		copiedPNG = append([]byte(nil), data...)
 		hookMu.Unlock()
 		return nil
 	}
-	overlay.openExternalFn = func(u string, _ ui.Services) error {
+	overlay.openExternalFn = func(u string, _ *ui.Context) error {
 		hookMu.Lock()
 		openedURL = u
 		hookMu.Unlock()
 		return nil
 	}
+	overlay.openLocalFileFn = func(localPath, filename string, rawBytes []byte, _ *ui.Context) error {
+		hookMu.Lock()
+		openedLocalPath = localPath
+		openedLocalName = filename
+		hookMu.Unlock()
+		return nil
+	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		var dark bool
-		store.Read(func(st *state.State) { dark = st.Dark })
-		c.SetTheme(theme.UITheme(dark))
-		ui.Box(c).Fill().Children(func() {
-			ui.Text(c, "Workbench Behind")
-			overlay.View(c)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		store.BindUIContext(c)
+		theme.BindWindowTheme(c, store.DarkSig())
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.Text("Workbench Behind")
+			overlay.View()
 		})
 	}, 1024, 720)
+	t.Cleanup(tt.Close)
 
 	// Closed state: 0px layout shift and no lightbox UI rendered.
 	tt.Frame()
@@ -170,9 +183,9 @@ func TestLightboxOpenAsyncDecodeZoomPanStepCopyAndClose(t *testing.T) {
 	}
 	cx := frameRect.X + frameRect.W/2
 	cy := frameRect.Y + frameRect.H/2
-	tt.Press(cx, cy)
-	tt.Move(cx+45, cy-30)
-	tt.Release(cx+45, cy-30)
+	tt.Press(ui.Point{X: cx, Y: cy}, 0)
+	tt.MoveTo(ui.Point{X: cx + 45, Y: cy - 30})
+	tt.Release(ui.Point{X: cx + 45, Y: cy - 30})
 	tt.Frame()
 
 	var panX, panY float32
@@ -217,10 +230,20 @@ func TestLightboxOpenAsyncDecodeZoomPanStepCopyAndClose(t *testing.T) {
 	tt.Frame()
 	hookMu.Lock()
 	gotURL := openedURL
+	gotLocalPath := openedLocalPath
+	gotLocalName := openedLocalName
 	hookMu.Unlock()
-	if gotURL != srv.URL+"/api/v1/attachments/img1.png" {
-		t.Fatalf("openExternalFn got %q, want %q", gotURL, srv.URL+"/api/v1/attachments/img1.png")
+	if gotURL != "" {
+		t.Fatalf("authenticated /api/v1/attachments URL must not open bare externally, got %q", gotURL)
 	}
+	if gotLocalPath == "" || gotLocalName != "diagram-1.png" {
+		t.Fatalf("expected authenticated original image materialized to local temp file, got path=%q name=%q", gotLocalPath, gotLocalName)
+	}
+	rawOnDisk, readErr := os.ReadFile(gotLocalPath)
+	if readErr != nil || !bytes.Equal(rawOnDisk, png1) {
+		t.Fatalf("expected materialized original bytes to match png1, err=%v len=%d", readErr, len(rawOnDisk))
+	}
+	_ = os.Remove(gotLocalPath)
 
 	// Step gallery with arrow button ("下一张") -> cached bytes image 2 decodes immediately.
 	if err := tt.Click("下一张"); err != nil {
@@ -272,7 +295,7 @@ func TestLightboxOpenAsyncDecodeZoomPanStepCopyAndClose(t *testing.T) {
 		t.Fatal("expected Lightbox reopened")
 	}
 	// Click empty backdrop area near bottom-left corner (away from top bar & centered 240x360 image).
-	tt.ClickAt(24, 690)
+	tt.ClickAt(ui.Point{X: 24, Y: 690})
 	tt.Frame()
 	store.Read(func(st *state.State) { isOpen = st.Lightbox.Open })
 	if isOpen {
@@ -302,9 +325,9 @@ func TestLightboxOpenAsyncDecodeZoomPanStepCopyAndClose(t *testing.T) {
 	}
 	jx := jpgRect.X + jpgRect.W/2
 	jy := jpgRect.Y + jpgRect.H/2
-	tt.Press(jx, jy)
-	tt.Move(jx+40, jy)
-	tt.Release(jx+40, jy)
+	tt.Press(ui.Point{X: jx, Y: jy}, 0)
+	tt.MoveTo(ui.Point{X: jx + 40, Y: jy})
+	tt.Release(ui.Point{X: jx + 40, Y: jy})
 	tt.Frame()
 	store.Read(func(st *state.State) {
 		if st.Lightbox.PanX < 35 || st.Lightbox.PanX > 45 {
@@ -333,5 +356,153 @@ func TestLightboxOpenAsyncDecodeZoomPanStepCopyAndClose(t *testing.T) {
 	store.Read(func(st *state.State) { isOpen = st.Lightbox.Open })
 	if isOpen {
 		t.Fatal("expected 关闭 button to close Lightbox")
+	}
+
+	if got := tt.Untracked(); len(got) != 0 {
+		t.Fatalf("unexpected untracked reads: %v", got)
+	}
+	if got := tt.OwnedWrites(); len(got) != 0 {
+		t.Fatalf("unexpected owned writes: %v", got)
+	}
+	if got := tt.StaticEffects(); len(got) != 0 {
+		t.Fatalf("unexpected static effects: %v", got)
+	}
+}
+
+func TestLightboxNarrowViewportSafeAreaAndAuthOriginalOpen(t *testing.T) {
+	ui.TakeTurn(t)
+	png1 := makeTestPNG(t, 640, 480, color.RGBA{R: 217, G: 83, B: 30, A: 255})
+
+	var sawAuthHeader bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/attachments/secret.png" {
+			if r.Header.Get("Authorization") != "Bearer secret-tok" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			sawAuthHeader = true
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(png1)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	store := state.NewStore()
+	client := api.NewClientWithHTTP(srv.URL, "secret-tok", srv.Client())
+	overlay := New(store, client)
+
+	var hookMu sync.Mutex
+	var extURLs []string
+	var localPaths []string
+	overlay.openExternalFn = func(u string, _ *ui.Context) error {
+		hookMu.Lock()
+		extURLs = append(extURLs, u)
+		hookMu.Unlock()
+		return nil
+	}
+	overlay.openLocalFileFn = func(localPath, filename string, rawBytes []byte, _ *ui.Context) error {
+		hookMu.Lock()
+		localPaths = append(localPaths, localPath)
+		hookMu.Unlock()
+		return nil
+	}
+
+	// Simulate iPhone 15 Pro (390x844) with Dynamic Island (top=59) & Home Indicator (bottom=34).
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		store.BindUIContext(c)
+		theme.BindWindowTheme(c, store.DarkSig())
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			overlay.View()
+		})
+	}, 390, 844)
+	t.Cleanup(tt.Close)
+	tt.SetInsets(59, 0, 34, 0)
+
+	store.OpenLightbox([]state.LightboxImage{
+		{URL: "/api/v1/attachments/secret.png", Name: "very-long-attachment-screenshot-name-2026.png", Caption: "带鉴权附件截图"},
+		{URL: "https://cdn.example.com/public.png", Name: "public.png", Bytes: png1},
+	}, 0)
+
+	waitForCondition(t, tt, "narrow lightbox decoded", func() bool {
+		return tt.HasText("1 / 2") && tt.HasText("640 × 480 px")
+	})
+
+	// Verify close button is below SafeTop (59) and within [0, 390] width (no right-edge overflow).
+	closeRect, ok := tt.Find("关闭")
+	if !ok {
+		t.Fatalf("expected 关闭 button on narrow viewport, texts=%v", tt.Texts())
+	}
+	if closeRect.Y < 59 {
+		t.Fatalf("close button overlapped Dynamic Island safe top: Y=%v < 59", closeRect.Y)
+	}
+	if closeRect.X+closeRect.W > 390 {
+		t.Fatalf("close button overflowed right edge of 390px screen: rect=%+v", closeRect)
+	}
+
+	// Verify compact bottom action controls stay above SafeBottom (844 - 34 = 810) and within [0, 390].
+	for _, lbl := range []string{"缩小", "放大", "适应", "复制", "打开原图"} {
+		r, found := tt.Find(lbl)
+		if !found {
+			t.Fatalf("expected narrow bottom bar button %q, texts=%v", lbl, tt.Texts())
+		}
+		if r.X < 0 || r.X+r.W > 390 {
+			t.Fatalf("button %q overflowed narrow width: rect=%+v", lbl, r)
+		}
+		if r.Y+r.H > 844-34 {
+			t.Fatalf("button %q overlapped Home Indicator safe bottom: rect=%+v", lbl, r)
+		}
+	}
+
+	// Opening authenticated /api/v1/attachments/... must materialize local file, never bare external URL.
+	if err := tt.Click("打开原图"); err != nil {
+		t.Fatalf("click 打开原图 on narrow viewport: %v", err)
+	}
+	tt.Frame()
+	hookMu.Lock()
+	gotExt := append([]string(nil), extURLs...)
+	gotLocal := append([]string(nil), localPaths...)
+	hookMu.Unlock()
+	if !sawAuthHeader {
+		t.Fatalf("expected authenticated FetchBytes request with Bearer header")
+	}
+	if len(gotExt) != 0 {
+		t.Fatalf("expected no bare external open for protected attachment, got %v", gotExt)
+	}
+	if len(gotLocal) != 1 || gotLocal[0] == "" {
+		t.Fatalf("expected 1 local temp file opened for protected attachment, got %v", gotLocal)
+	}
+	diskBytes, err := os.ReadFile(gotLocal[0])
+	if err != nil || !bytes.Equal(diskBytes, png1) {
+		t.Fatalf("expected temp file to hold exact PNG bytes, err=%v len=%d", err, len(diskBytes))
+	}
+	_ = os.Remove(gotLocal[0])
+
+	// Step to public external image -> clicking 打开原图 uses openExternalFn directly.
+	if err := tt.Click("下一张"); err != nil {
+		t.Fatalf("click 下一张: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("打开原图"); err != nil {
+		t.Fatalf("click 打开原图 on public URL: %v", err)
+	}
+	tt.Frame()
+	hookMu.Lock()
+	gotExt = append([]string(nil), extURLs...)
+	hookMu.Unlock()
+	if len(gotExt) != 1 || gotExt[0] != "https://cdn.example.com/public.png" {
+		t.Fatalf("expected public URL opened via openExternalFn, got %v", gotExt)
+	}
+
+	if got := tt.Untracked(); len(got) != 0 {
+		t.Fatalf("unexpected untracked reads: %v", got)
+	}
+	if got := tt.OwnedWrites(); len(got) != 0 {
+		t.Fatalf("unexpected owned writes: %v", got)
+	}
+	if got := tt.StaticEffects(); len(got) != 0 {
+		t.Fatalf("unexpected static effects: %v", got)
 	}
 }

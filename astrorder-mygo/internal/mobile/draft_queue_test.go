@@ -13,7 +13,6 @@ import (
 
 	"astrorder.dev/mygo/internal/api"
 	"astrorder.dev/mygo/internal/state"
-	"astrorder.dev/mygo/internal/theme"
 )
 
 func TestResolveProjectDraftShelfMatchesCanonicalWebScope(t *testing.T) {
@@ -66,6 +65,7 @@ func TestResolveProjectDraftShelfMatchesCanonicalWebScope(t *testing.T) {
 }
 
 func TestMobileDraftShelfSyncsWithServerAndShowsBottomSheet(t *testing.T) {
+	ui.TakeTurn(t)
 	var mu sync.Mutex
 	savedScopes := []string{}
 	savedEntries := []api.DraftShelfEntry{}
@@ -131,10 +131,8 @@ func TestMobileDraftShelfSyncsWithServerAndShowsBottomSheet(t *testing.T) {
 	app.fetchMobileDraftShelfAsync(sess, api.Project{}, api.Agent{ConnectionID: "wsl"}, expectedScope)
 
 	// Render mobile chat and click 草稿箱 with empty composer -> opens bottom sheet showing PC draft!
-	tt := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(theme.UITheme(false))
-		app.View(c)
-	}, 390, 844)
+	tt := ui.NewTester(app.View, 390, 844)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	if err := tt.Click("草稿箱"); err != nil {
@@ -153,8 +151,8 @@ func TestMobileDraftShelfSyncsWithServerAndShowsBottomSheet(t *testing.T) {
 		t.Fatalf("click 恢复草稿 failed: %v", err)
 	}
 	tt.Frame()
-	if app.composerInput != "PC 端暂存的草稿内容" {
-		t.Fatalf("composerInput=%q, want PC draft text", app.composerInput)
+	if app.composerText() != "PC 端暂存的草稿内容" {
+		t.Fatalf("composerInput=%q, want PC draft text", app.composerText())
 	}
 
 	// Wait briefly for async PUT /api/v1/draft-shelf
@@ -175,7 +173,7 @@ func TestMobileDraftShelfSyncsWithServerAndShowsBottomSheet(t *testing.T) {
 	mu.Unlock()
 
 	// Now stash new mobile text -> syncs back to server under the exact same canonical scope!
-	app.composerInput = "手机端新暂存的草稿"
+	app.setComposerText("手机端新暂存的草稿")
 	tt.Frame()
 	if err := tt.Click("草稿箱"); err != nil {
 		t.Fatalf("stash click 草稿箱 failed: %v", err)
@@ -200,6 +198,7 @@ func TestMobileDraftShelfSyncsWithServerAndShowsBottomSheet(t *testing.T) {
 }
 
 func TestMobileRunningSessionEnqueuesAndDisplaysSyncedQueueStrip(t *testing.T) {
+	ui.TakeTurn(t)
 	var mu sync.Mutex
 	var submitted []api.CommandPayload
 	var cancelledIDs []string
@@ -263,12 +262,10 @@ func TestMobileRunningSessionEnqueuesAndDisplaysSyncedQueueStrip(t *testing.T) {
 
 	cl := api.NewClient(api.Config{BaseURL: srv.URL, Token: "tok"})
 	app := NewMobileApp(st, cl, ServerConfig{ActiveURL: srv.URL, Token: "tok"})
-	app.composerInput = "手机端排队的下一条指令"
+	app.setComposerText("手机端排队的下一条指令")
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(theme.UITheme(false))
-		app.View(c)
-	}, 390, 844)
+	tt := ui.NewTester(app.View, 390, 844)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	// 1. Sending while running MUST enqueue (action:"enqueue") and NOT push a fake user message!
@@ -324,7 +321,7 @@ func TestMobileRunningSessionEnqueuesAndDisplaysSyncedQueueStrip(t *testing.T) {
 		t.Fatalf("click 编辑排队消息 failed: %v", err)
 	}
 	tt.Frame()
-	if app.composerInput == "" {
+	if app.composerText() == "" {
 		t.Fatalf("expected edited queued command text restored into composer")
 	}
 

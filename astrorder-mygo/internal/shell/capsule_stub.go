@@ -9,4 +9,5 @@ func newCapsulePlatform(_ *capsuleState) *capsulePlatform { return &capsulePlatf
 func (*capsulePlatform) show() bool                       { return false }
 func (*capsulePlatform) hide()                            {}
 func (*capsulePlatform) invalidate()                      {}
+func (*capsulePlatform) reclamp()                         {}
 func (*capsulePlatform) destroy()                         {}

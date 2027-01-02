@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -126,6 +127,7 @@ func makeTinyPNG(t *testing.T) []byte {
 
 // 1. Exact Reading Width (1280px at 1440x900; responsive at narrower widths) + zero-shift floating toasts.
 func TestReadingWidthAndZeroShiftToasts(t *testing.T) {
+	ui.TakeTurn(t)
 	st, sess := makeSeededStore()
 	st.SetMessages(sess.AgentID, sess.ID, []api.Message{
 		{ID: "u1", AgentID: sess.AgentID, SessionID: sess.ID, Role: "user", Kind: "message", Text: "检查 1280px 居中阅读宽度"},
@@ -133,16 +135,18 @@ func TestReadingWidthAndZeroShiftToasts(t *testing.T) {
 	}, "")
 
 	v := New(st, nil, Callbacks{})
-	var composerBounds ui.Rect
-	render := func(c *ui.Context) {
+	render := func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		v.Render(c)
-		v.RenderOverlays(c)
-		composerBounds = v.composerHandle.Bounds(c)
+		v.Render()
+		v.RenderOverlays()
 	}
 
 	tt := ui.NewTester(render, 1440, 900)
-	tt.Frame() // second frame reads committed Bounds
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	tt.Frame()
+	composerBounds := v.ComposerBounds()
 
 	wantW := theme.ReadingWidth(1440) // 1280px
 	if math.Abs(float64(composerBounds.W-wantW)) > 1.0 {
@@ -160,6 +164,7 @@ func TestReadingWidthAndZeroShiftToasts(t *testing.T) {
 	st.PushToast("已暂存到项目草稿箱", state.ToastSuccess, 3*time.Second)
 	tt.Frame()
 	tt.Frame()
+	composerBounds = v.ComposerBounds()
 
 	if !tt.HasText("已暂存到项目草稿箱") {
 		t.Fatalf("expected floating toast text to render on overlay, texts=%v", tt.Texts())
@@ -170,9 +175,10 @@ func TestReadingWidthAndZeroShiftToasts(t *testing.T) {
 	}
 
 	// Responsive width check at 1000x900 -> 1000 - 48 = 952px.
-	tt.SetSize(1000, 900)
+	tt.Resize(1000, 900)
 	tt.Frame()
 	tt.Frame()
+	composerBounds = v.ComposerBounds()
 	wantNarrow := theme.ReadingWidth(1000) // 952px
 	if math.Abs(float64(composerBounds.W-wantNarrow)) > 1.0 {
 		t.Fatalf("at 1000x900: composer width = %.1f, want %.1f", composerBounds.W, wantNarrow)
@@ -182,18 +188,21 @@ func TestReadingWidthAndZeroShiftToasts(t *testing.T) {
 // 2. DraftShelf 1:1 UX: left-click non-empty stashes & clears; left-click empty opens popover;
 // right-click opens popover even when non-empty; restore swaps non-empty input onto shelf.
 func TestDraftShelfInteractions(t *testing.T) {
+	ui.TakeTurn(t)
 	st, _ := makeSeededStore()
 	st.Update(func(s *state.State) {
 		s.Composer.Input = "先暂存这段未完成的架构说明"
 	})
 
 	v := New(st, nil, Callbacks{})
-	render := func(c *ui.Context) {
+	render := func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		v.Render(c)
-		v.RenderOverlays(c)
+		v.Render()
+		v.RenderOverlays()
 	}
 	tt := ui.NewTester(render, 1440, 900)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	// Step A: Left-click "草稿箱" while composer is non-empty -> stashes immediately, clears input, popover stays closed, pushes toast.
@@ -238,7 +247,7 @@ func TestDraftShelfInteractions(t *testing.T) {
 	}
 
 	// Close popover via Escape, then put new content in composer.
-	v.HandleKey(nil, 0, ui.KeyEscape)
+	v.HandleKey(0, ui.KeyEscape)
 	tt.Frame()
 	st.Update(func(s *state.State) {
 		s.Composer.Input = "新的正在编辑内容"
@@ -289,16 +298,19 @@ func TestDraftShelfInteractions(t *testing.T) {
 // 3. Grouped Model selector renders collapsed base models + quota pills + Dedicated Effort picker
 // (and hides Effort picker when switching to a model without effort variants).
 func TestGroupedModelAndDedicatedEffortPicker(t *testing.T) {
+	ui.TakeTurn(t)
 	st, _ := makeSeededStore()
 	seedAntigravityModels(st)
 
 	v := New(st, nil, Callbacks{})
-	render := func(c *ui.Context) {
+	render := func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		v.Render(c)
-		v.RenderOverlays(c)
+		v.Render()
+		v.RenderOverlays()
 	}
 	tt := ui.NewTester(render, 1440, 900)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	// Trigger shows collapsed base name "Gemini Neon" + dedicated Effort trigger "高".
@@ -327,7 +339,7 @@ func TestGroupedModelAndDedicatedEffortPicker(t *testing.T) {
 	}
 
 	// Close model popover and open Dedicated Effort Picker.
-	v.HandleKey(nil, 0, ui.KeyEscape)
+	v.HandleKey(0, ui.KeyEscape)
 	tt.Frame()
 
 	if err := tt.Click("高"); err != nil {
@@ -374,17 +386,18 @@ func TestGroupedModelAndDedicatedEffortPicker(t *testing.T) {
 // 4. Redesigned Braun `/` Command, `@` Mention & Skill Picker:
 // strictly left-aligned rows above composer, max height <= 268px, keyboard nav Up/Down/Enter/Esc.
 func TestSlashMentionSkillPickerLeftAligned(t *testing.T) {
+	ui.TakeTurn(t)
 	st, _ := makeSeededStore()
 	v := New(st, nil, Callbacks{})
 
-	var composerBounds ui.Rect
-	render := func(c *ui.Context) {
+	render := func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		v.Render(c)
-		v.RenderOverlays(c)
-		composerBounds = v.composerHandle.Bounds(c)
+		v.Render()
+		v.RenderOverlays()
 	}
 	tt := ui.NewTester(render, 1440, 900)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	// Trigger `/` slash command picker.
@@ -394,6 +407,7 @@ func TestSlashMentionSkillPickerLeftAligned(t *testing.T) {
 	})
 	tt.Frame()
 	tt.Frame()
+	composerBounds := v.ComposerBounds()
 
 	rSwarm, okSwarm := tt.Find("/swarm")
 	rPlan, okPlan := tt.Find("/plan")
@@ -415,10 +429,10 @@ func TestSlashMentionSkillPickerLeftAligned(t *testing.T) {
 	}
 
 	// Keyboard nav: Down selects "/plan", Enter applies "/plan " and closes picker.
-	if !v.HandleKey(nil, 0, ui.KeyDown) {
+	if !v.HandleKey(0, ui.KeyDown) {
 		t.Fatalf("HandleKey(KeyDown) returned false while picker open")
 	}
-	if !v.HandleKey(nil, 0, ui.KeyEnter) {
+	if !v.HandleKey(0, ui.KeyEnter) {
 		t.Fatalf("HandleKey(KeyEnter) returned false while picker open")
 	}
 	tt.Frame()
@@ -446,6 +460,7 @@ func TestSlashMentionSkillPickerLeftAligned(t *testing.T) {
 // 5. Full Workbench Stress Test: Light & Dark themes, ui/markdown (tables, code, math, CodeLink),
 // Live Process Timeline (>10 steps), Inline Approval cards, Lightbox trigger, File Drop & Backend sync.
 func TestRichStreamTimelineApprovalsLightboxAndThemes(t *testing.T) {
+	ui.TakeTurn(t)
 	var mu sync.Mutex
 	var recordedActions []string
 	var loadedOlder bool
@@ -562,16 +577,18 @@ func TestRichStreamTimelineApprovalsLightboxAndThemes(t *testing.T) {
 		},
 	})
 
-	render := func(c *ui.Context) {
+	render := func() {
+		c := ui.Current()
 		var dark bool
 		st.Read(func(s *state.State) { dark = s.Dark })
 		c.SetTheme(theme.UITheme(dark))
-		v.Render(c)
-		v.RenderOverlays(c)
+		v.Render()
+		v.RenderOverlays()
 	}
 
 	// Render Light Theme cleanly.
 	tt := ui.NewTester(render, 1440, 900)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	if !tt.HasText("重构聊天工作台") || !tt.HasText("342.2k / 512k") || !tt.HasText("4 个文件变更") {
 		t.Fatalf("missing key Braun UI elements in Light theme, texts=%v", tt.Texts())
@@ -601,12 +618,12 @@ func TestRichStreamTimelineApprovalsLightboxAndThemes(t *testing.T) {
 	}
 	var tlHeader string
 	for _, txt := range tt.Texts() {
-		if strings.HasPrefix(txt, "运行 (共 12 项") {
+		if strings.HasPrefix(txt, "(共 12 项") {
 			tlHeader = txt
 			break
 		}
 	}
-	if tlHeader == "" {
+	if tlHeader == "" || !tt.HasText("运行") {
 		t.Fatalf("expected process timeline summary header for 12 steps, texts=%v", tt.Texts())
 	}
 	if err := tt.Click(tlHeader); err != nil {
@@ -621,11 +638,13 @@ func TestRichStreamTimelineApprovalsLightboxAndThemes(t *testing.T) {
 		t.Fatalf("expected expanded step command details '$ go test ./...', texts=%v", tt.Texts())
 	}
 	// Collapse timeline again so the Markdown reply body returns into the viewport.
+	v.scrollStreamToRow(1, style.Start)
+	tt.Frame()
 	if err := tt.Click(tlHeader); err != nil {
 		t.Fatalf("collapse process timeline failed: %v", err)
 	}
 	tt.Frame()
-	v.listState.ScrollToEnd()
+	v.scrollStreamToEnd()
 	tt.Frame()
 
 	// Click Markdown inline CodeLink -> opens Sidecar Files tab on that file path!
@@ -652,7 +671,7 @@ func TestRichStreamTimelineApprovalsLightboxAndThemes(t *testing.T) {
 	tt.Frame()
 	// Use AttachFiles / DropFiles on composer center
 	if r, ok := tt.Find("草稿箱"); ok {
-		dropped := tt.DropFiles(r.X+10, r.Y-24, imgPath)
+		dropped := tt.DropFiles(ui.Point{X: r.X + 10, Y: r.Y - 24}, imgPath)
 		if !dropped {
 			v.AttachFiles([]string{imgPath})
 		}
@@ -667,7 +686,7 @@ func TestRichStreamTimelineApprovalsLightboxAndThemes(t *testing.T) {
 
 	// Click image attachment thumbnail in composer -> opens Lightbox!
 	if r, ok := tt.Find("preview.png"); ok {
-		tt.ClickAt(r.X-20, r.Y+4)
+		tt.ClickAt(ui.Point{X: r.X - 20, Y: r.Y + 4})
 		tt.Frame()
 	}
 	if lightboxOpenedCount != 1 {
@@ -726,6 +745,7 @@ func TestRichStreamTimelineApprovalsLightboxAndThemes(t *testing.T) {
 
 // 6. Scroll-near-top loads older messages via client.ListMessages while deduplicating & preserving anchor.
 func TestPaginationLoadOlderMessages(t *testing.T) {
+	ui.TakeTurn(t)
 	var called int
 	var mu sync.Mutex
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -755,12 +775,14 @@ func TestPaginationLoadOlderMessages(t *testing.T) {
 
 	client := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
 	v := New(st, client, Callbacks{})
-	render := func(c *ui.Context) {
+	render := func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		v.Render(c)
-		v.RenderOverlays(c)
+		v.Render()
+		v.RenderOverlays()
 	}
 	tt := ui.NewTester(render, 1440, 900)
+	t.Cleanup(tt.Close)
 	// Frame 1 lays out the short transcript (Visible becomes (0, 3)); Frame 2 observes
 	// row 0 visibly fitting the viewport and triggers loadOlderMessages once.
 	tt.Frame()
@@ -800,6 +822,7 @@ func TestPaginationLoadOlderMessages(t *testing.T) {
 // 6b. Regression test: switching to a long transcript with NextCursor != "" MUST NOT
 // spuriously trigger page 2/3/4 auto-pagination before or after FollowEnd snaps to bottom!
 func TestSessionSwitchDoesNotAutoPaginateLongTranscript(t *testing.T) {
+	ui.TakeTurn(t)
 	var pageCalls int
 	var mu sync.Mutex
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -833,12 +856,14 @@ func TestSessionSwitchDoesNotAutoPaginateLongTranscript(t *testing.T) {
 
 	client := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
 	v := New(st, client, Callbacks{})
-	render := func(c *ui.Context) {
+	render := func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		v.Render(c)
-		v.RenderOverlays(c)
+		v.Render()
+		v.RenderOverlays()
 	}
 	tt := ui.NewTester(render, 1440, 900)
+	t.Cleanup(tt.Close)
 	for i := 0; i < 8; i++ {
 		tt.Frame()
 		time.Sleep(10 * time.Millisecond)
@@ -856,6 +881,7 @@ func TestSessionSwitchDoesNotAutoPaginateLongTranscript(t *testing.T) {
 // until MessagesLoaded == true (preventing nativeAttachLocks contention), and never spam
 // /swarm per frame when the panel is open.
 func TestDormantSessionDefersSecondaryMetadataUntilMessagesLoaded(t *testing.T) {
+	ui.TakeTurn(t)
 	var swarmCalls, cmdCalls int
 	var mu sync.Mutex
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -883,12 +909,14 @@ func TestDormantSessionDefersSecondaryMetadataUntilMessagesLoaded(t *testing.T) 
 
 	client := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
 	v := New(st, client, Callbacks{})
-	render := func(c *ui.Context) {
+	render := func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		v.Render(c)
-		v.RenderOverlays(c)
+		v.Render()
+		v.RenderOverlays()
 	}
 	tt := ui.NewTester(render, 1280, 800)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
 	time.Sleep(80 * time.Millisecond)
@@ -937,6 +965,7 @@ func TestDormantSessionDefersSecondaryMetadataUntilMessagesLoaded(t *testing.T) 
 // and tight availW = 588 -> readingW = 540): ensures Row 4 (including 发送) never clips off-edge
 // and the Header session title remains clearly readable (width >= 96px).
 func TestNarrowSidecarOpenResponsiveLayout(t *testing.T) {
+	ui.TakeTurn(t)
 	for _, availW := range []int{652, 588} {
 		st, _ := makeSeededStore()
 		seedAntigravityModels(st)
@@ -949,63 +978,74 @@ func TestNarrowSidecarOpenResponsiveLayout(t *testing.T) {
 		})
 
 		v := New(st, nil, Callbacks{})
-		var compBounds ui.Rect
-		render := func(c *ui.Context) {
+		render := func() {
+			c := ui.Current()
 			c.SetTheme(theme.UITheme(false))
-			v.Render(c)
-			v.RenderOverlays(c)
-			compBounds = v.composerHandle.Bounds(c)
+			v.Render()
+			v.RenderOverlays()
 		}
 
-		tt := ui.NewTester(render, availW, 900)
+		tt := ui.NewTester(render, float32(availW), 900)
 		tt.Frame()
 		tt.Frame()
+		compBounds := v.ComposerBounds()
 
 		wantReadingW := theme.AdaptiveReadingWidth(float32(availW))
 		if math.Abs(float64(compBounds.W-wantReadingW)) > 1.5 {
+			tt.Close()
 			t.Fatalf("availW=%d: composer width = %.1f, want %.1f", availW, compBounds.W, wantReadingW)
 		}
 
 		// 1. Composer Row 4: "发送" button must sit completely inside composer bounds with zero clipping.
 		sendRect, ok := tt.Find("发送")
 		if !ok {
+			tt.Close()
 			t.Fatalf("availW=%d: 发送 button not found, texts=%v", availW, tt.Texts())
 		}
 		if sendRect.W < 24 || sendRect.X+sendRect.W > compBounds.X+compBounds.W+0.5 {
+			tt.Close()
 			t.Fatalf("availW=%d: 发送 clipped or malformed: send=%+v composer=%+v", availW, sendRect, compBounds)
 		}
 
 		// Compact LCD readout & grouped model & effort pill all stay visible and inside composer.
 		if !tt.HasText("342k/512k") && !tt.HasText("67%") {
+			tt.Close()
 			t.Fatalf("availW=%d: expected compact LCD readout, texts=%v", availW, tt.Texts())
 		}
 		if !tt.HasText("Gemini Neon") || !tt.HasText("超高") {
+			tt.Close()
 			t.Fatalf("availW=%d: expected model & effort controls visible, texts=%v", availW, tt.Texts())
 		}
 
 		// DraftShelf button remains accessible via Label("草稿箱") in compact mode.
 		if err := tt.Click("草稿箱"); err != nil {
+			tt.Close()
 			t.Fatalf("availW=%d: clicking compact 草稿箱 failed: %v", availW, err)
 		}
 		tt.Frame()
 		if !tt.HasText("项目草稿箱 · astrorder") {
+			tt.Close()
 			t.Fatalf("availW=%d: compact 草稿箱 click should open Draft Shelf popover", availW)
 		}
-		v.HandleKey(nil, 0, ui.KeyEscape)
+		v.HandleKey(0, ui.KeyEscape)
 		tt.Frame()
 
 		// 2. Header: Session title MUST stay clearly readable (>= 96px wide, not crushed to 0px).
 		titleRect, ok := tt.Find("重构聊天工作台")
 		if !ok {
+			tt.Close()
 			t.Fatalf("availW=%d: header session title missing, texts=%v", availW, tt.Texts())
 		}
 		if titleRect.W < 80 {
+			tt.Close()
 			t.Fatalf("availW=%d: header session title squeezed too narrow: rect=%+v", availW, titleRect)
 		}
 		sidecarRect, ok := tt.Find("工作台")
 		if !ok || sidecarRect.X+sidecarRect.W > float32(availW)+0.5 {
+			tt.Close()
 			t.Fatalf("availW=%d: header 工作台 button clipped: rect=%+v", availW, sidecarRect)
 		}
+		tt.Close()
 	}
 
 	// Ultra-narrow split check (e.g. Chat shrunk to 380px beside a wide 1200px Sidecar):
@@ -1018,15 +1058,16 @@ func TestNarrowSidecarOpenResponsiveLayout(t *testing.T) {
 		s.Sidecar.Open = true
 	})
 	v := New(st, nil, Callbacks{})
-	var compBounds ui.Rect
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		v.Render(c)
-		v.RenderOverlays(c)
-		compBounds = v.composerHandle.Bounds(c)
+		v.Render()
+		v.RenderOverlays()
 	}, 380, 900)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
+	compBounds := v.ComposerBounds()
 	wantNarrowW := theme.AdaptiveReadingWidth(380)
 	if math.Abs(float64(compBounds.W-wantNarrowW)) > 1.5 {
 		t.Fatalf("availW=380: composer width = %.1f, want %.1f", compBounds.W, wantNarrowW)
@@ -1043,6 +1084,7 @@ func TestNarrowSidecarOpenResponsiveLayout(t *testing.T) {
 }
 
 func TestHistoricalThinkingMergedAndQueuedMessagesStrip(t *testing.T) {
+	ui.TakeTurn(t)
 	st, sess := makeSeededStore()
 	// Add an ephemeral @research subagent session (must be excluded from siblings & sidebar!).
 	st.Update(func(s *state.State) {
@@ -1075,12 +1117,14 @@ func TestHistoricalThinkingMergedAndQueuedMessagesStrip(t *testing.T) {
 	}, "")
 
 	v := New(st, nil, Callbacks{})
-	render := func(c *ui.Context) {
+	render := func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		v.Render(c)
-		v.RenderOverlays(c)
+		v.Render()
+		v.RenderOverlays()
 	}
 	tt := ui.NewTester(render, 1440, 900)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	// 1. Ephemeral @research session MUST NOT inflate sibling count (seeded store has 2 real sessions).
@@ -1092,7 +1136,7 @@ func TestHistoricalThinkingMergedAndQueuedMessagesStrip(t *testing.T) {
 		t.Fatalf("idle session should show 就绪/发送 and zero 正在执行…, texts=%v", tt.Texts())
 	}
 	// 3. All 3 historical thinking/tool/empty-assistant items folded into ONE card ("共 3 项").
-	if !tt.HasText("思考 · 运行 (共 3 项)") {
+	if _, ok := tt.Find("思考 · 运行 (共 3 项)"); !ok || !tt.HasText("(共 3 项)") {
 		t.Fatalf("expected 3 folded historical steps in one timeline card, texts=%v", tt.Texts())
 	}
 
@@ -1145,6 +1189,7 @@ func TestHistoricalThinkingMergedAndQueuedMessagesStrip(t *testing.T) {
 // ONLY live queued commands or commands that failed during THIS UI session appear,
 // and live failures disappear immediately when dismissed or retried successfully.
 func TestHistoricalFailedCommandsHiddenAndLiveFailureLifecycle(t *testing.T) {
+	ui.TakeTurn(t)
 	var mu sync.Mutex
 	failNext := true
 	var commandCalls int
@@ -1223,12 +1268,14 @@ func TestHistoricalFailedCommandsHiddenAndLiveFailureLifecycle(t *testing.T) {
 
 	client := api.NewClientWithHTTP(srv.URL, "test-token", srv.Client())
 	v := New(st, client, Callbacks{})
-	render := func(c *ui.Context) {
+	render := func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		v.Render(c)
-		v.RenderOverlays(c)
+		v.Render()
+		v.RenderOverlays()
 	}
 	tt := ui.NewTester(render, 1440, 900)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	// 0. Verify all Composer Braun Skeuo WebP icons resolve non-nil.
@@ -1352,12 +1399,12 @@ func TestHistoricalFailedCommandsHiddenAndLiveFailureLifecycle(t *testing.T) {
 // 9. Exact live /api/v1/preferences project appearance key lookup + custom 3D glass & Lucide icons in chat header.
 func TestChatHeaderProjectAppearanceExactKeysAndFallback(t *testing.T) {
 	cases := []struct {
-		name      string
-		sess      api.Session
-		projects  []api.Project
-		agents    []api.Agent
-		prefKey   string
-		wantApp   api.ProjectAppearance
+		name     string
+		sess     api.Session
+		projects []api.Project
+		agents   []api.Agent
+		prefKey  string
+		wantApp  api.ProjectAppearance
 	}{
 		{
 			name: "ssh exact project key with 3D glass-orbit",
@@ -1413,6 +1460,7 @@ func TestChatHeaderProjectAppearanceExactKeysAndFallback(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			ui.TakeTurn(t)
 			st := state.NewStore()
 			st.ApplyBootstrap(api.BootstrapPayload{
 				Agents:   tc.agents,
@@ -1433,14 +1481,16 @@ func TestChatHeaderProjectAppearanceExactKeysAndFallback(t *testing.T) {
 			}
 
 			// Verify custom icon renders cleanly in chat header (both Light and Dark).
-			render := func(c *ui.Context) {
+			render := func() {
+				c := ui.Current()
 				var dark bool
 				st.Read(func(s *state.State) { dark = s.Dark })
 				c.SetTheme(theme.UITheme(dark))
-				v.Render(c)
-				v.RenderOverlays(c)
+				v.Render()
+				v.RenderOverlays()
 			}
 			tt := ui.NewTester(render, 1280, 720)
+			t.Cleanup(tt.Close)
 			tt.Frame()
 			if !tt.HasText(tc.sess.Title) {
 				t.Fatalf("header missing session title %q, texts=%v", tc.sess.Title, tt.Texts())
@@ -1520,6 +1570,7 @@ func makeConstellationDemoPNG(t *testing.T, w, h int, dark bool) []byte {
 // categorized thinking summary bar ("思考 · 搜索 · 读取 (共 36 项 · 用时 6 分 41 秒) 有失败项"),
 // light frosted context & speed telemetry capsules, and royal blue 发送 button.
 func TestChatInlineImageCardsFormattedThinkingBarAndComposerParity(t *testing.T) {
+	ui.TakeTurn(t)
 	lightPNG := makeConstellationDemoPNG(t, 440, 272, false)
 	darkPNG := makeConstellationDemoPNG(t, 440, 272, true)
 
@@ -1643,12 +1694,14 @@ func TestChatInlineImageCardsFormattedThinkingBarAndComposerParity(t *testing.T)
 		},
 	})
 
-	render := func(c *ui.Context) {
+	render := func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		v.Render(c)
-		v.RenderOverlays(c)
+		v.Render()
+		v.RenderOverlays()
 	}
 	tt := ui.NewTester(render, 1440, 900)
+	t.Cleanup(tt.Close)
 
 	// Wait until both inline image preview cards have fetched & decoded via ReadFileBytes!
 	deadline := time.Now().Add(3 * time.Second)
@@ -1758,28 +1811,24 @@ func TestChatInlineImageCardsFormattedThinkingBarAndComposerParity(t *testing.T)
 // 11. Regression test for #134.1: focusing composer TextArea and adding the 1st attachment (0 -> 1),
 // toggling GoalMode (false -> true), or adding a queued command (0 -> 1) MUST preserve cursor focus.
 func TestComposerFirstPasteKeepsFocus(t *testing.T) {
+	ui.TakeTurn(t)
 	st, sess := makeSeededStore()
 	v := New(st, nil, Callbacks{})
 
-	var requestFocus bool
-	var focused bool
-	render := func(c *ui.Context) {
+	render := func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		v.Render(c)
-		v.RenderOverlays(c)
-		if requestFocus {
-			v.composerInputHandle.Focus(c)
-			requestFocus = false
-		}
-		focused = v.composerInputHandle.Focused(c)
+		v.Render()
+		v.RenderOverlays()
 	}
 
 	tt := ui.NewTester(render, 1280, 820)
+	t.Cleanup(tt.Close)
 	tt.Frame()
-	requestFocus = true
+	v.focusComposerInput()
 	tt.Frame()
 	tt.Frame()
-	if !focused {
+	if !v.isComposerInputFocused() {
 		t.Fatal("expected composer textarea focused before first attachment")
 	}
 
@@ -1790,7 +1839,7 @@ func TestComposerFirstPasteKeepsFocus(t *testing.T) {
 	if !tt.HasText("clipboard-1.png") {
 		t.Fatalf("expected 1st attachment chip visible, texts=%v", tt.Texts())
 	}
-	if !focused {
+	if !v.isComposerInputFocused() {
 		t.Fatal("composer textarea lost focus after 1st attachment (0 -> 1)!")
 	}
 
@@ -1808,7 +1857,7 @@ func TestComposerFirstPasteKeepsFocus(t *testing.T) {
 	})
 	tt.Frame()
 	tt.Frame()
-	if !focused {
+	if !v.isComposerInputFocused() {
 		t.Fatal("composer textarea lost focus after inserting GoalMode & queued-command strips!")
 	}
 }
@@ -1816,6 +1865,7 @@ func TestComposerFirstPasteKeepsFocus(t *testing.T) {
 // 12. Regression test for #134.2: clicking 立即引导/立即发送 optimistically clears the queued strip
 // immediately before HTTP finishes, stays cleared on success, and rolls back cleanly on HTTP error.
 func TestSendQueuedCommandOptimisticClearAndErrorRollback(t *testing.T) {
+	ui.TakeTurn(t)
 	gate := make(chan struct{})
 	var mu sync.Mutex
 	failRequests := false
@@ -1865,12 +1915,14 @@ func TestSendQueuedCommandOptimisticClearAndErrorRollback(t *testing.T) {
 
 	client := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
 	v := New(st, client, Callbacks{})
-	render := func(c *ui.Context) {
+	render := func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		v.Render(c)
-		v.RenderOverlays(c)
+		v.Render()
+		v.RenderOverlays()
 	}
 	tt := ui.NewTester(render, 1280, 820)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	if !tt.HasText("排队中") || !tt.HasText("立即引导") {
@@ -1933,14 +1985,17 @@ func TestSendQueuedCommandOptimisticClearAndErrorRollback(t *testing.T) {
 // 13. Regression test for #135.3: Settings-window toasts MUST NEVER appear in Chat's Main overlay,
 // while Main-window toasts render normally.
 func TestToastOverlayWindowScoping(t *testing.T) {
+	ui.TakeTurn(t)
 	st, _ := makeSeededStore()
 	v := New(st, nil, Callbacks{})
-	render := func(c *ui.Context) {
+	render := func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		v.Render(c)
-		v.RenderOverlays(c)
+		v.Render()
+		v.RenderOverlays()
 	}
 	tt := ui.NewTester(render, 1280, 820)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	st.PushWindowToast(state.ToastWindowSettings, "设置窗口专属提示：已复制诊断报告", state.ToastSuccess, 5*time.Second)
@@ -1963,6 +2018,7 @@ func TestToastOverlayWindowScoping(t *testing.T) {
 // renders an inline image preview card (with Lightbox zoom) instead of only printing raw
 // "Showing binary file of type image/png" text.
 func TestTimelineStepReadFileImagePreviewAndLightbox(t *testing.T) {
+	ui.TakeTurn(t)
 	tmpDir := t.TempDir()
 	imgPath := filepath.Join(tmpDir, "verify_1600_island_collapsed_centered_chat.png")
 	if err := os.WriteFile(imgPath, makeTinyPNG(t), 0o644); err != nil {
@@ -2026,11 +2082,13 @@ func TestTimelineStepReadFileImagePreviewAndLightbox(t *testing.T) {
 		},
 	})
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		v.Render(c)
-		v.RenderOverlays(c)
+		v.Render()
+		v.RenderOverlays()
 	}, 1280, 820)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
 

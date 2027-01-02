@@ -453,7 +453,9 @@ func TestQuickCommandHUDClassicWailsAndStartupBotOfficeHydration(t *testing.T) {
 		}
 	})
 
+	ui.TakeTurn(t)
 	tt := ui.NewTester(wb.View, 1440, 900)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	// Open 快捷指挥 via Alt+Space and verify branding, Classic Wails action, Noosphere 5 spaces, and hydrated Bot/Project.
@@ -507,5 +509,14 @@ func TestQuickCommandHUDClassicWailsAndStartupBotOfficeHydration(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("已刷新当前窗口") {
 		t.Fatalf("expected Ctrl+R/Cmd+R to trigger RefreshWindow toast")
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked signal reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Fatalf("owned signal writes outside handlers: %v", ow)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("static effects: %v", se)
 	}
 }

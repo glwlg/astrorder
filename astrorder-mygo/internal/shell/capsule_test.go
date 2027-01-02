@@ -160,6 +160,7 @@ func waitShellCond(t *testing.T, tt *ui.Tester, timeout time.Duration, desc stri
 }
 
 func TestCapsuleAutoShowsWhenRecordingStartsFromMeetingsPage(t *testing.T) {
+	ui.TakeTurn(t)
 	mb, srv := newMockCapsuleRecServer(t)
 	defer srv.Close()
 
@@ -169,9 +170,8 @@ func TestCapsuleAutoShowsWhenRecordingStartsFromMeetingsPage(t *testing.T) {
 	defer wb.Stop()
 	wb.Navigate(state.RouteMeetings, "")
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		wb.View(c)
-	}, 1440, 900)
+	tt := ui.NewTester(wb.View, 1440, 900)
+	t.Cleanup(tt.Close)
 
 	waitShellCond(t, tt, 3*time.Second, "meetings page loaded", func() bool {
 		return tt.HasText("开始录音") && tt.HasText("产品路线图同步会")
@@ -291,9 +291,11 @@ func TestCapsuleAutoShowsWhenRecordingStartsFromMeetingsPage(t *testing.T) {
 		mb.mu.Unlock()
 		return sc >= 1 && !wb.CapsuleVisible() && !wb.MeetingsPage().IsRecordingActive()
 	})
+	assertCleanShellReactivity(t, tt)
 }
 
 func TestCapsuleStandaloneWindowAndRemoteCompanionBadge(t *testing.T) {
+	ui.TakeTurn(t)
 	store := state.NewStore()
 	wb := NewWorkbench(store, nil, perf.NewCollector(32))
 	defer wb.Stop()
@@ -332,9 +334,8 @@ func TestCapsuleStandaloneWindowAndRemoteCompanionBadge(t *testing.T) {
 	}
 
 	// Render standalone native capsule window at exact capsuleWindowWidth x capsuleWindowHeight
-	tt := ui.NewTester(func(c *ui.Context) {
-		wb.capsule.ViewWindow(c)
-	}, capsuleWindowWidth, capsuleWindowHeight)
+	tt := ui.NewTester(wb.capsule.ViewWindow, capsuleWindowWidth, capsuleWindowHeight)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
 
@@ -381,6 +382,7 @@ func TestCapsuleStandaloneWindowAndRemoteCompanionBadge(t *testing.T) {
 	if rt, _ := store.CurrentRoute(); rt != state.RouteMeetings {
 		t.Fatalf("expected OpenMeetings to navigate to RouteMeetings, got %q", rt)
 	}
+	assertCleanShellReactivity(t, tt)
 }
 
 func TestCapsuleDesktopPositioningAndClamping(t *testing.T) {

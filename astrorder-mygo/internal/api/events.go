@@ -26,6 +26,7 @@ type subscribeConfig struct {
 	maxBackoff    time.Duration
 	pingInterval  time.Duration
 	pingTimeout   time.Duration
+	appKeepalive  bool
 	wakeCh        <-chan struct{}
 }
 
@@ -63,14 +64,24 @@ func WithBackoff(minWait, maxWait time.Duration) SubscribeOption {
 	}
 }
 
-// WithPingInterval customizes the WebSocket application-level Ping liveness
-// heartbeat (native builds only; ignored on js/wasm). Pass interval <= 0 to disable.
+// WithPingInterval customizes the WebSocket liveness heartbeat interval and
+// response timeout (RFC 6455 Ping on native builds, application-level JSON
+// ping/keepalive heartbeat on js/wasm). Pass interval <= 0 to disable.
 func WithPingInterval(interval, timeout time.Duration) SubscribeOption {
 	return func(cfg *subscribeConfig) {
 		cfg.pingInterval = interval
 		if timeout > 0 {
 			cfg.pingTimeout = timeout
 		}
+	}
+}
+
+// WithAppLevelKeepalive forces JSON application-level keepalive heartbeats
+// ({"type":"ping"} / {"type":"pong"} / {"type":"keepalive"}) on or off.
+// Enabled automatically in js/wasm builds where browser WebSocket hides RFC 6455 pings.
+func WithAppLevelKeepalive(enabled bool) SubscribeOption {
+	return func(cfg *subscribeConfig) {
+		cfg.appKeepalive = enabled
 	}
 }
 
@@ -99,20 +110,26 @@ func (c *Client) IssueWSTicket(ctx context.Context) (string, error) {
 // Blocks until ctx is cancelled.
 func (c *Client) SubscribeEvents(ctx context.Context, handler func(EventEnvelope), opts ...SubscribeOption) {
 	defaultPing := 15 * time.Second
-	if runtime.GOOS == "js" {
-		defaultPing = 0
+	defaultPingTimeout := 6 * time.Second
+	if useAppLevelKeepalive {
+		defaultPing = 25 * time.Second
+		defaultPingTimeout = 8 * time.Second
 	}
 	cfg := subscribeConfig{
 		minBackoff:   500 * time.Millisecond,
 		maxBackoff:   5 * time.Second,
 		pingInterval: defaultPing,
-		pingTimeout:  6 * time.Second,
+		pingTimeout:  defaultPingTimeout,
+		appKeepalive: useAppLevelKeepalive,
 	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&cfg)
 		}
 	}
+
+	browserWakeCh, stopBrowserWake := startBrowserWakeSignal(ctx)
+	defer stopBrowserWake()
 
 	cursor := cfg.initialCursor
 	backoff := cfg.minBackoff
@@ -126,7 +143,7 @@ func (c *Client) SubscribeEvents(ctx context.Context, handler func(EventEnvelope
 		if cfg.ssePath != "" {
 			connectedOnce, err = c.consumeSSEOnce(ctx, cfg.ssePath, &cursor, handler, cfg.onStatus)
 		} else {
-			connectedOnce, woke, err = c.consumeWSOnce(ctx, &cursor, handler, cfg.onStatus, cfg.pingInterval, cfg.pingTimeout, cfg.wakeCh)
+			connectedOnce, woke, err = c.consumeWSOnce(ctx, &cursor, handler, cfg.onStatus, cfg.pingInterval, cfg.pingTimeout, cfg.appKeepalive, cfg.wakeCh, browserWakeCh)
 		}
 		if cfg.onStatus != nil {
 			cfg.onStatus(false, err)
@@ -148,6 +165,10 @@ func (c *Client) SubscribeEvents(ctx context.Context, handler func(EventEnvelope
 			timer.Stop()
 			backoff = cfg.minBackoff
 			c.CloseIdleConnections()
+		case <-browserWakeCh:
+			timer.Stop()
+			backoff = cfg.minBackoff
+			c.CloseIdleConnections()
 		case <-timer.C:
 			if backoff < cfg.maxBackoff {
 				backoff = min(cfg.maxBackoff, backoff*2)
@@ -163,7 +184,9 @@ func (c *Client) consumeWSOnce(
 	onStatus func(bool, error),
 	pingInterval time.Duration,
 	pingTimeout time.Duration,
+	appKeepalive bool,
 	wakeCh <-chan struct{},
+	browserWakeCh <-chan struct{},
 ) (bool, bool, error) {
 	base, tok := c.Endpoint()
 	if base == "" {
@@ -188,13 +211,15 @@ func (c *Client) consumeWSOnce(
 	q.Set("after", fmt.Sprintf("%d", after))
 
 	// Prefer a short-lived single-use WS ticket when available (best for browser WASM too);
-	// gracefully fall back to token query param / Authorization header.
+	// never leak long-lived tokens into browser WS query strings on js/wasm.
 	if tok != "" {
 		ticketCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		ticket, tErr := c.IssueWSTicket(ticketCtx)
 		cancel()
 		if tErr == nil && ticket != "" {
 			q.Set("ticket", ticket)
+		} else if runtime.GOOS == "js" {
+			return false, false, fmt.Errorf("api: issue ws ticket failed: %w", tErr)
 		} else {
 			q.Set("token", tok)
 		}
@@ -218,10 +243,11 @@ func (c *Client) consumeWSOnce(
 	defer wsCancel()
 
 	var woken atomic.Bool
-	if runtime.GOOS == "js" {
-		pingInterval = 0
-	}
-	if pingInterval > 0 || wakeCh != nil {
+	var heartbeatTimedOut atomic.Bool
+	var lastRecvNano atomic.Int64
+	lastRecvNano.Store(time.Now().UnixNano())
+
+	if pingInterval > 0 || wakeCh != nil || browserWakeCh != nil {
 		go func() {
 			var ticker *time.Ticker
 			var tickCh <-chan time.Time
@@ -239,15 +265,60 @@ func (c *Client) consumeWSOnce(
 					wsCancel()
 					_ = conn.CloseNow()
 					return
+				case <-browserWakeCh:
+					woken.Store(true)
+					wsCancel()
+					_ = conn.CloseNow()
+					return
 				case <-tickCh:
 					pTimeout := pingTimeout
 					if pTimeout <= 0 {
 						pTimeout = 6 * time.Second
 					}
+					if appKeepalive {
+						sentAt := time.Now()
+						pCtx, pCancel := context.WithTimeout(wsCtx, pTimeout)
+						writeErr := conn.Write(pCtx, websocket.MessageText, []byte(`{"type":"ping"}`))
+						pCancel()
+						if writeErr != nil {
+							heartbeatTimedOut.Store(true)
+							wsCancel()
+							_ = conn.CloseNow()
+							return
+						}
+						waitTimer := time.NewTimer(pTimeout)
+						select {
+						case <-wsCtx.Done():
+							waitTimer.Stop()
+							return
+						case <-wakeCh:
+							waitTimer.Stop()
+							woken.Store(true)
+							wsCancel()
+							_ = conn.CloseNow()
+							return
+						case <-browserWakeCh:
+							waitTimer.Stop()
+							woken.Store(true)
+							wsCancel()
+							_ = conn.CloseNow()
+							return
+						case <-waitTimer.C:
+							lastRecv := lastRecvNano.Load()
+							if lastRecv < sentAt.UnixNano() && time.Since(time.Unix(0, lastRecv)) >= pingInterval {
+								heartbeatTimedOut.Store(true)
+								wsCancel()
+								_ = conn.CloseNow()
+								return
+							}
+						}
+						continue
+					}
 					pCtx, pCancel := context.WithTimeout(wsCtx, pTimeout)
 					pingErr := conn.Ping(pCtx)
 					pCancel()
 					if pingErr != nil {
+						heartbeatTimedOut.Store(true)
 						wsCancel()
 						_ = conn.CloseNow()
 						return
@@ -260,8 +331,12 @@ func (c *Client) consumeWSOnce(
 	for {
 		mt, raw, err := conn.Read(wsCtx)
 		if err != nil {
+			if heartbeatTimedOut.Load() {
+				return true, woken.Load(), fmt.Errorf("api: websocket heartbeat timeout")
+			}
 			return true, woken.Load(), err
 		}
+		lastRecvNano.Store(time.Now().UnixNano())
 		if mt != websocket.MessageText || len(raw) == 0 {
 			continue
 		}
@@ -272,7 +347,7 @@ func (c *Client) consumeWSOnce(
 		if env.Cursor > *cursor {
 			*cursor = env.Cursor
 		}
-		if env.Type == "" || env.Type == "event.cursor" {
+		if env.Type == "" || env.Type == "event.cursor" || env.Type == "keepalive" || env.Type == "event.keepalive" || env.Type == "pong" {
 			continue
 		}
 		if handler != nil {

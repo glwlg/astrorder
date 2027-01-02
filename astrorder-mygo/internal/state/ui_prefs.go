@@ -140,7 +140,7 @@ func (s *Store) LoadUIPrefs() error {
 		}
 	}
 
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainSidebar|DomainCollab|DomainActiveSession, func(st *State) {
 		st.Sidebar.CollapsedProjects = collapsed
 		st.Sidebar.Collapsed = prefs.SidebarCollapsed
 		st.Sidebar.BotsCollapsed = prefs.BotsCollapsed
@@ -174,7 +174,7 @@ func (s *Store) SetProjectCollapsed(projectKey string, collapsed bool) {
 	if s == nil || projectKey == "" {
 		return
 	}
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainSidebar, func(st *State) {
 		if st.Sidebar.CollapsedProjects == nil {
 			st.Sidebar.CollapsedProjects = make(map[string]bool)
 		}
@@ -193,7 +193,7 @@ func (s *Store) SetAllProjectsCollapsed(projectKeys []string, collapsed bool) {
 	if s == nil {
 		return
 	}
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainSidebar, func(st *State) {
 		if st.Sidebar.CollapsedProjects == nil {
 			st.Sidebar.CollapsedProjects = make(map[string]bool)
 		}
@@ -219,7 +219,7 @@ func (s *Store) SetHideBotProjects(hide bool) {
 	if s == nil {
 		return
 	}
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainSidebar, func(st *State) {
 		st.Sidebar.HideBotProjects = hide
 	})
 	_ = s.SaveUIPrefs()
@@ -230,7 +230,7 @@ func (s *Store) SetCollabStageCollapsed(collapsed bool) {
 	if s == nil {
 		return
 	}
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainCollab, func(st *State) {
 		st.CollabStageCollapsed = collapsed
 	})
 	_ = s.SaveUIPrefs()
@@ -246,7 +246,7 @@ func (s *Store) SetLive2DSkin(actorKey, charID string) {
 		return
 	}
 	charID = strings.TrimSpace(charID)
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainCollab, func(st *State) {
 		if st.Live2DSkins == nil {
 			st.Live2DSkins = make(map[string]string)
 		}
@@ -264,7 +264,7 @@ func (s *Store) SetLive2DPaused(paused bool) {
 	if s == nil {
 		return
 	}
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainCollab, func(st *State) {
 		st.Live2DPaused = paused
 	})
 	_ = s.SaveUIPrefs()

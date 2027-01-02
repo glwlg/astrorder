@@ -11,11 +11,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/markdown/parser"
 
 	"astrorder.dev/mygo/internal/api"
+	"astrorder.dev/mygo/internal/bridge"
 	"astrorder.dev/mygo/internal/features/live2d"
 	"astrorder.dev/mygo/internal/state"
 	"astrorder.dev/mygo/internal/theme"
@@ -58,15 +60,21 @@ type Page struct {
 
 	mu sync.RWMutex
 
+	// Component-local reactive revision counter bridged onto the active UI context.
+	rev *state.LocalRev
+
 	// Active top-level tab (normalized to TabBots..TabWeChatMP).
 	activeTab string
 
 	// UI-thread tracking of the last single-tab workspace key rendered via ViewSingleTab.
 	lastSingleTab string
 
-	// Services handle for async invalidation.
-	services    ui.Services
-	hasServices bool
+	// Persistent UI-thread text & modal signals (OwnedWrite to avoid OwnedWrites warnings on hydration).
+	textSigs                  map[string]*ui.Signal[string]
+	botCreateOpenSig          *ui.Signal[bool]
+	botDeleteConfirmOpenSig   *ui.Signal[bool]
+	groupCreateOpenSig        *ui.Signal[bool]
+	groupDeleteConfirmOpenSig *ui.Signal[bool]
 
 	// Markdown renderer options (UI-thread owned).
 	mdOpts        markdown.Options
@@ -79,10 +87,15 @@ type Page struct {
 	botsError         string
 	bots              []api.BotSummary
 	selectedBotID     string
-	botDocs           map[string]api.BotDocsResponse
-	botDocsLoading    map[string]bool
-	pendingDocsBotID  string
-	pendingBotFormID  string
+	botDocs                map[string]api.BotDocsResponse
+	botDocsLoading         map[string]bool
+	botDeliverables        map[string]api.BotJobDeliverablesResponse
+	botDeliverablesLoading map[string]bool
+	botDeliverablesErr     map[string]string
+	botJobIDBySession      map[string]string
+	botClearInvokePend     bool
+	pendingDocsBotID       string
+	pendingBotFormID       string
 	botShares         map[string][]api.BotShareBrief
 	secretsLoaded     bool
 	secretsLoading    bool
@@ -140,8 +153,9 @@ type Page struct {
 	groupMsgsLoading map[string]bool
 	groupMsgsError   map[string]string
 	groupBlackboard  map[string][]api.BlackboardEntry
-	groupsStageOpen  bool
-	groupActionBusy  string
+	groupsStageOpen        bool
+	groupActionBusy        string
+	groupClearComposerPend bool
 
 	// Groups tab UI-thread form buffers
 	groupComposer          string
@@ -149,7 +163,6 @@ type Page struct {
 	groupSidecarOpen       bool
 	groupSidecarInit       bool
 	groupSidecarTab        string // blackboard | members
-	groupMutedLocal        map[string]bool
 	groupCreateOpen        bool
 	groupCreateEpoch       int
 	groupCreateEditingID   string
@@ -211,9 +224,12 @@ type Page struct {
 	imQRBitmapURL    string
 	imTestResult     string
 	imTestOK         bool
-	imSendResult     string
-	imSendOK         bool
-	imActionBusy     string
+	imSendResult         string
+	imSendOK             bool
+	imActionBusy         string
+	imClearSecretChannel string
+	imClearBindPend      bool
+	imClearSendPend      bool
 
 	// IM Bridge tab UI-thread form buffers
 	imActiveTab          string // channels | routing | activity
@@ -324,24 +340,28 @@ func NewPage(store *state.Store, client *api.Client, cb Callbacks) *Page {
 	if store == nil {
 		store = state.NewStore()
 	}
-	return &Page{
+	p := &Page{
 		store:                store,
 		client:               client,
 		cb:                   cb,
+		rev:                  state.NewLocalRev(),
 		activeTab:            TabBots,
 		botSubTab:            "dispatch",
 		botOpenAfterDispatch: true,
-		botDocs:              make(map[string]api.BotDocsResponse),
-		botDocsLoading:       make(map[string]bool),
-		botShares:            make(map[string][]api.BotShareBrief),
-		botCreateIcon:        "bot",
-		groupMessages:        make(map[string][]api.BotGroupMessage),
-		groupMsgsLoading:     make(map[string]bool),
-		groupMsgsError:       make(map[string]string),
-		groupBlackboard:      make(map[string][]api.BlackboardEntry),
-		groupSidecarTab:      "blackboard",
-		groupMutedLocal:      make(map[string]bool),
-		groupCreateMaxHops:   "10",
+		botDocs:                make(map[string]api.BotDocsResponse),
+		botDocsLoading:         make(map[string]bool),
+		botDeliverables:        make(map[string]api.BotJobDeliverablesResponse),
+		botDeliverablesLoading: make(map[string]bool),
+		botDeliverablesErr:     make(map[string]string),
+		botJobIDBySession:      make(map[string]string),
+		botShares:              make(map[string][]api.BotShareBrief),
+		botCreateIcon:          "bot",
+		groupMessages:          make(map[string][]api.BotGroupMessage),
+		groupMsgsLoading:       make(map[string]bool),
+		groupMsgsError:         make(map[string]string),
+		groupBlackboard:        make(map[string][]api.BlackboardEntry),
+		groupSidecarTab:        "blackboard",
+		groupCreateMaxHops:     "10",
 		groupAgentOptions:    make(map[string]*groupAgentOptionState),
 		studioFilter:         "active_priority",
 		studioLoungeEnabled:  true,
@@ -366,6 +386,8 @@ func NewPage(store *state.Store, client *api.Client, cb Callbacks) *Page {
 		wxMPTargetURL:        "https://api.weixin.qq.com/cgi-bin/draft/batchget",
 		wxMPBodyJSON:         `{"offset":0,"count":10,"no_content":1}`,
 	}
+	p.initSignals()
+	return p
 }
 
 // NormalizeTab maps hyphenated or aliased tab names (including state.CollabTab* constants)
@@ -437,7 +459,7 @@ func (p *Page) SetTab(tab string) {
 	}
 
 	p.ensureTabLoaded(norm)
-	p.invalidate()
+	p.bump()
 }
 
 // ActiveTab returns the canonical active tab ID.
@@ -499,71 +521,92 @@ func (p *Page) ensureTabLoaded(tab string) {
 }
 
 // View renders the complete Braun ET66 Collaboration & IM Suite workbench.
-func (p *Page) View(c *ui.Context) {
+func (p *Page) View() {
+	c := ui.Current()
 	if p == nil || c == nil {
 		return
 	}
-	p.setServices(c.Services())
+	if p.store != nil {
+		p.store.BindUIContext(c)
+	}
+	p.localRev().BindUIContext(c)
+	p.initSignals()
+	p.mountModalWatchers()
 
-	dark := p.isDark(c)
-	pal := theme.For(dark)
-	p.ensureMarkdownOptions(pal)
+	sizeReader := c.Size()
+	ui.Dynamic(func() {
+		p.localRev().Track()
+		dark := p.trackDark(c)
+		if p.store != nil {
+			_ = p.store.CollabSig().Get()
+			_ = p.store.SessionsSig().Get()
+			_ = p.store.TasksSig().Get()
+			_ = p.store.RouteSig().Get()
+			_ = p.store.ApprovalsSig().Get()
+			_ = p.store.PluginsSig().Get()
+		}
+		availW := sizeReader.Get().Width
+		pal := theme.For(dark)
+		p.ensureMarkdownOptions(pal)
 
-	tab := p.ActiveTab()
-	p.ensureTabLoaded(tab)
+		tab := p.ActiveTab()
+		if tab == TabGroups && p.store != nil {
+			_ = p.store.MessagesSig().Get()
+		}
+		p.ensureTabLoaded(tab)
 
-	// Drain any pending async form hydrations safely on the UI thread.
-	p.drainPendingHydrations()
+		// Drain any pending async form hydrations safely on the UI thread.
+		p.drainPendingHydrations()
 
-	ui.Column(c).
-		Key("collab-workbench-root").
-		Fill().
-		Background(pal.CanvasBg).
-		Children(func() {
-			p.renderTopWorkbenchHeader(c, pal, tab)
+		ui.Column().
+			Key("collab-workbench-root").
+			Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.CanvasBg)).
+			Children(func() {
+				p.renderTopWorkbenchHeader(pal, tab, availW)
 
-			ui.Box(c).
-				Key("collab-tab-stage-" + tab).
-				Grow(1).
-				FillWidth().
-				MinHeight(0).
-				Children(func() {
-					switch tab {
-					case TabBots:
-						p.renderBotsTab(c, pal)
-					case TabGroups:
-						p.renderGroupsTab(c, pal)
-					case TabIMBridge:
-						p.renderIMBridgeTab(c, pal)
-					case TabShare:
-						p.renderShareTab(c, pal)
-					case TabWeChatMP:
-						p.renderWeChatMPTab(c, pal)
-					default:
-						p.renderBotsTab(c, pal)
-					}
-				})
-		})
+				ui.Box().
+					Key("collab-tab-stage-"+tab).
+					Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
+					Children(func() {
+						switch tab {
+						case TabBots:
+							p.renderBotsTab(pal, availW)
+						case TabGroups:
+							p.renderGroupsTab(pal, availW)
+						case TabIMBridge:
+							p.renderIMBridgeTab(pal, availW)
+						case TabShare:
+							p.renderShareTab(pal)
+						case TabWeChatMP:
+							p.renderWeChatMPTab(pal)
+						default:
+							p.renderBotsTab(pal, availW)
+						}
+					})
+			})
+	})
 
-	// Render active modals via ui.DialogBase (zero layout shift).
-	p.renderCreateBotModal(c, pal)
-	p.renderDeleteBotConfirmModal(c, pal)
-	p.renderCreateGroupModal(c, pal)
-	p.renderDeleteGroupConfirmModal(c, pal)
+	// Render active modals via ui.DialogBase (mounted once, zero layout shift).
+	p.renderCreateBotModal()
+	p.renderDeleteBotConfirmModal()
+	p.renderCreateGroupModal()
+	p.renderDeleteGroupConfirmModal()
 }
 
 // ViewSingleTab renders a single Collaboration & IM workspace ("bots", "groups",
 // "stage", "im_bridge"/"im-bridge", "share", "wechat_mp"/"wechat-mp") cleanly
 // full-width WITHOUT the top 5-domain mega-bucket tab bar.
-func (p *Page) ViewSingleTab(c *ui.Context, tab string) {
+func (p *Page) ViewSingleTab(tab string) {
+	c := ui.Current()
 	if p == nil || c == nil {
 		return
 	}
-	p.setServices(c.Services())
-
-	dark := p.isDark(c)
-	pal := theme.For(dark)
-	p.ensureMarkdownOptions(pal)
+	if p.store != nil {
+		p.store.BindUIContext(c)
+	}
+	p.localRev().BindUIContext(c)
+	p.initSignals()
+	p.mountModalWatchers()
 
 	norm, isStage := normalizeTab(tab)
 	viewKey := norm
@@ -582,52 +625,66 @@ func (p *Page) ViewSingleTab(c *ui.Context, tab string) {
 	p.mu.Unlock()
 	p.lastSingleTab = viewKey
 
-	p.ensureTabLoaded(norm)
-	p.drainPendingHydrations()
+	sizeReader := c.Size()
+	ui.Dynamic(func() {
+		p.localRev().Track()
+		dark := p.trackDark(c)
+		if p.store != nil {
+			_ = p.store.CollabSig().Get()
+			_ = p.store.SessionsSig().Get()
+			_ = p.store.TasksSig().Get()
+			_ = p.store.RouteSig().Get()
+			_ = p.store.ApprovalsSig().Get()
+			_ = p.store.PluginsSig().Get()
+			if !isStage && norm == TabGroups {
+				_ = p.store.MessagesSig().Get()
+			}
+		}
+		availW := sizeReader.Get().Width
+		pal := theme.For(dark)
+		p.ensureMarkdownOptions(pal)
 
-	ui.Column(c).
-		Key("collab-single-root").
-		Fill().
-		MinWidth(0).
-		MinHeight(0).
-		Background(pal.CanvasBg).
-		Children(func() {
-			ui.Box(c).
-				Key("collab-single-stage-" + viewKey).
-				Grow(1).
-				FillWidth().
-				MinWidth(0).
-				MinHeight(0).
-				Children(func() {
-					if isStage {
-						p.renderStageTab(c, pal)
-						return
-					}
-					switch norm {
-					case TabBots:
-						p.renderBotsTab(c, pal)
-					case TabGroups:
-						p.renderGroupsTab(c, pal)
-					case TabIMBridge:
-						p.renderIMBridgeTab(c, pal)
-					case TabShare:
-						p.renderShareTab(c, pal)
-					case TabWeChatMP:
-						p.renderWeChatMPTab(c, pal)
-					default:
-						p.renderBotsTab(c, pal)
-					}
-				})
-		})
+		p.ensureTabLoaded(norm)
+		p.drainPendingHydrations()
 
-	// Render active modals via ui.DialogBase (zero layout shift).
-	p.renderCreateBotModal(c, pal)
-	p.renderDeleteBotConfirmModal(c, pal)
-	p.renderCreateGroupModal(c, pal)
-	p.renderDeleteGroupConfirmModal(c, pal)
+		ui.Column().
+			Key("collab-single-root").
+			Style(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0), style.Background(pal.CanvasBg)).
+			Children(func() {
+				ui.Box().
+					Key("collab-single-stage-"+viewKey).
+					Style(style.Grow(1), style.Width(style.Fill), style.MinWidth(0), style.MinHeight(0)).
+					Children(func() {
+						if isStage {
+							p.renderStageTab(pal)
+							return
+						}
+						switch norm {
+						case TabBots:
+							p.renderBotsTab(pal, availW)
+						case TabGroups:
+							p.renderGroupsTab(pal, availW)
+						case TabIMBridge:
+							p.renderIMBridgeTab(pal, availW)
+						case TabShare:
+							p.renderShareTab(pal)
+						case TabWeChatMP:
+							p.renderWeChatMPTab(pal)
+						default:
+							p.renderBotsTab(pal, availW)
+						}
+					})
+			})
+	})
+
+	// Render active modals via ui.DialogBase (mounted once, zero layout shift).
+	p.renderCreateBotModal()
+	p.renderDeleteBotConfirmModal()
+	p.renderCreateGroupModal()
+	p.renderDeleteGroupConfirmModal()
 }
 
-func (p *Page) renderTopWorkbenchHeader(c *ui.Context, pal theme.Palette, activeTab string) {
+func (p *Page) renderTopWorkbenchHeader(pal theme.Palette, activeTab string, availW float32) {
 	p.mu.RLock()
 	botCount := len(p.bots)
 	groupCount := len(p.groups)
@@ -646,51 +703,31 @@ func (p *Page) renderTopWorkbenchHeader(c *ui.Context, pal theme.Palette, active
 		(activeTab == TabWeChatMP && p.wxMPLoading)
 	p.mu.RUnlock()
 
-	availW, _ := c.Size()
 	compact := availW > 0 && availW < 920
 
-	ui.Row(c).
+	ui.Row().
 		Key("collab-top-bar").
-		FillWidth().
-		Height(54).
-		Padding(0, 16).
-		Gap(12).
-		AlignItems(ui.Center).
-		Background(pal.SidebarBg).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.Border).
-		Shrink(0).
+		Style(style.Width(style.Fill), style.Height(54), style.Padding(0, 16), style.Gap(12), style.Align(style.Center), style.Background(pal.SidebarBg), style.BorderColor(pal.Border), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
 			// Left title badge
 			if !compact {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-					ui.Box(c).
-						Size(28, 28).
-						Radius(8).
-						Background(pal.OrangeSoft).
-						Border(1, pal.Orange).
-						Center().
-						Shrink(0).
+				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+					ui.Box().
+						Style(style.Width(28), style.Height(28), style.Radius(8), style.Background(pal.OrangeSoft), style.BorderWidth(1), style.BorderColor(pal.Orange), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
 						Children(func() {
-							svgIcon(c, "orbit", 15, pal.Orange)
+							svgIcon("orbit", 15, pal.Orange)
 						})
-					ui.Column(c).Gap(1).Shrink(0).Children(func() {
-						ui.Text(c, "协作与 IM 中心").FontSize(13.5).FontWeight(700).TextColor(pal.Ink).SingleLine()
-						ui.Text(c, "Bots · 群聊舞台 · 桥接 · 收件箱 · 公众号").FontSize(10.5).TextColor(pal.Muted).SingleLine()
+					ui.Column().Style(style.Gap(1), style.NoShrink(true)).Children(func() {
+						ui.Text("协作与 IM 中心").Style(style.FontSize(13.5), style.FontWeight(700), style.TextColor(pal.Ink), style.SingleLine(true))
+						ui.Text("Bots · 群聊舞台 · 桥接 · 收件箱 · 公众号").Style(style.FontSize(10.5), style.TextColor(pal.Muted), style.SingleLine(true))
 					})
 				})
 			}
 
 			// Center Braun ET66 segmented tab bar covering all 5 domains
-			ui.Row(c).
+			ui.Row().
 				Key("collab-segmented-tabs").
-				Padding(3, 3).
-				Gap(3).
-				Radius(10).
-				Background(pal.WellBg).
-				Border(1, pal.Border).
-				AlignItems(ui.Center).
-				Shrink(0).
+				Style(style.Padding(3, 3), style.Gap(3), style.Radius(10), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center), style.NoShrink(true)).
 				Children(func() {
 					for _, spec := range collabTabs {
 						spec := spec
@@ -727,63 +764,65 @@ func (p *Page) renderTopWorkbenchHeader(c *ui.Context, pal theme.Palette, active
 							}
 						}
 
-						btn := ui.ButtonBase(c).
-							Key("collab-tab-"+spec.ID).
-							Height(30).
-							Padding(0, 11).
-							Gap(6).
-							AlignItems(ui.Center).
-							Radius(7).
-							Cursor(ui.CursorPointer).
-							Label(spec.Label).
-							Checked(isAct).
-							Shrink(0)
-						if isAct {
-							btn.Background(pal.CardBg).Border(1, pal.BorderStrong)
-						} else if btn.Hovered() {
-							btn.Background(pal.CardHover).Border(1, ui.Transparent)
-						} else {
-							btn.Border(1, ui.Transparent)
+						attrs := []style.Attr{
+							style.Height(30),
+							style.Padding(0, 11),
+							style.Gap(6),
+							style.Align(style.Center),
+							style.Radius(7),
+							style.Cursor(style.CursorPointer),
+							style.NoShrink(true),
+							style.BorderWidth(1),
 						}
-
 						fg := pal.Muted
 						icCol := pal.Muted
 						if isAct {
+							attrs = append(attrs, style.Background(pal.CardBg), style.BorderColor(pal.BorderStrong))
 							fg = pal.Ink
 							icCol = pal.Orange
-						} else if btn.Hovered() {
-							fg = pal.Ink
+						} else {
+							attrs = append(attrs,
+								style.BorderColor(style.Transparent),
+								style.Hover(style.Background(pal.CardHover), style.BorderColor(style.Transparent)),
+							)
 						}
 
+						btn := ui.ButtonBase().
+							Key("collab-tab-" + spec.ID).
+							Style(attrs...).
+							Label(spec.Label).
+							Checked(isAct)
+
 						btn.Children(func() {
-							svgIcon(c, spec.Icon, 13.5, icCol)
-							t := ui.Text(c, spec.Label).FontSize(12.5).TextColor(fg).SingleLine()
+							svgIcon(spec.Icon, 13.5, icCol)
+							lblAttrs := []style.Attr{style.FontSize(12.5), style.TextColor(fg), style.SingleLine(true)}
 							if isAct {
-								t.FontWeight(650)
+								lblAttrs = append(lblAttrs, style.FontWeight(650))
 							}
+							ui.Text(spec.Label).Style(lblAttrs...)
 							if badge != "" {
-								ui.Box(c).Padding(1, 5).Radius(99).Background(badgeBg).Shrink(0).Children(func() {
-									ui.Text(c, badge).Font("monospace").FontSize(10).FontWeight(650).TextColor(badgeCol).SingleLine()
+								ui.Box().Style(style.Padding(1, 5), style.Radius(99), style.Background(badgeBg), style.NoShrink(true)).Children(func() {
+									ui.Text(badge).Style(style.Font("monospace"), style.FontSize(10), style.FontWeight(650), style.TextColor(badgeCol), style.SingleLine(true))
 								})
 							}
 						})
-						if btn.Clicked() {
+						btn.OnClick(func() {
 							p.SetTab(spec.ID)
-						}
+						})
 					}
 				})
 
-			ui.Box(c).Grow(1)
+			ui.Box().Style(style.Grow(1))
 
 			// Right cluster: loading indicator + Refresh button
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				if loading {
-					theme.LiveSpinner(c, pal, 14)
+					theme.LiveSpinner(pal, 14)
 				}
-				refBtn := keycapBtn(c, pal, "collab-refresh", "refresh", "刷新", "刷新当前协作面板数据", false)
-				if refBtn.Clicked() {
+				refBtn := keycapBtn(pal, "collab-refresh", "refresh", "刷新", "刷新当前协作面板数据", false)
+				refBtn.OnClick(func() {
 					p.Refresh()
-				}
+				})
 			})
 		})
 }
@@ -830,23 +869,205 @@ func (p *Page) drainPendingHydrations() {
 		}
 		p.wxMPPendingAlias = ""
 	}
-}
 
-func (p *Page) setServices(svc ui.Services) {
-	p.mu.Lock()
-	p.services = svc
-	p.hasServices = true
-	p.mu.Unlock()
-}
-
-func (p *Page) invalidate() {
-	p.mu.RLock()
-	ok := p.hasServices
-	svc := p.services
-	p.mu.RUnlock()
-	if ok {
-		svc.Invalidate()
+	if p.groupCreateAsyncErr != "" {
+		p.groupCreateError = p.groupCreateAsyncErr
+		p.groupCreateAsyncErr = ""
 	}
+}
+
+// drainSignalEffects applies pending UI-thread signal mutations outside ui.Dynamic
+// (invoked from ui.Watch in mountModalWatchers) so reactive writes never occur during view evaluation.
+func (p *Page) drainSignalEffects() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	closeGroupModal := p.groupCreateClosePend
+	if closeGroupModal {
+		p.groupCreateClosePend = false
+		p.groupCreateOpen = false
+		p.groupCreateError = ""
+	}
+	clearBotInvoke := p.botClearInvokePend
+	p.botClearInvokePend = false
+	clearGroupComposer := p.groupClearComposerPend
+	p.groupClearComposerPend = false
+	clearSecretCh := p.imClearSecretChannel
+	p.imClearSecretChannel = ""
+	clearIMBind := p.imClearBindPend
+	p.imClearBindPend = false
+	clearIMSend := p.imClearSendPend
+	p.imClearSendPend = false
+	p.mu.Unlock()
+
+	if closeGroupModal && p.groupCreateOpenSig != nil && p.groupCreateOpenSig.Peek() {
+		p.groupCreateOpenSig.Set(false)
+	}
+	if clearBotInvoke {
+		p.setStrField("bot-invoke-input", &p.botInvokePrompt, "")
+		p.setStrField("bot-invoke-title-input", &p.botInvokeTitle, "")
+	}
+	if clearGroupComposer {
+		p.setStrField("group-composer-input", &p.groupComposer, "")
+		p.groupTargetMemberID = ""
+	}
+	switch clearSecretCh {
+	case "dingtalk":
+		p.setStrField("dt-client-secret", &p.dtClientSecret, "")
+	case "telegram":
+		p.setStrField("tg-bot-token", &p.tgBotToken, "")
+	}
+	if clearIMBind {
+		p.setStrField("im-bind-target-input", &p.bindTargetID, "")
+		p.setStrField("im-bind-bot-input", &p.bindBotID, "")
+		p.setStrField("im-bind-session-input", &p.bindSessionKey, "")
+	}
+	if clearIMSend {
+		p.setStrField("im-push-text-input", &p.pushText, "")
+		p.setStrField("im-push-att-input", &p.pushAttachmentID, "")
+		p.setStrField("im-push-qr-input", &p.pushQRContent, "")
+		p.setStrField("im-push-caption-input", &p.pushCaption, "")
+	}
+}
+
+func (p *Page) localRev() *state.LocalRev {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	if p.rev == nil {
+		p.rev = state.NewLocalRev()
+	}
+	r := p.rev
+	p.mu.Unlock()
+	return r
+}
+
+func (p *Page) bump() {
+	if p == nil {
+		return
+	}
+	p.localRev().Bump()
+}
+
+func (p *Page) notify() {
+	if p == nil {
+		return
+	}
+	p.localRev().Notify()
+}
+
+func (p *Page) initSignals() {
+	if p == nil {
+		return
+	}
+	if p.textSigs == nil {
+		p.textSigs = make(map[string]*ui.Signal[string])
+	}
+	if p.botCreateOpenSig == nil {
+		p.botCreateOpenSig = ui.NewSignal(p.botCreateOpen).OwnedWrite()
+	}
+	if p.botDeleteConfirmOpenSig == nil {
+		p.botDeleteConfirmOpenSig = ui.NewSignal(p.botDeleteConfirmOpen).OwnedWrite()
+	}
+	if p.groupCreateOpenSig == nil {
+		p.groupCreateOpenSig = ui.NewSignal(p.groupCreateOpen).OwnedWrite()
+	}
+	if p.groupDeleteConfirmOpenSig == nil {
+		p.groupDeleteConfirmOpenSig = ui.NewSignal(p.groupDeleteConfirmOpen).OwnedWrite()
+	}
+}
+
+func (p *Page) strSig(key string, ptr *string) *ui.Signal[string] {
+	p.initSignals()
+	cur := ""
+	if ptr != nil {
+		cur = *ptr
+	}
+	sig, ok := p.textSigs[key]
+	if !ok {
+		sig = ui.NewSignal(cur).OwnedWrite()
+		p.textSigs[key] = sig
+		return sig
+	}
+	if sig.Peek() != cur {
+		sig.Set(cur)
+	}
+	return sig
+}
+
+func (p *Page) setStrField(key string, ptr *string, val string) {
+	if ptr != nil {
+		*ptr = val
+	}
+	p.initSignals()
+	if sig, ok := p.textSigs[key]; ok {
+		if sig.Peek() != val {
+			sig.Set(val)
+		}
+	} else {
+		p.textSigs[key] = ui.NewSignal(val).OwnedWrite()
+	}
+}
+
+func (p *Page) setBotCreateOpen(open bool) {
+	p.initSignals()
+	p.botCreateOpen = open
+	p.botCreateOpenSig.Set(open)
+	p.bump()
+}
+
+func (p *Page) setBotDeleteConfirmOpen(open bool) {
+	p.initSignals()
+	p.botDeleteConfirmOpen = open
+	p.botDeleteConfirmOpenSig.Set(open)
+	p.bump()
+}
+
+func (p *Page) setGroupCreateOpen(open bool) {
+	p.initSignals()
+	p.groupCreateOpen = open
+	p.groupCreateOpenSig.Set(open)
+	p.bump()
+}
+
+func (p *Page) setGroupDeleteConfirmOpen(open bool) {
+	p.initSignals()
+	p.groupDeleteConfirmOpen = open
+	p.groupDeleteConfirmOpenSig.Set(open)
+	p.bump()
+}
+
+func (p *Page) mountModalWatchers() {
+	p.initSignals()
+	ui.Watch(p.localRev().Get, func(_, _ uint64) {
+		p.drainSignalEffects()
+	})
+	ui.Watch(p.botCreateOpenSig.Get, func(open, prev bool) {
+		if !open && prev && p.botCreateOpen {
+			p.botCreateOpen = false
+			p.bump()
+		}
+	})
+	ui.Watch(p.botDeleteConfirmOpenSig.Get, func(open, prev bool) {
+		if !open && prev && p.botDeleteConfirmOpen {
+			p.botDeleteConfirmOpen = false
+			p.bump()
+		}
+	})
+	ui.Watch(p.groupCreateOpenSig.Get, func(open, prev bool) {
+		if !open && prev && p.groupCreateOpen {
+			p.groupCreateOpen = false
+			p.bump()
+		}
+	})
+	ui.Watch(p.groupDeleteConfirmOpenSig.Get, func(open, prev bool) {
+		if !open && prev && p.groupDeleteConfirmOpen {
+			p.groupDeleteConfirmOpen = false
+			p.bump()
+		}
+	})
 }
 
 func (p *Page) pushToast(msg string, kind state.ToastKind) {
@@ -855,13 +1076,19 @@ func (p *Page) pushToast(msg string, kind state.ToastKind) {
 	}
 }
 
-func (p *Page) isDark(c *ui.Context) bool {
+func (p *Page) trackDark(c *ui.Context) bool {
 	if p != nil && p.store != nil {
-		var dark bool
-		p.store.Read(func(st *state.State) {
-			dark = st.Dark
-		})
-		return dark
+		return p.store.DarkSig().Get()
+	}
+	if c != nil && c.Theme() != nil {
+		return c.Theme().Dark
+	}
+	return false
+}
+
+func (p *Page) peekDark(c *ui.Context) bool {
+	if p != nil && p.store != nil {
+		return p.store.DarkSig().Peek()
 	}
 	if c != nil && c.Theme() != nil {
 		return c.Theme().Dark
@@ -894,6 +1121,14 @@ func (p *Page) ensureMarkdownOptions(pal theme.Palette) {
 	p.mdOpts.Theme = mt
 	p.mdOpts.Extensions = parser.Default
 	p.mdOpts.WrapCode = true
+	p.mdOpts.OnLink = func(target string) bool {
+		target = strings.TrimSpace(target)
+		if target == "" || strings.HasPrefix(target, "#") {
+			return false
+		}
+		_ = bridge.OpenExternal(target, ui.Current())
+		return true
+	}
 }
 
 func (p *Page) openSession(agentID, sessionID string) {
@@ -923,29 +1158,29 @@ func parseScopeKey(key string) (agentID, sessionID string, ok bool) {
 
 // --- Shared Braun ET66 UI Primitives ---
 
-func svgIcon(c *ui.Context, name string, size float32, col ui.Color) {
+func svgIcon(name string, size float32, col style.Color) {
 	if ic := theme.Icon(name); ic != nil {
-		ui.Icon(c, ic).FontSize(size).TextColor(col).Shrink(0)
+		ui.Icon(ic).Style(style.FontSize(size), style.TextColor(col), style.NoShrink(true))
 	}
 }
 
-func skeuoIcon(c *ui.Context, skeuoName, fallbackSVG string, size float32, fallbackCol ui.Color) {
+func skeuoIcon(skeuoName, fallbackSVG string, size float32, fallbackCol style.Color) {
 	if bmp := theme.UIIconBitmap(skeuoName); bmp != nil {
-		ui.Image(c, bmp).Size(size, size).Fit(ui.Contain).Shrink(0)
+		ui.Image(bmp).Fit(ui.Contain).Style(style.Width(size), style.Height(size), style.NoShrink(true))
 		return
 	}
-	svgIcon(c, fallbackSVG, size*0.85, fallbackCol)
+	svgIcon(fallbackSVG, size*0.85, fallbackCol)
 }
 
-func agentAvatar(c *ui.Context, kind string, dark bool, size float32, fallbackCol ui.Color) {
+func agentAvatar(kind string, dark bool, size float32, fallbackCol style.Color) {
 	if bmp := theme.AgentBrandBitmap(kind, dark); bmp != nil {
-		ui.Image(c, bmp).Size(size, size).Fit(ui.Contain).Radius(size * 0.22).Shrink(0)
+		ui.Image(bmp).Fit(ui.Contain).Style(style.Width(size), style.Height(size), style.Radius(size*0.22), style.NoShrink(true))
 		return
 	}
-	svgIcon(c, "bot", size*0.85, fallbackCol)
+	svgIcon("bot", size*0.85, fallbackCol)
 }
 
-func keycapBtn(c *ui.Context, pal theme.Palette, key, iconName, label, tip string, disabled bool) ui.Element {
+func keycapBtn(pal theme.Palette, key, iconName, label, tip string, disabled bool) ui.Element {
 	bg := pal.CardBg
 	fg := pal.Ink
 	border := pal.Border
@@ -953,65 +1188,77 @@ func keycapBtn(c *ui.Context, pal theme.Palette, key, iconName, label, tip strin
 		bg = pal.WellBg
 		fg = pal.Subtle
 	}
-	el := ui.ButtonBase(c).
+	attrs := []style.Attr{
+		style.Height(30),
+		style.Padding(0, 10),
+		style.Gap(5),
+		style.Align(style.Center),
+		style.Radius(8),
+		style.Background(bg),
+		style.BorderWidth(1),
+		style.BorderColor(border),
+		style.NoShrink(true),
+	}
+	if !disabled {
+		attrs = append(attrs,
+			style.Cursor(style.CursorPointer),
+			style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)),
+		)
+	}
+	el := ui.ButtonBase().
 		Key(key).
-		Height(30).
-		Padding(0, 10).
-		Gap(5).
-		AlignItems(ui.Center).
-		Radius(8).
-		Background(bg).
-		Border(1, border).
+		Style(attrs...).
 		Label(label).
 		Tooltip(tip).
-		Disabled(disabled).
-		Shrink(0)
-	if !disabled {
-		el.Cursor(ui.CursorPointer)
-		if el.Hovered() {
-			el.Background(pal.CardHover).Border(1, pal.BorderStrong)
-		}
-	}
+		Disabled(disabled)
+
 	el.Children(func() {
 		if iconName != "" {
-			svgIcon(c, iconName, 13, fg)
+			svgIcon(iconName, 13, fg)
 		}
-		ui.Text(c, label).FontSize(12).FontWeight(550).TextColor(fg).SingleLine()
+		ui.Text(label).Style(style.FontSize(12), style.FontWeight(550), style.TextColor(fg), style.SingleLine(true))
 	})
 	return el
 }
 
-func primaryBtn(c *ui.Context, pal theme.Palette, key, iconName, label string, disabled bool) ui.Element {
+func primaryBtn(pal theme.Palette, key, iconName, label string, disabled bool) ui.Element {
 	bg := pal.Orange
 	fg := pal.SubmitInk
 	if disabled {
 		bg = pal.SubmitDisabled
 		fg = pal.Subtle
 	}
-	el := ui.ButtonBase(c).
-		Key(key).
-		Height(30).
-		Padding(0, 12).
-		Gap(5).
-		AlignItems(ui.Center).
-		Radius(8).
-		Background(bg).
-		Label(label).
-		Disabled(disabled).
-		Shrink(0)
-	if !disabled {
-		el.Cursor(ui.CursorPointer)
+	attrs := []style.Attr{
+		style.Height(30),
+		style.Padding(0, 12),
+		style.Gap(5),
+		style.Align(style.Center),
+		style.Radius(8),
+		style.Background(bg),
+		style.NoShrink(true),
 	}
+	if !disabled {
+		attrs = append(attrs,
+			style.Cursor(style.CursorPointer),
+			style.Hover(style.Opacity(0.92)),
+		)
+	}
+	el := ui.ButtonBase().
+		Key(key).
+		Style(attrs...).
+		Label(label).
+		Disabled(disabled)
+
 	el.Children(func() {
 		if iconName != "" {
-			svgIcon(c, iconName, 13, fg)
+			svgIcon(iconName, 13, fg)
 		}
-		ui.Text(c, label).FontSize(12).FontWeight(650).TextColor(fg).SingleLine()
+		ui.Text(label).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(fg), style.SingleLine(true))
 	})
 	return el
 }
 
-func dangerBtn(c *ui.Context, pal theme.Palette, key, iconName, label string, disabled bool) ui.Element {
+func dangerBtn(pal theme.Palette, key, iconName, label string, disabled bool) ui.Element {
 	bg := pal.CardBg
 	fg := pal.Red
 	border := pal.Red
@@ -1020,124 +1267,138 @@ func dangerBtn(c *ui.Context, pal theme.Palette, key, iconName, label string, di
 		fg = pal.Subtle
 		border = pal.Border
 	}
-	el := ui.ButtonBase(c).
-		Key(key).
-		Height(30).
-		Padding(0, 10).
-		Gap(5).
-		AlignItems(ui.Center).
-		Radius(8).
-		Background(bg).
-		Border(1, border).
-		Label(label).
-		Disabled(disabled).
-		Shrink(0)
-	if !disabled {
-		el.Cursor(ui.CursorPointer)
-		if el.Hovered() {
-			el.Background(pal.RedSoft)
-		}
+	attrs := []style.Attr{
+		style.Height(30),
+		style.Padding(0, 10),
+		style.Gap(5),
+		style.Align(style.Center),
+		style.Radius(8),
+		style.Background(bg),
+		style.BorderWidth(1),
+		style.BorderColor(border),
+		style.NoShrink(true),
 	}
+	if !disabled {
+		attrs = append(attrs,
+			style.Cursor(style.CursorPointer),
+			style.Hover(style.Background(pal.RedSoft)),
+		)
+	}
+	el := ui.ButtonBase().
+		Key(key).
+		Style(attrs...).
+		Label(label).
+		Disabled(disabled)
+
 	el.Children(func() {
 		if iconName != "" {
-			svgIcon(c, iconName, 13, fg)
+			svgIcon(iconName, 13, fg)
 		}
-		ui.Text(c, label).FontSize(12).FontWeight(600).TextColor(fg).SingleLine()
+		ui.Text(label).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
 	})
 	return el
 }
 
-func statusPill(c *ui.Context, pal theme.Palette, text string, fg, bg ui.Color, showDot bool) {
-	ui.Row(c).
-		Padding(2, 7).
-		Gap(4).
-		AlignItems(ui.Center).
-		Radius(99).
-		Background(bg).
-		Shrink(0).
+func statusPill(pal theme.Palette, text string, fg, bg style.Color, showDot bool) {
+	ui.Row().
+		Style(style.Padding(2, 7), style.Gap(4), style.Align(style.Center), style.Radius(99), style.Background(bg), style.NoShrink(true)).
 		Children(func() {
 			if showDot {
-				theme.StatusDot(c, fg, 5.5)
+				theme.StatusDot(fg, 5.5)
 			}
-			ui.Text(c, text).FontSize(11).FontWeight(650).TextColor(fg).SingleLine()
+			ui.Text(text).Style(style.FontSize(11), style.FontWeight(650), style.TextColor(fg), style.SingleLine(true))
 		})
 }
 
-func braunCard(c *ui.Context, pal theme.Palette, key string, fn func()) {
-	ui.Column(c).
+func braunCard(pal theme.Palette, key string, fn func()) {
+	ui.Column().
 		Key(key).
-		FillWidth().
-		Padding(14, 16).
-		Gap(10).
-		Radius(12).
-		Background(pal.CardBg).
-		Border(1, pal.Border).
+		Style(style.Width(style.Fill), style.Padding(14, 16), style.Gap(10), style.Radius(12), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 		Children(fn)
 }
 
-func braunTextField(c *ui.Context, pal theme.Palette, key, label, placeholder string, val *string, password bool) ui.Element {
-	var in ui.Element
-	ui.Column(c).FillWidth().Gap(4).Children(func() {
-		if label != "" {
-			ui.Text(c, label).FontSize(11.5).FontWeight(600).TextColor(pal.Muted).SingleLine()
+func (p *Page) braunTextField(pal theme.Palette, key, label, placeholder string, val *string, password bool) ui.Element {
+	sig := p.strSig(key, val)
+	return braunTextFieldSig(pal, key, label, placeholder, sig, password, func(v string) {
+		if val != nil {
+			*val = v
 		}
-		ui.Row(c).
-			FillWidth().
-			Height(32).
-			Padding(0, 9).
-			AlignItems(ui.Center).
-			Radius(8).
-			Background(pal.CanvasBg).
-			Border(1, pal.Border).
+	})
+}
+
+func braunTextFieldSig(pal theme.Palette, key, label, placeholder string, sig *ui.Signal[string], password bool, onChange func(string)) ui.Element {
+	var in ui.Element
+	ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+		if label != "" {
+			ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Muted), style.SingleLine(true))
+		}
+		ui.Row().
+			Style(style.Width(style.Fill), style.Height(32), style.Padding(0, 9), style.Align(style.Center), style.Radius(8), style.Background(pal.CanvasBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 			Children(func() {
-				in = ui.TextInputBase(c.Key(key), val).
-					Grow(1).
-					MinWidth(0).
-					FontSize(12.5).
-					TextColor(pal.Ink).
+				ti := ui.TextInputBase(sig).
 					Placeholder(placeholder).
-					PlaceholderColor(pal.Subtle).
-					Label(label)
+					OnChange(func() {
+						if onChange != nil {
+							onChange(sig.Peek())
+						}
+					})
 				if password {
-					in.Password()
+					ti.Password(true)
 				}
+				in = ti.Key(key).
+					Style(style.Grow(1), style.MinWidth(0), style.FontSize(12.5), style.TextColor(pal.Ink), style.PlaceholderColor(pal.Subtle)).
+					Label(label)
 			})
 	})
 	return in
 }
 
-func braunTextArea(c *ui.Context, pal theme.Palette, key, label, placeholder string, val *string, minH, maxH float32, mono bool) ui.Element {
-	var ta ui.Element
-	ui.Column(c).FillWidth().Gap(4).Children(func() {
-		if label != "" {
-			ui.Text(c, label).FontSize(11.5).FontWeight(600).TextColor(pal.Muted).SingleLine()
+func (p *Page) braunTextArea(pal theme.Palette, key, label, placeholder string, val *string, minH, maxH float32, mono bool) ui.Element {
+	sig := p.strSig(key, val)
+	return braunTextAreaSig(pal, key, label, placeholder, sig, minH, maxH, mono, func(v string) {
+		if val != nil {
+			*val = v
 		}
-		ui.Box(c).
-			FillWidth().
-			Padding(8, 10).
-			Radius(8).
-			Background(pal.CanvasBg).
-			Border(1, pal.Border).
+	})
+}
+
+func braunTextAreaSig(pal theme.Palette, key, label, placeholder string, sig *ui.Signal[string], minH, maxH float32, mono bool, onChange func(string)) ui.Element {
+	var ta ui.Element
+	ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+		if label != "" {
+			ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Muted), style.SingleLine(true))
+		}
+		ui.Box().
+			Style(style.Width(style.Fill), style.Padding(8, 10), style.Radius(8), style.Background(pal.CanvasBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 			Children(func() {
-				ta = ui.TextAreaBase(c.Key(key), val).
-					FillWidth().
-					MinHeight(minH).
-					MaxHeight(maxH).
-					FontSize(12.5).
-					LineHeight(1.5).
-					TextColor(pal.Ink).
-					Placeholder(placeholder).
-					PlaceholderColor(pal.Subtle).
-					Label(label)
-				if mono {
-					ta.Font("monospace")
+				attrs := []style.Attr{
+					style.Width(style.Fill),
+					style.MinHeight(minH),
+					style.MaxHeight(maxH),
+					style.FontSize(12.5),
+					style.LineHeight(1.5),
+					style.TextColor(pal.Ink),
+					style.PlaceholderColor(pal.Subtle),
 				}
+				if mono {
+					attrs = append(attrs, style.Font("monospace"))
+				}
+				taEl := ui.TextAreaBase(sig).
+					Placeholder(placeholder).
+					OnChange(func() {
+						if onChange != nil {
+							onChange(sig.Peek())
+						}
+					})
+				ta = taEl.Key(key).
+					Style(attrs...).
+					Label(label)
 			})
 	})
 	return ta
 }
 
-func braunTogglePill(c *ui.Context, pal theme.Palette, key, label string, checked bool) bool {
+func braunTogglePill(pal theme.Palette, key, label string, checked bool, onClick func()) ui.Element {
 	bg := pal.WellBg
 	border := pal.Border
 	fg := pal.Muted
@@ -1148,45 +1409,35 @@ func braunTogglePill(c *ui.Context, pal theme.Palette, key, label string, checke
 		fg = pal.Emerald
 		dotCol = pal.Emerald
 	}
-	btn := ui.ButtonBase(c).
+	btn := ui.ButtonBase().
 		Key(key).
-		Height(28).
-		Padding(0, 10).
-		Gap(6).
-		AlignItems(ui.Center).
-		Radius(99).
-		Background(bg).
-		Border(1, border).
-		Cursor(ui.CursorPointer).
+		Style(style.Height(28), style.Padding(0, 10), style.Gap(6), style.Align(style.Center), style.Radius(99), style.Background(bg), style.BorderWidth(1), style.BorderColor(border), style.Cursor(style.CursorPointer), style.NoShrink(true)).
 		Label(label).
-		Checked(checked).
-		Shrink(0)
+		Checked(checked)
+
 	btn.Children(func() {
-		theme.StatusDot(c, dotCol, 7)
-		ui.Text(c, label).FontSize(11.5).FontWeight(600).TextColor(fg).SingleLine()
+		theme.StatusDot(dotCol, 7)
+		ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
 	})
-	return btn.Clicked()
+	if onClick != nil {
+		btn.OnClick(onClick)
+	}
+	return btn
 }
 
-func renderErrorBanner(c *ui.Context, pal theme.Palette, msg string) {
+func renderErrorBanner(pal theme.Palette, msg string) {
 	if strings.TrimSpace(msg) == "" {
 		return
 	}
-	ui.Row(c).
-		FillWidth().
-		Padding(9, 12).
-		Gap(8).
-		AlignItems(ui.Center).
-		Radius(9).
-		Background(pal.RedSoft).
-		Border(1, pal.Red).
+	ui.Row().
+		Style(style.Width(style.Fill), style.Padding(9, 12), style.Gap(8), style.Align(style.Center), style.Radius(9), style.Background(pal.RedSoft), style.BorderWidth(1), style.BorderColor(pal.Red)).
 		Children(func() {
-			svgIcon(c, "alert-triangle", 14, pal.Red)
-			ui.Text(c, msg).FontSize(12).TextColor(pal.Red).Wrap().Grow(1).MinWidth(0)
+			svgIcon("alert-triangle", 14, pal.Red)
+			ui.Text(msg).Style(style.FontSize(12), style.TextColor(pal.Red), style.Grow(1), style.MinWidth(0))
 		})
 }
 
-func renderInfoBanner(c *ui.Context, pal theme.Palette, ok bool, msg string) {
+func renderInfoBanner(pal theme.Palette, ok bool, msg string) {
 	if strings.TrimSpace(msg) == "" {
 		return
 	}
@@ -1200,33 +1451,24 @@ func renderInfoBanner(c *ui.Context, pal theme.Palette, ok bool, msg string) {
 		fg = pal.Emerald
 		ic = "check-circle"
 	}
-	ui.Row(c).
-		FillWidth().
-		Padding(9, 12).
-		Gap(8).
-		AlignItems(ui.Center).
-		Radius(9).
-		Background(bg).
-		Border(1, border).
+	ui.Row().
+		Style(style.Width(style.Fill), style.Padding(9, 12), style.Gap(8), style.Align(style.Center), style.Radius(9), style.Background(bg), style.BorderWidth(1), style.BorderColor(border)).
 		Children(func() {
-			svgIcon(c, ic, 14, fg)
-			ui.Text(c, msg).FontSize(12).TextColor(fg).Wrap().Grow(1).MinWidth(0)
+			svgIcon(ic, 14, fg)
+			ui.Text(msg).Style(style.FontSize(12), style.TextColor(fg), style.Grow(1), style.MinWidth(0))
 		})
 }
 
-func renderEmptyPane(c *ui.Context, pal theme.Palette, iconName, title, subtitle string) {
-	ui.Column(c).
-		Fill().
-		Center().
-		Padding(32, 24).
-		Gap(8).
+func renderEmptyPane(pal theme.Palette, iconName, title, subtitle string) {
+	ui.Column().
+		Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(32, 24), style.Gap(8)).
 		Children(func() {
-			ui.Box(c).Size(44, 44).Radius(12).Background(pal.WellBg).Border(1, pal.Border).Center().Children(func() {
-				svgIcon(c, iconName, 20, pal.Muted)
+			ui.Box().Style(style.Width(44), style.Height(44), style.Radius(12), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				svgIcon(iconName, 20, pal.Muted)
 			})
-			ui.Text(c, title).FontSize(14).FontWeight(650).TextColor(pal.Ink)
+			ui.Text(title).Style(style.FontSize(14), style.FontWeight(650), style.TextColor(pal.Ink))
 			if subtitle != "" {
-				ui.Text(c, subtitle).FontSize(12).TextColor(pal.Muted).Wrap().MaxWidth(420)
+				ui.Text(subtitle).Style(style.FontSize(12), style.TextColor(pal.Muted), style.MaxWidth(420))
 			}
 		})
 }

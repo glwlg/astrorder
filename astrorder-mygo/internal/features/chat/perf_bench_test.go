@@ -216,20 +216,23 @@ func (v *View) resolveRowCache(msgID string, version uint64) *cachedRowMetrics {
 	return v, st
 }
 
-func renderDesktopBenchView(v *View) func(c *ui.Context) {
-	return func(c *ui.Context) {
+func renderDesktopBenchView(v *View) func() {
+	return func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		v.Render(c)
-		v.RenderOverlays(c)
+		v.Render()
+		v.RenderOverlays()
 	}
 }
 
 func BenchmarkDesktopChatScroll60Turns_WithCompanion(b *testing.B) {
+	ui.TakeTurn(b)
 	v, _ := makeHeavyDesktopChatView(500, 60, true, 2)
 	now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
 	tt := ui.NewTesterWith(renderDesktopBenchView(v), 1440, 900, ui.TesterOptions{
 		Now: now,
 	})
+	b.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
 
@@ -242,17 +245,19 @@ func BenchmarkDesktopChatScroll60Turns_WithCompanion(b *testing.B) {
 		if (i/40)%2 == 1 {
 			dy = 72
 		}
-		tt.Scroll(680, 420, 0, dy)
+		tt.Scroll(ui.Point{X: 680, Y: 420}, 0, dy)
 		tt.Advance(16 * time.Millisecond)
 	}
 }
 
 func BenchmarkDesktopChatScroll60Turns_NoCompanion(b *testing.B) {
+	ui.TakeTurn(b)
 	v, _ := makeHeavyDesktopChatView(500, 60, false, 0)
 	now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
 	tt := ui.NewTesterWith(renderDesktopBenchView(v), 1440, 900, ui.TesterOptions{
 		Now: now,
 	})
+	b.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
 
@@ -263,17 +268,19 @@ func BenchmarkDesktopChatScroll60Turns_NoCompanion(b *testing.B) {
 		if (i/40)%2 == 1 {
 			dy = 72
 		}
-		tt.Scroll(680, 420, 0, dy)
+		tt.Scroll(ui.Point{X: 680, Y: 420}, 0, dy)
 		tt.Advance(16 * time.Millisecond)
 	}
 }
 
 func BenchmarkDesktopChatWheelGlide_WithCompanion(b *testing.B) {
+	ui.TakeTurn(b)
 	v, _ := makeHeavyDesktopChatView(500, 60, true, 2)
 	now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
 	tt := ui.NewTesterWith(renderDesktopBenchView(v), 1440, 900, ui.TesterOptions{
 		Now: now,
 	})
+	b.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
 
@@ -287,19 +294,21 @@ func BenchmarkDesktopChatWheelGlide_WithCompanion(b *testing.B) {
 			if (i/48)%2 == 1 {
 				dy = 120
 			}
-			tt.Wheel(680, 420, 0, dy)
+			tt.Wheel(ui.Point{X: 680, Y: 420}, 0, dy, false, 0)
 		}
 		tt.Advance(16 * time.Millisecond)
 	}
 }
 
 func BenchmarkDesktopChatScrollBuildOnly_WithCompanion(b *testing.B) {
+	ui.TakeTurn(b)
 	v, _ := makeHeavyDesktopChatView(500, 60, true, 2)
 	now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
 	tt := ui.NewTesterWith(renderDesktopBenchView(v), 1440, 900, ui.TesterOptions{
 		Now:         now,
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
+	b.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
 
@@ -310,24 +319,27 @@ func BenchmarkDesktopChatScrollBuildOnly_WithCompanion(b *testing.B) {
 		if (i/40)%2 == 1 {
 			dy = 60
 		}
-		tt.Scroll(680, 420, 0, dy)
+		tt.Scroll(ui.Point{X: 680, Y: 420}, 0, dy)
 	}
 }
 
 func TestDesktopChatScrollDiagnostics(t *testing.T) {
+	ui.TakeTurn(t)
 	measure := func(name string, enableCompanion bool, activePeers int, useWheel bool) (avgMs float64, viewCalls int) {
 		v, _ := makeHeavyDesktopChatView(500, 60, enableCompanion, activePeers)
 		calls := 0
-		wrapped := func(c *ui.Context) {
+		wrapped := func() {
+			c := ui.Current()
 			calls++
 			c.SetTheme(theme.UITheme(false))
-			v.Render(c)
-			v.RenderOverlays(c)
+			v.Render()
+			v.RenderOverlays()
 		}
 		now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
 		tt := ui.NewTesterWith(wrapped, 1440, 900, ui.TesterOptions{
 			Now: now,
 		})
+		defer tt.Close()
 		tt.Frame()
 		tt.Frame()
 
@@ -337,11 +349,11 @@ func TestDesktopChatScrollDiagnostics(t *testing.T) {
 		for i := 0; i < steps; i++ {
 			if useWheel {
 				if i%3 == 0 {
-					tt.Wheel(680, 420, 0, -140)
+					tt.Wheel(ui.Point{X: 680, Y: 420}, 0, -140, false, 0)
 				}
 				tt.Advance(16 * time.Millisecond)
 			} else {
-				tt.Scroll(680, 420, 0, -64)
+				tt.Scroll(ui.Point{X: 680, Y: 420}, 0, -64)
 				tt.Advance(16 * time.Millisecond)
 			}
 		}
@@ -361,16 +373,18 @@ func TestDesktopChatScrollDiagnostics(t *testing.T) {
 	// while the companion stage is active and roaming.
 	v, _ := makeHeavyDesktopChatView(500, 60, true, 2)
 	idleCalls := 0
-	wrapped := func(c *ui.Context) {
+	wrapped := func() {
+		c := ui.Current()
 		idleCalls++
 		c.SetTheme(theme.UITheme(false))
-		v.Render(c)
-		v.RenderOverlays(c)
+		v.Render()
+		v.RenderOverlays()
 	}
 	now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
 	tt := ui.NewTesterWith(wrapped, 1440, 900, ui.TesterOptions{
 		Now: now,
 	})
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
 	idleCalls = 0
@@ -380,9 +394,8 @@ func TestDesktopChatScrollDiagnostics(t *testing.T) {
 }
 
 // TestDesktopChatScrollCacheAndRebuildInvariants locks in the key desktop scroll
-// performance guarantees:
-//  1. Zero ListState.Visible()/AtEnd() s.read double-rebuilds and zero 20x Live2D
-//     animation settle storms during active scrolling (exact 1.00 View()/step).
+// performance guarantees under MyGo 1.0 retained reactivity:
+//  1. Zero root View.Render() rebuilds during 40 active scroll steps or idle frames.
 //  2. Cached stream rows, parsed row bodies, and timeline summaries are reused
 //     without rebuilding across scroll frames.
 //  3. Live2D companion temporarily suspends during active scroll and automatically
@@ -390,41 +403,46 @@ func TestDesktopChatScrollDiagnostics(t *testing.T) {
 //  4. Floating "回到底部" pill appears when scrolled up and hides back at bottom.
 //  5. Switching sessions closes changesPanelOpen and clears per-session scroll/row caches.
 func TestDesktopChatScrollCacheAndRebuildInvariants(t *testing.T) {
+	ui.TakeTurn(t)
 	v, st := makeHeavyDesktopChatView(500, 60, true, 2)
 	calls := 0
-	wrapped := func(c *ui.Context) {
+	wrapped := func() {
+		c := ui.Current()
 		calls++
 		c.SetTheme(theme.UITheme(false))
-		v.Render(c)
-		v.RenderOverlays(c)
+		v.Render()
+		v.RenderOverlays()
 	}
 	now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
 	tt := ui.NewTesterWith(wrapped, 1440, 900, ui.TesterOptions{
 		Now: now,
 	})
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
 
+	if calls != 1 {
+		t.Fatalf("expected root View() to mount exactly once in MyGo 1.0, got %d", calls)
+	}
 	if len(v.cachedRows) == 0 {
 		t.Fatal("expected cachedRows populated after initial layout")
 	}
 	rowsPtrBefore := &v.cachedRows[0]
-	initialMaxY := v.listScrollState.MaxY
+	initialMaxY := v.listScrollState.MaxY()
 	if initialMaxY <= 200 {
 		t.Fatalf("expected scrollable 60-turn transcript (MaxY > 200), got MaxY=%.1f", initialMaxY)
 	}
 
-	// Scroll up 40 steps at 60Hz cadence (16ms/step): must execute exactly 1 View.Render per step
+	// Scroll up 40 steps at 60Hz cadence (16ms/step): zero root View.Render rebuilds
 	// and never rebuild cachedRows.
 	const steps = 40
 	calls = 0
 	for i := 0; i < steps; i++ {
-		tt.Scroll(680, 420, 0, -64)
+		tt.Scroll(ui.Point{X: 680, Y: 420}, 0, -64)
 		tt.Advance(16 * time.Millisecond)
 	}
-	if calls != steps {
-		t.Fatalf("expected exactly %d View() rebuilds across %d scroll steps (1.00 View()/step), got %d (%.2f/step)",
-			steps, steps, calls, float64(calls)/float64(steps))
+	if calls != 0 {
+		t.Fatalf("expected 0 root View() rebuilds across %d scroll steps in MyGo 1.0, got %d", steps, calls)
 	}
 	if &v.cachedRows[0] != rowsPtrBefore {
 		t.Fatal("expected cachedRows backing array to remain stable across scroll frames")
@@ -435,19 +453,18 @@ func TestDesktopChatScrollCacheAndRebuildInvariants(t *testing.T) {
 	if len(v.timelineCache) == 0 {
 		t.Fatal("expected timelineCache to be populated while scrolling timelines")
 	}
-	if v.listScrollState.Y >= v.listScrollState.MaxY-2 {
+	if v.listScrollState.Y() >= v.listScrollState.MaxY()-2 {
 		t.Fatalf("expected scroll position away from bottom after scrolling up, got Y=%.1f MaxY=%.1f",
-			v.listScrollState.Y, v.listScrollState.MaxY)
+			v.listScrollState.Y(), v.listScrollState.MaxY())
 	}
 	if !tt.HasText("回到底部") {
 		t.Fatal("expected floating '回到底部' pill when scrolled away from bottom")
 	}
 
-	// After scrolling stops (>220ms), the companion resume timer wakes and resumes normal roaming.
-	calls = 0
+	// After scrolling stops (>220ms), the companion resume timer wakes and clears isScrollingSig.
 	tt.Advance(400 * time.Millisecond)
-	if calls == 0 {
-		t.Fatal("expected Live2D companion resume timer to fire after scroll settles (>220ms)")
+	if v.isScrollingSig.Peek() {
+		t.Fatal("expected Live2D companion pause flag to clear after scroll settles (>220ms)")
 	}
 
 	// Open changes panel, then switch to another session -> changesPanelOpen closes and caches reset.

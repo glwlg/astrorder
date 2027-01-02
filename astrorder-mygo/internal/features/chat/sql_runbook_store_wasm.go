@@ -4,34 +4,55 @@ package chat
 
 import (
 	"encoding/json"
-	"syscall/js"
+	"sort"
+
+	"astrorder.dev/mygo/internal/bridge"
 )
 
+const sqlFileStatusQuotaFallbackLimit = 64
+
 func loadSQLFileStatusesPlatform(_ string) (map[string]sqlFileStatusRecord, error) {
-	ls := js.Global().Get("localStorage")
-	if ls.IsUndefined() || ls.IsNull() {
-		return nil, nil
+	raw, found, err := bridge.LocalStorageGet(sqlFileStatusStorageKey)
+	if err != nil {
+		return nil, err
 	}
-	raw := ls.Call("getItem", sqlFileStatusStorageKey)
-	if raw.IsNull() || raw.IsUndefined() || raw.Type() != js.TypeString {
+	if !found || raw == "" {
 		return nil, nil
 	}
 	var out map[string]sqlFileStatusRecord
-	if err := json.Unmarshal([]byte(raw.String()), &out); err != nil {
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
 func saveSQLFileStatusesPlatform(_ string, entries map[string]sqlFileStatusRecord) error {
-	ls := js.Global().Get("localStorage")
-	if ls.IsUndefined() || ls.IsNull() {
-		return nil
-	}
 	data, err := json.Marshal(entries)
 	if err != nil {
 		return err
 	}
-	ls.Call("setItem", sqlFileStatusStorageKey, string(data))
+	if err := bridge.LocalStorageSet(sqlFileStatusStorageKey, string(data)); err != nil {
+		// On QuotaExceededError, degrade gracefully by retaining only the newest
+		// subset of entries and retrying once instead of crashing WASM.
+		if len(entries) > sqlFileStatusQuotaFallbackLimit {
+			type pair struct {
+				key string
+				ts  int64
+			}
+			list := make([]pair, 0, len(entries))
+			for k, v := range entries {
+				list = append(list, pair{key: k, ts: v.UpdatedAt})
+			}
+			sort.Slice(list, func(i, j int) bool { return list[i].ts > list[j].ts })
+			slim := make(map[string]sqlFileStatusRecord, sqlFileStatusQuotaFallbackLimit)
+			for i := 0; i < sqlFileStatusQuotaFallbackLimit && i < len(list); i++ {
+				slim[list[i].key] = entries[list[i].key]
+			}
+			if slimData, mErr := json.Marshal(slim); mErr == nil {
+				return bridge.LocalStorageSet(sqlFileStatusStorageKey, string(slimData))
+			}
+		}
+		return err
+	}
 	return nil
 }

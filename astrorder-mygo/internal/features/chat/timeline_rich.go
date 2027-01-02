@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/state"
@@ -449,13 +449,13 @@ type parsedSearchResult struct {
 var (
 	groupedMatchLineRe = regexp.MustCompile(`^\s*(\d+)\s*[:|]\s*(.*)$`)
 	knownPathBaseNames = map[string]bool{
-		"makefile":   true,
-		"dockerfile": true,
+		"makefile":    true,
+		"dockerfile":  true,
 		"jenkinsfile": true,
-		"license":    true,
-		"readme":     true,
-		"go.mod":     true,
-		"go.sum":     true,
+		"license":     true,
+		"readme":      true,
+		"go.mod":      true,
+		"go.sum":      true,
 	}
 )
 
@@ -1038,62 +1038,66 @@ func (v *View) setStepOutputFlag(key string, val bool) {
 		v.expandedStepOutputs = make(map[string]bool)
 	}
 	v.expandedStepOutputs[key] = val
+	v.streamRev.Bump()
 }
 
 // --- Shared Rich Card Chrome Helpers ---
 
-func richCardHeaderBg(p theme.Palette) ui.Color {
+func richCardHeaderBg(p theme.Palette) style.Color {
 	if p.Dark {
-		return ui.Hex("#24272F")
+		return style.Hex("#24272F")
 	}
-	return ui.Hex("#F6F5F0")
+	return style.Hex("#F6F5F0")
 }
 
-func richHintBg(p theme.Palette) ui.Color {
+func richHintBg(p theme.Palette) style.Color {
 	if p.Dark {
-		return ui.Hex("#1A1C22")
+		return style.Hex("#1A1C22")
 	}
-	return ui.Hex("#FAF9F5")
+	return style.Hex("#FAF9F5")
 }
 
-func (v *View) renderRichBadge(c *ui.Context, text string, bg, fg ui.Color, maxW float32) {
-	box := ui.Box(c).
-		Padding(1, 6).
-		Radius(4).
-		Background(bg).
-		Shrink(0)
+func (v *View) renderRichBadge(text string, bg, fg style.Color, maxW float32) {
+	box := ui.Box().
+		Style(style.Padding(1, 6), style.Radius(4), style.Background(bg), style.NoShrink(true))
 	box.Children(func() {
-		t := ui.Text(c, text).
-			Font("monospace").
-			FontSize(10.5).
-			FontWeight(550).
-			TextColor(fg).
-			SingleLine()
-		if maxW > 0 {
-			t.Ellipsis("…").MaxWidth(maxW)
+		attrs := []style.Attr{
+			style.Font("monospace"),
+			style.FontSize(10.5),
+			style.FontWeight(550),
+			style.TextColor(fg),
+			style.SingleLine(true),
 		}
+		if maxW > 0 {
+			attrs = append(attrs, style.Ellipsis("…"), style.MaxWidth(maxW))
+		}
+		ui.Text(text).Style(attrs...)
 	})
 }
 
-func (v *View) renderRichActionBtn(c *ui.Context, p theme.Palette, key, iconName, text, label, tip string, muted bool) bool {
-	btn := ui.Row(c.Key(key)).
-		Height(22).
-		Padding(0, 7).
-		Gap(4).
-		Radius(5).
-		AlignItems(ui.Center).
-		Cursor(ui.CursorPointer).
-		Shrink(0)
+func (v *View) renderRichActionBtn(p theme.Palette, key, iconName, text, label, tip string, muted bool, onClick func()) {
+	attrs := []style.Attr{
+		style.Height(22),
+		style.Padding(0, 7),
+		style.Gap(4),
+		style.Radius(5),
+		style.Align(style.Center),
+		style.Cursor(style.CursorPointer),
+		style.NoShrink(true),
+		style.BorderWidth(1),
+		style.Hover(style.Background(p.CardHover)),
+	}
+	if muted {
+		attrs = append(attrs, style.BorderColor(p.Border.Alpha(0.8)))
+	} else {
+		attrs = append(attrs, style.BorderColor(p.Border), style.Background(p.CardBg))
+	}
+	btn := ui.Row().Key(key).Group().Style(attrs...)
 	if label != "" {
 		btn.Label(label)
 	}
 	if tip != "" {
 		btn.Tooltip(tip)
-	}
-	if muted {
-		btn.Border(1, p.Border.Alpha(0.8))
-	} else {
-		btn.Border(1, p.Border).Background(p.CardBg)
 	}
 	fg := p.Ink
 	icCol := p.Muted
@@ -1101,44 +1105,56 @@ func (v *View) renderRichActionBtn(c *ui.Context, p theme.Palette, key, iconName
 		fg = p.Muted
 		icCol = p.Subtle
 	}
-	if btn.Hovered() {
-		btn.Background(p.CardHover)
-		fg = p.Ink
-		icCol = p.Ink
-	}
 	btn.Children(func() {
 		if iconName != "" {
-			svgIcon(c, iconName, 11.5, icCol)
+			if svg := theme.Icon(iconName); svg != nil {
+				ui.Icon(svg).Style(
+					style.Width(11.5),
+					style.Height(11.5),
+					style.TextColor(icCol),
+					style.GroupHover(style.TextColor(p.Ink)),
+					style.NoShrink(true),
+				)
+			}
 		}
 		if text != "" {
-			ui.Text(c, text).FontSize(11).FontWeight(550).TextColor(fg).SingleLine()
+			ui.Text(text).Style(
+				style.FontSize(11),
+				style.FontWeight(550),
+				style.TextColor(fg),
+				style.GroupHover(style.TextColor(p.Ink)),
+				style.SingleLine(true),
+			)
 		}
 	})
-	return btn.Clicked()
+	if onClick != nil {
+		btn.OnClick(onClick)
+	}
 }
 
-func (v *View) renderRichRawToggleBtn(c *ui.Context, p theme.Palette, stepKey, stepID string, isRaw bool) bool {
+func (v *View) renderRichRawToggleBtn(p theme.Palette, stepKey, stepID string, isRaw bool, onClick func()) {
 	if isRaw {
-		return v.renderRichActionBtn(c, p, "step-raw-back-"+stepKey, "", "返回视图", "返回视图 "+stepID, "返回结构化视图", false)
+		v.renderRichActionBtn(p, "step-raw-back-"+stepKey, "", "返回视图", "返回视图 "+stepID, "返回结构化视图", false, onClick)
+		return
 	}
-	return v.renderRichActionBtn(c, p, "step-raw-open-"+stepKey, "", "JSON", "查看原始 JSON "+stepID, "查看原始 JSON 数据", true)
+	v.renderRichActionBtn(p, "step-raw-open-"+stepKey, "", "JSON", "查看原始 JSON "+stepID, "查看原始 JSON 数据", true, onClick)
 }
 
 // --- Master Step Detail Dispatcher (1:1 ToolOutputBlock.tsx) ---
 
-func (v *View) renderTimelineStepDetail(c *ui.Context, p theme.Palette, snap *viewSnapshot, stepKey string, step state.ProcessStep, isThinking bool) {
+func (v *View) renderTimelineStepDetail(p theme.Palette, snap *viewSnapshot, stepKey string, step state.ProcessStep, isThinking bool) {
 	fullOut := strings.TrimSpace(step.Detail)
 	rawKey := "raw::" + stepKey
 
 	// Thinking step: clean prose / monospace block
 	if isThinking {
-		v.renderTimelineStepPlainBox(c, p, stepKey, fullOut)
+		v.renderTimelineStepPlainBox(p, stepKey, fullOut)
 		return
 	}
 
 	// Explicit opt-in Raw JSON / debug view (ToolOutputBlock.tsx:323-345)
 	if v.expandedStepOutputs[rawKey] {
-		v.renderTimelineStepRawJSON(c, p, stepKey, step, fullOut)
+		v.renderTimelineStepRawJSON(p, stepKey, step, fullOut)
 		return
 	}
 
@@ -1162,39 +1178,39 @@ func (v *View) renderTimelineStepDetail(c *ui.Context, p theme.Palette, snap *vi
 		if stCopy.ImageQuestion == "" {
 			stCopy.ImageQuestion = firstStrFromMap(payload, "question", "Question")
 		}
-		v.renderTimelineStepImagePreview(c, p, snap, stepKey, stCopy, fullOut)
+		v.renderTimelineStepImagePreview(p, snap, stepKey, stCopy, fullOut)
 		return
 	}
 
 	// #2 Structured Search (JSON or plain-text search_files/fileSearch/grep/grep_search/find_by_name/search_web/SearchContext)
 	if (parsed != nil && isSearchJSON(parsed)) || isRichSearchTool(toolName) {
-		v.renderTimelineStepSearchCard(c, p, ws, stepKey, step, fullOut, parsed)
+		v.renderTimelineStepSearchCard(p, ws, stepKey, step, fullOut, parsed)
 		return
 	}
 
 	// #3 & #4 Structured File Read (JSON {"content": "..."} OR plain-text read_file/view_file)
 	if content, ok := hasReadFileJSONContent(parsed); ok {
-		v.renderTimelineStepFileReadCard(c, p, ws, stepKey, step, content, parsed, true)
+		v.renderTimelineStepFileReadCard(p, ws, stepKey, step, content, parsed, true)
 		return
 	}
 	if isRichReadTool(toolName) && (filePath != "" || fullOut != "") {
-		v.renderTimelineStepFileReadCard(c, p, ws, stepKey, step, strings.TrimRight(step.Detail, "\r\n"), nil, false)
+		v.renderTimelineStepFileReadCard(p, ws, stepKey, step, strings.TrimRight(step.Detail, "\r\n"), nil, false)
 		return
 	}
 
 	// #5 Directory Listing (list_dir)
 	if isRichListDirTool(toolName) {
-		v.renderTimelineStepDirCard(c, p, ws, stepKey, step, fullOut, parsed)
+		v.renderTimelineStepDirCard(p, ws, stepKey, step, fullOut, parsed)
 		return
 	}
 
 	// #6 Generic Fallback (shell command + clean output + deduplicated parameter card)
-	v.renderTimelineStepGenericCard(c, p, stepKey, step, fullOut, parsed)
+	v.renderTimelineStepGenericCard(p, stepKey, step, fullOut, parsed)
 }
 
 // --- Raw Debug View (ToolOutputBlock.tsx:323-345) ---
 
-func (v *View) renderTimelineStepRawJSON(c *ui.Context, p theme.Palette, stepKey string, step state.ProcessStep, fullOut string) {
+func (v *View) renderTimelineStepRawJSON(p theme.Palette, stepKey string, step state.ProcessStep, fullOut string) {
 	var payloadJSON string
 	if len(step.ToolPayload) > 0 {
 		if b, err := json.MarshalIndent(step.ToolPayload, "", "  "); err == nil {
@@ -1203,28 +1219,18 @@ func (v *View) renderTimelineStepRawJSON(c *ui.Context, p theme.Palette, stepKey
 	}
 	outExpanded := v.expandedStepOutputs["rawout::"+stepKey]
 
-	ui.Column(c.Key("step-raw-card-"+stepKey)).
-		WidthPercent(100).
-		Radius(8).
-		Background(p.CardBg).
-		Border(1, p.Border).
-		Clip().
+	ui.Column().Key("step-raw-card-"+stepKey).
+		Style(style.Width(style.Percent(100)), style.Radius(8), style.Background(p.CardBg), style.BorderWidth(1), style.BorderColor(p.Border), style.Overflow(style.Clip)).
 		Children(func() {
 			// Header: code icon + 原始数据 + [复制] + [返回视图]
-			ui.Row(c).
-				WidthPercent(100).
-				Padding(6, 10).
-				Gap(6).
-				AlignItems(ui.Center).
-				Background(richCardHeaderBg(p)).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(p.Border).
+			ui.Row().
+				Style(style.Width(style.Percent(100)), style.Padding(6, 10), style.Gap(6), style.Align(style.Center), style.Background(richCardHeaderBg(p)), style.BorderColor(p.Border), style.BorderWidth(0, 0, 1, 0)).
 				Children(func() {
-					svgIcon(c, "code", 13, p.Muted)
-					ui.Text(c, "原始数据").FontSize(12).FontWeight(600).TextColor(p.Ink).SingleLine().Shrink(0)
-					ui.Spacer(c)
+					svgIcon("code", 13, p.Muted)
+					ui.Text("原始数据").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.Ink), style.SingleLine(true), style.NoShrink(true))
+					ui.Spacer()
 					if fullOut != "" || payloadJSON != "" {
-						if v.renderRichActionBtn(c, p, "step-raw-copy-"+stepKey, "copy", "复制", "复制原始数据 "+step.ID, "复制原始数据", false) {
+						v.renderRichActionBtn(p, "step-raw-copy-"+stepKey, "copy", "复制", "复制原始数据 "+step.ID, "复制原始数据", false, func() {
 							var parts []string
 							if fullOut != "" {
 								parts = append(parts, fullOut)
@@ -1232,46 +1238,43 @@ func (v *View) renderTimelineStepRawJSON(c *ui.Context, p theme.Palette, stepKey
 							if payloadJSON != "" {
 								parts = append(parts, payloadJSON)
 							}
-							mygo.Clipboard.WriteText(strings.Join(parts, "\n\n"))
+							writeClipboardText(strings.Join(parts, "\n\n"))
 							v.store.PushToast("已复制原始数据", state.ToastSuccess, 2*time.Second)
-						}
+						})
 					}
-					if v.renderRichRawToggleBtn(c, p, stepKey, step.ID, true) {
+					v.renderRichRawToggleBtn(p, stepKey, step.ID, true, func() {
 						v.setStepOutputFlag("raw::"+stepKey, false)
-					}
+					})
 				})
 
 			// Raw text output
 			if fullOut != "" {
 				disp, totalLines, trunc := truncateToolOutput(fullOut, outExpanded)
-				ui.Column(c).WidthPercent(100).Padding(8, 10).Gap(5).Background(p.CodeBg).Children(func() {
-					ui.Text(c, disp).
-						Font("monospace").
-						FontSize(11.5).
-						LineHeight(1.45).
-						TextColor(p.Ink).
-						Selectable().
-						Wrap()
+				ui.Column().Style(style.Width(style.Percent(100)), style.Padding(8, 10), style.Gap(5), style.Background(p.CodeBg)).Children(func() {
+					ui.Text(disp).
+						Style(style.Font("monospace"), style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(p.Ink)).
+						Selectable()
+
 					if trunc || outExpanded {
-						v.renderExpandLinesToggle(c, p, "rawout::"+stepKey, outExpanded, totalLines, "行", "展开全部输出", "收起输出")
+						v.renderExpandLinesToggle(p, "rawout::"+stepKey, outExpanded, totalLines, "行", "展开全部输出", "收起输出")
 					}
 				})
 			}
 
 			// Raw payload JSON
 			if payloadJSON != "" {
-				col := ui.Column(c).WidthPercent(100).Padding(8, 10).Background(p.CodeBg)
-				if fullOut != "" {
-					col.BorderWidth(1, 0, 0, 0).BorderColor(p.Border)
+				colAttrs := []style.Attr{
+					style.Width(style.Percent(100)),
+					style.Padding(8, 10),
+					style.Background(p.CodeBg),
 				}
-				col.Children(func() {
-					ui.Text(c, payloadJSON).
-						Font("monospace").
-						FontSize(11.5).
-						LineHeight(1.45).
-						TextColor(p.Muted).
-						Selectable().
-						Wrap()
+				if fullOut != "" {
+					colAttrs = append(colAttrs, style.BorderWidth(1, 0, 0, 0), style.BorderColor(p.Border))
+				}
+				ui.Column().Style(colAttrs...).Children(func() {
+					ui.Text(payloadJSON).
+						Style(style.Font("monospace"), style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(p.Muted)).
+						Selectable()
 				})
 			}
 		})
@@ -1279,62 +1282,46 @@ func (v *View) renderTimelineStepRawJSON(c *ui.Context, p theme.Palette, stepKey
 
 // --- #2 Structured Search Card ---
 
-func (v *View) renderTimelineStepSearchCard(c *ui.Context, p theme.Palette, ws, stepKey string, step state.ProcessStep, fullOut string, parsed map[string]any) {
+func (v *View) renderTimelineStepSearchCard(p theme.Palette, ws, stepKey string, step state.ProcessStep, fullOut string, parsed map[string]any) {
 	res := parseSearchResults(step.ToolName, fullOut, parsed, step.ToolPayload)
 	deduped := dedupeToolPayload(step.ToolPayload)
 	outExpanded := v.expandedStepOutputs[stepKey]
 	shortDir := shortenDirPath(res.SearchDir, ws)
 
-	ui.Column(c.Key("step-search-card-"+stepKey)).
-		WidthPercent(100).
-		Radius(8).
-		Background(p.CardBg).
-		Border(1, p.Border).
-		Clip().
+	ui.Column().Key("step-search-card-"+stepKey).
+		Style(style.Width(style.Percent(100)), style.Radius(8), style.Background(p.CardBg), style.BorderWidth(1), style.BorderColor(p.Border), style.Overflow(style.Clip)).
 		Children(func() {
 			// Header: search icon + 搜索结果 + query badge + count pill + truncated pill + dir + [复制] + [JSON]
-			ui.Row(c).
-				WidthPercent(100).
-				Padding(6, 10).
-				Gap(6).
-				AlignItems(ui.Center).
-				Background(richCardHeaderBg(p)).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(p.Border).
+			ui.Row().
+				Style(style.Width(style.Percent(100)), style.Padding(6, 10), style.Gap(6), style.Align(style.Center), style.Background(richCardHeaderBg(p)), style.BorderColor(p.Border), style.BorderWidth(0, 0, 1, 0)).
 				Children(func() {
-					svgIcon(c, "search", 13, p.Muted)
-					ui.Text(c, "搜索结果").FontSize(12).FontWeight(600).TextColor(p.Ink).SingleLine().Shrink(0)
+					svgIcon("search", 13, p.Muted)
+					ui.Text("搜索结果").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.Ink), style.SingleLine(true), style.NoShrink(true))
 					if res.Query != "" {
-						v.renderRichBadge(c, res.Query, p.BlueSoft, p.Blue, 220)
+						v.renderRichBadge(res.Query, p.BlueSoft, p.Blue, 220)
 					}
 					if res.HasCount {
-						v.renderRichBadge(c, fmt.Sprintf("共 %d 项", res.TotalCount), p.WellBg, p.Muted, 0)
+						v.renderRichBadge(fmt.Sprintf("共 %d 项", res.TotalCount), p.WellBg, p.Muted, 0)
 					}
 					if res.Truncated {
-						v.renderRichBadge(c, "已截断", p.AmberSoft, p.Amber, 0)
+						v.renderRichBadge("已截断", p.AmberSoft, p.Amber, 0)
 					}
 					if shortDir != "" {
-						ui.Text(c, shortDir).
-							Font("monospace").
-							FontSize(10.5).
-							TextColor(p.Subtle).
-							SingleLine().
-							Ellipsis("…").
-							Grow(1).
-							MinWidth(0)
+						ui.Text(shortDir).
+							Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(p.Subtle), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 					} else {
-						ui.Spacer(c)
+						ui.Spacer()
 					}
 					if strings.TrimSpace(res.CopyText) != "" {
-						if v.renderRichActionBtn(c, p, "step-search-copy-"+stepKey, "copy", "复制", "复制搜索结果 "+step.ID, "复制搜索结果", false) {
-							mygo.Clipboard.WriteText(res.CopyText)
+						v.renderRichActionBtn(p, "step-search-copy-"+stepKey, "copy", "复制", "复制搜索结果 "+step.ID, "复制搜索结果", false, func() {
+							writeClipboardText(res.CopyText)
 							v.store.PushToast("已复制搜索结果", state.ToastSuccess, 2*time.Second)
-						}
+						})
 					}
 					if parsed != nil || len(step.ToolPayload) > 0 {
-						if v.renderRichRawToggleBtn(c, p, stepKey, step.ID, false) {
+						v.renderRichRawToggleBtn(p, stepKey, step.ID, false, func() {
 							v.setStepOutputFlag("raw::"+stepKey, true)
-						}
+						})
 					}
 				})
 
@@ -1348,7 +1335,7 @@ func (v *View) renderTimelineStepSearchCard(c *ui.Context, p theme.Palette, ws, 
 					visible = visible[:maxVisibleRows]
 					hasMore = true
 				}
-				ui.Column(c).WidthPercent(100).Children(func() {
+				ui.Column().Style(style.Width(style.Percent(100))).Children(func() {
 					for idx, mr := range visible {
 						mr := mr
 						name, relDir := shortenDisplayPath(mr.Path, ws)
@@ -1362,100 +1349,73 @@ func (v *View) renderTimelineStepSearchCard(c *ui.Context, p theme.Palette, ws, 
 							tip = fmt.Sprintf("%s:%d", mr.Path, mr.Line)
 						}
 						chipMeta := classifyFileChip(name, "")
-						row := ui.Row(c.Key(fmt.Sprintf("step-sr-%s-%d", stepKey, idx))).
-							WidthPercent(100).
-							Padding(5, 10).
-							Gap(6).
-							AlignItems(ui.Center).
-							Cursor(ui.CursorPointer).
+						rowAttrs := []style.Attr{
+							style.Width(style.Percent(100)),
+							style.Padding(5, 10),
+							style.Gap(6),
+							style.Align(style.Center),
+							style.Cursor(style.CursorPointer),
+							style.Hover(style.Background(p.CardHover)),
+						}
+						if idx < len(visible)-1 {
+							rowAttrs = append(rowAttrs, style.BorderWidth(0, 0, 1, 0), style.BorderColor(p.Border.Alpha(0.45)))
+						}
+						row := ui.Row().Key(fmt.Sprintf("step-sr-%s-%d", stepKey, idx)).
+							Style(rowAttrs...).
 							Tooltip(tip + " — 点击在右侧栏打开").
 							Label("打开搜索结果 " + locText)
-						if idx < len(visible)-1 {
-							row.BorderWidth(0, 0, 1, 0).BorderColor(p.Border.Alpha(0.45))
-						}
-						if row.Hovered() {
-							row.Background(p.CardHover)
-						}
 						row.Children(func() {
-							svgIcon(c, chipMeta.SVGIcon, 12, accentColorForFileChip(p, chipMeta.AccentKind))
-							ui.Text(c, locText).
-								Font("monospace").
-								FontSize(11.5).
-								FontWeight(600).
-								TextColor(p.Blue).
-								SingleLine().
-								Shrink(0)
+							svgIcon(chipMeta.SVGIcon, 12, accentColorForFileChip(p, chipMeta.AccentKind))
+							ui.Text(locText).
+								Style(style.Font("monospace"), style.FontSize(11.5), style.FontWeight(600), style.TextColor(p.Blue), style.SingleLine(true), style.NoShrink(true))
 							if relDir != "" {
-								ui.Text(c, relDir).
-									Font("monospace").
-									FontSize(10.5).
-									TextColor(p.Subtle).
-									SingleLine().
-									Ellipsis("…").
-									MaxWidth(180).
-									Shrink(1).
-									MinWidth(0)
+								ui.Text(relDir).
+									Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(p.Subtle), style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(180), style.Shrink(1), style.MinWidth(0))
 							}
 							if mr.Content != "" {
-								ui.Text(c, mr.Content).
-									Font("monospace").
-									FontSize(11.5).
-									TextColor(p.Muted).
-									SingleLine().
-									Ellipsis("…").
-									Grow(1).
-									MinWidth(0)
+								ui.Text(mr.Content).
+									Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(p.Muted), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 							} else {
-								ui.Spacer(c)
+								ui.Spacer()
 							}
 						})
-						if row.Clicked() {
+						row.OnClick(func() {
 							v.openToolFileInSidecarAtLine(mr.Path, mr.Line, 0)
-						}
+						})
 					}
 					if hasMore || outExpanded {
-						ui.Box(c).
-							WidthPercent(100).
-							Padding(5, 10).
-							BorderWidth(1, 0, 0, 0).
-							BorderColor(p.Border.Alpha(0.5)).
+						ui.Box().
+							Style(style.Width(style.Percent(100)), style.Padding(5, 10), style.BorderColor(p.Border.Alpha(0.5)), style.BorderWidth(1, 0, 0, 0)).
 							Children(func() {
-								v.renderExpandLinesToggle(c, p, stepKey, outExpanded, len(res.Rows), "项", "展开全部匹配", "收起匹配")
+								v.renderExpandLinesToggle(p, stepKey, outExpanded, len(res.Rows), "项", "展开全部匹配", "收起匹配")
 							})
 					}
 				})
 			case res.FallbackRaw != "":
 				disp, totalLines, trunc := truncateToolOutput(res.FallbackRaw, outExpanded)
-				ui.Column(c).WidthPercent(100).Padding(8, 10).Gap(5).Background(p.CodeBg).Children(func() {
-					ui.Text(c, disp).
-						Font("monospace").
-						FontSize(11.5).
-						LineHeight(1.48).
-						TextColor(p.Ink).
-						Selectable().
-						Wrap()
+				ui.Column().Style(style.Width(style.Percent(100)), style.Padding(8, 10), style.Gap(5), style.Background(p.CodeBg)).Children(func() {
+					ui.Text(disp).
+						Style(style.Font("monospace"), style.FontSize(11.5), style.LineHeight(1.48), style.TextColor(p.Ink)).
+						Selectable()
+
 					if trunc || outExpanded {
-						v.renderExpandLinesToggle(c, p, stepKey, outExpanded, totalLines, "行", "展开全部输出", "收起输出")
+						v.renderExpandLinesToggle(p, stepKey, outExpanded, totalLines, "行", "展开全部输出", "收起输出")
 					}
 				})
 			case res.HasCount && res.TotalCount == 0:
-				ui.Box(c).WidthPercent(100).Padding(8, 10).Children(func() {
-					ui.Text(c, "未找到匹配结果").FontSize(11.5).TextColor(p.Subtle).SingleLine()
+				ui.Box().Style(style.Width(style.Percent(100)), style.Padding(8, 10)).Children(func() {
+					ui.Text("未找到匹配结果").Style(style.FontSize(11.5), style.TextColor(p.Subtle), style.SingleLine(true))
 				})
 			case len(deduped) > 0:
-				v.renderToolParamTable(c, p, stepKey, deduped, 0, 0)
+				v.renderToolParamTable(p, stepKey, deduped, 0, 0)
 			}
 
 			// Optional truncation / server hint footer
 			if res.Hint != "" {
-				ui.Box(c).
-					WidthPercent(100).
-					Padding(6, 10).
-					Background(richHintBg(p)).
-					BorderWidth(1, 0, 0, 0).
-					BorderColor(p.Border).
+				ui.Box().
+					Style(style.Width(style.Percent(100)), style.Padding(6, 10), style.Background(richHintBg(p)), style.BorderColor(p.Border), style.BorderWidth(1, 0, 0, 0)).
 					Children(func() {
-						ui.Text(c, res.Hint).FontSize(11).LineHeight(1.4).TextColor(p.Muted).Selectable().Wrap()
+						ui.Text(res.Hint).Style(style.FontSize(11), style.LineHeight(1.4), style.TextColor(p.Muted)).Selectable()
 					})
 			}
 		})
@@ -1463,7 +1423,7 @@ func (v *View) renderTimelineStepSearchCard(c *ui.Context, p theme.Palette, ws, 
 
 // --- #3 & #4 Structured File Read Card ---
 
-func (v *View) renderTimelineStepFileReadCard(c *ui.Context, p theme.Palette, ws, stepKey string, step state.ProcessStep, codeContent string, parsed map[string]any, isJSONEnvelope bool) {
+func (v *View) renderTimelineStepFileReadCard(p theme.Palette, ws, stepKey string, step state.ProcessStep, codeContent string, parsed map[string]any, isJSONEnvelope bool) {
 	payload := step.ToolPayload
 	filePath := firstStrFromMap(payload, "path", "Path", "AbsolutePath", "File", "TargetFile", "Uri", "Url")
 	if filePath == "" && parsed != nil {
@@ -1497,81 +1457,58 @@ func (v *View) renderTimelineStepFileReadCard(c *ui.Context, p theme.Palette, ws
 	outExpanded := v.expandedStepOutputs[stepKey]
 	hasCode := strings.TrimSpace(codeContent) != ""
 
-	ui.Column(c.Key("step-file-card-"+stepKey)).
-		WidthPercent(100).
-		Radius(8).
-		Background(p.CardBg).
-		Border(1, p.Border).
-		Clip().
+	ui.Column().Key("step-file-card-"+stepKey).
+		Style(style.Width(style.Percent(100)), style.Radius(8), style.Background(p.CardBg), style.BorderWidth(1), style.BorderColor(p.Border), style.Overflow(style.Clip)).
 		Children(func() {
 			// Header: file icon + clickable filename + :start-end badge + total lines + truncated + relative dir + [打开文件] + [复制] + [JSON]
-			ui.Row(c).
-				WidthPercent(100).
-				Padding(6, 10).
-				Gap(6).
-				AlignItems(ui.Center).
-				Background(richCardHeaderBg(p)).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(p.Border).
+			ui.Row().
+				Style(style.Width(style.Percent(100)), style.Padding(6, 10), style.Gap(6), style.Align(style.Center), style.Background(richCardHeaderBg(p)), style.BorderColor(p.Border), style.BorderWidth(0, 0, 1, 0)).
 				Children(func() {
-					svgIcon(c, chipMeta.SVGIcon, 13, accentColorForFileChip(p, chipMeta.AccentKind))
+					svgIcon(chipMeta.SVGIcon, 13, accentColorForFileChip(p, chipMeta.AccentKind))
 					if filePath != "" {
-						nameBtn := ui.Row(c.Key("step-file-name-"+stepKey)).
-							AlignItems(ui.Center).
-							Radius(4).
-							Padding(1, 3).
-							Cursor(ui.CursorPointer).
+						nameBtn := ui.Row().Key("step-file-name-"+stepKey).Group().
+							Style(
+								style.Align(style.Center), style.Radius(4), style.Padding(1, 3),
+								style.Hover(style.Background(p.CardHover)),
+								style.Cursor(style.CursorPointer), style.Shrink(1), style.MinWidth(0),
+							).
 							Tooltip("在右侧栏打开：" + filePath).
-							Label("打开文件名 " + name).
-							Shrink(1).
-							MinWidth(0)
-						nameCol := p.Ink
-						if nameBtn.Hovered() {
-							nameBtn.Background(p.CardHover)
-							nameCol = p.Blue
-						}
+							Label("打开文件名 " + name)
 						nameBtn.Children(func() {
-							ui.Text(c, name).
-								Font("monospace").
-								FontSize(12).
-								FontWeight(600).
-								TextColor(nameCol).
-								SingleLine().
-								Ellipsis("…")
+							ui.Text(name).
+								Style(
+									style.Font("monospace"), style.FontSize(12), style.FontWeight(600),
+									style.TextColor(p.Ink), style.GroupHover(style.TextColor(p.Blue)),
+									style.SingleLine(true), style.Ellipsis("…"),
+								)
 						})
-						if nameBtn.Clicked() {
+						nameBtn.OnClick(func() {
 							v.openToolFileInSidecarAtLine(filePath, startLine, endLine)
-						}
+						})
 					} else {
-						ui.Text(c, name).FontSize(12).FontWeight(600).TextColor(p.Ink).SingleLine().Shrink(0)
+						ui.Text(name).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.Ink), style.SingleLine(true), style.NoShrink(true))
 					}
 
 					if lineRangeBadge != "" {
-						v.renderRichBadge(c, lineRangeBadge, p.BlueSoft, p.Blue, 0)
+						v.renderRichBadge(lineRangeBadge, p.BlueSoft, p.Blue, 0)
 					}
 					if hasTotalLines && totalLines > 0 {
-						v.renderRichBadge(c, fmt.Sprintf("共 %d 行", totalLines), p.WellBg, p.Muted, 0)
+						v.renderRichBadge(fmt.Sprintf("共 %d 行", totalLines), p.WellBg, p.Muted, 0)
 					}
 					if truncated {
-						v.renderRichBadge(c, "部分截断", p.AmberSoft, p.Amber, 0)
+						v.renderRichBadge("部分截断", p.AmberSoft, p.Amber, 0)
 					}
 					if relDir != "" {
-						ui.Text(c, relDir).
-							Font("monospace").
-							FontSize(10.5).
-							TextColor(p.Subtle).
-							SingleLine().
-							Ellipsis("…").
-							Grow(1).
-							MinWidth(0)
+						ui.Text(relDir).
+							Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(p.Subtle), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 					} else {
-						ui.Spacer(c)
+						ui.Spacer()
 					}
 
 					if filePath != "" {
-						if v.renderRichActionBtn(c, p, "step-file-open-"+stepKey, "external-link", "打开文件", "打开文件 "+name, "在右侧栏打开文件并定位到行号", false) {
+						v.renderRichActionBtn(p, "step-file-open-"+stepKey, "external-link", "打开文件", "打开文件 "+name, "在右侧栏打开文件并定位到行号", false, func() {
 							v.openToolFileInSidecarAtLine(filePath, startLine, endLine)
-						}
+						})
 					}
 					copyTarget := codeContent
 					copyToast := "已复制文件内容"
@@ -1580,66 +1517,47 @@ func (v *View) renderTimelineStepFileReadCard(c *ui.Context, p theme.Palette, ws
 						copyToast = "已复制文件路径"
 					}
 					if strings.TrimSpace(copyTarget) != "" {
-						if v.renderRichActionBtn(c, p, "step-file-copy-"+stepKey, "copy", "复制", "复制文件 "+name, copyToast, false) {
-							mygo.Clipboard.WriteText(copyTarget)
+						v.renderRichActionBtn(p, "step-file-copy-"+stepKey, "copy", "复制", "复制文件 "+name, copyToast, false, func() {
+							writeClipboardText(copyTarget)
 							v.store.PushToast(copyToast, state.ToastSuccess, 2*time.Second)
-						}
+						})
 					}
 					if isJSONEnvelope || len(payload) > 0 {
-						if v.renderRichRawToggleBtn(c, p, stepKey, step.ID, false) {
+						v.renderRichRawToggleBtn(p, stepKey, step.ID, false, func() {
 							v.setStepOutputFlag("raw::"+stepKey, true)
-						}
+						})
 					}
 				})
 
 			// Body: clean monospaced code block with line-expand toggle, OR clean path strip
 			if hasCode {
 				disp, lineCnt, trunc := truncateToolOutput(codeContent, outExpanded)
-				ui.Column(c).
-					WidthPercent(100).
-					Padding(8, 10).
-					Gap(6).
-					Background(p.CodeBg).
+				ui.Column().
+					Style(style.Width(style.Percent(100)), style.Padding(8, 10), style.Gap(6), style.Background(p.CodeBg)).
 					Children(func() {
-						ui.Text(c, disp).
-							Font("monospace").
-							FontSize(11.5).
-							LineHeight(1.5).
-							TextColor(p.Ink).
-							Selectable().
-							Wrap()
+						ui.Text(disp).
+							Style(style.Font("monospace"), style.FontSize(11.5), style.LineHeight(1.5), style.TextColor(p.Ink)).
+							Selectable()
+
 						if trunc || outExpanded {
-							v.renderExpandLinesToggle(c, p, stepKey, outExpanded, lineCnt, "行", "展开全部内容", "收起内容")
+							v.renderExpandLinesToggle(p, stepKey, outExpanded, lineCnt, "行", "展开全部内容", "收起内容")
 						}
 					})
 			} else if filePath != "" {
-				ui.Row(c).
-					WidthPercent(100).
-					Padding(7, 10).
-					Gap(10).
-					AlignItems(ui.Center).
+				ui.Row().
+					Style(style.Width(style.Percent(100)), style.Padding(7, 10), style.Gap(10), style.Align(style.Center)).
 					Children(func() {
-						ui.Text(c, "路径").FontSize(11.5).FontWeight(550).TextColor(p.Subtle).SingleLine().Shrink(0)
-						ui.Text(c, filePath).
-							Font("monospace").
-							FontSize(11.5).
-							TextColor(p.Muted).
-							Selectable().
-							Wrap().
-							Grow(1).
-							MinWidth(0)
+						ui.Text("路径").Style(style.FontSize(11.5), style.FontWeight(550), style.TextColor(p.Subtle), style.SingleLine(true), style.NoShrink(true))
+						ui.Text(filePath).
+							Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(p.Muted), style.Grow(1), style.MinWidth(0)).Selectable()
 					})
 			}
 
 			if hint != "" {
-				ui.Box(c).
-					WidthPercent(100).
-					Padding(6, 10).
-					Background(richHintBg(p)).
-					BorderWidth(1, 0, 0, 0).
-					BorderColor(p.Border).
+				ui.Box().
+					Style(style.Width(style.Percent(100)), style.Padding(6, 10), style.Background(richHintBg(p)), style.BorderColor(p.Border), style.BorderWidth(1, 0, 0, 0)).
 					Children(func() {
-						ui.Text(c, hint).FontSize(11).LineHeight(1.4).TextColor(p.Muted).Selectable().Wrap()
+						ui.Text(hint).Style(style.FontSize(11), style.LineHeight(1.4), style.TextColor(p.Muted)).Selectable()
 					})
 			}
 		})
@@ -1647,57 +1565,41 @@ func (v *View) renderTimelineStepFileReadCard(c *ui.Context, p theme.Palette, ws
 
 // --- #5 Directory Listing Card ---
 
-func (v *View) renderTimelineStepDirCard(c *ui.Context, p theme.Palette, ws, stepKey string, step state.ProcessStep, fullOut string, parsed map[string]any) {
+func (v *View) renderTimelineStepDirCard(p theme.Palette, ws, stepKey string, step state.ProcessStep, fullOut string, parsed map[string]any) {
 	dirPath := firstStrFromMap(step.ToolPayload, "DirectoryPath", "directory", "path", "Path", "AbsolutePath")
 	shortDir := shortenDirPath(dirPath, ws)
 	entries, hint := parseDirEntries(fullOut, parsed, dirPath)
 	deduped := dedupeToolPayload(step.ToolPayload)
 	outExpanded := v.expandedStepOutputs[stepKey]
 
-	ui.Column(c.Key("step-dir-card-"+stepKey)).
-		WidthPercent(100).
-		Radius(8).
-		Background(p.CardBg).
-		Border(1, p.Border).
-		Clip().
+	ui.Column().Key("step-dir-card-"+stepKey).
+		Style(style.Width(style.Percent(100)), style.Radius(8), style.Background(p.CardBg), style.BorderWidth(1), style.BorderColor(p.Border), style.Overflow(style.Clip)).
 		Children(func() {
 			// Header: folder icon + 目录内容 + dir path + count pill + [复制] + [JSON]
-			ui.Row(c).
-				WidthPercent(100).
-				Padding(6, 10).
-				Gap(6).
-				AlignItems(ui.Center).
-				Background(richCardHeaderBg(p)).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(p.Border).
+			ui.Row().
+				Style(style.Width(style.Percent(100)), style.Padding(6, 10), style.Gap(6), style.Align(style.Center), style.Background(richCardHeaderBg(p)), style.BorderColor(p.Border), style.BorderWidth(0, 0, 1, 0)).
 				Children(func() {
-					svgIcon(c, "folder", 13, p.Amber)
-					ui.Text(c, "目录内容").FontSize(12).FontWeight(600).TextColor(p.Ink).SingleLine().Shrink(0)
+					svgIcon("folder", 13, p.Amber)
+					ui.Text("目录内容").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.Ink), style.SingleLine(true), style.NoShrink(true))
 					if len(entries) > 0 {
-						v.renderRichBadge(c, fmt.Sprintf("共 %d 项", len(entries)), p.WellBg, p.Muted, 0)
+						v.renderRichBadge(fmt.Sprintf("共 %d 项", len(entries)), p.WellBg, p.Muted, 0)
 					}
 					if shortDir != "" {
-						ui.Text(c, shortDir).
-							Font("monospace").
-							FontSize(10.5).
-							TextColor(p.Subtle).
-							SingleLine().
-							Ellipsis("…").
-							Grow(1).
-							MinWidth(0)
+						ui.Text(shortDir).
+							Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(p.Subtle), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 					} else {
-						ui.Spacer(c)
+						ui.Spacer()
 					}
 					if fullOut != "" {
-						if v.renderRichActionBtn(c, p, "step-dir-copy-"+stepKey, "copy", "复制", "复制目录列表 "+step.ID, "复制目录列表", false) {
-							mygo.Clipboard.WriteText(fullOut)
+						v.renderRichActionBtn(p, "step-dir-copy-"+stepKey, "copy", "复制", "复制目录列表 "+step.ID, "复制目录列表", false, func() {
+							writeClipboardText(fullOut)
 							v.store.PushToast("已复制目录内容", state.ToastSuccess, 2*time.Second)
-						}
+						})
 					}
 					if parsed != nil || len(step.ToolPayload) > 0 {
-						if v.renderRichRawToggleBtn(c, p, stepKey, step.ID, false) {
+						v.renderRichRawToggleBtn(p, stepKey, step.ID, false, func() {
 							v.setStepOutputFlag("raw::"+stepKey, true)
-						}
+						})
 					}
 				})
 
@@ -1710,89 +1612,71 @@ func (v *View) renderTimelineStepDirCard(c *ui.Context, p theme.Palette, ws, ste
 					visible = visible[:maxVisibleEntries]
 					hasMore = true
 				}
-				ui.Column(c).WidthPercent(100).Children(func() {
+				ui.Column().Style(style.Width(style.Percent(100))).Children(func() {
 					for idx, ent := range visible {
 						ent := ent
-						row := ui.Row(c.Key(fmt.Sprintf("step-dir-ent-%s-%d", stepKey, idx))).
-							WidthPercent(100).
-							Padding(4, 10).
-							Gap(7).
-							AlignItems(ui.Center)
-						if idx < len(visible)-1 {
-							row.BorderWidth(0, 0, 1, 0).BorderColor(p.Border.Alpha(0.4))
-						}
 						clickable := !ent.IsDir && ent.FullPath != ""
+						rowAttrs := []style.Attr{
+							style.Width(style.Percent(100)),
+							style.Padding(4, 10),
+							style.Gap(7),
+							style.Align(style.Center),
+						}
+						if idx < len(visible)-1 {
+							rowAttrs = append(rowAttrs, style.BorderWidth(0, 0, 1, 0), style.BorderColor(p.Border.Alpha(0.4)))
+						}
 						if clickable {
-							row.Cursor(ui.CursorPointer).
-								Tooltip("在右侧栏打开：" + ent.FullPath).
+							rowAttrs = append(rowAttrs,
+								style.Cursor(style.CursorPointer),
+								style.Hover(style.Background(p.CardHover)),
+							)
+						}
+						row := ui.Row().Key(fmt.Sprintf("step-dir-ent-%s-%d", stepKey, idx)).Style(rowAttrs...)
+						if clickable {
+							row.Tooltip("在右侧栏打开：" + ent.FullPath).
 								Label("打开目录项 " + ent.Name)
-							if row.Hovered() {
-								row.Background(p.CardHover)
-							}
 						}
 						row.Children(func() {
 							if ent.IsDir {
-								svgIcon(c, "folder", 12, p.Amber)
-								ui.Text(c, ent.Name+"/").
-									Font("monospace").
-									FontSize(11.5).
-									FontWeight(600).
-									TextColor(p.Ink).
-									SingleLine().
-									Ellipsis("…").
-									Grow(1).
-									MinWidth(0)
+								svgIcon("folder", 12, p.Amber)
+								ui.Text(ent.Name+"/").
+									Style(style.Font("monospace"), style.FontSize(11.5), style.FontWeight(600), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 							} else {
 								cm := classifyFileChip(ent.Name, "")
-								svgIcon(c, cm.SVGIcon, 12, accentColorForFileChip(p, cm.AccentKind))
-								ui.Text(c, ent.Name).
-									Font("monospace").
-									FontSize(11.5).
-									TextColor(p.Ink).
-									SingleLine().
-									Ellipsis("…").
-									Grow(1).
-									MinWidth(0)
+								svgIcon(cm.SVGIcon, 12, accentColorForFileChip(p, cm.AccentKind))
+								ui.Text(ent.Name).
+									Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 							}
 							if ent.SizeLabel != "" {
-								ui.Text(c, ent.SizeLabel).
-									Font("monospace").
-									FontSize(10.5).
-									TextColor(p.Subtle).
-									SingleLine().
-									Shrink(0)
+								ui.Text(ent.SizeLabel).
+									Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(p.Subtle), style.SingleLine(true), style.NoShrink(true))
 							}
 						})
-						if clickable && row.Clicked() {
-							v.openToolFileInSidecarAtLine(ent.FullPath, 0, 0)
+						if clickable {
+							row.OnClick(func() {
+								v.openToolFileInSidecarAtLine(ent.FullPath, 0, 0)
+							})
 						}
 					}
 					if hasMore || outExpanded {
-						ui.Box(c).
-							WidthPercent(100).
-							Padding(5, 10).
-							BorderWidth(1, 0, 0, 0).
-							BorderColor(p.Border.Alpha(0.5)).
+						ui.Box().
+							Style(style.Width(style.Percent(100)), style.Padding(5, 10), style.BorderColor(p.Border.Alpha(0.5)), style.BorderWidth(1, 0, 0, 0)).
 							Children(func() {
-								v.renderExpandLinesToggle(c, p, stepKey, outExpanded, len(entries), "项", "展开全部项目", "收起项目")
+								v.renderExpandLinesToggle(p, stepKey, outExpanded, len(entries), "项", "展开全部项目", "收起项目")
 							})
 					}
 				})
 			} else if len(deduped) > 0 {
-				v.renderToolParamTable(c, p, stepKey, deduped, 0, 0)
+				v.renderToolParamTable(p, stepKey, deduped, 0, 0)
 			} else if fullOut != "" {
-				v.renderTimelineStepPlainBox(c, p, stepKey, fullOut)
+				v.renderTimelineStepPlainBox(p, stepKey, fullOut)
 			}
 
 			if hint != "" {
-				ui.Box(c).
-					WidthPercent(100).
-					Padding(6, 10).
-					Background(richHintBg(p)).
-					BorderWidth(1, 0, 0, 0).
-					BorderColor(p.Border).
+				ui.Box().
+					Style(style.Width(style.Percent(100)), style.Padding(6, 10), style.Background(richHintBg(p)), style.BorderColor(p.Border), style.BorderWidth(1, 0, 0, 0)).
 					Children(func() {
-						ui.Text(c, hint).FontSize(11).LineHeight(1.4).TextColor(p.Muted).Selectable().Wrap()
+						ui.Text(hint).Style(style.FontSize(11), style.LineHeight(1.4), style.TextColor(p.Muted)).Selectable()
 					})
 			}
 		})
@@ -1800,7 +1684,7 @@ func (v *View) renderTimelineStepDirCard(c *ui.Context, p theme.Palette, ws, ste
 
 // --- #6 Generic Fallback + Deduplicated Parameter Card ---
 
-func (v *View) renderTimelineStepGenericCard(c *ui.Context, p theme.Palette, stepKey string, step state.ProcessStep, fullOut string, parsed map[string]any) {
+func (v *View) renderTimelineStepGenericCard(p theme.Palette, stepKey string, step state.ProcessStep, fullOut string, parsed map[string]any) {
 	cmd := strings.TrimSpace(step.Command)
 	deduped := dedupeToolPayload(step.ToolPayload)
 	startLine, _ := firstIntFromMap(step.ToolPayload, "start_line", "StartLine", "offset")
@@ -1824,85 +1708,72 @@ func (v *View) renderTimelineStepGenericCard(c *ui.Context, p theme.Palette, ste
 			extraParams = filtered
 		}
 
-		ui.Column(c.Key("step-gen-wrap-"+stepKey)).WidthPercent(100).Gap(6).Children(func() {
-			ui.Column(c).
-				WidthPercent(100).
-				Padding(8, 10).
-				Gap(6).
-				Radius(7).
-				Background(p.CodeBg).
-				Border(1, p.CodeBorder).
+		ui.Column().Key("step-gen-wrap-"+stepKey).Style(style.Width(style.Percent(100)), style.Gap(6)).Children(func() {
+			ui.Column().
+				Style(style.Width(style.Percent(100)), style.Padding(8, 10), style.Gap(6), style.Radius(7), style.Background(p.CodeBg), style.BorderWidth(1), style.BorderColor(p.CodeBorder)).
 				Children(func() {
 					if cmd != "" {
-						ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Start).Children(func() {
-							ui.Text(c, "$ "+cmd).
-								Font("monospace").
-								FontSize(11.5).
-								TextColor(p.Ink).
-								Selectable().
-								Wrap().
-								Grow(1).
-								MinWidth(0)
-							cpBtn := ui.Box(c).Size(20, 20).Center().Radius(5).Cursor(ui.CursorPointer).Tooltip("复制命令与输出").Label("复制输出").Shrink(0)
-							if cpBtn.Hovered() {
-								cpBtn.Background(p.CardHover)
-							}
+						ui.Row().Style(style.Width(style.Percent(100)), style.Gap(6), style.Align(style.Start)).Children(func() {
+							ui.Text("$ "+cmd).
+								Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0)).Selectable()
+
+							cpBtn := ui.Box().
+								Style(
+									style.Width(20), style.Height(20), style.Align(style.Center), style.Justify(style.Center),
+									style.Radius(5), style.Hover(style.Background(p.CardHover)),
+									style.Cursor(style.CursorPointer), style.NoShrink(true),
+								).
+								Tooltip("复制命令与输出").
+								Label("复制输出")
 							cpBtn.Children(func() {
-								svgIcon(c, "copy", 11.5, p.Subtle)
+								svgIcon("copy", 11.5, p.Subtle)
 							})
-							if cpBtn.Clicked() {
+							cpBtn.OnClick(func() {
 								content := "$ " + cmd
 								if fullOut != "" {
 									content += "\n" + fullOut
 								}
-								mygo.Clipboard.WriteText(content)
+								writeClipboardText(content)
 								v.store.PushToast("已复制工具输出", state.ToastSuccess, 2*time.Second)
-							}
+							})
 						})
 					}
 					if fullOut != "" {
 						disp, totalLines, trunc := truncateToolOutput(fullOut, outExpanded)
-						ui.Text(c, disp).
-							Font("monospace").
-							FontSize(11.5).
-							LineHeight(1.45).
-							TextColor(p.Muted).
-							Selectable().
-							Wrap()
+						ui.Text(disp).
+							Style(style.Font("monospace"), style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(p.Muted)).
+							Selectable()
+
 						if trunc || outExpanded {
-							v.renderExpandLinesToggle(c, p, stepKey, outExpanded, totalLines, "行", "展开全部输出", "收起输出")
+							v.renderExpandLinesToggle(p, stepKey, outExpanded, totalLines, "行", "展开全部输出", "收起输出")
 						}
 					}
 				})
 
 			if len(extraParams) > 0 || parsed != nil || len(step.ToolPayload) > 0 {
-				ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Row().Style(style.Width(style.Percent(100)), style.Gap(6), style.Align(style.Center)).Children(func() {
 					if len(extraParams) > 0 {
 						lbl := fmt.Sprintf("查看参数 (%d)", len(extraParams))
 						if showParams {
 							lbl = "收起参数"
 						}
-						if v.renderRichActionBtn(c, p, "step-params-toggle-"+stepKey, "sliders", lbl, lbl+" "+step.ID, "展开或收起结构化调用参数", true) {
+						v.renderRichActionBtn(p, "step-params-toggle-"+stepKey, "sliders", lbl, lbl+" "+step.ID, "展开或收起结构化调用参数", true, func() {
 							v.setStepOutputFlag(paramsKey, !showParams)
-						}
+						})
 					}
 					if len(step.ToolPayload) > 0 || parsed != nil {
-						if v.renderRichRawToggleBtn(c, p, stepKey, step.ID, false) {
+						v.renderRichRawToggleBtn(p, stepKey, step.ID, false, func() {
 							v.setStepOutputFlag("raw::"+stepKey, true)
-						}
+						})
 					}
 				})
 			}
 
 			if showParams && len(extraParams) > 0 {
-				ui.Column(c).
-					WidthPercent(100).
-					Radius(8).
-					Background(p.CardBg).
-					Border(1, p.Border).
-					Clip().
+				ui.Column().
+					Style(style.Width(style.Percent(100)), style.Radius(8), style.Background(p.CardBg), style.BorderWidth(1), style.BorderColor(p.Border), style.Overflow(style.Clip)).
 					Children(func() {
-						v.renderToolParamTable(c, p, stepKey, extraParams, startLine, endLine)
+						v.renderToolParamTable(p, stepKey, extraParams, startLine, endLine)
 					})
 			}
 		})
@@ -1911,143 +1782,105 @@ func (v *View) renderTimelineStepGenericCard(c *ui.Context, p theme.Palette, ste
 
 	// Case B: Payload-only (no text output) -> crisp Chinese key-value parameter card + [JSON] toggle
 	if len(deduped) > 0 || len(step.ToolPayload) > 0 {
-		ui.Column(c.Key("step-kv-card-"+stepKey)).
-			WidthPercent(100).
-			Radius(8).
-			Background(p.CardBg).
-			Border(1, p.Border).
-			Clip().
+		ui.Column().Key("step-kv-card-"+stepKey).
+			Style(style.Width(style.Percent(100)), style.Radius(8), style.Background(p.CardBg), style.BorderWidth(1), style.BorderColor(p.Border), style.Overflow(style.Clip)).
 			Children(func() {
-				ui.Row(c).
-					WidthPercent(100).
-					Padding(6, 10).
-					Gap(6).
-					AlignItems(ui.Center).
-					Background(richCardHeaderBg(p)).
-					BorderWidth(0, 0, 1, 0).
-					BorderColor(p.Border).
+				ui.Row().
+					Style(style.Width(style.Percent(100)), style.Padding(6, 10), style.Gap(6), style.Align(style.Center), style.Background(richCardHeaderBg(p)), style.BorderColor(p.Border), style.BorderWidth(0, 0, 1, 0)).
 					Children(func() {
-						svgIcon(c, "sliders", 12.5, p.Muted)
-						ui.Text(c, "调用参数").FontSize(12).FontWeight(600).TextColor(p.Ink).SingleLine().Shrink(0)
-						ui.Spacer(c)
-						if v.renderRichRawToggleBtn(c, p, stepKey, step.ID, false) {
+						svgIcon("sliders", 12.5, p.Muted)
+						ui.Text("调用参数").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.Ink), style.SingleLine(true), style.NoShrink(true))
+						ui.Spacer()
+						v.renderRichRawToggleBtn(p, stepKey, step.ID, false, func() {
 							v.setStepOutputFlag("raw::"+stepKey, true)
-						}
+						})
 					})
 				if len(deduped) > 0 {
-					v.renderToolParamTable(c, p, stepKey, deduped, startLine, endLine)
+					v.renderToolParamTable(p, stepKey, deduped, startLine, endLine)
 				}
 			})
 	}
 }
 
-func (v *View) renderToolParamTable(c *ui.Context, p theme.Palette, stepKey string, entries []toolParamEntry, startLine, endLine int) {
-	ui.Column(c).WidthPercent(100).Padding(2, 0).Children(func() {
+func (v *View) renderToolParamTable(p theme.Palette, stepKey string, entries []toolParamEntry, startLine, endLine int) {
+	ui.Column().Style(style.Width(style.Percent(100)), style.Padding(2, 0)).Children(func() {
 		for idx, entry := range entries {
 			entry := entry
 			valStr := formatToolParamValue(entry.Value)
-			row := ui.Row(c.Key(fmt.Sprintf("step-kv-%s-%s", stepKey, entry.Key))).
-				WidthPercent(100).
-				Padding(5, 10).
-				Gap(10).
-				AlignItems(ui.Start)
-			if idx < len(entries)-1 {
-				row.BorderWidth(0, 0, 1, 0).BorderColor(p.Border.Alpha(0.45))
+			rowAttrs := []style.Attr{
+				style.Width(style.Percent(100)),
+				style.Padding(5, 10),
+				style.Gap(10),
+				style.Align(style.Start),
 			}
-			row.Children(func() {
-				ui.Text(c, entry.Label).
-					Width(76).
-					FontSize(11.5).
-					FontWeight(550).
-					TextColor(p.Subtle).
-					SingleLine().
-					Ellipsis("…").
-					Shrink(0)
+			if idx < len(entries)-1 {
+				rowAttrs = append(rowAttrs, style.BorderWidth(0, 0, 1, 0), style.BorderColor(p.Border.Alpha(0.45)))
+			}
+			ui.Row().Key(fmt.Sprintf("step-kv-%s-%s", stepKey, entry.Key)).
+				Style(rowAttrs...).
+				Children(func() {
+					ui.Text(entry.Label).
+						Style(style.Width(76), style.FontSize(11.5), style.FontWeight(550), style.TextColor(p.Subtle), style.SingleLine(true), style.Ellipsis("…"), style.NoShrink(true))
 
-				isPathLike := (entry.Key == "path" || entry.Key == "ScriptPath")
-				if _, isStr := entry.Value.(string); isPathLike && isStr && strings.TrimSpace(valStr) != "" {
-					link := ui.Box(c.Key(fmt.Sprintf("step-kv-link-%s-%s", stepKey, entry.Key))).
-						Grow(1).
-						MinWidth(0).
-						Radius(4).
-						Cursor(ui.CursorPointer).
-						Tooltip("在右侧栏打开：" + valStr).
-						Label("打开参数路径 " + baseNameOfPath(valStr))
-					if link.Hovered() {
-						link.Background(p.CardHover)
+					isPathLike := (entry.Key == "path" || entry.Key == "ScriptPath")
+					if _, isStr := entry.Value.(string); isPathLike && isStr && strings.TrimSpace(valStr) != "" {
+						link := ui.Box().Key(fmt.Sprintf("step-kv-link-%s-%s", stepKey, entry.Key)).
+							Style(
+								style.Grow(1), style.MinWidth(0), style.Radius(4),
+								style.Hover(style.Background(p.CardHover)),
+								style.Cursor(style.CursorPointer),
+							).
+							Tooltip("在右侧栏打开：" + valStr).
+							Label("打开参数路径 " + baseNameOfPath(valStr))
+						link.Children(func() {
+							ui.Text(valStr).
+								Style(style.Font("monospace"), style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(p.Blue))
+						})
+						link.OnClick(func() {
+							v.openToolFileInSidecarAtLine(valStr, startLine, endLine)
+						})
+					} else {
+						ui.Text(valStr).
+							Style(style.Font("monospace"), style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0)).Selectable()
 					}
-					link.Children(func() {
-						ui.Text(c, valStr).
-							Font("monospace").
-							FontSize(11.5).
-							LineHeight(1.45).
-							TextColor(p.Blue).
-							Wrap()
-					})
-					if link.Clicked() {
-						v.openToolFileInSidecarAtLine(valStr, startLine, endLine)
-					}
-				} else {
-					ui.Text(c, valStr).
-						Font("monospace").
-						FontSize(11.5).
-						LineHeight(1.45).
-						TextColor(p.Ink).
-						Selectable().
-						Wrap().
-						Grow(1).
-						MinWidth(0)
-				}
-			})
+				})
 		}
 	})
 }
 
-func (v *View) renderTimelineStepPlainBox(c *ui.Context, p theme.Palette, stepKey, fullOut string) {
+func (v *View) renderTimelineStepPlainBox(p theme.Palette, stepKey, fullOut string) {
 	outExpanded := v.expandedStepOutputs[stepKey]
 	displayOut, totalLines, truncated := truncateToolOutput(fullOut, outExpanded)
 
-	ui.Column(c).
-		WidthPercent(100).
-		Padding(8, 10).
-		Gap(6).
-		Radius(7).
-		Background(p.CodeBg).
-		Border(1, p.CodeBorder).
+	ui.Column().
+		Style(style.Width(style.Percent(100)), style.Padding(8, 10), style.Gap(6), style.Radius(7), style.Background(p.CodeBg), style.BorderWidth(1), style.BorderColor(p.CodeBorder)).
 		Children(func() {
 			if displayOut != "" {
-				ui.Text(c, displayOut).
-					Font("monospace").
-					FontSize(11.5).
-					LineHeight(1.45).
-					TextColor(p.Muted).
-					Selectable().
-					Wrap()
+				ui.Text(displayOut).
+					Style(style.Font("monospace"), style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(p.Muted)).
+					Selectable()
 			}
 			if truncated || outExpanded {
-				v.renderExpandLinesToggle(c, p, stepKey, outExpanded, totalLines, "行", "展开全部输出", "收起输出")
+				v.renderExpandLinesToggle(p, stepKey, outExpanded, totalLines, "行", "展开全部输出", "收起输出")
 			}
 		})
 }
 
-func (v *View) renderExpandLinesToggle(c *ui.Context, p theme.Palette, stateKey string, expanded bool, total int, unit, expandPrefix, collapseLabel string) {
-	toggle := ui.Row(c.Key("step-expand-" + stateKey)).
-		Padding(2, 6).
-		Gap(4).
-		AlignItems(ui.Center).
-		Radius(5).
-		Cursor(ui.CursorPointer)
-	if toggle.Hovered() {
-		toggle.Background(p.CardHover)
-	}
+func (v *View) renderExpandLinesToggle(p theme.Palette, stateKey string, expanded bool, total int, unit, expandPrefix, collapseLabel string) {
+	toggle := ui.Row().Key("step-expand-"+stateKey).
+		Style(
+			style.Padding(2, 6), style.Gap(4), style.Align(style.Center), style.Radius(5),
+			style.Hover(style.Background(p.CardHover)),
+			style.Cursor(style.CursorPointer),
+		)
 	toggle.Children(func() {
 		lbl := fmt.Sprintf("%s (共 %d %s)", expandPrefix, total, unit)
 		if expanded {
 			lbl = collapseLabel
 		}
-		ui.Text(c, lbl).FontSize(11).FontWeight(600).TextColor(p.Blue).SingleLine()
+		ui.Text(lbl).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(p.Blue), style.SingleLine(true))
 	})
-	if toggle.Clicked() {
+	toggle.OnClick(func() {
 		v.setStepOutputFlag(stateKey, !expanded)
-	}
+	})
 }

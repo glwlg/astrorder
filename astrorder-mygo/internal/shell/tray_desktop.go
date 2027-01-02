@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -143,7 +144,7 @@ func daemonStopNeedsConfirmation(daemon map[string]any) (bool, string) {
 	return false, ""
 }
 
-// Testable dialog hooks for desktop tray kernel actions.
+// Testable dialog & global-shortcut hooks for desktop tray kernel actions.
 var (
 	trayDialogMessageFn = func(opts mygo.MessageOptions) (mygo.MessageResult, error) {
 		return mygo.Dialog.Message(opts)
@@ -156,34 +157,58 @@ var (
 			mygo.App.Focus()
 		}
 	}
+	trayGlobalShortcutRegisterFn = func(acc string, fn func()) error {
+		return mygo.GlobalShortcut.Register(acc, fn)
+	}
+	trayGlobalShortcutUnregisterFn = func(acc string) {
+		mygo.GlobalShortcut.Unregister(acc)
+	}
+	trayClipboardWriteConcealedFn = func(text string) error {
+		return mygo.Clipboard.Write(transfer.TextData(text), mygo.ClipboardOptions{Concealed: true})
+	}
+)
+
+const (
+	trayStatusPollInterval      = 30 * time.Second
+	trayUpdateCheckTickInterval = 20 // 20 * 30s = 10min (plus instant check on startup & manual refresh)
 )
 
 type desktopTrayManager struct {
 	wb *Workbench
 
-	mu             sync.Mutex
-	tray           *mygo.Tray
-	registered     []string
-	pollCancel     context.CancelFunc
-	trayUnclick    func()
-	requestRefresh func()
-	opWorking      atomic.Bool
+	mu                 sync.Mutex
+	tray               *mygo.Tray
+	hotkeysEnabled     bool
+	registered         []string
+	registeredByAction map[string]string
+	menuItemQuickHUD   *mygo.MenuItem
+	menuItemRecord     *mygo.MenuItem
+	pollCancel         context.CancelFunc
+	trayUnclick        func()
+	requestRefresh     func()
+	opWorking          atomic.Bool
 }
 
 func newDesktopTrayManager(wb *Workbench) *desktopTrayManager {
-	return &desktopTrayManager{wb: wb}
+	return &desktopTrayManager{
+		wb:                 wb,
+		registeredByAction: make(map[string]string),
+	}
 }
 
 // Setup activates system tray icon and OS global hotkeys when enabled and mygo.App is ready.
 // Any OS registration error is logged and treated as non-fatal.
 func (m *desktopTrayManager) Setup(opts DesktopOptions) {
-	if m == nil || !mygo.App.IsReady() {
+	if m == nil || !trayAppReadyFn() {
 		return
 	}
 	if opts.EnableTray {
 		m.setupTray()
 	}
 	if opts.EnableHotkeys {
+		m.mu.Lock()
+		m.hotkeysEnabled = true
+		m.mu.Unlock()
 		m.setupHotkeys()
 	}
 }
@@ -207,6 +232,20 @@ func (m *desktopTrayManager) setupTray() {
 		}
 	}
 
+	quickHUDLabel := formatTrayShortcutLabel("快捷指挥", m.wb.ShortcutBinding("quickHud"))
+	recordLabel := formatTrayShortcutLabel("开始 / 查看会议录音", m.wb.ShortcutBinding("startMeetingRecording"))
+	quickHUDMenuItem := &mygo.MenuItem{
+		Label: quickHUDLabel,
+		Click: func(*mygo.MenuItem, *mygo.Window) {
+			m.wb.ToggleDesktopHUDPanel()
+		},
+	}
+	recordMenuItem := &mygo.MenuItem{
+		Label: recordLabel,
+		Click: func(*mygo.MenuItem, *mygo.Window) {
+			m.wb.TriggerQuickRecordWithCapsule()
+		},
+	}
 	items := []*mygo.MenuItem{
 		{
 			Label: "显示星序工作台",
@@ -214,18 +253,8 @@ func (m *desktopTrayManager) setupTray() {
 				m.wb.FocusMainWindow()
 			},
 		},
-		{
-			Label: "快捷指挥 (Alt+Space)",
-			Click: func(*mygo.MenuItem, *mygo.Window) {
-				m.wb.ToggleDesktopHUDPanel()
-			},
-		},
-		{
-			Label: "开始 / 查看会议录音 (Ctrl+Alt+R)",
-			Click: func(*mygo.MenuItem, *mygo.Window) {
-				m.wb.TriggerQuickRecordWithCapsule()
-			},
-		},
+		quickHUDMenuItem,
+		recordMenuItem,
 	}
 
 	if m.wb.HasClassicWails() {
@@ -400,7 +429,7 @@ func (m *desktopTrayManager) setupTray() {
 		pollCtx, pollCancel = context.WithCancel(context.Background())
 		m.wb.setTrayRefresh(requestRefresh)
 		go func() {
-			ticker := time.NewTicker(5 * time.Second)
+			ticker := time.NewTicker(trayStatusPollInterval)
 			defer ticker.Stop()
 			names := map[string]string{
 				"app":    trayAppServiceLabel,
@@ -416,7 +445,7 @@ func (m *desktopTrayManager) setupTray() {
 				if pollCtx.Err() != nil {
 					return
 				}
-				if forceUpdateCheck || tickCount%3 == 0 {
+				if forceUpdateCheck || tickCount%trayUpdateCheckTickInterval == 0 {
 					chkCtx, chkCancel := context.WithTimeout(pollCtx, 5*time.Second)
 					if upInfo, upErr := ctrl.Run(chkCtx, "daemon", "update-check", false); upErr == nil && upInfo != nil {
 						daemonUpdateAvail = upInfo["update_available"] == true
@@ -484,6 +513,8 @@ func (m *desktopTrayManager) setupTray() {
 
 	m.mu.Lock()
 	m.tray = tray
+	m.menuItemQuickHUD = quickHUDMenuItem
+	m.menuItemRecord = recordMenuItem
 	m.pollCancel = pollCancel
 	m.trayUnclick = unclick
 	m.requestRefresh = requestRefresh
@@ -520,11 +551,11 @@ func (m *desktopTrayManager) copyAccessToken(ctrl KernelController) {
 		m.wb.store.PushToast("复制网页登录口令失败："+err.Error(), state.ToastError, 4*time.Second)
 		return
 	}
-	if err := mygo.Clipboard.Write(transfer.TextData(tok)); err != nil {
+	if err := trayClipboardWriteConcealedFn(tok); err != nil {
 		m.wb.store.PushToast("写入剪贴板失败："+err.Error(), state.ToastError, 4*time.Second)
 		return
 	}
-	m.wb.store.PushToast("已复制网页登录口令到剪贴板", state.ToastSuccess, 3*time.Second)
+	m.wb.store.PushToast("已隐私复制网页登录口令（不写入剪贴板历史）", state.ToastSuccess, 3*time.Second)
 }
 
 func (m *desktopTrayManager) foregroundDialogParent() *mygo.Window {
@@ -551,6 +582,111 @@ func (m *desktopTrayManager) showKernelDialog(msgType mygo.MessageType, title, m
 		Message: message,
 		Detail:  detail,
 	})
+}
+
+func formatRecordingStateLabel(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "starting":
+		return "正在启动录音"
+	case "paused":
+		return "录音已暂停（尚未结束保存）"
+	case "stopping":
+		return "正在结束并保存录音"
+	default:
+		return "正在录音"
+	}
+}
+
+// appStopMeetingRecordingGuard checks local UI state, live native-recording backend status,
+// and kernel status hints to protect active meeting recordings from being interrupted when
+// stopping or restarting the main app kernel.
+func (m *desktopTrayManager) appStopMeetingRecordingGuard(ctx context.Context, appRaw map[string]any) (bool, string) {
+	var (
+		active bool
+		recSt  string
+		title  string
+	)
+	recordFound := func(st, t string) {
+		active = true
+		if strings.TrimSpace(st) != "" && recSt == "" {
+			recSt = strings.TrimSpace(st)
+		}
+		if strings.TrimSpace(t) != "" && title == "" {
+			title = strings.TrimSpace(t)
+		}
+	}
+
+	if appRaw != nil {
+		if appRaw["recording"] == true || appRaw["meeting_recording"] == true || appRaw["active_recording"] == true {
+			recordFound("recording", "")
+		}
+	}
+
+	if m != nil && m.wb != nil {
+		if m.wb.store != nil {
+			var storeRec bool
+			m.wb.store.Read(func(st *state.State) {
+				storeRec = st.MeetingRecording
+			})
+			if storeRec {
+				recordFound("recording", "")
+			}
+		}
+		if m.wb.meetingsPage != nil && m.wb.meetingsPage.IsRecordingActive() {
+			st := m.wb.meetingsPage.RecordingStatus()
+			recordFound(st.State, st.Title)
+		}
+		if m.wb.capsule != nil {
+			m.wb.capsule.mu.RLock()
+			capSt := m.wb.capsule.status
+			capOffline := m.wb.client == nil && m.wb.capsule.offlineActive
+			m.wb.capsule.mu.RUnlock()
+			if isCapsuleActiveState(capSt.State) {
+				recordFound(capSt.State, capSt.Title)
+			} else if capOffline {
+				recordFound("recording", capSt.Title)
+			}
+		}
+		if m.wb.client != nil {
+			recCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			liveSt, err := m.wb.client.GetNativeRecordingStatus(recCtx)
+			cancel()
+			if err == nil && isCapsuleActiveState(liveSt.State) {
+				recordFound(liveSt.State, liveSt.Title)
+			}
+		}
+	}
+
+	if !active {
+		return false, ""
+	}
+	stateLbl := formatRecordingStateLabel(recSt)
+	if title != "" {
+		return true, fmt.Sprintf("当前会议「%s」%s。", title, stateLbl)
+	}
+	return true, fmt.Sprintf("当前检测到活动会议录音（%s）。", stateLbl)
+}
+
+func (m *desktopTrayManager) confirmAppActionWithActiveRecording(action, detail string) bool {
+	if !trayAppReadyFn() {
+		return false
+	}
+	verb := "停止"
+	if action == "restart" {
+		verb = "重启"
+	}
+	parent := m.foregroundDialogParent()
+	res, err := trayDialogMessageFn(mygo.MessageOptions{
+		Parent:        parent,
+		Type:          mygo.MessageWarning,
+		Title:         "检测到正在进行会议录音",
+		Message:       fmt.Sprintf("当前正在进行会议录音，确认%s%s？", verb, trayAppServiceLabel),
+		Detail:        detail + "停止或重启主服务会立即中断会议音频采集与实时转写，可能导致录音内容丢失。建议先结束并保存会议录音后再操作。",
+		Buttons:       []string{"仍然" + verb, "取消"},
+		DefaultButton: 1,
+		CancelButton:  1,
+	})
+	return err == nil && res.Button == 0
 }
 
 func (m *desktopTrayManager) confirmDaemonAction(action, detail string) bool {
@@ -628,6 +764,28 @@ func (m *desktopTrayManager) runKernelAction(ctrl KernelController, target, acti
 		}
 
 		confirmActive := false
+		if target == "app" && (action == "stop" || action == "restart") {
+			guardCtx, cancelGuard := context.WithTimeout(context.Background(), 5*time.Second)
+			var appRaw map[string]any
+			if status, err := ctrl.Status(guardCtx); err == nil && status != nil {
+				appRaw, _ = status["app"].(map[string]any)
+			}
+			recording, detail := m.appStopMeetingRecordingGuard(guardCtx, appRaw)
+			cancelGuard()
+			if recording {
+				if !m.confirmAppActionWithActiveRecording(action, detail) {
+					verb := "停止"
+					if action == "restart" {
+						verb = "重启"
+					}
+					log.Printf("astrorder-mygo: blocked app %s due to active meeting recording (%s)", action, detail)
+					pushToast("已取消"+verb+name+"：当前正在进行会议录音，请先结束录制", state.ToastWarning, 4*time.Second)
+					return
+				}
+				confirmActive = true
+			}
+		}
+
 		if target == "daemon" && (action == "stop" || action == "restart" || action == "update") {
 			statusCtx, cancelStatus := context.WithTimeout(context.Background(), 10*time.Second)
 			status, err := ctrl.Status(statusCtx)
@@ -683,34 +841,131 @@ func (m *desktopTrayManager) runKernelAction(ctrl KernelController, target, acti
 	}()
 }
 
+func formatTrayShortcutLabel(title, acc string) string {
+	acc = strings.TrimSpace(acc)
+	if acc == "" {
+		return title
+	}
+	return fmt.Sprintf("%s (%s)", title, acc)
+}
+
 func (m *desktopTrayManager) setupHotkeys() {
+	if m == nil || m.wb == nil {
+		return
+	}
+	quickAcc := NormalizeGlobalHotkeyAccelerator(m.wb.ShortcutBinding("quickHud"))
+	recAcc := NormalizeGlobalHotkeyAccelerator(m.wb.ShortcutBinding("startMeetingRecording"))
+	_ = m.ReloadHotkeys(quickAcc, recAcc)
+}
+
+// ReloadHotkeys unregisters previously registered OS global hotkeys, registers the
+// updated quickHud and startMeetingRecording accelerators, updates tray menu labels,
+// and notifies Workbench so duplicate window-level shortcuts (MT-04) stay disabled.
+func (m *desktopTrayManager) ReloadHotkeys(quickHudAcc, recordAcc string) map[string]error {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	enabled := m.hotkeysEnabled
+	oldKeys := append([]string(nil), m.registered...)
+	m.registered = nil
+	if m.registeredByAction == nil {
+		m.registeredByAction = make(map[string]string)
+	}
+	clear(m.registeredByAction)
+	hudItem := m.menuItemQuickHUD
+	recItem := m.menuItemRecord
+	m.mu.Unlock()
+
+	if trayAppReadyFn() {
+		for _, acc := range oldKeys {
+			trayGlobalShortcutUnregisterFn(acc)
+		}
+		if hudItem != nil || recItem != nil {
+			hudLbl := formatTrayShortcutLabel("快捷指挥", quickHudAcc)
+			recLbl := formatTrayShortcutLabel("开始 / 查看会议录音", recordAcc)
+			if mygo.App.IsReady() {
+				mygo.RunOnMain(func() {
+					if hudItem != nil {
+						hudItem.SetLabel(hudLbl)
+					}
+					if recItem != nil {
+						recItem.SetLabel(recLbl)
+					}
+				})
+			}
+		}
+	}
+
+	if !enabled || !trayAppReadyFn() {
+		if m.wb != nil {
+			m.wb.shortcutLocalRev().Notify()
+		}
+		return nil
+	}
+
 	bindings := []struct {
-		acc string
-		fn  func()
+		actionID string
+		acc      string
+		fn       func()
 	}{
 		{
-			acc: "Alt+Space",
+			actionID: "quickHud",
+			acc:      strings.TrimSpace(quickHudAcc),
 			fn: func() {
 				m.wb.ToggleDesktopHUDPanel()
 			},
 		},
 		{
-			acc: "Ctrl+Alt+R",
+			actionID: "startMeetingRecording",
+			acc:      strings.TrimSpace(recordAcc),
 			fn: func() {
 				m.wb.TriggerQuickRecordWithCapsule()
 			},
 		},
 	}
 
+	var errs map[string]error
+	seenAcc := make(map[string]bool, len(bindings))
 	for _, b := range bindings {
-		if err := mygo.GlobalShortcut.Register(b.acc, b.fn); err != nil {
-			log.Printf("astrorder-mygo: global hotkey %s unavailable (non-fatal): %v", b.acc, err)
+		if b.acc == "" {
+			continue
+		}
+		normKey := strings.ToLower(b.acc)
+		if seenAcc[normKey] {
+			continue
+		}
+		seenAcc[normKey] = true
+		if err := trayGlobalShortcutRegisterFn(b.acc, b.fn); err != nil {
+			log.Printf("astrorder-mygo: global hotkey %s (%s) unavailable (non-fatal): %v", b.acc, b.actionID, err)
+			if errs == nil {
+				errs = make(map[string]error)
+			}
+			errs[b.acc] = err
 			continue
 		}
 		m.mu.Lock()
 		m.registered = append(m.registered, b.acc)
+		m.registeredByAction[b.actionID] = b.acc
 		m.mu.Unlock()
 	}
+	if m.wb != nil {
+		m.wb.shortcutLocalRev().Notify()
+	}
+	return errs
+}
+
+// IsActionGloballyRegistered reports whether actionID (e.g. "startMeetingRecording",
+// "quickHud") currently has an active OS-level global hotkey registration.
+// Used by Workbench.registerShortcuts to disable duplicate window-level bindings (MT-04).
+func (m *desktopTrayManager) IsActionGloballyRegistered(actionID string) bool {
+	if m == nil || strings.TrimSpace(actionID) == "" {
+		return false
+	}
+	m.mu.Lock()
+	acc := m.registeredByAction[actionID]
+	m.mu.Unlock()
+	return acc != ""
 }
 
 // Close tears down any active tray icon, kernel polling goroutine, and global shortcuts.
@@ -721,12 +976,16 @@ func (m *desktopTrayManager) Close() {
 	m.mu.Lock()
 	tray := m.tray
 	m.tray = nil
+	m.hotkeysEnabled = false
+	m.menuItemQuickHUD = nil
+	m.menuItemRecord = nil
 	pollCancel := m.pollCancel
 	m.pollCancel = nil
 	unclick := m.trayUnclick
 	m.trayUnclick = nil
 	keys := append([]string(nil), m.registered...)
 	m.registered = nil
+	clear(m.registeredByAction)
 	m.mu.Unlock()
 
 	if pollCancel != nil {
@@ -738,9 +997,9 @@ func (m *desktopTrayManager) Close() {
 	if tray != nil {
 		tray.Destroy()
 	}
-	if mygo.App.IsReady() {
+	if trayAppReadyFn() {
 		for _, acc := range keys {
-			mygo.GlobalShortcut.Unregister(acc)
+			trayGlobalShortcutUnregisterFn(acc)
 		}
 	}
 }

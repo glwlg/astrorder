@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -443,16 +444,19 @@ func newMockOpsServer() *mockOpsServer {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/backups/jobs":
 			_ = json.NewEncoder(w).Encode(api.BackupJob{ID: "bj-2", Name: "Ad-hoc Backup", ScheduleMode: "manual"})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/backups/jobs/bj-1/run":
-			_ = json.NewEncoder(w).Encode(api.BackupVersion{
-				ID:            "bv-2",
-				JobID:         "bj-1",
-				VersionNumber: 2,
-				VersionLabel:  "v2-manual",
-				TriggerKind:   "manual",
-				Status:        "success",
-				FileCount:     42,
-				TotalBytes:    204800,
-				ExistsOnDisk:  true,
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"version": api.BackupVersion{
+					ID:            "bv-2",
+					JobID:         "bj-1",
+					VersionNumber: 2,
+					VersionLabel:  "v2-manual",
+					TriggerKind:   "manual",
+					Status:        "success",
+					FileCount:     42,
+					TotalBytes:    204800,
+					ExistsOnDisk:  true,
+				},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/backups/jobs/bj-1/versions":
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -472,9 +476,26 @@ func newMockOpsServer() *mockOpsServer {
 					},
 				},
 			})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/backups/versions/") && strings.HasSuffix(r.URL.Path, "/restore"):
+			verID := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/backups/versions/"), "/restore")
+			_ = json.NewEncoder(w).Encode(api.BackupRestorePlan{
+				VersionID:    verID,
+				ConnectionID: "local",
+				TargetPath:   "/repo/data",
+				SourceKind:   "dir",
+				Confirmation: "confirm-sha256-" + verID,
+			})
 		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/backups/versions/") && strings.HasSuffix(r.URL.Path, "/restore"):
+			var body struct {
+				Confirmation string `json:"confirmation"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if strings.TrimSpace(body.Confirmation) == "" {
+				http.Error(w, "missing confirmation", http.StatusConflict)
+				return
+			}
 			m.record("backup:restore")
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+			_ = json.NewEncoder(w).Encode(map[string]any{"file_count": 42, "hook_status": "skipped"})
 		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v1/backups/jobs/"):
 			m.record("backup:delete")
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
@@ -800,6 +821,30 @@ func (m *mockOpsServer) count(key string) int {
 	return m.calls[key]
 }
 
+func assertNoReactivityIssues(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked signal reads (%d): %v", len(u), u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("unexpected owned-signal writes (%d): %v", len(w), w)
+	}
+	if s := tt.StaticEffects(); len(s) > 0 {
+		t.Errorf("unexpected static effects (%d): %v", len(s), s)
+	}
+}
+
+func newOpsTester(t *testing.T, view func(), w, h int) *ui.Tester {
+	t.Helper()
+	ui.TakeTurn(t)
+	tt := ui.NewTester(view, float32(w), float32(h))
+	t.Cleanup(func() {
+		assertNoReactivityIssues(t, tt)
+		tt.Close()
+	})
+	return tt
+}
+
 func waitUntil(t *testing.T, tt *ui.Tester, desc string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
@@ -847,9 +892,10 @@ func TestAll11OpsViewsLightAndDarkThemes(t *testing.T) {
 			client := api.NewClientWithHTTP(mock.srv.URL, "ops-test-token", mock.srv.Client())
 			page := NewPage(st, client, Callbacks{})
 
-			tt := ui.NewTester(func(c *ui.Context) {
+			tt := newOpsTester(t, func() {
+				c := ui.Current()
 				c.SetTheme(theme.UITheme(dark))
-				page.View(c)
+				page.View()
 			}, 1360, 1400)
 
 			// Verify rail groups and initial monitor multi-session matrix load
@@ -928,9 +974,10 @@ func TestMonitorActions(t *testing.T) {
 	})
 	page.SetTab(state.OpsTabMonitor)
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newOpsTester(t, func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.View(c)
+		page.View()
 	}, 1360, 1800)
 
 	// 1. Default tab is 多会话矩阵: auto-populates 6 slots, hides ephemeral, shows live messages & lazy fetch
@@ -1032,9 +1079,10 @@ func TestAccountsActions(t *testing.T) {
 	page := NewPage(st, client, Callbacks{})
 	page.SetTab(state.OpsTabAccounts)
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newOpsTester(t, func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.View(c)
+		page.View()
 	}, 1360, 1800)
 
 	waitUntil(t, tt, "agy accounts & quota loaded", func() bool {
@@ -1058,6 +1106,7 @@ func TestAccountsActions(t *testing.T) {
 	if err := tt.Click("导入凭证"); err != nil {
 		t.Fatalf("click 导入凭证: %v", err)
 	}
+	page.accounts.importCredBuf = `{"token":{"access_token":"tok-1"}}`
 	tt.Frame()
 	if err := tt.Click("确认导入"); err != nil {
 		t.Fatalf("click 确认导入: %v", err)
@@ -1068,6 +1117,10 @@ func TestAccountsActions(t *testing.T) {
 
 	if err := tt.Click("删除"); err != nil {
 		t.Fatalf("click 删除: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("确认删除账号"); err != nil {
+		t.Fatalf("click 确认删除账号: %v", err)
 	}
 	waitUntil(t, tt, "delete agy called", func() bool {
 		return mock.count("agy:delete") >= 1
@@ -1091,6 +1144,7 @@ func TestAccountsActions(t *testing.T) {
 	if err := tt.Click("导入凭证"); err != nil {
 		t.Fatalf("click codex 导入凭证: %v", err)
 	}
+	page.accounts.importCredBuf = `{"auth_mode":"apikey","OPENAI_API_KEY":"sk-test"}`
 	tt.Frame()
 	if !tt.HasText("导入 Codex 账号凭证 (~/.codex/auth.json)") {
 		t.Fatalf("expected Codex import drawer header; texts=%v", tt.Texts())
@@ -1111,6 +1165,10 @@ func TestAccountsActions(t *testing.T) {
 
 	if err := tt.Click("删除"); err != nil {
 		t.Fatalf("click codex 删除: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("确认删除账号"); err != nil {
+		t.Fatalf("click codex 确认删除账号: %v", err)
 	}
 	waitUntil(t, tt, "delete codex called", func() bool {
 		return mock.count("codex:delete") >= 1
@@ -1140,9 +1198,10 @@ func TestAnalyticsActions(t *testing.T) {
 			})
 			page.SetTab(state.OpsTabAnalytics)
 
-			tt := ui.NewTester(func(c *ui.Context) {
+			tt := newOpsTester(t, func() {
+				c := ui.Current()
 				c.SetTheme(theme.UITheme(dark))
-				page.View(c)
+				page.View()
 			}, 1360, 2200)
 
 			// Tab 1: 会话 Token (DirectTokenUsageView) parses exact live camelCase JSON
@@ -1281,9 +1340,10 @@ func TestDigestActions(t *testing.T) {
 	page := NewPage(st, client, Callbacks{})
 	page.SetTab(state.OpsTabDigest)
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newOpsTester(t, func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.View(c)
+		page.View()
 	}, 1360, 1600)
 
 	waitUntil(t, tt, "digest loaded", func() bool {
@@ -1334,9 +1394,10 @@ func TestLearningActions(t *testing.T) {
 	})
 	page.SetTab(state.OpsTabLearning)
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newOpsTester(t, func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.View(c)
+		page.View()
 	}, 1360, 1800)
 
 	waitUntil(t, tt, "learning loaded", func() bool {
@@ -1375,9 +1436,10 @@ func TestBackupsActions(t *testing.T) {
 	page := NewPage(st, client, Callbacks{})
 	page.SetTab(state.OpsTabBackups)
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newOpsTester(t, func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(true))
-		page.View(c)
+		page.View()
 	}, 1360, 1800)
 
 	waitUntil(t, tt, "backups loaded", func() bool {
@@ -1393,6 +1455,12 @@ func TestBackupsActions(t *testing.T) {
 
 	if err := tt.Click("一键恢复"); err != nil {
 		t.Fatalf("click 一键恢复: %v", err)
+	}
+	waitUntil(t, tt, "backup restore preview loaded", func() bool {
+		return tt.HasText("确认执行恢复") && tt.HasText("/repo/data")
+	})
+	if err := tt.Click("确认执行恢复"); err != nil {
+		t.Fatalf("click 确认执行恢复: %v", err)
 	}
 	waitUntil(t, tt, "backup restore done", func() bool {
 		return mock.count("backup:restore") == 1
@@ -1412,6 +1480,10 @@ func TestBackupsActions(t *testing.T) {
 	if err := tt.Click("删除任务"); err != nil {
 		t.Fatalf("click 删除任务: %v", err)
 	}
+	tt.Frame()
+	if err := tt.Click("确认删除任务"); err != nil {
+		t.Fatalf("click 确认删除任务: %v", err)
+	}
 	waitUntil(t, tt, "backup job deleted", func() bool {
 		return mock.count("backup:delete") == 1
 	})
@@ -1427,9 +1499,10 @@ func TestNavRailClickSwitchingAndLiveBadges(t *testing.T) {
 	client := api.NewClientWithHTTP(mock.srv.URL, "tok", mock.srv.Client())
 	page := NewPage(st, client, Callbacks{})
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newOpsTester(t, func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.View(c)
+		page.View()
 	}, 1360, 1200)
 
 	waitUntil(t, tt, "badges prefetched", func() bool {
@@ -1467,18 +1540,21 @@ func TestNavRailClickSwitchingAndLiveBadges(t *testing.T) {
 	}
 
 	// Nil-client zero-panic smoke test across all 11 tabs
-	offlinePage := NewPage(nil, nil, Callbacks{})
-	ttOffline := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(theme.UITheme(true))
-		offlinePage.View(c)
-	}, 1200, 900)
-	for _, it := range opsNavItems {
-		offlinePage.SetTab(it.ID)
-		ttOffline.Frame()
-		if !ttOffline.HasText(it.Title) {
-			t.Fatalf("offline tab %q missing title %q", it.ID, it.Title)
+	t.Run("nil_client_offline", func(t *testing.T) {
+		offlinePage := NewPage(nil, nil, Callbacks{})
+		ttOffline := newOpsTester(t, func() {
+			c := ui.Current()
+			c.SetTheme(theme.UITheme(true))
+			offlinePage.View()
+		}, 1200, 900)
+		for _, it := range opsNavItems {
+			offlinePage.SetTab(it.ID)
+			ttOffline.Frame()
+			if !ttOffline.HasText(it.Title) {
+				t.Fatalf("offline tab %q missing title %q", it.ID, it.Title)
+			}
 		}
-	}
+	})
 }
 
 // 8. Bastion SSH interactive actions: Tail, Exec Command, Ctrl+C, Approvals Decide, Audit, Save Config.
@@ -1491,9 +1567,10 @@ func TestBastionActions(t *testing.T) {
 	page := NewPage(st, client, Callbacks{})
 	page.SetTab(state.OpsTabBastion)
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newOpsTester(t, func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(true))
-		page.View(c)
+		page.View()
 	}, 1360, 1600)
 
 	waitUntil(t, tt, "bastion terminal loaded", func() bool {
@@ -1562,9 +1639,10 @@ func TestColabActions(t *testing.T) {
 	page := NewPage(st, client, Callbacks{})
 	page.SetTab(state.OpsTabColab)
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newOpsTester(t, func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.View(c)
+		page.View()
 	}, 1360, 1800)
 
 	waitUntil(t, tt, "colab loaded", func() bool {
@@ -1592,12 +1670,20 @@ func TestColabActions(t *testing.T) {
 	if err := tt.Click("取消任务"); err != nil {
 		t.Fatalf("click 取消任务: %v", err)
 	}
+	tt.Frame()
+	if err := tt.Click("确认取消任务"); err != nil {
+		t.Fatalf("click 确认取消任务: %v", err)
+	}
 	waitUntil(t, tt, "colab job canceled", func() bool {
 		return mock.count("colab:cancel") == 1
 	})
 
 	if err := tt.Click("释放运行时"); err != nil {
 		t.Fatalf("click 释放运行时: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("确认释放运行时"); err != nil {
+		t.Fatalf("click 确认释放运行时: %v", err)
 	}
 	waitUntil(t, tt, "colab single runtime unassigned", func() bool {
 		return mock.count("POST /api/v1/ext/colab-compute/runtimes/ep-a100-1/unassign") == 1
@@ -1614,6 +1700,10 @@ func TestColabActions(t *testing.T) {
 	if err := tt.Click("释放全部运行时"); err != nil {
 		t.Fatalf("click 释放全部运行时: %v", err)
 	}
+	tt.Frame()
+	if err := tt.Click("确认释放全部"); err != nil {
+		t.Fatalf("click 确认释放全部: %v", err)
+	}
 	waitUntil(t, tt, "colab all unassigned", func() bool {
 		return mock.count("POST /api/v1/ext/colab-compute/runtimes/unassign-all") == 1
 	})
@@ -1629,9 +1719,10 @@ func TestGitLabActions(t *testing.T) {
 	page := NewPage(st, client, Callbacks{})
 	page.SetTab(state.OpsTabGitLab)
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newOpsTester(t, func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(true))
-		page.View(c)
+		page.View()
 	}, 1360, 1800)
 
 	waitUntil(t, tt, "gitlab loaded", func() bool {
@@ -1649,8 +1740,12 @@ func TestGitLabActions(t *testing.T) {
 		t.Fatalf("click 重试流水线: %v", err)
 	}
 	waitUntil(t, tt, "gitlab pipeline retried", func() bool {
-		return mock.count("POST /api/v1/gitlab/pipelines/101/retry") == 1
+		page.mu.Lock()
+		busy := page.gitlab.busy
+		page.mu.Unlock()
+		return mock.count("POST /api/v1/gitlab/pipelines/101/retry") == 1 && !busy && page.localRev().Peek() >= page.localRev().Version()
 	})
+	tt.Frame()
 
 	if err := tt.Click("重试 Job"); err != nil {
 		t.Fatalf("click 重试 Job: %v", err)
@@ -1689,9 +1784,10 @@ func TestSentinelActions(t *testing.T) {
 	})
 	page.SetTab(state.OpsTabWebSentinel)
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newOpsTester(t, func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.View(c)
+		page.View()
 	}, 1360, 2000)
 
 	waitUntil(t, tt, "sentinel loaded", func() bool {
@@ -1749,9 +1845,10 @@ func TestDBXActions(t *testing.T) {
 	})
 	page.SetTab(state.OpsTabDBX)
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newOpsTester(t, func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.View(c)
+		page.View()
 	}, 1360, 1800)
 
 	waitUntil(t, tt, "dbx loaded", func() bool {
@@ -1809,14 +1906,17 @@ func TestOpsViewSingleTabNoInnerRail(t *testing.T) {
 			client := api.NewClientWithHTTP(mock.srv.URL, "tok", mock.srv.Client())
 			page := NewPage(st, client, Callbacks{})
 
-			curTab := state.OpsTabMonitor
-			tt := ui.NewTester(func(c *ui.Context) {
+			curTab := ui.NewSignal(state.OpsTabMonitor)
+			tt := newOpsTester(t, func() {
+				c := ui.Current()
 				c.SetTheme(theme.UITheme(dark))
-				page.ViewSingleTab(c, curTab)
+				ui.Dynamic(func() {
+					page.ViewSingleTab(curTab.Get())
+				})
 			}, 1360, 1200)
 
 			for _, tc := range tabs {
-				curTab = tc.tab
+				curTab.Set(tc.tab)
 				waitUntil(t, tt, "single tab "+tc.tab, func() bool {
 					return tt.HasText(tc.expectText)
 				})
@@ -1863,14 +1963,17 @@ func TestOpsViewSidecarPanelAll5NarrowWidth(t *testing.T) {
 				client := api.NewClientWithHTTP(mock.srv.URL, "tok", mock.srv.Client())
 				page := NewPage(st, client, Callbacks{})
 
-				activePanel := "bastion"
-				tt := ui.NewTester(func(c *ui.Context) {
+				activePanel := ui.NewSignal("bastion")
+				tt := newOpsTester(t, func() {
+					c := ui.Current()
 					c.SetTheme(theme.UITheme(dark))
-					page.ViewSidecarPanel(c, activePanel)
+					ui.Dynamic(func() {
+						page.ViewSidecarPanel(activePanel.Get())
+					})
 				}, width, 840)
 
 				for _, tc := range panels {
-					activePanel = tc.panelID
+					activePanel.Set(tc.panelID)
 					waitUntil(t, tt, "sidecar panel "+tc.panelID, func() bool {
 						return tt.HasText(tc.expectText)
 					})
@@ -1880,7 +1983,7 @@ func TestOpsViewSidecarPanelAll5NarrowWidth(t *testing.T) {
 				}
 
 				// Unknown panel ID renders safe fallback without panic
-				activePanel = "nonexistent-plugin"
+				activePanel.Set("nonexistent-plugin")
 				tt.Frame()
 				if !tt.HasText("未知的侧边栏插件面板") {
 					t.Fatalf("expected fallback empty state for unknown sidecar panel, texts=%v", tt.Texts())
@@ -1895,10 +1998,13 @@ func TestOpsViewSidecarPanelAll5NarrowWidth(t *testing.T) {
 		client := api.NewClientWithHTTP(mock.srv.URL, "tok", mock.srv.Client())
 		page := NewPage(st, client, Callbacks{})
 
-		activePanel := "bastion"
-		tt := ui.NewTester(func(c *ui.Context) {
+		activePanel := ui.NewSignal("bastion")
+		tt := newOpsTester(t, func() {
+			c := ui.Current()
 			c.SetTheme(theme.UITheme(false))
-			page.ViewSidecarPanel(c, activePanel)
+			ui.Dynamic(func() {
+				page.ViewSidecarPanel(activePanel.Get())
+			})
 		}, 440, 1600)
 
 		// Bastion: terminal viewport without bottom command bar + switch to approvals + audit + config
@@ -1923,7 +2029,7 @@ func TestOpsViewSidecarPanelAll5NarrowWidth(t *testing.T) {
 		}
 
 		// Colab: probe GPU
-		activePanel = "colab"
+		activePanel.Set("colab")
 		waitUntil(t, tt, "sidecar colab loaded", func() bool {
 			return tt.HasText("NVIDIA A100-SXM4") && tt.HasText("LoRA Finetune")
 		})
@@ -1935,7 +2041,7 @@ func TestOpsViewSidecarPanelAll5NarrowWidth(t *testing.T) {
 		})
 
 		// GitLab: view job trace
-		activePanel = "gitlab"
+		activePanel.Set("gitlab")
 		waitUntil(t, tt, "sidecar gitlab loaded", func() bool {
 			return tt.HasText("go-test-race")
 		})
@@ -1947,7 +2053,7 @@ func TestOpsViewSidecarPanelAll5NarrowWidth(t *testing.T) {
 		})
 
 		// Web Sentinel: pending OA diff card appears above fold & Approve works
-		activePanel = "sentinel"
+		activePanel.Set("sentinel")
 		waitUntil(t, tt, "sidecar sentinel loaded", func() bool {
 			return tt.HasText("Q1 算力扩容预算申请") && tt.HasText("批准 OA")
 		})
@@ -1959,7 +2065,7 @@ func TestOpsViewSidecarPanelAll5NarrowWidth(t *testing.T) {
 		})
 
 		// DBX: exec SQL & render results (plus wide-schema >4 col card rendering check)
-		activePanel = "dbx"
+		activePanel.Set("dbx")
 		waitUntil(t, tt, "sidecar dbx loaded", func() bool {
 			return tt.HasText("Analytics PG (postgres)")
 		})
@@ -1986,6 +2092,7 @@ func TestOpsViewSidecarPanelAll5NarrowWidth(t *testing.T) {
 			},
 		}
 		page.mu.Unlock()
+		page.notify()
 		tt.Frame()
 		if !tt.HasText("edge-01") || !tt.HasText("latency_ms:") {
 			t.Fatalf("expected compact stacked record cards for >4 DBX columns, texts=%v", tt.Texts())
@@ -2077,9 +2184,10 @@ func TestAccountsQuotaTilesAndRefreshSettings(t *testing.T) {
 	st := state.NewStore()
 	client := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
 	page := NewPage(st, client, Callbacks{})
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newOpsTester(t, func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.ViewDirect(c, state.OpsTabAccounts)
+		page.ViewDirect(state.OpsTabAccounts)
 	}, 1440, 1200)
 
 	waitUntil(t, tt, "per-account quota tiles and reset countdowns", func() bool {
@@ -2195,9 +2303,10 @@ func TestSentinelOAFormDropdownsAndValidation(t *testing.T) {
 	st := state.NewStore()
 	client := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
 	page := NewPage(st, client, Callbacks{})
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newOpsTester(t, func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.ViewDirect(c, state.OpsTabWebSentinel)
+		page.ViewDirect(state.OpsTabWebSentinel)
 	}, 1440, 1200)
 
 	waitUntil(t, tt, "sentinel OA form dropdowns hydrated", func() bool {
@@ -2309,10 +2418,13 @@ func TestGitLabTailSwitcherAndBastionPolicyToggle(t *testing.T) {
 	client := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
 	page := NewPage(st, client, Callbacks{})
 
-	panel := "gitlab"
-	tt := ui.NewTester(func(c *ui.Context) {
+	panel := ui.NewSignal("gitlab")
+	tt := newOpsTester(t, func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.ViewSidecarPanel(c, panel)
+		ui.Dynamic(func() {
+			page.ViewSidecarPanel(panel.Get())
+		})
 	}, 520, 1200)
 
 	waitUntil(t, tt, "gitlab sidecar loaded", func() bool {
@@ -2334,7 +2446,7 @@ func TestGitLabTailSwitcherAndBastionPolicyToggle(t *testing.T) {
 	})
 
 	// Bastion quick-toggle policy pill
-	panel = "bastion"
+	panel.Set("bastion")
 	waitUntil(t, tt, "bastion sidecar loaded", func() bool {
 		return tt.HasText("prod-k8s-master") && tt.HasText("手动审批")
 	})
@@ -2769,79 +2881,498 @@ func TestOpsVisualAuditSnapshots(t *testing.T) {
 		OnOpenWebViewer: func(string, string) {},
 	})
 
-	// 1. audit_accounts.png (1440x900)
-	var activeDirect string
-	ttDirect := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(theme.UITheme(false))
-		page.ViewDirect(c, activeDirect)
-	}, 1440, 900)
+	// 1. audit_accounts.png, 2. audit_colab.png, 3. audit_sentinel.png (1440x900)
+	t.Run("direct_views", func(t *testing.T) {
+		activeDirect := ui.NewSignal(state.OpsTabAccounts)
+		ttDirect := newOpsTester(t, func() {
+			c := ui.Current()
+			c.SetTheme(theme.UITheme(false))
+			ui.Dynamic(func() {
+				page.ViewDirect(activeDirect.Get())
+			})
+		}, 1440, 900)
 
-	activeDirect = state.OpsTabAccounts
-	waitUntil(t, ttDirect, "audit_accounts hydrated", func() bool {
-		return ttDirect.HasText("主力研发账号") && ttDirect.HasText("剩余 86%") && ttDirect.HasText("剩余 42%") && ttDirect.HasText("剩余 96%")
-	})
-	ttDirect.Frame()
-	saveOpsAuditPNG(t, snapDir, "audit_accounts.png", ttDirect.Image())
+		waitUntil(t, ttDirect, "audit_accounts hydrated", func() bool {
+			return ttDirect.HasText("主力研发账号") && ttDirect.HasText("剩余 86%") && ttDirect.HasText("剩余 42%") && ttDirect.HasText("剩余 96%")
+		})
+		ttDirect.Frame()
+		saveOpsAuditPNG(t, snapDir, "audit_accounts.png", ttDirect.Image())
 
-	// 2. audit_colab.png (1440x900)
-	activeDirect = state.OpsTabColab
-	waitUntil(t, ttDirect, "audit_colab hydrated", func() bool {
-		return ttDirect.HasText("Colab 算力台") && ttDirect.HasText("NVIDIA A100-SXM4 40GB") && ttDirect.HasText("142.5 CU") && ttDirect.HasText("G4")
-	})
-	ttDirect.Frame()
-	saveOpsAuditPNG(t, snapDir, "audit_colab.png", ttDirect.Image())
+		// 2. audit_colab.png (1440x900)
+		activeDirect.Set(state.OpsTabColab)
+		waitUntil(t, ttDirect, "audit_colab hydrated", func() bool {
+			return ttDirect.HasText("Colab 算力台") && ttDirect.HasText("NVIDIA A100-SXM4 40GB") && ttDirect.HasText("142.5 CU") && ttDirect.HasText("G4")
+		})
+		ttDirect.Frame()
+		saveOpsAuditPNG(t, snapDir, "audit_colab.png", ttDirect.Image())
 
-	// 3. audit_sentinel.png (1440x900)
-	activeDirect = state.OpsTabWebSentinel
-	waitUntil(t, ttDirect, "audit_sentinel hydrated", func() bool {
-		return ttDirect.HasText("Q1 GPU 算力集群扩容预算审批单") && ttDirect.HasText("同意立项并放行") && ttDirect.HasText("NVIDIA RTX 5090 D")
+		// 3. audit_sentinel.png (1440x900)
+		activeDirect.Set(state.OpsTabWebSentinel)
+		waitUntil(t, ttDirect, "audit_sentinel hydrated", func() bool {
+			return ttDirect.HasText("Q1 GPU 算力集群扩容预算审批单") && ttDirect.HasText("同意立项并放行") && ttDirect.HasText("NVIDIA RTX 5090 D")
+		})
+		ttDirect.Frame()
+		saveOpsAuditPNG(t, snapDir, "audit_sentinel.png", ttDirect.Image())
 	})
-	ttDirect.Frame()
-	saveOpsAuditPNG(t, snapDir, "audit_sentinel.png", ttDirect.Image())
 
 	// 4 & 5. audit_bastion_sidecar.png & audit_gitlab_sidecar.png (520px Right Sidecar inside 1440x900 Workbench frame!)
-	var sidecarPanel string
-	ttSidecar := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(theme.UITheme(false))
-		pal := theme.For(false)
-		ui.Row(c).Fill().Background(pal.CanvasBg).Children(func() {
-			// Simulated 920px main chat workbench column on the left
-			ui.Column(c).Grow(1).MinWidth(0).FillHeight().Background(pal.CanvasBg).Padding(24).Gap(12).Children(func() {
-				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-					opsSkeuoIcon(c, "chat", "chat", 26, pal.Orange)
-					ui.Column(c).Gap(2).Children(func() {
-						ui.Text(c, "星序原生工作台 · 实时协作对话").FontSize(16).Bold().TextColor(pal.Ink)
-						ui.Text(c, "右侧 520px Sidecar 插件面板与对话区并排联动").FontSize(12).TextColor(pal.Muted)
+	t.Run("sidecar_views", func(t *testing.T) {
+		sidecarPanel := ui.NewSignal("bastion")
+		ttSidecar := newOpsTester(t, func() {
+			c := ui.Current()
+			c.SetTheme(theme.UITheme(false))
+			pal := theme.For(false)
+			ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.CanvasBg)).Children(func() {
+				// Simulated 920px main chat workbench column on the left
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(pal.CanvasBg), style.Padding(24), style.Gap(12)).Children(func() {
+					ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
+						opsSkeuoIcon("chat", "chat", 26, pal.Orange)
+						ui.Column().Style(style.Gap(2)).Children(func() {
+							ui.Text("星序原生工作台 · 实时协作对话").Style(style.FontSize(16), style.FontWeight(style.Bold), style.TextColor(pal.Ink))
+							ui.Text("右侧 520px Sidecar 插件面板与对话区并排联动").Style(style.FontSize(12), style.TextColor(pal.Muted))
+						})
+					})
+					ui.Column().Style(style.Grow(1), style.Width(style.Percent(100)), style.Radius(12), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Padding(20), style.Gap(10)).Children(func() {
+						ui.Text("AI 工程师").Style(style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(pal.Orange))
+						ui.Text("已在右侧 520px 工作台面板打开关联的运维/CI 工具。您可以直接核验命令输出、审批待办或查看失败流水线日志。").Style(style.FontSize(13), style.TextColor(pal.Ink))
 					})
 				})
-				ui.Column(c).Grow(1).WidthPercent(100).Radius(12).Background(pal.CardBg).Border(1, pal.Border).Padding(20).Gap(10).Children(func() {
-					ui.Text(c, "AI 工程师").FontSize(11.5).Bold().TextColor(pal.Orange)
-					ui.Text(c, "已在右侧 520px 工作台面板打开关联的运维/CI 工具。您可以直接核验命令输出、审批待办或查看失败流水线日志。").FontSize(13).TextColor(pal.Ink).Wrap()
+				// Authentic 520px Right Sidecar Column
+				ui.Column().Style(style.Width(520), style.Height(style.Fill), style.NoShrink(true), style.BorderColor(pal.Border), style.BorderWidth(0, 0, 0, 1)).Children(func() {
+					ui.Dynamic(func() {
+						page.ViewSidecarPanel(sidecarPanel.Get())
+					})
 				})
 			})
-			// Authentic 520px Right Sidecar Column
-			ui.Column(c).Width(520).FillHeight().Shrink(0).BorderWidth(0, 0, 0, 1).BorderColor(pal.Border).Children(func() {
-				page.ViewSidecarPanel(c, sidecarPanel)
-			})
+		}, 1440, 900)
+
+		waitUntil(t, ttSidecar, "audit_bastion_sidecar hydrated", func() bool {
+			return ttSidecar.HasText("prod-k8s-master") && ttSidecar.HasText("staging-pg-01") && ttSidecar.HasText("kubectl get nodes")
 		})
-	}, 1440, 900)
+		ttSidecar.Frame()
+		saveOpsAuditPNG(t, snapDir, "audit_bastion_sidecar.png", ttSidecar.Image())
 
-	sidecarPanel = "bastion"
-	waitUntil(t, ttSidecar, "audit_bastion_sidecar hydrated", func() bool {
-		return ttSidecar.HasText("prod-k8s-master") && ttSidecar.HasText("staging-pg-01") && ttSidecar.HasText("kubectl get nodes")
+		sidecarPanel.Set("gitlab")
+		waitUntil(t, ttSidecar, "audit_gitlab_sidecar hydrated", func() bool {
+			return ttSidecar.HasText("Corp GitLab") && ttSidecar.HasText("go-test-race") && ttSidecar.HasText("HEAD")
+		})
+		// Load the failed job #201 (go-test-race) trace so the dark bottom Job Trace Dock shows live failure logs!
+		page.fetchGitLabJobTrace(201, 200, page.gitlabQueryParams("gl-1", "", ""))
+		waitUntil(t, ttSidecar, "audit_gitlab_sidecar trace loaded", func() bool {
+			return ttSidecar.HasText("ERROR: Job failed: exit status 1")
+		})
+		ttSidecar.Frame()
+		saveOpsAuditPNG(t, snapDir, "audit_gitlab_sidecar.png", ttSidecar.Image())
 	})
-	ttSidecar.Frame()
-	saveOpsAuditPNG(t, snapDir, "audit_bastion_sidecar.png", ttSidecar.Image())
+}
 
-	sidecarPanel = "gitlab"
-	waitUntil(t, ttSidecar, "audit_gitlab_sidecar hydrated", func() bool {
-		return ttSidecar.HasText("Corp GitLab") && ttSidecar.HasText("go-test-race") && ttSidecar.HasText("HEAD")
+// [DL-01 / DL-06] Verify Digest collects nested projects[].items from canonical backend DigestBundle
+// and decodes built_in template JSON tag properly.
+func TestDigestCollectProjectsBundleAndBuiltInTagContract(t *testing.T) {
+	var mu sync.Mutex
+	var generatedItems []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/digest/templates":
+			// Real backend wire format uses "built_in" (snake_case).
+			_, _ = w.Write([]byte(`{"items":[{"id":"weekly_exec","name":"周报 · 汇报版","built_in":true},{"id":"custom_1","name":"自定义模板","built_in":false}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/digest/history":
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/digest/collect":
+			// Real backend DigestBundle returns nested projects[].items with NO top-level items!
+			_, _ = w.Write([]byte(`{
+				"from":"2026-12-20","to":"2026-12-27",
+				"projects":[
+					{
+						"project_key":"proj-a","project_name":"Astrorder",
+						"items":[
+							{"item_id":"it-a1","kind":"git_commit","title":"修复会议录音并发竞态","selected":true},
+							{"item_id":"it-a2","kind":"meeting","title":"架构周会","selected":true}
+						]
+					},
+					{
+						"project_key":"proj-b","project_name":"Noosphere",
+						"items":[
+							{"item_id":"it-b1","kind":"session","title":"识海耳语联调","selected":true}
+						]
+					}
+				],
+				"stats":{"project_count":2,"commit_count":1,"meeting_count":1,"session_count":1}
+			}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/digest/generate":
+			var body struct {
+				Items []map[string]any `json:"items"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			generatedItems = body.Items
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":       true,
+				"title":    "真实素材简报",
+				"model":    "deepseek-chat",
+				"markdown": "# 真实素材简报\n\n已包含 3 条项目证据。",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	st := state.NewStore()
+	client := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
+	page := NewPage(st, client, Callbacks{})
+	page.SetTab(state.OpsTabDigest)
+
+	tt := newOpsTester(t, func() {
+		c := ui.Current()
+		c.SetTheme(theme.UITheme(false))
+		page.View()
+	}, 1360, 1600)
+
+	waitUntil(t, tt, "templates loaded with built_in decoded", func() bool {
+		page.mu.RLock()
+		defer page.mu.RUnlock()
+		return len(page.digest.templates) == 2 && page.digest.templates[0].Builtin && !page.digest.templates[1].Builtin
 	})
-	// Load the failed job #201 (go-test-race) trace so the dark bottom Job Trace Dock shows live failure logs!
-	page.fetchGitLabJobTrace(201, 200, page.gitlabQueryParams("gl-1", "", ""), ui.Services{})
-	waitUntil(t, ttSidecar, "audit_gitlab_sidecar trace loaded", func() bool {
-		return ttSidecar.HasText("ERROR: Job failed: exit status 1")
+
+	if err := tt.Click("一键采集素材"); err != nil {
+		t.Fatalf("click 一键采集素材: %v", err)
+	}
+	waitUntil(t, tt, "nested projects[].items collected", func() bool {
+		return tt.HasText("已采集 3 条素材") && tt.HasText("Astrorder (2)") && tt.HasText("Noosphere (1)")
 	})
-	ttSidecar.Frame()
-	saveOpsAuditPNG(t, snapDir, "audit_gitlab_sidecar.png", ttSidecar.Image())
+
+	if err := tt.Click("生成简报"); err != nil {
+		t.Fatalf("click 生成简报: %v", err)
+	}
+	waitUntil(t, tt, "generate sent real collected items", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(generatedItems) == 3 && tt.HasText("已包含 3 条项目证据")
+	})
+
+	mu.Lock()
+	defer mu.Unlock()
+	for i, it := range generatedItems {
+		if it["selected"] != true {
+			t.Fatalf("item[%d] expected selected=true, got %+v", i, it)
+		}
+		if it["project_name"] == "" {
+			t.Fatalf("item[%d] missing project_name propagated from parent project group: %+v", i, it)
+		}
+	}
+}
+
+// [DL-02] Verify Learning Radar spaced-repetition review buttons strictly emit backend-accepted outcomes
+// ("remembered", "fuzzy", "mastered") and NEVER emit invalid "pass" or "again".
+func TestLearningReviewButtonsMatchBackendOutcomeContract(t *testing.T) {
+	var mu sync.Mutex
+	var outcomes []string
+	validOutcomes := map[string]bool{
+		"enroll":     true,
+		"fuzzy":      true,
+		"remembered": true,
+		"mastered":   true,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/learning/overview":
+			_ = json.NewEncoder(w).Encode(api.LearningOverviewResponse{
+				Stats: api.LearningOverviewStats{DueReviewCount: 1},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/learning/topics":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items": []api.LearningTopic{
+					{
+						ID:       "lt-contract-1",
+						Title:    "Go Channel Memory Model",
+						Category: "blackbox_code",
+						Priority: "high",
+						Status:   "review_due",
+						Review:   api.LearningReviewState{Stage: 1, IntervalDays: 1},
+					},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/learning/topics/lt-contract-1/review":
+			var body struct {
+				Outcome string `json:"outcome"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if !validOutcomes[body.Outcome] {
+				http.Error(w, `{"detail":"invalid outcome"}`, http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			outcomes = append(outcomes, body.Outcome)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":    true,
+				"topic": api.LearningTopic{ID: "lt-contract-1", Title: "Go Channel Memory Model", Status: "review_due"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	st := state.NewStore()
+	client := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
+	page := NewPage(st, client, Callbacks{})
+	page.SetTab(state.OpsTabLearning)
+
+	tt := newOpsTester(t, func() {
+		c := ui.Current()
+		c.SetTheme(theme.UITheme(false))
+		page.View()
+	}, 1360, 1800)
+
+	waitUntil(t, tt, "topic loaded", func() bool {
+		return tt.HasText("Go Channel Memory Model") && tt.HasText("复习通过")
+	})
+
+	for idx, btn := range []struct {
+		label string
+		want  string
+	}{
+		{"复习通过", "remembered"},
+		{"略有模糊", "fuzzy"},
+		{"完全掌握", "mastered"},
+	} {
+		if err := tt.Click(btn.label); err != nil {
+			t.Fatalf("click %q: %v", btn.label, err)
+		}
+		wantCount := idx + 1
+		waitUntil(t, tt, "review submitted "+btn.want, func() bool {
+			mu.Lock()
+			ok := len(outcomes) == wantCount
+			mu.Unlock()
+			page.mu.Lock()
+			busy := page.learning.busy
+			page.mu.Unlock()
+			return ok && !busy && page.localRev().Peek() >= page.localRev().Version()
+		})
+		tt.Frame()
+		mu.Lock()
+		got := outcomes[idx]
+		mu.Unlock()
+		if got != btn.want {
+			t.Fatalf("button %q sent outcome=%q, want %q", btn.label, got, btn.want)
+		}
+	}
+}
+
+func TestWave3OpsContractAndSafetyGuards(t *testing.T) {
+	// 1. Colab GPU Catalog parses real backend AcceleratorSpec JSON fields accurately.
+	catalog := buildColabCatalog(api.ColabOverview{
+		Quota: &api.ColabQuotaInfo{EligibleGPUs: []string{"G4", "L4"}},
+		Catalog: []map[string]any{
+			{
+				"id":                 "G4",
+				"label":              "G4 (RTX PRO 6000 Blackwell)",
+				"vram_label":         "96 GB",
+				"approx_cu_per_hour": 11.20,
+				"scarcity":           "high",
+				"scarcity_label":     "紧俏",
+			},
+			{
+				"id":                 "H100",
+				"label":              "H100 (Hopper)",
+				"vram_label":         "80 GB",
+				"approx_cu_per_hour": 18.05,
+				"scarcity":           "extreme",
+				"scarcity_label":     "极难抢",
+			},
+		},
+	})
+	if len(catalog) != 2 {
+		t.Fatalf("expected 2 catalog rows, got %d", len(catalog))
+	}
+	if catalog[0].GPU != "G4" || catalog[0].VRAM != "96 GB" || catalog[0].Tone != "high" || catalog[0].Scarcity != "紧俏" || !catalog[0].Eligible {
+		t.Fatalf("unexpected G4 catalog row: %+v", catalog[0])
+	}
+	if catalog[1].GPU != "H100" || catalog[1].VRAM != "80 GB" || catalog[1].Tone != "high" || catalog[1].Scarcity != "极难抢" || catalog[1].Eligible {
+		t.Fatalf("unexpected H100 catalog row: %+v", catalog[1])
+	}
+
+	// 2. DBX production write confirmation auto-resets after execution and on SQL change / connection switch.
+	var (
+		mu             sync.Mutex
+		confirmedFlags []bool
+	)
+	dbxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/plugins/dbx-status":
+			_ = json.NewEncoder(w).Encode(api.DBXStatus{Configured: true, Reachable: true})
+		case "/api/v1/plugins/dbx-exec/connections":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"connections": []api.DBXConnection{{ID: "prod-pg", Name: "Prod PG", DBType: "postgres", IsProd: true}},
+			})
+		case "/api/v1/plugins/dbx-exec/databases":
+			_ = json.NewEncoder(w).Encode(map[string]any{"databases": []string{"main"}})
+		case "/api/v1/plugins/dbx-exec/schemas":
+			_ = json.NewEncoder(w).Encode(map[string]any{"schemas": []string{"public"}})
+		case "/api/v1/plugins/dbx-exec/bindings":
+			_ = json.NewEncoder(w).Encode(map[string]any{"bindings": []any{}})
+		case "/api/v1/plugins/dbx-exec/query":
+			var req api.DBXQueryRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			confirmedFlags = append(confirmedFlags, req.Confirmed)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(api.DBXQueryResult{OK: true, ConnectionID: req.ConnectionID, Results: []api.DBXStatementResult{{RowCount: 1}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer dbxSrv.Close()
+
+	st := state.NewStore()
+	dbxClient := api.NewClientWithHTTP(dbxSrv.URL, "tok", dbxSrv.Client())
+	page := NewPage(st, dbxClient, Callbacks{})
+	page.SetTab(state.OpsTabDBX)
+	tt := newOpsTester(t, func() {
+		c := ui.Current()
+		c.SetTheme(theme.UITheme(false))
+		page.View()
+	}, 1360, 1400)
+
+	waitUntil(t, tt, "prod dbx loaded", func() bool {
+		return tt.HasText("Prod PG (postgres) [PROD]") && tt.HasText("确认写操作")
+	})
+	// Check confirm, execute once -> confirmed=true; immediately execute again -> confirmed MUST auto-reset to false!
+	if err := tt.Click("确认写操作"); err != nil {
+		t.Fatalf("click 确认写操作: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("执行 SQL"); err != nil {
+		t.Fatalf("first exec SQL: %v", err)
+	}
+	waitUntil(t, tt, "first prod query sent", func() bool {
+		mu.Lock()
+		ok := len(confirmedFlags) == 1
+		mu.Unlock()
+		page.mu.Lock()
+		busy := page.dbx.executing
+		page.mu.Unlock()
+		return ok && !busy
+	})
+	tt.Frame()
+	if err := tt.Click("执行 SQL"); err != nil {
+		t.Fatalf("second exec SQL: %v", err)
+	}
+	waitUntil(t, tt, "second prod query sent", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(confirmedFlags) == 2
+	})
+	mu.Lock()
+	flags := append([]bool(nil), confirmedFlags...)
+	mu.Unlock()
+	if !flags[0] || flags[1] {
+		t.Fatalf("expected DBX confirmed flags [true, false], got %v", flags)
+	}
+
+	// 3. Accounts switch active-session 409 conflict triggers confirmation banner before force switch,
+	//    and manual single-account refresh passes manual=1.
+	var (
+		accMu          sync.Mutex
+		switchConfirms []bool
+		manualRefresh  bool
+	)
+	accSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/agy-accounts/targets":
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []api.AccountTarget{{ID: "local", Name: "Local"}}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/agy-accounts":
+			if r.URL.Query().Get("account_id") != "" {
+				if r.URL.Query().Get("account_id") == "acc-2" && r.URL.Query().Get("manual") == "1" {
+					accMu.Lock()
+					manualRefresh = true
+					accMu.Unlock()
+				}
+				_ = json.NewEncoder(w).Encode(api.AgyQuota{Plan: "Ultra"})
+				return
+			}
+			if r.URL.Query().Get("environment_id") != "" {
+				_ = json.NewEncoder(w).Encode(api.AgyAccountState{
+					CurrentAccountID:       "acc-1",
+					QuotaSupported:         true,
+					IsolatedQuotaSupported: true,
+					QuotaCurrentOnly:       true,
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items": []api.AgyAccount{
+					{ID: "acc-1", Name: "Primary", Current: true},
+					{ID: "acc-2", Name: "Backup", Current: false},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/agy-accounts":
+			var body struct {
+				Action        string `json:"action"`
+				ConfirmActive bool   `json:"confirm_active"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Action == "switch" {
+				accMu.Lock()
+				switchConfirms = append(switchConfirms, body.ConfirmActive)
+				accMu.Unlock()
+				if !body.ConfirmActive {
+					http.Error(w, `{"error":"disconnect_refused","detail":"活跃会话正在运行"}`, http.StatusConflict)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(api.AccountSwitchResult{AccountID: "acc-2", Restarted: true})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"account_id": "acc-1"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer accSrv.Close()
+
+	accPage := NewPage(state.NewStore(), api.NewClientWithHTTP(accSrv.URL, "tok", accSrv.Client()), Callbacks{})
+	accPage.SetTab(state.OpsTabAccounts)
+	ttAcc := newOpsTester(t, func() {
+		c := ui.Current()
+		c.SetTheme(theme.UITheme(false))
+		accPage.View()
+	}, 1360, 1400)
+	waitUntil(t, ttAcc, "accounts loaded", func() bool {
+		return ttAcc.HasText("Backup") && ttAcc.HasText("切换账号")
+	})
+
+	// Manual refresh on non-active AGY account passes manual=1
+	accPage.fetchAccountQuota("agy", "local", "acc-2", true)
+	waitUntil(t, ttAcc, "manual=1 sent for acc-2", func() bool {
+		accMu.Lock()
+		ok := manualRefresh
+		accMu.Unlock()
+		accPage.mu.Lock()
+		busy := accPage.accounts.busyAction
+		accPage.mu.Unlock()
+		return ok && !busy
+	})
+	ttAcc.Frame()
+
+	// Click switch -> first sends confirm_active=false -> 409 -> shows confirmation banner -> click force confirm -> confirm_active=true!
+	if err := ttAcc.Click("切换账号"); err != nil {
+		t.Fatalf("click 切换账号: %v", err)
+	}
+	waitUntil(t, ttAcc, "active session switch confirm shown", func() bool {
+		return ttAcc.HasText("确认强制切号")
+	})
+	if err := ttAcc.Click("确认强制切号"); err != nil {
+		t.Fatalf("click 确认强制切号: %v", err)
+	}
+	waitUntil(t, ttAcc, "force switch completed", func() bool {
+		accMu.Lock()
+		defer accMu.Unlock()
+		return len(switchConfirms) == 2 && !switchConfirms[0] && switchConfirms[1]
+	})
+	accPage.Close()
 }

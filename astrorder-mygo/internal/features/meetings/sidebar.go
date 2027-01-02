@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -13,34 +14,22 @@ import (
 	"astrorder.dev/mygo/internal/theme"
 )
 
-func (p *Page) renderSidebar(c *ui.Context, pal theme.Palette, snap pageSnapshot, width float32) {
-	filtered := p.filteredMeetings(snap.Meetings, snap.Recording)
-
-	ui.Column(c.Key("meetings-sidebar")).
-		Width(width).
-		FillHeight().
-		Background(pal.SidebarBg).
-		BorderWidth(0, 1, 0, 0).
-		BorderColor(pal.Border).
-		Shrink(0).
+func (p *Page) renderSidebar(pal theme.Palette, snap pageSnapshot, width float32) {
+	ui.Column().Key("meetings-sidebar").
+		Style(s.Width(width), s.Height(s.Fill), s.Background(pal.SidebarBg), s.BorderColor(pal.Border), s.NoShrink(true), s.BorderWidth(0, 1, 0, 0)).
 		Children(func() {
 			// Calm Editorial Rail Header: 历史会议 (N) + quiet sort & refresh
-			ui.Row(c.Key("meetings-sidebar-header")).
-				FillWidth().
-				Padding(12, 12, 8, 12).
-				Gap(5).
-				AlignItems(ui.Center).
-				Shrink(0).
+			ui.Row().Key("meetings-sidebar-header").
+				Style(s.Width(s.Fill), s.Padding(12, 12, 8, 12), s.Gap(5), s.Align(s.Center), s.NoShrink(true)).
 				Children(func() {
-					ui.Text(c, fmt.Sprintf("历史会议 (%d)", len(filtered))).
-						FontSize(12).
-						Bold().
-						TextColor(pal.Muted).
-						NoWrap()
+					ui.Text(func() string {
+						q := p.searchQuerySig.Get()
+						return fmt.Sprintf("历史会议 (%d)", len(p.filteredMeetings(snap.Meetings, snap.Recording, q)))
+					}).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(pal.Muted), s.NoWrap(true))
 					if snap.LoadingMeetings {
-						theme.LiveSpinner(c, pal, 11)
+						theme.LiveSpinner(pal, 11)
 					}
-					ui.Spacer(c)
+					ui.Spacer()
 
 					sortLabel := "按日期"
 					nextSort := SortByDuration
@@ -52,99 +41,71 @@ func (p *Page) renderSidebar(c *ui.Context, pal theme.Palette, snap pageSnapshot
 						sortLabel = "按标题"
 						nextSort = SortByDate
 					}
-					sortBtn := ui.Row(c.Key("meetings-sort-cycle")).
-						Height(22).
-						Padding(0, 6).
-						AlignItems(ui.Center).
-						Radius(5).
-						Cursor(ui.CursorPointer).
-						Label(sortLabel).
-						Tooltip("点击切换排序方式：按日期 / 按时长 / 按标题").
-						Shrink(0)
-					if sortBtn.Hovered() {
-						sortBtn.Background(pal.CardHover)
-					}
+					sortBtn := ui.Row().Key("meetings-sort-cycle").
+						Style(
+							s.Height(22), s.Padding(0, 6), s.Align(s.Center), s.Radius(5),
+							s.Hover(s.Background(pal.CardHover)),
+							s.Cursor(s.CursorPointer), s.NoShrink(true),
+						).Label(sortLabel).
+						Tooltip("点击切换排序方式：按日期 / 按时长 / 按标题")
 					sortBtn.Children(func() {
 						col := pal.Subtle
 						if p.sortBy != SortByDate {
 							col = pal.Orange
 						}
-						ui.Text(c, sortLabel).FontSize(11).TextColor(col).NoWrap()
+						ui.Text(sortLabel).Style(s.FontSize(11), s.TextColor(col), s.NoWrap(true))
 					})
-					if sortBtn.Clicked() {
+					sortBtn.OnClick(func() {
 						p.sortBy = nextSort
-					}
+						p.bump()
+					})
 
-					refBtn := ui.Box(c.Key("meetings-refresh-btn")).
-						Size(22, 22).
-						Radius(5).
-						Center().
-						Cursor(ui.CursorPointer).
-						Label("刷新").
-						Tooltip("刷新历史会议列表").
-						Shrink(0)
-					if refBtn.Hovered() {
-						refBtn.Background(pal.CardHover)
-					}
+					refBtn := ui.Box().Key("meetings-refresh-btn").
+						Style(
+							s.Width(22), s.Height(22), s.Radius(5),
+							s.Align(s.Center), s.Justify(s.Center),
+							s.Hover(s.Background(pal.CardHover)),
+							s.Cursor(s.CursorPointer), s.NoShrink(true),
+						).Label("刷新").
+						Tooltip("刷新历史会议列表")
 					refBtn.Children(func() {
 						if svg := theme.Icon("refresh"); svg != nil {
-							ui.Icon(c, svg).FontSize(11.5).TextColor(pal.Subtle)
+							ui.Icon(svg).Style(s.FontSize(11.5), s.TextColor(pal.Subtle))
 						}
 					})
-					if refBtn.Clicked() {
+					refBtn.OnClick(func() {
 						p.refreshMeetingsAsync()
 						p.refreshRecordingStatusAsync()
 						p.refreshCompanionsAsync()
-					}
+					})
 				})
 
 			// Clean Search Well + Ultra-Quiet Underline Status Filter
-			ui.Column(c.Key("meetings-sidebar-filters")).
-				FillWidth().
-				Padding(0, 10, 8, 10).
-				Gap(7).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(pal.Border).
-				Shrink(0).
+			ui.Column().Key("meetings-sidebar-filters").
+				Style(s.Width(s.Fill), s.Padding(0, 10, 8, 10), s.Gap(7), s.BorderColor(pal.Border), s.NoShrink(true), s.BorderWidth(0, 0, 1, 0)).
 				Children(func() {
-					ui.Row(c.Key("meetings-search-well")).
-						FillWidth().
-						Height(30).
-						Padding(0, 8).
-						Gap(6).
-						AlignItems(ui.Center).
-						Radius(7).
-						Background(pal.CardBg).
-						Border(1, pal.Border).
+					ui.Row().Key("meetings-search-well").
+						Style(s.Width(s.Fill), s.Height(30), s.Padding(0, 8), s.Gap(6), s.Align(s.Center), s.Radius(7), s.Background(pal.CardBg), s.BorderWidth(1), s.BorderColor(pal.Border)).
 						Children(func() {
 							if svg := theme.Icon("search"); svg != nil {
-								ui.Icon(c, svg).FontSize(12.5).TextColor(pal.Subtle).Shrink(0)
+								ui.Icon(svg).Style(s.FontSize(12.5), s.TextColor(pal.Subtle), s.NoShrink(true))
 							}
-							ui.TextInput(c.Key("meetings-search-input"), &p.searchQuery).
-								Placeholder("搜索历史会议…").
-								FontSize(11.5).
-								TextColor(pal.Ink).
-								PlaceholderColor(pal.Subtle).
-								Background(ui.Transparent).
-								Border(0, ui.Transparent).
-								Grow(1).
-								MinWidth(0)
-							if p.searchQuery != "" {
-								clr := ui.Box(c.Key("meetings-search-clear")).
-									Size(18, 18).
-									Radius(9).
-									Center().
-									Cursor(ui.CursorPointer).
+							ui.TextInput(p.searchQuerySig).
+								Placeholder("搜索历史会议…").Key("meetings-search-input").
+								Style(s.FontSize(11.5), s.TextColor(pal.Ink), s.PlaceholderColor(pal.Subtle), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent), s.Grow(1), s.MinWidth(0))
+							ui.Show(func() bool { return p.searchQuerySig.Get() != "" }, func() {
+								clr := ui.Box().Key("meetings-search-clear").
+									Style(s.Width(18), s.Height(18), s.Radius(9), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
 									Label("清除搜索")
 								clr.Children(func() {
 									if svg := theme.Icon("x"); svg != nil {
-										ui.Icon(c, svg).FontSize(10.5).TextColor(pal.Muted)
+										ui.Icon(svg).Style(s.FontSize(10.5), s.TextColor(pal.Muted))
 									}
 								})
-								if clr.Clicked() {
-									p.searchQuery = ""
-								}
-							}
+								clr.OnClick(func() {
+									p.searchQuerySig.Set("")
+								})
+							})
 						})
 
 					// Quiet text-only status filters (zero boxed clutter)
@@ -157,77 +118,71 @@ func (p *Page) renderSidebar(c *ui.Context, pal theme.Palette, snap pageSnapshot
 						{FilterPending, "待整理"},
 						{FilterCompleted, "已完成"},
 					}
-					ui.Row(c.Key("meetings-status-filters")).FillWidth().Padding(0, 2).Gap(10).AlignItems(ui.Center).Children(func() {
+					ui.Row().Key("meetings-status-filters").Style(s.Width(s.Fill), s.Padding(0, 2), s.Gap(10), s.Align(s.Center)).Children(func() {
 						for _, f := range filters {
 							f := f
 							act := p.statusFilter == f.id
-							fBtn := ui.Column(c.Key("meetings-filter-"+f.id)).
-								Gap(2).
-								Cursor(ui.CursorPointer).
-								Label(f.label).
-								Shrink(0)
+							fBtn := ui.Column().Key("meetings-filter-"+f.id).
+								Style(s.Gap(2), s.Cursor(s.CursorPointer), s.NoShrink(true)).Label(f.label)
 							fBtn.Children(func() {
 								fg := pal.Subtle
+								weight := s.Regular
+								lineCol := s.Transparent
+								txtAttrs := []s.Attr{s.FontSize(11), s.NoWrap(true)}
 								if act {
 									fg = pal.Ink
-								} else if fBtn.Hovered() {
-									fg = pal.Muted
-								}
-								t := ui.Text(c, f.label).FontSize(11).TextColor(fg).NoWrap()
-								if act {
-									t.Bold()
-								}
-								lineCol := ui.Transparent
-								if act {
+									weight = s.Bold
 									lineCol = pal.Orange
+								} else {
+									txtAttrs = append(txtAttrs, s.Hover(s.TextColor(pal.Muted)))
 								}
-								ui.Box(c).FillWidth().Height(1.5).Radius(1).Background(lineCol)
+								txtAttrs = append(txtAttrs, s.FontWeight(weight), s.TextColor(fg))
+								ui.Text(f.label).Style(txtAttrs...)
+								ui.Box().Style(s.Width(s.Fill), s.Height(1.5), s.Radius(1), s.Background(lineCol))
 							})
-							if fBtn.Clicked() {
+							fBtn.OnClick(func() {
 								p.statusFilter = f.id
-							}
+								p.bump()
+							})
 						}
 					})
 				})
 
 			// Scrollable Borderless Editorial Meetings List
-			ui.Scroll(c.Key("meetings-list-scroll")).
-				Grow(1).
-				FillWidth().
-				MinHeight(0).
+			ui.ScrollView().Key("meetings-list-scroll").
+				Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).
 				Children(func() {
-					ui.Column(c.Key("meetings-list-items")).
-						FillWidth().
-						Padding(6, 8, 16, 8).
-						Gap(2).
+					ui.Column().Key("meetings-list-items").
+						Style(s.Width(s.Fill), s.Padding(6, 8, 16, 8), s.Gap(2)).
 						Children(func() {
-							if len(filtered) == 0 {
-								ui.Column(c.Key("meetings-list-empty")).
-									FillWidth().
-									Padding(28, 10).
-									Gap(6).
-									AlignItems(ui.Center).
-									Children(func() {
-										emptyMsg := "暂无历史会议"
-										if strings.TrimSpace(p.searchQuery) != "" || p.statusFilter != FilterAll {
-											emptyMsg = "无匹配条件的会议"
-										}
-										ui.Text(c, emptyMsg).FontSize(12).TextColor(pal.Subtle)
-									})
-								return
-							}
+							ui.Dynamic(func() {
+								q := p.searchQuerySig.Get()
+								filtered := p.filteredMeetings(snap.Meetings, snap.Recording, q)
+								if len(filtered) == 0 {
+									ui.Column().Key("meetings-list-empty").
+										Style(s.Width(s.Fill), s.Padding(28, 10), s.Gap(6), s.Align(s.Center)).
+										Children(func() {
+											emptyMsg := "暂无历史会议"
+											if strings.TrimSpace(q) != "" || p.statusFilter != FilterAll {
+												emptyMsg = "无匹配条件的会议"
+											}
+											ui.Text(emptyMsg).Style(s.FontSize(12), s.TextColor(pal.Subtle))
+										})
+									return
+								}
 
-							for _, rec := range filtered {
-								rec := rec
-								p.renderMeetingListRow(c, pal, snap, rec)
-							}
+								for _, rec := range filtered {
+									rec := rec
+									p.renderMeetingListRow(pal, snap, rec)
+								}
+							})
 						})
 				})
 		})
 }
 
-func (p *Page) filteredMeetings(list []api.MeetingRecord, recStatus api.NativeRecordingStatus) []api.MeetingRecord {
-	q := strings.ToLower(strings.TrimSpace(p.searchQuery))
+func (p *Page) filteredMeetings(list []api.MeetingRecord, recStatus api.NativeRecordingStatus, query string) []api.MeetingRecord {
+	q := strings.ToLower(strings.TrimSpace(query))
 	out := make([]api.MeetingRecord, 0, len(list))
 	for _, rec := range list {
 		st := meetingStatus(rec, recStatus)
@@ -263,7 +218,7 @@ func (p *Page) filteredMeetings(list []api.MeetingRecord, recStatus api.NativeRe
 	return out
 }
 
-func (p *Page) renderMeetingListRow(c *ui.Context, pal theme.Palette, snap pageSnapshot, rec api.MeetingRecord) {
+func (p *Page) renderMeetingListRow(pal theme.Palette, snap pageSnapshot, rec api.MeetingRecord) {
 	selected := p.selectedMeetingID == rec.ID
 	confirming := p.confirmDeleteID == rec.ID
 	renaming := p.renamingMeetingID == rec.ID
@@ -272,8 +227,8 @@ func (p *Page) renderMeetingListRow(c *ui.Context, pal theme.Palette, snap pageS
 	durText := formatShortDuration(rec.DurationSeconds)
 	hasAudio := len(audioAttachmentsOf(rec)) > 0
 
-	bg := ui.Transparent
-	border := ui.Transparent
+	bg := s.Transparent
+	border := s.Transparent
 	if selected {
 		bg = pal.CardBg
 		border = pal.Border
@@ -289,52 +244,55 @@ func (p *Page) renderMeetingListRow(c *ui.Context, pal theme.Palette, snap pageS
 		dotCol = pal.Amber
 	}
 
-	card := ui.Row(c.Key("meeting-card-"+rec.ID)).
-		FillWidth().
-		Padding(8, 9, 8, 6).
-		Gap(7).
-		AlignItems(ui.Stretch).
-		Radius(8).
-		Background(bg).
-		Border(1, border)
-	hovered := card.Hovered()
-	if !selected && hovered {
-		card.Background(pal.CardHover)
+	rowHover := ui.NewSignal(false).OwnedWrite()
+
+	cardAttrs := []s.Attr{
+		s.Width(s.Fill), s.Padding(8, 9, 8, 6), s.Gap(7),
+		s.Align(s.Stretch), s.Radius(8), s.Background(bg),
+		s.BorderWidth(1), s.BorderColor(border),
 	}
+	if !selected {
+		cardAttrs = append(cardAttrs, s.Hover(s.Background(pal.CardHover)))
+	}
+	card := ui.Row().Key("meeting-card-" + rec.ID).
+		Style(cardAttrs...).
+		OnHover(func(in bool) { rowHover.Set(in) })
 
 	card.Children(func() {
 		// Left 3px Braun Orange selection indicator bar (1:1 MeetingsPage.tsx active rail item)
-		stripeCol := ui.Transparent
+		stripeCol := s.Transparent
 		if selected {
 			stripeCol = pal.Orange
 		}
-		ui.Box(c).Width(3).Radius(2).Background(stripeCol).Shrink(0)
+		ui.Box().Style(s.Width(3), s.Radius(2), s.Background(stripeCol), s.NoShrink(true))
 
-		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
 			if renaming {
-				ui.Column(c.Key("meeting-rename-row-"+rec.ID)).FillWidth().Gap(5).Children(func() {
-					renIn := ui.TextInput(c.Key("meeting-rename-input-"+rec.ID), &p.renameMeetingDraft).
-						Placeholder("输入新会议标题…").
-						FontSize(12).
-						Height(26).
-						FillWidth()
-					if renIn.Submitted() && strings.TrimSpace(p.renameMeetingDraft) != "" {
-						nextTitle := strings.TrimSpace(p.renameMeetingDraft)
-						p.renamingMeetingID = ""
-						p.renameMeetingAsync(rec, nextTitle)
+				commitRename := func() {
+					nextTitle := strings.TrimSpace(p.renameMeetingDraftSig.Peek())
+					if nextTitle == "" {
 						return
 					}
-					ui.Row(c).FillWidth().Gap(5).Justify(ui.End).Children(func() {
-						saveRen := primaryAccentButton(c, pal, "meeting-rename-ok-"+rec.ID, "check", "保存标题", strings.TrimSpace(p.renameMeetingDraft) == "").Height(22).Padding(0, 8)
-						if strings.TrimSpace(p.renameMeetingDraft) != "" && saveRen.Clicked() {
-							nextTitle := strings.TrimSpace(p.renameMeetingDraft)
+					p.renamingMeetingID = ""
+					p.bump()
+					p.renameMeetingAsync(rec, nextTitle)
+				}
+				ui.Column().Key("meeting-rename-row-"+rec.ID).Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+					ui.TextInput(p.renameMeetingDraftSig).
+						Placeholder("输入新会议标题…").
+						OnSubmit(commitRename).
+						Key("meeting-rename-input-"+rec.ID).
+						Style(s.FontSize(12), s.Height(26), s.Width(s.Fill))
+					ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Justify(s.End)).Children(func() {
+						saveRen := primaryAccentButtonReactive(pal, "meeting-rename-ok-"+rec.ID, "check", "保存标题", func() bool {
+							return strings.TrimSpace(p.renameMeetingDraftSig.Get()) == ""
+						}).Style(s.Height(22), s.Padding(0, 8))
+						saveRen.OnClick(commitRename)
+						cancelRen := smallGhostButton(pal, "meeting-rename-cancel-"+rec.ID, "", "取消").Style(s.Height(22), s.Padding(0, 7))
+						cancelRen.OnClick(func() {
 							p.renamingMeetingID = ""
-							p.renameMeetingAsync(rec, nextTitle)
-						}
-						cancelRen := smallGhostButton(c, pal, "meeting-rename-cancel-"+rec.ID, "", "取消").Height(22).Padding(0, 7)
-						if cancelRen.Clicked() {
-							p.renamingMeetingID = ""
-						}
+							p.bump()
+						})
 					})
 				})
 				return
@@ -346,86 +304,74 @@ func (p *Page) renderMeetingListRow(c *ui.Context, pal theme.Palette, snap pageS
 			}
 
 			// Line 1: Clean title + hover-only edit/delete icons
-			ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
-				titleHit := ui.Row(c.Key("meeting-select-"+rec.ID)).
-					Grow(1).
-					MinWidth(0).
-					AlignItems(ui.Center).
-					Label(title).
-					Cursor(ui.CursorPointer)
+			ui.Row().Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Center)).Children(func() {
+				titleHit := ui.Row().Key("meeting-select-"+rec.ID).
+					Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Cursor(s.CursorPointer)).Label(title)
 				titleHit.Children(func() {
-					t := ui.Text(c, title).
-						FontSize(12.5).
-						TextColor(pal.Ink).
-						SingleLine().
-						Ellipsis("…")
+					weight := s.Regular
 					if selected {
-						t.Bold()
+						weight = s.Bold
 					}
+					ui.Text(title).
+						Style(s.FontSize(12.5), s.FontWeight(weight), s.TextColor(pal.Ink), s.SingleLine(true), s.Ellipsis("…"))
 				})
-				if titleHit.Clicked() {
+				titleHit.OnClick(func() {
 					p.flushDirtyEdits(snap)
 					p.selectMeeting(rec)
-				}
+					p.bump()
+				})
 
-				if hovered || confirming {
-					renBtn := ui.Box(c.Key("meeting-ren-trigger-"+rec.ID)).
-						Size(20, 20).
-						Radius(4).
-						Center().
-						Cursor(ui.CursorPointer).
-						Label("重命名会议 " + title).
-						Tooltip("重命名会议").
-						Shrink(0)
-					if renBtn.Hovered() {
-						renBtn.Background(pal.WellBg)
-					}
+				ui.Show(func() bool { return confirming || rowHover.Get() }, func() {
+					renBtn := ui.Box().Key("meeting-ren-trigger-"+rec.ID).
+						Style(
+							s.Width(20), s.Height(20), s.Radius(4),
+							s.Align(s.Center), s.Justify(s.Center),
+							s.Hover(s.Background(pal.WellBg)),
+							s.Cursor(s.CursorPointer), s.NoShrink(true),
+						).Label("重命名会议 " + title).
+						Tooltip("重命名会议")
 					renBtn.Children(func() {
 						if svg := theme.Icon("edit"); svg != nil {
-							ui.Icon(c, svg).FontSize(11).TextColor(pal.Muted)
+							ui.Icon(svg).Style(s.FontSize(11), s.TextColor(pal.Muted))
 						}
 					})
-					if renBtn.Clicked() {
+					renBtn.OnClick(func() {
 						p.renamingMeetingID = rec.ID
-						p.renameMeetingDraft = title
+						p.renameMeetingDraftSig.Set(title)
 						p.confirmDeleteID = ""
-					}
+						p.bump()
+					})
 
-					delBtn := ui.Box(c.Key("meeting-del-trigger-"+rec.ID)).
-						Size(20, 20).
-						Radius(4).
-						Center().
-						Cursor(ui.CursorPointer).
-						Label("删除会议 " + title).
-						Tooltip("删除会议").
-						Shrink(0)
-					if delBtn.Hovered() {
-						delBtn.Background(pal.RedSoft)
-					}
+					delBtn := ui.Box().Key("meeting-del-trigger-"+rec.ID).
+						Style(
+							s.Width(20), s.Height(20), s.Radius(4),
+							s.Align(s.Center), s.Justify(s.Center),
+							s.Hover(s.Background(pal.RedSoft)),
+							s.Cursor(s.CursorPointer), s.NoShrink(true),
+						).Label("删除会议 " + title).
+						Tooltip("删除会议")
 					delBtn.Children(func() {
 						if svg := theme.Icon("trash"); svg != nil {
-							ui.Icon(c, svg).FontSize(11).TextColor(pal.Muted)
+							ui.Icon(svg).Style(s.FontSize(11), s.TextColor(pal.Muted))
 						}
 					})
-					if delBtn.Clicked() {
+					delBtn.OnClick(func() {
 						if confirming {
 							p.confirmDeleteID = ""
 						} else {
 							p.confirmDeleteID = rec.ID
 							p.renamingMeetingID = ""
 						}
-					}
-				}
+						p.bump()
+					})
+				})
 			})
 
 			// Line 2: Quiet single-line metadata (dot · date · duration · open actions)
-			metaHit := ui.Row(c.Key("meeting-meta-"+rec.ID)).
-				FillWidth().
-				Gap(5).
-				AlignItems(ui.Center).
-				Cursor(ui.CursorPointer)
+			metaHit := ui.Row().Key("meeting-meta-"+rec.ID).
+				Style(s.Width(s.Fill), s.Gap(5), s.Align(s.Center), s.Cursor(s.CursorPointer))
 			metaHit.Children(func() {
-				theme.StatusDot(c, dotCol, 5.5)
+				theme.StatusDot(dotCol, 5.5)
 				var parts []string
 				if d := shortDateLabel(rec.MeetingDate); d != "" {
 					parts = append(parts, d)
@@ -437,43 +383,38 @@ func (p *Page) renderMeetingListRow(c *ui.Context, pal theme.Palette, snap pageS
 					parts = append(parts, fmt.Sprintf("%d 待办", openActs))
 				}
 				if len(parts) > 0 {
-					ui.Text(c, strings.Join(parts, " · ")).
-						FontSize(11).
-						TextColor(pal.Subtle).
-						SingleLine().
-						Ellipsis("…")
+					ui.Text(strings.Join(parts, " · ")).
+						Style(s.FontSize(11), s.TextColor(pal.Subtle), s.SingleLine(true), s.Ellipsis("…"))
 				}
 				if hasAudio {
 					if svg := theme.Icon("mic"); svg != nil {
-						ui.Icon(c, svg).FontSize(10).TextColor(pal.Orange)
+						ui.Icon(svg).Style(s.FontSize(10), s.TextColor(pal.Orange))
 					}
 				}
 			})
-			if metaHit.Clicked() {
+			metaHit.OnClick(func() {
 				p.flushDirtyEdits(snap)
 				p.selectMeeting(rec)
-			}
+				p.bump()
+			})
 
 			// Inline 2-step delete confirmation
 			if confirming {
-				ui.Row(c.Key("meeting-del-confirm-row-"+rec.ID)).
-					FillWidth().
-					Padding(5, 6).
-					Gap(6).
-					AlignItems(ui.Center).
-					Radius(6).
-					Background(pal.RedSoft).
+				ui.Row().Key("meeting-del-confirm-row-"+rec.ID).
+					Style(s.Width(s.Fill), s.Padding(5, 6), s.Gap(6), s.Align(s.Center), s.Radius(6), s.Background(pal.RedSoft)).
 					Children(func() {
-						ui.Text(c, "确认删除？").FontSize(11).Bold().TextColor(pal.Red).Grow(1).MinWidth(0)
-						okBtn := dangerButton(c, pal, "meeting-del-ok-"+rec.ID, "trash", "确认删除", false).Height(22).Padding(0, 7)
-						if okBtn.Clicked() {
+						ui.Text("确认删除？").Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(pal.Red), s.Grow(1), s.MinWidth(0))
+						okBtn := dangerButton(pal, "meeting-del-ok-"+rec.ID, "trash", "确认删除", false).Style(s.Height(22), s.Padding(0, 7))
+						okBtn.OnClick(func() {
 							p.confirmDeleteID = ""
+							p.bump()
 							p.deleteMeetingAsync(rec.ID)
-						}
-						cancelBtn := smallGhostButton(c, pal, "meeting-del-cancel-"+rec.ID, "", "取消").Height(22).Padding(0, 7)
-						if cancelBtn.Clicked() {
+						})
+						cancelBtn := smallGhostButton(pal, "meeting-del-cancel-"+rec.ID, "", "取消").Style(s.Height(22), s.Padding(0, 7))
+						cancelBtn.OnClick(func() {
 							p.confirmDeleteID = ""
-						}
+							p.bump()
+						})
 					})
 			}
 		})
@@ -484,7 +425,7 @@ func (p *Page) renameMeetingAsync(rec api.MeetingRecord, newTitle string) {
 	updated := cloneMeetingRecord(rec)
 	updated.Title = newTitle
 	if p.selectedMeetingID == rec.ID {
-		p.editTitle = newTitle
+		p.editTitleSig.Set(newTitle)
 	}
 	if p.client == nil {
 		p.mu.Lock()

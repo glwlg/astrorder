@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -78,7 +79,7 @@ func (v *View) dismissActiveSQLModal() bool {
 	}
 	rt.mu.Unlock()
 	if closed {
-		v.invalidate()
+		v.linkagesRev.Bump()
 	}
 	return closed
 }
@@ -143,7 +144,7 @@ func (v *View) loadRunbookStepSQL(rt *linkageRuntime, snap viewSnapshot, rb *run
 	rb.LoadingSQL[step.RunKey] = true
 	delete(rb.LoadSQLErr, step.RunKey)
 	rt.mu.Unlock()
-	v.invalidate()
+	v.linkagesRev.Bump()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -161,13 +162,13 @@ func (v *View) loadRunbookStepSQL(rt *linkageRuntime, snap viewSnapshot, rb *run
 			delete(rb.LoadSQLErr, step.RunKey)
 		}
 		rt.mu.Unlock()
-		v.invalidate()
+		v.linkagesRev.Notify()
 	}()
 }
 
 // renderSQLConfirmModals renders the centered floating SqlBatchConfirmModal or
 // SqlExecuteConfirmModal inside ui.Overlay (1:1 SqlExecuteConfirmModal.tsx).
-func (v *View) renderSQLConfirmModals(c *ui.Context, p theme.Palette, snap viewSnapshot) {
+func (v *View) renderSQLConfirmModals(p theme.Palette, snap viewSnapshot) {
 	rt := linkagesFor(v)
 	rt.mu.RLock()
 	batchModal := rt.activeBatchModal
@@ -175,21 +176,22 @@ func (v *View) renderSQLConfirmModals(c *ui.Context, p theme.Palette, snap viewS
 	rt.mu.RUnlock()
 
 	if batchModal != nil && len(batchModal.Prepared) > 0 {
-		v.renderSQLBatchConfirmModalOverlay(c, p, rt, snap, batchModal)
+		v.renderSQLBatchConfirmModalOverlay(p, rt, snap, batchModal)
 		return
 	}
 	if singleModal != nil && strings.TrimSpace(singleModal.SQL) != "" {
-		v.renderSQLSingleConfirmModalOverlay(c, p, rt, snap, singleModal)
+		v.renderSQLSingleConfirmModalOverlay(p, rt, snap, singleModal)
 	}
 }
 
 func (v *View) renderSQLBatchConfirmModalOverlay(
-	c *ui.Context,
+
 	p theme.Palette,
 	rt *linkageRuntime,
 	snap viewSnapshot,
 	modal *activeSQLBatchModal,
 ) {
+	c := ui.Current()
 	dbxTargets, _, _ := resolveDBXTargets(rt, snap)
 
 	rt.mu.RLock()
@@ -272,10 +274,11 @@ func (v *View) renderSQLBatchConfirmModalOverlay(
 		}
 		rt.activeBatchModal = nil
 		rt.mu.Unlock()
-		v.invalidate()
+		v.linkagesRev.Bump()
 	}
 
-	winW, winH := c.Size()
+	winSz := c.Size().Get()
+	winW, winH := winSz.Width, winSz.Height
 	modalW := float32(920)
 	if winW > 0 && winW-48 < modalW {
 		modalW = max(340, winW-48)
@@ -285,26 +288,14 @@ func (v *View) renderSQLBatchConfirmModalOverlay(
 		modalMaxH = max(360, winH-48)
 	}
 
-	ui.Overlay(c, func() {
-		scrim := ui.Box(c.Key("sql-batch-modal-scrim")).
-			Fill().
-			Background(ui.RGBA(12, 13, 18, 0.48)).
-			Center().
-			Padding(20)
-		if scrim.OverlayShortcut(0, ui.KeyEscape) {
-			closeModal()
-			return
-		}
+	ui.Overlay(func() {
+		scrim := ui.Box().Key("sql-batch-modal-scrim").
+			Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGBA(12, 13, 18, 0.48)), style.Align(style.Center), style.Justify(style.Center), style.Padding(20)).
+			OverlayShortcut(0, ui.KeyEscape, closeModal)
 
 		scrim.Children(func() {
-			card := ui.Column(c.Key("sql-batch-modal-card")).
-				Width(modalW).
-				MaxHeight(modalMaxH).
-				Radius(14).
-				Background(p.CardBg).
-				Border(1, p.BorderStrong).
-				Shadow(0, 18, 46, -6, ui.RGBA(0, 0, 0, 0.34)).
-				Clip().
+			card := ui.Column().Key("sql-batch-modal-card").
+				Style(style.Width(modalW), style.MaxHeight(modalMaxH), style.Radius(14), style.Background(p.CardBg), style.BorderWidth(1), style.BorderColor(p.BorderStrong), style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 46, Spread: -6, Color: style.RGBA(0, 0, 0, 0.34)}), style.Overflow(style.Clip)).
 				Role(ui.RoleDialog).
 				Label(fmt.Sprintf("确认按序执行 SQL 清单（%d 步）", len(prepared)))
 
@@ -314,125 +305,97 @@ func (v *View) renderSQLBatchConfirmModalOverlay(
 				if isProd || hasDestructive {
 					shieldCol = p.Red
 				}
-				ui.Row(c).
+				ui.Row().
 					Key("sql-batch-modal-header").
-					FillWidth().
-					Padding(14, 18, 12, 18).
-					Gap(8).
-					AlignItems(ui.Center).
-					Shrink(0).
+					Style(style.Width(style.Fill), style.Padding(14, 18, 12, 18), style.Gap(8), style.Align(style.Center), style.NoShrink(true)).
 					Children(func() {
-						ui.Icon(c, sqlModalShieldSVG).FontSize(18).TextColor(shieldCol)
-						ui.Text(c, fmt.Sprintf("确认按序执行 SQL 清单（%d 步）", len(prepared))).
-							FontSize(14.5).
-							FontWeight(700).
-							TextColor(p.Ink).
-							SingleLine()
+						ui.Icon(sqlModalShieldSVG).Style(style.FontSize(18), style.TextColor(shieldCol))
+						ui.Textf("确认按序执行 SQL 清单（%d 步）", len(prepared)).
+							Style(style.FontSize(14.5), style.FontWeight(700), style.TextColor(p.Ink), style.SingleLine(true))
 						if isProd {
-							ui.Box(c).Padding(2, 7).Radius(5).Background(p.RedSoft).Shrink(0).Children(func() {
-								ui.Text(c, "PROD").Font("monospace").FontSize(10.5).FontWeight(700).TextColor(p.Red).NoWrap()
+							ui.Box().Style(style.Padding(2, 7), style.Radius(5), style.Background(p.RedSoft), style.NoShrink(true)).Children(func() {
+								ui.Text("PROD").Style(style.Font("monospace"), style.FontSize(10.5), style.FontWeight(700), style.TextColor(p.Red), style.NoWrap(true))
 							})
 						}
-						ui.Spacer(c)
-						closeBtn := ui.ButtonBase(c.Key("sql-batch-modal-close")).
-							Size(26, 26).
-							Radius(6).
-							AlignItems(ui.Center).
-							Justify(ui.Center).
-							Cursor(ui.CursorPointer).
+						ui.Spacer()
+						closeBtn := ui.ButtonBase().Key("sql-batch-modal-close").
+							Style(
+								style.Width(26),
+								style.Height(26),
+								style.Radius(6),
+								style.Align(style.Center),
+								style.Justify(style.Center),
+								style.Cursor(style.CursorPointer),
+								style.Hover(style.Background(p.CardHover)),
+							).
 							Label("关闭弹窗").
 							Tooltip("关闭")
-						if closeBtn.Hovered() {
-							closeBtn.Background(p.CardHover)
-						}
 						closeBtn.Children(func() {
-							svgIcon(c, "x", 14, p.Muted)
+							svgIcon("x", 14, p.Muted)
 						})
-						if closeBtn.Clicked() {
+						closeBtn.OnClick(func() {
 							closeModal()
-						}
+						})
 					})
 
 				// 2. Main Modal Body (top metadata + scrollable accordion step list)
-				ui.Column(c).
-					Grow(1).
-					FillWidth().
-					MinHeight(0).
-					Padding(0, 18, 12, 18).
-					Gap(10).
+				ui.Column().
+					Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.Padding(0, 18, 12, 18), style.Gap(10)).
 					Children(func() {
 						// PROD Protection Banner
 						if isProd {
-							ui.Row(c).
+							ui.Row().
 								Key("sql-batch-prod-banner").
-								FillWidth().
-								Padding(9, 12).
-								Gap(8).
-								AlignItems(ui.Center).
-								Radius(9).
-								Background(p.RedSoft).
-								Border(1, p.Red.Alpha(0.45)).
-								Shrink(0).
+								Style(style.Width(style.Fill), style.Padding(9, 12), style.Gap(8), style.Align(style.Center), style.Radius(9), style.Background(p.RedSoft), style.BorderWidth(1), style.BorderColor(p.Red.Alpha(0.45)), style.NoShrink(true)).
 								Children(func() {
-									svgIcon(c, "alert-triangle", 15, p.Red)
-									ui.Text(c, fmt.Sprintf("生产环境保护：当前目标标记为 PROD，以下 %d 步 SQL 将按顺序依次在生产库执行，任一步骤失败会立即中止后续步骤。", len(prepared))).
-										FontSize(12).
-										FontWeight(550).
-										TextColor(p.Red).
-										Wrap().
-										Grow(1).
-										MinWidth(0)
+									svgIcon("alert-triangle", 15, p.Red)
+									ui.Textf("生产环境保护：当前目标标记为 PROD，以下 %d 步 SQL 将按顺序依次在生产库执行，任一步骤失败会立即中止后续步骤。", len(prepared)).
+										Style(style.FontSize(12), style.FontWeight(550), style.TextColor(p.Red), style.Grow(1), style.MinWidth(0))
 								})
 						}
 
 						// Target DB selector row + summary badges
-						ui.Row(c).
-							FillWidth().
-							Wrap().
-							Gap(10).
-							AlignItems(ui.End).
-							Justify(ui.SpaceBetween).
-							Shrink(0).
+						ui.Row().
+							Style(style.Width(style.Fill), style.Wrap(true), style.Gap(10), style.Align(style.End), style.Justify(style.SpaceBetween), style.NoShrink(true)).
 							Children(func() {
-								ui.Column(c).Grow(1).MinWidth(260).Gap(4).Children(func() {
-									ui.Text(c, "目标数据库").FontSize(12).FontWeight(650).TextColor(p.Ink).SingleLine()
+								ui.Column().Style(style.Grow(1), style.MinWidth(260), style.Gap(4)).Children(func() {
+									ui.Text("目标数据库").Style(style.FontSize(12), style.FontWeight(650), style.TextColor(p.Ink), style.SingleLine(true))
 									curDisp := target.FormatLabel()
 									if target.IsProd {
 										curDisp += " [PROD]"
 									}
 									if len(dbxTargets) > 1 {
-										trig := ui.Row(c.Key("sql-batch-tgt-trigger")).
-											FillWidth().
-											Height(34).
-											Padding(0, 11).
-											Gap(8).
-											AlignItems(ui.Center).
-											Radius(8).
-											Background(p.CardBg).
-											Border(1, condModalColor(targetMenuOpen, p.Orange, p.BorderStrong)).
-											Cursor(ui.CursorPointer).
-											Label("切换目标数据库")
-										if trig.Hovered() && !targetMenuOpen {
-											trig.Background(p.CardHover)
+										trigStyle := []style.Attr{
+											style.Width(style.Fill),
+											style.Height(34),
+											style.Padding(0, 11),
+											style.Gap(8),
+											style.Align(style.Center),
+											style.Radius(8),
+											style.Background(p.CardBg),
+											style.BorderWidth(1),
+											style.BorderColor(condModalColor(targetMenuOpen, p.Orange, p.BorderStrong)),
+											style.Cursor(style.CursorPointer),
 										}
+										if !targetMenuOpen {
+											trigStyle = append(trigStyle, style.Hover(style.Background(p.CardHover)))
+										}
+										trig := ui.Row().Key("sql-batch-tgt-trigger").
+											Style(trigStyle...).
+											Label("切换目标数据库")
 										trig.Children(func() {
-											ui.Text(c, curDisp).FontSize(12.5).TextColor(p.Ink).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
-											svgIcon(c, condModalString(targetMenuOpen, "chevron-up", "chevron-down"), 13, p.Muted)
+											ui.Text(curDisp).Style(style.FontSize(12.5), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+											svgIcon(condModalString(targetMenuOpen, "chevron-up", "chevron-down"), 13, p.Muted)
 										})
-										if trig.Clicked() {
+										trig.OnClick(func() {
 											rt.mu.Lock()
 											modal.TargetMenuOpen = !modal.TargetMenuOpen
 											rt.mu.Unlock()
-											v.invalidate()
-										}
+											v.linkagesRev.Bump()
+										})
 										if targetMenuOpen {
-											ui.Column(c.Key("sql-batch-tgt-menu")).
-												FillWidth().
-												Padding(4).
-												Gap(2).
-												Radius(8).
-												Background(p.CardBg).
-												Border(1, p.BorderStrong).
+											ui.Column().Key("sql-batch-tgt-menu").
+												Style(style.Width(style.Fill), style.Padding(4), style.Gap(2), style.Radius(8), style.Background(p.CardBg), style.BorderWidth(1), style.BorderColor(p.BorderStrong)).
 												Children(func() {
 													for _, t := range dbxTargets {
 														t := t
@@ -441,33 +404,31 @@ func (v *View) renderSQLBatchConfirmModalOverlay(
 														if t.IsProd {
 															optLbl += " [PROD]"
 														}
-														opt := ui.Row(c.Key("sql-batch-tgt-opt-"+t.ID)).
-															FillWidth().
-															Padding(6, 10).
-															Gap(6).
-															AlignItems(ui.Center).
-															Radius(6).
-															Background(condModalColor(sel, p.SelectedBg, ui.Transparent)).
-															Cursor(ui.CursorPointer).
-															Label(optLbl)
-														if !sel && opt.Hovered() {
-															opt.Background(p.CardHover)
+														optStyle := []style.Attr{
+															style.Width(style.Fill),
+															style.Padding(6, 10),
+															style.Gap(6),
+															style.Align(style.Center),
+															style.Radius(6),
+															style.Background(condModalColor(sel, p.SelectedBg, style.Transparent)),
+															style.Cursor(style.CursorPointer),
 														}
+														if !sel {
+															optStyle = append(optStyle, style.Hover(style.Background(p.CardHover)))
+														}
+														opt := ui.Row().Key("sql-batch-tgt-opt-" + t.ID).
+															Style(optStyle...).
+															Label(optLbl)
 														opt.Children(func() {
-															svgIcon(c, "database", 12.5, condModalColor(t.IsProd, p.Red, p.Muted))
-															ui.Text(c, optLbl).
-																FontSize(12).
-																FontWeight(condModalWeight(sel, 650, 500)).
-																TextColor(condModalColor(t.IsProd, p.Red, p.Ink)).
-																SingleLine().
-																Ellipsis("…").
-																Grow(1).
-																MinWidth(0)
+															svgIcon("database", 12.5, condModalColor(t.IsProd, p.Red, p.Muted))
+															ui.Text(optLbl).
+																Style(style.FontSize(12), style.FontWeight(style.Weight(
+																	condModalWeight(sel, 650, 500))), style.TextColor(condModalColor(t.IsProd, p.Red, p.Ink)), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 															if sel {
-																svgIcon(c, "check", 12, p.Orange)
+																svgIcon("check", 12, p.Orange)
 															}
 														})
-														if opt.Clicked() {
+														opt.OnClick(func() {
 															rt.mu.Lock()
 															rt.dbxTargetOverride[snap.SessionKey] = t.ID
 															modal.Target = t
@@ -476,36 +437,36 @@ func (v *View) renderSQLBatchConfirmModalOverlay(
 																rb.BatchConfirm.Target = t
 															}
 															rt.mu.Unlock()
-															v.invalidate()
-														}
+															v.linkagesRev.Bump()
+														})
 													}
 												})
 										}
 									} else {
-										ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(4, 0).Children(func() {
-											svgIcon(c, "database", 14, condModalColor(isProd, p.Red, p.Blue))
-											ui.Text(c, curDisp).FontSize(12.5).FontWeight(650).TextColor(p.Ink).SingleLine()
+										ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Padding(4, 0)).Children(func() {
+											svgIcon("database", 14, condModalColor(isProd, p.Red, p.Blue))
+											ui.Text(curDisp).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(p.Ink), style.SingleLine(true))
 										})
 									}
 								})
 
-								ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Padding(0, 0, 4, 0).Children(func() {
+								ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true), style.Padding(0, 0, 4, 0)).Children(func() {
 									if len(writeSteps) > 0 {
 										wBg, wInk := p.AmberSoft, p.Amber
 										if hasDestructive {
 											wBg, wInk = p.RedSoft, p.Red
 										}
-										ui.Box(c).Padding(3, 8).Radius(6).Background(wBg).Shrink(0).Children(func() {
-											ui.Text(c, fmt.Sprintf("写/DDL %d 步", len(writeSteps))).FontSize(11).FontWeight(650).TextColor(wInk).NoWrap()
+										ui.Box().Style(style.Padding(3, 8), style.Radius(6), style.Background(wBg), style.NoShrink(true)).Children(func() {
+											ui.Textf("写/DDL %d 步", len(writeSteps)).Style(style.FontSize(11), style.FontWeight(650), style.TextColor(wInk), style.NoWrap(true))
 										})
 									}
 									if readOnlyCount > 0 {
-										ui.Box(c).Padding(3, 8).Radius(6).Background(p.EmeraldSoft).Shrink(0).Children(func() {
-											ui.Text(c, fmt.Sprintf("只读 %d 步", readOnlyCount)).FontSize(11).FontWeight(650).TextColor(p.Emerald).NoWrap()
+										ui.Box().Style(style.Padding(3, 8), style.Radius(6), style.Background(p.EmeraldSoft), style.NoShrink(true)).Children(func() {
+											ui.Textf("只读 %d 步", readOnlyCount).Style(style.FontSize(11), style.FontWeight(650), style.TextColor(p.Emerald), style.NoWrap(true))
 										})
 									}
-									ui.Box(c).Padding(3, 8).Radius(6).Background(p.WellBg).Border(1, p.Border).Shrink(0).Children(func() {
-										ui.Text(c, "遇错立即中止").FontSize(11).FontWeight(550).TextColor(p.Muted).NoWrap()
+									ui.Box().Style(style.Padding(3, 8), style.Radius(6), style.Background(p.WellBg), style.BorderWidth(1), style.BorderColor(p.Border), style.NoShrink(true)).Children(func() {
+										ui.Text("遇错立即中止").Style(style.FontSize(11), style.FontWeight(550), style.TextColor(p.Muted), style.NoWrap(true))
 									})
 								})
 							})
@@ -516,81 +477,69 @@ func (v *View) renderSQLBatchConfirmModalOverlay(
 							if hasDestructive || isProd {
 								aBg, aBd, aIcon = p.WellBg, p.Border, p.Red
 							}
-							ui.Row(c).
+							ui.Row().
 								Key("sql-batch-write-summary").
-								FillWidth().
-								Padding(9, 12).
-								Gap(8).
-								AlignItems(ui.Center).
-								Radius(9).
-								Background(aBg).
-								Border(1, aBd).
-								Shrink(0).
+								Style(style.Width(style.Fill), style.Padding(9, 12), style.Gap(8), style.Align(style.Center), style.Radius(9), style.Background(aBg), style.BorderWidth(1), style.BorderColor(aBd), style.NoShrink(true)).
 								Children(func() {
-									svgIcon(c, "alert-triangle", 15, aIcon)
-									ui.Text(c, writeSummaryText).FontSize(12).TextColor(p.Ink).Wrap().Grow(1).MinWidth(0)
+									svgIcon("alert-triangle", 15, aIcon)
+									ui.Text(writeSummaryText).Style(style.FontSize(12), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0))
 								})
 						}
 
 						// Accordion Toolbar: 点击步骤展开核对完整 SQL（已展开 K / N）  [恢复已移除 (M)]  [全部展开 / 全部收起]
-						ui.Row(c).
+						ui.Row().
 							Key("sql-batch-step-toolbar").
-							FillWidth().
-							AlignItems(ui.Center).
-							Justify(ui.SpaceBetween).
-							Gap(8).
-							Shrink(0).
+							Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8), style.NoShrink(true)).
 							Children(func() {
-								ui.Text(c, fmt.Sprintf("点击步骤展开核对完整 SQL（已展开 %d / %d）", expandedCount, len(prepared))).
-									FontSize(12).
-									TextColor(p.Muted).
-									SingleLine()
-								ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+								ui.Textf("点击步骤展开核对完整 SQL（已展开 %d / %d）", expandedCount, len(prepared)).
+									Style(style.FontSize(12), style.TextColor(p.Muted), style.SingleLine(true))
+								ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 									if len(removedSteps) > 0 {
 										restoreLbl := fmt.Sprintf("恢复已移除 (%d)", len(removedSteps))
-										restoreBtn := ui.Row(c.Key("sql-batch-restore-removed")).
-											Padding(3, 8).
-											Gap(4).
-											AlignItems(ui.Center).
-											Radius(6).
-											Background(p.WellBg).
-											Border(1, p.Border).
-											Cursor(ui.CursorPointer).
+										restoreBtn := ui.Row().Key("sql-batch-restore-removed").
+											Style(
+												style.Padding(3, 8),
+												style.Gap(4),
+												style.Align(style.Center),
+												style.Radius(6),
+												style.Background(p.WellBg),
+												style.BorderWidth(1),
+												style.BorderColor(p.Border),
+												style.Cursor(style.CursorPointer),
+												style.Hover(style.Background(p.CardHover), style.BorderColor(p.BorderStrong)),
+											).
 											Role(ui.RoleButton).
 											Label(restoreLbl).
 											Tooltip("恢复本次已移除的 SQL 步骤")
-										if restoreBtn.Hovered() {
-											restoreBtn.Background(p.CardHover).Border(1, p.BorderStrong)
-										}
 										restoreBtn.Children(func() {
-											svgIcon(c, "refresh", 11.5, p.Muted)
-											ui.Text(c, restoreLbl).FontSize(11.5).FontWeight(550).TextColor(p.Ink).NoWrap()
+											svgIcon("refresh", 11.5, p.Muted)
+											ui.Text(restoreLbl).Style(style.FontSize(11.5), style.FontWeight(550), style.TextColor(p.Ink), style.NoWrap(true))
 										})
-										if restoreBtn.Clicked() {
+										restoreBtn.OnClick(func() {
 											rt.mu.Lock()
 											modal.RemovedKeys = make(map[string]bool)
 											rt.mu.Unlock()
-											v.invalidate()
-										}
+											v.linkagesRev.Bump()
+										})
 									}
 									if len(prepared) > 0 {
 										toggleLbl := "全部展开"
 										if allExpanded {
 											toggleLbl = "全部收起"
 										}
-										togAll := ui.Row(c.Key("sql-batch-toggle-all")).
-											Padding(4, 8).
-											Radius(6).
-											Cursor(ui.CursorPointer).
+										togAll := ui.Row().Key("sql-batch-toggle-all").
+											Style(
+												style.Padding(4, 8),
+												style.Radius(6),
+												style.Cursor(style.CursorPointer),
+												style.Hover(style.Background(p.CardHover)),
+											).
 											Role(ui.RoleButton).
 											Label(toggleLbl)
-										if togAll.Hovered() {
-											togAll.Background(p.CardHover)
-										}
 										togAll.Children(func() {
-											ui.Text(c, toggleLbl).FontSize(12).FontWeight(650).TextColor(p.Ink).NoWrap()
+											ui.Text(toggleLbl).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(p.Ink), style.NoWrap(true))
 										})
-										if togAll.Clicked() {
+										togAll.OnClick(func() {
 											nextVal := !allExpanded
 											rt.mu.Lock()
 											if modal.ExpandedOverrides == nil {
@@ -600,34 +549,26 @@ func (v *View) renderSQLBatchConfirmModalOverlay(
 												modal.ExpandedOverrides[ps.Step.RunKey] = nextVal
 											}
 											rt.mu.Unlock()
-											v.invalidate()
-										}
+											v.linkagesRev.Bump()
+										})
 									}
 								})
 							})
 
 						// Scrollable Accordion Step List
-						ui.Scroll(c.Key("sql-batch-step-list-scroll")).
-							Grow(1).
-							FillWidth().
-							MinHeight(0).
+						ui.ScrollView().Key("sql-batch-step-list-scroll").
+							Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
 							Children(func() {
 								if len(prepared) == 0 {
-									ui.Column(c).
-										WidthPercent(100).
-										Padding(28, 16).
-										Gap(8).
-										Center().
-										Radius(9).
-										Background(p.WellBg).
-										Border(1, p.Border).
+									ui.Column().
+										Style(style.Width(style.Percent(100)), style.Padding(28, 16), style.Gap(8), style.Align(style.Center), style.Justify(style.Center), style.Radius(9), style.Background(p.WellBg), style.BorderWidth(1), style.BorderColor(p.Border)).
 										Children(func() {
-											ui.Text(c, "已移除全部待执行步骤").FontSize(13).FontWeight(650).TextColor(p.Ink)
-											ui.Text(c, "可点击上方「恢复已移除」重新纳入执行，或直接取消本次操作。").FontSize(11.5).TextColor(p.Muted)
+											ui.Text("已移除全部待执行步骤").Style(style.FontSize(13), style.FontWeight(650), style.TextColor(p.Ink))
+											ui.Text("可点击上方「恢复已移除」重新纳入执行，或直接取消本次操作。").Style(style.FontSize(11.5), style.TextColor(p.Muted))
 										})
 									return
 								}
-								ui.Column(c).WidthPercent(100).MinWidth(0).Gap(8).Padding(0, 2, 4, 0).Children(func() {
+								ui.Column().Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Gap(8), style.Padding(0, 2, 4, 0)).Children(func() {
 									for _, ps := range prepared {
 										ps := ps
 										isDestructive := ps.Class.RiskLevel == "destructive"
@@ -644,110 +585,91 @@ func (v *View) renderSQLBatchConfirmModalOverlay(
 											riskLbl, riskBg, riskInk = "写/DDL", p.AmberSoft, p.Amber
 										}
 
-										ui.Row(c.Key("sql-batch-item-"+ps.Step.RunKey)).
-											WidthPercent(100).
-											MinWidth(0).
-											Radius(9).
-											Background(p.CardBg).
-											Border(1, condModalColor(expanded, p.BorderStrong, p.Border)).
-											Clip().
+										ui.Row().Key("sql-batch-item-"+ps.Step.RunKey).
+											Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Radius(9), style.Background(p.CardBg), style.BorderWidth(1), style.BorderColor(condModalColor(expanded, p.BorderStrong, p.Border)), style.Overflow(style.Clip)).
 											Children(func() {
 												// 3px tone rail on left edge matching .sql-batch-step-item.is-destructive / is-write / is-readonly
-												ui.Box(c).Width(3).FillHeight().Background(accentCol).Shrink(0)
+												ui.Box().Style(style.Width(3), style.Height(style.Fill), style.Background(accentCol), style.NoShrink(true))
 
-												ui.Column(c).Grow(1).MinWidth(0).Children(func() {
+												ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
 													// Header row: left clickable expand area + sibling right "×" remove button
-													hdrBar := ui.Row(c.Key("sql-batch-hdrbar-"+ps.Step.RunKey)).
-														FillWidth().
-														Padding(0, 6, 0, 0).
-														Gap(4).
-														AlignItems(ui.Center).
-														Background(condModalColor(expanded, p.WellBg.Alpha(0.75), p.WellBg.Alpha(0.45)))
+													hdrBar := ui.Row().Key("sql-batch-hdrbar-"+ps.Step.RunKey).
+														Style(style.Width(style.Fill), style.Padding(0, 6, 0, 0), style.Gap(4), style.Align(style.Center), style.Background(condModalColor(expanded, p.WellBg.Alpha(0.75), p.WellBg.Alpha(0.45))))
 
 													hdrBar.Children(func() {
-														hdr := ui.Row(c.Key("sql-batch-hdr-"+ps.Step.RunKey)).
-															Grow(1).
-															MinWidth(0).
-															Padding(9, 8, 9, 12).
-															Gap(7).
-															AlignItems(ui.Center).
-															Cursor(ui.CursorPointer).
+														hdr := ui.Row().Key("sql-batch-hdr-"+ps.Step.RunKey).
+															Style(
+																style.Grow(1),
+																style.MinWidth(0),
+																style.Padding(9, 8, 9, 12),
+																style.Gap(7),
+																style.Align(style.Center),
+																style.Cursor(style.CursorPointer),
+																style.Hover(style.Background(p.WellBg)),
+															).
 															Role(ui.RoleButton).
 															Label(fmt.Sprintf("#%d %s", ps.Step.Order, ps.Step.Label))
-														if hdr.Hovered() {
-															hdr.Background(p.WellBg)
-														}
 														hdr.Children(func() {
-															svgIcon(c, condModalString(expanded, "chevron-down", "chevron-right"), 13, p.Muted)
-															ui.Text(c, fmt.Sprintf("#%d", ps.Step.Order)).
-																Font("monospace").
-																FontSize(12).
-																FontWeight(700).
-																TextColor(p.Muted).
-																NoWrap().
-																Shrink(0)
+															svgIcon(condModalString(expanded, "chevron-down", "chevron-right"), 13, p.Muted)
+															ui.Textf("#%d", ps.Step.Order).
+																Style(style.Font("monospace"), style.FontSize(12), style.FontWeight(700), style.TextColor(p.Muted), style.NoWrap(true), style.NoShrink(true))
 															if ps.Step.Kind == "file" {
-																svgIcon(c, "file-code", 13.5, p.Muted)
+																svgIcon("file-code", 13.5, p.Muted)
 															} else {
-																svgIcon(c, "code", 13.5, p.Muted)
+																svgIcon("code", 13.5, p.Muted)
 															}
-															ui.Text(c, ps.Step.Label).
-																Font("monospace").
-																FontSize(12.5).
-																FontWeight(650).
-																TextColor(p.Ink).
-																SingleLine().
-																Ellipsis("…").
-																Shrink(1).
-																MinWidth(0)
+															ui.Text(ps.Step.Label).
+																Style(style.Font("monospace"), style.FontSize(12.5), style.FontWeight(650), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
 															if ps.Step.Subtitle != "" {
-																ui.Text(c, ps.Step.Subtitle).
-																	Font("monospace").
-																	FontSize(11).
-																	TextColor(p.Subtle).
-																	SingleLine().
-																	Ellipsis("…").
-																	Grow(1).
-																	MinWidth(0)
+																ui.Text(ps.Step.Subtitle).
+																	Style(style.Font("monospace"), style.FontSize(11), style.TextColor(p.Subtle), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 															} else {
-																ui.Spacer(c)
+																ui.Spacer()
 															}
-															ui.Box(c).Padding(2, 7).Radius(5).Background(riskBg).Shrink(0).Children(func() {
-																ui.Text(c, riskLbl).FontSize(10.5).FontWeight(650).TextColor(riskInk).NoWrap()
+															ui.Box().Style(style.Padding(2, 7), style.Radius(5), style.Background(riskBg), style.NoShrink(true)).Children(func() {
+																ui.Text(riskLbl).Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(riskInk), style.NoWrap(true))
 															})
-															ui.Box(c).MinWidth(44).Padding(2, 7).Radius(5).Center().Background(p.CardBg).Border(1, p.Border).Shrink(0).Children(func() {
-																ui.Text(c, fmt.Sprintf("%d 条", ps.Class.StatementCount)).Font("monospace").FontSize(10.5).FontWeight(550).TextColor(p.Muted).NoWrap()
+															ui.Box().Style(style.MinWidth(44), style.Padding(2, 7), style.Radius(5), style.Align(style.Center), style.Justify(style.Center), style.Background(p.CardBg), style.BorderWidth(1), style.BorderColor(p.Border), style.NoShrink(true)).Children(func() {
+																ui.Textf("%d 条", ps.Class.StatementCount).Style(style.Font("monospace"), style.FontSize(10.5), style.FontWeight(550), style.TextColor(p.Muted), style.NoWrap(true))
 															})
 														})
-														if hdr.Clicked() {
+														hdr.OnClick(func() {
 															rt.mu.Lock()
 															if modal.ExpandedOverrides == nil {
 																modal.ExpandedOverrides = make(map[string]bool)
 															}
 															modal.ExpandedOverrides[ps.Step.RunKey] = !expanded
 															rt.mu.Unlock()
-															v.invalidate()
-														}
+															v.linkagesRev.Bump()
+														})
 
 														// Right sibling "×" button to exclude this SQL step from execution
-														rmBtn := ui.ButtonBase(c.Key("sql-batch-rm-"+ps.Step.RunKey)).
-															Size(24, 24).
-															Radius(6).
-															AlignItems(ui.Center).
-															Justify(ui.Center).
-															Cursor(ui.CursorPointer).
+														rmBtn := ui.ButtonBase().Key("sql-batch-rm-"+ps.Step.RunKey).
+															Group().
+															Style(
+																style.Width(24),
+																style.Height(24),
+																style.Radius(6),
+																style.Align(style.Center),
+																style.Justify(style.Center),
+																style.Cursor(style.CursorPointer),
+																style.NoShrink(true),
+																style.Hover(style.Background(p.RedSoft)),
+															).
 															Label(fmt.Sprintf("移除步骤 #%d %s", ps.Step.Order, ps.Step.Label)).
-															Tooltip("移除此步骤（本次不执行）").
-															Shrink(0)
-														rmCol := p.Subtle
-														if rmBtn.Hovered() {
-															rmBtn.Background(p.RedSoft)
-															rmCol = p.Red
-														}
+															Tooltip("移除此步骤（本次不执行）")
 														rmBtn.Children(func() {
-															svgIcon(c, "x", 13, rmCol)
+															if svg := theme.Icon("x"); svg != nil {
+																ui.Icon(svg).Style(
+																	style.Width(13),
+																	style.Height(13),
+																	style.TextColor(p.Subtle),
+																	style.GroupHover(style.TextColor(p.Red)),
+																	style.NoShrink(true),
+																)
+															}
 														})
-														if rmBtn.Clicked() {
+														rmBtn.OnClick(func() {
 															rt.mu.Lock()
 															if modal.RemovedKeys == nil {
 																modal.RemovedKeys = make(map[string]bool)
@@ -755,27 +677,21 @@ func (v *View) renderSQLBatchConfirmModalOverlay(
 															modal.RemovedKeys[ps.Step.RunKey] = true
 															delete(modal.ExpandedOverrides, ps.Step.RunKey)
 															rt.mu.Unlock()
-															v.invalidate()
-														}
+															v.linkagesRev.Bump()
+														})
 													})
 
 													if expanded {
 														if len(ps.Class.Warnings) > 0 {
-															ui.Box(c).
-																FillWidth().
-																Padding(6, 12).
-																Background(condModalColor(isDestructive, p.RedSoft.Alpha(0.7), p.AmberSoft.Alpha(0.65))).
-																BorderWidth(1, 0, 0, 0).
-																BorderColor(p.Border).
+															ui.Box().
+																Style(style.Width(style.Fill), style.Padding(6, 12), style.Background(condModalColor(isDestructive, p.RedSoft.Alpha(0.7), p.AmberSoft.Alpha(0.65))), style.BorderColor(p.Border), style.BorderWidth(1, 0, 0, 0)).
 																Children(func() {
-																	ui.Text(c, strings.Join(ps.Class.Warnings, "；")).
-																		FontSize(11.5).
-																		FontWeight(550).
-																		TextColor(condModalColor(isDestructive, p.Red, p.Amber)).
-																		Wrap()
+																	ui.Text(strings.Join(ps.Class.Warnings, "；")).
+																		Style(style.FontSize(11.5), style.FontWeight(550), style.TextColor(condModalColor(isDestructive, p.Red, p.Amber)))
+
 																})
 														}
-														renderSQLCodePreview(c, p, "sql-batch-code-"+msgID+"-"+ps.Step.RunKey, ps.SQL, 500, 260)
+														renderSQLCodePreview(p, "sql-batch-code-"+msgID+"-"+ps.Step.RunKey, ps.SQL, 500, 260)
 													}
 												})
 											})
@@ -785,36 +701,30 @@ func (v *View) renderSQLBatchConfirmModalOverlay(
 					})
 
 				// 3. Modal Footer Bar
-				ui.Row(c).
+				ui.Row().
 					Key("sql-batch-modal-footer").
-					FillWidth().
-					Padding(10, 18, 14, 18).
-					Gap(8).
-					AlignItems(ui.Center).
-					Justify(ui.End).
-					BorderWidth(1, 0, 0, 0).
-					BorderColor(p.Border).
-					Shrink(0).
+					Style(style.Width(style.Fill), style.Padding(10, 18, 14, 18), style.Gap(8), style.Align(style.Center), style.Justify(style.End), style.BorderColor(p.Border), style.NoShrink(true), style.BorderWidth(1, 0, 0, 0)).
 					Children(func() {
-						cancelBtn := ui.Row(c.Key("sql-batch-modal-cancel")).
-							Height(34).
-							Padding(0, 14).
-							AlignItems(ui.Center).
-							Radius(8).
-							Background(p.CardBg).
-							Border(1, p.Border).
-							Cursor(ui.CursorPointer).
+						cancelBtn := ui.Row().Key("sql-batch-modal-cancel").
+							Style(
+								style.Height(34),
+								style.Padding(0, 14),
+								style.Align(style.Center),
+								style.Radius(8),
+								style.Background(p.CardBg),
+								style.BorderWidth(1),
+								style.BorderColor(p.Border),
+								style.Cursor(style.CursorPointer),
+								style.Hover(style.Background(p.CardHover)),
+							).
 							Role(ui.RoleButton).
 							Label("取消")
-						if cancelBtn.Hovered() {
-							cancelBtn.Background(p.CardHover)
-						}
 						cancelBtn.Children(func() {
-							ui.Text(c, "取消").FontSize(12.5).FontWeight(600).TextColor(p.Ink).NoWrap()
+							ui.Text("取消").Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(p.Ink), style.NoWrap(true))
 						})
-						if cancelBtn.Clicked() {
+						cancelBtn.OnClick(func() {
 							closeModal()
-						}
+						})
 
 						confirmDisabled := executing || len(prepared) == 0
 						confirmLbl := fmt.Sprintf("确认按序执行 (%d 步)", len(prepared))
@@ -828,31 +738,34 @@ func (v *View) renderSQLBatchConfirmModalOverlay(
 						if confirmDisabled {
 							confirmBg = p.WellBg
 						}
-						confirmInk := ui.Hex("#FFFFFF")
+						confirmInk := style.Hex("#FFFFFF")
 						if confirmDisabled {
 							confirmInk = p.Subtle
 						}
-						okBtn := ui.Row(c.Key("sql-batch-modal-confirm")).
-							Height(34).
-							Padding(0, 16).
-							Gap(6).
-							AlignItems(ui.Center).
-							Radius(8).
-							Background(confirmBg).
+						okStyle := []style.Attr{
+							style.Height(34),
+							style.Padding(0, 16),
+							style.Gap(6),
+							style.Align(style.Center),
+							style.Radius(8),
+							style.Background(confirmBg),
+						}
+						if !confirmDisabled {
+							okStyle = append(okStyle, style.Cursor(style.CursorPointer), style.Hover(style.Background(confirmBg.Alpha(0.9))))
+						}
+						okBtn := ui.Row().Key("sql-batch-modal-confirm").
+							Style(okStyle...).
 							Disabled(confirmDisabled).
 							Role(ui.RoleButton).
 							Label(confirmLbl)
-						if !confirmDisabled {
-							okBtn.Cursor(ui.CursorPointer)
-							if okBtn.Hovered() {
-								okBtn.Background(confirmBg.Alpha(0.9))
-							}
-						}
 						okBtn.Children(func() {
-							ui.Icon(c, sqlModalPlaySVG).FontSize(13.5).TextColor(confirmInk)
-							ui.Text(c, confirmLbl).FontSize(12.5).FontWeight(650).TextColor(confirmInk).NoWrap()
+							ui.Icon(sqlModalPlaySVG).Style(style.FontSize(13.5), style.TextColor(confirmInk))
+							ui.Text(confirmLbl).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(confirmInk), style.NoWrap(true))
 						})
-						if okBtn.Clicked() && !confirmDisabled {
+						okBtn.OnClick(func() {
+							if confirmDisabled {
+								return
+							}
 							tCopy := target
 							prepCopy := append([]preparedPipelineStep(nil), prepared...)
 							removedCopySlice := append([]preparedPipelineStep(nil), removedSteps...)
@@ -870,8 +783,9 @@ func (v *View) renderSQLBatchConfirmModalOverlay(
 							}
 							rt.activeBatchModal = nil
 							rt.mu.Unlock()
+							v.linkagesRev.Bump()
 							go v.executeSQLRunbookPipeline(rt, modalSnap, rb, msgID, scopeKey, tCopy, prepCopy, true)
-						}
+						})
 					})
 			})
 		})
@@ -879,12 +793,13 @@ func (v *View) renderSQLBatchConfirmModalOverlay(
 }
 
 func (v *View) renderSQLSingleConfirmModalOverlay(
-	c *ui.Context,
+
 	p theme.Palette,
 	rt *linkageRuntime,
 	snap viewSnapshot,
 	modal *activeSQLSingleModal,
 ) {
+	c := ui.Current()
 	dbxTargets, _, _ := resolveDBXTargets(rt, snap)
 
 	rt.mu.RLock()
@@ -923,10 +838,11 @@ func (v *View) renderSQLSingleConfirmModalOverlay(
 		delete(rt.dbxPendingConfirm, runKey)
 		rt.activeSingleModal = nil
 		rt.mu.Unlock()
-		v.invalidate()
+		v.linkagesRev.Bump()
 	}
 
-	winW, winH := c.Size()
+	winSz := c.Size().Get()
+	winW, winH := winSz.Width, winSz.Height
 	modalW := float32(900)
 	if winW > 0 && winW-48 < modalW {
 		modalW = max(340, winW-48)
@@ -938,26 +854,14 @@ func (v *View) renderSQLSingleConfirmModalOverlay(
 
 	lineCount := strings.Count(strings.TrimRight(strings.ReplaceAll(sqlText, "\r\n", "\n"), "\n"), "\n") + 1
 
-	ui.Overlay(c, func() {
-		scrim := ui.Box(c.Key("sql-single-modal-scrim")).
-			Fill().
-			Background(ui.RGBA(12, 13, 18, 0.48)).
-			Center().
-			Padding(20)
-		if scrim.OverlayShortcut(0, ui.KeyEscape) {
-			closeModal()
-			return
-		}
+	ui.Overlay(func() {
+		scrim := ui.Box().Key("sql-single-modal-scrim").
+			Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGBA(12, 13, 18, 0.48)), style.Align(style.Center), style.Justify(style.Center), style.Padding(20)).
+			OverlayShortcut(0, ui.KeyEscape, closeModal)
 
 		scrim.Children(func() {
-			card := ui.Column(c.Key("sql-single-modal-card")).
-				Width(modalW).
-				MaxHeight(modalMaxH).
-				Radius(14).
-				Background(p.CardBg).
-				Border(1, p.BorderStrong).
-				Shadow(0, 18, 46, -6, ui.RGBA(0, 0, 0, 0.34)).
-				Clip().
+			card := ui.Column().Key("sql-single-modal-card").
+				Style(style.Width(modalW), style.MaxHeight(modalMaxH), style.Radius(14), style.Background(p.CardBg), style.BorderWidth(1), style.BorderColor(p.BorderStrong), style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 46, Spread: -6, Color: style.RGBA(0, 0, 0, 0.34)}), style.Overflow(style.Clip)).
 				Role(ui.RoleDialog).
 				Label("确认执行 SQL")
 
@@ -967,110 +871,90 @@ func (v *View) renderSQLSingleConfirmModalOverlay(
 				if isProd || isDestructive {
 					shieldCol = p.Red
 				}
-				ui.Row(c).
-					FillWidth().
-					Padding(14, 18, 12, 18).
-					Gap(8).
-					AlignItems(ui.Center).
-					Shrink(0).
+				ui.Row().
+					Style(style.Width(style.Fill), style.Padding(14, 18, 12, 18), style.Gap(8), style.Align(style.Center), style.NoShrink(true)).
 					Children(func() {
-						ui.Icon(c, sqlModalShieldSVG).FontSize(18).TextColor(shieldCol)
-						ui.Text(c, "确认执行 SQL").FontSize(14.5).FontWeight(700).TextColor(p.Ink).SingleLine()
+						ui.Icon(sqlModalShieldSVG).Style(style.FontSize(18), style.TextColor(shieldCol))
+						ui.Text("确认执行 SQL").Style(style.FontSize(14.5), style.FontWeight(700), style.TextColor(p.Ink), style.SingleLine(true))
 						if isProd {
-							ui.Box(c).Padding(2, 7).Radius(5).Background(p.RedSoft).Shrink(0).Children(func() {
-								ui.Text(c, "PROD").Font("monospace").FontSize(10.5).FontWeight(700).TextColor(p.Red).NoWrap()
+							ui.Box().Style(style.Padding(2, 7), style.Radius(5), style.Background(p.RedSoft), style.NoShrink(true)).Children(func() {
+								ui.Text("PROD").Style(style.Font("monospace"), style.FontSize(10.5), style.FontWeight(700), style.TextColor(p.Red), style.NoWrap(true))
 							})
 						}
-						ui.Spacer(c)
-						closeBtn := ui.ButtonBase(c.Key("sql-single-modal-close")).
-							Size(26, 26).
-							Radius(6).
-							AlignItems(ui.Center).
-							Justify(ui.Center).
-							Cursor(ui.CursorPointer).
+						ui.Spacer()
+						closeBtn := ui.ButtonBase().Key("sql-single-modal-close").
+							Style(
+								style.Width(26),
+								style.Height(26),
+								style.Radius(6),
+								style.Align(style.Center),
+								style.Justify(style.Center),
+								style.Cursor(style.CursorPointer),
+								style.Hover(style.Background(p.CardHover)),
+							).
 							Label("关闭弹窗")
-						if closeBtn.Hovered() {
-							closeBtn.Background(p.CardHover)
-						}
 						closeBtn.Children(func() {
-							svgIcon(c, "x", 14, p.Muted)
+							svgIcon("x", 14, p.Muted)
 						})
-						if closeBtn.Clicked() {
+						closeBtn.OnClick(func() {
 							closeModal()
-						}
+						})
 					})
 
 				// 2. Body
-				ui.Column(c).
-					Grow(1).
-					FillWidth().
-					MinHeight(0).
-					Padding(0, 18, 12, 18).
-					Gap(10).
+				ui.Column().
+					Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.Padding(0, 18, 12, 18), style.Gap(10)).
 					Children(func() {
 						if isProd {
-							ui.Row(c).
-								FillWidth().
-								Padding(9, 12).
-								Gap(8).
-								AlignItems(ui.Center).
-								Radius(9).
-								Background(p.RedSoft).
-								Border(1, p.Red.Alpha(0.45)).
-								Shrink(0).
+							ui.Row().
+								Style(style.Width(style.Fill), style.Padding(9, 12), style.Gap(8), style.Align(style.Center), style.Radius(9), style.Background(p.RedSoft), style.BorderWidth(1), style.BorderColor(p.Red.Alpha(0.45)), style.NoShrink(true)).
 								Children(func() {
-									svgIcon(c, "alert-triangle", 15, p.Red)
-									ui.Text(c, "生产环境保护：当前目标标记为 PROD，请仔细核对库名与完整 SQL 后再执行。").
-										FontSize(12).
-										FontWeight(550).
-										TextColor(p.Red).
-										Wrap().
-										Grow(1).
-										MinWidth(0)
+									svgIcon("alert-triangle", 15, p.Red)
+									ui.Text("生产环境保护：当前目标标记为 PROD，请仔细核对库名与完整 SQL 后再执行。").
+										Style(style.FontSize(12), style.FontWeight(550), style.TextColor(p.Red), style.Grow(1), style.MinWidth(0))
 								})
 						}
 
 						// Target DB selector + Risk badges
-						ui.Row(c).FillWidth().Wrap().Gap(10).AlignItems(ui.End).Justify(ui.SpaceBetween).Shrink(0).Children(func() {
-							ui.Column(c).Grow(1).MinWidth(260).Gap(4).Children(func() {
-								ui.Text(c, "目标数据库").FontSize(12).FontWeight(650).TextColor(p.Ink).SingleLine()
+						ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(10), style.Align(style.End), style.Justify(style.SpaceBetween), style.NoShrink(true)).Children(func() {
+							ui.Column().Style(style.Grow(1), style.MinWidth(260), style.Gap(4)).Children(func() {
+								ui.Text("目标数据库").Style(style.FontSize(12), style.FontWeight(650), style.TextColor(p.Ink), style.SingleLine(true))
 								curDisp := target.FormatLabel()
 								if target.IsProd {
 									curDisp += " [PROD]"
 								}
 								if len(dbxTargets) > 1 {
-									trig := ui.Row(c.Key("sql-single-tgt-trigger")).
-										FillWidth().
-										Height(34).
-										Padding(0, 11).
-										Gap(8).
-										AlignItems(ui.Center).
-										Radius(8).
-										Background(p.CardBg).
-										Border(1, condModalColor(targetMenuOpen, p.Orange, p.BorderStrong)).
-										Cursor(ui.CursorPointer).
-										Label("切换目标数据库")
-									if trig.Hovered() && !targetMenuOpen {
-										trig.Background(p.CardHover)
+									trigStyle := []style.Attr{
+										style.Width(style.Fill),
+										style.Height(34),
+										style.Padding(0, 11),
+										style.Gap(8),
+										style.Align(style.Center),
+										style.Radius(8),
+										style.Background(p.CardBg),
+										style.BorderWidth(1),
+										style.BorderColor(condModalColor(targetMenuOpen, p.Orange, p.BorderStrong)),
+										style.Cursor(style.CursorPointer),
 									}
+									if !targetMenuOpen {
+										trigStyle = append(trigStyle, style.Hover(style.Background(p.CardHover)))
+									}
+									trig := ui.Row().Key("sql-single-tgt-trigger").
+										Style(trigStyle...).
+										Label("切换目标数据库")
 									trig.Children(func() {
-										ui.Text(c, curDisp).FontSize(12.5).TextColor(p.Ink).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
-										svgIcon(c, condModalString(targetMenuOpen, "chevron-up", "chevron-down"), 13, p.Muted)
+										ui.Text(curDisp).Style(style.FontSize(12.5), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+										svgIcon(condModalString(targetMenuOpen, "chevron-up", "chevron-down"), 13, p.Muted)
 									})
-									if trig.Clicked() {
+									trig.OnClick(func() {
 										rt.mu.Lock()
 										modal.TargetMenuOpen = !modal.TargetMenuOpen
 										rt.mu.Unlock()
-										v.invalidate()
-									}
+										v.linkagesRev.Bump()
+									})
 									if targetMenuOpen {
-										ui.Column(c.Key("sql-single-tgt-menu")).
-											FillWidth().
-											Padding(4).
-											Gap(2).
-											Radius(8).
-											Background(p.CardBg).
-											Border(1, p.BorderStrong).
+										ui.Column().Key("sql-single-tgt-menu").
+											Style(style.Width(style.Fill), style.Padding(4), style.Gap(2), style.Radius(8), style.Background(p.CardBg), style.BorderWidth(1), style.BorderColor(p.BorderStrong)).
 											Children(func() {
 												for _, t := range dbxTargets {
 													t := t
@@ -1079,33 +963,31 @@ func (v *View) renderSQLSingleConfirmModalOverlay(
 													if t.IsProd {
 														optLbl += " [PROD]"
 													}
-													opt := ui.Row(c.Key("sql-single-tgt-opt-"+t.ID)).
-														FillWidth().
-														Padding(6, 10).
-														Gap(6).
-														AlignItems(ui.Center).
-														Radius(6).
-														Background(condModalColor(sel, p.SelectedBg, ui.Transparent)).
-														Cursor(ui.CursorPointer).
-														Label(optLbl)
-													if !sel && opt.Hovered() {
-														opt.Background(p.CardHover)
+													optStyle := []style.Attr{
+														style.Width(style.Fill),
+														style.Padding(6, 10),
+														style.Gap(6),
+														style.Align(style.Center),
+														style.Radius(6),
+														style.Background(condModalColor(sel, p.SelectedBg, style.Transparent)),
+														style.Cursor(style.CursorPointer),
 													}
+													if !sel {
+														optStyle = append(optStyle, style.Hover(style.Background(p.CardHover)))
+													}
+													opt := ui.Row().Key("sql-single-tgt-opt-" + t.ID).
+														Style(optStyle...).
+														Label(optLbl)
 													opt.Children(func() {
-														svgIcon(c, "database", 12.5, condModalColor(t.IsProd, p.Red, p.Muted))
-														ui.Text(c, optLbl).
-															FontSize(12).
-															FontWeight(condModalWeight(sel, 650, 500)).
-															TextColor(condModalColor(t.IsProd, p.Red, p.Ink)).
-															SingleLine().
-															Ellipsis("…").
-															Grow(1).
-															MinWidth(0)
+														svgIcon("database", 12.5, condModalColor(t.IsProd, p.Red, p.Muted))
+														ui.Text(optLbl).
+															Style(style.FontSize(12), style.FontWeight(style.Weight(
+																condModalWeight(sel, 650, 500))), style.TextColor(condModalColor(t.IsProd, p.Red, p.Ink)), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 														if sel {
-															svgIcon(c, "check", 12, p.Orange)
+															svgIcon("check", 12, p.Orange)
 														}
 													})
-													if opt.Clicked() {
+													opt.OnClick(func() {
 														rt.mu.Lock()
 														rt.dbxTargetOverride[snap.SessionKey] = t.ID
 														modal.Target = t
@@ -1114,122 +996,106 @@ func (v *View) renderSQLSingleConfirmModalOverlay(
 															cf.Target = t
 														}
 														rt.mu.Unlock()
-														v.invalidate()
-													}
+														v.linkagesRev.Bump()
+													})
 												}
 											})
 									}
 								} else {
-									ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(4, 0).Children(func() {
-										svgIcon(c, "database", 14, condModalColor(isProd, p.Red, p.Blue))
-										ui.Text(c, curDisp).FontSize(12.5).FontWeight(650).TextColor(p.Ink).SingleLine()
+									ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Padding(4, 0)).Children(func() {
+										svgIcon("database", 14, condModalColor(isProd, p.Red, p.Blue))
+										ui.Text(curDisp).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(p.Ink), style.SingleLine(true))
 									})
 								}
 							})
 
-							ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Padding(0, 0, 4, 0).Children(func() {
-								ui.Box(c).Padding(3, 8).Radius(6).Background(riskBg).Shrink(0).Children(func() {
-									ui.Text(c, riskLbl).FontSize(11).FontWeight(650).TextColor(riskInk).NoWrap()
+							ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true), style.Padding(0, 0, 4, 0)).Children(func() {
+								ui.Box().Style(style.Padding(3, 8), style.Radius(6), style.Background(riskBg), style.NoShrink(true)).Children(func() {
+									ui.Text(riskLbl).Style(style.FontSize(11), style.FontWeight(650), style.TextColor(riskInk), style.NoWrap(true))
 								})
-								ui.Box(c).Padding(3, 8).Radius(6).Background(p.WellBg).Border(1, p.Border).Shrink(0).Children(func() {
-									ui.Text(c, fmt.Sprintf("%d 条语句", cls.StatementCount)).Font("monospace").FontSize(11).TextColor(p.Muted).NoWrap()
+								ui.Box().Style(style.Padding(3, 8), style.Radius(6), style.Background(p.WellBg), style.BorderWidth(1), style.BorderColor(p.Border), style.NoShrink(true)).Children(func() {
+									ui.Textf("%d 条语句", cls.StatementCount).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(p.Muted), style.NoWrap(true))
 								})
 							})
 						})
 
 						if len(cls.Warnings) > 0 {
-							ui.Row(c).
-								FillWidth().
-								Padding(8, 12).
-								Gap(8).
-								AlignItems(ui.Center).
-								Radius(8).
-								Background(condModalColor(isDestructive || isProd, p.RedSoft.Alpha(0.65), p.AmberSoft.Alpha(0.6))).
-								Border(1, condModalColor(isDestructive || isProd, p.Red.Alpha(0.35), p.Amber.Alpha(0.35))).
-								Shrink(0).
+							ui.Row().
+								Style(style.Width(style.Fill), style.Padding(8, 12), style.Gap(8), style.Align(style.Center), style.Radius(8), style.Background(condModalColor(isDestructive || isProd, p.RedSoft.Alpha(0.65), p.AmberSoft.Alpha(0.6))), style.BorderWidth(1), style.BorderColor(condModalColor(isDestructive || isProd, p.Red.Alpha(0.35), p.Amber.Alpha(0.35))), style.NoShrink(true)).
 								Children(func() {
-									svgIcon(c, "alert-triangle", 14, condModalColor(isDestructive || isProd, p.Red, p.Amber))
-									ui.Text(c, strings.Join(cls.Warnings, "；")).
-										FontSize(12).
-										TextColor(condModalColor(isDestructive || isProd, p.Red, p.Amber)).
-										Wrap().
-										Grow(1).
-										MinWidth(0)
+									svgIcon("alert-triangle", 14, condModalColor(isDestructive || isProd, p.Red, p.Amber))
+									ui.Text(strings.Join(cls.Warnings, "；")).
+										Style(style.FontSize(12), style.TextColor(condModalColor(isDestructive || isProd, p.Red, p.Amber)), style.Grow(1), style.MinWidth(0))
 								})
 						}
 
 						// File / SQL Preview Header + Line-Numbered Code Block
-						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Justify(ui.SpaceBetween).Shrink(0).Children(func() {
-							ui.Row(c).Gap(6).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-								svgIcon(c, "file-code", 13.5, p.Muted)
+						ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Justify(style.SpaceBetween), style.NoShrink(true)).Children(func() {
+							ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
+								svgIcon("file-code", 13.5, p.Muted)
 								hdrText := "SQL 内容预览"
 								if sourceKind == "file" {
 									hdrText = "SQL 文件：" + nonEmptyModalStr(sourcePath, sourceLabel)
 								}
-								ui.Text(c, hdrText).Font("monospace").FontSize(11.5).FontWeight(550).TextColor(p.Muted).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+								ui.Text(hdrText).Style(style.Font("monospace"), style.FontSize(11.5), style.FontWeight(550), style.TextColor(p.Muted), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 							})
-							ui.Text(c, fmt.Sprintf("%d 行", lineCount)).Font("monospace").FontSize(11).TextColor(p.Subtle).NoWrap().Shrink(0)
+							ui.Textf("%d 行", lineCount).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(p.Subtle), style.NoWrap(true), style.NoShrink(true))
 						})
 
-						ui.Box(c).Grow(1).FillWidth().MinHeight(0).Radius(8).Border(1, p.Border).Clip().Children(func() {
-							renderSQLCodePreview(c, p, "sql-single-code-"+runKey, sqlText, 1500, 380)
+						ui.Box().Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.Radius(8), style.BorderWidth(1), style.BorderColor(p.Border), style.Overflow(style.Clip)).Children(func() {
+							renderSQLCodePreview(p, "sql-single-code-"+runKey, sqlText, 1500, 380)
 						})
 					})
 
 				// 3. Footer Bar
-				ui.Row(c).
-					FillWidth().
-					Padding(10, 18, 14, 18).
-					Gap(8).
-					AlignItems(ui.Center).
-					Justify(ui.SpaceBetween).
-					BorderWidth(1, 0, 0, 0).
-					BorderColor(p.Border).
-					Shrink(0).
+				ui.Row().
+					Style(style.Width(style.Fill), style.Padding(10, 18, 14, 18), style.Gap(8), style.Align(style.Center), style.Justify(style.SpaceBetween), style.BorderColor(p.Border), style.NoShrink(true), style.BorderWidth(1, 0, 0, 0)).
 					Children(func() {
-						dbxBtn := ui.Row(c.Key("sql-single-modal-dbx")).
-							Height(32).
-							Padding(0, 12).
-							Gap(6).
-							AlignItems(ui.Center).
-							Radius(7).
-							Background(p.CardBg).
-							Border(1, p.Border).
-							Cursor(ui.CursorPointer).
+						dbxBtn := ui.Row().Key("sql-single-modal-dbx").
+							Style(
+								style.Height(32),
+								style.Padding(0, 12),
+								style.Gap(6),
+								style.Align(style.Center),
+								style.Radius(7),
+								style.Background(p.CardBg),
+								style.BorderWidth(1),
+								style.BorderColor(p.Border),
+								style.Cursor(style.CursorPointer),
+								style.Hover(style.Background(p.CardHover)),
+							).
 							Role(ui.RoleButton).
 							Label("改在 DBX 打开")
-						if dbxBtn.Hovered() {
-							dbxBtn.Background(p.CardHover)
-						}
 						dbxBtn.Children(func() {
-							svgIcon(c, "database", 13, p.Muted)
-							ui.Text(c, "改在 DBX 打开").FontSize(12).FontWeight(550).TextColor(p.Muted).NoWrap()
+							svgIcon("database", 13, p.Muted)
+							ui.Text("改在 DBX 打开").Style(style.FontSize(12), style.FontWeight(550), style.TextColor(p.Muted), style.NoWrap(true))
 						})
-						if dbxBtn.Clicked() {
+						dbxBtn.OnClick(func() {
 							closeModal()
-							v.openSQLInDBX(c, sourceLabel, sqlText)
-						}
+							v.openSQLInDBX(sourceLabel, sqlText)
+						})
 
-						ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-							cancelBtn := ui.Row(c.Key("sql-single-modal-cancel")).
-								Height(34).
-								Padding(0, 14).
-								AlignItems(ui.Center).
-								Radius(8).
-								Background(p.CardBg).
-								Border(1, p.Border).
-								Cursor(ui.CursorPointer).
+						ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+							cancelBtn := ui.Row().Key("sql-single-modal-cancel").
+								Style(
+									style.Height(34),
+									style.Padding(0, 14),
+									style.Align(style.Center),
+									style.Radius(8),
+									style.Background(p.CardBg),
+									style.BorderWidth(1),
+									style.BorderColor(p.Border),
+									style.Cursor(style.CursorPointer),
+									style.Hover(style.Background(p.CardHover)),
+								).
 								Role(ui.RoleButton).
 								Label("取消")
-							if cancelBtn.Hovered() {
-								cancelBtn.Background(p.CardHover)
-							}
 							cancelBtn.Children(func() {
-								ui.Text(c, "取消").FontSize(12.5).FontWeight(600).TextColor(p.Ink).NoWrap()
+								ui.Text("取消").Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(p.Ink), style.NoWrap(true))
 							})
-							if cancelBtn.Clicked() {
+							cancelBtn.OnClick(func() {
 								closeModal()
-							}
+							})
 
 							confirmLbl := "确认执行"
 							if isProd {
@@ -1239,30 +1105,31 @@ func (v *View) renderSQLSingleConfirmModalOverlay(
 							if isProd || isDestructive {
 								confirmBg = p.Red
 							}
-							okBtn := ui.Row(c.Key("sql-single-modal-confirm")).
-								Height(34).
-								Padding(0, 16).
-								Gap(6).
-								AlignItems(ui.Center).
-								Radius(8).
-								Background(confirmBg).
-								Cursor(ui.CursorPointer).
+							okBtn := ui.Row().Key("sql-single-modal-confirm").
+								Style(
+									style.Height(34),
+									style.Padding(0, 16),
+									style.Gap(6),
+									style.Align(style.Center),
+									style.Radius(8),
+									style.Background(confirmBg),
+									style.Cursor(style.CursorPointer),
+									style.Hover(style.Background(confirmBg.Alpha(0.9))),
+								).
 								Role(ui.RoleButton).
 								Label(confirmLbl)
-							if okBtn.Hovered() {
-								okBtn.Background(confirmBg.Alpha(0.9))
-							}
 							okBtn.Children(func() {
-								ui.Icon(c, sqlModalPlaySVG).FontSize(13.5).TextColor(ui.Hex("#FFFFFF"))
-								ui.Text(c, confirmLbl).FontSize(12.5).FontWeight(650).TextColor(ui.Hex("#FFFFFF")).NoWrap()
+								ui.Icon(sqlModalPlaySVG).Style(style.FontSize(13.5), style.TextColor(style.Hex("#FFFFFF")))
+								ui.Text(confirmLbl).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(style.Hex("#FFFFFF")), style.NoWrap(true))
 							})
-							if okBtn.Clicked() {
+							okBtn.OnClick(func() {
 								tCopy := target
 								rt.mu.Lock()
 								rt.activeSingleModal = nil
 								rt.mu.Unlock()
+								v.linkagesRev.Bump()
 								v.triggerDBXSQLRun(rt, modalSnap, runKey, sqlText, sourceKind, sourceLabel, sourcePath, &tCopy, true)
-							}
+							})
 						})
 					})
 			})
@@ -1272,7 +1139,7 @@ func (v *View) renderSQLSingleConfirmModalOverlay(
 
 // renderSQLCodePreview renders line-numbered, syntax-highlighted SQL matching
 // BatchStepSqlPreview & SqlExecuteConfirmModal in SqlExecuteConfirmModal.tsx.
-func renderSQLCodePreview(c *ui.Context, p theme.Palette, key, sqlText string, maxLines int, maxHeight float32) {
+func renderSQLCodePreview(p theme.Palette, key, sqlText string, maxLines int, maxHeight float32) {
 	norm := strings.TrimRight(strings.ReplaceAll(sqlText, "\r\n", "\n"), "\n")
 	lines := strings.Split(norm, "\n")
 	totalLines := len(lines)
@@ -1282,49 +1149,35 @@ func renderSQLCodePreview(c *ui.Context, p theme.Palette, key, sqlText string, m
 		lines = lines[:maxLines]
 	}
 
-	ui.Box(c).
-		WidthPercent(100).
-		Background(p.CodeBg).
-		BorderWidth(1, 0, 0, 0).
-		BorderColor(p.Border.Alpha(0.65)).
+	ui.Box().
+		Style(style.Width(style.Percent(100)), style.Background(p.CodeBg), style.BorderColor(p.Border.Alpha(0.65)), style.BorderWidth(1, 0, 0, 0)).
 		Children(func() {
-			sc := ui.Scroll(c.Key(key)).WidthPercent(100)
+			scStyle := []style.Attr{style.Width(style.Percent(100))}
 			if maxHeight > 0 {
-				sc.MaxHeight(maxHeight)
+				scStyle = append(scStyle, style.MaxHeight(maxHeight))
 			}
+			sc := ui.ScrollView().Key(key).Style(scStyle...)
 			sc.Children(func() {
-				ui.Column(c).WidthPercent(100).Padding(8, 10, 10, 0).Gap(1).Children(func() {
+				ui.Column().Style(style.Width(style.Percent(100)), style.Padding(8, 10, 10, 0), style.Gap(1)).Children(func() {
 					for i, line := range lines {
-						ui.Row(c).WidthPercent(100).AlignItems(ui.Start).Gap(10).Children(func() {
-							ui.Box(c).Width(38).Padding(0, 6, 0, 8).Justify(ui.End).Shrink(0).Children(func() {
-								ui.Text(c, fmt.Sprintf("%d", i+1)).
-									Font("monospace").
-									FontSize(11.5).
-									LineHeight(1.5).
-									TextColor(p.Subtle).
-									NoWrap()
+						ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Start), style.Gap(10)).Children(func() {
+							ui.Box().Style(style.Width(38), style.Padding(0, 6, 0, 8), style.Justify(style.End), style.NoShrink(true)).Children(func() {
+								ui.Textf("%d", i+1).
+									Style(style.Font("monospace"), style.FontSize(11.5), style.LineHeight(1.5), style.TextColor(p.Subtle), style.NoWrap(true))
 							})
 							spans := sqlHighlightLineSpans(line, p)
 							if len(spans) == 0 {
-								ui.Text(c, " ").Font("monospace").FontSize(12).LineHeight(1.5).Grow(1).MinWidth(0)
+								ui.Text(" ").Style(style.Font("monospace"), style.FontSize(12), style.LineHeight(1.5), style.Grow(1), style.MinWidth(0))
 							} else {
-								ui.RichText(c, spans...).
-									Font("monospace").
-									FontSize(12).
-									LineHeight(1.5).
-									TextColor(p.Ink).
-									Wrap().
-									Grow(1).
-									MinWidth(0)
+								ui.Spans(spans).
+									Style(style.Font("monospace"), style.FontSize(12), style.LineHeight(1.5), style.TextColor(p.Ink), style.Wrap(true), style.Grow(1), style.MinWidth(0))
 							}
 						})
 					}
 					if truncatedLines > 0 {
-						ui.Box(c).Padding(6, 12, 2, 48).Children(func() {
-							ui.Text(c, fmt.Sprintf("… 已省略后续 %d 行（共 %d 行）", truncatedLines, totalLines)).
-								Font("monospace").
-								FontSize(11).
-								TextColor(p.Subtle)
+						ui.Box().Style(style.Padding(6, 12, 2, 48)).Children(func() {
+							ui.Textf("… 已省略后续 %d 行（共 %d 行）", truncatedLines, totalLines).
+								Style(style.Font("monospace"), style.FontSize(11), style.TextColor(p.Subtle))
 						})
 					}
 				})
@@ -1360,26 +1213,32 @@ func sqlHighlightLineSpans(line string, p theme.Palette) []ui.Span {
 	if line == "" {
 		return nil
 	}
-	kwColor := ui.Hex("#6D28D9")
-	strColor := ui.Hex("#15803D")
-	numColor := ui.Hex("#C2410C")
+	kwColor := style.Hex("#6D28D9")
+	strColor := style.Hex("#15803D")
+	numColor := style.Hex("#C2410C")
 	cmtColor := p.Muted
 	if p.Dark {
-		kwColor = ui.Hex("#C4B5FD")
-		strColor = ui.Hex("#86EFAC")
-		numColor = ui.Hex("#FDBA74")
+		kwColor = style.Hex("#C4B5FD")
+		strColor = style.Hex("#86EFAC")
+		numColor = style.Hex("#FDBA74")
 	}
 
 	var spans []ui.Span
+	lastPlain := false
 	appendPlain := func(s string) {
 		if s == "" {
 			return
 		}
-		if n := len(spans); n > 0 && spans[n-1].Color == (ui.Color{}) && spans[n-1].Weight == 0 && !spans[n-1].Italic {
-			spans[n-1].Text += s
+		if lastPlain && len(spans) > 0 {
+			spans[len(spans)-1].Text += s
 			return
 		}
 		spans = append(spans, ui.Span{Text: s})
+		lastPlain = true
+	}
+	appendStyled := func(text string, st style.Attr) {
+		spans = append(spans, ui.Span{Text: text, Style: st})
+		lastPlain = false
 	}
 
 	n := len(line)
@@ -1387,18 +1246,18 @@ func sqlHighlightLineSpans(line string, p theme.Palette) []ui.Span {
 	for i < n {
 		// Line comment: -- ...
 		if line[i] == '-' && i+1 < n && line[i+1] == '-' {
-			spans = append(spans, ui.Span{Text: line[i:], Color: cmtColor, Italic: true})
+			appendStyled(line[i:], style.Of(style.TextColor(cmtColor), style.Italic(true)))
 			break
 		}
 		// Inline block comment: /* ... */
 		if line[i] == '/' && i+1 < n && line[i+1] == '*' {
 			end := strings.Index(line[i+2:], "*/")
 			if end >= 0 {
-				spans = append(spans, ui.Span{Text: line[i : i+2+end+2], Color: cmtColor, Italic: true})
+				appendStyled(line[i:i+2+end+2], style.Of(style.TextColor(cmtColor), style.Italic(true)))
 				i = i + 2 + end + 2
 				continue
 			}
-			spans = append(spans, ui.Span{Text: line[i:], Color: cmtColor, Italic: true})
+			appendStyled(line[i:], style.Of(style.TextColor(cmtColor), style.Italic(true)))
 			break
 		}
 		// Single-quoted string literal
@@ -1415,7 +1274,7 @@ func sqlHighlightLineSpans(line string, p theme.Palette) []ui.Span {
 				}
 				j++
 			}
-			spans = append(spans, ui.Span{Text: line[i:j], Color: strColor})
+			appendStyled(line[i:j], style.TextColor(strColor))
 			i = j
 			continue
 		}
@@ -1433,7 +1292,7 @@ func sqlHighlightLineSpans(line string, p theme.Palette) []ui.Span {
 			}
 			word := line[i:j]
 			if sqlSyntaxKeywords[strings.ToUpper(word)] {
-				spans = append(spans, ui.Span{Text: word, Color: kwColor, Weight: 600})
+				appendStyled(word, style.Of(style.TextColor(kwColor), style.FontWeight(600)))
 			} else {
 				appendPlain(word)
 			}
@@ -1446,7 +1305,7 @@ func sqlHighlightLineSpans(line string, p theme.Palette) []ui.Span {
 			for j < n && ((line[j] >= '0' && line[j] <= '9') || line[j] == '.') {
 				j++
 			}
-			spans = append(spans, ui.Span{Text: line[i:j], Color: numColor})
+			appendStyled(line[i:j], style.TextColor(numColor))
 			i = j
 			continue
 		}
@@ -1457,7 +1316,7 @@ func sqlHighlightLineSpans(line string, p theme.Palette) []ui.Span {
 	return spans
 }
 
-func condModalColor(cond bool, a, b ui.Color) ui.Color {
+func condModalColor(cond bool, a, b style.Color) style.Color {
 	if cond {
 		return a
 	}

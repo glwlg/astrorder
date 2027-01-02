@@ -20,14 +20,15 @@ import (
 const polishSnapshotDir = "/home/luwei/.gemini/antigravity-cli/brain/3585f94c-84bd-49ef-8cab-8ae9a602189d/snapshots"
 
 // TestWorkbenchPolishRoutingSidecarAndSettings verifies 1:1 original Web parity:
-// 1. ZERO artificial right-edge 40px vertical strip; clicking Chat Header "工作台" opens the centered
-//    Sidecar Welcome Launcher Menu (matching SidecarWelcomeMenu.tsx).
-// 2. Sidecar-only plugins (bastion/gitlab/dbx) open directly as tabs in Right Sidecar on RouteChat,
-//    while 算力 (colab) and 哨兵 (web-sentinel) open as direct full-width Left NavRail pages.
-// 3. 矩阵 (RouteOps/monitor) preserves the left Session Rail (hasSecondaryPanel: true), while
-//    账号 (RouteOps/accounts) renders full-width directly (zero redundant inner sub-rail).
-// 4. OpenSettings falls back gracefully to RouteSettings in headless tests and CloseSettings returns cleanly.
+//  1. ZERO artificial right-edge 40px vertical strip; clicking Chat Header "工作台" opens the centered
+//     Sidecar Welcome Launcher Menu (matching SidecarWelcomeMenu.tsx).
+//  2. Sidecar-only plugins (bastion/gitlab/dbx) open directly as tabs in Right Sidecar on RouteChat,
+//     while 算力 (colab) and 哨兵 (web-sentinel) open as direct full-width Left NavRail pages.
+//  3. 矩阵 (RouteOps/monitor) preserves the left Session Rail (hasSecondaryPanel: true), while
+//     账号 (RouteOps/accounts) renders full-width directly (zero redundant inner sub-rail).
+//  4. OpenSettings falls back gracefully to RouteSettings in headless tests and CloseSettings returns cleanly.
 func TestWorkbenchPolishRoutingSidecarAndSettings(t *testing.T) {
+	ui.TakeTurn(t)
 	srv := newM2ShowcaseServer(t)
 	defer srv.Close()
 
@@ -53,6 +54,7 @@ func TestWorkbenchPolishRoutingSidecarAndSettings(t *testing.T) {
 	defer wb.Stop()
 
 	tt := ui.NewTesterWith(wb.View, 1440, 900, ui.TesterOptions{Now: fixedSnapshotNow})
+	t.Cleanup(tt.Close)
 	settleFrames(tt, 20*time.Millisecond, 2)
 
 	// 1. ZERO artificial right-edge vertical strip!
@@ -194,6 +196,7 @@ func TestWorkbenchPolishRoutingSidecarAndSettings(t *testing.T) {
 	if rt, sub := st.CurrentRoute(); rt != state.RouteSettings || sub != state.SettingsTabIntegrations {
 		t.Fatalf("after clicking 添加集成: route=(%q,%q), want (settings, integrations)", rt, sub)
 	}
+	assertCleanShellReactivity(t, tt)
 }
 
 func TestWorkbenchHydrateIntegrationsFromAPI(t *testing.T) {
@@ -238,6 +241,7 @@ func TestWorkbenchHydrateIntegrationsFromAPI(t *testing.T) {
 // 3. parity_03_direct_sentinel.png   — Standalone Left NavRail 哨兵 full-width page (NO inner left rail)
 // 4. parity_04_settings_window.png   — 13-tab Braun ET66 Settings Workbench
 func TestWorkbenchPolishVisualSnapshots(t *testing.T) {
+	ui.TakeTurn(t)
 	snapDir := strings.TrimSpace(os.Getenv("ASTRORDER_POLISH_SNAPSHOT_DIR"))
 	if snapDir == "" {
 		snapDir = polishSnapshotDir
@@ -324,6 +328,7 @@ func TestWorkbenchPolishVisualSnapshots(t *testing.T) {
 	defer wb.Stop()
 
 	tt := ui.NewTesterWith(wb.View, 1440, 900, ui.TesterOptions{Now: fixedSnapshotNow})
+	t.Cleanup(tt.Close)
 	settleFrames(tt, 60*time.Millisecond, 3)
 
 	// 0. parity_00_sidecar_welcome.png — Chat + Sidecar Welcome Launcher Menu (1:1 Screenshot 2!)
@@ -440,4 +445,5 @@ func TestWorkbenchPolishVisualSnapshots(t *testing.T) {
 	}, "Monitor Multi-Session Matrix hydration")
 	settleFrames(tt, 30*time.Millisecond, 2)
 	saveSnapshotPNG(t, snapDir, "parity_07_monitor_matrix.png", tt.Image())
+	assertCleanShellReactivity(t, tt)
 }

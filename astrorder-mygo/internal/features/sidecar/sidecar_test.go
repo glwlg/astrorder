@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -267,16 +268,34 @@ func waitUntil(t *testing.T, tt *ui.Tester, store *state.Store, desc string, con
 	}
 }
 
-func makePanelTester(store *state.Store, panel *Panel, width, height int) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) {
-		var dark bool
-		store.Read(func(st *state.State) { dark = st.Dark })
-		c.SetTheme(theme.UITheme(dark))
-		ui.Row(c).Fill().Children(func() {
-			ui.Box(c).Grow(1).FillHeight()
-			panel.View(c)
+func makePanelTester(t *testing.T, store *state.Store, panel *Panel, width, height float32) *ui.Tester {
+	t.Helper()
+	ui.TakeTurn(t)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		store.BindUIContext(c)
+		theme.BindWindowTheme(c, store.DarkSig())
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.Box().Style(style.Grow(1), style.Height(style.Fill))
+			panel.View()
 		})
 	}, width, height)
+	t.Cleanup(tt.Close)
+	t.Cleanup(func() {
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Errorf("mygo 1.0 Untracked signal reads: %v", u)
+		}
+		if ow := tt.OwnedWrites(); len(ow) > 0 {
+			t.Errorf("mygo 1.0 OwnedWrites violations: %v", ow)
+		}
+		if se := tt.StaticEffects(); len(se) > 0 {
+			t.Errorf("mygo 1.0 StaticEffects warnings: %v", se)
+		}
+		if dm := tt.DisposedMemos(); len(dm) > 0 {
+			t.Errorf("mygo 1.0 DisposedMemos warnings: %v", dm)
+		}
+	})
+	return tt
 }
 
 func TestSidecarFilesTabAndCodeViewer(t *testing.T) {
@@ -296,7 +315,7 @@ func TestSidecarFilesTabAndCodeViewer(t *testing.T) {
 		return nil
 	}
 
-	tt := makePanelTester(store, panel, 960, 720)
+	tt := makePanelTester(t, store, panel, 960, 720)
 	waitUntil(t, tt, store, "file tree loaded", func() bool {
 		return tt.HasText("src") && tt.HasText("README.md") && tt.HasText("docs")
 	})
@@ -446,14 +465,14 @@ func TestSidecarFilesTabAndCodeViewer(t *testing.T) {
 		t.Fatalf("click 收起目录: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("展开目录") || panel.fileDocs["/ws/demo/README.md"].tocOpen {
+	if !tt.HasText("展开目录") || panel.fileDocs["/ws/demo/README.md"].tocOpen.Peek() {
 		t.Fatalf("expected TOC collapsed with 展开目录 restore button; texts=%v", tt.Texts())
 	}
 	if err := tt.Click("展开目录"); err != nil {
 		t.Fatalf("click 展开目录: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("收起目录") || !panel.fileDocs["/ws/demo/README.md"].tocOpen {
+	if !tt.HasText("收起目录") || !panel.fileDocs["/ws/demo/README.md"].tocOpen.Peek() {
 		t.Fatalf("expected 目录 restored after 展开目录; texts=%v", tt.Texts())
 	}
 	// Toggle to 源码 mode -> shows editable ui/editor, then toggle back to 阅读 mode.
@@ -500,12 +519,12 @@ func TestSidecarFilesTabAndCodeViewer(t *testing.T) {
 		t.Fatalf("switch back to File Tree tab: %v", err)
 	}
 	tt.Frame()
-	panel.fileQuery = "main"
+	panel.fileQuerySig().Set("main")
 	tt.Frame()
 	if !tt.HasText("main.go") || tt.HasText("README.md") || tt.HasText("docs") {
 		t.Fatalf("expected search filter 'main' to show main.go and hide README.md/docs; texts=%v", tt.Texts())
 	}
-	panel.fileQuery = ""
+	panel.fileQuerySig().Set("")
 	tt.Frame()
 
 	// Verify both Light and Dark theme frames render cleanly.
@@ -526,7 +545,7 @@ func TestSidecarChangesTabSplitAndUnifiedDiff(t *testing.T) {
 	store := newSeededStore()
 	client := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
 	panel := New(store, client)
-	tt := makePanelTester(store, panel, 1080, 760)
+	tt := makePanelTester(t, store, panel, 1080, 760)
 	tt.Frame()
 
 	// Open Changes via "+" Welcome Launcher Menu ("Worktree 工作区")
@@ -606,7 +625,7 @@ func TestSidecarBlackboardTabAndMarkdown(t *testing.T) {
 	store := newSeededStore()
 	client := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
 	panel := New(store, client)
-	tt := makePanelTester(store, panel, 960, 720)
+	tt := makePanelTester(t, store, panel, 960, 720)
 	tt.Frame()
 
 	// Open Blackboard via "+" Welcome Launcher Menu.
@@ -663,7 +682,7 @@ func TestSidecarBlackboardTabAndMarkdown(t *testing.T) {
 func TestSidecarResizeSplitterAndClose(t *testing.T) {
 	store := newSeededStore()
 	panel := New(store, nil)
-	tt := makePanelTester(store, panel, 1100, 720)
+	tt := makePanelTester(t, store, panel, 1100, 720)
 	tt.Frame()
 
 	rect, ok := tt.Find("调整侧边栏宽度")
@@ -675,9 +694,9 @@ func TestSidecarResizeSplitterAndClose(t *testing.T) {
 	startW := theme.SidecarDefaultWidth
 	cx := rect.X + rect.W/2
 	cy := rect.Y + rect.H/2
-	tt.Press(cx, cy)
-	tt.Move(cx-100, cy)
-	tt.Release(cx-100, cy)
+	tt.Press(ui.Point{X: cx, Y: cy}, 0)
+	tt.MoveTo(ui.Point{X: cx - 100, Y: cy})
+	tt.Release(ui.Point{X: cx - 100, Y: cy})
 	tt.Frame()
 
 	var gotW float32
@@ -728,7 +747,7 @@ func TestSidecarHeaderDynamicTabsLayoutAtDefaultAndMinWidth(t *testing.T) {
 		st.Sidecar.Blackboard = []api.BlackboardEntry{{Key: "k", Value: "v"}}
 	})
 	panel := New(store, nil)
-	tt := makePanelTester(store, panel, 1000, 720)
+	tt := makePanelTester(t, store, panel, 1000, 720)
 
 	for _, w := range []float32{theme.SidecarDefaultWidth, theme.SidecarMinWidth} {
 		store.SetSidecarWidth(w)
@@ -767,7 +786,7 @@ func TestSidecarHeavyFileAutoPreviewAndRelease(t *testing.T) {
 	pluginHost := plugins_host.New(webHost, client, store)
 	panel.SetPluginHost(pluginHost)
 
-	tt := makePanelTester(store, panel, 960, 720)
+	tt := makePanelTester(t, store, panel, 960, 720)
 	waitUntil(t, tt, store, "file tree loaded", func() bool {
 		return tt.HasText("src")
 	})
@@ -1009,7 +1028,7 @@ func TestSidecarTerminalDecoupledFromBastionAndAutoStart(t *testing.T) {
 		}
 	}
 
-	tt := makePanelTester(store, panel, 960, 720)
+	tt := makePanelTester(t, store, panel, 960, 720)
 	tt.Frame()
 
 	// On startup (SidecarFiles), terminal must NOT be initialized or started.
@@ -1056,7 +1075,7 @@ func TestSidecarTerminalDecoupledFromBastionAndAutoStart(t *testing.T) {
 	assertNoBastionLeak("after headless 打开终端", tt.Texts())
 
 	// Execute a local workspace command directly without any Bastion/target selector.
-	panel.termCmdInput = "git status -s"
+	panel.termCmdInputSig().Set("git status -s")
 	tt.Frame()
 	if err := tt.Click("执行"); err != nil {
 		t.Fatalf("click 执行 for local command: %v", err)
@@ -1099,6 +1118,7 @@ func TestSidecarTerminalDecoupledFromBastionAndAutoStart(t *testing.T) {
 	panel.termState.libChecked = false
 	panel.termState.loadErr = ""
 	panel.mu.Unlock()
+	panel.localRev().Bump()
 	tt.Frame()
 	if !tt.HasText("快速模式") {
 		t.Fatalf("expected 快速模式 fallback badge when libghostty-vt is missing; texts=%v", tt.Texts())
@@ -1124,6 +1144,7 @@ func TestSidecarTerminalDecoupledFromBastionAndAutoStart(t *testing.T) {
 		return nil, context.Canceled // exercise error recovery without requiring real libghostty-vt binary
 	}
 	panel.mu.Unlock()
+	panel.localRev().Bump()
 	tt.Frame()
 
 	select {
@@ -1171,7 +1192,7 @@ func TestSidecarWelcomeMenuDynamicTabsAndDevPlugins(t *testing.T) {
 	panel.SetOpsPage(opsPage)
 	defer panel.Release()
 
-	tt := makePanelTester(store, panel, 1100, 760)
+	tt := makePanelTester(t, store, panel, 1100, 760)
 	tt.Frame()
 
 	// Freshly opened Sidecar shows centered Welcome Launcher Menu + Recommended Workspace (1:1 SidecarWelcomeMenu.tsx).
@@ -1254,7 +1275,7 @@ func TestSidecarWelcomeMenuDynamicTabsAndDevPlugins(t *testing.T) {
 	if err := tt.Click("新建文件"); err != nil {
 		t.Fatalf("click 新建文件: %v", err)
 	}
-	panel.newFilePath = "notes/polish.md"
+	panel.newFilePathSig().Set("notes/polish.md")
 	tt.Frame()
 	var createdPath string
 	panel.writeFileFn = func(ctx context.Context, p, content, sid, cid string) error {
@@ -1291,7 +1312,7 @@ func TestSidecarDBXEmbeddedHostRefreshAndRelease(t *testing.T) {
 	panel.SetOpsPage(opsPage)
 	defer panel.Release()
 
-	tt := makePanelTester(store, panel, 1100, 760)
+	tt := makePanelTester(t, store, panel, 1100, 760)
 	tt.Frame()
 
 	// Click "数据库" in Welcome Menu -> mounts real embedded plugins_host targeting /api/v1/plugins/dbx/.
@@ -1492,7 +1513,7 @@ func TestSidecarNativeImageViewerPNGDecodeZoomAndLightbox(t *testing.T) {
 	const imgPath = "/ws/demo/snapshots/constellation_87nodes_light.png"
 	panel.OpenFile(imgPath)
 
-	tt := makePanelTester(store, panel, 1440, 900)
+	tt := makePanelTester(t, store, panel, 1440, 900)
 	waitUntil(t, tt, store, "native PNG decoded in Sidecar Image Viewer", func() bool {
 		panel.mu.Lock()
 		entry := panel.imageCache[imgPath]
@@ -1629,7 +1650,7 @@ func TestSidecarLineJumpInlinePreviewDBXHandoffAndSessionGuard(t *testing.T) {
 		panel := New(store, client)
 
 		panel.OpenFile("/ws/demo/src/main.go#L5-L7")
-		tt := makePanelTester(store, panel, 960, 720)
+		tt := makePanelTester(t, store, panel, 960, 720)
 		waitUntil(t, tt, store, "main.go loaded with line highlight", func() bool {
 			doc := panel.fileDocs["/ws/demo/src/main.go"]
 			return doc != nil && doc.editorState != nil && len(doc.editorState.LineBackgrounds) == 1
@@ -1666,7 +1687,7 @@ func TestSidecarLineJumpInlinePreviewDBXHandoffAndSessionGuard(t *testing.T) {
 		store := newSeededStore()
 		client := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
 		panel := New(store, client)
-		tt := makePanelTester(store, panel, 960, 720)
+		tt := makePanelTester(t, store, panel, 960, 720)
 
 		panel.OpenInlinePreview("mermaid", "订单状态图", "flowchart TD\nA-->B")
 		tt.Frame()
@@ -1732,7 +1753,7 @@ func TestSidecarLineJumpInlinePreviewDBXHandoffAndSessionGuard(t *testing.T) {
 		store.OpenSidecar(state.SidecarFiles)
 
 		panel := New(store, api.NewClientWithHTTP(srv.URL, "tok", srv.Client()))
-		tt := makePanelTester(store, panel, 900, 680)
+		tt := makePanelTester(t, store, panel, 900, 680)
 		tt.Frame()
 
 		select {
@@ -1771,7 +1792,7 @@ func TestSidecarWelcomeMenuRespectsCuratedDefaults(t *testing.T) {
 
 	panel := New(store, nil)
 	defer panel.Release()
-	tt := makePanelTester(store, panel, 960, 720)
+	tt := makePanelTester(t, store, panel, 960, 720)
 	tt.Frame()
 	tt.Frame()
 

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -35,15 +36,16 @@ func waitForCondition(t *testing.T, tt *ui.Tester, timeout time.Duration, cond f
 }
 
 func dragBetween(tt *ui.Tester, fromX, fromY, toX, toY float32) {
-	tt.Press(fromX, fromY)
+	tt.Press(ui.Point{X: fromX, Y: fromY}, 0)
 	for k := 1; k <= 6; k++ {
 		f := float32(k) / 6
-		tt.Move(fromX+(toX-fromX)*f, fromY+(toY-fromY)*f)
+		tt.MoveTo(ui.Point{X: fromX + (toX-fromX)*f, Y: fromY + (toY-fromY)*f})
 	}
-	tt.Release(toX, toY)
+	tt.Release(ui.Point{X: toX, Y: toY})
 }
 
 func TestAddProjectModalDirectoryTreeMkdirAndSubmit(t *testing.T) {
+	ui.TakeTurn(t)
 	var mu sync.Mutex
 	var treeCalls int
 	var mkdirReq struct {
@@ -136,13 +138,15 @@ func TestAddProjectModalDirectoryTreeMkdirAndSubmit(t *testing.T) {
 		},
 	})
 
-	tt := ui.NewTesterWith(func(c *ui.Context) {
-		pal := theme.For(false)
-		c.SetTheme(theme.UITheme(false))
-		ui.Row(c).Fill().Background(pal.CanvasBg).Children(func() {
-			sb.View(c)
+	tt := ui.NewTesterWith(func() {
+		c := ui.Current()
+		st.BindUIContext(c)
+		theme.BindWindowTheme(c, st.DarkSig())
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.ColorCanvasBg)).Children(func() {
+			sb.View()
 		})
 	}, 960, 760, ui.TesterOptions{Now: fixedNow})
+	t.Cleanup(tt.Close)
 
 	// 1. Click "新增项目" -> opens AddProjectModal and loads directory tree
 	if err := tt.Click("新增项目"); err != nil {
@@ -222,9 +226,11 @@ func TestAddProjectModalDirectoryTreeMkdirAndSubmit(t *testing.T) {
 	if selectedAgent != "ag-agy" || selectedSession != "s-init-1" {
 		t.Fatalf("expected newly created session selected, got (%q, %q)", selectedAgent, selectedSession)
 	}
+	assertCleanReactivity(t, tt)
 }
 
 func TestAddProjectModalClosesWhenProjectSucceedsButInitialSessionFails(t *testing.T) {
+	ui.TakeTurn(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
@@ -265,13 +271,15 @@ func TestAddProjectModalClosesWhenProjectSucceedsButInitialSessionFails(t *testi
 	client := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
 	sb := sidebar.NewSidebar(st, client, sidebar.Callbacks{})
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		pal := theme.For(false)
-		c.SetTheme(theme.UITheme(false))
-		ui.Row(c).Fill().Background(pal.CanvasBg).Children(func() {
-			sb.View(c)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		st.BindUIContext(c)
+		theme.BindWindowTheme(c, st.DarkSig())
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.ColorCanvasBg)).Children(func() {
+			sb.View()
 		})
 	}, 960, 760)
+	t.Cleanup(tt.Close)
 
 	if err := tt.Click("新增项目"); err != nil {
 		t.Fatalf("click 新增项目: %v", err)
@@ -301,6 +309,7 @@ func TestAddProjectModalClosesWhenProjectSucceedsButInitialSessionFails(t *testi
 }
 
 func TestNewSessionDialogEnvFilterSwitchAgentNoStaleModelAndWorktree(t *testing.T) {
+	ui.TakeTurn(t)
 	var mu sync.Mutex
 	var gotCreate api.CreateSessionRequest
 	createdCh := make(chan struct{}, 2)
@@ -412,13 +421,15 @@ func TestNewSessionDialogEnvFilterSwitchAgentNoStaleModelAndWorktree(t *testing.
 		},
 	})
 
-	tt := ui.NewTesterWith(func(c *ui.Context) {
-		pal := theme.For(false)
-		c.SetTheme(theme.UITheme(false))
-		ui.Row(c).Fill().Background(pal.CanvasBg).Children(func() {
-			sb.View(c)
+	tt := ui.NewTesterWith(func() {
+		c := ui.Current()
+		st.BindUIContext(c)
+		theme.BindWindowTheme(c, st.DarkSig())
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.ColorCanvasBg)).Children(func() {
+			sb.View()
 		})
 	}, 980, 820, ui.TesterOptions{Now: fixedNow})
+	t.Cleanup(tt.Close)
 
 	// Click project "+" button -> opens NewSessionDialog
 	if err := tt.Click("在 Astrorder Core 中新建会话"); err != nil {
@@ -485,9 +496,11 @@ func TestNewSessionDialogEnvFilterSwitchAgentNoStaleModelAndWorktree(t *testing.
 	if selectedAgent != "ag-agy-local" || selectedSession != "s-new-wt" {
 		t.Fatalf("expected created session selected, got (%q, %q)", selectedAgent, selectedSession)
 	}
+	assertCleanReactivity(t, tt)
 }
 
 func TestSessionContextMenuCopyIDForkHandoffQuoteAndDeleteWorktree(t *testing.T) {
+	ui.TakeTurn(t)
 	var mu sync.Mutex
 	var forkReqs []api.ForkSessionRequest
 	var handoffReq api.HandoffSessionRequest
@@ -663,13 +676,15 @@ func TestSessionContextMenuCopyIDForkHandoffQuoteAndDeleteWorktree(t *testing.T)
 		},
 	})
 
-	tt := ui.NewTesterWith(func(c *ui.Context) {
-		pal := theme.For(false)
-		c.SetTheme(theme.UITheme(false))
-		ui.Row(c).Fill().Background(pal.CanvasBg).Children(func() {
-			sb.View(c)
+	tt := ui.NewTesterWith(func() {
+		c := ui.Current()
+		st.BindUIContext(c)
+		theme.BindWindowTheme(c, st.DarkSig())
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.ColorCanvasBg)).Children(func() {
+			sb.View()
 		})
 	}, 960, 820, ui.TesterOptions{Now: fixedNow})
+	t.Cleanup(tt.Close)
 
 	// 1. 复制会话 ID
 	if err := tt.RightClick("Codex 主会话"); err != nil {
@@ -868,9 +883,11 @@ func TestSessionContextMenuCopyIDForkHandoffQuoteAndDeleteWorktree(t *testing.T)
 	if len(selectedHistory) == 0 {
 		t.Fatalf("expected forked/handed-off sessions to be selected")
 	}
+	assertCleanReactivity(t, tt)
 }
 
 func TestProjectContextMenuDeleteProjectOfficeModeAndBatchDelete(t *testing.T) {
+	ui.TakeTurn(t)
 	var mu sync.Mutex
 	var officePatch api.PluginSettingsPatch
 	var delProjReq api.DeleteProjectFullRequest
@@ -918,13 +935,15 @@ func TestProjectContextMenuDeleteProjectOfficeModeAndBatchDelete(t *testing.T) {
 	st := seedWorkbenchStore()
 	sb := sidebar.NewSidebar(st, client, sidebar.Callbacks{})
 
-	tt := ui.NewTesterWith(func(c *ui.Context) {
-		pal := theme.For(false)
-		c.SetTheme(theme.UITheme(false))
-		ui.Row(c).Fill().Background(pal.CanvasBg).Children(func() {
-			sb.View(c)
+	tt := ui.NewTesterWith(func() {
+		c := ui.Current()
+		st.BindUIContext(c)
+		theme.BindWindowTheme(c, st.DarkSig())
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.ColorCanvasBg)).Children(func() {
+			sb.View()
 		})
 	}, 960, 820, ui.TesterOptions{Now: fixedNow})
+	t.Cleanup(tt.Close)
 
 	// 1. Toggle project to Office Mode ("切换为办公模式")
 	if err := tt.RightClick("Astrorder Core"); err != nil {
@@ -1038,6 +1057,7 @@ func TestProjectContextMenuDeleteProjectOfficeModeAndBatchDelete(t *testing.T) {
 }
 
 func TestDragSessionFromSidebarToComposerAndOutgoingText(t *testing.T) {
+	ui.TakeTurn(t)
 	var mu sync.Mutex
 	var sentCmd api.CommandPayload
 	cmdCh := make(chan struct{}, 2)
@@ -1078,16 +1098,18 @@ func TestDragSessionFromSidebarToComposerAndOutgoingText(t *testing.T) {
 	})
 	cv := chat.New(st, client, chat.Callbacks{})
 
-	tt := ui.NewTesterWith(func(c *ui.Context) {
-		pal := theme.For(false)
-		c.SetTheme(theme.UITheme(false))
-		ui.Row(c).Fill().Background(pal.CanvasBg).Children(func() {
-			sb.View(c)
-			ui.Box(c).Grow(1).MinWidth(0).FillHeight().Children(func() {
-				cv.Render(c)
+	tt := ui.NewTesterWith(func() {
+		c := ui.Current()
+		st.BindUIContext(c)
+		theme.BindWindowTheme(c, st.DarkSig())
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.ColorCanvasBg)).Children(func() {
+			sb.View()
+			ui.Box().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
+				cv.Render()
 			})
 		})
 	}, 1160, 760, ui.TesterOptions{Now: fixedNow})
+	t.Cleanup(tt.Close)
 
 	// 1. Short click still selects session normally without starting drag
 	if err := tt.Click("会话 Alpha"); err != nil {
@@ -1112,15 +1134,15 @@ func TestDragSessionFromSidebarToComposerAndOutgoingText(t *testing.T) {
 	// Verify mid-drag overlay highlights with "松开以引用会话：会话 Beta"
 	fromX, fromY := srcRect.X+srcRect.W/2, srcRect.Y+srcRect.H/2
 	toX, toY := dstRect.X+dstRect.W/2, dstRect.Y+dstRect.H/2
-	tt.Press(fromX, fromY)
+	tt.Press(ui.Point{X: fromX, Y: fromY}, 0)
 	for k := 1; k <= 6; k++ {
 		f := float32(k) / 6
-		tt.Move(fromX+(toX-fromX)*f, fromY+(toY-fromY)*f)
+		tt.MoveTo(ui.Point{X: fromX + (toX-fromX)*f, Y: fromY + (toY-fromY)*f})
 	}
 	if !tt.HasText("松开以引用会话：会话 Beta") {
 		t.Fatalf("expected drop overlay text while hovering Composer; texts=%v", tt.Texts())
 	}
-	tt.Release(toX, toY)
+	tt.Release(ui.Point{X: toX, Y: toY})
 	tt.Frame()
 
 	// 3. Verify SessionRef chip staged in Store & rendered in Composer
@@ -1179,4 +1201,5 @@ func TestDragSessionFromSidebarToComposerAndOutgoingText(t *testing.T) {
 			t.Fatalf("expected Composer.SessionRefs empty after clicking remove, got %+v", s.Composer.SessionRefs)
 		}
 	})
+	assertCleanReactivity(t, tt)
 }

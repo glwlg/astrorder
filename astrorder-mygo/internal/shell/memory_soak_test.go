@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -16,6 +17,7 @@ import (
 )
 
 func TestMemorySoakLive2DAndWorkbench(t *testing.T) {
+	ui.TakeTurn(t)
 	store := state.NewStore()
 	now := time.Date(2026, 12, 28, 23, 20, 0, 0, time.UTC)
 
@@ -58,6 +60,7 @@ func TestMemorySoakLive2DAndWorkbench(t *testing.T) {
 	defer wb.Stop()
 
 	tt := ui.NewTester(wb.View, 1800, 920)
+	t.Cleanup(tt.Close)
 
 	sample := func(tag string) runtime.MemStats {
 		runtime.GC()
@@ -103,10 +106,10 @@ func TestMemorySoakLive2DAndWorkbench(t *testing.T) {
 	mStudioEnd := sample("studio-f60")
 
 	// Phase 3: Direct Live2D rig stress (5 characters x 60 frames)
-	rigTester := ui.NewTester(func(c *ui.Context) {
-		ui.Row(c).Fill().Gap(12).Children(func() {
+	rigTester := ui.NewTester(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(12)).Children(func() {
 			for i, ch := range live2d.AllCharacters {
-				live2d.RenderRig(c, live2d.RigOptions{
+				live2d.RenderRig(live2d.RigOptions{
 					Key:       fmt.Sprintf("soak-%d", i),
 					Character: ch,
 					State:     live2d.StateWorking,
@@ -116,6 +119,7 @@ func TestMemorySoakLive2DAndWorkbench(t *testing.T) {
 			}
 		})
 	}, 1000, 300)
+	t.Cleanup(rigTester.Close)
 	rigTester.Frame()
 	_ = rigTester.Image()
 	mRigStart := sample("rig-f1")
@@ -146,4 +150,6 @@ func TestMemorySoakLive2DAndWorkbench(t *testing.T) {
 	if studioAllocPerFrameMB > 8.0 {
 		t.Fatalf("studio per-frame allocation regression: %.2f MB/frame (expected <= 8.0 MB/frame)", studioAllocPerFrameMB)
 	}
+	assertCleanShellReactivity(t, tt)
+	assertCleanShellReactivity(t, rigTester)
 }

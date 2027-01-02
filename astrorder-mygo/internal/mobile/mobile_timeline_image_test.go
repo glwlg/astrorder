@@ -293,7 +293,7 @@ func TestMobileTimelineReadFileImagePreviewLightboxAndJSONUnwrap(t *testing.T) {
 		}, "")
 
 		app := NewMobileApp(st, nil, ServerConfig{})
-		tt := newIPhone15ProTester(app)
+		tt := newIPhone15ProTester(t, app)
 
 		// Expand the timeline strip ("读取 (2 项)")
 		fingerTap(t, tt, "读取 (2 项)")
@@ -480,7 +480,7 @@ func TestMobileTimelineReadFileImagePreviewLightboxAndJSONUnwrap(t *testing.T) {
 
 		cl := api.NewClient(api.Config{BaseURL: srv.URL, Token: "tok"})
 		app := NewMobileApp(st, cl, ServerConfig{ActiveURL: srv.URL, Token: "tok"})
-		tt := newIPhone15ProTester(app)
+		tt := newIPhone15ProTester(t, app)
 
 		// Expand timeline strip
 		fingerTap(t, tt, "图片 · 读取 (3 项)")

@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -597,12 +598,12 @@ func (v *View) fetchQuickConfirmVerdict(tail string) {
 		v.qcCache[tail] = qcCachedDecision{Source: "fallback"}
 	}
 	v.qcMu.Unlock()
-	v.invalidate()
+	v.streamRev.Notify()
 }
 
 // renderQuickConfirmBar renders the 1:1 QuickConfirmBar beneath the latest assistant message
 // when the assistant explicitly asks the user for confirmation (matching QuickConfirmBar.tsx).
-func (v *View) renderQuickConfirmBar(c *ui.Context, p theme.Palette, snap viewSnapshot, msg api.Message, text string) {
+func (v *View) renderQuickConfirmBar(p theme.Palette, snap viewSnapshot, msg api.Message, text string) {
 	if !snap.HasSession || snap.Session.ControlState == "readonly" {
 		return
 	}
@@ -635,19 +636,19 @@ func (v *View) renderQuickConfirmBar(c *ui.Context, p theme.Palette, snap viewSn
 	barBorder := p.BorderStrong
 	badgeBg := p.BlueSoft
 	badgeFg := p.Blue
-	primaryBg := ui.Hex("#2563EB")
-	primaryHover := ui.Hex("#1D4ED8")
+	primaryBg := style.Hex("#2563EB")
+	primaryHover := style.Hex("#1D4ED8")
 	if isCaution {
 		badgeBg = p.OrangeSoft
 		badgeFg = p.Orange
 		primaryBg = p.Orange
-		primaryHover = ui.Hex("#D94E16")
+		primaryHover = style.Hex("#D94E16")
 		if p.Dark {
-			barBg = ui.RGB(36, 28, 24)
-			barBorder = ui.RGB(94, 56, 36)
+			barBg = style.RGB(36, 28, 24)
+			barBorder = style.RGB(94, 56, 36)
 		} else {
-			barBg = ui.Hex("#FFF9F5")
-			barBorder = ui.Hex("#F3CBB6")
+			barBg = style.Hex("#FFF9F5")
+			barBorder = style.Hex("#F3CBB6")
 		}
 	}
 	if sent {
@@ -657,71 +658,59 @@ func (v *View) renderQuickConfirmBar(c *ui.Context, p theme.Palette, snap viewSn
 		barBorder = p.Border
 	}
 
-	ui.Row(c.Key("quick-confirm-"+msg.ID)).
-		WidthPercent(100).
-		Padding(9, 12).
-		Gap(10).
-		AlignItems(ui.Center).
-		Radius(11).
-		Background(barBg).
-		Border(1, barBorder).
+	ui.Row().Key("quick-confirm-"+msg.ID).
+		Style(style.Width(style.Percent(100)), style.Padding(9, 12), style.Gap(10), style.Align(style.Center), style.Radius(11), style.Background(barBg), style.BorderWidth(1), style.BorderColor(barBorder)).
 		Children(func() {
 			badgeText := "待确认"
 			if sent {
 				badgeText = "已确认"
 			}
-			ui.Box(c).Padding(2, 7).Radius(99).Background(badgeBg).Shrink(0).Children(func() {
-				ui.Text(c, badgeText).FontSize(11).FontWeight(700).TextColor(badgeFg).SingleLine()
+			ui.Box().Style(style.Padding(2, 7), style.Radius(99), style.Background(badgeBg), style.NoShrink(true)).Children(func() {
+				ui.Text(badgeText).Style(style.FontSize(11), style.FontWeight(700), style.TextColor(badgeFg), style.SingleLine(true))
 			})
 
-			ui.Text(c, suggestion.Excerpt).
-				FontSize(12.5).
-				TextColor(p.Ink).
-				SingleLine().
-				Ellipsis("…").
-				Grow(1).
-				MinWidth(0).
+			ui.Text(suggestion.Excerpt).
+				Style(style.FontSize(12.5), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0)).
 				Tooltip(suggestion.Excerpt)
 
 			if sent {
-				ui.Row(c).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
-					svgIcon(c, "check", 13, p.Emerald)
-					ui.Text(c, fmt.Sprintf("已发送「%s」", suggestion.ReplyText)).
-						FontSize(12).
-						FontWeight(600).
-						TextColor(p.Emerald).
-						SingleLine()
+				ui.Row().Style(style.Gap(5), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+					svgIcon("check", 13, p.Emerald)
+					ui.Textf("已发送「%s」", suggestion.ReplyText).
+						Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.Emerald), style.SingleLine(true))
 				})
 				return
 			}
 
 			// Secondary: fill composer for editing
-			fillBtn := ui.Row(c.Key("qc-fill-"+msg.ID)).
-				Height(28).
-				Padding(0, 10).
-				Gap(5).
-				AlignItems(ui.Center).
-				Radius(7).
-				Background(p.CardBg).
-				Border(1, p.Border).
-				Cursor(ui.CursorPointer).
-				Shrink(0).
+			fillAttrs := []style.Attr{
+				style.Height(28), style.Padding(0, 10), style.Gap(5), style.Align(style.Center),
+				style.Radius(7), style.Background(p.CardBg), style.BorderWidth(1), style.BorderColor(p.Border),
+				style.NoShrink(true),
+			}
+			if !busy {
+				fillAttrs = append(fillAttrs,
+					style.Cursor(style.CursorPointer),
+					style.Hover(style.Background(p.CardHover)),
+				)
+			}
+			fillBtn := ui.Row().Key("qc-fill-" + msg.ID).
+				Style(fillAttrs...).
 				Disabled(busy).
 				Tooltip(fmt.Sprintf("将「%s」填入输入框以便补充说明", suggestion.ReplyText)).
 				Label("修改后发")
-			if !busy && fillBtn.Hovered() {
-				fillBtn.Background(p.CardHover)
-			}
 			fillBtn.Children(func() {
-				svgIcon(c, "edit", 12, p.Muted)
-				ui.Text(c, "修改后发").FontSize(12).FontWeight(600).TextColor(p.Ink).SingleLine()
+				svgIcon("edit", 12, p.Muted)
+				ui.Text("修改后发").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.Ink), style.SingleLine(true))
 			})
-			if fillBtn.Clicked() && !busy {
+			if !busy {
 				reply := suggestion.ReplyText
-				v.store.Update(func(st *state.State) {
-					st.Composer.Input = reply
+				fillBtn.OnClick(func() {
+					v.store.Update(func(st *state.State) {
+						st.Composer.Input = reply
+					})
+					v.focusComposerInput()
 				})
-				v.composerInputHandle.Focus(c)
 			}
 
 			// Primary / Caution one-click confirm send
@@ -736,37 +725,38 @@ func (v *View) renderQuickConfirmBar(c *ui.Context, p theme.Palette, snap viewSn
 			if !canSend {
 				btnBg = p.WellBg
 			}
-			btnFg := ui.Hex("#FFFFFF")
+			btnFg := style.Hex("#FFFFFF")
 			if !canSend {
 				btnFg = p.Muted
 			}
-			sendBtn := ui.Row(c.Key("qc-send-"+msg.ID)).
-				Height(28).
-				Padding(0, 12).
-				Gap(5).
-				AlignItems(ui.Center).
-				Radius(7).
-				Background(btnBg).
-				Shrink(0).
+			sendAttrs := []style.Attr{
+				style.Height(28), style.Padding(0, 12), style.Gap(5), style.Align(style.Center),
+				style.Radius(7), style.Background(btnBg), style.NoShrink(true),
+			}
+			if canSend {
+				sendAttrs = append(sendAttrs,
+					style.Cursor(style.CursorPointer),
+					style.Hover(style.Background(primaryHover)),
+				)
+			}
+			sendBtn := ui.Row().Key("qc-send-" + msg.ID).
+				Style(sendAttrs...).
 				Disabled(!canSend).
 				Tooltip("直接发送：" + suggestion.ReplyText).
 				Label(suggestion.ButtonLabel)
-			if canSend {
-				sendBtn.Cursor(ui.CursorPointer)
-				if sendBtn.Hovered() {
-					sendBtn.Background(primaryHover)
-				}
-			}
 			sendBtn.Children(func() {
 				if busy {
-					theme.LiveSpinner(c, p, 12)
+					theme.LiveSpinner(p, 12)
 				} else {
-					svgIcon(c, "send", 12.5, btnFg)
+					svgIcon("send", 12.5, btnFg)
 				}
-				ui.Text(c, primaryLabel).FontSize(12).FontWeight(650).TextColor(btnFg).SingleLine()
+				ui.Text(primaryLabel).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(btnFg), style.SingleLine(true))
 			})
-			if sendBtn.Clicked() && canSend {
-				v.submitQuickConfirm(snap, msg.ID, *suggestion)
+			if canSend {
+				sugg := *suggestion
+				sendBtn.OnClick(func() {
+					v.submitQuickConfirm(snap, msg.ID, sugg)
+				})
 			}
 		})
 }
@@ -816,13 +806,13 @@ func (v *View) submitQuickConfirm(snap viewSnapshot, messageID string, suggestio
 				CommandID: commandID,
 			})
 		})
-		v.listState.ScrollToEnd()
-		v.invalidate()
+		v.scrollStreamToEnd()
+		v.streamRev.Bump()
 		return
 	}
 
-	v.listState.ScrollToEnd()
-	v.invalidate()
+	v.scrollStreamToEnd()
+	v.streamRev.Bump()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
@@ -849,6 +839,6 @@ func (v *View) submitQuickConfirm(snap viewSnapshot, messageID string, suggestio
 		} else if cmd.ID != "" {
 			v.store.UpsertCommand(cmd)
 		}
-		v.invalidate()
+		v.streamRev.Notify()
 	}()
 }

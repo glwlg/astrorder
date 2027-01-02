@@ -6,12 +6,28 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
 	"astrorder.dev/mygo/internal/state"
 	"astrorder.dev/mygo/internal/theme"
 )
+
+type secretFieldDraft struct {
+	Key           string
+	Label         string
+	EnvName       string
+	Sensitive     bool
+	Existing      bool
+	HasValue      bool
+	MaskedPreview string
+	PublicValue   string
+	Value         string // cleared immediately upon submit for sensitive fields
+	OrigKey       string
+	OrigEnvName   string
+	OrigSensitive bool
+}
 
 type secretsTabState struct {
 	items     []api.SecretView
@@ -21,29 +37,207 @@ type secretsTabState struct {
 	search    string
 
 	// Create / Rotate zero-exposure secret form
-	formOpen     bool
-	rotateID     string // empty = create, non-empty = rotate/update existing
-	formName     string
-	formSlug     string
-	formProvider string
-	formDesc     string
-	formHosts    string
-	formFieldKey string
-	formEnvName  string
-	formValue    string // cleared immediately upon submit; never shown back in plaintext
-	formEnabled  bool
-	testResults  map[string]string
+	formOpen       bool
+	rotateID       string // empty = create, non-empty = rotate/update existing
+	formName       string
+	formSlug       string
+	formProvider   string
+	formDesc       string
+	formHosts      string
+	formFieldKey   string // legacy single-field mirror kept for callers/tests
+	formEnvName    string // legacy single-field mirror kept for callers/tests
+	formValue      string // cleared immediately upon submit; never shown back in plaintext
+	formFields     []secretFieldDraft
+	origFieldCount int
+	formEnabled    bool
+	testResults    map[string]string
+}
+
+func defaultCreateSecretFields() []secretFieldDraft {
+	return []secretFieldDraft{{
+		Key:       "api_key",
+		Label:     "api_key",
+		Sensitive: true,
+	}}
+}
+
+func secretFieldsFromView(sec api.SecretView) []secretFieldDraft {
+	if len(sec.Fields) == 0 {
+		return defaultCreateSecretFields()
+	}
+	drafts := make([]secretFieldDraft, 0, len(sec.Fields))
+	for _, f := range sec.Fields {
+		d := secretFieldDraft{
+			Key:           f.Key,
+			Label:         f.Label,
+			EnvName:       f.EnvName,
+			Sensitive:     f.Sensitive,
+			Existing:      true,
+			HasValue:      f.HasValue,
+			MaskedPreview: f.MaskedPreview,
+			PublicValue:   f.PublicValue,
+			OrigKey:       f.Key,
+			OrigEnvName:   f.EnvName,
+			OrigSensitive: f.Sensitive,
+		}
+		if !f.Sensitive {
+			d.Value = f.PublicValue
+		}
+		drafts = append(drafts, d)
+	}
+	return drafts
+}
+
+// buildSecretFieldInputs constructs the complete SecretFieldInput slice for create/update,
+// preserving all existing fields, their original Sensitive flags, and keeping existing sealed
+// values untouched whenever a sensitive field input is left blank.
+func buildSecretFieldInputs(
+	drafts []secretFieldDraft,
+	legacyKey, legacyEnv, legacyVal string,
+	isRotate bool,
+	origFieldCount int,
+) (inputs []api.SecretFieldInput, fieldsChanged bool) {
+	work := make([]secretFieldDraft, len(drafts))
+	copy(work, drafts)
+
+	if len(work) == 0 {
+		work = []secretFieldDraft{{
+			Key:       firstNonEmpty(legacyKey, "api_key"),
+			EnvName:   strings.TrimSpace(legacyEnv),
+			Sensitive: true,
+			Value:     legacyVal,
+		}}
+	} else if legacyVal != "" {
+		hasNewSensitiveInput := false
+		for _, d := range work {
+			if d.Sensitive && d.Value != "" {
+				hasNewSensitiveInput = true
+				break
+			}
+		}
+		if !hasNewSensitiveInput {
+			targetIdx := -1
+			for i, d := range work {
+				if d.Sensitive {
+					targetIdx = i
+					break
+				}
+			}
+			if targetIdx < 0 {
+				targetIdx = 0
+			}
+			work[targetIdx].Value = legacyVal
+			if !isRotate && len(work) == 1 {
+				if k := strings.TrimSpace(legacyKey); k != "" {
+					work[0].Key = k
+				}
+				if env := strings.TrimSpace(legacyEnv); env != "" {
+					work[0].EnvName = env
+				}
+			}
+		}
+	}
+
+	inputs = make([]api.SecretFieldInput, 0, len(work))
+	for _, d := range work {
+		key := strings.TrimSpace(d.Key)
+		if key == "" {
+			continue
+		}
+		envName := strings.TrimSpace(d.EnvName)
+		label := strings.TrimSpace(d.Label)
+		in := api.SecretFieldInput{
+			Key:       key,
+			Label:     label,
+			Sensitive: d.Sensitive,
+			EnvName:   envName,
+		}
+		if !d.Existing || key != d.OrigKey || envName != d.OrigEnvName || d.Sensitive != d.OrigSensitive {
+			fieldsChanged = true
+		}
+		if d.Sensitive {
+			if d.Value != "" {
+				v := d.Value
+				in.Value = &v
+				fieldsChanged = true
+			}
+			// When d.Value == "", leave in.Value == nil so backend Vault.Update keeps existing sealed value.
+		} else {
+			if !d.Existing || d.Value != d.PublicValue {
+				fieldsChanged = true
+			}
+			if d.Value == "" {
+				if d.Existing && d.PublicValue != "" {
+					in.Clear = true
+				}
+			} else {
+				v := d.Value
+				in.Value = &v
+			}
+		}
+		inputs = append(inputs, in)
+	}
+	if isRotate && len(inputs) != origFieldCount {
+		fieldsChanged = true
+	}
+	return inputs, fieldsChanged
+}
+
+func (p *Page) clearSecretFormValues() {
+	p.secrets.formValue = ""
+	for i := range p.secrets.formFields {
+		if p.secrets.formFields[i].Sensitive {
+			p.secrets.formFields[i].Value = ""
+		}
+	}
+}
+
+func (p *Page) openCreateSecretForm() {
+	p.secrets.formOpen = true
+	p.secrets.rotateID = ""
+	p.secrets.formName = ""
+	p.secrets.formSlug = ""
+	p.secrets.formProvider = ""
+	p.secrets.formDesc = ""
+	p.secrets.formHosts = ""
+	p.secrets.formFieldKey = "api_key"
+	p.secrets.formEnvName = ""
+	p.secrets.formValue = ""
+	p.secrets.formFields = defaultCreateSecretFields()
+	p.secrets.origFieldCount = 0
+	p.secrets.formEnabled = true
+}
+
+func (p *Page) openRotateSecretForm(sec api.SecretView) {
+	p.secrets.formOpen = true
+	p.secrets.rotateID = sec.ID
+	p.secrets.formName = sec.Name
+	p.secrets.formSlug = sec.Slug
+	p.secrets.formProvider = sec.ProviderID
+	p.secrets.formDesc = sec.Description
+	p.secrets.formHosts = strings.Join(sec.AllowedHosts, ", ")
+	p.secrets.formFieldKey = "api_key"
+	p.secrets.formEnvName = ""
+	if len(sec.Fields) > 0 {
+		p.secrets.formFieldKey = sec.Fields[0].Key
+		p.secrets.formEnvName = sec.Fields[0].EnvName
+	}
+	p.secrets.formFields = secretFieldsFromView(sec)
+	p.secrets.origFieldCount = len(sec.Fields)
+	p.secrets.formValue = ""
+	p.secrets.formEnabled = sec.Enabled
 }
 
 func (p *Page) initSecretsDefaults() {
 	p.secrets = secretsTabState{
 		formFieldKey: "api_key",
+		formFields:   defaultCreateSecretFields(),
 		formEnabled:  true,
 		testResults:  make(map[string]string),
 	}
 }
 
-func (p *Page) loadSecretsAsync(svc ui.Services) {
+func (p *Page) loadSecretsAsync() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -61,7 +255,7 @@ func (p *Page) loadSecretsAsync(svc ui.Services) {
 			delete(p.inbox.tabErr, state.SettingsTabSecrets)
 		}
 		p.mu.Unlock()
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
@@ -81,7 +275,7 @@ func (p *Page) drainSecretsLocked() {
 	}
 }
 
-func (p *Page) submitSecretFormAsync(svc ui.Services) {
+func (p *Page) submitSecretFormAsync() {
 	name := strings.TrimSpace(p.secrets.formName)
 	slug := strings.TrimSpace(p.secrets.formSlug)
 	provider := strings.TrimSpace(p.secrets.formProvider)
@@ -92,15 +286,44 @@ func (p *Page) submitSecretFormAsync(svc ui.Services) {
 	val := p.secrets.formValue
 	enabled := p.secrets.formEnabled
 	rotateID := p.secrets.rotateID
+	isRotate := rotateID != ""
 
-	// Immediately clear plaintext secret input from UI state (zero-exposure guarantee).
-	p.secrets.formValue = ""
+	fieldInputs, fieldsChanged := buildSecretFieldInputs(
+		p.secrets.formFields,
+		fieldKey,
+		envName,
+		val,
+		isRotate,
+		p.secrets.origFieldCount,
+	)
+
+	// Immediately clear all plaintext secret inputs from UI state (zero-exposure guarantee).
+	p.clearSecretFormValues()
 	p.secrets.formOpen = false
 
 	if p.client == nil {
-		masked := maskSecretToken(val)
 		if rotateID == "" {
 			id := fmt.Sprintf("sec-local-%d", len(p.secrets.items)+1)
+			metaFields := make([]api.SecretFieldMeta, 0, len(fieldInputs))
+			for _, f := range fieldInputs {
+				rawVal := ""
+				if f.Value != nil {
+					rawVal = *f.Value
+				}
+				mf := api.SecretFieldMeta{
+					Key:       f.Key,
+					Label:     firstNonEmpty(f.Label, f.Key),
+					Sensitive: f.Sensitive,
+					EnvName:   f.EnvName,
+					HasValue:  rawVal != "",
+				}
+				if f.Sensitive {
+					mf.MaskedPreview = maskSecretToken(rawVal)
+				} else {
+					mf.PublicValue = rawVal
+				}
+				metaFields = append(metaFields, mf)
+			}
 			p.secrets.items = append(p.secrets.items, api.SecretView{
 				ID:           id,
 				Name:         name,
@@ -109,13 +332,7 @@ func (p *Page) submitSecretFormAsync(svc ui.Services) {
 				Description:  desc,
 				Enabled:      enabled,
 				AllowedHosts: hosts,
-				Fields: []api.SecretFieldMeta{{
-					Key:           fieldKey,
-					Sensitive:     true,
-					EnvName:       envName,
-					MaskedPreview: masked,
-					HasValue:      val != "",
-				}},
+				Fields:       metaFields,
 			})
 		} else {
 			for i := range p.secrets.items {
@@ -124,21 +341,54 @@ func (p *Page) submitSecretFormAsync(svc ui.Services) {
 					p.secrets.items[i].Description = desc
 					p.secrets.items[i].AllowedHosts = hosts
 					p.secrets.items[i].Enabled = enabled
-					if val != "" && len(p.secrets.items[i].Fields) > 0 {
-						p.secrets.items[i].Fields[0].MaskedPreview = masked
-						p.secrets.items[i].Fields[0].HasValue = true
+					if fieldsChanged && len(fieldInputs) > 0 {
+						prevByKey := make(map[string]api.SecretFieldMeta, len(p.secrets.items[i].Fields))
+						for _, prev := range p.secrets.items[i].Fields {
+							prevByKey[prev.Key] = prev
+						}
+						nextFields := make([]api.SecretFieldMeta, 0, len(fieldInputs))
+						for _, f := range fieldInputs {
+							prev := prevByKey[f.Key]
+							mf := api.SecretFieldMeta{
+								Key:       f.Key,
+								Label:     firstNonEmpty(f.Label, prev.Label, f.Key),
+								Sensitive: f.Sensitive,
+								EnvName:   f.EnvName,
+							}
+							if f.Clear {
+								mf.HasValue = false
+							} else if f.Value != nil && *f.Value != "" {
+								mf.HasValue = true
+								if f.Sensitive {
+									mf.MaskedPreview = maskSecretToken(*f.Value)
+								} else {
+									mf.PublicValue = *f.Value
+								}
+							} else {
+								mf.HasValue = prev.HasValue
+								if f.Sensitive {
+									mf.MaskedPreview = prev.MaskedPreview
+								} else {
+									mf.PublicValue = prev.PublicValue
+								}
+							}
+							nextFields = append(nextFields, mf)
+						}
+						p.secrets.items[i].Fields = nextFields
 					}
 					break
 				}
 			}
 		}
 		p.pushToast("密钥已加密保存", state.ToastSuccess)
+		p.bumpUI()
 		return
 	}
 
 	p.mu.Lock()
 	p.inbox.tabBusy[state.SettingsTabSecrets] = true
 	p.mu.Unlock()
+	p.bumpUI()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -146,14 +396,6 @@ func (p *Page) submitSecretFormAsync(svc ui.Services) {
 
 		var err error
 		if rotateID == "" {
-			var fields []api.SecretFieldInput
-			v := val
-			fields = append(fields, api.SecretFieldInput{
-				Key:       fieldKey,
-				Sensitive: true,
-				EnvName:   envName,
-				Value:     &v,
-			})
 			_, err = p.client.CreateSecret(ctx, api.CreateSecretRequest{
 				Name:         name,
 				Slug:         slug,
@@ -161,7 +403,7 @@ func (p *Page) submitSecretFormAsync(svc ui.Services) {
 				Description:  desc,
 				Enabled:      &enabled,
 				AllowedHosts: hosts,
-				Fields:       fields,
+				Fields:       fieldInputs,
 			})
 		} else {
 			req := api.UpdateSecretRequest{
@@ -173,15 +415,9 @@ func (p *Page) submitSecretFormAsync(svc ui.Services) {
 			if provider != "" {
 				req.ProviderID = &provider
 			}
-			if val != "" {
-				v := val
-				fields := []api.SecretFieldInput{{
-					Key:       fieldKey,
-					Sensitive: true,
-					EnvName:   envName,
-					Value:     &v,
-				}}
-				req.Fields = &fields
+			if fieldsChanged && len(fieldInputs) > 0 {
+				fieldsCopy := append([]api.SecretFieldInput(nil), fieldInputs...)
+				req.Fields = &fieldsCopy
 			}
 			_, err = p.client.UpdateSecret(ctx, rotateID, req)
 		}
@@ -191,7 +427,7 @@ func (p *Page) submitSecretFormAsync(svc ui.Services) {
 			p.inbox.tabBusy[state.SettingsTabSecrets] = false
 			p.inbox.tabErr[state.SettingsTabSecrets] = "保存密钥失败：" + err.Error()
 			p.mu.Unlock()
-			svc.Invalidate()
+			p.notifyAsync()
 			return
 		}
 		resp, listErr := p.client.ListSecrets(ctx)
@@ -208,13 +444,14 @@ func (p *Page) submitSecretFormAsync(svc ui.Services) {
 		}
 		p.mu.Unlock()
 		p.pushToast("密钥库已更新", state.ToastSuccess)
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) testSecretAsync(sec api.SecretView, svc ui.Services) {
+func (p *Page) testSecretAsync(sec api.SecretView) {
 	if p.client == nil {
 		p.secrets.testResults[sec.ID] = "本地 Vault 校验通过（掩码完整）"
+		p.bumpUI()
 		return
 	}
 	go func() {
@@ -230,11 +467,11 @@ func (p *Page) testSecretAsync(sec api.SecretView, svc ui.Services) {
 		p.mu.Lock()
 		p.inbox.secretTestMsg[sec.ID] = msg
 		p.mu.Unlock()
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) deleteSecretAsync(id string, svc ui.Services) {
+func (p *Page) deleteSecretAsync(id string) {
 	if p.client == nil {
 		next := make([]api.SecretView, 0, len(p.secrets.items))
 		for _, item := range p.secrets.items {
@@ -243,11 +480,13 @@ func (p *Page) deleteSecretAsync(id string, svc ui.Services) {
 			}
 		}
 		p.secrets.items = next
+		p.bumpUI()
 		return
 	}
 	p.mu.Lock()
 	p.inbox.tabBusy[state.SettingsTabSecrets] = true
 	p.mu.Unlock()
+	p.bumpUI()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -257,7 +496,7 @@ func (p *Page) deleteSecretAsync(id string, svc ui.Services) {
 			p.inbox.tabBusy[state.SettingsTabSecrets] = false
 			p.inbox.tabErr[state.SettingsTabSecrets] = "删除密钥失败：" + err.Error()
 			p.mu.Unlock()
-			svc.Invalidate()
+			p.notifyAsync()
 			return
 		}
 		resp, listErr := p.client.ListSecrets(ctx)
@@ -269,17 +508,18 @@ func (p *Page) deleteSecretAsync(id string, svc ui.Services) {
 		}
 		p.inbox.tabNotice[state.SettingsTabSecrets] = "已删除密钥"
 		p.mu.Unlock()
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) toggleSecretEnabledAsync(sec api.SecretView, next bool, svc ui.Services) {
+func (p *Page) toggleSecretEnabledAsync(sec api.SecretView, next bool) {
 	if p.client == nil {
 		for i := range p.secrets.items {
 			if p.secrets.items[i].ID == sec.ID {
 				p.secrets.items[i].Enabled = next
 			}
 		}
+		p.bumpUI()
 		return
 	}
 	go func() {
@@ -294,48 +534,41 @@ func (p *Page) toggleSecretEnabledAsync(sec api.SecretView, next bool, svc ui.Se
 			p.inbox.hasSecrets = true
 			p.mu.Unlock()
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) renderSecretsTab(c *ui.Context, pal theme.Palette, svc ui.Services) {
+func (p *Page) renderSecretsTab(pal theme.Palette) {
 	busy, _, _ := p.tabMeta(state.SettingsTabSecrets)
 	st := tokensFor(pal)
 
 	// 1:1 WebView heading (SecretsSettingsPage.tsx)
-	settingsPageHeading(c, pal, "密钥管理", "通用加密密钥保险库：本机加密保存任意平台的密钥并按专才 Bot 最小权限授权，大模型与界面永不可见明文", busy, func() {
+	settingsPageHeading(pal, "密钥管理", "通用加密密钥保险库：本机加密保存任意平台的密钥并按专才 Bot 最小权限授权，大模型与界面永不可见明文", busy, func() {
 		auditLabel := "审计日志"
 		if p.secrets.showAudit {
 			auditLabel = "隐藏审计"
 		}
-		if braunButton(c, pal, "secrets-toggle-audit", btnSecondary, "clock", auditLabel, false).Clicked() {
+		braunButton(pal, "secrets-toggle-audit", btnSecondary, "clock", auditLabel, false).OnClick(func() {
 			p.secrets.showAudit = !p.secrets.showAudit
-		}
+			p.bumpUI()
+		})
 		formLabel := "新建密钥"
 		if p.secrets.formOpen && p.secrets.rotateID == "" {
 			formLabel = "收起表单"
 		}
-		if braunButton(c, pal, "secrets-open-create", btnAccent, "plus", formLabel, false).Clicked() {
+		braunButton(pal, "secrets-open-create", btnAccent, "plus", formLabel, false).OnClick(func() {
 			if p.secrets.formOpen && p.secrets.rotateID == "" {
 				p.secrets.formOpen = false
+				p.clearSecretFormValues()
 			} else {
-				p.secrets.formOpen = true
-				p.secrets.rotateID = ""
-				p.secrets.formName = ""
-				p.secrets.formSlug = ""
-				p.secrets.formProvider = ""
-				p.secrets.formDesc = ""
-				p.secrets.formHosts = ""
-				p.secrets.formFieldKey = "api_key"
-				p.secrets.formEnvName = ""
-				p.secrets.formValue = ""
-				p.secrets.formEnabled = true
+				p.openCreateSecretForm()
 			}
-		}
+			p.bumpUI()
+		})
 	})
 
 	// 3-item Braun Security Strip matching SecretsSettingsPage.tsx
-	ui.Row(c).Key("secrets-security-strip").FillWidth().Wrap().Gap(10).Children(func() {
+	ui.Row().Key("secrets-security-strip").Style(s.Width(s.Fill), s.Wrap(true), s.Gap(10)).Children(func() {
 		pillars := []struct {
 			key   string
 			icon  string
@@ -347,74 +580,68 @@ func (p *Page) renderSecretsTab(c *ui.Context, pal theme.Palette, svc ui.Service
 			{"l2", "terminal", "L2 子进程注入（按需开启）", "受控隔离环境变量注入，每次调用自动记录审计日志"},
 		}
 		for _, pl := range pillars {
-			ui.Row(c).
+			ui.Row().
 				Key("sec-pillar-"+pl.key).
-				Grow(1).
-				MinWidth(230).
-				Padding(10, 12).
-				Gap(10).
-				AlignItems(ui.Start).
-				Radius(10).
-				Background(st.inputBg).
-				Border(1, pal.Border).
+				Style(s.Grow(1), s.MinWidth(230), s.Padding(10, 12), s.Gap(10), s.Align(s.Start), s.Radius(10), s.Background(st.inputBg), s.BorderWidth(1), s.BorderColor(pal.Border)).
 				Children(func() {
 					if svg := theme.Icon(pl.icon); svg != nil {
-						ui.Icon(c, svg).FontSize(15).TextColor(st.orangeBar).Shrink(0)
+						ui.Icon(svg).Style(s.FontSize(15), s.TextColor(st.orangeBar), s.NoShrink(true))
 					}
-					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-						ui.Text(c, pl.title).FontSize(12.5).FontWeight(650).TextColor(pal.Ink)
-						ui.Text(c, pl.desc).FontSize(11.5).LineHeight(1.45).TextColor(pal.Muted)
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+						ui.Text(pl.title).Style(s.FontSize(12.5), s.FontWeight(650), s.TextColor(pal.Ink))
+						ui.Text(pl.desc).Style(s.FontSize(11.5), s.LineHeight(1.45), s.TextColor(pal.Muted))
 					})
 				})
 		}
 	})
 
+	searchSig := ui.NewSignal(p.secrets.search)
+
 	// Secret Vault List & Search
-	braunCard(c, pal, "secrets-vault-card", "已托管密钥", fmt.Sprintf("共 %d 条加密凭据 · 支持域名白名单与专才 Bot 绑定", len(p.secrets.items)), func() {
-		if braunButton(c, pal, "secrets-refresh-btn", btnSecondary, "refresh", "刷新", busy).Clicked() {
-			p.ensureTabLoaded(state.SettingsTabSecrets, svc, true)
-		}
+	braunCard(pal, "secrets-vault-card", "已托管密钥", fmt.Sprintf("共 %d 条加密凭据 · 支持域名白名单与专才 Bot 绑定", len(p.secrets.items)), func() {
+		braunButton(pal, "secrets-refresh-btn", btnSecondary, "refresh", "刷新", busy).OnClick(func() {
+			p.ensureTabLoaded(state.SettingsTabSecrets, true)
+			p.bumpUI()
+		})
 	}, func() {
-		braunFieldInput(c, pal, "secrets-search", "", "搜索密钥名称、Slug、允许域名或标签…", &p.secrets.search, false)
+		braunFieldInput(pal, "secrets-search", "", "搜索密钥名称、Slug、允许域名或标签…", &p.secrets.search, false, func() {
+			searchSig.Set(p.secrets.search)
+		})
 
 		if p.secrets.formOpen {
-			p.renderSecretForm(c, pal, svc)
+			p.renderSecretForm(pal)
 		}
 
-		q := strings.ToLower(strings.TrimSpace(p.secrets.search))
-		shown := 0
-		for idx, sec := range p.secrets.items {
-			if q != "" {
-				hay := strings.ToLower(sec.Name + " " + sec.Slug + " " + sec.ProviderID + " " + sec.Description + " " + strings.Join(sec.AllowedHosts, " "))
-				if !strings.Contains(hay, q) {
-					continue
+		ui.Dynamic(func() {
+			q := strings.ToLower(strings.TrimSpace(searchSig.Get()))
+			shown := 0
+			for idx, sec := range p.secrets.items {
+				if q != "" {
+					hay := strings.ToLower(sec.Name + " " + sec.Slug + " " + sec.ProviderID + " " + sec.Description + " " + strings.Join(sec.AllowedHosts, " "))
+					if !strings.Contains(hay, q) {
+						continue
+					}
 				}
+				shown++
+				p.renderSecretItemCard(pal, idx, sec)
 			}
-			shown++
-			p.renderSecretItemCard(c, pal, idx, sec, svc)
-		}
-		if shown == 0 {
-			ui.Text(c, "暂无匹配的密钥条目。点击右上角「新建密钥」录入零暴露加密凭据。").
-				FontSize(12.5).TextColor(pal.Subtle).Padding(8, 2)
-		}
+			if shown == 0 {
+				ui.Text("暂无匹配的密钥条目。点击右上角「新建密钥」录入零暴露加密凭据。").
+					Style(s.FontSize(12.5), s.TextColor(pal.Subtle), s.Padding(8, 2))
+			}
+		})
 	})
 
 	if p.secrets.showAudit {
-		braunCard(c, pal, "secrets-audit-card", "最近调用审计", "记录每次 Bot 或插件代理使用凭据的放行与拦截详情（/api/v1/secrets/audit）", nil, func() {
+		braunCard(pal, "secrets-audit-card", "最近调用审计", "记录每次 Bot 或插件代理使用凭据的放行与拦截详情（/api/v1/secrets/audit）", nil, func() {
 			if len(p.secrets.audit) == 0 {
-				ui.Text(c, "暂无审计记录。").FontSize(12.5).TextColor(pal.Subtle)
+				ui.Text("暂无审计记录。").Style(s.FontSize(12.5), s.TextColor(pal.Subtle))
 				return
 			}
 			for i, rec := range p.secrets.audit {
-				ui.Row(c).
+				ui.Row().
 					Key(fmt.Sprintf("sec-audit-%d-%s", i, rec.ID)).
-					FillWidth().
-					Padding(8, 10).
-					Gap(8).
-					AlignItems(ui.Center).
-					Radius(8).
-					Background(st.inputBg).
-					Border(1, pal.Border).
+					Style(s.Width(s.Fill), s.Padding(8, 10), s.Gap(8), s.Align(s.Center), s.Radius(8), s.Background(st.inputBg), s.BorderWidth(1), s.BorderColor(pal.Border)).
 					Children(func() {
 						dot := st.okFg
 						statusLbl := "放行"
@@ -422,14 +649,14 @@ func (p *Page) renderSecretsTab(c *ui.Context, pal theme.Palette, svc ui.Service
 							dot = st.dangerFg
 							statusLbl = "拦截"
 						}
-						braunPill(c, st.keyBg, dot, pal.Border, &dot, statusLbl)
-						ui.Text(c, firstNonEmpty(rec.SecretName, rec.SecretID, "secret")).FontSize(12).Bold().TextColor(pal.Ink)
+						braunPill(st.keyBg, dot, pal.Border, &dot, statusLbl)
+						ui.Text(firstNonEmpty(rec.SecretName, rec.SecretID, "secret")).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(pal.Ink))
 						if rec.BotName != "" {
-							braunPill(c, st.paperBg, pal.Muted, pal.Border, nil, "Bot: "+rec.BotName)
+							braunPill(st.paperBg, pal.Muted, pal.Border, nil, "Bot: "+rec.BotName)
 						}
-						ui.Text(c, firstNonEmpty(rec.Target, rec.Action, rec.Detail)).Font("monospace").FontSize(11).TextColor(pal.Muted).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+						ui.Text(firstNonEmpty(rec.Target, rec.Action, rec.Detail)).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(pal.Muted), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
 						if rec.Timestamp != "" {
-							ui.Text(c, rec.Timestamp).Font("monospace").FontSize(10.5).TextColor(pal.Subtle).NoWrap()
+							ui.Text(rec.Timestamp).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(pal.Subtle), s.NoWrap(true))
 						}
 					})
 			}
@@ -437,7 +664,7 @@ func (p *Page) renderSecretsTab(c *ui.Context, pal theme.Palette, svc ui.Service
 	}
 }
 
-func (p *Page) renderSecretForm(c *ui.Context, pal theme.Palette, svc ui.Services) {
+func (p *Page) renderSecretForm(pal theme.Palette) {
 	st := tokensFor(pal)
 	heading := "新建零暴露密钥"
 	submitLbl := "加密保存密钥"
@@ -445,127 +672,166 @@ func (p *Page) renderSecretForm(c *ui.Context, pal theme.Palette, svc ui.Service
 		heading = "轮换 / 更新密钥 · " + p.secrets.rotateID
 		submitLbl = "确认轮换保存"
 	}
-	ui.Column(c).
+	ui.Column().
 		Key("secrets-form").
-		FillWidth().
-		Padding(14).
-		Gap(10).
-		Radius(10).
-		Background(st.inputBg).
-		Border(1, st.orangeBar).
+		Style(s.Width(s.Fill), s.Padding(14), s.Gap(10), s.Radius(10), s.Background(st.inputBg), s.BorderWidth(1), s.BorderColor(st.orangeBar)).
 		Children(func() {
-			ui.Text(c, heading).FontSize(13).Bold().TextColor(pal.Ink)
-			ui.Row(c).FillWidth().Wrap().Gap(10).Children(func() {
-				braunFieldInput(c, pal, "sec-form-name", "密钥名称", "如：GitHub Release Token", &p.secrets.formName, false)
-				braunFieldInput(c, pal, "sec-form-slug", "唯一标识 Slug", "github-release", &p.secrets.formSlug, false)
+			ui.Text(heading).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(pal.Ink))
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(10)).Children(func() {
+				braunFieldInput(pal, "sec-form-name", "密钥名称", "如：GitHub Release Token", &p.secrets.formName, false, p.bumpInput)
+				braunFieldInput(pal, "sec-form-slug", "唯一标识 Slug", "github-release", &p.secrets.formSlug, false)
 			})
-			ui.Row(c).FillWidth().Wrap().Gap(10).Children(func() {
-				braunFieldInput(c, pal, "sec-form-provider", "归属标签 / Provider", "github / wechat-mp / custom", &p.secrets.formProvider, false)
-				braunFieldInput(c, pal, "sec-form-hosts", "允许主机白名单（逗号分隔）", "api.github.com, uploads.github.com", &p.secrets.formHosts, false)
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(10)).Children(func() {
+				braunFieldInput(pal, "sec-form-provider", "归属标签 / Provider", "github / wechat-mp / custom", &p.secrets.formProvider, false)
+				braunFieldInput(pal, "sec-form-hosts", "允许主机白名单（逗号分隔）", "api.github.com, uploads.github.com", &p.secrets.formHosts, false)
 			})
-			ui.Row(c).FillWidth().Wrap().Gap(10).Children(func() {
-				braunFieldInput(c, pal, "sec-form-fkey", "字段 Key", "api_key / token", &p.secrets.formFieldKey, false)
-				braunFieldInput(c, pal, "sec-form-env", "环境变量名（可选）", "GITHUB_TOKEN", &p.secrets.formEnvName, false)
+			if len(p.secrets.formFields) == 0 {
+				p.secrets.formFields = defaultCreateSecretFields()
+			}
+			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+					fieldHint := "密钥字段列表（轮换时留空密文将保留原加密值，其余字段完整保留）"
+					if p.secrets.rotateID == "" {
+						fieldHint = "密钥字段列表（支持多字段配置，敏感字段自动加密存储）"
+					}
+					ui.Text(fieldHint).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(pal.Muted), s.Grow(1))
+					braunButton(pal, "sec-form-add-field", btnSoft, "plus", "添加字段", false).OnClick(func() {
+						p.secrets.formFields = append(p.secrets.formFields, secretFieldDraft{
+							Key:       fmt.Sprintf("field_%d", len(p.secrets.formFields)+1),
+							Sensitive: true,
+						})
+						p.bumpUI()
+					})
+				})
+				for i := range p.secrets.formFields {
+					fieldIdx := i
+					f := &p.secrets.formFields[fieldIdx]
+					ui.Column().
+						Key(fmt.Sprintf("sec-form-field-%d", fieldIdx)).
+						Style(s.Width(s.Fill), s.Padding(10, 12), s.Gap(8), s.Radius(8), s.Background(st.paperBg), s.BorderWidth(1), s.BorderColor(pal.Border)).
+						Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8), s.Align(s.End)).Children(func() {
+								braunFieldInput(pal, fmt.Sprintf("sec-form-fkey-%d", fieldIdx), "字段 Key", "api_key / app_id", &f.Key, false)
+								braunFieldInput(pal, fmt.Sprintf("sec-form-fenv-%d", fieldIdx), "环境变量名（可选）", "GITHUB_TOKEN", &f.EnvName, false)
+								ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Padding(0, 0, 4, 0)).Children(func() {
+									braunSwitch(pal, fmt.Sprintf("sec-form-fsens-%d", fieldIdx), fmt.Sprintf("敏感密文字段 %d", fieldIdx+1), f.Sensitive, false, func() {
+										if fieldIdx < len(p.secrets.formFields) {
+											p.secrets.formFields[fieldIdx].Sensitive = !p.secrets.formFields[fieldIdx].Sensitive
+											p.bumpUI()
+										}
+									})
+									lbl := "公开字段"
+									if f.Sensitive {
+										lbl = "敏感密文"
+									}
+									ui.Text(lbl).Style(s.FontSize(11.5), s.TextColor(pal.Muted), s.NoWrap(true))
+								})
+								if len(p.secrets.formFields) > 1 {
+									braunAccessButton(pal, fmt.Sprintf("sec-form-fdel-%d", fieldIdx), btnDanger, "trash", "移除", fmt.Sprintf("移除字段 %d", fieldIdx+1), false).OnClick(func() {
+										if fieldIdx >= 0 && fieldIdx < len(p.secrets.formFields) && len(p.secrets.formFields) > 1 {
+											p.secrets.formFields = append(p.secrets.formFields[:fieldIdx], p.secrets.formFields[fieldIdx+1:]...)
+											p.bumpUI()
+										}
+									})
+								}
+							})
+							valLabel := "字段值（公开明文）"
+							valPlaceholder := "输入公开字段值…"
+							if f.Sensitive {
+								valLabel = "密文值（提交后自动加密并清空，不回显明文）"
+								if f.Existing && f.HasValue {
+									valPlaceholder = "留空保留原值（当前：" + firstNonEmpty(f.MaskedPreview, "••••••••") + "）"
+								} else {
+									valPlaceholder = "输入新密钥值…"
+								}
+							}
+							braunFieldInput(pal, fmt.Sprintf("sec-form-fval-%d", fieldIdx), valLabel, valPlaceholder, &f.Value, f.Sensitive)
+						})
+				}
 			})
-			braunFieldInput(c, pal, "sec-form-val", "密文值（提交后自动加密并清空，不回显明文）", "输入新密钥值…", &p.secrets.formValue, true)
-			braunFieldInput(c, pal, "sec-form-desc", "用途说明", "限制仅用于发布流水线", &p.secrets.formDesc, false)
+			braunFieldInput(pal, "sec-form-desc", "用途说明", "限制仅用于发布流水线", &p.secrets.formDesc, false)
 
-			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-				if braunButton(c, pal, "sec-form-cancel", btnSecondary, "", "取消", false).Clicked() {
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
+				braunButton(pal, "sec-form-cancel", btnSecondary, "", "取消", false).OnClick(func() {
 					p.secrets.formOpen = false
-					p.secrets.formValue = ""
-				}
-				if braunButton(c, pal, "sec-form-submit", btnPrimary, "approval-strict", submitLbl, strings.TrimSpace(p.secrets.formName) == "").Clicked() {
-					p.submitSecretFormAsync(svc)
-				}
+					p.clearSecretFormValues()
+					p.bumpUI()
+				})
+				braunButton(pal, "sec-form-submit", btnPrimary, "approval-strict", submitLbl, p.bindInputDisabled(func() bool {
+					return strings.TrimSpace(p.secrets.formName) == ""
+				})).OnClick(func() {
+					p.submitSecretFormAsync()
+				})
 			})
 		})
 }
 
-func (p *Page) renderSecretItemCard(c *ui.Context, pal theme.Palette, idx int, sec api.SecretView, svc ui.Services) {
+func (p *Page) renderSecretItemCard(pal theme.Palette, idx int, sec api.SecretView) {
 	st := tokensFor(pal)
-	ui.Column(c).
+	ui.Column().
 		Key(fmt.Sprintf("sec-card-%d-%s", idx, sec.ID)).
-		FillWidth().
-		Padding(12, 14).
-		Gap(8).
-		Radius(10).
-		Background(st.inputBg).
-		Border(1, pal.Border).
+		Style(s.Width(s.Fill), s.Padding(12, 14), s.Gap(8), s.Radius(10), s.Background(st.inputBg), s.BorderWidth(1), s.BorderColor(pal.Border)).
 		Children(func() {
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 				dot := st.okFg
 				if !sec.Enabled {
 					dot = pal.Subtle
 				}
-				theme.StatusDot(c, dot, 8)
-				ui.Text(c, firstNonEmpty(sec.Name, sec.ID)).FontSize(13.5).Bold().TextColor(pal.Ink)
+				theme.StatusDot(dot, 8)
+				ui.Text(firstNonEmpty(sec.Name, sec.ID)).Style(s.FontSize(13.5), s.FontWeight(s.Bold), s.TextColor(pal.Ink))
 				if sec.Slug != "" {
-					braunPill(c, st.keyBg, pal.Muted, pal.Border, nil, "@"+sec.Slug)
+					braunPill(st.keyBg, pal.Muted, pal.Border, nil, "@"+sec.Slug)
 				}
 				if sec.ProviderID != "" {
-					braunPill(c, pal.BlueSoft, pal.Blue, pal.Blue, nil, sec.ProviderID)
+					braunPill(pal.BlueSoft, pal.Blue, pal.Blue, nil, sec.ProviderID)
 				}
-				ui.Box(c).Grow(1)
-				if braunSwitch(c, pal, "sec-en-"+sec.ID, "启用密钥 "+sec.Name, sec.Enabled, false) {
-					p.toggleSecretEnabledAsync(sec, !sec.Enabled, svc)
-				}
-				if braunAccessButton(c, pal, "sec-test-"+sec.ID, btnSecondary, "bolt", "测试", "测试密钥 "+sec.Name, false).Clicked() {
-					p.testSecretAsync(sec, svc)
-				}
-				if braunAccessButton(c, pal, "sec-rot-"+sec.ID, btnSecondary, "refresh", "轮换", "轮换密钥 "+sec.Name, false).Clicked() {
-					p.secrets.formOpen = true
-					p.secrets.rotateID = sec.ID
-					p.secrets.formName = sec.Name
-					p.secrets.formSlug = sec.Slug
-					p.secrets.formProvider = sec.ProviderID
-					p.secrets.formDesc = sec.Description
-					p.secrets.formHosts = strings.Join(sec.AllowedHosts, ", ")
-					p.secrets.formFieldKey = "api_key"
-					p.secrets.formEnvName = ""
-					if len(sec.Fields) > 0 {
-						p.secrets.formFieldKey = sec.Fields[0].Key
-						p.secrets.formEnvName = sec.Fields[0].EnvName
-					}
-					p.secrets.formValue = ""
-					p.secrets.formEnabled = sec.Enabled
-				}
-				if braunAccessButton(c, pal, "sec-del-"+sec.ID, btnDanger, "trash", "删除", "删除密钥 "+sec.Name, false).Clicked() {
-					p.deleteSecretAsync(sec.ID, svc)
-				}
+				ui.Box().Style(s.Grow(1))
+				braunSwitch(pal, "sec-en-"+sec.ID, "启用密钥 "+sec.Name, sec.Enabled, false, func() {
+					p.toggleSecretEnabledAsync(sec, !sec.Enabled)
+				})
+				braunAccessButton(pal, "sec-test-"+sec.ID, btnSecondary, "bolt", "测试", "测试密钥 "+sec.Name, false).OnClick(func() {
+					p.testSecretAsync(sec)
+				})
+				braunAccessButton(pal, "sec-rot-"+sec.ID, btnSecondary, "refresh", "轮换", "轮换密钥 "+sec.Name, false).OnClick(func() {
+					p.openRotateSecretForm(sec)
+					p.bumpUI()
+				})
+				braunAccessButton(pal, "sec-del-"+sec.ID, btnDanger, "trash", "删除", "删除密钥 "+sec.Name, false).OnClick(func() {
+					p.deleteSecretAsync(sec.ID)
+				})
 			})
 
 			if sec.Description != "" {
-				ui.Text(c, sec.Description).FontSize(12).TextColor(pal.Muted)
+				ui.Text(sec.Description).Style(s.FontSize(12), s.TextColor(pal.Muted))
 			}
 
 			// Masked fields (zero-exposure!)
 			if len(sec.Fields) > 0 {
-				ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
 					for _, f := range sec.Fields {
 						preview := "未设值"
-						if f.HasValue {
-							preview = firstNonEmpty(f.MaskedPreview, "••••••••")
-						} else if !f.Sensitive && f.PublicValue != "" {
+						if !f.Sensitive && f.PublicValue != "" {
 							preview = f.PublicValue
+						} else if f.HasValue {
+							preview = firstNonEmpty(f.MaskedPreview, "••••••••")
 						}
-						braunPill(c, st.paperBg, pal.Ink, pal.Border, nil, f.Key+": "+preview)
+						braunPill(st.paperBg, pal.Ink, pal.Border, nil, f.Key+": "+preview)
 					}
 				})
 			}
 
 			// Scope bindings: AllowedHosts & BoundBots
-			ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
 				for _, host := range sec.AllowedHosts {
-					braunPill(c, st.keyBg, pal.Muted, pal.Border, nil, "Host: "+host)
+					braunPill(st.keyBg, pal.Muted, pal.Border, nil, "Host: "+host)
 				}
 				for _, b := range sec.BoundBots {
-					braunPill(c, pal.VioletSoft, pal.Violet, pal.Violet, nil, "Bot: "+firstNonEmpty(b.BotName, b.BotID))
+					braunPill(pal.VioletSoft, pal.Violet, pal.Violet, nil, "Bot: "+firstNonEmpty(b.BotName, b.BotID))
 				}
 			})
 
 			if msg := p.secrets.testResults[sec.ID]; msg != "" {
-				braunBanner(c, pal, "sec-test-res-"+sec.ID, "info", msg)
+				braunBanner(pal, "sec-test-res-"+sec.ID, "info", msg)
 			}
 		})
 }

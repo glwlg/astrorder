@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -156,6 +157,38 @@ type roamBody struct {
 
 	dragPendingX float32
 	dragPendingY float32
+
+	// Reactive MyGo 1.0 signals keeping companion figures mounted across drags & roaming ticks.
+	posSig    *ui.Signal[ui.Point]
+	visualRev *ui.Signal[uint64]
+}
+
+func (b *roamBody) ensureSignals() {
+	if b == nil {
+		return
+	}
+	if b.posSig == nil {
+		b.posSig = ui.NewSignal(ui.Point{X: b.X, Y: b.Y}).OwnedWrite()
+	}
+	if b.visualRev == nil {
+		b.visualRev = ui.NewSignal[uint64](0).OwnedWrite()
+	}
+}
+
+func (b *roamBody) syncPos() {
+	if b == nil {
+		return
+	}
+	b.ensureSignals()
+	b.posSig.Set(ui.Point{X: b.X, Y: b.Y})
+}
+
+func (b *roamBody) bumpVisual() {
+	if b == nil {
+		return
+	}
+	b.ensureSignals()
+	b.visualRev.Set(b.visualRev.Peek() + 1)
 }
 
 type droppedTreat struct {
@@ -230,16 +263,23 @@ type CompanionStage struct {
 	dockStatusWorking  int
 	dockStatusApproval int
 	dockStatusText     string
+
+	// MyGo 1.0 fine-grained reactive triggers (structural stage, mini-card, dropped treat).
+	rev      *state.LocalRev
+	cardRev  *ui.Signal[uint64]
+	treatRev *ui.Signal[uint64]
 }
 
 // NewCompanionStage constructs a CompanionStage with initialized maps.
 func NewCompanionStage() *CompanionStage {
-	return &CompanionStage{
+	s := &CompanionStage{
 		pokeCounts: make(map[string]int),
 		bodies:     make(map[string]*roamBody),
 		localSkins: make(map[string]string),
 		rngState:   0x9e3779b97f4a7c15,
 	}
+	s.ensureMaps()
+	return s
 }
 
 // SelectedActorKey returns the currently inspected companion key (or "" if none).
@@ -256,6 +296,9 @@ func (s *CompanionStage) SelectActor(actorKey string) {
 		return
 	}
 	s.selectedActorKey = actorKey
+	if s.cardRev != nil {
+		s.bumpCardRev()
+	}
 }
 
 func (s *CompanionStage) ensureMaps() {
@@ -270,6 +313,34 @@ func (s *CompanionStage) ensureMaps() {
 	}
 	if s.rngState == 0 {
 		s.rngState = 0x9e3779b97f4a7c15
+	}
+	if s.rev == nil {
+		s.rev = state.NewLocalRev()
+	}
+	if s.cardRev == nil {
+		s.cardRev = ui.NewSignal[uint64](0).OwnedWrite()
+	}
+	if s.treatRev == nil {
+		s.treatRev = ui.NewSignal[uint64](0).OwnedWrite()
+	}
+}
+
+func (s *CompanionStage) bumpCardRev() {
+	s.ensureMaps()
+	s.cardRev.Set(s.cardRev.Peek() + 1)
+}
+
+func (s *CompanionStage) bumpTreatRev() {
+	s.ensureMaps()
+	s.treatRev.Set(s.treatRev.Peek() + 1)
+}
+
+func (s *CompanionStage) bumpAllBodies() {
+	for _, b := range s.bodies {
+		if b != nil {
+			b.syncPos()
+			b.bumpVisual()
+		}
 	}
 }
 
@@ -327,6 +398,7 @@ func (s *CompanionStage) mergedSkins(props CompanionProps) map[string]string {
 }
 
 func (s *CompanionStage) setCollapsed(props CompanionProps, next bool) {
+	s.ensureMaps()
 	s.localCollapsed = next
 	if next {
 		s.selectedActorKey = ""
@@ -335,9 +407,11 @@ func (s *CompanionStage) setCollapsed(props CompanionProps, next bool) {
 	if props.OnToggleCollapsed != nil {
 		props.OnToggleCollapsed(next)
 	}
+	s.rev.Bump()
 }
 
 func (s *CompanionStage) setPaused(props CompanionProps, next bool) {
+	s.ensureMaps()
 	s.localPaused = next
 	if next {
 		s.lastStepAt = time.Time{}
@@ -345,6 +419,7 @@ func (s *CompanionStage) setPaused(props CompanionProps, next bool) {
 	if props.OnTogglePaused != nil {
 		props.OnTogglePaused(next)
 	}
+	s.rev.Bump()
 }
 
 func (s *CompanionStage) pickSkin(props CompanionProps, actorKey string, charID CharacterID, now time.Time) {
@@ -357,6 +432,7 @@ func (s *CompanionStage) pickSkin(props CompanionProps, actorKey string, charID 
 	if props.OnPickSkin != nil {
 		props.OnPickSkin(actorKey, string(charID))
 	}
+	s.rev.Bump()
 }
 
 func (s *CompanionStage) triggerTreat(c *ui.Context, actorKey string, tr CompanionTreat, geom stageGeometry, now time.Time, allowTimer bool) {
@@ -384,9 +460,16 @@ func (s *CompanionStage) triggerTreat(c *ui.Context, actorKey string, tr Compani
 		Y:     ty,
 		At:    now,
 	}
+	s.bumpTreatRev()
+	s.bumpCardRev()
+	s.bumpAllBodies()
 
 	if allowTimer && c != nil {
-		c.After(treatHappyDuration + 80*time.Millisecond)
+		c.After(treatHappyDuration+80*time.Millisecond, func() {
+			s.bumpTreatRev()
+			s.bumpCardRev()
+			s.bumpAllBodies()
+		})
 	}
 }
 
@@ -1144,146 +1227,176 @@ func (s *CompanionStage) finishActorDrag(
 	s.landedActorKey = actorKey
 	s.landedAt = now
 	if allowTimer && c != nil {
-		c.After(landQuipDuration + 60*time.Millisecond)
+		c.After(landQuipDuration+60*time.Millisecond, func() {
+			body.bumpVisual()
+		})
 	}
 }
 
 // Render mounts the frameless free-roaming Live2D companion stage over ALL open whitespace
 // (both left and right margins) of the chat canvas.
-func (s *CompanionStage) Render(c *ui.Context, p theme.Palette, props CompanionProps) {
+func (s *CompanionStage) Render(p theme.Palette, props CompanionProps) {
+	c := ui.Current()
 	if s == nil || c == nil {
 		return
 	}
 	s.ensureMaps()
+	s.rev.BindUIContext(c)
 
-	availW, availH := props.AvailW, props.AvailH
-	if availW <= 0 || availH <= 0 {
-		w, h := c.Size()
-		if availW <= 0 {
-			availW = w
-		}
-		if availH <= 0 {
-			availH = h
-		}
-	}
-
-	// Hide cleanly on narrow viewports so we never crowd chat messages or spend animation frames.
-	if availW < MinStageWidth {
-		return
-	}
-
-	now := s.now(c, props)
-	collapsed := s.effectiveCollapsed(props)
-	paused := s.effectivePaused(props)
-	scrolling := props.Scrolling
-	roster, liveWorking, liveApproval := s.resolveRosterCached(props, now)
-	if len(roster) == 0 {
-		return
-	}
-
-	// Collapsed mode: render ONLY a sleek Braun reopen pill tab (zero animation cost!).
-	geom := computeStageGeometry(availW, availH, props.ReadingW)
-	if collapsed {
-		s.renderCollapsedReopenTab(c, p, props, geom, roster, liveWorking, liveApproval)
-		return
-	}
-
-	// Only re-run full overlap-relaxation sync when roster, stage geometry, or body map changed.
-	if s.needsRoamSync(roster, geom) {
-		s.syncRoamBodies(roster, geom)
-		s.lastSyncGeom = geom
-		s.lastSyncRosterNo = s.rosterCacheBuildNo
-		s.lastSyncBodyCount = len(s.bodies)
-	}
-
-	// Step autonomous roaming physics ONLY when live and not actively scrolling chat
-	// (never in frozen FixedNow snapshot tests, and never fighting 60/120Hz scroll frames).
-	var nextWake time.Duration
-	if !paused && !scrolling && props.FixedNow.IsZero() {
-		nextWake = s.stepRoamPhysics(roster, geom, now, false)
-	} else {
-		s.lastStepAt = time.Time{}
-	}
-
-	// Verify selectedActorKey still exists in current roster.
-	var selectedActor *companionActor
-	if s.selectedActorKey != "" {
-		for i := range roster {
-			if roster[i].Key == s.selectedActorKey {
-				selectedActor = &roster[i]
-				break
+	sizeReader := c.Size()
+	stageSizeMemo := ui.NewMemo(func() ui.Size {
+		availW, availH := props.AvailW, props.AvailH
+		if availW <= 0 || availH <= 0 {
+			sz := sizeReader.Get()
+			if availW <= 0 {
+				availW = sz.Width
+			}
+			if availH <= 0 {
+				availH = sz.Height
 			}
 		}
-		if selectedActor == nil {
-			s.selectedActorKey = ""
+		return ui.Size{Width: availW, Height: availH}
+	})
+
+	ui.Dynamic(func() {
+		_ = s.rev.Sig().Get()
+		sz := stageSizeMemo.Get()
+		availW, availH := sz.Width, sz.Height
+
+		// Hide cleanly on narrow viewports so we never crowd chat messages or spend animation frames.
+		if availW < MinStageWidth {
+			return
 		}
-	}
 
-	// Full-canvas click-through overlay layer.
-	ui.Box(c).
-		Key("live2d-companion-stage").
-		Absolute().
-		Top(0).
-		Left(0).
-		Size(availW, availH).
-		PassThrough().
-		Children(func() {
-			// 1. Dropped floating snack/coffee treat badge in open whitespace.
-			if s.droppedTreat != nil && now.Sub(s.droppedTreat.At) >= 0 && now.Sub(s.droppedTreat.At) < treatHappyDuration {
-				s.renderDroppedTreat(c, p, s.droppedTreat)
+		now := s.now(c, props)
+		collapsed := s.effectiveCollapsed(props)
+		paused := s.effectivePaused(props)
+		scrolling := props.Scrolling
+		roster, liveWorking, liveApproval := s.resolveRosterCached(props, now)
+		if len(roster) == 0 {
+			return
+		}
+
+		// Collapsed mode: render ONLY a sleek Braun reopen pill tab (zero animation cost!).
+		geom := computeStageGeometry(availW, availH, props.ReadingW)
+		if collapsed {
+			s.renderCollapsedReopenTab(p, props, geom, roster, liveWorking, liveApproval)
+			return
+		}
+
+		// Only re-run full overlap-relaxation sync when roster, stage geometry, or body map changed.
+		if s.needsRoamSync(roster, geom) {
+			s.syncRoamBodies(roster, geom)
+			s.lastSyncGeom = geom
+			s.lastSyncRosterNo = s.rosterCacheBuildNo
+			s.lastSyncBodyCount = len(s.bodies)
+		}
+
+		// Step autonomous roaming physics ONLY when live and not actively scrolling chat
+		// (never in frozen FixedNow snapshot tests, and never fighting 60/120Hz scroll frames).
+		var nextWake time.Duration
+		if !paused && !scrolling && props.FixedNow.IsZero() {
+			nextWake = s.stepRoamPhysics(roster, geom, now, false)
+		} else {
+			s.lastStepAt = time.Time{}
+		}
+		for _, actor := range roster {
+			if b := s.bodies[actor.Key]; b != nil {
+				b.syncPos()
 			}
+		}
 
-			// 2. Freely-roaming draggable Live2D companions across both left & right margins.
-			// Render non-dragging companions first so any dragged mascot floats above buddies
-			// (avoid slice allocations in the common non-dragging scroll path).
-			hasDragging := false
-			for _, actor := range roster {
-				if b := s.bodies[actor.Key]; b != nil && b.Dragging {
-					hasDragging = true
+		// Verify selectedActorKey still exists in current roster.
+		if s.selectedActorKey != "" {
+			found := false
+			for i := range roster {
+				if roster[i].Key == s.selectedActorKey {
+					found = true
 					break
 				}
 			}
-			if !hasDragging {
-				for _, actor := range roster {
-					s.renderCompanionFigure(c, p, props, geom, actor, paused, scrolling, now)
-				}
-			} else {
-				for _, actor := range roster {
-					if b := s.bodies[actor.Key]; b == nil || !b.Dragging {
-						s.renderCompanionFigure(c, p, props, geom, actor, paused, scrolling, now)
-					}
-				}
-				for _, actor := range roster {
-					if b := s.bodies[actor.Key]; b != nil && b.Dragging {
-						s.renderCompanionFigure(c, p, props, geom, actor, paused, scrolling, now)
-					}
-				}
+			if !found {
+				s.selectedActorKey = ""
 			}
+		}
 
-			// 3. Smart floating Braun mini-card anchored right beside the selected companion.
-			if s.selectedActorKey != "" {
-				var sel *companionActor
-				for i := range roster {
-					if roster[i].Key == s.selectedActorKey {
-						sel = &roster[i]
-						break
+		// Full-canvas click-through overlay layer.
+		ui.Box().
+			Key("live2d-companion-stage").
+			Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Width(availW), style.Height(availH)).
+			PassThrough(true).
+			Children(func() {
+				// 1. Dropped floating snack/coffee treat badge in open whitespace.
+				ui.Dynamic(func() {
+					_ = s.treatRev.Get()
+					curNow := s.now(c, props)
+					if s.droppedTreat != nil && curNow.Sub(s.droppedTreat.At) >= 0 && curNow.Sub(s.droppedTreat.At) < treatHappyDuration {
+						s.renderDroppedTreat(p, s.droppedTreat)
 					}
+				})
+
+				// 2. Freely-roaming draggable Live2D companions across both left & right margins.
+				for _, actor := range roster {
+					s.renderCompanionFigure(c, p, props, geom, actor, paused, scrolling)
 				}
-				if sel != nil {
-					s.renderSmartMiniCard(c, p, props, geom, *sel, paused, now)
+
+				// 3. Smart floating Braun mini-card anchored right beside the selected companion.
+				ui.Dynamic(func() {
+					_ = s.cardRev.Get()
+					if s.selectedActorKey == "" {
+						return
+					}
+					var sel *companionActor
+					for i := range roster {
+						if roster[i].Key == s.selectedActorKey {
+							sel = &roster[i]
+							break
+						}
+					}
+					if sel != nil {
+						s.renderSmartMiniCard(c, p, props, geom, *sel, paused, s.now(c, props))
+					}
+				})
+
+				// 4. Independent floating micro-dock anchored at Bottom(18).Right(18) (lifts above composer on narrow screens).
+				s.renderMicroDock(p, props, geom, liveWorking, liveApproval, paused)
+			})
+
+		// Schedule adaptive roaming physics ticks via c.After and cancel cleanly on unmount.
+		if !paused && !scrolling && !collapsed && props.FixedNow.IsZero() && nextWake > 0 {
+			alive := true
+			var cancelTimer func()
+			var schedule func(d time.Duration)
+			schedule = func(d time.Duration) {
+				if !alive || d <= 0 {
+					return
 				}
+				cancelTimer = c.After(d, func() {
+					if !alive {
+						return
+					}
+					tickNow := s.now(c, props)
+					next := s.stepRoamPhysics(roster, geom, tickNow, false)
+					for _, actor := range roster {
+						if b := s.bodies[actor.Key]; b != nil {
+							b.syncPos()
+							b.bumpVisual()
+						}
+					}
+					if next > 0 {
+						schedule(next)
+					}
+				})
 			}
-
-			// 4. Independent floating micro-dock anchored at Bottom(18).Right(18) (lifts above composer on narrow screens).
-			s.renderMicroDock(c, p, props, geom, liveWorking, liveApproval, paused)
-		})
-
-	// Schedule next roaming physics tick adaptively: 50ms while walking (33ms on treat chase),
-	// otherwise sleep until the soonest WaitSec / HomeReturnSec boundary (120ms..5s), and
-	// completely defer while the user is actively scrolling the chat transcript.
-	if !paused && !scrolling && !collapsed && props.FixedNow.IsZero() && nextWake > 0 {
-		c.After(nextWake)
-	}
+			schedule(nextWake)
+			ui.OnCleanup(func() {
+				alive = false
+				if cancelTimer != nil {
+					cancelTimer()
+				}
+			})
+		}
+	})
 }
 
 func (s *CompanionStage) resolveRosterCached(props CompanionProps, now time.Time) (roster []companionActor, liveWorking, liveApproval int) {
@@ -1346,25 +1459,17 @@ func (s *CompanionStage) needsRoamSync(roster []companionActor, geom stageGeomet
 	return false
 }
 
-func (s *CompanionStage) renderDroppedTreat(c *ui.Context, p theme.Palette, tr *droppedTreat) {
-	ui.Column(c).
+func (s *CompanionStage) renderDroppedTreat(p theme.Palette, tr *droppedTreat) {
+	ui.Column().
 		Key("l2d-dropped-treat").
-		Absolute().
-		Left(tr.X - 28).
-		Top(tr.Y - 24).
-		Width(56).
-		AlignItems(ui.Center).
-		Gap(2).
-		PassThrough().
+		Style(style.Position(style.Absolute), style.Left(tr.X-28), style.Top(tr.Y-24), style.Width(56), style.Align(style.Center), style.Gap(2)).
+		PassThrough(true).
 		Children(func() {
-			ui.Text(c, tr.Emoji).FontSize(22).SingleLine()
-			ui.Box(c).
-				Padding(1, 6).
-				Radius(99).
-				Background(p.OrangeSoft).
-				Border(1, p.Orange).
+			ui.Text(tr.Emoji).Style(style.FontSize(22), style.SingleLine(true))
+			ui.Box().
+				Style(style.Padding(1, 6), style.Radius(99), style.Background(p.OrangeSoft), style.BorderWidth(1), style.BorderColor(p.Orange)).
 				Children(func() {
-					ui.Text(c, tr.Label).FontSize(9.5).FontWeight(700).TextColor(p.Orange).SingleLine()
+					ui.Text(tr.Label).Style(style.FontSize(9.5), style.FontWeight(700), style.TextColor(p.Orange), style.SingleLine(true))
 				})
 		})
 }
@@ -1377,7 +1482,6 @@ func microDockAnchor(geom stageGeometry, estW float32) (bottom, right float32) {
 }
 
 func (s *CompanionStage) renderCollapsedReopenTab(
-	c *ui.Context,
 	p theme.Palette,
 	props CompanionProps,
 	geom stageGeometry,
@@ -1400,44 +1504,38 @@ func (s *CompanionStage) renderCollapsedReopenTab(
 
 	pillBottom, pillRight := microDockAnchor(geom, 136)
 
-	ui.Box(c).
+	ui.Box().
 		Key("live2d-companion-collapsed-layer").
-		Absolute().
-		Top(0).
-		Left(0).
-		Size(geom.W, geom.H).
-		PassThrough().
+		Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Width(geom.W), style.Height(geom.H)).
+		PassThrough(true).
 		Children(func() {
-			pill := ui.ButtonBase(c).
+			pill := ui.ButtonBase().
 				Key("live2d-companion-reopen-pill").
-				Absolute().
-				Right(pillRight).
-				Bottom(pillBottom).
-				Height(36).
-				Padding(0, 11, 0, 7).
-				Gap(6).
-				AlignItems(ui.Center).
-				Radius(99).
-				Background(p.CardBg).
-				Border(1, p.BorderStrong).
-				Cursor(ui.CursorPointer).
+				Style(
+					style.Position(style.Absolute),
+					style.Right(pillRight),
+					style.Bottom(pillBottom),
+					style.Height(36),
+					style.Padding(0, 11, 0, 7),
+					style.Gap(6),
+					style.Align(style.Center),
+					style.Radius(99),
+					style.Background(p.CardBg),
+					style.BorderWidth(1),
+					style.BorderColor(p.BorderStrong),
+					style.Cursor(style.CursorPointer),
+					style.Hover(style.Background(p.CardHover), style.BorderColor(p.Orange)),
+					style.Pressed(style.Background(p.WellBg), style.BorderColor(p.Orange)),
+				).
 				Label("展开工位小剧场")
-			if pill.Hovered() {
-				pill.Background(p.CardHover).Border(1, p.Orange)
-			}
 			pill.Children(func() {
-				theme.StatusDot(c, ledCol, 7)
-				ui.Box(c).
-					Size(24, 24).
-					Radius(99).
-					Background(p.WellBg).
-					Border(1, p.Border).
-					Center().
-					Shrink(0).
-					PassThrough().
+				theme.StatusDot(ledCol, 7)
+				ui.Box().
+					Style(style.Width(24), style.Height(24), style.Radius(99), style.Background(p.WellBg), style.BorderWidth(1), style.BorderColor(p.Border), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
+					PassThrough(true).
 					Children(func() {
 						// Paused bust icon: ZERO animation frames while collapsed!
-						RenderRig(c, RigOptions{
+						RenderRig(RigOptions{
 							Key:       "l2d-reopen-bust",
 							ActorKey:  "reopen",
 							Character: bossChar,
@@ -1448,30 +1546,23 @@ func (s *CompanionStage) renderCollapsedReopenTab(
 							FixedNow:  props.FixedNow,
 						})
 					})
-				ui.Text(c, "小剧场").FontSize(12).FontWeight(650).TextColor(p.Ink).SingleLine()
+				ui.Text("小剧场").Style(style.FontSize(12), style.FontWeight(650), style.TextColor(p.Ink), style.SingleLine(true))
 				countBg := p.WellBg
 				countFg := p.Muted
 				if liveWorking > 0 || liveApproval > 0 {
 					countBg = p.OrangeSoft
 					countFg = p.Orange
 				}
-				ui.Box(c).
-					Padding(1, 6).
-					Radius(99).
-					Background(countBg).
-					Shrink(0).
+				ui.Box().
+					Style(style.Padding(1, 6), style.Radius(99), style.Background(countBg), style.NoShrink(true)).
 					Children(func() {
-						ui.Text(c, fmt.Sprintf("%d", len(roster))).
-							Font("monospace").
-							FontSize(10.5).
-							FontWeight(700).
-							TextColor(countFg).
-							SingleLine()
+						ui.Textf("%d", len(roster)).
+							Style(style.Font("monospace"), style.FontSize(10.5), style.FontWeight(700), style.TextColor(countFg), style.SingleLine(true))
 					})
 			})
-			if pill.Clicked() {
+			pill.OnClick(func() {
 				s.setCollapsed(props, false)
-			}
+			})
 		})
 }
 
@@ -1483,14 +1574,16 @@ func (s *CompanionStage) renderCompanionFigure(
 	actor companionActor,
 	paused bool,
 	scrolling bool,
-	now time.Time,
 ) {
 	body := s.bodies[actor.Key]
 	if body == nil {
 		return
 	}
+	body.ensureSignals()
+	body.syncPos()
 	figSize, boxW, boxH := actorFigureSize(actor.Variant, geom.H)
 	allowTimer := props.FixedNow.IsZero()
+	rigPaused := paused || scrolling
 
 	btnKey := actor.BtnKey
 	if btnKey == "" {
@@ -1500,246 +1593,266 @@ func (s *CompanionStage) renderCompanionFigure(
 	if btnLabel == "" {
 		btnLabel = "小伙伴 " + actor.Name
 	}
-	btn := ui.ButtonBase(c).
+
+	var pressing bool
+	var suppressNextClick bool
+	var lastWin ui.Point
+
+	btn := ui.ButtonBase().
 		Key(btnKey).
-		Absolute().
-		Width(boxW).
-		Column().
-		AlignItems(ui.Center).
-		Gap(0).
-		Padding(2, 2, 3, 2).
-		Radius(16).
+		Style(
+			style.Position(style.Absolute),
+			style.Left(func() float32 { return body.posSig.Get().X }),
+			style.Top(func() float32 { return body.posSig.Get().Y }),
+			style.Width(boxW),
+			style.Direction(style.Vertical),
+			style.Align(style.Center),
+			style.Gap(0),
+			style.Padding(2, 2, 3, 2),
+			style.Radius(16),
+			style.Cursor(func() style.CursorShape {
+				_ = body.visualRev.Get()
+				if body.Dragging {
+					return style.CursorGrabbing
+				}
+				return style.CursorGrab
+			}),
+		).
 		Label(btnLabel)
 
-	// 1. Handle real pointer drag-and-drop BEFORE positioning so movement has zero 1-frame lag.
-	// Note: btn.Dragged() reports ok=true whenever primary button holds this element (even if pointer moved
-	// outside last frame's rect), whereas btn.Pressed() requires pointer inside last frame's rect!
-	dragEndedThisFrame := false
-	dx, dy, isHeld := btn.Dragged()
-	if isHeld {
-		if !body.Dragging {
-			body.dragPendingX += dx
-			body.dragPendingY += dy
-			if math.Hypot(float64(body.dragPendingX), float64(body.dragPendingY)) >= dragStartThreshold {
-				body.Dragging = true
-				body.Moving = false
-				if s.selectedActorKey == actor.Key {
-					s.selectedActorKey = ""
-				}
-				dx, dy = body.dragPendingX, body.dragPendingY
-				body.dragPendingX, body.dragPendingY = 0, 0
-			}
-		}
-		if body.Dragging {
-			body.Moving = false
-			body.X = clamp32(body.X+dx, 8, max(8, geom.W-boxW-8))
-			body.Y = clamp32(body.Y+dy, headerReserveTop, max(headerReserveTop, geom.H-boxH-12))
-			if math.Abs(float64(dx)) > 1 {
-				if dx < 0 {
-					body.Facing = -1
-				} else {
-					body.Facing = 1
-				}
-			}
-		}
-	}
-
-	if _, _, ended := btn.DragEnded(); ended {
-		body.dragPendingX, body.dragPendingY = 0, 0
-		if body.Dragging {
-			dragEndedThisFrame = true
-			s.finishActorDrag(c, actor.Key, body, geom, boxW, boxH, now, allowTimer)
-		}
-	} else if btn.PressCanceled() {
-		body.dragPendingX, body.dragPendingY = 0, 0
-		body.Dragging = false
-	} else if !isHeld && body.Dragging {
-		body.dragPendingX, body.dragPendingY = 0, 0
-		dragEndedThisFrame = true
-		s.finishActorDrag(c, actor.Key, body, geom, boxW, boxH, now, allowTimer)
-	} else if !isHeld {
-		body.dragPendingX, body.dragPendingY = 0, 0
-	}
-
-	// 2. Handle double-click spin trick and single-click poke / mini-card toggle (suppressed after drag).
-	if !dragEndedThisFrame && !body.Dragging {
-		if btn.DoubleClicked() {
-			s.spinningActorKey = actor.Key
-			s.spinningAt = now
-			s.pokedActorKey = actor.Key
-			s.pokedAt = now
-			s.pokeCounts[actor.Key]++
-			if allowTimer {
-				c.After(spinQuipDuration + 60*time.Millisecond)
-			}
-			_ = btn.Clicked()
-		} else if btn.Clicked() {
-			s.pokedActorKey = actor.Key
-			s.pokedAt = now
-			s.pokeCounts[actor.Key]++
-			if s.selectedActorKey == actor.Key {
-				s.selectedActorKey = ""
-			} else {
-				s.selectedActorKey = actor.Key
-			}
-			if allowTimer {
-				c.After(pokeQuipDuration + 60*time.Millisecond)
-			}
-		}
-	} else {
-		_ = btn.Clicked()
-	}
-
-	if body.Dragging {
-		btn.Cursor(ui.CursorGrabbing)
-	} else {
-		btn.Cursor(ui.CursorGrab)
-	}
-	btn.Left(body.X).Top(body.Y)
-	rigPaused := paused || scrolling
 	if rigPaused && !body.Dragging {
-		// Cache the multi-layer 3D Live2D figure + speech bubble + nameplate into a single
-		// GPU bitmap while paused or actively scrolling chat, avoiding re-transforming 15+
-		// WebP organ layers per mascot on every 60-120Hz scroll frame.
+		// Cache the multi-layer Live2D figure + speech bubble + nameplate into a single
+		// GPU bitmap while paused or actively scrolling chat.
 		btn.Cache()
 	}
 
-	isSelected := s.selectedActorKey == actor.Key
-	isDragging := body.Dragging
-	isPoked := s.pokedActorKey == actor.Key && !s.pokedAt.IsZero() && now.Sub(s.pokedAt) >= 0 && now.Sub(s.pokedAt) < pokeQuipDuration
-	isLanded := s.landedActorKey == actor.Key && !s.landedAt.IsZero() && now.Sub(s.landedAt) >= 0 && now.Sub(s.landedAt) < landQuipDuration
-	isSpinning := s.spinningActorKey == actor.Key && !s.spinningAt.IsZero() && now.Sub(s.spinningAt) >= 0 && now.Sub(s.spinningAt) < spinQuipDuration
-	isTreated := !s.treatAt.IsZero() && now.Sub(s.treatAt) >= 0 && now.Sub(s.treatAt) < treatHappyDuration &&
-		(s.treatActorKey == "" || s.treatActorKey == actor.Key)
+	// Pointer drag-and-drop & double-click spin handling on the persistent button element.
+	btn.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button != 0 {
+				return
+			}
+			body.dragPendingX, body.dragPendingY = 0, 0
+			if ev.Clicks >= 2 {
+				pressing = false
+				suppressNextClick = true
+				now := s.now(c, props)
+				s.spinningActorKey = actor.Key
+				s.spinningAt = now
+				s.pokedActorKey = actor.Key
+				s.pokedAt = now
+				s.pokeCounts[actor.Key]++
+				body.bumpVisual()
+				if allowTimer && c != nil {
+					c.After(spinQuipDuration+60*time.Millisecond, func() {
+						body.bumpVisual()
+					})
+				}
+				return
+			}
+			pressing = true
+			suppressNextClick = false
+			lastWin = ev.Window
 
-	spriteState := actor.State
-	if isTreated || isDragging || isLanded || isSpinning {
-		spriteState = StateHappy
-	}
+		case ui.PointerMove:
+			if !pressing {
+				return
+			}
+			dx := ev.Window.X - lastWin.X
+			dy := ev.Window.Y - lastWin.Y
+			lastWin = ev.Window
+			if dx == 0 && dy == 0 {
+				return
+			}
+			if !body.Dragging {
+				body.dragPendingX += dx
+				body.dragPendingY += dy
+				if math.Hypot(float64(body.dragPendingX), float64(body.dragPendingY)) >= dragStartThreshold {
+					body.Dragging = true
+					body.Moving = false
+					if s.selectedActorKey == actor.Key {
+						s.selectedActorKey = ""
+						s.bumpCardRev()
+					}
+					dx, dy = body.dragPendingX, body.dragPendingY
+					body.dragPendingX, body.dragPendingY = 0, 0
+				}
+			}
+			if body.Dragging {
+				body.Moving = false
+				body.X = clamp32(body.X+dx, 8, max(8, geom.W-boxW-8))
+				body.Y = clamp32(body.Y+dy, headerReserveTop, max(headerReserveTop, geom.H-boxH-12))
+				if math.Abs(float64(dx)) > 1 {
+					if dx < 0 {
+						body.Facing = -1
+					} else {
+						body.Facing = 1
+					}
+				}
+				body.syncPos()
+				body.bumpVisual()
+			}
 
-	// Latest impulse timestamp for spring hop (poke, treat, landing, or double-click spin).
-	var impulseAt time.Time
-	if s.pokedActorKey == actor.Key && !s.pokedAt.IsZero() {
-		impulseAt = s.pokedAt
-	}
-	if s.landedActorKey == actor.Key && s.landedAt.After(impulseAt) {
-		impulseAt = s.landedAt
-	}
-	if s.spinningActorKey == actor.Key && s.spinningAt.After(impulseAt) {
-		impulseAt = s.spinningAt
-	}
-	if (s.treatActorKey == "" || s.treatActorKey == actor.Key) && s.treatAt.After(impulseAt) {
-		impulseAt = s.treatAt
-	}
+		case ui.PointerRelease:
+			pressing = false
+			body.dragPendingX, body.dragPendingY = 0, 0
+			if body.Dragging {
+				suppressNextClick = true
+				s.finishActorDrag(c, actor.Key, body, geom, boxW, boxH, s.now(c, props), allowTimer)
+				body.syncPos()
+				body.bumpVisual()
+			}
 
-	bubbleText, bubbleFg, bubbleBg, bubbleBorder := s.pickBubble(p, actor, body, isDragging, isSpinning, isLanded, isPoked, isTreated)
+		case ui.PointerCancel:
+			pressing = false
+			body.dragPendingX, body.dragPendingY = 0, 0
+			if body.Dragging {
+				body.Dragging = false
+				suppressNextClick = true
+				body.bumpVisual()
+			}
+		}
+	})
+
+	btn.OnClick(func() {
+		if suppressNextClick || body.Dragging {
+			suppressNextClick = false
+			return
+		}
+		now := s.now(c, props)
+		s.pokedActorKey = actor.Key
+		s.pokedAt = now
+		s.pokeCounts[actor.Key]++
+		if s.selectedActorKey == actor.Key {
+			s.selectedActorKey = ""
+		} else {
+			s.selectedActorKey = actor.Key
+		}
+		s.bumpCardRev()
+		s.bumpAllBodies()
+		if allowTimer && c != nil {
+			c.After(pokeQuipDuration+60*time.Millisecond, func() {
+				body.bumpVisual()
+			})
+		}
+	})
+
 	spec := SpecFor(actor.Character)
+	rigKey := actor.RigKey
+	if rigKey == "" {
+		rigKey = "l2d-stage-rig-" + actor.Key
+	}
 
 	btn.Children(func() {
-		// 1. Floating speech bubble pill above mascot head.
-		ui.Row(c).
-			MaxWidth(boxW).
-			Padding(3, 9).
-			Gap(4).
-			AlignItems(ui.Center).
-			Radius(99).
-			Background(bubbleBg).
-			Border(1, bubbleBorder).
-			MarginBottom(-4).
-			Children(func() {
-				if isTreated && !isDragging && !isSpinning && !isLanded && s.treatEmoji != "" {
-					ui.Text(c, s.treatEmoji).FontSize(11).SingleLine()
-				}
-				ui.Text(c, bubbleText).
-					FontSize(10.5).
-					FontWeight(650).
-					TextColor(bubbleFg).
-					SingleLine().
-					Ellipsis("…")
+		ui.Dynamic(func() {
+			_ = body.visualRev.Get()
+			now := s.now(c, props)
+
+			isSelected := s.selectedActorKey == actor.Key
+			isDragging := body.Dragging
+			isPoked := s.pokedActorKey == actor.Key && !s.pokedAt.IsZero() && now.Sub(s.pokedAt) >= 0 && now.Sub(s.pokedAt) < pokeQuipDuration
+			isLanded := s.landedActorKey == actor.Key && !s.landedAt.IsZero() && now.Sub(s.landedAt) >= 0 && now.Sub(s.landedAt) < landQuipDuration
+			isSpinning := s.spinningActorKey == actor.Key && !s.spinningAt.IsZero() && now.Sub(s.spinningAt) >= 0 && now.Sub(s.spinningAt) < spinQuipDuration
+			isTreated := !s.treatAt.IsZero() && now.Sub(s.treatAt) >= 0 && now.Sub(s.treatAt) < treatHappyDuration &&
+				(s.treatActorKey == "" || s.treatActorKey == actor.Key)
+
+			spriteState := actor.State
+			if isTreated || isDragging || isLanded || isSpinning {
+				spriteState = StateHappy
+			}
+
+			// Latest impulse timestamp for spring hop (poke, treat, landing, or double-click spin).
+			var impulseAt time.Time
+			if s.pokedActorKey == actor.Key && !s.pokedAt.IsZero() {
+				impulseAt = s.pokedAt
+			}
+			if s.landedActorKey == actor.Key && s.landedAt.After(impulseAt) {
+				impulseAt = s.landedAt
+			}
+			if s.spinningActorKey == actor.Key && s.spinningAt.After(impulseAt) {
+				impulseAt = s.spinningAt
+			}
+			if (s.treatActorKey == "" || s.treatActorKey == actor.Key) && s.treatAt.After(impulseAt) {
+				impulseAt = s.treatAt
+			}
+
+			bubbleText, bubbleFg, bubbleBg, bubbleBorder := s.pickBubble(p, actor, body, isDragging, isSpinning, isLanded, isPoked, isTreated)
+
+			// 1. Floating speech bubble pill above mascot head.
+			ui.Row().
+				Style(style.MaxWidth(boxW), style.Padding(3, 9), style.Gap(4), style.Align(style.Center), style.Radius(99), style.Background(bubbleBg), style.BorderWidth(1), style.BorderColor(bubbleBorder), style.Margin(0, 0, -4, 0)).
+				Children(func() {
+					if isTreated && !isDragging && !isSpinning && !isLanded && s.treatEmoji != "" {
+						ui.Text(s.treatEmoji).Style(style.FontSize(11), style.SingleLine(true))
+					}
+					ui.Text(bubbleText).
+						Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(bubbleFg), style.SingleLine(true), style.Ellipsis("…"))
+				})
+
+			// 2. Articulated Live2D GPU Character Rig with facing, walk gait & drag dangle pose.
+			RenderRig(RigOptions{
+				Key:        rigKey,
+				ActorKey:   actor.Key,
+				Character:  actor.Character,
+				State:      spriteState,
+				Framing:    FramingFull,
+				Size:       figSize,
+				Paused:     rigPaused,
+				ImpulseAt:  impulseAt,
+				Talking:    !rigPaused && (isPoked || isTreated || isDragging || isLanded || isSpinning),
+				DropShadow: true,
+				Facing:     body.Facing,
+				Moving:     body.Moving && !rigPaused,
+				Dragging:   body.Dragging,
+				FixedNow:   props.FixedNow,
 			})
 
-		// 2. Articulated Live2D GPU Character Rig with facing, walk gait & drag dangle pose.
-		rigKey := actor.RigKey
-		if rigKey == "" {
-			rigKey = "l2d-stage-rig-" + actor.Key
-		}
-		RenderRig(c, RigOptions{
-			Key:        rigKey,
-			ActorKey:   actor.Key,
-			Character:  actor.Character,
-			State:      spriteState,
-			Framing:    FramingFull,
-			Size:       figSize,
-			Paused:     rigPaused,
-			ImpulseAt:  impulseAt,
-			Talking:    !rigPaused && (isPoked || isTreated || isDragging || isLanded || isSpinning),
-			DropShadow: true,
-			Facing:     body.Facing,
-			Moving:     body.Moving && !rigPaused,
-			Dragging:   body.Dragging,
-			FixedNow:   props.FixedNow,
-		})
+			// 3. Compact translucent Braun nameplate pill right beneath feet.
+			ledCol := companionStateColor(spriteState, p)
+			plateBorder := p.Border
+			plateBg := p.CardBg
+			plateBorderW := float32(1)
+			if isSelected || isDragging {
+				plateBorder = p.Orange
+				plateBorderW = 1.5
+			}
+			ui.Row().
+				Style(style.MaxWidth(boxW), style.Padding(3, 8), style.Gap(4), style.Align(style.Center), style.Radius(99), style.Background(plateBg), style.BorderWidth(plateBorderW), style.BorderColor(plateBorder), style.Margin(-4, 0, 0, 0)).
+				Children(func() {
+					theme.StatusDot(ledCol, 6.5)
+					displayName := actor.DisplayName
+					if displayName == "" {
+						if actor.Variant == "boss" {
+							displayName = companionShortName(actor.AgentLabel, 11)
+						} else {
+							displayName = companionShortName(actor.Name, 7)
+						}
+					}
+					ui.Text(displayName).
+						Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(p.Ink), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 
-		// 3. Compact translucent Braun nameplate pill right beneath feet.
-		ledCol := companionStateColor(spriteState, p)
-		plateBorder := p.Border
-		plateBg := p.CardBg
-		plateBorderW := float32(1)
-		if isSelected || isDragging {
-			plateBorder = p.Orange
-			plateBorderW = 1.5
-		}
-		ui.Row(c).
-			MaxWidth(boxW).
-			Padding(3, 8).
-			Gap(4).
-			AlignItems(ui.Center).
-			Radius(99).
-			Background(plateBg).
-			Border(plateBorderW, plateBorder).
-			MarginTop(-4).
-			Children(func() {
-				theme.StatusDot(c, ledCol, 6.5)
-				displayName := actor.DisplayName
-				if displayName == "" {
-					if actor.Variant == "boss" {
-						displayName = companionShortName(actor.AgentLabel, 11)
+					tagCol := ledCol
+					var dotTag string
+					if spriteState == StateIdle && actor.Variant == "boss" {
+						dotTag = "· " + spec.ShortLabel
+						tagCol = p.Muted
 					} else {
-						displayName = companionShortName(actor.Name, 7)
+						switch spriteState {
+						case StateWorking:
+							dotTag = "· 干活中"
+						case StateApproval:
+							dotTag = "· 待审批"
+						case StateHappy:
+							dotTag = "· 开心"
+						default:
+							dotTag = "· 待命"
+						}
 					}
-				}
-				ui.Text(c, displayName).
-					FontSize(10.5).
-					FontWeight(650).
-					TextColor(p.Ink).
-					MinWidth(0).
-					SingleLine().
-					Ellipsis("…")
-
-				tagCol := ledCol
-				var dotTag string
-				if spriteState == StateIdle && actor.Variant == "boss" {
-					dotTag = "· " + spec.ShortLabel
-					tagCol = p.Muted
-				} else {
-					switch spriteState {
-					case StateWorking:
-						dotTag = "· 干活中"
-					case StateApproval:
-						dotTag = "· 待审批"
-					case StateHappy:
-						dotTag = "· 开心"
-					default:
-						dotTag = "· 待命"
-					}
-				}
-				ui.Text(c, dotTag).
-					FontSize(10).
-					FontWeight(650).
-					TextColor(tagCol).
-					Shrink(0).
-					SingleLine()
-			})
+					ui.Text(dotTag).
+						Style(style.FontSize(10), style.FontWeight(650), style.TextColor(tagCol), style.NoShrink(true), style.SingleLine(true))
+				})
+		})
 	})
 }
 
@@ -1778,7 +1891,6 @@ func (s *CompanionStage) renderSmartMiniCard(
 }
 
 func (s *CompanionStage) renderMicroDock(
-	c *ui.Context,
 	p theme.Palette,
 	props CompanionProps,
 	geom stageGeometry,
@@ -1807,42 +1919,34 @@ func (s *CompanionStage) renderMicroDock(
 
 	dockBottom, dockRight := microDockAnchor(geom, 204)
 
-	ui.Row(c).
+	ui.Row().
 		Key("l2d-companion-micro-dock").
-		Absolute().
-		Right(dockRight).
-		Bottom(dockBottom).
-		Height(28).
-		Padding(0, 8).
-		Gap(5).
-		AlignItems(ui.Center).
-		Radius(99).
-		Background(p.CardBg).
-		Border(1, p.BorderStrong).
+		Style(style.Position(style.Absolute), style.Right(dockRight), style.Bottom(dockBottom), style.Height(28), style.Padding(0, 8), style.Gap(5), style.Align(style.Center), style.Radius(99), style.Background(p.CardBg), style.BorderWidth(1), style.BorderColor(p.BorderStrong)).
 		Cache().
 		Children(func() {
-			theme.StatusDot(c, ledCol, 6.5)
-			ui.Text(c, statusText).FontSize(10.5).FontWeight(650).TextColor(p.Ink).SingleLine()
+			theme.StatusDot(ledCol, 6.5)
+			ui.Text(statusText).Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(p.Ink), style.SingleLine(true))
 
 			if props.OnOpenStudio != nil {
-				stBtn := ui.ButtonBase(c).
+				stBtn := ui.ButtonBase().
 					Key("l2d-dock-studio").
-					Height(20).
-					Padding(0, 6).
-					Radius(99).
-					Center().
-					Background(p.WellBg).
-					Cursor(ui.CursorPointer).
+					Style(
+						style.Height(20),
+						style.Padding(0, 6),
+						style.Radius(99),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Background(p.WellBg),
+						style.Cursor(style.CursorPointer),
+						style.Hover(style.Background(p.OrangeSoft)),
+					).
 					Label("打开工位大厅")
-				if stBtn.Hovered() {
-					stBtn.Background(p.OrangeSoft)
-				}
 				stBtn.Children(func() {
-					ui.Text(c, "大厅").FontSize(10).FontWeight(650).TextColor(p.Orange).SingleLine()
+					ui.Text("大厅").Style(style.FontSize(10), style.FontWeight(650), style.TextColor(p.Orange), style.SingleLine(true))
 				})
-				if stBtn.Clicked() {
+				stBtn.OnClick(func() {
 					props.OnOpenStudio()
-				}
+				})
 			}
 
 			pauseLbl := "暂停"
@@ -1851,41 +1955,44 @@ func (s *CompanionStage) renderMicroDock(
 				pauseLbl = "恢复"
 				pauseTip = "恢复小剧场动效"
 			}
-			pBtn := ui.ButtonBase(c).
+			pBtn := ui.ButtonBase().
 				Key("l2d-dock-pause").
-				Height(20).
-				Padding(0, 6).
-				Radius(99).
-				Center().
-				Background(p.WellBg).
-				Cursor(ui.CursorPointer).
+				Style(
+					style.Height(20),
+					style.Padding(0, 6),
+					style.Radius(99),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.Background(p.WellBg),
+					style.Cursor(style.CursorPointer),
+					style.Hover(style.Background(p.CardHover)),
+				).
 				Label(pauseTip)
-			if pBtn.Hovered() {
-				pBtn.Background(p.CardHover)
-			}
 			pBtn.Children(func() {
-				ui.Text(c, pauseLbl).FontSize(10).FontWeight(600).TextColor(p.Muted).SingleLine()
+				ui.Text(pauseLbl).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(p.Muted), style.SingleLine(true))
 			})
-			if pBtn.Clicked() {
+			pBtn.OnClick(func() {
 				s.setPaused(props, !paused)
-			}
-
-			colBtn := ui.ButtonBase(c).
-				Key("l2d-dock-collapse").
-				Size(20, 20).
-				Radius(99).
-				Center().
-				Cursor(ui.CursorPointer).
-				Label("收起小剧场")
-			if colBtn.Hovered() {
-				colBtn.Background(p.CardHover)
-			}
-			colBtn.Children(func() {
-				drawThemeIcon(c, "x", 11, p.Muted)
 			})
-			if colBtn.Clicked() {
+
+			colBtn := ui.ButtonBase().
+				Key("l2d-dock-collapse").
+				Style(
+					style.Width(20),
+					style.Height(20),
+					style.Radius(99),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.Cursor(style.CursorPointer),
+					style.Hover(style.Background(p.CardHover)),
+				).
+				Label("收起小剧场")
+			colBtn.Children(func() {
+				drawThemeIcon("x", 11, p.Muted)
+			})
+			colBtn.OnClick(func() {
 				s.setCollapsed(props, true)
-			}
+			})
 		})
 }
 
@@ -1909,30 +2016,17 @@ func (s *CompanionStage) renderMiniCard(
 	stBg := companionStateSoftBg(effState, p)
 	spec := SpecFor(actor.Character)
 
-	card := ui.Column(c).
+	card := ui.Column().
 		Key("l2d-companion-mini-card").
-		Absolute().
-		Left(cardLeft).
-		Top(cardTop).
-		Width(cardW).
-		Padding(11, 12).
-		Gap(8).
-		Radius(14).
-		Background(p.CardBg).
-		Border(1.5, p.Orange)
+		Style(style.Position(style.Absolute), style.Left(cardLeft), style.Top(cardTop), style.Width(cardW), style.Padding(11, 12), style.Gap(8), style.Radius(14), style.Background(p.CardBg), style.BorderWidth(1.5), style.BorderColor(p.Orange))
 
 	card.Children(func() {
 		// 1. Header: Bust Avatar + Name + Status Pill + Close
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Box(c).
-				Size(36, 36).
-				Radius(10).
-				Background(p.WellBg).
-				Border(1, p.Border).
-				Center().
-				Shrink(0).
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Box().
+				Style(style.Width(36), style.Height(36), style.Radius(10), style.Background(p.WellBg), style.BorderWidth(1), style.BorderColor(p.Border), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
 				Children(func() {
-					RenderRig(c, RigOptions{
+					RenderRig(RigOptions{
 						Key:       "l2d-card-bust-" + actor.Key,
 						ActorKey:  actor.Key,
 						Character: actor.Character,
@@ -1944,54 +2038,46 @@ func (s *CompanionStage) renderMiniCard(
 					})
 				})
 
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, actor.Name).
-					FontSize(12.5).
-					FontWeight(700).
-					TextColor(p.Ink).
-					SingleLine().
-					Ellipsis("…")
-				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-					ui.Row(c).
-						Padding(1, 6).
-						Gap(4).
-						AlignItems(ui.Center).
-						Radius(99).
-						Background(stBg).
-						Shrink(0).
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+				ui.Text(actor.Name).
+					Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…"))
+				ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+					ui.Row().
+						Style(style.Padding(1, 6), style.Gap(4), style.Align(style.Center), style.Radius(99), style.Background(stBg), style.NoShrink(true)).
 						Children(func() {
-							theme.StatusDot(c, stFg, 5.5)
-							ui.Text(c, companionStateLabel(effState)).FontSize(10).FontWeight(650).TextColor(stFg).SingleLine()
+							theme.StatusDot(stFg, 5.5)
+							ui.Text(companionStateLabel(effState)).Style(style.FontSize(10), style.FontWeight(650), style.TextColor(stFg), style.SingleLine(true))
 						})
-					ui.Text(c, actor.AgentLabel+" · "+spec.ShortLabel).
-						FontSize(10.5).
-						TextColor(p.Muted).
-						SingleLine().
-						Ellipsis("…")
+					ui.Text(actor.AgentLabel+" · "+spec.ShortLabel).
+						Style(style.FontSize(10.5), style.TextColor(p.Muted), style.SingleLine(true), style.Ellipsis("…"))
 				})
 			})
 
-			closeBtn := ui.ButtonBase(c).
+			closeBtn := ui.ButtonBase().
 				Key("l2d-card-close").
-				Size(24, 24).
-				Radius(7).
-				Center().
-				Cursor(ui.CursorPointer).
+				Style(
+					style.Width(24),
+					style.Height(24),
+					style.Radius(7),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.Cursor(style.CursorPointer),
+					style.Hover(style.Background(p.CardHover)),
+				).
 				Label("收起小伙伴名片")
-			if closeBtn.Hovered() {
-				closeBtn.Background(p.CardHover)
-			}
 			closeBtn.Children(func() {
-				drawThemeIcon(c, "x", 12, p.Muted)
+				drawThemeIcon("x", 12, p.Muted)
 			})
-			if closeBtn.Clicked() {
+			closeBtn.OnClick(func() {
 				s.selectedActorKey = ""
-			}
+				s.bumpCardRev()
+				s.bumpAllBodies()
+			})
 		})
 
 		// Optional summary / role subtitle
 		if actor.Summary != "" {
-			ui.Text(c, actor.Summary).FontSize(11).TextColor(p.Muted).Wrap()
+			ui.Text(actor.Summary).Style(style.FontSize(11), style.TextColor(p.Muted))
 		}
 
 		// 2. Quick Jump Actions Row (打开会话 / 查看工位大厅 / 查看子代理)
@@ -1999,188 +2085,186 @@ func (s *CompanionStage) renderMiniCard(
 			props.OnOpenStudio != nil ||
 			props.OnOpenSwarmPanel != nil
 		if hasJump {
-			ui.Row(c).FillWidth().Gap(5).Wrap().Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(5), style.Wrap(true)).Children(func() {
 				if !actor.IsCurrent && actor.SessionID != "" && actor.AgentID != "" && props.OnOpenSession != nil {
-					openBtn := cardPillBtn(c, p, "l2d-card-open-session", "external-link", "打开会话", true)
-					if openBtn.Clicked() {
+					openBtn := cardPillBtn(p, "l2d-card-open-session", "external-link", "打开会话", true)
+					openBtn.OnClick(func() {
 						props.OnOpenSession(actor.AgentID, actor.SessionID)
-					}
+					})
 				}
 				if props.OnOpenStudio != nil {
-					studioBtn := cardPillBtn(c, p, "l2d-card-open-studio", "layout-dashboard", "查看工位大厅", false)
-					if studioBtn.Clicked() {
+					studioBtn := cardPillBtn(p, "l2d-card-open-studio", "layout-dashboard", "查看工位大厅", false)
+					studioBtn.OnClick(func() {
 						props.OnOpenStudio()
-					}
+					})
 				}
 				if props.OnOpenSwarmPanel != nil {
-					swarmBtn := cardPillBtn(c, p, "l2d-card-open-swarm", "git-branch", "查看子代理", false)
-					if swarmBtn.Clicked() {
+					swarmBtn := cardPillBtn(p, "l2d-card-open-swarm", "git-branch", "查看子代理", false)
+					swarmBtn.OnClick(func() {
 						props.OnOpenSwarmPanel()
-					}
+					})
 				}
 			})
 		}
 
 		// 3. 5-Character Skin Selector ("天降翼 / 小墨 / 云雀 / 柴宝 / 暖白")
-		ui.Column(c).
-			FillWidth().
-			Padding(7, 0, 0, 0).
-			Gap(5).
-			BorderWidth(1, 0, 0, 0).
-			BorderColor(p.Border).
+		ui.Column().
+			Style(style.Width(style.Fill), style.Padding(7, 0, 0, 0), style.Gap(5), style.BorderColor(p.Border), style.BorderWidth(1, 0, 0, 0)).
 			Children(func() {
-				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-					drawThemeIcon(c, "palette", 11.5, p.Muted)
-					ui.Text(c, "切换 Live2D 形象").FontSize(10.5).FontWeight(650).TextColor(p.Muted).SingleLine()
+				ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+					drawThemeIcon("palette", 11.5, p.Muted)
+					ui.Text("切换 Live2D 形象").Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(p.Muted), style.SingleLine(true))
 				})
-				ui.Row(c).FillWidth().Gap(4).Wrap().Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(4), style.Wrap(true)).Children(func() {
 					for _, cid := range AllCharacters {
 						cid := cid
 						sp := SpecFor(cid)
 						active := actor.Character == cid
-						chip := ui.ButtonBase(c).
-							Key("l2d-skin-"+string(cid)).
-							Height(24).
-							Padding(0, 8).
-							Radius(99).
-							Center().
-							Cursor(ui.CursorPointer).
-							Label("切换形象 " + sp.ShortLabel).
-							Checked(active).
-							Shrink(0)
+						chipAttrs := []style.Attr{
+							style.Height(24),
+							style.Padding(0, 8),
+							style.Radius(99),
+							style.Align(style.Center),
+							style.Justify(style.Center),
+							style.BorderWidth(1),
+							style.Cursor(style.CursorPointer),
+							style.NoShrink(true),
+						}
+						fg := p.Muted
+						weight := style.Weight(500)
 						if active {
-							chip.Background(p.OrangeSoft).Border(1, p.Orange)
-						} else if chip.Hovered() {
-							chip.Background(p.CardHover).Border(1, p.BorderStrong)
+							chipAttrs = append(chipAttrs, style.Background(p.OrangeSoft), style.BorderColor(p.Orange))
+							fg = p.Orange
+							weight = 700
 						} else {
-							chip.Background(p.CanvasBg).Border(1, p.Border)
+							chipAttrs = append(chipAttrs,
+								style.Background(p.CanvasBg),
+								style.BorderColor(p.Border),
+								style.Hover(style.Background(p.CardHover), style.BorderColor(p.BorderStrong)),
+							)
 						}
+						chip := ui.ButtonBase().
+							Key("l2d-skin-" + string(cid)).
+							Style(chipAttrs...).
+							Label("切换形象 " + sp.ShortLabel).
+							Checked(active)
 						chip.Children(func() {
-							fg := p.Muted
-							if active {
-								fg = p.Orange
-							}
-							t := ui.Text(c, sp.ShortLabel).FontSize(10.5).TextColor(fg).SingleLine()
-							if active {
-								t.FontWeight(700)
-							}
+							ui.Text(sp.ShortLabel).Style(style.FontSize(10.5), style.FontWeight(weight), style.TextColor(fg), style.SingleLine(true))
 						})
-						if chip.Clicked() {
-							s.pickSkin(props, actor.Key, cid, now)
-						}
+						chip.OnClick(func() {
+							s.pickSkin(props, actor.Key, cid, s.now(c, props))
+						})
 					}
 				})
 			})
 
 		// 4. 1-Click 投喂加餐 Row (5 treats dropping a snack badge & switching sprite to happy VFX for 4s)
-		ui.Column(c).
-			FillWidth().
-			Padding(7, 0, 0, 0).
-			Gap(5).
-			BorderWidth(1, 0, 0, 0).
-			BorderColor(p.Border).
+		ui.Column().
+			Style(style.Width(style.Fill), style.Padding(7, 0, 0, 0), style.Gap(5), style.BorderColor(p.Border), style.BorderWidth(1, 0, 0, 0)).
 			Children(func() {
-				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-					drawThemeIcon(c, "coffee", 11.5, p.Muted)
-					ui.Text(c, "投喂加餐").FontSize(10.5).FontWeight(650).TextColor(p.Muted).SingleLine()
+				ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+					drawThemeIcon("coffee", 11.5, p.Muted)
+					ui.Text("投喂加餐").Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(p.Muted), style.SingleLine(true))
 				})
-				ui.Row(c).FillWidth().Gap(4).Wrap().Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(4), style.Wrap(true)).Children(func() {
 					for i, tr := range CompanionTreats {
 						i, tr := i, tr
-						tBtn := ui.ButtonBase(c).
+						tBtn := ui.ButtonBase().
 							Key(fmt.Sprintf("l2d-treat-%d", i)).
-							Height(24).
-							Padding(0, 7).
-							Radius(8).
-							Center().
-							Background(p.CanvasBg).
-							Border(1, p.Border).
-							Cursor(ui.CursorPointer).
-							Label("投喂 " + tr.Label).
-							Shrink(0)
-						if tBtn.Hovered() {
-							tBtn.Background(p.AmberSoft).Border(1, p.Amber)
-						}
+							Style(
+								style.Height(24),
+								style.Padding(0, 7),
+								style.Radius(8),
+								style.Align(style.Center),
+								style.Justify(style.Center),
+								style.Background(p.CanvasBg),
+								style.BorderWidth(1),
+								style.BorderColor(p.Border),
+								style.Cursor(style.CursorPointer),
+								style.NoShrink(true),
+								style.Hover(style.Background(p.AmberSoft), style.BorderColor(p.Amber)),
+								style.Pressed(style.Background(p.AmberSoft)),
+							).
+							Label("投喂 " + tr.Label)
 						tBtn.Children(func() {
-							ui.Text(c, tr.Emoji+" "+tr.Label).FontSize(10.5).TextColor(p.Ink).SingleLine()
+							ui.Text(tr.Emoji+" "+tr.Label).Style(style.FontSize(10.5), style.TextColor(p.Ink), style.SingleLine(true))
 						})
-						if tBtn.Clicked() {
-							s.triggerTreat(c, actor.Key, tr, geom, now, props.FixedNow.IsZero())
-						}
+						tBtn.OnClick(func() {
+							s.triggerTreat(c, actor.Key, tr, geom, s.now(c, props), props.FixedNow.IsZero())
+						})
 					}
 				})
 			})
 
 		// 5. Mini Toolbar Footer: Pause/Resume, Enter 2.5D Studio Floor, Collapse stage
-		ui.Row(c).
-			FillWidth().
-			Padding(7, 0, 0, 0).
-			Gap(5).
-			BorderWidth(1, 0, 0, 0).
-			BorderColor(p.Border).
-			Wrap().
+		ui.Row().
+			Style(style.Width(style.Fill), style.Padding(7, 0, 0, 0), style.Gap(5), style.BorderColor(p.Border), style.Wrap(true), style.BorderWidth(1, 0, 0, 0)).
 			Children(func() {
 				pauseTxt := "暂停动效"
 				if paused {
 					pauseTxt = "恢复动效"
 				}
-				pBtn := cardPillBtn(c, p, "l2d-card-pause", "clock", pauseTxt, false)
-				if pBtn.Clicked() {
+				pBtn := cardPillBtn(p, "l2d-card-pause", "clock", pauseTxt, false)
+				pBtn.OnClick(func() {
 					s.setPaused(props, !paused)
-				}
+				})
 
 				if props.OnOpenStudio != nil {
-					entBtn := cardPillBtn(c, p, "l2d-card-enter-studio", "sparkles", "进入工位大厅", true)
-					if entBtn.Clicked() {
+					entBtn := cardPillBtn(p, "l2d-card-enter-studio", "sparkles", "进入工位大厅", true)
+					entBtn.OnClick(func() {
 						props.OnOpenStudio()
-					}
+					})
 				}
 
-				colBtn := cardPillBtn(c, p, "l2d-card-collapse", "panel-right-close", "收起小剧场", false)
-				if colBtn.Clicked() {
+				colBtn := cardPillBtn(p, "l2d-card-collapse", "panel-right-close", "收起小剧场", false)
+				colBtn.OnClick(func() {
 					s.setCollapsed(props, true)
-				}
+				})
 			})
 	})
 }
 
-func cardPillBtn(c *ui.Context, p theme.Palette, key, iconName, label string, accent bool) ui.Element {
-	btn := ui.ButtonBase(c).
-		Key(key).
-		Height(25).
-		Padding(0, 8).
-		Gap(4).
-		AlignItems(ui.Center).
-		Radius(99).
-		Cursor(ui.CursorPointer).
-		Label(label).
-		Shrink(0)
-	if accent {
-		btn.Background(p.OrangeSoft).Border(1, p.Orange)
-	} else {
-		btn.Background(p.CanvasBg).Border(1, p.Border)
-	}
-	if btn.Hovered() {
-		if accent {
-			btn.Background(p.OrangeSoft)
-		} else {
-			btn.Background(p.CardHover).Border(1, p.BorderStrong)
-		}
+func cardPillBtn(p theme.Palette, key, iconName, label string, accent bool) ui.Element {
+	attrs := []style.Attr{
+		style.Height(25),
+		style.Padding(0, 8),
+		style.Gap(4),
+		style.Align(style.Center),
+		style.Radius(99),
+		style.BorderWidth(1),
+		style.Cursor(style.CursorPointer),
+		style.NoShrink(true),
 	}
 	fg := p.Ink
 	if accent {
+		attrs = append(attrs,
+			style.Background(p.OrangeSoft),
+			style.BorderColor(p.Orange),
+			style.Hover(style.Background(p.OrangeSoft)),
+		)
 		fg = p.Orange
+	} else {
+		attrs = append(attrs,
+			style.Background(p.CanvasBg),
+			style.BorderColor(p.Border),
+			style.Hover(style.Background(p.CardHover), style.BorderColor(p.BorderStrong)),
+			style.Pressed(style.Background(p.WellBg)),
+		)
 	}
+	btn := ui.ButtonBase().
+		Key(key).
+		Style(attrs...).
+		Label(label)
 	btn.Children(func() {
-		drawThemeIcon(c, iconName, 11.5, fg)
-		ui.Text(c, label).FontSize(10.5).FontWeight(650).TextColor(fg).SingleLine()
+		drawThemeIcon(iconName, 11.5, fg)
+		ui.Text(label).Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(fg), style.SingleLine(true))
 	})
 	return btn
 }
 
-func drawThemeIcon(c *ui.Context, name string, size float32, col ui.Color) {
+func drawThemeIcon(name string, size float32, col style.Color) {
 	if svg := theme.Icon(name); svg != nil {
-		ui.Image(c, svg).Size(size, size).TextColor(col).Shrink(0)
+		ui.Image(svg).Style(style.Width(size), style.Height(size), style.TextColor(col), style.NoShrink(true))
 	}
 }
 
@@ -2189,7 +2273,7 @@ func (s *CompanionStage) pickBubble(
 	actor companionActor,
 	body *roamBody,
 	isDragging, isSpinning, isLanded, isPoked, isTreated bool,
-) (text string, fg, bg, border ui.Color) {
+) (text string, fg, bg, border style.Color) {
 	idx := actorHash(actor.Key)
 	if isDragging {
 		return dragQuips[idx%len(dragQuips)], p.Orange, p.OrangeSoft, p.Orange
@@ -2572,7 +2656,7 @@ func companionStateLabel(st MascotState) string {
 	}
 }
 
-func companionStateColor(st MascotState, p theme.Palette) ui.Color {
+func companionStateColor(st MascotState, p theme.Palette) style.Color {
 	switch st {
 	case StateWorking:
 		return p.Orange
@@ -2585,7 +2669,7 @@ func companionStateColor(st MascotState, p theme.Palette) ui.Color {
 	}
 }
 
-func companionStateSoftBg(st MascotState, p theme.Palette) ui.Color {
+func companionStateSoftBg(st MascotState, p theme.Palette) style.Color {
 	switch st {
 	case StateWorking, StateHappy:
 		return p.OrangeSoft

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -122,14 +123,14 @@ func (v *View) toggleChangesPanel(snap viewSnapshot) {
 		v.changesPanelOpen = false
 		v.schedFormOpen = false
 		v.schedConfirmDeleteID = ""
-		v.invalidate()
+		v.changesRev.Bump()
 		return
 	}
 	v.closeAllPopovers()
 	v.changesPanelOpen = true
 	v.ensureDefaultChangesTab(snap)
 	v.refreshChangesPanelData(snap, true)
-	v.invalidate()
+	v.changesRev.Bump()
 }
 
 func (v *View) ensureDefaultChangesTab(snap viewSnapshot) {
@@ -202,7 +203,7 @@ func (v *View) refreshChangesPanelData(snap viewSnapshot, force bool) {
 					delete(v.swarmErr, key)
 				}
 				v.changesMu.Unlock()
-				v.invalidate()
+				v.changesRev.Notify()
 			}()
 		}
 	}
@@ -233,7 +234,7 @@ func (v *View) refreshChangesPanelData(snap viewSnapshot, force bool) {
 					delete(v.schedulesErr, key)
 				}
 				v.changesMu.Unlock()
-				v.invalidate()
+				v.changesRev.Notify()
 			}()
 		}
 	}
@@ -432,7 +433,7 @@ func shortSwarmModelName(model string) string {
 	return trimmed
 }
 
-func swarmStateMeta(st string, p theme.Palette) (label string, fg, bg ui.Color) {
+func swarmStateMeta(st string, p theme.Palette) (label string, fg, bg style.Color) {
 	switch st {
 	case "working":
 		return "运行中", p.Blue, p.BlueSoft
@@ -458,7 +459,7 @@ func swarmWorkspaceModeLabel(mode string) string {
 	}
 }
 
-func swarmBoardKindLabel(kind string, p theme.Palette) (label string, fg, bg ui.Color) {
+func swarmBoardKindLabel(kind string, p theme.Palette) (label string, fg, bg style.Color) {
 	switch kind {
 	case "brief":
 		return "分工", p.Orange, p.OrangeSoft
@@ -592,7 +593,7 @@ func formatNextRunChipZh(iso string, now time.Time) string {
 	return lt.Format("01-02 15:04")
 }
 
-func scheduleStatusBadge(status string, p theme.Palette) (label string, fg, bg ui.Color) {
+func scheduleStatusBadge(status string, p theme.Palette) (label string, fg, bg style.Color) {
 	switch status {
 	case "sent":
 		return "已发送", p.Emerald, p.EmeraldSoft
@@ -629,22 +630,23 @@ func defaultScheduleTimezone() string {
 func (v *View) openCreateScheduleForm() {
 	v.schedFormOpen = true
 	v.schedEditingID = ""
-	v.schedFormName = ""
-	v.schedFormPrompt = ""
+	v.schedFormNameSig.Set("")
+	v.schedFormPromptSig.Set("")
 	v.schedFormMode = "daily"
-	v.schedFormDailyTime = "09:00"
-	v.schedFormInterval = "60"
-	v.schedFormCron = "0 9 * * 1-5"
-	v.schedFormRunAt = time.Now().Add(time.Hour).Local().Format("2006-01-02 15:04")
+	v.schedFormDailyTimeSig.Set("09:00")
+	v.schedFormIntervalSig.Set("60")
+	v.schedFormCronSig.Set("0 9 * * 1-5")
+	v.schedFormRunAtSig.Set(time.Now().Add(time.Hour).Local().Format("2006-01-02 15:04"))
 	v.schedFormWhenBusy = "skip"
 	v.schedConfirmDeleteID = ""
+	v.changesRev.Bump()
 }
 
 func (v *View) openEditScheduleForm(item api.SessionSchedule) {
 	v.schedFormOpen = true
 	v.schedEditingID = item.ID
-	v.schedFormName = item.DisplayName()
-	v.schedFormPrompt = item.Prompt
+	v.schedFormNameSig.Set(item.DisplayName())
+	v.schedFormPromptSig.Set(item.Prompt)
 	switch item.ScheduleKind {
 	case "weekly":
 		v.schedFormMode = "weekdays"
@@ -653,23 +655,25 @@ func (v *View) openEditScheduleForm(item api.SessionSchedule) {
 	default:
 		v.schedFormMode = "daily"
 	}
-	v.schedFormDailyTime = item.DailyTime
-	if v.schedFormDailyTime == "" {
-		v.schedFormDailyTime = "09:00"
+	dailyTime := item.DailyTime
+	if dailyTime == "" {
+		dailyTime = "09:00"
 	}
+	v.schedFormDailyTimeSig.Set(dailyTime)
 	if item.IntervalMinutes > 0 {
-		v.schedFormInterval = strconv.Itoa(item.IntervalMinutes)
+		v.schedFormIntervalSig.Set(strconv.Itoa(item.IntervalMinutes))
 	} else {
-		v.schedFormInterval = "60"
+		v.schedFormIntervalSig.Set("60")
 	}
-	v.schedFormCron = item.EffectiveCron()
-	if v.schedFormCron == "" {
-		v.schedFormCron = "0 9 * * 1-5"
+	cronExpr := item.EffectiveCron()
+	if cronExpr == "" {
+		cronExpr = "0 9 * * 1-5"
 	}
+	v.schedFormCronSig.Set(cronExpr)
 	if t, err := parseScheduleTime(item.RunAt); err == nil {
-		v.schedFormRunAt = t.Local().Format("2006-01-02 15:04")
+		v.schedFormRunAtSig.Set(t.Local().Format("2006-01-02 15:04"))
 	} else {
-		v.schedFormRunAt = time.Now().Add(time.Hour).Local().Format("2006-01-02 15:04")
+		v.schedFormRunAtSig.Set(time.Now().Add(time.Hour).Local().Format("2006-01-02 15:04"))
 	}
 	if item.WhenBusy == "queue" {
 		v.schedFormWhenBusy = "queue"
@@ -677,11 +681,12 @@ func (v *View) openEditScheduleForm(item api.SessionSchedule) {
 		v.schedFormWhenBusy = "skip"
 	}
 	v.schedConfirmDeleteID = ""
+	v.changesRev.Bump()
 }
 
 // renderChangesPanel renders the top-right floating WorkspaceChangesPanel inside chat.View:
 // 1:1 with WorkspaceChangesPanel.tsx, WorkspaceChangesContent.tsx, SessionSwarmView.tsx, SessionSchedulesView.tsx.
-func (v *View) renderChangesPanel(c *ui.Context, p theme.Palette, snap viewSnapshot, availW, availH float32) {
+func (v *View) renderChangesPanel(p theme.Palette, snap viewSnapshot, availW, availH float32) {
 	v.ensureDefaultChangesTab(snap)
 	if v.swarmInnerTab == "" {
 		v.swarmInnerTab = "roster"
@@ -732,89 +737,68 @@ func (v *View) renderChangesPanel(c *ui.Context, p theme.Palette, snap viewSnaps
 		headingIcon = "layout-dashboard"
 	}
 
-	panel := ui.Column(c.Key("workspace-changes-panel")).
-		Absolute().
-		Top(theme.ChatHeaderHeight + 4).
-		Right(16).
-		Width(panelW).
-		MaxHeight(maxH).
-		Radius(14).
-		Background(p.CardBg).
-		Border(1, p.BorderStrong).
-		Shadow(0, 14, 34, -6, ui.RGBA(0, 0, 0, 0.24)).
-		Clip()
+	panel := ui.Column().Key("workspace-changes-panel").
+		Style(style.Position(style.Absolute), style.Top(theme.ChatHeaderHeight+4), style.Right(16), style.Width(panelW), style.MaxHeight(maxH), style.Radius(14), style.Background(p.CardBg), style.BorderWidth(1), style.BorderColor(p.BorderStrong), style.Shadow(style.BoxShadow{X: 0, Y: 14, Blur: 34, Spread: -6, Color: style.RGBA(0, 0, 0, 0.24)}), style.Overflow(style.Clip))
 
 	panel.Children(func() {
 		// 1. Panel header bar
-		ui.Row(c.Key("changes-panel-header")).
-			WidthPercent(100).
-			Padding(11, 14).
-			Gap(8).
-			AlignItems(ui.Center).
-			Background(p.CardActive).
-			BorderWidth(0, 0, 1, 0).
-			BorderColor(p.Border).
-			Shrink(0).
+		ui.Row().Key("changes-panel-header").
+			Style(style.Width(style.Percent(100)), style.Padding(11, 14), style.Gap(8), style.Align(style.Center), style.Background(p.CardActive), style.BorderColor(p.Border), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 			Children(func() {
-				svgIcon(c, headingIcon, 15, p.Orange)
-				ui.Text(c, headingTitle).
-					FontSize(14).
-					FontWeight(650).
-					TextColor(p.Ink).
-					SingleLine()
+				svgIcon(headingIcon, 15, p.Orange)
+				ui.Text(headingTitle).
+					Style(style.FontSize(14), style.FontWeight(650), style.TextColor(p.Ink), style.SingleLine(true))
 
-				ui.Box(c).
-					Padding(1, 7).
-					Radius(6).
-					Background(p.WellBg).
-					Border(1, p.Border).
-					Shrink(0).
+				ui.Box().
+					Style(style.Padding(1, 7), style.Radius(6), style.Background(p.WellBg), style.BorderWidth(1), style.BorderColor(p.Border), style.NoShrink(true)).
 					Children(func() {
-						ui.Text(c, strconv.Itoa(headingCount)).
-							Font("monospace").
-							FontSize(11).
-							FontWeight(600).
-							TextColor(p.Muted).
-							SingleLine()
+						ui.Text(strconv.Itoa(headingCount)).
+							Style(style.Font("monospace"), style.FontSize(11), style.FontWeight(600), style.TextColor(p.Muted), style.SingleLine(true))
 					})
 
-				ui.Spacer(c)
+				ui.Spacer()
 
-				refreshBtn := ui.Box(c.Key("changes-panel-refresh")).
-					Size(26, 26).
-					Radius(7).
-					Center().
-					Cursor(ui.CursorPointer).
+				refreshBtn := ui.Box().Key("changes-panel-refresh").
+					Style(
+						style.Width(26),
+						style.Height(26),
+						style.Radius(7),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Cursor(style.CursorPointer),
+						style.Hover(style.Background(p.CardHover)),
+					).
 					Tooltip("刷新状态").
 					Label("刷新面板")
-				if refreshBtn.Hovered() {
-					refreshBtn.Background(p.CardHover)
-				}
 				refreshBtn.Children(func() {
-					svgIcon(c, "refresh", 13.5, p.Muted)
+					svgIcon("refresh", 13.5, p.Muted)
 				})
-				if refreshBtn.Clicked() {
+				refreshBtn.OnClick(func() {
 					v.refreshChangesPanelData(snap, true)
-				}
+					v.changesRev.Bump()
+				})
 
-				closeBtn := ui.Box(c.Key("changes-panel-close")).
-					Size(26, 26).
-					Radius(7).
-					Center().
-					Cursor(ui.CursorPointer).
+				closeBtn := ui.Box().Key("changes-panel-close").
+					Style(
+						style.Width(26),
+						style.Height(26),
+						style.Radius(7),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Cursor(style.CursorPointer),
+						style.Hover(style.Background(p.CardHover)),
+					).
 					Tooltip("收起面板 (Esc)").
 					Label("收起面板")
-				if closeBtn.Hovered() {
-					closeBtn.Background(p.CardHover)
-				}
 				closeBtn.Children(func() {
-					svgIcon(c, "x", 14, p.Muted)
+					svgIcon("x", 14, p.Muted)
 				})
-				if closeBtn.Clicked() {
+				closeBtn.OnClick(func() {
 					v.changesPanelOpen = false
 					v.schedFormOpen = false
 					v.schedConfirmDeleteID = ""
-				}
+					v.changesRev.Bump()
+				})
 			})
 
 		// 2. Segmented control tabs (Swarm/子代理 · 定时 · 产物)
@@ -831,34 +815,29 @@ func (v *View) renderChangesPanel(c *ui.Context, p theme.Palette, snap viewSnaps
 			{id: changesTabOutputs, label: fmt.Sprintf("产物 %d", len(outputs))},
 		}
 
-		ui.Row(c.Key("changes-panel-tabs")).
-			WidthPercent(100).
-			Padding(10, 14, 0, 14).
-			Shrink(0).
+		ui.Row().Key("changes-panel-tabs").
+			Style(style.Width(style.Percent(100)), style.Padding(10, 14, 0, 14), style.NoShrink(true)).
 			Children(func() {
-				ui.Row(c).
-					WidthPercent(100).
-					Padding(3, 3).
-					Gap(3).
-					Radius(9).
-					Background(p.WellBg).
-					Border(1, p.Border).
+				ui.Row().
+					Style(style.Width(style.Percent(100)), style.Padding(3, 3), style.Gap(3), style.Radius(9), style.Background(p.WellBg), style.BorderWidth(1), style.BorderColor(p.Border)).
 					Children(func() {
 						for _, tab := range tabs {
 							tab := tab
 							active := v.changesTab == tab.id
-							btn := ui.Row(c.Key("changes-tab-"+tab.id)).
-								Grow(1).
-								Height(28).
-								Justify(ui.Center).
-								AlignItems(ui.Center).
-								Radius(6).
-								Cursor(ui.CursorPointer)
-							if active {
-								btn.Background(p.CardBg).Border(1, p.BorderStrong)
-							} else if btn.Hovered() {
-								btn.Background(p.CardHover)
+							btnStyle := []style.Attr{
+								style.Grow(1),
+								style.Height(28),
+								style.Justify(style.Center),
+								style.Align(style.Center),
+								style.Radius(6),
+								style.Cursor(style.CursorPointer),
 							}
+							if active {
+								btnStyle = append(btnStyle, style.Background(p.CardBg), style.BorderWidth(1), style.BorderColor(p.BorderStrong))
+							} else {
+								btnStyle = append(btnStyle, style.Hover(style.Background(p.CardHover)))
+							}
+							btn := ui.Row().Key("changes-tab-" + tab.id).Style(btnStyle...)
 							btn.Children(func() {
 								col := p.Muted
 								weight := 550
@@ -866,18 +845,16 @@ func (v *View) renderChangesPanel(c *ui.Context, p theme.Palette, snap viewSnaps
 									col = p.Ink
 									weight = 650
 								}
-								ui.Text(c, tab.label).
-									FontSize(12).
-									FontWeight(weight).
-									TextColor(col).
-									SingleLine()
+								ui.Text(tab.label).
+									Style(style.FontSize(12), style.FontWeight(style.Weight(weight)), style.TextColor(col), style.SingleLine(true))
 							})
-							if btn.Clicked() {
+							btn.OnClick(func() {
 								v.changesTab = tab.id
 								v.changesTabPickedFor = snap.SessionKey
 								v.schedFormOpen = false
 								v.schedConfirmDeleteID = ""
-							}
+								v.changesRev.Bump()
+							})
 						}
 					})
 			})
@@ -885,17 +862,17 @@ func (v *View) renderChangesPanel(c *ui.Context, p theme.Palette, snap viewSnaps
 		// 3. Active tab body
 		switch v.changesTab {
 		case changesTabSchedules:
-			v.renderSchedulesTab(c, p, snap, schedules, schedLoading, schedErr, bodyMaxH)
+			v.renderSchedulesTab(p, snap, schedules, schedLoading, schedErr, bodyMaxH)
 		case changesTabOutputs:
-			v.renderOutputsTab(c, p, snap, outputs, bodyMaxH)
+			v.renderOutputsTab(p, snap, outputs, bodyMaxH)
 		default:
-			v.renderSwarmTab(c, p, snap, swarm, members, isSubagentView, swarmLoading, swarmErr, bodyMaxH)
+			v.renderSwarmTab(p, snap, swarm, members, isSubagentView, swarmLoading, swarmErr, bodyMaxH)
 		}
 	})
 }
 
 func (v *View) renderSwarmTab(
-	c *ui.Context,
+
 	p theme.Palette,
 	snap viewSnapshot,
 	swarm api.SessionSwarmDetail,
@@ -905,30 +882,34 @@ func (v *View) renderSwarmTab(
 	errMsg string,
 	maxH float32,
 ) {
-	ui.Scroll(c.Key("changes-swarm-scroll")).WidthPercent(100).MaxHeight(maxH).Children(func() {
-		ui.Column(c).WidthPercent(100).Padding(12, 14, 14, 14).Gap(10).Children(func() {
+	ui.ScrollView().Key("changes-swarm-scroll").Style(style.Width(style.Percent(100)), style.MaxHeight(maxH)).Children(func() {
+		ui.Column().Style(style.Width(style.Percent(100)), style.Padding(12, 14, 14, 14), style.Gap(10)).Children(func() {
 			if loading && !swarm.Available && len(members) == 0 {
-				ui.Column(c).WidthPercent(100).Padding(28, 12).AlignItems(ui.Center).Gap(8).Children(func() {
-					theme.LiveSpinner(c, p, 18)
-					ui.Text(c, "正在读取子代理 / Swarm 状态…").FontSize(12.5).TextColor(p.Muted)
+				ui.Column().Style(style.Width(style.Percent(100)), style.Padding(28, 12), style.Align(style.Center), style.Gap(8)).Children(func() {
+					theme.LiveSpinner(p, 18)
+					ui.Text("正在读取子代理 / Swarm 状态…").Style(style.FontSize(12.5), style.TextColor(p.Muted))
 				})
 				return
 			}
 
 			if errMsg != "" && !swarm.Available && len(members) == 0 {
-				v.renderChangesEmptyCard(c, p, "alert-triangle", "无法读取子代理状态", errMsg, "重试", func() {
+				v.renderChangesEmptyCard(p, "alert-triangle", "无法读取子代理状态", errMsg, "重试", func() {
 					v.refreshChangesPanelData(snap, true)
+					v.changesRev.Bump()
 				})
 				return
 			}
 
 			if swarm.NeedsDaemonUpgrade {
 				v.renderChangesEmptyCard(
-					c, p, "refresh",
+					p, "refresh",
 					"需要更新小内核以读取 Swarm",
 					"当前运行的小内核尚未激活原生 Swarm 查询能力。请在系统托盘点击「小内核 → 更新小内核」后刷新。",
 					"重新检测",
-					func() { v.refreshChangesPanelData(snap, true) },
+					func() {
+						v.refreshChangesPanelData(snap, true)
+						v.changesRev.Bump()
+					},
 				)
 				return
 			}
@@ -939,11 +920,14 @@ func (v *View) renderSwarmTab(
 					desc = "在对话中通过委派工具启动子代理后，这里会实时展示子代理状态、模型分工与委派动态。"
 				}
 				v.renderChangesEmptyCard(
-					c, p, "bot",
+					p, "bot",
 					"当前会话暂无活跃子代理或 Swarm 成员",
 					desc,
 					"刷新状态",
-					func() { v.refreshChangesPanelData(snap, true) },
+					func() {
+						v.refreshChangesPanelData(snap, true)
+						v.changesRev.Bump()
+					},
 				)
 				return
 			}
@@ -976,157 +960,124 @@ func (v *View) renderSwarmTab(
 				kindBadge = "Subagents"
 			}
 
-			ui.Column(c.Key("swarm-summary-card")).
-				WidthPercent(100).
-				Padding(10, 12).
-				Gap(7).
-				Radius(10).
-				Background(p.CardActive).
-				Border(1, p.Border).
+			ui.Column().Key("swarm-summary-card").
+				Style(style.Width(style.Percent(100)), style.Padding(10, 12), style.Gap(7), style.Radius(10), style.Background(p.CardActive), style.BorderWidth(1), style.BorderColor(p.Border)).
 				Children(func() {
-					ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Children(func() {
-						ui.Text(c, title).
-							FontSize(13).
-							FontWeight(650).
-							TextColor(p.Ink).
-							SingleLine().
-							Ellipsis("…").
-							Grow(1).
-							MinWidth(0)
-						renderMiniChip(c, kindBadge, p.Muted, p.WellBg)
+					ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(6)).Children(func() {
+						ui.Text(title).
+							Style(style.FontSize(13), style.FontWeight(650), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+						renderMiniChip(kindBadge, p.Muted, p.WellBg)
 						if effectiveActive {
-							renderMiniChip(c, "运行中", p.Blue, p.BlueSoft)
+							renderMiniChip("运行中", p.Blue, p.BlueSoft)
 						} else {
-							renderMiniChip(c, "已结束", p.Emerald, p.EmeraldSoft)
+							renderMiniChip("已结束", p.Emerald, p.EmeraldSoft)
 						}
 					})
 
-					ui.Row(c).WidthPercent(100).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, fmt.Sprintf("共 %d 名成员", len(members))).FontSize(11.5).TextColor(p.Muted).SingleLine()
+					ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(8), style.Align(style.Center)).Children(func() {
+						ui.Textf("共 %d 名成员", len(members)).Style(style.FontSize(11.5), style.TextColor(p.Muted), style.SingleLine(true))
 						if working > 0 {
-							ui.Text(c, fmt.Sprintf("%d 运行中", working)).FontSize(11.5).FontWeight(600).TextColor(p.Blue).SingleLine()
+							ui.Textf("%d 运行中", working).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(p.Blue), style.SingleLine(true))
 						}
 						if waiting > 0 {
-							ui.Text(c, fmt.Sprintf("%d 等待中", waiting)).FontSize(11.5).FontWeight(600).TextColor(p.Amber).SingleLine()
+							ui.Textf("%d 等待中", waiting).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(p.Amber), style.SingleLine(true))
 						}
 						if stopped > 0 {
-							ui.Text(c, fmt.Sprintf("%d 已结束", stopped)).FontSize(11.5).TextColor(p.Muted).SingleLine()
+							ui.Textf("%d 已结束", stopped).Style(style.FontSize(11.5), style.TextColor(p.Muted), style.SingleLine(true))
 						}
 						if killed > 0 {
-							ui.Text(c, fmt.Sprintf("%d 已回收", killed)).FontSize(11.5).TextColor(p.Subtle).SingleLine()
+							ui.Textf("%d 已回收", killed).Style(style.FontSize(11.5), style.TextColor(p.Subtle), style.SingleLine(true))
 						}
 					})
 
 					if swarm.Available && !swarm.IsCoordinator && swarm.CoordinatorSessionID != "" {
-						coordBtn := ui.Row(c.Key("swarm-back-coord")).
-							WidthPercent(100).
-							Padding(6, 9).
-							Radius(7).
-							Background(p.OrangeSoft).
-							AlignItems(ui.Center).
-							Cursor(ui.CursorPointer)
+						coordBtn := ui.Row().Key("swarm-back-coord").
+							Style(style.Width(style.Percent(100)), style.Padding(6, 9), style.Radius(7), style.Background(p.OrangeSoft), style.Align(style.Center), style.Cursor(style.CursorPointer))
 						coordBtn.Children(func() {
-							ui.Text(c, "当前为子成员视角 · 返回主协调者").
-								FontSize(11.5).
-								FontWeight(600).
-								TextColor(p.Orange).
-								Grow(1)
-							svgIcon(c, "external-link", 12, p.Orange)
+							ui.Text("当前为子成员视角 · 返回主协调者").
+								Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(p.Orange), style.Grow(1))
+							svgIcon("external-link", 12, p.Orange)
 						})
-						if coordBtn.Clicked() {
+						coordBtn.OnClick(func() {
 							v.selectSession(snap.Session.AgentID, swarm.CoordinatorSessionID)
 							v.changesPanelOpen = false
-						}
+							v.changesRev.Bump()
+						})
 					}
 				})
 
 			// Inner sub-tabs when board has items or swarm is available
 			board := swarm.Board
 			if len(board) > 0 || swarm.Available {
-				ui.Row(c.Key("swarm-inner-tabs")).WidthPercent(100).Gap(6).Children(func() {
+				ui.Row().Key("swarm-inner-tabs").Style(style.Width(style.Percent(100)), style.Gap(6)).Children(func() {
 					rosterActive := v.swarmInnerTab != "board"
-					rosterBtn := slimKeycap(c, p, rosterActive, 26, 10, 5, func() {
+					rosterBtn := slimKeycap(p, rosterActive, 26, 10, 5, func() {
 						col := p.Muted
 						if rosterActive {
 							col = p.Orange
 						}
-						ui.Text(c, fmt.Sprintf("成员列表 %d", len(members))).
-							FontSize(11.5).
-							FontWeight(600).
-							TextColor(col).
-							SingleLine()
+						ui.Textf("成员列表 %d", len(members)).
+							Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(col), style.SingleLine(true))
 					})
-					if rosterBtn.Clicked() {
+					rosterBtn.OnClick(func() {
 						v.swarmInnerTab = "roster"
-					}
+						v.changesRev.Bump()
+					})
 
 					boardActive := v.swarmInnerTab == "board"
 					boardTitle := "协作黑板"
 					if isSubagentView {
 						boardTitle = "委派动态"
 					}
-					boardBtn := slimKeycap(c, p, boardActive, 26, 10, 5, func() {
+					boardBtn := slimKeycap(p, boardActive, 26, 10, 5, func() {
 						col := p.Muted
 						if boardActive {
 							col = p.Orange
 						}
-						ui.Text(c, fmt.Sprintf("%s %d", boardTitle, len(board))).
-							FontSize(11.5).
-							FontWeight(600).
-							TextColor(col).
-							SingleLine()
+						ui.Textf("%s %d", boardTitle, len(board)).
+							Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(col), style.SingleLine(true))
 					})
-					if boardBtn.Clicked() {
+					boardBtn.OnClick(func() {
 						v.swarmInnerTab = "board"
-					}
+						v.changesRev.Bump()
+					})
 				})
 			}
 
 			if v.swarmInnerTab == "board" && (len(board) > 0 || swarm.Available) {
 				if len(board) == 0 {
-					ui.Text(c, "协作黑板暂无广播或分工记录。").
-						FontSize(12).
-						TextColor(p.Muted).
-						TextAlign(ui.Center).
-						WidthPercent(100).
-						Padding(18, 0)
+					ui.Text("协作黑板暂无广播或分工记录。").
+						Style(style.FontSize(12), style.TextColor(p.Muted), style.TextAlign(style.Center), style.Width(style.Percent(
+
+							100)), style.Padding(18, 0))
 					return
 				}
 				// Newest first (1:1 with SessionSwarmView.tsx)
 				for i := len(board) - 1; i >= 0; i-- {
 					item := board[i]
 					kLabel, kFg, kBg := swarmBoardKindLabel(item.Kind, p)
-					ui.Column(c.Key("swarm-board-"+item.ID+strconv.Itoa(i))).
-						WidthPercent(100).
-						Padding(9, 11).
-						Gap(5).
-						Radius(9).
-						Background(p.CardActive).
-						Border(1, p.Border).
+					ui.Column().Key("swarm-board-"+item.ID+strconv.Itoa(i)).
+						Style(style.Width(style.Percent(100)), style.Padding(9, 11), style.Gap(5), style.Radius(9), style.Background(p.CardActive), style.BorderWidth(1), style.BorderColor(p.Border)).
 						Children(func() {
-							ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
-								renderMiniChip(c, kLabel, kFg, kBg)
-								ui.Text(c, "@"+item.Author).FontSize(12).FontWeight(650).TextColor(p.Ink).SingleLine()
+							ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
+								renderMiniChip(kLabel, kFg, kBg)
+								ui.Text("@"+item.Author).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(p.Ink), style.SingleLine(true))
 								if len(item.Targets) > 0 {
 									targets := make([]string, len(item.Targets))
 									for ti, tg := range item.Targets {
 										targets[ti] = "@" + tg
 									}
-									ui.Text(c, "→ "+strings.Join(targets, " ")).
-										FontSize(11).
-										TextColor(p.Muted).
-										SingleLine()
+									ui.Text("→ "+strings.Join(targets, " ")).
+										Style(style.FontSize(11), style.TextColor(p.Muted), style.SingleLine(true))
 								}
-								ui.Spacer(c)
+								ui.Spacer()
 								if ts := formatShortTime(item.CreatedAt); ts != "" {
-									ui.Text(c, ts).Font("monospace").FontSize(10.5).TextColor(p.Subtle).SingleLine()
+									ui.Text(ts).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(p.Subtle), style.SingleLine(true))
 								}
 							})
-							ui.Text(c, item.Text).
-								FontSize(12).
-								LineHeight(1.45).
-								TextColor(p.Ink).
-								Wrap()
+							ui.Text(item.Text).
+								Style(style.FontSize(12), style.LineHeight(1.45), style.TextColor(p.Ink))
+
 						})
 				}
 				return
@@ -1140,42 +1091,41 @@ func (v *View) renderSwarmTab(
 				canJump := member.ConversationID != "" && !strings.HasPrefix(member.ConversationID, "subagent:") && !isCurrent
 
 				cardKey := fmt.Sprintf("swarm-member-%s-%d", member.Name, idx)
-				card := ui.Column(c.Key(cardKey)).
-					WidthPercent(100).
-					Padding(10, 11).
-					Gap(6).
-					Radius(10).
-					Background(p.CardActive).
-					Border(1, p.Border)
-				if canJump {
-					card.Cursor(ui.CursorPointer)
-					if card.Hovered() {
-						card.Background(p.CardHover).Border(1, p.BorderStrong)
-					}
+				cardStyle := []style.Attr{
+					style.Width(style.Percent(100)),
+					style.Padding(10, 11),
+					style.Gap(6),
+					style.Radius(10),
+					style.Background(p.CardActive),
+					style.BorderWidth(1),
+					style.BorderColor(p.Border),
 				}
+				if canJump {
+					cardStyle = append(
+						cardStyle,
+						style.Cursor(style.CursorPointer),
+						style.Hover(style.Background(p.CardHover), style.BorderColor(p.BorderStrong)),
+					)
+				}
+				card := ui.Column().Key(cardKey).Style(cardStyle...)
 
 				card.Children(func() {
-					ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Children(func() {
-						theme.StatusDot(c, stFg, 7)
-						ui.Text(c, member.Name).
-							FontSize(12.5).
-							FontWeight(650).
-							TextColor(p.Ink).
-							SingleLine().
-							Ellipsis("…").
-							Shrink(1)
+					ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(6)).Children(func() {
+						theme.StatusDot(stFg, 7)
+						ui.Text(member.Name).
+							Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
 						if member.IsCoordinator {
-							renderMiniChip(c, "协调者", p.Orange, p.OrangeSoft)
+							renderMiniChip("协调者", p.Orange, p.OrangeSoft)
 						} else if member.Role != "" && !strings.EqualFold(member.Role, member.Name) && member.Role != "worker" {
-							renderMiniChip(c, member.Role, p.Muted, p.WellBg)
+							renderMiniChip(member.Role, p.Muted, p.WellBg)
 						}
 						if isCurrent {
-							renderMiniChip(c, "当前", p.Blue, p.BlueSoft)
+							renderMiniChip("当前", p.Blue, p.BlueSoft)
 						}
-						ui.Spacer(c)
-						renderMiniChip(c, stLabel, stFg, stBg)
+						ui.Spacer()
+						renderMiniChip(stLabel, stFg, stBg)
 						if canJump {
-							svgIcon(c, "external-link", 12, p.Subtle)
+							svgIcon("external-link", 12, p.Subtle)
 						}
 					})
 
@@ -1184,15 +1134,15 @@ func (v *View) renderSwarmTab(
 					wsMode := swarmWorkspaceModeLabel(member.WorkspaceMode)
 					ts := formatShortTime(member.UpdatedAt)
 					if shortMod != "" || wsMode != "" || ts != "" {
-						ui.Row(c).WidthPercent(100).Wrap().Gap(5).AlignItems(ui.Center).Children(func() {
+						ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(5), style.Align(style.Center)).Children(func() {
 							if shortMod != "" {
-								renderMonoChip(c, shortMod, p.Muted, p.WellBg)
+								renderMonoChip(shortMod, p.Muted, p.WellBg)
 							}
 							if wsMode != "" {
-								renderMiniChip(c, wsMode, p.Muted, p.WellBg)
+								renderMiniChip(wsMode, p.Muted, p.WellBg)
 							}
 							if ts != "" {
-								ui.Text(c, ts).Font("monospace").FontSize(10.5).TextColor(p.Subtle).SingleLine()
+								ui.Text(ts).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(p.Subtle), style.SingleLine(true))
 							}
 						})
 					}
@@ -1205,24 +1155,23 @@ func (v *View) renderSwarmTab(
 						snippet = strings.TrimSpace(member.Title)
 					}
 					if snippet != "" {
-						ui.Text(c, snippet).
-							FontSize(11.5).
-							LineHeight(1.42).
-							TextColor(p.Muted).
-							MaxLines(2).
-							Ellipsis("…").
-							Wrap()
+						ui.Text(snippet).
+							Style(style.FontSize(11.5), style.LineHeight(1.42), style.TextColor(p.Muted), style.MaxLines(2), style.Ellipsis("…"))
+
 					}
 				})
 
-				if card.Clicked() && canJump {
-					targetAgent := member.AgentID
-					if targetAgent == "" {
-						targetAgent = snap.Session.AgentID
-					}
-					v.selectSession(targetAgent, member.ConversationID)
-					v.changesPanelOpen = false
-					v.pushChangesToast("已切换到会话："+member.Name, state.ToastInfo, 2*time.Second)
+				if canJump {
+					card.OnClick(func() {
+						targetAgent := member.AgentID
+						if targetAgent == "" {
+							targetAgent = snap.Session.AgentID
+						}
+						v.selectSession(targetAgent, member.ConversationID)
+						v.changesPanelOpen = false
+						v.changesRev.Bump()
+						v.pushChangesToast("已切换到会话："+member.Name, state.ToastInfo, 2*time.Second)
+					})
 				}
 			}
 		})
@@ -1242,7 +1191,7 @@ func (v *View) schedOpsState() (busyID string, saving bool, closePending bool) {
 }
 
 func (v *View) renderSchedulesTab(
-	c *ui.Context,
+
 	p theme.Palette,
 	snap viewSnapshot,
 	schedules []api.SessionSchedule,
@@ -1250,46 +1199,43 @@ func (v *View) renderSchedulesTab(
 	errMsg string,
 	maxH float32,
 ) {
+	c := ui.Current()
 	busyID, saving, closePending := v.schedOpsState()
 	if closePending {
 		v.schedFormOpen = false
 		v.schedEditingID = ""
 	}
 	if v.schedFormOpen {
-		v.renderScheduleForm(c, p, snap, saving, maxH)
+		v.renderScheduleForm(p, snap, saving, maxH)
 		return
 	}
 
 	isArchived := snap.Session.Archived
-	ui.Scroll(c.Key("changes-sched-scroll")).WidthPercent(100).MaxHeight(maxH).Children(func() {
-		ui.Column(c).WidthPercent(100).Padding(12, 14, 14, 14).Gap(10).Children(func() {
+	ui.ScrollView().Key("changes-sched-scroll").Style(style.Width(style.Percent(100)), style.MaxHeight(maxH)).Children(func() {
+		ui.Column().Style(style.Width(style.Percent(100)), style.Padding(12, 14, 14, 14), style.Gap(10)).Children(func() {
 			// Toolbar row: "+ 新建定时任务"
-			ui.Row(c.Key("sched-toolbar")).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
-				newBtn := ui.Row(c.Key("sched-new-btn")).
-					Height(30).
-					Padding(0, 11).
-					Gap(5).
-					AlignItems(ui.Center).
-					Radius(8).
-					Background(p.Orange).
-					Cursor(ui.CursorPointer).
-					Disabled(isArchived)
+			ui.Row().Key("sched-toolbar").Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(8)).Children(func() {
+				newBtnBg := p.Orange
+				newBtnCursor := style.CursorPointer
 				if isArchived {
-					newBtn.Background(p.SubmitDisabled)
+					newBtnBg = p.SubmitDisabled
+					newBtnCursor = style.CursorDefault
 				}
+				newBtn := ui.Row().Key("sched-new-btn").
+					Style(style.Height(30), style.Padding(0, 11), style.Gap(5), style.Align(style.Center), style.Radius(8), style.Background(newBtnBg), style.Cursor(newBtnCursor)).
+					Disabled(isArchived)
 				newBtn.Children(func() {
-					svgIcon(c, "plus", 13, p.SubmitInk)
-					ui.Text(c, "新建定时任务").
-						FontSize(12).
-						FontWeight(650).
-						TextColor(p.SubmitInk).
-						SingleLine()
+					svgIcon("plus", 13, p.SubmitInk)
+					ui.Text("新建定时任务").
+						Style(style.FontSize(12), style.FontWeight(650), style.TextColor(p.SubmitInk), style.SingleLine(true))
 				})
-				if newBtn.Clicked() && !isArchived {
-					v.openCreateScheduleForm()
-				}
+				newBtn.OnClick(func() {
+					if !isArchived {
+						v.openCreateScheduleForm()
+					}
+				})
 
-				ui.Spacer(c)
+				ui.Spacer()
 				enabled := 0
 				for _, s := range schedules {
 					if s.Enabled {
@@ -1297,46 +1243,40 @@ func (v *View) renderSchedulesTab(
 					}
 				}
 				if enabled > 0 {
-					ui.Text(c, fmt.Sprintf("%d 个运行中", enabled)).
-						Font("monospace").
-						FontSize(11).
-						TextColor(p.Emerald).
-						SingleLine()
+					ui.Textf("%d 个运行中", enabled).
+						Style(style.Font("monospace"), style.FontSize(11), style.TextColor(p.Emerald), style.SingleLine(true))
 				}
 			})
 
 			if isArchived {
-				ui.Box(c).
-					WidthPercent(100).
-					Padding(8, 10).
-					Radius(8).
-					Background(p.AmberSoft).
+				ui.Box().
+					Style(style.Width(style.Percent(100)), style.Padding(8, 10), style.Radius(8), style.Background(p.AmberSoft)).
 					Children(func() {
-						ui.Text(c, "当前会话已归档，定时任务已暂停且不可新建。").
-							FontSize(11.5).
-							TextColor(p.Amber).
-							Wrap()
+						ui.Text("当前会话已归档，定时任务已暂停且不可新建。").
+							Style(style.FontSize(11.5), style.TextColor(p.Amber))
+
 					})
 			}
 
 			if loading && len(schedules) == 0 {
-				ui.Column(c).WidthPercent(100).Padding(26, 12).AlignItems(ui.Center).Gap(8).Children(func() {
-					theme.LiveSpinner(c, p, 18)
-					ui.Text(c, "正在读取定时任务…").FontSize(12.5).TextColor(p.Muted)
+				ui.Column().Style(style.Width(style.Percent(100)), style.Padding(26, 12), style.Align(style.Center), style.Gap(8)).Children(func() {
+					theme.LiveSpinner(p, 18)
+					ui.Text("正在读取定时任务…").Style(style.FontSize(12.5), style.TextColor(p.Muted))
 				})
 				return
 			}
 
 			if errMsg != "" && len(schedules) == 0 {
-				v.renderChangesEmptyCard(c, p, "alert-triangle", "定时任务读取失败", errMsg, "重试", func() {
+				v.renderChangesEmptyCard(p, "alert-triangle", "定时任务读取失败", errMsg, "重试", func() {
 					v.refreshChangesPanelData(snap, true)
+					v.changesRev.Bump()
 				})
 				return
 			}
 
 			if len(schedules) == 0 {
 				v.renderChangesEmptyCard(
-					c, p, "clock",
+					p, "clock",
 					"当前会话还没有定时任务",
 					"到时间后自动把预设提示词发进当前会话，适合定时巡检、晨报总结或周期性任务提醒。",
 					"新建定时任务",
@@ -1364,141 +1304,133 @@ func (v *View) renderSchedulesTab(
 				if !item.Enabled {
 					cardBg = p.CanvasBg
 				}
-				card := ui.Column(c.Key("sched-card-"+item.ID)).
-					WidthPercent(100).
-					Padding(10, 11).
-					Gap(7).
-					Radius(10).
-					Background(cardBg).
-					Border(1, p.Border)
+				card := ui.Column().Key("sched-card-"+item.ID).
+					Style(style.Width(style.Percent(100)), style.Padding(10, 11), style.Gap(7), style.Radius(10), style.Background(cardBg), style.BorderWidth(1), style.BorderColor(p.Border))
 
 				card.Children(func() {
 					// Top row: Name + enable/disable Switch
-					ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+					ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(8)).Children(func() {
 						dotCol := p.Subtle
 						if item.Enabled {
 							dotCol = p.Emerald
 						}
-						theme.StatusDot(c, dotCol, 6.5)
-						ui.Text(c, name).
-							FontSize(12.5).
-							FontWeight(650).
-							TextColor(p.Ink).
-							SingleLine().
-							Ellipsis("…").
-							Grow(1).
-							MinWidth(0)
+						theme.StatusDot(dotCol, 6.5)
+						ui.Text(name).
+							Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 
-						enabledVal := item.Enabled
-						sw := ui.Switch(c.Key("sched-toggle-"+item.ID), &enabledVal).
-							Label("切换定时任务 " + name)
-						if sw.Changed() && !isBusy {
-							v.toggleSchedule(snap, item, enabledVal)
-						}
+						enabledSig := ui.NewSignal(item.Enabled)
+						sw := ui.Switch(enabledSig, "").Key("sched-toggle-" + item.ID).
+							Label("切换定时任务 " + name).
+							Disabled(isBusy)
+						sw.OnChange(func() {
+							if !isBusy {
+								v.toggleSchedule(snap, item, enabledSig.Peek())
+							}
+						})
 					})
 
 					// Meta chips: schedule summary, next run time, when_busy
-					ui.Row(c).WidthPercent(100).Wrap().Gap(5).AlignItems(ui.Center).Children(func() {
-						renderMonoChip(c, formatScheduleSummaryZh(item), p.Ink, p.WellBg)
+					ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(5), style.Align(style.Center)).Children(func() {
+						renderMonoChip(formatScheduleSummaryZh(item), p.Ink, p.WellBg)
 						if item.Enabled && item.NextRunAt != "" {
 							if nextChip := formatNextRunChipZh(item.NextRunAt, now); nextChip != "" {
-								renderMiniChip(c, "下次 "+nextChip, p.Orange, p.OrangeSoft)
+								renderMiniChip("下次 "+nextChip, p.Orange, p.OrangeSoft)
 							}
 						}
 						busyLabel := "忙时跳过"
 						if item.WhenBusy == "queue" {
 							busyLabel = "忙时排队"
 						}
-						renderMiniChip(c, busyLabel, p.Muted, p.WellBg)
+						renderMiniChip(busyLabel, p.Muted, p.WellBg)
 						if !item.Enabled && item.PauseReason == "completed" {
-							renderMiniChip(c, "已完成", p.Muted, p.WellBg)
+							renderMiniChip("已完成", p.Muted, p.WellBg)
 						}
 					})
 
 					// Prompt preview
 					if strings.TrimSpace(item.Prompt) != "" {
-						ui.Text(c, strings.TrimSpace(item.Prompt)).
-							FontSize(11.5).
-							LineHeight(1.42).
-							TextColor(p.Muted).
-							MaxLines(2).
-							Ellipsis("…").
-							Wrap()
+						ui.Text(strings.TrimSpace(item.Prompt)).
+							Style(style.FontSize(11.5), style.LineHeight(1.42), style.TextColor(p.Muted), style.MaxLines(2), style.Ellipsis("…"))
+
 					}
 
 					// Delete confirm bar or normal footer
 					if isConfirming {
-						ui.Row(c.Key("sched-del-confirm-"+item.ID)).
-							WidthPercent(100).
-							Padding(6, 8).
-							Gap(6).
-							AlignItems(ui.Center).
-							Radius(8).
-							Background(p.RedSoft).
+						ui.Row().Key("sched-del-confirm-"+item.ID).
+							Style(style.Width(style.Percent(100)), style.Padding(6, 8), style.Gap(6), style.Align(style.Center), style.Radius(8), style.Background(p.RedSoft)).
 							Children(func() {
-								ui.Text(c, "确认删除此定时任务？").FontSize(11.5).FontWeight(600).TextColor(p.Red).Grow(1)
-								cancelBtn := slimKeycap(c, p, false, 24, 8, 0, func() {
-									ui.Text(c, "取消").FontSize(11).TextColor(p.Muted).SingleLine()
+								ui.Text("确认删除此定时任务？").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(p.Red), style.Grow(1))
+								cancelBtn := slimKeycap(p, false, 24, 8, 0, func() {
+									ui.Text("取消").Style(style.FontSize(11), style.TextColor(p.Muted), style.SingleLine(true))
 								})
-								if cancelBtn.Clicked() {
+								cancelBtn.OnClick(func() {
 									v.schedConfirmDeleteID = ""
-								}
-								confirmBtn := ui.Row(c.Key("sched-del-ok-"+item.ID)).
-									Height(24).
-									Padding(0, 9).
-									AlignItems(ui.Center).
-									Radius(7).
-									Background(p.Red).
-									Cursor(ui.CursorPointer)
-								confirmBtn.Children(func() {
-									ui.Text(c, "确认删除").FontSize(11).FontWeight(650).TextColor(p.SubmitInk).SingleLine()
+									v.changesRev.Bump()
 								})
-								if confirmBtn.Clicked() && !isBusy {
-									v.deleteSchedule(snap, item)
-								}
+								confirmBtn := ui.Row().Key("sched-del-ok-"+item.ID).
+									Style(style.Height(24), style.Padding(0, 9), style.Align(style.Center), style.Radius(7), style.Background(p.Red), style.Cursor(style.CursorPointer))
+								confirmBtn.Children(func() {
+									ui.Text("确认删除").Style(style.FontSize(11), style.FontWeight(650), style.TextColor(p.SubmitInk), style.SingleLine(true))
+								})
+								confirmBtn.OnClick(func() {
+									if !isBusy {
+										v.deleteSchedule(snap, item)
+									}
+								})
 							})
 					} else {
-						ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Children(func() {
-							renderMiniChip(c, stLabel, stFg, stBg)
-							ui.Spacer(c)
+						ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(6)).Children(func() {
+							renderMiniChip(stLabel, stFg, stBg)
+							ui.Spacer()
 
-							runBtn := slimKeycap(c, p, false, 24, 8, 4, func() {
-								svgIcon(c, "bolt", 11.5, p.Orange)
-								ui.Text(c, "立即运行").FontSize(11).FontWeight(600).TextColor(p.Ink).SingleLine()
+							runBtn := slimKeycap(p, false, 24, 8, 4, func() {
+								svgIcon("bolt", 11.5, p.Orange)
+								ui.Text("立即运行").Style(style.FontSize(11), style.FontWeight(600), style.TextColor(p.Ink), style.SingleLine(true))
 							}).Tooltip("立即发一次").Label("立即运行 " + name).Disabled(isBusy || isArchived)
-							if runBtn.Clicked() && !isBusy && !isArchived {
-								v.runScheduleNow(snap, item)
-							}
+							runBtn.OnClick(func() {
+								if !isBusy && !isArchived {
+									v.runScheduleNow(snap, item)
+								}
+							})
 
-							editBtn := ui.Box(c.Key("sched-edit-"+item.ID)).
-								Size(24, 24).
-								Radius(6).
-								Center().
-								Cursor(ui.CursorPointer).
+							editBtn := ui.Box().Key("sched-edit-"+item.ID).
+								Style(
+									style.Width(24),
+									style.Height(24),
+									style.Radius(6),
+									style.Align(style.Center),
+									style.Justify(style.Center),
+									style.Cursor(style.CursorPointer),
+									style.Hover(style.Background(p.CardHover)),
+								).
 								Tooltip("编辑").
 								Label("编辑 " + name)
-							if editBtn.Hovered() {
-								editBtn.Background(p.CardHover)
-							}
-							editBtn.Children(func() { svgIcon(c, "edit", 12.5, p.Muted) })
-							if editBtn.Clicked() && !isBusy {
-								v.openEditScheduleForm(item)
-							}
+							editBtn.Children(func() { svgIcon("edit", 12.5, p.Muted) })
+							editBtn.OnClick(func() {
+								if !isBusy {
+									v.openEditScheduleForm(item)
+								}
+							})
 
-							delBtn := ui.Box(c.Key("sched-del-"+item.ID)).
-								Size(24, 24).
-								Radius(6).
-								Center().
-								Cursor(ui.CursorPointer).
+							delBtn := ui.Box().Key("sched-del-"+item.ID).
+								Style(
+									style.Width(24),
+									style.Height(24),
+									style.Radius(6),
+									style.Align(style.Center),
+									style.Justify(style.Center),
+									style.Cursor(style.CursorPointer),
+									style.Hover(style.Background(p.RedSoft)),
+								).
 								Tooltip("删除").
 								Label("删除 " + name)
-							if delBtn.Hovered() {
-								delBtn.Background(p.RedSoft)
-							}
-							delBtn.Children(func() { svgIcon(c, "trash", 12.5, p.Muted) })
-							if delBtn.Clicked() && !isBusy {
-								v.schedConfirmDeleteID = item.ID
-							}
+							delBtn.Children(func() { svgIcon("trash", 12.5, p.Muted) })
+							delBtn.OnClick(func() {
+								if !isBusy {
+									v.schedConfirmDeleteID = item.ID
+									v.changesRev.Bump()
+								}
+							})
 						})
 					}
 				})
@@ -1507,7 +1439,7 @@ func (v *View) renderSchedulesTab(
 	})
 }
 
-func (v *View) renderScheduleForm(c *ui.Context, p theme.Palette, snap viewSnapshot, saving bool, maxH float32) {
+func (v *View) renderScheduleForm(p theme.Palette, snap viewSnapshot, saving bool, maxH float32) {
 	formTitle := "新建定时任务"
 	if v.schedEditingID != "" {
 		formTitle = "编辑定时任务"
@@ -1519,60 +1451,51 @@ func (v *View) renderScheduleForm(c *ui.Context, p theme.Palette, snap viewSnaps
 		v.schedFormWhenBusy = "skip"
 	}
 
-	ui.Scroll(c.Key("changes-sched-form-scroll")).WidthPercent(100).MaxHeight(maxH).Children(func() {
-		ui.Column(c).WidthPercent(100).Padding(12, 14, 14, 14).Gap(10).Children(func() {
+	ui.ScrollView().Key("changes-sched-form-scroll").Style(style.Width(style.Percent(100)), style.MaxHeight(maxH)).Children(func() {
+		ui.Column().Style(style.Width(style.Percent(100)), style.Padding(12, 14, 14, 14), style.Gap(10)).Children(func() {
 			// Top nav
-			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
-				backBtn := slimKeycap(c, p, false, 26, 8, 4, func() {
-					svgIcon(c, "arrow-left", 12.5, p.Muted)
-					ui.Text(c, "返回列表").FontSize(11.5).FontWeight(600).TextColor(p.Muted).SingleLine()
+			ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(8)).Children(func() {
+				backBtn := slimKeycap(p, false, 26, 8, 4, func() {
+					svgIcon("arrow-left", 12.5, p.Muted)
+					ui.Text("返回列表").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(p.Muted), style.SingleLine(true))
 				})
-				if backBtn.Clicked() && !saving {
-					v.schedFormOpen = false
-					v.schedEditingID = ""
-				}
-				ui.Spacer(c)
-				ui.Text(c, formTitle).FontSize(12.5).FontWeight(650).TextColor(p.Ink).SingleLine()
+				backBtn.OnClick(func() {
+					if !saving {
+						v.schedFormOpen = false
+						v.schedEditingID = ""
+						v.changesRev.Bump()
+					}
+				})
+				ui.Spacer()
+				ui.Text(formTitle).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(p.Ink), style.SingleLine(true))
 			})
 
 			// Name
-			ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
-				ui.Text(c, "任务名称（可选）").FontSize(11.5).FontWeight(600).TextColor(p.Muted)
-				ui.TextInput(c.Key("sched-input-name"), &v.schedFormName).
-					WidthPercent(100).
-					Height(32).
-					FontSize(12.5).
-					Placeholder("例如：每日晨报巡检（留空取提示词首行）").
+			ui.Column().Style(style.Width(style.Percent(100)), style.Gap(4)).Children(func() {
+				ui.Text("任务名称（可选）").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(p.Muted))
+				ui.TextInput(v.schedFormNameSig).
+					Placeholder("例如：每日晨报巡检（留空取提示词首行）").Key("sched-input-name").
+					Style(style.Width(style.Percent(100)), style.Height(32), style.FontSize(12.5)).
 					Label("任务名称")
 			})
 
 			// Prompt
-			ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
-				ui.Text(c, "到点发送的提示词").FontSize(11.5).FontWeight(600).TextColor(p.Muted)
-				ui.Box(c).
-					WidthPercent(100).
-					Radius(8).
-					Background(p.CardActive).
-					Border(1, p.Border).
-					Padding(4, 8).
+			ui.Column().Style(style.Width(style.Percent(100)), style.Gap(4)).Children(func() {
+				ui.Text("到点发送的提示词").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(p.Muted))
+				ui.Box().
+					Style(style.Width(style.Percent(100)), style.Radius(8), style.Background(p.CardActive), style.BorderWidth(1), style.BorderColor(p.Border), style.Padding(4, 8)).
 					Children(func() {
-						ui.TextAreaBase(c.Key("sched-input-prompt"), &v.schedFormPrompt).
-							WidthPercent(100).
-							MinHeight(58).
-							MaxHeight(96).
-							FontSize(12.5).
-							LineHeight(1.45).
-							TextColor(p.Ink).
-							Placeholder("到时间后将作为一条消息发进当前会话…").
-							PlaceholderColor(p.Subtle).
+						ui.TextAreaBase(v.schedFormPromptSig).
+							Placeholder("到时间后将作为一条消息发进当前会话…").Key("sched-input-prompt").
+							Style(style.Width(style.Percent(100)), style.MinHeight(58), style.MaxHeight(96), style.FontSize(12.5), style.LineHeight(1.45), style.TextColor(p.Ink), style.PlaceholderColor(p.Subtle)).
 							FocusRing(false).
 							Label("定时提示词")
 					})
 			})
 
 			// Mode selector: 每天 / 工作日 / 间隔 / Cron / 单次
-			ui.Column(c).WidthPercent(100).Gap(5).Children(func() {
-				ui.Text(c, "触发频率").FontSize(11.5).FontWeight(600).TextColor(p.Muted)
+			ui.Column().Style(style.Width(style.Percent(100)), style.Gap(5)).Children(func() {
+				ui.Text("触发频率").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(p.Muted))
 				modes := []struct {
 					id    string
 					label string
@@ -1583,23 +1506,24 @@ func (v *View) renderScheduleForm(c *ui.Context, p theme.Palette, snap viewSnaps
 					{"cron", "Cron"},
 					{"once", "单次"},
 				}
-				ui.Row(c).WidthPercent(100).Wrap().Gap(5).Children(func() {
+				ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(5)).Children(func() {
 					for _, m := range modes {
 						m := m
 						active := v.schedFormMode == m.id
-						pill := slimKeycap(c, p, active, 26, 9, 0, func() {
+						pill := slimKeycap(p, active, 26, 9, 0, func() {
 							col := p.Muted
 							if active {
 								col = p.Orange
 							}
-							ui.Text(c, m.label).FontSize(11.5).FontWeight(600).TextColor(col).SingleLine()
+							ui.Text(m.label).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(col), style.SingleLine(true))
 						})
 						if active {
-							pill.Border(1, p.Orange)
+							pill.Style(style.BorderWidth(1), style.BorderColor(p.Orange))
 						}
-						if pill.Clicked() {
+						pill.OnClick(func() {
 							v.schedFormMode = m.id
-						}
+							v.changesRev.Bump()
+						})
 					}
 				})
 			})
@@ -1607,83 +1531,74 @@ func (v *View) renderScheduleForm(c *ui.Context, p theme.Palette, snap viewSnaps
 			// Mode-specific input
 			switch v.schedFormMode {
 			case "daily", "weekdays":
-				ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
-					ui.Text(c, "触发时间 (HH:MM)").FontSize(11.5).FontWeight(600).TextColor(p.Muted)
-					ui.TextInput(c.Key("sched-input-daily-time"), &v.schedFormDailyTime).
-						Width(140).
-						Height(32).
-						Font("monospace").
-						FontSize(12.5).
-						Placeholder("09:00").
+				ui.Column().Style(style.Width(style.Percent(100)), style.Gap(4)).Children(func() {
+					ui.Text("触发时间 (HH:MM)").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(p.Muted))
+					ui.TextInput(v.schedFormDailyTimeSig).
+						Placeholder("09:00").Key("sched-input-daily-time").
+						Style(style.Width(140), style.Height(32), style.Font("monospace"), style.FontSize(12.5)).
 						Label("触发时间")
 				})
 			case "interval":
-				ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
-					ui.Text(c, "间隔分钟数").FontSize(11.5).FontWeight(600).TextColor(p.Muted)
-					ui.Row(c).WidthPercent(100).Wrap().Gap(5).Children(func() {
-						for _, preset := range []struct {
-							val   string
-							label string
-						}{
-							{"15", "15 分钟"},
-							{"30", "30 分钟"},
-							{"60", "1 小时"},
-							{"360", "6 小时"},
-						} {
-							preset := preset
-							active := strings.TrimSpace(v.schedFormInterval) == preset.val
-							chip := slimKeycap(c, p, active, 24, 8, 0, func() {
-								col := p.Muted
-								if active {
-									col = p.Orange
-								}
-								ui.Text(c, preset.label).FontSize(11).FontWeight(600).TextColor(col).SingleLine()
-							})
-							if chip.Clicked() {
-								v.schedFormInterval = preset.val
+				ui.Column().Style(style.Width(style.Percent(100)), style.Gap(6)).Children(func() {
+					ui.Text("间隔分钟数").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(p.Muted))
+					ui.Dynamic(func() {
+						curInterval := strings.TrimSpace(v.schedFormIntervalSig.Get())
+						ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(5)).Children(func() {
+							for _, preset := range []struct {
+								val   string
+								label string
+							}{
+								{"15", "15 分钟"},
+								{"30", "30 分钟"},
+								{"60", "1 小时"},
+								{"360", "6 小时"},
+							} {
+								preset := preset
+								active := curInterval == preset.val
+								chip := slimKeycap(p, active, 24, 8, 0, func() {
+									col := p.Muted
+									if active {
+										col = p.Orange
+									}
+									ui.Text(preset.label).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(col), style.SingleLine(true))
+								})
+								chip.OnClick(func() {
+									v.schedFormIntervalSig.Set(preset.val)
+								})
 							}
-						}
+						})
 					})
-					ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-						ui.Text(c, "每隔").FontSize(12).TextColor(p.Muted)
-						ui.TextInput(c.Key("sched-input-interval"), &v.schedFormInterval).
-							Width(84).
-							Height(30).
-							Font("monospace").
-							FontSize(12.5).
-							Placeholder("60").
+					ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+						ui.Text("每隔").Style(style.FontSize(12), style.TextColor(p.Muted))
+						ui.TextInput(v.schedFormIntervalSig).
+							Placeholder("60").Key("sched-input-interval").
+							Style(style.Width(84), style.Height(30), style.Font("monospace"), style.FontSize(12.5)).
 							Label("间隔分钟")
-						ui.Text(c, "分钟触发一次").FontSize(12).TextColor(p.Muted)
+						ui.Text("分钟触发一次").Style(style.FontSize(12), style.TextColor(p.Muted))
 					})
 				})
 			case "cron":
-				ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
-					ui.Text(c, "Cron 表达式（分 时 日 月 周）").FontSize(11.5).FontWeight(600).TextColor(p.Muted)
-					ui.TextInput(c.Key("sched-input-cron"), &v.schedFormCron).
-						WidthPercent(100).
-						Height(32).
-						Font("monospace").
-						FontSize(12.5).
-						Placeholder("0 9 * * 1-5").
+				ui.Column().Style(style.Width(style.Percent(100)), style.Gap(4)).Children(func() {
+					ui.Text("Cron 表达式（分 时 日 月 周）").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(p.Muted))
+					ui.TextInput(v.schedFormCronSig).
+						Placeholder("0 9 * * 1-5").Key("sched-input-cron").
+						Style(style.Width(style.Percent(100)), style.Height(32), style.Font("monospace"), style.FontSize(12.5)).
 						Label("Cron 表达式")
 				})
 			case "once":
-				ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
-					ui.Text(c, "单次触发时间 (YYYY-MM-DD HH:MM)").FontSize(11.5).FontWeight(600).TextColor(p.Muted)
-					ui.TextInput(c.Key("sched-input-once"), &v.schedFormRunAt).
-						WidthPercent(100).
-						Height(32).
-						Font("monospace").
-						FontSize(12.5).
-						Placeholder("2026-05-01 09:00").
+				ui.Column().Style(style.Width(style.Percent(100)), style.Gap(4)).Children(func() {
+					ui.Text("单次触发时间 (YYYY-MM-DD HH:MM)").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(p.Muted))
+					ui.TextInput(v.schedFormRunAtSig).
+						Placeholder("2026-05-01 09:00").Key("sched-input-once").
+						Style(style.Width(style.Percent(100)), style.Height(32), style.Font("monospace"), style.FontSize(12.5)).
 						Label("单次触发时间")
 				})
 			}
 
 			// Busy behavior: 跳过 / 排队
-			ui.Column(c).WidthPercent(100).Gap(5).Children(func() {
-				ui.Text(c, "正忙时").FontSize(11.5).FontWeight(600).TextColor(p.Muted)
-				ui.Row(c).WidthPercent(100).Gap(6).Children(func() {
+			ui.Column().Style(style.Width(style.Percent(100)), style.Gap(5)).Children(func() {
+				ui.Text("正忙时").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(p.Muted))
+				ui.Row().Style(style.Width(style.Percent(100)), style.Gap(6)).Children(func() {
 					for _, opt := range []struct {
 						id    string
 						label string
@@ -1693,72 +1608,79 @@ func (v *View) renderScheduleForm(c *ui.Context, p theme.Palette, snap viewSnaps
 					} {
 						opt := opt
 						active := v.schedFormWhenBusy == opt.id
-						pill := slimKeycap(c, p, active, 26, 10, 0, func() {
+						pill := slimKeycap(p, active, 26, 10, 0, func() {
 							col := p.Muted
 							if active {
 								col = p.Orange
 							}
-							ui.Text(c, opt.label).FontSize(11.5).FontWeight(600).TextColor(col).SingleLine()
+							ui.Text(opt.label).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(col), style.SingleLine(true))
 						})
 						if active {
-							pill.Border(1, p.Orange)
+							pill.Style(style.BorderWidth(1), style.BorderColor(p.Orange))
 						}
-						if pill.Clicked() {
+						pill.OnClick(func() {
 							v.schedFormWhenBusy = opt.id
-						}
+							v.changesRev.Bump()
+						})
 					}
 				})
 			})
 
 			// Footer actions: 取消 / 保存
-			ui.Row(c).WidthPercent(100).Justify(ui.End).Gap(8).Padding(4, 0, 0, 0).Children(func() {
-				cancelBtn := slimKeycap(c, p, false, 30, 12, 0, func() {
-					ui.Text(c, "取消").FontSize(12).FontWeight(600).TextColor(p.Muted).SingleLine()
+			ui.Row().Style(style.Width(style.Percent(100)), style.Justify(style.End), style.Gap(8), style.Padding(4, 0, 0, 0)).Children(func() {
+				cancelBtn := slimKeycap(p, false, 30, 12, 0, func() {
+					ui.Text("取消").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.Muted), style.SingleLine(true))
 				}).Disabled(saving)
-				if cancelBtn.Clicked() && !saving {
-					v.schedFormOpen = false
-					v.schedEditingID = ""
-				}
+				cancelBtn.OnClick(func() {
+					if !saving {
+						v.schedFormOpen = false
+						v.schedEditingID = ""
+						v.changesRev.Bump()
+					}
+				})
 
-				canSave := strings.TrimSpace(v.schedFormPrompt) != "" && !saving
 				saveLabel := "保存"
 				if saving {
 					saveLabel = "保存中…"
 				}
-				saveBtn := ui.Row(c.Key("sched-form-save")).
-					Height(30).
-					Padding(0, 14).
-					AlignItems(ui.Center).
-					Radius(8).
-					Background(p.Orange).
-					Cursor(ui.CursorPointer).
-					Disabled(!canSave)
-				if !canSave {
-					saveBtn.Background(p.SubmitDisabled)
-				}
+				saveBtn := ui.Row().Key("sched-form-save").
+					Style(
+						style.Height(30),
+						style.Padding(0, 14),
+						style.Align(style.Center),
+						style.Radius(8),
+						style.Background(p.Orange),
+						style.Cursor(style.CursorPointer),
+						style.Disabled(style.Background(p.SubmitDisabled), style.Cursor(style.CursorDefault)),
+					).
+					Disabled(func() bool {
+						return saving || strings.TrimSpace(v.schedFormPromptSig.Get()) == ""
+					})
 				saveBtn.Children(func() {
-					ui.Text(c, saveLabel).FontSize(12).FontWeight(650).TextColor(p.SubmitInk).SingleLine()
+					ui.Text(saveLabel).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(p.SubmitInk), style.SingleLine(true))
 				})
-				if saveBtn.Clicked() && canSave {
-					v.submitScheduleForm(snap)
-				}
+				saveBtn.OnClick(func() {
+					if !saving && strings.TrimSpace(v.schedFormPromptSig.Peek()) != "" {
+						v.submitScheduleForm(snap)
+					}
+				})
 			})
 		})
 	})
 }
 
 func (v *View) renderOutputsTab(
-	c *ui.Context,
+
 	p theme.Palette,
 	snap viewSnapshot,
 	outputs []api.Attachment,
 	maxH float32,
 ) {
-	ui.Scroll(c.Key("changes-outputs-scroll")).WidthPercent(100).MaxHeight(maxH).Children(func() {
-		ui.Column(c).WidthPercent(100).Padding(12, 14, 14, 14).Gap(8).Children(func() {
+	ui.ScrollView().Key("changes-outputs-scroll").Style(style.Width(style.Percent(100)), style.MaxHeight(maxH)).Children(func() {
+		ui.Column().Style(style.Width(style.Percent(100)), style.Padding(12, 14, 14, 14), style.Gap(8)).Children(func() {
 			if len(outputs) == 0 {
 				v.renderChangesEmptyCard(
-					c, p, "package",
+					p, "package",
 					"当前会话暂无产物附件",
 					"Agent 在回复中生成的文档、图片或报告附件会集中列在这里，点击即可快速预览。",
 					"",
@@ -1780,45 +1702,39 @@ func (v *View) renderOutputsTab(
 					icCol = p.Emerald
 				}
 
-				row := ui.Row(c.Key(fmt.Sprintf("output-item-%s-%d", out.ID, idx))).
-					WidthPercent(100).
-					Padding(10, 11).
-					Gap(9).
-					AlignItems(ui.Center).
-					Radius(10).
-					Background(p.CardActive).
-					Border(1, p.Border).
-					Cursor(ui.CursorPointer).
+				row := ui.Row().Key(fmt.Sprintf("output-item-%s-%d", out.ID, idx)).
+					Style(
+						style.Width(style.Percent(100)),
+						style.Padding(10, 11),
+						style.Gap(9),
+						style.Align(style.Center),
+						style.Radius(10),
+						style.Background(p.CardActive),
+						style.BorderWidth(1),
+						style.BorderColor(p.Border),
+						style.Cursor(style.CursorPointer),
+						style.Hover(style.Background(p.CardHover), style.BorderColor(p.BorderStrong)),
+					).
 					Label("打开产物 " + out.Name)
-				if row.Hovered() {
-					row.Background(p.CardHover).Border(1, p.BorderStrong)
-				}
 				row.Children(func() {
-					ui.Box(c).Size(30, 30).Radius(8).Background(p.WellBg).Center().Shrink(0).Children(func() {
-						svgIcon(c, icName, 15, icCol)
+					ui.Box().Style(style.Width(30), style.Height(30), style.Radius(8), style.Background(p.WellBg), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+						svgIcon(icName, 15, icCol)
 					})
-					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-						ui.Text(c, out.Name).
-							FontSize(12.5).
-							FontWeight(620).
-							TextColor(p.Ink).
-							SingleLine().
-							Ellipsis("…")
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						ui.Text(out.Name).
+							Style(style.FontSize(12.5), style.FontWeight(620), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…"))
 						sub := typeLabel
 						if out.Size > 0 {
 							sub += " · " + formatByteSize(out.Size)
 						}
-						ui.Text(c, sub).
-							Font("monospace").
-							FontSize(10.5).
-							TextColor(p.Muted).
-							SingleLine()
+						ui.Text(sub).
+							Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(p.Muted), style.SingleLine(true))
 					})
-					svgIcon(c, "chevron-right", 14, p.Subtle)
+					svgIcon("chevron-right", 14, p.Subtle)
 				})
-				if row.Clicked() {
+				row.OnClick(func() {
 					v.openAssistantOutput(snap, out)
-				}
+				})
 			}
 		})
 	})
@@ -1830,6 +1746,7 @@ func (v *View) openAssistantOutput(snap viewSnapshot, att api.Attachment) {
 		resolvedURL = v.client.ResolveURL(resolvedURL)
 	}
 	v.changesPanelOpen = false
+	v.changesRev.Bump()
 	if att.IsImage() {
 		raw := v.cachedBytesFor(att.ID, resolvedURL)
 		v.openLightbox([]state.LightboxImage{{
@@ -1871,12 +1788,12 @@ func (v *View) pushChangesToast(msg string, kind state.ToastKind, ttl time.Durat
 }
 
 func (v *View) submitScheduleForm(snap viewSnapshot) {
-	prompt := strings.TrimSpace(v.schedFormPrompt)
+	prompt := strings.TrimSpace(v.schedFormPromptSig.Peek())
 	if prompt == "" {
 		v.pushChangesToast("请填写定时发送的提示词", state.ToastWarning, 2500*time.Millisecond)
 		return
 	}
-	name := strings.TrimSpace(v.schedFormName)
+	name := strings.TrimSpace(v.schedFormNameSig.Peek())
 	whenBusy := v.schedFormWhenBusy
 	if whenBusy != "queue" {
 		whenBusy = "skip"
@@ -1889,14 +1806,14 @@ func (v *View) submitScheduleForm(snap viewSnapshot) {
 	switch v.schedFormMode {
 	case "weekdays":
 		kind = "weekly"
-		dailyTime = strings.TrimSpace(v.schedFormDailyTime)
+		dailyTime = strings.TrimSpace(v.schedFormDailyTimeSig.Peek())
 		if dailyTime == "" {
 			dailyTime = "09:00"
 		}
 		weekdayMask = 62
 	case "interval":
 		kind = "interval"
-		n, err := strconv.Atoi(strings.TrimSpace(v.schedFormInterval))
+		n, err := strconv.Atoi(strings.TrimSpace(v.schedFormIntervalSig.Peek()))
 		if err != nil || n < 1 {
 			v.store.PushToast("请输入有效的间隔分钟数（>= 1）", state.ToastWarning, 2500*time.Millisecond)
 			return
@@ -1904,14 +1821,14 @@ func (v *View) submitScheduleForm(snap viewSnapshot) {
 		intervalMinutes = n
 	case "cron":
 		kind = "cron"
-		cronExpr = strings.TrimSpace(v.schedFormCron)
+		cronExpr = strings.TrimSpace(v.schedFormCronSig.Peek())
 		if cronExpr == "" {
 			v.store.PushToast("请输入有效的 Cron 表达式", state.ToastWarning, 2500*time.Millisecond)
 			return
 		}
 	case "once":
 		kind = "once"
-		t, err := parseScheduleTime(v.schedFormRunAt)
+		t, err := parseScheduleTime(v.schedFormRunAtSig.Peek())
 		if err != nil {
 			v.store.PushToast("请按 YYYY-MM-DD HH:MM 格式填写触发时间", state.ToastWarning, 2500*time.Millisecond)
 			return
@@ -1919,7 +1836,7 @@ func (v *View) submitScheduleForm(snap viewSnapshot) {
 		runAt = t.UTC().Format(time.RFC3339)
 	default:
 		kind = "daily"
-		dailyTime = strings.TrimSpace(v.schedFormDailyTime)
+		dailyTime = strings.TrimSpace(v.schedFormDailyTimeSig.Peek())
 		if dailyTime == "" {
 			dailyTime = "09:00"
 		}
@@ -1936,7 +1853,7 @@ func (v *View) submitScheduleForm(snap viewSnapshot) {
 	v.changesMu.Unlock()
 	sess := snap.Session
 	key := snap.SessionKey
-	v.invalidate()
+	v.changesRev.Bump()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
@@ -2014,7 +1931,7 @@ func (v *View) submitScheduleForm(snap viewSnapshot) {
 				v.pushChangesToast("已创建定时任务", state.ToastSuccess, 2500*time.Millisecond)
 			}
 		}
-		v.invalidate()
+		v.changesRev.Notify()
 	}()
 }
 
@@ -2037,7 +1954,7 @@ func (v *View) toggleSchedule(snap viewSnapshot, item api.SessionSchedule, nextE
 	}
 	v.schedulesBySession[key] = list
 	v.changesMu.Unlock()
-	v.invalidate()
+	v.changesRev.Bump()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -2065,7 +1982,7 @@ func (v *View) toggleSchedule(snap viewSnapshot, item api.SessionSchedule, nextE
 		if err != nil {
 			v.pushChangesToast("切换定时任务失败："+err.Error(), state.ToastError, 3*time.Second)
 		}
-		v.invalidate()
+		v.changesRev.Notify()
 	}()
 }
 
@@ -2078,7 +1995,7 @@ func (v *View) runScheduleNow(snap viewSnapshot, item api.SessionSchedule) {
 	v.changesMu.Lock()
 	v.schedBusyID = item.ID
 	v.changesMu.Unlock()
-	v.invalidate()
+	v.changesRev.Bump()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -2101,7 +2018,7 @@ func (v *View) runScheduleNow(snap viewSnapshot, item api.SessionSchedule) {
 		v.changesMu.Unlock()
 		if err != nil {
 			v.pushChangesToast("立即运行失败："+err.Error(), state.ToastError, 3500*time.Millisecond)
-			v.invalidate()
+			v.changesRev.Notify()
 			return
 		}
 		switch res.Outcome {
@@ -2118,7 +2035,7 @@ func (v *View) runScheduleNow(snap viewSnapshot, item api.SessionSchedule) {
 		default:
 			v.pushChangesToast("发送失败："+firstNonEmptyStr(res.Detail, res.Outcome), state.ToastError, 3500*time.Millisecond)
 		}
-		v.invalidate()
+		v.changesRev.Notify()
 	}()
 }
 
@@ -2132,7 +2049,7 @@ func (v *View) deleteSchedule(snap viewSnapshot, item api.SessionSchedule) {
 	v.changesMu.Lock()
 	v.schedBusyID = item.ID
 	v.changesMu.Unlock()
-	v.invalidate()
+	v.changesRev.Bump()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -2155,66 +2072,54 @@ func (v *View) deleteSchedule(snap viewSnapshot, item api.SessionSchedule) {
 		v.changesMu.Unlock()
 		if err != nil {
 			v.pushChangesToast("删除定时任务失败："+err.Error(), state.ToastError, 3500*time.Millisecond)
-			v.invalidate()
+			v.changesRev.Notify()
 			return
 		}
 		v.pushChangesToast(fmt.Sprintf("已删除定时任务「%s」", name), state.ToastSuccess, 2500*time.Millisecond)
-		v.invalidate()
+		v.changesRev.Notify()
 	}()
 }
 
 func (v *View) renderChangesEmptyCard(
-	c *ui.Context,
+
 	p theme.Palette,
 	iconName, title, desc, actionLabel string,
 	onAction func(),
 ) {
-	ui.Column(c).
-		WidthPercent(100).
-		Padding(22, 16).
-		AlignItems(ui.Center).
-		Gap(8).
-		Radius(10).
-		Background(p.CardActive).
-		Border(1, p.Border).
+	ui.Column().
+		Style(style.Width(style.Percent(100)), style.Padding(22, 16), style.Align(style.Center), style.Gap(8), style.Radius(10), style.Background(p.CardActive), style.BorderWidth(1), style.BorderColor(p.Border)).
 		Children(func() {
-			ui.Box(c).Size(36, 36).Radius(10).Background(p.WellBg).Center().Children(func() {
-				svgIcon(c, iconName, 18, p.Muted)
+			ui.Box().Style(style.Width(36), style.Height(36), style.Radius(10), style.Background(p.WellBg), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				svgIcon(iconName, 18, p.Muted)
 			})
-			ui.Text(c, title).FontSize(13).FontWeight(650).TextColor(p.Ink).TextAlign(ui.Center).Wrap()
+			ui.Text(title).Style(style.FontSize(13), style.FontWeight(650), style.TextColor(p.Ink), style.TextAlign(style.Center))
 			if desc != "" {
-				ui.Text(c, desc).FontSize(11.5).LineHeight(1.5).TextColor(p.Muted).TextAlign(ui.Center).Wrap()
+				ui.Text(desc).Style(style.FontSize(11.5), style.LineHeight(1.5), style.TextColor(p.Muted), style.TextAlign(style.Center))
 			}
 			if actionLabel != "" && onAction != nil {
-				btn := slimKeycap(c, p, false, 28, 12, 5, func() {
-					ui.Text(c, actionLabel).FontSize(11.5).FontWeight(650).TextColor(p.Ink).SingleLine()
+				btn := slimKeycap(p, false, 28, 12, 5, func() {
+					ui.Text(actionLabel).Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(p.Ink), style.SingleLine(true))
 				})
-				if btn.Clicked() {
+				btn.OnClick(func() {
 					onAction()
-				}
+				})
 			}
 		})
 }
 
-func renderMiniChip(c *ui.Context, text string, fg, bg ui.Color) {
-	ui.Box(c).
-		Padding(2, 6).
-		Radius(5).
-		Background(bg).
-		Shrink(0).
+func renderMiniChip(text string, fg, bg style.Color) {
+	ui.Box().
+		Style(style.Padding(2, 6), style.Radius(5), style.Background(bg), style.NoShrink(true)).
 		Children(func() {
-			ui.Text(c, text).FontSize(10.5).FontWeight(600).TextColor(fg).SingleLine()
+			ui.Text(text).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
 		})
 }
 
-func renderMonoChip(c *ui.Context, text string, fg, bg ui.Color) {
-	ui.Box(c).
-		Padding(2, 6).
-		Radius(5).
-		Background(bg).
-		Shrink(0).
+func renderMonoChip(text string, fg, bg style.Color) {
+	ui.Box().
+		Style(style.Padding(2, 6), style.Radius(5), style.Background(bg), style.NoShrink(true)).
 		Children(func() {
-			ui.Text(c, text).Font("monospace").FontSize(10.5).FontWeight(600).TextColor(fg).SingleLine()
+			ui.Text(text).Style(style.Font("monospace"), style.FontSize(10.5), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
 		})
 }
 

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
@@ -14,51 +15,47 @@ import (
 	"astrorder.dev/mygo/internal/theme"
 )
 
-func (p *Page) renderPulseTab(c *ui.Context, pal theme.Palette, snap pageSnapshot, svc ui.Services) {
+func (p *Page) renderPulseTab(pal theme.Palette, snap pageSnapshot) {
 	mounts := snap.mounts
 	if len(mounts) == 0 {
 		mounts = snap.overview.Mounts
 	}
 
 	// Wide editorial 1560px canvas matching Web PulseSpace.tsx (Image 1)
-	braunEditorialScroll(c, pal, "pulse-scroll", 1560, func() {
+	braunEditorialScroll(pal, "pulse-scroll", 1560, func() {
 		// Top Hero Bento: Left 识海同步度 (47%) + Right 会前简报 (53%)
-		ui.Row(c.Key("pulse-hero-bento")).
-			FillWidth().
-			Gap(16).
-			AlignItems(ui.Stretch).
+		ui.Row().Key("pulse-hero-bento").
+			Style(style.Width(style.Fill), style.Gap(16), style.Align(style.Stretch)).
 			Children(func() {
-				ui.Column(c).Grow(47).Basis(0).MinWidth(380).Children(func() {
-					p.renderPulseCalibrationHero(c, pal, snap, svc)
+				ui.Column().Style(style.Grow(47), style.Basis(0), style.MinWidth(380)).Children(func() {
+					p.renderPulseCalibrationHero(pal, snap)
 				})
-				ui.Column(c).Grow(53).Basis(0).MinWidth(400).Children(func() {
-					p.renderPulseBriefingCard(c, pal, snap, svc)
+				ui.Column().Style(style.Grow(53), style.Basis(0), style.MinWidth(400)).Children(func() {
+					p.renderPulseBriefingCard(pal, snap)
 				})
 			})
 
 		// Main 2-column Workspace (1:1 Web PulseSpace.tsx Image 1):
 		// Left (47%): 承诺追踪 + 跨域日程防冲突 + 工具挂载中心
 		// Right (53%): 决策记录与一致率 (Full DecisionCard list!) + 待收入识海 + 快速推演
-		ui.Row(c.Key("pulse-main-grid")).
-			FillWidth().
-			Gap(16).
-			AlignItems(ui.Start).
+		ui.Row().Key("pulse-main-grid").
+			Style(style.Width(style.Fill), style.Gap(16), style.Align(style.Start)).
 			Children(func() {
-				ui.Column(c).Grow(47).Basis(0).MinWidth(380).Gap(16).Children(func() {
-					p.renderPulseOpenLoopsCard(c, pal, snap, svc)
-					p.renderPulseScheduleRadarCard(c, pal, snap)
-					p.renderToolMountCenterCard(c, pal, snap, mounts, "", "pulse-tmc", svc)
+				ui.Column().Style(style.Grow(47), style.Basis(0), style.MinWidth(380), style.Gap(16)).Children(func() {
+					p.renderPulseOpenLoopsCard(pal, snap)
+					p.renderPulseScheduleRadarCard(pal, snap)
+					p.renderToolMountCenterCard(pal, snap, mounts, "", "pulse-tmc")
 				})
-				ui.Column(c).Grow(53).Basis(0).MinWidth(400).Gap(16).Children(func() {
-					p.renderPulseDecisionLogCard(c, pal, snap, mounts, svc)
-					p.renderPulseProposalsCard(c, pal, snap, svc)
-					p.renderPulseMirrorCard(c, pal, snap, svc)
+				ui.Column().Style(style.Grow(53), style.Basis(0), style.MinWidth(400), style.Gap(16)).Children(func() {
+					p.renderPulseDecisionLogCard(pal, snap, mounts)
+					p.renderPulseProposalsCard(pal, snap)
+					p.renderPulseMirrorCard(pal, snap)
 				})
 			})
 	})
 }
 
-func (p *Page) renderPulseCalibrationHero(c *ui.Context, pal theme.Palette, snap pageSnapshot, svc ui.Services) {
+func (p *Page) renderPulseCalibrationHero(pal theme.Palette, snap pageSnapshot) {
 	id := snap.overview.Identity
 	entCount := max(snap.overview.Stats.EntityCount, len(snap.overview.Entities))
 	prCount := max(snap.overview.Stats.PrincipleCount, len(snap.overview.Principles))
@@ -87,35 +84,36 @@ func (p *Page) renderPulseCalibrationHero(c *ui.Context, pal theme.Palette, snap
 		reviewLinkLbl = fmt.Sprintf("%d 项待回访 →", dueCount)
 	}
 
-	braunCard(c, pal, "pulse-hero-card", func() {
+	braunCard(pal, "pulse-hero-card", func() {
 		// Header row: 识海同步度 on left, 决策回访 → + 编辑画像 on right
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, gaugeTitle).FontSize(15).FontWeight(700).TextColor(pal.Ink).SingleLine()
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+			ui.Text(gaugeTitle).Style(style.FontSize(15), style.FontWeight(700), style.TextColor(pal.Ink), style.SingleLine(true))
 			if owner := strings.TrimSpace(firstNonEmpty(id.OwnerName, id.Name)); owner != "" {
-				braunTag(c, owner, nooGold(pal), nooGoldSoft(pal))
+				braunTag(owner, nooGold(pal), nooGoldSoft(pal))
 			}
-			ui.Box(c).Grow(1)
-			revBtn := ui.ButtonBase(c.Key("pulse-goto-decisions")).
-				Padding(3, 6).
-				Radius(6).
-				Cursor(ui.CursorPointer).
+			ui.Box().Style(style.Grow(1))
+			revBtn := ui.ButtonBase().Key("pulse-goto-decisions").
+				Style(
+					style.Padding(3, 6),
+					style.Radius(6),
+					style.Cursor(style.CursorPointer),
+					style.Hover(style.Background(pal.CardHover)),
+				).
 				Label("决策回访")
-			if revBtn.Hovered() {
-				revBtn.Background(pal.CardHover)
-			}
 			revBtn.Children(func() {
-				ui.Text(c, reviewLinkLbl).FontSize(12).FontWeight(600).TextColor(nooGold(pal)).SingleLine()
+				ui.Text(reviewLinkLbl).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(nooGold(pal)), style.SingleLine(true))
 			})
-			if revBtn.Clicked() {
+			revBtn.OnClick(func() {
 				p.councilSubMode = "decisions"
+				p.bump()
 				p.SetTab(state.NoosphereTabCouncil)
-			}
+			})
 
 			editLbl := "编辑画像"
 			if p.editingIdentity {
 				editLbl = "收起"
 			}
-			if braunBtn(c, pal, "pulse-edit-id", "edit", editLbl, toneGhost, 24).Clicked() {
+			braunBtn(pal, "pulse-edit-id", "edit", editLbl, toneGhost, 24).OnClick(func() {
 				p.editingIdentity = !p.editingIdentity
 				if p.editingIdentity {
 					p.idNameBuf = id.Name
@@ -124,28 +122,31 @@ func (p *Page) renderPulseCalibrationHero(c *ui.Context, pal theme.Palette, snap
 					p.idTaglineBuf = id.Tagline
 					p.idBioBuf = id.Bio
 					p.idVoiceBuf = id.VoiceStyle
+					p.setTextVal(sigIDName, id.Name)
+					p.setTextVal(sigIDOwner, id.OwnerName)
+					p.setTextVal(sigIDRole, id.Role)
+					p.setTextVal(sigIDTagline, id.Tagline)
+					p.setTextVal(sigIDBio, id.Bio)
+					p.setTextVal(sigIDVoice, id.VoiceStyle)
 				}
-			}
+				p.bump()
+			})
 		})
 
 		// Center Dial + Big Score + Realm Vitality Bars + 发起推演
-		ui.Row(c).FillWidth().Gap(20).AlignItems(ui.Center).Children(func() {
-			braunSyncGauge(c, pal, scorePct, 118)
+		ui.Row().Style(style.Width(style.Fill), style.Gap(20), style.Align(style.Center)).Children(func() {
+			braunSyncGauge(pal, scorePct, 118)
 
-			ui.Column(c).Grow(1).MinWidth(0).Gap(8).Children(func() {
-				ui.Column(c).Gap(2).Children(func() {
-					ui.Text(c, fmt.Sprintf("%.0f%%", math.Round(scorePct))).
-						Font("monospace").
-						FontSize(28).
-						FontWeight(760).
-						TextColor(pal.Ink).
-						SingleLine()
-					ui.Text(c, gaugeSub).FontSize(11.5).TextColor(pal.Muted).SingleLine()
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(8)).Children(func() {
+				ui.Column().Style(style.Gap(2)).Children(func() {
+					ui.Textf("%.0f%%", math.Round(scorePct)).
+						Style(style.Font("monospace"), style.FontSize(28), style.FontWeight(760), style.TextColor(pal.Ink), style.SingleLine(true))
+					ui.Text(gaugeSub).Style(style.FontSize(11.5), style.TextColor(pal.Muted), style.SingleLine(true))
 				})
 
 				// Realm vitality bars using authoritative overview.Stats.RealmVitality
 				if len(snap.overview.Realms) > 0 {
-					ui.Column(c).FillWidth().Gap(5).Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
 						limit := min(len(snap.overview.Realms), 3)
 						for i := 0; i < limit; i++ {
 							rm := snap.overview.Realms[i]
@@ -168,63 +169,57 @@ func (p *Page) renderPulseCalibrationHero(c *ui.Context, pal theme.Palette, snap
 								}
 								ratio = math.Min(100, 12.0+float64(rmEnts+rmMems)*12.0)
 							}
-							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-								theme.StatusDot(c, acc, 6)
-								ui.Text(c, rm.Name).FontSize(11.5).FontWeight(580).TextColor(pal.Ink).Width(64).SingleLine().Ellipsis("…")
-								ui.Box(c).Grow(1).Children(func() {
-									braunProgressBar(c, pal, math.Max(4, ratio), acc, 5)
+							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+								theme.StatusDot(acc, 6)
+								ui.Text(rm.Name).Style(style.FontSize(11.5), style.FontWeight(580), style.TextColor(pal.Ink), style.Width(64), style.SingleLine(true), style.Ellipsis("…"))
+								ui.Box().Style(style.Grow(1)).Children(func() {
+									braunProgressBar(pal, math.Max(4, ratio), acc, 5)
 								})
-								ui.Text(c, fmt.Sprintf("%.0f%%", math.Round(ratio))).
-									Font("monospace").
-									FontSize(11).
-									FontWeight(650).
-									TextColor(pal.Ink).
-									Width(36).
-									SingleLine().
-									Shrink(0)
+								ui.Textf("%.0f%%", math.Round(ratio)).
+									Style(style.Font("monospace"), style.FontSize(11), style.FontWeight(650), style.TextColor(pal.Ink), style.Width(36), style.SingleLine(true), style.NoShrink(true))
 							})
 						}
 					})
 				}
 
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					if braunBtn(c, pal, "pulse-goto-council", "compass", "发起推演", toneGhost, 26).Clicked() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+					braunBtn(pal, "pulse-goto-council", "compass", "发起推演", toneGhost, 26).OnClick(func() {
 						p.councilSubMode = "council"
+						p.bump()
 						p.SetTab(state.NoosphereTabCouncil)
-					}
+					})
 				})
 			})
 		})
 
 		// Bottom 3-column stat bar: 节点 / 原则 / 记忆 (matching Image 1)
-		ui.Row(c).
-			FillWidth().
-			Padding(10, 0, 0, 0).
-			BorderWidth(1, 0, 0, 0).
-			BorderColor(pal.Border).
-			Gap(8).
+		ui.Row().
+			Style(style.Width(style.Fill), style.Padding(10, 0, 0, 0), style.BorderColor(pal.Border), style.Gap(8), style.BorderWidth(1, 0, 0, 0)).
 			Children(func() {
 				renderHeroMetric := func(key, label string, val int, targetTab string) {
-					tile := ui.ButtonBase(c.Key(key)).
-						Grow(1).
-						Basis(0).
-						Padding(6, 8).
-						Radius(8).
-						Center().
-						Cursor(ui.CursorPointer).
+					tile := ui.ButtonBase().Key(key).
+						Style(
+							style.Grow(1),
+							style.Basis(0),
+							style.Padding(6, 8),
+							style.Radius(8),
+							style.Align(style.Center),
+							style.Justify(style.Center),
+							style.Cursor(style.CursorPointer),
+							style.Hover(style.Background(pal.CardHover)),
+						).
 						Label(label)
-					if tile.Hovered() {
-						tile.Background(pal.CardHover)
-					}
 					tile.Children(func() {
-						ui.Column(c).Center().Gap(2).Children(func() {
-							ui.Text(c, fmt.Sprintf("%d", val)).Font("monospace").FontSize(19).FontWeight(720).TextColor(pal.Ink).SingleLine()
-							ui.Text(c, label).FontSize(11).TextColor(pal.Muted).SingleLine()
+						ui.Column().Style(style.Align(style.Center), style.Justify(style.Center), style.Gap(2)).Children(func() {
+							ui.Textf("%d", val).Style(style.Font("monospace"), style.FontSize(19), style.FontWeight(720), style.TextColor(pal.Ink), style.SingleLine(true))
+							ui.Text(label).Style(style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true))
 						})
 					})
-					if tile.Clicked() && targetTab != "" {
-						p.SetTab(targetTab)
-					}
+					tile.OnClick(func() {
+						if targetTab != "" {
+							p.SetTab(targetTab)
+						}
+					})
 				}
 				renderHeroMetric("hero-stat-ent", "节点", entCount, state.NoosphereTabConstellation)
 				renderHeroMetric("hero-stat-pr", "原则", prCount, state.NoosphereTabCodex)
@@ -233,105 +228,123 @@ func (p *Page) renderPulseCalibrationHero(c *ui.Context, pal theme.Palette, snap
 
 		// Inline identity editor when opened
 		if p.editingIdentity {
-			braunSubCard(c, pal, "pulse-id-editor", func() {
-				ui.Row(c).FillWidth().Gap(8).Children(func() {
-					ui.Column(c).Grow(1).Gap(4).Children(func() {
-						ui.Text(c, "称呼").FontSize(11).TextColor(pal.Subtle)
-						braunInput(c, pal, "id-owner", &p.idOwnerBuf, "你的称呼")
+			braunSubCard(pal, "pulse-id-editor", func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+					ui.Column().Style(style.Grow(1), style.Gap(4)).Children(func() {
+						ui.Text("称呼").Style(style.FontSize(11), style.TextColor(pal.Subtle))
+						braunInput(pal, "id-owner", p.textSig(sigIDOwner), "你的称呼")
 					})
-					ui.Column(c).Grow(1).Gap(4).Children(func() {
-						ui.Text(c, "分身名").FontSize(11).TextColor(pal.Subtle)
-						braunInput(c, pal, "id-name", &p.idNameBuf, "识海 / 数字分身名称")
-					})
-				})
-				ui.Row(c).FillWidth().Gap(8).Children(func() {
-					ui.Column(c).Grow(1).Gap(4).Children(func() {
-						ui.Text(c, "角色定位").FontSize(11).TextColor(pal.Subtle)
-						braunInput(c, pal, "id-role", &p.idRoleBuf, "如：技术架构师 / 产品负责人")
-					})
-					ui.Column(c).Grow(1).Gap(4).Children(func() {
-						ui.Text(c, "表达风格").FontSize(11).TextColor(pal.Subtle)
-						braunInput(c, pal, "id-voice", &p.idVoiceBuf, "如：简洁直给、结论先行")
+					ui.Column().Style(style.Grow(1), style.Gap(4)).Children(func() {
+						ui.Text("分身名").Style(style.FontSize(11), style.TextColor(pal.Subtle))
+						braunInput(pal, "id-name", p.textSig(sigIDName), "识海 / 数字分身名称")
 					})
 				})
-				braunInput(c, pal, "id-tagline", &p.idTaglineBuf, "一句座右铭或长期主线…")
-				braunTextArea(c, pal, "id-bio", &p.idBioBuf, "长期背景与决策偏好简介…", 52)
-				ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-					if braunBtn(c, pal, "id-cancel", "", "取消", toneNeutral, 28).Clicked() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+					ui.Column().Style(style.Grow(1), style.Gap(4)).Children(func() {
+						ui.Text("角色定位").Style(style.FontSize(11), style.TextColor(pal.Subtle))
+						braunInput(pal, "id-role", p.textSig(sigIDRole), "如：技术架构师 / 产品负责人")
+					})
+					ui.Column().Style(style.Grow(1), style.Gap(4)).Children(func() {
+						ui.Text("表达风格").Style(style.FontSize(11), style.TextColor(pal.Subtle))
+						braunInput(pal, "id-voice", p.textSig(sigIDVoice), "如：简洁直给、结论先行")
+					})
+				})
+				braunInput(pal, "id-tagline", p.textSig(sigIDTagline), "一句座右铭或长期主线…")
+				braunTextArea(pal, "id-bio", p.textSig(sigIDBio), "长期背景与决策偏好简介…", 52)
+				ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(8)).Children(func() {
+					braunBtn(pal, "id-cancel", "", "取消", toneNeutral, 28).OnClick(func() {
 						p.editingIdentity = false
-					}
-					if braunBtn(c, pal, "id-save", "check", "保存画像", tonePrimary, 28).Clicked() {
+						p.bump()
+					})
+					braunBtn(pal, "id-save", "check", "保存画像", tonePrimary, 28).OnClick(func() {
 						updated := id
-						updated.Name = strings.TrimSpace(p.idNameBuf)
-						updated.OwnerName = strings.TrimSpace(p.idOwnerBuf)
-						updated.Role = strings.TrimSpace(p.idRoleBuf)
-						updated.Tagline = strings.TrimSpace(p.idTaglineBuf)
-						updated.Bio = strings.TrimSpace(p.idBioBuf)
-						updated.VoiceStyle = strings.TrimSpace(p.idVoiceBuf)
-						p.saveIdentity(updated, svc)
+						updated.Name = strings.TrimSpace(p.textVal(sigIDName))
+						updated.OwnerName = strings.TrimSpace(p.textVal(sigIDOwner))
+						updated.Role = strings.TrimSpace(p.textVal(sigIDRole))
+						updated.Tagline = strings.TrimSpace(p.textVal(sigIDTagline))
+						updated.Bio = strings.TrimSpace(p.textVal(sigIDBio))
+						updated.VoiceStyle = strings.TrimSpace(p.textVal(sigIDVoice))
+						p.saveIdentity(updated)
 						p.editingIdentity = false
-					}
+						p.bump()
+					})
 				})
 			})
 		}
-	}).Grow(1)
+	}).Style(style.Grow(1))
 }
 
-func (p *Page) renderPulseBriefingCard(c *ui.Context, pal theme.Palette, snap pageSnapshot, svc ui.Services) {
-	braunCard(c, pal, "pulse-briefing-card", func() {
+func (p *Page) renderPulseBriefingCard(pal theme.Palette, snap pageSnapshot) {
+	braunCard(pal, "pulse-briefing-card", func() {
 		// Header row: 会前简报 | 晨报 晚报
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, "会前简报").FontSize(15).FontWeight(700).TextColor(pal.Ink).Grow(1).SingleLine()
-			if braunBtn(c, pal, "pulse-br-morning", "", "晨报", toneGhost, 24).Clicked() && snap.busyAction == "" {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+			ui.Text("会前简报").Style(style.FontSize(15), style.FontWeight(700), style.TextColor(pal.Ink), style.Grow(1), style.SingleLine(true))
+			braunBtn(pal, "pulse-br-morning", "", "晨报", toneGhost, 24).OnClick(func() {
+				if snap.busyAction != "" {
+					return
+				}
 				p.pulseBriefIndex = 0
+				p.bump()
 				p.generateBriefing(api.NoosphereGenerateBriefingRequest{
 					RealmID: snap.activeRealmID,
 					Kind:    "morning",
-				}, svc)
-			}
-			if braunBtn(c, pal, "pulse-br-evening", "", "晚报", toneGhost, 24).Clicked() && snap.busyAction == "" {
+				})
+			})
+			braunBtn(pal, "pulse-br-evening", "", "晚报", toneGhost, 24).OnClick(func() {
+				if snap.busyAction != "" {
+					return
+				}
 				p.pulseBriefIndex = 0
+				p.bump()
 				p.generateBriefing(api.NoosphereGenerateBriefingRequest{
 					RealmID: snap.activeRealmID,
 					Kind:    "evening",
-				}, svc)
-			}
+				})
+			})
 		})
 
 		// Topic input + 生成简报 button (matching Image 1)
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Box(c).Grow(1).Children(func() {
-				braunInput(c, pal, "pulse-br-topic", &p.briefingTopicBuf, "输入会议主题或人名…")
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Box().Style(style.Grow(1)).Children(func() {
+				braunInput(pal, "pulse-br-topic", p.textSig(sigBriefingTopic), "输入会议主题或人名…")
 			})
 			genLbl := "生成简报"
 			if snap.busyAction == "briefing" {
 				genLbl = "生成中…"
 			}
-			genBtn := ui.ButtonBase(c.Key("pulse-br-gen")).
-				Height(32).
-				Padding(0, 14).
-				Radius(8).
-				Background(pal.Ink).
-				Center().
-				Cursor(ui.CursorPointer).
-				Label(genLbl).
-				Shrink(0)
+			genBtn := ui.ButtonBase().Key("pulse-br-gen").
+				Style(
+					style.Height(32),
+					style.Padding(0, 14),
+					style.Radius(8),
+					style.Background(pal.Ink),
+					style.Hover(style.Opacity(0.9)),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.Cursor(style.CursorPointer),
+					style.NoShrink(true),
+				).Label(genLbl)
+
 			genBtn.Children(func() {
-				ui.Text(c, genLbl).FontSize(12).FontWeight(650).TextColor(pal.CardBg).SingleLine()
+				ui.Text(genLbl).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(pal.CardBg), style.SingleLine(true))
 			})
-			if genBtn.Clicked() && snap.busyAction == "" {
-				topic := strings.TrimSpace(p.briefingTopicBuf)
+			genBtn.OnClick(func() {
+				if snap.busyAction != "" {
+					return
+				}
+				topic := strings.TrimSpace(p.textVal(sigBriefingTopic))
 				kind := "pre_meeting"
 				if topic == "" {
 					kind = "morning"
 				}
 				p.pulseBriefIndex = 0
+				p.bump()
 				p.generateBriefing(api.NoosphereGenerateBriefingRequest{
 					RealmID: snap.activeRealmID,
 					Kind:    kind,
 					Topic:   topic,
-				}, svc)
-			}
+				})
+			})
 		})
 
 		// Historical Briefing Pill Switcher (1:1 PulseSpace.tsx & Image 1)
@@ -339,32 +352,26 @@ func (p *Page) renderPulseBriefingCard(c *ui.Context, pal theme.Palette, snap pa
 			if p.pulseBriefIndex >= len(snap.briefings) || p.pulseBriefIndex < 0 {
 				p.pulseBriefIndex = 0
 			}
-			ui.Row(c.Key("pulse-br-switcher")).FillWidth().Gap(6).Wrap().Children(func() {
+			ui.Row().Key("pulse-br-switcher").Style(style.Width(style.Fill), style.Gap(6), style.Wrap(true)).Children(func() {
 				limit := min(len(snap.briefings), 6)
 				for idx := 0; idx < limit; idx++ {
 					idx := idx
 					br := snap.briefings[idx]
 					lbl := truncateRunes(br.Title, 14)
-					if braunFilterPill(c, pal, fmt.Sprintf("pulse-br-sw-%d", idx), lbl, p.pulseBriefIndex == idx).Clicked() {
+					braunFilterPill(pal, fmt.Sprintf("pulse-br-sw-%d", idx), lbl, p.pulseBriefIndex == idx).OnClick(func() {
 						p.pulseBriefIndex = idx
-					}
+						p.bump()
+					})
 				}
 			})
 		}
 
 		if len(snap.briefings) == 0 {
-			ui.Column(c).
-				FillWidth().
-				Grow(1).
-				Center().
-				Padding(18, 12).
-				Radius(10).
-				Background(pal.WellBg).
-				Border(1, pal.Border).
-				Gap(4).
+			ui.Column().
+				Style(style.Width(style.Fill), style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Padding(18, 12), style.Radius(10), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Gap(4)).
 				Children(func() {
-					ui.Text(c, "尚无最新简报").FontSize(12.5).FontWeight(600).TextColor(pal.Muted)
-					ui.Text(c, "点击「晨报 / 晚报」或输入主题生成会前简报").FontSize(11.5).TextColor(pal.Subtle)
+					ui.Text("尚无最新简报").Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(pal.Muted))
+					ui.Text("点击「晨报 / 晚报」或输入主题生成会前简报").Style(style.FontSize(11.5), style.TextColor(pal.Subtle))
 				})
 			return
 		}
@@ -375,42 +382,41 @@ func (p *Page) renderPulseBriefingCard(c *ui.Context, pal theme.Palette, snap pa
 		}
 		br := snap.briefings[safeIdx]
 
-		ui.Column(c.Key("pulse-br-latest-"+br.ID)).
-			FillWidth().
-			Padding(10, 0, 0, 0).
-			BorderWidth(1, 0, 0, 0).
-			BorderColor(pal.Border).
-			Gap(7).
+		ui.Column().Key("pulse-br-latest-"+br.ID).
+			Style(style.Width(style.Fill), style.Padding(10, 0, 0, 0), style.BorderColor(pal.Border), style.Gap(7), style.BorderWidth(1, 0, 0, 0)).
 			Children(func() {
 				// Active brief title + subtitle + 推送到语音助手
-				ui.Row(c).FillWidth().AlignItems(ui.Start).Gap(8).Children(func() {
-					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-							ui.Text(c, br.Title).FontSize(13.5).FontWeight(700).TextColor(pal.Ink)
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Start), style.Gap(8)).Children(func() {
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+							ui.Text(br.Title).Style(style.FontSize(13.5), style.FontWeight(700), style.TextColor(pal.Ink))
 							if br.Source == "session_published" {
-								braunBadge(c, "识海助手同步", pal.Emerald, pal.EmeraldSoft)
+								braunBadge("识海助手同步", pal.Emerald, pal.EmeraldSoft)
 							}
 						})
 						if br.Subtitle != "" {
-							ui.Text(c, br.Subtitle).FontSize(11.5).TextColor(pal.Muted)
+							ui.Text(br.Subtitle).Style(style.FontSize(11.5), style.TextColor(pal.Muted))
 						}
 					})
 					if snap.avatarEnabled {
-						if braunBtn(c, pal, "pulse-br-push-voice", "volume", "推送到语音助手", toneAccentSoft, 26).Clicked() && snap.busyAction == "" {
+						braunBtn(pal, "pulse-br-push-voice", "volume", "推送到语音助手", toneAccentSoft, 26).OnClick(func() {
+							if snap.busyAction != "" {
+								return
+							}
 							p.generateBriefing(api.NoosphereGenerateBriefingRequest{
 								RealmID:         snap.activeRealmID,
 								Kind:            br.Kind,
 								Topic:           firstNonEmpty(br.Topic, br.Title),
 								BroadcastAvatar: true,
-							}, svc)
-						}
+							})
+						})
 					}
 				})
 
 				// Structured bullets (关键人物 / 待核对承诺 / 守住红线 — 1:1 Image 1)
 				hasBullets := len(br.KeyPeople) > 0 || len(br.OpenLoops) > 0 || len(br.Redlines) > 0
 				if hasBullets {
-					ui.Column(c).FillWidth().Gap(5).Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
 						if len(br.KeyPeople) > 0 {
 							names := make([]string, 0, len(br.KeyPeople))
 							for _, kp := range br.KeyPeople {
@@ -419,7 +425,7 @@ func (p *Page) renderPulseBriefingCard(c *ui.Context, pal theme.Palette, snap pa
 								}
 							}
 							if len(names) > 0 {
-								renderBriefBulletRow(c, pal, pal.Blue, "关键人物：", strings.Join(names, " / "))
+								renderBriefBulletRow(pal, pal.Blue, "关键人物：", strings.Join(names, " / "))
 							}
 						}
 						for i, lp := range br.OpenLoops {
@@ -430,49 +436,43 @@ func (p *Page) renderPulseBriefingCard(c *ui.Context, pal theme.Palette, snap pa
 							if lp.Detail != "" {
 								txt += " — " + lp.Detail
 							}
-							renderBriefBulletRow(c, pal, pal.Amber, "待核对承诺：", txt)
+							renderBriefBulletRow(pal, pal.Amber, "待核对承诺：", txt)
 						}
 						for i, rl := range br.Redlines {
 							if i >= 1 {
 								break
 							}
-							renderBriefBulletRow(c, pal, pal.Orange, "守住红线：", rl.Label)
+							renderBriefBulletRow(pal, pal.Orange, "守住红线：", rl.Label)
 						}
 					})
 				} else if br.Summary != "" {
-					ui.Text(c, br.Summary).FontSize(12).TextColor(pal.Ink).LineHeight(1.45)
+					ui.Text(br.Summary).Style(style.FontSize(12), style.TextColor(pal.Ink), style.LineHeight(1.45))
 				}
 
 				if br.OpeningScript != "" {
-					ui.Row(c).
-						FillWidth().
-						Padding(7, 10).
-						Radius(8).
-						Background(pal.WellBg).
-						Border(1, pal.Border).
-						AlignItems(ui.Center).
-						Gap(8).
+					ui.Row().
+						Style(style.Width(style.Fill), style.Padding(7, 10), style.Radius(8), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center), style.Gap(8)).
 						Children(func() {
-							ui.Text(c, "开场口径："+br.OpeningScript).FontSize(11.5).TextColor(pal.Muted).Grow(1).LineHeight(1.4)
-							if braunBtn(c, pal, "pulse-br-copy", "copy", "复制", toneGhost, 24).Clicked() {
-								copyWithToast(c, p.store, br.OpeningScript, "开场口径")
-							}
+							ui.Text("开场口径："+br.OpeningScript).Style(style.FontSize(11.5), style.TextColor(pal.Muted), style.Grow(1), style.LineHeight(1.4))
+							braunBtn(pal, "pulse-br-copy", "copy", "复制", toneGhost, 24).OnClick(func() {
+								copyWithToast(p.store, br.OpeningScript, "开场口径")
+							})
 						})
 				}
 			})
-	}).Grow(1)
+	}).Style(style.Grow(1))
 }
 
-func renderBriefBulletRow(c *ui.Context, pal theme.Palette, dotCol ui.Color, prefix, content string) {
-	ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Start).Children(func() {
-		ui.Box(c).Padding(5, 0, 0, 0).Shrink(0).Children(func() {
-			theme.StatusDot(c, dotCol, 5.5)
+func renderBriefBulletRow(pal theme.Palette, dotCol style.Color, prefix, content string) {
+	ui.Row().Style(style.Width(style.Fill), style.Gap(7), style.Align(style.Start)).Children(func() {
+		ui.Box().Style(style.Padding(5, 0, 0, 0), style.NoShrink(true)).Children(func() {
+			theme.StatusDot(dotCol, 5.5)
 		})
-		ui.Text(c, prefix+content).FontSize(12).TextColor(pal.Ink).LineHeight(1.45).Grow(1)
+		ui.Text(prefix+content).Style(style.FontSize(12), style.TextColor(pal.Ink), style.LineHeight(1.45), style.Grow(1))
 	})
 }
 
-func (p *Page) renderPulseOpenLoopsCard(c *ui.Context, pal theme.Palette, snap pageSnapshot, svc ui.Services) {
+func (p *Page) renderPulseOpenLoopsCard(pal theme.Palette, snap pageSnapshot) {
 	if p.pulseLoopTab == "" {
 		p.pulseLoopTab = "owed_to_me"
 	}
@@ -485,21 +485,22 @@ func (p *Page) renderPulseOpenLoopsCard(c *ui.Context, pal theme.Palette, snap p
 		totalLoops = len(owed) + len(mine) + len(stalled) + len(delegated)
 	}
 
-	braunCard(c, pal, "pulse-loops-card", func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, "承诺追踪").FontSize(15).FontWeight(700).TextColor(pal.Ink).Grow(1).SingleLine()
-			ui.Text(c, fmt.Sprintf("共 %d 项", totalLoops)).FontSize(11.5).TextColor(pal.Subtle).SingleLine()
+	braunCard(pal, "pulse-loops-card", func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+			ui.Text("承诺追踪").Style(style.FontSize(15), style.FontWeight(700), style.TextColor(pal.Ink), style.Grow(1), style.SingleLine(true))
+			ui.Textf("共 %d 项", totalLoops).Style(style.FontSize(11.5), style.TextColor(pal.Subtle), style.SingleLine(true))
 		})
 
 		// Exact Web 4 Open Loop tabs (1:1 PulseSpace.tsx & Image 1):
 		// 待对方交付 / 待我跟进 / 停滞预警 / 委派知情
-		braunSegmentedTabs(c, pal, "pulse-loop-tab", []segTabItem{
+		braunSegmentedTabs(pal, "pulse-loop-tab", []segTabItem{
 			{ID: "owed_to_me", Label: "待对方交付", Count: len(owed)},
 			{ID: "my_commitments", Label: "待我跟进", Count: len(mine)},
 			{ID: "stalled_loops", Label: "停滞预警", Count: len(stalled), Tone: "amber"},
 			{ID: "delegated_loops", Label: "委派知情", Count: len(delegated)},
 		}, p.pulseLoopTab, func(next string) {
 			p.pulseLoopTab = next
+			p.bump()
 		})
 
 		var activeItems []api.NoosphereOpenLoop
@@ -517,21 +518,21 @@ func (p *Page) renderPulseOpenLoopsCard(c *ui.Context, pal theme.Palette, snap p
 		}
 
 		if len(activeItems) == 0 {
-			ui.Box(c).
-				FillWidth().
-				Padding(12, 14).
-				Radius(9).
-				Background(pal.WellBg).
-				Border(1, pal.Border).
+			ui.Box().
+				Style(style.Width(style.Fill), style.Padding(12, 14), style.Radius(9), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 				Children(func() {
-					ui.Text(c, emptyText).FontSize(12).TextColor(pal.Subtle)
+					ui.Text(emptyText).Style(style.FontSize(12), style.TextColor(pal.Subtle))
 				})
 			return
 		}
 
-		ui.Column(c).FillWidth().Gap(8).Children(func() {
+		loopLimit := 6
+		if p.pulseLoopShowAll {
+			loopLimit = len(activeItems)
+		}
+		ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 			for i, lp := range activeItems {
-				if i >= 6 {
+				if i >= loopLimit {
 					break
 				}
 				lp := lp
@@ -542,103 +543,115 @@ func (p *Page) renderPulseOpenLoopsCard(c *ui.Context, pal theme.Palette, snap p
 					accent = pal.Amber
 				}
 
-				braunAccentCard(c, pal, "pulse-loop-"+lp.ID, accent, func() {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+				braunAccentCard(pal, "pulse-loop-"+lp.ID, accent, func() {
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
 						titleLine := lp.Title
 						if lp.Counterparty != "" {
 							titleLine = lp.Counterparty + " · " + titleLine
 						}
-						ui.Text(c, titleLine).FontSize(12.8).FontWeight(640).TextColor(pal.Ink).Grow(1).SingleLine().Ellipsis("…")
+						ui.Text(titleLine).Style(style.FontSize(12.8), style.FontWeight(640), style.TextColor(pal.Ink), style.Grow(1), style.SingleLine(true), style.Ellipsis("…"))
 						if lp.OverdueDays > 0 {
-							braunTag(c, fmt.Sprintf("逾期 %d 天", lp.OverdueDays), pal.Red, pal.RedSoft)
+							braunTag(fmt.Sprintf("逾期 %d 天", lp.OverdueDays), pal.Red, pal.RedSoft)
 						} else if lp.StalledDays > 0 {
-							braunTag(c, fmt.Sprintf("停滞 %d 天", lp.StalledDays), pal.Amber, pal.AmberSoft)
+							braunTag(fmt.Sprintf("停滞 %d 天", lp.StalledDays), pal.Amber, pal.AmberSoft)
 						} else if lp.StatusLabel != "" {
-							braunTag(c, lp.StatusLabel, pal.Muted, pal.WellBg)
+							braunTag(lp.StatusLabel, pal.Muted, pal.WellBg)
 						}
 					})
 
 					if lp.MeetingTitle != "" || lp.DueDate != "" {
-						ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Wrap().Children(func() {
+						ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center), style.Wrap(true)).Children(func() {
 							if lp.MeetingTitle != "" {
-								ui.Text(c, "来源会议："+lp.MeetingTitle).FontSize(11).TextColor(pal.Subtle).SingleLine().Ellipsis("…")
+								ui.Text("来源会议："+lp.MeetingTitle).Style(style.FontSize(11), style.TextColor(pal.Subtle), style.SingleLine(true), style.Ellipsis("…"))
 							}
 							if lp.DueDate != "" {
-								ui.Text(c, "截止："+lp.DueDate).Font("monospace").FontSize(11).TextColor(pal.Subtle).SingleLine()
+								ui.Text("截止："+lp.DueDate).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Subtle), style.SingleLine(true))
 							}
 						})
 					}
 
+					p.mu.RLock()
 					nudgeText := p.pulseNudgeDrafts[lp.ID]
+					p.mu.RUnlock()
 					if nudgeText == "" {
 						nudgeText = lp.DraftNudge
 					}
 					if nudgeText != "" {
-						ui.Row(c).
-							FillWidth().
-							Padding(7, 10).
-							Radius(7).
-							Background(pal.CardBg).
-							Border(1, pal.Border).
-							AlignItems(ui.Center).
-							Gap(8).
+						ui.Row().
+							Style(style.Width(style.Fill), style.Padding(7, 10), style.Radius(7), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center), style.Gap(8)).
 							Children(func() {
-								ui.Text(c, "催办草稿："+nudgeText).FontSize(11.5).TextColor(pal.Ink).Grow(1).LineHeight(1.4)
-								if braunBtn(c, pal, "loop-copy-"+lp.ID, "copy", "复制", toneGhost, 24).Clicked() {
-									copyWithToast(c, p.store, nudgeText, "催办话术")
-								}
+								ui.Text("催办草稿："+nudgeText).Style(style.FontSize(11.5), style.TextColor(pal.Ink), style.Grow(1), style.LineHeight(1.4))
+								braunBtn(pal, "loop-copy-"+lp.ID, "copy", "复制", toneGhost, 24).OnClick(func() {
+									copyWithToast(p.store, nudgeText, "催办话术")
+								})
 							})
 					}
 
-					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
 						if p.pulseLoopTab == "owed_to_me" {
-							if braunBtn(c, pal, "loop-nudge-"+lp.ID, "paper-plane", "起草催办", toneAccentSoft, 25).Clicked() {
+							braunBtn(pal, "loop-nudge-"+lp.ID, "paper-plane", "起草催办", toneAccentSoft, 25).OnClick(func() {
 								p.resolveLoopWithDraft(api.NoosphereResolveLoopRequest{
 									LoopID:  lp.ID,
 									RealmID: lp.RealmID,
 									Action:  "draft_nudge",
-								}, svc)
-							}
-							if braunBtn(c, pal, "loop-delegate-"+lp.ID, "branch", "委派知情", toneNeutral, 25).Clicked() {
+								})
+							})
+							braunBtn(pal, "loop-delegate-"+lp.ID, "branch", "委派知情", toneNeutral, 25).OnClick(func() {
 								p.resolveLoopWithDraft(api.NoosphereResolveLoopRequest{
 									LoopID:  lp.ID,
 									RealmID: lp.RealmID,
 									Action:  "delegate",
-								}, svc)
-							}
+								})
+							})
 						} else if p.pulseLoopTab == "my_commitments" {
-							if braunBtn(c, pal, "loop-delegate-"+lp.ID, "branch", "委派知情", toneNeutral, 25).Clicked() {
+							braunBtn(pal, "loop-delegate-"+lp.ID, "branch", "委派知情", toneNeutral, 25).OnClick(func() {
 								p.resolveLoopWithDraft(api.NoosphereResolveLoopRequest{
 									LoopID:  lp.ID,
 									RealmID: lp.RealmID,
 									Action:  "delegate",
-								}, svc)
-							}
+								})
+							})
 						} else if p.pulseLoopTab == "delegated_loops" {
-							if braunBtn(c, pal, "loop-restore-"+lp.ID, "rotate-ccw", "恢复跟进", toneNeutral, 25).Clicked() {
+							braunBtn(pal, "loop-restore-"+lp.ID, "rotate-ccw", "恢复跟进", toneNeutral, 25).OnClick(func() {
 								p.resolveLoopWithDraft(api.NoosphereResolveLoopRequest{
 									LoopID:  lp.ID,
 									RealmID: lp.RealmID,
 									Action:  "restore",
-								}, svc)
-							}
+								})
+							})
 						}
 						if p.pulseLoopTab == "stalled_loops" && lp.EntityID != "" {
-							if braunBtn(c, pal, "loop-ent-"+lp.ID, "orbit", "定位脉络", toneNeutral, 25).Clicked() {
+							braunBtn(pal, "loop-ent-"+lp.ID, "orbit", "定位脉络", toneNeutral, 25).OnClick(func() {
 								p.constSelectedID = lp.EntityID
 								p.constInspectorOpen = true
+								p.bump()
 								p.SetTab(state.NoosphereTabConstellation)
-							}
+							})
 						} else {
-							if braunBtn(c, pal, "loop-close-"+lp.ID, "check", "标记闭环", toneSuccess, 25).Clicked() {
+							braunBtn(pal, "loop-close-"+lp.ID, "check", "标记闭环", toneSuccess, 25).OnClick(func() {
 								p.resolveLoopWithDraft(api.NoosphereResolveLoopRequest{
 									LoopID:  lp.ID,
 									RealmID: lp.RealmID,
 									Action:  "close",
-								}, svc)
-							}
+								})
+							})
 						}
 					})
+				})
+			}
+			if len(activeItems) > 6 {
+				ui.Row().Key("pulse-loop-more-row").Style(style.Width(style.Fill), style.Justify(style.Center)).Children(func() {
+					if !p.pulseLoopShowAll {
+						braunBtn(pal, "pulse-loop-expand", "chevron-down", fmt.Sprintf("展开全部（剩余 %d 条）", len(activeItems)-6), toneGhost, 26).OnClick(func() {
+							p.pulseLoopShowAll = true
+							p.bump()
+						})
+					} else {
+						braunBtn(pal, "pulse-loop-collapse", "", "收起", toneGhost, 26).OnClick(func() {
+							p.pulseLoopShowAll = false
+							p.bump()
+						})
+					}
 				})
 			}
 		})
@@ -649,11 +662,9 @@ func (p *Page) renderPulseOpenLoopsCard(c *ui.Context, pal theme.Palette, snap p
 // with overall agreement rate, "+ 新建研判" inline form, "待我判断 (N)" / "全部记录 (M)" tabs,
 // and full interactive DecisionCard items (matching PulseSpace.tsx & Image 1).
 func (p *Page) renderPulseDecisionLogCard(
-	c *ui.Context,
 	pal theme.Palette,
 	snap pageSnapshot,
 	mounts []api.NoosphereToolMount,
-	svc ui.Services,
 ) {
 	items := snap.preflights.Items
 	if len(items) == 0 {
@@ -708,80 +719,75 @@ func (p *Page) renderPulseDecisionLogCard(
 		}
 	}
 
-	braunCard(c, pal, "pulse-decision-log-card", func() {
+	braunCard(pal, "pulse-decision-log-card", func() {
 		// Header: 决策记录与一致率 + 一致率 XX% · agreed/total | + 新建研判
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
 			if bmp := theme.UIIconBitmap("approval-strict"); bmp != nil {
-				ui.Image(c, bmp).Size(18, 18).Fit(ui.Contain).Shrink(0)
+				ui.Image(bmp).Fit(ui.Contain).Style(style.Width(18), style.Height(18), style.NoShrink(true))
 			}
-			ui.Text(c, "决策记录与一致率").FontSize(15).FontWeight(700).TextColor(pal.Ink).SingleLine()
+			ui.Text("决策记录与一致率").Style(style.FontSize(15), style.FontWeight(700), style.TextColor(pal.Ink), style.SingleLine(true))
 			if totalDecided > 0 {
 				ratePct := int(math.Round(float64(totalAgreed) / float64(totalDecided) * 100))
-				braunMonoBadge(c, fmt.Sprintf("一致率 %d%% · %d/%d", ratePct, totalAgreed, totalDecided), pal.Muted, pal.WellBg)
+				braunMonoBadge(fmt.Sprintf("一致率 %d%% · %d/%d", ratePct, totalAgreed, totalDecided), pal.Muted, pal.WellBg)
 			}
-			ui.Box(c).Grow(1)
+			ui.Box().Style(style.Grow(1))
 			newLbl := "新建研判"
 			if p.showNewPF {
 				newLbl = "收起表单"
 			}
-			if braunBtn(c, pal, "pulse-new-pf", "plus", newLbl, toneGhost, 26).Clicked() {
+			braunBtn(pal, "pulse-new-pf", "plus", newLbl, toneGhost, 26).OnClick(func() {
 				p.showNewPF = !p.showNewPF
-			}
+				p.bump()
+			})
 		})
 
 		if p.showNewPF {
-			p.renderCreatePreFlightCard(c, pal, snap, svc)
+			p.renderCreatePreFlightCard(pal, snap)
 		}
 
 		// Filter tabs: 待我判断 (N) | 全部记录 (M) [K 未完成]
-		ui.Row(c.Key("pulse-dec-tabs")).
-			FillWidth().
-			Gap(14).
-			BorderWidth(0, 0, 1, 0).
-			BorderColor(pal.Border).
-			AlignItems(ui.Center).
+		ui.Row().Key("pulse-dec-tabs").
+			Style(style.Width(style.Fill), style.Gap(14), style.BorderColor(pal.Border), style.Align(style.Center), style.BorderWidth(0, 0, 1, 0)).
 			Children(func() {
 				renderDecTab := func(id, label string, count int, failedCnt int) {
 					active := p.pulseDecisionFilter == id
-					btn := ui.ButtonBase(c.Key("pulse-dec-tab-" + id)).
-						Height(32).
-						Padding(0, 4).
-						Gap(6).
-						AlignItems(ui.Center).
-						Cursor(ui.CursorPointer).
+					w := 520
+					btnAttrs := []style.Attr{
+						style.Height(32),
+						style.Padding(0, 4),
+						style.Gap(6),
+						style.Align(style.Center),
+						style.Cursor(style.CursorPointer),
+					}
+					if active {
+						w = 680
+						btnAttrs = append(btnAttrs, style.TextColor(pal.Ink))
+					} else {
+						btnAttrs = append(btnAttrs, style.TextColor(pal.Muted), style.Hover(style.TextColor(pal.Ink)))
+					}
+					btn := ui.ButtonBase().Key("pulse-dec-tab-" + id).
+						Style(btnAttrs...).
 						Role(ui.RoleTab).
 						Label(label)
-					fg := pal.Muted
-					w := 520
-					if active {
-						fg = pal.Ink
-						w = 680
-					} else if btn.Hovered() {
-						fg = pal.Ink
-					}
 					btn.Children(func() {
-						ui.Text(c, label).FontSize(12.5).FontWeight(w).TextColor(fg).SingleLine()
+						ui.Text(label).Style(style.FontSize(12.5), style.FontWeight(style.Weight(w)), style.SingleLine(true))
 						cntFg, cntBg := pal.Muted, pal.WellBg
 						if active && id == "pending" && count > 0 {
 							cntFg, cntBg = pal.Orange, pal.OrangeSoft
 						}
-						braunMonoBadge(c, fmt.Sprintf("%d", count), cntFg, cntBg)
+						braunMonoBadge(fmt.Sprintf("%d", count), cntFg, cntBg)
 						if failedCnt > 0 {
-							braunMonoBadge(c, fmt.Sprintf("%d 未完成", failedCnt), pal.Red, pal.RedSoft)
+							braunMonoBadge(fmt.Sprintf("%d 未完成", failedCnt), pal.Red, pal.RedSoft)
 						}
 						if active {
-							ui.Box(c).
-								Absolute().
-								Left(0).
-								Right(0).
-								Bottom(0).
-								Height(2).
-								Background(pal.Ink)
+							ui.Box().
+								Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Height(2), style.Background(pal.Ink))
 						}
 					})
-					if btn.Clicked() {
+					btn.OnClick(func() {
 						p.pulseDecisionFilter = id
-					}
+						p.bump()
+					})
 				}
 				renderDecTab("pending", "待我判断", len(pendingPacks), 0)
 				renderDecTab("all", "全部记录", len(items), len(failedPacks))
@@ -789,13 +795,8 @@ func (p *Page) renderPulseDecisionLogCard(
 
 		// DecisionCard list or calm empty state
 		if len(visiblePacks) == 0 {
-			ui.Column(c).
-				FillWidth().
-				Padding(16, 14).
-				Radius(10).
-				Background(pal.WellBg).
-				Border(1, pal.Border).
-				Gap(3).
+			ui.Column().
+				Style(style.Width(style.Fill), style.Padding(16, 14), style.Radius(10), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Gap(3)).
 				Children(func() {
 					title := "当前暂无待判断事项"
 					sub := "在「工具挂载中心」挂载外部工具后，识海研判生成的决策卡会同步呈现在对话流与此处。"
@@ -804,25 +805,45 @@ func (p *Page) renderPulseDecisionLogCard(
 					} else if p.pulseDecisionFilter == "all" {
 						title = "暂无决策记录"
 					}
-					ui.Text(c, title).FontSize(13).FontWeight(650).TextColor(pal.Ink)
-					ui.Text(c, sub).FontSize(11.5).TextColor(pal.Subtle).LineHeight(1.42)
+					ui.Text(title).Style(style.FontSize(13), style.FontWeight(650), style.TextColor(pal.Ink))
+					ui.Text(sub).Style(style.FontSize(11.5), style.TextColor(pal.Subtle), style.LineHeight(1.42))
 				})
 			return
 		}
 
-		ui.Column(c.Key("pulse-dec-list")).FillWidth().Gap(10).Children(func() {
+		ui.Column().Key("pulse-dec-list").Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+			decCap := p.pulseDecLimit
+			if decCap <= 0 {
+				decCap = 25
+			}
 			limit := len(visiblePacks)
-			if p.pulseDecisionFilter == "all" && limit > 25 {
-				limit = 25
+			if p.pulseDecisionFilter == "all" && limit > decCap {
+				limit = decCap
 			}
 			for i := 0; i < limit; i++ {
-				p.renderPreFlightPackCard(c, pal, snap, visiblePacks[i], "pulse", svc)
+				p.renderPreFlightPackCard(pal, snap, visiblePacks[i], "pulse")
+			}
+			if p.pulseDecisionFilter == "all" && (len(visiblePacks) > limit || decCap > 25) {
+				ui.Row().Key("pulse-dec-more-row").Style(style.Width(style.Fill), style.Justify(style.Center), style.Gap(8)).Children(func() {
+					if len(visiblePacks) > limit {
+						braunBtn(pal, "pulse-dec-load-more", "chevron-down", fmt.Sprintf("加载更多（剩余 %d 条）", len(visiblePacks)-limit), toneNeutral, 26).OnClick(func() {
+							p.pulseDecLimit = decCap + 25
+							p.bump()
+						})
+					}
+					if decCap > 25 {
+						braunBtn(pal, "pulse-dec-collapse", "", "收起", toneGhost, 26).OnClick(func() {
+							p.pulseDecLimit = 25
+							p.bump()
+						})
+					}
+				})
 			}
 		})
 	})
 }
 
-func (p *Page) renderPulseProposalsCard(c *ui.Context, pal theme.Palette, snap pageSnapshot, svc ui.Services) {
+func (p *Page) renderPulseProposalsCard(pal theme.Palette, snap pageSnapshot) {
 	pending := make([]api.NoosphereProposal, 0)
 	for _, pr := range snap.overview.Proposals {
 		if pr.Status == "" || pr.Status == "pending" {
@@ -830,105 +851,133 @@ func (p *Page) renderPulseProposalsCard(c *ui.Context, pal theme.Palette, snap p
 		}
 	}
 
-	braunCard(c, pal, "pulse-proposals-card", func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "待收入识海").FontSize(15).FontWeight(700).TextColor(pal.Ink).SingleLine()
+	braunCard(pal, "pulse-proposals-card", func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					ui.Text("待收入识海").Style(style.FontSize(15), style.FontWeight(700), style.TextColor(pal.Ink), style.SingleLine(true))
 					if len(pending) > 0 {
-						braunMonoBadge(c, fmt.Sprintf("%d 待审", len(pending)), pal.Orange, pal.OrangeSoft)
+						braunMonoBadge(fmt.Sprintf("%d 待审", len(pending)), pal.Orange, pal.OrangeSoft)
 					}
 				})
-				ui.Text(c, "由近期会议与对话提取，确认后收入识海").FontSize(11.5).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+				ui.Text("由近期会议与对话提取，确认后收入识海").Style(style.FontSize(11.5), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 			})
 
 			dreamLbl := "立即整理"
 			if snap.busyAction == "dream" {
 				dreamLbl = "整理中…"
 			}
-			if braunBtn(c, pal, "pulse-run-dream", "sparkles", dreamLbl, toneGhost, 26).Clicked() && snap.busyAction == "" {
-				p.runDream(snap.activeRealmID, svc)
-			}
+			braunBtn(pal, "pulse-run-dream", "sparkles", dreamLbl, toneGhost, 26).OnClick(func() {
+				if snap.busyAction == "" {
+					p.runDream(snap.activeRealmID)
+				}
+			})
 		})
 
 		if len(pending) > 1 {
-			ui.Row(c).FillWidth().Gap(6).Children(func() {
-				if braunBtn(c, pal, "prop-accept-all", "check", fmt.Sprintf("全部收入 (%d)", len(pending)), toneSuccess, 26).Clicked() {
-					p.batchResolveProposals(snap.activeRealmID, "accept", svc)
-				}
-				if braunBtn(c, pal, "prop-dismiss-all", "x", "全部略过", toneNeutral, 26).Clicked() {
-					p.batchResolveProposals(snap.activeRealmID, "dismiss", svc)
-				}
+			ui.Row().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+				braunBtn(pal, "prop-accept-all", "check", fmt.Sprintf("全部收入 (%d)", len(pending)), toneSuccess, 26).OnClick(func() {
+					p.batchResolveProposals(snap.activeRealmID, "accept")
+				})
+				braunBtn(pal, "prop-dismiss-all", "x", "全部略过", toneNeutral, 26).OnClick(func() {
+					p.batchResolveProposals(snap.activeRealmID, "dismiss")
+				})
 			})
 		}
 
 		if len(pending) == 0 {
-			ui.Box(c).
-				FillWidth().
-				Padding(14, 12).
-				Radius(10).
-				Background(pal.WellBg).
-				Border(1, pal.Border).
+			ui.Box().
+				Style(style.Width(style.Fill), style.Padding(14, 12), style.Radius(10), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 				Children(func() {
-					ui.Text(c, "暂无待确认记忆。日间新增的会议纪要/待办变更会实时捕获至此，也可点击「立即整理」深度提炼。").
-						FontSize(12).TextColor(pal.Subtle).LineHeight(1.42)
+					ui.Text("暂无待确认记忆。日间新增的会议纪要/待办变更会实时捕获至此，也可点击「立即整理」深度提炼。").
+						Style(style.FontSize(12), style.TextColor(pal.Subtle), style.LineHeight(1.42))
 				})
 			return
 		}
 
-		ui.Column(c).FillWidth().Gap(8).Children(func() {
+		propLimit := 6
+		if p.pulsePropShowAll {
+			propLimit = len(pending)
+		}
+		ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 			for i, pr := range pending {
-				if i >= 6 {
+				if i >= propLimit {
 					break
 				}
 				pr := pr
 				editing := p.editPropID == pr.ID
-				braunSubCard(c, pal, "prop-"+pr.ID, func() {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-						braunTag(c, proposalKindLabel(pr.Kind), pal.Violet, pal.VioletSoft)
+				braunSubCard(pal, "prop-"+pr.ID, func() {
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+						braunTag(proposalKindLabel(pr.Kind), pal.Violet, pal.VioletSoft)
 						if pct := formatConfidencePct(pr.Confidence); pct != "" {
-							braunMonoBadge(c, pct, pal.Subtle, pal.WellBg)
+							braunMonoBadge(pct, pal.Subtle, pal.WellBg)
 						}
-						ui.Box(c).Grow(1)
+						ui.Box().Style(style.Grow(1))
 						if pr.RealmID != "" {
-							ui.Text(c, realmDisplayName(snap.overview.Realms, pr.RealmID)).FontSize(10.5).TextColor(pal.Subtle).SingleLine().Ellipsis("…")
+							ui.Text(realmDisplayName(snap.overview.Realms, pr.RealmID)).Style(style.FontSize(10.5), style.TextColor(pal.Subtle), style.SingleLine(true), style.Ellipsis("…"))
 						} else if pr.CreatedAt != "" {
-							ui.Text(c, formatCompactTime(pr.CreatedAt)).Font("monospace").FontSize(10.5).TextColor(pal.Subtle).SingleLine()
+							ui.Text(formatCompactTime(pr.CreatedAt)).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Subtle), style.SingleLine(true))
 						}
 					})
 
 					if editing {
-						braunInput(c, pal, "prop-edit-title-"+pr.ID, &p.editPropTitle, "提案标题")
-						braunTextArea(c, pal, "prop-edit-sum-"+pr.ID, &p.editPropSummary, "提案摘要与说明", 54)
-						ui.Row(c).FillWidth().Justify(ui.End).Gap(6).Children(func() {
-							if braunBtn(c, pal, "prop-edit-cancel-"+pr.ID, "", "取消", toneNeutral, 26).Clicked() {
+						braunInput(pal, "prop-edit-title-"+pr.ID, p.textSig(sigEditPropTitle), "提案标题")
+						braunTextArea(pal, "prop-edit-sum-"+pr.ID, p.textSig(sigEditPropSummary), "提案摘要与说明", 54)
+						ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(6)).Children(func() {
+							braunBtn(pal, "prop-edit-cancel-"+pr.ID, "", "取消", toneNeutral, 26).OnClick(func() {
 								p.editPropID = ""
-							}
-							if braunBtn(c, pal, "prop-edit-save-"+pr.ID, "check", "保存并收入识海", toneSuccess, 26).Clicked() {
-								p.resolveProposalWithOverrides(pr.ID, "accept", map[string]any{
-									"title":   strings.TrimSpace(p.editPropTitle),
-									"summary": strings.TrimSpace(p.editPropSummary),
-								}, snap.activeRealmID, svc)
+								p.bump()
+							})
+							braunBtn(pal, "prop-edit-save-"+pr.ID, "check", "保存并收入识海", toneSuccess, 26).OnClick(func() {
+								editedTitle := strings.TrimSpace(p.textVal(sigEditPropTitle))
+								editedSummary := strings.TrimSpace(p.textVal(sigEditPropSummary))
+								overrides := map[string]any{}
+								if editedTitle != "" {
+									overrides["title"] = editedTitle
+								}
+								if editedSummary != "" {
+									overrides["summary"] = editedSummary
+								}
+								p.resolveProposalWithOverrides(pr.ID, "accept", overrides, snap.activeRealmID)
 								p.editPropID = ""
-							}
+								p.bump()
+							})
 						})
 					} else {
-						ui.Text(c, pr.Title).FontSize(13).FontWeight(640).TextColor(pal.Ink)
+						ui.Text(pr.Title).Style(style.FontSize(13), style.FontWeight(640), style.TextColor(pal.Ink))
 						if pr.Summary != "" {
-							ui.Text(c, pr.Summary).FontSize(12).TextColor(pal.Muted).LineHeight(1.42)
+							ui.Text(pr.Summary).Style(style.FontSize(12), style.TextColor(pal.Muted), style.LineHeight(1.42))
 						}
-						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-							if braunBtn(c, pal, "prop-acc-"+pr.ID, "check", "收入识海", toneSuccess, 26).Clicked() {
-								p.resolveProposal(pr.ID, "accept", snap.activeRealmID, svc)
-							}
-							if braunBtn(c, pal, "prop-ed-"+pr.ID, "edit", "编辑", toneNeutral, 26).Clicked() {
+						ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+							braunBtn(pal, "prop-acc-"+pr.ID, "check", "收入识海", toneSuccess, 26).OnClick(func() {
+								p.resolveProposal(pr.ID, "accept", snap.activeRealmID)
+							})
+							braunBtn(pal, "prop-ed-"+pr.ID, "edit", "编辑", toneNeutral, 26).OnClick(func() {
 								p.editPropID = pr.ID
 								p.editPropTitle = pr.Title
 								p.editPropSummary = pr.Summary
-							}
-							if braunBtn(c, pal, "prop-dis-"+pr.ID, "x", "略过", toneGhost, 26).Clicked() {
-								p.resolveProposal(pr.ID, "dismiss", snap.activeRealmID, svc)
-							}
+								p.setTextVal(sigEditPropTitle, pr.Title)
+								p.setTextVal(sigEditPropSummary, pr.Summary)
+								p.bump()
+							})
+							braunBtn(pal, "prop-dis-"+pr.ID, "x", "略过", toneGhost, 26).OnClick(func() {
+								p.resolveProposal(pr.ID, "dismiss", snap.activeRealmID)
+							})
+						})
+					}
+				})
+			}
+			if len(pending) > 6 {
+				ui.Row().Key("pulse-prop-more-row").Style(style.Width(style.Fill), style.Justify(style.Center)).Children(func() {
+					if !p.pulsePropShowAll {
+						braunBtn(pal, "pulse-prop-expand", "chevron-down", fmt.Sprintf("展开全部待审（剩余 %d 条）", len(pending)-6), toneGhost, 26).OnClick(func() {
+							p.pulsePropShowAll = true
+							p.bump()
+						})
+					} else {
+						braunBtn(pal, "pulse-prop-collapse", "", "收起", toneGhost, 26).OnClick(func() {
+							p.pulsePropShowAll = false
+							p.bump()
 						})
 					}
 				})
@@ -937,7 +986,7 @@ func (p *Page) renderPulseProposalsCard(c *ui.Context, pal theme.Palette, snap p
 	})
 }
 
-func (p *Page) renderPulseScheduleRadarCard(c *ui.Context, pal theme.Palette, snap pageSnapshot) {
+func (p *Page) renderPulseScheduleRadarCard(pal theme.Palette, snap pageSnapshot) {
 	// Merge live scheduleRadar items + overview.CrossRealmConflicts deduplicated (1:1 PulseSpace.tsx)
 	seen := make(map[string]struct{})
 	var hints []api.NoosphereScheduleHint
@@ -955,29 +1004,29 @@ func (p *Page) renderPulseScheduleRadarCard(c *ui.Context, pal theme.Palette, sn
 	appendHints(snap.scheduleRadar.Items)
 	appendHints(snap.overview.CrossRealmConflicts)
 
-	braunCard(c, pal, "pulse-radar-card", func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, "跨域日程防冲突").FontSize(15).FontWeight(700).TextColor(pal.Ink).Grow(1).SingleLine()
-			ui.Text(c, "仅同步时间与标题").FontSize(11.5).TextColor(pal.Subtle).SingleLine()
+	braunCard(pal, "pulse-radar-card", func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+			ui.Text("跨域日程防冲突").Style(style.FontSize(15), style.FontWeight(700), style.TextColor(pal.Ink), style.Grow(1), style.SingleLine(true))
+			ui.Text("仅同步时间与标题").Style(style.FontSize(11.5), style.TextColor(pal.Subtle), style.SingleLine(true))
 		})
 
 		if len(hints) == 0 {
-			ui.Box(c).
-				FillWidth().
-				Padding(12, 14).
-				Radius(9).
-				Background(pal.WellBg).
-				Border(1, pal.Border).
+			ui.Box().
+				Style(style.Width(style.Fill), style.Padding(12, 14), style.Radius(9), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 				Children(func() {
-					ui.Text(c, "未来 14 天内各领域暂无时间冲突安排。").FontSize(12).TextColor(pal.Subtle)
+					ui.Text("未来 14 天内各领域暂无时间冲突安排。").Style(style.FontSize(12), style.TextColor(pal.Subtle))
 				})
 			return
 		}
 
+		radarLimit := 6
+		if p.pulseRadarShowAll {
+			radarLimit = len(hints)
+		}
 		// Clean compact single-line rows matching Web PulseSpace.tsx (Image 1)
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 			for i, h := range hints {
-				if i >= 6 {
+				if i >= radarLimit {
 					break
 				}
 				dKey := firstNonEmpty(h.ScheduledDate, h.DateLabel)
@@ -1001,104 +1050,126 @@ func (p *Page) renderPulseScheduleRadarCard(c *ui.Context, pal theme.Palette, sn
 					dotCol = pal.Amber
 				}
 
-				ui.Row(c.Key(fmt.Sprintf("radar-item-%d", i))).
-					FillWidth().
-					Padding(5, 4).
-					Gap(8).
-					AlignItems(ui.Center).
+				ui.Row().Key(fmt.Sprintf("radar-item-%d", i)).
+					Style(style.Width(style.Fill), style.Padding(5, 4), style.Gap(8), style.Align(style.Center)).
 					Children(func() {
-						theme.StatusDot(c, dotCol, 6)
+						theme.StatusDot(dotCol, 6)
 						if rn := strings.TrimSpace(h.RealmName); rn != "" {
-							ui.Text(c, rn).FontSize(11.5).FontWeight(600).TextColor(pal.Muted).SingleLine().Shrink(0)
+							ui.Text(rn).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Muted), style.SingleLine(true), style.NoShrink(true))
 						}
-						ui.Text(c, h.Title).FontSize(12.2).FontWeight(540).TextColor(pal.Ink).Grow(1).SingleLine().Ellipsis("…")
+						ui.Text(h.Title).Style(style.FontSize(12.2), style.FontWeight(540), style.TextColor(pal.Ink), style.Grow(1), style.SingleLine(true), style.Ellipsis("…"))
 						if dateStr != "" {
-							ui.Text(c, dateStr).Font("monospace").FontSize(11).TextColor(pal.Subtle).SingleLine().Shrink(0)
+							ui.Text(dateStr).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Subtle), style.SingleLine(true), style.NoShrink(true))
 						}
 					})
+			}
+			if len(hints) > 6 {
+				ui.Row().Key("pulse-radar-more-row").Style(style.Width(style.Fill), style.Justify(style.Center)).Children(func() {
+					if !p.pulseRadarShowAll {
+						braunBtn(pal, "pulse-radar-expand", "chevron-down", fmt.Sprintf("展开全部日程（剩余 %d 条）", len(hints)-6), toneGhost, 24).OnClick(func() {
+							p.pulseRadarShowAll = true
+							p.bump()
+						})
+					} else {
+						braunBtn(pal, "pulse-radar-collapse", "", "收起", toneGhost, 24).OnClick(func() {
+							p.pulseRadarShowAll = false
+							p.bump()
+						})
+					}
+				})
 			}
 		})
 	})
 }
 
-func (p *Page) renderPulseMirrorCard(c *ui.Context, pal theme.Palette, snap pageSnapshot, svc ui.Services) {
-	braunCard(c, pal, "pulse-mirror-card", func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, "快速推演").FontSize(14.5).FontWeight(700).TextColor(pal.Ink).SingleLine()
-				ui.Text(c, "按你的红线原则与历史经验给出即时镜面回应").FontSize(11.5).TextColor(pal.Muted).SingleLine()
+func (p *Page) renderPulseMirrorCard(pal theme.Palette, snap pageSnapshot) {
+	braunCard(pal, "pulse-mirror-card", func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+				ui.Text("快速推演").Style(style.FontSize(14.5), style.FontWeight(700), style.TextColor(pal.Ink), style.SingleLine(true))
+				ui.Text("按你的红线原则与历史经验给出即时镜面回应").Style(style.FontSize(11.5), style.TextColor(pal.Muted), style.SingleLine(true))
 			})
-			if braunBtn(c, pal, "pulse-open-council", "compass", "多视角推演 →", toneGhost, 26).Clicked() {
-				if strings.TrimSpace(p.mirrorPromptBuf) != "" {
-					p.councilPromptBuf = p.mirrorPromptBuf
+			braunBtn(pal, "pulse-open-council", "compass", "多视角推演 →", toneGhost, 26).OnClick(func() {
+				if prompt := strings.TrimSpace(p.textVal(sigMirrorPrompt)); prompt != "" {
+					p.councilPromptBuf = prompt
+					p.setTextVal(sigCouncilPrompt, prompt)
 				}
 				p.councilSubMode = "council"
+				p.bump()
 				p.SetTab(state.NoosphereTabCouncil)
-			}
+			})
 		})
 
 		chips := []string{
 			"梳理本周最需要守住的 1 条边界与优先事项",
 			"评估当前待交付承诺中哪项风险最高",
 		}
-		ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Wrap(true)).Children(func() {
 			for idx, ch := range chips {
 				ch := ch
-				chipBtn := ui.ButtonBase(c.Key(fmt.Sprintf("mirror-chip-%d", idx))).
-					Padding(4, 9).
-					Radius(99).
-					Background(pal.WellBg).
-					Border(1, pal.Border).
-					Cursor(ui.CursorPointer).
+				chipBtn := ui.ButtonBase().Key(fmt.Sprintf("mirror-chip-%d", idx)).
+					Style(
+						style.Padding(4, 9),
+						style.Radius(99),
+						style.Background(pal.WellBg),
+						style.BorderWidth(1),
+						style.BorderColor(pal.Border),
+						style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)),
+						style.Cursor(style.CursorPointer),
+					).
 					Label(ch)
-				if chipBtn.Hovered() {
-					chipBtn.Background(pal.CardHover).Border(1, pal.BorderStrong)
-				}
 				chipBtn.Children(func() {
-					ui.Text(c, ch).FontSize(11).TextColor(pal.Muted).SingleLine()
+					ui.Text(ch).Style(style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true))
 				})
-				if chipBtn.Clicked() {
+				chipBtn.OnClick(func() {
 					p.mirrorPromptBuf = ch
-				}
+					p.setTextVal(sigMirrorPrompt, ch)
+				})
 			}
 		})
 
-		braunTextArea(c, pal, "pulse-mirror-prompt", &p.mirrorPromptBuf, "输入你正在权衡的问题或场景…", 58)
+		braunTextArea(pal, "pulse-mirror-prompt", p.textSig(sigMirrorPrompt), "输入你正在权衡的问题或场景…", 58)
 
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-			if braunFilterPill(c, pal, "mirror-mode-local", "本地原则推演", p.mirrorMode != "llm").Clicked() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+			braunFilterPill(pal, "mirror-mode-local", "本地原则推演", p.mirrorMode != "llm").OnClick(func() {
 				p.mirrorMode = "local"
-			}
-			if braunFilterPill(c, pal, "mirror-mode-llm", "深度模型推演", p.mirrorMode == "llm").Clicked() {
+				p.bump()
+			})
+			braunFilterPill(pal, "mirror-mode-llm", "深度模型推演", p.mirrorMode == "llm").OnClick(func() {
 				p.mirrorMode = "llm"
-			}
-			ui.Box(c).Grow(1)
+				p.bump()
+			})
+			ui.Box().Style(style.Grow(1))
 			runLbl := "按原则推演"
 			if snap.busyAction == "mirror" {
 				runLbl = "推演中…"
 			}
-			if braunBtn(c, pal, "pulse-mirror-run", "sparkles", runLbl, tonePrimary, 30).Clicked() && snap.busyAction == "" && strings.TrimSpace(p.mirrorPromptBuf) != "" {
+			braunBtn(pal, "pulse-mirror-run", "sparkles", runLbl, tonePrimary, 30).OnClick(func() {
+				prompt := strings.TrimSpace(p.textVal(sigMirrorPrompt))
+				if snap.busyAction != "" || prompt == "" {
+					return
+				}
 				p.runMirror(api.NoosphereMirrorRequest{
 					RealmID: snap.activeRealmID,
-					Prompt:  strings.TrimSpace(p.mirrorPromptBuf),
+					Prompt:  prompt,
 					Mode:    p.mirrorMode,
-				}, svc)
-			}
+				})
+			})
 		})
 
 		if snap.mirrorResult != nil && strings.TrimSpace(snap.mirrorResult.Answer) != "" {
-			braunSubCard(c, pal, "pulse-mirror-ans", func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-					braunTag(c, "镜面结论", nooGold(pal), nooGoldSoft(pal))
+			braunSubCard(pal, "pulse-mirror-ans", func() {
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+					braunTag("镜面结论", nooGold(pal), nooGoldSoft(pal))
 					if snap.mirrorResult.Model != "" {
-						braunMonoBadge(c, snap.mirrorResult.Model, pal.Subtle, pal.WellBg)
+						braunMonoBadge(snap.mirrorResult.Model, pal.Subtle, pal.WellBg)
 					}
-					ui.Box(c).Grow(1)
-					if braunBtn(c, pal, "mirror-copy-ans", "copy", "复制", toneGhost, 24).Clicked() {
-						copyWithToast(c, p.store, snap.mirrorResult.Answer, "推演结论")
-					}
+					ui.Box().Style(style.Grow(1))
+					braunBtn(pal, "mirror-copy-ans", "copy", "复制", toneGhost, 24).OnClick(func() {
+						copyWithToast(p.store, snap.mirrorResult.Answer, "推演结论")
+					})
 				})
-				markdown.View(c, snap.mirrorResult.Answer, &p.mdOpts).FillWidth()
+				markdown.View(snap.mirrorResult.Answer, &p.mdOpts).Style(style.Width(style.Fill))
 			})
 		}
 	})
@@ -1106,14 +1177,17 @@ func (p *Page) renderPulseMirrorCard(c *ui.Context, pal theme.Palette, snap page
 
 // --- Async Pulse Actions ---
 
-func (p *Page) resolveLoopWithDraft(req api.NoosphereResolveLoopRequest, svc ui.Services) {
+func (p *Page) resolveLoopWithDraft(req api.NoosphereResolveLoopRequest) {
 	if !canFetchClient(p.client) {
 		p.mu.Lock()
+		if p.pulseNudgeDrafts == nil {
+			p.pulseNudgeDrafts = make(map[string]string)
+		}
 		if req.Action == "draft_nudge" {
 			p.pulseNudgeDrafts[req.LoopID] = "你好，跟进一下这项承诺的最新进展，麻烦同步预计完成时间，谢谢！"
 		}
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -1124,11 +1198,14 @@ func (p *Page) resolveLoopWithDraft(req api.NoosphereResolveLoopRequest, svc ui.
 			if p.store != nil {
 				p.store.PushToast("处理承诺失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		if res.DraftNudge != "" {
 			p.mu.Lock()
+			if p.pulseNudgeDrafts == nil {
+				p.pulseNudgeDrafts = make(map[string]string)
+			}
 			p.pulseNudgeDrafts[req.LoopID] = res.DraftNudge
 			p.mu.Unlock()
 		}
@@ -1145,16 +1222,16 @@ func (p *Page) resolveLoopWithDraft(req api.NoosphereResolveLoopRequest, svc ui.
 			}
 			p.store.PushToast(msg, state.ToastSuccess, 2500*time.Millisecond)
 		}
-		p.loadOverview(req.RealmID, svc)
+		p.loadOverview(p.currentActiveRealmID())
 	}()
 }
 
-func (p *Page) saveIdentity(id api.NoosphereIdentity, svc ui.Services) {
+func (p *Page) saveIdentity(id api.NoosphereIdentity) {
 	if !canFetchClient(p.client) {
 		p.mu.Lock()
 		p.overview.Identity = id
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -1165,7 +1242,7 @@ func (p *Page) saveIdentity(id api.NoosphereIdentity, svc ui.Services) {
 			if p.store != nil {
 				p.store.PushToast("保存个人画像失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
@@ -1174,19 +1251,27 @@ func (p *Page) saveIdentity(id api.NoosphereIdentity, svc ui.Services) {
 		if p.store != nil {
 			p.store.PushToast("已更新个人画像", state.ToastSuccess, 2*time.Second)
 		}
-		p.notifyUI(svc)
+		p.notifyUI()
 	}()
 }
 
-func (p *Page) resolveProposal(id, action, realmID string, svc ui.Services) {
-	p.resolveProposalWithOverrides(id, action, nil, realmID, svc)
+func (p *Page) resolveProposal(id, action, realmID string) {
+	p.resolveProposalWithOverrides(id, action, nil, realmID)
 }
 
-func (p *Page) resolveProposalWithOverrides(id, action string, overrides map[string]any, realmID string, svc ui.Services) {
+func (p *Page) resolveProposalWithOverrides(id, action string, overrides map[string]any, realmID string) {
 	if !canFetchClient(p.client) {
 		p.mu.Lock()
 		for i := range p.overview.Proposals {
 			if p.overview.Proposals[i].ID == id {
+				if overrides != nil {
+					if t, ok := overrides["title"].(string); ok && strings.TrimSpace(t) != "" {
+						p.overview.Proposals[i].Title = strings.TrimSpace(t)
+					}
+					if sum, ok := overrides["summary"].(string); ok && strings.TrimSpace(sum) != "" {
+						p.overview.Proposals[i].Summary = strings.TrimSpace(sum)
+					}
+				}
 				if action == "accept" {
 					p.overview.Proposals[i].Status = "accepted"
 				} else {
@@ -1195,7 +1280,7 @@ func (p *Page) resolveProposalWithOverrides(id, action string, overrides map[str
 			}
 		}
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -1206,7 +1291,7 @@ func (p *Page) resolveProposalWithOverrides(id, action string, overrides map[str
 			if p.store != nil {
 				p.store.PushToast("处理待确认记忆失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
@@ -1223,11 +1308,11 @@ func (p *Page) resolveProposalWithOverrides(id, action string, overrides map[str
 			}
 			p.store.PushToast(label, state.ToastSuccess, 2*time.Second)
 		}
-		p.loadOverview(realmID, svc)
+		p.loadOverview(p.currentActiveRealmID())
 	}()
 }
 
-func (p *Page) batchResolveProposals(realmID, action string, svc ui.Services) {
+func (p *Page) batchResolveProposals(realmID, action string) {
 	if !canFetchClient(p.client) {
 		p.mu.Lock()
 		for i := range p.overview.Proposals {
@@ -1240,7 +1325,7 @@ func (p *Page) batchResolveProposals(realmID, action string, svc ui.Services) {
 			}
 		}
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -1251,17 +1336,17 @@ func (p *Page) batchResolveProposals(realmID, action string, svc ui.Services) {
 			if p.store != nil {
 				p.store.PushToast("批量处理失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		if p.store != nil {
 			p.store.PushToast(fmt.Sprintf("已批量处理 %d 条待确认记忆", n), state.ToastSuccess, 2500*time.Millisecond)
 		}
-		p.loadOverview(realmID, svc)
+		p.loadOverview(p.currentActiveRealmID())
 	}()
 }
 
-func (p *Page) captureMemory(req api.NoosphereCaptureRequest, svc ui.Services) {
+func (p *Page) captureMemory(req api.NoosphereCaptureRequest) {
 	if !canFetchClient(p.client) {
 		p.mu.Lock()
 		p.overview.Memories = append([]api.NoosphereMemory{{
@@ -1274,7 +1359,7 @@ func (p *Page) captureMemory(req api.NoosphereCaptureRequest, svc ui.Services) {
 		}}, p.overview.Memories...)
 		p.clearCaptureForm = true
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -1285,7 +1370,7 @@ func (p *Page) captureMemory(req api.NoosphereCaptureRequest, svc ui.Services) {
 			if p.store != nil {
 				p.store.PushToast("记录记忆失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
@@ -1295,19 +1380,20 @@ func (p *Page) captureMemory(req api.NoosphereCaptureRequest, svc ui.Services) {
 		if p.store != nil {
 			p.store.PushToast("已记入识海", state.ToastSuccess, 2*time.Second)
 		}
-		p.loadOverview(req.RealmID, svc)
+		p.loadOverview(p.currentActiveRealmID())
 	}()
 }
 
-func (p *Page) triggerAssimilate(realmID string, svc ui.Services) {
+func (p *Page) triggerAssimilate(realmID string) {
 	if !canFetchClient(p.client) {
 		return
 	}
 	p.mu.Lock()
 	p.busyAction = "assimilate"
 	p.mu.Unlock()
+	p.notifyUI()
 	go func() {
-		ctx, cancel := apiCtx()
+		ctx, cancel := aiLongCtx()
 		defer cancel()
 		res, err := p.client.AssimilateNoosphere(ctx, realmID, "", false)
 		p.mu.Lock()
@@ -1317,25 +1403,26 @@ func (p *Page) triggerAssimilate(realmID string, svc ui.Services) {
 			if p.store != nil {
 				p.store.PushToast("同步记忆失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			p.notifyUI(svc)
+			p.notifyUI()
 			return
 		}
 		if p.store != nil {
 			p.store.PushToast(fmt.Sprintf("同步完成：发现 %d 条待确认记忆", res.CreatedProposals), state.ToastSuccess, 3*time.Second)
 		}
-		p.loadOverview(realmID, svc)
+		p.loadOverview(p.currentActiveRealmID())
 	}()
 }
 
-func (p *Page) runMirror(req api.NoosphereMirrorRequest, svc ui.Services) {
+func (p *Page) runMirror(req api.NoosphereMirrorRequest) {
 	if !canFetchClient(p.client) {
 		return
 	}
 	p.mu.Lock()
 	p.busyAction = "mirror"
 	p.mu.Unlock()
+	p.notifyUI()
 	go func() {
-		ctx, cancel := apiCtx()
+		ctx, cancel := aiLongCtx()
 		defer cancel()
 		res, err := p.client.MirrorNoosphere(ctx, req)
 		p.mu.Lock()
@@ -1348,6 +1435,6 @@ func (p *Page) runMirror(req api.NoosphereMirrorRequest, svc ui.Services) {
 		if err != nil && p.store != nil {
 			p.store.PushToast("快速推演失败: "+err.Error(), state.ToastError, 3*time.Second)
 		}
-		p.notifyUI(svc)
+		p.notifyUI()
 	}()
 }

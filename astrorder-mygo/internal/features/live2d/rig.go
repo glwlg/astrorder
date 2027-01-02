@@ -9,6 +9,9 @@ import (
 	"sync"
 	"time"
 
+	_ "golang.org/x/image/webp"
+
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	live2dres "astrorder.dev/mygo/resources/live2d"
@@ -587,7 +590,8 @@ type RigOptions struct {
 
 // RenderRig renders an articulated Live2D mascot character directly onto the MyGo GPU scene graph.
 // The returned Element is PassThrough so it never intercepts clicks from a parent button/card.
-func RenderRig(c *ui.Context, opts RigOptions) ui.Element {
+func RenderRig(opts RigOptions) ui.Element {
+	c := ui.Current()
 	if c == nil {
 		return ui.Element{}
 	}
@@ -611,29 +615,15 @@ func RenderRig(c *ui.Context, opts RigOptions) ui.Element {
 		}
 	}
 
-	box := ui.Box(c).
+	box := ui.Box().
 		Key(key).
-		Size(size, size).
-		Shrink(0).
-		PassThrough()
+		Style(style.Width(size), style.Height(size), style.NoShrink(true)).
+		PassThrough(true)
 
-	// Sample pointer relative to box without stealing clicks (box is PassThrough).
-	// Skip pointer tracking when paused/scroll-suspended so moving the cursor during
-	// chat scrolling never arms flagTrackPointer full-window rebuilds.
+	// Gaze pointer target supplied explicitly via opts (box stays PassThrough so it
+	// never intercepts clicks from parent companion buttons or triggers pointer rebuilds).
 	hasPtr := opts.HasPointer
 	ptrX, ptrY := opts.PointerX, opts.PointerY
-	if !hasPtr && !opts.Paused {
-		lx, ly, over := box.PointerPosition()
-		bounds := box.LayoutBounds()
-		if over {
-			hasPtr = true
-			ptrX, ptrY = lx, ly
-		} else if bounds.W > 0 && (math.Abs(float64(lx+bounds.X)) > 0.5 || math.Abs(float64(ly+bounds.Y)) > 0.5) {
-			// Window pointer is active somewhere inside the viewport (not untouched 0,0).
-			hasPtr = true
-			ptrX, ptrY = lx, ly
-		}
-	}
 
 	actorSeed := opts.ActorKey
 	if actorSeed == "" {
@@ -885,10 +875,10 @@ func drawRig(
 			shH := max(float32(4), s*0.068*shScale)
 			shX := dst.X + (s-shW)*0.5
 			shY := shBaseY - shH*0.5
-			painter.Fill(ui.Rect{X: shX, Y: shY, W: shW, H: shH}, ui.RGBA(24, 23, 19, shAlphaOuter), shH*0.5)
+			painter.Fill(ui.Rect{X: shX, Y: shY, W: shW, H: shH}, style.RGBA(24, 23, 19, shAlphaOuter), shH*0.5)
 			inW := shW * 0.68
 			inH := shH * 0.68
-			painter.Fill(ui.Rect{X: dst.X + (s-inW)*0.5, Y: shY + (shH-inH)*0.5, W: inW, H: inH}, ui.RGBA(24, 23, 19, shAlphaInner), inH*0.5)
+			painter.Fill(ui.Rect{X: dst.X + (s-inW)*0.5, Y: shY + (shH-inH)*0.5, W: inW, H: inH}, style.RGBA(24, 23, 19, shAlphaInner), inH*0.5)
 		}
 
 		// Spring hop / squash / facing mirror / walking waddle / drag dangle transform.
@@ -903,7 +893,7 @@ func drawRig(
 		hopTx := ui.Scaling(facingScaleX*bodyScale*float32(2.0-squashScale), bodyScale*float32(squashScale)).
 			Then(ui.Rotation(float32(bodyRot))).
 			Then(ui.Translation(0, float32(hopY)*s))
-		painter.Transform(hopTx, dst.X+s*0.5, pivotY, func() {
+		painter.Transform(hopTx.Around(dst.X+s*0.5, pivotY), func() {
 			// 1. Tail (Kuro feline swish / Mochi shiba wag) — sits cleanly behind legs & torso.
 			if spec.Layers.Tail != "" {
 				if bmp := DecodeLayer(spec.Layers.Tail); bmp != nil {
@@ -929,7 +919,7 @@ func drawRig(
 					tailRot := clamp64(math.Sin(t*tailFreq)*tailAmp*ambient+upperRot*0.8+impTail, -24, 24)
 					skew := clamp64(-tailRot*0.28, -9, 9)
 					tx, ty := pivotPt(spec.Pivots.Tail)
-					painter.Transform(ui.Skewing(float32(skew), 0).Then(ui.Rotation(float32(tailRot))), tx, ty, func() {
+					painter.Transform(ui.Skewing(float32(skew), 0).Then(ui.Rotation(float32(tailRot))).Around(tx, ty), func() {
 						drawLayer(painter, bmp, dst)
 					})
 				}
@@ -939,7 +929,7 @@ func drawRig(
 			if bmp := DecodeLayer(spec.Layers.Legs); bmp != nil {
 				if legRot != 0 || legSkew != 0 {
 					lx, ly := pivotPt(spec.Pivots.Waist)
-					painter.Transform(ui.Skewing(float32(legSkew), 0).Then(ui.Rotation(float32(legRot))), lx, ly, func() {
+					painter.Transform(ui.Skewing(float32(legSkew), 0).Then(ui.Rotation(float32(legRot))).Around(lx, ly), func() {
 						drawLayer(painter, bmp, dst)
 					})
 				} else {
@@ -952,7 +942,7 @@ func drawRig(
 				if bmp := DecodeLayer(spec.Layers.Skirt); bmp != nil {
 					sx, sy := pivotPt(spec.Pivots.Skirt)
 					sk := clamp64(-skirtRot*0.65, -8, 8)
-					painter.Transform(ui.Skewing(float32(sk), 0).Then(ui.Rotation(float32(skirtRot*0.45))), sx, sy, func() {
+					painter.Transform(ui.Skewing(float32(sk), 0).Then(ui.Rotation(float32(skirtRot*0.45))).Around(sx, sy), func() {
 						drawLayer(painter, bmp, dst)
 					})
 				}
@@ -962,7 +952,7 @@ func drawRig(
 			wx, wy := pivotPt(spec.Pivots.Waist)
 			upperTx := ui.Rotation(float32(upperRot)).
 				Then(ui.Translation(0, float32(upperY)))
-			painter.Transform(upperTx, wx, wy, func() {
+			painter.Transform(upperTx.Around(wx, wy), func() {
 				// 4a. Wings (Stella angel wings & Sora messenger wings) — behind hair & jacket.
 				if spec.Layers.WingLeft != "" || spec.Layers.WingRight != "" {
 					isMessenger := spec.WingStyle == "messenger"
@@ -989,14 +979,14 @@ func drawRig(
 					if bmp := DecodeLayer(spec.Layers.WingLeft); bmp != nil {
 						px, py := pivotPt(spec.Pivots.WingL)
 						// Positive rotation lifts left wingtip upward cleanly.
-						painter.Transform(ui.Scaling(scaleX, 1).Then(ui.Rotation(float32(flap))), px, py, func() {
+						painter.Transform(ui.Scaling(scaleX, 1).Then(ui.Rotation(float32(flap))).Around(px, py), func() {
 							drawLayer(painter, bmp, dst)
 						})
 					}
 					if bmp := DecodeLayer(spec.Layers.WingRight); bmp != nil {
 						px, py := pivotPt(spec.Pivots.WingR)
 						// Negative rotation lifts right wingtip upward cleanly.
-						painter.Transform(ui.Scaling(scaleX, 1).Then(ui.Rotation(float32(-flap))), px, py, func() {
+						painter.Transform(ui.Scaling(scaleX, 1).Then(ui.Rotation(float32(-flap))).Around(px, py), func() {
 							drawLayer(painter, bmp, dst)
 						})
 					}
@@ -1011,8 +1001,8 @@ func drawRig(
 						painter.Transform(
 							ui.Skewing(float32(clamp64(-bh*0.35, -6, 6)), 0).
 								Then(ui.Rotation(float32(bh))).
-								Then(ui.Translation(bhx, float32(headY*0.42))),
-							px, py, func() {
+								Then(ui.Translation(bhx, float32(headY*0.42))).
+								Around(px, py), func() {
 								drawLayer(painter, bmp, dst)
 							},
 						)
@@ -1028,14 +1018,14 @@ func drawRig(
 					if bmp := DecodeLayer(spec.Layers.BackHairLeft); bmp != nil {
 						hl := clamp64(-headRoll*1.1+breeze+spread, -22, 26)
 						px, py := pivotPt(spec.Pivots.HairL)
-						painter.Transform(ui.Rotation(float32(hl)).Then(ui.Translation(hx, float32(headY*0.5))), px, py, func() {
+						painter.Transform(ui.Rotation(float32(hl)).Then(ui.Translation(hx, float32(headY*0.5))).Around(px, py), func() {
 							drawLayer(painter, bmp, dst)
 						})
 					}
 					if bmp := DecodeLayer(spec.Layers.BackHairRight); bmp != nil {
 						hr := clamp64(-headRoll*1.1+breeze-spread, -26, 22)
 						px, py := pivotPt(spec.Pivots.HairR)
-						painter.Transform(ui.Rotation(float32(hr)).Then(ui.Translation(hx, float32(headY*0.5))), px, py, func() {
+						painter.Transform(ui.Rotation(float32(hr)).Then(ui.Translation(hx, float32(headY*0.5))).Around(px, py), func() {
 							drawLayer(painter, bmp, dst)
 						})
 					}
@@ -1044,13 +1034,13 @@ func drawRig(
 				// 4c. Arms (pivoted cleanly behind jacket shoulder seam).
 				if bmp := DecodeLayer(spec.Layers.ArmLeft); bmp != nil {
 					px, py := pivotPt(spec.Pivots.ArmL)
-					painter.Transform(ui.Rotation(float32(armL)), px, py, func() {
+					painter.Transform(ui.Rotation(float32(armL)).Around(px, py), func() {
 						drawLayer(painter, bmp, dst)
 					})
 				}
 				if bmp := DecodeLayer(spec.Layers.ArmRight); bmp != nil {
 					px, py := pivotPt(spec.Pivots.ArmR)
-					painter.Transform(ui.Rotation(float32(armR)), px, py, func() {
+					painter.Transform(ui.Rotation(float32(armR)).Around(px, py), func() {
 						drawLayer(painter, bmp, dst)
 					})
 				}
@@ -1058,7 +1048,7 @@ func drawRig(
 				// 4d. Jacket / torso with subtle breathing scale.
 				if bmp := DecodeLayer(spec.Layers.Jacket); bmp != nil {
 					px, py := pivotPt(spec.Pivots.Jacket)
-					painter.Transform(ui.Scaling(1, float32(chestScaleY)), px, py, func() {
+					painter.Transform(ui.Scaling(1, float32(chestScaleY)).Around(px, py), func() {
 						drawLayer(painter, bmp, dst)
 					})
 				}
@@ -1071,7 +1061,7 @@ func drawRig(
 							antRot := clamp64(-headRoll*1.1+math.Sin(t*3.1)*6.0*ambient-impHeadRoll*0.9, -28, 28)
 							if math.Abs(antRot) > 0.01 {
 								px, py := pivotPt(spec.Pivots.Antenna)
-								painter.Transform(ui.Rotation(float32(antRot)), px, py, func() {
+								painter.Transform(ui.Rotation(float32(antRot)).Around(px, py), func() {
 									drawLayer(painter, bmp, dst)
 								})
 							} else {
@@ -1108,7 +1098,7 @@ func drawRig(
 						if bmp := DecodeLayer(spec.Layers.EarLeft); bmp != nil {
 							if math.Abs(earLRot) > 0.01 {
 								px, py := pivotPt(spec.Pivots.EarL)
-								painter.Transform(ui.Rotation(float32(earLRot)), px, py, func() {
+								painter.Transform(ui.Rotation(float32(earLRot)).Around(px, py), func() {
 									drawLayer(painter, bmp, dst)
 								})
 							} else {
@@ -1118,7 +1108,7 @@ func drawRig(
 						if bmp := DecodeLayer(spec.Layers.EarRight); bmp != nil {
 							if math.Abs(earRRot) > 0.01 {
 								px, py := pivotPt(spec.Pivots.EarR)
-								painter.Transform(ui.Rotation(float32(earRRot)), px, py, func() {
+								painter.Transform(ui.Rotation(float32(earRRot)).Around(px, py), func() {
 									drawLayer(painter, bmp, dst)
 								})
 							} else {
@@ -1204,17 +1194,23 @@ func drawRig(
 				}
 				if math.Abs(headYaw) > 0.01 || math.Abs(headPitch) > 0.01 {
 					nx, ny := pivotPt(spec.Pivots.Neck)
-					headTx := ui.RotationY(float32(headYaw)).
-						Then(ui.RotationX(float32(headPitch))).
-						Then(ui.Perspective(520)).
+					// Gentle 2.5D affine head turn approximation (foreshortening + subtle skew) for 2D ui.Matrix painting.
+					yawRad := headYaw * math.Pi / 180.0
+					pitchRad := headPitch * math.Pi / 180.0
+					sx := float32(clamp64(math.Cos(yawRad), 0.88, 1.0))
+					sy := float32(clamp64(math.Cos(pitchRad), 0.90, 1.0))
+					skewX := float32(clamp64(headYaw*0.18, -4.5, 4.5))
+					skewY := float32(clamp64(-headPitch*0.14, -3.5, 3.5))
+					headTx := ui.Scaling(sx, sy).
+						Then(ui.Skewing(skewX, skewY)).
 						Then(ui.Rotation(float32(headRoll))).
 						Then(ui.Translation(float32(headX), float32(headY)))
-					painter.Transform(headTx, nx, ny, drawHead)
+					painter.Transform(headTx.Around(nx, ny), drawHead)
 				} else if math.Abs(headRoll) > 0.01 || math.Abs(headX) > 0.01 || math.Abs(headY) > 0.01 {
 					nx, ny := pivotPt(spec.Pivots.Neck)
 					headTx := ui.Rotation(float32(headRoll)).
 						Then(ui.Translation(float32(headX), float32(headY)))
-					painter.Transform(headTx, nx, ny, drawHead)
+					painter.Transform(headTx.Around(nx, ny), drawHead)
 				} else {
 					drawHead()
 				}
@@ -1224,7 +1220,7 @@ func drawRig(
 					if bmp := DecodeLayer(spec.Layers.VFXWorking); bmp != nil {
 						holoFloat := float32(math.Sin(t*3.1)*0.016*ambient) * s
 						holoX := float32(-headX * 0.42)
-						painter.Transform(ui.Translation(holoX, holoFloat), dst.X+s*0.5, dst.Y+s*0.56, func() {
+						painter.Transform(ui.Translation(holoX, holoFloat).Around(dst.X+s*0.5, dst.Y+s*0.56), func() {
 							drawLayer(painter, bmp, dst)
 						})
 					}
@@ -1233,7 +1229,7 @@ func drawRig(
 					if bmp := DecodeLayer(spec.Layers.VFXHappy); bmp != nil {
 						orbRot := float32(math.Sin(t*2.4) * 6.5 * ambient)
 						orbScale := float32(1.0 + math.Sin(t*4.0)*0.042*ambient)
-						painter.Transform(ui.Scaling(orbScale, orbScale).Then(ui.Rotation(orbRot)), dst.X+s*0.5, dst.Y+s*0.32, func() {
+						painter.Transform(ui.Scaling(orbScale, orbScale).Then(ui.Rotation(orbRot)).Around(dst.X+s*0.5, dst.Y+s*0.32), func() {
 							drawLayer(painter, bmp, dst)
 						})
 					}
@@ -1249,13 +1245,13 @@ func drawRig(
 			bx, by := pivotPt(spec.Pivots.BustOrigin)
 			bustTx := ui.Scaling(spec.Pivots.BustScale, spec.Pivots.BustScale).
 				Then(ui.Translation(0, spec.Pivots.BustY*s))
-			painter.Transform(bustTx, bx, by, drawLayers)
+			painter.Transform(bustTx.Around(bx, by), drawLayers)
 		})
 		return
 	}
 
 	// FramingFull: slight 1.04 optical showcase fill matching CSS .l2d-viewport.
-	painter.Transform(ui.Scaling(1.04, 1.04), dst.X+s*0.5, dst.Y+s*0.52, drawLayers)
+	painter.Transform(ui.Scaling(1.04, 1.04).Around(dst.X+s*0.5, dst.Y+s*0.52), drawLayers)
 }
 
 func drawLayer(painter *ui.Painter, bmp *ui.Bitmap, dst ui.Rect) {

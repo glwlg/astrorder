@@ -7,12 +7,67 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
 	"astrorder.dev/mygo/internal/api"
+	"astrorder.dev/mygo/internal/bridge"
 	"astrorder.dev/mygo/internal/state"
 	"astrorder.dev/mygo/internal/theme"
+)
+
+// Stable UI-thread text input signal keys for Page forms.
+const (
+	sigNewRealmName          = "new-realm-name"
+	sigNewRealmDesc          = "new-realm-desc"
+	sigIDName                = "id-name"
+	sigIDOwner               = "id-owner"
+	sigIDRole                = "id-role"
+	sigIDTagline             = "id-tagline"
+	sigIDBio                 = "id-bio"
+	sigIDVoice               = "id-voice"
+	sigCapTitle              = "cap-title"
+	sigCapContent            = "cap-content"
+	sigCapDate               = "cap-date"
+	sigEditPropTitle         = "edit-prop-title"
+	sigEditPropSummary       = "edit-prop-summary"
+	sigMirrorPrompt          = "mirror-prompt"
+	sigConstSearch           = "const-search"
+	sigNewEntName            = "new-ent-name"
+	sigNewEntSummary         = "new-ent-summary"
+	sigEditEntSummary        = "edit-ent-summary"
+	sigNewRelLabel           = "new-rel-label"
+	sigCodexSearch           = "codex-search"
+	sigPrTitle               = "pr-title"
+	sigPrStatement           = "pr-statement"
+	sigPrRationale           = "pr-rationale"
+	sigCodexMemTitle         = "codex-mem-title"
+	sigCodexMemContent       = "codex-mem-content"
+	sigKnTitle               = "kn-title"
+	sigKnSummary             = "kn-summary"
+	sigKnContent             = "kn-content"
+	sigNewMountLabel         = "new-mount-label"
+	sigNewMountPlaybookHint  = "new-mount-playbook-hint"
+	sigSelfReplyText         = "self-reply-text"
+	sigFlowTopic             = "flow-topic"
+	sigTravelDest            = "travel-dest"
+	sigStudyTryInput         = "study-try-input"
+	sigSelfDailyLimit        = "self-daily-limit"
+	sigSelfNewHostedModel    = "self-new-hosted-model"
+	sigSelfInboxReplyDraft   = "self-inbox-reply-draft"
+	sigSelfInboxFeedbackText = "self-inbox-feedback-text"
+	sigBriefingTopic         = "briefing-topic"
+	sigCouncilPrompt         = "council-prompt"
+	sigGWTargetName          = "gw-target-name"
+	sigGWIntent              = "gw-intent"
+	sigDecTitle              = "dec-title"
+	sigDecVerdict            = "dec-verdict"
+	sigDecStance             = "dec-stance"
+	sigCalibrateLesson       = "calibrate-lesson"
+	sigPFTitle               = "pf-title"
+	sigPFSummary             = "pf-summary"
+	sigPFProject             = "pf-project"
 )
 
 // PageCallbacks routes session jumps and chat-return actions from Noosphere Page to the host shell.
@@ -29,6 +84,10 @@ type Page struct {
 	store  *state.Store
 	client *api.Client
 	cb     PageCallbacks
+	rev    *state.LocalRev
+
+	// UI-thread signal registry for form text inputs (created lazily with OwnedWrite).
+	textSigs map[string]*ui.Signal[string]
 
 	// Sequence counters for dropping stale async loads.
 	overviewSeq  atomic.Uint64
@@ -55,10 +114,11 @@ type Page struct {
 	loadedRealmCodex     string
 	loadedRealmSelf      string
 	loadedRealmCouncil   string
-	loadedRealmPreFlight string
-	initialConciergeDone bool
-	realmUserChosen      bool
-	lastEventRefreshAt   time.Time
+	loadedRealmPreFlight   string
+	initialConciergeDone   bool
+	realmUserChosen        bool
+	lastEventRefreshAt     time.Time
+	lastEventRefreshByKind map[string]time.Time
 
 	overview      api.NoosphereOverview
 	scheduleRadar api.NoosphereScheduleRadarResponse
@@ -130,10 +190,11 @@ type Page struct {
 	clearBriefingForm  bool
 	clearCouncilForm   bool
 	clearPreFlightForm bool
-	clearRealmForm     bool
-	clearFlowTopicForm bool
-	pendingSelectEntID string
-	pendingCouncilID   string
+	clearRealmForm          bool
+	clearFlowTopicForm      bool
+	pendingSelectEntID      string
+	pendingClearSelectEntID string
+	pendingCouncilID        string
 
 	// --- UI-thread-only interactive form & view state ---
 	mdOpts markdown.Options
@@ -157,6 +218,10 @@ type Page struct {
 	pulseNudgeDrafts    map[string]string
 	pulseDecisionFilter string // pending | all
 	pulseBriefIndex     int
+	pulseLoopShowAll    bool
+	pulsePropShowAll    bool
+	pulseRadarShowAll   bool
+	pulseDecLimit       int
 
 	capTitleBuf   string
 	capKind       string
@@ -205,31 +270,37 @@ type Page struct {
 	newRelFromID    string
 	newRelToID      string
 	newRelLabel     string
+	newRelRealmID   string
 
 	// Codex forms & filters
-	codexSection       string // all | core | knowledge | mounts
-	codexSearch        string
-	codexPrCatFilter   string // all | redline | heuristic | boundary | voice | value
-	codexMemKindFilter string // all | decision | insight | event | milestone | commitment | preference
-	codexKnKindFilter  string // all | experience | pattern | guide | project_rule | reference
-	showAddPrinciple   bool
-	editPrincipleID    string
-	prTitleBuf         string
-	prStatementBuf     string
-	prCategoryBuf      string
-	prRationaleBuf     string
-	showAddCodexMem    bool
-	editMemID          string
-	codexMemTitleBuf   string
-	codexMemKindBuf    string
-	codexMemContentBuf string
-	showAddKnowledge   bool
-	editKnowledgeID    string
-	knExpandedID       string
-	knTitleBuf         string
-	knKindBuf          string
-	knSummaryBuf       string
-	knContentBuf       string
+	codexSection         string // all | core | knowledge | mounts
+	codexSearch          string
+	codexPrCatFilter     string // all | redline | heuristic | boundary | voice | value
+	codexMemKindFilter   string // all | decision | insight | event | milestone | commitment | preference
+	codexKnKindFilter    string // all | experience | pattern | guide | project_rule | reference
+	codexMemLimit        int
+	showAddPrinciple     bool
+	editPrincipleID      string
+	editPrincipleOrig    *api.NoospherePrinciple
+	prScopeUniversal     bool
+	prTitleBuf           string
+	prStatementBuf       string
+	prCategoryBuf        string
+	prRationaleBuf       string
+	showAddCodexMem      bool
+	editMemID            string
+	editMemOrig          *api.NoosphereMemory
+	codexMemTitleBuf     string
+	codexMemKindBuf      string
+	codexMemContentBuf   string
+	showAddKnowledge     bool
+	editKnowledgeID      string
+	editKnowledgeOrig    *api.NoosphereKnowledgeItem
+	knExpandedID         string
+	knTitleBuf           string
+	knKindBuf            string
+	knSummaryBuf         string
+	knContentBuf         string
 	showAddMount         bool
 	newMountConnID       string
 	newMountLabelBuf     string
@@ -296,6 +367,7 @@ type Page struct {
 	councilPromptBuf     string
 	councilSelectedRunID string
 	councilReviewDays    int
+	councilAllowExternal bool
 
 	gwTargetEntID string
 	gwTargetName  string
@@ -332,72 +404,125 @@ type Page struct {
 
 // NewPage constructs a complete Noosphere Unified Home page bound to store, client, and callbacks.
 func NewPage(store *state.Store, client *api.Client, cb PageCallbacks) *Page {
-	return &Page{
-		store:               store,
-		client:              client,
-		cb:                  cb,
-		pulseLoopTab:        "owed_to_me",
-		pulseNudgeDrafts:    make(map[string]string),
-		pulseDecisionFilter: "pending",
-		capKind:             "insight",
-		mirrorMode:          "local",
-		constView3D:         true,
-		constZoom:           1.0,
-		constYaw:            0.24,
-		constPitch:          -0.34,
-		constHiddenLayer:    make(map[string]bool),
-		newEntKind:          "project",
-		codexSection:        "all",
-		codexPrCatFilter:    "all",
-		codexMemKindFilter:  "all",
-		codexKnKindFilter:   "all",
-		prCategoryBuf:       "heuristic",
-		codexMemKindBuf:     "insight",
-		knKindBuf:           "experience",
-		newMountAutonomy:    "L2",
-		newMountResourceID:  "*",
-		newMountTier:        "fast",
-		newMountAutoMode:    "manual",
-		newMountMinConfPct:  90,
-		newMountNotifyIM:    true,
-		selfSection:             "flow",
-		selfMsgFilter:           "all",
-		flowHoursBuf:            "24",
-		selfDailyLimitBuf:       "6",
-		selfImages:              make(map[string]*selfCachedImg),
-		selfStudyCache:          make(map[string]api.NoosphereStudyArtifact),
-		selfStudyRaw:            make(map[string][]byte),
-		selfStudyErr:            make(map[string]string),
-		selfStudyLoading:        make(map[string]bool),
-		selfAgentModels:         make(map[string][]api.ModelChoice),
-		selfAgentModelsLoading:  make(map[string]bool),
-		flowResearchOpen:        make(map[string]bool),
-		flowResearchQuery:       make(map[string]string),
-		flowResearchPage:        make(map[string]string),
-		flowFeedbackOpen:        make(map[string]bool),
-		flowFeedbackText:        make(map[string]string),
-		flowRunsOpen:            make(map[string]bool),
-		studyRefOpen:            make(map[string]bool),
-		loopFilter:              "all",
-		briefingKind:        "morning",
-		councilSubMode:      "council",
-		councilReviewDays:   14,
-		gwRole:              "auto",
-		gwChannel:           "wechat",
-		decFilter:           "all",
-		decReviewDays:       14,
-		pfStatusFilter:      "all",
-		pfAutonomyBuf:       "L2",
-		pfNoteByID:          make(map[string]string),
-		pfExpandedDetail:    make(map[string]bool),
-		pfUserInputByID:     make(map[string]string),
-		pfFormValuesByID:    make(map[string]map[string]string),
-		pfReasonOpenByID:    make(map[string]bool),
-		pfDeferOpenByID:     make(map[string]bool),
-		pfDeferReasonByID:   make(map[string]string),
-		pfBusyByID:          make(map[string]string),
-		pfErrByID:           make(map[string]string),
+	p := &Page{
+		store:                  store,
+		client:                 client,
+		cb:                     cb,
+		rev:                    state.NewLocalRev(),
+		textSigs:               make(map[string]*ui.Signal[string]),
+		pulseLoopTab:           "owed_to_me",
+		pulseNudgeDrafts:       make(map[string]string),
+		pulseDecisionFilter:    "pending",
+		capKind:                "insight",
+		mirrorMode:             "local",
+		constView3D:            true,
+		constZoom:              1.0,
+		constYaw:               0.24,
+		constPitch:             -0.34,
+		constHiddenLayer:       make(map[string]bool),
+		newEntKind:             "project",
+		codexSection:           "all",
+		codexPrCatFilter:       "all",
+		codexMemKindFilter:     "all",
+		codexKnKindFilter:      "all",
+		prCategoryBuf:          "heuristic",
+		codexMemKindBuf:        "insight",
+		knKindBuf:              "experience",
+		newMountAutonomy:       "L2",
+		newMountResourceID:     "*",
+		newMountTier:           "fast",
+		newMountAutoMode:       "manual",
+		newMountMinConfPct:     90,
+		newMountNotifyIM:       true,
+		selfSection:            "flow",
+		selfMsgFilter:          "all",
+		flowHoursBuf:           "24",
+		selfDailyLimitBuf:      "6",
+		selfImages:             make(map[string]*selfCachedImg),
+		selfStudyCache:         make(map[string]api.NoosphereStudyArtifact),
+		selfStudyRaw:           make(map[string][]byte),
+		selfStudyErr:           make(map[string]string),
+		selfStudyLoading:       make(map[string]bool),
+		selfAgentModels:        make(map[string][]api.ModelChoice),
+		selfAgentModelsLoading: make(map[string]bool),
+		flowResearchOpen:       make(map[string]bool),
+		flowResearchQuery:      make(map[string]string),
+		flowResearchPage:       make(map[string]string),
+		flowFeedbackOpen:       make(map[string]bool),
+		flowFeedbackText:       make(map[string]string),
+		flowRunsOpen:           make(map[string]bool),
+		studyRefOpen:           make(map[string]bool),
+		loopFilter:             "all",
+		briefingKind:           "morning",
+		councilSubMode:         "council",
+		councilReviewDays:      14,
+		gwRole:                 "auto",
+		gwChannel:              "wechat",
+		decFilter:              "all",
+		decReviewDays:          14,
+		pfStatusFilter:         "all",
+		pfAutonomyBuf:          "L2",
+		pfNoteByID:             make(map[string]string),
+		pfExpandedDetail:       make(map[string]bool),
+		pfUserInputByID:        make(map[string]string),
+		pfFormValuesByID:       make(map[string]map[string]string),
+		pfReasonOpenByID:       make(map[string]bool),
+		pfDeferOpenByID:        make(map[string]bool),
+		pfDeferReasonByID:      make(map[string]string),
+		pfBusyByID:             make(map[string]string),
+		pfErrByID:              make(map[string]string),
 	}
+	return p
+}
+
+func (p *Page) localRev() *state.LocalRev {
+	p.mu.Lock()
+	if p.rev == nil {
+		p.rev = state.NewLocalRev()
+	}
+	r := p.rev
+	p.mu.Unlock()
+	return r
+}
+
+func (p *Page) bump() {
+	if p == nil {
+		return
+	}
+	p.localRev().Bump()
+}
+
+func (p *Page) textSig(key string) *ui.Signal[string] {
+	return p.textSigInit(key, "")
+}
+
+func (p *Page) textSigInit(key, initial string) *ui.Signal[string] {
+	if p.textSigs == nil {
+		p.textSigs = make(map[string]*ui.Signal[string])
+	}
+	if sig, ok := p.textSigs[key]; ok {
+		return sig
+	}
+	sig := ui.NewSignal(initial).OwnedWrite()
+	p.textSigs[key] = sig
+	return sig
+}
+
+func (p *Page) textVal(key string) string {
+	if p == nil || p.textSigs == nil {
+		return ""
+	}
+	if sig, ok := p.textSigs[key]; ok {
+		return sig.Peek()
+	}
+	return ""
+}
+
+func (p *Page) setTextVal(key, val string) {
+	if p == nil {
+		return
+	}
+	p.textSig(key).Set(val)
 }
 
 // SetTab switches the active Noosphere sub-tab (pulse | flow | council | constellation | codex | preflight).
@@ -694,6 +819,8 @@ func (p *Page) consumePendingUIUpdates() {
 	p.selfResetScopeDraft = false
 	selEnt := p.pendingSelectEntID
 	p.pendingSelectEntID = ""
+	clearSelEnt := p.pendingClearSelectEntID
+	p.pendingClearSelectEntID = ""
 	selCouncil := p.pendingCouncilID
 	p.pendingCouncilID = ""
 	p.mu.Unlock()
@@ -705,38 +832,59 @@ func (p *Page) consumePendingUIUpdates() {
 		p.capTimeBlock = false
 		p.codexMemTitleBuf = ""
 		p.codexMemContentBuf = ""
+		p.setTextVal(sigCapTitle, "")
+		p.setTextVal(sigCapContent, "")
+		p.setTextVal(sigCapDate, "")
+		p.setTextVal(sigCodexMemTitle, "")
+		p.setTextVal(sigCodexMemContent, "")
 		p.editMemID = ""
+		p.editMemOrig = nil
 		p.showAddCodexMem = false
 		p.showQuickCaptureBar = false
 	}
 	if clearEnt {
 		p.newEntName = ""
 		p.newEntSummary = ""
+		p.setTextVal(sigNewEntName, "")
+		p.setTextVal(sigNewEntSummary, "")
 		p.showAddEntity = false
 	}
 	if clearRel {
 		p.newRelToID = ""
 		p.newRelLabel = ""
+		p.newRelRealmID = ""
+		p.setTextVal(sigNewRelLabel, "")
 		p.showAddRelation = false
 	}
 	if clearPr {
 		p.prTitleBuf = ""
 		p.prStatementBuf = ""
 		p.prRationaleBuf = ""
+		p.setTextVal(sigPrTitle, "")
+		p.setTextVal(sigPrStatement, "")
+		p.setTextVal(sigPrRationale, "")
 		p.editPrincipleID = ""
+		p.editPrincipleOrig = nil
+		p.prScopeUniversal = false
 		p.showAddPrinciple = false
 	}
 	if clearKn {
 		p.knTitleBuf = ""
 		p.knSummaryBuf = ""
 		p.knContentBuf = ""
+		p.setTextVal(sigKnTitle, "")
+		p.setTextVal(sigKnSummary, "")
+		p.setTextVal(sigKnContent, "")
 		p.editKnowledgeID = ""
+		p.editKnowledgeOrig = nil
 		p.showAddKnowledge = false
 	}
 	if clearReply {
 		p.selfReplyText = ""
 		p.selfReplyTargetID = ""
 		p.selfInboxReplyDraft = ""
+		p.setTextVal(sigSelfReplyText, "")
+		p.setTextVal(sigSelfInboxReplyDraft, "")
 		p.selfInboxReplyCmdID = ""
 		p.selfInboxPinnedReplyID = ""
 	}
@@ -744,30 +892,43 @@ func (p *Page) consumePendingUIUpdates() {
 		p.decTitleBuf = ""
 		p.decVerdictBuf = ""
 		p.decStanceBuf = ""
+		p.setTextVal(sigDecTitle, "")
+		p.setTextVal(sigDecVerdict, "")
+		p.setTextVal(sigDecStance, "")
 		p.showAddDecision = false
 		p.calibrateTargetID = ""
 		p.calibrateLessonBuf = ""
+		p.setTextVal(sigCalibrateLesson, "")
 	}
 	if clearBr {
 		p.briefingTopicBuf = ""
+		p.setTextVal(sigBriefingTopic, "")
 	}
 	if clearCoun {
 		p.councilPromptBuf = ""
+		p.setTextVal(sigCouncilPrompt, "")
 	}
 	if clearPF {
 		p.pfTitleBuf = ""
 		p.pfSummaryBuf = ""
 		p.pfProjectBuf = ""
+		p.setTextVal(sigPFTitle, "")
+		p.setTextVal(sigPFSummary, "")
+		p.setTextVal(sigPFProject, "")
 		p.showNewPF = false
 	}
 	if clearRealm {
 		p.newRealmNameBuf = ""
 		p.newRealmDescBuf = ""
+		p.setTextVal(sigNewRealmName, "")
+		p.setTextVal(sigNewRealmDesc, "")
 		p.showAddRealmBar = false
 	}
 	if clearFlowTopic {
 		p.flowTopicBuf = ""
 		p.travelDestBuf = ""
+		p.setTextVal(sigFlowTopic, "")
+		p.setTextVal(sigTravelDest, "")
 		p.flowClearConfirm = false
 	}
 	if resetScope {
@@ -779,52 +940,104 @@ func (p *Page) consumePendingUIUpdates() {
 	if selEnt != "" {
 		p.constSelectedID = selEnt
 	}
+	if clearSelEnt != "" && p.constSelectedID == clearSelEnt {
+		p.constSelectedID = ""
+		p.constInspectorOpen = false
+	}
 	if selCouncil != "" {
 		p.councilSelectedRunID = selCouncil
 	}
 }
 
+// currentActiveRealmID returns the user's currently selected Realm ID ("" for panoramic 全域 view)
+// so CRUD callbacks always refresh the active view without degrading panoramic mode into a single realm.
+func (p *Page) currentActiveRealmID() string {
+	if p == nil || p.store == nil {
+		return ""
+	}
+	var active string
+	p.store.Read(func(st *state.State) {
+		active = st.Noosphere.ActiveRealmID
+	})
+	return active
+}
+
 // Refresh reloads the active Noosphere tab, overview, and concierge avatar state.
 func (p *Page) Refresh() {
 	snap := p.snapshot()
-	p.loadOverview(snap.activeRealmID, ui.Services{})
-	p.loadConcierge(ui.Services{})
+	p.loadOverview(snap.activeRealmID)
+	p.loadConcierge()
 	switch snap.activeTab {
 	case state.NoosphereTabCodex:
-		p.loadCodex(snap.activeRealmID, ui.Services{})
-	case state.NoosphereTabFlow:
-		p.loadSelfChamber(snap.activeRealmID, ui.Services{})
+		p.loadCodex(snap.activeRealmID)
+	case state.NoosphereTabFlow, state.NoosphereTabSelf:
+		p.loadSelfChamber(snap.activeRealmID)
 	case state.NoosphereTabCouncil:
-		p.loadCouncil(snap.activeRealmID, ui.Services{})
+		p.loadCouncil(snap.activeRealmID)
 	case state.NoosphereTabPreFlight:
-		p.loadPreFlights(snap.activeRealmID, ui.Services{})
+		p.loadPreFlights(snap.activeRealmID)
 	}
 }
 
 // HandleEvent consumes live backend noosphere.* events so decision cards,
-// sentinel detail refreshes, and mount agreement stats update in real time.
+// sentinel detail refreshes, self chamber updates, and the active tab refresh in real time.
 func (p *Page) HandleEvent(ev api.EventEnvelope) {
 	if p == nil || !strings.HasPrefix(ev.Type, "noosphere.") {
 		return
 	}
+	kind := "general"
+	switch {
+	case strings.Contains(ev.Type, "preflight") || strings.Contains(ev.Type, "decision"):
+		kind = "preflight"
+	case strings.Contains(ev.Type, "self"):
+		kind = "self"
+	case strings.Contains(ev.Type, "council"):
+		kind = "council"
+	case strings.Contains(ev.Type, "knowledge") || strings.Contains(ev.Type, "codex") || strings.Contains(ev.Type, "mount"):
+		kind = "codex"
+	}
+
 	now := time.Now()
 	p.mu.Lock()
-	if !p.lastEventRefreshAt.IsZero() && now.Sub(p.lastEventRefreshAt) < 700*time.Millisecond {
+	if p.lastEventRefreshByKind == nil {
+		p.lastEventRefreshByKind = make(map[string]time.Time)
+	}
+	if prev, ok := p.lastEventRefreshByKind[kind]; ok && now.Sub(prev) < 700*time.Millisecond {
 		p.mu.Unlock()
 		return
 	}
+	p.lastEventRefreshByKind[kind] = now
 	p.lastEventRefreshAt = now
 	p.mu.Unlock()
 
 	snap := p.snapshot()
-	if strings.Contains(ev.Type, "preflight") || strings.Contains(ev.Type, "decision") {
-		p.loadPreFlights(snap.activeRealmID, ui.Services{})
-		return
+	activeRealm := snap.activeRealmID
+
+	// Always keep overview synchronized (updates badge counts, pulses, proposals, constellation).
+	p.loadOverview(activeRealm)
+
+	// Refresh targeted domain + currently visible tab so no active tab goes stale on SSE events.
+	refreshPreFlight := kind == "preflight" || snap.activeTab == state.NoosphereTabPreFlight
+	refreshSelf := kind == "self" || snap.activeTab == state.NoosphereTabFlow || snap.activeTab == state.NoosphereTabSelf
+	refreshCodex := kind == "codex" || snap.activeTab == state.NoosphereTabCodex
+	refreshCouncil := kind == "council" || snap.activeTab == state.NoosphereTabCouncil
+
+	if refreshPreFlight {
+		p.loadPreFlights(activeRealm)
 	}
-	p.loadOverview(snap.activeRealmID, ui.Services{})
+	if refreshSelf {
+		p.loadSelfChamber(activeRealm)
+	}
+	if refreshCodex {
+		p.loadCodex(activeRealm)
+	}
+	if refreshCouncil {
+		p.loadCouncil(activeRealm)
+	}
+	p.notifyUI()
 }
 
-func (p *Page) maybeAutoLoad(snap pageSnapshot, svc ui.Services) {
+func (p *Page) maybeAutoLoad(snap pageSnapshot) {
 	if !canFetchClient(p.client) {
 		return
 	}
@@ -833,7 +1046,7 @@ func (p *Page) maybeAutoLoad(snap pageSnapshot, svc ui.Services) {
 	if snap.activeTab == state.NoosphereTabPulse && snap.activeRealmID == "" && !p.realmUserChosen {
 		for _, rm := range snap.overview.Realms {
 			if rm.ID == "realm_work" || strings.EqualFold(rm.Slug, "work") {
-				p.selectRealmInternal(rm.ID, false, svc)
+				p.selectRealmInternal(rm.ID, false)
 				return
 			}
 		}
@@ -869,33 +1082,36 @@ func (p *Page) maybeAutoLoad(snap pageSnapshot, svc ui.Services) {
 	p.mu.Unlock()
 
 	if needOverview {
-		p.loadOverview(snap.activeRealmID, svc)
+		p.loadOverview(snap.activeRealmID)
 	}
 	if needConcierge {
-		p.loadConcierge(svc)
+		p.loadConcierge()
 	}
 	if needCodex {
-		p.loadCodex(snap.activeRealmID, svc)
+		p.loadCodex(snap.activeRealmID)
 	}
 	if needSelf {
-		p.loadSelfChamber(snap.activeRealmID, svc)
+		p.loadSelfChamber(snap.activeRealmID)
 	}
 	if needCouncil {
-		p.loadCouncil(snap.activeRealmID, svc)
+		p.loadCouncil(snap.activeRealmID)
 	}
 	if needPreFlight {
-		p.loadPreFlights(snap.activeRealmID, svc)
+		p.loadPreFlights(snap.activeRealmID)
 	}
 }
 
-func (p *Page) notifyUI(svc ui.Services) {
+func (p *Page) notifyUI() {
+	if p == nil {
+		return
+	}
+	p.localRev().Notify()
 	if p.store != nil {
 		p.store.Update(func(st *state.State) {})
 	}
-	svc.Invalidate()
 }
 
-func (p *Page) loadOverview(realmID string, svc ui.Services) {
+func (p *Page) loadOverview(realmID string) {
 	if !canFetchClient(p.client) {
 		return
 	}
@@ -906,19 +1122,58 @@ func (p *Page) loadOverview(realmID string, svc ui.Services) {
 	p.mu.Unlock()
 
 	go func() {
-		ctx, cancel := apiCtx()
+		ctx, cancel := overviewCtx()
 		defer cancel()
 
-		ov, err := p.client.GetNoosphereOverview(ctx, realmID)
-		radar, rErr := p.client.GetNoosphereScheduleRadar(ctx, realmID, 14)
-		loops, lErr := p.client.GetNoosphereLoops(ctx, realmID)
-		briefs, bErr := p.client.ListNoosphereBriefings(ctx, realmID, 8)
-		decs, dErr := p.client.ListNoosphereDecisions(ctx, realmID, "")
-		pfs, pfErr := p.client.ListNoospherePreFlights(ctx, realmID, "", 60)
-		mounts, mErr := p.client.ListNoosphereToolMounts(ctx, realmID)
-		conns, cErr := p.client.ListNoosphereConnectors(ctx)
-		dRuns, drErr := p.client.ListNoosphereDreamRuns(ctx, realmID, 5)
-		unread, uErr := p.client.GetNoosphereSelfUnread(ctx)
+		var (
+			ov     api.NoosphereOverview
+			err    error
+			radar  api.NoosphereScheduleRadarResponse
+			rErr   error
+			loops  api.NoosphereOpenLoopsResponse
+			lErr   error
+			briefs []api.NoosphereBattleBriefing
+			bErr   error
+			decs   api.NoosphereDecisionsResponse
+			dErr   error
+			pfs    api.NoospherePreFlightListResponse
+			pfErr  error
+			mounts []api.NoosphereToolMount
+			mErr   error
+			conns  []api.NoosphereConnectorInfo
+			cErr   error
+			dRuns  []api.NoosphereDreamRun
+			drErr  error
+			unread int
+			uErr   error
+		)
+
+		// Bounded concurrent fan-out (max 4 in-flight RPCs) eliminates 10x serial latency accumulation
+		// and 15s deadline exhaustion while staying gentle on backend/browser connection pools.
+		sem := make(chan struct{}, 4)
+		var wg sync.WaitGroup
+		runTask := func(fn func()) {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				fn()
+			}()
+		}
+
+		runTask(func() { ov, err = p.client.GetNoosphereOverview(ctx, realmID) })
+		runTask(func() { radar, rErr = p.client.GetNoosphereScheduleRadar(ctx, realmID, 14) })
+		runTask(func() { loops, lErr = p.client.GetNoosphereLoops(ctx, realmID) })
+		runTask(func() { briefs, bErr = p.client.ListNoosphereBriefings(ctx, realmID, 8) })
+		runTask(func() { decs, dErr = p.client.ListNoosphereDecisions(ctx, realmID, "") })
+		runTask(func() { pfs, pfErr = p.client.ListNoospherePreFlights(ctx, realmID, "", 60) })
+		runTask(func() { mounts, mErr = p.client.ListNoosphereToolMounts(ctx, realmID) })
+		runTask(func() { conns, cErr = p.client.ListNoosphereConnectors(ctx) })
+		runTask(func() { dRuns, drErr = p.client.ListNoosphereDreamRuns(ctx, realmID, 5) })
+		runTask(func() { unread, uErr = p.client.GetNoosphereSelfUnread(ctx) })
+		wg.Wait()
+
 		if p.overviewSeq.Load() != seq {
 			return
 		}
@@ -989,14 +1244,12 @@ func (p *Page) loadOverview(realmID string, svc ui.Services) {
 					st.Noosphere.Glance.ActiveRealmID = ov.ActiveRealmID
 				}
 			})
-		} else {
-			p.notifyUI(svc)
 		}
-		svc.Invalidate()
+		p.localRev().Notify()
 	}()
 }
 
-func (p *Page) loadConcierge(svc ui.Services) {
+func (p *Page) loadConcierge() {
 	if !canFetchClient(p.client) {
 		return
 	}
@@ -1018,11 +1271,11 @@ func (p *Page) loadConcierge(svc ui.Services) {
 			p.concierge = cs
 		}
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 	}()
 }
 
-func (p *Page) loadCodex(realmID string, svc ui.Services) {
+func (p *Page) loadCodex(realmID string) {
 	if !canFetchClient(p.client) {
 		return
 	}
@@ -1052,11 +1305,11 @@ func (p *Page) loadCodex(realmID string, svc ui.Services) {
 			p.connectors = conns
 		}
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 	}()
 }
 
-func (p *Page) loadCouncil(realmID string, svc ui.Services) {
+func (p *Page) loadCouncil(realmID string) {
 	if !canFetchClient(p.client) {
 		return
 	}
@@ -1086,11 +1339,11 @@ func (p *Page) loadCouncil(realmID string, svc ui.Services) {
 			p.styleDNA = dna
 		}
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 	}()
 }
 
-func (p *Page) loadSelfChamber(realmID string, svc ui.Services) {
+func (p *Page) loadSelfChamber(realmID string) {
 	if !canFetchClient(p.client) {
 		return
 	}
@@ -1140,11 +1393,11 @@ func (p *Page) loadSelfChamber(realmID string, svc ui.Services) {
 			p.selfUnread = selfInfo.UnreadCount
 		}
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 	}()
 }
 
-func (p *Page) loadPreFlights(realmID string, svc ui.Services) {
+func (p *Page) loadPreFlights(realmID string) {
 	if !canFetchClient(p.client) {
 		return
 	}
@@ -1171,53 +1424,81 @@ func (p *Page) loadPreFlights(realmID string, svc ui.Services) {
 			}
 		}
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 	}()
 }
 
 // View renders the complete Noosphere Unified Home workbench.
-func (p *Page) View(c *ui.Context) {
+func (p *Page) View() {
+	c := ui.Current()
 	if p == nil {
 		return
 	}
-	p.consumePendingUIUpdates()
-	snap := p.snapshot()
-	pal := theme.For(snap.dark)
-	svc := c.Services()
+	if p.store != nil {
+		p.store.BindUIContext(c)
+	}
+	rev := p.localRev()
+	rev.BindUIContext(c)
 
-	p.mdOpts.Theme = theme.MarkdownTheme(pal)
-	p.mdOpts.WrapCode = true
-
-	p.maybeAutoLoad(snap, svc)
-
-	ui.Column(c.Key("noosphere-page-root")).
-		Fill().
-		Background(pal.CanvasBg).
+	ui.Column().Key("noosphere-page-root").
+		Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.ColorCanvasBg)).
 		Children(func() {
-			p.renderTopHeader(c, pal, snap, svc)
-			if snap.activeTab != state.NoosphereTabFlow && len(snap.overview.Realms) > 0 {
-				p.renderRealmStrip(c, pal, snap, svc)
-			}
-			if p.showQuickCaptureBar {
-				p.renderQuickCaptureDrawer(c, pal, snap, svc)
-			}
-			if p.showAddRealmBar {
-				p.renderAddRealmBar(c, pal, snap, svc)
-			}
-			switch snap.activeTab {
-			case state.NoosphereTabFlow:
-				p.renderSelfTab(c, pal, snap, svc)
-			case state.NoosphereTabCouncil:
-				p.renderCouncilTab(c, pal, snap, svc)
-			case state.NoosphereTabConstellation:
-				p.renderConstellationTab(c, pal, snap, svc)
-			case state.NoosphereTabCodex:
-				p.renderCodexTab(c, pal, snap, svc)
-			case state.NoosphereTabPreFlight:
-				p.renderPreFlightTab(c, pal, snap, svc)
-			default:
-				p.renderPulseTab(c, pal, snap, svc)
-			}
+			ui.Dynamic(func() {
+				rev.Track()
+				if p.store != nil {
+					_ = p.store.NoosphereSig().Get()
+					_ = p.store.RouteSig().Get()
+					_ = p.store.DarkSig().Get()
+					_ = p.store.PluginsSig().Get()
+					_ = p.store.ConnectedSig().Get()
+					_ = p.store.SessionsSig().Get()
+				}
+				p.consumePendingUIUpdates()
+				snap := p.snapshot()
+				pal := theme.For(snap.dark)
+
+				p.mdOpts.Theme = theme.MarkdownTheme(pal)
+				p.mdOpts.WrapCode = true
+				p.mdOpts.OnLink = func(targetURL string) bool {
+					targetURL = strings.TrimSpace(targetURL)
+					if targetURL == "" || strings.HasPrefix(targetURL, "#") {
+						return false
+					}
+					if p.cb.OnOpenExternal != nil {
+						p.cb.OnOpenExternal(targetURL)
+						return true
+					}
+					_ = bridge.OpenExternal(targetURL, ui.Current())
+					return true
+				}
+
+				p.maybeAutoLoad(snap)
+
+				p.renderTopHeader(pal, snap)
+				if snap.activeTab != state.NoosphereTabFlow && len(snap.overview.Realms) > 0 {
+					p.renderRealmStrip(pal, snap)
+				}
+				if p.showQuickCaptureBar {
+					p.renderQuickCaptureDrawer(pal, snap)
+				}
+				if p.showAddRealmBar {
+					p.renderAddRealmBar(pal, snap)
+				}
+				switch snap.activeTab {
+				case state.NoosphereTabFlow:
+					p.renderSelfTab(pal, snap)
+				case state.NoosphereTabCouncil:
+					p.renderCouncilTab(pal, snap)
+				case state.NoosphereTabConstellation:
+					p.renderConstellationTab(pal, snap)
+				case state.NoosphereTabCodex:
+					p.renderCodexTab(pal, snap)
+				case state.NoosphereTabPreFlight:
+					p.renderPreFlightTab(pal, snap)
+				default:
+					p.renderPulseTab(pal, snap)
+				}
+			})
 		})
 }
 
@@ -1262,7 +1543,7 @@ func (p *Page) countUnreadSelf(snap pageSnapshot) int {
 	return snap.overview.Stats.UnreadSelfMessages
 }
 
-func (p *Page) renderTopHeader(c *ui.Context, pal theme.Palette, snap pageSnapshot, svc ui.Services) {
+func (p *Page) renderTopHeader(pal theme.Palette, snap pageSnapshot) {
 	pendingPF := p.countPendingPreFlights(snap)
 	pendingProposals := countPendingProposals(snap.overview)
 	pulseBadge := pendingProposals + pendingPF
@@ -1274,37 +1555,29 @@ func (p *Page) renderTopHeader(c *ui.Context, pal theme.Palette, snap pageSnapsh
 
 	loading := snap.loadingOverview || snap.loadingCodex || snap.loadingSelf || snap.loadingCouncil || snap.loadingPreFlight
 
-	ui.Row(c.Key("noosphere-top-bar")).
-		FillWidth().
-		Height(54).
-		Padding(0, 20).
-		Gap(12).
-		Background(pal.CardBg).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.Border).
-		AlignItems(ui.Center).
-		Shrink(0).
+	ui.Row().Key("noosphere-top-bar").
+		Style(style.Width(style.Fill), style.Height(54), style.Padding(0, 20), style.Gap(12), style.Background(pal.CardBg), style.BorderColor(pal.Border), style.Align(style.Center), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 		Role(ui.RoleRegion).
 		Label("识海导航栏").
 		Children(func() {
 			if p.cb.OnBackToChat != nil {
-				backBtn := braunBtn(c, pal, "noo-back-chat", "arrow-left", "返回对话", toneNeutral, 28)
-				if backBtn.Clicked() {
+				backBtn := braunBtn(pal, "noo-back-chat", "arrow-left", "返回对话", toneNeutral, 28)
+				backBtn.OnClick(func() {
 					p.cb.OnBackToChat()
-				}
+				})
 			}
 
 			// Editorial Brand Mark (3 concentric circles + 识海 / NOOSPHERE)
-			ui.Row(c).Gap(9).AlignItems(ui.Center).Shrink(0).Children(func() {
-				braunNoosphereCrest(c, pal, 24)
-				ui.Column(c).Gap(0).Children(func() {
-					ui.Text(c, "识海").FontSize(15).FontWeight(700).TextColor(pal.Ink).SingleLine()
-					ui.Text(c, "NOOSPHERE").Font("monospace").FontSize(8.5).FontWeight(650).TextColor(nooGold(pal)).SingleLine()
+			ui.Row().Style(style.Gap(9), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				braunNoosphereCrest(pal, 24)
+				ui.Column().Style(style.Gap(0)).Children(func() {
+					ui.Text("识海").Style(style.FontSize(15), style.FontWeight(700), style.TextColor(pal.Ink), style.SingleLine(true))
+					ui.Text("NOOSPHERE").Style(style.Font("monospace"), style.FontSize(8.5), style.FontWeight(650), style.TextColor(nooGold(pal)), style.SingleLine(true))
 				})
 			})
 
 			// Vertical hairline divider
-			ui.Box(c).Width(1).Height(22).Background(pal.Border).Shrink(0)
+			ui.Box().Style(style.Width(1), style.Height(22), style.Background(pal.Border), style.NoShrink(true))
 
 			// Exact 5 spaces matching NoospherePage.tsx SPACES: 总览 / 分身 / 推演 / 脉络 / 准则
 			spaces := []struct {
@@ -1320,33 +1593,25 @@ func (p *Page) renderTopHeader(c *ui.Context, pal theme.Palette, snap pageSnapsh
 				{state.NoosphereTabCodex, "准则", 0, false},
 			}
 
-			ui.Row(c.Key("noosphere-subtabs")).
-				Gap(2).
-				Height(54).
-				AlignItems(ui.Center).
-				Shrink(0).
+			ui.Row().Key("noosphere-subtabs").
+				Style(style.Gap(2), style.Height(54), style.Align(style.Center), style.NoShrink(true)).
 				Children(func() {
 					for _, sp := range spaces {
+						sp := sp
 						active := snap.activeTab == sp.id
-						btn := ui.ButtonBase(c.Key("noo-subtab-" + sp.id)).
-							Height(54).
-							Padding(0, 12).
-							Gap(6).
-							AlignItems(ui.Center).
-							Cursor(ui.CursorPointer).
-							Role(ui.RoleTab).
-							Label(sp.label).
-							Shrink(0)
 						fg := pal.Muted
 						weight := 500
 						if active {
 							fg = pal.Ink
 							weight = 680
-						} else if btn.Hovered() {
-							fg = pal.Ink
 						}
+						btn := ui.ButtonBase().Key("noo-subtab-"+sp.id).
+							Style(style.Height(54), style.Padding(0, 12), style.Gap(6), style.Align(style.Center), style.Cursor(style.CursorPointer), style.NoShrink(true)).
+							Role(ui.RoleTab).
+							Label(sp.label)
+
 						btn.Children(func() {
-							ui.Text(c, sp.label).FontSize(13.5).FontWeight(weight).TextColor(fg).SingleLine()
+							ui.Text(sp.label).Style(style.FontSize(13.5), style.FontWeight(style.Weight(weight)), style.TextColor(fg), style.SingleLine(true))
 							if sp.badge > 0 {
 								bFg := pal.Orange
 								bBg := pal.OrangeSoft
@@ -1354,45 +1619,38 @@ func (p *Page) renderTopHeader(c *ui.Context, pal theme.Palette, snap pageSnapsh
 									bFg = nooGold(pal)
 									bBg = nooGoldSoft(pal)
 								}
-								ui.Box(c).
-									Padding(1, 6).
-									Radius(99).
-									Background(bBg).
+								ui.Box().
+									Style(style.Padding(1, 6), style.Radius(99), style.Background(bBg)).
 									Children(func() {
-										ui.Text(c, fmt.Sprintf("%d", sp.badge)).Font("monospace").FontSize(10.5).FontWeight(700).TextColor(bFg).SingleLine()
+										ui.Textf("%d", sp.badge).Style(style.Font("monospace"), style.FontSize(10.5), style.FontWeight(700), style.TextColor(bFg), style.SingleLine(true))
 									})
 							}
 							if active {
-								ui.Box(c).
-									Absolute().
-									Left(8).
-									Right(8).
-									Bottom(0).
-									Height(2).
-									Radius(2, 2, 0, 0).
-									Background(pal.Ink)
+								ui.Box().
+									Style(style.Position(style.Absolute), style.Left(8), style.Right(8), style.Bottom(0), style.Height(2), style.Background(pal.Ink), style.Radius(2, 2, 0, 0))
 							}
 						})
-						if btn.Clicked() {
+						btn.OnClick(func() {
 							p.SetTab(sp.id)
-						}
+						})
 					}
 				})
 
 			// Compact Realm Selector Dropdown (always reachable even on flow tab)
-			p.renderRealmDropdown(c, pal, snap, svc)
+			p.renderRealmDropdown(pal, snap)
 
-			ui.Box(c).Grow(1)
+			ui.Box().Style(style.Grow(1))
 
 			// Right-side utility actions: 快速记录 / 预审 (N) / 识海对话 / 刷新
 			capTone := toneNeutral
 			if p.showQuickCaptureBar {
 				capTone = tonePrimary
 			}
-			quickCapBtn := braunBtn(c, pal, "noo-quick-capture", "plus", "快速记录", capTone, 30)
-			if quickCapBtn.Clicked() {
+			quickCapBtn := braunBtn(pal, "noo-quick-capture", "plus", "快速记录", capTone, 30)
+			quickCapBtn.OnClick(func() {
 				p.showQuickCaptureBar = !p.showQuickCaptureBar
-			}
+				p.bump()
+			})
 
 			pfLabel := "预审"
 			if pendingPF > 0 {
@@ -1402,31 +1660,31 @@ func (p *Page) renderTopHeader(c *ui.Context, pal theme.Palette, snap pageSnapsh
 			if snap.activeTab == state.NoosphereTabPreFlight || pendingPF > 0 {
 				pfTone = tonePrimary
 			}
-			pfBtn := braunBtn(c, pal, "noo-subtab-preflight", "shield-alert", pfLabel, pfTone, 30)
-			if pfBtn.Clicked() {
+			pfBtn := braunBtn(pal, "noo-subtab-preflight", "shield-alert", pfLabel, pfTone, 30)
+			pfBtn.OnClick(func() {
 				if snap.activeTab == state.NoosphereTabPreFlight {
 					p.SetTab(state.NoosphereTabPulse)
 				} else {
 					p.SetTab(state.NoosphereTabPreFlight)
 				}
-			}
+			})
 
-			chatBtn := braunBtn(c, pal, "noo-open-chat", "chat", "识海对话", toneNeutral, 30)
-			if chatBtn.Clicked() {
-				p.openNoosphereChat(snap.activeRealmID, svc)
-			}
+			chatBtn := braunBtn(pal, "noo-open-chat", "chat", "识海对话", toneNeutral, 30)
+			chatBtn.OnClick(func() {
+				p.openNoosphereChat(snap.activeRealmID)
+			})
 
 			if loading {
-				theme.LiveSpinner(c, pal, 14)
+				theme.LiveSpinner(pal, 14)
 			}
-			refBtn := braunBtn(c, pal, "noo-refresh", "refresh", "刷新", toneNeutral, 30)
-			if refBtn.Clicked() {
-				p.refreshActive(snap, svc)
-			}
+			refBtn := braunBtn(pal, "noo-refresh", "refresh", "刷新", toneNeutral, 30)
+			refBtn.OnClick(func() {
+				p.refreshActive(snap)
+			})
 		})
 }
 
-func (p *Page) renderRealmDropdown(c *ui.Context, pal theme.Palette, snap pageSnapshot, svc ui.Services) {
+func (p *Page) renderRealmDropdown(pal theme.Palette, snap pageSnapshot) {
 	realmName := "全域"
 	dotCol := nooGold(pal)
 	for idx, rm := range snap.overview.Realms {
@@ -1444,33 +1702,34 @@ func (p *Page) renderRealmDropdown(c *ui.Context, pal theme.Palette, snap pageSn
 		realmName = snap.activeRealmID
 	}
 
-	btn := ui.ButtonBase(c.Key("noo-realm-selector")).
-		Height(28).
-		Padding(0, 10).
-		Gap(6).
-		Radius(99).
-		Background(pal.WellBg).
-		Border(1, pal.Border).
-		AlignItems(ui.Center).
-		Cursor(ui.CursorPointer).
-		Label("领域 · " + realmName).
-		Tooltip("切换识海领域视图").
-		Shrink(0)
-	if btn.Hovered() {
-		btn.Background(pal.CardHover).Border(1, pal.BorderStrong)
-	}
+	btn := ui.ButtonBase().Key("noo-realm-selector").
+		Style(
+			style.Height(28),
+			style.Padding(0, 10),
+			style.Gap(6),
+			style.Radius(99),
+			style.Background(pal.WellBg),
+			style.BorderWidth(1),
+			style.BorderColor(pal.Border),
+			style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)),
+			style.Align(style.Center),
+			style.Cursor(style.CursorPointer),
+			style.NoShrink(true),
+		).Label("领域 · " + realmName).
+		Tooltip("切换识海领域视图")
+
 	btn.Children(func() {
-		theme.StatusDot(c, dotCol, 6)
-		ui.Text(c, realmName).FontSize(12).FontWeight(600).TextColor(pal.Ink).SingleLine()
+		theme.StatusDot(dotCol, 6)
+		ui.Text(realmName).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(pal.Ink), style.SingleLine(true))
 		if ic := theme.Icon("chevron-down"); ic != nil {
-			ui.Icon(c, ic).FontSize(11).TextColor(pal.Subtle).Shrink(0)
+			ui.Icon(ic).Style(style.FontSize(11), style.TextColor(pal.Subtle), style.NoShrink(true))
 		}
 	})
 
 	btn.PopoverMenuButton(func(m *ui.Menu) {
-		if m.Item("全域").Radio(snap.activeRealmID == "").Chosen() {
-			p.selectRealm("", svc)
-		}
+		m.Item("全域").Radio(snap.activeRealmID == "").OnClick(func() {
+			p.selectRealm("")
+		})
 		if len(snap.overview.Realms) > 0 {
 			m.Separator()
 		}
@@ -1480,46 +1739,38 @@ func (p *Page) renderRealmDropdown(c *ui.Context, pal theme.Palette, snap pageSn
 			if rname == "" {
 				rname = rid
 			}
-			if m.Item(rname).Radio(snap.activeRealmID == rid).Chosen() {
-				p.selectRealm(rid, svc)
-			}
+			m.Item(rname).Radio(snap.activeRealmID == rid).OnClick(func() {
+				p.selectRealm(rid)
+			})
 		}
 	}, popoverMenuOpts(pal))
 }
 
 // renderRealmStrip renders the Braun horizontal Realm Switcher Bar matching NoospherePage.tsx (.noo-realm-strip).
-func (p *Page) renderRealmStrip(c *ui.Context, pal theme.Palette, snap pageSnapshot, svc ui.Services) {
+func (p *Page) renderRealmStrip(pal theme.Palette, snap pageSnapshot) {
 	unreadSelf := p.countUnreadSelf(snap)
 
-	ui.Row(c.Key("noosphere-realm-strip")).
-		FillWidth().
-		Height(40).
-		Padding(0, 20).
-		Gap(6).
-		Background(pal.CanvasBg).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.Border).
-		AlignItems(ui.Center).
-		Shrink(0).
+	ui.Row().Key("noosphere-realm-strip").
+		Style(style.Width(style.Fill), style.Height(40), style.Padding(0, 20), style.Gap(6), style.Background(pal.CanvasBg), style.BorderColor(pal.Border), style.Align(style.Center), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
 			// Panoramic "全域" pill
 			allActive := snap.activeRealmID == ""
-			allBtn := ui.ButtonBase(c.Key("realm-strip-all")).
-				Height(26).
-				Padding(0, 11).
-				Gap(5).
-				Radius(99).
-				AlignItems(ui.Center).
-				Cursor(ui.CursorPointer).
-				Label("切换领域 · 全域").
-				Shrink(0)
-			if allActive {
-				allBtn.Background(pal.Ink).Border(1, pal.Ink)
-			} else if allBtn.Hovered() {
-				allBtn.Background(pal.CardHover).Border(1, pal.BorderStrong)
-			} else {
-				allBtn.Background(pal.CardBg).Border(1, pal.Border)
+			allAttrs := []style.Attr{
+				style.Height(26),
+				style.Padding(0, 11),
+				style.Gap(5),
+				style.Radius(99),
+				style.Align(style.Center),
+				style.Cursor(style.CursorPointer),
+				style.NoShrink(true),
+				style.BorderWidth(1),
 			}
+			if allActive {
+				allAttrs = append(allAttrs, style.Background(pal.Ink), style.BorderColor(pal.Ink))
+			} else {
+				allAttrs = append(allAttrs, style.Background(pal.CardBg), style.BorderColor(pal.Border), style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)))
+			}
+			allBtn := ui.ButtonBase().Key("realm-strip-all").Style(allAttrs...).Label("切换领域 · 全域")
 			allBtn.Children(func() {
 				txtCol := pal.Muted
 				weight := 520
@@ -1527,11 +1778,11 @@ func (p *Page) renderRealmStrip(c *ui.Context, pal theme.Palette, snap pageSnaps
 					txtCol = pal.CardBg
 					weight = 640
 				}
-				ui.Text(c, "全域").FontSize(12).FontWeight(weight).TextColor(txtCol).SingleLine()
+				ui.Text("全域").Style(style.FontSize(12), style.FontWeight(style.Weight(weight)), style.TextColor(txtCol), style.SingleLine(true))
 			})
-			if allBtn.Clicked() {
-				p.selectRealm("", svc)
-			}
+			allBtn.OnClick(func() {
+				p.selectRealm("")
+			})
 
 			var activeDesc string
 			for idx, rm := range snap.overview.Realms {
@@ -1545,88 +1796,84 @@ func (p *Page) renderRealmStrip(c *ui.Context, pal theme.Palette, snap pageSnaps
 				if active {
 					activeDesc = strings.TrimSpace(rm.Description)
 				}
-				pill := ui.ButtonBase(c.Key("realm-strip-" + rm.ID)).
-					Height(26).
-					Padding(0, 11).
-					Gap(6).
-					Radius(99).
-					AlignItems(ui.Center).
-					Cursor(ui.CursorPointer).
-					Label("切换领域 · " + rname).
-					Shrink(0)
-				if active {
-					pill.Background(pal.CardBg).Border(1, acc)
-				} else if pill.Hovered() {
-					pill.Background(pal.CardHover).Border(1, pal.BorderStrong)
-				} else {
-					pill.Background(pal.CardBg).Border(1, pal.Border)
+				pillAttrs := []style.Attr{
+					style.Height(26),
+					style.Padding(0, 11),
+					style.Gap(6),
+					style.Radius(99),
+					style.Align(style.Center),
+					style.Cursor(style.CursorPointer),
+					style.NoShrink(true),
+					style.BorderWidth(1),
 				}
+				if active {
+					pillAttrs = append(pillAttrs, style.Background(pal.CardBg), style.BorderColor(acc))
+				} else {
+					pillAttrs = append(pillAttrs, style.Background(pal.CardBg), style.BorderColor(pal.Border), style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)))
+				}
+				pill := ui.ButtonBase().Key("realm-strip-" + rm.ID).Style(pillAttrs...).Label("切换领域 · " + rname)
 				pill.Children(func() {
-					theme.StatusDot(c, acc, 6)
+					theme.StatusDot(acc, 6)
 					txtCol := pal.Muted
 					weight := 520
 					if active {
 						txtCol = pal.Ink
 						weight = 640
 					}
-					ui.Text(c, rname).FontSize(12).FontWeight(weight).TextColor(txtCol).SingleLine()
+					ui.Text(rname).Style(style.FontSize(12), style.FontWeight(style.Weight(weight)), style.TextColor(txtCol), style.SingleLine(true))
 				})
-				if pill.Clicked() {
-					p.selectRealm(rm.ID, svc)
-				}
+				pill.OnClick(func() {
+					p.selectRealm(rm.ID)
+				})
 			}
 
-			addRealmBtn := ui.ButtonBase(c.Key("realm-strip-add")).
-				Size(26, 26).
-				Radius(99).
-				Background(pal.CardBg).
-				Border(1, pal.Border).
-				Center().
-				Cursor(ui.CursorPointer).
-				Tooltip("新建领域").
-				Label("新建领域").
-				Shrink(0)
-			if addRealmBtn.Hovered() {
-				addRealmBtn.Background(pal.CardHover).Border(1, pal.BorderStrong)
-			}
+			addRealmBtn := ui.ButtonBase().Key("realm-strip-add").
+				Style(
+					style.Width(26),
+					style.Height(26),
+					style.Radius(99),
+					style.Background(pal.CardBg),
+					style.BorderWidth(1),
+					style.BorderColor(pal.Border),
+					style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.Cursor(style.CursorPointer),
+					style.NoShrink(true),
+				).Tooltip("新建领域").
+				Label("新建领域")
 			addRealmBtn.Children(func() {
 				if ic := theme.Icon("plus"); ic != nil {
-					ui.Icon(c, ic).FontSize(12).TextColor(pal.Muted)
+					ui.Icon(ic).Style(style.FontSize(12), style.TextColor(pal.Muted))
 				} else {
-					ui.Text(c, "+").FontSize(13).TextColor(pal.Muted)
+					ui.Text("+").Style(style.FontSize(13), style.TextColor(pal.Muted))
 				}
 			})
-			if addRealmBtn.Clicked() {
+			addRealmBtn.OnClick(func() {
 				p.showAddRealmBar = !p.showAddRealmBar
-			}
+				p.bump()
+			})
 
 			// Self Inbox shortcut pill (matching SelfInbox button inside .noo-realm-bar)
 			if unreadSelf > 0 {
-				inboxPill := ui.ButtonBase(c.Key("realm-strip-self-inbox")).
-					Height(26).
-					Padding(0, 10).
-					Gap(5).
-					Radius(99).
-					Background(nooGoldSoft(pal)).
-					Border(1, nooGold(pal).Alpha(0.5)).
-					AlignItems(ui.Center).
-					Cursor(ui.CursorPointer).
-					Label("查看分身来信").
-					Shrink(0)
+				inboxPill := ui.ButtonBase().Key("realm-strip-self-inbox").
+					Style(style.Height(26), style.Padding(0, 10), style.Gap(5), style.Radius(99), style.Background(nooGoldSoft(pal)), style.BorderWidth(1), style.BorderColor(nooGold(pal).Alpha(0.5)), style.Align(style.Center), style.Cursor(style.CursorPointer), style.NoShrink(true)).Label("查看分身来信")
+
 				inboxPill.Children(func() {
-					theme.StatusDot(c, nooGold(pal), 6)
-					ui.Text(c, fmt.Sprintf("分身来信 %d", unreadSelf)).FontSize(11.5).FontWeight(620).TextColor(nooGold(pal)).SingleLine()
+					theme.StatusDot(nooGold(pal), 6)
+					ui.Textf("分身来信 %d", unreadSelf).Style(style.FontSize(11.5), style.FontWeight(620), style.TextColor(nooGold(pal)), style.SingleLine(true))
 				})
-				if inboxPill.Clicked() {
+				inboxPill.OnClick(func() {
 					p.selfSection = "inbox"
+					p.bump()
 					p.SetTab(state.NoosphereTabFlow)
-				}
+				})
 			}
 
-			ui.Box(c).Grow(1)
+			ui.Box().Style(style.Grow(1))
 
 			if activeDesc != "" {
-				ui.Text(c, activeDesc).FontSize(11.5).TextColor(pal.Subtle).SingleLine().Ellipsis("…")
+				ui.Text(activeDesc).Style(style.FontSize(11.5), style.TextColor(pal.Subtle), style.SingleLine(true), style.Ellipsis("…"))
 			}
 
 			// Sync memory utility pill (matching NoospherePage.tsx "同步记忆")
@@ -1634,47 +1881,43 @@ func (p *Page) renderRealmStrip(c *ui.Context, pal theme.Palette, snap pageSnaps
 			if snap.busyAction == "assimilate" {
 				syncLabel = "同步中…"
 			}
-			syncBtn := ui.ButtonBase(c.Key("noo-assimilate-strip")).
-				Height(26).
-				Padding(0, 10).
-				Gap(5).
-				Radius(99).
-				Background(pal.CardBg).
-				Border(1, pal.Border).
-				AlignItems(ui.Center).
-				Cursor(ui.CursorPointer).
-				Tooltip("从近期会议、待办与会话中提取待确认记忆").
-				Label(syncLabel).
-				Shrink(0)
-			if syncBtn.Hovered() {
-				syncBtn.Background(pal.CardHover).Border(1, pal.BorderStrong)
-			}
+			syncBtn := ui.ButtonBase().Key("noo-assimilate-strip").
+				Style(
+					style.Height(26),
+					style.Padding(0, 10),
+					style.Gap(5),
+					style.Radius(99),
+					style.Background(pal.CardBg),
+					style.BorderWidth(1),
+					style.BorderColor(pal.Border),
+					style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)),
+					style.Align(style.Center),
+					style.Cursor(style.CursorPointer),
+					style.NoShrink(true),
+				).Tooltip("从近期会议、待办与会话中提取待确认记忆").
+				Label(syncLabel)
+
 			syncBtn.Children(func() {
 				dotC := pal.Emerald
 				if snap.busyAction == "assimilate" {
 					dotC = pal.Orange
 				}
-				theme.StatusDot(c, dotC, 5.5)
-				ui.Text(c, syncLabel).FontSize(11.5).FontWeight(560).TextColor(pal.Ink).SingleLine()
+				theme.StatusDot(dotC, 5.5)
+				ui.Text(syncLabel).Style(style.FontSize(11.5), style.FontWeight(560), style.TextColor(pal.Ink), style.SingleLine(true))
 			})
-			if syncBtn.Clicked() && snap.busyAction == "" {
-				p.triggerAssimilate(snap.activeRealmID, svc)
-			}
+			syncBtn.OnClick(func() {
+				if snap.busyAction == "" {
+					p.triggerAssimilate(snap.activeRealmID)
+				}
+			})
 		})
 }
 
-func (p *Page) renderQuickCaptureDrawer(c *ui.Context, pal theme.Palette, snap pageSnapshot, svc ui.Services) {
-	ui.Row(c.Key("noo-quick-capture-bar")).
-		FillWidth().
-		Padding(10, 20).
-		Gap(10).
-		Background(pal.CardActive).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.BorderStrong).
-		AlignItems(ui.Center).
-		Shrink(0).
+func (p *Page) renderQuickCaptureDrawer(pal theme.Palette, snap pageSnapshot) {
+	ui.Row().Key("noo-quick-capture-bar").
+		Style(style.Width(style.Fill), style.Padding(10, 20), style.Gap(10), style.Background(pal.CardActive), style.BorderColor(pal.BorderStrong), style.Align(style.Center), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
-			ui.Text(c, "快速记录").FontSize(12.5).FontWeight(650).TextColor(pal.Ink).SingleLine().Shrink(0)
+			ui.Text("快速记录").Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(pal.Ink), style.SingleLine(true), style.NoShrink(true))
 
 			kinds := []struct{ id, label string }{
 				{"decision", "决策"},
@@ -1683,25 +1926,30 @@ func (p *Page) renderQuickCaptureDrawer(c *ui.Context, pal theme.Palette, snap p
 				{"commitment", "承诺"},
 				{"note", "随手记"},
 			}
-			ui.Row(c).Gap(4).Shrink(0).Children(func() {
+			ui.Row().Style(style.Gap(4), style.NoShrink(true)).Children(func() {
 				for _, k := range kinds {
-					if braunFilterPill(c, pal, "qcap-kind-"+k.id, k.label, p.capKind == k.id).Clicked() {
+					k := k
+					braunFilterPill(pal, "qcap-kind-"+k.id, k.label, p.capKind == k.id).OnClick(func() {
 						p.capKind = k.id
-					}
+						p.bump()
+					})
 				}
 			})
 
-			ui.Box(c).Width(180).Shrink(0).Children(func() {
-				braunInput(c, pal, "qcap-title", &p.capTitleBuf, "标题（可选）")
+			ui.Box().Style(style.Width(180), style.NoShrink(true)).Children(func() {
+				braunInput(pal, "qcap-title", p.textSig(sigCapTitle), "标题（可选）")
 			})
-			ui.Box(c).Grow(1).MinWidth(200).Children(func() {
-				braunInput(c, pal, "qcap-content", &p.capContentBuf, "记下一条判断、承诺、洞察或备忘…")
+			ui.Box().Style(style.Grow(1), style.MinWidth(200)).Children(func() {
+				braunInput(pal, "qcap-content", p.textSig(sigCapContent), "记下一条判断、承诺、洞察或备忘…")
 			})
 
-			saveBtn := braunBtn(c, pal, "qcap-submit", "check", "记入识海", tonePrimary, 30)
-			if saveBtn.Clicked() && strings.TrimSpace(p.capContentBuf) != "" {
-				title := strings.TrimSpace(p.capTitleBuf)
-				content := strings.TrimSpace(p.capContentBuf)
+			saveBtn := braunBtn(pal, "qcap-submit", "check", "记入识海", tonePrimary, 30)
+			saveBtn.OnClick(func() {
+				content := strings.TrimSpace(p.textVal(sigCapContent))
+				if content == "" {
+					return
+				}
+				title := strings.TrimSpace(p.textVal(sigCapTitle))
 				if title == "" {
 					title = truncateRunes(content, 28)
 				}
@@ -1714,43 +1962,41 @@ func (p *Page) renderQuickCaptureDrawer(c *ui.Context, pal theme.Palette, snap p
 					Kind:    p.capKind,
 					Title:   title,
 					Content: content,
-				}, svc)
-			}
-			closeBtn := braunBtn(c, pal, "qcap-close", "x", "收起", toneNeutral, 30)
-			if closeBtn.Clicked() {
+				})
+			})
+			closeBtn := braunBtn(pal, "qcap-close", "x", "收起", toneNeutral, 30)
+			closeBtn.OnClick(func() {
 				p.showQuickCaptureBar = false
-			}
+				p.bump()
+			})
 		})
 }
 
-func (p *Page) renderAddRealmBar(c *ui.Context, pal theme.Palette, snap pageSnapshot, svc ui.Services) {
-	ui.Row(c.Key("noo-add-realm-bar")).
-		FillWidth().
-		Padding(10, 20).
-		Gap(10).
-		Background(pal.CardActive).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.BorderStrong).
-		AlignItems(ui.Center).
-		Shrink(0).
+func (p *Page) renderAddRealmBar(pal theme.Palette, snap pageSnapshot) {
+	ui.Row().Key("noo-add-realm-bar").
+		Style(style.Width(style.Fill), style.Padding(10, 20), style.Gap(10), style.Background(pal.CardActive), style.BorderColor(pal.BorderStrong), style.Align(style.Center), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
-			ui.Text(c, "新建领域").FontSize(12.5).FontWeight(650).TextColor(pal.Ink).SingleLine().Shrink(0)
-			ui.Box(c).Width(180).Shrink(0).Children(func() {
-				braunInput(c, pal, "new-realm-name", &p.newRealmNameBuf, "领域名称（如：副业 / 家庭）")
+			ui.Text("新建领域").Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(pal.Ink), style.SingleLine(true), style.NoShrink(true))
+			ui.Box().Style(style.Width(180), style.NoShrink(true)).Children(func() {
+				braunInput(pal, "new-realm-name", p.textSig(sigNewRealmName), "领域名称（如：副业 / 家庭）")
 			})
-			ui.Box(c).Grow(1).MinWidth(200).Children(func() {
-				braunInput(c, pal, "new-realm-desc", &p.newRealmDescBuf, "领域定位与边界说明…")
+			ui.Box().Style(style.Grow(1), style.MinWidth(200)).Children(func() {
+				braunInput(pal, "new-realm-desc", p.textSig(sigNewRealmDesc), "领域定位与边界说明…")
 			})
-			if braunBtn(c, pal, "new-realm-save", "check", "创建领域", tonePrimary, 30).Clicked() && strings.TrimSpace(p.newRealmNameBuf) != "" {
-				p.createRealm(strings.TrimSpace(p.newRealmNameBuf), strings.TrimSpace(p.newRealmDescBuf), svc)
-			}
-			if braunBtn(c, pal, "new-realm-cancel", "x", "取消", toneNeutral, 30).Clicked() {
+			braunBtn(pal, "new-realm-save", "check", "创建领域", tonePrimary, 30).OnClick(func() {
+				name := strings.TrimSpace(p.textVal(sigNewRealmName))
+				if name != "" {
+					p.createRealm(name, strings.TrimSpace(p.textVal(sigNewRealmDesc)))
+				}
+			})
+			braunBtn(pal, "new-realm-cancel", "x", "取消", toneNeutral, 30).OnClick(func() {
 				p.showAddRealmBar = false
-			}
+				p.bump()
+			})
 		})
 }
 
-func (p *Page) createRealm(name, desc string, svc ui.Services) {
+func (p *Page) createRealm(name, desc string) {
 	rm := api.NoosphereRealm{
 		Name:        name,
 		Description: desc,
@@ -1762,7 +2008,7 @@ func (p *Page) createRealm(name, desc string, svc ui.Services) {
 		p.overview.Realms = append(p.overview.Realms, rm)
 		p.clearRealmForm = true
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -1773,7 +2019,7 @@ func (p *Page) createRealm(name, desc string, svc ui.Services) {
 			if p.store != nil {
 				p.store.PushToast("创建领域失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
@@ -1783,16 +2029,17 @@ func (p *Page) createRealm(name, desc string, svc ui.Services) {
 		if p.store != nil {
 			p.store.PushToast("已创建领域: "+saved.Name, state.ToastSuccess, 2*time.Second)
 		}
-		p.loadOverview(saved.ID, svc)
+		p.notifyUI()
+		p.loadOverview(p.currentActiveRealmID())
 	}()
 }
 
-func (p *Page) toggleAvatarEnabled(enabled bool, svc ui.Services) {
+func (p *Page) toggleAvatarEnabled(enabled bool) {
 	if p.store != nil {
 		p.store.SetPluginEnabled("workspace-noosphere-avatar", enabled)
 	}
 	if !canFetchClient(p.client) {
-		svc.Invalidate()
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -1804,7 +2051,7 @@ func (p *Page) toggleAvatarEnabled(enabled bool, svc ui.Services) {
 				p.store.SetPluginEnabled("workspace-noosphere-avatar", !enabled)
 				p.store.PushToast("切换识海化身失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		if p.store != nil {
@@ -1814,17 +2061,17 @@ func (p *Page) toggleAvatarEnabled(enabled bool, svc ui.Services) {
 			}
 			p.store.PushToast(msg, state.ToastSuccess, 2500*time.Millisecond)
 		}
-		p.loadConcierge(svc)
+		p.loadConcierge()
 	}()
 }
 
-func (p *Page) setAvatarDisplay(mode, corner string, keepVoice bool, svc ui.Services) {
+func (p *Page) setAvatarDisplay(mode, corner string, keepVoice bool) {
 	if !canFetchClient(p.client) {
 		p.mu.Lock()
 		p.concierge.AvatarDisplayMode = mode
 		p.concierge.AvatarMiniCorner = corner
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -1835,7 +2082,7 @@ func (p *Page) setAvatarDisplay(mode, corner string, keepVoice bool, svc ui.Serv
 			if p.store != nil {
 				p.store.PushToast("切换化身形态失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
@@ -1844,21 +2091,38 @@ func (p *Page) setAvatarDisplay(mode, corner string, keepVoice bool, svc ui.Serv
 		if p.store != nil {
 			p.store.PushToast("已切换化身形态: "+mode, state.ToastSuccess, 2*time.Second)
 		}
-		p.notifyUI(svc)
+		p.notifyUI()
 	}()
 }
 
-func (p *Page) selectRealm(realmID string, svc ui.Services) {
-	p.selectRealmInternal(realmID, true, svc)
+func (p *Page) selectRealm(realmID string) {
+	p.selectRealmInternal(realmID, true)
 }
 
-func (p *Page) selectRealmInternal(realmID string, userInitiated bool, svc ui.Services) {
+func (p *Page) selectRealmInternal(realmID string, userInitiated bool) {
 	if userInitiated {
 		p.mu.Lock()
 		p.realmUserChosen = true
 		p.mu.Unlock()
 	}
 	p.pulseBriefIndex = 0
+	p.councilAllowExternal = false
+	// NS-08: Clear stale capsule preview and realm-scoped form/pagination state immediately on realm switch
+	// so sensitive preview text from realm A never leaks into realm B.
+	p.showCapsulePreview = false
+	p.editPrincipleID = ""
+	p.editPrincipleOrig = nil
+	p.prScopeUniversal = false
+	p.editMemID = ""
+	p.editMemOrig = nil
+	p.editKnowledgeID = ""
+	p.editKnowledgeOrig = nil
+	p.newRelRealmID = ""
+	p.codexMemLimit = 0
+	p.pulseLoopShowAll = false
+	p.pulsePropShowAll = false
+	p.pulseRadarShowAll = false
+	p.pulseDecLimit = 0
 	if p.store != nil {
 		p.store.Update(func(st *state.State) {
 			st.Noosphere.ActiveRealmID = realmID
@@ -1873,6 +2137,8 @@ func (p *Page) selectRealmInternal(realmID string, userInitiated bool, svc ui.Se
 		})
 	}
 	p.mu.Lock()
+	p.capsulePreview = nil
+	p.mirrorResult = nil
 	p.loadedRealmOverview = "realm:" + realmID
 	p.loadedRealmCodex = ""
 	p.loadedRealmSelf = ""
@@ -1880,54 +2146,49 @@ func (p *Page) selectRealmInternal(realmID string, userInitiated bool, svc ui.Se
 	p.loadedRealmPreFlight = ""
 	p.mu.Unlock()
 
+	p.localRev().Notify()
 	snap := p.snapshot()
-	p.refreshActive(snap, svc)
+	p.refreshActive(snap)
 }
 
-func (p *Page) refreshActive(snap pageSnapshot, svc ui.Services) {
-	p.loadOverview(snap.activeRealmID, svc)
-	p.loadConcierge(svc)
+func (p *Page) refreshActive(snap pageSnapshot) {
+	p.loadOverview(snap.activeRealmID)
+	p.loadConcierge()
 	switch snap.activeTab {
 	case state.NoosphereTabCodex:
-		p.loadCodex(snap.activeRealmID, svc)
+		p.loadCodex(snap.activeRealmID)
 	case state.NoosphereTabFlow:
-		p.loadSelfChamber(snap.activeRealmID, svc)
+		p.loadSelfChamber(snap.activeRealmID)
 	case state.NoosphereTabCouncil:
-		p.loadCouncil(snap.activeRealmID, svc)
+		p.loadCouncil(snap.activeRealmID)
 	case state.NoosphereTabPreFlight:
-		p.loadPreFlights(snap.activeRealmID, svc)
+		p.loadPreFlights(snap.activeRealmID)
 	}
 }
 
-func (p *Page) renderErrorStrip(c *ui.Context, pal theme.Palette, errMsg string) {
-	ui.Row(c.Key("noosphere-err-banner")).
-		FillWidth().
-		Padding(7, 20).
-		Gap(8).
-		AlignItems(ui.Center).
-		Background(pal.RedSoft).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.Red.Alpha(0.35)).
-		Shrink(0).
+func (p *Page) renderErrorStrip(pal theme.Palette, errMsg string) {
+	ui.Row().Key("noosphere-err-banner").
+		Style(style.Width(style.Fill), style.Padding(7, 20), style.Gap(8), style.Align(style.Center), style.Background(pal.RedSoft), style.BorderColor(pal.Red.Alpha(0.35)), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
 			if ic := theme.Icon("alert-triangle"); ic != nil {
-				ui.Icon(c, ic).FontSize(13).TextColor(pal.Red)
+				ui.Icon(ic).Style(style.FontSize(13), style.TextColor(pal.Red))
 			}
-			ui.Text(c, errMsg).FontSize(12).TextColor(pal.Red).Grow(1).Ellipsis("…")
-			closeBtn := ui.ButtonBase(c.Key("noo-err-close")).Padding(2, 6).Radius(5).Cursor(ui.CursorPointer).Label("关闭提示").Children(func() {
+			ui.Text(errMsg).Style(style.FontSize(12), style.TextColor(pal.Red), style.Grow(1), style.Ellipsis("…"))
+			closeBtn := ui.ButtonBase().Key("noo-err-close").Style(style.Padding(2, 6), style.Radius(5), style.Cursor(style.CursorPointer)).Label("关闭提示").Children(func() {
 				if ic := theme.Icon("x"); ic != nil {
-					ui.Icon(c, ic).FontSize(11).TextColor(pal.Red)
+					ui.Icon(ic).Style(style.FontSize(11), style.TextColor(pal.Red))
 				}
 			})
-			if closeBtn.Clicked() {
+			closeBtn.OnClick(func() {
 				p.mu.Lock()
 				p.lastErr = ""
 				p.mu.Unlock()
-			}
+				p.bump()
+			})
 		})
 }
 
-func (p *Page) openNoosphereChat(realmID string, svc ui.Services) {
+func (p *Page) openNoosphereChat(realmID string) {
 	var (
 		sessions  []api.Session
 		realms    []api.NoosphereRealm
@@ -1977,7 +2238,7 @@ func (p *Page) openNoosphereChat(realmID string, svc ui.Services) {
 			}
 			if err == nil && found != nil && found.ID != "" && found.AgentID != "" {
 				p.dispatchOpenSession(found.AgentID, found.ID)
-				svc.Invalidate()
+				p.notifyUI()
 				return
 			}
 			effRealms := ovRealms
@@ -1990,13 +2251,13 @@ func (p *Page) openNoosphereChat(realmID string, svc ui.Services) {
 			}
 			if aid, sid, ok := lookupLocalNoosphereSession(sessions, effRealms, effConcierge, realmID); ok {
 				p.dispatchOpenSession(aid, sid)
-				svc.Invalidate()
+				p.notifyUI()
 				return
 			}
 			if p.store != nil {
 				p.store.PushToast("未找到活跃的识海对话会话", state.ToastInfo, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 		}()
 		return
 	}

@@ -8,8 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo/ui"
-
 	"astrorder.dev/mygo/internal/bridge"
 	"astrorder.dev/mygo/internal/state"
 )
@@ -202,7 +200,7 @@ func decodeDBXInjectEvalResult(raw any) (dbxSQLInjectEvalResult, bool) {
 // dispatchDBXSQLInject asynchronously waits for the embedded DBX WebView page to finish
 // initializing its Vue/Pinia query store and injects sqlText into a new or matching
 // editable SQL query tab (matching plugins/official/dbx-viewer/src/dbxBridge.ts 1:1).
-func (p *Panel) dispatchDBXSQLInject(title, sqlText string, forceNew bool, svc ui.Services) {
+func (p *Panel) dispatchDBXSQLInject(title, sqlText string, forceNew bool) {
 	if p == nil || strings.TrimSpace(sqlText) == "" {
 		return
 	}
@@ -223,6 +221,7 @@ func (p *Panel) dispatchDBXSQLInject(title, sqlText string, forceNew bool, svc u
 		p.dbxInjectStatus = dbxInjectStateFailed
 		p.dbxInjectErr = err.Error()
 		p.mu.Unlock()
+		p.localRev().Notify()
 		return
 	}
 
@@ -241,6 +240,7 @@ func (p *Panel) dispatchDBXSQLInject(title, sqlText string, forceNew bool, svc u
 	if interval <= 0 {
 		interval = 150 * time.Millisecond
 	}
+	p.localRev().Notify()
 
 	go func() {
 		deadline := time.Now().Add(timeout)
@@ -287,7 +287,7 @@ func (p *Panel) dispatchDBXSQLInject(title, sqlText string, forceNew bool, svc u
 								}
 								p.store.PushToast(msg, state.ToastSuccess, 2800*time.Millisecond)
 							}
-							svc.Invalidate()
+							p.localRev().Notify()
 							return
 						}
 						if res.Error != "" {
@@ -304,7 +304,7 @@ func (p *Panel) dispatchDBXSQLInject(title, sqlText string, forceNew bool, svc u
 						p.dbxInjectErr = ""
 					}
 					p.mu.Unlock()
-					svc.Invalidate()
+					p.localRev().Notify()
 					return
 				} else {
 					lastReason = evalErr.Error()
@@ -325,7 +325,7 @@ func (p *Panel) dispatchDBXSQLInject(title, sqlText string, forceNew bool, svc u
 				if p.store != nil {
 					p.store.PushToast(reason, state.ToastWarning, 3600*time.Millisecond)
 				}
-				svc.Invalidate()
+				p.localRev().Notify()
 				return
 			}
 

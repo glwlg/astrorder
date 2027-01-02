@@ -166,6 +166,7 @@ func TestTimelineRichStepCardsAndInteractions(t *testing.T) {
 	}
 
 	t.Run("read_file JSON unwraps cleanly, jumps Sidecar with line range, and toggles raw JSON", func(t *testing.T) {
+		ui.TakeTurn(t)
 		clearJumps()
 		st, sess := makeSeededStore()
 		now := time.Now().UTC()
@@ -247,11 +248,13 @@ func TestTimelineRichStepCardsAndInteractions(t *testing.T) {
 				st.OpenSidecar(tab)
 			},
 		})
-		tt := ui.NewTester(func(c *ui.Context) {
+		tt := ui.NewTester(func() {
+			c := ui.Current()
 			c.SetTheme(theme.UITheme(false))
-			v.Render(c)
-			v.RenderOverlays(c)
+			v.Render()
+			v.RenderOverlays()
 		}, 1280, 900)
+		t.Cleanup(tt.Close)
 		tt.Frame()
 		tt.Frame()
 
@@ -360,6 +363,7 @@ func TestTimelineRichStepCardsAndInteractions(t *testing.T) {
 	})
 
 	t.Run("search_files JSON and plain-text grep render clickable file:line rows", func(t *testing.T) {
+		ui.TakeTurn(t)
 		clearJumps()
 		st, sess := makeSeededStore()
 		now := time.Now().UTC()
@@ -460,11 +464,13 @@ func TestTimelineRichStepCardsAndInteractions(t *testing.T) {
 				st.OpenSidecar(tab)
 			},
 		})
-		tt := ui.NewTester(func(c *ui.Context) {
+		tt := ui.NewTester(func() {
+			c := ui.Current()
 			c.SetTheme(theme.UITheme(false))
-			v.Render(c)
-			v.RenderOverlays(c)
+			v.Render()
+			v.RenderOverlays()
 		}, 1280, 960)
+		t.Cleanup(tt.Close)
 		tt.Frame()
 		tt.Frame()
 
@@ -537,6 +543,7 @@ func TestTimelineRichStepCardsAndInteractions(t *testing.T) {
 	})
 
 	t.Run("list_dir, invoke_subagent Chinese parameter card, and image preview JSON toggle", func(t *testing.T) {
+		ui.TakeTurn(t)
 		clearJumps()
 		tmpDir := t.TempDir()
 		imgPath := filepath.Join(tmpDir, "card_shot.png")
@@ -624,11 +631,13 @@ func TestTimelineRichStepCardsAndInteractions(t *testing.T) {
 		}, "")
 
 		v := New(st, nil, Callbacks{})
-		tt := ui.NewTester(func(c *ui.Context) {
+		tt := ui.NewTester(func() {
+			c := ui.Current()
 			c.SetTheme(theme.UITheme(false))
-			v.Render(c)
-			v.RenderOverlays(c)
+			v.Render()
+			v.RenderOverlays()
 		}, 1280, 1020)
+		t.Cleanup(tt.Close)
 		tt.Frame()
 		tt.Frame()
 
@@ -703,6 +712,7 @@ func TestTimelineRichStepCardsAndInteractions(t *testing.T) {
 }
 
 func TestTimelineRichVisualSnapshot(t *testing.T) {
+	ui.TakeTurn(t)
 	st, sess := makeSeededStore()
 	now := time.Now().UTC()
 
@@ -844,12 +854,13 @@ func TestTimelineRichVisualSnapshot(t *testing.T) {
 	v.expandedSteps[tlID+"::vis-dir"] = true
 	v.expandedSteps[tlID+"::vis-sub"] = true
 
-	var dark bool
-	tt := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(theme.UITheme(dark))
-		v.Render(c)
-		v.RenderOverlays(c)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.BindWindowTheme(c, st.DarkSig())
+		v.Render()
+		v.RenderOverlays()
 	}, 1360, 1180)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
 
@@ -886,7 +897,6 @@ func TestTimelineRichVisualSnapshot(t *testing.T) {
 	}
 
 	// Also verify Dark mode renders cleanly without panics.
-	dark = true
 	st.SetDark(true)
 	tt.SetDark(true)
 	tt.Frame()

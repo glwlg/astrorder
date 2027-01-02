@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -16,64 +17,47 @@ import (
 )
 
 // renderEditorialTopBar renders the single calm 48px editorial header matching original MeetingsPage.tsx:683-809.
-func (p *Page) renderEditorialTopBar(c *ui.Context, pal theme.Palette, snap pageSnapshot, selected *api.MeetingRecord, compact bool) {
+func (p *Page) renderEditorialTopBar(pal theme.Palette, snap pageSnapshot, selected *api.MeetingRecord, compact bool) {
 	rec := snap.Recording
 	active := isRecordingState(rec.State)
 	paused := strings.EqualFold(rec.State, "paused")
 	stopping := strings.EqualFold(rec.State, "stopping")
 
-	ui.Row(c.Key("meetings-editorial-topbar")).
-		FillWidth().
-		Height(48).
-		Padding(0, 14).
-		Gap(8).
-		AlignItems(ui.Center).
-		Background(pal.SidebarBg).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.Border).
-		Shrink(0).
+	ui.Row().Key("meetings-editorial-topbar").
+		Style(style.Width(style.Fill), style.Height(48), style.Padding(0, 14), style.Gap(8), style.Align(style.Center), style.Background(pal.SidebarBg), style.BorderColor(pal.Border), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
 			// Left Group: History Rail Toggle + Hairline + Engine/Live Status Pill
-			histBg := ui.Transparent
+			histBg := style.Transparent
 			histFg := pal.Muted
+			histBorder := style.Transparent
+			histWeight := style.Regular
 			if !p.sidebarCollapsed {
 				histBg = pal.CardBg
 				histFg = pal.Ink
+				histBorder = pal.Border
+				histWeight = style.Bold
 			}
-			histBtn := ui.Row(c.Key("meetings-toggle-history")).
-				Height(28).
-				Padding(0, 9).
-				Gap(5).
-				AlignItems(ui.Center).
-				Radius(7).
-				Background(histBg).
-				Border(1, func() ui.Color {
-					if !p.sidebarCollapsed {
-						return pal.Border
-					}
-					return ui.Transparent
-				}()).
-				Cursor(ui.CursorPointer).
+			histBtn := ui.Row().Key("meetings-toggle-history").
+				Style(
+					style.Height(28), style.Padding(0, 9), style.Gap(5), style.Align(style.Center),
+					style.Radius(7), style.Background(histBg), style.BorderWidth(1), style.BorderColor(histBorder),
+					style.Hover(style.Background(pal.CardHover)),
+					style.Cursor(style.CursorPointer), style.NoShrink(true),
+				).
 				Label(fmt.Sprintf("历史 (%d)", len(snap.Meetings))).
-				Tooltip("展开或收起历史会议侧栏").
-				Shrink(0)
-			if histBtn.Hovered() {
-				histBtn.Background(pal.CardHover)
-			}
+				Tooltip("展开或收起历史会议侧栏")
 			histBtn.Children(func() {
 				if svg := theme.Icon("clock"); svg != nil {
-					ui.Icon(c, svg).FontSize(12.5).TextColor(histFg)
+					ui.Icon(svg).Style(style.FontSize(12.5), style.TextColor(histFg))
 				}
-				txt := ui.Text(c, fmt.Sprintf("历史 (%d)", len(snap.Meetings))).FontSize(12).TextColor(histFg).NoWrap()
-				if !p.sidebarCollapsed {
-					txt.Bold()
-				}
+				ui.Textf("历史 (%d)", len(snap.Meetings)).Style(style.FontSize(12), style.FontWeight(histWeight), style.TextColor(histFg), style.NoWrap(true))
 			})
-			if histBtn.Clicked() {
+			histBtn.OnClick(func() {
 				p.sidebarCollapsed = !p.sidebarCollapsed
-			}
+				p.bump()
+			})
 
-			ui.Box(c).Size(1, 14).Background(pal.Border).Shrink(0)
+			ui.Box().Style(style.Width(1), style.Height(14), style.Background(pal.Border), style.NoShrink(true))
 
 			// Engine Readiness or Live Recording Status Indicator
 			if active {
@@ -86,18 +70,16 @@ func (p *Page) renderEditorialTopBar(c *ui.Context, pal theme.Palette, snap page
 					dotCol = pal.Amber
 					liveLbl = "整理中…"
 				}
-				ui.Row(c.Key("meetings-topbar-live-pill")).
-					Height(26).
-					Padding(0, 9).
-					Gap(6).
-					AlignItems(ui.Center).
-					Radius(99).
-					Background(pal.RedSoft).
-					Shrink(0).
+				ui.Row().Key("meetings-topbar-live-pill").
+					Style(style.Height(26), style.Padding(0, 9), style.Gap(6), style.Align(style.Center), style.Radius(99), style.Background(pal.RedSoft), style.NoShrink(true)).
 					Children(func() {
-						theme.StatusDot(c, dotCol, 6.5)
-						ui.Text(c, liveLbl).FontSize(11.5).Bold().TextColor(dotCol).NoWrap()
-						ui.Text(c, formatClock(rec.ElapsedSeconds)).Font("monospace").FontSize(11.5).Bold().TextColor(pal.Ink).NoWrap()
+						theme.StatusDot(dotCol, 6.5)
+						ui.Text(liveLbl).Style(style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(dotCol), style.NoWrap(true))
+						ui.Text(func() string {
+							p.recLevelLocalRev().Track()
+							_, elapsed, _ := p.recordingTelemetrySnapshot()
+							return formatClock(elapsed)
+						}).Style(style.Font("monospace"), style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.NoWrap(true))
 					})
 			} else if !compact {
 				asrState := strings.ToLower(strings.TrimSpace(snap.LocalVoicePlugin.State))
@@ -118,30 +100,25 @@ func (p *Page) renderEditorialTopBar(c *ui.Context, pal theme.Palette, snap page
 					asrDot = pal.Red
 					asrText = "识别引擎异常"
 				}
-				asrPill := ui.Row(c.Key("meetings-asr-status-pill")).
-					Height(26).
-					Padding(0, 8).
-					Gap(5).
-					AlignItems(ui.Center).
-					Radius(99).
-					Background(ui.Transparent).
-					Cursor(ui.CursorPointer).
+				asrPill := ui.Row().Key("meetings-asr-status-pill").
+					Style(
+						style.Height(26), style.Padding(0, 8), style.Gap(5), style.Align(style.Center),
+						style.Radius(99), style.Background(style.Transparent),
+						style.Hover(style.Background(pal.CardHover)),
+						style.Cursor(style.CursorPointer), style.NoShrink(true),
+					).
 					Label(asrText).
-					Tooltip("查看或配置本地语音转写、声纹识别与总结模型").
-					Shrink(0)
-				if asrPill.Hovered() {
-					asrPill.Background(pal.CardHover)
-				}
+					Tooltip("查看或配置本地语音转写、声纹识别与总结模型")
 				asrPill.Children(func() {
-					theme.StatusDot(c, asrDot, 6)
-					ui.Text(c, asrText).FontSize(11.5).TextColor(pal.Muted).NoWrap()
+					theme.StatusDot(asrDot, 6)
+					ui.Text(asrText).Style(style.FontSize(11.5), style.TextColor(pal.Muted), style.NoWrap(true))
 				})
-				if asrPill.Clicked() {
+				asrPill.OnClick(func() {
 					p.OpenModelConfigModal()
-				}
+				})
 			}
 
-			ui.Spacer(c)
+			ui.Spacer()
 
 			// Right Group: Model Pill · Companion · Import Audio · Auto-Save · Export · + 新建
 			if !compact {
@@ -160,159 +137,150 @@ func (p *Page) renderEditorialTopBar(c *ui.Context, pal theme.Palette, snap page
 					}
 					cadence = fmt.Sprintf("每%ds", iv)
 				}
-				modelPill := ui.Row(c.Key("meetings-toolbar-model-pill")).
-					Height(28).
-					Padding(0, 9).
-					Gap(5).
-					AlignItems(ui.Center).
-					Radius(7).
-					Background(ui.Transparent).
-					Cursor(ui.CursorPointer).
+				modelPill := ui.Row().Key("meetings-toolbar-model-pill").
+					Style(
+						style.Height(28), style.Padding(0, 9), style.Gap(5), style.Align(style.Center),
+						style.Radius(7), style.Background(style.Transparent),
+						style.Hover(style.Background(pal.CardHover)),
+						style.Cursor(style.CursorPointer), style.NoShrink(true),
+					).
 					Label("总结模型设置").
-					Tooltip("配置会议总结模型、自动提炼频率与本地语音引擎").
-					Shrink(0)
-				if modelPill.Hovered() {
-					modelPill.Background(pal.CardHover)
-				}
+					Tooltip("配置会议总结模型、自动提炼频率与本地语音引擎")
 				modelPill.Children(func() {
 					if svg := theme.Icon("sparkle"); svg != nil {
-						ui.Icon(c, svg).FontSize(12).TextColor(pal.Violet)
+						ui.Icon(svg).Style(style.FontSize(12), style.TextColor(pal.Violet))
 					}
-					ui.Text(c, modelName).FontSize(11.5).TextColor(pal.Ink).NoWrap()
-					ui.Text(c, "· "+cadence).FontSize(11).TextColor(pal.Muted).NoWrap()
+					ui.Text(modelName).Style(style.FontSize(11.5), style.TextColor(pal.Ink), style.NoWrap(true))
+					ui.Text("· "+cadence).Style(style.FontSize(11), style.TextColor(pal.Muted), style.NoWrap(true))
 				})
-				if modelPill.Clicked() {
+				modelPill.OnClick(func() {
 					p.OpenModelConfigModal()
-				}
+				})
 			}
 
 			// Remote Audio Companion (always reachable in 1 click, clean quiet styling)
 			onlineCnt := len(snap.Companions)
-			compBtn := ui.Row(c.Key("meetings-toolbar-companion-btn")).
-				Height(28).
-				Padding(0, 8).
-				Gap(5).
-				AlignItems(ui.Center).
-				Radius(7).
-				Background(ui.Transparent).
+			compBtn := ui.Row().Key("meetings-toolbar-companion-btn").
+				Style(
+					style.Height(28), style.Padding(0, 8), style.Gap(5), style.Align(style.Center),
+					style.Radius(7), style.Background(style.Transparent),
+					style.Hover(style.Background(pal.CardHover)),
+					style.Cursor(style.CursorPointer), style.NoShrink(true),
+				).
 				Label("远程音频伴侣").
-				Tooltip("连接公司笔记本等远程音频伴侣，在 RDP 内遥控原生双轨录音").
-				Cursor(ui.CursorPointer).
-				Shrink(0)
-			if compBtn.Hovered() {
-				compBtn.Background(pal.CardHover)
-			}
+				Tooltip("连接公司笔记本等远程音频伴侣，在 RDP 内遥控原生双轨录音")
 			compBtn.Children(func() {
 				icCol := pal.Muted
 				if onlineCnt > 0 {
 					icCol = pal.Emerald
 				}
 				if svg := theme.Icon("wifi"); svg != nil {
-					ui.Icon(c, svg).FontSize(12.5).TextColor(icCol)
+					ui.Icon(svg).Style(style.FontSize(12.5), style.TextColor(icCol))
 				}
-				ui.Text(c, "远程音频伴侣").FontSize(11.5).TextColor(pal.Ink).NoWrap()
+				ui.Text("远程音频伴侣").Style(style.FontSize(11.5), style.TextColor(pal.Ink), style.NoWrap(true))
 				if onlineCnt > 0 {
-					badgePill(c, pal, fmt.Sprintf("%d", onlineCnt), pal.EmeraldSoft, pal.Emerald)
+					badgePill(pal, fmt.Sprintf("%d", onlineCnt), pal.EmeraldSoft, pal.Emerald)
 				}
 			})
-			if compBtn.Clicked() {
+			compBtn.OnClick(func() {
 				p.OpenCompanionModal()
-			}
+			})
 
 			// Import Local Audio
 			importLabel := "导入音频"
 			if snap.TranscribingFile {
 				importLabel = "转写中…"
 			}
-			importBtn := ui.Row(c.Key("meetings-toolbar-import-audio")).
-				Height(28).
-				Padding(0, 8).
-				Gap(5).
-				AlignItems(ui.Center).
-				Radius(7).
-				Background(ui.Transparent).
-				Cursor(ui.CursorPointer).
-				Disabled(snap.TranscribingFile || active).
-				Label(importLabel).
-				Tooltip("导入本地 WAV / MP3 / M4A 录音文件自动切句、声纹分离并总结纪要").
-				Shrink(0)
-			if !(snap.TranscribingFile || active) && importBtn.Hovered() {
-				importBtn.Background(pal.CardHover)
+			importDisabled := snap.TranscribingFile || active
+			importAttrs := []style.Attr{
+				style.Height(28), style.Padding(0, 8), style.Gap(5), style.Align(style.Center),
+				style.Radius(7), style.Background(style.Transparent), style.NoShrink(true),
 			}
+			if importDisabled {
+				importAttrs = append(importAttrs, style.Cursor(style.CursorDefault))
+			} else {
+				importAttrs = append(importAttrs, style.Cursor(style.CursorPointer), style.Hover(style.Background(pal.CardHover)))
+			}
+			importBtn := ui.Row().Key("meetings-toolbar-import-audio").
+				Style(importAttrs...).
+				Disabled(importDisabled).
+				Label(importLabel).
+				Tooltip("导入本地 WAV / MP3 / M4A 录音文件自动切句、声纹分离并总结纪要")
 			importBtn.Children(func() {
 				icCol := pal.Muted
 				txtCol := pal.Ink
-				if snap.TranscribingFile || active {
+				if importDisabled {
 					icCol = pal.Subtle
 					txtCol = pal.Subtle
 				}
 				if svg := theme.Icon("upload"); svg != nil {
-					ui.Icon(c, svg).FontSize(12.5).TextColor(icCol)
+					ui.Icon(svg).Style(style.FontSize(12.5), style.TextColor(icCol))
 				}
-				ui.Text(c, importLabel).FontSize(11.5).TextColor(txtCol).NoWrap()
+				ui.Text(importLabel).Style(style.FontSize(11.5), style.TextColor(txtCol), style.NoWrap(true))
 			})
-			if !snap.TranscribingFile && !active && importBtn.Clicked() {
-				p.importAudioFileAsync(nil)
-			}
+			importBtn.OnClick(func() {
+				if !importDisabled {
+					p.importAudioFileAsync(nil)
+				}
+			})
 
 			// When a meeting is open: quiet auto-save state + compact export scope/button
 			if selected != nil {
+				selCopy := *selected
 				if !compact {
-					ui.Box(c).Size(1, 14).Background(pal.Border).Shrink(0)
+					ui.Box().Style(style.Width(1), style.Height(14), style.Background(pal.Border), style.NoShrink(true))
 				}
-				switch {
-				case snap.SavingMeeting || snap.AutoSaveStatus == "saving":
-					ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-						theme.LiveSpinner(c, pal, 10)
-						ui.Text(c, "保存中…").FontSize(11).TextColor(pal.Muted).NoWrap()
-					})
-				case snap.AutoSaveStatus == "error":
-					retryBtn := smallGhostButton(c, pal, "meetings-autosave-retry", "refresh", "保存失败 · 重试").Height(24).Padding(0, 7)
-					if retryBtn.Clicked() {
-						p.editDirty = false
-						p.saveCurrentMeetingOptsAsync(*selected, false)
+				ui.Dynamic(func() {
+					p.autoSaveLocalRev().Track()
+					curSnap := p.snapshot()
+					curSel := selCopy
+					if latest := p.findMeeting(curSnap.Meetings, selCopy.ID); latest != nil {
+						curSel = *latest
 					}
-				case p.editDirty:
-					saveNow := ui.Row(c.Key("topbar-save-now")).
-						Height(24).
-						Padding(0, 7).
-						Gap(4).
-						AlignItems(ui.Center).
-						Radius(6).
-						Cursor(ui.CursorPointer).
-						Label("保存纪要").
-						Shrink(0)
-					if saveNow.Hovered() {
-						saveNow.Background(pal.CardHover)
+					switch {
+					case curSnap.SavingMeeting || curSnap.AutoSaveStatus == "saving":
+						ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+							theme.LiveSpinner(pal, 10)
+							ui.Text("保存中…").Style(style.FontSize(11), style.TextColor(pal.Muted), style.NoWrap(true))
+						})
+					case curSnap.AutoSaveStatus == "error":
+						retryBtn := smallGhostButton(pal, "meetings-autosave-retry", "refresh", "保存失败 · 重试").Style(style.Height(24), style.Padding(0, 7))
+						retryBtn.OnClick(func() {
+							p.editDirty = false
+							p.autoSaveLocalRev().Bump()
+							p.saveCurrentMeetingOptsAsync(curSel, false)
+						})
+					case p.editDirty:
+						saveNow := ui.Row().Key("topbar-save-now").
+							Style(
+								style.Height(24), style.Padding(0, 7), style.Gap(4), style.Align(style.Center),
+								style.Radius(6), style.Hover(style.Background(pal.CardHover)),
+								style.Cursor(style.CursorPointer), style.NoShrink(true),
+							).
+							Label("保存纪要")
+						saveNow.Children(func() {
+							theme.StatusDot(pal.Amber, 5.5)
+							ui.Text("待保存").Style(style.FontSize(11), style.TextColor(pal.Amber), style.NoWrap(true))
+						})
+						saveNow.OnClick(func() {
+							p.editDirty = false
+							p.autoSaveLocalRev().Bump()
+							p.saveCurrentMeetingOptsAsync(curSel, false)
+						})
+					case curSnap.AutoSaveStatus == "saved" || curSnap.LastSavedAt != "":
+						ui.Row().Key("topbar-autosaved").Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+							if svg := theme.Icon("check"); svg != nil {
+								ui.Icon(svg).Style(style.FontSize(11), style.TextColor(pal.Emerald))
+							}
+							ui.Text("已自动保存").Style(style.FontSize(11), style.TextColor(pal.Subtle), style.NoWrap(true))
+						})
 					}
-					saveNow.Children(func() {
-						theme.StatusDot(c, pal.Amber, 5.5)
-						ui.Text(c, "待保存").FontSize(11).TextColor(pal.Amber).NoWrap()
-					})
-					if saveNow.Clicked() {
-						p.editDirty = false
-						p.saveCurrentMeetingOptsAsync(*selected, false)
-					}
-				case snap.AutoSaveStatus == "saved" || snap.LastSavedAt != "":
-					ui.Row(c.Key("topbar-autosaved")).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-						if svg := theme.Icon("check"); svg != nil {
-							ui.Icon(c, svg).FontSize(11).TextColor(pal.Emerald)
-						}
-						ui.Text(c, "已自动保存").FontSize(11).TextColor(pal.Subtle).NoWrap()
-					})
-				}
+				})
 
 				if !compact {
 					// Compact export scope toggle pill + Export button (1:1 MeetingsPage.tsx:764-797)
-					ui.Row(c.Key("topbar-export-group")).
-						Height(28).
-						Padding(2).
-						Gap(1).
-						AlignItems(ui.Center).
-						Radius(7).
-						Background(pal.WellBg).
-						Border(1, pal.Border).
-						Shrink(0).
+					ui.Row().Key("topbar-export-group").
+						Style(style.Height(28), style.Padding(2), style.Gap(1), style.Align(style.Center), style.Radius(7), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.NoShrink(true)).
 						Children(func() {
 							for _, sc := range []struct{ id, label string }{
 								{ExportScopeMinutes, "纪要"},
@@ -321,100 +289,78 @@ func (p *Page) renderEditorialTopBar(c *ui.Context, pal theme.Palette, snap page
 							} {
 								sc := sc
 								act := p.exportScope == sc.id
-								bg := ui.Transparent
+								bg := style.Transparent
 								fg := pal.Muted
+								weight := style.Regular
 								if act {
 									bg = pal.CardBg
 									fg = pal.Ink
+									weight = style.Bold
 								}
-								sBtn := ui.Row(c.Key("topbar-export-scope-"+sc.id)).
-									Height(22).
-									Padding(0, 6).
-									AlignItems(ui.Center).
-									Radius(5).
-									Background(bg).
-									Cursor(ui.CursorPointer).
-									Label(sc.label).
-									Shrink(0)
+								sBtn := ui.Row().Key("topbar-export-scope-"+sc.id).
+									Style(style.Height(22), style.Padding(0, 6), style.Align(style.Center), style.Radius(5), style.Background(bg), style.Cursor(style.CursorPointer), style.NoShrink(true)).
+									Label(sc.label)
 								sBtn.Children(func() {
-									t := ui.Text(c, sc.label).FontSize(11).TextColor(fg).NoWrap()
-									if act {
-										t.Bold()
-									}
+									ui.Text(sc.label).Style(style.FontSize(11), style.FontWeight(weight), style.TextColor(fg), style.NoWrap(true))
 								})
-								if sBtn.Clicked() {
+								sBtn.OnClick(func() {
 									p.exportScope = sc.id
-								}
+									p.bump()
+								})
 							}
 						})
 				}
 
-				expBtn := ui.Row(c.Key("topbar-export-md-btn")).
-					Height(28).
-					Padding(0, 9).
-					Gap(5).
-					AlignItems(ui.Center).
-					Radius(7).
-					Background(pal.CardBg).
-					Border(1, pal.Border).
-					Cursor(ui.CursorPointer).
+				expBtn := ui.Row().Key("topbar-export-md-btn").
+					Style(
+						style.Height(28), style.Padding(0, 9), style.Gap(5), style.Align(style.Center),
+						style.Radius(7), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border),
+						style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)),
+						style.Cursor(style.CursorPointer), style.NoShrink(true),
+					).
 					Label("导出 Markdown").
-					Tooltip("导出当前所选范围为 Markdown 文件").
-					Shrink(0)
-				if expBtn.Hovered() {
-					expBtn.Background(pal.CardHover).Border(1, pal.BorderStrong)
-				}
+					Tooltip("导出当前所选范围为 Markdown 文件")
 				expBtn.Children(func() {
 					if svg := theme.Icon("download"); svg != nil {
-						ui.Icon(c, svg).FontSize(12).TextColor(pal.Muted)
+						ui.Icon(svg).Style(style.FontSize(12), style.TextColor(pal.Muted))
 					}
-					ui.Text(c, "导出").FontSize(11.5).Bold().TextColor(pal.Ink).NoWrap()
+					ui.Text("导出").Style(style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.NoWrap(true))
 				})
-				if expBtn.Clicked() {
-					p.exportMarkdownWithScope(c, *selected)
-				}
+				expBtn.OnClick(func() {
+					p.exportMarkdownWithScope(selCopy)
+				})
 			}
 
 			// "+ 新建" Obsidian Pill CTA (1:1 MeetingsPage.tsx .mtg-new-btn)
-			newBtn := ui.Row(c.Key("meetings-topbar-new-btn")).
-				Height(28).
-				Padding(0, 11).
-				Gap(4).
-				AlignItems(ui.Center).
-				Radius(7).
-				Background(pal.Ink).
-				Cursor(ui.CursorPointer).
+			newBtn := ui.Row().Key("meetings-topbar-new-btn").
+				Style(style.Height(28), style.Padding(0, 11), style.Gap(4), style.Align(style.Center), style.Radius(7), style.Background(pal.Ink), style.Cursor(style.CursorPointer), style.NoShrink(true)).
 				Label("新建会议").
-				Tooltip("新建空白会议").
-				Shrink(0)
+				Tooltip("新建空白会议")
 			newBtn.Children(func() {
 				if svg := theme.Icon("plus"); svg != nil {
-					ui.Icon(c, svg).FontSize(12).TextColor(pal.CardBg)
+					ui.Icon(svg).Style(style.FontSize(12), style.TextColor(pal.CardBg))
 				}
-				ui.Text(c, "新建").FontSize(11.5).Bold().TextColor(pal.CardBg).NoWrap()
+				ui.Text("新建").Style(style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(pal.CardBg), style.NoWrap(true))
 			})
-			if newBtn.Clicked() {
+			newBtn.OnClick(func() {
 				p.flushDirtyEdits(snap)
 				p.startBlankNewMeeting()
-			}
+				p.bump()
+			})
 		})
 }
 
 // renderFloatingRecordingDock renders the floating bottom-center glass recording pill
 // overlaid cleanly at the bottom of the Dual-Pane Studio (1:1 MeetingsPage.tsx:2218-2305).
-func (p *Page) renderFloatingRecordingDock(c *ui.Context, pal theme.Palette, snap pageSnapshot, selected *api.MeetingRecord) {
+func (p *Page) renderFloatingRecordingDock(pal theme.Palette, snap pageSnapshot, selected *api.MeetingRecord) {
 	rec := snap.Recording
 	active := isRecordingState(rec.State)
 	paused := strings.EqualFold(rec.State, "paused")
 	stopping := strings.EqualFold(rec.State, "stopping")
 
-	ui.Row(c.Key("meetings-floating-dock-wrap")).
-		Absolute().
-		Left(0).
-		Right(0).
-		Bottom(16).
-		Justify(ui.Center).
-		PassThrough().
+	ui.Row().Key("meetings-floating-dock-wrap").
+		Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(16), style.Justify(style.Center)).
+		PassThrough(true).
 		Children(func() {
 			if active {
 				dotCol := pal.Red
@@ -427,157 +373,142 @@ func (p *Page) renderFloatingRecordingDock(c *ui.Context, pal theme.Palette, sna
 					stateBadge = "STOPPING"
 				}
 
-				ui.Row(c.Key("meetings-live-dock")).
-					Height(46).
-					Padding(0, 8, 0, 14).
-					Gap(8).
-					AlignItems(ui.Center).
-					Radius(99).
-					Background(pal.LCDBg).
-					Border(1, ui.RGBA(255, 255, 255, 0.14)).
-					Shadow(0, 12, 32, -4, ui.RGBA(0, 0, 0, 0.34)).
-					Shrink(0).
+				ui.Row().Key("meetings-live-dock").
+					Style(style.Height(46), style.Padding(0, 8, 0, 14), style.Gap(8), style.Align(style.Center), style.Radius(99), style.Background(pal.LCDBg), style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, 0.14)), style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: -4, Color: style.RGBA(0, 0, 0, 0.34)}), style.NoShrink(true)).
 					Children(func() {
-						theme.StatusDot(c, dotCol, 8)
-						ui.Text(c, stateBadge).Font("monospace").FontSize(10.5).Bold().TextColor(dotCol).NoWrap()
-						ui.Text(c, formatClock(rec.ElapsedSeconds)).
-							Font("monospace").
-							FontSize(13.5).
-							Bold().
-							TextColor(pal.LCDInk).
-							NoWrap()
+						theme.StatusDot(dotCol, 8)
+						ui.Text(stateBadge).Style(style.Font("monospace"), style.FontSize(10.5), style.FontWeight(style.Bold), style.TextColor(dotCol), style.NoWrap(true))
+						ui.Text(func() string {
+							p.recLevelLocalRev().Track()
+							_, elapsed, _ := p.recordingTelemetrySnapshot()
+							return formatClock(elapsed)
+						}).Style(style.Font("monospace"), style.FontSize(13.5), style.FontWeight(style.Bold), style.TextColor(pal.LCDInk), style.NoWrap(true))
 
-						rmsVal := float32(clampFloat64(rec.RMS, 0, 1))
-						isLive := !paused && !stopping
-						ui.Box(c.Key("meetings-rms-meter")).
-							Size(72, 16).
-							Radius(4).
-							Background(ui.RGBA(255, 255, 255, 0.06)).
+						var rmsEl ui.Element
+						ui.Effect(func() {
+							p.recLevelLocalRev().Track()
+							rmsEl.Repaint()
+						})
+						ui.Box().Key("meetings-rms-meter").
+							Ref(&rmsEl).
+							Style(style.Width(72), style.Height(16), style.Radius(4), style.Background(style.RGBA(255, 255, 255, 0.06))).
 							Label("实时音频电平表").
 							Draw(func(painter *ui.Painter, r ui.Rect) {
-								drawRMSLevelMeter(painter, r, pal, rmsVal, isLive)
+								rmsVal, _, isLive := p.recordingTelemetrySnapshot()
+								drawPal := theme.For(p.isDarkPeek())
+								drawRMSLevelMeter(painter, r, drawPal, rmsVal, isLive)
 							})
 
-						ui.Box(c).Size(1, 18).Background(ui.RGBA(255, 255, 255, 0.16)).Shrink(0)
+						ui.Box().Style(style.Width(1), style.Height(18), style.Background(style.RGBA(255, 255, 255, 0.16)), style.NoShrink(true))
 
+						busy := snap.RecordingBusy || stopping
 						// Pause / Resume
 						if paused {
-							resBtn := primaryAccentButton(c, pal, "dock-resume-rec", "mic", "继续录音", snap.RecordingBusy || stopping).Height(30).Radius(99).Padding(0, 12)
-							if !(snap.RecordingBusy || stopping) && resBtn.Clicked() {
-								p.resumeRecordingAsync()
-							}
+							resBtn := primaryAccentButton(pal, "dock-resume-rec", "mic", "继续录音", busy).Style(style.Height(30), style.Radius(99), style.Padding(0, 12))
+							resBtn.OnClick(func() {
+								if !busy {
+									p.resumeRecordingAsync()
+								}
+							})
 						} else {
-							pauseBtn := ui.Row(c.Key("dock-pause-rec")).
-								Height(30).
-								Padding(0, 11).
-								Gap(5).
-								AlignItems(ui.Center).
-								Radius(99).
-								Background(ui.RGBA(255, 255, 255, 0.10)).
-								Cursor(ui.CursorPointer).
-								Label("暂停录音").
-								Shrink(0)
-							if pauseBtn.Hovered() {
-								pauseBtn.Background(ui.RGBA(255, 255, 255, 0.18))
-							}
+							pauseBtn := ui.Row().Key("dock-pause-rec").
+								Style(
+									style.Height(30), style.Padding(0, 11), style.Gap(5), style.Align(style.Center),
+									style.Radius(99), style.Background(style.RGBA(255, 255, 255, 0.10)),
+									style.Hover(style.Background(style.RGBA(255, 255, 255, 0.18))),
+									style.Cursor(style.CursorPointer), style.NoShrink(true),
+								).
+								Disabled(busy).
+								Label("暂停录音")
 							pauseBtn.Children(func() {
 								if svg := theme.Icon("clock"); svg != nil {
-									ui.Icon(c, svg).FontSize(12).TextColor(pal.LCDInk)
+									ui.Icon(svg).Style(style.FontSize(12), style.TextColor(pal.LCDInk))
 								}
-								ui.Text(c, "暂停录音").FontSize(11.5).Bold().TextColor(pal.LCDInk).NoWrap()
+								ui.Text("暂停录音").Style(style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(pal.LCDInk), style.NoWrap(true))
 							})
-							if !(snap.RecordingBusy || stopping) && pauseBtn.Clicked() {
-								p.pauseRecordingAsync()
-							}
+							pauseBtn.OnClick(func() {
+								if !busy {
+									p.pauseRecordingAsync()
+								}
+							})
 						}
 
 						// Bookmark
-						bmBtn := ui.Row(c.Key("dock-bookmark-rec")).
-							Height(30).
-							Padding(0, 10).
-							Gap(4).
-							AlignItems(ui.Center).
-							Radius(99).
-							Background(ui.RGBA(255, 255, 255, 0.08)).
-							Cursor(ui.CursorPointer).
+						bmBtn := ui.Row().Key("dock-bookmark-rec").
+							Style(
+								style.Height(30), style.Padding(0, 10), style.Gap(4), style.Align(style.Center),
+								style.Radius(99), style.Background(style.RGBA(255, 255, 255, 0.08)),
+								style.Hover(style.Background(style.RGBA(255, 255, 255, 0.16))),
+								style.Cursor(style.CursorPointer), style.NoShrink(true),
+							).
+							Disabled(busy).
 							Label("标记重点").
-							Tooltip("在当前时间点打上重点标记").
-							Shrink(0)
-						if bmBtn.Hovered() {
-							bmBtn.Background(ui.RGBA(255, 255, 255, 0.16))
-						}
+							Tooltip("在当前时间点打上重点标记")
 						bmBtn.Children(func() {
 							if svg := theme.Icon("pin"); svg != nil {
-								ui.Icon(c, svg).FontSize(12).TextColor(pal.Amber)
+								ui.Icon(svg).Style(style.FontSize(12), style.TextColor(pal.Amber))
 							}
-							ui.Text(c, "标记重点").FontSize(11.5).TextColor(pal.LCDInk).NoWrap()
+							ui.Text("标记重点").Style(style.FontSize(11.5), style.TextColor(pal.LCDInk), style.NoWrap(true))
 						})
-						if !(snap.RecordingBusy || stopping) && bmBtn.Clicked() {
-							p.bookmarkRecordingAsync()
-						}
+						bmBtn.OnClick(func() {
+							if !busy {
+								p.bookmarkRecordingAsync()
+							}
+						})
 
 						// Floating Capsule Toggle
 						capVis := p.isCapsuleVisible()
 						capLabel := "显示胶囊"
-						capBg := ui.RGBA(255, 255, 255, 0.08)
+						capBg := style.RGBA(255, 255, 255, 0.08)
 						if capVis {
 							capLabel = "悬浮胶囊"
-							capBg = ui.RGBA(217, 83, 30, 0.28)
+							capBg = style.RGBA(217, 83, 30, 0.28)
 						}
-						capBtn := ui.Row(c.Key("dock-toggle-capsule")).
-							Height(30).
-							Padding(0, 10).
-							Gap(5).
-							AlignItems(ui.Center).
-							Radius(99).
-							Background(capBg).
-							Cursor(ui.CursorPointer).
+						capBtn := ui.Row().Key("dock-toggle-capsule").
+							Style(
+								style.Height(30), style.Padding(0, 10), style.Gap(5), style.Align(style.Center),
+								style.Radius(99), style.Background(capBg),
+								style.Hover(style.Background(style.RGBA(255, 255, 255, 0.18))),
+								style.Cursor(style.CursorPointer), style.NoShrink(true),
+							).
 							Label(capLabel).
-							Tooltip("显示或隐藏独立悬浮录音胶囊").
-							Shrink(0)
-						if capBtn.Hovered() {
-							capBtn.Background(ui.RGBA(255, 255, 255, 0.18))
-						}
+							Tooltip("显示或隐藏独立悬浮录音胶囊")
 						capBtn.Children(func() {
 							dot := pal.Subtle
 							if capVis {
 								dot = pal.Emerald
 							}
-							theme.StatusDot(c, dot, 5.5)
-							ui.Text(c, capLabel).FontSize(11.5).TextColor(pal.LCDInk).NoWrap()
+							theme.StatusDot(dot, 5.5)
+							ui.Text(capLabel).Style(style.FontSize(11.5), style.TextColor(pal.LCDInk), style.NoWrap(true))
 						})
-						if capBtn.Clicked() {
+						capBtn.OnClick(func() {
 							p.toggleCapsuleFromUI()
-						}
+							p.bump()
+						})
 
 						// Stop Recording
-						stopBtn := dangerButton(c, pal, "dock-stop-rec", "stop", "结束录音", snap.RecordingBusy || stopping).Height(32).Radius(99).Padding(0, 13)
-						if !(snap.RecordingBusy || stopping) && stopBtn.Clicked() {
-							p.stopRecordingAsync()
-						}
+						stopBtn := dangerButton(pal, "dock-stop-rec", "stop", "结束录音", busy).Style(style.Height(32), style.Radius(99), style.Padding(0, 13))
+						stopBtn.OnClick(func() {
+							if !busy {
+								p.stopRecordingAsync()
+							}
+						})
 					})
 			} else if selected != nil {
 				// Compact Finished-Session Floating Pill (1:1 MeetingsPage.tsx:2287-2302)
-				ui.Row(c.Key("meetings-finished-dock")).
-					Height(38).
-					Padding(0, 5, 0, 14).
-					Gap(10).
-					AlignItems(ui.Center).
-					Radius(99).
-					Background(pal.CardBg).
-					Border(1, pal.BorderStrong).
-					Shadow(0, 8, 24, -4, ui.RGBA(0, 0, 0, 0.16)).
-					Shrink(0).
+				ui.Row().Key("meetings-finished-dock").
+					Style(style.Height(38), style.Padding(0, 5, 0, 14), style.Gap(10), style.Align(style.Center), style.Radius(99), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.BorderStrong), style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: -4, Color: style.RGBA(0, 0, 0, 0.16)}), style.NoShrink(true)).
 					Children(func() {
-						ui.Text(c, "本次录音已结束").FontSize(11.5).TextColor(pal.Muted).NoWrap()
-						newRecBtn := primaryAccentButton(c, pal, "dock-start-new-rec", "mic", "开始新会议录制", snap.RecordingBusy).
-							Height(28).
-							Radius(99).
-							Padding(0, 12)
-						if !snap.RecordingBusy && newRecBtn.Clicked() {
-							p.flushDirtyEdits(snap)
-							p.startNewMeetingRecordingAsync()
-						}
+						ui.Text("本次录音已结束").Style(style.FontSize(11.5), style.TextColor(pal.Muted), style.NoWrap(true))
+						newRecBtn := primaryAccentButton(pal, "dock-start-new-rec", "mic", "开始新会议录制", snap.RecordingBusy).
+							Style(style.Height(28), style.Radius(99), style.Padding(0, 12))
+						newRecBtn.OnClick(func() {
+							if !snap.RecordingBusy {
+								p.flushDirtyEdits(snap)
+								p.startNewMeetingRecordingAsync()
+								p.bump()
+							}
+						})
 					})
 			}
 		})
@@ -605,7 +536,7 @@ func drawRMSLevelMeter(painter *ui.Painter, r ui.Rect, pal theme.Palette, rms fl
 		x := r.X + pad + float32(i)*(segW+gap)
 		barH := r.H - pad*2
 		y := r.Y + pad
-		col := ui.RGBA(255, 255, 255, 0.14)
+		col := style.RGBA(255, 255, 255, 0.14)
 		if i < lit {
 			switch {
 			case i >= segs-2:
@@ -731,7 +662,7 @@ func (p *Page) hasUnrecoveredRecording(snap pageSnapshot) bool {
 	return true
 }
 
-func (p *Page) renderUnrecoveredRecordingBanner(c *ui.Context, pal theme.Palette, snap pageSnapshot) {
+func (p *Page) renderUnrecoveredRecordingBanner(pal theme.Palette, snap pageSnapshot) {
 	if !p.hasUnrecoveredRecording(snap) {
 		return
 	}
@@ -740,31 +671,77 @@ func (p *Page) renderUnrecoveredRecordingBanner(c *ui.Context, pal theme.Palette
 	dur := maxRecordingDuration(rec, segs)
 	summary := fmt.Sprintf("检测到上次录音尚未保存（共 %d 段 · %s），点击即可找回完整转写并生成纪要", len(segs), formatClock(dur))
 
-	ui.Row(c.Key("meetings-recovery-banner")).
-		FillWidth().
-		Padding(9, 16).
-		Gap(10).
-		AlignItems(ui.Center).
-		Background(pal.OrangeSoft).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.Orange).
-		Shrink(0).
+	ui.Row().Key("meetings-recovery-banner").
+		Style(style.Width(style.Fill), style.Padding(9, 16), style.Gap(10), style.Align(style.Center), style.Background(pal.OrangeSoft), style.BorderColor(pal.Orange), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
 			if svg := theme.Icon("mic"); svg != nil {
-				ui.Icon(c, svg).FontSize(14).TextColor(pal.Orange).Shrink(0)
+				ui.Icon(svg).Style(style.FontSize(14), style.TextColor(pal.Orange), style.NoShrink(true))
 			}
-			ui.Text(c, summary).FontSize(12).Bold().TextColor(pal.Ink).Grow(1).MinWidth(0)
-			recBtn := primaryAccentButton(c, pal, "meetings-recover-last-btn", "check", "恢复并保存会议", snap.SavingMeeting || snap.RecordingBusy).Height(28)
-			if !(snap.SavingMeeting || snap.RecordingBusy) && recBtn.Clicked() {
-				p.recoverLastRecordingAsync()
-			}
-			ignBtn := smallGhostButton(c, pal, "meetings-recover-dismiss-btn", "x", "忽略").Height(28)
-			if ignBtn.Clicked() {
+			ui.Text(summary).Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(0))
+			busy := snap.SavingMeeting || snap.RecordingBusy
+			recBtn := primaryAccentButton(pal, "meetings-recover-last-btn", "check", "恢复并保存会议", busy).Style(style.Height(28))
+			recBtn.OnClick(func() {
+				if !busy {
+					p.recoverLastRecordingAsync()
+				}
+			})
+			ignBtn := smallGhostButton(pal, "meetings-recover-dismiss-btn", "x", "忽略").Style(style.Height(28))
+			ignBtn.OnClick(func() {
 				key := recordingRecoveryKey(rec)
 				p.mu.Lock()
 				p.dismissedRecoveryKey = key
 				p.mu.Unlock()
+				p.bump()
+			})
+		})
+}
+
+func appendUniqueAttachment(existing []api.MeetingAttachment, att *api.MeetingAttachment) []api.MeetingAttachment {
+	if att == nil || strings.TrimSpace(att.ID) == "" || strings.TrimSpace(att.URL) == "" {
+		return existing
+	}
+	for _, cur := range existing {
+		if cur.ID == att.ID || cur.URL == att.URL {
+			return existing
+		}
+	}
+	out := make([]api.MeetingAttachment, len(existing)+1)
+	copy(out, existing)
+	out[len(existing)] = *att
+	return out
+}
+
+func (p *Page) renderFailedSummaryBanner(pal theme.Palette, snap pageSnapshot, selected *api.MeetingRecord) {
+	if selected == nil || snap.FailedSummaryMeetingID == "" || selected.ID != snap.FailedSummaryMeetingID {
+		return
+	}
+	selCopy := *selected
+	errDetail := strings.TrimSpace(snap.FailedSummaryErr)
+	msg := "终稿 AI 总结未能完成，录音转写与待办已安全保存并入库，可随时重试生成纪要。"
+	if errDetail != "" {
+		msg = "终稿 AI 总结失败（" + errDetail + "），录音与转写已安全保存，点击重试即可补全纪要。"
+	}
+	ui.Row().Key("meetings-failed-summary-banner").
+		Style(style.Width(style.Fill), style.Padding(8, 16), style.Gap(10), style.Align(style.Center), style.Background(pal.AmberSoft), style.BorderColor(pal.Amber), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
+		Children(func() {
+			if svg := theme.Icon("alert-triangle"); svg != nil {
+				ui.Icon(svg).Style(style.FontSize(14), style.TextColor(pal.Amber), style.NoShrink(true))
 			}
+			ui.Text(msg).Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(0))
+			retryBtn := primaryAccentButton(pal, "meetings-retry-final-summary", "refresh", "重试生成纪要", snap.Summarizing).Style(style.Height(26))
+			retryBtn.OnClick(func() {
+				if !snap.Summarizing {
+					p.summarizeMeetingOptsAsync(selCopy, false, true, false)
+				}
+			})
+			disBtn := smallGhostButton(pal, "meetings-dismiss-failed-summary", "x", "忽略").Style(style.Height(26))
+			disBtn.OnClick(func() {
+				p.mu.Lock()
+				p.failedSummaryMeetingID = ""
+				p.failedSummaryErr = ""
+				p.mu.Unlock()
+				p.bump()
+			})
 		})
 }
 
@@ -806,6 +783,7 @@ func (p *Page) recoverLastRecordingAsync() {
 	}
 	base.Segments = mergeTranscriptSegments(base.Segments, finalSegs)
 	base.Transcript = segmentsToTimestampedTranscript(base.Segments, "", 0)
+	base.Attachments = appendUniqueAttachment(base.Attachments, rec.AudioAttachment)
 	if dur := maxRecordingDuration(rec, finalSegs); dur > base.DurationSeconds {
 		base.DurationSeconds = dur
 	}
@@ -932,7 +910,9 @@ func (p *Page) startRecordingWithOpts(forceFresh bool) {
 	p.lastError = ""
 	p.lastAutoSumAt = time.Now()
 	p.lastSumChars = 0
+	p.lastSumSegIDs = make(map[string]struct{})
 	p.lastWhisperSegCnt = 0
+	p.whispers = nil
 	p.activeLiveMeetingID = meetingID
 	p.pendingFinalFull = nil
 	p.mu.Unlock()
@@ -1171,9 +1151,9 @@ func (p *Page) stopRecordingAsync() {
 			recTitle = "会议纪要 " + todayDateString()
 		}
 
-		// ALWAYS persist finalized transcript when we have captured segments — even when
-		// targetMtgID was empty (e.g. hotkey start against an older backend) so nothing is ever lost!
-		if len(finalSegs) > 0 {
+		// ALWAYS persist finalized transcript & recorded audio attachment when we have captured
+		// segments or a recorded WAV file — even when targetMtgID was empty so nothing is ever lost!
+		if len(finalSegs) > 0 || st.AudioAttachment != nil {
 			p.mu.RLock()
 			var base api.MeetingRecord
 			found := false
@@ -1196,12 +1176,20 @@ func (p *Page) stopRecordingAsync() {
 				}
 			}
 			base.Segments = mergeTranscriptSegments(base.Segments, finalSegs)
-			base.Transcript = segmentsToTimestampedTranscript(base.Segments, "", 0)
+			if len(base.Segments) > 0 {
+				base.Transcript = segmentsToTimestampedTranscript(base.Segments, "", 0)
+			}
+			base.Attachments = appendUniqueAttachment(base.Attachments, st.AudioAttachment)
 			if finalElapsed > base.DurationSeconds {
 				base.DurationSeconds = finalElapsed
 			}
-			inProgress := false
-			base.Completed = &inProgress
+			if len(finalSegs) == 0 {
+				done := true
+				base.Completed = &done
+			} else {
+				inProgress := false
+				base.Completed = &inProgress
+			}
 
 			saveCtx, saveCancel := context.WithTimeout(context.Background(), 20*time.Second)
 			saved, saveErr := p.client.SaveMeeting(saveCtx, base)
@@ -1217,8 +1205,12 @@ func (p *Page) stopRecordingAsync() {
 				p.autoSaveStatus = "saved"
 				p.lastSavedAt = nowClockString()
 				p.mu.Unlock()
-				p.pushToast("录音已结束并自动保存，正在整理完整纪要…", state.ToastSuccess)
-				p.summarizeMeetingOptsAsync(saved, false, true, false)
+				if len(finalSegs) > 0 {
+					p.pushToast("录音已结束并自动保存，正在整理完整纪要…", state.ToastSuccess)
+					p.summarizeMeetingOptsAsync(saved, false, true, false)
+				} else {
+					p.pushToast("录音音频已保存，可回放波形或点击重新转写", state.ToastSuccess)
+				}
 				p.invalidate()
 				return
 			}
@@ -1262,7 +1254,7 @@ func (p *Page) importAudioFileAsync(target *api.MeetingRecord) {
 		if len(pf.Data) == 0 {
 			return
 		}
-		p.transcribeAudioBytesAsync(pf.Name, pf.Data, targetCopy)
+		p.transcribeAudioBytesWithOptsAsync(pf.Name, pf.Data, targetCopy, true)
 	}()
 }
 
@@ -1299,11 +1291,15 @@ func (p *Page) retranscribeAttachmentAsync(rec api.MeetingRecord, att api.Meetin
 		p.mu.Lock()
 		p.transcribingFile = false
 		p.mu.Unlock()
-		p.transcribeAudioBytesAsync(att.Name, raw, &cp)
+		p.transcribeAudioBytesWithOptsAsync(att.Name, raw, &cp, false)
 	}()
 }
 
 func (p *Page) transcribeAudioBytesAsync(fileName string, data []byte, target *api.MeetingRecord) {
+	p.transcribeAudioBytesWithOptsAsync(fileName, data, target, target == nil)
+}
+
+func (p *Page) transcribeAudioBytesWithOptsAsync(fileName string, data []byte, target *api.MeetingRecord, shouldAttachAudio bool) {
 	if p.client == nil || len(data) == 0 {
 		return
 	}
@@ -1325,11 +1321,13 @@ func (p *Page) transcribeAudioBytesAsync(fileName string, data []byte, target *a
 			segs        []api.MeetingTranscriptSegment
 			sessionID   string
 			durationSec int
+			audioAtt    *api.MeetingAttachment
 		)
 
 		// 1. Prefer diarized meeting transcription (/api/v1/audio/transcribe-meeting)
-		if diarized, err := p.client.TranscribeMeetingAudio(ctx, fileName, data); err == nil {
+		if diarized, err := p.client.TranscribeMeetingAudioWithOpts(ctx, fileName, data, !shouldAttachAudio); err == nil {
 			sessionID = diarized.SessionID
+			audioAtt = diarized.AudioAttachment
 			if diarized.DurationSeconds > 0 {
 				durationSec = int(math.Round(diarized.DurationSeconds))
 			}
@@ -1363,6 +1361,33 @@ func (p *Page) transcribeAudioBytesAsync(fileName string, data []byte, target *a
 			segs = transcriptToSegments(text)
 		}
 
+		// 3. Persist imported audio file as meeting attachment when backend transcribe endpoint
+		// did not already attach it (e.g. fallback endpoint or older server), enabling waveform playback.
+		if shouldAttachAudio && audioAtt == nil {
+			mt := detectAttachmentMediaType(fileName)
+			if mt == "application/octet-stream" {
+				mt = "audio/wav"
+			}
+			if up, upErr := p.client.UploadAttachment(ctx, fileName, mt, data); upErr == nil && strings.TrimSpace(up.ID) != "" && strings.TrimSpace(up.URL) != "" {
+				attName := strings.TrimSpace(up.Name)
+				if attName == "" {
+					attName = filepath.Base(strings.TrimSpace(fileName))
+				}
+				attMime := strings.TrimSpace(up.MediaType)
+				if attMime == "" {
+					attMime = mt
+				}
+				audioAtt = &api.MeetingAttachment{
+					ID:        up.ID,
+					Name:      attName,
+					MediaType: attMime,
+					URL:       up.URL,
+					SizeBytes: int64(len(data)),
+					CreatedAt: time.Now().UTC().Format(time.RFC3339),
+				}
+			}
+		}
+
 		var rec api.MeetingRecord
 		if target != nil {
 			rec = cloneMeetingRecord(*target)
@@ -1371,11 +1396,13 @@ func (p *Page) transcribeAudioBytesAsync(fileName string, data []byte, target *a
 			if durationSec > 0 {
 				rec.DurationSeconds = durationSec
 			}
+			rec.Attachments = appendUniqueAttachment(rec.Attachments, audioAtt)
 		} else {
 			stem := strings.TrimSuffix(filepath.Base(fileName), filepath.Ext(fileName))
 			if strings.TrimSpace(stem) == "" {
 				stem = "导入会议 " + todayDateString()
 			}
+			done := true
 			rec = api.MeetingRecord{
 				Title:           stem,
 				MeetingDate:     todayDateString(),
@@ -1383,13 +1410,26 @@ func (p *Page) transcribeAudioBytesAsync(fileName string, data []byte, target *a
 				Segments:        segs,
 				Transcript:      segmentsToTimestampedTranscript(segs, "", 0),
 				ActionItems:     []api.MeetingActionItem{},
+				Attachments:     appendUniqueAttachment(nil, audioAtt),
+				Completed:       &done,
 			}
 		}
 
 		saved, saveErr := p.client.SaveMeeting(ctx, rec)
-		if saveErr == nil {
-			rec = saved
+		if saveErr != nil {
+			p.mu.Lock()
+			p.transcribingFile = false
+			if sessionID != "" {
+				p.diarizationSessionID = sessionID
+			}
+			p.autoSaveStatus = "error"
+			p.lastError = "保存导入会议失败：" + saveErr.Error()
+			p.mu.Unlock()
+			p.pushToast("保存导入会议失败："+saveErr.Error(), state.ToastError)
+			p.invalidate()
+			return
 		}
+		rec = saved
 
 		p.mu.Lock()
 		p.transcribingFile = false
@@ -1403,7 +1443,7 @@ func (p *Page) transcribeAudioBytesAsync(fileName string, data []byte, target *a
 		p.mu.Unlock()
 
 		p.pushToast(fmt.Sprintf("录音已切分 %d 段并完成转写，正在提炼纪要…", len(segs)), state.ToastSuccess)
-		p.summarizeMeetingOptsAsync(rec, false, true, true)
+		p.summarizeMeetingOptsAsync(rec, false, true, false)
 		p.invalidate()
 	}()
 }

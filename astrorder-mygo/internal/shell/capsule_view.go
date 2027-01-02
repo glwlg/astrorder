@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -33,37 +34,69 @@ const (
 type capsuleState struct {
 	wb *Workbench
 
-	mu                  sync.RWMutex
-	visible             bool
-	inWindowMode        bool
-	userDismissed       bool
-	manualIdleOpen      bool
-	wasActive           bool
-	lastStoreRec        bool
-	meetingsBound       bool
-	busy                bool
-	polling             bool
-	lastPollAt          time.Time
-	status              api.NativeRecordingStatus
-	offlineActive       bool
-	offlinePaused       bool
-	offlineStart        time.Time
-	offlineAccum        time.Duration
-	bookmarks           int
-	unsubStore          func()
+	mu             sync.RWMutex
+	visible        bool
+	inWindowMode   bool
+	userDismissed  bool
+	manualIdleOpen bool
+	wasActive      bool
+	lastStoreRec   bool
+	meetingsBound  bool
+	busy           bool
+	polling        bool
+	lastPollAt     time.Time
+	status         api.NativeRecordingStatus
+	offlineActive  bool
+	offlinePaused  bool
+	offlineStart   time.Time
+	offlineAccum   time.Duration
+	bookmarks      int
+	unsubStore     func()
+
+	revMu  sync.Mutex
+	rev    *state.LocalRev
+	visRev *state.LocalRev
 
 	platform *capsulePlatform
 }
 
 func newCapsuleState(wb *Workbench) *capsuleState {
 	cs := &capsuleState{
-		wb: wb,
+		wb:     wb,
+		rev:    state.NewLocalRev(),
+		visRev: state.NewLocalRev(),
 	}
 	cs.platform = newCapsulePlatform(cs)
 	if wb != nil && wb.store != nil {
 		cs.unsubStore = wb.store.Subscribe(cs.onStoreChanged)
 	}
 	return cs
+}
+
+func (cs *capsuleState) localRev() *state.LocalRev {
+	if cs == nil {
+		return nil
+	}
+	cs.revMu.Lock()
+	if cs.rev == nil {
+		cs.rev = state.NewLocalRev()
+	}
+	r := cs.rev
+	cs.revMu.Unlock()
+	return r
+}
+
+func (cs *capsuleState) visLocalRev() *state.LocalRev {
+	if cs == nil {
+		return nil
+	}
+	cs.revMu.Lock()
+	if cs.visRev == nil {
+		cs.visRev = state.NewLocalRev()
+	}
+	r := cs.visRev
+	cs.revMu.Unlock()
+	return r
 }
 
 // bindMeetingsCapsule connects Meetings recording controls and the Floating Recording Capsule
@@ -89,6 +122,10 @@ func (w *Workbench) bindMeetingsCapsule() {
 			w.capsule.ToggleOrShowForActiveRecording()
 		},
 		IsCapsuleVisible: func() bool {
+			if w.capsule == nil {
+				return false
+			}
+			w.capsule.visLocalRev().Track()
 			return w.capsule.Visible()
 		},
 	})
@@ -184,6 +221,7 @@ func (cs *capsuleState) Show() {
 	cs.ensureMeetingsBound()
 	nativeShown := cs.platform != nil && cs.platform.show()
 	cs.mu.Lock()
+	prevVis := cs.visible
 	cs.visible = true
 	cs.inWindowMode = !nativeShown
 	cs.userDismissed = false
@@ -194,6 +232,9 @@ func (cs *capsuleState) Show() {
 		cs.manualIdleOpen = false
 	}
 	cs.mu.Unlock()
+	if !prevVis {
+		cs.visLocalRev().Notify()
+	}
 	cs.pollOnceAsync(true)
 	cs.invalidate()
 }
@@ -208,6 +249,7 @@ func (cs *capsuleState) hideInternal(byUser bool) {
 		return
 	}
 	cs.mu.Lock()
+	prevVis := cs.visible
 	cs.visible = false
 	cs.inWindowMode = false
 	cs.manualIdleOpen = false
@@ -220,6 +262,9 @@ func (cs *capsuleState) hideInternal(byUser bool) {
 	cs.mu.Unlock()
 	if cs.platform != nil {
 		cs.platform.hide()
+	}
+	if prevVis {
+		cs.visLocalRev().Notify()
 	}
 	cs.invalidate()
 }
@@ -307,6 +352,10 @@ func (cs *capsuleState) SyncRecordingStatus(st api.NativeRecordingStatus, userIn
 	}
 	cs.mu.Unlock()
 
+	if cs.wb != nil {
+		cs.wb.SyncRecordingPowerLock(active)
+	}
+
 	if shouldShow {
 		cs.Show()
 		return
@@ -372,14 +421,21 @@ func (cs *capsuleState) Close() {
 		return
 	}
 	cs.mu.Lock()
+	prevVis := cs.visible
 	cs.visible = false
 	cs.inWindowMode = false
 	cs.manualIdleOpen = false
 	unsub := cs.unsubStore
 	cs.unsubStore = nil
 	cs.mu.Unlock()
+	if prevVis {
+		cs.visLocalRev().Notify()
+	}
 	if unsub != nil {
 		unsub()
+	}
+	if cs.wb != nil {
+		cs.wb.SyncRecordingPowerLock(false)
 	}
 	if cs.platform != nil {
 		cs.platform.destroy()
@@ -387,11 +443,12 @@ func (cs *capsuleState) Close() {
 }
 
 func (cs *capsuleState) invalidate() {
+	if cs == nil {
+		return
+	}
+	cs.localRev().Notify()
 	if cs.platform != nil {
 		cs.platform.invalidate()
-	}
-	if cs.wb != nil {
-		cs.wb.Invalidate()
 	}
 }
 
@@ -681,48 +738,52 @@ func (cs *capsuleState) NotifyQuickRecordTriggered() {
 }
 
 // ViewWindow renders the standalone transparent native Floating Recording Capsule window.
-func (cs *capsuleState) ViewWindow(c *ui.Context) {
+func (cs *capsuleState) ViewWindow() {
+	c := ui.Current()
 	if cs == nil || c == nil {
 		return
 	}
 	cs.ensureMeetingsBound()
-	var dark bool
+	cs.localRev().BindUIContext(c)
+	cs.visLocalRev().BindUIContext(c)
 	if cs.wb != nil && cs.wb.store != nil {
-		cs.wb.store.Read(func(st *state.State) { dark = st.Dark })
+		cs.wb.store.BindUIContext(c)
+		theme.BindWindowTheme(c, cs.wb.store.DarkSig())
 	}
-	pal := theme.For(dark)
-	c.SetTheme(theme.UITheme(dark))
-	c.Root().Background(ui.Transparent)
+	c.Root().Style(style.Background(style.Transparent))
 
-	ui.Box(c.Key("capsule-native-stage")).
-		Fill().
-		Center().
-		Background(ui.Transparent).
+	ui.Box().Key("capsule-native-stage").
+		Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Background(style.Transparent)).
 		Children(func() {
-			cs.renderPill(c, pal, true)
+			cs.renderPill(true)
 		})
 }
 
 // ViewOverlay renders the floating Braun ET66 Recording Capsule anchored at
 // bottom-center inside the main workbench window (WASM / headless fallback).
-func (cs *capsuleState) ViewOverlay(c *ui.Context, pal theme.Palette) {
-	if cs == nil {
+func (cs *capsuleState) ViewOverlay() {
+	c := ui.Current()
+	if cs == nil || c == nil {
 		return
 	}
 	cs.ensureMeetingsBound()
-	if !cs.InWindowVisible() {
-		return
-	}
-	ui.Overlay(c, func() {
-		ui.Row(c.Key("capsule-overlay-host")).
-			Fill().
-			Justify(ui.Center).
-			AlignItems(ui.End).
-			Padding(0, 0, 22, 0).
-			PassThrough().
-			Children(func() {
-				cs.renderPill(c, pal, false)
-			})
+	cs.localRev().BindUIContext(c)
+	cs.visLocalRev().BindUIContext(c)
+
+	visible := ui.NewMemo(func() bool {
+		cs.localRev().Track()
+		return cs.InWindowVisible()
+	})
+
+	ui.Show(visible, func() {
+		ui.Overlay(func() {
+			ui.Row().Key("capsule-overlay-host").
+				Style(style.Width(style.Fill), style.Height(style.Fill), style.Justify(style.Center), style.Align(style.End), style.Padding(0, 0, 22, 0)).
+				PassThrough(true).
+				Children(func() {
+					cs.renderPill(false)
+				})
+		})
 	})
 }
 
@@ -747,80 +808,129 @@ func capsuleTrackBadge(rec api.NativeRecordingStatus) (label string, isRemote bo
 	}
 }
 
-func (cs *capsuleState) renderPill(c *ui.Context, pal theme.Palette, nativeWindow bool) {
-	now := c.Now()
-	if now.IsZero() {
-		now = time.Now()
-	}
-	rec, busy, _ := cs.snapshot(now)
-	stateStr := strings.ToLower(strings.TrimSpace(rec.State))
-	isRecording := stateStr == "recording" || stateStr == "starting"
-	isPaused := stateStr == "paused"
-	isStopping := stateStr == "stopping"
-	isActive := isRecording || isPaused || isStopping
+type capsuleTickKey struct {
+	active bool
+	tick   uint64
+}
 
-	if isActive {
-		c.After(time.Second)
+func (cs *capsuleState) renderPill(nativeWindow bool) {
+	c := ui.Current()
+	if c == nil {
+		return
+	}
+	rev := cs.localRev()
+	var darkSig *ui.Signal[bool]
+	if cs.wb != nil && cs.wb.store != nil {
+		darkSig = cs.wb.store.DarkSig()
+	}
+	vibrant := c.Vibrancy()
+	tickSig := ui.NewSignal(uint64(0))
+
+	// Periodic 1-second timer & background status poll while recording is active.
+	ui.Watch(func() capsuleTickKey {
+		rev.Track()
+		t := tickSig.Get()
+		now := c.Now()
+		if now.IsZero() {
+			now = time.Now()
+		}
+		rec, _, _ := cs.snapshot(now)
+		return capsuleTickKey{active: isCapsuleActiveState(rec.State), tick: t}
+	}, func(k, _ capsuleTickKey) {
+		if !k.active {
+			return
+		}
 		cs.pollOnceAsync(false)
-	}
+		cancel := c.After(time.Second, func() {
+			tickSig.Update(func(n uint64) uint64 { return n + 1 })
+		})
+		ui.OnCleanup(cancel)
+	})
 
-	// Translucent Braun ET66 dark glass instrument chassis
-	pillBg := ui.RGBA(20, 22, 27, 0.94)
-	borderCol := ui.RGBA(255, 255, 255, 0.16)
-	if !pal.Dark && !c.Vibrancy() {
-		pillBg = ui.RGBA(24, 27, 33, 0.95)
-		borderCol = ui.RGBA(255, 255, 255, 0.18)
-	} else if c.Vibrancy() {
-		pillBg = ui.RGBA(18, 20, 25, 0.72)
-		borderCol = ui.RGBA(255, 255, 255, 0.22)
-	}
-
-	pill := ui.Row(c.Key("recording-capsule-pill")).
-		Width(capsulePillWidth).
-		Height(capsulePillHeight).
-		Padding(0, 12, 0, 14).
-		Gap(9).
-		AlignItems(ui.Center).
-		Radius(29).
-		Background(pillBg).
-		Border(1, borderCol).
-		Shadow(0, 8, 20, -4, ui.RGBA(0, 0, 0, 0.36)).
+	pill := ui.Row().Key("recording-capsule-pill").
+		Style(
+			style.Width(capsulePillWidth),
+			style.Height(capsulePillHeight),
+			style.Padding(0, 12, 0, 14),
+			style.Gap(9),
+			style.Align(style.Center),
+			style.Radius(29),
+			style.BorderWidth(1),
+			style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 20, Spread: -4, Color: style.RGBA(0, 0, 0, 0.36)}),
+			style.Dynamic(func() style.Attr {
+				dark := false
+				if darkSig != nil {
+					dark = darkSig.Get()
+				}
+				vib := vibrant.Get()
+				pillBg := style.RGBA(20, 22, 27, 0.94)
+				borderCol := style.RGBA(255, 255, 255, 0.16)
+				if !dark && !vib {
+					pillBg = style.RGBA(24, 27, 33, 0.95)
+					borderCol = style.RGBA(255, 255, 255, 0.18)
+				} else if vib {
+					pillBg = style.RGBA(18, 20, 25, 0.72)
+					borderCol = style.RGBA(255, 255, 255, 0.22)
+				}
+				return style.Of(style.Background(pillBg), style.BorderColor(borderCol))
+			}),
+		).
 		Role(ui.RoleRegion).
 		Label("星序录音悬浮胶囊")
 
+	var ledEl, waveEl ui.Element
+
 	pill.Children(func() {
 		// Left drag area: pulsing LED + status/track/timer/live-text + crisp 12-bar RMS equalizer
-		dragZone := ui.Row(c.Key("capsule-drag-zone")).
-			Grow(1).
-			FillHeight().
-			MinWidth(0).
-			Gap(8).
-			AlignItems(ui.Center).
+		dragZone := ui.Row().Key("capsule-drag-zone").
+			Style(style.Grow(1), style.Height(style.Fill), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).
 			Tooltip("拖动调整位置，双击回到实时会议工作台")
 		if nativeWindow {
-			dragZone.DragWindow()
+			dragZone.DragWindow().OnWindowDoubleClick(func() {
+				cs.openMeetings()
+			})
+		} else {
+			dragZone.OnPointer(func(ev ui.PointerEvent) {
+				if ev.Kind == ui.PointerPress && ev.Clicks == 2 {
+					cs.openMeetings()
+				}
+			})
 		}
 		dragZone.Children(func() {
-			// Pulsing Recording LED
-			ledCol := ui.Hex("#6E727C")
-			if isRecording {
-				ledCol = ui.Hex("#EF4444")
-			} else if isPaused || isStopping {
-				ledCol = pal.Amber
-			}
-			ui.Box(c.Key("capsule-led")).
-				Size(14, 14).
-				Shrink(0).
+			// Pulsing Recording LED (reads snapshot directly in Draw; repainted by Effect on state change)
+			ui.Box().Key("capsule-led").
+				Ref(&ledEl).
+				Style(style.Width(14), style.Height(14), style.NoShrink(true)).
 				Draw(func(painter *ui.Painter, r ui.Rect) {
+					now := painter.Now()
+					if now.IsZero() {
+						now = time.Now()
+					}
+					rec, _, _ := cs.snapshot(now)
+					st := strings.ToLower(strings.TrimSpace(rec.State))
+					isRecording := st == "recording" || st == "starting"
+					isPaused := st == "paused"
+					isStopping := st == "stopping"
+					dark := false
+					if darkSig != nil {
+						dark = darkSig.Peek()
+					}
+					pal := theme.For(dark)
+					ledCol := style.Hex("#6E727C")
+					if isRecording {
+						ledCol = style.Hex("#EF4444")
+					} else if isPaused || isStopping {
+						ledCol = pal.Amber
+					}
 					cx := r.X + r.W/2
 					cy := r.Y + r.H/2
 					if isRecording {
-						t := float64(painter.Now().UnixMilli()%1200) / 1200.0
+						t := float64(now.UnixMilli()%1200) / 1200.0
 						haloR := float32(3.8 + t*3.2)
 						alpha := float32((1.0 - t) * 0.48)
 						painter.Fill(
 							ui.Rect{X: cx - haloR, Y: cy - haloR, W: haloR * 2, H: haloR * 2},
-							ui.RGBA(239, 68, 68, alpha),
+							style.RGBA(239, 68, 68, alpha),
 							haloR,
 						)
 						painter.AnimationFrameRate(24)
@@ -836,212 +946,242 @@ func (cs *capsuleState) renderPill(c *ui.Context, pal theme.Palette, nativeWindo
 			// Compact 2-line Braun telemetry stack:
 			// Line 1: REC/PAUSED badge + dual-track / remote companion source pill
 			// Line 2: Monospace elapsed clock + truncated live text preview
-			trackLabel, isRemote := capsuleTrackBadge(rec)
-			ui.Column(c.Key("capsule-telemetry")).
-				Grow(1).
-				MinWidth(0).
-				Gap(2).
+			ui.Column().Key("capsule-telemetry").
+				Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).
 				Children(func() {
-					ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
-						badge := "待机"
-						badgeCol := ui.Hex("#9EA6B6")
-						if isRecording {
-							badge = "REC"
-							badgeCol = ui.Hex("#F87171")
-						} else if isPaused {
-							badge = "PAUSED"
-							badgeCol = pal.Amber
-						} else if isStopping {
-							badge = "整理中"
-							badgeCol = pal.Amber
+					ui.Dynamic(func() {
+						rev.Track()
+						_ = tickSig.Get()
+						dark := false
+						if darkSig != nil {
+							dark = darkSig.Get()
 						}
-						ui.Text(c, badge).
-							Font("monospace").
-							FontSize(9.5).
-							FontWeight(700).
-							TextColor(badgeCol).
-							SingleLine().
-							Shrink(0)
-
-						// Track / Remote Companion source indicator pill
-						srcBg := ui.RGBA(255, 255, 255, 0.10)
-						srcFg := ui.Hex("#D1D5DB")
-						if isRemote {
-							srcBg = ui.RGBA(16, 185, 129, 0.22)
-							srcFg = ui.Hex("#6EE7B7")
-						} else if isRecording {
-							srcBg = ui.RGBA(249, 115, 22, 0.20)
-							srcFg = ui.Hex("#FDBA74")
+						pal := theme.For(dark)
+						now := c.Now()
+						if now.IsZero() {
+							now = time.Now()
 						}
-						ui.Row(c.Key("capsule-track-pill")).
-							Height(16).
-							Padding(0, 5).
-							Gap(3).
-							AlignItems(ui.Center).
-							Radius(8).
-							Background(srcBg).
-							MinWidth(0).
-							Shrink(1).
-							Children(func() {
-								if isRemote {
-									if ic := theme.Icon("wifi"); ic != nil {
-										ui.Icon(c, ic).FontSize(9).TextColor(srcFg).Shrink(0)
-									}
-								}
-								ui.Text(c, trackLabel).
-									FontSize(9.5).
-									FontWeight(600).
-									TextColor(srcFg).
-									SingleLine().
-									Ellipsis("…")
-							})
-					})
+						rec, _, _ := cs.snapshot(now)
+						stateStr := strings.ToLower(strings.TrimSpace(rec.State))
+						isRecording := stateStr == "recording" || stateStr == "starting"
+						isPaused := stateStr == "paused"
+						isStopping := stateStr == "stopping"
+						trackLabel, isRemote := capsuleTrackBadge(rec)
 
-					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, formatCapsuleClock(rec.ElapsedSeconds)).
-							Font("monospace").
-							FontSize(13).
-							FontWeight(700).
-							TextColor(ui.Hex("#F3F4F6")).
-							SingleLine().
-							Shrink(0)
-
-						subText := strings.TrimSpace(rec.LiveText)
-						if subText == "" {
-							switch {
-							case isStopping:
-								subText = "正在整理纪要…"
-							case isPaused:
-								subText = "录音已暂停"
-							case isRecording:
-								subText = "实时转写中…"
-							default:
-								subText = "点击开始录音"
+						ui.Row().Style(style.Width(style.Fill), style.Gap(5), style.Align(style.Center)).Children(func() {
+							badge := "待机"
+							badgeCol := style.Hex("#9EA6B6")
+							if isRecording {
+								badge = "REC"
+								badgeCol = style.Hex("#F87171")
+							} else if isPaused {
+								badge = "PAUSED"
+								badgeCol = pal.Amber
+							} else if isStopping {
+								badge = "整理中"
+								badgeCol = pal.Amber
 							}
-						}
-						ui.Text(c, subText).
-							FontSize(11).
-							TextColor(ui.Hex("#B6BCC8")).
-							SingleLine().
-							Ellipsis("…").
-							Grow(1).
-							MinWidth(0)
+							ui.Text(badge).
+								Style(style.Font("monospace"), style.FontSize(9.5), style.FontWeight(700), style.TextColor(badgeCol), style.SingleLine(true), style.NoShrink(true))
+
+							srcBg := style.RGBA(255, 255, 255, 0.10)
+							srcFg := style.Hex("#D1D5DB")
+							if isRemote {
+								srcBg = style.RGBA(16, 185, 129, 0.22)
+								srcFg = style.Hex("#6EE7B7")
+							} else if isRecording {
+								srcBg = style.RGBA(249, 115, 22, 0.20)
+								srcFg = style.Hex("#FDBA74")
+							}
+							ui.Row().Key("capsule-track-pill").
+								Style(style.Height(16), style.Padding(0, 5), style.Gap(3), style.Align(style.Center), style.Radius(8), style.Background(srcBg), style.MinWidth(0), style.Shrink(1)).
+								Children(func() {
+									if isRemote {
+										if ic := theme.Icon("wifi"); ic != nil {
+											ui.Icon(ic).Style(style.FontSize(9), style.TextColor(srcFg), style.NoShrink(true))
+										}
+									}
+									ui.Text(trackLabel).
+										Style(style.FontSize(9.5), style.FontWeight(600), style.TextColor(srcFg), style.SingleLine(true), style.Ellipsis("…"))
+								})
+						})
+
+						ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+							ui.Text(formatCapsuleClock(rec.ElapsedSeconds)).
+								Style(style.Font("monospace"), style.FontSize(13), style.FontWeight(700), style.TextColor(style.Hex("#F3F4F6")), style.SingleLine(true), style.NoShrink(true))
+
+							subText := strings.TrimSpace(rec.LiveText)
+							if subText == "" {
+								switch {
+								case isStopping:
+									subText = "正在整理纪要…"
+								case isPaused:
+									subText = "录音已暂停"
+								case isRecording:
+									subText = "实时转写中…"
+								default:
+									subText = "点击开始录音"
+								}
+							}
+							ui.Text(subText).
+								Style(style.FontSize(11), style.TextColor(style.Hex("#B6BCC8")), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+						})
 					})
 				})
 
 			// Live RMS waveform bar (12 crisp Braun equalizer bars, fixed clean width so nothing clips)
-			rms := float32(rec.RMS)
-			if rms < 0 {
-				rms = 0
-			} else if rms > 1 {
-				rms = 1
-			}
-			ui.Box(c.Key("capsule-waveform")).
-				Width(76).
-				Height(26).
-				Shrink(0).
-				Radius(6).
-				Background(ui.RGBA(255, 255, 255, 0.06)).
+			ui.Box().Key("capsule-waveform").
+				Ref(&waveEl).
+				Style(style.Width(76), style.Height(26), style.NoShrink(true), style.Radius(6), style.Background(style.RGBA(255, 255, 255, 0.06))).
 				Draw(func(painter *ui.Painter, r ui.Rect) {
+					now := painter.Now()
+					if now.IsZero() {
+						now = time.Now()
+					}
+					rec, _, _ := cs.snapshot(now)
+					st := strings.ToLower(strings.TrimSpace(rec.State))
+					isRecording := st == "recording" || st == "starting"
+					isPaused := st == "paused"
+					rms := float32(rec.RMS)
+					if rms < 0 {
+						rms = 0
+					} else if rms > 1 {
+						rms = 1
+					}
 					drawCapsuleWaveform(painter, r, rms, isRecording, isPaused)
 				})
 		})
-		if nativeWindow {
-			if dragZone.WindowDoubleClicked() {
-				cs.openMeetings()
-			}
-		} else if dragZone.DoubleClicked() {
-			cs.openMeetings()
-		}
 
 		// Control cluster: Pause/Resume(Start), Bookmark, Stop, Open Meetings, Hide (—)
-		ui.Row(c).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
-			// Pause / Resume / Start
-			playTip := "开始录音"
-			playIcon := "mic"
-			playAccent := pal.Orange
-			if isRecording {
-				playTip = "暂停录音"
-				playIcon = "clock"
-				playAccent = ui.Hex("#F59E0B")
-			} else if isPaused {
-				playTip = "继续录音"
-				playIcon = "mic"
-				playAccent = pal.Emerald
-			}
-			if capsuleIconButton(c, "capsule-play-pause", playIcon, playTip, playAccent, false, busy || isStopping).Clicked() && !busy && !isStopping {
-				cs.togglePlayPause()
-			}
+		ui.Row().Style(style.Gap(5), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			ui.Dynamic(func() {
+				rev.Track()
+				dark := false
+				if darkSig != nil {
+					dark = darkSig.Get()
+				}
+				pal := theme.For(dark)
+				now := c.Now()
+				if now.IsZero() {
+					now = time.Now()
+				}
+				rec, busy, _ := cs.snapshot(now)
+				stateStr := strings.ToLower(strings.TrimSpace(rec.State))
+				isRecording := stateStr == "recording" || stateStr == "starting"
+				isPaused := stateStr == "paused"
+				isStopping := stateStr == "stopping"
+				isActive := isRecording || isPaused || isStopping
 
-			// Bookmark
-			if capsuleIconButton(c, "capsule-bookmark", "pin", "标记重点", ui.Hex("#E5E7EB"), false, !isActive || busy || isStopping).Clicked() && isActive && !busy && !isStopping {
-				cs.bookmark()
-			}
+				// Pause / Resume / Start
+				playTip := "开始录音"
+				playIcon := "mic"
+				playAccent := pal.Orange
+				if isRecording {
+					playTip = "暂停录音"
+					playIcon = "clock"
+					playAccent = style.Hex("#F59E0B")
+				} else if isPaused {
+					playTip = "继续录音"
+					playIcon = "mic"
+					playAccent = pal.Emerald
+				}
+				playDisabled := busy || isStopping
+				capsuleIconButton("capsule-play-pause", playIcon, playTip, playAccent, false, playDisabled).OnClick(func() {
+					if !playDisabled {
+						cs.togglePlayPause()
+					}
+				})
 
-			// Stop
-			if capsuleIconButton(c, "capsule-stop", "stop", "停止录音", ui.Hex("#EF4444"), isActive, !isActive || busy || isStopping).Clicked() && isActive && !busy && !isStopping {
-				cs.stopRecording()
-			}
+				// Bookmark
+				bmDisabled := !isActive || busy || isStopping
+				capsuleIconButton("capsule-bookmark", "pin", "标记重点", style.Hex("#E5E7EB"), false, bmDisabled).OnClick(func() {
+					if !bmDisabled {
+						cs.bookmark()
+					}
+				})
 
-			// Open Meetings
-			if capsuleIconButton(c, "capsule-open-meetings", "maximize", "打开会议工作台", ui.Hex("#E5E7EB"), false, false).Clicked() {
-				cs.openMeetings()
-			}
-
-			// Hide (—) without stopping recording
-			hideBtn := ui.ButtonBase(c.Key("capsule-hide")).
-				Size(28, 28).
-				Radius(14).
-				AlignItems(ui.Center).
-				Justify(ui.Center).
-				Background(ui.RGBA(255, 255, 255, 0.08)).
-				Cursor(ui.CursorPointer).
-				Label("隐藏录音胶囊").
-				Tooltip("隐藏悬浮胶囊（不中断录音）")
-			if hideBtn.Hovered() {
-				hideBtn.Background(ui.RGBA(255, 255, 255, 0.18))
-			}
-			hideBtn.Children(func() {
-				ui.Text(c, "—").FontSize(13).FontWeight(700).TextColor(ui.Hex("#D1D5DB")).SingleLine()
+				// Stop
+				stopDisabled := !isActive || busy || isStopping
+				capsuleIconButton("capsule-stop", "stop", "停止录音", style.Hex("#EF4444"), isActive, stopDisabled).OnClick(func() {
+					if !stopDisabled {
+						cs.stopRecording()
+					}
+				})
 			})
-			if hideBtn.Clicked() {
-				cs.Hide()
-			}
+
+			// Open Meetings (stable)
+			capsuleIconButton("capsule-open-meetings", "maximize", "打开会议工作台", style.Hex("#E5E7EB"), false, false).OnClick(func() {
+				cs.openMeetings()
+			})
+
+			// Hide (—) without stopping recording (stable)
+			ui.ButtonBase().Key("capsule-hide").
+				Style(
+					style.Width(28),
+					style.Height(28),
+					style.Radius(14),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.Background(style.RGBA(255, 255, 255, 0.08)),
+					style.Hover(style.Background(style.RGBA(255, 255, 255, 0.18))),
+					style.Cursor(style.CursorPointer),
+				).
+				Label("隐藏录音胶囊").
+				Tooltip("隐藏悬浮胶囊（不中断录音）").
+				OnClick(func() {
+					cs.Hide()
+				}).
+				Children(func() {
+					ui.Text("—").Style(style.FontSize(13), style.FontWeight(700), style.TextColor(style.Hex("#D1D5DB")), style.SingleLine(true))
+				})
 		})
+	})
+
+	ui.Effect(func() {
+		rev.Track()
+		_ = tickSig.Get()
+		if darkSig != nil {
+			_ = darkSig.Get()
+		}
+		if ledEl.Valid() {
+			ledEl.Repaint()
+		}
+		if waveEl.Valid() {
+			waveEl.Repaint()
+		}
 	})
 }
 
-func capsuleIconButton(c *ui.Context, key, iconName, tip string, fg ui.Color, tinted, disabled bool) ui.Element {
-	bg := ui.RGBA(255, 255, 255, 0.09)
+func capsuleIconButton(key, iconName, tip string, fg style.Color, tinted, disabled bool) ui.Element {
+	bg := style.RGBA(255, 255, 255, 0.09)
+	hoverBg := style.RGBA(255, 255, 255, 0.20)
 	if tinted {
-		bg = ui.RGBA(239, 68, 68, 0.22)
+		bg = style.RGBA(239, 68, 68, 0.22)
+		hoverBg = style.RGBA(239, 68, 68, 0.36)
 	}
 	if disabled {
-		bg = ui.RGBA(255, 255, 255, 0.04)
-		fg = ui.RGBA(255, 255, 255, 0.28)
+		bg = style.RGBA(255, 255, 255, 0.04)
+		fg = style.RGBA(255, 255, 255, 0.28)
 	}
-	btn := ui.ButtonBase(c.Key(key)).
-		Size(28, 28).
-		Radius(14).
-		AlignItems(ui.Center).
-		Justify(ui.Center).
-		Background(bg).
+	attrs := []style.Attr{
+		style.Width(28),
+		style.Height(28),
+		style.Radius(14),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.Background(bg),
+	}
+	if !disabled {
+		attrs = append(attrs, style.Cursor(style.CursorPointer), style.Hover(style.Background(hoverBg)))
+	}
+	btn := ui.ButtonBase().Key(key).
+		Style(attrs...).
 		Label(tip).
 		Tooltip(tip).
 		Disabled(disabled)
-	if !disabled {
-		btn.Cursor(ui.CursorPointer)
-		if btn.Hovered() {
-			if tinted {
-				btn.Background(ui.RGBA(239, 68, 68, 0.36))
-			} else {
-				btn.Background(ui.RGBA(255, 255, 255, 0.20))
-			}
-		}
-	}
 	btn.Children(func() {
 		if ic := theme.Icon(iconName); ic != nil {
-			ui.Icon(c, ic).FontSize(13.5).TextColor(fg)
+			ui.Icon(ic).Style(style.FontSize(13.5), style.TextColor(fg))
 		}
 	})
 	return btn
@@ -1084,15 +1224,15 @@ func drawCapsuleWaveform(painter *ui.Painter, r ui.Rect, rms float32, recording,
 			h = 3
 		}
 		y := r.Y + (r.H-h)/2
-		col := ui.RGBA(255, 255, 255, 0.20)
+		col := style.RGBA(255, 255, 255, 0.20)
 		if recording {
 			if amp > 0.78 {
-				col = ui.Hex("#F97316")
+				col = style.Hex("#F97316")
 			} else {
-				col = ui.Hex("#34D399")
+				col = style.Hex("#34D399")
 			}
 		} else if paused {
-			col = ui.Hex("#F59E0B")
+			col = style.Hex("#F59E0B")
 		}
 		painter.Fill(ui.Rect{X: x, Y: y, W: barW, H: h}, col, barW/2)
 	}

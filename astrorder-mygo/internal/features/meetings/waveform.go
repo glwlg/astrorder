@@ -14,6 +14,7 @@ import (
 
 	"github.com/egoist/mygo/audio"
 	_ "github.com/egoist/mygo/audio/mp4" // Built-in pure-Go MP4/ALAC container support
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -545,6 +546,7 @@ func (p *Page) syncMeetingAudio(rec *api.MeetingRecord) {
 	if rec == nil {
 		if p.player.currentSourceKey() != "" {
 			p.player.clear(0)
+			p.waveLocalRev().Notify()
 		}
 		return
 	}
@@ -559,6 +561,7 @@ func (p *Page) syncMeetingAudio(rec *api.MeetingRecord) {
 		p.player.mu.Unlock()
 		if hasKey {
 			p.player.clear(rec.DurationSeconds)
+			p.waveLocalRev().Notify()
 		}
 		return
 	}
@@ -576,10 +579,12 @@ func (p *Page) syncMeetingAudio(rec *api.MeetingRecord) {
 	if p.player.currentSourceKey() == wantKey {
 		return
 	}
-	p.player.loadFromAttachment(p.client, att, rec.DurationSeconds, p.invalidate)
+	p.player.loadFromAttachment(p.client, att, rec.DurationSeconds, func() {
+		p.waveLocalRev().Notify()
+	})
 }
 
-func (p *Page) downloadAudioAttachmentAsync(att api.MeetingAttachment, svc ui.Services) {
+func (p *Page) downloadAudioAttachmentAsync(att api.MeetingAttachment, c *ui.Context) {
 	if p.client == nil || strings.TrimSpace(att.URL) == "" {
 		return
 	}
@@ -593,7 +598,7 @@ func (p *Page) downloadAudioAttachmentAsync(att api.MeetingAttachment, svc ui.Se
 		defer cancel()
 		raw, err := p.client.FetchMeetingAudio(ctx, att.URL)
 		if err != nil {
-			p.openExternal(resolved, svc)
+			p.openExternal(resolved, c)
 			return
 		}
 		name := strings.TrimSpace(att.Name)
@@ -611,271 +616,380 @@ func (p *Page) downloadAudioAttachmentAsync(att api.MeetingAttachment, svc ui.Se
 			return
 		}
 		// Fallback when headless or WASM
-		p.openExternal(resolved, svc)
+		p.openExternal(resolved, c)
 	}()
 }
 
-func (p *Page) renderWaveformPlayer(c *ui.Context, pal theme.Palette, rec *api.MeetingRecord) {
+func (p *Page) renderWaveformPlayer(pal theme.Palette, rec *api.MeetingRecord) {
+	c := ui.Current()
 	p.syncMeetingAudio(rec)
-	ws := p.player.snapshot()
-	if ws.Playing {
-		c.After(120 * time.Millisecond)
-		// Highlight transcript segment matching active playhead position
-		if rec != nil && len(rec.Segments) > 0 {
-			posSec := int(ws.Position / time.Second)
-			var activeSegID string
-			for _, seg := range rec.Segments {
-				if seg.Seconds <= posSec {
-					activeSegID = seg.ID
-				} else {
-					break
-				}
-			}
-			if activeSegID != "" {
-				p.highlightedSegmentID = activeSegID
-			}
-		}
-	}
+	waveRev := p.waveLocalRev()
 
-	var audioAtts []api.MeetingAttachment
-	var activeAtt *api.MeetingAttachment
+	var recCopy *api.MeetingRecord
 	if rec != nil {
-		audioAtts = audioAttachmentsOf(*rec)
-		if len(audioAtts) > 0 {
-			idx := p.selectedAudioIdx
-			if idx < 0 || idx >= len(audioAtts) {
-				idx = 0
-			}
-			a := audioAtts[idx]
-			activeAtt = &a
-		}
+		cp := *rec
+		recCopy = &cp
 	}
 
-	ui.Column(c.Key("meetings-waveform-deck")).
-		FillWidth().
-		Padding(10, 14).
-		Gap(8).
-		Radius(10).
-		Background(pal.CardBg).
-		Border(1, pal.Border).
-		Shrink(0).
+	// 120ms playhead clock & active transcript segment highlight tick while audio is playing.
+	var playTimerCancel func()
+	stopPlayTimer := func() {
+		if playTimerCancel != nil {
+			playTimerCancel()
+			playTimerCancel = nil
+		}
+	}
+	ui.OnCleanup(stopPlayTimer)
+
+	var schedulePlayTick func()
+	schedulePlayTick = func() {
+		stopPlayTimer()
+		playTimerCancel = c.After(120*time.Millisecond, func() {
+			playTimerCancel = nil
+			ws := p.player.snapshot()
+			if !ws.Playing {
+				waveRev.Bump()
+				return
+			}
+			if recCopy != nil && len(recCopy.Segments) > 0 {
+				posSec := int(ws.Position / time.Second)
+				var activeSegID string
+				for _, seg := range recCopy.Segments {
+					if seg.Seconds <= posSec {
+						activeSegID = seg.ID
+					} else {
+						break
+					}
+				}
+				if activeSegID != "" && activeSegID != p.highlightedSegmentID {
+					p.highlightedSegmentID = activeSegID
+					p.bump()
+				}
+			}
+			waveRev.Bump()
+			schedulePlayTick()
+		})
+	}
+
+	ui.Effect(func() {
+		waveRev.Track()
+		ws := p.player.snapshot()
+		if ws.Playing {
+			if playTimerCancel == nil {
+				schedulePlayTick()
+			}
+		} else {
+			stopPlayTimer()
+		}
+	})
+
+	type waveHeaderKey struct {
+		sourceKey      string
+		sourceName     string
+		sourceURL      string
+		formatLabel    string
+		preservesPitch bool
+		speed          float64
+		selectedIdx    int
+	}
+	headerMemo := ui.NewMemo(func() waveHeaderKey {
+		waveRev.Track()
+		ws := p.player.snapshot()
+		return waveHeaderKey{
+			sourceKey:      ws.SourceKey,
+			sourceName:     ws.SourceName,
+			sourceURL:      ws.SourceURL,
+			formatLabel:    ws.FormatLabel,
+			preservesPitch: ws.PreservesPitch,
+			speed:          normalizeSpeed(ws.Speed),
+			selectedIdx:    p.selectedAudioIdx,
+		}
+	})
+
+	type wavePlayKey struct {
+		hasPlayer bool
+		playing   bool
+	}
+	playMemo := ui.NewMemo(func() wavePlayKey {
+		waveRev.Track()
+		ws := p.player.snapshot()
+		return wavePlayKey{hasPlayer: ws.HasPlayer, playing: ws.Playing}
+	})
+
+	type waveFooterKey struct {
+		loading bool
+		errMsg  string
+	}
+	footerMemo := ui.NewMemo(func() waveFooterKey {
+		waveRev.Track()
+		ws := p.player.snapshot()
+		return waveFooterKey{loading: ws.Loading, errMsg: ws.ErrorMessage}
+	})
+
+	ui.Column().Key("meetings-waveform-deck").
+		Style(s.Width(s.Fill), s.Padding(10, 14), s.Gap(8), s.Radius(10), s.Background(pal.CardBg), s.BorderWidth(1), s.BorderColor(pal.Border), s.NoShrink(true)).
 		Children(func() {
-			// Header Row 1: track title + format & pitch badges + file actions (always legible, never squeezed to "...")
-			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Grow(1).MinWidth(200).Children(func() {
-					if svg := theme.Icon("mic"); svg != nil {
-						ui.Icon(c, svg).FontSize(13).TextColor(pal.Orange).Shrink(0)
-					}
-					trackTitle := ws.SourceName
-					if trackTitle == "" {
-						if rec != nil && strings.TrimSpace(rec.Title) != "" {
-							trackTitle = rec.Title + " · 音频时间轴"
-						} else {
-							trackTitle = "会议音频播放器"
+			// Header Rows 1 & 2 rebuild only when source/speed/track changes (NOT on 120ms playhead ticks).
+			ui.Dynamic(func() {
+				hk := headerMemo.Get()
+
+				var audioAtts []api.MeetingAttachment
+				var activeAtt *api.MeetingAttachment
+				if recCopy != nil {
+					audioAtts = audioAttachmentsOf(*recCopy)
+					if len(audioAtts) > 0 {
+						idx := hk.selectedIdx
+						if idx < 0 || idx >= len(audioAtts) {
+							idx = 0
 						}
-					}
-					ui.Text(c, trackTitle).FontSize(12.5).Bold().TextColor(pal.Ink).SingleLine().Ellipsis("…")
-					if ws.FormatLabel != "" {
-						badgePill(c, pal, ws.FormatLabel, pal.WellBg, pal.Muted)
-					} else if len(audioAtts) == 0 {
-						badgePill(c, pal, "无录音文件", pal.WellBg, pal.Subtle)
-					}
-					if ws.PreservesPitch {
-						badgePill(c, pal, "原声变速", pal.EmeraldSoft, pal.Emerald)
-					}
-				})
-
-				if activeAtt != nil && rec != nil {
-					reBtn := smallGhostButton(c, pal, "waveform-retranscribe", "refresh", "重新转写").
-						Height(25).
-						Padding(0, 8).
-						Tooltip("使用本地引擎重新对当前录音附件执行分段与声纹转写")
-					if reBtn.Clicked() {
-						p.retranscribeAttachmentAsync(*rec, *activeAtt)
-					}
-					dlBtn := smallGhostButton(c, pal, "waveform-download", "download", "下载音频").
-						Height(25).
-						Padding(0, 8)
-					if dlBtn.Clicked() {
-						p.downloadAudioAttachmentAsync(*activeAtt, c.Services())
+						a := audioAtts[idx]
+						activeAtt = &a
 					}
 				}
 
-				if ws.SourceURL != "" {
-					extBtn := smallGhostButton(c, pal, "waveform-open-ext", "external-link", "外部播放").Height(25).Padding(0, 8)
-					if extBtn.Clicked() {
-						p.openExternal(ws.SourceURL, c.Services())
-					}
-				}
-			})
-
-			// Header Row 2: multi-track selector (if >1) + pitch-preserved playback speed strip
-			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-				if len(audioAtts) > 1 {
-					ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-						for i, att := range audioAtts {
-							i := i
-							active := i == p.selectedAudioIdx
-							label := fmt.Sprintf("音轨 %d", i+1)
-							if att.Name != "" && len([]rune(att.Name)) <= 12 {
-								label = att.Name
+				// Header Row 1: track title + format & pitch badges + file actions
+				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+					ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Grow(1), s.MinWidth(200)).Children(func() {
+						if svg := theme.Icon("mic"); svg != nil {
+							ui.Icon(svg).Style(s.FontSize(13), s.TextColor(pal.Orange), s.NoShrink(true))
+						}
+						trackTitle := hk.sourceName
+						if trackTitle == "" {
+							if recCopy != nil && strings.TrimSpace(recCopy.Title) != "" {
+								trackTitle = recCopy.Title + " · 音频时间轴"
+							} else {
+								trackTitle = "会议音频播放器"
 							}
-							btn := segmentedChip(c, pal, fmt.Sprintf("audio-track-%d", i), label, active).Height(22)
-							if btn.Clicked() {
-								p.selectedAudioIdx = i
-								p.syncMeetingAudio(rec)
-							}
+						}
+						ui.Text(trackTitle).Style(s.FontSize(12.5), s.FontWeight(s.Bold), s.TextColor(pal.Ink), s.SingleLine(true), s.Ellipsis("…"))
+						if hk.formatLabel != "" {
+							badgePill(pal, hk.formatLabel, pal.WellBg, pal.Muted)
+						} else if len(audioAtts) == 0 {
+							badgePill(pal, "无录音文件", pal.WellBg, pal.Subtle)
+						}
+						if hk.preservesPitch {
+							badgePill(pal, "原声变速", pal.EmeraldSoft, pal.Emerald)
 						}
 					})
-				}
 
-				ui.Text(c, "倍速").FontSize(11).TextColor(pal.Subtle).NoWrap()
-				ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(0).Children(func() {
-					for _, spd := range playbackSpeeds {
-						spd := spd
-						lbl := formatSpeedLabel(spd)
-						active := normalizeSpeed(ws.Speed) == spd
-						btn := segmentedChip(c, pal, "speed-"+lbl, lbl, active).Height(22).Padding(0, 7)
-						if btn.Clicked() {
-							p.player.setSpeed(spd)
-						}
+					if activeAtt != nil && recCopy != nil {
+						attCopy := *activeAtt
+						recVal := *recCopy
+						reBtn := smallGhostButton(pal, "waveform-retranscribe", "refresh", "重新转写").
+							Style(s.Height(25), s.Padding(0, 8)).
+							Tooltip("使用本地引擎重新对当前录音附件执行分段与声纹转写")
+						reBtn.OnClick(func() {
+							p.retranscribeAttachmentAsync(recVal, attCopy)
+						})
+						dlBtn := smallGhostButton(pal, "waveform-download", "download", "下载音频").
+							Style(s.Height(25), s.Padding(0, 8))
+						dlBtn.OnClick(func() {
+							p.downloadAudioAttachmentAsync(attCopy, c)
+						})
 					}
+
+					if hk.sourceURL != "" {
+						srcURL := hk.sourceURL
+						extBtn := smallGhostButton(pal, "waveform-open-ext", "external-link", "外部播放").Style(s.Height(25), s.Padding(0, 8))
+						extBtn.OnClick(func() {
+							p.openExternal(srcURL, c)
+						})
+					}
+				})
+
+				// Header Row 2: multi-track selector (if >1) + pitch-preserved playback speed strip
+				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+					if len(audioAtts) > 1 {
+						ui.Row().Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+							for i, att := range audioAtts {
+								i := i
+								active := i == hk.selectedIdx
+								label := fmt.Sprintf("音轨 %d", i+1)
+								if att.Name != "" && len([]rune(att.Name)) <= 12 {
+									label = att.Name
+								}
+								btn := segmentedChip(pal, fmt.Sprintf("audio-track-%d", i), label, active).Style(s.Height(22))
+								btn.OnClick(func() {
+									p.selectedAudioIdx = i
+									p.syncMeetingAudio(recCopy)
+									waveRev.Bump()
+								})
+							}
+						})
+					}
+
+					ui.Text("倍速").Style(s.FontSize(11), s.TextColor(pal.Subtle), s.NoWrap(true))
+					ui.Row().Style(s.Gap(3), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+						for _, spd := range playbackSpeeds {
+							spd := spd
+							lbl := formatSpeedLabel(spd)
+							active := hk.speed == spd
+							btn := segmentedChip(pal, "speed-"+lbl, lbl, active).Style(s.Height(22), s.Padding(0, 7))
+							btn.OnClick(func() {
+								p.player.setSpeed(spd)
+								waveRev.Bump()
+							})
+						}
+					})
 				})
 			})
 
-			// Main controls + interactive waveform canvas
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			// Main controls + stably mounted interactive waveform canvas (never remounted mid-drag!)
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 				// Quick -15s skip button
-				backBtn := smallGhostButton(c, pal, "meetings-waveform-back15", "", "-15s").
-					Height(36).
-					Padding(0, 8).
+				backBtn := smallGhostButton(pal, "meetings-waveform-back15", "", "-15s").
+					Style(s.Height(36), s.Padding(0, 8)).
 					Tooltip("后退 15 秒")
-				if backBtn.Clicked() {
+				backBtn.OnClick(func() {
 					p.player.seekDelta(-15)
-				}
+					waveRev.Bump()
+				})
 
 				// Play / Pause button
-				playLabel := "播放"
-				if ws.Playing {
-					playLabel = "暂停"
-				}
-				canPlay := ws.HasPlayer
-				playBg := pal.Orange
-				playInk := ui.Hex("#FFFFFF")
-				if !canPlay {
-					playBg = pal.WellBg
-					playInk = pal.Subtle
-				}
-				playBtn := ui.Row(c.Key("meetings-waveform-play")).
-					Height(36).
-					Padding(0, 12).
-					Gap(5).
-					AlignItems(ui.Center).
-					Justify(ui.Center).
-					Radius(8).
-					Background(playBg).
-					Label(playLabel).
-					Disabled(!canPlay).
-					Shrink(0)
-				if canPlay {
-					playBtn.Cursor(ui.CursorPointer)
-				}
-				playBtn.Children(func() {
-					glyph := "▶"
-					if ws.Playing {
-						glyph = "⏸"
+				ui.Dynamic(func() {
+					pk := playMemo.Get()
+					playLabel := "播放"
+					if pk.playing {
+						playLabel = "暂停"
 					}
-					ui.Text(c, glyph).FontSize(12).TextColor(playInk).NoWrap()
-					ui.Text(c, playLabel).FontSize(12.5).Bold().TextColor(playInk).NoWrap()
+					canPlay := pk.hasPlayer
+					playBg := pal.Orange
+					playInk := s.Hex("#FFFFFF")
+					playCur := s.CursorPointer
+					if !canPlay {
+						playBg = pal.WellBg
+						playInk = pal.Subtle
+						playCur = s.CursorDefault
+					}
+					playBtn := ui.Row().Key("meetings-waveform-play").
+						Style(s.Height(36), s.Padding(0, 12), s.Gap(5), s.Align(s.Center), s.Justify(s.Center), s.Radius(8), s.Background(playBg), s.Cursor(playCur), s.NoShrink(true)).
+						Label(playLabel).
+						Disabled(!canPlay)
+					playBtn.Children(func() {
+						glyph := "▶"
+						if pk.playing {
+							glyph = "⏸"
+						}
+						ui.Text(glyph).Style(s.FontSize(12), s.TextColor(playInk), s.NoWrap(true))
+						ui.Text(playLabel).Style(s.FontSize(12.5), s.FontWeight(s.Bold), s.TextColor(playInk), s.NoWrap(true))
+					})
+					playBtn.OnClick(func() {
+						if !canPlay {
+							return
+						}
+						p.player.togglePlay()
+						waveRev.Bump()
+					})
 				})
-				if canPlay && playBtn.Clicked() {
-					p.player.togglePlay()
-				}
 
 				// Quick +15s skip button
-				fwdBtn := smallGhostButton(c, pal, "meetings-waveform-fwd15", "", "+15s").
-					Height(36).
-					Padding(0, 8).
+				fwdBtn := smallGhostButton(pal, "meetings-waveform-fwd15", "", "+15s").
+					Style(s.Height(36), s.Padding(0, 8)).
 					Tooltip("快进 15 秒")
-				if fwdBtn.Clicked() {
+				fwdBtn.OnClick(func() {
 					p.player.seekDelta(15)
-				}
+					waveRev.Bump()
+				})
 
-				// Braun LCD time readout
-				timeStr := formatDurationClock(ws.Position) + " / " + formatDurationClock(ws.Duration)
-				ui.Row(c.Key("meetings-waveform-lcd")).
-					Height(36).
-					Padding(0, 10).
-					AlignItems(ui.Center).
-					Radius(7).
-					Background(pal.LCDBg).
-					Border(1, pal.Border).
-					Shrink(0).
+				// Braun LCD time readout (fine-grained reactive text, zero remounts)
+				ui.Row().Key("meetings-waveform-lcd").
+					Style(s.Height(36), s.Padding(0, 10), s.Align(s.Center), s.Radius(7), s.Background(pal.LCDBg), s.BorderWidth(1), s.BorderColor(pal.Border), s.NoShrink(true)).
 					Children(func() {
-						ui.Text(c, timeStr).Font("monospace").FontSize(12).Bold().TextColor(pal.LCDInk).NoWrap()
+						ui.Text(func() string {
+							waveRev.Track()
+							ws := p.player.snapshot()
+							return formatDurationClock(ws.Position) + " / " + formatDurationClock(ws.Duration)
+						}).Style(s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(pal.LCDInk), s.NoWrap(true))
 					})
 
-				// Interactive clickable waveform scrubber drawn via ui.Box.Draw
-				frac := float32(0)
-				if ws.Duration > 0 {
-					frac = clampFloat32(float32(ws.Position)/float32(ws.Duration), 0, 1)
-				}
-				wave := ui.Box(c.Key("meetings-waveform-canvas")).
-					Bind(&p.waveHandle).
-					Grow(1).
-					MinWidth(120).
-					Height(44).
-					Radius(8).
-					Background(pal.LCDBg).
-					Border(1, pal.BorderStrong).
-					Cursor(ui.CursorPointer).
-					Label("音频波形进度条")
+				// Interactive clickable & scrubbable waveform canvas drawn via ui.Box.Draw
+				var waveEl ui.Element
+				hoverFracSig := ui.NewSignal(float32(-1)).OwnedWrite()
+				dragging := false
+				ui.Effect(func() {
+					waveRev.Track()
+					waveEl.Repaint()
+				})
 
-				px, _, over := wave.PointerPosition()
-				hoverFrac := float32(-1)
-				bounds := p.waveHandle.Bounds(c)
-				if bounds.W <= 0 {
-					bounds = wave.Bounds()
-				}
-				if over && bounds.W > 0 {
-					hoverFrac = clampFloat32(px/bounds.W, 0, 1)
-				}
-				if over && bounds.W > 0 && (wave.Clicked() || wave.Pressed()) {
-					p.player.seekFraction(float64(hoverFrac))
+				scrubAt := func(x float32) {
+					b := waveEl.Bounds()
+					if b.W <= 0 {
+						return
+					}
+					f := clampFloat32(x/b.W, 0, 1)
+					hoverFracSig.Set(f)
+					p.player.seekFraction(float64(f))
+					waveEl.Repaint()
+					waveRev.Bump()
 				}
 
-				peaksCopy := ws.Peaks
-				playing := ws.Playing
-				loading := ws.Loading
+				wave := ui.Box().Key("meetings-waveform-canvas").
+					Ref(&waveEl).
+					Style(s.Grow(1), s.MinWidth(120), s.Height(44), s.Radius(8), s.Background(pal.LCDBg), s.BorderWidth(1), s.BorderColor(pal.BorderStrong), s.Cursor(s.CursorPointer)).
+					Label("音频波形进度条").
+					OnHover(func(in bool) {
+						if !in && !dragging {
+							hoverFracSig.Set(-1)
+							waveEl.Repaint()
+						}
+					}).
+					OnPointerMove(func(x, _ float32) {
+						b := waveEl.Bounds()
+						if b.W > 0 {
+							hoverFracSig.Set(clampFloat32(x/b.W, 0, 1))
+							waveEl.Repaint()
+						}
+					}).
+					OnPointer(func(ev ui.PointerEvent) {
+						switch ev.Kind {
+						case ui.PointerPress:
+							if ev.Button == 0 {
+								dragging = true
+								scrubAt(ev.X)
+							}
+						case ui.PointerMove:
+							if dragging {
+								scrubAt(ev.X)
+							}
+						case ui.PointerRelease, ui.PointerCancel:
+							dragging = false
+						}
+					})
+
+				// Draw reads live snapshot + hoverFrac via .Peek() (never .Get() inside Draw!).
 				wave.Draw(func(painter *ui.Painter, r ui.Rect) {
-					drawWaveformCanvas(painter, r, pal, peaksCopy, frac, hoverFrac, loading)
-					if playing {
+					cur := p.player.snapshot()
+					frac := float32(0)
+					if cur.Duration > 0 {
+						frac = clampFloat32(float32(cur.Position)/float32(cur.Duration), 0, 1)
+					}
+					drawPal := theme.For(p.isDarkPeek())
+					drawWaveformCanvas(painter, r, drawPal, cur.Peaks, frac, hoverFracSig.Peek(), cur.Loading)
+					if cur.Playing {
 						painter.AnimationFrameRate(20)
 					}
 				})
 			})
 
-			if ws.Loading {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					theme.LiveSpinner(c, pal, 14)
-					ui.Text(c, "正在后台解码音频并计算波形峰值…").FontSize(11.5).TextColor(pal.Muted)
-				})
-			} else if ws.ErrorMessage != "" {
-				ui.Row(c).
-					FillWidth().
-					Padding(6, 10).
-					Gap(6).
-					AlignItems(ui.Center).
-					Radius(7).
-					Background(pal.AmberSoft).
-					Border(1, pal.Amber).
-					Children(func() {
-						if svg := theme.Icon("alert-triangle"); svg != nil {
-							ui.Icon(c, svg).FontSize(13).TextColor(pal.Amber).Shrink(0)
-						}
-						ui.Text(c, ws.ErrorMessage).FontSize(11.5).TextColor(pal.Ink).Grow(1).MinWidth(0)
+			// Footer status (loading spinner or graceful error banner)
+			ui.Dynamic(func() {
+				fk := footerMemo.Get()
+				if fk.loading {
+					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+						theme.LiveSpinner(pal, 14)
+						ui.Text("正在后台解码音频并计算波形峰值…").Style(s.FontSize(11.5), s.TextColor(pal.Muted))
 					})
-			}
+				} else if fk.errMsg != "" {
+					ui.Row().
+						Style(s.Width(s.Fill), s.Padding(6, 10), s.Gap(6), s.Align(s.Center), s.Radius(7), s.Background(pal.AmberSoft), s.BorderWidth(1), s.BorderColor(pal.Amber)).
+						Children(func() {
+							if svg := theme.Icon("alert-triangle"); svg != nil {
+								ui.Icon(svg).Style(s.FontSize(13), s.TextColor(pal.Amber), s.NoShrink(true))
+							}
+							ui.Text(fk.errMsg).Style(s.FontSize(11.5), s.TextColor(pal.Ink), s.Grow(1), s.MinWidth(0))
+						})
+				}
+			})
 		})
 }
 
@@ -892,7 +1006,7 @@ func drawWaveformCanvas(painter *ui.Painter, r ui.Rect, pal theme.Palette, peaks
 	}
 	cy := r.Y + r.H/2
 	// Subtle Braun center calibration line
-	painter.Line(r.X+padX, cy, r.X+r.W-padX, cy, 1, ui.RGBA(255, 255, 255, 0.12))
+	painter.Line(r.X+padX, cy, r.X+r.W-padX, cy, 1, s.RGBA(255, 255, 255, 0.12))
 
 	const barW = float32(3)
 	const barGap = float32(2)
@@ -934,7 +1048,7 @@ func drawWaveformCanvas(painter *ui.Painter, r ui.Rect, pal theme.Palette, peaks
 
 		col := pal.LCDMuted
 		if len(peaks) == 0 {
-			col = ui.RGBA(158, 166, 182, 0.35)
+			col = s.RGBA(158, 166, 182, 0.35)
 		}
 		if t <= progress {
 			col = pal.Orange
@@ -945,7 +1059,7 @@ func drawWaveformCanvas(painter *ui.Painter, r ui.Rect, pal theme.Palette, peaks
 	// Hover scrub guide line
 	if hoverFrac >= 0 && hoverFrac <= 1 {
 		hx := r.X + padX + hoverFrac*innerW
-		painter.Line(hx, r.Y+4, hx, r.Y+r.H-4, 1, ui.RGBA(255, 255, 255, 0.35))
+		painter.Line(hx, r.Y+4, hx, r.Y+r.H-4, 1, s.RGBA(255, 255, 255, 0.35))
 	}
 
 	// Playhead indicator needle

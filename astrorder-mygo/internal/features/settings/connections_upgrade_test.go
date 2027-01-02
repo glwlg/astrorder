@@ -18,10 +18,11 @@ import (
 )
 
 func TestConnectionsBatchAgentUpgradeFullFlow(t *testing.T) {
+	ui.TakeTurn(t)
 	var (
-		mu              sync.Mutex
-		targetHits      int
-		startCalls      []struct {
+		mu         sync.Mutex
+		targetHits int
+		startCalls []struct {
 			AgentIDs []string `json:"agent_ids"`
 			Title    string   `json:"title"`
 		}
@@ -220,10 +221,12 @@ func TestConnectionsBatchAgentUpgradeFullFlow(t *testing.T) {
 	pg.SetSettingsMode(SettingsModeAdvanced)
 	pg.SetTab(state.SettingsTabConnections)
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		pg.View(c)
+		pg.View()
 	}, 1160, 860)
+	t.Cleanup(tt.Close)
 
 	// 1. Connections tab renders both 全节点升级 and 升级本节点 Agent + 初始化环境!
 	waitUntil(t, tt, 2*time.Second, func() bool {
@@ -315,4 +318,5 @@ func TestConnectionsBatchAgentUpgradeFullFlow(t *testing.T) {
 	if !strings.EqualFold(pg.ActiveTab(), state.SettingsTabPlugins) || pg.plugins.category != PluginCatRuntime {
 		t.Fatalf("expected 初始化环境 to jump to Plugins/Runtime, got tab=%q cat=%q", pg.ActiveTab(), pg.plugins.category)
 	}
+	assertCleanUI(t, tt)
 }

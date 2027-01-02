@@ -2,7 +2,12 @@ package mobile
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
+	"os"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -10,6 +15,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/biometrics"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
@@ -21,6 +28,23 @@ import (
 	"astrorder.dev/mygo/internal/theme"
 )
 
+type mobChatRowKind uint8
+
+const (
+	mobRowLoadMore mobChatRowKind = iota
+	mobRowUser
+	mobRowAssistant
+	mobRowProcessOnly
+	mobRowApproval
+)
+
+// mobChatRowRef is the lightweight comparable key passed to ui.List so streaming
+// deltas update per-row markdown.Stream bindings without remounting rows.
+type mobChatRowRef struct {
+	Key  string
+	Kind mobChatRowKind
+}
+
 // MobileApp owns the iOS Native Braun ET66 shell, navigation state, live
 // backend lifecycle, smart LAN/WAN route management, and shared feature caches.
 type MobileApp struct {
@@ -30,17 +54,24 @@ type MobileApp struct {
 	lightbox   *lightbox.Overlay
 	webHost    *bridge.WebHost
 
-	mu              sync.RWMutex
-	win             *mygo.Window
-	cfg             ServerConfig
-	routeKind       string // "lan" | "wan" | "local"
-	routeProbeBusy  bool
-	routeProbeMsg   string
-	invalidateFn    func()
-	fallbackInvalFn func()
-	unsubStore      func()
-	cancel          context.CancelFunc
-	sessionLoadSeq  atomic.Uint64
+	// MyGo 1.0 domain-scoped local revision hubs (thread-safe via AttachUIContext/Notify).
+	uiRev     *state.LocalRev
+	voiceRev  *state.LocalRev
+	chatUIRev *state.LocalRev
+	drawerRev *state.LocalRev
+	sheetRev  *state.LocalRev
+
+	mu             sync.RWMutex
+	win            *mygo.Window
+	activeCtx      *ui.Context
+	cfg            ServerConfig
+	routeKind      string // "lan" | "wan" | "local"
+	routeProbeBusy bool
+	routeProbeMsg  string
+	invalidateFn   func()
+	unsubStore     func()
+	cancel         context.CancelFunc
+	sessionLoadSeq atomic.Uint64
 
 	// Internal lifecycle & drawer helper state
 	unsubTheme             func()
@@ -59,46 +90,78 @@ type MobileApp struct {
 	// UI-thread navigation & sheet state
 	activeTab                  string // TabChat | TabNoosphere | TabInbox | TabMore
 	drawerOpen                 bool
-	drawerPanelOffset          ui.Point
-	edgeDragOffset             ui.Point
+	drawerPanelOffsetSig       *ui.Signal[ui.Point]
+	edgeDragOffsetSig          *ui.Signal[ui.Point]
 	setupOpen                  bool
 	moreSubPage                string // "" | "accounts" | "analytics" | "meetings" | "bots" | "server"
 	modelSheetOpen             bool
 	attachSheetOpen            bool
 	globalMenuOpen             bool
 	sessionMenuOpen            bool
-	activeSessionSheet         string // "" | "apps" | "ai-wizard" | "plugins" | "qr-login" | "kernels" | "connections" | "gateway" | "outline" | "expanded-editor" | "status" | "swarm" | "schedules" | "tasks" | "goal" | "workbench" | "checkpoints" | "blackboard" | "browser" | "rename" | "handoff"
-	renameDraft                string
-	goalDraft                  string
+	activeSessionSheet         string // "" | "apps" | "ai-wizard" | "plugins" | "qr-login" | "kernels" | "connections" | "gateway" | "outline" | "expanded-editor" | "status" | "swarm" | "schedules" | "tasks" | "goal" | "workbench" | "checkpoints" | "blackboard" | "browser" | "rename" | "handoff" | "draft-shelf" | "new-session" | "new-noosphere-session"
+	renameDraftSig             *ui.Signal[string]
+	goalDraftSig               *ui.Signal[string]
 	goalObjective              string
 	goalStatus                 string
 	wbTab                      string // "git" | "files"
-	bbKeyDraft                 string
-	bbValDraft                 string
-	qrInputDraft               string
+	bbKeyDraftSig              *ui.Signal[string]
+	bbValDraftSig              *ui.Signal[string]
+	qrInputDraftSig            *ui.Signal[string]
 	themeMode                  string // "auto" | "light" | "dark"
 	notificationsEnabled       bool
+	notificationsSig           *ui.Signal[bool]
 	officeMode                 bool
+	officeModeSig              *ui.Signal[bool]
 	oledDark                   bool
+	oledDarkSig                *ui.Signal[bool]
 	voiceHolding               bool
 	voiceStatus                string
+	voiceTranscript            string
+	voiceLevel                 float32
+	voiceHoldDown              bool
+	voiceHoldActive            bool
+	voiceHoldMovedFar          bool
+	voiceHoldOrigin            string // "capture" | "bar" | "toggle"
+	voiceHoldZone              string // "draft" | "cancel" | "edit"
+	voiceHoldStartX            float32
+	voiceHoldStartY            float32
+	voiceHoldSplitX            float32
+	voiceHoldOriginX           float32
+	voiceHoldOriginY           float32
+	voiceHoldWellW             float32
+	voiceHoldTimer             *time.Timer
+	voiceHoldDelay             time.Duration
+	voiceHoldGen               uint64
+	voiceSessionGen            uint64
+	voiceSubmitOnDone          bool
+	voiceTargetSnap            *mobileSnap
+	voiceCtrl                  *mobileVoiceStreamController
+	focusComposerNextFrame     bool
 	composerInput              string
+	composerInputSig           *ui.Signal[string]
+	composerFocusedSig         *ui.Signal[bool]
 	lastSyncedStoreInput       string
-	composerHandle             ui.Handle
-	drawerSearch               string
-	setupLANBuf                string
-	setupWANBuf                string
-	setupTokenBuf              string
+	composerTA                 *ui.TextAreaElement
+	voiceCaptureEl             ui.Element
+	voiceBarEl                 ui.Element
+	voiceToggleEl              ui.Element
+	drawerSearchSig            *ui.Signal[string]
+	setupLANSig                *ui.Signal[string]
+	setupWANSig                *ui.Signal[string]
+	setupTokenSig              *ui.Signal[string]
+	setupVoiceKeepAliveSig     *ui.Signal[bool]
+	setupBiometricLockSig      *ui.Signal[bool]
 	setupInit                  bool
-	todoDraft                  string
+	todoDraftSig               *ui.Signal[string]
 	inboxFilter                string // "all" | "today" | "personal" | "meetings" | "approvals"
 	noosphereRealmID           string
-	chatListState              ui.ListState
-	chatPullRefresh            ui.RefreshState
+	chatListEl                 *ui.ListElement[mobChatRowRef, string]
+	chatPullRefreshingSig      *ui.Signal[bool]
 	chatPullBusy               atomic.Bool
-	drawerListState            ui.ListState
 	mdOpts                     markdown.Options
+	mdPreviewOpts              markdown.Options
 	mdDark                     bool
+	mdOled                     bool
 	mdInit                     bool
 	expandedTimelines          map[string]bool
 	pinnedExpanded             bool
@@ -123,10 +186,49 @@ type MobileApp struct {
 	cachedDrawerSnap   drawerSnapshot
 	cachedDrawerRows   []drawerRow
 
-	// Older-messages pagination guard
+	// Older-messages pagination guard + exponential backoff
 	loadingOlderMu     sync.Mutex
 	loadingOlder       bool
 	loadingOlderCursor string
+	olderFailCursor    string
+	olderFailCount     int
+	olderRetryNotAfter time.Time
+
+	// Route readiness & network change re-probe state (guarded by mu)
+	routeReady            bool
+	netDebounceTimer      *time.Timer
+	lastNetProbeAt        time.Time
+	consecutiveWSFailures atomic.Int32
+
+	// Native biometric lock gate & capability hooks (guarded by mu)
+	biometricsChecked        bool
+	biometricsKind           biometrics.Kind
+	biometricLocked          bool
+	biometricAuthenticating  bool
+	biometricErr             string
+	biometricLockRev         uint64
+	biometricsAvailableFn    func(context.Context) (biometrics.Kind, error)
+	biometricsAuthenticateFn func(context.Context, string) error
+
+	// Native system notifications throttle & test hooks (guarded by mu)
+	notificationsSupportedFn func() bool
+	showNotificationFn       func(mygo.NotificationOptions)
+	lastNotifAt              map[string]time.Time
+	lastNotifApprovalIDs     map[string]bool
+
+	// Approval submission dedup (guarded by approvalBusyMu)
+	approvalBusyMu     sync.Mutex
+	approvalSubmitting map[string]bool
+
+	// Codex synchronous requestUserInput & async msg.Questions forms (guarded by userInputMu)
+	userInputMu        sync.RWMutex
+	syncUserInputForms map[string]*mobSyncUserInputFormState
+	asyncQuestionForms map[string]*mobAsyncQuestionFormState
+
+	// Unread message badge while scrolled away from bottom of chat list (UI thread)
+	chatAwayUnreadSig    *ui.Signal[int]
+	chatLastAtEndCount   int
+	chatLastAtEndSessKey string
 
 	// Global & session detail sheet async caches (guarded by mu)
 	approvalModeKey     string
@@ -140,17 +242,17 @@ type MobileApp struct {
 	newSessProjectKey     string // project group Key, or "__custom__" for manual workspace
 	newSessProjectID      string
 	newSessProjectName    string
-	newSessWorkspace      string
+	newSessWorkspaceSig   *ui.Signal[string]
 	newSessWorkspaceEdit  bool
 	newSessProjPickerOpen bool
 	newSessConnID         string
-	newSessAgentID       string
-	newSessTitle         string
-	newSessApprovalMode  string // "" (default) | "manual" | "auto" | "full_access"
-	newSessSearch        string
-	newSessBusy          bool
-	newSessErr           string
-	newSessRev           uint64
+	newSessAgentID        string
+	newSessTitleSig       *ui.Signal[string]
+	newSessApprovalMode   string // "" (default) | "manual" | "auto" | "full_access"
+	newSessSearchSig      *ui.Signal[string]
+	newSessBusy           bool
+	newSessErr            string
+	newSessRev            uint64
 
 	// New Noosphere Realm Session sheet state
 	nooNewRealmID      string
@@ -177,6 +279,9 @@ type MobileApp struct {
 	pendingSelectSessionID string
 	pendingCloseWebOverlay bool
 	pendingSwitchTab       string
+	pendingScrollToEnd     atomic.Bool
+	pendingVoiceEditText   string
+	pendingVoiceEditReady  bool
 
 	swarmSessionKey    string
 	swarmLoading       bool
@@ -271,6 +376,47 @@ type mobPendingUpload struct {
 	err        error
 }
 
+type mobSyncUserInputOption struct {
+	Label       string
+	Description string
+}
+
+type mobSyncUserInputQuestion struct {
+	ID       string
+	Header   string
+	Question string
+	IsOther  bool
+	IsSecret bool
+	Options  []mobSyncUserInputOption
+}
+
+type mobSyncUserInputFormState struct {
+	Choices          map[string]string
+	CustomValues     map[string]string
+	CustomSigs       map[string]*ui.Signal[string]
+	Busy             bool
+	Sent             bool
+	Skipped          bool
+	Error            string
+	SubmittedSummary map[string]string
+	SubmissionID     string
+	SubmittedSkip    bool
+	SubmittedAnswers map[string]api.UserInputAnswer
+}
+
+type mobAsyncQuestionFormState struct {
+	SingleValues map[int]string
+	MultiValues  map[int][]string
+	CustomValues map[int]string
+	CustomSigs   map[int]*ui.Signal[string]
+	Busy         bool
+	Error        string
+	Sent         bool
+	SentText     string
+	PriorFailed  bool
+	SubmittedID  string
+}
+
 type mobileSnapCacheKey struct {
 	storeVer             uint64
 	activeTab            string
@@ -287,62 +433,62 @@ type mobileSnapCacheKey struct {
 }
 
 type mobileSnap struct {
-	StoreVersion         uint64
-	Dark                 bool
-	Connected            bool
-	ConnectionError      string
-	RouteKind            string
-	ActiveTab            string
-	MoreSubPage          string
-	ActiveSessionKey     string
-	Session              api.Session
-	HasSession           bool
-	ProjectName          string
-	ProjectID            string
-	Project              api.Project
-	DraftScope           string
-	DraftLabel           string
-	Drafts               []state.DraftItem
-	Agent                api.Agent
-	Agents               []api.Agent
-	Messages             []api.Message
-	MessagesLoading      bool
-	MessagesLoaded       bool
-	NextCursor           string
-	IsPinned             bool
-	Commands             []api.Command
-	QueuedCommands       []api.Command
-	ProcessSteps         []state.ProcessStep
-	Approvals            []api.Approval
-	PendingApprovals     int
-	PendingInboxCount    int
-	PendingNoosphere     int
-	UnreadCount          int
-	DraftCount           int
-	OfficeMode           bool
-	OledDark             bool
-	ThemeMode            string
-	NotificationsEnabled bool
-	Usage                api.SessionUsage
-	Composer             state.ComposerState
-	ApprovalMode         string
-	ApprovalModeLoaded   bool
-	ApprovalModeLoading  bool
-	ApprovalModeSaving   bool
-	ApprovalModeErr      string
+	StoreVersion           uint64
+	Dark                   bool
+	Connected              bool
+	ConnectionError        string
+	RouteKind              string
+	ActiveTab              string
+	MoreSubPage            string
+	ActiveSessionKey       string
+	Session                api.Session
+	HasSession             bool
+	ProjectName            string
+	ProjectID              string
+	Project                api.Project
+	DraftScope             string
+	DraftLabel             string
+	Drafts                 []state.DraftItem
+	Agent                  api.Agent
+	Agents                 []api.Agent
+	Messages               []api.Message
+	MessagesLoading        bool
+	MessagesLoaded         bool
+	NextCursor             string
+	IsPinned               bool
+	Commands               []api.Command
+	QueuedCommands         []api.Command
+	ProcessSteps           []state.ProcessStep
+	Approvals              []api.Approval
+	PendingApprovals       int
+	PendingInboxCount      int
+	PendingNoosphere       int
+	UnreadCount            int
+	DraftCount             int
+	OfficeMode             bool
+	OledDark               bool
+	ThemeMode              string
+	NotificationsEnabled   bool
+	Usage                  api.SessionUsage
+	Composer               state.ComposerState
+	ApprovalMode           string
+	ApprovalModeLoaded     bool
+	ApprovalModeLoading    bool
+	ApprovalModeSaving     bool
+	ApprovalModeErr        string
 	NoosphereGlance        api.NoosphereGlance
 	NoosphereOverview      *api.NoosphereOverview
 	NoosphereConcierge     *api.ConciergeLiveState
 	NoosphereChatActive    bool
 	NoosphereActiveRealmID string
 	LightboxOpen           bool
-	Toasts               []state.Toast
-	SafeTop              float32
-	SafeBottom           float32
-	SafeLeft             float32
-	SafeRight            float32
-	ViewportW            float32
-	ViewportH            float32
+	Toasts                 []state.Toast
+	SafeTop                float32
+	SafeBottom             float32
+	SafeLeft               float32
+	SafeRight              float32
+	ViewportW              float32
+	ViewportH              float32
 }
 
 // NewMobileApp constructs an initialized MobileApp bound to store, client, and cfg.
@@ -369,13 +515,35 @@ func NewMobileApp(store *state.Store, client *api.Client, cfg ServerConfig) *Mob
 		}
 	})
 
+	themeMode := normalizeMobileThemeMode(norm.ThemeMode)
+	if themeMode == "" {
+		themeMode = "auto"
+	}
+	oledDark := norm.OledDark && themeMode != "light"
+	userThemeSet := themeMode == "light" || themeMode == "dark"
+	if themeMode == "dark" {
+		store.SetDark(true)
+	} else if themeMode == "light" {
+		store.SetDark(false)
+	}
+
 	app := &MobileApp{
 		store:                  store,
 		client:                 client,
+		uiRev:                  state.NewLocalRev(),
+		voiceRev:               state.NewLocalRev(),
+		chatUIRev:              state.NewLocalRev(),
+		drawerRev:              state.NewLocalRev(),
+		sheetRev:               state.NewLocalRev(),
 		cfg:                    norm,
 		routeKind:              inferRouteKind(norm),
 		activeTab:              TabChat,
 		inboxFilter:            "all",
+		themeMode:              themeMode,
+		userThemeSet:           userThemeSet,
+		oledDark:               oledDark,
+		officeMode:             norm.OfficeMode,
+		notificationsEnabled:   norm.NotificationsEnabled,
 		expandedTimelines:      make(map[string]bool),
 		drawerExpandedProjects: make(map[string]bool),
 		agyQuotas:              make(map[string]*api.AgyQuota),
@@ -384,6 +552,35 @@ func NewMobileApp(store *state.Store, client *api.Client, cfg ServerConfig) *Mob
 		imgFetching:            make(map[string]bool),
 		imgFailed:              make(map[string]bool),
 		attUploads:             make(map[string]*mobPendingUpload),
+		lastNotifAt:            make(map[string]time.Time),
+		lastNotifApprovalIDs:   make(map[string]bool),
+		approvalSubmitting:     make(map[string]bool),
+		syncUserInputForms:     make(map[string]*mobSyncUserInputFormState),
+		asyncQuestionForms:     make(map[string]*mobAsyncQuestionFormState),
+		drawerPanelOffsetSig:   ui.NewSignal(ui.Point{}).OwnedWrite(),
+		edgeDragOffsetSig:      ui.NewSignal(ui.Point{}).OwnedWrite(),
+		renameDraftSig:         ui.NewSignal("").OwnedWrite(),
+		goalDraftSig:           ui.NewSignal("").OwnedWrite(),
+		bbKeyDraftSig:          ui.NewSignal("").OwnedWrite(),
+		bbValDraftSig:          ui.NewSignal("").OwnedWrite(),
+		qrInputDraftSig:        ui.NewSignal("").OwnedWrite(),
+		notificationsSig:       ui.NewSignal(norm.NotificationsEnabled).OwnedWrite(),
+		officeModeSig:          ui.NewSignal(norm.OfficeMode).OwnedWrite(),
+		oledDarkSig:            ui.NewSignal(oledDark).OwnedWrite(),
+		composerInputSig:       ui.NewSignal("").OwnedWrite(),
+		composerFocusedSig:     ui.NewSignal(false).OwnedWrite(),
+		drawerSearchSig:        ui.NewSignal("").OwnedWrite(),
+		setupLANSig:            ui.NewSignal("").OwnedWrite(),
+		setupWANSig:            ui.NewSignal("").OwnedWrite(),
+		setupTokenSig:          ui.NewSignal("").OwnedWrite(),
+		setupVoiceKeepAliveSig: ui.NewSignal(norm.VoiceKeepAlive).OwnedWrite(),
+		setupBiometricLockSig:  ui.NewSignal(norm.BiometricLock).OwnedWrite(),
+		todoDraftSig:           ui.NewSignal("").OwnedWrite(),
+		chatPullRefreshingSig:  ui.NewSignal(false).OwnedWrite(),
+		chatAwayUnreadSig:      ui.NewSignal(0).OwnedWrite(),
+		newSessWorkspaceSig:    ui.NewSignal("").OwnedWrite(),
+		newSessTitleSig:        ui.NewSignal("").OwnedWrite(),
+		newSessSearchSig:       ui.NewSignal("").OwnedWrite(),
 	}
 	app.lightbox = lightbox.New(store, client)
 	app.webHost = bridge.NewWebHost()
@@ -392,14 +589,14 @@ func NewMobileApp(store *state.Store, client *api.Client, cfg ServerConfig) *Mob
 		app.mu.Lock()
 		app.pendingCloseWebOverlay = true
 		app.mu.Unlock()
-		app.Invalidate()
+		app.scheduleFlushPendingUI()
 	})
 	app.webHost.SetOnOpenNoosphere(func(_ string) {
 		app.mu.Lock()
 		app.pendingCloseWebOverlay = true
 		app.pendingSwitchTab = TabNoosphere
 		app.mu.Unlock()
-		app.Invalidate()
+		app.scheduleFlushPendingUI()
 	})
 	app.shareModal = shareinbox.NewModal(store, client, shareinbox.Callbacks{
 		OnOpenSession: func(agentID, sessionID string) {
@@ -422,7 +619,12 @@ func NewMobileApp(store *state.Store, client *api.Client, cfg ServerConfig) *Mob
 		},
 	})
 	app.unsubStore = store.Subscribe(func() {
-		app.Invalidate()
+		app.mu.RLock()
+		fn := app.invalidateFn
+		app.mu.RUnlock()
+		if fn != nil {
+			fn()
+		}
 	})
 	// Pre-hydrate last active session from local disk transcript cache immediately so
 	// warm launches paint the last transcript in <5ms before network even connects.
@@ -432,11 +634,31 @@ func NewMobileApp(store *state.Store, client *api.Client, cfg ServerConfig) *Mob
 			lastKey = strings.TrimSpace(st.LastActiveSessionKey)
 		}
 	})
-	if aid, sid, ok := strings.Cut(lastKey, ":"); ok && aid != "" && sid != "" {
+	if aid, sid, ok := strings.Cut(lastKey, "::"); ok && aid != "" && sid != "" {
 		if store.HasCachedMessages(aid, sid) {
 			store.SetActiveSession(aid, sid)
 			store.HydrateCachedMessages(aid, sid)
 		}
+	}
+
+	// Restore any pending iOS external shares persisted before server setup or cold-start probe.
+	if persisted := loadPendingSharesFromDisk(); len(persisted) > 0 {
+		for _, entry := range persisted {
+			switch entry.Kind {
+			case "file":
+				app.pendingShareFiles = append(app.pendingShareFiles, entry.FilePath)
+			case "text":
+				app.pendingShareTexts = append(app.pendingShareTexts, [3]string{entry.Title, entry.Text, entry.URL})
+			}
+		}
+		pruneStalePendingShareFiles(persisted, 24*time.Hour)
+	} else {
+		pruneStalePendingShareFiles(nil, 24*time.Hour)
+	}
+
+	// Engage biometric lock immediately on iOS cold start if enabled so zero private UI flashes.
+	if norm.BiometricLock && runtime.GOOS == "ios" {
+		app.biometricLocked = true
 	}
 	return app
 }
@@ -459,13 +681,16 @@ func (m *MobileApp) SetInvalidate(fn func()) {
 	m.mu.Unlock()
 }
 
-// Invalidate triggers a redraw of the attached iOS window or headless UI surface.
+// Invalidate notifies mounted reactive UI subtrees and triggers any attached window invalidator.
+// Safe to call from both the UI thread and background goroutines.
 func (m *MobileApp) Invalidate() {
+	m.uiRev.Notify()
+	m.voiceRev.Notify()
+	m.chatUIRev.Notify()
+	m.drawerRev.Notify()
+	m.sheetRev.Notify()
 	m.mu.RLock()
 	fn := m.invalidateFn
-	if fn == nil {
-		fn = m.fallbackInvalFn
-	}
 	m.mu.RUnlock()
 	if fn != nil {
 		fn()
@@ -474,6 +699,809 @@ func (m *MobileApp) Invalidate() {
 
 func (m *MobileApp) invalidate() {
 	m.Invalidate()
+}
+
+func (m *MobileApp) notifyUI()     { m.uiRev.Notify() }
+func (m *MobileApp) notifyVoice()  { m.voiceRev.Notify(); m.chatUIRev.Notify() }
+func (m *MobileApp) notifyChatUI() { m.chatUIRev.Notify() }
+func (m *MobileApp) notifyDrawer() { m.drawerRev.Notify(); m.uiRev.Notify() }
+func (m *MobileApp) notifySheet()  { m.sheetRev.Notify(); m.uiRev.Notify() }
+
+func (m *MobileApp) currentCtx() *ui.Context {
+	m.mu.RLock()
+	c := m.activeCtx
+	m.mu.RUnlock()
+	return c
+}
+
+var mobileHeadlessUIMu sync.Mutex
+
+// postUI runs fn on the UI thread via c.Post when mounted, or executes fn serialized when no UI context is mounted.
+func (m *MobileApp) postUI(fn func()) {
+	if fn == nil {
+		return
+	}
+	if c := m.currentCtx(); c != nil {
+		c.Post(fn)
+		return
+	}
+	mobileHeadlessUIMu.Lock()
+	defer mobileHeadlessUIMu.Unlock()
+	fn()
+}
+
+func (m *MobileApp) scheduleFlushPendingUI() {
+	m.uiRev.Notify()
+	if c := m.currentCtx(); c != nil {
+		c.Post(m.flushPendingUIActions)
+	}
+}
+
+func (m *MobileApp) composerText() string {
+	if m.composerInputSig != nil {
+		return m.composerInputSig.Peek()
+	}
+	return m.composerInput
+}
+
+// setComposerText updates both the reactive TextArea signal and legacy composerInput mirror on the UI thread.
+func (m *MobileApp) setComposerText(next string) {
+	m.composerInput = next
+	if m.composerInputSig != nil {
+		m.composerInputSig.Set(next)
+	}
+	m.chatUIRev.Notify()
+}
+
+func (m *MobileApp) syncComposerMirrorFromField() {
+	if m.composerInputSig != nil && m.composerInputSig.Peek() != m.composerInput {
+		m.composerInputSig.Set(m.composerInput)
+	}
+}
+
+func (m *MobileApp) focusComposer() {
+	if m.composerTA != nil && m.composerTA.Valid() {
+		m.focusComposerNextFrame = false
+		m.composerTA.Focus()
+		return
+	}
+	m.focusComposerNextFrame = true
+	m.chatUIRev.Notify()
+}
+
+func (m *MobileApp) scrollChatToEnd() {
+	if m.chatListEl != nil && m.chatListEl.Valid() {
+		m.pendingScrollToEnd.Store(false)
+		m.chatListEl.ScrollToEnd()
+		return
+	}
+	m.pendingScrollToEnd.Store(true)
+	m.chatUIRev.Notify()
+}
+
+func (m *MobileApp) scrollChatToRowIndex(rowIdx int) {
+	if m.chatListEl != nil && m.chatListEl.Valid() && rowIdx >= 0 {
+		m.chatListEl.ScrollTo(rowIdx, style.Start)
+	}
+}
+
+// IsSameOriginServerURL reports whether rawURL shares the same scheme and host
+// as any configured/active Astrorder server endpoint.
+func (m *MobileApp) IsSameOriginServerURL(rawURL string) bool {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return false
+	}
+	if u.Scheme == "" && u.Host == "" {
+		return strings.HasPrefix(trimmed, "/") && !strings.HasPrefix(trimmed, "//")
+	}
+	if u.Host == "" {
+		return false
+	}
+	var candidates []string
+	if cl := m.Client(); cl != nil {
+		if base, _ := cl.Endpoint(); strings.TrimSpace(base) != "" {
+			candidates = append(candidates, base)
+		}
+	}
+	m.mu.RLock()
+	candidates = append(candidates, m.cfg.ActiveURL, m.cfg.LANURL, m.cfg.WANURL)
+	m.mu.RUnlock()
+	for _, cand := range candidates {
+		cand = strings.TrimSpace(cand)
+		if cand == "" {
+			continue
+		}
+		cu, err := url.Parse(cand)
+		if err != nil || cu.Host == "" {
+			continue
+		}
+		if strings.EqualFold(u.Scheme, cu.Scheme) && strings.EqualFold(u.Host, cu.Host) {
+			return true
+		}
+	}
+	return false
+}
+
+// ResolveSafeExternalURL resolves a relative Astrorder path or external URL for
+// external browser opening WITHOUT ever appending plaintext ?token= credentials.
+func (m *MobileApp) ResolveSafeExternalURL(rawPath string) string {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return ""
+	}
+	if u.Scheme != "" {
+		lowScheme := strings.ToLower(u.Scheme)
+		if lowScheme == "javascript" || lowScheme == "data" || lowScheme == "vbscript" {
+			return ""
+		}
+		return m.stripSecretTokenFromURL(u)
+	}
+	var base string
+	if cl := m.Client(); cl != nil {
+		base, _ = cl.Endpoint()
+	}
+	if strings.TrimSpace(base) == "" {
+		m.mu.RLock()
+		base = firstNonEmpty(m.cfg.ActiveURL, m.cfg.LANURL, m.cfg.WANURL)
+		m.mu.RUnlock()
+	}
+	base = strings.TrimRight(strings.TrimSpace(base), "/")
+	pathPart := m.stripSecretTokenFromURL(u)
+	if base == "" {
+		return pathPart
+	}
+	if !strings.HasPrefix(pathPart, "/") {
+		pathPart = "/" + pathPart
+	}
+	return base + pathPart
+}
+
+func (m *MobileApp) activeSecretToken() string {
+	var tok string
+	if cl := m.Client(); cl != nil {
+		_, tok = cl.Endpoint()
+	}
+	if strings.TrimSpace(tok) == "" {
+		m.mu.RLock()
+		tok = m.cfg.Token
+		m.mu.RUnlock()
+	}
+	return strings.TrimSpace(tok)
+}
+
+func (m *MobileApp) stripSecretTokenFromURL(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	cp := *u
+	if cp.RawQuery != "" {
+		q := cp.Query()
+		secret := m.activeSecretToken()
+		if tokVal := strings.TrimSpace(q.Get("token")); tokVal != "" {
+			if (secret != "" && tokVal == secret) || !m.IsSameOriginServerURL(cp.String()) {
+				q.Del("token")
+			}
+		}
+		if m.IsSameOriginServerURL(cp.String()) && secret != "" && q.Get("token") == secret {
+			q.Del("token")
+		}
+		cp.RawQuery = q.Encode()
+	}
+	return cp.String()
+}
+
+func (m *MobileApp) openExternalURL(targetURL string) {
+	safeURL := m.ResolveSafeExternalURL(targetURL)
+	if safeURL == "" {
+		return
+	}
+	c := m.currentCtx()
+	if !mygo.App.IsReady() {
+		_ = bridge.OpenExternal(safeURL, c)
+		return
+	}
+	go func(u string) {
+		_ = bridge.OpenExternal(u, c)
+	}(safeURL)
+}
+
+// --- Shared Mobile Preferences, Biometrics & Notifications API ---
+
+// SaveMobilePreferences syncs current mobile UI preferences into ServerConfig and persists them to disk.
+func (m *MobileApp) SaveMobilePreferences() error {
+	m.mu.Lock()
+	m.cfg.ThemeMode = normalizeMobileThemeMode(m.themeMode)
+	m.cfg.OledDark = m.oledDark && m.cfg.ThemeMode != "light"
+	m.cfg.OfficeMode = m.officeMode
+	m.cfg.NotificationsEnabled = m.notificationsEnabled
+	snapshot := m.cfg
+	m.mu.Unlock()
+	return SaveServerConfig(snapshot)
+}
+
+// SetThemePreference updates themeMode ("auto"|"light"|"dark") and OLED dark preference,
+// syncs store.Dark, and persists to disk.
+func (m *MobileApp) SetThemePreference(mode string, oled bool) {
+	normMode := normalizeMobileThemeMode(mode)
+	if normMode == "" {
+		normMode = "auto"
+	}
+	if normMode != "dark" {
+		oled = false
+	}
+	m.themeMode = normMode
+	m.oledDark = oled
+	if m.oledDarkSig != nil {
+		m.postUI(func() { m.oledDarkSig.Set(oled) })
+	}
+	m.mu.Lock()
+	m.userThemeSet = normMode == "light" || normMode == "dark"
+	m.cfg.ThemeMode = normMode
+	m.cfg.OledDark = oled
+	cfgSnap := m.cfg
+	m.mu.Unlock()
+
+	if m.store != nil {
+		switch normMode {
+		case "dark":
+			m.store.SetDark(true)
+		case "light":
+			m.store.SetDark(false)
+		default:
+			if mygo.App.IsReady() {
+				m.store.SetDark(mygo.Theme.IsDark())
+			}
+		}
+	}
+	if err := SaveServerConfig(cfgSnap); err != nil {
+		m.pushToast("保存主题设置失败："+err.Error(), state.ToastWarning)
+	}
+	m.Invalidate()
+}
+
+// SetDarkMode switches between light and dark theme modes and persists the preference.
+func (m *MobileApp) SetDarkMode(dark bool) {
+	if dark {
+		m.SetThemePreference("dark", m.oledDark)
+		return
+	}
+	m.SetThemePreference("light", false)
+}
+
+// SetOfficeMode updates and persists mobile Office Mode preference.
+func (m *MobileApp) SetOfficeMode(enabled bool) {
+	m.officeMode = enabled
+	if m.officeModeSig != nil {
+		m.postUI(func() { m.officeModeSig.Set(enabled) })
+	}
+	m.mu.Lock()
+	m.cfg.OfficeMode = enabled
+	cfgSnap := m.cfg
+	m.mu.Unlock()
+	if err := SaveServerConfig(cfgSnap); err != nil {
+		m.pushToast("保存办公模式设置失败："+err.Error(), state.ToastWarning)
+	}
+	m.Invalidate()
+}
+
+// NotificationsSupported reports whether native OS notifications are available on this platform.
+func (m *MobileApp) NotificationsSupported() bool {
+	m.mu.RLock()
+	fn := m.notificationsSupportedFn
+	m.mu.RUnlock()
+	if fn != nil {
+		return fn()
+	}
+	if !mygo.App.IsReady() {
+		return runtime.GOOS == "ios" || runtime.GOOS == "android" || runtime.GOOS == "darwin" || runtime.GOOS == "windows"
+	}
+	return mygo.NotificationsSupported()
+}
+
+// SetNotificationsEnabled toggles and persists native system notification delivery.
+// On unsupported platforms (e.g. Web WASM), enabling is rejected rather than keeping a fake toggle.
+func (m *MobileApp) SetNotificationsEnabled(enabled bool) {
+	if enabled && !m.NotificationsSupported() {
+		m.notificationsEnabled = false
+		if m.notificationsSig != nil {
+			m.postUI(func() { m.notificationsSig.Set(false) })
+		}
+		m.pushToast("当前平台暂不支持原生系统通知", state.ToastWarning)
+		m.Invalidate()
+		return
+	}
+	m.notificationsEnabled = enabled
+	if m.notificationsSig != nil {
+		m.postUI(func() { m.notificationsSig.Set(enabled) })
+	}
+	m.mu.Lock()
+	m.cfg.NotificationsEnabled = enabled
+	cfgSnap := m.cfg
+	m.mu.Unlock()
+	if err := SaveServerConfig(cfgSnap); err != nil {
+		m.pushToast("保存通知设置失败："+err.Error(), state.ToastWarning)
+	}
+	m.Invalidate()
+}
+
+// BiometricsSupported reports whether real device biometric / passcode lock authentication
+// (Face ID / Touch ID / Optic ID / Device Passcode via plugins/biometrics) is supported.
+func (m *MobileApp) BiometricsSupported() bool {
+	m.mu.RLock()
+	checked := m.biometricsChecked
+	kind := m.biometricsKind
+	availFn := m.biometricsAvailableFn
+	m.mu.RUnlock()
+	if checked {
+		return kind != biometrics.None
+	}
+	if availFn != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		k, err := availFn(ctx)
+		cancel()
+		m.mu.Lock()
+		m.biometricsChecked = true
+		if err == nil {
+			m.biometricsKind = k
+		} else {
+			m.biometricsKind = biometrics.None
+		}
+		m.mu.Unlock()
+		return err == nil && k != biometrics.None
+	}
+	if !mygo.App.IsReady() {
+		return false
+	}
+	return runtime.GOOS == "ios" || runtime.GOOS == "android"
+}
+
+// BiometricsKind returns the detected device biometric authenticator kind.
+func (m *MobileApp) BiometricsKind() biometrics.Kind {
+	if !m.BiometricsSupported() {
+		return biometrics.None
+	}
+	m.mu.RLock()
+	kind := m.biometricsKind
+	m.mu.RUnlock()
+	return kind
+}
+
+func (m *MobileApp) biometricsLabel() string {
+	switch m.BiometricsKind() {
+	case biometrics.FaceID:
+		return "面容 ID"
+	case biometrics.TouchID:
+		return "触控 ID"
+	case biometrics.Iris:
+		return "虹膜 / Optic ID"
+	case biometrics.DeviceCode:
+		return "设备密码"
+	default:
+		return "生物识别"
+	}
+}
+
+func (m *MobileApp) refreshBiometricsAvailability() {
+	m.mu.RLock()
+	availFn := m.biometricsAvailableFn
+	m.mu.RUnlock()
+	if availFn == nil {
+		if !mygo.App.IsReady() {
+			return
+		}
+		availFn = biometrics.Available
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	kind, err := availFn(ctx)
+	cancel()
+	if err != nil {
+		kind = biometrics.None
+	}
+	var shouldPrompt bool
+	m.mu.Lock()
+	m.biometricsChecked = true
+	m.biometricsKind = kind
+	if kind == biometrics.None {
+		// Device does not support biometrics or passcode: never trap user on lock screen.
+		m.biometricLocked = false
+		m.biometricErr = ""
+		m.biometricLockRev++
+	} else if m.cfg.BiometricLock && m.biometricLocked {
+		shouldPrompt = true
+	}
+	m.mu.Unlock()
+	m.notifyUI()
+	if shouldPrompt {
+		m.triggerBiometricUnlock()
+	}
+}
+
+// SetBiometricLock enables or disables real native biometric lock protection.
+// Refuses to turn on a fake switch on unsupported devices.
+func (m *MobileApp) SetBiometricLock(enabled bool) {
+	if enabled && !m.BiometricsSupported() {
+		m.mu.Lock()
+		m.cfg.BiometricLock = false
+		m.biometricLocked = false
+		cfgSnap := m.cfg
+		m.mu.Unlock()
+		if m.setupBiometricLockSig != nil {
+			m.postUI(func() { m.setupBiometricLockSig.Set(false) })
+		}
+		_ = SaveServerConfig(cfgSnap)
+		m.pushToast("当前设备不支持面容 ID / 生物识别锁", state.ToastWarning)
+		m.Invalidate()
+		return
+	}
+	m.mu.Lock()
+	m.cfg.BiometricLock = enabled
+	if !enabled {
+		m.biometricLocked = false
+		m.biometricErr = ""
+		m.biometricLockRev++
+	}
+	cfgSnap := m.cfg
+	m.mu.Unlock()
+	if m.setupBiometricLockSig != nil {
+		m.postUI(func() { m.setupBiometricLockSig.Set(enabled) })
+	}
+	if err := SaveServerConfig(cfgSnap); err != nil {
+		m.pushToast("保存生物识别设置失败："+err.Error(), state.ToastWarning)
+	}
+	m.Invalidate()
+}
+
+// SetVoiceKeepAlive enables or disables keeping an active voice capture session alive in background.
+func (m *MobileApp) SetVoiceKeepAlive(enabled bool) {
+	m.mu.Lock()
+	m.cfg.VoiceKeepAlive = enabled
+	cfgSnap := m.cfg
+	m.mu.Unlock()
+	if m.setupVoiceKeepAliveSig != nil {
+		m.postUI(func() { m.setupVoiceKeepAliveSig.Set(enabled) })
+	}
+	if err := SaveServerConfig(cfgSnap); err != nil {
+		m.pushToast("保存后台语音设置失败："+err.Error(), state.ToastWarning)
+	}
+	m.Invalidate()
+}
+
+func (m *MobileApp) isBiometricLocked() bool {
+	m.mu.RLock()
+	locked := m.biometricLocked
+	m.mu.RUnlock()
+	return locked
+}
+
+func (m *MobileApp) triggerBiometricUnlock() {
+	m.mu.Lock()
+	if !m.biometricLocked || m.biometricAuthenticating {
+		m.mu.Unlock()
+		return
+	}
+	authFn := m.biometricsAuthenticateFn
+	if authFn == nil {
+		if !mygo.App.IsReady() {
+			m.mu.Unlock()
+			return
+		}
+		authFn = biometrics.Authenticate
+	}
+	m.biometricAuthenticating = true
+	m.biometricErr = ""
+	m.biometricLockRev++
+	m.mu.Unlock()
+	m.notifyUI()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		err := authFn(ctx, "解锁星序移动工作台")
+		m.mu.Lock()
+		m.biometricAuthenticating = false
+		if err == nil {
+			m.biometricLocked = false
+			m.biometricErr = ""
+		} else {
+			switch {
+			case errors.Is(err, biometrics.ErrCanceled):
+				m.biometricErr = "已取消身份验证，请点击下方按钮重试"
+			case errors.Is(err, biometrics.ErrFailed):
+				m.biometricErr = "未能识别身份，请重试"
+			case errors.Is(err, biometrics.ErrLockedOut):
+				m.biometricErr = "尝试次数过多，生物识别已被系统暂时锁定"
+			case errors.Is(err, biometrics.ErrUnavailable), errors.Is(err, biometrics.ErrNotEnrolled), errors.Is(err, biometrics.ErrPasscodeNotSet), errors.Is(err, errors.ErrUnsupported):
+				// Never trap user if device capability was disabled while app was suspended.
+				m.biometricLocked = false
+				m.biometricErr = ""
+			default:
+				m.biometricErr = "身份验证失败：" + err.Error()
+			}
+		}
+		m.biometricLockRev++
+		m.mu.Unlock()
+		m.notifyUI()
+	}()
+}
+
+func (m *MobileApp) renderBiometricLockView() {
+	ui.Dynamic(func() {
+		m.uiRev.Track()
+		p := m.currentPalette()
+		m.mu.RLock()
+		authBusy := m.biometricAuthenticating
+		errMsg := m.biometricErr
+		m.mu.RUnlock()
+		bioName := m.biometricsLabel()
+
+		ui.Column().Key("mobile-biometric-lock-root").
+			Style(
+				style.Width(style.Fill),
+				style.Height(style.Fill),
+				style.Background(p.CanvasBg),
+				style.Align(style.Center),
+				style.Justify(style.Center),
+				style.Padding(24),
+				style.Gap(16),
+			).
+			Children(func() {
+				if bmp := theme.BrandLogo(p.Dark); bmp != nil {
+					ui.Image(bmp).Fit(ui.Contain).Style(style.Width(64), style.Height(64), style.Radius(16))
+				}
+				ui.Text("星序已锁定").Style(style.FontSize(20), style.FontWeight(750), style.TextColor(p.Ink))
+				ui.Text("请使用 "+bioName+" 验证身份以继续访问会话与审批").
+					Style(style.FontSize(13), style.TextColor(p.Muted))
+				if errMsg != "" {
+					ui.Box().
+						Style(style.Padding(8, 12), style.Radius(10), style.Background(p.RedSoft), style.BorderWidth(1), style.BorderColor(p.Red)).
+						Children(func() {
+							ui.Text(errMsg).Style(style.FontSize(12.5), style.TextColor(p.Red))
+						})
+				}
+				btnLabel := "使用 " + bioName + " 解锁"
+				if authBusy {
+					btnLabel = "正在验证身份…"
+				}
+				btn := ui.ButtonBase().Key("mobile-biometric-unlock-btn").
+					Style(
+						style.MinWidth(200),
+						style.Height(48),
+						style.Padding(0, 22),
+						style.Gap(8),
+						style.Radius(13),
+						style.Background(p.Orange),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Cursor(style.CursorPointer),
+					).
+					Label(btnLabel)
+				btn.Children(func() {
+					if authBusy {
+						theme.LiveSpinner(p, 15)
+					} else {
+						mobSVGIcon("shield", 16, style.Hex("#FFFFFF"))
+					}
+					ui.Text(btnLabel).Style(style.FontSize(14.5), style.FontWeight(700), style.TextColor(style.Hex("#FFFFFF")), style.SingleLine(true))
+				})
+				btn.OnClick(func() {
+					m.triggerHaptic()
+					m.triggerBiometricUnlock()
+				})
+			})
+	})
+}
+
+// HandleNotificationClick routes taps on native OS notifications back to the target session or Inbox.
+func (m *MobileApp) HandleNotificationClick(id string) {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		return
+	}
+	if trimmed == "inbox" {
+		m.mu.Lock()
+		m.pendingSwitchTab = TabInbox
+		m.mu.Unlock()
+		m.scheduleFlushPendingUI()
+		return
+	}
+	for _, prefix := range []string{"session:", "approval:"} {
+		if strings.HasPrefix(trimmed, prefix) {
+			rest := strings.TrimPrefix(trimmed, prefix)
+			if aid, sid, ok := strings.Cut(rest, "::"); ok && aid != "" && sid != "" {
+				m.scheduleSelectSession(aid, sid)
+				return
+			}
+		}
+	}
+}
+
+func (m *MobileApp) emitNativeNotification(throttleKey string, opts mygo.NotificationOptions) {
+	m.mu.Lock()
+	enabled := m.notificationsEnabled
+	showFn := m.showNotificationFn
+	now := time.Now()
+	if m.lastNotifAt == nil {
+		m.lastNotifAt = make(map[string]time.Time)
+	}
+	if throttleKey != "" {
+		if last, ok := m.lastNotifAt[throttleKey]; ok && now.Sub(last) < 3*time.Second {
+			m.mu.Unlock()
+			return
+		}
+		m.lastNotifAt[throttleKey] = now
+	}
+	m.mu.Unlock()
+
+	if !enabled || !m.NotificationsSupported() {
+		return
+	}
+	if showFn != nil {
+		showFn(opts)
+		return
+	}
+	if !mygo.App.IsReady() {
+		return
+	}
+	mygo.NewNotification(opts).Show()
+}
+
+func (m *MobileApp) dispatchMobileEventNotification(ev api.EventEnvelope, prevActiveKey, prevActiveStatus, curActiveStatus string) {
+	m.mu.RLock()
+	enabled := m.notificationsEnabled
+	inBg := m.inBackground
+	m.mu.RUnlock()
+	if !enabled {
+		return
+	}
+	switch ev.Type {
+	case "approval.upsert":
+		var ap api.Approval
+		if json.Unmarshal(ev.Data, &ap) != nil || ap.ID == "" {
+			return
+		}
+		if ap.State != "" && ap.State != "pending" {
+			return
+		}
+		m.mu.Lock()
+		if m.lastNotifApprovalIDs == nil {
+			m.lastNotifApprovalIDs = make(map[string]bool)
+		}
+		if m.lastNotifApprovalIDs[ap.ID] {
+			m.mu.Unlock()
+			return
+		}
+		if len(m.lastNotifApprovalIDs) > 256 {
+			m.lastNotifApprovalIDs = make(map[string]bool)
+		}
+		m.lastNotifApprovalIDs[ap.ID] = true
+		m.mu.Unlock()
+
+		scopeKey := api.ScopeKey(ap.AgentID, ap.SessionID)
+		if !inBg && scopeKey == prevActiveKey {
+			return
+		}
+		id := "inbox"
+		if ap.AgentID != "" && ap.SessionID != "" {
+			id = "approval:" + scopeKey
+		}
+		m.emitNativeNotification("approval:"+ap.ID, mygo.NotificationOptions{
+			ID:    id,
+			Group: "astrorder-approvals",
+			Title: "星序 · 待审批操作",
+			Body:  mobNonEmpty(ap.Title, "有新的操作请求等待您的确认"),
+		})
+
+	case "notification.created":
+		var payload struct {
+			ID        string `json:"id"`
+			Title     string `json:"title"`
+			Body      string `json:"body"`
+			Message   string `json:"message"`
+			AgentID   string `json:"agent_id"`
+			SessionID string `json:"session_id"`
+		}
+		if json.Unmarshal(ev.Data, &payload) != nil {
+			return
+		}
+		title := mobNonEmpty(payload.Title, "星序提醒")
+		body := mobNonEmpty(payload.Body, payload.Message)
+		if body == "" {
+			return
+		}
+		notifID := "inbox"
+		aid := firstNonEmpty(payload.AgentID, ev.AgentID)
+		sid := firstNonEmpty(payload.SessionID, ev.SessionID)
+		if aid != "" && sid != "" {
+			notifID = "session:" + api.ScopeKey(aid, sid)
+		}
+		m.emitNativeNotification("notice:"+mobNonEmpty(payload.ID, notifID), mygo.NotificationOptions{
+			ID:    notifID,
+			Group: "astrorder-notices",
+			Title: title,
+			Body:  body,
+		})
+
+	case "session.updated":
+		var sess api.Session
+		if json.Unmarshal(ev.Data, &sess) != nil || sess.ID == "" {
+			return
+		}
+		aid := firstNonEmpty(sess.AgentID, ev.AgentID)
+		if aid == "" {
+			return
+		}
+		evKey := api.ScopeKey(aid, sess.ID)
+		wasBusy := prevActiveKey == evKey && (prevActiveStatus == "running" || prevActiveStatus == "waiting_approval")
+		nowIdle := sess.Status != "running" && sess.Status != "waiting_approval" && (curActiveStatus != "running" || evKey != prevActiveKey)
+		if !inBg && evKey == prevActiveKey {
+			return
+		}
+		if (wasBusy && nowIdle) || (inBg && sess.Status == "idle") {
+			title := mobNonEmpty(sess.Title, "星序会话")
+			m.emitNativeNotification("turn:"+evKey, mygo.NotificationOptions{
+				ID:    "session:" + evKey,
+				Group: "astrorder-turns",
+				Title: "星序 · 任务已完成",
+				Body:  title,
+			})
+		}
+	}
+}
+
+func (m *MobileApp) copyToClipboard(text string) {
+	if c := m.currentCtx(); c != nil {
+		c.Clipboard().SetText(text)
+		return
+	}
+	if mygo.App.IsReady() {
+		mygo.Clipboard.WriteText(text)
+	}
+}
+
+func (m *MobileApp) paletteFor(dark, oled bool) theme.Palette {
+	p := theme.For(dark)
+	if dark && oled {
+		p.CanvasBg = style.Hex("#000000")
+		p.SidebarBg = style.Hex("#08090B")
+		p.CardBg = style.Hex("#111317")
+		p.CardActive = style.Hex("#16191F")
+	}
+	return p
+}
+
+func (m *MobileApp) currentPalette() theme.Palette {
+	dark := false
+	if m.store != nil {
+		dark = m.store.DarkSig().Get()
+	}
+	oled := false
+	if m.oledDarkSig != nil {
+		oled = m.oledDarkSig.Get()
+	} else {
+		oled = m.oledDark
+	}
+	return m.paletteFor(dark, oled)
+}
+
+func (m *MobileApp) peekPalette() theme.Palette {
+	dark := false
+	if m.store != nil {
+		dark = m.store.DarkSig().Peek()
+	}
+	oled := m.oledDark
+	if m.oledDarkSig != nil {
+		oled = m.oledDarkSig.Peek()
+	}
+	return m.paletteFor(dark, oled)
 }
 
 // AttachWindow binds a live mygo.Window, wires invalidation, and syncs iOS Light/Dark appearance.
@@ -511,6 +1539,7 @@ func (m *MobileApp) AttachWindow(win *mygo.Window) {
 		}
 		m.unsubTheme = off
 		m.mu.Unlock()
+		go m.refreshBiometricsAvailability()
 	}
 }
 
@@ -556,11 +1585,16 @@ func (m *MobileApp) Stop() {
 	m.resyncCancel = nil
 	unsubTheme := m.unsubTheme
 	m.unsubTheme = nil
+	if m.netDebounceTimer != nil {
+		m.netDebounceTimer.Stop()
+		m.netDebounceTimer = nil
+	}
 	m.mu.Unlock()
 
 	if resyncCancel != nil {
 		resyncCancel()
 	}
+	m.cancelMobileVoiceSession()
 	if cancel != nil {
 		cancel()
 	}
@@ -578,10 +1612,29 @@ func (m *MobileApp) Stop() {
 // HandleEnterBackground records iOS background suspension and flushes local caches
 // so HandleForegroundResume knows the app returned from sleep and must recycle sockets.
 func (m *MobileApp) HandleEnterBackground() {
+	m.mu.RLock()
+	keepVoice := m.cfg.VoiceKeepAlive
+	bioEnabled := m.cfg.BiometricLock
+	m.mu.RUnlock()
+
+	activeVoice, voiceState, _, _, _ := m.voiceHoldSnapshot()
+	if !(keepVoice && (activeVoice || voiceState == "recording" || voiceState == "connecting" || voiceState == "transcribing")) {
+		m.cancelMobileVoiceSession()
+	}
+
+	lockNow := bioEnabled && m.BiometricsSupported()
 	m.mu.Lock()
 	m.inBackground = true
 	m.suspendedAt = time.Now()
+	if lockNow {
+		m.biometricLocked = true
+		m.biometricErr = ""
+		m.biometricLockRev++
+	}
 	m.mu.Unlock()
+	if lockNow {
+		m.notifyUI()
+	}
 	if m.store != nil {
 		_ = m.store.FlushComposerDrafts()
 		_ = m.store.FlushMessageCache()
@@ -614,7 +1667,21 @@ func (m *MobileApp) HandleForegroundResume(reason string) {
 	}
 	m.inBackground = false
 	m.lastResumeAt = now
+	bioEnabled := m.cfg.BiometricLock
+	wasLocked := m.biometricLocked
 	m.mu.Unlock()
+
+	if bioEnabled && m.BiometricsSupported() {
+		if !wasLocked {
+			m.mu.Lock()
+			m.biometricLocked = true
+			m.biometricErr = ""
+			m.biometricLockRev++
+			m.mu.Unlock()
+			m.notifyUI()
+		}
+		m.triggerBiometricUnlock()
+	}
 
 	if ctx == nil || ctx.Err() != nil || cl == nil {
 		return
@@ -667,41 +1734,227 @@ func (m *MobileApp) HandleForegroundResume(reason string) {
 	}()
 }
 
+// HandleNetworkChanged responds to iOS/OS network transitions (e.g. Wi-Fi <-> 5G)
+// with a 500ms debounce, automatically re-probing dual LAN/WAN routes and cycling the event stream.
+func (m *MobileApp) HandleNetworkChanged(status mygo.NetworkStatus) {
+	if !status.Online {
+		if m.store != nil {
+			m.store.Update(func(st *state.State) {
+				st.Connected = false
+				if st.ConnectionError == "" {
+					st.ConnectionError = "网络已断开，等待恢复连接"
+				}
+			})
+		}
+		m.notifyUI()
+		return
+	}
+	m.mu.Lock()
+	if m.netDebounceTimer != nil {
+		m.netDebounceTimer.Stop()
+	}
+	m.netDebounceTimer = time.AfterFunc(500*time.Millisecond, func() {
+		m.reprobeRouteAndReconnect("network_changed")
+	})
+	m.mu.Unlock()
+}
+
+func (m *MobileApp) reprobeRouteAndReconnect(reason string) {
+	m.mu.Lock()
+	ctx := m.lifecycleCtx
+	cl := m.client
+	cfg := m.cfg
+	wakeCh := m.wsWakeCh
+	m.lastNetProbeAt = time.Now()
+	m.mu.Unlock()
+
+	if ctx == nil || ctx.Err() != nil || cl == nil {
+		return
+	}
+	base, _ := cl.Endpoint()
+	if strings.TrimSpace(base) == "" && cfg.LANURL == "" && cfg.WANURL == "" && cfg.ActiveURL == "" {
+		return
+	}
+
+	cl.CloseIdleConnections()
+
+	routeChanged := false
+	if (cfg.LANURL != "" && cfg.WANURL != "" && !strings.EqualFold(cfg.LANURL, cfg.WANURL)) ||
+		(cfg.ActiveURL == "" && (cfg.LANURL != "" || cfg.WANURL != "")) {
+		probeCtx, pCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+		bestURL, kind, err := ProbeBestServerURL(probeCtx, cfg)
+		pCancel()
+		if err == nil && bestURL != "" {
+			curBase, curTok := cl.Endpoint()
+			if !strings.EqualFold(strings.TrimRight(curBase, "/"), strings.TrimRight(bestURL, "/")) {
+				cl.SetEndpoint(bestURL, curTok)
+				m.syncWebHostAuth(bestURL, curTok)
+				routeChanged = true
+				m.mu.Lock()
+				if m.client == cl {
+					m.cfg.ActiveURL = bestURL
+					m.routeKind = kind
+				}
+				m.mu.Unlock()
+			}
+		}
+	}
+
+	if wakeCh != nil {
+		select {
+		case wakeCh <- struct{}{}:
+		default:
+		}
+	}
+	if routeChanged || reason == "network_changed" {
+		m.triggerResyncForce(ctx, cl, true)
+		m.Invalidate()
+	}
+}
+
+// HandleMemoryWarning frees decoded image caches, non-active session message buffers,
+// and idle embedded WebView resources when iOS signals memory pressure.
+func (m *MobileApp) HandleMemoryWarning() {
+	m.imgMu.Lock()
+	m.imgCache = make(map[string]*ui.Bitmap)
+	m.imgBytes = make(map[string][]byte)
+	m.imgOrder = nil
+	m.imgFailed = make(map[string]bool)
+	m.imgMu.Unlock()
+
+	if m.store != nil {
+		_ = m.store.FlushComposerDrafts()
+		_ = m.store.FlushMessageCache()
+		m.store.Update(func(st *state.State) {
+			active := st.ActiveSessionKey
+			for k := range st.Messages {
+				if k != active {
+					delete(st.Messages, k)
+					delete(st.MessagesLoaded, k)
+					delete(st.MessageNextCursor, k)
+				}
+			}
+		})
+	}
+
+	if !m.WebOverlayOpen() && m.webHost != nil {
+		m.webHost.Release()
+	}
+
+	m.postUI(func() {
+		m.snapCacheValid = false
+		m.drawerCacheValid = false
+		m.cachedStreamRows = nil
+		m.streamRowsCacheVer = 0
+		m.Invalidate()
+	})
+}
+
+// HandleOpenFile processes incoming local files delivered by iOS via mygo.App.OnOpenFile
+// ("Open in Astrorder" / WeChat document forward), unescaping percent-encoded CJK/space paths
+// and safely staging them until dual-route server connectivity is ready.
+func (m *MobileApp) HandleOpenFile(rawPath string) {
+	resolved := resolveIncomingLocalFilePath(rawPath)
+	if resolved == "" {
+		return
+	}
+	m.enqueueOrIngestShareFile(resolved)
+}
+
+func (m *MobileApp) persistPendingShareQueueLocked() {
+	entries := make([]pendingShareEntry, 0, len(m.pendingShareFiles)+len(m.pendingShareTexts))
+	now := time.Now().UTC().Format(time.RFC3339)
+	for _, fp := range m.pendingShareFiles {
+		if strings.TrimSpace(fp) != "" {
+			entries = append(entries, pendingShareEntry{
+				Kind:      "file",
+				FilePath:  fp,
+				CreatedAt: now,
+			})
+		}
+	}
+	for _, pt := range m.pendingShareTexts {
+		if pt[0] != "" || pt[1] != "" || pt[2] != "" {
+			entries = append(entries, pendingShareEntry{
+				Kind:      "text",
+				Title:     pt[0],
+				Text:      pt[1],
+				URL:       pt[2],
+				CreatedAt: now,
+			})
+		}
+	}
+	_ = savePendingSharesToDisk(entries)
+}
+
+func (m *MobileApp) enqueueOrIngestShareFile(filePath string) {
+	resolved := resolveIncomingLocalFilePath(filePath)
+	if resolved == "" {
+		return
+	}
+	// Always copy incoming share out of ephemeral /tmp into persistent App Support first
+	// so neither OS tmp pruning nor an unreachable pre-probe LAN IP can destroy the user's file.
+	persistedPath, err := stagePendingShareFileToDisk(resolved)
+	if err == nil && persistedPath != "" {
+		resolved = persistedPath
+	}
+
+	cl := m.Client()
+	hasBase := false
+	if cl != nil {
+		base, _ := cl.Endpoint()
+		hasBase = strings.TrimSpace(base) != ""
+	}
+	m.mu.RLock()
+	ready := m.routeReady
+	m.mu.RUnlock()
+
+	if ready && hasBase && m.shareModal != nil {
+		m.pushToast("正在接收外部分享文件…", state.ToastInfo)
+		m.shareModal.IngestFile(context.Background(), "iOS 外部应用", resolved)
+		return
+	}
+
+	m.mu.Lock()
+	m.pendingShareFiles = append(m.pendingShareFiles, resolved)
+	m.persistPendingShareQueueLocked()
+	m.mu.Unlock()
+	m.pushToast("已暂存外部分享文件，连接服务器后自动处理", state.ToastInfo)
+}
+
+func (m *MobileApp) enqueueOrIngestShareText(title, text, shareURL string) {
+	cl := m.Client()
+	hasBase := false
+	if cl != nil {
+		base, _ := cl.Endpoint()
+		hasBase = strings.TrimSpace(base) != ""
+	}
+	m.mu.RLock()
+	ready := m.routeReady
+	m.mu.RUnlock()
+
+	if ready && hasBase && m.shareModal != nil {
+		m.pushToast("正在接收外部分享内容…", state.ToastInfo)
+		m.shareModal.IngestText(context.Background(), "iOS 快捷转发", title, text, shareURL)
+		return
+	}
+
+	m.mu.Lock()
+	m.pendingShareTexts = append(m.pendingShareTexts, [3]string{title, text, shareURL})
+	m.persistPendingShareQueueLocked()
+	m.mu.Unlock()
+	m.pushToast("已暂存外部分享内容，连接服务器后自动处理", state.ToastInfo)
+}
+
 // HandleOpenURL processes astrorder:// deep links and incoming iOS file:// shares ("Open in Astrorder").
 func (m *MobileApp) HandleOpenURL(rawURL string) {
 	parsed := parseDeepLinkURL(rawURL)
 	if parsed.isShareFile && parsed.filePath != "" {
-		cl := m.Client()
-		hasBase := false
-		if cl != nil {
-			base, _ := cl.Endpoint()
-			hasBase = strings.TrimSpace(base) != ""
-		}
-		if hasBase && m.shareModal != nil {
-			m.pushToast("正在接收外部分享文件…", state.ToastInfo)
-			m.shareModal.IngestFile(context.Background(), "iOS 外部应用", parsed.filePath)
-		} else {
-			m.mu.Lock()
-			m.pendingShareFiles = append(m.pendingShareFiles, parsed.filePath)
-			m.mu.Unlock()
-		}
+		m.enqueueOrIngestShareFile(parsed.filePath)
 		return
 	}
 	if parsed.isShareText {
-		cl := m.Client()
-		hasBase := false
-		if cl != nil {
-			base, _ := cl.Endpoint()
-			hasBase = strings.TrimSpace(base) != ""
-		}
-		if hasBase && m.shareModal != nil {
-			m.pushToast("正在接收外部分享内容…", state.ToastInfo)
-			m.shareModal.IngestText(context.Background(), "iOS 快捷转发", parsed.shareTitle, parsed.shareText, parsed.shareURL)
-		} else {
-			m.mu.Lock()
-			m.pendingShareTexts = append(m.pendingShareTexts, [3]string{parsed.shareTitle, parsed.shareText, parsed.shareURL})
-			m.mu.Unlock()
-		}
+		m.enqueueOrIngestShareText(parsed.shareTitle, parsed.shareText, parsed.shareURL)
 		return
 	}
 	if parsed.hasConfig {
@@ -745,6 +1998,7 @@ func (m *MobileApp) closeAllMenusAndSheets() {
 	m.globalMenuOpen = false
 	m.sessionMenuOpen = false
 	m.activeSessionSheet = ""
+	m.sheetRev.Notify()
 }
 
 func (m *MobileApp) hasAnyOverlayOpen() bool {
@@ -767,19 +2021,30 @@ func (m *MobileApp) SetTab(tab string) {
 	m.CloseWebOverlay()
 	m.activeTab = norm
 	m.drawerOpen = false
-	m.edgeDragOffset = ui.Point{}
+	m.postUI(func() {
+		if m.edgeDragOffsetSig != nil {
+			m.edgeDragOffsetSig.Set(ui.Point{})
+		}
+	})
 	m.closeAllMenusAndSheets()
-	m.Invalidate()
+	m.notifyDrawer()
+	m.notifyUI()
 }
 
 // OpenDrawer opens the left slide-in Session Drawer.
 func (m *MobileApp) OpenDrawer() {
 	m.CloseWebOverlay()
 	m.drawerOpen = true
-	m.drawerPanelOffset = ui.Point{}
-	m.edgeDragOffset = ui.Point{}
+	m.postUI(func() {
+		if m.drawerPanelOffsetSig != nil {
+			m.drawerPanelOffsetSig.Set(ui.Point{})
+		}
+		if m.edgeDragOffsetSig != nil {
+			m.edgeDragOffsetSig.Set(ui.Point{})
+		}
+	})
 	m.closeAllMenusAndSheets()
-	m.Invalidate()
+	m.notifyDrawer()
 }
 
 // CloseDrawer dismisses the left slide-in Session Drawer.
@@ -788,9 +2053,15 @@ func (m *MobileApp) CloseDrawer() {
 		return
 	}
 	m.drawerOpen = false
-	m.drawerPanelOffset = ui.Point{}
-	m.edgeDragOffset = ui.Point{}
-	m.Invalidate()
+	m.postUI(func() {
+		if m.drawerPanelOffsetSig != nil {
+			m.drawerPanelOffsetSig.Set(ui.Point{})
+		}
+		if m.edgeDragOffsetSig != nil {
+			m.edgeDragOffsetSig.Set(ui.Point{})
+		}
+	})
+	m.notifyDrawer()
 }
 
 // OpenSetup opens the Server & Smart Route configuration screen.
@@ -799,19 +2070,24 @@ func (m *MobileApp) OpenSetup() {
 	m.setupInit = false
 	m.setupOpen = true
 	m.drawerOpen = false
-	m.edgeDragOffset = ui.Point{}
+	m.postUI(func() {
+		if m.edgeDragOffsetSig != nil {
+			m.edgeDragOffsetSig.Set(ui.Point{})
+		}
+	})
 	m.closeAllMenusAndSheets()
-	m.Invalidate()
+	m.notifyDrawer()
+	m.notifyUI()
 }
 
 // scheduleSelectSession safely queues a session switch from a background goroutine
-// to be executed on the UI thread on the next View() frame (zero UI-state data races).
+// to be executed on the UI thread (zero UI-state data races).
 func (m *MobileApp) scheduleSelectSession(agentID, sessionID string) {
 	m.mu.Lock()
 	m.pendingSelectAgentID = strings.TrimSpace(agentID)
 	m.pendingSelectSessionID = strings.TrimSpace(sessionID)
 	m.mu.Unlock()
-	m.Invalidate()
+	m.scheduleFlushPendingUI()
 }
 
 // SelectSession selects a session, switches to Chat, closes the drawer, and loads session details.
@@ -862,15 +2138,31 @@ func (m *MobileApp) selectSession(agentID, sessionID string) {
 
 	m.activeTab = TabChat
 	m.drawerOpen = false
-	m.edgeDragOffset = ui.Point{}
+	m.postUI(func() {
+		if m.edgeDragOffsetSig != nil {
+			m.edgeDragOffsetSig.Set(ui.Point{})
+		}
+		if m.chatPullRefreshingSig != nil {
+			m.chatPullRefreshingSig.Set(false)
+		}
+	})
 	m.closeAllMenusAndSheets()
 	m.streamPaginationCheckedKey = ""
 	m.chatPullBusy.Store(false)
-	m.chatPullRefresh.Refreshing = false
 	m.loadingOlderMu.Lock()
 	m.loadingOlder = false
 	m.loadingOlderCursor = ""
+	m.olderFailCursor = ""
+	m.olderFailCount = 0
+	m.olderRetryNotAfter = time.Time{}
 	m.loadingOlderMu.Unlock()
+	m.postUI(func() {
+		m.chatLastAtEndSessKey = key
+		m.chatLastAtEndCount = 0
+		if m.chatAwayUnreadSig != nil {
+			m.chatAwayUnreadSig.Set(0)
+		}
+	})
 
 	m.mu.Lock()
 	if m.approvalModeKey != key {
@@ -1048,7 +2340,13 @@ func (m *MobileApp) openNoosphereChat(realmID string) {
 	})
 	m.activeTab = TabChat
 	m.drawerOpen = false
-	m.edgeDragOffset = ui.Point{}
+	m.postUI(func() {
+		if m.edgeDragOffsetSig != nil {
+			m.edgeDragOffsetSig.Set(ui.Point{})
+		}
+	})
+	m.notifyDrawer()
+	m.notifyUI()
 
 	if cl := m.Client(); cl != nil {
 		go func(rID string, sessList []api.Session, cachedRealms []api.NoosphereRealm, cachedCS *api.ConciergeLiveState) {
@@ -1117,7 +2415,7 @@ func (m *MobileApp) pushToast(msg string, kind state.ToastKind) {
 		return
 	}
 	m.store.PushToast(msg, kind, 3*time.Second)
-	m.Invalidate()
+	m.notifyUI()
 }
 
 func (m *MobileApp) triggerHaptic() {
@@ -1141,6 +2439,7 @@ func (m *MobileApp) applyServerConfig(cfg ServerConfig) {
 	m.mu.Lock()
 	m.cfg = norm
 	m.client = newClient
+	m.routeReady = false
 	if m.shareModal != nil {
 		m.shareModal.SetClient(newClient)
 	}
@@ -1198,7 +2497,7 @@ func (m *MobileApp) runLifecycle(ctx context.Context, cl *api.Client, cfg Server
 				m.routeKind = kind
 			}
 			m.mu.Unlock()
-			m.Invalidate()
+			m.notifyUI()
 		}
 	}
 
@@ -1211,17 +2510,36 @@ func (m *MobileApp) runLifecycle(ctx context.Context, cl *api.Client, cfg Server
 		return
 	}
 
-	// Flush any iOS cold-launch incoming shares and sync pending share-inbox items.
-	if m.shareModal != nil {
+	// Mark route as ready ONLY after dual-route probe + initial hydration succeeded (server reachable),
+	// then flush any persisted/queued iOS incoming shares without risking premature file deletion.
+	var connectedNow bool
+	if m.store != nil {
+		m.store.Read(func(st *state.State) {
+			connectedNow = st.Connected
+		})
+	}
+	if connectedNow {
+		m.mu.Lock()
+		if m.client == cl {
+			m.routeReady = true
+		}
+		m.mu.Unlock()
+	}
+
+	// Flush any iOS cold-launch incoming shares and sync pending share-inbox items once route is verified ready.
+	if m.shareModal != nil && connectedNow {
 		m.shareModal.SetClient(cl)
 		m.mu.Lock()
 		pendingFiles := append([]string(nil), m.pendingShareFiles...)
 		m.pendingShareFiles = nil
 		pendingTexts := append([][3]string(nil), m.pendingShareTexts...)
 		m.pendingShareTexts = nil
+		m.persistPendingShareQueueLocked()
 		m.mu.Unlock()
 		for _, fp := range pendingFiles {
-			m.shareModal.IngestFile(ctx, "iOS 外部应用", fp)
+			if _, statErr := os.Stat(fp); statErr == nil {
+				m.shareModal.IngestFile(ctx, "iOS 外部应用", fp)
+			}
 		}
 		for _, pt := range pendingTexts {
 			m.shareModal.IngestText(ctx, "iOS 快捷转发", pt[0], pt[1], pt[2])
@@ -1235,6 +2553,7 @@ func (m *MobileApp) runLifecycle(ctx context.Context, cl *api.Client, cfg Server
 
 	var everConnected atomic.Bool
 	var sawDisconnect atomic.Bool
+	m.consecutiveWSFailures.Store(0)
 
 	cl.SubscribeEvents(
 		ctx,
@@ -1251,6 +2570,12 @@ func (m *MobileApp) runLifecycle(ctx context.Context, cl *api.Client, cfg Server
 			}
 
 			m.store.ApplyEvent(ev)
+			if ev.Type == "draft_shelf.updated" {
+				m.handleDraftShelfUpdatedEvent(ctx, cl, ev)
+			}
+			if ev.Type == "extension.changed" || ev.Type == "extensions.changed" || ev.Type == "plugin_settings.updated" {
+				go m.refreshMobilePluginsAsync(ctx, cl)
+			}
 			if m.shareModal != nil {
 				m.shareModal.HandleEvent(ev)
 			}
@@ -1269,6 +2594,7 @@ func (m *MobileApp) runLifecycle(ctx context.Context, cl *api.Client, cfg Server
 					activeSessionID = s.ID
 				}
 			})
+			m.dispatchMobileEventNotification(ev, prevActiveKey, prevActiveStatus, curActiveStatus)
 			if needResync {
 				m.triggerResync(ctx, cl)
 				return
@@ -1299,15 +2625,141 @@ func (m *MobileApp) runLifecycle(ctx context.Context, cl *api.Client, cfg Server
 				st.ConnectionError = errStr
 			})
 			if connected {
+				m.consecutiveWSFailures.Store(0)
+				m.mu.Lock()
+				wasReady := m.routeReady
+				if m.client == cl {
+					m.routeReady = true
+				}
+				pendingFiles := []string(nil)
+				pendingTexts := [][3]string(nil)
+				if !wasReady && (len(m.pendingShareFiles) > 0 || len(m.pendingShareTexts) > 0) {
+					pendingFiles = append(pendingFiles, m.pendingShareFiles...)
+					m.pendingShareFiles = nil
+					pendingTexts = append(pendingTexts, m.pendingShareTexts...)
+					m.pendingShareTexts = nil
+					m.persistPendingShareQueueLocked()
+				}
+				m.mu.Unlock()
+				if m.shareModal != nil && (len(pendingFiles) > 0 || len(pendingTexts) > 0) {
+					m.shareModal.SetClient(cl)
+					for _, fp := range pendingFiles {
+						if _, statErr := os.Stat(fp); statErr == nil {
+							m.shareModal.IngestFile(ctx, "iOS 外部应用", fp)
+						}
+					}
+					for _, pt := range pendingTexts {
+						m.shareModal.IngestText(ctx, "iOS 快捷转发", pt[0], pt[1], pt[2])
+					}
+				}
 				if everConnected.Swap(true) && sawDisconnect.Swap(false) {
 					// Reconnected after a drop or iOS sleep: immediately resync missed sessions & messages.
 					m.triggerResync(ctx, cl)
 				}
 			} else {
 				sawDisconnect.Store(true)
+				fails := m.consecutiveWSFailures.Add(1)
+				if fails >= 2 {
+					m.mu.RLock()
+					lastProbe := m.lastNetProbeAt
+					dual := m.cfg.LANURL != "" && m.cfg.WANURL != "" && !strings.EqualFold(m.cfg.LANURL, m.cfg.WANURL)
+					m.mu.RUnlock()
+					if dual && time.Since(lastProbe) >= 5*time.Second {
+						go m.reprobeRouteAndReconnect("ws_consecutive_failures")
+					}
+				}
 			}
 		}),
 	)
+}
+
+func (m *MobileApp) refreshMobilePluginsAsync(parentCtx context.Context, cl *api.Client) {
+	if cl == nil || m.store == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+	defer cancel()
+	if exts, err := cl.ListExtensions(ctx); err == nil && len(exts) > 0 {
+		m.store.SetPluginCatalog(exts)
+	}
+	if plugCfg, err := cl.GetPluginSettings(ctx); err == nil && len(plugCfg.Enabled) > 0 {
+		m.store.SetEnabledPlugins(plugCfg.Enabled)
+	}
+}
+
+func (m *MobileApp) handleDraftShelfUpdatedEvent(ctx context.Context, cl *api.Client, ev api.EventEnvelope) {
+	if cl == nil || m.store == nil || len(ev.Data) == 0 {
+		return
+	}
+	var meta struct {
+		Scope    string          `json:"scope"`
+		ScopeKey string          `json:"scope_key"`
+		Revision int64           `json:"revision"`
+		Version  int64           `json:"version"`
+		Entries  json.RawMessage `json:"entries"`
+	}
+	if json.Unmarshal(ev.Data, &meta) != nil {
+		return
+	}
+	if len(meta.Entries) > 0 && string(meta.Entries) != "null" {
+		return
+	}
+	scope := strings.TrimSpace(meta.Scope)
+	if scope == "" {
+		scope = strings.TrimSpace(meta.ScopeKey)
+	}
+	if scope == "" {
+		return
+	}
+	rev := meta.Revision
+	if rev == 0 && meta.Version > 0 {
+		rev = meta.Version
+	}
+	var shouldFetch bool
+	m.store.Read(func(st *state.State) {
+		if st.Drafts == nil {
+			return
+		}
+		curRev := st.Drafts.Revision(scope)
+		if rev > 0 && curRev >= rev {
+			return
+		}
+		if curRev > 0 {
+			shouldFetch = true
+			return
+		}
+		if sess, ok := st.Sessions[st.ActiveSessionKey]; ok {
+			var proj api.Project
+			for _, pr := range st.Projects {
+				if sess.ProjectID != "" && (pr.ProjectID == sess.ProjectID || pr.ID == sess.ProjectID) {
+					proj = pr
+					break
+				}
+			}
+			ag := st.Agents[sess.AgentID]
+			activeScope, _, _ := state.ResolveProjectDraftShelf(sess, proj, ag)
+			if activeScope == scope {
+				shouldFetch = true
+			}
+		}
+	})
+	if !shouldFetch {
+		return
+	}
+	go func() {
+		fetchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		shelf, err := cl.GetDraftShelf(fetchCtx, scope)
+		if err != nil {
+			return
+		}
+		m.store.Update(func(st *state.State) {
+			if st.Drafts != nil && shelf.Revision >= st.Drafts.Revision(scope) {
+				st.Drafts.Load(scope, shelf.Revision, shelf.Entries)
+			}
+		})
+		m.Invalidate()
+	}()
 }
 
 func (m *MobileApp) hydrateInitial(ctx context.Context, cl *api.Client) int64 {
@@ -1361,7 +2813,19 @@ func (m *MobileApp) hydrateInitial(ctx context.Context, cl *api.Client) int64 {
 		sessionStarted atomic.Bool
 	)
 
-	wg.Add(6)
+	wg.Add(8)
+	go func() {
+		defer wg.Done()
+		if exts, err := cl.ListExtensions(reqCtx); err == nil && len(exts) > 0 {
+			m.store.SetPluginCatalog(exts)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if plugCfg, err := cl.GetPluginSettings(reqCtx); err == nil && len(plugCfg.Enabled) > 0 {
+			m.store.SetEnabledPlugins(plugCfg.Enabled)
+		}
+	}()
 	go func() {
 		defer wg.Done()
 		boot, err := cl.Bootstrap(reqCtx)
@@ -1726,17 +3190,39 @@ func (m *MobileApp) refreshNoosphereAsync() {
 
 // --- Snapshot & View Rendering ---
 
-func (m *MobileApp) captureSnapshot(c *ui.Context) (mobileSnap, bool) {
-	now := c.Now()
+func (m *MobileApp) captureSnapshot() (mobileSnap, bool) {
+	return m.captureSnapshotMode(true)
+}
+
+func (m *MobileApp) peekSnapshot() (mobileSnap, bool) {
+	return m.captureSnapshotMode(false)
+}
+
+func (m *MobileApp) captureSnapshotMode(trackWindow bool) (mobileSnap, bool) {
+	c := m.currentCtx()
+	var now time.Time
+	var safeTop, safeRight, safeBottom, safeLeft float32
+	var vw, vh float32
+	if c != nil {
+		now = c.Now()
+		var sa ui.Insets
+		var sz ui.Size
+		if trackWindow {
+			sa = c.SafeArea().Get()
+			sz = c.Size().Get()
+		} else {
+			sa = c.SafeArea().Peek()
+			sz = c.Size().Peek()
+		}
+		safeTop, safeRight, safeBottom, safeLeft = sa.Top, sa.Right, sa.Bottom, sa.Left
+		vw, vh = sz.Width, sz.Height
+	}
 	if now.IsZero() {
 		now = time.Now()
 	}
 	if !m.snapCacheValid || len(m.cachedSnap.Toasts) > 0 {
 		m.store.PruneExpiredToasts(now)
 	}
-
-	safeTop, safeRight, safeBottom, safeLeft := c.SafeArea()
-	vw, vh := c.Size()
 
 	storeVer := m.store.Version()
 	activeTab := m.activeTab
@@ -1999,17 +3485,8 @@ func (m *MobileApp) captureSnapshot(c *ui.Context) (mobileSnap, bool) {
 	return snap, hasSeededSessions
 }
 
-// View renders the complete iOS Native Braun ET66 mobile interface into c.
-func (m *MobileApp) View(c *ui.Context) {
-	// Capture fallback invalidator for headless ui.NewTester frames.
-	svc := c.Services()
+func (m *MobileApp) flushPendingUIActions() {
 	m.mu.Lock()
-	if m.fallbackInvalFn == nil {
-		m.fallbackInvalFn = svc.Invalidate
-	}
-	cl := m.client
-	cfg := m.cfg
-	lb := m.lightbox
 	pendingAID := m.pendingSelectAgentID
 	pendingSID := m.pendingSelectSessionID
 	m.pendingSelectAgentID = ""
@@ -2018,8 +3495,36 @@ func (m *MobileApp) View(c *ui.Context) {
 	pendingTab := m.pendingSwitchTab
 	m.pendingCloseWebOverlay = false
 	m.pendingSwitchTab = ""
+	pendingVoiceEdit := m.pendingVoiceEditReady
+	pendingVoiceText := m.pendingVoiceEditText
+	m.pendingVoiceEditReady = false
+	m.pendingVoiceEditText = ""
 	m.mu.Unlock()
 
+	if pendingVoiceEdit {
+		next := pendingVoiceText
+		if cur := strings.TrimSpace(m.composerText()); cur != "" {
+			next = cur + "\n" + pendingVoiceText
+		}
+		m.setComposerText(next)
+		m.lastSyncedStoreInput = next
+		m.voiceHolding = false
+		m.notifyVoice()
+		if m.store != nil {
+			m.store.Update(func(st *state.State) {
+				st.Composer.Input = next
+			})
+		}
+		m.focusComposer()
+	}
+	if m.pendingScrollToEnd.Load() && m.chatListEl != nil && m.chatListEl.Valid() {
+		m.pendingScrollToEnd.Store(false)
+		m.chatListEl.ScrollToEnd()
+	}
+	if m.focusComposerNextFrame && m.composerTA != nil && m.composerTA.Valid() {
+		m.focusComposerNextFrame = false
+		m.composerTA.Focus()
+	}
 	if pendingCloseWeb {
 		m.CloseWebOverlay()
 	}
@@ -2029,99 +3534,192 @@ func (m *MobileApp) View(c *ui.Context) {
 	if pendingAID != "" && pendingSID != "" {
 		m.selectSession(pendingAID, pendingSID)
 	}
+}
 
-	snap, hasSeededSessions := m.captureSnapshot(c)
-	p := theme.For(snap.Dark)
-	if snap.Dark && snap.OledDark {
-		p.CanvasBg = ui.Hex("#000000")
-		p.SidebarBg = ui.Hex("#08090B")
-		p.CardBg = ui.Hex("#111317")
-		p.CardActive = ui.Hex("#16191F")
-	}
-	c.SetTheme(theme.UITheme(snap.Dark))
-
-	hasEndpoint := false
-	if cl != nil {
-		base, _ := cl.Endpoint()
-		hasEndpoint = strings.TrimSpace(base) != ""
-	}
-	if m.setupOpen || (!hasEndpoint && cfg.ActiveURL == "" && cfg.LANURL == "" && cfg.WANURL == "" && !hasSeededSessions) {
-		m.renderSetupView(c, p, &snap)
-		m.renderMobileToasts(c, p, &snap)
+// View renders the complete iOS Native Braun ET66 mobile interface into the current window.
+func (m *MobileApp) View() {
+	c := ui.Current()
+	if c == nil {
 		return
 	}
 
-	if m.WebOverlayOpen() {
-		m.renderWebOverlayView(c, p, &snap)
-		m.renderMobileToasts(c, p, &snap)
-		return
-	}
+	m.mu.Lock()
+	m.activeCtx = c
+	m.mu.Unlock()
+	ui.OnCleanup(func() {
+		m.mu.Lock()
+		if m.activeCtx == c {
+			m.activeCtx = nil
+		}
+		m.mu.Unlock()
+	})
 
-	if m.FilePreviewOpen() {
-		m.renderFilePreviewView(c, p, &snap)
-		m.renderMobileToasts(c, p, &snap)
-		return
+	if m.store != nil {
+		m.store.BindUIContext(c)
+		c.SetTheme(theme.UITheme(m.store.DarkSig().Peek()))
+		theme.BindWindowTheme(c, m.store.DarkSig())
 	}
+	m.uiRev.BindUIContext(c)
+	m.voiceRev.BindUIContext(c)
+	m.chatUIRev.BindUIContext(c)
+	m.drawerRev.BindUIContext(c)
+	m.sheetRev.BindUIContext(c)
+
+	// Flush pending cross-goroutine UI actions whenever uiRev/voiceRev/chatUIRev bump.
+	ui.Watch(func() uint64 {
+		return m.uiRev.Get() ^ (m.voiceRev.Get() << 16) ^ (m.chatUIRev.Get() << 32)
+	}, func(_, _ uint64) {
+		m.flushPendingUIActions()
+	})
+	c.Post(m.flushPendingUIActions)
+
+	// Root full-screen mode switch: BiometricLock -> Setup -> WebOverlay -> FilePreview -> Main Shell.
+	rootMode := ui.NewMemo(func() string {
+		m.uiRev.Track()
+		if m.isBiometricLocked() {
+			return "biometric_lock"
+		}
+		if m.store != nil {
+			_ = m.store.SessionsSig().Get()
+			_ = m.store.ConnectionSig().Get()
+		}
+		m.mu.RLock()
+		cl := m.client
+		cfg := m.cfg
+		m.mu.RUnlock()
+
+		hasEndpoint := false
+		if cl != nil {
+			base, _ := cl.Endpoint()
+			hasEndpoint = strings.TrimSpace(base) != ""
+		}
+		hasSeededSessions := false
+		if m.store != nil {
+			m.store.Read(func(st *state.State) {
+				hasSeededSessions = len(st.Sessions) > 0
+			})
+		}
+		if m.setupOpen || (!hasEndpoint && cfg.ActiveURL == "" && cfg.LANURL == "" && cfg.WANURL == "" && !hasSeededSessions) {
+			return "setup"
+		}
+		if m.WebOverlayOpen() {
+			return "web"
+		}
+		if m.FilePreviewOpen() {
+			return "file"
+		}
+		return "shell"
+	})
+
+	ui.DynamicOn(rootMode.Get, func(mode string) {
+		switch mode {
+		case "biometric_lock":
+			m.renderBiometricLockView()
+		case "setup":
+			m.renderSetupView()
+		case "web":
+			m.renderWebOverlayView()
+		case "file":
+			m.renderFilePreviewView()
+		default:
+			m.renderMainShell()
+		}
+	})
+
+	// Floating toasts stay mounted across all root modes (Setup / Web / File / Main Shell).
+	m.renderMobileToasts()
+}
+
+func (m *MobileApp) renderMainShell() {
+	activeTabMemo := ui.NewMemo(func() string {
+		m.uiRev.Track()
+		tab := m.activeTab
+		if tab == "" {
+			return TabChat
+		}
+		return tab
+	})
+
+	showNonChatEdgeHandle := ui.NewMemo(func() bool {
+		m.uiRev.Track()
+		m.chatUIRev.Track()
+		m.drawerRev.Track()
+		m.sheetRev.Track()
+		if m.store != nil {
+			_ = m.store.OverlaySig().Get()
+		}
+		return activeTabMemo.Get() != TabChat && !m.hasAnyOverlayOpen()
+	})
 
 	// Main full-screen high-density iOS column (1:1 MobileWorkspace.tsx):
 	// Single compact Top Header Bar + Full-Height Content (NO bottom tab bar -> +180px reading room!).
 	// Note: MyGo's window root already applies SafeArea() padding, so the root column starts
 	// right below Dynamic Island and ends right above the Home Indicator / software keyboard.
-	ui.Column(c.Key("mobile-shell-root")).
-		Fill().
-		Background(p.CanvasBg).
+	ui.Column().Key("mobile-shell-root").
+		Style(
+			style.Width(style.Fill),
+			style.Height(style.Fill),
+			style.Background(func() style.Color { return m.currentPalette().CanvasBg }),
+		).
 		Children(func() {
-			m.renderTopNavBar(c, p, &snap)
+			m.renderTopNavBar()
 
-			mainBox := ui.Box(c.Key("mobile-main-content")).
-				Grow(1).
-				FillWidth().
-				MinHeight(0).
-				MinWidth(0)
-			// While the Session Drawer or modal overlays are open, freeze the still background
-			// screen into a single GPU-cached layer so scrolling the drawer never repaints the
-			// entire Markdown chat stream underneath on every 120Hz frame!
-			if m.drawerOpen || m.edgeDragOffset.X > 4 {
-				mainBox.Cache()
-			}
-			mainBox.Children(func() {
-				switch snap.ActiveTab {
-				case TabNoosphere:
-					m.renderNoosphereTab(c, p, &snap)
-				case TabInbox:
-					m.renderInboxTab(c, p, &snap)
-				case TabMore:
-					m.renderMoreTab(c, p, &snap)
-				default:
-					m.renderChatTab(c, p, &snap)
-				}
+			ui.Box().Key("mobile-main-content").
+				Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.MinWidth(0)).
+				Children(func() {
+					ui.DynamicOn(activeTabMemo.Get, func(tab string) {
+						switch tab {
+						case TabNoosphere:
+							m.renderNoosphereTab()
+						case TabInbox:
+							m.renderInboxTab()
+						case TabMore:
+							m.renderMoreTab()
+						default:
+							m.renderChatTab()
+						}
+					})
 
-				// Dedicated native iOS left-edge swipe-to-open-drawer handle on non-chat tabs
-				// (TabChat mounts a 28pt left-bezel handle inside mob-chat-stream-host so it
-				// never intercepts the bottom-left composer '+' button or center thumb scrolling).
-				if snap.ActiveTab != TabChat && !m.hasAnyOverlayOpen() {
-					m.renderLeftEdgeDrawerHandle(c, &snap, 18)
-				}
-			})
+					// Dedicated native iOS left-edge swipe-to-open-drawer handle on non-chat tabs
+					// (TabChat mounts a narrow 14pt left-bezel handle inside mob-chat-stream-host so it
+					// never intercepts left-aligned chat controls, timeline icons, or the composer '+' button).
+					ui.Show(showNonChatEdgeHandle, func() {
+						m.renderLeftEdgeDrawerHandle(14)
+					})
+				})
 		})
 
-	// Overlays (strict z-order, zero layout shift)
-	m.renderSessionDrawer(c, p, &snap)
-	m.renderGlobalOverflowMenu(c, p, &snap)
-	m.renderSessionOverflowMenu(c, p, &snap)
-	m.renderChatSheets(c, p, &snap)
-	m.renderSessionDetailSheets(c, p, &snap)
+	// Overlays (strict z-order, zero layout shift, each independently gated)
+	m.renderSessionDrawer()
+	m.renderGlobalOverflowMenu()
+	m.renderSessionOverflowMenu()
+	m.renderChatSheets()
+	m.renderSessionDetailSheets()
 	if m.shareModal != nil {
-		m.shareModal.View(c, p, true)
+		m.shareModal.View(theme.Adaptive(), true)
 	}
-	if lb != nil {
-		lb.View(c)
-	}
-	m.renderMobileToasts(c, p, &snap)
+	ui.Dynamic(func() {
+		m.uiRev.Track()
+		m.mu.RLock()
+		lb := m.lightbox
+		m.mu.RUnlock()
+		if lb != nil {
+			lb.View()
+		}
+	})
+	m.renderMobileVoiceOverlay()
 }
 
 func (m *MobileApp) drawerWidthFor(snap *mobileSnap) float32 {
-	vw := snap.ViewportW
+	var vw float32
+	if snap != nil {
+		vw = snap.ViewportW
+	}
+	if vw <= 0 {
+		if c := m.currentCtx(); c != nil {
+			vw = c.Size().Peek().Width
+		}
+	}
 	if vw <= 0 {
 		vw = 390
 	}
@@ -2132,343 +3730,390 @@ func (m *MobileApp) drawerWidthFor(snap *mobileSnap) float32 {
 	return w
 }
 
-func (m *MobileApp) renderLeftEdgeDrawerHandle(c *ui.Context, snap *mobileSnap, width float32) {
+func (m *MobileApp) renderLeftEdgeDrawerHandle(width float32) {
 	if width <= 0 {
 		width = 24
 	}
-	drawerW := m.drawerWidthFor(snap)
-	edge := ui.Box(c.Key("mob-left-edge-swipe")).
-		Absolute().
-		Left(0).Top(0).Bottom(0).
-		Width(width)
+	c := ui.Current()
+	sizeReader := c.Size()
+	drawerW := m.drawerWidthFor(nil)
+	if sz := sizeReader.Peek(); sz.Width > 0 {
+		w := min(sz.Width*0.82, 320)
+		if w < 240 {
+			w = 240
+		}
+		drawerW = w
+	}
+
 	bounds := ui.Rect{X: 0, W: drawerW}
-	edge.Draggable(&m.edgeDragOffset, ui.DraggableOptions{
-		Axis:   ui.Horizontal,
+	edge := ui.Box().Key("mob-left-edge-swipe").
+		Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Bottom(0), style.Width(width))
+	edge.Draggable(m.edgeDragOffsetSig, ui.DraggableOptions{
+		Axis:   style.Horizontal,
 		Bounds: &bounds,
 		Rigid:  true,
 		Snap:   ui.Nearest(ui.Point{}, ui.Point{X: drawerW}),
-	})
-	if m.edgeDragOffset.X >= 48 || (!edge.Dragging() && m.edgeDragOffset.X >= drawerW*0.35) {
-		m.triggerHaptic()
-		m.OpenDrawer()
-	}
-}
-
-func (m *MobileApp) renderTopNavBar(c *ui.Context, p theme.Palette, snap *mobileSnap) {
-	// Extend bar background seamlessly behind the iOS status bar without adding double safe-area gap:
-	// MyGo's root already insets content by SafeTop, so negative top margin + matching top padding
-	// consumes exactly 44px of vertical layout height while filling y=[0..SafeTop+44]!
-	barBg := p.CanvasBg
-	if p.Dark {
-		barBg = p.SidebarBg
-	}
-	bar := ui.Row(c.Key("mobile-top-nav")).
-		FillWidth().
-		Height(44+snap.SafeTop).
-		Padding(snap.SafeTop, 6, 0, 8).
-		Gap(2).
-		AlignItems(ui.Center).
-		Background(barBg).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(p.Border).
-		Shrink(0)
-	if snap.SafeTop > 0 {
-		bar.Margin(-snap.SafeTop, 0, 0, 0)
-	}
-
-	bar.Children(func() {
-		// When viewing a More sub-page (Accounts / Analytics / Meetings / Bots), show compact Back + Title.
-		if snap.ActiveTab == TabMore && snap.MoreSubPage != "" {
-			backBtn := ui.ButtonBase(c.Key("mobile-more-back")).
-				Height(34).
-				Padding(0, 6).
-				Gap(3).
-				Radius(8).
-				AlignItems(ui.Center).
-				Cursor(ui.CursorPointer).
-				Label("返回").
-				Shrink(0)
-			if backBtn.Pressed() || backBtn.Hovered() {
-				backBtn.Background(p.CardHover)
-			}
-			backBtn.Children(func() {
-				mobSVGIcon(c, "chevron-left", 16, p.Orange)
-				ui.Text(c, "返回").FontSize(13.5).FontWeight(620).TextColor(p.Orange).SingleLine()
-			})
-			if backBtn.Clicked() {
+		OnSettle: func(at ui.Point) {
+			if at.X >= drawerW*0.35 && !m.drawerOpen {
 				m.triggerHaptic()
-				m.moreSubPage = ""
-				m.Invalidate()
+				m.OpenDrawer()
 			}
-			ui.Text(c, moreSubPageTitle(snap.MoreSubPage)).
-				FontSize(15).
-				FontWeight(700).
-				TextColor(p.Ink).
-				Grow(1).
-				MinWidth(0).
-				SingleLine().
-				Ellipsis("…")
-			return
-		}
-
-		// Left cluster: Drawer button + Project/Brand title + Live status dot (1:1 MobileWorkspace.tsx .m-brand)
-		drawerBtn := ui.ButtonBase(c.Key("mobile-nav-drawer-btn")).
-			Size(34, 34).
-			Radius(9).
-			AlignItems(ui.Center).
-			Justify(ui.Center).
-			Cursor(ui.CursorPointer).
-			Label("打开会话抽屉").
-			Shrink(0)
-		if drawerBtn.Pressed() || drawerBtn.Hovered() {
-			drawerBtn.Background(p.CardHover)
-		}
-		drawerBtn.Children(func() {
-			mobSkeuoIcon(c, "chat", "chat", 20, p.Ink)
-			if snap.UnreadCount > 0 {
-				ui.Box(c).
-					Absolute().
-					Top(4).Right(4).
-					Size(8, 8).
-					Radius(4).
-					Background(p.Blue).
-					Border(1.5, barBg)
-			}
-		})
-		if drawerBtn.Clicked() {
+		},
+	})
+	ui.Watch(m.edgeDragOffsetSig.Get, func(pt, _ ui.Point) {
+		if pt.X >= 48 && !m.drawerOpen {
 			m.triggerHaptic()
 			m.OpenDrawer()
 		}
+	})
+}
 
-		brandTitle := "星序"
-		switch snap.ActiveTab {
-		case TabNoosphere:
-			brandTitle = "识海"
-		case TabInbox:
-			brandTitle = "待办"
-		case TabMore:
-			brandTitle = "工作台"
-		default:
-			if mobIsNoosphereChat(snap) {
-				brandTitle = "识海 · " + m.mobNoosphereRealmLabel(snap, m.mobActiveNoosphereRealmID(snap))
-			} else if snap.ProjectName != "" {
-				brandTitle = snap.ProjectName
+func (m *MobileApp) renderTopNavBar() {
+	ui.Dynamic(func() {
+		m.uiRev.Track()
+		m.sheetRev.Track()
+		if m.store != nil {
+			_ = m.store.SessionsSig().Get()
+			_ = m.store.ActiveSessionSig().Get()
+			_ = m.store.ApprovalsSig().Get()
+			_ = m.store.NoosphereSig().Get()
+			_ = m.store.PluginsSig().Get()
+			_ = m.store.ConnectedSig().Get()
+			_ = m.store.ConnectionSig().Get()
+			_ = m.store.DarkSig().Get()
+		}
+		snap, _ := m.captureSnapshot()
+		p := m.currentPalette()
+
+		// Extend bar background seamlessly behind the iOS status bar without adding double safe-area gap:
+		// MyGo's root already insets content by SafeTop, so negative top margin + matching top padding
+		// consumes exactly 44px of vertical layout height while filling y=[0..SafeTop+44]!
+		barBg := p.CanvasBg
+		if p.Dark {
+			barBg = p.SidebarBg
+		}
+		barAttrs := []style.Attr{
+			style.Width(style.Fill),
+			style.Height(44 + snap.SafeTop),
+			style.Padding(snap.SafeTop, 6, 0, 8),
+			style.Gap(2),
+			style.Align(style.Center),
+			style.Background(barBg),
+			style.BorderColor(p.Border),
+			style.NoShrink(true),
+			style.BorderWidth(0, 0, 1, 0),
+		}
+		if snap.SafeTop > 0 {
+			barAttrs = append(barAttrs, style.Margin(-snap.SafeTop, 0, 0, 0))
+		}
+		bar := ui.Row().Key("mobile-top-nav").Style(barAttrs...)
+
+		bar.Children(func() {
+			// When viewing a More sub-page (Accounts / Analytics / Meetings / Bots), show compact Back + Title.
+			if snap.ActiveTab == TabMore && snap.MoreSubPage != "" {
+				backBtn := ui.ButtonBase().Key("mobile-more-back").
+					Style(
+						style.Height(34),
+						style.Padding(0, 6),
+						style.Gap(3),
+						style.Radius(8),
+						style.Align(style.Center),
+						style.Cursor(style.CursorPointer),
+						style.NoShrink(true),
+						style.Hover(style.Background(p.CardHover)),
+						style.Pressed(style.Background(p.CardHover)),
+					).
+					Label("返回")
+				backBtn.Children(func() {
+					mobSVGIcon("chevron-left", 16, p.Orange)
+					ui.Text("返回").Style(style.FontSize(13.5), style.FontWeight(620), style.TextColor(p.Orange), style.SingleLine(true))
+				})
+				backBtn.OnClick(func() {
+					m.triggerHaptic()
+					m.moreSubPage = ""
+					m.notifyUI()
+				})
+				ui.Text(moreSubPageTitle(snap.MoreSubPage)).
+					Style(style.FontSize(15), style.FontWeight(700), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+				return
 			}
-		}
 
-		dotCol := p.Emerald
-		if !snap.Connected && snap.ConnectionError != "" {
-			dotCol = p.Red
-		} else if !snap.Connected {
-			dotCol = p.Amber
-		}
-
-		brandBtn := ui.ButtonBase(c.Key("mobile-nav-brand-btn")).
-			Grow(1).
-			MinWidth(0).
-			Height(34).
-			Padding(0, 4).
-			Gap(6).
-			Radius(8).
-			AlignItems(ui.Center).
-			Justify(ui.Start).
-			Cursor(ui.CursorPointer).
-			Label(brandTitle)
-		if brandBtn.Pressed() || brandBtn.Hovered() {
-			brandBtn.Background(p.CardHover)
-		}
-		brandBtn.Children(func() {
-			ui.Text(c, brandTitle).
-				FontSize(15).
-				FontWeight(700).
-				TextColor(p.Ink).
-				SingleLine().
-				Ellipsis("…").
-				Shrink(1).
-				MinWidth(0)
-			theme.StatusDot(c, dotCol, 7)
-		})
-		if brandBtn.Clicked() {
-			m.triggerHaptic()
-			m.OpenDrawer()
-		}
-
-		// Right action cluster (1:1 MobileWorkspace.tsx .m-header-actions):
-		// [对话 (when off chat)] [识海] [工作台/更多] [待办 + badge] [群聊] [+] [⋮]
-		if snap.ActiveTab != TabChat {
-			retBtn := ui.ButtonBase(c.Key("mobile-nav-return-chat")).
-				Height(28).
-				Padding(0, 8).
-				Gap(4).
-				Radius(99).
-				Background(p.OrangeSoft).
-				Border(1, p.Orange.Alpha(0.35)).
-				AlignItems(ui.Center).
-				Cursor(ui.CursorPointer).
-				Label("对话").
-				Shrink(0)
-			retBtn.Children(func() {
-				mobSVGIcon(c, "chat", 13, p.Orange)
-				ui.Text(c, "对话").FontSize(11.5).FontWeight(650).TextColor(p.Orange).SingleLine()
+			// Left cluster: Drawer button + Project/Brand title + Live status dot (1:1 MobileWorkspace.tsx .m-brand)
+			drawerBtn := ui.ButtonBase().Key("mobile-nav-drawer-btn").
+				Style(
+					style.Width(34),
+					style.Height(34),
+					style.Radius(9),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.Cursor(style.CursorPointer),
+					style.NoShrink(true),
+					style.Hover(style.Background(p.CardHover)),
+					style.Pressed(style.Background(p.CardHover)),
+				).
+				Label("打开会话抽屉")
+			drawerBtn.Children(func() {
+				mobSkeuoIcon("chat", "chat", 20, p.Ink)
+				if snap.UnreadCount > 0 {
+					ui.Box().
+						Style(style.Position(style.Absolute), style.Top(4), style.Right(4), style.Width(8), style.Height(8), style.Radius(4), style.Background(p.Blue), style.BorderWidth(1.5), style.BorderColor(barBg))
+				}
 			})
-			if retBtn.Clicked() {
+			drawerBtn.OnClick(func() {
 				m.triggerHaptic()
-				m.SetTab(TabChat)
+				m.OpenDrawer()
+			})
+
+			brandTitle := "星序"
+			switch snap.ActiveTab {
+			case TabNoosphere:
+				brandTitle = "识海"
+			case TabInbox:
+				brandTitle = "待办"
+			case TabMore:
+				brandTitle = "工作台"
+			default:
+				if mobIsNoosphereChat(&snap) {
+					brandTitle = "识海 · " + m.mobNoosphereRealmLabel(&snap, m.mobActiveNoosphereRealmID(&snap))
+				} else if snap.ProjectName != "" {
+					brandTitle = snap.ProjectName
+				}
 			}
-		}
 
-		// 1. Noosphere icon button
-		m.renderCompactTopIconBtn(c, p, "mobile-tab-noosphere", "noosphere", "noosphere", "识海", snap.ActiveTab == TabNoosphere, snap.PendingNoosphere, func() {
-			if snap.ActiveTab == TabNoosphere {
-				m.SetTab(TabChat)
-			} else {
-				m.SetTab(TabNoosphere)
+			dotCol := p.Emerald
+			if !snap.Connected && snap.ConnectionError != "" {
+				dotCol = p.Red
+			} else if !snap.Connected {
+				dotCol = p.Amber
 			}
-		})
 
-		// 2. Workspace Navigation Grid icon button (4-squares skeuomorphic icon — 1:1 MobileWorkspace.tsx setSheet('apps'))
-		m.renderCompactTopIconBtn(c, p, "mobile-tab-more", "monitor", "layout-dashboard", "工作台导航", m.activeSessionSheet == "apps", 0, func() {
-			next := m.activeSessionSheet != "apps"
-			m.closeAllMenusAndSheets()
-			m.drawerOpen = false
-			if next {
-				m.activeSessionSheet = "apps"
+			brandBtn := ui.ButtonBase().Key("mobile-nav-brand-btn").
+				Style(
+					style.Grow(1),
+					style.MinWidth(0),
+					style.Height(34),
+					style.Padding(0, 4),
+					style.Gap(6),
+					style.Radius(8),
+					style.Align(style.Center),
+					style.Justify(style.Start),
+					style.Cursor(style.CursorPointer),
+					style.Hover(style.Background(p.CardHover)),
+					style.Pressed(style.Background(p.CardHover)),
+				).
+				Label(brandTitle)
+			brandBtn.Children(func() {
+				ui.Text(brandTitle).
+					Style(style.FontSize(15), style.FontWeight(700), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
+				theme.StatusDot(dotCol, 7)
+			})
+			brandBtn.OnClick(func() {
+				m.triggerHaptic()
+				m.OpenDrawer()
+			})
+
+			// Right action cluster (1:1 MobileWorkspace.tsx .m-header-actions):
+			// [对话 (when off chat)] [识海] [工作台/更多] [待办 + badge] [群聊] [+] [⋮]
+			if snap.ActiveTab != TabChat {
+				retBtn := ui.ButtonBase().Key("mobile-nav-return-chat").
+					Style(style.Height(28), style.Padding(0, 8), style.Gap(4), style.Radius(99), style.Background(p.OrangeSoft), style.BorderWidth(1), style.BorderColor(p.Orange.Alpha(0.35)), style.Align(style.Center), style.Cursor(style.CursorPointer), style.NoShrink(true)).
+					Label("对话")
+				retBtn.Children(func() {
+					mobSVGIcon("chat", 13, p.Orange)
+					ui.Text("对话").Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(p.Orange), style.SingleLine(true))
+				})
+				retBtn.OnClick(func() {
+					m.triggerHaptic()
+					m.SetTab(TabChat)
+				})
 			}
-			m.Invalidate()
-		})
 
-		// 3. Inbox / Todos icon button with orange counter badge
-		m.renderCompactTopIconBtn(c, p, "mobile-tab-inbox", "inbox", "tasks", "待办", snap.ActiveTab == TabInbox, snap.PendingInboxCount, func() {
-			if snap.ActiveTab == TabInbox {
-				m.SetTab(TabChat)
-			} else {
-				m.SetTab(TabInbox)
+			// 1. Noosphere icon button (gated by workspace-noosphere plugin)
+			if m.store == nil || m.store.IsPluginEnabled("workspace-noosphere") {
+				m.renderCompactTopIconBtn(p, "mobile-tab-noosphere", "noosphere", "noosphere", "识海", snap.ActiveTab == TabNoosphere, snap.PendingNoosphere, func() {
+					if m.activeTab == TabNoosphere {
+						m.SetTab(TabChat)
+					} else {
+						m.SetTab(TabNoosphere)
+					}
+				})
 			}
-		})
 
-		// 4. Bots & Groups icon button
-		m.renderCompactTopIconBtn(c, p, "mobile-nav-groups-btn", "groups", "orbit", "群聊", snap.ActiveTab == TabMore && snap.MoreSubPage == "bots", 0, func() {
-			m.moreSubPage = "bots"
-			m.activeTab = TabMore
-			m.drawerOpen = false
-			m.modelSheetOpen = false
-			m.attachSheetOpen = false
-			m.Invalidate()
-		})
+			// 2. Workspace Navigation Grid icon button (4-squares skeuomorphic icon — 1:1 MobileWorkspace.tsx setSheet('apps'))
+			m.renderCompactTopIconBtn(p, "mobile-tab-more", "monitor", "layout-dashboard", "工作台导航", m.activeSessionSheet == "apps", 0, func() {
+				next := m.activeSessionSheet != "apps"
+				m.closeAllMenusAndSheets()
+				m.drawerOpen = false
+				if next {
+					m.activeSessionSheet = "apps"
+				}
+				m.notifyDrawer()
+				m.notifySheet()
+			})
 
-		// 5. "+" New Session button (opens New Session sheet so user can pick ANY project & agent)
-		m.renderCompactTopIconBtn(c, p, "mobile-nav-new-btn", "", "plus", "新建会话", m.activeSessionSheet == "new-session", 0, func() {
-			m.openNewSessionSheet(nil)
-		})
+			// 3. Inbox / Todos icon button with orange counter badge
+			m.renderCompactTopIconBtn(p, "mobile-tab-inbox", "inbox", "tasks", "待办", snap.ActiveTab == TabInbox, snap.PendingInboxCount, func() {
+				if m.activeTab == TabInbox {
+					m.SetTab(TabChat)
+				} else {
+					m.SetTab(TabInbox)
+				}
+			})
 
-		// 6. Global Overflow / Settings Menu button ("⋮" -> 1:1 MobileWorkspace.tsx global dropdown!)
-		m.renderCompactTopIconBtn(c, p, "mobile-nav-overflow-btn", "", "more", "应用设置", m.globalMenuOpen, 0, func() {
-			next := !m.globalMenuOpen
-			m.closeAllMenusAndSheets()
-			m.drawerOpen = false
-			m.globalMenuOpen = next
-			m.Invalidate()
+			// 4. Bots & Groups icon button (gated by workspace-groups plugin, closes any lingering menus/sheets)
+			if m.store == nil || m.store.IsPluginEnabled("workspace-groups") {
+				m.renderCompactTopIconBtn(p, "mobile-nav-groups-btn", "groups", "orbit", "群聊", snap.ActiveTab == TabMore && snap.MoreSubPage == "bots", 0, func() {
+					m.closeAllMenusAndSheets()
+					m.moreSubPage = "bots"
+					m.activeTab = TabMore
+					m.drawerOpen = false
+					m.notifyDrawer()
+					m.notifySheet()
+					m.notifyUI()
+				})
+			}
+
+			// 5. "+" New Session button (opens New Session sheet so user can pick ANY project & agent)
+			m.renderCompactTopIconBtn(p, "mobile-nav-new-btn", "", "plus", "新建会话", m.activeSessionSheet == "new-session", 0, func() {
+				m.openNewSessionSheet(nil)
+			})
+
+			// 6. Global Overflow / Settings Menu button ("⋮" -> 1:1 MobileWorkspace.tsx global dropdown!)
+			m.renderCompactTopIconBtn(p, "mobile-nav-overflow-btn", "", "more", "应用设置", m.globalMenuOpen, 0, func() {
+				next := !m.globalMenuOpen
+				m.closeAllMenusAndSheets()
+				m.drawerOpen = false
+				m.globalMenuOpen = next
+				m.notifyDrawer()
+				m.notifySheet()
+			})
 		})
 	})
 }
 
-func (m *MobileApp) renderCompactTopIconBtn(c *ui.Context, p theme.Palette, key, skeuoName, svgName, label string, active bool, badge int, onClick func()) {
-	btn := ui.ButtonBase(c.Key(key)).
-		Size(34, 34).
-		Radius(9).
-		AlignItems(ui.Center).
-		Justify(ui.Center).
-		Cursor(ui.CursorPointer).
-		Label(label).
-		Shrink(0)
+func (m *MobileApp) renderCompactTopIconBtn(p theme.Palette, key, skeuoName, svgName, label string, active bool, badge int, onClick func()) {
+	attrs := []style.Attr{
+		style.Width(34),
+		style.Height(34),
+		style.Radius(9),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.Cursor(style.CursorPointer),
+		style.NoShrink(true),
+	}
 	if active {
-		btn.Background(p.OrangeSoft)
-	} else if btn.Pressed() || btn.Hovered() {
-		btn.Background(p.CardHover)
+		attrs = append(attrs, style.Background(p.OrangeSoft))
+	} else {
+		attrs = append(attrs,
+			style.Hover(style.Background(p.CardHover)),
+			style.Pressed(style.Background(p.CardHover)),
+		)
 	}
+	btn := ui.ButtonBase().Key(key).Style(attrs...).Label(label)
 	btn.Children(func() {
 		icCol := p.Ink
 		if active {
 			icCol = p.Orange
 		}
 		if skeuoName != "" {
-			mobSkeuoIcon(c, skeuoName, svgName, 19, icCol)
+			mobSkeuoIcon(skeuoName, svgName, 19, icCol)
 		} else {
-			mobSVGIcon(c, svgName, 17, icCol)
+			mobSVGIcon(svgName, 17, icCol)
 		}
 		if badge > 0 {
 			cntText := fmt.Sprintf("%d", badge)
 			if badge > 99 {
 				cntText = "99+"
 			}
-			ui.Box(c).
-				Absolute().
-				Top(1).Right(0).
-				MinWidth(15).Height(15).
-				Padding(0, 3.5).
-				Radius(8).
-				Background(p.Orange).
-				AlignItems(ui.Center).
-				Justify(ui.Center).
+			ui.Box().
+				Style(style.Position(style.Absolute), style.Top(1), style.Right(0), style.MinWidth(15), style.Height(15), style.Padding(0, 3.5), style.Radius(8), style.Background(p.Orange), style.Align(style.Center), style.Justify(style.Center)).
 				Children(func() {
-					ui.Text(c, cntText).FontSize(9).FontWeight(750).TextColor(ui.Hex("#FFFFFF")).SingleLine()
+					ui.Text(cntText).Style(style.FontSize(9), style.FontWeight(750), style.TextColor(style.Hex("#FFFFFF")), style.SingleLine(true))
 				})
 		}
 	})
-	if btn.Clicked() {
+	btn.OnClick(func() {
 		m.triggerHaptic()
 		if onClick != nil {
 			onClick()
 		}
-	}
+	})
 }
 
-func (m *MobileApp) renderMobileToasts(c *ui.Context, p theme.Palette, snap *mobileSnap) {
-	if len(snap.Toasts) == 0 {
-		return
-	}
-	c.After(500 * time.Millisecond)
+func (m *MobileApp) renderMobileToasts() {
+	c := ui.Current()
+	hasToasts := ui.NewMemo(func() bool {
+		if m.store == nil {
+			return false
+		}
+		_ = m.store.ToastsSig().Get()
+		var n int
+		m.store.Read(func(st *state.State) {
+			n = len(st.Toasts)
+		})
+		return n > 0
+	})
 
-	topOffset := max(snap.SafeTop, 10) + 56
-	ui.Overlay(c, func() {
-		ui.Column(c.Key("mobile-toasts")).
-			Absolute().
-			Top(topOffset).
-			Left(16).
-			Right(16).
-			Gap(6).
-			AlignItems(ui.Center).
-			PassThrough().
-			Children(func() {
-				for _, t := range snap.Toasts {
-					dotCol := p.Blue
-					switch t.Kind {
-					case state.ToastSuccess:
-						dotCol = p.Emerald
-					case state.ToastWarning:
-						dotCol = p.Amber
-					case state.ToastError:
-						dotCol = p.Red
-					}
-					ui.Row(c.Key("m-toast-"+t.ID)).
-						Padding(9, 14).
-						Gap(8).
-						Radius(99).
-						Background(p.ToastBg).
-						Border(1, p.BorderStrong).
-						Shadow(0, 8, 22, -4, ui.RGBA(0, 0, 0, 0.28)).
-						AlignItems(ui.Center).
-						Children(func() {
-							theme.StatusDot(c, dotCol, 7)
-							ui.Text(c, t.Message).
-								FontSize(12.5).
-								FontWeight(550).
-								TextColor(p.ToastInk).
-								SingleLine().
-								Ellipsis("…")
-						})
+	ui.Show(hasToasts, func() {
+		// Periodically prune expired toasts only while at least one toast is visible.
+		ui.Effect(func() {
+			if m.store == nil {
+				return
+			}
+			_ = m.store.ToastsSig().Get()
+			cancel := c.After(500*time.Millisecond, func() {
+				now := c.Now()
+				if now.IsZero() {
+					now = time.Now()
 				}
+				m.store.PruneExpiredToasts(now)
 			})
+			ui.OnCleanup(cancel)
+		})
+
+		ui.Overlay(func() {
+			ui.Dynamic(func() {
+				if m.store == nil {
+					return
+				}
+				_ = m.store.ToastsSig().Get()
+				p := m.currentPalette()
+				sa := c.SafeArea().Get()
+				var toasts []state.Toast
+				m.store.Read(func(st *state.State) {
+					if len(st.Toasts) > 0 {
+						toasts = append([]state.Toast(nil), st.Toasts...)
+					}
+				})
+				if len(toasts) == 0 {
+					return
+				}
+				topOffset := max(sa.Top, 10) + 56
+				ui.Column().Key("mobile-toasts").
+					Style(style.Position(style.Absolute), style.Top(topOffset), style.Left(16), style.Right(16), style.Gap(6), style.Align(style.Center)).
+					PassThrough(true).
+					Children(func() {
+						for _, t := range toasts {
+							dotCol := p.Blue
+							switch t.Kind {
+							case state.ToastSuccess:
+								dotCol = p.Emerald
+							case state.ToastWarning:
+								dotCol = p.Amber
+							case state.ToastError:
+								dotCol = p.Red
+							}
+							ui.Row().Key("m-toast-"+t.ID).
+								Style(style.Padding(9, 14), style.Gap(8), style.Radius(99), style.Background(p.ToastBg), style.BorderWidth(1), style.BorderColor(p.BorderStrong), style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 22, Spread: -4, Color: style.RGBA(0, 0, 0, 0.28)}), style.Align(style.Center)).
+								Children(func() {
+									theme.StatusDot(dotCol, 7)
+									ui.Text(t.Message).
+										Style(style.FontSize(12.5), style.FontWeight(550), style.TextColor(p.ToastInk), style.SingleLine(true), style.Ellipsis("…"))
+								})
+						}
+					})
+			})
+		})
 	})
 }
 
@@ -2488,5 +4133,3 @@ func moreSubPageTitle(sub string) string {
 		return "详情"
 	}
 }
-
-

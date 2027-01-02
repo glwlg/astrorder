@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -38,11 +40,11 @@ type OfficeCommandCenterSettings struct {
 
 // ProjectGovernanceConfig matches GET/PUT /api/v1/office/governance.
 type ProjectGovernanceConfig struct {
-	Enabled                bool            `json:"enabled,omitempty"`
-	SensitivityRules       []string        `json:"sensitivity_rules,omitempty"`
-	SelfHostedModels       []string        `json:"self_hosted_models,omitempty"`
-	RequireDesensitization bool            `json:"require_desensitization,omitempty"`
-	Extra                  map[string]any  `json:"-"`
+	Enabled                bool           `json:"enabled,omitempty"`
+	SensitivityRules       []string       `json:"sensitivity_rules,omitempty"`
+	SelfHostedModels       []string       `json:"self_hosted_models,omitempty"`
+	RequireDesensitization bool           `json:"require_desensitization,omitempty"`
+	Extra                  map[string]any `json:"-"`
 }
 
 // AIProviderPublic matches PublicProvider in GET /api/v1/services/providers.
@@ -294,12 +296,12 @@ type BrowserRedactionConfig struct {
 
 // BrowserRedactionTestResult matches POST /api/v1/browser/redaction/test.
 type BrowserRedactionTestResult struct {
-	Original     string           `json:"original,omitempty"`
-	Redacted     string           `json:"redacted"`
-	Changed      bool             `json:"changed"`
-	HitCount     int              `json:"hit_count,omitempty"`
-	Matches      []map[string]any `json:"matches,omitempty"`
-	ByCategory   map[string]int   `json:"by_category,omitempty"`
+	Original   string           `json:"original,omitempty"`
+	Redacted   string           `json:"redacted"`
+	Changed    bool             `json:"changed"`
+	HitCount   int              `json:"hit_count,omitempty"`
+	Matches    []map[string]any `json:"matches,omitempty"`
+	ByCategory map[string]int   `json:"by_category,omitempty"`
 }
 
 // IntegrationItem matches GET/POST/PUT /api/v1/integrations items.
@@ -467,7 +469,7 @@ type PluginSummary struct {
 	Author             string                 `json:"author,omitempty"`
 	Homepage           string                 `json:"homepage,omitempty"`
 	Icon               string                 `json:"icon,omitempty"`
-	Source             string                 `json:"source"`        // builtin | official | external
+	Source             string                 `json:"source"` // builtin | official | external
 	Enabled            bool                   `json:"enabled"`
 	Permissions        []string               `json:"permissions,omitempty"`
 	GrantedPermissions []string               `json:"granted_permissions,omitempty"`
@@ -475,7 +477,7 @@ type PluginSummary struct {
 	PermissionsGranted bool                   `json:"permissions_granted,omitempty"`
 	RuntimeState       string                 `json:"runtime_state"` // builtin | ready | stopped | starting | error
 	RuntimeError       string                 `json:"runtime_error,omitempty"`
-	BackendType        string                 `json:"backend_type"`  // builtin | process | http | none
+	BackendType        string                 `json:"backend_type"` // builtin | process | http | none
 	Frontend           *PluginFrontendSpec    `json:"frontend,omitempty"`
 	ContentDigest      string                 `json:"content_digest,omitempty"`
 	SignatureVerified  bool                   `json:"signature_verified,omitempty"`
@@ -570,10 +572,117 @@ type AppUpdateDownloadState struct {
 	State           string  `json:"state"` // idle | downloading | verifying | ready | applying | error
 	Version         string  `json:"version,omitempty"`
 	Filename        string  `json:"filename,omitempty"`
+	FilePath        string  `json:"file_path,omitempty"`
+	SHA256          string  `json:"sha256,omitempty"`
 	DownloadedBytes int64   `json:"downloaded_bytes"`
 	TotalBytes      int64   `json:"total_bytes"`
 	Percent         float64 `json:"percent"`
 	Error           string  `json:"error,omitempty"`
+	UpdatedAt       string  `json:"updated_at,omitempty"`
+}
+
+// IdleReconnectSettings matches PUT /api/v1/connections/idle-reconnect and settings inside status.
+type IdleReconnectSettings struct {
+	Enabled     bool   `json:"enabled"`
+	WindowStart string `json:"window_start"`
+	WindowEnd   string `json:"window_end"`
+	MinIdleMin  int    `json:"min_idle_min"`
+}
+
+// IdleReconnectTargetResult matches per-Agent results inside IdleReconnectRunSummary.
+type IdleReconnectTargetResult struct {
+	ConnectionID string `json:"connection_id"`
+	Kind         string `json:"kind"`
+	Status       string `json:"status"` // reconnected | skipped_busy | failed
+	Detail       string `json:"detail,omitempty"`
+}
+
+// IdleReconnectRunSummary matches last_run inside GET/PUT/POST /api/v1/connections/idle-reconnect*.
+type IdleReconnectRunSummary struct {
+	Trigger     string                      `json:"trigger"` // scheduled | manual
+	StartedAt   string                      `json:"started_at"`
+	FinishedAt  string                      `json:"finished_at"`
+	Status      string                      `json:"status"` // completed | partial | skipped_busy | skipped_empty | failed
+	Message     string                      `json:"message"`
+	Reconnected int                         `json:"reconnected"`
+	SkippedBusy int                         `json:"skipped_busy"`
+	Failed      int                         `json:"failed"`
+	Results     []IdleReconnectTargetResult `json:"results,omitempty"`
+}
+
+// IdleReconnectStatusResponse matches GET/PUT /api/v1/connections/idle-reconnect and POST /run.
+type IdleReconnectStatusResponse struct {
+	Settings     IdleReconnectSettings    `json:"settings"`
+	Running      bool                     `json:"running"`
+	LastRunDate  string                   `json:"last_run_date,omitempty"`
+	LastRun      *IdleReconnectRunSummary `json:"last_run,omitempty"`
+	NextWindowAt string                   `json:"next_window_at,omitempty"`
+	BusyReason   string                   `json:"busy_reason,omitempty"`
+}
+
+// JevConfigView matches GET/POST /api/v1/services/jev/config.
+type JevConfigView struct {
+	Mode              string `json:"mode"` // official | gateway
+	Model             string `json:"model"`
+	CustomURL         string `json:"custom_url"`
+	CustomModel       string `json:"custom_model"`
+	DefaultURL        string `json:"default_url"`
+	DefaultModel      string `json:"default_model"`
+	EffectiveURL      string `json:"effective_url"`
+	EffectiveModel    string `json:"effective_model"`
+	Configured        bool   `json:"configured"`
+	MaskedKey         string `json:"masked_key"`
+	GatewayType       string `json:"gateway_type"`
+	GatewayURL        string `json:"gateway_url"`
+	GatewayConfigured bool   `json:"gateway_configured"`
+}
+
+// JevModelItem matches items in GET /api/v1/services/jev/models.
+type JevModelItem struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+}
+
+// JevModelsResponse matches GET /api/v1/services/jev/models.
+type JevModelsResponse struct {
+	Items       []JevModelItem `json:"items"`
+	GatewayType string         `json:"gateway_type"`
+	GatewayURL  string         `json:"gateway_url"`
+}
+
+// ModelSyncSelection selects target environments and agents for POST /api/v1/model-sync/{preview,jobs}.
+type ModelSyncSelection struct {
+	TargetID string   `json:"target_id"`
+	Agents   []string `json:"agents"`
+}
+
+// ModelSyncTargetPlan matches targets[] in POST /api/v1/model-sync/preview.
+type ModelSyncTargetPlan struct {
+	TargetID           string           `json:"target_id"`
+	Agents             []string         `json:"agents"`
+	ModelDiff          map[string]any   `json:"model_diff,omitempty"`
+	Changes            []map[string]any `json:"changes,omitempty"`
+	CatalogFingerprint string           `json:"catalog_fingerprint,omitempty"`
+	ReloadPending      bool             `json:"reload_pending,omitempty"`
+	Hermes             map[string]any   `json:"hermes,omitempty"`
+}
+
+// ModelSyncPreview matches POST /api/v1/model-sync/preview.
+type ModelSyncPreview struct {
+	CatalogFingerprint string                `json:"catalog_fingerprint"`
+	ModelCount         int                   `json:"model_count"`
+	Targets            []ModelSyncTargetPlan `json:"targets"`
+}
+
+// ModelSyncJob matches items in GET/POST /api/v1/model-sync/jobs.
+type ModelSyncJob struct {
+	ID                 string           `json:"id"`
+	Status             string           `json:"status"` // running | success | failed | cancelled
+	Error              string           `json:"error,omitempty"`
+	CatalogFingerprint string           `json:"catalog_fingerprint,omitempty"`
+	CreatedAt          string           `json:"created_at,omitempty"`
+	UpdatedAt          string           `json:"updated_at,omitempty"`
+	Targets            []map[string]any `json:"targets,omitempty"`
 }
 
 // AppUpdateStatus matches GET /api/v1/services/updates/status.
@@ -1283,15 +1392,15 @@ type RTKAgentStatus struct {
 
 // RTKStatus matches GET /api/v1/rtk/{target_id}.
 type RTKStatus struct {
-	TargetID    string           `json:"target_id,omitempty"`
-	Installed   bool             `json:"installed"`
-	Version     string           `json:"version,omitempty"`
-	Path        string           `json:"path,omitempty"`
-	Available   bool             `json:"available,omitempty"`
-	Agents      []RTKAgentStatus `json:"agents,omitempty"`
-	Stats       map[string]any   `json:"stats,omitempty"`
-	Days        int              `json:"days,omitempty"`
-	Error       string           `json:"error,omitempty"`
+	TargetID  string           `json:"target_id,omitempty"`
+	Installed bool             `json:"installed"`
+	Version   string           `json:"version,omitempty"`
+	Path      string           `json:"path,omitempty"`
+	Available bool             `json:"available,omitempty"`
+	Agents    []RTKAgentStatus `json:"agents,omitempty"`
+	Stats     map[string]any   `json:"stats,omitempty"`
+	Days      int              `json:"days,omitempty"`
+	Error     string           `json:"error,omitempty"`
 }
 
 // NetworkConfig matches GET/POST /api/v1/network/config.
@@ -1742,6 +1851,60 @@ func (c *Client) InstallExtensionFromPath(ctx context.Context, sourcePath string
 	return res.Item, err
 }
 
+// InstallExtensionFromRemote installs or upgrades an extension from a remote archive URL via POST /api/v1/extensions/install-remote.
+func (c *Client) InstallExtensionFromRemote(ctx context.Context, downloadURL, sha256Hex, pluginID string) (PluginSummary, error) {
+	payload := map[string]any{
+		"download_url": strings.TrimSpace(downloadURL),
+	}
+	if s := strings.TrimSpace(sha256Hex); s != "" {
+		payload["sha256"] = s
+	}
+	if pid := strings.TrimSpace(pluginID); pid != "" {
+		payload["plugin_id"] = pid
+	}
+	var res struct {
+		Item PluginSummary `json:"item"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/extensions/install-remote", payload, &res)
+	return res.Item, err
+}
+
+// InstallExtensionFromZipBytes uploads a .zip archive via multipart POST /api/v1/extensions/install.
+func (c *Client) InstallExtensionFromZipBytes(ctx context.Context, filename string, data []byte) (PluginSummary, error) {
+	if len(data) == 0 {
+		return PluginSummary{}, errors.New("插件安装包为空")
+	}
+	name := strings.TrimSpace(filename)
+	if name == "" {
+		name = "plugin.zip"
+	}
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, err := mw.CreateFormFile("file", name)
+	if err != nil {
+		return PluginSummary{}, err
+	}
+	if _, err := io.Copy(fw, bytes.NewReader(data)); err != nil {
+		return PluginSummary{}, err
+	}
+	if err := mw.Close(); err != nil {
+		return PluginSummary{}, err
+	}
+	raw, _, err := c.doRaw(ctx, http.MethodPost, "/api/v1/extensions/install", &buf, mw.FormDataContentType(), 64<<20)
+	if err != nil {
+		return PluginSummary{}, err
+	}
+	var res struct {
+		Item PluginSummary `json:"item"`
+	}
+	if len(bytes.TrimSpace(raw)) > 0 {
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return PluginSummary{}, err
+		}
+	}
+	return res.Item, nil
+}
+
 // GetExtensionConfig fetches GET /api/v1/extensions/{id}/config.
 func (c *Client) GetExtensionConfig(ctx context.Context, id string) (ExtensionConfigResponse, error) {
 	var res ExtensionConfigResponse
@@ -1842,8 +2005,17 @@ func (c *Client) ResetClientPerf(ctx context.Context) error {
 
 // GetClientPerfDashboard fetches the rich diagnostics dashboard via GET /api/v1/telemetry/client-perf/dashboard.
 func (c *Client) GetClientPerfDashboard(ctx context.Context) (map[string]any, error) {
+	return c.GetClientPerfDashboardWithHours(ctx, 0)
+}
+
+// GetClientPerfDashboardWithHours fetches GET /api/v1/telemetry/client-perf/dashboard?hours=N.
+func (c *Client) GetClientPerfDashboardWithHours(ctx context.Context, hours int) (map[string]any, error) {
+	pathStr := "/api/v1/telemetry/client-perf/dashboard"
+	if hours > 0 {
+		pathStr += "?hours=" + strconv.Itoa(hours)
+	}
 	var res map[string]any
-	err := c.doJSON(ctx, http.MethodGet, "/api/v1/telemetry/client-perf/dashboard", nil, &res)
+	err := c.doJSON(ctx, http.MethodGet, pathStr, nil, &res)
 	return res, err
 }
 
@@ -1867,6 +2039,18 @@ func (c *Client) CheckForUpdates(ctx context.Context) (AppUpdateStatus, error) {
 func (c *Client) DownloadUpdate(ctx context.Context) (AppUpdateStatus, error) {
 	var res AppUpdateStatus
 	err := c.doJSON(ctx, http.MethodPost, "/api/v1/services/updates/download", map[string]any{}, &res)
+	return res, err
+}
+
+// ApplyUpdate applies a verified staged update and restarts the app kernel via POST /api/v1/services/updates/apply.
+// Backend strictly validates {"confirm": true, "desktop_pid"?: int} with DisallowUnknownFields.
+func (c *Client) ApplyUpdate(ctx context.Context, desktopPID int) (AppUpdateStatus, error) {
+	body := map[string]any{"confirm": true}
+	if desktopPID > 0 {
+		body["desktop_pid"] = desktopPID
+	}
+	var res AppUpdateStatus
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/services/updates/apply", body, &res)
 	return res, err
 }
 
@@ -2323,7 +2507,7 @@ type ToolchainRecipe struct {
 // ToolchainItemStatus represents one detected tool or Agent runtime in EnvironmentReport.
 type ToolchainItemStatus struct {
 	ID                    string            `json:"id"`
-	Kind                  string            `json:"kind"`  // tool | agent
+	Kind                  string            `json:"kind"`            // tool | agent
 	Group                 string            `json:"group,omitempty"` // core | extra
 	PluginID              string            `json:"plugin_id,omitempty"`
 	Name                  string            `json:"name"`
@@ -2632,4 +2816,89 @@ func (c *Client) GetAuthSession(ctx context.Context) (bool, error) {
 	}
 	err := c.doJSON(ctx, http.MethodGet, "/api/v1/auth/session", nil, &res)
 	return res.Authenticated, err
+}
+
+// --- Idle Reconnect APIs (/api/v1/connections/idle-reconnect*) ---
+
+// GetIdleReconnect fetches GET /api/v1/connections/idle-reconnect via standard c.doJSON
+// (supports both desktop absolute URLs and WASM same-origin relative URLs).
+func (c *Client) GetIdleReconnect(ctx context.Context) (IdleReconnectStatusResponse, error) {
+	var res IdleReconnectStatusResponse
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/connections/idle-reconnect", nil, &res)
+	return res, err
+}
+
+// SaveIdleReconnect updates PUT /api/v1/connections/idle-reconnect with canonical min_idle_min JSON.
+func (c *Client) SaveIdleReconnect(ctx context.Context, cfg IdleReconnectSettings) (IdleReconnectStatusResponse, error) {
+	var res IdleReconnectStatusResponse
+	err := c.doJSON(ctx, http.MethodPut, "/api/v1/connections/idle-reconnect", cfg, &res)
+	return res, err
+}
+
+// RunIdleReconnect triggers an immediate manual idle-reconnect sweep via POST /api/v1/connections/idle-reconnect/run.
+func (c *Client) RunIdleReconnect(ctx context.Context) (IdleReconnectStatusResponse, error) {
+	var res IdleReconnectStatusResponse
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/connections/idle-reconnect/run", map[string]any{}, &res)
+	return res, err
+}
+
+// --- Decision Model (JEV / SystemOne) & Model Sync APIs ---
+
+// GetJevConfig fetches GET /api/v1/services/jev/config.
+func (c *Client) GetJevConfig(ctx context.Context) (JevConfigView, error) {
+	var res JevConfigView
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/services/jev/config", nil, &res)
+	return res, err
+}
+
+// SaveJevConfig updates POST /api/v1/services/jev/config.
+func (c *Client) SaveJevConfig(ctx context.Context, patch map[string]any) (JevConfigView, error) {
+	var res JevConfigView
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/services/jev/config", patch, &res)
+	return res, err
+}
+
+// TestJevConnection tests decision model connectivity via POST /api/v1/services/jev/test.
+func (c *Client) TestJevConnection(ctx context.Context, patch map[string]any) (map[string]any, error) {
+	if patch == nil {
+		patch = map[string]any{}
+	}
+	var res map[string]any
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/services/jev/test", patch, &res)
+	return res, err
+}
+
+// GetJevModels fetches decision models from the configured LLM gateway via GET /api/v1/services/jev/models.
+func (c *Client) GetJevModels(ctx context.Context) (JevModelsResponse, error) {
+	var res JevModelsResponse
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/services/jev/models", nil, &res)
+	return res, err
+}
+
+// PreviewModelSync builds a dry-run sync plan via POST /api/v1/model-sync/preview.
+func (c *Client) PreviewModelSync(ctx context.Context, targets []ModelSyncSelection) (ModelSyncPreview, error) {
+	var res ModelSyncPreview
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/model-sync/preview", map[string]any{"targets": targets}, &res)
+	return res, err
+}
+
+// StartModelSync starts an asynchronous model sync job via POST /api/v1/model-sync/jobs.
+func (c *Client) StartModelSync(ctx context.Context, targets []ModelSyncSelection) (ModelSyncJob, error) {
+	var res ModelSyncJob
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/model-sync/jobs", map[string]any{"targets": targets}, &res)
+	return res, err
+}
+
+// ListModelSyncJobs fetches recent model sync jobs via GET /api/v1/model-sync/jobs.
+func (c *Client) ListModelSyncJobs(ctx context.Context) ([]ModelSyncJob, error) {
+	var res struct {
+		Items []ModelSyncJob `json:"items"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/model-sync/jobs", nil, &res)
+	return res.Items, err
+}
+
+// CancelModelSyncJob cancels a running model sync job via POST /api/v1/model-sync/jobs/{id}/cancel.
+func (c *Client) CancelModelSyncJob(ctx context.Context, opID string) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/model-sync/jobs/"+url.PathEscape(opID)+"/cancel", map[string]any{}, nil)
 }

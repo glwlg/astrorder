@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -154,12 +155,26 @@ func TestCharacterForKeyAndDistinctAssignment(t *testing.T) {
 	}
 }
 
+func assertCleanReactive(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if got := tt.Untracked(); len(got) != 0 {
+		t.Fatalf("unexpected untracked reads: %v", got)
+	}
+	if got := tt.OwnedWrites(); len(got) != 0 {
+		t.Fatalf("unexpected owned writes: %v", got)
+	}
+	if got := tt.StaticEffects(); len(got) != 0 {
+		t.Fatalf("unexpected static effects: %v", got)
+	}
+}
+
 func TestRigPausedGazeAndImpulseRender(t *testing.T) {
+	ui.TakeTurn(t)
 	fixed := time.Date(2026, 12, 28, 14, 30, 0, 0, time.UTC)
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
 		pal := theme.For(false)
-		ui.Row(c).Fill().Padding(16, 16).Gap(12).Background(pal.CanvasBg).Children(func() {
-			RenderRig(c, RigOptions{
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16, 16), style.Gap(12), style.Background(pal.CanvasBg)).Children(func() {
+			RenderRig(RigOptions{
 				Key:        "test-paused",
 				ActorKey:   "a1",
 				Character:  CharStella,
@@ -170,7 +185,7 @@ func TestRigPausedGazeAndImpulseRender(t *testing.T) {
 				DropShadow: true,
 				FixedNow:   fixed,
 			})
-			RenderRig(c, RigOptions{
+			RenderRig(RigOptions{
 				Key:        "test-gaze-walking",
 				ActorKey:   "a2",
 				Character:  CharKuro,
@@ -187,7 +202,7 @@ func TestRigPausedGazeAndImpulseRender(t *testing.T) {
 				DropShadow: true,
 				FixedNow:   fixed,
 			})
-			RenderRig(c, RigOptions{
+			RenderRig(RigOptions{
 				Key:        "test-dragging",
 				ActorKey:   "a3",
 				Character:  CharSora,
@@ -199,7 +214,7 @@ func TestRigPausedGazeAndImpulseRender(t *testing.T) {
 				DropShadow: true,
 				FixedNow:   fixed,
 			})
-			RenderRig(c, RigOptions{
+			RenderRig(RigOptions{
 				Key:       "test-bust",
 				ActorKey:  "a4",
 				Character: CharMochi,
@@ -210,10 +225,12 @@ func TestRigPausedGazeAndImpulseRender(t *testing.T) {
 			})
 		})
 	}, 560, 180)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	if tt.Image() == nil {
 		t.Fatalf("expected rendered rig image")
 	}
+	assertCleanReactive(t, tt)
 }
 
 func TestBuildRosterFiltersGhostAndDuplicateCompanions(t *testing.T) {
@@ -341,6 +358,7 @@ func TestBuildRosterFiltersGhostAndDuplicateCompanions(t *testing.T) {
 }
 
 func TestWideCanvasBalancesBothWhitespaceZonesWithoutOverlap(t *testing.T) {
+	ui.TakeTurn(t)
 	fixed := time.Date(2026, 12, 28, 15, 0, 0, 0, time.UTC)
 	stage := NewCompanionStage()
 
@@ -371,13 +389,15 @@ func TestWideCanvasBalancesBothWhitespaceZonesWithoutOverlap(t *testing.T) {
 		FixedNow: fixed,
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		pal := theme.For(false)
 		c.SetTheme(theme.UITheme(false))
-		ui.Box(c).Fill().Background(pal.CanvasBg).Children(func() {
-			stage.Render(c, pal, props)
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.CanvasBg)).Children(func() {
+			stage.Render(pal, props)
 		})
 	}, 1920, 960)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	roster := stage.buildRoster(props, fixed)
@@ -434,6 +454,7 @@ func TestWideCanvasBalancesBothWhitespaceZonesWithoutOverlap(t *testing.T) {
 			}
 		}
 	}
+	assertCleanReactive(t, tt)
 }
 
 func TestStepRoamPhysicsMovesAndRespectsPaused(t *testing.T) {
@@ -490,6 +511,7 @@ func TestStepRoamPhysicsMovesAndRespectsPaused(t *testing.T) {
 }
 
 func TestDragAndDropCrossSidePinningAndHomeReturn(t *testing.T) {
+	ui.TakeTurn(t)
 	stage := NewCompanionStage()
 	props := CompanionProps{
 		Session: api.Session{
@@ -503,13 +525,15 @@ func TestDragAndDropCrossSidePinningAndHomeReturn(t *testing.T) {
 		Paused:   true, // Pause ambient walk during deterministic drag verification
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		pal := theme.For(false)
 		c.SetTheme(theme.UITheme(false))
-		ui.Box(c).Fill().Background(pal.CanvasBg).Children(func() {
-			stage.Render(c, pal, props)
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.CanvasBg)).Children(func() {
+			stage.Render(pal, props)
 		})
 	}, 1920, 960)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	bossKey := "session:agy-wsl::sess-main"
@@ -531,9 +555,9 @@ func TestDragAndDropCrossSidePinningAndHomeReturn(t *testing.T) {
 	leftTargetX := float32(100)
 	leftTargetY := float32(340)
 
-	tt.Press(startCX, startCY)
+	tt.Press(ui.Point{X: startCX, Y: startCY}, 0)
 	tt.Frame()
-	tt.Move(leftTargetX, leftTargetY)
+	tt.MoveTo(ui.Point{X: leftTargetX, Y: leftTargetY})
 	tt.Frame()
 
 	if !boss.Dragging {
@@ -551,7 +575,7 @@ func TestDragAndDropCrossSidePinningAndHomeReturn(t *testing.T) {
 		t.Fatalf("expected drag quip while dragging, texts=%v", tt.Texts())
 	}
 
-	tt.Release(leftTargetX, leftTargetY)
+	tt.Release(ui.Point{X: leftTargetX, Y: leftTargetY})
 	tt.Frame()
 	tt.Frame()
 
@@ -589,11 +613,11 @@ func TestDragAndDropCrossSidePinningAndHomeReturn(t *testing.T) {
 	chatDropX := float32(900)
 	chatDropY := float32(420)
 
-	tt.Press(c2x, c2y)
+	tt.Press(ui.Point{X: c2x, Y: c2y}, 0)
 	tt.Frame()
-	tt.Move(chatDropX, chatDropY)
+	tt.MoveTo(ui.Point{X: chatDropX, Y: chatDropY})
 	tt.Frame()
-	tt.Release(chatDropX, chatDropY)
+	tt.Release(ui.Point{X: chatDropX, Y: chatDropY})
 	tt.Frame()
 	tt.Frame()
 
@@ -621,18 +645,21 @@ func TestDragAndDropCrossSidePinningAndHomeReturn(t *testing.T) {
 		t.Fatalf("expected companion dropped over chat text to walk back to open whitespace, pos=(%.1f,%.1f) leftZ=%+v rightZ=%+v",
 			boss.X, boss.Y, leftZ, rightZ)
 	}
+	assertCleanReactive(t, tt)
 }
 
 func TestCompanionStageInteractions(t *testing.T) {
+	ui.TakeTurn(t)
 	stage := NewCompanionStage()
-	collapsed := false
-	paused := false
+	collapsedSig := ui.NewSignal(false)
+	pausedSig := ui.NewSignal(false)
+	skinsRev := ui.NewSignal(0)
 	skins := map[string]string{}
 	var pickedActor, pickedChar string
 	var studioOpened, swarmOpened bool
 	var jumpedAgent, jumpedSession string
 
-	props := func() CompanionProps {
+	props := func(collapsed, paused bool) CompanionProps {
 		return CompanionProps{
 			Session: api.Session{
 				ID:            "sess-main",
@@ -676,14 +703,15 @@ func TestCompanionStageInteractions(t *testing.T) {
 			Paused:    paused,
 			Skins:     skins,
 			OnToggleCollapsed: func(next bool) {
-				collapsed = next
+				collapsedSig.Set(next)
 			},
 			OnTogglePaused: func(next bool) {
-				paused = next
+				pausedSig.Set(next)
 			},
 			OnPickSkin: func(actorKey, charID string) {
 				pickedActor, pickedChar = actorKey, charID
 				skins[actorKey] = charID
+				skinsRev.Set(skinsRev.Peek() + 1)
 			},
 			OnOpenStudio: func() {
 				studioOpened = true
@@ -697,13 +725,18 @@ func TestCompanionStageInteractions(t *testing.T) {
 		}
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		pal := theme.For(false)
 		c.SetTheme(theme.UITheme(false))
-		ui.Box(c).Fill().Background(pal.CanvasBg).Children(func() {
-			stage.Render(c, pal, props())
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.CanvasBg)).Children(func() {
+			ui.Dynamic(func() {
+				_ = skinsRev.Get()
+				stage.Render(pal, props(collapsedSig.Get(), pausedSig.Get()))
+			})
 		})
 	}, 1440, 860)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	// Active companions must appear; idle/completed ones must be hidden.
@@ -766,7 +799,7 @@ func TestCompanionStageInteractions(t *testing.T) {
 	if err := tt.Click("暂停动效"); err != nil {
 		t.Fatalf("click 暂停动效: %v", err)
 	}
-	if !paused {
+	if !pausedSig.Peek() {
 		t.Fatalf("expected paused=true after clicking 暂停动效")
 	}
 
@@ -775,8 +808,8 @@ func TestCompanionStageInteractions(t *testing.T) {
 		t.Fatalf("click 收起小剧场: %v", err)
 	}
 	tt.Frame()
-	if !collapsed || !tt.HasText("小剧场") {
-		t.Fatalf("expected collapsed reopen pill, collapsed=%v texts=%v", collapsed, tt.Texts())
+	if !collapsedSig.Peek() || !tt.HasText("小剧场") {
+		t.Fatalf("expected collapsed reopen pill, collapsed=%v texts=%v", collapsedSig.Peek(), tt.Texts())
 	}
 
 	// Re-expand stage with 1 click!
@@ -784,12 +817,14 @@ func TestCompanionStageInteractions(t *testing.T) {
 		t.Fatalf("click 展开工位小剧场: %v", err)
 	}
 	tt.Frame()
-	if collapsed {
+	if collapsedSig.Peek() {
 		t.Fatalf("expected stage re-expanded")
 	}
+	assertCleanReactive(t, tt)
 }
 
 func TestVisualAuditAll5CharactersSnapshot(t *testing.T) {
+	ui.TakeTurn(t)
 	fixed := time.Date(2026, 12, 28, 14, 30, 1, 200_000_000, time.UTC)
 	states := []struct {
 		State MascotState
@@ -801,25 +836,26 @@ func TestVisualAuditAll5CharactersSnapshot(t *testing.T) {
 		{StateHappy, "happy · 投喂开心"},
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		pal := theme.For(false)
 		c.SetTheme(theme.UITheme(false))
-		ui.Column(c).Fill().Padding(18, 22).Gap(12).Background(pal.CanvasBg).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-				ui.Text(c, "Astrorder MyGo · Live2D 全 5 角色原生 GPU 骨骼渲染走查").
-					FontSize(16).FontWeight(750).TextColor(pal.Ink)
-				ui.Box(c).Grow(1)
-				ui.Text(c, "stella · kuro · sora · mochi · stella_classic").
-					Font("monospace").FontSize(11.5).TextColor(pal.Muted)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(18, 22), style.Gap(12), style.Background(pal.CanvasBg)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
+				ui.Text("Astrorder MyGo · Live2D 全 5 角色原生 GPU 骨骼渲染走查").
+					Style(style.FontSize(16), style.FontWeight(750), style.TextColor(pal.Ink))
+				ui.Box().Style(style.Grow(1))
+				ui.Text("stella · kuro · sora · mochi · stella_classic").
+					Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(pal.Muted))
 			})
 
 			// Column headers
-			ui.Row(c).FillWidth().Gap(12).Padding(0, 0, 0, 126).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Padding(0, 0, 0, 126)).Children(func() {
 				for _, cid := range AllCharacters {
 					sp := SpecFor(cid)
-					ui.Column(c).Grow(1).AlignItems(ui.Center).Gap(2).Children(func() {
-						ui.Text(c, sp.Label).FontSize(12.5).FontWeight(700).TextColor(pal.Ink).SingleLine()
-						ui.Text(c, string(cid)).Font("monospace").FontSize(10.5).TextColor(pal.Muted).SingleLine()
+					ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Gap(2)).Children(func() {
+						ui.Text(sp.Label).Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(pal.Ink), style.SingleLine(true))
+						ui.Text(string(cid)).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Muted), style.SingleLine(true))
 					})
 				}
 			})
@@ -827,21 +863,16 @@ func TestVisualAuditAll5CharactersSnapshot(t *testing.T) {
 			// 4 state rows x 5 characters
 			for _, st := range states {
 				st := st
-				ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Width(114).Shrink(0).Children(func() {
-						ui.Text(c, st.Label).FontSize(11.5).FontWeight(650).TextColor(pal.Muted).SingleLine()
+				ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
+					ui.Box().Style(style.Width(114), style.NoShrink(true)).Children(func() {
+						ui.Text(st.Label).Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(pal.Muted), style.SingleLine(true))
 					})
 					for _, cid := range AllCharacters {
 						cid := cid
-						ui.Box(c).
-							Grow(1).
-							Height(148).
-							Radius(14).
-							Background(pal.CardBg).
-							Border(1, pal.Border).
-							Center().
+						ui.Box().
+							Style(style.Grow(1), style.Height(148), style.Radius(14), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center), style.Justify(style.Center)).
 							Children(func() {
-								RenderRig(c, RigOptions{
+								RenderRig(RigOptions{
 									Key:        fmt.Sprintf("audit-%s-%s", cid, st.State),
 									ActorKey:   string(cid) + ":" + string(st.State),
 									Character:  cid,
@@ -860,25 +891,17 @@ func TestVisualAuditAll5CharactersSnapshot(t *testing.T) {
 			}
 
 			// Bust framing portrait row
-			ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-				ui.Box(c).Width(114).Shrink(0).Children(func() {
-					ui.Text(c, "bust · 头像特写").FontSize(11.5).FontWeight(650).TextColor(pal.Orange).SingleLine()
+			ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
+				ui.Box().Style(style.Width(114), style.NoShrink(true)).Children(func() {
+					ui.Text("bust · 头像特写").Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(pal.Orange), style.SingleLine(true))
 				})
 				for _, cid := range AllCharacters {
 					cid := cid
-					ui.Row(c).
-						Grow(1).
-						Height(78).
-						Padding(8, 12).
-						Gap(10).
-						AlignItems(ui.Center).
-						Justify(ui.Center).
-						Radius(14).
-						Background(pal.CardBg).
-						Border(1, pal.Border).
+					ui.Row().
+						Style(style.Grow(1), style.Height(78), style.Padding(8, 12), style.Gap(10), style.Align(style.Center), style.Justify(style.Center), style.Radius(14), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 						Children(func() {
-							ui.Box(c).Size(60, 60).Radius(12).Background(pal.WellBg).Border(1, pal.BorderStrong).Center().Children(func() {
-								RenderRig(c, RigOptions{
+							ui.Box().Style(style.Width(60), style.Height(60), style.Radius(12), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.BorderStrong), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+								RenderRig(RigOptions{
 									Key:       "audit-bust-" + string(cid),
 									ActorKey:  "bust:" + string(cid),
 									Character: cid,
@@ -888,20 +911,23 @@ func TestVisualAuditAll5CharactersSnapshot(t *testing.T) {
 									FixedNow:  fixed,
 								})
 							})
-							ui.Text(c, SpecFor(cid).ShortLabel).FontSize(12).FontWeight(700).TextColor(pal.Ink).SingleLine()
+							ui.Text(SpecFor(cid).ShortLabel).Style(style.FontSize(12), style.FontWeight(700), style.TextColor(pal.Ink), style.SingleLine(true))
 						})
 				}
 			})
 		})
 	}, 1160, 820)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
 
 	outPath := resolveLive2DSnapshotPath(t, "audit_live2d_all5.png")
 	savePNG(t, outPath, tt)
+	assertCleanReactive(t, tt)
 }
 
 func TestVisualAuditCompanionStageSnapshot(t *testing.T) {
+	ui.TakeTurn(t)
 	fixed := time.Date(2026, 12, 28, 14, 30, 1, 200_000_000, time.UTC)
 	stage := NewCompanionStage()
 	skins := map[string]string{}
@@ -951,51 +977,52 @@ func TestVisualAuditCompanionStageSnapshot(t *testing.T) {
 	// Pre-open the floating Braun mini-card on the main boss companion for visual verification.
 	stage.SelectActor("session:agy-wsl::sess-main")
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		pal := theme.For(false)
 		c.SetTheme(theme.UITheme(false))
-		ui.Box(c).Fill().Background(pal.CanvasBg).Children(func() {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.CanvasBg)).Children(func() {
 			// Simulated Wide Chat View layout (60px header + centered 1120px reading stream + bottom composer)
 			// Leaving open 340px whitespace margins on BOTH left and right for roaming companions!
-			ui.Column(c).Fill().Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 				// 60px top header
-				ui.Row(c).FillWidth().Height(60).Padding(0, 24).AlignItems(ui.Center).Gap(10).
-					Background(pal.SidebarBg).BorderWidth(0, 0, 1, 0).BorderColor(pal.Border).Shrink(0).
+				ui.Row().Style(style.Width(style.Fill), style.Height(60), style.Padding(0, 24), style.Align(style.Center), style.Gap(10), style.Background(pal.SidebarBg), style.BorderColor(pal.Border), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 					Children(func() {
-						theme.StatusDot(c, pal.Orange, 8)
-						ui.Text(c, "星序原生 Live2D 自由漫游工位").FontSize(15).FontWeight(700).TextColor(pal.Ink)
-						ui.Text(c, "Antigravity · gemini-neon-xhigh · 左右两侧自由留白漫游").Font("monospace").FontSize(11.5).TextColor(pal.Muted)
+						theme.StatusDot(pal.Orange, 8)
+						ui.Text("星序原生 Live2D 自由漫游工位").Style(style.FontSize(15), style.FontWeight(700), style.TextColor(pal.Ink))
+						ui.Text("Antigravity · gemini-neon-xhigh · 左右两侧自由留白漫游").Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(pal.Muted))
 					})
 
 				// Centered 1120px chat reading stream
-				ui.Column(c).Grow(1).FillWidth().AlignItems(ui.Center).Padding(24, 24).Gap(16).Children(func() {
-					ui.Column(c).Width(1120).Gap(14).Children(func() {
-						ui.Box(c).Padding(14, 18).Radius(14).Background(pal.UserBubbleBg).Border(1, pal.UserBubbleBorder).Children(func() {
-							ui.Text(c, "把聊天页 Live2D 工位小剧场升级为左右两侧全留白自由漫游 + 真实拖拽拎起来玩，同时彻底清理历史子会话与 coordinator 重复幽灵。").
-								FontSize(14).TextColor(pal.Ink).Wrap()
+				ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Padding(24, 24), style.Gap(16)).Children(func() {
+					ui.Column().Style(style.Width(1120), style.Gap(14)).Children(func() {
+						ui.Box().Style(style.Padding(14, 18), style.Radius(14), style.Background(pal.UserBubbleBg), style.BorderWidth(1), style.BorderColor(pal.UserBubbleBorder)).Children(func() {
+							ui.Text("把聊天页 Live2D 工位小剧场升级为左右两侧全留白自由漫游 + 真实拖拽拎起来玩，同时彻底清理历史子会话与 coordinator 重复幽灵。").
+								Style(style.FontSize(14), style.TextColor(pal.Ink))
 						})
-						ui.Column(c).Padding(16, 18).Radius(14).Background(pal.CardBg).Border(1, pal.Border).Gap(8).Children(func() {
-							ui.Text(c, "已完成全留白自主漫游引擎、原生拖拽交互与幽灵过滤升级！").
-								FontSize(14.5).FontWeight(650).TextColor(pal.Ink).Wrap()
-							ui.Text(c, "• 宽屏下自动利用左右两侧开放留白区域均衡分布小精灵，多轮 AABB 碰撞避让确保零重叠、零遮挡正文。\n• 支持左键按住拖拽任意小精灵跨左右区摆放（拎起悬空摇晃 + 松手安全着陆），拖到正文区 5.5 秒后自动悠闲走回留白区。\n• 严格过滤其他会话的临时子代理（@research/@self/@swarm/[侧边聊天]）、超 24h 僵尸任务与重复的 coordinator。").
-								FontSize(13).TextColor(pal.Muted).Wrap()
+						ui.Column().Style(style.Padding(16, 18), style.Radius(14), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Gap(8)).Children(func() {
+							ui.Text("已完成全留白自主漫游引擎、原生拖拽交互与幽灵过滤升级！").
+								Style(style.FontSize(14.5), style.FontWeight(650), style.TextColor(pal.Ink))
+							ui.Text("• 宽屏下自动利用左右两侧开放留白区域均衡分布小精灵，多轮 AABB 碰撞避让确保零重叠、零遮挡正文。\n• 支持左键按住拖拽任意小精灵跨左右区摆放（拎起悬空摇晃 + 松手安全着陆），拖到正文区 5.5 秒后自动悠闲走回留白区。\n• 严格过滤其他会话的临时子代理（@research/@self/@swarm/[侧边聊天]）、超 24h 僵尸任务与重复的 coordinator。").
+								Style(style.FontSize(13), style.TextColor(pal.Muted))
 						})
 					})
 				})
 
 				// Bottom composer bar
-				ui.Row(c).FillWidth().Justify(ui.Center).Padding(0, 24, 18, 24).Shrink(0).Children(func() {
-					ui.Box(c).Width(1120).Height(112).Padding(14, 16).Radius(16).Background(pal.CardBg).Border(1, pal.BorderStrong).Children(func() {
-						ui.Text(c, "向 Antigravity 发送指令…（左右两侧留白区小精灵自由散步，右下角独立悬浮微控胶囊）").
-							FontSize(13).TextColor(pal.Subtle)
+				ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(0, 24, 18, 24), style.NoShrink(true)).Children(func() {
+					ui.Box().Style(style.Width(1120), style.Height(112), style.Padding(14, 16), style.Radius(16), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.BorderStrong)).Children(func() {
+						ui.Text("向 Antigravity 发送指令…（左右两侧留白区小精灵自由散步，右下角独立悬浮微控胶囊）").
+							Style(style.FontSize(13), style.TextColor(pal.Subtle))
 					})
 				})
 			})
 
 			// Mount the free-roaming Live2D Companion Stage across BOTH left & right whitespace!
-			stage.Render(c, pal, props)
+			stage.Render(pal, props)
 		})
 	}, 1800, 920)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
 
@@ -1005,4 +1032,5 @@ func TestVisualAuditCompanionStageSnapshot(t *testing.T) {
 
 	outPath := resolveLive2DSnapshotPath(t, "audit_live2d_companion_stage.png")
 	savePNG(t, outPath, tt)
+	assertCleanReactive(t, tt)
 }

@@ -3,6 +3,7 @@ package shell
 import (
 	"runtime"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/theme"
@@ -10,6 +11,13 @@ import (
 
 // BraunTitleBarHeight matches Wails DesktopTitleBar (--astr-desktop-titlebar-height: 34px).
 const BraunTitleBarHeight float32 = 34
+
+var (
+	tbChassisBg = s.LightDark(s.Hex("#EAE8E1"), s.Hex("#17181C"))
+	tbKeyFace   = s.LightDark(s.Hex("#F7F6F2"), s.Hex("#25272E"))
+	tbKeyBorder = s.LightDark(s.Hex("#D4D1C7"), s.Hex("#363942"))
+	tbSepCol    = s.LightDark(s.Hex("#CFCBC0"), s.Hex("#333640"))
+)
 
 type titleBarActions struct {
 	KeyPrefix      string
@@ -27,130 +35,144 @@ type titleBarActions struct {
 //   - 34px warm chassis strip with native .DragWindow() drag & double-click maximize
 //   - Left: 16×16 Astrorder logo + "星序" + hairline separator + monospace tag ("ASTRORDER" / "SETTINGS · 设置")
 //   - Right (Windows/Linux): 32×22 Braun keycap Minimize, Maximize/Restore (with .MaximizeButton() for Win11 Snap Layouts), and Braun Orange Close
-func renderBraunTitleBar(c *ui.Context, pal theme.Palette, act titleBarActions) {
+func renderBraunTitleBar(darkSig *ui.Signal[bool], act titleBarActions) {
+	c := ui.Current()
 	if c == nil {
 		return
 	}
 	bar := c.TitleBar()
-	h := BraunTitleBarHeight
-	if bar.Height > h {
-		h = bar.Height
-	}
-	leftPad := float32(14)
-	if runtime.GOOS == "darwin" {
-		if bar.Left > 0 {
-			leftPad = bar.Left + 10
-		} else {
-			leftPad = 78
-		}
-	}
-
-	chassisBg := ui.Hex("#EAE8E1")
-	keyFace := ui.Hex("#F7F6F2")
-	keyBorder := ui.Hex("#D4D1C7")
-	keyBottom := ui.Hex("#C2BEB2")
-	sepCol := ui.Hex("#CFCBC0")
-	if pal.Dark {
-		chassisBg = ui.Hex("#17181C")
-		keyFace = ui.Hex("#25272E")
-		keyBorder = ui.Hex("#363942")
-		keyBottom = ui.Hex("#2E313A")
-		sepCol = ui.Hex("#333640")
-	}
+	sizeReader := c.Size()
 
 	prefix := act.KeyPrefix
 	if prefix == "" {
 		prefix = "tb"
 	}
 
-	maximized := false
+	initialMax := false
 	if act.IsMaximized != nil {
-		maximized = act.IsMaximized()
+		initialMax = act.IsMaximized()
+	}
+	maxSig := ui.NewSignal(initialMax)
+	if act.IsMaximized != nil {
+		ui.Watch(func() ui.Size {
+			return sizeReader.Get()
+		}, func(_, _ ui.Size) {
+			maxSig.Set(act.IsMaximized())
+		})
 	}
 
-	ui.Row(c.Key(prefix+"-bar")).
-		FillWidth().
-		Height(h).
-		Shrink(0).
-		AlignItems(ui.Center).
-		Background(chassisBg).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.Border).
+	toggleMax := func() {
+		if act.OnToggleMax != nil {
+			act.OnToggleMax()
+		}
+		if act.IsMaximized != nil {
+			maxSig.Set(act.IsMaximized())
+		}
+	}
+
+	ui.Row().Key(prefix+"-bar").
+		Style(
+			s.Width(s.Fill),
+			s.Dynamic(func() s.Attr {
+				b := bar.Get()
+				h := BraunTitleBarHeight
+				if b.Height > h {
+					h = b.Height
+				}
+				return s.Height(h)
+			}),
+			s.NoShrink(true),
+			s.Align(s.Center),
+			s.Background(tbChassisBg),
+			s.BorderColor(theme.ColorBorder),
+			s.BorderWidth(0, 0, 1, 0),
+		).
 		Children(func() {
 			// Full-bleed draggable brand region (double-click toggles maximize natively via DragWindow).
-			drag := ui.Row(c.Key(prefix+"-drag")).
-				Grow(1).
-				MinWidth(0).
-				FillHeight().
-				Padding(0, 12, 0, leftPad).
-				AlignItems(ui.Center).
-				DragWindow()
-			drag.Children(func() {
-				ui.Row(c.Key(prefix+"-brand")).
-					Gap(7).
-					AlignItems(ui.Center).
-					PassThrough().
-					Children(func() {
-						if bmp := theme.BrandLogo(pal.Dark); bmp != nil {
-							ui.Image(c, bmp).Size(16, 16).Fit(ui.Contain).Shrink(0)
+			drag := ui.Row().Key(prefix+"-drag").
+				Style(
+					s.Grow(1),
+					s.MinWidth(0),
+					s.Height(s.Fill),
+					s.Dynamic(func() s.Attr {
+						b := bar.Get()
+						leftPad := float32(14)
+						if runtime.GOOS == "darwin" {
+							if b.Left > 0 {
+								leftPad = b.Left + 10
+							} else {
+								leftPad = 78
+							}
 						}
-						ui.Text(c, "星序").
-							FontSize(12).
-							FontWeight(650).
-							TextColor(pal.Ink).
-							SingleLine()
-						ui.Box(c).
-							Size(1, 10).
-							Background(sepCol).
-							Shrink(0)
+						return s.Padding(0, 12, 0, leftPad)
+					}),
+					s.Align(s.Center),
+				).
+				DragWindow()
+			if act.OnToggleMax != nil {
+				drag.OnWindowDoubleClick(toggleMax)
+			}
+			drag.Children(func() {
+				ui.Row().Key(prefix+"-brand").
+					Style(s.Gap(7), s.Align(s.Center)).
+					PassThrough(true).
+					Children(func() {
+						ui.Image(func() ui.ImageSource {
+							dark := false
+							if darkSig != nil {
+								dark = darkSig.Get()
+							}
+							if bmp := theme.BrandLogo(dark); bmp != nil {
+								return bmp
+							}
+							return nil
+						}).Fit(ui.Contain).Style(s.Width(16), s.Height(16), s.NoShrink(true))
+
+						ui.Text("星序").
+							Style(s.FontSize(12), s.FontWeight(650), s.TextColor(theme.ColorInk), s.SingleLine(true))
+						ui.Box().
+							Style(s.Width(1), s.Height(10), s.Background(tbSepCol), s.NoShrink(true))
 						if act.Tag != "" {
-							ui.Text(c, act.Tag).
-								Font("monospace").
-								FontSize(9.5).
-								FontWeight(600).
-								TextColor(pal.Muted).
-								SingleLine().
-								Ellipsis("…")
+							ui.Text(act.Tag).
+								Style(s.Font("monospace"), s.FontSize(9.5), s.FontWeight(600), s.TextColor(theme.ColorMuted), s.SingleLine(true), s.Ellipsis("…"))
 						}
 					})
 			})
-			if drag.WindowDoubleClicked() && act.OnToggleMax != nil {
-				act.OnToggleMax()
-			}
 
 			// Right-side custom Braun keycap window controls on Windows/Linux (macOS keeps native traffic lights).
 			if act.ShowControls && runtime.GOOS != "darwin" {
-				ui.Row(c.Key(prefix+"-controls")).
-					FillHeight().
-					Padding(0, 10, 0, 0).
-					Gap(4).
-					AlignItems(ui.Center).
-					Shrink(0).
+				ui.Row().Key(prefix+"-controls").
+					Style(s.Height(s.Fill), s.Padding(0, 10, 0, 0), s.Gap(4), s.Align(s.Center), s.NoShrink(true)).
 					Children(func() {
-						renderTitleBarControlBtn(c, prefix+"-min", "最小化", false, false, pal, keyFace, keyBorder, keyBottom, func(p *ui.Painter, r ui.Rect, col ui.Color) {
+						renderTitleBarControlBtn(prefix+"-min", func() string { return "最小化" }, false, false, darkSig, nil, func(p *ui.Painter, r ui.Rect, col s.Color, _ bool) {
 							y := r.Y + r.H*0.56
 							p.Fill(ui.Rect{X: r.X + 2, Y: y, W: r.W - 4, H: 1.4}, col, 0.7)
 						}, act.OnMinimize)
 
-						maxLabel := "最大化"
-						if maximized {
-							maxLabel = "还原窗口"
-						}
-						renderTitleBarControlBtn(c, prefix+"-max", maxLabel, true, false, pal, keyFace, keyBorder, keyBottom, func(p *ui.Painter, r ui.Rect, col ui.Color) {
-							if maximized {
+						renderTitleBarControlBtn(prefix+"-max", func() string {
+							if maxSig.Get() {
+								return "还原窗口"
+							}
+							return "最大化"
+						}, true, false, darkSig, maxSig, func(p *ui.Painter, r ui.Rect, col s.Color, dark bool) {
+							if maxSig.Peek() {
+								chassisFill := s.Hex("#EAE8E1")
+								if dark {
+									chassisFill = s.Hex("#17181C")
+								}
 								// Dual overlapping restore squares
 								back := ui.Rect{X: r.X + 3.5, Y: r.Y + 1.5, W: 6.5, H: 6.5}
-								p.Stroke(back, col, 1.15, 1.2)
+								p.Border(back, col, 1.2, 1.15)
 								front := ui.Rect{X: r.X + 1.5, Y: r.Y + 3.5, W: 6.5, H: 6.5}
-								p.Fill(front, chassisBg, 1.0)
-								p.Stroke(front, col, 1.2, 1.2)
+								p.Fill(front, chassisFill, 1.0)
+								p.Border(front, col, 1.2, 1.2)
 							} else {
 								box := ui.Rect{X: r.X + 2, Y: r.Y + 2, W: r.W - 4, H: r.H - 4}
-								p.Stroke(box, col, 1.25, 1.3)
+								p.Border(box, col, 1.3, 1.25)
 							}
-						}, act.OnToggleMax)
+						}, toggleMax)
 
-						renderTitleBarControlBtn(c, prefix+"-close", "关闭", false, true, pal, keyFace, keyBorder, keyBottom, func(p *ui.Painter, r ui.Rect, col ui.Color) {
+						renderTitleBarControlBtn(prefix+"-close", func() string { return "关闭" }, false, true, darkSig, nil, func(p *ui.Painter, r ui.Rect, col s.Color, _ bool) {
 							var path ui.Path
 							path.MoveTo(r.X+2.4, r.Y+2.4)
 							path.LineTo(r.X+r.W-2.4, r.Y+r.H-2.4)
@@ -164,52 +186,88 @@ func renderBraunTitleBar(c *ui.Context, pal theme.Palette, act titleBarActions) 
 }
 
 func renderTitleBarControlBtn(
-	c *ui.Context,
-	key, label string,
+	key string,
+	labelFn func() string,
 	isMaximize, isClose bool,
-	pal theme.Palette,
-	keyFace, keyBorder, keyBottom ui.Color,
-	drawGlyph func(p *ui.Painter, r ui.Rect, col ui.Color),
+	darkSig *ui.Signal[bool],
+	maxSig *ui.Signal[bool],
+	drawGlyph func(p *ui.Painter, r ui.Rect, col s.Color, dark bool),
 	onClick func(),
 ) {
-	btn := ui.ButtonBase(c.Key(key)).
-		Size(32, 22).
-		Radius(6).
-		AlignItems(ui.Center).
-		Justify(ui.Center).
-		Cursor(ui.CursorPointer).
-		Tooltip(label).
-		Label(label).
-		Shrink(0)
+	hovered := ui.NewSignal(false)
+	var glyphEl ui.Element
+
+	hoverAttr := s.Hover(
+		s.Background(tbKeyFace),
+		s.BorderWidth(1, 1, 1.5, 1),
+		s.BorderColor(tbKeyBorder),
+	)
+	if isClose {
+		hoverAttr = s.Hover(
+			s.Background(s.Hex("#DC5A24")),
+			s.BorderWidth(1, 1, 1, 1),
+			s.BorderColor(s.Hex("#A73E12")),
+		)
+	}
+
+	btn := ui.ButtonBase().Key(key).
+		Style(
+			s.Width(32),
+			s.Height(22),
+			s.Radius(6),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Cursor(s.CursorPointer),
+			s.NoShrink(true),
+			hoverAttr,
+		).
+		Tooltip(labelFn).
+		Label(labelFn).
+		OnHover(func(in bool) {
+			hovered.Set(in)
+		}).
+		OnClick(func() {
+			if onClick != nil {
+				onClick()
+			}
+		})
+
 	if isMaximize {
 		btn.MaximizeButton()
 	}
 
-	hovered := btn.Hovered()
-	glyphCol := pal.Muted
-	if hovered {
-		if isClose {
-			btn.Background(ui.Hex("#DC5A24")).
-				BorderWidth(1, 1, 1, 1).
-				BorderColor(ui.Hex("#A73E12"))
-			glyphCol = ui.Hex("#FFFFFF")
-		} else {
-			btn.Background(keyFace).
-				BorderWidth(1, 1, 1.5, 1).
-				BorderColor(keyBorder)
-			_ = keyBottom
-			glyphCol = pal.Ink
-		}
-	}
-
 	btn.Children(func() {
-		ui.Box(c).Size(12, 12).Draw(func(painter *ui.Painter, r ui.Rect) {
-			if drawGlyph != nil {
-				drawGlyph(painter, r, glyphCol)
+		ui.Box().Ref(&glyphEl).Style(s.Width(12), s.Height(12)).Draw(func(painter *ui.Painter, r ui.Rect) {
+			if drawGlyph == nil {
+				return
 			}
+			dark := false
+			if darkSig != nil {
+				dark = darkSig.Peek()
+			}
+			pal := theme.For(dark)
+			glyphCol := pal.Muted
+			if hovered.Peek() {
+				if isClose {
+					glyphCol = s.Hex("#FFFFFF")
+				} else {
+					glyphCol = pal.Ink
+				}
+			}
+			drawGlyph(painter, r, glyphCol, dark)
 		})
 	})
-	if btn.Clicked() && onClick != nil {
-		onClick()
-	}
+
+	ui.Effect(func() {
+		_ = hovered.Get()
+		if darkSig != nil {
+			_ = darkSig.Get()
+		}
+		if maxSig != nil {
+			_ = maxSig.Get()
+		}
+		if glyphEl.Valid() {
+			glyphEl.Repaint()
+		}
+	})
 }

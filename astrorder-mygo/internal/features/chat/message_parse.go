@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 
 	"astrorder.dev/mygo/internal/api"
 	"astrorder.dev/mygo/internal/state"
@@ -311,7 +311,7 @@ func classifyFileChip(name, mediaType string) fileChipMeta {
 	}
 }
 
-func accentColorForFileChip(p theme.Palette, kind string) ui.Color {
+func accentColorForFileChip(p theme.Palette, kind string) style.Color {
 	switch kind {
 	case "video", "audio", "diagram":
 		return p.Violet
@@ -1834,8 +1834,8 @@ func extractJSONObjectsBalanced(raw string) []map[string]any {
 }
 
 var (
-	mindWriteCapRe = regexp.MustCompile(`(?i)^mind\.(?:identity\.set|realms\.upsert|entities\.(?:upsert|delete)|relations\.(?:upsert|delete)|memories\.(?:add|capture|delete)|principles\.(?:upsert|delete)|proposals\.(?:create|resolve|batch_resolve)|batch|assimilate|mirror|loops\.resolve|briefing\.publish|council|decisions\.(?:log|calibrate)|preflight\.(?:resolve|reconcile)|dream|reflex\.run|style\.samples\.(?:add|delete)|warroom)$`)
-	mindCLISubRe   = regexp.MustCompile(`(?i)\b(?:aoa|astrorder-agent)(?:\.exe)?\b[\s\S]*\b(?:mind\s+(?:identity|batch|capture|assimilate|council|dream|realms\s+upsert|entities\s+(?:upsert|delete)|relations\s+(?:upsert|delete)|memories\s+(?:add|capture|delete)|principles\s+(?:upsert|delete)|proposals\s+(?:create|resolve|batch-resolve|batch_resolve)|loops\s+resolve|briefing\s+publish|decisions\s+(?:log|calibrate)|preflight\s+(?:resolve|reconcile)|reflex\s+run|style(?:\s+samples?)?\s+(?:add|delete)|mirror[\s\S]*--save-as-memory|warroom[\s\S]*(?:--objective|-o))|(?:invoke|call)\s+mind\.[a-z0-9_.-]+)`)
+	mindWriteCapRe  = regexp.MustCompile(`(?i)^mind\.(?:identity\.set|realms\.upsert|entities\.(?:upsert|delete)|relations\.(?:upsert|delete)|memories\.(?:add|capture|delete)|principles\.(?:upsert|delete)|proposals\.(?:create|resolve|batch_resolve)|batch|assimilate|mirror|loops\.resolve|briefing\.publish|council|decisions\.(?:log|calibrate)|preflight\.(?:resolve|reconcile)|dream|reflex\.run|style\.samples\.(?:add|delete)|warroom)$`)
+	mindCLISubRe    = regexp.MustCompile(`(?i)\b(?:aoa|astrorder-agent)(?:\.exe)?\b[\s\S]*\b(?:mind\s+(?:identity|batch|capture|assimilate|council|dream|realms\s+upsert|entities\s+(?:upsert|delete)|relations\s+(?:upsert|delete)|memories\s+(?:add|capture|delete)|principles\s+(?:upsert|delete)|proposals\s+(?:create|resolve|batch-resolve|batch_resolve)|loops\s+resolve|briefing\s+publish|decisions\s+(?:log|calibrate)|preflight\s+(?:resolve|reconcile)|reflex\s+run|style(?:\s+samples?)?\s+(?:add|delete)|mirror[\s\S]*--save-as-memory|warroom[\s\S]*(?:--objective|-o))|(?:invoke|call)\s+mind\.[a-z0-9_.-]+)`)
 	mindHTTPWriteRe = regexp.MustCompile(`(?i)/api/v1/noosphere/`)
 )
 

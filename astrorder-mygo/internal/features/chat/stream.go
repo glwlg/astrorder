@@ -3,11 +3,12 @@ package chat
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
@@ -15,6 +16,24 @@ import (
 	"astrorder.dev/mygo/internal/state"
 	"astrorder.dev/mygo/internal/theme"
 )
+
+// streamRowModel is a stable pointer-keyed reactive handle for one row in ui.List.
+// Keeping pointer identity stable across 60Hz streaming deltas prevents ui.List from
+// remounting rows so markdown.Stream reveals tokens smoothly in place.
+type streamRowModel struct {
+	key        string
+	kind       streamRowKind
+	rowSig     *ui.Signal[*streamRow]
+	textSig    *ui.Signal[string]
+	doneSig    *ui.Signal[bool]
+	userMDSig  *ui.Signal[string]
+	metaDigest string
+}
+
+type streamLaneMode struct {
+	sessionKey string
+	mode       uint8 // 0 = empty, 1 = loading skeleton, 2 = virtual list
+}
 
 var chatFollowAnimation = &ui.Animation{
 	Duration: 180 * time.Millisecond,
@@ -349,13 +368,6 @@ func (v *View) shouldRenderQuickConfirmBar(snap *viewSnapshot, msgID, text strin
 	}
 	// First encounter with an online client: let renderQuickConfirmBar launch the async probe once.
 	return true
-}
-
-func (v *View) streamRowKey(i int) any {
-	if i >= 0 && i < len(v.cachedRows) {
-		return v.cachedRows[i].keyAny
-	}
-	return i
 }
 
 func formatMessageDateDivider(iso string) string {
@@ -837,176 +849,527 @@ func messageToProcessStep(m api.Message, allowRunning bool) state.ProcessStep {
 	return step
 }
 
-func (v *View) renderStream(c *ui.Context, p theme.Palette, snap *viewSnapshot, rows []streamRow, availW, readingW, padLeft, padRight float32) {
-	// Smooth follow-bottom with zero bouncy overshoot (pure EaseOut curve).
-	if v.listState.Key == nil {
-		v.listState.Key = v.streamRowKey
+func streamRowMetaDigest(snap *viewSnapshot, row *streamRow, parsed *cachedParsedRow, isStreaming bool) string {
+	var b strings.Builder
+	b.Grow(96)
+	b.WriteString(strconv.Itoa(int(row.kind)))
+	b.WriteByte('|')
+	b.WriteString(row.dateDivider)
+	b.WriteByte('|')
+	b.WriteString(row.timelineID)
+	b.WriteByte('|')
+	b.WriteString(strconv.Itoa(len(row.steps)))
+	for _, st := range row.steps {
+		b.WriteByte(',')
+		b.WriteString(st.ID)
+		b.WriteByte(':')
+		b.WriteString(st.Status)
+		b.WriteByte(':')
+		b.WriteString(strconv.Itoa(len(st.Detail)))
 	}
-	v.listState.FollowEnd = true
-	v.listState.FollowAnimation = chatFollowAnimation
+	b.WriteByte('|')
+	b.WriteString(row.msg.ID)
+	b.WriteByte('|')
+	b.WriteString(row.msg.Model)
+	b.WriteByte('|')
+	b.WriteString(row.msg.Error)
+	b.WriteByte('|')
+	b.WriteString(row.msg.Delivery)
+	b.WriteByte('|')
+	b.WriteString(strconv.Itoa(len(row.msg.Questions)))
+	b.WriteByte('|')
+	b.WriteString(strconv.Itoa(len(row.msg.Attachments)))
+	b.WriteByte('|')
+	b.WriteString(row.approval.ID)
+	b.WriteByte(':')
+	b.WriteString(row.approval.State)
+	b.WriteByte('|')
+	if isStreaming {
+		b.WriteByte('1')
+	} else {
+		b.WriteByte('0')
+	}
+	if row.hasAssistantReplied {
+		b.WriteByte('r')
+	}
+	if row.isAgentAccepted {
+		b.WriteByte('a')
+	}
+	if row.isLastUser {
+		b.WriteByte('u')
+	}
+	if row.isFinalReply {
+		b.WriteByte('f')
+	}
+	if row.showAuthorMark {
+		b.WriteByte('m')
+	}
+	if row.inlineMeta {
+		b.WriteByte('i')
+	}
+	if row.isLatest {
+		b.WriteByte('l')
+	}
+	if row.continuedAsyncInput {
+		b.WriteByte('c')
+	}
+	if row.noosphereReceipt != nil {
+		b.WriteByte('n')
+	}
+	if parsed != nil {
+		b.WriteByte('|')
+		b.WriteString(strconv.Itoa(len(parsed.asstInlineImgs)))
+		b.WriteByte(',')
+		b.WriteString(strconv.Itoa(len(parsed.asstSafeAttImgs)))
+		b.WriteByte(',')
+		b.WriteString(strconv.Itoa(len(parsed.asstFileChips)))
+		b.WriteByte(',')
+		b.WriteString(strconv.Itoa(len(parsed.parsed.CodeComments)))
+		b.WriteByte(',')
+		b.WriteString(strconv.Itoa(len(parsed.parsed.Visualizations)))
+		if parsed.parsed.IsInterrupted {
+			b.WriteByte('I')
+		}
+		if parsed.parsed.IsModelNotice {
+			b.WriteByte('M')
+		}
+		if parsed.parsed.IsCompaction {
+			b.WriteByte('C')
+		}
+		if parsed.userNeedsMD {
+			b.WriteByte('U')
+		}
+		if parsed.parsed.IsLongFoldable {
+			b.WriteByte('L')
+		}
+	}
+	if !isStreaming && row.kind == rowAssistant {
+		b.WriteByte('|')
+		b.WriteString(strconv.Itoa(len(row.msg.Text)))
+		b.WriteByte(':')
+		b.WriteString(strconv.Itoa(len(row.msg.Content)))
+	}
+	if row.kind == rowUser || row.kind == rowCompaction || row.kind == rowHandoff || row.kind == rowSystem {
+		b.WriteByte('|')
+		b.WriteString(row.msg.Text)
+		b.WriteByte('|')
+		b.WriteString(row.msg.Content)
+	}
+	if row.kind == rowLoadMore {
+		b.WriteByte('|')
+		b.WriteString(snap.NextCursor)
+	}
+	return b.String()
+}
 
-	now := c.Now()
-	if now.IsZero() {
-		now = time.Now()
+// syncStreamRowModels updates keyed reactive row models in place so ui.List never
+// remounts existing rows during 60Hz message.delta streaming.
+func (v *View) syncStreamRowModels(snap *viewSnapshot, rows []streamRow) {
+	if v.rowModels == nil {
+		v.rowModels = make(map[string]*streamRowModel, len(rows))
 	}
-	if v.minimapHighlightID != "" && !now.Before(v.minimapHighlightUntil) {
-		v.minimapHighlightID = ""
-	}
-	// Commit previous layout pass's visible row span (zero ListState.Visible() double-rebuilds).
-	if v.minimapLayoutFirst <= v.minimapLayoutLast && v.minimapLayoutLast < len(rows) {
-		v.minimapVisFirst = v.minimapLayoutFirst
-		v.minimapVisLast = v.minimapLayoutLast
-	}
-	v.minimapLayoutFirst = len(rows)
-	v.minimapLayoutLast = -1
+	models := make([]*streamRowModel, 0, len(rows))
+	alive := make(map[string]bool, len(rows))
 
-	paginationChecked := v.streamPaginationCheckedKey == snap.SessionKey
-	fitsViewport := v.listScrollState.MaxY <= 1
-	atEnd := !paginationChecked || v.listScrollToEndPend || fitsViewport || v.listScrollState.Y >= v.listScrollState.MaxY-2
+	for i := range rows {
+		r := rows[i]
+		alive[r.key] = true
+		m, exists := v.rowModels[r.key]
+		if !exists || m.kind != r.kind {
+			rCopy := r
+			isStreaming := r.kind == rowAssistant && snap.StreamingIDs[r.msg.ID]
+			var asstText, userMD string
+			var cached *cachedParsedRow
+			if r.kind == rowAssistant {
+				cached = v.resolveAssistantRowParsed(snap, &rCopy)
+				asstText = cached.parsed.CleanText
+			} else if r.kind == rowUser {
+				cached = v.resolveUserRowParsed(snap, &rCopy)
+				userMD = cached.userMDText
+			}
+			m = &streamRowModel{
+				key:        r.key,
+				kind:       r.kind,
+				rowSig:     ui.NewSignalFunc(&rCopy, func(a, b *streamRow) bool { return false }).OwnedWrite(),
+				textSig:    ui.NewSignal(asstText).OwnedWrite(),
+				doneSig:    ui.NewSignal(!isStreaming).OwnedWrite(),
+				userMDSig:  ui.NewSignal(userMD).OwnedWrite(),
+				metaDigest: streamRowMetaDigest(snap, &rCopy, cached, isStreaming),
+			}
+			v.rowModels[r.key] = m
+		} else {
+			rCopy := r
+			isStreaming := r.kind == rowAssistant && snap.StreamingIDs[r.msg.ID]
+			var cached *cachedParsedRow
+			if r.kind == rowAssistant {
+				cached = v.resolveAssistantRowParsed(snap, &rCopy)
+				m.textSig.Set(cached.parsed.CleanText)
+				m.doneSig.Set(!isStreaming)
+			} else if r.kind == rowUser {
+				cached = v.resolveUserRowParsed(snap, &rCopy)
+				m.userMDSig.Set(cached.userMDText)
+			}
+			digest := streamRowMetaDigest(snap, &rCopy, cached, isStreaming)
+			if digest != m.metaDigest {
+				m.metaDigest = digest
+				m.rowSig.Set(&rCopy)
+			}
+		}
+		models = append(models, m)
+	}
 
-	streamHost := ui.Box(c).Grow(1).WidthPercent(100).MinHeight(0).Clip()
+	if len(v.rowModels) > len(alive)+32 {
+		for k := range v.rowModels {
+			if !alive[k] {
+				delete(v.rowModels, k)
+			}
+		}
+	}
+	v.streamRowsSig.Set(models)
+}
+
+func (v *View) isStreamAtEnd(list *ui.ListElement[*streamRowModel, string]) bool {
+	if list != nil && list.Valid() && list.AtEnd() {
+		return true
+	}
+	if v.listScrollState == nil {
+		return true
+	}
+	maxY := v.listScrollState.MaxY()
+	y := v.listScrollState.Y()
+	if maxY <= 1 {
+		return true
+	}
+	return v.listScrollToEndPend || y >= maxY-2
+}
+
+func (v *View) renderStreamLane(c *ui.Context) {
+	// 1. Sticky in-session search bar (Ctrl+F / TranscriptFindBar, CHAT-P1-18)
+	v.renderTranscriptFindBarHost(c)
+
+	// 2. Centered top status banners above transcript: SessionRuntimeBar, SessionWorktreeBanner,
+	//    and lazy HandoffSummaryCard (CHAT-P1-20 & CHAT-P1-21)
+	ui.Dynamic(func() {
+		_ = v.store.ActiveSessionSig().Get()
+		_ = v.store.SessionsSig().Get()
+		_ = v.store.TasksSig().Get()
+		_ = v.store.MessagesSig().Get()
+		_ = v.store.SidecarSig().Get()
+		_ = v.store.SidebarSig().Get()
+		_ = v.store.NoosphereSig().Get()
+		dark := v.store.DarkSig().Get()
+		v.streamRev.Track()
+		v.localRev.Track()
+		snap := v.snapshotPtr()
+		if !snap.HasSession || snap.ChatHomeActive {
+			return
+		}
+		lay := v.layoutMetrics(c, snap)
+		p := theme.For(dark)
+		padLeft := lay.StreamGutter/2 + lay.OptPadLeft
+		padRight := lay.StreamGutter/2 + lay.StreamPadRight
+		ui.Row().Key("chat-stream-top-banners").
+			Style(style.Width(style.Percent(100)), style.Justify(style.Center), style.Padding(4, padRight, 0, padLeft), style.NoShrink(true)).
+			Children(func() {
+				ui.Column().Style(style.Width(style.Percent(100)), style.MaxWidth(theme.MaxReadingWidth), style.Gap(6)).Children(func() {
+					v.renderSessionRuntimeBar(p, snap)
+					v.renderSessionWorktreeBanner(p, snap)
+					v.renderTopHandoffSummaryBanner(p, snap)
+				})
+			})
+	})
+
+	streamHost := ui.Box().Style(style.Grow(1), style.Width(style.Percent(100)), style.MinHeight(0), style.Overflow(style.Clip))
 	streamHost.Children(func() {
-		if len(rows) == 0 {
-			// Show Braun loading skeleton while transcript is still initializing or loading —
-			// NEVER flash the empty-session welcome starter buttons before messages arrive!
+		modeMemo := ui.NewMemo(func() streamLaneMode {
+			sessKey := v.store.ActiveSessionKeySig().Get()
+			_ = v.store.MessagesSig().Get()
+			_ = v.store.ActiveSessionSig().Get()
+			_ = v.store.ConnectionSig().Get()
+			models := v.streamRowsSig.Get()
+			if len(models) > 0 {
+				return streamLaneMode{sessionKey: sessKey, mode: 2}
+			}
+			snap := v.snapshotPtr()
 			isLoadingInitial := snap.MessagesLoading ||
 				(snap.HasSession && !snap.MessagesLoaded && v.client != nil) ||
 				(!snap.HasSession && !snap.Connected && v.client != nil)
 			if isLoadingInitial {
-				v.renderLoadingSkeleton(c, p, snap, readingW, padLeft, padRight)
-				return
+				return streamLaneMode{sessionKey: sessKey, mode: 1}
 			}
-			v.renderEmptyState(c, p, snap, readingW, padLeft, padRight)
-			return
-		}
+			return streamLaneMode{sessionKey: sessKey, mode: 0}
+		})
 
-		// Wrap list in Selectable() so markdown.Options{ShareSelection: true} allows cross-block copy!
-		// TrackScroll exposes scroll offset without setting ListState.s.read (preventing double-rebuilds).
-		v.streamPaginationCheckedKey = snap.SessionKey
-		listCtx := c
-		if v.listUIKey != "" {
-			listCtx = c.Key(v.listUIKey)
-		}
-		rowPadLeft := padLeft
-		rowPadRight := padRight
-		boundReadingCol := false
-		list := ui.List(listCtx, &v.listState, len(rows), func(i int) {
-			if i < v.minimapLayoutFirst {
-				v.minimapLayoutFirst = i
-			}
-			if i > v.minimapLayoutLast {
-				v.minimapLayoutLast = i
-			}
-			r := &rows[i]
-			ui.Row(c).
-				WidthPercent(100).
-				Justify(ui.Center).
-				Padding(0, rowPadRight, 0, rowPadLeft).
-				Children(func() {
-					col := ui.Column(c).WidthPercent(100).MaxWidth(theme.MaxReadingWidth)
-					if !boundReadingCol {
-						col.Bind(&v.readingColHandle)
-						boundReadingCol = true
-					}
-					col.Children(func() {
-						if r.dateDivider != "" {
-							v.renderDateDivider(c, p, r.dateDivider)
-						}
-						switch r.kind {
-						case rowLoadMore:
-							// Auto-load older messages only after initial session layout, when the
-							// user scrolls up near the top (or a short transcript fits the viewport).
-							if paginationChecked && snap.NextCursor != "" && (!atEnd || fitsViewport) {
-								v.metaMu.RLock()
-								loading := v.loadingOlder
-								lastCur := v.loadingOlderCursor
-								v.metaMu.RUnlock()
-								if !loading && lastCur != snap.NextCursor {
-									v.loadOlderMessages(snap)
-								}
-							}
-							v.renderLoadMoreRow(c, p, snap)
-						case rowUser:
-							v.renderUserMessage(c, p, snap, r, readingW)
-						case rowAssistant:
-							v.renderAssistantTurn(c, p, snap, r)
-						case rowProcessOnly:
-							v.renderProcessTimeline(c, p, snap, r.timelineID, r.steps, &r.tlMeta)
-						case rowApproval:
-							v.renderApprovalCard(c, p, snap, r.approval)
-						case rowCompaction:
-							v.renderCompactionDivider(c, p, r.msg)
-						case rowHandoff:
-							v.renderHandoffSummaryCard(c, p, r.msg)
-						case rowSystem:
-							v.renderSystemNoticeRow(c, p, r.msg)
-						case rowPriorDivider:
-							v.renderNoospherePriorDivider(c, p, r.priorTitle, r.priorAgent)
-						}
-					})
+		ui.DynamicOn(modeMemo.Get, func(m streamLaneMode) {
+			switch m.mode {
+			case 1:
+				ui.Dynamic(func() {
+					_ = v.store.ActiveSessionSig().Get()
+					_ = v.store.ConnectionSig().Get()
+					_ = v.store.SidecarSig().Get()
+					_ = v.store.SidebarSig().Get()
+					_ = v.store.DarkSig().Get()
+					snap := v.snapshotPtr()
+					lay := v.layoutMetrics(c, snap)
+					p := theme.For(snap.Dark)
+					v.renderLoadingSkeleton(p, snap, lay.StreamReadingW, lay.StreamGutter/2+lay.OptPadLeft, lay.StreamGutter/2+lay.StreamPadRight)
 				})
-		}).TrackScroll(&v.listScrollState).Fill().Padding(16, 0, 24, 0).Gap(18).Selectable()
-		_ = list
-
-		// Floating "↓ 回到底部" capsule when user scrolls away from bottom.
-		if !atEnd {
-			ui.Row(c).
-				Absolute().
-				Left(padLeft).
-				Right(padRight).
-				Bottom(12).
-				Justify(ui.Center).
-				PassThrough().
-				Children(func() {
-					pill := ui.Row(c).
-						Height(32).
-						Padding(0, 13).
-						Gap(6).
-						AlignItems(ui.Center).
-						Radius(99).
-						Background(p.CardBg).
-						Border(1, p.BorderStrong).
-						Shadow(0, 4, 14, 0, ui.RGBA(0, 0, 0, 0.16)).
-						Cursor(ui.CursorPointer).
-						Cache()
-					if pill.Hovered() {
-						pill.Background(p.CardHover)
-					}
-					pill.Children(func() {
-						svgIcon(c, "arrow-down", 14, p.Orange)
-						ui.Text(c, "回到底部").FontSize(12).FontWeight(650).TextColor(p.Ink).SingleLine()
-					})
-					if pill.Clicked() {
-						v.listScrollToEndPend = true
-						v.listState.ScrollToEnd()
-					}
+			case 0:
+				ui.Dynamic(func() {
+					_ = v.store.ActiveSessionSig().Get()
+					_ = v.store.SidecarSig().Get()
+					_ = v.store.SidebarSig().Get()
+					_ = v.store.DarkSig().Get()
+					snap := v.snapshotPtr()
+					lay := v.layoutMetrics(c, snap)
+					p := theme.For(snap.Dark)
+					v.renderEmptyState(p, snap, lay.StreamReadingW, lay.StreamGutter/2+lay.OptPadLeft, lay.StreamGutter/2+lay.StreamPadRight)
 				})
-		}
-		// Right-side message quick-jump rail ("星轨时间轴", 1:1 TurnMinimap.tsx).
-		v.renderTurnMinimap(c, p, snap, rows, availW, atEnd, now)
+			default:
+				v.renderStreamList(c, m.sessionKey)
+			}
+		})
 	})
 }
 
-func (v *View) renderLoadMoreRow(c *ui.Context, p theme.Palette, snap *viewSnapshot) {
+func (v *View) renderStreamList(c *ui.Context, sessionKey string) {
+	v.streamPaginationCheckedKey = sessionKey
+
+	// Virtualized message list with FollowEnd + smooth EaseOut glide + ShareSelection CopyData.
+	list := ui.List(v.streamRowsSig, func(rm *streamRowModel) string { return rm.key }, func(rm *streamRowModel, r ui.ListRow) {
+		v.renderStreamRowModel(c, rm, r)
+	}).
+		FollowEnd().
+		FollowAnimation(*chatFollowAnimation).
+		KeepOffset(false).
+		Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16, 0, 24, 0), style.Gap(18))
+
+	list.TrackScroll(v.listScrollState)
+	list.Selectable().CopyData(markdown.CopyData)
+	v.listEl = list
+
+	// Auto-load older messages when the user scrolls near the top after initial layout.
+	type paginationProbe struct {
+		y      float32
+		maxY   float32
+		listH  float32
+		rowCnt int
+	}
+	ui.Watch(func() paginationProbe {
+		sz := list.Size().Get()
+		var y, maxY float32
+		if v.listScrollState != nil {
+			y = v.listScrollState.Y()
+			maxY = v.listScrollState.MaxY()
+		}
+		return paginationProbe{
+			y:      y,
+			maxY:   maxY,
+			listH:  sz.Height,
+			rowCnt: len(v.streamRowsSig.Get()),
+		}
+	}, func(p, _ paginationProbe) {
+		// Wait until ui.List has completed its initial layout pass so FollowEnd can settle first.
+		if p.listH <= 1 || p.rowCnt == 0 {
+			return
+		}
+		first, last := list.Visible()
+		if last <= first {
+			return
+		}
+		snap := v.snapshotPtr()
+		if snap.NextCursor == "" || v.streamPaginationCheckedKey != snap.SessionKey {
+			return
+		}
+		fitsViewport := p.maxY <= 1 && first == 0
+		scrolledNearTop := p.maxY > 1 && p.y <= 40 && first <= 1 && !v.isStreamAtEnd(list)
+		if fitsViewport || scrolledNearTop {
+			v.metaMu.RLock()
+			loading := v.loadingOlder
+			lastCur := v.loadingOlderCursor
+			v.metaMu.RUnlock()
+			if !loading && lastCur != snap.NextCursor {
+				v.loadOlderMessages(snap)
+			}
+		}
+	})
+
+	// Floating "↓ 回到底部" capsule when user scrolls away from bottom.
+	ui.Show(func() bool {
+		return !v.isStreamAtEnd(list)
+	}, func() {
+		ui.Dynamic(func() {
+			_ = v.store.DarkSig().Get()
+			_ = v.store.SidecarSig().Get()
+			_ = v.store.SidebarSig().Get()
+			snap := v.snapshotPtr()
+			lay := v.layoutMetrics(c, snap)
+			p := theme.For(snap.Dark)
+			padLeft := lay.StreamGutter/2 + lay.OptPadLeft
+			padRight := lay.StreamGutter/2 + lay.StreamPadRight
+			ui.Row().
+				Style(style.Position(style.Absolute), style.Left(padLeft), style.Right(padRight), style.Bottom(12), style.Justify(style.Center)).
+				PassThrough(true).
+				Children(func() {
+					pill := ui.Row().
+						Style(
+							style.Height(32),
+							style.Padding(0, 13),
+							style.Gap(6),
+							style.Align(style.Center),
+							style.Radius(99),
+							style.Background(p.CardBg),
+							style.BorderWidth(1),
+							style.BorderColor(p.BorderStrong),
+							style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 14, Spread: 0, Color: style.RGBA(0, 0, 0, 0.16)}),
+							style.Hover(style.Background(p.CardHover)),
+							style.Cursor(style.CursorPointer),
+						).
+						Cache()
+					pill.Children(func() {
+						svgIcon("arrow-down", 14, p.Orange)
+						ui.Text("回到底部").Style(style.FontSize(12), style.FontWeight(650), style.TextColor(p.Ink), style.SingleLine(true))
+					})
+					pill.OnClick(func() {
+						v.listScrollToEndPend = true
+						list.ScrollToEnd()
+						v.streamRev.Bump()
+					})
+				})
+		})
+	})
+
+	// Right-side message quick-jump rail ("星轨时间轴", 1:1 TurnMinimap.tsx).
+	v.renderTurnMinimapHost(c, list)
+}
+
+func (v *View) renderStreamRowModel(c *ui.Context, rm *streamRowModel, _ ui.ListRow) {
+	ui.Row().
+		Style(
+			style.Width(style.Percent(100)),
+			style.Justify(style.Center),
+			style.Dynamic(func() style.Attr {
+				_ = v.store.SidecarSig().Get()
+				_ = v.store.SidebarSig().Get()
+				_ = v.store.CollabSig().Get()
+				v.changesRev.Track()
+				lay := v.layoutMetrics(c, v.snapshotPtr())
+				return style.Padding(0, lay.StreamGutter/2+lay.StreamPadRight, 0, lay.StreamGutter/2+lay.OptPadLeft)
+			}),
+		).
+		Children(func() {
+			col := ui.Column().Style(style.Width(style.Percent(100)), style.MaxWidth(theme.MaxReadingWidth))
+			if !v.readingColEl.Valid() {
+				col.Ref(&v.readingColEl)
+			}
+			col.Children(func() {
+				// Optional date divider
+				ui.Dynamic(func() {
+					row := rm.rowSig.Get()
+					if row == nil || row.dateDivider == "" {
+						return
+					}
+					p := theme.For(v.store.DarkSig().Get())
+					v.renderDateDivider(p, row.dateDivider)
+				})
+
+				// Optional TranscriptFindBar match highlight pill & matched snippet (CHAT-P1-18)
+				ui.Dynamic(func() {
+					_ = v.findQuerySig.Get()
+					v.streamRev.Track()
+					if !v.findOpen {
+						return
+					}
+					snap := v.snapshotPtr()
+					cnt, isActive, ord, snippet := v.rowFindHighlightInfo(snap, rm.key)
+					if cnt == 0 {
+						return
+					}
+					p := theme.For(snap.Dark)
+					bg := p.AmberSoft
+					bd := p.Amber.Alpha(0.55)
+					fg := p.Amber
+					badge := fmt.Sprintf("搜索命中 %d 处", cnt)
+					if isActive {
+						bg = p.OrangeSoft
+						bd = p.Orange
+						fg = p.Orange
+						badge = fmt.Sprintf("当前命中 #%d", ord)
+					}
+					ui.Row().Key("find-hit-bar-"+rm.key).
+						Style(style.Width(style.Percent(100)), style.Padding(4, 9), style.Margin(0, 0, 4, 0), style.Gap(7), style.Align(style.Center), style.Radius(7), style.Background(bg), style.BorderWidth(1), style.BorderColor(bd)).
+						Children(func() {
+							svgIcon("search", 11.5, fg)
+							ui.Text(badge).Style(style.Font("monospace"), style.FontSize(10.5), style.FontWeight(700), style.TextColor(fg), style.SingleLine(true), style.NoShrink(true))
+							if snippet != "" {
+								ui.Text(snippet).Style(style.FontSize(11), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+							}
+						})
+				})
+
+				switch rm.kind {
+				case rowAssistant:
+					v.renderAssistantTurnModel(c, rm)
+				case rowUser:
+					v.renderUserMessageModel(c, rm)
+				default:
+					ui.Dynamic(func() {
+						row := rm.rowSig.Get()
+						if row == nil {
+							return
+						}
+						_ = v.store.DarkSig().Get()
+						_ = v.store.ApprovalsSig().Get()
+						v.streamRev.Track()
+						v.localRev.Track()
+						snap := v.snapshotPtr()
+						p := theme.For(snap.Dark)
+						switch row.kind {
+						case rowLoadMore:
+							v.renderLoadMoreRow(p, snap)
+						case rowProcessOnly:
+							v.renderProcessTimeline(p, snap, row.timelineID, row.steps, &row.tlMeta)
+						case rowApproval:
+							v.renderApprovalCard(p, snap, row.approval)
+						case rowCompaction:
+							v.renderCompactionDivider(p, row.msg)
+						case rowHandoff:
+							v.renderHandoffSummaryCard(p, row.msg)
+						case rowSystem:
+							v.renderSystemNoticeRow(p, row.msg)
+						case rowPriorDivider:
+							v.renderNoospherePriorDivider(p, row.priorTitle, row.priorAgent)
+						}
+					})
+				}
+			})
+		})
+}
+
+func (v *View) renderLoadMoreRow(p theme.Palette, snap *viewSnapshot) {
 	v.metaMu.RLock()
 	loading := v.loadingOlder
 	v.metaMu.RUnlock()
-	ui.Row(c).WidthPercent(100).Justify(ui.Center).Padding(4, 0).Children(func() {
-		btn := theme.Keycap(c, p, false, 28, func() {
+	ui.Row().Style(style.Width(style.Percent(100)), style.Justify(style.Center), style.Padding(4, 0)).Children(func() {
+		btn := theme.Keycap(p, false, 28, func() {
 			if loading {
-				theme.LiveSpinner(c, p, 12)
-				ui.Text(c, "正在加载更早消息…").FontSize(12).TextColor(p.Muted).SingleLine()
+				theme.LiveSpinner(p, 12)
+				ui.Text("正在加载更早消息…").Style(style.FontSize(12), style.TextColor(p.Muted), style.SingleLine(true))
 			} else {
-				svgIcon(c, "chevron-up", 13, p.Muted)
-				ui.Text(c, "加载更早消息").FontSize(12).TextColor(p.Muted).SingleLine()
+				svgIcon("chevron-up", 13, p.Muted)
+				ui.Text("加载更早消息").Style(style.FontSize(12), style.TextColor(p.Muted), style.SingleLine(true))
 			}
 		})
-		if btn.Clicked() && !loading {
+		btn.OnClick(func() {
+			if loading {
+				return
+			}
 			v.metaMu.Lock()
 			v.loadingOlderCursor = ""
 			v.metaMu.Unlock()
 			v.loadOlderMessages(snap)
-		}
+			v.streamRev.Bump()
+		})
 	})
 }
 
@@ -1017,17 +1380,34 @@ func userTextNeedsMarkdown(s string) bool {
 		strings.Contains(strings.ToLower(s), "file://")
 }
 
-func (v *View) renderUserMessage(c *ui.Context, p theme.Palette, snap *viewSnapshot, row *streamRow, readingW float32) {
+func (v *View) renderUserMessageModel(c *ui.Context, rm *streamRowModel) {
+	ui.Dynamic(func() {
+		row := rm.rowSig.Get()
+		if row == nil {
+			return
+		}
+		_ = v.store.DarkSig().Get()
+		v.streamRev.Track()
+		v.localRev.Track()
+		highlightID := v.minimapHighlightSig.Get()
+		snap := v.snapshotPtr()
+		lay := v.layoutMetrics(c, snap)
+		p := theme.For(snap.Dark)
+		v.renderUserMessage(p, snap, row, lay.StreamReadingW, highlightID)
+	})
+}
+
+func (v *View) renderUserMessage(p theme.Palette, snap *viewSnapshot, row *streamRow, readingW float32, highlightID string) {
 	msg := &row.msg
 	cached := v.resolveUserRowParsed(snap, row)
 	parsed := &cached.parsed
 
 	if parsed.IsCompaction {
-		v.renderCompactionDivider(c, p, *msg)
+		v.renderCompactionDivider(p, *msg)
 		return
 	}
 	if parsed.IsModelNotice {
-		v.renderCollapsibleNoticePill(c, p, "model:"+msg.ID, "模型已切换", parsed.CleanText, "sliders", p.Muted)
+		v.renderCollapsibleNoticePill(p, "model:"+msg.ID, "模型已切换", parsed.CleanText, "sliders", p.Muted)
 		return
 	}
 
@@ -1047,130 +1427,127 @@ func (v *View) renderUserMessage(c *ui.Context, p theme.Palette, snap *viewSnaps
 		longOpen = v.expandedLongMsgs[longKey]
 	}
 
-	ui.Column(c.Key(cached.uiKey)).WidthPercent(100).AlignItems(ui.End).Gap(5).Children(func() {
+	ui.Column().Key(cached.uiKey).Style(style.Width(style.Percent(100)), style.Align(style.End), style.Gap(5)).Children(func() {
 		if hasBubbleContent {
-			jumpHighlight := v.minimapHighlightID != "" && v.minimapHighlightID == msg.ID
-			bubble := ui.Column(c).
-				MaxWidth(maxBubbleW).
-				Padding(11, 15).
-				Gap(8).
-				Radius(14, 14, 5, 14).
-				Background(p.UserBubbleBg).
-				Border(1, p.UserBubbleBorder)
-			if jumpHighlight {
-				bubble.Border(2, p.Blue).Shadow(0, 0, 0, 3, p.Blue.Alpha(0.28))
+			jumpHighlight := highlightID != "" && highlightID == msg.ID
+			bubbleAttrs := []style.Attr{
+				style.MaxWidth(maxBubbleW),
+				style.Padding(11, 15),
+				style.Gap(8),
+				style.Background(p.UserBubbleBg),
+				style.BorderWidth(1),
+				style.BorderColor(p.UserBubbleBorder),
+				style.Radius(14, 14, 5, 14),
 			}
+			if jumpHighlight {
+				bubbleAttrs = append(bubbleAttrs,
+					style.BorderWidth(2),
+					style.BorderColor(p.Blue),
+					style.Shadow(style.BoxShadow{X: 0, Y: 0, Blur: 0, Spread: 3, Color: p.Blue.Alpha(0.28)}),
+				)
+			}
+			bubble := ui.Column().Style(bubbleAttrs...)
 			bubble.Children(func() {
-					// 1. Optional skill badges stripped from prompt wrapper
-					if len(parsed.SkillBadges) > 0 {
-						ui.Row(c).Wrap().Gap(5).Children(func() {
-							for _, sk := range parsed.SkillBadges {
-								ui.Row(c).Padding(2, 7).Gap(4).AlignItems(ui.Center).Radius(6).Background(p.OrangeSoft).Children(func() {
-									svgIcon(c, "sparkles", 11, p.Orange)
-									ui.Text(c, sk).FontSize(11).FontWeight(600).TextColor(p.Orange).SingleLine()
-								})
+				// 1. Optional skill badges stripped from prompt wrapper
+				if len(parsed.SkillBadges) > 0 {
+					ui.Row().Style(style.Wrap(true), style.Gap(5)).Children(func() {
+						for _, sk := range parsed.SkillBadges {
+							ui.Row().Style(style.Padding(2, 7), style.Gap(4), style.Align(style.Center), style.Radius(6), style.Background(p.OrangeSoft)).Children(func() {
+								svgIcon("sparkles", 11, p.Orange)
+								ui.Text(sk).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(p.Orange), style.SingleLine(true))
+							})
+						}
+					})
+				}
+
+				// 2. Optional quoted reply block ([Quoted ...])
+				if parsed.Quoted != nil {
+					ui.Column().
+						Style(style.Width(style.Percent(100)), style.Padding(6, 10), style.Gap(3), style.Radius(7), style.Background(p.CardBg), style.BorderColor(p.QuoteBar), style.BorderWidth(0, 0, 0, 3)).
+						Children(func() {
+							if parsed.Quoted.Header != "" {
+								ui.Text("引用 · "+parsed.Quoted.Header).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(p.Muted), style.SingleLine(true), style.Ellipsis("…"))
+							}
+							if parsed.Quoted.Body != "" {
+								ui.Text(parsed.Quoted.Body).Style(style.FontSize(12), style.LineHeight(1.45), style.TextColor(p.Muted))
 							}
 						})
-					}
+				}
 
-					// 2. Optional quoted reply block ([Quoted ...])
-					if parsed.Quoted != nil {
-						ui.Column(c).
-							WidthPercent(100).
-							Padding(6, 10).
-							Gap(3).
-							Radius(7).
-							Background(p.CardBg).
-							BorderWidth(0, 0, 0, 3).
-							BorderColor(p.QuoteBar).
-							Children(func() {
-								if parsed.Quoted.Header != "" {
-									ui.Text(c, "引用 · "+parsed.Quoted.Header).FontSize(11).FontWeight(600).TextColor(p.Muted).SingleLine().Ellipsis("…")
-								}
-								if parsed.Quoted.Body != "" {
-									ui.Text(c, parsed.Quoted.Body).FontSize(12).LineHeight(1.45).TextColor(p.Muted).Wrap()
-								}
-							})
-					}
+				// 3. Inside-bubble image thumbnails (clickable -> Lightbox gallery)
+				if hasSafeImages {
+					v.renderBubbleImageThumbnails(p, *snap, msg.ID, msg.Attachments, parsed.ExtractedImages)
+				}
 
-					// 3. Inside-bubble image thumbnails (clickable -> Lightbox gallery)
-					if hasSafeImages {
-						v.renderBubbleImageThumbnails(c, p, *snap, msg.ID, msg.Attachments, parsed.ExtractedImages)
-					}
-
-					// 4. Clean user request text (with long-message folding parity)
-					if parsed.CleanText != "" {
-						if parsed.IsLongFoldable {
-							if !longOpen {
-								ui.Text(c, parsed.LongPreview+"…").
-									FontSize(14).
-									LineHeight(1.62).
-									TextColor(p.Ink).
-									Wrap().
-									Selectable()
-							} else {
-								if cached.userNeedsMD {
-									markdown.View(c, cached.userMDText, &v.mdOpts)
-								} else {
-									ui.Text(c, parsed.CleanText).
-										FontSize(14).
-										LineHeight(1.62).
-										TextColor(p.Ink).
-										Wrap().
-										Selectable()
-								}
-							}
-							toggle := ui.Row(c).Padding(2, 6).Gap(6).AlignItems(ui.Center).Radius(6).Cursor(ui.CursorPointer)
-							if toggle.Hovered() {
-								toggle.Background(p.CardHover)
-							}
-							toggle.Children(func() {
-								lbl := "展开全文"
-								chev := "chevron-down"
-								if longOpen {
-									lbl = "收起长消息"
-									chev = "chevron-up"
-								}
-								svgIcon(c, chev, 12, p.Muted)
-								ui.Text(c, lbl).FontSize(11.5).FontWeight(600).TextColor(p.Muted).SingleLine()
-								ui.Text(c, fmt.Sprintf("%d 字符", parsed.LongRuneCount)).Font("monospace").FontSize(11).TextColor(p.Subtle).SingleLine()
-							})
-							if toggle.Clicked() {
-								v.expandedLongMsgs[longKey] = !longOpen
-							}
-						} else if cached.userNeedsMD {
-							markdown.View(c, cached.userMDText, &v.mdOpts)
-						} else {
-							ui.Text(c, parsed.CleanText).
-								FontSize(14).
-								LineHeight(1.65).
-								TextColor(p.Ink).
-								Wrap().
+				// 4. Clean user request text (with long-message folding parity)
+				if parsed.CleanText != "" {
+					if parsed.IsLongFoldable {
+						if !longOpen {
+							ui.Text(parsed.LongPreview+"…").
+								Style(style.FontSize(14), style.LineHeight(1.62), style.TextColor(p.Ink)).
 								Selectable()
+						} else {
+							if cached.userNeedsMD {
+								markdown.View(cached.userMDText, &v.mdOpts)
+							} else {
+								ui.Text(parsed.CleanText).
+									Style(style.FontSize(14), style.LineHeight(1.62), style.TextColor(p.Ink)).
+									Selectable()
+							}
 						}
+						toggle := ui.Row().Style(
+							style.Padding(2, 6),
+							style.Gap(6),
+							style.Align(style.Center),
+							style.Radius(6),
+							style.Hover(style.Background(p.CardHover)),
+							style.Cursor(style.CursorPointer),
+						)
+						toggle.Children(func() {
+							lbl := "展开全文"
+							chev := "chevron-down"
+							if longOpen {
+								lbl = "收起长消息"
+								chev = "chevron-up"
+							}
+							svgIcon(chev, 12, p.Muted)
+							ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(p.Muted), style.SingleLine(true))
+							ui.Textf("%d 字符", parsed.LongRuneCount).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(p.Subtle), style.SingleLine(true))
+						})
+						toggle.OnClick(func() {
+							v.expandedLongMsgs[longKey] = !longOpen
+							v.streamRev.Bump()
+						})
+					} else if cached.userNeedsMD {
+						markdown.View(cached.userMDText, &v.mdOpts)
+					} else {
+						ui.Text(parsed.CleanText).
+							Style(style.FontSize(14), style.LineHeight(1.65), style.TextColor(p.Ink)).
+							Selectable()
 					}
+				}
 
-					// 5. Inside-bubble non-image file attachment chips (deduplicated against msg.Attachments!)
-					if len(parsed.ExtractedFiles) > 0 {
-						v.renderFileAttachmentChips(c, p, cached.attUIKey, parsed.ExtractedFiles)
-					}
+				// 5. Inside-bubble non-image file attachment chips (deduplicated against msg.Attachments!)
+				if len(parsed.ExtractedFiles) > 0 {
+					v.renderFileAttachmentChips(p, cached.attUIKey, parsed.ExtractedFiles)
+				}
 
-					// 6. Code review comments card (::code-comment{...})
-					if len(parsed.CodeComments) > 0 {
-						v.renderCodeCommentsCard(c, p, msg.ID, parsed.CodeComments)
-					}
-				})
+				// 6. Code review comments card (::code-comment{...})
+				if len(parsed.CodeComments) > 0 {
+					v.renderCodeCommentsCard(p, msg.ID, parsed.CodeComments)
+				}
+			})
 		}
 
 		// Right-aligned user metadata footer: optional review pill + timestamp + ✓/✓✓ ticks + copy/edit actions
-		ui.Row(c).Gap(6).AlignItems(ui.Center).PaddingRight(2).Children(func() {
+		ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Padding(0, 2, 0, 0)).Children(func() {
 			if isReviewMode {
-				ui.Box(c).Padding(1, 6).Radius(5).Background(p.VioletSoft).Children(func() {
-					ui.Text(c, "审查模式").FontSize(10.5).FontWeight(600).TextColor(p.Violet).SingleLine()
+				ui.Box().Style(style.Padding(1, 6), style.Radius(5), style.Background(p.VioletSoft)).Children(func() {
+					ui.Text("审查模式").Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(p.Violet), style.SingleLine(true))
 				})
 			}
 			if cached.shortTime != "" {
-				ui.Text(c, cached.shortTime).Font("monospace").FontSize(11).TextColor(p.Subtle).SingleLine()
+				ui.Text(cached.shortTime).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(p.Subtle), style.SingleLine(true))
 			}
 			// Read / delivered checkmark (✓ vs indigo ✓✓ matching Transcript.tsx lines 591-593)
 			if row.hasAssistantReplied || row.isAgentAccepted {
@@ -1178,194 +1555,256 @@ func (v *View) renderUserMessage(c *ui.Context, p theme.Palette, snap *viewSnaps
 				if row.hasAssistantReplied {
 					tip = "Agent 已响应"
 				}
-				tick := ui.Box(c).Size(16, 16).Center().Tooltip(tip).Label(tip)
+				tick := ui.Box().Style(style.Width(16), style.Height(16), style.Align(style.Center), style.Justify(style.Center)).Tooltip(tip).Label(tip)
 				tick.Children(func() {
-					ui.Icon(c, doubleCheckSVG).Size(14.5, 14.5).TextColor(p.Blue).Shrink(0)
+					ui.Icon(doubleCheckSVG).Style(style.Width(14.5), style.Height(14.5), style.TextColor(p.Blue), style.NoShrink(true))
 				})
 			} else {
-				tick := ui.Box(c).Size(14, 14).Center().Tooltip("已发送").Label("已发送")
+				tick := ui.Box().Style(style.Width(14), style.Height(14), style.Align(style.Center), style.Justify(style.Center)).Tooltip("已发送").Label("已发送")
 				tick.Children(func() {
-					svgIcon(c, "check", 12.5, p.Subtle)
+					svgIcon("check", 12.5, p.Subtle)
 				})
 			}
 
 			copyText := cached.userCopyText
 			if copyText != "" {
-				copyBtn := ui.Box(c).Size(22, 22).Center().Radius(5).Cursor(ui.CursorPointer).Tooltip("复制内容").Label("复制消息")
-				if copyBtn.Hovered() {
-					copyBtn.Background(p.CardHover)
-				}
+				copyBtn := ui.Box().Style(
+					style.Width(22), style.Height(22), style.Align(style.Center), style.Justify(style.Center),
+					style.Radius(5), style.Hover(style.Background(p.CardHover)), style.Cursor(style.CursorPointer),
+				).Tooltip("复制内容").Label("复制消息")
 				copyBtn.Children(func() {
-					svgIcon(c, "copy", 12, p.Subtle)
+					svgIcon("copy", 12, p.Subtle)
 				})
-				if copyBtn.Clicked() {
-					mygo.Clipboard.WriteText(copyText)
+				copyBtn.OnClick(func() {
+					writeClipboardText(copyText)
 					v.store.PushToast("已复制消息", state.ToastSuccess, 2*time.Second)
-				}
+				})
 			}
 
 			if row.isLastUser && parsed.CleanText != "" {
-				editBtn := ui.Box(c).Size(22, 22).Center().Radius(5).Cursor(ui.CursorPointer).Tooltip("编辑消息").Label("编辑消息")
-				if editBtn.Hovered() {
-					editBtn.Background(p.CardHover)
-				}
+				editText := parsed.CleanText
+				editBtn := ui.Box().Style(
+					style.Width(22), style.Height(22), style.Align(style.Center), style.Justify(style.Center),
+					style.Radius(5), style.Hover(style.Background(p.CardHover)), style.Cursor(style.CursorPointer),
+				).Tooltip("编辑消息").Label("编辑消息")
 				editBtn.Children(func() {
-					svgIcon(c, "edit", 12, p.Subtle)
+					svgIcon("edit", 12, p.Subtle)
 				})
-				if editBtn.Clicked() {
+				editBtn.OnClick(func() {
 					v.store.Update(func(st *state.State) {
-						st.Composer.Input = parsed.CleanText
+						st.Composer.Input = editText
 					})
-					v.composerInputHandle.Focus(c)
+					v.setComposerInputText(editText)
+					v.focusComposerInput()
 					v.store.PushToast("已载入输入框以便重新编辑", state.ToastInfo, 2*time.Second)
-				}
+				})
 			}
 		})
 	})
 }
 
-func (v *View) renderAssistantTurn(c *ui.Context, p theme.Palette, snap *viewSnapshot, row *streamRow) {
-	msg := &row.msg
-	isStreaming := snap.StreamingIDs[msg.ID]
-	cached := v.resolveAssistantRowParsed(snap, row)
-	parsed := &cached.parsed
-
-	agentKind := snap.Agent.Kind
-	if row.isPrior && strings.TrimSpace(row.priorAgentKind) != "" {
-		agentKind = row.priorAgentKind
-	}
-	if agentKind == "" {
-		agentKind = msg.AgentID
-	}
-	// Clean kind label ("Antigravity" / "Codex" / "Hermes" / "Grok Build" / "Claude") — NEVER "Antigravity · WSL"!
-	authorLabel := cleanAuthorKindLabel(agentKind)
-
-	ui.Column(c.Key(cached.uiKey)).WidthPercent(100).AlignItems(ui.Start).Gap(8).Children(func() {
-		// Attached live process timeline sits cleanly ABOVE assistant message (1:1 Transcript.tsx)
-		if len(row.steps) > 0 {
-			v.renderProcessTimeline(c, p, snap, row.timelineID, row.steps, &row.tlMeta)
+func (v *View) renderAssistantTurnModel(_ *ui.Context, rm *streamRowModel) {
+	specialKindMemo := ui.NewMemo(func() uint8 {
+		row := rm.rowSig.Get()
+		if row == nil {
+			return 0
 		}
-
-		// Clean author mark ONLY when Transcript.tsx shows it (final reply or first after user),
-		// never redundantly on mid-turn commentary, and never with " · WSL"!
-		if row.showAuthorMark {
-			ui.Row(c).AlignItems(ui.Center).Gap(7).PaddingTop(2).Children(func() {
-				if bmp := theme.AgentBrandBitmap(agentKind, p.Dark); bmp != nil {
-					ui.Image(c, bmp).Size(18, 18).Fit(ui.Contain).Radius(4).Shrink(0)
-				} else {
-					svgIcon(c, "bot", 15, p.Orange)
-				}
-				ui.Text(c, authorLabel).FontSize(12.5).FontWeight(650).TextColor(p.Ink).SingleLine()
-				if msg.Model != "" {
-					ui.Box(c).Padding(1, 6).Radius(5).Background(p.WellBg).Children(func() {
-						ui.Text(c, msg.Model).Font("monospace").FontSize(10.5).TextColor(p.Muted).SingleLine()
-					})
-				}
-				if isStreaming {
-					theme.LiveSpinner(c, p, 12)
-					ui.Text(c, "输出中…").FontSize(11.5).TextColor(p.Blue).SingleLine()
-				}
-			})
-		} else if isStreaming {
-			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-				theme.LiveSpinner(c, p, 12)
-				ui.Text(c, "输出中…").FontSize(11.5).TextColor(p.Blue).SingleLine()
-			})
-		}
-
-		// Special assistant body kinds (interrupted / model notice / async questions / standard Markdown)
+		snap := v.snapshotPtr()
+		cached := v.resolveAssistantRowParsed(snap, row)
 		switch {
-		case parsed.IsInterrupted:
-			v.renderInterruptedNotice(c, p, *msg)
-		case parsed.IsModelNotice:
-			v.renderCollapsibleNoticePill(c, p, "model:"+msg.ID, "模型已切换", parsed.CleanText, "sliders", p.Muted)
-		case msg.Delivery == "async" && len(msg.Questions) > 0:
-			v.renderAsyncQuestionCard(c, p, *snap, *msg, row.continuedAsyncInput)
+		case cached.parsed.IsInterrupted:
+			return 1
+		case cached.parsed.IsModelNotice:
+			return 2
+		case row.msg.Delivery == "async" && len(row.msg.Questions) > 0:
+			return 3
 		default:
-			if parsed.CleanText != "" {
-				ui.Column(c).WidthPercent(100).Children(func() {
-					if isStreaming {
-						markdown.Stream(c, parsed.CleanText, &v.mdOpts)
+			return 0
+		}
+	})
+
+	ui.Column().Key("asst-msg-"+rm.key).Style(style.Width(style.Percent(100)), style.Align(style.Start), style.Gap(8)).Children(func() {
+		// 1. Attached live process timeline + author header (isolated from 60Hz text deltas!)
+		ui.Dynamic(func() {
+			row := rm.rowSig.Get()
+			if row == nil {
+				return
+			}
+			_ = v.store.DarkSig().Get()
+			v.streamRev.Track()
+			v.localRev.Track()
+			snap := v.snapshotPtr()
+			p := theme.For(snap.Dark)
+			msg := &row.msg
+			isStreaming := !rm.doneSig.Get()
+
+			agentKind := snap.Agent.Kind
+			if row.isPrior && strings.TrimSpace(row.priorAgentKind) != "" {
+				agentKind = row.priorAgentKind
+			}
+			if agentKind == "" {
+				agentKind = msg.AgentID
+			}
+			authorLabel := cleanAuthorKindLabel(agentKind)
+
+			if len(row.steps) > 0 {
+				v.renderProcessTimeline(p, snap, row.timelineID, row.steps, &row.tlMeta)
+			}
+
+			if row.showAuthorMark {
+				ui.Row().Style(style.Align(style.Center), style.Gap(7), style.Padding(2, 0, 0, 0)).Children(func() {
+					if bmp := theme.AgentBrandBitmap(agentKind, p.Dark); bmp != nil {
+						ui.Image(bmp).Fit(ui.Contain).Style(style.Width(18), style.Height(18), style.Radius(4), style.NoShrink(true))
 					} else {
-						markdown.View(c, parsed.CleanText, &v.mdOpts)
+						svgIcon("bot", 15, p.Orange)
+					}
+					ui.Text(authorLabel).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(p.Ink), style.SingleLine(true))
+					if msg.Model != "" {
+						ui.Box().Style(style.Padding(1, 6), style.Radius(5), style.Background(p.WellBg)).Children(func() {
+							ui.Text(msg.Model).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(p.Muted), style.SingleLine(true))
+						})
+					}
+					if isStreaming {
+						theme.LiveSpinner(p, 12)
+						ui.Text("输出中…").Style(style.FontSize(11.5), style.TextColor(p.Blue), style.SingleLine(true))
 					}
 				})
+			} else if isStreaming {
+				ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+					theme.LiveSpinner(p, 12)
+					ui.Text("输出中…").Style(style.FontSize(11.5), style.TextColor(p.Blue), style.SingleLine(true))
+				})
 			}
+		})
+
+		// 2. Assistant Body + Post-Body Cards (native MyGo 1.0 markdown.Stream + md.Revealed())
+		ui.DynamicOn(specialKindMemo.Get, func(sk uint8) {
+			switch sk {
+			case 1, 2, 3:
+				ui.Dynamic(func() {
+					row := rm.rowSig.Get()
+					if row == nil {
+						return
+					}
+					_ = v.store.DarkSig().Get()
+					v.streamRev.Track()
+					v.localRev.Track()
+					snap := v.snapshotPtr()
+					p := theme.For(snap.Dark)
+					cached := v.resolveAssistantRowParsed(snap, row)
+					switch sk {
+					case 1:
+						v.renderInterruptedNotice(p, row.msg)
+					case 2:
+						v.renderCollapsibleNoticePill(p, "model:"+row.msg.ID, "模型已切换", cached.parsed.CleanText, "sliders", p.Muted)
+					case 3:
+						v.renderAsyncQuestionCard(p, *snap, row.msg, row.continuedAsyncInput)
+					}
+				})
+				v.renderAssistantExtras(rm, nil)
+			default:
+				// Single persistent markdown.Stream for both live streaming and completed history!
+				var md *markdown.ViewElement
+				ui.Column().Style(style.Width(style.Percent(100))).Children(func() {
+					md = markdown.Stream(rm.textSig, rm.doneSig, &v.mdOpts)
+				})
+				v.renderAssistantExtras(rm, md.Revealed())
+			}
+		})
+	})
+}
+
+func (v *View) renderAssistantExtras(rm *streamRowModel, revealed ui.Reader[bool]) {
+	ui.Dynamic(func() {
+		row := rm.rowSig.Get()
+		if row == nil {
+			return
 		}
+		_ = v.store.DarkSig().Get()
+		_ = v.store.PluginsSig().Get()
+		v.streamRev.Track()
+		v.linkagesRev.Track()
+		v.localRev.Track()
+		done := rm.doneSig.Get()
+		isRevealed := true
+		if revealed != nil {
+			isRevealed = revealed.Get()
+		}
+
+		snap := v.snapshotPtr()
+		p := theme.For(snap.Dark)
+		msg := &row.msg
+		cached := v.resolveAssistantRowParsed(snap, row)
+		parsed := &cached.parsed
 
 		// Code review comments card (::code-comment{...})
 		if len(parsed.CodeComments) > 0 {
-			v.renderCodeCommentsCard(c, p, msg.ID, parsed.CodeComments)
+			v.renderCodeCommentsCard(p, msg.ID, parsed.CodeComments)
 		}
 
 		// Chat Message <-> DBX SQL & plugin/tool linkages (cached per message in linkages.go)
-		v.renderMessageLinkages(c, p, snap, *msg, *parsed)
+		v.renderMessageLinkages(p, snap, *msg, *parsed)
 
 		// Error callout if assistant reported an error
 		if strings.TrimSpace(msg.Error) != "" {
-			ui.Row(c).
-				WidthPercent(100).
-				Padding(8, 12).
-				Gap(8).
-				AlignItems(ui.Center).
-				Radius(8).
-				Background(p.RedSoft).
-				Border(1, p.Red).
+			ui.Row().
+				Style(style.Width(style.Percent(100)), style.Padding(8, 12), style.Gap(8), style.Align(style.Center), style.Radius(8), style.Background(p.RedSoft), style.BorderWidth(1), style.BorderColor(p.Red)).
 				Children(func() {
-					svgIcon(c, "x-circle", 14, p.Red)
-					ui.Text(c, msg.Error).FontSize(12.5).TextColor(p.Red).Wrap().Grow(1)
+					svgIcon("x-circle", 14, p.Red)
+					ui.Text(msg.Error).Style(style.FontSize(12.5), style.TextColor(p.Red), style.Grow(1))
 				})
 		}
 
 		// Inline Image Preview Cards (merged & deduplicated across MEDIA: lines and Markdown image links!)
 		if len(cached.asstInlineImgs) > 0 {
-			v.renderInlineImageCards(c, p, *snap, msg.ID, cached.asstInlineImgs)
+			v.renderInlineImageCards(p, *snap, msg.ID, cached.asstInlineImgs)
 		}
 
 		// Non-image MEDIA: files + message attachments (deduplicated, clickable -> Lightbox / Sidecar!)
 		if len(cached.asstSafeAttImgs) > 0 {
-			v.renderMessageAttachments(c, p, cached.asstSafeAttImgs, false)
+			v.renderMessageAttachments(p, cached.asstSafeAttImgs, false)
 		}
 		if len(cached.asstFileChips) > 0 {
-			v.renderFileAttachmentChips(c, p, cached.attUIKey, cached.asstFileChips)
+			v.renderFileAttachmentChips(p, cached.attUIKey, cached.asstFileChips)
 		}
 
-		// Footer toolbar: compact meta on intermediate commentary; full toolbar on final reply!
+		// Footer toolbar: revealed once done & markdown reveal finishes (or shown compactly for completed history)
 		copyBody := cached.asstCopyBody
-		v.renderAssistantFooter(c, p, snap, msg, cached.shortTime, copyBody, row.inlineMeta)
+		if curText := strings.TrimSpace(rm.textSig.Peek()); curText != "" && len(curText) > len(copyBody) {
+			copyBody = curText
+		}
+		if !done || isRevealed {
+			v.renderAssistantFooter(p, snap, msg, cached.shortTime, copyBody, row.inlineMeta)
+		}
 
 		// Noosphere sync receipt strip beneath final assistant reply (NoosphereSyncReceipt.tsx 1:1)
-		if row.noosphereReceipt != nil {
-			v.renderNoosphereSyncReceipt(c, p, msg.ID, row.noosphereReceipt)
+		if row.noosphereReceipt != nil && done && isRevealed {
+			v.renderNoosphereSyncReceipt(p, msg.ID, row.noosphereReceipt)
 		}
 
-		// One-click QuickConfirmBar beneath latest final assistant reply asking for confirmation (QuickConfirmBar.tsx 1:1)
-		if !row.isPrior && row.isLatest && row.isFinalReply && !isStreaming && v.shouldRenderQuickConfirmBar(snap, msg.ID, copyBody) {
-			v.renderQuickConfirmBar(c, p, *snap, *msg, copyBody)
+		// One-click QuickConfirmBar beneath latest final assistant reply asking for confirmation
+		if !row.isPrior && row.isLatest && row.isFinalReply && done && isRevealed && v.shouldRenderQuickConfirmBar(snap, msg.ID, copyBody) {
+			v.renderQuickConfirmBar(p, *snap, *msg, copyBody)
 		}
 	})
 }
 
 // renderLoadingSkeleton draws a clean, zero-jump Braun loading skeleton while session
 // messages are being fetched, preventing the jarring flash of empty-session starter buttons.
-func (v *View) renderLoadingSkeleton(c *ui.Context, p theme.Palette, snap *viewSnapshot, readingW, padLeft, padRight float32) {
-	shimmerBase := ui.Hex("#ECEAE3")
-	shimmerMuted := ui.Hex("#F3F1EB")
+func (v *View) renderLoadingSkeleton(p theme.Palette, snap *viewSnapshot, readingW, padLeft, padRight float32) {
+	shimmerBase := style.Hex("#ECEAE3")
+	shimmerMuted := style.Hex("#F3F1EB")
 	if p.Dark {
-		shimmerBase = ui.Hex("#23252C")
-		shimmerMuted = ui.Hex("#1C1E24")
+		shimmerBase = style.Hex("#23252C")
+		shimmerMuted = style.Hex("#1C1E24")
 	}
 
-	ui.Row(c.Key("chat-loading-skeleton")).
-		Fill().
-		Justify(ui.Center).
-		Padding(28, padRight, 24, padLeft).
+	ui.Row().Key("chat-loading-skeleton").
+		Style(style.Width(style.Fill), style.Height(style.Fill), style.Justify(style.Center), style.Padding(28, padRight, 24, padLeft)).
 		Children(func() {
-			ui.Column(c).
-				Bind(&v.readingColHandle).
-				WidthPercent(100).
-				MaxWidth(theme.MaxReadingWidth).
-				Gap(20).
+			ui.Column().
+				Ref(&v.readingColEl).
+				Style(style.Width(style.Percent(100)), style.MaxWidth(theme.MaxReadingWidth), style.Gap(20)).
 				Children(func() {
 					// Subtle status strip at top
 					title := "正在加载对话记录…"
@@ -1374,50 +1813,51 @@ func (v *View) renderLoadingSkeleton(c *ui.Context, p theme.Palette, snap *viewS
 					} else if !snap.Connected {
 						title = "正在连接星序服务并加载会话…"
 					}
-					ui.Row(c).WidthPercent(100).Justify(ui.Center).AlignItems(ui.Center).Gap(8).Padding(4, 0).Children(func() {
-						theme.LiveSpinner(c, p, 14)
-						ui.Text(c, title).FontSize(12.5).FontWeight(550).TextColor(p.Muted).SingleLine().Ellipsis("…")
+					ui.Row().Style(style.Width(style.Percent(100)), style.Justify(style.Center), style.Align(style.Center), style.Gap(8), style.Padding(4, 0)).Children(func() {
+						theme.LiveSpinner(p, 14)
+						ui.Text(title).Style(style.FontSize(12.5), style.FontWeight(550), style.TextColor(p.Muted), style.SingleLine(true), style.Ellipsis("…"))
 					})
 
 					// Skeleton Turn 1: right-aligned user bubble
-					ui.Row(c).WidthPercent(100).Justify(ui.End).Children(func() {
-						ui.Column(c).
-							Width(280).
-							Padding(12, 16).
-							Gap(8).
-							Radius(14).
-							Background(shimmerBase).
+					ui.Row().Style(style.Width(style.Percent(100)), style.Justify(style.End)).Children(func() {
+						ui.Column().
+							Style(style.Width(280), style.Padding(12, 16), style.Gap(8), style.Radius(14), style.Background(shimmerBase)).
 							Children(func() {
-								ui.Box(c).FillWidth().Height(11).Radius(5).Background(shimmerMuted)
-								ui.Box(c).Width(170).Height(11).Radius(5).Background(shimmerMuted)
+								ui.Box().Style(style.Width(style.Fill), style.Height(11), style.Radius(5), style.Background(shimmerMuted))
+								ui.Box().Style(style.Width(170), style.Height(11), style.Radius(5), style.Background(shimmerMuted))
 							})
 					})
 
 					// Skeleton Turn 2: left-aligned assistant reply
-					ui.Column(c).WidthPercent(100).Gap(10).Children(func() {
-						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-							ui.Box(c).Size(18, 18).Radius(5).Background(shimmerBase)
-							ui.Box(c).Width(96).Height(11).Radius(5).Background(shimmerBase)
+					ui.Column().Style(style.Width(style.Percent(100)), style.Gap(10)).Children(func() {
+						ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+							ui.Box().Style(style.Width(18), style.Height(18), style.Radius(5), style.Background(shimmerBase))
+							ui.Box().Style(style.Width(96), style.Height(11), style.Radius(5), style.Background(shimmerBase))
 						})
-						ui.Box(c).WidthPercent(92).Height(12).Radius(5).Background(shimmerBase)
-						ui.Box(c).WidthPercent(78).Height(12).Radius(5).Background(shimmerBase)
-						ui.Box(c).WidthPercent(64).Height(12).Radius(5).Background(shimmerMuted)
+						ui.Box().Style(style.Width(style.Percent(92)), style.Height(12), style.Radius(5), style.Background(shimmerBase))
+						ui.Box().Style(style.Width(style.Percent(78)), style.Height(12), style.Radius(5), style.Background(shimmerBase))
+						ui.Box().Style(style.Width(style.Percent(64)), style.Height(12), style.Radius(5), style.Background(shimmerMuted))
 					})
 
 					// Skeleton Turn 3: compact user + assistant follow-up
-					ui.Row(c).WidthPercent(100).Justify(ui.End).Children(func() {
-						ui.Box(c).Width(210).Height(38).Radius(14).Background(shimmerBase)
+					ui.Row().Style(style.Width(style.Percent(100)), style.Justify(style.End)).Children(func() {
+						ui.Box().Style(style.Width(210), style.Height(38), style.Radius(14), style.Background(shimmerBase))
 					})
-					ui.Column(c).WidthPercent(100).Gap(10).Children(func() {
-						ui.Box(c).WidthPercent(86).Height(12).Radius(5).Background(shimmerBase)
-						ui.Box(c).WidthPercent(55).Height(12).Radius(5).Background(shimmerMuted)
+					ui.Column().Style(style.Width(style.Percent(100)), style.Gap(10)).Children(func() {
+						ui.Box().Style(style.Width(style.Percent(86)), style.Height(12), style.Radius(5), style.Background(shimmerBase))
+						ui.Box().Style(style.Width(style.Percent(55)), style.Height(12), style.Radius(5), style.Background(shimmerMuted))
 					})
 				})
 		})
 }
 
-func (v *View) renderMessageAttachments(c *ui.Context, p theme.Palette, atts []api.Attachment, alignEnd bool) {
+func (v *View) renderMessageAttachments(p theme.Palette, atts []api.Attachment, alignEnd bool) {
+	type galleryCacheKey struct {
+		id  string
+		url string
+	}
 	var gallery []state.LightboxImage
+	var galleryKeys []galleryCacheKey
 	imgIndexByAtt := make(map[int]int)
 	for i, a := range atts {
 		if a.IsImage() {
@@ -1435,13 +1875,15 @@ func (v *View) renderMessageAttachments(c *ui.Context, p theme.Palette, atts []a
 				Caption: a.Name,
 				Bytes:   v.cachedBytesFor(a.ID, a.URL),
 			})
+			galleryKeys = append(galleryKeys, galleryCacheKey{id: a.ID, url: a.URL})
 		}
 	}
 
-	row := ui.Row(c).Wrap().Gap(8).AlignItems(ui.Center)
+	rowAttrs := []style.Attr{style.Wrap(true), style.Gap(8), style.Align(style.Center)}
 	if alignEnd {
-		row.Justify(ui.End)
+		rowAttrs = append(rowAttrs, style.Justify(style.End))
 	}
+	row := ui.Row().Style(rowAttrs...)
 	row.Children(func() {
 		for i, a := range atts {
 			a := a
@@ -1451,49 +1893,46 @@ func (v *View) renderMessageAttachments(c *ui.Context, p theme.Palette, atts []a
 					continue
 				}
 				bmp := v.getOrFetchBitmap(a.ID, a.URL, nil)
-				thumb := ui.Column(c.Key("msg-att-"+a.ID+a.Name)).
-					Padding(4).
-					Gap(4).
-					Radius(10).
-					Background(p.CardBg).
-					Border(1, p.Border).
-					Cursor(ui.CursorPointer).
+				thumb := ui.Column().Key("msg-att-"+a.ID+a.Name).
+					Style(
+						style.Padding(4),
+						style.Gap(4),
+						style.Radius(10),
+						style.Background(p.CardBg),
+						style.BorderWidth(1),
+						style.BorderColor(p.Border),
+						style.Hover(style.BorderColor(p.Orange)),
+						style.Cursor(style.CursorPointer),
+					).
 					Tooltip("查看图片：" + a.Name).
 					Label("查看图片：" + a.Name)
-				if thumb.Hovered() {
-					thumb.Border(1, p.Orange)
-				}
 				thumb.Children(func() {
 					if bmp != nil {
-						ui.Image(c, bmp).Size(156, 108).Fit(ui.Contain).Radius(7)
+						ui.Image(bmp).Fit(ui.Contain).Style(style.Width(156), style.Height(108), style.Radius(7))
 					} else {
-						ui.Column(c).
-							Size(156, 84).
-							Radius(7).
-							Background(p.WellBg).
-							Justify(ui.Center).
-							AlignItems(ui.Center).
-							Gap(4).
+						ui.Column().
+							Style(style.Width(156), style.Height(84), style.Radius(7), style.Background(p.WellBg), style.Justify(style.Center), style.Align(style.Center), style.Gap(4)).
 							Children(func() {
-								svgIcon(c, "image", 20, p.Muted)
-								ui.Text(c, a.Name).FontSize(11).TextColor(p.Muted).SingleLine().Ellipsis("…").MaxWidth(136)
+								svgIcon("image", 20, p.Muted)
+								ui.Text(a.Name).Style(style.FontSize(11), style.TextColor(p.Muted), style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(136))
 							})
 					}
 					if a.Name != "" {
-						ui.Text(c, a.Name).FontSize(11).TextColor(p.Muted).SingleLine().Ellipsis("…").MaxWidth(152)
+						ui.Text(a.Name).Style(style.FontSize(11), style.TextColor(p.Muted), style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(152))
 					}
 				})
-				if thumb.Clicked() {
-					for gi := range gallery {
-						if len(gallery[gi].Bytes) == 0 {
-							gallery[gi].Bytes = v.cachedBytesFor(a.ID, a.URL)
+				thumb.OnClick(func() {
+					openGallery := append([]state.LightboxImage(nil), gallery...)
+					for gi := range openGallery {
+						if len(openGallery[gi].Bytes) == 0 && gi < len(galleryKeys) {
+							openGallery[gi].Bytes = v.cachedBytesFor(galleryKeys[gi].id, galleryKeys[gi].url)
 						}
 					}
-					v.openLightbox(gallery, idx)
-				}
+					v.openLightbox(openGallery, idx)
+				})
 			} else {
 				aCopy := a
-				v.renderFileAttachmentChips(c, p, fmt.Sprintf("att-%d-%s", i, a.ID), []extractedFileRef{{
+				v.renderFileAttachmentChips(p, fmt.Sprintf("att-%d-%s", i, a.ID), []extractedFileRef{{
 					ID:         a.ID,
 					Name:       a.Name,
 					Path:       a.SourcePath,
@@ -1507,40 +1946,44 @@ func (v *View) renderMessageAttachments(c *ui.Context, p theme.Palette, atts []a
 	})
 }
 
-func (v *View) renderAssistantFooter(c *ui.Context, p theme.Palette, snap *viewSnapshot, msg *api.Message, shortTime, body string, inlineMeta bool) {
-	ui.Row(c).Gap(3).AlignItems(ui.Center).PaddingTop(2).Children(func() {
+func (v *View) renderAssistantFooter(p theme.Palette, snap *viewSnapshot, msg *api.Message, shortTime, body string, inlineMeta bool) {
+	msgCopy := *msg
+	snapCopy := *snap
+	ui.Row().Style(style.Gap(3), style.Align(style.Center), style.Padding(2, 0, 0, 0)).Children(func() {
 		if shortTime != "" {
-			ui.Text(c, shortTime).Font("monospace").FontSize(11).TextColor(p.Subtle).PaddingRight(6).SingleLine()
+			ui.Text(shortTime).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(p.Subtle), style.Padding(0, 6, 0, 0), style.SingleLine(true))
 		}
 
-		footerIconBtn := func(iconName, label, tip string, accent ui.Color) bool {
-			b := ui.Box(c).
-				Size(24, 24).
-				Center().
-				Radius(6).
-				Cursor(ui.CursorPointer).
-				Tooltip(tip).
-				Label(label).
-				Shrink(0)
+		footerIconBtn := func(iconName, label, tip string, accent style.Color, onClick func()) {
 			icCol := p.Subtle
 			if accent.A > 0 {
 				icCol = accent
 			}
-			if b.Hovered() {
-				b.Background(p.CardHover)
-				icCol = p.Ink
-			}
+			b := ui.Box().
+				Style(
+					style.Width(24),
+					style.Height(24),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.Radius(6),
+					style.TextColor(icCol),
+					style.Hover(style.Background(p.CardHover), style.TextColor(p.Ink)),
+					style.Cursor(style.CursorPointer),
+					style.NoShrink(true),
+				).
+				Tooltip(tip).
+				Label(label)
 			b.Children(func() {
-				svgIcon(c, iconName, 13, icCol)
+				svgIcon(iconName, 13, icCol)
 			})
-			return b.Clicked()
+			b.OnClick(onClick)
 		}
 
 		if strings.TrimSpace(body) != "" {
-			if footerIconBtn("copy", "复制", "复制内容", ui.Color{}) {
-				mygo.Clipboard.WriteText(body)
+			footerIconBtn("copy", "复制", "复制内容", style.Color{}, func() {
+				writeClipboardText(body)
 				v.store.PushToast("已复制 Markdown 回复", state.ToastSuccess, 2*time.Second)
-			}
+			})
 		}
 
 		if inlineMeta {
@@ -1548,36 +1991,103 @@ func (v *View) renderAssistantFooter(c *ui.Context, p theme.Palette, snap *viewS
 		}
 
 		if strings.TrimSpace(body) != "" {
-			if footerIconBtn("chat", "引用", "引用到输入框", ui.Color{}) {
+			footerIconBtn("chat", "引用", "引用到输入框", style.Color{}, func() {
 				quoted := quoteMarkdown(body)
+				var next string
 				v.store.Update(func(st *state.State) {
 					if strings.TrimSpace(st.Composer.Input) == "" {
 						st.Composer.Input = quoted + "\n\n"
 					} else {
 						st.Composer.Input = quoted + "\n\n" + st.Composer.Input
 					}
+					next = st.Composer.Input
 				})
-				v.composerInputHandle.Focus(c)
+				v.setComposerInputText(next)
+				v.focusComposerInput()
 				v.store.PushToast("已引用到输入框", state.ToastInfo, 2*time.Second)
-			}
+			})
 
-			if footerIconBtn("download", "导出", "导出为 Markdown", ui.Color{}) {
-				suggested := sanitizeFilename(snap.Session.Title) + "-reply.md"
+			footerIconBtn("download", "导出", "导出为 Markdown", style.Color{}, func() {
+				suggested := sanitizeFilename(snapCopy.Session.Title) + "-reply.md"
 				go v.saveOrCopyMarkdown(suggested, body)
+			})
+			if snapCopy.WebAIEnabled {
+				var webAIAnchor ui.Element
+				webAIBtn := ui.Box().
+					Ref(&webAIAnchor).
+					Style(
+						style.Width(24),
+						style.Height(24),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Radius(6),
+						style.TextColor(p.Subtle),
+						style.Hover(style.Background(p.CardHover), style.TextColor(p.Ink)),
+						style.Cursor(style.CursorPointer),
+						style.NoShrink(true),
+					).
+					Tooltip("发送到右侧网页 AI 提问 / 评审").
+					Label("问 AI 网页台")
+				webAIBtn.Children(func() {
+					svgIcon("sparkles", 13, p.Subtle)
+				})
+				webAIBtn.OnClick(func() {
+					v.openAskWebAIMenu(webAIAnchor, msgCopy.ID, body)
+				})
 			}
-			if footerIconBtn("sparkles", "问 AI 网页台", "在右侧 AI 网页台打开", ui.Color{}) {
-				v.openSidecar(state.SidecarPreview)
-			}
-			v.renderFooterLinkageActions(c, p, msg.ID, body)
+			v.renderFooterLinkageActions(p, msgCopy.ID, body)
 		}
 
-		if footerIconBtn("git-branch", "分支", "从此回复分叉新会话", ui.Color{}) {
-			v.forkSession(*snap, *msg)
+		footerIconBtn("git-branch", "分支", "从此回复分叉新会话", style.Color{}, func() {
+			v.openForkModal(snapCopy, msgCopy)
+		})
+
+		// Per-turn code checkpoint badge (#N · X 文件 +A -D) opening SessionCheckpointsPanel (CHAT-P1-19)
+		if snapCopy.CodeCheckpointsEnabled {
+			if cp := v.checkpointForMessage(snapCopy.SessionKey, &msgCopy); cp != nil {
+				cpID := cp.ID
+				cpText := fmt.Sprintf("#%d", cp.TurnNumber)
+				if cp.FilesChanged > 0 {
+					cpText = fmt.Sprintf("#%d · %d 文件 +%d -%d", cp.TurnNumber, cp.FilesChanged, cp.Insertions, cp.Deletions)
+				}
+				cpChip := ui.Row().Key("msg-cp-badge-"+msgCopy.ID).
+					Style(
+						style.Height(22),
+						style.Padding(0, 7),
+						style.Margin(0, 0, 0, 4),
+						style.Gap(4),
+						style.Align(style.Center),
+						style.Radius(6),
+						style.Background(p.WellBg),
+						style.BorderWidth(1),
+						style.BorderColor(p.Border),
+						style.Hover(style.Background(p.CardHover), style.BorderColor(p.Orange)),
+						style.Cursor(style.CursorPointer),
+						style.NoShrink(true),
+					).
+					Tooltip("查看此轮代码检查点并可安全回滚").
+					Label("代码检查点 " + cpText)
+				cpChip.Children(func() {
+					svgIcon("clock", 11, p.Orange)
+					ui.Text(cpText).Style(style.Font("monospace"), style.FontSize(10.5), style.FontWeight(650), style.TextColor(p.Muted), style.SingleLine(true))
+				})
+				cpChip.OnClick(func() {
+					v.openCheckpointsPanel(snapCopy, cpID)
+				})
+			}
 		}
 	})
 }
 
-func (v *View) forkSession(snap viewSnapshot, msg api.Message) {
+func messageForkModeForAgentKind(kind string) string {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	if k == "antigravity" || k == "antigravity-ssh" || k == "agy" {
+		return "context_branch"
+	}
+	return "native"
+}
+
+func (v *View) openForkModal(snap viewSnapshot, msg api.Message) {
 	if !snap.HasSession {
 		return
 	}
@@ -1589,66 +2099,185 @@ func (v *View) forkSession(snap viewSnapshot, msg api.Message) {
 	if title == "" {
 		title = "新会话"
 	}
-	forkTitle := title + " · 分支"
+	mode := messageForkModeForAgentKind(snap.Agent.Kind)
+	defaultTitle := title + " (分叉)"
+	if mode == "context_branch" {
+		defaultTitle = title + " (交接分支)"
+	}
+	defaultBranch := "fork-" + strconv.FormatInt(time.Now().Unix(), 36)
+
+	v.forkMu.Lock()
+	v.forkModalOpen = true
+	v.forkModalSnap = snap
+	v.forkTargetMsg = msg
+	v.forkMode = mode
+	v.forkCreateWorktree = false
+	v.forkSubmitting = false
+	v.forkError = ""
+	v.forkMu.Unlock()
+
+	v.forkTitleSig.Set(defaultTitle)
+	v.forkBranchSig.Set(defaultBranch)
+	v.overlaysRev.Bump()
+}
+
+func (v *View) closeForkModal() {
+	v.forkMu.Lock()
+	if v.forkSubmitting {
+		v.forkMu.Unlock()
+		return
+	}
+	v.forkModalOpen = false
+	v.forkError = ""
+	v.forkMu.Unlock()
+	v.overlaysRev.Bump()
+}
+
+// forkSession executes a real backend ForkSession or BranchSessionWithContext carrying
+// target_message_id so full turn history / handoff context is preserved (CHAT-P0-02).
+func (v *View) forkSession(snap viewSnapshot, msg api.Message) {
+	title := strings.TrimSpace(snap.Session.Title)
+	if title == "" {
+		title = "新会话"
+	}
+	mode := messageForkModeForAgentKind(snap.Agent.Kind)
+	forkTitle := title + " (分叉)"
+	if mode == "context_branch" {
+		forkTitle = title + " (交接分支)"
+	}
+	v.executeForkSession(snap, msg, forkTitle, false, "")
+}
+
+func (v *View) executeForkSession(snap viewSnapshot, msg api.Message, customTitle string, createWorktree bool, worktreeBranch string) {
+	if !snap.HasSession {
+		return
+	}
+	if v.client == nil {
+		v.store.PushToast("离线模式下无法创建分支会话", state.ToastWarning, 2500*time.Millisecond)
+		return
+	}
+	v.forkMu.Lock()
+	if v.forkSubmitting {
+		v.forkMu.Unlock()
+		return
+	}
+	v.forkSubmitting = true
+	v.forkError = ""
+	v.forkMu.Unlock()
+	v.overlaysRev.Bump()
+
+	title := strings.TrimSpace(customTitle)
+	if title == "" {
+		base := strings.TrimSpace(snap.Session.Title)
+		if base == "" {
+			base = "新会话"
+		}
+		if messageForkModeForAgentKind(snap.Agent.Kind) == "context_branch" {
+			title = base + " (交接分支)"
+		} else {
+			title = base + " (分叉)"
+		}
+	}
+	branch := strings.TrimSpace(worktreeBranch)
+	mode := messageForkModeForAgentKind(snap.Agent.Kind)
+	agentKind := strings.ToLower(strings.TrimSpace(snap.Agent.Kind))
+	useContextBranch := mode == "context_branch" || (createWorktree && agentKind == "hermes")
+	msgID := strings.TrimSpace(msg.ID)
+	var targetMsgPtr *string
+	if msgID != "" {
+		targetMsgPtr = &msgID
+	}
+
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
-		created, err := v.client.CreateSession(ctx, api.CreateSessionRequest{
-			AgentID:         snap.Session.AgentID,
-			Workspace:       snap.Session.Workspace,
-			Title:           forkTitle,
-			ProjectID:       snap.Session.ProjectID,
-			ProjectName:     snap.Session.ProjectName,
-			ParentSessionID: snap.Session.ID,
-			Provider:        snap.Composer.SelectedProvider,
-			Model:           snap.Composer.SelectedModel,
-			Effort:          snap.Composer.SelectedEffort,
-		})
+		var (
+			created api.Session
+			err     error
+		)
+		if useContextBranch {
+			req := api.ContextBranchRequest{
+				AgentID:         snap.Session.AgentID,
+				Title:           title,
+				TargetMessageID: targetMsgPtr,
+				CreateWorktree:  createWorktree,
+			}
+			if createWorktree && branch != "" {
+				req.WorktreeBranch = branch
+			}
+			created, err = v.client.BranchSessionWithContext(ctx, snap.Session.ID, req)
+		} else {
+			req := api.ForkSessionRequest{
+				AgentID:         snap.Session.AgentID,
+				Title:           title,
+				TargetMessageID: targetMsgPtr,
+				CreateWorktree:  createWorktree,
+			}
+			if createWorktree && branch != "" {
+				req.WorktreeBranch = branch
+			}
+			created, err = v.client.ForkSession(ctx, snap.Session.ID, req)
+		}
 		if err != nil {
-			v.store.PushToast("创建分支会话失败："+err.Error(), state.ToastError, 3*time.Second)
-			v.invalidate()
+			v.forkMu.Lock()
+			v.forkSubmitting = false
+			v.forkError = err.Error()
+			v.forkMu.Unlock()
+			label := "创建分支会话失败："
+			if useContextBranch {
+				label = "创建交接会话失败："
+			}
+			v.store.PushToast(label+err.Error(), state.ToastError, 3500*time.Millisecond)
+			v.overlaysRev.Notify()
 			return
 		}
+		v.forkMu.Lock()
+		v.forkSubmitting = false
+		v.forkModalOpen = false
+		v.forkError = ""
+		v.forkMu.Unlock()
 		v.store.Update(func(st *state.State) {
 			st.Sessions[created.Key()] = created
 		})
 		v.selectSession(created.AgentID, created.ID)
-		v.store.PushToast("已从当前回复创建分支会话", state.ToastSuccess, 2500*time.Millisecond)
+		successMsg := "已从此回复分叉新会话"
+		if useContextBranch {
+			successMsg = "已截取截止此回复的上下文并创建交接会话"
+		}
+		v.store.PushToast(successMsg, state.ToastSuccess, 2800*time.Millisecond)
 		v.invalidate()
 	}()
 }
 
-func (v *View) renderEmptyState(c *ui.Context, p theme.Palette, snap *viewSnapshot, readingW, padLeft, padRight float32) {
-	ui.Column(c).
-		Fill().
-		Justify(ui.Center).
-		AlignItems(ui.Center).
-		Padding(0, padRight, 0, padLeft).
+func (v *View) renderEmptyState(p theme.Palette, snap *viewSnapshot, readingW, padLeft, padRight float32) {
+	ui.Column().
+		Style(style.Width(style.Fill), style.Height(style.Fill), style.Justify(style.Center), style.Align(style.Center), style.Padding(0, padRight, 0, padLeft)).
 		Children(func() {
-			col := ui.Column(c).
-				Bind(&v.readingColHandle).
-				WidthPercent(100).
-				MaxWidth(min(theme.MaxReadingWidth, 680)).
-				AlignItems(ui.Center).
-				Gap(14)
-			if readingW > 0 && readingW < 680 {
-				col.Width(readingW)
+			colAttrs := []style.Attr{
+				style.Width(style.Percent(100)),
+				style.MaxWidth(min(theme.MaxReadingWidth, 680)),
+				style.Align(style.Center),
+				style.Gap(14),
 			}
+			if readingW > 0 && readingW < 680 {
+				colAttrs = append(colAttrs, style.Width(readingW))
+			}
+			col := ui.Column().
+				Ref(&v.readingColEl).
+				Style(colAttrs...)
 			col.Children(func() {
 				if logo := theme.BrandLogo(p.Dark); logo != nil {
-					ui.Image(c, logo).Size(44, 44).Radius(12)
+					ui.Image(logo).Style(style.Width(44), style.Height(44), style.Radius(12))
 				}
 				heading := "开始一次精准工程对话"
 				if snap.HasSession && strings.TrimSpace(snap.Session.Title) != "" {
 					heading = snap.Session.Title
 				}
-				ui.Text(c, heading).FontSize(19).FontWeight(700).TextColor(p.Ink)
-				ui.Text(c, "输入 / 触发命令面板，输入 @ 提及文件或黑板，或直接拖放截图与代码文件。").
-					FontSize(13).
-					TextColor(p.Muted).
-					Wrap()
+				ui.Text(heading).Style(style.FontSize(19), style.FontWeight(700), style.TextColor(p.Ink))
+				ui.Text("输入 / 触发命令面板，输入 @ 提及文件或黑板，或直接拖放截图与代码文件。").
+					Style(style.FontSize(13), style.TextColor(p.Muted))
 
-				ui.Row(c).Wrap().Gap(8).Justify(ui.Center).PaddingTop(4).Children(func() {
+				ui.Row().Style(style.Wrap(true), style.Gap(8), style.Justify(style.Center), style.Padding(4, 0, 0, 0)).Children(func() {
 					starters := []struct {
 						icon  string
 						label string
@@ -1660,17 +2289,18 @@ func (v *View) renderEmptyState(c *ui.Context, p theme.Palette, snap *viewSnapsh
 					}
 					for _, st := range starters {
 						st := st
-						chip := theme.Keycap(c, p, false, 32, func() {
-							svgIcon(c, st.icon, 14, p.Orange)
-							ui.Text(c, st.label).FontSize(12.5).FontWeight(600).TextColor(p.Ink).SingleLine()
+						chip := theme.Keycap(p, false, 32, func() {
+							svgIcon(st.icon, 14, p.Orange)
+							ui.Text(st.label).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(p.Ink), style.SingleLine(true))
 						})
-						if chip.Clicked() {
+						chip.OnClick(func() {
 							v.store.Update(func(s *state.State) {
 								s.Composer.Input = st.text
 								s.Picker.UpdateFromInput(st.text, v.pickerSourcesFromState(s))
 							})
-							v.composerInputHandle.Focus(c)
-						}
+							v.setComposerInputText(st.text)
+							v.focusComposerInput()
+						})
 					}
 				})
 			})
@@ -1688,7 +2318,7 @@ func quoteMarkdown(body string) string {
 	return strings.Join(lines, "\n")
 }
 
-func (v *View) renderNoospherePriorDivider(c *ui.Context, p theme.Palette, title, agent string) {
+func (v *View) renderNoospherePriorDivider(p theme.Palette, title, agent string) {
 	label := "以上为上一轮识海对话记录"
 	meta := ""
 	switch {
@@ -1699,36 +2329,20 @@ func (v *View) renderNoospherePriorDivider(c *ui.Context, p theme.Palette, title
 	case agent != "":
 		meta = agent
 	}
-	ui.Row(c).
-		WidthPercent(100).
-		Padding(8, 0, 10, 0).
-		Gap(10).
-		AlignItems(ui.Center).
+	ui.Row().
+		Style(style.Width(style.Percent(100)), style.Padding(8, 0, 10, 0), style.Gap(10), style.Align(style.Center)).
 		Children(func() {
-			ui.Box(c).Grow(1).Height(1).Background(p.Border)
-			ui.Row(c).
-				Padding(3, 10).
-				Gap(6).
-				Radius(99).
-				Background(p.WellBg).
-				Border(1, p.Border).
-				AlignItems(ui.Center).
-				Shrink(0).
+			ui.Box().Style(style.Grow(1), style.Height(1), style.Background(p.Border))
+			ui.Row().
+				Style(style.Padding(3, 10), style.Gap(6), style.Radius(99), style.Background(p.WellBg), style.BorderWidth(1), style.BorderColor(p.Border), style.Align(style.Center), style.NoShrink(true)).
 				Children(func() {
-					ui.Text(c, "── "+label+" ──").
-						FontSize(11).
-						FontWeight(600).
-						TextColor(p.Muted).
-						SingleLine()
+					ui.Text("── "+label+" ──").
+						Style(style.FontSize(11), style.FontWeight(600), style.TextColor(p.Muted), style.SingleLine(true))
 					if meta != "" {
-						ui.Text(c, meta).
-							FontSize(10.5).
-							TextColor(p.Subtle).
-							MaxWidth(220).
-							SingleLine().
-							Ellipsis("…")
+						ui.Text(meta).
+							Style(style.FontSize(10.5), style.TextColor(p.Subtle), style.MaxWidth(220), style.SingleLine(true), style.Ellipsis("…"))
 					}
 				})
-			ui.Box(c).Grow(1).Height(1).Background(p.Border)
+			ui.Box().Style(style.Grow(1), style.Height(1), style.Background(p.Border))
 		})
 }

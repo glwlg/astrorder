@@ -46,7 +46,7 @@ func (*packagedSession) ApplyDiscovery(apiCfg *api.Config, args packagedBootstra
 	}
 }
 
-func (*packagedSession) AcquireSingleInstance(_ func()) bool { return true }
+func (*packagedSession) AcquireSingleInstance(_ func([]string)) bool { return true }
 
 func (*packagedSession) KernelController() packagedKernelController { return nil }
 

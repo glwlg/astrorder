@@ -10,7 +10,9 @@ type DesktopOptions struct {
 
 type desktopTrayManager struct{}
 
-func newDesktopTrayManager(_ *Workbench) *desktopTrayManager { return &desktopTrayManager{} }
-func (*desktopTrayManager) Setup(_ DesktopOptions) {}
-func (*desktopTrayManager) Close()                 {}
-func (*desktopTrayManager) TriggerDaemonUpdate()   {}
+func newDesktopTrayManager(_ *Workbench) *desktopTrayManager              { return &desktopTrayManager{} }
+func (*desktopTrayManager) Setup(_ DesktopOptions)                        {}
+func (*desktopTrayManager) Close()                                        {}
+func (*desktopTrayManager) TriggerDaemonUpdate()                          {}
+func (*desktopTrayManager) ReloadHotkeys(_, _ string) map[string]error    { return nil }
+func (*desktopTrayManager) IsActionGloballyRegistered(_ string) bool      { return false }

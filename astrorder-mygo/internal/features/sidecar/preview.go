@@ -6,12 +6,15 @@ import (
 	"encoding/hex"
 	"fmt"
 	"html"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/bridge"
@@ -52,6 +55,7 @@ func (p *Panel) SetPluginHost(h *plugins_host.Host) {
 	if prev != nil && prev != h && wasActive {
 		prev.Release()
 	}
+	p.localRev().Notify()
 }
 
 // SetOfficePreviewHost attaches the native OS Office IPreviewHandler host
@@ -71,6 +75,7 @@ func (p *Panel) SetOfficePreviewHost(h *bridge.OfficePreviewHost) {
 	if prev != nil && prev != h && wasActive {
 		prev.Release()
 	}
+	p.localRev().Notify()
 }
 
 func (p *Panel) officePreviewAvailableFor(filePath string) (string, bool) {
@@ -148,6 +153,7 @@ func (p *Panel) setOfficeMode(filePath, mode string) {
 	if mode != officeModeWebView {
 		p.releasePreviewIfActive()
 	}
+	p.localRev().Notify()
 }
 
 func officeAppOpenLabel(filePath string) string {
@@ -182,7 +188,7 @@ func DBXViewerSpec() plugins_host.ViewerSpec {
 }
 
 func isWebEmbeddedTab(tab state.SidecarTab) bool {
-	return tab == state.SidecarPreview || tab == SidecarDBX
+	return tab == state.SidecarPreview || tab == SidecarDBX || tab == state.SidecarWebAI
 }
 
 // OpenPreview sets the active heavy preview spec and opens Sidecar on SidecarPreview.
@@ -247,7 +253,7 @@ func (p *Panel) activePreviewTabMeta(snap panelSnapshot) (title, tooltip, iconSV
 
 // renderPreviewHeaderActions mounts concise, context-sensitive actions right inside the
 // single 40px Sidecar tab bar so embedded viewers need zero outer plugins_host wrapper bars.
-func (p *Panel) renderPreviewHeaderActions(c *ui.Context, pal theme.Palette, snap panelSnapshot, svc ui.Services) {
+func (p *Panel) renderPreviewHeaderActions(pal theme.Palette, snap panelSnapshot, c *ui.Context) {
 	selPath := strings.TrimSpace(snap.sidecar.SelectedFilePath)
 	p.mu.Lock()
 	spec := p.previewSpec
@@ -261,23 +267,24 @@ func (p *Panel) renderPreviewHeaderActions(c *ui.Context, pal theme.Palette, sna
 
 	// 1. Inline code/diagram preview (HTML/SVG/Mermaid/DrawIO) -> compact 源码 toggle + 复制 + 另存为 on single header.
 	if inlineKind != "" && strings.TrimSpace(inlineCode) != "" {
-		srcBtn := compactKeycap(c, pal, "code", "源码", "切换查看内联源码", showInlineSrc)
-		if srcBtn.Clicked() {
+		srcBtn := compactKeycap(pal, "code", "源码", "切换查看内联源码", showInlineSrc)
+		srcBtn.OnClick(func() {
 			p.mu.Lock()
 			p.inlinePreviewShowSrc = !p.inlinePreviewShowSrc
 			p.mu.Unlock()
-		}
-		cpBtn := iconKeycapSized(c, pal, "copy", "复制源码", "复制 "+inlineTitle+" 源码到剪贴板", false, 26)
-		if cpBtn.Clicked() {
-			svc.WriteClipboard(inlineCode)
+			p.localRev().Bump()
+		})
+		cpBtn := iconKeycapSized(pal, "copy", "复制源码", "复制 "+inlineTitle+" 源码到剪贴板", false, 26)
+		cpBtn.OnClick(func() {
+			writeClipboard(c, inlineCode)
 			p.store.PushToast("已复制 "+inlineTitle+" 源码", state.ToastSuccess, 2*time.Second)
-		}
-		moreBtn := iconKeycapSized(c, pal, "more-horizontal", "更多预览操作", "更多内联预览操作", false, 26)
+		})
+		moreBtn := iconKeycapSized(pal, "more-horizontal", "更多预览操作", "更多内联预览操作", false, 26)
 		moreBtn.PopoverMenuButton(func(m *ui.Menu) {
-			if m.Item("引用到对话").Chosen() {
+			m.Item("引用到对话").OnClick(func() {
 				p.quoteToComposer(fmt.Sprintf("参考 %s：\n```%s\n%s\n```\n", inlineTitle, inlineKind, inlineCode), "已引用到对话输入框")
-			}
-			if m.Item("下载 / 另存为").Chosen() {
+			})
+			m.Item("下载 / 另存为").OnClick(func() {
 				saveFn := p.saveDownloadFileFn
 				if saveFn == nil {
 					saveFn = defaultSaveDownloadFile
@@ -291,14 +298,14 @@ func (p *Panel) renderPreviewHeaderActions(c *ui.Context, pal theme.Palette, sna
 					} else if saved {
 						p.store.PushToast("已保存到: "+pathBase(savedPath), state.ToastSuccess, 2500*time.Millisecond)
 					}
-					svc.Invalidate()
+					p.localRev().Notify()
 				}()
-			}
+			})
 			if strings.TrimSpace(spec.TargetURL) != "" {
 				m.Separator()
-				if m.Item("在浏览器中独立预览").Chosen() {
-					p.effectivePluginHost().OpenSpecExternal(spec, svc)
-				}
+				m.Item("在浏览器中独立预览").OnClick(func() {
+					p.effectivePluginHost().OpenSpecExternal(spec, c)
+				})
 			}
 		}, sidecarPopoverMenuButtonOptions(pal))
 		return
@@ -318,19 +325,21 @@ func (p *Panel) renderPreviewHeaderActions(c *ui.Context, pal theme.Palette, sna
 			if strings.EqualFold(pathExt(selPath), ".pdf") {
 				officeLabel = "原生 PDF"
 			}
-			offBtn := compactKeycap(c, pal, "layers", officeLabel, "使用本机 "+handlerName+" 嵌套预览", curMode == officeModeEmbed)
-			if offBtn.Clicked() && curMode != officeModeEmbed {
-				p.setOfficeMode(selPath, officeModeEmbed)
-				svc.Invalidate()
-			}
+			offBtn := compactKeycap(pal, "layers", officeLabel, "使用本机 "+handlerName+" 嵌套预览", curMode == officeModeEmbed)
+			offBtn.OnClick(func() {
+				if curMode != officeModeEmbed {
+					p.setOfficeMode(selPath, officeModeEmbed)
+				}
+			})
 		}
 
 		if isSheet {
-			shBtn := compactKeycap(c, pal, "layout-dashboard", "原生表", "切换到原生表格视图（筛选 / 统计 / 一键发给对话分析）", curMode == officeModeSheet)
-			if shBtn.Clicked() && curMode != officeModeSheet {
-				p.setOfficeMode(selPath, officeModeSheet)
-				svc.Invalidate()
-			}
+			shBtn := compactKeycap(pal, "layout-dashboard", "原生表", "切换到原生表格视图（筛选 / 统计 / 一键发给对话分析）", curMode == officeModeSheet)
+			shBtn.OnClick(func() {
+				if curMode != officeModeSheet {
+					p.setOfficeMode(selPath, officeModeSheet)
+				}
+			})
 		}
 
 		if isSheet || hasOffice {
@@ -340,53 +349,54 @@ func (p *Panel) renderPreviewHeaderActions(c *ui.Context, pal theme.Palette, sna
 				webLabel = "图表/透视"
 				webTip = "切换到高级图表与透视汇总 Web 视图"
 			}
-			webBtn := compactKeycap(c, pal, "chart-line", webLabel, webTip, curMode == officeModeWebView)
-			if webBtn.Clicked() && curMode != officeModeWebView {
-				if isSheet {
-					p.openSheetInWebView(snap, selPath)
-				} else {
-					p.setOfficeMode(selPath, officeModeWebView)
+			webBtn := compactKeycap(pal, "chart-line", webLabel, webTip, curMode == officeModeWebView)
+			webBtn.OnClick(func() {
+				if curMode != officeModeWebView {
+					if isSheet {
+						p.openSheetInWebView(snap, selPath)
+					} else {
+						p.setOfficeMode(selPath, officeModeWebView)
+					}
 				}
-				svc.Invalidate()
-			}
+			})
 		}
 
 		openLabel := officeAppOpenLabel(selPath)
-		openBtn := compactKeycap(c, pal, "external-link", openLabel, "使用本机桌面应用打开编辑 "+pathBase(selPath), false)
-		if openBtn.Clicked() {
+		openBtn := compactKeycap(pal, "external-link", openLabel, "使用本机桌面应用打开编辑 "+pathBase(selPath), false)
+		openBtn.OnClick(func() {
 			p.openInDefaultAppForSnap(snap, fullPath)
-		}
+		})
 
 		// Stationary overflow menu across ALL Office/Sheet modes so mode buttons never jump!
-		moreBtn := iconKeycapSized(c, pal, "more-horizontal", "更多预览操作", "定位文件 / 引用到对话 / 下载 / 独立预览", false, 26)
+		moreBtn := iconKeycapSized(pal, "more-horizontal", "更多预览操作", "定位文件 / 引用到对话 / 下载 / 独立预览", false, 26)
 		moreBtn.PopoverMenuButton(func(m *ui.Menu) {
-			if m.Item("在文件树中定位").Chosen() {
+			m.Item("在文件树中定位").OnClick(func() {
 				p.revealFileInTree(snap, selPath)
-			}
-			if m.Item("引用到对话").Chosen() {
+			})
+			m.Item("引用到对话").OnClick(func() {
 				p.quoteFilePathToComposer(snap, fullPath)
-			}
-			if m.Item("作为附件添加到对话").Chosen() {
-				p.attachFileToComposer(snap, selPath, svc)
-			}
+			})
+			m.Item("作为附件添加到对话").OnClick(func() {
+				p.attachFileToComposer(snap, selPath)
+			})
 			m.Separator()
-			if m.Item("下载 / 另存为").Chosen() {
-				p.downloadWorkspaceFile(snap, selPath, svc)
-			}
-			if m.Item("复制路径").Chosen() {
-				svc.WriteClipboard(fullPath)
+			m.Item("下载 / 另存为").OnClick(func() {
+				p.downloadWorkspaceFile(snap, selPath)
+			})
+			m.Item("复制路径").OnClick(func() {
+				writeClipboard(c, fullPath)
 				p.store.PushToast("已复制路径: "+pathBase(fullPath), state.ToastSuccess, 2*time.Second)
-			}
+			})
 			if snap.connectionID == "" || snap.connectionID == "local" {
-				if m.Item("在文件管理器中显示").Chosen() {
+				m.Item("在文件管理器中显示").OnClick(func() {
 					p.revealInExplorer(snap, fullPath)
-				}
+				})
 			}
 			if hasSpec && isSafeStandalonePreviewURL(spec.TargetURL) {
 				m.Separator()
-				if m.Item("在浏览器中独立预览").Chosen() {
-					p.effectivePluginHost().OpenSpecExternal(spec, svc)
-				}
+				m.Item("在浏览器中独立预览").OnClick(func() {
+					p.effectivePluginHost().OpenSpecExternal(spec, c)
+				})
 			}
 		}, sidecarPopoverMenuButtonOptions(pal))
 		return
@@ -402,8 +412,8 @@ func (p *Panel) renderPreviewHeaderActions(c *ui.Context, pal theme.Palette, sna
 		if showHTMLSrc {
 			srcLabel = "预览"
 		}
-		srcBtn := compactKeycap(c, pal, "code", srcLabel, "在实时 HTML 预览与原生源码编辑器之间切换", showHTMLSrc)
-		if srcBtn.Clicked() {
+		srcBtn := compactKeycap(pal, "code", srcLabel, "在实时 HTML 预览与原生源码编辑器之间切换", showHTMLSrc)
+		srcBtn.OnClick(func() {
 			p.mu.Lock()
 			p.previewShowHTMLSrc = !p.previewShowHTMLSrc
 			nextShow := p.previewShowHTMLSrc
@@ -411,24 +421,24 @@ func (p *Panel) renderPreviewHeaderActions(c *ui.Context, pal theme.Palette, sna
 			if nextShow {
 				p.releasePreviewIfActive()
 				if p.canFetch() {
-					p.fetchFileContent(snap, selPath, svc)
+					p.fetchFileContent(snap, selPath)
 				}
 			}
-			svc.Invalidate()
-		}
+			p.localRev().Bump()
+		})
 	}
 
 	// 4. Open externally in default app (or browser if remote URL) + stationary utility menu.
 	if strings.TrimSpace(spec.LocalPath) != "" {
-		openBtn := iconKeycapSized(c, pal, "external-link", "默认应用打开", "使用系统默认应用打开 "+spec.Title, false, 26)
-		if openBtn.Clicked() {
+		openBtn := iconKeycapSized(pal, "external-link", "默认应用打开", "使用系统默认应用打开 "+spec.Title, false, 26)
+		openBtn.OnClick(func() {
 			p.openInDefaultAppForSnap(snap, spec.LocalPath)
-		}
+		})
 	} else if strings.TrimSpace(spec.TargetURL) != "" {
-		openBtn := iconKeycapSized(c, pal, "external-link", "浏览器打开", "在系统浏览器中打开 "+spec.Title, false, 26)
-		if openBtn.Clicked() {
-			p.effectivePluginHost().OpenSpecExternal(spec, svc)
-		}
+		openBtn := iconKeycapSized(pal, "external-link", "浏览器打开", "在系统浏览器中打开 "+spec.Title, false, 26)
+		openBtn.OnClick(func() {
+			p.effectivePluginHost().OpenSpecExternal(spec, c)
+		})
 	}
 
 	if selPath != "" || strings.TrimSpace(spec.LocalPath) != "" {
@@ -436,39 +446,39 @@ func (p *Panel) renderPreviewHeaderActions(c *ui.Context, pal theme.Palette, sna
 		if targetPath == "" {
 			targetPath = resolveFullPath(snap.workspace, selPath)
 		}
-		moreBtn := iconKeycapSized(c, pal, "more-horizontal", "更多预览操作", "定位文件 / 引用到对话 / 下载 / 独立预览", false, 26)
+		moreBtn := iconKeycapSized(pal, "more-horizontal", "更多预览操作", "定位文件 / 引用到对话 / 下载 / 独立预览", false, 26)
 		moreBtn.PopoverMenuButton(func(m *ui.Menu) {
 			if selPath != "" {
-				if m.Item("在文件树中定位").Chosen() {
+				m.Item("在文件树中定位").OnClick(func() {
 					p.revealFileInTree(snap, selPath)
-				}
+				})
 			}
-			if m.Item("引用到对话").Chosen() {
+			m.Item("引用到对话").OnClick(func() {
 				p.quoteFilePathToComposer(snap, targetPath)
-			}
+			})
 			if selPath != "" {
-				if m.Item("作为附件添加到对话").Chosen() {
-					p.attachFileToComposer(snap, selPath, svc)
-				}
-				if m.Item("下载 / 另存为").Chosen() {
-					p.downloadWorkspaceFile(snap, selPath, svc)
-				}
+				m.Item("作为附件添加到对话").OnClick(func() {
+					p.attachFileToComposer(snap, selPath)
+				})
+				m.Item("下载 / 另存为").OnClick(func() {
+					p.downloadWorkspaceFile(snap, selPath)
+				})
 			}
 			m.Separator()
-			if m.Item("复制路径").Chosen() {
-				svc.WriteClipboard(targetPath)
+			m.Item("复制路径").OnClick(func() {
+				writeClipboard(c, targetPath)
 				p.store.PushToast("已复制路径: "+pathBase(targetPath), state.ToastSuccess, 2*time.Second)
-			}
+			})
 			if snap.connectionID == "" || snap.connectionID == "local" {
-				if m.Item("在文件管理器中显示").Chosen() {
+				m.Item("在文件管理器中显示").OnClick(func() {
 					p.revealInExplorer(snap, targetPath)
-				}
+				})
 			}
 			if isSafeStandalonePreviewURL(spec.TargetURL) {
 				m.Separator()
-				if m.Item("在浏览器中独立预览").Chosen() {
-					p.effectivePluginHost().OpenSpecExternal(spec, svc)
-				}
+				m.Item("在浏览器中独立预览").OnClick(func() {
+					p.effectivePluginHost().OpenSpecExternal(spec, c)
+				})
 			}
 		}, sidecarPopoverMenuButtonOptions(pal))
 	}
@@ -508,7 +518,7 @@ func (p *Panel) OpenInlinePreview(kind, title, code string) {
 	p.inlinePreviewShowSrc = false
 	p.lastAutoPreviewPath = InlinePreviewPrefix + kind + ":" + title
 	p.mu.Unlock()
-	if spec, ok := buildInlinePreviewSpec(kind, title, code); ok {
+	if spec, ok := p.buildInlinePreviewSpecForEnv(kind, title, code); ok {
 		p.setPreviewSpec(spec)
 	}
 	p.store.Update(func(st *state.State) {
@@ -546,6 +556,57 @@ func parseInlinePreviewPath(raw string) (kind, title string, ok bool) {
 	return strings.ToLower(strings.TrimSpace(rest)), "", true
 }
 
+// localFileURI builds a RFC 8089 file:// URI (using three slashes for Windows drive paths:
+// file:///C:/path/to/file.html instead of broken file://C:/...).
+func localFileURI(localPath string) string {
+	slash := strings.ReplaceAll(strings.TrimSpace(localPath), "\\", "/")
+	if slash == "" {
+		return ""
+	}
+	if !strings.HasPrefix(slash, "/") {
+		slash = "/" + slash
+	}
+	return (&url.URL{Scheme: "file", Path: slash}).String()
+}
+
+// pruneInlinePreviewDir keeps the temporary inline preview directory bounded (<= 32 files, <= 24h old).
+func pruneInlinePreviewDir(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) <= 24 {
+		return
+	}
+	type aged struct {
+		path string
+		mod  time.Time
+	}
+	var list []aged
+	cutoff := time.Now().Add(-24 * time.Hour)
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		info, iErr := e.Info()
+		if iErr != nil {
+			continue
+		}
+		full := filepath.Join(dir, e.Name())
+		if info.ModTime().Before(cutoff) {
+			_ = os.Remove(full)
+			continue
+		}
+		list = append(list, aged{path: full, mod: info.ModTime()})
+	}
+	if len(list) <= 32 {
+		return
+	}
+	sort.Slice(list, func(i, j int) bool {
+		return list[i].mod.Before(list[j].mod)
+	})
+	for i := 0; i < len(list)-32; i++ {
+		_ = os.Remove(list[i].path)
+	}
+}
+
 func materializeInlinePreviewHTML(kind, title, code string) string {
 	if runtime.GOOS == "js" {
 		return ""
@@ -556,6 +617,7 @@ func materializeInlinePreviewHTML(kind, title, code string) string {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return ""
 	}
+	pruneInlinePreviewDir(dir)
 	var filename, body string
 	switch kind {
 	case "html":
@@ -565,13 +627,20 @@ func materializeInlinePreviewHTML(kind, title, code string) string {
 		filename = "preview-" + hash + ".html"
 		body = fmt.Sprintf(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>%s</title><style>html,body{margin:0;height:100%%;display:flex;align-items:center;justify-content:center;background:#F7F6F2;font-family:system-ui,sans-serif}svg{max-width:96vw;max-height:94vh;height:auto}</style></head><body>%s</body></html>`, html.EscapeString(title), code)
 	case "mermaid":
-		filename = "mermaid-" + hash + ".html"
-		body = fmt.Sprintf(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>%s</title><style>body{margin:0;padding:24px;background:#F7F6F2;color:#181713;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}pre{white-space:pre-wrap;background:#FFFFFF;border:1px solid #E2DFD6;border-radius:10px;padding:16px;line-height:1.55}</style></head><body><h3>%s</h3><pre class="mermaid">%s</pre></body></html>`, html.EscapeString(title), html.EscapeString(title), html.EscapeString(code))
+		filename = "diagram-" + hash + ".mmd"
+		body = code
 	case "drawio":
 		filename = "diagram-" + hash + ".drawio"
 		body = code
 	case "excalidraw":
 		filename = "board-" + hash + ".excalidraw"
+		body = code
+	case "three":
+		ext := ".obj"
+		if strings.HasPrefix(strings.TrimSpace(code), "{") {
+			ext = ".gltf"
+		}
+		filename = "model-" + hash + ext
 		body = code
 	default:
 		filename = "preview-" + hash + ".html"
@@ -584,47 +653,128 @@ func materializeInlinePreviewHTML(kind, title, code string) string {
 	return outPath
 }
 
+func sidecarPreviewRouteURL(kind, localPath, title string) string {
+	q := url.Values{}
+	q.Set("path", localPath)
+	q.Set("kind", kind)
+	if strings.TrimSpace(title) != "" {
+		q.Set("name", title)
+	}
+	q.Set("embed", "1")
+	return "/sidecar-preview?" + q.Encode()
+}
+
+func (p *Panel) buildInlinePreviewSpecForEnv(kind, title, code string) (plugins_host.ViewerSpec, bool) {
+	return buildInlinePreviewSpecWithBackend(kind, title, code, p != nil && p.canFetch())
+}
+
 func buildInlinePreviewSpec(kind, title, code string) (plugins_host.ViewerSpec, bool) {
+	return buildInlinePreviewSpecWithBackend(kind, title, code, true)
+}
+
+func buildInlinePreviewSpecWithBackend(kind, title, code string, hasBackend bool) (plugins_host.ViewerSpec, bool) {
 	if title == "" {
 		title = inlinePreviewDefaultTitle(kind)
 	}
+	if runtime.GOOS == "js" {
+		switch kind {
+		case "html", "svg", "mermaid", "drawio", "excalidraw", "three":
+			srcDocURL := bridge.RegisterSrcDocHTML(bridge.BuildInlinePreviewHTMLDocument(kind, title, code))
+			specKind := plugins_host.KindHTML
+			switch kind {
+			case "drawio":
+				specKind = plugins_host.KindDrawIO
+			case "excalidraw":
+				specKind = plugins_host.KindExcalidraw
+			case "three":
+				specKind = plugins_host.KindThree
+			}
+			return plugins_host.ViewerSpec{
+				Kind:      specKind,
+				Title:     title,
+				Subtitle:  "内联 " + strings.ToUpper(kind) + " 预览",
+				TargetURL: srcDocURL,
+			}, true
+		default:
+			return plugins_host.ViewerSpec{}, false
+		}
+	}
+
 	localPath := materializeInlinePreviewHTML(kind, title, code)
 	switch kind {
 	case "drawio":
+		targetURL := "/ext-page/drawio-viewer/drawio-viewer"
+		if localPath != "" {
+			if hasBackend {
+				targetURL = sidecarPreviewRouteURL("drawio", localPath, title)
+			} else {
+				targetURL = localFileURI(localPath)
+			}
+		}
 		return plugins_host.ViewerSpec{
 			Kind:      plugins_host.KindDrawIO,
 			PluginID:  "drawio-viewer",
 			PageID:    "drawio-viewer",
 			Title:     title,
 			Subtitle:  "内联 Draw.io 流程图",
-			TargetURL: "/ext-page/drawio-viewer/drawio-viewer",
+			TargetURL: targetURL,
 			LocalPath: localPath,
 		}, true
 	case "excalidraw":
+		targetURL := "/ext-page/excalidraw-viewer/excalidraw-viewer"
+		if localPath != "" {
+			if hasBackend {
+				targetURL = sidecarPreviewRouteURL("excalidraw", localPath, title)
+			} else {
+				targetURL = localFileURI(localPath)
+			}
+		}
 		return plugins_host.ViewerSpec{
 			Kind:      plugins_host.KindExcalidraw,
 			PluginID:  "excalidraw-viewer",
 			PageID:    "excalidraw-viewer",
 			Title:     title,
 			Subtitle:  "内联 Excalidraw 手绘白板",
-			TargetURL: "/ext-page/excalidraw-viewer/excalidraw-viewer",
+			TargetURL: targetURL,
 			LocalPath: localPath,
 		}, true
 	case "three":
+		targetURL := "/ext-page/three-viewer/three-viewer"
+		if localPath != "" {
+			if hasBackend {
+				targetURL = sidecarPreviewRouteURL("three", localPath, title)
+			} else {
+				targetURL = localFileURI(localPath)
+			}
+		}
 		return plugins_host.ViewerSpec{
 			Kind:      plugins_host.KindThree,
 			PluginID:  "three-viewer",
 			PageID:    "three-viewer",
 			Title:     title,
 			Subtitle:  "3D / CAD 预览",
-			TargetURL: "/ext-page/three-viewer/three-viewer",
+			TargetURL: targetURL,
 			LocalPath: localPath,
 		}, true
-	case "mermaid", "svg", "html":
+	case "mermaid":
 		targetURL := ""
 		if localPath != "" {
-			targetURL = "file://" + filepath.ToSlash(localPath)
+			if hasBackend {
+				targetURL = sidecarPreviewRouteURL("mermaid", localPath, title)
+			} else {
+				targetURL = localFileURI(localPath)
+			}
 		}
+		return plugins_host.ViewerSpec{
+			Kind:      plugins_host.KindHTML,
+			Title:     title,
+			Subtitle:  "内联 MERMAID 图表预览",
+			TargetURL: targetURL,
+			LocalPath: localPath,
+			IconName:  "layers",
+		}, true
+	case "svg", "html":
+		targetURL := localFileURI(localPath)
 		return plugins_host.ViewerSpec{
 			Kind:      plugins_host.KindHTML,
 			Title:     title,
@@ -702,6 +852,7 @@ func (p *Panel) setPreviewSpec(spec plugins_host.ViewerSpec) {
 	p.previewSpec = spec
 	p.hasPreviewSpec = true
 	p.mu.Unlock()
+	p.localRev().Notify()
 }
 
 func (p *Panel) clearPreviewSpec() {
@@ -709,6 +860,7 @@ func (p *Panel) clearPreviewSpec() {
 	p.previewSpec = plugins_host.ViewerSpec{}
 	p.hasPreviewSpec = false
 	p.mu.Unlock()
+	p.localRev().Notify()
 }
 
 func (p *Panel) getPluginHost() *plugins_host.Host {
@@ -760,12 +912,29 @@ func isTextInspectableHeavyKind(kind string) bool {
 	}
 }
 
-func (p *Panel) renderPreviewTab(c *ui.Context, pal theme.Palette, snap panelSnapshot, svc ui.Services) {
-	// Sync inline code/diagram preview or newly clicked heavy workspace file from store.
-	selPath := strings.TrimSpace(snap.sidecar.SelectedFilePath)
+type previewSyncKey struct {
+	selPath      string
+	selContent   string
+	workspace    string
+	sessionID    string
+	connectionID string
+}
+
+type previewRouteKey struct {
+	mode      string // "office" | "sheet" | "empty" | "html-src" | "inline-src" | "webview"
+	selPath   string
+	specKind  string
+	specURL   string
+	specLocal string
+	specTitle string
+	compact   bool
+}
+
+func (p *Panel) syncPreviewSelection(selPath, selContent, workspace, sessionID, connectionID string) {
+	selPath = strings.TrimSpace(selPath)
 	if kind, title, isInline := parseInlinePreviewPath(selPath); isInline {
 		p.mu.Lock()
-		changed := p.lastAutoPreviewPath != selPath || p.inlinePreviewCode != snap.sidecar.SelectedFileContent
+		changed := p.lastAutoPreviewPath != selPath || p.inlinePreviewCode != selContent
 		if changed {
 			p.lastAutoPreviewPath = selPath
 			p.inlinePreviewKind = kind
@@ -773,24 +942,26 @@ func (p *Panel) renderPreviewTab(c *ui.Context, pal theme.Palette, snap panelSna
 			if p.inlinePreviewTitle == "" {
 				p.inlinePreviewTitle = inlinePreviewDefaultTitle(kind)
 			}
-			p.inlinePreviewCode = snap.sidecar.SelectedFileContent
+			p.inlinePreviewCode = selContent
 		}
 		curKind := p.inlinePreviewKind
 		curTitle := p.inlinePreviewTitle
 		curCode := p.inlinePreviewCode
 		p.mu.Unlock()
 		if changed {
-			if derived, ok := buildInlinePreviewSpec(curKind, curTitle, curCode); ok {
+			if derived, ok := p.buildInlinePreviewSpecForEnv(curKind, curTitle, curCode); ok {
 				p.setPreviewSpec(derived)
 			}
 		}
-	} else if selPath != "" && !strings.HasPrefix(selPath, DBXSQLHandoffPrefix) {
+		return
+	}
+	if selPath != "" && !strings.HasPrefix(selPath, DBXSQLHandoffPrefix) {
 		p.mu.Lock()
 		needAuto := !p.hasPreviewSpec || p.lastAutoPreviewPath != selPath
 		p.mu.Unlock()
 		if needAuto {
-			fullPath := resolveFullPath(snap.workspace, selPath)
-			if derived, heavy := plugins_host.ViewerSpecForFile(selPath, fullPath, snap.sessionID, snap.connectionID); heavy {
+			fullPath := resolveFullPath(workspace, selPath)
+			if derived, heavy := plugins_host.ViewerSpecForFile(selPath, fullPath, sessionID, connectionID); heavy {
 				p.mu.Lock()
 				p.lastAutoPreviewPath = selPath
 				p.previewShowHTMLSrc = false
@@ -802,289 +973,318 @@ func (p *Panel) renderPreviewTab(c *ui.Context, pal theme.Palette, snap panelSna
 			}
 		}
 	}
-
-	// Route Office & Spreadsheet files according to effective mode:
-	//   - "office": Native Windows Microsoft Office / WPS IPreviewHandler embedded in Sidecar HWND (zero WebView2!)
-	//   - "sheet":  Native MyGo virtualized spreadsheet viewer (instant search/sort/stats + direct AI handoff)
-	//   - "webview": Zero-chrome WebView viewer (HTML direct / Chart Studio / Docx/Pptx/Pdf fallback)
-	if selPath != "" && !strings.HasPrefix(selPath, InlinePreviewPrefix) && !strings.HasPrefix(selPath, DBXSQLHandoffPrefix) {
-		mode := p.effectiveOfficeMode(selPath)
-		switch mode {
-		case officeModeEmbed:
-			p.renderNativeOfficePreview(c, pal, snap, selPath, svc)
-			return
-		case officeModeSheet:
-			p.releaseOfficePreviewIfActive()
-			p.renderNativeSheetViewer(c, pal, snap, selPath, svc)
-			return
-		}
-	}
-	p.releaseOfficePreviewIfActive()
-
-	spec, ok := p.PreviewSpec()
-	if !ok {
-		p.releasePreviewIfActive()
-		p.renderPreviewEmptyState(c, pal)
-		return
-	}
-
-	p.mu.Lock()
-	inlineKind := p.inlinePreviewKind
-	inlineCode := p.inlinePreviewCode
-	showInlineSrc := p.inlinePreviewShowSrc
-	showHTMLSrc := p.previewShowHTMLSrc
-	p.mu.Unlock()
-
-	// If user toggled HTML "源码" mode in the Sidecar header, release WebView2 and open
-	// the native editable MyGo code viewer directly in-place.
-	if spec.Kind == plugins_host.KindHTML && inlineKind == "" && showHTMLSrc && selPath != "" {
-		p.releasePreviewIfActive()
-		p.renderFileViewerTab(c, pal, snap, selPath, svc)
-		return
-	}
-
-	if inlineKind != "" && strings.TrimSpace(inlineCode) != "" && showInlineSrc {
-		p.releasePreviewIfActive()
-		ui.Scroll(c).Key("sidecar-inline-src-scroll").Grow(1).FillWidth().Background(pal.CodeBg).Children(func() {
-			ui.Box(c).FillWidth().Padding(12, 14).Children(func() {
-				ui.Text(c, inlineCode).Font("monospace").FontSize(12).LineHeight(1.5).TextColor(pal.Ink).Selectable().Wrap()
-			})
-		})
-		return
-	}
-
-	host := p.effectivePluginHost()
-	p.mu.Lock()
-	p.previewActive = true
-	p.mu.Unlock()
-
-	spec.Compact = snap.width < 760
-	spec.HideCloseButtons = true
-	spec.HideToolbar = true
-
-	ui.Column(c).
-		Key("sidecar-preview-host-wrap").
-		Grow(1).
-		FillWidth().
-		MinHeight(0).
-		Children(func() {
-			host.View(c, spec, func() {
-				p.clearPreviewSpec()
-				p.OpenTab(state.SidecarFiles)
-				svc.Invalidate()
-			})
-		})
 }
 
-func (p *Panel) renderNativeOfficePreview(c *ui.Context, pal theme.Palette, snap panelSnapshot, selPath string, svc ui.Services) {
+func (p *Panel) renderPreviewTab(c *ui.Context) {
+	winSize := c.Size()
+
+	// Synchronize inline code/diagram preview or newly selected heavy workspace file from store.
+	ui.Watch(func() previewSyncKey {
+		sc := p.trackedSidecar()
+		_, sessID, sessWS, sessConn := p.trackedSessionMeta()
+		return previewSyncKey{
+			selPath:      sc.SelectedFilePath,
+			selContent:   sc.SelectedFileContent,
+			workspace:    sessWS,
+			sessionID:    sessID,
+			connectionID: sessConn,
+		}
+	}, func(cur, _ previewSyncKey) {
+		p.syncPreviewSelection(cur.selPath, cur.selContent, cur.workspace, cur.sessionID, cur.connectionID)
+	})
+
+	routeMemo := ui.NewMemo(func() previewRouteKey {
+		sc := p.trackedSidecar()
+		p.localRev().Track()
+		_, maxW := p.effectiveSplitLimits(winSize.Get().Width)
+		w := clampedSidecarWidth(sc.Width, maxW)
+
+		selPath := strings.TrimSpace(sc.SelectedFilePath)
+		if selPath != "" && !strings.HasPrefix(selPath, InlinePreviewPrefix) && !strings.HasPrefix(selPath, DBXSQLHandoffPrefix) {
+			mode := p.effectiveOfficeMode(selPath)
+			switch mode {
+			case officeModeEmbed:
+				return previewRouteKey{mode: "office", selPath: selPath}
+			case officeModeSheet:
+				return previewRouteKey{mode: "sheet", selPath: selPath}
+			}
+		}
+
+		spec, ok := p.PreviewSpec()
+		if !ok {
+			return previewRouteKey{mode: "empty"}
+		}
+
+		p.mu.Lock()
+		inlineKind := p.inlinePreviewKind
+		inlineCode := p.inlinePreviewCode
+		showInlineSrc := p.inlinePreviewShowSrc
+		showHTMLSrc := p.previewShowHTMLSrc
+		p.mu.Unlock()
+
+		if spec.Kind == plugins_host.KindHTML && inlineKind == "" && showHTMLSrc && selPath != "" {
+			return previewRouteKey{mode: "html-src", selPath: selPath}
+		}
+		if inlineKind != "" && strings.TrimSpace(inlineCode) != "" && showInlineSrc {
+			return previewRouteKey{mode: "inline-src", selPath: selPath}
+		}
+		return previewRouteKey{
+			mode:      "webview",
+			selPath:   selPath,
+			specKind:  spec.Kind,
+			specURL:   spec.TargetURL,
+			specLocal: spec.LocalPath,
+			specTitle: spec.Title,
+			compact:   w < 760,
+		}
+	})
+
+	ui.Watch(routeMemo.Get, func(rk, _ previewRouteKey) {
+		if rk.mode != "office" {
+			p.releaseOfficePreviewIfActive()
+		}
+		if rk.mode != "webview" {
+			p.releasePreviewIfActive()
+		}
+	})
+
+	ui.DynamicOn(routeMemo.Get, func(rk previewRouteKey) {
+		switch rk.mode {
+		case "office":
+			p.renderNativeOfficePreview(rk.selPath, c)
+		case "sheet":
+			p.renderNativeSheetViewer(rk.selPath, c)
+		case "empty":
+			p.renderPreviewEmptyState()
+		case "html-src":
+			p.renderFileViewerTab(rk.selPath, c)
+		case "inline-src":
+			ui.Dynamic(func() {
+				pal := theme.For(p.store.DarkSig().Get())
+				p.localRev().Track()
+				p.mu.Lock()
+				code := p.inlinePreviewCode
+				p.mu.Unlock()
+				ui.ScrollView().Key("sidecar-inline-src-scroll").Style(s.Grow(1), s.Width(s.Fill), s.Background(pal.CodeBg)).Children(func() {
+					ui.Box().Style(s.Width(s.Fill), s.Padding(12, 14)).Children(func() {
+						ui.Text(code).Style(s.Font("monospace"), s.FontSize(12), s.LineHeight(1.5), s.TextColor(pal.Ink)).Selectable()
+					})
+				})
+			})
+		case "webview":
+			spec, ok := p.PreviewSpec()
+			if !ok {
+				p.renderPreviewEmptyState()
+				return
+			}
+			host := p.effectivePluginHost()
+			p.mu.Lock()
+			p.previewActive = true
+			p.mu.Unlock()
+
+			spec.Compact = rk.compact
+			spec.HideCloseButtons = true
+			spec.HideToolbar = true
+
+			ui.Column().
+				Key("sidecar-preview-host-wrap").
+				Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).
+				Children(func() {
+					host.View(spec, func() {
+						p.clearPreviewSpec()
+						p.OpenTab(state.SidecarFiles)
+					})
+				})
+		}
+	})
+}
+
+func (p *Panel) renderNativeOfficePreview(selPath string, c *ui.Context) {
 	p.releasePreviewIfActive()
 	p.mu.Lock()
 	oh := p.officeHost
 	p.officeActive = oh != nil
 	p.mu.Unlock()
 
-	fullPath := resolveFullPath(snap.workspace, selPath)
 	if oh == nil || !oh.Supported() {
 		p.releaseOfficePreviewIfActive()
 		if isNativeSheetFile(selPath) {
-			p.renderNativeSheetViewer(c, pal, snap, selPath, svc)
+			p.renderNativeSheetViewer(selPath, c)
 			return
 		}
-		p.setOfficeMode(selPath, officeModeWebView)
-		svc.Invalidate()
+		p.renderPreviewEmptyState()
 		return
 	}
 
-	var fetcher bridge.OfficePreviewByteFetcher
-	if p.canFetch() {
-		client := p.client
-		fetcher = func(ctx context.Context, fp, sid, cid string) ([]byte, error) {
-			raw, _, err := client.ReadFileBytes(ctx, fp, sid, cid, 64*1024*1024)
-			return raw, err
-		}
+	if unsub := oh.SubscribeUI(c, func() {
+		p.localRev().Bump()
+	}); unsub != nil {
+		ui.OnCleanup(unsub)
 	}
 
-	ui.Column(c).
-		Key("sidecar-office-native-host-wrap").
-		Grow(1).
-		FillWidth().
-		MinHeight(0).
-		Background(pal.CanvasBg).
-		Children(func() {
-			st := oh.Render(c, bridge.OfficePreviewRequest{
-				FilePath:     fullPath,
-				SessionID:    snap.sessionID,
-				ConnectionID: snap.connectionID,
-				Dark:         snap.dark,
-				FetchBytes:   fetcher,
-			})
-			if st.Error != "" {
-				ui.Column(c).
-					Absolute().
-					Fill().
-					Center().
-					Padding(24).
-					Gap(10).
-					Background(pal.CardBg).
-					Children(func() {
-						if svg := theme.Icon("alert-triangle"); svg != nil {
-							ui.Icon(c, svg).FontSize(22).TextColor(pal.Amber)
-						}
-						ui.Text(c, "本机 Office 嵌套预览未能加载").FontSize(13.5).FontWeight(650).TextColor(pal.Ink)
-						ui.Text(c, st.Error).FontSize(12).TextColor(pal.Muted).Wrap()
-						ui.Row(c).Gap(8).AlignItems(ui.Center).PaddingTop(4).Children(func() {
-							retryBtn := compactKeycap(c, pal, "refresh", "重试", "重新加载本机 Office 预览", false)
-							if retryBtn.Clicked() {
-								oh.Reload()
-							}
-							if isNativeSheetFile(selPath) {
-								shBtn := compactKeycap(c, pal, "layout-dashboard", "切至原生表", "使用轻量原生表格预览", true)
-								if shBtn.Clicked() {
-									p.setOfficeMode(selPath, officeModeSheet)
-									svc.Invalidate()
-								}
-							} else {
-								webBtn := compactKeycap(c, pal, "eye", "切至 Web 视图", "使用内置 Web 视图预览", true)
-								if webBtn.Clicked() {
-									p.setOfficeMode(selPath, officeModeWebView)
-									svc.Invalidate()
-								}
-							}
-							openBtn := compactKeycap(c, pal, "external-link", officeAppOpenLabel(selPath), "用本机桌面应用打开编辑", false)
-							if openBtn.Clicked() {
-								p.openInDefaultAppForSnap(snap, fullPath)
-							}
-						})
-					})
-			} else if st.Loading && !st.Ready {
-				label := "正在启动本机 Office 预览…"
-				if strings.TrimSpace(st.HandlerName) != "" {
-					label = "正在启动本机 " + st.HandlerName + "…"
-				}
-				ui.Column(c).
-					Absolute().
-					Fill().
-					Center().
-					Gap(10).
-					Background(pal.CanvasBg).
-					Children(func() {
-						theme.LiveSpinner(c, pal, 20)
-						ui.Text(c, label).FontSize(12.5).TextColor(pal.Muted).SingleLine()
-					})
+	ui.Dynamic(func() {
+		_ = p.store.ActiveSessionSig().Get()
+		dark := p.store.DarkSig().Get()
+		p.localRev().Track()
+
+		pal := theme.For(dark)
+		snap := p.snapshot()
+		fullPath := resolveFullPath(snap.workspace, selPath)
+
+		var fetcher bridge.OfficePreviewByteFetcher
+		if p.canFetch() {
+			client := p.client
+			fetcher = func(ctx context.Context, fp, sid, cid string) ([]byte, error) {
+				raw, _, err := client.ReadFileBytes(ctx, fp, sid, cid, 64*1024*1024)
+				return raw, err
 			}
-		})
+		}
+
+		ui.Column().
+			Key("sidecar-office-native-host-wrap").
+			Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.Background(pal.CanvasBg)).
+			Children(func() {
+				st := oh.Render(bridge.OfficePreviewRequest{
+					FilePath:     fullPath,
+					SessionID:    snap.sessionID,
+					ConnectionID: snap.connectionID,
+					Dark:         snap.dark,
+					FetchBytes:   fetcher,
+				})
+				if st.Error != "" {
+					ui.Column().
+						Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(24), s.Gap(10), s.Background(pal.CardBg)).
+						Children(func() {
+							if svg := theme.Icon("alert-triangle"); svg != nil {
+								ui.Icon(svg).Style(s.FontSize(22), s.TextColor(pal.Amber))
+							}
+							ui.Text("本机 Office 嵌套预览未能加载").Style(s.FontSize(13.5), s.FontWeight(650), s.TextColor(pal.Ink))
+							ui.Text(st.Error).Style(s.FontSize(12), s.TextColor(pal.Muted))
+							ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(4, 0, 0, 0)).Children(func() {
+								retryBtn := compactKeycap(pal, "refresh", "重试", "重新加载本机 Office 预览", false)
+								retryBtn.OnClick(func() {
+									oh.Reload()
+									p.localRev().Bump()
+								})
+								if isNativeSheetFile(selPath) {
+									shBtn := compactKeycap(pal, "layout-dashboard", "切至原生表", "使用轻量原生表格预览", true)
+									shBtn.OnClick(func() {
+										p.setOfficeMode(selPath, officeModeSheet)
+									})
+								} else {
+									webBtn := compactKeycap(pal, "eye", "切至 Web 视图", "使用内置 Web 视图预览", true)
+									webBtn.OnClick(func() {
+										p.setOfficeMode(selPath, officeModeWebView)
+									})
+								}
+								openBtn := compactKeycap(pal, "external-link", officeAppOpenLabel(selPath), "用本机桌面应用打开编辑", false)
+								openBtn.OnClick(func() {
+									p.openInDefaultAppForSnap(snap, fullPath)
+								})
+							})
+						})
+				} else if st.Loading && !st.Ready {
+					label := "正在启动本机 Office 预览…"
+					if strings.TrimSpace(st.HandlerName) != "" {
+						label = "正在启动本机 " + st.HandlerName + "…"
+					}
+					ui.Column().
+						Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(10), s.Background(pal.CanvasBg)).
+						Children(func() {
+							theme.LiveSpinner(pal, 20)
+							ui.Text(label).Style(s.FontSize(12.5), s.TextColor(pal.Muted), s.SingleLine(true))
+						})
+				}
+			})
+	})
 }
 
-func (p *Panel) renderDBXTab(c *ui.Context, pal theme.Palette, snap panelSnapshot, svc ui.Services) {
-	// Capture SQL snippet handoff from Chat ("dbx-sql:<title>") and immediately consume it
-	// from store so clicking "在 DBX 打开" again on the same SQL always re-triggers injection,
-	// while switching tabs away and back to DBX never spuriously re-injects stale SQL.
-	selPath := strings.TrimSpace(snap.sidecar.SelectedFilePath)
-	consumedFromStore := false
-	if strings.HasPrefix(selPath, DBXSQLHandoffPrefix) && strings.TrimSpace(snap.sidecar.SelectedFileContent) != "" {
-		title := strings.TrimSpace(strings.TrimPrefix(selPath, DBXSQLHandoffPrefix))
-		if title == "" {
-			title = "对话 SQL 片段"
-		}
-		sqlBody := strings.TrimSpace(snap.sidecar.SelectedFileContent)
-		p.mu.Lock()
-		p.dbxPendingSQLTitle = title
-		p.dbxPendingSQLText = sqlBody
-		p.dbxNeedInject = true
-		p.dbxInjectStatus = dbxInjectStateInjecting
-		p.dbxInjectErr = ""
-		p.mu.Unlock()
-		consumedFromStore = true
-		if p.store != nil {
-			p.store.Update(func(st *state.State) {
-				if st.Sidecar.SelectedFilePath == selPath {
-					st.Sidecar.SelectedFilePath = ""
-					st.Sidecar.SelectedFileContent = ""
-				}
-			})
-		}
-	}
+type dbxHandoffKey struct {
+	selPath    string
+	selContent string
+	needInject bool
+	pendingSQL string
+}
 
+func (p *Panel) renderDBXTab(c *ui.Context) {
+	winSize := c.Size()
+	compactMemo := ui.NewMemo(func() bool {
+		sc := p.trackedSidecar()
+		_, maxW := p.effectiveSplitLimits(winSize.Get().Width)
+		return clampedSidecarWidth(sc.Width, maxW) < 760
+	})
+
+	host := p.effectivePluginHost()
 	p.mu.Lock()
-	sqlTitle := p.dbxPendingSQLTitle
-	sqlText := p.dbxPendingSQLText
-	needInject := p.dbxNeedInject
-	if needInject {
-		p.dbxNeedInject = false
-	}
-	injectStatus := p.dbxInjectStatus
-	injectErr := p.dbxInjectErr
 	p.previewActive = true
 	p.mu.Unlock()
 
-	host := p.effectivePluginHost()
-
-	spec := dbxViewerSpec
-	spec.Compact = snap.width < 760
-	spec.HideCloseButtons = true
-	spec.HideToolbar = true
-
-	ui.Column(c).
+	ui.Column().
 		Key("sidecar-dbx-host-wrap").
-		Grow(1).
-		FillWidth().
-		MinHeight(0).
+		Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).
 		Children(func() {
-			if sqlText != "" {
+			// Reactive SQL handoff status banner above the persistent WebView host.
+			ui.Dynamic(func() {
+				pal := theme.For(p.store.DarkSig().Get())
+				p.localRev().Track()
+
+				p.mu.Lock()
+				sqlTitle := p.dbxPendingSQLTitle
+				sqlText := p.dbxPendingSQLText
+				injectStatus := p.dbxInjectStatus
+				injectErr := p.dbxInjectErr
+				p.mu.Unlock()
+
+				if sqlText == "" {
+					return
+				}
+
 				preview := strings.Join(strings.Fields(sqlText), " ")
 				if len([]rune(preview)) > 72 {
 					preview = string([]rune(preview)[:72]) + "…"
 				}
-				ui.Row(c).
+				ui.Row().
 					Key("sidecar-dbx-sql-handoff").
-					Height(34).
-					FillWidth().
-					Padding(0, 10).
-					Gap(6).
-					AlignItems(ui.Center).
-					Background(pal.CardActive).
-					BorderWidth(0, 0, 1, 0).
-					BorderColor(pal.Border).
-					Shrink(0).
+					Style(s.Height(34), s.Width(s.Fill), s.Padding(0, 10), s.Gap(6), s.Align(s.Center), s.Background(pal.CardActive), s.BorderColor(pal.Border), s.NoShrink(true), s.BorderWidth(0, 0, 1, 0)).
 					Children(func() {
 						if svg := theme.Icon("database"); svg != nil {
-							ui.Icon(c, svg).FontSize(12.5).TextColor(pal.Orange).Shrink(0)
+							ui.Icon(svg).Style(s.FontSize(12.5), s.TextColor(pal.Orange), s.NoShrink(true))
 						}
-						ui.Text(c, sqlTitle).FontSize(11).FontWeight(650).TextColor(pal.Ink).NoWrap().Shrink(0)
+						ui.Text(sqlTitle).Style(s.FontSize(11), s.FontWeight(650), s.TextColor(pal.Ink), s.NoWrap(true), s.NoShrink(true))
 
 						switch injectStatus {
 						case dbxInjectStateInjecting:
-							ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(2, 6).Radius(99).Background(pal.OrangeSoft).Shrink(0).Children(func() {
-								theme.LiveSpinner(c, pal, 10)
-								ui.Text(c, "写入中…").FontSize(10).FontWeight(600).TextColor(pal.Orange).NoWrap()
+							ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Padding(2, 6), s.Radius(99), s.Background(pal.OrangeSoft), s.NoShrink(true)).Children(func() {
+								theme.LiveSpinner(pal, 10)
+								ui.Text("写入中…").Style(s.FontSize(10), s.FontWeight(600), s.TextColor(pal.Orange), s.NoWrap(true))
 							})
 						case dbxInjectStateInjected:
-							ui.Box(c).Padding(2, 6).Radius(99).Background(pal.EmeraldSoft).Shrink(0).Children(func() {
-								ui.Text(c, "已写入").FontSize(10).FontWeight(600).TextColor(pal.Emerald).NoWrap()
+							ui.Box().Style(s.Padding(2, 6), s.Radius(99), s.Background(pal.EmeraldSoft), s.NoShrink(true)).Children(func() {
+								ui.Text("已写入").Style(s.FontSize(10), s.FontWeight(600), s.TextColor(pal.Emerald), s.NoWrap(true))
 							})
 						case dbxInjectStateFailed:
 							tip := injectErr
 							if tip == "" {
 								tip = "未能自动写入，可点击「写入 DBX」重试"
 							}
-							ui.Box(c).Padding(2, 6).Radius(99).Background(pal.AmberSoft).Tooltip(tip).Shrink(0).Children(func() {
-								ui.Text(c, "待写入").FontSize(10).FontWeight(600).TextColor(pal.Amber).NoWrap()
+							ui.Box().Style(s.Padding(2, 6), s.Radius(99), s.Background(pal.AmberSoft), s.NoShrink(true)).Tooltip(tip).Children(func() {
+								ui.Text("待写入").Style(s.FontSize(10), s.FontWeight(600), s.TextColor(pal.Amber), s.NoWrap(true))
 							})
 						}
 
-						ui.Text(c, preview).Font("monospace").FontSize(11).TextColor(pal.Muted).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+						ui.Text(preview).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(pal.Muted), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0))
 
-						writeBtn := compactKeycap(c, pal, "play", "写入 DBX", "将该 SQL 写入右侧 DBX 新建/复用查询标签页（不自动执行）", injectStatus == dbxInjectStateFailed)
-						if writeBtn.Clicked() {
-							p.dispatchDBXSQLInject(sqlTitle, sqlText, false, svc)
-						}
-						cpBtn := compactKeycap(c, pal, "copy", "复制 SQL", "复制待执行 SQL 到剪贴板", false)
-						if cpBtn.Clicked() {
-							svc.WriteClipboard(sqlText)
+						writeBtn := compactKeycap(pal, "play", "写入 DBX", "将该 SQL 写入右侧 DBX 新建/复用查询标签页（不自动执行）", injectStatus == dbxInjectStateFailed)
+						writeBtn.OnClick(func() {
+							p.dispatchDBXSQLInject(sqlTitle, sqlText, false)
+						})
+						cpBtn := compactKeycap(pal, "copy", "复制 SQL", "复制待执行 SQL 到剪贴板", false)
+						cpBtn.OnClick(func() {
+							writeClipboard(c, sqlText)
 							p.store.PushToast("已复制 SQL 到剪贴板", state.ToastSuccess, 2*time.Second)
-						}
-						dismissBtn := iconKeycapSized(c, pal, "x", "关闭提示", "关闭 SQL 片段提示", false, 22)
-						if dismissBtn.Clicked() {
+						})
+						dismissBtn := iconKeycapSized(pal, "x", "关闭提示", "关闭 SQL 片段提示", false, 22)
+						dismissBtn.OnClick(func() {
 							p.mu.Lock()
 							p.dbxPendingSQLTitle = ""
 							p.dbxPendingSQLText = ""
@@ -1099,144 +1299,185 @@ func (p *Panel) renderDBXTab(c *ui.Context, pal theme.Palette, snap panelSnapsho
 									st.Sidecar.SelectedFileContent = ""
 								}
 							})
-						}
+							p.localRev().Bump()
+						})
 					})
-			}
-			host.View(c, spec, func() {
-				p.CloseTab(SidecarDBX)
-				svc.Invalidate()
+			})
+
+			// Persistent DBX WebView mount (only re-mounts if compact layout mode changes).
+			ui.DynamicOn(compactMemo.Get, func(compact bool) {
+				spec := dbxViewerSpec
+				spec.Compact = compact
+				spec.HideCloseButtons = true
+				spec.HideToolbar = true
+				host.View(spec, func() {
+					p.CloseTab(SidecarDBX)
+				})
 			})
 		})
 
-	// Launch async Pinia SQL injection right after host.View has initiated lazy WebView mount.
-	if (needInject || consumedFromStore) && sqlText != "" {
-		p.dispatchDBXSQLInject(sqlTitle, sqlText, false, svc)
-	}
+	// Consume store SQL handoff & launch async Pinia SQL injection right after host.View
+	// has initiated lazy WebView mount.
+	ui.Watch(func() dbxHandoffKey {
+		sc := p.trackedSidecar()
+		p.localRev().Track()
+		p.mu.Lock()
+		needInject := p.dbxNeedInject
+		pendingSQL := p.dbxPendingSQLText
+		p.mu.Unlock()
+		return dbxHandoffKey{
+			selPath:    strings.TrimSpace(sc.SelectedFilePath),
+			selContent: sc.SelectedFileContent,
+			needInject: needInject,
+			pendingSQL: pendingSQL,
+		}
+	}, func(cur, _ dbxHandoffKey) {
+		consumedFromStore := false
+		if strings.HasPrefix(cur.selPath, DBXSQLHandoffPrefix) && strings.TrimSpace(cur.selContent) != "" {
+			title := strings.TrimSpace(strings.TrimPrefix(cur.selPath, DBXSQLHandoffPrefix))
+			if title == "" {
+				title = "对话 SQL 片段"
+			}
+			sqlBody := strings.TrimSpace(cur.selContent)
+			p.mu.Lock()
+			p.dbxPendingSQLTitle = title
+			p.dbxPendingSQLText = sqlBody
+			p.dbxNeedInject = true
+			p.dbxInjectStatus = dbxInjectStateInjecting
+			p.dbxInjectErr = ""
+			p.mu.Unlock()
+			consumedFromStore = true
+			if p.store != nil {
+				selPath := cur.selPath
+				p.store.Update(func(st *state.State) {
+					if st.Sidecar.SelectedFilePath == selPath {
+						st.Sidecar.SelectedFilePath = ""
+						st.Sidecar.SelectedFileContent = ""
+					}
+				})
+			}
+		}
+
+		p.mu.Lock()
+		sqlTitle := p.dbxPendingSQLTitle
+		sqlText := p.dbxPendingSQLText
+		needInject := p.dbxNeedInject
+		if needInject {
+			p.dbxNeedInject = false
+		}
+		p.previewActive = true
+		p.mu.Unlock()
+
+		if consumedFromStore {
+			p.localRev().Bump()
+		}
+		if (needInject || consumedFromStore) && sqlText != "" {
+			p.dispatchDBXSQLInject(sqlTitle, sqlText, false)
+		}
+	})
 }
 
-func (p *Panel) renderPreviewEmptyState(c *ui.Context, pal theme.Palette) {
+func (p *Panel) renderPreviewEmptyState() {
 	viewers := plugins_host.OfficialHeavyViewers()
 
-	ui.Scroll(c).
-		Key("sidecar-preview-empty-scroll").
-		Grow(1).
-		FillWidth().
-		Children(func() {
-			ui.Column(c).
-				FillWidth().
-				Padding(16, 14).
-				Gap(12).
-				Children(func() {
-					// Braun ET66 overview card
-					ui.Column(c).
-						FillWidth().
-						Padding(14, 14).
-						Gap(8).
-						Radius(10).
-						Background(pal.CardBg).
-						Border(1, pal.Border).
-						Children(func() {
-							ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-								ui.Box(c).
-									Size(28, 28).
-									Radius(7).
-									Background(pal.OrangeSoft).
-									Center().
-									Shrink(0).
-									Children(func() {
-										if svg := theme.Icon("eye"); svg != nil {
-											ui.Icon(c, svg).FontSize(14).TextColor(pal.Orange)
-										}
+	ui.Dynamic(func() {
+		pal := theme.For(p.store.DarkSig().Get())
+		ui.ScrollView().
+			Key("sidecar-preview-empty-scroll").
+			Style(s.Grow(1), s.Width(s.Fill)).
+			Children(func() {
+				ui.Column().
+					Style(s.Width(s.Fill), s.Padding(16, 14), s.Gap(12)).
+					Children(func() {
+						// Braun ET66 overview card
+						ui.Column().
+							Style(s.Width(s.Fill), s.Padding(14, 14), s.Gap(8), s.Radius(10), s.Background(pal.CardBg), s.BorderWidth(1), s.BorderColor(pal.Border)).
+							Children(func() {
+								ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+									ui.Box().
+										Style(s.Width(28), s.Height(28), s.Radius(7), s.Background(pal.OrangeSoft), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).
+										Children(func() {
+											if svg := theme.Icon("eye"); svg != nil {
+												ui.Icon(svg).Style(s.FontSize(14), s.TextColor(pal.Orange))
+											}
+										})
+									ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+										ui.Text("重型文件与交互预览").
+											Style(s.FontSize(13), s.FontWeight(650), s.TextColor(pal.Ink), s.SingleLine(true))
+										ui.Text("按需加载 · 切出即释放 WebView 内存").
+											Style(s.FontSize(11), s.TextColor(pal.Muted), s.SingleLine(true))
 									})
-								ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-									ui.Text(c, "重型文件与交互预览").
-										FontSize(13).
-										FontWeight(650).
-										TextColor(pal.Ink).
-										SingleLine()
-									ui.Text(c, "按需加载 · 切出即释放 WebView 内存").
-										FontSize(11).
-										TextColor(pal.Muted).
-										SingleLine()
 								})
-							})
 
-							ui.Text(c, "在「文件」标签页点击 .pptx / .docx / .xlsx / .pdf / .drawio / .excalidraw / .glb / .mp4 / .html 文件将自动在此按需预览。").
-								FontSize(12).
-								LineHeight(1.5).
-								TextColor(pal.Muted)
+								ui.Text("在「文件」标签页点击 .pptx / .docx / .xlsx / .pdf / .drawio / .excalidraw / .glb / .mp4 / .html 文件将自动在此按需预览。").
+									Style(s.FontSize(12), s.LineHeight(1.5), s.TextColor(pal.Muted))
 
-							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-								goFiles := compactKeycap(c, pal, "folder", "浏览工作区文件", "返回文件树选择需要预览的文件", false)
-								if goFiles.Clicked() {
-									p.OpenTab(state.SidecarFiles)
-								}
-							})
-						})
-
-					// Quick launchers for official heavy web viewer plugins
-					ui.Column(c).FillWidth().Gap(6).Children(func() {
-						ui.Text(c, "快速启动官方重型视图").
-							FontSize(11.5).
-							FontWeight(600).
-							TextColor(pal.Subtle).
-							Padding(0, 2)
-
-						for _, v := range viewers {
-							spec := v
-							card := ui.Row(c).
-								Key("sidecar-preview-official-"+spec.PluginID).
-								FillWidth().
-								Padding(10, 10).
-								Gap(10).
-								AlignItems(ui.Center).
-								Radius(9).
-								Background(pal.CardBg).
-								Border(1, pal.Border).
-								Cursor(ui.CursorPointer).
-								Label(spec.Title)
-							if card.Hovered() {
-								card.Background(pal.CardHover).Border(1, pal.BorderStrong)
-							}
-							card.Children(func() {
-								ui.Box(c).
-									Size(30, 30).
-									Radius(8).
-									Background(pal.WellBg).
-									Center().
-									Shrink(0).
-									Children(func() {
-										if svg := theme.Icon(plugins_host.KindIconName(spec.Kind)); svg != nil {
-											ui.Icon(c, svg).FontSize(15).TextColor(pal.Orange)
-										}
+								ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+									goFiles := compactKeycap(pal, "folder", "浏览工作区文件", "返回文件树选择需要预览的文件", false)
+									goFiles.OnClick(func() {
+										p.OpenTab(state.SidecarFiles)
 									})
-								ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-									ui.Text(c, spec.Title).
-										FontSize(12.5).
-										FontWeight(600).
-										TextColor(pal.Ink).
-										SingleLine().
-										Ellipsis("…")
-									ui.Text(c, spec.Subtitle).
-										FontSize(11).
-										TextColor(pal.Muted).
-										SingleLine().
-										Ellipsis("…")
-								})
-								if svg := theme.Icon("chevron-right"); svg != nil {
-									ui.Icon(c, svg).FontSize(13).TextColor(pal.Subtle)
-								}
-							})
-							if card.Clicked() {
-								p.setPreviewSpec(spec)
-								p.store.Update(func(st *state.State) {
-									if st.Sidecar.Width < sidecarPreviewMinWidth {
-										st.Sidecar.Width = sidecarPreviewMinWidth
+									if p.store.IsPluginEnabled("browser-mirror-viewer") {
+										goMirror := compactKeycap(pal, "eye", "打开浏览器镜像", "启动内嵌浏览器与实时网页预览", true)
+										goMirror.OnClick(func() {
+											p.OpenPreview(plugins_host.ViewerSpec{
+												Kind:      plugins_host.KindBrowserMirror,
+												PluginID:  "browser-mirror-viewer",
+												Title:     "浏览器镜像",
+												Subtitle:  "内嵌浏览器与实时网页预览",
+												TargetURL: "/sidecar-preview?kind=browser-mirror&embed=1",
+											})
+										})
 									}
 								})
+							})
+
+						// Quick launchers for official heavy web viewer plugins
+						ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+							ui.Text("快速启动官方重型视图").
+								Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(pal.Subtle), s.Padding(0, 2))
+
+							for _, v := range viewers {
+								spec := v
+								card := ui.Row().
+									Key("sidecar-preview-official-"+spec.PluginID).
+									Style(
+										s.Width(s.Fill), s.Padding(10, 10), s.Gap(10),
+										s.Align(s.Center), s.Radius(9),
+										s.Background(pal.CardBg), s.BorderWidth(1), s.BorderColor(pal.Border),
+										s.Hover(s.Background(pal.CardHover), s.BorderColor(pal.BorderStrong)),
+										s.Cursor(s.CursorPointer),
+									).
+									Label(spec.Title)
+								card.Children(func() {
+									ui.Box().
+										Style(s.Width(30), s.Height(30), s.Radius(8), s.Background(pal.WellBg), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).
+										Children(func() {
+											if svg := theme.Icon(plugins_host.KindIconName(spec.Kind)); svg != nil {
+												ui.Icon(svg).Style(s.FontSize(15), s.TextColor(pal.Orange))
+											}
+										})
+									ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+										ui.Text(spec.Title).
+											Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(pal.Ink), s.SingleLine(true), s.Ellipsis("…"))
+										ui.Text(spec.Subtitle).
+											Style(s.FontSize(11), s.TextColor(pal.Muted), s.SingleLine(true), s.Ellipsis("…"))
+									})
+									if svg := theme.Icon("chevron-right"); svg != nil {
+										ui.Icon(svg).Style(s.FontSize(13), s.TextColor(pal.Subtle))
+									}
+								})
+								card.OnClick(func() {
+									p.setPreviewSpec(spec)
+									p.store.Update(func(st *state.State) {
+										if st.Sidecar.Width < sidecarPreviewMinWidth {
+											st.Sidecar.Width = sidecarPreviewMinWidth
+										}
+									})
+								})
 							}
-						}
+						})
 					})
-				})
-		})
+			})
+	})
 }

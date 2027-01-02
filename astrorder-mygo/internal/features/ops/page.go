@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/markdown/parser"
@@ -28,6 +29,7 @@ const (
 	headerHeight   float32 = 54
 	maxContentW    float32 = 1360
 	defaultTimeout         = 15 * time.Second
+	longOpsTimeout         = 150 * time.Second
 )
 
 // Callbacks defines host integration hooks invoked by Ops workspaces.
@@ -169,6 +171,7 @@ type Page struct {
 	cb     Callbacks
 
 	mu            sync.RWMutex
+	rev           *state.LocalRev
 	activeTab     string
 	badgesLoaded  bool
 	badgesLoading bool
@@ -177,8 +180,6 @@ type Page struct {
 	badgeSentinel int
 	badgeLearning int
 	badgeColab    int
-	lastSvc       ui.Services
-	hasSvc        bool
 
 	reqSeq atomic.Uint64
 
@@ -215,6 +216,7 @@ func NewPage(store *state.Store, client *api.Client, cb Callbacks) *Page {
 		store:     store,
 		client:    client,
 		cb:        cb,
+		rev:       state.NewLocalRev(),
 		activeTab: initialTab,
 	}
 	p.initDefaults()
@@ -228,7 +230,9 @@ func (p *Page) initDefaults() {
 	p.accounts.refreshAllMin = 0
 	p.accounts.refreshCurrentMin = 5
 	p.accounts.agyQuotas = make(map[string]*api.AgyQuota)
+	p.accounts.agyQuotaErrs = make(map[string]string)
 	p.accounts.platQuotas = make(map[string]*api.AgyQuota)
+	p.accounts.platQuotaErrs = make(map[string]string)
 	p.monitor.subTab = "matrix"
 	p.monitor.layoutCols = 2
 	p.monitor.viewMode = "grid"
@@ -243,13 +247,15 @@ func (p *Page) initDefaults() {
 	p.learning.lookbackDays = 7
 	p.learning.viewTab = "radar"
 	p.backups.newScheduleMode = "manual"
+	p.backups.newIntervalBuf = "60"
+	p.backups.newDailyTimeBuf = "03:00"
 	p.backups.newRetentionBuf = "20"
 	p.bastion.subTab = "terminal"
 	p.bastion.cfgPolicy = "manual"
 	p.bastion.cfgTimeoutBuf = "60"
 	p.colab.jobTab = "active"
 	p.colab.newMode = "script"
-	p.colab.newTemplate = "custom_script"
+	p.colab.newTemplate = "custom"
 	p.colab.newGPUPriority = []string{"G4", "H100", "A100", "L4", "T4"}
 	p.colab.newGPUPriorityBuf = "G4,H100,A100,L4,T4"
 	p.colab.newHighMem = true
@@ -313,19 +319,42 @@ func normalizeSidecarPanel(panelID string) string {
 	}
 }
 
-func (p *Page) rememberServices(svc ui.Services) {
+func (p *Page) localRev() *state.LocalRev {
+	if p == nil {
+		return nil
+	}
 	p.mu.Lock()
-	p.lastSvc = svc
-	p.hasSvc = true
+	if p.rev == nil {
+		p.rev = state.NewLocalRev()
+	}
+	r := p.rev
 	p.mu.Unlock()
+	return r
 }
 
-func (p *Page) isCompact(c *ui.Context) bool {
+func (p *Page) bump() {
+	if p == nil {
+		return
+	}
+	p.drainOpsStatusToasts()
+	p.localRev().Bump()
+}
+
+func (p *Page) notify() {
+	if p == nil {
+		return
+	}
+	p.drainOpsStatusToasts()
+	p.localRev().Notify()
+}
+
+func (p *Page) isCompact() bool {
+	c := ui.Current()
 	if p != nil && p.compactMode {
 		return true
 	}
 	if c != nil {
-		if w, _ := c.Size(); w > 0 && w < 680 {
+		if w := c.Size().Peek().Width; w > 0 && w < 680 {
 			return true
 		}
 	}
@@ -345,12 +374,10 @@ func (p *Page) PendingCounts() (sosCount, bastionApprovals, sentinelPendingOA in
 	bastionApprovals = p.badgeBastion
 	sentinelPendingOA = p.badgeSentinel
 	needFetch := p.client != nil && !p.badgesLoaded && !p.badgesLoading
-	svc := p.lastSvc
-	hasSvc := p.hasSvc
 	p.mu.RUnlock()
 
 	if needFetch {
-		p.ensureBadgesLoadedInternal(svc, hasSvc)
+		p.ensureBadgesLoaded()
 	}
 	return sosCount, bastionApprovals, sentinelPendingOA
 }
@@ -362,8 +389,12 @@ func (p *Page) SetTab(tab string) {
 	}
 	norm := normalizeOpsTab(tab)
 	p.mu.Lock()
+	changed := p.activeTab != norm
 	p.activeTab = norm
 	p.mu.Unlock()
+	if changed {
+		p.notify()
+	}
 }
 
 // ActiveTab returns the canonical active Ops workspace tab ID.
@@ -389,255 +420,258 @@ func findNavItem(id string) navItem {
 	return opsNavItems[0]
 }
 
+func (p *Page) trackSignals() {
+	p.localRev().Track()
+	if p.store != nil {
+		_ = p.store.DarkSig().Get()
+		_ = p.store.SessionsSig().Get()
+		_ = p.store.ActiveSessionSig().Get()
+		_ = p.store.TasksSig().Get()
+		_ = p.store.PluginsSig().Get()
+		_ = p.store.RouteSig().Get()
+	}
+}
+
 // View renders the complete Braun ET66 Ops Suite layout (with inner nav rail) into c.
-func (p *Page) View(c *ui.Context) {
+func (p *Page) View() {
+	c := ui.Current()
 	if p == nil || c == nil {
 		return
 	}
-	dark := p.isDark(c)
-	pal := theme.For(dark)
-	svc := c.Services()
-	p.rememberServices(svc)
-	p.syncMarkdownTheme(pal)
-	p.drainOpsStatusToasts()
+	if p.store != nil {
+		p.store.BindUIContext(c)
+	}
+	p.localRev().BindUIContext(c)
 
-	activeTab := p.ActiveTab()
-	item := findNavItem(activeTab)
+	ui.Dynamic(func() {
+		p.trackSignals()
+		dark := p.isDark()
+		pal := theme.For(dark)
+		p.syncMarkdownTheme(pal)
+		p.drainOpsStatusToasts()
 
-	// Trigger lightweight badge prefetch & lazy active-tab load once.
-	p.ensureBadgesLoaded(svc)
-	p.ensureTabLoaded(activeTab, svc)
+		activeTab := p.ActiveTab()
+		item := findNavItem(activeTab)
 
-	prevUnified := p.inUnifiedView
-	p.inUnifiedView = true
-	defer func() { p.inUnifiedView = prevUnified }()
+		// Trigger lightweight badge prefetch & lazy active-tab load once.
+		p.ensureBadgesLoaded()
+		p.ensureTabLoaded(activeTab)
 
-	ui.Row(c).
-		Key("ops-page-root").
-		Fill().
-		Background(pal.CanvasBg).
-		Children(func() {
-			// Compact Left Sub-Nav Rail (196px)
-			p.renderNavRail(c, pal, svc, activeTab)
+		prevUnified := p.inUnifiedView
+		p.inUnifiedView = true
+		defer func() { p.inUnifiedView = prevUnified }()
 
-			// Spacious Right Scrollable Workspace Canvas
-			ui.Column(c).
-				Key("ops-workspace").
-				Grow(1).
-				MinWidth(0).
-				FillHeight().
-				Background(pal.CanvasBg).
-				Children(func() {
-					p.renderWorkspaceHeader(c, pal, svc, item)
-					p.renderWorkspaceScrollBody(c, pal, svc, activeTab)
-				})
-		})
+		ui.Row().
+			Key("ops-page-root").
+			Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.CanvasBg)).
+			Children(func() {
+				// Compact Left Sub-Nav Rail (196px)
+				p.renderNavRail(pal, activeTab)
+
+				// Spacious Right Scrollable Workspace Canvas
+				ui.Column().
+					Key("ops-workspace").
+					Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(pal.CanvasBg)).
+					Children(func() {
+						p.renderWorkspaceHeader(pal, item)
+						p.renderWorkspaceScrollBody(pal, activeTab)
+					})
+			})
+	})
 }
 
 // ViewDirect is an alias of ViewSingleTab rendering the specified Ops workspace
 // full-width without the legacy inner sub-rail.
-func (p *Page) ViewDirect(c *ui.Context, tab string) {
-	p.ViewSingleTab(c, tab)
+func (p *Page) ViewDirect(tab string) {
+	p.ViewSingleTab(tab)
 }
 
 // ViewSingleTab renders ONLY the specified Ops workspace cleanly full-width
 // without the redundant 196px inner left sub-rail.
-func (p *Page) ViewSingleTab(c *ui.Context, tab string) {
+func (p *Page) ViewSingleTab(tab string) {
+	c := ui.Current()
 	if p == nil || c == nil {
 		return
 	}
-	p.SetTab(tab)
+	norm := normalizeOpsTab(tab)
+	p.mu.Lock()
+	p.activeTab = norm
+	p.mu.Unlock()
 
-	dark := p.isDark(c)
-	pal := theme.For(dark)
-	svc := c.Services()
-	p.rememberServices(svc)
-	p.syncMarkdownTheme(pal)
-	p.drainOpsStatusToasts()
+	if p.store != nil {
+		p.store.BindUIContext(c)
+	}
+	p.localRev().BindUIContext(c)
 
-	activeTab := p.ActiveTab()
-	item := findNavItem(activeTab)
+	ui.Dynamic(func() {
+		p.trackSignals()
+		dark := p.isDark()
+		pal := theme.For(dark)
+		p.syncMarkdownTheme(pal)
+		p.drainOpsStatusToasts()
 
-	p.ensureBadgesLoaded(svc)
-	p.ensureTabLoaded(activeTab, svc)
+		activeTab := p.ActiveTab()
+		item := findNavItem(activeTab)
 
-	prevUnified := p.inUnifiedView
-	p.inUnifiedView = false
-	defer func() { p.inUnifiedView = prevUnified }()
+		p.ensureBadgesLoaded()
+		p.ensureTabLoaded(activeTab)
 
-	ui.Column(c).
-		Key("ops-single-workspace").
-		Fill().
-		MinWidth(0).
-		MinHeight(0).
-		Background(pal.CanvasBg).
-		Children(func() {
-			// Only DBX uses the generic header; all other workspaces render their
-			// authentic 1:1 WebView top chrome directly inside the workspace body.
-			if activeTab == state.OpsTabDBX {
-				p.renderWorkspaceHeader(c, pal, svc, item)
-			}
-			p.renderWorkspaceScrollBody(c, pal, svc, activeTab)
-		})
+		prevUnified := p.inUnifiedView
+		p.inUnifiedView = false
+		defer func() { p.inUnifiedView = prevUnified }()
+
+		ui.Column().
+			Key("ops-single-workspace").
+			Style(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0), style.Background(pal.CanvasBg)).
+			Children(func() {
+				// Only DBX uses the generic header; all other workspaces render their
+				// authentic 1:1 WebView top chrome directly inside the workspace body.
+				if activeTab == state.OpsTabDBX {
+					p.renderWorkspaceHeader(pal, item)
+				}
+				p.renderWorkspaceScrollBody(pal, activeTab)
+			})
+	})
 }
 
 // ViewSidecarPanel renders one of the 5 developer plugins ("bastion", "colab",
 // "gitlab", "sentinel"/"web-sentinel", "dbx") cleanly inside a compact Right
 // Sidecar column (360px–640px wide) with zero horizontal clipping.
-func (p *Page) ViewSidecarPanel(c *ui.Context, panelID string) {
+func (p *Page) ViewSidecarPanel(panelID string) {
+	c := ui.Current()
 	if p == nil || c == nil {
 		return
 	}
-	dark := p.isDark(c)
-	pal := theme.For(dark)
-	svc := c.Services()
-	p.rememberServices(svc)
-	p.syncMarkdownTheme(pal)
-	p.drainOpsStatusToasts()
+	if p.store != nil {
+		p.store.BindUIContext(c)
+	}
+	p.localRev().BindUIContext(c)
 
-	tab := normalizeSidecarPanel(panelID)
-	if tab == "" {
-		ui.Column(c).
-			Key("ops-sidecar-unknown").
-			Grow(1).
-			FillWidth().
-			MinWidth(0).
-			MinHeight(0).
-			Padding(14).
-			Background(pal.CanvasBg).
-			Children(func() {
-				opsEmptyState(c, pal, "sliders", "未知的侧边栏插件面板", "支持的面板: bastion · colab · gitlab · sentinel · dbx")
+	ui.Dynamic(func() {
+		p.trackSignals()
+		dark := p.isDark()
+		pal := theme.For(dark)
+		p.syncMarkdownTheme(pal)
+		p.drainOpsStatusToasts()
+
+		tab := normalizeSidecarPanel(panelID)
+		if tab == "" {
+			ui.Column().
+				Key("ops-sidecar-unknown").
+				Style(style.Grow(1), style.Width(style.Fill), style.MinWidth(0), style.MinHeight(0), style.Padding(14), style.Background(pal.CanvasBg)).
+				Children(func() {
+					opsEmptyState(pal, "sliders", "未知的侧边栏插件面板", "支持的面板: bastion · colab · gitlab · sentinel · dbx")
+				})
+			return
+		}
+
+		item := findNavItem(tab)
+		p.ensureBadgesLoaded()
+		p.ensureTabLoaded(tab)
+
+		prevCompact := p.compactMode
+		p.compactMode = true
+		defer func() { p.compactMode = prevCompact }()
+
+		// GitLab CI renders its own authentic 1:1 repo header and independent 2-pane
+		// master-detail split (bounded height, independent left/right scroll + collapsible
+		// bottom log dock) matching plugins/official/gitlab-ci-viewer/src/GitLabCIViewer.tsx.
+		if tab == state.OpsTabGitLab {
+			root := ui.Column().
+				Key("ops-sidecar-"+tab).
+				Style(style.Grow(1), style.Width(style.Fill), style.MinWidth(0), style.MinHeight(0), style.Background(pal.CanvasBg), style.Overflow(style.Clip))
+			rootSize := root.Size()
+			ui.Watch(rootSize.Get, func(sz, _ ui.Size) {
+				if sz.Width > 0 {
+					p.recordGitLabPanelWidth(sz.Width)
+				}
 			})
-		return
-	}
-
-	item := findNavItem(tab)
-	p.ensureBadgesLoaded(svc)
-	p.ensureTabLoaded(tab, svc)
-
-	prevCompact := p.compactMode
-	p.compactMode = true
-	defer func() { p.compactMode = prevCompact }()
-
-	// GitLab CI renders its own authentic 1:1 repo header and independent 2-pane
-	// master-detail split (bounded height, independent left/right scroll + collapsible
-	// bottom log dock) matching plugins/official/gitlab-ci-viewer/src/GitLabCIViewer.tsx.
-	if tab == state.OpsTabGitLab {
-		root := ui.Column(c).
-			Key("ops-sidecar-" + tab).
-			Grow(1).
-			FillWidth().
-			MinWidth(0).
-			MinHeight(0).
-			Background(pal.CanvasBg).
-			Clip()
-		if b := root.Bounds(); b.W > 0 {
-			p.recordGitLabPanelWidth(b.W, svc)
+			root.Children(func() {
+				p.renderGitLab(pal)
+			})
+			return
 		}
-		root.Children(func() {
-			p.renderGitLab(c, pal, svc)
-		})
-		return
-	}
 
-	ui.Column(c).
-		Key("ops-sidecar-" + tab).
-		Grow(1).
-		FillWidth().
-		MinWidth(0).
-		MinHeight(0).
-		Background(pal.CanvasBg).
-		Clip().
-		Children(func() {
-			p.renderSidecarHeader(c, pal, svc, item)
+		ui.Column().
+			Key("ops-sidecar-"+tab).
+			Style(style.Grow(1), style.Width(style.Fill), style.MinWidth(0), style.MinHeight(0), style.Background(pal.CanvasBg), style.Overflow(style.Clip)).
+			Children(func() {
+				p.renderSidecarHeader(pal, item)
 
-			ui.Scroll(c.Key("ops-sidecar-scroll-" + tab)).
-				Grow(1).
-				FillWidth().
-				MinHeight(0).
-				Children(func() {
-					ui.Column(c).
-						WidthPercent(100).
-						MinWidth(0).
-						Padding(10, 10, 20, 10).
-						Gap(10).
-						Children(func() {
-							p.renderTabContent(c, pal, svc, tab)
-						})
-				})
-		})
+				ui.ScrollView().Key("ops-sidecar-scroll-"+tab).
+					Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
+					Children(func() {
+						ui.Column().
+							Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Padding(10, 10, 20, 10), style.Gap(10)).
+							Children(func() {
+								p.renderTabContent(pal, tab)
+							})
+					})
+			})
+	})
 }
 
-func (p *Page) renderWorkspaceScrollBody(c *ui.Context, pal theme.Palette, svc ui.Services, activeTab string) {
+func (p *Page) renderWorkspaceScrollBody(pal theme.Palette, activeTab string) {
 	if activeTab == state.OpsTabGitLab {
-		root := ui.Column(c).
-			Key("ops-gitlab-workspace-" + activeTab).
-			Grow(1).
-			FillWidth().
-			MinWidth(0).
-			MinHeight(0).
-			Background(pal.CanvasBg).
-			Clip()
-		if b := root.Bounds(); b.W > 0 {
-			p.recordGitLabPanelWidth(b.W, svc)
-		}
+		root := ui.Column().
+			Key("ops-gitlab-workspace-"+activeTab).
+			Style(style.Grow(1), style.Width(style.Fill), style.MinWidth(0), style.MinHeight(0), style.Background(pal.CanvasBg), style.Overflow(style.Clip))
+		rootSize := root.Size()
+		ui.Watch(rootSize.Get, func(sz, _ ui.Size) {
+			if sz.Width > 0 {
+				p.recordGitLabPanelWidth(sz.Width)
+			}
+		})
 		root.Children(func() {
-			p.renderGitLab(c, pal, svc)
+			p.renderGitLab(pal)
 		})
 		return
 	}
-	ui.Scroll(c.Key("ops-scroll-" + activeTab)).
-		Grow(1).
-		FillWidth().
-		MinHeight(0).
+	ui.ScrollView().Key("ops-scroll-"+activeTab).
+		Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
 		Children(func() {
-			ui.Row(c).
-				FillWidth().
-				Justify(ui.Center).
+			ui.Row().
+				Style(style.Width(style.Fill), style.Justify(style.Center)).
 				Children(func() {
-					ui.Column(c).
-						WidthPercent(100).
-						MaxWidth(maxContentW).
-						MinWidth(0).
-						Padding(16, 20, 28, 20).
-						Gap(14).
+					ui.Column().
+						Style(style.Width(style.Percent(100)), style.MaxWidth(maxContentW), style.MinWidth(0), style.Padding(16, 20, 28, 20), style.Gap(14)).
 						Children(func() {
-							p.renderTabContent(c, pal, svc, activeTab)
+							p.renderTabContent(pal, activeTab)
 						})
 				})
 		})
 }
 
-func (p *Page) renderTabContent(c *ui.Context, pal theme.Palette, svc ui.Services, activeTab string) {
+func (p *Page) renderTabContent(pal theme.Palette, activeTab string) {
 	switch activeTab {
 	case state.OpsTabMonitor:
-		p.renderMonitor(c, pal, svc)
+		p.renderMonitor(pal)
 	case state.OpsTabAccounts:
-		p.renderAccounts(c, pal, svc)
+		p.renderAccounts(pal)
 	case state.OpsTabAnalytics:
-		p.renderAnalytics(c, pal, svc)
+		p.renderAnalytics(pal)
 	case state.OpsTabDigest:
-		p.renderDigest(c, pal, svc)
+		p.renderDigest(pal)
 	case state.OpsTabLearning:
-		p.renderLearning(c, pal, svc)
+		p.renderLearning(pal)
 	case state.OpsTabBackups:
-		p.renderBackups(c, pal, svc)
+		p.renderBackups(pal)
 	case state.OpsTabBastion:
-		p.renderBastion(c, pal, svc)
+		p.renderBastion(pal)
 	case state.OpsTabColab:
-		p.renderColab(c, pal, svc)
+		p.renderColab(pal)
 	case state.OpsTabGitLab:
-		p.renderGitLab(c, pal, svc)
+		p.renderGitLab(pal)
 	case state.OpsTabWebSentinel:
-		p.renderSentinel(c, pal, svc)
+		p.renderSentinel(pal)
 	case state.OpsTabDBX:
-		p.renderDBX(c, pal, svc)
+		p.renderDBX(pal)
 	default:
-		p.renderMonitor(c, pal, svc)
+		p.renderMonitor(pal)
 	}
 }
 
-func (p *Page) renderSidecarHeader(c *ui.Context, pal theme.Palette, svc ui.Services, item navItem) {
+func (p *Page) renderSidecarHeader(pal theme.Palette, item navItem) {
 	loading := p.isTabLoading(item.ID)
 	p.mu.RLock()
 	bastionCount := p.badgeBastion
@@ -645,64 +679,45 @@ func (p *Page) renderSidecarHeader(c *ui.Context, pal theme.Palette, svc ui.Serv
 	colabCount := p.badgeColab
 	p.mu.RUnlock()
 
-	ui.Row(c).
-		Key("ops-sidecar-header-" + item.ID).
-		FillWidth().
-		Height(42).
-		Padding(0, 12).
-		Gap(8).
-		AlignItems(ui.Center).
-		Background(pal.CardBg).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.Border).
-		Shrink(0).
+	ui.Row().
+		Key("ops-sidecar-header-"+item.ID).
+		Style(style.Width(style.Fill), style.Height(42), style.Padding(0, 12), style.Gap(8), style.Align(style.Center), style.Background(pal.CardBg), style.BorderColor(pal.Border), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
-			ui.Box(c).
-				Size(26, 26).
-				Radius(7).
-				Background(pal.WellBg).
-				Border(1, pal.Border).
-				Center().
-				Shrink(0).
+			ui.Box().
+				Style(style.Width(26), style.Height(26), style.Radius(7), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
 				Children(func() {
-					opsSkeuoIcon(c, item.SkeuoIcon, item.Icon, 20, pal.Orange)
+					opsSkeuoIcon(item.SkeuoIcon, item.Icon, 20, pal.Orange)
 				})
 
-			ui.Text(c, item.Label).
-				FontSize(13).
-				Bold().
-				TextColor(pal.Ink).
-				SingleLine().
-				Ellipsis("…").
-				Grow(1).
-				MinWidth(0)
+			ui.Text(item.Label).
+				Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 
 			switch item.ID {
 			case state.OpsTabBastion:
 				if bastionCount > 0 {
-					opsPill(c, pal, fmt.Sprintf("%d 待批", bastionCount), pal.AmberSoft, pal.Amber)
+					opsPill(pal, fmt.Sprintf("%d 待批", bastionCount), pal.AmberSoft, pal.Amber)
 				}
 			case state.OpsTabWebSentinel:
 				if sentinelCount > 0 {
-					opsPill(c, pal, fmt.Sprintf("%d 待审", sentinelCount), pal.OrangeSoft, pal.Orange)
+					opsPill(pal, fmt.Sprintf("%d 待审", sentinelCount), pal.OrangeSoft, pal.Orange)
 				}
 			case state.OpsTabColab:
 				if colabCount > 0 {
-					opsPill(c, pal, fmt.Sprintf("%d GPU", colabCount), pal.EmeraldSoft, pal.Emerald)
+					opsPill(pal, fmt.Sprintf("%d GPU", colabCount), pal.EmeraldSoft, pal.Emerald)
 				}
 			}
 
 			if loading {
-				theme.LiveSpinner(c, pal, 13)
+				theme.LiveSpinner(pal, 13)
 			}
-			refBtn := opsButton(c, pal, "ops-sidecar-refresh-"+item.ID, "refresh", "刷新", false, false)
-			if refBtn.Clicked() {
-				p.refreshTab(item.ID, svc)
-			}
+			refBtn := opsButton(pal, "ops-sidecar-refresh-"+item.ID, "refresh", "刷新", false, false)
+			refBtn.OnClick(func() {
+				p.refreshTab(item.ID)
+			})
 		})
 }
 
-func (p *Page) renderNavRail(c *ui.Context, pal theme.Palette, svc ui.Services, activeTab string) {
+func (p *Page) renderNavRail(pal theme.Palette, activeTab string) {
 	p.mu.RLock()
 	sosBadge := p.badgeSOS
 	bastionBadge := p.badgeBastion
@@ -711,60 +726,40 @@ func (p *Page) renderNavRail(c *ui.Context, pal theme.Palette, svc ui.Services, 
 	colabBadge := p.badgeColab
 	p.mu.RUnlock()
 
-	ui.Column(c).
+	ui.Column().
 		Key("ops-nav-rail").
-		Width(navRailWidth).
-		FillHeight().
-		Shrink(0).
-		Background(pal.SidebarBg).
-		BorderWidth(0, 1, 0, 0).
-		BorderColor(pal.Border).
+		Style(style.Width(navRailWidth), style.Height(style.Fill), style.NoShrink(true), style.Background(pal.SidebarBg), style.BorderColor(pal.Border), style.BorderWidth(0, 1, 0, 0)).
 		Children(func() {
 			// Rail header
-			ui.Row(c).
-				FillWidth().
-				Height(headerHeight).
-				Padding(0, 12).
-				Gap(8).
-				AlignItems(ui.Center).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(pal.Border).
-				Shrink(0).
+			ui.Row().
+				Style(style.Width(style.Fill), style.Height(headerHeight), style.Padding(0, 12), style.Gap(8), style.Align(style.Center), style.BorderColor(pal.Border), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 				Children(func() {
-					ui.Box(c).
-						Size(26, 26).
-						Radius(7).
-						Background(pal.OrangeSoft).
-						Center().
-						Shrink(0).
+					ui.Box().
+						Style(style.Width(26), style.Height(26), style.Radius(7), style.Background(pal.OrangeSoft), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
 						Children(func() {
-							opsIcon(c, "sliders", 13, pal.Orange)
+							opsIcon("sliders", 13, pal.Orange)
 						})
-					ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-						ui.Text(c, "运维与插件").FontSize(13).Bold().TextColor(pal.Ink).SingleLine()
-						ui.Text(c, "OPS & PLUGINS").Font("monospace").FontSize(9.5).TextColor(pal.Subtle).SingleLine()
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+						ui.Text("运维与插件").Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.SingleLine(true))
+						ui.Text("OPS & PLUGINS").Style(style.Font("monospace"), style.FontSize(9.5), style.TextColor(pal.Subtle), style.SingleLine(true))
 					})
 				})
 
 			// Scrollable grouped nav list
-			ui.Scroll(c.Key("ops-nav-scroll")).
-				Grow(1).
-				FillWidth().
-				MinHeight(0).
+			ui.ScrollView().Key("ops-nav-scroll").
+				Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
 				Children(func() {
-					ui.Column(c).
-						FillWidth().
-						Padding(10, 8, 16, 8).
-						Gap(4).
+					ui.Column().
+						Style(style.Width(style.Fill), style.Padding(10, 8, 16, 8), style.Gap(4)).
 						Children(func() {
-							p.renderNavGroup(c, pal, svc, "运营治理", "governance", activeTab, map[string]navBadge{
+							p.renderNavGroup(pal, "运营治理", "governance", activeTab, map[string]navBadge{
 								state.OpsTabMonitor:  {count: sosBadge, bg: pal.RedSoft, fg: pal.Red},
 								state.OpsTabLearning: {count: learningBadge, bg: pal.AmberSoft, fg: pal.Amber},
 							})
 
-							ui.Box(c).FillWidth().Height(1).Margin(6, 6).Background(pal.Border)
+							ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Margin(6, 6), style.Background(pal.Border))
 
-							p.renderNavGroup(c, pal, svc, "开发者插件", "plugins", activeTab, map[string]navBadge{
+							p.renderNavGroup(pal, "开发者插件", "plugins", activeTab, map[string]navBadge{
 								state.OpsTabBastion:     {count: bastionBadge, bg: pal.AmberSoft, fg: pal.Amber},
 								state.OpsTabColab:       {count: colabBadge, bg: pal.EmeraldSoft, fg: pal.Emerald},
 								state.OpsTabWebSentinel: {count: sentinelBadge, bg: pal.OrangeSoft, fg: pal.Orange},
@@ -776,23 +771,17 @@ func (p *Page) renderNavRail(c *ui.Context, pal theme.Palette, svc ui.Services, 
 
 type navBadge struct {
 	count int
-	bg    ui.Color
-	fg    ui.Color
+	bg    style.Color
+	fg    style.Color
 }
 
 func (p *Page) renderNavGroup(
-	c *ui.Context,
 	pal theme.Palette,
-	svc ui.Services,
 	heading, groupKey, activeTab string,
 	badges map[string]navBadge,
 ) {
-	ui.Text(c, heading).
-		FontSize(10.5).
-		FontWeight(700).
-		TextColor(pal.Subtle).
-		Padding(4, 8, 4, 8).
-		SingleLine()
+	ui.Text(heading).
+		Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(pal.Subtle), style.Padding(4, 8, 4, 8), style.SingleLine(true))
 
 	for _, it := range opsNavItems {
 		if it.Group != groupKey {
@@ -800,129 +789,92 @@ func (p *Page) renderNavGroup(
 		}
 		it := it
 		selected := it.ID == activeTab
-		bg := ui.Color{}
 		fg := pal.Muted
 		iconCol := pal.Muted
-		borderCol := ui.Color{}
+		rowAttrs := []style.Attr{
+			style.Width(style.Fill),
+			style.Height(34),
+			style.Padding(0, 9),
+			style.Gap(8),
+			style.Align(style.Center),
+			style.Radius(8),
+			style.Cursor(style.CursorPointer),
+		}
 		if selected {
-			bg = pal.CardBg
 			fg = pal.Ink
 			iconCol = pal.Orange
-			borderCol = pal.Border
+			rowAttrs = append(rowAttrs, style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border))
+		} else {
+			rowAttrs = append(rowAttrs, style.Hover(style.Background(pal.CardHover)))
 		}
 
-		row := ui.Row(c).
-			Key("ops-nav-"+it.ID).
-			FillWidth().
-			Height(34).
-			Padding(0, 9).
-			Gap(8).
-			AlignItems(ui.Center).
-			Radius(8).
-			Label(it.Label).
-			Cursor(ui.CursorPointer)
-		if selected {
-			row.Background(bg).Border(1, borderCol)
-		} else if row.Hovered() {
-			row.Background(pal.CardHover)
-			fg = pal.Ink
-		}
+		row := ui.Row().
+			Key("ops-nav-" + it.ID).
+			Style(rowAttrs...).Label(it.Label)
 
 		b := badges[it.ID]
 		row.Children(func() {
-			opsSkeuoIcon(c, it.SkeuoIcon, it.Icon, 18, iconCol)
-			ui.Text(c, it.Label).
-				FontSize(12.5).
-				FontWeight(condWeight(selected, 650, 500)).
-				TextColor(fg).
-				SingleLine().
-				Ellipsis("…").
-				Grow(1).
-				MinWidth(0)
+			opsSkeuoIcon(it.SkeuoIcon, it.Icon, 18, iconCol)
+			ui.Text(it.Label).
+				Style(style.FontSize(12.5), style.FontWeight(style.Weight(
+					condWeight(selected, 650, 500))), style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 			if b.count > 0 {
-				ui.Box(c).
+				ui.Box().
 					Key("ops-badge-"+it.ID).
-					Padding(1, 6).
-					Radius(99).
-					Background(b.bg).
-					Shrink(0).
+					Style(style.Padding(1, 6), style.Radius(99), style.Background(b.bg), style.NoShrink(true)).
 					Children(func() {
-						ui.Text(c, strconv.Itoa(b.count)).
-							Font("monospace").
-							FontSize(10.5).
-							Bold().
-							TextColor(b.fg).
-							SingleLine()
+						ui.Text(strconv.Itoa(b.count)).
+							Style(style.Font("monospace"), style.FontSize(10.5), style.FontWeight(style.Bold), style.TextColor(b.fg), style.SingleLine(true))
 					})
 			}
 		})
-		if row.Clicked() {
+		row.OnClick(func() {
 			p.SetTab(it.ID)
 			if p.store != nil {
 				if r, _ := p.store.CurrentRoute(); r == state.RouteOps {
 					p.store.Navigate(state.RouteOps, it.ID)
 				}
 			}
-			p.ensureTabLoaded(it.ID, svc)
-			svc.Invalidate()
-		}
+			p.ensureTabLoaded(it.ID)
+			p.bump()
+		})
 	}
 }
 
-func (p *Page) renderWorkspaceHeader(c *ui.Context, pal theme.Palette, svc ui.Services, item navItem) {
+func (p *Page) renderWorkspaceHeader(pal theme.Palette, item navItem) {
 	loading := p.isTabLoading(item.ID)
-	ui.Row(c).
+	ui.Row().
 		Key("ops-workspace-header").
-		FillWidth().
-		Height(headerHeight).
-		Padding(0, 20).
-		Gap(12).
-		AlignItems(ui.Center).
-		Background(pal.CardBg).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.Border).
-		Shrink(0).
+		Style(style.Width(style.Fill), style.Height(headerHeight), style.Padding(0, 20), style.Gap(12), style.Align(style.Center), style.Background(pal.CardBg), style.BorderColor(pal.Border), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
-			ui.Box(c).
-				Size(32, 32).
-				Radius(8).
-				Background(pal.WellBg).
-				Border(1, pal.Border).
-				Center().
-				Shrink(0).
+			ui.Box().
+				Style(style.Width(32), style.Height(32), style.Radius(8), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
 				Children(func() {
-					opsSkeuoIcon(c, item.SkeuoIcon, item.Icon, 24, pal.Orange)
+					opsSkeuoIcon(item.SkeuoIcon, item.Icon, 24, pal.Orange)
 				})
 
-			ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, item.Title).FontSize(14.5).Bold().TextColor(pal.Ink).SingleLine()
-					opsPill(c, pal, item.PluginID, pal.WellBg, pal.Muted)
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					ui.Text(item.Title).Style(style.FontSize(14.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.SingleLine(true))
+					opsPill(pal, item.PluginID, pal.WellBg, pal.Muted)
 				})
-				ui.Text(c, item.Subtitle).
-					FontSize(11.5).
-					TextColor(pal.Muted).
-					SingleLine().
-					Ellipsis("…")
+				ui.Text(item.Subtitle).
+					Style(style.FontSize(11.5), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 			})
 
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				if loading {
-					theme.LiveSpinner(c, pal, 15)
+					theme.LiveSpinner(pal, 15)
 				}
-				refBtn := opsButton(c, pal, "ops-header-refresh", "refresh", "刷新", false, false)
-				if refBtn.Clicked() {
-					p.refreshTab(item.ID, svc)
-				}
+				refBtn := opsButton(pal, "ops-header-refresh", "refresh", "刷新", false, false)
+				refBtn.OnClick(func() {
+					p.refreshTab(item.ID)
+				})
 			})
 		})
 }
 
-func (p *Page) ensureBadgesLoaded(svc ui.Services) {
-	p.ensureBadgesLoadedInternal(svc, true)
-}
-
-func (p *Page) ensureBadgesLoadedInternal(svc ui.Services, hasSvc bool) {
+func (p *Page) ensureBadgesLoaded() {
 	if p.client == nil {
 		return
 	}
@@ -983,22 +935,16 @@ func (p *Page) ensureBadgesLoadedInternal(svc ui.Services, hasSvc bool) {
 			}
 			p.badgeSentinel = sentinelCount
 		}
-		if !hasSvc && p.hasSvc {
-			svc = p.lastSvc
-			hasSvc = true
-		}
 		p.mu.Unlock()
 
-		if hasSvc {
-			invalidateSafe(svc)
-		}
+		p.notify()
 		if changed && p.store != nil {
 			p.store.Update(func(*state.State) {})
 		}
 	}()
 }
 
-func (p *Page) ensureTabLoaded(tab string, svc ui.Services) {
+func (p *Page) ensureTabLoaded(tab string) {
 	if p.client == nil {
 		return
 	}
@@ -1008,100 +954,100 @@ func (p *Page) ensureTabLoaded(tab string, svc ui.Services) {
 		ready := p.monitor.loaded || p.monitor.loading
 		p.mu.RUnlock()
 		if !ready {
-			p.loadMonitor("", svc)
+			p.loadMonitor("")
 		}
 	case state.OpsTabAccounts:
 		p.mu.RLock()
 		ready := p.accounts.loaded || p.accounts.loading
 		p.mu.RUnlock()
 		if !ready {
-			p.loadAccounts(false, svc)
+			p.loadAccounts(false)
 		}
 	case state.OpsTabAnalytics:
-		p.ensureAnalyticsLoaded(svc)
+		p.ensureAnalyticsLoaded()
 	case state.OpsTabDigest:
 		p.mu.RLock()
 		ready := p.digest.loaded || p.digest.loading
 		p.mu.RUnlock()
 		if !ready {
-			p.loadDigest(svc)
+			p.loadDigest()
 		}
 	case state.OpsTabLearning:
 		p.mu.RLock()
 		ready := p.learning.loaded || p.learning.loading
 		p.mu.RUnlock()
 		if !ready {
-			p.loadLearning(svc)
+			p.loadLearning()
 		}
 	case state.OpsTabBackups:
 		p.mu.RLock()
 		ready := p.backups.loaded || p.backups.loading
 		p.mu.RUnlock()
 		if !ready {
-			p.loadBackups(svc)
+			p.loadBackups()
 		}
 	case state.OpsTabBastion:
 		p.mu.RLock()
 		ready := p.bastion.loaded || p.bastion.loading
 		p.mu.RUnlock()
 		if !ready {
-			p.loadBastion(svc)
+			p.loadBastion()
 		}
 	case state.OpsTabColab:
 		p.mu.RLock()
 		ready := p.colab.loaded || p.colab.loading
 		p.mu.RUnlock()
 		if !ready {
-			p.loadColab(false, svc)
+			p.loadColab(false)
 		}
 	case state.OpsTabGitLab:
 		p.mu.RLock()
 		ready := p.gitlab.loaded || p.gitlab.loading
 		p.mu.RUnlock()
 		if !ready {
-			p.loadGitLab(svc)
+			p.loadGitLab()
 		}
 	case state.OpsTabWebSentinel:
 		p.mu.RLock()
 		ready := p.sentinel.loaded || p.sentinel.loading
 		p.mu.RUnlock()
 		if !ready {
-			p.loadSentinel(svc)
+			p.loadSentinel()
 		}
 	case state.OpsTabDBX:
 		p.mu.RLock()
 		ready := p.dbx.loaded || p.dbx.loading
 		p.mu.RUnlock()
 		if !ready {
-			p.loadDBX(svc)
+			p.loadDBX()
 		}
 	}
 }
 
-func (p *Page) refreshTab(tab string, svc ui.Services) {
+func (p *Page) refreshTab(tab string) {
 	switch tab {
 	case state.OpsTabMonitor:
-		p.refreshMonitor(svc)
+		p.refreshMonitor()
 	case state.OpsTabAccounts:
-		p.loadAccounts(true, svc)
+		p.loadAccounts(true)
 	case state.OpsTabAnalytics:
-		p.refreshAnalytics(svc)
+		p.refreshAnalytics()
 	case state.OpsTabDigest:
-		p.loadDigest(svc)
+		p.loadDigest()
 	case state.OpsTabLearning:
-		p.loadLearning(svc)
+		p.loadLearning()
 	case state.OpsTabBackups:
-		p.loadBackups(svc)
+		p.loadBackups()
 	case state.OpsTabBastion:
-		p.loadBastion(svc)
+		p.loadBastion()
 	case state.OpsTabColab:
-		p.refreshColab(svc)
+		p.refreshColab()
 	case state.OpsTabGitLab:
-		p.loadGitLab(svc)
+		p.loadGitLab()
 	case state.OpsTabWebSentinel:
-		p.loadSentinel(svc)
+		p.loadSentinel()
 	case state.OpsTabDBX:
-		p.loadDBX(svc)
+		p.loadDBX()
 	}
 }
 
@@ -1136,7 +1082,8 @@ func (p *Page) isTabLoading(tab string) bool {
 	}
 }
 
-func (p *Page) isDark(c *ui.Context) bool {
+func (p *Page) isDark() bool {
+	c := ui.Current()
 	if p.store != nil {
 		var dark bool
 		p.store.Read(func(st *state.State) {
@@ -1166,10 +1113,15 @@ func (p *Page) syncMarkdownTheme(pal theme.Palette) {
 	p.mdOpts.Theme = mt
 	p.mdOpts.Extensions = parser.Default
 	p.mdOpts.ShareSelection = true
-	p.mdOpts.OnLink = func(dest string) {
-		if p.cb.OnOpenWebViewer != nil && strings.TrimSpace(dest) != "" {
+	p.mdOpts.OnLink = func(dest string) bool {
+		dest = strings.TrimSpace(dest)
+		if strings.HasPrefix(dest, "#") {
+			return false
+		}
+		if p.cb.OnOpenWebViewer != nil && dest != "" {
 			p.cb.OnOpenWebViewer("链接预览", dest)
 		}
+		return true
 	}
 }
 
@@ -1201,69 +1153,56 @@ func opsCtx() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), defaultTimeout)
 }
 
-func invalidateSafe(svc ui.Services) {
-	svc.Invalidate()
+func opsLongCtx() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), longOpsTimeout)
 }
 
-func opsIcon(c *ui.Context, name string, size float32, col ui.Color) {
+func opsIcon(name string, size float32, col style.Color) {
 	if svg := theme.Icon(name); svg != nil {
-		ui.Icon(c, svg).FontSize(size).TextColor(col).Shrink(0)
+		ui.Icon(svg).Style(style.FontSize(size), style.TextColor(col), style.NoShrink(true))
 	}
 }
 
-func opsSkeuoIcon(c *ui.Context, skeuoName, fallbackSVG string, size float32, fallbackCol ui.Color) {
+func opsSkeuoIcon(skeuoName, fallbackSVG string, size float32, fallbackCol style.Color) {
 	if skeuoName != "" {
 		if bmp := theme.UIIconBitmap(skeuoName); bmp != nil {
-			ui.Image(c, bmp).Size(size, size).Radius(size * 0.22).Shrink(0)
+			ui.Image(bmp).Style(style.Width(size), style.Height(size), style.Radius(size*0.22), style.NoShrink(true))
 			return
 		}
 	}
-	opsIcon(c, fallbackSVG, size*0.76, fallbackCol)
+	opsIcon(fallbackSVG, size*0.76, fallbackCol)
 }
 
 func opsPageHeroHeader(
-	c *ui.Context,
 	pal theme.Palette,
 	key, skeuoIcon, fallbackIcon, title, subtitle string,
 	badges func(),
 	actions func(),
 ) {
-	row := ui.Row(c).
-		WidthPercent(100).
-		MinWidth(0).
-		Padding(0, 0, 12, 0).
-		Gap(12).
-		AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.Border).
-		Wrap()
+	row := ui.Row().
+		Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Padding(0, 0, 12, 0), style.Gap(12), style.Align(style.Center), style.BorderColor(pal.Border), style.Wrap(true), style.BorderWidth(0, 0, 1, 0))
 	if key != "" {
 		row.Key(key)
 	}
 	row.Children(func() {
-		ui.Box(c).
-			Size(38, 38).
-			Radius(10).
-			Background(pal.CardBg).
-			Border(1, pal.Border).
-			Center().
-			Shrink(0).
+		ui.Box().
+			Style(style.Width(38), style.Height(38), style.Radius(10), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
 			Children(func() {
-				opsSkeuoIcon(c, skeuoIcon, fallbackIcon, 28, pal.Orange)
+				opsSkeuoIcon(skeuoIcon, fallbackIcon, 28, pal.Orange)
 			})
-		ui.Column(c).Grow(1).MinWidth(200).Gap(3).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-				ui.Text(c, title).FontSize(18).Bold().TextColor(pal.Ink).SingleLine()
+		ui.Column().Style(style.Grow(1), style.MinWidth(200), style.Gap(3)).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				ui.Text(title).Style(style.FontSize(18), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.SingleLine(true))
 				if badges != nil {
 					badges()
 				}
 			})
 			if subtitle != "" {
-				ui.Text(c, subtitle).FontSize(12).TextColor(pal.Muted).Wrap()
+				ui.Text(subtitle).Style(style.FontSize(12), style.TextColor(pal.Muted))
 			}
 		})
 		if actions != nil {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Shrink(0).Children(actions)
+			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true), style.NoShrink(true)).Children(actions)
 		}
 	})
 }
@@ -1276,7 +1215,6 @@ type opsSelectOption struct {
 
 // opsSelect renders a tactile Braun ET66 dropdown using native ui.SelectBase.
 func opsSelect(
-	c *ui.Context,
 	pal theme.Palette,
 	key string,
 	value *string,
@@ -1288,203 +1226,209 @@ func opsSelect(
 	if value == nil {
 		return
 	}
-	prev := *value
-	curLabel := placeholder
-	for _, opt := range opts {
-		if opt.Value == *value {
-			curLabel = opt.Label
-			break
+	sig := ui.NewSignal(*value).OwnedWrite()
+	labelFor := func(cur string) string {
+		for _, opt := range opts {
+			if opt.Value == cur {
+				return opt.Label
+			}
 		}
-	}
-	if curLabel == "" {
-		curLabel = "请选择…"
+		if placeholder != "" {
+			return placeholder
+		}
+		return "请选择…"
 	}
 
-	ctx := c
-	if key != "" {
-		ctx = c.Key(key)
+	sel := ui.SelectBase(sig)
+	trigAttrs := []style.Attr{
+		style.Height(30),
+		style.Padding(0, 10),
+		style.Gap(6),
+		style.Radius(7),
+		style.Background(pal.CardBg),
+		style.BorderWidth(1),
+		style.BorderColor(pal.Border),
+		style.Align(style.Center),
+		style.Justify(style.SpaceBetween),
+		style.Cursor(style.CursorPointer),
+		style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)),
 	}
-	sel := ui.SelectBase(ctx, value)
-	trig := sel.Trigger.
-		Height(30).
-		Padding(0, 10).
-		Gap(6).
-		Radius(7).
-		Background(pal.CardBg).
-		Border(1, pal.Border).
-		AlignItems(ui.Center).
-		Justify(ui.SpaceBetween).
-		Cursor(ui.CursorPointer).
-		Label(nonEmpty(placeholder, curLabel))
 	if minWidth > 0 {
-		trig.MinWidth(minWidth)
+		trigAttrs = append(trigAttrs, style.MinWidth(minWidth))
 	} else {
-		trig.WidthPercent(100).MinWidth(0)
+		trigAttrs = append(trigAttrs, style.Width(style.Percent(100)), style.MinWidth(0))
 	}
-	if trig.Hovered() {
-		trig.Background(pal.CardHover).Border(1, pal.BorderStrong)
+	trig := sel.Trigger.
+		Label(nonEmpty(placeholder, labelFor(*value))).
+		Style(trigAttrs...)
+	if key != "" {
+		trig.Key(key)
 	}
-	trig.Children(func() {
-		txtCol := pal.Ink
-		if *value == "" && placeholder != "" {
-			txtCol = pal.Subtle
+	trig.OnChange(func() {
+		next := sig.Peek()
+		*value = next
+		if onChange != nil {
+			onChange(next)
 		}
-		ui.Text(c, curLabel).FontSize(12).TextColor(txtCol).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
-		opsIcon(c, "chevron-down", 12, pal.Muted)
+	})
+	trig.Children(func() {
+		ui.Text(func() string {
+			return labelFor(sig.Get())
+		}).Style(
+			style.FontSize(12),
+			style.TextColor(func() style.Color {
+				if sig.Get() == "" && placeholder != "" {
+					return pal.Subtle
+				}
+				return pal.Ink
+			}),
+			style.SingleLine(true),
+			style.Ellipsis("…"),
+			style.Grow(1),
+			style.MinWidth(0),
+		)
+		opsIcon("chevron-down", 12, pal.Muted)
 	})
 
 	sel.Popup(func(panel ui.Element) {
-		shadow := ui.RGBA(18, 19, 24, 0.16)
+		shadow := style.RGBA(18, 19, 24, 0.16)
 		if pal.Dark {
-			shadow = ui.RGBA(0, 0, 0, 0.52)
+			shadow = style.RGBA(0, 0, 0, 0.52)
 		}
 		popW := minWidth
 		if popW < 168 {
 			popW = 168
 		}
-		panel.MarginTop(4).
-			MinWidth(popW).
-			Padding(4).
-			Radius(10).
-			Background(pal.CardBg).
-			Border(1, pal.BorderStrong).
-			Shadow(0, 10, 24, -4, shadow)
+		panel.Style(
+			style.Margin(4, 0, 0, 0),
+			style.MinWidth(popW),
+			style.Padding(4),
+			style.Radius(10),
+			style.Background(pal.CardBg),
+			style.BorderWidth(1),
+			style.BorderColor(pal.BorderStrong),
+			style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 24, Spread: -4, Color: shadow}),
+		)
 		for _, opt := range opts {
 			opt := opt
-			isSel := *value == opt.Value
 			item := sel.Item(opt.Value).
-				Padding(6, 10).
-				Radius(6).
-				Gap(8).
-				AlignItems(ui.Center).
 				Label(opt.Label).
-				Cursor(ui.CursorPointer)
-			if item.Highlighted() {
-				item.Background(pal.CardHover)
-			} else if isSel {
-				item.Background(pal.SelectedBg)
-			}
+				Style(
+					style.Padding(6, 10),
+					style.Radius(6),
+					style.Gap(8),
+					style.Align(style.Center),
+					style.Cursor(style.CursorPointer),
+					style.Checked(style.Background(pal.SelectedBg)),
+					style.Hover(style.Background(pal.CardHover)),
+					style.Focused(style.Background(pal.CardHover)),
+				)
 			item.Children(func() {
-				ui.Text(c, opt.Label).
-					FontSize(12).
-					FontWeight(condWeight(isSel, 650, 500)).
-					TextColor(condColor(isSel, pal.Orange, pal.Ink)).
-					SingleLine().
-					Grow(1).
-					MinWidth(0)
+				ui.Text(opt.Label).
+					Style(
+						style.FontSize(12),
+						style.FontWeight(func() style.Weight {
+							return style.Weight(condWeight(sig.Get() == opt.Value, 650, 500))
+						}),
+						style.TextColor(func() style.Color {
+							return condColor(sig.Get() == opt.Value, pal.Orange, pal.Ink)
+						}),
+						style.SingleLine(true),
+						style.Grow(1),
+						style.MinWidth(0),
+					)
 				if opt.Badge != "" {
-					opsPill(c, pal, opt.Badge, pal.WellBg, pal.Muted)
+					opsPill(pal, opt.Badge, pal.WellBg, pal.Muted)
 				}
-				if isSel {
-					opsIcon(c, "check", 12, pal.Orange)
-				}
+				ui.Show(func() bool { return sig.Get() == opt.Value }, func() {
+					opsIcon("check", 12, pal.Orange)
+				})
 			})
 		}
 	})
-
-	if *value != prev && onChange != nil {
-		onChange(*value)
-	}
 }
 
-func opsSegmentedWell(c *ui.Context, pal theme.Palette, key string, fn func()) {
-	row := ui.Row(c).
-		Padding(3).
-		Gap(2).
-		Radius(9).
-		Background(pal.WellBg).
-		Border(1, pal.Border).
-		AlignItems(ui.Center).
-		Shrink(0)
+func opsSegmentedWell(pal theme.Palette, key string, fn func()) {
+	row := ui.Row().
+		Style(style.Padding(3), style.Gap(2), style.Radius(9), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center), style.NoShrink(true))
 	if key != "" {
 		row.Key(key)
 	}
 	row.Children(fn)
 }
 
-func opsSegItem(c *ui.Context, pal theme.Palette, key, label string, active bool) ui.Element {
-	el := ui.Row(c).
-		Height(24).
-		Padding(0, 10).
-		Gap(4).
-		AlignItems(ui.Center).
-		Radius(6).
-		Label(label).
-		Cursor(ui.CursorPointer).
-		Shrink(0)
+func opsSegItem(pal theme.Palette, key, label string, active bool) ui.Element {
+	fg := pal.Muted
+	attrs := []style.Attr{
+		style.Height(24),
+		style.Padding(0, 10),
+		style.Gap(4),
+		style.Align(style.Center),
+		style.Radius(6),
+		style.Cursor(style.CursorPointer),
+		style.NoShrink(true),
+	}
+	if active {
+		attrs = append(attrs, style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.BorderStrong))
+		fg = pal.Ink
+	} else {
+		attrs = append(attrs, style.Hover(style.Background(pal.CardHover)))
+	}
+	el := ui.Row().
+		Style(attrs...).Label(label)
 	if key != "" {
 		el.Key(key)
 	}
-	fg := pal.Muted
-	if active {
-		el.Background(pal.CardBg).Border(1, pal.BorderStrong)
-		fg = pal.Ink
-	} else if el.Hovered() {
-		el.Background(pal.CardHover)
-		fg = pal.Ink
-	}
 	el.Children(func() {
-		ui.Text(c, label).FontSize(11.5).FontWeight(condWeight(active, 650, 500)).TextColor(fg).SingleLine()
+		ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(style.Weight(condWeight(active, 650, 500))), style.TextColor(fg), style.SingleLine(true))
 	})
 	return el
 }
 
 // opsDarkTerminal renders an authentic dark #101418 monospace terminal/log well
 // matching Bastion SSH, Colab Live Logs, and GitLab CI Job Trace panels.
-func opsDarkTerminal(c *ui.Context, pal theme.Palette, key, text string, maxH float32) {
-	termBg := ui.Hex("#101418")
-	termFg := ui.Hex("#E2E8F0")
-	termMuted := ui.Hex("#64748B")
-	termBorder := ui.Hex("#1E293B")
+func opsDarkTerminal(pal theme.Palette, key, text string, maxH float32) {
+	termBg := style.Hex("#101418")
+	termFg := style.Hex("#E2E8F0")
+	termMuted := style.Hex("#64748B")
+	termBorder := style.Hex("#1E293B")
 	if pal.Dark {
-		termBg = ui.Hex("#0B0E12")
+		termBg = style.Hex("#0B0E12")
 		termBorder = pal.BorderStrong
 	}
 	if strings.TrimSpace(text) == "" {
 		text = "(暂无输出)"
 		termFg = termMuted
 	}
-	box := ui.Column(c).
-		WidthPercent(100).
-		Radius(8).
-		Background(termBg).
-		Border(1, termBorder).
-		Padding(10, 12).
-		Clip()
+	box := ui.Column().
+		Style(style.Width(style.Percent(100)), style.Radius(8), style.Background(termBg), style.BorderWidth(1), style.BorderColor(termBorder), style.Padding(10, 12), style.Overflow(style.Clip))
 	if key != "" {
 		box.Key(key)
 	}
 	box.Children(func() {
-		sc := ui.Scroll(c).WidthPercent(100)
+		scAttrs := []style.Attr{style.Width(style.Percent(100))}
 		if maxH > 0 {
-			sc.MaxHeight(maxH)
+			scAttrs = append(scAttrs, style.MaxHeight(maxH))
 		}
+		sc := ui.ScrollView().Style(scAttrs...)
 		sc.Children(func() {
-			ui.Text(c, text).
-				Font("monospace").
-				FontSize(11.5).
-				LineHeight(1.48).
-				TextColor(termFg).
-				Wrap()
+			ui.Text(text).
+				Style(style.Font("monospace"), style.FontSize(11.5), style.LineHeight(1.48), style.TextColor(termFg))
 		})
 	})
 }
 
 // opsSparkline renders a crisp GPU-accelerated price/metric trend sparkline via ui.Painter.
-func opsSparkline(c *ui.Context, pal theme.Palette, key string, values []float64, lineCol ui.Color, height float32) {
-	if lineCol == (ui.Color{}) {
+func opsSparkline(pal theme.Palette, key string, values []float64, lineCol style.Color, height float32) {
+	if !lineCol.IsSet() {
 		lineCol = pal.Orange
 	}
 	if height <= 0 {
 		height = 48
 	}
 	vals := append([]float64(nil), values...)
-	ui.Box(c.Key(key)).
-		WidthPercent(100).
-		Height(height).
-		Radius(6).
-		Background(pal.WellBg).
-		Border(1, pal.Border).
+	ui.Box().Key(key).
+		Style(style.Width(style.Percent(100)), style.Height(height), style.Radius(6), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 		Draw(func(painter *ui.Painter, r ui.Rect) {
 			if r.W <= 16 || r.H <= 12 || len(vals) == 0 {
 				return
@@ -1539,89 +1483,75 @@ func opsSparkline(c *ui.Context, pal theme.Palette, key string, values []float64
 		})
 }
 
-func opsCard(c *ui.Context, pal theme.Palette, key string, fn func()) {
-	opsCardCompact(c, pal, key, false, fn)
+func opsCard(pal theme.Palette, key string, fn func()) {
+	opsCardCompact(pal, key, false, fn)
 }
 
-func opsCardCompact(c *ui.Context, pal theme.Palette, key string, compact bool, fn func()) {
+func opsCardCompact(pal theme.Palette, key string, compact bool, fn func()) {
 	padV, padH, gap := float32(14), float32(16), float32(10)
 	if compact {
 		padV, padH, gap = 10, 11, 8
 	}
-	col := ui.Column(c).
-		WidthPercent(100).
-		MinWidth(0).
-		Radius(10).
-		Background(pal.CardBg).
-		Border(1, pal.Border).
-		Padding(padV, padH).
-		Gap(gap)
+	col := ui.Column().
+		Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Radius(10), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Padding(padV, padH), style.Gap(gap))
 	if key != "" {
 		col.Key(key)
 	}
 	col.Children(fn)
 }
 
-func opsSectionHeader(c *ui.Context, pal theme.Palette, iconName, title, subtitle string, right func()) {
-	opsSectionHeaderCompact(c, pal, iconName, title, subtitle, false, right)
+func opsSectionHeader(pal theme.Palette, iconName, title, subtitle string, right func()) {
+	opsSectionHeaderCompact(pal, iconName, title, subtitle, false, right)
 }
 
-func opsSectionHeaderCompact(c *ui.Context, pal theme.Palette, iconName, title, subtitle string, compact bool, right func()) {
+func opsSectionHeaderCompact(pal theme.Palette, iconName, title, subtitle string, compact bool, right func()) {
 	if compact {
-		ui.Column(c).
-			WidthPercent(100).
-			MinWidth(0).
-			Gap(6).
+		ui.Column().
+			Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Gap(6)).
 			Children(func() {
-				ui.Row(c).
-					WidthPercent(100).
-					MinWidth(0).
-					Gap(6).
-					AlignItems(ui.Center).
+				ui.Row().
+					Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Gap(6), style.Align(style.Center)).
 					Children(func() {
 						if iconName != "" {
-							opsIcon(c, iconName, 13.5, pal.Orange)
+							opsIcon(iconName, 13.5, pal.Orange)
 						}
-						ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-							ui.Text(c, title).FontSize(13).Bold().TextColor(pal.Ink).SingleLine().Ellipsis("…")
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+							ui.Text(title).Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"))
 							if subtitle != "" {
-								ui.Text(c, subtitle).FontSize(10.5).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+								ui.Text(subtitle).Style(style.FontSize(10.5), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 							}
 						})
 					})
 				if right != nil {
-					ui.Row(c).WidthPercent(100).Wrap().Gap(5).AlignItems(ui.Center).Children(right)
+					ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(5), style.Align(style.Center)).Children(right)
 				}
 			})
 		return
 	}
-	ui.Row(c).
-		WidthPercent(100).
-		MinWidth(0).
-		Gap(8).
-		AlignItems(ui.Center).
+	ui.Row().
+		Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).
 		Children(func() {
 			if iconName != "" {
-				opsIcon(c, iconName, 14, pal.Orange)
+				opsIcon(iconName, 14, pal.Orange)
 			}
-			ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-				ui.Text(c, title).FontSize(13.5).Bold().TextColor(pal.Ink).SingleLine().Ellipsis("…")
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+				ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"))
 				if subtitle != "" {
-					ui.Text(c, subtitle).FontSize(11).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+					ui.Text(subtitle).Style(style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 				}
 			})
 			if right != nil {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(right)
+				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(right)
 			}
 		})
 }
 
-func opsStatTile(c *ui.Context, pal theme.Palette, key, label, value, sub string, accent ui.Color) {
-	opsStatTileCompact(c, pal, key, label, value, sub, accent, false)
+func opsStatTile(pal theme.Palette, key, label, value, sub string, accent style.Color) {
+	opsStatTileCompact(pal, key, label, value, sub, accent, false)
 }
 
-func opsStatTileCompact(c *ui.Context, pal theme.Palette, key, label, value, sub string, accent ui.Color, compact bool) {
-	if accent == (ui.Color{}) {
+func opsStatTileCompact(pal theme.Palette, key, label, value, sub string, accent style.Color, compact bool) {
+	if !accent.IsSet() {
 		accent = pal.Ink
 	}
 	minW := float32(140)
@@ -1632,38 +1562,29 @@ func opsStatTileCompact(c *ui.Context, pal theme.Palette, key, label, value, sub
 		padV, padH = 9, 10
 		valSize = 15.5
 	}
-	box := ui.Column(c).
-		Grow(1).
-		MinWidth(minW).
-		Radius(10).
-		Background(pal.CardBg).
-		Border(1, pal.Border).
-		Padding(padV, padH).
-		Gap(3)
+	box := ui.Column().
+		Style(style.Grow(1), style.MinWidth(minW), style.Radius(10), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Padding(padV, padH), style.Gap(3))
 	if key != "" {
 		box.Key(key)
 	}
 	box.Children(func() {
-		ui.Text(c, label).FontSize(11).TextColor(pal.Muted).SingleLine().Ellipsis("…")
-		ui.Text(c, value).Font("monospace").FontSize(valSize).Bold().TextColor(accent).SingleLine().Ellipsis("…")
+		ui.Text(label).Style(style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
+		ui.Text(value).Style(style.Font("monospace"), style.FontSize(valSize), style.FontWeight(style.Bold), style.TextColor(accent), style.SingleLine(true), style.Ellipsis("…"))
 		if sub != "" {
-			ui.Text(c, sub).FontSize(10.5).TextColor(pal.Subtle).SingleLine().Ellipsis("…")
+			ui.Text(sub).Style(style.FontSize(10.5), style.TextColor(pal.Subtle), style.SingleLine(true), style.Ellipsis("…"))
 		}
 	})
 }
 
-func opsPill(c *ui.Context, pal theme.Palette, text string, bg, fg ui.Color) {
-	ui.Box(c).
-		Padding(2, 7).
-		Radius(99).
-		Background(bg).
-		Shrink(0).
+func opsPill(pal theme.Palette, text string, bg, fg style.Color) {
+	ui.Box().
+		Style(style.Padding(2, 7), style.Radius(99), style.Background(bg), style.NoShrink(true)).
 		Children(func() {
-			ui.Text(c, text).FontSize(10.5).FontWeight(650).TextColor(fg).SingleLine()
+			ui.Text(text).Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(fg), style.SingleLine(true))
 		})
 }
 
-func opsStatusBadge(c *ui.Context, pal theme.Palette, status string) {
+func opsStatusBadge(pal theme.Palette, status string) {
 	s := strings.ToLower(strings.TrimSpace(status))
 	bg, fg := pal.WellBg, pal.Muted
 	switch s {
@@ -1682,10 +1603,10 @@ func opsStatusBadge(c *ui.Context, pal theme.Palette, status string) {
 	if label == "" {
 		label = "unknown"
 	}
-	opsPill(c, pal, label, bg, fg)
+	opsPill(pal, label, bg, fg)
 }
 
-func opsButton(c *ui.Context, pal theme.Palette, key, iconName, label string, primary, disabled bool) ui.Element {
+func opsButton(pal theme.Palette, key, iconName, label string, primary, disabled bool) ui.Element {
 	bg := pal.CardBg
 	fg := pal.Ink
 	border := pal.Border
@@ -1699,40 +1620,41 @@ func opsButton(c *ui.Context, pal theme.Palette, key, iconName, label string, pr
 		fg = pal.Subtle
 		border = pal.Border
 	}
-	el := ui.Row(c).
-		Height(29).
-		Padding(0, 10).
-		Gap(5).
-		AlignItems(ui.Center).
-		Radius(7).
-		Background(bg).
-		Border(1, border).
-		Label(label).
-		Disabled(disabled).
-		Shrink(0)
+	attrs := []style.Attr{
+		style.Height(29),
+		style.Padding(0, 10),
+		style.Gap(5),
+		style.Align(style.Center),
+		style.Radius(7),
+		style.Background(bg),
+		style.BorderWidth(1),
+		style.BorderColor(border),
+		style.NoShrink(true),
+	}
+	if !disabled {
+		attrs = append(attrs, style.Cursor(style.CursorPointer))
+		if primary {
+			attrs = append(attrs, style.Hover(style.Background(pal.Orange), style.BorderColor(pal.Orange)))
+		} else {
+			attrs = append(attrs, style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)))
+		}
+	}
+	el := ui.Row().
+		Style(attrs...).Label(label).
+		Disabled(disabled)
 	if key != "" {
 		el.Key(key)
 	}
-	if !disabled {
-		el.Cursor(ui.CursorPointer)
-		if el.Hovered() {
-			if primary {
-				el.Background(pal.Orange).Border(1, pal.Orange)
-			} else {
-				el.Background(pal.CardHover).Border(1, pal.BorderStrong)
-			}
-		}
-	}
 	el.Children(func() {
 		if iconName != "" {
-			opsIcon(c, iconName, 12.5, fg)
+			opsIcon(iconName, 12.5, fg)
 		}
-		ui.Text(c, label).FontSize(12).FontWeight(condWeight(primary, 650, 550)).TextColor(fg).SingleLine()
+		ui.Text(label).Style(style.FontSize(12), style.FontWeight(style.Weight(condWeight(primary, 650, 550))), style.TextColor(fg), style.SingleLine(true))
 	})
 	return el
 }
 
-func opsDangerButton(c *ui.Context, pal theme.Palette, key, iconName, label string, disabled bool) ui.Element {
+func opsDangerButton(pal theme.Palette, key, iconName, label string, disabled bool) ui.Element {
 	bg := pal.RedSoft
 	fg := pal.Red
 	border := pal.Red
@@ -1741,37 +1663,39 @@ func opsDangerButton(c *ui.Context, pal theme.Palette, key, iconName, label stri
 		fg = pal.Subtle
 		border = pal.Border
 	}
-	el := ui.Row(c).
-		Height(29).
-		Padding(0, 10).
-		Gap(5).
-		AlignItems(ui.Center).
-		Radius(7).
-		Background(bg).
-		Border(1, border).
-		Label(label).
-		Disabled(disabled).
-		Shrink(0)
+	attrs := []style.Attr{
+		style.Height(29),
+		style.Padding(0, 10),
+		style.Gap(5),
+		style.Align(style.Center),
+		style.Radius(7),
+		style.Background(bg),
+		style.BorderWidth(1),
+		style.BorderColor(border),
+		style.NoShrink(true),
+	}
+	if !disabled {
+		attrs = append(attrs,
+			style.Cursor(style.CursorPointer),
+			style.Hover(style.Background(pal.Red.Alpha(0.18)), style.BorderColor(pal.Red)),
+		)
+	}
+	el := ui.Row().
+		Style(attrs...).Label(label).
+		Disabled(disabled)
 	if key != "" {
 		el.Key(key)
 	}
-	if !disabled {
-		el.Cursor(ui.CursorPointer)
-		if el.Hovered() {
-			el.Background(pal.Red)
-			fg = pal.SubmitInk
-		}
-	}
 	el.Children(func() {
 		if iconName != "" {
-			opsIcon(c, iconName, 12.5, fg)
+			opsIcon(iconName, 12.5, fg)
 		}
-		ui.Text(c, label).FontSize(12).FontWeight(600).TextColor(fg).SingleLine()
+		ui.Text(label).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
 	})
 	return el
 }
 
-func opsChipButton(c *ui.Context, pal theme.Palette, key, label string, active bool) ui.Element {
+func opsChipButton(pal theme.Palette, key, label string, active bool) ui.Element {
 	bg := pal.WellBg
 	fg := pal.Muted
 	border := pal.Border
@@ -1780,38 +1704,40 @@ func opsChipButton(c *ui.Context, pal theme.Palette, key, label string, active b
 		fg = pal.Orange
 		border = pal.Orange
 	}
-	el := ui.Row(c).
-		Height(26).
-		Padding(0, 10).
-		Gap(4).
-		AlignItems(ui.Center).
-		Radius(99).
-		Background(bg).
-		Border(1, border).
-		Label(label).
-		Cursor(ui.CursorPointer).
-		Shrink(0)
+	attrs := []style.Attr{
+		style.Height(26),
+		style.Padding(0, 10),
+		style.Gap(4),
+		style.Align(style.Center),
+		style.Radius(99),
+		style.Background(bg),
+		style.BorderWidth(1),
+		style.BorderColor(border),
+		style.Cursor(style.CursorPointer),
+		style.NoShrink(true),
+	}
+	if !active {
+		attrs = append(attrs, style.Hover(style.Background(pal.CardHover)))
+	}
+	el := ui.Row().
+		Style(attrs...).Label(label)
 	if key != "" {
 		el.Key(key)
 	}
-	if !active && el.Hovered() {
-		el.Background(pal.CardHover)
-		fg = pal.Ink
-	}
 	el.Children(func() {
-		ui.Text(c, label).FontSize(11.5).FontWeight(condWeight(active, 650, 500)).TextColor(fg).SingleLine()
+		ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(style.Weight(condWeight(active, 650, 500))), style.TextColor(fg), style.SingleLine(true))
 	})
 	return el
 }
 
-func opsProgressBar(c *ui.Context, pal theme.Palette, pct float64, barColor ui.Color) {
+func opsProgressBar(pal theme.Palette, pct float64, barColor style.Color) {
 	if pct < 0 {
 		pct = 0
 	}
 	if pct > 100 {
 		pct = 100
 	}
-	if barColor == (ui.Color{}) {
+	if !barColor.IsSet() {
 		switch {
 		case pct >= 50:
 			barColor = pal.Emerald
@@ -1821,24 +1747,17 @@ func opsProgressBar(c *ui.Context, pal theme.Palette, pct float64, barColor ui.C
 			barColor = pal.Red
 		}
 	}
-	ui.Row(c).
-		WidthPercent(100).
-		Height(7).
-		Radius(99).
-		Background(pal.WellBg).
-		Clip().
+	ui.Row().
+		Style(style.Width(style.Percent(100)), style.Height(7), style.Radius(99), style.Background(pal.WellBg), style.Overflow(style.Clip)).
 		Children(func() {
 			if pct > 0 {
-				ui.Box(c).
-					WidthPercent(float32(pct)).
-					Height(7).
-					Radius(99).
-					Background(barColor)
+				ui.Box().
+					Style(style.Width(style.Percent(float32(pct))), style.Height(7), style.Radius(99), style.Background(barColor))
 			}
 		})
 }
 
-func opsMonoBlock(c *ui.Context, pal theme.Palette, key, text string, maxH float32, lcd bool) {
+func opsMonoBlock(pal theme.Palette, key, text string, maxH float32, lcd bool) {
 	bg := pal.CodeBg
 	fg := pal.Ink
 	border := pal.CodeBorder
@@ -1855,52 +1774,38 @@ func opsMonoBlock(c *ui.Context, pal theme.Palette, key, text string, maxH float
 			fg = pal.Subtle
 		}
 	}
-	box := ui.Column(c).
-		WidthPercent(100).
-		Radius(8).
-		Background(bg).
-		Border(1, border).
-		Padding(10, 12).
-		Clip()
+	box := ui.Column().
+		Style(style.Width(style.Percent(100)), style.Radius(8), style.Background(bg), style.BorderWidth(1), style.BorderColor(border), style.Padding(10, 12), style.Overflow(style.Clip))
 	if key != "" {
 		box.Key(key)
 	}
 	box.Children(func() {
-		sc := ui.Scroll(c).WidthPercent(100)
+		scAttrs := []style.Attr{style.Width(style.Percent(100))}
 		if maxH > 0 {
-			sc.MaxHeight(maxH)
+			scAttrs = append(scAttrs, style.MaxHeight(maxH))
 		}
+		sc := ui.ScrollView().Style(scAttrs...)
 		sc.Children(func() {
-			ui.Text(c, text).
-				Font("monospace").
-				FontSize(11.5).
-				LineHeight(1.48).
-				TextColor(fg).
-				Wrap()
+			ui.Text(text).
+				Style(style.Font("monospace"), style.FontSize(11.5), style.LineHeight(1.48), style.TextColor(fg))
 		})
 	})
 }
 
-func opsErrorBanner(c *ui.Context, pal theme.Palette, msg string, onRetry func()) {
+func opsErrorBanner(pal theme.Palette, msg string, onRetry func()) {
 	if strings.TrimSpace(msg) == "" {
 		return
 	}
-	ui.Row(c).
-		WidthPercent(100).
-		Padding(9, 12).
-		Gap(8).
-		AlignItems(ui.Center).
-		Radius(8).
-		Background(pal.RedSoft).
-		Border(1, pal.Red).
+	ui.Row().
+		Style(style.Width(style.Percent(100)), style.Padding(9, 12), style.Gap(8), style.Align(style.Center), style.Radius(8), style.Background(pal.RedSoft), style.BorderWidth(1), style.BorderColor(pal.Red)).
 		Children(func() {
-			opsIcon(c, "alert-triangle", 14, pal.Red)
-			ui.Text(c, msg).FontSize(12).TextColor(pal.Red).Wrap().Grow(1).MinWidth(0)
+			opsIcon("alert-triangle", 14, pal.Red)
+			ui.Text(msg).Style(style.FontSize(12), style.TextColor(pal.Red), style.Grow(1), style.MinWidth(0))
 			if onRetry != nil {
-				btn := opsButton(c, pal, "ops-error-retry", "refresh", "重试", false, false)
-				if btn.Clicked() {
+				btn := opsButton(pal, "ops-error-retry", "refresh", "重试", false, false)
+				btn.OnClick(func() {
 					onRetry()
-				}
+				})
 			}
 		})
 }
@@ -1935,39 +1840,108 @@ func (p *Page) drainOpsStatusToasts() {
 	}
 }
 
-func opsStatusBanner(_ *ui.Context, _ theme.Palette, _ string) {
+func opsStatusBanner(_ theme.Palette, _ string) {
 	// Intentionally no-op: transient operation feedback is shown via floating toasts
 	// (drainOpsStatusToasts) so page content never jumps vertically.
 }
 
-func opsEmptyState(c *ui.Context, pal theme.Palette, iconName, title, detail string) {
-	ui.Column(c).
-		WidthPercent(100).
-		Padding(20, 16).
-		Gap(6).
-		AlignItems(ui.Center).
-		Radius(8).
-		Background(pal.WellBg).
+func opsEmptyState(pal theme.Palette, iconName, title, detail string) {
+	ui.Column().
+		Style(style.Width(style.Percent(100)), style.Padding(20, 16), style.Gap(6), style.Align(style.Center), style.Radius(8), style.Background(pal.WellBg)).
 		Children(func() {
-			opsIcon(c, iconName, 18, pal.Subtle)
-			ui.Text(c, title).FontSize(12.5).Bold().TextColor(pal.Muted).SingleLine()
+			opsIcon(iconName, 18, pal.Subtle)
+			ui.Text(title).Style(style.FontSize(12.5), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.SingleLine(true))
 			if detail != "" {
-				ui.Text(c, detail).FontSize(11.5).TextColor(pal.Subtle).Wrap()
+				ui.Text(detail).Style(style.FontSize(11.5), style.TextColor(pal.Subtle))
 			}
 		})
 }
 
-func opsTextInput(c *ui.Context, pal theme.Palette, key string, value *string, placeholder string) ui.Element {
-	ctx := c
-	if key != "" {
-		ctx = c.Key(key)
+func opsTextInput(pal theme.Palette, key string, value *string, placeholder string) ui.Element {
+	return opsTextInputOpts(pal, key, value, placeholder, nil, nil)
+}
+
+func opsTextInputOpts(
+	pal theme.Palette,
+	key string,
+	value *string,
+	placeholder string,
+	onChange func(string),
+	onSubmit func(string),
+) ui.Element {
+	initVal := ""
+	if value != nil {
+		initVal = *value
 	}
-	return ui.TextInput(ctx, value).
-		Placeholder(placeholder).
-		Height(30).
-		FontSize(12).
-		TextColor(pal.Ink).
-		PlaceholderColor(pal.Subtle)
+	sig := ui.NewSignal(initVal).OwnedWrite()
+	return opsTextInputSig(pal, key, sig, value, placeholder, onChange, onSubmit)
+}
+
+func opsTextInputSig(
+	pal theme.Palette,
+	key string,
+	sig *ui.Signal[string],
+	value *string,
+	placeholder string,
+	onChange func(string),
+	onSubmit func(string),
+) ui.Element {
+	if sig == nil {
+		initVal := ""
+		if value != nil {
+			initVal = *value
+		}
+		sig = ui.NewSignal(initVal).OwnedWrite()
+	}
+	in := ui.TextInput(sig).Placeholder(placeholder)
+	in.OnChange(func() {
+		cur := sig.Peek()
+		if value != nil {
+			*value = cur
+		}
+		if onChange != nil {
+			onChange(cur)
+		}
+	})
+	if onSubmit != nil {
+		in.OnSubmit(func() {
+			cur := sig.Peek()
+			if value != nil {
+				*value = cur
+			}
+			onSubmit(cur)
+		})
+	}
+	el := in.Style(style.Height(30), style.FontSize(12), style.TextColor(pal.Ink), style.PlaceholderColor(pal.Subtle))
+	if key != "" {
+		el.Key(key)
+	}
+	return el
+}
+
+func opsTextArea(
+	pal theme.Palette,
+	key string,
+	value *string,
+	placeholder string,
+	attrs ...style.Attr,
+) ui.Element {
+	initVal := ""
+	if value != nil {
+		initVal = *value
+	}
+	sig := ui.NewSignal(initVal).OwnedWrite()
+	ta := ui.TextAreaBase(sig).Placeholder(placeholder)
+	ta.OnChange(func() {
+		if value != nil {
+			*value = sig.Peek()
+		}
+	})
+	el := ta.Style(attrs...)
+	if key != "" {
+		el.Key(key)
+	}
+	return el
 }
 
 func condWeight(cond bool, a, b int) int {

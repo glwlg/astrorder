@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -118,21 +119,34 @@ func seedWorkbenchStore() *state.Store {
 	return st
 }
 
-func makeCombinedView(st *state.Store, rail *sidebar.NavRail, sb *sidebar.Sidebar) func(*ui.Context) {
-	return func(c *ui.Context) {
-		var dark bool
-		st.Read(func(s *state.State) { dark = s.Dark })
-		c.SetTheme(theme.UITheme(dark))
-		p := theme.For(dark)
-		ui.Row(c).Fill().Background(p.CanvasBg).Children(func() {
-			rail.View(c)
-			sb.View(c)
-			ui.Box(c).Grow(1).FillHeight()
+func assertCleanReactivity(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if got := tt.Untracked(); len(got) > 0 {
+		t.Fatalf("unexpected untracked signal reads (%d): %v", len(got), got)
+	}
+	if got := tt.OwnedWrites(); len(got) > 0 {
+		t.Fatalf("unexpected owned signal writes (%d): %v", len(got), got)
+	}
+	if got := tt.StaticEffects(); len(got) > 0 {
+		t.Fatalf("unexpected static effects (%d): %v", len(got), got)
+	}
+}
+
+func makeCombinedView(st *state.Store, rail *sidebar.NavRail, sb *sidebar.Sidebar) func() {
+	return func() {
+		c := ui.Current()
+		st.BindUIContext(c)
+		theme.BindWindowTheme(c, st.DarkSig())
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.ColorCanvasBg)).Children(func() {
+			rail.View()
+			sb.View()
+			ui.Box().Style(style.Grow(1), style.Height(style.Fill))
 		})
 	}
 }
 
 func TestNavRailAndSidebarLightDarkRendering(t *testing.T) {
+	ui.TakeTurn(t)
 	st := seedWorkbenchStore()
 	st.SetEnabledPlugins(map[string]bool{
 		"workspace-noosphere": true,
@@ -155,6 +169,7 @@ func TestNavRailAndSidebarLightDarkRendering(t *testing.T) {
 	sb := sidebar.NewSidebar(st, nil, cb)
 
 	tt := ui.NewTesterWith(makeCombinedView(st, rail, sb), 640, 680, ui.TesterOptions{Now: fixedNow})
+	t.Cleanup(tt.Close)
 
 	// Light mode sanity check
 	for _, want := range []string{"会话", "识海", "已连接", "Astrorder Core", "会话 Alpha", "Bot (1)"} {
@@ -213,9 +228,11 @@ func TestNavRailAndSidebarLightDarkRendering(t *testing.T) {
 	if !tt.HasText("Astrorder Core") {
 		t.Fatalf("expected sidebar content visible after expand; texts=%v", tt.Texts())
 	}
+	assertCleanReactivity(t, tt)
 }
 
 func TestSidebarSearchAndQuickFilters(t *testing.T) {
+	ui.TakeTurn(t)
 	st := seedWorkbenchStore()
 	var refreshed int
 	var selectedAgent, selectedSession string
@@ -229,6 +246,7 @@ func TestSidebarSearchAndQuickFilters(t *testing.T) {
 	sb := sidebar.NewSidebar(st, nil, cb)
 
 	tt := ui.NewTesterWith(makeCombinedView(st, rail, sb), 640, 720, ui.TesterOptions{Now: fixedNow})
+	t.Cleanup(tt.Close)
 
 	// Quick filter: 运行中 -> only 会话 Alpha
 	if err := tt.Click("运行中"); err != nil {
@@ -346,13 +364,16 @@ func TestSidebarSearchAndQuickFilters(t *testing.T) {
 			_ = f.Close()
 		}
 	}
+	assertCleanReactivity(t, tt)
 }
 
 func TestSidebarConnectionAndAgentDropdowns(t *testing.T) {
+	ui.TakeTurn(t)
 	st := seedWorkbenchStore()
 	rail := sidebar.NewNavRail(st, nil, sidebar.Callbacks{})
 	sb := sidebar.NewSidebar(st, nil, sidebar.Callbacks{})
 	tt := ui.NewTesterWith(makeCombinedView(st, rail, sb), 640, 720, ui.TesterOptions{Now: fixedNow})
+	t.Cleanup(tt.Close)
 
 	// Filter by remote connection "LabGPU"
 	if err := tt.Click("按连接筛选"); err != nil {
@@ -386,6 +407,7 @@ func TestSidebarConnectionAndAgentDropdowns(t *testing.T) {
 }
 
 func TestSidebarProjectCollapseExpandAndMoreToggle(t *testing.T) {
+	ui.TakeTurn(t)
 	st := state.NewStore()
 	st.Update(func(s *state.State) {
 		s.Connected = true
@@ -423,6 +445,7 @@ func TestSidebarProjectCollapseExpandAndMoreToggle(t *testing.T) {
 	rail := sidebar.NewNavRail(st, nil, sidebar.Callbacks{})
 	sb := sidebar.NewSidebar(st, nil, sidebar.Callbacks{})
 	tt := ui.NewTesterWith(makeCombinedView(st, rail, sb), 640, 820, ui.TesterOptions{Now: fixedNow})
+	t.Cleanup(tt.Close)
 
 	// Initial: 5 sessions shown + 展开更多 (2)
 	if !tt.HasText("任务会话 5") || tt.HasText("任务会话 6") {
@@ -469,6 +492,7 @@ func TestSidebarProjectCollapseExpandAndMoreToggle(t *testing.T) {
 }
 
 func TestSidebarContextMenusAndProjectAppearanceModal(t *testing.T) {
+	ui.TakeTurn(t)
 	var mu sync.Mutex
 	var lastAppearance map[string]*api.ProjectAppearance
 	var pinCalls int
@@ -556,6 +580,7 @@ func TestSidebarContextMenusAndProjectAppearanceModal(t *testing.T) {
 	sb := sidebar.NewSidebar(st, client, cb)
 
 	tt := ui.NewTesterWith(makeCombinedView(st, rail, sb), 720, 720, ui.TesterOptions{Now: fixedNow})
+	t.Cleanup(tt.Close)
 
 	// 0. Top bar "+" button opens Add Project ("新增项目"), and project inline "+" opens New Session
 	if err := tt.Click("新增项目"); err != nil {
@@ -757,19 +782,38 @@ func TestSidebarContextMenusAndProjectAppearanceModal(t *testing.T) {
 		t.Fatalf("expected archived session hidden from sidebar")
 	}
 
-	// Delete session
+	// Delete session (SHELL-P0-01: non-worktree sessions MUST require explicit confirmation modal)
 	if err := tt.RightClick("会话 Beta"); err != nil {
 		t.Fatalf("right-click 会话 Beta: %v", err)
 	}
 	if err := tt.ChooseMenuItem("删除"); err != nil {
 		t.Fatalf("choose 删除: %v", err)
 	}
-	if tt.HasText("会话 Beta") {
-		t.Fatalf("expected 会话 Beta removed after delete")
+	if !sb.DeleteSessionModalOpen() {
+		t.Fatalf("expected DeleteSessionModal open for non-worktree session")
 	}
+	if !tt.HasText("会话 Beta") {
+		t.Fatalf("expected 会话 Beta to remain in sidebar before confirmation")
+	}
+	if err := tt.Click("确认删除会话"); err != nil {
+		t.Fatalf("click 确认删除会话: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if !sb.DeleteSessionModalOpen() && !tt.HasText("会话 Beta") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if tt.HasText("会话 Beta") {
+		t.Fatalf("expected 会话 Beta removed after confirmed delete")
+	}
+	assertCleanReactivity(t, tt)
 }
 
 func TestSidebarLiveProjectAppearanceKeysAndCustomIcons(t *testing.T) {
+	ui.TakeTurn(t)
 	st := state.NewStore()
 	st.Update(func(s *state.State) {
 		s.Connected = true
@@ -850,17 +894,18 @@ func TestSidebarLiveProjectAppearanceKeysAndCustomIcons(t *testing.T) {
 			},
 		}
 		s.ProjectAppearances = map[string]api.ProjectAppearance{
-			"project:ssh-c5f75ce2e7c847daabe75ea7\x0057e845bf0fc698489151bfa42023566e": {Color: "blue", Icon: "glass-orbit"},
-			"project:ssh-c5f75ce2e7c847daabe75ea7\x00169bc80fedbe88db5f3bf8cb5b115319": {Color: "blue", Icon: "dashboard"},
+			"project:ssh-c5f75ce2e7c847daabe75ea7\x0057e845bf0fc698489151bfa42023566e":     {Color: "blue", Icon: "glass-orbit"},
+			"project:ssh-c5f75ce2e7c847daabe75ea7\x00169bc80fedbe88db5f3bf8cb5b115319":     {Color: "blue", Icon: "dashboard"},
 			"project:ssh-1a32825b625d4eb4a7b729d5\x005c998ca0-f050-4c96-ad4f-2c20b181ab82": {Color: "emerald", Icon: "coffee"},
-			"workspace:connection:local\x00c:/users/luwei/demo":                         {Color: "orange", Icon: "package"},
-			"project:different-source-prefix\x00proj-fallback-99":                       {Color: "violet", Icon: "terminal"},
+			"workspace:connection:local\x00c:/users/luwei/demo":                            {Color: "orange", Icon: "package"},
+			"project:different-source-prefix\x00proj-fallback-99":                          {Color: "violet", Icon: "terminal"},
 		}
 	})
 
 	rail := sidebar.NewNavRail(st, nil, sidebar.Callbacks{})
 	sb := sidebar.NewSidebar(st, nil, sidebar.Callbacks{})
 	tt := ui.NewTesterWith(makeCombinedView(st, rail, sb), 720, 820, ui.TesterOptions{Now: fixedNow})
+	t.Cleanup(tt.Close)
 
 	for _, projLabel := range []string{"OrbitLab", "DashBoard", "CoffeeSvc", "FallbackProj", "WinPkg"} {
 		if !tt.HasText(projLabel) {
@@ -913,6 +958,7 @@ func TestSidebarLiveProjectAppearanceKeysAndCustomIcons(t *testing.T) {
 }
 
 func TestNavRailM2DestinationsBadgesAndUtilities(t *testing.T) {
+	ui.TakeTurn(t)
 	st := seedWorkbenchStore()
 	st.Update(func(s *state.State) {
 		s.Noosphere.Glance.PendingCount = 4
@@ -967,6 +1013,7 @@ func TestNavRailM2DestinationsBadgesAndUtilities(t *testing.T) {
 
 	// Verify fresh-install Left NavRail only shows the 7 default destinations and hides opt-in modules!
 	tt := ui.NewTesterWith(makeCombinedView(st, rail, sb), 640, 900, ui.TesterOptions{Now: fixedNow})
+	t.Cleanup(tt.Close)
 
 	// Artificial mega-bucket labels "协作" and "运维" MUST NOT exist on the Left NavRail!
 	for _, forbidden := range []string{"协作", "运维", "分享"} {
@@ -1197,7 +1244,7 @@ func TestNavRailM2DestinationsBadgesAndUtilities(t *testing.T) {
 	}
 
 	// Verify short 680px viewport still keeps the 3 bottom utility tools completely inside viewport.
-	tt.SetSize(640, 680)
+	tt.Resize(640, 680)
 	tt.Frame()
 	for _, utilLbl := range []string{"收起侧边栏", "切换主题", "设置"} {
 		r, ok := tt.Find(utilLbl)
@@ -1223,10 +1270,13 @@ func TestNavRailM2DestinationsBadgesAndUtilities(t *testing.T) {
 
 	// Without OnOpenSettings callback, clicking 设置 falls back to store.OpenSettings(RouteSettings, general).
 	railNoCB := sidebar.NewNavRail(st, nil, sidebar.Callbacks{})
-	ttNoCB := ui.NewTesterWith(makeCombinedView(st, railNoCB, sb), 640, 900, ui.TesterOptions{Now: fixedNow})
+	sbNoCB := sidebar.NewSidebar(st, nil, sidebar.Callbacks{})
+	ttNoCB := ui.NewTesterWith(makeCombinedView(st, railNoCB, sbNoCB), 640, 900, ui.TesterOptions{Now: fixedNow})
 	if err := ttNoCB.Click("设置"); err != nil {
+		ttNoCB.Close()
 		t.Fatalf("click 设置 (nil cb): %v", err)
 	}
+	ttNoCB.Close()
 	gotRoute, gotSub := st.CurrentRoute()
 	if gotRoute != state.RouteSettings || gotSub != state.SettingsTabGeneral {
 		t.Fatalf("without OnOpenSettings callback: got (%q,%q), want (%q,%q)", gotRoute, gotSub, state.RouteSettings, state.SettingsTabGeneral)
@@ -1238,7 +1288,7 @@ func TestNavRailM2DestinationsBadgesAndUtilities(t *testing.T) {
 		s.Noosphere.Glance.PendingCount = 120
 	})
 	tt.SetDark(true)
-	tt.SetSize(640, 900)
+	tt.Resize(640, 900)
 	tt.Frame()
 	if !tt.HasText("99+") {
 		t.Fatalf("expected 识海 pending count > 99 capped at '99+'; texts=%v", tt.Texts())
@@ -1249,9 +1299,11 @@ func TestNavRailM2DestinationsBadgesAndUtilities(t *testing.T) {
 			_ = f.Close()
 		}
 	}
+	assertCleanReactivity(t, tt)
 }
 
 func TestNavRailExternalIntegrationsAndAddButton(t *testing.T) {
+	ui.TakeTurn(t)
 	// Generate a tiny real PNG data URI to exercise data:image/png;base64 decoding in NavRail.
 	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
 	for y := 0; y < 4; y++ {
@@ -1328,6 +1380,7 @@ func TestNavRailExternalIntegrationsAndAddButton(t *testing.T) {
 	rail := sidebar.NewNavRail(st, nil, cb)
 	sb := sidebar.NewSidebar(st, nil, cb)
 	tt := ui.NewTesterWith(makeCombinedView(st, rail, sb), 640, 960, ui.TesterOptions{Now: fixedNow})
+	t.Cleanup(tt.Close)
 
 	// Fold primary nav so all integrations & "+" add button are comfortably within the 960px scroll viewport.
 	if err := tt.Click("收起导航按钮"); err != nil {
@@ -1454,6 +1507,7 @@ func saveSidebarBadgesSnapshot(t *testing.T, img image.Image) string {
 }
 
 func TestSidebarProjectBadgesAndHideBotToggle(t *testing.T) {
+	ui.TakeTurn(t)
 	prefsPath := filepath.Join(t.TempDir(), "Astrorder", "mygo-ui-prefs.json")
 	restore := state.SetUIPrefsPathForTest(prefsPath)
 	defer restore()
@@ -1584,8 +1638,8 @@ func TestSidebarProjectBadgesAndHideBotToggle(t *testing.T) {
 		}
 		s.ProjectAppearances = map[string]api.ProjectAppearance{
 			"project:ssh-c5f75ce2e7c847daabe75ea7\x00proj-astrorder": {Icon: "glass-orbit", Color: "blue"},
-			"project:local\x00proj-invest":                          {Icon: "briefcase", Color: "amber"},
-			"project:local\x00proj-demo":                            {Icon: "coffee", Color: "emerald"},
+			"project:local\x00proj-invest":                           {Icon: "briefcase", Color: "amber"},
+			"project:local\x00proj-demo":                             {Icon: "coffee", Color: "emerald"},
 		}
 		s.Sessions = map[string]api.Session{
 			api.ScopeKey("ag-wsl", "s-wsl-1"): {
@@ -1659,10 +1713,10 @@ func TestSidebarProjectBadgesAndHideBotToggle(t *testing.T) {
 		s.UnreadSessions[api.ScopeKey("ag-wsl", "s-wsl-2")] = true
 		// Collapse a couple projects so all 6 project headers fit cleanly inside 320x720 snapshot.
 		s.Sidebar.CollapsedProjects = map[string]bool{
-			"project:local\x00proj-daily":                             true,
-			"project:ssh-1a32825b625d4eb4a7b729d5\x00proj-long":       true,
-			"project:local\x00proj-invest":                            true,
-			"project:ssh-9f8e7d6c5b4a3210\x00proj-orphan":             true,
+			"project:local\x00proj-daily":                       true,
+			"project:ssh-1a32825b625d4eb4a7b729d5\x00proj-long": true,
+			"project:local\x00proj-invest":                      true,
+			"project:ssh-9f8e7d6c5b4a3210\x00proj-orphan":       true,
 		}
 	})
 
@@ -1673,18 +1727,18 @@ func TestSidebarProjectBadgesAndHideBotToggle(t *testing.T) {
 		},
 	})
 
-	view := func(c *ui.Context) {
-		var dark bool
-		st.Read(func(s *state.State) { dark = s.Dark })
-		c.SetTheme(theme.UITheme(dark))
-		p := theme.For(dark)
-		ui.Row(c).Fill().Background(p.CanvasBg).Children(func() {
-			sb.View(c)
-			ui.Box(c).Grow(1).FillHeight()
+	view := func() {
+		c := ui.Current()
+		st.BindUIContext(c)
+		theme.BindWindowTheme(c, st.DarkSig())
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.ColorCanvasBg)).Children(func() {
+			sb.View()
+			ui.Box().Style(style.Grow(1), style.Height(style.Fill))
 		})
 	}
 
 	tt := ui.NewTesterWith(view, 320, 720, ui.TesterOptions{Now: fixedNow})
+	t.Cleanup(tt.Close)
 
 	// Export 320x720 visual audit PNG of the sidebar badges and Hide Bot toggle.
 	snapPath := saveSidebarBadgesSnapshot(t, tt.Image())
@@ -1779,7 +1833,7 @@ func TestSidebarProjectBadgesAndHideBotToggle(t *testing.T) {
 	if !hasAstr {
 		t.Fatalf("expected astrorder row visible before hover")
 	}
-	tt.Move(astrRect.X+12, astrRect.Y+astrRect.H/2)
+	tt.MoveTo(ui.Point{X: astrRect.X + 12, Y: astrRect.Y + astrRect.H/2})
 	if err := tt.Click("打开 Bot 工作台：星序构建助手"); err != nil {
 		t.Fatalf("click hover Bot jump button: %v", err)
 	}
@@ -1819,10 +1873,13 @@ func TestSidebarProjectBadgesAndHideBotToggle(t *testing.T) {
 		}
 	})
 	sbAllBots := sidebar.NewSidebar(stAllBots, nil, sidebar.Callbacks{})
-	ttAllBots := ui.NewTesterWith(func(c *ui.Context) {
-		c.SetTheme(theme.UITheme(false))
-		sbAllBots.View(c)
+	ttAllBots := ui.NewTesterWith(func() {
+		c := ui.Current()
+		stAllBots.BindUIContext(c)
+		theme.BindWindowTheme(c, stAllBots.DarkSig())
+		sbAllBots.View()
 	}, 320, 480, ui.TesterOptions{Now: fixedNow})
+	t.Cleanup(ttAllBots.Close)
 	if err := ttAllBots.Click("隐藏 Bot"); err != nil {
 		t.Fatalf("click 隐藏 Bot on all-bots store: %v", err)
 	}

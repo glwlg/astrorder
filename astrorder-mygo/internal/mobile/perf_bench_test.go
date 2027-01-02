@@ -105,7 +105,7 @@ func makeHeavyMobileApp(sessionCount, msgCount int) (*MobileApp, *state.Store) {
 				Role:      "assistant",
 				Kind:      "message",
 				Model:     "gemini-neon-xhigh",
-				Text: fmt.Sprintf("### 第 %d 轮分析结论\n\n已完成 **iPhone 15 Pro (120Hz ProMotion)** 滚动链路审计：\n\n- 缓存 `captureSnapshot` 与 `buildMobileStreamRows`，消除每帧 O(N) 拷贝\n- 预计算抽屉分组与相对时间文本，避免滚动时执行 `time.Parse`\n\n```go\nfunc fastScrollFrame(ver uint64) bool {\n    return ver == cachedVer\n}\n```\n\n%s", i+1, strings.Repeat("保持 8.33ms 帧预算内完成构建、排版与提交。", 3)),
+				Text:      fmt.Sprintf("### 第 %d 轮分析结论\n\n已完成 **iPhone 15 Pro (120Hz ProMotion)** 滚动链路审计：\n\n- 缓存 `captureSnapshot` 与 `buildMobileStreamRows`，消除每帧 O(N) 拷贝\n- 预计算抽屉分组与相对时间文本，避免滚动时执行 `time.Parse`\n\n```go\nfunc fastScrollFrame(ver uint64) bool {\n    return ver == cachedVer\n}\n```\n\n%s", i+1, strings.Repeat("保持 8.33ms 帧预算内完成构建、排版与提交。", 3)),
 				CreatedAt: now.Add(-time.Duration((msgCount-i)*2)*time.Minute + 12*time.Second).Format(time.RFC3339),
 			},
 		)
@@ -122,12 +122,14 @@ func makeHeavyMobileApp(sessionCount, msgCount int) (*MobileApp, *state.Store) {
 }
 
 func BenchmarkMobileDrawerScroll559Sessions(b *testing.B) {
+	ui.TakeTurn(b)
 	app, _ := makeHeavyMobileApp(559, 40)
 	now := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
 	tt := ui.NewTesterWith(app.View, 390, 844, ui.TesterOptions{
 		Now:         now,
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
+	b.Cleanup(tt.Close)
 	tt.SetInsets(59, 0, 34, 0)
 	app.SetInvalidate(func() {})
 	app.OpenDrawer()
@@ -139,26 +141,28 @@ func BenchmarkMobileDrawerScroll559Sessions(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		if i%20 == 0 {
-			tt.FingerDown(160, 620)
+			tt.FingerDown(ui.Point{X: 160, Y: 620})
 		}
 		y := float32(620 - (i%20)*18)
-		tt.FingerMove(160, y)
+		tt.FingerMove(ui.Point{X: 160, Y: y})
 		tt.Advance(8333 * time.Microsecond) // 120Hz frame step
 		tt.Frame()
 		if i%20 == 19 {
-			tt.FingerUp(160, y)
+			tt.FingerUp(ui.Point{X: 160, Y: y})
 			tt.Frame()
 		}
 	}
 }
 
 func BenchmarkMobileChatScroll60MarkdownTurns(b *testing.B) {
+	ui.TakeTurn(b)
 	app, _ := makeHeavyMobileApp(100, 60)
 	now := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
 	tt := ui.NewTesterWith(app.View, 390, 844, ui.TesterOptions{
 		Now:         now,
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
+	b.Cleanup(tt.Close)
 	tt.SetInsets(59, 0, 34, 0)
 	app.SetInvalidate(func() {})
 	tt.Frame()
@@ -169,32 +173,34 @@ func BenchmarkMobileChatScroll60MarkdownTurns(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		if i%20 == 0 {
-			tt.FingerDown(195, 320)
+			tt.FingerDown(ui.Point{X: 195, Y: 320})
 		}
 		y := float32(320 + (i%20)*18)
-		tt.FingerMove(195, y)
+		tt.FingerMove(ui.Point{X: 195, Y: y})
 		tt.Advance(8333 * time.Microsecond) // 120Hz frame step
 		tt.Frame()
 		if i%20 == 19 {
-			tt.FingerUp(195, y)
+			tt.FingerUp(ui.Point{X: 195, Y: y})
 			tt.Frame()
 		}
 	}
 }
 
 func TestMobileScrollFrameCostDiagnostics(t *testing.T) {
+	ui.TakeTurn(t)
 	measure := func(name string, openDrawer bool, startX, startY, stepY float32) {
 		app, _ := makeHeavyMobileApp(559, 60)
 		viewCalls := 0
-		wrapped := func(c *ui.Context) {
+		wrapped := func() {
 			viewCalls++
-			app.View(c)
+			app.View()
 		}
 		now := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
 		tt := ui.NewTesterWith(wrapped, 390, 844, ui.TesterOptions{
 			Now:         now,
 			Preferences: ui.Preferences{ReduceMotion: true},
 		})
+		defer tt.Close()
 		tt.SetInsets(59, 0, 34, 0)
 		app.SetInvalidate(func() {})
 		if openDrawer {
@@ -206,13 +212,13 @@ func TestMobileScrollFrameCostDiagnostics(t *testing.T) {
 		const steps = 40
 		viewCalls = 0
 		t0 := time.Now()
-		tt.FingerDown(startX, startY)
+		tt.FingerDown(ui.Point{X: startX, Y: startY})
 		tt.Frame()
 		for i := 1; i <= steps; i++ {
-			tt.FingerMove(startX, startY+float32(i)*stepY)
+			tt.FingerMove(ui.Point{X: startX, Y: startY + float32(i)*stepY})
 			tt.Frame()
 		}
-		tt.FingerUp(startX, startY+float32(steps)*stepY)
+		tt.FingerUp(ui.Point{X: startX, Y: startY + float32(steps)*stepY})
 		tt.Frame()
 		elapsed := time.Since(t0)
 
@@ -226,12 +232,14 @@ func TestMobileScrollFrameCostDiagnostics(t *testing.T) {
 }
 
 func TestMobileScrollCachesStayStableAcrossFrames(t *testing.T) {
+	ui.TakeTurn(t)
 	app, _ := makeHeavyMobileApp(559, 60)
 	now := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
 	tt := ui.NewTesterWith(app.View, 390, 844, ui.TesterOptions{
 		Now:         now,
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
+	t.Cleanup(tt.Close)
 	tt.SetInsets(59, 0, 34, 0)
 	app.SetInvalidate(func() {})
 	tt.Frame()
@@ -242,13 +250,13 @@ func TestMobileScrollCachesStayStableAcrossFrames(t *testing.T) {
 		t.Fatalf("expected cachedStreamRows populated after initial chat frame")
 	}
 	streamPtrBefore := &app.cachedStreamRows[0]
-	tt.FingerDown(195, 300)
+	tt.FingerDown(ui.Point{X: 195, Y: 300})
 	tt.Frame()
 	for y := float32(315); y <= 480; y += 15 {
-		tt.FingerMove(195, y)
+		tt.FingerMove(ui.Point{X: 195, Y: y})
 		tt.Frame()
 	}
-	tt.FingerUp(195, 480)
+	tt.FingerUp(ui.Point{X: 195, Y: 480})
 	tt.Frame()
 	if &app.cachedStreamRows[0] != streamPtrBefore {
 		t.Fatalf("cachedStreamRows was rebuilt unnecessarily during chat scroll")
@@ -262,13 +270,13 @@ func TestMobileScrollCachesStayStableAcrossFrames(t *testing.T) {
 		t.Fatalf("expected cachedDrawerRows populated after opening drawer")
 	}
 	drawerPtrBefore := &app.cachedDrawerRows[0]
-	tt.FingerDown(160, 640)
+	tt.FingerDown(ui.Point{X: 160, Y: 640})
 	tt.Frame()
 	for y := float32(620); y >= 320; y -= 20 {
-		tt.FingerMove(160, y)
+		tt.FingerMove(ui.Point{X: 160, Y: y})
 		tt.Frame()
 	}
-	tt.FingerUp(160, 320)
+	tt.FingerUp(ui.Point{X: 160, Y: 320})
 	tt.Frame()
 	if &app.cachedDrawerRows[0] != drawerPtrBefore {
 		t.Fatalf("cachedDrawerRows was rebuilt unnecessarily during 559-session drawer scroll")

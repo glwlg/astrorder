@@ -3,6 +3,9 @@
 package sidebar
 
 import (
+	"time"
+
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -29,11 +32,12 @@ type Callbacks struct {
 	OnToggleCapsule     func()
 	OnOpenPerfHUD       func()
 	OnToggleTheme       func()
+	OnAppProfileChange  func(mode string) // "developer" | "office"
 	OnFocusSearch       func()
 	OnRefresh           func()
 	IsMeetingRecording  func() bool
 	IsGroupsBusy        func() bool
-	RenderPeekContent   func(c *ui.Context)
+	RenderPeekContent   func()
 }
 
 // ProjectIconOption defines one of the 6 selectable project folder icons.
@@ -82,32 +86,114 @@ var ProjectColorOptions = []ProjectColorOption{
 	{ID: "slate", Label: "石板灰"},
 }
 
-func braunPopoverMenuOptions(p theme.Palette) ui.PopoverMenuOptions {
-	shadow := ui.RGBA(18, 19, 24, 0.16)
+func braunMenuPanelStyle(p theme.Palette) s.Attr {
+	shadow := s.RGBA(18, 19, 24, 0.16)
 	if p.Dark {
-		shadow = ui.RGBA(0, 0, 0, 0.52)
+		shadow = s.RGBA(0, 0, 0, 0.52)
 	}
-	return ui.PopoverMenuOptions{
-		Panel: func(panel ui.Element) {
-			panel.Background(p.CardBg).
-				Border(1, p.BorderStrong).
-				Radius(10).
-				Padding(4).
-				NoShadow().
-				Shadow(0, 12, 28, -4, shadow)
-		},
-		Item: func(item ui.Element) {
-			item.Padding(6, 10).Radius(6).FontSize(12.5)
-		},
+	return s.Of(
+		s.Background(p.CardBg),
+		s.BorderWidth(1),
+		s.BorderColor(p.BorderStrong),
+		s.Radius(10),
+		s.Padding(4),
+		s.Shadow(s.BoxShadow{X: 0, Y: 12, Blur: 28, Spread: -4, Color: shadow}),
+	)
+}
+
+func braunMenuItemStyle() s.Attr {
+	return s.Of(
+		s.Padding(6, 10),
+		s.Radius(6),
+		s.FontSize(12.5),
+	)
+}
+
+func braunApplyMenuStyle(m *ui.Menu, p theme.Palette) {
+	if m == nil {
+		return
 	}
+	m.Style(braunMenuPanelStyle(p))
+	m.ItemStyle(braunMenuItemStyle())
 }
 
 func braunPopoverMenuButtonOptions(p theme.Palette) ui.PopoverMenuButtonOptions {
-	opts := braunPopoverMenuOptions(p)
 	return ui.PopoverMenuButtonOptions{
-		At:    ui.AnchorBottomEnd,
-		Self:  ui.AnchorTopEnd,
-		Panel: opts.Panel,
-		Item:  opts.Item,
+		Placement: ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 4},
+		Panel:     braunMenuPanelStyle(p),
+		Item:      braunMenuItemStyle(),
 	}
+}
+
+func modalPanelShadow(dark bool) s.BoxShadow {
+	col := s.RGBA(18, 19, 24, 0.24)
+	if dark {
+		col = s.RGBA(0, 0, 0, 0.62)
+	}
+	return s.BoxShadow{X: 0, Y: 20, Blur: 44, Spread: -8, Color: col}
+}
+
+func uiTimeNow(c *ui.Context) time.Time {
+	if c != nil {
+		if now := c.Now(); !now.IsZero() {
+			return now
+		}
+	}
+	return time.Now()
+}
+
+// renderBraunDialog binds a struct/mutex-backed modal open flag to MyGo 1.0's
+// retained ui.DialogBase. It synchronizes both directions:
+//   - Programmatic/goroutine opens & closes via rev.Bump / rev.Notify update openSig on the UI thread.
+//   - Backdrop click or Escape sets openSig=false; if canDismiss() returns false (e.g. submitting),
+//     dismissal is refused by restoring openSig=true, otherwise onDismiss() runs and bumps rev.
+func renderBraunDialog(
+	rev *state.LocalRev,
+	isOpen func() bool,
+	canDismiss func() bool,
+	onDismiss func(),
+	body func(backdrop, panel ui.Element),
+) {
+	openSig := ui.NewSignal(isOpen()).OwnedWrite()
+	ui.Watch(rev.Get, func(_, _ uint64) {
+		want := isOpen()
+		if openSig.Peek() != want {
+			openSig.Set(want)
+		}
+	})
+	ui.Watch(openSig.Get, func(cur, prev bool) {
+		if !cur && prev && isOpen() {
+			if canDismiss != nil && !canDismiss() {
+				openSig.Set(true)
+				return
+			}
+			if onDismiss != nil {
+				onDismiss()
+			}
+			if rev != nil {
+				rev.Bump()
+			}
+		}
+	})
+	ui.DialogBase(openSig, body)
+}
+
+// syncTextSignal creates a UI-thread *ui.Signal[string] backed by a mutex-guarded
+// struct string field and epoch counter. When programmatic/async code mutates the
+// field and increments epoch + notifies rev, the signal updates on the UI thread;
+// user typing updates the signal directly (and writes back via OnChange without
+// bumping epoch) so TextInput never loses focus or caret position.
+func syncTextSignal(rev *state.LocalRev, read func() (val string, epoch uint64)) *ui.Signal[string] {
+	initVal, lastEpoch := read()
+	sig := ui.NewSignal(initVal).OwnedWrite()
+	ui.Watch(rev.Get, func(_, _ uint64) {
+		val, ep := read()
+		if ep != lastEpoch {
+			lastEpoch = ep
+			if sig.Peek() != val {
+				sig.Set(val)
+			}
+		}
+	})
+	return sig
 }

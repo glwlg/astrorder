@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -32,13 +35,20 @@ type drawerSchemaFieldState struct {
 
 type pluginsTabState struct {
 	search           string
+	searchRev        *ui.Signal[uint64]
 	category         string // all | enabled | workspace | viewer | external
 	backendExts      []api.PluginSummary
 	pluginSettings   api.PluginSettingsView
+	settingsVersion  uint64
 	marketplace      []api.MarketplacePluginEntry
 	showMarketplace  bool
+	mpInstallingID   string
+	mpUninstallingID string
 	installPathOpen  bool
+	installMode      string // "local" | "remote"
 	installPathInput string
+	installURLInput  string
+	installSHAInput  string
 
 	// Inline per-card collapsible options (参数配置)
 	expandedCards map[string]bool
@@ -78,7 +88,9 @@ type pluginsTabState struct {
 
 func (p *Page) initPluginsDefaults() {
 	p.plugins = pluginsTabState{
-		category: PluginCatAll,
+		searchRev:   ui.NewSignal[uint64](0).OwnedWrite(),
+		category:    PluginCatAll,
+		installMode: "local",
 		pluginSettings: api.PluginSettingsView{
 			Enabled: map[string]bool{},
 			Configs: map[string]map[string]any{},
@@ -91,7 +103,18 @@ func (p *Page) initPluginsDefaults() {
 	}
 }
 
-func (p *Page) loadPluginsAsync(svc ui.Services) {
+func (p *Page) pluginSearchRevSig() *ui.Signal[uint64] {
+	if p.plugins.searchRev == nil {
+		p.plugins.searchRev = ui.NewSignal[uint64](0).OwnedWrite()
+	}
+	return p.plugins.searchRev
+}
+
+func (p *Page) bumpPluginSearch() {
+	p.pluginSearchRevSig().Update(func(v uint64) uint64 { return v + 1 })
+}
+
+func (p *Page) loadPluginsAsync() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
@@ -121,10 +144,15 @@ func (p *Page) loadPluginsAsync(svc ui.Services) {
 
 		p.mu.Lock()
 		p.inbox.tabBusy[state.SettingsTabPlugins] = false
-		if extErr == nil || psErr == nil {
+		if extErr == nil {
 			p.inbox.extensions = exts
+			p.inbox.hasExtensions = true
+		}
+		if psErr == nil {
 			p.inbox.pluginSettings = ps
-			p.inbox.hasPlugins = true
+			p.inbox.hasPluginSettings = true
+		}
+		if extErr == nil || psErr == nil {
 			delete(p.inbox.tabErr, state.SettingsTabPlugins)
 		} else {
 			p.inbox.tabErr[state.SettingsTabPlugins] = "加载插件目录失败（已展示内置官方列表）：" + extErr.Error()
@@ -143,14 +171,17 @@ func (p *Page) loadPluginsAsync(svc ui.Services) {
 				p.store.SetEnabledPlugins(ps.Enabled)
 			}
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
 func (p *Page) drainPluginsLocked() {
-	if p.inbox.hasPlugins {
-		p.inbox.hasPlugins = false
+	if p.inbox.hasExtensions {
+		p.inbox.hasExtensions = false
 		p.plugins.backendExts = append([]api.PluginSummary(nil), p.inbox.extensions...)
+	}
+	if p.inbox.hasPluginSettings {
+		p.inbox.hasPluginSettings = false
 		p.plugins.pluginSettings = p.inbox.pluginSettings
 		if p.plugins.pluginSettings.Enabled == nil {
 			p.plugins.pluginSettings.Enabled = map[string]bool{}
@@ -164,6 +195,22 @@ func (p *Page) drainPluginsLocked() {
 		if p.plugins.expandedCards == nil {
 			p.plugins.expandedCards = map[string]bool{}
 		}
+		p.plugins.settingsVersion++
+	}
+	if len(p.inbox.pluginRollbacks) > 0 {
+		if p.plugins.pluginSettings.Enabled == nil {
+			p.plugins.pluginSettings.Enabled = map[string]bool{}
+		}
+		for id, prev := range p.inbox.pluginRollbacks {
+			p.plugins.pluginSettings.Enabled[id] = prev
+			delete(p.inbox.pluginRollbacks, id)
+		}
+		p.plugins.settingsVersion++
+	}
+	if p.inbox.mpActionDone {
+		p.inbox.mpActionDone = false
+		p.plugins.mpInstallingID = ""
+		p.plugins.mpUninstallingID = ""
 	}
 	if p.inbox.hasMarketplace {
 		p.inbox.hasMarketplace = false
@@ -185,6 +232,12 @@ func (p *Page) drainPluginsLocked() {
 	}
 	if p.inbox.hasPluginCfgSaved {
 		p.inbox.hasPluginCfgSaved = false
+		if p.inbox.pluginCfgSaveErr == "" && p.inbox.pluginCfgSavedID != "" && p.inbox.pluginCfgSavedResp.Values != nil {
+			if p.plugins.pluginSettings.Configs == nil {
+				p.plugins.pluginSettings.Configs = map[string]map[string]any{}
+			}
+			p.plugins.pluginSettings.Configs[p.inbox.pluginCfgSavedID] = p.inbox.pluginCfgSavedResp.Values
+		}
 		if p.plugins.drawerOpen && p.plugins.drawerPlugin.ID == p.inbox.pluginCfgSavedID {
 			p.plugins.drawerSaving = false
 			if p.inbox.pluginCfgSaveErr != "" {
@@ -437,7 +490,7 @@ func (p *Page) isPluginEnabledLocal(pluginID string) bool {
 	return state.DefaultPluginEnabled(pluginID)
 }
 
-func (p *Page) requestTogglePlugin(plug api.PluginSummary, nextEnabled bool, svc ui.Services) {
+func (p *Page) requestTogglePlugin(plug api.PluginSummary, nextEnabled bool) {
 	if isAgentEnginePluginID(plug.ID) && !nextEnabled {
 		kind := agentKindFromPluginID(plug.ID)
 		running := p.runningSessionsForAgentKind(kind)
@@ -455,10 +508,11 @@ func (p *Page) requestTogglePlugin(plug api.PluginSummary, nextEnabled bool, svc
 			return
 		}
 	}
-	p.togglePluginAsync(plug, nextEnabled, nil, svc)
+	p.togglePluginAsync(plug, nextEnabled, nil)
 }
 
-func (p *Page) togglePluginAsync(plug api.PluginSummary, nextEnabled bool, grantPerms []string, svc ui.Services) {
+func (p *Page) togglePluginAsync(plug api.PluginSummary, nextEnabled bool, grantPerms []string) {
+	prevEnabled := p.isPluginEnabledLocal(plug.ID)
 	if p.store != nil {
 		p.store.SetPluginEnabled(plug.ID, nextEnabled)
 	}
@@ -472,6 +526,15 @@ func (p *Page) togglePluginAsync(plug api.PluginSummary, nextEnabled bool, grant
 		return
 	}
 
+	rollback := func() {
+		if p.store != nil {
+			p.store.SetPluginEnabled(plug.ID, prevEnabled)
+		}
+		p.mu.Lock()
+		p.inbox.pluginRollbacks[plug.ID] = prevEnabled
+		p.mu.Unlock()
+	}
+
 	// Built-in plugins (Agent engines, system/voice capabilities, sidecar viewers)
 	// persist directly via PUT /api/v1/plugins/settings without hitting extension host runtime.
 	if strings.EqualFold(strings.TrimSpace(plug.Source), "builtin") {
@@ -481,8 +544,9 @@ func (p *Page) togglePluginAsync(plug api.PluginSummary, nextEnabled bool, grant
 			if _, pErr := p.client.UpdatePluginSettings(ctx, api.PluginSettingsPatch{
 				Enabled: map[string]bool{plug.ID: nextEnabled},
 			}); pErr != nil {
+				rollback()
 				p.setTabStatus(state.SettingsTabPlugins, "切换插件状态失败："+pErr.Error(), "")
-				svc.Invalidate()
+				p.notifyAsync()
 				return
 			}
 			msg := fmt.Sprintf("插件「%s」已%s", firstNonEmpty(plug.Name, plug.ID), map[bool]string{true: "启用", false: "停用"}[nextEnabled])
@@ -490,7 +554,7 @@ func (p *Page) togglePluginAsync(plug api.PluginSummary, nextEnabled bool, grant
 				msg = fmt.Sprintf("已停用 %s，历史会话仍可只读查看", firstNonEmpty(plug.Name, plug.ID))
 			}
 			p.setTabStatus(state.SettingsTabPlugins, "", msg)
-			svc.Invalidate()
+			p.notifyAsync()
 		}()
 		return
 	}
@@ -501,37 +565,39 @@ func (p *Page) togglePluginAsync(plug api.PluginSummary, nextEnabled bool, grant
 
 		res, err := p.client.SetExtensionEnabled(ctx, plug.ID, nextEnabled, grantPerms)
 		if err == nil && res.RequiresPermissionGrant {
-			if p.store != nil {
-				p.store.SetPluginEnabled(plug.ID, false)
-			}
+			rollback()
 			p.mu.Lock()
 			p.inbox.pendingPermPlugin = plug.ID
 			p.inbox.pendingPerms = res.PendingPermissions
 			p.inbox.pendingPermDetail = firstNonEmpty(res.Detail, "该插件需要授予额外运行权限后才能启用")
 			p.mu.Unlock()
-			svc.Invalidate()
+			p.notifyAsync()
 			return
 		}
 		if err != nil {
-			if _, pErr := p.client.UpdatePluginSettings(ctx, api.PluginSettingsPatch{
-				Enabled: map[string]bool{plug.ID: nextEnabled},
-			}); pErr != nil {
-				p.setTabStatus(state.SettingsTabPlugins, "切换插件状态失败："+pErr.Error(), "")
-				svc.Invalidate()
-				return
-			}
-		} else {
-			_, _ = p.client.UpdatePluginSettings(ctx, api.PluginSettingsPatch{
-				Enabled: map[string]bool{plug.ID: nextEnabled},
-			})
+			// Never silently fall back to UpdatePluginSettings and report fake success:
+			// roll back optimistic UI/store state and surface the authoritative backend error.
+			rollback()
+			p.setTabStatus(state.SettingsTabPlugins, "切换插件状态失败："+err.Error(), "")
+			p.notifyAsync()
+			return
 		}
 
-		p.setTabStatus(state.SettingsTabPlugins, "", fmt.Sprintf("插件「%s」已%s", plug.Name, map[bool]string{true: "启用", false: "停用"}[nextEnabled]))
-		svc.Invalidate()
+		if _, pErr := p.client.UpdatePluginSettings(ctx, api.PluginSettingsPatch{
+			Enabled: map[string]bool{plug.ID: nextEnabled},
+		}); pErr != nil {
+			// Extension host succeeded, warn without falsely reverting runtime state.
+			p.setTabStatus(state.SettingsTabPlugins, "同步插件偏好失败："+pErr.Error(), "")
+			p.notifyAsync()
+			return
+		}
+
+		p.setTabStatus(state.SettingsTabPlugins, "", fmt.Sprintf("插件「%s」已%s", firstNonEmpty(plug.Name, plug.ID), map[bool]string{true: "启用", false: "停用"}[nextEnabled]))
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) restartPluginAsync(plug api.PluginSummary, svc ui.Services) {
+func (p *Page) restartPluginAsync(plug api.PluginSummary) {
 	if p.client == nil {
 		return
 	}
@@ -543,27 +609,112 @@ func (p *Page) restartPluginAsync(plug api.PluginSummary, svc ui.Services) {
 		} else {
 			p.setTabStatus(state.SettingsTabPlugins, "", "已重启插件："+firstNonEmpty(plug.Name, plug.ID))
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) uninstallPluginAsync(plug api.PluginSummary, svc ui.Services) {
+func (p *Page) uninstallPluginAsync(plug api.PluginSummary) {
 	if p.client == nil {
 		return
 	}
 	if p.plugins.drawerOpen && p.plugins.drawerPlugin.ID == plug.ID {
 		p.closePluginConfigDrawer()
 	}
+	p.plugins.mpUninstallingID = plug.ID
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
-		if err := p.client.UninstallExtension(ctx, plug.ID); err != nil {
+		err := p.client.UninstallExtension(ctx, plug.ID)
+		p.mu.Lock()
+		p.inbox.mpActionDone = true
+		p.mu.Unlock()
+		if err != nil {
 			p.setTabStatus(state.SettingsTabPlugins, "卸载插件失败："+err.Error(), "")
 		} else {
 			p.setTabStatus(state.SettingsTabPlugins, "", "已卸载扩展："+firstNonEmpty(plug.Name, plug.ID))
-			p.loadPluginsAsync(svc)
+			p.loadPluginsAsync()
 		}
-		svc.Invalidate()
+		p.notifyAsync()
+	}()
+}
+
+func (p *Page) installMarketplacePluginAsync(entry api.MarketplacePluginEntry) {
+	if p.client == nil || strings.TrimSpace(entry.DownloadURL) == "" {
+		return
+	}
+	p.plugins.mpInstallingID = entry.ID
+	p.bumpUI()
+	actionLbl := "安装"
+	if entry.Installed {
+		actionLbl = "升级"
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		item, err := p.client.InstallExtensionFromRemote(ctx, entry.DownloadURL, entry.SHA256, entry.ID)
+		p.mu.Lock()
+		p.inbox.mpActionDone = true
+		p.mu.Unlock()
+		if err != nil {
+			p.setTabStatus(state.SettingsTabPlugins, actionLbl+"扩展失败："+err.Error(), "")
+		} else {
+			p.setTabStatus(state.SettingsTabPlugins, "", fmt.Sprintf("已%s扩展：%s", actionLbl, firstNonEmpty(item.Name, entry.Name, entry.ID)))
+			p.loadPluginsAsync()
+		}
+		p.notifyAsync()
+	}()
+}
+
+func (p *Page) installExtensionFromLocalInputAsync(src string) {
+	if p.client == nil || strings.TrimSpace(src) == "" {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		var (
+			item api.PluginSummary
+			err  error
+		)
+		lower := strings.ToLower(strings.TrimSpace(src))
+		switch {
+		case strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://"):
+			item, err = p.client.InstallExtensionFromRemote(ctx, src, "", "")
+		case strings.HasSuffix(lower, ".zip"):
+			data, readErr := os.ReadFile(src)
+			if readErr != nil {
+				err = fmt.Errorf("读取 .zip 扩展包失败：%w", readErr)
+			} else {
+				item, err = p.client.InstallExtensionFromZipBytes(ctx, filepath.Base(src), data)
+			}
+		default:
+			item, err = p.client.InstallExtensionFromPath(ctx, src)
+		}
+		if err != nil {
+			p.setTabStatus(state.SettingsTabPlugins, "安装扩展失败："+err.Error(), "")
+		} else {
+			p.setTabStatus(state.SettingsTabPlugins, "", "已安装扩展："+firstNonEmpty(item.Name, item.ID))
+			p.loadPluginsAsync()
+		}
+		p.notifyAsync()
+	}()
+}
+
+func (p *Page) installExtensionFromRemoteURLAsync(rawURL, sha256Hex string) {
+	if p.client == nil || strings.TrimSpace(rawURL) == "" {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		item, err := p.client.InstallExtensionFromRemote(ctx, rawURL, sha256Hex, "")
+		if err != nil {
+			p.setTabStatus(state.SettingsTabPlugins, "远程安装扩展失败："+err.Error(), "")
+		} else {
+			p.setTabStatus(state.SettingsTabPlugins, "", "已安装扩展："+firstNonEmpty(item.Name, item.ID))
+			p.loadPluginsAsync()
+		}
+		p.notifyAsync()
 	}()
 }
 
@@ -584,7 +735,7 @@ func (p *Page) openPluginPage(plug api.PluginSummary) {
 	}
 }
 
-func (p *Page) openPluginSettingsAction(tab string, standalone bool, svc ui.Services) {
+func (p *Page) openPluginSettingsAction(tab string, standalone bool) {
 	norm := NormalizeTab(tab)
 	if standalone && p.store != nil {
 		p.store.OpenSettings(norm)
@@ -592,10 +743,10 @@ func (p *Page) openPluginSettingsAction(tab string, standalone bool, svc ui.Serv
 	}
 	p.SetTab(norm)
 	p.lastStoreSubTab = norm
-	p.ensureTabLoaded(norm, svc, false)
+	p.ensureTabLoaded(norm, false)
 }
 
-func (p *Page) openPluginConfigDrawer(plug api.PluginSummary, svc ui.Services) {
+func (p *Page) openPluginConfigDrawer(plug api.PluginSummary) {
 	p.plugins.drawerOpen = true
 	p.plugins.drawerPlugin = plug
 	p.plugins.drawerLoading = false
@@ -637,7 +788,7 @@ func (p *Page) openPluginConfigDrawer(plug api.PluginSummary, svc ui.Services) {
 		}
 		p.inbox.hasPluginConfig = true
 		p.mu.Unlock()
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
@@ -690,7 +841,7 @@ func (p *Page) collectSchemaDrawerPayload(validateRequired bool) (map[string]any
 	return values, secrets, ""
 }
 
-func (p *Page) savePluginDrawerConfigAsync(svc ui.Services) {
+func (p *Page) savePluginDrawerConfigAsync() {
 	plug := p.plugins.drawerPlugin
 	var (
 		vals    map[string]any
@@ -713,12 +864,12 @@ func (p *Page) savePluginDrawerConfigAsync(svc ui.Services) {
 	}
 
 	p.plugins.drawerErr = ""
-	if p.plugins.pluginSettings.Configs == nil {
-		p.plugins.pluginSettings.Configs = map[string]map[string]any{}
-	}
-	p.plugins.pluginSettings.Configs[plug.ID] = vals
 
 	if p.client == nil {
+		if p.plugins.pluginSettings.Configs == nil {
+			p.plugins.pluginSettings.Configs = map[string]map[string]any{}
+		}
+		p.plugins.pluginSettings.Configs[plug.ID] = vals
 		for k := range secrets {
 			p.plugins.drawerSecretsSet[k] = true
 			if p.plugins.drawerSecrets[k] == "" {
@@ -733,6 +884,8 @@ func (p *Page) savePluginDrawerConfigAsync(svc ui.Services) {
 	}
 
 	p.plugins.drawerSaving = true
+	hasSchema := p.drawerHasSchema()
+	isBuiltinOnly := strings.EqualFold(strings.TrimSpace(plug.Source), "builtin") && !hasSchema && len(secrets) == 0
 	sentSecrets := make(map[string]string, len(secrets))
 	for k, v := range secrets {
 		sentSecrets[k] = v
@@ -740,22 +893,39 @@ func (p *Page) savePluginDrawerConfigAsync(svc ui.Services) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		updated, extErr := p.client.UpdateExtensionConfig(ctx, plug.ID, vals, sentSecrets)
-		var psErr error
-		if extErr != nil {
-			_, psErr = p.client.UpdatePluginSettings(ctx, api.PluginSettingsPatch{
+		var (
+			updated api.ExtensionConfigResponse
+			saveErr error
+		)
+		if isBuiltinOnly {
+			_, saveErr = p.client.UpdatePluginSettings(ctx, api.PluginSettingsPatch{
 				Configs: map[string]map[string]any{plug.ID: vals},
 			})
+			if saveErr == nil {
+				updated.Values = vals
+			}
 		} else {
-			_, _ = p.client.UpdatePluginSettings(ctx, api.PluginSettingsPatch{
-				Configs: map[string]map[string]any{plug.ID: vals},
-			})
+			// Extension/Schema/Secret configs MUST save via PUT /api/v1/extensions/{id}/config.
+			// Never silently fall back to UpdatePluginSettings (which drops secrets and fakes success).
+			updated, saveErr = p.client.UpdateExtensionConfig(ctx, plug.ID, vals, sentSecrets)
+			if saveErr == nil {
+				if updated.Values == nil {
+					updated.Values = vals
+				}
+				_, _ = p.client.UpdatePluginSettings(ctx, api.PluginSettingsPatch{
+					Configs: map[string]map[string]any{plug.ID: vals},
+				})
+			}
 		}
 
 		p.mu.Lock()
 		p.inbox.pluginCfgSavedID = plug.ID
-		if extErr != nil && psErr != nil {
-			p.inbox.pluginCfgSaveErr = "保存插件配置失败：" + extErr.Error()
+		if saveErr != nil {
+			prefix := "保存插件配置失败："
+			if len(sentSecrets) > 0 {
+				prefix = "保存插件配置与密钥失败："
+			}
+			p.inbox.pluginCfgSaveErr = prefix + saveErr.Error()
 		} else {
 			p.inbox.pluginCfgSaveErr = ""
 			if updated.MaskedSecrets == nil {
@@ -775,16 +945,20 @@ func (p *Page) savePluginDrawerConfigAsync(svc ui.Services) {
 		p.inbox.hasPluginCfgSaved = true
 		p.mu.Unlock()
 
-		if extErr != nil && psErr != nil {
-			p.pushToast("保存插件配置失败："+extErr.Error(), state.ToastError)
+		if saveErr != nil {
+			prefix := "保存插件配置失败："
+			if len(sentSecrets) > 0 {
+				prefix = "保存插件配置与密钥失败："
+			}
+			p.pushToast(prefix+saveErr.Error(), state.ToastError)
 		} else {
 			p.pushToast(fmt.Sprintf("已保存「%s」配置", firstNonEmpty(plug.Name, plug.ID)), state.ToastSuccess)
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) testPluginDrawerConfigAsync(svc ui.Services) {
+func (p *Page) testPluginDrawerConfigAsync() {
 	plug := p.plugins.drawerPlugin
 	if plug.Settings == nil || strings.TrimSpace(plug.Settings.TestEndpoint) == "" {
 		return
@@ -832,11 +1006,11 @@ func (p *Page) testPluginDrawerConfigAsync(svc ui.Services) {
 		} else {
 			p.pushToast(msg, state.ToastError)
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) saveInlinePluginOptionAsync(plugID, key string, value any, svc ui.Services) {
+func (p *Page) saveInlinePluginOptionAsync(plugID, key string, value any) {
 	if p.plugins.pluginSettings.Configs == nil {
 		p.plugins.pluginSettings.Configs = map[string]map[string]any{}
 	}
@@ -861,7 +1035,7 @@ func (p *Page) saveInlinePluginOptionAsync(plugID, key string, value any, svc ui
 		} else {
 			p.pushToast("插件参数已保存", state.ToastSuccess)
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
@@ -934,7 +1108,7 @@ func pluginSkeuoIconStem(plug api.PluginSummary) string {
 	return ""
 }
 
-func (p *Page) renderPluginsTab(c *ui.Context, pal theme.Palette, svc ui.Services, standalone bool) {
+func (p *Page) renderPluginsTab(pal theme.Palette, standalone bool) {
 	busy, _, _ := p.tabMeta(state.SettingsTabPlugins)
 	st := tokensFor(pal)
 	all := p.effectivePlugins()
@@ -955,9 +1129,9 @@ func (p *Page) renderPluginsTab(c *ui.Context, pal theme.Palette, svc ui.Service
 		title = "内置功能开关"
 		subtitle = "按需启用或停用办公工作台内置模块，关闭后将从侧边栏隐藏"
 	}
-	settingsPageHeading(c, pal, title, subtitle, busy, func() {
-		braunPill(c, st.inputBg, pal.Muted, pal.Border, nil, fmt.Sprintf("已启用 %d / %d", enabledTotal, len(all)))
-		if braunButton(c, pal, "plugins-reload-btn", btnSecondary, "refresh", "重新扫描", p.client == nil).Clicked() {
+	settingsPageHeading(pal, title, subtitle, busy, func() {
+		braunPill(st.inputBg, pal.Muted, pal.Border, nil, fmt.Sprintf("已启用 %d / %d", enabledTotal, len(all)))
+		braunButton(pal, "plugins-reload-btn", btnSecondary, "refresh", "重新扫描", p.client == nil).OnClick(func() {
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 				defer cancel()
@@ -967,30 +1141,32 @@ func (p *Page) renderPluginsTab(c *ui.Context, pal theme.Palette, svc ui.Service
 				} else {
 					p.mu.Lock()
 					p.inbox.extensions = items
-					p.inbox.hasPlugins = true
+					p.inbox.hasExtensions = true
 					p.inbox.tabNotice[state.SettingsTabPlugins] = fmt.Sprintf("已重新扫描 %d 个扩展", len(items))
 					p.mu.Unlock()
 					if p.store != nil {
 						p.store.SetPluginCatalog(items)
 					}
 				}
-				svc.Invalidate()
+				p.notifyAsync()
 			}()
-		}
-		if braunButton(c, pal, "plugins-install-toggle", btnSecondary, "plus", "本地安装", false).Clicked() {
+		})
+		braunButton(pal, "plugins-install-toggle", btnSecondary, "plus", "本地安装", false).OnClick(func() {
 			p.plugins.installPathOpen = !p.plugins.installPathOpen
-		}
+			p.bumpUI()
+		})
 		mpLbl := "插件商店"
 		if p.plugins.showMarketplace {
 			mpLbl = "返回已安装"
 		}
-		if braunButton(c, pal, "plugins-marketplace-toggle", btnSecondary, "orbit", mpLbl, false).Clicked() {
+		braunButton(pal, "plugins-marketplace-toggle", btnSecondary, "orbit", mpLbl, false).OnClick(func() {
 			p.plugins.showMarketplace = !p.plugins.showMarketplace
-		}
+			p.bumpUI()
+		})
 		if standalone && p.cb.OnClose != nil {
-			if braunButton(c, pal, "plugins-standalone-close", btnSecondary, "x", "关闭", false).Clicked() {
+			braunButton(pal, "plugins-standalone-close", btnSecondary, "x", "关闭", false).OnClick(func() {
 				p.cb.OnClose()
-			}
+			})
 		}
 	})
 
@@ -998,12 +1174,13 @@ func (p *Page) renderPluginsTab(c *ui.Context, pal theme.Palette, svc ui.Service
 	if p.plugins.pendingPermPlugin != "" {
 		pid := p.plugins.pendingPermPlugin
 		perms := append([]string(nil), p.plugins.pendingPerms...)
-		braunCard(c, pal, "plugins-perm-card", "需要授予插件运行权限 · "+pid, p.plugins.pendingPermDetail, func() {
-			if braunButton(c, pal, "plugins-perm-cancel", btnSecondary, "x", "取消", false).Clicked() {
+		braunCard(pal, "plugins-perm-card", "需要授予插件运行权限 · "+pid, p.plugins.pendingPermDetail, func() {
+			braunButton(pal, "plugins-perm-cancel", btnSecondary, "x", "取消", false).OnClick(func() {
 				p.plugins.pendingPermPlugin = ""
 				p.plugins.pendingPerms = nil
-			}
-			if braunButton(c, pal, "plugins-perm-grant", btnAccent, "approval-auto", "授权并启用", false).Clicked() {
+				p.bumpUI()
+			})
+			braunButton(pal, "plugins-perm-grant", btnAccent, "approval-auto", "授权并启用", false).OnClick(func() {
 				var target api.PluginSummary
 				for _, item := range all {
 					if item.ID == pid {
@@ -1016,12 +1193,13 @@ func (p *Page) renderPluginsTab(c *ui.Context, pal theme.Palette, svc ui.Service
 				}
 				p.plugins.pendingPermPlugin = ""
 				p.plugins.pendingPerms = nil
-				p.togglePluginAsync(target, true, perms, svc)
-			}
+				p.togglePluginAsync(target, true, perms)
+				p.bumpUI()
+			})
 		}, func() {
-			ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(6)).Children(func() {
 				for _, perm := range perms {
-					braunPill(c, st.warnBg, st.warnFg, st.warnBorder, nil, perm)
+					braunPill(st.warnBg, st.warnFg, st.warnBorder, nil, perm)
 				}
 			})
 		})
@@ -1035,33 +1213,36 @@ func (p *Page) renderPluginsTab(c *ui.Context, pal theme.Palette, svc ui.Service
 		relID := p.plugins.pendingDisableRelatedID
 		relLbl := p.plugins.pendingDisableRelatedLabel
 		detail := fmt.Sprintf("当前有 %d 个「%s」会话正在运行或等待审批。停用后将隐藏新建入口，历史会话仍可只读查看。", running, aname)
-		braunCard(c, pal, "plugins-agent-disable-guard", "确认停用 Agent 引擎 · "+aname, detail, func() {
-			if braunButton(c, pal, "plugins-agent-disable-cancel", btnSecondary, "x", "取消", false).Clicked() {
+		braunCard(pal, "plugins-agent-disable-guard", "确认停用 Agent 引擎 · "+aname, detail, func() {
+			braunButton(pal, "plugins-agent-disable-cancel", btnSecondary, "x", "取消", false).OnClick(func() {
 				p.plugins.pendingDisableAgentID = ""
-			}
+				p.bumpUI()
+			})
 			if relID != "" {
-				if braunButton(c, pal, "plugins-agent-disable-with-rel", btnDanger, "x", "停用引擎及「"+relLbl+"」", false).Clicked() {
+				braunButton(pal, "plugins-agent-disable-with-rel", btnDanger, "x", "停用引擎及「"+relLbl+"」", false).OnClick(func() {
 					p.plugins.pendingDisableAgentID = ""
-					p.togglePluginAsync(api.PluginSummary{ID: aid, Name: aname, Source: "builtin"}, false, nil, svc)
-					p.togglePluginAsync(api.PluginSummary{ID: relID, Name: relLbl, Source: "official"}, false, nil, svc)
-				}
+					p.togglePluginAsync(api.PluginSummary{ID: aid, Name: aname, Source: "builtin"}, false, nil)
+					p.togglePluginAsync(api.PluginSummary{ID: relID, Name: relLbl, Source: "official"}, false, nil)
+					p.bumpUI()
+				})
 			}
-			if braunButton(c, pal, "plugins-agent-disable-confirm", btnDanger, "check", "仍停用引擎", false).Clicked() {
+			braunButton(pal, "plugins-agent-disable-confirm", btnDanger, "check", "仍停用引擎", false).OnClick(func() {
 				p.plugins.pendingDisableAgentID = ""
-				p.togglePluginAsync(api.PluginSummary{ID: aid, Name: aname, Source: "builtin"}, false, nil, svc)
-			}
+				p.togglePluginAsync(api.PluginSummary{ID: aid, Name: aname, Source: "builtin"}, false, nil)
+				p.bumpUI()
+			})
 		}, nil)
 	}
 
 	// Toolbar: search + category tabs + summary pill
-	ui.Column(c).Key("plugins-toolbar").FillWidth().Gap(10).Children(func() {
-		ui.Row(c).FillWidth().Wrap().Gap(10).AlignItems(ui.Center).Children(func() {
-			braunFieldInput(c, pal, "plugins-search", "", "搜索插件名称、ID、功能描述…", &p.plugins.search, false)
-			braunPill(c, st.inputBg, pal.Muted, pal.Border, nil, fmt.Sprintf("共 %d 个插件", len(all)))
+	ui.Column().Key("plugins-toolbar").Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(10), style.Align(style.Center)).Children(func() {
+			braunFieldInput(pal, "plugins-search", "", "搜索插件名称、ID、功能描述…", &p.plugins.search, false, p.bumpPluginSearch)
+			braunPill(st.inputBg, pal.Muted, pal.Border, nil, fmt.Sprintf("共 %d 个插件", len(all)))
 		})
 
-		ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-			if next, changed := braunSegmented(c, pal, "plugins-cat-filter", []segOption{
+		ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(8), style.Align(style.Center)).Children(func() {
+			braunSegmented(pal, "plugins-cat-filter", []segOption{
 				{Value: PluginCatAll, Label: "全部"},
 				{Value: PluginCatEnabled, Label: "已启用"},
 				{Value: PluginCatAgent, Label: "Agent 引擎"},
@@ -1069,149 +1250,185 @@ func (p *Page) renderPluginsTab(c *ui.Context, pal theme.Palette, svc ui.Service
 				{Value: PluginCatWorkspace, Label: "官方工作台"},
 				{Value: PluginCatViewer, Label: "可视化预览器"},
 				{Value: PluginCatExternal, Label: "第三方"},
-			}, p.plugins.category); changed {
+			}, p.plugins.category, func(next string) {
 				p.plugins.category = next
 				p.plugins.showMarketplace = false
 				if next == PluginCatRuntime || next == PluginCatAgent {
-					p.loadToolchainAsync(p.plugins.tc.envID, false, svc)
+					p.loadToolchainAsync(p.plugins.tc.envID, false)
 				}
-			}
+				p.bumpUI()
+			})
 		})
 
 		if p.plugins.installPathOpen {
-			ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.End).Children(func() {
-				braunFieldInput(c, pal, "plugins-install-path", "本地扩展目录路径（包含 plugin.json）", "/path/to/my-plugin", &p.plugins.installPathInput, false)
-				if braunButton(c, pal, "plugins-install-submit", btnPrimary, "download", "安装扩展", strings.TrimSpace(p.plugins.installPathInput) == "" || p.client == nil).Clicked() {
-					src := strings.TrimSpace(p.plugins.installPathInput)
-					p.plugins.installPathInput = ""
-					p.plugins.installPathOpen = false
-					go func() {
-						ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-						defer cancel()
-						item, err := p.client.InstallExtensionFromPath(ctx, src)
-						if err != nil {
-							p.setTabStatus(state.SettingsTabPlugins, "安装扩展失败："+err.Error(), "")
-						} else {
-							p.setTabStatus(state.SettingsTabPlugins, "", "已安装扩展："+firstNonEmpty(item.Name, item.ID))
-							p.loadPluginsAsync(svc)
-						}
-						svc.Invalidate()
-					}()
-				}
-			})
+			mode := firstNonEmpty(p.plugins.installMode, "local")
+			ui.Column().
+				Key("plugins-install-panel").
+				Style(style.Width(style.Fill), style.Padding(12, 14), style.Gap(8), style.Radius(10), style.Background(st.inputBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
+				Children(func() {
+					braunRow(pal, "plugins-install-mode-row", "安装方式", "支持本地目录（含 plugin.json）、本地 .zip 安装包或远程 HTTPS 压缩包地址", func() {
+						braunSegmented(pal, "plugins-install-mode-seg", []segOption{
+							{Value: "local", Label: "本地目录 / .zip"},
+							{Value: "remote", Label: "远程 URL"},
+						}, mode, func(next string) {
+							p.plugins.installMode = next
+							p.bumpUI()
+						})
+					})
+					if mode == "remote" {
+						ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(8), style.Align(style.End)).Children(func() {
+							braunFieldInput(pal, "plugins-install-url", "远程安装包 URL（https://…/*.zip）", "https://example.com/my-plugin.zip", &p.plugins.installURLInput, false, p.bumpInput)
+							braunFieldInput(pal, "plugins-install-sha", "SHA-256 校验（可选）", "64 位十六进制摘要", &p.plugins.installSHAInput, false)
+							braunButton(pal, "plugins-install-remote-submit", btnPrimary, "download", "下载并安装", p.bindInputDisabled(func() bool {
+								return strings.TrimSpace(p.plugins.installURLInput) == "" || p.client == nil
+							})).OnClick(func() {
+								rawURL := strings.TrimSpace(p.plugins.installURLInput)
+								sha := strings.TrimSpace(p.plugins.installSHAInput)
+								p.plugins.installURLInput = ""
+								p.plugins.installSHAInput = ""
+								p.plugins.installPathOpen = false
+								p.bumpUI()
+								p.installExtensionFromRemoteURLAsync(rawURL, sha)
+							})
+						})
+					} else {
+						ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(8), style.Align(style.End)).Children(func() {
+							braunFieldInput(pal, "plugins-install-path", "本地扩展目录或 .zip 压缩包路径", "/path/to/my-plugin 或 /path/to/plugin.zip", &p.plugins.installPathInput, false, p.bumpInput)
+							braunButton(pal, "plugins-install-submit", btnPrimary, "download", "安装扩展", p.bindInputDisabled(func() bool {
+								return strings.TrimSpace(p.plugins.installPathInput) == "" || p.client == nil
+							})).OnClick(func() {
+								src := strings.TrimSpace(p.plugins.installPathInput)
+								p.plugins.installPathInput = ""
+								p.plugins.installPathOpen = false
+								p.bumpUI()
+								p.installExtensionFromLocalInputAsync(src)
+							})
+						})
+					}
+				})
 		}
 	})
 
 	if !standalone && p.SettingsMode() == SettingsModeBasic && p.general.appProfile != "office" {
-		stInlineNotice(c, pal, "plugins-basic-notice",
+		stInlineNotice(pal, "plugins-basic-notice",
 			"在一般配置模式下可随时开关所有工作台功能；切换到高级配置可同时管理环境连接、技能与命令压缩。",
 			"切换到高级配置",
-			func() { p.SetSettingsMode(SettingsModeAdvanced) },
+			func() {
+				p.SetSettingsMode(SettingsModeAdvanced)
+				p.bumpUI()
+			},
 		)
 	}
 
 	// Optional Marketplace catalog section
 	if p.plugins.showMarketplace {
-		p.renderPluginMarketplaceSection(c, pal)
+		p.renderPluginMarketplaceSection(pal)
 		return
 	}
 
-	// Local Runtimes & Toolchain view (设置 → 功能与插件 → 本地运行时与工具链)
-	if p.plugins.category == PluginCatRuntime {
-		p.renderPluginsToolchainSection(c, pal, svc)
-		return
-	}
+	// Search-reactive body: typing in plugins-search updates only this section, keeping input focus intact.
+	ui.Dynamic(func() {
+		_ = p.pluginSearchRevSig().Get()
 
-	// Filtered Plugin Cards (2-column responsive Braun tile grid)
-	q := strings.ToLower(strings.TrimSpace(p.plugins.search))
-	if isToolchainSearchQuery(q) {
-		stInlineNotice(c, pal, "plugins-runtime-search-hint",
-			"正在查找本地运行时或 Agent 引擎（如 uv / uvx、Node.js、Git、Codex、Hermes）？",
-			"前往本地运行时与工具链",
-			func() {
-				p.plugins.category = PluginCatRuntime
-				p.loadToolchainAsync(p.plugins.tc.envID, false, svc)
-			},
-		)
-	}
-	filtered := make([]api.PluginSummary, 0, len(all))
-	for _, plug := range all {
-		switch p.plugins.category {
-		case PluginCatEnabled:
-			if !plug.Enabled {
-				continue
-			}
-		case PluginCatAgent:
-			if pluginFilterCategory(plug) != PluginCatAgent {
-				continue
-			}
-		case PluginCatWorkspace:
-			if pluginFilterCategory(plug) != PluginCatWorkspace {
-				continue
-			}
-		case PluginCatViewer:
-			if pluginFilterCategory(plug) != PluginCatViewer {
-				continue
-			}
-		case PluginCatExternal:
-			if pluginFilterCategory(plug) != PluginCatExternal {
-				continue
-			}
-		}
-		if q != "" {
-			hay := strings.ToLower(plug.ID + " " + plug.Name + " " + plug.Description + " " + plug.Category + " " + plug.Author)
-			if !strings.Contains(hay, q) {
-				continue
-			}
-		}
-		filtered = append(filtered, plug)
-	}
-
-	if len(filtered) == 0 {
-		braunCard(c, pal, "plugins-empty", "未找到匹配插件", "请调整搜索关键词或切换分类筛选标签。", nil, nil)
-		return
-	}
-
-	// Filtered Plugin Cards (responsive 2-column equal-height Braun tile grid)
-	winW, _ := c.Size()
-	twoCol := winW == 0 || winW >= 820
-	ui.Column(c).Key("plugins-cards-grid").FillWidth().Gap(12).Children(func() {
-		if !twoCol {
-			for idx, plug := range filtered {
-				plug := plug
-				p.renderPluginCard(c, pal, idx, plug, standalone, svc)
-			}
+		// Local Runtimes & Toolchain view (设置 → 功能与插件 → 本地运行时与工具链)
+		if p.plugins.category == PluginCatRuntime {
+			p.renderPluginsToolchainSection(pal)
 			return
 		}
-		for i := 0; i < len(filtered); i += 2 {
-			left := filtered[i]
-			hasRight := i+1 < len(filtered)
-			var right api.PluginSummary
-			if hasRight {
-				right = filtered[i+1]
-			}
-			align := ui.Stretch
-			if p.plugins.expandedCards[left.ID] || (hasRight && p.plugins.expandedCards[right.ID]) {
-				align = ui.Start
-			}
-			ui.Row(c).
-				Key(fmt.Sprintf("plugins-row-%d", i/2)).
-				FillWidth().
-				Gap(12).
-				AlignItems(align).
-				Children(func() {
-					p.renderPluginCard(c, pal, i, left, standalone, svc)
-					if hasRight {
-						p.renderPluginCard(c, pal, i+1, right, standalone, svc)
-					} else {
-						ui.Box(c).Grow(1).MinWidth(0)
-					}
-				})
+
+		// Filtered Plugin Cards (2-column responsive Braun tile grid)
+		q := strings.ToLower(strings.TrimSpace(p.plugins.search))
+		if isToolchainSearchQuery(q) {
+			stInlineNotice(pal, "plugins-runtime-search-hint",
+				"正在查找本地运行时或 Agent 引擎（如 uv / uvx、Node.js、Git、Codex、Hermes）？",
+				"前往本地运行时与工具链",
+				func() {
+					p.plugins.category = PluginCatRuntime
+					p.loadToolchainAsync(p.plugins.tc.envID, false)
+					p.bumpUI()
+				},
+			)
 		}
+		filtered := make([]api.PluginSummary, 0, len(all))
+		for _, plug := range all {
+			switch p.plugins.category {
+			case PluginCatEnabled:
+				if !plug.Enabled {
+					continue
+				}
+			case PluginCatAgent:
+				if pluginFilterCategory(plug) != PluginCatAgent {
+					continue
+				}
+			case PluginCatWorkspace:
+				if pluginFilterCategory(plug) != PluginCatWorkspace {
+					continue
+				}
+			case PluginCatViewer:
+				if pluginFilterCategory(plug) != PluginCatViewer {
+					continue
+				}
+			case PluginCatExternal:
+				if pluginFilterCategory(plug) != PluginCatExternal {
+					continue
+				}
+			}
+			if q != "" {
+				hay := strings.ToLower(plug.ID + " " + plug.Name + " " + plug.Description + " " + plug.Category + " " + plug.Author)
+				if !strings.Contains(hay, q) {
+					continue
+				}
+			}
+			filtered = append(filtered, plug)
+		}
+
+		if len(filtered) == 0 {
+			braunCard(pal, "plugins-empty", "未找到匹配插件", "请调整搜索关键词或切换分类筛选标签。", nil, nil)
+			return
+		}
+
+		// Filtered Plugin Cards (responsive 2-column equal-height Braun tile grid)
+		var winW float32
+		if cur := ui.Current(); cur != nil {
+			winW = cur.Size().Get().Width
+		}
+		twoCol := winW == 0 || winW >= 820
+		ui.Column().Key("plugins-cards-grid").Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
+			if !twoCol {
+				for idx, plug := range filtered {
+					plug := plug
+					p.renderPluginCard(pal, idx, plug, standalone)
+				}
+				return
+			}
+			for i := 0; i < len(filtered); i += 2 {
+				left := filtered[i]
+				hasRight := i+1 < len(filtered)
+				var right api.PluginSummary
+				if hasRight {
+					right = filtered[i+1]
+				}
+				align := style.Stretch
+				if p.plugins.expandedCards[left.ID] || (hasRight && p.plugins.expandedCards[right.ID]) {
+					align = style.Start
+				}
+				ui.Row().
+					Key(fmt.Sprintf("plugins-row-%d", i/2)).
+					Style(style.Width(style.Fill), style.Gap(12), style.Align(align)).
+					Children(func() {
+						p.renderPluginCard(pal, i, left, standalone)
+						if hasRight {
+							p.renderPluginCard(pal, i+1, right, standalone)
+						} else {
+							ui.Box().Style(style.Grow(1), style.MinWidth(0))
+						}
+					})
+			}
+		})
 	})
 }
 
-func (p *Page) renderPluginCard(c *ui.Context, pal theme.Palette, idx int, plug api.PluginSummary, standalone bool, svc ui.Services) {
+func (p *Page) renderPluginCard(pal theme.Palette, idx int, plug api.PluginSummary, standalone bool) {
 	st := tokensFor(pal)
 	meta := builtinPluginConfigMeta[plug.ID]
 
@@ -1255,19 +1472,18 @@ func (p *Page) renderPluginCard(c *ui.Context, pal theme.Palette, idx int, plug 
 	isAgentEngine := isAgentEnginePluginID(plug.ID)
 	showFooter := hasOptions || hasDrawer || hasSettingsLink || hasPageBtn || canRestart || isExternal || isAgentEngine
 
-	card := ui.Column(c).
+	card := ui.Column().
 		Key(fmt.Sprintf("plugin-card-%d-%s", idx, plug.ID)).
-		Grow(1).
-		MinWidth(0).
-		Padding(14, 16).
-		Gap(10).
-		Radius(11).
-		Background(st.paperBg).
-		Border(1, pal.Border)
-	card.InsetShadow(0, 1, 0, 0, st.keyHighlight).
-		Shadow(0, 1, 2, 0, st.cardShadow)
+		Style(
+			style.Grow(1), style.MinWidth(0), style.Padding(14, 16), style.Gap(10), style.Radius(11),
+			style.Background(st.paperBg), style.BorderWidth(1), style.BorderColor(pal.Border),
+			style.Shadow(
+				style.BoxShadow{X: 0, Y: 1, Blur: 0, Spread: 0, Color: st.keyHighlight, Inset: true},
+				style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: st.cardShadow},
+			),
+		)
 	card.Children(func() {
-		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Start).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Start)).Children(func() {
 			// Braun icon well: Skeuo WebP bitmap when mapped, crisp SVG fallback
 			iconBg := st.inputBg
 			iconFg := pal.Muted
@@ -1275,38 +1491,33 @@ func (p *Page) renderPluginCard(c *ui.Context, pal theme.Palette, idx int, plug 
 				iconBg = pal.OrangeSoft
 				iconFg = st.orangeBar
 			}
-			ui.Box(c).
-				Size(34, 34).
-				Radius(9).
-				Background(iconBg).
-				Border(1, pal.Border).
-				Center().
-				Shrink(0).
+			ui.Box().
+				Style(style.Width(34), style.Height(34), style.Radius(9), style.Background(iconBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
 				Children(func() {
 					if isAgentEngine {
 						if bmp := theme.AgentBrandBitmap(agentKindFromPluginID(plug.ID), pal.Dark); bmp != nil {
-							ui.Image(c, bmp).Size(22, 22).Fit(ui.Contain)
+							ui.Image(bmp).Fit(ui.Contain).Style(style.Width(22), style.Height(22))
 							return
 						}
 					}
 					if stem := pluginSkeuoIconStem(plug); stem != "" {
 						if bmp := theme.UIIconBitmap(stem); bmp != nil {
-							ui.Image(c, bmp).Size(22, 22).Fit(ui.Contain)
+							ui.Image(bmp).Fit(ui.Contain).Style(style.Width(22), style.Height(22))
 							return
 						}
 					}
 					if svg := theme.Icon(pluginDisplayIcon(plug)); svg != nil {
-						ui.Icon(c, svg).FontSize(16).TextColor(iconFg)
+						ui.Icon(svg).Style(style.FontSize(16), style.TextColor(iconFg))
 					}
 				})
 
-			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-				ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, firstNonEmpty(plug.Name, plug.ID)).FontSize(13.5).FontWeight(650).TextColor(pal.Ink)
-					braunPill(c, st.inputBg, pal.Subtle, pal.Border, nil, "v"+strings.TrimPrefix(firstNonEmpty(plug.Version, "1.0.0"), "v"))
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+				ui.Row().Style(style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
+					ui.Text(firstNonEmpty(plug.Name, plug.ID)).Style(style.FontSize(13.5), style.FontWeight(650), style.TextColor(pal.Ink))
+					braunPill(st.inputBg, pal.Subtle, pal.Border, nil, "v"+strings.TrimPrefix(firstNonEmpty(plug.Version, "1.0.0"), "v"))
 				})
-				ui.Row(c).Wrap().Gap(5).AlignItems(ui.Center).Children(func() {
-					braunPill(c, catBg, catFg, pal.Border, nil, catTag)
+				ui.Row().Style(style.Wrap(true), style.Gap(5), style.Align(style.Center)).Children(func() {
+					braunPill(catBg, catFg, pal.Border, nil, catTag)
 					statusLbl := "已停用"
 					if plug.Enabled {
 						switch strings.ToLower(strings.TrimSpace(plug.RuntimeState)) {
@@ -1318,49 +1529,44 @@ func (p *Page) renderPluginCard(c *ui.Context, pal theme.Palette, idx int, plug 
 							statusLbl = "运行中"
 						}
 					}
-					braunPill(c, st.keyBg, pal.Muted, pal.Border, &stateDot, statusLbl)
-					ui.Text(c, plug.ID).Font("monospace").FontSize(10.5).TextColor(pal.Subtle).SingleLine().Ellipsis("…")
+					braunPill(st.keyBg, pal.Muted, pal.Border, &stateDot, statusLbl)
+					ui.Text(plug.ID).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Subtle), style.SingleLine(true), style.Ellipsis("…"))
 				})
 			})
 
-			if braunSwitch(c, pal, "plug-sw-"+plug.ID, "开关插件 "+plug.ID, plug.Enabled, false) {
-				p.requestTogglePlugin(plug, !plug.Enabled, svc)
-			}
+			braunSwitch(pal, "plug-sw-"+plug.ID, "开关插件 "+plug.ID, plug.Enabled, false, func() {
+				p.requestTogglePlugin(plug, !plug.Enabled)
+				p.bumpUI()
+			})
 		})
 
 		if plug.Description != "" {
-			ui.Text(c, plug.Description).FontSize(12).LineHeight(1.5).TextColor(pal.Muted)
+			ui.Text(plug.Description).Style(style.FontSize(12), style.LineHeight(1.5), style.TextColor(pal.Muted))
 		}
 		if plug.Contributes != nil && (len(plug.Contributes.MCPServers) > 0 || len(plug.Contributes.AgentSkills) > 0) {
-			ui.Row(c).FillWidth().Wrap().Gap(5).AlignItems(ui.Center).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(5), style.Align(style.Center)).Children(func() {
 				for _, ms := range plug.Contributes.MCPServers {
 					label := "MCP · /mcp/" + firstNonEmpty(ms.Slug, "server")
-					braunPill(c, pal.OrangeSoft, st.orangeBar, pal.Border, nil, label)
+					braunPill(pal.OrangeSoft, st.orangeBar, pal.Border, nil, label)
 				}
 				if n := len(plug.Contributes.AgentSkills); n > 0 {
-					braunPill(c, st.inputBg, pal.Muted, pal.Border, nil, fmt.Sprintf("Agent 技能 ×%d", n))
+					braunPill(st.inputBg, pal.Muted, pal.Border, nil, fmt.Sprintf("Agent 技能 ×%d", n))
 				}
 			})
 		}
 		if plug.RuntimeError != "" {
-			braunBanner(c, pal, "plug-err-"+plug.ID, "error", plug.RuntimeError)
+			braunBanner(pal, "plug-err-"+plug.ID, "error", plug.RuntimeError)
 		}
 
 		// Pin footer cleanly to card bottom when paired cards stretch to equal row height.
 		if showFooter {
-			ui.Box(c).Grow(1)
+			ui.Box().Style(style.Grow(1))
 		}
 
 		// Footer actions: ONLY render genuine actions (no blanket KV buttons!)
 		if showFooter {
-			ui.Row(c).
-				FillWidth().
-				Padding(10, 0, 0, 0).
-				BorderWidth(1, 0, 0, 0).
-				BorderColor(pal.Border).
-				Gap(8).
-				AlignItems(ui.Center).
-				Wrap().
+			ui.Row().
+				Style(style.Width(style.Fill), style.Padding(10, 0, 0, 0), style.BorderColor(pal.Border), style.Gap(8), style.Align(style.Center), style.Wrap(true), style.BorderWidth(1, 0, 0, 0)).
 				Children(func() {
 					// Left cluster: inline 参数配置 (N), 重启 (process), 卸载 (external)
 					if hasOptions {
@@ -1369,109 +1575,121 @@ func (p *Page) renderPluginCard(c *ui.Context, pal theme.Palette, idx int, plug 
 						if expanded {
 							chevIcon = "chevron-up"
 						}
-						optBtn := ui.ButtonBase(c.Key("plug-opts-toggle-" + plug.ID)).
-							Height(28).
-							Padding(0, 9).
-							Gap(5).
-							AlignItems(ui.Center).
-							Radius(7).
-							Cursor(ui.CursorPointer).
-							Label("参数配置 " + plug.ID).
-							Shrink(0)
-						fg := pal.Muted
-						if expanded || optBtn.Hovered() {
-							optBtn.Background(st.inputBg).Border(1, pal.Border)
-							fg = pal.Ink
-						} else {
-							optBtn.Border(1, ui.Transparent)
+						optAttrs := []style.Attr{
+							style.Height(28), style.Padding(0, 9), style.Gap(5),
+							style.Align(style.Center), style.Radius(7),
+							style.Cursor(style.CursorPointer), style.NoShrink(true),
 						}
+						if expanded {
+							optAttrs = append(optAttrs,
+								style.Background(st.inputBg),
+								style.BorderWidth(1),
+								style.BorderColor(pal.Border),
+								style.TextColor(pal.Ink),
+							)
+						} else {
+							optAttrs = append(optAttrs,
+								style.BorderWidth(1),
+								style.BorderColor(style.Transparent),
+								style.TextColor(pal.Muted),
+								style.Hover(
+									style.Background(st.inputBg),
+									style.BorderWidth(1),
+									style.BorderColor(pal.Border),
+									style.TextColor(pal.Ink),
+								),
+							)
+						}
+						optBtn := ui.ButtonBase().Key("plug-opts-toggle-" + plug.ID).
+							Style(optAttrs...).
+							Label("参数配置 " + plug.ID)
 						optBtn.Children(func() {
 							if svg := theme.Icon("sliders"); svg != nil {
-								ui.Icon(c, svg).FontSize(12.5).TextColor(fg).Shrink(0)
+								ui.Icon(svg).Style(style.FontSize(12.5), style.NoShrink(true))
 							}
-							ui.Text(c, fmt.Sprintf("参数配置 (%d)", len(meta.ConfigOptions))).FontSize(12).FontWeight(550).TextColor(fg).NoWrap()
+							ui.Textf("参数配置 (%d)", len(meta.ConfigOptions)).Style(style.FontSize(12), style.FontWeight(550), style.NoWrap(true))
 							if ch := theme.Icon(chevIcon); ch != nil {
-								ui.Icon(c, ch).FontSize(12.5).TextColor(fg).Shrink(0)
+								ui.Icon(ch).Style(style.FontSize(12.5), style.NoShrink(true))
 							}
 						})
-						if optBtn.Clicked() {
+						optBtn.OnClick(func() {
 							if p.plugins.expandedCards == nil {
 								p.plugins.expandedCards = map[string]bool{}
 							}
 							p.plugins.expandedCards[plug.ID] = !expanded
-						}
+							p.bumpUI()
+						})
 					}
 					if canRestart {
-						if braunAccessButton(c, pal, "plug-restart-"+plug.ID, btnSoft, "refresh", "重启", "重启插件 "+plug.ID, p.client == nil).Clicked() {
-							p.restartPluginAsync(plug, svc)
-						}
+						braunAccessButton(pal, "plug-restart-"+plug.ID, btnSoft, "refresh", "重启", "重启插件 "+plug.ID, p.client == nil).OnClick(func() {
+							p.restartPluginAsync(plug)
+						})
 					}
 					if isExternal {
-						if braunAccessButton(c, pal, "plug-uninstall-"+plug.ID, btnDanger, "trash", "卸载", "卸载插件 "+plug.ID, p.client == nil).Clicked() {
-							p.uninstallPluginAsync(plug, svc)
-						}
+						braunAccessButton(pal, "plug-uninstall-"+plug.ID, btnDanger, "trash", "卸载", "卸载插件 "+plug.ID, p.client == nil).OnClick(func() {
+							p.uninstallPluginAsync(plug)
+							p.bumpUI()
+						})
 					}
 
-					ui.Box(c).Grow(1)
+					ui.Box().Style(style.Grow(1))
 
 					// Right cluster: settingsAction link, floating Config Drawer button, routeAction / page button
 					if hasSettingsLink {
-						linkBtn := ui.ButtonBase(c.Key("plug-settings-link-" + plug.ID)).
-							Height(28).
-							Padding(0, 8).
-							Gap(4).
-							AlignItems(ui.Center).
-							Radius(7).
-							Cursor(ui.CursorPointer).
-							Label(meta.SettingsAction.Label).
-							Shrink(0)
-						lfg := pal.Muted
-						if linkBtn.Hovered() {
-							linkBtn.Background(st.inputBg)
-							lfg = st.orangeBar
-						}
+						linkBtn := ui.ButtonBase().Key("plug-settings-link-"+plug.ID).
+							Style(
+								style.Height(28), style.Padding(0, 8), style.Gap(4),
+								style.Align(style.Center), style.Radius(7),
+								style.Cursor(style.CursorPointer), style.NoShrink(true),
+								style.TextColor(pal.Muted),
+								style.Hover(style.Background(st.inputBg), style.TextColor(st.orangeBar)),
+							).
+							Label(meta.SettingsAction.Label)
 						linkBtn.Children(func() {
-							ui.Text(c, meta.SettingsAction.Label).FontSize(12).FontWeight(550).TextColor(lfg).NoWrap()
+							ui.Text(meta.SettingsAction.Label).Style(style.FontSize(12), style.FontWeight(550), style.NoWrap(true))
 							if ch := theme.Icon("chevron-right"); ch != nil {
-								ui.Icon(c, ch).FontSize(12.5).TextColor(lfg).Shrink(0)
+								ui.Icon(ch).Style(style.FontSize(12.5), style.NoShrink(true))
 							}
 						})
-						if linkBtn.Clicked() {
-							p.openPluginSettingsAction(meta.SettingsAction.Tab, standalone, svc)
-						}
+						linkBtn.OnClick(func() {
+							p.openPluginSettingsAction(meta.SettingsAction.Tab, standalone)
+							p.bumpUI()
+						})
 					}
 
 					if hasDrawer {
 						cfgLabel := pluginSettingsButtonLabel(plug)
-						if braunAccessButton(c, pal, "plug-cfg-"+plug.ID, btnSecondary, "sliders", cfgLabel, "配置插件 "+plug.ID, false).Clicked() {
-							p.openPluginConfigDrawer(plug, svc)
-						}
+						braunAccessButton(pal, "plug-cfg-"+plug.ID, btnSecondary, "sliders", cfgLabel, "配置插件 "+plug.ID, false).OnClick(func() {
+							p.openPluginConfigDrawer(plug)
+							p.bumpUI()
+						})
 					}
 
 					if isAgentEngine {
-						if braunAccessButton(c, pal, "plug-agent-tc-"+plug.ID, btnSecondary, "sliders", "安装 / 路径检测", "管理 Agent 运行时 "+plug.ID, false).Clicked() {
+						braunAccessButton(pal, "plug-agent-tc-"+plug.ID, btnSecondary, "sliders", "安装 / 路径检测", "管理 Agent 运行时 "+plug.ID, false).OnClick(func() {
 							p.plugins.category = PluginCatRuntime
-							p.loadToolchainAsync(p.plugins.tc.envID, false, svc)
-						}
+							p.loadToolchainAsync(p.plugins.tc.envID, false)
+							p.bumpUI()
+						})
 					}
 
 					if hasPageBtn {
 						openLabel := pluginRouteActionLabel(plug)
-						if braunAccessButton(c, pal, "plug-open-"+plug.ID, btnPrimary, "external-link", openLabel, "打开页面 "+plug.ID, false).Clicked() {
+						braunAccessButton(pal, "plug-open-"+plug.ID, btnPrimary, "external-link", openLabel, "打开页面 "+plug.ID, false).OnClick(func() {
 							p.openPluginPage(plug)
-						}
+						})
 					}
 				})
 		}
 
 		// Expanded inline options form right inside the card (1:1 SystemPluginCard)
 		if hasOptions && p.plugins.expandedCards[plug.ID] {
-			p.renderInlinePluginOptions(c, pal, st, plug.ID, meta.ConfigOptions, svc)
+			p.renderInlinePluginOptions(pal, st, plug.ID, meta.ConfigOptions)
 		}
 	})
 }
 
-func (p *Page) renderInlinePluginOptions(c *ui.Context, pal theme.Palette, st settingsTokens, plugID string, opts []pluginInlineOption, svc ui.Services) {
+func (p *Page) renderInlinePluginOptions(pal theme.Palette, st settingsTokens, plugID string, opts []pluginInlineOption) {
 	cfgMap := p.plugins.pluginSettings.Configs[plugID]
 	readVal := func(opt pluginInlineOption) any {
 		if cfgMap != nil {
@@ -1482,15 +1700,13 @@ func (p *Page) renderInlinePluginOptions(c *ui.Context, pal theme.Palette, st se
 		return opt.DefaultValue
 	}
 
-	panel := ui.Column(c).
+	panel := ui.Column().
 		Key("plug-inline-opts-"+plugID).
-		FillWidth().
-		Padding(10, 12).
-		Gap(10).
-		Radius(9).
-		Background(st.inputBg).
-		Border(1, pal.Border)
-	panel.InsetShadow(0, 1, 2, 0, st.wellShadow)
+		Style(
+			style.Width(style.Fill), style.Padding(10, 12), style.Gap(10), style.Radius(9),
+			style.Background(st.inputBg), style.BorderWidth(1), style.BorderColor(pal.Border),
+			style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: st.wellShadow, Inset: true}),
+		)
 	panel.Children(func() {
 		for _, opt := range opts {
 			opt := opt
@@ -1498,32 +1714,34 @@ func (p *Page) renderInlinePluginOptions(c *ui.Context, pal theme.Palette, st se
 			switch opt.Type {
 			case "boolean":
 				checked := parseAnyBool(curVal, parseAnyBool(opt.DefaultValue, false))
-				ui.Row(c).Key("plug-opt-bool-"+plugID+"-"+opt.Key).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-						ui.Text(c, opt.Label).FontSize(12).FontWeight(600).TextColor(pal.Ink)
+				ui.Row().Key("plug-opt-bool-"+plugID+"-"+opt.Key).Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						ui.Text(opt.Label).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(pal.Ink))
 						if opt.Description != "" {
-							ui.Text(c, opt.Description).FontSize(11).LineHeight(1.4).TextColor(pal.Muted)
+							ui.Text(opt.Description).Style(style.FontSize(11), style.LineHeight(1.4), style.TextColor(pal.Muted))
 						}
 					})
-					if braunSwitch(c, pal, "plug-opt-sw-"+plugID+"-"+opt.Key, "切换 "+opt.Label, checked, false) {
-						p.saveInlinePluginOptionAsync(plugID, opt.Key, !checked, svc)
-					}
+					braunSwitch(pal, "plug-opt-sw-"+plugID+"-"+opt.Key, "切换 "+opt.Label, checked, false, func() {
+						p.saveInlinePluginOptionAsync(plugID, opt.Key, !checked)
+						p.bumpUI()
+					})
 				})
 
 			case "select":
 				curStr := formatAnyValue(curVal)
-				ui.Column(c).Key("plug-opt-sel-"+plugID+"-"+opt.Key).FillWidth().Gap(5).Children(func() {
-					ui.Text(c, opt.Label).FontSize(12).FontWeight(600).TextColor(pal.Ink)
+				ui.Column().Key("plug-opt-sel-"+plugID+"-"+opt.Key).Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
+					ui.Text(opt.Label).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(pal.Ink))
 					if opt.Description != "" {
-						ui.Text(c, opt.Description).FontSize(11).LineHeight(1.4).TextColor(pal.Muted)
+						ui.Text(opt.Description).Style(style.FontSize(11), style.LineHeight(1.4), style.TextColor(pal.Muted))
 					}
 					segOpts := make([]segOption, 0, len(opt.Options))
 					for _, o := range opt.Options {
 						segOpts = append(segOpts, segOption{Value: o.Value, Label: o.Label})
 					}
-					if next, changed := braunSegmented(c, pal, "plug-opt-seg-"+plugID+"-"+opt.Key, segOpts, curStr); changed {
-						p.saveInlinePluginOptionAsync(plugID, opt.Key, next, svc)
-					}
+					braunSegmented(pal, "plug-opt-seg-"+plugID+"-"+opt.Key, segOpts, curStr, func(next string) {
+						p.saveInlinePluginOptionAsync(plugID, opt.Key, next)
+						p.bumpUI()
+					})
 				})
 
 			case "number":
@@ -1534,48 +1752,45 @@ func (p *Page) renderInlinePluginOptions(c *ui.Context, pal theme.Palette, st se
 					step = 1
 				}
 				draftPtr := p.inlineDraftPtr(plugID, opt.Key, formatNumberFloat(curNum))
-				ui.Column(c).Key("plug-opt-num-"+plugID+"-"+opt.Key).FillWidth().Gap(5).Children(func() {
-					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, opt.Label).FontSize(12).FontWeight(600).TextColor(pal.Ink).Grow(1).MinWidth(0)
+				ui.Column().Key("plug-opt-num-"+plugID+"-"+opt.Key).Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+						ui.Text(opt.Label).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(0))
 						if opt.Max > opt.Min {
-							braunPill(c, st.keyBg, pal.Subtle, pal.Border, nil, fmt.Sprintf("%s–%s", formatNumberFloat(opt.Min), formatNumberFloat(opt.Max)))
+							braunPill(st.keyBg, pal.Subtle, pal.Border, nil, fmt.Sprintf("%s–%s", formatNumberFloat(opt.Min), formatNumberFloat(opt.Max)))
 						}
 					})
 					if opt.Description != "" {
-						ui.Text(c, opt.Description).FontSize(11).LineHeight(1.4).TextColor(pal.Muted)
+						ui.Text(opt.Description).Style(style.FontSize(11), style.LineHeight(1.4), style.TextColor(pal.Muted))
 					}
-					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-						if braunAccessButton(c, pal, "plug-opt-dec-"+plugID+"-"+opt.Key, btnSecondary, "", "−", "减少 "+opt.Label, false).Clicked() {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+						braunAccessButton(pal, "plug-opt-dec-"+plugID+"-"+opt.Key, btnSecondary, "", "−", "减少 "+opt.Label, false).OnClick(func() {
 							next := math.Max(opt.Min, curNum-step)
 							*draftPtr = formatNumberFloat(next)
-							p.saveInlinePluginOptionAsync(plugID, opt.Key, int(math.Round(next)), svc)
-						}
-						well := ui.Row(c).
-							Width(84).
-							Height(30).
-							Padding(0, 8).
-							AlignItems(ui.Center).
-							Radius(7).
-							Background(st.paperBg).
-							Border(1, pal.BorderStrong)
-						well.Children(func() {
-							ui.TextInputBase(c.Key("plug-opt-in-"+plugID+"-"+opt.Key), draftPtr).
-								Grow(1).
-								MinWidth(0).
-								Label(opt.Label).
-								Font("monospace").
-								FontSize(12).
-								TextColor(pal.Ink)
+							p.saveInlinePluginOptionAsync(plugID, opt.Key, int(math.Round(next)))
+							p.bumpUI()
 						})
-						if braunAccessButton(c, pal, "plug-opt-inc-"+plugID+"-"+opt.Key, btnSecondary, "", "+", "增加 "+opt.Label, false).Clicked() {
+						well := ui.Row().
+							Style(style.Width(84), style.Height(30), style.Padding(0, 8), style.Align(style.Center), style.Radius(7), style.Background(st.paperBg), style.BorderWidth(1), style.BorderColor(pal.BorderStrong))
+						well.Children(func() {
+							numSig := ui.NewSignal(*draftPtr)
+							ti := ui.TextInputBase(numSig).OnChange(func() {
+								*draftPtr = numSig.Peek()
+								p.bumpInput()
+							})
+							ti.Key("plug-opt-in-"+plugID+"-"+opt.Key).
+								Style(style.Grow(1), style.MinWidth(0), style.Font("monospace"), style.FontSize(12), style.TextColor(pal.Ink)).
+								Label(opt.Label)
+						})
+						braunAccessButton(pal, "plug-opt-inc-"+plugID+"-"+opt.Key, btnSecondary, "", "+", "增加 "+opt.Label, false).OnClick(func() {
 							next := curNum + step
 							if opt.Max > opt.Min && next > opt.Max {
 								next = opt.Max
 							}
 							*draftPtr = formatNumberFloat(next)
-							p.saveInlinePluginOptionAsync(plugID, opt.Key, int(math.Round(next)), svc)
-						}
-						if braunAccessButton(c, pal, "plug-opt-apply-"+plugID+"-"+opt.Key, btnPrimary, "check", "应用", "应用 "+opt.Label, false).Clicked() {
+							p.saveInlinePluginOptionAsync(plugID, opt.Key, int(math.Round(next)))
+							p.bumpUI()
+						})
+						braunAccessButton(pal, "plug-opt-apply-"+plugID+"-"+opt.Key, btnPrimary, "check", "应用", "应用 "+opt.Label, false).OnClick(func() {
 							parsed := parseAnyFloat(*draftPtr, curNum)
 							if parsed < opt.Min {
 								parsed = opt.Min
@@ -1584,18 +1799,20 @@ func (p *Page) renderInlinePluginOptions(c *ui.Context, pal theme.Palette, st se
 								parsed = opt.Max
 							}
 							*draftPtr = formatNumberFloat(parsed)
-							p.saveInlinePluginOptionAsync(plugID, opt.Key, int(math.Round(parsed)), svc)
-						}
+							p.saveInlinePluginOptionAsync(plugID, opt.Key, int(math.Round(parsed)))
+							p.bumpUI()
+						})
 					})
 				})
 
 			default:
 				draftPtr := p.inlineDraftPtr(plugID, opt.Key, formatAnyValue(curVal))
-				ui.Row(c).Key("plug-opt-str-"+plugID+"-"+opt.Key).FillWidth().Gap(8).AlignItems(ui.End).Children(func() {
-					braunFieldInput(c, pal, "plug-opt-strin-"+plugID+"-"+opt.Key, opt.Label, "", draftPtr, false)
-					if braunAccessButton(c, pal, "plug-opt-strapply-"+plugID+"-"+opt.Key, btnPrimary, "check", "应用", "应用 "+opt.Label, false).Clicked() {
-						p.saveInlinePluginOptionAsync(plugID, opt.Key, *draftPtr, svc)
-					}
+				ui.Row().Key("plug-opt-str-"+plugID+"-"+opt.Key).Style(style.Width(style.Fill), style.Gap(8), style.Align(style.End)).Children(func() {
+					braunFieldInput(pal, "plug-opt-strin-"+plugID+"-"+opt.Key, opt.Label, "", draftPtr, false)
+					braunAccessButton(pal, "plug-opt-strapply-"+plugID+"-"+opt.Key, btnPrimary, "check", "应用", "应用 "+opt.Label, false).OnClick(func() {
+						p.saveInlinePluginOptionAsync(plugID, opt.Key, *draftPtr)
+						p.bumpUI()
+					})
 				})
 			}
 		}
@@ -1605,9 +1822,13 @@ func (p *Page) renderInlinePluginOptions(c *ui.Context, pal theme.Palette, st se
 // renderPluginConfigDrawerOverlay renders the viewport-anchored floating right-side
 // slide-over Config Drawer ABOVE the Settings scroll container so clicking "配置" on
 // ANY plugin card at ANY scroll depth opens directly in front of the user.
-func (p *Page) renderPluginConfigDrawerOverlay(c *ui.Context, pal theme.Palette, st settingsTokens, svc ui.Services) {
+func (p *Page) renderPluginConfigDrawerOverlay(pal theme.Palette, st settingsTokens) {
+	c := ui.Current()
 	plug := p.plugins.drawerPlugin
-	winW, _ := c.Size()
+	var winW float32
+	if c != nil {
+		winW = c.Size().Get().Width
+	}
 	drawerW := float32(468)
 	if winW > 0 && winW-32 < drawerW {
 		drawerW = winW - 32
@@ -1629,156 +1850,126 @@ func (p *Page) renderPluginConfigDrawerOverlay(c *ui.Context, pal theme.Palette,
 		sourceBg, sourceFg = pal.OrangeSoft, st.orangeBar
 	}
 
-	ui.Overlay(c, func() {
-		backdrop := ui.Row(c.Key("plugin-config-drawer-backdrop")).
-			Fill().
-			Justify(ui.End).
-			Background(pal.OverlayBackdrop)
+	ui.Overlay(func() {
+		backdrop := ui.Row().Key("plugin-config-drawer-backdrop").
+			Style(style.Width(style.Fill), style.Height(style.Fill), style.Justify(style.End), style.Background(pal.OverlayBackdrop))
 		backdrop.Children(func() {
-			panel := ui.Column(c.Key("plugin-config-drawer-panel")).
-				Width(drawerW).
-				FillHeight().
-				Background(st.paperBg).
-				BorderWidth(0, 0, 0, 1).
-				BorderColor(pal.BorderStrong).
-				Shadow(-12, 0, 36, -4, ui.RGBA(0, 0, 0, 0.30)).
-				Clip()
+			panel := ui.Column().Key("plugin-config-drawer-panel").
+				Style(style.Width(drawerW), style.Height(style.Fill), style.Background(st.paperBg), style.BorderColor(pal.BorderStrong), style.Shadow(style.BoxShadow{X: -12, Y: 0, Blur: 36, Spread: -4, Color: style.RGBA(0, 0, 0, 0.30)}), style.Overflow(style.Clip), style.BorderWidth(0, 0, 0, 1))
 
 			panel.Children(func() {
 				// Sticky Header
-				ui.Row(c).
+				ui.Row().
 					Key("plugin-config-drawer-header").
-					FillWidth().
-					Padding(14, 18).
-					Gap(10).
-					AlignItems(ui.Center).
-					Background(st.railBg).
-					BorderWidth(0, 0, 1, 0).
-					BorderColor(st.rim).
-					Shrink(0).
+					Style(style.Width(style.Fill), style.Padding(14, 18), style.Gap(10), style.Align(style.Center), style.Background(st.railBg), style.BorderColor(st.rim), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 					Children(func() {
-						ui.Box(c).
-							Size(32, 32).
-							Radius(8).
-							Background(pal.OrangeSoft).
-							Border(1, pal.Border).
-							Center().
-							Shrink(0).
+						ui.Box().
+							Style(style.Width(32), style.Height(32), style.Radius(8), style.Background(pal.OrangeSoft), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
 							Children(func() {
 								if stem := pluginSkeuoIconStem(plug); stem != "" {
 									if bmp := theme.UIIconBitmap(stem); bmp != nil {
-										ui.Image(c, bmp).Size(20, 20).Fit(ui.Contain)
+										ui.Image(bmp).Fit(ui.Contain).Style(style.Width(20), style.Height(20))
 										return
 									}
 								}
 								if svg := theme.Icon(pluginDisplayIcon(plug)); svg != nil {
-									ui.Icon(c, svg).FontSize(15).TextColor(st.orangeBar)
+									ui.Icon(svg).Style(style.FontSize(15), style.TextColor(st.orangeBar))
 								}
 							})
 
-						ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-							ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, pluginSettingsDrawerTitle(plug)).
-									FontSize(14.5).
-									FontWeight(700).
-									TextColor(pal.Ink)
-								braunPill(c, sourceBg, sourceFg, pal.Border, nil, sourceLabel)
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+							ui.Row().Style(style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
+								ui.Text(pluginSettingsDrawerTitle(plug)).
+									Style(style.FontSize(14.5), style.FontWeight(700), style.TextColor(pal.Ink))
+								braunPill(sourceBg, sourceFg, pal.Border, nil, sourceLabel)
 								if plug.Version != "" {
-									braunPill(c, st.keyBg, pal.Subtle, pal.Border, nil, "v"+strings.TrimPrefix(plug.Version, "v"))
+									braunPill(st.keyBg, pal.Subtle, pal.Border, nil, "v"+strings.TrimPrefix(plug.Version, "v"))
 								}
 							})
-							ui.Text(c, plug.ID).Font("monospace").FontSize(11).TextColor(pal.Subtle).SingleLine().Ellipsis("…")
+							ui.Text(plug.ID).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Subtle), style.SingleLine(true), style.Ellipsis("…"))
 						})
 
-						closeBtn := ui.ButtonBase(c.Key("plugin-config-drawer-close-x")).
-							Size(28, 28).
-							Radius(7).
-							AlignItems(ui.Center).
-							Justify(ui.Center).
-							Cursor(ui.CursorPointer).
+						closeBtn := ui.ButtonBase().Key("plugin-config-drawer-close-x").
+							Style(
+								style.Width(28), style.Height(28), style.Radius(7),
+								style.Align(style.Center), style.Justify(style.Center),
+								style.Cursor(style.CursorPointer), style.NoShrink(true),
+								style.TextColor(pal.Muted),
+								style.Hover(
+									style.Background(st.keyBg),
+									style.BorderWidth(1),
+									style.BorderColor(st.keyBorder),
+									style.TextColor(pal.Ink),
+								),
+							).
 							Label("关闭插件配置抽屉").
-							Tooltip("关闭 (Esc)").
-							Shrink(0)
-						xfg := pal.Muted
-						if closeBtn.Hovered() {
-							closeBtn.Background(st.keyBg).Border(1, st.keyBorder)
-							xfg = pal.Ink
-						}
+							Tooltip("关闭 (Esc)")
 						closeBtn.Children(func() {
 							if svg := theme.Icon("x"); svg != nil {
-								ui.Icon(c, svg).FontSize(14).TextColor(xfg)
+								ui.Icon(svg).Style(style.FontSize(14))
 							}
 						})
-						if closeBtn.Clicked() {
+						closeBtn.OnClick(func() {
 							p.closePluginConfigDrawer()
-						}
+							p.bumpUI()
+						})
 					})
 
 				// Independent Scrollable Body
-				ui.Scroll(c.Key("plugin-config-drawer-scroll")).
-					Grow(1).
-					FillWidth().
-					MinHeight(0).
+				ui.ScrollView().Key("plugin-config-drawer-scroll").
+					Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
 					Children(func() {
-						ui.Column(c).
-							FillWidth().
-							Padding(16, 18, 24, 18).
-							Gap(14).
+						ui.Column().
+							Style(style.Width(style.Fill), style.Padding(16, 18, 24, 18), style.Gap(14)).
 							Children(func() {
 								if p.plugins.drawerLoading {
-									ui.Row(c).FillWidth().Padding(14, 0).Gap(8).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-										theme.LiveSpinner(c, pal, 15)
-										ui.Text(c, "正在加载配置…").FontSize(12.5).TextColor(pal.Muted)
+									ui.Row().Style(style.Width(style.Fill), style.Padding(14, 0), style.Gap(8), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+										theme.LiveSpinner(pal, 15)
+										ui.Text("正在加载配置…").Style(style.FontSize(12.5), style.TextColor(pal.Muted))
 									})
 								}
 
 								if p.plugins.drawerErr != "" {
-									braunBanner(c, pal, "plug-drawer-err", "error", p.plugins.drawerErr)
+									braunBanner(pal, "plug-drawer-err", "error", p.plugins.drawerErr)
 								}
 								if p.plugins.drawerTestMsg != "" {
 									kind := "error"
 									if p.plugins.drawerTestOK {
 										kind = "success"
 									}
-									braunBanner(c, pal, "plug-drawer-test-res", kind, p.plugins.drawerTestMsg)
+									braunBanner(pal, "plug-drawer-test-res", kind, p.plugins.drawerTestMsg)
 									if !p.plugins.drawerTestOK && (strings.Contains(p.plugins.drawerTestMsg, "本地运行时与工具链") || strings.Contains(strings.ToLower(p.plugins.drawerTestMsg), "uvx")) {
-										ui.Row(c).FillWidth().Justify(ui.Start).Children(func() {
-											if braunButton(c, pal, "plug-drawer-goto-runtime", btnAccent, "download", "前往安装 uv / 本地运行时", false).Clicked() {
+										ui.Row().Style(style.Width(style.Fill), style.Justify(style.Start)).Children(func() {
+											braunButton(pal, "plug-drawer-goto-runtime", btnAccent, "download", "前往安装 uv / 本地运行时", false).OnClick(func() {
 												p.closePluginConfigDrawer()
-												p.OpenPluginsToolchain("local", svc)
-											}
+												p.OpenPluginsToolchain("local")
+												p.bumpUI()
+											})
 										})
 									}
 								}
 
 								if plug.Contributes != nil && len(plug.Contributes.MCPServers) > 0 {
-									ui.Column(c).
-										FillWidth().
-										Padding(10, 12).
-										Gap(6).
-										Radius(9).
-										Background(st.inputBg).
-										Border(1, pal.Border).
+									ui.Column().
+										Style(style.Width(style.Fill), style.Padding(10, 12), style.Gap(6), style.Radius(9), style.Background(st.inputBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 										Children(func() {
-											ui.Row(c).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-												ui.Text(c, "托管 MCP 服务").FontSize(12).FontWeight(650).TextColor(pal.Ink)
+											ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
+												ui.Text("托管 MCP 服务").Style(style.FontSize(12), style.FontWeight(650), style.TextColor(pal.Ink))
 												for _, ms := range plug.Contributes.MCPServers {
-													braunPill(c, pal.OrangeSoft, st.orangeBar, pal.Border, nil, "/mcp/"+firstNonEmpty(ms.Slug, "server"))
+													braunPill(pal.OrangeSoft, st.orangeBar, pal.Border, nil, "/mcp/"+firstNonEmpty(ms.Slug, "server"))
 												}
 											})
-											ui.Text(c, "启用插件并保存配置后，星序将自动注册 MCP 网关路由并同步到已安装的 Agent；停用或卸载后自动清理。").
-												FontSize(11.5).
-												LineHeight(1.45).
-												TextColor(pal.Muted)
+											ui.Text("启用插件并保存配置后，星序将自动注册 MCP 网关路由并同步到已安装的 Agent；停用或卸载后自动清理。").
+												Style(style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(pal.Muted))
 										})
 								}
 
 								if len(plug.Permissions) > 0 {
-									ui.Column(c).FillWidth().Gap(5).Children(func() {
-										ui.Text(c, "声明权限").FontSize(11.5).FontWeight(600).TextColor(pal.Muted)
-										ui.Row(c).FillWidth().Wrap().Gap(5).Children(func() {
+									ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
+										ui.Text("声明权限").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Muted))
+										ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(5)).Children(func() {
 											for _, perm := range plug.Permissions {
-												braunPill(c, st.inputBg, pal.Ink, pal.Border, nil, perm)
+												braunPill(st.inputBg, pal.Ink, pal.Border, nil, perm)
 											}
 										})
 									})
@@ -1786,72 +1977,71 @@ func (p *Page) renderPluginConfigDrawerOverlay(c *ui.Context, pal theme.Palette,
 
 								switch {
 								case isSchema:
-									p.renderDrawerSchemaForm(c, pal, st)
+									p.renderDrawerSchemaForm(pal, st)
 								case isCustomUI:
-									p.renderDrawerCustomUIBody(c, pal, st, plug)
+									p.renderDrawerCustomUIBody(pal, st, plug)
 								default:
-									p.renderDrawerExternalKVBody(c, pal, st)
+									p.renderDrawerExternalKVBody(pal, st)
 								}
 							})
 					})
 
 				// Sticky Footer
-				ui.Row(c).
+				ui.Row().
 					Key("plugin-config-drawer-footer").
-					FillWidth().
-					Padding(12, 18).
-					Gap(8).
-					AlignItems(ui.Center).
-					Background(st.railBg).
-					BorderWidth(1, 0, 0, 0).
-					BorderColor(st.rim).
-					Shrink(0).
+					Style(style.Width(style.Fill), style.Padding(12, 18), style.Gap(8), style.Align(style.Center), style.Background(st.railBg), style.BorderColor(st.rim), style.NoShrink(true), style.BorderWidth(1, 0, 0, 0)).
 					Children(func() {
 						if hasTestEndpoint {
 							testLbl := "测试连接"
 							if p.plugins.drawerTesting {
 								testLbl = "测试中…"
 							}
-							if braunButton(c, pal, "plug-drawer-test", btnSoft, "activity", testLbl, p.plugins.drawerTesting).Clicked() {
-								p.testPluginDrawerConfigAsync(svc)
-							}
+							braunButton(pal, "plug-drawer-test", btnSoft, "activity", testLbl, p.plugins.drawerTesting).OnClick(func() {
+								p.testPluginDrawerConfigAsync()
+								p.bumpUI()
+							})
 						}
 						if strings.EqualFold(plug.BackendType, "process") && p.client != nil {
-							if braunButton(c, pal, "plug-drawer-restart", btnSecondary, "refresh", "重启进程", false).Clicked() {
-								p.restartPluginAsync(plug, svc)
-							}
+							braunButton(pal, "plug-drawer-restart", btnSecondary, "refresh", "重启进程", false).OnClick(func() {
+								p.restartPluginAsync(plug)
+							})
 						}
 						if isExternal && p.client != nil {
-							if braunButton(c, pal, "plug-drawer-uninstall", btnDanger, "trash", "卸载", false).Clicked() {
-								p.uninstallPluginAsync(plug, svc)
-							}
+							braunButton(pal, "plug-drawer-uninstall", btnDanger, "trash", "卸载", false).OnClick(func() {
+								p.uninstallPluginAsync(plug)
+								p.bumpUI()
+							})
 						}
-						ui.Box(c).Grow(1)
-						if braunButton(c, pal, "plug-drawer-cancel", btnSecondary, "", "取消", false).Clicked() {
+						ui.Box().Style(style.Grow(1))
+						braunButton(pal, "plug-drawer-cancel", btnSecondary, "", "取消", false).OnClick(func() {
 							p.closePluginConfigDrawer()
-						}
+							p.bumpUI()
+						})
 						if canSave {
 							saveLbl := "保存配置"
 							if p.plugins.drawerSaving {
 								saveLbl = "保存中…"
 							}
-							if braunButton(c, pal, "plug-drawer-save", btnPrimary, "check", saveLbl, p.plugins.drawerSaving).Clicked() {
-								p.savePluginDrawerConfigAsync(svc)
-							}
+							braunButton(pal, "plug-drawer-save", btnPrimary, "check", saveLbl, p.plugins.drawerSaving).OnClick(func() {
+								p.savePluginDrawerConfigAsync()
+								p.bumpUI()
+							})
 						}
 					})
 			})
 
-			if panel.OverlayShortcut(0, ui.KeyEscape) || panel.PressedOutside() {
+			closeFn := func() {
 				p.closePluginConfigDrawer()
+				p.bumpUI()
 			}
+			panel.OverlayShortcut(0, ui.KeyEscape, closeFn).OnPressOutside(closeFn)
 		})
 	})
 }
 
-func (p *Page) renderDrawerSchemaForm(c *ui.Context, pal theme.Palette, st settingsTokens) {
+func (p *Page) renderDrawerSchemaForm(pal theme.Palette, st settingsTokens) {
 	if len(p.plugins.drawerSchemaFields) == 0 {
-		ui.Text(c, "该扩展暂无可配置的表单字段。").FontSize(12.5).TextColor(pal.Muted)
+		ui.Text("该扩展暂无可配置的表单字段。").Style(style.FontSize(12.5), style.TextColor(pal.Muted))
 		return
 	}
 
@@ -1862,100 +2052,100 @@ func (p *Page) renderDrawerSchemaForm(c *ui.Context, pal theme.Palette, st setti
 
 		switch fieldType {
 		case "boolean":
-			ui.Row(c).
+			ui.Row().
 				Key("plug-sch-bool-"+f.Key).
-				FillWidth().
-				Padding(10, 12).
-				Gap(12).
-				AlignItems(ui.Center).
-				Radius(9).
-				Background(st.inputBg).
-				Border(1, pal.Border).
+				Style(style.Width(style.Fill), style.Padding(10, 12), style.Gap(12), style.Align(style.Center), style.Radius(9), style.Background(st.inputBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 				Children(func() {
-					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-						ui.Text(c, firstNonEmpty(f.Label, f.Key)).FontSize(13).FontWeight(600).TextColor(pal.Ink)
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						ui.Text(firstNonEmpty(f.Label, f.Key)).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(pal.Ink))
 						if f.Description != "" {
-							ui.Text(c, f.Description).FontSize(11.5).LineHeight(1.45).TextColor(pal.Muted)
+							ui.Text(f.Description).Style(style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(pal.Muted))
 						}
 					})
-					if braunSwitch(c, pal, "plug-sch-sw-"+f.Key, "切换 "+firstNonEmpty(f.Label, f.Key), fs.BoolVal, false) {
+					braunSwitch(pal, "plug-sch-sw-"+f.Key, "切换 "+firstNonEmpty(f.Label, f.Key), fs.BoolVal, false, func() {
 						fs.BoolVal = !fs.BoolVal
-					}
+						p.bumpUI()
+					})
 				})
 
 		case "select":
-			ui.Column(c).Key("plug-sch-sel-"+f.Key).FillWidth().Gap(6).Children(func() {
-				renderSchemaFieldLabelRow(c, pal, st, f, false, "")
+			ui.Column().Key("plug-sch-sel-"+f.Key).Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+				renderSchemaFieldLabelRow(pal, st, f, false, "")
 				if f.Description != "" {
-					ui.Text(c, f.Description).FontSize(11.5).LineHeight(1.45).TextColor(pal.Muted)
+					ui.Text(f.Description).Style(style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(pal.Muted))
 				}
 				if useCompactSegmentedSelect(f.Options) {
 					segOpts := make([]segOption, 0, len(f.Options))
 					for _, o := range f.Options {
 						segOpts = append(segOpts, segOption{Value: o.Value, Label: o.Label})
 					}
-					if next, changed := braunSegmentedFullWidth(c, pal, "plug-sch-seg-"+f.Key, segOpts, fs.TextVal); changed {
+					braunSegmentedFullWidth(pal, "plug-sch-seg-"+f.Key, segOpts, fs.TextVal, func(next string) {
 						fs.TextVal = next
-					}
+						p.bumpUI()
+					})
 				} else {
-					ui.Column(c).FillWidth().Gap(5).Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
 						for optIdx, opt := range f.Options {
+							opt := opt
 							active := opt.Value == fs.TextVal
-							btn := ui.ButtonBase(c.Key(fmt.Sprintf("plug-sch-opt-%s-%d", f.Key, optIdx))).
-								FillWidth().
-								Padding(8, 11).
-								Gap(9).
-								AlignItems(ui.Center).
-								Radius(8).
-								Cursor(ui.CursorPointer).
+							optAttrs := []style.Attr{
+								style.Width(style.Fill), style.Padding(8, 11), style.Gap(9),
+								style.Align(style.Center), style.Radius(8), style.Cursor(style.CursorPointer),
+							}
+							if active {
+								optAttrs = append(optAttrs,
+									style.Background(st.keyBg),
+									style.BorderWidth(1),
+									style.BorderColor(st.orangeBar),
+									style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: st.keyShadow}),
+									style.TextColor(pal.Ink),
+								)
+							} else {
+								optAttrs = append(optAttrs,
+									style.Background(st.inputBg),
+									style.BorderWidth(1),
+									style.BorderColor(pal.Border),
+									style.TextColor(pal.Muted),
+									style.Hover(
+										style.Background(st.railHover),
+										style.BorderWidth(1),
+										style.BorderColor(pal.BorderStrong),
+										style.TextColor(pal.Ink),
+									),
+								)
+							}
+							btn := ui.ButtonBase().Key(fmt.Sprintf("plug-sch-opt-%s-%d", f.Key, optIdx)).
+								Style(optAttrs...).
 								Label(opt.Label)
-							bg := st.inputBg
-							border := pal.Border
-							fg := pal.Muted
-							if active {
-								bg = st.keyBg
-								border = st.orangeBar
-								fg = pal.Ink
-							} else if btn.Hovered() {
-								bg = st.railHover
-								border = pal.BorderStrong
-								fg = pal.Ink
-							}
-							btn.Background(bg).Border(1, border)
-							if active {
-								btn.Shadow(0, 1, 2, 0, st.keyShadow)
-							}
 							btn.Children(func() {
 								dotBorder := pal.BorderStrong
 								if active {
 									dotBorder = st.orangeBar
 								}
-								ui.Box(c).
-									Size(14, 14).
-									Radius(7).
-									Border(1.5, dotBorder).
-									Center().
-									Shrink(0).
+								ui.Box().
+									Style(style.Width(14), style.Height(14), style.Radius(7), style.BorderWidth(1.5), style.BorderColor(dotBorder), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
 									Children(func() {
 										if active {
-											ui.Box(c).Size(7, 7).Radius(4).Background(st.orangeBar)
+											ui.Box().Style(style.Width(7), style.Height(7), style.Radius(4), style.Background(st.orangeBar))
 										}
 									})
-								t := ui.Text(c, opt.Label).FontSize(12.5).LineHeight(1.4).TextColor(fg).Grow(1).MinWidth(0)
+								txtAttrs := []style.Attr{style.FontSize(12.5), style.LineHeight(1.4), style.Grow(1), style.MinWidth(0)}
 								if active {
-									t.FontWeight(600)
+									txtAttrs = append(txtAttrs, style.FontWeight(600))
 								}
+								ui.Text(opt.Label).Style(txtAttrs...)
 							})
-							if btn.Clicked() {
+							btn.OnClick(func() {
 								fs.TextVal = opt.Value
-							}
+								p.bumpUI()
+							})
 						}
 					})
 				}
 			})
 
 		case "number":
-			ui.Column(c).Key("plug-sch-num-"+f.Key).FillWidth().Gap(6).Children(func() {
+			ui.Column().Key("plug-sch-num-"+f.Key).Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 				rangeHint := ""
 				if f.Min != nil && f.Max != nil {
 					rangeHint = fmt.Sprintf("%s – %s", formatNumberFloat(*f.Min), formatNumberFloat(*f.Max))
@@ -1964,50 +2154,49 @@ func (p *Page) renderDrawerSchemaForm(c *ui.Context, pal theme.Palette, st setti
 				} else if f.Max != nil {
 					rangeHint = fmt.Sprintf("≤ %s", formatNumberFloat(*f.Max))
 				}
-				renderSchemaFieldLabelRow(c, pal, st, f, false, rangeHint)
+				renderSchemaFieldLabelRow(pal, st, f, false, rangeHint)
 				if f.Description != "" {
-					ui.Text(c, f.Description).FontSize(11.5).LineHeight(1.45).TextColor(pal.Muted)
+					ui.Text(f.Description).Style(style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(pal.Muted))
 				}
 				step := 1.0
 				if f.Step != nil && *f.Step > 0 {
 					step = *f.Step
 				}
-				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-					if braunAccessButton(c, pal, "plug-sch-dec-"+f.Key, btnSecondary, "", "−", "减少 "+firstNonEmpty(f.Label, f.Key), false).Clicked() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+					braunAccessButton(pal, "plug-sch-dec-"+f.Key, btnSecondary, "", "−", "减少 "+firstNonEmpty(f.Label, f.Key), false).OnClick(func() {
 						cur := parseAnyFloat(fs.TextVal, 0) - step
 						if f.Min != nil && cur < *f.Min {
 							cur = *f.Min
 						}
 						fs.TextVal = formatNumberFloat(cur)
-					}
-					well := ui.Row(c).
-						Grow(1).
-						MinWidth(80).
-						Height(32).
-						Padding(0, 10).
-						AlignItems(ui.Center).
-						Radius(8).
-						Background(st.inputBg).
-						Border(1, pal.BorderStrong)
-					well.InsetShadow(0, 1, 2, 0, st.wellShadow)
-					well.Children(func() {
-						ui.TextInputBase(c.Key("plug-sch-numin-"+f.Key), &fs.TextVal).
-							Grow(1).
-							MinWidth(0).
-							Placeholder(firstNonEmpty(f.Placeholder, "输入数值")).
-							Label(firstNonEmpty(f.Label, f.Key)).
-							Font("monospace").
-							FontSize(12.5).
-							TextColor(pal.Ink).
-							PlaceholderColor(pal.Subtle)
+						p.bumpUI()
 					})
-					if braunAccessButton(c, pal, "plug-sch-inc-"+f.Key, btnSecondary, "", "+", "增加 "+firstNonEmpty(f.Label, f.Key), false).Clicked() {
+					well := ui.Row().
+						Style(
+							style.Grow(1), style.MinWidth(80), style.Height(32), style.Padding(0, 10), style.Align(style.Center),
+							style.Radius(8), style.Background(st.inputBg), style.BorderWidth(1), style.BorderColor(pal.BorderStrong),
+							style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: st.wellShadow, Inset: true}),
+						)
+					well.Children(func() {
+						numSig := ui.NewSignal(fs.TextVal)
+						ti := ui.TextInputBase(numSig).
+							Placeholder(firstNonEmpty(f.Placeholder, "输入数值")).
+							OnChange(func() {
+								fs.TextVal = numSig.Peek()
+								p.bumpInput()
+							})
+						ti.Key("plug-sch-numin-"+f.Key).
+							Style(style.Grow(1), style.MinWidth(0), style.Font("monospace"), style.FontSize(12.5), style.TextColor(pal.Ink), style.PlaceholderColor(pal.Subtle)).
+							Label(firstNonEmpty(f.Label, f.Key))
+					})
+					braunAccessButton(pal, "plug-sch-inc-"+f.Key, btnSecondary, "", "+", "增加 "+firstNonEmpty(f.Label, f.Key), false).OnClick(func() {
 						cur := parseAnyFloat(fs.TextVal, 0) + step
 						if f.Max != nil && cur > *f.Max {
 							cur = *f.Max
 						}
 						fs.TextVal = formatNumberFloat(cur)
-					}
+						p.bumpUI()
+					})
 				})
 			})
 
@@ -2026,61 +2215,58 @@ func (p *Page) renderDrawerSchemaForm(c *ui.Context, pal theme.Palette, st setti
 					badgeText = "已配置"
 				}
 			}
-			ui.Column(c).Key("plug-sch-sec-"+f.Key).FillWidth().Gap(5).Children(func() {
-				renderSchemaFieldLabelRow(c, pal, st, f, isSet, badgeText)
+			ui.Column().Key("plug-sch-sec-"+f.Key).Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
+				renderSchemaFieldLabelRow(pal, st, f, isSet, badgeText)
 				if f.Description != "" {
-					ui.Text(c, f.Description).FontSize(11.5).LineHeight(1.45).TextColor(pal.Muted)
+					ui.Text(f.Description).Style(style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(pal.Muted))
 				}
-				well := ui.Row(c).
-					FillWidth().
-					Height(32).
-					Padding(0, 10).
-					Gap(6).
-					AlignItems(ui.Center).
-					Radius(8).
-					Background(st.inputBg).
-					Border(1, pal.BorderStrong)
-				well.InsetShadow(0, 1, 2, 0, st.wellShadow)
+				well := ui.Row().
+					Style(
+						style.Width(style.Fill), style.Height(32), style.Padding(0, 10), style.Gap(6), style.Align(style.Center),
+						style.Radius(8), style.Background(st.inputBg), style.BorderWidth(1), style.BorderColor(pal.BorderStrong),
+						style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: st.wellShadow, Inset: true}),
+					)
 				well.Children(func() {
 					if svg := theme.Icon("lock"); svg != nil {
-						ui.Icon(c, svg).FontSize(12.5).TextColor(pal.Subtle).Shrink(0)
+						ui.Icon(svg).Style(style.FontSize(12.5), style.TextColor(pal.Subtle), style.NoShrink(true))
 					}
-					ui.TextInputBase(c.Key("plug-sch-secin-"+f.Key), &fs.SecretDraft).
-						Grow(1).
-						MinWidth(0).
-						Password().
+					secSig := ui.NewSignal(fs.SecretDraft)
+					ti := ui.TextInputBase(secSig).
+						Password(true).
 						Placeholder(placeholder).
-						Label(firstNonEmpty(f.Label, f.Key)).
-						FontSize(12.5).
-						TextColor(pal.Ink).
-						PlaceholderColor(pal.Subtle)
+						OnChange(func() {
+							fs.SecretDraft = secSig.Peek()
+							p.bumpInput()
+						})
+					ti.Key("plug-sch-secin-"+f.Key).
+						Style(style.Grow(1), style.MinWidth(0), style.FontSize(12.5), style.TextColor(pal.Ink), style.PlaceholderColor(pal.Subtle)).
+						Label(firstNonEmpty(f.Label, f.Key))
 				})
 			})
 
 		default: // string
-			ui.Column(c).Key("plug-sch-str-"+f.Key).FillWidth().Gap(5).Children(func() {
-				renderSchemaFieldLabelRow(c, pal, st, f, false, "")
+			ui.Column().Key("plug-sch-str-"+f.Key).Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
+				renderSchemaFieldLabelRow(pal, st, f, false, "")
 				if f.Description != "" {
-					ui.Text(c, f.Description).FontSize(11.5).LineHeight(1.45).TextColor(pal.Muted)
+					ui.Text(f.Description).Style(style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(pal.Muted))
 				}
-				well := ui.Row(c).
-					FillWidth().
-					Height(32).
-					Padding(0, 10).
-					AlignItems(ui.Center).
-					Radius(8).
-					Background(st.inputBg).
-					Border(1, pal.BorderStrong)
-				well.InsetShadow(0, 1, 2, 0, st.wellShadow)
+				well := ui.Row().
+					Style(
+						style.Width(style.Fill), style.Height(32), style.Padding(0, 10), style.Align(style.Center),
+						style.Radius(8), style.Background(st.inputBg), style.BorderWidth(1), style.BorderColor(pal.BorderStrong),
+						style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: st.wellShadow, Inset: true}),
+					)
 				well.Children(func() {
-					ui.TextInputBase(c.Key("plug-sch-strin-"+f.Key), &fs.TextVal).
-						Grow(1).
-						MinWidth(0).
+					strSig := ui.NewSignal(fs.TextVal)
+					ti := ui.TextInputBase(strSig).
 						Placeholder(firstNonEmpty(f.Placeholder, "请输入"+firstNonEmpty(f.Label, f.Key))).
-						Label(firstNonEmpty(f.Label, f.Key)).
-						FontSize(12.5).
-						TextColor(pal.Ink).
-						PlaceholderColor(pal.Subtle)
+						OnChange(func() {
+							fs.TextVal = strSig.Peek()
+							p.bumpInput()
+						})
+					ti.Key("plug-sch-strin-"+f.Key).
+						Style(style.Grow(1), style.MinWidth(0), style.FontSize(12.5), style.TextColor(pal.Ink), style.PlaceholderColor(pal.Subtle)).
+						Label(firstNonEmpty(f.Label, f.Key))
 				})
 			})
 		}
@@ -2099,34 +2285,34 @@ func useCompactSegmentedSelect(opts []api.PluginSettingOption) bool {
 	return true
 }
 
-func renderSchemaFieldLabelRow(c *ui.Context, pal theme.Palette, st settingsTokens, f api.PluginSettingField, isSecretSet bool, rightBadge string) {
-	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Row(c).Grow(1).MinWidth(0).Gap(3).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, firstNonEmpty(f.Label, f.Key)).FontSize(12.5).FontWeight(650).TextColor(pal.Ink)
+func renderSchemaFieldLabelRow(pal theme.Palette, st settingsTokens, f api.PluginSettingField, isSecretSet bool, rightBadge string) {
+	ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+		ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(3), style.Align(style.Center)).Children(func() {
+			ui.Text(firstNonEmpty(f.Label, f.Key)).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(pal.Ink))
 			if f.Required && !(strings.EqualFold(f.Type, "secret") && isSecretSet) {
-				ui.Text(c, "*").FontSize(13).Bold().TextColor(st.dangerFg)
+				ui.Text("*").Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(st.dangerFg))
 			}
 		})
 		if rightBadge != "" {
 			if isSecretSet {
 				dot := st.okFg
-				braunPill(c, st.okBg, st.okFg, st.okBorder, &dot, rightBadge)
+				braunPill(st.okBg, st.okFg, st.okBorder, &dot, rightBadge)
 			} else {
-				braunPill(c, st.inputBg, pal.Subtle, pal.Border, nil, rightBadge)
+				braunPill(st.inputBg, pal.Subtle, pal.Border, nil, rightBadge)
 			}
 		}
 	})
 }
 
-func (p *Page) renderDrawerCustomUIBody(c *ui.Context, pal theme.Palette, st settingsTokens, plug api.PluginSummary) {
+func (p *Page) renderDrawerCustomUIBody(pal theme.Palette, st settingsTokens, plug api.PluginSummary) {
 	hasTarget := hasPluginPage(plug) || (plug.Settings != nil && strings.TrimSpace(plug.Settings.UIEntry) != "" && strings.TrimSpace(plug.UIBaseURL) != "")
-	braunCard(c, pal, "plug-drawer-custom-notice", "专用交互配置界面",
+	braunCard(pal, "plug-drawer-custom-notice", "专用交互配置界面",
 		"该扩展提供专属交互配置与状态诊断工作台；可直接打开专属界面完成授权、配对或实例管理。",
 		nil,
 		func() {
 			if hasTarget {
-				ui.Row(c).FillWidth().Justify(ui.Start).Children(func() {
-					if braunButton(c, pal, "plug-drawer-open-custom-ui", btnAccent, "external-link", "打开插件配置界面", !plug.Enabled).Clicked() {
+				ui.Row().Style(style.Width(style.Fill), style.Justify(style.Start)).Children(func() {
+					braunButton(pal, "plug-drawer-open-custom-ui", btnAccent, "external-link", "打开插件配置界面", !plug.Enabled).OnClick(func() {
 						p.closePluginConfigDrawer()
 						if hasPluginPage(plug) {
 							p.openPluginPage(plug)
@@ -2138,60 +2324,67 @@ func (p *Page) renderDrawerCustomUIBody(c *ui.Context, pal theme.Palette, st set
 								p.store.OpenPluginPage(plug.ID, "settings", pluginSettingsDrawerTitle(plug), targetURL)
 							}
 						}
-					}
+						p.bumpUI()
+					})
 				})
 			}
 		},
 	)
 
 	if len(p.plugins.drawerEntries) > 0 {
-		ui.Column(c).FillWidth().Gap(8).Children(func() {
-			ui.Text(c, "已保存扩展配置项").FontSize(12).FontWeight(650).TextColor(pal.Muted)
+		ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+			ui.Text("已保存扩展配置项").Style(style.FontSize(12), style.FontWeight(650), style.TextColor(pal.Muted))
 			for i := range p.plugins.drawerEntries {
 				entry := &p.plugins.drawerEntries[i]
-				ui.Row(c).Key(fmt.Sprintf("plug-custom-cfg-row-%d", i)).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, entry.Key).Font("monospace").FontSize(12).Bold().TextColor(pal.Ink).Width(136).SingleLine().Ellipsis("…")
-					braunFieldInput(c, pal, fmt.Sprintf("plug-custom-cfg-val-%d", i), "", "配置值", &entry.Value, false)
+				ui.Row().Key(fmt.Sprintf("plug-custom-cfg-row-%d", i)).Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+					ui.Text(entry.Key).Style(style.Font("monospace"), style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.Width(136), style.SingleLine(true), style.Ellipsis("…"))
+					braunFieldInput(pal, fmt.Sprintf("plug-custom-cfg-val-%d", i), "", "配置值", &entry.Value, false)
 				})
 			}
 		})
 	}
 
-	p.renderDrawerMaskedSecrets(c, pal, st)
+	p.renderDrawerMaskedSecrets(pal, st)
 }
 
-func (p *Page) renderDrawerExternalKVBody(c *ui.Context, pal theme.Palette, st settingsTokens) {
-	ui.Text(c, "该第三方扩展未声明结构化配置 Schema，可在此编辑键值配置项。").FontSize(12).LineHeight(1.5).TextColor(pal.Muted)
+func (p *Page) renderDrawerExternalKVBody(pal theme.Palette, st settingsTokens) {
+	ui.Text("该第三方扩展未声明结构化配置 Schema，可在此编辑键值配置项。").Style(style.FontSize(12), style.LineHeight(1.5), style.TextColor(pal.Muted))
 
 	if len(p.plugins.drawerEntries) == 0 {
-		braunBanner(c, pal, "plug-kv-empty", "info", "暂无已保存的键值项，可在下方新增配置键。")
+		braunBanner(pal, "plug-kv-empty", "info", "暂无已保存的键值项，可在下方新增配置键。")
 	} else {
 		for i := range p.plugins.drawerEntries {
 			entry := &p.plugins.drawerEntries[i]
-			ui.Row(c).Key(fmt.Sprintf("plug-cfg-row-%d", i)).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, entry.Key).Font("monospace").FontSize(12).Bold().TextColor(pal.Ink).Width(136).SingleLine().Ellipsis("…")
-				braunFieldInput(c, pal, fmt.Sprintf("plug-cfg-val-%d", i), "", "配置值", &entry.Value, false)
+			ui.Row().Key(fmt.Sprintf("plug-cfg-row-%d", i)).Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Text(entry.Key).Style(style.Font("monospace"), style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.Width(136), style.SingleLine(true), style.Ellipsis("…"))
+				braunFieldInput(pal, fmt.Sprintf("plug-cfg-val-%d", i), "", "配置值", &entry.Value, false)
 			})
 		}
 	}
 
-	ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.End).Children(func() {
-		braunFieldInput(c, pal, "plug-cfg-new-key", "新增配置键", "port / mode / endpoint", &p.plugins.drawerNewKey, false)
-		braunFieldInput(c, pal, "plug-cfg-new-val", "配置值", "value", &p.plugins.drawerNewVal, false)
-		if braunButton(c, pal, "plug-cfg-add-kv", btnSecondary, "plus", "添加项", strings.TrimSpace(p.plugins.drawerNewKey) == "").Clicked() {
+	ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(8), style.Align(style.End)).Children(func() {
+		braunFieldInput(pal, "plug-cfg-new-key", "新增配置键", "port / mode / endpoint", &p.plugins.drawerNewKey, false, p.bumpInput)
+		braunFieldInput(pal, "plug-cfg-new-val", "配置值", "value", &p.plugins.drawerNewVal, false)
+		braunButton(pal, "plug-cfg-add-kv", btnSecondary, "plus", "添加项", p.bindInputDisabled(func() bool {
+			return strings.TrimSpace(p.plugins.drawerNewKey) == ""
+		})).OnClick(func() {
+			if strings.TrimSpace(p.plugins.drawerNewKey) == "" {
+				return
+			}
 			p.plugins.drawerEntries = append(p.plugins.drawerEntries, pluginConfigEntry{
 				Key:   strings.TrimSpace(p.plugins.drawerNewKey),
 				Value: strings.TrimSpace(p.plugins.drawerNewVal),
 			})
 			p.plugins.drawerNewKey = ""
 			p.plugins.drawerNewVal = ""
-		}
+			p.bumpUI()
+		})
 	})
 
-	p.renderDrawerMaskedSecrets(c, pal, st)
+	p.renderDrawerMaskedSecrets(pal, st)
 }
 
-func (p *Page) renderDrawerMaskedSecrets(c *ui.Context, pal theme.Palette, st settingsTokens) {
+func (p *Page) renderDrawerMaskedSecrets(pal theme.Palette, st settingsTokens) {
 	if len(p.plugins.drawerSecrets) == 0 {
 		return
 	}
@@ -2200,48 +2393,100 @@ func (p *Page) renderDrawerMaskedSecrets(c *ui.Context, pal theme.Palette, st se
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	ui.Column(c).FillWidth().Gap(6).Children(func() {
-		ui.Text(c, "已加密凭据").FontSize(11.5).FontWeight(600).TextColor(pal.Muted)
-		ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+		ui.Text("已加密凭据").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Muted))
+		ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(6)).Children(func() {
 			for _, k := range keys {
 				dot := st.okFg
-				braunPill(c, st.okBg, st.okFg, st.okBorder, &dot, k+": "+p.plugins.drawerSecrets[k])
+				braunPill(st.okBg, st.okFg, st.okBorder, &dot, k+": "+p.plugins.drawerSecrets[k])
 			}
 		})
 	})
 }
 
-func (p *Page) renderPluginMarketplaceSection(c *ui.Context, pal theme.Palette) {
+func (p *Page) renderPluginMarketplaceSection(pal theme.Palette) {
 	st := tokensFor(pal)
-	braunCard(c, pal, "plugins-marketplace-card", "插件商店", "浏览可安装的官方与社区 Astrorder 扩展清单（/api/v1/extensions/marketplace）", nil, func() {
+	installedMap := make(map[string]api.PluginSummary, len(p.plugins.backendExts))
+	for _, ext := range p.plugins.backendExts {
+		installedMap[ext.ID] = ext
+	}
+	braunCard(pal, "plugins-marketplace-card", "插件商店", "浏览、安装、升级或卸载官方与社区 Astrorder 扩展（/api/v1/extensions/marketplace）", func() {
+		braunButton(pal, "mp-refresh-btn", btnSecondary, "refresh", "刷新商店", p.client == nil).OnClick(func() {
+			p.loadPluginsAsync()
+			p.bumpUI()
+		})
+	}, func() {
 		if len(p.plugins.marketplace) == 0 {
-			ui.Text(c, "当前插件商店列表为空或处于离线模式。").FontSize(12.5).TextColor(pal.Subtle)
+			ui.Text("当前插件商店列表为空或处于离线模式。").Style(style.FontSize(12.5), style.TextColor(pal.Subtle))
 			return
 		}
 		for i, entry := range p.plugins.marketplace {
-			ui.Row(c).
+			entry := entry
+			ext, foundInstalled := installedMap[entry.ID]
+			isInstalled := entry.Installed || foundInstalled
+			canUninstall := isInstalled && (!foundInstalled || strings.EqualFold(ext.Source, "external")) && (!entry.Official || strings.EqualFold(ext.Source, "external"))
+			installing := p.plugins.mpInstallingID == entry.ID
+			uninstalling := p.plugins.mpUninstallingID == entry.ID
+
+			ui.Row().
 				Key(fmt.Sprintf("mp-item-%d-%s", i, entry.ID)).
-				FillWidth().
-				Padding(10, 12).
-				Gap(10).
-				AlignItems(ui.Center).
-				Radius(9).
-				Background(st.inputBg).
-				Border(1, pal.Border).
+				Style(style.Width(style.Fill), style.Padding(10, 12), style.Gap(10), style.Align(style.Center), style.Radius(9), style.Background(st.inputBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 				Children(func() {
-					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, firstNonEmpty(entry.Name, entry.ID)).FontSize(13).Bold().TextColor(pal.Ink)
-							braunPill(c, st.keyBg, pal.Muted, pal.Border, nil, "v"+strings.TrimPrefix(entry.Version, "v"))
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						ui.Row().Style(style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
+							ui.Text(firstNonEmpty(entry.Name, entry.ID)).Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(pal.Ink))
+							braunPill(st.keyBg, pal.Muted, pal.Border, nil, "v"+strings.TrimPrefix(entry.Version, "v"))
 							if entry.Official {
-								braunPill(c, pal.OrangeSoft, st.orangeBar, st.orangeBar, nil, "官方认证")
+								braunPill(pal.OrangeSoft, st.orangeBar, st.orangeBar, nil, "官方认证")
 							}
-							if entry.Installed {
-								braunPill(c, st.okBg, st.okFg, st.okBorder, nil, "已安装")
+							if isInstalled {
+								lbl := "已安装"
+								if entry.InstalledVersion != "" {
+									lbl += " v" + strings.TrimPrefix(entry.InstalledVersion, "v")
+								}
+								braunPill(st.okBg, st.okFg, st.okBorder, nil, lbl)
+							}
+							if entry.UpdateAvailable {
+								braunPill(pal.BlueSoft, pal.Blue, pal.Blue, nil, "有更新")
 							}
 						})
 						if entry.Description != "" {
-							ui.Text(c, entry.Description).FontSize(12).TextColor(pal.Muted)
+							ui.Text(entry.Description).Style(style.FontSize(12), style.TextColor(pal.Muted))
+						}
+					})
+					ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+						if !isInstalled {
+							lbl := "安装"
+							if installing {
+								lbl = "安装中…"
+							}
+							braunAccessButton(pal, "mp-install-"+entry.ID, btnPrimary, "download", lbl, "安装扩展 "+firstNonEmpty(entry.Name, entry.ID), p.client == nil || strings.TrimSpace(entry.DownloadURL) == "" || installing).OnClick(func() {
+								p.installMarketplacePluginAsync(entry)
+							})
+						} else {
+							if entry.UpdateAvailable && strings.TrimSpace(entry.DownloadURL) != "" {
+								lbl := "升级"
+								if installing {
+									lbl = "升级中…"
+								}
+								braunAccessButton(pal, "mp-upgrade-"+entry.ID, btnAccent, "refresh", lbl, "升级扩展 "+firstNonEmpty(entry.Name, entry.ID), p.client == nil || installing).OnClick(func() {
+									p.installMarketplacePluginAsync(entry)
+								})
+							}
+							if canUninstall {
+								lbl := "卸载"
+								if uninstalling {
+									lbl = "卸载中…"
+								}
+								braunAccessButton(pal, "mp-uninstall-"+entry.ID, btnDanger, "trash", lbl, "卸载扩展 "+firstNonEmpty(entry.Name, entry.ID), p.client == nil || uninstalling).OnClick(func() {
+									p.uninstallPluginAsync(api.PluginSummary{
+										ID:     entry.ID,
+										Name:   firstNonEmpty(entry.Name, entry.ID),
+										Source: "external",
+									})
+									p.bumpUI()
+								})
+							}
 						}
 					})
 				})

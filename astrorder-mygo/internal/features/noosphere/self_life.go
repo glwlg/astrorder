@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -26,7 +27,7 @@ type selfImagePreview struct {
 	whisper  string
 }
 
-func (p *Page) ensureSelfImage(rawURL string, snap pageSnapshot, svc ui.Services) *selfCachedImg {
+func (p *Page) ensureSelfImage(rawURL string, snap pageSnapshot) *selfCachedImg {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
 		return nil
@@ -76,7 +77,7 @@ func (p *Page) ensureSelfImage(rawURL string, snap pageSnapshot, svc ui.Services
 		}
 		p.selfImages[rawURL] = entry
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 	}()
 
 	return loading
@@ -84,23 +85,20 @@ func (p *Page) ensureSelfImage(rawURL string, snap pageSnapshot, svc ui.Services
 
 // --- Sub-Tab 2: 梦境与游历 (1:1 SelfChamber.tsx section === 'life') ---
 
-func (p *Page) renderSelfLifeSection(c *ui.Context, _ theme.Palette, ns nsPalette, snap pageSnapshot, svc ui.Services) {
+func (p *Page) renderSelfLifeSection(_ theme.Palette, ns nsPalette, snap pageSnapshot) {
 	selfData := snap.selfState
 	act := selfData.Activity
 	busy := snap.loadingSelf || snap.busyAction != ""
 
-	ui.Column(c.Key("ns-life-page")).FillWidth().Gap(8).Children(func() {
+	ui.Column().Key("ns-life-page").Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 		if snap.selfActionErr != "" {
-			nsBanner(c, ns, snap.selfActionErr, "error")
+			nsBanner(ns, snap.selfActionErr, "error")
 		}
 		if act == nil {
-			ui.Box(c).
-				FillWidth().
-				Padding(18, 0).
-				BorderWidth(1, 0, 0, 0).
-				BorderColor(ns.hairlineSoft).
+			ui.Box().
+				Style(s.Width(s.Fill), s.Padding(18, 0), s.BorderColor(ns.hairlineSoft), s.BorderWidth(1, 0, 0, 0)).
 				Children(func() {
-					ui.Text(c, "请先在「自我认识」或「边界设置」中启用本机心室。").FontSize(13).TextColor(ns.inkSoft)
+					ui.Text("请先在「自我认识」或「边界设置」中启用本机心室。").Style(s.FontSize(13), s.TextColor(ns.inkSoft))
 				})
 			return
 		}
@@ -135,22 +133,22 @@ func (p *Page) renderSelfLifeSection(c *ui.Context, _ theme.Palette, ns nsPalett
 				"action":   "travel_now",
 				"revision": selfData.Revision,
 			}
-			if dest := strings.TrimSpace(p.travelDestBuf); dest != "" {
+			if dest := strings.TrimSpace(p.textVal(sigTravelDest)); dest != "" {
 				payload["destination"] = dest
 			}
-			p.dispatchSelfAction(payload, "分身已带着 35mm 胶卷出门放风", snap.activeRealmID, true, svc)
+			p.dispatchSelfAction(payload, "分身已带着 35mm 胶卷出门放风", snap.activeRealmID, true)
 		}
 
 		// 01 游历明信片册
-		ui.Column(c.Key("ns-life-postcards-sec")).FillWidth().Padding(4, 0, 8, 0).Gap(16).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Wrap().Children(func() {
-				ui.Row(c).Gap(10).AlignItems(ui.Baseline).Children(func() {
-					ui.Text(c, "01").Font("monospace").FontSize(11.5).FontWeight(560).TextColor(ns.gold).SingleLine()
-					ui.Text(c, "游历明信片册").FontSize(18).FontWeight(630).TextColor(ns.ink).SingleLine()
-					nsPill(c, ns, fmt.Sprintf("%d", len(allPostcards)), nsPillDefault, true)
+		ui.Column().Key("ns-life-postcards-sec").Style(s.Width(s.Fill), s.Padding(4, 0, 8, 0), s.Gap(16)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10), s.Wrap(true)).Children(func() {
+				ui.Row().Style(s.Gap(10), s.Align(s.Baseline)).Children(func() {
+					ui.Text("01").Style(s.Font("monospace"), s.FontSize(11.5), s.FontWeight(560), s.TextColor(ns.gold), s.SingleLine(true))
+					ui.Text("游历明信片册").Style(s.FontSize(18), s.FontWeight(630), s.TextColor(ns.ink), s.SingleLine(true))
+					nsPill(ns, fmt.Sprintf("%d", len(allPostcards)), nsPillDefault, true)
 				})
-				ui.Box(c).Grow(1)
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+				ui.Box().Style(s.Grow(1))
+				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 					if len(allPostcards) > 0 {
 						bmStyle := nsBtnGhost
 						bmLbl := "筛选收藏"
@@ -158,25 +156,28 @@ func (p *Page) renderSelfLifeSection(c *ui.Context, _ theme.Palette, ns nsPalett
 							bmStyle = nsBtnPrimary
 							bmLbl = "仅看收藏 ★"
 						}
-						bmBtn := nsButton(c, ns, "ns-life-filter-bookmarked", "", bmLbl, bmStyle, true, false)
-						if bmBtn.Clicked() {
+						bmBtn := nsButton(ns, "ns-life-filter-bookmarked", "", bmLbl, bmStyle, true, false)
+						bmBtn.OnClick(func() {
 							p.lifeOnlyBookmarked = !p.lifeOnlyBookmarked
-						}
+							p.bump()
+						})
 					}
-					destInp := nsInput(c, ns, "ns-life-travel-dest", &p.travelDestBuf, "想去哪？留空随机凑热闹")
-					destInp.Width(196).Height(28).FontSize(12)
-					if destInp.Submitted() {
+					destInp := nsInput(ns, "ns-life-travel-dest", p.textSig(sigTravelDest), "想去哪？留空随机凑热闹")
+					destInp.Style(s.Width(196), s.Height(28), s.FontSize(12))
+					destInp.OnSubmit(func() {
 						triggerTravel()
-					}
+					})
 					travelLbl := "出门放风"
 					if travelRunning {
 						travelLbl = "在路上…"
 					}
 					canTravel := !(busy || selfData.Paused || act.Running || sleepRunning || travelRunning)
-					travelBtn := nsButton(c, ns, "ns-life-travel-now", "", travelLbl, nsBtnPrimary, true, !canTravel)
-					if canTravel && travelBtn.Clicked() {
-						triggerTravel()
-					}
+					travelBtn := nsButton(ns, "ns-life-travel-now", "", travelLbl, nsBtnPrimary, true, !canTravel)
+					travelBtn.OnClick(func() {
+						if canTravel {
+							triggerTravel()
+						}
+					})
 				})
 			})
 
@@ -185,7 +186,7 @@ func (p *Page) renderSelfLifeSection(c *ui.Context, _ theme.Palette, ns nsPalett
 				if act.Travel != nil && strings.TrimSpace(act.Travel.Status) != "" {
 					st = act.Travel.Status
 				}
-				nsBanner(c, ns, st, "status")
+				nsBanner(ns, st, "status")
 			}
 
 			if len(visiblePostcards) == 0 {
@@ -193,53 +194,47 @@ func (p *Page) renderSelfLifeSection(c *ui.Context, _ theme.Palette, ns nsPalett
 				if p.lifeOnlyBookmarked {
 					emptyMsg = "还没有收藏的明信片。"
 				}
-				ui.Box(c).
-					FillWidth().
-					Padding(18, 0).
-					BorderWidth(1, 0, 0, 0).
-					BorderColor(ns.hairlineSoft).
+				ui.Box().
+					Style(s.Width(s.Fill), s.Padding(18, 0), s.BorderColor(ns.hairlineSoft), s.BorderWidth(1, 0, 0, 0)).
 					Children(func() {
-						ui.Text(c, emptyMsg).FontSize(13).TextColor(ns.inkSoft)
+						ui.Text(emptyMsg).Style(s.FontSize(13), s.TextColor(ns.inkSoft))
 					})
 			} else {
-				ui.Column(c).FillWidth().Gap(14).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
 					for _, card := range visiblePostcards {
-						p.renderPostcardCard(c, ns, snap, card, selfData.Revision, false, busy, selfData.Paused, svc)
+						p.renderPostcardCard(ns, snap, card, selfData.Revision, false, busy, selfData.Paused)
 					}
 				})
 			}
 		})
 
 		// 02 梦境手记画卷
-		ui.Column(c.Key("ns-life-dreams-sec")).
-			FillWidth().
-			Margin(20, 0, 0, 0).
-			Padding(24, 0, 8, 0).
-			BorderWidth(1, 0, 0, 0).
-			BorderColor(ns.hairline).
-			Gap(16).
+		ui.Column().Key("ns-life-dreams-sec").
+			Style(s.Width(s.Fill), s.Margin(20, 0, 0, 0), s.Padding(24, 0, 8, 0), s.BorderColor(ns.hairline), s.Gap(16), s.BorderWidth(1, 0, 0, 0)).
 			Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Wrap().Children(func() {
-					ui.Row(c).Gap(10).AlignItems(ui.Baseline).Children(func() {
-						ui.Text(c, "02").Font("monospace").FontSize(11.5).FontWeight(560).TextColor(ns.gold).SingleLine()
-						ui.Text(c, "梦境手记画卷").FontSize(18).FontWeight(630).TextColor(ns.ink).SingleLine()
-						nsPill(c, ns, fmt.Sprintf("%d", len(allDreams)), nsPillDefault, true)
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10), s.Wrap(true)).Children(func() {
+					ui.Row().Style(s.Gap(10), s.Align(s.Baseline)).Children(func() {
+						ui.Text("02").Style(s.Font("monospace"), s.FontSize(11.5), s.FontWeight(560), s.TextColor(ns.gold), s.SingleLine(true))
+						ui.Text("梦境手记画卷").Style(s.FontSize(18), s.FontWeight(630), s.TextColor(ns.ink), s.SingleLine(true))
+						nsPill(ns, fmt.Sprintf("%d", len(allDreams)), nsPillDefault, true)
 					})
-					ui.Box(c).Grow(1)
-					ui.Row(c).Gap(10).AlignItems(ui.Center).Wrap().Children(func() {
-						ui.Text(c, "仅私人回味，不入正式记忆，满 7 场自然淡忘").Font("monospace").FontSize(11.5).TextColor(ns.inkSoft).SingleLine()
+					ui.Box().Style(s.Grow(1))
+					ui.Row().Style(s.Gap(10), s.Align(s.Center), s.Wrap(true)).Children(func() {
+						ui.Text("仅私人回味，不入正式记忆，满 7 场自然淡忘").Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(ns.inkSoft), s.SingleLine(true))
 						dreamLbl := "立即做个梦"
 						if sleepRunning {
 							dreamLbl = "入梦中…"
 						}
 						canDream := !(busy || selfData.Paused || act.Running || sleepRunning || travelRunning)
-						dreamBtn := nsButton(c, ns, "ns-life-dream-now", "", dreamLbl, nsBtnNeutral, true, !canDream)
-						if canDream && dreamBtn.Clicked() {
-							p.dispatchSelfAction(map[string]any{
-								"action":   "dream_now",
-								"revision": selfData.Revision,
-							}, "正在编织新梦境并绘制画卷", snap.activeRealmID, false, svc)
-						}
+						dreamBtn := nsButton(ns, "ns-life-dream-now", "", dreamLbl, nsBtnNeutral, true, !canDream)
+						dreamBtn.OnClick(func() {
+							if canDream {
+								p.dispatchSelfAction(map[string]any{
+									"action":   "dream_now",
+									"revision": selfData.Revision,
+								}, "正在编织新梦境并绘制画卷", snap.activeRealmID, false)
+							}
+						})
 					})
 				})
 
@@ -248,22 +243,19 @@ func (p *Page) renderSelfLifeSection(c *ui.Context, _ theme.Palette, ns nsPalett
 					if act.Sleep != nil && strings.TrimSpace(act.Sleep.Status) != "" {
 						st = act.Sleep.Status
 					}
-					nsBanner(c, ns, st, "status")
+					nsBanner(ns, st, "status")
 				}
 
 				if len(allDreams) == 0 {
-					ui.Box(c).
-						FillWidth().
-						Padding(18, 0).
-						BorderWidth(1, 0, 0, 0).
-						BorderColor(ns.hairlineSoft).
+					ui.Box().
+						Style(s.Width(s.Fill), s.Padding(18, 0), s.BorderColor(ns.hairlineSoft), s.BorderWidth(1, 0, 0, 0)).
 						Children(func() {
-							ui.Text(c, "还没有留存的梦境手记——夜间整理记忆后会自动入梦，也可以点右上角「立即做个梦」。").FontSize(13).TextColor(ns.inkSoft)
+							ui.Text("还没有留存的梦境手记——夜间整理记忆后会自动入梦，也可以点右上角「立即做个梦」。").Style(s.FontSize(13), s.TextColor(ns.inkSoft))
 						})
 				} else {
-					ui.Column(c).FillWidth().Gap(14).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
 						for _, drm := range allDreams {
-							p.renderDreamCard(c, ns, snap, drm, selfData.Revision, false, busy, selfData.Paused, svc)
+							p.renderDreamCard(ns, snap, drm, selfData.Revision, false, busy, selfData.Paused)
 						}
 					})
 				}
@@ -274,32 +266,24 @@ func (p *Page) renderSelfLifeSection(c *ui.Context, _ theme.Palette, ns nsPalett
 // --- Shared 35mm Postcard & Dream Artwork Cards (used in both 心流与惦记 and 梦境与游历) ---
 
 func (p *Page) renderPostcardCard(
-	c *ui.Context,
 	ns nsPalette,
 	snap pageSnapshot,
 	card api.NoosphereSelfPostcard,
 	revision int,
 	inFlow, busy, paused bool,
-	svc ui.Services,
 ) {
 	hasArt := strings.TrimSpace(card.ImageURL) != "" && card.ImageStatus == "ready"
 	var img *selfCachedImg
 	if hasArt {
-		img = p.ensureSelfImage(card.ImageURL, snap, svc)
+		img = p.ensureSelfImage(card.ImageURL, snap)
 	}
 	keyPrefix := "life-pc-"
 	if inFlow {
 		keyPrefix = "flow-pc-"
 	}
 
-	ui.Row(c.Key(keyPrefix+card.ID)).
-		FillWidth().
-		Padding(16, 16).
-		Gap(18).
-		Radius(10).
-		Background(ns.canvas).
-		Border(1, ns.hairline).
-		AlignItems(ui.Start).
+	ui.Row().Key(keyPrefix+card.ID).
+		Style(s.Width(s.Fill), s.Padding(16, 16), s.Gap(18), s.Radius(10), s.Background(ns.canvas), s.BorderWidth(1), s.BorderColor(ns.hairline), s.Align(s.Start)).
 		Children(func() {
 			if hasArt {
 				subtitle := "35mm 明信片 · " + card.Destination
@@ -310,33 +294,36 @@ func (p *Page) renderPostcardCard(
 				if strings.TrimSpace(card.Souvenir) != "" {
 					whisper = "带回的小手信：" + card.Souvenir
 				}
-				frame := ui.ButtonBase(c.Key(keyPrefix+"art-"+card.ID)).
-					Size(272, 170).
-					Radius(8).
-					Background(ns.subtle).
-					Border(1, ns.hairline).
-					Clip().
-					Cursor(ui.CursorPointer).
-					Role(ui.RoleButton).
+				frame := ui.ButtonBase().Key(keyPrefix+"art-"+card.ID).
+					Style(
+						s.Width(272),
+						s.Height(170),
+						s.Radius(8),
+						s.Background(ns.subtle),
+						s.BorderWidth(1),
+						s.BorderColor(ns.hairline),
+						s.Hover(s.BorderColor(ns.gold)),
+						s.Overflow(s.Clip),
+						s.Cursor(s.CursorPointer),
+						s.NoShrink(true),
+					).Role(ui.RoleButton).
 					Label("查看完整胶片明信片 " + card.Title).
-					Tooltip("点击查看完整胶片明信片").
-					Shrink(0)
-				if frame.Hovered() {
-					frame.Border(1, ns.gold)
-				}
+					Tooltip("点击查看完整胶片明信片")
+
 				frame.Children(func() {
 					if img != nil && img.status == "ready" && img.src != nil {
-						ui.Image(c, img.src).Fill().Fit(ui.Cover)
+						src := img.src
+						ui.Image(func() ui.ImageSource { return src }).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill))
 					} else {
-						ui.Column(c).Fill().Center().Gap(6).Children(func() {
+						ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
 							if ic := theme.Icon("camera"); ic != nil {
-								ui.Icon(c, ic).FontSize(20).TextColor(ns.inkSoft)
+								ui.Icon(ic).Style(s.FontSize(20), s.TextColor(ns.inkSoft))
 							}
 							lbl := "35mm 胶片显影中…"
 							if img != nil && img.status == "error" {
 								lbl = "点击预览明信片"
 							}
-							ui.Text(c, lbl).FontSize(11).TextColor(ns.inkSoft)
+							ui.Text(lbl).Style(s.FontSize(11), s.TextColor(ns.inkSoft))
 						})
 					}
 					if strings.TrimSpace(card.Weather) != "" || strings.TrimSpace(card.LocalTime) != "" {
@@ -347,19 +334,14 @@ func (p *Page) renderPostcardCard(
 						if strings.TrimSpace(card.LocalTime) != "" {
 							badgeTxt = card.LocalTime + " · " + badgeTxt
 						}
-						ui.Box(c).
-							Absolute().
-							Left(8).
-							Bottom(8).
-							Padding(2, 7).
-							Radius(4).
-							Background(ui.RGBA(0, 0, 0, 0.68)).
+						ui.Box().
+							Style(s.Position(s.Absolute), s.Left(8), s.Bottom(8), s.Padding(2, 7), s.Radius(4), s.Background(s.RGBA(0, 0, 0, 0.68))).
 							Children(func() {
-								ui.Text(c, badgeTxt).Font("monospace").FontSize(10.5).TextColor(ui.Hex("#F6E7C1")).SingleLine()
+								ui.Text(badgeTxt).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Hex("#F6E7C1")), s.SingleLine(true))
 							})
 					}
 				})
-				if frame.Clicked() {
+				frame.OnClick(func() {
 					p.selfPreviewImg = &selfImagePreview{
 						url:      card.ImageURL,
 						title:    card.Title,
@@ -367,16 +349,17 @@ func (p *Page) renderPostcardCard(
 						subtitle: subtitle,
 						whisper:  whisper,
 					}
-				}
+					p.bump()
+				})
 			}
 
-			ui.Column(c).Grow(1).MinWidth(0).Gap(8).Children(func() {
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(8)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 					kicker := fmt.Sprintf("POSTCARD · %s · %s", card.Destination, card.Day)
-					ui.Text(c, kicker).Font("monospace").FontSize(11.5).FontWeight(620).TextColor(ns.gold).SingleLine()
-					ui.Box(c).Grow(1)
+					ui.Text(kicker).Style(s.Font("monospace"), s.FontSize(11.5), s.FontWeight(620), s.TextColor(ns.gold), s.SingleLine(true))
+					ui.Box().Style(s.Grow(1))
 					if strings.TrimSpace(card.Weather) != "" {
-						ui.Text(c, card.Weather).Font("monospace").FontSize(11.5).TextColor(ns.inkSoft).SingleLine()
+						ui.Text(card.Weather).Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(ns.inkSoft), s.SingleLine(true))
 					}
 				})
 
@@ -384,36 +367,29 @@ func (p *Page) renderPostcardCard(
 				if !inFlow && card.Bookmarked {
 					titleTxt += " ★"
 				}
-				ui.Text(c, titleTxt).FontSize(16).FontWeight(640).LineHeight(1.35).TextColor(ns.ink)
+				ui.Text(titleTxt).Style(s.FontSize(16), s.FontWeight(640), s.LineHeight(1.35), s.TextColor(ns.ink))
 
 				if strings.TrimSpace(card.Happening) != "" {
-					ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
-						ui.Box(c).
-							Padding(2, 9).
-							Radius(99).
-							Background(ns.canvas).
-							Border(1, ns.goldBorder).
-							Shrink(0).
+					ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true)).Children(func() {
+						ui.Box().
+							Style(s.Padding(2, 9), s.Radius(99), s.Background(ns.canvas), s.BorderWidth(1), s.BorderColor(ns.goldBorder), s.NoShrink(true)).
 							Children(func() {
-								ui.Text(c, "凑热闹："+card.Happening).FontSize(11).TextColor(ns.goldInk).SingleLine()
+								ui.Text("凑热闹："+card.Happening).Style(s.FontSize(11), s.TextColor(ns.goldInk), s.SingleLine(true))
 							})
 					})
 				}
 
-				ui.Text(c, card.Note).FontSize(13.5).LineHeight(1.72).TextColor(ns.inkBody)
+				ui.Text(card.Note).Style(s.FontSize(13.5), s.LineHeight(1.72), s.TextColor(ns.inkBody))
 
 				if strings.TrimSpace(card.Souvenir) != "" {
-					ui.Box(c).
-						FillWidth().
-						Padding(6, 0, 6, 12).
-						BorderWidth(0, 0, 0, 2).
-						BorderColor(ns.gold).
+					ui.Box().
+						Style(s.Width(s.Fill), s.Padding(6, 0, 6, 12), s.BorderColor(ns.gold), s.BorderWidth(0, 0, 0, 2)).
 						Children(func() {
-							ui.Text(c, "小手信："+card.Souvenir).FontSize(12.5).LineHeight(1.65).TextColor(ns.inkMuted)
+							ui.Text("小手信："+card.Souvenir).Style(s.FontSize(12.5), s.LineHeight(1.65), s.TextColor(ns.inkMuted))
 						})
 				}
 
-				ui.Row(c).FillWidth().Padding(4, 0, 0, 0).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Padding(4, 0, 0, 0), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 					bmLbl := "收藏明信片"
 					if card.Bookmarked {
 						if inFlow {
@@ -422,48 +398,60 @@ func (p *Page) renderPostcardCard(
 							bmLbl = "已收藏 ★"
 						}
 					}
-					bmBtn := nsButton(c, ns, keyPrefix+"bm-"+card.ID, "", bmLbl, nsBtnGhost, true, busy)
-					if !busy && bmBtn.Clicked() {
+					bmBtn := nsButton(ns, keyPrefix+"bm-"+card.ID, "", bmLbl, nsBtnGhost, true, busy)
+					bmBtn.OnClick(func() {
+						if busy {
+							return
+						}
 						payload := map[string]any{"action": "travel_bookmark", "revision": revision, "postcard_id": card.ID}
 						if inFlow {
-							p.dispatchSelfFlowAction(snap.activeRealmID, payload, "已更新明信片收藏状态。", svc)
+							p.dispatchSelfFlowAction(snap.activeRealmID, payload, "已更新明信片收藏状态。")
 						} else {
-							p.dispatchSelfAction(payload, "已更新明信片收藏状态", snap.activeRealmID, false, svc)
+							p.dispatchSelfAction(payload, "已更新明信片收藏状态", snap.activeRealmID, false)
 						}
-					}
+					})
 
 					if card.KeptAsTopic {
-						ui.Text(c, "已记入心流惦记").Font("monospace").FontSize(11.5).TextColor(ns.inkSoft).SingleLine()
+						ui.Text("已记入心流惦记").Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(ns.inkSoft), s.SingleLine(true))
 					} else {
-						keepBtn := nsButton(c, ns, keyPrefix+"keep-"+card.ID, "", "想去逛逛（记入惦记）", nsBtnNeutral, true, busy || paused)
-						if !busy && !paused && keepBtn.Clicked() {
+						keepBtn := nsButton(ns, keyPrefix+"keep-"+card.ID, "", "想去逛逛（记入惦记）", nsBtnNeutral, true, busy || paused)
+						keepBtn.OnClick(func() {
+							if busy || paused {
+								return
+							}
 							payload := map[string]any{"action": "travel_keep", "revision": revision, "postcard_id": card.ID}
 							if inFlow {
-								p.dispatchSelfFlowAction(snap.activeRealmID, payload, "已把明信片里的地方记入心流惦记。", svc)
+								p.dispatchSelfFlowAction(snap.activeRealmID, payload, "已把明信片里的地方记入心流惦记。")
 							} else {
-								p.dispatchSelfAction(payload, "已把明信片里的地方记入心流惦记", snap.activeRealmID, false, svc)
+								p.dispatchSelfAction(payload, "已把明信片里的地方记入心流惦记", snap.activeRealmID, false)
 							}
-						}
+						})
 					}
 
 					if inFlow {
-						disBtn := nsButton(c, ns, keyPrefix+"dismiss-"+card.ID, "", "已阅收起", nsBtnGhost, true, busy)
-						if !busy && disBtn.Clicked() {
+						disBtn := nsButton(ns, keyPrefix+"dismiss-"+card.ID, "", "已阅收起", nsBtnGhost, true, busy)
+						disBtn.OnClick(func() {
+							if busy {
+								return
+							}
 							p.dispatchSelfFlowAction(snap.activeRealmID, map[string]any{
 								"action":      "travel_dismiss",
 								"revision":    revision,
 								"postcard_id": card.ID,
-							}, "已阅收起，仍保存在「梦境与游历」明信片册中。", svc)
-						}
+							}, "已阅收起，仍保存在「梦境与游历」明信片册中。")
+						})
 					} else {
-						delBtn := nsButton(c, ns, keyPrefix+"delete-"+card.ID, "", "移除", nsBtnGhost, true, busy)
-						if !busy && delBtn.Clicked() {
+						delBtn := nsButton(ns, keyPrefix+"delete-"+card.ID, "", "移除", nsBtnGhost, true, busy)
+						delBtn.OnClick(func() {
+							if busy {
+								return
+							}
 							p.dispatchSelfAction(map[string]any{
 								"action":      "travel_delete",
 								"revision":    revision,
 								"postcard_id": card.ID,
-							}, "已移除这张明信片", snap.activeRealmID, false, svc)
-						}
+							}, "已移除这张明信片", snap.activeRealmID, false)
+						})
 					}
 				})
 			})
@@ -471,69 +459,64 @@ func (p *Page) renderPostcardCard(
 }
 
 func (p *Page) renderDreamCard(
-	c *ui.Context,
 	ns nsPalette,
 	snap pageSnapshot,
 	drm api.NoosphereSelfDream,
 	revision int,
 	inFlow, busy, paused bool,
-	svc ui.Services,
 ) {
 	hasArt := strings.TrimSpace(drm.ImageURL) != "" && drm.ImageStatus == "ready"
 	var img *selfCachedImg
 	if hasArt {
-		img = p.ensureSelfImage(drm.ImageURL, snap, svc)
+		img = p.ensureSelfImage(drm.ImageURL, snap)
 	}
 	keyPrefix := "life-drm-"
 	if inFlow {
 		keyPrefix = "flow-drm-"
 	}
 
-	ui.Row(c.Key(keyPrefix+drm.ID)).
-		FillWidth().
-		Padding(16, 16).
-		Gap(18).
-		Radius(10).
-		Background(ns.canvas).
-		Border(1, ns.hairline).
-		AlignItems(ui.Start).
+	ui.Row().Key(keyPrefix+drm.ID).
+		Style(s.Width(s.Fill), s.Padding(16, 16), s.Gap(18), s.Radius(10), s.Background(ns.canvas), s.BorderWidth(1), s.BorderColor(ns.hairline), s.Align(s.Start)).
 		Children(func() {
 			if hasArt {
 				subtitle := drm.Day + " · 梦境画卷"
 				if inFlow {
 					subtitle = drm.Day + " · 昨夜一梦"
 				}
-				frame := ui.ButtonBase(c.Key(keyPrefix+"art-"+drm.ID)).
-					Size(272, 170).
-					Radius(8).
-					Background(ns.subtle).
-					Border(1, ns.hairline).
-					Clip().
-					Cursor(ui.CursorPointer).
-					Role(ui.RoleButton).
+				frame := ui.ButtonBase().Key(keyPrefix+"art-"+drm.ID).
+					Style(
+						s.Width(272),
+						s.Height(170),
+						s.Radius(8),
+						s.Background(ns.subtle),
+						s.BorderWidth(1),
+						s.BorderColor(ns.hairline),
+						s.Hover(s.BorderColor(ns.gold)),
+						s.Overflow(s.Clip),
+						s.Cursor(s.CursorPointer),
+						s.NoShrink(true),
+					).Role(ui.RoleButton).
 					Label("查看完整梦境画面 " + drm.Title).
-					Tooltip("点击查看大图").
-					Shrink(0)
-				if frame.Hovered() {
-					frame.Border(1, ns.gold)
-				}
+					Tooltip("点击查看大图")
+
 				frame.Children(func() {
 					if img != nil && img.status == "ready" && img.src != nil {
-						ui.Image(c, img.src).Fill().Fit(ui.Cover)
+						src := img.src
+						ui.Image(func() ui.ImageSource { return src }).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill))
 					} else {
-						ui.Column(c).Fill().Center().Gap(6).Children(func() {
+						ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
 							if ic := theme.Icon("sparkles"); ic != nil {
-								ui.Icon(c, ic).FontSize(20).TextColor(ns.gold)
+								ui.Icon(ic).Style(s.FontSize(20), s.TextColor(ns.gold))
 							}
 							lbl := "梦境画卷加载中…"
 							if img != nil && img.status == "error" {
 								lbl = "点击预览画卷"
 							}
-							ui.Text(c, lbl).FontSize(11).TextColor(ns.inkSoft)
+							ui.Text(lbl).Style(s.FontSize(11), s.TextColor(ns.inkSoft))
 						})
 					}
 				})
-				if frame.Clicked() {
+				frame.OnClick(func() {
 					p.selfPreviewImg = &selfImagePreview{
 						url:      drm.ImageURL,
 						title:    drm.Title,
@@ -541,87 +524,90 @@ func (p *Page) renderDreamCard(
 						subtitle: subtitle,
 						whisper:  drm.Whisper,
 					}
-				}
+					p.bump()
+				})
 			}
 
-			ui.Column(c).Grow(1).MinWidth(0).Gap(8).Children(func() {
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(8)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 					kicker := fmt.Sprintf("梦境手记 · %s", drm.Day)
 					rightMeta := drm.ImageModel
 					if inFlow {
 						kicker = fmt.Sprintf("昨夜一梦 · %s", drm.Day)
 						rightMeta = "仅私人回味，不入正式记忆"
 					}
-					ui.Text(c, kicker).Font("monospace").FontSize(11.5).FontWeight(620).TextColor(ns.gold).SingleLine()
-					ui.Box(c).Grow(1)
+					ui.Text(kicker).Style(s.Font("monospace"), s.FontSize(11.5), s.FontWeight(620), s.TextColor(ns.gold), s.SingleLine(true))
+					ui.Box().Style(s.Grow(1))
 					if rightMeta != "" {
-						ui.Text(c, rightMeta).Font("monospace").FontSize(11).TextColor(ns.inkSoft).SingleLine()
+						ui.Text(rightMeta).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(ns.inkSoft), s.SingleLine(true))
 					}
 				})
 
-				ui.Text(c, fmt.Sprintf("《%s》", drm.Title)).FontSize(16).FontWeight(640).LineHeight(1.35).TextColor(ns.ink)
-				ui.Text(c, drm.Scene).FontSize(13.5).LineHeight(1.72).TextColor(ns.inkBody)
+				ui.Textf("《%s》", drm.Title).Style(s.FontSize(16), s.FontWeight(640), s.LineHeight(1.35), s.TextColor(ns.ink))
+				ui.Text(drm.Scene).Style(s.FontSize(13.5), s.LineHeight(1.72), s.TextColor(ns.inkBody))
 
 				if strings.TrimSpace(drm.Whisper) != "" {
-					ui.Box(c).
-						FillWidth().
-						Padding(6, 0, 6, 12).
-						BorderWidth(0, 0, 0, 2).
-						BorderColor(ns.gold).
+					ui.Box().
+						Style(s.Width(s.Fill), s.Padding(6, 0, 6, 12), s.BorderColor(ns.gold), s.BorderWidth(0, 0, 0, 2)).
 						Children(func() {
-							ui.Text(c, drm.Whisper).FontSize(12.5).LineHeight(1.65).TextColor(ns.inkMuted)
+							ui.Text(drm.Whisper).Style(s.FontSize(12.5), s.LineHeight(1.65), s.TextColor(ns.inkMuted))
 						})
 				}
 
 				if !inFlow && len(drm.Seeds) > 0 {
-					ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true)).Children(func() {
 						for _, sd := range drm.Seeds {
-							ui.Box(c).
-								Padding(2, 8).
-								Radius(99).
-								Background(ns.canvas).
-								Border(1, ns.hairline).
-								Shrink(0).
+							ui.Box().
+								Style(s.Padding(2, 8), s.Radius(99), s.Background(ns.canvas), s.BorderWidth(1), s.BorderColor(ns.hairline), s.NoShrink(true)).
 								Children(func() {
-									ui.Text(c, sd).FontSize(11).TextColor(ns.inkMuted).SingleLine()
+									ui.Text(sd).Style(s.FontSize(11), s.TextColor(ns.inkMuted), s.SingleLine(true))
 								})
 						}
 					})
 				}
 
-				ui.Row(c).FillWidth().Padding(4, 0, 0, 0).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Padding(4, 0, 0, 0), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 					if drm.KeptAsTopic {
-						ui.Text(c, "已醒来记入心流惦记").Font("monospace").FontSize(11.5).TextColor(ns.inkSoft).SingleLine()
+						ui.Text("已醒来记入心流惦记").Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(ns.inkSoft), s.SingleLine(true))
 					} else {
-						keepBtn := nsButton(c, ns, keyPrefix+"keep-"+drm.ID, "", "醒来记下（转入惦记）", nsBtnNeutral, true, busy || paused)
-						if !busy && !paused && keepBtn.Clicked() {
+						keepBtn := nsButton(ns, keyPrefix+"keep-"+drm.ID, "", "醒来记下（转入惦记）", nsBtnNeutral, true, busy || paused)
+						keepBtn.OnClick(func() {
+							if busy || paused {
+								return
+							}
 							payload := map[string]any{"action": "dream_keep", "revision": revision, "dream_id": drm.ID}
 							if inFlow {
-								p.dispatchSelfFlowAction(snap.activeRealmID, payload, "已把梦境灵感记入心流惦记。", svc)
+								p.dispatchSelfFlowAction(snap.activeRealmID, payload, "已把梦境灵感记入心流惦记。")
 							} else {
-								p.dispatchSelfAction(payload, "已把梦境灵感记入心流惦记", snap.activeRealmID, false, svc)
+								p.dispatchSelfAction(payload, "已把梦境灵感记入心流惦记", snap.activeRealmID, false)
 							}
-						}
+						})
 					}
 
 					if inFlow {
-						disBtn := nsButton(c, ns, keyPrefix+"dismiss-"+drm.ID, "", "已阅收起", nsBtnGhost, true, busy)
-						if !busy && disBtn.Clicked() {
+						disBtn := nsButton(ns, keyPrefix+"dismiss-"+drm.ID, "", "已阅收起", nsBtnGhost, true, busy)
+						disBtn.OnClick(func() {
+							if busy {
+								return
+							}
 							p.dispatchSelfFlowAction(snap.activeRealmID, map[string]any{
 								"action":   "dream_dismiss",
 								"revision": revision,
 								"dream_id": drm.ID,
-							}, "已阅收起，仍保存在「梦境与游历」画卷中。", svc)
-						}
+							}, "已阅收起，仍保存在「梦境与游历」画卷中。")
+						})
 					} else {
-						fgtBtn := nsButton(c, ns, keyPrefix+"forget-"+drm.ID, "", "忘掉这场梦", nsBtnGhost, true, busy)
-						if !busy && fgtBtn.Clicked() {
+						fgtBtn := nsButton(ns, keyPrefix+"forget-"+drm.ID, "", "忘掉这场梦", nsBtnGhost, true, busy)
+						fgtBtn.OnClick(func() {
+							if busy {
+								return
+							}
 							p.dispatchSelfAction(map[string]any{
 								"action":   "dream_forget",
 								"revision": revision,
 								"dream_id": drm.ID,
-							}, "已淡忘这场梦", snap.activeRealmID, false, svc)
-						}
+							}, "已淡忘这场梦", snap.activeRealmID, false)
+						})
 					}
 				})
 			})
@@ -630,87 +616,66 @@ func (p *Page) renderDreamCard(
 
 // --- Full-Screen Dream / 35mm Postcard Lightbox Modal (1:1 ns-dream-lightbox) ---
 
-func (p *Page) renderSelfImageLightbox(c *ui.Context, _ theme.Palette, ns nsPalette, snap pageSnapshot, svc ui.Services) {
+func (p *Page) renderSelfImageLightbox(_ theme.Palette, ns nsPalette, snap pageSnapshot) {
 	prev := p.selfPreviewImg
 	if prev == nil {
 		return
 	}
-	img := p.ensureSelfImage(prev.url, snap, svc)
+	img := p.ensureSelfImage(prev.url, snap)
 
-	ui.Overlay(c, func() {
-		backdrop := ui.Box(c.Key("ns-dream-lightbox-backdrop")).
-			Absolute().
-			Left(0).Top(0).Right(0).Bottom(0).
-			Background(ui.RGBA(0, 0, 0, 0.58)).
-			Center().
-			Padding(24).
+	closeLightbox := func() {
+		p.selfPreviewImg = nil
+		p.bump()
+	}
+
+	ui.Overlay(func() {
+		backdrop := ui.Box().Key("ns-dream-lightbox-backdrop").
+			Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0), s.Background(s.RGBA(0, 0, 0, 0.58)), s.Align(s.Center), s.Justify(s.Center), s.Padding(24)).
 			Modal().
 			Role(ui.RoleDialog).
-			Label(prev.title)
-
-		if backdrop.OverlayShortcut(0, ui.KeyEscape) || backdrop.OverlayShortcut(0, ui.KeyBack) {
-			p.selfPreviewImg = nil
-			return
-		}
-		if backdrop.Clicked() {
-			p.selfPreviewImg = nil
-			return
-		}
+			Label(prev.title).
+			OverlayShortcut(0, ui.KeyEscape, closeLightbox).
+			OverlayShortcut(0, ui.KeyBack, closeLightbox).
+			OnClick(closeLightbox)
 
 		backdrop.Children(func() {
-			card := ui.Column(c.Key("ns-dream-lightbox-card")).
-				Width(860).
-				MaxWidth(900).
-				Padding(18, 20).
-				Gap(12).
-				Radius(12).
-				Background(ns.canvas).
-				Border(1, ns.hairline)
-			_ = card.Clicked() // absorb clicks inside modal card
+			card := ui.Column().Key("ns-dream-lightbox-card").
+				Style(s.Width(860), s.MaxWidth(900), s.Padding(18, 20), s.Gap(12), s.Radius(12), s.Background(ns.canvas), s.BorderWidth(1), s.BorderColor(ns.hairline)).
+				OnClick(func() {}) // absorb clicks inside modal card
 
 			card.Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
-					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 						sub := prev.subtitle
 						if sub == "" {
 							sub = prev.day + " · 昨夜一梦"
 						}
-						ui.Text(c, sub).Font("monospace").FontSize(11.5).FontWeight(620).TextColor(ns.gold).SingleLine()
-						ui.Text(c, fmt.Sprintf("《%s》", prev.title)).FontSize(16.5).FontWeight(640).TextColor(ns.ink)
+						ui.Text(sub).Style(s.Font("monospace"), s.FontSize(11.5), s.FontWeight(620), s.TextColor(ns.gold), s.SingleLine(true))
+						ui.Textf("《%s》", prev.title).Style(s.FontSize(16.5), s.FontWeight(640), s.TextColor(ns.ink))
 					})
-					closeBtn := nsButton(c, ns, "ns-lightbox-close", "", "关闭", nsBtnGhost, true, false)
-					if closeBtn.Clicked() {
-						p.selfPreviewImg = nil
-					}
+					closeBtn := nsButton(ns, "ns-lightbox-close", "", "关闭", nsBtnGhost, true, false)
+					closeBtn.OnClick(closeLightbox)
 				})
 
-				ui.Box(c).
-					FillWidth().
-					Height(460).
-					Radius(8).
-					Background(ns.subtle).
-					Border(1, ns.hairline).
-					Center().
-					Clip().
+				ui.Box().
+					Style(s.Width(s.Fill), s.Height(460), s.Radius(8), s.Background(ns.subtle), s.BorderWidth(1), s.BorderColor(ns.hairline), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip)).
 					Children(func() {
 						switch {
 						case img != nil && img.status == "ready" && img.src != nil:
-							ui.Image(c, img.src).Fill().Fit(ui.Contain)
+							src := img.src
+							ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
 						case img != nil && img.status == "error":
-							ui.Text(c, "图片加载失败："+img.errMsg).FontSize(12.5).TextColor(ns.danger)
+							ui.Text("图片加载失败："+img.errMsg).Style(s.FontSize(12.5), s.TextColor(ns.danger))
 						default:
-							ui.Text(c, "正在加载高清画卷…").FontSize(13).TextColor(ns.inkSoft)
+							ui.Text("正在加载高清画卷…").Style(s.FontSize(13), s.TextColor(ns.inkSoft))
 						}
 					})
 
 				if strings.TrimSpace(prev.whisper) != "" {
-					ui.Box(c).
-						FillWidth().
-						Padding(8, 12).
-						BorderWidth(0, 0, 0, 2).
-						BorderColor(ns.gold).
+					ui.Box().
+						Style(s.Width(s.Fill), s.Padding(8, 12), s.BorderColor(ns.gold), s.BorderWidth(0, 0, 0, 2)).
 						Children(func() {
-							ui.Text(c, prev.whisper).FontSize(13).LineHeight(1.65).TextColor(ns.inkMuted)
+							ui.Text(prev.whisper).Style(s.FontSize(13), s.LineHeight(1.65), s.TextColor(ns.inkMuted))
 						})
 				}
 			})

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -188,7 +189,7 @@ func (p *Page) openCreateGroupModal() {
 		p.loadBots(false)
 	}
 	p.groupCreateEpoch++
-	p.groupCreateOpen = true
+	p.setGroupCreateOpen(true)
 }
 
 func (p *Page) openEditGroupModal(grp api.BotGroup) {
@@ -259,7 +260,7 @@ func (p *Page) openEditGroupModal(grp api.BotGroup) {
 		p.loadGroupAgentOptionsAsync(aid)
 	}
 	p.groupCreateEpoch++
-	p.groupCreateOpen = true
+	p.setGroupCreateOpen(true)
 }
 
 func (p *Page) addGroupAgentMember(ag api.Agent) {
@@ -325,6 +326,7 @@ func (p *Page) addGroupAgentMember(ag api.Agent) {
 		p.groupPendingSeedKeys[id] = ag.ID
 		p.loadGroupAgentOptionsAsync(ag.ID)
 	}
+	p.bump()
 }
 
 func (p *Page) toggleGroupStudioBot(bot api.BotSummary, agents map[string]api.Agent) {
@@ -335,6 +337,7 @@ func (p *Page) toggleGroupStudioBot(bot api.BotSummary, agents map[string]api.Ag
 			}
 			p.groupCreateDrafts = append(p.groupCreateDrafts[:i], p.groupCreateDrafts[i+1:]...)
 			p.groupCreateError = ""
+			p.bump()
 			return
 		}
 	}
@@ -387,6 +390,7 @@ func (p *Page) toggleGroupStudioBot(bot api.BotSummary, agents map[string]api.Ag
 			p.loadGroupAgentOptionsAsync(aid)
 		}
 	}
+	p.bump()
 }
 
 func (p *Page) loadGroupAgentOptionsAsync(agentID string) {
@@ -468,21 +472,28 @@ func (p *Page) loadGroupAgentOptionsAsync(agentID string) {
 		p.mu.Lock()
 		p.groupAgentOptions[agentID] = opt
 		p.mu.Unlock()
-		p.invalidate()
+		p.notify()
 	}()
 }
 
+func (p *Page) findGroupMemberDraft(memberKey string) *groupMemberDraft {
+	for i := range p.groupCreateDrafts {
+		if p.groupCreateDrafts[i].Key == memberKey {
+			return &p.groupCreateDrafts[i]
+		}
+	}
+	return nil
+}
+
 func renderGroupSelect(
-	c *ui.Context,
 	pal theme.Palette,
 	key, label, value, placeholder string,
 	options []groupSelectOption,
 	disabled bool,
-) (string, bool) {
-	nextVal := value
-	changed := false
-	ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-		ui.Text(c, label).FontSize(11).FontWeight(600).TextColor(pal.Muted).SingleLine()
+	onChange func(string),
+) {
+	ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+		ui.Text(label).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(pal.Muted), style.SingleLine(true))
 		if disabled {
 			disp := placeholder
 			if value != "" {
@@ -493,233 +504,279 @@ func renderGroupSelect(
 					}
 				}
 			}
-			ui.Row(c).
-				FillWidth().
-				Height(30).
-				Padding(0, 9).
-				Radius(7).
-				Background(pal.WellBg).
-				Border(1, pal.Border).
-				AlignItems(ui.Center).
-				Opacity(0.6).
+			ui.Row().
+				Style(style.Width(style.Fill), style.Height(30), style.Padding(0, 9), style.Radius(7), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center), style.Opacity(0.6)).
 				Children(func() {
-					ui.Text(c, disp).FontSize(11.5).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+					ui.Text(disp).Style(style.FontSize(11.5), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 				})
 			return
 		}
-		curLabel := placeholder
-		for _, o := range options {
-			if o.Value == nextVal {
-				curLabel = o.Label
-				break
+
+		labelFor := func(cur string) string {
+			for _, o := range options {
+				if o.Value == cur {
+					return o.Label
+				}
 			}
+			return placeholder
 		}
-		sel := ui.SelectBase(c.Key(key), &nextVal)
-		sel.Trigger.
-			FillWidth().
-			Height(30).
-			Padding(0, 9).
-			Gap(4).
-			Radius(7).
-			Background(pal.WellBg).
-			Border(1, pal.Border).
-			AlignItems(ui.Center).
-			Justify(ui.SpaceBetween).
-			Cursor(ui.CursorPointer).
-			Label(label).
-			Children(func() {
-				tc := pal.Ink
-				if nextVal == "" && placeholder != "" && curLabel == placeholder {
-					tc = pal.Muted
-				}
-				ui.Text(c, curLabel).FontSize(11.5).TextColor(tc).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
-				if ic := theme.Icon("chevron-down"); ic != nil {
-					ui.Icon(c, ic).FontSize(11).TextColor(pal.Muted).Shrink(0)
-				}
-			})
+
+		sig := ui.NewSignal(value).OwnedWrite()
+		sel := ui.SelectBase(sig)
+		trig := sel.Trigger.
+			Style(
+				style.Width(style.Fill),
+				style.Height(30),
+				style.Padding(0, 9),
+				style.Gap(4),
+				style.Radius(7),
+				style.Background(pal.WellBg),
+				style.BorderWidth(1),
+				style.BorderColor(pal.Border),
+				style.Align(style.Center),
+				style.Justify(style.SpaceBetween),
+				style.Cursor(style.CursorPointer),
+				style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)),
+			).
+			Label(label)
+		if key != "" {
+			trig.Key(key)
+		}
+		trig.OnChange(func() {
+			next := sig.Peek()
+			if next != value && onChange != nil {
+				onChange(next)
+			}
+		})
+		trig.Children(func() {
+			ui.Text(func() string {
+				return labelFor(sig.Get())
+			}).Style(
+				style.FontSize(11.5),
+				style.TextColor(func() style.Color {
+					cur := sig.Get()
+					if cur == "" && placeholder != "" && labelFor(cur) == placeholder {
+						return pal.Muted
+					}
+					return pal.Ink
+				}),
+				style.SingleLine(true),
+				style.Ellipsis("…"),
+				style.Grow(1),
+				style.MinWidth(0),
+			)
+			if ic := theme.Icon("chevron-down"); ic != nil {
+				ui.Icon(ic).Style(style.FontSize(11), style.TextColor(pal.Muted), style.NoShrink(true))
+			}
+		})
 		sel.Popup(func(pop ui.Element) {
-			pop.MarginTop(4).MinWidth(200).MaxWidth(360).Padding(4).Radius(9).Background(pal.CardBg).Border(1, pal.BorderStrong)
-			ui.Scroll(c.Key(key + "-popup-scroll")).FillWidth().MaxHeight(220).Children(func() {
-				ui.Column(c).FillWidth().Gap(1).Children(func() {
+			pop.Style(
+				style.Margin(4, 0, 0, 0),
+				style.MinWidth(200),
+				style.MaxWidth(360),
+				style.Padding(4),
+				style.Radius(9),
+				style.Background(pal.CardBg),
+				style.BorderWidth(1),
+				style.BorderColor(pal.BorderStrong),
+			)
+			ui.ScrollView().Key(key+"-popup-scroll").Style(style.Width(style.Fill), style.MaxHeight(220)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(1)).Children(func() {
 					for _, opt := range options {
-						chosen := opt.Value == nextVal
-						it := sel.Item(opt.Value).FillWidth().Padding(6, 9).Radius(6).Cursor(ui.CursorPointer)
-						if it.Highlighted() {
-							it.Background(pal.CardHover)
-						} else if chosen {
-							it.Background(pal.SelectedBg)
+						opt := opt
+						chosen := opt.Value == value
+						itemAttrs := []style.Attr{
+							style.Width(style.Fill),
+							style.Padding(6, 9),
+							style.Radius(6),
+							style.Cursor(style.CursorPointer),
+							style.Hover(style.Background(pal.CardHover)),
+							style.Focused(style.Background(pal.CardHover)),
 						}
+						if chosen {
+							itemAttrs = append(itemAttrs, style.Background(pal.SelectedBg))
+						}
+						it := sel.Item(opt.Value).Style(itemAttrs...)
 						it.Children(func() {
 							tc := pal.Ink
 							if opt.Value == "" {
 								tc = pal.Muted
 							}
-							ui.Text(c, opt.Label).FontSize(11.5).TextColor(tc).SingleLine().Ellipsis("…")
+							ui.Text(opt.Label).Style(style.FontSize(11.5), style.TextColor(tc), style.SingleLine(true), style.Ellipsis("…"))
 						})
 					}
 				})
 			})
 		})
-		if sel.Trigger.Changed() && nextVal != value {
-			changed = true
-		}
 	})
-	return nextVal, changed
 }
 
-func (p *Page) renderCreateGroupModal(c *ui.Context, pal theme.Palette) {
-	// Drain async modal completion / error signals safely on the UI thread.
-	p.mu.Lock()
-	if p.groupCreateClosePend {
-		p.groupCreateClosePend = false
-		p.groupCreateOpen = false
-		p.groupCreateError = ""
-	}
-	if p.groupCreateAsyncErr != "" {
-		p.groupCreateError = p.groupCreateAsyncErr
-		p.groupCreateAsyncErr = ""
-	}
-	p.mu.Unlock()
+func (p *Page) renderCreateGroupModal() {
+	p.initSignals()
+	c := ui.Current()
 
-	ui.DialogBase(c, &p.groupCreateOpen, func(backdrop, panel ui.Element) {
-		backdrop.Background(pal.OverlayBackdrop)
-		panel.Width(660).
-			MaxHeight(720).
-			Padding(20).
-			Gap(12).
-			Radius(14).
-			Background(pal.CardBg).
-			Border(1, pal.BorderStrong)
+	ui.DialogBase(p.groupCreateOpenSig, func(backdrop, panel ui.Element) {
+		backdrop.Style(style.Background(theme.ColorOverlayBackdrop))
+		panel.Style(
+			style.Width(660),
+			style.MaxHeight(720),
+			style.Padding(20),
+			style.Gap(12),
+			style.Radius(14),
+			style.Background(theme.ColorCardBg),
+			style.BorderWidth(1),
+			style.BorderColor(theme.ColorBorderStrong),
+		)
 
-		isEdit := strings.TrimSpace(p.groupCreateEditingID) != ""
-		title := "新建多 Agent 群聊"
-		if isEdit {
-			title = "群聊设置"
-		}
+		ui.Dynamic(func() {
+			p.localRev().Track()
+			dark := p.trackDark(c)
+			if p.store != nil {
+				_ = p.store.CollabSig().Get()
+				_ = p.store.SessionsSig().Get()
+			}
+			pal := theme.For(dark)
 
-		// Snapshot store agents, projects, and cached options safely.
-		agentsMap := make(map[string]api.Agent)
-		var readyAgents []api.Agent
-		var projectList []api.Project
-		if p.store != nil {
-			p.store.Read(func(st *state.State) {
-				for id, ag := range st.Agents {
-					agentsMap[id] = ag
-					if ag.Status == "" || ag.Status == "ready" {
-						readyAgents = append(readyAgents, ag)
+			// Drain async error string safely on the UI thread (modal close signal is synced via ui.Watch in mountModalWatchers).
+			p.mu.Lock()
+			if p.groupCreateAsyncErr != "" {
+				p.groupCreateError = p.groupCreateAsyncErr
+				p.groupCreateAsyncErr = ""
+			}
+			p.mu.Unlock()
+
+			isEdit := strings.TrimSpace(p.groupCreateEditingID) != ""
+			title := "新建多 Agent 群聊"
+			if isEdit {
+				title = "群聊设置"
+			}
+
+			// Snapshot store agents, projects, and cached options safely.
+			agentsMap := make(map[string]api.Agent)
+			var readyAgents []api.Agent
+			var projectList []api.Project
+			if p.store != nil {
+				p.store.Read(func(st *state.State) {
+					for id, ag := range st.Agents {
+						agentsMap[id] = ag
+						if ag.Status == "" || ag.Status == "ready" {
+							readyAgents = append(readyAgents, ag)
+						}
 					}
+					for _, pr := range st.Projects {
+						projectList = append(projectList, pr)
+					}
+				})
+			}
+			sort.Slice(readyAgents, func(i, j int) bool {
+				ni, nj := readyAgents[i].Name, readyAgents[j].Name
+				if ni == nj {
+					return readyAgents[i].ID < readyAgents[j].ID
 				}
-				for _, pr := range st.Projects {
-					projectList = append(projectList, pr)
-				}
+				return ni < nj
 			})
-		}
-		sort.Slice(readyAgents, func(i, j int) bool {
-			ni, nj := readyAgents[i].Name, readyAgents[j].Name
-			if ni == nj {
-				return readyAgents[i].ID < readyAgents[j].ID
-			}
-			return ni < nj
-		})
 
-		p.mu.RLock()
-		studioBots := append([]api.BotSummary(nil), p.bots...)
-		optsCopy := make(map[string]*groupAgentOptionState, len(p.groupAgentOptions))
-		for k, v := range p.groupAgentOptions {
-			optsCopy[k] = v
-		}
-		busy := p.groupCreateBusy
-		p.mu.RUnlock()
+			p.mu.RLock()
+			studioBots := append([]api.BotSummary(nil), p.bots...)
+			optsCopy := make(map[string]*groupAgentOptionState, len(p.groupAgentOptions))
+			for k, v := range p.groupAgentOptions {
+				optsCopy[k] = v
+			}
+			busy := p.groupCreateBusy
+			p.mu.RUnlock()
 
-		// Backfill default workspace/model/effort on UI thread once agent options arrive.
-		for draftKey, aid := range p.groupPendingSeedKeys {
-			opt := optsCopy[aid]
-			if opt == nil || opt.Loading {
-				continue
-			}
-			delete(p.groupPendingSeedKeys, draftKey)
-			ag := agentsMap[aid]
-			agConn := strings.TrimSpace(ag.ConnectionID)
-			if agConn == "" {
-				agConn = "local"
-			}
-			defaultWS := ""
-			for _, s := range opt.Sessions {
-				sc := strings.TrimSpace(s.ConnectionID)
-				if sc == "" {
-					sc = "local"
+			// Backfill default workspace/model/effort on UI thread once agent options arrive.
+			for draftKey, aid := range p.groupPendingSeedKeys {
+				opt := optsCopy[aid]
+				if opt == nil || opt.Loading {
+					continue
 				}
-				if sc == agConn && strings.TrimSpace(s.Workspace) != "" {
-					defaultWS = strings.TrimSpace(s.Workspace)
-					break
+				delete(p.groupPendingSeedKeys, draftKey)
+				ag := agentsMap[aid]
+				agConn := strings.TrimSpace(ag.ConnectionID)
+				if agConn == "" {
+					agConn = "local"
 				}
-			}
-			for i := range p.groupCreateDrafts {
-				d := &p.groupCreateDrafts[i]
-				if d.Key == draftKey && d.SourceSessionID == "" {
-					if d.Workspace == "" && defaultWS != "" {
-						d.Workspace = defaultWS
+				defaultWS := ""
+				for _, s := range opt.Sessions {
+					sc := strings.TrimSpace(s.ConnectionID)
+					if sc == "" {
+						sc = "local"
 					}
-					if d.ModelKey == "" && opt.DefaultModelKey != "" {
-						d.ModelKey = opt.DefaultModelKey
+					if sc == agConn && strings.TrimSpace(s.Workspace) != "" {
+						defaultWS = strings.TrimSpace(s.Workspace)
+						break
 					}
-					if d.Effort == "" && !isGroupAntigravityKind(ag.Kind) && opt.DefaultEffort != "" {
-						d.Effort = opt.DefaultEffort
+				}
+				for i := range p.groupCreateDrafts {
+					d := &p.groupCreateDrafts[i]
+					if d.Key == draftKey && d.SourceSessionID == "" {
+						if d.Workspace == "" && defaultWS != "" {
+							d.Workspace = defaultWS
+						}
+						if d.ModelKey == "" && opt.DefaultModelKey != "" {
+							d.ModelKey = opt.DefaultModelKey
+						}
+						if d.Effort == "" && !isGroupAntigravityKind(ag.Kind) && opt.DefaultEffort != "" {
+							d.Effort = opt.DefaultEffort
+						}
 					}
 				}
 			}
-		}
 
-		// Header
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Shrink(0).Children(func() {
-			skeuoIcon(c, "groups", "orbit", 20, pal.Orange)
-			ui.Text(c, title).FontSize(15.5).FontWeight(700).TextColor(pal.Ink).Grow(1)
-			closeBtn := ui.ButtonBase(c).Size(24, 24).Radius(6).Center().Cursor(ui.CursorPointer).Label("关闭群聊弹窗").Disabled(busy)
-			closeBtn.Children(func() { svgIcon(c, "x", 13, pal.Muted) })
-			if closeBtn.Clicked() && !busy {
-				p.groupCreateOpen = false
-			}
-		})
+			nameKey := fmt.Sprintf("grp-create-name-%d", p.groupCreateEpoch)
+			nameSig := p.strSig(nameKey, &p.groupCreateName)
 
-		// Scrollable form body (explicit MaxHeight so bottom footer stays pinned inside DialogBase)
-		ui.Scroll(c.Key(fmt.Sprintf("grp-modal-scroll-%d", p.groupCreateEpoch))).FillWidth().MaxHeight(520).Children(func() {
-			ui.Column(c).FillWidth().Gap(14).PaddingRight(4).Children(func() {
-				// 1. Name + MaxHops + Description
-				ui.Row(c).FillWidth().Gap(10).Children(func() {
-					ui.Box(c).Grow(1).MinWidth(0).Children(func() {
-						braunTextField(c, pal, fmt.Sprintf("grp-create-name-%d", p.groupCreateEpoch), "群聊名称 *", "如：全栈跨机发布组", &p.groupCreateName, false)
-					})
-					ui.Box(c).Width(150).Shrink(0).Children(func() {
-						braunTextField(c, pal, fmt.Sprintf("grp-create-hops-%d", p.groupCreateEpoch), "最大接力轮数 (1-20)", "10", &p.groupCreateMaxHops, false)
+			ui.Column().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
+				// Header
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.NoShrink(true)).Children(func() {
+					skeuoIcon("groups", "orbit", 20, pal.Orange)
+					ui.Text(title).Style(style.FontSize(15.5), style.FontWeight(700), style.TextColor(pal.Ink), style.Grow(1))
+					closeBtn := ui.ButtonBase().
+						Style(
+							style.Width(24),
+							style.Height(24),
+							style.Radius(6),
+							style.Align(style.Center),
+							style.Justify(style.Center),
+							style.Cursor(style.CursorPointer),
+							style.Hover(style.Background(pal.CardHover)),
+						).
+						Label("关闭群聊弹窗").
+						Disabled(busy)
+					closeBtn.Children(func() { svgIcon("x", 13, pal.Muted) })
+					closeBtn.OnClick(func() {
+						if !busy {
+							p.setGroupCreateOpen(false)
+						}
 					})
 				})
-				braunTextField(c, pal, fmt.Sprintf("grp-create-desc-%d", p.groupCreateEpoch), "职责说明（可选）", "简述该群的协作目标与接力规则", &p.groupCreateDesc, false)
 
-				// 2. Import from Bot Studio (1:1 CreateBotGroupDialog.tsx)
-				if len(studioBots) > 0 {
-					ui.Column(c).FillWidth().Gap(6).Children(func() {
-						ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-								svgIcon(c, "bot", 14, pal.Violet)
-								ui.Text(c, fmt.Sprintf("从 Bot 工作室导入 (%d)", len(studioBots))).FontSize(12).FontWeight(650).TextColor(pal.Ink)
+				// Scrollable form body (explicit MaxHeight so bottom footer stays pinned inside DialogBase)
+				ui.ScrollView().Key(fmt.Sprintf("grp-modal-scroll-%d", p.groupCreateEpoch)).Style(style.Width(style.Fill), style.MaxHeight(520)).Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Gap(14), style.Padding(0, 4, 0, 0)).Children(func() {
+						// 1. Name + MaxHops + Description
+						ui.Row().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+							ui.Box().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+								braunTextFieldSig(pal, nameKey, "群聊名称 *", "如：全栈跨机发布组", nameSig, false, func(v string) {
+									p.groupCreateName = v
+								})
 							})
-							allImported := true
-							for _, b := range studioBots {
-								found := false
-								for _, d := range p.groupCreateDrafts {
-									if d.SourceBotID == b.ID {
-										found = true
-										break
-									}
-								}
-								if !found {
-									allImported = false
-									break
-								}
-							}
-							if !allImported && len(p.groupCreateDrafts) < 16 {
-								impAll := keycapBtn(c, pal, "grp-import-all-bots", "plus", "全部导入", "导入全部 Bot 工作室成员", busy)
-								if impAll.Clicked() {
+							ui.Box().Style(style.Width(150), style.NoShrink(true)).Children(func() {
+								p.braunTextField(pal, fmt.Sprintf("grp-create-hops-%d", p.groupCreateEpoch), "最大接力轮数 (1-20)", "10", &p.groupCreateMaxHops, false)
+							})
+						})
+						p.braunTextField(pal, fmt.Sprintf("grp-create-desc-%d", p.groupCreateEpoch), "职责说明（可选）", "简述该群的协作目标与接力规则", &p.groupCreateDesc, false)
+
+						// 2. Import from Bot Studio (1:1 CreateBotGroupDialog.tsx)
+						if len(studioBots) > 0 {
+							ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+								ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+									ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+										svgIcon("bot", 14, pal.Violet)
+										ui.Textf("从 Bot 工作室导入 (%d)", len(studioBots)).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(pal.Ink))
+									})
+									allImported := true
 									for _, b := range studioBots {
 										found := false
 										for _, d := range p.groupCreateDrafts {
@@ -728,393 +785,474 @@ func (p *Page) renderCreateGroupModal(c *ui.Context, pal theme.Palette) {
 												break
 											}
 										}
-										if !found && len(p.groupCreateDrafts) < 16 {
-											p.toggleGroupStudioBot(b, agentsMap)
+										if !found {
+											allImported = false
+											break
 										}
 									}
-								}
-							}
-						})
-						ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
-							for _, bot := range studioBots {
-								bot := bot
-								imported := false
-								for _, d := range p.groupCreateDrafts {
-									if d.SourceBotID == bot.ID {
-										imported = true
-										break
-									}
-								}
-								lbl := bot.Name
-								if bot.Slug != "" {
-									lbl += " @" + bot.Slug
-								}
-								if braunTogglePill(c, pal, "grp-bot-import-"+bot.ID, lbl, imported) && !busy {
-									p.toggleGroupStudioBot(bot, agentsMap)
-								}
-							}
-						})
-					})
-				}
-
-				// 3. Add Agent picker (supports adding same Agent multiple times with unique aliases)
-				ui.Column(c).FillWidth().Gap(6).Children(func() {
-					hdr := "添加 Agent"
-					if len(studioBots) > 0 {
-						hdr = "手动添加 Agent"
-					}
-					ui.Text(c, hdr).FontSize(12).FontWeight(650).TextColor(pal.Ink)
-					if len(readyAgents) == 0 {
-						ui.Text(c, "没有可用的就绪 Agent").FontSize(11.5).TextColor(pal.Muted)
-					} else {
-						ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
-							for _, ag := range readyAgents {
-								ag := ag
-								agName := strings.TrimSpace(ag.Name)
-								if agName == "" {
-									agName = ag.ID
-								}
-								btn := ui.ButtonBase(c).
-									Key("grp-add-agent-"+ag.ID).
-									Height(28).
-									Padding(0, 10).
-									Gap(5).
-									Radius(8).
-									Background(pal.WellBg).
-									Border(1, pal.Border).
-									AlignItems(ui.Center).
-									Cursor(ui.CursorPointer).
-									Label("添加 " + agName).
-									Disabled(busy || len(p.groupCreateDrafts) >= 16)
-								if btn.Hovered() {
-									btn.Background(pal.CardHover).Border(1, pal.BorderStrong)
-								}
-								btn.Children(func() {
-									svgIcon(c, "plus", 12, pal.Orange)
-									ui.Text(c, agName).FontSize(11.5).FontWeight(600).TextColor(pal.Ink).SingleLine()
-									ui.Box(c).Padding(1, 5).Radius(4).Background(pal.CardBg).Border(1, pal.Border).Children(func() {
-										ui.Text(c, groupMachineLabel(ag.ConnectionID)).FontSize(9.5).TextColor(pal.Muted).SingleLine()
-									})
-								})
-								if btn.Clicked() {
-									p.addGroupAgentMember(ag)
-								}
-							}
-						})
-					}
-				})
-
-				// 4. Configured Members List with Alias / Role / Fork / Workspace / Model / Effort / Approval
-				ui.Column(c).FillWidth().Gap(8).Children(func() {
-					ui.Text(c, fmt.Sprintf("群成员 (%d/16)", len(p.groupCreateDrafts))).FontSize(12).FontWeight(650).TextColor(pal.Ink)
-					if len(p.groupCreateDrafts) == 0 {
-						ui.Box(c).FillWidth().Padding(14).Radius(9).Background(pal.WellBg).Border(1, pal.Border).Children(func() {
-							ui.Text(c, "点击上方「+」添加至少一位群成员，每位成员可独立配置别名、工作路径、模型、思考强度与审批模式。").
-								FontSize(11.5).TextColor(pal.Muted).Wrap()
-						})
-					}
-					removeIdx := -1
-					for i := range p.groupCreateDrafts {
-						d := &p.groupCreateDrafts[i]
-						ag, hasAg := agentsMap[d.AgentID]
-						agyMember := isGroupAntigravityKind(ag.Kind)
-						forkSupported := ag.Kind == "codex" || ag.Kind == "hermes"
-						opt := optsCopy[d.AgentID]
-
-						// Candidate sessions on same machine
-						var candidates []api.Session
-						if opt != nil {
-							for _, s := range opt.Sessions {
-								sc := strings.TrimSpace(s.ConnectionID)
-								if sc == "" {
-									sc = "local"
-								}
-								if sc == d.MachineID || (d.MachineID == "" && sc == "local") {
-									candidates = append(candidates, s)
-								}
-							}
-						}
-
-						// Build workspace quick-pick options from sessions + projects
-						wsSeen := map[string]bool{}
-						wsOpts := []groupSelectOption{{Value: "", Label: "手动输入工作路径"}}
-						for _, s := range candidates {
-							ws := strings.TrimSpace(s.Workspace)
-							if ws != "" && !wsSeen[ws] {
-								wsSeen[ws] = true
-								wsOpts = append(wsOpts, groupSelectOption{Value: ws, Label: ws})
-							}
-						}
-						for _, pr := range projectList {
-							pc := strings.TrimSpace(pr.ConnectionID)
-							if pc == "" {
-								pc = "local"
-							}
-							ws := strings.TrimSpace(pr.Workspace)
-							if (pc == d.MachineID || (d.MachineID == "" && pc == "local")) && ws != "" && !wsSeen[ws] {
-								wsSeen[ws] = true
-								wsOpts = append(wsOpts, groupSelectOption{Value: ws, Label: ws})
-							}
-						}
-
-						// Build model dropdown options
-						modelOpts := []groupSelectOption{{Value: "", Label: "运行时默认"}}
-						hasCurrentModel := d.ModelKey == ""
-						if opt != nil {
-							for _, mc := range opt.Models {
-								mk := encodeModelKey(mc.Provider, mc.Model)
-								if mk == "" {
-									continue
-								}
-								lbl := strings.TrimSpace(mc.Label)
-								if lbl == "" {
-									lbl = mc.Provider + " / " + mc.Model
-								}
-								if mk == d.ModelKey {
-									hasCurrentModel = true
-								}
-								modelOpts = append(modelOpts, groupSelectOption{Value: mk, Label: lbl})
-							}
-						}
-						if !hasCurrentModel {
-							mp, mn := decodeModelKey(d.ModelKey)
-							lbl := d.ModelKey
-							if mp != "" && mn != "" {
-								lbl = mp + " / " + mn
-							}
-							modelOpts = append([]groupSelectOption{{Value: d.ModelKey, Label: lbl}}, modelOpts...)
-						}
-						modelPlaceholder := "运行时默认"
-						if opt != nil && opt.Loading && len(modelOpts) == 1 {
-							modelPlaceholder = "正在加载模型…"
-						}
-
-						// Approval options (Antigravity supports manual + full_access only, 1:1 CreateBotGroupDialog.tsx)
-						var approvalOpts []groupSelectOption
-						if agyMember {
-							approvalOpts = []groupSelectOption{
-								{Value: "manual", Label: "每次询问"},
-								{Value: "full_access", Label: "完全访问"},
-							}
-							if d.Approval == "auto" {
-								d.Approval = "manual"
-							}
-						} else {
-							approvalOpts = []groupSelectOption{
-								{Value: "manual", Label: "每次询问"},
-								{Value: "auto", Label: "自动审批"},
-								{Value: "full_access", Label: "完全访问"},
-							}
-						}
-						if d.Approval == "" {
-							d.Approval = "manual"
-						}
-
-						ui.Column(c).
-							Key("grp-member-card-"+d.Key).
-							FillWidth().
-							Padding(12).
-							Gap(8).
-							Radius(10).
-							Background(pal.CanvasBg).
-							Border(1, pal.Border).
-							Children(func() {
-								// Card Header: Name + Machine badge + Offline badge + Delete
-								ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-									ui.Text(c, d.Name).FontSize(12.5).FontWeight(700).TextColor(pal.Ink).SingleLine().Ellipsis("…")
-									ui.Box(c).Padding(1, 6).Radius(5).Background(pal.CardBg).Border(1, pal.Border).Shrink(0).Children(func() {
-										ui.Text(c, groupMachineLabel(d.MachineID)).FontSize(10).TextColor(pal.Muted).SingleLine()
-									})
-									if !hasAg {
-										statusPill(c, pal, "离线", pal.Muted, pal.WellBg, false)
-									}
-									ui.Box(c).Grow(1)
-									delBtn := ui.ButtonBase(c).
-										Key("grp-member-del-"+d.Key).
-										Size(24, 24).
-										Radius(6).
-										Center().
-										Cursor(ui.CursorPointer).
-										Label("移除 " + d.Alias).
-										Tooltip("移除该成员").
-										Disabled(busy)
-									if delBtn.Hovered() {
-										delBtn.Background(pal.RedSoft)
-									}
-									delBtn.Children(func() { svgIcon(c, "trash", 13, pal.Red) })
-									if delBtn.Clicked() {
-										removeIdx = i
-									}
-								})
-
-								// Row 1: Alias + Role prompt
-								ui.Row(c).FillWidth().Gap(8).Children(func() {
-									ui.Box(c).Grow(1).MinWidth(0).Children(func() {
-										braunTextField(c, pal, fmt.Sprintf("grp-m-alias-%d-%s", p.groupCreateEpoch, d.Key), "群内别名 *", "用于 @ 成员", &d.Alias, false)
-									})
-									ui.Box(c).Grow(1).MinWidth(0).Children(func() {
-										braunTextField(c, pal, fmt.Sprintf("grp-m-role-%d-%s", p.groupCreateEpoch, d.Key), "角色职责（可选）", "例如：架构审查 / 测试把关", &d.Role, false)
-									})
-								})
-
-								// Row 2: Optional fork from existing session (Codex / Hermes)
-								if forkSupported || d.SourceSessionID != "" {
-									srcOpts := []groupSelectOption{{Value: "", Label: "新建独立会话"}}
-									hasCurSrc := d.SourceSessionID == ""
-									for _, s := range candidates {
-										if strings.TrimSpace(s.Workspace) == "" {
-											continue
-										}
-										stitle := strings.TrimSpace(s.Title)
-										if stitle == "" {
-											stitle = s.ID
-										}
-										if s.ID == d.SourceSessionID {
-											hasCurSrc = true
-										}
-										srcOpts = append(srcOpts, groupSelectOption{Value: s.ID, Label: stitle + " · " + s.Workspace})
-									}
-									if !hasCurSrc {
-										srcOpts = append(srcOpts, groupSelectOption{Value: d.SourceSessionID, Label: d.SourceSessionID})
-									}
-									if nextSrc, ch := renderGroupSelect(
-										c, pal,
-										fmt.Sprintf("grp-m-fork-%d-%s", p.groupCreateEpoch, d.Key),
-										"从已有会话分叉（可选）",
-										d.SourceSessionID,
-										"新建独立会话",
-										srcOpts,
-										busy || d.Locked,
-									); ch {
-										d.SourceSessionID = nextSrc
-										for _, s := range candidates {
-											if s.ID == nextSrc && strings.TrimSpace(s.Workspace) != "" {
-												d.Workspace = strings.TrimSpace(s.Workspace)
-												break
+									if !allImported && len(p.groupCreateDrafts) < 16 {
+										impAll := keycapBtn(pal, "grp-import-all-bots", "plus", "全部导入", "导入全部 Bot 工作室成员", busy)
+										impAll.OnClick(func() {
+											if busy {
+												return
 											}
-										}
-									}
-								}
-
-								// Row 3: Workspace input + quick-pick selector
-								wsDisabled := busy || d.Locked || d.SourceSessionID != ""
-								ui.Row(c).FillWidth().Gap(8).AlignItems(ui.End).Children(func() {
-									ui.Box(c).Grow(2).MinWidth(0).Children(func() {
-										if wsDisabled {
-											ui.Column(c).FillWidth().Gap(3).Children(func() {
-												ui.Text(c, "工作路径").FontSize(11).FontWeight(600).TextColor(pal.Muted)
-												dispWS := d.Workspace
-												if dispWS == "" {
-													dispWS = "继承来源/默认工作区"
+											for _, b := range studioBots {
+												found := false
+												for _, d := range p.groupCreateDrafts {
+													if d.SourceBotID == b.ID {
+														found = true
+														break
+													}
 												}
-												ui.Box(c).FillWidth().Padding(6, 9).Radius(7).Background(pal.WellBg).Border(1, pal.Border).Opacity(0.75).Children(func() {
-													ui.Text(c, dispWS).Font("monospace").FontSize(11).TextColor(pal.Muted).SingleLine().Ellipsis("…")
-												})
-											})
-										} else {
-											braunTextField(c, pal, fmt.Sprintf("grp-m-ws-%d-%s", p.groupCreateEpoch, d.Key), "工作路径", "输入或右侧快速选择工作路径", &d.Workspace, false)
-										}
-									})
-									if !wsDisabled && len(wsOpts) > 1 {
-										ui.Box(c).Width(150).Shrink(0).Children(func() {
-											if pickedWS, ch := renderGroupSelect(
-												c, pal,
-												fmt.Sprintf("grp-m-wspick-%d-%s", p.groupCreateEpoch, d.Key),
-												"快速选择",
-												"",
-												"已有工作区…",
-												wsOpts,
-												busy,
-											); ch && pickedWS != "" {
-												d.Workspace = pickedWS
+												if !found && len(p.groupCreateDrafts) < 16 {
+													p.toggleGroupStudioBot(b, agentsMap)
+												}
 											}
 										})
 									}
 								})
-
-								if d.Locked {
-									ui.Text(c, "已有会话的成员不能更换工作区或分叉来源；需要变更时请移除后重新添加。").FontSize(10.5).TextColor(pal.Muted).Wrap()
-								}
-								if opt != nil && opt.Error != "" {
-									ui.Text(c, opt.Error).FontSize(10.5).TextColor(pal.Red).Wrap()
-								}
-
-								// Row 4: Model / Thinking Effort / Approval Policy (3-column parity with CreateBotGroupDialog.tsx)
-								ui.Row(c).FillWidth().Gap(8).Children(func() {
-									if nextModel, ch := renderGroupSelect(
-										c, pal,
-										fmt.Sprintf("grp-m-model-%d-%s", p.groupCreateEpoch, d.Key),
-										"模型",
-										d.ModelKey,
-										modelPlaceholder,
-										modelOpts,
-										busy,
-									); ch {
-										d.ModelKey = nextModel
-									}
-
-									effVal := d.Effort
-									effPlaceholder := "运行时默认"
-									if agyMember {
-										effVal = ""
-										effPlaceholder = "随模型档位"
-									}
-									if nextEff, ch := renderGroupSelect(
-										c, pal,
-										fmt.Sprintf("grp-m-effort-%d-%s", p.groupCreateEpoch, d.Key),
-										"思考强度",
-										effVal,
-										effPlaceholder,
-										groupReasoningEfforts,
-										busy || agyMember,
-									); ch {
-										d.Effort = nextEff
-									}
-
-									if nextApp, ch := renderGroupSelect(
-										c, pal,
-										fmt.Sprintf("grp-m-approval-%d-%s", p.groupCreateEpoch, d.Key),
-										"审批模式",
-										d.Approval,
-										"每次询问",
-										approvalOpts,
-										busy,
-									); ch {
-										d.Approval = nextApp
+								ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Wrap(true)).Children(func() {
+									for _, bot := range studioBots {
+										bot := bot
+										imported := false
+										for _, d := range p.groupCreateDrafts {
+											if d.SourceBotID == bot.ID {
+												imported = true
+												break
+											}
+										}
+										lbl := bot.Name
+										if bot.Slug != "" {
+											lbl += " @" + bot.Slug
+										}
+										braunTogglePill(pal, "grp-bot-import-"+bot.ID, lbl, imported, func() {
+											if !busy {
+												p.toggleGroupStudioBot(bot, agentsMap)
+											}
+										})
 									}
 								})
 							})
-					}
-					if removeIdx >= 0 {
-						p.groupCreateDrafts = append(p.groupCreateDrafts[:removeIdx], p.groupCreateDrafts[removeIdx+1:]...)
-						p.groupCreateError = ""
-					}
+						}
+
+						// 3. Add Agent picker (supports adding same Agent multiple times with unique aliases)
+						ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+							hdr := "添加 Agent"
+							if len(studioBots) > 0 {
+								hdr = "手动添加 Agent"
+							}
+							ui.Text(hdr).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(pal.Ink))
+							if len(readyAgents) == 0 {
+								ui.Text("没有可用的就绪 Agent").Style(style.FontSize(11.5), style.TextColor(pal.Muted))
+							} else {
+								ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Wrap(true)).Children(func() {
+									for _, ag := range readyAgents {
+										ag := ag
+										agName := strings.TrimSpace(ag.Name)
+										if agName == "" {
+											agName = ag.ID
+										}
+										btnAttrs := []style.Attr{
+											style.Height(28),
+											style.Padding(0, 10),
+											style.Gap(5),
+											style.Radius(8),
+											style.Background(pal.WellBg),
+											style.BorderWidth(1),
+											style.BorderColor(pal.Border),
+											style.Align(style.Center),
+											style.Cursor(style.CursorPointer),
+											style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)),
+										}
+										btn := ui.ButtonBase().
+											Key("grp-add-agent-" + ag.ID).
+											Style(btnAttrs...).
+											Label("添加 " + agName).
+											Disabled(busy || len(p.groupCreateDrafts) >= 16)
+										btn.Children(func() {
+											svgIcon("plus", 12, pal.Orange)
+											ui.Text(agName).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Ink), style.SingleLine(true))
+											ui.Box().Style(style.Padding(1, 5), style.Radius(4), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border)).Children(func() {
+												ui.Text(groupMachineLabel(ag.ConnectionID)).Style(style.FontSize(9.5), style.TextColor(pal.Muted), style.SingleLine(true))
+											})
+										})
+										btn.OnClick(func() {
+											p.addGroupAgentMember(ag)
+										})
+									}
+								})
+							}
+						})
+
+						// 4. Configured Members List with Alias / Role / Fork / Workspace / Model / Effort / Approval
+						ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+							ui.Textf("群成员 (%d/16)", len(p.groupCreateDrafts)).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(pal.Ink))
+							if len(p.groupCreateDrafts) == 0 {
+								ui.Box().Style(style.Width(style.Fill), style.Padding(14), style.Radius(9), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border)).Children(func() {
+									ui.Text("点击上方「+」添加至少一位群成员，每位成员可独立配置别名、工作路径、模型、思考强度与审批模式。").
+										Style(style.FontSize(11.5), style.TextColor(pal.Muted))
+								})
+							}
+							for i := range p.groupCreateDrafts {
+								d := &p.groupCreateDrafts[i]
+								memberKey := d.Key
+								epoch := p.groupCreateEpoch
+								ag, hasAg := agentsMap[d.AgentID]
+								agyMember := isGroupAntigravityKind(ag.Kind)
+								forkSupported := ag.Kind == "codex" || ag.Kind == "hermes"
+								opt := optsCopy[d.AgentID]
+
+								// Candidate sessions on same machine
+								var candidates []api.Session
+								if opt != nil {
+									for _, s := range opt.Sessions {
+										sc := strings.TrimSpace(s.ConnectionID)
+										if sc == "" {
+											sc = "local"
+										}
+										if sc == d.MachineID || (d.MachineID == "" && sc == "local") {
+											candidates = append(candidates, s)
+										}
+									}
+								}
+
+								// Build workspace quick-pick options from sessions + projects
+								wsSeen := map[string]bool{}
+								wsOpts := []groupSelectOption{{Value: "", Label: "手动输入工作路径"}}
+								for _, s := range candidates {
+									ws := strings.TrimSpace(s.Workspace)
+									if ws != "" && !wsSeen[ws] {
+										wsSeen[ws] = true
+										wsOpts = append(wsOpts, groupSelectOption{Value: ws, Label: ws})
+									}
+								}
+								for _, pr := range projectList {
+									pc := strings.TrimSpace(pr.ConnectionID)
+									if pc == "" {
+										pc = "local"
+									}
+									ws := strings.TrimSpace(pr.Workspace)
+									if (pc == d.MachineID || (d.MachineID == "" && pc == "local")) && ws != "" && !wsSeen[ws] {
+										wsSeen[ws] = true
+										wsOpts = append(wsOpts, groupSelectOption{Value: ws, Label: ws})
+									}
+								}
+
+								// Build model dropdown options
+								modelOpts := []groupSelectOption{{Value: "", Label: "运行时默认"}}
+								hasCurrentModel := d.ModelKey == ""
+								if opt != nil {
+									for _, mc := range opt.Models {
+										mk := encodeModelKey(mc.Provider, mc.Model)
+										if mk == "" {
+											continue
+										}
+										lbl := strings.TrimSpace(mc.Label)
+										if lbl == "" {
+											lbl = mc.Provider + " / " + mc.Model
+										}
+										if mk == d.ModelKey {
+											hasCurrentModel = true
+										}
+										modelOpts = append(modelOpts, groupSelectOption{Value: mk, Label: lbl})
+									}
+								}
+								if !hasCurrentModel {
+									mp, mn := decodeModelKey(d.ModelKey)
+									lbl := d.ModelKey
+									if mp != "" && mn != "" {
+										lbl = mp + " / " + mn
+									}
+									modelOpts = append([]groupSelectOption{{Value: d.ModelKey, Label: lbl}}, modelOpts...)
+								}
+								modelPlaceholder := "运行时默认"
+								if opt != nil && opt.Loading && len(modelOpts) == 1 {
+									modelPlaceholder = "正在加载模型…"
+								}
+
+								// Approval options (Antigravity supports manual + full_access only, 1:1 CreateBotGroupDialog.tsx)
+								var approvalOpts []groupSelectOption
+								if agyMember {
+									approvalOpts = []groupSelectOption{
+										{Value: "manual", Label: "每次询问"},
+										{Value: "full_access", Label: "完全访问"},
+									}
+									if d.Approval == "auto" {
+										d.Approval = "manual"
+									}
+								} else {
+									approvalOpts = []groupSelectOption{
+										{Value: "manual", Label: "每次询问"},
+										{Value: "auto", Label: "自动审批"},
+										{Value: "full_access", Label: "完全访问"},
+									}
+								}
+								if d.Approval == "" {
+									d.Approval = "manual"
+								}
+
+								wsFieldKey := fmt.Sprintf("grp-m-ws-%d-%s", epoch, memberKey)
+								aliasKey := fmt.Sprintf("grp-m-alias-%d-%s", epoch, memberKey)
+								roleKey := fmt.Sprintf("grp-m-role-%d-%s", epoch, memberKey)
+
+								ui.Column().
+									Key("grp-member-card-"+memberKey).
+									Style(style.Width(style.Fill), style.Padding(12), style.Gap(8), style.Radius(10), style.Background(pal.CanvasBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
+									Children(func() {
+										// Card Header: Name + Machine badge + Offline badge + Delete
+										ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+											ui.Text(d.Name).Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"))
+											ui.Box().Style(style.Padding(1, 6), style.Radius(5), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.NoShrink(true)).Children(func() {
+												ui.Text(groupMachineLabel(d.MachineID)).Style(style.FontSize(10), style.TextColor(pal.Muted), style.SingleLine(true))
+											})
+											if !hasAg {
+												statusPill(pal, "离线", pal.Muted, pal.WellBg, false)
+											}
+											ui.Box().Style(style.Grow(1))
+											delBtn := ui.ButtonBase().
+												Key("grp-member-del-"+memberKey).
+												Style(
+													style.Width(24),
+													style.Height(24),
+													style.Radius(6),
+													style.Align(style.Center),
+													style.Justify(style.Center),
+													style.Cursor(style.CursorPointer),
+													style.Hover(style.Background(pal.RedSoft)),
+												).
+												Label("移除 " + d.Alias).
+												Tooltip("移除该成员").
+												Disabled(busy)
+											delBtn.Children(func() { svgIcon("trash", 13, pal.Red) })
+											delBtn.OnClick(func() {
+												if busy {
+													return
+												}
+												for idx := range p.groupCreateDrafts {
+													if p.groupCreateDrafts[idx].Key == memberKey {
+														p.groupCreateDrafts = append(p.groupCreateDrafts[:idx], p.groupCreateDrafts[idx+1:]...)
+														p.groupCreateError = ""
+														p.bump()
+														break
+													}
+												}
+											})
+										})
+
+										// Row 1: Alias + Role prompt
+										aliasSig := p.strSig(aliasKey, &d.Alias)
+										roleSig := p.strSig(roleKey, &d.Role)
+										ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+											ui.Box().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+												braunTextFieldSig(pal, aliasKey, "群内别名 *", "用于 @ 成员", aliasSig, false, func(v string) {
+													if m := p.findGroupMemberDraft(memberKey); m != nil {
+														m.Alias = v
+													}
+												})
+											})
+											ui.Box().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+												braunTextFieldSig(pal, roleKey, "角色职责（可选）", "例如：架构审查 / 测试把关", roleSig, false, func(v string) {
+													if m := p.findGroupMemberDraft(memberKey); m != nil {
+														m.Role = v
+													}
+												})
+											})
+										})
+
+										// Row 2: Optional fork from existing session (Codex / Hermes)
+										if forkSupported || d.SourceSessionID != "" {
+											srcOpts := []groupSelectOption{{Value: "", Label: "新建独立会话"}}
+											hasCurSrc := d.SourceSessionID == ""
+											for _, s := range candidates {
+												if strings.TrimSpace(s.Workspace) == "" {
+													continue
+												}
+												stitle := strings.TrimSpace(s.Title)
+												if stitle == "" {
+													stitle = s.ID
+												}
+												if s.ID == d.SourceSessionID {
+													hasCurSrc = true
+												}
+												srcOpts = append(srcOpts, groupSelectOption{Value: s.ID, Label: stitle + " · " + s.Workspace})
+											}
+											if !hasCurSrc {
+												srcOpts = append(srcOpts, groupSelectOption{Value: d.SourceSessionID, Label: d.SourceSessionID})
+											}
+											candsCopy := append([]api.Session(nil), candidates...)
+											renderGroupSelect(
+												pal,
+												fmt.Sprintf("grp-m-fork-%d-%s", epoch, memberKey),
+												"从已有会话分叉（可选）",
+												d.SourceSessionID,
+												"新建独立会话",
+												srcOpts,
+												busy || d.Locked,
+												func(nextSrc string) {
+													m := p.findGroupMemberDraft(memberKey)
+													if m == nil {
+														return
+													}
+													m.SourceSessionID = nextSrc
+													for _, s := range candsCopy {
+														if s.ID == nextSrc && strings.TrimSpace(s.Workspace) != "" {
+															p.setStrField(wsFieldKey, &m.Workspace, strings.TrimSpace(s.Workspace))
+															break
+														}
+													}
+													p.bump()
+												},
+											)
+										}
+
+										// Row 3: Workspace input + quick-pick selector
+										wsDisabled := busy || d.Locked || d.SourceSessionID != ""
+										ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.End)).Children(func() {
+											ui.Box().Style(style.Grow(2), style.MinWidth(0)).Children(func() {
+												if wsDisabled {
+													ui.Column().Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
+														ui.Text("工作路径").Style(style.FontSize(11), style.FontWeight(600), style.TextColor(pal.Muted))
+														dispWS := d.Workspace
+														if dispWS == "" {
+															dispWS = "继承来源/默认工作区"
+														}
+														ui.Box().Style(style.Width(style.Fill), style.Padding(6, 9), style.Radius(7), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Opacity(0.75)).Children(func() {
+															ui.Text(dispWS).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
+														})
+													})
+												} else {
+													wsSig := p.strSig(wsFieldKey, &d.Workspace)
+													braunTextFieldSig(pal, wsFieldKey, "工作路径", "输入或右侧快速选择工作路径", wsSig, false, func(v string) {
+														if m := p.findGroupMemberDraft(memberKey); m != nil {
+															m.Workspace = v
+														}
+													})
+												}
+											})
+											if !wsDisabled && len(wsOpts) > 1 {
+												ui.Box().Style(style.Width(150), style.NoShrink(true)).Children(func() {
+													renderGroupSelect(
+														pal,
+														fmt.Sprintf("grp-m-wspick-%d-%s", epoch, memberKey),
+														"快速选择",
+														"",
+														"已有工作区…",
+														wsOpts,
+														busy,
+														func(pickedWS string) {
+															if pickedWS == "" {
+																return
+															}
+															if m := p.findGroupMemberDraft(memberKey); m != nil {
+																p.setStrField(wsFieldKey, &m.Workspace, pickedWS)
+																p.bump()
+															}
+														},
+													)
+												})
+											}
+										})
+
+										if d.Locked {
+											ui.Text("已有会话的成员不能更换工作区或分叉来源；需要变更时请移除后重新添加。").Style(style.FontSize(10.5), style.TextColor(pal.Muted))
+										}
+										if opt != nil && opt.Error != "" {
+											ui.Text(opt.Error).Style(style.FontSize(10.5), style.TextColor(pal.Red))
+										}
+
+										// Row 4: Model / Thinking Effort / Approval Policy (3-column parity with CreateBotGroupDialog.tsx)
+										ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+											renderGroupSelect(
+												pal,
+												fmt.Sprintf("grp-m-model-%d-%s", epoch, memberKey),
+												"模型",
+												d.ModelKey,
+												modelPlaceholder,
+												modelOpts,
+												busy,
+												func(nextModel string) {
+													if m := p.findGroupMemberDraft(memberKey); m != nil {
+														m.ModelKey = nextModel
+														p.bump()
+													}
+												},
+											)
+
+											effVal := d.Effort
+											effPlaceholder := "运行时默认"
+											if agyMember {
+												effVal = ""
+												effPlaceholder = "随模型档位"
+											}
+											renderGroupSelect(
+												pal,
+												fmt.Sprintf("grp-m-effort-%d-%s", epoch, memberKey),
+												"思考强度",
+												effVal,
+												effPlaceholder,
+												groupReasoningEfforts,
+												busy || agyMember,
+												func(nextEff string) {
+													if m := p.findGroupMemberDraft(memberKey); m != nil {
+														m.Effort = nextEff
+														p.bump()
+													}
+												},
+											)
+
+											renderGroupSelect(
+												pal,
+												fmt.Sprintf("grp-m-approval-%d-%s", epoch, memberKey),
+												"审批模式",
+												d.Approval,
+												"每次询问",
+												approvalOpts,
+												busy,
+												func(nextApp string) {
+													if m := p.findGroupMemberDraft(memberKey); m != nil {
+														m.Approval = nextApp
+														p.bump()
+													}
+												},
+											)
+										})
+									})
+							}
+						})
+
+						if p.groupCreateError != "" {
+							renderErrorBanner(pal, p.groupCreateError)
+						}
+					})
 				})
 
-				if p.groupCreateError != "" {
-					renderErrorBanner(c, pal, p.groupCreateError)
+				// Footer
+				submitText := "创建群聊"
+				if isEdit {
+					submitText = "保存设置"
 				}
+				if busy {
+					submitText = "保存中…"
+				}
+				draftCount := len(p.groupCreateDrafts)
+				ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(8), style.NoShrink(true)).Children(func() {
+					cancelBtn := keycapBtn(pal, "grp-create-cancel", "", "取消", "取消", busy)
+					cancelBtn.OnClick(func() {
+						if !busy {
+							p.setGroupCreateOpen(false)
+						}
+					})
+					ui.Dynamic(func() {
+						canSubmit := !busy && strings.TrimSpace(nameSig.Get()) != "" && draftCount > 0
+						submitBtn := primaryBtn(pal, "grp-create-submit", "check", submitText, !canSubmit)
+						submitBtn.OnClick(func() {
+							if canSubmit {
+								p.submitCreateOrUpdateGroup(agentsMap)
+							}
+						})
+					})
+				})
 			})
-		})
-
-		// Footer
-		submitText := "创建群聊"
-		if isEdit {
-			submitText = "保存设置"
-		}
-		if busy {
-			submitText = "保存中…"
-		}
-		canSubmit := !busy && strings.TrimSpace(p.groupCreateName) != "" && len(p.groupCreateDrafts) > 0
-		ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Shrink(0).Children(func() {
-			cancelBtn := keycapBtn(c, pal, "grp-create-cancel", "", "取消", "取消", busy)
-			if cancelBtn.Clicked() && !busy {
-				p.groupCreateOpen = false
-			}
-			submitBtn := primaryBtn(c, pal, "grp-create-submit", "check", submitText, !canSubmit)
-			if submitBtn.Clicked() && canSubmit {
-				p.submitCreateOrUpdateGroup(agentsMap)
-			}
 		})
 	})
 }
@@ -1139,6 +1277,7 @@ func (p *Page) submitCreateOrUpdateGroup(agentsMap map[string]api.Agent) {
 		low := strings.ToLower(alias)
 		if alias == "" || hasAliasInvalidChars(alias) || low == "all" || low == "所有人" || seenAlias[low] {
 			p.groupCreateError = "请为每个成员设置不重复的别名，别名不能包含空格、@ 或保留词（all/所有人）。"
+			p.bump()
 			return
 		}
 		seenAlias[low] = true
@@ -1149,7 +1288,7 @@ func (p *Page) submitCreateOrUpdateGroup(agentsMap map[string]api.Agent) {
 	draftsCopy := append([]groupMemberDraft(nil), p.groupCreateDrafts...)
 
 	if p.client == nil {
-		p.groupCreateOpen = false
+		p.setGroupCreateOpen(false)
 		return
 	}
 	p.groupCreateError = ""
@@ -1157,7 +1296,7 @@ func (p *Page) submitCreateOrUpdateGroup(agentsMap map[string]api.Agent) {
 	p.groupCreateBusy = true
 	p.groupActionBusy = "create"
 	p.mu.Unlock()
-	p.invalidate()
+	p.bump()
 
 	go func() {
 		ctx, cancel := apiCtx()
@@ -1178,7 +1317,7 @@ func (p *Page) submitCreateOrUpdateGroup(agentsMap map[string]api.Agent) {
 					p.groupActionBusy = ""
 					p.groupCreateAsyncErr = "分叉会话失败：" + fErr.Error()
 					p.mu.Unlock()
-					p.invalidate()
+					p.notify()
 					return
 				}
 				forkID = res.ID
@@ -1270,6 +1409,6 @@ func (p *Page) submitCreateOrUpdateGroup(agentsMap map[string]api.Agent) {
 			p.pushToast(verb+saved.Name, state.ToastSuccess)
 			p.loadGroupDetailAsync(saved.ID, true)
 		}
-		p.invalidate()
+		p.notify()
 	}()
 }

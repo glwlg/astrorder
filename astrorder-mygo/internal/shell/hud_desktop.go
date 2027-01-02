@@ -37,6 +37,38 @@ func (p *hudPlatform) isVisible() bool {
 	return win != nil && win.IsVisible()
 }
 
+func clampHUDPosition(workArea mygo.Rectangle, panelW, panelH int) (int, int, bool) {
+	if workArea.Width <= 0 || workArea.Height <= 0 {
+		return 0, 0, false
+	}
+	x := workArea.X + (workArea.Width-panelW)/2
+	y := workArea.Y + (workArea.Height-panelH)/4
+	const margin = 12
+	minX := workArea.X + margin
+	maxX := workArea.X + workArea.Width - panelW - margin
+	if maxX < minX {
+		minX = workArea.X
+		maxX = workArea.X
+	}
+	minY := workArea.Y + margin
+	maxY := workArea.Y + workArea.Height - panelH - margin
+	if maxY < minY {
+		minY = workArea.Y
+		maxY = workArea.Y
+	}
+	if x < minX {
+		x = minX
+	} else if x > maxX {
+		x = maxX
+	}
+	if y < minY {
+		y = minY
+	} else if y > maxY {
+		y = maxY
+	}
+	return x, y, true
+}
+
 func (p *hudPlatform) show() {
 	if !p.supported() {
 		return
@@ -83,9 +115,7 @@ func (p *hudPlatform) show() {
 		}
 
 		d := mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint())
-		if d.WorkArea.Width > 0 && d.WorkArea.Height > 0 {
-			x := d.WorkArea.X + (d.WorkArea.Width-hudPanelWidth)/2
-			y := d.WorkArea.Y + (d.WorkArea.Height-hudPanelHeight)/4
+		if x, y, ok := clampHUDPosition(d.WorkArea, hudPanelWidth, hudPanelHeight); ok {
 			win.SetPosition(x, y)
 		}
 		if win.IsMinimized() {
@@ -94,6 +124,28 @@ func (p *hudPlatform) show() {
 		win.Show()
 		win.Focus()
 		win.Invalidate()
+	})
+}
+
+func (p *hudPlatform) reclamp() {
+	if !p.supported() {
+		return
+	}
+	mygo.RunOnMain(func() {
+		p.mu.Lock()
+		win := p.win
+		p.mu.Unlock()
+		if win == nil || win.IsDestroyed() || !win.IsVisible() {
+			return
+		}
+		curX, curY := win.Position()
+		d := mygo.Screen.DisplayNearestPoint(mygo.Point{X: curX, Y: curY})
+		if d.WorkArea.Width <= 0 || d.WorkArea.Height <= 0 {
+			d = mygo.Screen.PrimaryDisplay()
+		}
+		if x, y, ok := clampHUDPosition(d.WorkArea, hudPanelWidth, hudPanelHeight); ok {
+			win.SetPosition(x, y)
+		}
 	})
 }
 

@@ -18,8 +18,10 @@ import (
 	"net/url"
 	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/theme"
@@ -99,25 +101,70 @@ func RedactURLForDisplay(rawURL string) string {
 	return parsed.String()
 }
 
-// OpenExternal opens targetURL in the user's system browser via mygo.Shell.OpenExternal.
+type uiRevSub struct {
+	ctx *ui.Context
+	rev *ui.Signal[uint64]
+}
+
+// uiSubHub fans out cross-goroutine state mutations to mounted MyGo 1.0 views
+// via c.Post so signal writes always occur safely on the UI thread.
+type uiSubHub struct {
+	mu     sync.Mutex
+	nextID uint64
+	subs   map[uint64]uiRevSub
+}
+
+func (h *uiSubHub) subscribe(c *ui.Context, rev *ui.Signal[uint64]) func() {
+	if h == nil || c == nil || rev == nil {
+		return func() {}
+	}
+	h.mu.Lock()
+	if h.subs == nil {
+		h.subs = make(map[uint64]uiRevSub)
+	}
+	h.nextID++
+	id := h.nextID
+	h.subs[id] = uiRevSub{ctx: c, rev: rev}
+	h.mu.Unlock()
+	return func() {
+		h.mu.Lock()
+		delete(h.subs, id)
+		h.mu.Unlock()
+	}
+}
+
+func (h *uiSubHub) notify() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	if len(h.subs) == 0 {
+		h.mu.Unlock()
+		return
+	}
+	list := make([]uiRevSub, 0, len(h.subs))
+	for _, sub := range h.subs {
+		list = append(list, sub)
+	}
+	h.mu.Unlock()
+	for _, sub := range list {
+		sub := sub
+		sub.ctx.Post(func() {
+			sub.rev.Update(func(v uint64) uint64 { return v + 1 })
+		})
+	}
+}
+
+// OpenExternal opens targetURL in the user's system browser via mygo.Shell.OpenExternal
+// (or synchronously via window.open with popup-blocker detection in browser WASM builds).
 // In headless ui.NewTester environments where mygo.App is not started, it falls back
-// gracefully to svc.OpenURL without blocking or panicking.
-func OpenExternal(targetURL string, svc ui.Services) (err error) {
+// gracefully to c.OpenURL without blocking or panicking.
+func OpenExternal(targetURL string, c *ui.Context) (err error) {
 	targetURL = strings.TrimSpace(targetURL)
 	if targetURL == "" {
 		return ErrEmptyURL
 	}
-	if !mygo.App.IsReady() {
-		svc.OpenURL(targetURL)
-		return nil
-	}
-	defer func() {
-		if r := recover(); r != nil {
-			svc.OpenURL(targetURL)
-			err = nil
-		}
-	}()
-	return mygo.Shell.OpenExternal(targetURL)
+	return openExternalPlatform(targetURL, c)
 }
 
 // OpenPath opens localPath in the OS default application via mygo.Shell.OpenPath.
@@ -165,12 +212,12 @@ func defaultFallbackSubtitle() string {
 // RenderFallbackCard draws a crisp Braun ET66 fallback card with metadata, status
 // explanation, "在浏览器中打开" (mygo.Shell.OpenExternal), and "用系统默认应用打开"
 // (mygo.Shell.OpenPath) actions.
-func RenderFallbackCard(c *ui.Context, opts FallbackOptions) {
+func RenderFallbackCard(opts FallbackOptions) {
+	c := ui.Current()
 	if c == nil {
 		return
 	}
 	pal := theme.For(opts.Dark)
-	svc := c.Services()
 
 	title := strings.TrimSpace(opts.Title)
 	if title == "" {
@@ -196,99 +243,66 @@ func RenderFallbackCard(c *ui.Context, opts FallbackOptions) {
 
 	openURL := opts.OnOpenURL
 	if openURL == nil {
-		openURL = func(u string) { _ = OpenExternal(u, svc) }
+		openURL = func(u string) { _ = OpenExternal(u, c) }
 	}
 	openPath := opts.OnOpenPath
 	if openPath == nil {
 		openPath = func(p string) { _ = OpenPath(p) }
 	}
 
-	ui.Column(c).
+	ui.Column().
 		Key("bridge-fallback-canvas").
-		Fill().
-		Center().
-		Padding(24).
-		Background(pal.CanvasBg).
+		Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(24), s.Background(pal.CanvasBg)).
 		Children(func() {
-			ui.Column(c).
+			ui.Column().
 				Key("bridge-fallback-card").
-				FillWidth().
-				MaxWidth(540).
-				Padding(22).
-				Gap(14).
-				Radius(12).
-				Background(pal.CardBg).
-				Border(1, pal.Border).
+				Style(s.Width(s.Fill), s.MaxWidth(540), s.Padding(22), s.Gap(14), s.Radius(12), s.Background(pal.CardBg), s.BorderWidth(1), s.BorderColor(pal.Border)).
 				Children(func() {
 					// Header row: icon badge + title + mode pill.
-					ui.Row(c).
-						FillWidth().
-						Gap(10).
-						AlignItems(ui.Center).
+					ui.Row().
+						Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).
 						Children(func() {
-							ui.Box(c).
-								Size(34, 34).
-								Radius(9).
-								Background(pal.OrangeSoft).
-								Center().
-								Shrink(0).
+							ui.Box().
+								Style(s.Width(34), s.Height(34), s.Radius(9), s.Background(pal.OrangeSoft), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).
 								Children(func() {
 									if svg := theme.Icon(iconName); svg != nil {
-										ui.Icon(c, svg).FontSize(17).TextColor(pal.Orange)
+										ui.Icon(svg).Style(s.FontSize(17), s.TextColor(pal.Orange))
 									}
 								})
 
-							ui.Column(c).
-								Grow(1).
-								MinWidth(0).
-								Gap(2).
+							ui.Column().
+								Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).
 								Children(func() {
-									ui.Text(c, title).
-										FontSize(15.5).
-										Bold().
-										TextColor(pal.Ink).
-										SingleLine().
-										Ellipsis("…")
-									ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-										theme.StatusDot(c, pal.Amber, 6)
-										ui.Text(c, modeBadge).
-											FontSize(11.5).
-											TextColor(pal.Muted).
-											NoWrap()
+									ui.Text(title).
+										Style(s.FontSize(15.5), s.FontWeight(s.Bold), s.TextColor(pal.Ink), s.SingleLine(true), s.Ellipsis("…"))
+									ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+										theme.StatusDot(pal.Amber, 6)
+										ui.Text(modeBadge).
+											Style(s.FontSize(11.5), s.TextColor(pal.Muted), s.NoWrap(true))
 									})
 								})
 						})
 
 					// Explanation text.
-					ui.Text(c, subtitle).
-						FontSize(13).
-						LineHeight(1.55).
-						TextColor(pal.Muted)
+					ui.Text(subtitle).
+						Style(s.FontSize(13), s.LineHeight(1.55), s.TextColor(pal.Muted))
 
 					// Optional metadata chips.
 					if len(opts.MetaPills) > 0 {
-						ui.Row(c).
-							FillWidth().
-							Wrap().
-							Gap(6).
+						ui.Row().
+							Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).
 							Children(func() {
 								for i, pill := range opts.MetaPills {
 									if strings.TrimSpace(pill.Value) == "" {
 										continue
 									}
-									ui.Row(c.Key(fmt.Sprintf("meta-pill-%d", i))).
-										Height(24).
-										Padding(0, 8).
-										Gap(5).
-										AlignItems(ui.Center).
-										Radius(6).
-										Background(pal.WellBg).
-										Border(1, pal.Border).
+									ui.Row().Key(fmt.Sprintf("meta-pill-%d", i)).
+										Style(s.Height(24), s.Padding(0, 8), s.Gap(5), s.Align(s.Center), s.Radius(6), s.Background(pal.WellBg), s.BorderWidth(1), s.BorderColor(pal.Border)).
 										Children(func() {
 											if pill.Label != "" {
-												ui.Text(c, pill.Label).FontSize(11).TextColor(pal.Subtle).NoWrap()
+												ui.Text(pill.Label).Style(s.FontSize(11), s.TextColor(pal.Subtle), s.NoWrap(true))
 											}
-											ui.Text(c, pill.Value).Font("monospace").FontSize(11).TextColor(pal.Ink).NoWrap()
+											ui.Text(pill.Value).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(pal.Ink), s.NoWrap(true))
 										})
 								}
 							})
@@ -296,35 +310,22 @@ func RenderFallbackCard(c *ui.Context, opts FallbackOptions) {
 
 					// Target URL & LocalPath info well.
 					if displayURL != "" || localPath != "" {
-						ui.Column(c).
-							FillWidth().
-							Padding(10, 12).
-							Gap(6).
-							Radius(8).
-							Background(pal.WellBg).
-							Border(1, pal.Border).
+						ui.Column().
+							Style(s.Width(s.Fill), s.Padding(10, 12), s.Gap(6), s.Radius(8), s.Background(pal.WellBg), s.BorderWidth(1), s.BorderColor(pal.Border)).
 							Children(func() {
 								if displayURL != "" {
-									ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-										ui.Text(c, "地址").FontSize(11).TextColor(pal.Subtle).NoWrap().Shrink(0)
-										ui.Text(c, displayURL).
-											Font("monospace").
-											FontSize(11.5).
-											TextColor(pal.Muted).
-											Grow(1).
-											MinWidth(0).
+									ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+										ui.Text("地址").Style(s.FontSize(11), s.TextColor(pal.Subtle), s.NoWrap(true), s.NoShrink(true))
+										ui.Text(displayURL).
+											Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(pal.Muted), s.Grow(1), s.MinWidth(0)).
 											TruncateMiddle()
 									})
 								}
 								if localPath != "" {
-									ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-										ui.Text(c, "路径").FontSize(11).TextColor(pal.Subtle).NoWrap().Shrink(0)
-										ui.Text(c, localPath).
-											Font("monospace").
-											FontSize(11.5).
-											TextColor(pal.Muted).
-											Grow(1).
-											MinWidth(0).
+									ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+										ui.Text("路径").Style(s.FontSize(11), s.TextColor(pal.Subtle), s.NoWrap(true), s.NoShrink(true))
+										ui.Text(localPath).
+											Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(pal.Muted), s.Grow(1), s.MinWidth(0)).
 											TruncateMiddle()
 									})
 								}
@@ -333,91 +334,85 @@ func RenderFallbackCard(c *ui.Context, opts FallbackOptions) {
 
 					// Optional error / diagnostic reason banner.
 					if reason != "" {
-						ui.Row(c).
-							FillWidth().
-							Padding(8, 10).
-							Gap(8).
-							AlignItems(ui.Center).
-							Radius(8).
-							Background(pal.AmberSoft).
-							Border(1, pal.Amber).
+						ui.Row().
+							Style(s.Width(s.Fill), s.Padding(8, 10), s.Gap(8), s.Align(s.Center), s.Radius(8), s.Background(pal.AmberSoft), s.BorderWidth(1), s.BorderColor(pal.Amber)).
 							Children(func() {
 								if svg := theme.Icon("alert-triangle"); svg != nil {
-									ui.Icon(c, svg).FontSize(14).TextColor(pal.Amber).Shrink(0)
+									ui.Icon(svg).Style(s.FontSize(14), s.TextColor(pal.Amber), s.NoShrink(true))
 								}
-								ui.Text(c, reason).
-									FontSize(12).
-									LineHeight(1.45).
-									TextColor(pal.Ink).
-									Grow(1).
-									MinWidth(0)
+								ui.Text(reason).
+									Style(s.FontSize(12), s.LineHeight(1.45), s.TextColor(pal.Ink), s.Grow(1), s.MinWidth(0))
 							})
 					}
 
 					// Action buttons row.
-					ui.Row(c).
-						FillWidth().
-						Wrap().
-						Gap(8).
-						AlignItems(ui.Center).
+					ui.Row().
+						Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8), s.Align(s.Center)).
 						Children(func() {
 							browserDisabled := targetURL == ""
-							browserBtn := renderFallbackPrimaryButton(c, pal, "external-link", "在浏览器中打开", browserDisabled)
-							if !browserDisabled && browserBtn.Clicked() {
-								openURL(targetURL)
+							browserBtn := renderFallbackPrimaryButton(pal, "external-link", "在浏览器中打开", browserDisabled)
+							if !browserDisabled {
+								browserBtn.OnClick(func() {
+									openURL(targetURL)
+								})
 							}
 
 							appDisabled := localPath == "" || runtime.GOOS == "js"
-							appBtn := renderFallbackSecondaryButton(c, pal, "folder-open", "用系统默认应用打开", appDisabled)
-							if !appDisabled && appBtn.Clicked() {
-								openPath(localPath)
+							appBtn := renderFallbackSecondaryButton(pal, "folder-open", "用系统默认应用打开", appDisabled)
+							if !appDisabled {
+								appBtn.OnClick(func() {
+									openPath(localPath)
+								})
 							}
 
 							if opts.OnRetry != nil {
-								retryBtn := renderFallbackSecondaryButton(c, pal, "refresh", "重试内嵌加载", false)
-								if retryBtn.Clicked() {
+								retryBtn := renderFallbackSecondaryButton(pal, "refresh", "重试内嵌加载", false)
+								retryBtn.OnClick(func() {
 									opts.OnRetry()
-								}
+								})
 							}
 						})
 				})
 		})
 }
 
-func renderFallbackPrimaryButton(c *ui.Context, pal theme.Palette, iconName, label string, disabled bool) ui.Element {
+func renderFallbackPrimaryButton(pal theme.Palette, iconName, label string, disabled bool) ui.Element {
 	bg := pal.SubmitBg
 	fg := pal.SubmitInk
 	if disabled {
 		bg = pal.SubmitDisabled
 		fg = pal.Subtle
 	}
-	el := ui.Row(c).
-		Key("bridge-btn-"+label).
-		Height(34).
-		Padding(0, 14).
-		Gap(6).
-		AlignItems(ui.Center).
-		Radius(8).
-		Background(bg).
-		Label(label).
-		Disabled(disabled).
-		Shrink(0)
-	if !disabled {
-		el.Cursor(ui.CursorPointer)
-		if el.Hovered() {
-			el.Background(pal.Orange)
-		}
+	attrs := []s.Attr{
+		s.Height(34),
+		s.Padding(0, 14),
+		s.Gap(6),
+		s.Align(s.Center),
+		s.Radius(8),
+		s.Background(bg),
+		s.NoShrink(true),
 	}
+	if !disabled {
+		attrs = append(attrs,
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(pal.Orange)),
+		)
+	}
+	el := ui.Row().
+		Key("bridge-btn-" + label).
+		Style(attrs...).
+		Label(label).
+		Disabled(disabled)
 	el.Children(func() {
 		if svg := theme.Icon(iconName); svg != nil {
-			ui.Icon(c, svg).FontSize(14).TextColor(fg)
+			ui.Icon(svg).Style(s.FontSize(14), s.TextColor(fg))
 		}
-		ui.Text(c, label).FontSize(12.5).Bold().TextColor(fg).NoWrap()
+		ui.Text(label).Style(s.FontSize(12.5), s.FontWeight(s.Bold), s.TextColor(fg), s.NoWrap(true))
 	})
 	return el
 }
 
-func renderFallbackSecondaryButton(c *ui.Context, pal theme.Palette, iconName, label string, disabled bool) ui.Element {
+func renderFallbackSecondaryButton(pal theme.Palette, iconName, label string, disabled bool) ui.Element {
 	bg := pal.CardBg
 	fg := pal.Ink
 	border := pal.Border
@@ -425,29 +420,33 @@ func renderFallbackSecondaryButton(c *ui.Context, pal theme.Palette, iconName, l
 		bg = pal.WellBg
 		fg = pal.Subtle
 	}
-	el := ui.Row(c).
-		Key("bridge-btn-"+label).
-		Height(34).
-		Padding(0, 12).
-		Gap(6).
-		AlignItems(ui.Center).
-		Radius(8).
-		Background(bg).
-		Border(1, border).
-		Label(label).
-		Disabled(disabled).
-		Shrink(0)
-	if !disabled {
-		el.Cursor(ui.CursorPointer)
-		if el.Hovered() {
-			el.Background(pal.CardHover).Border(1, pal.BorderStrong)
-		}
+	attrs := []s.Attr{
+		s.Height(34),
+		s.Padding(0, 12),
+		s.Gap(6),
+		s.Align(s.Center),
+		s.Radius(8),
+		s.Background(bg),
+		s.BorderWidth(1),
+		s.BorderColor(border),
+		s.NoShrink(true),
 	}
+	if !disabled {
+		attrs = append(attrs,
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(pal.CardHover), s.BorderWidth(1), s.BorderColor(pal.BorderStrong)),
+		)
+	}
+	el := ui.Row().
+		Key("bridge-btn-" + label).
+		Style(attrs...).
+		Label(label).
+		Disabled(disabled)
 	el.Children(func() {
 		if svg := theme.Icon(iconName); svg != nil {
-			ui.Icon(c, svg).FontSize(14).TextColor(fg)
+			ui.Icon(svg).Style(s.FontSize(14), s.TextColor(fg))
 		}
-		ui.Text(c, label).FontSize(12.5).TextColor(fg).NoWrap()
+		ui.Text(label).Style(s.FontSize(12.5), s.TextColor(fg), s.NoWrap(true))
 	})
 	return el
 }

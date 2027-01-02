@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -53,6 +54,7 @@ func TestExtractSQLRunbookStepsPreservesSubdirsAndDocumentOrder(t *testing.T) {
 }
 
 func TestSQLRunbookSerialPipelineConfirmPersistStaleAndFailStop(t *testing.T) {
+	ui.TakeTurn(t)
 	restorePath := SetSQLFileStatusPathForTest(filepath.Join(t.TempDir(), "sql-status.json"))
 	defer restorePath()
 
@@ -171,18 +173,27 @@ func TestSQLRunbookSerialPipelineConfirmPersistStaleAndFailStop(t *testing.T) {
 		st.SetMessages("agy-1", "sess-rb-1", []api.Message{msg}, "")
 		cl := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
 		v := New(st, cl, Callbacks{})
-		tt := ui.NewTester(func(c *ui.Context) {
+		tt := ui.NewTester(func() {
+			c := ui.Current()
+			v.bindContexts(c)
 			p := theme.For(false)
 			c.SetTheme(theme.UITheme(false))
-			snap := v.snapshot()
-			parsed := parseAssistantMessageBody(msg, snap.Session)
-			ui.Scroll(c.Key("rb-test-scroll")).Fill().Background(p.CanvasBg).Children(func() {
-				ui.Column(c).WidthPercent(100).Padding(16, 20).Gap(10).Children(func() {
-					v.renderMessageLinkages(c, p, &snap, msg, parsed)
+			ui.ScrollView().Key("rb-test-scroll").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.CanvasBg)).Children(func() {
+				ui.Column().Style(style.Width(style.Percent(100)), style.Padding(16, 20), style.Gap(10)).Children(func() {
+					ui.Dynamic(func() {
+						v.linkagesRev.Track()
+						_ = v.store.ActiveSessionSig().Get()
+						_ = v.store.PluginsSig().Get()
+						_ = v.store.MessagesSig().Get()
+						snap := v.snapshot()
+						parsed := parseAssistantMessageBody(msg, snap.Session)
+						v.renderMessageLinkages(p, &snap, msg, parsed)
+					})
 				})
 			})
-			v.RenderOverlays(c)
+			v.RenderOverlays()
 		}, 1180, 900)
+		t.Cleanup(tt.Close)
 		return st, v, tt
 	}
 
@@ -304,6 +315,7 @@ func TestSQLRunbookSerialPipelineConfirmPersistStaleAndFailStop(t *testing.T) {
 }
 
 func TestSQLRunbookLazyDetailPreviewAndProdModals(t *testing.T) {
+	ui.TakeTurn(t)
 	restorePath := SetSQLFileStatusPathForTest(filepath.Join(t.TempDir(), "sql-modal-status.json"))
 	defer restorePath()
 
@@ -381,18 +393,27 @@ func TestSQLRunbookLazyDetailPreviewAndProdModals(t *testing.T) {
 	v := New(st, cl, Callbacks{})
 	defer resetLinkagesForTest(v)
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		v.bindContexts(c)
 		p := theme.For(false)
 		c.SetTheme(theme.UITheme(false))
-		snap := v.snapshot()
-		parsed := parseAssistantMessageBody(msg, snap.Session)
-		ui.Scroll(c.Key("rb-prod-scroll")).Fill().Background(p.CanvasBg).Children(func() {
-			ui.Column(c).WidthPercent(100).Padding(16, 20).Gap(10).Children(func() {
-				v.renderMessageLinkages(c, p, &snap, msg, parsed)
+		ui.ScrollView().Key("rb-prod-scroll").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.CanvasBg)).Children(func() {
+			ui.Column().Style(style.Width(style.Percent(100)), style.Padding(16, 20), style.Gap(10)).Children(func() {
+				ui.Dynamic(func() {
+					v.linkagesRev.Track()
+					_ = v.store.ActiveSessionSig().Get()
+					_ = v.store.PluginsSig().Get()
+					_ = v.store.MessagesSig().Get()
+					snap := v.snapshot()
+					parsed := parseAssistantMessageBody(msg, snap.Session)
+					v.renderMessageLinkages(p, &snap, msg, parsed)
+				})
 			})
 		})
-		v.RenderOverlays(c)
+		v.RenderOverlays()
 	}, 1180, 900)
+	t.Cleanup(tt.Close)
 
 	waitFor := func(desc string, pred func() bool) {
 		t.Helper()
@@ -474,7 +495,7 @@ func TestSQLRunbookLazyDetailPreviewAndProdModals(t *testing.T) {
 			tt.HasText("确认在 PROD 执行") &&
 			tt.HasText("weekly_reports")
 	})
-	if !v.HandleKey(nil, 0, ui.KeyEscape) {
+	if !v.HandleKey(0, ui.KeyEscape) {
 		t.Fatal("expected HandleKey(Esc) to dismiss active single SQL modal")
 	}
 	tt.Frame()

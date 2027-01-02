@@ -20,6 +20,7 @@ import (
 )
 
 func TestChatComposerBotMentionPickerLazyFetchAndSendExpansion(t *testing.T) {
+	ui.TakeTurn(t)
 	var (
 		mu          sync.Mutex
 		botsHits    int
@@ -81,16 +82,18 @@ func TestChatComposerBotMentionPickerLazyFetchAndSendExpansion(t *testing.T) {
 
 	client := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
 	v := New(st, client, Callbacks{})
-	render := func(c *ui.Context) {
+	render := func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		v.Render(c)
-		v.RenderOverlays(c)
+		v.Render()
+		v.RenderOverlays()
 	}
 	tt := ui.NewTester(render, 1280, 760)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	// 1. User types "@" -> lazy fetches Bots & workspace files, renders @Bot:* right at the top!
-	v.inputBuf = "@"
+	v.inputSig.Set("@")
 	tt.Frame()
 
 	deadline := time.Now().Add(3 * time.Second)
@@ -117,7 +120,7 @@ func TestChatComposerBotMentionPickerLazyFetchAndSendExpansion(t *testing.T) {
 	}
 
 	// 2. CJK-adjacent "@bot" filters straight to Specialist Bots and inserts "@Bot:code-reviewer " on click!
-	v.inputBuf = "请帮我叫@bot"
+	v.inputSig.Set("请帮我叫@bot")
 	tt.Frame()
 	if !tt.HasText("@Bot:code-reviewer") || !tt.HasText("@Bot:qa-bot") || tt.HasText("@黑板") {
 		t.Fatalf("expected CJK-adjacent @bot to filter to Bots only; texts=%v", tt.Texts())
@@ -134,7 +137,7 @@ func TestChatComposerBotMentionPickerLazyFetchAndSendExpansion(t *testing.T) {
 	}
 
 	// 3. Submit composer -> expands @Bot:code-reviewer into real aoa bots invoke directive!
-	v.inputBuf = "请帮我叫@Bot:code-reviewer 审查当前改动"
+	v.inputSig.Set("请帮我叫@Bot:code-reviewer 审查当前改动")
 	tt.Frame()
 	v.submitComposer(false)
 

@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -661,7 +662,7 @@ func (v *View) probeSQLRunbookMtimes(rt *linkageRuntime, snap viewSnapshot, scop
 			}
 		}
 		if globalSQLFileStatus.setObservedMtimes(scopeKey, mapped) {
-			v.invalidate()
+			v.linkagesRev.Notify()
 		}
 	}()
 }
@@ -737,12 +738,12 @@ func (v *View) startSQLRunbookPipeline(rt *linkageRuntime, snap viewSnapshot, rb
 		rt.dbxSelectorOpenKey = cardKey
 		rt.mu.Unlock()
 		v.store.PushToast("请先为当前项目关联目标数据库，完成后即可按序串行执行 SQL 清单", state.ToastWarning, 2800*time.Millisecond)
-		v.invalidate()
+		v.linkagesRev.Bump()
 		return
 	}
 	if v.client == nil {
 		v.store.PushToast("离线模式下无法串行执行 SQL 清单", state.ToastWarning, 2500*time.Millisecond)
-		v.invalidate()
+		v.linkagesRev.Bump()
 		return
 	}
 
@@ -756,7 +757,7 @@ func (v *View) startSQLRunbookPipeline(rt *linkageRuntime, snap viewSnapshot, rb
 	rb.LockedTarget = &targetCopy
 	rb.BatchConfirm = nil
 	rt.mu.Unlock()
-	v.invalidate()
+	v.linkagesRev.Bump()
 
 	go func() {
 		// Refresh fresh disk mtimes before preflight so executed records capture current mtimes accurately.
@@ -833,7 +834,7 @@ func (v *View) startSQLRunbookPipeline(rt *linkageRuntime, snap viewSnapshot, rb
 			rb.ExpandedSteps[step.PersistKey] = true
 			rt.mu.Unlock()
 			v.store.PushToast(errMsg, state.ToastError, 3200*time.Millisecond)
-			v.invalidate()
+			v.linkagesRev.Notify()
 		}
 
 		for i, step := range runnable {
@@ -888,7 +889,7 @@ func (v *View) startSQLRunbookPipeline(rt *linkageRuntime, snap viewSnapshot, rb
 			}
 			rt.activeBatchModal = newActiveSQLBatchModal(msgID, scopeKey, rb, snap, targetCopy, prepared)
 			rt.mu.Unlock()
-			v.invalidate()
+			v.linkagesRev.Notify()
 			return
 		}
 		rt.mu.Unlock()
@@ -910,7 +911,7 @@ func (v *View) executeSQLRunbookPipeline(rt *linkageRuntime, snap viewSnapshot, 
 	rb.LockedTarget = &targetCopy
 	rb.BatchConfirm = nil
 	rt.mu.Unlock()
-	v.invalidate()
+	v.linkagesRev.Notify()
 
 	defer func() {
 		rt.mu.Lock()
@@ -918,7 +919,7 @@ func (v *View) executeSQLRunbookPipeline(rt *linkageRuntime, snap viewSnapshot, 
 		rb.Running = false
 		rb.LockedTarget = nil
 		rt.mu.Unlock()
-		v.invalidate()
+		v.linkagesRev.Notify()
 	}()
 
 	for i, item := range prepared {
@@ -956,7 +957,7 @@ func (v *View) executeSQLRunbookPipeline(rt *linkageRuntime, snap viewSnapshot, 
 		delete(rt.dbxPendingConfirm, item.Step.RunKey)
 		rt.dbxRuns[item.Step.RunKey] = runState
 		rt.mu.Unlock()
-		v.invalidate()
+		v.linkagesRev.Notify()
 
 		req := api.DBXExecRequest{
 			ConnectionID: targetCopy.ConnectionID,
@@ -1046,7 +1047,7 @@ func (v *View) executeSQLRunbookPipeline(rt *linkageRuntime, snap viewSnapshot, 
 				}
 				rt.mu.Unlock()
 			}
-			v.invalidate()
+			v.linkagesRev.Notify()
 			continue
 		}
 
@@ -1082,7 +1083,7 @@ func (v *View) executeSQLRunbookPipeline(rt *linkageRuntime, snap viewSnapshot, 
 		}
 		rb.ExpandedSteps[item.Step.PersistKey] = true
 		rt.mu.Unlock()
-		v.invalidate()
+		v.linkagesRev.Notify()
 		break
 	}
 }
@@ -1095,10 +1096,10 @@ func (v *View) stopSQLRunbookPipeline(rt *linkageRuntime, rb *runbookCardState) 
 	if activeKey != "" {
 		v.cancelDBXSQLRun(rt, activeKey)
 	}
-	v.invalidate()
+	v.linkagesRev.Bump()
 }
 
-func (v *View) renderSQLRunbookCard(c *ui.Context, p theme.Palette, rt *linkageRuntime, snap viewSnapshot, msgID string, steps []sqlRunbookStep) {
+func (v *View) renderSQLRunbookCard(p theme.Palette, rt *linkageRuntime, snap viewSnapshot, msgID string, steps []sqlRunbookStep) {
 	if len(steps) == 0 {
 		return
 	}
@@ -1307,61 +1308,59 @@ func (v *View) renderSQLRunbookCard(c *ui.Context, p theme.Palette, rt *linkageR
 		progressBg, progressInk = p.EmeraldSoft, p.Emerald
 	}
 
-	ui.Column(c.Key(cardKey)).
-		WidthPercent(100).
-		Radius(10).
-		Background(p.CardBg).
-		Border(1, p.Border).
-		Clip().
+	ui.Column().Key(cardKey).
+		Style(s.Width(s.Percent(100)), s.Radius(10), s.Background(p.CardBg), s.BorderWidth(1), s.BorderColor(p.Border), s.Overflow(s.Clip)).
 		Children(func() {
 			// --- Header Bar (1:1 SqlRunbookCard.tsx:914-1041) ---
-			headerRow := ui.Row(c).
-				WidthPercent(100).
-				Padding(7, 10).
-				Gap(6).
-				AlignItems(ui.Center).
-				Wrap().
-				Background(p.CardActive)
-			if !collapsed {
-				headerRow.BorderWidth(0, 0, 1, 0).BorderColor(p.Border)
+			headerStyle := []s.Attr{
+				s.Width(s.Percent(100)),
+				s.Padding(7, 10),
+				s.Gap(6),
+				s.Align(s.Center),
+				s.Wrap(true),
+				s.Background(p.CardActive),
 			}
+			if !collapsed {
+				headerStyle = append(headerStyle, s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Border))
+			}
+			headerRow := ui.Row().Style(headerStyle...)
 			headerRow.Children(func() {
 				// Collapse toggle + title
-				collapseBtn := ui.Row(c.Key("rb-collapse-"+msgID)).
-					Padding(2, 4).
-					Gap(5).
-					AlignItems(ui.Center).
-					Radius(6).
-					Cursor(ui.CursorPointer).
+				collapseBtn := ui.Row().Key("rb-collapse-"+msgID).
+					Style(
+						s.Padding(2, 4),
+						s.Gap(5),
+						s.Align(s.Center),
+						s.Radius(6),
+						s.Cursor(s.CursorPointer),
+						s.NoShrink(true),
+						s.Hover(s.Background(p.CardHover)),
+					).
 					Role(ui.RoleButton).
-					Label(headerTitle).
-					Shrink(0)
-				if collapseBtn.Hovered() {
-					collapseBtn.Background(p.CardHover)
-				}
+					Label(headerTitle)
 				collapseBtn.Children(func() {
 					if collapsed {
-						svgIcon(c, "chevron-right", 13, p.Muted)
+						svgIcon("chevron-right", 13, p.Muted)
 					} else {
-						svgIcon(c, "chevron-down", 13, p.Muted)
+						svgIcon("chevron-down", 13, p.Muted)
 					}
-					svgIcon(c, "database", 13, p.Emerald)
-					ui.Text(c, headerTitle).FontSize(11.5).FontWeight(650).TextColor(p.Ink).NoWrap()
+					svgIcon("database", 13, p.Emerald)
+					ui.Text(headerTitle).Style(s.FontSize(11.5), s.FontWeight(650), s.TextColor(p.Ink), s.NoWrap(true))
 				})
-				if collapseBtn.Clicked() {
+				collapseBtn.OnClick(func() {
 					rt.mu.Lock()
 					rb.Collapsed = !rb.Collapsed
 					rt.mu.Unlock()
-					v.invalidate()
-				}
-
-				// Progress pill: 已完成 X/N
-				ui.Box(c).Padding(2, 7).Radius(99).Background(progressBg).Shrink(0).Children(func() {
-					ui.Text(c, fmt.Sprintf("已完成 %d/%d", succeededCount, len(steps))).
-						Font("monospace").FontSize(10.5).FontWeight(650).TextColor(progressInk).NoWrap()
+					v.linkagesRev.Bump()
 				})
 
-				ui.Spacer(c)
+				// Progress pill: 已完成 X/N
+				ui.Box().Style(s.Padding(2, 7), s.Radius(99), s.Background(progressBg), s.NoShrink(true)).Children(func() {
+					ui.Textf("已完成 %d/%d", succeededCount, len(steps)).
+						Style(s.Font("monospace"), s.FontSize(10.5), s.FontWeight(650), s.TextColor(progressInk), s.NoWrap(true))
+				})
+
+				ui.Spacer()
 
 				// Target DB selector chip
 				tBg, tBd, tInk := p.CardBg, p.Border, p.Ink
@@ -1376,8 +1375,11 @@ func (v *View) renderSQLRunbookCard(c *ui.Context, p theme.Palette, rt *linkageR
 				if isProd {
 					tDisp += " [PROD]"
 				}
-				tBtn := linkageChipBtn(c, "rb-target-"+msgID, p, "database", tDisp, tTip, tBg, tBd, tInk)
-				if tBtn.Clicked() && !targetLocked {
+				tBtn := linkageChipBtn("rb-target-"+msgID, p, "database", tDisp, tTip, tBg, tBd, tInk)
+				tBtn.OnClick(func() {
+					if targetLocked {
+						return
+					}
 					v.ensureDBXHydrated(rt, len(dbxTargets) == 0)
 					rt.mu.Lock()
 					if rt.dbxSelectorOpenKey == cardKey {
@@ -1386,19 +1388,20 @@ func (v *View) renderSQLRunbookCard(c *ui.Context, p theme.Palette, rt *linkageR
 						rt.dbxSelectorOpenKey = cardKey
 					}
 					rt.mu.Unlock()
-				}
+					v.linkagesRev.Bump()
+				})
 
 				// Serial Pipeline Button: 按序串行执行 / 读取 SQL… / 停止流水线 / 全部已完成
 				if isMultiStep {
 					if pipelineRunning {
-						stopBtn := linkageChipBtn(c, "rb-stop-"+msgID, p, "stop", "停止流水线", "立即停止后续未执行步骤并取消当前查询", p.Red, p.Red, ui.Hex("#FFFFFF"))
-						if stopBtn.Clicked() {
+						stopBtn := linkageChipBtn("rb-stop-"+msgID, p, "stop", "停止流水线", "立即停止后续未执行步骤并取消当前查询", p.Red, p.Red, s.Hex("#FFFFFF"))
+						stopBtn.OnClick(func() {
 							v.stopSQLRunbookPipeline(rt, rb)
-						}
+						})
 					} else {
 						pipeLabel := "按序串行执行"
 						pipeTip := fmt.Sprintf("按顺序依次执行剩余 %d 步 SQL（遇错立即中止）", len(runnableSteps))
-						pipeBg, pipeBd, pipeInk := p.Orange, p.Orange, ui.Hex("#FFFFFF")
+						pipeBg, pipeBd, pipeInk := p.Orange, p.Orange, s.Hex("#FFFFFF")
 						if isProd {
 							pipeBg, pipeBd = p.Red, p.Red
 						}
@@ -1410,16 +1413,18 @@ func (v *View) renderSQLRunbookCard(c *ui.Context, p theme.Palette, rt *linkageR
 							pipeTip = "所有步骤均已完成或跳过"
 							pipeBg, pipeBd, pipeInk = p.EmeraldSoft, p.Emerald.Alpha(0.45), p.Emerald
 						}
-						pipeBtn := linkageChipBtn(c, "rb-pipeline-"+msgID, p, "play", pipeLabel, pipeTip, pipeBg, pipeBd, pipeInk)
-						if pipeBtn.Clicked() && !preparing && len(runnableSteps) > 0 {
-							v.startSQLRunbookPipeline(rt, snap, rb, msgID, cardKey, scopeKey, displayTarget, runnableSteps)
-						}
+						pipeBtn := linkageChipBtn("rb-pipeline-"+msgID, p, "play", pipeLabel, pipeTip, pipeBg, pipeBd, pipeInk)
+						pipeBtn.OnClick(func() {
+							if !preparing && len(runnableSteps) > 0 {
+								v.startSQLRunbookPipeline(rt, snap, rb, msgID, cardKey, scopeKey, displayTarget, runnableSteps)
+							}
+						})
 					}
 				}
 			})
 
 			if pickerOpen && !targetLocked {
-				v.renderDBXTargetSelectorPanel(c, p, rt, snap, cardKey, dbxTargets, displayTarget, dbxBound)
+				v.renderDBXTargetSelectorPanel(p, rt, snap, cardKey, dbxTargets, displayTarget, dbxBound)
 			}
 
 			// Batch confirmation renders as a centered floating Modal on ui.Overlay
@@ -1433,6 +1438,7 @@ func (v *View) renderSQLRunbookCard(c *ui.Context, p theme.Palette, rt *linkageR
 					rt.mu.Lock()
 					rt.activeBatchModal = newActiveSQLBatchModal(msgID, scopeKey, rb, snap, batchConf.Target, batchConf.Prepared)
 					rt.mu.Unlock()
+					v.linkagesRev.Notify()
 				}
 			}
 
@@ -1465,7 +1471,7 @@ func (v *View) renderSQLRunbookCard(c *ui.Context, p theme.Palette, rt *linkageR
 				}
 				canExpand := true
 
-				rowBg := ui.Color{}
+				rowBg := s.Color{}
 				switch {
 				case it.Status == runbookStatusRunning:
 					rowBg = p.OrangeSoft.Alpha(0.35)
@@ -1475,15 +1481,20 @@ func (v *View) renderSQLRunbookCard(c *ui.Context, p theme.Palette, rt *linkageR
 					rowBg = p.AmberSoft.Alpha(0.28)
 				}
 
-				ui.Column(c.Key(fmt.Sprintf("rb-step-%s-%d", msgID, idx))).WidthPercent(100).Children(func() {
-					ui.Row(c).
-						WidthPercent(100).
-						Padding(6, 10).
-						Gap(6).
-						AlignItems(ui.Center).
-						Background(rowBg).
-						BorderWidth(0, 0, 1, 0).
-						BorderColor(p.Border.Alpha(0.5)).
+				ui.Column().Key(fmt.Sprintf("rb-step-%s-%d", msgID, idx)).Style(s.Width(s.Percent(100))).Children(func() {
+					rowStyle := []s.Attr{
+						s.Width(s.Percent(100)),
+						s.Padding(6, 10),
+						s.Gap(6),
+						s.Align(s.Center),
+						s.BorderColor(p.Border.Alpha(0.5)),
+						s.BorderWidth(0, 0, 1, 0),
+					}
+					if rowBg.IsSet() {
+						rowStyle = append(rowStyle, s.Background(rowBg))
+					}
+					ui.Row().
+						Style(rowStyle...).
 						Children(func() {
 							// 1. Checkbox (manual mark/unmark completed, persisted per target DB)
 							checked := it.Status == runbookStatusSucceeded
@@ -1491,23 +1502,20 @@ func (v *View) renderSQLRunbookCard(c *ui.Context, p theme.Palette, rt *linkageR
 							if checked {
 								cbBg, cbBd = p.Emerald, p.Emerald
 							}
-							cb := ui.Box(c.Key(fmt.Sprintf("rb-chk-%s-%d", msgID, idx))).
-								Size(16, 16).
-								Radius(4).
-								Background(cbBg).
-								Border(1, cbBd).
-								Center().
-								Cursor(ui.CursorPointer).
-								Role(ui.RoleCheckBox).
+							cb := ui.Box().Key(fmt.Sprintf("rb-chk-%s-%d", msgID, idx)).
+								Style(s.Width(16), s.Height(16), s.Radius(4), s.Background(cbBg), s.BorderWidth(1), s.BorderColor(cbBd), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), s.NoShrink(true)).Role(ui.RoleCheckBox).
 								Label(fmt.Sprintf("标记步骤 %d %s 为已完成", step.Order, step.Label)).
-								Tooltip("勾选/取消标记为已完成（按当前目标库持久保存）").
-								Shrink(0)
+								Tooltip("勾选/取消标记为已完成（按当前目标库持久保存）")
+
 							cb.Children(func() {
 								if checked {
-									svgIcon(c, "check", 11, ui.Hex("#FFFFFF"))
+									svgIcon("check", 11, s.Hex("#FFFFFF"))
 								}
 							})
-							if cb.Clicked() && it.Status != runbookStatusRunning && !pipelineRunning {
+							cb.OnClick(func() {
+								if it.Status == runbookStatusRunning || pipelineRunning {
+									return
+								}
 								if step.Kind == "file" {
 									if checked {
 										globalSQLFileStatus.clearEntry(scopeKey, effectiveTargetID, it.CanonicalKey)
@@ -1550,12 +1558,12 @@ func (v *View) renderSQLRunbookCard(c *ui.Context, p theme.Palette, rt *linkageR
 									}
 									rt.mu.Unlock()
 								}
-								v.invalidate()
-							}
+								v.linkagesRev.Bump()
+							})
 
 							// 2. Step order number
-							ui.Text(c, fmt.Sprintf("%d.", step.Order)).
-								Font("monospace").FontSize(11).FontWeight(700).TextColor(p.Muted).NoWrap().Shrink(0)
+							ui.Textf("%d.", step.Order).
+								Style(s.Font("monospace"), s.FontSize(11), s.FontWeight(700), s.TextColor(p.Muted), s.NoWrap(true), s.NoShrink(true))
 
 							// 3. Status badge (已更新 / 待执行 / 执行中 / 已通过 / 失败 / 已跳过 / 未执行)
 							stLbl, stBg, stInk, stTip := "待执行", p.WellBg, p.Muted, ""
@@ -1579,21 +1587,21 @@ func (v *View) renderSQLRunbookCard(c *ui.Context, p theme.Palette, rt *linkageR
 							case it.Status == runbookStatusHalted:
 								stLbl, stBg, stInk = "未执行", p.AmberSoft, p.Amber
 							}
-							badgeBox := ui.Row(c).Padding(2, 6).Gap(3).AlignItems(ui.Center).Radius(99).Background(stBg).Shrink(0)
+							badgeBox := ui.Row().Style(s.Padding(2, 6), s.Gap(3), s.Align(s.Center), s.Radius(99), s.Background(stBg), s.NoShrink(true))
 							if stTip != "" {
 								badgeBox.Tooltip(stTip)
 							}
 							badgeBox.Children(func() {
 								if it.Status == runbookStatusRunning {
-									theme.LiveSpinner(c, p, 9)
+									theme.LiveSpinner(p, 9)
 								} else if it.Status == runbookStatusSucceeded {
-									svgIcon(c, "check", 10, stInk)
+									svgIcon("check", 10, stInk)
 								} else if it.Status == runbookStatusFailed {
-									svgIcon(c, "alert-triangle", 10, stInk)
+									svgIcon("alert-triangle", 10, stInk)
 								} else if showStaleBadge {
-									svgIcon(c, "refresh", 10, stInk)
+									svgIcon("refresh", 10, stInk)
 								}
-								ui.Text(c, stLbl).FontSize(10).FontWeight(650).TextColor(stInk).NoWrap()
+								ui.Text(stLbl).Style(s.FontSize(10), s.FontWeight(650), s.TextColor(stInk), s.NoWrap(true))
 							})
 
 							// 4. Label + parent directory / comment subtitle (solves duplicate record-applied.sql ambiguity!)
@@ -1603,20 +1611,20 @@ func (v *View) renderSQLRunbookCard(c *ui.Context, p theme.Palette, rt *linkageR
 							} else if step.SQL != "" {
 								fullTip = step.SQL
 							}
-							mainCol := ui.Row(c).Grow(1).MinWidth(0).Gap(6).AlignItems(ui.Center).Tooltip(fullTip)
+							mainCol := ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(6), s.Align(s.Center)).Tooltip(fullTip)
 							mainCol.Children(func() {
 								if step.Kind == "file" {
-									svgIcon(c, "files", 12, p.Muted)
+									svgIcon("files", 12, p.Muted)
 								} else {
-									svgIcon(c, "code", 12, p.Muted)
+									svgIcon("code", 12, p.Muted)
 								}
 								lblInk := p.Ink
 								if it.Status == runbookStatusSkipped {
 									lblInk = p.Subtle
 								}
-								ui.Text(c, step.Label).Font("monospace").FontSize(11.5).FontWeight(600).TextColor(lblInk).SingleLine().Ellipsis("…").Shrink(0)
+								ui.Text(step.Label).Style(s.Font("monospace"), s.FontSize(11.5), s.FontWeight(600), s.TextColor(lblInk), s.SingleLine(true), s.Ellipsis("…"), s.NoShrink(true))
 								if step.Subtitle != "" {
-									ui.Text(c, step.Subtitle).Font("monospace").FontSize(10.5).TextColor(p.Subtle).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+									ui.Text(step.Subtitle).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(p.Subtle), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0))
 								}
 							})
 
@@ -1633,8 +1641,8 @@ func (v *View) renderSQLRunbookCard(c *ui.Context, p theme.Palette, rt *linkageR
 							} else if isReadOnly {
 								riskTip = "纯只读 SQL"
 							}
-							ui.Box(c).Padding(2, 6).Radius(5).Background(riskBg).Tooltip(riskTip).Shrink(0).Children(func() {
-								ui.Text(c, riskLbl).FontSize(10).FontWeight(650).TextColor(riskInk).NoWrap()
+							ui.Box().Style(s.Padding(2, 6), s.Radius(5), s.Background(riskBg), s.NoShrink(true)).Tooltip(riskTip).Children(func() {
+								ui.Text(riskLbl).Style(s.FontSize(10), s.FontWeight(650), s.TextColor(riskInk), s.NoWrap(true))
 							})
 
 							// 6. Compact execution metric pill
@@ -1649,8 +1657,8 @@ func (v *View) renderSQLRunbookCard(c *ui.Context, p theme.Palette, rt *linkageR
 									}
 									mInk = p.Red
 								}
-								ui.Text(c, truncateRunesEllipsis(strings.Join(strings.Fields(mTxt), " "), 32)).
-									Font("monospace").FontSize(10.5).TextColor(mInk).SingleLine().Tooltip(mTxt).Shrink(0)
+								ui.Text(truncateRunesEllipsis(strings.Join(strings.Fields(mTxt), " "), 32)).
+									Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(mInk), s.SingleLine(true), s.NoShrink(true)).Tooltip(mTxt)
 							}
 
 							// 7. Row Actions: 跳过/恢复 | 详情 | 执行/重跑/取消 | DBX | 源码
@@ -1661,8 +1669,11 @@ func (v *View) renderSQLRunbookCard(c *ui.Context, p theme.Palette, rt *linkageR
 									skipLbl = "恢复"
 									skipTip = "恢复到待执行队列"
 								}
-								skipBtn := linkageChipBtn(c, fmt.Sprintf("rb-skip-%s-%d", msgID, idx), p, "", skipLbl, skipTip, p.CardBg, p.Border, p.Muted)
-								if skipBtn.Clicked() && !pipelineRunning {
+								skipBtn := linkageChipBtn(fmt.Sprintf("rb-skip-%s-%d", msgID, idx), p, "", skipLbl, skipTip, p.CardBg, p.Border, p.Muted)
+								skipBtn.OnClick(func() {
+									if pipelineRunning {
+										return
+									}
 									rt.mu.Lock()
 									if it.Status == runbookStatusSkipped {
 										delete(rb.StepStates, step.PersistKey)
@@ -1674,8 +1685,8 @@ func (v *View) renderSQLRunbookCard(c *ui.Context, p theme.Palette, rt *linkageR
 										}
 									}
 									rt.mu.Unlock()
-									v.invalidate()
-								}
+									v.linkagesRev.Bump()
+								})
 							}
 
 							if canExpand {
@@ -1683,8 +1694,8 @@ func (v *View) renderSQLRunbookCard(c *ui.Context, p theme.Palette, rt *linkageR
 								if isExpanded {
 									detBg, detBd, detInk = p.OrangeSoft, p.Orange.Alpha(0.45), p.Orange
 								}
-								detBtn := linkageChipBtn(c, fmt.Sprintf("rb-det-%s-%d", msgID, idx), p, "", "详情", "展开/收起 SQL 内容与执行结果", detBg, detBd, detInk)
-								if detBtn.Clicked() {
+								detBtn := linkageChipBtn(fmt.Sprintf("rb-det-%s-%d", msgID, idx), p, "", "详情", "展开/收起 SQL 内容与执行结果", detBg, detBd, detInk)
+								detBtn.OnClick(func() {
 									nextExp := !isExpanded
 									rt.mu.Lock()
 									rb.ExpandedSteps[step.PersistKey] = nextExp
@@ -1692,15 +1703,15 @@ func (v *View) renderSQLRunbookCard(c *ui.Context, p theme.Palette, rt *linkageR
 									if nextExp && previewSQL == "" && step.Kind == "file" {
 										v.loadRunbookStepSQL(rt, snap, rb, step)
 									}
-									v.invalidate()
-								}
+									v.linkagesRev.Bump()
+								})
 							}
 
 							if it.Status == runbookStatusRunning {
-								cancelBtn := linkageChipBtn(c, fmt.Sprintf("rb-cancel-%s-%d", msgID, idx), p, "stop", "取消", "取消当前步骤查询", p.RedSoft, p.Red, p.Red)
-								if cancelBtn.Clicked() {
+								cancelBtn := linkageChipBtn(fmt.Sprintf("rb-cancel-%s-%d", msgID, idx), p, "stop", "取消", "取消当前步骤查询", p.RedSoft, p.Red, p.Red)
+								cancelBtn.OnClick(func() {
 									v.cancelDBXSQLRun(rt, step.RunKey)
-								}
+								})
 							} else {
 								runLbl := "执行"
 								if it.Status == runbookStatusSucceeded || it.Status == runbookStatusFailed {
@@ -1710,30 +1721,33 @@ func (v *View) renderSQLRunbookCard(c *ui.Context, p theme.Palette, rt *linkageR
 								if isProd {
 									rBg, rBd, rInk = p.RedSoft, p.Red.Alpha(0.5), p.Red
 								}
-								runBtn := linkageChipBtn(c, fmt.Sprintf("rb-run-%s-%d", msgID, idx), p, "play", runLbl, fmt.Sprintf("单独执行步骤 %d：%s", step.Order, step.Label), rBg, rBd, rInk)
-								if runBtn.Clicked() && !pipelineRunning && !preparing {
+								runBtn := linkageChipBtn(fmt.Sprintf("rb-run-%s-%d", msgID, idx), p, "play", runLbl, fmt.Sprintf("单独执行步骤 %d：%s", step.Order, step.Label), rBg, rBd, rInk)
+								runBtn.OnClick(func() {
+									if pipelineRunning || preparing {
+										return
+									}
 									if step.Kind == "file" {
 										v.triggerDBXSQLFileRun(rt, snap, step.SourcePath, step.DisplayPath)
 									} else if step.SQL != "" {
 										v.triggerDBXSQLRun(rt, snap, step.RunKey, step.SQL, "snippet", step.Label, "", displayTarget, false)
 									}
-								}
+								})
 							}
 
-							dbxBtn := linkageChipBtn(c, fmt.Sprintf("rb-dbx-%s-%d", msgID, idx), p, "database", "DBX", "在右侧 DBX 打开并写入 SQL", p.CardBg, p.Border, p.Muted)
-							if dbxBtn.Clicked() {
+							dbxBtn := linkageChipBtn(fmt.Sprintf("rb-dbx-%s-%d", msgID, idx), p, "database", "DBX", "在右侧 DBX 打开并写入 SQL", p.CardBg, p.Border, p.Muted)
+							dbxBtn.OnClick(func() {
 								if step.Kind == "file" {
 									v.openSQLFileInDBX(snap, step.SourcePath, step.Label)
 								} else if step.SQL != "" {
-									v.openSQLInDBX(c, buildSQLSnippetFilename(step.SQL, shortHashHex(step.SQL)), step.SQL)
+									v.openSQLInDBX(buildSQLSnippetFilename(step.SQL, shortHashHex(step.SQL)), step.SQL)
 								}
-							}
+							})
 
 							if step.Kind == "file" {
-								editBtn := linkageChipBtn(c, fmt.Sprintf("rb-edit-%s-%d", msgID, idx), p, "code", "源码", "在右侧代码编辑器打开", p.CardBg, p.Border, p.Muted)
-								if editBtn.Clicked() {
+								editBtn := linkageChipBtn(fmt.Sprintf("rb-edit-%s-%d", msgID, idx), p, "code", "源码", "在右侧代码编辑器打开", p.CardBg, p.Border, p.Muted)
+								editBtn.OnClick(func() {
 									v.openSidecarForPathAtLine(step.SourcePath, step.Line, step.Line)
-								}
+								})
 							}
 						})
 
@@ -1742,35 +1756,35 @@ func (v *View) renderSQLRunbookCard(c *ui.Context, p theme.Palette, rt *linkageR
 						singleActive := rt.activeSingleModal != nil && rt.activeSingleModal.RunKey == it.PendingConfirm.RunKey
 						rt.mu.RUnlock()
 						if !singleActive {
-							v.renderSQLConfirmBanner(c, p, rt, snap, it.PendingConfirm)
+							v.renderSQLConfirmBanner(p, rt, snap, it.PendingConfirm)
 						}
 					}
 
 					// Expanded step detail (inline result card / error box / line-numbered SQL content)
 					if isExpanded || (it.LiveRun != nil && it.LiveRun.Running) {
-						ui.Column(c).WidthPercent(100).Padding(6, 10).Gap(6).Background(p.WellBg.Alpha(0.45)).BorderWidth(0, 0, 1, 0).BorderColor(p.Border.Alpha(0.5)).Children(func() {
+						ui.Column().Style(s.Width(s.Percent(100)), s.Padding(6, 10), s.Gap(6), s.Background(p.WellBg.Alpha(0.45)), s.BorderColor(p.Border.Alpha(0.5)), s.BorderWidth(0, 0, 1, 0)).Children(func() {
 							if it.LiveRun != nil {
-								v.renderInlineSQLResultCard(c, p, rt, snap, it.LiveRun)
+								v.renderInlineSQLResultCard(p, rt, snap, it.LiveRun)
 							} else if it.Persisted != nil && it.Persisted.Error != "" {
-								ui.Box(c).WidthPercent(100).Padding(8, 10).Radius(8).Background(p.RedSoft).Border(1, p.Red.Alpha(0.4)).Children(func() {
-									ui.Text(c, it.Persisted.Error).Font("monospace").FontSize(11).TextColor(p.Red).Selectable().Wrap()
+								ui.Box().Style(s.Width(s.Percent(100)), s.Padding(8, 10), s.Radius(8), s.Background(p.RedSoft), s.BorderWidth(1), s.BorderColor(p.Red.Alpha(0.4))).Children(func() {
+									ui.Text(it.Persisted.Error).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(p.Red)).Selectable()
 								})
 							}
 							if loadingSQL && previewSQL == "" {
-								ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(4, 2).Children(func() {
-									theme.LiveSpinner(c, p, 12)
-									ui.Text(c, "正在读取 "+step.Label+" 内容…").FontSize(11.5).TextColor(p.Muted)
+								ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Padding(4, 2)).Children(func() {
+									theme.LiveSpinner(p, 12)
+									ui.Text("正在读取 "+step.Label+" 内容…").Style(s.FontSize(11.5), s.TextColor(p.Muted))
 								})
 							} else if loadSQLErr != "" && previewSQL == "" {
-								ui.Text(c, loadSQLErr).FontSize(11.5).TextColor(p.Red).Wrap()
+								ui.Text(loadSQLErr).Style(s.FontSize(11.5), s.TextColor(p.Red))
 							} else if previewSQL != "" && it.LiveRun == nil {
 								if step.HasClass && len(step.Class.Warnings) > 0 {
-									ui.Box(c).WidthPercent(100).Padding(5, 9).Radius(6).Background(condModalColor(isDestructive, p.RedSoft, p.AmberSoft)).Children(func() {
-										ui.Text(c, strings.Join(step.Class.Warnings, "；")).FontSize(11).TextColor(condModalColor(isDestructive, p.Red, p.Amber)).Wrap()
+									ui.Box().Style(s.Width(s.Percent(100)), s.Padding(5, 9), s.Radius(6), s.Background(condModalColor(isDestructive, p.RedSoft, p.AmberSoft))).Children(func() {
+										ui.Text(strings.Join(step.Class.Warnings, "；")).Style(s.FontSize(11), s.TextColor(condModalColor(isDestructive, p.Red, p.Amber)))
 									})
 								}
-								ui.Box(c).WidthPercent(100).Radius(8).Border(1, p.Border).Clip().Children(func() {
-									renderSQLCodePreview(c, p, fmt.Sprintf("rb-step-sql-%s-%d", msgID, idx), previewSQL, 300, 240)
+								ui.Box().Style(s.Width(s.Percent(100)), s.Radius(8), s.BorderWidth(1), s.BorderColor(p.Border), s.Overflow(s.Clip)).Children(func() {
+									renderSQLCodePreview(p, fmt.Sprintf("rb-step-sql-%s-%d", msgID, idx), previewSQL, 300, 240)
 								})
 							}
 						})
@@ -1780,13 +1794,8 @@ func (v *View) renderSQLRunbookCard(c *ui.Context, p theme.Palette, rt *linkageR
 
 			// --- Footer Bar (1:1 SqlRunbookCard.tsx:1268-1330) ---
 			if isMultiStep || executedOrSkippedCount > 0 {
-				ui.Row(c).
-					WidthPercent(100).
-					Padding(6, 10).
-					Gap(8).
-					AlignItems(ui.Center).
-					Wrap().
-					Background(p.CardActive).
+				ui.Row().
+					Style(s.Width(s.Percent(100)), s.Padding(6, 10), s.Gap(8), s.Align(s.Center), s.Wrap(true), s.Background(p.CardActive)).
 					Children(func() {
 						hintText := "串行执行，任一步骤失败立即中止"
 						hintInk := p.Muted
@@ -1801,11 +1810,11 @@ func (v *View) renderSQLRunbookCard(c *ui.Context, p theme.Palette, rt *linkageR
 							hintText = "正在按序串行执行，遇错将自动中止…"
 							hintInk = p.Orange
 						}
-						ui.Text(c, hintText).FontSize(11).TextColor(hintInk).SingleLine()
+						ui.Text(hintText).Style(s.FontSize(11), s.TextColor(hintInk), s.SingleLine(true))
 
 						if executedOrSkippedCount > 0 && !anyRunning {
-							resetBtn := linkageChipBtn(c, "rb-reset-"+msgID, p, "refresh", "重置进度", "清空当前清单的执行勾选记录", p.CardBg, p.Border, p.Muted)
-							if resetBtn.Clicked() {
+							resetBtn := linkageChipBtn("rb-reset-"+msgID, p, "refresh", "重置进度", "清空当前清单的执行勾选记录", p.CardBg, p.Border, p.Muted)
+							resetBtn.OnClick(func() {
 								var fileKeys []string
 								for _, it := range items {
 									if it.CanonicalKey != "" {
@@ -1823,33 +1832,39 @@ func (v *View) renderSQLRunbookCard(c *ui.Context, p theme.Palette, rt *linkageR
 									delete(rt.dbxRuns, step.RunKey)
 								}
 								rt.mu.Unlock()
-								v.invalidate()
-							}
+								v.linkagesRev.Bump()
+							})
 						}
 
-						ui.Spacer(c)
+						ui.Spacer()
 
 						if snap.HasSession && executedOrSkippedCount > 0 {
-							quoteBtn := linkageChipBtn(c, "rb-quote-"+msgID, p, "copy", "填入输入框", "将已执行结果汇总填入输入框，便于补充说明后再发送", p.CardBg, p.Border, p.Ink)
-							if quoteBtn.Clicked() {
+							quoteBtn := linkageChipBtn("rb-quote-"+msgID, p, "copy", "填入输入框", "将已执行结果汇总填入输入框，便于补充说明后再发送", p.CardBg, p.Border, p.Ink)
+							quoteBtn.OnClick(func() {
 								md := formatRunbookSummaryMarkdown(items, displayTarget)
-								v.appendQuoteToComposer(c, md)
-							}
+								v.appendQuoteToComposer(md)
+							})
 							sendLbl := "汇总已执行结果回告会话"
-							sendBg, sendBd, sendInk := p.Blue, p.Blue, ui.Hex("#FFFFFF")
+							sendBg, sendBd, sendInk := p.Blue, p.Blue, s.Hex("#FFFFFF")
 							if sentNoticeActive {
 								sendLbl = "已回告会话"
 								sendBg, sendBd = p.Emerald, p.Emerald
 							}
-							sendBtn := linkageChipBtn(c, "rb-send-"+msgID, p, "send", sendLbl, "一键将已执行的 SQL 结果汇总发回当前会话", sendBg, sendBd, sendInk)
-							if sendBtn.Clicked() {
+							c := ui.Current()
+							sendBtn := linkageChipBtn("rb-send-"+msgID, p, "send", sendLbl, "一键将已执行的 SQL 结果汇总发回当前会话", sendBg, sendBd, sendInk)
+							sendBtn.OnClick(func() {
 								md := formatRunbookSummaryMarkdown(items, displayTarget)
 								v.sendTextDirectlyToSession(md)
 								rt.mu.Lock()
 								rb.SentNoticeUntil = time.Now().Add(2 * time.Second)
 								rt.mu.Unlock()
-								v.invalidate()
-							}
+								v.linkagesRev.Bump()
+								if c != nil {
+									c.After(2*time.Second, func() {
+										v.linkagesRev.Bump()
+									})
+								}
+							})
 						}
 					})
 			}

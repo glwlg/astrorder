@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/bridge"
@@ -30,7 +31,6 @@ type settingsWindowManager struct {
 	win         *mygo.Window
 	webHost     *bridge.WebHost
 	pluginHost  *plugins_host.Host
-	unsub       func()
 	quitting    bool
 	tabHist     historyStack[string]
 	tabApplying bool
@@ -89,7 +89,6 @@ func (m *settingsWindowManager) stepTabHistory(delta int) bool {
 	}()
 
 	m.wb.settingsPage.SetTab(target)
-	m.Invalidate()
 	return true
 }
 
@@ -152,27 +151,17 @@ func (m *settingsWindowManager) Open(tab string) bool {
 			}
 		})
 
-		unsub := m.wb.store.Subscribe(func() {
-			m.Invalidate()
-		})
-
 		win.OnClosed(func() {
 			m.releaseEmbeddedWebView()
 			m.mu.Lock()
-			var drop func()
 			if m.win == win {
 				m.win = nil
 				m.webHost = nil
 				m.pluginHost = nil
-				drop = m.unsub
-				m.unsub = nil
 			}
 			m.mu.Unlock()
 			if m.wb != nil && m.wb.settingsPage != nil {
 				m.wb.settingsPage.SetStandalonePluginHost(nil)
-			}
-			if drop != nil {
-				drop()
 			}
 		})
 
@@ -180,23 +169,23 @@ func (m *settingsWindowManager) Open(tab string) bool {
 		if m.quitting {
 			m.mu.Unlock()
 			pluginHost.Release()
-			unsub()
 			win.Destroy()
 			return false
 		}
 		m.win = win
 		m.webHost = webHost
 		m.pluginHost = pluginHost
-		m.unsub = unsub
 		m.mu.Unlock()
 		if m.wb != nil && m.wb.settingsPage != nil {
 			m.wb.settingsPage.SetStandalonePluginHost(pluginHost)
 		}
 	}
 
+	if win.IsMinimized() {
+		win.Restore()
+	}
 	win.Show()
 	win.Focus()
-	win.Invalidate()
 	return true
 }
 
@@ -244,18 +233,9 @@ func (m *settingsWindowManager) Hide() {
 	}
 }
 
-// Invalidate triggers a repaint on the standalone Settings window if visible.
-func (m *settingsWindowManager) Invalidate() {
-	if m == nil {
-		return
-	}
-	m.mu.Lock()
-	win := m.win
-	m.mu.Unlock()
-	if win != nil && !win.IsDestroyed() && win.IsVisible() {
-		win.Invalidate()
-	}
-}
+// Invalidate is kept as a lightweight no-op compatibility hook in MyGo 1.0;
+// reactive updates flow through Store.BindUIContext and LocalRev automatically.
+func (m *settingsWindowManager) Invalidate() {}
 
 // Close destroys the standalone Settings window cleanly on app shutdown.
 func (m *settingsWindowManager) Close() {
@@ -269,66 +249,61 @@ func (m *settingsWindowManager) Close() {
 	m.win = nil
 	m.webHost = nil
 	m.pluginHost = nil
-	unsub := m.unsub
-	m.unsub = nil
 	m.mu.Unlock()
 	if m.wb != nil && m.wb.settingsPage != nil {
 		m.wb.settingsPage.SetStandalonePluginHost(nil)
-	}
-
-	if unsub != nil {
-		unsub()
 	}
 	if win != nil && !win.IsDestroyed() {
 		win.Destroy()
 	}
 }
 
-func (m *settingsWindowManager) viewWindow(c *ui.Context) {
+func (m *settingsWindowManager) viewWindow() {
+	c := ui.Current()
 	if m == nil || m.wb == nil || c == nil {
 		return
 	}
-	var dark bool
-	var hasSettingsToasts bool
-	m.wb.store.Read(func(st *state.State) {
-		dark = st.Dark
-		hasSettingsToasts = len(state.FilterToastsForWindow(st.Toasts, state.ToastWindowSettings)) > 0
-	})
-	pal := theme.For(dark)
-	c.SetTheme(theme.UITheme(dark))
+	m.wb.store.BindUIContext(c)
+	theme.BindWindowTheme(c, m.wb.store.DarkSig())
 
 	m.syncTabHistory()
 
-	if navBack, navForward := navShortcutTriggered(c); navBack {
-		m.stepTabHistory(-1)
-	} else if navForward {
-		m.stepTabHistory(1)
-	}
+	registerNavShortcuts(
+		func() { m.stepTabHistory(-1) },
+		func() { m.stepTabHistory(1) },
+	)
 
-	if c.Shortcut(ui.Cmd, ui.KeyW) && !c.ShortcutRepeated() {
-		m.Hide()
-		return
-	}
-	if c.Shortcut(ui.Cmd, ui.KeyR) && !c.ShortcutRepeated() {
+	ui.Shortcut(ui.Cmd, ui.KeyW, func() {
+		if !c.ShortcutRepeated() {
+			m.Hide()
+		}
+	})
+	ui.Shortcut(ui.Cmd, ui.KeyR, func() {
+		if c.ShortcutRepeated() {
+			return
+		}
 		if m.wb.settingsPage != nil {
 			m.wb.settingsPage.Refresh()
 		}
 		m.wb.store.PushWindowToast(state.ToastWindowSettings, "已刷新设置页", state.ToastInfo, 2*time.Second)
-		m.Invalidate()
-	}
-	if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyD) && !c.ShortcutRepeated() {
-		m.wb.ToggleTheme()
-	}
+	})
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyD, func() {
+		if !c.ShortcutRepeated() {
+			m.wb.ToggleTheme()
+		}
+	})
 
 	m.mu.Lock()
 	win := m.win
 	m.mu.Unlock()
 
-	ui.Column(c.Key("settings-standalone-root")).
-		Fill().
-		Background(pal.CanvasBg).
+	ui.Column().Key("settings-standalone-root").
+		Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(theme.ColorCanvasBg)).
+		Draw(func(_ *ui.Painter, _ ui.Rect) {
+			m.syncTabHistory()
+		}).
 		Children(func() {
-			renderBraunTitleBar(c, pal, titleBarActions{
+			renderBraunTitleBar(m.wb.store.DarkSig(), titleBarActions{
 				KeyPrefix:    "settings-tb",
 				Tag:          "SETTINGS · 设置",
 				ShowControls: win != nil,
@@ -352,16 +327,12 @@ func (m *settingsWindowManager) viewWindow(c *ui.Context) {
 				},
 				OnClose: m.Hide,
 			})
-			ui.Box(c.Key("settings-standalone-body")).
-				Grow(1).
-				MinHeight(0).
-				FillWidth().
+			ui.Box().Key("settings-standalone-body").
+				Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).
 				Children(func() {
-					m.wb.settingsPage.ViewStandalone(c, m.Hide)
+					m.wb.settingsPage.ViewStandalone(m.Hide)
 				})
 		})
 
-	if hasSettingsToasts {
-		m.wb.renderWindowToasts(c, pal, state.ToastWindowSettings)
-	}
+	m.wb.renderWindowToasts(state.ToastWindowSettings)
 }

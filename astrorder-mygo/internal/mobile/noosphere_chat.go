@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -129,7 +130,7 @@ func (m *MobileApp) mobNoosphereRealmLabel(snap *mobileSnap, realmID string) str
 	}
 }
 
-func mobRealmDotColor(p theme.Palette, realm api.NoosphereRealm) ui.Color {
+func mobRealmDotColor(p theme.Palette, realm api.NoosphereRealm) style.Color {
 	key := strings.ToLower(strings.TrimSpace(firstNonEmpty(realm.Slug, realm.ID, realm.Name)))
 	switch {
 	case strings.Contains(key, "work") || strings.Contains(key, "工作"):
@@ -146,36 +147,23 @@ func mobRealmDotColor(p theme.Palette, realm api.NoosphereRealm) ui.Color {
 // renderMobileNoosphereChatBar draws the compact Braun ET66 Noosphere realm switcher,
 // fullscreen Avatar launcher ("化身"), and "+ 新对话" trigger at the top of Chat when
 // viewing a Noosphere conversation (1:1 Desktop GlanceBar + MobileNoosphereUnifiedHome).
-func (m *MobileApp) renderMobileNoosphereChatBar(c *ui.Context, p theme.Palette, snap *mobileSnap) {
+func (m *MobileApp) renderMobileNoosphereChatBar(p theme.Palette, snap *mobileSnap) {
 	realms := m.collectMobileRealms(snap)
 	activeRealm := m.mobActiveNoosphereRealmID(snap)
 
 	barBg := p.CardActive
 	if p.Dark {
-		barBg = ui.Hex("#181A20")
+		barBg = style.Hex("#181A20")
 	}
 
-	ui.Row(c.Key("mob-noosphere-chat-bar")).
-		WidthPercent(100).
-		Height(40).
-		Padding(0, 8, 0, 10).
-		Gap(6).
-		AlignItems(ui.Center).
-		Background(barBg).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(p.Border).
-		Shrink(0).
+	ui.Row().Key("mob-noosphere-chat-bar").
+		Style(style.Width(style.Percent(100)), style.Height(46), style.Padding(0, 8, 0, 10), style.Gap(6), style.Align(style.Center), style.Background(barBg), style.BorderColor(p.Border), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
 			// Horizontally scrollable Realm pills ("全部" + every Noosphere realm)
-			ui.ScrollHorizontal(c.Key("mob-noosphere-chat-realms")).
-				Grow(1).
-				MinWidth(0).
-				Height(40).
+			ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Grow(1), style.MinWidth(0), style.Height(44), style.Gap(6), style.Align(style.Center)).Key("mob-noosphere-chat-realms").
 				Scrollbars(false).
-				Gap(5).
-				AlignItems(ui.Center).
 				Children(func() {
-					renderRealmChip := func(id, label string, dotCol ui.Color, showDot bool) {
+					renderRealmChip := func(id, label string, dotCol style.Color, showDot bool) {
 						active := false
 						if id == "" {
 							active = activeRealm == ""
@@ -191,34 +179,38 @@ func (m *MobileApp) renderMobileNoosphereChatBar(c *ui.Context, p theme.Palette,
 							bd = p.Violet
 							fg = p.Ink
 						}
-						pill := ui.Row(c.Key("mob-nchat-realm-"+mobNonEmpty(id, "all"))).
-							Height(26).
-							Padding(0, 9).
-							Gap(5).
-							Radius(99).
-							Background(bg).
-							Border(1, bd).
-							AlignItems(ui.Center).
-							Cursor(ui.CursorPointer).
-							Shrink(0).
-							Label("识海域 " + label)
-						if !active && (pill.Hovered() || pill.Pressed()) {
-							pill.Background(p.CardHover)
+						pillAttrs := []style.Attr{
+							style.Height(36),
+							style.Padding(0, 11),
+							style.Gap(5),
+							style.Radius(99),
+							style.Background(bg),
+							style.BorderWidth(1),
+							style.BorderColor(bd),
+							style.Align(style.Center),
+							style.Cursor(style.CursorPointer),
+							style.NoShrink(true),
 						}
+						if !active {
+							pillAttrs = append(pillAttrs,
+								style.Hover(style.Background(p.CardHover)),
+								style.Pressed(style.Background(p.CardHover)),
+							)
+						}
+						pill := ui.Row().Key("mob-nchat-realm-" + mobNonEmpty(id, "all")).
+							Style(pillAttrs...).
+							Label("识海域 " + label)
 						pill.Children(func() {
 							if showDot {
-								theme.StatusDot(c, dotCol, 6)
+								theme.StatusDot(dotCol, 6)
 							}
-							ui.Text(c, label).
-								FontSize(11.5).
-								FontWeight(650).
-								TextColor(fg).
-								SingleLine()
+							ui.Text(label).
+								Style(style.FontSize(12), style.FontWeight(650), style.TextColor(fg), style.SingleLine(true))
 						})
-						if pill.Clicked() {
+						pill.OnClick(func() {
 							m.triggerHaptic()
 							m.openNoosphereChat(id)
-						}
+						})
 					}
 
 					renderRealmChip("", "全部", p.Violet, false)
@@ -231,60 +223,61 @@ func (m *MobileApp) renderMobileNoosphereChatBar(c *ui.Context, p theme.Palette,
 					}
 				})
 
-			// Right pinned controls: luminous violet "化身" button + "+ 新对话"
-			avatarBtn := ui.Row(c.Key("mob-noosphere-avatar-btn")).
-				Height(26).
-				Padding(0, 8).
-				Gap(4).
-				Radius(99).
-				Background(p.VioletSoft).
-				Border(1, p.Violet.Alpha(0.55)).
-				AlignItems(ui.Center).
-				Cursor(ui.CursorPointer).
-				Shrink(0).
-				Label("识海化身")
-			if avatarBtn.Hovered() || avatarBtn.Pressed() {
-				avatarBtn.Border(1, p.Violet)
-			}
-			avatarBtn.Children(func() {
-				ui.Box(c).
-					Size(12, 12).
-					Radius(6).
-					Background(p.Violet.Alpha(0.20)).
-					Border(1.2, p.Violet).
-					Center().
-					Shrink(0).
-					Children(func() {
-						ui.Box(c).Size(4.5, 4.5).Radius(2.5).Background(p.Violet)
-					})
-				ui.Text(c, "化身").FontSize(11.5).FontWeight(680).TextColor(p.Violet).SingleLine()
-			})
-			if avatarBtn.Clicked() {
-				m.openNoosphereAvatar(activeRealm)
+			// Right pinned controls: luminous violet "化身" button (plugin-gated, P0-8) + "+ 新对话"
+			if m.store == nil || m.store.IsPluginEnabled("workspace-noosphere-avatar") {
+				avatarBtn := ui.Row().Key("mob-noosphere-avatar-btn").
+					Style(
+						style.Height(36),
+						style.Padding(0, 10),
+						style.Gap(4),
+						style.Radius(99),
+						style.Background(p.VioletSoft),
+						style.BorderWidth(1),
+						style.BorderColor(p.Violet.Alpha(0.55)),
+						style.Align(style.Center),
+						style.Cursor(style.CursorPointer),
+						style.NoShrink(true),
+						style.Hover(style.BorderWidth(1), style.BorderColor(p.Violet)),
+						style.Pressed(style.BorderWidth(1), style.BorderColor(p.Violet)),
+					).
+					Label("识海化身")
+				avatarBtn.Children(func() {
+					ui.Box().
+						Style(style.Width(12), style.Height(12), style.Radius(6), style.Background(p.Violet.Alpha(0.20)), style.BorderWidth(1.2), style.BorderColor(p.Violet), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
+						Children(func() {
+							ui.Box().Style(style.Width(4.5), style.Height(4.5), style.Radius(2.5), style.Background(p.Violet))
+						})
+					ui.Text("化身").Style(style.FontSize(12), style.FontWeight(680), style.TextColor(p.Violet), style.SingleLine(true))
+				})
+				avatarBtn.OnClick(func() {
+					m.openNoosphereAvatar(activeRealm)
+				})
 			}
 
-			newBtn := ui.Row(c.Key("mob-noosphere-new-btn")).
-				Height(26).
-				Padding(0, 8).
-				Gap(3).
-				Radius(99).
-				Background(p.CardBg).
-				Border(1, p.BorderStrong).
-				AlignItems(ui.Center).
-				Cursor(ui.CursorPointer).
-				Shrink(0).
+			newBtn := ui.Row().Key("mob-noosphere-new-btn").
+				Style(
+					style.Height(36),
+					style.Padding(0, 10),
+					style.Gap(4),
+					style.Radius(99),
+					style.Background(p.CardBg),
+					style.BorderWidth(1),
+					style.BorderColor(p.BorderStrong),
+					style.Align(style.Center),
+					style.Cursor(style.CursorPointer),
+					style.NoShrink(true),
+					style.Hover(style.Background(p.CardHover)),
+					style.Pressed(style.Background(p.CardHover)),
+				).
 				Label("新建识海对话")
-			if newBtn.Hovered() || newBtn.Pressed() {
-				newBtn.Background(p.CardHover)
-			}
 			newBtn.Children(func() {
-				mobSVGIcon(c, "plus", 11.5, p.Orange)
-				ui.Text(c, "新对话").FontSize(11.5).FontWeight(640).TextColor(p.Ink).SingleLine()
+				mobSVGIcon("plus", 12, p.Orange)
+				ui.Text("新对话").Style(style.FontSize(12), style.FontWeight(640), style.TextColor(p.Ink), style.SingleLine(true))
 			})
-			if newBtn.Clicked() {
+			newBtn.OnClick(func() {
 				m.triggerHaptic()
 				m.openNewNoosphereSessionSheet(activeRealm)
-			}
+			})
 		})
 }
 
@@ -293,7 +286,11 @@ func (m *MobileApp) renderMobileNoosphereChatBar(c *ui.Context, p theme.Palette,
 func (m *MobileApp) openNewNoosphereSessionSheet(realmID string) {
 	m.closeAllMenusAndSheets()
 	m.drawerOpen = false
-	m.edgeDragOffset = ui.Point{}
+	m.postUI(func() {
+		if m.edgeDragOffsetSig != nil {
+			m.edgeDragOffsetSig.Set(ui.Point{})
+		}
+	})
 
 	realmID = strings.TrimSpace(realmID)
 	var (
@@ -340,11 +337,12 @@ func (m *MobileApp) openNewNoosphereSessionSheet(realmID string) {
 	m.mu.Unlock()
 
 	m.activeSessionSheet = "new-noosphere-session"
+	m.sheetRev.Notify()
 	m.Invalidate()
 }
 
-func (m *MobileApp) renderNewNoosphereSessionSheetBody(c *ui.Context, p theme.Palette, snap *mobileSnap) {
-	m.renderDetailSheetHeader(c, p, "noosphere", "新建识海对话")
+func (m *MobileApp) renderNewNoosphereSessionSheetBody(p theme.Palette, snap *mobileSnap) {
+	m.renderDetailSheetHeader(p, "noosphere", "新建识海对话")
 
 	realms := m.collectMobileRealms(snap)
 	agentsMap := make(map[string]api.Agent, len(snap.Agents))
@@ -369,20 +367,20 @@ func (m *MobileApp) renderNewNoosphereSessionSheetBody(c *ui.Context, p theme.Pa
 	errMsg := m.nooNewErr
 	m.mu.RUnlock()
 
-	scrollMaxH := max(float32(220), snap.ViewportH*0.62)
-	ui.Scroll(c.Key("mob-noo-new-scroll")).WidthPercent(100).MaxHeight(scrollMaxH).Children(func() {
-		ui.Column(c).WidthPercent(100).Gap(12).PaddingBottom(4).Children(func() {
+	scrollMaxH := mobSheetScrollMaxHeight(snap, 180)
+	ui.ScrollView().Key("mob-noo-new-scroll").Style(style.Width(style.Percent(100)), style.MaxHeight(scrollMaxH)).Children(func() {
+		ui.Column().Style(style.Width(style.Percent(100)), style.Gap(12), style.Padding(0, 0, 4, 0)).Children(func() {
 			if errMsg != "" {
-				ui.Box(c).WidthPercent(100).Padding(8, 11).Radius(10).Background(p.RedSoft).Border(1, p.Red).Children(func() {
-					ui.Text(c, errMsg).FontSize(12).TextColor(p.Red).Wrap()
+				ui.Box().Style(style.Width(style.Percent(100)), style.Padding(8, 11), style.Radius(10), style.Background(p.RedSoft), style.BorderWidth(1), style.BorderColor(p.Red)).Children(func() {
+					ui.Text(errMsg).Style(style.FontSize(12), style.TextColor(p.Red))
 				})
 			}
 
 			// 1. Target Realm selector
-			ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
-				ui.Text(c, "目标识海域").FontSize(12).FontWeight(650).TextColor(p.Muted).SingleLine()
-				ui.Row(c).WidthPercent(100).Wrap().Gap(7).Children(func() {
-					renderChip := func(id, label string, dotCol ui.Color, showDot bool) {
+			ui.Column().Style(style.Width(style.Percent(100)), style.Gap(6)).Children(func() {
+				ui.Text("目标识海域").Style(style.FontSize(12), style.FontWeight(650), style.TextColor(p.Muted), style.SingleLine(true))
+				ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(7)).Children(func() {
+					renderChip := func(id, label string, dotCol style.Color, showDot bool) {
 						sel := strings.EqualFold(strings.TrimSpace(m.nooNewRealmID), strings.TrimSpace(id))
 						bg := p.CardActive
 						bd := p.Border
@@ -392,30 +390,26 @@ func (m *MobileApp) renderNewNoosphereSessionSheetBody(c *ui.Context, p theme.Pa
 							bd = p.Violet
 							fg = p.Violet
 						}
-						chip := ui.Row(c.Key("mob-noo-new-realm-"+mobNonEmpty(id, "auto"))).
-							Height(34).
-							Padding(0, 12).
-							Gap(6).
-							Radius(99).
-							Background(bg).
-							Border(1, bd).
-							AlignItems(ui.Center).
-							Cursor(ui.CursorPointer).
+						chip := ui.Row().Key("mob-noo-new-realm-"+mobNonEmpty(id, "auto")).
+							Style(style.Height(34), style.Padding(0, 12), style.Gap(6), style.Radius(99), style.Background(bg), style.BorderWidth(1), style.BorderColor(bd), style.Align(style.Center), style.Cursor(style.CursorPointer)).
 							Label("选择域 " + label)
 						chip.Children(func() {
 							if showDot {
-								theme.StatusDot(c, dotCol, 7)
+								theme.StatusDot(dotCol, 7)
 							}
-							ui.Text(c, label).FontSize(12.5).FontWeight(650).TextColor(fg).SingleLine()
+							ui.Text(label).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(fg), style.SingleLine(true))
 							if sel {
-								mobSVGIcon(c, "check", 13, p.Violet)
+								mobSVGIcon("check", 13, p.Violet)
 							}
 						})
-						if chip.Clicked() && !busy {
+						chip.OnClick(func() {
+							if busy {
+								return
+							}
 							m.triggerHaptic()
 							m.nooNewRealmID = id
-							m.Invalidate()
-						}
+							m.notifySheet()
+						})
 					}
 					renderChip("", "自动 / 全部", p.Violet, false)
 					for _, rm := range realms {
@@ -425,14 +419,14 @@ func (m *MobileApp) renderNewNoosphereSessionSheetBody(c *ui.Context, p theme.Pa
 			})
 
 			// 2. Agent selector
-			ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
-				ui.Text(c, "识海引擎 / Agent").FontSize(12).FontWeight(650).TextColor(p.Muted).SingleLine()
+			ui.Column().Style(style.Width(style.Percent(100)), style.Gap(6)).Children(func() {
+				ui.Text("识海引擎 / Agent").Style(style.FontSize(12), style.FontWeight(650), style.TextColor(p.Muted), style.SingleLine(true))
 				if len(agentChoices) == 0 {
-					ui.Box(c).WidthPercent(100).Padding(10, 12).Radius(10).Background(p.WellBg).Children(func() {
-						ui.Text(c, "暂无可用 Agent，请先检查连接状态。").FontSize(12).TextColor(p.Muted).Wrap()
+					ui.Box().Style(style.Width(style.Percent(100)), style.Padding(10, 12), style.Radius(10), style.Background(p.WellBg)).Children(func() {
+						ui.Text("暂无可用 Agent，请先检查连接状态。").Style(style.FontSize(12), style.TextColor(p.Muted))
 					})
 				} else {
-					ui.Column(c).WidthPercent(100).Gap(5).Children(func() {
+					ui.Column().Style(style.Width(style.Percent(100)), style.Gap(5)).Children(func() {
 						for _, ag := range agentChoices {
 							ag := ag
 							sel := ag.ID == m.nooNewAgentID
@@ -442,66 +436,64 @@ func (m *MobileApp) renderNewNoosphereSessionSheetBody(c *ui.Context, p theme.Pa
 								bg = p.SelectedBg
 								bd = p.Orange
 							}
-							row := ui.Row(c.Key("mob-noo-new-agent-"+ag.ID)).
-								WidthPercent(100).
-								MinHeight(40).
-								Padding(7, 10).
-								Gap(8).
-								AlignItems(ui.Center).
-								Radius(11).
-								Background(bg).
-								Border(1, bd).
-								Cursor(ui.CursorPointer).
+							row := ui.Row().Key("mob-noo-new-agent-"+ag.ID).
+								Style(style.Width(style.Percent(100)), style.MinHeight(40), style.Padding(7, 10), style.Gap(8), style.Align(style.Center), style.Radius(11), style.Background(bg), style.BorderWidth(1), style.BorderColor(bd), style.Cursor(style.CursorPointer)).
 								Label(mobFormatAgentOptionLabel(ag))
 							row.Children(func() {
 								if bmp := theme.AgentBrandBitmap(ag.Kind, p.Dark); bmp != nil {
-									ui.Image(c, bmp).Size(18, 18).Fit(ui.Contain).Radius(4).Shrink(0)
+									ui.Image(bmp).Fit(ui.Contain).Style(style.Width(18), style.Height(18), style.Radius(4), style.NoShrink(true))
 								} else {
-									mobSVGIcon(c, "cpu", 15, p.Orange)
+									mobSVGIcon("cpu", 15, p.Orange)
 								}
-								ui.Text(c, mobFormatAgentOptionLabel(ag)).FontSize(13).FontWeight(620).TextColor(p.Ink).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+								ui.Text(mobFormatAgentOptionLabel(ag)).Style(style.FontSize(13), style.FontWeight(620), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 								if sel {
-									mobSVGIcon(c, "check", 15, p.Orange)
+									mobSVGIcon("check", 15, p.Orange)
 								}
 							})
-							if row.Clicked() && !busy {
+							row.OnClick(func() {
+								if busy {
+									return
+								}
 								m.triggerHaptic()
 								m.nooNewAgentID = ag.ID
-								m.Invalidate()
-							}
+								m.notifySheet()
+							})
 						}
 					})
 				}
 			})
 
 			// 3. Initial permission mode
-			ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
-				ui.Text(c, "初始会话权限").FontSize(12).FontWeight(650).TextColor(p.Muted).SingleLine()
+			ui.Column().Style(style.Width(style.Percent(100)), style.Gap(6)).Children(func() {
+				ui.Text("初始会话权限").Style(style.FontSize(12), style.FontWeight(650), style.TextColor(p.Muted), style.SingleLine(true))
 				apChoices := []struct {
 					key   string
 					label string
-					col   ui.Color
+					col   style.Color
 				}{
 					{"", "默认", p.Muted},
 					{"manual", "请求批准", p.Blue},
 					{"auto", "帮我批准", p.Emerald},
 					{"full_access", "完全访问", p.Orange},
 				}
-				ui.Row(c).WidthPercent(100).Padding(3).Gap(4).Radius(11).Background(p.WellBg).Children(func() {
+				ui.Row().Style(style.Width(style.Percent(100)), style.Padding(3), style.Gap(4), style.Radius(11), style.Background(p.WellBg)).Children(func() {
 					for _, opt := range apChoices {
 						opt := opt
 						sel := m.nooNewApprovalMode == opt.key
-						seg := ui.Row(c.Key("mob-noo-new-ap-"+mobNonEmpty(opt.key, "default"))).
-							Grow(1).
-							Height(34).
-							Radius(8).
-							Justify(ui.Center).
-							AlignItems(ui.Center).
-							Cursor(ui.CursorPointer).
-							Label("识海初始权限 " + opt.label)
-						if sel {
-							seg.Background(p.CardBg).Border(1.5, opt.col)
+						segAttrs := []style.Attr{
+							style.Grow(1),
+							style.Height(34),
+							style.Radius(8),
+							style.Justify(style.Center),
+							style.Align(style.Center),
+							style.Cursor(style.CursorPointer),
 						}
+						if sel {
+							segAttrs = append(segAttrs, style.Background(p.CardBg), style.BorderWidth(1.5), style.BorderColor(opt.col))
+						}
+						seg := ui.Row().Key("mob-noo-new-ap-" + mobNonEmpty(opt.key, "default")).
+							Style(segAttrs...).
+							Label("识海初始权限 " + opt.label)
 						seg.Children(func() {
 							fg := p.Muted
 							if sel {
@@ -510,13 +502,16 @@ func (m *MobileApp) renderNewNoosphereSessionSheetBody(c *ui.Context, p theme.Pa
 									fg = p.Orange
 								}
 							}
-							ui.Text(c, opt.label).FontSize(11.5).FontWeight(650).TextColor(fg).SingleLine()
+							ui.Text(opt.label).Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(fg), style.SingleLine(true))
 						})
-						if seg.Clicked() && !busy {
+						seg.OnClick(func() {
+							if busy {
+								return
+							}
 							m.triggerHaptic()
 							m.nooNewApprovalMode = opt.key
-							m.Invalidate()
-						}
+							m.notifySheet()
+						})
 					}
 				})
 			})
@@ -525,53 +520,44 @@ func (m *MobileApp) renderNewNoosphereSessionSheetBody(c *ui.Context, p theme.Pa
 
 	// Pinned footer: [取消] [开启识海新对话]
 	canSubmit := !busy && agentValid && strings.TrimSpace(m.nooNewAgentID) != ""
-	ui.Row(c).WidthPercent(100).Gap(8).PaddingTop(4).Children(func() {
-		cancelBtn := ui.Row(c.Key("mob-noo-new-cancel")).
-			Width(96).
-			Height(42).
-			Radius(11).
-			Background(p.WellBg).
-			Border(1, p.BorderStrong).
-			Justify(ui.Center).
-			AlignItems(ui.Center).
-			Cursor(ui.CursorPointer).
+	ui.Row().Style(style.Width(style.Percent(100)), style.Gap(8), style.Padding(4, 0, 0, 0)).Children(func() {
+		cancelBtn := ui.Row().Key("mob-noo-new-cancel").
+			Style(style.Width(96), style.Height(44), style.Radius(11), style.Background(p.WellBg), style.BorderWidth(1), style.BorderColor(p.BorderStrong), style.Justify(style.Center), style.Align(style.Center), style.Cursor(style.CursorPointer)).
 			Label("取消")
 		cancelBtn.Children(func() {
-			ui.Text(c, "取消").FontSize(14).FontWeight(650).TextColor(p.Ink).SingleLine()
+			ui.Text("取消").Style(style.FontSize(14), style.FontWeight(650), style.TextColor(p.Ink), style.SingleLine(true))
 		})
-		if cancelBtn.Clicked() && !busy {
+		cancelBtn.OnClick(func() {
+			if busy {
+				return
+			}
 			m.activeSessionSheet = ""
-			m.Invalidate()
-		}
+			m.notifySheet()
+		})
 
 		subBg := p.SubmitDisabled
 		subFg := p.Subtle
 		if canSubmit {
 			subBg = p.Violet
-			subFg = ui.Hex("#FFFFFF")
+			subFg = style.Hex("#FFFFFF")
 		}
-		confirmBtn := ui.Row(c.Key("mob-noo-new-submit")).
-			Grow(1).
-			Height(42).
-			Radius(11).
-			Gap(6).
-			Background(subBg).
-			Justify(ui.Center).
-			AlignItems(ui.Center).
-			Cursor(ui.CursorPointer).
+		confirmBtn := ui.Row().Key("mob-noo-new-submit").
+			Style(style.Grow(1), style.Height(44), style.Radius(11), style.Gap(6), style.Background(subBg), style.Justify(style.Center), style.Align(style.Center), style.Cursor(style.CursorPointer)).
 			Label("开启识海新对话")
 		confirmBtn.Children(func() {
 			if busy {
-				theme.LiveSpinner(c, p, 14)
-				ui.Text(c, "创建中…").FontSize(14).FontWeight(700).TextColor(ui.Hex("#FFFFFF")).SingleLine()
+				theme.LiveSpinner(p, 14)
+				ui.Text("创建中…").Style(style.FontSize(14), style.FontWeight(700), style.TextColor(style.Hex("#FFFFFF")), style.SingleLine(true))
 			} else {
-				mobSVGIcon(c, "sparkles", 15, subFg)
-				ui.Text(c, "开启识海新对话").FontSize(14).FontWeight(700).TextColor(subFg).SingleLine()
+				mobSVGIcon("sparkles", 15, subFg)
+				ui.Text("开启识海新对话").Style(style.FontSize(14), style.FontWeight(700), style.TextColor(subFg), style.SingleLine(true))
 			}
 		})
-		if confirmBtn.Clicked() && canSubmit {
-			m.submitNewNoosphereSessionSheet()
-		}
+		confirmBtn.OnClick(func() {
+			if canSubmit {
+				m.submitNewNoosphereSessionSheet()
+			}
+		})
 	})
 }
 
@@ -680,9 +666,12 @@ func (m *MobileApp) submitNewNoosphereSessionSheet() {
 			return
 		}
 
+		var warnings []string
 		if approvalMode != "" {
 			if aErr := cl.SetSessionApprovalMode(ctx, created.ID, created.AgentID, approvalMode); aErr == nil {
 				created.SelectedApprovalMode = approvalMode
+			} else {
+				warnings = append(warnings, "权限模式设置失败："+aErr.Error())
 			}
 		}
 
@@ -704,12 +693,16 @@ func (m *MobileApp) submitNewNoosphereSessionSheet() {
 			patch["active_realm_id"] = targetRealmID
 			patch["realm_session_realm_id"] = targetRealmID
 		}
-		if updatedCS, uErr := cl.UpdateConciergeSettings(ctx, patch); uErr == nil && m.store != nil {
-			m.store.Update(func(st *state.State) {
-				cp := updatedCS
-				st.Noosphere.Concierge = &cp
-				st.Noosphere.ConciergeBound = updatedCS.BoundMode
-			})
+		if updatedCS, uErr := cl.UpdateConciergeSettings(ctx, patch); uErr == nil {
+			if m.store != nil {
+				m.store.Update(func(st *state.State) {
+					cp := updatedCS
+					st.Noosphere.Concierge = &cp
+					st.Noosphere.ConciergeBound = updatedCS.BoundMode
+				})
+			}
+		} else {
+			warnings = append(warnings, "识海总管绑定更新失败："+uErr.Error())
 		}
 
 		m.mu.Lock()
@@ -719,7 +712,11 @@ func (m *MobileApp) submitNewNoosphereSessionSheet() {
 		m.mu.Unlock()
 
 		m.scheduleSelectSession(created.AgentID, created.ID)
-		m.pushToast("已开启「"+projectName+"」新对话", state.ToastSuccess)
+		if len(warnings) > 0 {
+			m.pushToast("已开启「"+projectName+"」新对话，但"+strings.Join(warnings, "；"), state.ToastWarning)
+		} else {
+			m.pushToast("已开启「"+projectName+"」新对话", state.ToastSuccess)
+		}
 		m.Invalidate()
 	}()
 }

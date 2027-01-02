@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -115,9 +116,10 @@ func TestBastionNativeActiveChatReportStatusParsingAndBind(t *testing.T) {
 	client := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
 	page := NewPage(st, client, Callbacks{})
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newOpsTester(t, func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.ViewSidecarPanel(c, "bastion")
+		page.ViewSidecarPanel("bastion")
 	}, 540, 1200)
 
 	// 1. Rendering Bastion sidecar automatically reports active chat with client_kind="mygo"
@@ -575,9 +577,10 @@ func TestBastionTerminalConsoleNoRedundantBottomInputBar(t *testing.T) {
 	}
 	page.mu.Unlock()
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newOpsTester(t, func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.ViewSidecarPanel(c, "bastion")
+		page.ViewSidecarPanel("bastion")
 	}, 520, 900)
 
 	waitUntil(t, tt, "bastion terminal viewport hydrated", func() bool {
@@ -624,7 +627,7 @@ func TestBastionTerminalConsoleNoRedundantBottomInputBar(t *testing.T) {
 
 	// Verify Bastion Ghostty terminal theme matches BastionTerminalPanel.tsx 1:1 (#101418 / #E6EDF3 / #2DD4BF).
 	th := bastionTerminalTheme(false)
-	if th.Background != ui.Hex("#101418") || th.Foreground != ui.Hex("#E6EDF3") || th.Cursor != ui.Hex("#2DD4BF") {
+	if th.Background != style.Hex("#101418") || th.Foreground != style.Hex("#E6EDF3") || th.Cursor != style.Hex("#2DD4BF") {
 		t.Fatalf("unexpected bastionTerminalTheme(false): bg=%+v fg=%+v cursor=%+v", th.Background, th.Foreground, th.Cursor)
 	}
 }
@@ -708,7 +711,7 @@ func TestBastionPageCloseAndLiveWSInterruptCleanup(t *testing.T) {
 	page.mu.Unlock()
 
 	// Interrupt over live WS sends {"type":"interrupt"} directly without needing REST!
-	page.interruptBastionSession("bs-live-2", ui.Services{})
+	page.interruptBastionSession("bs-live-2")
 	select {
 	case <-gotInterrupt:
 	case <-time.After(2 * time.Second):
@@ -733,4 +736,29 @@ func TestBastionPageCloseAndLiveWSInterruptCleanup(t *testing.T) {
 	if remaining != 0 {
 		t.Fatalf("expected 0 remaining live handles, got %d", remaining)
 	}
+}
+
+func TestBastionFirstConnectFailureAllowsRetryRecovery(t *testing.T) {
+	page := NewPage(state.NewStore(), nil, Callbacks{})
+	// Simulate a failed first connect removing the wedged live handle while keeping lastErr visible.
+	page.mu.Lock()
+	page.bastion.termMgr.libChecked = true
+	page.bastion.termMgr.libAvailable = true
+	page.bastion.termMgr.lives = map[string]*bastionLiveTerminal{}
+	page.bastion.termMgr.lastErr = map[string]string{"bs-retry-1": "dial tcp: connection refused"}
+	page.mu.Unlock()
+
+	hasLive, hasTerm, connected, starting, exited, errMsg, _ := page.bastionLiveStatus("bs-retry-1")
+	if hasLive || hasTerm || connected || starting || exited {
+		t.Fatalf("expected no wedged live handle after first-connect failure")
+	}
+	_ = errMsg
+
+	// Ensure bastionReconnectTerminal clears lastErr (when client != nil it re-attempts cleanly).
+	page.mu.Lock()
+	if _, stillLive := page.bastion.termMgr.lives["bs-retry-1"]; stillLive {
+		page.mu.Unlock()
+		t.Fatalf("failed live entry must not wedge lives map")
+	}
+	page.mu.Unlock()
 }

@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Applies Astrorder surgical fixes to a staging copy of MyGoHost Swift sources:
+"""Applies Astrorder surgical fixes to a staging copy of MyGoHost Swift sources
+(aligned with github.com/egoist/mygo v1.0.0-beta.20):
 1. SurfaceWindow.swift + App.swift: prevents the iOS software keyboard from
    immediately re-opening after dismissal when keyboardWillHide triggers a
-   SafeArea relayout and updates caret.Y.
-2. Host.swift: routes sentinel openFiles titles (__astrorder_photo_library__ and
-   __astrorder_camera__) to native iOS PHPickerViewController / UIImagePickerController.
+   SafeArea relayout and updates caret.Y, while preserving upstream v1.0.0-beta.20
+   ProMotion 120Hz CADisplayLink keep-warm and spring-animated keyboard tracking.
+2. App.swift: stages incoming external file URLs ("Open in Astrorder" / WeChat
+   forward) out of security-scoped or Documents/Inbox storage into temp staging.
+3. Host.swift: routes sentinel openFiles extensions (astrorder-photo-library and
+   astrorder-camera) to native iOS PHPickerViewController / UIImagePickerController.
 """
 
-import os
 from pathlib import Path
 import stat
 import sys
@@ -25,96 +28,51 @@ def replace_exact(path: Path, old: str, new: str, label: str) -> None:
     path.write_text(text.replace(old, new, 1), encoding="utf-8")
 
 
+def verify_present(path: Path, needle: str, label: str) -> None:
+    text = path.read_text(encoding="utf-8")
+    if needle not in text:
+        raise RuntimeError(f"[{path.name}] expected upstream invariant missing for {label}: {needle!r}")
+
+
 def patch_surface_window(src_dir: Path) -> None:
     p = src_dir / "SurfaceWindow.swift"
+    # Verify upstream MyGo v1.0.0-beta.20 ProMotion 120Hz CADisplayLink keep-warm
+    # and coalesced touch-driven frame arming remain intact.
+    verify_present(p, "private var frameWanted = false", "upstream CADisplayLink frameWanted")
+    verify_present(p, "private var idleTicks = 0", "upstream CADisplayLink idleTicks")
+    verify_present(
+        p,
+        "CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)",
+        "upstream ProMotion 120Hz displayRate",
+    )
+    verify_present(
+        p,
+        "Go.send(Event.frame(id: id, time: l.targetTimestamp))",
+        "upstream display-timestamped frame event",
+    )
+
     replace_exact(
         p,
         "    private var shows = 0\n    private var serial = 0",
-        "    private var shows = 0\n    private var serial = 0\n    private var userDismissedKeyboard = false\n    private var frameWanted = false\n    private var displayLinkHoldTicks = 0",
-        "userDismissedKeyboard + displayLink state fields",
+        "    private var shows = 0\n    private var serial = 0\n    private var userDismissedKeyboard = false",
+        "userDismissedKeyboard state field",
     )
     replace_exact(
         p,
-        """    func requestFrame() { link?.isPaused = false }
-
-    /// The link's rate while the content asks for a frame each refresh.
-    private static let displayRate = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 120)
-
-    /// Has the link tick fps times a second while frames follow each other,
-    /// or at the display's rate for 0: a ProMotion display then refreshes as
-    /// often, and a drawing asking for fewer frames wakes the app no more.
-    func setFrameRate(_ fps: Double) {
-        let f = Float(fps)
-        link?.preferredFrameRateRange = fps > 0 ? CAFrameRateRange(minimum: f, maximum: f, preferred: f) : SurfaceWindow.displayRate
-    }
-
-    @objc private func tick() {
-        // One frame per request: Go asks again while it animates.
-        link?.isPaused = true
-        Go.send(Event.frame(id: id))
-    }""",
-        """    func requestFrame() {
-        frameWanted = true
-        displayLinkHoldTicks = 18
-        link?.isPaused = false
-    }
-
-    /// The link's rate while the content asks for a frame each refresh.
-    /// Minimum 60Hz keeps ProMotion locked to high-refresh cadence during scroll & fling.
-    private static let displayRate = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
-
-    /// Has the link tick fps times a second while frames follow each other,
-    /// or at the display's rate for 0: a ProMotion display then refreshes as
-    /// often, and a drawing asking for fewer frames wakes the app no more.
-    func setFrameRate(_ fps: Double) {
-        let f = Float(fps)
-        link?.preferredFrameRateRange = fps > 0 ? CAFrameRateRange(minimum: f, maximum: f, preferred: f) : SurfaceWindow.displayRate
-    }
-
-    @objc private func tick() {
-        // Keep CADisplayLink warm across consecutive scroll/fling frames so ProMotion
-        // stays locked at 120Hz VSync without per-frame pause/resume VRR dips.
-        if frameWanted {
-            frameWanted = false
-            displayLinkHoldTicks = 18
-            Go.send(Event.frame(id: id))
-            return
-        }
-        if !fingers.isEmpty {
-            displayLinkHoldTicks = 18
-            return
-        }
-        if displayLinkHoldTicks > 0 {
-            displayLinkHoldTicks -= 1
-            return
-        }
-        link?.isPaused = true
-    }""",
-        "ProMotion 120Hz CADisplayLink keep-warm",
+        "        if editing && !isFirstResponder { becomeFirstResponder() }",
+        "        if editing && !userDismissedKeyboard && !isFirstResponder { becomeFirstResponder() }",
+        "didMoveToWindow keyboard re-open guard",
     )
     replace_exact(
         p,
-        """        send(t, "down")
-    }
-    override func touchesMoved(_ t: Set<UITouch>, with e: UIEvent?) { send(t, "move") }""",
-        """        displayLinkHoldTicks = 18
-        link?.isPaused = false
-        send(t, "down")
-    }
-    override func touchesMoved(_ t: Set<UITouch>, with e: UIEvent?) {
-        displayLinkHoldTicks = 18
-        link?.isPaused = false
-        send(t, "move")
-    }""",
-        "touch-driven ProMotion warm-up",
-    )
-    replace_exact(
-        p,
-        """        if editing && (!isFirstResponder || c.show != shows) {
+        """        if editing && !isFirstResponder {
             becomeFirstResponder()
         } else if !editing && wasEditing && isFirstResponder {
             resignFirstResponder()
-        } else if editing && (traitsChanged || another) {
+        } else if editing && (c.show != shows || traitsChanged || another || !wasEditing) {
+            // Already the first responder, becomeFirstResponder does nothing:
+            // from the edit menu's, without a keyboard, to one, or a tap
+            // asking for the keyboard again, the input views are reloaded.
             reloadInputViews()
         }
         shows = c.show""",
@@ -122,11 +80,14 @@ def patch_surface_window(src_dir: Path) -> None:
         if !editing || wantShow {
             userDismissedKeyboard = false
         }
-        if editing && !userDismissedKeyboard && (!isFirstResponder || c.show != shows) {
+        if editing && !userDismissedKeyboard && !isFirstResponder {
             becomeFirstResponder()
         } else if !editing && wasEditing && isFirstResponder {
             resignFirstResponder()
-        } else if editing && isFirstResponder && (traitsChanged || another) {
+        } else if editing && !userDismissedKeyboard && (c.show != shows || traitsChanged || another || !wasEditing) {
+            // Already the first responder, becomeFirstResponder does nothing:
+            // from the edit menu's, without a keyboard, to one, or a tap
+            // asking for the keyboard again, the input views are reloaded.
             reloadInputViews()
         }
         shows = c.show""",
@@ -139,10 +100,22 @@ def patch_surface_window(src_dir: Path) -> None:
         if editing { Go.send(Event.textInputEnded(id: id)) }
         return r
     }""",
-        """    func noteKeyboardWillHide() {
+        """    func noteKeyboardWillShow() {
+        userDismissedKeyboard = false
+    }
+
+    func noteKeyboardWillHide() {
         if editing {
             userDismissedKeyboard = true
         }
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let r = super.becomeFirstResponder()
+        if r {
+            userDismissedKeyboard = false
+        }
+        return r
     }
 
     override func resignFirstResponder() -> Bool {
@@ -161,24 +134,32 @@ def patch_app_swift(src_dir: Path) -> None:
     p = src_dir / "App.swift"
     replace_exact(
         p,
-        """        let urls = options.urlContexts.map { $0.url.absoluteString } + options.userActivities.compactMap { $0.webpageURL?.absoluteString }
-        if !urls.isEmpty { Go.send(Event.openURLs(urls: urls)) }
+        """    func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
+        Go.send(Event.openURLs(urls: Self.openedURLs(contexts)))
     }
 
-    func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
-        Go.send(Event.openURLs(urls: contexts.map { $0.url.absoluteString }))
+    /// The URLs the app is asked to open. A document opened in place (the
+    /// app's file associations) is outside the app's sandbox: the app may
+    /// read and write it once it starts accessing it, which it keeps doing,
+    /// as for the documents of Dialog.Open.
+    static func openedURLs(_ contexts: Set<UIOpenURLContext>) -> [String] {
+        contexts.map { c in
+            if c.url.isFileURL && c.options.openInPlace { _ = c.url.startAccessingSecurityScopedResource() }
+            return c.url.absoluteString
+        }
     }""",
-        """        let urls = options.urlContexts.map { Self.stageIncomingURLIfNeeded($0.url) } + options.userActivities.compactMap { $0.webpageURL?.absoluteString }
+        """    func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
+        let urls = Self.openedURLs(contexts)
         if !urls.isEmpty { Go.send(Event.openURLs(urls: urls)) }
     }
 
-    func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
-        let urls = contexts.map { Self.stageIncomingURLIfNeeded($0.url) }
-        if !urls.isEmpty { Go.send(Event.openURLs(urls: urls)) }
+    /// The URLs the app is asked to open. Copies incoming external file URLs
+    /// ("Open in Astrorder" / WeChat forward) out of security-scoped or
+    /// Documents/Inbox storage into temp staging before forwarding to Go.
+    static func openedURLs(_ contexts: Set<UIOpenURLContext>) -> [String] {
+        contexts.map { Self.stageIncomingURLIfNeeded($0.url) }
     }
 
-    /// Copies incoming external file URLs ("Open in Astrorder" / WeChat forward) out of
-    /// security-scoped or Documents/Inbox storage into temp staging before forwarding to Go.
     private static func stageIncomingURLIfNeeded(_ url: URL) -> String {
         guard url.isFileURL else { return url.absoluteString }
         let accessed = url.startAccessingSecurityScopedResource()
@@ -210,29 +191,32 @@ def patch_app_swift(src_dir: Path) -> None:
     replace_exact(
         p,
         """    @objc func keyboardChanged(_ n: Notification) {
-        var frame: CGRect?
+        let duration = n.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0
+        var target: CGRect?
         if n.name != UIResponder.keyboardWillHideNotification {
-            frame = (n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+            target = (n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
         }
-        if frame != keyboardFrame {
-            keyboardFrame = frame
-            for w in Host.shared.windows.values { w.reportSize() }
-        }
-    }""",
+        // A keyboard that ends below the screen or has zero size (e.g. floating on iPad)
+        // covers none of the window.
+        if let t = target, t.isEmpty || t.minY >= screenHeight { target = nil }""",
         """    @objc func keyboardChanged(_ n: Notification) {
-        var frame: CGRect?
+        let duration = n.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0
+        var target: CGRect?
         if n.name == UIResponder.keyboardWillHideNotification {
             for w in Host.shared.windows.values {
                 (w as? SurfaceWindow)?.noteKeyboardWillHide()
             }
         } else {
-            frame = (n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+            target = (n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
         }
-        if frame != keyboardFrame {
-            keyboardFrame = frame
-            for w in Host.shared.windows.values { w.reportSize() }
-        }
-    }""",
+        // A keyboard that ends below the screen or has zero size (e.g. floating on iPad)
+        // covers none of the window.
+        if let t = target, t.isEmpty || t.minY >= screenHeight { target = nil }
+        if target != nil {
+            for w in Host.shared.windows.values {
+                (w as? SurfaceWindow)?.noteKeyboardWillShow()
+            }
+        }""",
         "keyboardWillHideNotification guard",
     )
 
@@ -242,7 +226,9 @@ def patch_host_swift(src_dir: Path) -> None:
     replace_exact(
         p,
         """    func openFiles(_ c: OpenFilesCall) {
-        var types: [UTType] = c.extensions.compactMap { UTType(filenameExtension: $0) }""",
+        // UTType knows no wildcards.
+        let kinds: [String: UTType] = ["image/*": .image, "audio/*": .audio, "video/*": .movie, "text/*": .text, "font/*": .font]
+        var types = c.extensions.compactMap { UTType(filenameExtension: $0) }""",
         """    func openFiles(_ c: OpenFilesCall) {
         if c.extensions.contains("astrorder-photo-library") {
             AstrorderMediaPicker.shared.openPhotoLibrary(req: c.req, multiple: c.multiple)
@@ -252,7 +238,9 @@ def patch_host_swift(src_dir: Path) -> None:
             AstrorderMediaPicker.shared.openCamera(req: c.req)
             return
         }
-        var types: [UTType] = c.extensions.compactMap { UTType(filenameExtension: $0) }""",
+        // UTType knows no wildcards.
+        let kinds: [String: UTType] = ["image/*": .image, "audio/*": .audio, "video/*": .movie, "text/*": .text, "font/*": .font]
+        var types = c.extensions.compactMap { UTType(filenameExtension: $0) }""",
         "openFiles PhotosUI/Camera dispatch",
     )
 

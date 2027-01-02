@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -411,12 +412,12 @@ func newRichAuditServer() *httptest.Server {
 				Lesson:        "显式 c.Key 与 1440×900 像素验收是保证原生 UI 高质量的决定性抓手。",
 			},
 			{
-				ID:            "dec-2",
-				RealmID:       "work",
-				Title:         "将网页哨兵 OA 审批接入识海 L3 预审闭环",
-				Verdict:       "高金额及生产变更走 L3 强审并附带红线高亮提示",
-				ReviewDueAt:   "2026-12-31T18:00:00+08:00",
-				Outcome:       "pending",
+				ID:          "dec-2",
+				RealmID:     "work",
+				Title:       "将网页哨兵 OA 审批接入识海 L3 预审闭环",
+				Verdict:     "高金额及生产变更走 L3 强审并附带红线高亮提示",
+				ReviewDueAt: "2026-12-31T18:00:00+08:00",
+				Outcome:     "pending",
 			},
 		},
 	}
@@ -646,22 +647,22 @@ func newRichAuditServer() *httptest.Server {
 				CreatedAt: "2026-12-28T15:50:00+08:00",
 			},
 			{
-				ID:                 "pf-2",
-				RealmID:            "work",
-				Source:             "mail-triage",
-				ConnectorName:      "企业邮件智能分拣",
-				AutonomyLevel:      "L2",
-				Status:             "approved",
-				Title:              "确认 M2 阶段 UI 视觉规范归档至知识库",
-				Summary:            "自动归档 Braun ET66 色彩与 Skeuo 图标规范至团队 L2 Knowledge Vault。",
-				MatchedPrinciples:  []string{"评审汇报以结论先行、证据链完整为标准"},
-				Recommendation:     "低风险知识沉淀操作，建议直接批准通过。",
-				Confidence:         0.96,
-				EvaluationMode:     "local",
-				ChosenOptionLabel:  "批准通过",
-				ExecutionDetail:    "已同步写入 L2 知识库条目 kn-2",
-				ResolutionNote:     "已核验，可长期复用",
-				CreatedAt:          "2026-12-28T13:10:00+08:00",
+				ID:                "pf-2",
+				RealmID:           "work",
+				Source:            "mail-triage",
+				ConnectorName:     "企业邮件智能分拣",
+				AutonomyLevel:     "L2",
+				Status:            "approved",
+				Title:             "确认 M2 阶段 UI 视觉规范归档至知识库",
+				Summary:           "自动归档 Braun ET66 色彩与 Skeuo 图标规范至团队 L2 Knowledge Vault。",
+				MatchedPrinciples: []string{"评审汇报以结论先行、证据链完整为标准"},
+				Recommendation:    "低风险知识沉淀操作，建议直接批准通过。",
+				Confidence:        0.96,
+				EvaluationMode:    "local",
+				ChosenOptionLabel: "批准通过",
+				ExecutionDetail:   "已同步写入 L2 知识库条目 kn-2",
+				ResolutionNote:    "已核验，可长期复用",
+				CreatedAt:         "2026-12-28T13:10:00+08:00",
 			},
 		},
 	}
@@ -906,6 +907,7 @@ func seedRichAuditStore() *state.Store {
 }
 
 func TestAuditSnapshots1440x900(t *testing.T) {
+	ui.TakeTurn(t)
 	srv := newRichAuditServer()
 	defer srv.Close()
 
@@ -918,41 +920,42 @@ func TestAuditSnapshots1440x900(t *testing.T) {
 	nooPage := noosphere.NewPage(st, client, noosphere.PageCallbacks{})
 	inboxPage := noosphere.NewInboxPage(st, client, nil)
 
-	storeDark := func() bool {
-		var d bool
-		st.Read(func(s *state.State) { d = s.Dark })
-		return d
-	}
-
 	// 1. Capture Sidebar + NavRail (Chat route) at 1440x900
 	st.Navigate(state.RouteChat, "")
-	ttSidebar := ui.NewTesterWith(func(c *ui.Context) {
-		p := theme.For(storeDark())
-		ui.Row(c).Fill().Background(p.CanvasBg).Children(func() {
-			rail.View(c)
-			sb.View(c)
-			ui.Column(c).Grow(1).FillHeight().Center().Background(p.CanvasBg).Children(func() {
-				ui.Text(c, "会话主舞台区 (NavRail + Session Rail 视觉巡检)").FontSize(14).TextColor(p.Muted)
+	ttSidebar := ui.NewTesterWith(func() {
+		c := ui.Current()
+		st.BindUIContext(c)
+		theme.BindWindowTheme(c, st.DarkSig())
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.ColorCanvasBg)).Children(func() {
+			rail.View()
+			sb.View()
+			ui.Column().Style(style.Grow(1), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Background(theme.ColorCanvasBg)).Children(func() {
+				ui.Text("会话主舞台区 (NavRail + Session Rail 视觉巡检)").Style(style.FontSize(14), style.TextColor(theme.ColorMuted))
 			})
 		})
 	}, 1440, 900, ui.TesterOptions{Now: fixedNow})
+	t.Cleanup(ttSidebar.Close)
 	ttSidebar.Frame()
 	if !ttSidebar.HasText("Astrorder Core") || !ttSidebar.HasText("识海工作台 1:1 视觉走查与打磨") {
 		t.Fatalf("sidebar audit missing expected rows; texts=%v", ttSidebar.Texts())
 	}
 	saveAuditSnapshot(t, ttSidebar, "audit_sidebar.png")
+	ttSidebar.Close()
 
 	// 2. Capture ALL 5 Noosphere Spaces (总览 / 分身 / 推演 / 脉络 / 准则) + PreFlight at 1440x900
 	st.Navigate(state.RouteNoosphere, state.NoosphereTabPulse)
-	ttNoo := ui.NewTesterWith(func(c *ui.Context) {
-		p := theme.For(storeDark())
-		ui.Row(c).Fill().Background(p.CanvasBg).Children(func() {
-			rail.View(c)
-			ui.Box(c).Grow(1).FillHeight().Children(func() {
-				nooPage.View(c)
+	ttNoo := ui.NewTesterWith(func() {
+		c := ui.Current()
+		st.BindUIContext(c)
+		theme.BindWindowTheme(c, st.DarkSig())
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.ColorCanvasBg)).Children(func() {
+			rail.View()
+			ui.Box().Style(style.Grow(1), style.Height(style.Fill)).Children(func() {
+				nooPage.View()
 			})
 		})
 	}, 1440, 900, ui.TesterOptions{Now: fixedNow})
+	t.Cleanup(ttNoo.Close)
 
 	waitForCondition(t, st, ttNoo, "audit pulse loaded", func() bool {
 		return ttNoo.HasText("总览") &&
@@ -1060,18 +1063,22 @@ func TestAuditSnapshots1440x900(t *testing.T) {
 			ttNoo.HasText("分批放行（先批 2 台） · 推荐")
 	})
 	saveAuditSnapshot(t, ttNoo, "audit_noosphere_preflight.png")
+	ttNoo.Close()
 
 	// 3. Capture Action Inbox / Personal Todos with Left NavRail at 1440x900
 	st.Navigate(state.RouteInbox, "")
-	ttInbox := ui.NewTesterWith(func(c *ui.Context) {
-		p := theme.For(storeDark())
-		ui.Row(c).Fill().Background(p.CanvasBg).Children(func() {
-			rail.View(c)
-			ui.Box(c).Grow(1).FillHeight().Children(func() {
-				inboxPage.View(c)
+	ttInbox := ui.NewTesterWith(func() {
+		c := ui.Current()
+		st.BindUIContext(c)
+		theme.BindWindowTheme(c, st.DarkSig())
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.ColorCanvasBg)).Children(func() {
+			rail.View()
+			ui.Box().Style(style.Grow(1), style.Height(style.Fill)).Children(func() {
+				inboxPage.View()
 			})
 		})
 	}, 1440, 900, ui.TesterOptions{Now: fixedNow})
+	t.Cleanup(ttInbox.Close)
 
 	waitForCondition(t, st, ttInbox, "audit inbox loaded", func() bool {
 		return ttInbox.HasText("待办与决策中心") &&

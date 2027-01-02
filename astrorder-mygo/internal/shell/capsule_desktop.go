@@ -225,6 +225,29 @@ func (p *capsulePlatform) invalidate() {
 	}
 }
 
+func (p *capsulePlatform) reclamp() {
+	if p == nil || !mygo.App.IsReady() {
+		return
+	}
+	mygo.RunOnMain(func() {
+		p.mu.Lock()
+		win := p.win
+		p.mu.Unlock()
+		if win == nil || win.IsDestroyed() || !win.IsVisible() {
+			return
+		}
+		curX, curY := win.Position()
+		d := mygo.Screen.DisplayNearestPoint(mygo.Point{X: curX, Y: curY})
+		workArea := d.WorkArea
+		if workArea.Width <= 0 || workArea.Height <= 0 {
+			workArea = resolveCapsuleWorkArea()
+		}
+		if nx, ny, changed := clampCapsulePosition(curX, curY, capsuleWindowWidth, capsuleWindowHeight, workArea, 12); changed {
+			win.SetPosition(nx, ny)
+		}
+	})
+}
+
 func (p *capsulePlatform) destroy() {
 	if p == nil {
 		return

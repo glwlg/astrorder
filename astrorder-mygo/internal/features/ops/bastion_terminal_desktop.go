@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/netproxy"
 	"github.com/egoist/mygo/plugins/terminal"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -33,6 +34,7 @@ type bastionLiveTerminal struct {
 
 type bastionTerminalManager struct {
 	lives        map[string]*bastionLiveTerminal
+	lastErr      map[string]string
 	libChecked   bool
 	libAvailable bool
 	libErr       string
@@ -115,13 +117,13 @@ func bastionTerminalTheme(dark bool) *terminal.Theme {
 	base := terminal.DarkTheme()
 	cp := *base
 	if dark {
-		cp.Background = ui.Hex("#0B0E12")
+		cp.Background = s.Hex("#0B0E12")
 	} else {
-		cp.Background = ui.Hex("#101418")
+		cp.Background = s.Hex("#101418")
 	}
-	cp.Foreground = ui.Hex("#E6EDF3")
-	cp.Cursor = ui.Hex("#2DD4BF")
-	cp.CursorText = ui.Hex("#101418")
+	cp.Foreground = s.Hex("#E6EDF3")
+	cp.Cursor = s.Hex("#2DD4BF")
+	cp.CursorText = s.Hex("#101418")
 	return &cp
 }
 
@@ -138,7 +140,7 @@ func (p *Page) bastionIsAppReady() bool {
 	return mygo.App.IsReady()
 }
 
-func (p *Page) bastionEnsureTerminal(sessionID string, isOnline bool, svc ui.Services) {
+func (p *Page) bastionEnsureTerminal(sessionID string, isOnline bool) {
 	if p == nil || p.client == nil || strings.TrimSpace(sessionID) == "" || !isOnline {
 		return
 	}
@@ -173,6 +175,12 @@ func (p *Page) bastionEnsureTerminal(sessionID string, isOnline bool, svc ui.Ser
 		p.mu.Unlock()
 		return
 	}
+	// If an earlier auto-connect failed, don't spin endlessly on every render frame;
+	// user can click "重试连接" (bastionReconnectTerminal) to clear lastErr and retry.
+	if p.bastion.termMgr.lastErr != nil && p.bastion.termMgr.lastErr[sessionID] != "" {
+		p.mu.Unlock()
+		return
+	}
 	live := &bastionLiveTerminal{
 		sessionID: sessionID,
 		starting:  true,
@@ -180,15 +188,15 @@ func (p *Page) bastionEnsureTerminal(sessionID string, isOnline bool, svc ui.Ser
 	p.bastion.termMgr.lives[sessionID] = live
 	p.mu.Unlock()
 
-	p.startBastionLiveTerminalAsync(live, svc)
+	p.startBastionLiveTerminalAsync(live)
 }
 
-func (p *Page) bastionReconnectTerminal(sessionID string, svc ui.Services) {
+func (p *Page) bastionReconnectTerminal(sessionID string) {
 	if p == nil || p.client == nil || strings.TrimSpace(sessionID) == "" {
 		return
 	}
 	if !p.bastionIsAppReady() {
-		p.refreshBastionTail(sessionID, svc)
+		p.refreshBastionTail(sessionID)
 		return
 	}
 
@@ -215,10 +223,13 @@ func (p *Page) bastionReconnectTerminal(sessionID string, svc ui.Services) {
 	}
 	if !p.bastion.termMgr.libAvailable {
 		p.mu.Unlock()
-		p.refreshBastionTail(sessionID, svc)
+		p.refreshBastionTail(sessionID)
 		return
 	}
 	old := p.bastion.termMgr.lives[sessionID]
+	if p.bastion.termMgr.lastErr != nil {
+		delete(p.bastion.termMgr.lastErr, sessionID)
+	}
 	live := &bastionLiveTerminal{
 		sessionID: sessionID,
 		starting:  true,
@@ -227,23 +238,25 @@ func (p *Page) bastionReconnectTerminal(sessionID string, svc ui.Services) {
 	p.mu.Unlock()
 
 	closeBastionLiveHandle(old)
-	invalidateSafe(svc)
-	p.startBastionLiveTerminalAsync(live, svc)
+	p.notify()
+	p.startBastionLiveTerminalAsync(live)
 }
 
-func (p *Page) startBastionLiveTerminalAsync(live *bastionLiveTerminal, svc ui.Services) {
+func (p *Page) startBastionLiveTerminalAsync(live *bastionLiveTerminal) {
 	sessionID := live.sessionID
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
 				p.mu.Lock()
 				if p.bastion.termMgr.lives[sessionID] == live {
-					live.starting = false
-					live.connected = false
-					live.err = fmt.Sprintf("终端初始化异常已安全拦截: %v", r)
+					delete(p.bastion.termMgr.lives, sessionID)
+					if p.bastion.termMgr.lastErr == nil {
+						p.bastion.termMgr.lastErr = make(map[string]string)
+					}
+					p.bastion.termMgr.lastErr[sessionID] = fmt.Sprintf("终端初始化异常已安全拦截: %v", r)
 				}
 				p.mu.Unlock()
-				invalidateSafe(svc)
+				p.notify()
 			}
 		}()
 
@@ -260,10 +273,10 @@ func (p *Page) startBastionLiveTerminalAsync(live *bastionLiveTerminal, svc ui.S
 					}
 				}
 				p.mu.Unlock()
-				invalidateSafe(svc)
+				p.notify()
 			},
 			OnOutput: func(_ []byte) {
-				invalidateSafe(svc)
+				p.notify()
 			},
 		})
 
@@ -279,7 +292,7 @@ func (p *Page) startBastionLiveTerminalAsync(live *bastionLiveTerminal, svc ui.S
 					live.title = strings.TrimSpace(title)
 				}
 				p.mu.Unlock()
-				invalidateSafe(svc)
+				p.notify()
 			},
 			OnExit: func(_ int) {
 				p.mu.Lock()
@@ -288,19 +301,22 @@ func (p *Page) startBastionLiveTerminalAsync(live *bastionLiveTerminal, svc ui.S
 					live.exited = true
 				}
 				p.mu.Unlock()
-				invalidateSafe(svc)
+				p.notify()
 			},
 		})
 		if err != nil {
 			_ = wsConn.Close()
 			p.mu.Lock()
 			if p.bastion.termMgr.lives[sessionID] == live {
-				live.starting = false
-				live.connected = false
-				live.err = err.Error()
+				// Remove failed handle from lives so future reconnects are never wedged.
+				delete(p.bastion.termMgr.lives, sessionID)
+				if p.bastion.termMgr.lastErr == nil {
+					p.bastion.termMgr.lastErr = make(map[string]string)
+				}
+				p.bastion.termMgr.lastErr[sessionID] = err.Error()
 			}
 			p.mu.Unlock()
-			invalidateSafe(svc)
+			p.notify()
 			return
 		}
 
@@ -310,12 +326,15 @@ func (p *Page) startBastionLiveTerminalAsync(live *bastionLiveTerminal, svc ui.S
 			_ = term.Close()
 			return
 		}
+		if p.bastion.termMgr.lastErr != nil {
+			delete(p.bastion.termMgr.lastErr, sessionID)
+		}
 		live.conn = wsConn
 		live.term = term
 		live.starting = false
 		live.connected = wsConn.IsConnected()
 		p.mu.Unlock()
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
@@ -390,7 +409,7 @@ func (p *Page) bastionClearTerminal(sessionID string) bool {
 // bastionSendInterrupt sends {"type":"interrupt"} directly over the live WS
 // when connected. Returns false if no live WS is connected so the caller falls
 // back to the REST interrupt endpoint.
-func (p *Page) bastionSendInterrupt(sessionID string, svc ui.Services) bool {
+func (p *Page) bastionSendInterrupt(sessionID string) bool {
 	if p == nil || strings.TrimSpace(sessionID) == "" {
 		return false
 	}
@@ -419,7 +438,7 @@ func (p *Page) bastionSendInterrupt(sessionID string, svc ui.Services) bool {
 			p.bastion.statusMsg = "已向会话 " + sessionID + " 发送中断信号 (Ctrl+C)"
 		}
 		p.mu.Unlock()
-		invalidateSafe(svc)
+		p.notify()
 	}()
 	return true
 }
@@ -446,24 +465,22 @@ func (p *Page) bastionLiveStatus(sessionID string) (hasLive, hasTerm, connected,
 }
 
 func (p *Page) renderBastionTerminalViewport(
-	c *ui.Context,
 	pal theme.Palette,
-	svc ui.Services,
 	selected *api.BastionSessionSummary,
 	tailOutput string,
 	termH float32,
-	termBg, stageHeaderBg, stageBorder ui.Color,
+	termBg, stageHeaderBg, stageBorder s.Color,
 ) {
 	if selected == nil {
-		renderBastionFallbackViewport(
-			c, pal, nil, tailOutput, termH, stageHeaderBg, stageBorder,
+		p.renderBastionFallbackViewport(
+			pal, nil, tailOutput, termH, stageHeaderBg, stageBorder,
 			"接入 SSH 桥接会话后可直接在原生终端中交互输入",
 		)
 		return
 	}
 
 	isOnline := selected.State == "" || strings.EqualFold(selected.State, "connected")
-	p.bastionEnsureTerminal(selected.ID, isOnline, svc)
+	p.bastionEnsureTerminal(selected.ID, isOnline)
 
 	p.mu.RLock()
 	live := p.bastion.termMgr.lives[selected.ID]
@@ -478,6 +495,8 @@ func (p *Page) renderBastionTerminalViewport(
 		if live.conn != nil {
 			liveTail = live.conn.Tail()
 		}
+	} else if p.bastion.termMgr.lastErr != nil {
+		liveErr = p.bastion.termMgr.lastErr[selected.ID]
 	}
 	libErr := p.bastion.termMgr.libErr
 	p.mu.RUnlock()
@@ -489,52 +508,37 @@ func (p *Page) renderBastionTerminalViewport(
 			if liveErr != "" {
 				bannerMsg = "终端连接异常：" + liveErr
 			}
-			ui.Row(c).
+			ui.Row().
 				Key("bst-ws-status-banner-"+selected.ID).
-				WidthPercent(100).
-				Background(ui.RGBA(245, 158, 11, 0.14)).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(stageBorder).
-				Padding(6, 11).
-				Gap(8).
-				AlignItems(ui.Center).
+				Style(s.Width(s.Percent(100)), s.Background(s.RGBA(245, 158, 11, 0.14)), s.BorderColor(stageBorder), s.Padding(6, 11), s.Gap(8), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0)).
 				Children(func() {
-					ui.Text(c, bannerMsg).FontSize(11).TextColor(ui.Hex("#FBBF24")).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+					ui.Text(bannerMsg).Style(s.FontSize(11), s.TextColor(s.Hex("#FBBF24")), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
 					if isOnline {
-						reBtn := bastionDarkBtn(c, "bst-ws-banner-reconnect-"+selected.ID, "refresh", "重连", false)
-						if reBtn.Clicked() {
-							p.bastionReconnectTerminal(selected.ID, svc)
-						}
+						reBtn := bastionDarkBtn("bst-ws-banner-reconnect-"+selected.ID, "refresh", "重连", false)
+						reBtn.OnClick(func() {
+							p.bastionReconnectTerminal(selected.ID)
+						})
 					}
 				})
 		}
 
-		ui.Column(c).
+		ui.Column().
 			Key("bst-ghostty-stage-"+selected.ID).
-			WidthPercent(100).
-			Height(termH).
-			MinHeight(240).
-			Background(termBg).
+			Style(s.Width(s.Percent(100)), s.Height(termH), s.MinHeight(240), s.Background(termBg)).
 			Children(func() {
-				terminal.View(c.Key("bst-ghostty-"+selected.ID), term).
-					Grow(1).
-					FillWidth()
+				terminal.View(term).Key("bst-ghostty-"+selected.ID).
+					Style(s.Grow(1), s.Width(s.Fill))
 			})
 		return
 	}
 
 	if starting {
-		ui.Column(c).
+		ui.Column().
 			Key("bst-ghostty-loading-"+selected.ID).
-			WidthPercent(100).
-			Height(termH).
-			MinHeight(240).
-			Background(termBg).
-			Center().
-			Gap(8).
+			Style(s.Width(s.Percent(100)), s.Height(termH), s.MinHeight(240), s.Background(termBg), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).
 			Children(func() {
-				theme.LiveSpinner(c, pal, 18)
-				ui.Text(c, "正在建立 SSH 原生交互终端连接…").FontSize(12).TextColor(ui.Hex("#94A3B8"))
+				theme.LiveSpinner(pal, 18)
+				ui.Text("正在建立 SSH 原生交互终端连接…").Style(s.FontSize(12), s.TextColor(s.Hex("#94A3B8")))
 			})
 		return
 	}
@@ -556,5 +560,5 @@ func (p *Page) renderBastionTerminalViewport(
 		hint = libErr
 	}
 
-	renderBastionFallbackViewport(c, pal, selected, displayOut, termH, stageHeaderBg, stageBorder, hint)
+	p.renderBastionFallbackViewport(pal, selected, displayOut, termH, stageHeaderBg, stageBorder, hint)
 }

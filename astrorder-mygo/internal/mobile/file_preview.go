@@ -5,13 +5,17 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"os"
 	"path"
+	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
@@ -64,19 +68,29 @@ func mobSplitFilePathAndAnchor(raw string) (cleanPath, anchor string) {
 		anchor = strings.TrimSpace(s[hash+1:])
 		s = s[:hash]
 	}
-	// Strip trailing :line or :line:col (preserving Windows drive letter C:\...).
-	if !strings.HasPrefix(strings.ToLower(s), "file://") {
-		if colon := strings.LastIndexByte(s, ':'); colon > 1 {
-			tail := s[colon+1:]
-			if mobIsDigitsOrLineRange(tail) {
-				if anchor == "" {
-					anchor = "L" + tail
+	// Strip trailing :line, :Lline, or :line:col (preserving Windows drive letter C:\... and file:// scheme).
+	minColon := 1
+	if strings.HasPrefix(strings.ToLower(s), "file://") {
+		minColon = len("file://") + 1
+	}
+	if colon := strings.LastIndexByte(s, ':'); colon > minColon {
+		tail := s[colon+1:]
+		if mobIsDigitsOrLineRange(tail) {
+			normTail := tail
+			if !strings.HasPrefix(normTail, "L") && !strings.HasPrefix(normTail, "l") {
+				normTail = "L" + normTail
+			}
+			if anchor == "" {
+				anchor = normTail
+			}
+			s = s[:colon]
+			if colon2 := strings.LastIndexByte(s, ':'); colon2 > minColon && mobIsDigitsOrLineRange(s[colon2+1:]) {
+				linePart := s[colon2+1:]
+				if !strings.HasPrefix(linePart, "L") && !strings.HasPrefix(linePart, "l") {
+					linePart = "L" + linePart
 				}
-				s = s[:colon]
-				if colon2 := strings.LastIndexByte(s, ':'); colon2 > 1 && mobIsDigitsOrLineRange(s[colon2+1:]) {
-					anchor = "L" + s[colon2+1:] + ":" + tail
-					s = s[:colon2]
-				}
+				anchor = linePart + ":" + tail
+				s = s[:colon2]
 			}
 		}
 	}
@@ -189,30 +203,33 @@ func (m *MobileApp) activeSessionFileContext() (workspace, sessionID, connection
 	return workspace, sessionID, connectionID
 }
 
-// handleMarkdownLink handles tapping any Markdown link on Mobile:
-// - http(s):// / mailto: -> external browser
-// - file:// / /api/v1/files/raw / workspace paths -> opens native Lightbox (images),
-//   WKWebView native media/document viewer (video/audio/PDF/Office/HTML), or native
-//   file/directory reader (Markdown/SRT/TXT/code/folders) instead of dead clipboard-only copy!
-func (m *MobileApp) handleMarkdownLink(dest string) {
+// handleMarkdownLink handles tapping any Markdown link on Mobile (MyGo 1.0 OnLink bool):
+//   - #anchor -> returns false so markdown.View / markdown.Stream scrolls to the heading natively
+//   - http(s):// / mailto: -> opens in external browser via bridge.OpenExternal
+//   - file:// / /api/v1/files/raw / workspace paths -> opens native Lightbox (images),
+//     WKWebView native media/document viewer (video/audio/PDF/Office/HTML), or native
+//     file/directory reader (Markdown/SRT/TXT/code/folders) instead of dead clipboard-only copy!
+func (m *MobileApp) handleMarkdownLink(dest string) bool {
 	trimmed := strings.TrimSpace(dest)
 	if trimmed == "" {
-		return
+		return true
+	}
+	if strings.HasPrefix(trimmed, "#") {
+		return false
 	}
 	lower := strings.ToLower(trimmed)
 	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "mailto:") {
-		go func(u string) {
-			_ = mygo.Shell.OpenExternal(u)
-		}(trimmed)
-		return
+		m.openExternalURL(trimmed)
+		return true
 	}
 	if mobIsLocalFileLink(trimmed) {
 		ws, sid, cid := m.activeSessionFileContext()
 		m.openMobileFileTarget(trimmed, ws, sid, cid)
-		return
+		return true
 	}
-	mygo.Clipboard.WriteText(trimmed)
+	m.copyToClipboard(trimmed)
 	m.pushToast("已复制链接："+trimmed, state.ToastInfo)
+	return true
 }
 
 func (m *MobileApp) openMobileFileLink(rawPath string, snap *mobileSnap) {
@@ -296,16 +313,10 @@ func (m *MobileApp) openMobileFileTarget(rawTarget, workspace, sessionID, connec
 
 func (m *MobileApp) openMobileMediaOrDocOverlay(fileName, rawRelURL, fullPath string, kind mobFileKind) {
 	if runtime.GOOS == "js" {
-		// Mobile browser WASM has no embedded WKWebView; open authenticated raw media/doc URL directly.
-		dark := false
-		if m.store != nil {
-			m.store.Read(func(st *state.State) { dark = st.Dark })
-		}
-		fullURL := m.resolveMobileWebURL(rawRelURL, dark, nil)
+		// Mobile browser WASM shares browser session cookies; open clean same-origin URL without ?token= (P1-14).
+		fullURL := m.ResolveSafeExternalURL(rawRelURL)
 		if fullURL != "" {
-			go func(u string) {
-				_ = mygo.Shell.OpenExternal(u)
-			}(fullURL)
+			m.openExternalURL(fullURL)
 			m.pushToast("已打开："+fileName, state.ToastInfo)
 		}
 		return
@@ -319,6 +330,47 @@ func (m *MobileApp) openMobileMediaOrDocOverlay(fileName, rawRelURL, fullPath st
 	}
 	m.CloseFilePreview()
 	m.openMobileWebPageWithParams(prefix+fullPath, fileName, rawRelURL, false, nil)
+}
+
+func (m *MobileApp) openOrShareMobileFileExternal(fullPath, fileName, rawRelURL, sessionID, connectionID string) {
+	// On live iOS runtime, fetch file bytes with Bearer auth and invoke native Share sheet
+	// (Save to Files / Open in Safari / AirDrop) instead of leaking ?token= in Safari URLs (P1-14).
+	if runtime.GOOS == "ios" && mygo.App.IsReady() {
+		if cl := m.Client(); cl != nil && strings.TrimSpace(fullPath) != "" {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				raw, _, err := cl.ReadFileBytes(ctx, fullPath, sessionID, connectionID, 25*1024*1024)
+				if err != nil || len(raw) == 0 {
+					m.openExternalURL(m.ResolveSafeExternalURL(rawRelURL))
+					return
+				}
+				safeName := mobNonEmpty(filepath.Base(mobNonEmpty(fileName, fullPath)), "file")
+				tmpDir, mkErr := os.MkdirTemp("", "astrorder-share-export-*")
+				if mkErr != nil {
+					m.openExternalURL(m.ResolveSafeExternalURL(rawRelURL))
+					return
+				}
+				tmpFile := filepath.Join(tmpDir, safeName)
+				if wErr := os.WriteFile(tmpFile, raw, 0o600); wErr != nil {
+					_ = os.RemoveAll(tmpDir)
+					m.openExternalURL(m.ResolveSafeExternalURL(rawRelURL))
+					return
+				}
+				defer func() {
+					time.AfterFunc(2*time.Minute, func() { _ = os.RemoveAll(tmpDir) })
+				}()
+				_ = mygo.Share(mygo.ShareOptions{
+					Title: safeName,
+					Files: []string{tmpFile},
+				})
+			}()
+			return
+		}
+	}
+	if safeURL := m.ResolveSafeExternalURL(rawRelURL); safeURL != "" {
+		m.openExternalURL(safeURL)
+	}
 }
 
 // FilePreviewOpen reports whether the native mobile file/directory reader overlay is active.
@@ -337,13 +389,17 @@ func (m *MobileApp) CloseFilePreview() {
 		m.filePreview.gen++
 	}
 	m.mu.Unlock()
-	m.Invalidate()
+	m.notifyUI()
 }
 
 func (m *MobileApp) openMobileFilePreview(fullPath, fileName, anchor, rawRelURL, sessionID, connectionID string, kind mobFileKind) {
 	m.closeAllMenusAndSheets()
 	m.drawerOpen = false
-	m.edgeDragOffset = ui.Point{}
+	m.postUI(func() {
+		if m.edgeDragOffsetSig != nil {
+			m.edgeDragOffsetSig.Set(ui.Point{})
+		}
+	})
 
 	m.mu.Lock()
 	if m.filePreview == nil {
@@ -371,7 +427,7 @@ func (m *MobileApp) openMobileFilePreview(fullPath, fileName, anchor, rawRelURL,
 	m.mu.Unlock()
 
 	m.triggerHaptic()
-	m.Invalidate()
+	m.notifyUI()
 
 	cl := m.Client()
 	if cl == nil {
@@ -418,7 +474,7 @@ func (m *MobileApp) openMobileFilePreview(fullPath, fileName, anchor, rawRelURL,
 
 		truncated := false
 		if int64(len(raw)) > mobMaxFilePreviewBytes {
-			raw = raw[:mobMaxFilePreviewBytes]
+			raw = mobTrimTrailingIncompleteUTF8(raw[:mobMaxFilePreviewBytes])
 			truncated = true
 		}
 		isBin := mobLooksBinary(raw)
@@ -441,343 +497,429 @@ func (m *MobileApp) openMobileFilePreview(fullPath, fileName, anchor, rawRelURL,
 	}()
 }
 
+// mobTrimTrailingIncompleteUTF8 strips trailing bytes of an incomplete multi-byte
+// UTF-8 sequence split across a fixed byte truncation boundary (e.g. 8192 or 512KB),
+// leaving complete 1-4 byte UTF-8 endings untouched.
+func mobTrimTrailingIncompleteUTF8(b []byte) []byte {
+	n := len(b)
+	if n == 0 {
+		return b
+	}
+	for back := 1; back <= 4 && back <= n; back++ {
+		idx := n - back
+		if utf8.RuneStart(b[idx]) {
+			if utf8.FullRune(b[idx:]) {
+				return b
+			}
+			return b[:idx]
+		}
+	}
+	return b
+}
+
 func mobLooksBinary(data []byte) bool {
 	if len(data) == 0 {
 		return false
 	}
 	sample := data
 	if len(sample) > 8192 {
-		sample = sample[:8192]
+		sample = mobTrimTrailingIncompleteUTF8(sample[:8192])
 	}
 	if bytes.IndexByte(sample, 0) >= 0 {
 		return true
 	}
-	return !utf8.Valid(sample)
+	if utf8.Valid(sample) {
+		return false
+	}
+	// Allow non-UTF8 text encodings (e.g. GBK/GB18030) when control byte ratio is low,
+	// while still catching true binary formats (PNG/ZIP/ELF/PDF/etc.).
+	ctrl := 0
+	for _, b := range sample {
+		if b < 0x20 && b != '\t' && b != '\n' && b != '\r' && b != '\f' && b != '\v' && b != 0x1b {
+			ctrl++
+		}
+	}
+	return ctrl*100 > len(sample)*5
 }
 
-func (m *MobileApp) renderFilePreviewView(c *ui.Context, p theme.Palette, snap *mobileSnap) {
-	m.mu.RLock()
-	if m.filePreview == nil || !m.filePreview.open {
+// mobParseLineAnchor extracts a 1-based inclusive line range from anchors like
+// "L123", "123", "L123-L140", "L123-140", or "L123:45".
+func mobParseLineAnchor(anchor string) (startLine, endLine int) {
+	s := strings.TrimSpace(anchor)
+	if s == "" {
+		return 0, 0
+	}
+	s = strings.TrimPrefix(s, "#")
+	if colon := strings.IndexByte(s, ':'); colon > 0 {
+		s = s[:colon]
+	}
+	parseOne := func(tok string) int {
+		tok = strings.TrimSpace(tok)
+		tok = strings.TrimPrefix(tok, "L")
+		tok = strings.TrimPrefix(tok, "l")
+		n, err := strconv.Atoi(tok)
+		if err != nil || n <= 0 {
+			return 0
+		}
+		return n
+	}
+	if dash := strings.IndexByte(s, '-'); dash > 0 {
+		a := parseOne(s[:dash])
+		b := parseOne(s[dash+1:])
+		if a > 0 && b >= a {
+			return a, b
+		}
+		if a > 0 {
+			return a, a
+		}
+		return 0, 0
+	}
+	a := parseOne(s)
+	return a, a
+}
+
+func (m *MobileApp) renderFilePreviewView() {
+	ui.Dynamic(func() {
+		m.uiRev.Track()
+		p := m.currentPalette()
+
+		m.mu.RLock()
+		if m.filePreview == nil || !m.filePreview.open {
+			m.mu.RUnlock()
+			return
+		}
+		fp := *m.filePreview
+		fp.dirEntries = append([]api.FileTreeEntry(nil), m.filePreview.dirEntries...)
 		m.mu.RUnlock()
-		return
-	}
-	fp := *m.filePreview
-	fp.dirEntries = append([]api.FileTreeEntry(nil), m.filePreview.dirEntries...)
-	m.mu.RUnlock()
 
-	barBg := p.CanvasBg
-	if p.Dark {
-		barBg = p.SidebarBg
-	}
-	extAuthURL := m.resolveMobileWebURL(fp.rawRelURL, snap.Dark, nil)
+		barBg := p.CanvasBg
+		if p.Dark {
+			barBg = p.SidebarBg
+		}
+		extSafeURL := m.ResolveSafeExternalURL(fp.rawRelURL)
 
-	ui.Column(c.Key("mobile-file-preview-root")).
-		Fill().
-		Background(p.CanvasBg).
-		Children(func() {
-			// Compact iOS top bar matching renderWebOverlayView
-			bar := ui.Row(c.Key("mobile-file-preview-bar")).
-				FillWidth().
-				Height(44+snap.SafeTop).
-				Padding(snap.SafeTop, 8, 0, 8).
-				Gap(6).
-				AlignItems(ui.Center).
-				Background(barBg).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(p.Border).
-				Shrink(0)
-			if snap.SafeTop > 0 {
-				bar.Margin(-snap.SafeTop, 0, 0, 0)
-			}
-			bar.Children(func() {
-				backBtn := ui.ButtonBase(c.Key("mobile-fp-back")).
-					Height(34).
-					Padding(0, 8).
-					Gap(3).
-					Radius(8).
-					AlignItems(ui.Center).
-					Cursor(ui.CursorPointer).
-					Label("返回").
-					Shrink(0)
-				if backBtn.Pressed() || backBtn.Hovered() {
-					backBtn.Background(p.CardHover)
-				}
-				backBtn.Children(func() {
-					mobSVGIcon(c, "chevron-left", 16, p.Orange)
-					ui.Text(c, "返回").FontSize(13.5).FontWeight(620).TextColor(p.Orange).SingleLine()
-				})
-				if backBtn.Clicked() {
-					m.triggerHaptic()
-					m.CloseFilePreview()
-				}
-
-				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-					titleTxt := mobNonEmpty(fp.fileName, "文件预览")
-					if fp.lineAnchor != "" {
-						titleTxt += " · " + fp.lineAnchor
-					}
-					ui.Text(c, titleTxt).
-						FontSize(14.5).
-						FontWeight(700).
-						TextColor(p.Ink).
-						SingleLine().
-						Ellipsis("…")
-				})
-
-				if fp.kind == mobFileKindMarkdown && !fp.loading && !fp.isDir && !fp.isBinary && fp.textContent != "" {
-					toggleLbl := "源码"
-					if fp.showRawMD {
-						toggleLbl = "渲染"
-					}
-					tBtn := ui.ButtonBase(c.Key("mobile-fp-md-toggle")).
-						Height(28).
-						Padding(0, 9).
-						Radius(7).
-						Background(p.WellBg).
-						Border(1, p.Border).
-						AlignItems(ui.Center).
-						Cursor(ui.CursorPointer).
-						Label(toggleLbl).
-						Shrink(0)
-					tBtn.Children(func() {
-						ui.Text(c, toggleLbl).FontSize(12).FontWeight(600).TextColor(p.Ink).SingleLine()
+		// MyGo's window root already applies SafeArea() padding (Top & Bottom), so
+		// root-tree views like FilePreview must NOT double-stack SafeTop/SafeBottom (P1-15).
+		ui.Column().Key("mobile-file-preview-root").
+			Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.CanvasBg)).
+			Children(func() {
+				bar := ui.Row().Key("mobile-file-preview-bar").Style(
+					style.Width(style.Fill),
+					style.Height(44),
+					style.Padding(0, 8),
+					style.Gap(6),
+					style.Align(style.Center),
+					style.Background(barBg),
+					style.BorderColor(p.Border),
+					style.NoShrink(true),
+					style.BorderWidth(0, 0, 1, 0),
+				)
+				bar.Children(func() {
+					backBtn := ui.ButtonBase().Key("mobile-fp-back").
+						Style(
+							style.Height(34),
+							style.Padding(0, 8),
+							style.Gap(3),
+							style.Radius(8),
+							style.Align(style.Center),
+							style.Cursor(style.CursorPointer),
+							style.NoShrink(true),
+							style.Hover(style.Background(p.CardHover)),
+							style.Pressed(style.Background(p.CardHover)),
+						).
+						Label("返回")
+					backBtn.Children(func() {
+						mobSVGIcon("chevron-left", 16, p.Orange)
+						ui.Text("返回").Style(style.FontSize(13.5), style.FontWeight(620), style.TextColor(p.Orange), style.SingleLine(true))
 					})
-					if tBtn.Clicked() {
-						m.mu.Lock()
-						if m.filePreview != nil {
-							m.filePreview.showRawMD = !m.filePreview.showRawMD
-						}
-						m.mu.Unlock()
-						m.Invalidate()
-					}
-				}
-
-				m.renderCompactTopIconBtn(c, p, "mobile-fp-copy", "", "copy", "复制内容或路径", false, 0, func() {
-					if fp.textContent != "" && !fp.isBinary && !fp.isDir {
-						mygo.Clipboard.WriteText(fp.textContent)
-						m.pushToast("已复制文件内容", state.ToastSuccess)
-					} else {
-						mygo.Clipboard.WriteText(fp.fullPath)
-						m.pushToast("已复制路径", state.ToastInfo)
-					}
-				})
-
-				if !fp.isDir && extAuthURL != "" {
-					m.renderCompactTopIconBtn(c, p, "mobile-fp-external", "", "external-link", "在浏览器中打开", false, 0, func() {
-						go func(u string) {
-							_ = mygo.Shell.OpenExternal(u)
-						}(extAuthURL)
+					backBtn.OnClick(func() {
+						m.triggerHaptic()
+						m.CloseFilePreview()
 					})
-				}
-			})
 
-			// Path subtitle strip
-			ui.Row(c.Key("mobile-fp-path-strip")).
-				FillWidth().
-				Padding(6, 12).
-				Gap(8).
-				AlignItems(ui.Center).
-				Background(p.CardActive).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(p.Border).
-				Shrink(0).
-				Children(func() {
-					ui.Text(c, fp.fullPath).
-						Font("monospace").
-						FontSize(11).
-						TextColor(p.Muted).
-						Grow(1).
-						MinWidth(0).
-						SingleLine().
-						Ellipsis("…")
-					if fp.isDir {
-						mobBadge(c, fmt.Sprintf("%d 项", len(fp.dirEntries)), p.Orange, p.OrangeSoft)
-					} else if fp.rawSize > 0 {
-						mobBadge(c, mobFormatByteSize(fp.rawSize), p.Muted, p.WellBg)
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+						titleTxt := mobNonEmpty(fp.fileName, "文件预览")
+						if fp.lineAnchor != "" {
+							titleTxt += " · " + fp.lineAnchor
+						}
+						ui.Text(titleTxt).
+							Style(style.FontSize(14.5), style.FontWeight(700), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…"))
+					})
+
+					if fp.kind == mobFileKindMarkdown && !fp.loading && !fp.isDir && !fp.isBinary && fp.textContent != "" {
+						toggleLbl := "源码"
+						if fp.showRawMD {
+							toggleLbl = "渲染"
+						}
+						tBtn := ui.ButtonBase().Key("mobile-fp-md-toggle").
+							Style(
+								style.Height(28),
+								style.Padding(0, 9),
+								style.Radius(7),
+								style.Background(p.WellBg),
+								style.BorderWidth(1),
+								style.BorderColor(p.Border),
+								style.Align(style.Center),
+								style.Cursor(style.CursorPointer),
+								style.NoShrink(true),
+								style.Hover(style.Background(p.CardHover)),
+								style.Pressed(style.Background(p.CardActive)),
+							).
+							Label(toggleLbl)
+						tBtn.Children(func() {
+							ui.Text(toggleLbl).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.Ink), style.SingleLine(true))
+						})
+						tBtn.OnClick(func() {
+							m.mu.Lock()
+							if m.filePreview != nil {
+								m.filePreview.showRawMD = !m.filePreview.showRawMD
+							}
+							m.mu.Unlock()
+							m.notifyUI()
+						})
+					}
+
+					m.renderCompactTopIconBtn(p, "mobile-fp-copy", "", "copy", "复制内容或路径", false, 0, func() {
+						if fp.textContent != "" && !fp.isBinary && !fp.isDir {
+							m.copyToClipboard(fp.textContent)
+							m.pushToast("已复制文件内容", state.ToastSuccess)
+						} else {
+							m.copyToClipboard(fp.fullPath)
+							m.pushToast("已复制路径", state.ToastInfo)
+						}
+					})
+
+					if !fp.isDir && extSafeURL != "" {
+						m.renderCompactTopIconBtn(p, "mobile-fp-external", "", "external-link", "在浏览器中打开", false, 0, func() {
+							m.openOrShareMobileFileExternal(fp.fullPath, fp.fileName, fp.rawRelURL, fp.sessionID, fp.connectionID)
+						})
 					}
 				})
 
-			// Main scrollable content
-			ui.Scroll(c.Key("mobile-fp-scroll")).
-				Grow(1).
-				FillWidth().
-				MinHeight(0).
-				Children(func() {
-					ui.Column(c).FillWidth().Padding(12, 14, 24+snap.SafeBottom, 14).Gap(10).Children(func() {
-						if fp.loading {
-							ui.Row(c).FillWidth().Padding(32, 12).Justify(ui.Center).AlignItems(ui.Center).Gap(8).Children(func() {
-								theme.LiveSpinner(c, p, 16)
-								ui.Text(c, "正在读取文件内容…").FontSize(13.5).TextColor(p.Muted)
-							})
-							return
-						}
-
-						if fp.errMsg != "" {
-							ui.Column(c).FillWidth().Padding(14).Gap(10).Radius(12).Background(p.RedSoft).Border(1, p.Red).Children(func() {
-								ui.Text(c, fp.errMsg).FontSize(13).TextColor(p.Red).Wrap()
-								if extAuthURL != "" {
-									openBtn := ui.ButtonBase(c.Key("mobile-fp-err-open")).
-										Height(36).
-										Padding(0, 14).
-										Radius(9).
-										Background(p.CardBg).
-										Border(1, p.BorderStrong).
-										AlignItems(ui.Center).
-										Cursor(ui.CursorPointer).
-										Label("在浏览器中尝试打开")
-									openBtn.Children(func() {
-										ui.Text(c, "在浏览器中尝试打开").FontSize(13).FontWeight(650).TextColor(p.Ink).SingleLine()
-									})
-									if openBtn.Clicked() {
-										go func(u string) { _ = mygo.Shell.OpenExternal(u) }(extAuthURL)
-									}
-								}
-							})
-							return
-						}
-
-						// Directory listing view
+				// Path subtitle strip
+				ui.Row().Key("mobile-fp-path-strip").
+					Style(style.Width(style.Fill), style.Padding(6, 12), style.Gap(8), style.Align(style.Center), style.Background(p.CardActive), style.BorderColor(p.Border), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
+					Children(func() {
+						ui.Text(fp.fullPath).
+							Style(style.Font("monospace"), style.FontSize(11), style.TextColor(p.Muted), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 						if fp.isDir {
-							if len(fp.dirEntries) == 0 {
-								ui.Box(c).FillWidth().Padding(24).Center().Children(func() {
-									ui.Text(c, "此目录为空").FontSize(13).TextColor(p.Muted)
+							mobBadge(fmt.Sprintf("%d 项", len(fp.dirEntries)), p.Orange, p.OrangeSoft)
+						} else if fp.rawSize > 0 {
+							mobBadge(mobFormatByteSize(fp.rawSize), p.Muted, p.WellBg)
+						}
+					})
+
+				// Main scrollable content (no duplicate SafeBottom padding — root already insets SafeBottom!)
+				ui.ScrollView().Key("mobile-fp-scroll").
+					Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
+					Children(func() {
+						ui.Column().Style(style.Width(style.Fill), style.Padding(12, 14, 20, 14), style.Gap(10)).Children(func() {
+							if fp.loading {
+								ui.Row().Style(style.Width(style.Fill), style.Padding(32, 12), style.Justify(style.Center), style.Align(style.Center), style.Gap(8)).Children(func() {
+									theme.LiveSpinner(p, 16)
+									ui.Text("正在读取文件内容…").Style(style.FontSize(13.5), style.TextColor(p.Muted))
 								})
 								return
 							}
-							for _, entry := range fp.dirEntries {
-								entry := entry
-								ic := "file"
-								icCol := p.Muted
-								if entry.IsDir {
-									ic = "folder"
-									icCol = p.Orange
-								} else {
-									switch mobClassifyFileKind(entry.Path) {
-									case mobFileKindVideo:
-										ic = "video"
-										icCol = p.Orange
-									case mobFileKindImage:
-										ic = "image"
-										icCol = p.Blue
-									case mobFileKindAudio:
-										ic = "music"
-										icCol = p.Orange
-									}
-								}
-								row := ui.ButtonBase(c.Key("mobile-fp-dir-"+entry.Path)).
-									FillWidth().
-									Padding(10, 12).
-									Gap(9).
-									Radius(11).
-									Background(p.CardBg).
-									Border(1, p.Border).
-									AlignItems(ui.Center).
-									Cursor(ui.CursorPointer).
-									Label("打开 " + mobNonEmpty(entry.Name, entry.Path))
-								if row.Pressed() || row.Hovered() {
-									row.Background(p.CardHover)
-								}
-								row.Children(func() {
-									mobSVGIcon(c, ic, 16, icCol)
-									ui.Text(c, mobNonEmpty(entry.Name, entry.Path)).
-										Font("monospace").
-										FontSize(12.5).
-										TextColor(p.Ink).
-										Grow(1).
-										MinWidth(0).
-										SingleLine().
-										Ellipsis("…")
-									mobSVGIcon(c, "chevron-right", 14, p.Subtle)
-								})
-								if row.Clicked() {
-									m.openMobileFileTarget(entry.Path, fp.fullPath, fp.sessionID, fp.connectionID)
-								}
-							}
-							return
-						}
 
-						// Binary fallback card -> open in WKWebView or Safari
-						if fp.isBinary {
-							ui.Column(c).FillWidth().Padding(18, 16).Gap(12).Radius(14).Background(p.CardBg).Border(1, p.Border).AlignItems(ui.Center).Children(func() {
-								mobSVGIcon(c, "package", 28, p.Orange)
-								ui.Text(c, "该文件为二进制格式，可直接使用内置浏览器预览或外部打开。").
-									FontSize(13).TextColor(p.Muted).Wrap()
-								ui.Row(c).Gap(10).Wrap().Justify(ui.Center).Children(func() {
-									wvBtn := ui.ButtonBase(c.Key("mobile-fp-open-webview")).
-										Height(38).
-										Padding(0, 16).
-										Radius(10).
-										Background(p.Orange).
-										AlignItems(ui.Center).
-										Cursor(ui.CursorPointer).
-										Label("内置预览")
-									wvBtn.Children(func() {
-										ui.Text(c, "内置预览").FontSize(13).FontWeight(650).TextColor(ui.Hex("#FFFFFF")).SingleLine()
-									})
-									if wvBtn.Clicked() {
-										m.openMobileMediaOrDocOverlay(fp.fileName, fp.rawRelURL, fp.fullPath, mobFileKindWebDoc)
-									}
-									if extAuthURL != "" {
-										extBtn := ui.ButtonBase(c.Key("mobile-fp-open-ext")).
-											Height(38).
-											Padding(0, 16).
-											Radius(10).
-											Background(p.CardActive).
-											Border(1, p.BorderStrong).
-											AlignItems(ui.Center).
-											Cursor(ui.CursorPointer).
-											Label("在浏览器中打开")
-										extBtn.Children(func() {
-											ui.Text(c, "在浏览器中打开").FontSize(13).FontWeight(600).TextColor(p.Ink).SingleLine()
+							if fp.errMsg != "" {
+								ui.Column().Style(style.Width(style.Fill), style.Padding(14), style.Gap(10), style.Radius(12), style.Background(p.RedSoft), style.BorderWidth(1), style.BorderColor(p.Red)).Children(func() {
+									ui.Text(fp.errMsg).Style(style.FontSize(13), style.TextColor(p.Red))
+									if extSafeURL != "" {
+										openBtn := ui.ButtonBase().Key("mobile-fp-err-open").
+											Style(style.Height(36), style.Padding(0, 14), style.Radius(9), style.Background(p.CardBg), style.BorderWidth(1), style.BorderColor(p.BorderStrong), style.Align(style.Center), style.Cursor(style.CursorPointer)).
+											Label("在浏览器中尝试打开")
+										openBtn.Children(func() {
+											ui.Text("在浏览器中尝试打开").Style(style.FontSize(13), style.FontWeight(650), style.TextColor(p.Ink), style.SingleLine(true))
 										})
-										if extBtn.Clicked() {
-											go func(u string) { _ = mygo.Shell.OpenExternal(u) }(extAuthURL)
+										openBtn.OnClick(func() {
+											m.openOrShareMobileFileExternal(fp.fullPath, fp.fileName, fp.rawRelURL, fp.sessionID, fp.connectionID)
+										})
+									}
+								})
+								return
+							}
+
+							// Directory listing view
+							if fp.isDir {
+								if len(fp.dirEntries) == 0 {
+									ui.Box().Style(style.Width(style.Fill), style.Padding(24), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+										ui.Text("此目录为空").Style(style.FontSize(13), style.TextColor(p.Muted))
+									})
+									return
+								}
+								for _, entry := range fp.dirEntries {
+									entry := entry
+									ic := "file"
+									icCol := p.Muted
+									if entry.IsDir {
+										ic = "folder"
+										icCol = p.Orange
+									} else {
+										switch mobClassifyFileKind(entry.Path) {
+										case mobFileKindVideo:
+											ic = "video"
+											icCol = p.Orange
+										case mobFileKindImage:
+											ic = "image"
+											icCol = p.Blue
+										case mobFileKindAudio:
+											ic = "music"
+											icCol = p.Orange
 										}
 									}
+									row := ui.ButtonBase().Key("mobile-fp-dir-"+entry.Path).
+										Style(
+											style.Width(style.Fill),
+											style.Padding(10, 12),
+											style.Gap(9),
+											style.Radius(11),
+											style.Background(p.CardBg),
+											style.BorderWidth(1),
+											style.BorderColor(p.Border),
+											style.Align(style.Center),
+											style.Cursor(style.CursorPointer),
+											style.Hover(style.Background(p.CardHover)),
+											style.Pressed(style.Background(p.CardHover)),
+										).
+										Label("打开 " + mobNonEmpty(entry.Name, entry.Path))
+									row.Children(func() {
+										mobSVGIcon(ic, 16, icCol)
+										ui.Text(mobNonEmpty(entry.Name, entry.Path)).
+											Style(style.Font("monospace"), style.FontSize(12.5), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+										mobSVGIcon("chevron-right", 14, p.Subtle)
+									})
+									row.OnClick(func() {
+										m.openMobileFileTarget(entry.Path, fp.fullPath, fp.sessionID, fp.connectionID)
+									})
+								}
+								return
+							}
+
+							// Binary fallback card -> open in WKWebView or native Share/Export
+							if fp.isBinary {
+								ui.Column().Style(style.Width(style.Fill), style.Padding(18, 16), style.Gap(12), style.Radius(14), style.Background(p.CardBg), style.BorderWidth(1), style.BorderColor(p.Border), style.Align(style.Center)).Children(func() {
+									mobSVGIcon("package", 28, p.Orange)
+									ui.Text("该文件为二进制格式，可直接使用内置浏览器预览或外部打开。").
+										Style(style.FontSize(13), style.TextColor(p.Muted))
+									ui.Row().Style(style.Gap(10), style.Wrap(true), style.Justify(style.Center)).Children(func() {
+										wvBtn := ui.ButtonBase().Key("mobile-fp-open-webview").
+											Style(style.Height(38), style.Padding(0, 16), style.Radius(10), style.Background(p.Orange), style.Align(style.Center), style.Cursor(style.CursorPointer)).
+											Label("内置预览")
+										wvBtn.Children(func() {
+											ui.Text("内置预览").Style(style.FontSize(13), style.FontWeight(650), style.TextColor(style.Hex("#FFFFFF")), style.SingleLine(true))
+										})
+										wvBtn.OnClick(func() {
+											m.openMobileMediaOrDocOverlay(fp.fileName, fp.rawRelURL, fp.fullPath, mobFileKindWebDoc)
+										})
+										if extSafeURL != "" {
+											extBtn := ui.ButtonBase().Key("mobile-fp-open-ext").
+												Style(style.Height(38), style.Padding(0, 16), style.Radius(10), style.Background(p.CardActive), style.BorderWidth(1), style.BorderColor(p.BorderStrong), style.Align(style.Center), style.Cursor(style.CursorPointer)).
+												Label("在浏览器中打开")
+											extBtn.Children(func() {
+												ui.Text("在浏览器中打开").Style(style.FontSize(13), style.FontWeight(600), style.TextColor(p.Ink), style.SingleLine(true))
+											})
+											extBtn.OnClick(func() {
+												m.openOrShareMobileFileExternal(fp.fullPath, fp.fileName, fp.rawRelURL, fp.sessionID, fp.connectionID)
+											})
+										}
+									})
 								})
-							})
-							return
-						}
+								return
+							}
 
-						if fp.truncated {
-							ui.Box(c).FillWidth().Padding(8, 10).Radius(8).Background(p.OrangeSoft).Border(1, p.Orange).Children(func() {
-								ui.Text(c, "文件较大，当前仅预览前 512 KB；可点右上角「在浏览器中打开」查看完整文件。").
-									FontSize(11.5).TextColor(p.Orange).Wrap()
-							})
-						}
+							if fp.truncated {
+								ui.Box().Style(style.Width(style.Fill), style.Padding(8, 10), style.Radius(8), style.Background(p.OrangeSoft), style.BorderWidth(1), style.BorderColor(p.Orange)).Children(func() {
+									ui.Text("文件较大，当前仅预览前 512 KB；可点右上角「在浏览器中打开」查看完整文件。").
+										Style(style.FontSize(11.5), style.TextColor(p.Orange))
+								})
+							}
 
-						if fp.kind == mobFileKindMarkdown && !fp.showRawMD {
-							m.ensureMobileMarkdown(p)
-							ui.Box(c.Key("mobile-fp-md-body")).
-								FillWidth().
-								Padding(12, 14).
-								Radius(12).
-								Background(p.CardBg).
-								Border(1, p.Border).
+							if fp.kind == mobFileKindMarkdown && !fp.showRawMD {
+								m.ensureMobileMarkdown(p)
+								// Use mdPreviewOpts (ShareSelection: false) so standalone Markdown
+								// previews own their selection and support native copy & Copy as Markdown!
+								ui.Box().Key("mobile-fp-md-body").
+									Style(style.Width(style.Fill), style.Padding(12, 14), style.Radius(12), style.Background(p.CardBg), style.BorderWidth(1), style.BorderColor(p.Border)).
+									Children(func() {
+										markdown.View(fp.textContent, &m.mdPreviewOpts)
+									})
+								return
+							}
+
+							// Monospace text / subtitle / code viewer with :L123 line anchor highlight & auto-scroll (P2-1)
+							startLine, endLine := mobParseLineAnchor(fp.lineAnchor)
+							if startLine > 0 && fp.textContent != "" {
+								m.renderAnchoredFileLines(p, fp.gen, fp.textContent, startLine, endLine)
+								return
+							}
+							ui.Box().Key("mobile-fp-text-body").
+								Style(style.Width(style.Fill), style.Padding(12, 13), style.Radius(12), style.Background(p.CodeBg), style.BorderWidth(1), style.BorderColor(p.CodeBorder)).
 								Children(func() {
-									markdown.View(c, fp.textContent, &m.mdOpts)
+									ui.Text(mobNonEmpty(fp.textContent, "（空文件）")).
+										Style(style.Font("monospace"), style.FontSize(12), style.LineHeight(1.55), style.TextColor(p.Ink)).
+										Selectable()
 								})
-							return
-						}
-
-						// Clean monospace text / subtitle / code viewer
-						ui.Box(c.Key("mobile-fp-text-body")).
-							FillWidth().
-							Padding(12, 13).
-							Radius(12).
-							Background(p.CodeBg).
-							Border(1, p.CodeBorder).
-							Children(func() {
-								ui.Text(c, mobNonEmpty(fp.textContent, "（空文件）")).
-									Font("monospace").
-									FontSize(12).
-									LineHeight(1.55).
-									TextColor(p.Ink).
-									Wrap().
-									Selectable()
-							})
+						})
 					})
+			})
+	})
+}
+
+func (m *MobileApp) renderAnchoredFileLines(p theme.Palette, gen uint64, content string, startLine, endLine int) {
+	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	if startLine > len(lines) {
+		startLine = len(lines)
+	}
+	if endLine < startLine {
+		endLine = startLine
+	}
+	if endLine > len(lines) {
+		endLine = len(lines)
+	}
+	c := ui.Current()
+	ui.Column().Key(fmt.Sprintf("mobile-fp-lines-%d", gen)).
+		Style(style.Width(style.Fill), style.Padding(8, 0), style.Radius(12), style.Background(p.CodeBg), style.BorderWidth(1), style.BorderColor(p.CodeBorder), style.Overflow(style.Clip)).
+		Children(func() {
+			for i, line := range lines {
+				lineNo := i + 1
+				highlighted := lineNo >= startLine && lineNo <= endLine
+				rowAttrs := []style.Attr{
+					style.Width(style.Fill),
+					style.Padding(1.5, 10, 1.5, 8),
+					style.Gap(8),
+					style.Align(style.Start),
+				}
+				numCol := p.Subtle
+				if highlighted {
+					rowAttrs = append(rowAttrs,
+						style.Background(p.OrangeSoft),
+						style.BorderWidth(0, 0, 0, 3),
+						style.BorderColor(p.Orange),
+					)
+					numCol = p.Orange
+				}
+				rowEl := ui.Row().Key(fmt.Sprintf("mobile-fp-line-%d-%d", gen, lineNo)).Style(rowAttrs...)
+				rowEl.Children(func() {
+					ui.Text(fmt.Sprintf("%4d", lineNo)).
+						Style(style.Font("monospace"), style.FontSize(11), style.LineHeight(1.55), style.TextColor(numCol), style.NoShrink(true))
+					displayLine := line
+					if displayLine == "" {
+						displayLine = " "
+					}
+					ui.Text(displayLine).
+						Style(style.Font("monospace"), style.FontSize(12), style.LineHeight(1.55), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0)).
+						Selectable()
 				})
+				if lineNo == startLine {
+					target := rowEl
+					if c != nil {
+						c.Post(func() {
+							target.ScrollIntoView(ui.ScrollIntoViewOptions{Align: style.Center})
+						})
+					}
+				}
+			}
 		})
 }
 

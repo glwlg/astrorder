@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
@@ -26,7 +27,7 @@ func (p *Page) loadShareInbox(force bool) {
 	p.shareError = ""
 	filter := p.shareFilter
 	p.mu.Unlock()
-	p.invalidate()
+	p.notify()
 
 	go func(statusFilter string) {
 		ctx, cancel := apiCtx()
@@ -63,7 +64,7 @@ func (p *Page) loadShareInbox(force bool) {
 			}
 		}
 		p.mu.Unlock()
-		p.invalidate()
+		p.notify()
 	}(filter)
 }
 
@@ -97,7 +98,7 @@ func shareItemTitle(it api.ShareInboxItem) string {
 	return "外部共享条目 " + it.ID
 }
 
-func shareStatusBadge(status string, pal theme.Palette) (string, ui.Color, ui.Color) {
+func shareStatusBadge(status string, pal theme.Palette) (string, style.Color, style.Color) {
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "routed":
 		return "已转入", pal.Emerald, pal.EmeraldSoft
@@ -108,7 +109,7 @@ func shareStatusBadge(status string, pal theme.Palette) (string, ui.Color, ui.Co
 	}
 }
 
-func (p *Page) renderShareTab(c *ui.Context, pal theme.Palette) {
+func (p *Page) renderShareTab(pal theme.Palette) {
 	p.mu.RLock()
 	st := p.shareStatus
 	stLoaded := p.shareStatusLoaded
@@ -160,43 +161,35 @@ func (p *Page) renderShareTab(c *ui.Context, pal theme.Palette) {
 		p.mu.Unlock()
 	}
 
-	ui.Column(c).Fill().Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		// --- Top OS Share Target Status Banner ---
-		ui.Row(c).
+		ui.Row().
 			Key("share-status-banner").
-			FillWidth().
-			Padding(10, 18).
-			Gap(10).
-			AlignItems(ui.Center).
-			Background(pal.CardBg).
-			BorderWidth(0, 0, 1, 0).
-			BorderColor(pal.Border).
-			Shrink(0).
-			Wrap().
+			Style(style.Width(style.Fill), style.Padding(10, 18), style.Gap(10), style.Align(style.Center), style.Background(pal.CardBg), style.BorderColor(pal.Border), style.NoShrink(true), style.Wrap(true), style.BorderWidth(0, 0, 1, 0)).
 			Children(func() {
-				svgIcon(c, "handoff", 15, pal.Orange)
-				ui.Text(c, "系统分享目标 & IM 转发收件箱").FontSize(13.5).FontWeight(700).TextColor(pal.Ink)
+				svgIcon("handoff", 15, pal.Orange)
+				ui.Text("系统分享目标 & IM 转发收件箱").Style(style.FontSize(13.5), style.FontWeight(700), style.TextColor(pal.Ink))
 				if stLoaded {
 					switch {
 					case st.Registered:
-						statusPill(c, pal, "已注册 ("+st.Platform+")", pal.Emerald, pal.EmeraldSoft, true)
+						statusPill(pal, "已注册 ("+st.Platform+")", pal.Emerald, pal.EmeraldSoft, true)
 					case st.Supported:
-						statusPill(c, pal, "支持但未注册 ("+st.Platform+")", pal.Amber, pal.AmberSoft, true)
+						statusPill(pal, "支持但未注册 ("+st.Platform+")", pal.Amber, pal.AmberSoft, true)
 					default:
 						plat := st.Platform
 						if plat == "" {
 							plat = "当前平台"
 						}
-						statusPill(c, pal, "仅 HTTP/IM 收件箱 ("+plat+")", pal.Muted, pal.WellBg, false)
+						statusPill(pal, "仅 HTTP/IM 收件箱 ("+plat+")", pal.Muted, pal.WellBg, false)
 					}
 					if st.Message != "" {
-						ui.Text(c, st.Message).FontSize(11.5).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+						ui.Text(st.Message).Style(style.FontSize(11.5), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 					}
 				}
-				ui.Box(c).Grow(1)
+				ui.Box().Style(style.Grow(1))
 
 				// Filter segmented bar
-				ui.Row(c).Padding(2, 2).Gap(2).Radius(8).Background(pal.WellBg).Border(1, pal.Border).Shrink(0).Children(func() {
+				ui.Row().Style(style.Padding(2, 2), style.Gap(2), style.Radius(8), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.NoShrink(true)).Children(func() {
 					for _, f := range []struct{ ID, Label string }{
 						{"pending", fmt.Sprintf("待处理 (%d)", pendingCount)},
 						{"routed", "已转入"},
@@ -205,65 +198,58 @@ func (p *Page) renderShareTab(c *ui.Context, pal theme.Palette) {
 					} {
 						f := f
 						act := filter == f.ID
-						btn := ui.ButtonBase(c).
-							Key("share-filter-" + f.ID).
-							Height(25).
-							Padding(0, 9).
-							Radius(6).
-							Center().
-							Cursor(ui.CursorPointer).
-							Label("筛选分享 " + f.Label)
+						btnAttrs := []style.Attr{style.Height(25), style.Padding(0, 9), style.Radius(6), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)}
 						if act {
-							btn.Background(pal.CardBg).Border(1, pal.BorderStrong)
+							btnAttrs = append(btnAttrs, style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.BorderStrong))
 						}
+						btn := ui.ButtonBase().
+							Key("share-filter-" + f.ID).
+							Style(btnAttrs...).
+							Label("筛选分享 " + f.Label)
 						btn.Children(func() {
 							fg := pal.Muted
 							if act {
 								fg = pal.Ink
 							}
-							ui.Text(c, f.Label).FontSize(11.5).FontWeight(600).TextColor(fg).SingleLine()
+							ui.Text(f.Label).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
 						})
-						if btn.Clicked() {
+						btn.OnClick(func() {
 							p.mu.Lock()
 							p.shareFilter = f.ID
 							p.mu.Unlock()
 							p.loadShareInbox(true)
-						}
+							p.bump()
+						})
 					}
 				})
 
-				refBtn := keycapBtn(c, pal, "share-inbox-refresh", "refresh", "刷新列表", "刷新分享收件箱", shareLoading)
-				if refBtn.Clicked() {
+				refBtn := keycapBtn(pal, "share-inbox-refresh", "refresh", "刷新列表", "刷新分享收件箱", shareLoading)
+				refBtn.OnClick(func() {
 					p.loadShareInbox(true)
-				}
+				})
 			})
 
 		// --- Split Body: Left Incoming Items List + Right Item Preview & Actions ---
-		ui.Row(c).Grow(1).FillWidth().MinHeight(0).Children(func() {
+		ui.Row().Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
 			// Left list
-			ui.Column(c).
+			ui.Column().
 				Key("share-list-rail").
-				Width(316).
-				FillHeight().
-				Shrink(0).
-				Background(pal.SidebarBg).
-				BorderWidth(0, 1, 0, 0).
-				BorderColor(pal.Border).
+				Style(style.Width(316), style.Height(style.Fill), style.NoShrink(true), style.Background(pal.SidebarBg), style.BorderColor(pal.Border), style.BorderWidth(0, 1, 0, 0)).
 				Children(func() {
-					ui.Scroll(c).Key("share-list-scroll").Grow(1).FillWidth().Children(func() {
-						ui.Column(c).FillWidth().Padding(10, 10).Gap(7).Children(func() {
+					ui.ScrollView().Key("share-list-scroll").Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
+						ui.Column().Style(style.Width(style.Fill), style.Padding(10, 10), style.Gap(7)).Children(func() {
 							if shareLoading && len(items) == 0 {
-								ui.Row(c).Padding(16, 10).Gap(8).AlignItems(ui.Center).Children(func() {
-									theme.LiveSpinner(c, pal, 14)
-									ui.Text(c, "正在加载收件箱条目…").FontSize(12).TextColor(pal.Muted)
+								ui.Row().Style(style.Padding(16, 10), style.Gap(8), style.Align(style.Center)).Children(func() {
+									theme.LiveSpinner(pal, 14)
+									ui.Text("正在加载收件箱条目…").Style(style.FontSize(12), style.TextColor(pal.Muted))
 								})
 								return
 							}
 							if len(items) == 0 {
-								ui.Column(c).FillWidth().Padding(24, 12).Gap(6).AlignItems(ui.Center).Children(func() {
-									svgIcon(c, "handoff", 22, pal.Subtle)
-									ui.Text(c, "收件箱为空").FontSize(13).FontWeight(650).TextColor(pal.Muted)
-									ui.Text(c, "从系统分享面板或外部应用转发的文本、图片与压缩包将汇聚于此。").FontSize(11.5).TextColor(pal.Subtle).Wrap()
+								ui.Column().Style(style.Width(style.Fill), style.Padding(24, 12), style.Gap(6), style.Align(style.Center)).Children(func() {
+									svgIcon("handoff", 22, pal.Subtle)
+									ui.Text("收件箱为空").Style(style.FontSize(13), style.FontWeight(650), style.TextColor(pal.Muted))
+									ui.Text("从系统分享面板或外部应用转发的文本、图片与压缩包将汇聚于此。").Style(style.FontSize(11.5), style.TextColor(pal.Subtle))
 								})
 								return
 							}
@@ -277,39 +263,43 @@ func (p *Page) renderShareTab(c *ui.Context, pal theme.Palette) {
 									bg = pal.SelectedBg
 									border = pal.Orange
 								}
-								card := ui.ButtonBase(c).
-									Key("share-item-" + it.ID).
-									FillWidth().
-									Column().
-									AlignItems(ui.Start).
-									Padding(10, 11).
-									Gap(5).
-									Radius(10).
-									Background(bg).
-									Border(1, border).
-									Cursor(ui.CursorPointer).
-									Label(shareItemTitle(it))
-								if !isAct && card.Hovered() {
-									card.Background(pal.CardHover).Border(1, pal.BorderStrong)
+								cardAttrs := []style.Attr{
+									style.Width(style.Fill),
+									style.Direction(style.Vertical),
+									style.Align(style.Start),
+									style.Padding(10, 11),
+									style.Gap(5),
+									style.Radius(10),
+									style.Background(bg),
+									style.BorderWidth(1),
+									style.BorderColor(border),
+									style.Cursor(style.CursorPointer),
 								}
+								if !isAct {
+									cardAttrs = append(cardAttrs, style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)))
+								}
+								card := ui.ButtonBase().
+									Key("share-item-" + it.ID).
+									Style(cardAttrs...).
+									Label(shareItemTitle(it))
 								card.Children(func() {
-									ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-										ui.Text(c, shareItemTitle(it)).FontSize(12.5).FontWeight(650).TextColor(pal.Ink).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-										statusPill(c, pal, stLbl, stFg, stBg, false)
+									ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+										ui.Text(shareItemTitle(it)).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+										statusPill(pal, stLbl, stFg, stBg, false)
 									})
-									ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+									ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
 										if it.SourceApp != "" {
-											ui.Box(c).Padding(1, 6).Radius(5).Background(pal.WellBg).Children(func() {
-												ui.Text(c, it.SourceApp).FontSize(10.5).TextColor(pal.Muted).SingleLine()
+											ui.Box().Style(style.Padding(1, 6), style.Radius(5), style.Background(pal.WellBg)).Children(func() {
+												ui.Text(it.SourceApp).Style(style.FontSize(10.5), style.TextColor(pal.Muted), style.SingleLine(true))
 											})
 										}
 										if len(it.Files) > 0 {
-											ui.Box(c).Padding(1, 6).Radius(5).Background(pal.BlueSoft).Children(func() {
-												ui.Text(c, fmt.Sprintf("%d 附件", len(it.Files))).FontSize(10.5).FontWeight(600).TextColor(pal.Blue).SingleLine()
+											ui.Box().Style(style.Padding(1, 6), style.Radius(5), style.Background(pal.BlueSoft)).Children(func() {
+												ui.Textf("%d 附件", len(it.Files)).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(pal.Blue), style.SingleLine(true))
 											})
 										}
 										if it.CreatedAt != "" {
-											ui.Text(c, compactTime(it.CreatedAt)).Font("monospace").FontSize(10).TextColor(pal.Subtle)
+											ui.Text(compactTime(it.CreatedAt)).Style(style.Font("monospace"), style.FontSize(10), style.TextColor(pal.Subtle))
 										}
 									})
 									excerpt := strings.TrimSpace(it.Text)
@@ -320,47 +310,47 @@ func (p *Page) renderShareTab(c *ui.Context, pal theme.Palette) {
 										excerpt = it.URL
 									}
 									if excerpt != "" {
-										ui.Text(c, excerpt).FontSize(11).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+										ui.Text(excerpt).Style(style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 									}
 								})
-								if card.Clicked() {
+								card.OnClick(func() {
 									p.mu.Lock()
 									p.selectedShareID = it.ID
 									p.mu.Unlock()
-									p.invalidate()
-								}
+									p.bump()
+								})
 							}
 						})
 					})
 				})
 
 			// Right preview & actions pane
-			ui.Scroll(c).Key("share-detail-scroll").Grow(1).FillHeight().Children(func() {
-				ui.Column(c).FillWidth().Padding(18, 22).Gap(14).MaxWidth(960).Children(func() {
-					renderErrorBanner(c, pal, shareErr)
+			ui.ScrollView().Key("share-detail-scroll").Style(style.Grow(1), style.Height(style.Fill)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Padding(18, 22), style.Gap(14), style.MaxWidth(960)).Children(func() {
+					renderErrorBanner(pal, shareErr)
 					if selected == nil {
-						renderEmptyPane(c, pal, "handoff", "选择一条分享条目预览详情", "可将系统转发的文本与文件一键提升为会话附件并转入目标对话，或通过 imShare 快捷推送至外部 IM。")
+						renderEmptyPane(pal, "handoff", "选择一条分享条目预览详情", "可将系统转发的文本与文件一键提升为会话附件并转入目标对话，或通过 imShare 快捷推送至外部 IM。")
 						return
 					}
 
 					it := *selected
-					p.renderShareDetailCard(c, pal, it, sessions, targetSessKey, promoted, busy)
+					p.renderShareDetailCard(pal, it, sessions, targetSessKey, promoted, busy)
 				})
 			})
 		})
 	})
 }
 
-func (p *Page) renderShareDetailCard(c *ui.Context, pal theme.Palette, it api.ShareInboxItem, sessions []api.Session, targetSessKey string, promoted []api.Attachment, busy string) {
+func (p *Page) renderShareDetailCard(pal theme.Palette, it api.ShareInboxItem, sessions []api.Session, targetSessKey string, promoted []api.Attachment, busy string) {
 	stLbl, stFg, stBg := shareStatusBadge(it.Status, pal)
 
-	braunCard(c, pal, "share-detail-card-"+it.ID, func() {
+	braunCard(pal, "share-detail-card-"+it.ID, func() {
 		// Header
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-			ui.Column(c).Grow(1).MinWidth(180).Gap(3).Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-					ui.Text(c, shareItemTitle(it)).FontSize(16).FontWeight(700).TextColor(pal.Ink)
-					statusPill(c, pal, stLbl, stFg, stBg, true)
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.MinWidth(180), style.Gap(3)).Children(func() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					ui.Text(shareItemTitle(it)).Style(style.FontSize(16), style.FontWeight(700), style.TextColor(pal.Ink))
+					statusPill(pal, stLbl, stFg, stBg, true)
 				})
 				var meta []string
 				if it.SourceApp != "" {
@@ -373,26 +363,26 @@ func (p *Page) renderShareDetailCard(c *ui.Context, pal theme.Palette, it api.Sh
 					meta = append(meta, "已路由至: "+it.RoutedTarget)
 				}
 				if len(meta) > 0 {
-					ui.Text(c, strings.Join(meta, " · ")).FontSize(11.5).TextColor(pal.Muted)
+					ui.Text(strings.Join(meta, " · ")).Style(style.FontSize(11.5), style.TextColor(pal.Muted))
 				}
 			})
 
-			dismissBtn := keycapBtn(c, pal, "share-dismiss-"+it.ID, "archive", "忽略", "标记此条分享为已忽略", busy != "")
-			if dismissBtn.Clicked() {
+			dismissBtn := keycapBtn(pal, "share-dismiss-"+it.ID, "archive", "忽略", "标记此条分享为已忽略", busy != "")
+			dismissBtn.OnClick(func() {
 				p.dismissShareItem(it.ID)
-			}
+			})
 
-			delBtn := dangerBtn(c, pal, "share-delete-"+it.ID, "trash", "删除", busy != "")
-			if delBtn.Clicked() {
+			delBtn := dangerBtn(pal, "share-delete-"+it.ID, "trash", "删除", busy != "")
+			delBtn.OnClick(func() {
 				p.deleteShareItem(it.ID)
-			}
+			})
 		})
 
 		// URL callout
 		if strings.TrimSpace(it.URL) != "" {
-			ui.Row(c).FillWidth().Padding(8, 10).Gap(8).AlignItems(ui.Center).Radius(8).Background(pal.CodeBg).Border(1, pal.CodeBorder).Children(func() {
-				svgIcon(c, "external-link", 13.5, pal.Blue)
-				ui.Text(c, it.URL).Font("monospace").FontSize(12).TextColor(pal.Blue).Selectable().Grow(1).MinWidth(0).Wrap()
+			ui.Row().Style(style.Width(style.Fill), style.Padding(8, 10), style.Gap(8), style.Align(style.Center), style.Radius(8), style.Background(pal.CodeBg), style.BorderWidth(1), style.BorderColor(pal.CodeBorder)).Children(func() {
+				svgIcon("external-link", 13.5, pal.Blue)
+				ui.Text(it.URL).Style(style.Font("monospace"), style.FontSize(12), style.TextColor(pal.Blue), style.Grow(1), style.MinWidth(0)).Selectable()
 			})
 		}
 
@@ -405,60 +395,49 @@ func (p *Page) renderShareDetailCard(c *ui.Context, pal theme.Palette, it api.Sh
 			body = strings.TrimSpace(it.Description)
 		}
 		if body != "" {
-			ui.Column(c).FillWidth().Gap(5).Children(func() {
-				ui.Text(c, "分享内容预览").FontSize(12).FontWeight(650).TextColor(pal.Muted)
-				ui.Box(c).FillWidth().Padding(12, 14).Radius(9).Background(pal.CanvasBg).Border(1, pal.Border).Children(func() {
-					markdown.View(c, body, &p.mdOpts).FillWidth()
+			ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
+				ui.Text("分享内容预览").Style(style.FontSize(12), style.FontWeight(650), style.TextColor(pal.Muted))
+				ui.Box().Style(style.Width(style.Fill), style.Padding(12, 14), style.Radius(9), style.Background(pal.CanvasBg), style.BorderWidth(1), style.BorderColor(pal.Border)).Children(func() {
+					markdown.View(body, &p.mdOpts).Style(style.Width(style.Fill))
 				})
 			})
 		}
 
 		// Attached files preview
 		if len(it.Files) > 0 {
-			ui.Column(c).FillWidth().Gap(6).Children(func() {
-				ui.Text(c, fmt.Sprintf("附带文件 (%d)", len(it.Files))).FontSize(12).FontWeight(650).TextColor(pal.Muted)
+			ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+				ui.Textf("附带文件 (%d)", len(it.Files)).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(pal.Muted))
 				for _, f := range it.Files {
-					ui.Row(c).
-						Key("share-file-" + f.ID).
-						FillWidth().
-						Padding(7, 10).
-						Gap(8).
-						AlignItems(ui.Center).
-						Radius(8).
-						Background(pal.CanvasBg).
-						Border(1, pal.Border).
+					ui.Row().
+						Key("share-file-"+f.ID).
+						Style(style.Width(style.Fill), style.Padding(7, 10), style.Gap(8), style.Align(style.Center), style.Radius(8), style.Background(pal.CanvasBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 						Children(func() {
 							ic := "file"
 							if f.IsImage {
 								ic = "image"
 							}
-							svgIcon(c, ic, 14, pal.Orange)
-							ui.Text(c, f.Name).FontSize(12.5).FontWeight(600).TextColor(pal.Ink).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+							svgIcon(ic, 14, pal.Orange)
+							ui.Text(f.Name).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 							if f.FromArchive {
-								statusPill(c, pal, "压缩包解压", pal.Violet, pal.VioletSoft, false)
+								statusPill(pal, "压缩包解压", pal.Violet, pal.VioletSoft, false)
 							}
 							if f.MediaType != "" {
-								ui.Text(c, f.MediaType).Font("monospace").FontSize(10.5).TextColor(pal.Subtle)
+								ui.Text(f.MediaType).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Subtle))
 							}
-							ui.Text(c, formatBytes(f.Size)).Font("monospace").FontSize(11).TextColor(pal.Muted)
+							ui.Text(formatBytes(f.Size)).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted))
 						})
 				}
 			})
 		}
 
 		// Promote & Route to Session section
-		ui.Column(c).
-			FillWidth().
-			Padding(12, 14).
-			Gap(9).
-			Radius(10).
-			Background(pal.SidebarBg).
-			Border(1, pal.Border).
+		ui.Column().
+			Style(style.Width(style.Fill), style.Padding(12, 14), style.Gap(9), style.Radius(10), style.Background(pal.SidebarBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 			Children(func() {
-				ui.Text(c, "转入会话 / 提升附件").FontSize(12.5).FontWeight(700).TextColor(pal.Ink)
+				ui.Text("转入会话 / 提升附件").Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(pal.Ink))
 				if len(sessions) > 0 {
-					ui.Row(c).FillWidth().Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "目标会话:").FontSize(11.5).TextColor(pal.Muted)
+					ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
+						ui.Text("目标会话:").Style(style.FontSize(11.5), style.TextColor(pal.Muted))
 						limit := len(sessions)
 						if limit > 5 {
 							limit = 5
@@ -471,40 +450,36 @@ func (p *Page) renderShareDetailCard(c *ui.Context, pal theme.Palette, it api.Sh
 							if title == "" {
 								title = s.ID
 							}
-							chip := ui.ButtonBase(c).
-								Key("share-target-sess-" + s.ID).
-								Height(26).
-								Padding(0, 9).
-								Radius(7).
-								Center().
-								Cursor(ui.CursorPointer).
-								Label("目标会话 " + title)
+							chipBg, chipBorder := pal.CardBg, pal.Border
 							if sel {
-								chip.Background(pal.OrangeSoft).Border(1, pal.Orange)
-							} else {
-								chip.Background(pal.CardBg).Border(1, pal.Border)
+								chipBg, chipBorder = pal.OrangeSoft, pal.Orange
 							}
+							chip := ui.ButtonBase().
+								Key("share-target-sess-"+s.ID).
+								Style(style.Height(26), style.Padding(0, 9), style.Radius(7), style.Background(chipBg), style.BorderWidth(1), style.BorderColor(chipBorder), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).
+								Label("目标会话 " + title)
 							chip.Children(func() {
 								fg := pal.Ink
 								if sel {
 									fg = pal.Orange
 								}
-								ui.Text(c, title).FontSize(11.5).FontWeight(600).TextColor(fg).SingleLine().MaxWidth(180).Ellipsis("…")
+								ui.Text(title).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true), style.MaxWidth(180), style.Ellipsis("…"))
 							})
-							if chip.Clicked() {
+							chip.OnClick(func() {
 								p.mu.Lock()
 								p.shareTargetSessKey = key
 								p.mu.Unlock()
-							}
+								p.bump()
+							})
 						}
 					})
 				}
 
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-					promoteBtn := primaryBtn(c, pal, "share-promote-"+it.ID, "paperclip", "转入会话/提升附件", busy != "")
-					if promoteBtn.Clicked() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					promoteBtn := primaryBtn(pal, "share-promote-"+it.ID, "paperclip", "转入会话/提升附件", busy != "")
+					promoteBtn.OnClick(func() {
 						p.promoteShareItem(it, targetSessKey)
-					}
+					})
 
 					// imShare quick forward actions
 					for _, ch := range []struct{ ID, Label string }{
@@ -513,19 +488,19 @@ func (p *Page) renderShareDetailCard(c *ui.Context, pal theme.Palette, it api.Sh
 						{"telegram", "转发 Telegram"},
 					} {
 						ch := ch
-						fwdBtn := keycapBtn(c, pal, "share-imfwd-"+it.ID+"-"+ch.ID, "send", ch.Label, "通过 imShare 快捷推送到 "+ch.Label, busy != "")
-						if fwdBtn.Clicked() {
+						fwdBtn := keycapBtn(pal, "share-imfwd-"+it.ID+"-"+ch.ID, "send", ch.Label, "通过 imShare 快捷推送到 "+ch.Label, busy != "")
+						fwdBtn.OnClick(func() {
 							p.quickForwardShareToIM(it, ch.ID)
-						}
+						})
 					}
 				})
 
 				if len(promoted) > 0 {
-					ui.Row(c).FillWidth().Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
-						statusPill(c, pal, fmt.Sprintf("已提升 %d 个附件", len(promoted)), pal.Emerald, pal.EmeraldSoft, true)
+					ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
+						statusPill(pal, fmt.Sprintf("已提升 %d 个附件", len(promoted)), pal.Emerald, pal.EmeraldSoft, true)
 						for _, att := range promoted {
-							ui.Box(c).Padding(2, 7).Radius(6).Background(pal.CardBg).Border(1, pal.Border).Children(func() {
-								ui.Text(c, att.Name).Font("monospace").FontSize(11).TextColor(pal.Ink).SingleLine()
+							ui.Box().Style(style.Padding(2, 7), style.Radius(6), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border)).Children(func() {
+								ui.Text(att.Name).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Ink), style.SingleLine(true))
 							})
 						}
 					})
@@ -543,7 +518,7 @@ func (p *Page) promoteShareItem(it api.ShareInboxItem, targetSessKey string) {
 	p.mu.Lock()
 	p.shareActionBusy = "promote"
 	p.mu.Unlock()
-	p.invalidate()
+	p.bump()
 
 	go func() {
 		ctx, cancel := apiCtx()
@@ -566,11 +541,18 @@ func (p *Page) promoteShareItem(it api.ShareInboxItem, targetSessKey string) {
 		p.mu.Unlock()
 		if err != nil {
 			p.pushToast("提升附件失败："+err.Error(), state.ToastError)
-			p.invalidate()
+			p.notify()
 			return
 		}
 
-		// Stage promoted attachments & text into Store composer and open target session if selected.
+		// Switch to target session FIRST so previous session's draft is preserved
+		// and promoted attachments/text are written directly into the target session's composer.
+		targetAid, targetSid, hasTargetSession := parseScopeKey(targetSessKey)
+		if p.store != nil && hasTargetSession {
+			p.store.SetActiveSession(targetAid, targetSid)
+		}
+
+		// Stage promoted attachments & text into target session's Store composer.
 		if p.store != nil {
 			shareText := strings.TrimSpace(it.ExtractedText)
 			if shareText == "" {
@@ -600,10 +582,10 @@ func (p *Page) promoteShareItem(it api.ShareInboxItem, targetSessKey string) {
 			})
 		}
 		p.pushToast(fmt.Sprintf("已提升 %d 个附件并转入会话", len(atts)), state.ToastSuccess)
-		if aid, sid, ok := parseScopeKey(targetSessKey); ok {
-			p.openSession(aid, sid)
+		if hasTargetSession {
+			p.openSession(targetAid, targetSid)
 		}
-		p.invalidate()
+		p.notify()
 	}()
 }
 
@@ -625,7 +607,7 @@ func (p *Page) quickForwardShareToIM(it api.ShareInboxItem, channel string) {
 	p.mu.Lock()
 	p.shareActionBusy = "imfwd"
 	p.mu.Unlock()
-	p.invalidate()
+	p.bump()
 
 	go func() {
 		ctx, cancel := apiCtx()
@@ -642,7 +624,7 @@ func (p *Page) quickForwardShareToIM(it api.ShareInboxItem, channel string) {
 		} else {
 			p.pushToast("已通过 imShare 转发至 "+imChannelLabel(channel), state.ToastSuccess)
 		}
-		p.invalidate()
+		p.notify()
 	}()
 }
 
@@ -653,7 +635,7 @@ func (p *Page) dismissShareItem(id string) {
 	p.mu.Lock()
 	p.shareActionBusy = "dismiss"
 	p.mu.Unlock()
-	p.invalidate()
+	p.bump()
 
 	go func() {
 		ctx, cancel := apiCtx()
@@ -682,7 +664,7 @@ func (p *Page) dismissShareItem(id string) {
 		} else {
 			p.pushToast("已忽略分享条目", state.ToastInfo)
 		}
-		p.invalidate()
+		p.notify()
 	}()
 }
 
@@ -693,7 +675,7 @@ func (p *Page) deleteShareItem(id string) {
 	p.mu.Lock()
 	p.shareActionBusy = "delete"
 	p.mu.Unlock()
-	p.invalidate()
+	p.bump()
 
 	go func() {
 		ctx, cancel := apiCtx()
@@ -710,7 +692,7 @@ func (p *Page) deleteShareItem(id string) {
 		} else {
 			p.pushToast("已删除分享条目", state.ToastInfo)
 		}
-		p.invalidate()
+		p.notify()
 	}()
 }
 

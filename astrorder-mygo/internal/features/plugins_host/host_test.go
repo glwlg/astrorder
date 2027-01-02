@@ -188,6 +188,7 @@ func TestHostViewToolbarFallbackReleaseAndThemes(t *testing.T) {
 		{name: "compact_sidecar_dark", dark: true, width: 420},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			ui.TakeTurn(t)
 			store := state.NewStore()
 			store.SetDark(tc.dark)
 			client := api.NewClientWithHTTP("http://127.0.0.1:30001", "tok-live-777", nil)
@@ -198,7 +199,7 @@ func TestHostViewToolbarFallbackReleaseAndThemes(t *testing.T) {
 			var openedPath string
 			closed := false
 
-			host.openExternalFn = func(u string, _ ui.Services) error {
+			host.openExternalFn = func(u string, _ *ui.Context) error {
 				openedURL = u
 				return nil
 			}
@@ -216,13 +217,19 @@ func TestHostViewToolbarFallbackReleaseAndThemes(t *testing.T) {
 				PluginID:  "three-viewer",
 				PageID:    "three-viewer",
 			}
+			specSig := ui.NewSignal(spec)
 
-			tt := ui.NewTester(func(c *ui.Context) {
-				c.SetTheme(theme.UITheme(tc.dark))
-				host.View(c, spec, func() {
-					closed = true
+			tt := ui.NewTester(func() {
+				c := ui.Current()
+				store.BindUIContext(c)
+				theme.BindWindowTheme(c, store.DarkSig())
+				ui.Dynamic(func() {
+					host.View(specSig.Get(), func() {
+						closed = true
+					})
 				})
-			}, tc.width, 720)
+			}, float32(tc.width), 720)
+			t.Cleanup(tt.Close)
 			tt.Frame()
 
 			if snapDir := os.Getenv("PLUGINS_HOST_SNAPSHOT_DIR"); snapDir != "" {
@@ -318,10 +325,22 @@ func TestHostViewToolbarFallbackReleaseAndThemes(t *testing.T) {
 			}
 
 			// When LocalPath == "", toolbar must NOT render "默认应用打开".
-			spec.LocalPath = ""
+			nextSpec := specSig.Peek()
+			nextSpec.LocalPath = ""
+			specSig.Set(nextSpec)
 			tt.Frame()
 			if err := tt.Click("默认应用打开"); err == nil {
 				t.Fatalf("expected toolbar '默认应用打开' to be absent when LocalPath is empty")
+			}
+
+			if got := tt.Untracked(); len(got) != 0 {
+				t.Fatalf("unexpected untracked reads: %v", got)
+			}
+			if got := tt.OwnedWrites(); len(got) != 0 {
+				t.Fatalf("unexpected owned writes: %v", got)
+			}
+			if got := tt.StaticEffects(); len(got) != 0 {
+				t.Fatalf("unexpected static effects: %v", got)
 			}
 		})
 	}

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -27,13 +28,14 @@ type Host struct {
 	web    *bridge.WebHost
 	client *api.Client
 	store  *state.Store
+	rev    *state.LocalRev
 
 	mu             sync.Mutex
 	releasedForURL string
 	reloadCount    uint64
 
 	// Overridable hooks for deterministic headless ui.NewTester tests.
-	openExternalFn func(string, ui.Services) error
+	openExternalFn func(string, *ui.Context) error
 	openPathFn     func(string) error
 }
 
@@ -47,9 +49,20 @@ func New(web *bridge.WebHost, client *api.Client, store *state.Store) *Host {
 		web:            web,
 		client:         client,
 		store:          store,
+		rev:            state.NewLocalRev(),
 		openExternalFn: bridge.OpenExternal,
 		openPathFn:     bridge.OpenPath,
 	}
+}
+
+func (h *Host) localRev() *state.LocalRev {
+	h.mu.Lock()
+	if h.rev == nil {
+		h.rev = state.NewLocalRev()
+	}
+	r := h.rev
+	h.mu.Unlock()
+	return r
 }
 
 // WebHost returns the underlying lazy bridge.WebHost.
@@ -142,100 +155,113 @@ func (h *Host) storeDark() bool {
 //     "刷新", "浏览器打开", "默认应用打开" (when LocalPath != ""), "释放视图" / "关闭".
 //   - Main viewport: lazy bridge.WebHost.Render when supported, or rich Braun
 //     fallback card with metadata and direct launch buttons.
-func (h *Host) View(c *ui.Context, spec ViewerSpec, onClose func()) {
+func (h *Host) View(spec ViewerSpec, onClose func()) {
+	c := ui.Current()
 	if h == nil || c == nil {
 		return
 	}
-
-	dark := h.isDark(c)
-	pal := theme.For(dark)
-	svc := c.Services()
-	availW, _ := c.Size()
-	compact := spec.Compact || (availW > 0 && availW < 760)
-
-	title := effectiveTitle(spec)
-	subtitle := effectiveSubtitle(spec)
-	iconName := strings.TrimSpace(spec.IconName)
-	if iconName == "" {
-		iconName = KindIconName(spec.Kind)
-	}
-	localPath := strings.TrimSpace(spec.LocalPath)
-	resolvedURL := h.resolveTargetURL(spec, dark)
-	externalURL := stripEmbedQuery(resolvedURL)
-	embedded := h.web != nil && h.web.Supported()
-
-	h.mu.Lock()
-	manuallyReleased := h.releasedForURL != "" && h.releasedForURL == resolvedURL
-	if h.releasedForURL != "" && h.releasedForURL != resolvedURL {
-		// Navigated to a different spec: re-arm embedded view automatically.
-		h.releasedForURL = ""
-		manuallyReleased = false
-	}
-	h.mu.Unlock()
-
-	if h.web != nil {
-		h.web.SetFallbackMeta(title, subtitle, localPath)
+	rev := h.localRev()
+	rev.BindUIContext(c)
+	if h.store != nil {
+		h.store.BindUIContext(c)
 	}
 
-	ui.Column(c).
-		Key("plugins-host-root").
-		Fill().
-		Background(pal.CanvasBg).
-		Children(func() {
-			// --- Top Braun ET66 Toolbar ---
-			// When hosted inside Sidecar with HideToolbar=true and live embedded WebView2,
-			// omit the redundant wrapper bar completely so the viewer sits flush under the
-			// Sidecar tab pill with zero stacked headers.
-			if !(spec.HideToolbar && embedded && !manuallyReleased) {
-				h.renderToolbar(c, pal, svc, spec, title, subtitle, iconName, resolvedURL, externalURL, localPath, embedded, manuallyReleased, compact, onClose)
-			}
+	sizeReader := c.Size()
+	compactMemo := ui.NewMemo(func() bool {
+		if spec.Compact {
+			return true
+		}
+		availW := sizeReader.Get().Width
+		return availW > 0 && availW < 760
+	})
 
-			// --- Main Viewport ---
-			ui.Column(c).
-				Key("plugins-host-stage").
-				Grow(1).
-				FillWidth().
-				MinHeight(0).
-				Children(func() {
-					if embedded && !manuallyReleased {
-						h.web.Render(c, resolvedURL, bridge.BackgroundCSS(dark))
-						return
-					}
+	ui.Dynamic(func() {
+		_ = rev.Sig().Get()
+		dark := h.isDark(c)
+		pal := theme.For(dark)
+		compact := compactMemo.Get()
 
-					fbSubtitle := fallbackExplanation(spec, embedded, manuallyReleased)
-					modeBadge := ""
-					var onRetry func()
-					if embedded && manuallyReleased {
-						modeBadge = "视图已释放"
-						onRetry = func() {
-							h.mu.Lock()
-							h.releasedForURL = ""
-							h.mu.Unlock()
-							svc.Invalidate()
+		title := effectiveTitle(spec)
+		subtitle := effectiveSubtitle(spec)
+		iconName := strings.TrimSpace(spec.IconName)
+		if iconName == "" {
+			iconName = KindIconName(spec.Kind)
+		}
+		localPath := strings.TrimSpace(spec.LocalPath)
+		resolvedURL := h.resolveTargetURL(spec, dark)
+		externalURL := stripEmbedQuery(resolvedURL)
+		embedded := h.web != nil && h.web.Supported()
+
+		h.mu.Lock()
+		manuallyReleased := h.releasedForURL != "" && h.releasedForURL == resolvedURL
+		if h.releasedForURL != "" && h.releasedForURL != resolvedURL {
+			// Navigated to a different spec: re-arm embedded view automatically.
+			h.releasedForURL = ""
+			manuallyReleased = false
+		}
+		h.mu.Unlock()
+
+		if h.web != nil {
+			h.web.SetFallbackMeta(title, subtitle, localPath)
+		}
+
+		ui.Column().
+			Key("plugins-host-root").
+			Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.CanvasBg)).
+			Children(func() {
+				// --- Top Braun ET66 Toolbar ---
+				// When hosted inside Sidecar with HideToolbar=true and live embedded WebView2,
+				// omit the redundant wrapper bar completely so the viewer sits flush under the
+				// Sidecar tab pill with zero stacked headers.
+				if !(spec.HideToolbar && embedded && !manuallyReleased) {
+					h.renderToolbar(pal, c, rev, spec, title, subtitle, iconName, resolvedURL, externalURL, localPath, embedded, manuallyReleased, compact, onClose)
+				}
+
+				// --- Main Viewport ---
+				ui.Column().
+					Key("plugins-host-stage").
+					Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
+					Children(func() {
+						if embedded && !manuallyReleased {
+							h.web.Render(resolvedURL, bridge.BackgroundCSS(dark))
+							return
 						}
-					}
 
-					bridge.RenderFallbackCard(c, bridge.FallbackOptions{
-						Title:      title,
-						Subtitle:   fbSubtitle,
-						URL:        externalURL,
-						LocalPath:  localPath,
-						ModeBadge:  modeBadge,
-						IconName:   iconName,
-						MetaPills:  buildMetaPills(spec),
-						Dark:       dark,
-						OnRetry:    onRetry,
-						OnOpenURL:  func(u string) { h.openExternal(u, svc) },
-						OnOpenPath: func(p string) { h.openPath(p) },
+						fbSubtitle := fallbackExplanation(spec, embedded, manuallyReleased)
+						modeBadge := ""
+						var onRetry func()
+						if embedded && manuallyReleased {
+							modeBadge = "视图已释放"
+							onRetry = func() {
+								h.mu.Lock()
+								h.releasedForURL = ""
+								h.mu.Unlock()
+								rev.Bump()
+							}
+						}
+
+						bridge.RenderFallbackCard(bridge.FallbackOptions{
+							Title:      title,
+							Subtitle:   fbSubtitle,
+							URL:        externalURL,
+							LocalPath:  localPath,
+							ModeBadge:  modeBadge,
+							IconName:   iconName,
+							MetaPills:  buildMetaPills(spec),
+							Dark:       dark,
+							OnRetry:    onRetry,
+							OnOpenURL:  func(u string) { h.openExternal(u, c) },
+							OnOpenPath: func(p string) { h.openPath(p) },
+						})
 					})
-				})
-		})
+			})
+	})
 }
 
 func (h *Host) renderToolbar(
-	c *ui.Context,
 	pal theme.Palette,
-	svc ui.Services,
+	c *ui.Context,
+	rev *state.LocalRev,
 	spec ViewerSpec,
 	title, subtitle, iconName, resolvedURL, externalURL, localPath string,
 	embedded, manuallyReleased, compact bool,
@@ -250,17 +276,19 @@ func (h *Host) renderToolbar(
 		gap = 4
 	}
 
-	ui.Row(c).
+	ui.Row().
 		Key("plugins-host-toolbar").
-		FillWidth().
-		Height(tbHeight).
-		Padding(0, padX).
-		Gap(gap).
-		AlignItems(ui.Center).
-		Background(pal.SidebarBg).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.Border).
-		Shrink(0).
+		Style(
+			style.Width(style.Fill),
+			style.Height(tbHeight),
+			style.Padding(0, padX),
+			style.Gap(gap),
+			style.Align(style.Center),
+			style.Background(pal.SidebarBg),
+			style.BorderColor(pal.Border),
+			style.NoShrink(true),
+			style.BorderWidth(0, 0, 1, 0),
+		).
 		Children(func() {
 			// Mode pill metadata ("内嵌视图" / "外部打开").
 			modeLabel := "外部打开"
@@ -280,123 +308,87 @@ func (h *Host) renderToolbar(
 			if compact {
 				leftGap = 6
 			}
-			ui.Row(c).
-				Grow(1).
-				MinWidth(0).
-				Gap(leftGap).
-				AlignItems(ui.Center).
+			ui.Row().
+				Style(style.Grow(1), style.MinWidth(0), style.Gap(leftGap), style.Align(style.Center)).
 				Children(func() {
 					if compact {
 						if svg := theme.Icon(iconName); svg != nil {
-							ui.Icon(c, svg).FontSize(13.5).TextColor(pal.Orange).Shrink(0)
+							ui.Icon(svg).Style(style.FontSize(13.5), style.TextColor(pal.Orange), style.NoShrink(true))
 						}
-						ui.Text(c, title).
-							FontSize(12).
-							Bold().
-							TextColor(pal.Ink).
-							SingleLine().
-							Ellipsis("…").
-							Grow(1).
-							MinWidth(0)
-						ui.Row(c).
+						ui.Text(title).
+							Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+						ui.Row().
 							Key("plugins-host-mode-pill").
-							Height(20).
-							Padding(0, 6).
-							Gap(4).
-							AlignItems(ui.Center).
-							Radius(10).
-							Background(modeBg).
-							Border(1, pal.Border).
+							Style(style.Height(20), style.Padding(0, 6), style.Gap(4), style.Align(style.Center), style.Radius(10), style.Background(modeBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.NoShrink(true)).
 							Label(modeLabel).
-							Shrink(0).
 							Children(func() {
-								theme.StatusDot(c, dotColor, 5.5)
-								ui.Text(c, modeLabel).FontSize(10.5).Bold().TextColor(modeInk).NoWrap()
+								theme.StatusDot(dotColor, 5.5)
+								ui.Text(modeLabel).Style(style.FontSize(10.5), style.FontWeight(style.Bold), style.TextColor(modeInk), style.NoWrap(true))
 							})
 						return
 					}
 
-					ui.Box(c).
-						Size(28, 28).
-						Radius(7).
-						Background(pal.OrangeSoft).
-						Center().
-						Shrink(0).
+					ui.Box().
+						Style(style.Width(28), style.Height(28), style.Radius(7), style.Background(pal.OrangeSoft), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
 						Children(func() {
 							if svg := theme.Icon(iconName); svg != nil {
-								ui.Icon(c, svg).FontSize(14).TextColor(pal.Orange)
+								ui.Icon(svg).Style(style.FontSize(14), style.TextColor(pal.Orange))
 							}
 						})
 
-					ui.Column(c).
-						Grow(1).
-						MinWidth(60).
-						Gap(1).
+					ui.Column().
+						Style(style.Grow(1), style.MinWidth(60), style.Gap(1)).
 						Children(func() {
-							ui.Text(c, title).
-								FontSize(13).
-								Bold().
-								TextColor(pal.Ink).
-								SingleLine().
-								Ellipsis("…")
+							ui.Text(title).
+								Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"))
 							if subtitle != "" {
-								ui.Text(c, subtitle).
-									FontSize(11).
-									TextColor(pal.Muted).
-									SingleLine().
-									Ellipsis("…")
+								ui.Text(subtitle).
+									Style(style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 							}
 						})
 
-					ui.Row(c).
+					ui.Row().
 						Key("plugins-host-mode-pill").
-						Height(22).
-						Padding(0, 8).
-						Gap(5).
-						AlignItems(ui.Center).
-						Radius(11).
-						Background(modeBg).
-						Border(1, pal.Border).
+						Style(style.Height(22), style.Padding(0, 8), style.Gap(5), style.Align(style.Center), style.Radius(11), style.Background(modeBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.NoShrink(true)).
 						Label(modeLabel).
-						Shrink(0).
 						Children(func() {
-							theme.StatusDot(c, dotColor, 6)
-							ui.Text(c, modeLabel).FontSize(11).Bold().TextColor(modeInk).NoWrap()
+							theme.StatusDot(dotColor, 6)
+							ui.Text(modeLabel).Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(modeInk), style.NoWrap(true))
 						})
 				})
 
 			// Right action cluster.
-			ui.Row(c).
-				Gap(gap).
-				AlignItems(ui.Center).
-				Shrink(0).
+			ui.Row().
+				Style(style.Gap(gap), style.Align(style.Center), style.NoShrink(true)).
 				Children(func() {
 					// 刷新
-					refreshBtn := toolbarKeycap(c, pal, "refresh", "刷新", "刷新当前视图", compact, false)
-					if refreshBtn.Clicked() {
-						h.handleRefresh(resolvedURL, svc)
-					}
+					refreshBtn := toolbarKeycap(pal, "refresh", "刷新", "刷新当前视图", compact, false)
+					refreshBtn.OnClick(func() {
+						h.handleRefresh(resolvedURL, rev)
+					})
 
 					// 浏览器打开
 					browserDisabled := externalURL == ""
-					browserBtn := toolbarKeycap(c, pal, "external-link", "浏览器打开", "在系统浏览器中打开", compact, browserDisabled)
-					if !browserDisabled && browserBtn.Clicked() {
-						h.openExternal(externalURL, svc)
+					browserBtn := toolbarKeycap(pal, "external-link", "浏览器打开", "在系统浏览器中打开", compact, browserDisabled)
+					if !browserDisabled {
+						browserBtn.OnClick(func() {
+							h.openExternal(externalURL, c)
+						})
 					}
 
 					// 默认应用打开 (only when LocalPath != "")
 					if localPath != "" {
-						appBtn := toolbarKeycap(c, pal, "folder-open", "默认应用打开", "使用系统默认应用打开本地文件", compact, false)
-						if appBtn.Clicked() {
+						appBtn := toolbarKeycap(pal, "folder-open", "默认应用打开", "使用系统默认应用打开本地文件", compact, false)
+						appBtn.OnClick(func() {
 							h.openPath(localPath)
-						}
+						})
 					}
 
 					// 释放视图 & 关闭 (hidden when hosted inside a closable Sidecar tab whose top × closes & releases)
 					if !spec.HideCloseButtons {
 						if embedded && !manuallyReleased {
-							releaseBtn := toolbarKeycap(c, pal, "x-circle", "释放视图", "立即释放内嵌 WebView 进程内存", compact, false)
-							if releaseBtn.Clicked() {
+							releaseBtn := toolbarKeycap(pal, "x-circle", "释放视图", "立即释放内嵌 WebView 进程内存", compact, false)
+							releaseBtn.OnClick(func() {
 								h.mu.Lock()
 								h.releasedForURL = resolvedURL
 								h.mu.Unlock()
@@ -404,8 +396,8 @@ func (h *Host) renderToolbar(
 									h.web.Release()
 								}
 								h.pushToast("已释放内嵌视图进程", state.ToastInfo)
-								svc.Invalidate()
-							}
+								rev.Bump()
+							})
 						}
 
 						closeLabel := "关闭"
@@ -414,20 +406,20 @@ func (h *Host) renderToolbar(
 							closeLabel = "释放视图"
 							closeTip = "释放视图状态"
 						}
-						closeBtn := toolbarKeycap(c, pal, "x", closeLabel, closeTip, compact, false)
-						if closeBtn.Clicked() {
+						closeBtn := toolbarKeycap(pal, "x", closeLabel, closeTip, compact, false)
+						closeBtn.OnClick(func() {
 							h.Release()
 							if onClose != nil {
 								onClose()
 							}
-							svc.Invalidate()
-						}
+							rev.Bump()
+						})
 					}
 				})
 		})
 }
 
-func toolbarKeycap(c *ui.Context, pal theme.Palette, iconName, label, tooltip string, compact, disabled bool) ui.Element {
+func toolbarKeycap(pal theme.Palette, iconName, label, tooltip string, compact, disabled bool) ui.Element {
 	bg := pal.CardBg
 	fg := pal.Ink
 	border := pal.Border
@@ -445,37 +437,44 @@ func toolbarKeycap(c *ui.Context, pal theme.Palette, iconName, label, tooltip st
 		radius = 6
 		iconSz = 12.5
 	}
-	el := ui.Row(c).
-		Key("plugins-host-btn-"+label).
-		Height(btnH).
-		Padding(0, padX).
-		Gap(5).
-		AlignItems(ui.Center).
-		Radius(radius).
-		Background(bg).
-		Border(1, border).
+	attrs := []style.Attr{
+		style.Height(btnH),
+		style.Padding(0, padX),
+		style.Gap(5),
+		style.Align(style.Center),
+		style.Radius(radius),
+		style.Background(bg),
+		style.BorderWidth(1),
+		style.BorderColor(border),
+		style.NoShrink(true),
+	}
+	if !disabled {
+		attrs = append(attrs,
+			style.Cursor(style.CursorPointer),
+			style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)),
+			style.Pressed(style.Background(pal.WellBg), style.BorderColor(pal.BorderStrong)),
+		)
+	}
+	el := ui.Row().
+		Key("plugins-host-btn-" + label).
+		Style(attrs...).
+		Role(ui.RoleButton).
 		Label(label).
 		Tooltip(tooltip).
-		Disabled(disabled).
-		Shrink(0)
-	if !disabled {
-		el.Cursor(ui.CursorPointer)
-		if el.Hovered() {
-			el.Background(pal.CardHover).Border(1, pal.BorderStrong)
-		}
-	}
+		Disabled(disabled)
+
 	el.Children(func() {
 		if svg := theme.Icon(iconName); svg != nil {
-			ui.Icon(c, svg).FontSize(iconSz).TextColor(fg)
+			ui.Icon(svg).Style(style.FontSize(iconSz), style.TextColor(fg))
 		}
 		if !compact {
-			ui.Text(c, label).FontSize(12).TextColor(fg).NoWrap()
+			ui.Text(label).Style(style.FontSize(12), style.TextColor(fg), style.NoWrap(true))
 		}
 	})
 	return el
 }
 
-func (h *Host) handleRefresh(resolvedURL string, svc ui.Services) {
+func (h *Host) handleRefresh(resolvedURL string, rev *state.LocalRev) {
 	h.mu.Lock()
 	h.reloadCount++
 	h.releasedForURL = ""
@@ -488,10 +487,12 @@ func (h *Host) handleRefresh(resolvedURL string, svc ui.Services) {
 	} else if resolvedURL != "" {
 		h.pushToast("已刷新视图信息", state.ToastInfo)
 	}
-	svc.Invalidate()
+	if rev != nil {
+		rev.Bump()
+	}
 }
 
-func (h *Host) openExternal(targetURL string, svc ui.Services) {
+func (h *Host) openExternal(targetURL string, c *ui.Context) {
 	targetURL = strings.TrimSpace(targetURL)
 	if targetURL == "" {
 		return
@@ -502,7 +503,7 @@ func (h *Host) openExternal(targetURL string, svc ui.Services) {
 	if fn == nil {
 		fn = bridge.OpenExternal
 	}
-	if err := fn(targetURL, svc); err != nil {
+	if err := fn(targetURL, c); err != nil {
 		h.pushToast("无法在浏览器中打开: "+err.Error(), state.ToastWarning)
 	}
 }
@@ -530,13 +531,13 @@ func (h *Host) pushToast(msg string, kind state.ToastKind) {
 }
 
 // OpenSpecExternal opens spec's resolved URL (without embed=1) in the system browser.
-func (h *Host) OpenSpecExternal(spec ViewerSpec, svc ui.Services) {
+func (h *Host) OpenSpecExternal(spec ViewerSpec, c *ui.Context) {
 	if h == nil {
 		return
 	}
 	u := stripEmbedQuery(h.resolveTargetURL(spec, h.storeDark()))
 	if u != "" {
-		h.openExternal(u, svc)
+		h.openExternal(u, c)
 	}
 }
 
@@ -552,11 +553,7 @@ func (h *Host) OpenSpecPath(spec ViewerSpec) {
 
 func (h *Host) isDark(c *ui.Context) bool {
 	if h != nil && h.store != nil {
-		var dark bool
-		h.store.Read(func(st *state.State) {
-			dark = st.Dark
-		})
-		return dark
+		return h.store.DarkSig().Get()
 	}
 	if c != nil && c.Theme() != nil {
 		return c.Theme().Dark

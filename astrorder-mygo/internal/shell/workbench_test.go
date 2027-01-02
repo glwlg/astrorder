@@ -752,15 +752,19 @@ func TestWorkbenchLiveLifecycleAndWS(t *testing.T) {
 		return store.ActiveSessionID() == "s-noosphere"
 	}, "SwitchMode(noosphere) jump to Noosphere chat session")
 
+	ui.TakeTurn(t)
 	tt := ui.NewTesterWith(wb.View, 1440, 900, ui.TesterOptions{Now: fixedSnapshotNow})
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	if !tt.HasText("待决决策") || !tt.HasText("打开识海对话") {
 		t.Fatalf("expected Noosphere GlanceBar in noosphere mode, texts=%v", tt.Texts())
 	}
+	assertCleanShellReactivity(t, tt)
 }
 
 // TestWorkbenchGlobalShortcuts verifies all required window shortcuts and product title contract.
 func TestWorkbenchGlobalShortcuts(t *testing.T) {
+	ui.TakeTurn(t)
 	if WindowTitle != "星序" {
 		t.Fatalf("WindowTitle = %q, want %q", WindowTitle, "星序")
 	}
@@ -774,7 +778,9 @@ func TestWorkbenchGlobalShortcuts(t *testing.T) {
 	})
 
 	wb := NewWorkbench(st, nil, pc)
+	defer wb.Stop()
 	tt := ui.NewTesterWith(wb.View, 1440, 900, ui.TesterOptions{Now: fixedSnapshotNow})
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	// CmdOrCtrl+B toggles sidebar collapsed.
@@ -787,13 +793,25 @@ func TestWorkbenchGlobalShortcuts(t *testing.T) {
 		t.Fatalf("Cmd+B did not collapse sidebar")
 	}
 
-	// CmdOrCtrl+K expands sidebar and focuses search input.
+	// CmdOrCtrl+K opens Quick Command HUD (SHELL-P1-02) and toggles closed cleanly.
 	tt.Key(ui.Cmd, ui.KeyK)
+	tt.Frame()
+	if !wb.QuickHUDOpen() {
+		t.Fatalf("Cmd+K should open Quick Command HUD")
+	}
+	tt.Key(ui.Cmd, ui.KeyK)
+	tt.Frame()
+	if wb.QuickHUDOpen() {
+		t.Fatalf("Cmd+K second press should close Quick Command HUD")
+	}
+
+	// CmdOrCtrl+Shift+F expands collapsed sidebar and focuses search input.
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyF)
 	tt.Advance(220 * time.Millisecond)
 	tt.Frame()
 	st.Read(func(s *state.State) { collapsed = s.Sidebar.Collapsed })
 	if collapsed {
-		t.Fatalf("Cmd+K should expand collapsed sidebar to focus search")
+		t.Fatalf("Cmd+Shift+F should expand collapsed sidebar to focus search")
 	}
 
 	// CmdOrCtrl+\ toggles right Sidecar open.
@@ -829,16 +847,20 @@ func TestWorkbenchGlobalShortcuts(t *testing.T) {
 	if hudOn {
 		t.Fatalf("Cmd+Shift+P did not toggle Perf HUD off")
 	}
+	assertCleanShellReactivity(t, tt)
 }
 
 // TestWorkbenchVisualSnapshots captures all 7 full-window 1440x900 PNG visual snapshots
 // under the conversation snapshots directory for mandatory pixel-level self-audit.
 func TestWorkbenchVisualSnapshots(t *testing.T) {
+	ui.TakeTurn(t)
 	snapDir := resolveSnapshotDir(t)
 	st, pc, _ := makeRichWorkbenchStore(t)
 	wb := NewWorkbench(st, nil, pc)
+	defer wb.Stop()
 
 	tt := ui.NewTesterWith(wb.View, 1440, 900, ui.TesterOptions{Now: fixedSnapshotNow})
+	t.Cleanup(tt.Close)
 	// Advance past any initial frame & settle committed layout bounds.
 	tt.Advance(300 * time.Millisecond)
 	tt.Frame()
@@ -957,6 +979,7 @@ func TestWorkbenchVisualSnapshots(t *testing.T) {
 		t.Fatalf("snapshot 07 missing lightbox chrome, texts=%v", tt.Texts())
 	}
 	saveSnapshotPNG(t, snapDir, "07_lightbox.png", tt.Image())
+	assertCleanShellReactivity(t, tt)
 }
 
 func waitFor(t *testing.T, timeout time.Duration, cond func() bool, desc string) {

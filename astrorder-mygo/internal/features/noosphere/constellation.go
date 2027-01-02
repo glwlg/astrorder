@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -20,14 +21,14 @@ type semanticLayerDef struct {
 	id       string
 	label    string
 	subtitle string
-	accent   ui.Color
+	accent   style.Color
 }
 
 var semanticLayers = []semanticLayerDef{
-	{id: "core", label: "核心 / 目标层", subtitle: "本人 · 目标 · 节律", accent: ui.Hex("#B8860B")},
-	{id: "people", label: "人物 / 组织层", subtitle: "人物 · 组织协作网", accent: ui.Hex("#0284C7")},
-	{id: "work", label: "项目 / 事项层", subtitle: "项目 · 概念 · 场所", accent: ui.Hex("#D97706")},
-	{id: "infra", label: "系统 / 资产层", subtitle: "系统 · 资产底座", accent: ui.Hex("#0D9488")},
+	{id: "core", label: "核心 / 目标层", subtitle: "本人 · 目标 · 节律", accent: style.Hex("#B8860B")},
+	{id: "people", label: "人物 / 组织层", subtitle: "人物 · 组织协作网", accent: style.Hex("#0284C7")},
+	{id: "work", label: "项目 / 事项层", subtitle: "项目 · 概念 · 场所", accent: style.Hex("#D97706")},
+	{id: "infra", label: "系统 / 资产层", subtitle: "系统 · 资产底座", accent: style.Hex("#0D9488")},
 }
 
 type stratumMeta struct {
@@ -37,7 +38,7 @@ type stratumMeta struct {
 	y         float64
 	radiusX   float64
 	radiusZ   float64
-	accent    ui.Color
+	accent    style.Color
 	nodeCount int
 }
 
@@ -252,91 +253,91 @@ func semanticLayerForEntity(ent api.NoosphereEntity) string {
 	return "infra"
 }
 
-func entityNodeColor(ent api.NoosphereEntity, dark bool) (core, rim ui.Color) {
+func entityNodeColor(ent api.NoosphereEntity, dark bool) (core, rim style.Color) {
 	if ent.IsSelf {
 		if dark {
-			return ui.Hex("#EAB308"), ui.Hex("#B8860B")
+			return style.Hex("#EAB308"), style.Hex("#B8860B")
 		}
-		return ui.Hex("#B8860B"), ui.Hex("#7B5800")
+		return style.Hex("#B8860B"), style.Hex("#7B5800")
 	}
 	switch ent.Kind {
 	case "person":
 		if dark {
-			return ui.Hex("#38BDF8"), ui.Hex("#0284C7")
+			return style.Hex("#38BDF8"), style.Hex("#0284C7")
 		}
-		return ui.Hex("#0284C7"), ui.Hex("#0369A1")
+		return style.Hex("#0284C7"), style.Hex("#0369A1")
 	case "org":
 		if dark {
-			return ui.Hex("#818CF8"), ui.Hex("#4F46E5")
+			return style.Hex("#818CF8"), style.Hex("#4F46E5")
 		}
-		return ui.Hex("#4F46E5"), ui.Hex("#3730A3")
+		return style.Hex("#4F46E5"), style.Hex("#3730A3")
 	case "project":
 		if dark {
-			return ui.Hex("#FBBF24"), ui.Hex("#D97706")
+			return style.Hex("#FBBF24"), style.Hex("#D97706")
 		}
-		return ui.Hex("#D97706"), ui.Hex("#B45309")
+		return style.Hex("#D97706"), style.Hex("#B45309")
 	case "system":
 		if dark {
-			return ui.Hex("#2DD4BF"), ui.Hex("#0D9488")
+			return style.Hex("#2DD4BF"), style.Hex("#0D9488")
 		}
-		return ui.Hex("#0D9488"), ui.Hex("#0F766E")
+		return style.Hex("#0D9488"), style.Hex("#0F766E")
 	case "asset":
 		if dark {
-			return ui.Hex("#EAB308"), ui.Hex("#A16207")
+			return style.Hex("#EAB308"), style.Hex("#A16207")
 		}
-		return ui.Hex("#A16207"), ui.Hex("#854D0E")
+		return style.Hex("#A16207"), style.Hex("#854D0E")
 	case "goal":
 		if dark {
-			return ui.Hex("#A78BFA"), ui.Hex("#7C3AED")
+			return style.Hex("#A78BFA"), style.Hex("#7C3AED")
 		}
-		return ui.Hex("#7C3AED"), ui.Hex("#6D28D9")
+		return style.Hex("#7C3AED"), style.Hex("#6D28D9")
 	case "habit":
 		if dark {
-			return ui.Hex("#4ADE80"), ui.Hex("#16A34A")
+			return style.Hex("#4ADE80"), style.Hex("#16A34A")
 		}
-		return ui.Hex("#16A34A"), ui.Hex("#15803D")
+		return style.Hex("#16A34A"), style.Hex("#15803D")
 	case "place":
 		if dark {
-			return ui.Hex("#22D3EE"), ui.Hex("#0891B2")
+			return style.Hex("#22D3EE"), style.Hex("#0891B2")
 		}
-		return ui.Hex("#0891B2"), ui.Hex("#0E7490")
+		return style.Hex("#0891B2"), style.Hex("#0E7490")
 	default:
 		if dark {
-			return ui.Hex("#94A3B8"), ui.Hex("#64748B")
+			return style.Hex("#94A3B8"), style.Hex("#64748B")
 		}
-		return ui.Hex("#64748B"), ui.Hex("#475569")
+		return style.Hex("#64748B"), style.Hex("#475569")
 	}
 }
 
-func realmStratumColor(rm api.NoosphereRealm, idx int) ui.Color {
+func realmStratumColor(rm api.NoosphereRealm, idx int) style.Color {
 	id := strings.ToLower(rm.ID)
 	slug := strings.ToLower(rm.Slug)
 	switch {
 	case id == "realm_work" || slug == "work" || slug == "career":
-		return ui.Hex("#2563EB")
+		return style.Hex("#2563EB")
 	case id == "realm_life" || slug == "life" || slug == "family":
-		return ui.Hex("#0D9488")
+		return style.Hex("#0D9488")
 	case id == "realm_invest" || slug == "invest" || slug == "finance":
-		return ui.Hex("#D97706")
+		return style.Hex("#D97706")
 	}
 	switch rm.Accent {
 	case "cobalt":
-		return ui.Hex("#2563EB")
+		return style.Hex("#2563EB")
 	case "teal":
-		return ui.Hex("#0D9488")
+		return style.Hex("#0D9488")
 	case "mustard", "orange":
-		return ui.Hex("#D97706")
+		return style.Hex("#D97706")
 	case "indigo":
-		return ui.Hex("#7C3AED")
+		return style.Hex("#7C3AED")
 	case "slate":
-		return ui.Hex("#64748B")
+		return style.Hex("#64748B")
 	}
-	cycle := []ui.Color{
-		ui.Hex("#2563EB"),
-		ui.Hex("#0D9488"),
-		ui.Hex("#D97706"),
-		ui.Hex("#7C3AED"),
-		ui.Hex("#DB2777"),
+	cycle := []style.Color{
+		style.Hex("#2563EB"),
+		style.Hex("#0D9488"),
+		style.Hex("#D97706"),
+		style.Hex("#7C3AED"),
+		style.Hex("#DB2777"),
 	}
 	return cycle[idx%len(cycle)]
 }
@@ -441,7 +442,7 @@ func computeStratifiedLayout(
 		id       string
 		label    string
 		subtitle string
-		accent   ui.Color
+		accent   style.Color
 		isCrown  bool
 		items    []api.NoosphereEntity
 	}
@@ -461,7 +462,7 @@ func computeStratifiedLayout(
 				id:       "__self_core__",
 				label:    "核心锚点",
 				subtitle: "本人中心",
-				accent:   ui.Hex("#B8860B"),
+				accent:   style.Hex("#B8860B"),
 				isCrown:  true,
 				items:    selfList,
 			})
@@ -510,7 +511,7 @@ func computeStratifiedLayout(
 			buckets = append(buckets, bucket{
 				id:     rid,
 				label:  lbl,
-				accent: ui.Hex("#64748B"),
+				accent: style.Hex("#64748B"),
 				items:  byRealm[rid],
 			})
 		}
@@ -897,7 +898,15 @@ func (p *Page) cachedStratifiedLayout(snap pageSnapshot) stratifiedLayout {
 	return p.constLayout
 }
 
-func (p *Page) renderConstellationTab(c *ui.Context, pal theme.Palette, snap pageSnapshot, svc ui.Services) {
+func drawCanvasText(painter *ui.Painter, x, y float32, text string, size float32, col style.Color) {
+	if text == "" {
+		return
+	}
+	l := painter.ShapeText(text, style.FontSize(size), 0)
+	painter.Text(l, x, y, col)
+}
+
+func (p *Page) renderConstellationTab(pal theme.Palette, snap pageSnapshot) {
 	layout := p.cachedStratifiedLayout(snap)
 	if mapped, ok := layout.selfRemap[p.constSelectedID]; ok && mapped != "" {
 		p.constSelectedID = mapped
@@ -910,102 +919,76 @@ func (p *Page) renderConstellationTab(c *ui.Context, pal theme.Palette, snap pag
 		p.constZoom = 1.0
 	}
 
-	// Build spotlight sets for selected or hovered entity
-	focusID := p.constSelectedID
-	if focusID == "" {
-		focusID = p.constHoveredID
-	}
-	spotlightNodes := make(map[string]bool)
-	spotlightEdges := make(map[string]bool)
-	if focusID != "" {
-		spotlightNodes[focusID] = true
-		for _, rel := range layout.relations {
-			if rel.FromID == focusID || rel.ToID == focusID {
-				spotlightEdges[rel.ID] = true
-				spotlightNodes[rel.FromID] = true
-				spotlightNodes[rel.ToID] = true
-			}
-		}
-	}
-
-	searchQ := strings.ToLower(strings.TrimSpace(p.constSearch))
 	showInspector := p.constSelectedID != "" || p.constInspectorOpen
 
-	ui.Column(c).
+	ui.Column().
 		Key("noosphere-constellation-root").
-		Grow(1).
-		FillWidth().
-		MinHeight(0).
+		Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
 		Children(func() {
-			p.renderConstellationToolbar(c, pal, snap, layout)
+			p.renderConstellationToolbar(pal, snap, layout)
 
 			if p.showAddEntity {
-				p.renderAddEntityBar(c, pal, snap, svc)
+				p.renderAddEntityBar(pal, snap)
 			}
 			if p.showAddRelation {
-				p.renderAddRelationBar(c, pal, snap, layout, svc)
+				p.renderAddRelationBar(pal, snap, layout)
 			}
 
-			ui.Row(c).
-				Grow(1).
-				FillWidth().
-				MinHeight(0).
+			ui.Row().
+				Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
 				Children(func() {
-					p.renderConstellationCanvas(c, pal, snap, layout, searchQ, focusID, spotlightNodes, spotlightEdges, svc)
+					p.renderConstellationCanvas(pal, snap, layout)
 
 					if showInspector {
-						p.renderConstellationInspector(c, pal, snap, layout, svc)
+						p.renderConstellationInspector(pal, snap, layout)
 					}
 				})
 		})
 }
 
-func (p *Page) renderConstellationToolbar(c *ui.Context, pal theme.Palette, snap pageSnapshot, layout stratifiedLayout) {
-	ui.Row(c).
+func (p *Page) renderConstellationToolbar(pal theme.Palette, snap pageSnapshot, layout stratifiedLayout) {
+	ui.Row().
 		Key("constellation-toolbar").
-		FillWidth().
-		Padding(8, 14).
-		Gap(8).
-		Background(pal.SidebarBg).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.Border).
-		AlignItems(ui.Center).
-		Wrap().
-		Shrink(0).
+		Style(style.Width(style.Fill), style.Padding(8, 14), style.Gap(8), style.Background(pal.SidebarBg), style.BorderColor(pal.Border), style.Align(style.Center), style.Wrap(true), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
 			// Concise search input that never truncates inside 180px
-			braunInput(c, pal, "const-search-in", &p.constSearch, "搜索节点或关系…").Width(180)
+			braunInput(pal, "const-search-in", p.textSig(sigConstSearch), "搜索节点或关系…").Style(style.Width(180))
 
 			// 3D Stratified / 2D Orrery segmented toggle
-			ui.Row(c).Padding(2, 2).Gap(2).Radius(7).Background(pal.WellBg).Border(1, pal.Border).Shrink(0).Children(func() {
-				b3d := braunFilterPill(c, pal, "const-mode-3d", "3D 分层", p.constView3D)
-				if b3d.Clicked() {
+			ui.Row().Style(style.Padding(2, 2), style.Gap(2), style.Radius(7), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.NoShrink(true)).Children(func() {
+				b3d := braunFilterPill(pal, "const-mode-3d", "3D 分层", p.constView3D)
+				b3d.OnClick(func() {
 					p.constView3D = true
-				}
-				b2d := braunFilterPill(c, pal, "const-mode-2d", "平面 2D", !p.constView3D)
-				if b2d.Clicked() {
+					p.bump()
+				})
+				b2d := braunFilterPill(pal, "const-mode-2d", "平面 2D", !p.constView3D)
+				b2d.OnClick(func() {
 					p.constView3D = false
-				}
+					p.bump()
+				})
 			})
 
 			// Layer toggle chips
 			for _, layer := range layout.layers {
+				layer := layer
 				lid := layer.id
 				visible := !p.constHiddenLayer[lid]
-				chip := ui.ButtonBase(c.Key("const-layer-"+lid)).
-					Height(25).
-					Padding(0, 8).
-					Gap(5).
-					Radius(7).
-					AlignItems(ui.Center).
-					Cursor(ui.CursorPointer).
-					Label("图层 · " + layer.label).
-					Shrink(0)
-				if visible {
-					chip.Background(pal.CardBg).Border(1, layer.accent.Alpha(0.65))
-				} else {
-					chip.Background(pal.WellBg).Border(1, pal.Border)
+				chipAttrs := []style.Attr{
+					style.Height(25),
+					style.Padding(0, 8),
+					style.Gap(5),
+					style.Radius(7),
+					style.Align(style.Center),
+					style.Cursor(style.CursorPointer),
+					style.NoShrink(true),
+					style.BorderWidth(1),
 				}
+				if visible {
+					chipAttrs = append(chipAttrs, style.Background(pal.CardBg), style.BorderColor(layer.accent.Alpha(0.65)))
+				} else {
+					chipAttrs = append(chipAttrs, style.Background(pal.WellBg), style.BorderColor(pal.Border))
+				}
+				chip := ui.ButtonBase().Key("const-layer-" + lid).Style(chipAttrs...).Label("图层 · " + layer.label)
 				chip.Children(func() {
 					dotCol := pal.Subtle
 					txtCol := pal.Subtle
@@ -1013,35 +996,39 @@ func (p *Page) renderConstellationToolbar(c *ui.Context, pal theme.Palette, snap
 						dotCol = layer.accent
 						txtCol = pal.Ink
 					}
-					theme.StatusDot(c, dotCol, 6)
-					ui.Text(c, fmt.Sprintf("%s (%d)", layer.label, layer.nodeCount)).FontSize(11).FontWeight(550).TextColor(txtCol).SingleLine()
+					theme.StatusDot(dotCol, 6)
+					ui.Textf("%s (%d)", layer.label, layer.nodeCount).Style(style.FontSize(11), style.FontWeight(550), style.TextColor(txtCol), style.SingleLine(true))
 				})
-				if chip.Clicked() {
+				chip.OnClick(func() {
 					p.constHiddenLayer[lid] = visible
-				}
+					p.bump()
+				})
 			}
 
-			ui.Box(c).Grow(1)
+			ui.Box().Style(style.Grow(1))
 
 			// Zoom & Reset controls
-			ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-				zOut := braunBtn(c, pal, "const-zoom-out", "zoom-out", "", toneNeutral, 26).Label("缩小画布")
-				if zOut.Clicked() {
+			ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				zOut := braunBtn(pal, "const-zoom-out", "zoom-out", "", toneNeutral, 26).Label("缩小画布")
+				zOut.OnClick(func() {
 					p.setConstZoom(p.constZoom - 0.15)
-				}
-				braunMonoBadge(c, fmt.Sprintf("%.0f%%", p.constZoom*100), pal.Ink, pal.WellBg)
-				zIn := braunBtn(c, pal, "const-zoom-in", "zoom-in", "", toneNeutral, 26).Label("放大画布")
-				if zIn.Clicked() {
+					p.bump()
+				})
+				braunMonoBadge(fmt.Sprintf("%.0f%%", p.constZoom*100), pal.Ink, pal.WellBg)
+				zIn := braunBtn(pal, "const-zoom-in", "zoom-in", "", toneNeutral, 26).Label("放大画布")
+				zIn.OnClick(func() {
 					p.setConstZoom(p.constZoom + 0.15)
-				}
-				resetBtn := braunBtn(c, pal, "const-reset-view", "refresh", "重置视图", toneNeutral, 26)
-				if resetBtn.Clicked() {
+					p.bump()
+				})
+				resetBtn := braunBtn(pal, "const-reset-view", "refresh", "重置视图", toneNeutral, 26)
+				resetBtn.OnClick(func() {
 					p.constPanX = 0
 					p.constPanY = 0
 					p.constZoom = 1.0
 					p.constYaw = 0.24
 					p.constPitch = -0.34
-				}
+					p.bump()
+				})
 			})
 
 			// Decision Journal jump (matching OrreryConstellation.tsx)
@@ -1052,18 +1039,19 @@ func (p *Page) renderConstellationToolbar(c *ui.Context, pal theme.Palette, snap
 				decLbl = fmt.Sprintf("决策回访 (%d)", dueDecs)
 				decTone = toneAccentSoft
 			}
-			if braunBtn(c, pal, "const-decisions-jump", "history", decLbl, decTone, 26).Clicked() {
+			braunBtn(pal, "const-decisions-jump", "history", decLbl, decTone, 26).OnClick(func() {
 				p.councilSubMode = "decisions"
+				p.bump()
 				p.SetTab(state.NoosphereTabCouncil)
-			}
+			})
 
 			// Optional Inspector List drawer toggle
 			inspTone := toneNeutral
 			if p.constInspectorOpen || p.constSelectedID != "" {
 				inspTone = toneAccentSoft
 			}
-			inspBtn := braunBtn(c, pal, "const-inspector-toggle", "layers", "节点列表", inspTone, 26)
-			if inspBtn.Clicked() {
+			inspBtn := braunBtn(pal, "const-inspector-toggle", "layers", "节点列表", inspTone, 26)
+			inspBtn.OnClick(func() {
 				if p.constSelectedID != "" && !p.constInspectorOpen {
 					p.constSelectedID = ""
 				} else {
@@ -1072,18 +1060,20 @@ func (p *Page) renderConstellationToolbar(c *ui.Context, pal theme.Palette, snap
 						p.constSelectedID = ""
 					}
 				}
-			}
+				p.bump()
+			})
 
 			// Quick Add Entity & Add Relation triggers
-			addEnt := braunBtn(c, pal, "const-add-ent-toggle", "plus", "新建节点", toneAccentSoft, 26)
-			if addEnt.Clicked() {
+			addEnt := braunBtn(pal, "const-add-ent-toggle", "plus", "新建节点", toneAccentSoft, 26)
+			addEnt.OnClick(func() {
 				p.showAddEntity = !p.showAddEntity
 				if p.showAddEntity {
 					p.showAddRelation = false
 				}
-			}
-			addRel := braunBtn(c, pal, "const-add-rel-toggle", "git-branch", "添加连线", toneNeutral, 26)
-			if addRel.Clicked() {
+				p.bump()
+			})
+			addRel := braunBtn(pal, "const-add-rel-toggle", "git-branch", "添加连线", toneNeutral, 26)
+			addRel.OnClick(func() {
 				p.showAddRelation = !p.showAddRelation
 				if p.showAddRelation {
 					p.showAddEntity = false
@@ -1094,7 +1084,8 @@ func (p *Page) renderConstellationToolbar(c *ui.Context, pal theme.Palette, snap
 						p.newRelFromID = layout.entities[0].ID
 					}
 				}
-			}
+				p.bump()
+			})
 		})
 }
 
@@ -1108,45 +1099,39 @@ func (p *Page) setConstZoom(z float32) {
 	p.constZoom = z
 }
 
-func (p *Page) renderAddEntityBar(c *ui.Context, pal theme.Palette, snap pageSnapshot, svc ui.Services) {
-	ui.Row(c).
+func (p *Page) renderAddEntityBar(pal theme.Palette, snap pageSnapshot) {
+	submitEntity := func() {
+		name := strings.TrimSpace(p.textVal(sigNewEntName))
+		if name != "" {
+			p.upsertEntity(api.NoosphereEntity{
+				RealmID:    snap.activeRealmID,
+				Name:       name,
+				Kind:       p.newEntKind,
+				Summary:    strings.TrimSpace(p.textVal(sigNewEntSummary)),
+				Importance: 4,
+			})
+		}
+	}
+	ui.Row().
 		Key("const-add-entity-bar").
-		FillWidth().
-		Padding(10, 16).
-		Gap(8).
-		Background(pal.CardActive).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.Border).
-		AlignItems(ui.Center).
-		Wrap().
-		Shrink(0).
+		Style(style.Width(style.Fill), style.Padding(10, 16), style.Gap(8), style.Background(pal.CardActive), style.BorderColor(pal.Border), style.Align(style.Center), style.Wrap(true), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
-			braunBadge(c, "新建实体", pal.Orange, pal.OrangeSoft)
-			nameIn := braunInput(c, pal, "new-ent-name", &p.newEntName, "实体名称（如：Astrorder）").Width(180)
+			braunBadge("新建实体", pal.Orange, pal.OrangeSoft)
+			braunInput(pal, "new-ent-name", p.textSig(sigNewEntName), "实体名称（如：Astrorder）").OnSubmit(submitEntity).Style(style.Width(180))
 			for _, k := range []string{"project", "person", "org", "system", "goal", "asset"} {
-				chip := braunFilterPill(c, pal, "new-ent-kind-"+k, entityKindLabel(k), p.newEntKind == k)
-				if chip.Clicked() {
+				k := k
+				chip := braunFilterPill(pal, "new-ent-kind-"+k, entityKindLabel(k), p.newEntKind == k)
+				chip.OnClick(func() {
 					p.newEntKind = k
-				}
+					p.bump()
+				})
 			}
-			braunInput(c, pal, "new-ent-summary", &p.newEntSummary, "简介（可选）").Grow(1).MinWidth(140)
-			saveBtn := braunBtn(c, pal, "new-ent-submit", "check", "创建实体", tonePrimary, 28)
-			if saveBtn.Clicked() || nameIn.Submitted() {
-				name := strings.TrimSpace(p.newEntName)
-				if name != "" {
-					p.upsertEntity(api.NoosphereEntity{
-						RealmID:    snap.activeRealmID,
-						Name:       name,
-						Kind:       p.newEntKind,
-						Summary:    strings.TrimSpace(p.newEntSummary),
-						Importance: 4,
-					}, svc)
-				}
-			}
+			braunInput(pal, "new-ent-summary", p.textSig(sigNewEntSummary), "简介（可选）").Style(style.Grow(1), style.MinWidth(140))
+			braunBtn(pal, "new-ent-submit", "check", "创建实体", tonePrimary, 28).OnClick(submitEntity)
 		})
 }
 
-func (p *Page) renderAddRelationBar(c *ui.Context, pal theme.Palette, snap pageSnapshot, layout stratifiedLayout, svc ui.Services) {
+func (p *Page) renderAddRelationBar(pal theme.Palette, snap pageSnapshot, layout stratifiedLayout) {
 	entityName := func(id string) string {
 		for _, e := range layout.entities {
 			if e.ID == id {
@@ -1158,115 +1143,201 @@ func (p *Page) renderAddRelationBar(c *ui.Context, pal theme.Palette, snap pageS
 		}
 		return id
 	}
+	entityByID := func(id string) (api.NoosphereEntity, bool) {
+		for _, e := range layout.entities {
+			if e.ID == id {
+				return e, true
+			}
+		}
+		return api.NoosphereEntity{}, false
+	}
+	resolveTargetRealm := func(fromID, toID string) string {
+		if snap.activeRealmID != "" {
+			return snap.activeRealmID
+		}
+		if strings.TrimSpace(p.newRelRealmID) != "" {
+			return strings.TrimSpace(p.newRelRealmID)
+		}
+		fromEnt, hasFrom := entityByID(fromID)
+		toEnt, hasTo := entityByID(toID)
+		if hasFrom && hasTo {
+			if !fromEnt.IsSelf && !toEnt.IsSelf && fromEnt.RealmID != "" && fromEnt.RealmID == toEnt.RealmID {
+				return fromEnt.RealmID
+			}
+			if fromEnt.IsSelf && !toEnt.IsSelf && toEnt.RealmID != "" {
+				return toEnt.RealmID
+			}
+			if toEnt.IsSelf && !fromEnt.IsSelf && fromEnt.RealmID != "" {
+				return fromEnt.RealmID
+			}
+			if fromEnt.RealmID != "" {
+				return fromEnt.RealmID
+			}
+			if toEnt.RealmID != "" {
+				return toEnt.RealmID
+			}
+		}
+		if len(snap.overview.Realms) > 0 {
+			return snap.overview.Realms[0].ID
+		}
+		return ""
+	}
+	resolveSelfEndpointForRealm := func(id, targetRealmID string) string {
+		if targetRealmID == "" {
+			return id
+		}
+		ent, ok := entityByID(id)
+		if !ok || !ent.IsSelf || ent.RealmID == targetRealmID {
+			return id
+		}
+		for _, raw := range snap.overview.Entities {
+			if raw.IsSelf && raw.RealmID == targetRealmID {
+				return raw.ID
+			}
+		}
+		return id
+	}
+	effectiveRealmID := resolveTargetRealm(p.newRelFromID, p.newRelToID)
+	submitRelation := func() {
+		fromID := strings.TrimSpace(p.newRelFromID)
+		toID := strings.TrimSpace(p.newRelToID)
+		if fromID != "" && toID != "" && fromID != toID {
+			lbl := strings.TrimSpace(p.textVal(sigNewRelLabel))
+			if lbl == "" {
+				lbl = "关联"
+			}
+			targetRealm := resolveTargetRealm(fromID, toID)
+			resolvedFrom := resolveSelfEndpointForRealm(fromID, targetRealm)
+			resolvedTo := resolveSelfEndpointForRealm(toID, targetRealm)
+			p.upsertRelation(api.NoosphereRelation{
+				RealmID: targetRealm,
+				FromID:  resolvedFrom,
+				ToID:    resolvedTo,
+				Rel:     lbl,
+				Label:   lbl,
+				Weight:  3,
+			})
+		}
+	}
 
-	ui.Row(c).
+	ui.Row().
 		Key("const-add-rel-bar").
-		FillWidth().
-		Padding(10, 16).
-		Gap(8).
-		Background(pal.CardActive).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.Border).
-		AlignItems(ui.Center).
-		Wrap().
-		Shrink(0).
+		Style(style.Width(style.Fill), style.Padding(10, 16), style.Gap(8), style.Background(pal.CardActive), style.BorderColor(pal.Border), style.Align(style.Center), style.Wrap(true), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
-			braunBadge(c, "新建关系", pal.Blue, pal.BlueSoft)
+			braunBadge("新建关系", pal.Blue, pal.BlueSoft)
 
-			fromBtn := braunBtn(c, pal, "new-rel-from", "", "起点: "+entityName(p.newRelFromID), toneNeutral, 28)
+			if snap.activeRealmID == "" && len(snap.overview.Realms) > 0 {
+				realmLbl := realmDisplayName(snap.overview.Realms, effectiveRealmID)
+				if realmLbl == "" {
+					realmLbl = "选择归属域"
+				}
+				realmBtn := braunBtn(pal, "new-rel-realm", "", "归属域: "+realmLbl, toneNeutral, 28)
+				realmBtn.PopoverMenuButton(func(m *ui.Menu) {
+					for _, rm := range snap.overview.Realms {
+						rm := rm
+						m.Item(rm.Name).Radio(effectiveRealmID == rm.ID).OnClick(func() {
+							p.newRelRealmID = rm.ID
+							p.bump()
+						})
+					}
+				}, popoverMenuOpts(pal))
+			}
+
+			fromBtn := braunBtn(pal, "new-rel-from", "", "起点: "+entityName(p.newRelFromID), toneNeutral, 28)
 			fromBtn.PopoverMenuButton(func(m *ui.Menu) {
 				for _, e := range layout.entities {
 					eid := e.ID
-					if m.Item(e.Name).Radio(p.newRelFromID == eid).Chosen() {
+					m.Item(e.Name).Radio(p.newRelFromID == eid).OnClick(func() {
 						p.newRelFromID = eid
-					}
+						p.bump()
+					})
 				}
 			}, popoverMenuOpts(pal))
 
-			lblIn := braunInput(c, pal, "new-rel-label", &p.newRelLabel, "关系标签（如：负责 / 协作）").Width(160)
+			braunInput(pal, "new-rel-label", p.textSig(sigNewRelLabel), "关系标签（如：负责 / 协作）").OnSubmit(submitRelation).Style(style.Width(160))
 
-			toBtn := braunBtn(c, pal, "new-rel-to", "", "终点: "+entityName(p.newRelToID), toneNeutral, 28)
+			toBtn := braunBtn(pal, "new-rel-to", "", "终点: "+entityName(p.newRelToID), toneNeutral, 28)
 			toBtn.PopoverMenuButton(func(m *ui.Menu) {
 				for _, e := range layout.entities {
 					eid := e.ID
-					if m.Item(e.Name).Radio(p.newRelToID == eid).Chosen() {
+					m.Item(e.Name).Radio(p.newRelToID == eid).OnClick(func() {
 						p.newRelToID = eid
-					}
+						p.bump()
+					})
 				}
 			}, popoverMenuOpts(pal))
 
-			saveBtn := braunBtn(c, pal, "new-rel-submit", "check", "建立连线", tonePrimary, 28)
-			if saveBtn.Clicked() || lblIn.Submitted() {
-				fromID := strings.TrimSpace(p.newRelFromID)
-				toID := strings.TrimSpace(p.newRelToID)
-				if fromID != "" && toID != "" && fromID != toID {
-					lbl := strings.TrimSpace(p.newRelLabel)
-					if lbl == "" {
-						lbl = "关联"
-					}
-					p.upsertRelation(api.NoosphereRelation{
-						RealmID: snap.activeRealmID,
-						FromID:  fromID,
-						ToID:    toID,
-						Rel:     lbl,
-						Label:   lbl,
-						Weight:  3,
-					}, svc)
-				}
-			}
+			braunBtn(pal, "new-rel-submit", "check", "建立连线", tonePrimary, 28).OnClick(submitRelation)
 		})
 }
 
 func (p *Page) renderConstellationCanvas(
-	c *ui.Context,
 	pal theme.Palette,
 	snap pageSnapshot,
 	layout stratifiedLayout,
-	searchQ string,
-	focusID string,
-	spotlightNodes map[string]bool,
-	spotlightEdges map[string]bool,
-	svc ui.Services,
 ) {
 	// Pure Gallery White / Deep Obsidian paper backdrop matching ConstellationCosmosCanvas.tsx
-	canvasBg := ui.Hex("#FFFFFF")
+	canvasBg := style.Hex("#FFFFFF")
 	if pal.Dark {
-		canvasBg = ui.Hex("#0F1115")
+		canvasBg = style.Hex("#0F1115")
 	}
 
-	canvas := ui.Box(c).
+	initCursor := style.CursorGrab
+	if p.constDragActive {
+		initCursor = style.CursorGrabbing
+	} else if p.constHoveredID != "" {
+		initCursor = style.CursorPointer
+	}
+	cursorSig := ui.NewSignal(initCursor)
+	searchSig := p.textSig(sigConstSearch)
+
+	canvas := ui.Box().
 		Key("constellation-gpu-canvas").
-		Grow(1).
-		FillHeight().
-		MinWidth(260).
-		MinHeight(320).
-		Background(canvasBg).
-		Clip().
-		Cursor(ui.CursorGrab).
+		Style(
+			style.Grow(1),
+			style.Height(style.Fill),
+			style.MinWidth(260),
+			style.MinHeight(320),
+			style.Background(canvasBg),
+			style.Overflow(style.Clip),
+			style.Cursor(cursorSig),
+		).
 		Role(ui.RoleRegion).
 		Label("分层脉络画布")
 
+	// Repaint canvas when search query changes without remounting the search input.
+	ui.Effect(func() {
+		_ = searchSig.Get()
+		canvas.Repaint()
+	})
+
 	// Natural 3D orbit on left-drag (matching Web ConstellationCosmosCanvas.tsx);
 	// Shift+drag / middle-drag / right-drag pans; 2D mode pans on left-drag.
-	canvas.HandleInput(func(ev ui.InputEvent) bool {
+	canvas.OnPinch(func(ev ui.Pinch) {
+		if ev.Scale > 0 && ev.Scale != 1 {
+			p.setConstZoom(p.constZoom * ev.Scale)
+			canvas.Repaint()
+			p.bump()
+		}
+	})
+
+	canvas.OnScroll(func(ev ui.ScrollEvent) bool {
+		if ev.DY != 0 {
+			step := float32(0.14)
+			if ev.DY > 0 {
+				step = -step
+			}
+			p.setConstZoom(p.constZoom + step)
+			canvas.Repaint()
+			p.bump()
+			return true
+		}
+		return false
+	})
+
+	canvas.OnPointer(func(ev ui.PointerEvent) {
 		switch ev.Kind {
-		case ui.InputZoom:
-			if ev.Scale > 0 && ev.Scale != 1 {
-				p.setConstZoom(p.constZoom * ev.Scale)
-				svc.Invalidate()
-				return true
-			}
-		case ui.InputScroll:
-			if ev.DY != 0 {
-				step := float32(0.14)
-				if ev.DY > 0 {
-					step = -step
-				}
-				p.setConstZoom(p.constZoom + step)
-				svc.Invalidate()
-				return true
-			}
-		case ui.InputPointerDown:
+		case ui.PointerPress:
 			if ev.Button == 0 || ev.Button == 1 || ev.Button == 2 {
 				p.constDragActive = true
 				p.constDragMoved = false
@@ -1275,9 +1346,10 @@ func (p *Page) renderConstellationCanvas(
 				p.constDragStartY = ev.Y
 				p.constDragLastX = ev.X
 				p.constDragLastY = ev.Y
-				return true
+				cursorSig.Set(style.CursorGrabbing)
+				canvas.Repaint()
 			}
-		case ui.InputPointerMove:
+		case ui.PointerMove:
 			if p.constDragActive {
 				dx := ev.X - p.constDragLastX
 				dy := ev.Y - p.constDragLastY
@@ -1300,39 +1372,57 @@ func (p *Page) renderConstellationCanvas(
 						p.constPanX += dx
 						p.constPanY += dy
 					}
-					svc.Invalidate()
+					canvas.Repaint()
 				}
-				return true
 			}
-			if nextHov := p.hitTestNode(ev.X, ev.Y); nextHov != p.constHoveredID {
-				p.constHoveredID = nextHov
-				svc.Invalidate()
-			}
-		case ui.InputPointerUp:
+		case ui.PointerRelease, ui.PointerCancel:
 			wasDrag := p.constDragActive
 			moved := p.constDragMoved
 			p.constDragActive = false
 			p.constDragMoved = false
 			p.constDragPan = false
-			if wasDrag && !ev.Canceled && !moved {
+			if p.constHoveredID != "" {
+				cursorSig.Set(style.CursorPointer)
+			} else {
+				cursorSig.Set(style.CursorGrab)
+			}
+			if ev.Kind == ui.PointerRelease && wasDrag && !moved {
 				if hitID := p.hitTestNode(ev.X, ev.Y); hitID != "" {
 					p.selectConstellationNode(hitID, layout.entities)
-					svc.Invalidate()
+					p.bump()
+					return
 				} else if p.constSelectedID != "" {
 					p.constSelectedID = ""
-					svc.Invalidate()
+					p.bump()
+					return
 				}
 			}
-			return wasDrag
+			canvas.Repaint()
 		}
-		return false
 	})
 
-	if p.constDragActive {
-		canvas.Cursor(ui.CursorGrabbing)
-	} else if p.constHoveredID != "" {
-		canvas.Cursor(ui.CursorPointer)
-	}
+	canvas.OnPointerMove(func(x, y float32) {
+		if p.constDragActive {
+			return
+		}
+		if nextHov := p.hitTestNode(x, y); nextHov != p.constHoveredID {
+			p.constHoveredID = nextHov
+			if nextHov != "" {
+				cursorSig.Set(style.CursorPointer)
+			} else {
+				cursorSig.Set(style.CursorGrab)
+			}
+			canvas.Repaint()
+		}
+	})
+
+	canvas.OnHover(func(in bool) {
+		if !in && !p.constDragActive && p.constHoveredID != "" {
+			p.constHoveredID = ""
+			cursorSig.Set(style.CursorGrab)
+			canvas.Repaint()
+		}
+	})
 
 	canvas.Draw(func(painter *ui.Painter, r ui.Rect) {
 		if r.W <= 0 || r.H <= 0 {
@@ -1340,10 +1430,28 @@ func (p *Page) renderConstellationCanvas(
 		}
 		p.constLastRect = r
 		proj := p.makeProjection(r.W, r.H, p.constView3D)
+		searchQ := strings.ToLower(strings.TrimSpace(searchSig.Peek()))
+
+		focusID := p.constSelectedID
+		if focusID == "" {
+			focusID = p.constHoveredID
+		}
+		spotlightNodes := make(map[string]bool)
+		spotlightEdges := make(map[string]bool)
+		if focusID != "" {
+			spotlightNodes[focusID] = true
+			for _, rel := range layout.relations {
+				if rel.FromID == focusID || rel.ToID == focusID {
+					spotlightEdges[rel.ID] = true
+					spotlightNodes[rel.FromID] = true
+					spotlightNodes[rel.ToID] = true
+				}
+			}
+		}
 
 		// Collect visible layers & determine highlighted strata when a node is focused
 		visibleLayers := make([]stratumMeta, 0, len(layout.layers))
-		layerAccentByID := make(map[string]ui.Color, len(layout.layers))
+		layerAccentByID := make(map[string]style.Color, len(layout.layers))
 		for _, layer := range layout.layers {
 			layerAccentByID[layer.id] = layer.accent
 			if !p.constHiddenLayer[layer.id] {
@@ -1366,9 +1474,9 @@ func (p *Page) renderConstellationCanvas(
 			moteProj.pit = p.constPitch * 0.85
 			moteProj.cosY, moteProj.sinY = math.Cos(moteProj.yaw), math.Sin(moteProj.yaw)
 			moteProj.cosX, moteProj.sinX = math.Cos(moteProj.pit), math.Sin(moteProj.pit)
-			moteBaseCol := ui.Hex("#94A3B8")
+			moteBaseCol := style.Hex("#94A3B8")
 			if pal.Dark {
-				moteBaseCol = ui.Hex("#94C4F5")
+				moteBaseCol = style.Hex("#94C4F5")
 			}
 			for _, d := range constellationAmbientMotes {
 				lx, ly, z2, persp := moteProj.project3D(d.x, d.y, d.z)
@@ -1385,9 +1493,9 @@ func (p *Page) renderConstellationCanvas(
 			if len(visibleLayers) > 1 {
 				topX, topY, _, _ := proj.project3D(0, visibleLayers[0].y, 0)
 				botX, botY, _, _ := proj.project3D(0, visibleLayers[len(visibleLayers)-1].y, 0)
-				spineCol := ui.RGBA(100, 116, 139, 0.16)
+				spineCol := style.RGBA(100, 116, 139, 0.16)
 				if pal.Dark {
-					spineCol = ui.RGBA(148, 163, 184, 0.16)
+					spineCol = style.RGBA(148, 163, 184, 0.16)
 				}
 				drawDashedLine(painter, r.X+topX, r.Y+topY, r.X+botX, r.Y+botY, 4, 6, 0.9, spineCol)
 			}
@@ -1406,9 +1514,9 @@ func (p *Page) renderConstellationCanvas(
 			// 2D Planar Mode: subtle coordinate crosshairs + concentric rings
 			cx := r.X + proj.cx + proj.panX
 			cy := r.Y + proj.cy + proj.panY
-			axisCol := ui.RGBA(0, 0, 0, 0.045)
+			axisCol := style.RGBA(0, 0, 0, 0.045)
 			if pal.Dark {
-				axisCol = ui.RGBA(255, 255, 255, 0.05)
+				axisCol = style.RGBA(255, 255, 255, 0.05)
 			}
 			painter.Line(cx, r.Y+20, cx, r.Y+r.H-20, 1, axisCol)
 			painter.Line(r.X+20, cy, r.X+r.W-20, cy, 1, axisCol)
@@ -1416,14 +1524,14 @@ func (p *Page) renderConstellationCanvas(
 			for idx, baseR := range []float64{148, 256, 362} {
 				rx := float32(baseR * 1.18 * proj.scale * 0.94)
 				ry := float32(baseR * 0.88 * proj.scale * 0.94)
-				ringCol := ui.RGBA(116, 108, 94, 0.16)
+				ringCol := style.RGBA(116, 108, 94, 0.16)
 				if pal.Dark {
-					ringCol = ui.RGBA(148, 194, 245, 0.14)
+					ringCol = style.RGBA(148, 194, 245, 0.14)
 				}
 				if idx == 1 {
-					ringCol = ui.RGBA(196, 128, 48, 0.18)
+					ringCol = style.RGBA(196, 128, 48, 0.18)
 					if pal.Dark {
-						ringCol = ui.RGBA(251, 191, 36, 0.16)
+						ringCol = style.RGBA(251, 191, 36, 0.16)
 					}
 					drawDashedEllipse(painter, cx, cy, rx, ry, 64, 0.9, ringCol)
 				} else {
@@ -1498,7 +1606,7 @@ func (p *Page) renderConstellationCanvas(
 		type edgeLabelItem struct {
 			x, y  float32
 			text  string
-			color ui.Color
+			color style.Color
 		}
 		var activeEdgeLabels []edgeLabelItem
 
@@ -1572,20 +1680,20 @@ func (p *Page) renderConstellationCanvas(
 			var edgePath ui.Path
 			edgePath.MoveTo(x1, y1).QuadTo(ctrlX, ctrlY, x2, y2)
 
-			var edgeCol ui.Color
+			var edgeCol style.Color
 			var edgeW float32
 			switch {
 			case isActive:
 				if pal.Dark {
-					edgeCol = ui.Hex("#FACC15").Alpha(opacity)
+					edgeCol = style.Hex("#FACC15").Alpha(opacity)
 				} else {
-					edgeCol = ui.Hex("#B8860B").Alpha(opacity)
+					edgeCol = style.Hex("#B8860B").Alpha(opacity)
 				}
 				edgeW = 1.4
 			case isCross:
 				srcAcc := layerAccentByID[fromN.layerID]
-				if srcAcc == (ui.Color{}) {
-					srcAcc = ui.Hex("#64748B")
+				if srcAcc == (style.Color{}) {
+					srcAcc = style.Hex("#64748B")
 				}
 				mult := float32(0.58)
 				if pal.Dark {
@@ -1595,9 +1703,9 @@ func (p *Page) renderConstellationCanvas(
 				edgeW = 0.85
 			default:
 				if pal.Dark {
-					edgeCol = ui.RGBA(148, 163, 184, 0.38*opacity/0.25)
+					edgeCol = style.RGBA(148, 163, 184, 0.38*opacity/0.25)
 				} else {
-					edgeCol = ui.RGBA(100, 116, 139, 0.34*opacity/0.25)
+					edgeCol = style.RGBA(100, 116, 139, 0.34*opacity/0.25)
 				}
 				edgeW = 0.72
 			}
@@ -1611,9 +1719,9 @@ func (p *Page) renderConstellationCanvas(
 				if lbl != "" {
 					lx := 0.25*x1 + 0.5*ctrlX + 0.25*x2
 					ly := 0.25*y1 + 0.5*ctrlY + 0.25*y2
-					txtCol := ui.Hex("#111111")
+					txtCol := style.Hex("#111111")
 					if pal.Dark {
-						txtCol = ui.Hex("#F4F4F4")
+						txtCol = style.Hex("#F4F4F4")
 					}
 					activeEdgeLabels = append(activeEdgeLabels, edgeLabelItem{
 						x:     lx,
@@ -1632,19 +1740,19 @@ func (p *Page) renderConstellationCanvas(
 
 		// 5. Crisp Relation Pills on Active Focused Filaments
 		if len(activeEdgeLabels) > 0 {
-			pillBg := ui.RGBA(255, 254, 251, 0.92)
-			pillBorder := ui.RGBA(120, 114, 102, 0.24)
+			pillBg := style.RGBA(255, 254, 251, 0.92)
+			pillBorder := style.RGBA(120, 114, 102, 0.24)
 			if pal.Dark {
-				pillBg = ui.RGBA(15, 21, 34, 0.88)
-				pillBorder = ui.RGBA(148, 194, 245, 0.24)
+				pillBg = style.RGBA(15, 21, 34, 0.88)
+				pillBorder = style.RGBA(148, 194, 245, 0.24)
 			}
 			maxPills := min(16, len(activeEdgeLabels))
 			for _, el := range activeEdgeLabels[:maxPills] {
 				tw := estimateLabelWidth(el.text, 10.5) + 14
 				box := ui.Rect{X: el.x - tw/2, Y: el.y - 9.5, W: tw, H: 19}
 				painter.Fill(box, pillBg, 9.5)
-				painter.Stroke(box, pillBorder, 9.5, 1)
-				painter.Text(el.x-tw/2+7, el.y-6.5, el.text, 10.5, el.color)
+				painter.Border(box, pillBorder, 1, 9.5)
+				drawCanvasText(painter, el.x-tw/2+7, el.y-6.5, el.text, 10.5, el.color)
 			}
 		}
 
@@ -1675,9 +1783,9 @@ func (p *Page) renderConstellationCanvas(
 
 		type labelBox struct{ x1, y1, x2, y2 float32 }
 		placedBoxes := make([]labelBox, 0, 32)
-		backdropBg := ui.RGBA(255, 255, 255, 0.86)
+		backdropBg := style.RGBA(255, 255, 255, 0.86)
 		if pal.Dark {
-			backdropBg = ui.RGBA(15, 17, 21, 0.84)
+			backdropBg = style.RGBA(15, 17, 21, 0.84)
 		}
 
 		for _, pn := range labelCandidates {
@@ -1737,28 +1845,28 @@ func (p *Page) renderConstellationCanvas(
 				4,
 			)
 
-			var lblCol ui.Color
+			var lblCol style.Color
 			switch {
 			case pn.selected:
 				if pal.Dark {
-					lblCol = ui.Hex("#7DD3FC")
+					lblCol = style.Hex("#7DD3FC")
 				} else {
-					lblCol = ui.Hex("#0369A1")
+					lblCol = style.Hex("#0369A1")
 				}
 			case pn.entity.IsSelf:
 				if pal.Dark {
-					lblCol = ui.Hex("#FDE68A")
+					lblCol = style.Hex("#FDE68A")
 				} else {
-					lblCol = ui.Hex("#B45309")
+					lblCol = style.Hex("#B45309")
 				}
 			default:
 				if pal.Dark {
-					lblCol = ui.Hex("#E6F0FF").Alpha(lblAlpha)
+					lblCol = style.Hex("#E6F0FF").Alpha(lblAlpha)
 				} else {
-					lblCol = ui.Hex("#1E2430").Alpha(lblAlpha)
+					lblCol = style.Hex("#1E2430").Alpha(lblAlpha)
 				}
 			}
-			painter.Text(sx-tw/2, ly, lbl, fontSize, lblCol)
+			drawCanvasText(painter, sx-tw/2, ly, lbl, fontSize, lblCol)
 		}
 
 		// 7. Top-left minimal frosted Atlas HUD readout
@@ -1780,15 +1888,15 @@ func (p *Page) renderConstellationCanvas(
 		hudSubW := estimateLabelWidth(hudSub, 10.5)
 		hudW := float32(math.Min(float64(r.W)-28, math.Max(float64(hudTitleW), float64(hudSubW))+26))
 		hudCard := ui.Rect{X: r.X + 14, Y: r.Y + 12, W: hudW, H: 46}
-		hudBg := ui.RGBA(255, 255, 255, 0.86)
+		hudBg := style.RGBA(255, 255, 255, 0.86)
 		hudBorder := pal.Border.Alpha(0.75)
 		if pal.Dark {
-			hudBg = ui.RGBA(20, 22, 28, 0.84)
+			hudBg = style.RGBA(20, 22, 28, 0.84)
 		}
 		painter.Fill(hudCard, hudBg, 10)
-		painter.Stroke(hudCard, hudBorder, 10, 1)
-		painter.Text(hudCard.X+12, hudCard.Y+8, hudTitle, 12.5, pal.Ink)
-		painter.Text(hudCard.X+12, hudCard.Y+26, hudSub, 10.5, pal.Muted)
+		painter.Border(hudCard, hudBorder, 1, 10)
+		drawCanvasText(painter, hudCard.X+12, hudCard.Y+8, hudTitle, 12.5, pal.Ink)
+		drawCanvasText(painter, hudCard.X+12, hudCard.Y+26, hudSub, 10.5, pal.Muted)
 	})
 }
 
@@ -1835,9 +1943,9 @@ func drawStratifiedLayerPlate(
 	painter.StrokePath(&disc, lineW, layer.accent.Alpha(strokeAlpha))
 
 	// 2. Inner concentric architectural dashed guide ring (56% radius)
-	guideCol := ui.RGBA(100, 116, 139, 0.14)
+	guideCol := style.RGBA(100, 116, 139, 0.14)
 	if dark {
-		guideCol = ui.RGBA(148, 163, 184, 0.15)
+		guideCol = style.RGBA(148, 163, 184, 0.15)
 	}
 	const ringSegs = 72
 	for i := 0; i < ringSegs; i += 2 {
@@ -1897,17 +2005,17 @@ func drawStratifiedLayerPlate(
 	}
 
 	// Stratum label pill with clean paper backdrop
-	pillBg := ui.RGBA(255, 255, 255, 0.92)
-	txtCol := ui.RGBA(71, 85, 105, 0.90)
+	pillBg := style.RGBA(255, 255, 255, 0.92)
+	txtCol := style.RGBA(71, 85, 105, 0.90)
 	if dark {
-		pillBg = ui.RGBA(15, 17, 21, 0.90)
-		txtCol = ui.RGBA(203, 213, 225, 0.84)
+		pillBg = style.RGBA(15, 17, 21, 0.90)
+		txtCol = style.RGBA(203, 213, 225, 0.84)
 	}
 	if highlighted {
 		txtCol = layer.accent
 	}
 	painter.Fill(ui.Rect{X: labelStartX - 4, Y: rimY - 8.5, W: textW + 8, H: 17}, pillBg, 4)
-	painter.Text(labelStartX, rimY-6.5, labelText, 11, txtCol)
+	drawCanvasText(painter, labelStartX, rimY-6.5, labelText, 11, txtCol)
 }
 
 func drawPearlNode(painter *ui.Painter, r ui.Rect, pn projectedNode, dark, is3D, searchHit bool) {
@@ -1930,16 +2038,16 @@ func drawPearlNode(painter *ui.Painter, r ui.Rect, pn projectedNode, dark, is3D,
 
 	// 1. Soft contact shadow directly on the horizontal 3D glass stratum plate
 	if is3D && !pn.dimmed {
-		shCol := ui.RGBA(15, 23, 42, 0.11*baseAlpha)
+		shCol := style.RGBA(15, 23, 42, 0.11*baseAlpha)
 		if dark {
-			shCol = ui.RGBA(0, 0, 0, 0.42*baseAlpha)
+			shCol = style.RGBA(0, 0, 0, 0.42*baseAlpha)
 		}
 		painter.FillPath(ellipsePath(sx, sy+rad*0.72, rad*0.92, rad*0.36, 18), shCol)
 	}
 
-	rimStroke := ui.Hex("#FFFFFF")
+	rimStroke := style.Hex("#FFFFFF")
 	if dark {
-		rimStroke = ui.Hex("#0F1115")
+		rimStroke = style.Hex("#0F1115")
 	}
 
 	if pn.entity.IsSelf {
@@ -1949,19 +2057,19 @@ func drawPearlNode(painter *ui.Painter, r ui.Rect, pn projectedNode, dark, is3D,
 		coreR := rad * 0.78
 		pipR := rad * 0.26
 
-		ringCol1 := ui.RGBA(184, 134, 11, 0.42*baseAlpha)
-		ringCol2 := ui.RGBA(184, 134, 11, 0.24*baseAlpha)
-		pipCol := ui.Hex("#FFFBEB")
+		ringCol1 := style.RGBA(184, 134, 11, 0.42*baseAlpha)
+		ringCol2 := style.RGBA(184, 134, 11, 0.24*baseAlpha)
+		pipCol := style.Hex("#FFFBEB")
 		if dark {
-			ringCol1 = ui.RGBA(234, 179, 8, 0.45*baseAlpha)
-			ringCol2 = ui.RGBA(255, 255, 255, 0.24*baseAlpha)
-			pipCol = ui.Hex("#FEF9C3")
+			ringCol1 = style.RGBA(234, 179, 8, 0.45*baseAlpha)
+			ringCol2 = style.RGBA(255, 255, 255, 0.24*baseAlpha)
+			pipCol = style.Hex("#FEF9C3")
 		}
-		painter.Stroke(ui.Rect{X: sx - outerRingR, Y: sy - outerRingR, W: outerRingR * 2, H: outerRingR * 2}, ringCol1, outerRingR, 1.1)
-		painter.Stroke(ui.Rect{X: sx - midRingR, Y: sy - midRingR, W: midRingR * 2, H: midRingR * 2}, ringCol2, midRingR, 0.9)
+		painter.Border(ui.Rect{X: sx - outerRingR, Y: sy - outerRingR, W: outerRingR * 2, H: outerRingR * 2}, ringCol1, 1.1, outerRingR)
+		painter.Border(ui.Rect{X: sx - midRingR, Y: sy - midRingR, W: midRingR * 2, H: midRingR * 2}, ringCol2, 0.9, midRingR)
 		bodyRect := ui.Rect{X: sx - coreR, Y: sy - coreR, W: coreR * 2, H: coreR * 2}
 		painter.Fill(bodyRect, core.Alpha(baseAlpha), coreR)
-		painter.Stroke(bodyRect, rimStroke.Alpha(baseAlpha), coreR, 1.6)
+		painter.Border(bodyRect, rimStroke.Alpha(baseAlpha), 1.6, coreR)
 		painter.Fill(ui.Rect{X: sx - pipR, Y: sy - pipR, W: pipR * 2, H: pipR * 2}, pipCol.Alpha(baseAlpha), pipR)
 	} else {
 		emphasized := pn.selected || pn.hovered || searchHit
@@ -1984,9 +2092,9 @@ func drawPearlNode(painter *ui.Painter, r ui.Rect, pn projectedNode, dark, is3D,
 		fillCol := core.Alpha(0.92 * baseAlpha)
 		if pn.selected {
 			if dark {
-				fillCol = ui.Hex("#EAB308")
+				fillCol = style.Hex("#EAB308")
 			} else {
-				fillCol = ui.Hex("#B8860B")
+				fillCol = style.Hex("#B8860B")
 			}
 		} else if emphasized {
 			fillCol = core
@@ -1995,7 +2103,7 @@ func drawPearlNode(painter *ui.Painter, r ui.Rect, pn projectedNode, dark, is3D,
 		}
 		bodyRect := ui.Rect{X: sx - bodyR, Y: sy - bodyR, W: bodyR * 2, H: bodyR * 2}
 		painter.Fill(bodyRect, fillCol, bodyR)
-		painter.Stroke(bodyRect, rimStroke.Alpha(baseAlpha), bodyR, 1.4)
+		painter.Border(bodyRect, rimStroke.Alpha(baseAlpha), 1.4, bodyR)
 
 		// Subtle inner specular highlight pip for glass-pin feel
 		if !pn.dimmed && rad >= 5.5 {
@@ -2004,7 +2112,7 @@ func drawPearlNode(painter *ui.Painter, r ui.Rect, pn projectedNode, dark, is3D,
 			specY := sy - rad*0.26
 			painter.Fill(
 				ui.Rect{X: specX - specR, Y: specY - specR, W: specR * 2, H: specR * 2},
-				ui.RGBA(255, 255, 255, 0.48*baseAlpha),
+				style.RGBA(255, 255, 255, 0.48*baseAlpha),
 				specR,
 			)
 		}
@@ -2013,31 +2121,31 @@ func drawPearlNode(painter *ui.Painter, r ui.Rect, pn projectedNode, dark, is3D,
 	// Precision concentric gold selection / hover / search focus ring
 	if pn.selected || pn.hovered || searchHit {
 		ringR := rad + 5.5
-		ringCol := ui.RGBA(0, 0, 0, 0.36)
+		ringCol := style.RGBA(0, 0, 0, 0.36)
 		ringW := float32(1.0)
 		if dark {
-			ringCol = ui.RGBA(255, 255, 255, 0.55)
+			ringCol = style.RGBA(255, 255, 255, 0.55)
 		}
 		if pn.selected || searchHit {
-			ringCol = ui.Hex("#B8860B")
+			ringCol = style.Hex("#B8860B")
 			if dark {
-				ringCol = ui.Hex("#D4A843")
+				ringCol = style.Hex("#D4A843")
 			}
 			ringW = 1.5
 		}
-		painter.Stroke(ui.Rect{X: sx - ringR, Y: sy - ringR, W: ringR * 2, H: ringR * 2}, ringCol, ringR, ringW)
+		painter.Border(ui.Rect{X: sx - ringR, Y: sy - ringR, W: ringR * 2, H: ringR * 2}, ringCol, ringW, ringR)
 		if pn.selected {
 			ring2R := rad + 11
-			ring2Col := ui.RGBA(184, 134, 11, 0.32)
+			ring2Col := style.RGBA(184, 134, 11, 0.32)
 			if dark {
-				ring2Col = ui.RGBA(212, 168, 67, 0.35)
+				ring2Col = style.RGBA(212, 168, 67, 0.35)
 			}
-			painter.Stroke(ui.Rect{X: sx - ring2R, Y: sy - ring2R, W: ring2R * 2, H: ring2R * 2}, ring2Col, ring2R, 0.9)
+			painter.Border(ui.Rect{X: sx - ring2R, Y: sy - ring2R, W: ring2R * 2, H: ring2R * 2}, ring2Col, 0.9, ring2R)
 		}
 	}
 }
 
-func drawDashedLine(painter *ui.Painter, x0, y0, x1, y1, dashLen, gapLen, width float32, c ui.Color) {
+func drawDashedLine(painter *ui.Painter, x0, y0, x1, y1, dashLen, gapLen, width float32, c style.Color) {
 	dx, dy := x1-x0, y1-y0
 	total := float32(math.Hypot(float64(dx), float64(dy)))
 	if total <= 0.5 {
@@ -2054,7 +2162,7 @@ func drawDashedLine(painter *ui.Painter, x0, y0, x1, y1, dashLen, gapLen, width 
 	}
 }
 
-func drawDashedEllipse(painter *ui.Painter, cx, cy, rx, ry float32, segs int, width float32, c ui.Color) {
+func drawDashedEllipse(painter *ui.Painter, cx, cy, rx, ry float32, segs int, width float32, c style.Color) {
 	for i := 0; i < segs; i += 2 {
 		a0 := float64(i) / float64(segs) * math.Pi * 2
 		a1 := float64(i+1) / float64(segs) * math.Pi * 2
@@ -2102,6 +2210,7 @@ func (p *Page) selectConstellationNode(id string, entities []api.NoosphereEntity
 		if e.ID == id {
 			p.editEntID = e.ID
 			p.editEntSummary = e.Summary
+			p.setTextVal(sigEditEntSummary, e.Summary)
 			p.newRelFromID = e.ID
 			break
 		}
@@ -2117,11 +2226,9 @@ func entityMatchesSearch(ent api.NoosphereEntity, q string) bool {
 }
 
 func (p *Page) renderConstellationInspector(
-	c *ui.Context,
 	pal theme.Palette,
 	snap pageSnapshot,
 	layout stratifiedLayout,
-	svc ui.Services,
 ) {
 	var selected *api.NoosphereEntity
 	entByID := make(map[string]api.NoosphereEntity, len(layout.entities))
@@ -2134,130 +2241,137 @@ func (p *Page) renderConstellationInspector(
 		}
 	}
 
-	ui.Column(c).
+	ui.Column().
 		Key("constellation-inspector").
-		Width(316).
-		FillHeight().
-		Shrink(0).
-		Background(pal.SidebarBg).
-		BorderWidth(0, 0, 0, 1).
-		BorderColor(pal.Border).
+		Style(style.Width(316), style.Height(style.Fill), style.NoShrink(true), style.Background(pal.SidebarBg), style.BorderColor(pal.Border), style.BorderWidth(0, 0, 0, 1)).
 		Children(func() {
-			ui.Scroll(c).Grow(1).FillWidth().Children(func() {
-				ui.Column(c).FillWidth().Padding(14, 14).Gap(12).Children(func() {
+			ui.ScrollView().Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Padding(14, 14), style.Gap(12)).Children(func() {
 					if selected == nil {
-						braunSectionHeader(c, pal, "orbit", "脉络检视", fmt.Sprintf("%d 节点 · %d 连线 · %d 层", len(layout.entities), len(layout.relations), len(layout.layers)), func() {
-							closeList := braunBtn(c, pal, "insp-list-close", "x", "", toneNeutral, 24).Label("收起节点列表")
-							if closeList.Clicked() {
+						braunSectionHeader(pal, "orbit", "脉络检视", fmt.Sprintf("%d 节点 · %d 连线 · %d 层", len(layout.entities), len(layout.relations), len(layout.layers)), func() {
+							closeList := braunBtn(pal, "insp-list-close", "x", "", toneNeutral, 24).Label("收起节点列表")
+							closeList.OnClick(func() {
 								p.constInspectorOpen = false
-							}
+								p.bump()
+							})
 						})
 
 						if len(layout.entities) == 0 {
-							braunEmpty(c, pal, "orbit", "暂无脉络节点", "点击上方「新建节点」添加人物、项目、系统或目标节点。")
+							braunEmpty(pal, "orbit", "暂无脉络节点", "点击上方「新建节点」添加人物、项目、系统或目标节点。")
 							return
 						}
 
-						ui.Text(c, "点击画布节点或从下方列表快速聚焦：").FontSize(11.5).TextColor(pal.Muted)
-						ui.Column(c).FillWidth().Gap(6).Children(func() {
-							for _, e := range layout.entities {
-								e := e
-								if p.constSearch != "" && !entityMatchesSearch(e, strings.ToLower(strings.TrimSpace(p.constSearch))) {
-									continue
+						ui.Text("点击画布节点或从下方列表快速聚焦：").Style(style.FontSize(11.5), style.TextColor(pal.Muted))
+						ui.Dynamic(func() {
+							q := strings.ToLower(strings.TrimSpace(p.textSig(sigConstSearch).Get()))
+							ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+								for _, e := range layout.entities {
+									e := e
+									if q != "" && !entityMatchesSearch(e, q) {
+										continue
+									}
+									core, _ := entityNodeColor(e, pal.Dark)
+									row := ui.Row().
+										Key("inspector-pick-"+e.ID).
+										Style(
+											style.Width(style.Fill),
+											style.Padding(7, 9),
+											style.Gap(7),
+											style.Radius(8),
+											style.Background(pal.CardBg),
+											style.BorderWidth(1),
+											style.BorderColor(pal.Border),
+											style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)),
+											style.Align(style.Center),
+											style.Cursor(style.CursorPointer),
+										).
+										Label("检视 · " + e.Name)
+									row.Children(func() {
+										theme.StatusDot(core, 7)
+										ui.Text(e.Name).Style(style.FontSize(12.5), style.FontWeight(580), style.TextColor(pal.Ink), style.Grow(1), style.SingleLine(true), style.Ellipsis("…"))
+										braunBadge(entityKindLabel(e.Kind), pal.Muted, pal.WellBg)
+									})
+									row.OnClick(func() {
+										p.selectConstellationNode(e.ID, layout.entities)
+										p.bump()
+									})
 								}
-								core, _ := entityNodeColor(e, pal.Dark)
-								row := ui.Row(c).
-									Key("inspector-pick-"+e.ID).
-									FillWidth().
-									Padding(7, 9).
-									Gap(7).
-									Radius(8).
-									Background(pal.CardBg).
-									Border(1, pal.Border).
-									AlignItems(ui.Center).
-									Cursor(ui.CursorPointer).
-									Label("检视 · " + e.Name)
-								if row.Hovered() {
-									row.Background(pal.CardHover).Border(1, pal.BorderStrong)
-								}
-								row.Children(func() {
-									theme.StatusDot(c, core, 7)
-									ui.Text(c, e.Name).FontSize(12.5).FontWeight(580).TextColor(pal.Ink).Grow(1).SingleLine().Ellipsis("…")
-									braunBadge(c, entityKindLabel(e.Kind), pal.Muted, pal.WellBg)
-								})
-								if row.Clicked() {
-									p.selectConstellationNode(e.ID, layout.entities)
-								}
-							}
+							})
 						})
 						return
 					}
 
 					// Selected entity detail view
 					core, _ := entityNodeColor(*selected, pal.Dark)
-					ui.Text(c, "详细档案 · ENTITY PROFILE").Font("monospace").FontSize(9.5).FontWeight(700).TextColor(nooGold(pal)).SingleLine()
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-						theme.StatusDot(c, core, 10)
-						ui.Text(c, selected.Name).FontSize(15).FontWeight(700).TextColor(pal.Ink).Grow(1).SingleLine().Ellipsis("…")
-						closeBtn := braunBtn(c, pal, "insp-close", "x", "", toneNeutral, 24).Label("取消选中")
-						if closeBtn.Clicked() {
+					ui.Text("详细档案 · ENTITY PROFILE").Style(style.Font("monospace"), style.FontSize(9.5), style.FontWeight(700), style.TextColor(nooGold(pal)), style.SingleLine(true))
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+						theme.StatusDot(core, 10)
+						ui.Text(selected.Name).Style(style.FontSize(15), style.FontWeight(700), style.TextColor(pal.Ink), style.Grow(1), style.SingleLine(true), style.Ellipsis("…"))
+						closeBtn := braunBtn(pal, "insp-close", "x", "", toneNeutral, 24).Label("取消选中")
+						closeBtn.OnClick(func() {
 							p.constSelectedID = ""
-						}
+							p.bump()
+						})
 					})
 
-					ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
-						braunBadge(c, entityKindLabel(selected.Kind), core, core.Alpha(0.14))
+					ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Wrap(true)).Children(func() {
+						braunBadge(entityKindLabel(selected.Kind), core, core.Alpha(0.14))
 						if selected.RealmID != "" {
-							braunMonoBadge(c, realmDisplayName(snap.overview.Realms, selected.RealmID), pal.Muted, pal.WellBg)
+							braunMonoBadge(realmDisplayName(snap.overview.Realms, selected.RealmID), pal.Muted, pal.WellBg)
 						}
 						imp := selected.Importance
 						if imp <= 0 {
 							imp = 3
 						}
-						braunMonoBadge(c, fmt.Sprintf("重要度 %d/5", imp), pal.Amber, pal.AmberSoft)
+						braunMonoBadge(fmt.Sprintf("重要度 %d/5", imp), pal.Amber, pal.AmberSoft)
 						if selected.IsSelf {
-							braunBadge(c, "核心锚点", nooGold(pal), nooGoldSoft(pal))
+							braunBadge("核心锚点", nooGold(pal), nooGoldSoft(pal))
 						}
 					})
 
 					// Primary CTA matching OrreryConstellation.tsx: "围绕此节点推演"
-					if braunBtn(c, pal, "insp-mirror-entity", "compass", "围绕此节点推演", tonePrimary, 30).FillWidth().Clicked() {
-						p.councilPromptBuf = fmt.Sprintf("围绕「%s」，结合我的识海原则和历史记忆，帮我梳理当前最关键的判断与下一步建议。", selected.Name)
+					selCopy := *selected
+					braunBtn(pal, "insp-mirror-entity", "compass", "围绕此节点推演", tonePrimary, 30).Style(style.Width(style.Fill)).OnClick(func() {
+						prompt := fmt.Sprintf("围绕「%s」，结合我的识海原则和历史记忆，帮我梳理当前最关键的判断与下一步建议。", selCopy.Name)
+						p.councilPromptBuf = prompt
+						p.setTextVal(sigCouncilPrompt, prompt)
 						p.councilSubMode = "council"
+						p.bump()
 						p.SetTab(state.NoosphereTabCouncil)
-					}
+					})
 
 					if p.editEntID != selected.ID {
 						p.editEntID = selected.ID
 						p.editEntSummary = selected.Summary
+						p.setTextVal(sigEditEntSummary, selected.Summary)
 					}
 
 					// Editable summary
-					braunSubCard(c, pal, "insp-summary-card", func() {
-						ui.Text(c, "概述").FontSize(11.5).FontWeight(650).TextColor(pal.Muted)
-						braunTextArea(c, pal, "insp-summary-in", &p.editEntSummary, "补充该节点的背景、定位与协作要点…", 64)
-						ui.Row(c).FillWidth().Justify(ui.End).Gap(6).Children(func() {
-							saveBtn := braunBtn(c, pal, "insp-save-ent", "check", "保存节点", tonePrimary, 26)
-							if saveBtn.Clicked() {
-								upd := *selected
-								upd.Summary = strings.TrimSpace(p.editEntSummary)
-								p.upsertEntity(upd, svc)
-							}
+					braunSubCard(pal, "insp-summary-card", func() {
+						ui.Text("概述").Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(pal.Muted))
+						braunTextArea(pal, "insp-summary-in", p.textSig(sigEditEntSummary), "补充该节点的背景、定位与协作要点…", 64)
+						ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(6)).Children(func() {
+							saveBtn := braunBtn(pal, "insp-save-ent", "check", "保存节点", tonePrimary, 26)
+							saveBtn.OnClick(func() {
+								upd := selCopy
+								upd.Summary = strings.TrimSpace(p.textVal(sigEditEntSummary))
+								p.upsertEntity(upd)
+							})
 							if !selected.IsSelf {
-								delBtn := braunBtn(c, pal, "insp-del-ent", "trash", "删除节点", toneDanger, 26)
-								if delBtn.Clicked() {
-									p.deleteEntity(selected.ID, snap.activeRealmID, svc)
-								}
+								delBtn := braunBtn(pal, "insp-del-ent", "trash", "删除节点", toneDanger, 26)
+								delBtn.OnClick(func() {
+									p.deleteEntity(selCopy.ID, snap.activeRealmID)
+								})
 							}
 						})
 					})
 
 					// Tags
 					if len(selected.Tags) > 0 {
-						ui.Row(c).FillWidth().Gap(5).Wrap().Children(func() {
+						ui.Row().Style(style.Width(style.Fill), style.Gap(5), style.Wrap(true)).Children(func() {
 							for i, tag := range selected.Tags {
-								ui.Box(c).Key(fmt.Sprintf("ent-tag-%d", i)).Children(func() {
-									braunBadge(c, "#"+tag, pal.Muted, pal.WellBg)
+								ui.Box().Key(fmt.Sprintf("ent-tag-%d", i)).Children(func() {
+									braunBadge("#"+tag, pal.Muted, pal.WellBg)
 								})
 							}
 						})
@@ -2271,21 +2385,22 @@ func (p *Page) renderConstellationInspector(
 						}
 					}
 
-					braunSubCard(c, pal, "insp-relations-card", func() {
-						ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-							ui.Text(c, fmt.Sprintf("关联主体 (%d)", len(rels))).FontSize(12).FontWeight(650).TextColor(pal.Ink).Grow(1)
-							addRelBtn := braunBtn(c, pal, "insp-add-rel", "plus", "添加连线", toneAccentSoft, 24)
-							if addRelBtn.Clicked() {
-								p.newRelFromID = selected.ID
+					braunSubCard(pal, "insp-relations-card", func() {
+						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+							ui.Textf("关联主体 (%d)", len(rels)).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(pal.Ink), style.Grow(1))
+							addRelBtn := braunBtn(pal, "insp-add-rel", "plus", "添加连线", toneAccentSoft, 24)
+							addRelBtn.OnClick(func() {
+								p.newRelFromID = selCopy.ID
 								p.showAddRelation = true
 								p.showAddEntity = false
-							}
+								p.bump()
+							})
 						})
 
 						if len(rels) == 0 {
-							ui.Text(c, "暂无连线关系").FontSize(11.5).TextColor(pal.Subtle)
+							ui.Text("暂无连线关系").Style(style.FontSize(11.5), style.TextColor(pal.Subtle))
 						} else {
-							ui.Column(c).FillWidth().Gap(6).Children(func() {
+							ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 								for _, rel := range rels {
 									rel := rel
 									otherID := rel.ToID
@@ -2303,28 +2418,23 @@ func (p *Page) renderConstellationInspector(
 										lbl = rel.Rel
 									}
 
-									ui.Row(c).
+									ui.Row().
 										Key("insp-rel-"+rel.ID).
-										FillWidth().
-										Padding(6, 8).
-										Gap(6).
-										Radius(7).
-										Background(pal.CardBg).
-										Border(1, pal.Border).
-										AlignItems(ui.Center).
+										Style(style.Width(style.Fill), style.Padding(6, 8), style.Gap(6), style.Radius(7), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center)).
 										Children(func() {
-											jump := ui.ButtonBase(c.Key("insp-rel-jump-"+rel.ID)).Grow(1).Gap(5).AlignItems(ui.Center).Cursor(ui.CursorPointer).Children(func() {
-												ui.Text(c, dir).Font("monospace").FontSize(11).TextColor(pal.Orange)
-												ui.Text(c, lbl).FontSize(11).FontWeight(600).TextColor(pal.Muted).SingleLine()
-												ui.Text(c, otherName).FontSize(12).FontWeight(600).TextColor(pal.Ink).SingleLine().Ellipsis("…")
+											jump := ui.ButtonBase().Key("insp-rel-jump-"+rel.ID).Style(style.Grow(1), style.Gap(5), style.Align(style.Center), style.Cursor(style.CursorPointer)).Children(func() {
+												ui.Text(dir).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Orange))
+												ui.Text(lbl).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(pal.Muted), style.SingleLine(true))
+												ui.Text(otherName).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"))
 											})
-											if jump.Clicked() {
+											jump.OnClick(func() {
 												p.selectConstellationNode(otherID, snap.overview.Entities)
-											}
-											delRel := braunBtn(c, pal, "del-rel-"+rel.ID, "trash", "", toneDanger, 22).Label("删除关系 " + lbl)
-											if delRel.Clicked() {
-												p.deleteRelation(rel.ID, snap.activeRealmID, svc)
-											}
+												p.bump()
+											})
+											delRel := braunBtn(pal, "del-rel-"+rel.ID, "trash", "", toneDanger, 22).Label("删除关系 " + lbl)
+											delRel.OnClick(func() {
+												p.deleteRelation(rel.ID, snap.activeRealmID)
+											})
 										})
 								}
 							})
@@ -2348,30 +2458,25 @@ func (p *Page) renderConstellationInspector(
 							linkedMems = append(linkedMems, mem)
 						}
 					}
-					braunSubCard(c, pal, "insp-memories-card", func() {
-						ui.Text(c, fmt.Sprintf("记忆时间轴 (%d)", len(linkedMems))).FontSize(12).FontWeight(650).TextColor(pal.Ink)
+					braunSubCard(pal, "insp-memories-card", func() {
+						ui.Textf("记忆时间轴 (%d)", len(linkedMems)).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(pal.Ink))
 						if len(linkedMems) == 0 {
-							ui.Text(c, "暂无与该节点直接关联的记忆条目").FontSize(11.5).TextColor(pal.Subtle)
+							ui.Text("暂无与该节点直接关联的记忆条目").Style(style.FontSize(11.5), style.TextColor(pal.Subtle))
 						} else {
-							ui.Column(c).FillWidth().Gap(6).Children(func() {
+							ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 								for i, mem := range linkedMems {
 									if i >= 5 {
 										break
 									}
-									ui.Column(c.Key("insp-mem-"+mem.ID)).
-										FillWidth().
-										Padding(7, 9).
-										Radius(7).
-										Background(pal.CardBg).
-										Border(1, pal.Border).
-										Gap(3).
+									ui.Column().Key("insp-mem-"+mem.ID).
+										Style(style.Width(style.Fill), style.Padding(7, 9), style.Radius(7), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Gap(3)).
 										Children(func() {
-											ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(5).Children(func() {
-												braunBadge(c, memoryKindLabel(mem.Kind), pal.Blue, pal.BlueSoft)
-												ui.Text(c, mem.Title).FontSize(12).FontWeight(620).TextColor(pal.Ink).Grow(1).SingleLine().Ellipsis("…")
+											ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(5)).Children(func() {
+												braunBadge(memoryKindLabel(mem.Kind), pal.Blue, pal.BlueSoft)
+												ui.Text(mem.Title).Style(style.FontSize(12), style.FontWeight(620), style.TextColor(pal.Ink), style.Grow(1), style.SingleLine(true), style.Ellipsis("…"))
 											})
 											if mem.Content != "" {
-												ui.Text(c, truncateRunes(mem.Content, 72)).FontSize(11).TextColor(pal.Muted).LineHeight(1.4)
+												ui.Text(truncateRunes(mem.Content, 72)).Style(style.FontSize(11), style.TextColor(pal.Muted), style.LineHeight(1.4))
 											}
 										})
 								}
@@ -2385,7 +2490,7 @@ func (p *Page) renderConstellationInspector(
 
 // --- Async Constellation Actions ---
 
-func (p *Page) upsertEntity(ent api.NoosphereEntity, svc ui.Services) {
+func (p *Page) upsertEntity(ent api.NoosphereEntity) {
 	if !canFetchClient(p.client) {
 		if ent.ID == "" {
 			ent.ID = fmt.Sprintf("ent-local-%d", time.Now().UnixNano())
@@ -2405,7 +2510,7 @@ func (p *Page) upsertEntity(ent api.NoosphereEntity, svc ui.Services) {
 		p.clearEntityForm = true
 		p.pendingSelectEntID = ent.ID
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -2416,7 +2521,7 @@ func (p *Page) upsertEntity(ent api.NoosphereEntity, svc ui.Services) {
 			if p.store != nil {
 				p.store.PushToast("保存实体失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
@@ -2437,11 +2542,12 @@ func (p *Page) upsertEntity(ent api.NoosphereEntity, svc ui.Services) {
 		if p.store != nil {
 			p.store.PushToast("已保存实体: "+saved.Name, state.ToastSuccess, 2*time.Second)
 		}
-		p.loadOverview(ent.RealmID, svc)
+		p.notifyUI()
+		p.loadOverview(p.currentActiveRealmID())
 	}()
 }
 
-func (p *Page) deleteEntity(id, realmID string, svc ui.Services) {
+func (p *Page) deleteEntity(id, realmID string) {
 	if !canFetchClient(p.client) {
 		p.mu.Lock()
 		next := p.overview.Entities[:0]
@@ -2453,7 +2559,7 @@ func (p *Page) deleteEntity(id, realmID string, svc ui.Services) {
 		p.overview.Entities = next
 		p.mu.Unlock()
 		p.constSelectedID = ""
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -2463,7 +2569,7 @@ func (p *Page) deleteEntity(id, realmID string, svc ui.Services) {
 			if p.store != nil {
 				p.store.PushToast("删除实体失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
@@ -2474,15 +2580,17 @@ func (p *Page) deleteEntity(id, realmID string, svc ui.Services) {
 			}
 		}
 		p.overview.Entities = next
+		p.pendingClearSelectEntID = id
 		p.mu.Unlock()
 		if p.store != nil {
 			p.store.PushToast("已删除实体", state.ToastSuccess, 2*time.Second)
 		}
-		p.loadOverview(realmID, svc)
+		p.notifyUI()
+		p.loadOverview(p.currentActiveRealmID())
 	}()
 }
 
-func (p *Page) upsertRelation(rel api.NoosphereRelation, svc ui.Services) {
+func (p *Page) upsertRelation(rel api.NoosphereRelation) {
 	if !canFetchClient(p.client) {
 		if rel.ID == "" {
 			rel.ID = fmt.Sprintf("rel-local-%d", time.Now().UnixNano())
@@ -2491,7 +2599,7 @@ func (p *Page) upsertRelation(rel api.NoosphereRelation, svc ui.Services) {
 		p.overview.Relations = append(p.overview.Relations, rel)
 		p.clearRelationForm = true
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -2502,7 +2610,7 @@ func (p *Page) upsertRelation(rel api.NoosphereRelation, svc ui.Services) {
 			if p.store != nil {
 				p.store.PushToast("保存关系失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
@@ -2512,11 +2620,12 @@ func (p *Page) upsertRelation(rel api.NoosphereRelation, svc ui.Services) {
 		if p.store != nil {
 			p.store.PushToast("已建立节点关系", state.ToastSuccess, 2*time.Second)
 		}
-		p.loadOverview(rel.RealmID, svc)
+		p.notifyUI()
+		p.loadOverview(p.currentActiveRealmID())
 	}()
 }
 
-func (p *Page) deleteRelation(id, realmID string, svc ui.Services) {
+func (p *Page) deleteRelation(id, realmID string) {
 	if !canFetchClient(p.client) {
 		p.mu.Lock()
 		next := make([]api.NoosphereRelation, 0, len(p.overview.Relations))
@@ -2527,7 +2636,7 @@ func (p *Page) deleteRelation(id, realmID string, svc ui.Services) {
 		}
 		p.overview.Relations = next
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -2537,7 +2646,7 @@ func (p *Page) deleteRelation(id, realmID string, svc ui.Services) {
 			if p.store != nil {
 				p.store.PushToast("删除关系失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
@@ -2552,6 +2661,7 @@ func (p *Page) deleteRelation(id, realmID string, svc ui.Services) {
 		if p.store != nil {
 			p.store.PushToast("已删除关系", state.ToastSuccess, 2*time.Second)
 		}
-		p.loadOverview(realmID, svc)
+		p.notifyUI()
+		p.loadOverview(p.currentActiveRealmID())
 	}()
 }

@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/theme"
@@ -52,8 +53,40 @@ const astrorderHostPreloadScript = `(function(){
     } catch (e) {}
     return false;
   }
+  function notifyNavigate(path) {
+    try {
+      if (window.mygo && typeof window.mygo.call === 'function') {
+        window.mygo.call('AstrorderHost.Navigate', String(path || '')).catch(function(){});
+        return true;
+      }
+    } catch (e) {}
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({ type: 'astrorder:navigate', path: String(path || '') }, window.location.origin);
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+  function notifyOpenSettings(tab, pluginId) {
+    try {
+      if (window.mygo && typeof window.mygo.call === 'function') {
+        window.mygo.call('AstrorderHost.OpenSettings', String(tab || ''), String(pluginId || '')).catch(function(){});
+        return true;
+      }
+    } catch (e) {}
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({ type: 'astrorder:open-settings', tab: String(tab || ''), pluginId: String(pluginId || '') }, window.location.origin);
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
   window.__astrorderCloseAvatar = notifyClose;
   window.__astrorderOpenNoosphere = notifyOpenNoosphere;
+  window.__astrorderNavigate = notifyNavigate;
+  window.__astrorderOpenSettings = notifyOpenSettings;
   try {
     var origClose = window.close;
     window.close = function() {
@@ -71,6 +104,14 @@ func (astrorderHostBridge) CloseOverlay(ctx context.Context) bool {
 
 func (astrorderHostBridge) OpenNoosphere(ctx context.Context, targetPath string) bool {
 	return dispatchBridgeOpenNoosphere(mygo.CallerPage(ctx), targetPath)
+}
+
+func (astrorderHostBridge) Navigate(ctx context.Context, targetPath string) bool {
+	return dispatchBridgeNavigate(mygo.CallerPage(ctx), targetPath)
+}
+
+func (astrorderHostBridge) OpenSettings(ctx context.Context, tab, pluginID string) bool {
+	return dispatchBridgeOpenSettings(mygo.CallerPage(ctx), tab, pluginID)
 }
 
 var (
@@ -143,6 +184,24 @@ func dispatchBridgeOpenNoosphere(pg *mygo.Page, targetPath string) bool {
 		return true
 	}
 	return false
+}
+
+func dispatchBridgeNavigate(pg *mygo.Page, targetPath string) bool {
+	h := lookupPageHost(pg)
+	if h == nil || !h.hasNavigateHandler() {
+		return false
+	}
+	go h.triggerNavigate(targetPath)
+	return true
+}
+
+func dispatchBridgeOpenSettings(pg *mygo.Page, tab, pluginID string) bool {
+	h := lookupPageHost(pg)
+	if h == nil || !h.hasOpenSettingsHandler() {
+		return false
+	}
+	go h.triggerOpenSettings(tab, pluginID)
+	return true
 }
 
 func buildWebHostPreloadScript(localeScript string) string {
@@ -237,7 +296,8 @@ const HybridBuild = true
 // *mygo.Window. Zero WebView2/WebKit processes are created until Ensure or Render
 // is invoked for the first time, and Release destroys the WebView immediately.
 type WebHost struct {
-	mu sync.Mutex
+	mu    sync.Mutex
+	uiHub uiSubHub
 
 	win               *mygo.Window
 	wv                *mygo.WebView
@@ -260,13 +320,17 @@ type WebHost struct {
 	fallbackLocalPath string
 
 	// Overridable hooks for deterministic headless unit tests & embedded page self-collapse.
-	openExternalFn     func(string, ui.Services) error
+	openExternalFn     func(string, *ui.Context) error
 	openPathFn         func(string) error
 	webViewAvailableFn func() bool
 	evalJSFn           func(context.Context, string) (any, error)
 	onDestroyHook      func()
 	onCloseRequest     func()
 	onOpenNoosphere    func(string)
+	onNavigate         func(string)
+	onOpenSettings     func(string, string)
+	onEscape           func()
+	overlayOccluded    bool
 }
 
 // NewWebHost creates an idle WebHost with zero WebView allocations.
@@ -310,6 +374,7 @@ func (h *WebHost) SetWindow(win *mygo.Window) {
 			hook()
 		}
 	}
+	h.uiHub.notify()
 }
 
 // SetOnCloseRequest registers a callback invoked when the embedded web page
@@ -333,6 +398,108 @@ func (h *WebHost) SetOnOpenNoosphere(fn func(path string)) {
 	h.mu.Lock()
 	h.onOpenNoosphere = fn
 	h.mu.Unlock()
+}
+
+// SetOnNavigate registers an optional callback invoked when an embedded page
+// requests navigating the host shell to another top-level route.
+func (h *WebHost) SetOnNavigate(fn func(path string)) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.onNavigate = fn
+	h.mu.Unlock()
+}
+
+// SetOnOpenSettings registers an optional callback invoked when an embedded page
+// requests opening a specific host settings tab.
+func (h *WebHost) SetOnOpenSettings(fn func(tab, pluginID string)) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.onOpenSettings = fn
+	h.mu.Unlock()
+}
+
+// SetOnEscape registers an optional callback invoked when an embedded page
+// forwards an unhandled Escape keypress to the host shell.
+func (h *WebHost) SetOnEscape(fn func()) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.onEscape = fn
+	h.mu.Unlock()
+}
+
+// SetOverlayOccluded records whether a host Canvas overlay currently sits above
+// the embedded WebView (used primarily on browser WASM DOM iframes).
+func (h *WebHost) SetOverlayOccluded(occluded bool) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.overlayOccluded = occluded
+	h.mu.Unlock()
+}
+
+// OverlayOccluded reports the last recorded overlay occlusion state.
+func (h *WebHost) OverlayOccluded() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.overlayOccluded
+}
+
+func (h *WebHost) hasNavigateHandler() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	ok := h.onNavigate != nil
+	h.mu.Unlock()
+	return ok
+}
+
+func (h *WebHost) hasOpenSettingsHandler() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	ok := h.onOpenSettings != nil
+	h.mu.Unlock()
+	return ok
+}
+
+func (h *WebHost) triggerNavigate(targetPath string) {
+	if h == nil {
+		return
+	}
+	targetPath = strings.TrimSpace(targetPath)
+	if targetPath == "" || !strings.HasPrefix(targetPath, "/") || strings.HasPrefix(targetPath, "//") {
+		return
+	}
+	h.mu.Lock()
+	fn := h.onNavigate
+	h.mu.Unlock()
+	if fn != nil {
+		fn(targetPath)
+	}
+}
+
+func (h *WebHost) triggerOpenSettings(tab, pluginID string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	fn := h.onOpenSettings
+	h.mu.Unlock()
+	if fn != nil {
+		fn(strings.TrimSpace(tab), strings.TrimSpace(pluginID))
+	}
 }
 
 // TriggerCloseRequest invokes the registered onCloseRequest callback, if any.
@@ -415,6 +582,7 @@ func (h *WebHost) SetFallbackMeta(title, subtitle, localPath string) {
 	h.fallbackSubtitle = strings.TrimSpace(subtitle)
 	h.fallbackLocalPath = strings.TrimSpace(localPath)
 	h.mu.Unlock()
+	h.uiHub.notify()
 }
 
 func (h *WebHost) isWebViewAvailable() bool {
@@ -584,6 +752,7 @@ func (h *WebHost) Ensure(targetURL, bgCSS string) error {
 					h.lastErr = err.Error()
 				}
 				h.mu.Unlock()
+				h.uiHub.notify()
 				win.Invalidate()
 				return err
 			}
@@ -594,6 +763,7 @@ func (h *WebHost) Ensure(targetURL, bgCSS string) error {
 			}
 			h.mu.Unlock()
 		}
+		h.uiHub.notify()
 		win.Invalidate()
 		return nil
 	}
@@ -622,6 +792,7 @@ func (h *WebHost) Ensure(targetURL, bgCSS string) error {
 			h.lastErr = err.Error()
 		}
 		h.mu.Unlock()
+		h.uiHub.notify()
 		win.Invalidate()
 		return err
 	}
@@ -677,10 +848,12 @@ func (h *WebHost) Ensure(targetURL, bgCSS string) error {
 				h.lastErr = loadErr.Description
 			}
 			h.mu.Unlock()
+			h.uiHub.notify()
 			win.Invalidate()
 		})
 	}
 
+	h.uiHub.notify()
 	win.Invalidate()
 	return nil
 }
@@ -740,6 +913,7 @@ func (h *WebHost) Release() {
 			hook()
 		}
 	}
+	h.uiHub.notify()
 	if win != nil {
 		win.Invalidate()
 	}
@@ -753,110 +927,114 @@ func (h *WebHost) ensureAsync(gen uint64, targetURL, bgCSS string) {
 			h.lastErr = err.Error()
 		}
 		h.mu.Unlock()
+		h.uiHub.notify()
 	}
 }
 
-// Render mounts ui.WebView(c, h.wv).Fill() when Supported() and active, lazily
-// initiating creation off the frame stack on first render, and gracefully falling
-// back to the Braun external-open card when no window or runtime is available.
-func (h *WebHost) Render(c *ui.Context, targetURL, bgCSS string) {
+// Render mounts ui.WebView(h.wv) when Supported() and active, lazily initiating
+// creation off the frame stack on first render, and gracefully falling back to
+// the Braun external-open card when no window or runtime is available.
+func (h *WebHost) Render(targetURL, bgCSS string) {
+	c := ui.Current()
 	if c == nil {
 		return
 	}
-	dark := false
-	if th := c.Theme(); th != nil {
-		dark = th.Dark
+	rev := ui.NewSignal[uint64](0)
+	if h != nil {
+		unsub := h.uiHub.subscribe(c, rev)
+		ui.OnCleanup(unsub)
 	}
 	targetURL = strings.TrimSpace(targetURL)
-	bgCSS = strings.TrimSpace(bgCSS)
-	if bgCSS == "" {
-		bgCSS = BackgroundCSS(dark)
-	}
+	rawBG := strings.TrimSpace(bgCSS)
 
-	if h == nil || !h.Supported() {
-		h.renderFallback(c, targetURL, dark, "")
-		return
-	}
+	ui.Dynamic(func() {
+		_ = rev.Get()
+		dark := false
+		if th := c.Theme(); th != nil {
+			dark = th.Dark
+		}
+		effBG := rawBG
+		if effBG == "" {
+			effBG = BackgroundCSS(dark)
+		}
 
-	h.mu.Lock()
-	wv := h.wv
-	creating := h.creating
-	curURL := h.currentURL
-	curBG := h.currentBG
-	pendURL := h.pendingURL
-	pendBG := h.pendingBG
-	lastErr := h.lastErr
-	gen := h.gen
-	win := h.win
-	h.mu.Unlock()
-
-	if wv == nil || wv.IsDestroyed() {
-		if lastErr != "" && pendURL == targetURL {
-			h.renderFallback(c, targetURL, dark, lastErr)
+		if h == nil || !h.Supported() {
+			h.renderFallback(c, rev, targetURL, dark, "")
 			return
 		}
-		if !creating && targetURL != "" {
-			h.mu.Lock()
-			if h.gen == gen && !h.creating {
-				h.creating = true
-				h.pendingURL = targetURL
-				h.pendingBG = bgCSS
-				h.lastErr = ""
-				go h.ensureAsync(gen, targetURL, bgCSS)
-			}
-			h.mu.Unlock()
-		}
-		h.renderLoadingState(c, targetURL, dark)
-		return
-	}
 
-	// WebView exists: asynchronously apply URL navigation or theme background changes
-	// off the frame paint stack while immediately mounting the live surface.
-	if (targetURL != "" && targetURL != curURL) || (bgCSS != "" && bgCSS != curBG) {
-		if pendURL != targetURL || pendBG != bgCSS {
-			h.mu.Lock()
-			if h.gen == gen {
-				h.pendingURL = targetURL
-				h.pendingBG = bgCSS
-				go h.ensureAsync(gen, targetURL, bgCSS)
-			}
-			h.mu.Unlock()
-		}
-	}
+		h.mu.Lock()
+		wv := h.wv
+		creating := h.creating
+		curURL := h.currentURL
+		curBG := h.currentBG
+		pendURL := h.pendingURL
+		pendBG := h.pendingBG
+		lastErr := h.lastErr
+		gen := h.gen
+		h.mu.Unlock()
 
-	_ = win
-	ui.WebView(c, wv).Key("bridge-native-webview").Fill()
+		if wv == nil || wv.IsDestroyed() {
+			if lastErr != "" && pendURL == targetURL {
+				h.renderFallback(c, rev, targetURL, dark, lastErr)
+				return
+			}
+			if !creating && targetURL != "" {
+				h.mu.Lock()
+				if h.gen == gen && !h.creating {
+					h.creating = true
+					h.pendingURL = targetURL
+					h.pendingBG = effBG
+					h.lastErr = ""
+					go h.ensureAsync(gen, targetURL, effBG)
+				}
+				h.mu.Unlock()
+			}
+			h.renderLoadingState(c, targetURL, dark)
+			return
+		}
+
+		// WebView exists: asynchronously apply URL navigation or theme background changes
+		// off the frame paint stack while immediately mounting the live surface.
+		if (targetURL != "" && targetURL != curURL) || (effBG != "" && effBG != curBG) {
+			if pendURL != targetURL || pendBG != effBG {
+				h.mu.Lock()
+				if h.gen == gen {
+					h.pendingURL = targetURL
+					h.pendingBG = effBG
+					go h.ensureAsync(gen, targetURL, effBG)
+				}
+				h.mu.Unlock()
+			}
+		}
+
+		ui.WebView(wv).Key("bridge-native-webview").Style(style.Width(style.Fill), style.Height(style.Fill))
+	})
 }
 
 func (h *WebHost) renderLoadingState(c *ui.Context, targetURL string, dark bool) {
 	pal := theme.For(dark)
-	svc := c.Services()
-	openURL := h.openExternalCallback(svc)
+	openURL := h.openExternalCallback(c)
 
-	ui.Column(c).
+	ui.Column().
 		Key("bridge-webview-loading").
-		Fill().
-		Center().
-		Gap(12).
-		Padding(24).
-		Background(pal.CanvasBg).
+		Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(12), style.Padding(24), style.Background(pal.CanvasBg)).
 		Children(func() {
-			theme.LiveSpinner(c, pal, 24)
-			ui.Text(c, "正在按需启动内嵌视图…").FontSize(13.5).Bold().TextColor(pal.Ink)
+			theme.LiveSpinner(pal, 24)
+			ui.Text("正在按需启动内嵌视图…").Style(style.FontSize(13.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink))
 			if disp := RedactURLForDisplay(targetURL); disp != "" {
-				ui.Text(c, disp).Font("monospace").FontSize(11.5).TextColor(pal.Muted).MaxWidth(480).TruncateMiddle()
+				ui.Text(disp).Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(pal.Muted), style.MaxWidth(480)).TruncateMiddle()
 			}
 			if targetURL != "" {
-				btn := renderFallbackSecondaryButton(c, pal, "external-link", "在浏览器中打开", false)
-				if btn.Clicked() {
+				btn := renderFallbackSecondaryButton(pal, "external-link", "在浏览器中打开", false)
+				btn.OnClick(func() {
 					openURL(targetURL)
-				}
+				})
 			}
 		})
 }
 
-func (h *WebHost) renderFallback(c *ui.Context, targetURL string, dark bool, reason string) {
-	svc := c.Services()
+func (h *WebHost) renderFallback(c *ui.Context, rev *ui.Signal[uint64], targetURL string, dark bool, reason string) {
 	var title, subtitle, localPath string
 	var onRetry func()
 	if h != nil {
@@ -874,6 +1052,10 @@ func (h *WebHost) renderFallback(c *ui.Context, targetURL string, dark bool, rea
 				h.creating = false
 				win := h.win
 				h.mu.Unlock()
+				if rev != nil {
+					rev.Update(func(v uint64) uint64 { return v + 1 })
+				}
+				h.uiHub.notify()
 				if win != nil {
 					win.Invalidate()
 				}
@@ -881,7 +1063,7 @@ func (h *WebHost) renderFallback(c *ui.Context, targetURL string, dark bool, rea
 		}
 	}
 
-	RenderFallbackCard(c, FallbackOptions{
+	RenderFallbackCard(FallbackOptions{
 		Title:      title,
 		Subtitle:   subtitle,
 		URL:        targetURL,
@@ -889,12 +1071,12 @@ func (h *WebHost) renderFallback(c *ui.Context, targetURL string, dark bool, rea
 		Reason:     reason,
 		Dark:       dark,
 		OnRetry:    onRetry,
-		OnOpenURL:  h.openExternalCallback(svc),
+		OnOpenURL:  h.openExternalCallback(c),
 		OnOpenPath: h.openPathCallback(),
 	})
 }
 
-func (h *WebHost) openExternalCallback(svc ui.Services) func(string) {
+func (h *WebHost) openExternalCallback(c *ui.Context) func(string) {
 	fn := OpenExternal
 	if h != nil {
 		h.mu.Lock()
@@ -903,7 +1085,7 @@ func (h *WebHost) openExternalCallback(svc ui.Services) func(string) {
 		}
 		h.mu.Unlock()
 	}
-	return func(u string) { _ = fn(u, svc) }
+	return func(u string) { _ = fn(u, c) }
 }
 
 func (h *WebHost) openPathCallback() func(string) {

@@ -1,10 +1,13 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 )
 
 // --- Ops & Official Plugin Types (verified against app-server-go/internal/{swarm,workspacewatch,connections,modelgateway,digest,learning,backups,bastionssh,colab,gitlabci,websentinel,dbxplugin}) ---
@@ -12,6 +15,12 @@ import (
 // SwarmSOSItem represents an escalation alert from swarm.sos.list.
 type SwarmSOSItem struct {
 	ID         string         `json:"id"`
+	WorkerKey  string         `json:"worker_key,omitempty"`
+	TargetKey  string         `json:"target_key,omitempty"`
+	Reason     string         `json:"reason,omitempty"`
+	Context    string         `json:"context,omitempty"`
+	Resolution string         `json:"resolution,omitempty"`
+	ResolvedAt string         `json:"resolved_at,omitempty"`
 	Key        string         `json:"key,omitempty"`
 	SessionKey string         `json:"session_key,omitempty"`
 	Title      string         `json:"title,omitempty"`
@@ -284,8 +293,72 @@ type DigestTemplate struct {
 	ID           string `json:"id"`
 	Name         string `json:"name"`
 	Description  string `json:"description,omitempty"`
+	Audience     string `json:"audience,omitempty"`
 	SystemPrompt string `json:"system_prompt,omitempty"`
-	Builtin      bool   `json:"builtin,omitempty"`
+	Builtin      bool   `json:"built_in,omitempty"`
+	UpdatedAt    string `json:"updated_at,omitempty"`
+}
+
+// DigestItem matches a single collected work evidence item returned by POST /api/v1/digest/collect
+// and accepted by POST /api/v1/digest/generate.
+type DigestItem struct {
+	ItemID      string         `json:"item_id"`
+	Kind        string         `json:"kind"`
+	ProjectKey  string         `json:"project_key"`
+	ProjectName string         `json:"project_name"`
+	Title       string         `json:"title"`
+	Summary     string         `json:"summary"`
+	Timestamp   string         `json:"timestamp"`
+	Meta        map[string]any `json:"meta,omitempty"`
+	Selected    bool           `json:"selected"`
+}
+
+// DigestProjectGroup matches a project bucket inside POST /api/v1/digest/collect response.
+type DigestProjectGroup struct {
+	ProjectKey     string       `json:"project_key"`
+	ProjectName    string       `json:"project_name"`
+	Workspace      string       `json:"workspace,omitempty"`
+	ConnectionID   string       `json:"connection_id,omitempty"`
+	RemoteKind     string       `json:"remote_kind,omitempty"`
+	SessionCount   int          `json:"session_count"`
+	CommitCount    int          `json:"commit_count"`
+	WIPCount       int          `json:"wip_count,omitempty"`
+	TaskCount      int          `json:"task_count"`
+	SQLAuditCount  int          `json:"sql_audit_count"`
+	MeetingCount   int          `json:"meeting_count"`
+	OfficeDocCount int          `json:"office_doc_count"`
+	FilesChanged   int          `json:"files_changed"`
+	Insertions     int          `json:"insertions"`
+	Deletions      int          `json:"deletions"`
+	Items          []DigestItem `json:"items"`
+}
+
+// DigestSummaryStats matches stats in POST /api/v1/digest/collect response.
+type DigestSummaryStats struct {
+	ProjectCount    int `json:"project_count"`
+	SessionCount    int `json:"session_count"`
+	CommitCount     int `json:"commit_count"`
+	WIPCount        int `json:"wip_count,omitempty"`
+	FilteredCICount int `json:"filtered_ci_count,omitempty"`
+	TaskCount       int `json:"task_count"`
+	CheckpointCount int `json:"checkpoint_count"`
+	SQLAuditCount   int `json:"sql_audit_count"`
+	MeetingCount    int `json:"meeting_count"`
+	OfficeDocCount  int `json:"office_doc_count"`
+	FilesChanged    int `json:"files_changed"`
+	Insertions      int `json:"insertions"`
+	Deletions       int `json:"deletions"`
+}
+
+// DigestCollectResponse matches POST /api/v1/digest/collect response payload.
+type DigestCollectResponse struct {
+	From          string               `json:"from"`
+	To            string               `json:"to"`
+	GeneratedAt   string               `json:"generated_at"`
+	LLMConfigured bool                 `json:"llm_configured"`
+	LLMModel      string               `json:"llm_model,omitempty"`
+	Projects      []DigestProjectGroup `json:"projects"`
+	Stats         DigestSummaryStats   `json:"stats"`
 }
 
 // --- Learning Radar Types (verified against frontend/src/api/learning.ts) ---
@@ -335,21 +408,61 @@ type LearningTopic struct {
 	UpdatedAt        string                 `json:"updated_at"`
 }
 
+// LearningSignalSources configures which local evidence channels Learning Radar scans.
+type LearningSignalSources struct {
+	Sessions bool `json:"sessions"`
+	Git      bool `json:"git"`
+	Failures bool `json:"failures"`
+	Meetings bool `json:"meetings"`
+}
+
+// LearningScheduleConfig matches GET/PUT /api/v1/learning/config.
+type LearningScheduleConfig struct {
+	MentorBotID         string                `json:"mentor_bot_id"`
+	Enabled             bool                  `json:"enabled"`
+	Weekday             int                   `json:"weekday"` // 0=Sunday .. 6=Saturday
+	Time                string                `json:"time"`    // HH:MM 24-hour
+	Timezone            string                `json:"timezone,omitempty"`
+	LookbackDays        int                   `json:"lookback_days"` // 7, 14, or 30
+	MisfireCatchupHours int                   `json:"misfire_catchup_hours"`
+	NotifyDynamicIsland bool                  `json:"notify_dynamic_island"`
+	MinActivitySessions int                   `json:"min_activity_sessions"`
+	MinActivityCommits  int                   `json:"min_activity_commits"`
+	ExcludedWorkspaces  []string              `json:"excluded_workspaces,omitempty"`
+	SignalSources       LearningSignalSources `json:"signal_sources"`
+	LastRunAt           string                `json:"last_run_at,omitempty"`
+	NextRunAt           string                `json:"next_run_at,omitempty"`
+	UpdatedAt           string                `json:"updated_at,omitempty"`
+}
+
+// LearningBootstrapMentorBotResponse matches POST /api/v1/learning/mentor-bot/bootstrap.
+type LearningBootstrapMentorBotResponse struct {
+	OK       bool                   `json:"ok"`
+	Created  bool                   `json:"created"`
+	Bot      BotSummary             `json:"bot"`
+	Config   LearningScheduleConfig `json:"config"`
+	Warnings []string               `json:"warnings,omitempty"`
+}
+
 // LearningScanRun matches GET /api/v1/learning/scans items.
 type LearningScanRun struct {
-	ID               string `json:"id"`
-	Trigger          string `json:"trigger"`
-	Status           string `json:"status"`
-	LookbackDays     int    `json:"lookback_days"`
-	StartedAt        string `json:"started_at"`
-	FinishedAt       string `json:"finished_at,omitempty"`
-	EvidenceCount    int    `json:"evidence_count"`
-	ActiveSessions   int    `json:"active_sessions"`
-	CommitCount      int    `json:"commit_count"`
-	NewTopicsCount   int    `json:"new_topics_count"`
-	MergedTopicsCount int   `json:"merged_topics_count"`
-	Summary          string `json:"summary,omitempty"`
-	Error            string `json:"error,omitempty"`
+	ID                string `json:"id"`
+	Trigger           string `json:"trigger"`
+	Status            string `json:"status"`
+	BotID             string `json:"bot_id,omitempty"`
+	BotName           string `json:"bot_name,omitempty"`
+	SessionKey        string `json:"session_key,omitempty"`
+	LookbackDays      int    `json:"lookback_days"`
+	StartedAt         string `json:"started_at"`
+	FinishedAt        string `json:"finished_at,omitempty"`
+	DurationMs        int64  `json:"duration_ms,omitempty"`
+	EvidenceCount     int    `json:"evidence_count"`
+	ActiveSessions    int    `json:"active_sessions"`
+	CommitCount       int    `json:"commit_count"`
+	NewTopicsCount    int    `json:"new_topics_count"`
+	MergedTopicsCount int    `json:"merged_topics_count"`
+	Summary           string `json:"summary,omitempty"`
+	Error             string `json:"error,omitempty"`
 }
 
 // LearningOverviewStats summarizes Learning Radar counts.
@@ -409,6 +522,19 @@ type BackupVersion struct {
 	CreatedAt      string  `json:"created_at"`
 	FinishedAt     *string `json:"finished_at,omitempty"`
 	ExistsOnDisk   bool    `json:"exists_on_disk"`
+}
+
+// BackupRestorePlan matches GET /api/v1/backups/versions/{id}/restore.
+type BackupRestorePlan struct {
+	VersionID                   string         `json:"version_id"`
+	ConnectionID                string         `json:"connection_id"`
+	TargetPath                  string         `json:"target_path"`
+	SourceKind                  string         `json:"source_kind"`
+	PostRestoreCommand          string         `json:"post_restore_command,omitempty"`
+	PostRestoreRestartAgent     map[string]any `json:"post_restore_restart_agent,omitempty"`
+	RestoreAgentEnvironmentName string         `json:"restore_agent_environment_name,omitempty"`
+	HookShell                   string         `json:"hook_shell,omitempty"`
+	Confirmation                string         `json:"confirmation"`
 }
 
 // BackupJob matches GET/POST/PUT /api/v1/backups/jobs.
@@ -990,8 +1116,8 @@ func (c *Client) ResolveSwarmSOS(ctx context.Context, id, note string) error {
 	return c.doJSON(ctx, http.MethodPost, "/api/v1/agent/invoke", map[string]any{
 		"capability": "swarm.sos.resolve",
 		"input": map[string]any{
-			"id":   id,
-			"note": note,
+			"sos_id":     id,
+			"resolution": note,
 		},
 	}, nil)
 }
@@ -1407,6 +1533,49 @@ func (c *Client) SubmitLearningReview(ctx context.Context, id, outcome, notes st
 	return res.Topic, err
 }
 
+// GetLearningConfig fetches GET /api/v1/learning/config.
+func (c *Client) GetLearningConfig(ctx context.Context) (LearningScheduleConfig, error) {
+	var res struct {
+		Config LearningScheduleConfig `json:"config"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/learning/config", nil, &res)
+	return res.Config, err
+}
+
+// UpdateLearningConfig persists weekly schedule & mentor Bot binding via PUT /api/v1/learning/config.
+func (c *Client) UpdateLearningConfig(ctx context.Context, cfg LearningScheduleConfig) (LearningScheduleConfig, error) {
+	var res struct {
+		Config LearningScheduleConfig `json:"config"`
+	}
+	err := c.doJSON(ctx, http.MethodPut, "/api/v1/learning/config", cfg, &res)
+	return res.Config, err
+}
+
+// BootstrapLearningMentorBot creates (or reuses) and binds the official Learning Mentor Bot
+// via POST /api/v1/learning/mentor-bot/bootstrap.
+func (c *Client) BootstrapLearningMentorBot(ctx context.Context, req map[string]any) (LearningBootstrapMentorBotResponse, error) {
+	if req == nil {
+		req = map[string]any{}
+	}
+	var res LearningBootstrapMentorBotResponse
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/learning/mentor-bot/bootstrap", req, &res)
+	return res, err
+}
+
+// DeleteLearningTopic deletes a learning topic via DELETE /api/v1/learning/topics/{id}.
+func (c *Client) DeleteLearningTopic(ctx context.Context, id string) error {
+	return c.doJSON(ctx, http.MethodDelete, "/api/v1/learning/topics/"+url.PathEscape(id), nil, nil)
+}
+
+// ExportLearningProfile exports the user's learning radar profile JSON via GET /api/v1/learning/profile/export.
+func (c *Client) ExportLearningProfile(ctx context.Context) (string, error) {
+	raw, _, err := c.doRaw(ctx, http.MethodGet, "/api/v1/learning/profile/export", nil, "", 16<<20)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
 // --- Backups API Methods (/api/v1/backups/*) ---
 
 // ListBackupTargets fetches GET /api/v1/backups/targets.
@@ -1435,11 +1604,33 @@ func (c *Client) CreateBackupJob(ctx context.Context, payload map[string]any) (B
 	return res, err
 }
 
+// UpdateBackupJob updates a backup job via PUT /api/v1/backups/jobs/{id}.
+func (c *Client) UpdateBackupJob(ctx context.Context, jobID string, payload map[string]any) (BackupJob, error) {
+	var res BackupJob
+	err := c.doJSON(ctx, http.MethodPut, "/api/v1/backups/jobs/"+url.PathEscape(jobID), payload, &res)
+	return res, err
+}
+
 // RunBackupJob triggers an immediate backup snapshot via POST /api/v1/backups/jobs/{id}/run.
 func (c *Client) RunBackupJob(ctx context.Context, jobID, note string) (BackupVersion, error) {
-	var res BackupVersion
-	err := c.doJSON(ctx, http.MethodPost, "/api/v1/backups/jobs/"+url.PathEscape(jobID)+"/run", map[string]any{"note": note}, &res)
-	return res, err
+	var raw json.RawMessage
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/backups/jobs/"+url.PathEscape(jobID)+"/run", map[string]any{"note": note}, &raw); err != nil {
+		return BackupVersion{}, err
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return BackupVersion{}, nil
+	}
+	var env struct {
+		Version *BackupVersion `json:"version"`
+	}
+	if err := json.Unmarshal(raw, &env); err == nil && env.Version != nil && (env.Version.ID != "" || env.Version.JobID != "" || env.Version.VersionLabel != "") {
+		return *env.Version, nil
+	}
+	var flat BackupVersion
+	if err := json.Unmarshal(raw, &flat); err != nil {
+		return BackupVersion{}, err
+	}
+	return flat, nil
 }
 
 // ListBackupVersions lists historical snapshots for a backup job via GET /api/v1/backups/jobs/{id}/versions.
@@ -1451,6 +1642,13 @@ func (c *Client) ListBackupVersions(ctx context.Context, jobID string) ([]Backup
 	return res.Items, err
 }
 
+// GetBackupRestorePlan fetches the restore preview and confirmation token via GET /api/v1/backups/versions/{id}/restore.
+func (c *Client) GetBackupRestorePlan(ctx context.Context, versionID string) (BackupRestorePlan, error) {
+	var res BackupRestorePlan
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/backups/versions/"+url.PathEscape(versionID)+"/restore", nil, &res)
+	return res, err
+}
+
 // RestoreBackupVersion restores a backup snapshot via POST /api/v1/backups/versions/{id}/restore.
 func (c *Client) RestoreBackupVersion(ctx context.Context, versionID string, payload map[string]any) (map[string]any, error) {
 	if payload == nil {
@@ -1459,6 +1657,11 @@ func (c *Client) RestoreBackupVersion(ctx context.Context, versionID string, pay
 	var res map[string]any
 	err := c.doJSON(ctx, http.MethodPost, "/api/v1/backups/versions/"+url.PathEscape(versionID)+"/restore", payload, &res)
 	return res, err
+}
+
+// DeleteBackupVersion removes a single backup snapshot via DELETE /api/v1/backups/versions/{id}.
+func (c *Client) DeleteBackupVersion(ctx context.Context, versionID string) error {
+	return c.doJSON(ctx, http.MethodDelete, "/api/v1/backups/versions/"+url.PathEscape(versionID), nil, nil)
 }
 
 // DeleteBackupJob deletes a backup job via DELETE /api/v1/backups/jobs/{id}.
@@ -1632,7 +1835,7 @@ func encodeGitLabQuery(p GitLabQueryParams) string {
 		q.Set("instance_id", p.InstanceID)
 	}
 	if p.ProjectPath != "" {
-		q.Set("project_path", p.ProjectPath)
+		q.Set("project", p.ProjectPath)
 	}
 	if p.Ref != "" {
 		q.Set("ref", p.Ref)
@@ -1838,6 +2041,32 @@ func (c *Client) WebSentinelExtensionZipURL() string {
 	return c.ResolveURL("/api/v1/ext/web-sentinel/extension.zip")
 }
 
+// WebSentinelOAFormField mirrors FormFieldSpec on Web Sentinel OA PreFlight items.
+type WebSentinelOAFormField struct {
+	Key          string   `json:"key"`
+	Label        string   `json:"label"`
+	Kind         string   `json:"kind,omitempty"`
+	Options      []string `json:"options,omitempty"`
+	CurrentValue string   `json:"current_value,omitempty"`
+	Required     bool     `json:"required,omitempty"`
+	Placeholder  string   `json:"placeholder,omitempty"`
+}
+
+// WebSentinelOAFormMeta carries form dropdown definitions & AI draft values for one OA PreFlight item.
+type WebSentinelOAFormMeta struct {
+	ID              string                   `json:"id"`
+	Source          string                   `json:"source,omitempty"`
+	ConnectorID     string                   `json:"connector_id,omitempty"`
+	FormFields      []WebSentinelOAFormField `json:"form_fields,omitempty"`
+	DraftFormValues map[string]string        `json:"draft_form_values,omitempty"`
+}
+
+func isWebSentinelPreFlightSource(source, connectorID string) bool {
+	s := strings.TrimSpace(source)
+	c := strings.TrimSpace(connectorID)
+	return s == "oa_sentinel" || s == "web_sentinel" || c == "web-sentinel" || c == "web_sentinel"
+}
+
 // ListWebSentinelPendingOA fetches pending OA/Web Sentinel decision tickets via GET /api/v1/noosphere/preflight?status=pending.
 func (c *Client) ListWebSentinelPendingOA(ctx context.Context, limit int) ([]NoospherePreFlightPack, error) {
 	resp, err := c.ListNoospherePreFlights(ctx, "", "pending", limit)
@@ -1846,12 +2075,31 @@ func (c *Client) ListWebSentinelPendingOA(ctx context.Context, limit int) ([]Noo
 	}
 	out := make([]NoospherePreFlightPack, 0, len(resp.Items))
 	for _, p := range resp.Items {
-		if p.Source == "oa_sentinel" || p.Source == "web_sentinel" || p.ConnectorID == "web-sentinel" || p.ConnectorID == "web_sentinel" {
+		if isWebSentinelPreFlightSource(p.Source, p.ConnectorID) {
 			out = append(out, p)
 		}
 	}
-	if len(out) == 0 {
-		return resp.Items, nil
+	return out, nil
+}
+
+// ListWebSentinelOAFormMeta fetches pending Web Sentinel OA form field definitions via GET /api/v1/noosphere/preflight?status=pending.
+func (c *Client) ListWebSentinelOAFormMeta(ctx context.Context, limit int) ([]WebSentinelOAFormMeta, error) {
+	q := url.Values{}
+	q.Set("status", "pending")
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	var payload struct {
+		Items []WebSentinelOAFormMeta `json:"items"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/noosphere/preflight?"+q.Encode(), nil, &payload); err != nil {
+		return nil, err
+	}
+	out := make([]WebSentinelOAFormMeta, 0, len(payload.Items))
+	for _, it := range payload.Items {
+		if isWebSentinelPreFlightSource(it.Source, it.ConnectorID) {
+			out = append(out, it)
+		}
 	}
 	return out, nil
 }

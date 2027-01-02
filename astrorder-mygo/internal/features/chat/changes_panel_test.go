@@ -186,6 +186,7 @@ func TestParseWSLDistroListAndEnvironments(t *testing.T) {
 }
 
 func TestOpenWorkspaceFolderFlows(t *testing.T) {
+	ui.TakeTurn(t)
 	t.Run("Windows WSL uses environments fallback and explorer fallback", func(t *testing.T) {
 		origGOOS := runtimeGOOSFunc
 		origOpen := openPathFunc
@@ -344,6 +345,7 @@ func waitForCondition(t *testing.T, timeout time.Duration, fn func() bool) {
 }
 
 func TestChangesPanelSwarmSchedulesAndOutputs(t *testing.T) {
+	ui.TakeTurn(t)
 	var mu sync.Mutex
 	schedules := []api.SessionSchedule{
 		{
@@ -583,12 +585,14 @@ func TestChangesPanelSwarmSchedulesAndOutputs(t *testing.T) {
 		},
 	})
 
-	render := func(c *ui.Context) {
+	render := func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		v.Render(c)
-		v.RenderOverlays(c)
+		v.Render()
+		v.RenderOverlays()
 	}
 	tt := ui.NewTester(render, 1280, 800)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	// Wait for initial background fetch of swarm + schedules on session bind.
@@ -658,8 +662,15 @@ func TestChangesPanelSwarmSchedulesAndOutputs(t *testing.T) {
 	}
 	waitForCondition(t, 2*time.Second, func() bool {
 		mu.Lock()
-		defer mu.Unlock()
-		return patchedEnabled != nil && !*patchedEnabled
+		patched := patchedEnabled != nil && !*patchedEnabled
+		mu.Unlock()
+		if !patched {
+			return false
+		}
+		v.changesMu.RLock()
+		busy := v.schedBusyID
+		v.changesMu.RUnlock()
+		return busy == ""
 	})
 	tt.Frame()
 
@@ -669,8 +680,15 @@ func TestChangesPanelSwarmSchedulesAndOutputs(t *testing.T) {
 	}
 	waitForCondition(t, 2*time.Second, func() bool {
 		mu.Lock()
-		defer mu.Unlock()
-		return ranScheduleID == "sch-1"
+		ran := ranScheduleID == "sch-1"
+		mu.Unlock()
+		if !ran {
+			return false
+		}
+		v.changesMu.RLock()
+		busy := v.schedBusyID
+		v.changesMu.RUnlock()
+		return busy == ""
 	})
 	tt.Frame()
 
@@ -679,8 +697,8 @@ func TestChangesPanelSwarmSchedulesAndOutputs(t *testing.T) {
 		t.Fatalf("click 新建定时任务 failed: %v", err)
 	}
 	tt.Frame()
-	v.schedFormName = "工作日午间复盘"
-	v.schedFormPrompt = "检查今日所有变更并总结风险"
+	v.schedFormNameSig.Set("工作日午间复盘")
+	v.schedFormPromptSig.Set("检查今日所有变更并总结风险")
 	tt.Frame()
 	if err := tt.Click("工作日"); err != nil {
 		t.Fatalf("click 工作日 failed: %v", err)
@@ -694,11 +712,14 @@ func TestChangesPanelSwarmSchedulesAndOutputs(t *testing.T) {
 	}
 	waitForCondition(t, 2*time.Second, func() bool {
 		mu.Lock()
-		defer mu.Unlock()
-		return createdPayload.Prompt == "检查今日所有变更并总结风险"
+		ok := createdPayload.Prompt == "检查今日所有变更并总结风险"
+		mu.Unlock()
+		if !ok {
+			return false
+		}
+		tt.Frame()
+		return tt.HasText("工作日午间复盘") && tt.HasText("删除 每小时构建健康检查")
 	})
-	tt.Frame()
-	tt.Frame()
 	if createdPayload.ScheduleKind != "weekly" || createdPayload.WeekdayMask != 62 || createdPayload.WhenBusy != "queue" {
 		t.Fatalf("unexpected create schedule payload: %+v", createdPayload)
 	}
@@ -727,9 +748,9 @@ func TestChangesPanelSwarmSchedulesAndOutputs(t *testing.T) {
 				return false
 			}
 		}
-		return true
+		tt.Frame()
+		return tt.HasText("已删除定时任务「每小时构建健康检查」")
 	})
-	tt.Frame()
 	if !tt.HasText("已删除定时任务「每小时构建健康检查」") {
 		t.Fatalf("expected delete success toast, texts=%v", tt.Texts())
 	}
@@ -782,12 +803,14 @@ func TestChangesPanelSwarmSchedulesAndOutputs(t *testing.T) {
 	if !v.changesPanelOpen {
 		t.Fatal("expected panel open before Escape")
 	}
-	if !v.HandleKey(nil, 0, ui.KeyEscape) || v.changesPanelOpen {
+	if !v.HandleKey(0, ui.KeyEscape) || v.changesPanelOpen {
 		t.Fatal("Escape should dismiss floating changes panel")
 	}
+	tt.Frame()
 }
 
 func TestSessionSafeAttachmentUploadAndSubmitRollback(t *testing.T) {
+	ui.TakeTurn(t)
 	uploadGate := make(chan struct{})
 	var mu sync.Mutex
 	failSend := false
@@ -905,6 +928,7 @@ func TestSessionSafeAttachmentUploadAndSubmitRollback(t *testing.T) {
 }
 
 func TestVisualAuditChangesPanelSnapshot(t *testing.T) {
+	ui.TakeTurn(t)
 	st, sess := makeSeededStore()
 	seedAntigravityModels(st)
 	st.Update(func(s *state.State) {
@@ -1050,12 +1074,14 @@ func TestVisualAuditChangesPanelSnapshot(t *testing.T) {
 	v.changesTab = changesTabSwarm
 	v.changesTabPickedFor = sess.Key()
 
-	render := func(c *ui.Context) {
+	render := func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		v.Render(c)
-		v.RenderOverlays(c)
+		v.Render()
+		v.RenderOverlays()
 	}
 	tt := ui.NewTester(render, 1280, 800)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
 

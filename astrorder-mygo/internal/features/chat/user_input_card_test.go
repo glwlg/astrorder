@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -17,6 +18,7 @@ import (
 )
 
 func TestAsyncQuestionCardVerticalLayoutCustomInputAndSubmit(t *testing.T) {
+	ui.TakeTurn(t)
 	var (
 		mu          sync.Mutex
 		gotPayloads []api.CommandPayload
@@ -83,16 +85,24 @@ func TestAsyncQuestionCardVerticalLayoutCustomInputAndSubmit(t *testing.T) {
 
 	cl := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
 	v := New(st, cl, Callbacks{})
-	tt := ui.NewTester(func(c *ui.Context) {
-		p := theme.For(false)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		v.bindContexts(c)
 		c.SetTheme(theme.UITheme(false))
-		snap := v.snapshot()
-		ui.Scroll(c.Key("aq-test-scroll")).Fill().Background(p.CanvasBg).Children(func() {
-			ui.Column(c).WidthPercent(100).Padding(16, 20).Children(func() {
-				v.renderAsyncQuestionCard(c, p, snap, msg, false)
+		ui.ScrollView().Key("aq-test-scroll").Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(theme.ColorCanvasBg)).Children(func() {
+			ui.Column().Style(s.Width(s.Percent(100)), s.Padding(16, 20)).Children(func() {
+				ui.Dynamic(func() {
+					v.streamRev.Track()
+					_ = v.store.MessagesSig().Get()
+					_ = v.store.ApprovalsSig().Get()
+					p := theme.For(v.store.DarkSig().Get())
+					snap := v.snapshot()
+					v.renderAsyncQuestionCard(p, snap, msg, false)
+				})
 			})
 		})
 	}, 1280, 900)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	// 1. Verify vertical stacked option rows (NOT side-by-side horizontal pills) & custom inputs present!
@@ -158,6 +168,7 @@ func TestAsyncQuestionCardVerticalLayoutCustomInputAndSubmit(t *testing.T) {
 }
 
 func TestAsyncQuestionCardMultiSelectAndSyncUserInputCard(t *testing.T) {
+	ui.TakeTurn(t)
 	var (
 		mu          sync.Mutex
 		gotSyncBody api.RespondUserInputPayload
@@ -221,17 +232,25 @@ func TestAsyncQuestionCardMultiSelectAndSyncUserInputCard(t *testing.T) {
 
 	cl := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
 	v := New(st, cl, Callbacks{})
-	tt := ui.NewTester(func(c *ui.Context) {
-		p := theme.For(false)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		v.bindContexts(c)
 		c.SetTheme(theme.UITheme(false))
-		snap := v.snapshot()
-		ui.Scroll(c.Key("ui-multi-scroll")).Fill().Background(p.CanvasBg).Children(func() {
-			ui.Column(c).WidthPercent(100).Padding(16, 20).Gap(16).Children(func() {
-				v.renderAsyncQuestionCard(c, p, snap, multiMsg, false)
-				v.renderApprovalCard(c, p, &snap, ap)
+		ui.ScrollView().Key("ui-multi-scroll").Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(theme.ColorCanvasBg)).Children(func() {
+			ui.Column().Style(s.Width(s.Percent(100)), s.Padding(16, 20), s.Gap(16)).Children(func() {
+				ui.Dynamic(func() {
+					v.streamRev.Track()
+					_ = v.store.MessagesSig().Get()
+					_ = v.store.ApprovalsSig().Get()
+					p := theme.For(v.store.DarkSig().Get())
+					snap := v.snapshot()
+					v.renderAsyncQuestionCard(p, snap, multiMsg, false)
+					v.renderApprovalCard(p, &snap, ap)
+				})
 			})
 		})
 	}, 1100, 960)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	// 1. Multi-select checkboxes combine multiple options + custom note
@@ -274,7 +293,7 @@ func TestAsyncQuestionCardMultiSelectAndSyncUserInputCard(t *testing.T) {
 	if !foundSyncBtn {
 		t.Fatalf("missing sync 发送回答 button")
 	}
-	tt.ClickAt(syncSubmitBounds.X+syncSubmitBounds.W/2, syncSubmitBounds.Y+syncSubmitBounds.H/2)
+	tt.ClickAt(ui.Point{X: syncSubmitBounds.X + syncSubmitBounds.W/2, Y: syncSubmitBounds.Y + syncSubmitBounds.H/2})
 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {

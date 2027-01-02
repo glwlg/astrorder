@@ -11,12 +11,15 @@ import (
 )
 
 func TestSettingsWindowMouseSideButtonsUI(t *testing.T) {
+	ui.TakeTurn(t)
 	st := seedNavTestStore(t)
 	wb := NewWorkbench(st, nil, nil)
+	defer wb.Stop()
 	mgr := wb.settingsWin
 
 	wb.settingsPage.SetTab(state.SettingsTabGeneral)
 	tt := ui.NewTester(mgr.viewWindow, 1080, 740)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	wb.settingsPage.SetTab(state.SettingsTabModels)
@@ -47,4 +50,5 @@ func TestSettingsWindowMouseSideButtonsUI(t *testing.T) {
 	if got := wb.settingsPage.ActiveTab(); got != state.SettingsTabPlugins {
 		t.Fatalf("settings KeyForward #2 got %q, want %q", got, state.SettingsTabPlugins)
 	}
+	assertCleanShellReactivity(t, tt)
 }

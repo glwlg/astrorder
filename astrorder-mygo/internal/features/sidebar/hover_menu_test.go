@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -17,6 +18,7 @@ import (
 // outer.Hovered(), the pointer moves away toward menu items, and live store
 // updates trigger re-renders.
 func TestHoverRevealedMoreMenuStaysOpenAfterPointerLeavesRow(t *testing.T) {
+	ui.TakeTurn(t)
 	fixedNow := time.Date(2026, 12, 30, 11, 35, 0, 0, time.UTC)
 
 	st := state.NewStore()
@@ -53,20 +55,22 @@ func TestHoverRevealedMoreMenuStaysOpenAfterPointerLeavesRow(t *testing.T) {
 
 	sb := NewSidebar(st, nil, Callbacks{})
 
-	tt := ui.NewTesterWith(func(c *ui.Context) {
-		pal := theme.For(false)
-		c.SetTheme(theme.UITheme(false))
-		ui.Row(c).Fill().Background(pal.CanvasBg).Children(func() {
-			sb.View(c)
+	tt := ui.NewTesterWith(func() {
+		c := ui.Current()
+		st.BindUIContext(c)
+		theme.BindWindowTheme(c, st.DarkSig())
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.ColorCanvasBg)).Children(func() {
+			sb.View()
 		})
 	}, 960, 820, ui.TesterOptions{Now: fixedNow})
+	t.Cleanup(tt.Close)
 
 	// 1. Session row hover -> click "⋮" -> move pointer away + live store updates -> menu must stay open.
 	rowRect, ok := tt.Find("参考Go项目优化思路")
 	if !ok {
 		t.Fatalf("session row not found; texts=%v", tt.Texts())
 	}
-	tt.Move(rowRect.X+rowRect.W/2, rowRect.Y+rowRect.H/2)
+	tt.MoveTo(ui.Point{X: rowRect.X + rowRect.W/2, Y: rowRect.Y + rowRect.H/2})
 	tt.Frame()
 
 	if err := tt.Click("会话操作 参考Go项目优化思路"); err != nil {
@@ -77,7 +81,7 @@ func TestHoverRevealedMoreMenuStaysOpenAfterPointerLeavesRow(t *testing.T) {
 	}
 
 	// Simulate user moving pointer off the row toward the menu AND live frames arriving from a running session.
-	tt.Move(rowRect.X+rowRect.W/2, rowRect.Y-40)
+	tt.MoveTo(ui.Point{X: rowRect.X + rowRect.W/2, Y: rowRect.Y - 40})
 	tt.Advance(250 * time.Millisecond)
 	st.Update(func(s *state.State) {
 		// Trigger a store version bump like a streaming update on the running session.
@@ -86,7 +90,7 @@ func TestHoverRevealedMoreMenuStaysOpenAfterPointerLeavesRow(t *testing.T) {
 		s.Sessions[api.ScopeKey("ag-ag", "s-run-1")] = sess
 	})
 	tt.Frame()
-	tt.Move(10, 10)
+	tt.MoveTo(ui.Point{X: 10, Y: 10})
 	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
 
@@ -113,7 +117,7 @@ func TestHoverRevealedMoreMenuStaysOpenAfterPointerLeavesRow(t *testing.T) {
 	if !ok {
 		t.Fatalf("project header not found; texts=%v", tt.Texts())
 	}
-	tt.Move(projRect.X+projRect.W/2, projRect.Y+projRect.H/2)
+	tt.MoveTo(ui.Point{X: projRect.X + projRect.W/2, Y: projRect.Y + projRect.H/2})
 	tt.Frame()
 
 	if err := tt.Click("项目操作 Funcun"); err != nil {
@@ -124,7 +128,7 @@ func TestHoverRevealedMoreMenuStaysOpenAfterPointerLeavesRow(t *testing.T) {
 	}
 
 	// Move pointer completely off the project header and pump extra frames.
-	tt.Move(10, 10)
+	tt.MoveTo(ui.Point{X: 10, Y: 10})
 	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
 
@@ -141,5 +145,14 @@ func TestHoverRevealedMoreMenuStaysOpenAfterPointerLeavesRow(t *testing.T) {
 	}
 	if sb.openProjMenuKey != "" {
 		t.Fatalf("expected openProjMenuKey cleared after close, got %q", sb.openProjMenuKey)
+	}
+	if got := tt.Untracked(); len(got) > 0 {
+		t.Fatalf("unexpected untracked signal reads (%d): %v", len(got), got)
+	}
+	if got := tt.OwnedWrites(); len(got) > 0 {
+		t.Fatalf("unexpected owned signal writes (%d): %v", len(got), got)
+	}
+	if got := tt.StaticEffects(); len(got) > 0 {
+		t.Fatalf("unexpected static effects (%d): %v", len(got), got)
 	}
 }

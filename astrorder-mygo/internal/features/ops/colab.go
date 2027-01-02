@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -23,11 +24,17 @@ type colabState struct {
 	jobTab   string // "active" | "completed" | "stopped"
 	liveLog  []string
 
+	// Confirmation guards for dangerous GPU release / cancel operations
+	confirmUnassignEndpoint string
+	confirmUnassignAll      bool
+	confirmCancelJobID      string
+	clearCreatePending      bool
+
 	// UI-thread form buffers (matching NewJobDrawer.tsx)
 	showCreate        bool
 	newTitleBuf       string
 	newMode           string // "script" | "agent_managed" | "interactive"
-	newTemplate       string // "video_gen" | "lora_finetune" | "custom_script"
+	newTemplate       string // "minimax_h3" | "small_model" | "custom"
 	newGPUPriority    []string
 	newGPUPriorityBuf string
 	newScriptBuf      string
@@ -66,7 +73,7 @@ type colabTemplateSpec struct {
 
 var colabPresets = []colabTemplateSpec{
 	{
-		ID:       "video_gen",
+		ID:       "minimax_h3",
 		Title:    "MiniMax / 视频生成",
 		Desc:     "优先 G4/H100/A100，高显存批量渲染并回写 Drive",
 		Mode:     "script",
@@ -77,7 +84,7 @@ var colabPresets = []colabTemplateSpec{
 		Script:   "python generate_video.py --fp16 --out /content/drive/MyDrive/outputs",
 	},
 	{
-		ID:       "lora_finetune",
+		ID:       "small_model",
 		Title:    "小模型推理 / LoRA 微调",
 		Desc:     "优先 A100/L4，挂载 Drive 权重缓存加速训练",
 		Mode:     "script",
@@ -88,7 +95,7 @@ var colabPresets = []colabTemplateSpec{
 		Script:   "accelerate launch train_lora.py --epochs 3 --save_dir /content/drive/MyDrive/ckpts",
 	},
 	{
-		ID:       "custom_script",
+		ID:       "custom",
 		Title:    "自定义 Python / Notebook",
 		Desc:     "自由指定 GPU 降级队列与任意执行命令",
 		Mode:     "agent_managed",
@@ -110,7 +117,7 @@ func (p *Page) appendColabLogLocked(line string) {
 	}
 }
 
-func (p *Page) loadColab(refresh bool, svc ui.Services) {
+func (p *Page) loadColab(refresh bool) {
 	if p.client == nil {
 		return
 	}
@@ -118,7 +125,7 @@ func (p *Page) loadColab(refresh bool, svc ui.Services) {
 	p.colab.loading = true
 	p.colab.err = ""
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func() {
 		ctx, cancel := opsCtx()
@@ -144,11 +151,11 @@ func (p *Page) loadColab(refresh bool, svc ui.Services) {
 			}
 		}
 		p.mu.Unlock()
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
-func (p *Page) refreshColab(svc ui.Services) {
+func (p *Page) refreshColab() {
 	if p.client == nil {
 		return
 	}
@@ -156,7 +163,7 @@ func (p *Page) refreshColab(svc ui.Services) {
 	p.colab.loading = true
 	p.colab.err = ""
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func() {
 		ctx, cancel := opsCtx()
@@ -177,11 +184,11 @@ func (p *Page) refreshColab(svc ui.Services) {
 		if err == nil {
 			p.pushToast("已刷新 Colab 状态", state.ToastSuccess)
 		}
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
-func (p *Page) probeColabRuntime(endpoint string, svc ui.Services) {
+func (p *Page) probeColabRuntime(endpoint string) {
 	if p.client == nil || endpoint == "" {
 		return
 	}
@@ -189,7 +196,7 @@ func (p *Page) probeColabRuntime(endpoint string, svc ui.Services) {
 	p.colab.probing = true
 	p.colab.err = ""
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func() {
 		ctx, cancel := opsCtx()
@@ -213,11 +220,11 @@ func (p *Page) probeColabRuntime(endpoint string, svc ui.Services) {
 			p.appendColabLogLocked("[probe] " + msg)
 		}
 		p.mu.Unlock()
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
-func (p *Page) unassignColabRuntime(endpoint string, svc ui.Services) {
+func (p *Page) unassignColabRuntime(endpoint string) {
 	if p.client == nil || endpoint == "" {
 		return
 	}
@@ -225,7 +232,7 @@ func (p *Page) unassignColabRuntime(endpoint string, svc ui.Services) {
 	p.colab.busy = true
 	p.colab.err = ""
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func() {
 		ctx, cancel := opsCtx()
@@ -251,11 +258,11 @@ func (p *Page) unassignColabRuntime(endpoint string, svc ui.Services) {
 		if err == nil {
 			p.pushToast("已释放 GPU 运行时", state.ToastSuccess)
 		}
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
-func (p *Page) unassignAllColabRuntimes(svc ui.Services) {
+func (p *Page) unassignAllColabRuntimes() {
 	if p.client == nil {
 		return
 	}
@@ -263,7 +270,7 @@ func (p *Page) unassignAllColabRuntimes(svc ui.Services) {
 	p.colab.busy = true
 	p.colab.err = ""
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func() {
 		ctx, cancel := opsCtx()
@@ -283,11 +290,11 @@ func (p *Page) unassignAllColabRuntimes(svc ui.Services) {
 		if err == nil {
 			p.pushToast("已释放全部 GPU 运行时", state.ToastSuccess)
 		}
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
-func (p *Page) createColabJob(payload map[string]any, svc ui.Services) {
+func (p *Page) createColabJob(payload map[string]any) {
 	if p.client == nil {
 		return
 	}
@@ -295,7 +302,7 @@ func (p *Page) createColabJob(payload map[string]any, svc ui.Services) {
 	p.colab.busy = true
 	p.colab.err = ""
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func() {
 		ctx, cancel := opsCtx()
@@ -308,6 +315,8 @@ func (p *Page) createColabJob(payload map[string]any, svc ui.Services) {
 		} else {
 			p.colab.overview.Jobs = append([]api.ColabComputeJob{job}, p.colab.overview.Jobs...)
 			p.colab.jobTab = "active"
+			p.colab.clearCreatePending = true
+			p.colab.showCreate = false
 			p.colab.status = "已提交 Colab 任务：" + nonEmpty(job.Title, job.ID)
 			p.appendColabLogLocked(fmt.Sprintf("[job:%s] 入队成功 (%s · %s)", job.ID, nonEmpty(job.Title, job.ID), nonEmpty(job.State, "queued")))
 		}
@@ -315,11 +324,11 @@ func (p *Page) createColabJob(payload map[string]any, svc ui.Services) {
 		if err == nil {
 			p.pushToast("Colab 算力任务已入队", state.ToastSuccess)
 		}
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
-func (p *Page) cancelColabJob(jobID string, svc ui.Services) {
+func (p *Page) cancelColabJob(jobID string) {
 	if p.client == nil || jobID == "" {
 		return
 	}
@@ -327,7 +336,7 @@ func (p *Page) cancelColabJob(jobID string, svc ui.Services) {
 	p.colab.busy = true
 	p.colab.err = ""
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func() {
 		ctx, cancel := opsCtx()
@@ -356,12 +365,12 @@ func (p *Page) cancelColabJob(jobID string, svc ui.Services) {
 		if err == nil {
 			p.pushToast("已取消 Colab 任务", state.ToastInfo)
 		}
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
-func (p *Page) renderColab(c *ui.Context, pal theme.Palette, svc ui.Services) {
-	p.mu.RLock()
+func (p *Page) renderColab(pal theme.Palette) {
+	p.mu.Lock()
 	loading := p.colab.loading
 	probing := p.colab.probing
 	busy := p.colab.busy
@@ -373,9 +382,20 @@ func (p *Page) renderColab(c *ui.Context, pal theme.Palette, svc ui.Services) {
 	ov.Catalog = append([]map[string]any(nil), p.colab.overview.Catalog...)
 	jobTab := nonEmpty(p.colab.jobTab, "active")
 	liveLog := append([]string(nil), p.colab.liveLog...)
-	p.mu.RUnlock()
+	confirmEndpoint := p.colab.confirmUnassignEndpoint
+	confirmAll := p.colab.confirmUnassignAll
+	confirmCancelID := p.colab.confirmCancelJobID
+	showCreate := p.colab.showCreate
+	clearCreate := p.colab.clearCreatePending
+	p.colab.clearCreatePending = false
+	p.mu.Unlock()
 
-	compact := p.isCompact(c)
+	if clearCreate {
+		p.colab.newTitleBuf = ""
+		p.colab.newScriptBuf = ""
+	}
+
+	compact := p.isCompact()
 
 	// 1:1 Standalone Header (ColabDashboardPage.tsx)
 	if !compact && !p.inUnifiedView {
@@ -387,34 +407,37 @@ func (p *Page) renderColab(c *ui.Context, pal theme.Palette, svc ui.Services) {
 			acctBg, acctFg = pal.EmeraldSoft, pal.Emerald
 		}
 		opsPageHeroHeader(
-			c, pal, "clb-hero-header", "compute", "lightning",
+			pal, "clb-hero-header", "compute", "lightning",
 			"Colab 算力台",
 			"云端 GPU 智能抢卡队列、Compute Units 实时预算护栏与防断连自动释放",
 			func() {
-				opsPill(c, pal, tierLabel, pal.OrangeSoft, pal.Orange)
-				ui.Row(c).Padding(2, 8).Gap(5).Radius(99).Background(acctBg).AlignItems(ui.Center).Shrink(0).Children(func() {
-					theme.StatusDot(c, acctFg, 6)
-					ui.Text(c, acctLabel).Font("monospace").FontSize(10.5).Bold().TextColor(acctFg).SingleLine()
+				opsPill(pal, tierLabel, pal.OrangeSoft, pal.Orange)
+				ui.Row().Style(style.Padding(2, 8), style.Gap(5), style.Radius(99), style.Background(acctBg), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+					theme.StatusDot(acctFg, 6)
+					ui.Text(acctLabel).Style(style.Font("monospace"), style.FontSize(10.5), style.FontWeight(style.Bold), style.TextColor(acctFg), style.SingleLine(true))
 				})
 			},
 			func() {
 				if loading {
-					theme.LiveSpinner(c, pal, 14)
+					theme.LiveSpinner(pal, 14)
 				}
-				refBtn := opsButton(c, pal, "clb-refresh-cloud", "refresh", "同步云端状态", false, loading)
-				if refBtn.Clicked() {
-					p.refreshColab(svc)
-				}
-				newBtn := opsButton(c, pal, "clb-new-job-toggle", "plus", "创建算力任务", !p.colab.showCreate, false)
-				if newBtn.Clicked() {
+				refBtn := opsButton(pal, "clb-refresh-cloud", "refresh", "同步云端状态", false, loading)
+				refBtn.OnClick(func() {
+					p.refreshColab()
+				})
+				newBtn := opsButton(pal, "clb-new-job-toggle", "plus", "创建算力任务", !showCreate, false)
+				newBtn.OnClick(func() {
+					p.mu.Lock()
 					p.colab.showCreate = !p.colab.showCreate
-				}
+					p.mu.Unlock()
+					p.bump()
+				})
 			},
 		)
 	}
 
-	opsErrorBanner(c, pal, errMsg, func() { p.refreshColab(svc) })
-	opsStatusBanner(c, pal, statusMsg)
+	opsErrorBanner(pal, errMsg, func() { p.refreshColab() })
+	opsStatusBanner(pal, statusMsg)
 
 	// Derive KPI values matching ColabDashboardPage.tsx
 	balanceStr := "—"
@@ -456,93 +479,141 @@ func (p *Page) renderColab(c *ui.Context, pal theme.Palette, svc ui.Services) {
 	}
 
 	// 4-Column KPI Strip
-	ui.Row(c).Key("clb-kpi-strip").WidthPercent(100).Wrap().Gap(10).Children(func() {
-		opsStatTileCompact(c, pal, "clb-kpi-cu", "剩余 Compute Units", balanceStr, hoursSub, pal.Orange, compact)
-		opsStatTileCompact(c, pal, "clb-kpi-rate", "当前消耗速率", rateStr, fmt.Sprintf("活跃运行时 %d · 进行中任务 %d", len(ov.Runtimes), activeJobs), pal.Blue, compact)
-		opsStatTileCompact(c, pal, "clb-kpi-queue", "智能抢卡队列", gpuChainLabel, eligibleSub, pal.Emerald, compact)
+	ui.Row().Key("clb-kpi-strip").Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(10)).Children(func() {
+		opsStatTileCompact(pal, "clb-kpi-cu", "剩余 Compute Units", balanceStr, hoursSub, pal.Orange, compact)
+		opsStatTileCompact(pal, "clb-kpi-rate", "当前消耗速率", rateStr, fmt.Sprintf("活跃运行时 %d · 进行中任务 %d", len(ov.Runtimes), activeJobs), pal.Blue, compact)
+		opsStatTileCompact(pal, "clb-kpi-queue", "智能抢卡队列", gpuChainLabel, eligibleSub, pal.Emerald, compact)
 		if !compact {
-			opsStatTileCompact(c, pal, "clb-kpi-drive", "Google Drive 模型缓存", driveVal, driveSub, pal.Violet, compact)
+			opsStatTileCompact(pal, "clb-kpi-drive", "Google Drive 模型缓存", driveVal, driveSub, pal.Violet, compact)
 		}
 	})
 
 	renderRuntimesCard := func() {
-		opsCardCompact(c, pal, "clb-runtimes-card", compact, func() {
-			opsSectionHeaderCompact(c, pal, "lightning", fmt.Sprintf("活跃 GPU 实例 (%d)", len(ov.Runtimes)), "支持实时 nvidia-smi 探活与一键释放停止 CU 计费", compact, func() {
-				opsPill(c, pal, "Auto-Guard", pal.EmeraldSoft, pal.Emerald)
+		opsCardCompact(pal, "clb-runtimes-card", compact, func() {
+			opsSectionHeaderCompact(pal, "lightning", fmt.Sprintf("活跃 GPU 实例 (%d)", len(ov.Runtimes)), "支持实时 nvidia-smi 探活与一键释放停止 CU 计费", compact, func() {
+				opsPill(pal, "Auto-Guard", pal.EmeraldSoft, pal.Emerald)
 				if compact || p.inUnifiedView {
-					refBtn := opsButton(c, pal, "clb-refresh-cloud", "refresh", "同步云端状态", false, loading)
-					if refBtn.Clicked() {
-						p.refreshColab(svc)
-					}
+					refBtn := opsButton(pal, "clb-refresh-cloud", "refresh", "同步云端状态", false, loading)
+					refBtn.OnClick(func() {
+						p.refreshColab()
+					})
 				}
 				if len(ov.Runtimes) > 0 {
-					allBtn := opsDangerButton(c, pal, "clb-unassign-all", "trash", "释放全部运行时", busy)
-					if allBtn.Clicked() {
-						p.unassignAllColabRuntimes(svc)
-					}
+					allBtn := opsDangerButton(pal, "clb-unassign-all", "trash", "释放全部运行时", busy)
+					allBtn.OnClick(func() {
+						p.mu.Lock()
+						p.colab.confirmUnassignAll = true
+						p.colab.confirmUnassignEndpoint = ""
+						p.mu.Unlock()
+						p.bump()
+					})
 				}
 			})
 
+			if confirmAll && len(ov.Runtimes) > 0 {
+				ui.Row().
+					Key("clb-unassign-all-confirm").
+					Style(style.Width(style.Percent(100)), style.Wrap(true), style.Radius(8), style.Background(pal.RedSoft), style.BorderWidth(1), style.BorderColor(pal.Red), style.Padding(8, 10), style.Gap(8), style.Align(style.Center)).
+					Children(func() {
+						opsIcon("alert-triangle", 13, pal.Red)
+						ui.Text(fmt.Sprintf("确认立即释放全部 %d 个活跃 GPU 运行时？未落盘训练状态将丢失。", len(ov.Runtimes))).Style(style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(pal.Red), style.Grow(1))
+						cBtn := opsButton(pal, "clb-unassign-all-cancel", "x", "取消", false, false)
+						cBtn.OnClick(func() {
+							p.mu.Lock()
+							p.colab.confirmUnassignAll = false
+							p.mu.Unlock()
+							p.bump()
+						})
+						okBtn := opsDangerButton(pal, "clb-unassign-all-ok", "trash", "确认释放全部", busy)
+						okBtn.OnClick(func() {
+							p.mu.Lock()
+							p.colab.confirmUnassignAll = false
+							p.mu.Unlock()
+							p.unassignAllColabRuntimes()
+						})
+					})
+			}
+
 			if len(ov.Runtimes) == 0 {
-				opsEmptyState(c, pal, "lightning", "当前无在线 GPU 实例", "零 CU 消耗待机中；创建算力任务后将按抢卡队列自动拉起实例")
+				opsEmptyState(pal, "lightning", "当前无在线 GPU 实例", "零 CU 消耗待机中；创建算力任务后将按抢卡队列自动拉起实例")
 				return
 			}
 
-			ui.Column(c).WidthPercent(100).Gap(9).Children(func() {
+			ui.Column().Style(style.Width(style.Percent(100)), style.Gap(9)).Children(func() {
 				for _, rt := range ov.Runtimes {
 					rt := rt
-					ui.Column(c).
+					ui.Column().
 						Key("clb-rt-"+rt.Endpoint).
-						WidthPercent(100).
-						MinWidth(0).
-						Radius(9).
-						Background(pal.CardActive).
-						Border(1, pal.Border).
-						Padding(11, 12).
-						Gap(8).
+						Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Radius(9), style.Background(pal.CardActive), style.BorderWidth(1), style.BorderColor(pal.Border), style.Padding(11, 12), style.Gap(8)).
 						Children(func() {
-							ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-								theme.StatusDot(c, pal.Emerald, 8)
-								ui.Text(c, nonEmpty(rt.Accelerator, rt.Name, rt.Endpoint)).FontSize(13).Bold().TextColor(pal.Ink)
+							ui.Row().Style(style.Width(style.Percent(100)), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+								theme.StatusDot(pal.Emerald, 8)
+								ui.Text(nonEmpty(rt.Accelerator, rt.Name, rt.Endpoint)).Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(pal.Ink))
 								if rt.MachineShape != "" {
-									opsPill(c, pal, rt.MachineShape, pal.BlueSoft, pal.Blue)
+									opsPill(pal, rt.MachineShape, pal.BlueSoft, pal.Blue)
 								}
 								if rt.ApproxCUPerHour > 0 {
-									opsPill(c, pal, fmt.Sprintf("~%.2f CU/h", rt.ApproxCUPerHour), pal.OrangeSoft, pal.Orange)
+									opsPill(pal, fmt.Sprintf("~%.2f CU/h", rt.ApproxCUPerHour), pal.OrangeSoft, pal.Orange)
 								}
 								if rt.DriveMounted {
-									opsPill(c, pal, "Drive 已挂载", pal.WellBg, pal.Muted)
+									opsPill(pal, "Drive 已挂载", pal.WellBg, pal.Muted)
 								}
 								if rt.RelayProtected {
-									opsPill(c, pal, "防断连保护", pal.EmeraldSoft, pal.Emerald)
+									opsPill(pal, "防断连保护", pal.EmeraldSoft, pal.Emerald)
 								}
 							})
 
-							ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-								ui.Text(c, "Endpoint: "+rt.Endpoint).Font("monospace").FontSize(11).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+							ui.Row().Style(style.Width(style.Percent(100)), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+								ui.Text("Endpoint: "+rt.Endpoint).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 								if rt.BoundJobTitle != "" {
-									opsPill(c, pal, "绑定任务: "+rt.BoundJobTitle, pal.WellBg, pal.Ink)
+									opsPill(pal, "绑定任务: "+rt.BoundJobTitle, pal.WellBg, pal.Ink)
 								}
 								if !compact {
-									ui.Box(c).Grow(1)
+									ui.Box().Style(style.Grow(1))
 								}
-								ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-									probeBtn := opsButton(c, pal, "clb-probe-"+rt.Endpoint, "activity", "探活 GPU", false, probing)
-									if probeBtn.Clicked() {
-										p.probeColabRuntime(rt.Endpoint, svc)
-									}
+								ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+									probeBtn := opsButton(pal, "clb-probe-"+rt.Endpoint, "activity", "探活 GPU", false, probing)
+									probeBtn.OnClick(func() {
+										p.probeColabRuntime(rt.Endpoint)
+									})
 									if rt.ColabWebURL != "" && p.cb.OnOpenWebViewer != nil {
-										webBtn := opsButton(c, pal, "clb-web-"+rt.Endpoint, "external-link", "打开 Colab", false, false)
-										if webBtn.Clicked() {
+										webBtn := opsButton(pal, "clb-web-"+rt.Endpoint, "external-link", "打开 Colab", false, false)
+										webBtn.OnClick(func() {
 											p.openWebViewer("Colab Runtime · "+rt.Accelerator, rt.ColabWebURL)
-										}
+										})
 									}
-									relBtn := opsDangerButton(c, pal, "clb-rel-"+rt.Endpoint, "x", "释放运行时", busy)
-									if relBtn.Clicked() {
-										p.unassignColabRuntime(rt.Endpoint, svc)
-									}
+									relBtn := opsDangerButton(pal, "clb-rel-"+rt.Endpoint, "x", "释放运行时", busy)
+									relBtn.OnClick(func() {
+										p.mu.Lock()
+										p.colab.confirmUnassignEndpoint = rt.Endpoint
+										p.colab.confirmUnassignAll = false
+										p.mu.Unlock()
+										p.bump()
+									})
 								})
 							})
+							if confirmEndpoint == rt.Endpoint {
+								ui.Row().
+									Key("clb-rel-confirm-"+rt.Endpoint).
+									Style(style.Width(style.Percent(100)), style.Wrap(true), style.Radius(7), style.Background(pal.RedSoft), style.BorderWidth(1), style.BorderColor(pal.Red), style.Padding(7, 10), style.Gap(8), style.Align(style.Center)).
+									Children(func() {
+										ui.Text("确认释放 GPU 实例 "+nonEmpty(rt.Accelerator, rt.Endpoint)+" 并终止当前算力会话？").Style(style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(pal.Red), style.Grow(1))
+										cBtn := opsButton(pal, "clb-rel-cancel-"+rt.Endpoint, "x", "取消", false, false)
+										cBtn.OnClick(func() {
+											p.mu.Lock()
+											p.colab.confirmUnassignEndpoint = ""
+											p.mu.Unlock()
+											p.bump()
+										})
+										okBtn := opsDangerButton(pal, "clb-rel-ok-"+rt.Endpoint, "x", "确认释放运行时", busy)
+										okBtn.OnClick(func() {
+											p.mu.Lock()
+											p.colab.confirmUnassignEndpoint = ""
+											p.mu.Unlock()
+											p.unassignColabRuntime(rt.Endpoint)
+										})
+									})
+							}
 
 							if rt.Telemetry != nil {
 								tel := rt.Telemetry
@@ -550,20 +621,20 @@ func (p *Page) renderColab(c *ui.Context, pal theme.Palette, svc ui.Services) {
 								if compact {
 									telMinW = 140
 								}
-								ui.Row(c).WidthPercent(100).Wrap().Gap(10).Children(func() {
-									ui.Column(c).Grow(1).MinWidth(telMinW).Gap(4).Children(func() {
-										ui.Row(c).WidthPercent(100).MinWidth(0).Gap(4).Children(func() {
-											ui.Text(c, nonEmpty(tel.GPUName, "显存 VRAM")).Font("monospace").FontSize(10.5).TextColor(pal.Ink).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-											ui.Text(c, fmt.Sprintf("%.0f/%.0fMB (%.0f%%)", tel.VRAMUsedMB, tel.VRAMTotalMB, tel.VRAMPercent)).Font("monospace").FontSize(10.5).TextColor(pal.Muted).Shrink(0)
+								ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(10)).Children(func() {
+									ui.Column().Style(style.Grow(1), style.MinWidth(telMinW), style.Gap(4)).Children(func() {
+										ui.Row().Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Gap(4)).Children(func() {
+											ui.Text(nonEmpty(tel.GPUName, "显存 VRAM")).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+											ui.Textf("%.0f/%.0fMB (%.0f%%)", tel.VRAMUsedMB, tel.VRAMTotalMB, tel.VRAMPercent).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Muted), style.NoShrink(true))
 										})
-										opsProgressBar(c, pal, tel.VRAMPercent, pal.Blue)
+										opsProgressBar(pal, tel.VRAMPercent, pal.Blue)
 									})
-									ui.Column(c).Grow(1).MinWidth(telMinW).Gap(4).Children(func() {
-										ui.Row(c).WidthPercent(100).MinWidth(0).Gap(4).Children(func() {
-											ui.Text(c, "GPU 利用率").Font("monospace").FontSize(10.5).TextColor(pal.Ink).Grow(1).MinWidth(0).SingleLine()
-											ui.Text(c, fmt.Sprintf("%.0f%%", tel.GPUUtilPct)).Font("monospace").FontSize(10.5).Bold().TextColor(pal.Orange).Shrink(0)
+									ui.Column().Style(style.Grow(1), style.MinWidth(telMinW), style.Gap(4)).Children(func() {
+										ui.Row().Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Gap(4)).Children(func() {
+											ui.Text("GPU 利用率").Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+											ui.Textf("%.0f%%", tel.GPUUtilPct).Style(style.Font("monospace"), style.FontSize(10.5), style.FontWeight(style.Bold), style.TextColor(pal.Orange), style.NoShrink(true))
 										})
-										opsProgressBar(c, pal, tel.GPUUtilPct, pal.Orange)
+										opsProgressBar(pal, tel.GPUUtilPct, pal.Orange)
 									})
 								})
 							}
@@ -574,9 +645,9 @@ func (p *Page) renderColab(c *ui.Context, pal theme.Palette, svc ui.Services) {
 	}
 
 	renderJobsCard := func() {
-		opsCardCompact(c, pal, "clb-jobs-card", compact, func() {
-			opsSectionHeaderCompact(c, pal, "tasks", "抢卡队列与历史任务", fmt.Sprintf("共 %d 个任务", len(ov.Jobs)), compact, func() {
-				opsSegmentedWell(c, pal, "clb-job-tabs", func() {
+		opsCardCompact(pal, "clb-jobs-card", compact, func() {
+			opsSectionHeaderCompact(pal, "tasks", "抢卡队列与历史任务", fmt.Sprintf("共 %d 个任务", len(ov.Jobs)), compact, func() {
+				opsSegmentedWell(pal, "clb-job-tabs", func() {
 					for _, jt := range []struct {
 						id    string
 						label string
@@ -586,25 +657,29 @@ func (p *Page) renderColab(c *ui.Context, pal theme.Palette, svc ui.Services) {
 						{"stopped", fmt.Sprintf("已拦截 (%d)", stoppedJobs)},
 					} {
 						jt := jt
-						seg := opsSegItem(c, pal, "clb-jtab-"+jt.id, jt.label, jobTab == jt.id)
-						if seg.Clicked() {
+						seg := opsSegItem(pal, "clb-jtab-"+jt.id, jt.label, jobTab == jt.id)
+						seg.OnClick(func() {
 							p.mu.Lock()
 							p.colab.jobTab = jt.id
 							p.mu.Unlock()
-						}
+							p.bump()
+						})
 					}
 				})
 				if compact || p.inUnifiedView {
-					toggle := opsButton(c, pal, "clb-new-job-toggle", "plus", "创建算力任务", !p.colab.showCreate, false)
-					if toggle.Clicked() {
+					toggle := opsButton(pal, "clb-new-job-toggle", "plus", "创建算力任务", !showCreate, false)
+					toggle.OnClick(func() {
+						p.mu.Lock()
 						p.colab.showCreate = !p.colab.showCreate
-					}
+						p.mu.Unlock()
+						p.bump()
+					})
 				}
 			})
 
 			// Inline NewJobDrawer matching plugins/official/colab-compute/src/NewJobDrawer.tsx
-			if p.colab.showCreate {
-				p.renderColabNewJobDrawer(c, pal, svc, busy, compact)
+			if showCreate {
+				p.renderColabNewJobDrawer(pal, busy, compact)
 			}
 
 			filtered := make([]api.ColabComputeJob, 0, len(ov.Jobs))
@@ -615,55 +690,74 @@ func (p *Page) renderColab(c *ui.Context, pal theme.Palette, svc ui.Services) {
 			}
 			// If current tab is empty but jobs exist on other tabs, show helpful hint
 			if len(filtered) == 0 {
-				opsEmptyState(c, pal, "tasks", "当前分组暂无算力任务", "点击「创建算力任务」提交 GPU 排队脚本或切换上方任务状态标签")
+				opsEmptyState(pal, "tasks", "当前分组暂无算力任务", "点击「创建算力任务」提交 GPU 排队脚本或切换上方任务状态标签")
 				return
 			}
 
-			ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
+			ui.Column().Style(style.Width(style.Percent(100)), style.Gap(8)).Children(func() {
 				for _, job := range filtered {
 					job := job
 					cancellable := classifyColabJob(job.State) == "active"
-					ui.Column(c).
+					ui.Column().
 						Key("clb-job-"+job.ID).
-						WidthPercent(100).
-						MinWidth(0).
-						Radius(8).
-						Background(pal.CardActive).
-						Border(1, pal.Border).
-						Padding(10, 12).
-						Gap(6).
+						Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Radius(8), style.Background(pal.CardActive), style.BorderWidth(1), style.BorderColor(pal.Border), style.Padding(10, 12), style.Gap(6)).
 						Children(func() {
-							ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-								ui.Text(c, nonEmpty(job.Title, job.ID)).FontSize(12.5).Bold().TextColor(pal.Ink).Grow(1).MinWidth(100).SingleLine().Ellipsis("…")
-								opsStatusBadge(c, pal, nonEmpty(job.State, "queued"))
+							ui.Row().Style(style.Width(style.Percent(100)), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+								ui.Text(nonEmpty(job.Title, job.ID)).Style(style.FontSize(12.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(100), style.SingleLine(true), style.Ellipsis("…"))
+								opsStatusBadge(pal, nonEmpty(job.State, "queued"))
 								if job.AssignedGPU != "" {
-									opsPill(c, pal, job.AssignedGPU, pal.OrangeSoft, pal.Orange)
+									opsPill(pal, job.AssignedGPU, pal.OrangeSoft, pal.Orange)
 								}
 								if job.Mode != "" {
-									opsPill(c, pal, colabModeLabel(job.Mode), pal.WellBg, pal.Muted)
+									opsPill(pal, colabModeLabel(job.Mode), pal.WellBg, pal.Muted)
 								}
 								if job.EstimatedCU > 0 {
-									opsPill(c, pal, fmt.Sprintf("~%.1f CU", job.EstimatedCU), pal.BlueSoft, pal.Blue)
+									opsPill(pal, fmt.Sprintf("~%.1f CU", job.EstimatedCU), pal.BlueSoft, pal.Blue)
 								}
 								if cancellable {
-									cBtn := opsDangerButton(c, pal, "clb-cancel-"+job.ID, "stop", "取消任务", busy)
-									if cBtn.Clicked() {
-										p.cancelColabJob(job.ID, svc)
-									}
+									cBtn := opsDangerButton(pal, "clb-cancel-"+job.ID, "stop", "取消任务", busy)
+									cBtn.OnClick(func() {
+										p.mu.Lock()
+										p.colab.confirmCancelJobID = job.ID
+										p.mu.Unlock()
+										p.bump()
+									})
 								}
 							})
+							if confirmCancelID == job.ID && cancellable {
+								ui.Row().
+									Key("clb-cancel-confirm-"+job.ID).
+									Style(style.Width(style.Percent(100)), style.Wrap(true), style.Radius(7), style.Background(pal.RedSoft), style.BorderWidth(1), style.BorderColor(pal.Red), style.Padding(7, 10), style.Gap(8), style.Align(style.Center)).
+									Children(func() {
+										ui.Text("确认中止任务「"+nonEmpty(job.Title, job.ID)+"」并释放其绑定 GPU？").Style(style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(pal.Red), style.Grow(1))
+										noBtn := opsButton(pal, "clb-cancel-no-"+job.ID, "x", "暂不取消", false, false)
+										noBtn.OnClick(func() {
+											p.mu.Lock()
+											p.colab.confirmCancelJobID = ""
+											p.mu.Unlock()
+											p.bump()
+										})
+										okBtn := opsDangerButton(pal, "clb-cancel-ok-"+job.ID, "stop", "确认取消任务", busy)
+										okBtn.OnClick(func() {
+											p.mu.Lock()
+											p.colab.confirmCancelJobID = ""
+											p.mu.Unlock()
+											p.cancelColabJob(job.ID)
+										})
+									})
+							}
 							if len(job.GPUPriority) > 0 {
-								ui.Text(c, "抢卡链: "+strings.Join(job.GPUPriority, " → ")).Font("monospace").FontSize(10.5).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+								ui.Text("抢卡链: "+strings.Join(job.GPUPriority, " → ")).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 							}
 							if job.ProgressPct > 0 || job.StageLabel != "" {
-								ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
-									ui.Text(c, nonEmpty(job.StageLabel, "执行中")).FontSize(11).TextColor(pal.Muted).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-									ui.Text(c, fmt.Sprintf("%d%%", job.ProgressPct)).Font("monospace").FontSize(11).Bold().TextColor(pal.Ink).Shrink(0)
+								ui.Row().Style(style.Width(style.Percent(100)), style.Gap(8), style.Align(style.Center)).Children(func() {
+									ui.Text(nonEmpty(job.StageLabel, "执行中")).Style(style.FontSize(11), style.TextColor(pal.Muted), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+									ui.Textf("%d%%", job.ProgressPct).Style(style.Font("monospace"), style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.NoShrink(true))
 								})
-								opsProgressBar(c, pal, float64(job.ProgressPct), pal.Blue)
+								opsProgressBar(pal, float64(job.ProgressPct), pal.Blue)
 							}
 							if job.LastError != "" {
-								ui.Text(c, job.LastError).FontSize(11.5).TextColor(pal.Red).Wrap()
+								ui.Text(job.LastError).Style(style.FontSize(11.5), style.TextColor(pal.Red))
 							}
 						})
 				}
@@ -673,15 +767,15 @@ func (p *Page) renderColab(c *ui.Context, pal theme.Palette, svc ui.Services) {
 
 	renderCatalogCard := func() {
 		rows := buildColabCatalog(ov)
-		opsCardCompact(c, pal, "clb-catalog-card", compact, func() {
-			opsSectionHeaderCompact(c, pal, "layers", "GPU 卡池可用性与成本参考", "按账号订阅档位与实时余量动态评估", compact, nil)
-			ui.Column(c).WidthPercent(100).Gap(5).Children(func() {
+		opsCardCompact(pal, "clb-catalog-card", compact, func() {
+			opsSectionHeaderCompact(pal, "layers", "GPU 卡池可用性与成本参考", "按账号订阅档位与实时余量动态评估", compact, nil)
+			ui.Column().Style(style.Width(style.Percent(100)), style.Gap(5)).Children(func() {
 				// Header
-				ui.Row(c).WidthPercent(100).Padding(5, 8).Radius(6).Background(pal.WellBg).Gap(6).Children(func() {
-					ui.Text(c, "型号").FontSize(10.5).Bold().TextColor(pal.Muted).Width(62).Shrink(0)
-					ui.Text(c, "显存").FontSize(10.5).Bold().TextColor(pal.Muted).Width(66).Shrink(0)
-					ui.Text(c, "预估速率").FontSize(10.5).Bold().TextColor(pal.Muted).Grow(1).MinWidth(74)
-					ui.Text(c, "供需").FontSize(10.5).Bold().TextColor(pal.Muted).Width(68).Shrink(0)
+				ui.Row().Style(style.Width(style.Percent(100)), style.Padding(5, 8), style.Radius(6), style.Background(pal.WellBg), style.Gap(6)).Children(func() {
+					ui.Text("型号").Style(style.FontSize(10.5), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.Width(62), style.NoShrink(true))
+					ui.Text("显存").Style(style.FontSize(10.5), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.Width(66), style.NoShrink(true))
+					ui.Text("预估速率").Style(style.FontSize(10.5), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.Grow(1), style.MinWidth(74))
+					ui.Text("供需").Style(style.FontSize(10.5), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.Width(68), style.NoShrink(true))
 				})
 				for _, r := range rows {
 					r := r
@@ -691,24 +785,18 @@ func (p *Page) renderColab(c *ui.Context, pal theme.Palette, svc ui.Services) {
 					} else if r.Tone == "mid" {
 						scBg, scFg = pal.AmberSoft, pal.Amber
 					}
-					ui.Row(c).
+					ui.Row().
 						Key("clb-cat-"+r.GPU).
-						WidthPercent(100).
-						Padding(7, 8).
-						Radius(7).
-						Background(pal.CardActive).
-						Border(1, pal.Border).
-						Gap(6).
-						AlignItems(ui.Center).
+						Style(style.Width(style.Percent(100)), style.Padding(7, 8), style.Radius(7), style.Background(pal.CardActive), style.BorderWidth(1), style.BorderColor(pal.Border), style.Gap(6), style.Align(style.Center)).
 						Children(func() {
-							ui.Row(c).Width(62).Shrink(0).Gap(5).AlignItems(ui.Center).Children(func() {
-								theme.StatusDot(c, condColor(r.Eligible, pal.Emerald, pal.Subtle), 6)
-								ui.Text(c, r.GPU).Font("monospace").FontSize(12).Bold().TextColor(pal.Ink).SingleLine()
+							ui.Row().Style(style.Width(62), style.NoShrink(true), style.Gap(5), style.Align(style.Center)).Children(func() {
+								theme.StatusDot(condColor(r.Eligible, pal.Emerald, pal.Subtle), 6)
+								ui.Text(r.GPU).Style(style.Font("monospace"), style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.SingleLine(true))
 							})
-							ui.Text(c, r.VRAM).Font("monospace").FontSize(11).TextColor(pal.Muted).Width(66).Shrink(0).SingleLine()
-							ui.Text(c, r.CUHourly).Font("monospace").FontSize(11).TextColor(pal.Ink).Grow(1).MinWidth(74).SingleLine()
-							ui.Row(c).Width(68).Shrink(0).Justify(ui.End).Children(func() {
-								opsPill(c, pal, r.Scarcity, scBg, scFg)
+							ui.Text(r.VRAM).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted), style.Width(66), style.NoShrink(true), style.SingleLine(true))
+							ui.Text(r.CUHourly).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(74), style.SingleLine(true))
+							ui.Row().Style(style.Width(68), style.NoShrink(true), style.Justify(style.End)).Children(func() {
+								opsPill(pal, r.Scarcity, scBg, scFg)
 							})
 						})
 				}
@@ -717,18 +805,18 @@ func (p *Page) renderColab(c *ui.Context, pal theme.Palette, svc ui.Services) {
 	}
 
 	renderLiveLogCard := func() {
-		opsCardCompact(c, pal, "clb-livelog-card", compact, func() {
-			opsSectionHeaderCompact(c, pal, "terminal", "实时执行日志 & 任务遥测", "Colab 运行时探活与任务状态流水", compact, nil)
+		opsCardCompact(pal, "clb-livelog-card", compact, func() {
+			opsSectionHeaderCompact(pal, "terminal", "实时执行日志 & 任务遥测", "Colab 运行时探活与任务状态流水", compact, nil)
 			logText := strings.Join(liveLog, "\n")
 			if strings.TrimSpace(logText) == "" {
 				logText = "[colab] 等待云端运行时心跳或任务日志…"
 			}
-			opsDarkTerminal(c, pal, "clb-live-terminal", logText, condFloat(compact, 140, 210))
+			opsDarkTerminal(pal, "clb-live-terminal", logText, condFloat(compact, 140, 210))
 		})
 	}
 
 	if compact {
-		ui.Column(c).WidthPercent(100).MinWidth(0).Gap(10).Children(func() {
+		ui.Column().Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Gap(10)).Children(func() {
 			renderRuntimesCard()
 			renderJobsCard()
 			renderCatalogCard()
@@ -737,63 +825,53 @@ func (p *Page) renderColab(c *ui.Context, pal theme.Palette, svc ui.Services) {
 	}
 
 	// Authentic 62% / 38% Split Workbench matching ColabDashboardPage.tsx
-	ui.Row(c).WidthPercent(100).MinWidth(0).Wrap().Gap(14).AlignItems(ui.Start).Children(func() {
-		ui.Column(c).Grow(62).MinWidth(440).Gap(12).Children(func() {
+	ui.Row().Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Wrap(true), style.Gap(14), style.Align(style.Start)).Children(func() {
+		ui.Column().Style(style.Grow(62), style.MinWidth(440), style.Gap(12)).Children(func() {
 			renderRuntimesCard()
 			renderJobsCard()
 		})
-		ui.Column(c).Grow(38).MinWidth(300).Gap(12).Children(func() {
+		ui.Column().Style(style.Grow(38), style.MinWidth(300), style.Gap(12)).Children(func() {
 			renderCatalogCard()
 			renderLiveLogCard()
 		})
 	})
 }
 
-func (p *Page) renderColabNewJobDrawer(c *ui.Context, pal theme.Palette, svc ui.Services, busy, compact bool) {
+func (p *Page) renderColabNewJobDrawer(pal theme.Palette, busy, compact bool) {
 	inputMinW := float32(180)
 	if compact {
 		inputMinW = 140
 	}
-	ui.Column(c).
+	ui.Column().
 		Key("clb-create-job-form").
-		WidthPercent(100).
-		MinWidth(0).
-		Radius(9).
-		Background(pal.WellBg).
-		Border(1, pal.BorderStrong).
-		Padding(12, 14).
-		Gap(10).
+		Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Radius(9), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.BorderStrong), style.Padding(12, 14), style.Gap(10)).
 		Children(func() {
-			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
-				opsIcon(c, "rocket", 14, pal.Orange)
-				ui.Text(c, "新建 Colab GPU 算力任务").FontSize(13).Bold().TextColor(pal.Ink).Grow(1)
-				closeBtn := opsButton(c, pal, "clb-drawer-close", "x", "收起", false, false)
-				if closeBtn.Clicked() {
+			ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(8)).Children(func() {
+				opsIcon("rocket", 14, pal.Orange)
+				ui.Text("新建 Colab GPU 算力任务").Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.Grow(1))
+				closeBtn := opsButton(pal, "clb-drawer-close", "x", "收起", false, false)
+				closeBtn.OnClick(func() {
+					p.mu.Lock()
 					p.colab.showCreate = false
-				}
+					p.mu.Unlock()
+					p.bump()
+				})
 			})
 
 			// 3 Preset Template Cards matching NewJobDrawer.tsx
-			ui.Row(c).WidthPercent(100).Wrap().Gap(8).Children(func() {
+			ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(8)).Children(func() {
 				for _, tpl := range colabPresets {
 					tpl := tpl
 					selected := p.colab.newTemplate == tpl.ID
-					card := ui.Column(c).
+					card := ui.Column().
 						Key("clb-tpl-"+tpl.ID).
-						Grow(1).
-						MinWidth(160).
-						Radius(8).
-						Background(condColor(selected, pal.SelectedBg, pal.CardBg)).
-						Border(1, condColor(selected, pal.Orange, pal.Border)).
-						Padding(8, 10).
-						Gap(3).
-						Label(tpl.Title).
-						Cursor(ui.CursorPointer)
+						Style(style.Grow(1), style.MinWidth(160), style.Radius(8), style.Background(condColor(selected, pal.SelectedBg, pal.CardBg)), style.BorderWidth(1), style.BorderColor(condColor(selected, pal.Orange, pal.Border)), style.Padding(8, 10), style.Gap(3), style.Cursor(style.CursorPointer)).Label(tpl.Title)
+
 					card.Children(func() {
-						ui.Text(c, tpl.Title).FontSize(12).Bold().TextColor(condColor(selected, pal.Orange, pal.Ink)).SingleLine()
-						ui.Text(c, tpl.Desc).FontSize(10.5).TextColor(pal.Muted).Wrap()
+						ui.Text(tpl.Title).Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(condColor(selected, pal.Orange, pal.Ink)), style.SingleLine(true))
+						ui.Text(tpl.Desc).Style(style.FontSize(10.5), style.TextColor(pal.Muted))
 					})
-					if card.Clicked() {
+					card.OnClick(func() {
 						p.colab.newTemplate = tpl.ID
 						p.colab.newMode = tpl.Mode
 						p.colab.newGPUPriority = append([]string(nil), tpl.GPUs...)
@@ -804,71 +882,68 @@ func (p *Page) renderColabNewJobDrawer(c *ui.Context, pal theme.Palette, svc ui.
 							p.colab.newTitleBuf = tpl.DefTitle
 						}
 						p.colab.newScriptBuf = tpl.Script
-					}
+						p.bump()
+					})
 				}
 			})
 
 			// Title + Mode Selector
-			ui.Row(c).WidthPercent(100).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-				opsTextInput(c, pal, "clb-job-title", &p.colab.newTitleBuf, "任务标题（如 LoRA 微调 / 视频批量渲染）").Grow(1).MinWidth(inputMinW)
-				opsSegmentedWell(c, pal, "clb-mode-well", func() {
+			ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(8), style.Align(style.Center)).Children(func() {
+				opsTextInput(pal, "clb-job-title", &p.colab.newTitleBuf, "任务标题（如 LoRA 微调 / 视频批量渲染）").Style(style.Grow(1), style.MinWidth(inputMinW))
+				opsSegmentedWell(pal, "clb-mode-well", func() {
 					for _, m := range []struct{ id, label string }{
 						{"agent_managed", "Agent 托管"},
 						{"script", "脚本任务"},
 						{"interactive", "交互 Notebook"},
 					} {
 						m := m
-						seg := opsSegItem(c, pal, "clb-mode-"+m.id, m.label, p.colab.newMode == m.id)
-						if seg.Clicked() {
+						seg := opsSegItem(pal, "clb-mode-"+m.id, m.label, p.colab.newMode == m.id)
+						seg.OnClick(func() {
 							p.colab.newMode = m.id
-						}
+							p.bump()
+						})
 					}
 				})
 			})
 
 			// GPU Priority Chain Builder (G4 / H100 / A100 / L4 / T4) + High-RAM / Drive Toggles
-			ui.Row(c).WidthPercent(100).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "抢卡优先级:").FontSize(11.5).Bold().TextColor(pal.Muted).Shrink(0)
+			ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Text("抢卡优先级:").Style(style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.NoShrink(true))
 				for _, gpu := range []string{"G4", "H100", "A100", "L4", "T4"} {
 					gpu := gpu
 					included := containsString(p.colab.newGPUPriority, gpu)
-					chip := opsChipButton(c, pal, "clb-gpu-pick-"+gpu, gpu, included)
-					if chip.Clicked() {
+					chip := opsChipButton(pal, "clb-gpu-pick-"+gpu, gpu, included)
+					chip.OnClick(func() {
 						if included && len(p.colab.newGPUPriority) > 1 {
 							p.colab.newGPUPriority = removeString(p.colab.newGPUPriority, gpu)
 						} else if !included {
 							p.colab.newGPUPriority = append(p.colab.newGPUPriority, gpu)
 						}
 						p.colab.newGPUPriorityBuf = strings.Join(p.colab.newGPUPriority, ",")
-					}
+						p.bump()
+					})
 				}
-				hmChip := opsChipButton(c, pal, "clb-highmem", "大内存 High-RAM", p.colab.newHighMem)
-				if hmChip.Clicked() {
+				hmChip := opsChipButton(pal, "clb-highmem", "大内存 High-RAM", p.colab.newHighMem)
+				hmChip.OnClick(func() {
 					p.colab.newHighMem = !p.colab.newHighMem
-				}
-				drvChip := opsChipButton(c, pal, "clb-drive", "挂载 Google Drive", p.colab.newMountDrive)
-				if drvChip.Clicked() {
+					p.bump()
+				})
+				drvChip := opsChipButton(pal, "clb-drive", "挂载 Google Drive", p.colab.newMountDrive)
+				drvChip.OnClick(func() {
 					p.colab.newMountDrive = !p.colab.newMountDrive
-				}
+					p.bump()
+				})
 			})
 
-			ui.TextAreaBase(c.Key("clb-job-script"), &p.colab.newScriptBuf).
-				WidthPercent(100).
-				MinHeight(58).
-				MaxHeight(120).
-				Padding(7, 9).
-				Font("monospace").
-				FontSize(11.5).
-				TextColor(pal.Ink).
-				Placeholder("执行脚本或训练命令（例如 python train.py --epochs 3）").
-				PlaceholderColor(pal.Subtle).
-				Background(pal.CardBg).
-				Border(1, pal.Border).
-				Radius(6)
+			opsTextArea(
+				pal, "clb-job-script", &p.colab.newScriptBuf,
+				"执行脚本或训练命令（例如 python train.py --epochs 3）",
+				style.Width(style.Percent(100)), style.MinHeight(58), style.MaxHeight(120), style.Padding(7, 9), style.Font("monospace"), style.FontSize(11.5), style.TextColor(pal.Ink), style.PlaceholderColor(pal.Subtle), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Radius(6),
+			)
 
-			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
-				submitBtn := opsButton(c, pal, "clb-job-submit", "rocket", "提交算力任务", true, busy)
-				if submitBtn.Clicked() {
+			ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(8)).Children(func() {
+				submitBtn := opsButton(pal, "clb-job-submit", "rocket", "提交算力任务", true, busy)
+				submitBtn.OnClick(func() {
 					gpus := append([]string(nil), p.colab.newGPUPriority...)
 					if len(gpus) == 0 {
 						for _, part := range strings.Split(p.colab.newGPUPriorityBuf, ",") {
@@ -877,20 +952,18 @@ func (p *Page) renderColabNewJobDrawer(c *ui.Context, pal theme.Palette, svc ui.
 							}
 						}
 					}
-					p.createColabJob(map[string]any{
+					payload := map[string]any{
 						"title":        nonEmpty(strings.TrimSpace(p.colab.newTitleBuf), "Colab GPU Job"),
 						"mode":         nonEmpty(p.colab.newMode, "script"),
-						"template":     p.colab.newTemplate,
+						"template":     nonEmpty(p.colab.newTemplate, "custom"),
 						"gpu_priority": gpus,
 						"script":       strings.TrimSpace(p.colab.newScriptBuf),
 						"high_mem":     p.colab.newHighMem,
 						"mount_drive":  p.colab.newMountDrive,
-					}, svc)
-					p.colab.newTitleBuf = ""
-					p.colab.newScriptBuf = ""
-					p.colab.showCreate = false
-				}
-				ui.Text(c, "顺序: "+strings.Join(p.colab.newGPUPriority, " → ")).Font("monospace").FontSize(11).TextColor(pal.Muted)
+					}
+					p.createColabJob(payload)
+				})
+				ui.Text("顺序: "+strings.Join(p.colab.newGPUPriority, " → ")).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted))
 			})
 		})
 }
@@ -905,26 +978,54 @@ func buildColabCatalog(ov api.ColabOverview) []colabCatalogRow {
 	if len(ov.Catalog) > 0 {
 		out := make([]colabCatalogRow, 0, len(ov.Catalog))
 		for _, item := range ov.Catalog {
-			gpu := nonEmpty(mapString(item, "gpu", "accelerator", "name"), "GPU")
-			vram := nonEmpty(mapString(item, "vram", "memory"), "—")
-			cu := nonEmpty(mapString(item, "cu_hourly", "approx_cu_per_hour"), "—")
+			accID := nonEmpty(mapString(item, "id", "gpu", "accelerator"), "GPU")
+			gpu := nonEmpty(mapString(item, "id", "gpu", "accelerator", "label", "name"), "GPU")
+			vram := nonEmpty(mapString(item, "vram_label", "vram", "memory"), "—")
+			cu := nonEmpty(mapString(item, "approx_cu_per_hour", "cu_hourly"), "—")
 			if cu != "—" && !strings.Contains(cu, "CU") {
 				cu = "~" + cu + " CU/h"
 			}
-			sc := nonEmpty(mapString(item, "scarcity", "availability"), "可用")
+			scRaw := strings.ToLower(strings.TrimSpace(mapString(item, "scarcity", "availability")))
+			scLabel := nonEmpty(mapString(item, "scarcity_label"), mapString(item, "scarcity", "availability"), "可用")
 			tone := "low"
-			if strings.Contains(sc, "稀缺") || strings.Contains(sc, "紧缺") || strings.Contains(strings.ToLower(sc), "scarce") {
+			switch scRaw {
+			case "extreme", "high":
 				tone = "high"
-			} else if strings.Contains(sc, "抢手") || strings.Contains(strings.ToLower(sc), "medium") {
+				if scLabel == scRaw {
+					if scRaw == "extreme" {
+						scLabel = "极难抢"
+					} else {
+						scLabel = "紧俏"
+					}
+				}
+			case "medium", "mid":
 				tone = "mid"
+				if scLabel == scRaw {
+					scLabel = "较紧"
+				}
+			case "low":
+				tone = "low"
+				if scLabel == scRaw {
+					scLabel = "充裕"
+				}
+			default:
+				if strings.Contains(scLabel, "稀缺") || strings.Contains(scLabel, "紧缺") || strings.Contains(scLabel, "紧俏") || strings.Contains(scLabel, "极难抢") || strings.Contains(scRaw, "scarce") {
+					tone = "high"
+				} else if strings.Contains(scLabel, "抢手") || strings.Contains(scLabel, "较紧") {
+					tone = "mid"
+				}
+			}
+			eligible := len(eligibleSet) == 0 || eligibleSet[strings.ToUpper(accID)]
+			if rawElig, ok := item["eligible"].(bool); ok {
+				eligible = rawElig
 			}
 			out = append(out, colabCatalogRow{
 				GPU:      gpu,
 				VRAM:     vram,
 				CUHourly: cu,
-				Scarcity: sc,
+				Scarcity: scLabel,
 				Tone:     tone,
-				Eligible: len(eligibleSet) == 0 || eligibleSet[strings.ToUpper(gpu)],
+				Eligible: eligible,
 			})
 		}
 		return out

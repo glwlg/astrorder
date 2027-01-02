@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/features/sidecar"
@@ -582,7 +582,7 @@ func (v *View) getOrFetchInlineImageBitmap(ref inlineImageRef, snap viewSnapshot
 			v.imgFailed[r.CacheKey] = true
 		}
 		v.imgMu.Unlock()
-		v.invalidate()
+		v.streamRev.Notify()
 	}(ref, snap.Session.ID, snap.Session.ConnectionID)
 
 	return nil, true, false
@@ -677,7 +677,7 @@ func (v *View) openSidecarForPathAtLine(rawPath string, line, endLine int) {
 
 // renderInlineImageCards renders the 1:1 WebView horizontal wrapping gallery of inline image
 // preview cards beneath a message (matching Screenshot 2 & MarkdownContent.tsx).
-func (v *View) renderInlineImageCards(c *ui.Context, p theme.Palette, snap viewSnapshot, msgID string, refs []inlineImageRef) {
+func (v *View) renderInlineImageCards(p theme.Palette, snap viewSnapshot, msgID string, refs []inlineImageRef) {
 	if len(refs) == 0 {
 		return
 	}
@@ -712,140 +712,117 @@ func (v *View) renderInlineImageCards(c *ui.Context, p theme.Palette, snap viewS
 		return
 	}
 
-	stageBg := ui.Hex("#F5F6F8")
-	cardShadow := ui.RGBA(15, 23, 42, 0.06)
+	stageBg := style.Hex("#F5F6F8")
+	cardShadow := style.RGBA(15, 23, 42, 0.06)
 	if p.Dark {
-		stageBg = ui.Hex("#15171C")
-		cardShadow = ui.RGBA(0, 0, 0, 0.32)
+		stageBg = style.Hex("#15171C")
+		cardShadow = style.RGBA(0, 0, 0, 0.32)
 	}
 
-	ui.Row(c.Key("inline-img-gallery-"+msgID)).
-		WidthPercent(100).
-		Wrap().
-		Gap(10).
-		PaddingTop(4).
+	ui.Row().Key("inline-img-gallery-"+msgID).
+		Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(10), style.Padding(4, 0, 0, 0)).
 		Children(func() {
 			for idx, item := range cards {
 				idx := idx
 				item := item
 				ref := item.ref
 
-				card := ui.Column(c.Key(fmt.Sprintf("inline-img-card-%s-%d", msgID, idx))).
-					Width(260).
-					Radius(10).
-					Background(p.CardBg).
-					Border(1, p.Border).
-					Shadow(0, 1, 4, 0, cardShadow).
-					Clip().
-					Shrink(0)
-				if card.Hovered() {
-					card.Border(1, p.Blue.Alpha(0.55))
-				}
+				card := ui.Column().Key(fmt.Sprintf("inline-img-card-%s-%d", msgID, idx)).
+					Style(
+						style.Width(260),
+						style.Radius(10),
+						style.Background(p.CardBg),
+						style.BorderWidth(1),
+						style.BorderColor(p.Border),
+						style.Hover(style.BorderColor(p.Blue.Alpha(0.55))),
+						style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 4, Spread: 0, Color: cardShadow}),
+						style.Overflow(style.Clip),
+						style.NoShrink(true),
+					)
 
 				card.Children(func() {
 					// Top preview thumbnail stage (260x160 container -> 244x144 Contain inside padded neutral stage, 1:1 Screenshot 2).
-					thumb := ui.Box(c).
+					thumb := ui.Box().
 						Key(fmt.Sprintf("inline-img-thumb-%s-%d", msgID, idx)).
-						Size(260, 160).
-						Padding(8).
-						Background(stageBg).
-						Center().
-						Cursor(ui.CursorPointer).
+						Style(style.Width(260), style.Height(160), style.Padding(8), style.Background(stageBg), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).
 						Tooltip("点击放大查看：" + ref.Label).
 						Label("查看图片 " + ref.Filename)
 					thumb.Children(func() {
 						if item.bmp != nil {
-							ui.Image(c, item.bmp).Size(244, 144).Fit(ui.Contain).Radius(5)
+							ui.Image(item.bmp).Fit(ui.Contain).Style(style.Width(244), style.Height(144), style.Radius(5))
 						} else if item.loading {
-							ui.Column(c).Center().Gap(6).Children(func() {
-								theme.LiveSpinner(c, p, 18)
-								ui.Text(c, "加载预览…").FontSize(11).TextColor(p.Subtle).SingleLine()
+							ui.Column().Style(style.Align(style.Center), style.Justify(style.Center), style.Gap(6)).Children(func() {
+								theme.LiveSpinner(p, 18)
+								ui.Text("加载预览…").Style(style.FontSize(11), style.TextColor(p.Subtle), style.SingleLine(true))
 							})
 						} else {
-							svgIcon(c, "image", 24, p.Subtle)
+							svgIcon("image", 24, p.Subtle)
 						}
 					})
-					if thumb.Clicked() {
-						// Refresh cached bytes for all gallery items right before opening Lightbox.
-						for gi := range gallery {
-							if len(gallery[gi].Bytes) == 0 && gi < len(cards) {
-								gallery[gi].Bytes = v.cachedBytesFor(cards[gi].ref.CacheKey, cards[gi].ref.URL)
+					thumb.OnClick(func() {
+						openGallery := append([]state.LightboxImage(nil), gallery...)
+						for gi := range openGallery {
+							if len(openGallery[gi].Bytes) == 0 && gi < len(cards) {
+								openGallery[gi].Bytes = v.cachedBytesFor(cards[gi].ref.CacheKey, cards[gi].ref.URL)
 							}
 						}
 						if v.cb.OnOpenLightbox != nil || v.store != nil {
-							v.openLightbox(gallery, idx)
+							v.openLightbox(openGallery, idx)
 						} else if ref.FullPath != "" {
 							v.openSidecarFile(ref.FullPath)
 						}
-					}
+					})
 
 					// Bottom crisp footer bar: filename on left + download/open icon button on right.
-					ui.Row(c).
-						WidthPercent(100).
-						Height(34).
-						Padding(0, 8, 0, 10).
-						Gap(6).
-						AlignItems(ui.Center).
-						Background(p.CardBg).
-						BorderWidth(1, 0, 0, 0).
-						BorderColor(p.Border).
+					ui.Row().
+						Style(style.Width(style.Percent(100)), style.Height(34), style.Padding(0, 8, 0, 10), style.Gap(6), style.Align(style.Center), style.Background(p.CardBg), style.BorderColor(p.Border), style.BorderWidth(1, 0, 0, 0)).
 						Children(func() {
-							captionBtn := ui.Row(c).
-								Grow(1).
-								MinWidth(0).
-								Height(24).
-								AlignItems(ui.Center).
-								Cursor(ui.CursorPointer).
+							captionBtn := ui.Row().
+								Style(style.Grow(1), style.MinWidth(0), style.Height(24), style.Align(style.Center), style.Cursor(style.CursorPointer)).
 								Tooltip(ref.FullPath)
 							captionBtn.Children(func() {
-								ui.Text(c, ref.Label).
-									FontSize(11.5).
-									FontWeight(500).
-									TextColor(p.Ink).
-									SingleLine().
-									Ellipsis("…").
-									Grow(1).
-									MinWidth(0)
+								ui.Text(ref.Label).
+									Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 							})
-							if captionBtn.Clicked() {
+							captionBtn.OnClick(func() {
 								if ref.FullPath != "" {
 									v.openSidecarFile(ref.FullPath)
 								} else {
 									v.openLightbox(gallery, idx)
 								}
-							}
-
-							dlBtn := ui.Box(c).
-								Key(fmt.Sprintf("inline-img-dl-%s-%d", msgID, idx)).
-								Size(24, 24).
-								Radius(6).
-								Center().
-								Cursor(ui.CursorPointer).
-								Tooltip("下载 / 打开 " + ref.Filename).
-								Label("下载 " + ref.Filename).
-								Shrink(0)
-							if dlBtn.Hovered() {
-								dlBtn.Background(p.BlueSoft)
-							}
-							dlBtn.Children(func() {
-								icCol := p.Muted
-								if dlBtn.Hovered() {
-									icCol = p.Blue
-								}
-								svgIcon(c, "download", 13.5, icCol)
 							})
-							if dlBtn.Clicked() {
+
+							dlBtn := ui.Box().
+								Key(fmt.Sprintf("inline-img-dl-%s-%d", msgID, idx)).
+								Style(
+									style.Width(24),
+									style.Height(24),
+									style.Radius(6),
+									style.Align(style.Center),
+									style.Justify(style.Center),
+									style.TextColor(p.Muted),
+									style.Hover(style.Background(p.BlueSoft), style.TextColor(p.Blue)),
+									style.Cursor(style.CursorPointer),
+									style.NoShrink(true),
+								).
+								Tooltip("下载 / 打开 " + ref.Filename).
+								Label("下载 " + ref.Filename)
+
+							dlBtn.Children(func() {
+								if svg := theme.Icon("download"); svg != nil {
+									ui.Icon(svg).Style(style.Width(13.5), style.Height(13.5), style.NoShrink(true))
+								}
+							})
+							dlBtn.OnClick(func() {
 								raw := v.cachedBytesFor(ref.CacheKey, ref.URL)
 								if len(raw) > 0 {
 									go v.saveOrOpenImage(ref.Filename, ref.FullPath, raw)
 								} else if ref.FullPath != "" {
 									v.openSidecarFile(ref.FullPath)
 								} else if ref.URL != "" {
-									go func(u string) {
-										_ = mygo.Shell.OpenExternal(u)
-									}(ref.URL)
+									v.openExternalURLWithFeedback(ref.URL)
 								}
-							}
+							})
 						})
 				})
 			}

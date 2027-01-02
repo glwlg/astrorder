@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -74,6 +75,7 @@ func TestTurnMinimapStrideCapPreservesFirstAndLast(t *testing.T) {
 }
 
 func TestTurnMinimapRenderHoverJumpAndResponsiveHide(t *testing.T) {
+	ui.TakeTurn(t)
 	st, sess := makeSeededStore()
 	base := time.Date(2026, 12, 31, 10, 0, 0, 0, time.Local)
 	longReply := strings.Repeat("这是一段较长的架构分析与实现细节说明，用于撑开消息流高度以验证右侧快速跳转条滚动定位准确性。\n\n", 8)
@@ -106,9 +108,10 @@ func TestTurnMinimapRenderHoverJumpAndResponsiveHide(t *testing.T) {
 
 	v := New(st, nil, Callbacks{})
 	fixedNow := base.Add(30 * time.Minute)
-	tt := ui.NewTesterWith(func(c *ui.Context) {
-		v.Render(c)
+	tt := ui.NewTesterWith(func() {
+		v.Render()
 	}, 1280, 820, ui.TesterOptions{Now: fixedNow})
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
 
@@ -127,7 +130,7 @@ func TestTurnMinimapRenderHoverJumpAndResponsiveHide(t *testing.T) {
 	}
 
 	// Hover first tick -> floating preview tooltip must appear on the left of the rail.
-	tt.Move(firstRect.X+firstRect.W/2, firstRect.Y+firstRect.H/2)
+	tt.MoveTo(ui.Point{X: firstRect.X + firstRect.W/2, Y: firstRect.Y + firstRect.H/2})
 	tt.Frame()
 	if !tt.HasText("我的消息 · #1") || !tt.HasText("检查行动收件箱为什么默认展示已完成待办") {
 		t.Fatalf("expected hover preview tooltip for #1; texts=%v", tt.Texts())
@@ -138,16 +141,16 @@ func TestTurnMinimapRenderHoverJumpAndResponsiveHide(t *testing.T) {
 		saveTestPNG(t, tt, filepath.Join(dir, "audit_chat_turn_minimap_light.png"))
 		st.SetDark(true)
 		tt.Frame()
-		tt.Move(firstRect.X+firstRect.W/2, firstRect.Y+firstRect.H/2)
+		tt.MoveTo(ui.Point{X: firstRect.X + firstRect.W/2, Y: firstRect.Y + firstRect.H/2})
 		tt.Frame()
 		saveTestPNG(t, tt, filepath.Join(dir, "audit_chat_turn_minimap_dark.png"))
 		st.SetDark(false)
 		tt.Frame()
 	}
 
-	bottomY := v.listScrollState.Y
-	if v.listScrollState.MaxY <= 100 || bottomY < v.listScrollState.MaxY-10 {
-		t.Fatalf("expected scrollable chat starting near bottom, got Y=%.1f MaxY=%.1f", bottomY, v.listScrollState.MaxY)
+	bottomY := v.listScrollState.Y()
+	if v.listScrollState.MaxY() <= 100 || bottomY < v.listScrollState.MaxY()-10 {
+		t.Fatalf("expected scrollable chat starting near bottom, got Y=%.1f MaxY=%.1f", bottomY, v.listScrollState.MaxY())
 	}
 
 	// Click first tick -> scrolls transcript up to first user message & activates highlight!
@@ -157,8 +160,8 @@ func TestTurnMinimapRenderHoverJumpAndResponsiveHide(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	if v.listScrollState.Y >= bottomY-50 {
-		t.Fatalf("expected minimap click to scroll up toward message #1, before=%.1f after=%.1f", bottomY, v.listScrollState.Y)
+	if v.listScrollState.Y() >= bottomY-50 {
+		t.Fatalf("expected minimap click to scroll up toward message #1, before=%.1f after=%.1f", bottomY, v.listScrollState.Y())
 	}
 	if v.minimapActiveID != "u-1" {
 		t.Fatalf("expected minimapActiveID=u-1 after jump, got %q", v.minimapActiveID)
@@ -168,9 +171,10 @@ func TestTurnMinimapRenderHoverJumpAndResponsiveHide(t *testing.T) {
 	}
 
 	// Verify narrow viewport (<720px) hides the minimap (matching turnMinimap.css).
-	ttNarrow := ui.NewTesterWith(func(c *ui.Context) {
-		v.Render(c)
+	ttNarrow := ui.NewTesterWith(func() {
+		v.Render()
 	}, 640, 800, ui.TesterOptions{Now: fixedNow})
+	t.Cleanup(ttNarrow.Close)
 	ttNarrow.Frame()
 	if _, ok := ttNarrow.Find(firstTickLbl); ok {
 		t.Fatalf("expected minimap to hide on narrow viewport (<720px)")
@@ -180,12 +184,13 @@ func TestTurnMinimapRenderHoverJumpAndResponsiveHide(t *testing.T) {
 	stSingle, sessSingle := makeSeededStore()
 	stSingle.SetMessages(sessSingle.AgentID, sessSingle.ID, msgs[:2], "")
 	vSingle := New(stSingle, nil, Callbacks{})
-	ttSingle := ui.NewTesterWith(func(c *ui.Context) {
+	ttSingle := ui.NewTesterWith(func() {
 		p := theme.For(false)
-		ui.Box(c).Fill().Background(p.CanvasBg).Children(func() {
-			vSingle.Render(c)
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.CanvasBg)).Children(func() {
+			vSingle.Render()
 		})
 	}, 1280, 820, ui.TesterOptions{Now: fixedNow})
+	t.Cleanup(ttSingle.Close)
 	ttSingle.Frame()
 	if _, ok := ttSingle.Find(firstTickLbl); ok {
 		t.Fatalf("expected minimap to hide when fewer than 2 user messages exist")

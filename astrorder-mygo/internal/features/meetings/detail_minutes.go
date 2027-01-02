@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
@@ -17,7 +18,7 @@ import (
 
 // renderBlankWelcomeView renders State A: the airy centered zen launch canvas
 // matching original MeetingsPage.tsx:967-1160.
-func (p *Page) renderBlankWelcomeView(c *ui.Context, pal theme.Palette, snap pageSnapshot) {
+func (p *Page) renderBlankWelcomeView(pal theme.Palette, snap pageSnapshot) {
 	recordingActive := isRecordingState(snap.Recording.State)
 	onlineCompanions := len(snap.Companions)
 
@@ -35,111 +36,96 @@ func (p *Page) renderBlankWelcomeView(c *ui.Context, pal theme.Palette, snap pag
 	asrRunning := asrState == "ready" || asrState == "running"
 	asrStarting := asrState == "installing" || asrState == "starting"
 
-	ui.Column(c.Key("meetings-blank-welcome")).
-		FillWidth().
-		MaxWidth(580).
-		Gap(20).
+	ui.Column().Key("meetings-blank-welcome").
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxWidth(580), mygostyle.Gap(20)).
 		Children(func() {
 			// Quiet Date & Readiness Whisper Line
-			ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Wrap().Children(func() {
-				ui.Text(c, formatReadableDate(todayDateString())).FontSize(12).TextColor(pal.Subtle)
-				ui.Text(c, "·").FontSize(12).TextColor(pal.Subtle)
+			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(7), mygostyle.Align(mygostyle.Center), mygostyle.Wrap(true)).Children(func() {
+				ui.Text(formatReadableDate(todayDateString())).Style(mygostyle.FontSize(12), mygostyle.TextColor(pal.Subtle))
+				ui.Text("·").Style(mygostyle.FontSize(12), mygostyle.TextColor(pal.Subtle))
 				readyText := "准备就绪"
 				if asrRunning {
 					readyText = "离线转写就绪"
 				} else if asrStarting {
 					readyText = "本地语音引擎加载中…"
 				}
-				ui.Text(c, readyText).FontSize(12).TextColor(pal.Muted)
+				ui.Text(readyText).Style(mygostyle.FontSize(12), mygostyle.TextColor(pal.Muted))
 			})
 
 			// Large Borderless Editorial Title Input (1:1 MeetingsPage.tsx .mtg-blank-title)
-			ui.Column(c).FillWidth().Gap(10).Children(func() {
-				ui.TextInput(c.Key("meetings-blank-title-input"), &p.blankTitle).
+			ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(10)).Children(func() {
+				ui.TextInput(p.blankTitleSig).
 					Placeholder("未命名会议").
-					FontSize(26).
-					Bold().
-					TextColor(pal.Ink).
-					PlaceholderColor(pal.Subtle).
-					Background(ui.Transparent).
-					Border(0, ui.Transparent).
-					Padding(2, 0).
-					FillWidth()
-				ui.Divider(c).Background(pal.Border)
+					Key("meetings-blank-title-input").
+					Style(mygostyle.FontSize(26), mygostyle.FontWeight(mygostyle.Bold), mygostyle.TextColor(pal.Ink), mygostyle.PlaceholderColor(pal.Subtle), mygostyle.Background(mygostyle.Transparent), mygostyle.BorderWidth(0), mygostyle.BorderColor(mygostyle.Transparent), mygostyle.Padding(2, 0), mygostyle.Width(mygostyle.Fill))
+				ui.Divider().Style(mygostyle.Background(pal.Border))
 			})
 
 			// Centered Tactile Launch Hero: 68px Circular Mic Orb + Clean Subtitle
-			ui.Column(c.Key("meetings-blank-launch-hero")).
-				FillWidth().
-				Padding(24, 16, 16, 16).
-				Gap(14).
-				AlignItems(ui.Center).
+			ui.Column().Key("meetings-blank-launch-hero").
+				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(24, 16, 16, 16), mygostyle.Gap(14), mygostyle.Align(mygostyle.Center)).
 				Children(func() {
 					orbBg := pal.Orange
 					if recordingActive {
 						orbBg = pal.Red
 					}
-					orbBtn := ui.Box(c.Key("welcome-mic-orb")).
-						Size(68, 68).
-						Radius(34).
-						Background(orbBg).
-						Shadow(0, 10, 26, -4, ui.RGBA(217, 83, 30, 0.36)).
-						Center().
-						Cursor(ui.CursorPointer).
-						Shrink(0).
+					orbBtn := ui.Box().Key("welcome-mic-orb").
+						Style(
+							mygostyle.Width(68), mygostyle.Height(68), mygostyle.Radius(34), mygostyle.Background(orbBg),
+							mygostyle.Shadow(mygostyle.BoxShadow{X: 0, Y: 10, Blur: 26, Spread: -4, Color: mygostyle.RGBA(217, 83, 30, 0.36)}),
+							mygostyle.Hover(mygostyle.Shadow(mygostyle.BoxShadow{X: 0, Y: 14, Blur: 30, Spread: -4, Color: mygostyle.RGBA(217, 83, 30, 0.48)})),
+							mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center),
+							mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true),
+						).
+						Disabled(snap.RecordingBusy).
 						Label("开始实时录制")
-					if orbBtn.Hovered() {
-						orbBtn.Shadow(0, 14, 30, -4, ui.RGBA(217, 83, 30, 0.48))
-					}
 					orbBtn.Children(func() {
 						ic := "mic"
 						if recordingActive {
 							ic = "stop"
 						}
 						if svg := theme.Icon(ic); svg != nil {
-							ui.Icon(c, svg).FontSize(26).TextColor(ui.Hex("#FFFFFF"))
+							ui.Icon(svg).Style(mygostyle.FontSize(26), mygostyle.TextColor(mygostyle.Hex("#FFFFFF")))
 						}
 					})
-					if !snap.RecordingBusy && orbBtn.Clicked() {
-						if recordingActive {
-							p.stopRecordingAsync()
-						} else {
-							p.startRecordingAsync()
-						}
-					}
-
-					ui.Column(c).Gap(5).AlignItems(ui.Center).Children(func() {
-						ctaLabel := "点击开始实时录制"
-						if recordingActive {
-							ctaLabel = "正在录制 · 点击结束"
-						}
-						ctaHit := ui.Row(c.Key("welcome-start-rec")).
-							Cursor(ui.CursorPointer).
-							Label("开始录音").
-							AlignItems(ui.Center)
-						ctaHit.Children(func() {
-							ui.Text(c, ctaLabel).FontSize(15).Bold().TextColor(pal.Ink)
-						})
-						if !snap.RecordingBusy && ctaHit.Clicked() {
+					orbBtn.OnClick(func() {
+						if !snap.RecordingBusy {
 							if recordingActive {
 								p.stopRecordingAsync()
 							} else {
 								p.startRecordingAsync()
 							}
 						}
-						ui.Text(c, activeSrcLabel+" · "+captureModeLabel(p.captureMode)+" · 全局快捷键 Ctrl+Alt+R").
-							FontSize(12).
-							TextColor(pal.Muted)
+					})
+
+					ui.Column().Style(mygostyle.Gap(5), mygostyle.Align(mygostyle.Center)).Children(func() {
+						ctaLabel := "点击开始实时录制"
+						if recordingActive {
+							ctaLabel = "正在录制 · 点击结束"
+						}
+						ctaHit := ui.Row().Key("welcome-start-rec").
+							Style(mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.Align(mygostyle.Center)).
+							Disabled(snap.RecordingBusy).
+							Label("开始录音")
+						ctaHit.Children(func() {
+							ui.Text(ctaLabel).Style(mygostyle.FontSize(15), mygostyle.FontWeight(mygostyle.Bold), mygostyle.TextColor(pal.Ink))
+						})
+						ctaHit.OnClick(func() {
+							if !snap.RecordingBusy {
+								if recordingActive {
+									p.stopRecordingAsync()
+								} else {
+									p.startRecordingAsync()
+								}
+							}
+						})
+						ui.Text(activeSrcLabel+" · "+captureModeLabel(p.captureMode)+" · 全局快捷键 Ctrl+Alt+R").
+							Style(mygostyle.FontSize(12), mygostyle.TextColor(pal.Muted))
 					})
 
 					// Inline Capture Mode Switcher + Remote Source Chips (compact, calm)
-					ui.Row(c.Key("welcome-mode-strip")).
-						Padding(3).
-						Gap(2).
-						AlignItems(ui.Center).
-						Radius(8).
-						Background(pal.WellBg).
-						Border(1, pal.Border).
+					ui.Row().Key("welcome-mode-strip").
+						Style(mygostyle.Padding(3), mygostyle.Gap(2), mygostyle.Align(mygostyle.Center), mygostyle.Radius(8), mygostyle.Background(pal.WellBg), mygostyle.BorderWidth(1), mygostyle.BorderColor(pal.Border)).
 						Children(func() {
 							modes := []struct {
 								id, label string
@@ -151,169 +137,145 @@ func (p *Page) renderBlankWelcomeView(c *ui.Context, pal theme.Palette, snap pag
 							for _, m := range modes {
 								m := m
 								act := p.captureMode == m.id
-								bg := ui.Transparent
+								bg := mygostyle.Transparent
 								fg := pal.Muted
+								weight := mygostyle.Regular
 								if act {
 									bg = pal.CardBg
 									fg = pal.Ink
+									weight = mygostyle.Bold
 								}
-								mBtn := ui.Row(c.Key("welcome-mode-"+m.id)).
-									Height(24).
-									Padding(0, 10).
-									AlignItems(ui.Center).
-									Radius(6).
-									Background(bg).
-									Cursor(ui.CursorPointer).
-									Label(m.label).
-									Shrink(0)
+								mBtn := ui.Row().Key("welcome-mode-"+m.id).
+									Style(mygostyle.Height(24), mygostyle.Padding(0, 10), mygostyle.Align(mygostyle.Center), mygostyle.Radius(6), mygostyle.Background(bg), mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true)).
+									Label(m.label)
 								mBtn.Children(func() {
-									t := ui.Text(c, m.label).FontSize(11.5).TextColor(fg).NoWrap()
-									if act {
-										t.Bold()
-									}
+									ui.Text(m.label).Style(mygostyle.FontSize(11.5), mygostyle.FontWeight(weight), mygostyle.TextColor(fg), mygostyle.NoWrap(true))
 								})
-								if mBtn.Clicked() {
+								mBtn.OnClick(func() {
 									p.captureMode = m.id
-								}
+									p.bump()
+								})
 							}
 						})
 
 					// Remote companion source chips ONLY when companions are online
 					if onlineCompanions > 0 {
-						ui.Row(c.Key("welcome-audio-sources")).Gap(6).AlignItems(ui.Center).Wrap().Justify(ui.Center).Children(func() {
+						ui.Row().Key("welcome-audio-sources").Style(mygostyle.Gap(6), mygostyle.Align(mygostyle.Center), mygostyle.Wrap(true), mygostyle.Justify(mygostyle.Center)).Children(func() {
 							localAct := p.selectedCompanionID == "" || p.selectedCompanionID == "local"
-							localChip := segmentedChip(c, pal, "welcome-src-local", "本机 WASAPI", localAct).Height(24)
-							if localChip.Clicked() {
+							localChip := segmentedChip(pal, "welcome-src-local", "本机 WASAPI", localAct).Style(mygostyle.Height(24))
+							localChip.OnClick(func() {
 								p.selectedCompanionID = "local"
-							}
+								p.bump()
+							})
 							for _, comp := range snap.Companions {
 								comp := comp
-								chip := segmentedChip(c, pal, "welcome-src-"+comp.ID, "远程 · "+comp.Name, p.selectedCompanionID == comp.ID).Height(24)
-								if chip.Clicked() {
+								chip := segmentedChip(pal, "welcome-src-"+comp.ID, "远程 · "+comp.Name, p.selectedCompanionID == comp.ID).Style(mygostyle.Height(24))
+								chip.OnClick(func() {
 									p.selectedCompanionID = comp.ID
-								}
+									p.bump()
+								})
 							}
 						})
 					}
 
 					// Subtle inline tool links: Remote Audio Companion · Import Audio · Paste Transcript · Blank Draft
-					ui.Row(c.Key("welcome-tool-links")).
-						Padding(8, 0, 0, 0).
-						Gap(14).
-						AlignItems(ui.Center).
-						Justify(ui.Center).
-						Wrap().
+					ui.Row().Key("welcome-tool-links").
+						Style(mygostyle.Padding(8, 0, 0, 0), mygostyle.Gap(14), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.Wrap(true)).
 						Children(func() {
-							compBtn := ui.Row(c.Key("welcome-companion-btn")).
-								Height(28).
-								Padding(0, 9).
-								Gap(5).
-								AlignItems(ui.Center).
-								Radius(7).
-								Cursor(ui.CursorPointer).
-								Label("打开远程音频伴侣").
-								Shrink(0)
-							if compBtn.Hovered() {
-								compBtn.Background(pal.CardHover)
-							}
+							compBtn := ui.Row().Key("welcome-companion-btn").
+								Style(
+									mygostyle.Height(28), mygostyle.Padding(0, 9), mygostyle.Gap(5), mygostyle.Align(mygostyle.Center),
+									mygostyle.Radius(7), mygostyle.Hover(mygostyle.Background(pal.CardHover)),
+									mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true),
+								).
+								Label("打开远程音频伴侣")
 							compBtn.Children(func() {
 								icCol := pal.Muted
 								if onlineCompanions > 0 {
 									icCol = pal.Emerald
 								}
 								if svg := theme.Icon("wifi"); svg != nil {
-									ui.Icon(c, svg).FontSize(13).TextColor(icCol)
+									ui.Icon(svg).Style(mygostyle.FontSize(13), mygostyle.TextColor(icCol))
 								}
-								ui.Text(c, "远程音频伴侣").FontSize(12).TextColor(pal.Muted).NoWrap()
+								ui.Text("远程音频伴侣").Style(mygostyle.FontSize(12), mygostyle.TextColor(pal.Muted), mygostyle.NoWrap(true))
 								if onlineCompanions > 0 {
-									badgePill(c, pal, fmt.Sprintf("%d 在线", onlineCompanions), pal.EmeraldSoft, pal.Emerald)
+									badgePill(pal, fmt.Sprintf("%d 在线", onlineCompanions), pal.EmeraldSoft, pal.Emerald)
 								}
 							})
-							if compBtn.Clicked() {
+							compBtn.OnClick(func() {
 								p.OpenCompanionModal()
-							}
+							})
 
 							impLbl := "导入本地录音"
 							if snap.TranscribingFile {
 								impLbl = "转写中…"
 							}
-							impBtn := ui.Row(c.Key("welcome-import-audio")).
-								Height(28).
-								Padding(0, 9).
-								Gap(5).
-								AlignItems(ui.Center).
-								Radius(7).
-								Cursor(ui.CursorPointer).
-								Disabled(snap.TranscribingFile || recordingActive).
-								Label(impLbl).
-								Shrink(0)
-							if !(snap.TranscribingFile || recordingActive) && impBtn.Hovered() {
-								impBtn.Background(pal.CardHover)
+							impDisabled := snap.TranscribingFile || recordingActive
+							impAttrs := []mygostyle.Attr{
+								mygostyle.Height(28), mygostyle.Padding(0, 9), mygostyle.Gap(5), mygostyle.Align(mygostyle.Center),
+								mygostyle.Radius(7), mygostyle.NoShrink(true),
 							}
+							if impDisabled {
+								impAttrs = append(impAttrs, mygostyle.Cursor(mygostyle.CursorDefault))
+							} else {
+								impAttrs = append(impAttrs, mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.Hover(mygostyle.Background(pal.CardHover)))
+							}
+							impBtn := ui.Row().Key("welcome-import-audio").
+								Style(impAttrs...).
+								Disabled(impDisabled).
+								Label(impLbl)
 							impBtn.Children(func() {
 								if svg := theme.Icon("upload"); svg != nil {
-									ui.Icon(c, svg).FontSize(13).TextColor(pal.Muted)
+									ui.Icon(svg).Style(mygostyle.FontSize(13), mygostyle.TextColor(pal.Muted))
 								}
-								ui.Text(c, impLbl).FontSize(12).TextColor(pal.Muted).NoWrap()
+								ui.Text(impLbl).Style(mygostyle.FontSize(12), mygostyle.TextColor(pal.Muted), mygostyle.NoWrap(true))
 							})
-							if !snap.TranscribingFile && !recordingActive && impBtn.Clicked() {
-								p.importAudioFileAsync(nil)
-							}
+							impBtn.OnClick(func() {
+								if !impDisabled {
+									p.importAudioFileAsync(nil)
+								}
+							})
 
-							pasteBtn := ui.Row(c.Key("welcome-toggle-paste")).
-								Height(28).
-								Padding(0, 9).
-								Gap(5).
-								AlignItems(ui.Center).
-								Radius(7).
-								Cursor(ui.CursorPointer).
-								Label("粘贴会议记录").
-								Shrink(0)
-							if pasteBtn.Hovered() {
-								pasteBtn.Background(pal.CardHover)
-							}
+							pasteBtn := ui.Row().Key("welcome-toggle-paste").
+								Style(
+									mygostyle.Height(28), mygostyle.Padding(0, 9), mygostyle.Gap(5), mygostyle.Align(mygostyle.Center),
+									mygostyle.Radius(7), mygostyle.Hover(mygostyle.Background(pal.CardHover)),
+									mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true),
+								).
+								Label("粘贴会议记录")
 							pasteBtn.Children(func() {
 								if svg := theme.Icon("file"); svg != nil {
-									ui.Icon(c, svg).FontSize(13).TextColor(pal.Muted)
+									ui.Icon(svg).Style(mygostyle.FontSize(13), mygostyle.TextColor(pal.Muted))
 								}
-								ui.Text(c, "粘贴文字记录").FontSize(12).TextColor(pal.Muted).NoWrap()
+								ui.Text("粘贴文字记录").Style(mygostyle.FontSize(12), mygostyle.TextColor(pal.Muted), mygostyle.NoWrap(true))
 							})
-							if pasteBtn.Clicked() {
+							pasteBtn.OnClick(func() {
 								p.blankPasteMode = !p.blankPasteMode
-							}
+								p.bump()
+							})
 
-							draftBtn := ui.Row(c.Key("welcome-create-draft")).
-								Height(28).
-								Padding(0, 9).
-								Gap(5).
-								AlignItems(ui.Center).
-								Radius(7).
-								Cursor(ui.CursorPointer).
-								Label("保存空白草稿").
-								Shrink(0)
-							if draftBtn.Hovered() {
-								draftBtn.Background(pal.CardHover)
-							}
+							draftBtn := ui.Row().Key("welcome-create-draft").
+								Style(
+									mygostyle.Height(28), mygostyle.Padding(0, 9), mygostyle.Gap(5), mygostyle.Align(mygostyle.Center),
+									mygostyle.Radius(7), mygostyle.Hover(mygostyle.Background(pal.CardHover)),
+									mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true),
+								).
+								Label("保存空白草稿")
 							draftBtn.Children(func() {
 								if svg := theme.Icon("plus"); svg != nil {
-									ui.Icon(c, svg).FontSize(13).TextColor(pal.Muted)
+									ui.Icon(svg).Style(mygostyle.FontSize(13), mygostyle.TextColor(pal.Muted))
 								}
-								ui.Text(c, "空白文档").FontSize(12).TextColor(pal.Muted).NoWrap()
+								ui.Text("空白文档").Style(mygostyle.FontSize(12), mygostyle.TextColor(pal.Muted), mygostyle.NoWrap(true))
 							})
-							if draftBtn.Clicked() {
+							draftBtn.OnClick(func() {
 								p.createBlankMeetingDraftAsync("", false)
-							}
+							})
 						})
 
 					// Quiet Local ASR Not-Running Callout
 					if !asrRunning && p.client != nil {
-						ui.Row(c.Key("welcome-asr-callout")).
-							Padding(7, 12).
-							Gap(8).
-							AlignItems(ui.Center).
-							Radius(8).
-							Background(pal.WellBg).
-							Border(1, pal.Border).
+						ui.Row().Key("welcome-asr-callout").
+							Style(mygostyle.Padding(7, 12), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center), mygostyle.Radius(8), mygostyle.Background(pal.WellBg), mygostyle.BorderWidth(1), mygostyle.BorderColor(pal.Border)).
 							Children(func() {
 								dotCol := pal.Subtle
 								msg := "本地语音转写引擎尚未启动"
@@ -321,13 +283,13 @@ func (p *Page) renderBlankWelcomeView(c *ui.Context, pal theme.Palette, snap pag
 									dotCol = pal.Amber
 									msg = "正在加载本地语音识别模型…"
 								}
-								theme.StatusDot(c, dotCol, 6.5)
-								ui.Text(c, msg).FontSize(11.5).TextColor(pal.Muted)
+								theme.StatusDot(dotCol, 6.5)
+								ui.Text(msg).Style(mygostyle.FontSize(11.5), mygostyle.TextColor(pal.Muted))
 								if !asrStarting {
-									bootBtn := smallGhostButton(c, pal, "welcome-boot-asr", "bolt", "立即启动").Height(22).Padding(0, 8)
-									if bootBtn.Clicked() {
+									bootBtn := smallGhostButton(pal, "welcome-boot-asr", "bolt", "立即启动").Style(mygostyle.Height(22), mygostyle.Padding(0, 8))
+									bootBtn.OnClick(func() {
 										p.togglePluginAsync("local-voice", true)
-									}
+									})
 								}
 							})
 					}
@@ -335,39 +297,46 @@ func (p *Page) renderBlankWelcomeView(c *ui.Context, pal theme.Palette, snap pag
 
 			// Optional Paste Transcript Panel
 			if p.blankPasteMode {
-				ui.Column(c.Key("meetings-blank-paste-panel")).
-					FillWidth().
-					Padding(14, 16).
-					Gap(10).
-					Radius(10).
-					Background(pal.SidebarBg).
-					Border(1, pal.Border).
+				ui.Column().Key("meetings-blank-paste-panel").
+					Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(14, 16), mygostyle.Gap(10), mygostyle.Radius(10), mygostyle.Background(pal.SidebarBg), mygostyle.BorderWidth(1), mygostyle.BorderColor(pal.Border)).
 					Children(func() {
-						ui.Text(c, "粘贴会议转写文本或笔记，立即解析时间轴并提炼纪要").FontSize(12).Bold().TextColor(pal.Ink)
-						ui.TextArea(c.Key("meetings-blank-paste-input"), &p.blankPasteDraft).
+						ui.Text("粘贴会议转写文本或笔记，立即解析时间轴并提炼纪要").Style(mygostyle.FontSize(12), mygostyle.FontWeight(mygostyle.Bold), mygostyle.TextColor(pal.Ink))
+						ui.TextArea(p.blankPasteDraftSig).
 							Placeholder("在此粘贴转写稿或原始会议记录（支持 [00:12] 发言人：内容 格式）…").
 							Lines(5, 10).
-							FillWidth()
-						ui.Row(c).FillWidth().Gap(8).Justify(ui.End).Children(func() {
-							cancelBtn := smallGhostButton(c, pal, "welcome-paste-cancel", "", "取消")
-							if cancelBtn.Clicked() {
+							Key("meetings-blank-paste-input").
+							Style(mygostyle.Width(mygostyle.Fill))
+						ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8), mygostyle.Justify(mygostyle.End)).Children(func() {
+							cancelBtn := smallGhostButton(pal, "welcome-paste-cancel", "", "取消")
+							cancelBtn.OnClick(func() {
 								p.blankPasteMode = false
-							}
-							empty := strings.TrimSpace(p.blankPasteDraft) == ""
-							saveOnlyBtn := smallGhostButton(c, pal, "welcome-paste-commit", "file", "创建并保存").Disabled(empty)
-							if !empty && saveOnlyBtn.Clicked() {
-								txt := p.blankPasteDraft
+								p.bump()
+							})
+							saveOnlyBtn := smallGhostButton(pal, "welcome-paste-commit", "file", "创建并保存").
+								Disabled(func() bool { return strings.TrimSpace(p.blankPasteDraftSig.Get()) == "" })
+							saveOnlyBtn.OnClick(func() {
+								txt := p.blankPasteDraftSig.Peek()
+								if strings.TrimSpace(txt) == "" {
+									return
+								}
 								p.blankPasteMode = false
-								p.blankPasteDraft = ""
+								p.blankPasteDraftSig.Set("")
+								p.bump()
 								p.createBlankMeetingDraftAsync(txt, false)
-							}
-							sumBtn := primaryAccentButton(c, pal, "welcome-paste-summarize", "sparkles", "提炼纪要", empty || snap.Summarizing).Height(28)
-							if !empty && !snap.Summarizing && sumBtn.Clicked() {
-								txt := p.blankPasteDraft
+							})
+							sumBtn := primaryAccentButtonReactive(pal, "welcome-paste-summarize", "sparkles", "提炼纪要", func() bool {
+								return snap.Summarizing || strings.TrimSpace(p.blankPasteDraftSig.Get()) == ""
+							}).Style(mygostyle.Height(28))
+							sumBtn.OnClick(func() {
+								txt := p.blankPasteDraftSig.Peek()
+								if strings.TrimSpace(txt) == "" || snap.Summarizing {
+									return
+								}
 								p.blankPasteMode = false
-								p.blankPasteDraft = ""
+								p.blankPasteDraftSig.Set("")
+								p.bump()
 								p.createBlankMeetingDraftAsync(txt, true)
-							}
+							})
 						})
 					})
 			}
@@ -377,14 +346,15 @@ func (p *Page) renderBlankWelcomeView(c *ui.Context, pal theme.Palette, snap pag
 // renderDualPaneStudio renders State B: true full-height independent dual-pane editorial studio
 // (Left 36% soft flowing transcript timeline + Right 64% calm borderless editorial document paper),
 // with ZERO outer scrolling! Matches original MeetingsPage.tsx .mtg-dual-stage 1:1.
-func (p *Page) renderDualPaneStudio(c *ui.Context, pal theme.Palette, snap pageSnapshot, selected *api.MeetingRecord) {
+func (p *Page) renderDualPaneStudio(pal theme.Palette, snap pageSnapshot, selected *api.MeetingRecord) {
+	c := ui.Current()
 	isLiveDraft := false
 	var rec api.MeetingRecord
 	if selected != nil {
 		rec = *selected
 	} else {
 		isLiveDraft = true
-		liveTitle := strings.TrimSpace(p.blankTitle)
+		liveTitle := strings.TrimSpace(p.blankTitleSig.Peek())
 		if liveTitle == "" {
 			liveTitle = strings.TrimSpace(snap.Recording.Title)
 		}
@@ -400,18 +370,24 @@ func (p *Page) renderDualPaneStudio(c *ui.Context, pal theme.Palette, snap pageS
 			Segments:        liveSegs,
 			Transcript:      segmentsToTimestampedTranscript(liveSegs, snap.Recording.LiveText, snap.Recording.LiveStartSec),
 		}
-		if p.editTitle == "" {
-			p.editTitle = liveTitle
+		if p.editTitleSig.Peek() == "" {
+			p.editTitleSig.Set(liveTitle)
 		}
-		if p.editDate == "" {
-			p.editDate = todayDateString()
+		if p.editDateSig.Peek() == "" {
+			p.editDateSig.Set(todayDateString())
 		}
 	}
 
-	availW, _ := c.Size()
-	showSplit := availW == 0 || availW >= 960
-	leftW := float32(380)
-	if availW > 0 {
+	sizeReader := c.Size()
+	showSplitMemo := ui.NewMemo(func() bool {
+		availW := sizeReader.Get().Width
+		return availW == 0 || availW >= 960
+	})
+	leftWidthAttr := mygostyle.Width(func() float32 {
+		availW := sizeReader.Get().Width
+		if availW <= 0 {
+			return 380
+		}
 		stageW := availW
 		if !p.sidebarCollapsed {
 			stageW -= 248
@@ -423,32 +399,32 @@ func (p *Page) renderDualPaneStudio(c *ui.Context, pal theme.Palette, snap pageS
 		if calc > 420 {
 			calc = 420
 		}
-		leftW = calc
-	}
+		return calc
+	})
 
-	if showSplit {
-		ui.Row(c.Key("meetings-dual-studio")).
-			Fill().
-			MinHeight(0).
-			Children(func() {
-				// Left 37%: Independent full-height flowing transcript timeline column
-				p.renderDualPaneTranscriptCol(c, pal, snap, rec, isLiveDraft, leftW)
-				// Right 63%: Independent full-height editorial document paper
-				p.renderDualPaneEditorCol(c, pal, snap, rec, isLiveDraft)
-			})
-	} else {
-		// Narrow window: full-height editorial paper (user can switch to "转写原文" underline tab or full-screen transcript)
-		p.renderDualPaneEditorCol(c, pal, snap, rec, isLiveDraft)
-	}
+	ui.Dynamic(func() {
+		if showSplitMemo.Get() {
+			ui.Row().Key("meetings-dual-studio").
+				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.MinHeight(0)).
+				Children(func() {
+					// Left 37%: Independent full-height flowing transcript timeline column
+					p.renderDualPaneTranscriptCol(pal, snap, rec, isLiveDraft, leftWidthAttr)
+					// Right 63%: Independent full-height editorial document paper
+					p.renderDualPaneEditorCol(pal, snap, rec, isLiveDraft)
+				})
+		} else {
+			// Narrow window: full-height editorial paper (user can switch to "转写原文" underline tab or full-screen transcript)
+			p.renderDualPaneEditorCol(pal, snap, rec, isLiveDraft)
+		}
+	})
 }
 
 func (p *Page) renderDualPaneTranscriptCol(
-	c *ui.Context,
 	pal theme.Palette,
 	snap pageSnapshot,
 	rec api.MeetingRecord,
 	isLiveDraft bool,
-	width float32,
+	widthAttr mygostyle.Attr,
 ) {
 	var recPtr *api.MeetingRecord
 	if !isLiveDraft {
@@ -505,126 +481,92 @@ func (p *Page) renderDualPaneTranscriptCol(
 		filtered = append(filtered, s)
 	}
 
-	ui.Column(c.Key("meetings-studio-transcript-col")).
-		Width(width).
-		FillHeight().
-		MinHeight(0).
-		Background(pal.SidebarBg).
-		BorderWidth(0, 1, 0, 0).
-		BorderColor(pal.Border).
-		Shrink(0).
+	ui.Column().Key("meetings-studio-transcript-col").
+		Style(widthAttr, mygostyle.Height(mygostyle.Fill), mygostyle.MinHeight(0), mygostyle.Background(pal.SidebarBg), mygostyle.BorderColor(pal.Border), mygostyle.NoShrink(true), mygostyle.BorderWidth(0, 1, 0, 0)).
 		Children(func() {
 			// Fixed 42px Left Column Header
-			ui.Row(c.Key("inline-transcript-header")).
-				FillWidth().
-				Height(42).
-				Padding(0, 14).
-				Gap(6).
-				AlignItems(ui.Center).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(pal.Border).
-				Shrink(0).
+			ui.Row().Key("inline-transcript-header").
+				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(42), mygostyle.Padding(0, 14), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center), mygostyle.BorderColor(pal.Border), mygostyle.NoShrink(true), mygostyle.BorderWidth(0, 0, 1, 0)).
 				Children(func() {
 					if showLive {
-						theme.StatusDot(c, pal.Red, 6.5)
-						ui.Text(c, "实时转写").FontSize(12.5).Bold().TextColor(pal.Ink).NoWrap()
+						theme.StatusDot(pal.Red, 6.5)
+						ui.Text("实时转写").Style(mygostyle.FontSize(12.5), mygostyle.FontWeight(mygostyle.Bold), mygostyle.TextColor(pal.Ink), mygostyle.NoWrap(true))
 					} else {
 						if svg := theme.Icon("mic"); svg != nil {
-							ui.Icon(c, svg).FontSize(13).TextColor(pal.Muted).Shrink(0)
+							ui.Icon(svg).Style(mygostyle.FontSize(13), mygostyle.TextColor(pal.Muted), mygostyle.NoShrink(true))
 						}
-						ui.Text(c, "转写时间轴").FontSize(12.5).Bold().TextColor(pal.Ink).NoWrap()
+						ui.Text("转写时间轴").Style(mygostyle.FontSize(12.5), mygostyle.FontWeight(mygostyle.Bold), mygostyle.TextColor(pal.Ink), mygostyle.NoWrap(true))
 					}
 					if len(segs) > 0 {
-						ui.Text(c, fmt.Sprintf("%d", len(segs))).Font("monospace").FontSize(11).TextColor(pal.Subtle).NoWrap()
+						ui.Textf("%d", len(segs)).Style(mygostyle.Font("monospace"), mygostyle.FontSize(11), mygostyle.TextColor(pal.Subtle), mygostyle.NoWrap(true))
 					}
 
-					ui.Spacer(c)
+					ui.Spacer()
 
 					if showLive {
-						folBtn := ui.Row(c.Key("inline-follow-toggle")).
-							Height(22).
-							Padding(0, 7).
-							AlignItems(ui.Center).
-							Radius(5).
-							Background(func() ui.Color {
-								if p.followScroll {
-									return pal.OrangeSoft
-								}
-								return ui.Transparent
-							}()).
-							Cursor(ui.CursorPointer).
-							Label("跟随最新").
-							Shrink(0)
-						folBtn.Children(func() {
-							col := pal.Subtle
-							if p.followScroll {
-								col = pal.Orange
-							}
-							ui.Text(c, "跟随最新").FontSize(11).TextColor(col).NoWrap()
-						})
-						if folBtn.Clicked() {
-							p.followScroll = !p.followScroll
+						folBg := mygostyle.Transparent
+						folCol := pal.Subtle
+						if p.followScroll {
+							folBg = pal.OrangeSoft
+							folCol = pal.Orange
 						}
+						folBtn := ui.Row().Key("inline-follow-toggle").
+							Style(mygostyle.Height(22), mygostyle.Padding(0, 7), mygostyle.Align(mygostyle.Center), mygostyle.Radius(5), mygostyle.Background(folBg), mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true)).
+							Label("跟随最新")
+						folBtn.Children(func() {
+							ui.Text("跟随最新").Style(mygostyle.FontSize(11), mygostyle.TextColor(folCol), mygostyle.NoWrap(true))
+						})
+						folBtn.OnClick(func() {
+							p.followScroll = !p.followScroll
+							p.bump()
+						})
 					}
 
 					vpLabel := fmt.Sprintf("声纹库 (%d)", len(snap.SpeakerProfiles))
-					vpBtn := ui.Row(c.Key("inline-open-voiceprints")).
-						Height(22).
-						Padding(0, 6).
-						Gap(4).
-						AlignItems(ui.Center).
-						Radius(5).
-						Cursor(ui.CursorPointer).
+					vpBtn := ui.Row().Key("inline-open-voiceprints").
+						Style(
+							mygostyle.Height(22), mygostyle.Padding(0, 6), mygostyle.Gap(4), mygostyle.Align(mygostyle.Center),
+							mygostyle.Radius(5), mygostyle.Hover(mygostyle.Background(pal.CardHover)),
+							mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true),
+						).
 						Label(vpLabel).
-						Tooltip("管理已录入的本地声纹档案与声纹识别引擎").
-						Shrink(0)
-					if vpBtn.Hovered() {
-						vpBtn.Background(pal.CardHover)
-					}
+						Tooltip("管理已录入的本地声纹档案与声纹识别引擎")
 					vpBtn.Children(func() {
-						ui.Text(c, vpLabel).FontSize(11).TextColor(pal.Muted).NoWrap()
+						ui.Text(vpLabel).Style(mygostyle.FontSize(11), mygostyle.TextColor(pal.Muted), mygostyle.NoWrap(true))
 					})
-					if vpBtn.Clicked() {
+					vpBtn.OnClick(func() {
 						p.SetTab(TabSettings)
-					}
-
-					fullBtn := ui.Row(c.Key("inline-open-full-transcript")).
-						Height(22).
-						Padding(0, 6).
-						AlignItems(ui.Center).
-						Radius(5).
-						Cursor(ui.CursorPointer).
-						Label("实时转写").
-						Tooltip("展开全屏转写搜索与校对视图").
-						Shrink(0)
-					if fullBtn.Hovered() {
-						fullBtn.Background(pal.CardHover)
-					}
-					fullBtn.Children(func() {
-						ui.Text(c, "全屏 →").FontSize(11).TextColor(pal.Subtle).NoWrap()
 					})
-					if fullBtn.Clicked() {
+
+					fullBtn := ui.Row().Key("inline-open-full-transcript").
+						Style(
+							mygostyle.Height(22), mygostyle.Padding(0, 6), mygostyle.Align(mygostyle.Center),
+							mygostyle.Radius(5), mygostyle.Hover(mygostyle.Background(pal.CardHover)),
+							mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true),
+						).
+						Label("实时转写").
+						Tooltip("展开全屏转写搜索与校对视图")
+					fullBtn.Children(func() {
+						ui.Text("全屏 →").Style(mygostyle.FontSize(11), mygostyle.TextColor(pal.Subtle), mygostyle.NoWrap(true))
+					})
+					fullBtn.OnClick(func() {
 						p.SetTab(TabTranscript)
-					}
+					})
 				})
 
 			// Compact Speaker Filter & Batch Rename Strip (only when speakers exist)
 			if len(buckets) > 0 {
-				ui.Column(c.Key("inline-speaker-bar-"+rec.ID)).
-					FillWidth().
-					Padding(8, 12).
-					Gap(6).
-					BorderWidth(0, 0, 1, 0).
-					BorderColor(pal.Border).
-					Shrink(0).
+				ui.Column().Key("inline-speaker-bar-"+rec.ID).
+					Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(8, 12), mygostyle.Gap(6), mygostyle.BorderColor(pal.Border), mygostyle.NoShrink(true), mygostyle.BorderWidth(0, 0, 1, 0)).
 					Children(func() {
-						ui.Row(c.Key("inline-speaker-chips-"+rec.ID)).FillWidth().Gap(4).Wrap().AlignItems(ui.Center).Children(func() {
-							allChip := segmentedChip(c, pal, "inline-spk-all", fmt.Sprintf("全部 · %d", len(segs)), p.transcriptSpeakerFilt == "").Height(21).Padding(0, 7)
-							if allChip.Clicked() {
+						ui.Row().Key("inline-speaker-chips-"+rec.ID).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(4), mygostyle.Wrap(true), mygostyle.Align(mygostyle.Center)).Children(func() {
+							allChip := segmentedChip(pal, "inline-spk-all", fmt.Sprintf("全部 · %d", len(segs)), p.transcriptSpeakerFilt == "").Style(mygostyle.Height(21), mygostyle.Padding(0, 7))
+							allChip.OnClick(func() {
 								p.transcriptSpeakerFilt = ""
-								p.speakerBatchRename = ""
-								p.speakerBatchSaveVp = false
-							}
+								p.speakerBatchRenameSig.Set("")
+								p.speakerBatchSaveVpSig.Set(false)
+								p.bump()
+							})
 							for i, b := range visibleBuckets {
 								b := b
 								isActive := p.transcriptSpeakerFilt == b.Key
@@ -636,111 +578,111 @@ func (p *Page) renderDualPaneTranscriptCol(
 								bg := pal.CardBg
 								fg := pal.Muted
 								border := pal.Border
+								weight := mygostyle.Regular
 								if isActive {
 									bg = pal.OrangeSoft
 									fg = pal.Orange
 									border = pal.Orange
+									weight = mygostyle.Bold
 								}
-								chip := ui.Row(c.Key(fmt.Sprintf("inline-spk-filter-%d", i))).
-									Height(21).
-									Padding(0, 7).
-									Gap(4).
-									AlignItems(ui.Center).
-									Radius(6).
-									Background(bg).
-									Border(1, border).
+								chipAttrs := []mygostyle.Attr{
+									mygostyle.Height(21), mygostyle.Padding(0, 7), mygostyle.Gap(4), mygostyle.Align(mygostyle.Center),
+									mygostyle.Radius(6), mygostyle.Background(bg), mygostyle.BorderWidth(1), mygostyle.BorderColor(border),
+									mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true),
+								}
+								if !isActive {
+									chipAttrs = append(chipAttrs, mygostyle.Hover(mygostyle.Background(pal.CardHover), mygostyle.BorderColor(pal.BorderStrong)))
+								}
+								chip := ui.Row().Key(fmt.Sprintf("inline-spk-filter-%d", i)).
+									Style(chipAttrs...).
 									Label(accLbl).
-									Tooltip("点击筛选该发言人并可批量改名或记住声纹").
-									Cursor(ui.CursorPointer).
-									Shrink(0)
-								if !isActive && chip.Hovered() {
-									chip.Background(pal.CardHover).Border(1, pal.BorderStrong)
-								}
+									Tooltip("点击筛选该发言人并可批量改名或记住声纹")
 								chip.Children(func() {
 									if b.HasVP {
-										theme.StatusDot(c, pal.Emerald, 5)
+										theme.StatusDot(pal.Emerald, 5)
 									}
-									t := ui.Text(c, plainLbl).FontSize(11).TextColor(fg).NoWrap()
-									if isActive {
-										t.Bold()
-									}
+									ui.Text(plainLbl).Style(mygostyle.FontSize(11), mygostyle.FontWeight(weight), mygostyle.TextColor(fg), mygostyle.NoWrap(true))
 								})
-								if chip.Clicked() {
+								chip.OnClick(func() {
 									if isActive {
 										p.transcriptSpeakerFilt = ""
-										p.speakerBatchRename = ""
-										p.speakerBatchSaveVp = false
+										p.speakerBatchRenameSig.Set("")
+										p.speakerBatchSaveVpSig.Set(false)
 									} else {
 										p.transcriptSpeakerFilt = b.Key
 										if b.IsEmpty {
-											p.speakerBatchRename = ""
+											p.speakerBatchRenameSig.Set("")
 										} else {
-											p.speakerBatchRename = b.Label
+											p.speakerBatchRenameSig.Set(b.Label)
 										}
 									}
-								}
+									p.bump()
+								})
 							}
 							if hiddenSingletons > 0 {
-								moreBtn := segmentedChip(c, pal, "inline-spk-more", fmt.Sprintf("+%d 匿名", hiddenSingletons), false).Height(21).Padding(0, 7)
-								if moreBtn.Clicked() {
+								moreBtn := segmentedChip(pal, "inline-spk-more", fmt.Sprintf("+%d 匿名", hiddenSingletons), false).Style(mygostyle.Height(21), mygostyle.Padding(0, 7))
+								moreBtn.OnClick(func() {
 									p.showAllSingletons = true
-								}
+									p.bump()
+								})
 							} else if p.showAllSingletons && anonSingletons > 6 {
-								lessBtn := segmentedChip(c, pal, "inline-spk-less", "收起匿名", false).Height(21).Padding(0, 7)
-								if lessBtn.Clicked() {
+								lessBtn := segmentedChip(pal, "inline-spk-less", "收起匿名", false).Style(mygostyle.Height(21), mygostyle.Padding(0, 7))
+								lessBtn.OnClick(func() {
 									p.showAllSingletons = false
-								}
+									p.bump()
+								})
 							}
 						})
 
 						if activeBucket != nil {
-							firstSegID, hasNonMic := p.bucketHasNonMicSegment(segs, *activeBucket)
+							bucketCopy := *activeBucket
+							firstSegID, hasNonMic := p.bucketHasNonMicSegment(segs, bucketCopy)
 							canBatchVp := snap.DiarizationSessionID != "" && vpReady && hasNonMic
-							ui.Column(c.Key("inline-speaker-batch-bar")).
-								FillWidth().
-								Padding(7, 8).
-								Gap(6).
-								Radius(7).
-								Background(pal.CardBg).
-								Border(1, pal.Border).
+							submitBatch := func() {
+								nextName := strings.TrimSpace(p.speakerBatchRenameSig.Peek())
+								if nextName == "" || nextName == bucketCopy.Label {
+									return
+								}
+								saveVp := canBatchVp && p.speakerBatchSaveVpSig.Peek()
+								p.batchReplaceSpeakerInMeeting(recPtr, bucketCopy, nextName, saveVp, firstSegID)
+								p.transcriptSpeakerFilt = nextName
+								p.speakerBatchSaveVpSig.Set(false)
+								p.bump()
+							}
+							ui.Column().Key("inline-speaker-batch-bar").
+								Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(7, 8), mygostyle.Gap(6), mygostyle.Radius(7), mygostyle.Background(pal.CardBg), mygostyle.BorderWidth(1), mygostyle.BorderColor(pal.Border)).
 								Children(func() {
-									ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
-										batchIn := ui.TextInput(c.Key("inline-batch-rename-input"), &p.speakerBatchRename).
-											Placeholder("批量改名「" + activeBucket.Label + "」…").
-											FontSize(11.5).
-											Height(26).
-											Grow(1).
-											MinWidth(80)
-										canRename := strings.TrimSpace(p.speakerBatchRename) != "" &&
-											strings.TrimSpace(p.speakerBatchRename) != activeBucket.Label
-										renBtn := primaryAccentButton(
-											c,
+									ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(5), mygostyle.Align(mygostyle.Center)).Children(func() {
+										ui.TextInput(p.speakerBatchRenameSig).
+											Placeholder("批量改名「"+bucketCopy.Label+"」…").
+											OnSubmit(submitBatch).
+											Key("inline-batch-rename-input").
+											Style(mygostyle.FontSize(11.5), mygostyle.Height(26), mygostyle.Grow(1), mygostyle.MinWidth(80))
+										renBtn := primaryAccentButtonReactive(
 											pal,
 											"inline-batch-rename-btn",
 											"check",
-											fmt.Sprintf("改名 (%d)", activeBucket.Count),
-											!canRename,
-										).Height(26).Padding(0, 8)
-										if canRename && (renBtn.Clicked() || batchIn.Submitted()) {
-											nextName := strings.TrimSpace(p.speakerBatchRename)
-											saveVp := canBatchVp && p.speakerBatchSaveVp
-											p.batchReplaceSpeakerInMeeting(recPtr, *activeBucket, nextName, saveVp, firstSegID)
-											p.transcriptSpeakerFilt = nextName
-											p.speakerBatchSaveVp = false
-										}
+											fmt.Sprintf("改名 (%d)", bucketCopy.Count),
+											func() bool {
+												v := strings.TrimSpace(p.speakerBatchRenameSig.Get())
+												return v == "" || v == bucketCopy.Label
+											},
+										).Style(mygostyle.Height(26), mygostyle.Padding(0, 8))
+										renBtn.OnClick(submitBatch)
 									})
-									ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+									ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center), mygostyle.Wrap(true)).Children(func() {
 										if canBatchVp {
-											ui.Checkbox(c.Key("inline-batch-savevp"), &p.speakerBatchSaveVp, "记住声纹")
+											ui.Checkbox(p.speakerBatchSaveVpSig, "记住声纹").Key("inline-batch-savevp")
 										}
-										if !activeBucket.IsEmpty && !activeBucket.IsGeneric {
-											anonBtn := smallGhostButton(c, pal, "inline-batch-anon-btn", "x", "转为匿名").Height(22).Padding(0, 7)
-											if anonBtn.Clicked() {
-												p.batchReplaceSpeakerInMeeting(recPtr, *activeBucket, "", false, "")
+										if !bucketCopy.IsEmpty && !bucketCopy.IsGeneric {
+											anonBtn := smallGhostButton(pal, "inline-batch-anon-btn", "x", "转为匿名").Style(mygostyle.Height(22), mygostyle.Padding(0, 7))
+											anonBtn.OnClick(func() {
+												p.batchReplaceSpeakerInMeeting(recPtr, bucketCopy, "", false, "")
 												p.transcriptSpeakerFilt = ""
-												p.speakerBatchRename = ""
-												p.speakerBatchSaveVp = false
-											}
+												p.speakerBatchRenameSig.Set("")
+												p.speakerBatchSaveVpSig.Set(false)
+												p.bump()
+											})
 										}
 									})
 								})
@@ -749,24 +691,20 @@ func (p *Page) renderDualPaneTranscriptCol(
 			}
 
 			// Independent Full-Height Borderless Flowing Transcript Scroll
-			ui.Scroll(c.Key("inline-transcript-scroll-"+rec.ID)).
-				Grow(1).
-				FillWidth().
-				MinHeight(0).
+			ui.ScrollView().Key("inline-transcript-scroll-"+rec.ID).
+				Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(0)).
 				Children(func() {
-					ui.Column(c).
-						FillWidth().
-						Padding(8, 8, 84, 8).
-						Gap(2).
+					ui.Column().
+						Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(8, 8, 84, 8), mygostyle.Gap(2)).
 						Children(func() {
 							if len(filtered) == 0 && (!showLive || strings.TrimSpace(snap.Recording.LiveText) == "") {
-								ui.Column(c).FillWidth().Padding(28, 12).Gap(6).AlignItems(ui.Center).Children(func() {
+								ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(28, 12), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center)).Children(func() {
 									if rawFallback != "" {
-										ui.Text(c, rawFallback).FontSize(12.5).LineHeight(1.65).TextColor(pal.Muted).Wrap()
+										ui.Text(rawFallback).Style(mygostyle.FontSize(12.5), mygostyle.LineHeight(1.65), mygostyle.TextColor(pal.Muted))
 									} else if showLive {
-										ui.Text(c, "正在聆听音频流，语音识别结果将实时流式呈现…").FontSize(12).TextColor(pal.Subtle).Wrap()
+										ui.Text("正在聆听音频流，语音识别结果将实时流式呈现…").Style(mygostyle.FontSize(12), mygostyle.TextColor(pal.Subtle))
 									} else {
-										ui.Text(c, "暂无转写片段，可在下方直接补充会议笔记。").FontSize(12).TextColor(pal.Subtle).Wrap()
+										ui.Text("暂无转写片段，可在下方直接补充会议笔记。").Style(mygostyle.FontSize(12), mygostyle.TextColor(pal.Subtle))
 									}
 								})
 								return
@@ -786,70 +724,75 @@ func (p *Page) renderDualPaneTranscriptCol(
 								isEditingSpeaker := p.editingSpeakerSegID != "" && p.editingSpeakerSegID == seg.ID
 								isEditingText := p.editingSegID != "" && p.editingSegID == seg.ID
 
-								rowBg := ui.Transparent
+								rowBg := mygostyle.Transparent
 								if highlighted || isEditingSpeaker || isEditingText {
 									rowBg = pal.OrangeSoft
 								} else if seg.Bookmarked {
 									rowBg = pal.AmberSoft
 								}
 
-								row := ui.Row(c.Key(fmt.Sprintf("inline-seg-%d-%s", idx, key))).
-									FillWidth().
-									Padding(7, 8, 7, 6).
-									Gap(8).
-									AlignItems(ui.Stretch).
-									Radius(7).
-									Background(rowBg)
-								rowHovered := row.Hovered()
-								if !highlighted && !isEditingSpeaker && !isEditingText && !seg.Bookmarked && rowHovered {
-									row.Background(pal.CardHover)
+								rowHover := ui.NewSignal(false).OwnedWrite()
+								rowAttrs := []mygostyle.Attr{
+									mygostyle.Width(mygostyle.Fill), mygostyle.Padding(7, 8, 7, 6), mygostyle.Gap(8),
+									mygostyle.Align(mygostyle.Stretch), mygostyle.Radius(7), mygostyle.Background(rowBg),
 								}
+								if !highlighted && !isEditingSpeaker && !isEditingText && !seg.Bookmarked {
+									rowAttrs = append(rowAttrs, mygostyle.Hover(mygostyle.Background(pal.CardHover)))
+								}
+								row := ui.Row().Key(fmt.Sprintf("inline-seg-%d-%s", idx, key)).
+									Style(rowAttrs...).
+									OnHover(func(in bool) { rowHover.Set(in) })
 
 								row.Children(func() {
 									// Subtle 2px left status accent bar (bookmark / highlight only)
-									barCol := ui.Transparent
+									barCol := mygostyle.Transparent
 									if highlighted {
 										barCol = pal.Orange
 									} else if seg.Bookmarked {
 										barCol = pal.Amber
 									}
-									ui.Box(c).Width(2).Radius(1).Background(barCol).Shrink(0)
+									ui.Box().Style(mygostyle.Width(2), mygostyle.Radius(1), mygostyle.Background(barCol), mygostyle.NoShrink(true))
 
 									// Clean muted monospace timestamp column (NO noisy dark LCD pill!)
-									tsHit := ui.Box(c.Key("inline-seg-ts-"+key)).
-										Width(38).
-										Padding(2, 0, 0, 0).
-										Cursor(ui.CursorPointer).
+									tsHover := ui.NewSignal(false).OwnedWrite()
+									tsTip := "点击高亮该片段 " + ts
+									if hasAudio {
+										tsTip = "点击定位音频进度至 " + ts
+									}
+									tsHit := ui.Box().Key("inline-seg-ts-"+key).
+										Style(mygostyle.Width(38), mygostyle.Padding(2, 0, 0, 0), mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true)).
 										Label("预览定位 " + ts).
-										Tooltip(func() string {
-											if hasAudio {
-												return "点击定位音频进度至 " + ts
-											}
-											return "点击高亮该片段 " + ts
-										}()).
-										Shrink(0)
+										Tooltip(tsTip).
+										OnHover(func(in bool) { tsHover.Set(in) })
 									tsHit.Children(func() {
-										tsCol := pal.Subtle
-										if highlighted || tsHit.Hovered() {
-											tsCol = pal.Orange
-										}
-										ui.Text(c, ts).Font("monospace").FontSize(11).TextColor(tsCol).NoWrap()
+										ui.Text(ts).Style(
+											mygostyle.Font("monospace"), mygostyle.FontSize(11),
+											mygostyle.TextColor(func() mygostyle.Color {
+												if highlighted || tsHover.Get() {
+													return pal.Orange
+												}
+												return pal.Subtle
+											}),
+											mygostyle.NoWrap(true),
+										)
 									})
-									if tsHit.Clicked() {
+									tsHit.OnClick(func() {
 										p.highlightedSegmentID = seg.ID
 										if hasAudio {
 											p.player.seekSeconds(seg.Seconds)
+											p.waveLocalRev().Notify()
 											p.pushToast("已定位音频至 "+ts, state.ToastInfo)
 										}
-									}
+										p.bump()
+									})
 
 									// Flowing utterance column: inline speaker header + clean text
-									ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-										ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
+									ui.Column().Style(mygostyle.Grow(1), mygostyle.MinWidth(0), mygostyle.Gap(3)).Children(func() {
+										ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(5), mygostyle.Align(mygostyle.Center)).Children(func() {
 											if isEditingSpeaker {
-												badgePill(c, pal, "修改发言人 / 记声纹", pal.Orange, ui.Hex("#FFFFFF"))
+												badgePill(pal, "修改发言人 / 记声纹", pal.Orange, mygostyle.Hex("#FFFFFF"))
 											} else if seg.Kind == "note" {
-												badgePill(c, pal, "笔记", pal.VioletSoft, pal.Violet)
+												badgePill(pal, "笔记", pal.VioletSoft, pal.Violet)
 											} else {
 												spk := strings.TrimSpace(seg.Speaker)
 												displaySpk := spk
@@ -864,125 +807,135 @@ func (p *Page) renderDualPaneTranscriptCol(
 												if seg.ProfileID != "" {
 													spkTip = "已匹配本地声纹库 · 点击可修改发言人或批量替换"
 												}
-												spkBtn := ui.Row(c.Key("inline-seg-spk-"+key)).
-													Height(20).
-													Padding(0, 5, 0, 2).
-													Gap(4).
-													AlignItems(ui.Center).
-													Radius(4).
-													Cursor(ui.CursorPointer).
+												spkHover := ui.NewSignal(false).OwnedWrite()
+												spkBtn := ui.Row().Key("inline-seg-spk-"+key).
+													Style(
+														mygostyle.Height(20), mygostyle.Padding(0, 5, 0, 2), mygostyle.Gap(4),
+														mygostyle.Align(mygostyle.Center), mygostyle.Radius(4),
+														mygostyle.Hover(mygostyle.Background(pal.CardBg)),
+														mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.Shrink(1), mygostyle.MinWidth(0),
+													).
 													Label("修改发言人 " + displaySpk).
 													Tooltip(spkTip).
-													Shrink(1).
-													MinWidth(0)
-												if spkBtn.Hovered() {
-													spkBtn.Background(pal.CardBg)
-												}
+													OnHover(func(in bool) { spkHover.Set(in) })
 												spkBtn.Children(func() {
 													if seg.ProfileID != "" {
-														theme.StatusDot(c, pal.Emerald, 5)
+														theme.StatusDot(pal.Emerald, 5)
 													}
-													ui.Text(c, displaySpk).FontSize(11.5).Bold().TextColor(spkCol).SingleLine().Ellipsis("…")
-													if spkBtn.Hovered() {
+													ui.Text(displaySpk).Style(mygostyle.FontSize(11.5), mygostyle.FontWeight(mygostyle.Bold), mygostyle.TextColor(spkCol), mygostyle.SingleLine(true), mygostyle.Ellipsis("…"))
+													ui.Show(spkHover.Get, func() {
 														if svg := theme.Icon("edit"); svg != nil {
-															ui.Icon(c, svg).FontSize(9.5).TextColor(pal.Orange).Shrink(0)
+															ui.Icon(svg).Style(mygostyle.FontSize(9.5), mygostyle.TextColor(pal.Orange), mygostyle.NoShrink(true))
 														}
-													}
+													})
 												})
-												if spkBtn.Clicked() {
+												spkBtn.OnClick(func() {
 													p.startEditingSpeaker(seg)
-												}
+													p.bump()
+												})
 											}
 
-											ui.Spacer(c)
+											ui.Spacer()
 
 											// Subtle hover-only text edit & pin bookmark icons (always visible if bookmarked)
-											if !isLiveDraft && !isEditingText && rowHovered {
-												editBtn := ui.Box(c.Key("inline-seg-edit-"+key)).
-													Size(20, 18).
-													Radius(4).
-													Center().
-													Cursor(ui.CursorPointer).
-													Label("编辑片段 " + ts).
-													Tooltip("修正转写文字").
-													Shrink(0)
-												if editBtn.Hovered() {
-													editBtn.Background(pal.WellBg)
-												}
-												editBtn.Children(func() {
-													if svg := theme.Icon("edit"); svg != nil {
-														ui.Icon(c, svg).FontSize(10.5).TextColor(pal.Muted)
-													}
+											if !isLiveDraft && !isEditingText {
+												ui.Show(rowHover.Get, func() {
+													editBtn := ui.Box().Key("inline-seg-edit-"+key).
+														Style(
+															mygostyle.Width(20), mygostyle.Height(18), mygostyle.Radius(4),
+															mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center),
+															mygostyle.Hover(mygostyle.Background(pal.WellBg)),
+															mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true),
+														).
+														Label("编辑片段 " + ts).
+														Tooltip("修正转写文字")
+													editBtn.Children(func() {
+														if svg := theme.Icon("edit"); svg != nil {
+															ui.Icon(svg).Style(mygostyle.FontSize(10.5), mygostyle.TextColor(pal.Muted))
+														}
+													})
+													editBtn.OnClick(func() {
+														p.editingSegID = seg.ID
+														p.editingSegTextSig.Set(seg.Text)
+														p.editingSpeakerSegID = ""
+														p.bump()
+													})
 												})
-												if editBtn.Clicked() {
-													p.editingSegID = seg.ID
-													p.editingSegText = seg.Text
-													p.editingSpeakerSegID = ""
-												}
 											}
 
-											if !isLiveDraft && (rowHovered || seg.Bookmarked) {
-												bmIcon := ui.Box(c.Key(fmt.Sprintf("inline-seg-bm-%d-%s", idx, key))).
-													Size(20, 18).
-													Radius(4).
-													Center().
-													Cursor(ui.CursorPointer).
-													Label("快捷标记重点 " + ts).
-													Tooltip("标记或取消重点片段").
-													Shrink(0)
-												if bmIcon.Hovered() {
-													bmIcon.Background(pal.AmberSoft)
-												}
-												bmIcon.Children(func() {
-													icCol := pal.Subtle
-													if seg.Bookmarked {
-														icCol = pal.Amber
-													}
-													if svg := theme.Icon("pin"); svg != nil {
-														ui.Icon(c, svg).FontSize(10.5).TextColor(icCol)
-													}
+											if !isLiveDraft {
+												ui.Show(func() bool { return seg.Bookmarked || rowHover.Get() }, func() {
+													bmIcon := ui.Box().Key(fmt.Sprintf("inline-seg-bm-%d-%s", idx, key)).
+														Style(
+															mygostyle.Width(20), mygostyle.Height(18), mygostyle.Radius(4),
+															mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center),
+															mygostyle.Hover(mygostyle.Background(pal.AmberSoft)),
+															mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true),
+														).
+														Label("快捷标记重点 " + ts).
+														Tooltip("标记或取消重点片段")
+													bmIcon.Children(func() {
+														icCol := pal.Subtle
+														if seg.Bookmarked {
+															icCol = pal.Amber
+														}
+														if svg := theme.Icon("pin"); svg != nil {
+															ui.Icon(svg).Style(mygostyle.FontSize(10.5), mygostyle.TextColor(icCol))
+														}
+													})
+													bmIcon.OnClick(func() {
+														p.toggleSegmentBookmark(rec, seg.ID)
+													})
 												})
-												if bmIcon.Clicked() {
-													p.toggleSegmentBookmark(rec, seg.ID)
-												}
 											}
 										})
 
 										if isEditingSpeaker {
-											p.renderInlineSpeakerEditor(c, pal, snap, recPtr, seg, suggestions, vpReady, "inline-"+key)
+											p.renderInlineSpeakerEditor(pal, snap, recPtr, seg, suggestions, vpReady, "inline-"+key)
 										}
 
 										if isEditingText && !isLiveDraft {
-											ui.Column(c.Key("inline-seg-editbox-"+key)).FillWidth().Gap(5).Children(func() {
-												ui.TextArea(c.Key("inline-seg-editinput-"+key), &p.editingSegText).
+											ui.Column().Key("inline-seg-editbox-"+key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(5)).Children(func() {
+												ui.TextArea(p.editingSegTextSig).
 													Lines(2, 5).
-													FontSize(12.5).
-													FillWidth()
-												ui.Row(c).FillWidth().Gap(5).Justify(ui.End).Children(func() {
-													cancelBtn := smallGhostButton(c, pal, "inline-seg-edit-cancel-"+key, "", "取消").Height(24).Padding(0, 8)
-													if cancelBtn.Clicked() {
+													Key("inline-seg-editinput-"+key).
+													Style(mygostyle.FontSize(12.5), mygostyle.Width(mygostyle.Fill))
+												ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(5), mygostyle.Justify(mygostyle.End)).Children(func() {
+													cancelBtn := smallGhostButton(pal, "inline-seg-edit-cancel-"+key, "", "取消").Style(mygostyle.Height(24), mygostyle.Padding(0, 8))
+													cancelBtn.OnClick(func() {
 														p.editingSegID = ""
-													}
-													saveBtn := primaryAccentButton(c, pal, "inline-seg-edit-save-"+key, "check", "保存转写", strings.TrimSpace(p.editingSegText) == "").Height(24).Padding(0, 8)
-													if strings.TrimSpace(p.editingSegText) != "" && saveBtn.Clicked() {
-														nextTxt := strings.TrimSpace(p.editingSegText)
+														p.bump()
+													})
+													saveBtn := primaryAccentButtonReactive(pal, "inline-seg-edit-save-"+key, "check", "保存转写", func() bool {
+														return strings.TrimSpace(p.editingSegTextSig.Get()) == ""
+													}).Style(mygostyle.Height(24), mygostyle.Padding(0, 8))
+													saveBtn.OnClick(func() {
+														nextTxt := strings.TrimSpace(p.editingSegTextSig.Peek())
+														if nextTxt == "" {
+															return
+														}
 														p.editingSegID = ""
+														p.bump()
 														p.updateSegmentText(rec, seg.ID, nextTxt)
-													}
+													})
 												})
 											})
 										} else {
-											txtBox := ui.Box(c.Key("inline-seg-txt-"+key)).FillWidth()
+											txtBox := ui.Box().Key("inline-seg-txt-" + key).Style(mygostyle.Width(mygostyle.Fill))
 											txtBox.Children(func() {
-												ui.Text(c, seg.Text).FontSize(13).LineHeight(1.65).TextColor(pal.Ink).Wrap()
+												ui.Text(seg.Text).Style(mygostyle.FontSize(13), mygostyle.LineHeight(1.65), mygostyle.TextColor(pal.Ink))
 											})
-											if !isEditingSpeaker && txtBox.Clicked() {
-												p.highlightedSegmentID = seg.ID
-												if hasAudio {
-													p.player.seekSeconds(seg.Seconds)
-													p.pushToast("已定位音频至 "+ts, state.ToastInfo)
+											txtBox.OnClick(func() {
+												if !isEditingSpeaker {
+													p.highlightedSegmentID = seg.ID
+													if hasAudio {
+														p.player.seekSeconds(seg.Seconds)
+														p.waveLocalRev().Notify()
+														p.pushToast("已定位音频至 "+ts, state.ToastInfo)
+													}
+													p.bump()
 												}
-											}
+											})
 										}
 									})
 								})
@@ -990,24 +943,15 @@ func (p *Page) renderDualPaneTranscriptCol(
 
 							// Live streaming partial utterance (subtle left orange pulse bar, zero heavy box)
 							if showLive && strings.TrimSpace(snap.Recording.LiveText) != "" {
-								ui.Row(c.Key("inline-live-partial")).
-									FillWidth().
-									Padding(8, 8, 8, 6).
-									Gap(8).
-									AlignItems(ui.Stretch).
-									Radius(7).
-									Background(pal.OrangeSoft).
+								ui.Row().Key("inline-live-partial").
+									Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(8, 8, 8, 6), mygostyle.Gap(8), mygostyle.Align(mygostyle.Stretch), mygostyle.Radius(7), mygostyle.Background(pal.OrangeSoft)).
 									Children(func() {
-										ui.Box(c).Width(2).Radius(1).Background(pal.Orange).Shrink(0)
-										ui.Text(c, formatClock(snap.Recording.LiveStartSec)).
-											Font("monospace").
-											FontSize(11).
-											TextColor(pal.Orange).
-											Width(38).
-											Shrink(0)
-										ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-											ui.Text(c, "实时识别中…").FontSize(11).Bold().TextColor(pal.Orange)
-											ui.Text(c, snap.Recording.LiveText).FontSize(13).LineHeight(1.6).TextColor(pal.Ink).Wrap()
+										ui.Box().Style(mygostyle.Width(2), mygostyle.Radius(1), mygostyle.Background(pal.Orange), mygostyle.NoShrink(true))
+										ui.Text(formatClock(snap.Recording.LiveStartSec)).
+											Style(mygostyle.Font("monospace"), mygostyle.FontSize(11), mygostyle.TextColor(pal.Orange), mygostyle.Width(38), mygostyle.NoShrink(true))
+										ui.Column().Style(mygostyle.Grow(1), mygostyle.MinWidth(0), mygostyle.Gap(2)).Children(func() {
+											ui.Text("实时识别中…").Style(mygostyle.FontSize(11), mygostyle.FontWeight(mygostyle.Bold), mygostyle.TextColor(pal.Orange))
+											ui.Text(snap.Recording.LiveText).Style(mygostyle.FontSize(13), mygostyle.LineHeight(1.6), mygostyle.TextColor(pal.Ink))
 										})
 									})
 							}
@@ -1016,22 +960,17 @@ func (p *Page) renderDualPaneTranscriptCol(
 
 			// Compact Noosphere Whispers strip (pinned quietly above quick note when present)
 			if len(snap.Whispers) > 0 {
-				ui.Box(c).FillWidth().Padding(6, 10).BorderWidth(1, 0, 0, 0).BorderColor(pal.Border).Shrink(0).Children(func() {
-					p.renderWhispersCard(c, pal, snap.Whispers, recPtr)
+				ui.Box().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(6, 10), mygostyle.BorderColor(pal.Border), mygostyle.NoShrink(true), mygostyle.BorderWidth(1, 0, 0, 0)).Children(func() {
+					p.renderWhispersCard(pal, snap.Whispers, recPtr)
 				})
 			}
 
 			// Pinned Bottom Quick-Note Composer (1:1 MeetingsPage.tsx:1507)
 			if !isLiveDraft {
-				ui.Box(c.Key("inline-quick-note-wrap")).
-					FillWidth().
-					Padding(8, 12).
-					Background(pal.SidebarBg).
-					BorderWidth(1, 0, 0, 0).
-					BorderColor(pal.Border).
-					Shrink(0).
+				ui.Box().Key("inline-quick-note-wrap").
+					Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(8, 12), mygostyle.Background(pal.SidebarBg), mygostyle.BorderColor(pal.Border), mygostyle.NoShrink(true), mygostyle.BorderWidth(1, 0, 0, 0)).
 					Children(func() {
-						p.renderQuickNoteComposer(c, pal, snap, rec, "inline")
+						p.renderQuickNoteComposer(pal, snap, rec, "inline")
 					})
 			}
 		})
@@ -1069,7 +1008,7 @@ func (p *Page) projectWorkspaceOptions() []api.Project {
 // with independent scrolling, borderless title/meta, 3-tab underline switcher
 // (会议纪要 | 转写原文 | Markdown 原文), airy zero-card-soup sections, and
 // the floating bottom-center glass recording dock centered cleanly over the paper!
-func (p *Page) renderDualPaneEditorCol(c *ui.Context, pal theme.Palette, snap pageSnapshot, rec api.MeetingRecord, isLiveDraft bool) {
+func (p *Page) renderDualPaneEditorCol(pal theme.Palette, snap pageSnapshot, rec api.MeetingRecord, isLiveDraft bool) {
 	isLiveForThis := isRecordingState(snap.Recording.State) &&
 		(isLiveDraft || (snap.Recording.MeetingID != "" && snap.Recording.MeetingID == rec.ID))
 	hasAudio := !isLiveDraft && len(audioAttachmentsOf(rec)) > 0
@@ -1078,508 +1017,470 @@ func (p *Page) renderDualPaneEditorCol(c *ui.Context, pal theme.Palette, snap pa
 		selPtr = &rec
 	}
 
-	ui.Box(c.Key("meetings-paper-host")).
-		Grow(1).
-		FillHeight().
-		MinWidth(0).
-		MinHeight(0).
-		Background(pal.CardBg).
+	ui.Box().Key("meetings-paper-host").
+		Style(mygostyle.Grow(1), mygostyle.Height(mygostyle.Fill), mygostyle.MinWidth(0), mygostyle.MinHeight(0), mygostyle.Background(pal.CardBg)).
 		Children(func() {
-			ui.Scroll(c.Key("meetings-paper-scroll")).
-				Fill().
-				Background(pal.CardBg).
+			ui.ScrollView().Key("meetings-paper-scroll").
+				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Background(pal.CardBg)).
 				Children(func() {
-					ui.Column(c.Key("meetings-paper-center")).
-						FillWidth().
-						AlignItems(ui.Center).
-						Padding(26, 36, 108, 36).
+					ui.Column().Key("meetings-paper-center").
+						Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(26, 36, 108, 36)).
 						Children(func() {
-							ui.Column(c.Key("meetings-paper-measure")).
-								FillWidth().
-								MaxWidth(740).
-								Gap(18).
+							ui.Column().Key("meetings-paper-measure").
+								Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxWidth(740), mygostyle.Gap(18)).
 								Children(func() {
 									// 1. Conditional Audio Waveform Player — ONLY when an actual audio file attachment exists!
 									if hasAudio {
-										p.renderWaveformPlayer(c, pal, &rec)
+										p.renderWaveformPlayer(pal, &rec)
 									}
 
 									// 2. Borderless 24px Bold Editorial Title + Calm Metadata Strip
-									ui.Column(c.Key("meetings-paper-header")).FillWidth().Gap(10).Children(func() {
-										titleIn := ui.TextInput(c.Key("meetings-edit-title"), &p.editTitle).
+									ui.Column().Key("meetings-paper-header").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(10)).Children(func() {
+										ui.TextInput(p.editTitleSig).
 											Placeholder("未命名会议").
-											FontSize(24).
-											Bold().
-											TextColor(pal.Ink).
-											PlaceholderColor(pal.Subtle).
-											Background(ui.Transparent).
-											Border(0, ui.Transparent).
-											Padding(0).
-											FillWidth()
-										if titleIn.Changed() && !isLiveDraft {
-											p.markEditDirty()
-										}
-
-										// Line A: Date · Participants · Workspace Link (quiet inline borderless fields)
-										projOpts := p.projectWorkspaceOptions()
-										ui.Row(c.Key("meetings-paper-meta-row")).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-											dateIn := ui.TextInput(c.Key("meetings-edit-date"), &p.editDate).
-												Placeholder("YYYY-MM-DD").
-												Font("monospace").
-												FontSize(12).
-												TextColor(pal.Muted).
-												PlaceholderColor(pal.Subtle).
-												Background(ui.Transparent).
-												Border(0, ui.Transparent).
-												Padding(2, 0).
-												Width(76)
-											if dateIn.Changed() && !isLiveDraft {
-												p.markEditDirty()
-											}
-
-									ui.Text(c, "·").FontSize(12).TextColor(pal.Subtle)
-
-									partIn := ui.TextInput(c.Key("meetings-edit-participants"), &p.editParticipants).
-										Placeholder("添加参会人…").
-										FontSize(12).
-										TextColor(pal.Muted).
-										PlaceholderColor(pal.Subtle).
-										Background(ui.Transparent).
-										Border(0, ui.Transparent).
-										Padding(2, 0).
-										Grow(1).
-										MinWidth(110)
-									if partIn.Changed() && !isLiveDraft {
-										p.markEditDirty()
-									}
-
-									if len(projOpts) > 0 || p.editWorkspace != "" {
-										wsLbl := "关联工作空间…"
-										if p.editWorkspace != "" {
-											wsLbl = p.editWorkspace
-											for _, po := range projOpts {
-												poKey := strings.TrimSpace(po.ProjectID)
-												if poKey == "" {
-													poKey = strings.TrimSpace(po.ID)
-												}
-												if (poKey != "" && poKey == p.editProjectKey) || po.Workspace == p.editWorkspace {
-													if strings.TrimSpace(po.ProjectName) != "" {
-														wsLbl = strings.TrimSpace(po.ProjectName)
-													}
-													break
-												}
-											}
-										}
-										wsBtn := ui.Row(c.Key("meetings-workspace-toggle")).
-											Height(24).
-											Padding(0, 7).
-											Gap(4).
-											AlignItems(ui.Center).
-											Radius(5).
-											Cursor(ui.CursorPointer).
-											Label(wsLbl).
-											Tooltip("关联到工作空间，便于周报归类与导出").
-											Shrink(0)
-										if wsBtn.Hovered() {
-											wsBtn.Background(pal.CardHover)
-										}
-										wsBtn.Children(func() {
-											if svg := theme.Icon("folder"); svg != nil {
-												ui.Icon(c, svg).FontSize(11.5).TextColor(pal.Subtle)
-											}
-											col := pal.Subtle
-											if p.editWorkspace != "" {
-												col = pal.Muted
-											}
-											ui.Text(c, wsLbl).FontSize(11.5).TextColor(col).NoWrap()
-										})
-										if wsBtn.Clicked() {
-											p.workspacePickerOpen = !p.workspacePickerOpen
-										}
-									}
-								})
-
-								// Expandable Workspace Link Picker Row
-								if p.workspacePickerOpen && len(projOpts) > 0 {
-									ui.Row(c.Key("meetings-workspace-picker")).
-										FillWidth().
-										Padding(7, 10).
-										Gap(5).
-										Wrap().
-										AlignItems(ui.Center).
-										Radius(8).
-										Background(pal.WellBg).
-										Border(1, pal.Border).
-										Children(func() {
-											ui.Text(c, "关联空间：").FontSize(11).TextColor(pal.Muted).NoWrap()
-											noneChip := segmentedChip(c, pal, "ws-pick-none", "不关联", p.editProjectKey == "" && p.editWorkspace == "").Height(22)
-											if noneChip.Clicked() {
-												p.editProjectKey = ""
-												p.editWorkspace = ""
-												p.workspacePickerOpen = false
+											OnChange(func() {
 												if !isLiveDraft {
 													p.markEditDirty()
 												}
-											}
-											for i, po := range projOpts {
-												po := po
-												name := strings.TrimSpace(po.ProjectName)
-												if name == "" {
-													name = po.Workspace
-												}
-												key := strings.TrimSpace(po.ProjectID)
-												if key == "" {
-													key = strings.TrimSpace(po.ID)
-												}
-												if key == "" {
-													key = po.Workspace
-												}
-												active := (key != "" && p.editProjectKey == key) || p.editWorkspace == po.Workspace
-												chip := segmentedChip(c, pal, fmt.Sprintf("ws-pick-%d", i), name, active).Height(22)
-												if chip.Clicked() {
-													p.editProjectKey = key
-													p.editWorkspace = po.Workspace
-													p.workspacePickerOpen = false
+											}).
+											Key("meetings-edit-title").
+											Style(mygostyle.FontSize(24), mygostyle.FontWeight(mygostyle.Bold), mygostyle.TextColor(pal.Ink), mygostyle.PlaceholderColor(pal.Subtle), mygostyle.Background(mygostyle.Transparent), mygostyle.BorderWidth(0), mygostyle.BorderColor(mygostyle.Transparent), mygostyle.Padding(0), mygostyle.Width(mygostyle.Fill))
+
+										// Line A: Date · Participants · Workspace Link (quiet inline borderless fields)
+										ui.Row().Key("meetings-paper-meta-row").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center), mygostyle.Wrap(true)).Children(func() {
+											ui.TextInput(p.editDateSig).
+												Placeholder("YYYY-MM-DD").
+												OnChange(func() {
 													if !isLiveDraft {
 														p.markEditDirty()
 													}
+												}).
+												Key("meetings-edit-date").
+												Style(mygostyle.Font("monospace"), mygostyle.FontSize(12), mygostyle.TextColor(pal.Muted), mygostyle.PlaceholderColor(pal.Subtle), mygostyle.Background(mygostyle.Transparent), mygostyle.BorderWidth(0), mygostyle.BorderColor(mygostyle.Transparent), mygostyle.Padding(2, 0), mygostyle.Width(76))
+
+											ui.Text("·").Style(mygostyle.FontSize(12), mygostyle.TextColor(pal.Subtle))
+
+											ui.TextInput(p.editParticipantsSig).
+												Placeholder("添加参会人…").
+												OnChange(func() {
+													if !isLiveDraft {
+														p.markEditDirty()
+													}
+												}).
+												Key("meetings-edit-participants").
+												Style(mygostyle.FontSize(12), mygostyle.TextColor(pal.Muted), mygostyle.PlaceholderColor(pal.Subtle), mygostyle.Background(mygostyle.Transparent), mygostyle.BorderWidth(0), mygostyle.BorderColor(mygostyle.Transparent), mygostyle.Padding(2, 0), mygostyle.Grow(1), mygostyle.MinWidth(110))
+
+											ui.Dynamic(func() {
+												if p.store != nil {
+													_ = p.store.SessionsSig().Get()
 												}
+												projOpts := p.projectWorkspaceOptions()
+												if len(projOpts) == 0 && p.editWorkspace == "" {
+													return
+												}
+												wsLbl := "关联工作空间…"
+												if p.editWorkspace != "" {
+													wsLbl = p.editWorkspace
+													for _, po := range projOpts {
+														poKey := strings.TrimSpace(po.ProjectID)
+														if poKey == "" {
+															poKey = strings.TrimSpace(po.ID)
+														}
+														if (poKey != "" && poKey == p.editProjectKey) || po.Workspace == p.editWorkspace {
+															if strings.TrimSpace(po.ProjectName) != "" {
+																wsLbl = strings.TrimSpace(po.ProjectName)
+															}
+															break
+														}
+													}
+												}
+												wsBtn := ui.Row().Key("meetings-workspace-toggle").
+													Style(
+														mygostyle.Height(24), mygostyle.Padding(0, 7), mygostyle.Gap(4), mygostyle.Align(mygostyle.Center),
+														mygostyle.Radius(5), mygostyle.Hover(mygostyle.Background(pal.CardHover)),
+														mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true),
+													).
+													Label(wsLbl).
+													Tooltip("关联到工作空间，便于周报归类与导出")
+												wsBtn.Children(func() {
+													if svg := theme.Icon("folder"); svg != nil {
+														ui.Icon(svg).Style(mygostyle.FontSize(11.5), mygostyle.TextColor(pal.Subtle))
+													}
+													col := pal.Subtle
+													if p.editWorkspace != "" {
+														col = pal.Muted
+													}
+													ui.Text(wsLbl).Style(mygostyle.FontSize(11.5), mygostyle.TextColor(col), mygostyle.NoWrap(true))
+												})
+												wsBtn.OnClick(func() {
+													p.workspacePickerOpen = !p.workspacePickerOpen
+													p.bump()
+												})
+											})
+										})
+
+										// Expandable Workspace Link Picker Row
+										if p.workspacePickerOpen {
+											ui.Dynamic(func() {
+												if p.store != nil {
+													_ = p.store.SessionsSig().Get()
+												}
+												projOpts := p.projectWorkspaceOptions()
+												if len(projOpts) == 0 {
+													return
+												}
+												ui.Row().Key("meetings-workspace-picker").
+													Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(7, 10), mygostyle.Gap(5), mygostyle.Wrap(true), mygostyle.Align(mygostyle.Center), mygostyle.Radius(8), mygostyle.Background(pal.WellBg), mygostyle.BorderWidth(1), mygostyle.BorderColor(pal.Border)).
+													Children(func() {
+														ui.Text("关联空间：").Style(mygostyle.FontSize(11), mygostyle.TextColor(pal.Muted), mygostyle.NoWrap(true))
+														noneChip := segmentedChip(pal, "ws-pick-none", "不关联", p.editProjectKey == "" && p.editWorkspace == "").Style(mygostyle.Height(22))
+														noneChip.OnClick(func() {
+															p.editProjectKey = ""
+															p.editWorkspace = ""
+															p.workspacePickerOpen = false
+															if !isLiveDraft {
+																p.markEditDirty()
+															}
+															p.bump()
+														})
+														for i, po := range projOpts {
+															po := po
+															name := strings.TrimSpace(po.ProjectName)
+															if name == "" {
+																name = po.Workspace
+															}
+															key := strings.TrimSpace(po.ProjectID)
+															if key == "" {
+																key = strings.TrimSpace(po.ID)
+															}
+															if key == "" {
+																key = po.Workspace
+															}
+															active := (key != "" && p.editProjectKey == key) || p.editWorkspace == po.Workspace
+															chip := segmentedChip(pal, fmt.Sprintf("ws-pick-%d", i), name, active).Style(mygostyle.Height(22))
+															chip.OnClick(func() {
+																p.editProjectKey = key
+																p.editWorkspace = po.Workspace
+																p.workspacePickerOpen = false
+																if !isLiveDraft {
+																	p.markEditDirty()
+																}
+																p.bump()
+															})
+														}
+													})
+											})
+										}
+
+										// Line B: Status · Duration · Model/Sync · Template Style ... Quiet Editorial AI Actions
+										ui.Row().Key("meetings-paper-actions-row").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center), mygostyle.Wrap(true)).Children(func() {
+											// Status toggle dot + label
+											if !isLiveDraft {
+												st := meetingStatus(rec, snap.Recording)
+												stCol := pal.Amber
+												switch st {
+												case FilterRecording:
+													stCol = pal.Red
+												case FilterCompleted:
+													stCol = pal.Emerald
+												}
+												stAttrs := []mygostyle.Attr{
+													mygostyle.Height(22), mygostyle.Padding(0, 6, 0, 2), mygostyle.Gap(5), mygostyle.Align(mygostyle.Center),
+													mygostyle.Radius(5), mygostyle.NoShrink(true),
+												}
+												if st != FilterRecording {
+													stAttrs = append(stAttrs, mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.Hover(mygostyle.Background(pal.CardHover)))
+												} else {
+													stAttrs = append(stAttrs, mygostyle.Cursor(mygostyle.CursorDefault))
+												}
+												stBtn := ui.Row().Key("meetings-status-toggle-pill").
+													Style(stAttrs...).
+													Label("切换会议状态").
+													Tooltip("点击切换「已完成 / 待整理」状态")
+												stBtn.Children(func() {
+													theme.StatusDot(stCol, 6)
+													ui.Text(meetingStatusLabel(st)).Style(mygostyle.FontSize(11.5), mygostyle.TextColor(stCol), mygostyle.NoWrap(true))
+												})
+												stBtn.OnClick(func() {
+													if st != FilterRecording {
+														next := p.mergedRecordForSave(rec)
+														wantDone := st != FilterCompleted
+														next.Completed = &wantDone
+														p.saveCurrentMeetingAsync(next)
+													}
+												})
+											}
+
+											if rec.DurationSeconds > 0 {
+												ui.Text("· "+formatClock(rec.DurationSeconds)).Style(mygostyle.Font("monospace"), mygostyle.FontSize(11.5), mygostyle.TextColor(pal.Subtle), mygostyle.NoWrap(true))
+											}
+											if rec.Model != "" {
+												ui.Text("· "+rec.Model).Style(mygostyle.FontSize(11.5), mygostyle.TextColor(pal.Subtle), mygostyle.NoWrap(true))
+											}
+
+											// Compact style cycler (简洁汇报 -> 详尽纪要 -> 技术评审)
+											nextStyle := "detailed"
+											switch p.settingsSummaryStyle {
+											case "detailed":
+												nextStyle = "technical"
+											case "technical":
+												nextStyle = "concise"
+											}
+											styleBtn := ui.Row().Key("minutes-style-cycle").
+												Style(
+													mygostyle.Height(22), mygostyle.Padding(0, 6), mygostyle.Align(mygostyle.Center),
+													mygostyle.Radius(5), mygostyle.Hover(mygostyle.Background(pal.CardHover)),
+													mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true),
+												).
+												Label("纪要风格 " + summaryStyleLabel(p.settingsSummaryStyle)).
+												Tooltip("点击切换总结风格：简洁汇报 / 详尽纪要 / 技术评审")
+											styleBtn.Children(func() {
+												ui.Text("· "+summaryStyleLabel(p.settingsSummaryStyle)+" ▾").Style(mygostyle.FontSize(11.5), mygostyle.TextColor(pal.Subtle), mygostyle.NoWrap(true))
+											})
+											styleBtn.OnClick(func() {
+												p.settingsSummaryStyle = nextStyle
+												p.bump()
+											})
+
+											ui.Spacer()
+
+											// Quiet Editorial AI Actions (1:1 MeetingsPage.tsx:1670-1708)
+											if !isLiveDraft {
+												sumLabel := "重新整理"
+												if strings.TrimSpace(rec.Summary) == "" && len(rec.Topics) == 0 && strings.TrimSpace(rec.MinutesMarkdown) == "" {
+													sumLabel = "生成纪要"
+												}
+												if snap.FinalizingSummary {
+													sumLabel = "整理终稿…"
+												} else if snap.Summarizing {
+													sumLabel = "提炼中…"
+												}
+												sumBtn := ui.Row().Key("minutes-summarize-btn").
+													Style(mygostyle.Height(26), mygostyle.Padding(0, 9), mygostyle.Gap(5), mygostyle.Align(mygostyle.Center), mygostyle.Radius(6), mygostyle.Background(pal.OrangeSoft), mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true)).
+													Disabled(snap.Summarizing).
+													Label("生成纪要").
+													Tooltip("使用 AI 重新提炼完整会议纪要、议题与待办")
+												sumBtn.Children(func() {
+													if snap.Summarizing {
+														theme.LiveSpinner(pal, 11)
+													} else if svg := theme.Icon("sparkle"); svg != nil {
+														ui.Icon(svg).Style(mygostyle.FontSize(12), mygostyle.TextColor(pal.Orange))
+													}
+													ui.Text(sumLabel).Style(mygostyle.FontSize(11.5), mygostyle.FontWeight(mygostyle.Bold), mygostyle.TextColor(pal.Orange), mygostyle.NoWrap(true))
+												})
+												sumBtn.OnClick(func() {
+													if !snap.Summarizing {
+														p.summarizeMeetingAsync(rec)
+													}
+												})
+
+												triageLabel := "智能分诊"
+												if snap.Triaging {
+													triageLabel = "分诊中…"
+												}
+												triageAttrs := []mygostyle.Attr{
+													mygostyle.Height(26), mygostyle.Padding(0, 7), mygostyle.Gap(4), mygostyle.Align(mygostyle.Center),
+													mygostyle.Radius(6), mygostyle.NoShrink(true),
+												}
+												if snap.Triaging {
+													triageAttrs = append(triageAttrs, mygostyle.Cursor(mygostyle.CursorDefault))
+												} else {
+													triageAttrs = append(triageAttrs, mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.Hover(mygostyle.Background(pal.CardHover)))
+												}
+												triageBtn := ui.Row().Key("minutes-triage-btn").
+													Style(triageAttrs...).
+													Disabled(snap.Triaging).
+													Label("智能分诊").
+													Tooltip("研判会议结论并给出推进建议")
+												triageBtn.Children(func() {
+													if svg := theme.Icon("bolt"); svg != nil {
+														ui.Icon(svg).Style(mygostyle.FontSize(11.5), mygostyle.TextColor(pal.Muted))
+													}
+													ui.Text(triageLabel).Style(mygostyle.FontSize(11.5), mygostyle.TextColor(pal.Muted), mygostyle.NoWrap(true))
+												})
+												triageBtn.OnClick(func() {
+													if !snap.Triaging {
+														p.triageMeetingAsync(rec)
+													}
+												})
+
+												shareBtn := ui.Row().Key("minutes-share-chat-btn").
+													Style(
+														mygostyle.Height(26), mygostyle.Padding(0, 7), mygostyle.Gap(4), mygostyle.Align(mygostyle.Center),
+														mygostyle.Radius(6), mygostyle.Hover(mygostyle.Background(pal.CardHover)),
+														mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true),
+													).
+													Label("发送到对话").
+													Tooltip("将会议纪要发送到指定 AI 对话继续讨论或跟进")
+												shareBtn.Children(func() {
+													if svg := theme.Icon("send"); svg != nil {
+														ui.Icon(svg).Style(mygostyle.FontSize(11.5), mygostyle.TextColor(pal.Muted))
+													}
+													ui.Text("发送到对话").Style(mygostyle.FontSize(11.5), mygostyle.TextColor(pal.Muted), mygostyle.NoWrap(true))
+												})
+												shareBtn.OnClick(func() {
+													merged := p.mergedRecordForSave(rec)
+													md := buildScopedExportMarkdown(merged, p.exportScope)
+													payload := fmt.Sprintf("以下是会议《%s》的纪要内容，请协助梳理重点并制定后续推进计划：\n\n%s", merged.Title, md)
+													p.openDispatchToChatModal("分享会议纪要：《"+merged.Title+"》", payload)
+												})
 											}
 										})
-								}
-
-								// Line B: Status · Duration · Model/Sync · Template Style ... Quiet Editorial AI Actions
-								ui.Row(c.Key("meetings-paper-actions-row")).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-									// Status toggle dot + label
-									if !isLiveDraft {
-										st := meetingStatus(rec, snap.Recording)
-										stCol := pal.Amber
-										switch st {
-										case FilterRecording:
-											stCol = pal.Red
-										case FilterCompleted:
-											stCol = pal.Emerald
-										}
-										stBtn := ui.Row(c.Key("meetings-status-toggle-pill")).
-											Height(22).
-											Padding(0, 6, 0, 2).
-											Gap(5).
-											AlignItems(ui.Center).
-											Radius(5).
-											Cursor(ui.CursorPointer).
-											Label("切换会议状态").
-											Tooltip("点击切换「已完成 / 待整理」状态").
-											Shrink(0)
-										if st != FilterRecording && stBtn.Hovered() {
-											stBtn.Background(pal.CardHover)
-										}
-										stBtn.Children(func() {
-											theme.StatusDot(c, stCol, 6)
-											ui.Text(c, meetingStatusLabel(st)).FontSize(11.5).TextColor(stCol).NoWrap()
-										})
-										if st != FilterRecording && stBtn.Clicked() {
-											next := p.mergedRecordForSave(rec)
-											wantDone := st != FilterCompleted
-											next.Completed = &wantDone
-											p.saveCurrentMeetingAsync(next)
-										}
-									}
-
-									if rec.DurationSeconds > 0 {
-										ui.Text(c, "· "+formatClock(rec.DurationSeconds)).Font("monospace").FontSize(11.5).TextColor(pal.Subtle).NoWrap()
-									}
-									if rec.Model != "" {
-										ui.Text(c, "· "+rec.Model).FontSize(11.5).TextColor(pal.Subtle).NoWrap()
-									}
-
-									// Compact style cycler (简洁汇报 -> 详尽纪要 -> 技术评审)
-									nextStyle := "detailed"
-									switch p.settingsSummaryStyle {
-									case "detailed":
-										nextStyle = "technical"
-									case "technical":
-										nextStyle = "concise"
-									}
-									styleBtn := ui.Row(c.Key("minutes-style-cycle")).
-										Height(22).
-										Padding(0, 6).
-										AlignItems(ui.Center).
-										Radius(5).
-										Cursor(ui.CursorPointer).
-										Label("纪要风格 " + summaryStyleLabel(p.settingsSummaryStyle)).
-										Tooltip("点击切换总结风格：简洁汇报 / 详尽纪要 / 技术评审").
-										Shrink(0)
-									if styleBtn.Hovered() {
-										styleBtn.Background(pal.CardHover)
-									}
-									styleBtn.Children(func() {
-										ui.Text(c, "· "+summaryStyleLabel(p.settingsSummaryStyle)+" ▾").FontSize(11.5).TextColor(pal.Subtle).NoWrap()
 									})
-									if styleBtn.Clicked() {
-										p.settingsSummaryStyle = nextStyle
+
+									// 3. Smart Triage Result Banner (when active)
+									if !isLiveDraft && snap.TriageMeetingID == rec.ID && len(snap.TriageResult) > 0 {
+										p.renderTriageResultCard(pal, snap.TriageResult)
 									}
 
-									ui.Spacer(c)
-
-									// Quiet Editorial AI Actions (1:1 MeetingsPage.tsx:1670-1708)
-									if !isLiveDraft {
-										sumLabel := "重新整理"
-										if strings.TrimSpace(rec.Summary) == "" && len(rec.Topics) == 0 && strings.TrimSpace(rec.MinutesMarkdown) == "" {
-											sumLabel = "生成纪要"
-										}
-										if snap.FinalizingSummary {
-											sumLabel = "整理终稿…"
-										} else if snap.Summarizing {
-											sumLabel = "提炼中…"
-										}
-										sumBtn := ui.Row(c.Key("minutes-summarize-btn")).
-											Height(26).
-											Padding(0, 9).
-											Gap(5).
-											AlignItems(ui.Center).
-											Radius(6).
-											Background(pal.OrangeSoft).
-											Cursor(ui.CursorPointer).
-											Disabled(snap.Summarizing).
-											Label("生成纪要").
-											Tooltip("使用 AI 重新提炼完整会议纪要、议题与待办").
-											Shrink(0)
-										sumBtn.Children(func() {
-											if snap.Summarizing {
-												theme.LiveSpinner(c, pal, 11)
-											} else if svg := theme.Icon("sparkle"); svg != nil {
-												ui.Icon(c, svg).FontSize(12).TextColor(pal.Orange)
-											}
-											ui.Text(c, sumLabel).FontSize(11.5).Bold().TextColor(pal.Orange).NoWrap()
-										})
-										if !snap.Summarizing && sumBtn.Clicked() {
-											p.summarizeMeetingAsync(rec)
-										}
-
-										triageLabel := "智能分诊"
-										if snap.Triaging {
-											triageLabel = "分诊中…"
-										}
-										triageBtn := ui.Row(c.Key("minutes-triage-btn")).
-											Height(26).
-											Padding(0, 7).
-											Gap(4).
-											AlignItems(ui.Center).
-											Radius(6).
-											Cursor(ui.CursorPointer).
-											Disabled(snap.Triaging).
-											Label("智能分诊").
-											Tooltip("研判会议结论并给出推进建议").
-											Shrink(0)
-										if !snap.Triaging && triageBtn.Hovered() {
-											triageBtn.Background(pal.CardHover)
-										}
-										triageBtn.Children(func() {
-											if svg := theme.Icon("bolt"); svg != nil {
-												ui.Icon(c, svg).FontSize(11.5).TextColor(pal.Muted)
-											}
-											ui.Text(c, triageLabel).FontSize(11.5).TextColor(pal.Muted).NoWrap()
-										})
-										if !snap.Triaging && triageBtn.Clicked() {
-											p.triageMeetingAsync(rec)
-										}
-
-										shareBtn := ui.Row(c.Key("minutes-share-chat-btn")).
-											Height(26).
-											Padding(0, 7).
-											Gap(4).
-											AlignItems(ui.Center).
-											Radius(6).
-											Cursor(ui.CursorPointer).
-											Label("发送到对话").
-											Tooltip("将会议纪要发送到指定 AI 对话继续讨论或跟进").
-											Shrink(0)
-										if shareBtn.Hovered() {
-											shareBtn.Background(pal.CardHover)
-										}
-										shareBtn.Children(func() {
-											if svg := theme.Icon("send"); svg != nil {
-												ui.Icon(c, svg).FontSize(11.5).TextColor(pal.Muted)
-											}
-											ui.Text(c, "发送到对话").FontSize(11.5).TextColor(pal.Muted).NoWrap()
-										})
-										if shareBtn.Clicked() {
-											merged := p.mergedRecordForSave(rec)
-											md := buildScopedExportMarkdown(merged, p.exportScope)
-											payload := fmt.Sprintf("以下是会议《%s》的纪要内容，请协助梳理重点并制定后续推进计划：\n\n%s", merged.Title, md)
-											p.openDispatchToChatModal("分享会议纪要：《"+merged.Title+"》", payload)
-										}
-									}
-								})
-							})
-
-							// 3. Smart Triage Result Banner (when active)
-							if !isLiveDraft && snap.TriageMeetingID == rec.ID && len(snap.TriageResult) > 0 {
-								p.renderTriageResultCard(c, pal, snap.TriageResult)
-							}
-
-							// 4. Clean 3-Tab Underline Switcher Inside Document Paper (1:1 MeetingsPage.tsx:1714-1742)
-							docTabs := []struct {
-								id, label string
-							}{
-								{"structured", func() string {
+									// 4. Clean 3-Tab Underline Switcher Inside Document Paper (1:1 MeetingsPage.tsx:1714-1742)
+									structLbl := "会议纪要"
 									if isLiveForThis {
-										return "实时纪要"
+										structLbl = "实时纪要"
 									}
-									return "会议纪要"
-								}()},
-								{"transcript", "转写原文"},
-								{"markdown", "Markdown 原文"},
-							}
-							if p.docTab == "" {
-								p.docTab = "structured"
-							}
-							ui.Row(c.Key("meetings-doc-tabs")).
-								FillWidth().
-								Gap(20).
-								AlignItems(ui.End).
-								BorderWidth(0, 0, 1, 0).
-								BorderColor(pal.Border).
-								Children(func() {
-									for _, dt := range docTabs {
-										dt := dt
-										act := p.docTab == dt.id
-										tabEl := ui.Column(c.Key("doc-tab-"+dt.id)).
-											Gap(7).
-											Cursor(ui.CursorPointer).
-											Label(dt.label).
-											Shrink(0)
-										tabEl.Children(func() {
-											fg := pal.Muted
-											if act {
-												fg = pal.Ink
-											} else if tabEl.Hovered() {
-												fg = pal.Ink
+									docTabs := []struct {
+										id, label string
+									}{
+										{"structured", structLbl},
+										{"transcript", "转写原文"},
+										{"markdown", "Markdown 原文"},
+									}
+									if p.docTab == "" {
+										p.docTab = "structured"
+									}
+									ui.Row().Key("meetings-doc-tabs").
+										Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(20), mygostyle.Align(mygostyle.End), mygostyle.BorderColor(pal.Border), mygostyle.BorderWidth(0, 0, 1, 0)).
+										Children(func() {
+											for _, dt := range docTabs {
+												dt := dt
+												act := p.docTab == dt.id
+												tabHover := ui.NewSignal(false).OwnedWrite()
+												weight := mygostyle.Regular
+												if act {
+													weight = mygostyle.Bold
+												}
+												tabEl := ui.Column().Key("doc-tab-"+dt.id).
+													Style(mygostyle.Gap(7), mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true)).
+													Label(dt.label).
+													OnHover(func(in bool) { tabHover.Set(in) })
+												tabEl.Children(func() {
+													ui.Text(dt.label).Style(
+														mygostyle.FontSize(13), mygostyle.FontWeight(weight),
+														mygostyle.TextColor(func() mygostyle.Color {
+															if act || tabHover.Get() {
+																return pal.Ink
+															}
+															return pal.Muted
+														}),
+														mygostyle.NoWrap(true),
+													)
+													indCol := mygostyle.Transparent
+													if act {
+														indCol = pal.Orange
+													}
+													ui.Box().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(2), mygostyle.Radius(1), mygostyle.Background(indCol))
+												})
+												tabEl.OnClick(func() {
+													p.docTab = dt.id
+													p.bump()
+												})
 											}
-											t := ui.Text(c, dt.label).FontSize(13).TextColor(fg).NoWrap()
-											if act {
-												t.Bold()
-											}
-											indCol := ui.Transparent
-											if act {
-												indCol = pal.Orange
-											}
-											ui.Box(c).FillWidth().Height(2).Radius(1).Background(indCol)
 										})
-										if tabEl.Clicked() {
-											p.docTab = dt.id
-										}
+
+									// 5. Document Tab Content (ZERO duplication between structured minutes and Markdown!)
+									switch p.docTab {
+									case "transcript":
+										p.renderDocTranscriptReader(pal, snap, rec, isLiveDraft)
+									case "markdown":
+										p.renderDocMarkdownPane(pal, snap, rec, isLiveDraft)
+									default:
+										p.renderDocStructuredMinutes(pal, snap, rec, isLiveDraft, isLiveForThis)
 									}
 								})
-
-							// 5. Document Tab Content (ZERO duplication between structured minutes and Markdown!)
-							switch p.docTab {
-							case "transcript":
-								p.renderDocTranscriptReader(c, pal, snap, rec, isLiveDraft)
-							case "markdown":
-								p.renderDocMarkdownPane(c, pal, snap, rec, isLiveDraft)
-							default:
-								p.renderDocStructuredMinutes(c, pal, snap, rec, isLiveDraft, isLiveForThis)
-							}
 						})
 				})
-			})
 			// Floating bottom-center glass recording dock centered cleanly over the editorial paper
-			p.renderFloatingRecordingDock(c, pal, snap, selPtr)
+			p.renderFloatingRecordingDock(pal, snap, selPtr)
 		})
 }
 
 func (p *Page) renderDocStructuredMinutes(
-	c *ui.Context,
 	pal theme.Palette,
 	snap pageSnapshot,
 	rec api.MeetingRecord,
 	isLiveDraft, isLiveForThis bool,
 ) {
-	hasSummary := strings.TrimSpace(p.editNotes) != "" || strings.TrimSpace(rec.Summary) != ""
+	hasSummary := strings.TrimSpace(p.editNotesSig.Peek()) != "" || strings.TrimSpace(rec.Summary) != ""
 	hasTopics := len(rec.Topics) > 0
 	hasDecisionsOrRisks := len(rec.Decisions) > 0 || len(rec.Risks) > 0
 	hasMarkdownOnly := !hasSummary && !hasTopics && !hasDecisionsOrRisks && strings.TrimSpace(rec.MinutesMarkdown) != ""
 
 	if isLiveForThis && !hasSummary && !hasTopics && !hasDecisionsOrRisks && !hasMarkdownOnly {
-		ui.Column(c.Key("meetings-live-waiting-summary")).
-			FillWidth().
-			Padding(24, 0).
-			Gap(8).
+		ui.Column().Key("meetings-live-waiting-summary").
+			Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(24, 0), mygostyle.Gap(8)).
 			Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					theme.LiveSpinner(c, pal, 13)
-					ui.Text(c, "正在实时聆听并提炼会议纪要…").FontSize(14).Bold().TextColor(pal.Ink)
+				ui.Row().Style(mygostyle.Gap(8), mygostyle.Align(mygostyle.Center)).Children(func() {
+					theme.LiveSpinner(pal, 13)
+					ui.Text("正在实时聆听并提炼会议纪要…").Style(mygostyle.FontSize(14), mygostyle.FontWeight(mygostyle.Bold), mygostyle.TextColor(pal.Ink))
 				})
-				ui.Text(c, "左侧实时记录每句话与发言人声纹；每隔设定周期或结束录制后，这里会自动生成结构化摘要、议题脉络、关键决议与待办清单。").
-					FontSize(13).
-					LineHeight(1.7).
-					TextColor(pal.Muted).
-					Wrap()
+				ui.Text("左侧实时记录每句话与发言人声纹；每隔设定周期或结束录制后，这里会自动生成结构化摘要、议题脉络、关键决议与待办清单。").
+					Style(mygostyle.FontSize(13), mygostyle.LineHeight(1.7), mygostyle.TextColor(pal.Muted))
 			})
 		return
 	}
 
-	// Legacy Markdown-only meeting fallback so content is immediately readable
+	// Legacy Markdown-only meeting fallback so content is immediately readable and natively selectable/copyable.
 	if hasMarkdownOnly {
-		ui.Column(c.Key("meetings-md-fallback-view")).FillWidth().Selectable().Children(func() {
-			markdown.View(c, strings.TrimSpace(rec.MinutesMarkdown), &p.mdOpts)
+		ui.Column().Key("meetings-md-fallback-view").Style(mygostyle.Width(mygostyle.Fill)).Children(func() {
+			markdown.View(strings.TrimSpace(rec.MinutesMarkdown), &p.mdOpts)
 		})
 	} else {
 		// Section 1: 核心摘要 (borderless crisp prose, click "编辑" for inline edit)
-		ui.Column(c.Key("meetings-section-summary")).FillWidth().Gap(8).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Text(c, "核心摘要").FontSize(12).Bold().TextColor(pal.Muted)
-				ui.Spacer(c)
+		ui.Column().Key("meetings-section-summary").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8)).Children(func() {
+			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).Children(func() {
+				ui.Text("核心摘要").Style(mygostyle.FontSize(12), mygostyle.FontWeight(mygostyle.Bold), mygostyle.TextColor(pal.Muted))
+				ui.Spacer()
 				if !isLiveDraft {
 					editLbl := "编辑"
 					if p.editingSummary {
 						editLbl = "完成"
 					}
-					edBtn := ui.Row(c.Key("summary-edit-toggle")).
-						Height(22).
-						Padding(0, 7).
-						AlignItems(ui.Center).
-						Radius(5).
-						Cursor(ui.CursorPointer).
-						Label("编辑摘要").
-						Shrink(0)
-					if edBtn.Hovered() {
-						edBtn.Background(pal.CardHover)
-					}
+					edBtn := ui.Row().Key("summary-edit-toggle").
+						Style(
+							mygostyle.Height(22), mygostyle.Padding(0, 7), mygostyle.Align(mygostyle.Center),
+							mygostyle.Radius(5), mygostyle.Hover(mygostyle.Background(pal.CardHover)),
+							mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true),
+						).
+						Label("编辑摘要")
 					edBtn.Children(func() {
-						ui.Text(c, editLbl).FontSize(11.5).TextColor(pal.Subtle).NoWrap()
+						ui.Text(editLbl).Style(mygostyle.FontSize(11.5), mygostyle.TextColor(pal.Subtle), mygostyle.NoWrap(true))
 					})
-					if edBtn.Clicked() {
+					edBtn.OnClick(func() {
 						p.editingSummary = !p.editingSummary
-					}
+						p.bump()
+					})
 				}
 			})
 
 			if p.editingSummary && !isLiveDraft {
-				notesIn := ui.TextArea(c.Key("meetings-edit-notes"), &p.editNotes).
+				ui.TextArea(p.editNotesSig).
 					Placeholder("输入核心摘要或会后补充备注，停止输入后自动保存…").
 					Lines(3, 8).
-					FontSize(13.5).
-					FillWidth()
-				if notesIn.Changed() {
-					p.markEditDirty()
-				}
+					OnChange(func() { p.markEditDirty() }).
+					Key("meetings-edit-notes").
+					Style(mygostyle.FontSize(13.5), mygostyle.Width(mygostyle.Fill))
 			} else {
-				summaryText := strings.TrimSpace(p.editNotes)
+				summaryText := strings.TrimSpace(p.editNotesSig.Peek())
 				if summaryText == "" {
 					summaryText = strings.TrimSpace(rec.Summary)
 				}
 				if summaryText != "" {
-					ui.Column(c.Key("meetings-summary-prose")).FillWidth().Selectable().Children(func() {
-						ui.Text(c, summaryText).FontSize(14).LineHeight(1.75).TextColor(pal.Ink).Wrap()
+					ui.Column().Key("meetings-summary-prose").Style(mygostyle.Width(mygostyle.Fill)).Selectable().Children(func() {
+						ui.Text(summaryText).Style(mygostyle.FontSize(14), mygostyle.LineHeight(1.75), mygostyle.TextColor(pal.Ink))
 					})
 				} else {
-					ui.Text(c, "暂无核心摘要，点击上方「生成纪要」自动提炼或点右侧「编辑」手写备注。").
-						FontSize(13).
-						LineHeight(1.6).
-						TextColor(pal.Subtle).
-						Wrap()
+					ui.Text("暂无核心摘要，点击上方「生成纪要」自动提炼或点右侧「编辑」手写备注。").
+						Style(mygostyle.FontSize(13), mygostyle.LineHeight(1.6), mygostyle.TextColor(pal.Subtle))
 				}
 			}
 		})
@@ -1587,46 +1488,40 @@ func (p *Page) renderDocStructuredMinutes(
 
 	// Section 2: 议题脉络 (airy borderless editorial bullets with in-place timestamp highlight)
 	if hasTopics {
-		ui.Divider(c).Background(pal.Border)
-		ui.Column(c.Key("meetings-section-topics")).FillWidth().Gap(10).Children(func() {
-			ui.Text(c, "议题脉络").FontSize(12).Bold().TextColor(pal.Muted)
+		ui.Divider().Style(mygostyle.Background(pal.Border))
+		ui.Column().Key("meetings-section-topics").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(10)).Children(func() {
+			ui.Text("议题脉络").Style(mygostyle.FontSize(12), mygostyle.FontWeight(mygostyle.Bold), mygostyle.TextColor(pal.Muted))
 			for i, t := range rec.Topics {
 				t := t
-				ui.Row(c.Key(fmt.Sprintf("topic-%d", i))).
-					FillWidth().
-					Gap(10).
-					AlignItems(ui.Start).
+				ui.Row().Key(fmt.Sprintf("topic-%d", i)).
+					Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(10), mygostyle.Align(mygostyle.Start)).
 					Children(func() {
-						ui.Box(c).Padding(7, 0, 0, 0).Shrink(0).Children(func() {
-							theme.StatusDot(c, pal.Orange, 5.5)
+						ui.Box().Style(mygostyle.Padding(7, 0, 0, 0), mygostyle.NoShrink(true)).Children(func() {
+							theme.StatusDot(pal.Orange, 5.5)
 						})
-						ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-							ui.Row(c).Gap(7).AlignItems(ui.Center).Wrap().Children(func() {
-								ui.Text(c, t.Title).FontSize(13.5).Bold().TextColor(pal.Ink)
+						ui.Column().Style(mygostyle.Grow(1), mygostyle.MinWidth(0), mygostyle.Gap(3)).Children(func() {
+							ui.Row().Style(mygostyle.Gap(7), mygostyle.Align(mygostyle.Center), mygostyle.Wrap(true)).Children(func() {
+								ui.Text(t.Title).Style(mygostyle.FontSize(13.5), mygostyle.FontWeight(mygostyle.Bold), mygostyle.TextColor(pal.Ink))
 								if strings.TrimSpace(t.Timestamp) != "" {
-									tsBtn := ui.Row(c.Key(fmt.Sprintf("topic-ts-%d", i))).
-										Height(20).
-										Padding(0, 6).
-										AlignItems(ui.Center).
-										Radius(4).
-										Background(pal.WellBg).
-										Cursor(ui.CursorPointer).
+									tsBtn := ui.Row().Key(fmt.Sprintf("topic-ts-%d", i)).
+										Style(
+											mygostyle.Height(20), mygostyle.Padding(0, 6), mygostyle.Align(mygostyle.Center),
+											mygostyle.Radius(4), mygostyle.Background(pal.WellBg),
+											mygostyle.Hover(mygostyle.Background(pal.OrangeSoft)),
+											mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true),
+										).
 										Label(t.Timestamp).
-										Tooltip("点击在左侧转写时间轴高亮该议题").
-										Shrink(0)
-									if tsBtn.Hovered() {
-										tsBtn.Background(pal.OrangeSoft)
-									}
+										Tooltip("点击在左侧转写时间轴高亮该议题")
 									tsBtn.Children(func() {
-										ui.Text(c, t.Timestamp).Font("monospace").FontSize(10.5).TextColor(pal.Muted).NoWrap()
+										ui.Text(t.Timestamp).Style(mygostyle.Font("monospace"), mygostyle.FontSize(10.5), mygostyle.TextColor(pal.Muted), mygostyle.NoWrap(true))
 									})
-									if tsBtn.Clicked() {
+									tsBtn.OnClick(func() {
 										p.jumpToTimestampInPlace(rec, t.Timestamp)
-									}
+									})
 								}
 							})
 							if strings.TrimSpace(t.Detail) != "" {
-								ui.Text(c, t.Detail).FontSize(13).LineHeight(1.65).TextColor(pal.Muted).Wrap()
+								ui.Text(t.Detail).Style(mygostyle.FontSize(13), mygostyle.LineHeight(1.65), mygostyle.TextColor(pal.Muted))
 							}
 						})
 					})
@@ -1636,27 +1531,27 @@ func (p *Page) renderDocStructuredMinutes(
 
 	// Section 3: 决议与风险 (unified calm borderless signal list — NO giant tinted boxes!)
 	if hasDecisionsOrRisks {
-		ui.Divider(c).Background(pal.Border)
-		ui.Column(c.Key("meetings-section-signals")).FillWidth().Gap(9).Children(func() {
-			ui.Text(c, "关键决策与风险").FontSize(12).Bold().TextColor(pal.Muted)
+		ui.Divider().Style(mygostyle.Background(pal.Border))
+		ui.Column().Key("meetings-section-signals").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(9)).Children(func() {
+			ui.Text("关键决策与风险").Style(mygostyle.FontSize(12), mygostyle.FontWeight(mygostyle.Bold), mygostyle.TextColor(pal.Muted))
 			for i, d := range rec.Decisions {
-				ui.Row(c.Key(fmt.Sprintf("decision-%d", i))).Gap(9).AlignItems(ui.Start).Children(func() {
-					ui.Box(c).Padding(3, 0, 0, 0).Shrink(0).Children(func() {
+				ui.Row().Key(fmt.Sprintf("decision-%d", i)).Style(mygostyle.Gap(9), mygostyle.Align(mygostyle.Start)).Children(func() {
+					ui.Box().Style(mygostyle.Padding(3, 0, 0, 0), mygostyle.NoShrink(true)).Children(func() {
 						if svg := theme.Icon("check-circle"); svg != nil {
-							ui.Icon(c, svg).FontSize(14).TextColor(pal.Emerald)
+							ui.Icon(svg).Style(mygostyle.FontSize(14), mygostyle.TextColor(pal.Emerald))
 						}
 					})
-					ui.Text(c, d).FontSize(13.5).LineHeight(1.65).TextColor(pal.Ink).Grow(1).MinWidth(0).Wrap()
+					ui.Text(d).Style(mygostyle.FontSize(13.5), mygostyle.LineHeight(1.65), mygostyle.TextColor(pal.Ink), mygostyle.Grow(1), mygostyle.MinWidth(0))
 				})
 			}
 			for i, r := range rec.Risks {
-				ui.Row(c.Key(fmt.Sprintf("risk-%d", i))).Gap(9).AlignItems(ui.Start).Children(func() {
-					ui.Box(c).Padding(3, 0, 0, 0).Shrink(0).Children(func() {
+				ui.Row().Key(fmt.Sprintf("risk-%d", i)).Style(mygostyle.Gap(9), mygostyle.Align(mygostyle.Start)).Children(func() {
+					ui.Box().Style(mygostyle.Padding(3, 0, 0, 0), mygostyle.NoShrink(true)).Children(func() {
 						if svg := theme.Icon("alert-triangle"); svg != nil {
-							ui.Icon(c, svg).FontSize(14).TextColor(pal.Amber)
+							ui.Icon(svg).Style(mygostyle.FontSize(14), mygostyle.TextColor(pal.Amber))
 						}
 					})
-					ui.Text(c, r).FontSize(13.5).LineHeight(1.65).TextColor(pal.Ink).Grow(1).MinWidth(0).Wrap()
+					ui.Text(r).Style(mygostyle.FontSize(13.5), mygostyle.LineHeight(1.65), mygostyle.TextColor(pal.Ink), mygostyle.Grow(1), mygostyle.MinWidth(0))
 				})
 			}
 		})
@@ -1664,62 +1559,54 @@ func (p *Page) renderDocStructuredMinutes(
 
 	// Section 4: 行动项 / 录音待办 (sleek flat hairline rows with inline editing & inbox sync)
 	if !isLiveDraft {
-		ui.Divider(c).Background(pal.Border)
+		ui.Divider().Style(mygostyle.Background(pal.Border))
 		openCnt := openActionCount(rec)
-		ui.Column(c.Key("meetings-minutes-inline-actions")).FillWidth().Gap(8).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Text(c, fmt.Sprintf("行动项 (%d 未完成 / 共 %d)", openCnt, len(rec.ActionItems))).
-					FontSize(12).Bold().TextColor(pal.Muted).Grow(1)
-				addInlineBtn := ui.Row(c.Key("minutes-inline-add-act")).
-					Height(24).
-					Padding(0, 7).
-					Gap(4).
-					AlignItems(ui.Center).
-					Radius(5).
-					Cursor(ui.CursorPointer).
-					Label("添加待办").
-					Shrink(0)
-				if addInlineBtn.Hovered() {
-					addInlineBtn.Background(pal.CardHover)
-				}
+		ui.Column().Key("meetings-minutes-inline-actions").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8)).Children(func() {
+			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).Children(func() {
+				ui.Textf("行动项 (%d 未完成 / 共 %d)", openCnt, len(rec.ActionItems)).
+					Style(mygostyle.FontSize(12), mygostyle.FontWeight(mygostyle.Bold), mygostyle.TextColor(pal.Muted), mygostyle.Grow(1))
+				addInlineBtn := ui.Row().Key("minutes-inline-add-act").
+					Style(
+						mygostyle.Height(24), mygostyle.Padding(0, 7), mygostyle.Gap(4), mygostyle.Align(mygostyle.Center),
+						mygostyle.Radius(5), mygostyle.Hover(mygostyle.Background(pal.CardHover)),
+						mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true),
+					).
+					Label("添加待办")
 				addInlineBtn.Children(func() {
 					if svg := theme.Icon("plus"); svg != nil {
-						ui.Icon(c, svg).FontSize(11.5).TextColor(pal.Orange)
+						ui.Icon(svg).Style(mygostyle.FontSize(11.5), mygostyle.TextColor(pal.Orange))
 					}
-					ui.Text(c, "添加").FontSize(11.5).Bold().TextColor(pal.Orange).NoWrap()
+					ui.Text("添加").Style(mygostyle.FontSize(11.5), mygostyle.FontWeight(mygostyle.Bold), mygostyle.TextColor(pal.Orange), mygostyle.NoWrap(true))
 				})
-				if addInlineBtn.Clicked() {
+				addInlineBtn.OnClick(func() {
 					p.addingAction = !p.addingAction
-				}
-
-				allBtn := ui.Row(c.Key("minutes-open-actions-tab")).
-					Height(24).
-					Padding(0, 7).
-					AlignItems(ui.Center).
-					Radius(5).
-					Cursor(ui.CursorPointer).
-					Label("待办事项").
-					Tooltip("查看全部会议待办列表").
-					Shrink(0)
-				if allBtn.Hovered() {
-					allBtn.Background(pal.CardHover)
-				}
-				allBtn.Children(func() {
-					ui.Text(c, "全部待办 →").FontSize(11.5).TextColor(pal.Subtle).NoWrap()
+					p.bump()
 				})
-				if allBtn.Clicked() {
+
+				allBtn := ui.Row().Key("minutes-open-actions-tab").
+					Style(
+						mygostyle.Height(24), mygostyle.Padding(0, 7), mygostyle.Align(mygostyle.Center),
+						mygostyle.Radius(5), mygostyle.Hover(mygostyle.Background(pal.CardHover)),
+						mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true),
+					).
+					Label("待办事项").
+					Tooltip("查看全部会议待办列表")
+				allBtn.Children(func() {
+					ui.Text("全部待办 →").Style(mygostyle.FontSize(11.5), mygostyle.TextColor(pal.Subtle), mygostyle.NoWrap(true))
+				})
+				allBtn.OnClick(func() {
 					p.SetTab(TabActions)
-				}
+				})
 			})
 
 			if p.addingAction {
-				p.renderNewActionForm(c, pal, rec, "minutes-act")
+				p.renderNewActionForm(pal, rec, "minutes-act")
 			}
 
 			if len(rec.ActionItems) == 0 && !p.addingAction {
-				ui.Text(c, "暂无行动项，点击「添加」手动记录或点击上方「生成纪要」自动提取。").FontSize(12.5).TextColor(pal.Subtle)
+				ui.Text("暂无行动项，点击「添加」手动记录或点击上方「生成纪要」自动提取。").Style(mygostyle.FontSize(12.5), mygostyle.TextColor(pal.Subtle))
 			} else if len(rec.ActionItems) > 0 {
-				ui.Column(c).FillWidth().Gap(0).Children(func() {
+				ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(0)).Children(func() {
 					for idx, it := range rec.ActionItems {
 						it := it
 						isDone := strings.EqualFold(strings.TrimSpace(it.Status), "done")
@@ -1727,104 +1614,111 @@ func (p *Page) renderDocStructuredMinutes(
 						isEditingAct := p.editingActionID != "" && p.editingActionID == it.ID
 
 						if isEditingAct {
-							ui.Column(c.Key("minutes-act-edit-"+it.ID)).
-								FillWidth().
-								Padding(10, 10).
-								Gap(8).
-								Radius(8).
-								Background(pal.WellBg).
-								Border(1, pal.Border).
+							saveEdit := func() {
+								nextText := strings.TrimSpace(p.editActionTextSig.Peek())
+								if nextText == "" {
+									return
+								}
+								nextOwner := strings.TrimSpace(p.editActionOwnerSig.Peek())
+								nextDue := strings.TrimSpace(p.editActionDueSig.Peek())
+								nextPrio := p.editActionPriority
+								p.editingActionID = ""
+								p.bump()
+								mid := it.MeetingID
+								if mid == "" {
+									mid = rec.ID
+								}
+								p.patchActionItemAsync(api.MeetingActionItemPatchRequest{
+									MeetingID: mid,
+									ItemID:    it.ID,
+									Text:      &nextText,
+									Owner:     &nextOwner,
+									DueDate:   &nextDue,
+									Priority:  &nextPrio,
+								})
+							}
+							ui.Column().Key("minutes-act-edit-"+it.ID).
+								Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(10, 10), mygostyle.Gap(8), mygostyle.Radius(8), mygostyle.Background(pal.WellBg), mygostyle.BorderWidth(1), mygostyle.BorderColor(pal.Border)).
 								Children(func() {
-									ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
-										ui.TextInput(c.Key("min-act-ed-txt-"+it.ID), &p.editActionText).FontSize(12.5).Height(28).Grow(2).MinWidth(180)
-										ui.TextInput(c.Key("min-act-ed-own-"+it.ID), &p.editActionOwner).Placeholder("负责人").FontSize(12).Height(28).Width(90)
-										ui.TextInput(c.Key("min-act-ed-due-"+it.ID), &p.editActionDue).Placeholder("YYYY-MM-DD").Font("monospace").FontSize(11.5).Height(28).Width(112)
+									ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Wrap(true)).Children(func() {
+										ui.TextInput(p.editActionTextSig).
+											OnSubmit(saveEdit).
+											Key("min-act-ed-txt-"+it.ID).
+											Style(mygostyle.FontSize(12.5), mygostyle.Height(28), mygostyle.Grow(2), mygostyle.MinWidth(180))
+										ui.TextInput(p.editActionOwnerSig).
+											Placeholder("负责人").
+											Key("min-act-ed-own-"+it.ID).
+											Style(mygostyle.FontSize(12), mygostyle.Height(28), mygostyle.Width(90))
+										ui.TextInput(p.editActionDueSig).
+											Placeholder("YYYY-MM-DD").
+											Key("min-act-ed-due-"+it.ID).
+											Style(mygostyle.Font("monospace"), mygostyle.FontSize(11.5), mygostyle.Height(28), mygostyle.Width(112))
 									})
-									ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+									ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center)).Children(func() {
 										for _, pr := range []string{"high", "medium", "low"} {
 											pr := pr
-											chip := segmentedChip(c, pal, "min-act-ed-pr-"+it.ID+"-"+pr, formatPriorityLabel(pr), p.editActionPriority == pr).Height(22)
-											if chip.Clicked() {
+											chip := segmentedChip(pal, "min-act-ed-pr-"+it.ID+"-"+pr, formatPriorityLabel(pr), p.editActionPriority == pr).Style(mygostyle.Height(22))
+											chip.OnClick(func() {
 												p.editActionPriority = pr
-											}
-										}
-										ui.Spacer(c)
-										cancelBtn := smallGhostButton(c, pal, "min-act-ed-cancel-"+it.ID, "", "取消").Height(24)
-										if cancelBtn.Clicked() {
-											p.editingActionID = ""
-										}
-										saveBtn := primaryAccentButton(c, pal, "min-act-ed-save-"+it.ID, "check", "保存待办", strings.TrimSpace(p.editActionText) == "").Height(24)
-										if strings.TrimSpace(p.editActionText) != "" && saveBtn.Clicked() {
-											nextText := strings.TrimSpace(p.editActionText)
-											nextOwner := strings.TrimSpace(p.editActionOwner)
-											nextDue := strings.TrimSpace(p.editActionDue)
-											nextPrio := p.editActionPriority
-											p.editingActionID = ""
-											mid := it.MeetingID
-											if mid == "" {
-												mid = rec.ID
-											}
-											p.patchActionItemAsync(api.MeetingActionItemPatchRequest{
-												MeetingID: mid,
-												ItemID:    it.ID,
-												Text:      &nextText,
-												Owner:     &nextOwner,
-												DueDate:   &nextDue,
-												Priority:  &nextPrio,
+												p.bump()
 											})
 										}
+										ui.Spacer()
+										cancelBtn := smallGhostButton(pal, "min-act-ed-cancel-"+it.ID, "", "取消").Style(mygostyle.Height(24))
+										cancelBtn.OnClick(func() {
+											p.editingActionID = ""
+											p.bump()
+										})
+										saveBtn := primaryAccentButtonReactive(pal, "min-act-ed-save-"+it.ID, "check", "保存待办", func() bool {
+											return strings.TrimSpace(p.editActionTextSig.Get()) == ""
+										}).Style(mygostyle.Height(24))
+										saveBtn.OnClick(saveEdit)
 									})
 								})
 							continue
 						}
 
-						chkBg := ui.Transparent
+						chkBg := mygostyle.Transparent
 						chkBorder := pal.BorderStrong
 						if isDone {
 							chkBg = pal.Emerald
 							chkBorder = pal.Emerald
 						}
-						actRow := ui.Row(c.Key(fmt.Sprintf("minutes-inline-act-%d-%s", idx, it.ID))).
-							FillWidth().
-							Padding(9, 4).
-							Gap(9).
-							AlignItems(ui.Center).
-							BorderWidth(0, 0, 1, 0).
-							BorderColor(pal.Border)
-						actHovered := actRow.Hovered()
-						if actHovered {
-							actRow.Background(pal.CardHover)
-						}
+						actHover := ui.NewSignal(false).OwnedWrite()
+						actRow := ui.Row().Key(fmt.Sprintf("minutes-inline-act-%d-%s", idx, it.ID)).
+							Style(
+								mygostyle.Width(mygostyle.Fill), mygostyle.Padding(9, 4), mygostyle.Gap(9),
+								mygostyle.Align(mygostyle.Center), mygostyle.BorderColor(pal.Border), mygostyle.BorderWidth(0, 0, 1, 0),
+								mygostyle.Hover(mygostyle.Background(pal.CardHover)),
+							).
+							OnHover(func(in bool) { actHover.Set(in) })
 						actRow.Children(func() {
-							chk := ui.Box(c.Key("minutes-inline-chk-"+it.ID)).
-								Size(17, 17).
-								Radius(9).
-								Background(chkBg).
-								Border(1.5, chkBorder).
-								Center().
-								Cursor(ui.CursorPointer).
-								Label("纪要待办 " + it.Text).
-								Shrink(0)
+							chk := ui.Box().Key("minutes-inline-chk-"+it.ID).
+								Style(mygostyle.Width(17), mygostyle.Height(17), mygostyle.Radius(9), mygostyle.Background(chkBg), mygostyle.BorderWidth(1.5), mygostyle.BorderColor(chkBorder), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true)).
+								Label("纪要待办 " + it.Text)
 							chk.Children(func() {
 								if isDone {
 									if svg := theme.Icon("check"); svg != nil {
-										ui.Icon(c, svg).FontSize(10).TextColor(ui.Hex("#FFFFFF"))
+										ui.Icon(svg).Style(mygostyle.FontSize(10), mygostyle.TextColor(mygostyle.Hex("#FFFFFF")))
 									}
 								}
 							})
-							if chk.Clicked() {
+							chk.OnClick(func() {
 								p.toggleActionItemAsync(it, !isDone)
-							}
+							})
 
-							txt := ui.Text(c, it.Text).FontSize(13.5).LineHeight(1.5).Grow(1).MinWidth(0).Wrap()
+							txtCol := pal.Ink
 							if isDone {
-								txt.TextColor(pal.Subtle).Strikethrough()
-							} else {
-								txt.TextColor(pal.Ink)
+								txtCol = pal.Subtle
 							}
+							ui.Text(it.Text).Style(
+								mygostyle.FontSize(13.5), mygostyle.LineHeight(1.5),
+								mygostyle.TextColor(txtCol), mygostyle.Strikethrough(isDone),
+								mygostyle.Grow(1), mygostyle.MinWidth(0),
+							)
 
 							if strings.EqualFold(it.Priority, "high") {
-								badgePill(c, pal, "高", pal.RedSoft, pal.Red)
+								badgePill(pal, "高", pal.RedSoft, pal.Red)
 							}
 
 							// Sync-to-Todo Inbox pill
@@ -1834,22 +1728,16 @@ func (p *Page) renderDocStructuredMinutes(
 								tBg = pal.EmeraldSoft
 								tFg = pal.Emerald
 							}
-							tPill := ui.Row(c.Key("minutes-inline-track-"+it.ID)).
-								Height(20).
-								Padding(0, 7).
-								AlignItems(ui.Center).
-								Radius(10).
-								Background(tBg).
-								Cursor(ui.CursorPointer).
+							tPill := ui.Row().Key("minutes-inline-track-"+it.ID).
+								Style(mygostyle.Height(20), mygostyle.Padding(0, 7), mygostyle.Align(mygostyle.Center), mygostyle.Radius(10), mygostyle.Background(tBg), mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true)).
 								Label("纪要待办同步 " + it.Text).
-								Tooltip("点击切换是否同步至个人待办收件箱").
-								Shrink(0)
+								Tooltip("点击切换是否同步至个人待办收件箱")
 							tPill.Children(func() {
-								ui.Text(c, actionTrackLabel(it)).FontSize(10.5).Bold().TextColor(tFg).NoWrap()
+								ui.Text(actionTrackLabel(it)).Style(mygostyle.FontSize(10.5), mygostyle.FontWeight(mygostyle.Bold), mygostyle.TextColor(tFg), mygostyle.NoWrap(true))
 							})
-							if tPill.Clicked() {
+							tPill.OnClick(func() {
 								p.toggleActionTrackInInboxAsync(it)
-							}
+							})
 
 							var metaParts []string
 							if strings.TrimSpace(it.Owner) != "" {
@@ -1859,81 +1747,76 @@ func (p *Page) renderDocStructuredMinutes(
 								metaParts = append(metaParts, strings.TrimSpace(it.DueDate))
 							}
 							if len(metaParts) > 0 {
-								ui.Text(c, strings.Join(metaParts, " · ")).FontSize(11.5).TextColor(pal.Muted).NoWrap()
+								ui.Text(strings.Join(metaParts, " · ")).Style(mygostyle.FontSize(11.5), mygostyle.TextColor(pal.Muted), mygostyle.NoWrap(true))
 							}
 
-							if actHovered {
-								edBtn := ui.Box(c.Key("minutes-inline-ed-"+it.ID)).
-									Size(22, 22).
-									Radius(4).
-									Center().
-									Cursor(ui.CursorPointer).
+							ui.Show(actHover.Get, func() {
+								edBtn := ui.Box().Key("minutes-inline-ed-"+it.ID).
+									Style(
+										mygostyle.Width(22), mygostyle.Height(22), mygostyle.Radius(4),
+										mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center),
+										mygostyle.Hover(mygostyle.Background(pal.WellBg)),
+										mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true),
+									).
 									Label("编辑行动项 " + it.Text).
-									Tooltip("编辑行动项").
-									Shrink(0)
-								if edBtn.Hovered() {
-									edBtn.Background(pal.WellBg)
-								}
+									Tooltip("编辑行动项")
 								edBtn.Children(func() {
 									if svg := theme.Icon("edit"); svg != nil {
-										ui.Icon(c, svg).FontSize(11).TextColor(pal.Muted)
+										ui.Icon(svg).Style(mygostyle.FontSize(11), mygostyle.TextColor(pal.Muted))
 									}
 								})
-								if edBtn.Clicked() {
+								edBtn.OnClick(func() {
 									p.editingActionID = it.ID
-									p.editActionText = it.Text
-									p.editActionOwner = it.Owner
-									p.editActionDue = it.DueDate
+									p.editActionTextSig.Set(it.Text)
+									p.editActionOwnerSig.Set(it.Owner)
+									p.editActionDueSig.Set(it.DueDate)
 									p.editActionPriority = it.Priority
 									if p.editActionPriority == "" {
 										p.editActionPriority = "medium"
 									}
-								}
+									p.bump()
+								})
 
-								sendBtn := ui.Box(c.Key("minutes-inline-send-"+it.ID)).
-									Size(22, 22).
-									Radius(4).
-									Center().
-									Cursor(ui.CursorPointer).
+								sendBtn := ui.Box().Key("minutes-inline-send-"+it.ID).
+									Style(
+										mygostyle.Width(22), mygostyle.Height(22), mygostyle.Radius(4),
+										mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center),
+										mygostyle.Hover(mygostyle.Background(pal.WellBg)),
+										mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true),
+									).
 									Label("派发行动项 " + it.Text).
-									Tooltip("发送到 AI 对话协助跟进").
-									Shrink(0)
-								if sendBtn.Hovered() {
-									sendBtn.Background(pal.WellBg)
-								}
+									Tooltip("发送到 AI 对话协助跟进")
 								sendBtn.Children(func() {
 									if svg := theme.Icon("send"); svg != nil {
-										ui.Icon(c, svg).FontSize(11).TextColor(pal.Muted)
+										ui.Icon(svg).Style(mygostyle.FontSize(11), mygostyle.TextColor(pal.Muted))
 									}
 								})
-								if sendBtn.Clicked() {
+								sendBtn.OnClick(func() {
 									p.openDispatchToChatModal("行动项："+it.Text, buildActionDispatchPayload(rec.Title, it))
-								}
+								})
 
-								delBtn := ui.Box(c.Key("minutes-inline-del-"+it.ID)).
-									Size(22, 22).
-									Radius(4).
-									Center().
-									Cursor(ui.CursorPointer).
+								delBtn := ui.Box().Key("minutes-inline-del-"+it.ID).
+									Style(
+										mygostyle.Width(22), mygostyle.Height(22), mygostyle.Radius(4),
+										mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center),
+										mygostyle.Hover(mygostyle.Background(pal.RedSoft)),
+										mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.NoShrink(true),
+									).
 									Label("删除行动项 " + it.Text).
-									Tooltip("删除行动项").
-									Shrink(0)
-								if delBtn.Hovered() {
-									delBtn.Background(pal.RedSoft)
-								}
+									Tooltip("删除行动项")
 								delBtn.Children(func() {
 									if svg := theme.Icon("trash"); svg != nil {
-										ui.Icon(c, svg).FontSize(11).TextColor(pal.Muted)
+										ui.Icon(svg).Style(mygostyle.FontSize(11), mygostyle.TextColor(pal.Muted))
 									}
 								})
-								if delBtn.Clicked() {
+								delBtn.OnClick(func() {
 									mid := it.MeetingID
 									if mid == "" {
 										mid = rec.ID
 									}
 									p.deleteActionItemAsync(mid, it.ID)
-								}
-							}
+								})
+							})
 						})
 					}
 				})
@@ -1941,18 +1824,18 @@ func (p *Page) renderDocStructuredMinutes(
 		})
 
 		// Section 5: 资料附件 (minimal borderless section)
-		ui.Divider(c).Background(pal.Border)
-		p.renderAttachmentsSection(c, pal, snap, rec)
+		ui.Divider().Style(mygostyle.Background(pal.Border))
+		p.renderAttachmentsSection(pal, snap, rec)
 	}
 }
 
 func (p *Page) renderDocTranscriptReader(
-	c *ui.Context,
 	pal theme.Palette,
 	snap pageSnapshot,
 	rec api.MeetingRecord,
 	isLiveDraft bool,
 ) {
+	c := ui.Current()
 	var recPtr *api.MeetingRecord
 	if !isLiveDraft {
 		recPtr = &rec
@@ -1977,49 +1860,53 @@ func (p *Page) renderDocTranscriptReader(
 		display = plainText
 	}
 
-	ui.Column(c.Key("doc-transcript-reader")).FillWidth().Gap(14).Children(func() {
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-			tsBtn := segmentedChip(c, pal, "doc-tr-ts", "带时间戳", p.transcriptViewMode != "plain").Height(24)
-			if tsBtn.Clicked() {
+	ui.Column().Key("doc-transcript-reader").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(14)).Children(func() {
+		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center), mygostyle.Wrap(true)).Children(func() {
+			tsBtn := segmentedChip(pal, "doc-tr-ts", "带时间戳", p.transcriptViewMode != "plain").Style(mygostyle.Height(24))
+			tsBtn.OnClick(func() {
 				p.transcriptViewMode = "timestamped"
-			}
-			plainBtn := segmentedChip(c, pal, "doc-tr-plain", "连续纯文本", p.transcriptViewMode == "plain").Height(24)
-			if plainBtn.Clicked() {
+				p.bump()
+			})
+			plainBtn := segmentedChip(pal, "doc-tr-plain", "连续纯文本", p.transcriptViewMode == "plain").Style(mygostyle.Height(24))
+			plainBtn.OnClick(func() {
 				p.transcriptViewMode = "plain"
-			}
-			ui.Text(c, fmt.Sprintf("共 %d 段 · %d 字", len(segs), countVisibleChars(plainText))).FontSize(11.5).TextColor(pal.Subtle)
-			ui.Spacer(c)
-			cpBtn := smallGhostButton(c, pal, "doc-tr-copy", "copy", "复制原文").Height(24)
-			if cpBtn.Clicked() && display != "" {
-				c.WriteClipboard(display)
-				p.pushToast("已复制完整转写原文", state.ToastSuccess)
-			}
+				p.bump()
+			})
+			ui.Textf("共 %d 段 · %d 字", len(segs), countVisibleChars(plainText)).Style(mygostyle.FontSize(11.5), mygostyle.TextColor(pal.Subtle))
+			ui.Spacer()
+			cpBtn := smallGhostButton(pal, "doc-tr-copy", "copy", "复制原文").Style(mygostyle.Height(24))
+			cpBtn.OnClick(func() {
+				if display != "" {
+					c.WriteClipboard(display)
+					p.pushToast("已复制完整转写原文", state.ToastSuccess)
+				}
+			})
 		})
 
 		if strings.TrimSpace(display) == "" {
-			ui.Text(c, "暂无转写原文内容。").FontSize(13).TextColor(pal.Subtle)
+			ui.Text("暂无转写原文内容。").Style(mygostyle.FontSize(13), mygostyle.TextColor(pal.Subtle))
 		} else {
-			ui.Column(c.Key("doc-tr-selectable")).FillWidth().Selectable().Children(func() {
-				ui.Text(c, display).FontSize(13.5).LineHeight(1.75).TextColor(pal.Ink).Wrap()
+			ui.Column().Key("doc-tr-selectable").Style(mygostyle.Width(mygostyle.Fill)).Selectable().Children(func() {
+				ui.Text(display).Style(mygostyle.FontSize(13.5), mygostyle.LineHeight(1.75), mygostyle.TextColor(pal.Ink))
 			})
 		}
 	})
 }
 
 func (p *Page) renderDocMarkdownPane(
-	c *ui.Context,
 	pal theme.Palette,
 	snap pageSnapshot,
 	rec api.MeetingRecord,
 	isLiveDraft bool,
 ) {
-	ui.Column(c.Key("doc-markdown-pane")).FillWidth().Gap(12).Children(func() {
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "Markdown 原始文档").FontSize(12).Bold().TextColor(pal.Muted)
-			ui.Spacer(c)
-			cpBtn := smallGhostButton(c, pal, "minutes-md-copy-body", "copy", "复制正文").Height(24)
-			if cpBtn.Clicked() {
-				body := strings.TrimSpace(p.editMarkdown)
+	c := ui.Current()
+	ui.Column().Key("doc-markdown-pane").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(12)).Children(func() {
+		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center)).Children(func() {
+			ui.Text("Markdown 原始文档").Style(mygostyle.FontSize(12), mygostyle.FontWeight(mygostyle.Bold), mygostyle.TextColor(pal.Muted))
+			ui.Spacer()
+			cpBtn := smallGhostButton(pal, "minutes-md-copy-body", "copy", "复制正文").Style(mygostyle.Height(24))
+			cpBtn.OnClick(func() {
+				body := strings.TrimSpace(p.editMarkdownSig.Peek())
 				if body == "" {
 					body = strings.TrimSpace(rec.MinutesMarkdown)
 				}
@@ -2027,49 +1914,48 @@ func (p *Page) renderDocMarkdownPane(
 					c.WriteClipboard(body)
 					p.pushToast("已复制会议纪要正文", state.ToastSuccess)
 				}
-			}
+			})
 			if !isLiveDraft {
 				toggleLabel := "编辑原文"
 				if p.minutesEditMode {
 					toggleLabel = "完成编辑"
 				}
-				toggleBtn := smallGhostButton(c, pal, "minutes-toggle-md-edit", "edit", toggleLabel).Height(24)
-				if toggleBtn.Clicked() {
+				toggleBtn := smallGhostButton(pal, "minutes-toggle-md-edit", "edit", toggleLabel).Style(mygostyle.Height(24))
+				toggleBtn.OnClick(func() {
 					p.minutesEditMode = !p.minutesEditMode
-				}
+					p.bump()
+				})
 			}
 		})
 
 		if p.minutesEditMode && !isLiveDraft {
-			mdIn := ui.TextArea(c.Key("meetings-md-editor"), &p.editMarkdown).
+			ui.TextArea(p.editMarkdownSig).
 				Placeholder("# 会议纪要\n\n在此编辑 Markdown 正文，停止输入后自动保存…").
 				Lines(14, 28).
-				Font("monospace").
-				FontSize(12.5).
-				FillWidth()
-			if mdIn.Changed() {
-				p.markEditDirty()
-			}
+				OnChange(func() { p.markEditDirty() }).
+				Key("meetings-md-editor").
+				Style(mygostyle.Font("monospace"), mygostyle.FontSize(12.5), mygostyle.Width(mygostyle.Fill))
 		} else {
-			mdBody := strings.TrimSpace(p.editMarkdown)
+			mdBody := strings.TrimSpace(p.editMarkdownSig.Peek())
 			if mdBody == "" {
 				mdBody = strings.TrimSpace(rec.MinutesMarkdown)
 			}
 			if mdBody == "" {
-				ui.Text(c, "尚未生成 Markdown 纪要正文，点击上方「生成纪要」即可自动提炼。").
-					FontSize(13).
-					TextColor(pal.Subtle)
+				ui.Text("尚未生成 Markdown 纪要正文，点击上方「生成纪要」即可自动提炼。").
+					Style(mygostyle.FontSize(13), mygostyle.TextColor(pal.Subtle))
 			} else {
-				ui.Column(c.Key("meetings-md-render-wrap")).FillWidth().Selectable().Children(func() {
-					markdown.View(c, mdBody, &p.mdOpts)
+				// Let markdown.View own its native Selectable + CopyData + ContextMenu (ShareSelection=false).
+				ui.Column().Key("meetings-md-render-wrap").Style(mygostyle.Width(mygostyle.Fill)).Children(func() {
+					markdown.View(mdBody, &p.mdOpts)
 				})
 			}
 		}
 	})
 }
 
-func (p *Page) renderAttachmentsSection(c *ui.Context, pal theme.Palette, snap pageSnapshot, rec api.MeetingRecord) {
+func (p *Page) renderAttachmentsSection(pal theme.Palette, snap pageSnapshot, rec api.MeetingRecord) {
 	// Separate non-audio documents/images (audio files are also shown in waveform player, still downloadable/removable here)
+	c := ui.Current()
 	var imgAtts []api.MeetingAttachment
 	var docAtts []api.MeetingAttachment
 	for _, a := range rec.Attachments {
@@ -2080,95 +1966,89 @@ func (p *Page) renderAttachmentsSection(c *ui.Context, pal theme.Palette, snap p
 		}
 	}
 
-	ui.Column(c.Key("meetings-attachments-card")).
-		FillWidth().
-		Gap(10).
+	ui.Column().Key("meetings-attachments-card").
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(10)).
 		Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).Children(func() {
 				lbl := "资料附件"
 				if len(rec.Attachments) > 0 {
 					lbl = fmt.Sprintf("资料附件 (%d)", len(rec.Attachments))
 				}
-				ui.Text(c, lbl).FontSize(12).Bold().TextColor(pal.Muted).Grow(1)
+				ui.Text(lbl).Style(mygostyle.FontSize(12), mygostyle.FontWeight(mygostyle.Bold), mygostyle.TextColor(pal.Muted), mygostyle.Grow(1))
 
 				upLbl := "添加附件"
 				if snap.UploadingAttachments {
 					upLbl = "上传中…"
 				}
-				upBtn := ui.Row(c.Key("meetings-add-attachment-btn")).
-					Height(24).
-					Padding(0, 7).
-					Gap(4).
-					AlignItems(ui.Center).
-					Radius(5).
-					Cursor(ui.CursorPointer).
-					Disabled(snap.UploadingAttachments).
-					Label(upLbl).
-					Shrink(0)
-				if !snap.UploadingAttachments && upBtn.Hovered() {
-					upBtn.Background(pal.CardHover)
+				upAttrs := []mygostyle.Attr{
+					mygostyle.Height(24), mygostyle.Padding(0, 7), mygostyle.Gap(4), mygostyle.Align(mygostyle.Center),
+					mygostyle.Radius(5), mygostyle.NoShrink(true),
 				}
+				if snap.UploadingAttachments {
+					upAttrs = append(upAttrs, mygostyle.Cursor(mygostyle.CursorDefault))
+				} else {
+					upAttrs = append(upAttrs, mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.Hover(mygostyle.Background(pal.CardHover)))
+				}
+				upBtn := ui.Row().Key("meetings-add-attachment-btn").
+					Style(upAttrs...).
+					Disabled(snap.UploadingAttachments).
+					Label(upLbl)
 				upBtn.Children(func() {
 					if svg := theme.Icon("paperclip"); svg != nil {
-						ui.Icon(c, svg).FontSize(11.5).TextColor(pal.Muted)
+						ui.Icon(svg).Style(mygostyle.FontSize(11.5), mygostyle.TextColor(pal.Muted))
 					}
-					ui.Text(c, upLbl).FontSize(11.5).TextColor(pal.Muted).NoWrap()
+					ui.Text(upLbl).Style(mygostyle.FontSize(11.5), mygostyle.TextColor(pal.Muted), mygostyle.NoWrap(true))
 				})
-				if !snap.UploadingAttachments && upBtn.Clicked() {
-					p.uploadMeetingAttachmentsAsync(rec)
-				}
+				upBtn.OnClick(func() {
+					if !snap.UploadingAttachments {
+						p.uploadMeetingAttachmentsAsync(rec)
+					}
+				})
 			})
 
 			if len(rec.Attachments) == 0 {
-				emptyZone := ui.Row(c.Key("meetings-att-empty-zone")).
-					FillWidth().
-					Padding(10, 12).
-					Gap(8).
-					AlignItems(ui.Center).
-					Justify(ui.Center).
-					Radius(8).
-					Background(pal.WellBg).
-					Border(1, pal.Border).
-					Cursor(ui.CursorPointer).
+				emptyZone := ui.Row().Key("meetings-att-empty-zone").
+					Style(
+						mygostyle.Width(mygostyle.Fill), mygostyle.Padding(10, 12), mygostyle.Gap(8),
+						mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.Radius(8),
+						mygostyle.Background(pal.WellBg), mygostyle.BorderWidth(1), mygostyle.BorderColor(pal.Border),
+						mygostyle.Hover(mygostyle.Background(pal.CardHover), mygostyle.BorderColor(pal.BorderStrong)),
+						mygostyle.Cursor(mygostyle.CursorPointer),
+					).
 					Label("点击上传会议资料附件")
-				if emptyZone.Hovered() {
-					emptyZone.Background(pal.CardHover).Border(1, pal.BorderStrong)
-				}
 				emptyZone.Children(func() {
 					if svg := theme.Icon("paperclip"); svg != nil {
-						ui.Icon(c, svg).FontSize(13).TextColor(pal.Muted)
+						ui.Icon(svg).Style(mygostyle.FontSize(13), mygostyle.TextColor(pal.Muted))
 					}
-					ui.Text(c, "点击添加会议图片、PDF、Word / Excel / PPT 或录音等资料附件").
-						FontSize(12).TextColor(pal.Muted)
+					ui.Text("点击添加会议图片、PDF、Word / Excel / PPT 或录音等资料附件").
+						Style(mygostyle.FontSize(12), mygostyle.TextColor(pal.Muted))
 				})
-				if !snap.UploadingAttachments && emptyZone.Clicked() {
-					p.uploadMeetingAttachmentsAsync(rec)
-				}
+				emptyZone.OnClick(func() {
+					if !snap.UploadingAttachments {
+						p.uploadMeetingAttachmentsAsync(rec)
+					}
+				})
 			} else {
 				if len(imgAtts) > 0 {
-					ui.Row(c.Key("meetings-att-images")).FillWidth().Gap(8).Wrap().Children(func() {
+					ui.Row().Key("meetings-att-images").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8), mygostyle.Wrap(true)).Children(func() {
 						for idx, att := range imgAtts {
+							idx := idx
 							att := att
 							resolvedURL := att.URL
 							if p.client != nil {
 								resolvedURL = p.client.MeetingAudioURL(att.URL)
 							}
-							ui.Row(c.Key(fmt.Sprintf("att-img-%d-%s", idx, att.ID))).
-								Padding(7, 10).
-								Gap(8).
-								AlignItems(ui.Center).
-								Radius(8).
-								Background(pal.CardActive).
-								Border(1, pal.Border).
+							ui.Row().Key(fmt.Sprintf("att-img-%d-%s", idx, att.ID)).
+								Style(mygostyle.Padding(7, 10), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center), mygostyle.Radius(8), mygostyle.Background(pal.CardActive), mygostyle.BorderWidth(1), mygostyle.BorderColor(pal.Border)).
 								Children(func() {
-									badgePill(c, pal, "IMG", pal.VioletSoft, pal.Violet)
-									nameHit := ui.Row(c.Key("att-img-preview-"+att.ID)).
-										Cursor(ui.CursorPointer).
+									badgePill(pal, "IMG", pal.VioletSoft, pal.Violet)
+									nameHit := ui.Row().Key("att-img-preview-" + att.ID).
+										Style(mygostyle.Cursor(mygostyle.CursorPointer)).
 										Label("预览图片 " + att.Name)
 									nameHit.Children(func() {
-										ui.Text(c, att.Name).FontSize(12).Bold().TextColor(pal.Ink).SingleLine().Ellipsis("…")
+										ui.Text(att.Name).Style(mygostyle.FontSize(12), mygostyle.FontWeight(mygostyle.Bold), mygostyle.TextColor(pal.Ink), mygostyle.SingleLine(true), mygostyle.Ellipsis("…"))
 									})
-									if nameHit.Clicked() {
+									nameHit.OnClick(func() {
 										if p.store != nil {
 											imgs := make([]state.LightboxImage, 0, len(imgAtts))
 											for _, ia := range imgAtts {
@@ -2180,80 +2060,73 @@ func (p *Page) renderAttachmentsSection(c *ui.Context, pal theme.Palette, snap p
 											}
 											p.store.OpenLightbox(imgs, idx)
 										} else {
-											p.openExternal(resolvedURL, c.Services())
-										}
-									}
-									if sz := formatFileSize(att.SizeBytes); sz != "" {
-										ui.Text(c, sz).FontSize(10.5).TextColor(pal.Subtle).NoWrap()
-									}
-									rmBtn := ui.Box(c.Key("att-rm-"+att.ID)).
-										Size(20, 20).
-										Radius(4).
-										Center().
-										Cursor(ui.CursorPointer).
-										Label("删除附件 " + att.Name)
-									if rmBtn.Hovered() {
-										rmBtn.Background(pal.RedSoft)
-									}
-									rmBtn.Children(func() {
-										if svg := theme.Icon("x"); svg != nil {
-											ui.Icon(c, svg).FontSize(11).TextColor(pal.Muted)
+											p.openExternal(resolvedURL, c)
 										}
 									})
-									if rmBtn.Clicked() {
-										p.removeMeetingAttachmentAsync(rec, att.ID)
+									if sz := formatFileSize(att.SizeBytes); sz != "" {
+										ui.Text(sz).Style(mygostyle.FontSize(10.5), mygostyle.TextColor(pal.Subtle), mygostyle.NoWrap(true))
 									}
+									rmBtn := ui.Box().Key("att-rm-"+att.ID).
+										Style(
+											mygostyle.Width(20), mygostyle.Height(20), mygostyle.Radius(4),
+											mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center),
+											mygostyle.Hover(mygostyle.Background(pal.RedSoft)),
+											mygostyle.Cursor(mygostyle.CursorPointer),
+										).
+										Label("删除附件 " + att.Name)
+									rmBtn.Children(func() {
+										if svg := theme.Icon("x"); svg != nil {
+											ui.Icon(svg).Style(mygostyle.FontSize(11), mygostyle.TextColor(pal.Muted))
+										}
+									})
+									rmBtn.OnClick(func() {
+										p.removeMeetingAttachmentAsync(rec, att.ID)
+									})
 								})
 						}
 					})
 				}
 
 				if len(docAtts) > 0 {
-					ui.Row(c.Key("meetings-att-docs")).FillWidth().Gap(8).Wrap().Children(func() {
+					ui.Row().Key("meetings-att-docs").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8), mygostyle.Wrap(true)).Children(func() {
 						for idx, att := range docAtts {
 							att := att
 							resolvedURL := att.URL
 							if p.client != nil {
 								resolvedURL = p.client.MeetingAudioURL(att.URL)
 							}
-							ui.Row(c.Key(fmt.Sprintf("att-doc-%d-%s", idx, att.ID))).
-								Padding(7, 10).
-								Gap(7).
-								AlignItems(ui.Center).
-								Radius(8).
-								Background(pal.CardActive).
-								Border(1, pal.Border).
+							ui.Row().Key(fmt.Sprintf("att-doc-%d-%s", idx, att.ID)).
+								Style(mygostyle.Padding(7, 10), mygostyle.Gap(7), mygostyle.Align(mygostyle.Center), mygostyle.Radius(8), mygostyle.Background(pal.CardActive), mygostyle.BorderWidth(1), mygostyle.BorderColor(pal.Border)).
 								Children(func() {
-									badgePill(c, pal, fileExtLabel(att.Name), pal.BlueSoft, pal.Blue)
-									openHit := ui.Row(c.Key("att-doc-open-"+att.ID)).
-										Cursor(ui.CursorPointer).
+									badgePill(pal, fileExtLabel(att.Name), pal.BlueSoft, pal.Blue)
+									openHit := ui.Row().Key("att-doc-open-" + att.ID).
+										Style(mygostyle.Cursor(mygostyle.CursorPointer)).
 										Label("打开附件 " + att.Name)
 									openHit.Children(func() {
-										ui.Text(c, att.Name).FontSize(12).TextColor(pal.Ink).SingleLine().Ellipsis("…")
+										ui.Text(att.Name).Style(mygostyle.FontSize(12), mygostyle.TextColor(pal.Ink), mygostyle.SingleLine(true), mygostyle.Ellipsis("…"))
 									})
-									if openHit.Clicked() {
-										p.openExternal(resolvedURL, c.Services())
-									}
+									openHit.OnClick(func() {
+										p.openExternal(resolvedURL, c)
+									})
 									if sz := formatFileSize(att.SizeBytes); sz != "" {
-										ui.Text(c, sz).FontSize(10.5).TextColor(pal.Subtle).NoWrap()
+										ui.Text(sz).Style(mygostyle.FontSize(10.5), mygostyle.TextColor(pal.Subtle), mygostyle.NoWrap(true))
 									}
-									rmBtn := ui.Box(c.Key("att-rm-"+att.ID)).
-										Size(20, 20).
-										Radius(4).
-										Center().
-										Cursor(ui.CursorPointer).
+									rmBtn := ui.Box().Key("att-rm-"+att.ID).
+										Style(
+											mygostyle.Width(20), mygostyle.Height(20), mygostyle.Radius(4),
+											mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center),
+											mygostyle.Hover(mygostyle.Background(pal.RedSoft)),
+											mygostyle.Cursor(mygostyle.CursorPointer),
+										).
 										Label("删除附件 " + att.Name)
-									if rmBtn.Hovered() {
-										rmBtn.Background(pal.RedSoft)
-									}
 									rmBtn.Children(func() {
 										if svg := theme.Icon("x"); svg != nil {
-											ui.Icon(c, svg).FontSize(11).TextColor(pal.Muted)
+											ui.Icon(svg).Style(mygostyle.FontSize(11), mygostyle.TextColor(pal.Muted))
 										}
 									})
-									if rmBtn.Clicked() {
+									rmBtn.OnClick(func() {
 										p.removeMeetingAttachmentAsync(rec, att.ID)
-									}
+									})
 								})
 						}
 					})
@@ -2262,7 +2135,8 @@ func (p *Page) renderAttachmentsSection(c *ui.Context, pal theme.Palette, snap p
 		})
 }
 
-func (p *Page) exportMarkdownWithScope(c *ui.Context, rec api.MeetingRecord) {
+func (p *Page) exportMarkdownWithScope(rec api.MeetingRecord) {
+	c := ui.Current()
 	merged := p.mergedRecordForSave(rec)
 	md := buildScopedExportMarkdown(merged, p.exportScope)
 	fileName := meetingFileSafeName(merged.Title, merged.MeetingDate, ".md")
@@ -2340,9 +2214,17 @@ func (p *Page) uploadMeetingAttachmentsAsync(rec api.MeetingRecord) {
 			return
 		}
 		base.Attachments = append(append([]api.MeetingAttachment(nil), base.Attachments...), added...)
-		if saved, saveErr := p.client.SaveMeeting(ctx, base); saveErr == nil {
-			base = saved
+		saved, saveErr := p.client.SaveMeeting(ctx, base)
+		if saveErr != nil {
+			p.mu.Lock()
+			p.autoSaveStatus = "error"
+			p.lastError = "保存会议附件失败：" + saveErr.Error()
+			p.mu.Unlock()
+			p.pushToast("保存会议附件失败："+saveErr.Error(), state.ToastError)
+			p.invalidate()
+			return
 		}
+		base = saved
 		p.mu.Lock()
 		p.upsertMeetingLocked(base)
 		p.pendingSyncSelected = true
@@ -2366,7 +2248,7 @@ func (p *Page) removeMeetingAttachmentAsync(rec api.MeetingRecord, attID string)
 	p.saveCurrentMeetingAsync(updated)
 }
 
-func (p *Page) renderTriageResultCard(c *ui.Context, pal theme.Palette, res map[string]any) {
+func (p *Page) renderTriageResultCard(pal theme.Palette, res map[string]any) {
 	summaryText := ""
 	for _, key := range []string{"summary", "reason", "recommendation", "message"} {
 		if v, ok := res[key]; ok {
@@ -2392,45 +2274,41 @@ func (p *Page) renderTriageResultCard(c *ui.Context, pal theme.Palette, res map[
 		raw, _ := json.Marshal(res)
 		summaryText = string(raw)
 	}
-	ui.Row(c.Key("meetings-triage-result")).
-		FillWidth().
-		Padding(10, 14).
-		Gap(10).
-		AlignItems(ui.Center).
-		Radius(9).
-		Background(pal.BlueSoft).
-		Border(1, pal.Blue).
+	ui.Row().Key("meetings-triage-result").
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(10, 14), mygostyle.Gap(10), mygostyle.Align(mygostyle.Center), mygostyle.Radius(9), mygostyle.Background(pal.BlueSoft), mygostyle.BorderWidth(1), mygostyle.BorderColor(pal.Blue)).
 		Children(func() {
 			if svg := theme.Icon("bolt"); svg != nil {
-				ui.Icon(c, svg).FontSize(15).TextColor(pal.Blue).Shrink(0)
+				ui.Icon(svg).Style(mygostyle.FontSize(15), mygostyle.TextColor(pal.Blue), mygostyle.NoShrink(true))
 			}
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, "智能分诊结果").FontSize(12).Bold().TextColor(pal.Blue)
-				ui.Text(c, summaryText).FontSize(12).LineHeight(1.45).TextColor(pal.Ink)
+			ui.Column().Style(mygostyle.Grow(1), mygostyle.MinWidth(0), mygostyle.Gap(2)).Children(func() {
+				ui.Text("智能分诊结果").Style(mygostyle.FontSize(12), mygostyle.FontWeight(mygostyle.Bold), mygostyle.TextColor(pal.Blue))
+				ui.Text(summaryText).Style(mygostyle.FontSize(12), mygostyle.LineHeight(1.45), mygostyle.TextColor(pal.Ink))
 			})
-			clrBtn := smallGhostButton(c, pal, "triage-dismiss", "x", "关闭分诊")
-			if clrBtn.Clicked() {
+			clrBtn := smallGhostButton(pal, "triage-dismiss", "x", "关闭分诊")
+			clrBtn.OnClick(func() {
 				p.mu.Lock()
 				p.triageResult = nil
 				p.triageMeetingID = ""
 				p.mu.Unlock()
-			}
+				p.bump()
+			})
 		})
 }
 
 func (p *Page) mergedRecordForSave(rec api.MeetingRecord) api.MeetingRecord {
+	p.initFormSignals()
 	out := cloneMeetingRecord(rec)
-	if t := strings.TrimSpace(p.editTitle); t != "" {
+	if t := strings.TrimSpace(p.editTitleSig.Peek()); t != "" {
 		out.Title = t
 	}
-	if d := strings.TrimSpace(p.editDate); d != "" {
+	if d := strings.TrimSpace(p.editDateSig.Peek()); d != "" {
 		out.MeetingDate = d
 	}
-	out.Participants = parseParticipantsCSV(p.editParticipants)
+	out.Participants = parseParticipantsCSV(p.editParticipantsSig.Peek())
 	out.ProjectKey = strings.TrimSpace(p.editProjectKey)
 	out.Workspace = strings.TrimSpace(p.editWorkspace)
-	out.Summary = strings.TrimSpace(p.editNotes)
-	out.MinutesMarkdown = p.editMarkdown
+	out.Summary = strings.TrimSpace(p.editNotesSig.Peek())
+	out.MinutesMarkdown = p.editMarkdownSig.Peek()
 	return out
 }
 
@@ -2443,21 +2321,25 @@ func (p *Page) jumpToTimestampInPlace(rec api.MeetingRecord, ts string) {
 			p.highlightedSegmentID = seg.ID
 			if hasAudio {
 				p.player.seekSeconds(seg.Seconds)
+				p.waveLocalRev().Notify()
 				p.pushToast("已定位至 "+seg.Timestamp, state.ToastInfo)
 			}
+			p.bump()
 			return
 		}
 	}
 	if hasAudio {
 		if sec := parseTimestampSeconds(ts); sec > 0 {
 			p.player.seekSeconds(sec)
+			p.waveLocalRev().Notify()
 			p.pushToast("已定位音频至 "+ts, state.ToastInfo)
 		}
 	}
 }
 
 func (p *Page) createBlankMeetingDraftAsync(transcript string, autoSummarize bool) {
-	title := strings.TrimSpace(p.blankTitle)
+	p.initFormSignals()
+	title := strings.TrimSpace(p.blankTitleSig.Peek())
 	if title == "" {
 		title = "未命名会议 " + todayDateString()
 	}
@@ -2476,7 +2358,7 @@ func (p *Page) createBlankMeetingDraftAsync(transcript string, autoSummarize boo
 	if p.client == nil {
 		rec.ID = fmt.Sprintf("local-%d", time.Now().UnixNano())
 		p.mu.Lock()
-		p.meetings = append([]api.MeetingRecord{rec}, p.meetings...)
+		p.upsertMeetingLocked(rec)
 		p.mu.Unlock()
 		p.selectMeeting(rec)
 		p.invalidate()
@@ -2531,6 +2413,16 @@ func (p *Page) saveCurrentMeetingOptsAsync(rec api.MeetingRecord, silent bool) {
 	updated.ActionItems = rec.ActionItems
 	updated.Attachments = rec.Attachments
 	updated.Completed = rec.Completed
+	// If the user explicitly edits/saves a meeting that is NOT actively being recorded,
+	// ensure Completed is transitioned to true so manual minutes & action items enter the Inbox.
+	p.mu.RLock()
+	isActivelyRecordingThis := isRecordingState(p.recording.State) &&
+		(p.recording.MeetingID != "" && p.recording.MeetingID == updated.ID)
+	p.mu.RUnlock()
+	if !isActivelyRecordingThis && updated.Completed != nil && !*updated.Completed {
+		done := true
+		updated.Completed = &done
+	}
 	p.persistMeetingRecordOptsAsync(updated, silent)
 }
 
@@ -2551,6 +2443,7 @@ func (p *Page) persistMeetingRecordOptsAsync(updated api.MeetingRecord, silent b
 		if !silent {
 			p.pushToast("已保存会议内容", state.ToastSuccess)
 		}
+		p.autoSaveLocalRev().Notify()
 		p.invalidate()
 		return
 	}
@@ -2559,7 +2452,11 @@ func (p *Page) persistMeetingRecordOptsAsync(updated api.MeetingRecord, silent b
 	p.savingMeeting = true
 	p.autoSaveStatus = "saving"
 	p.mu.Unlock()
-	p.invalidate()
+	if silent {
+		p.autoSaveLocalRev().Notify()
+	} else {
+		p.invalidate()
+	}
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
@@ -2570,6 +2467,7 @@ func (p *Page) persistMeetingRecordOptsAsync(updated api.MeetingRecord, silent b
 		if err != nil {
 			p.lastError = "保存会议失败：" + err.Error()
 			p.autoSaveStatus = "error"
+			p.pendingRestoreDirty = true
 		} else {
 			p.upsertMeetingLocked(saved)
 			p.pendingSyncSelected = true
@@ -2585,6 +2483,7 @@ func (p *Page) persistMeetingRecordOptsAsync(updated api.MeetingRecord, silent b
 			}
 			p.refreshActionItemsAsync()
 		}
+		p.autoSaveLocalRev().Notify()
 		p.invalidate()
 	}()
 }
@@ -2595,6 +2494,10 @@ func (p *Page) summarizeMeetingAsync(rec api.MeetingRecord) {
 }
 
 func (p *Page) summarizeMeetingOptsAsync(merged api.MeetingRecord, incremental, isFinalFull, silentError bool) {
+	p.summarizeMeetingDeltaOptsAsync(merged, incremental, isFinalFull, silentError, "")
+}
+
+func (p *Page) summarizeMeetingDeltaOptsAsync(merged api.MeetingRecord, incremental, isFinalFull, silentError bool, deltaTranscript string) {
 	if p.client == nil {
 		return
 	}
@@ -2606,11 +2509,23 @@ func (p *Page) summarizeMeetingOptsAsync(merged api.MeetingRecord, incremental, 
 	p.mu.RUnlock()
 
 	tr := effectiveTranscript(merged)
+	hasPriorMinutes := strings.TrimSpace(merged.Summary) != "" || len(merged.Topics) > 0 || len(merged.ActionItems) > 0
+	reqTranscript := tr
+	reqNewTranscript := ""
+	if incremental {
+		if hasPriorMinutes && strings.TrimSpace(deltaTranscript) != "" {
+			// True rolling incremental update: pass ONLY newly transcribed delta segments + prior rolling summary.
+			reqNewTranscript = strings.TrimSpace(deltaTranscript)
+			reqTranscript = reqNewTranscript
+		} else {
+			reqNewTranscript = tr
+		}
+	}
 	req := api.MeetingSummarizeRequest{
 		Title:               merged.Title,
 		MeetingDate:         merged.MeetingDate,
 		Participants:        merged.Participants,
-		Transcript:          tr,
+		Transcript:          reqTranscript,
 		ExtraNotes:          merged.Summary,
 		Mode:                "llm",
 		SummaryStyle:        style,
@@ -2619,7 +2534,7 @@ func (p *Page) summarizeMeetingOptsAsync(merged api.MeetingRecord, incremental, 
 		Force:               !incremental,
 	}
 	if incremental {
-		req.NewTranscript = tr
+		req.NewTranscript = reqNewTranscript
 		req.PreviousSummary = merged.Summary
 		req.PreviousTopics = merged.Topics
 		req.PreviousDecisions = merged.Decisions
@@ -2663,6 +2578,26 @@ func (p *Page) summarizeMeetingOptsAsync(merged api.MeetingRecord, incremental, 
 		defer cancel()
 		res, err := p.client.SummarizeMeeting(ctx, req)
 		if err != nil {
+			// Decouple recording completion from final LLM summarization: if recording has already ended
+			// and final summarization fails, still mark Completed=true on the backend so existing
+			// action items sync to Action Inbox and surface a one-click retry banner!
+			if isFinalFull && strings.TrimSpace(merged.ID) != "" {
+				completedRec := cloneMeetingRecord(merged)
+				done := true
+				completedRec.Completed = &done
+				saveCtx, saveCancel := context.WithTimeout(context.Background(), 15*time.Second)
+				saved, saveErr := p.client.SaveMeeting(saveCtx, completedRec)
+				saveCancel()
+				if saveErr == nil {
+					completedRec = saved
+				}
+				p.mu.Lock()
+				p.upsertMeetingLocked(completedRec)
+				p.failedSummaryMeetingID = completedRec.ID
+				p.failedSummaryErr = err.Error()
+				p.mu.Unlock()
+				p.refreshActionItemsAsync()
+			}
 			queued := drainPendingFinal()
 			p.mu.Lock()
 			if !silentError {
@@ -2765,8 +2700,17 @@ func (p *Page) summarizeMeetingOptsAsync(merged api.MeetingRecord, incremental, 
 		queued := drainPendingFinal()
 		p.mu.Lock()
 		p.lastSyncedAt = nowClockString()
-		p.autoSaveStatus = "saved"
-		p.lastSavedAt = nowClockString()
+		if saveErr != nil {
+			p.autoSaveStatus = "error"
+			p.lastError = "纪要已生成但保存失败：" + saveErr.Error()
+		} else {
+			p.autoSaveStatus = "saved"
+			p.lastSavedAt = nowClockString()
+			if p.failedSummaryMeetingID == next.ID {
+				p.failedSummaryMeetingID = ""
+				p.failedSummaryErr = ""
+			}
+		}
 		if incremental && next.ID != "" && isRecordingState(p.recording.State) && (liveSessionAtStart == "" || p.recording.SessionID == liveSessionAtStart) {
 			p.activeLiveMeetingID = next.ID
 			if strings.TrimSpace(p.recording.MeetingID) == "" {
@@ -2776,7 +2720,9 @@ func (p *Page) summarizeMeetingOptsAsync(merged api.MeetingRecord, incremental, 
 		p.upsertMeetingLocked(next)
 		p.pendingSyncSelected = true
 		p.mu.Unlock()
-		if isFinalFull {
+		if saveErr != nil {
+			p.pushToast("保存会议纪要失败："+saveErr.Error(), state.ToastError)
+		} else if isFinalFull {
 			p.pushToast("已完成会议整体总结并自动保存", state.ToastSuccess)
 		} else if !incremental {
 			p.pushToast("已生成结构化会议纪要与决策", state.ToastSuccess)
@@ -2826,11 +2772,15 @@ func (p *Page) triageMeetingAsync(rec api.MeetingRecord) {
 }
 
 func (p *Page) upsertMeetingLocked(rec api.MeetingRecord) {
-	for i := range p.meetings {
-		if p.meetings[i].ID == rec.ID {
-			p.meetings[i] = rec
+	cp := cloneMeetingRecord(rec)
+	next := make([]api.MeetingRecord, len(p.meetings))
+	copy(next, p.meetings)
+	for i := range next {
+		if next[i].ID == cp.ID {
+			next[i] = cp
+			p.meetings = next
 			return
 		}
 	}
-	p.meetings = append([]api.MeetingRecord{rec}, p.meetings...)
+	p.meetings = append([]api.MeetingRecord{cp}, next...)
 }

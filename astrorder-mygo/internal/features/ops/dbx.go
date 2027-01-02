@@ -1,10 +1,12 @@
 package ops
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -31,12 +33,13 @@ type dbxState struct {
 	result       *api.DBXQueryResult
 
 	// UI-thread buffers
-	sqlBuf    string
-	maxRows   int
-	confirmed bool
+	sqlBuf           string
+	maxRows          int
+	confirmed        bool
+	lastConfirmedSQL string
 }
 
-func (p *Page) loadDBX(svc ui.Services) {
+func (p *Page) loadDBX() {
 	if p.client == nil {
 		return
 	}
@@ -44,7 +47,7 @@ func (p *Page) loadDBX(svc ui.Services) {
 	p.dbx.loading = true
 	p.dbx.err = ""
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func() {
 		ctx, cancel := opsCtx()
@@ -113,11 +116,11 @@ func (p *Page) loadDBX(svc ui.Services) {
 		p.dbx.schemas = schs
 		p.dbx.err = strings.Join(errs, " | ")
 		p.mu.Unlock()
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
-func (p *Page) selectDBXConnection(connID string, svc ui.Services) {
+func (p *Page) selectDBXConnection(connID string) {
 	if p.client == nil || connID == "" {
 		return
 	}
@@ -127,9 +130,11 @@ func (p *Page) selectDBXConnection(connID string, svc ui.Services) {
 	p.dbx.selectedSch = ""
 	p.dbx.databases = nil
 	p.dbx.schemas = nil
+	p.dbx.confirmed = false
+	p.dbx.lastConfirmedSQL = ""
 	p.dbx.loading = true
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func() {
 		ctx, cancel := opsCtx()
@@ -157,11 +162,11 @@ func (p *Page) selectDBXConnection(connID string, svc ui.Services) {
 			p.dbx.selectedSch = selSch
 		}
 		p.mu.Unlock()
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
-func (p *Page) selectDBXDatabase(connID, dbName string, svc ui.Services) {
+func (p *Page) selectDBXDatabase(connID, dbName string) {
 	if p.client == nil || connID == "" {
 		return
 	}
@@ -169,9 +174,11 @@ func (p *Page) selectDBXDatabase(connID, dbName string, svc ui.Services) {
 	p.dbx.selectedDB = dbName
 	p.dbx.selectedSch = ""
 	p.dbx.schemas = nil
+	p.dbx.confirmed = false
+	p.dbx.lastConfirmedSQL = ""
 	p.dbx.loading = true
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func() {
 		ctx, cancel := opsCtx()
@@ -188,11 +195,11 @@ func (p *Page) selectDBXDatabase(connID, dbName string, svc ui.Services) {
 			}
 		}
 		p.mu.Unlock()
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
-func (p *Page) execDBXQuery(req api.DBXQueryRequest, svc ui.Services) {
+func (p *Page) execDBXQuery(req api.DBXQueryRequest) {
 	if p.client == nil || strings.TrimSpace(req.SQL) == "" {
 		return
 	}
@@ -202,16 +209,28 @@ func (p *Page) execDBXQuery(req api.DBXQueryRequest, svc ui.Services) {
 	p.mu.Lock()
 	p.dbx.executing = true
 	p.dbx.lastQueryID = req.QueryID
+	p.dbx.confirmed = false
+	p.dbx.lastConfirmedSQL = ""
 	p.dbx.err = ""
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func() {
-		ctx, cancel := opsCtx()
+		timeoutSecs := req.TimeoutSecs
+		if timeoutSecs <= 0 {
+			timeoutSecs = 30
+		}
+		ctxTimeout := time.Duration(timeoutSecs+10) * time.Second
+		if ctxTimeout < 40*time.Second {
+			ctxTimeout = 40 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), ctxTimeout)
 		defer cancel()
 		res, err := p.client.ExecDBXQuery(ctx, req)
 		p.mu.Lock()
 		p.dbx.executing = false
+		p.dbx.confirmed = false
+		p.dbx.lastConfirmedSQL = ""
 		if err != nil {
 			p.dbx.err = "SQL 执行失败: " + err.Error()
 		} else {
@@ -226,11 +245,11 @@ func (p *Page) execDBXQuery(req api.DBXQueryRequest, svc ui.Services) {
 			}
 		}
 		p.mu.Unlock()
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
-func (p *Page) cancelDBXQuery(queryID string, svc ui.Services) {
+func (p *Page) cancelDBXQuery(queryID string) {
 	if p.client == nil || queryID == "" {
 		return
 	}
@@ -249,12 +268,19 @@ func (p *Page) cancelDBXQuery(queryID string, svc ui.Services) {
 		if err == nil {
 			p.pushToast("已取消 SQL 查询", state.ToastInfo)
 		}
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
-func (p *Page) renderDBX(c *ui.Context, pal theme.Palette, svc ui.Services) {
-	p.mu.RLock()
+func (p *Page) renderDBX(pal theme.Palette) {
+	p.mu.Lock()
+	if p.dbx.maxRows <= 0 {
+		p.dbx.maxRows = 100
+	}
+	if p.dbx.confirmed && p.dbx.sqlBuf != p.dbx.lastConfirmedSQL {
+		p.dbx.confirmed = false
+		p.dbx.lastConfirmedSQL = ""
+	}
 	executing := p.dbx.executing
 	errMsg := p.dbx.err
 	statusMsg := p.dbx.statusMsg
@@ -268,11 +294,13 @@ func (p *Page) renderDBX(c *ui.Context, pal theme.Palette, svc ui.Services) {
 	selSch := p.dbx.selectedSch
 	lastQueryID := p.dbx.lastQueryID
 	res := p.dbx.result
-	p.mu.RUnlock()
+	confirmed := p.dbx.confirmed
+	maxRowsVal := p.dbx.maxRows
+	p.mu.Unlock()
 
-	opsErrorBanner(c, pal, errMsg, func() { p.loadDBX(svc) })
-	opsStatusBanner(c, pal, statusMsg)
-	compact := p.isCompact(c)
+	opsErrorBanner(pal, errMsg, func() { p.loadDBX() })
+	opsStatusBanner(pal, statusMsg)
+	compact := p.isCompact()
 
 	var activeConn *api.DBXConnection
 	for i := range conns {
@@ -283,30 +311,30 @@ func (p *Page) renderDBX(c *ui.Context, pal theme.Palette, svc ui.Services) {
 	}
 
 	// Status & Web Viewer Card
-	opsCardCompact(c, pal, "dbx-status-card", compact, func() {
-		opsSectionHeaderCompact(c, pal, "layers", "DBX 数据库服务状态", nonEmpty(st.UpstreamURL, st.BasePath, "/api/v1/plugins/dbx/"), compact, func() {
-			opsStatusBadge(c, pal, condString(st.Reachable, "online", "offline"))
+	opsCardCompact(pal, "dbx-status-card", compact, func() {
+		opsSectionHeaderCompact(pal, "layers", "DBX 数据库服务状态", nonEmpty(st.UpstreamURL, st.BasePath, "/api/v1/plugins/dbx/"), compact, func() {
+			opsStatusBadge(pal, condString(st.Reachable, "online", "offline"))
 			if st.Authenticated {
-				opsPill(c, pal, "已鉴权", pal.EmeraldSoft, pal.Emerald)
+				opsPill(pal, "已鉴权", pal.EmeraldSoft, pal.Emerald)
 			}
 			if p.client != nil {
-				viewerBtn := opsButton(c, pal, "dbx-open-web", "external-link", "打开 DBX Web Viewer", false, false)
-				if viewerBtn.Clicked() {
+				viewerBtn := opsButton(pal, "dbx-open-web", "external-link", "打开 DBX Web Viewer", false, false)
+				viewerBtn.OnClick(func() {
 					urlStr := p.client.DBXViewerURL()
 					if p.cb.OnOpenWebViewer != nil {
 						p.openWebViewer("DBX Web Viewer", urlStr)
 					} else {
 						p.pushToast("DBX Web Viewer: "+urlStr, state.ToastInfo)
 					}
-				}
+				})
 			}
 		})
 
 		// Connection selector
-		ui.Row(c).WidthPercent(100).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "连接:").FontSize(12).Bold().TextColor(pal.Muted).Shrink(0)
+		ui.Row().Style(s.Width(s.Percent(100)), s.Wrap(true), s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Text("连接:").Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(pal.Muted), s.NoShrink(true))
 			if len(conns) == 0 {
-				opsPill(c, pal, "暂无数据库连接", pal.WellBg, pal.Muted)
+				opsPill(pal, "暂无数据库连接", pal.WellBg, pal.Muted)
 			} else {
 				for _, conn := range conns {
 					conn := conn
@@ -317,60 +345,67 @@ func (p *Page) renderDBX(c *ui.Context, pal theme.Palette, svc ui.Services) {
 					if conn.IsProd {
 						lbl += " [PROD]"
 					}
-					chip := opsChipButton(c, pal, "dbx-conn-"+conn.ID, lbl, conn.ID == selConnID)
-					if chip.Clicked() && conn.ID != selConnID {
-						p.selectDBXConnection(conn.ID, svc)
-					}
+					chip := opsChipButton(pal, "dbx-conn-"+conn.ID, lbl, conn.ID == selConnID)
+					chip.OnClick(func() {
+						if conn.ID != selConnID {
+							p.selectDBXConnection(conn.ID)
+						}
+					})
 				}
 			}
 		})
 
 		// Database selector
 		if len(dbs) > 0 {
-			ui.Row(c).WidthPercent(100).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "数据库:").FontSize(11.5).TextColor(pal.Muted).Shrink(0)
+			ui.Row().Style(s.Width(s.Percent(100)), s.Wrap(true), s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Text("数据库:").Style(s.FontSize(11.5), s.TextColor(pal.Muted), s.NoShrink(true))
 				for _, db := range dbs {
 					db := db
-					chip := opsChipButton(c, pal, "dbx-db-"+db, db, db == selDB)
-					if chip.Clicked() && db != selDB {
-						p.selectDBXDatabase(selConnID, db, svc)
-					}
+					chip := opsChipButton(pal, "dbx-db-"+db, db, db == selDB)
+					chip.OnClick(func() {
+						if db != selDB {
+							p.selectDBXDatabase(selConnID, db)
+						}
+					})
 				}
 			})
 		}
 
 		// Schema selector
 		if len(schs) > 0 {
-			ui.Row(c).WidthPercent(100).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "Schema:").FontSize(11.5).TextColor(pal.Muted).Shrink(0)
+			ui.Row().Style(s.Width(s.Percent(100)), s.Wrap(true), s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Text("Schema:").Style(s.FontSize(11.5), s.TextColor(pal.Muted), s.NoShrink(true))
 				for _, sc := range schs {
 					sc := sc
-					chip := opsChipButton(c, pal, "dbx-sch-"+sc, sc, sc == selSch)
-					if chip.Clicked() {
+					chip := opsChipButton(pal, "dbx-sch-"+sc, sc, sc == selSch)
+					chip.OnClick(func() {
 						p.mu.Lock()
 						p.dbx.selectedSch = sc
+						p.dbx.confirmed = false
+						p.dbx.lastConfirmedSQL = ""
 						p.mu.Unlock()
-					}
+						p.bump()
+					})
 				}
 			})
 		}
 
 		if len(bindings) > 0 {
-			ui.Row(c).WidthPercent(100).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "项目绑定:").FontSize(11.5).TextColor(pal.Muted).Shrink(0)
+			ui.Row().Style(s.Width(s.Percent(100)), s.Wrap(true), s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Text("项目绑定:").Style(s.FontSize(11.5), s.TextColor(pal.Muted), s.NoShrink(true))
 				for i, b := range bindings {
 					lbl := nonEmpty(mapString(b, "project", "project_name", "workspace", "connection_id"), fmt.Sprintf("binding-%d", i+1))
-					opsPill(c, pal, lbl, pal.BlueSoft, pal.Blue)
+					opsPill(pal, lbl, pal.BlueSoft, pal.Blue)
 				}
 			})
 		}
 	})
 
 	// SQL Editor & Execution Controls
-	opsCardCompact(c, pal, "dbx-editor-card", compact, func() {
-		opsSectionHeaderCompact(c, pal, "file-code", "SQL 查询执行器", "支持多语句查询、结果行数限制与运行中取消", compact, func() {
+	opsCardCompact(pal, "dbx-editor-card", compact, func() {
+		opsSectionHeaderCompact(pal, "file-code", "SQL 查询执行器", "支持多语句查询、结果行数限制与运行中取消", compact, func() {
 			if activeConn != nil && activeConn.IsProd {
-				opsPill(c, pal, "生产库保护", pal.RedSoft, pal.Red)
+				opsPill(pal, "生产库保护", pal.RedSoft, pal.Red)
 			}
 		})
 
@@ -378,106 +413,109 @@ func (p *Page) renderDBX(c *ui.Context, pal theme.Palette, svc ui.Services) {
 		if compact {
 			minSQLH, maxSQLH = 74, 150
 		}
-		ui.TextAreaBase(c.Key("dbx-sql-input"), &p.dbx.sqlBuf).
-			WidthPercent(100).
-			MinHeight(minSQLH).
-			MaxHeight(maxSQLH).
-			Padding(8, 10).
-			Font("monospace").
-			FontSize(12).
-			LineHeight(1.48).
-			TextColor(pal.Ink).
-			Placeholder("输入 SQL 查询语句，例如 SELECT * FROM users LIMIT 20;").
-			PlaceholderColor(pal.Subtle).
-			Background(pal.CodeBg).
-			Border(1, pal.CodeBorder).
-			Radius(8)
+		opsTextArea(
+			pal, "dbx-sql-input", &p.dbx.sqlBuf,
+			"输入 SQL 查询语句，例如 SELECT * FROM users LIMIT 20;",
+			s.Width(s.Percent(100)), s.MinHeight(minSQLH), s.MaxHeight(maxSQLH), s.Padding(8, 10), s.Font("monospace"), s.FontSize(12), s.LineHeight(1.48), s.TextColor(pal.Ink), s.PlaceholderColor(pal.Subtle), s.Background(pal.CodeBg), s.BorderWidth(1), s.BorderColor(pal.CodeBorder), s.Radius(8),
+		)
 
-		ui.Row(c).WidthPercent(100).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "最大行数:").FontSize(11.5).TextColor(pal.Muted)
+		ui.Row().Style(s.Width(s.Percent(100)), s.Wrap(true), s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Text("最大行数:").Style(s.FontSize(11.5), s.TextColor(pal.Muted))
 			for _, lim := range []int{50, 100, 500} {
 				lim := lim
-				chip := opsChipButton(c, pal, fmt.Sprintf("dbx-lim-%d", lim), fmt.Sprintf("%d", lim), p.dbx.maxRows == lim)
-				if chip.Clicked() {
+				chip := opsChipButton(pal, fmt.Sprintf("dbx-lim-%d", lim), fmt.Sprintf("%d", lim), maxRowsVal == lim)
+				chip.OnClick(func() {
+					p.mu.Lock()
 					p.dbx.maxRows = lim
-				}
+					p.mu.Unlock()
+					p.bump()
+				})
 			}
 			if activeConn != nil && activeConn.IsProd {
-				cfm := opsChipButton(c, pal, "dbx-confirm-prod", "确认写操作", p.dbx.confirmed)
-				if cfm.Clicked() {
+				cfm := opsChipButton(pal, "dbx-confirm-prod", "确认写操作", confirmed)
+				cfm.OnClick(func() {
+					p.mu.Lock()
 					p.dbx.confirmed = !p.dbx.confirmed
-				}
+					if p.dbx.confirmed {
+						p.dbx.lastConfirmedSQL = p.dbx.sqlBuf
+					} else {
+						p.dbx.lastConfirmedSQL = ""
+					}
+					p.mu.Unlock()
+					p.bump()
+				})
 			}
 			if !compact {
-				ui.Box(c).Grow(1)
+				ui.Box().Style(s.Grow(1))
 			}
-			execBtn := opsButton(c, pal, "dbx-exec-btn", "rocket", "执行 SQL", true, executing || selConnID == "")
-			if execBtn.Clicked() {
+			execBtn := opsButton(pal, "dbx-exec-btn", "rocket", "执行 SQL", true, executing || selConnID == "")
+			execBtn.OnClick(func() {
+				p.mu.RLock()
+				curSQL := strings.TrimSpace(p.dbx.sqlBuf)
+				curConfirmed := p.dbx.confirmed && p.dbx.sqlBuf == p.dbx.lastConfirmedSQL
+				curMaxRows := p.dbx.maxRows
+				p.mu.RUnlock()
 				p.execDBXQuery(api.DBXQueryRequest{
 					ConnectionID: selConnID,
 					Database:     selDB,
 					Schema:       selSch,
-					SQL:          strings.TrimSpace(p.dbx.sqlBuf),
-					Confirmed:    p.dbx.confirmed,
-					MaxRows:      p.dbx.maxRows,
+					SQL:          curSQL,
+					Confirmed:    curConfirmed,
+					MaxRows:      curMaxRows,
 					TimeoutSecs:  30,
-				}, svc)
-			}
-			cancelBtn := opsDangerButton(c, pal, "dbx-cancel-btn", "stop", "取消查询", lastQueryID == "")
-			if cancelBtn.Clicked() && lastQueryID != "" {
-				p.cancelDBXQuery(lastQueryID, svc)
-			}
+				})
+			})
+			cancelBtn := opsDangerButton(pal, "dbx-cancel-btn", "stop", "取消查询", lastQueryID == "")
+			cancelBtn.OnClick(func() {
+				if lastQueryID != "" {
+					p.cancelDBXQuery(lastQueryID)
+				}
+			})
 		})
 	})
 
 	// Query Result Table Card
-	opsCardCompact(c, pal, "dbx-result-card", compact, func() {
+	opsCardCompact(pal, "dbx-result-card", compact, func() {
 		sub := "执行 SQL 后在此渲染结果集表格"
 		if res != nil {
 			sub = fmt.Sprintf("耗时 %dms · %d 个结果集", res.TotalElapsedMs, len(res.Results))
 		}
-		opsSectionHeaderCompact(c, pal, "tasks", "查询结果集", sub, compact, func() {
+		opsSectionHeaderCompact(pal, "tasks", "查询结果集", sub, compact, func() {
 			if res != nil {
-				opsStatusBadge(c, pal, condString(res.OK, "ok", "failed"))
+				opsStatusBadge(pal, condString(res.OK, "ok", "failed"))
 				if res.Truncated {
-					opsPill(c, pal, "结果已截断", pal.AmberSoft, pal.Amber)
+					opsPill(pal, "结果已截断", pal.AmberSoft, pal.Amber)
 				}
 			}
 		})
 
 		if res == nil || len(res.Results) == 0 {
-			opsEmptyState(c, pal, "layers", "暂无查询结果", "选择数据库连接并点击「执行 SQL」查看结果表格")
+			opsEmptyState(pal, "layers", "暂无查询结果", "选择数据库连接并点击「执行 SQL」查看结果表格")
 			return
 		}
 
-		ui.Column(c).WidthPercent(100).Gap(10).Children(func() {
+		ui.Column().Style(s.Width(s.Percent(100)), s.Gap(10)).Children(func() {
 			for si, stmt := range res.Results {
 				stmt := stmt
-				ui.Column(c).
+				ui.Column().
 					Key(fmt.Sprintf("dbx-stmt-%d", si)).
-					WidthPercent(100).
-					MinWidth(0).
-					Radius(8).
-					Background(pal.CardActive).
-					Border(1, pal.Border).
-					Padding(9, 10).
-					Gap(8).
+					Style(s.Width(s.Percent(100)), s.MinWidth(0), s.Radius(8), s.Background(pal.CardActive), s.BorderWidth(1), s.BorderColor(pal.Border), s.Padding(9, 10), s.Gap(8)).
 					Children(func() {
-						ui.Row(c).WidthPercent(100).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-							opsPill(c, pal, fmt.Sprintf("结果 #%d", si+1), pal.BlueSoft, pal.Blue)
-							opsPill(c, pal, fmt.Sprintf("%d 行 · %dms", stmt.RowCount, stmt.ElapsedMs), pal.WellBg, pal.Muted)
+						ui.Row().Style(s.Width(s.Percent(100)), s.Wrap(true), s.Gap(6), s.Align(s.Center)).Children(func() {
+							opsPill(pal, fmt.Sprintf("结果 #%d", si+1), pal.BlueSoft, pal.Blue)
+							opsPill(pal, fmt.Sprintf("%d 行 · %dms", stmt.RowCount, stmt.ElapsedMs), pal.WellBg, pal.Muted)
 							if stmt.AffectedRows != nil {
-								opsPill(c, pal, fmt.Sprintf("影响 %d 行", *stmt.AffectedRows), pal.EmeraldSoft, pal.Emerald)
+								opsPill(pal, fmt.Sprintf("影响 %d 行", *stmt.AffectedRows), pal.EmeraldSoft, pal.Emerald)
 							}
 							if stmt.Message != "" {
-								ui.Text(c, stmt.Message).FontSize(11.5).TextColor(pal.Muted).Wrap()
+								ui.Text(stmt.Message).Style(s.FontSize(11.5), s.TextColor(pal.Muted))
 							}
 						})
 						if stmt.Error != "" {
-							ui.Text(c, stmt.Error).Font("monospace").FontSize(11.5).TextColor(pal.Red).Wrap()
+							ui.Text(stmt.Error).Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(pal.Red))
 						}
 						if len(stmt.Columns) > 0 {
-							renderDBXTable(c, pal, si, stmt.Columns, stmt.Rows, compact)
+							renderDBXTable(pal, si, stmt.Columns, stmt.Rows, compact)
 						}
 					})
 			}
@@ -485,7 +523,7 @@ func (p *Page) renderDBX(c *ui.Context, pal theme.Palette, svc ui.Services) {
 	})
 }
 
-func renderDBXTable(c *ui.Context, pal theme.Palette, stmtIdx int, cols []api.DBXColumnMeta, rows [][]any, compact bool) {
+func renderDBXTable(pal theme.Palette, stmtIdx int, cols []api.DBXColumnMeta, rows [][]any, compact bool) {
 	maxCols := len(cols)
 	if maxCols > 10 {
 		maxCols = 10
@@ -498,34 +536,26 @@ func renderDBXTable(c *ui.Context, pal theme.Palette, stmtIdx int, cols []api.DB
 	// In narrow Sidecar panels with wide schemas (>4 columns), render compact stacked
 	// record cards so every column remains legible with zero horizontal clipping.
 	if compact && maxCols > 4 {
-		ui.Column(c).
+		ui.Column().
 			Key(fmt.Sprintf("dbx-cards-%d", stmtIdx)).
-			WidthPercent(100).
-			MinWidth(0).
-			Gap(6).
+			Style(s.Width(s.Percent(100)), s.MinWidth(0), s.Gap(6)).
 			Children(func() {
 				for ri := 0; ri < maxRows; ri++ {
 					row := rows[ri]
-					ui.Column(c).
+					ui.Column().
 						Key(fmt.Sprintf("dbx-rc-%d-%d", stmtIdx, ri)).
-						WidthPercent(100).
-						MinWidth(0).
-						Radius(7).
-						Background(condColor(ri%2 == 0, pal.CardBg, pal.CardActive)).
-						Border(1, pal.Border).
-						Padding(7, 9).
-						Gap(4).
+						Style(s.Width(s.Percent(100)), s.MinWidth(0), s.Radius(7), s.Background(condColor(ri%2 == 0, pal.CardBg, pal.CardActive)), s.BorderWidth(1), s.BorderColor(pal.Border), s.Padding(7, 9), s.Gap(4)).
 						Children(func() {
-							ui.Row(c).WidthPercent(100).Wrap().Gap(6).Children(func() {
+							ui.Row().Style(s.Width(s.Percent(100)), s.Wrap(true), s.Gap(6)).Children(func() {
 								for ci := 0; ci < maxCols; ci++ {
 									col := cols[ci]
 									val := "NULL"
 									if ci < len(row) && row[ci] != nil {
 										val = formatScalar(row[ci])
 									}
-									ui.Row(c).Radius(5).Background(pal.WellBg).Padding(3, 6).Gap(4).Children(func() {
-										ui.Text(c, col.Name+":").Font("monospace").FontSize(10.5).Bold().TextColor(pal.Muted)
-										ui.Text(c, val).Font("monospace").FontSize(10.5).TextColor(condColor(val == "NULL", pal.Subtle, pal.Ink))
+									ui.Row().Style(s.Radius(5), s.Background(pal.WellBg), s.Padding(3, 6), s.Gap(4)).Children(func() {
+										ui.Text(col.Name+":").Style(s.Font("monospace"), s.FontSize(10.5), s.FontWeight(s.Bold), s.TextColor(pal.Muted))
+										ui.Text(val).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(condColor(val == "NULL", pal.Subtle, pal.Ink)))
 									})
 								}
 							})
@@ -544,21 +574,13 @@ func renderDBXTable(c *ui.Context, pal theme.Palette, stmtIdx int, cols []api.DB
 		gap = 6
 	}
 
-	ui.Column(c).
+	ui.Column().
 		Key(fmt.Sprintf("dbx-tbl-%d", stmtIdx)).
-		WidthPercent(100).
-		MinWidth(0).
-		Radius(7).
-		Border(1, pal.Border).
-		Clip().
+		Style(s.Width(s.Percent(100)), s.MinWidth(0), s.Radius(7), s.BorderWidth(1), s.BorderColor(pal.Border), s.Overflow(s.Clip)).
 		Children(func() {
 			// Header row
-			ui.Row(c).
-				WidthPercent(100).
-				MinWidth(0).
-				Background(pal.WellBg).
-				Padding(6, padH).
-				Gap(gap).
+			ui.Row().
+				Style(s.Width(s.Percent(100)), s.MinWidth(0), s.Background(pal.WellBg), s.Padding(6, padH), s.Gap(gap)).
 				Children(func() {
 					for ci := 0; ci < maxCols; ci++ {
 						col := cols[ci]
@@ -566,43 +588,24 @@ func renderDBXTable(c *ui.Context, pal theme.Palette, stmtIdx int, cols []api.DB
 						if !compact && col.DataType != "" {
 							hdr += " (" + col.DataType + ")"
 						}
-						ui.Text(c, hdr).
-							Font("monospace").
-							FontSize(11).
-							Bold().
-							TextColor(pal.Ink).
-							Grow(1).
-							MinWidth(colMinW).
-							SingleLine().
-							Ellipsis("…")
+						ui.Text(hdr).
+							Style(s.Font("monospace"), s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(pal.Ink), s.Grow(1), s.MinWidth(colMinW), s.SingleLine(true), s.Ellipsis("…"))
 					}
 				})
 			// Data rows
 			for ri := 0; ri < maxRows; ri++ {
 				row := rows[ri]
-				ui.Row(c).
+				ui.Row().
 					Key(fmt.Sprintf("dbx-r-%d-%d", stmtIdx, ri)).
-					WidthPercent(100).
-					MinWidth(0).
-					Background(condColor(ri%2 == 0, pal.CardBg, pal.CardActive)).
-					BorderWidth(1, 0, 0, 0).
-					BorderColor(pal.Border).
-					Padding(5, padH).
-					Gap(gap).
+					Style(s.Width(s.Percent(100)), s.MinWidth(0), s.Background(condColor(ri%2 == 0, pal.CardBg, pal.CardActive)), s.BorderColor(pal.Border), s.Padding(5, padH), s.Gap(gap), s.BorderWidth(1, 0, 0, 0)).
 					Children(func() {
 						for ci := 0; ci < maxCols; ci++ {
 							val := "NULL"
 							if ci < len(row) && row[ci] != nil {
 								val = formatScalar(row[ci])
 							}
-							ui.Text(c, val).
-								Font("monospace").
-								FontSize(11).
-								TextColor(condColor(val == "NULL", pal.Subtle, pal.Ink)).
-								Grow(1).
-								MinWidth(colMinW).
-								SingleLine().
-								Ellipsis("…")
+							ui.Text(val).
+								Style(s.Font("monospace"), s.FontSize(11), s.TextColor(condColor(val == "NULL", pal.Subtle, pal.Ink)), s.Grow(1), s.MinWidth(colMinW), s.SingleLine(true), s.Ellipsis("…"))
 						}
 					})
 			}

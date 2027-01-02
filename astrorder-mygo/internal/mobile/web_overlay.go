@@ -4,12 +4,11 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/bridge"
 	"astrorder.dev/mygo/internal/state"
-	"astrorder.dev/mygo/internal/theme"
 )
 
 // syncWebHostAuth keeps the on-demand WKWebView / WebHost synchronized with the
@@ -21,9 +20,11 @@ func (m *MobileApp) syncWebHostAuth(baseURL, token string) {
 	m.webHost.SetAuthCookie(strings.TrimSpace(baseURL), strings.TrimSpace(token))
 }
 
-// resolveMobileWebURL appends embed=1, theme=light|dark, optional realm, and active
-// bearer token to a relative Astrorder route (e.g. "/noosphere/voice?fullscreen=1",
+// resolveMobileWebURL appends embed=1, view=mobile, and theme=light|dark to a
+// relative or same-origin Astrorder route (e.g. "/noosphere/voice?fullscreen=1",
 // "/digest", "/im-bridge") against the active LAN/WAN server endpoint.
+// Security (P1-14): Never appends ?token= to any URL (same-origin WKWebView uses
+// SetAuthCookie; third-party or non-http(s) scheme URLs are never rewritten).
 func (m *MobileApp) resolveMobileWebURL(relPath string, dark bool, extraParams map[string]string) string {
 	raw := strings.TrimSpace(relPath)
 	if raw == "" {
@@ -33,11 +34,43 @@ func (m *MobileApp) resolveMobileWebURL(relPath string, dark bool, extraParams m
 	if err != nil {
 		return raw
 	}
+
+	var base string
+	if cl := m.Client(); cl != nil {
+		base, _ = cl.Endpoint()
+	}
+	if strings.TrimSpace(base) == "" {
+		m.mu.RLock()
+		base = firstNonEmpty(m.cfg.ActiveURL, m.cfg.LANURL, m.cfg.WANURL)
+		m.mu.RUnlock()
+	}
+	base = strings.TrimRight(strings.TrimSpace(base), "/")
+
+	if parsed.Scheme != "" {
+		scheme := strings.ToLower(parsed.Scheme)
+		if scheme != "http" && scheme != "https" {
+			// Non-HTTP(S) scheme (e.g. mailto:, tel:, astrorder:, file:): return unmodified.
+			return raw
+		}
+		if !mobileURLMatchesOrigin(parsed, base) {
+			// Third-party origin: never inject embed/view/theme/token parameters.
+			return raw
+		}
+	}
+
 	q := parsed.Query()
-	isRawFile := strings.HasPrefix(strings.ToLower(parsed.Path), "/api/v1/files/raw")
+	// Strip any accidentally passed plaintext token from query parameters.
+	q.Del("token")
+
+	lowerPath := strings.ToLower(parsed.Path)
+	isRawFile := strings.HasPrefix(lowerPath, "/api/v1/files/raw") ||
+		strings.HasPrefix(lowerPath, "/api/v1/attachments/")
 	if !isRawFile {
 		if q.Get("embed") == "" {
 			q.Set("embed", "1")
+		}
+		if q.Get("view") == "" {
+			q.Set("view", "mobile")
 		}
 		if dark {
 			q.Set("theme", "dark")
@@ -46,27 +79,14 @@ func (m *MobileApp) resolveMobileWebURL(relPath string, dark bool, extraParams m
 		}
 	}
 	for k, v := range extraParams {
+		if strings.EqualFold(strings.TrimSpace(k), "token") {
+			continue
+		}
 		if strings.TrimSpace(v) != "" {
 			q.Set(k, strings.TrimSpace(v))
 		}
 	}
 
-	var base, tok string
-	if cl := m.Client(); cl != nil {
-		base, tok = cl.Endpoint()
-	}
-	if strings.TrimSpace(base) == "" {
-		m.mu.RLock()
-		base = firstNonEmpty(m.cfg.ActiveURL, m.cfg.LANURL, m.cfg.WANURL)
-		if tok == "" {
-			tok = m.cfg.Token
-		}
-		m.mu.RUnlock()
-	}
-	base = strings.TrimRight(strings.TrimSpace(base), "/")
-	if tok = strings.TrimSpace(tok); tok != "" {
-		q.Set("token", tok)
-	}
 	parsed.RawQuery = q.Encode()
 	if parsed.Scheme != "" {
 		return parsed.String()
@@ -79,6 +99,31 @@ func (m *MobileApp) resolveMobileWebURL(relPath string, dark bool, extraParams m
 		pathPart = "/" + pathPart
 	}
 	return base + pathPart
+}
+
+func mobileURLMatchesOrigin(u *url.URL, base string) bool {
+	if u == nil || strings.TrimSpace(base) == "" {
+		return false
+	}
+	bu, err := url.Parse(strings.TrimSpace(base))
+	if err != nil || bu.Scheme == "" || bu.Host == "" {
+		return false
+	}
+	return strings.EqualFold(u.Scheme, bu.Scheme) && strings.EqualFold(u.Host, bu.Host)
+}
+
+func stripURLTokenParam(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return raw
+	}
+	q := u.Query()
+	if !q.Has("token") {
+		return raw
+	}
+	q.Del("token")
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 // openNoosphereAvatar opens the full-screen 3D holographic Noosphere Voice Avatar
@@ -112,7 +157,11 @@ func (m *MobileApp) openMobileWebPage(id, title, relPath string, fullscreen bool
 func (m *MobileApp) openMobileWebPageWithParams(id, title, relPath string, fullscreen bool, extraParams map[string]string) {
 	m.closeAllMenusAndSheets()
 	m.drawerOpen = false
-	m.edgeDragOffset = ui.Point{}
+	m.postUI(func() {
+		if m.edgeDragOffsetSig != nil {
+			m.edgeDragOffsetSig.Set(ui.Point{})
+		}
+	})
 
 	dark := false
 	if m.store != nil {
@@ -137,7 +186,7 @@ func (m *MobileApp) openMobileWebPageWithParams(id, title, relPath string, fulls
 	m.webOverlayRev++
 	m.mu.Unlock()
 	m.triggerHaptic()
-	m.Invalidate()
+	m.notifyUI()
 }
 
 // CloseWebOverlay dismisses the active on-demand WebView overlay (Avatar or plugin page)
@@ -161,7 +210,7 @@ func (m *MobileApp) CloseWebOverlay() {
 	if m.webHost != nil {
 		m.webHost.Release()
 	}
-	m.Invalidate()
+	m.notifyUI()
 }
 
 // WebOverlayOpen reports whether an on-demand WebView page or fullscreen Avatar is open.
@@ -188,166 +237,141 @@ func (m *MobileApp) WebOverlayURL() string {
 	return u
 }
 
-func (m *MobileApp) renderWebOverlayView(c *ui.Context, p theme.Palette, snap *mobileSnap) {
-	m.mu.RLock()
-	fullscreen := m.webOverlayFullscreen
-	overlayID := m.webOverlayID
-	title := m.webOverlayTitle
-	relPath := m.webOverlayRelPath
-	extra := m.webOverlayExtra
-	m.mu.RUnlock()
+func (m *MobileApp) renderWebOverlayView() {
+	ui.Dynamic(func() {
+		m.uiRev.Track()
+		p := m.currentPalette()
 
-	// Re-resolve URL dynamically if dark/light theme changed while open.
-	targetURL := m.resolveMobileWebURL(relPath, snap.Dark, extra)
-	if m.webHost != nil {
-		sub := "按需加载原版星序页面，返回对话后立即释放内存。"
-		if fullscreen {
-			sub = "全息识海语音化身（支持语音唤醒、领域切换与收起返回）。"
+		m.mu.RLock()
+		fullscreen := m.webOverlayFullscreen
+		overlayID := m.webOverlayID
+		title := m.webOverlayTitle
+		relPath := m.webOverlayRelPath
+		extra := m.webOverlayExtra
+		m.mu.RUnlock()
+
+		// Re-resolve URL dynamically if dark/light theme changed while open.
+		targetURL := m.resolveMobileWebURL(relPath, p.Dark, extra)
+		if m.webHost != nil {
+			sub := "按需加载原版星序页面，返回对话后立即释放内存。"
+			if fullscreen {
+				sub = "全息识海语音化身（支持语音唤醒、领域切换与收起返回）。"
+			}
+			m.webHost.SetFallbackMeta(mobNonEmpty(title, "星序视图"), sub, "")
 		}
-		m.webHost.SetFallbackMeta(mobNonEmpty(title, "星序视图"), sub, "")
-	}
 
-	if fullscreen {
-		// Fullscreen Noosphere Avatar: cosmic dark top safe-area fill so Dynamic Island blends
-		// cleanly, while mounting WKWebView below SafeTop so Avatar's built-in "收起化身" bar
-		// is 100% visible and tappable on every iPhone.
-		cosmicBg := ui.Hex("#070911")
-		bgCSS := "#070911"
-		ui.Column(c.Key("mobile-web-avatar-fullscreen")).
-			Fill().
-			Background(cosmicBg).
+		if fullscreen {
+			// Fullscreen Noosphere Avatar: MyGo's window root already applies SafeArea()
+			// insets, so do NOT add duplicate SafeTop spacers here (P1-15).
+			cosmicBg := s.Hex("#070911")
+			bgCSS := "#070911"
+			ui.Column().Key("mobile-web-avatar-fullscreen").
+				Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(cosmicBg)).
+				Children(func() {
+					ui.Box().Key("mobile-web-avatar-host").
+						Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).
+						Children(func() {
+							if m.webHost != nil {
+								m.webHost.Render(targetURL, bgCSS)
+							}
+							// Subtle top-left close escape hatch when running headless/fallback (in live
+							// WKWebView the Avatar's own "× 收起化身" calls window.__astrorderCloseAvatar).
+							if m.webHost == nil || !m.webHost.Active() {
+								closePill := ui.Row().Key("mob-avatar-fallback-close").
+									Style(s.Position(s.Absolute), s.Top(12), s.Left(12), s.Height(40), s.Padding(0, 14), s.Gap(5), s.Radius(99), s.Background(s.RGBA(255, 255, 255, 0.12)), s.BorderWidth(1), s.BorderColor(s.RGBA(255, 255, 255, 0.22)), s.Align(s.Center), s.Cursor(s.CursorPointer)).
+									Label("收起化身")
+								closePill.Children(func() {
+									mobSVGIcon("x", 14, s.Hex("#FFFFFF"))
+									ui.Text("收起化身").Style(s.FontSize(12.5), s.FontWeight(650), s.TextColor(s.Hex("#FFFFFF")), s.SingleLine(true))
+								})
+								closePill.OnClick(func() {
+									m.triggerHaptic()
+									m.CloseWebOverlay()
+								})
+							}
+						})
+				})
+			return
+		}
+
+		// Standard on-demand WebView page (复盘 / Bot 工作室 / 成长雷达 / 备份同步 / 通道 / 哨兵 / 算力 / 工位 / 媒体文件)
+		// MyGo's window root already insets SafeTop/SafeBottom, so the header uses a clean 44pt bar (P1-15).
+		isVideoMedia := strings.HasPrefix(overlayID, "media-video:")
+		barBg := p.CanvasBg
+		if p.Dark {
+			barBg = p.SidebarBg
+		}
+		bgCSS := bridge.LightDarkBackgroundCSS()
+		if isVideoMedia {
+			bgCSS = "#000000"
+		} else if p.Dark {
+			bgCSS = "#131416"
+		} else {
+			bgCSS = "#F5F4F0"
+		}
+
+		ui.Column().Key("mobile-web-page-root").
+			Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.CanvasBg)).
 			Children(func() {
-				if snap.SafeTop > 0 {
-					ui.Box(c).
-						FillWidth().
-						Height(snap.SafeTop).
-						Margin(-snap.SafeTop, 0, 0, 0).
-						Background(cosmicBg).
-						Shrink(0)
-				}
-				ui.Box(c.Key("mobile-web-avatar-host")).
-					Grow(1).
-					FillWidth().
-					MinHeight(0).
-					Children(func() {
+				bar := ui.Row().Key("mobile-web-page-bar").Style(
+					s.Width(s.Fill),
+					s.Height(46),
+					s.Padding(0, 8),
+					s.Gap(6),
+					s.Align(s.Center),
+					s.Background(barBg),
+					s.BorderColor(p.Border),
+					s.NoShrink(true),
+					s.BorderWidth(0, 0, 1, 0),
+				)
+				bar.Children(func() {
+					backBtn := ui.ButtonBase().Key("mobile-web-back").
+						Style(
+							s.Height(44),
+							s.Padding(0, 8),
+							s.Gap(3),
+							s.Radius(8),
+							s.Align(s.Center),
+							s.Cursor(s.CursorPointer),
+							s.NoShrink(true),
+							s.Hover(s.Background(p.CardHover)),
+							s.Pressed(s.Background(p.CardHover)),
+						).
+						Label("返回")
+					backBtn.Children(func() {
+						mobSVGIcon("chevron-left", 16, p.Orange)
+						ui.Text("返回").Style(s.FontSize(13.5), s.FontWeight(620), s.TextColor(p.Orange), s.SingleLine(true))
+					})
+					backBtn.OnClick(func() {
+						m.triggerHaptic()
+						m.CloseWebOverlay()
+					})
+
+					ui.Text(mobNonEmpty(title, "工作台页面")).
+						Style(s.FontSize(15), s.FontWeight(700), s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
+
+					m.renderCompactTopIconBtn(p, "mobile-web-reload", "", "refresh", "刷新页面", false, 0, func() {
 						if m.webHost != nil {
-							m.webHost.Render(c, targetURL, bgCSS)
+							_ = m.webHost.Reload()
 						}
-						// Subtle top-left close escape hatch when running headless/fallback (in live
-						// WKWebView the Avatar's own "× 收起化身" calls window.__astrorderCloseAvatar).
-						if m.webHost == nil || !m.webHost.Active() {
-							closePill := ui.Row(c.Key("mob-avatar-fallback-close")).
-								Absolute().
-								Top(12).
-								Left(12).
-								Height(34).
-								Padding(0, 12).
-								Gap(5).
-								Radius(99).
-								Background(ui.RGBA(255, 255, 255, 0.12)).
-								Border(1, ui.RGBA(255, 255, 255, 0.22)).
-								AlignItems(ui.Center).
-								Cursor(ui.CursorPointer).
-								Label("收起化身")
-							closePill.Children(func() {
-								mobSVGIcon(c, "x", 14, ui.Hex("#FFFFFF"))
-								ui.Text(c, "收起化身").FontSize(12.5).FontWeight(650).TextColor(ui.Hex("#FFFFFF")).SingleLine()
-							})
-							if closePill.Clicked() {
-								m.triggerHaptic()
-								m.CloseWebOverlay()
+					})
+					m.renderCompactTopIconBtn(p, "mobile-web-external", "", "external-link", "在浏览器中打开", false, 0, func() {
+						if targetURL != "" {
+							safeURL := m.ResolveSafeExternalURL(stripURLTokenParam(targetURL))
+							if safeURL != "" {
+								m.openExternalURL(safeURL)
 							}
 						}
 					})
+				})
+
+				ui.Box().Key("mobile-web-page-host").
+					Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).
+					Children(func() {
+						if m.webHost != nil {
+							m.webHost.Render(targetURL, bgCSS)
+						}
+					})
 			})
-		return
-	}
-
-	// Standard on-demand WebView page (复盘 / Bot 工作室 / 成长雷达 / 备份同步 / 通道 / 哨兵 / 算力 / 工位 / 媒体文件)
-	isVideoMedia := strings.HasPrefix(overlayID, "media-video:")
-	barBg := p.CanvasBg
-	if p.Dark {
-		barBg = p.SidebarBg
-	}
-	bgCSS := bridge.LightDarkBackgroundCSS()
-	if isVideoMedia {
-		bgCSS = "#000000"
-	} else if snap.Dark {
-		bgCSS = "#131416"
-	} else {
-		bgCSS = "#F5F4F0"
-	}
-
-	ui.Column(c.Key("mobile-web-page-root")).
-		Fill().
-		Background(p.CanvasBg).
-		Children(func() {
-			bar := ui.Row(c.Key("mobile-web-page-bar")).
-				FillWidth().
-				Height(44+snap.SafeTop).
-				Padding(snap.SafeTop, 8, 0, 8).
-				Gap(6).
-				AlignItems(ui.Center).
-				Background(barBg).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(p.Border).
-				Shrink(0)
-			if snap.SafeTop > 0 {
-				bar.Margin(-snap.SafeTop, 0, 0, 0)
-			}
-			bar.Children(func() {
-				backBtn := ui.ButtonBase(c.Key("mobile-web-back")).
-					Height(34).
-					Padding(0, 8).
-					Gap(3).
-					Radius(8).
-					AlignItems(ui.Center).
-					Cursor(ui.CursorPointer).
-					Label("返回").
-					Shrink(0)
-				if backBtn.Pressed() || backBtn.Hovered() {
-					backBtn.Background(p.CardHover)
-				}
-				backBtn.Children(func() {
-					mobSVGIcon(c, "chevron-left", 16, p.Orange)
-					ui.Text(c, "返回").FontSize(13.5).FontWeight(620).TextColor(p.Orange).SingleLine()
-				})
-				if backBtn.Clicked() {
-					m.triggerHaptic()
-					m.CloseWebOverlay()
-				}
-
-				ui.Text(c, mobNonEmpty(title, "工作台页面")).
-					FontSize(15).
-					FontWeight(700).
-					TextColor(p.Ink).
-					Grow(1).
-					MinWidth(0).
-					SingleLine().
-					Ellipsis("…")
-
-				m.renderCompactTopIconBtn(c, p, "mobile-web-reload", "", "refresh", "刷新页面", false, 0, func() {
-					if m.webHost != nil {
-						_ = m.webHost.Reload()
-					}
-				})
-				m.renderCompactTopIconBtn(c, p, "mobile-web-external", "", "external-link", "在浏览器中打开", false, 0, func() {
-					if targetURL != "" {
-						go func(u string) {
-							_ = mygo.Shell.OpenExternal(u)
-						}(targetURL)
-					}
-				})
-			})
-
-			ui.Box(c.Key("mobile-web-page-host")).
-				Grow(1).
-				FillWidth().
-				MinHeight(0).
-				Children(func() {
-					if m.webHost != nil {
-						m.webHost.Render(c, targetURL, bgCSS)
-					}
-				})
-		})
+	})
 }

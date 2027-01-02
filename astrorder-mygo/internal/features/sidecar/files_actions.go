@@ -10,13 +10,16 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
+	"astrorder.dev/mygo/internal/bridge"
 	"astrorder.dev/mygo/internal/features/plugins_host"
 	"astrorder.dev/mygo/internal/state"
 	"astrorder.dev/mygo/internal/theme"
@@ -30,39 +33,53 @@ type fileContentMatch struct {
 	Snippet string
 }
 
-func sidecarPopoverMenuOptions(pal theme.Palette) ui.PopoverMenuOptions {
-	shadow := ui.RGBA(18, 19, 24, 0.16)
+func sidecarMenuShadow(pal theme.Palette) style.Color {
 	if pal.Dark {
-		shadow = ui.RGBA(0, 0, 0, 0.52)
+		return style.RGBA(0, 0, 0, 0.52)
 	}
-	return ui.PopoverMenuOptions{
-		Panel: func(panel ui.Element) {
-			panel.Background(pal.CardBg).
-				Border(1, pal.BorderStrong).
-				Radius(10).
-				Padding(4).
-				NoShadow().
-				Shadow(0, 12, 28, -4, shadow)
-		},
-		Item: func(item ui.Element) {
-			item.Padding(6, 10).Radius(6).FontSize(12.5)
-		},
-	}
+	return style.RGBA(18, 19, 24, 0.16)
+}
+
+func applySidecarMenuStyle(m *ui.Menu, pal theme.Palette) {
+	shadow := sidecarMenuShadow(pal)
+	m.Style(
+		style.Background(pal.CardBg),
+		style.BorderWidth(1),
+		style.BorderColor(pal.BorderStrong),
+		style.Radius(10),
+		style.Padding(4),
+		style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 28, Spread: -4, Color: shadow}),
+	)
+	m.ItemStyle(
+		style.Padding(6, 10),
+		style.Radius(6),
+		style.FontSize(12.5),
+	)
 }
 
 func sidecarPopoverMenuButtonOptions(pal theme.Palette) ui.PopoverMenuButtonOptions {
-	opts := sidecarPopoverMenuOptions(pal)
+	shadow := sidecarMenuShadow(pal)
 	return ui.PopoverMenuButtonOptions{
-		At:    ui.AnchorBottomEnd,
-		Self:  ui.AnchorTopEnd,
-		Panel: opts.Panel,
-		Item:  opts.Item,
+		Placement: ui.Placement{Side: ui.SideBottom, Align: style.End},
+		Panel: style.Of(
+			style.Background(pal.CardBg),
+			style.BorderWidth(1),
+			style.BorderColor(pal.BorderStrong),
+			style.Radius(10),
+			style.Padding(4),
+			style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 28, Spread: -4, Color: shadow}),
+		),
+		Item: style.Of(
+			style.Padding(6, 10),
+			style.Radius(6),
+			style.FontSize(12.5),
+		),
 	}
 }
 
 // --- Workspace Header, Breadcrumb & Toolbar (FileTreeViewer.tsx 1:1) ---
 
-func (p *Panel) renderFileExplorerHeader(c *ui.Context, pal theme.Palette, snap panelSnapshot, svc ui.Services) {
+func (p *Panel) renderFileExplorerHeader(pal theme.Palette, snap panelSnapshot) {
 	rootLabel := strings.TrimSpace(snap.projectName)
 	if rootLabel == "" {
 		rootLabel = pathBase(snap.workspace)
@@ -80,28 +97,17 @@ func (p *Panel) renderFileExplorerHeader(c *ui.Context, pal theme.Palette, snap 
 	p.mu.Unlock()
 
 	// Row 1: Workspace breadcrumb bar + File Explorer action toolbar
-	ui.Row(c).
+	ui.Row().
 		Key("sidecar-file-explorer-header").
-		FillWidth().
-		Height(36).
-		Padding(0, 8).
-		Gap(3).
-		AlignItems(ui.Center).
-		Background(pal.SidebarBg).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.Border).
-		Shrink(0).
+		Style(style.Width(style.Fill), style.Height(36), style.Padding(0, 8), style.Gap(3), style.Align(style.Center), style.Background(pal.SidebarBg), style.BorderColor(pal.Border), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
 			// Workspace breadcrumb / root indicator
-			ui.Row(c).
-				Grow(1).
-				MinWidth(0).
-				Gap(5).
-				AlignItems(ui.Center).
+			ui.Row().
+				Style(style.Grow(1), style.MinWidth(0), style.Gap(5), style.Align(style.Center)).
 				Tooltip(rootFull).
 				Children(func() {
 					if svg := theme.Icon("folder-open"); svg != nil {
-						ui.Icon(c, svg).FontSize(13.5).TextColor(pal.Amber).Shrink(0)
+						ui.Icon(svg).Style(style.FontSize(13.5), style.TextColor(pal.Amber), style.NoShrink(true))
 					}
 					crumbText := rootLabel
 					if p.selectedTreePath != "" {
@@ -111,60 +117,52 @@ func (p *Panel) renderFileExplorerHeader(c *ui.Context, pal theme.Palette, snap 
 							}
 						}
 					}
-					ui.Text(c, crumbText).
-						FontSize(12).
-						FontWeight(620).
-						TextColor(pal.Ink).
-						SingleLine().
-						Ellipsis("…").
-						Grow(1).
-						MinWidth(0)
+					ui.Text(crumbText).
+						Style(style.FontSize(12), style.FontWeight(620), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 				})
 
 			if mutating {
-				theme.LiveSpinner(c, pal, 13)
+				theme.LiveSpinner(pal, 13)
 			}
 
 			// 新建文件 (toggles existing inline bar for seamless keyboard & test compatibility)
-			newFileBtn := iconKeycapSized(c, pal, "plus", "新建文件", "在工作区新建文件", p.newFileOpen, 24)
-			if newFileBtn.Clicked() {
-				p.newFileOpen = !p.newFileOpen
-				if !p.newFileOpen {
-					p.newFilePath = ""
-				}
-			}
-
-			// 新建文件夹 (POST /api/v1/files/mkdir)
-			newDirBtn := iconKeycapSized(c, pal, "folder", "新建文件夹", "新建文件夹", false, 24)
-			if newDirBtn.Clicked() {
-				p.openNewFolderModal(snap, p.defaultParentDir(snap))
-			}
-
-			// 上传文件 (POST /api/v1/files/upload via native file picker)
-			uploadBtn := ui.ButtonBase(c).
-				Key("sidecar-file-upload-btn").
-				Size(24, 24).
-				Center().
-				Radius(7).
-				Background(pal.CardBg).
-				Border(1, pal.Border).
-				Cursor(ui.CursorPointer).
-				Label("上传文件").
-				Tooltip("上传文件到当前目录（也支持直接拖入文件）").
-				Shrink(0)
-			upInk := pal.Muted
-			if uploadBtn.Hovered() {
-				uploadBtn.Background(pal.CardHover)
-				upInk = pal.Ink
-			}
-			uploadBtn.Children(func() {
-				if svg := theme.Icon("arrow-down"); svg != nil {
-					ui.Icon(c, svg).FontSize(12).TextColor(upInk).Rotate(180)
+			newFileOpen := p.newFileOpenSig().Peek()
+			newFileBtn := iconKeycapSized(pal, "plus", "新建文件", "在工作区新建文件", newFileOpen, 24)
+			newFileBtn.OnClick(func() {
+				next := !p.newFileOpenSig().Peek()
+				p.newFileOpenSig().Set(next)
+				if !next {
+					p.newFilePathSig().Set("")
 				}
 			})
-			if uploadBtn.Clicked() {
-				p.triggerUploadFilesDialog(snap, p.defaultParentDir(snap), svc)
-			}
+
+			// 新建文件夹 (POST /api/v1/files/mkdir)
+			newDirBtn := iconKeycapSized(pal, "folder", "新建文件夹", "新建文件夹", false, 24)
+			newDirBtn.OnClick(func() {
+				p.openNewFolderModal(snap, p.defaultParentDir(snap))
+			})
+
+			// 上传文件 (POST /api/v1/files/upload via native file picker)
+			uploadBtn := ui.ButtonBase().
+				Key("sidecar-file-upload-btn").
+				Style(
+					style.Width(24), style.Height(24),
+					style.Align(style.Center), style.Justify(style.Center), style.Radius(7),
+					style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border),
+					style.Hover(style.Background(pal.CardHover)),
+					style.Cursor(style.CursorPointer), style.NoShrink(true),
+				).
+				Label("上传文件").
+				Tooltip("上传文件到当前目录（也支持直接拖入文件）")
+
+			uploadBtn.Children(func() {
+				if svg := theme.Icon("arrow-down"); svg != nil {
+					ui.Icon(svg).Style(style.FontSize(12), style.TextColor(pal.Muted), style.Rotate(180))
+				}
+			})
+			uploadBtn.OnClick(func() {
+				p.triggerUploadFilesDialog(snap, p.defaultParentDir(snap))
+			})
 
 			// 展开/折叠全部目录
 			expandLabel := "展开全部"
@@ -175,10 +173,10 @@ func (p *Panel) renderFileExplorerHeader(c *ui.Context, pal theme.Palette, snap 
 				expandTip = "折叠全部目录"
 				expandIcon = "chevron-up"
 			}
-			expandBtn := iconKeycapSized(c, pal, expandIcon, expandLabel, expandTip, p.allDirsExpanded, 24)
-			if expandBtn.Clicked() {
+			expandBtn := iconKeycapSized(pal, expandIcon, expandLabel, expandTip, p.allDirsExpanded, 24)
+			expandBtn.OnClick(func() {
 				p.toggleExpandAllDirs(snap.sidecar.FileTree.Items)
-			}
+			})
 
 			// 显示/隐藏隐藏文件 (dotfiles)
 			hideLabel := "隐藏文件"
@@ -186,42 +184,39 @@ func (p *Panel) renderFileExplorerHeader(c *ui.Context, pal theme.Palette, snap 
 			if p.hideHiddenFiles {
 				hideTip = "当前已隐藏点文件（点击显示隐藏文件）"
 			}
-			hideBtn := iconKeycapSized(c, pal, "eye", hideLabel, hideTip, !p.hideHiddenFiles, 24)
-			if hideBtn.Clicked() {
+			hideBtn := iconKeycapSized(pal, "eye", hideLabel, hideTip, !p.hideHiddenFiles, 24)
+			hideBtn.OnClick(func() {
 				p.hideHiddenFiles = !p.hideHiddenFiles
+				p.localRev().Bump()
 				if p.canFetch() {
-					p.fetchFileTree(snap, svc)
+					p.fetchFileTree(snap)
 				}
-			}
+			})
 
 			// 在系统文件管理器中打开根目录
 			if rootFull != "" {
-				openRootBtn := iconKeycapSized(c, pal, "external-link", "在文件管理器中打开根目录", "在系统文件管理器中打开工作区目录", false, 24)
-				if openRootBtn.Clicked() {
+				openRootBtn := iconKeycapSized(pal, "external-link", "在文件管理器中打开根目录", "在系统文件管理器中打开工作区目录", false, 24)
+				openRootBtn.OnClick(func() {
 					p.openWorkspaceRootInExplorer(snap, rootFull)
-				}
+				})
 			}
 
 			// 刷新文件列表
-			refreshBtn := iconKeycapSized(c, pal, "refresh", "刷新文件列表", "刷新工作区文件树", false, 24)
-			if refreshBtn.Clicked() && p.canFetch() {
-				p.fetchFileTree(snap, svc)
-				p.fetchGitStatusSilent(snap, svc)
-			}
+			refreshBtn := iconKeycapSized(pal, "refresh", "刷新文件列表", "刷新工作区文件树", false, 24)
+			refreshBtn.OnClick(func() {
+				if p.canFetch() {
+					p.fetchFileTree(snap)
+					p.fetchGitStatusSilent(snap)
+				}
+			})
 		})
 }
 
-func (p *Panel) renderFileSearchModeToggle(c *ui.Context, pal theme.Palette) {
+func (p *Panel) renderFileSearchModeToggle(pal theme.Palette) {
 	mode := p.effectiveFileSearchMode()
-	ui.Row(c).
+	ui.Row().
 		Key("sidecar-file-search-mode").
-		Padding(2, 2).
-		Gap(2).
-		Radius(7).
-		Background(pal.WellBg).
-		Border(1, pal.Border).
-		AlignItems(ui.Center).
-		Shrink(0).
+		Style(style.Padding(2, 2), style.Gap(2), style.Radius(7), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center), style.NoShrink(true)).
 		Children(func() {
 			for _, opt := range []struct {
 				val   string
@@ -231,36 +226,39 @@ func (p *Panel) renderFileSearchModeToggle(c *ui.Context, pal theme.Palette) {
 				{"name", "文件名", "按文件名和路径筛选搜索"},
 				{"content", "内容", "按文件内容搜索并跳转到匹配行"},
 			} {
-				active := mode == opt.val
-				btn := ui.ButtonBase(c).
-					Key("sidecar-search-mode-"+opt.val).
-					Height(22).
-					Padding(0, 7).
-					Radius(5).
-					AlignItems(ui.Center).
-					Justify(ui.Center).
-					Cursor(ui.CursorPointer).
-					Label(opt.label).
-					Tooltip(opt.tip).
-					Checked(active).
-					Shrink(0)
+				optVal := opt.val
+				active := mode == optVal
 				col := pal.Muted
 				weight := 500
+				btnAttrs := []style.Attr{
+					style.Height(22), style.Padding(0, 7), style.Radius(5),
+					style.Align(style.Center), style.Justify(style.Center),
+					style.Cursor(style.CursorPointer), style.NoShrink(true),
+				}
 				if active {
-					btn.Background(pal.CardBg).Border(1, pal.BorderStrong)
+					btnAttrs = append(btnAttrs, style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.BorderStrong))
 					col = pal.Ink
 					weight = 620
-				} else if btn.Hovered() {
-					btn.Background(pal.CardHover)
-					col = pal.Ink
+				} else {
+					btnAttrs = append(btnAttrs, style.Hover(style.Background(pal.CardHover)))
 				}
+				btn := ui.ButtonBase().
+					Key("sidecar-search-mode-" + optVal).
+					Style(btnAttrs...).
+					Label(opt.label).
+					Tooltip(opt.tip).
+					Checked(active)
+
 				btn.Children(func() {
-					ui.Text(c, opt.label).FontSize(11).FontWeight(weight).TextColor(col).NoWrap()
+					ui.Text(opt.label).Style(style.FontSize(11), style.FontWeight(style.Weight(weight)), style.TextColor(col), style.NoWrap(true))
 				})
-				if btn.Clicked() && mode != opt.val {
-					p.fileSearchMode = opt.val
-					p.lastFileQuery = "" // force re-run search for new mode
-				}
+				btn.OnClick(func() {
+					if p.effectiveFileSearchMode() != optVal {
+						p.fileSearchMode = optVal
+						p.lastFileQuery = "" // force re-run search for new mode
+						p.localRev().Bump()
+					}
+				})
 			}
 		})
 }
@@ -276,6 +274,7 @@ func (p *Panel) toggleExpandAllDirs(items []api.FileTreeEntry) {
 	if p.allDirsExpanded {
 		p.expandedDirs = make(map[string]bool)
 		p.allDirsExpanded = false
+		p.localRev().Bump()
 		return
 	}
 	var walk func(entries []api.FileTreeEntry)
@@ -291,6 +290,7 @@ func (p *Panel) toggleExpandAllDirs(items []api.FileTreeEntry) {
 	}
 	walk(items)
 	p.allDirsExpanded = true
+	p.localRev().Bump()
 }
 
 func (p *Panel) defaultParentDir(snap panelSnapshot) string {
@@ -366,6 +366,7 @@ func (p *Panel) revealFileInTree(snap panelSnapshot, filePath string) {
 		p.store.Update(func(st *state.State) {
 			st.Sidecar.SelectedFilePath = clean
 		})
+		p.localRev().Notify()
 	}
 	p.OpenTab(state.SidecarFiles)
 }
@@ -448,7 +449,7 @@ func lookupGitStatusBadge(gitMap map[string]string, workspace, entryPath string)
 	return ""
 }
 
-func gitStatusBadgeStyle(status string, pal theme.Palette) (label string, fg, bg ui.Color) {
+func gitStatusBadgeStyle(status string, pal theme.Palette) (label string, fg, bg style.Color) {
 	s := strings.ToUpper(strings.TrimSpace(status))
 	switch {
 	case s == "?" || s == "??":
@@ -464,7 +465,7 @@ func gitStatusBadgeStyle(status string, pal theme.Palette) (label string, fg, bg
 	}
 }
 
-func (p *Panel) fetchGitStatusSilent(snap panelSnapshot, svc ui.Services) {
+func (p *Panel) fetchGitStatusSilent(snap panelSnapshot) {
 	if !p.canFetch() {
 		return
 	}
@@ -481,7 +482,7 @@ func (p *Panel) fetchGitStatusSilent(snap panelSnapshot, svc ui.Services) {
 			}
 			st.Sidecar.GitStatus = status
 		})
-		svc.Invalidate()
+		p.localRev().Notify()
 	}()
 }
 
@@ -492,7 +493,7 @@ func (p *Panel) buildFileEntryMenu(
 	snap panelSnapshot,
 	entry api.FileTreeEntry,
 	expanded bool,
-	svc ui.Services,
+	c *ui.Context,
 ) {
 	fullPath := resolveFullPath(snap.workspace, entry.Path)
 	relPath := displayRelPath(snap.workspace, fullPath)
@@ -505,115 +506,116 @@ func (p *Panel) buildFileEntryMenu(
 		if expanded {
 			toggleLbl = "折叠目录"
 		}
-		if m.Item(toggleLbl).Chosen() {
+		m.Item(toggleLbl).OnClick(func() {
 			nextExpanded := !expanded
 			p.expandedDirs[entry.Path] = nextExpanded
+			p.localRev().Bump()
 			if nextExpanded && entry.Children == nil && p.canFetch() {
-				p.fetchSubdir(snap, entry.Path, svc)
+				p.fetchSubdir(snap, entry.Path)
 			}
-		}
-		if m.Item("在此新建文件").Chosen() {
+		})
+		m.Item("在此新建文件").OnClick(func() {
 			p.openNewFileModal(snap, fullPath)
-		}
-		if m.Item("在此新建文件夹").Chosen() {
+		})
+		m.Item("在此新建文件夹").OnClick(func() {
 			p.openNewFolderModal(snap, fullPath)
-		}
-		if m.Item("上传文件到此目录").Chosen() {
-			p.triggerUploadFilesDialog(snap, fullPath, svc)
-		}
+		})
+		m.Item("上传文件到此目录").OnClick(func() {
+			p.triggerUploadFilesDialog(snap, fullPath)
+		})
 		m.Separator()
-		if m.Item("引用目录到对话").Chosen() {
+		m.Item("引用目录到对话").OnClick(func() {
 			p.quoteFilePathToComposer(snap, fullPath)
-		}
+		})
 		if snap.connectionID == "" || snap.connectionID == "local" {
-			if m.Item("在文件管理器中打开").Chosen() {
+			m.Item("在文件管理器中打开").OnClick(func() {
 				p.openWorkspaceRootInExplorer(snap, fullPath)
-			}
+			})
 		}
 		m.Separator()
-		if m.Item("复制全路径").Chosen() {
-			svc.WriteClipboard(fullPath)
+		m.Item("复制全路径").OnClick(func() {
+			writeClipboard(c, fullPath)
 			p.store.PushToast("全路径已复制到剪贴板", state.ToastSuccess, 2*time.Second)
-		}
-		if m.Item("复制相对路径").Chosen() {
-			svc.WriteClipboard(relPath)
+		})
+		m.Item("复制相对路径").OnClick(func() {
+			writeClipboard(c, relPath)
 			p.store.PushToast("相对路径已复制到剪贴板", state.ToastSuccess, 2*time.Second)
-		}
-		if m.Item("复制文件夹名").Chosen() {
-			svc.WriteClipboard(entry.Name)
+		})
+		m.Item("复制文件夹名").OnClick(func() {
+			writeClipboard(c, entry.Name)
 			p.store.PushToast("已复制名称: "+entry.Name, state.ToastSuccess, 2*time.Second)
-		}
+		})
 		m.Separator()
-		if m.Item("重命名").Chosen() {
+		m.Item("重命名").OnClick(func() {
 			p.openRenameModal(snap, entry)
-		}
-		if m.Item("删除文件夹").Danger().Chosen() {
+		})
+		m.Item("删除文件夹").Danger().OnClick(func() {
 			p.openDeleteModal(snap, entry)
-		}
+		})
 		return
 	}
 
 	// File menu items
-	if m.Item("打开预览").Chosen() {
-		p.selectFile(snap, entry.Path, svc)
-	}
+	m.Item("打开预览").OnClick(func() {
+		p.selectFile(snap, entry.Path)
+	})
 
 	// Contextual "打开方式" submenu for multi-viewer file types
 	if p.hasAlternateViewers(entry.Path) {
 		m.Submenu("打开方式", func(sub *ui.Menu) {
-			p.buildOpenWithSubmenu(sub, snap, entry, svc)
+			p.buildOpenWithSubmenu(sub, snap, entry)
 		})
 	}
 
 	// Direct DBX shortcut for SQL files
 	if isSQLFile(entry.Path) && p.store.IsPluginEnabled("dbx-viewer") {
-		if m.Item("在 DBX 数据库中打开").Chosen() {
-			p.openSQLFileInDBX(snap, entry.Path, svc)
-		}
+		m.Item("在 DBX 数据库中打开").OnClick(func() {
+			p.openSQLFileInDBX(snap, entry.Path)
+		})
 	}
 
 	m.Separator()
-	if m.Item("引用到对话").Chosen() {
+	m.Item("引用到对话").OnClick(func() {
 		p.quoteFilePathToComposer(snap, fullPath)
-	}
-	if m.Item("作为附件添加到对话").Chosen() {
-		p.attachFileToComposer(snap, entry.Path, svc)
-	}
+	})
+	m.Item("作为附件添加到对话").OnClick(func() {
+		p.attachFileToComposer(snap, entry.Path)
+	})
 	m.Separator()
-	if m.Item("用系统默认应用打开").Chosen() {
+	m.Item("用系统默认应用打开").OnClick(func() {
 		p.openFileViaSystemAPI(snap, fullPath, "open")
-	}
+	})
 	if snap.connectionID == "" || snap.connectionID == "local" {
-		if m.Item("在文件管理器中显示").Chosen() {
+		m.Item("在文件管理器中显示").OnClick(func() {
 			p.revealInExplorer(snap, fullPath)
-		}
+		})
 	}
-	if m.Item("复制文件 (剪贴板)").Trailing("Ctrl+C").Chosen() {
-		p.stageCopyFilesToClipboard(snap, []string{fullPath}, svc)
-	}
-	if m.Item("下载 / 另存为").Chosen() {
-		p.downloadWorkspaceFile(snap, entry.Path, svc)
-	}
+	m.Item("复制文件 (剪贴板)").Trailing("Ctrl+C").OnClick(func() {
+		p.stageCopyFilesToClipboard(snap, []string{fullPath}, c)
+	})
+	m.Item("下载 / 另存为").OnClick(func() {
+		p.downloadWorkspaceFile(snap, entry.Path)
+	})
 	m.Separator()
-	if m.Item("复制全路径").Chosen() {
-		svc.WriteClipboard(fullPath)
+	m.Item("复制全路径").OnClick(func() {
+		writeClipboard(c, fullPath)
 		p.store.PushToast("全路径已复制到剪贴板", state.ToastSuccess, 2*time.Second)
-	}
-	if m.Item("复制相对路径").Chosen() {
-		svc.WriteClipboard(relPath)
+	})
+	m.Item("复制相对路径").OnClick(func() {
+		writeClipboard(c, relPath)
 		p.store.PushToast("相对路径已复制到剪贴板", state.ToastSuccess, 2*time.Second)
-	}
-	if m.Item("复制文件名").Chosen() {
-		svc.WriteClipboard(entry.Name)
+	})
+	m.Item("复制文件名").OnClick(func() {
+		writeClipboard(c, entry.Name)
 		p.store.PushToast("已复制文件名: "+entry.Name, state.ToastSuccess, 2*time.Second)
-	}
+	})
 	m.Separator()
-	if m.Item("重命名").Chosen() {
+	m.Item("重命名").OnClick(func() {
 		p.openRenameModal(snap, entry)
-	}
-	if m.Item("删除").Danger().Chosen() {
+	})
+	m.Item("删除").Danger().OnClick(func() {
 		p.openDeleteModal(snap, entry)
-	}
+	})
 }
 
 func (p *Panel) hasAlternateViewers(filePath string) bool {
@@ -629,77 +631,70 @@ func (p *Panel) hasAlternateViewers(filePath string) bool {
 	return false
 }
 
-func (p *Panel) buildOpenWithSubmenu(sub *ui.Menu, snap panelSnapshot, entry api.FileTreeEntry, svc ui.Services) {
+func (p *Panel) buildOpenWithSubmenu(sub *ui.Menu, snap panelSnapshot, entry api.FileTreeEntry) {
 	fullPath := resolveFullPath(snap.workspace, entry.Path)
 	switch {
 	case isMarkdownFile(entry.Path):
-		if sub.Item("Markdown 阅读视图").Chosen() {
-			p.openFileInMode(snap, entry.Path, "preview", svc)
-		}
-		if sub.Item("Markdown 分栏对照编辑").Chosen() {
-			p.openFileInMode(snap, entry.Path, "split", svc)
-		}
-		if sub.Item("源码编辑器").Chosen() {
-			p.openFileInMode(snap, entry.Path, "source", svc)
-		}
+		sub.Item("Markdown 阅读视图").OnClick(func() {
+			p.openFileInMode(snap, entry.Path, "preview")
+		})
+		sub.Item("Markdown 分栏对照编辑").OnClick(func() {
+			p.openFileInMode(snap, entry.Path, "split")
+		})
+		sub.Item("源码编辑器").OnClick(func() {
+			p.openFileInMode(snap, entry.Path, "source")
+		})
 	case isNativeSheetFile(entry.Path):
-		if sub.Item("原生电子表格视图").Chosen() {
+		sub.Item("原生电子表格视图").OnClick(func() {
 			p.setOfficeMode(entry.Path, officeModeSheet)
 			p.store.Update(func(st *state.State) { st.Sidecar.SelectedFilePath = entry.Path })
 			p.OpenTab(state.SidecarPreview)
-		}
-		if sub.Item("Web 图表 / 透视视图").Chosen() {
+		})
+		sub.Item("Web 图表 / 透视视图").OnClick(func() {
 			p.openSheetInWebView(snap, entry.Path)
-		}
-		if sub.Item("源码编辑器").Chosen() {
-			p.openFileAsSourceCode(snap, entry.Path, svc)
-		}
+		})
+		sub.Item("源码编辑器").OnClick(func() {
+			p.openFileAsSourceCode(snap, entry.Path)
+		})
 	case isMermaidFile(entry.Path), isSVGFile(entry.Path):
-		if sub.Item("图表 / 图形预览").Chosen() {
-			p.openRichDiagramPreview(snap, entry.Path, "", svc)
-		}
-		if sub.Item("源码编辑器").Chosen() {
-			p.openFileAsSourceCode(snap, entry.Path, svc)
-		}
+		sub.Item("图表 / 图形预览").OnClick(func() {
+			p.openRichDiagramPreview(snap, entry.Path, "")
+		})
+		sub.Item("源码编辑器").OnClick(func() {
+			p.openFileAsSourceCode(snap, entry.Path)
+		})
 	case isSQLFile(entry.Path):
 		if p.store != nil && p.store.IsPluginEnabled("dbx-viewer") {
-			if sub.Item("DBX 数据库工作台").Chosen() {
-				p.openSQLFileInDBX(snap, entry.Path, svc)
-			}
+			sub.Item("DBX 数据库工作台").OnClick(func() {
+				p.openSQLFileInDBX(snap, entry.Path)
+			})
 		}
-		if sub.Item("代码编辑器").Chosen() {
-			p.openFileAsSourceCode(snap, entry.Path, svc)
-		}
+		sub.Item("代码编辑器").OnClick(func() {
+			p.openFileAsSourceCode(snap, entry.Path)
+		})
 	default:
 		if spec, ok := plugins_host.ViewerSpecForFile(entry.Path, fullPath, snap.sessionID, snap.connectionID); ok {
-			if sub.Item("富媒体预览 ("+plugins_host.KindDisplayLabel(spec.Kind)+")").Chosen() {
+			sub.Item("富媒体预览 (" + plugins_host.KindDisplayLabel(spec.Kind) + ")").OnClick(func() {
 				p.setPreviewSpec(spec)
 				p.store.Update(func(st *state.State) { st.Sidecar.SelectedFilePath = entry.Path })
 				p.OpenTab(state.SidecarPreview)
-			}
+			})
 			if isTextInspectableHeavyKind(spec.Kind) {
-				if sub.Item("源码编辑器").Chosen() {
-					p.openFileAsSourceCode(snap, entry.Path, svc)
-				}
+				sub.Item("源码编辑器").OnClick(func() {
+					p.openFileAsSourceCode(snap, entry.Path)
+				})
 			}
 		}
 	}
 }
 
-func (p *Panel) openFileInMode(snap panelSnapshot, filePath, mode string, svc ui.Services) {
-	if doc := p.fileDocs[filePath]; doc != nil {
-		doc.mdMode = mode
-	} else {
-		p.fileDocs[filePath] = &openFileDoc{
-			path:    filePath,
-			mdMode:  mode,
-			tocOpen: true,
-		}
-	}
-	p.openFileAsSourceCode(snap, filePath, svc)
+func (p *Panel) openFileInMode(snap panelSnapshot, filePath, mode string) {
+	doc := p.ensureFileDoc(filePath)
+	doc.mdMode.Set(mode)
+	p.openFileAsSourceCode(snap, filePath)
 }
 
-func (p *Panel) openFileAsSourceCode(snap panelSnapshot, filePath string, svc ui.Services) {
+func (p *Panel) openFileAsSourceCode(snap panelSnapshot, filePath string) {
 	p.mu.Lock()
 	_, alreadyCached := p.fileContentCache[filePath]
 	if !alreadyCached {
@@ -715,11 +710,11 @@ func (p *Panel) openFileAsSourceCode(snap panelSnapshot, filePath string, svc ui
 	})
 	p.OpenTab(SidecarFileTab(filePath))
 	if p.canFetch() {
-		p.fetchFileContent(snap, filePath, svc)
+		p.fetchFileContent(snap, filePath)
 	}
 }
 
-func (p *Panel) openSQLFileInDBX(snap panelSnapshot, filePath string, svc ui.Services) {
+func (p *Panel) openSQLFileInDBX(snap panelSnapshot, filePath string) {
 	if cached, ok := p.cachedFileContent(filePath); ok && strings.TrimSpace(cached) != "" {
 		p.OpenDBXWithSQL(pathBase(filePath), cached)
 		return
@@ -735,14 +730,14 @@ func (p *Panel) openSQLFileInDBX(snap panelSnapshot, filePath string, svc ui.Ser
 		content, err := p.client.ReadFile(ctx, fullPath, snap.sessionID, snap.connectionID)
 		if err != nil {
 			p.store.PushToast("读取 SQL 文件失败: "+err.Error(), state.ToastError, 3*time.Second)
-			svc.Invalidate()
+			p.localRev().Notify()
 			return
 		}
 		p.mu.Lock()
 		p.fileContentCache[filePath] = content
 		p.mu.Unlock()
 		p.OpenDBXWithSQL(pathBase(filePath), content)
-		svc.Invalidate()
+		p.localRev().Notify()
 	}()
 }
 
@@ -806,7 +801,7 @@ func (p *Panel) quoteSelectionOrFileToComposer(snap panelSnapshot, filePath, sel
 	p.quoteToComposer(snippet, "已引用选中片段到对话输入框")
 }
 
-func (p *Panel) attachFileToComposer(snap panelSnapshot, filePath string, svc ui.Services) {
+func (p *Panel) attachFileToComposer(snap panelSnapshot, filePath string) {
 	if p == nil || p.store == nil {
 		return
 	}
@@ -834,7 +829,7 @@ func (p *Panel) attachFileToComposer(snap panelSnapshot, filePath string, svc ui
 		}
 		p.appendComposerAttachment(att, raw)
 		p.store.PushToast("已添加附件: "+name, state.ToastSuccess, 2200*time.Millisecond)
-		svc.Invalidate()
+		p.localRev().Notify()
 		return
 	}
 
@@ -845,7 +840,7 @@ func (p *Panel) attachFileToComposer(snap panelSnapshot, filePath string, svc ui
 		raw, ct, err := p.client.ReadFileBytes(ctx, fullPath, snap.sessionID, snap.connectionID, 20*1024*1024)
 		if err != nil {
 			p.store.PushToast("读取附件失败: "+err.Error(), state.ToastError, 3200*time.Millisecond)
-			svc.Invalidate()
+			p.localRev().Notify()
 			return
 		}
 		if strings.TrimSpace(ct) != "" {
@@ -854,12 +849,12 @@ func (p *Panel) attachFileToComposer(snap panelSnapshot, filePath string, svc ui
 		att, err := p.client.UploadAttachment(ctx, name, mediaType, raw)
 		if err != nil {
 			p.store.PushToast("上传附件失败: "+err.Error(), state.ToastError, 3200*time.Millisecond)
-			svc.Invalidate()
+			p.localRev().Notify()
 			return
 		}
 		p.appendComposerAttachment(att, raw)
 		p.store.PushToast("已作为附件添加到对话: "+name, state.ToastSuccess, 2500*time.Millisecond)
-		svc.Invalidate()
+		p.localRev().Notify()
 	}()
 }
 
@@ -887,71 +882,110 @@ func (p *Panel) openNewFileModal(snap panelSnapshot, parentDir string) {
 	p.fileModalKind = "new-file"
 	p.fileModalParentDir = parentDir
 	p.fileModalTarget = api.FileTreeEntry{}
-	p.fileModalInput = ""
+	p.fileModalInputSig().Set("")
 	p.fileModalSnap = snap
 	p.fileModalEpoch++
-	p.fileModalOpen = true
+	p.fileModalOpenSig().Set(true)
+	p.localRev().Bump()
 }
 
 func (p *Panel) openNewFolderModal(snap panelSnapshot, parentDir string) {
 	p.fileModalKind = "new-dir"
 	p.fileModalParentDir = parentDir
 	p.fileModalTarget = api.FileTreeEntry{}
-	p.fileModalInput = ""
+	p.fileModalInputSig().Set("")
 	p.fileModalSnap = snap
 	p.fileModalEpoch++
-	p.fileModalOpen = true
+	p.fileModalOpenSig().Set(true)
+	p.localRev().Bump()
 }
 
 func (p *Panel) openRenameModal(snap panelSnapshot, entry api.FileTreeEntry) {
 	p.fileModalKind = "rename"
 	p.fileModalParentDir = pathDir(resolveFullPath(snap.workspace, entry.Path))
 	p.fileModalTarget = entry
-	p.fileModalInput = entry.Name
+	p.fileModalInputSig().Set(entry.Name)
 	p.fileModalSnap = snap
 	p.fileModalEpoch++
-	p.fileModalOpen = true
+	p.fileModalOpenSig().Set(true)
+	p.localRev().Bump()
 }
 
 func (p *Panel) openDeleteModal(snap panelSnapshot, entry api.FileTreeEntry) {
 	p.fileModalKind = "delete"
 	p.fileModalParentDir = ""
 	p.fileModalTarget = entry
-	p.fileModalInput = ""
+	p.fileModalInputSig().Set("")
 	p.fileModalSnap = snap
 	p.fileModalEpoch++
-	p.fileModalOpen = true
+	p.fileModalOpenSig().Set(true)
+	p.localRev().Bump()
 }
 
-func (p *Panel) renderFileModals(c *ui.Context, pal theme.Palette, svc ui.Services) {
-	if !p.fileModalOpen || p.fileModalKind == "" {
-		return
-	}
-	kind := p.fileModalKind
-	snap := p.fileModalSnap
-	ui.DialogBase(c.Key("sidecar-file-modal-"+kind), &p.fileModalOpen, func(backdrop, panel ui.Element) {
-		backdrop.Background(pal.OverlayBackdrop)
-		panel.Width(356).
-			Padding(18).
-			Gap(12).
-			Radius(12).
-			Background(pal.CardBg).
-			Border(1, pal.BorderStrong)
+func (p *Panel) renderFileModals(_ *ui.Context) {
+	// Consume async save-conflict modal triggers on the UI thread (never write signals from goroutines).
+	ui.Watch(func() uint64 {
+		return p.localRev().Sig().Get()
+	}, func(_, _ uint64) {
+		p.mu.Lock()
+		pending := p.pendingSaveConflict
+		var snap panelSnapshot
+		if pending {
+			p.pendingSaveConflict = false
+			snap = p.saveConflictSnap
+		}
+		p.mu.Unlock()
+		if pending {
+			p.fileModalKind = "save-conflict"
+			p.fileModalSnap = snap
+			p.fileModalEpoch++
+			p.fileModalOpenSig().Set(true)
+			p.localRev().Bump()
+		}
+	})
+
+	ui.DialogBase(p.fileModalOpenSig(), func(backdrop, panel ui.Element) {
+		pal := theme.For(p.store.DarkSig().Peek())
+		kind := p.fileModalKind
+		snap := p.fileModalSnap
+
+		backdrop.Style(style.Background(func() style.Color {
+			return theme.For(p.store.DarkSig().Get()).OverlayBackdrop
+		}))
+		panel.Style(
+			style.Width(356),
+			style.Padding(18),
+			style.Gap(12),
+			style.Radius(12),
+			style.Background(func() style.Color { return theme.For(p.store.DarkSig().Get()).CardBg }),
+			style.BorderWidth(1),
+			style.BorderColor(func() style.Color { return theme.For(p.store.DarkSig().Get()).BorderStrong }),
+		)
 
 		switch kind {
 		case "new-file":
-			p.renderModalNewFileBody(c, pal, snap, svc)
+			p.renderModalNewFileBody(pal, snap)
 		case "new-dir":
-			p.renderModalNewFolderBody(c, pal, snap, svc)
+			p.renderModalNewFolderBody(pal, snap)
 		case "rename":
-			p.renderModalRenameBody(c, pal, snap, svc)
+			p.renderModalRenameBody(pal, snap)
 		case "delete":
-			p.renderModalDeleteBody(c, pal, snap, svc)
+			p.renderModalDeleteBody(pal, snap)
+		case "save-conflict":
+			p.renderModalSaveConflictBody(pal, snap)
+		case "reload-confirm":
+			p.renderModalReloadConfirmBody(pal, snap)
+		case "git-discard":
+			p.renderModalGitDiscardBody(pal, snap)
+		case "wt-create":
+			p.renderModalCreateWorktreeBody(pal, snap)
+		case "wt-remove":
+			p.renderModalRemoveWorktreeBody(pal, snap)
 		}
 	})
 }
 
-func (p *Panel) renderModalParentBadge(c *ui.Context, pal theme.Palette, snap panelSnapshot, parentDir string) {
+func (p *Panel) renderModalParentBadge(pal theme.Palette, snap panelSnapshot, parentDir string) {
 	if strings.TrimSpace(parentDir) == "" {
 		return
 	}
@@ -959,28 +993,22 @@ func (p *Panel) renderModalParentBadge(c *ui.Context, pal theme.Palette, snap pa
 	if rel == "" {
 		rel = parentDir
 	}
-	ui.Row(c).
-		FillWidth().
-		Padding(5, 8).
-		Gap(5).
-		Radius(7).
-		Background(pal.WellBg).
-		Border(1, pal.Border).
-		AlignItems(ui.Center).
+	ui.Row().
+		Style(style.Width(style.Fill), style.Padding(5, 8), style.Gap(5), style.Radius(7), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center)).
 		Children(func() {
 			if svg := theme.Icon("folder"); svg != nil {
-				ui.Icon(c, svg).FontSize(12).TextColor(pal.Amber).Shrink(0)
+				ui.Icon(svg).Style(style.FontSize(12), style.TextColor(pal.Amber), style.NoShrink(true))
 			}
-			ui.Text(c, rel).Font("monospace").FontSize(11).TextColor(pal.Muted).SingleLine().TruncateStart().Grow(1)
+			ui.Text(rel).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true), style.Grow(1)).TruncateStart()
 		})
 }
 
-func (p *Panel) renderModalNewFileBody(c *ui.Context, pal theme.Palette, snap panelSnapshot, svc ui.Services) {
-	ui.Text(c, "新建文件").FontSize(14.5).FontWeight(650).TextColor(pal.Ink)
-	p.renderModalParentBadge(c, pal, snap, p.fileModalParentDir)
+func (p *Panel) renderModalNewFileBody(pal theme.Palette, snap panelSnapshot) {
+	ui.Text("新建文件").Style(style.FontSize(14.5), style.FontWeight(650), style.TextColor(pal.Ink))
+	p.renderModalParentBadge(pal, snap, p.fileModalParentDir)
 
 	submit := func() {
-		raw := strings.TrimSpace(p.fileModalInput)
+		raw := strings.TrimSpace(p.fileModalInputSig().Peek())
 		if raw == "" {
 			p.store.PushToast("请输入文件名称", state.ToastWarning, 2200*time.Millisecond)
 			return
@@ -995,41 +1023,42 @@ func (p *Panel) renderModalNewFileBody(c *ui.Context, pal theme.Palette, snap pa
 			stem := strings.TrimSuffix(raw, path.Ext(raw))
 			initial = "# " + stem + "\n\n"
 		}
-		p.fileModalOpen = false
-		p.fileModalInput = ""
+		p.fileModalOpenSig().Set(false)
+		p.fileModalInputSig().Set("")
 		if p.fileModalParentDir != "" {
 			p.expandedDirs[p.fileModalParentDir] = true
 		}
-		p.createWorkspaceFileWithContent(snap, fullPath, initial, svc)
+		p.createWorkspaceFileWithContent(snap, fullPath, initial)
 	}
 
-	in := ui.TextInput(c.Key(p.fileModalEpoch), &p.fileModalInput).
-		FillWidth().
-		AutoFocus().
+	ui.TextInput(p.fileModalInputSig()).
 		Placeholder("例如：notes.md 或 handler.go").
-		Label("新文件名称")
-	if in.Submitted() {
-		submit()
-	}
-
-	ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-		cancelBtn := modalSecondaryBtn(c, pal, "取消", "取消新建文件")
-		if cancelBtn.Clicked() {
-			p.fileModalOpen = false
-		}
-		okBtn := modalPrimaryBtn(c, pal, "创建并打开", "确认新建文件", false)
-		if okBtn.Clicked() {
+		OnSubmit(func() {
 			submit()
-		}
+		}).
+		Key(p.fileModalEpoch).
+		Style(style.Width(style.Fill)).
+		AutoFocus().
+		Label("新文件名称")
+
+	ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(8)).Children(func() {
+		cancelBtn := modalSecondaryBtn(pal, "取消", "取消新建文件")
+		cancelBtn.OnClick(func() {
+			p.fileModalOpenSig().Set(false)
+		})
+		okBtn := modalPrimaryBtn(pal, "创建并打开", "确认新建文件", false)
+		okBtn.OnClick(func() {
+			submit()
+		})
 	})
 }
 
-func (p *Panel) renderModalNewFolderBody(c *ui.Context, pal theme.Palette, snap panelSnapshot, svc ui.Services) {
-	ui.Text(c, "新建文件夹").FontSize(14.5).FontWeight(650).TextColor(pal.Ink)
-	p.renderModalParentBadge(c, pal, snap, p.fileModalParentDir)
+func (p *Panel) renderModalNewFolderBody(pal theme.Palette, snap panelSnapshot) {
+	ui.Text("新建文件夹").Style(style.FontSize(14.5), style.FontWeight(650), style.TextColor(pal.Ink))
+	p.renderModalParentBadge(pal, snap, p.fileModalParentDir)
 
 	submit := func() {
-		name := strings.TrimSpace(p.fileModalInput)
+		name := strings.TrimSpace(p.fileModalInputSig().Peek())
 		if name == "" {
 			p.store.PushToast("请输入文件夹名称", state.ToastWarning, 2200*time.Millisecond)
 			return
@@ -1039,156 +1068,209 @@ func (p *Panel) renderModalNewFolderBody(c *ui.Context, pal theme.Palette, snap 
 			return
 		}
 		parentDir := p.fileModalParentDir
-		p.fileModalOpen = false
-		p.fileModalInput = ""
+		p.fileModalOpenSig().Set(false)
+		p.fileModalInputSig().Set("")
 		if parentDir != "" {
 			p.expandedDirs[parentDir] = true
 		}
-		p.createWorkspaceDirectory(snap, parentDir, name, svc)
+		p.createWorkspaceDirectory(snap, parentDir, name)
 	}
 
-	in := ui.TextInput(c.Key(p.fileModalEpoch), &p.fileModalInput).
-		FillWidth().
-		AutoFocus().
+	ui.TextInput(p.fileModalInputSig()).
 		Placeholder("例如：docs 或 components").
-		Label("文件夹名称")
-	if in.Submitted() {
-		submit()
-	}
-
-	ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-		cancelBtn := modalSecondaryBtn(c, pal, "取消", "取消新建文件夹")
-		if cancelBtn.Clicked() {
-			p.fileModalOpen = false
-		}
-		okBtn := modalPrimaryBtn(c, pal, "创建文件夹", "确认新建文件夹", false)
-		if okBtn.Clicked() {
+		OnSubmit(func() {
 			submit()
-		}
+		}).
+		Key(p.fileModalEpoch).
+		Style(style.Width(style.Fill)).
+		AutoFocus().
+		Label("文件夹名称")
+
+	ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(8)).Children(func() {
+		cancelBtn := modalSecondaryBtn(pal, "取消", "取消新建文件夹")
+		cancelBtn.OnClick(func() {
+			p.fileModalOpenSig().Set(false)
+		})
+		okBtn := modalPrimaryBtn(pal, "创建文件夹", "确认新建文件夹", false)
+		okBtn.OnClick(func() {
+			submit()
+		})
 	})
 }
 
-func (p *Panel) renderModalRenameBody(c *ui.Context, pal theme.Palette, snap panelSnapshot, svc ui.Services) {
-	ui.Text(c, "重命名").FontSize(14.5).FontWeight(650).TextColor(pal.Ink)
+func (p *Panel) renderModalRenameBody(pal theme.Palette, snap panelSnapshot) {
+	ui.Text("重命名").Style(style.FontSize(14.5), style.FontWeight(650), style.TextColor(pal.Ink))
 	target := p.fileModalTarget
 
 	submit := func() {
-		nextName := strings.TrimSpace(p.fileModalInput)
+		nextName := strings.TrimSpace(p.fileModalInputSig().Peek())
 		if nextName == "" || nextName == target.Name {
-			p.fileModalOpen = false
+			p.fileModalOpenSig().Set(false)
 			return
 		}
 		if strings.ContainsAny(nextName, `/\`) || nextName == "." || nextName == ".." {
 			p.store.PushToast("名称不能包含路径分隔符", state.ToastWarning, 2200*time.Millisecond)
 			return
 		}
-		p.fileModalOpen = false
-		p.renameWorkspaceEntry(snap, target, nextName, svc)
+		p.fileModalOpenSig().Set(false)
+		p.renameWorkspaceEntry(snap, target, nextName)
 	}
 
-	in := ui.TextInput(c.Key(p.fileModalEpoch), &p.fileModalInput).
-		FillWidth().
-		AutoFocus().
+	ui.TextInput(p.fileModalInputSig()).
 		Placeholder("输入新名称").
-		Label("重命名输入")
-	if in.Submitted() {
-		submit()
-	}
-
-	ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-		cancelBtn := modalSecondaryBtn(c, pal, "取消", "取消重命名")
-		if cancelBtn.Clicked() {
-			p.fileModalOpen = false
-		}
-		okBtn := modalPrimaryBtn(c, pal, "确认重命名", "确认重命名", false)
-		if okBtn.Clicked() {
+		OnSubmit(func() {
 			submit()
-		}
+		}).
+		Key(p.fileModalEpoch).
+		Style(style.Width(style.Fill)).
+		AutoFocus().
+		Label("重命名输入")
+
+	ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(8)).Children(func() {
+		cancelBtn := modalSecondaryBtn(pal, "取消", "取消重命名")
+		cancelBtn.OnClick(func() {
+			p.fileModalOpenSig().Set(false)
+		})
+		okBtn := modalPrimaryBtn(pal, "确认重命名", "确认重命名", false)
+		okBtn.OnClick(func() {
+			submit()
+		})
 	})
 }
 
-func (p *Panel) renderModalDeleteBody(c *ui.Context, pal theme.Palette, snap panelSnapshot, svc ui.Services) {
+func (p *Panel) renderModalDeleteBody(pal theme.Palette, snap panelSnapshot) {
 	target := p.fileModalTarget
-	ui.Text(c, "删除确认").FontSize(14.5).FontWeight(650).TextColor(pal.Ink)
+	ui.Text("删除确认").Style(style.FontSize(14.5), style.FontWeight(650), style.TextColor(pal.Ink))
 	kindDesc := "文件"
 	if target.IsDir {
 		kindDesc = "文件夹及其全部内容"
 	}
-	ui.Text(c, fmt.Sprintf("确定要删除%s「%s」吗？此操作无法撤销。", kindDesc, target.Name)).
-		FontSize(12.5).
-		LineHeight(1.5).
-		TextColor(pal.Muted).
-		Wrap()
+	ui.Textf("确定要删除%s「%s」吗？此操作无法撤销。", kindDesc, target.Name).
+		Style(style.FontSize(12.5), style.LineHeight(1.5), style.TextColor(pal.Muted))
 
-	ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-		cancelBtn := modalSecondaryBtn(c, pal, "取消", "取消删除")
-		if cancelBtn.Clicked() {
-			p.fileModalOpen = false
-		}
-		delBtn := modalPrimaryBtn(c, pal, "确认删除", "确认删除", true)
-		if delBtn.Clicked() {
-			p.fileModalOpen = false
-			p.deleteWorkspaceEntry(snap, target, svc)
-		}
+	ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(8)).Children(func() {
+		cancelBtn := modalSecondaryBtn(pal, "取消", "取消删除")
+		cancelBtn.OnClick(func() {
+			p.fileModalOpenSig().Set(false)
+		})
+		delBtn := modalPrimaryBtn(pal, "确认删除", "确认删除", true)
+		delBtn.OnClick(func() {
+			p.fileModalOpenSig().Set(false)
+			p.deleteWorkspaceEntry(snap, target)
+		})
 	})
 }
 
-func modalSecondaryBtn(c *ui.Context, pal theme.Palette, text, label string) ui.Element {
-	btn := ui.ButtonBase(c).
-		Height(30).
-		Padding(0, 12).
-		Radius(7).
-		Background(pal.CardBg).
-		Border(1, pal.Border).
-		AlignItems(ui.Center).
-		Justify(ui.Center).
-		Cursor(ui.CursorPointer).
+func (p *Panel) openSaveConflictModal(snap panelSnapshot, filePath, content string) {
+	p.mu.Lock()
+	p.saveConflictSnap = snap
+	p.saveConflictPath = filePath
+	p.saveConflictContent = content
+	p.pendingSaveConflict = true
+	p.mu.Unlock()
+	p.localRev().Notify()
+}
+
+func (p *Panel) openReloadConfirmModal(snap panelSnapshot, filePath string) {
+	p.reloadConfirmPath = filePath
+	p.fileModalKind = "reload-confirm"
+	p.fileModalSnap = snap
+	p.fileModalEpoch++
+	p.fileModalOpenSig().Set(true)
+	p.localRev().Bump()
+}
+
+func (p *Panel) renderModalSaveConflictBody(pal theme.Palette, snap panelSnapshot) {
+	p.mu.Lock()
+	targetPath := p.saveConflictPath
+	pendingContent := p.saveConflictContent
+	p.mu.Unlock()
+
+	ui.Text("文件保存冲突").Style(style.FontSize(14.5), style.FontWeight(650), style.TextColor(pal.Ink))
+	ui.Textf("「%s」在磁盘上已被外部工具或 Agent 修改。请选择保留本地编辑覆盖磁盘，或放弃本地修改重新加载最新版本。", pathBase(targetPath)).
+		Style(style.FontSize(12), style.LineHeight(1.5), style.TextColor(pal.Muted))
+
+	ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(6), style.Wrap(true)).Children(func() {
+		cancelBtn := modalSecondaryBtn(pal, "取消", "取消冲突处理")
+		cancelBtn.OnClick(func() {
+			p.fileModalOpenSig().Set(false)
+		})
+		reloadBtn := modalSecondaryBtn(pal, "重新加载磁盘版本", "放弃本地未保存编辑并重新加载")
+		reloadBtn.OnClick(func() {
+			p.fileModalOpenSig().Set(false)
+			if doc := p.fileDocs[targetPath]; doc != nil {
+				doc.forceReload = true
+			}
+			p.fetchFileContent(snap, targetPath)
+		})
+		overwriteBtn := modalPrimaryBtn(pal, "强制覆盖保存", "使用当前编辑器内容覆盖磁盘文件", true)
+		overwriteBtn.OnClick(func() {
+			p.fileModalOpenSig().Set(false)
+			p.saveFileContentWithOptions(snap, targetPath, pendingContent, true)
+		})
+	})
+}
+
+func (p *Panel) renderModalReloadConfirmBody(pal theme.Palette, snap panelSnapshot) {
+	targetPath := p.reloadConfirmPath
+	ui.Text("放弃未保存修改？").Style(style.FontSize(14.5), style.FontWeight(650), style.TextColor(pal.Ink))
+	ui.Textf("「%s」存在未保存的编辑内容。重新加载将丢弃当前本地修改并恢复为磁盘版本。", pathBase(targetPath)).
+		Style(style.FontSize(12), style.LineHeight(1.5), style.TextColor(pal.Muted))
+
+	ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(8)).Children(func() {
+		cancelBtn := modalSecondaryBtn(pal, "取消", "取消重新加载")
+		cancelBtn.OnClick(func() {
+			p.fileModalOpenSig().Set(false)
+		})
+		okBtn := modalPrimaryBtn(pal, "丢弃并重新加载", "确认丢弃未保存修改并重新加载", true)
+		okBtn.OnClick(func() {
+			p.fileModalOpenSig().Set(false)
+			if doc := p.fileDocs[targetPath]; doc != nil {
+				doc.forceReload = true
+			}
+			p.fetchFileContent(snap, targetPath)
+		})
+	})
+}
+
+func modalSecondaryBtn(pal theme.Palette, text, label string) ui.Element {
+	btn := ui.ButtonBase().
+		Style(
+			style.Height(30), style.Padding(0, 12), style.Radius(7),
+			style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border),
+			style.Hover(style.Background(pal.CardHover)),
+			style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer),
+		).
 		Label(label)
-	if btn.Hovered() {
-		btn.Background(pal.CardHover)
-	}
 	btn.Children(func() {
-		ui.Text(c, text).FontSize(12).TextColor(pal.Ink).NoWrap()
+		ui.Text(text).Style(style.FontSize(12), style.TextColor(pal.Ink), style.NoWrap(true))
 	})
 	return btn
 }
 
-func modalPrimaryBtn(c *ui.Context, pal theme.Palette, text, label string, danger bool) ui.Element {
+func modalPrimaryBtn(pal theme.Palette, text, label string, danger bool) ui.Element {
 	bg := pal.Orange
 	if danger {
 		bg = pal.Red
 	}
-	btn := ui.ButtonBase(c).
-		Height(30).
-		Padding(0, 14).
-		Radius(7).
-		Background(bg).
-		AlignItems(ui.Center).
-		Justify(ui.Center).
-		Cursor(ui.CursorPointer).
+	btn := ui.ButtonBase().
+		Style(style.Height(30), style.Padding(0, 14), style.Radius(7), style.Background(bg), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).
 		Label(label)
 	btn.Children(func() {
-		ui.Text(c, text).FontSize(12).FontWeight(620).TextColor(ui.Hex("#FFFFFF")).NoWrap()
+		ui.Text(text).Style(style.FontSize(12), style.FontWeight(620), style.TextColor(style.Hex("#FFFFFF")), style.NoWrap(true))
 	})
 	return btn
 }
 
-func (p *Panel) createWorkspaceFileWithContent(snap panelSnapshot, fullPath, initialContent string, svc ui.Services) {
+func (p *Panel) createWorkspaceFileWithContent(snap panelSnapshot, fullPath, initialContent string) {
 	p.codeForceReload = true
 	p.mu.Lock()
 	p.fileContentCache[fullPath] = initialContent
 	p.fileRequested[fullPath] = true
 	p.mu.Unlock()
-	if doc := p.fileDocs[fullPath]; doc != nil {
-		doc.mdMode = "source"
-		doc.forceReload = true
-	} else {
-		p.fileDocs[fullPath] = &openFileDoc{
-			path:    fullPath,
-			mdMode:  "source",
-			tocOpen: true,
-		}
-	}
+	doc := p.ensureFileDoc(fullPath)
+	doc.mdMode.Set("source")
+	doc.forceReload = true
 	p.selectedTreePath = fullPath
 	p.store.Update(func(st *state.State) {
 		st.Sidecar.SelectedFilePath = fullPath
@@ -1201,13 +1283,22 @@ func (p *Panel) createWorkspaceFileWithContent(snap panelSnapshot, fullPath, ini
 		return
 	}
 
+	fullPath = canonicalSidecarFilePath(snap.workspace, fullPath)
 	reqID := p.fileSaveSeq.Add(1)
 	writeFn := p.writeFileFn
 	p.mu.Lock()
+	if p.codeSavingPaths == nil {
+		p.codeSavingPaths = make(map[string]bool)
+	}
+	if p.fileSaveSeqByPath == nil {
+		p.fileSaveSeqByPath = make(map[string]uint64)
+	}
+	p.codeSavingPaths[fullPath] = true
+	p.fileSaveSeqByPath[fullPath] = reqID
 	p.codeSaving = true
 	p.fileMutating = true
 	p.mu.Unlock()
-	svc.Invalidate()
+	p.localRev().Notify()
 
 	go func() {
 		ctx, cancel := fetchCtx()
@@ -1218,13 +1309,18 @@ func (p *Panel) createWorkspaceFileWithContent(snap panelSnapshot, fullPath, ini
 		} else {
 			err = p.client.WriteFile(ctx, fullPath, initialContent, snap.sessionID, snap.connectionID)
 		}
-		if p.fileSaveSeq.Load() != reqID {
-			return
-		}
 		p.mu.Lock()
-		p.codeSaving = false
+		isLatest := p.fileSaveSeqByPath[fullPath] == reqID
+		if isLatest {
+			delete(p.codeSavingPaths, fullPath)
+			p.codeSaving = len(p.codeSavingPaths) > 0
+		}
 		p.fileMutating = false
-		if err == nil {
+		if err == nil && isLatest {
+			if p.pendingSavedDocs == nil {
+				p.pendingSavedDocs = make(map[string]savedDocResult)
+			}
+			p.pendingSavedDocs[fullPath] = savedDocResult{content: initialContent, sha256: sha256HexString(initialContent)}
 			p.codeSavedPath = fullPath
 			p.codeSavedContent = initialContent
 			p.codeHasSavedRes = true
@@ -1232,6 +1328,9 @@ func (p *Panel) createWorkspaceFileWithContent(snap panelSnapshot, fullPath, ini
 			p.loadedChangesFor = ""
 		}
 		p.mu.Unlock()
+		if !isLatest {
+			return
+		}
 		if err != nil {
 			p.store.Update(func(st *state.State) {
 				st.Sidecar.Error = "创建文件失败: " + err.Error()
@@ -1240,14 +1339,14 @@ func (p *Panel) createWorkspaceFileWithContent(snap panelSnapshot, fullPath, ini
 		} else {
 			p.store.PushToast("已新建文件 "+pathBase(fullPath), state.ToastSuccess, 2500*time.Millisecond)
 			if p.canFetch() {
-				p.fetchFileTree(snap, svc)
+				p.fetchFileTree(snap)
 			}
 		}
-		svc.Invalidate()
+		p.localRev().Notify()
 	}()
 }
 
-func (p *Panel) createWorkspaceDirectory(snap panelSnapshot, parentDir, name string, svc ui.Services) {
+func (p *Panel) createWorkspaceDirectory(snap panelSnapshot, parentDir, name string) {
 	if !p.canFetch() {
 		p.store.PushToast("离线模式下无法新建文件夹", state.ToastWarning, 2500*time.Millisecond)
 		return
@@ -1258,7 +1357,7 @@ func (p *Panel) createWorkspaceDirectory(snap panelSnapshot, parentDir, name str
 	p.mu.Lock()
 	p.fileMutating = true
 	p.mu.Unlock()
-	svc.Invalidate()
+	p.localRev().Notify()
 
 	go func() {
 		ctx, cancel := fetchCtx()
@@ -1281,13 +1380,42 @@ func (p *Panel) createWorkspaceDirectory(snap panelSnapshot, parentDir, name str
 				label = pathBase(res.Path)
 			}
 			p.store.PushToast("已新建文件夹: "+label, state.ToastSuccess, 2500*time.Millisecond)
-			p.fetchFileTree(snap, svc)
+			p.fetchFileTree(snap)
 		}
-		svc.Invalidate()
+		p.localRev().Notify()
 	}()
 }
 
-func (p *Panel) renameWorkspaceEntry(snap panelSnapshot, entry api.FileTreeEntry, newName string, svc ui.Services) {
+func matchPathOrDescendant(candidate, base string) (suffix string, matched bool) {
+	normCand := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(candidate), `\`, "/"), "/")
+	normBase := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(base), `\`, "/"), "/")
+	if normCand == "" || normBase == "" {
+		return "", false
+	}
+	if normCand == normBase {
+		return "", true
+	}
+	if strings.HasPrefix(normCand, normBase+"/") {
+		return strings.TrimPrefix(normCand, normBase), true
+	}
+	return "", false
+}
+
+func rewritePathPrefix(candidate, oldBase, newBase string) (string, bool) {
+	suffix, ok := matchPathOrDescendant(candidate, oldBase)
+	if !ok {
+		return candidate, false
+	}
+	if suffix == "" {
+		return newBase, true
+	}
+	if strings.Contains(newBase, `\`) && !strings.HasPrefix(newBase, "/") {
+		return strings.TrimRight(newBase, `\`) + strings.ReplaceAll(suffix, "/", `\`), true
+	}
+	return strings.TrimRight(newBase, "/") + suffix, true
+}
+
+func (p *Panel) renameWorkspaceEntry(snap panelSnapshot, entry api.FileTreeEntry, newName string) {
 	if !p.canFetch() {
 		p.store.PushToast("离线模式下无法重命名", state.ToastWarning, 2500*time.Millisecond)
 		return
@@ -1296,22 +1424,63 @@ func (p *Panel) renameWorkspaceEntry(snap panelSnapshot, entry api.FileTreeEntry
 	p.mu.Lock()
 	p.fileMutating = true
 	p.mu.Unlock()
-	svc.Invalidate()
+	p.localRev().Notify()
 
 	go func() {
 		ctx, cancel := fetchCtx()
 		defer cancel()
 		res, err := p.client.RenameFile(ctx, oldFull, newName, snap.sessionID, snap.connectionID)
+		newPath := res.Path
+		if err == nil && newPath == "" {
+			newPath = joinChildPath(pathDir(oldFull), newName)
+		}
+
 		p.mu.Lock()
 		p.fileMutating = false
 		if err == nil {
 			p.loadedFilesFor = ""
 			p.loadedChangesFor = ""
-			if cached, ok := p.fileContentCache[entry.Path]; ok {
-				delete(p.fileContentCache, entry.Path)
-				if res.Path != "" {
-					p.fileContentCache[res.Path] = cached
+			// Migrate content cache, mtime cache, and open docs for both single files and renamed directories.
+			migrateStrMap := func(m map[string]string) {
+				for k, v := range m {
+					if nextK, ok := rewritePathPrefix(k, oldFull, newPath); ok {
+						delete(m, k)
+						m[nextK] = v
+					} else if nextK, ok := rewritePathPrefix(k, entry.Path, newPath); ok {
+						delete(m, k)
+						m[nextK] = v
+					}
 				}
+			}
+			migrateStrMap(p.fileContentCache)
+			for k, v := range p.fileMtimeCache {
+				if nextK, ok := rewritePathPrefix(k, oldFull, newPath); ok {
+					delete(p.fileMtimeCache, k)
+					p.fileMtimeCache[nextK] = v
+				} else if nextK, ok := rewritePathPrefix(k, entry.Path, newPath); ok {
+					delete(p.fileMtimeCache, k)
+					p.fileMtimeCache[nextK] = v
+				}
+			}
+			for k, doc := range p.fileDocs {
+				if nextK, ok := rewritePathPrefix(k, oldFull, newPath); ok {
+					delete(p.fileDocs, k)
+					if doc != nil {
+						doc.path = nextK
+						p.fileDocs[nextK] = doc
+					}
+				} else if nextK, ok := rewritePathPrefix(k, entry.Path, newPath); ok {
+					delete(p.fileDocs, k)
+					if doc != nil {
+						doc.path = nextK
+						p.fileDocs[nextK] = doc
+					}
+				}
+			}
+			if nextK, ok := rewritePathPrefix(p.codePath, oldFull, newPath); ok {
+				p.codePath = nextK
+			} else if nextK, ok := rewritePathPrefix(p.codePath, entry.Path, newPath); ok {
+				p.codePath = nextK
 			}
 		}
 		p.mu.Unlock()
@@ -1319,37 +1488,42 @@ func (p *Panel) renameWorkspaceEntry(snap panelSnapshot, entry api.FileTreeEntry
 		if err != nil {
 			p.store.PushToast("重命名失败: "+err.Error(), state.ToastError, 3500*time.Millisecond)
 		} else {
-			newPath := res.Path
-			if newPath == "" {
-				newPath = joinChildPath(pathDir(oldFull), newName)
+			rewriteTab := func(t state.SidecarTab) state.SidecarTab {
+				fp, ok := SidecarFilePath(t)
+				if !ok {
+					return t
+				}
+				if nextFP, hit := rewritePathPrefix(fp, oldFull, newPath); hit {
+					return SidecarFileTab(nextFP)
+				}
+				if nextFP, hit := rewritePathPrefix(fp, entry.Path, newPath); hit {
+					return SidecarFileTab(nextFP)
+				}
+				return t
 			}
-			oldTab := SidecarFileTab(entry.Path)
-			newTab := SidecarFileTab(newPath)
 			p.store.Update(func(st *state.State) {
-				if sameNormalizedPath(st.Sidecar.SelectedFilePath, entry.Path) || sameNormalizedPath(st.Sidecar.SelectedFilePath, oldFull) {
-					st.Sidecar.SelectedFilePath = newPath
+				if nextSel, hit := rewritePathPrefix(st.Sidecar.SelectedFilePath, oldFull, newPath); hit {
+					st.Sidecar.SelectedFilePath = nextSel
+				} else if nextSel, hit := rewritePathPrefix(st.Sidecar.SelectedFilePath, entry.Path, newPath); hit {
+					st.Sidecar.SelectedFilePath = nextSel
 				}
 				for i, t := range st.Sidecar.OpenTabs {
-					if t == oldTab || t == SidecarFileTab(oldFull) {
-						st.Sidecar.OpenTabs[i] = newTab
-					}
+					st.Sidecar.OpenTabs[i] = rewriteTab(t)
 				}
-				if st.Sidecar.Tab == oldTab || st.Sidecar.Tab == SidecarFileTab(oldFull) {
-					st.Sidecar.Tab = newTab
-				}
+				st.Sidecar.Tab = rewriteTab(st.Sidecar.Tab)
 			})
 			displayName := res.Name
 			if displayName == "" {
 				displayName = newName
 			}
 			p.store.PushToast("已重命名为: "+displayName, state.ToastSuccess, 2500*time.Millisecond)
-			p.fetchFileTree(snap, svc)
+			p.fetchFileTree(snap)
 		}
-		svc.Invalidate()
+		p.localRev().Notify()
 	}()
 }
 
-func (p *Panel) deleteWorkspaceEntry(snap panelSnapshot, entry api.FileTreeEntry, svc ui.Services) {
+func (p *Panel) deleteWorkspaceEntry(snap panelSnapshot, entry api.FileTreeEntry) {
 	if !p.canFetch() {
 		p.store.PushToast("离线模式下无法删除文件", state.ToastWarning, 2500*time.Millisecond)
 		return
@@ -1358,47 +1532,99 @@ func (p *Panel) deleteWorkspaceEntry(snap panelSnapshot, entry api.FileTreeEntry
 	p.mu.Lock()
 	p.fileMutating = true
 	p.mu.Unlock()
-	svc.Invalidate()
+	p.localRev().Notify()
 
 	go func() {
 		ctx, cancel := fetchCtx()
 		defer cancel()
 		_, err := p.client.DeleteFile(ctx, fullPath, snap.sessionID, snap.connectionID)
+		matchesDeleted := func(candidate string) bool {
+			if _, ok := matchPathOrDescendant(candidate, fullPath); ok {
+				return true
+			}
+			if _, ok := matchPathOrDescendant(candidate, entry.Path); ok {
+				return true
+			}
+			return false
+		}
+
 		p.mu.Lock()
 		p.fileMutating = false
 		if err == nil {
 			p.loadedFilesFor = ""
 			p.loadedChangesFor = ""
-			delete(p.fileContentCache, entry.Path)
-			delete(p.fileContentCache, fullPath)
-			delete(p.fileRequested, entry.Path)
-			delete(p.fileRequested, fullPath)
-			delete(p.imageCache, entry.Path)
-			delete(p.imageCache, fullPath)
+			for k := range p.fileContentCache {
+				if matchesDeleted(k) {
+					delete(p.fileContentCache, k)
+				}
+			}
+			for k := range p.fileMtimeCache {
+				if matchesDeleted(k) {
+					delete(p.fileMtimeCache, k)
+				}
+			}
+			for k := range p.fileRequested {
+				if matchesDeleted(k) {
+					delete(p.fileRequested, k)
+				}
+			}
+			for k := range p.imageCache {
+				if matchesDeleted(k) {
+					delete(p.imageCache, k)
+				}
+			}
+			for k := range p.imageRequested {
+				if matchesDeleted(k) {
+					delete(p.imageRequested, k)
+				}
+			}
+			for k := range p.fileDocs {
+				if matchesDeleted(k) {
+					delete(p.fileDocs, k)
+				}
+			}
+			if matchesDeleted(p.codePath) {
+				p.codePath = ""
+				p.codeState = nil
+				p.codeOrigContent = ""
+				p.codeLastStoreContent = ""
+				p.codeBinary = false
+			}
 		}
 		p.mu.Unlock()
 
 		if err != nil {
 			p.store.PushToast("删除失败: "+err.Error(), state.ToastError, 3500*time.Millisecond)
 		} else {
+			var toClose []state.SidecarTab
+			p.store.Read(func(st *state.State) {
+				for _, t := range st.Sidecar.OpenTabs {
+					if fp, ok := SidecarFilePath(t); ok && matchesDeleted(fp) {
+						toClose = append(toClose, t)
+					}
+				}
+			})
+			for _, t := range toClose {
+				p.store.CloseSidecarTab(t)
+			}
 			p.store.CloseSidecarTab(SidecarFileTab(entry.Path))
 			if fullPath != entry.Path {
 				p.store.CloseSidecarTab(SidecarFileTab(fullPath))
 			}
 			p.store.Update(func(st *state.State) {
-				if sameNormalizedPath(st.Sidecar.SelectedFilePath, entry.Path) || sameNormalizedPath(st.Sidecar.SelectedFilePath, fullPath) {
+				if matchesDeleted(st.Sidecar.SelectedFilePath) {
 					st.Sidecar.SelectedFilePath = ""
 					st.Sidecar.SelectedFileContent = ""
 				}
 			})
 			p.store.PushToast("已删除: "+entry.Name, state.ToastSuccess, 2500*time.Millisecond)
-			p.fetchFileTree(snap, svc)
+			p.fetchFileTree(snap)
 		}
-		svc.Invalidate()
+		p.localRev().Notify()
 	}()
 }
 
-func (p *Panel) triggerUploadFilesDialog(snap panelSnapshot, targetDir string, svc ui.Services) {
+func (p *Panel) triggerUploadFilesDialog(snap panelSnapshot, targetDir string) {
 	if !p.canFetch() {
 		p.store.PushToast("离线模式下无法上传文件", state.ToastWarning, 2500*time.Millisecond)
 		return
@@ -1411,17 +1637,17 @@ func (p *Panel) triggerUploadFilesDialog(snap panelSnapshot, targetDir string, s
 		files, err := pickFn()
 		if err != nil {
 			p.store.PushToast("选择上传文件失败: "+err.Error(), state.ToastWarning, 3200*time.Millisecond)
-			svc.Invalidate()
+			p.localRev().Notify()
 			return
 		}
 		if len(files) == 0 {
 			return
 		}
-		p.uploadPickedFiles(snap, targetDir, files, svc)
+		p.uploadPickedFiles(snap, targetDir, files)
 	}()
 }
 
-func (p *Panel) uploadDroppedLocalPaths(snap panelSnapshot, targetDir string, paths []string, svc ui.Services) {
+func (p *Panel) uploadDroppedLocalPaths(snap panelSnapshot, targetDir string, paths []string) {
 	if len(paths) == 0 {
 		return
 	}
@@ -1433,19 +1659,19 @@ func (p *Panel) uploadDroppedLocalPaths(snap panelSnapshot, targetDir string, pa
 		files, err := readLocalUploadPaths(paths)
 		if err != nil {
 			p.store.PushToast("读取拖入文件失败: "+err.Error(), state.ToastError, 3200*time.Millisecond)
-			svc.Invalidate()
+			p.localRev().Notify()
 			return
 		}
 		if len(files) == 0 {
 			p.store.PushToast("未检测到可上传的文件（暂不支持直接拖入文件夹）", state.ToastWarning, 2500*time.Millisecond)
-			svc.Invalidate()
+			p.localRev().Notify()
 			return
 		}
-		p.uploadPickedFiles(snap, targetDir, files, svc)
+		p.uploadPickedFiles(snap, targetDir, files)
 	}()
 }
 
-func (p *Panel) uploadPickedFiles(snap panelSnapshot, targetDir string, files []pickedUploadFile, svc ui.Services) {
+func (p *Panel) uploadPickedFiles(snap panelSnapshot, targetDir string, files []pickedUploadFile) {
 	if len(files) == 0 {
 		return
 	}
@@ -1455,20 +1681,23 @@ func (p *Panel) uploadPickedFiles(snap panelSnapshot, targetDir string, files []
 	p.mu.Lock()
 	p.fileMutating = true
 	p.mu.Unlock()
-	svc.Invalidate()
+	p.localRev().Notify()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	okCount := 0
+	var uploadedNames []string
+	failCount := 0
 	var lastErr error
 	for _, f := range files {
 		if _, err := p.client.UploadWorkspaceFile(ctx, targetDir, f.Name, f.Data, snap.sessionID, snap.connectionID, false); err != nil {
+			failCount++
 			lastErr = err
 			continue
 		}
-		okCount++
+		uploadedNames = append(uploadedNames, f.Name)
 	}
+	okCount := len(uploadedNames)
 
 	p.mu.Lock()
 	p.fileMutating = false
@@ -1480,29 +1709,32 @@ func (p *Panel) uploadPickedFiles(snap panelSnapshot, targetDir string, files []
 	switch {
 	case okCount == 0 && lastErr != nil:
 		p.store.PushToast("上传文件失败: "+lastErr.Error(), state.ToastError, 3500*time.Millisecond)
+	case failCount > 0:
+		p.store.PushToast(fmt.Sprintf("已上传 %d 个文件，%d 个失败: %v", okCount, failCount, lastErr), state.ToastWarning, 4000*time.Millisecond)
+		p.fetchFileTree(snap)
 	case okCount == 1:
-		p.store.PushToast("已上传文件: "+files[0].Name, state.ToastSuccess, 2500*time.Millisecond)
-		p.fetchFileTree(snap, svc)
+		p.store.PushToast("已上传文件: "+uploadedNames[0], state.ToastSuccess, 2500*time.Millisecond)
+		p.fetchFileTree(snap)
 	default:
 		p.store.PushToast(fmt.Sprintf("已上传 %d 个文件", okCount), state.ToastSuccess, 2500*time.Millisecond)
-		p.fetchFileTree(snap, svc)
+		p.fetchFileTree(snap)
 	}
-	svc.Invalidate()
+	p.localRev().Notify()
 }
 
-func (p *Panel) stageCopyFilesToClipboard(snap panelSnapshot, paths []string, svc ui.Services) {
+func (p *Panel) stageCopyFilesToClipboard(snap panelSnapshot, paths []string, c *ui.Context) {
 	if len(paths) == 0 {
 		return
 	}
 	if !p.canFetch() {
-		svc.WriteClipboard(strings.Join(paths, "\n"))
+		writeClipboard(c, strings.Join(paths, "\n"))
 		p.store.PushToast("已复制文件路径到剪贴板", state.ToastInfo, 2200*time.Millisecond)
 		return
 	}
 	p.mu.Lock()
 	p.fileMutating = true
 	p.mu.Unlock()
-	svc.Invalidate()
+	p.localRev().Notify()
 
 	go func() {
 		ctx, cancel := fetchCtx()
@@ -1518,15 +1750,27 @@ func (p *Panel) stageCopyFilesToClipboard(snap panelSnapshot, paths []string, sv
 		} else {
 			p.store.PushToast("文件已暂存到本地", state.ToastInfo, 2500*time.Millisecond)
 		}
-		svc.Invalidate()
+		p.localRev().Notify()
 	}()
 }
 
-func (p *Panel) downloadWorkspaceFile(snap panelSnapshot, filePath string, svc ui.Services) {
+func (p *Panel) downloadWorkspaceFile(snap panelSnapshot, filePath string) {
 	fullPath := resolveFullPath(snap.workspace, filePath)
 	name := pathBase(fullPath)
 	if name == "" {
 		name = "download.bin"
+	}
+	// In browser WASM, stream directly from /api/v1/files/raw?...&download=1 to avoid reading
+	// large binaries into WASM linear memory (unless a custom test hook is installed).
+	if runtime.GOOS == "js" && p.canFetch() && p.saveDownloadFileFn == nil {
+		baseURL, token := p.client.Endpoint()
+		dlURL := bridge.BuildRawFileDownloadURL(baseURL, fullPath, snap.sessionID, snap.connectionID, token)
+		if err := bridge.TriggerBrowserDownloadURL(dlURL, name); err != nil {
+			p.store.PushToast("下载文件失败: "+err.Error(), state.ToastError, 3500*time.Millisecond)
+		} else {
+			p.store.PushToast("已开始下载: "+name, state.ToastSuccess, 2500*time.Millisecond)
+		}
+		return
 	}
 	saveFn := p.saveDownloadFileFn
 	if saveFn == nil {
@@ -1546,7 +1790,6 @@ func (p *Panel) downloadWorkspaceFile(snap panelSnapshot, filePath string, svc u
 		}
 		if err != nil {
 			p.store.PushToast("下载文件失败: "+err.Error(), state.ToastError, 3500*time.Millisecond)
-			svc.Invalidate()
 			return
 		}
 		saved, savedPath, saveErr := saveFn("保存文件", name, raw)
@@ -1555,7 +1798,6 @@ func (p *Panel) downloadWorkspaceFile(snap panelSnapshot, filePath string, svc u
 		} else if saved {
 			p.store.PushToast("已保存到: "+pathBase(savedPath), state.ToastSuccess, 2800*time.Millisecond)
 		}
-		svc.Invalidate()
 	}()
 }
 
@@ -1609,7 +1851,7 @@ func (p *Panel) openWorkspaceRootInExplorer(snap panelSnapshot, dirPath string) 
 
 // --- Workspace Content Search (finds lines in cached & local workspace text files) ---
 
-func (p *Panel) runContentSearch(snap panelSnapshot, query string, svc ui.Services) {
+func (p *Panel) runContentSearch(snap panelSnapshot, query string) {
 	reqID := p.contentSearchSeq.Add(1)
 	p.mu.Lock()
 	p.contentSearchLoading = true
@@ -1619,6 +1861,7 @@ func (p *Panel) runContentSearch(snap panelSnapshot, query string, svc ui.Servic
 		cachedSnap[k] = v
 	}
 	p.mu.Unlock()
+	p.localRev().Notify()
 
 	ws := strings.TrimSpace(snap.workspace)
 	hideHidden := p.hideHiddenFiles
@@ -1632,7 +1875,7 @@ func (p *Panel) runContentSearch(snap panelSnapshot, query string, svc ui.Servic
 		p.contentSearchLoading = false
 		p.contentSearchResults = results
 		p.mu.Unlock()
-		svc.Invalidate()
+		p.localRev().Notify()
 	}()
 }
 
@@ -1736,75 +1979,64 @@ func searchWorkspaceContent(workspace, query string, hideHidden bool, cached map
 	return out
 }
 
-func (p *Panel) renderContentSearchResults(c *ui.Context, pal theme.Palette, query string) {
+func (p *Panel) renderContentSearchResults(pal theme.Palette, query string) {
 	p.mu.Lock()
 	loading := p.contentSearchLoading
 	results := append([]fileContentMatch(nil), p.contentSearchResults...)
 	p.mu.Unlock()
 
 	if loading && len(results) == 0 {
-		ui.Column(c).Grow(1).FillWidth().Center().Gap(8).Children(func() {
-			theme.LiveSpinner(c, pal, 20)
-			ui.Text(c, "正在检索文件内容...").FontSize(12.5).TextColor(pal.Muted)
+		ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
+			theme.LiveSpinner(pal, 20)
+			ui.Text("正在检索文件内容...").Style(style.FontSize(12.5), style.TextColor(pal.Muted))
 		})
 		return
 	}
 	if len(results) == 0 {
-		ui.Column(c).Grow(1).FillWidth().Center().Padding(20, 16).Gap(8).Children(func() {
+		ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(20, 16), style.Gap(8)).Children(func() {
 			if svg := theme.Icon("search"); svg != nil {
-				ui.Icon(c, svg).FontSize(22).TextColor(pal.Subtle)
+				ui.Icon(svg).Style(style.FontSize(22), style.TextColor(pal.Subtle))
 			}
-			ui.Text(c, fmt.Sprintf("未在文本文件中找到 “%s”", query)).FontSize(12.5).TextColor(pal.Muted)
+			ui.Textf("未在文本文件中找到 “%s”", query).Style(style.FontSize(12.5), style.TextColor(pal.Muted))
 		})
 		return
 	}
 
-	ui.Scroll(c).Key("sidecar-content-search-scroll").Grow(1).FillWidth().Children(func() {
-		ui.Column(c).FillWidth().Padding(6, 6).Gap(4).Children(func() {
-			ui.Text(c, fmt.Sprintf("找到 %d 处内容匹配", len(results))).
-				FontSize(11).
-				FontWeight(600).
-				TextColor(pal.Subtle).
-				Padding(2, 6)
+	ui.ScrollView().Key("sidecar-content-search-scroll").Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Padding(6, 6), style.Gap(4)).Children(func() {
+			ui.Textf("找到 %d 处内容匹配", len(results)).
+				Style(style.FontSize(11), style.FontWeight(600), style.TextColor(pal.Subtle), style.Padding(2, 6))
 
 			for idx, m := range results {
 				match := m
-				card := ui.Column(c).
+				card := ui.Column().
 					Key(fmt.Sprintf("csearch-%d-%s-%d", idx, match.Path, match.Line)).
-					FillWidth().
-					Padding(6, 8).
-					Gap(3).
-					Radius(7).
-					Background(pal.CardBg).
-					Border(1, pal.Border).
-					Cursor(ui.CursorPointer).
+					Style(
+						style.Width(style.Fill), style.Padding(6, 8), style.Gap(3), style.Radius(7),
+						style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border),
+						style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)),
+						style.Cursor(style.CursorPointer),
+					).
 					Label(fmt.Sprintf("%s:%d", match.Name, match.Line))
-				if card.Hovered() {
-					card.Background(pal.CardHover).Border(1, pal.BorderStrong)
-				}
 				card.Children(func() {
-					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
 						if svg := theme.Icon("file-code"); svg != nil {
-							ui.Icon(c, svg).FontSize(12.5).TextColor(pal.Blue).Shrink(0)
+							ui.Icon(svg).Style(style.FontSize(12.5), style.TextColor(pal.Blue), style.NoShrink(true))
 						}
-						ui.Text(c, match.Name).FontSize(12).FontWeight(600).TextColor(pal.Ink).SingleLine().Ellipsis("…").Shrink(1)
-						ui.Box(c).Padding(1, 5).Radius(4).Background(pal.OrangeSoft).Shrink(0).Children(func() {
-							ui.Text(c, fmt.Sprintf("L%d", match.Line)).Font("monospace").FontSize(10).FontWeight(650).TextColor(pal.Orange).NoWrap()
+						ui.Text(match.Name).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
+						ui.Box().Style(style.Padding(1, 5), style.Radius(4), style.Background(pal.OrangeSoft), style.NoShrink(true)).Children(func() {
+							ui.Textf("L%d", match.Line).Style(style.Font("monospace"), style.FontSize(10), style.FontWeight(650), style.TextColor(pal.Orange), style.NoWrap(true))
 						})
 						if dir := pathDir(match.RelPath); dir != "" {
-							ui.Text(c, dir).FontSize(10.5).TextColor(pal.Subtle).SingleLine().TruncateStart().Grow(1)
+							ui.Text(dir).Style(style.FontSize(10.5), style.TextColor(pal.Subtle), style.SingleLine(true), style.Grow(1)).TruncateStart()
 						}
 					})
-					ui.Text(c, match.Snippet).
-						Font("monospace").
-						FontSize(11).
-						TextColor(pal.Muted).
-						SingleLine().
-						Ellipsis("…")
+					ui.Text(match.Snippet).
+						Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 				})
-				if card.Clicked() {
+				card.OnClick(func() {
 					p.OpenFileAtLine(match.Path, match.Line, match.Line)
-				}
+				})
 			}
 		})
 	})

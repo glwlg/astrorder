@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -65,6 +66,10 @@ func (p *Page) Close() {
 		return
 	}
 	p.stopGitLabPollTimer()
+	p.stopAccountsAutoRefresh()
+	p.mu.Lock()
+	p.backups.pollGen++
+	p.mu.Unlock()
 	p.bastionCloseAllTerminals()
 }
 
@@ -252,7 +257,7 @@ func (p *Page) maybeReportBastionActiveChatAsync() {
 
 // BindBastionSession binds or rebinds a bridged SSH terminal to the currently
 // active native MyGo chat session (client_kind="mygo").
-func (p *Page) BindBastionSession(bastionSessionID string, svc ui.Services) {
+func (p *Page) BindBastionSession(bastionSessionID string) {
 	if p == nil || p.client == nil || strings.TrimSpace(bastionSessionID) == "" {
 		return
 	}
@@ -265,7 +270,7 @@ func (p *Page) BindBastionSession(bastionSessionID string, svc ui.Services) {
 	p.bastion.executing = true
 	p.bastion.err = ""
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func() {
 		ctx, cancel := opsCtx()
@@ -299,9 +304,9 @@ func (p *Page) BindBastionSession(bastionSessionID string, svc ui.Services) {
 		p.mu.Unlock()
 		if err == nil {
 			p.pushToast("已将 SSH 终端绑定到当前会话", state.ToastSuccess)
-			p.loadBastion(svc)
+			p.loadBastion()
 		}
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
@@ -384,11 +389,6 @@ func (p *Page) HandleBastionEvent(ev api.EventEnvelope) (handled bool, openSidec
 		return false, false, false
 	}
 
-	p.mu.Lock()
-	svc := p.lastSvc
-	hasSvc := p.hasSvc
-	p.mu.Unlock()
-
 	switch ev.Type {
 	case "bastion.session.created":
 		sess, ok := decodeEventSubObject[api.BastionSessionSummary](ev.Data, "session")
@@ -412,14 +412,12 @@ func (p *Page) HandleBastionEvent(ev api.EventEnvelope) (handled bool, openSidec
 		p.mu.Unlock()
 
 		if p.client != nil {
-			p.loadBastion(svc)
+			p.loadBastion()
 			if ok && sess.ID != "" && !ownedByOtherWebClient {
-				p.refreshBastionTail(sess.ID, svc)
+				p.refreshBastionTail(sess.ID)
 			}
 		}
-		if hasSvc {
-			invalidateSafe(svc)
-		}
+		p.notify()
 		if p.store != nil {
 			p.store.Update(func(*state.State) {})
 		}
@@ -440,11 +438,9 @@ func (p *Page) HandleBastionEvent(ev api.EventEnvelope) (handled bool, openSidec
 			p.mu.Unlock()
 		}
 		if p.client != nil {
-			p.loadBastion(svc)
+			p.loadBastion()
 		}
-		if hasSvc {
-			invalidateSafe(svc)
-		}
+		p.notify()
 		return true, false, false
 
 	case "bastion.session.closed":
@@ -456,11 +452,9 @@ func (p *Page) HandleBastionEvent(ev api.EventEnvelope) (handled bool, openSidec
 			p.bastionCloseTerminal(sess.ID)
 		}
 		if p.client != nil {
-			p.loadBastion(svc)
+			p.loadBastion()
 		}
-		if hasSvc {
-			invalidateSafe(svc)
-		}
+		p.notify()
 		return true, false, false
 
 	case "bastion.approval.created":
@@ -493,11 +487,9 @@ func (p *Page) HandleBastionEvent(ev api.EventEnvelope) (handled bool, openSidec
 		}
 		p.pushToast("SSH 桥接命令待审批 · "+summary, state.ToastWarning)
 		if p.client != nil {
-			p.loadBastion(svc)
+			p.loadBastion()
 		}
-		if hasSvc {
-			invalidateSafe(svc)
-		}
+		p.notify()
 		if p.store != nil {
 			p.store.Update(func(*state.State) {})
 		}
@@ -517,11 +509,9 @@ func (p *Page) HandleBastionEvent(ev api.EventEnvelope) (handled bool, openSidec
 			p.mu.Unlock()
 		}
 		if p.client != nil {
-			p.loadBastion(svc)
+			p.loadBastion()
 		}
-		if hasSvc {
-			invalidateSafe(svc)
-		}
+		p.notify()
 		if p.store != nil {
 			p.store.Update(func(*state.State) {})
 		}
@@ -532,7 +522,7 @@ func (p *Page) HandleBastionEvent(ev api.EventEnvelope) (handled bool, openSidec
 	}
 }
 
-func (p *Page) loadBastion(svc ui.Services) {
+func (p *Page) loadBastion() {
 	if p.client == nil {
 		return
 	}
@@ -540,7 +530,7 @@ func (p *Page) loadBastion(svc ui.Services) {
 	p.bastion.loading = true
 	p.bastion.err = ""
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func() {
 		ctx, cancel := opsCtx()
@@ -621,11 +611,11 @@ func (p *Page) loadBastion(svc ui.Services) {
 		}
 		p.bastion.err = strings.Join(errs, " | ")
 		p.mu.Unlock()
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
-func (p *Page) pollBastionTailQuiet(sessionID string, svc ui.Services) {
+func (p *Page) pollBastionTailQuiet(sessionID string) {
 	if p == nil || p.client == nil || sessionID == "" {
 		return
 	}
@@ -652,12 +642,12 @@ func (p *Page) pollBastionTailQuiet(sessionID string, svc ui.Services) {
 		}
 		p.mu.Unlock()
 		if changed {
-			invalidateSafe(svc)
+			p.notify()
 		}
 	}()
 }
 
-func (p *Page) refreshBastionTail(sessionID string, svc ui.Services) {
+func (p *Page) refreshBastionTail(sessionID string) {
 	if p.client == nil || sessionID == "" {
 		return
 	}
@@ -665,7 +655,7 @@ func (p *Page) refreshBastionTail(sessionID string, svc ui.Services) {
 	p.bastion.selectedID = sessionID
 	p.bastion.loading = true
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func() {
 		ctx, cancel := opsCtx()
@@ -680,15 +670,15 @@ func (p *Page) refreshBastionTail(sessionID string, svc ui.Services) {
 			p.bastion.tailOutput = out
 		}
 		p.mu.Unlock()
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
-func (p *Page) interruptBastionSession(sessionID string, svc ui.Services) {
+func (p *Page) interruptBastionSession(sessionID string) {
 	if sessionID == "" {
 		return
 	}
-	if p.bastionSendInterrupt(sessionID, svc) {
+	if p.bastionSendInterrupt(sessionID) {
 		return
 	}
 	if p.client == nil {
@@ -705,11 +695,11 @@ func (p *Page) interruptBastionSession(sessionID string, svc ui.Services) {
 			p.bastion.statusMsg = "已向会话 " + sessionID + " 发送中断信号 (Ctrl+C)"
 		}
 		p.mu.Unlock()
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
-func (p *Page) closeBastionSession(sessionID string, svc ui.Services) {
+func (p *Page) closeBastionSession(sessionID string) {
 	if sessionID == "" {
 		return
 	}
@@ -733,11 +723,11 @@ func (p *Page) closeBastionSession(sessionID string, svc ui.Services) {
 			}
 		}
 		p.mu.Unlock()
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
-func (p *Page) decideBastionApproval(approvalID string, approve bool, svc ui.Services) {
+func (p *Page) decideBastionApproval(approvalID string, approve bool) {
 	if p.client == nil || approvalID == "" {
 		return
 	}
@@ -745,7 +735,7 @@ func (p *Page) decideBastionApproval(approvalID string, approve bool, svc ui.Ser
 	p.bastion.executing = true
 	p.bastion.err = ""
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func() {
 		ctx, cancel := opsCtx()
@@ -782,11 +772,11 @@ func (p *Page) decideBastionApproval(approvalID string, approve bool, svc ui.Ser
 		if err == nil {
 			p.pushToast("堡垒机审批已处理", state.ToastSuccess)
 		}
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
-func (p *Page) saveBastionConfig(cfg api.BastionConfig, svc ui.Services) {
+func (p *Page) saveBastionConfig(cfg api.BastionConfig) {
 	if p.client == nil {
 		return
 	}
@@ -794,7 +784,7 @@ func (p *Page) saveBastionConfig(cfg api.BastionConfig, svc ui.Services) {
 	p.bastion.executing = true
 	p.bastion.err = ""
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func() {
 		ctx, cancel := opsCtx()
@@ -813,15 +803,17 @@ func (p *Page) saveBastionConfig(cfg api.BastionConfig, svc ui.Services) {
 		if err == nil {
 			p.pushToast("堡垒机配置已保存", state.ToastSuccess)
 		}
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
-func (p *Page) renderBastion(c *ui.Context, pal theme.Palette, svc ui.Services) {
+func (p *Page) renderBastion(pal theme.Palette) {
 	// Proactively tell bastion-ssh that Native MyGo owns the currently viewed chat session.
+	c := ui.Current()
 	p.maybeReportBastionActiveChatAsync()
 
 	p.mu.RLock()
+	loaded := p.bastion.loaded
 	loading := p.bastion.loading
 	executing := p.bastion.executing
 	tailPolling := p.bastion.tailPolling
@@ -846,9 +838,15 @@ func (p *Page) renderBastion(c *ui.Context, pal theme.Palette, svc ui.Services) 
 			for _, s := range sessions {
 				if s.ID == selID && (s.State == "" || strings.EqualFold(s.State, "connected")) {
 					if !lastTailPollAt.IsZero() && time.Since(lastTailPollAt) >= 2*time.Second {
-						p.pollBastionTailQuiet(selID, svc)
+						p.pollBastionTailQuiet(selID)
 					}
-					c.After(2 * time.Second)
+					if c != nil {
+						pollID := selID
+						cancel := c.After(2*time.Second, func() {
+							p.pollBastionTailQuiet(pollID)
+						})
+						ui.OnCleanup(cancel)
+					}
 					break
 				}
 			}
@@ -882,43 +880,43 @@ func (p *Page) renderBastion(c *ui.Context, pal theme.Palette, svc ui.Services) 
 		}
 	}
 
-	compact := p.isCompact(c)
+	compact := p.isCompact()
 	curPolicy := nonEmpty(p.bastion.cfgPolicy, loadedCfg.Policy, "manual")
 
 	if !compact && !p.inUnifiedView {
 		opsPageHeroHeader(
-			c, pal, "bst-hero-header", "terminal", "terminal",
+			pal, "bst-hero-header", "terminal", "terminal",
 			"SSH 桥接 · 堡垒机控制台",
 			"实时终端同步、高危命令人工拦截审批、安全策略切换与完整审计留痕",
 			func() {
-				opsPill(c, pal, fmt.Sprintf("%d 在线", onlineSessions), pal.EmeraldSoft, pal.Emerald)
+				opsPill(pal, fmt.Sprintf("%d 在线", onlineSessions), pal.EmeraldSoft, pal.Emerald)
 				if pendingApprovals > 0 {
-					opsPill(c, pal, fmt.Sprintf("%d 待审批", pendingApprovals), pal.AmberSoft, pal.Amber)
+					opsPill(pal, fmt.Sprintf("%d 待审批", pendingApprovals), pal.AmberSoft, pal.Amber)
 				}
 			},
 			func() {
 				if loading {
-					theme.LiveSpinner(c, pal, 14)
+					theme.LiveSpinner(pal, 14)
 				}
-				refBtn := opsButton(c, pal, "bst-top-refresh", "refresh", "刷新", false, loading)
-				if refBtn.Clicked() {
-					p.loadBastion(svc)
-				}
+				refBtn := opsButton(pal, "bst-top-refresh", "refresh", "刷新", false, loading)
+				refBtn.OnClick(func() {
+					p.loadBastion()
+				})
 			},
 		)
 	}
 
-	opsErrorBanner(c, pal, errMsg, func() { p.loadBastion(svc) })
-	opsStatusBanner(c, pal, statusMsg)
+	opsErrorBanner(pal, errMsg, func() { p.loadBastion() })
+	opsStatusBanner(pal, statusMsg)
 
 	// 1:1 Topbar (BastionTerminalPanel.tsx): Policy Quick-Toggle + Online Badge + Sub-view Tabs
-	opsCardCompact(c, pal, "bst-nav-card", compact, func() {
-		ui.Row(c).WidthPercent(100).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+	opsCardCompact(pal, "bst-nav-card", compact, func() {
+		ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(8), style.Align(style.Center)).Children(func() {
 			// Online indicator + Quick Policy Pill
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-				ui.Row(c).Padding(2, 8).Gap(5).Radius(99).Background(condColor(onlineSessions > 0, pal.EmeraldSoft, pal.WellBg)).AlignItems(ui.Center).Shrink(0).Children(func() {
-					theme.StatusDot(c, condColor(onlineSessions > 0, pal.Emerald, pal.Subtle), 6)
-					ui.Text(c, fmt.Sprintf("%d 会话在线", onlineSessions)).FontSize(11).Bold().TextColor(condColor(onlineSessions > 0, pal.Emerald, pal.Muted)).SingleLine()
+			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				ui.Row().Style(style.Padding(2, 8), style.Gap(5), style.Radius(99), style.Background(condColor(onlineSessions > 0, pal.EmeraldSoft, pal.WellBg)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+					theme.StatusDot(condColor(onlineSessions > 0, pal.Emerald, pal.Subtle), 6)
+					ui.Textf("%d 会话在线", onlineSessions).Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(condColor(onlineSessions > 0, pal.Emerald, pal.Muted)), style.SingleLine(true))
 				})
 
 				// Clickable Policy Quick-Toggle matching BastionTerminalPanel.tsx
@@ -928,23 +926,18 @@ func (p *Page) renderBastion(c *ui.Context, pal theme.Palette, svc ui.Services) 
 					polLabel = "只读自动放行"
 					polBg, polFg = pal.BlueSoft, pal.Blue
 				}
-				polPill := ui.Row(c).
+				polPill := ui.Row().
 					Key("bst-policy-quick-toggle").
-					Height(24).
-					Padding(0, 9).
-					Gap(5).
-					Radius(99).
-					Background(polBg).
-					Border(1, polFg).
-					AlignItems(ui.Center).
-					Label("切换策略: " + polLabel).
-					Cursor(ui.CursorPointer).
-					Shrink(0)
+					Style(style.Height(24), style.Padding(0, 9), style.Gap(5), style.Radius(99), style.Background(polBg), style.BorderWidth(1), style.BorderColor(polFg), style.Align(style.Center), style.Cursor(style.CursorPointer), style.NoShrink(true)).Label("切换策略: " + polLabel)
+
 				polPill.Children(func() {
-					opsIcon(c, "approval-strict", 11, polFg)
-					ui.Text(c, polLabel).FontSize(10.5).Bold().TextColor(polFg).SingleLine()
+					opsIcon("approval-strict", 11, polFg)
+					ui.Text(polLabel).Style(style.FontSize(10.5), style.FontWeight(style.Bold), style.TextColor(polFg), style.SingleLine(true))
 				})
-				if polPill.Clicked() && !executing {
+				polPill.OnClick(func() {
+					if executing || !loaded {
+						return
+					}
 					nextPol := "readonly_auto"
 					if curPolicy == "readonly_auto" {
 						nextPol = "manual"
@@ -958,15 +951,15 @@ func (p *Page) renderBastion(c *ui.Context, pal theme.Palette, svc ui.Services) 
 						Policy:            nextPol,
 						FallbackPuttyPath: strings.TrimSpace(p.bastion.cfgPuttyBuf),
 						DefaultTimeoutSec: timeoutSec,
-					}, svc)
-				}
+					})
+				})
 			})
 
 			if !compact {
-				ui.Box(c).Grow(1)
+				ui.Box().Style(style.Grow(1))
 			}
 
-			opsSegmentedWell(c, pal, "bst-subtabs-well", func() {
+			opsSegmentedWell(pal, "bst-subtabs-well", func() {
 				for _, tab := range []struct{ id, label string }{
 					{"terminal", "终端控制台"},
 					{"approvals", fmt.Sprintf("审批待办 (%d)", pendingApprovals)},
@@ -974,12 +967,13 @@ func (p *Page) renderBastion(c *ui.Context, pal theme.Palette, svc ui.Services) 
 					{"config", "安全配置"},
 				} {
 					tab := tab
-					seg := opsSegItem(c, pal, "bst-tab-"+tab.id, tab.label, subTab == tab.id)
-					if seg.Clicked() {
+					seg := opsSegItem(pal, "bst-tab-"+tab.id, tab.label, subTab == tab.id)
+					seg.OnClick(func() {
 						p.mu.Lock()
 						p.bastion.subTab = tab.id
 						p.mu.Unlock()
-					}
+						p.bump()
+					})
 				}
 			})
 		})
@@ -988,54 +982,48 @@ func (p *Page) renderBastion(c *ui.Context, pal theme.Palette, svc ui.Services) 
 	// Inline Pending Approvals Alert Banner on Terminal tab (matching BastionTerminalPanel.tsx!)
 	if subTab == "terminal" && pendingApprovals > 0 {
 		first := pendingItems[0]
-		ui.Column(c).
+		ui.Column().
 			Key("bst-inline-approval-banner").
-			WidthPercent(100).
-			Radius(9).
-			Background(pal.AmberSoft).
-			Border(1, pal.Amber).
-			Padding(9, 11).
-			Gap(6).
+			Style(style.Width(style.Percent(100)), style.Radius(9), style.Background(pal.AmberSoft), style.BorderWidth(1), style.BorderColor(pal.Amber), style.Padding(9, 11), style.Gap(6)).
 			Children(func() {
-				ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-					opsIcon(c, "alert-triangle", 13, pal.Amber)
-					ui.Text(c, fmt.Sprintf("待审批远端命令 (%d)", pendingApprovals)).FontSize(12).Bold().TextColor(pal.Amber)
-					opsPill(c, pal, bastionRiskLabel(first.Risk), pal.RedSoft, pal.Red)
-					ui.Text(c, nonEmpty(first.SessionTitle, first.Host, first.SessionID)).Font("monospace").FontSize(11).TextColor(pal.Ink).Grow(1).MinWidth(80).SingleLine().Ellipsis("…")
+				ui.Row().Style(style.Width(style.Percent(100)), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					opsIcon("alert-triangle", 13, pal.Amber)
+					ui.Textf("待审批远端命令 (%d)", pendingApprovals).Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(pal.Amber))
+					opsPill(pal, bastionRiskLabel(first.Risk), pal.RedSoft, pal.Red)
+					ui.Text(nonEmpty(first.SessionTitle, first.Host, first.SessionID)).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(80), style.SingleLine(true), style.Ellipsis("…"))
 				})
-				opsDarkTerminal(c, pal, "bst-inline-ap-cmd", first.Command, 54)
-				ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+				opsDarkTerminal(pal, "bst-inline-ap-cmd", first.Command, 54)
+				ui.Row().Style(style.Width(style.Percent(100)), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
 					if first.Reason != "" {
-						ui.Text(c, first.Reason).FontSize(11).TextColor(pal.Muted).Grow(1).MinWidth(100).SingleLine().Ellipsis("…")
+						ui.Text(first.Reason).Style(style.FontSize(11), style.TextColor(pal.Muted), style.Grow(1), style.MinWidth(100), style.SingleLine(true), style.Ellipsis("…"))
 					} else {
-						ui.Box(c).Grow(1)
+						ui.Box().Style(style.Grow(1))
 					}
-					goBtn := opsButton(c, pal, "bst-inline-goto-ap", "approval-strict", "处理审批", false, false)
-					if goBtn.Clicked() {
+					goBtn := opsButton(pal, "bst-inline-goto-ap", "approval-strict", "处理审批", false, false)
+					goBtn.OnClick(func() {
 						p.mu.Lock()
 						p.bastion.subTab = "approvals"
 						p.mu.Unlock()
-					}
+						p.bump()
+					})
 				})
 			})
 	}
 
 	switch subTab {
 	case "approvals":
-		p.renderBastionApprovals(c, pal, svc, approvals, executing, compact)
+		p.renderBastionApprovals(pal, approvals, executing, compact)
 	case "audit":
-		p.renderBastionAudit(c, pal, audit, compact)
+		p.renderBastionAudit(pal, audit, compact)
 	case "config":
-		p.renderBastionConfig(c, pal, svc, statusMap, executing, compact)
+		p.renderBastionConfig(pal, statusMap, executing, compact)
 	default:
-		p.renderBastionTerminal(c, pal, svc, statusMap, sessions, selID, tailOutput, lastExec, executing, compact, pendingApprovals > 0)
+		p.renderBastionTerminal(pal, statusMap, sessions, selID, tailOutput, lastExec, executing, compact, pendingApprovals > 0)
 	}
 }
 
 func (p *Page) renderBastionTerminal(
-	c *ui.Context,
 	pal theme.Palette,
-	svc ui.Services,
 	statusMap map[string]any,
 	sessions []api.BastionSessionSummary,
 	selID, tailOutput string,
@@ -1058,82 +1046,75 @@ func (p *Page) renderBastionTerminal(
 
 	// Horizontal Session Tab Bar (matching bastion.css .bastion-tablist) — keeps terminal above the fold in 520px Sidecar!
 	if len(sessions) > 0 {
-		ui.Row(c).
+		ui.Row().
 			Key("bst-session-tablist").
-			WidthPercent(100).
-			Wrap().
-			Gap(6).
-			AlignItems(ui.Center).
+			Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(6), style.Align(style.Center)).
 			Children(func() {
 				for _, s := range sessions {
 					s := s
 					isSel := s.ID == selID
 					isOnline := s.State == "" || strings.EqualFold(s.State, "connected")
-					tab := ui.Column(c).
+					tab := ui.Column().
 						Key("bst-sess-"+s.ID).
-						Radius(8).
-						Background(condColor(isSel, pal.CardBg, pal.WellBg)).
-						Border(1, condColor(isSel, pal.Orange, pal.Border)).
-						Padding(6, 10, 0, 10).
-						Gap(5).
-						Cursor(ui.CursorPointer).
-						Clip().
-						Shrink(0)
+						Style(style.Radius(8), style.Background(condColor(isSel, pal.CardBg, pal.WellBg)), style.BorderWidth(1), style.BorderColor(condColor(isSel, pal.Orange, pal.Border)), style.Padding(6, 10, 0, 10), style.Gap(5), style.Cursor(style.CursorPointer), style.Overflow(style.Clip), style.NoShrink(true))
 					tab.Children(func() {
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							theme.StatusDot(c, condColor(isOnline, pal.Emerald, pal.Subtle), 6.5)
-							ui.Text(c, nonEmpty(s.Title, s.Host, s.ID)).
-								FontSize(12).
-								FontWeight(condWeight(isSel, 700, 500)).
-								TextColor(condColor(isSel, pal.Ink, pal.Muted)).
-								SingleLine()
+						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+							theme.StatusDot(condColor(isOnline, pal.Emerald, pal.Subtle), 6.5)
+							ui.Text(nonEmpty(s.Title, s.Host, s.ID)).
+								Style(style.FontSize(12), style.FontWeight(style.Weight(
+									condWeight(isSel, 700, 500))), style.TextColor(condColor(isSel, pal.Ink, pal.Muted)), style.SingleLine(true))
 							if s.Host != "" && s.Title != "" && s.Host != s.Title && !compact {
-								ui.Text(c, s.Host).Font("monospace").FontSize(10.5).TextColor(pal.Subtle).SingleLine()
+								ui.Text(s.Host).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Subtle), style.SingleLine(true))
 							}
 						})
-						barCol := ui.Color{}
+						barCol := style.Transparent
 						if isSel {
 							barCol = pal.Orange
 						}
-						ui.Box(c).WidthPercent(100).Height(2.5).Radius(2).Background(barCol)
+						ui.Box().Style(style.Width(style.Percent(100)), style.Height(2.5), style.Radius(2), style.Background(barCol))
 					})
-					if tab.Clicked() && !isSel {
+					tab.OnClick(func() {
+						if isSel {
+							return
+						}
 						p.mu.Lock()
 						p.bastion.selectedID = s.ID
 						p.mu.Unlock()
 						hasLive, _, wsConnected, _, _, _, _ := p.bastionLiveStatus(s.ID)
 						if !hasLive || !wsConnected {
-							p.refreshBastionTail(s.ID, svc)
+							p.refreshBastionTail(s.ID)
 						} else {
-							invalidateSafe(svc)
+							p.bump()
 						}
-					}
+					})
 				}
 			})
 	} else {
 		xshellScript := mapString(statusMap, "xshell_script_path", "xshell_bridge_script", "bridge_script")
-		opsCardCompact(c, pal, "bst-empty-sessions", compact, func() {
-			opsEmptyState(c, pal, "terminal", "暂无活跃 SSH 桥接会话", "在官方 Xshell / SecureCRT 或 PuTTY 桥接登录堡垒机后，将自动接入原生星序终端标签页")
+		opsCardCompact(pal, "bst-empty-sessions", compact, func() {
+			opsEmptyState(pal, "terminal", "暂无活跃 SSH 桥接会话", "在官方 Xshell / SecureCRT 或 PuTTY 桥接登录堡垒机后，将自动接入原生星序终端标签页")
 			if xshellScript != "" {
-				ui.Row(c).WidthPercent(100).Wrap().Gap(8).AlignItems(ui.Center).Padding(6, 8).Radius(8).Background(pal.WellBg).Border(1, pal.Border).Children(func() {
-					ui.Text(c, xshellScript).Font("monospace").FontSize(10.5).TextColor(pal.Muted).Grow(1).MinWidth(120).SingleLine().Ellipsis("…")
-					cpBtn := opsButton(c, pal, "bst-empty-copy-xshell", "copy", "复制 Xshell 脚本路径", false, false)
-					if cpBtn.Clicked() {
-						svc.WriteClipboard(xshellScript)
+				ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(8), style.Align(style.Center), style.Padding(6, 8), style.Radius(8), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border)).Children(func() {
+					ui.Text(xshellScript).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Muted), style.Grow(1), style.MinWidth(120), style.SingleLine(true), style.Ellipsis("…"))
+					cpBtn := opsButton(pal, "bst-empty-copy-xshell", "copy", "复制 Xshell 脚本路径", false, false)
+					cpBtn.OnClick(func() {
+						if cur := ui.Current(); cur != nil {
+							cur.Clipboard().SetText(xshellScript)
+						}
 						p.pushToast("已复制 Xshell 桥接脚本路径", state.ToastSuccess)
-					}
+					})
 				})
 			}
 		})
 	}
 
 	// Dark Interactive Terminal Stage Card (1:1 BastionTerminalPanel.tsx)
-	termBg := ui.Hex("#101418")
-	stageHeaderBg := ui.Hex("#161C23")
-	stageBorder := ui.Hex("#24303F")
+	termBg := style.Hex("#101418")
+	stageHeaderBg := style.Hex("#161C23")
+	stageBorder := style.Hex("#24303F")
 	if pal.Dark {
-		termBg = ui.Hex("#0B0E12")
-		stageHeaderBg = ui.Hex("#131820")
+		termBg = style.Hex("#0B0E12")
+		stageHeaderBg = style.Hex("#131820")
 		stageBorder = pal.BorderStrong
 	}
 
@@ -1142,38 +1123,26 @@ func (p *Page) renderBastionTerminal(
 	if selected != nil {
 		hasLive, hasTerm, wsConnected, wsStarting, wsExited, wsErr, _ = p.bastionLiveStatus(selected.ID)
 	}
-	termH := bastionViewportHeight(c, compact, hasPendingBanner)
+	termH := bastionViewportHeight(compact, hasPendingBanner)
 
-	ui.Column(c).
+	ui.Column().
 		Key("bst-term-card").
-		WidthPercent(100).
-		MinWidth(0).
-		Radius(10).
-		Background(termBg).
-		Border(1, stageBorder).
-		Clip().
+		Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Radius(10), style.Background(termBg), style.BorderWidth(1), style.BorderColor(stageBorder), style.Overflow(style.Clip)).
 		Children(func() {
 			// Dark Terminal Stage Sub-bar
-			ui.Row(c).
-				WidthPercent(100).
-				Wrap().
-				Background(stageHeaderBg).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(stageBorder).
-				Padding(8, 11).
-				Gap(8).
-				AlignItems(ui.Center).
+			ui.Row().
+				Style(style.Width(style.Percent(100)), style.Wrap(true), style.Background(stageHeaderBg), style.BorderColor(stageBorder), style.Padding(8, 11), style.Gap(8), style.Align(style.Center), style.BorderWidth(0, 0, 1, 0)).
 				Children(func() {
 					if selected != nil {
 						isOnline := selected.State == "" || strings.EqualFold(selected.State, "connected")
 						dotCol := pal.Subtle
-						pillBg := ui.RGBA(148, 163, 184, 0.16)
-						pillFg := ui.Hex("#94A3B8")
+						pillBg := style.RGBA(148, 163, 184, 0.16)
+						pillFg := style.Hex("#94A3B8")
 						clientTag := "已断开"
 						if isOnline {
 							dotCol = pal.Emerald
-							pillBg = ui.RGBA(16, 185, 129, 0.16)
-							pillFg = ui.Hex("#34D399")
+							pillBg = style.RGBA(16, 185, 129, 0.16)
+							pillFg = style.Hex("#34D399")
 							clientTag = "SSH 在线"
 							if strings.Contains(strings.ToLower(selected.ClientType), "xshell") {
 								clientTag = "官方 Xshell 同步"
@@ -1183,21 +1152,21 @@ func (p *Page) renderBastionTerminal(
 							if hasLive && !wsConnected {
 								if wsStarting {
 									dotCol = pal.Amber
-									pillBg = ui.RGBA(245, 158, 11, 0.16)
-									pillFg = ui.Hex("#FBBF24")
+									pillBg = style.RGBA(245, 158, 11, 0.16)
+									pillFg = style.Hex("#FBBF24")
 									clientTag = "连接中…"
 								} else if wsExited || wsErr != "" {
 									dotCol = pal.Amber
-									pillBg = ui.RGBA(245, 158, 11, 0.16)
-									pillFg = ui.Hex("#FBBF24")
+									pillBg = style.RGBA(245, 158, 11, 0.16)
+									pillFg = style.Hex("#FBBF24")
 									clientTag = "WS 已断开"
 								}
 							}
 						}
-						theme.StatusDot(c, dotCol, 7)
-						opsPill(c, pal, clientTag, pillBg, pillFg)
+						theme.StatusDot(dotCol, 7)
+						opsPill(pal, clientTag, pillBg, pillFg)
 						if isOnline && wsConnected {
-							opsPill(c, pal, "WS 实时", ui.RGBA(45, 212, 191, 0.14), ui.Hex("#2DD4BF"))
+							opsPill(pal, "WS 实时", style.RGBA(45, 212, 191, 0.14), style.Hex("#2DD4BF"))
 						}
 						hostLine := nonEmpty(selected.Host, selected.ID)
 						if selected.Username != "" {
@@ -1206,7 +1175,7 @@ func (p *Page) renderBastionTerminal(
 						if selected.Port > 0 {
 							hostLine = fmt.Sprintf("%s:%d", hostLine, selected.Port)
 						}
-						ui.Text(c, hostLine).Font("monospace").FontSize(11.5).TextColor(ui.Hex("#CBD5E1")).SingleLine().Ellipsis("…").Grow(1).MinWidth(100)
+						ui.Text(hostLine).Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(style.Hex("#CBD5E1")), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(100))
 
 						_, activeChatID, _ := p.activeChatFromStore()
 						if isOnline && activeChatID != "" && selected.BoundSessionID != activeChatID {
@@ -1214,79 +1183,82 @@ func (p *Page) renderBastionTerminal(
 							if selected.BoundSessionID != "" {
 								bindLabel = "转绑到此会话"
 							}
-							bindBtn := bastionDarkBtn(c, "bst-bind-"+selected.ID, "link", bindLabel, false)
-							if bindBtn.Clicked() && !executing {
-								p.BindBastionSession(selected.ID, svc)
-							}
+							bindBtn := bastionDarkBtn("bst-bind-"+selected.ID, "link", bindLabel, false)
+							bindBtn.OnClick(func() {
+								if !executing {
+									p.BindBastionSession(selected.ID)
+								}
+							})
 						}
 						if selected.BoundSessionID != "" && p.cb.OnOpenSession != nil {
-							jumpBtn := bastionDarkBtn(c, "bst-jump-"+selected.ID, "chat", "绑定会话", false)
-							if jumpBtn.Clicked() {
+							jumpBtn := bastionDarkBtn("bst-jump-"+selected.ID, "chat", "绑定会话", false)
+							jumpBtn.OnClick(func() {
 								p.cb.OnOpenSession(selected.BoundAgentID, selected.BoundSessionID)
-							}
+							})
 						}
 					} else {
-						ui.Text(c, "SSH 交互终端").Font("monospace").FontSize(12).Bold().TextColor(ui.Hex("#94A3B8")).Grow(1)
+						ui.Text("SSH 交互终端").Style(style.Font("monospace"), style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(style.Hex("#94A3B8")), style.Grow(1))
 					}
 
 					if selected != nil {
-						ui.Row(c).Gap(5).AlignItems(ui.Center).Wrap().Children(func() {
+						ui.Row().Style(style.Gap(5), style.Align(style.Center), style.Wrap(true)).Children(func() {
 							if hasTerm {
-								clrBtn := bastionDarkBtn(c, "bst-term-clear", "trash", "清屏", false)
-								if clrBtn.Clicked() {
+								clrBtn := bastionDarkBtn("bst-term-clear", "trash", "清屏", false)
+								clrBtn.OnClick(func() {
 									p.bastionClearTerminal(selected.ID)
-								}
-								reBtn := bastionDarkBtn(c, "bst-ws-reconnect", "refresh", "重连", false)
-								if reBtn.Clicked() {
-									p.bastionReconnectTerminal(selected.ID, svc)
-								}
+								})
+								reBtn := bastionDarkBtn("bst-ws-reconnect", "refresh", "重连", false)
+								reBtn.OnClick(func() {
+									p.bastionReconnectTerminal(selected.ID)
+								})
 							} else {
-								tBtn := bastionDarkBtn(c, "bst-tail-ref", "refresh", "刷新输出", false)
-								if tBtn.Clicked() {
-									p.refreshBastionTail(selected.ID, svc)
+								isSelOnline := selected.State == "" || strings.EqualFold(selected.State, "connected")
+								if isSelOnline {
+									reBtn := bastionDarkBtn("bst-ws-retry", "refresh", "重试连接", false)
+									reBtn.OnClick(func() {
+										p.bastionReconnectTerminal(selected.ID)
+									})
 								}
+								tBtn := bastionDarkBtn("bst-tail-ref", "refresh", "刷新输出", false)
+								tBtn.OnClick(func() {
+									p.refreshBastionTail(selected.ID)
+								})
 							}
-							intBtn := bastionDarkBtn(c, "bst-interrupt", "stop", "Ctrl+C", false)
-							if intBtn.Clicked() {
-								p.interruptBastionSession(selected.ID, svc)
-							}
-							closeBtn := bastionDarkBtn(c, "bst-close", "x", "断开会话", true)
-							if closeBtn.Clicked() {
-								p.closeBastionSession(selected.ID, svc)
-							}
+							intBtn := bastionDarkBtn("bst-interrupt", "stop", "Ctrl+C", false)
+							intBtn.OnClick(func() {
+								p.interruptBastionSession(selected.ID)
+							})
+							closeBtn := bastionDarkBtn("bst-close", "x", "断开会话", true)
+							closeBtn.OnClick(func() {
+								p.closeBastionSession(selected.ID)
+							})
 						})
 					}
 				})
 
 			// Interactive Ghostty Terminal (desktop + libghostty-vt) or Clean Fallback Output Viewport
-			p.renderBastionTerminalViewport(c, pal, svc, selected, tailOutput, termH, termBg, stageHeaderBg, stageBorder)
+			p.renderBastionTerminalViewport(pal, selected, tailOutput, termH, termBg, stageHeaderBg, stageBorder)
 
 			// Last Exec Telemetry Strip
 			if lastExec != nil {
-				ui.Row(c).
-					WidthPercent(100).
-					Wrap().
-					Background(stageHeaderBg).
-					BorderWidth(1, 0, 0, 0).
-					BorderColor(stageBorder).
-					Padding(6, 11).
-					Gap(6).
-					AlignItems(ui.Center).
+				ui.Row().
+					Style(style.Width(style.Percent(100)), style.Wrap(true), style.Background(stageHeaderBg), style.BorderColor(stageBorder), style.Padding(6, 11), style.Gap(6), style.Align(style.Center), style.BorderWidth(1, 0, 0, 0)).
 					Children(func() {
-						opsStatusBadge(c, pal, condString(lastExec.OK, "ok", "failed"))
-						opsPill(c, pal, fmt.Sprintf("exit %d · %dms", lastExec.ExitCode, lastExec.DurationMS), ui.RGBA(148, 163, 184, 0.14), ui.Hex("#CBD5E1"))
+						opsStatusBadge(pal, condString(lastExec.OK, "ok", "failed"))
+						opsPill(pal, fmt.Sprintf("exit %d · %dms", lastExec.ExitCode, lastExec.DurationMS), style.RGBA(148, 163, 184, 0.14), style.Hex("#CBD5E1"))
 						if lastExec.Risk != "" {
-							opsStatusBadge(c, pal, lastExec.Risk)
+							opsStatusBadge(pal, lastExec.Risk)
 						}
 						if lastExec.Decision != "" {
-							opsPill(c, pal, lastExec.Decision, pal.BlueSoft, pal.Blue)
+							opsPill(pal, lastExec.Decision, pal.BlueSoft, pal.Blue)
 						}
 					})
 			}
 		})
 }
 
-func bastionViewportHeight(c *ui.Context, compact bool, hasPendingBanner bool) float32 {
+func bastionViewportHeight(compact bool, hasPendingBanner bool) float32 {
+	c := ui.Current()
 	fallbackH := float32(380)
 	if compact {
 		fallbackH = 340
@@ -1294,7 +1266,7 @@ func bastionViewportHeight(c *ui.Context, compact bool, hasPendingBanner bool) f
 	if c == nil {
 		return fallbackH
 	}
-	_, winH := c.Size()
+	winH := c.Size().Peek().Height
 	if winH <= 0 {
 		return fallbackH
 	}
@@ -1315,99 +1287,80 @@ func bastionViewportHeight(c *ui.Context, compact bool, hasPendingBanner bool) f
 	return h
 }
 
-func renderBastionFallbackViewport(
-	c *ui.Context,
+func (p *Page) renderBastionFallbackViewport(
 	_ theme.Palette,
 	selected *api.BastionSessionSummary,
 	displayOut string,
 	termH float32,
-	stageHeaderBg, stageBorder ui.Color,
+	stageHeaderBg, stageBorder style.Color,
 	hint string,
 ) {
-	ui.Column(c).WidthPercent(100).Padding(10, 12).Children(func() {
+	ui.Column().Style(style.Width(style.Percent(100)), style.Padding(10, 12)).Children(func() {
 		outText := displayOut
-		outCol := ui.Hex("#E6EDF3")
+		outCol := style.Hex("#E6EDF3")
 		if strings.TrimSpace(outText) == "" {
 			outText = "$ 等待终端实时输出…"
-			outCol = ui.Hex("#64748B")
+			outCol = style.Hex("#64748B")
 		}
-		ui.Scroll(c.Key("bst-tail-lcd")).
-			WidthPercent(100).
-			MinHeight(140).
-			MaxHeight(termH).
+		ui.ScrollView().Key("bst-tail-lcd").
+			Style(style.Width(style.Percent(100)), style.MinHeight(140), style.MaxHeight(termH)).
 			Children(func() {
-				ui.Text(c, outText).
-					Font("monospace").
-					FontSize(12).
-					LineHeight(1.5).
-					TextColor(outCol).
-					Wrap()
+				ui.Text(outText).
+					Style(style.Font("monospace"), style.FontSize(12), style.LineHeight(1.5), style.TextColor(outCol))
 			})
 	})
 
 	if hint != "" && selected != nil {
-		ui.Row(c).
+		ui.Row().
 			Key("bst-native-term-hint").
-			WidthPercent(100).
-			Background(stageHeaderBg).
-			BorderWidth(1, 0, 0, 0).
-			BorderColor(stageBorder).
-			Padding(6, 11).
-			Gap(6).
-			AlignItems(ui.Center).
+			Style(style.Width(style.Percent(100)), style.Background(stageHeaderBg), style.BorderColor(stageBorder), style.Padding(6, 11), style.Gap(6), style.Align(style.Center), style.BorderWidth(1, 0, 0, 0)).
 			Children(func() {
-				opsIcon(c, "terminal", 11, ui.Hex("#2DD4BF"))
-				ui.Text(c, hint).FontSize(11).TextColor(ui.Hex("#94A3B8")).Grow(1).MinWidth(0).Wrap()
+				opsIcon("terminal", 11, style.Hex("#2DD4BF"))
+				ui.Text(hint).Style(style.FontSize(11), style.TextColor(style.Hex("#94A3B8")), style.Grow(1), style.MinWidth(0))
 			})
 	}
 }
 
-func (p *Page) renderBastionApprovals(c *ui.Context, pal theme.Palette, svc ui.Services, approvals []api.BastionApprovalItem, busy, compact bool) {
-	opsCardCompact(c, pal, "bst-approvals-card", compact, func() {
-		opsSectionHeaderCompact(c, pal, "approval-strict", "高危命令审批待办", "Agent 发起的堡垒机命令需经人工审核方可放行", compact, nil)
+func (p *Page) renderBastionApprovals(pal theme.Palette, approvals []api.BastionApprovalItem, busy, compact bool) {
+	opsCardCompact(pal, "bst-approvals-card", compact, func() {
+		opsSectionHeaderCompact(pal, "approval-strict", "高危命令审批待办", "Agent 发起的堡垒机命令需经人工审核方可放行", compact, nil)
 		if len(approvals) == 0 {
-			opsEmptyState(c, pal, "check-circle", "当前无待审批的堡垒机命令", "所有 Agent 远端命令均已处置完毕")
+			opsEmptyState(pal, "check-circle", "当前无待审批的堡垒机命令", "所有 Agent 远端命令均已处置完毕")
 			return
 		}
-		ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
+		ui.Column().Style(style.Width(style.Percent(100)), style.Gap(8)).Children(func() {
 			for _, ap := range approvals {
 				ap := ap
 				pending := ap.Status == "" || strings.EqualFold(ap.Status, "pending")
-				ui.Column(c).
+				ui.Column().
 					Key("bst-ap-"+ap.ID).
-					WidthPercent(100).
-					MinWidth(0).
-					Radius(8).
-					Background(pal.CardActive).
-					Border(1, condColor(pending, pal.Amber, pal.Border)).
-					Padding(10, 12).
-					Gap(6).
+					Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Radius(8), style.Background(pal.CardActive), style.BorderWidth(1), style.BorderColor(condColor(pending, pal.Amber, pal.Border)), style.Padding(10, 12), style.Gap(6)).
 					Children(func() {
-						ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-							opsStatusBadge(c, pal, nonEmpty(ap.Risk, "write"))
-							opsPill(c, pal, bastionRiskLabel(ap.Risk), pal.WellBg, pal.Ink)
-							opsStatusBadge(c, pal, nonEmpty(ap.Status, "pending"))
-							ui.Text(c, nonEmpty(ap.SessionTitle, ap.Host, ap.SessionID)).FontSize(12.5).Bold().TextColor(pal.Ink).Grow(1).MinWidth(100).SingleLine().Ellipsis("…")
-							ui.Text(c, formatCompactTime(ap.CreatedAt)).Font("monospace").FontSize(11).TextColor(pal.Subtle)
+						ui.Row().Style(style.Width(style.Percent(100)), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+							opsStatusBadge(pal, nonEmpty(ap.Risk, "write"))
+							opsPill(pal, bastionRiskLabel(ap.Risk), pal.WellBg, pal.Ink)
+							opsStatusBadge(pal, nonEmpty(ap.Status, "pending"))
+							ui.Text(nonEmpty(ap.SessionTitle, ap.Host, ap.SessionID)).Style(style.FontSize(12.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(100), style.SingleLine(true), style.Ellipsis("…"))
+							ui.Text(formatCompactTime(ap.CreatedAt)).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Subtle))
 						})
-						opsDarkTerminal(c, pal, "bst-ap-cmd-"+ap.ID, ap.Command, 90)
+						opsDarkTerminal(pal, "bst-ap-cmd-"+ap.ID, ap.Command, 90)
 						if ap.Reason != "" {
-							ui.Text(c, "原因: "+ap.Reason).FontSize(12).TextColor(pal.Muted).Wrap()
+							ui.Text("原因: "+ap.Reason).Style(style.FontSize(12), style.TextColor(pal.Muted))
 						}
-						ui.Row(c).WidthPercent(100).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
 							if ap.CallerAgent != "" {
-								opsPill(c, pal, "Agent: "+ap.CallerAgent, pal.WellBg, pal.Muted)
+								opsPill(pal, "Agent: "+ap.CallerAgent, pal.WellBg, pal.Muted)
 							}
-							ui.Box(c).Grow(1)
+							ui.Box().Style(style.Grow(1))
 							if pending {
-								okBtn := opsButton(c, pal, "bst-ap-ok-"+ap.ID, "check", "批准执行", true, busy)
-								if okBtn.Clicked() {
-									p.decideBastionApproval(ap.ID, true, svc)
-								}
-								rejBtn := opsDangerButton(c, pal, "bst-ap-rej-"+ap.ID, "x", "拒绝命令", busy)
-								if rejBtn.Clicked() {
-									p.decideBastionApproval(ap.ID, false, svc)
-								}
+								okBtn := opsButton(pal, "bst-ap-ok-"+ap.ID, "check", "批准执行", true, busy)
+								okBtn.OnClick(func() {
+									p.decideBastionApproval(ap.ID, true)
+								})
+								rejBtn := opsDangerButton(pal, "bst-ap-rej-"+ap.ID, "x", "拒绝命令", busy)
+								rejBtn.OnClick(func() {
+									p.decideBastionApproval(ap.ID, false)
+								})
 							}
 						})
 					})
@@ -1416,153 +1369,148 @@ func (p *Page) renderBastionApprovals(c *ui.Context, pal theme.Palette, svc ui.S
 	})
 }
 
-func (p *Page) renderBastionAudit(c *ui.Context, pal theme.Palette, audit []api.BastionAuditEntry, compact bool) {
-	opsCardCompact(c, pal, "bst-audit-card", compact, func() {
-		opsSectionHeaderCompact(c, pal, "file-code", "堡垒机命令审计日志", "完整记录所有终端与 Agent 执行历史", compact, nil)
+func (p *Page) renderBastionAudit(pal theme.Palette, audit []api.BastionAuditEntry, compact bool) {
+	opsCardCompact(pal, "bst-audit-card", compact, func() {
+		opsSectionHeaderCompact(pal, "file-code", "堡垒机命令审计日志", "完整记录所有终端与 Agent 执行历史", compact, nil)
 		if len(audit) == 0 {
-			opsEmptyState(c, pal, "file-code", "暂无审计日志记录", "执行命令后将自动写入审计流水")
+			opsEmptyState(pal, "file-code", "暂无审计日志记录", "执行命令后将自动写入审计流水")
 			return
 		}
-		ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
+		ui.Column().Style(style.Width(style.Percent(100)), style.Gap(6)).Children(func() {
 			for _, entry := range audit {
 				entry := entry
 				if compact {
-					ui.Column(c).
+					ui.Column().
 						Key("bst-aud-"+entry.ID).
-						WidthPercent(100).
-						MinWidth(0).
-						Radius(8).
-						Background(pal.CardActive).
-						Border(1, pal.Border).
-						Padding(8, 10).
-						Gap(5).
+						Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Radius(8), style.Background(pal.CardActive), style.BorderWidth(1), style.BorderColor(pal.Border), style.Padding(8, 10), style.Gap(5)).
 						Children(func() {
-							ui.Row(c).WidthPercent(100).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-								opsStatusBadge(c, pal, nonEmpty(entry.Risk, "readonly"))
-								opsStatusBadge(c, pal, nonEmpty(entry.Decision, "approved"))
-								ui.Text(c, fmt.Sprintf("exit=%d · %dms", entry.ExitCode, entry.DurationMS)).Font("monospace").FontSize(10.5).TextColor(pal.Muted)
-								ui.Box(c).Grow(1)
-								ui.Text(c, formatCompactTime(entry.Timestamp)).Font("monospace").FontSize(10.5).TextColor(pal.Subtle)
+							ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
+								opsStatusBadge(pal, nonEmpty(entry.Risk, "readonly"))
+								opsStatusBadge(pal, nonEmpty(entry.Decision, "approved"))
+								ui.Textf("exit=%d · %dms", entry.ExitCode, entry.DurationMS).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Muted))
+								ui.Box().Style(style.Grow(1))
+								ui.Text(formatCompactTime(entry.Timestamp)).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Subtle))
 							})
-							ui.Text(c, entry.Command).Font("monospace").FontSize(11.5).TextColor(pal.Ink).Wrap()
+							ui.Text(entry.Command).Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(pal.Ink))
 						})
 					continue
 				}
-				ui.Row(c).
+				ui.Row().
 					Key("bst-aud-"+entry.ID).
-					WidthPercent(100).
-					Radius(8).
-					Background(pal.CardActive).
-					Border(1, pal.Border).
-					Padding(8, 11).
-					Gap(8).
-					AlignItems(ui.Center).
+					Style(style.Width(style.Percent(100)), style.Radius(8), style.Background(pal.CardActive), style.BorderWidth(1), style.BorderColor(pal.Border), style.Padding(8, 11), style.Gap(8), style.Align(style.Center)).
 					Children(func() {
-						ui.Text(c, formatCompactTime(entry.Timestamp)).Font("monospace").FontSize(11).TextColor(pal.Subtle).Width(86).Shrink(0)
-						opsStatusBadge(c, pal, nonEmpty(entry.Risk, "readonly"))
-						opsStatusBadge(c, pal, nonEmpty(entry.Decision, "approved"))
-						ui.Text(c, entry.Command).Font("monospace").FontSize(11.5).TextColor(pal.Ink).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-						ui.Text(c, fmt.Sprintf("exit=%d · %dms", entry.ExitCode, entry.DurationMS)).Font("monospace").FontSize(11).TextColor(pal.Muted).Shrink(0)
+						ui.Text(formatCompactTime(entry.Timestamp)).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Subtle), style.Width(86), style.NoShrink(true))
+						opsStatusBadge(pal, nonEmpty(entry.Risk, "readonly"))
+						opsStatusBadge(pal, nonEmpty(entry.Decision, "approved"))
+						ui.Text(entry.Command).Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+						ui.Textf("exit=%d · %dms", entry.ExitCode, entry.DurationMS).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted), style.NoShrink(true))
 					})
 			}
 		})
 	})
 }
 
-func (p *Page) renderBastionConfig(c *ui.Context, pal theme.Palette, svc ui.Services, statusMap map[string]any, busy, compact bool) {
-	opsCardCompact(c, pal, "bst-cfg-card", compact, func() {
-		opsSectionHeaderCompact(c, pal, "settings", "安全策略与客户端桥接配置", "控制 Agent 命令审批模式、默认超时与 Xshell/PuTTY 桥接参数", compact, nil)
+func (p *Page) renderBastionConfig(pal theme.Palette, statusMap map[string]any, busy, compact bool) {
+	opsCardCompact(pal, "bst-cfg-card", compact, func() {
+		opsSectionHeaderCompact(pal, "settings", "安全策略与客户端桥接配置", "控制 Agent 命令审批模式、默认超时与 Xshell/PuTTY 桥接参数", compact, nil)
 
 		// Xshell / SecureCRT / PuTTY Local Bridge status well matching BastionTerminalPanel.tsx
 		if len(statusMap) > 0 {
 			xshellPath := mapString(statusMap, "xshell_script_path", "xshell_bridge_script", "bridge_script")
 			securecrtPath := mapString(statusMap, "securecrt_script_path")
 			puttyPath := mapString(statusMap, "bridge_exe_path")
-			ui.Column(c).WidthPercent(100).Radius(8).Background(pal.WellBg).Border(1, pal.Border).Padding(9, 11).Gap(6).Children(func() {
-				ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-					opsIcon(c, "wifi", 13, pal.Emerald)
-					ui.Text(c, "本机 SSH 桥接守护状态").FontSize(12).Bold().TextColor(pal.Ink).Grow(1)
+			ui.Column().Style(style.Width(style.Percent(100)), style.Radius(8), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Padding(9, 11), style.Gap(6)).Children(func() {
+				ui.Row().Style(style.Width(style.Percent(100)), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					opsIcon("wifi", 13, pal.Emerald)
+					ui.Text("本机 SSH 桥接守护状态").Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.Grow(1))
 					runningStr := "online"
 					if mapString(statusMap, "running") == "false" || statusMap["ok"] == false {
 						runningStr = "offline"
 					}
-					opsStatusBadge(c, pal, runningStr)
+					opsStatusBadge(pal, runningStr)
 				})
 				if xshellPath != "" {
-					ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "Xshell 同步脚本: "+xshellPath).Font("monospace").FontSize(10.5).TextColor(pal.Muted).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-						cpBtn := opsButton(c, pal, "bst-cfg-copy-xshell", "copy", "复制 Xshell", false, false)
-						if cpBtn.Clicked() {
-							svc.WriteClipboard(xshellPath)
+					ui.Row().Style(style.Width(style.Percent(100)), style.Gap(6), style.Align(style.Center)).Children(func() {
+						ui.Text("Xshell 同步脚本: "+xshellPath).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Muted), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+						cpBtn := opsButton(pal, "bst-cfg-copy-xshell", "copy", "复制 Xshell", false, false)
+						cpBtn.OnClick(func() {
+							if cur := ui.Current(); cur != nil {
+								cur.Clipboard().SetText(xshellPath)
+							}
 							p.pushToast("已复制 Xshell 桥接脚本路径", state.ToastSuccess)
-						}
+						})
 					})
 				} else {
-					ui.Text(c, "在 Xshell / SecureCRT 中加载 astrorder-xshell-bridge.js 即可自动同步在线终端").FontSize(11).TextColor(pal.Muted).Wrap()
+					ui.Text("在 Xshell / SecureCRT 中加载 astrorder-xshell-bridge.js 即可自动同步在线终端").Style(style.FontSize(11), style.TextColor(pal.Muted))
 				}
 				if securecrtPath != "" {
-					ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "SecureCRT 脚本: "+securecrtPath).Font("monospace").FontSize(10.5).TextColor(pal.Muted).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-						cpBtn := opsButton(c, pal, "bst-cfg-copy-crt", "copy", "复制 SecureCRT", false, false)
-						if cpBtn.Clicked() {
-							svc.WriteClipboard(securecrtPath)
+					ui.Row().Style(style.Width(style.Percent(100)), style.Gap(6), style.Align(style.Center)).Children(func() {
+						ui.Text("SecureCRT 脚本: "+securecrtPath).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Muted), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+						cpBtn := opsButton(pal, "bst-cfg-copy-crt", "copy", "复制 SecureCRT", false, false)
+						cpBtn.OnClick(func() {
+							if cur := ui.Current(); cur != nil {
+								cur.Clipboard().SetText(securecrtPath)
+							}
 							p.pushToast("已复制 SecureCRT 桥接脚本路径", state.ToastSuccess)
-						}
+						})
 					})
 				}
 				if puttyPath != "" {
-					ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "PuTTY 桥接程序: "+puttyPath).Font("monospace").FontSize(10.5).TextColor(pal.Muted).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-						cpBtn := opsButton(c, pal, "bst-cfg-copy-putty", "copy", "复制 PuTTY", false, false)
-						if cpBtn.Clicked() {
-							svc.WriteClipboard(puttyPath)
+					ui.Row().Style(style.Width(style.Percent(100)), style.Gap(6), style.Align(style.Center)).Children(func() {
+						ui.Text("PuTTY 桥接程序: "+puttyPath).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Muted), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+						cpBtn := opsButton(pal, "bst-cfg-copy-putty", "copy", "复制 PuTTY", false, false)
+						cpBtn.OnClick(func() {
+							if cur := ui.Current(); cur != nil {
+								cur.Clipboard().SetText(puttyPath)
+							}
 							p.pushToast("已复制 PuTTY 桥接程序路径", state.ToastSuccess)
-						}
+						})
 					})
 				}
 			})
 		}
 
-		ui.Row(c).WidthPercent(100).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "审批策略:").FontSize(12).Bold().TextColor(pal.Muted).Shrink(0)
+		ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Text("审批策略:").Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.NoShrink(true))
 			for _, pol := range []struct{ id, label string }{
 				{"manual", "manual（全部人工审批）"},
 				{"readonly_auto", "readonly_auto（只读自动放行）"},
 			} {
 				pol := pol
-				chip := opsChipButton(c, pal, "bst-pol-"+pol.id, pol.label, p.bastion.cfgPolicy == pol.id)
-				if chip.Clicked() {
+				chip := opsChipButton(pal, "bst-pol-"+pol.id, pol.label, p.bastion.cfgPolicy == pol.id)
+				chip.OnClick(func() {
 					p.bastion.cfgPolicy = pol.id
-				}
+					p.bump()
+				})
 			}
 		})
 
 		if compact {
-			ui.Column(c).WidthPercent(100).MinWidth(0).Gap(8).Children(func() {
-				ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
-					ui.Text(c, "默认命令超时 (秒)").FontSize(11).TextColor(pal.Muted)
-					opsTextInput(c, pal, "bst-cfg-timeout", &p.bastion.cfgTimeoutBuf, "60").WidthPercent(100)
+			ui.Column().Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Gap(8)).Children(func() {
+				ui.Column().Style(style.Width(style.Percent(100)), style.Gap(4)).Children(func() {
+					ui.Text("默认命令超时 (秒)").Style(style.FontSize(11), style.TextColor(pal.Muted))
+					opsTextInput(pal, "bst-cfg-timeout", &p.bastion.cfgTimeoutBuf, "60").Style(style.Width(style.Percent(100)))
 				})
-				ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
-					ui.Text(c, "Fallback PuTTY 路径（可选）").FontSize(11).TextColor(pal.Muted)
-					opsTextInput(c, pal, "bst-cfg-putty", &p.bastion.cfgPuttyBuf, `C:\Program Files\PuTTY\putty.exe`).WidthPercent(100)
+				ui.Column().Style(style.Width(style.Percent(100)), style.Gap(4)).Children(func() {
+					ui.Text("Fallback PuTTY 路径（可选）").Style(style.FontSize(11), style.TextColor(pal.Muted))
+					opsTextInput(pal, "bst-cfg-putty", &p.bastion.cfgPuttyBuf, `C:\Program Files\PuTTY\putty.exe`).Style(style.Width(style.Percent(100)))
 				})
 			})
 		} else {
-			ui.Row(c).WidthPercent(100).Wrap().Gap(10).Children(func() {
-				ui.Column(c).Grow(1).MinWidth(220).Gap(4).Children(func() {
-					ui.Text(c, "默认命令超时 (秒)").FontSize(11).TextColor(pal.Muted)
-					opsTextInput(c, pal, "bst-cfg-timeout", &p.bastion.cfgTimeoutBuf, "60").WidthPercent(100)
+			ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(10)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(220), style.Gap(4)).Children(func() {
+					ui.Text("默认命令超时 (秒)").Style(style.FontSize(11), style.TextColor(pal.Muted))
+					opsTextInput(pal, "bst-cfg-timeout", &p.bastion.cfgTimeoutBuf, "60").Style(style.Width(style.Percent(100)))
 				})
-				ui.Column(c).Grow(2).MinWidth(260).Gap(4).Children(func() {
-					ui.Text(c, "Fallback PuTTY 路径（可选）").FontSize(11).TextColor(pal.Muted)
-					opsTextInput(c, pal, "bst-cfg-putty", &p.bastion.cfgPuttyBuf, `C:\Program Files\PuTTY\putty.exe`).WidthPercent(100)
+				ui.Column().Style(style.Grow(2), style.MinWidth(260), style.Gap(4)).Children(func() {
+					ui.Text("Fallback PuTTY 路径（可选）").Style(style.FontSize(11), style.TextColor(pal.Muted))
+					opsTextInput(pal, "bst-cfg-putty", &p.bastion.cfgPuttyBuf, `C:\Program Files\PuTTY\putty.exe`).Style(style.Width(style.Percent(100)))
 				})
 			})
 		}
 
-		saveBtn := opsButton(c, pal, "bst-cfg-save", "check", "保存堡垒机配置", true, busy)
-		if saveBtn.Clicked() {
+		saveBtn := opsButton(pal, "bst-cfg-save", "check", "保存堡垒机配置", true, busy)
+		saveBtn.OnClick(func() {
 			timeoutSec, _ := strconv.Atoi(strings.TrimSpace(p.bastion.cfgTimeoutBuf))
 			if timeoutSec <= 0 {
 				timeoutSec = 60
@@ -1571,45 +1519,30 @@ func (p *Page) renderBastionConfig(c *ui.Context, pal theme.Palette, svc ui.Serv
 				Policy:            nonEmpty(p.bastion.cfgPolicy, "manual"),
 				FallbackPuttyPath: strings.TrimSpace(p.bastion.cfgPuttyBuf),
 				DefaultTimeoutSec: timeoutSec,
-			}, svc)
-		}
+			})
+		})
 	})
 }
 
-func bastionDarkBtn(c *ui.Context, key, iconName, label string, danger bool) ui.Element {
-	bg := ui.Hex("#1E293B")
-	fg := ui.Hex("#E2E8F0")
-	border := ui.Hex("#334155")
+func bastionDarkBtn(key, iconName, label string, danger bool) ui.Element {
+	bg := style.Hex("#1E293B")
+	fg := style.Hex("#E2E8F0")
+	border := style.Hex("#334155")
+	hoverAttr := style.Hover(style.Background(style.Hex("#334155")), style.BorderColor(style.Hex("#475569")))
 	if danger {
-		bg = ui.RGBA(239, 68, 68, 0.16)
-		fg = ui.Hex("#F87171")
-		border = ui.RGBA(239, 68, 68, 0.45)
+		bg = style.RGBA(239, 68, 68, 0.16)
+		fg = style.Hex("#F87171")
+		border = style.RGBA(239, 68, 68, 0.45)
+		hoverAttr = style.Hover(style.Background(style.RGBA(220, 38, 38, 0.34)), style.BorderColor(style.Hex("#DC2626")))
 	}
-	el := ui.Row(c).
+	el := ui.Row().
 		Key(key).
-		Height(25).
-		Padding(0, 9).
-		Gap(5).
-		AlignItems(ui.Center).
-		Radius(6).
-		Background(bg).
-		Border(1, border).
-		Label(label).
-		Cursor(ui.CursorPointer).
-		Shrink(0)
-	if el.Hovered() {
-		if danger {
-			el.Background(ui.Hex("#DC2626")).Border(1, ui.Hex("#DC2626"))
-			fg = ui.Hex("#FFFFFF")
-		} else {
-			el.Background(ui.Hex("#334155")).Border(1, ui.Hex("#475569"))
-		}
-	}
+		Style(style.Height(25), style.Padding(0, 9), style.Gap(5), style.Align(style.Center), style.Radius(6), style.Background(bg), style.BorderWidth(1), style.BorderColor(border), style.Cursor(style.CursorPointer), style.NoShrink(true), hoverAttr).Label(label)
 	el.Children(func() {
 		if iconName != "" {
-			opsIcon(c, iconName, 11.5, fg)
+			opsIcon(iconName, 11.5, fg)
 		}
-		ui.Text(c, label).FontSize(11).FontWeight(600).TextColor(fg).SingleLine()
+		ui.Text(label).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
 	})
 	return el
 }

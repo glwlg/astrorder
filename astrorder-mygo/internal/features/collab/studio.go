@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -276,7 +277,7 @@ func studioStateLabel(st string) string {
 	}
 }
 
-func studioStateColors(st string, pal theme.Palette) (fg, bg ui.Color) {
+func studioStateColors(st string, pal theme.Palette) (fg, bg style.Color) {
 	switch st {
 	case "approval":
 		return pal.Orange, pal.OrangeSoft
@@ -291,37 +292,37 @@ func studioStateColors(st string, pal theme.Palette) (fg, bg ui.Color) {
 	}
 }
 
-func studioActorBubble(a studioActor, isLounge, poked, treatActive bool) (text string, fg, bg ui.Color, palRef bool) {
+func studioActorBubble(a studioActor, isLounge, poked, treatActive bool) (text string, fg, bg style.Color, palRef bool) {
 	idx := studioHash(a.ID)
 	if treatActive {
-		return studioTreatQuips[idx%len(studioTreatQuips)], ui.Color{}, ui.Color{}, true
+		return studioTreatQuips[idx%len(studioTreatQuips)], style.Color{}, style.Color{}, true
 	}
 	if poked {
-		return studioPokeQuips[idx%len(studioPokeQuips)], ui.Color{}, ui.Color{}, true
+		return studioPokeQuips[idx%len(studioPokeQuips)], style.Color{}, style.Color{}, true
 	}
 	switch a.State {
 	case "approval":
 		if len(a.PendingApprovals) > 0 && strings.TrimSpace(a.PendingApprovals[0].Title) != "" {
-			return truncateRunes(a.PendingApprovals[0].Title, 16), ui.Color{}, ui.Color{}, false
+			return truncateRunes(a.PendingApprovals[0].Title, 16), style.Color{}, style.Color{}, false
 		}
-		return studioApprovalQuips[idx%len(studioApprovalQuips)], ui.Color{}, ui.Color{}, false
+		return studioApprovalQuips[idx%len(studioApprovalQuips)], style.Color{}, style.Color{}, false
 	case "working":
 		if strings.TrimSpace(a.Summary) != "" {
-			return truncateRunes(a.Summary, 16), ui.Color{}, ui.Color{}, false
+			return truncateRunes(a.Summary, 16), style.Color{}, style.Color{}, false
 		}
 		if a.Kind == "subagent" {
-			return studioSubagentQuips[idx%len(studioSubagentQuips)], ui.Color{}, ui.Color{}, false
+			return studioSubagentQuips[idx%len(studioSubagentQuips)], style.Color{}, style.Color{}, false
 		}
-		return studioWorkingQuips[idx%len(studioWorkingQuips)], ui.Color{}, ui.Color{}, false
+		return studioWorkingQuips[idx%len(studioWorkingQuips)], style.Color{}, style.Color{}, false
 	case "error":
-		return "遇到点小状况💨", ui.Color{}, ui.Color{}, false
+		return "遇到点小状况💨", style.Color{}, style.Color{}, false
 	case "done":
-		return "搞定收工✨", ui.Color{}, ui.Color{}, false
+		return "搞定收工✨", style.Color{}, style.Color{}, false
 	default:
 		if isLounge {
-			return studioLoungeQuips[idx%len(studioLoungeQuips)], ui.Color{}, ui.Color{}, false
+			return studioLoungeQuips[idx%len(studioLoungeQuips)], style.Color{}, style.Color{}, false
 		}
-		return studioIdleDeskQuips[idx%len(studioIdleDeskQuips)], ui.Color{}, ui.Color{}, false
+		return studioIdleDeskQuips[idx%len(studioIdleDeskQuips)], style.Color{}, style.Color{}, false
 	}
 }
 
@@ -600,6 +601,18 @@ func (p *Page) buildStudioFloorSnapshotAt(
 	selectedGroup *api.BotGroup,
 	now time.Time,
 ) studioFloorSnapshot {
+	return p.buildStudioFloorSnapshotWithSearch(sessions, agents, tasks, approvals, selectedGroup, now, p.studioSearch)
+}
+
+func (p *Page) buildStudioFloorSnapshotWithSearch(
+	sessions []api.Session,
+	agents map[string]api.Agent,
+	tasks []api.Task,
+	approvals []api.Approval,
+	selectedGroup *api.BotGroup,
+	now time.Time,
+	searchRaw string,
+) studioFloorSnapshot {
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -608,7 +621,7 @@ func (p *Page) buildStudioFloorSnapshotAt(
 		filter = "active_priority"
 	}
 	projFilter := strings.TrimSpace(p.studioProjectFilter)
-	searchQ := strings.ToLower(strings.TrimSpace(p.studioSearch))
+	searchQ := strings.ToLower(strings.TrimSpace(searchRaw))
 
 	// 1. Separate unarchived sessions vs primary (non-hidden-rail) sessions.
 	// Mirrors frontend/src/features/studio/studioFloorModel.ts:393-401.
@@ -1184,9 +1197,114 @@ func (p *Page) buildStudioFloorSnapshotAt(
 	return out
 }
 
+type studioFloorResolved struct {
+	model      studioFloorSnapshot
+	charMap    map[string]live2d.CharacterID
+	liveRigIDs map[string]bool
+	allTasks   []api.Task
+	storeSkins map[string]string
+}
+
+func (p *Page) resolveStudioFloorData(selectedGroup *api.BotGroup, nowWall time.Time, search string) studioFloorResolved {
+	minuteBucket := nowWall.Unix() / 60
+	var storeVer uint64
+	if p.store != nil {
+		storeVer = p.store.Version()
+	}
+	groupKey := ""
+	groupMemN := 0
+	if selectedGroup != nil {
+		groupKey = selectedGroup.ID
+		groupMemN = len(selectedGroup.Members)
+	}
+
+	if p.studioCacheValid &&
+		p.studioCacheStoreVer == storeVer &&
+		p.studioCacheGroupID == groupKey &&
+		p.studioCacheGroupMemN == groupMemN &&
+		p.studioCacheFilter == p.studioFilter &&
+		p.studioCacheProject == p.studioProjectFilter &&
+		p.studioCacheSearch == search &&
+		p.studioCacheLounge == p.studioLoungeEnabled &&
+		p.studioCacheSkinRev == p.studioSkinOverridesRev &&
+		p.studioCacheMinute == minuteBucket {
+		return studioFloorResolved{
+			model:      p.studioCacheModel,
+			charMap:    p.studioCacheCharMap,
+			liveRigIDs: p.studioCacheLiveRigIDs,
+			allTasks:   p.studioCacheAllTasks,
+			storeSkins: p.studioCacheStoreSkins,
+		}
+	}
+
+	var liveSessions []api.Session
+	var allApprovals []api.Approval
+	var allTasks []api.Task
+	agents := make(map[string]api.Agent)
+	storeSkins := make(map[string]string)
+	if p.store != nil {
+		p.store.Read(func(st *state.State) {
+			for k, ag := range st.Agents {
+				agents[k] = ag
+			}
+			liveSessions = make([]api.Session, 0, len(st.Sessions))
+			for _, sess := range st.Sessions {
+				liveSessions = append(liveSessions, sess)
+			}
+			for _, list := range st.Tasks {
+				allTasks = append(allTasks, list...)
+			}
+			allApprovals = make([]api.Approval, 0, len(st.Approvals))
+			for _, ap := range st.Approvals {
+				allApprovals = append(allApprovals, ap)
+			}
+			for k, v := range st.Live2DSkins {
+				storeSkins[k] = v
+			}
+		})
+	}
+
+	model := p.buildStudioFloorSnapshotWithSearch(liveSessions, agents, allTasks, allApprovals, selectedGroup, nowWall, search)
+	charMap := studioAssignCharacters(p, model, storeSkins)
+	liveRigIDs := studioAnimatedRigIDs(model, maxLive2DRigBudget)
+
+	p.studioCacheValid = true
+	p.studioCacheStoreVer = storeVer
+	p.studioCacheGroupID = groupKey
+	p.studioCacheGroupMemN = groupMemN
+	p.studioCacheFilter = p.studioFilter
+	p.studioCacheProject = p.studioProjectFilter
+	p.studioCacheSearch = search
+	p.studioCacheLounge = p.studioLoungeEnabled
+	p.studioCacheSkinRev = p.studioSkinOverridesRev
+	p.studioCacheMinute = minuteBucket
+	p.studioCacheModel = model
+	p.studioCacheCharMap = charMap
+	p.studioCacheLiveRigIDs = liveRigIDs
+	p.studioCacheAllTasks = allTasks
+	p.studioCacheStoreSkins = storeSkins
+
+	return studioFloorResolved{
+		model:      model,
+		charMap:    charMap,
+		liveRigIDs: liveRigIDs,
+		allTasks:   allTasks,
+		storeSkins: storeSkins,
+	}
+}
+
+func studioContextNow(c *ui.Context) time.Time {
+	if c != nil {
+		if now := c.Now(); !now.IsZero() {
+			return now
+		}
+	}
+	return time.Now()
+}
+
 // renderStageTab renders the full-width 1:1 Studio Floor ("工位大厅") workspace
 // matching frontend/src/features/studio/StudioFloorPage.tsx.
-func (p *Page) renderStageTab(c *ui.Context, pal theme.Palette) {
+func (p *Page) renderStageTab(pal theme.Palette) {
 	p.mu.RLock()
 	groups := append([]api.BotGroup(nil), p.groups...)
 	selectedGroupID := p.selectedGroupID
@@ -1204,239 +1322,159 @@ func (p *Page) renderStageTab(c *ui.Context, pal theme.Palette) {
 	}
 	if selectedGroup == nil && len(groups) > 0 {
 		selectedGroup = &groups[0]
-		p.selectGroup(selectedGroup.ID)
+		p.selectGroupInternal(selectedGroup.ID, false)
 	}
 
+	searchSig := p.strSig("studio-search-input", &p.studioSearch)
 	nowWall := time.Now()
-	minuteBucket := nowWall.Unix() / 60
-	var storeVer uint64
-	if p.store != nil {
-		storeVer = p.store.Version()
-	}
-	groupKey := ""
-	groupMemN := 0
-	if selectedGroup != nil {
-		groupKey = selectedGroup.ID
-		groupMemN = len(selectedGroup.Members)
-	}
-
-	var model studioFloorSnapshot
-	var charMap map[string]live2d.CharacterID
-	var liveRigIDs map[string]bool
-	var allTasks []api.Task
-	var storeSkins map[string]string
-
-	if p.studioCacheValid &&
-		p.studioCacheStoreVer == storeVer &&
-		p.studioCacheGroupID == groupKey &&
-		p.studioCacheGroupMemN == groupMemN &&
-		p.studioCacheFilter == p.studioFilter &&
-		p.studioCacheProject == p.studioProjectFilter &&
-		p.studioCacheSearch == p.studioSearch &&
-		p.studioCacheLounge == p.studioLoungeEnabled &&
-		p.studioCacheSkinRev == p.studioSkinOverridesRev &&
-		p.studioCacheMinute == minuteBucket {
-		model = p.studioCacheModel
-		charMap = p.studioCacheCharMap
-		liveRigIDs = p.studioCacheLiveRigIDs
-		allTasks = p.studioCacheAllTasks
-		storeSkins = p.studioCacheStoreSkins
-	} else {
-		var liveSessions []api.Session
-		var allApprovals []api.Approval
-		agents := make(map[string]api.Agent)
-		storeSkins = make(map[string]string)
-		if p.store != nil {
-			p.store.Read(func(st *state.State) {
-				for k, ag := range st.Agents {
-					agents[k] = ag
-				}
-				liveSessions = make([]api.Session, 0, len(st.Sessions))
-				for _, sess := range st.Sessions {
-					liveSessions = append(liveSessions, sess)
-				}
-				for _, list := range st.Tasks {
-					allTasks = append(allTasks, list...)
-				}
-				allApprovals = make([]api.Approval, 0, len(st.Approvals))
-				for _, ap := range st.Approvals {
-					allApprovals = append(allApprovals, ap)
-				}
-				for k, v := range st.Live2DSkins {
-					storeSkins[k] = v
-				}
-			})
-		}
-
-		model = p.buildStudioFloorSnapshotAt(liveSessions, agents, allTasks, allApprovals, selectedGroup, nowWall)
-		charMap = studioAssignCharacters(p, model, storeSkins)
-		liveRigIDs = studioAnimatedRigIDs(model, maxLive2DRigBudget)
-
-		p.studioCacheValid = true
-		p.studioCacheStoreVer = storeVer
-		p.studioCacheGroupID = groupKey
-		p.studioCacheGroupMemN = groupMemN
-		p.studioCacheFilter = p.studioFilter
-		p.studioCacheProject = p.studioProjectFilter
-		p.studioCacheSearch = p.studioSearch
-		p.studioCacheLounge = p.studioLoungeEnabled
-		p.studioCacheSkinRev = p.studioSkinOverridesRev
-		p.studioCacheMinute = minuteBucket
-		p.studioCacheModel = model
-		p.studioCacheCharMap = charMap
-		p.studioCacheLiveRigIDs = liveRigIDs
-		p.studioCacheAllTasks = allTasks
-		p.studioCacheStoreSkins = storeSkins
-	}
-	animatedRigs := 0
+	baseData := p.resolveStudioFloorData(selectedGroup, nowWall, searchSig.Peek())
 
 	// Warm sunlit architectural floor backdrop tint (Daylight warm hardwood vs Midnight lantern loft)
-	floorBg := ui.Hex("#EFE9DC")
-	plaqueBg := ui.Hex("#2F241A")
-	plaqueInk := ui.Hex("#FDF6EA")
-	loungeBg := ui.Hex("#F6F2E9")
+	floorBg := style.Hex("#EFE9DC")
+	plaqueBg := style.Hex("#2F241A")
+	plaqueInk := style.Hex("#FDF6EA")
+	loungeBg := style.Hex("#F6F2E9")
 	if pal.Dark {
-		floorBg = ui.Hex("#18161C")
-		plaqueBg = ui.Hex("#262130")
-		plaqueInk = ui.Hex("#F7EBD8")
-		loungeBg = ui.Hex("#1E1B24")
+		floorBg = style.Hex("#18161C")
+		plaqueBg = style.Hex("#262130")
+		plaqueInk = style.Hex("#F7EBD8")
+		loungeBg = style.Hex("#1E1B24")
 	}
 
-	clockText, vibeText := studioAmbiance(time.Now())
+	clockText, vibeText := studioAmbiance(nowWall)
 	currentTreat := studioTreats[p.studioTreatIndex%len(studioTreats)]
 	activeFilter := p.studioFilter
 	if activeFilter == "" {
 		activeFilter = "active_priority"
 	}
 
-	var selectedActor *studioActor
-	if p.studioSelectedActorID != "" {
-		if act, ok := model.AllActorsByID[p.studioSelectedActorID]; ok {
-			selectedActor = &act
-		}
-	}
-
-	ui.Column(c).
+	ui.Column().
 		Key("studio-floor-root").
-		Fill().
-		MinWidth(0).
-		MinHeight(0).
-		Background(floorBg).
+		Style(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0), style.Background(floorBg)).
 		Children(func() {
 			// --- 1. Floating Studio HUD Ribbon (.sf-header) ---
-			p.renderStudioHUDHeader(c, pal, model, clockText, vibeText, groupsLoading)
+			// Search TextInputBase stays mounted outside inner Dynamic so typing never loses focus.
+			p.renderStudioHUDHeader(pal, selectedGroup, baseData.model, searchSig, clockText, vibeText, groupsLoading)
 
 			// --- 2. Main Floor + Cafe Lounge + Optional Detail Inspector ---
-			ui.Row(c).
+			ui.Row().
 				Key("studio-floor-stage-row").
-				Grow(1).
-				FillWidth().
-				MinHeight(0).
+				Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
 				Children(func() {
-					// Scrollable Main Office Floor (Islands + Optional Lounge)
-					ui.Scroll(c).Key("studio-floor-scroll").Grow(1).FillHeight().MinWidth(0).Children(func() {
-						ui.Column(c).FillWidth().Padding(16, 20, 28, 20).Gap(16).Children(func() {
-							renderErrorBanner(c, pal, groupsErr)
+					ui.Dynamic(func() {
+						search := searchSig.Get()
+						data := p.resolveStudioFloorData(selectedGroup, time.Now(), search)
+						model := data.model
+						charMap := data.charMap
+						liveRigIDs := data.liveRigIDs
+						allTasks := data.allTasks
+						storeSkins := data.storeSkins
+						animatedRigs := 0
 
-							// Floor Main Split: Left/Center Work Zone + Right Cafe Lounge
-							showLounge := p.studioLoungeEnabled && activeFilter != "working_only"
-							ui.Row(c).FillWidth().Gap(16).AlignItems(ui.Start).Children(func() {
-								// Work Zone: Project Islands
-								ui.Column(c).Key("studio-work-zone").Grow(1).MinWidth(0).Gap(14).Children(func() {
-									if len(model.Islands) == 0 {
-										p.renderStudioEmptyFloor(c, pal)
-									} else {
-										for idx, isl := range model.Islands {
-											isl := isl
-											p.renderStudioProjectIsland(c, pal, isl, idx, plaqueBg, plaqueInk, currentTreat, charMap, storeSkins, liveRigIDs, &animatedRigs)
+						var selectedActor *studioActor
+						if p.studioSelectedActorID != "" {
+							if act, ok := model.AllActorsByID[p.studioSelectedActorID]; ok {
+								selectedActor = &act
+							}
+						}
+
+						// Scrollable Main Office Floor (Islands + Optional Lounge)
+						ui.ScrollView().Key("studio-floor-scroll").Style(style.Grow(1), style.Height(style.Fill), style.MinWidth(0)).Children(func() {
+							ui.Column().Style(style.Width(style.Fill), style.Padding(16, 20, 28, 20), style.Gap(16)).Children(func() {
+								renderErrorBanner(pal, groupsErr)
+
+								// Floor Main Split: Left/Center Work Zone + Right Cafe Lounge
+								showLounge := p.studioLoungeEnabled && activeFilter != "working_only"
+								ui.Row().Style(style.Width(style.Fill), style.Gap(16), style.Align(style.Start)).Children(func() {
+									// Work Zone: Project Islands
+									ui.Column().Key("studio-work-zone").Style(style.Grow(1), style.MinWidth(0), style.Gap(14)).Children(func() {
+										if len(model.Islands) == 0 {
+											p.renderStudioEmptyFloor(pal, search)
+										} else {
+											for idx, isl := range model.Islands {
+												isl := isl
+												p.renderStudioProjectIsland(pal, isl, idx, plaqueBg, plaqueInk, currentTreat, charMap, storeSkins, liveRigIDs, &animatedRigs)
+											}
 										}
+									})
+
+									// Right Wing: Cafe Terrace Lounge ("☕ 茶水吧台")
+									if showLounge {
+										p.renderStudioLoungeWing(pal, model.LoungeActors, loungeBg, plaqueBg, plaqueInk, currentTreat, charMap, storeSkins, liveRigIDs, &animatedRigs)
 									}
 								})
 
-								// Right Wing: Cafe Terrace Lounge ("☕ 茶水吧台")
-								if showLounge {
-									p.renderStudioLoungeWing(c, pal, model.LoungeActors, loungeBg, plaqueBg, plaqueInk, currentTreat, charMap, storeSkins, liveRigIDs, &animatedRigs)
+								// Bottom Compact Telemetry Strip: Active Tasks & Shared Group Blackboard
+								if len(allTasks) > 0 || len(bbEntries) > 0 {
+									p.renderStudioTelemetryStrip(pal, allTasks, bbEntries, selectedGroup)
 								}
 							})
-
-							// Bottom Compact Telemetry Strip: Active Tasks & Shared Group Blackboard
-							if len(allTasks) > 0 || len(bbEntries) > 0 {
-								p.renderStudioTelemetryStrip(c, pal, allTasks, bbEntries, selectedGroup)
-							}
 						})
-					})
 
-					// Right Floating Workstation Detail Inspector Card (Single Click on Desk)
-					if selectedActor != nil {
-						p.renderStudioDetailInspector(c, pal, *selectedActor, charMap, storeSkins)
-					}
+						// Right Floating Workstation Detail Inspector Card (Single Click on Desk)
+						if selectedActor != nil {
+							p.renderStudioDetailInspector(pal, *selectedActor, charMap, storeSkins)
+						}
+					})
 				})
 		})
 }
 
-func (p *Page) renderStudioHUDHeader(c *ui.Context, pal theme.Palette, model studioFloorSnapshot, clockText, vibeText string, refreshing bool) {
-	ui.Column(c).
+func (p *Page) renderStudioHUDHeader(
+	pal theme.Palette,
+	selectedGroup *api.BotGroup,
+	baseModel studioFloorSnapshot,
+	searchSig *ui.Signal[string],
+	clockText, vibeText string,
+	refreshing bool,
+) {
+	c := ui.Current()
+	ui.Column().
 		Key("studio-hud-header").
-		FillWidth().
-		Padding(11, 18).
-		Gap(9).
-		Background(pal.CardBg).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.Border).
-		Shrink(0).
+		Style(style.Width(style.Fill), style.Padding(11, 18), style.Gap(9), style.Background(pal.CardBg), style.BorderColor(pal.Border), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
 			// Row 1: Title + Wall Clock + Live Metrics + Quick Actions
-			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Wrap().Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center), style.Wrap(true)).Children(func() {
 				// Left identity & clock
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-					ui.Box(c).
-						Size(30, 30).
-						Radius(8).
-						Background(pal.WellBg).
-						Border(1, pal.Border).
-						Center().
-						Shrink(0).
+				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+					ui.Box().
+						Style(style.Width(30), style.Height(30), style.Radius(8), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
 						Children(func() {
-							skeuoIcon(c, "desktop", "sparkles", 20, pal.Orange)
+							skeuoIcon("desktop", "sparkles", 20, pal.Orange)
 						})
-					ui.Text(c, "工位大厅").FontSize(15.5).FontWeight(750).TextColor(pal.Ink).SingleLine()
+					ui.Text("工位大厅").Style(style.FontSize(15.5), style.FontWeight(750), style.TextColor(pal.Ink), style.SingleLine(true))
 
 					// Wall clock ambiance pill
-					ui.Row(c).
-						Height(24).
-						Padding(0, 8).
-						Gap(5).
-						AlignItems(ui.Center).
-						Radius(99).
-						Background(pal.LCDBg).
-						Shrink(0).
+					ui.Row().
+						Style(style.Height(24), style.Padding(0, 8), style.Gap(5), style.Align(style.Center), style.Radius(99), style.Background(pal.LCDBg), style.NoShrink(true)).
 						Children(func() {
-							theme.StatusDot(c, pal.Amber, 5.5)
-							ui.Text(c, clockText).Font("monospace").FontSize(11).FontWeight(700).TextColor(pal.LCDInk).SingleLine()
-							ui.Text(c, vibeText).FontSize(10.5).TextColor(pal.LCDMuted).SingleLine()
+							theme.StatusDot(pal.Amber, 5.5)
+							ui.Text(clockText).Style(style.Font("monospace"), style.FontSize(11), style.FontWeight(700), style.TextColor(pal.LCDInk), style.SingleLine(true))
+							ui.Text(vibeText).Style(style.FontSize(10.5), style.TextColor(pal.LCDMuted), style.SingleLine(true))
 						})
 				})
 
-				// Live status telemetry metrics
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-					statusPill(c, pal, fmt.Sprintf("干活中 %d", model.WorkingCount), pal.Emerald, pal.EmeraldSoft, true)
-					if model.ApprovalCount > 0 {
-						statusPill(c, pal, fmt.Sprintf("待审批 %d", model.ApprovalCount), pal.Orange, pal.OrangeSoft, true)
-					}
-					statusPill(c, pal, fmt.Sprintf("子代理 %d", model.SubagentCount), pal.Violet, pal.VioletSoft, false)
-					statusPill(c, pal, fmt.Sprintf("茶水间 %d", model.LoungeCount), pal.Muted, pal.WellBg, false)
+				// Live status telemetry metrics (reactive to searchSig without unmounting search input)
+				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					ui.Dynamic(func() {
+						data := p.resolveStudioFloorData(selectedGroup, time.Now(), searchSig.Get())
+						model := data.model
+						statusPill(pal, fmt.Sprintf("干活中 %d", model.WorkingCount), pal.Emerald, pal.EmeraldSoft, true)
+						if model.ApprovalCount > 0 {
+							statusPill(pal, fmt.Sprintf("待审批 %d", model.ApprovalCount), pal.Orange, pal.OrangeSoft, true)
+						}
+						statusPill(pal, fmt.Sprintf("子代理 %d", model.SubagentCount), pal.Violet, pal.VioletSoft, false)
+						statusPill(pal, fmt.Sprintf("茶水间 %d", model.LoungeCount), pal.Muted, pal.WellBg, false)
+					})
 				})
 
-				ui.Box(c).Grow(1)
+				ui.Box().Style(style.Grow(1))
 
 				// Right studio controls: 全场投喂, 茶水间开关, 暂停, 刷新
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-					treatBtn := keycapBtn(c, pal, "studio-treat-all", "coffee", "全场投喂", "向全场小伙伴投喂咖啡或零食", false)
-					if treatBtn.Clicked() {
-						now := c.Now()
-						if now.IsZero() {
-							now = time.Now()
-						}
+				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+					treatBtn := keycapBtn(pal, "studio-treat-all", "coffee", "全场投喂", "向全场小伙伴投喂咖啡或零食", false)
+					treatBtn.OnClick(func() {
+						now := studioContextNow(c)
 						p.studioTreatIndex = (p.studioTreatIndex + 1) % len(studioTreats)
 						p.studioTreatWave++
 						p.studioTreatTargetID = ""
@@ -1444,39 +1482,54 @@ func (p *Page) renderStudioHUDHeader(c *ui.Context, pal theme.Palette, model stu
 						studioRecordTreatTime(p, now)
 						tr := studioTreats[p.studioTreatIndex]
 						p.pushToast(fmt.Sprintf("已向全场小伙伴投喂 %s %s！", tr.Emoji, tr.Label), state.ToastSuccess)
-					}
+						p.bump()
+						if c != nil {
+							c.After(6*time.Second+80*time.Millisecond, func() {
+								p.bump()
+							})
+						}
+					})
 
 					loungeLbl := "茶水间已开"
 					if !p.studioLoungeEnabled {
 						loungeLbl = "全员回工位"
 					}
-					loungeBtn := ui.ButtonBase(c).
-						Key("studio-toggle-lounge").
-						Height(30).
-						Padding(0, 10).
-						Gap(5).
-						AlignItems(ui.Center).
-						Radius(8).
-						Cursor(ui.CursorPointer).
-						Label(loungeLbl).
-						Checked(p.studioLoungeEnabled).
-						Shrink(0)
-					if p.studioLoungeEnabled {
-						loungeBtn.Background(pal.OrangeSoft).Border(1, pal.Orange)
-					} else {
-						loungeBtn.Background(pal.CardBg).Border(1, pal.Border)
+					loungeAttrs := []style.Attr{
+						style.Height(30),
+						style.Padding(0, 10),
+						style.Gap(5),
+						style.Align(style.Center),
+						style.Radius(8),
+						style.BorderWidth(1),
+						style.Cursor(style.CursorPointer),
+						style.NoShrink(true),
 					}
+					if p.studioLoungeEnabled {
+						loungeAttrs = append(loungeAttrs, style.Background(pal.OrangeSoft), style.BorderColor(pal.Orange))
+					} else {
+						loungeAttrs = append(loungeAttrs,
+							style.Background(pal.CardBg),
+							style.BorderColor(pal.Border),
+							style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)),
+						)
+					}
+					loungeBtn := ui.ButtonBase().
+						Key("studio-toggle-lounge").
+						Style(loungeAttrs...).
+						Label(loungeLbl).
+						Checked(p.studioLoungeEnabled)
 					loungeBtn.Children(func() {
 						fg := pal.Ink
 						if p.studioLoungeEnabled {
 							fg = pal.Orange
 						}
-						svgIcon(c, "sparkles", 13, fg)
-						ui.Text(c, loungeLbl).FontSize(12).FontWeight(600).TextColor(fg).SingleLine()
+						svgIcon("sparkles", 13, fg)
+						ui.Text(loungeLbl).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
 					})
-					if loungeBtn.Clicked() {
+					loungeBtn.OnClick(func() {
 						p.studioLoungeEnabled = !p.studioLoungeEnabled
-					}
+						p.bump()
+					})
 
 					pauseLbl := "暂停"
 					pauseIcon := "clock"
@@ -1484,29 +1537,30 @@ func (p *Page) renderStudioHUDHeader(c *ui.Context, pal theme.Palette, model stu
 						pauseLbl = "恢复"
 						pauseIcon = "play"
 					}
-					pauseBtn := keycapBtn(c, pal, "studio-toggle-pause", pauseIcon, pauseLbl, "暂停/恢复工位动效", false)
-					if pauseBtn.Clicked() {
+					pauseBtn := keycapBtn(pal, "studio-toggle-pause", pauseIcon, pauseLbl, "暂停/恢复工位动效", false)
+					pauseBtn.OnClick(func() {
 						p.studioPaused = !p.studioPaused
-					}
+						p.bump()
+					})
 
-					refBtn := keycapBtn(c, pal, "studio-refresh", "refresh", "刷新", "刷新工位与群聊协作状态", refreshing)
-					if refBtn.Clicked() {
+					refBtn := keycapBtn(pal, "studio-refresh", "refresh", "刷新", "刷新工位与群聊协作状态", refreshing)
+					refBtn.OnClick(func() {
 						p.loadGroups(true)
-					}
+					})
 				})
 			})
 
 			// Row 2: Filter Segmented Tabs + Project Filter Pills + Search Input
-			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Wrap().Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center), style.Wrap(true)).Children(func() {
 				// 3-Way Filter Tabs
-				ui.Row(c).Padding(2, 2).Gap(2).Radius(8).Background(pal.WellBg).Border(1, pal.Border).Shrink(0).Children(func() {
+				ui.Row().Style(style.Padding(2, 2), style.Gap(2), style.Radius(8), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.NoShrink(true)).Children(func() {
 					tabs := []struct {
 						ID    string
 						Label string
 					}{
 						{"active_priority", "活跃优先"},
 						{"working_only", "仅运行中"},
-						{"all_unarchived", fmt.Sprintf("全部未归档 (%d)", model.TotalUnarchived)},
+						{"all_unarchived", fmt.Sprintf("全部未归档 (%d)", baseModel.TotalUnarchived)},
 					}
 					activeFilter := p.studioFilter
 					if activeFilter == "" {
@@ -1515,127 +1569,148 @@ func (p *Page) renderStudioHUDHeader(c *ui.Context, pal theme.Palette, model stu
 					for _, tb := range tabs {
 						tb := tb
 						act := activeFilter == tb.ID
-						btn := ui.ButtonBase(c).
-							Key("studio-filter-" + tb.ID).
-							Height(26).
-							Padding(0, 10).
-							Radius(6).
-							Center().
-							Cursor(ui.CursorPointer).
-							Label(tb.Label).
-							Checked(act).
-							Shrink(0)
-						if act {
-							btn.Background(pal.CardBg).Border(1, pal.BorderStrong)
-						} else if btn.Hovered() {
-							btn.Background(pal.CardHover)
+						btnAttrs := []style.Attr{
+							style.Height(26),
+							style.Padding(0, 10),
+							style.Radius(6),
+							style.Align(style.Center),
+							style.Justify(style.Center),
+							style.BorderWidth(1),
+							style.Cursor(style.CursorPointer),
+							style.NoShrink(true),
 						}
+						if act {
+							btnAttrs = append(btnAttrs, style.Background(pal.CardBg), style.BorderColor(pal.BorderStrong))
+						} else {
+							btnAttrs = append(btnAttrs,
+								style.BorderColor(style.Transparent),
+								style.Hover(style.Background(pal.CardHover), style.BorderColor(style.Transparent)),
+							)
+						}
+						btn := ui.ButtonBase().
+							Key("studio-filter-" + tb.ID).
+							Style(btnAttrs...).
+							Label(tb.Label).
+							Checked(act)
 						btn.Children(func() {
 							fg := pal.Muted
+							lblAttrs := []style.Attr{style.FontSize(11.5), style.SingleLine(true)}
 							if act {
 								fg = pal.Ink
+								lblAttrs = append(lblAttrs, style.FontWeight(650))
 							}
-							t := ui.Text(c, tb.Label).FontSize(11.5).TextColor(fg).SingleLine()
-							if act {
-								t.FontWeight(650)
-							}
+							lblAttrs = append(lblAttrs, style.TextColor(fg))
+							ui.Text(tb.Label).Style(lblAttrs...)
 						})
-						if btn.Clicked() {
+						btn.OnClick(func() {
 							p.studioFilter = tb.ID
-						}
+							p.bump()
+						})
 					}
 				})
 
 				// Project Filter Chips
-				if len(model.Projects) > 0 {
-					ui.Row(c).Gap(5).AlignItems(ui.Center).Wrap().Children(func() {
+				if len(baseModel.Projects) > 0 {
+					ui.Row().Style(style.Gap(5), style.Align(style.Center), style.Wrap(true)).Children(func() {
 						allAct := p.studioProjectFilter == ""
-						allChip := ui.ButtonBase(c).
-							Key("studio-proj-all").
-							Height(26).
-							Padding(0, 9).
-							Radius(99).
-							Center().
-							Cursor(ui.CursorPointer).
-							Label("全部项目").
-							Shrink(0)
-						if allAct {
-							allChip.Background(pal.OrangeSoft).Border(1, pal.Orange)
-						} else {
-							allChip.Background(pal.CardBg).Border(1, pal.Border)
+						allAttrs := []style.Attr{
+							style.Height(26),
+							style.Padding(0, 9),
+							style.Radius(99),
+							style.Align(style.Center),
+							style.Justify(style.Center),
+							style.BorderWidth(1),
+							style.Cursor(style.CursorPointer),
+							style.NoShrink(true),
 						}
+						if allAct {
+							allAttrs = append(allAttrs, style.Background(pal.OrangeSoft), style.BorderColor(pal.Orange))
+						} else {
+							allAttrs = append(allAttrs,
+								style.Background(pal.CardBg),
+								style.BorderColor(pal.Border),
+								style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)),
+							)
+						}
+						allChip := ui.ButtonBase().
+							Key("studio-proj-all").
+							Style(allAttrs...).
+							Label("全部项目")
 						allChip.Children(func() {
 							fg := pal.Muted
 							if allAct {
 								fg = pal.Orange
 							}
-							ui.Text(c, fmt.Sprintf("全部项目 (%d)", len(model.Projects))).FontSize(11).FontWeight(600).TextColor(fg).SingleLine()
+							ui.Textf("全部项目 (%d)", len(baseModel.Projects)).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
 						})
-						if allChip.Clicked() {
+						allChip.OnClick(func() {
 							p.studioProjectFilter = ""
-						}
+							p.bump()
+						})
 
-						limit := len(model.Projects)
+						limit := len(baseModel.Projects)
 						if limit > 5 {
 							limit = 5
 						}
-						for _, po := range model.Projects[:limit] {
+						for _, po := range baseModel.Projects[:limit] {
 							po := po
 							act := p.studioProjectFilter == po.Key
-							chip := ui.ButtonBase(c).
-								Key("studio-proj-" + po.Key).
-								Height(26).
-								Padding(0, 9).
-								Radius(99).
-								Center().
-								Cursor(ui.CursorPointer).
-								Label("项目 " + po.Label).
-								Shrink(0)
-							if act {
-								chip.Background(pal.OrangeSoft).Border(1, pal.Orange)
-							} else {
-								chip.Background(pal.CardBg).Border(1, pal.Border)
+							chipAttrs := []style.Attr{
+								style.Height(26),
+								style.Padding(0, 9),
+								style.Radius(99),
+								style.Align(style.Center),
+								style.Justify(style.Center),
+								style.BorderWidth(1),
+								style.Cursor(style.CursorPointer),
+								style.NoShrink(true),
 							}
+							if act {
+								chipAttrs = append(chipAttrs, style.Background(pal.OrangeSoft), style.BorderColor(pal.Orange))
+							} else {
+								chipAttrs = append(chipAttrs,
+									style.Background(pal.CardBg),
+									style.BorderColor(pal.Border),
+									style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)),
+								)
+							}
+							chip := ui.ButtonBase().
+								Key("studio-proj-" + po.Key).
+								Style(chipAttrs...).
+								Label("项目 " + po.Label)
 							chip.Children(func() {
 								fg := pal.Muted
 								if act {
 									fg = pal.Orange
 								}
-								ui.Text(c, fmt.Sprintf("%s (%d)", po.Label, po.Count)).FontSize(11).FontWeight(600).TextColor(fg).SingleLine()
+								ui.Textf("%s (%d)", po.Label, po.Count).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
 							})
-							if chip.Clicked() {
+							chip.OnClick(func() {
 								if act {
 									p.studioProjectFilter = ""
 								} else {
 									p.studioProjectFilter = po.Key
 								}
-							}
+								p.bump()
+							})
 						}
 					})
 				}
 
-				ui.Box(c).Grow(1)
+				ui.Box().Style(style.Grow(1))
 
-				// Search box
-				ui.Row(c).
-					Width(210).
-					Height(28).
-					Padding(0, 9).
-					Gap(6).
-					AlignItems(ui.Center).
-					Radius(8).
-					Background(pal.CanvasBg).
-					Border(1, pal.Border).
-					Shrink(0).
+				// Search box (persistent TextInputBase bound to searchSig)
+				ui.Row().
+					Style(style.Width(210), style.Height(28), style.Padding(0, 9), style.Gap(6), style.Align(style.Center), style.Radius(8), style.Background(pal.CanvasBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.NoShrink(true)).
 					Children(func() {
-						svgIcon(c, "search", 13, pal.Subtle)
-						ui.TextInputBase(c.Key("studio-search-input"), &p.studioSearch).
-							Grow(1).
-							MinWidth(0).
-							FontSize(12).
-							TextColor(pal.Ink).
+						svgIcon("search", 13, pal.Subtle)
+						ui.TextInputBase(searchSig).
 							Placeholder("搜索会话 / 子代理…").
-							PlaceholderColor(pal.Subtle).
+							OnChange(func() {
+								p.studioSearch = searchSig.Peek()
+							}).
+							Key("studio-search-input").
+							Style(style.Grow(1), style.MinWidth(0), style.FontSize(12), style.TextColor(pal.Ink), style.PlaceholderColor(pal.Subtle)).
 							Label("搜索会话或子代理")
 					})
 			})
@@ -1643,11 +1718,10 @@ func (p *Page) renderStudioHUDHeader(c *ui.Context, pal theme.Palette, model stu
 }
 
 func (p *Page) renderStudioProjectIsland(
-	c *ui.Context,
 	pal theme.Palette,
 	isl studioProjectIsland,
 	idx int,
-	plaqueBg, plaqueInk ui.Color,
+	plaqueBg, plaqueInk style.Color,
 	currentTreat studioTreat,
 	charMap map[string]live2d.CharacterID,
 	storeSkins map[string]string,
@@ -1655,90 +1729,77 @@ func (p *Page) renderStudioProjectIsland(
 	animatedRigs *int,
 ) {
 	// Subtle woven rug palettes rotating per project island (sage / terracotta / slate)
-	var rugBg, rugBorder ui.Color
+	var rugBg, rugBorder style.Color
 	if pal.Dark {
 		switch idx % 3 {
 		case 0:
-			rugBg = ui.RGBA(58, 92, 74, 0.20)
-			rugBorder = ui.RGBA(90, 150, 118, 0.32)
+			rugBg = style.RGBA(58, 92, 74, 0.20)
+			rugBorder = style.RGBA(90, 150, 118, 0.32)
 		case 1:
-			rugBg = ui.RGBA(120, 74, 52, 0.22)
-			rugBorder = ui.RGBA(196, 120, 84, 0.32)
+			rugBg = style.RGBA(120, 74, 52, 0.22)
+			rugBorder = style.RGBA(196, 120, 84, 0.32)
 		default:
-			rugBg = ui.RGBA(56, 72, 102, 0.22)
-			rugBorder = ui.RGBA(112, 140, 196, 0.32)
+			rugBg = style.RGBA(56, 72, 102, 0.22)
+			rugBorder = style.RGBA(112, 140, 196, 0.32)
 		}
 	} else {
 		switch idx % 3 {
 		case 0:
-			rugBg = ui.Hex("#E7EFE8")
-			rugBorder = ui.Hex("#C5D7C8")
+			rugBg = style.Hex("#E7EFE8")
+			rugBorder = style.Hex("#C5D7C8")
 		case 1:
-			rugBg = ui.Hex("#F3E7DD")
-			rugBorder = ui.Hex("#DEC4B0")
+			rugBg = style.Hex("#F3E7DD")
+			rugBorder = style.Hex("#DEC4B0")
 		default:
-			rugBg = ui.Hex("#E8EDF4")
-			rugBorder = ui.Hex("#C7D2E2")
+			rugBg = style.Hex("#E8EDF4")
+			rugBorder = style.Hex("#C7D2E2")
 		}
 	}
 	if isl.ApprovalCount > 0 {
 		rugBorder = pal.Orange
 	}
 
-	ui.Column(c).
-		Key("studio-island-" + isl.ProjectKey).
-		FillWidth().
-		Padding(14, 16, 16, 16).
-		Gap(12).
-		Radius(18).
-		Background(rugBg).
-		Border(1.5, rugBorder).
+	ui.Column().
+		Key("studio-island-"+isl.ProjectKey).
+		Style(style.Width(style.Fill), style.Padding(14, 16, 16, 16), style.Gap(12), style.Radius(18), style.Background(rugBg), style.BorderWidth(1.5), style.BorderColor(rugBorder)).
 		Children(func() {
 			// Standing Wooden Floor Plaque Header (.sf-island-head)
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-				ui.Row(c).
-					Height(30).
-					Padding(0, 12).
-					Gap(7).
-					AlignItems(ui.Center).
-					Radius(99).
-					Background(plaqueBg).
-					Border(1, ui.RGBA(244, 214, 168, 0.32)).
-					Shrink(0).
+			ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				ui.Row().
+					Style(style.Height(30), style.Padding(0, 12), style.Gap(7), style.Align(style.Center), style.Radius(99), style.Background(plaqueBg), style.BorderWidth(1), style.BorderColor(style.RGBA(244, 214, 168, 0.32)), style.NoShrink(true)).
 					Children(func() {
-						svgIcon(c, "folder", 12.5, ui.Hex("#F4D6A8"))
-						ui.Text(c, isl.ProjectLabel).FontSize(12.5).FontWeight(700).TextColor(plaqueInk).SingleLine()
-						ui.Box(c).Padding(1, 6).Radius(99).Background(ui.RGBA(255, 255, 255, 0.14)).Children(func() {
-							ui.Text(c, fmt.Sprintf("%d 工位", len(isl.Desks))).FontSize(10.5).FontWeight(650).TextColor(plaqueInk).SingleLine()
+						svgIcon("folder", 12.5, style.Hex("#F4D6A8"))
+						ui.Text(isl.ProjectLabel).Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(plaqueInk), style.SingleLine(true))
+						ui.Box().Style(style.Padding(1, 6), style.Radius(99), style.Background(style.RGBA(255, 255, 255, 0.14))).Children(func() {
+							ui.Textf("%d 工位", len(isl.Desks)).Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(plaqueInk), style.SingleLine(true))
 						})
 					})
 
 				if isl.ApprovalCount > 0 {
-					statusPill(c, pal, fmt.Sprintf("待审批 %d", isl.ApprovalCount), pal.Orange, pal.OrangeSoft, true)
+					statusPill(pal, fmt.Sprintf("待审批 %d", isl.ApprovalCount), pal.Orange, pal.OrangeSoft, true)
 				}
 				if isl.WorkingCount > 0 {
-					statusPill(c, pal, fmt.Sprintf("干活中 %d", isl.WorkingCount), pal.Emerald, pal.EmeraldSoft, true)
+					statusPill(pal, fmt.Sprintf("干活中 %d", isl.WorkingCount), pal.Emerald, pal.EmeraldSoft, true)
 				}
 				if isl.SubagentCount > 0 {
-					statusPill(c, pal, fmt.Sprintf("子代理 %d", isl.SubagentCount), pal.Violet, pal.VioletSoft, false)
+					statusPill(pal, fmt.Sprintf("子代理 %d", isl.SubagentCount), pal.Violet, pal.VioletSoft, false)
 				}
-				ui.Box(c).Grow(1)
+				ui.Box().Style(style.Grow(1))
 				if isl.Workspace != "" {
-					ui.Text(c, shortPath(isl.Workspace)).Font("monospace").FontSize(10.5).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+					ui.Text(shortPath(isl.Workspace)).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 				}
 			})
 
 			// Open Desk Cluster directly on the woven floor rug
-			ui.Row(c).FillWidth().Gap(12).Wrap().AlignItems(ui.Start).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Wrap(true), style.Align(style.Start)).Children(func() {
 				for i := range isl.Desks {
-					p.renderStudioDeskCard(c, pal, &isl.Desks[i], false, currentTreat, charMap, storeSkins, liveRigIDs, animatedRigs)
+					p.renderStudioDeskCard(pal, &isl.Desks[i], false, currentTreat, charMap, storeSkins, liveRigIDs, animatedRigs)
 				}
 			})
 		})
 }
 
 func (p *Page) renderStudioDeskCard(
-	c *ui.Context,
 	pal theme.Palette,
 	actor *studioActor,
 	isLounge bool,
@@ -1748,12 +1809,10 @@ func (p *Page) renderStudioDeskCard(
 	liveRigIDs map[string]bool,
 	animatedRigs *int,
 ) {
+	c := ui.Current()
 	selected := p.studioSelectedActorID == actor.ID
 	poked := p.studioPokedActorID == actor.ID
-	now := c.Now()
-	if now.IsZero() {
-		now = time.Now()
-	}
+	now := studioContextNow(c)
 	treatActive := p.studioTreatWave > 0 &&
 		(p.studioTreatTargetID == "" || p.studioTreatTargetID == actor.ID) &&
 		studioTreatActive(p, now)
@@ -1792,85 +1851,81 @@ func (p *Page) renderStudioDeskCard(
 		cardW = 256
 	}
 
-	card := ui.ButtonBase(c).
-		Key("studio-desk-" + actor.ID).
-		Width(cardW).
-		Column().
-		AlignItems(ui.Start).
-		Padding(10, 12).
-		Gap(7).
-		Radius(14).
-		Background(cardBg).
-		Border(1.5, cardBorder).
-		Cursor(ui.CursorPointer).
-		Label("工位会话 " + actor.Name)
-	if !selected && card.Hovered() {
-		card.Background(pal.CardHover).Border(1.5, pal.BorderStrong)
+	cardAttrs := []style.Attr{
+		style.Width(cardW),
+		style.Direction(style.Vertical),
+		style.Align(style.Start),
+		style.Padding(10, 12),
+		style.Gap(7),
+		style.Radius(14),
+		style.Background(cardBg),
+		style.BorderWidth(1.5),
+		style.BorderColor(cardBorder),
+		style.Cursor(style.CursorPointer),
 	}
+	if !selected {
+		cardAttrs = append(cardAttrs, style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)))
+	}
+	card := ui.ButtonBase().
+		Key("studio-desk-" + actor.ID).
+		Style(cardAttrs...).
+		Label("工位会话 " + actor.Name)
 
+	actorState := actor.State
 	card.Children(func() {
 		// Top Row: Speech Bubble + Approval Beacon / Treat Sticker
-		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
 			bubBg := bg
 			bubFg := fg
 			if isHappy {
 				bubBg = pal.AmberSoft
 				bubFg = pal.Amber
 			}
-			ui.Box(c).
-				Grow(1).
-				MinWidth(0).
-				Padding(3, 8).
-				Radius(99).
-				Background(bubBg).
+			ui.Box().
+				Style(style.Grow(1), style.MinWidth(0), style.Padding(3, 8), style.Radius(99), style.Background(bubBg)).
 				Children(func() {
-					ui.Text(c, bubbleText).FontSize(11).FontWeight(600).TextColor(bubFg).SingleLine().Ellipsis("…")
+					ui.Text(bubbleText).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(bubFg), style.SingleLine(true), style.Ellipsis("…"))
 				})
 			if len(actor.PendingApprovals) > 0 {
-				ui.Box(c).Padding(2, 6).Radius(99).Background(pal.Orange).Shrink(0).Children(func() {
-					ui.Text(c, fmt.Sprintf("待批 %d", len(actor.PendingApprovals))).FontSize(10).FontWeight(700).TextColor(ui.Hex("#FFFFFF")).SingleLine()
+				ui.Box().Style(style.Padding(2, 6), style.Radius(99), style.Background(pal.Orange), style.NoShrink(true)).Children(func() {
+					ui.Textf("待批 %d", len(actor.PendingApprovals)).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(style.Hex("#FFFFFF")), style.SingleLine(true))
 				})
 			} else if treatActive {
-				ui.Text(c, currentTreat.Emoji).FontSize(13).SingleLine()
+				ui.Text(currentTreat.Emoji).Style(style.FontSize(13), style.SingleLine(true))
 			} else if poked {
-				ui.Text(c, "✨").FontSize(12).SingleLine()
+				ui.Text("✨").Style(style.FontSize(12), style.SingleLine(true))
 			}
 		})
 
 		// Center 2.5D Workstation Vignette (Real articulated Live2D character at oak desk / lounge cafe)
-		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
 			rigBoxSize := float32(84)
 			rigSize := float32(78)
 			if isLounge {
 				rigBoxSize = 80
 				rigSize = 74
 			}
-			ui.Box(c).
-				Size(rigBoxSize, rigBoxSize).
-				Radius(12).
-				Background(pal.WellBg).
-				Border(1, pal.Border).
-				Center().
-				Shrink(0).
-				PassThrough().
+			ui.Box().
+				Style(style.Width(rigBoxSize), style.Height(rigBoxSize), style.Radius(12), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
+				PassThrough(true).
 				Draw(func(painter *ui.Painter, r ui.Rect) {
 					deskH := float32(10)
-					deskCol := ui.Hex("#C5945B")
+					deskCol := style.Hex("#C5945B")
 					if pal.Dark {
-						deskCol = ui.Hex("#6C4D2F")
+						deskCol = style.Hex("#6C4D2F")
 					}
 					if isLounge {
-						deskCol = ui.Hex("#A88B72")
+						deskCol = style.Hex("#A88B72")
 						if pal.Dark {
-							deskCol = ui.Hex("#58493D")
+							deskCol = style.Hex("#58493D")
 						}
 					}
 					// Ambient monitor / celebration glow behind the Live2D character
 					if treatActive {
 						painter.Fill(ui.Rect{X: r.X + 4, Y: r.Y + 4, W: r.W - 8, H: r.H - deskH - 2}, pal.AmberSoft, 9)
-					} else if !isLounge && (actor.State == "working" || actor.State == "approval") {
+					} else if !isLounge && (actorState == "working" || actorState == "approval") {
 						glow := pal.EmeraldSoft
-						if actor.State == "approval" {
+						if actorState == "approval" {
 							glow = pal.OrangeSoft
 						}
 						painter.Fill(ui.Rect{X: r.X + 4, Y: r.Y + 4, W: r.W - 8, H: r.H - deskH - 2}, glow, 9)
@@ -1881,8 +1936,8 @@ func (p *Page) renderStudioDeskCard(
 					painter.Fill(ui.Rect{X: r.X + r.W - 11, Y: r.Y + r.H - 9, W: 4.5, H: 4.5}, fg, 2.25)
 				}).
 				Children(func() {
-					ui.Box(c).MarginBottom(4).PassThrough().Children(func() {
-						live2d.RenderRig(c, live2d.RigOptions{
+					ui.Box().Style(style.Margin(0, 0, 4, 0)).PassThrough(true).Children(func() {
+						live2d.RenderRig(live2d.RigOptions{
 							Key:        "studio-l2d-" + actor.ID,
 							ActorKey:   actor.ID,
 							Character:  charID,
@@ -1897,111 +1952,97 @@ func (p *Page) renderStudioDeskCard(
 					})
 				})
 
-			ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
 				// Nameplate line
-				ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(5), style.Align(style.Center)).Children(func() {
 					if actor.State == "working" && !p.studioPaused {
-						theme.LiveSpinner(c, pal, 10)
+						theme.LiveSpinner(pal, 10)
 					} else {
-						theme.StatusDot(c, fg, 7)
+						theme.StatusDot(fg, 7)
 					}
-					ui.Text(c, actor.Name).FontSize(12.5).FontWeight(700).TextColor(pal.Ink).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+					ui.Text(actor.Name).Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 				})
 
-				ui.Row(c).Gap(5).AlignItems(ui.Center).Wrap().Children(func() {
-					statusPill(c, pal, studioStateLabel(actor.State), fg, bg, false)
-					ui.Text(c, charSpec.ShortLabel).FontSize(10.5).FontWeight(650).TextColor(pal.Orange).SingleLine()
+				ui.Row().Style(style.Gap(5), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					statusPill(pal, studioStateLabel(actor.State), fg, bg, false)
+					ui.Text(charSpec.ShortLabel).Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(pal.Orange), style.SingleLine(true))
 				})
 
-				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-					agentAvatar(c, actor.AgentKind, pal.Dark, 14, fg)
-					ui.Text(c, actor.AgentLabel).FontSize(10.5).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+				ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+					agentAvatar(actor.AgentKind, pal.Dark, 14, fg)
+					ui.Text(actor.AgentLabel).Style(style.FontSize(10.5), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 				})
 
 				if actor.Model != "" {
-					ui.Text(c, actor.Model).Font("monospace").FontSize(10).TextColor(pal.Subtle).SingleLine().Ellipsis("…")
+					ui.Text(actor.Model).Style(style.Font("monospace"), style.FontSize(10), style.TextColor(pal.Subtle), style.SingleLine(true), style.Ellipsis("…"))
 				} else if actor.Workspace != "" {
-					ui.Text(c, shortPath(actor.Workspace)).Font("monospace").FontSize(10).TextColor(pal.Subtle).SingleLine().Ellipsis("…")
+					ui.Text(shortPath(actor.Workspace)).Style(style.Font("monospace"), style.FontSize(10), style.TextColor(pal.Subtle), style.SingleLine(true), style.Ellipsis("…"))
 				}
 			})
 		})
 
 		// Tethered Subagent Squad Chips (when session has subagent tasks)
 		if len(actor.Children) > 0 {
-			ui.Row(c).
-				FillWidth().
-				Padding(6, 0, 0, 0).
-				Gap(5).
-				AlignItems(ui.Center).
-				Wrap().
-				BorderWidth(1, 0, 0, 0).
-				BorderColor(pal.Border).
+			ui.Row().
+				Style(style.Width(style.Fill), style.Padding(6, 0, 0, 0), style.Gap(5), style.Align(style.Center), style.Wrap(true), style.BorderColor(pal.Border), style.BorderWidth(1, 0, 0, 0)).
 				Children(func() {
-					svgIcon(c, "git-branch", 11, pal.Violet)
-					ui.Text(c, fmt.Sprintf("协同子代理 (%d)", len(actor.Children))).FontSize(10.5).FontWeight(650).TextColor(pal.Violet).SingleLine()
+					svgIcon("git-branch", 11, pal.Violet)
+					ui.Textf("协同子代理 (%d)", len(actor.Children)).Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(pal.Violet), style.SingleLine(true))
 					for _, ch := range actor.Children {
 						cFg, cBg := studioStateColors(ch.State, pal)
-						statusPill(c, pal, truncateRunes(ch.Name, 12), cFg, cBg, true)
+						statusPill(pal, truncateRunes(ch.Name, 12), cFg, cBg, true)
 					}
 				})
 		}
 	})
 
-	if card.Clicked() {
-		studioRecordImpulse(p, actor.ID, now)
-		if p.studioSelectedActorID == actor.ID && actor.SessionID != "" && actor.AgentID != "" {
+	actorID := actor.ID
+	agentID := actor.AgentID
+	sessionID := actor.SessionID
+	card.OnClick(func() {
+		studioRecordImpulse(p, actorID, studioContextNow(c))
+		if p.studioSelectedActorID == actorID && sessionID != "" && agentID != "" {
 			// Second click on already-selected desk enters the session directly
-			p.openSession(actor.AgentID, actor.SessionID)
+			p.openSession(agentID, sessionID)
 		} else {
-			p.studioSelectedActorID = actor.ID
-			p.studioPokedActorID = actor.ID
-			if actor.SessionID != "" && actor.AgentID != "" && p.cb.OnOpenSession != nil {
+			p.studioSelectedActorID = actorID
+			p.studioPokedActorID = actorID
+			if sessionID != "" && agentID != "" && p.cb.OnOpenSession != nil {
 				// Preserve direct desk jump compatibility for TestCollabViewSingleTabAll6Workspaces
-				p.openSession(actor.AgentID, actor.SessionID)
+				p.openSession(agentID, sessionID)
 			}
 		}
-	}
+		p.bump()
+	})
 }
 
 func (p *Page) renderStudioLoungeWing(
-	c *ui.Context,
 	pal theme.Palette,
 	loungeActors []studioActor,
-	loungeBg, plaqueBg, plaqueInk ui.Color,
+	loungeBg, plaqueBg, plaqueInk style.Color,
 	currentTreat studioTreat,
 	charMap map[string]live2d.CharacterID,
 	storeSkins map[string]string,
 	liveRigIDs map[string]bool,
 	animatedRigs *int,
 ) {
-	ui.Column(c).
+	ui.Column().
 		Key("studio-lounge-wing").
-		Width(288).
-		Shrink(0).
-		Padding(14, 14, 16, 14).
-		Gap(10).
-		Radius(18).
-		Background(loungeBg).
-		Border(1.5, pal.Border).
+		Style(style.Width(288), style.NoShrink(true), style.Padding(14, 14, 16, 14), style.Gap(10), style.Radius(18), style.Background(loungeBg), style.BorderWidth(1.5), style.BorderColor(pal.Border)).
 		Children(func() {
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Row(c).
-					Height(28).
-					Padding(0, 10).
-					Gap(6).
-					AlignItems(ui.Center).
-					Radius(99).
-					Background(plaqueBg).
+			ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Row().
+					Style(style.Height(28), style.Padding(0, 10), style.Gap(6), style.Align(style.Center), style.Radius(99), style.Background(plaqueBg)).
 					Children(func() {
-						ui.Text(c, "☕ 茶水吧台").FontSize(12).FontWeight(700).TextColor(plaqueInk).SingleLine()
+						ui.Text("☕ 茶水吧台").Style(style.FontSize(12), style.FontWeight(700), style.TextColor(plaqueInk), style.SingleLine(true))
 					})
-				ui.Box(c).Grow(1)
-				ui.Text(c, fmt.Sprintf("%d 位休息中", len(loungeActors))).FontSize(11).FontWeight(600).TextColor(pal.Muted).SingleLine()
+				ui.Box().Style(style.Grow(1))
+				ui.Textf("%d 位休息中", len(loungeActors)).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(pal.Muted), style.SingleLine(true))
 			})
 
 			if len(loungeActors) == 0 {
-				ui.Box(c).FillWidth().Padding(16, 12).Radius(10).Background(pal.CardBg).Border(1, pal.Border).Children(func() {
-					ui.Text(c, "全员都在工位认真搬砖，吧台暂时空着~").FontSize(11.5).TextColor(pal.Subtle).Wrap()
+				ui.Box().Style(style.Width(style.Fill), style.Padding(16, 12), style.Radius(10), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border)).Children(func() {
+					ui.Text("全员都在工位认真搬砖，吧台暂时空着~").Style(style.FontSize(11.5), style.TextColor(pal.Subtle))
 				})
 				return
 			}
@@ -2011,22 +2052,19 @@ func (p *Page) renderStudioLoungeWing(
 				limit = studioLoungeRenderLimit
 			}
 			for i := range loungeActors[:limit] {
-				p.renderStudioDeskCard(c, pal, &loungeActors[i], true, currentTreat, charMap, storeSkins, liveRigIDs, animatedRigs)
+				p.renderStudioDeskCard(pal, &loungeActors[i], true, currentTreat, charMap, storeSkins, liveRigIDs, animatedRigs)
 			}
 		})
 }
 
 func (p *Page) renderStudioDetailInspector(
-	c *ui.Context,
 	pal theme.Palette,
 	actor studioActor,
 	charMap map[string]live2d.CharacterID,
 	storeSkins map[string]string,
 ) {
-	now := c.Now()
-	if now.IsZero() {
-		now = time.Now()
-	}
+	c := ui.Current()
+	now := studioContextNow(c)
 	fg, bg := studioStateColors(actor.State, pal)
 	treatActive := p.studioTreatWave > 0 &&
 		(p.studioTreatTargetID == "" || p.studioTreatTargetID == actor.ID) &&
@@ -2036,27 +2074,16 @@ func (p *Page) renderStudioDetailInspector(
 	mascotState := studioMascotState(actor, treatActive)
 	impulseAt := studioImpulseFor(p, actor.ID)
 
-	ui.Column(c).
+	ui.Column().
 		Key("studio-detail-inspector").
-		Width(324).
-		FillHeight().
-		Shrink(0).
-		Background(pal.CardBg).
-		BorderWidth(0, 0, 0, 1).
-		BorderColor(pal.Border).
+		Style(style.Width(324), style.Height(style.Fill), style.NoShrink(true), style.Background(pal.CardBg), style.BorderColor(pal.Border), style.BorderWidth(0, 0, 0, 1)).
 		Children(func() {
 			// Header with articulated Live2D Bust Portrait
-			ui.Row(c).
-				FillWidth().
-				Padding(14, 16).
-				Gap(10).
-				AlignItems(ui.Center).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(pal.Border).
-				Shrink(0).
+			ui.Row().
+				Style(style.Width(style.Fill), style.Padding(14, 16), style.Gap(10), style.Align(style.Center), style.BorderColor(pal.Border), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 				Children(func() {
-					ui.Box(c).Size(54, 54).Radius(12).Background(pal.WellBg).Border(1, pal.Border).Center().Shrink(0).Children(func() {
-						live2d.RenderRig(c, live2d.RigOptions{
+					ui.Box().Style(style.Width(54), style.Height(54), style.Radius(12), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+						live2d.RenderRig(live2d.RigOptions{
 							Key:       "studio-inspector-l2d-" + actor.ID,
 							ActorKey:  actor.ID,
 							Character: charID,
@@ -2068,53 +2095,57 @@ func (p *Page) renderStudioDetailInspector(
 							Talking:   treatActive,
 						})
 					})
-					ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-						ui.Text(c, actor.Name).FontSize(13.5).FontWeight(700).TextColor(pal.Ink).SingleLine().Ellipsis("…")
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-							statusPill(c, pal, studioStateLabel(actor.State), fg, bg, true)
-							ui.Text(c, charSpec.Label).FontSize(10.5).FontWeight(650).TextColor(pal.Orange).SingleLine().Ellipsis("…")
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+						ui.Text(actor.Name).Style(style.FontSize(13.5), style.FontWeight(700), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"))
+						ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+							statusPill(pal, studioStateLabel(actor.State), fg, bg, true)
+							ui.Text(charSpec.Label).Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(pal.Orange), style.SingleLine(true), style.Ellipsis("…"))
 						})
-						ui.Text(c, actor.AgentLabel+" · "+actor.ProjectLabel).FontSize(11).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+						ui.Text(actor.AgentLabel+" · "+actor.ProjectLabel).Style(style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 					})
-					closeBtn := ui.ButtonBase(c).Key("studio-inspector-close").Size(24, 24).Radius(6).Center().Cursor(ui.CursorPointer).Label("关闭工位详情卡")
-					closeBtn.Children(func() { svgIcon(c, "x", 13, pal.Muted) })
-					if closeBtn.Clicked() {
+					closeBtn := ui.ButtonBase().
+						Key("studio-inspector-close").
+						Style(style.Width(24), style.Height(24), style.Radius(6), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer), style.Hover(style.Background(pal.CardHover))).
+						Label("关闭工位详情卡")
+					closeBtn.Children(func() { svgIcon("x", 13, pal.Muted) })
+					closeBtn.OnClick(func() {
 						p.studioSelectedActorID = ""
-					}
+						p.bump()
+					})
 				})
 
 			// Body
-			ui.Scroll(c).Key("studio-inspector-scroll").Grow(1).FillWidth().Children(func() {
-				ui.Column(c).FillWidth().Padding(14, 16).Gap(12).Children(func() {
+			ui.ScrollView().Key("studio-inspector-scroll").Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Padding(14, 16), style.Gap(12)).Children(func() {
 					// Role / Workspace / Model metadata
-					ui.Column(c).FillWidth().Padding(10, 12).Gap(5).Radius(10).Background(pal.CanvasBg).Border(1, pal.Border).Children(func() {
-						ui.Text(c, "工位元数据").FontSize(11).FontWeight(700).TextColor(pal.Muted)
-						ui.Text(c, "角色: "+actor.RoleLabel).FontSize(12).TextColor(pal.Ink)
+					ui.Column().Style(style.Width(style.Fill), style.Padding(10, 12), style.Gap(5), style.Radius(10), style.Background(pal.CanvasBg), style.BorderWidth(1), style.BorderColor(pal.Border)).Children(func() {
+						ui.Text("工位元数据").Style(style.FontSize(11), style.FontWeight(700), style.TextColor(pal.Muted))
+						ui.Text("角色: "+actor.RoleLabel).Style(style.FontSize(12), style.TextColor(pal.Ink))
 						if actor.Workspace != "" {
-							ui.Text(c, "工作区: "+actor.Workspace).Font("monospace").FontSize(11).TextColor(pal.Muted).Wrap()
+							ui.Text("工作区: "+actor.Workspace).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted))
 						}
 						if actor.Model != "" {
-							ui.Text(c, "模型: "+actor.Model).Font("monospace").FontSize(11).TextColor(pal.Muted)
+							ui.Text("模型: "+actor.Model).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted))
 						}
 						if actor.Summary != "" {
-							ui.Text(c, actor.Summary).FontSize(12).TextColor(pal.Ink).Wrap()
+							ui.Text(actor.Summary).Style(style.FontSize(12), style.TextColor(pal.Ink))
 						}
 					})
 
 					// Pending Approvals
 					if len(actor.PendingApprovals) > 0 {
-						ui.Column(c).FillWidth().Padding(10, 12).Gap(8).Radius(10).Background(pal.OrangeSoft).Border(1, pal.Orange).Children(func() {
-							ui.Text(c, fmt.Sprintf("待审批请求 (%d)", len(actor.PendingApprovals))).FontSize(12).FontWeight(700).TextColor(pal.Orange)
+						ui.Column().Style(style.Width(style.Fill), style.Padding(10, 12), style.Gap(8), style.Radius(10), style.Background(pal.OrangeSoft), style.BorderWidth(1), style.BorderColor(pal.Orange)).Children(func() {
+							ui.Textf("待审批请求 (%d)", len(actor.PendingApprovals)).Style(style.FontSize(12), style.FontWeight(700), style.TextColor(pal.Orange))
 							for _, ap := range actor.PendingApprovals {
 								ap := ap
-								ui.Column(c).FillWidth().Padding(8, 10).Gap(5).Radius(8).Background(pal.CardBg).Border(1, pal.Border).Children(func() {
+								ui.Column().Style(style.Width(style.Fill), style.Padding(8, 10), style.Gap(5), style.Radius(8), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border)).Children(func() {
 									title := ap.Title
 									if title == "" {
 										title = "需要操作确认"
 									}
-									ui.Text(c, title).FontSize(12).FontWeight(650).TextColor(pal.Ink).Wrap()
+									ui.Text(title).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(pal.Ink))
 									if ap.Detail != "" {
-										ui.Text(c, truncateRunes(ap.Detail, 96)).FontSize(11).TextColor(pal.Muted).Wrap()
+										ui.Text(truncateRunes(ap.Detail, 96)).Style(style.FontSize(11), style.TextColor(pal.Muted))
 									}
 								})
 							}
@@ -2123,57 +2154,65 @@ func (p *Page) renderStudioDetailInspector(
 
 					// Subagents
 					if len(actor.Children) > 0 {
-						ui.Column(c).FillWidth().Gap(6).Children(func() {
-							ui.Text(c, fmt.Sprintf("协同子代理 (%d)", len(actor.Children))).FontSize(12).FontWeight(700).TextColor(pal.Ink)
+						ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+							ui.Textf("协同子代理 (%d)", len(actor.Children)).Style(style.FontSize(12), style.FontWeight(700), style.TextColor(pal.Ink))
 							for _, ch := range actor.Children {
 								cFg, cBg := studioStateColors(ch.State, pal)
-								ui.Row(c).FillWidth().Padding(7, 10).Gap(7).AlignItems(ui.Center).Radius(8).Background(pal.CanvasBg).Border(1, pal.Border).Children(func() {
-									theme.StatusDot(c, cFg, 6.5)
-									ui.Text(c, ch.Name).FontSize(12).FontWeight(600).TextColor(pal.Ink).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-									statusPill(c, pal, studioStateLabel(ch.State), cFg, cBg, false)
+								ui.Row().Style(style.Width(style.Fill), style.Padding(7, 10), style.Gap(7), style.Align(style.Center), style.Radius(8), style.Background(pal.CanvasBg), style.BorderWidth(1), style.BorderColor(pal.Border)).Children(func() {
+									theme.StatusDot(cFg, 6.5)
+									ui.Text(ch.Name).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+									statusPill(pal, studioStateLabel(ch.State), cFg, cBg, false)
 								})
 							}
 						})
 					}
 
 					// Live2D Character Skin Switcher ("切换小精灵形象")
-					ui.Column(c).FillWidth().Gap(6).Children(func() {
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							svgIcon(c, "palette", 12, pal.Muted)
-							ui.Text(c, "切换 Live2D 形象").FontSize(11.5).FontWeight(650).TextColor(pal.Muted)
+					ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+							svgIcon("palette", 12, pal.Muted)
+							ui.Text("切换 Live2D 形象").Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(pal.Muted))
 						})
-						ui.Row(c).Gap(6).Wrap().Children(func() {
+						ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
 							for _, cid := range live2d.AllCharacters {
 								cid := cid
 								sp := live2d.SpecFor(cid)
 								act := charID == cid
-								btn := ui.ButtonBase(c).
+								btnAttrs := []style.Attr{
+									style.Height(28),
+									style.Padding(0, 10),
+									style.Radius(99),
+									style.Align(style.Center),
+									style.Justify(style.Center),
+									style.BorderWidth(1),
+									style.Cursor(style.CursorPointer),
+								}
+								if act {
+									btnAttrs = append(btnAttrs, style.Background(pal.OrangeSoft), style.BorderColor(pal.Orange))
+								} else {
+									btnAttrs = append(btnAttrs,
+										style.Background(pal.CanvasBg),
+										style.BorderColor(pal.Border),
+										style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)),
+									)
+								}
+								btn := ui.ButtonBase().
 									Key("studio-skin-" + string(cid)).
-									Height(28).
-									Padding(0, 10).
-									Radius(99).
-									Center().
-									Cursor(ui.CursorPointer).
+									Style(btnAttrs...).
 									Label("切换形象 " + sp.ShortLabel).
 									Checked(act)
-								if act {
-									btn.Background(pal.OrangeSoft).Border(1, pal.Orange)
-								} else if btn.Hovered() {
-									btn.Background(pal.CardHover).Border(1, pal.BorderStrong)
-								} else {
-									btn.Background(pal.CanvasBg).Border(1, pal.Border)
-								}
 								btn.Children(func() {
 									fgCol := pal.Ink
+									lblAttrs := []style.Attr{style.FontSize(11.5), style.SingleLine(true)}
 									if act {
 										fgCol = pal.Orange
+										lblAttrs = append(lblAttrs, style.FontWeight(700))
 									}
-									t := ui.Text(c, sp.ShortLabel).FontSize(11.5).TextColor(fgCol).SingleLine()
-									if act {
-										t.FontWeight(700)
-									}
+									lblAttrs = append(lblAttrs, style.TextColor(fgCol))
+									ui.Text(sp.ShortLabel).Style(lblAttrs...)
 								})
-								if btn.Clicked() {
+								btn.OnClick(func() {
+									clickNow := studioContextNow(c)
 									if p.studioSkinOverrides == nil {
 										p.studioSkinOverrides = make(map[string]string)
 									}
@@ -2183,40 +2222,53 @@ func (p *Page) renderStudioDetailInspector(
 										p.store.SetLive2DSkin(actor.ID, string(cid))
 									}
 									p.studioPokedActorID = actor.ID
-									studioRecordImpulse(p, actor.ID, now)
+									studioRecordImpulse(p, actor.ID, clickNow)
 									p.pushToast(fmt.Sprintf("已为「%s」换装：%s", actor.Name, sp.Label), state.ToastInfo)
-								}
+									p.bump()
+								})
 							}
 						})
 					})
 
 					// Treat Strip ("投喂点心")
-					ui.Column(c).FillWidth().Gap(6).Children(func() {
-						ui.Text(c, "投喂点心").FontSize(11.5).FontWeight(650).TextColor(pal.Muted)
-						ui.Row(c).Gap(6).Wrap().Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+						ui.Text("投喂点心").Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(pal.Muted))
+						ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
 							for i, tr := range studioTreats {
 								i, tr := i, tr
-								btn := ui.ButtonBase(c).
+								btn := ui.ButtonBase().
 									Key(fmt.Sprintf("studio-treat-%d", i)).
-									Height(28).
-									Padding(0, 10).
-									Radius(8).
-									Background(pal.CanvasBg).
-									Border(1, pal.Border).
-									Center().
-									Cursor(ui.CursorPointer).
+									Style(
+										style.Height(28),
+										style.Padding(0, 10),
+										style.Radius(8),
+										style.Background(pal.CanvasBg),
+										style.BorderWidth(1),
+										style.BorderColor(pal.Border),
+										style.Align(style.Center),
+										style.Justify(style.Center),
+										style.Cursor(style.CursorPointer),
+										style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)),
+									).
 									Label("投喂 " + tr.Label)
 								btn.Children(func() {
-									ui.Text(c, tr.Emoji+" "+tr.Label).FontSize(11.5).TextColor(pal.Ink).SingleLine()
+									ui.Text(tr.Emoji+" "+tr.Label).Style(style.FontSize(11.5), style.TextColor(pal.Ink), style.SingleLine(true))
 								})
-								if btn.Clicked() {
+								btn.OnClick(func() {
+									clickNow := studioContextNow(c)
 									p.studioTreatIndex = i
 									p.studioTreatTargetID = actor.ID
 									p.studioTreatWave++
-									studioRecordImpulse(p, actor.ID, now)
-									studioRecordTreatTime(p, now)
+									studioRecordImpulse(p, actor.ID, clickNow)
+									studioRecordTreatTime(p, clickNow)
 									p.pushToast(fmt.Sprintf("已给「%s」投喂 %s %s", actor.Name, tr.Emoji, tr.Label), state.ToastSuccess)
-								}
+									p.bump()
+									if c != nil {
+										c.After(6*time.Second+80*time.Millisecond, func() {
+											p.bump()
+										})
+									}
+								})
 							}
 						})
 					})
@@ -2225,30 +2277,29 @@ func (p *Page) renderStudioDetailInspector(
 
 			// Footer: Enter Session CTA
 			if actor.SessionID != "" && actor.AgentID != "" {
-				ui.Box(c).FillWidth().Padding(12, 16).BorderWidth(1, 0, 0, 0).BorderColor(pal.Border).Shrink(0).Children(func() {
-					enterBtn := primaryBtn(c, pal, "studio-enter-session", "external-link", "进入会话", false).FillWidth().Justify(ui.Center).Height(34)
-					if enterBtn.Clicked() {
+				ui.Box().Style(style.Width(style.Fill), style.Padding(12, 16), style.BorderColor(pal.Border), style.NoShrink(true), style.BorderWidth(1, 0, 0, 0)).Children(func() {
+					enterBtn := primaryBtn(pal, "studio-enter-session", "external-link", "进入会话", false).Style(style.Width(style.Fill), style.Justify(style.Center), style.Height(34))
+					enterBtn.OnClick(func() {
 						p.openSession(actor.AgentID, actor.SessionID)
-					}
+					})
 				})
 			}
 		})
 }
 
 func (p *Page) renderStudioTelemetryStrip(
-	c *ui.Context,
 	pal theme.Palette,
 	allTasks []api.Task,
 	bbEntries []api.BlackboardEntry,
 	selectedGroup *api.BotGroup,
 ) {
-	ui.Row(c).Key("studio-telemetry-strip").FillWidth().Gap(14).Wrap().AlignItems(ui.Start).Children(func() {
+	ui.Row().Key("studio-telemetry-strip").Style(style.Width(style.Fill), style.Gap(14), style.Wrap(true), style.Align(style.Start)).Children(func() {
 		if len(allTasks) > 0 {
-			ui.Column(c).Grow(1).MinWidth(320).Children(func() {
-				braunCard(c, pal, "studio-tasks-card", func() {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-						skeuoIcon(c, "tasks", "tasks", 16, pal.Orange)
-						ui.Text(c, fmt.Sprintf("协作任务遥测 (%d)", len(allTasks))).FontSize(13).FontWeight(700).TextColor(pal.Ink)
+			ui.Column().Style(style.Grow(1), style.MinWidth(320)).Children(func() {
+				braunCard(pal, "studio-tasks-card", func() {
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+						skeuoIcon("tasks", "tasks", 16, pal.Orange)
+						ui.Textf("协作任务遥测 (%d)", len(allTasks)).Style(style.FontSize(13), style.FontWeight(700), style.TextColor(pal.Ink))
 					})
 					for _, tk := range allTasks {
 						tk := tk
@@ -2263,26 +2314,20 @@ func (p *Page) renderStudioTelemetryStrip(
 						case "waiting_approval":
 							fg, bg = pal.Orange, pal.OrangeSoft
 						}
-						ui.Row(c).
-							Key("studio-task-row-" + tk.ID).
-							FillWidth().
-							Padding(7, 10).
-							Gap(8).
-							AlignItems(ui.Center).
-							Radius(8).
-							Background(pal.CanvasBg).
-							Border(1, pal.Border).
+						ui.Row().
+							Key("studio-task-row-"+tk.ID).
+							Style(style.Width(style.Fill), style.Padding(7, 10), style.Gap(8), style.Align(style.Center), style.Radius(8), style.Background(pal.CanvasBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 							Children(func() {
-								statusPill(c, pal, tk.Status, fg, bg, true)
-								ui.Text(c, tk.Title).FontSize(12).FontWeight(550).TextColor(pal.Ink).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+								statusPill(pal, tk.Status, fg, bg, true)
+								ui.Text(tk.Title).Style(style.FontSize(12), style.FontWeight(550), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 								if tk.SessionID != "" && tk.AgentID != "" {
-									openBtn := ui.ButtonBase(c).Cursor(ui.CursorPointer).Label("打开任务会话 " + tk.ID)
+									openBtn := ui.ButtonBase().Style(style.Cursor(style.CursorPointer)).Label("打开任务会话 " + tk.ID)
 									openBtn.Children(func() {
-										ui.Text(c, "进入会话 →").FontSize(11).FontWeight(650).TextColor(pal.Orange).SingleLine()
+										ui.Text("进入会话 →").Style(style.FontSize(11), style.FontWeight(650), style.TextColor(pal.Orange), style.SingleLine(true))
 									})
-									if openBtn.Clicked() {
+									openBtn.OnClick(func() {
 										p.openSession(tk.AgentID, tk.SessionID)
-									}
+									})
 								}
 							})
 					}
@@ -2291,29 +2336,23 @@ func (p *Page) renderStudioTelemetryStrip(
 		}
 
 		if len(bbEntries) > 0 {
-			ui.Column(c).Grow(1).MinWidth(320).Children(func() {
-				braunCard(c, pal, "studio-bb-card", func() {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-						skeuoIcon(c, "blackboard", "layers", 16, pal.Violet)
+			ui.Column().Style(style.Grow(1), style.MinWidth(320)).Children(func() {
+				braunCard(pal, "studio-bb-card", func() {
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+						skeuoIcon("blackboard", "layers", 16, pal.Violet)
 						title := fmt.Sprintf("群聊共享黑板 (%d)", len(bbEntries))
 						if selectedGroup != nil {
 							title = fmt.Sprintf("群黑板 · %s (%d)", selectedGroup.Name, len(bbEntries))
 						}
-						ui.Text(c, title).FontSize(13).FontWeight(700).TextColor(pal.Ink)
+						ui.Text(title).Style(style.FontSize(13), style.FontWeight(700), style.TextColor(pal.Ink))
 					})
 					for _, ent := range bbEntries {
-						ui.Row(c).
-							Key("studio-bb-" + ent.Key).
-							FillWidth().
-							Padding(7, 10).
-							Gap(8).
-							AlignItems(ui.Center).
-							Radius(8).
-							Background(pal.CanvasBg).
-							Border(1, pal.Border).
+						ui.Row().
+							Key("studio-bb-"+ent.Key).
+							Style(style.Width(style.Fill), style.Padding(7, 10), style.Gap(8), style.Align(style.Center), style.Radius(8), style.Background(pal.CanvasBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 							Children(func() {
-								statusPill(c, pal, "#"+ent.Key, pal.Violet, pal.VioletSoft, false)
-								ui.Text(c, strings.TrimSpace(ent.Value)).FontSize(12).TextColor(pal.Ink).Grow(1).MinWidth(0).Wrap()
+								statusPill(pal, "#"+ent.Key, pal.Violet, pal.VioletSoft, false)
+								ui.Text(strings.TrimSpace(ent.Value)).Style(style.FontSize(12), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(0))
 							})
 					}
 				})
@@ -2322,17 +2361,11 @@ func (p *Page) renderStudioTelemetryStrip(
 	})
 }
 
-func (p *Page) renderStudioEmptyFloor(c *ui.Context, pal theme.Palette) {
-	ui.Column(c).
-		FillWidth().
-		Padding(40, 24).
-		Gap(8).
-		Radius(16).
-		Background(pal.CardBg).
-		Border(1, pal.Border).
-		Center().
+func (p *Page) renderStudioEmptyFloor(pal theme.Palette, search string) {
+	ui.Column().
+		Style(style.Width(style.Fill), style.Padding(40, 24), style.Gap(8), style.Radius(16), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center), style.Justify(style.Center)).
 		Children(func() {
-			ui.Text(c, "🪑").FontSize(28)
+			ui.Text("🪑").Style(style.FontSize(28))
 			title := "没有匹配的会话工位"
 			sub := "调整上方筛选条件或去发起一个新会话，小伙伴会立刻入座开工。"
 			activeFilter := p.studioFilter
@@ -2343,15 +2376,16 @@ func (p *Page) renderStudioEmptyFloor(c *ui.Context, pal theme.Palette) {
 				title = "当前没有正在运行或待审批的工位"
 				sub = "小伙伴们都在右侧茶水吧台摸鱼呢，切换到「活跃优先」或「全部未归档」看看他们吧。"
 			}
-			ui.Text(c, title).FontSize(14).FontWeight(700).TextColor(pal.Ink)
-			ui.Text(c, sub).FontSize(12).TextColor(pal.Muted).Wrap().MaxWidth(440)
-			if activeFilter != "active_priority" || p.studioProjectFilter != "" || p.studioSearch != "" {
-				resetBtn := primaryBtn(c, pal, "studio-reset-filter", "refresh", "切回活跃优先", false)
-				if resetBtn.Clicked() {
+			ui.Text(title).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(pal.Ink))
+			ui.Text(sub).Style(style.FontSize(12), style.TextColor(pal.Muted), style.MaxWidth(440))
+			if activeFilter != "active_priority" || p.studioProjectFilter != "" || search != "" {
+				resetBtn := primaryBtn(pal, "studio-reset-filter", "refresh", "切回活跃优先", false)
+				resetBtn.OnClick(func() {
 					p.studioFilter = "active_priority"
 					p.studioProjectFilter = ""
-					p.studioSearch = ""
-				}
+					p.setStrField("studio-search-input", &p.studioSearch, "")
+					p.bump()
+				})
 			}
 		})
 }

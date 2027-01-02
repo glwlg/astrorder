@@ -37,6 +37,18 @@ func main() {
 	mygo.App.OnOpenURL(func(u string) {
 		app.HandleOpenURL(u)
 	})
+	mygo.App.OnOpenFile(func(path string) {
+		app.HandleOpenFile(path)
+	})
+	mygo.App.OnMemoryWarning(func() {
+		app.HandleMemoryWarning()
+	})
+	mygo.App.OnNotificationClick(func(id string) {
+		app.HandleNotificationClick(id)
+	})
+	mygo.Network.OnChanged(func(status mygo.NetworkStatus) {
+		app.HandleNetworkChanged(status)
+	})
 	mygo.Power.OnSuspend(func() {
 		app.HandleEnterBackground()
 	})

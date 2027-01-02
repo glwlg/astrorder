@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -15,13 +16,11 @@ import (
 // renderToolMountCenterCard renders the full 1:1 native ToolMountCenter (matching ToolMountCenter.tsx)
 // used in both Pulse Overview (Left Column) and Codex (Tool Mounts tab).
 func (p *Page) renderToolMountCenterCard(
-	c *ui.Context,
 	pal theme.Palette,
 	snap pageSnapshot,
 	mounts []api.NoosphereToolMount,
 	q string,
 	keyPrefix string,
-	svc ui.Services,
 ) {
 	if keyPrefix == "" {
 		keyPrefix = "tmc"
@@ -50,21 +49,16 @@ func (p *Page) renderToolMountCenterCard(
 		}
 	}
 
-	braunCard(c, pal, keyPrefix+"-mounts-card", func() {
+	braunCard(pal, keyPrefix+"-mounts-card", func() {
 		// Header row: icon + 工具挂载中心 (enabled/total) + [+ 挂载新工具]
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 			if bmp := theme.UIIconBitmap("plug"); bmp != nil {
-				ui.Image(c, bmp).Size(18, 18).Fit(ui.Contain).Shrink(0)
+				ui.Image(bmp).Fit(ui.Contain).Style(s.Width(18), s.Height(18), s.NoShrink(true))
 			} else if ic := theme.Icon("plug"); ic != nil {
-				ui.Icon(c, ic).FontSize(15).TextColor(pal.Ink).Shrink(0)
+				ui.Icon(ic).Style(s.FontSize(15), s.TextColor(pal.Ink), s.NoShrink(true))
 			}
-			ui.Text(c, fmt.Sprintf("工具挂载中心 (%d/%d)", enabledCount, len(mounts))).
-				FontSize(15).
-				FontWeight(700).
-				TextColor(pal.Ink).
-				Grow(1).
-				SingleLine().
-				Ellipsis("…")
+			ui.Textf("工具挂载中心 (%d/%d)", enabledCount, len(mounts)).
+				Style(s.FontSize(15), s.FontWeight(700), s.TextColor(pal.Ink), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
 
 			addLbl := "挂载新工具"
 			addIcon := "plus"
@@ -72,67 +66,63 @@ func (p *Page) renderToolMountCenterCard(
 				addLbl = "收起面板"
 				addIcon = "x"
 			}
-			addBtn := ui.ButtonBase(c.Key(keyPrefix + "-add-mount-toggle")).
-				Height(28).
-				Padding(0, 11).
-				Gap(5).
-				Radius(7).
-				AlignItems(ui.Center).
-				Cursor(ui.CursorPointer).
-				Label(addLbl).
-				Shrink(0)
-			if p.showAddMount {
-				addBtn.Background(pal.WellBg).Border(1, pal.BorderStrong)
-			} else {
-				addBtn.Background(pal.Ink)
+			addAttrs := []s.Attr{
+				s.Height(28),
+				s.Padding(0, 11),
+				s.Gap(5),
+				s.Radius(7),
+				s.Align(s.Center),
+				s.Cursor(s.CursorPointer),
+				s.NoShrink(true),
 			}
+			if p.showAddMount {
+				addAttrs = append(addAttrs, s.Background(pal.WellBg), s.BorderWidth(1), s.BorderColor(pal.BorderStrong), s.Hover(s.Background(pal.CardHover)))
+			} else {
+				addAttrs = append(addAttrs, s.Background(pal.Ink), s.Hover(s.Opacity(0.9)))
+			}
+			addBtn := ui.ButtonBase().Key(keyPrefix + "-add-mount-toggle").Style(addAttrs...).Label(addLbl)
 			addBtn.Children(func() {
 				fg := pal.CardBg
 				if p.showAddMount {
 					fg = pal.Ink
 				}
 				if ic := theme.Icon(addIcon); ic != nil {
-					ui.Icon(c, ic).FontSize(12).TextColor(fg).Shrink(0)
+					ui.Icon(ic).Style(s.FontSize(12), s.TextColor(fg), s.NoShrink(true))
 				}
-				ui.Text(c, addLbl).FontSize(11.8).FontWeight(640).TextColor(fg).SingleLine()
+				ui.Text(addLbl).Style(s.FontSize(11.8), s.FontWeight(640), s.TextColor(fg), s.SingleLine(true))
 			})
-			if addBtn.Clicked() {
+			addBtn.OnClick(func() {
 				p.showAddMount = !p.showAddMount
 				if p.showAddMount {
 					p.initNewMountDefaults(snap, activeRealms)
 					if len(snap.connectors) == 0 && canFetchClient(p.client) {
-						p.loadCodex(snap.activeRealmID, svc)
+						p.loadCodex(snap.activeRealmID)
 					}
 				}
-			}
+				p.bump()
+			})
 		})
 
 		// Inline Add Mount Form
 		if p.showAddMount {
-			p.renderAddMountForm(c, pal, snap, activeRealms, keyPrefix, svc)
+			p.renderAddMountForm(pal, snap, activeRealms, keyPrefix)
 		}
 
 		// Mounted Tools List
 		if len(filtered) == 0 {
-			ui.Box(c).
-				FillWidth().
-				Padding(16, 14).
-				Radius(9).
-				Background(pal.WellBg).
-				Border(1, pal.Border).
+			ui.Box().
+				Style(s.Width(s.Fill), s.Padding(16, 14), s.Radius(9), s.Background(pal.WellBg), s.BorderWidth(1), s.BorderColor(pal.Border)).
 				Children(func() {
-					ui.Text(c, "当前域尚未挂载外部工具。点击右上角「挂载新工具」，把需要关注的外部渠道或能力接入本域，识海将自动呈现决策卡并持续学习你的判断标准。").
-						FontSize(12).
-						TextColor(pal.Subtle).
-						LineHeight(1.45)
+					ui.Text("当前域尚未挂载外部工具。点击右上角「挂载新工具」，把需要关注的外部渠道或能力接入本域，识海将自动呈现决策卡并持续学习你的判断标准。").
+						Style(s.FontSize(12), s.TextColor(pal.Subtle), s.LineHeight(1.45))
 				})
 			return
 		}
 
-		ui.Column(c).FillWidth().Gap(10).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 			for _, m := range filtered {
 				m := m
-				p.renderSingleToolMountCard(c, pal, snap, m, realmMap, keyPrefix, svc)
+				p.renderSingleToolMountCard(pal, snap, m, realmMap, keyPrefix)
 			}
 		})
 	})
@@ -149,6 +139,7 @@ func (p *Page) initNewMountDefaults(snap pageSnapshot, activeRealms []api.Noosph
 		}
 		p.newMountConnID = chosen.ID
 		p.newMountLabelBuf = chosen.Name
+		p.setTextVal(sigNewMountLabel, chosen.Name)
 	}
 	if p.newMountResourceID == "" {
 		p.newMountResourceID = "*"
@@ -174,12 +165,10 @@ func (p *Page) initNewMountDefaults(snap pageSnapshot, activeRealms []api.Noosph
 }
 
 func (p *Page) renderAddMountForm(
-	c *ui.Context,
 	pal theme.Palette,
 	snap pageSnapshot,
 	activeRealms []api.NoosphereRealm,
 	keyPrefix string,
-	svc ui.Services,
 ) {
 	p.initNewMountDefaults(snap, activeRealms)
 
@@ -209,108 +198,116 @@ func (p *Page) renderAddMountForm(
 		subtypes = selRes.Subtypes
 	}
 
-	braunSubCard(c, pal, keyPrefix+"-mount-add-form", func() {
+	braunSubCard(pal, keyPrefix+"-mount-add-form", func() {
 		realmTitle := "当前域"
 		if snap.activeRealmID != "" {
 			realmTitle = "「" + realmDisplayName(snap.overview.Realms, snap.activeRealmID) + "」"
 		}
-		ui.Text(c, "选择要接入"+realmTitle+"的工具能力").FontSize(12.5).FontWeight(660).TextColor(pal.Ink)
+		ui.Text("选择要接入"+realmTitle+"的工具能力").Style(s.FontSize(12.5), s.FontWeight(660), s.TextColor(pal.Ink))
 
 		if len(snap.connectors) == 0 {
-			ui.Text(c, "当前未发现已注册的工具连接器，可手动输入名称挂载。").FontSize(11.5).TextColor(pal.Subtle)
-			braunInput(c, pal, keyPrefix+"-mount-label-fallback", &p.newMountLabelBuf, "挂载显示名称（如：研发工单审批）")
+			ui.Text("当前未发现已注册的工具连接器，可手动输入名称挂载。").Style(s.FontSize(11.5), s.TextColor(pal.Subtle))
+			braunInput(pal, keyPrefix+"-mount-label-fallback", p.textSig(sigNewMountLabel), "挂载显示名称（如：研发工单审批）")
 		} else {
-			ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true)).Children(func() {
 				for _, cn := range snap.connectors {
 					cn := cn
 					active := cn.ID == p.newMountConnID
-					btn := ui.ButtonBase(c.Key(keyPrefix + "-conn-" + cn.ID)).
-						Padding(7, 10).
-						Radius(8).
-						Cursor(ui.CursorPointer).
-						Label(firstNonEmpty(cn.Name, cn.ID))
-					if active {
-						btn.Background(pal.OrangeSoft).Border(1, pal.Orange.Alpha(0.75))
-					} else {
-						btn.Background(pal.CardBg).Border(1, pal.Border)
+					btnAttrs := []s.Attr{
+						s.Padding(7, 10),
+						s.Radius(8),
+						s.Cursor(s.CursorPointer),
+						s.BorderWidth(1),
 					}
+					if active {
+						btnAttrs = append(btnAttrs, s.Background(pal.OrangeSoft), s.BorderColor(pal.Orange.Alpha(0.75)))
+					} else {
+						btnAttrs = append(btnAttrs, s.Background(pal.CardBg), s.BorderColor(pal.Border), s.Hover(s.Background(pal.CardHover), s.BorderColor(pal.BorderStrong)))
+					}
+					btn := ui.ButtonBase().Key(keyPrefix + "-conn-" + cn.ID).Style(btnAttrs...).Label(firstNonEmpty(cn.Name, cn.ID))
 					btn.Children(func() {
-						ui.Column(c).Gap(2).Children(func() {
-							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, firstNonEmpty(cn.Name, cn.ID)).FontSize(12).FontWeight(640).TextColor(pal.Ink).SingleLine()
+						ui.Column().Style(s.Gap(2)).Children(func() {
+							ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+								ui.Text(firstNonEmpty(cn.Name, cn.ID)).Style(s.FontSize(12), s.FontWeight(640), s.TextColor(pal.Ink), s.SingleLine(true))
 								if cn.Available {
-									braunBadge(c, "已就绪", pal.Emerald, pal.EmeraldSoft)
+									braunBadge("已就绪", pal.Emerald, pal.EmeraldSoft)
 								} else {
-									braunBadge(c, "未就绪", pal.Muted, pal.WellBg)
+									braunBadge("未就绪", pal.Muted, pal.WellBg)
 								}
 							})
 							if cn.Description != "" {
-								ui.Text(c, truncateRunes(cn.Description, 34)).FontSize(10.5).TextColor(pal.Subtle).SingleLine()
+								ui.Text(truncateRunes(cn.Description, 34)).Style(s.FontSize(10.5), s.TextColor(pal.Subtle), s.SingleLine(true))
 							}
 						})
 					})
-					if btn.Clicked() {
+					btn.OnClick(func() {
 						p.newMountConnID = cn.ID
-						p.newMountLabelBuf = firstNonEmpty(cn.Name, cn.ID)
+						lbl := firstNonEmpty(cn.Name, cn.ID)
+						p.newMountLabelBuf = lbl
+						p.setTextVal(sigNewMountLabel, lbl)
 						p.newMountResourceID = "*"
 						p.newMountSubtypeID = ""
-					}
+						p.bump()
+					})
 				}
 			})
 		}
 
 		if selConn != nil && !selConn.Available && selConn.UnavailableReason != "" {
-			ui.Box(c).FillWidth().Padding(6, 9).Radius(7).Background(pal.AmberSoft).Border(1, pal.Amber.Alpha(0.35)).Children(func() {
-				ui.Text(c, selConn.Name+"暂未就绪："+selConn.UnavailableReason+"（仍可预先挂载，就绪后自动生效）").
-					FontSize(11).TextColor(pal.Amber)
+			ui.Box().Style(s.Width(s.Fill), s.Padding(6, 9), s.Radius(7), s.Background(pal.AmberSoft), s.BorderWidth(1), s.BorderColor(pal.Amber.Alpha(0.35))).Children(func() {
+				ui.Text(selConn.Name+"暂未就绪："+selConn.UnavailableReason+"（仍可预先挂载，就绪后自动生效）").
+					Style(s.FontSize(11), s.TextColor(pal.Amber))
 			})
 		}
 
 		// Config selectors row
-		ui.Row(c).FillWidth().Gap(8).Wrap().Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Wrap(true)).Children(func() {
 			if snap.activeRealmID == "" && len(activeRealms) > 0 {
-				ui.Column(c).Grow(1).MinWidth(140).Gap(3).Children(func() {
-					ui.Text(c, "目标领域").FontSize(11).TextColor(pal.Muted)
+				ui.Column().Style(s.Grow(1), s.MinWidth(140), s.Gap(3)).Children(func() {
+					ui.Text("目标领域").Style(s.FontSize(11), s.TextColor(pal.Muted))
 					curRealm := realmDisplayName(activeRealms, p.newMountRealmID)
-					selBtn := mountSelectBtn(c, pal, keyPrefix+"-new-realm", firstNonEmpty(curRealm, "选择领域"))
+					selBtn := mountSelectBtn(pal, keyPrefix+"-new-realm", firstNonEmpty(curRealm, "选择领域"))
 					selBtn.PopoverMenuButton(func(m *ui.Menu) {
 						for _, rm := range activeRealms {
 							rm := rm
-							if m.Item(rm.Name).Radio(p.newMountRealmID == rm.ID).Chosen() {
+							m.Item(rm.Name).Radio(p.newMountRealmID == rm.ID).OnClick(func() {
 								p.newMountRealmID = rm.ID
-							}
+								p.bump()
+							})
 						}
 					}, popoverMenuOpts(pal))
 				})
 			}
 
 			if selConn != nil {
-				ui.Column(c).Grow(1).MinWidth(160).Gap(3).Children(func() {
-					ui.Text(c, "监听资源范围").FontSize(11).TextColor(pal.Muted)
+				ui.Column().Style(s.Grow(1), s.MinWidth(160), s.Gap(3)).Children(func() {
+					ui.Text("监听资源范围").Style(s.FontSize(11), s.TextColor(pal.Muted))
 					resLabel := "全部（自动覆盖全部资源）"
 					if selRes != nil {
 						resLabel = selRes.Name
 					}
-					selBtn := mountSelectBtn(c, pal, keyPrefix+"-new-res", resLabel)
+					selBtn := mountSelectBtn(pal, keyPrefix+"-new-res", resLabel)
 					selBtn.PopoverMenuButton(func(m *ui.Menu) {
-						if m.Item("全部（自动覆盖全部资源）").Radio(p.newMountResourceID == "*").Chosen() {
+						m.Item("全部（自动覆盖全部资源）").Radio(p.newMountResourceID == "*").OnClick(func() {
 							p.newMountResourceID = "*"
 							p.newMountSubtypeID = ""
-						}
+							p.bump()
+						})
 						for _, res := range selConn.Resources {
 							res := res
-							if m.Item(res.Name).Radio(p.newMountResourceID == res.ID).Chosen() {
+							m.Item(res.Name).Radio(p.newMountResourceID == res.ID).OnClick(func() {
 								p.newMountResourceID = res.ID
 								p.newMountSubtypeID = ""
-							}
+								p.bump()
+							})
 						}
 					}, popoverMenuOpts(pal))
 				})
 			}
 
 			if len(subtypes) > 0 {
-				ui.Column(c).Grow(1).MinWidth(150).Gap(3).Children(func() {
-					ui.Text(c, "业务子类型（可选）").FontSize(11).TextColor(pal.Muted)
+				ui.Column().Style(s.Grow(1), s.MinWidth(150), s.Gap(3)).Children(func() {
+					ui.Text("业务子类型（可选）").Style(s.FontSize(11), s.TextColor(pal.Muted))
 					subLbl := "全部子类型"
 					for _, st := range subtypes {
 						if st.ID == p.newMountSubtypeID {
@@ -318,82 +315,92 @@ func (p *Page) renderAddMountForm(
 							break
 						}
 					}
-					selBtn := mountSelectBtn(c, pal, keyPrefix+"-new-sub", subLbl)
+					selBtn := mountSelectBtn(pal, keyPrefix+"-new-sub", subLbl)
 					selBtn.PopoverMenuButton(func(m *ui.Menu) {
-						if m.Item("全部子类型").Radio(p.newMountSubtypeID == "").Chosen() {
+						m.Item("全部子类型").Radio(p.newMountSubtypeID == "").OnClick(func() {
 							p.newMountSubtypeID = ""
-						}
+							p.bump()
+						})
 						for _, st := range subtypes {
 							st := st
-							if m.Item(st.Name).Radio(p.newMountSubtypeID == st.ID).Chosen() {
+							m.Item(st.Name).Radio(p.newMountSubtypeID == st.ID).OnClick(func() {
 								p.newMountSubtypeID = st.ID
-							}
+								p.bump()
+							})
 						}
 					}, popoverMenuOpts(pal))
 				})
 			}
 		})
 
-		ui.Row(c).FillWidth().Gap(8).Wrap().Children(func() {
-			ui.Column(c).Grow(1).MinWidth(160).Gap(3).Children(func() {
-				ui.Text(c, "研判模型档位").FontSize(11).TextColor(pal.Muted)
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Wrap(true)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(160), s.Gap(3)).Children(func() {
+				ui.Text("研判模型档位").Style(s.FontSize(11), s.TextColor(pal.Muted))
 				tierLbl := mountTierLabel(p.newMountTier)
-				selBtn := mountSelectBtn(c, pal, keyPrefix+"-new-tier", tierLbl)
+				selBtn := mountSelectBtn(pal, keyPrefix+"-new-tier", tierLbl)
 				selBtn.PopoverMenuButton(func(m *ui.Menu) {
-					if m.Item("快速初判 + 不确定升级").Radio(p.newMountTier != "flagship").Chosen() {
+					m.Item("快速初判 + 不确定升级").Radio(p.newMountTier != "flagship").OnClick(func() {
 						p.newMountTier = "fast"
-					}
-					if m.Item("主力 Agent 研判").Radio(p.newMountTier == "flagship").Chosen() {
+						p.bump()
+					})
+					m.Item("主力 Agent 研判").Radio(p.newMountTier == "flagship").OnClick(func() {
 						p.newMountTier = "flagship"
-					}
+						p.bump()
+					})
 				}, popoverMenuOpts(pal))
 			})
 
-			ui.Column(c).Grow(1).MinWidth(150).Gap(3).Children(func() {
-				ui.Text(c, "执行托管模式").FontSize(11).TextColor(pal.Muted)
+			ui.Column().Style(s.Grow(1), s.MinWidth(150), s.Gap(3)).Children(func() {
+				ui.Text("执行托管模式").Style(s.FontSize(11), s.TextColor(pal.Muted))
 				modeLbl := mountAutonomyLabel(p.newMountAutoMode)
-				selBtn := mountSelectBtn(c, pal, keyPrefix+"-new-auto", modeLbl)
+				selBtn := mountSelectBtn(pal, keyPrefix+"-new-auto", modeLbl)
 				selBtn.PopoverMenuButton(func(m *ui.Menu) {
-					if m.Item("人工确认").Radio(p.newMountAutoMode != "auto_high_confidence").Chosen() {
+					m.Item("人工确认").Radio(p.newMountAutoMode != "auto_high_confidence").OnClick(func() {
 						p.newMountAutoMode = "manual"
-					}
-					if m.Item("高置信度自动托管").Radio(p.newMountAutoMode == "auto_high_confidence").Chosen() {
+						p.bump()
+					})
+					m.Item("高置信度自动托管").Radio(p.newMountAutoMode == "auto_high_confidence").OnClick(func() {
 						p.newMountAutoMode = "auto_high_confidence"
-					}
+						p.bump()
+					})
 				}, popoverMenuOpts(pal))
 			})
 		})
 
 		if p.newMountAutoMode == "auto_high_confidence" {
-			renderConfidenceThresholdBar(c, pal, keyPrefix+"-new-conf", "自动托管置信度门槛", p.newMountMinConfPct, func(next int) {
+			renderConfidenceThresholdBar(pal, keyPrefix+"-new-conf", "自动托管置信度门槛", p.newMountMinConfPct, func(next int) {
 				p.newMountMinConfPct = next
+				p.bump()
 			})
 		}
 
-		braunInput(c, pal, keyPrefix+"-new-hint", &p.newMountPlaybookHint, "补充偏好说明（可选，例如：优先提示高风险变更）")
+		braunInput(pal, keyPrefix+"-new-hint", p.textSig(sigNewMountPlaybookHint), "补充偏好说明（可选，例如：优先提示高风险变更）")
 
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
-			if mountCheckToggle(c, pal, keyPrefix+"-new-im", "有待判断事项时同步推送 IM", p.newMountNotifyIM).Clicked() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
+			mountCheckToggle(pal, keyPrefix+"-new-im", "有待判断事项时同步推送 IM", p.newMountNotifyIM).OnClick(func() {
 				p.newMountNotifyIM = !p.newMountNotifyIM
-			}
-			ui.Box(c).Grow(1)
-			if braunBtn(c, pal, keyPrefix+"-new-cancel", "", "取消", toneGhost, 26).Clicked() {
+				p.bump()
+			})
+			ui.Box().Style(s.Grow(1))
+			braunBtn(pal, keyPrefix+"-new-cancel", "", "取消", toneGhost, 26).OnClick(func() {
 				p.showAddMount = false
-			}
+				p.bump()
+			})
 			saveLbl := "挂载到当前域"
 			if snap.activeRealmID == "" && p.newMountRealmID != "" {
 				saveLbl = "挂载到「" + realmDisplayName(activeRealms, p.newMountRealmID) + "」"
 			}
-			if braunBtn(c, pal, keyPrefix+"-new-save", "check", saveLbl, tonePrimary, 26).Clicked() {
+			braunBtn(pal, keyPrefix+"-new-save", "check", saveLbl, tonePrimary, 26).OnClick(func() {
 				effRealm := firstNonEmpty(snap.activeRealmID, p.newMountRealmID, "realm_work")
 				connID := firstNonEmpty(p.newMountConnID, "custom")
 				connName := connID
 				resID := firstNonEmpty(p.newMountResourceID, "*")
 				resName := "全部"
+				labelVal := strings.TrimSpace(p.textVal(sigNewMountLabel))
 				if selConn != nil {
 					connName = firstNonEmpty(selConn.Name, selConn.ID)
-				} else if strings.TrimSpace(p.newMountLabelBuf) != "" {
-					resName = strings.TrimSpace(p.newMountLabelBuf)
+				} else if labelVal != "" {
+					resName = labelVal
 				}
 				if selRes != nil {
 					resName = selRes.Name
@@ -419,25 +426,25 @@ func (p *Page) renderAddMountForm(
 					AutonomyMode:       firstNonEmpty(p.newMountAutoMode, "manual"),
 					AutoMinConfidence:  math.Round(float64(p.newMountMinConfPct)) / 100.0,
 					NotifyIM:           p.newMountNotifyIM,
-					PlaybookHint:       strings.TrimSpace(p.newMountPlaybookHint),
-				}, svc)
+					PlaybookHint:       strings.TrimSpace(p.textVal(sigNewMountPlaybookHint)),
+				})
 				p.showAddMount = false
 				p.newMountPlaybookHint = ""
+				p.setTextVal(sigNewMountPlaybookHint, "")
 				p.newMountResourceID = "*"
 				p.newMountSubtypeID = ""
-			}
+				p.bump()
+			})
 		})
 	})
 }
 
 func (p *Page) renderSingleToolMountCard(
-	c *ui.Context,
 	pal theme.Palette,
 	snap pageSnapshot,
 	m api.NoosphereToolMount,
 	realmMap map[string]api.NoosphereRealm,
 	keyPrefix string,
-	svc ui.Services,
 ) {
 	connLbl := firstNonEmpty(m.ConnectorName, m.ConnectorID)
 	resLbl := strings.TrimSpace(m.ResourceName)
@@ -478,33 +485,28 @@ func (p *Page) renderSingleToolMountCard(
 		bg = pal.WellBg.Alpha(0.75)
 	}
 
-	ui.Column(c.Key(keyPrefix+"-mount-"+m.ID)).
-		FillWidth().
-		Padding(12, 14).
-		Gap(9).
-		Radius(10).
-		Background(bg).
-		Border(1, pal.Border).
+	ui.Column().Key(keyPrefix+"-mount-"+m.ID).
+		Style(s.Width(s.Fill), s.Padding(12, 14), s.Gap(9), s.Radius(10), s.Background(bg), s.BorderWidth(1), s.BorderColor(pal.Border)).
 		Children(func() {
 			// Header row: icon + name + pills + [enabled toggle] + [delete]
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
 				if ic := theme.Icon(resolveConnectorIconName(m.ConnectorID)); ic != nil {
-					ui.Icon(c, ic).FontSize(15).TextColor(pal.Ink).Shrink(0)
+					ui.Icon(ic).Style(s.FontSize(15), s.TextColor(pal.Ink), s.NoShrink(true))
 				}
-				ui.Column(c).Grow(1).MinWidth(160).Gap(2).Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-						ui.Text(c, displayTitle).FontSize(13).FontWeight(660).TextColor(pal.Ink).SingleLine().Ellipsis("…")
+				ui.Column().Style(s.Grow(1), s.MinWidth(160), s.Gap(2)).Children(func() {
+					ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+						ui.Text(displayTitle).Style(s.FontSize(13), s.FontWeight(660), s.TextColor(pal.Ink), s.SingleLine(true), s.Ellipsis("…"))
 						if m.SubtypeName != "" {
-							braunMonoBadge(c, m.SubtypeName, pal.Muted, pal.WellBg)
+							braunMonoBadge(m.SubtypeName, pal.Muted, pal.WellBg)
 						}
 						if snap.activeRealmID == "" && m.RealmID != "" {
 							if rm, ok := realmMap[m.RealmID]; ok && rm.Name != "" {
-								braunMonoBadge(c, rm.Name, pal.Muted, pal.WellBg)
+								braunMonoBadge(rm.Name, pal.Muted, pal.WellBg)
 							}
 						}
 					})
 					if strings.TrimSpace(m.PlaybookHint) != "" {
-						ui.Text(c, "偏好："+m.PlaybookHint).FontSize(11).TextColor(pal.Muted)
+						ui.Text("偏好："+m.PlaybookHint).Style(s.FontSize(11), s.TextColor(pal.Muted))
 					}
 				})
 
@@ -517,74 +519,68 @@ func (p *Page) renderSingleToolMountCard(
 				if !m.Enabled {
 					accLbl = "启用挂载 " + firstNonEmpty(m.ResourceName, m.ConnectorName)
 				}
-				togBtn := mountCheckToggle(c, pal, keyPrefix+"-en-"+m.ID, togLbl, m.Enabled).Label(accLbl)
-				if togBtn.Clicked() {
+				togBtn := mountCheckToggle(pal, keyPrefix+"-en-"+m.ID, togLbl, m.Enabled).Label(accLbl)
+				togBtn.OnClick(func() {
 					upd := m
 					upd.Enabled = !m.Enabled
-					p.upsertMount(upd, svc)
-				}
+					p.upsertMount(upd)
+				})
 
 				if confirmDel {
-					if braunBtn(c, pal, keyPrefix+"-del-ok-"+m.ID, "", "确认移除", toneDanger, 24).Clicked() {
+					braunBtn(pal, keyPrefix+"-del-ok-"+m.ID, "", "确认移除", toneDanger, 24).OnClick(func() {
 						p.mountConfirmDelID = ""
-						p.deleteMount(m.ID, snap.activeRealmID, svc)
-					}
-					if braunBtn(c, pal, keyPrefix+"-del-no-"+m.ID, "", "取消", toneGhost, 24).Clicked() {
+						p.bump()
+						p.deleteMount(m.ID, snap.activeRealmID)
+					})
+					braunBtn(pal, keyPrefix+"-del-no-"+m.ID, "", "取消", toneGhost, 24).OnClick(func() {
 						p.mountConfirmDelID = ""
-					}
+						p.bump()
+					})
 				} else {
-					delBtn := ui.ButtonBase(c.Key(keyPrefix + "-del-" + m.ID)).
-						Size(24, 24).
-						Radius(6).
-						Center().
-						Cursor(ui.CursorPointer).
-						Label("移除挂载 " + displayTitle).
-						Tooltip("移除该挂载").
-						Shrink(0)
-					if delBtn.Hovered() {
-						delBtn.Background(pal.RedSoft)
-					}
+					delBtn := ui.ButtonBase().Key(keyPrefix+"-del-"+m.ID).
+						Style(
+							s.Width(24),
+							s.Height(24),
+							s.Radius(6),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Cursor(s.CursorPointer),
+							s.NoShrink(true),
+							s.Hover(s.Background(pal.RedSoft)),
+						).Label("移除挂载 " + displayTitle).
+						Tooltip("移除该挂载")
 					delBtn.Children(func() {
 						if ic := theme.Icon("trash"); ic != nil {
-							ui.Icon(c, ic).FontSize(13).TextColor(pal.Subtle)
+							ui.Icon(ic).Style(s.FontSize(13), s.TextColor(pal.Subtle))
 						}
 					})
-					if delBtn.Clicked() {
+					delBtn.OnClick(func() {
 						p.mountConfirmDelID = m.ID
-					}
+						p.bump()
+					})
 				}
 			})
 
 			// Agreement stats strip
 			if m.Stats != nil && m.Stats.Total > 0 {
 				ratePct := int(math.Round(m.Stats.AgreementRate * 100))
-				ui.Row(c).
-					FillWidth().
-					Padding(6, 10).
-					Radius(7).
-					Background(pal.WellBg).
-					Border(1, pal.Border).
-					AlignItems(ui.Center).
-					Gap(8).
-					Wrap().
+				ui.Row().
+					Style(s.Width(s.Fill), s.Padding(6, 10), s.Radius(7), s.Background(pal.WellBg), s.BorderWidth(1), s.BorderColor(pal.Border), s.Align(s.Center), s.Gap(8), s.Wrap(true)).
 					Children(func() {
-						ui.Text(c, fmt.Sprintf("已判断 %d 次 · 一致率 %d%% · 连续一致 %d 次",
-							m.Stats.Total, ratePct, m.Stats.ConsecutiveAgreed)).
-							FontSize(11.5).
-							FontWeight(580).
-							TextColor(pal.Ink).
-							Grow(1)
+						ui.Textf("已判断 %d 次 · 一致率 %d%% · 连续一致 %d 次",
+							m.Stats.Total, ratePct, m.Stats.ConsecutiveAgreed).
+							Style(s.FontSize(11.5), s.FontWeight(580), s.TextColor(pal.Ink), s.Grow(1))
 						if m.Stats.ReadyForAuto && m.AutonomyMode != "auto_high_confidence" {
-							inv := braunBtn(c, pal, keyPrefix+"-auto-inv-"+m.ID, "sparkles",
+							inv := braunBtn(pal, keyPrefix+"-auto-inv-"+m.ID, "sparkles",
 								fmt.Sprintf("已连续一致 %d 次，可开启自动托管", m.Stats.ConsecutiveAgreed), toneAccentSoft, 23)
-							if inv.Clicked() {
+							inv.OnClick(func() {
 								upd := m
 								upd.AutonomyMode = "auto_high_confidence"
 								if upd.AutoMinConfidence <= 0 {
 									upd.AutoMinConfidence = 0.90
 								}
-								p.upsertMount(upd, svc)
-							}
+								p.upsertMount(upd)
+							})
 						}
 					})
 			}
@@ -599,133 +595,141 @@ func (p *Page) renderSingleToolMountCard(
 				}
 				sort.Strings(stKeys)
 				if len(stKeys) > 0 {
-					ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true)).Children(func() {
 						for _, sk := range stKeys {
 							sv := m.SubtypeStats[sk]
 							pct := int(math.Round(sv.AgreementRate * 100))
-							braunMonoBadge(c, fmt.Sprintf("%s: %d%% (%d/%d)", sk, pct, sv.Agreed, sv.Total), pal.Muted, pal.WellBg)
+							braunMonoBadge(fmt.Sprintf("%s: %d%% (%d/%d)", sk, pct, sv.Agreed, sv.Total), pal.Muted, pal.WellBg)
 						}
 					})
 				}
 			}
 
 			// Inline 2-column config dropdowns: 推理档位 & 托管模式
-			ui.Row(c).FillWidth().Gap(10).Wrap().Children(func() {
-				ui.Column(c).Grow(1).Basis(0).MinWidth(170).Gap(3).Children(func() {
-					ui.Text(c, "推理档位").FontSize(11).TextColor(pal.Subtle)
-					tierBtn := mountSelectBtn(c, pal, keyPrefix+"-tier-"+m.ID, mountTierLabel(m.ReasoningTier))
+			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Wrap(true)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(170), s.Gap(3)).Children(func() {
+					ui.Text("推理档位").Style(s.FontSize(11), s.TextColor(pal.Subtle))
+					tierBtn := mountSelectBtn(pal, keyPrefix+"-tier-"+m.ID, mountTierLabel(m.ReasoningTier))
 					tierBtn.PopoverMenuButton(func(menu *ui.Menu) {
-						if menu.Item("快速初判 + 不确定升级").Radio(m.ReasoningTier != "flagship").Chosen() {
+						menu.Item("快速初判 + 不确定升级").Radio(m.ReasoningTier != "flagship").OnClick(func() {
 							upd := m
 							upd.ReasoningTier = "fast"
 							upd.EscalateToFlagship = true
-							p.upsertMount(upd, svc)
-						}
-						if menu.Item("主力 Agent 研判").Radio(m.ReasoningTier == "flagship").Chosen() {
+							p.upsertMount(upd)
+						})
+						menu.Item("主力 Agent 研判").Radio(m.ReasoningTier == "flagship").OnClick(func() {
 							upd := m
 							upd.ReasoningTier = "flagship"
 							upd.EscalateToFlagship = false
-							p.upsertMount(upd, svc)
-						}
+							p.upsertMount(upd)
+						})
 					}, popoverMenuOpts(pal))
 				})
 
-				ui.Column(c).Grow(1).Basis(0).MinWidth(150).Gap(3).Children(func() {
-					ui.Text(c, "托管模式").FontSize(11).TextColor(pal.Subtle)
-					autoBtn := mountSelectBtn(c, pal, keyPrefix+"-auto-"+m.ID, mountAutonomyLabel(m.AutonomyMode))
+				ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(150), s.Gap(3)).Children(func() {
+					ui.Text("托管模式").Style(s.FontSize(11), s.TextColor(pal.Subtle))
+					autoBtn := mountSelectBtn(pal, keyPrefix+"-auto-"+m.ID, mountAutonomyLabel(m.AutonomyMode))
 					autoBtn.PopoverMenuButton(func(menu *ui.Menu) {
-						if menu.Item("人工确认").Radio(m.AutonomyMode != "auto_high_confidence").Chosen() {
+						menu.Item("人工确认").Radio(m.AutonomyMode != "auto_high_confidence").OnClick(func() {
 							upd := m
 							upd.AutonomyMode = "manual"
-							p.upsertMount(upd, svc)
-						}
-						if menu.Item("高置信度自动托管").Radio(m.AutonomyMode == "auto_high_confidence").Chosen() {
+							p.upsertMount(upd)
+						})
+						menu.Item("高置信度自动托管").Radio(m.AutonomyMode == "auto_high_confidence").OnClick(func() {
 							upd := m
 							upd.AutonomyMode = "auto_high_confidence"
 							if upd.AutoMinConfidence <= 0 {
 								upd.AutoMinConfidence = 0.90
 							}
-							p.upsertMount(upd, svc)
-						}
+							p.upsertMount(upd)
+						})
 					}, popoverMenuOpts(pal))
 				})
 			})
 
 			// Footer row: Confidence threshold (if auto_high_confidence) + IM notify toggle
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Wrap().Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10), s.Wrap(true)).Children(func() {
 				if m.AutonomyMode == "auto_high_confidence" {
-					ui.Box(c).Grow(1).MinWidth(200).Children(func() {
-						renderConfidenceThresholdBar(c, pal, keyPrefix+"-conf-"+m.ID, "置信度门槛", confPct, func(next int) {
+					ui.Box().Style(s.Grow(1), s.MinWidth(200)).Children(func() {
+						renderConfidenceThresholdBar(pal, keyPrefix+"-conf-"+m.ID, "置信度门槛", confPct, func(next int) {
 							upd := m
 							upd.AutoMinConfidence = math.Round(float64(next)) / 100.0
-							p.upsertMount(upd, svc)
+							p.upsertMount(upd)
 						})
 					})
 				}
-				if mountCheckToggle(c, pal, keyPrefix+"-im-"+m.ID, "IM 转发提醒", m.NotifyIM).Clicked() {
+				mountCheckToggle(pal, keyPrefix+"-im-"+m.ID, "IM 转发提醒", m.NotifyIM).OnClick(func() {
 					upd := m
 					upd.NotifyIM = !m.NotifyIM
-					p.upsertMount(upd, svc)
-				}
+					p.upsertMount(upd)
+				})
 			})
 		})
 }
 
-func mountSelectBtn(c *ui.Context, pal theme.Palette, key, label string) ui.Element {
-	btn := ui.ButtonBase(c.Key(key)).
-		FillWidth().
-		Height(30).
-		Padding(0, 10).
-		Gap(6).
-		Radius(7).
-		Background(pal.CardBg).
-		Border(1, pal.Border).
-		AlignItems(ui.Center).
-		Cursor(ui.CursorPointer).
+func mountSelectBtn(pal theme.Palette, key, label string) ui.Element {
+	btn := ui.ButtonBase().Key(key).
+		Style(
+			s.Width(s.Fill),
+			s.Height(30),
+			s.Padding(0, 10),
+			s.Gap(6),
+			s.Radius(7),
+			s.Background(pal.CardBg),
+			s.BorderWidth(1),
+			s.BorderColor(pal.Border),
+			s.Hover(s.Background(pal.CardHover), s.BorderColor(pal.BorderStrong)),
+			s.Align(s.Center),
+			s.Cursor(s.CursorPointer),
+		).
 		Label(label)
-	if btn.Hovered() {
-		btn.Background(pal.CardHover).Border(1, pal.BorderStrong)
-	}
 	btn.Children(func() {
-		ui.Text(c, label).FontSize(12).FontWeight(540).TextColor(pal.Ink).Grow(1).SingleLine().Ellipsis("…")
+		ui.Text(label).Style(s.FontSize(12), s.FontWeight(540), s.TextColor(pal.Ink), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
 		if ic := theme.Icon("chevron-down"); ic != nil {
-			ui.Icon(c, ic).FontSize(12).TextColor(pal.Subtle).Shrink(0)
+			ui.Icon(ic).Style(s.FontSize(12), s.TextColor(pal.Subtle), s.NoShrink(true))
 		}
 	})
 	return btn
 }
 
-func mountCheckToggle(c *ui.Context, pal theme.Palette, key, label string, checked bool) ui.Element {
-	btn := ui.ButtonBase(c.Key(key)).
-		Height(24).
-		Padding(0, 4).
-		Gap(6).
-		Radius(6).
-		AlignItems(ui.Center).
-		Cursor(ui.CursorPointer).
-		Label(label).
-		Shrink(0)
-	if btn.Hovered() {
-		btn.Background(pal.CardHover)
-	}
+func mountCheckToggle(pal theme.Palette, key, label string, checked bool) ui.Element {
+	btn := ui.ButtonBase().Key(key).
+		Style(
+			s.Height(24),
+			s.Padding(0, 4),
+			s.Gap(6),
+			s.Radius(6),
+			s.Align(s.Center),
+			s.Cursor(s.CursorPointer),
+			s.NoShrink(true),
+			s.Hover(s.Background(pal.CardHover)),
+		).Label(label)
 	btn.Children(func() {
-		box := ui.Box(c).Size(14, 14).Radius(3.5).Center().Shrink(0)
-		if checked {
-			box.Background(nooGold(pal)).Border(1, nooGold(pal))
-		} else {
-			box.Background(pal.CardBg).Border(1, pal.BorderStrong)
+		boxAttrs := []s.Attr{
+			s.Width(14),
+			s.Height(14),
+			s.Radius(3.5),
+			s.BorderWidth(1),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.NoShrink(true),
 		}
-		box.Children(func() {
+		if checked {
+			boxAttrs = append(boxAttrs, s.Background(nooGold(pal)), s.BorderColor(nooGold(pal)))
+		} else {
+			boxAttrs = append(boxAttrs, s.Background(pal.CardBg), s.BorderColor(pal.BorderStrong))
+		}
+		ui.Box().Style(boxAttrs...).Children(func() {
 			if checked {
-				ui.Text(c, "✓").FontSize(10).FontWeight(800).TextColor(ui.Hex("#FFFFFF")).SingleLine()
+				ui.Text("✓").Style(s.FontSize(10), s.FontWeight(800), s.TextColor(s.Hex("#FFFFFF")), s.SingleLine(true))
 			}
 		})
-		ui.Text(c, label).FontSize(11.5).FontWeight(540).TextColor(pal.Muted).SingleLine()
+		ui.Text(label).Style(s.FontSize(11.5), s.FontWeight(540), s.TextColor(pal.Muted), s.SingleLine(true))
 	})
 	return btn
 }
 
-func renderConfidenceThresholdBar(c *ui.Context, pal theme.Palette, key, label string, pct int, onChange func(int)) {
+func renderConfidenceThresholdBar(pal theme.Palette, key, label string, pct int, onChange func(int)) {
 	if pct < 85 {
 		pct = 85
 	}
@@ -733,18 +737,22 @@ func renderConfidenceThresholdBar(c *ui.Context, pal theme.Palette, key, label s
 		pct = 99
 	}
 	ratio := float64(pct-85) / float64(99-85) * 100.0
-	ui.Row(c.Key(key)).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-		ui.Text(c, label).FontSize(11).TextColor(pal.Subtle).SingleLine().Shrink(0)
-		if braunBtn(c, pal, key+"-dec", "", "-", toneNeutral, 22).Label("降低"+label).Clicked() && pct > 85 {
-			onChange(pct - 1)
-		}
-		ui.Box(c).Grow(1).Children(func() {
-			braunProgressBar(c, pal, ratio, nooGold(pal), 5)
+	ui.Row().Key(key).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+		ui.Text(label).Style(s.FontSize(11), s.TextColor(pal.Subtle), s.SingleLine(true), s.NoShrink(true))
+		braunBtn(pal, key+"-dec", "", "-", toneNeutral, 22).Label("降低" + label).OnClick(func() {
+			if pct > 85 && onChange != nil {
+				onChange(pct - 1)
+			}
 		})
-		if braunBtn(c, pal, key+"-inc", "", "+", toneNeutral, 22).Label("提高"+label).Clicked() && pct < 99 {
-			onChange(pct + 1)
-		}
-		ui.Text(c, fmt.Sprintf("%d%%", pct)).Font("monospace").FontSize(11.5).FontWeight(650).TextColor(pal.Ink).SingleLine().Shrink(0)
+		ui.Box().Style(s.Grow(1)).Children(func() {
+			braunProgressBar(pal, ratio, nooGold(pal), 5)
+		})
+		braunBtn(pal, key+"-inc", "", "+", toneNeutral, 22).Label("提高" + label).OnClick(func() {
+			if pct < 99 && onChange != nil {
+				onChange(pct + 1)
+			}
+		})
+		ui.Textf("%d%%", pct).Style(s.Font("monospace"), s.FontSize(11.5), s.FontWeight(650), s.TextColor(pal.Ink), s.SingleLine(true), s.NoShrink(true))
 	})
 }
 

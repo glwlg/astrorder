@@ -17,6 +17,7 @@ import (
 )
 
 func TestComposerRemovesGoalModeButtonAndShowsGitLabStatusPill(t *testing.T) {
+	ui.TakeTurn(t)
 	var mu sync.Mutex
 	var gitlabCalls int
 	var lastWorkspace, lastSessionID string
@@ -69,13 +70,15 @@ func TestComposerRemovesGoalModeButtonAndShowsGitLabStatusPill(t *testing.T) {
 		},
 	})
 
-	render := func(c *ui.Context) {
+	render := func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		v.Render(c)
-		v.RenderOverlays(c)
+		v.Render()
+		v.RenderOverlays()
 	}
 	now := time.Date(2026, 12, 29, 11, 0, 0, 0, time.UTC)
 	tt := ui.NewTesterWith(render, 1440, 900, ui.TesterOptions{Now: now})
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	// 1. Redundant "目标模式" toolbar button must NOT be rendered in Row 1.
@@ -86,12 +89,12 @@ func TestComposerRemovesGoalModeButtonAndShowsGitLabStatusPill(t *testing.T) {
 	// 2. Wait for async GitLab status fetch to resolve and render the pill.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if v.gitlabVer.Load() > 0 {
+		tt.Frame()
+		if v.gitlabVer.Load() > 0 && tt.HasText("#402") && tt.HasText("运行中") {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	tt.Frame()
 	tt.Frame()
 
 	if !tt.HasText("#402") || !tt.HasText("运行中") {
@@ -167,6 +170,7 @@ func TestComposerGitLabStatusPillVisibilityAndStatuses(t *testing.T) {
 
 	// 1. Plugin disabled -> zero API calls, no pill shown.
 	t.Run("plugin_disabled", func(t *testing.T) {
+		ui.TakeTurn(t)
 		var mu sync.Mutex
 		var gitlabCalls int
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -195,10 +199,12 @@ func TestComposerGitLabStatusPillVisibilityAndStatuses(t *testing.T) {
 			{ID: "m-1", AgentID: sess.AgentID, SessionID: sess.ID, Role: "user", Kind: "message", Text: "hi"},
 		}, "")
 		v := New(st, api.NewClientWithHTTP(srv.URL, "tok", srv.Client()), Callbacks{})
-		tt := ui.NewTester(func(c *ui.Context) {
+		tt := ui.NewTester(func() {
+			c := ui.Current()
 			c.SetTheme(theme.UITheme(false))
-			v.Render(c)
+			v.Render()
 		}, 1440, 900)
+		t.Cleanup(tt.Close)
 		tt.Frame()
 		tt.Frame()
 		time.Sleep(40 * time.Millisecond)
@@ -217,6 +223,7 @@ func TestComposerGitLabStatusPillVisibilityAndStatuses(t *testing.T) {
 
 	// 2. Non-GitLab repo (Matched=false) -> hidden & cached (no spam across frames).
 	t.Run("unmatched_repo_hidden", func(t *testing.T) {
+		ui.TakeTurn(t)
 		var mu sync.Mutex
 		var gitlabCalls int
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -242,13 +249,16 @@ func TestComposerGitLabStatusPillVisibilityAndStatuses(t *testing.T) {
 			{ID: "m-1", AgentID: sess.AgentID, SessionID: sess.ID, Role: "user", Kind: "message", Text: "hi"},
 		}, "")
 		v := New(st, api.NewClientWithHTTP(srv.URL, "tok", srv.Client()), Callbacks{})
-		tt := ui.NewTester(func(c *ui.Context) {
+		tt := ui.NewTester(func() {
+			c := ui.Current()
 			c.SetTheme(theme.UITheme(false))
-			v.Render(c)
+			v.Render()
 		}, 1440, 900)
+		t.Cleanup(tt.Close)
 		tt.Frame()
 		deadline := time.Now().Add(2 * time.Second)
 		for time.Now().Before(deadline) {
+			tt.Frame()
 			if v.gitlabVer.Load() > 0 {
 				break
 			}
@@ -272,6 +282,7 @@ func TestComposerGitLabStatusPillVisibilityAndStatuses(t *testing.T) {
 	// 3. Matched repo with no pipelines yet -> shows clean "GitLab CI" fallback pill;
 	//    branch change triggers refresh and switches cleanly to failed pipeline state.
 	t.Run("no_pipeline_fallback_and_branch_refresh", func(t *testing.T) {
+		ui.TakeTurn(t)
 		var mu sync.Mutex
 		var gitlabCalls int
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -312,14 +323,17 @@ func TestComposerGitLabStatusPillVisibilityAndStatuses(t *testing.T) {
 			{ID: "m-1", AgentID: sess.AgentID, SessionID: sess.ID, Role: "user", Kind: "message", Text: "hi"},
 		}, "")
 		v := New(st, api.NewClientWithHTTP(srv.URL, "tok", srv.Client()), Callbacks{})
-		tt := ui.NewTester(func(c *ui.Context) {
+		tt := ui.NewTester(func() {
+			c := ui.Current()
 			c.SetTheme(theme.UITheme(false))
-			v.Render(c)
+			v.Render()
 		}, 1440, 900)
+		t.Cleanup(tt.Close)
 		tt.Frame()
 		deadline := time.Now().Add(2 * time.Second)
 		for time.Now().Before(deadline) {
-			if v.gitlabVer.Load() >= 1 {
+			tt.Frame()
+			if v.gitlabVer.Load() >= 1 && tt.HasText("GitLab CI") {
 				break
 			}
 			time.Sleep(10 * time.Millisecond)
@@ -336,7 +350,8 @@ func TestComposerGitLabStatusPillVisibilityAndStatuses(t *testing.T) {
 		tt.Frame()
 		deadline = time.Now().Add(2 * time.Second)
 		for time.Now().Before(deadline) {
-			if v.gitlabVer.Load() >= 2 {
+			tt.Frame()
+			if v.gitlabVer.Load() >= 2 && tt.HasText("#518") && tt.HasText("失败") {
 				break
 			}
 			time.Sleep(10 * time.Millisecond)

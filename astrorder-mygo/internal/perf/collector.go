@@ -6,15 +6,18 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"runtime/metrics"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const (
-	defaultWindowCapacity = 256
-	jank16msThreshold     = 16.7
-	severe50msThreshold   = 50.0
+	defaultWindowCapacity   = 256
+	jank16msThreshold       = 16.7
+	severe50msThreshold     = 50.0
+	defaultMemRefreshPeriod = time.Second
 )
 
 // Snapshot is an immutable point-in-time performance reading.
@@ -33,7 +36,8 @@ type Snapshot struct {
 	SampledAt     time.Time `json:"sampled_at"`
 }
 
-// Collector records rolling frame durations and samples process & Go runtime memory.
+// Collector records rolling frame durations and samples process & Go runtime memory
+// without ever triggering Stop-The-World pauses on the UI render thread.
 type Collector struct {
 	mu       sync.Mutex
 	capacity int
@@ -43,6 +47,15 @@ type Collector struct {
 	jank16   int
 	severe50 int
 	maxMs    float64
+
+	memMu           sync.RWMutex
+	memSampling     atomic.Bool
+	cachedHeapMB    float64
+	cachedHeapInuse float64
+	cachedWsMB      float64
+	cachedPrivMB    float64
+	cachedGoros     int
+	memSampledAt    time.Time
 }
 
 // NewCollector creates a rolling performance collector with the given sample window size
@@ -101,12 +114,58 @@ func (c *Collector) Reset() {
 	c.mu.Unlock()
 }
 
-// Snapshot returns rolling frame percentiles alongside live Go heap, OS WorkingSet, and goroutine counts.
-func (c *Collector) Snapshot() Snapshot {
-	var copySamples []float64
-	var total, jank16, severe50 int
-	var maxMs float64
+// readGoHeapMetricsMB reads Go heap allocation and in-use bytes via lock-free
+// runtime/metrics (zero Stop-The-World pauses, unlike runtime.ReadMemStats).
+func readGoHeapMetricsMB() (heapAllocMB, heapInuseMB float64) {
+	samples := []metrics.Sample{
+		{Name: "/memory/classes/heap/objects:bytes"},
+		{Name: "/memory/classes/heap/unused:bytes"},
+	}
+	metrics.Read(samples)
+	var objects, unused uint64
+	if samples[0].Value.Kind() == metrics.KindUint64 {
+		objects = samples[0].Value.Uint64()
+	}
+	if samples[1].Value.Kind() == metrics.KindUint64 {
+		unused = samples[1].Value.Uint64()
+	}
+	const mb = 1024.0 * 1024.0
+	return float64(objects) / mb, float64(objects+unused) / mb
+}
 
+// SampleMemoryNow refreshes the cached Go heap, OS working set, and goroutine metrics.
+// Safe to invoke from a background sampler goroutine; never triggers STW ReadMemStats.
+func (c *Collector) SampleMemoryNow() {
+	heapMB, heapInuseMB := readGoHeapMetricsMB()
+	wsMB, privMB := readProcessMemoryMB()
+	goros := runtime.NumGoroutine()
+	if c == nil {
+		return
+	}
+	c.memMu.Lock()
+	c.cachedHeapMB = heapMB
+	c.cachedHeapInuse = heapInuseMB
+	c.cachedWsMB = wsMB
+	c.cachedPrivMB = privMB
+	c.cachedGoros = goros
+	c.memSampledAt = time.Now()
+	c.memMu.Unlock()
+}
+
+// triggerAsyncMemoryRefresh schedules at most one background goroutine to refresh
+// OS/runtime memory metrics without blocking the UI thread.
+func (c *Collector) triggerAsyncMemoryRefresh() {
+	if c == nil || !c.memSampling.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer c.memSampling.Store(false)
+		c.SampleMemoryNow()
+	}()
+}
+
+func (c *Collector) frameStats() (total, jank16, severe50 int, p50, p95, maxMs float64) {
+	var copySamples []float64
 	if c != nil {
 		c.mu.Lock()
 		copySamples = append([]float64(nil), c.samples...)
@@ -116,16 +175,75 @@ func (c *Collector) Snapshot() Snapshot {
 		maxMs = c.maxMs
 		c.mu.Unlock()
 	}
-
-	p50, p95, windowMax := percentiles(copySamples)
+	var windowMax float64
+	p50, p95, windowMax = percentiles(copySamples)
 	if windowMax > maxMs {
 		maxMs = windowMax
 	}
+	return total, jank16, severe50, p50, p95, maxMs
+}
 
-	var ms runtime.MemStats
-	runtime.ReadMemStats(&ms)
-	const mb = 1024.0 * 1024.0
+// FastSnapshot returns rolling frame percentiles alongside the latest cached memory
+// metrics without ever executing OS memory syscalls or STW runtime calls on the caller's
+// thread. Stale caches trigger a coalesced background refresh automatically.
+func (c *Collector) FastSnapshot() Snapshot {
+	total, jank16, severe50, p50, p95, maxMs := c.frameStats()
+	var (
+		heapMB, heapInuseMB, wsMB, privMB float64
+		goros                             int
+		sampledAt                         time.Time
+	)
+	if c != nil {
+		c.memMu.RLock()
+		heapMB = c.cachedHeapMB
+		heapInuseMB = c.cachedHeapInuse
+		wsMB = c.cachedWsMB
+		privMB = c.cachedPrivMB
+		goros = c.cachedGoros
+		sampledAt = c.memSampledAt
+		c.memMu.RUnlock()
+		if sampledAt.IsZero() || time.Since(sampledAt) >= defaultMemRefreshPeriod {
+			c.triggerAsyncMemoryRefresh()
+		}
+	}
+	if goros == 0 {
+		goros = runtime.NumGoroutine()
+	}
+	return Snapshot{
+		FrameCount:    total,
+		FrameP50Ms:    round1(p50),
+		FrameP95Ms:    round1(p95),
+		FrameMaxMs:    round1(maxMs),
+		Jank16ms:      jank16,
+		Severe50ms:    severe50,
+		GoHeapMB:      round1(heapMB),
+		GoHeapInuseMB: round1(heapInuseMB),
+		WorkingSetMB:  round1(wsMB),
+		PrivateMB:     round1(privMB),
+		Goroutines:    goros,
+		SampledAt:     time.Now(),
+	}
+}
+
+// Snapshot returns rolling frame percentiles alongside live Go heap (via lock-free
+// runtime/metrics), OS WorkingSet, and goroutine counts. Prefer calling from a
+// background goroutine or diagnostics RPC; UI render paths should use FastSnapshot.
+func (c *Collector) Snapshot() Snapshot {
+	total, jank16, severe50, p50, p95, maxMs := c.frameStats()
+	heapMB, heapInuseMB := readGoHeapMetricsMB()
 	wsMB, privMB := readProcessMemoryMB()
+	goros := runtime.NumGoroutine()
+	now := time.Now()
+	if c != nil {
+		c.memMu.Lock()
+		c.cachedHeapMB = heapMB
+		c.cachedHeapInuse = heapInuseMB
+		c.cachedWsMB = wsMB
+		c.cachedPrivMB = privMB
+		c.cachedGoros = goros
+		c.memSampledAt = now
+		c.memMu.Unlock()
+	}
 
 	return Snapshot{
 		FrameCount:    total,
@@ -134,12 +252,12 @@ func (c *Collector) Snapshot() Snapshot {
 		FrameMaxMs:    round1(maxMs),
 		Jank16ms:      jank16,
 		Severe50ms:    severe50,
-		GoHeapMB:      round1(float64(ms.HeapAlloc) / mb),
-		GoHeapInuseMB: round1(float64(ms.HeapInuse) / mb),
+		GoHeapMB:      round1(heapMB),
+		GoHeapInuseMB: round1(heapInuseMB),
 		WorkingSetMB:  round1(wsMB),
 		PrivateMB:     round1(privMB),
-		Goroutines:    runtime.NumGoroutine(),
-		SampledAt:     time.Now(),
+		Goroutines:    goros,
+		SampledAt:     now,
 	}
 }
 

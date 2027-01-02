@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -1754,5 +1755,196 @@ func TestConnectionsSnapshotUnmarshalServerObjectAndNestedSettings(t *testing.T)
 	}
 	if len(flat.SSH) != 1 || flat.SSH[0].Host != "10.0.0.9" || flat.SSH[0].KeyPath != "/k" {
 		t.Fatalf("unexpected flat SSH record: %+v", flat.SSH)
+	}
+}
+
+func TestWave3CollabOpsContractFixes(t *testing.T) {
+	var (
+		gotSOSInput        map[string]any
+		gotGitLabQuery     url.Values
+		gotAgyManual       string
+		gotIMSettings      IMBridgeSettings
+		gotIMSend          IMSendRequest
+		gotRestoreConfirm  string
+		gotPreflightStatus string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/bots":
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bot": BotSummary{ID: "bot-real-1", Slug: "ops", Name: "Ops Bot", OfficeMode: true},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/bots/bot-real-1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bot": BotSummary{ID: "bot-real-1", Slug: "ops", Name: "Ops Bot"},
+			})
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/bots/bot-real-1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bot": BotSummary{ID: "bot-real-1", Slug: "ops", Name: "Ops Bot Updated", Description: "", OfficeMode: false},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/bots/bot-real-1/jobs/job-1/deliverables":
+			if r.URL.Query().Get("session_id") != "sess-9" || r.URL.Query().Get("agent_id") != "codex" {
+				http.Error(w, "missing query", http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(BotJobDeliverablesResponse{
+				JobID:     "job-1",
+				OutputDir: "/ws/output/job-1",
+				Items: []BotDeliverableItem{
+					{Name: "report.pdf", Path: "/ws/output/job-1/report.pdf", RelativePath: "output/job-1/report.pdf", Kind: "document", Size: 2048},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/backups/jobs/bj-9/run":
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"version": BackupVersion{ID: "bv-99", JobID: "bj-9", VersionLabel: "v9", Status: "running"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/backups/versions/bv-99/restore":
+			_ = json.NewEncoder(w).Encode(BackupRestorePlan{
+				VersionID:    "bv-99",
+				ConnectionID: "local",
+				TargetPath:   "/workspace/data",
+				SourceKind:   "dir",
+				Confirmation: "sha256-token-xyz",
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/backups/versions/bv-99/restore":
+			var body struct {
+				Confirmation string `json:"confirmation"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			gotRestoreConfirm = body.Confirmation
+			if body.Confirmation != "sha256-token-xyz" {
+				http.Error(w, "invalid confirmation", http.StatusConflict)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"file_count": 42, "hook_status": "skipped"})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/agent/invoke":
+			var body struct {
+				Capability string         `json:"capability"`
+				Input      map[string]any `json:"input"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			switch body.Capability {
+			case "swarm.sos.list":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"items": []map[string]any{{
+						"id":         "sos_abc123",
+						"worker_key": "codex::sess-w1",
+						"target_key": "agy::sess-q1",
+						"reason":     "build blocked by missing secret",
+						"context":    "failed on step 3",
+						"status":     "active",
+						"created_at": "2026-12-01T10:00:00Z",
+					}},
+				})
+			case "swarm.sos.resolve":
+				gotSOSInput = body.Input
+				if body.Input["sos_id"] != "sos_abc123" || body.Input["resolution"] != "patched secret" {
+					http.Error(w, "sos_id is required", http.StatusBadRequest)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+			}
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/gitlab/pipelines":
+			gotGitLabQuery = r.URL.Query()
+			_ = json.NewEncoder(w).Encode(GitLabPipelinesResponse{Configured: true, Matched: true})
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/ext/im-bridge/settings":
+			_ = json.NewDecoder(r.Body).Decode(&gotIMSettings)
+			_ = json.NewEncoder(w).Encode(gotIMSettings)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/ext/im-bridge/send":
+			_ = json.NewDecoder(r.Body).Decode(&gotIMSend)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/agy-accounts":
+			gotAgyManual = r.URL.Query().Get("manual")
+			_ = json.NewEncoder(w).Encode(AgyQuota{Plan: "Ultra"})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/noosphere/preflight":
+			gotPreflightStatus = r.URL.Query().Get("status")
+			// Return ONLY non-sentinel items to verify ListWebSentinelPendingOA never leaks unrelated PreFlights.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true,
+				"items": []map[string]any{
+					{"id": "pf-manual", "source": "noosphere", "connector_id": "calendar", "title": "Unrelated"},
+				},
+			})
+		default:
+			http.Error(w, "unhandled: "+r.Method+" "+r.URL.String(), http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClientWithHTTP(srv.URL, "tok", srv.Client())
+	ctx := context.Background()
+
+	// P0-3: Bot CRUD unwrapping {"bot": ...}
+	if b, err := c.CreateBot(ctx, CreateBotRequest{Name: "Ops Bot"}); err != nil || b.ID != "bot-real-1" || !b.OfficeMode {
+		t.Fatalf("CreateBot wrapped failed: b=%+v err=%v", b, err)
+	}
+	if b, err := c.GetBot(ctx, "bot-real-1"); err != nil || b.ID != "bot-real-1" || b.Slug != "ops" {
+		t.Fatalf("GetBot wrapped failed: b=%+v err=%v", b, err)
+	}
+	if b, err := c.UpdateBot(ctx, "bot-real-1", map[string]any{"name": "Ops Bot Updated"}); err != nil || b.Name != "Ops Bot Updated" {
+		t.Fatalf("UpdateBot wrapped failed: b=%+v err=%v", b, err)
+	}
+	if deliv, err := c.ListBotJobDeliverables(ctx, "bot-real-1", "job-1", "sess-9", "codex"); err != nil || len(deliv.Items) != 1 || deliv.Items[0].Name != "report.pdf" {
+		t.Fatalf("ListBotJobDeliverables failed: %+v err=%v", deliv, err)
+	}
+
+	// P0-1 + P0-2: RunBackupJob {"version": ...} + 2-step restore confirmation
+	if bv, err := c.RunBackupJob(ctx, "bj-9", "snap"); err != nil || bv.ID != "bv-99" || bv.VersionLabel != "v9" || bv.Status != "running" {
+		t.Fatalf("RunBackupJob wrapped failed: bv=%+v err=%v", bv, err)
+	}
+	plan, err := c.GetBackupRestorePlan(ctx, "bv-99")
+	if err != nil || plan.Confirmation != "sha256-token-xyz" || plan.TargetPath != "/workspace/data" {
+		t.Fatalf("GetBackupRestorePlan failed: plan=%+v err=%v", plan, err)
+	}
+	if _, err := c.RestoreBackupVersion(ctx, "bv-99", map[string]any{"confirmation": plan.Confirmation}); err != nil || gotRestoreConfirm != "sha256-token-xyz" {
+		t.Fatalf("RestoreBackupVersion failed: confirm=%q err=%v", gotRestoreConfirm, err)
+	}
+
+	// P0-4: Swarm SOS real fields + sos_id/resolution payload
+	sos, err := c.ListSwarmSOS(ctx)
+	if err != nil || len(sos) != 1 || sos[0].WorkerKey != "codex::sess-w1" || sos[0].Reason != "build blocked by missing secret" || sos[0].Context != "failed on step 3" {
+		t.Fatalf("ListSwarmSOS real schema failed: %+v err=%v", sos, err)
+	}
+	if err := c.ResolveSwarmSOS(ctx, "sos_abc123", "patched secret"); err != nil || gotSOSInput["sos_id"] != "sos_abc123" || gotSOSInput["resolution"] != "patched secret" {
+		t.Fatalf("ResolveSwarmSOS failed: input=%+v err=%v", gotSOSInput, err)
+	}
+
+	// P0-5: GitLab ?project= (never ?project_path=)
+	if _, err := c.ListGitLabPipelines(ctx, GitLabQueryParams{ProjectPath: "group/repo"}); err != nil {
+		t.Fatalf("ListGitLabPipelines failed: %v", err)
+	}
+	if gotGitLabQuery.Get("project") != "group/repo" || gotGitLabQuery.Get("project_path") != "" {
+		t.Fatalf("expected ?project=group/repo without project_path, got %v", gotGitLabQuery)
+	}
+
+	// P0-6 + P1-5: IM Bridge settings PUT + kind/content send
+	on := true
+	savedSet, err := c.UpdateIMBridgeSettings(ctx, IMBridgeSettings{
+		DefaultPushChannel: "wechat",
+		AutoForwardImages:  true,
+		Notifications:      IMNotificationPolicy{Enabled: &on, ForwardApprovals: true, ForwardFailures: true},
+	})
+	if err != nil || savedSet.DefaultPushChannel != "wechat" || !gotIMSettings.Notifications.ForwardApprovals {
+		t.Fatalf("UpdateIMBridgeSettings failed: saved=%+v got=%+v err=%v", savedSet, gotIMSettings, err)
+	}
+	if _, err := c.SendIMBridgeMessage(ctx, IMSendRequest{Channel: "wechat", Kind: "qr", Content: "https://example.com"}); err != nil || gotIMSend.Kind != "qr" || gotIMSend.Content != "https://example.com" {
+		t.Fatalf("SendIMBridgeMessage QR failed: got=%+v err=%v", gotIMSend, err)
+	}
+
+	// P1-9: GetAgyQuotaManual passes manual=1
+	if q, err := c.GetAgyQuotaManual(ctx, "local", "acc-2", true, true); err != nil || q.Plan != "Ultra" || gotAgyManual != "1" {
+		t.Fatalf("GetAgyQuotaManual failed: q=%+v manual=%q err=%v", q, gotAgyManual, err)
+	}
+
+	// P1-12: ListWebSentinelPendingOA never leaks unrelated Noosphere PreFlights
+	oas, err := c.ListWebSentinelPendingOA(ctx, 20)
+	if err != nil || len(oas) != 0 {
+		t.Fatalf("ListWebSentinelPendingOA leaked unrelated items: %+v err=%v", oas, err)
+	}
+	metas, err := c.ListWebSentinelOAFormMeta(ctx, 20)
+	if err != nil || len(metas) != 0 || gotPreflightStatus != "pending" {
+		t.Fatalf("ListWebSentinelOAFormMeta failed: metas=%+v status=%q err=%v", metas, gotPreflightStatus, err)
 	}
 }

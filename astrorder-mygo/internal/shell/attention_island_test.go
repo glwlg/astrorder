@@ -178,17 +178,31 @@ func makeAttentionIslandTestWorkbench(t *testing.T, withMessages bool, withBgSes
 	return wb, st
 }
 
+func assertCleanShellReactivity(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if tt == nil {
+		return
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked signal reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Fatalf("owned signal writes outside handlers: %v", ow)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("static effects reading no signals: %v", se)
+	}
+}
+
 // Task #13: Clicking collapsed Attention Island pill ONLY toggles expand/collapse —
 // it MUST NEVER immediately switch sessions! Only clicking a session row inside the
 // expanded dropdown switches sessions; Escape, outside click, and dismiss × all work cleanly.
 func TestAttentionIslandClickBehavior(t *testing.T) {
+	ui.TakeTurn(t)
 	wb, st := makeAttentionIslandTestWorkbench(t, true, true)
 
-	var islandRect ui.Rect
-	tt := ui.NewTester(func(c *ui.Context) {
-		wb.View(c)
-		islandRect = wb.AttentionIslandBounds(c)
-	}, 1600, 900)
+	tt := ui.NewTester(wb.View, 1600, 900)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
 
@@ -203,6 +217,7 @@ func TestAttentionIslandClickBehavior(t *testing.T) {
 	}
 
 	// Verify collapsed pill is visible at top-center while dropdown is closed.
+	islandRect := wb.AttentionIslandBounds()
 	if islandRect.W <= 0 || !tt.HasText("展开活动会话列表") && !tt.HasText("参考Go项目优化思路分析") {
 		t.Fatalf("expected collapsed Attention Island pill visible; rect=%+v texts=%v", islandRect, tt.Texts())
 	}
@@ -212,7 +227,7 @@ func TestAttentionIslandClickBehavior(t *testing.T) {
 
 	// 1. Click directly on the collapsed pill body (headline area, NOT the sidebar!) ->
 	// MUST ONLY expand the session list, NEVER switch sessions!
-	tt.ClickAt(islandRect.X+islandRect.W*0.35, islandRect.Y+islandRect.H*0.5)
+	tt.ClickAt(ui.Point{X: islandRect.X + islandRect.W*0.35, Y: islandRect.Y + islandRect.H*0.5})
 	tt.Frame()
 
 	if got := activeKey(); got != wantInitial {
@@ -246,8 +261,8 @@ func TestAttentionIslandClickBehavior(t *testing.T) {
 	if !wb.island.expanded {
 		t.Fatalf("expected expanded after clicking toggle")
 	}
-	tt.KeyDown(ui.KeyEscape)
-	tt.KeyUp(ui.KeyEscape)
+	tt.KeyPress(0, ui.KeyEscape)
+	tt.KeyUp(0, ui.KeyEscape)
 	tt.Frame()
 	if wb.island.expanded {
 		t.Fatalf("Escape should collapse expanded Attention Island dropdown")
@@ -261,7 +276,7 @@ func TestAttentionIslandClickBehavior(t *testing.T) {
 	if !wb.island.expanded {
 		t.Fatalf("expected expanded before outside click")
 	}
-	tt.ClickAt(800, 520)
+	tt.ClickAt(ui.Point{X: 800, Y: 520})
 	tt.Frame()
 	if wb.island.expanded {
 		t.Fatalf("clicking outside should collapse expanded Attention Island dropdown")
@@ -293,8 +308,8 @@ func TestAttentionIslandClickBehavior(t *testing.T) {
 	}
 	tt.Frame()
 	tt.Frame()
-	if islandRect.W != 0 {
-		t.Fatalf("expected island pill hidden after dismiss ×; rect=%+v", islandRect)
+	if r := wb.AttentionIslandBounds(); r.W != 0 {
+		t.Fatalf("expected island pill hidden after dismiss ×; rect=%+v", r)
 	}
 	// New unread session arrives -> signature changes -> island reappears automatically!
 	st.Update(func(s *state.State) {
@@ -302,28 +317,18 @@ func TestAttentionIslandClickBehavior(t *testing.T) {
 	})
 	tt.Frame()
 	tt.Frame()
-	if islandRect.W <= 0 {
-		t.Fatalf("expected island pill to reappear when new unread activity arrives; rect=%+v", islandRect)
+	if r := wb.AttentionIslandBounds(); r.W <= 0 {
+		t.Fatalf("expected island pill to reappear when new unread activity arrives; rect=%+v", r)
 	}
+	assertCleanShellReactivity(t, tt)
 }
 
 // Task #12: Full-window horizontal centering (center == winW / 2) for Attention Island,
 // Chat reading column, Welcome/Empty screen, and Composer on wide 1600px / 1920px windows
 // (both Sidebar open & collapsed), plus unclipped clamping on narrow 1100px & Sidecar-open windows.
 func TestAttentionIslandAndChatScreenCentering(t *testing.T) {
+	ui.TakeTurn(t)
 	wb, st := makeAttentionIslandTestWorkbench(t, true, true)
-
-	var (
-		islandRect ui.Rect
-		colRect    ui.Rect
-		compRect   ui.Rect
-	)
-	render := func(c *ui.Context) {
-		wb.View(c)
-		islandRect = wb.AttentionIslandBounds(c)
-		colRect = wb.ChatView().ReadingColumnBounds(c)
-		compRect = wb.ChatView().ComposerBounds(c)
-	}
 
 	assertCentered := func(label string, r ui.Rect, winW float32) {
 		t.Helper()
@@ -338,11 +343,14 @@ func TestAttentionIslandAndChatScreenCentering(t *testing.T) {
 	}
 
 	// 1. 1600x900, Sidebar OPEN (NavRail 56 + Sidebar 272 = 328), Sidecar CLOSED.
-	tt := ui.NewTester(render, 1600, 900)
+	tt := ui.NewTester(wb.View, 1600, 900)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
 
-	assertCentered("1600px collapsed Attention Island", islandRect, 1600)
+	assertCentered("1600px collapsed Attention Island", wb.AttentionIslandBounds(), 1600)
+	colRect := wb.ChatView().ReadingColumnBounds()
+	compRect := wb.ChatView().ComposerBounds()
 	assertCentered("1600px Chat reading column", colRect, 1600)
 	assertCentered("1600px Chat composer", compRect, 1600)
 	if colRect.X < theme.NavRailWidth+theme.SidebarWidth+20 || colRect.X+colRect.W > 1600-20 {
@@ -358,17 +366,19 @@ func TestAttentionIslandAndChatScreenCentering(t *testing.T) {
 	}
 	tt.Frame()
 	tt.Frame()
-	assertCentered("1600px expanded Attention Island", islandRect, 1600)
+	assertCentered("1600px expanded Attention Island", wb.AttentionIslandBounds(), 1600)
 	// Collapse back for subsequent layout checks.
 	wb.island.expanded = false
+	wb.islandRev().Bump()
 	tt.Frame()
 
 	// 2. 1920x1080, Sidebar OPEN (328), Sidecar CLOSED.
-	tt.SetSize(1920, 1080)
+	tt.Resize(1920, 1080)
 	tt.Frame()
 	tt.Frame()
-	assertCentered("1920px Attention Island", islandRect, 1920)
-	assertCentered("1920px Chat reading column", colRect, 1920)
+	assertCentered("1920px Attention Island", wb.AttentionIslandBounds(), 1920)
+	assertCentered("1920px Chat reading column", wb.ChatView().ReadingColumnBounds(), 1920)
+	compRect = wb.ChatView().ComposerBounds()
 	assertCentered("1920px Chat composer", compRect, 1920)
 	if compRect.W < 1200 {
 		t.Fatalf("1920px composer width unexpectedly narrow: %.1f", compRect.W)
@@ -376,12 +386,13 @@ func TestAttentionIslandAndChatScreenCentering(t *testing.T) {
 
 	// 3. 1600x900, Sidebar COLLAPSED (56), Sidecar CLOSED -> full 1280px reading column centered at 800!
 	st.Update(func(s *state.State) { s.Sidebar.Collapsed = true })
-	tt.SetSize(1600, 900)
+	tt.Resize(1600, 900)
 	tt.Advance(240 * time.Millisecond) // complete 180ms sidebar collapse animation + post-layout settle
 	tt.Frame()
 	tt.Frame()
-	assertCentered("1600px sidebar-collapsed Attention Island", islandRect, 1600)
-	assertCentered("1600px sidebar-collapsed reading column", colRect, 1600)
+	assertCentered("1600px sidebar-collapsed Attention Island", wb.AttentionIslandBounds(), 1600)
+	assertCentered("1600px sidebar-collapsed reading column", wb.ChatView().ReadingColumnBounds(), 1600)
+	compRect = wb.ChatView().ComposerBounds()
 	assertCentered("1600px sidebar-collapsed composer", compRect, 1600)
 	if math.Abs(float64(compRect.W-theme.MaxReadingWidth)) > 1.5 {
 		t.Fatalf("1600px sidebar-collapsed composer W = %.1f, want %.1f", compRect.W, theme.MaxReadingWidth)
@@ -393,8 +404,8 @@ func TestAttentionIslandAndChatScreenCentering(t *testing.T) {
 	tt.Advance(240 * time.Millisecond) // complete 180ms sidebar expand animation + post-layout settle
 	tt.Frame()
 	tt.Frame()
-	assertCentered("1600px welcome stage", colRect, 1600)
-	assertCentered("1600px welcome composer", compRect, 1600)
+	assertCentered("1600px welcome stage", wb.ChatView().ReadingColumnBounds(), 1600)
+	assertCentered("1600px welcome composer", wb.ChatView().ComposerBounds(), 1600)
 
 	// Restore messages for narrow & sidecar checks.
 	st.SetMessages("ag-agy", "sess-active", []api.Message{
@@ -403,11 +414,13 @@ func TestAttentionIslandAndChatScreenCentering(t *testing.T) {
 	}, "")
 
 	// 5. Narrow 1100x800, Sidebar OPEN (328), Sidecar CLOSED -> cleanly clamped, ZERO clipping!
-	tt.SetSize(1100, 800)
+	tt.Resize(1100, 800)
 	tt.Frame()
 	tt.Frame()
-	assertCentered("1100px Attention Island", islandRect, 1100)
+	assertCentered("1100px Attention Island", wb.AttentionIslandBounds(), 1100)
 	leftEdge := theme.NavRailWidth + theme.SidebarWidth
+	colRect = wb.ChatView().ReadingColumnBounds()
+	compRect = wb.ChatView().ComposerBounds()
 	if colRect.X < leftEdge+20 || colRect.X+colRect.W > 1100-20 {
 		t.Fatalf("1100px reading column clipped: col=%+v host=[%.0f, 1100]", colRect, leftEdge)
 	}
@@ -416,27 +429,31 @@ func TestAttentionIslandAndChatScreenCentering(t *testing.T) {
 	}
 
 	// 6. 1600x900 with Sidecar OPEN (540px) -> Attention Island still at winW/2, chat cleanly unclipped inside center pane!
-	tt.SetSize(1600, 900)
+	tt.Resize(1600, 900)
 	st.Update(func(s *state.State) {
 		s.Sidecar.Open = true
 		s.Sidecar.Width = 540
 	})
 	tt.Frame()
 	tt.Frame()
-	assertCentered("1600px sidecar-open Attention Island", islandRect, 1600)
+	assertCentered("1600px sidecar-open Attention Island", wb.AttentionIslandBounds(), 1600)
 	centerRight := float32(1600 - 540)
+	colRect = wb.ChatView().ReadingColumnBounds()
+	compRect = wb.ChatView().ComposerBounds()
 	if colRect.X < leftEdge+20 || colRect.X+colRect.W > centerRight-20 {
 		t.Fatalf("1600px sidecar-open reading column clipped: col=%+v center=[%.0f, %.0f]", colRect, leftEdge, centerRight)
 	}
 	if compRect.X < leftEdge+20 || compRect.X+compRect.W > centerRight-20 {
 		t.Fatalf("1600px sidecar-open composer clipped: comp=%+v center=[%.0f, %.0f]", compRect, leftEdge, centerRight)
 	}
+	assertCleanShellReactivity(t, tt)
 }
 
 // Task #17: Main-window in-app notifications pop directly out of the top-center Dynamic Island
 // (centered at winW/2, works with & without background sessions, on Chat and non-Chat routes,
 // auto-hides after TTL, dismisses on ×, and never leaks ToastWindowSettings into the main island).
 func TestAttentionIslandToastNotifications(t *testing.T) {
+	ui.TakeTurn(t)
 	// Part A: No background sessions — island appears solely for main-window toast and auto-hides after TTL.
 	// NewWorkbench wires SetSuppressMainToasts(true) by default so there MUST be zero duplicate top-right toasts!
 	wb, st := makeAttentionIslandTestWorkbench(t, true, false)
@@ -451,26 +468,21 @@ func TestAttentionIslandToastNotifications(t *testing.T) {
 		return n
 	}
 
-	var islandRect ui.Rect
-	render := func(c *ui.Context) {
-		wb.View(c)
-		islandRect = wb.AttentionIslandBounds(c)
-	}
-
-	tt := ui.NewTester(render, 1600, 900)
+	tt := ui.NewTesterWith(wb.View, 1600, 900, ui.TesterOptions{Now: time.Now()})
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
 
-	if islandRect.W != 0 {
-		t.Fatalf("expected Attention Island hidden with no background sessions and no toasts; rect=%+v", islandRect)
+	if r := wb.AttentionIslandBounds(); r.W != 0 {
+		t.Fatalf("expected Attention Island hidden with no background sessions and no toasts; rect=%+v", r)
 	}
 
 	// Settings-window toast MUST NOT pop in the main window's Attention Island!
 	st.PushWindowToast(state.ToastWindowSettings, "设置窗口专属提示：已保存主题", state.ToastSuccess, 5*time.Second)
 	tt.Frame()
 	tt.Frame()
-	if tt.HasText("设置窗口专属提示：已保存主题") || islandRect.W != 0 {
-		t.Fatalf("ToastWindowSettings leaked into main window Dynamic Island! rect=%+v texts=%v", islandRect, tt.Texts())
+	if tt.HasText("设置窗口专属提示：已保存主题") || wb.AttentionIslandBounds().W != 0 {
+		t.Fatalf("ToastWindowSettings leaked into main window Dynamic Island! rect=%+v texts=%v", wb.AttentionIslandBounds(), tt.Texts())
 	}
 
 	// Main-window toast pops out of top-center Dynamic Island at X-center == winW/2!
@@ -481,6 +493,7 @@ func TestAttentionIslandToastNotifications(t *testing.T) {
 	if !tt.HasText("已暂存到项目草稿箱") {
 		t.Fatalf("expected main-window toast inside Dynamic Island; texts=%v", tt.Texts())
 	}
+	islandRect := wb.AttentionIslandBounds()
 	if islandRect.W <= 0 || islandRect.Y > 24 {
 		t.Fatalf("expected top-center Dynamic Island visible for toast; rect=%+v", islandRect)
 	}
@@ -505,14 +518,17 @@ func TestAttentionIslandToastNotifications(t *testing.T) {
 	// Advancing past TTL auto-hides the notification and hides the island cleanly!
 	tt.Advance(3500 * time.Millisecond)
 	tt.Frame()
-	if tt.HasText("已暂存到项目草稿箱") || islandRect.W != 0 {
-		t.Fatalf("expected toast to auto-expire & hide Dynamic Island; rect=%+v texts=%v", islandRect, tt.Texts())
+	if tt.HasText("已暂存到项目草稿箱") || wb.AttentionIslandBounds().W != 0 {
+		t.Fatalf("expected toast to auto-expire & hide Dynamic Island; rect=%+v texts=%v", wb.AttentionIslandBounds(), tt.Texts())
 	}
+	assertCleanShellReactivity(t, tt)
+	tt.Close()
 
 	// Part B: Non-Chat route (RouteInbox) ALSO pops notifications from top-center Dynamic Island!
 	// Use a fresh Tester so its virtual clock starts synced with store's wall clock (not shifted by Part A's Advance).
 	wb.Navigate(state.RouteInbox, "")
-	ttInbox := ui.NewTester(render, 1600, 900)
+	ttInbox := ui.NewTesterWith(wb.View, 1600, 900, ui.TesterOptions{Now: time.Now()})
+	t.Cleanup(ttInbox.Close)
 	st.PushWindowToast(state.ToastWindowMain, "已刷新行动收件箱", state.ToastInfo, 3*time.Second)
 	ttInbox.Frame()
 	ttInbox.Frame()
@@ -522,6 +538,7 @@ func TestAttentionIslandToastNotifications(t *testing.T) {
 	if cnt := countText(ttInbox, "已刷新行动收件箱"); cnt != 1 {
 		t.Fatalf("expected exactly 1 toast text node on RouteInbox (zero duplicate top-right toast), got %d", cnt)
 	}
+	islandRect = wb.AttentionIslandBounds()
 	if cx := islandRect.X + islandRect.W/2; math.Abs(float64(cx-800)) > 1.5 {
 		t.Fatalf("RouteInbox toast Dynamic Island X-center = %.1f, want 800.0", cx)
 	}
@@ -535,14 +552,12 @@ func TestAttentionIslandToastNotifications(t *testing.T) {
 	if ttInbox.HasText("已刷新行动收件箱") {
 		t.Fatalf("expected toast dismissed immediately after clicking 关闭通知")
 	}
+	assertCleanShellReactivity(t, ttInbox)
 
 	// Part C: With active background sessions — toast foregrounds seamlessly AND expand chevron still opens list!
 	wb2, st2 := makeAttentionIslandTestWorkbench(t, true, true)
-	var islandRect2 ui.Rect
-	tt2 := ui.NewTester(func(c *ui.Context) {
-		wb2.View(c)
-		islandRect2 = wb2.AttentionIslandBounds(c)
-	}, 1600, 900)
+	tt2 := ui.NewTesterWith(wb2.View, 1600, 900, ui.TesterOptions{Now: time.Now()})
+	t.Cleanup(tt2.Close)
 	tt2.Frame()
 	tt2.Frame()
 
@@ -552,6 +567,7 @@ func TestAttentionIslandToastNotifications(t *testing.T) {
 	if !tt2.HasText("已复制 Markdown 回复") {
 		t.Fatalf("expected foregrounded toast while background sessions active")
 	}
+	islandRect2 := wb2.AttentionIslandBounds()
 	if cx := islandRect2.X + islandRect2.W/2; math.Abs(float64(cx-800)) > 1.5 {
 		t.Fatalf("foregrounded toast Dynamic Island X-center = %.1f, want 800.0", cx)
 	}
@@ -571,9 +587,11 @@ func TestAttentionIslandToastNotifications(t *testing.T) {
 	if tt2.HasText("已复制 Markdown 回复") || !tt2.HasText("参考Go项目优化思路分析") {
 		t.Fatalf("expected return to background session island after dismissing toast; texts=%v", tt2.Texts())
 	}
+	assertCleanShellReactivity(t, tt2)
 }
 
 func TestAttentionIslandHydratesBootstrapUnreadAndNotifications(t *testing.T) {
+	ui.TakeTurn(t)
 	st := state.NewStore()
 	st.ApplyBootstrap(api.BootstrapPayload{
 		Cursor: 250,
@@ -647,11 +665,8 @@ func TestAttentionIslandHydratesBootstrapUnreadAndNotifications(t *testing.T) {
 
 	wb := NewWorkbench(st, nil, nil)
 	t.Cleanup(wb.Stop)
-	var islandRect ui.Rect
-	tt := ui.NewTester(func(c *ui.Context) {
-		wb.View(c)
-		islandRect = wb.AttentionIslandBounds(c)
-	}, 1600, 900)
+	tt := ui.NewTester(wb.View, 1600, 900)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
 
@@ -659,6 +674,7 @@ func TestAttentionIslandHydratesBootstrapUnreadAndNotifications(t *testing.T) {
 	if !tt.HasText("参考Go项目优化思路分析") || !tt.HasText("1 条未读") {
 		t.Fatalf("expected Dynamic Island hydrated from bootstrap.notifications; texts=%v", tt.Texts())
 	}
+	islandRect := wb.AttentionIslandBounds()
 	if tt.HasText("已读历史会话") && islandRect.W == 0 {
 		t.Fatalf("unexpected island state")
 	}
@@ -728,9 +744,11 @@ func TestAttentionIslandHydratesBootstrapUnreadAndNotifications(t *testing.T) {
 	if !tt.HasText("1 条未读") {
 		t.Fatalf("expected 1 remaining unread session after selecting sess-unread; texts=%v", tt.Texts())
 	}
+	assertCleanShellReactivity(t, tt)
 }
 
 func TestAttentionIslandInlineApprovalApproveAndReject(t *testing.T) {
+	ui.TakeTurn(t)
 	type recordedCmd struct {
 		AgentID   string  `json:"agent_id"`
 		SessionID string  `json:"session_id"`
@@ -825,9 +843,8 @@ func TestAttentionIslandInlineApprovalApproveAndReject(t *testing.T) {
 		}
 	})
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		wb.View(c)
-	}, 1600, 900)
+	tt := ui.NewTester(wb.View, 1600, 900)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
 
@@ -1019,13 +1036,14 @@ func TestAttentionIslandInlineApprovalApproveAndReject(t *testing.T) {
 	if wb.island.expanded {
 		t.Fatalf("expected expanded island closed after jumping to session")
 	}
+	assertCleanShellReactivity(t, tt)
 }
 
 func TestAttentionIslandClickableNotificationToast(t *testing.T) {
+	ui.TakeTurn(t)
 	wb, st := makeAttentionIslandTestWorkbench(t, true, true)
-	tt := ui.NewTester(func(c *ui.Context) {
-		wb.View(c)
-	}, 1600, 900)
+	tt := ui.NewTester(wb.View, 1600, 900)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
 
@@ -1116,35 +1134,42 @@ func TestAttentionIslandClickableNotificationToast(t *testing.T) {
 	if !tt.HasText("架构评审群 · 接力讨论已完成") {
 		t.Fatalf("expected group notification toast visible; texts=%v", tt.Texts())
 	}
+	var observedGroupID string
+	unsubGroup := st.Subscribe(func() {
+		st.Read(func(s *state.State) {
+			if s.SelectedBotGroupID != "" {
+				observedGroupID = s.SelectedBotGroupID
+			}
+		})
+	})
+	defer unsubGroup()
 	if err := tt.Click("点击跳转"); err != nil {
 		t.Fatalf("click group notification toast failed: %v", err)
 	}
 	tt.Frame()
 	rt, sub := st.CurrentRoute()
-	var selGroup string
-	st.Read(func(s *state.State) { selGroup = s.SelectedBotGroupID })
-	if rt != state.RouteCollab || sub != state.CollabTabGroups || selGroup != "grp-nav-1" {
-		t.Fatalf("expected navigation to RouteCollab/CollabTabGroups grp-nav-1, got (%q, %q, %q)", rt, sub, selGroup)
+	if rt != state.RouteCollab || sub != state.CollabTabGroups || observedGroupID != "grp-nav-1" {
+		t.Fatalf("expected navigation to RouteCollab/CollabTabGroups grp-nav-1, got (%q, %q, %q)", rt, sub, observedGroupID)
 	}
 	if tt.HasText("架构评审群 · 接力讨论已完成") {
 		t.Fatalf("expected group notification toast dismissed after click")
 	}
+	assertCleanShellReactivity(t, tt)
 }
 
 func TestAttentionIslandToastHoverAndExpandPause(t *testing.T) {
+	ui.TakeTurn(t)
 	// Part A: Hovering the Dynamic Island pauses auto-dismiss past original TTL,
 	// and unhovering resumes with at least 1500ms grace (NOTICE_RESUME_MIN_MS)!
 	wb, st := makeAttentionIslandTestWorkbench(t, true, false)
-	// Push toasts immediately BEFORE NewTester so virtual clock never lags behind CreatedAt under -race.
+	// Push toasts immediately BEFORE NewTesterWith so virtual clock matches CreatedAt cleanly.
 	// Also push a Settings-window toast to verify Main hover-pause never affects ToastWindowSettings.
 	st.PushWindowToast(state.ToastWindowSettings, "设置窗口独立提示", state.ToastInfo, 2*time.Second)
 	st.PushWindowToast(state.ToastWindowMain, "导出报告已完成", state.ToastSuccess, 2*time.Second)
-	var islandRect ui.Rect
-	tt := ui.NewTester(func(c *ui.Context) {
-		wb.View(c)
-		islandRect = wb.AttentionIslandBounds(c)
-	}, 1600, 900)
+	tt := ui.NewTesterWith(wb.View, 1600, 900, ui.TesterOptions{Now: time.Now()})
+	t.Cleanup(tt.Close)
 	tt.Frame()
+	islandRect := wb.AttentionIslandBounds()
 	if !tt.HasText("导出报告已完成") || islandRect.W <= 0 {
 		t.Fatalf("expected main toast visible inside island; rect=%+v", islandRect)
 	}
@@ -1154,14 +1179,14 @@ func TestAttentionIslandToastHoverAndExpandPause(t *testing.T) {
 	if !tt.HasText("导出报告已完成") {
 		t.Fatalf("toast expired before 2000ms TTL")
 	}
-	tt.Move(islandRect.X+islandRect.W/2, islandRect.Y+islandRect.H/2)
+	tt.MoveTo(ui.Point{X: islandRect.X + islandRect.W/2, Y: islandRect.Y + islandRect.H/2})
 	tt.Frame()
 
 	// Stay hovered for 4000ms (well past original 2000ms TTL) -> MUST stay alive!
 	tt.Advance(4000 * time.Millisecond)
 	tt.Frame()
 	if !tt.HasText("导出报告已完成") {
-		t.Fatalf("hovered toast was dismissed prematurely! rect=%+v texts=%v", islandRect, tt.Texts())
+		t.Fatalf("hovered toast was dismissed prematurely! rect=%+v texts=%v", wb.AttentionIslandBounds(), tt.Texts())
 	}
 	// Meanwhile the Settings-window toast (not paused) SHOULD have expired cleanly!
 	st.Read(func(s *state.State) {
@@ -1171,7 +1196,7 @@ func TestAttentionIslandToastHoverAndExpandPause(t *testing.T) {
 	})
 
 	// Move pointer away -> resumes with at least 1500ms grace (even though only ~400ms remained)!
-	tt.Move(800, 520)
+	tt.MoveTo(ui.Point{X: 800, Y: 520})
 	tt.Frame()
 
 	tt.Advance(1000 * time.Millisecond)
@@ -1182,18 +1207,20 @@ func TestAttentionIslandToastHoverAndExpandPause(t *testing.T) {
 
 	tt.Advance(700 * time.Millisecond)
 	tt.Frame()
-	if tt.HasText("导出报告已完成") || islandRect.W != 0 {
-		t.Fatalf("expected toast to expire cleanly after 1500ms resume grace; rect=%+v texts=%v", islandRect, tt.Texts())
+	if tt.HasText("导出报告已完成") || wb.AttentionIslandBounds().W != 0 {
+		t.Fatalf("expected toast to expire cleanly after 1500ms resume grace; rect=%+v texts=%v", wb.AttentionIslandBounds(), tt.Texts())
 	}
+	assertCleanShellReactivity(t, tt)
 
 	// Part B: Expanded Dynamic Island tray ALSO pauses toast countdown even when pointer is elsewhere!
 	wb2, st2 := makeAttentionIslandTestWorkbench(t, true, true)
 	st2.PushWindowToast(state.ToastWindowMain, "已同步工作区配置", state.ToastInfo, 2*time.Second)
-	var lastNow2 time.Time
-	tt2 := ui.NewTester(func(c *ui.Context) {
-		lastNow2 = c.Now()
-		wb2.View(c)
-	}, 1600, 900)
+	var ctx2 *ui.Context
+	tt2 := ui.NewTesterWith(func() {
+		ctx2 = ui.Current()
+		wb2.View()
+	}, 1600, 900, ui.TesterOptions{Now: time.Now()})
+	t.Cleanup(tt2.Close)
 	tt2.Frame()
 
 	// Advance 1600ms (~400ms remaining) before expanding so collapse tests the 1500ms resume clamp!
@@ -1208,7 +1235,7 @@ func TestAttentionIslandToastHoverAndExpandPause(t *testing.T) {
 		t.Fatalf("expected Dynamic Island tray expanded")
 	}
 	// Move pointer completely away from the island so ONLY expanded state keeps it paused.
-	tt2.Move(800, 520)
+	tt2.MoveTo(ui.Point{X: 800, Y: 520})
 	tt2.Frame()
 
 	tt2.Advance(3500 * time.Millisecond)
@@ -1218,8 +1245,8 @@ func TestAttentionIslandToastHoverAndExpandPause(t *testing.T) {
 	}
 
 	// Collapse via Escape -> resumes with >= 1500ms grace, then expires cleanly!
-	tt2.KeyDown(ui.KeyEscape)
-	tt2.KeyUp(ui.KeyEscape)
+	tt2.KeyPress(0, ui.KeyEscape)
+	tt2.KeyUp(0, ui.KeyEscape)
 	tt2.Frame()
 	if wb2.island.expanded {
 		t.Fatalf("expected Escape to collapse expanded tray")
@@ -1236,12 +1263,18 @@ func TestAttentionIslandToastHoverAndExpandPause(t *testing.T) {
 	if tt2.HasText("已同步工作区配置") {
 		var toasts []state.Toast
 		st2.Read(func(s *state.State) { toasts = append([]state.Toast(nil), s.Toasts...) })
+		var lastNow2 time.Time
+		if ctx2 != nil {
+			lastNow2 = ctx2.Now()
+		}
 		t.Fatalf("expected toast expired cleanly after collapsing tray + grace; now=%v expanded=%v hovered=%v paused=%v toasts=%+v",
 			lastNow2, wb2.island.expanded, wb2.island.hovered, wb2.island.toastPaused, toasts)
 	}
+	assertCleanShellReactivity(t, tt2)
 }
 
 func TestAttentionIslandActiveBotGroups(t *testing.T) {
+	ui.TakeTurn(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -1287,11 +1320,8 @@ func TestAttentionIslandActiveBotGroups(t *testing.T) {
 		}
 	})
 
-	var islandRect ui.Rect
-	tt := ui.NewTester(func(c *ui.Context) {
-		wb.View(c)
-		islandRect = wb.AttentionIslandBounds(c)
-	}, 1600, 900)
+	tt := ui.NewTester(wb.View, 1600, 900)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
 
@@ -1308,6 +1338,15 @@ func TestAttentionIslandActiveBotGroups(t *testing.T) {
 		t.Fatalf("expand active bot group island failed: %v", err)
 	}
 	tt.Frame()
+	var observedCoreGroup string
+	unsubCoreGroup := st.Subscribe(func() {
+		st.Read(func(s *state.State) {
+			if s.SelectedBotGroupID != "" {
+				observedCoreGroup = s.SelectedBotGroupID
+			}
+		})
+	})
+	defer unsubCoreGroup()
 	if err := tt.Click("切换到 核心研发协作群"); err != nil {
 		t.Fatalf("click active bot group row failed: %v", err)
 	}
@@ -1315,18 +1354,16 @@ func TestAttentionIslandActiveBotGroups(t *testing.T) {
 	tt.Frame()
 
 	rt, sub := st.CurrentRoute()
-	var selGroup string
-	st.Read(func(s *state.State) { selGroup = s.SelectedBotGroupID })
 	if rt != state.RouteCollab || sub != state.CollabTabGroups {
 		t.Fatalf("expected navigation to (RouteCollab, CollabTabGroups), got (%q, %q)", rt, sub)
 	}
-	if selGroup != "grp-core" {
-		t.Fatalf("expected SelectedBotGroupID == grp-core, got %q", selGroup)
+	if observedCoreGroup != "grp-core" {
+		t.Fatalf("expected SelectedBotGroupID == grp-core to be dispatched, got %q", observedCoreGroup)
 	}
 
 	// While already on RouteCollab / CollabTabGroups, active bot group is suppressed from Dynamic Island!
-	if islandRect.W != 0 {
-		t.Fatalf("expected active bot group suppressed while on RouteCollab/CollabTabGroups; rect=%+v", islandRect)
+	if r := wb.AttentionIslandBounds(); r.W != 0 {
+		t.Fatalf("expected active bot group suppressed while on RouteCollab/CollabTabGroups; rect=%+v", r)
 	}
 
 	// Returning to Chat re-surfaces active bot group; live bot_group.upsert (coordination:deciding) keeps it active,
@@ -1363,7 +1400,8 @@ func TestAttentionIslandActiveBotGroups(t *testing.T) {
 			t.Fatalf("expected GroupsBusy == false after deleting only active bot group")
 		}
 	})
-	if islandRect.W != 0 {
-		t.Fatalf("expected Dynamic Island hidden after deleting active bot group; rect=%+v", islandRect)
+	if r := wb.AttentionIslandBounds(); r.W != 0 {
+		t.Fatalf("expected Dynamic Island hidden after deleting active bot group; rect=%+v", r)
 	}
+	assertCleanShellReactivity(t, tt)
 }

@@ -3,7 +3,9 @@ package sidecar
 import (
 	"fmt"
 	"strings"
+	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -22,32 +24,86 @@ const (
 	diffKindRawFallback
 )
 
-func (p *Panel) renderChangesTab(c *ui.Context, pal theme.Palette, snap panelSnapshot, svc ui.Services) {
-	gs := snap.sidecar.GitStatus
-	p.renderGitSummaryBar(c, pal, gs, snap.sidecar.SelectedDiffPath != "")
-
-	hasSelection := snap.sidecar.SelectedDiffPath != ""
-
-	// Changed files list (collapsible top pane when a diff is selected).
-	if !hasSelection || !p.changesCollapsed {
-		listWrap := ui.Column(c).Key("sidecar-changes-list-pane").FillWidth().MinHeight(0)
-		if hasSelection {
-			listWrap.Height(185).Shrink(0).BorderWidth(0, 0, 1, 0).BorderColor(pal.Border)
-		} else {
-			listWrap.Grow(1)
-		}
-		listWrap.Children(func() {
-			p.renderChangedFilesList(c, pal, snap, gs, svc)
-		})
+func (p *Panel) effectiveChangesSubTab() string {
+	if p.changesSubTab == "worktrees" {
+		return "worktrees"
 	}
+	return "changes"
+}
 
-	// Native ui/editor Diff Viewer when a file is selected.
-	if hasSelection {
-		p.renderDiffPanel(c, pal, snap)
+func (p *Panel) effectiveDiffScope() string {
+	switch p.diffScope {
+	case "staged", "unstaged":
+		return p.diffScope
+	default:
+		return "all"
 	}
 }
 
-func (p *Panel) renderGitSummaryBar(c *ui.Context, pal theme.Palette, gs api.GitStatus, hasSelection bool) {
+func (p *Panel) renderChangesTab(c *ui.Context) {
+	// Git summary bar (branch switcher, ahead/behind, +ins/-del, Changes | Worktree toggle, stage/unstage all, collapse).
+	ui.Dynamic(func() {
+		sc := p.trackedSidecar()
+		_ = p.store.ActiveSessionSig().Get()
+		pal := theme.For(p.store.DarkSig().Get())
+		p.localRev().Track()
+		p.renderGitSummaryBar(pal, p.snapshot(), sc.GitStatus, sc.SelectedDiffPath != "")
+	})
+
+	subTabMemo := ui.NewMemo(func() string {
+		p.localRev().Track()
+		return p.effectiveChangesSubTab()
+	})
+
+	ui.DynamicOn(subTabMemo.Get, func(subTab string) {
+		if subTab == "worktrees" {
+			p.renderWorktreesPane(c)
+			return
+		}
+
+		// Changed files list (collapsible top pane when a diff is selected).
+		showListMemo := ui.NewMemo(func() bool {
+			sc := p.trackedSidecar()
+			p.localRev().Track()
+			return sc.SelectedDiffPath == "" || !p.changesCollapsed
+		})
+		ui.Show(showListMemo, func() {
+			ui.Dynamic(func() {
+				_ = p.store.SidecarSig().Get()
+				_ = p.store.ActiveSessionSig().Get()
+				pal := theme.For(p.store.DarkSig().Get())
+				p.localRev().Track()
+
+				snap := p.snapshot()
+				gs := snap.sidecar.GitStatus
+				hasSelection := snap.sidecar.SelectedDiffPath != ""
+
+				attrs := []style.Attr{style.Width(style.Fill), style.MinHeight(0)}
+				if hasSelection {
+					attrs = append(attrs, style.Height(195), style.Shrink(0), style.BorderWidth(0, 0, 1, 0), style.BorderColor(pal.Border))
+				} else {
+					attrs = append(attrs, style.Grow(1))
+				}
+				ui.Column().
+					Key("sidecar-changes-list-pane").
+					Style(attrs...).
+					Children(func() {
+						p.renderChangedFilesList(pal, snap, gs)
+					})
+			})
+		})
+
+		// Native ui/editor Diff Viewer when a file is selected.
+		hasSelectionMemo := ui.NewMemo(func() bool {
+			return p.trackedSidecar().SelectedDiffPath != ""
+		})
+		ui.Show(hasSelectionMemo, func() {
+			p.renderDiffPanel()
+		})
+	})
+}
+
+func (p *Panel) renderGitSummaryBar(pal theme.Palette, snap panelSnapshot, gs api.GitStatus, hasSelection bool) {
 	branch := gs.EffectiveBranch()
 	if branch == "" {
 		branch = "工作区变更"
@@ -60,362 +116,546 @@ func (p *Panel) renderGitSummaryBar(c *ui.Context, pal theme.Palette, gs api.Git
 			del += f.Deletions
 		}
 	}
+	subTab := p.effectiveChangesSubTab()
+	p.mu.Lock()
+	gitBusy := p.gitMutating
+	p.mu.Unlock()
 
-	ui.Row(c).
+	ui.Row().
 		Key("sidecar-git-summary").
-		Height(36).
-		FillWidth().
-		Padding(0, 10).
-		Gap(8).
-		AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.Border).
-		Background(pal.SidebarBg).
-		Shrink(0).
+		Style(style.Height(36), style.Width(style.Fill), style.Padding(0, 8), style.Gap(6), style.Align(style.Center), style.BorderColor(pal.Border), style.Background(pal.SidebarBg), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
-			// Branch badge.
-			ui.Row(c).
-				Height(24).
-				Padding(0, 8).
-				Gap(5).
-				AlignItems(ui.Center).
-				Radius(6).
-				Background(pal.CardBg).
-				Border(1, pal.Border).
-				Shrink(1).
-				Children(func() {
-					if svg := theme.Icon("git-branch"); svg != nil {
-						ui.Icon(c, svg).FontSize(12).TextColor(pal.Orange)
+			// Interactive branch switcher badge.
+			branchBtn := ui.Row().
+				Key("sidecar-git-branch-switcher").
+				Style(style.Height(24), style.Padding(0, 7), style.Gap(4), style.Align(style.Center), style.Radius(6), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Hover(style.Background(pal.CardHover)), style.Cursor(style.CursorPointer), style.Shrink(1)).
+				Label("切换分支 " + branch).
+				Tooltip("点击切换 Git 分支")
+			branchBtn.Children(func() {
+				if svg := theme.Icon("git-branch"); svg != nil {
+					ui.Icon(svg).Style(style.FontSize(12), style.TextColor(pal.Orange), style.NoShrink(true))
+				}
+				ui.Text(branch).
+					Style(style.Font("monospace"), style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Ink), style.NoWrap(true), style.Ellipsis("…"))
+				if len(gs.Branches) > 1 {
+					if svg := theme.Icon("chevron-down"); svg != nil {
+						ui.Icon(svg).Style(style.FontSize(10.5), style.TextColor(pal.Subtle), style.NoShrink(true))
 					}
-					ui.Text(c, branch).
-						Font("monospace").
-						FontSize(11.5).
-						FontWeight(600).
-						TextColor(pal.Ink).
-						NoWrap().
-						Ellipsis("…")
-				})
+				}
+			})
+			if len(gs.Branches) > 0 && p.canFetch() {
+				branchBtn.PopoverMenuButton(func(m *ui.Menu) {
+					for _, br := range gs.Branches {
+						brName := strings.TrimSpace(br)
+						if brName == "" {
+							continue
+						}
+						m.Item(brName).Checked(brName == branch).OnClick(func() {
+							if brName != branch {
+								p.switchGitBranch(snap, brName)
+							}
+						})
+					}
+				}, sidecarPopoverMenuButtonOptions(pal))
+			}
 
 			if gs.Ahead > 0 || gs.Behind > 0 {
-				ui.Text(c, fmt.Sprintf("↑%d ↓%d", gs.Ahead, gs.Behind)).
-					Font("monospace").
-					FontSize(11).
-					TextColor(pal.Muted).
-					NoWrap()
+				ui.Textf("↑%d ↓%d", gs.Ahead, gs.Behind).
+					Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted), style.NoWrap(true))
 			}
 
 			if ins > 0 || del > 0 {
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-					ui.Text(c, fmt.Sprintf("+%d", ins)).Font("monospace").FontSize(11.5).FontWeight(600).TextColor(pal.Emerald).NoWrap()
-					ui.Text(c, fmt.Sprintf("-%d", del)).Font("monospace").FontSize(11.5).FontWeight(600).TextColor(pal.Red).NoWrap()
+				ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+					ui.Textf("+%d", ins).Style(style.Font("monospace"), style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Emerald), style.NoWrap(true))
+					ui.Textf("-%d", del).Style(style.Font("monospace"), style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Red), style.NoWrap(true))
 				})
 			}
 
-			ui.Box(c).Grow(1)
+			ui.Box().Style(style.Grow(1))
 
-			if hasSelection {
+			// Sub-tab switcher: 变更 | Worktree
+			ui.Row().
+				Key("sidecar-git-subtabs").
+				Style(style.Padding(2, 2), style.Gap(2), style.Radius(7), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.NoShrink(true)).
+				Children(func() {
+					chBtn := diffModeButton(pal, "变更", "查看暂存/未暂存文件变更与 Diff", subTab == "changes")
+					chBtn.OnClick(func() {
+						p.changesSubTab = "changes"
+						p.localRev().Bump()
+					})
+					wtBtn := diffModeButton(pal, "Worktree", "管理 Git Worktree 并行工作区", subTab == "worktrees")
+					wtBtn.OnClick(func() {
+						p.changesSubTab = "worktrees"
+						p.localRev().Bump()
+						if p.canFetch() {
+							p.fetchGitWorktrees(snap)
+						}
+					})
+				})
+
+			// Batch stage / unstage when on Changes sub-tab with files
+			if subTab == "changes" && len(gs.Files) > 0 && p.canFetch() {
+				if gs.UnstagedCount > 0 || gs.UntrackedCount > 0 {
+					stAll := compactKeycap(pal, "plus", "全部暂存", "暂存工作区全部变更 (git add -A)", false)
+					stAll.OnClick(func() {
+						if !gitBusy {
+							p.executeGitStage(snap, nil, true)
+						}
+					})
+				}
+				if gs.StagedCount > 0 {
+					unAll := compactKeycap(pal, "minus", "全部取消", "取消全部已暂存变更 (git reset HEAD)", false)
+					unAll.OnClick(func() {
+						if !gitBusy {
+							p.executeGitUnstage(snap, nil, true)
+						}
+					})
+				}
+			}
+
+			if subTab == "changes" && hasSelection {
 				lbl := "收起列表"
 				if p.changesCollapsed {
 					lbl = "变更列表"
 				}
-				toggle := compactKeycap(c, pal, "file-diff", lbl, "展开或收起变更文件列表", p.changesCollapsed)
-				if toggle.Clicked() {
+				toggle := compactKeycap(pal, "file-diff", lbl, "展开或收起变更文件列表", p.changesCollapsed)
+				toggle.OnClick(func() {
 					p.changesCollapsed = !p.changesCollapsed
-				}
+					p.localRev().Bump()
+				})
 			}
 		})
 }
 
-func (p *Panel) renderChangedFilesList(c *ui.Context, pal theme.Palette, snap panelSnapshot, gs api.GitStatus, svc ui.Services) {
+func (p *Panel) renderChangedFilesList(pal theme.Palette, snap panelSnapshot, gs api.GitStatus) {
 	if len(gs.Files) == 0 {
-		ui.Column(c).Grow(1).FillWidth().Center().Padding(20, 16).Gap(8).Children(func() {
+		ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(20, 16), style.Gap(8)).Children(func() {
 			if snap.sidecar.Loading {
-				theme.LiveSpinner(c, pal, 20)
-				ui.Text(c, "正在检查 Git 变更...").FontSize(12.5).TextColor(pal.Muted)
+				theme.LiveSpinner(pal, 20)
+				ui.Text("正在检查 Git 变更...").Style(style.FontSize(12.5), style.TextColor(pal.Muted))
 				return
 			}
 			if svg := theme.Icon("check-circle"); svg != nil {
-				ui.Icon(c, svg).FontSize(22).TextColor(pal.Emerald)
+				ui.Icon(svg).Style(style.FontSize(22), style.TextColor(pal.Emerald))
 			}
-			ui.Text(c, "工作区干净，暂无未提交变更").FontSize(12.5).TextColor(pal.Muted)
+			ui.Text("工作区干净，暂无未提交变更").Style(style.FontSize(12.5), style.TextColor(pal.Muted))
 		})
 		return
 	}
 
-	ui.Scroll(c).Key("sidecar-changes-scroll").Grow(1).FillWidth().Children(func() {
-		ui.Column(c).FillWidth().Padding(4, 6).Gap(2).Children(func() {
+	p.mu.Lock()
+	metaMap := make(map[string]gitFileMeta, len(p.gitFileMetaMap))
+	for k, v := range p.gitFileMetaMap {
+		metaMap[k] = v
+	}
+	gitBusy := p.gitMutating
+	p.mu.Unlock()
+
+	ui.ScrollView().Key("sidecar-changes-scroll").Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Padding(4, 6), style.Gap(2)).Children(func() {
 			for _, f := range gs.Files {
-				p.renderChangedFileRow(c, pal, snap, f, svc)
+				p.renderChangedFileRow(pal, snap, f, metaMap[f.Path], gitBusy)
 			}
 		})
 	})
 }
 
-func (p *Panel) renderChangedFileRow(c *ui.Context, pal theme.Palette, snap panelSnapshot, f api.GitFile, svc ui.Services) {
+func (p *Panel) renderChangedFileRow(pal theme.Palette, snap panelSnapshot, f api.GitFile, meta gitFileMeta, gitBusy bool) {
 	selected := snap.sidecar.SelectedDiffPath == f.Path
 	code, badgeFg, badgeBg := gitStatusBadge(f.Status, pal)
+	isUntracked := code == "?"
+	hasUnstaged := meta.Unstaged || !f.Staged || isUntracked
 
-	row := ui.Row(c).
-		Key("gchange-"+f.Path).
-		FillWidth().
-		Height(30).
-		Padding(0, 8).
-		Gap(7).
-		AlignItems(ui.Center).
-		Radius(6).
-		Cursor(ui.CursorPointer).
-		Label(f.Path)
-
-	if selected {
-		row.Background(pal.SelectedBg)
-	} else if row.Hovered() {
-		row.Background(pal.CardHover)
+	rowAttrs := []style.Attr{
+		style.Width(style.Fill), style.Height(30), style.Padding(0, 8), style.Gap(6),
+		style.Align(style.Center), style.Radius(6), style.Cursor(style.CursorPointer),
 	}
+	if selected {
+		rowAttrs = append(rowAttrs, style.Background(pal.SelectedBg))
+	} else {
+		rowAttrs = append(rowAttrs, style.Hover(style.Background(pal.CardHover)))
+	}
+
+	rowMenu := func(m *ui.Menu) {
+		applySidecarMenuStyle(m, pal)
+		m.Item("在代码编辑器中打开").OnClick(func() {
+			p.OpenFile(resolveFullPath(snap.workspace, f.Path))
+		})
+		m.Separator()
+		if hasUnstaged && p.canFetch() {
+			m.Item("暂存此文件 (Stage)").OnClick(func() {
+				if !gitBusy {
+					p.executeGitStage(snap, []string{f.Path}, false)
+				}
+			})
+		}
+		if f.Staged && p.canFetch() {
+			m.Item("取消暂存 (Unstage)").OnClick(func() {
+				if !gitBusy {
+					p.executeGitUnstage(snap, []string{f.Path}, false)
+				}
+			})
+		}
+		if hasUnstaged && p.canFetch() {
+			m.Separator()
+			m.Item("丢弃工作区变更 (Discard)").Danger().OnClick(func() {
+				if !gitBusy {
+					p.openGitDiscardModal(snap, f.Path, isUntracked)
+				}
+			})
+		}
+	}
+
+	row := ui.Row().
+		Key("gchange-" + f.Path).
+		Style(rowAttrs...).
+		Label(f.Path).
+		PopoverMenu(rowMenu)
 
 	row.Children(func() {
 		if selected {
-			ui.Box(c).Size(2.5, 16).Radius(2).Background(pal.Orange).Shrink(0)
+			ui.Box().Style(style.Width(2.5), style.Height(16), style.Radius(2), style.Background(pal.Orange), style.NoShrink(true))
 		}
 
-		// Colored M / A / D / ? status badge.
-		ui.Box(c).
-			Size(20, 20).
-			Center().
-			Radius(5).
-			Background(badgeBg).
-			Shrink(0).
+		// Colored M / A / D / R / ? status badge.
+		ui.Box().
+			Style(style.Width(20), style.Height(20), style.Align(style.Center), style.Justify(style.Center), style.Radius(5), style.Background(badgeBg), style.NoShrink(true)).
 			Children(func() {
-				ui.Text(c, code).
-					Font("monospace").
-					FontSize(11).
-					FontWeight(700).
-					TextColor(badgeFg).
-					NoWrap()
+				ui.Text(code).
+					Style(style.Font("monospace"), style.FontSize(11), style.FontWeight(700), style.TextColor(badgeFg), style.NoWrap(true))
 			})
 
-		// Basename + dimmed parent dir.
-		ui.Row(c).Grow(1).MinWidth(0).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, pathBase(f.Path)).
-				FontSize(12.5).
-				FontWeight(580).
-				TextColor(pal.Ink).
-				NoWrap().
-				Ellipsis("…").
-				Shrink(1)
-			if dir := pathDir(f.Path); dir != "" {
-				ui.Text(c, dir).
-					FontSize(11).
-					TextColor(pal.Subtle).
-					NoWrap().
-					TruncateStart().
-					Grow(1)
+		// Basename + dimmed parent dir (or rename old -> new hint).
+		ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(5), style.Align(style.Center)).Children(func() {
+			ui.Text(pathBase(f.Path)).
+				Style(style.FontSize(12.5), style.FontWeight(580), style.TextColor(pal.Ink), style.NoWrap(true), style.Ellipsis("…"), style.Shrink(1))
+			sub := pathDir(f.Path)
+			if meta.OldPath != "" && meta.OldPath != f.Path {
+				sub = "← " + meta.OldPath
+			}
+			if sub != "" {
+				ui.Text(sub).
+					Style(style.FontSize(11), style.TextColor(pal.Subtle), style.NoWrap(true), style.Grow(1)).TruncateStart()
 			}
 		})
 
 		if f.Staged {
-			ui.Box(c).
-				Padding(1, 5).
-				Radius(4).
-				Background(pal.EmeraldSoft).
-				Shrink(0).
+			lbl := "已暂存"
+			if meta.Unstaged {
+				lbl = "部分暂存"
+			}
+			ui.Box().
+				Style(style.Padding(1, 5), style.Radius(4), style.Background(pal.EmeraldSoft), style.NoShrink(true)).
 				Children(func() {
-					ui.Text(c, "已暂存").FontSize(10).FontWeight(600).TextColor(pal.Emerald).NoWrap()
+					ui.Text(lbl).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(pal.Emerald), style.NoWrap(true))
 				})
 		}
 
 		// +add -del line stats.
 		if f.Insertions > 0 || f.Deletions > 0 {
-			ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				if f.Insertions > 0 {
-					ui.Text(c, fmt.Sprintf("+%d", f.Insertions)).
-						Font("monospace").
-						FontSize(11).
-						FontWeight(600).
-						TextColor(pal.Emerald).
-						NoWrap()
+					ui.Textf("+%d", f.Insertions).
+						Style(style.Font("monospace"), style.FontSize(11), style.FontWeight(600), style.TextColor(pal.Emerald), style.NoWrap(true))
 				}
 				if f.Deletions > 0 {
-					ui.Text(c, fmt.Sprintf("-%d", f.Deletions)).
-						Font("monospace").
-						FontSize(11).
-						FontWeight(600).
-						TextColor(pal.Red).
-						NoWrap()
+					ui.Textf("-%d", f.Deletions).
+						Style(style.Font("monospace"), style.FontSize(11), style.FontWeight(600), style.TextColor(pal.Red), style.NoWrap(true))
 				}
 			})
 		}
+
+		// Inline compact Stage / Unstage / Discard buttons when backend is connected.
+		if p.canFetch() {
+			if hasUnstaged {
+				stBtn := iconKeycapSized(pal, "plus", "暂存·"+pathBase(f.Path), "暂存此文件 (git add)", false, 20)
+				stBtn.OnClick(func() {
+					if !gitBusy {
+						p.executeGitStage(snap, []string{f.Path}, false)
+					}
+				})
+			}
+			if f.Staged {
+				unBtn := iconKeycapSized(pal, "minus", "取消暂存·"+pathBase(f.Path), "取消暂存 (git reset HEAD)", false, 20)
+				unBtn.OnClick(func() {
+					if !gitBusy {
+						p.executeGitUnstage(snap, []string{f.Path}, false)
+					}
+				})
+			}
+			if hasUnstaged {
+				disBtn := iconKeycapSized(pal, "trash", "丢弃·"+pathBase(f.Path), "丢弃该文件工作区变更", false, 20)
+				disBtn.OnClick(func() {
+					if !gitBusy {
+						p.openGitDiscardModal(snap, f.Path, isUntracked)
+					}
+				})
+			}
+		}
 	})
 
-	if row.Clicked() {
-		p.selectDiffFile(snap, f.Path, svc)
-	}
+	row.OnClick(func() {
+		p.selectDiffFile(snap, f.Path)
+	})
 }
 
-func (p *Panel) selectDiffFile(snap panelSnapshot, filePath string, svc ui.Services) {
+func (p *Panel) selectDiffFile(snap panelSnapshot, filePath string) {
 	p.store.Update(func(st *state.State) {
 		st.Sidecar.SelectedDiffPath = filePath
 		st.Sidecar.Error = ""
 	})
 	if p.canFetch() {
-		p.fetchGitDiff(snap, filePath, svc)
+		p.fetchGitDiff(snap, filePath)
 	}
 }
 
-func (p *Panel) renderDiffPanel(c *ui.Context, pal theme.Palette, snap panelSnapshot) {
-	diffPath := snap.sidecar.SelectedDiffPath
-	rawDiff := snap.sidecar.SelectedDiff
+type diffSyncKey struct {
+	path   string
+	raw    string
+	layout editor.DiffLayout
+	wrap   bool
+	dark   bool
+}
 
-	p.syncDiffState(c, pal, diffPath, rawDiff)
+type diffBodyKey struct {
+	loading   bool
+	kind      diffViewKind
+	diffState *editor.DiffState
+	rawState  *editor.State
+	path      string
+	metaNote  string
+}
 
-	p.mu.Lock()
-	diffLoading := p.diffLoading
-	p.mu.Unlock()
+func (p *Panel) renderDiffPanel() {
+	// Keep DiffState / fallback editor State synchronized and Refresh()ed in-place
+	// across layout, wrap, and theme changes so DiffView stays mounted without flicker.
+	ui.Watch(func() diffSyncKey {
+		sc := p.trackedSidecar()
+		dark := p.store.DarkSig().Get()
+		p.localRev().Track()
+		return diffSyncKey{
+			path:   sc.SelectedDiffPath,
+			raw:    sc.SelectedDiff,
+			layout: p.diffLayout,
+			wrap:   p.diffWrap,
+			dark:   dark,
+		}
+	}, func(cur, _ diffSyncKey) {
+		pal := theme.For(cur.dark)
+		p.syncDiffState(pal, cur.path, cur.raw)
+		if p.diffKind == diffKindPatch && p.diffState != nil {
+			p.diffState.Layout = cur.layout
+			p.diffState.Wrap = cur.wrap
+			p.diffState.Theme = p.editorTheme(pal)
+			p.diffState.Refresh()
+		} else if p.diffKind == diffKindRawFallback && p.diffRawFallback != nil {
+			p.diffRawFallback.SoftWrap = cur.wrap
+			p.diffRawFallback.Theme = p.editorTheme(pal)
+			p.diffRawFallback.Refresh()
+		}
+	})
 
-	var added, deleted int
-	if p.diffKind == diffKindPatch && p.diffState != nil {
-		added, deleted = p.diffState.Stats()
+	cardBgFn := func() style.Color {
+		return theme.For(p.store.DarkSig().Get()).CardBg
 	}
 
-	ui.Column(c).
+	ui.Column().
 		Key("sidecar-diff-viewer").
-		Grow(1).
-		FillWidth().
-		MinHeight(0).
-		Background(pal.CardBg).
+		Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.Background(cardBgFn)).
 		Children(func() {
-			// Diff viewer toolbar with Unified / Split toggle & stats.
-			ui.Row(c).
-				Key("sidecar-diff-toolbar").
-				Height(36).
-				FillWidth().
-				Padding(0, 10).
-				Gap(6).
-				AlignItems(ui.Center).
-				Background(pal.SidebarBg).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(pal.Border).
-				Shrink(0).
-				Children(func() {
-					ui.Text(c, diffPath).
-						Font("monospace").
-						FontSize(12).
-						FontWeight(600).
-						TextColor(pal.Ink).
-						NoWrap().
-						TruncateMiddle().
-						Grow(1)
+			// Diff viewer toolbar with Scope (All/Staged/Unstaged), Open Editor, Unified/Split & Wrap toggles.
+			ui.Dynamic(func() {
+				sc := p.trackedSidecar()
+				_ = p.store.ActiveSessionSig().Get()
+				pal := theme.For(p.store.DarkSig().Get())
+				p.localRev().Track()
 
-					if added > 0 || deleted > 0 {
-						ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-							ui.Text(c, fmt.Sprintf("+%d", added)).Font("monospace").FontSize(11).FontWeight(600).TextColor(pal.Emerald).NoWrap()
-							ui.Text(c, fmt.Sprintf("-%d", deleted)).Font("monospace").FontSize(11).FontWeight(600).TextColor(pal.Red).NoWrap()
-						})
-					}
+				snap := p.snapshot()
+				diffPath := sc.SelectedDiffPath
+				diffScope := p.effectiveDiffScope()
+				var added, deleted int
+				if p.diffKind == diffKindPatch && p.diffState != nil {
+					added, deleted = p.diffState.Stats()
+				}
 
-					// Unified / Split layout mode toggle.
-					ui.Row(c).
-						Padding(2, 2).
-						Gap(2).
-						Radius(7).
-						Background(pal.WellBg).
-						Border(1, pal.Border).
-						Shrink(0).
-						Children(func() {
-							unifiedBtn := diffModeButton(c, pal, "统一", "统一视图 (Unified)", p.diffLayout == editor.DiffUnified)
-							if unifiedBtn.Clicked() {
-								p.diffLayout = editor.DiffUnified
-							}
-							splitBtn := diffModeButton(c, pal, "分栏", "分栏视图 (Split)", p.diffLayout == editor.DiffSplit)
-							if splitBtn.Clicked() {
-								p.diffLayout = editor.DiffSplit
-							}
-						})
+				ui.Row().
+					Key("sidecar-diff-toolbar").
+					Style(style.Height(36), style.Width(style.Fill), style.Padding(0, 8), style.Gap(5), style.Align(style.Center), style.Background(pal.SidebarBg), style.BorderColor(pal.Border), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
+					Children(func() {
+						ui.Text(diffPath).
+							Style(style.Font("monospace"), style.FontSize(12), style.FontWeight(600), style.TextColor(pal.Ink), style.NoWrap(true), style.Grow(1)).TruncateMiddle()
 
-					wrapBtn := compactKeycap(c, pal, "", "换行", "切换差异行自动换行", p.diffWrap)
-					if wrapBtn.Clicked() {
-						p.diffWrap = !p.diffWrap
-					}
-				})
-
-			// Diff content body.
-			switch {
-			case diffLoading && rawDiff == "":
-				ui.Column(c).Grow(1).FillWidth().Center().Gap(8).Children(func() {
-					theme.LiveSpinner(c, pal, 20)
-					ui.Text(c, "正在加载差异内容...").FontSize(12.5).TextColor(pal.Muted)
-				})
-			case p.diffKind == diffKindBinary:
-				ui.Column(c).Grow(1).FillWidth().Center().Padding(24, 16).Gap(8).Children(func() {
-					if svg := theme.Icon("file-diff"); svg != nil {
-						ui.Icon(c, svg).FontSize(24).TextColor(pal.Amber)
-					}
-					ui.Text(c, "二进制文件变更").FontSize(13.5).FontWeight(620).TextColor(pal.Ink)
-					ui.Text(c, "该文件为二进制内容，无法展示文本行级差异。").FontSize(12).TextColor(pal.Muted)
-					if isImageFile(diffPath) {
-						viewImgBtn := compactKeycap(c, pal, "image", "在图片查看器中预览", "在原生图片查看器标签页中预览此图片", true)
-						if viewImgBtn.Clicked() {
-							p.OpenFile(resolveFullPath(snap.workspace, diffPath))
+						if added > 0 || deleted > 0 {
+							ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+								ui.Textf("+%d", added).Style(style.Font("monospace"), style.FontSize(11), style.FontWeight(600), style.TextColor(pal.Emerald), style.NoWrap(true))
+								ui.Textf("-%d", deleted).Style(style.Font("monospace"), style.FontSize(11), style.FontWeight(600), style.TextColor(pal.Red), style.NoWrap(true))
+							})
 						}
-					}
-				})
-			case p.diffKind == diffKindMetadataOnly:
-				ui.Column(c).Grow(1).FillWidth().Center().Padding(24, 16).Gap(8).Children(func() {
-					if svg := theme.Icon("info"); svg != nil {
-						ui.Icon(c, svg).FontSize(22).TextColor(pal.Blue)
-					}
-					ui.Text(c, "仅文件元数据变更").FontSize(13).FontWeight(600).TextColor(pal.Ink)
-					if p.diffMetaNote != "" {
-						ui.Text(c, p.diffMetaNote).Font("monospace").FontSize(11.5).TextColor(pal.Muted)
-					}
-				})
-			case p.diffKind == diffKindEmpty:
-				ui.Column(c).Grow(1).FillWidth().Center().Padding(24, 16).Gap(8).Children(func() {
-					if svg := theme.Icon("file-diff"); svg != nil {
-						ui.Icon(c, svg).FontSize(22).TextColor(pal.Subtle)
-					}
-					ui.Text(c, "暂无文本差异").FontSize(13).TextColor(pal.Muted)
-				})
-			case p.diffKind == diffKindRawFallback && p.diffRawFallback != nil:
-				p.diffRawFallback.SoftWrap = p.diffWrap
-				p.diffRawFallback.Theme = p.editorTheme(c, pal)
-				editor.View(c, p.diffRawFallback).Grow(1).FillWidth()
-			case p.diffKind == diffKindPatch && p.diffState != nil:
-				p.diffState.Layout = p.diffLayout
-				p.diffState.Wrap = p.diffWrap
-				p.diffState.Theme = p.editorTheme(c, pal)
-				editor.DiffView(c, p.diffState).Grow(1).FillWidth()
-			}
+
+						// Open file directly in code editor
+						if diffPath != "" {
+							openEdBtn := iconKeycapSized(pal, "code", "在编辑器中打开", "在代码编辑器中打开 "+diffPath, false, 24)
+							openEdBtn.OnClick(func() {
+								p.OpenFile(resolveFullPath(snap.workspace, diffPath))
+							})
+						}
+
+						// Scope switcher: 全部 | 已暂存 | 未暂存
+						if p.canFetch() {
+							ui.Row().
+								Style(style.Padding(2, 2), style.Gap(2), style.Radius(7), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.NoShrink(true)).
+								Children(func() {
+									for _, scOpt := range []struct {
+										val, label, tip string
+									}{
+										{"all", "全部", "展示相对 HEAD 的全部净变更（含已暂存与未暂存）"},
+										{"staged", "已暂存", "仅展示已暂存差异 (git diff --cached)"},
+										{"unstaged", "未暂存", "仅展示工作区未暂存差异 (git diff)"},
+									} {
+										v := scOpt.val
+										btn := diffModeButton(pal, scOpt.label, scOpt.tip, diffScope == v)
+										btn.OnClick(func() {
+											if p.diffScope != v {
+												p.diffScope = v
+												p.localRev().Bump()
+												if diffPath != "" {
+													p.fetchGitDiff(snap, diffPath)
+												}
+											}
+										})
+									}
+								})
+						}
+
+						// Unified / Split layout mode toggle.
+						ui.Row().
+							Style(style.Padding(2, 2), style.Gap(2), style.Radius(7), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.NoShrink(true)).
+							Children(func() {
+								unifiedBtn := diffModeButton(pal, "统一", "统一视图 (Unified)", p.diffLayout == editor.DiffUnified)
+								unifiedBtn.OnClick(func() {
+									p.diffLayout = editor.DiffUnified
+									p.localRev().Bump()
+								})
+								splitBtn := diffModeButton(pal, "分栏", "分栏视图 (Split)", p.diffLayout == editor.DiffSplit)
+								splitBtn.OnClick(func() {
+									p.diffLayout = editor.DiffSplit
+									p.localRev().Bump()
+								})
+							})
+
+						wrapBtn := compactKeycap(pal, "", "换行", "切换差异行自动换行", p.diffWrap)
+						wrapBtn.OnClick(func() {
+							p.diffWrap = !p.diffWrap
+							p.localRev().Bump()
+						})
+					})
+			})
+
+			// Diff content body: keeps editor.DiffView / editor.View mounted across layout/wrap/theme toggles.
+			bodyKeyMemo := ui.NewMemo(func() diffBodyKey {
+				sc := p.trackedSidecar()
+				p.localRev().Track()
+				p.mu.Lock()
+				diffLoading := p.diffLoading
+				p.mu.Unlock()
+				return diffBodyKey{
+					loading:   diffLoading && sc.SelectedDiff == "",
+					kind:      p.diffKind,
+					diffState: p.diffState,
+					rawState:  p.diffRawFallback,
+					path:      sc.SelectedDiffPath,
+					metaNote:  p.diffMetaNote,
+				}
+			})
+
+			ui.DynamicOn(bodyKeyMemo.Get, func(bk diffBodyKey) {
+				switch {
+				case bk.loading:
+					ui.Dynamic(func() {
+						pal := theme.For(p.store.DarkSig().Get())
+						ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
+							theme.LiveSpinner(pal, 20)
+							ui.Text("正在加载差异内容...").Style(style.FontSize(12.5), style.TextColor(pal.Muted))
+						})
+					})
+				case bk.kind == diffKindBinary:
+					ui.Dynamic(func() {
+						pal := theme.For(p.store.DarkSig().Get())
+						snap := p.snapshot()
+						ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(24, 16), style.Gap(8)).Children(func() {
+							if svg := theme.Icon("file-diff"); svg != nil {
+								ui.Icon(svg).Style(style.FontSize(24), style.TextColor(pal.Amber))
+							}
+							ui.Text("二进制文件变更").Style(style.FontSize(13.5), style.FontWeight(620), style.TextColor(pal.Ink))
+							ui.Text("该文件为二进制内容，无法展示文本行级差异。").Style(style.FontSize(12), style.TextColor(pal.Muted))
+							if isImageFile(bk.path) {
+								viewImgBtn := compactKeycap(pal, "image", "在图片查看器中预览", "在原生图片查看器标签页中预览此图片", true)
+								viewImgBtn.OnClick(func() {
+									p.OpenFile(resolveFullPath(snap.workspace, bk.path))
+								})
+							}
+						})
+					})
+				case bk.kind == diffKindMetadataOnly:
+					ui.Dynamic(func() {
+						pal := theme.For(p.store.DarkSig().Get())
+						ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(24, 16), style.Gap(8)).Children(func() {
+							if svg := theme.Icon("info"); svg != nil {
+								ui.Icon(svg).Style(style.FontSize(22), style.TextColor(pal.Blue))
+							}
+							ui.Text("仅文件元数据变更").Style(style.FontSize(13), style.FontWeight(600), style.TextColor(pal.Ink))
+							if bk.metaNote != "" {
+								ui.Text(bk.metaNote).Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(pal.Muted))
+							}
+						})
+					})
+				case bk.kind == diffKindEmpty:
+					ui.Dynamic(func() {
+						pal := theme.For(p.store.DarkSig().Get())
+						ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(24, 16), style.Gap(8)).Children(func() {
+							if svg := theme.Icon("file-diff"); svg != nil {
+								ui.Icon(svg).Style(style.FontSize(22), style.TextColor(pal.Subtle))
+							}
+							ui.Text("暂无文本差异").Style(style.FontSize(13), style.TextColor(pal.Muted))
+						})
+					})
+				case bk.kind == diffKindRawFallback && bk.rawState != nil:
+					editor.View(bk.rawState).Style(style.Grow(1), style.Width(style.Fill))
+				case bk.kind == diffKindPatch && bk.diffState != nil:
+					editor.DiffView(bk.diffState).Style(style.Grow(1), style.Width(style.Fill))
+				}
+			})
 		})
 }
 
-func diffModeButton(c *ui.Context, pal theme.Palette, label, tooltip string, active bool) ui.Element {
-	btn := ui.Box(c).
-		Key("diff-mode-"+label).
-		Height(20).
-		Padding(0, 7).
-		Center().
-		Radius(5).
-		Cursor(ui.CursorPointer).
+func diffModeButton(pal theme.Palette, label, tooltip string, active bool) ui.Element {
+	col := pal.Muted
+	weight := 500
+	attrs := []style.Attr{
+		style.Height(20), style.Padding(0, 7),
+		style.Align(style.Center), style.Justify(style.Center),
+		style.Radius(5), style.Cursor(style.CursorPointer),
+	}
+	if active {
+		attrs = append(attrs, style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.BorderStrong))
+		col = pal.Orange
+		weight = 650
+	} else {
+		attrs = append(attrs, style.Hover(style.Background(pal.CardHover)))
+	}
+	btn := ui.Box().
+		Key("diff-mode-" + label).
+		Style(attrs...).
 		Role(ui.RoleButton).
 		Label(label).
 		Tooltip(tooltip)
-	col := pal.Muted
-	weight := 500
-	if active {
-		btn.Background(pal.CardBg).Border(1, pal.BorderStrong)
-		col = pal.Orange
-		weight = 650
-	} else if btn.Hovered() {
-		btn.Background(pal.CardHover)
-		col = pal.Ink
-	}
 	btn.Children(func() {
-		ui.Text(c, label).FontSize(11).FontWeight(weight).TextColor(col).NoWrap()
+		ui.Text(label).Style(style.FontSize(11), style.FontWeight(style.Weight(weight)), style.TextColor(col), style.NoWrap(true))
 	})
 	return btn
 }
 
-func (p *Panel) syncDiffState(c *ui.Context, pal theme.Palette, diffPath, rawDiff string) {
+func (p *Panel) syncDiffState(pal theme.Palette, diffPath, rawDiff string) {
 	if p.diffPath == diffPath && p.diffRaw == rawDiff && (p.diffState != nil || p.diffRawFallback != nil || p.diffKind != diffKindPatch) {
 		return
 	}
@@ -427,7 +667,7 @@ func (p *Panel) syncDiffState(c *ui.Context, pal theme.Palette, diffPath, rawDif
 	p.diffRawFallback = nil
 
 	trimmed := strings.TrimSpace(rawDiff)
-	if trimmed == "" {
+	if trimmed == "" || trimmed == "No changes detected." {
 		p.diffKind = diffKindEmpty
 		return
 	}
@@ -449,9 +689,9 @@ func (p *Panel) syncDiffState(c *ui.Context, pal theme.Palette, diffPath, rawDif
 			LineNumbers:     editor.LineNumbersOn,
 			SoftWrap:        p.diffWrap,
 			NoScrollPastEnd: true,
-			Font:            ui.Font{Family: "monospace", Size: 12.5},
+			Font:            editor.Font{Family: "monospace", Size: 12.5},
 			LineHeight:      1.48,
-			Theme:           p.editorTheme(c, pal),
+			Theme:           p.editorTheme(pal),
 			Label:           "原始差异视图",
 		}
 		p.diffKind = diffKindRawFallback
@@ -485,9 +725,9 @@ func (p *Panel) syncDiffState(c *ui.Context, pal theme.Palette, diffPath, rawDif
 		Inline:        editor.DiffInlineWordAlt,
 		Indicators:    editor.DiffClassic,
 		Wrap:          p.diffWrap,
-		Font:          ui.Font{Family: "monospace", Size: 12.5},
+		Font:          editor.Font{Family: "monospace", Size: 12.5},
 		LineHeight:    1.48,
-		Theme:         p.editorTheme(c, pal),
+		Theme:         p.editorTheme(pal),
 		Editable:      false,
 		ScrollPastEnd: false,
 	}
@@ -515,7 +755,7 @@ func selectMatchingPatch(patches []editor.FilePatch, targetPath string) editor.F
 	return patches[0]
 }
 
-func gitStatusBadge(status string, pal theme.Palette) (code string, fg, bg ui.Color) {
+func gitStatusBadge(status string, pal theme.Palette) (code string, fg, bg style.Color) {
 	s := strings.ToUpper(strings.TrimSpace(status))
 	switch {
 	case s == "A" || s == "ADDED":
@@ -526,22 +766,205 @@ func gitStatusBadge(status string, pal theme.Palette) (code string, fg, bg ui.Co
 		return "?", pal.Blue, pal.BlueSoft
 	case strings.HasPrefix(s, "R") || s == "RENAMED":
 		return "R", pal.Violet, pal.VioletSoft
+	case strings.HasPrefix(s, "C") || s == "COPIED":
+		return "C", pal.Blue, pal.BlueSoft
 	default:
 		return "M", pal.Amber, pal.AmberSoft
 	}
 }
 
-// --- Async API loaders for Changes tab ---
+// --- Async API loaders & write actions for Changes tab ---
 
-func (p *Panel) fetchGitStatus(snap panelSnapshot, refresh bool, svc ui.Services) {
+func (p *Panel) switchGitBranch(snap panelSnapshot, branch string) {
+	if !p.canFetch() {
+		return
+	}
+	p.mu.Lock()
+	p.gitMutating = true
+	p.mu.Unlock()
+	p.localRev().Notify()
+
+	go func() {
+		ctx, cancel := fetchCtx()
+		defer cancel()
+		err := p.client.SwitchGitBranch(ctx, snap.workspace, snap.sessionID, snap.connectionID, branch, false)
+		p.mu.Lock()
+		p.gitMutating = false
+		p.mu.Unlock()
+		if err != nil {
+			p.store.PushToast("切换分支失败: "+err.Error(), state.ToastError, 3500*time.Millisecond)
+		} else {
+			p.store.PushToast("已切换到分支 "+branch, state.ToastSuccess, 2400*time.Millisecond)
+			p.fetchGitStatus(snap, true)
+		}
+		p.localRev().Notify()
+	}()
+}
+
+func (p *Panel) executeGitStage(snap panelSnapshot, paths []string, all bool) {
+	if !p.canFetch() {
+		return
+	}
+	p.mu.Lock()
+	p.gitMutating = true
+	p.mu.Unlock()
+	p.localRev().Notify()
+
+	go func() {
+		ctx, cancel := fetchCtx()
+		defer cancel()
+		payload := map[string]any{
+			"workspace":     snap.workspace,
+			"session_id":    snap.sessionID,
+			"connection_id": snap.connectionID,
+			"all":           all,
+		}
+		if len(paths) > 0 {
+			payload["paths"] = paths
+		}
+		err := p.postGitAction(ctx, "/api/v1/git/stage", payload)
+		p.mu.Lock()
+		p.gitMutating = false
+		p.mu.Unlock()
+		if err != nil {
+			p.store.PushToast("暂存失败: "+err.Error(), state.ToastError, 3500*time.Millisecond)
+		} else {
+			if all {
+				p.store.PushToast("已暂存全部变更", state.ToastSuccess, 2000*time.Millisecond)
+			} else if len(paths) == 1 {
+				p.store.PushToast("已暂存 "+pathBase(paths[0]), state.ToastSuccess, 2000*time.Millisecond)
+			}
+			p.fetchGitStatus(snap, true)
+			if snap.sidecar.SelectedDiffPath != "" {
+				p.fetchGitDiff(snap, snap.sidecar.SelectedDiffPath)
+			}
+		}
+		p.localRev().Notify()
+	}()
+}
+
+func (p *Panel) executeGitUnstage(snap panelSnapshot, paths []string, all bool) {
+	if !p.canFetch() {
+		return
+	}
+	p.mu.Lock()
+	p.gitMutating = true
+	p.mu.Unlock()
+	p.localRev().Notify()
+
+	go func() {
+		ctx, cancel := fetchCtx()
+		defer cancel()
+		payload := map[string]any{
+			"workspace":     snap.workspace,
+			"session_id":    snap.sessionID,
+			"connection_id": snap.connectionID,
+			"all":           all,
+		}
+		if len(paths) > 0 {
+			payload["paths"] = paths
+		}
+		err := p.postGitAction(ctx, "/api/v1/git/unstage", payload)
+		p.mu.Lock()
+		p.gitMutating = false
+		p.mu.Unlock()
+		if err != nil {
+			p.store.PushToast("取消暂存失败: "+err.Error(), state.ToastError, 3500*time.Millisecond)
+		} else {
+			if all {
+				p.store.PushToast("已取消全部暂存", state.ToastSuccess, 2000*time.Millisecond)
+			} else if len(paths) == 1 {
+				p.store.PushToast("已取消暂存 "+pathBase(paths[0]), state.ToastSuccess, 2000*time.Millisecond)
+			}
+			p.fetchGitStatus(snap, true)
+			if snap.sidecar.SelectedDiffPath != "" {
+				p.fetchGitDiff(snap, snap.sidecar.SelectedDiffPath)
+			}
+		}
+		p.localRev().Notify()
+	}()
+}
+
+func (p *Panel) openGitDiscardModal(snap panelSnapshot, filePath string, untracked bool) {
+	p.fileModalKind = "git-discard"
+	p.fileModalSnap = snap
+	p.gitDiscardPath = filePath
+	p.gitDiscardUntracked = untracked
+	p.fileModalEpoch++
+	p.fileModalOpenSig().Set(true)
+	p.localRev().Bump()
+}
+
+func (p *Panel) executeGitDiscard(snap panelSnapshot, filePath string, untracked bool) {
+	if !p.canFetch() || strings.TrimSpace(filePath) == "" {
+		return
+	}
+	p.mu.Lock()
+	p.gitMutating = true
+	p.mu.Unlock()
+	p.localRev().Notify()
+
+	go func() {
+		ctx, cancel := fetchCtx()
+		defer cancel()
+		err := p.postGitAction(ctx, "/api/v1/git/discard", map[string]any{
+			"workspace":     snap.workspace,
+			"session_id":    snap.sessionID,
+			"connection_id": snap.connectionID,
+			"path":          filePath,
+			"untracked":     untracked,
+		})
+		p.mu.Lock()
+		p.gitMutating = false
+		p.loadedFilesFor = ""
+		p.mu.Unlock()
+		if err != nil {
+			p.store.PushToast("丢弃变更失败: "+err.Error(), state.ToastError, 3500*time.Millisecond)
+		} else {
+			p.store.PushToast("已丢弃变更: "+pathBase(filePath), state.ToastSuccess, 2400*time.Millisecond)
+			p.fetchGitStatus(snap, true)
+		}
+		p.localRev().Notify()
+	}()
+}
+
+func (p *Panel) renderModalGitDiscardBody(pal theme.Palette, snap panelSnapshot) {
+	targetPath := p.gitDiscardPath
+	untracked := p.gitDiscardUntracked
+	ui.Text("丢弃变更确认").Style(style.FontSize(14.5), style.FontWeight(650), style.TextColor(pal.Ink))
+	msg := fmt.Sprintf("确定要丢弃「%s」的工作区修改吗？未暂存的改动将无法恢复。", targetPath)
+	if untracked {
+		msg = fmt.Sprintf("确定要永久删除未跟踪文件「%s」吗？此操作无法撤销。", targetPath)
+	}
+	ui.Text(msg).Style(style.FontSize(12.5), style.LineHeight(1.5), style.TextColor(pal.Muted))
+
+	ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(8)).Children(func() {
+		cancelBtn := modalSecondaryBtn(pal, "取消", "取消丢弃变更")
+		cancelBtn.OnClick(func() {
+			p.fileModalOpenSig().Set(false)
+		})
+		okBtn := modalPrimaryBtn(pal, "确认丢弃", "确认丢弃变更", true)
+		okBtn.OnClick(func() {
+			p.fileModalOpenSig().Set(false)
+			p.executeGitDiscard(snap, targetPath, untracked)
+		})
+	})
+}
+
+func (p *Panel) fetchGitStatus(snap panelSnapshot, refresh bool) {
 	reqID := p.gitStatusSeq.Add(1)
 	p.setLoading(true, "")
 	go func() {
 		ctx, cancel := fetchCtx()
 		defer cancel()
-		gs, err := p.client.GetGitStatus(ctx, snap.workspace, snap.sessionID, snap.connectionID, refresh)
+		gs, metaMap, err := p.fetchGitStatusDetailed(ctx, snap.workspace, snap.sessionID, snap.connectionID, refresh)
 		if p.gitStatusSeq.Load() != reqID {
 			return
+		}
+		if err == nil && metaMap != nil {
+			p.mu.Lock()
+			p.gitFileMetaMap = metaMap
+			p.mu.Unlock()
 		}
 		var autoSelect string
 		p.store.Update(func(st *state.State) {
@@ -574,22 +997,24 @@ func (p *Panel) fetchGitStatus(snap panelSnapshot, refresh bool, svc ui.Services
 				autoSelect = gs.Files[0].Path
 			}
 		})
-		svc.Invalidate()
+		p.localRev().Notify()
 		if autoSelect != "" {
-			p.fetchGitDiff(snap, autoSelect, svc)
+			p.fetchGitDiff(snap, autoSelect)
 		}
 	}()
 }
 
-func (p *Panel) fetchGitDiff(snap panelSnapshot, filePath string, svc ui.Services) {
+func (p *Panel) fetchGitDiff(snap panelSnapshot, filePath string) {
 	reqID := p.gitDiffSeq.Add(1)
+	scope := p.effectiveDiffScope()
 	p.mu.Lock()
 	p.diffLoading = true
 	p.mu.Unlock()
+	p.localRev().Notify()
 	go func() {
 		ctx, cancel := fetchCtx()
 		defer cancel()
-		raw, err := p.client.GetGitDiff(ctx, snap.workspace, filePath, snap.sessionID, snap.connectionID, "")
+		raw, err := p.fetchGitDiffScoped(ctx, snap.workspace, filePath, snap.sessionID, snap.connectionID, "", scope)
 		if p.gitDiffSeq.Load() != reqID {
 			return
 		}
@@ -609,6 +1034,6 @@ func (p *Panel) fetchGitDiff(snap panelSnapshot, filePath string, svc ui.Service
 				st.Sidecar.Error = ""
 			}
 		})
-		svc.Invalidate()
+		p.localRev().Notify()
 	}()
 }

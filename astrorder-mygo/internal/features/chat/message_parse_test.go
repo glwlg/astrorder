@@ -341,6 +341,7 @@ func TestMessageBodyWrapperParsingAndDeduplication(t *testing.T) {
 // - NoosphereSyncReceiptStrip expand & details
 // - No redundant "Antigravity · WSL" author header on messages
 func TestChatSpecialCardsAndInlineInteractions(t *testing.T) {
+	ui.TakeTurn(t)
 	st, sess := makeSeededStore()
 	// Set agent display name to "Antigravity · WSL" (as live backend does) to prove message headers NEVER leak " · WSL"!
 	st.Update(func(s *state.State) {
@@ -462,12 +463,14 @@ func TestChatSpecialCardsAndInlineInteractions(t *testing.T) {
 		},
 	})
 
-	render := func(c *ui.Context) {
+	render := func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		v.Render(c)
-		v.RenderOverlays(c)
+		v.Render()
+		v.RenderOverlays()
 	}
 	tt := ui.NewTester(render, 1100, 1200)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
 
@@ -540,6 +543,8 @@ func TestChatSpecialCardsAndInlineInteractions(t *testing.T) {
 		t.Fatalf("expected Operation interrupted. revealed after click")
 	}
 
+	v.scrollStreamToEnd()
+	tt.Frame()
 	if err := tt.Click("明细"); err != nil {
 		t.Fatalf("click noosphere receipt 明细 failed: %v", err)
 	}
@@ -552,6 +557,7 @@ func TestChatSpecialCardsAndInlineInteractions(t *testing.T) {
 // TestLongUserMessageFoldAndSessionReset verifies MessageBody.test.tsx long-message folding
 // and session-switch reset behavior.
 func TestLongUserMessageFoldAndSessionReset(t *testing.T) {
+	ui.TakeTurn(t)
 	st, sess := makeSeededStore()
 	longText := "第一行标题\n" + strings.Repeat("很长的粘贴内容行\n", 45) + "最末尾标记行"
 	st.SetMessages(sess.AgentID, sess.ID, []api.Message{
@@ -559,12 +565,14 @@ func TestLongUserMessageFoldAndSessionReset(t *testing.T) {
 	}, "")
 
 	v := New(st, nil, Callbacks{})
-	render := func(c *ui.Context) {
+	render := func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		v.Render(c)
-		v.RenderOverlays(c)
+		v.Render()
+		v.RenderOverlays()
 	}
 	tt := ui.NewTester(render, 1100, 820)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	if !tt.HasText("展开全文") || tt.HasText("最末尾标记行") {
@@ -612,6 +620,7 @@ func resolveChatAuditSnapshotPath(t *testing.T, filename string) string {
 // - Compact 1-line Process / Thinking / Tool timeline strip (`思考 · 搜索 · 工具 (共 34 项 · 用时 5 分 1 秒)`)
 // - Short assistant reply + inline image preview cards with download actions
 func TestVisualAuditChatMessagesSnapshot(t *testing.T) {
+	ui.TakeTurn(t)
 	lightPNG := makeConstellationDemoPNG(t, 440, 272, false)
 	darkPNG := makeConstellationDemoPNG(t, 440, 272, true)
 
@@ -725,7 +734,7 @@ func TestVisualAuditChatMessagesSnapshot(t *testing.T) {
 		SessionID: sess.ID,
 		Role:      "assistant",
 		Kind:      "message",
-		Text: "已复核 `astrorder_release_cut_v2.mp4`：静止帧已消除、字幕精准对齐，抽帧对比 [frame_before.png](file:///home/luwei/workspace/astrorder/snapshots/frame_before.png) / [frame_after.png](file:///home/luwei/workspace/astrorder/snapshots/frame_after.png)：",
+		Text:      "已复核 `astrorder_release_cut_v2.mp4`：静止帧已消除、字幕精准对齐，抽帧对比 [frame_before.png](file:///home/luwei/workspace/astrorder/snapshots/frame_before.png) / [frame_after.png](file:///home/luwei/workspace/astrorder/snapshots/frame_after.png)：",
 		CreatedAt: t0.Add(305 * time.Second).Format(time.RFC3339),
 	})
 
@@ -743,14 +752,16 @@ func TestVisualAuditChatMessagesSnapshot(t *testing.T) {
 		},
 	})
 
-	render := func(c *ui.Context) {
+	render := func() {
+		c := ui.Current()
 		var dark bool
 		st.Read(func(s *state.State) { dark = s.Dark })
 		c.SetTheme(theme.UITheme(dark))
-		v.Render(c)
-		v.RenderOverlays(c)
+		v.Render()
+		v.RenderOverlays()
 	}
 	tt := ui.NewTester(render, 1100, 820)
+	t.Cleanup(tt.Close)
 
 	// Wait until both inline preview images are fetched & decoded.
 	deadline := time.Now().Add(3 * time.Second)

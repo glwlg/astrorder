@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -26,11 +27,10 @@ type sidecarSheetEntry struct {
 
 type sheetViewState struct {
 	activeSheetIdx int
-	searchText     string
+	searchText     *ui.Signal[string]
 	sortCol        int // -1 = none
 	sortAsc        bool
 	selectedCol    int // -1 = none
-	listState      ui.ListState
 
 	// Memoized filtered/sorted row projection so scrolling stays zero-alloc & 60fps.
 	cacheDataPtr   *api.SheetPreviewResponse
@@ -43,6 +43,13 @@ type sheetViewState struct {
 	cachedTotalW   float32
 	cachedStatsCol int
 	cachedStatsTxt string
+}
+
+func (st *sheetViewState) searchSig() *ui.Signal[string] {
+	if st.searchText == nil {
+		st.searchText = ui.NewSignal("").OwnedWrite()
+	}
+	return st.searchText
 }
 
 type sheetIndexedRow struct {
@@ -72,12 +79,14 @@ func (p *Panel) sheetStateFor(filePath string) *sheetViewState {
 	st := p.sheetStates[filePath]
 	if st == nil {
 		st = &sheetViewState{
+			searchText:     ui.NewSignal("").OwnedWrite(),
 			sortCol:        -1,
 			selectedCol:    -1,
 			cachedStatsCol: -2,
 		}
 		p.sheetStates[filePath] = st
 	}
+	_ = st.searchSig()
 	return st
 }
 
@@ -104,6 +113,7 @@ func (p *Panel) setSheetWebViewForced(filePath string, forced bool) {
 		delete(p.sheetForceWebView, filePath)
 	}
 	p.mu.Unlock()
+	p.localRev().Notify()
 }
 
 func (p *Panel) openSheetInWebView(snap panelSnapshot, filePath string) {
@@ -149,7 +159,7 @@ func (p *Panel) openSheetInWebView(snap panelSnapshot, filePath string) {
 	}
 }
 
-func (p *Panel) fetchSheetPreview(snap panelSnapshot, filePath string, svc ui.Services) {
+func (p *Panel) fetchSheetPreview(snap panelSnapshot, filePath string) {
 	fullPath := resolveFullPath(snap.workspace, filePath)
 	p.mu.Lock()
 	if p.sheetLoadingMap == nil {
@@ -161,6 +171,7 @@ func (p *Panel) fetchSheetPreview(snap panelSnapshot, filePath string, svc ui.Se
 	p.sheetLoadingMap[filePath] = true
 	p.sheetRequested[filePath] = true
 	p.mu.Unlock()
+	p.localRev().Notify()
 
 	if !p.canFetch() {
 		p.mu.Lock()
@@ -170,7 +181,7 @@ func (p *Panel) fetchSheetPreview(snap panelSnapshot, filePath string, svc ui.Se
 		}
 		p.sheetCache[filePath] = &sidecarSheetEntry{errMsg: "未连接后端服务，无法解析电子表格"}
 		p.mu.Unlock()
-		svc.Invalidate()
+		p.localRev().Notify()
 		return
 	}
 
@@ -192,11 +203,11 @@ func (p *Panel) fetchSheetPreview(snap panelSnapshot, filePath string, svc ui.Se
 		}
 		p.sheetCache[filePath] = entry
 		p.mu.Unlock()
-		svc.Invalidate()
+		p.localRev().Notify()
 	}()
 }
 
-func (p *Panel) reloadSheetPreview(snap panelSnapshot, filePath string, svc ui.Services) {
+func (p *Panel) reloadSheetPreview(snap panelSnapshot, filePath string) {
 	p.mu.Lock()
 	delete(p.sheetCache, filePath)
 	delete(p.sheetRequested, filePath)
@@ -204,7 +215,7 @@ func (p *Panel) reloadSheetPreview(snap panelSnapshot, filePath string, svc ui.S
 	if st := p.sheetStates[filePath]; st != nil {
 		st.cacheDataPtr = nil
 	}
-	p.fetchSheetPreview(snap, filePath, svc)
+	p.fetchSheetPreview(snap, filePath)
 }
 
 func sheetCellText(v any) string {
@@ -324,16 +335,17 @@ func formatCompactNumber(v float64) string {
 }
 
 func (st *sheetViewState) ensureProjected(data *api.SheetPreviewResponse, sheet api.SheetTabPreview) {
+	query := st.searchSig().Peek()
 	if st.cacheDataPtr == data &&
 		st.cacheSheetIdx == st.activeSheetIdx &&
-		st.cacheQuery == st.searchText &&
+		st.cacheQuery == query &&
 		st.cacheSortCol == st.sortCol &&
 		st.cacheSortAsc == st.sortAsc {
 		return
 	}
 
 	colCount := len(sheet.Columns)
-	q := strings.ToLower(strings.TrimSpace(st.searchText))
+	q := strings.ToLower(strings.TrimSpace(query))
 	rows := make([]sheetIndexedRow, 0, len(sheet.Rows))
 	for idx, rawRow := range sheet.Rows {
 		cells := make([]string, colCount)
@@ -413,7 +425,7 @@ func (st *sheetViewState) ensureProjected(data *api.SheetPreviewResponse, sheet 
 
 	st.cacheDataPtr = data
 	st.cacheSheetIdx = st.activeSheetIdx
-	st.cacheQuery = st.searchText
+	st.cacheQuery = query
 	st.cacheSortCol = st.sortCol
 	st.cacheSortAsc = st.sortAsc
 	st.cachedRows = rows
@@ -474,452 +486,480 @@ func (st *sheetViewState) columnStatsText(sheet api.SheetTabPreview) string {
 	return st.cachedStatsTxt
 }
 
+type sheetLoadKey struct {
+	state   string // "loading" | "error" | "ready"
+	errMsg  string
+	dataPtr *api.SheetPreviewResponse
+}
+
 // renderNativeSheetViewer renders .xlsx / .csv / .tsv spreadsheets 100% natively in MyGo
 // via GET /api/v1/office/preview/sheet — zero WebView2 RAM, instant open, single sleek bar,
 // multi-sheet tabs, instant search & sort, direct "发给对话" Composer handoff, and 1-click
 // escalation to the WebView Chart/Pivot studio whenever interactive charts are needed.
-func (p *Panel) renderNativeSheetViewer(c *ui.Context, pal theme.Palette, snap panelSnapshot, filePath string, svc ui.Services) {
-	fullPath := resolveFullPath(snap.workspace, filePath)
+func (p *Panel) renderNativeSheetViewer(filePath string, c *ui.Context) {
 	p.releasePreviewIfActive()
+	st := p.sheetStateFor(filePath)
 
-	p.mu.Lock()
-	entry := p.sheetCache[filePath]
-	loading := p.sheetLoadingMap[filePath]
-	requested := p.sheetRequested[filePath]
-	p.mu.Unlock()
+	// Trigger sheet preview fetch off-build when uncached & unrequested.
+	ui.Watch(func() uint64 {
+		_ = p.store.ActiveSessionSig().Get()
+		return p.localRev().Sig().Get()
+	}, func(_, _ uint64) {
+		p.mu.Lock()
+		entry := p.sheetCache[filePath]
+		loading := p.sheetLoadingMap[filePath]
+		requested := p.sheetRequested[filePath]
+		p.mu.Unlock()
+		if entry == nil && !loading && !requested {
+			p.fetchSheetPreview(p.snapshot(), filePath)
+		}
+	})
 
-	if entry == nil && !loading && !requested {
-		p.fetchSheetPreview(snap, filePath, svc)
-		loading = true
+	loadKeyMemo := ui.NewMemo(func() sheetLoadKey {
+		p.localRev().Track()
+		p.mu.Lock()
+		entry := p.sheetCache[filePath]
+		loading := p.sheetLoadingMap[filePath]
+		p.mu.Unlock()
+
+		if loading && entry == nil {
+			return sheetLoadKey{state: "loading"}
+		}
+		if entry == nil || entry.errMsg != "" || entry.data == nil || len(entry.data.Sheets) == 0 {
+			errTxt := "未能读取表格内容"
+			if entry != nil && entry.errMsg != "" {
+				errTxt = entry.errMsg
+			} else if entry != nil && entry.data != nil && len(entry.data.Sheets) == 0 {
+				errTxt = "该表格不含任何工作表"
+			}
+			return sheetLoadKey{state: "error", errMsg: errTxt}
+		}
+		return sheetLoadKey{state: "ready", dataPtr: entry.data}
+	})
+
+	cardBgFn := func() style.Color { return theme.For(p.store.DarkSig().Get()).CardBg }
+
+	ui.Column().
+		Key("sidecar-native-sheet-"+filePath).
+		Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.Background(cardBgFn)).
+		Children(func() {
+			ui.DynamicOn(loadKeyMemo.Get, func(lk sheetLoadKey) {
+				switch lk.state {
+				case "loading":
+					ui.Dynamic(func() {
+						pal := theme.For(p.store.DarkSig().Get())
+						ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(10)).Children(func() {
+							theme.LiveSpinner(pal, 20)
+							ui.Text("正在解析电子表格…").Style(style.FontSize(12.5), style.TextColor(pal.Muted), style.SingleLine(true))
+						})
+					})
+
+				case "error":
+					ui.Dynamic(func() {
+						pal := theme.For(p.store.DarkSig().Get())
+						snap := p.snapshot()
+						fullPath := resolveFullPath(snap.workspace, filePath)
+						ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(24), style.Gap(10)).Children(func() {
+							if svg := theme.Icon("alert-triangle"); svg != nil {
+								ui.Icon(svg).Style(style.FontSize(22), style.TextColor(pal.Amber))
+							}
+							ui.Text(lk.errMsg).Style(style.FontSize(12.5), style.TextColor(pal.Ink))
+							ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+								retryBtn := compactKeycap(pal, "refresh", "重试", "重新解析电子表格", false)
+								retryBtn.OnClick(func() {
+									p.reloadSheetPreview(snap, filePath)
+								})
+								webBtn := compactKeycap(pal, "chart-line", "Web 视图打开", "切换至 Web 表格视图", false)
+								webBtn.OnClick(func() {
+									p.openSheetInWebView(snap, filePath)
+								})
+								openBtn := compactKeycap(pal, "external-link", "默认应用", "使用系统 Excel / WPS 打开", false)
+								openBtn.OnClick(func() {
+									p.openInDefaultAppForSnap(snap, fullPath)
+								})
+							})
+						})
+					})
+
+				case "ready":
+					p.renderReadySheetView(lk.dataPtr, st, filePath, c)
+				}
+			})
+		})
+}
+
+func (p *Panel) renderReadySheetView(data *api.SheetPreviewResponse, st *sheetViewState, filePath string, c *ui.Context) {
+	compactMemo := ui.NewMemo(func() bool {
+		w := p.trackedSidecar().Width
+		return w > 0 && w < 520
+	})
+
+	cardActiveFn := func() style.Color { return theme.For(p.store.DarkSig().Get()).CardActive }
+	borderFn := func() style.Color { return theme.For(p.store.DarkSig().Get()).Border }
+	cardBgFn := func() style.Color { return theme.For(p.store.DarkSig().Get()).CardBg }
+	emeraldSoftFn := func() style.Color { return theme.For(p.store.DarkSig().Get()).EmeraldSoft }
+	emeraldFn := func() style.Color { return theme.For(p.store.DarkSig().Get()).Emerald }
+	mutedFn := func() style.Color { return theme.For(p.store.DarkSig().Get()).Muted }
+	subtleFn := func() style.Color { return theme.For(p.store.DarkSig().Get()).Subtle }
+	inkFn := func() style.Color { return theme.For(p.store.DarkSig().Get()).Ink }
+
+	fmtLabel := strings.ToUpper(strings.TrimSpace(data.Format))
+	if fmtLabel == "" {
+		fmtLabel = "SHEET"
 	}
 
-	st := p.sheetStateFor(filePath)
-	availW := snap.width
-	compact := availW > 0 && availW < 520
+	activeSheet := func() api.SheetTabPreview {
+		if st.activeSheetIdx < 0 || st.activeSheetIdx >= len(data.Sheets) {
+			st.activeSheetIdx = 0
+		}
+		return data.Sheets[st.activeSheetIdx]
+	}
 
-	ui.Column(c).
-		Key("sidecar-native-sheet-"+filePath).
-		Grow(1).
-		FillWidth().
-		MinHeight(0).
-		Background(pal.CardBg).
+	// --- 1. Persistent Single sleek 38px Braun ET66 Sheet Action Bar (keeps search input focused!) ---
+	searchWidthFn := func() style.Length {
+		if compactMemo.Get() {
+			return style.Px(104)
+		}
+		return style.Px(150)
+	}
+	rowBadgeFn := func() string {
+		_ = st.searchSig().Get()
+		p.localRev().Track()
+		sheet := activeSheet()
+		st.ensureProjected(data, sheet)
+		badge := fmt.Sprintf("%d/%d 行", len(st.cachedRows), sheet.TotalRows)
+		if sheet.Truncated {
+			badge += "·截断"
+		}
+		return badge
+	}
+
+	ui.Row().
+		Key("sidecar-sheet-toolbar").
+		Style(style.Height(38), style.Width(style.Fill), style.Padding(0, 10), style.Gap(6), style.Align(style.Center), style.Background(cardActiveFn), style.BorderColor(borderFn), style.NoShrink(true), style.Overflow(style.Clip), style.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
-			// Loading state
-			if loading && entry == nil {
-				ui.Column(c).Grow(1).FillWidth().Center().Gap(10).Children(func() {
-					theme.LiveSpinner(c, pal, 20)
-					ui.Text(c, "正在解析电子表格…").FontSize(12.5).TextColor(pal.Muted).SingleLine()
+			// Format & row count pill
+			ui.Box().
+				Style(style.Padding(2, 6), style.Radius(5), style.Background(emeraldSoftFn), style.NoShrink(true)).
+				Children(func() {
+					ui.Text(fmtLabel).Style(style.Font("monospace"), style.FontSize(10), style.FontWeight(700), style.TextColor(emeraldFn), style.SingleLine(true))
 				})
-				return
-			}
 
-			// Error or empty state
-			if entry == nil || entry.errMsg != "" || entry.data == nil || len(entry.data.Sheets) == 0 {
-				errTxt := "未能读取表格内容"
-				if entry != nil && entry.errMsg != "" {
-					errTxt = entry.errMsg
-				} else if entry != nil && entry.data != nil && len(entry.data.Sheets) == 0 {
-					errTxt = "该表格不含任何工作表"
-				}
-				ui.Column(c).Grow(1).FillWidth().Center().Padding(24).Gap(10).Children(func() {
-					if svg := theme.Icon("alert-triangle"); svg != nil {
-						ui.Icon(c, svg).FontSize(22).TextColor(pal.Amber)
+			ui.Text(rowBadgeFn).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(mutedFn), style.SingleLine(true), style.NoShrink(true))
+
+			// Compact inline search filter (stays mounted while typing!)
+			ui.Row().
+				Style(style.Width(searchWidthFn), style.Height(25), style.Padding(0, 7), style.Gap(4), style.Align(style.Center), style.Radius(6), style.Background(cardBgFn), style.BorderWidth(1), style.BorderColor(borderFn), style.NoShrink(true)).
+				Children(func() {
+					if svg := theme.Icon("search"); svg != nil {
+						ui.Icon(svg).Style(style.FontSize(11.5), style.TextColor(subtleFn), style.NoShrink(true))
 					}
-					ui.Text(c, errTxt).FontSize(12.5).TextColor(pal.Ink).Wrap()
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						retryBtn := compactKeycap(c, pal, "refresh", "重试", "重新解析电子表格", false)
-						if retryBtn.Clicked() {
-							p.reloadSheetPreview(snap, filePath, svc)
-						}
-						webBtn := compactKeycap(c, pal, "chart-line", "Web 视图打开", "切换至 Web 表格视图", false)
-						if webBtn.Clicked() {
-							p.openSheetInWebView(snap, filePath)
-							svc.Invalidate()
-						}
-						openBtn := compactKeycap(c, pal, "external-link", "默认应用", "使用系统 Excel / WPS 打开", false)
-						if openBtn.Clicked() {
-							p.openInDefaultAppForSnap(snap, fullPath)
-						}
+					ui.TextInputBase(st.searchSig()).
+						Placeholder("筛选…").
+						Key("sidecar-sheet-search-"+filePath).
+						Style(style.Grow(1), style.MinWidth(0), style.FontSize(11.5), style.TextColor(inkFn))
+
+					ui.Show(func() bool { return st.searchSig().Get() != "" }, func() {
+						clr := ui.ButtonBase().
+							Style(style.Width(15), style.Height(15), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer), style.NoShrink(true)).
+							Label("清除筛选")
+						clr.Children(func() {
+							if svg := theme.Icon("x"); svg != nil {
+								ui.Icon(svg).Style(style.FontSize(10), style.TextColor(mutedFn))
+							}
+						})
+						clr.OnClick(func() {
+							st.searchSig().Set("")
+						})
 					})
 				})
-				return
-			}
 
-			data := entry.data
-			if st.activeSheetIdx < 0 || st.activeSheetIdx >= len(data.Sheets) {
-				st.activeSheetIdx = 0
-			}
-			sheet := data.Sheets[st.activeSheetIdx]
-			st.ensureProjected(data, sheet)
-			rows := st.cachedRows
-			colW := st.cachedColW
+			ui.Spacer()
 
-			// --- Single sleek 38px Braun ET66 Sheet Action Bar ---
-			ui.Row(c).
-				Key("sidecar-sheet-toolbar").
-				Height(38).
-				FillWidth().
-				Padding(0, 10).
-				Gap(6).
-				AlignItems(ui.Center).
-				Background(pal.CardActive).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(pal.Border).
-				Shrink(0).
-				Clip().
-				Children(func() {
-					// Format & row count pill
-					fmtLabel := strings.ToUpper(strings.TrimSpace(data.Format))
-					if fmtLabel == "" {
-						fmtLabel = "SHEET"
+			// Direct native handoff & Copy Markdown actions
+			ui.Dynamic(func() {
+				pal := theme.For(p.store.DarkSig().Get())
+				compact := compactMemo.Get()
+				sendLabel := "发给对话"
+				if compact {
+					sendLabel = "分析"
+				}
+				sendBtn := compactKeycap(pal, "send", sendLabel, "将当前筛选结果发送给对话输入框进行 AI 分析", false).Label("发给对话")
+				sendBtn.OnClick(func() {
+					sheet := activeSheet()
+					st.ensureProjected(data, sheet)
+					if len(st.cachedRows) == 0 {
+						return
 					}
-					ui.Box(c).
-						Padding(2, 6).
-						Radius(5).
-						Background(pal.EmeraldSoft).
-						Shrink(0).
-						Children(func() {
-							ui.Text(c, fmtLabel).Font("monospace").FontSize(10).FontWeight(700).TextColor(pal.Emerald).SingleLine()
-						})
-
-					rowBadge := fmt.Sprintf("%d/%d 行", len(rows), sheet.TotalRows)
-					if sheet.Truncated {
-						rowBadge += "·截断"
-					}
-					ui.Text(c, rowBadge).Font("monospace").FontSize(11).TextColor(pal.Muted).SingleLine().Shrink(0)
-
-					// Compact inline search filter
-					searchW := float32(150)
-					if compact {
-						searchW = 104
-					}
-					ui.Row(c).
-						Width(searchW).
-						Height(25).
-						Padding(0, 7).
-						Gap(4).
-						AlignItems(ui.Center).
-						Radius(6).
-						Background(pal.CardBg).
-						Border(1, pal.Border).
-						Shrink(0).
-						Children(func() {
-							if svg := theme.Icon("search"); svg != nil {
-								ui.Icon(c, svg).FontSize(11.5).TextColor(pal.Subtle).Shrink(0)
-							}
-							ui.TextInputBase(c.Key("sidecar-sheet-search-"+filePath), &st.searchText).
-								Grow(1).
-								MinWidth(0).
-								FontSize(11.5).
-								TextColor(pal.Ink).
-								Placeholder("筛选…")
-							if st.searchText != "" {
-								clr := ui.ButtonBase(c).Size(15, 15).Center().Cursor(ui.CursorPointer).Label("清除筛选").Shrink(0)
-								clr.Children(func() {
-									if svg := theme.Icon("x"); svg != nil {
-										ui.Icon(c, svg).FontSize(10).TextColor(pal.Muted)
-									}
-								})
-								if clr.Clicked() {
-									st.searchText = ""
-								}
-							}
-						})
-
-					ui.Spacer(c)
-
-					// Direct native handoff -> MyGo Composer Input!
-					sendLabel := "发给对话"
-					if compact {
-						sendLabel = "分析"
-					}
-					sendBtn := compactKeycap(c, pal, "send", sendLabel, "将当前筛选结果发送给对话输入框进行 AI 分析", false).Label("发给对话")
-					if sendBtn.Clicked() && len(rows) > 0 {
-						md := buildSheetMarkdown(pathBase(filePath)+" · "+sheet.Name, sheet.Columns, rows, 40)
-						prompt := fmt.Sprintf("请分析以下表格数据（来源：`%s`）：\n\n%s", fullPath, md)
-						p.store.Update(func(s *state.State) {
-							if strings.TrimSpace(s.Composer.Input) == "" {
-								s.Composer.Input = prompt
-							} else {
-								s.Composer.Input = strings.TrimRight(s.Composer.Input, "\n") + "\n\n" + prompt
-							}
-						})
-						p.store.PushToast("已插入表格数据到对话输入框", state.ToastSuccess, 2500*time.Millisecond)
-					}
-
-					// Copy Markdown table
-					copyBtn := iconKeycapSized(c, pal, "copy", "复制 Markdown 表格", "复制当前表格为 Markdown", false, 24)
-					if copyBtn.Clicked() && len(rows) > 0 {
-						md := buildSheetMarkdown(pathBase(filePath)+" · "+sheet.Name, sheet.Columns, rows, 100)
-						svc.WriteClipboard(md)
-						p.store.PushToast("已复制 Markdown 表格", state.ToastSuccess, 2*time.Second)
-					}
+					snap := p.snapshot()
+					fullPath := resolveFullPath(snap.workspace, filePath)
+					md := buildSheetMarkdown(pathBase(filePath)+" · "+sheet.Name, sheet.Columns, st.cachedRows, 40)
+					prompt := fmt.Sprintf("请分析以下表格数据（来源：`%s`）：\n\n%s", fullPath, md)
+					p.store.Update(func(s *state.State) {
+						if strings.TrimSpace(s.Composer.Input) == "" {
+							s.Composer.Input = prompt
+						} else {
+							s.Composer.Input = strings.TrimRight(s.Composer.Input, "\n") + "\n\n" + prompt
+						}
+					})
+					p.store.PushToast("已插入表格数据到对话输入框", state.ToastSuccess, 2500*time.Millisecond)
 				})
 
-			// --- Main Virtualized Spreadsheet Grid (Sticky Header + Horizontal & Vertical Scroll) ---
-			tableW := st.cachedTotalW
-			if tableW < snap.width-12 {
-				tableW = snap.width - 12
-			}
-			ui.ScrollHorizontal(c).
-				Key("sidecar-sheet-hscroll-"+filePath).
-				Grow(1).
-				FillWidth().
-				MinHeight(0).
-				Children(func() {
-					ui.Column(c).
-						Width(tableW).
-						FillHeight().
-						MinHeight(0).
-						Children(func() {
-							// Sticky Column Header Row
-							ui.Row(c).
-								Key("sidecar-sheet-col-header").
-								Height(30).
-								Width(tableW).
-								Background(pal.SidebarBg).
-								BorderWidth(0, 0, 1, 0).
-								BorderColor(pal.BorderStrong).
-								AlignItems(ui.Center).
-								Shrink(0).
-								Children(func() {
-									// Row number corner cell
-									ui.Box(c).
-										Width(46).
-										FillHeight().
-										Center().
-										BorderWidth(0, 1, 0, 0).
-										BorderColor(pal.Border).
-										Shrink(0).
-										Children(func() {
-											ui.Text(c, "#").Font("monospace").FontSize(10.5).FontWeight(650).TextColor(pal.Subtle).SingleLine()
-										})
+				copyBtn := iconKeycapSized(pal, "copy", "复制 Markdown 表格", "复制当前表格为 Markdown", false, 24)
+				copyBtn.OnClick(func() {
+					sheet := activeSheet()
+					st.ensureProjected(data, sheet)
+					if len(st.cachedRows) == 0 {
+						return
+					}
+					md := buildSheetMarkdown(pathBase(filePath)+" · "+sheet.Name, sheet.Columns, st.cachedRows, 100)
+					writeClipboard(c, md)
+					p.store.PushToast("已复制 Markdown 表格", state.ToastSuccess, 2*time.Second)
+				})
+			})
+		})
 
-									for colIdx, colName := range sheet.Columns {
-										cIdx := colIdx
-										w := colW[cIdx]
-										isSorted := st.sortCol == cIdx
-										isSel := st.selectedCol == cIdx
-										bg := ui.Color{}
-										txtCol := pal.Ink
-										if isSel || isSorted {
-											bg = pal.SelectedBg
-											txtCol = pal.Orange
-										}
-										hdrCell := ui.Row(c).
-											Key(fmt.Sprintf("sheet-hdr-%d-%d", st.activeSheetIdx, cIdx)).
-											Width(w).
-											FillHeight().
-											Padding(0, 8).
-											Gap(4).
-											AlignItems(ui.Center).
-											Background(bg).
-											BorderWidth(0, 1, 0, 0).
-											BorderColor(pal.Border).
-											Cursor(ui.CursorPointer).
-											Tooltip("点击按「" + colName + "」列排序并查看统计").
-											Shrink(0)
-										if !isSel && !isSorted && hdrCell.Hovered() {
-											hdrCell.Background(pal.CardHover)
-										}
-										hdrCell.Children(func() {
-											ui.Text(c, colName).
-												FontSize(11.5).
-												FontWeight(650).
-												TextColor(txtCol).
-												SingleLine().
-												Ellipsis("…").
-												Grow(1).
-												MinWidth(0)
-											if isSorted {
-												arrow := "chevron-up"
-												if !st.sortAsc {
-													arrow = "chevron-down"
-												}
-												if svg := theme.Icon(arrow); svg != nil {
-													ui.Icon(c, svg).FontSize(11).TextColor(pal.Orange).Shrink(0)
-												}
+	// --- 2. Main Virtualized Spreadsheet Grid (Sticky Header + Horizontal & Vertical Scroll) ---
+	ui.Dynamic(func() {
+		pal := theme.For(p.store.DarkSig().Get())
+		sc := p.trackedSidecar()
+		_ = st.searchSig().Get()
+		p.localRev().Track()
+
+		sheet := activeSheet()
+		st.ensureProjected(data, sheet)
+		rows := st.cachedRows
+		colW := st.cachedColW
+
+		availW := sc.Width
+		if availW <= 0 {
+			availW = theme.SidecarDefaultWidth
+		}
+		tableW := st.cachedTotalW
+		if tableW < availW-12 {
+			tableW = availW - 12
+		}
+
+		ui.ScrollView().
+			Key("sidecar-sheet-hscroll-"+filePath).
+			Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
+			Children(func() {
+				ui.Column().
+					Style(style.Width(tableW), style.Height(style.Fill), style.MinHeight(0)).
+					Children(func() {
+						// Sticky Column Header Row
+						ui.Row().
+							Key("sidecar-sheet-col-header").
+							Style(style.Height(30), style.Width(tableW), style.Background(pal.SidebarBg), style.BorderColor(pal.BorderStrong), style.Align(style.Center), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
+							Children(func() {
+								// Row number corner cell
+								ui.Box().
+									Style(style.Width(46), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.BorderColor(pal.Border), style.NoShrink(true), style.BorderWidth(0, 1, 0, 0)).
+									Children(func() {
+										ui.Text("#").Style(style.Font("monospace"), style.FontSize(10.5), style.FontWeight(650), style.TextColor(pal.Subtle), style.SingleLine(true))
+									})
+
+								for colIdx, colName := range sheet.Columns {
+									cIdx := colIdx
+									w := colW[cIdx]
+									isSorted := st.sortCol == cIdx
+									isSel := st.selectedCol == cIdx
+									bg := style.Transparent
+									txtCol := pal.Ink
+									if isSel || isSorted {
+										bg = pal.SelectedBg
+										txtCol = pal.Orange
+									}
+									hdrAttrs := []style.Attr{
+										style.Width(w), style.Height(style.Fill), style.Padding(0, 8), style.Gap(4),
+										style.Align(style.Center), style.Background(bg), style.BorderColor(pal.Border),
+										style.Cursor(style.CursorPointer), style.NoShrink(true), style.BorderWidth(0, 1, 0, 0),
+									}
+									if !isSel && !isSorted {
+										hdrAttrs = append(hdrAttrs, style.Hover(style.Background(pal.CardHover)))
+									}
+									hdrCell := ui.Row().
+										Key(fmt.Sprintf("sheet-hdr-%d-%d", st.activeSheetIdx, cIdx)).
+										Style(hdrAttrs...).
+										Tooltip("点击按「" + colName + "」列排序并查看统计")
+									hdrCell.Children(func() {
+										ui.Text(colName).
+											Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(txtCol), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+										if isSorted {
+											arrow := "chevron-up"
+											if !st.sortAsc {
+												arrow = "chevron-down"
 											}
-										})
-										if hdrCell.Clicked() {
-											st.selectedCol = cIdx
-											if st.sortCol == cIdx {
-												if st.sortAsc {
-													st.sortAsc = false
-												} else {
-													st.sortCol = -1
-												}
+											if svg := theme.Icon(arrow); svg != nil {
+												ui.Icon(svg).Style(style.FontSize(11), style.TextColor(pal.Orange), style.NoShrink(true))
+											}
+										}
+									})
+									hdrCell.OnClick(func() {
+										st.selectedCol = cIdx
+										if st.sortCol == cIdx {
+											if st.sortAsc {
+												st.sortAsc = false
 											} else {
-												st.sortCol = cIdx
-												st.sortAsc = true
+												st.sortCol = -1
 											}
+										} else {
+											st.sortCol = cIdx
+											st.sortAsc = true
 										}
-									}
-								})
+										p.localRev().Bump()
+									})
+								}
+							})
 
-							// Virtualized Data Rows
-							if len(rows) == 0 {
-								ui.Column(c).Grow(1).Width(tableW).Center().Children(func() {
-									ui.Text(c, "没有匹配当前筛选条件的数据行").FontSize(12).TextColor(pal.Muted).SingleLine()
-								})
-							} else {
-								ui.List(c.Key(fmt.Sprintf("sheet-rows-%s-%d", filePath, st.activeSheetIdx)), &st.listState, len(rows), func(i int) {
-									r := rows[i]
-									rowBg := pal.CardBg
-									if i%2 == 1 {
-										rowBg = pal.CardActive
+						// Virtualized Data Rows
+						if len(rows) == 0 {
+							ui.Column().Style(style.Grow(1), style.Width(tableW), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+								ui.Text("没有匹配当前筛选条件的数据行").Style(style.FontSize(12), style.TextColor(pal.Muted), style.SingleLine(true))
+							})
+						} else {
+							selectedCol := st.selectedCol
+							cols := sheet.Columns
+							ui.List(rows, func(r sheetIndexedRow) int { return r.rowNum }, func(r sheetIndexedRow, lr ui.ListRow) {
+								rowBgFn := func() style.Color {
+									if lr.Index()%2 == 1 {
+										return pal.CardActive
 									}
-									ui.Row(c).
-										Height(29).
-										Width(tableW).
-										Background(rowBg).
-										BorderWidth(0, 0, 1, 0).
-										BorderColor(pal.Border.Alpha(0.65)).
-										AlignItems(ui.Center).
-										Children(func() {
-											// Row index cell
-											ui.Box(c).
-												Width(46).
-												FillHeight().
-												Center().
-												Background(pal.SidebarBg.Alpha(0.45)).
-												BorderWidth(0, 1, 0, 0).
-												BorderColor(pal.Border.Alpha(0.75)).
-												Shrink(0).
-												Children(func() {
-													ui.Text(c, strconv.Itoa(r.rowNum)).
-														Font("monospace").
-														FontSize(10.5).
-														TextColor(pal.Subtle).
-														SingleLine()
+									return pal.CardBg
+								}
+								ui.Row().
+									Style(style.Height(29), style.Width(tableW), style.Background(rowBgFn), style.BorderColor(pal.Border.Alpha(0.65)), style.Align(style.Center), style.BorderWidth(0, 0, 1, 0)).
+									Children(func() {
+										// Row index cell
+										ui.Box().
+											Style(style.Width(46), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Background(pal.SidebarBg.Alpha(0.45)), style.BorderColor(pal.Border.Alpha(0.75)), style.NoShrink(true), style.BorderWidth(0, 1, 0, 0)).
+											Children(func() {
+												ui.Text(strconv.Itoa(r.rowNum)).
+													Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Subtle), style.SingleLine(true))
+											})
+
+										for colIdx := range cols {
+											w := colW[colIdx]
+											val := ""
+											if colIdx < len(r.cells) {
+												val = r.cells[colIdx]
+											}
+											isNum := false
+											if colIdx < len(r.raw) {
+												_, isNum = parseSheetFloat(r.raw[colIdx])
+											}
+											cellAttrs := []style.Attr{
+												style.Width(w), style.Height(style.Fill), style.Padding(0, 8),
+												style.Align(style.Center), style.BorderColor(pal.Border.Alpha(0.55)),
+												style.NoShrink(true), style.BorderWidth(0, 1, 0, 0),
+											}
+											if selectedCol == colIdx {
+												cellAttrs = append(cellAttrs, style.Background(pal.OrangeSoft.Alpha(0.35)))
+											}
+											if val != "" {
+												cellAttrs = append(cellAttrs, style.Cursor(style.CursorPointer))
+											}
+											if isNum {
+												cellAttrs = append(cellAttrs, style.Justify(style.End))
+											}
+											cell := ui.Row().Style(cellAttrs...)
+											if val != "" {
+												cell.Tooltip(val)
+												cellVal := val
+												cell.OnClick(func() {
+													writeClipboard(c, cellVal)
+													p.store.PushToast("已复制单元格内容", state.ToastSuccess, 1600*time.Millisecond)
 												})
-
-											for colIdx := range sheet.Columns {
-												w := colW[colIdx]
-												val := ""
-												if colIdx < len(r.cells) {
-													val = r.cells[colIdx]
-												}
-												isNum := false
-												if colIdx < len(r.raw) {
-													_, isNum = parseSheetFloat(r.raw[colIdx])
-												}
-												cellBg := ui.Color{}
-												if st.selectedCol == colIdx {
-													cellBg = pal.OrangeSoft.Alpha(0.35)
-												}
-												cell := ui.Row(c).
-													Width(w).
-													FillHeight().
-													Padding(0, 8).
-													AlignItems(ui.Center).
-													Background(cellBg).
-													BorderWidth(0, 1, 0, 0).
-													BorderColor(pal.Border.Alpha(0.55)).
-													Shrink(0)
-												if val != "" {
-													cell.Tooltip(val).Cursor(ui.CursorPointer)
+											}
+											cell.Children(func() {
+												txtAttrs := []style.Attr{
+													style.FontSize(12), style.TextColor(pal.Ink),
+													style.SingleLine(true), style.Ellipsis("…"),
 												}
 												if isNum {
-													cell.Justify(ui.End)
+													txtAttrs = append(txtAttrs, style.Font("monospace"))
 												}
-												cell.Children(func() {
-													t := ui.Text(c, val).
-														FontSize(12).
-														TextColor(pal.Ink).
-														SingleLine().
-														Ellipsis("…")
-													if isNum {
-														t.Font("monospace")
-													}
-												})
-												if val != "" && cell.Clicked() {
-													svc.WriteClipboard(val)
-													p.store.PushToast("已复制单元格内容", state.ToastSuccess, 1600*time.Millisecond)
-												}
-											}
-										})
-								}).Fill().Grow(1).MinHeight(0)
-							}
-						})
-				})
-
-			// --- Bottom Multi-Sheet Tab Strip + Column Quick Stats ---
-			ui.Row(c).
-				Key("sidecar-sheet-footer").
-				Height(32).
-				FillWidth().
-				Padding(0, 8).
-				Gap(8).
-				AlignItems(ui.Center).
-				Background(pal.SidebarBg).
-				BorderWidth(1, 0, 0, 0).
-				BorderColor(pal.Border).
-				Shrink(0).
-				Clip().
-				Children(func() {
-					ui.ScrollHorizontal(c).
-						Key("sidecar-sheet-tabs-scroll").
-						Scrollbars(false).
-						Grow(1).
-						Shrink(1).
-						MinWidth(0).
-						Height(30).
-						Children(func() {
-							ui.Row(c).Height(30).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-								for idx, sh := range data.Sheets {
-									sIdx := idx
-									active := sIdx == st.activeSheetIdx
-									bg := ui.Color{}
-									border := ui.Transparent
-									fg := pal.Muted
-									fw := 500
-									if active {
-										bg = pal.CardBg
-										border = pal.BorderStrong
-										fg = pal.Blue
-										fw = 650
-									}
-									lbl := fmt.Sprintf("%s (%d)", sh.Name, sh.TotalRows)
-									tabBtn := ui.Row(c).
-										Key(fmt.Sprintf("sheet-tab-%d", sIdx)).
-										Height(23).
-										Padding(0, 8).
-										Radius(6).
-										AlignItems(ui.Center).
-										Background(bg).
-										Border(1, border).
-										Cursor(ui.CursorPointer).
-										Label(sh.Name).
-										Shrink(0)
-									if !active && tabBtn.Hovered() {
-										tabBtn.Background(pal.CardHover)
-										fg = pal.Ink
-									}
-									tabBtn.Children(func() {
-										ui.Text(c, lbl).FontSize(11).FontWeight(fw).TextColor(fg).SingleLine()
+												ui.Text(val).Style(txtAttrs...)
+											})
+										}
 									})
-									if tabBtn.Clicked() && sIdx != st.activeSheetIdx {
+							}).RowHeight(29).
+								Style(style.Width(style.Fill), style.Height(style.Fill), style.Grow(1), style.MinHeight(0)).
+								Key(fmt.Sprintf("sheet-rows-%s-%d", filePath, st.activeSheetIdx))
+						}
+					})
+			})
+	})
+
+	// --- 3. Bottom Multi-Sheet Tab Strip + Column Quick Stats (reactive) ---
+	ui.Dynamic(func() {
+		pal := theme.For(p.store.DarkSig().Get())
+		_ = st.searchSig().Get()
+		p.localRev().Track()
+
+		sheet := activeSheet()
+		st.ensureProjected(data, sheet)
+
+		ui.Row().
+			Key("sidecar-sheet-footer").
+			Style(style.Height(32), style.Width(style.Fill), style.Padding(0, 8), style.Gap(8), style.Align(style.Center), style.Background(pal.SidebarBg), style.BorderColor(pal.Border), style.NoShrink(true), style.Overflow(style.Clip), style.BorderWidth(1, 0, 0, 0)).
+			Children(func() {
+				ui.ScrollView().
+					Key("sidecar-sheet-tabs-scroll").
+					Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Height(30)).
+					Scrollbars(false).
+					Children(func() {
+						ui.Row().Style(style.Height(30), style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+							for idx, sh := range data.Sheets {
+								sIdx := idx
+								active := sIdx == st.activeSheetIdx
+								bg := style.Transparent
+								border := style.Transparent
+								fg := pal.Muted
+								fw := 500
+								if active {
+									bg = pal.CardBg
+									border = pal.BorderStrong
+									fg = pal.Blue
+									fw = 650
+								}
+								tabAttrs := []style.Attr{
+									style.Height(23), style.Padding(0, 8), style.Radius(6),
+									style.Align(style.Center), style.Background(bg),
+									style.BorderWidth(1), style.BorderColor(border),
+									style.Cursor(style.CursorPointer), style.NoShrink(true),
+								}
+								if !active {
+									tabAttrs = append(tabAttrs, style.Hover(style.Background(pal.CardHover)))
+								}
+								lbl := fmt.Sprintf("%s (%d)", sh.Name, sh.TotalRows)
+								tabBtn := ui.Row().
+									Key(fmt.Sprintf("sheet-tab-%d", sIdx)).
+									Style(tabAttrs...).
+									Label(sh.Name)
+								tabBtn.Children(func() {
+									ui.Text(lbl).Style(style.FontSize(11), style.FontWeight(style.Weight(fw)), style.TextColor(fg), style.SingleLine(true))
+								})
+								tabBtn.OnClick(func() {
+									if sIdx != st.activeSheetIdx {
 										st.activeSheetIdx = sIdx
-										st.searchText = ""
+										st.searchSig().Set("")
 										st.sortCol = -1
 										st.selectedCol = -1
 										st.cacheDataPtr = nil
+										p.localRev().Bump()
 									}
-								}
-							})
+								})
+							}
 						})
+					})
 
-					statsTxt := st.columnStatsText(sheet)
-					if statsTxt == "" {
-						statsTxt = "点击列头排序与统计"
-					}
-					ui.Text(c, statsTxt).
-						FontSize(10.5).
-						TextColor(pal.Muted).
-						SingleLine().
-						Ellipsis("…").
-						Shrink(0)
-				})
-		})
+				statsTxt := st.columnStatsText(sheet)
+				if statsTxt == "" {
+					statsTxt = "点击列头排序与统计"
+				}
+				ui.Text(statsTxt).
+					Style(style.FontSize(10.5), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"), style.NoShrink(true))
+			})
+	})
 }

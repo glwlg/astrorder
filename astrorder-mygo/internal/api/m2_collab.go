@@ -48,6 +48,24 @@ type BotSkillSummary struct {
 	Path        string `json:"path"`
 }
 
+// BotDeliverableItem describes one classified output artifact from GET /api/v1/bots/{id}/jobs/{job_id}/deliverables.
+type BotDeliverableItem struct {
+	Name         string `json:"name"`
+	Path         string `json:"path"`
+	RelativePath string `json:"relative_path"`
+	Size         int64  `json:"size"`
+	Kind         string `json:"kind"` // video | image | subtitle | document | archive | other
+	Mime         string `json:"mime"`
+	RawURL       string `json:"raw_url"`
+}
+
+// BotJobDeliverablesResponse matches GET /api/v1/bots/{id}/jobs/{job_id}/deliverables.
+type BotJobDeliverablesResponse struct {
+	JobID     string               `json:"job_id"`
+	OutputDir string               `json:"output_dir"`
+	Items     []BotDeliverableItem `json:"items"`
+}
+
 // BotShareBrief summarizes an active Tailcat share link for a Bot.
 type BotShareBrief struct {
 	ID         string `json:"id"`
@@ -287,13 +305,37 @@ type IMBridgeOverview struct {
 	RecentLogs    []IMMessageLogEntry `json:"recent_logs"`
 }
 
+// IMNotificationPolicy matches NotificationPolicy inside config.settings.notifications.
+type IMNotificationPolicy struct {
+	Enabled            *bool `json:"enabled,omitempty"`
+	ForwardApprovals   bool  `json:"forward_approvals"`
+	ForwardCompletions bool  `json:"forward_completions"`
+	ForwardFailures    bool  `json:"forward_failures"`
+}
+
+// IMBridgeSettings matches PUT /api/v1/ext/im-bridge/settings.
+type IMBridgeSettings struct {
+	DefaultPushChannel string               `json:"default_push_channel,omitempty"`
+	DefaultBotID       string               `json:"default_bot_id,omitempty"`
+	DefaultSessionKey  string               `json:"default_session_key,omitempty"`
+	AutoForwardImages  bool                 `json:"auto_forward_images"`
+	Notifications      IMNotificationPolicy `json:"notifications"`
+}
+
 // IMSendRequest matches POST /api/v1/ext/im-bridge/send.
 type IMSendRequest struct {
 	Channel      string `json:"channel,omitempty"` // wechat | dingtalk | telegram | all | ""
 	Target       string `json:"target,omitempty"`
+	Kind         string `json:"kind,omitempty"` // auto | text | image | qr | file
 	Text         string `json:"text,omitempty"`
+	Caption      string `json:"caption,omitempty"`
+	Content      string `json:"content,omitempty"`   // raw QR payload text/URL for kind=qr
+	FilePath     string `json:"file_path,omitempty"` // workspace-relative or absolute path
+	ImageURL     string `json:"image_url,omitempty"` // optional http(s) URL for kind=image
+	FileName     string `json:"file_name,omitempty"`
 	AttachmentID string `json:"attachment_id,omitempty"`
 	SessionKey   string `json:"session_key,omitempty"`
+	QueueOnMiss  bool   `json:"queue_on_miss,omitempty"`
 }
 
 // --- Share Inbox Types (/api/v1/share-inbox/*) ---
@@ -376,24 +418,65 @@ func (c *Client) ListBots(ctx context.Context) ([]BotSummary, error) {
 	return res.Items, err
 }
 
+func decodeBotSummaryPayload(raw json.RawMessage) (BotSummary, error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return BotSummary{}, nil
+	}
+	var env struct {
+		Bot *BotSummary `json:"bot"`
+	}
+	if err := json.Unmarshal(raw, &env); err == nil && env.Bot != nil && (env.Bot.ID != "" || env.Bot.Slug != "" || env.Bot.Name != "") {
+		return *env.Bot, nil
+	}
+	var flat BotSummary
+	if err := json.Unmarshal(raw, &flat); err != nil {
+		return BotSummary{}, err
+	}
+	return flat, nil
+}
+
 // GetBot fetches a single Specialist Bot via GET /api/v1/bots/{id}.
 func (c *Client) GetBot(ctx context.Context, idOrSlug string) (BotSummary, error) {
-	var res BotSummary
-	err := c.doJSON(ctx, http.MethodGet, "/api/v1/bots/"+url.PathEscape(idOrSlug), nil, &res)
-	return res, err
+	var raw json.RawMessage
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/bots/"+url.PathEscape(idOrSlug), nil, &raw); err != nil {
+		return BotSummary{}, err
+	}
+	return decodeBotSummaryPayload(raw)
 }
 
 // CreateBot creates a Specialist Bot via POST /api/v1/bots.
 func (c *Client) CreateBot(ctx context.Context, req CreateBotRequest) (BotSummary, error) {
-	var res BotSummary
-	err := c.doJSON(ctx, http.MethodPost, "/api/v1/bots", req, &res)
-	return res, err
+	var raw json.RawMessage
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/bots", req, &raw); err != nil {
+		return BotSummary{}, err
+	}
+	return decodeBotSummaryPayload(raw)
 }
 
 // UpdateBot patches a Specialist Bot (including secret_bindings) via PATCH /api/v1/bots/{id}.
 func (c *Client) UpdateBot(ctx context.Context, id string, patch map[string]any) (BotSummary, error) {
-	var res BotSummary
-	err := c.doJSON(ctx, http.MethodPatch, "/api/v1/bots/"+url.PathEscape(id), patch, &res)
+	var raw json.RawMessage
+	if err := c.doJSON(ctx, http.MethodPatch, "/api/v1/bots/"+url.PathEscape(id), patch, &raw); err != nil {
+		return BotSummary{}, err
+	}
+	return decodeBotSummaryPayload(raw)
+}
+
+// ListBotJobDeliverables fetches classified job output artifacts via GET /api/v1/bots/{id}/jobs/{job_id}/deliverables.
+func (c *Client) ListBotJobDeliverables(ctx context.Context, botID, jobID, sessionID, agentID string) (BotJobDeliverablesResponse, error) {
+	q := url.Values{}
+	if strings.TrimSpace(sessionID) != "" {
+		q.Set("session_id", strings.TrimSpace(sessionID))
+	}
+	if strings.TrimSpace(agentID) != "" {
+		q.Set("agent_id", strings.TrimSpace(agentID))
+	}
+	pathStr := "/api/v1/bots/" + url.PathEscape(botID) + "/jobs/" + url.PathEscape(jobID) + "/deliverables"
+	if enc := q.Encode(); enc != "" {
+		pathStr += "?" + enc
+	}
+	var res BotJobDeliverablesResponse
+	err := c.doJSON(ctx, http.MethodGet, pathStr, nil, &res)
 	return res, err
 }
 
@@ -590,6 +673,13 @@ func (c *Client) TestIMBridgeChannel(ctx context.Context, channel string) (map[s
 func (c *Client) ReconnectIMBridgeChannel(ctx context.Context, channel string) (IMBridgeOverview, error) {
 	var res IMBridgeOverview
 	err := c.doJSON(ctx, http.MethodPost, "/api/v1/ext/im-bridge/channels/"+url.PathEscape(channel)+"/reconnect", map[string]any{}, &res)
+	return res, err
+}
+
+// UpdateIMBridgeSettings updates global IM routing and notification settings via PUT /api/v1/ext/im-bridge/settings.
+func (c *Client) UpdateIMBridgeSettings(ctx context.Context, settings IMBridgeSettings) (IMBridgeSettings, error) {
+	var res IMBridgeSettings
+	err := c.doJSON(ctx, http.MethodPut, "/api/v1/ext/im-bridge/settings", settings, &res)
 	return res, err
 }
 

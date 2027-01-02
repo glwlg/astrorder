@@ -614,7 +614,7 @@ func (p *packagedSession) ApplyDiscovery(apiCfg *api.Config, args packagedBootst
 	}
 }
 
-func (p *packagedSession) AcquireSingleInstance(onSecondInstance func()) bool {
+func (p *packagedSession) AcquireSingleInstance(onSecondInstance func(args []string)) bool {
 	if p == nil || !p.cfg.Packaged {
 		return true
 	}
@@ -622,8 +622,8 @@ func (p *packagedSession) AcquireSingleInstance(onSecondInstance func()) bool {
 		return false
 	}
 	if onSecondInstance != nil {
-		mygo.App.OnSecondInstance(func(_ []string, _ string) {
-			onSecondInstance()
+		mygo.App.OnSecondInstance(func(args []string, _ string) {
+			onSecondInstance(args)
 		})
 	}
 	return true
@@ -707,6 +707,11 @@ func (p *packagedSession) StartBackground(
 		liveToken, err := p.ctl.Login(bootCtx)
 		if err != nil {
 			log.Printf("astrorder-mygo: packaged ctl login warning: %v", err)
+		}
+		if liveURL == "" && p.cfg.StateDir != "" {
+			if origin, readErr := readProductionOrigin(p.cfg.StateDir); readErr == nil && origin != "" {
+				liveURL = origin
+			}
 		}
 		if liveURL == "" || liveToken == "" {
 			discovered := api.DiscoverConfig()

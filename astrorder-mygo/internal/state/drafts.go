@@ -22,17 +22,19 @@ type DraftItem struct {
 	ProjectID          string
 	Text               string
 	Attachments        []ComposerAttachment
+	SessionRefs        []ComposerSessionRef
 	SourceSessionTitle string
 	SavedAt            time.Time
 }
 
 // DraftActionResult describes the outcome of a DraftShelfManager interaction so
-// UI & Store layers can update composer text/attachments, trigger toasts, and sync SQLite.
+// UI & Store layers can update composer text/attachments/sessionRefs, trigger toasts, and sync SQLite.
 type DraftActionResult struct {
 	Action          string // "stashed" | "toggled_popover" | "restored" | "swapped" | "deleted" | "cleared" | "noop"
 	PopoverOpen     bool
 	NextText        string
 	NextAttachments []ComposerAttachment
+	NextSessionRefs []ComposerSessionRef
 	Stashed         *DraftItem
 	Restored        *DraftItem
 	ToastMessage    string
@@ -203,8 +205,8 @@ func MergeDraftShelfEntries(remote, local []api.DraftShelfEntry) []api.DraftShel
 	return out
 }
 
-func draftHasContent(text string, attachments []ComposerAttachment) bool {
-	return strings.TrimSpace(text) != "" || len(attachments) > 0
+func draftHasContent(text string, attachments []ComposerAttachment, refs ...ComposerSessionRef) bool {
+	return strings.TrimSpace(text) != "" || len(attachments) > 0 || len(refs) > 0
 }
 
 func (m *DraftShelfManager) nextID() string {
@@ -263,18 +265,35 @@ func (m *DraftShelfManager) Load(projectID string, revision int64, entries []api
 				if ca.Attachment.MediaType == "" {
 					ca.Attachment.MediaType = a.File.Type
 				}
-				if decoded, dErr := base64.StdEncoding.DecodeString(a.File.Data); dErr == nil {
+				if decoded, dErr := base64.StdEncoding.DecodeString(a.File.Data); dErr == nil && len(decoded) > 0 {
 					ca.RawBytes = decoded
 					ca.Attachment.Size = int64(len(decoded))
 				}
 			}
 			atts = append(atts, ca)
 		}
+		var refs []ComposerSessionRef
+		for _, sr := range e.Draft.SessionRefs {
+			ref := ComposerSessionRef{
+				Key:     strings.TrimSpace(sr.Key),
+				AgentID: strings.TrimSpace(sr.AgentID),
+				ID:      strings.TrimSpace(sr.ID),
+				Title:   strings.TrimSpace(sr.Title),
+			}
+			if ref.Key == "" && ref.AgentID != "" && ref.ID != "" {
+				ref.Key = api.ScopeKey(ref.AgentID, ref.ID)
+			}
+			if ref.Key == "" {
+				continue
+			}
+			refs = append(refs, ref)
+		}
 		items = append(items, DraftItem{
 			ID:                 e.ID,
 			ProjectID:          projectID,
 			Text:               e.Draft.Text,
 			Attachments:        atts,
+			SessionRefs:        refs,
 			SourceSessionTitle: e.SourceSessionTitle,
 			SavedAt:            savedAt,
 		})
@@ -312,13 +331,25 @@ func (m *DraftShelfManager) ClickStashOrToggleWithSession(
 	currentText string,
 	currentAttachments []ComposerAttachment,
 ) DraftActionResult {
-	if !draftHasContent(currentText, currentAttachments) {
+	return m.ClickStashOrToggleWithRefs(projectID, sourceSessionTitle, currentText, currentAttachments, nil)
+}
+
+// ClickStashOrToggleWithRefs behaves like ClickStashOrToggleWithSession and preserves SessionRefs.
+func (m *DraftShelfManager) ClickStashOrToggleWithRefs(
+	projectID string,
+	sourceSessionTitle string,
+	currentText string,
+	currentAttachments []ComposerAttachment,
+	currentRefs []ComposerSessionRef,
+) DraftActionResult {
+	if !draftHasContent(currentText, currentAttachments, currentRefs...) {
 		m.popoverOpen = !m.popoverOpen
 		return DraftActionResult{
 			Action:          "toggled_popover",
 			PopoverOpen:     m.popoverOpen,
 			NextText:        currentText,
 			NextAttachments: cloneAttachments(currentAttachments),
+			NextSessionRefs: cloneSessionRefs(currentRefs),
 		}
 	}
 	scope := ScopeForProject(projectID)
@@ -327,6 +358,7 @@ func (m *DraftShelfManager) ClickStashOrToggleWithSession(
 		ProjectID:          projectID,
 		Text:               currentText,
 		Attachments:        cloneAttachments(currentAttachments),
+		SessionRefs:        cloneSessionRefs(currentRefs),
 		SourceSessionTitle: strings.TrimSpace(sourceSessionTitle),
 		SavedAt:            m.nowFunc(),
 	}
@@ -337,6 +369,7 @@ func (m *DraftShelfManager) ClickStashOrToggleWithSession(
 		PopoverOpen:     false,
 		NextText:        "",
 		NextAttachments: nil,
+		NextSessionRefs: nil,
 		Stashed:         &item,
 		ToastMessage:    "已暂存到项目草稿箱",
 	}
@@ -362,6 +395,19 @@ func (m *DraftShelfManager) RestoreDraftWithSession(
 	currentText string,
 	currentAttachments []ComposerAttachment,
 ) (DraftActionResult, bool) {
+	return m.RestoreDraftWithRefs(projectID, draftID, sourceSessionTitle, currentText, currentAttachments, nil)
+}
+
+// RestoreDraftWithRefs behaves like RestoreDraftWithSession and preserves SessionRefs on both
+// the restored draft and any swapped composer content.
+func (m *DraftShelfManager) RestoreDraftWithRefs(
+	projectID string,
+	draftID string,
+	sourceSessionTitle string,
+	currentText string,
+	currentAttachments []ComposerAttachment,
+	currentRefs []ComposerSessionRef,
+) (DraftActionResult, bool) {
 	scope := ScopeForProject(projectID)
 	rows := m.shelves[scope]
 	idx := -1
@@ -377,6 +423,7 @@ func (m *DraftShelfManager) RestoreDraftWithSession(
 			PopoverOpen:     m.popoverOpen,
 			NextText:        currentText,
 			NextAttachments: cloneAttachments(currentAttachments),
+			NextSessionRefs: cloneSessionRefs(currentRefs),
 		}, false
 	}
 
@@ -386,12 +433,13 @@ func (m *DraftShelfManager) RestoreDraftWithSession(
 	action := "restored"
 	toast := "已恢复草稿"
 
-	if draftHasContent(currentText, currentAttachments) {
+	if draftHasContent(currentText, currentAttachments, currentRefs...) {
 		s := DraftItem{
 			ID:                 m.nextID(),
 			ProjectID:          projectID,
 			Text:               currentText,
 			Attachments:        cloneAttachments(currentAttachments),
+			SessionRefs:        cloneSessionRefs(currentRefs),
 			SourceSessionTitle: strings.TrimSpace(sourceSessionTitle),
 			SavedAt:            m.nowFunc(),
 		}
@@ -421,6 +469,7 @@ func (m *DraftShelfManager) RestoreDraftWithSession(
 		PopoverOpen:     false,
 		NextText:        restored.Text,
 		NextAttachments: restoredAtts,
+		NextSessionRefs: cloneSessionRefs(restored.SessionRefs),
 		Stashed:         swapped,
 		Restored:        &restored,
 		ToastMessage:    toast,
@@ -462,6 +511,7 @@ func (m *DraftShelfManager) List(projectID string) []DraftItem {
 	for i, r := range rows {
 		cp := r
 		cp.Attachments = cloneAttachments(r.Attachments)
+		cp.SessionRefs = cloneSessionRefs(r.SessionRefs)
 		out[i] = cp
 	}
 	return out
@@ -500,6 +550,22 @@ func (m *DraftShelfManager) ToWireEntries(projectID string) []api.DraftShelfEntr
 				},
 			})
 		}
+		var wireRefs []api.DraftSessionRef
+		for _, sr := range r.SessionRefs {
+			key := strings.TrimSpace(sr.Key)
+			if key == "" && sr.AgentID != "" && sr.ID != "" {
+				key = api.ScopeKey(sr.AgentID, sr.ID)
+			}
+			if key == "" {
+				continue
+			}
+			wireRefs = append(wireRefs, api.DraftSessionRef{
+				Key:     key,
+				AgentID: strings.TrimSpace(sr.AgentID),
+				ID:      strings.TrimSpace(sr.ID),
+				Title:   strings.TrimSpace(sr.Title),
+			})
+		}
 		ts := r.SavedAt
 		if ts.IsZero() {
 			ts = m.nowFunc()
@@ -511,6 +577,7 @@ func (m *DraftShelfManager) ToWireEntries(projectID string) []api.DraftShelfEntr
 			Draft: api.DraftState{
 				Text:        r.Text,
 				Attachments: atts,
+				SessionRefs: wireRefs,
 			},
 		})
 	}

@@ -7,10 +7,10 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/features/ops"
-	"astrorder.dev/mygo/internal/features/plugins_host"
 	"astrorder.dev/mygo/internal/state"
 	"astrorder.dev/mygo/internal/theme"
 )
@@ -123,6 +123,7 @@ var allSidecarTabMeta = []sidecarTabMeta{
 	{Tab: state.SidecarChanges, Title: "变更", SkeuoIcon: "git-branch", FallbackSVG: "file-diff"},
 	{Tab: state.SidecarBlackboard, Title: "黑板", SkeuoIcon: "blackboard", FallbackSVG: "blackboard"},
 	{Tab: state.SidecarPreview, Title: "浏览器 / 预览", SkeuoIcon: "browser", FallbackSVG: "eye"},
+	{Tab: state.SidecarWebAI, Title: "AI 网页台", SkeuoIcon: "sparkle", FallbackSVG: "sparkles"},
 	{Tab: state.SidecarTerminal, Title: "终端", SkeuoIcon: "terminal", FallbackSVG: "terminal"},
 	{Tab: SidecarBastion, Title: "SSH 桥接", SkeuoIcon: "xshell-bridge", FallbackSVG: "terminal"},
 	{Tab: SidecarColab, Title: "Colab 算力台", SkeuoIcon: "compute", FallbackSVG: "lightning"},
@@ -266,6 +267,7 @@ func (p *Panel) SetOpsPage(o *ops.Page) {
 	p.mu.Lock()
 	p.opsPage = o
 	p.mu.Unlock()
+	p.localRev().Notify()
 }
 
 func (p *Panel) getOpsPage() *ops.Page {
@@ -352,6 +354,10 @@ func (p *Panel) CloseTab(tab state.SidecarTab) {
 	}
 	if isWebEmbeddedTab(tab) {
 		p.releasePreviewIfActive()
+		p.releaseOfficePreviewIfActive()
+	}
+	if tab == state.SidecarTerminal {
+		p.closePlatformTerminal()
 	}
 	if fp, ok := SidecarFilePath(tab); ok {
 		p.recordRecentClosedFile(fp)
@@ -377,6 +383,7 @@ func (p *Panel) recordRecentClosedFile(filePath string) {
 		}
 	}
 	p.recentClosedFiles = next
+	p.localRev().Notify()
 }
 
 // CloseOtherTabs closes every open Sidecar tab except keepTab.
@@ -479,6 +486,9 @@ func (p *Panel) cleanupClosedTabs(tabs []state.SidecarTab) {
 			p.releasePreviewIfActive()
 			p.releaseOfficePreviewIfActive()
 		}
+		if t == state.SidecarTerminal {
+			p.closePlatformTerminal()
+		}
 		if fp, ok := SidecarFilePath(t); ok {
 			p.recordRecentClosedFile(fp)
 			p.dropOpenFileDoc(fp)
@@ -559,6 +569,7 @@ func (p *Panel) setPendingLineJump(cleanPath string, line, endLine int) {
 	}
 	p.pendingLineJumps[cleanPath] = fileLineTarget{line: line, endLine: endLine, seq: seq}
 	p.mu.Unlock()
+	p.localRev().Notify()
 }
 
 func (p *Panel) pendingLineJumpFor(cleanPath string) (fileLineTarget, bool) {
@@ -587,6 +598,8 @@ func (p *Panel) OpenFile(filePath string) {
 		p.OpenTab(state.SidecarFiles)
 		return
 	}
+	snap := p.snapshot()
+	cleanPath = canonicalSidecarFilePath(snap.workspace, cleanPath)
 	if line > 0 {
 		p.setPendingLineJump(cleanPath, line, endLine)
 	} else if g, ok := consumeGlobalPendingLineJump(cleanPath); ok {
@@ -620,6 +633,7 @@ func (p *Panel) OpenFileAtLine(filePath string, line, endLine int) {
 		p.OpenTab(state.SidecarFiles)
 		return
 	}
+	cleanPath = canonicalSidecarFilePath(p.snapshot().workspace, cleanPath)
 	if line > 0 {
 		p.setPendingLineJump(cleanPath, line, endLine)
 	}
@@ -642,6 +656,7 @@ func (p *Panel) OpenDBXWithSQL(title, sqlText string) {
 		p.dbxInjectErr = ""
 	}
 	p.mu.Unlock()
+	p.localRev().Notify()
 	p.OpenTab(SidecarDBX)
 }
 
@@ -679,388 +694,370 @@ type welcomeMenuItem struct {
 
 // renderWelcomeMenu draws the centered 2-column Sidecar Welcome Launcher Menu
 // + Recommended Workspace card matching real Astrorder's SidecarWelcomeMenu.tsx.
-func (p *Panel) renderWelcomeMenu(c *ui.Context, pal theme.Palette, snap panelSnapshot) {
-	changedCount := len(snap.sidecar.GitStatus.Files)
-	if changedCount == 0 && snap.sidecar.GitStatus.ChangedFiles > 0 {
-		changedCount = snap.sidecar.GitStatus.ChangedFiles
-	}
-
-	var bastionApprovals, sentinelPendingOA int
-	if opsPg := p.getOpsPage(); opsPg != nil {
-		_, bastionApprovals, sentinelPendingOA = opsPg.PendingCounts()
-	}
-
-	items := make([]welcomeMenuItem, 0, 14)
-
-	// 1. AI 网页台
-	if p.store.IsPluginEnabled("web-ai-viewer") {
-		items = append(items, welcomeMenuItem{
-			ID:          "webai",
-			Label:       "AI 网页台",
-			Badge:       "Web AI",
-			SkeuoIcon:   "sparkle",
-			FallbackSVG: "sparkles",
-			OnClick: func() {
-				p.OpenPreview(plugins_host.ViewerSpec{
-					Kind:      plugins_host.KindBrowserMirror,
-					PluginID:  "web-ai-viewer",
-					Title:     "AI 网页台",
-					Subtitle:  "ChatGPT · Gemini · Grok · NotebookLM",
-					TargetURL: "https://chatgpt.com",
-				})
-			},
-		})
-	}
-
-	// 2. 黑板
-	if p.store.IsPluginEnabled("blackboard-viewer") {
-		items = append(items, welcomeMenuItem{
-			ID:          "blackboard",
-			Label:       "黑板",
-			Badge:       "Ctrl+Alt+B",
-			SkeuoIcon:   "blackboard",
-			FallbackSVG: "blackboard",
-			OnClick: func() {
-				p.OpenTab(state.SidecarBlackboard)
-			},
-		})
-	}
-
-	// 3. 知识记忆 (识海)
-	if p.store.IsPluginEnabled("memory-viewer") && p.store.IsPluginEnabled("workspace-noosphere") {
-		items = append(items, welcomeMenuItem{
-			ID:          "memory",
-			Label:       "知识记忆",
-			Badge:       "Ctrl+Alt+M",
-			SkeuoIcon:   "brain",
-			FallbackSVG: "brain",
-			OnClick: func() {
-				p.navigate(state.RouteNoosphere, state.NoosphereTabPulse)
-			},
-		})
-	}
-
-	// 4. 文件
-	if p.store.IsPluginEnabled("filetree-viewer") {
-		items = append(items, welcomeMenuItem{
-			ID:          "files",
-			Label:       "文件",
-			Badge:       "Ctrl+Shift+E",
-			SkeuoIcon:   "folder",
-			FallbackSVG: "folder",
-			OnClick: func() {
-				p.OpenTab(state.SidecarFiles)
-			},
-		})
-	}
-
-	// 5. Worktree 工作区 / 变更与 Diff
-	if p.store.IsPluginEnabled("git-diff-viewer") || p.store.IsPluginEnabled("git-worktrees-viewer") {
-		changesBadge := "并行分支"
-		changesAccent := false
-		if changedCount > 0 {
-			changesBadge = fmt.Sprintf("%d 变更", changedCount)
-			changesAccent = true
+func (p *Panel) renderWelcomeMenu(c *ui.Context) {
+	winSize := c.Size()
+	twoColMemo := ui.NewMemo(func() bool {
+		sc := p.trackedSidecar()
+		_, maxW := p.effectiveSplitLimits(winSize.Get().Width)
+		return clampedSidecarWidth(sc.Width, maxW) >= 440
+	})
+	changedCountMemo := ui.NewMemo(func() int {
+		gs := p.trackedSidecar().GitStatus
+		n := len(gs.Files)
+		if n == 0 && gs.ChangedFiles > 0 {
+			n = gs.ChangedFiles
 		}
-		items = append(items, welcomeMenuItem{
-			ID:          "changes",
-			Label:       "Worktree 工作区",
-			Badge:       changesBadge,
-			AccentBadge: changesAccent,
-			SkeuoIcon:   "git-branch",
-			FallbackSVG: "file-diff",
-			OnClick: func() {
-				p.OpenTab(state.SidecarChanges)
-			},
-		})
-	}
+		return n
+	})
 
-	// 6. SSH 桥接 (堡垒机)
-	if p.store.IsPluginEnabled("bastion-ssh") {
-		badge := "Bastion"
-		accent := false
-		if bastionApprovals > 0 {
-			badge = fmt.Sprintf("%d 待审", bastionApprovals)
-			accent = true
+	ui.Dynamic(func() {
+		twoCol := twoColMemo.Get()
+		changedCount := changedCountMemo.Get()
+		_ = p.store.ActiveSessionSig().Get()
+		_ = p.store.PluginsSig().Get()
+		dark := p.store.DarkSig().Get()
+		p.localRev().Track()
+
+		pal := theme.For(dark)
+		snap := p.snapshot()
+
+		var bastionApprovals, sentinelPendingOA int
+		if opsPg := p.getOpsPage(); opsPg != nil {
+			_, bastionApprovals, sentinelPendingOA = opsPg.PendingCounts()
 		}
-		items = append(items, welcomeMenuItem{
-			ID:          "bastion",
-			Label:       "SSH 桥接",
-			Badge:       badge,
-			AccentBadge: accent,
-			SkeuoIcon:   "xshell-bridge",
-			FallbackSVG: "terminal",
-			OnClick: func() {
-				p.OpenTab(SidecarBastion)
-			},
-		})
-	}
 
-	// 7. Colab 算力台
-	if p.store.IsPluginEnabled("colab-compute") {
-		items = append(items, welcomeMenuItem{
-			ID:          "colab",
-			Label:       "Colab 算力台",
-			Badge:       "GPU",
-			SkeuoIcon:   "compute",
-			FallbackSVG: "lightning",
-			OnClick: func() {
-				p.OpenTab(SidecarColab)
-			},
-		})
-	}
+		items := make([]welcomeMenuItem, 0, 14)
 
-	// 8. GitLab CI 流水线
-	if p.store.IsPluginEnabled("gitlab-ci-viewer") {
-		items = append(items, welcomeMenuItem{
-			ID:          "gitlab",
-			Label:       "GitLab CI 流水线",
-			Badge:       "CI / CD",
-			SkeuoIcon:   "git-branch",
-			FallbackSVG: "activity",
-			OnClick: func() {
-				p.OpenTab(SidecarGitLab)
-			},
-		})
-	}
-
-	// 9. 消息通道 (微信/钉钉/TG)
-	if p.store.IsPluginEnabled("im-bridge") {
-		items = append(items, welcomeMenuItem{
-			ID:          "im-bridge",
-			Label:       "消息通道 (微信/钉钉/TG)",
-			Badge:       "IM",
-			SkeuoIcon:   "channels",
-			FallbackSVG: "send",
-			OnClick: func() {
-				p.navigate(state.RouteCollab, state.CollabTabIMBridge)
-			},
-		})
-	}
-
-	// 10. 网页哨兵 (quick Sidecar view alongside full Left NavRail page)
-	if p.store.IsPluginEnabled("web-sentinel") {
-		badge := "OA 审批"
-		accent := false
-		if sentinelPendingOA > 0 {
-			badge = fmt.Sprintf("%d 待审", sentinelPendingOA)
-			accent = true
+		// 1. AI 网页台
+		if p.store.IsPluginEnabled("web-ai-viewer") {
+			items = append(items, welcomeMenuItem{
+				ID:          "webai",
+				Label:       "AI 网页台",
+				Badge:       "Web AI",
+				SkeuoIcon:   "sparkle",
+				FallbackSVG: "sparkles",
+				OnClick: func() {
+					p.OpenTab(state.SidecarWebAI)
+				},
+			})
 		}
-		items = append(items, welcomeMenuItem{
-			ID:          "sentinel",
-			Label:       "网页哨兵",
-			Badge:       badge,
-			AccentBadge: accent,
-			SkeuoIcon:   "web-sentinel",
-			FallbackSVG: "eye",
-			OnClick: func() {
-				p.OpenTab(SidecarSentinel)
-			},
-		})
-	}
 
-	// 11. 浏览器
-	if p.store.IsPluginEnabled("browser-mirror-viewer") {
-		items = append(items, welcomeMenuItem{
-			ID:          "browser",
-			Label:       "浏览器",
-			Badge:       "Ctrl+T",
-			SkeuoIcon:   "browser",
-			FallbackSVG: "eye",
-			OnClick: func() {
-				p.OpenTab(state.SidecarPreview)
-			},
-		})
-	}
+		// 2. 黑板
+		if p.store.IsPluginEnabled("blackboard-viewer") {
+			items = append(items, welcomeMenuItem{
+				ID:          "blackboard",
+				Label:       "黑板",
+				Badge:       "Ctrl+Alt+B",
+				SkeuoIcon:   "blackboard",
+				FallbackSVG: "blackboard",
+				OnClick: func() {
+					p.OpenTab(state.SidecarBlackboard)
+				},
+			})
+		}
 
-	// 12. 终端
-	if p.store.IsPluginEnabled("xterm-viewer") {
-		items = append(items, welcomeMenuItem{
-			ID:          "terminal",
-			Label:       "终端",
-			Badge:       "Ctrl+`",
-			SkeuoIcon:   "terminal",
-			FallbackSVG: "terminal",
-			OnClick: func() {
-				p.OpenTab(state.SidecarTerminal)
-			},
-		})
-	}
+		// 3. 知识记忆 (识海)
+		if p.store.IsPluginEnabled("memory-viewer") && p.store.IsPluginEnabled("workspace-noosphere") {
+			items = append(items, welcomeMenuItem{
+				ID:          "memory",
+				Label:       "知识记忆",
+				Badge:       "Ctrl+Alt+M",
+				SkeuoIcon:   "brain",
+				FallbackSVG: "brain",
+				OnClick: func() {
+					p.navigate(state.RouteNoosphere, state.NoosphereTabPulse)
+				},
+			})
+		}
 
-	// 13. 数据库 (DBX 工作台)
-	if p.store.IsPluginEnabled("dbx-viewer") {
-		items = append(items, welcomeMenuItem{
-			ID:          "dbx",
-			Label:       "数据库",
-			Badge:       "工作台",
-			SkeuoIcon:   "database",
-			FallbackSVG: "layers",
-			OnClick: func() {
-				p.OpenTab(SidecarDBX)
-			},
-		})
-	}
+		// 4. 文件
+		if p.store.IsPluginEnabled("filetree-viewer") {
+			items = append(items, welcomeMenuItem{
+				ID:          "files",
+				Label:       "文件",
+				Badge:       "Ctrl+Shift+E",
+				SkeuoIcon:   "folder",
+				FallbackSVG: "folder",
+				OnClick: func() {
+					p.OpenTab(state.SidecarFiles)
+				},
+			})
+		}
 
-	twoCol := snap.width >= 440
+		// 5. Worktree 工作区 / 变更与 Diff
+		if p.store.IsPluginEnabled("git-diff-viewer") || p.store.IsPluginEnabled("git-worktrees-viewer") {
+			changesBadge := "并行分支"
+			changesAccent := false
+			if changedCount > 0 {
+				changesBadge = fmt.Sprintf("%d 变更", changedCount)
+				changesAccent = true
+			}
+			items = append(items, welcomeMenuItem{
+				ID:          "changes",
+				Label:       "Worktree 工作区",
+				Badge:       changesBadge,
+				AccentBadge: changesAccent,
+				SkeuoIcon:   "git-branch",
+				FallbackSVG: "file-diff",
+				OnClick: func() {
+					p.OpenTab(state.SidecarChanges)
+				},
+			})
+		}
 
-	ui.Scroll(c).
-		Key("sidecar-welcome-scroll").
-		Grow(1).
-		FillWidth().
-		Background(pal.CanvasBg).
-		Children(func() {
-			ui.Column(c).
-				Key("sidecar-welcome-center").
-				FillWidth().
-				MinHeight(560).
-				AlignItems(ui.Center).
-				Justify(ui.Center).
-				Padding(28, 22).
-				Children(func() {
-					ui.Column(c).
-						Key("sidecar-welcome-wrap").
-						FillWidth().
-						MaxWidth(540).
-						Gap(18).
-						Children(func() {
-							// Main rounded launcher card matching SidecarWelcomeMenu.tsx
-							card := ui.Column(c).
-								Key("sidecar-welcome-card").
-								FillWidth().
-								Padding(10, 10).
-								Gap(4).
-								Radius(12).
-								Background(pal.CardBg).
-								Border(1, pal.Border)
-							if !pal.Dark {
-								card.Shadow(0, 4, 18, -4, ui.RGBA(24, 23, 19, 0.07))
-							} else {
-								card.Shadow(0, 4, 18, -4, ui.RGBA(0, 0, 0, 0.35))
-							}
-							card.Children(func() {
-								if twoCol {
-									for i := 0; i < len(items); i += 2 {
-										left := items[i]
-										var right *welcomeMenuItem
-										if i+1 < len(items) {
-											r := items[i+1]
-											right = &r
-										}
-										ui.Row(c.Key(fmt.Sprintf("welcome-row-%d", i))).
-											FillWidth().
-											Gap(6).
-											AlignItems(ui.Center).
-											Children(func() {
-												p.renderWelcomeItem(c, pal, left, true)
-												if right != nil {
-													p.renderWelcomeItem(c, pal, *right, true)
-												} else {
-													ui.Box(c).Grow(1).MinWidth(0)
-												}
-											})
-									}
-								} else {
-									for _, item := range items {
-										p.renderWelcomeItem(c, pal, item, false)
-									}
-								}
-							})
+		// 6. SSH 桥接 (堡垒机)
+		if p.store.IsPluginEnabled("bastion-ssh") {
+			badge := "Bastion"
+			accent := false
+			if bastionApprovals > 0 {
+				badge = fmt.Sprintf("%d 待审", bastionApprovals)
+				accent = true
+			}
+			items = append(items, welcomeMenuItem{
+				ID:          "bastion",
+				Label:       "SSH 桥接",
+				Badge:       badge,
+				AccentBadge: accent,
+				SkeuoIcon:   "xshell-bridge",
+				FallbackSVG: "terminal",
+				OnClick: func() {
+					p.OpenTab(SidecarBastion)
+				},
+			})
+		}
 
-							// Recommended Workspace section below card
-							if strings.TrimSpace(snap.workspace) != "" {
-								ui.Column(c).
-									Key("sidecar-welcome-workspace").
-									FillWidth().
-									Gap(8).
+		// 7. Colab 算力台
+		if p.store.IsPluginEnabled("colab-compute") {
+			items = append(items, welcomeMenuItem{
+				ID:          "colab",
+				Label:       "Colab 算力台",
+				Badge:       "GPU",
+				SkeuoIcon:   "compute",
+				FallbackSVG: "lightning",
+				OnClick: func() {
+					p.OpenTab(SidecarColab)
+				},
+			})
+		}
+
+		// 8. GitLab CI 流水线
+		if p.store.IsPluginEnabled("gitlab-ci-viewer") {
+			items = append(items, welcomeMenuItem{
+				ID:          "gitlab",
+				Label:       "GitLab CI 流水线",
+				Badge:       "CI / CD",
+				SkeuoIcon:   "git-branch",
+				FallbackSVG: "activity",
+				OnClick: func() {
+					p.OpenTab(SidecarGitLab)
+				},
+			})
+		}
+
+		// 9. 消息通道 (微信/钉钉/TG)
+		if p.store.IsPluginEnabled("im-bridge") {
+			items = append(items, welcomeMenuItem{
+				ID:          "im-bridge",
+				Label:       "消息通道 (微信/钉钉/TG)",
+				Badge:       "IM",
+				SkeuoIcon:   "channels",
+				FallbackSVG: "send",
+				OnClick: func() {
+					p.navigate(state.RouteCollab, state.CollabTabIMBridge)
+				},
+			})
+		}
+
+		// 10. 网页哨兵 (quick Sidecar view alongside full Left NavRail page)
+		if p.store.IsPluginEnabled("web-sentinel") {
+			badge := "OA 审批"
+			accent := false
+			if sentinelPendingOA > 0 {
+				badge = fmt.Sprintf("%d 待审", sentinelPendingOA)
+				accent = true
+			}
+			items = append(items, welcomeMenuItem{
+				ID:          "sentinel",
+				Label:       "网页哨兵",
+				Badge:       badge,
+				AccentBadge: accent,
+				SkeuoIcon:   "web-sentinel",
+				FallbackSVG: "eye",
+				OnClick: func() {
+					p.OpenTab(SidecarSentinel)
+				},
+			})
+		}
+
+		// 11. 浏览器
+		if p.store.IsPluginEnabled("browser-mirror-viewer") {
+			items = append(items, welcomeMenuItem{
+				ID:          "browser",
+				Label:       "浏览器",
+				Badge:       "Ctrl+T",
+				SkeuoIcon:   "browser",
+				FallbackSVG: "eye",
+				OnClick: func() {
+					p.clearPreviewSpec()
+					p.OpenTab(state.SidecarPreview)
+				},
+			})
+		}
+
+		// 12. 终端
+		if p.store.IsPluginEnabled("xterm-viewer") {
+			items = append(items, welcomeMenuItem{
+				ID:          "terminal",
+				Label:       "终端",
+				Badge:       "Ctrl+`",
+				SkeuoIcon:   "terminal",
+				FallbackSVG: "terminal",
+				OnClick: func() {
+					p.OpenTab(state.SidecarTerminal)
+				},
+			})
+		}
+
+		// 13. 数据库 (DBX 工作台)
+		if p.store.IsPluginEnabled("dbx-viewer") {
+			items = append(items, welcomeMenuItem{
+				ID:          "dbx",
+				Label:       "数据库",
+				Badge:       "工作台",
+				SkeuoIcon:   "database",
+				FallbackSVG: "layers",
+				OnClick: func() {
+					p.OpenTab(SidecarDBX)
+				},
+			})
+		}
+
+		cardShadowCol := style.RGBA(24, 23, 19, 0.07)
+		if pal.Dark {
+			cardShadowCol = style.RGBA(0, 0, 0, 0.35)
+		}
+
+		ui.ScrollView().
+			Key("sidecar-welcome-scroll").
+			Style(style.Grow(1), style.Width(style.Fill), style.Background(pal.CanvasBg)).
+			Children(func() {
+				ui.Column().
+					Key("sidecar-welcome-center").
+					Style(style.Width(style.Fill), style.MinHeight(560), style.Align(style.Center), style.Justify(style.Center), style.Padding(28, 22)).
+					Children(func() {
+						ui.Column().
+							Key("sidecar-welcome-wrap").
+							Style(style.Width(style.Fill), style.MaxWidth(540), style.Gap(18)).
+							Children(func() {
+								// Main rounded launcher card matching SidecarWelcomeMenu.tsx
+								ui.Column().
+									Key("sidecar-welcome-card").
+									Style(
+										style.Width(style.Fill), style.Padding(10, 10), style.Gap(4), style.Radius(12),
+										style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border),
+										style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 18, Spread: -4, Color: cardShadowCol}),
+									).
 									Children(func() {
-										ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(0, 2).Children(func() {
-											if bmp := theme.UIIconBitmap("sparkle"); bmp != nil {
-												ui.Image(c, bmp).Size(14, 14).Fit(ui.Contain).Shrink(0)
-											} else if svg := theme.Icon("sparkles"); svg != nil {
-												ui.Icon(c, svg).FontSize(13).TextColor(pal.Orange)
+										if twoCol {
+											for i := 0; i < len(items); i += 2 {
+												left := items[i]
+												var right *welcomeMenuItem
+												if i+1 < len(items) {
+													r := items[i+1]
+													right = &r
+												}
+												ui.Row().Key(fmt.Sprintf("welcome-row-%d", i)).
+													Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).
+													Children(func() {
+														p.renderWelcomeItem(pal, left, true)
+														if right != nil {
+															p.renderWelcomeItem(pal, *right, true)
+														} else {
+															ui.Box().Style(style.Grow(1), style.MinWidth(0))
+														}
+													})
 											}
-											ui.Text(c, "推荐工作区").
-												FontSize(12).
-												FontWeight(600).
-												TextColor(pal.Muted).
-												SingleLine()
-										})
-
-										wsLabel := snap.workspace
-										if strings.TrimSpace(snap.projectName) != "" {
-											wsLabel = snap.projectName + " · " + snap.workspace
-										}
-										wsBtn := ui.Row(c).
-											Key("sidecar-welcome-workspace-btn").
-											FillWidth().
-											Height(38).
-											Padding(0, 14).
-											AlignItems(ui.Center).
-											Radius(10).
-											Background(pal.CardBg).
-											Border(1, pal.Border).
-											Cursor(ui.CursorPointer).
-											Role(ui.RoleButton).
-											Label("推荐工作区·打开文件").
-											Tooltip(snap.workspace)
-										if wsBtn.Hovered() {
-											wsBtn.Background(pal.CardHover).Border(1, pal.BorderStrong)
-										}
-										wsBtn.Children(func() {
-											ui.Text(c, wsLabel).
-												FontSize(12).
-												FontWeight(550).
-												TextColor(pal.Ink).
-												SingleLine().
-												Ellipsis("…").
-												Grow(1).
-												MinWidth(0)
-										})
-										if wsBtn.Clicked() {
-											p.OpenTab(state.SidecarFiles)
+										} else {
+											for _, item := range items {
+												p.renderWelcomeItem(pal, item, false)
+											}
 										}
 									})
-							}
-						})
-				})
-		})
+
+								// Recommended Workspace section below card
+								if strings.TrimSpace(snap.workspace) != "" {
+									ui.Column().
+										Key("sidecar-welcome-workspace").
+										Style(style.Width(style.Fill), style.Gap(8)).
+										Children(func() {
+											ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Padding(0, 2)).Children(func() {
+												if bmp := theme.UIIconBitmap("sparkle"); bmp != nil {
+													ui.Image(bmp).Fit(ui.Contain).Style(style.Width(14), style.Height(14), style.NoShrink(true))
+												} else if svg := theme.Icon("sparkles"); svg != nil {
+													ui.Icon(svg).Style(style.FontSize(13), style.TextColor(pal.Orange))
+												}
+												ui.Text("推荐工作区").
+													Style(style.FontSize(12), style.FontWeight(600), style.TextColor(pal.Muted), style.SingleLine(true))
+											})
+
+											wsLabel := snap.workspace
+											if strings.TrimSpace(snap.projectName) != "" {
+												wsLabel = snap.projectName + " · " + snap.workspace
+											}
+											wsBtn := ui.Row().
+												Key("sidecar-welcome-workspace-btn").
+												Style(
+													style.Width(style.Fill), style.Height(38), style.Padding(0, 14),
+													style.Align(style.Center), style.Radius(10),
+													style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border),
+													style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)),
+													style.Cursor(style.CursorPointer),
+												).
+												Role(ui.RoleButton).
+												Label("推荐工作区·打开文件").
+												Tooltip(snap.workspace)
+											wsBtn.Children(func() {
+												ui.Text(wsLabel).
+													Style(style.FontSize(12), style.FontWeight(550), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+											})
+											wsBtn.OnClick(func() {
+												p.OpenTab(state.SidecarFiles)
+											})
+										})
+								}
+							})
+					})
+			})
+	})
 }
 
-func (p *Panel) renderWelcomeItem(c *ui.Context, pal theme.Palette, item welcomeMenuItem, halfWidth bool) {
-	btn := ui.Row(c).
-		Key("sidecar-welcome-"+item.ID).
-		Height(40).
-		Padding(0, 10).
-		Gap(8).
-		AlignItems(ui.Center).
-		Radius(8).
-		Cursor(ui.CursorPointer).
+func (p *Panel) renderWelcomeItem(pal theme.Palette, item welcomeMenuItem, halfWidth bool) {
+	attrs := []style.Attr{
+		style.Height(40), style.Padding(0, 10), style.Gap(8),
+		style.Align(style.Center), style.Radius(8),
+		style.Hover(style.Background(pal.CardHover)),
+		style.Cursor(style.CursorPointer),
+	}
+	if halfWidth {
+		attrs = append(attrs, style.Grow(1), style.MinWidth(0))
+	} else {
+		attrs = append(attrs, style.Width(style.Fill))
+	}
+	btn := ui.Row().
+		Key("sidecar-welcome-" + item.ID).
+		Style(attrs...).
 		Role(ui.RoleButton).
 		Label(item.Label)
-	if halfWidth {
-		btn.Grow(1).MinWidth(0)
-	} else {
-		btn.FillWidth()
-	}
-	if btn.Hovered() {
-		btn.Background(pal.CardHover)
-	}
 
 	btn.Children(func() {
 		if bmp := theme.UIIconBitmap(item.SkeuoIcon); bmp != nil {
-			ui.Image(c, bmp).Size(19, 19).Fit(ui.Contain).Shrink(0)
+			ui.Image(bmp).Fit(ui.Contain).Style(style.Width(19), style.Height(19), style.NoShrink(true))
 		} else if svg := theme.Icon(item.FallbackSVG); svg != nil {
-			ui.Icon(c, svg).FontSize(15).TextColor(pal.Orange)
+			ui.Icon(svg).Style(style.FontSize(15), style.TextColor(pal.Orange))
 		}
 
-		ui.Text(c, item.Label).
-			FontSize(12.5).
-			FontWeight(550).
-			TextColor(pal.Ink).
-			SingleLine().
-			Ellipsis("…").
-			Grow(1).
-			MinWidth(0)
+		ui.Text(item.Label).
+			Style(style.FontSize(12.5), style.FontWeight(550), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 
 		if item.Badge != "" {
 			bg := pal.WellBg
@@ -1071,55 +1068,50 @@ func (p *Panel) renderWelcomeItem(c *ui.Context, pal theme.Palette, item welcome
 				border = pal.Orange.Alpha(0.35)
 				ink = pal.Orange
 			}
-			ui.Box(c).
-				Padding(2, 7).
-				Radius(6).
-				Background(bg).
-				Border(1, border).
-				Shrink(0).
+			ui.Box().
+				Style(style.Padding(2, 7), style.Radius(6), style.Background(bg), style.BorderWidth(1), style.BorderColor(border), style.NoShrink(true)).
 				Children(func() {
-					ui.Text(c, item.Badge).
-						Font("monospace").
-						FontSize(10).
-						FontWeight(580).
-						TextColor(ink).
-						SingleLine()
+					ui.Text(item.Badge).
+						Style(style.Font("monospace"), style.FontSize(10), style.FontWeight(580), style.TextColor(ink), style.SingleLine(true))
 				})
 		}
 	})
 
-	if btn.Clicked() && item.OnClick != nil {
-		item.OnClick()
-	}
+	btn.OnClick(func() {
+		if item.OnClick != nil {
+			item.OnClick()
+		}
+	})
 }
 
-func (p *Panel) renderDevPluginTab(c *ui.Context, pal theme.Palette, snap panelSnapshot) {
-	opsPg := p.getOpsPage()
-	if opsPg == nil {
-		ui.Column(c).
-			Key("sidecar-dev-plugin-unmounted").
-			Grow(1).
-			FillWidth().
-			Center().
-			Padding(24, 16).
-			Gap(8).
-			Children(func() {
-				if svg := theme.Icon("layers"); svg != nil {
-					ui.Icon(c, svg).FontSize(22).TextColor(pal.Subtle)
-				}
-				ui.Text(c, "开发者插件面板尚未初始化").FontSize(13).FontWeight(600).TextColor(pal.Ink)
-				ui.Text(c, "请确认工作台已绑定 Ops 开发者插件实例。").FontSize(12).TextColor(pal.Muted)
+func (p *Panel) renderDevPluginTab(tab state.SidecarTab) {
+	opsMemo := ui.NewMemo(func() *ops.Page {
+		p.localRev().Track()
+		return p.getOpsPage()
+	})
+	ui.DynamicOn(opsMemo.Get, func(opsPg *ops.Page) {
+		if opsPg == nil {
+			ui.Dynamic(func() {
+				pal := theme.For(p.store.DarkSig().Get())
+				ui.Column().
+					Key("sidecar-dev-plugin-unmounted").
+					Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(24, 16), style.Gap(8)).
+					Children(func() {
+						if svg := theme.Icon("layers"); svg != nil {
+							ui.Icon(svg).Style(style.FontSize(22), style.TextColor(pal.Subtle))
+						}
+						ui.Text("开发者插件面板尚未初始化").Style(style.FontSize(13), style.FontWeight(600), style.TextColor(pal.Ink))
+						ui.Text("请确认工作台已绑定 Ops 开发者插件实例。").Style(style.FontSize(12), style.TextColor(pal.Muted))
+					})
 			})
-		return
-	}
+			return
+		}
 
-	ui.Column(c).
-		Key("sidecar-dev-plugin-host-"+string(snap.tab)).
-		Grow(1).
-		FillWidth().
-		MinHeight(0).
-		MinWidth(0).
-		Children(func() {
-			opsPg.ViewSidecarPanel(c, string(snap.tab))
-		})
+		ui.Column().
+			Key("sidecar-dev-plugin-host-"+string(tab)).
+			Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.MinWidth(0)).
+			Children(func() {
+				opsPg.ViewSidecarPanel(string(tab))
+			})
+	})
 }

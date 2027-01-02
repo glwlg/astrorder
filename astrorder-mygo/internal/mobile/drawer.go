@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -144,6 +145,26 @@ type drawerRow struct {
 	Expanded     bool
 	HiddenCount  int
 	ShowCollapse bool
+	Dark         bool
+	OledDark     bool
+}
+
+func drawerWidthForViewport(vw float32) float32 {
+	if vw <= 0 {
+		vw = 390
+	}
+	w := min(vw*0.82, 320)
+	if w < 240 {
+		w = 240
+	}
+	return w
+}
+
+func (m *MobileApp) drawerSearchText() string {
+	if m.drawerSearchSig != nil {
+		return m.drawerSearchSig.Peek()
+	}
+	return ""
 }
 
 type drawerSnapshot struct {
@@ -164,338 +185,494 @@ type drawerSnapshot struct {
 
 // renderSessionDrawer renders the slide-in left Session Drawer over an interactive scrim backdrop.
 // Supports both open state (draggable left to close) and live peek preview while edge-swiping right.
-func (m *MobileApp) renderSessionDrawer(c *ui.Context, p theme.Palette, snap *mobileSnap) {
-	drawerW := m.drawerWidthFor(snap)
-	peeking := !m.drawerOpen && m.edgeDragOffset.X > 4
-	if !m.drawerOpen && !peeking {
-		return
-	}
-
-	now := c.Now()
-	if now.IsZero() {
-		now = time.Now()
-	}
-
-	topPad := max(snap.SafeTop, 12)
-	botPad := max(snap.SafeBottom, 12)
-	leftPad := max(snap.SafeLeft, 0)
-
-	dsnap, rows := m.getCachedDrawerData(now)
-
-	m.mu.RLock()
-	activeURL := m.cfg.ActiveURL
-	routeKind := m.routeKind
-	m.mu.RUnlock()
-
-	shadow := ui.RGBA(15, 17, 21, 0.22)
-	if p.Dark {
-		shadow = ui.RGBA(0, 0, 0, 0.50)
-	}
-
-	ui.Overlay(c, func() {
-		if peeking {
-			frac := min(1, max(0, m.edgeDragOffset.X/drawerW))
-			ui.Box(c.Key("mobile-drawer-peek-scrim")).
-				Absolute().
-				Top(0).Left(0).Right(0).Bottom(0).
-				Background(ui.RGBA(0, 0, 0, 0.42*frac)).
-				PassThrough()
-
-			ui.Column(c.Key("mobile-drawer-peek-panel")).
-				Absolute().
-				Top(0).Left(m.edgeDragOffset.X - drawerW).Bottom(0).
-				Width(drawerW).
-				Background(p.SidebarBg).
-				BorderWidth(0, 1, 0, 0).
-				BorderColor(p.BorderStrong).
-				Shadow(4, 0, 12, -2, shadow).
-				PassThrough().
-				Children(func() {
-					m.renderDrawerPanelBody(c, p, snap, dsnap, rows, now, topPad, botPad, leftPad, activeURL, routeKind)
-				})
-			return
+func (m *MobileApp) renderSessionDrawer() {
+	showDrawer := ui.NewMemo(func() bool {
+		m.drawerRev.Track()
+		m.uiRev.Track()
+		m.sheetRev.Track()
+		if m.store != nil {
+			_ = m.store.ActiveSessionSig().Get()
 		}
-
-		// Full-screen interactive scrim backdrop; tapping outside panel dismisses drawer.
-		scrim := ui.Box(c.Key("mobile-drawer-scrim")).
-			Absolute().
-			Top(0).Left(0).Right(0).Bottom(0).
-			Background(p.OverlayBackdrop)
-		if scrim.Clicked() || scrim.OverlayShortcut(0, ui.KeyEscape) {
-			m.triggerHaptic()
-			m.CloseDrawer()
-			return
+		edgeX := float32(0)
+		if m.edgeDragOffsetSig != nil {
+			edgeX = m.edgeDragOffsetSig.Get().X
 		}
+		return m.drawerOpen || edgeX > 2
+	})
 
-		// Left Braun ET66 slide-in drawer chassis (swipe left to close smoothly!)
-		bounds := ui.Rect{X: -drawerW, W: drawerW}
-		panel := ui.Column(c.Key("mobile-drawer-panel")).
-			Absolute().
-			Top(0).Left(0).Bottom(0).
-			Width(drawerW).
-			Background(p.SidebarBg).
-			BorderWidth(0, 1, 0, 0).
-			BorderColor(p.BorderStrong).
-			Shadow(4, 0, 12, -2, shadow).
-			Label("会话抽屉")
-		panel.Draggable(&m.drawerPanelOffset, ui.DraggableOptions{
-			Axis:   ui.Horizontal,
-			Bounds: &bounds,
-			Rigid:  true,
-			Snap:   ui.Nearest(ui.Point{}, ui.Point{X: -drawerW}),
+	isOpen := ui.NewMemo(func() bool {
+		m.drawerRev.Track()
+		m.uiRev.Track()
+		m.sheetRev.Track()
+		if m.store != nil {
+			_ = m.store.ActiveSessionSig().Get()
+		}
+		return m.drawerOpen
+	})
+
+	ui.Show(showDrawer, func() {
+		ui.Overlay(func() {
+			ui.Show(isOpen, m.renderOpenDrawerOverlay, m.renderPeekDrawerOverlay)
 		})
-		panel.Children(func() {
-			m.renderDrawerPanelBody(c, p, snap, dsnap, rows, now, topPad, botPad, leftPad, activeURL, routeKind)
-		})
-
-		// Only read DragOffset() when actually dragging or mid-settle so stationary
-		// vertical scrolling inside the drawer never triggers forced DragOffset rebuilds.
-		if panel.Dragging() || m.drawerPanelOffset.X != 0 {
-			shownX := panel.DragOffset().X
-			frac := max(0, min(1, 1+shownX/drawerW))
-			scrim.Background(ui.RGBA(0, 0, 0, 0.42*frac))
-			if !panel.Dragging() && m.drawerPanelOffset.X <= -drawerW+1 {
-				m.triggerHaptic()
-				m.CloseDrawer()
-			}
-		}
 	})
 }
 
-func (m *MobileApp) renderDrawerPanelBody(
-	c *ui.Context,
-	p theme.Palette,
-	snap *mobileSnap,
-	dsnap *drawerSnapshot,
-	rows []drawerRow,
-	now time.Time,
-	topPad, botPad, leftPad float32,
-	activeURL, routeKind string,
-) {
-				// 1. Drawer top brand bar + New Session + Close
-				ui.Row(c.Key("mobile-drawer-header")).
-					FillWidth().
-					Padding(topPad, 10, 10, leftPad+14).
-					Gap(8).
-					AlignItems(ui.Center).
-					Justify(ui.SpaceBetween).
-					Shrink(0).
-					Children(func() {
-						ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-							if bmp := theme.BrandLogo(p.Dark); bmp != nil {
-								ui.Image(c, bmp).Size(24, 24).Fit(ui.Contain).Radius(6).Shrink(0)
-							}
-							ui.Text(c, "星序会话").
-								FontSize(16).
-								FontWeight(700).
-								TextColor(p.Ink).
-								SingleLine()
-						})
+func (m *MobileApp) renderPeekDrawerOverlay() {
+	c := ui.Current()
+	sizeReader := c.Size()
 
-						// "+ 新建会话" quick pill
-						newBtn := ui.ButtonBase(c.Key("mobile-drawer-new-session")).
-							Height(34).
-							Padding(0, 10).
-							Gap(5).
-							Radius(9).
-							Background(p.CardBg).
-							Border(1, p.BorderStrong).
-							AlignItems(ui.Center).
-							Justify(ui.Center).
-							Cursor(ui.CursorPointer).
-							Label("新建会话").
-							Shrink(0)
-						if newBtn.Pressed() || newBtn.Hovered() {
-							newBtn.Background(p.CardHover)
-						}
-						newBtn.Children(func() {
-							if ic := theme.Icon("plus"); ic != nil {
-								ui.Icon(c, ic).FontSize(13.5).TextColor(p.Orange)
-							}
-							ui.Text(c, "新建").FontSize(12.5).FontWeight(600).TextColor(p.Ink).SingleLine()
-						})
-						if newBtn.Clicked() {
-							m.triggerHaptic()
-							m.openNewSessionSheet(nil)
-						}
+	ui.Box().Key("mobile-drawer-peek-scrim").
+		Style(
+			style.Position(style.Absolute),
+			style.Top(0),
+			style.Left(0),
+			style.Right(0),
+			style.Bottom(0),
+			style.Dynamic(func() style.Attr {
+				dw := drawerWidthForViewport(sizeReader.Get().Width)
+				edgeX := float32(0)
+				if m.edgeDragOffsetSig != nil {
+					edgeX = m.edgeDragOffsetSig.Get().X
+				}
+				frac := min(float32(1), max(float32(0), edgeX/dw))
+				return style.Background(style.RGBA(0, 0, 0, 0.42*frac))
+			}),
+		).
+		PassThrough(true)
 
-						closeBtn := ui.ButtonBase(c.Key("mobile-drawer-close")).
-							Size(34, 34).
-							Radius(9).
-							AlignItems(ui.Center).
-							Justify(ui.Center).
-							Cursor(ui.CursorPointer).
-							Label("关闭会话抽屉").
-							Shrink(0)
-						if closeBtn.Pressed() || closeBtn.Hovered() {
-							closeBtn.Background(p.CardHover)
-						}
-						closeBtn.Children(func() {
-							if ic := theme.Icon("x"); ic != nil {
-								ui.Icon(c, ic).FontSize(16).TextColor(p.Muted)
-							}
-						})
-						if closeBtn.Clicked() {
-							m.triggerHaptic()
-							m.CloseDrawer()
-						}
-					})
+	ui.Column().Key("mobile-drawer-peek-panel").
+		Style(
+			style.Position(style.Absolute),
+			style.Top(0),
+			style.Bottom(0),
+			style.BorderWidth(0, 1, 0, 0),
+			style.Dynamic(func() style.Attr {
+				p := m.currentPalette()
+				dw := drawerWidthForViewport(sizeReader.Get().Width)
+				edgeX := float32(0)
+				if m.edgeDragOffsetSig != nil {
+					edgeX = m.edgeDragOffsetSig.Get().X
+				}
+				shadow := style.RGBA(15, 17, 21, 0.22)
+				if p.Dark {
+					shadow = style.RGBA(0, 0, 0, 0.50)
+				}
+				return style.Of(
+					style.Left(edgeX-dw),
+					style.Width(dw),
+					style.Background(p.SidebarBg),
+					style.BorderColor(p.BorderStrong),
+					style.Shadow(style.BoxShadow{X: 4, Y: 0, Blur: 12, Spread: -2, Color: shadow}),
+				)
+			}),
+		).
+		PassThrough(true).
+		Children(func() {
+			m.renderDrawerPanelBody()
+		})
+}
 
-				// 2. Search input well
-				ui.Box(c.Key("mobile-drawer-search-wrap")).
-					FillWidth().
-					Padding(0, 12, 10, leftPad+12).
-					BorderWidth(0, 0, 1, 0).
-					BorderColor(p.Border).
-					Shrink(0).
-					Children(func() {
-						well := ui.Row(c).
-							FillWidth().
-							Height(38).
-							Padding(0, 10).
-							Gap(7).
-							Radius(10).
-							Background(p.CardBg).
-							Border(1, p.Border).
-							AlignItems(ui.Center).
-							Role(ui.RoleSearch)
-						if !p.Dark {
-							well.InsetShadow(0, 1, 2, 0, ui.RGBA(24, 23, 19, 0.05))
-						}
-						well.Children(func() {
-							if ic := theme.Icon("search"); ic != nil {
-								ui.Icon(c, ic).FontSize(15).TextColor(p.Subtle).Shrink(0)
-							}
-							ui.TextInputBase(c.Key("mobile-drawer-search-input"), &m.drawerSearch).
-								Grow(1).
-								MinWidth(0).
-								Placeholder("搜索会话或项目…").
-								Label("搜索会话").
-								Search().
-								FontSize(13.5).
-								TextColor(p.Ink).
-								PlaceholderColor(p.Subtle)
-							if m.drawerSearch != "" {
-								clr := ui.ButtonBase(c.Key("mobile-drawer-search-clear")).
-									Size(24, 24).
-									Radius(12).
-									AlignItems(ui.Center).
-									Justify(ui.Center).
-									Cursor(ui.CursorPointer).
-									Label("清空搜索").
-									Shrink(0)
-								if clr.Pressed() || clr.Hovered() {
-									clr.Background(p.WellBg)
-								}
-								clr.Children(func() {
-									if ic := theme.Icon("x"); ic != nil {
-										ui.Icon(c, ic).FontSize(12).TextColor(p.Muted)
-									}
-								})
-								if clr.Clicked() {
-									m.drawerSearch = ""
-								}
-							}
-						})
-					})
+func (m *MobileApp) renderOpenDrawerOverlay() {
+	c := ui.Current()
+	sizeReader := c.Size()
+	drawerW := drawerWidthForViewport(sizeReader.Peek().Width)
+	panelShownSig := ui.NewSignal(ui.Point{}).OwnedWrite()
 
-				// 3. Scrollable Pinned + Project Groups + Bots list
-				m.drawerListState.Key = func(i int) any { return rows[i].Key }
-				ui.List(c.Key("mobile-drawer-list"), &m.drawerListState, len(rows), func(i int) {
-					row := rows[i]
-					switch row.Kind {
-					case dRowPinnedHeader:
-						m.renderDrawerSectionHeader(c, p, "pin", row.Label, row.Count)
-					case dRowPinnedSession:
-						m.renderDrawerSessionRow(c, p, row, now, false, true)
-					case dRowPinnedDisclosure:
-						m.renderDrawerPinnedDisclosure(c, p, row)
-					case dRowProjectHeader:
-						m.renderDrawerProjectHeader(c, p, row.Project, row.Expanded)
-					case dRowProjectSession:
-						m.renderDrawerSessionRow(c, p, row, now, true, false)
-					case dRowProjectDisclosure:
-						m.renderDrawerProjectDisclosure(c, p, row)
-					case dRowBotsHeader:
-						m.renderDrawerBotsHeader(c, p, row.Label, row.Expanded)
-					case dRowBotSession:
-						m.renderDrawerSessionRow(c, p, row, now, true, false)
-					case dRowEmpty:
-						ui.Column(c).
-							FillWidth().
-							Padding(28, 12).
-							AlignItems(ui.Center).
-							Gap(8).
-							Children(func() {
-								if ic := theme.Icon("chat"); ic != nil {
-									ui.Icon(c, ic).FontSize(20).TextColor(p.Subtle)
-								}
-								ui.Text(c, row.Label).FontSize(13).TextColor(p.Muted)
-							})
+	closeDrawer := func() {
+		m.triggerHaptic()
+		m.CloseDrawer()
+	}
+
+	// Full-screen interactive scrim backdrop; tapping outside panel or pressing Escape dismisses drawer.
+	scrim := ui.Box().Key("mobile-drawer-scrim").
+		Style(
+			style.Position(style.Absolute),
+			style.Top(0),
+			style.Left(0),
+			style.Right(0),
+			style.Bottom(0),
+			style.Dynamic(func() style.Attr {
+				p := m.currentPalette()
+				shownX := panelShownSig.Get().X
+				offX := float32(0)
+				if m.drawerPanelOffsetSig != nil {
+					offX = m.drawerPanelOffsetSig.Get().X
+				}
+				x := shownX
+				if x == 0 && offX != 0 {
+					x = offX
+				}
+				if x != 0 {
+					dw := drawerWidthForViewport(sizeReader.Get().Width)
+					frac := max(float32(0), min(float32(1), 1+x/dw))
+					return style.Background(style.RGBA(0, 0, 0, 0.42*frac))
+				}
+				return style.Background(p.OverlayBackdrop)
+			}),
+		)
+	scrim.OnClick(closeDrawer).OverlayShortcut(0, ui.KeyEscape, closeDrawer)
+
+	// Left Braun ET66 slide-in drawer chassis (swipe left to close smoothly!)
+	bounds := ui.Rect{X: -drawerW, W: drawerW}
+	panel := ui.Column().Key("mobile-drawer-panel").
+		Style(
+			style.Position(style.Absolute),
+			style.Top(0),
+			style.Left(0),
+			style.Bottom(0),
+			style.BorderWidth(0, 1, 0, 0),
+			style.Dynamic(func() style.Attr {
+				p := m.currentPalette()
+				dw := drawerWidthForViewport(sizeReader.Get().Width)
+				shadow := style.RGBA(15, 17, 21, 0.22)
+				if p.Dark {
+					shadow = style.RGBA(0, 0, 0, 0.50)
+				}
+				return style.Of(
+					style.Width(dw),
+					style.Background(p.SidebarBg),
+					style.BorderColor(p.BorderStrong),
+					style.Shadow(style.BoxShadow{X: 4, Y: 0, Blur: 12, Spread: -2, Color: shadow}),
+				)
+			}),
+		).
+		Label("会话抽屉")
+	panel.Draggable(m.drawerPanelOffsetSig, ui.DraggableOptions{
+		Axis:   style.Horizontal,
+		Bounds: &bounds,
+		Rigid:  true,
+		Snap:   ui.Nearest(ui.Point{X: -drawerW}, ui.Point{}),
+		Shown:  panelShownSig,
+		OnSettle: func(at ui.Point) {
+			if at.X <= -drawerW+1 {
+				m.triggerHaptic()
+				m.CloseDrawer()
+			}
+		},
+	})
+	panel.Children(func() {
+		m.renderDrawerPanelBody()
+	})
+}
+
+func (m *MobileApp) renderDrawerPanelBody() {
+	c := ui.Current()
+	safeAreaReader := c.SafeArea()
+
+	// 1. Drawer top brand bar + New Session + Close
+	ui.Dynamic(func() {
+		p := m.currentPalette()
+		sa := safeAreaReader.Get()
+		topPad := max(sa.Top, float32(12))
+		leftPad := max(sa.Left, float32(0))
+
+		ui.Row().Key("mobile-drawer-header").
+			Style(style.Width(style.Fill), style.Padding(topPad, 10, 10, leftPad+14), style.Gap(8), style.Align(style.Center), style.Justify(style.SpaceBetween), style.NoShrink(true)).
+			Children(func() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
+					if bmp := theme.BrandLogo(p.Dark); bmp != nil {
+						ui.Image(bmp).Fit(ui.Contain).Style(style.Width(24), style.Height(24), style.Radius(6), style.NoShrink(true))
 					}
-				}).Grow(1).FillWidth().MinHeight(0).Padding(6, 10, 12, leftPad+10).Gap(3).Label("会话项目列表")
+					ui.Text("星序会话").
+						Style(style.FontSize(16), style.FontWeight(700), style.TextColor(p.Ink), style.SingleLine(true))
+				})
 
-				// 4. Bottom connection / smart route status pill (tap to open Server Setup)
-				ui.Box(c.Key("mobile-drawer-footer")).
-					FillWidth().
-					Padding(8, 12, botPad, leftPad+12).
-					BorderWidth(1, 0, 0, 0).
-					BorderColor(p.Border).
-					Background(p.SidebarBg).
-					Shrink(0).
-					Children(func() {
-						dotCol := p.Red
-						statusText := routeKindDisplayLabel(routeKind) + " · 离线"
-						if snap.Connected {
-							dotCol = p.Emerald
-							statusText = routeKindDisplayLabel(routeKind) + " · 已连接"
-						}
-						hostText := serverHostLabel(activeURL)
+				// "+ 新建会话" quick pill
+				newBtn := ui.ButtonBase().Key("mobile-drawer-new-session").
+					Style(
+						style.Height(34),
+						style.Padding(0, 10),
+						style.Gap(5),
+						style.Radius(9),
+						style.Background(p.CardBg),
+						style.BorderWidth(1),
+						style.BorderColor(p.BorderStrong),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Cursor(style.CursorPointer),
+						style.NoShrink(true),
+						style.Hover(style.Background(p.CardHover)),
+						style.Pressed(style.Background(p.CardHover)),
+					).
+					Label("新建会话")
+				newBtn.Children(func() {
+					if ic := theme.Icon("plus"); ic != nil {
+						ui.Icon(ic).Style(style.FontSize(13.5), style.TextColor(p.Orange))
+					}
+					ui.Text("新建").Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(p.Ink), style.SingleLine(true))
+				})
+				newBtn.OnClick(func() {
+					m.triggerHaptic()
+					m.openNewSessionSheet(nil)
+				})
 
-						pill := ui.ButtonBase(c.Key("mobile-drawer-route-pill")).
-							FillWidth().
-							MinHeight(46).
-							Padding(8, 12).
-							Gap(10).
-							Radius(12).
-							Background(p.CardBg).
-							Border(1, p.Border).
-							AlignItems(ui.Center).
-							Cursor(ui.CursorPointer).
-							Label(statusText + " " + hostText)
-						if pill.Pressed() || pill.Hovered() {
-							pill.Background(p.CardHover).Border(1, p.BorderStrong)
+				closeBtn := ui.ButtonBase().Key("mobile-drawer-close").
+					Style(
+						style.Width(34),
+						style.Height(34),
+						style.Radius(9),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Cursor(style.CursorPointer),
+						style.NoShrink(true),
+						style.Hover(style.Background(p.CardHover)),
+						style.Pressed(style.Background(p.CardHover)),
+					).
+					Label("关闭会话抽屉")
+				closeBtn.Children(func() {
+					if ic := theme.Icon("x"); ic != nil {
+						ui.Icon(ic).Style(style.FontSize(16), style.TextColor(p.Muted))
+					}
+				})
+				closeBtn.OnClick(func() {
+					m.triggerHaptic()
+					m.CloseDrawer()
+				})
+			})
+	})
+
+	// 2. Search input well (mounted stably outside dynamic search rebuilds so typing never loses focus)
+	ui.Box().Key("mobile-drawer-search-wrap").
+		Style(
+			style.Width(style.Fill),
+			style.NoShrink(true),
+			style.BorderWidth(0, 0, 1, 0),
+			style.Dynamic(func() style.Attr {
+				p := m.currentPalette()
+				leftPad := max(safeAreaReader.Get().Left, float32(0))
+				return style.Of(
+					style.Padding(0, 12, 10, leftPad+12),
+					style.BorderColor(p.Border),
+				)
+			}),
+		).
+		Children(func() {
+			well := ui.Row().
+				Style(
+					style.Width(style.Fill),
+					style.Height(38),
+					style.Padding(0, 10),
+					style.Gap(7),
+					style.Radius(10),
+					style.BorderWidth(1),
+					style.Align(style.Center),
+					style.Dynamic(func() style.Attr {
+						p := m.currentPalette()
+						if !p.Dark {
+							return style.Of(
+								style.Background(p.CardBg),
+								style.BorderColor(p.Border),
+								style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: style.RGBA(24, 23, 19, 0.05), Inset: true}),
+							)
 						}
-						pill.Children(func() {
-							theme.StatusDot(c, dotCol, 8)
-							ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-								ui.Text(c, statusText).
-									FontSize(12.5).
-									FontWeight(650).
-									TextColor(p.Ink).
-									SingleLine()
-								ui.Text(c, hostText).
-									FontSize(11).
-									TextColor(p.Muted).
-									SingleLine().
-									Ellipsis("…")
-							})
-							if ic := theme.Icon("chevron-right"); ic != nil {
-								ui.Icon(c, ic).FontSize(14).TextColor(p.Subtle).Shrink(0)
+						return style.Of(
+							style.Background(p.CardBg),
+							style.BorderColor(p.Border),
+							style.Shadow(style.BoxShadow{}),
+						)
+					}),
+				).
+				Role(ui.RoleSearch)
+			well.Children(func() {
+				if ic := theme.Icon("search"); ic != nil {
+					ui.Icon(ic).Style(
+						style.FontSize(15),
+						style.TextColor(func() style.Color { return m.currentPalette().Subtle }),
+						style.NoShrink(true),
+					)
+				}
+				if m.drawerSearchSig != nil {
+					ui.TextInputBase(m.drawerSearchSig).
+						Placeholder("搜索会话或项目…").
+						Search().
+						Key("mobile-drawer-search-input").
+						Style(
+							style.Grow(1),
+							style.MinWidth(0),
+							style.FontSize(13.5),
+							style.TextColor(func() style.Color { return m.currentPalette().Ink }),
+							style.PlaceholderColor(func() style.Color { return m.currentPalette().Subtle }),
+						).
+						Label("搜索会话")
+				}
+
+				ui.Show(func() bool { return m.drawerSearchSig != nil && m.drawerSearchSig.Get() != "" }, func() {
+					ui.Dynamic(func() {
+						p := m.currentPalette()
+						clr := ui.ButtonBase().Key("mobile-drawer-search-clear").
+							Style(
+								style.Width(24),
+								style.Height(24),
+								style.Radius(12),
+								style.Align(style.Center),
+								style.Justify(style.Center),
+								style.Cursor(style.CursorPointer),
+								style.NoShrink(true),
+								style.Hover(style.Background(p.WellBg)),
+								style.Pressed(style.Background(p.WellBg)),
+							).
+							Label("清空搜索")
+						clr.Children(func() {
+							if ic := theme.Icon("x"); ic != nil {
+								ui.Icon(ic).Style(style.FontSize(12), style.TextColor(p.Muted))
 							}
 						})
-						if pill.Clicked() {
-							m.triggerHaptic()
-							m.CloseDrawer()
-							m.OpenSetup()
-						}
+						clr.OnClick(func() {
+							if m.drawerSearchSig != nil {
+								m.drawerSearchSig.Set("")
+							}
+						})
 					})
+				})
+			})
+		})
+
+	// 3. Scrollable Pinned + Project Groups + Bots list
+	itemsMemo := ui.NewMemoFunc(func() []drawerRow {
+		m.drawerRev.Track()
+		if m.drawerSearchSig != nil {
+			_ = m.drawerSearchSig.Get()
+		}
+		dark := false
+		if m.store != nil {
+			_ = m.store.SessionsSig().Get()
+			_ = m.store.ActiveSessionSig().Get()
+			_ = m.store.SidebarSig().Get()
+			dark = m.store.DarkSig().Get()
+		}
+		oled := m.oledDark
+		if m.oledDarkSig != nil {
+			oled = m.oledDarkSig.Get()
+		}
+		now := c.Now()
+		if now.IsZero() {
+			now = time.Now()
+		}
+		_, rows := m.getCachedDrawerData(now)
+		out := make([]drawerRow, len(rows))
+		for i := range rows {
+			r := rows[i]
+			r.Dark = dark
+			r.OledDark = oled
+			out[i] = r
+		}
+		return out
+	}, nil)
+
+	ui.List(itemsMemo, func(it drawerRow) string { return it.Key }, func(row drawerRow, _ ui.ListRow) {
+		p := m.paletteFor(row.Dark, row.OledDark)
+		switch row.Kind {
+		case dRowPinnedHeader:
+			m.renderDrawerSectionHeader(p, "pin", row.Label, row.Count)
+		case dRowPinnedSession:
+			m.renderDrawerSessionRow(p, row, false, true)
+		case dRowPinnedDisclosure:
+			m.renderDrawerPinnedDisclosure(p, row)
+		case dRowProjectHeader:
+			m.renderDrawerProjectHeader(p, row.Project, row.Expanded)
+		case dRowProjectSession:
+			m.renderDrawerSessionRow(p, row, true, false)
+		case dRowProjectDisclosure:
+			m.renderDrawerProjectDisclosure(p, row)
+		case dRowBotsHeader:
+			m.renderDrawerBotsHeader(p, row.Label, row.Expanded)
+		case dRowBotSession:
+			m.renderDrawerSessionRow(p, row, true, false)
+		case dRowEmpty:
+			ui.Column().
+				Style(style.Width(style.Fill), style.Padding(28, 12), style.Align(style.Center), style.Gap(8)).
+				Children(func() {
+					if ic := theme.Icon("chat"); ic != nil {
+						ui.Icon(ic).Style(style.FontSize(20), style.TextColor(p.Subtle))
+					}
+					ui.Text(row.Label).Style(style.FontSize(13), style.TextColor(p.Muted))
+				})
+		}
+	}).KeepOffset(true).
+		Style(
+			style.Grow(1),
+			style.Width(style.Fill),
+			style.MinHeight(0),
+			style.Gap(3),
+			style.Dynamic(func() style.Attr {
+				leftPad := max(safeAreaReader.Get().Left, float32(0))
+				return style.Padding(6, 10, 12, leftPad+10)
+			}),
+		).
+		Key("mobile-drawer-list").
+		Label("会话项目列表")
+
+	// 4. Bottom connection / smart route status pill (tap to open Server Setup)
+	ui.Dynamic(func() {
+		m.uiRev.Track()
+		m.drawerRev.Track()
+		connected := false
+		if m.store != nil {
+			connected = m.store.ConnectedSig().Get()
+			_ = m.store.ConnectionSig().Get()
+		}
+		p := m.currentPalette()
+		sa := safeAreaReader.Get()
+		botPad := max(sa.Bottom, float32(12))
+		leftPad := max(sa.Left, float32(0))
+
+		m.mu.RLock()
+		activeURL := m.cfg.ActiveURL
+		routeKind := m.routeKind
+		m.mu.RUnlock()
+
+		ui.Box().Key("mobile-drawer-footer").
+			Style(style.Width(style.Fill), style.Padding(8, 12, botPad, leftPad+12), style.BorderColor(p.Border), style.Background(p.SidebarBg), style.NoShrink(true), style.BorderWidth(1, 0, 0, 0)).
+			Children(func() {
+				dotCol := p.Red
+				statusText := routeKindDisplayLabel(routeKind) + " · 离线"
+				if connected {
+					dotCol = p.Emerald
+					statusText = routeKindDisplayLabel(routeKind) + " · 已连接"
+				}
+				hostText := serverHostLabel(activeURL)
+
+				pill := ui.ButtonBase().Key("mobile-drawer-route-pill").
+					Style(
+						style.Width(style.Fill),
+						style.MinHeight(46),
+						style.Padding(8, 12),
+						style.Gap(10),
+						style.Radius(12),
+						style.Background(p.CardBg),
+						style.BorderWidth(1),
+						style.BorderColor(p.Border),
+						style.Align(style.Center),
+						style.Cursor(style.CursorPointer),
+						style.Hover(style.Background(p.CardHover), style.BorderColor(p.BorderStrong)),
+						style.Pressed(style.Background(p.CardHover), style.BorderColor(p.BorderStrong)),
+					).
+					Label(statusText + " " + hostText)
+				pill.Children(func() {
+					theme.StatusDot(dotCol, 8)
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+						ui.Text(statusText).
+							Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(p.Ink), style.SingleLine(true))
+						ui.Text(hostText).
+							Style(style.FontSize(11), style.TextColor(p.Muted), style.SingleLine(true), style.Ellipsis("…"))
+					})
+					if ic := theme.Icon("chevron-right"); ic != nil {
+						ui.Icon(ic).Style(style.FontSize(14), style.TextColor(p.Subtle), style.NoShrink(true))
+					}
+				})
+				pill.OnClick(func() {
+					m.triggerHaptic()
+					m.CloseDrawer()
+					m.OpenSetup()
+				})
+			})
+	})
 }
 
 func (m *MobileApp) getCachedDrawerData(now time.Time) (*drawerSnapshot, []drawerRow) {
 	ver := m.store.Version()
 	minBucket := now.Unix() / 60
-	search := strings.TrimSpace(m.drawerSearch)
+	search := strings.TrimSpace(m.drawerSearchText())
 	if m.drawerCacheValid &&
 		m.drawerCacheVer == ver &&
 		m.drawerCacheMinute == minBucket &&
@@ -519,7 +696,7 @@ func (m *MobileApp) getCachedDrawerData(now time.Time) (*drawerSnapshot, []drawe
 }
 
 func (m *MobileApp) captureDrawerSnapshot(now time.Time) drawerSnapshot {
-	search := strings.ToLower(strings.TrimSpace(m.drawerSearch))
+	search := strings.ToLower(strings.TrimSpace(m.drawerSearchText()))
 	var dsnap drawerSnapshot
 	dsnap.Searching = search != ""
 
@@ -765,98 +942,88 @@ func (m *MobileApp) flattenDrawerRows(dsnap *drawerSnapshot, now time.Time) []dr
 	return rows
 }
 
-func (m *MobileApp) renderDrawerSectionHeader(c *ui.Context, p theme.Palette, iconName, label string, count int) {
-	ui.Row(c).
-		FillWidth().
-		Padding(8, 6, 4, 6).
-		Gap(5).
-		AlignItems(ui.Center).
-		Justify(ui.SpaceBetween).
+func (m *MobileApp) renderDrawerSectionHeader(p theme.Palette, iconName, label string, count int) {
+	ui.Row().
+		Style(style.Width(style.Fill), style.Padding(8, 6, 4, 6), style.Gap(5), style.Align(style.Center), style.Justify(style.SpaceBetween)).
 		Children(func() {
-			ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+			ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
 				if ic := theme.Icon(iconName); ic != nil {
-					ui.Icon(c, ic).FontSize(12).TextColor(p.Orange)
+					ui.Icon(ic).Style(style.FontSize(12), style.TextColor(p.Orange))
 				}
-				ui.Text(c, label).FontSize(11.5).FontWeight(650).TextColor(p.Muted).SingleLine()
+				ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(p.Muted), style.SingleLine(true))
 			})
-			ui.Text(c, fmt.Sprintf("%d", count)).FontSize(11).TextColor(p.Subtle).SingleLine()
+			ui.Textf("%d", count).Style(style.FontSize(11), style.TextColor(p.Subtle), style.SingleLine(true))
 		})
 }
 
-func (m *MobileApp) renderDrawerPinnedDisclosure(c *ui.Context, p theme.Palette, row drawerRow) {
+func (m *MobileApp) renderDrawerPinnedDisclosure(p theme.Palette, row drawerRow) {
 	label := fmt.Sprintf("展开全部置顶 (%d)", row.HiddenCount)
 	iconName := "chevron-down"
 	if row.ShowCollapse {
 		label = "收起置顶"
 		iconName = "chevron-up"
 	}
-	btn := ui.ButtonBase(c.Key(row.Key)).
-		FillWidth().
-		Height(34).
-		Padding(0, 12).
-		Gap(6).
-		Radius(9).
-		Background(p.WellBg).
-		AlignItems(ui.Center).
-		Justify(ui.Center).
-		Cursor(ui.CursorPointer).
+	btn := ui.ButtonBase().Key(row.Key).
+		Style(
+			style.Width(style.Fill),
+			style.Height(34),
+			style.Padding(0, 12),
+			style.Gap(6),
+			style.Radius(9),
+			style.Background(p.WellBg),
+			style.Align(style.Center),
+			style.Justify(style.Center),
+			style.Cursor(style.CursorPointer),
+			style.Hover(style.Background(p.CardHover)),
+			style.Pressed(style.Background(p.CardHover)),
+		).
 		Label(label)
-	if btn.Pressed() || btn.Hovered() {
-		btn.Background(p.CardHover)
-	}
 	btn.Children(func() {
 		if ic := theme.Icon(iconName); ic != nil {
-			ui.Icon(c, ic).FontSize(13).TextColor(p.Muted)
+			ui.Icon(ic).Style(style.FontSize(13), style.TextColor(p.Muted))
 		}
-		ui.Text(c, label).FontSize(12).FontWeight(550).TextColor(p.Muted).SingleLine()
+		ui.Text(label).Style(style.FontSize(12), style.FontWeight(550), style.TextColor(p.Muted), style.SingleLine(true))
 	})
-	if btn.Clicked() {
+	btn.OnClick(func() {
 		m.triggerHaptic()
 		m.pinnedExpanded = !m.pinnedExpanded
 		m.drawerExpRev++
-		m.Invalidate()
-	}
+		m.notifyDrawer()
+	})
 }
 
-func (m *MobileApp) renderDrawerProjectHeader(c *ui.Context, p theme.Palette, proj *mobileProjectGroup, expanded bool) {
+func (m *MobileApp) renderDrawerProjectHeader(p theme.Palette, proj *mobileProjectGroup, expanded bool) {
 	if proj == nil {
 		return
 	}
-	ap := proj.Appearance
+	projCopy := *proj
+	ap := projCopy.Appearance
 	tint := theme.ProjectTintColor(ap.Color, p.Dark)
 
-	outer := ui.Row(c.Key("d-proj-row:"+proj.Key)).
-		FillWidth().
-		MinHeight(44).
-		Padding(0, 6, 0, 8).
-		Gap(4).
-		MarginTop(4).
-		Radius(10).
-		Background(p.CardBg).
-		Border(1, p.Border).
-		AlignItems(ui.Center)
-	if outer.Hovered() {
-		outer.Background(p.CardHover).Border(1, p.BorderStrong)
-	}
+	outer := ui.Row().Key("d-proj-row:"+projCopy.Key).
+		Style(
+			style.Width(style.Fill),
+			style.MinHeight(44),
+			style.Padding(0, 6, 0, 8),
+			style.Gap(4),
+			style.Margin(4, 0, 0, 0),
+			style.Radius(10),
+			style.Background(p.CardBg),
+			style.BorderWidth(1),
+			style.BorderColor(p.Border),
+			style.Align(style.Center),
+			style.Hover(style.Background(p.CardHover), style.BorderColor(p.BorderStrong)),
+		)
 
 	outer.Children(func() {
 		if tint.A > 0 {
-			ui.Box(c).
-				Absolute().
-				Left(0).Top(9).
-				Width(3).Height(26).
-				Radius(0, 2, 2, 0).
-				Background(tint)
+			ui.Box().
+				Style(style.Position(style.Absolute), style.Left(0), style.Top(9), style.Width(3), style.Height(26), style.Background(tint), style.Radius(0, 2, 2, 0))
 		}
 
-		toggleBtn := ui.ButtonBase(c.Key("d-proj-toggle:"+proj.Key)).
-			Grow(1).
-			MinWidth(0).
-			MinHeight(42).
-			Gap(7).
-			AlignItems(ui.Center).
-			Cursor(ui.CursorPointer).
-			Label(proj.Label)
+		toggleBtn := ui.ButtonBase().Key("d-proj-toggle:"+projCopy.Key).
+			Style(style.Grow(1), style.MinWidth(0), style.MinHeight(42), style.Gap(7), style.Align(style.Center), style.Cursor(style.CursorPointer)).
+			Label(projCopy.Label)
 
 		toggleBtn.Children(func() {
 			chev := "chevron-right"
@@ -864,45 +1031,33 @@ func (m *MobileApp) renderDrawerProjectHeader(c *ui.Context, p theme.Palette, pr
 				chev = "chevron-down"
 			}
 			if ic := theme.Icon(chev); ic != nil {
-				ui.Icon(c, ic).FontSize(14).TextColor(p.Subtle).Shrink(0)
+				ui.Icon(ic).Style(style.FontSize(14), style.TextColor(p.Subtle), style.NoShrink(true))
 			}
 
-			renderMobileProjectIcon(c, p, ap, tint, expanded)
+			renderMobileProjectIcon(p, ap, tint, expanded)
 
-			ui.Text(c, proj.Label).
-				FontSize(13.5).
-				FontWeight(650).
-				TextColor(p.Ink).
-				SingleLine().
-				Ellipsis("…").
-				Grow(1).
-				MinWidth(0)
+			ui.Text(projCopy.Label).
+				Style(style.FontSize(13.5), style.FontWeight(650), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 
-			ui.Box(c).
-				Padding(2, 6).
-				Radius(99).
-				Background(p.WellBg).
-				Shrink(0).
+			ui.Box().
+				Style(style.Padding(2, 6), style.Radius(99), style.Background(p.WellBg), style.NoShrink(true)).
 				Children(func() {
-					ui.Text(c, fmt.Sprintf("%d", len(proj.Sessions))).
-						FontSize(11).
-						FontWeight(600).
-						TextColor(p.Muted).
-						SingleLine()
+					ui.Textf("%d", len(projCopy.Sessions)).
+						Style(style.FontSize(11), style.FontWeight(600), style.TextColor(p.Muted), style.SingleLine(true))
 				})
 
-			if proj.Pinned {
+			if projCopy.Pinned {
 				if ic := theme.Icon("pin"); ic != nil {
-					ui.Icon(c, ic).FontSize(11).TextColor(p.Orange).Shrink(0)
+					ui.Icon(ic).Style(style.FontSize(11), style.TextColor(p.Orange), style.NoShrink(true))
 				}
 			}
 		})
 
-		if toggleBtn.Clicked() {
+		toggleBtn.OnClick(func() {
 			m.triggerHaptic()
-			projKey := proj.Key
-			catID := proj.CatalogID
-			pid := proj.ProjectID
+			projKey := projCopy.Key
+			catID := projCopy.CatalogID
+			pid := projCopy.ProjectID
 			nextCollapsed := expanded // if currently expanded -> collapse (true); else expand (false)
 			m.store.Update(func(st *state.State) {
 				if st.Sidebar.CollapsedProjects == nil {
@@ -922,117 +1077,124 @@ func (m *MobileApp) renderDrawerProjectHeader(c *ui.Context, p theme.Palette, pr
 				}
 			})
 			m.saveUIPrefs()
-		}
+			m.notifyDrawer()
+		})
 
-		plusBtn := ui.ButtonBase(c.Key("d-proj-plus:"+proj.Key)).
-			Size(34, 34).
-			Radius(8).
-			AlignItems(ui.Center).
-			Justify(ui.Center).
-			Cursor(ui.CursorPointer).
-			Label("在 " + proj.Label + " 中新建会话").
-			Shrink(0)
-		if plusBtn.Pressed() || plusBtn.Hovered() {
-			plusBtn.Background(p.WellBg)
-		}
+		plusBtn := ui.ButtonBase().Key("d-proj-plus:"+projCopy.Key).
+			Style(
+				style.Width(34),
+				style.Height(34),
+				style.Radius(8),
+				style.Align(style.Center),
+				style.Justify(style.Center),
+				style.Cursor(style.CursorPointer),
+				style.NoShrink(true),
+				style.Hover(style.Background(p.WellBg)),
+				style.Pressed(style.Background(p.WellBg)),
+			).
+			Label("在 " + projCopy.Label + " 中新建会话")
 		plusBtn.Children(func() {
 			if ic := theme.Icon("plus"); ic != nil {
-				ui.Icon(c, ic).FontSize(15).TextColor(p.Muted)
+				ui.Icon(ic).Style(style.FontSize(15), style.TextColor(p.Muted))
 			}
 		})
-		if plusBtn.Clicked() {
+		plusBtn.OnClick(func() {
 			m.triggerHaptic()
-			m.openNewSessionSheet(proj)
-		}
+			target := projCopy
+			m.openNewSessionSheet(&target)
+		})
 	})
 }
 
-func (m *MobileApp) renderDrawerProjectDisclosure(c *ui.Context, p theme.Palette, row drawerRow) {
+func (m *MobileApp) renderDrawerProjectDisclosure(p theme.Palette, row drawerRow) {
 	if row.Project == nil {
 		return
 	}
+	projKey := row.Project.Key
+	showCollapse := row.ShowCollapse
 	label := fmt.Sprintf("展开更多 (%d)", row.HiddenCount)
 	iconName := "chevron-down"
-	if row.ShowCollapse {
+	if showCollapse {
 		label = "收起会话"
 		iconName = "chevron-up"
 	}
-	btn := ui.ButtonBase(c.Key(row.Key)).
-		FillWidth().
-		Height(34).
-		Padding(0, 14).
-		Gap(5).
-		Radius(8).
-		AlignItems(ui.Center).
-		Justify(ui.Start).
-		Cursor(ui.CursorPointer).
+	btn := ui.ButtonBase().Key(row.Key).
+		Style(
+			style.Width(style.Fill),
+			style.Height(34),
+			style.Padding(0, 14),
+			style.Gap(5),
+			style.Radius(8),
+			style.Align(style.Center),
+			style.Justify(style.Start),
+			style.Cursor(style.CursorPointer),
+			style.Hover(style.Background(p.CardHover)),
+			style.Pressed(style.Background(p.CardHover)),
+		).
 		Label(label)
-	if btn.Pressed() || btn.Hovered() {
-		btn.Background(p.CardHover)
-	}
 	btn.Children(func() {
 		if ic := theme.Icon(iconName); ic != nil {
-			ui.Icon(c, ic).FontSize(13).TextColor(p.Muted)
+			ui.Icon(ic).Style(style.FontSize(13), style.TextColor(p.Muted))
 		}
-		ui.Text(c, label).FontSize(12).TextColor(p.Muted).SingleLine()
+		ui.Text(label).Style(style.FontSize(12), style.TextColor(p.Muted), style.SingleLine(true))
 	})
-	if btn.Clicked() {
+	btn.OnClick(func() {
 		m.triggerHaptic()
 		if m.drawerExpandedProjects == nil {
 			m.drawerExpandedProjects = make(map[string]bool)
 		}
-		if row.ShowCollapse {
-			delete(m.drawerExpandedProjects, row.Project.Key)
+		if showCollapse {
+			delete(m.drawerExpandedProjects, projKey)
 		} else {
-			m.drawerExpandedProjects[row.Project.Key] = true
+			m.drawerExpandedProjects[projKey] = true
 		}
 		m.drawerExpRev++
-		m.Invalidate()
-	}
+		m.notifyDrawer()
+	})
 }
 
-func (m *MobileApp) renderDrawerBotsHeader(c *ui.Context, p theme.Palette, label string, expanded bool) {
-	btn := ui.ButtonBase(c.Key("d-bots-toggle")).
-		FillWidth().
-		Height(40).
-		Padding(0, 8).
-		Gap(6).
-		MarginTop(6).
-		Radius(9).
-		AlignItems(ui.Center).
-		Justify(ui.Start).
-		Cursor(ui.CursorPointer).
+func (m *MobileApp) renderDrawerBotsHeader(p theme.Palette, label string, expanded bool) {
+	btn := ui.ButtonBase().Key("d-bots-toggle").
+		Style(
+			style.Width(style.Fill),
+			style.Height(40),
+			style.Padding(0, 8),
+			style.Gap(6),
+			style.Margin(6, 0, 0, 0),
+			style.Radius(9),
+			style.Align(style.Center),
+			style.Justify(style.Start),
+			style.Cursor(style.CursorPointer),
+			style.Hover(style.Background(p.CardHover)),
+			style.Pressed(style.Background(p.CardHover)),
+		).
 		Label(label)
-	if btn.Pressed() || btn.Hovered() {
-		btn.Background(p.CardHover)
-	}
 	btn.Children(func() {
 		chev := "chevron-right"
 		if expanded {
 			chev = "chevron-down"
 		}
 		if ic := theme.Icon(chev); ic != nil {
-			ui.Icon(c, ic).FontSize(13).TextColor(p.Subtle)
+			ui.Icon(ic).Style(style.FontSize(13), style.TextColor(p.Subtle))
 		}
 		if ic := theme.Icon("bot"); ic != nil {
-			ui.Icon(c, ic).FontSize(15).TextColor(p.Violet)
+			ui.Icon(ic).Style(style.FontSize(15), style.TextColor(p.Violet))
 		}
-		ui.Text(c, label).FontSize(12.5).FontWeight(600).TextColor(p.Muted).SingleLine()
+		ui.Text(label).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(p.Muted), style.SingleLine(true))
 	})
-	if btn.Clicked() {
+	btn.OnClick(func() {
 		m.triggerHaptic()
 		m.store.Update(func(st *state.State) {
 			st.Sidebar.BotsCollapsed = !st.Sidebar.BotsCollapsed
 		})
 		m.saveUIPrefs()
-	}
+		m.notifyDrawer()
+	})
 }
 
 func (m *MobileApp) renderDrawerSessionRow(
-	c *ui.Context,
 	p theme.Palette,
 	row drawerRow,
-	now time.Time,
 	indented, pinned bool,
 ) {
 	sess := row.Session
@@ -1048,94 +1210,108 @@ func (m *MobileApp) renderDrawerSessionRow(
 		padLeft = 16
 	}
 
-	btn := ui.ButtonBase(c.Key("d-sess-btn:"+sessKey)).
-		FillWidth().
-		MinHeight(44).
-		Padding(7, 10, 7, padLeft).
-		Gap(9).
-		Radius(10).
-		AlignItems(ui.Center).
-		Cursor(ui.CursorPointer).
-		Label(title)
-
-	if active {
-		btn.Background(p.CardActive).Border(1, p.BorderStrong)
-	} else if btn.Pressed() || btn.Hovered() {
-		btn.Background(p.CardHover).Border(1, p.Border.Alpha(0.7))
-	} else if sess.Status == "running" {
-		btn.Background(p.BlueSoft).Border(1, p.Blue.Alpha(0.28))
-	} else {
-		btn.Border(1, ui.Transparent)
+	attrs := []style.Attr{
+		style.Width(style.Fill),
+		style.MinHeight(44),
+		style.Padding(7, 10, 7, padLeft),
+		style.Gap(9),
+		style.Radius(10),
+		style.Align(style.Center),
+		style.Cursor(style.CursorPointer),
+		style.BorderWidth(1),
 	}
+	switch {
+	case active:
+		attrs = append(attrs,
+			style.Background(p.CardActive),
+			style.BorderColor(p.BorderStrong),
+		)
+	case sess.Status == "running":
+		attrs = append(attrs,
+			style.Background(p.BlueSoft),
+			style.BorderColor(p.Blue.Alpha(0.28)),
+			style.Hover(style.Background(p.CardHover), style.BorderColor(p.Border.Alpha(0.7))),
+			style.Pressed(style.Background(p.CardHover), style.BorderColor(p.Border.Alpha(0.7))),
+		)
+	default:
+		attrs = append(attrs,
+			style.BorderColor(style.Transparent),
+			style.Hover(style.Background(p.CardHover), style.BorderColor(p.Border.Alpha(0.7))),
+			style.Pressed(style.Background(p.CardHover), style.BorderColor(p.Border.Alpha(0.7))),
+		)
+	}
+
+	btn := ui.ButtonBase().Key("d-sess-btn:" + sessKey).
+		Style(attrs...).
+		Label(title)
 
 	btn.Children(func() {
 		if active {
-			ui.Box(c).
-				Absolute().
-				Left(0).Top(9).
-				Width(3).Height(26).
-				Radius(0, 3, 3, 0).
-				Background(p.Orange)
+			ui.Box().
+				Style(style.Position(style.Absolute), style.Left(0), style.Top(9), style.Width(3), style.Height(26), style.Background(p.Orange), style.Radius(0, 3, 3, 0))
 		}
 
 		if bmp := theme.AgentBrandBitmap(agentKind, p.Dark); bmp != nil {
-			ui.Image(c, bmp).Size(17, 17).Fit(ui.Contain).Radius(4).Shrink(0)
+			ui.Image(bmp).Fit(ui.Contain).Style(style.Width(17), style.Height(17), style.Radius(4), style.NoShrink(true))
 		} else if ic := theme.Icon("chat"); ic != nil {
-			ui.Icon(c, ic).FontSize(15).TextColor(p.Muted).Shrink(0)
+			ui.Icon(ic).Style(style.FontSize(15), style.TextColor(p.Muted), style.NoShrink(true))
 		}
 
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			txt := ui.Text(c, title).
-				FontSize(13.5).
-				TextColor(p.Ink).
-				SingleLine().
-				Ellipsis("…")
-			if active {
-				txt.FontWeight(650)
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+			titleAttrs := []style.Attr{
+				style.FontSize(13.5),
+				style.TextColor(p.Ink),
+				style.SingleLine(true),
+				style.Ellipsis("…"),
 			}
+			if active {
+				titleAttrs = append(titleAttrs, style.FontWeight(650))
+			}
+			ui.Text(title).Style(titleAttrs...)
 			if br := strings.TrimSpace(sess.WorktreeBranch); br != "" {
-				ui.Row(c).Gap(3).AlignItems(ui.Center).Children(func() {
+				ui.Row().Style(style.Gap(3), style.Align(style.Center)).Children(func() {
 					if ic := theme.Icon("git-branch"); ic != nil {
-						ui.Icon(c, ic).FontSize(10).TextColor(p.Subtle).Shrink(0)
+						ui.Icon(ic).Style(style.FontSize(10), style.TextColor(p.Subtle), style.NoShrink(true))
 					}
-					ui.Text(c, br).FontSize(10).Font("monospace").TextColor(p.Subtle).SingleLine().Ellipsis("…")
+					ui.Text(br).Style(style.FontSize(10), style.Font("monospace"), style.TextColor(p.Subtle), style.SingleLine(true), style.Ellipsis("…"))
 				})
 			}
 		})
 
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+		ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			switch sess.Status {
 			case "running":
-				renderMobileRunningEqualizer(c, p, now)
+				renderMobileRunningEqualizer(p)
 			case "waiting_approval":
-				theme.StatusDot(c, p.Amber, 7.5)
+				theme.StatusDot(p.Amber, 7.5)
 			case "error":
-				theme.StatusDot(c, p.Red, 7.5)
+				theme.StatusDot(p.Red, 7.5)
 			default:
 				if isUnread {
-					theme.StatusDot(c, p.Blue, 7.5)
+					theme.StatusDot(p.Blue, 7.5)
 				}
 			}
 			if pinned {
 				if ic := theme.Icon("pin"); ic != nil {
-					ui.Icon(c, ic).FontSize(10.5).TextColor(p.Orange)
+					ui.Icon(ic).Style(style.FontSize(10.5), style.TextColor(p.Orange))
 				}
 			}
 			if relTime != "" {
-				ui.Text(c, relTime).FontSize(10.5).TextColor(p.Subtle).SingleLine()
+				ui.Text(relTime).Style(style.FontSize(10.5), style.TextColor(p.Subtle), style.SingleLine(true))
 			}
 		})
 	})
 
-	if btn.Clicked() {
+	btn.OnClick(func() {
 		m.triggerHaptic()
 		m.selectSession(sess.AgentID, sess.ID)
-	}
+		m.notifyDrawer()
+	})
 }
 
-func renderMobileProjectIcon(c *ui.Context, p theme.Palette, ap api.ProjectAppearance, tint ui.Color, expanded bool) {
+func renderMobileProjectIcon(p theme.Palette, ap api.ProjectAppearance, tint style.Color, expanded bool) {
 	if bmp := theme.ProjectArtBitmap(ap.Icon); bmp != nil {
-		ui.Image(c, bmp).Size(18, 18).Fit(ui.Contain).Shrink(0)
+		ui.Image(bmp).Fit(ui.Contain).Style(style.Width(18), style.Height(18), style.NoShrink(true))
 		return
 	}
 	col := p.Muted
@@ -1144,7 +1320,7 @@ func renderMobileProjectIcon(c *ui.Context, p theme.Palette, ap api.ProjectAppea
 	}
 	if ap.Icon != "" {
 		if ic := theme.ProjectIconSVG(ap.Icon); ic != nil {
-			ui.Icon(c, ic).FontSize(16).TextColor(col).Shrink(0)
+			ui.Icon(ic).Style(style.FontSize(16), style.TextColor(col), style.NoShrink(true))
 			return
 		}
 	}
@@ -1153,36 +1329,34 @@ func renderMobileProjectIcon(c *ui.Context, p theme.Palette, ap api.ProjectAppea
 		name = "folder-open"
 	}
 	if ic := theme.Icon(name); ic != nil {
-		ui.Icon(c, ic).FontSize(16).TextColor(col).Shrink(0)
+		ui.Icon(ic).Style(style.FontSize(16), style.TextColor(col), style.NoShrink(true))
 	}
 }
 
-// renderMobileRunningEqualizer draws the 3-bar animated blue equalizer for running sessions.
-func renderMobileRunningEqualizer(c *ui.Context, p theme.Palette, now time.Time) {
-	phase := int((now.UnixMilli() / 220) % 4)
-	heights := [4][3]float32{
-		{5, 12, 7},
-		{11, 6, 12},
-		{7, 12, 5},
-		{12, 7, 10},
-	}
-	h := heights[phase]
-	c.After(220 * time.Millisecond)
-
-	ui.Row(c).
-		Height(13).
-		Gap(2).
-		AlignItems(ui.End).
-		Shrink(0).
-		Children(func() {
-			for _, barH := range h {
-				ui.Box(c).
-					Width(2.4).
-					Height(barH).
-					Radius(1.2).
-					Background(p.Blue).
-					Shrink(0)
+// renderMobileRunningEqualizer draws the 3-bar animated blue equalizer for running sessions
+// directly on GPU via ui.Box.Draw + AnimationFrameRate(5) so running sessions never trigger full tree rebuilds.
+func renderMobileRunningEqualizer(p theme.Palette) {
+	col := p.Blue
+	ui.Box().
+		Style(style.Width(11.2), style.Height(13), style.NoShrink(true)).
+		Draw(func(painter *ui.Painter, r ui.Rect) {
+			now := painter.Now()
+			phase := int((now.UnixMilli() / 220) % 4)
+			heights := [4][3]float32{
+				{5, 12, 7},
+				{11, 6, 12},
+				{7, 12, 5},
+				{12, 7, 10},
 			}
+			h := heights[phase]
+			const barW float32 = 2.4
+			const gap float32 = 2.0
+			for i, barH := range h {
+				x := r.X + float32(i)*(barW+gap)
+				y := r.Y + r.H - barH
+				painter.Fill(ui.Rect{X: x, Y: y, W: barW, H: barH}, col, 1.2)
+			}
+			painter.AnimationFrameRate(5)
 		})
 }
 

@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -19,8 +20,9 @@ import (
 )
 
 const (
-	hudPanelWidth  = 680
-	hudPanelHeight = 520
+	hudPanelWidth      = 680
+	hudPanelHeight     = 520
+	maxHUDDisplayItems = 40
 )
 
 type hudCategory string
@@ -68,6 +70,9 @@ type hudState struct {
 	selectedIdx int
 	inputEpoch  int
 
+	revMu sync.Mutex
+	rev   *state.LocalRev
+
 	platform *hudPlatform
 }
 
@@ -75,9 +80,40 @@ func newHUDState(wb *Workbench) *hudState {
 	hs := &hudState{
 		wb:       wb,
 		category: hudCatAll,
+		rev:      state.NewLocalRev(),
 	}
 	hs.platform = newHUDPlatform(hs)
 	return hs
+}
+
+func (h *hudState) localRev() *state.LocalRev {
+	if h == nil {
+		return nil
+	}
+	h.revMu.Lock()
+	if h.rev == nil {
+		h.rev = state.NewLocalRev()
+	}
+	r := h.rev
+	h.revMu.Unlock()
+	return r
+}
+
+func (h *hudState) notify() {
+	if h == nil {
+		return
+	}
+	h.localRev().Notify()
+	if h.platform != nil {
+		h.platform.invalidate()
+	}
+}
+
+func (h *hudState) invalidatePlatformIfVisible() {
+	if h == nil || h.platform == nil || !h.platform.isVisible() {
+		return
+	}
+	h.platform.invalidate()
 }
 
 func (h *hudState) IsOpen() bool {
@@ -93,13 +129,8 @@ func (h *hudState) Open() {
 		return
 	}
 	h.openFlag.Store(true)
-	h.mu.Lock()
-	// Resetting query/selection via epoch handled safely on UI thread next frame.
-	h.mu.Unlock()
 	h.refreshAsync(false)
-	if h.wb != nil {
-		h.wb.Invalidate()
-	}
+	h.notify()
 }
 
 // Close closes both the in-window HUD overlay and any native desktop HUD panel.
@@ -111,8 +142,8 @@ func (h *hudState) Close() {
 	if h.platform != nil {
 		h.platform.hide()
 	}
-	if wasOpen && h.wb != nil {
-		h.wb.Invalidate()
+	if wasOpen {
+		h.notify()
 	}
 }
 
@@ -138,9 +169,7 @@ func (h *hudState) openFresh() {
 	h.mu.Unlock()
 	h.openFlag.Store(true)
 	h.refreshAsync(false)
-	if h.wb != nil {
-		h.wb.Invalidate()
-	}
+	h.notify()
 }
 
 // ToggleDesktopPanel opens or hides the native OS Spotlight HUD panel on desktop
@@ -162,6 +191,7 @@ func (h *hudState) ToggleDesktopPanel() {
 		h.inputEpoch++
 		h.mu.Unlock()
 		h.refreshAsync(false)
+		h.notify()
 		h.platform.show()
 		return
 	}
@@ -188,9 +218,7 @@ func (h *hudState) SeedData(meetings []api.MeetingRecord, decisions []api.Noosph
 	h.meetings = append([]api.MeetingRecord(nil), meetings...)
 	h.decisions = append([]api.NoosphereDecisionRecord(nil), decisions...)
 	h.mu.Unlock()
-	if h.wb != nil {
-		h.wb.Invalidate()
-	}
+	h.notify()
 }
 
 // SetQuery sets the search query programmatically (helpful for tests & deep links).
@@ -204,9 +232,7 @@ func (h *hudState) SetQuery(q string) {
 	h.selectedIdx = 0
 	h.inputEpoch++
 	h.mu.Unlock()
-	if h.wb != nil {
-		h.wb.Invalidate()
-	}
+	h.notify()
 }
 
 func (h *hudState) refreshAsync(force bool) {
@@ -224,6 +250,7 @@ func (h *hudState) refreshAsync(force bool) {
 	}
 	h.loading = true
 	h.mu.Unlock()
+	h.notify()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
@@ -257,72 +284,32 @@ func (h *hudState) refreshAsync(force bool) {
 			h.decisions = decisions.Items
 		}
 		h.mu.Unlock()
-		if h.platform != nil {
-			h.platform.invalidate()
-		}
-		if h.wb != nil {
-			h.wb.Invalidate()
-		}
+		h.notify()
 	}()
 }
 
-// ViewOverlay renders the Braun ET66 Spotlight Quick Command HUD inside the main window.
-func (h *hudState) ViewOverlay(c *ui.Context, pal theme.Palette) {
-	if h == nil || !h.IsOpen() {
-		return
-	}
-	ui.Overlay(c, func() {
-		backdrop := ui.Column(c.Key("quick-hud-backdrop")).
-			Fill().
-			AlignItems(ui.Center).
-			Justify(ui.Start).
-			Padding(84, 24, 36, 24).
-			Background(pal.OverlayBackdrop)
-
-		var panelHovered bool
-		backdrop.Children(func() {
-			panel := h.renderCard(c, pal, false)
-			panelHovered = panel.Hovered()
-		})
-
-		if backdrop.Clicked() && !panelHovered {
-			h.Close()
-		}
-	})
-}
-
-// ViewWindow renders the standalone native desktop Spotlight HUD panel window.
-func (h *hudState) ViewWindow(c *ui.Context) {
-	if h == nil || c == nil {
-		return
-	}
-	var dark bool
-	if h.wb != nil && h.wb.store != nil {
-		h.wb.store.Read(func(st *state.State) { dark = st.Dark })
-	}
-	pal := theme.For(dark)
-	c.SetTheme(theme.UITheme(dark))
-	c.Root().Background(ui.Transparent)
-	h.renderCard(c, pal, true)
-}
-
-func (h *hudState) renderCard(c *ui.Context, pal theme.Palette, nativePanel bool) ui.Element {
-	now := c.Now()
+func (h *hudState) snapshotForRender(now time.Time, queryOverride string, useOverride bool) (items []hudItem, totalMatches int, cat hudCategory, selIdx int, loading bool) {
 	if now.IsZero() {
 		now = time.Now()
 	}
-
 	h.mu.Lock()
 	query := h.query
-	cat := h.category
-	selIdx := h.selectedIdx
-	epoch := h.inputEpoch
-	loading := h.loading
+	if useOverride {
+		query = queryOverride
+	}
+	cat = h.category
+	selIdx = h.selectedIdx
+	loading = h.loading
 	meetings := append([]api.MeetingRecord(nil), h.meetings...)
 	decisions := append([]api.NoosphereDecisionRecord(nil), h.decisions...)
 	h.mu.Unlock()
 
-	items := h.buildFilteredItems(now, query, cat, meetings, decisions)
+	filtered := h.buildFilteredItems(now, query, cat, meetings, decisions)
+	totalMatches = len(filtered)
+	items = filtered
+	if len(items) > maxHUDDisplayItems {
+		items = items[:maxHUDDisplayItems]
+	}
 	if len(items) == 0 {
 		selIdx = 0
 	} else {
@@ -333,211 +320,342 @@ func (h *hudState) renderCard(c *ui.Context, pal theme.Palette, nativePanel bool
 			selIdx = len(items) - 1
 		}
 	}
+	return items, totalMatches, cat, selIdx, loading
+}
 
-	commitSel := func(next int) {
-		if len(items) == 0 {
-			next = 0
-		} else {
-			if next < 0 {
-				next = len(items) - 1
-			} else if next >= len(items) {
-				next = 0
-			}
-		}
-		h.mu.Lock()
-		h.selectedIdx = next
-		h.mu.Unlock()
-		if h.platform != nil {
-			h.platform.invalidate()
-		}
-		if h.wb != nil {
-			h.wb.Invalidate()
-		}
-	}
-
-	runItem := func(item hudItem) {
-		h.Close()
-		if nativePanel && h.wb != nil && !item.KeepHidden {
-			h.wb.FocusMainWindow()
-		}
-		if item.Run != nil {
-			item.Run()
-		}
-	}
-
-	cardBg := pal.CardBg
-
-	shadowCol := ui.RGBA(12, 14, 18, 0.34)
-	if pal.Dark {
-		shadowCol = ui.RGBA(0, 0, 0, 0.68)
-	}
-
-	card := ui.Column(c.Key("quick-hud-card")).
-		Radius(14).
-		Background(cardBg).
-		Border(1, pal.BorderStrong).
-		Clip().
-		Role(ui.RoleDialog).
-		Label("星序 · 快捷指挥")
-	if nativePanel {
-		card.Fill()
+func (h *hudState) moveSelection(now time.Time, delta int) {
+	items, _, _, selIdx, _ := h.snapshotForRender(now, "", false)
+	next := selIdx + delta
+	if len(items) == 0 {
+		next = 0
 	} else {
-		cardW := float32(hudPanelWidth)
-		cardH := float32(hudPanelHeight)
-		if winW, winH := c.Size(); winW > 0 {
-			if winW-48 < cardW {
-				cardW = max(360, winW-48)
-			}
-			if winH > 0 && winH-120 < cardH {
-				cardH = max(340, winH-120)
-			}
+		if next < 0 {
+			next = len(items) - 1
+		} else if next >= len(items) {
+			next = 0
 		}
-		card.Width(cardW).Height(cardH).Shadow(0, 24, 56, -10, shadowCol)
+	}
+	h.mu.Lock()
+	h.selectedIdx = next
+	h.mu.Unlock()
+	h.localRev().Bump()
+}
+
+func (h *hudState) runItem(item hudItem, nativePanel bool) {
+	h.Close()
+	if nativePanel && h.wb != nil && !item.KeepHidden {
+		h.wb.FocusMainWindow()
+	}
+	if item.Run != nil {
+		item.Run()
+	}
+}
+
+func (h *hudState) executeSelected(now time.Time, nativePanel bool) {
+	items, _, _, selIdx, _ := h.snapshotForRender(now, "", false)
+	if len(items) > 0 && selIdx >= 0 && selIdx < len(items) {
+		h.runItem(items[selIdx], nativePanel)
+	}
+}
+
+// ViewOverlay renders the Braun ET66 Spotlight Quick Command HUD inside the main window.
+func (h *hudState) ViewOverlay() {
+	c := ui.Current()
+	if h == nil || c == nil {
+		return
+	}
+	rev := h.localRev()
+	rev.BindUIContext(c)
+
+	openMemo := ui.NewMemo(func() bool {
+		rev.Track()
+		return h.IsOpen()
+	})
+
+	ui.Show(openMemo, func() {
+		ui.Overlay(func() {
+			ui.Column().Key("quick-hud-backdrop").
+				Style(
+					style.Width(style.Fill),
+					style.Height(style.Fill),
+					style.Align(style.Center),
+					style.Justify(style.Start),
+					style.Padding(84, 24, 36, 24),
+					style.Background(theme.ColorOverlayBackdrop),
+				).
+				Children(func() {
+					panel := h.renderCard(false)
+					panel.OnPressOutside(func() {
+						h.Close()
+					})
+				})
+		})
+	})
+}
+
+// ViewWindow renders the standalone native desktop Spotlight HUD panel window.
+func (h *hudState) ViewWindow() {
+	c := ui.Current()
+	if h == nil || c == nil {
+		return
+	}
+	h.localRev().BindUIContext(c)
+	if h.wb != nil && h.wb.store != nil {
+		h.wb.store.BindUIContext(c)
+		theme.BindWindowTheme(c, h.wb.store.DarkSig())
+	}
+	c.Root().Style(style.Background(style.Transparent))
+	h.renderCard(true)
+}
+
+func (h *hudState) renderCard(nativePanel bool) ui.Element {
+	c := ui.Current()
+	rev := h.localRev()
+	sizeReader := c.Size()
+	var darkSig *ui.Signal[bool]
+	if h.wb != nil && h.wb.store != nil {
+		darkSig = h.wb.store.DarkSig()
 	}
 
-	// Overlay-level keyboard shortcuts when focus is outside TextInput
-	if card.OverlayShortcut(0, ui.KeyEscape) || card.OverlayShortcut(0, ui.KeyBack) {
-		h.Close()
-		return card
+	h.mu.RLock()
+	initialQuery := h.query
+	h.mu.RUnlock()
+	querySig := ui.NewSignal(initialQuery).OwnedWrite()
+
+	// Sync external programmatic query resets (openFresh / SetQuery) into querySig.
+	ui.Watch(func() int {
+		rev.Track()
+		h.mu.RLock()
+		ep := h.inputEpoch
+		h.mu.RUnlock()
+		return ep
+	}, func(_, _ int) {
+		h.mu.RLock()
+		q := h.query
+		h.mu.RUnlock()
+		if querySig.Peek() != q {
+			querySig.Set(q)
+		}
+	})
+
+	// Mirror interactive typing from querySig back into hudState so keyboard nav stays in sync.
+	ui.Watch(querySig.Get, func(q, _ string) {
+		h.mu.Lock()
+		changedSel := false
+		h.query = q
+		if q != h.lastQuery {
+			h.lastQuery = q
+			if h.selectedIdx != 0 {
+				h.selectedIdx = 0
+				changedSel = true
+			}
+		}
+		h.mu.Unlock()
+		if changedSel {
+			rev.Bump()
+		}
+	})
+
+	loadingMemo := ui.NewMemo(func() bool {
+		rev.Track()
+		h.mu.RLock()
+		l := h.loading
+		h.mu.RUnlock()
+		return l
+	})
+
+	cardAttrs := []style.Attr{
+		style.Radius(14),
+		style.Background(theme.ColorCardBg),
+		style.BorderWidth(1),
+		style.BorderColor(theme.ColorBorderStrong),
+		style.Overflow(style.Clip),
 	}
-	if card.OverlayShortcut(0, ui.KeyDown) {
-		commitSel(selIdx + 1)
+	if nativePanel {
+		cardAttrs = append(cardAttrs, style.Width(style.Fill), style.Height(style.Fill))
+	} else {
+		cardAttrs = append(cardAttrs, style.Dynamic(func() style.Attr {
+			sz := sizeReader.Get()
+			cardW := float32(hudPanelWidth)
+			cardH := float32(hudPanelHeight)
+			if sz.Width > 0 {
+				if sz.Width-48 < cardW {
+					cardW = max(float32(360), sz.Width-48)
+				}
+				if sz.Height > 0 && sz.Height-120 < cardH {
+					cardH = max(float32(340), sz.Height-120)
+				}
+			}
+			shadowCol := style.RGBA(12, 14, 18, 0.34)
+			if darkSig != nil && darkSig.Get() {
+				shadowCol = style.RGBA(0, 0, 0, 0.68)
+			}
+			return style.Of(
+				style.Width(cardW),
+				style.Height(cardH),
+				style.Shadow(style.BoxShadow{X: 0, Y: 24, Blur: 56, Spread: -10, Color: shadowCol}),
+			)
+		}))
 	}
-	if card.OverlayShortcut(0, ui.KeyUp) {
-		commitSel(selIdx - 1)
-	}
-	if card.OverlayShortcut(0, ui.KeyEnter) && len(items) > 0 && selIdx >= 0 && selIdx < len(items) {
-		runItem(items[selIdx])
-		return card
+
+	card := ui.Column().Key("quick-hud-card").
+		Style(cardAttrs...).
+		Role(ui.RoleDialog).
+		Label("星序 · 快捷指挥").
+		OverlayShortcut(0, ui.KeyEscape, func() { h.Close() }).
+		OverlayShortcut(0, ui.KeyBack, func() { h.Close() }).
+		OverlayShortcut(0, ui.KeyDown, func() { h.moveSelection(c.Now(), 1) }).
+		OverlayShortcut(0, ui.KeyUp, func() { h.moveSelection(c.Now(), -1) }).
+		OverlayShortcut(0, ui.KeyEnter, func() { h.executeSelected(c.Now(), nativePanel) })
+
+	trackDataSignals := func() {
+		rev.Track()
+		_ = querySig.Get()
+		if h.wb != nil {
+			h.wb.localRev().Track()
+			h.wb.shortcutLocalRev().Track()
+			if h.wb.store != nil {
+				_ = h.wb.store.SessionsSig().Get()
+				_ = h.wb.store.ApprovalsSig().Get()
+				_ = h.wb.store.PluginsSig().Get()
+				_ = h.wb.store.CollabSig().Get()
+				_ = h.wb.store.NoosphereSig().Get()
+				_ = h.wb.store.DarkSig().Get()
+			}
+		}
 	}
 
 	card.Children(func() {
-		// 1. Top Search Header (Braun ET66 recessed instrument slot)
-		header := ui.Row(c.Key("quick-hud-header")).
-			FillWidth().
-			Height(54).
-			Padding(0, 14).
-			Gap(10).
-			AlignItems(ui.Center).
-			Background(pal.SidebarBg).
-			BorderWidth(0, 0, 1, 0).
-			BorderColor(pal.Border).
-			Shrink(0)
+		// 1. Top Search Header (stable mounted so typing never loses focus)
+		header := ui.Row().Key("quick-hud-header").
+			Style(
+				style.Width(style.Fill),
+				style.Height(54),
+				style.Padding(0, 14),
+				style.Gap(10),
+				style.Align(style.Center),
+				style.Background(theme.ColorSidebarBg),
+				style.BorderColor(theme.ColorBorder),
+				style.NoShrink(true),
+				style.BorderWidth(0, 0, 1, 0),
+			)
 		if nativePanel {
 			header.DragWindow()
 		}
 		header.Children(func() {
-			ui.Box(c).
-				Size(28, 28).
-				Radius(7).
-				Background(pal.OrangeSoft).
-				Center().
-				Shrink(0).
+			ui.Box().
+				Style(
+					style.Width(28),
+					style.Height(28),
+					style.Radius(7),
+					style.Background(theme.ColorOrangeSoft),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.NoShrink(true),
+				).
 				Children(func() {
 					if ic := theme.Icon("search"); ic != nil {
-						ui.Icon(c, ic).FontSize(14).TextColor(pal.Orange)
+						ui.Icon(ic).Style(style.FontSize(14), style.TextColor(theme.ColorOrange))
 					}
 				})
 
-			ui.Box(c).
-				Padding(2, 7).
-				Radius(5).
-				Background(pal.OrangeSoft).
-				Shrink(0).
+			ui.Box().
+				Style(style.Padding(2, 7), style.Radius(5), style.Background(theme.ColorOrangeSoft), style.NoShrink(true)).
 				Children(func() {
-					ui.Text(c, "快捷指挥").
-						FontSize(11).
-						FontWeight(700).
-						TextColor(pal.Orange).
-						SingleLine()
+					ui.Text("快捷指挥").
+						Style(style.FontSize(11), style.FontWeight(700), style.TextColor(theme.ColorOrange), style.SingleLine(true))
 				})
 
-			qDraft := query
-			inp := ui.TextInputBase(c.Key(fmt.Sprintf("quick-hud-input-%d", epoch)), &qDraft).
-				Grow(1).
-				MinWidth(0).
-				AutoFocus().
+			ui.TextInputBase(querySig).
 				Search().
-				FontSize(14.5).
-				TextColor(pal.Ink).
-				PlaceholderColor(pal.Subtle).
 				Placeholder("搜索会话、项目、Bot、插件或命令…").
-				Label("快捷指挥搜索").
 				OnTextKey(func(k ui.TextKey) bool {
 					if k.Mods != 0 {
 						return false
 					}
 					switch k.Key {
 					case ui.KeyDown:
-						commitSel(selIdx + 1)
+						h.moveSelection(c.Now(), 1)
 						return true
 					case ui.KeyUp:
-						commitSel(selIdx - 1)
+						h.moveSelection(c.Now(), -1)
 						return true
 					case ui.KeyEnter:
-						if len(items) > 0 && selIdx >= 0 && selIdx < len(items) {
-							runItem(items[selIdx])
-						}
+						h.executeSelected(c.Now(), nativePanel)
 						return true
 					case ui.KeyEscape:
 						h.Close()
 						return true
 					}
 					return false
-				})
-			if qDraft != query {
-				h.mu.Lock()
-				h.query = qDraft
-				if qDraft != h.lastQuery {
-					h.lastQuery = qDraft
-					h.selectedIdx = 0
+				}).
+				Key("quick-hud-input").
+				Style(
+					style.Grow(1),
+					style.MinWidth(0),
+					style.FontSize(14.5),
+					style.TextColor(theme.ColorInk),
+					style.PlaceholderColor(theme.ColorSubtle),
+				).
+				AutoFocus().
+				Label("快捷指挥搜索")
+
+			ui.Show(loadingMemo, func() {
+				theme.LiveSpinner(theme.Adaptive(), 14)
+			})
+
+			// Dynamic keycap badge reflecting live quickHud shortcut
+			ui.Dynamic(func() {
+				if h.wb != nil {
+					h.wb.shortcutLocalRev().Track()
 				}
-				h.mu.Unlock()
-				selIdx = 0
-			}
-			_ = inp
-
-			if loading {
-				theme.LiveSpinner(c, pal, 14)
-			}
-
-			// Keycap badge ALT+SPACE
-			hudKeycapBadge(c, pal, "ALT+SPACE")
+				badge := "ALT+SPACE"
+				if h.wb != nil {
+					if b := strings.ToUpper(strings.TrimSpace(h.wb.ShortcutBinding("quickHud"))); b != "" {
+						badge = b
+					}
+				}
+				hudKeycapBadge(badge)
+			})
 
 			// Close button
-			closeBtn := ui.ButtonBase(c.Key("quick-hud-close")).
-				Size(26, 26).
-				Radius(7).
-				AlignItems(ui.Center).
-				Justify(ui.Center).
-				Background(pal.CardBg).
-				Border(1, pal.Border).
-				Cursor(ui.CursorPointer).
+			ui.ButtonBase().Key("quick-hud-close").
+				Style(
+					style.Width(26),
+					style.Height(26),
+					style.Radius(7),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.Background(theme.ColorCardBg),
+					style.BorderWidth(1),
+					style.BorderColor(theme.ColorBorder),
+					style.Hover(style.Background(theme.ColorCardHover)),
+					style.Cursor(style.CursorPointer),
+				).
 				Label("关闭快捷指挥").
-				Tooltip("关闭 (Esc)")
-			if closeBtn.Hovered() {
-				closeBtn.Background(pal.CardHover)
-			}
-			closeBtn.Children(func() {
-				if ic := theme.Icon("x"); ic != nil {
-					ui.Icon(c, ic).FontSize(12).TextColor(pal.Muted)
-				}
-			})
-			if closeBtn.Clicked() {
-				h.Close()
-			}
+				Tooltip("关闭 (Esc)").
+				OnClick(func() {
+					h.Close()
+				}).
+				Children(func() {
+					if ic := theme.Icon("x"); ic != nil {
+						ui.Icon(ic).Style(style.FontSize(12), style.TextColor(theme.ColorMuted))
+					}
+				})
 		})
 
 		// 2. Category Filter Strip
-		ui.Row(c.Key("quick-hud-cats")).
-			FillWidth().
-			Padding(8, 14).
-			Gap(6).
-			AlignItems(ui.Center).
-			Background(pal.CanvasBg).
-			BorderWidth(0, 0, 1, 0).
-			BorderColor(pal.Border).
-			Shrink(0).
+		ui.Row().Key("quick-hud-cats").
+			Style(
+				style.Width(style.Fill),
+				style.Padding(8, 14),
+				style.Gap(6),
+				style.Align(style.Center),
+				style.Background(theme.ColorCanvasBg),
+				style.BorderColor(theme.ColorBorder),
+				style.NoShrink(true),
+				style.BorderWidth(0, 0, 1, 0),
+			).
 			Children(func() {
 				cats := []struct {
 					id    hudCategory
@@ -546,258 +664,235 @@ func (h *hudState) renderCard(c *ui.Context, pal theme.Palette, nativePanel bool
 					{hudCatAll, "全部"},
 					{hudCatAction, "快捷动作"},
 					{hudCatRoute, "工作台"},
-					{hudCatPlugin, "插件 (21+)"},
+					{hudCatPlugin, "插件"},
 					{hudCatSession, "会话与项目"},
 					{hudCatInbox, "会议与待决"},
 				}
-				for _, ct := range cats {
-					ct := ct
-					active := cat == ct.id
-					bg := pal.CardBg
-					fg := pal.Muted
-					border := pal.Border
-					if active {
-						bg = pal.OrangeSoft
-						fg = pal.Orange
-						border = pal.Orange
-					}
-					chip := ui.ButtonBase(c.Key("hud-cat-"+string(ct.id))).
-						Height(24).
-						Padding(0, 9).
-						Radius(6).
-						AlignItems(ui.Center).
-						Justify(ui.Center).
-						Background(bg).
-						Border(1, border).
-						Cursor(ui.CursorPointer).
-						Label(ct.label).
-						Shrink(0)
-					if !active && chip.Hovered() {
-						chip.Background(pal.CardHover)
-						fg = pal.Ink
-					}
-					chip.Children(func() {
-						t := ui.Text(c, ct.label).FontSize(11).TextColor(fg).SingleLine()
-						if active {
-							t.FontWeight(650)
+				ui.Dynamic(func() {
+					trackDataSignals()
+					items, totalMatches, cat, _, _ := h.snapshotForRender(c.Now(), querySig.Get(), true)
+					for _, ct := range cats {
+						ct := ct
+						active := cat == ct.id
+						chipAttrs := []style.Attr{
+							style.Height(24),
+							style.Padding(0, 9),
+							style.Radius(6),
+							style.Align(style.Center),
+							style.Justify(style.Center),
+							style.BorderWidth(1),
+							style.Cursor(style.CursorPointer),
+							style.NoShrink(true),
 						}
-					})
-					if chip.Clicked() {
-						h.mu.Lock()
-						h.category = ct.id
-						h.selectedIdx = 0
-						h.mu.Unlock()
+						fg := theme.ColorMuted
+						weight := style.Weight(500)
+						if active {
+							chipAttrs = append(chipAttrs, style.Background(theme.ColorOrangeSoft), style.BorderColor(theme.ColorOrange))
+							fg = theme.ColorOrange
+							weight = 650
+						} else {
+							chipAttrs = append(chipAttrs,
+								style.Background(theme.ColorCardBg),
+								style.BorderColor(theme.ColorBorder),
+								style.Hover(style.Background(theme.ColorCardHover)),
+							)
+						}
+						ui.ButtonBase().Key("hud-cat-" + string(ct.id)).
+							Style(chipAttrs...).
+							Label(ct.label).
+							OnClick(func() {
+								h.mu.Lock()
+								h.category = ct.id
+								h.selectedIdx = 0
+								h.mu.Unlock()
+								rev.Bump()
+							}).
+							Children(func() {
+								ui.Text(ct.label).Style(style.FontSize(11), style.FontWeight(weight), style.TextColor(fg), style.SingleLine(true))
+							})
 					}
-				}
-				ui.Spacer(c)
-				ui.Text(c, fmt.Sprintf("%d 项", len(items))).
-					Font("monospace").
-					FontSize(10.5).
-					TextColor(pal.Subtle).
-					SingleLine()
+					ui.Spacer()
+					if totalMatches > len(items) {
+						ui.Textf("%d / %d 项", len(items), totalMatches).
+							Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(theme.ColorSubtle), style.SingleLine(true))
+					} else {
+						ui.Textf("%d 项", totalMatches).
+							Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(theme.ColorSubtle), style.SingleLine(true))
+					}
+				})
 			})
 
 		// 3. Scrollable Results List (flex-fills cleanly between filter strip and pinned footer)
-		ui.Scroll(c.Key("quick-hud-results-scroll")).
-			FillWidth().
-			Grow(1).
-			MinHeight(0).
-			Clip().
-			Background(cardBg).
+		ui.ScrollView().Key("quick-hud-results-scroll").
+			Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip), style.Background(theme.ColorCardBg)).
 			Children(func() {
-				ui.Column(c.Key("quick-hud-results-col")).
-					FillWidth().
-					Padding(8, 10).
-					Gap(3).
+				ui.Column().Key("quick-hud-results-col").
+					Style(style.Width(style.Fill), style.Padding(8, 10), style.Gap(3)).
 					Children(func() {
-						if len(items) == 0 {
-							ui.Column(c).
-								FillWidth().
-								Padding(36, 16).
-								Gap(6).
-								AlignItems(ui.Center).
-								Children(func() {
-									if ic := theme.Icon("search"); ic != nil {
-										ui.Icon(c, ic).FontSize(22).TextColor(pal.Subtle)
-									}
-									ui.Text(c, "未找到匹配的命令、插件、项目或会话").FontSize(13).FontWeight(600).TextColor(pal.Muted)
-									ui.Text(c, "试试输入「识海」「经典版」「Wails」「Bot」「会议」「Draw.io」或「设置」").FontSize(11.5).TextColor(pal.Subtle)
-								})
-							return
-						}
-
-						maxShow := len(items)
-						if maxShow > 40 {
-							maxShow = 40
-						}
-						for i := 0; i < maxShow; i++ {
-							idx := i
-							item := items[i]
-							selected := idx == selIdx
-
-							rowBg := ui.Transparent
-							rowBorder := ui.Transparent
-							if selected {
-								rowBg = pal.SelectedBg
-								rowBorder = pal.BorderStrong
-							}
-
-							row := ui.ButtonBase(c.Key("hud-item-"+item.ID)).
-								FillWidth().
-								MinHeight(44).
-								Padding(7, 11).
-								Gap(10).
-								Radius(9).
-								AlignItems(ui.Center).
-								Background(rowBg).
-								Border(1, rowBorder).
-								Cursor(ui.CursorPointer).
-								Label(item.Title)
-							if !selected && row.Hovered() {
-								row.Background(pal.CardHover)
-							}
-
-							row.Children(func() {
-								// Active Braun orange left indicator bar
-								if selected {
-									ui.Box(c).
-										Width(3).
-										Height(22).
-										Radius(2).
-										Background(pal.Orange).
-										Shrink(0)
-								} else {
-									ui.Box(c).Width(3).Height(22).Shrink(0)
-								}
-
-								// Item icon badge
-								icBg := pal.WellBg
-								icFg := pal.Muted
-								if selected || item.Accent {
-									icBg = pal.OrangeSoft
-									icFg = pal.Orange
-								}
-								ui.Box(c).
-									Size(28, 28).
-									Radius(7).
-									Background(icBg).
-									Center().
-									Shrink(0).
+						ui.Dynamic(func() {
+							trackDataSignals()
+							items, _, _, selIdx, _ := h.snapshotForRender(c.Now(), querySig.Get(), true)
+							if len(items) == 0 {
+								ui.Column().
+									Style(style.Width(style.Fill), style.Padding(36, 16), style.Gap(6), style.Align(style.Center)).
 									Children(func() {
-										if ic := theme.Icon(item.Icon); ic != nil {
-											ui.Icon(c, ic).FontSize(14).TextColor(icFg)
+										if ic := theme.Icon("search"); ic != nil {
+											ui.Icon(ic).Style(style.FontSize(22), style.TextColor(theme.ColorSubtle))
 										}
+										ui.Text("未找到匹配的命令、插件、项目或会话").Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.ColorMuted))
+										ui.Text("试试输入「识海」「Bot」「会议」「Draw.io」或「设置」").Style(style.FontSize(11.5), style.TextColor(theme.ColorSubtle))
 									})
-
-								// Title + Subtitle
-								ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-									ui.Row(c).Gap(6).AlignItems(ui.Center).FillWidth().Children(func() {
-										t := ui.Text(c, item.Title).
-											FontSize(12.5).
-											TextColor(pal.Ink).
-											SingleLine().
-											Ellipsis("…")
-										if selected {
-											t.FontWeight(650)
-										} else {
-											t.FontWeight(550)
-										}
-										if item.Badge != "" {
-											bBg := pal.WellBg
-											bFg := pal.Muted
-											if item.Accent {
-												bBg = pal.OrangeSoft
-												bFg = pal.Orange
-											}
-											ui.Box(c).
-												Padding(1, 6).
-												Radius(4).
-												Background(bBg).
-												Shrink(0).
-												Children(func() {
-													ui.Text(c, item.Badge).FontSize(10).FontWeight(600).TextColor(bFg).SingleLine()
-												})
-										}
-									})
-									if item.Subtitle != "" {
-										ui.Text(c, item.Subtitle).
-											FontSize(11).
-											TextColor(pal.Muted).
-											SingleLine().
-											Ellipsis("…")
-									}
-								})
-
-								// Right metadata: category tag + shortcut keycap
-								ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-									ui.Box(c).
-										Padding(2, 6).
-										Radius(5).
-										Background(pal.WellBg).
-										Children(func() {
-											ui.Text(c, item.CatLabel).FontSize(10).TextColor(pal.Muted).SingleLine()
-										})
-									if item.Shortcut != "" {
-										hudKeycapBadge(c, pal, item.Shortcut)
-									}
-								})
-							})
-
-							if row.Clicked() {
-								runItem(item)
+								return
 							}
-						}
+
+							for i := 0; i < len(items); i++ {
+								idx := i
+								item := items[i]
+								selected := idx == selIdx
+
+								rowAttrs := []style.Attr{
+									style.Width(style.Fill),
+									style.MinHeight(44),
+									style.Padding(7, 11),
+									style.Gap(10),
+									style.Radius(9),
+									style.Align(style.Center),
+									style.BorderWidth(1),
+									style.Cursor(style.CursorPointer),
+								}
+								if selected {
+									rowAttrs = append(rowAttrs, style.Background(theme.ColorSelectedBg), style.BorderColor(theme.ColorBorderStrong))
+								} else {
+									rowAttrs = append(rowAttrs,
+										style.Background(style.Transparent),
+										style.BorderColor(style.Transparent),
+										style.Hover(style.Background(theme.ColorCardHover)),
+									)
+								}
+
+								row := ui.ButtonBase().Key("hud-item-" + item.ID).
+									Style(rowAttrs...).
+									Label(item.Title).
+									OnClick(func() {
+										h.runItem(item, nativePanel)
+									})
+
+								row.Children(func() {
+									// Active Braun orange left indicator bar
+									if selected {
+										ui.Box().
+											Style(style.Width(3), style.Height(22), style.Radius(2), style.Background(theme.ColorOrange), style.NoShrink(true))
+									} else {
+										ui.Box().Style(style.Width(3), style.Height(22), style.NoShrink(true))
+									}
+
+									// Item icon badge
+									icBg := theme.ColorWellBg
+									icFg := theme.ColorMuted
+									if selected || item.Accent {
+										icBg = theme.ColorOrangeSoft
+										icFg = theme.ColorOrange
+									}
+									ui.Box().
+										Style(style.Width(28), style.Height(28), style.Radius(7), style.Background(icBg), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
+										Children(func() {
+											if ic := theme.Icon(item.Icon); ic != nil {
+												ui.Icon(ic).Style(style.FontSize(14), style.TextColor(icFg))
+											}
+										})
+
+									// Title + Subtitle
+									ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+										ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Width(style.Fill)).Children(func() {
+											titleWeight := style.Weight(550)
+											if selected {
+												titleWeight = 650
+											}
+											ui.Text(item.Title).
+												Style(style.FontSize(12.5), style.FontWeight(titleWeight), style.TextColor(theme.ColorInk), style.SingleLine(true), style.Ellipsis("…"))
+											if item.Badge != "" {
+												bBg := theme.ColorWellBg
+												bFg := theme.ColorMuted
+												if item.Accent {
+													bBg = theme.ColorOrangeSoft
+													bFg = theme.ColorOrange
+												}
+												ui.Box().
+													Style(style.Padding(1, 6), style.Radius(4), style.Background(bBg), style.NoShrink(true)).
+													Children(func() {
+														ui.Text(item.Badge).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(bFg), style.SingleLine(true))
+													})
+											}
+										})
+										if item.Subtitle != "" {
+											ui.Text(item.Subtitle).
+												Style(style.FontSize(11), style.TextColor(theme.ColorMuted), style.SingleLine(true), style.Ellipsis("…"))
+										}
+									})
+
+									// Right metadata: category tag + shortcut keycap
+									ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+										ui.Box().
+											Style(style.Padding(2, 6), style.Radius(5), style.Background(theme.ColorWellBg)).
+											Children(func() {
+												ui.Text(item.CatLabel).Style(style.FontSize(10), style.TextColor(theme.ColorMuted), style.SingleLine(true))
+											})
+										if item.Shortcut != "" {
+											hudKeycapBadge(item.Shortcut)
+										}
+									})
+								})
+							}
+						})
 					})
 			})
 
 		// 4. Braun Footer Hint Strip
-		ui.Row(c.Key("quick-hud-footer")).
-			FillWidth().
-			Height(34).
-			Padding(0, 14).
-			Gap(14).
-			AlignItems(ui.Center).
-			Background(pal.SidebarBg).
-			BorderWidth(1, 0, 0, 0).
-			BorderColor(pal.Border).
-			Shrink(0).
+		ui.Row().Key("quick-hud-footer").
+			Style(
+				style.Width(style.Fill),
+				style.Height(34),
+				style.Padding(0, 14),
+				style.Gap(14),
+				style.Align(style.Center),
+				style.Background(theme.ColorSidebarBg),
+				style.BorderColor(theme.ColorBorder),
+				style.NoShrink(true),
+				style.BorderWidth(1, 0, 0, 0),
+			).
 			Children(func() {
-				hudFooterHint(c, pal, "↑↓", "选择")
-				hudFooterHint(c, pal, "↵", "执行")
-				hudFooterHint(c, pal, "ESC", "关闭")
-				ui.Spacer(c)
-				ui.Text(c, "快捷指挥 · 星序 Braun Spotlight · 全域直达").
-					Font("monospace").
-					FontSize(10).
-					TextColor(pal.Subtle).
-					SingleLine()
+				hudFooterHint("↑↓", "选择")
+				hudFooterHint("↵", "执行")
+				hudFooterHint("ESC", "关闭")
+				ui.Spacer()
+				ui.Text("快捷指挥 · 星序 Braun Spotlight · 全域直达").
+					Style(style.Font("monospace"), style.FontSize(10), style.TextColor(theme.ColorSubtle), style.SingleLine(true))
 			})
 	})
 
 	return card
 }
 
-func hudKeycapBadge(c *ui.Context, pal theme.Palette, key string) {
-	ui.Box(c).
-		Padding(2, 6).
-		Radius(5).
-		Background(pal.CardBg).
-		Border(1, pal.BorderStrong).
-		Shrink(0).
+func hudKeycapBadge(key string) {
+	ui.Box().
+		Style(
+			style.Padding(2, 6),
+			style.Radius(5),
+			style.Background(theme.ColorCardBg),
+			style.BorderWidth(1),
+			style.BorderColor(theme.ColorBorderStrong),
+			style.NoShrink(true),
+		).
 		Children(func() {
-			ui.Text(c, key).
-				Font("monospace").
-				FontSize(10).
-				FontWeight(650).
-				TextColor(pal.Muted).
-				SingleLine()
+			ui.Text(key).
+				Style(style.Font("monospace"), style.FontSize(10), style.FontWeight(650), style.TextColor(theme.ColorMuted), style.SingleLine(true))
 		})
 }
 
-func hudFooterHint(c *ui.Context, pal theme.Palette, key, label string) {
-	ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-		hudKeycapBadge(c, pal, key)
-		ui.Text(c, label).FontSize(10.5).TextColor(pal.Muted).SingleLine()
+func hudFooterHint(key, label string) {
+	ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		hudKeycapBadge(key)
+		ui.Text(label).Style(style.FontSize(10.5), style.TextColor(theme.ColorMuted), style.SingleLine(true))
 	})
 }
 
@@ -852,6 +947,7 @@ func (h *hudState) buildAllItems(
 		approvals        []api.Approval
 		bots             []api.BotSummary
 		projects         []api.Project
+		allSessions      []api.Session
 		officeKeys       map[string]bool
 		officeWorkspaces map[string]bool
 		pendingNoo       int
@@ -870,6 +966,14 @@ func (h *hudState) buildAllItems(
 		}
 		bots = append([]api.BotSummary(nil), st.Bots...)
 		projects = append([]api.Project(nil), st.Projects...)
+		// Full unpolluted session pool: never affected by sidebar search query, scope, or time filter.
+		allSessions = make([]api.Session, 0, len(st.Sessions))
+		for _, s := range st.Sessions {
+			if s.Archived || state.IsHiddenRailSession(s) {
+				continue
+			}
+			allSessions = append(allSessions, s)
+		}
 		officeKeys = make(map[string]bool, len(st.OfficeProjectKeys))
 		for k, v := range st.OfficeProjectKeys {
 			if v {
@@ -885,8 +989,28 @@ func (h *hudState) buildAllItems(
 		pendingNoo = st.Noosphere.Glance.PendingCount
 	})
 	sort.Slice(approvals, func(i, j int) bool { return approvals[i].ID < approvals[j].ID })
+	sort.Slice(allSessions, func(i, j int) bool {
+		ti := firstNonEmptyStr(allSessions[i].UpdatedAt, allSessions[i].CreatedAt)
+		tj := firstNonEmptyStr(allSessions[j].UpdatedAt, allSessions[j].CreatedAt)
+		if ti != tj {
+			return ti > tj
+		}
+		return allSessions[i].Key() < allSessions[j].Key()
+	})
+	sort.Slice(projects, func(i, j int) bool {
+		ni := strings.ToLower(firstNonEmptyStr(projects[i].ProjectName, projects[i].Workspace, projects[i].ID))
+		nj := strings.ToLower(firstNonEmptyStr(projects[j].ProjectName, projects[j].Workspace, projects[j].ID))
+		if ni != nj {
+			return ni < nj
+		}
+		return projects[i].ID < projects[j].ID
+	})
 
-	items := make([]hudItem, 0, 80)
+	plugins := mergeHUDPlugins(storeCatalog, enabledPlugins)
+	noosphereAllowed := isHUDPluginAllowed(enabledPlugins, "workspace-noosphere")
+	meetingsAllowed := isHUDPluginAllowed(enabledPlugins, "workspace-meetings")
+
+	items := make([]hudItem, 0, 80+len(allSessions)+len(projects))
 
 	// 1. Quick Actions
 	themeSub := "切换至 Braun ET66 深色模式"
@@ -897,21 +1021,25 @@ func (h *hudState) buildAllItems(
 		hudItem{
 			ID: "act-new-session", Category: hudCatAction, CatLabel: "动作", Icon: "plus",
 			Title: "新建会话", Subtitle: "在当前项目创建全新 Agent 对话会话",
-			Shortcut: "Ctrl+N", Keywords: "new session chat create 新建 对话", Accent: true,
+			Shortcut: wb.ShortcutBinding("newSession"), Keywords: "new session chat create 新建 对话", Accent: true,
 			Run: func() {
 				wb.Navigate(state.RouteChat, "")
 				wb.CreateNewSession("")
 			},
 		},
-		hudItem{
+	)
+	if meetingsAllowed {
+		items = append(items, hudItem{
 			ID: "act-quick-record", Category: hudCatAction, CatLabel: "动作", Icon: "mic",
 			Title: "开始会议录音", Subtitle: "一键启停原生双轨录音并弹出悬浮胶囊",
-			Shortcut: "Ctrl+Alt+R", Keywords: "record meeting audio mic 录音 会议 胶囊", Accent: true,
+			Shortcut: wb.ShortcutBinding("startMeetingRecording"), Keywords: "record meeting audio mic 录音 会议 胶囊", Accent: true,
 			Run: func() {
 				wb.TriggerQuickRecordWithCapsule()
 			},
-		},
-		hudItem{
+		})
+	}
+	if wb.HasClassicWails() {
+		items = append(items, hudItem{
 			ID: "act-launch-wails", Category: hudCatAction, CatLabel: "动作", Icon: "globe",
 			Title: "打开经典版（Wails WebView）", Subtitle: "启动保留的旧版 Wails 桌面客户端（Astrorder-Wails.exe）",
 			Badge: "Wails", Keywords: "wails legacy classic webview 经典 旧版 备用 桌面", KeepHidden: true,
@@ -920,37 +1048,45 @@ func (h *hudState) buildAllItems(
 					wb.FocusMainWindow()
 				}
 			},
-		},
-		hudItem{
+		})
+	}
+	if noosphereAllowed {
+		items = append(items, hudItem{
 			ID: "act-constellation", Category: hudCatAction, CatLabel: "动作", Icon: "orbit",
 			Title: "打开识海脉络", Subtitle: "GPU 3D 分层认知拓扑画布与关系检视器",
 			Badge: "3D", Keywords: "noosphere constellation graph topology 识海 脉络 拓扑",
 			Run: func() {
 				wb.Navigate(state.RouteNoosphere, state.NoosphereTabConstellation)
 			},
-		},
+		})
+	}
+	items = append(items,
 		hudItem{
 			ID: "act-theme", Category: hudCatAction, CatLabel: "动作", Icon: "theme-moon",
 			Title: "切换深浅主题", Subtitle: themeSub,
-			Shortcut: "Ctrl+Shift+D", Keywords: "theme dark light appearance 主题 深色 浅色",
+			Shortcut: wb.ShortcutBinding("toggleTheme"), Keywords: "theme dark light appearance 主题 深色 浅色",
 			Run: func() { wb.ToggleTheme() },
 		},
 		hudItem{
 			ID: "act-settings", Category: hudCatAction, CatLabel: "动作", Icon: "settings",
 			Title: "打开设置", Subtitle: "13 面板原生设置中心（模型、密钥库、脱敏、插件、诊断）",
-			Shortcut: "Ctrl+,", Keywords: "settings preferences config 设置 配置",
+			Shortcut: wb.ShortcutBinding("settings"), Keywords: "settings preferences config 设置 配置",
 			Run: func() { wb.OpenSettings(state.SettingsTabGeneral) },
 		},
-		hudItem{
+	)
+	if meetingsAllowed {
+		items = append(items, hudItem{
 			ID: "act-capsule", Category: hudCatAction, CatLabel: "动作", Icon: "mic",
-			Title: "切换录音悬浮胶囊", Subtitle: "显示或隐藏 468×64 桌面透明悬浮录音胶囊",
+			Title: "切换录音悬浮胶囊", Subtitle: "显示或隐藏桌面透明悬浮录音胶囊",
 			Keywords: "capsule floating recorder 胶囊 悬浮",
-			Run: func() { wb.ToggleRecordingCapsule() },
-		},
+			Run:      func() { wb.ToggleRecordingCapsule() },
+		})
+	}
+	items = append(items,
 		hudItem{
 			ID: "act-perf-hud", Category: hudCatAction, CatLabel: "动作", Icon: "activity",
 			Title: "切换性能监控 HUD", Subtitle: "显示或隐藏 Braun LCD 帧率与内存监控条",
-			Shortcut: "F12", Keywords: "perf hud fps memory 性能 监控",
+			Shortcut: wb.ShortcutBinding("togglePerfHud"), Keywords: "perf hud fps memory 性能 监控",
 			Run: func() { wb.TogglePerfHUD() },
 		},
 	)
@@ -975,53 +1111,66 @@ func (h *hudState) buildAllItems(
 			},
 		})
 	}
-	for _, dec := range decisions {
-		dec := dec
-		items = append(items, hudItem{
-			ID: "decision-" + dec.ID, Category: hudCatInbox, CatLabel: "待决决策", Icon: "brain",
-			Title: dec.Title, Subtitle: firstNonEmptyStr(dec.StanceSummary, dec.Verdict, "前往识海推演决策账本进行校准"),
-			Badge: "待决", Keywords: "decision self council noosphere 决策 识海 推演 分身", Accent: true,
-			Run: func() {
-				wb.Navigate(state.RouteNoosphere, state.NoosphereTabCouncil)
-			},
-		})
+	if noosphereAllowed {
+		for _, dec := range decisions {
+			dec := dec
+			items = append(items, hudItem{
+				ID: "decision-" + dec.ID, Category: hudCatInbox, CatLabel: "待决决策", Icon: "brain",
+				Title: dec.Title, Subtitle: firstNonEmptyStr(dec.StanceSummary, dec.Verdict, "前往识海推演决策账本进行校准"),
+				Badge: "待决", Keywords: "decision self council noosphere 决策 识海 推演 分身", Accent: true,
+				Run: func() {
+					wb.Navigate(state.RouteNoosphere, state.NoosphereTabCouncil)
+				},
+			})
+		}
 	}
 
-	// 3. All Top-Level Routes & Key Workspaces (including all 5 Noosphere spaces)
+	// 3. All Top-Level Routes & Key Workspaces (gated by enabled plugins & AppProfile)
 	nooBadge := ""
 	if pendingNoo > 0 {
 		nooBadge = fmt.Sprintf("%d 待决", pendingNoo)
 	}
-	routes := []struct {
-		id, icon, title, sub, badge, shortcut, kw string
-		route                                     state.Route
-		subTab                                    string
-	}{
-		{"rt-chat", "chat", "会话工作台", "多 Agent 实时对话、项目会话树与右侧 Sidecar", "", "Ctrl+1", "chat sessions 会话 对话", state.RouteChat, ""},
-		{"rt-noosphere", "noosphere", "识海 · 总览", "个人认知中枢、待确认记忆、日程雷达与未闭环事项", nooBadge, "Ctrl+2", "noosphere pulse overview 识海 总览 脉冲", state.RouteNoosphere, state.NoosphereTabPulse},
-		{"rt-noosphere-flow", "brain", "识海 · 分身", "数字分身状态、自我收件箱、梦境整理与战情简报", "", "", "noosphere flow self twin mindstream 识海 分身 自我 收件箱", state.RouteNoosphere, state.NoosphereTabFlow},
-		{"rt-noosphere-council", "sparkle", "识海 · 推演", "智囊多视角推演、拟笔代写与决策账本复盘", "", "", "noosphere council ghostwrite decision 识海 推演 智囊 代写 决策", state.RouteNoosphere, state.NoosphereTabCouncil},
-		{"rt-noosphere-constellation", "orbit", "识海 · 脉络", "GPU 3D 分层认知星图与实体关系检视器", "3D", "", "noosphere constellation orrery graph 识海 脉络 星图 拓扑", state.RouteNoosphere, state.NoosphereTabConstellation},
-		{"rt-noosphere-codex", "book", "识海 · 准则", "核心红线准则、长期记忆、知识库与工具挂载", "", "", "noosphere codex principle memory knowledge 识海 准则 记忆 知识", state.RouteNoosphere, state.NoosphereTabCodex},
-		{"rt-inbox", "tasks", "待办与审批收件箱", "个人待办、定时任务与 Agent 审批统一收口", "", "Ctrl+3", "inbox todo schedule 待办 收件箱", state.RouteInbox, ""},
-		{"rt-meetings", "mic", "会议与实时录音", "原生双轨录音、远程音频伴侣与音频波形播放器", "", "Ctrl+4", "meetings recording audio 会议 录音", state.RouteMeetings, ""},
-		{"rt-collab", "bot", "协作与群聊（Bot / IM 桥接）", "专职机器人、多 Agent 群聊舞台、微信/钉钉/Telegram 桥接", "", "Ctrl+5", "collab bots groups im bridge 协作 群聊 机器人", state.RouteCollab, state.CollabTabBots},
-		{"rt-ops", "activity", "运维与开发者插件套件", "统一监控、账号配额、堡垒机 SSH、Colab GPU、GitLab CI、DBX", "", "Ctrl+6", "ops monitor accounts bastion colab gitlab dbx 运维 监控", state.RouteOps, state.OpsTabMonitor},
-		{"rt-plugins", "layers", "插件与扩展中心", "官方 21 插件与动态第三方 ESM 扩展管理与直达", "21+", "Ctrl+7", "plugins extensions marketplace 插件 扩展", state.RoutePlugins, ""},
-		{"rt-settings-models", "cube", "设置 · 模型与服务", "AI 供应商、默认/嵌入模型与本地内核状态", "", "", "settings models providers 模型 供应商", state.RouteSettings, state.SettingsTabModels},
-		{"rt-settings-secrets", "approval-strict", "设置 · 密钥库 Vault", "零暴露凭据管理、轮换与访问审计", "", "", "settings secrets vault 密钥 凭据", state.RouteSettings, state.SettingsTabSecrets},
-		{"rt-settings-diagnostics", "activity", "设置 · 性能与诊断", "原生 P50/P95 帧率与内存遥测仪表盘", "", "", "settings diagnostics perf 诊断 性能", state.RouteSettings, state.SettingsTabDiagnostics},
-		{"rt-ops-bastion", "terminal", "堡垒机 SSH（右侧边栏）", "在会话右侧边栏打开 SSH 终端桥接、高危命令审批与审计日志", "", "", "bastion ssh terminal 堡垒机 终端", state.RouteOps, state.OpsTabBastion},
-		{"rt-ops-colab", "lightning", "Colab GPU 算力台", "按需 WebView 打开 Google Colab GPU 算力队列、抢卡与实时日志", "Web", "", "colab gpu compute 算力 训练", state.RouteOps, state.OpsTabColab},
-		{"rt-ops-gitlab", "git-branch", "GitLab CI（右侧边栏）", "在会话右侧边栏查看 GitLab 流水线、作业与失败日志", "", "", "gitlab ci pipeline 流水线", state.RouteOps, state.OpsTabGitLab},
-		{"rt-ops-sentinel", "eye", "网页哨兵", "按需 WebView 打开 OA 待审 Diff、网页变更与价格趋势追踪", "Web", "", "web sentinel oa diff 网页哨兵 哨兵", state.RouteOps, state.OpsTabWebSentinel},
-		{"rt-ops-accounts", "sliders", "Agent 多账号与配额池", "Antigravity / Codex / Grok 账号切换与配额监控", "", "", "accounts quota agy 账号 配额", state.RouteOps, state.OpsTabAccounts},
-		{"rt-ops-dbx", "file-code", "DBX 数据库查询（右侧边栏）", "在会话右侧边栏浏览数据库连接、执行 SQL 与检视结果集", "", "", "dbx sql database 数据库", state.RouteOps, state.OpsTabDBX},
-		{"rt-collab-im", "wifi", "IM 消息通道桥接", "按需 WebView 打开微信 iLink 扫码绑定、钉钉与 Telegram 路由管理", "Web", "", "im bridge wechat dingtalk telegram 微信 钉钉 通道", state.RouteCollab, state.CollabTabIMBridge},
-		{"rt-collab-studio", "sparkles", "工位大厅", "按需 WebView 打开全景 2.5D Live2D 工位实景与协作舞台", "Web", "", "studio floor desk stage collab robot avatar 工位 大厅 小剧场", state.RouteCollab, state.CollabTabStage},
+	pluginCountBadge := ""
+	if len(plugins) > 0 {
+		pluginCountBadge = fmt.Sprintf("%d", len(plugins))
 	}
+	routes := []struct {
+		id, icon, title, sub, badge, shortcut, kw, pluginID string
+		route                                               state.Route
+		subTab                                              string
+	}{
+		{"rt-chat", "chat", "会话工作台", "多 Agent 实时对话、项目会话树与右侧 Sidecar", "", "Ctrl+1", "chat sessions 会话 对话", "", state.RouteChat, ""},
+		{"rt-noosphere", "noosphere", "识海 · 总览", "个人认知中枢、待确认记忆、日程雷达与未闭环事项", nooBadge, "Ctrl+2", "noosphere pulse overview 识海 总览 脉冲", "workspace-noosphere", state.RouteNoosphere, state.NoosphereTabPulse},
+		{"rt-noosphere-flow", "brain", "识海 · 分身", "数字分身状态、自我收件箱、梦境整理与战情简报", "", "", "noosphere flow self twin mindstream 识海 分身 自我 收件箱", "workspace-noosphere", state.RouteNoosphere, state.NoosphereTabFlow},
+		{"rt-noosphere-council", "sparkle", "识海 · 推演", "智囊多视角推演、拟笔代写与决策账本复盘", "", "", "noosphere council ghostwrite decision 识海 推演 智囊 代写 决策", "workspace-noosphere", state.RouteNoosphere, state.NoosphereTabCouncil},
+		{"rt-noosphere-constellation", "orbit", "识海 · 脉络", "GPU 3D 分层认知星图与实体关系检视器", "3D", "", "noosphere constellation orrery graph 识海 脉络 星图 拓扑", "workspace-noosphere", state.RouteNoosphere, state.NoosphereTabConstellation},
+		{"rt-noosphere-codex", "book", "识海 · 准则", "核心红线准则、长期记忆、知识库与工具挂载", "", "", "noosphere codex principle memory knowledge 识海 准则 记忆 知识", "workspace-noosphere", state.RouteNoosphere, state.NoosphereTabCodex},
+		{"rt-inbox", "tasks", "待办与审批收件箱", "个人待办、定时任务与 Agent 审批统一收口", "", "Ctrl+3", "inbox todo schedule 待办 收件箱", "", state.RouteInbox, ""},
+		{"rt-meetings", "mic", "会议与实时录音", "原生双轨录音、远程音频伴侣与音频波形播放器", "", "Ctrl+4", "meetings recording audio 会议 录音", "workspace-meetings", state.RouteMeetings, ""},
+		{"rt-collab", "bot", "协作与群聊（Bot / IM 桥接）", "专职机器人、多 Agent 群聊舞台、微信/钉钉/Telegram 桥接", "", "Ctrl+5", "collab bots groups im bridge 协作 群聊 机器人", "", state.RouteCollab, state.CollabTabBots},
+		{"rt-ops", "activity", "运维与开发者插件套件", "统一监控、账号配额、堡垒机 SSH、Colab GPU、GitLab CI、DBX", "", "Ctrl+6", "ops monitor accounts bastion colab gitlab dbx 运维 监控", "workspace-monitor", state.RouteOps, state.OpsTabMonitor},
+		{"rt-plugins", "layers", "插件与扩展中心", "官方插件与动态第三方 ESM 扩展管理与直达", pluginCountBadge, "Ctrl+7", "plugins extensions marketplace 插件 扩展", "", state.RoutePlugins, ""},
+		{"rt-settings-models", "cube", "设置 · 模型与服务", "AI 供应商、默认/嵌入模型与本地内核状态", "", "", "settings models providers 模型 供应商", "", state.RouteSettings, state.SettingsTabModels},
+		{"rt-settings-secrets", "approval-strict", "设置 · 密钥库 Vault", "零暴露凭据管理、轮换与访问审计", "", "", "settings secrets vault 密钥 凭据", "", state.RouteSettings, state.SettingsTabSecrets},
+		{"rt-settings-diagnostics", "activity", "设置 · 性能与诊断", "原生 P50/P95 帧率与内存遥测仪表盘", "", "", "settings diagnostics perf 诊断 性能", "", state.RouteSettings, state.SettingsTabDiagnostics},
+		{"rt-ops-bastion", "terminal", "堡垒机 SSH（右侧边栏）", "在会话右侧边栏打开 SSH 终端桥接、高危命令审批与审计日志", "", "", "bastion ssh terminal 堡垒机 终端", "bastion-ssh", state.RouteOps, state.OpsTabBastion},
+		{"rt-ops-colab", "lightning", "Colab GPU 算力台", "按需 WebView 打开 Google Colab GPU 算力队列、抢卡与实时日志", "Web", "", "colab gpu compute 算力 训练", "colab-compute", state.RouteOps, state.OpsTabColab},
+		{"rt-ops-gitlab", "git-branch", "GitLab CI（右侧边栏）", "在会话右侧边栏查看 GitLab 流水线、作业与失败日志", "", "", "gitlab ci pipeline 流水线", "gitlab-ci-viewer", state.RouteOps, state.OpsTabGitLab},
+		{"rt-ops-sentinel", "eye", "网页哨兵", "按需 WebView 打开 OA 待审 Diff、网页变更与价格趋势追踪", "Web", "", "web sentinel oa diff 网页哨兵 哨兵", "web-sentinel", state.RouteOps, state.OpsTabWebSentinel},
+		{"rt-ops-accounts", "sliders", "Agent 多账号与配额池", "Antigravity / Codex / Grok 账号切换与配额监控", "", "", "accounts quota agy 账号 配额", "workspace-agent-accounts", state.RouteOps, state.OpsTabAccounts},
+		{"rt-ops-dbx", "file-code", "DBX 数据库查询（右侧边栏）", "在会话右侧边栏浏览数据库连接、执行 SQL 与检视结果集", "", "", "dbx sql database 数据库", "dbx-viewer", state.RouteOps, state.OpsTabDBX},
+		{"rt-collab-im", "wifi", "IM 消息通道桥接", "按需 WebView 打开微信 iLink 扫码绑定、钉钉与 Telegram 路由管理", "Web", "", "im bridge wechat dingtalk telegram 微信 钉钉 通道", "im-bridge", state.RouteCollab, state.CollabTabIMBridge},
+		{"rt-collab-studio", "sparkles", "工位大厅", "按需 WebView 打开全景 2.5D Live2D 工位实景与协作舞台", "Web", "", "studio floor desk stage collab robot avatar 工位 大厅 小剧场", "workspace-studio", state.RouteCollab, state.CollabTabStage},
+	}
+	isOfficeProfile := wb.AppProfile() == "office"
 	for _, rt := range routes {
 		rt := rt
+		if isOfficeProfile && isDevOnlyHUDRoute(rt.id) {
+			continue
+		}
+		if !isHUDPluginAllowed(enabledPlugins, rt.pluginID) {
+			continue
+		}
 		items = append(items, hudItem{
 			ID: rt.id, Category: hudCatRoute, CatLabel: "工作台", Icon: rt.icon,
 			Title: rt.title, Subtitle: rt.sub, Badge: rt.badge, Shortcut: rt.shortcut, Keywords: rt.kw,
@@ -1034,15 +1183,17 @@ func (h *hudState) buildAllItems(
 			},
 		})
 	}
-	if _, ok := plugins_host.LookupWebViewPluginPage("workspace-noosphere-avatar"); ok {
-		items = append(items, hudItem{
-			ID: "rt-noosphere-avatar", Category: hudCatRoute, CatLabel: "工作台", Icon: "mic",
-			Title: "识海化身 · 全息语音球", Subtitle: "全屏打开全息语音球、双全工语音与常驻管家（支持自主收起）",
-			Badge: "全屏", Keywords: "noosphere avatar voice sphere 识海 化身 语音球 管家",
-			Run: func() {
-				wb.OpenNoosphereAvatar("")
-			},
-		})
+	if noosphereAllowed && isHUDPluginAllowed(enabledPlugins, "workspace-noosphere-avatar") {
+		if _, ok := plugins_host.LookupWebViewPluginPage("workspace-noosphere-avatar"); ok {
+			items = append(items, hudItem{
+				ID: "rt-noosphere-avatar", Category: hudCatRoute, CatLabel: "工作台", Icon: "mic",
+				Title: "识海化身 · 全息语音球", Subtitle: "全屏打开全息语音球、双全工语音与常驻管家（支持自主收起）",
+				Badge: "全屏", Keywords: "noosphere avatar voice sphere 识海 化身 语音球 管家",
+				Run: func() {
+					wb.OpenNoosphereAvatar("")
+				},
+			})
+		}
 	}
 
 	// 4. Specialist Bots (hydrated from st.Bots)
@@ -1070,10 +1221,12 @@ func (h *hudState) buildAllItems(
 		})
 	}
 
-	// 5. All 21 Official Plugins + Dynamic Extensions
-	plugins := mergeHUDPlugins(storeCatalog, enabledPlugins)
+	// 5. Official Plugins + Dynamic Extensions (filter out explicitly disabled entries)
 	for _, pl := range plugins {
 		pl := pl
+		if !isHUDPluginAllowed(enabledPlugins, pl.ID) {
+			continue
+		}
 		badge := "已启用"
 		if !pl.Enabled {
 			badge = "未启用"
@@ -1092,14 +1245,9 @@ func (h *hudState) buildAllItems(
 		})
 	}
 
-	// 6. Live Sessions (up to 16 most recent)
-	sessions := wb.store.FilteredSessions(now)
-	maxSess := len(sessions)
-	if maxSess > 16 {
-		maxSess = 16
-	}
-	for i := 0; i < maxSess; i++ {
-		s := sessions[i]
+	// 6. All Live Sessions (untruncated before query filtering so older sessions stay searchable!)
+	for _, s := range allSessions {
+		s := s
 		title := firstNonEmptyStr(s.Title, s.ID)
 		sub := strings.TrimSpace(s.ProjectName)
 		if s.Workspace != "" {
@@ -1126,20 +1274,15 @@ func (h *hudState) buildAllItems(
 		})
 	}
 
-	// 7. Projects (up to 16 most recent, with Office badge when applicable)
+	// 7. All Projects (untruncated before query filtering, with Office badge when applicable)
 	seenProj := make(map[string]bool, len(projects))
-	projCount := 0
 	for _, pr := range projects {
-		if projCount >= 16 {
-			break
-		}
 		pr := pr
 		key := firstNonEmptyStr(pr.ID, pr.ProjectID, pr.Workspace)
 		if key == "" || seenProj[key] {
 			continue
 		}
 		seenProj[key] = true
-		projCount++
 
 		title := firstNonEmptyStr(pr.ProjectName, pr.Workspace, pr.ProjectID, pr.ID)
 		badge := ""
@@ -1152,7 +1295,7 @@ func (h *hudState) buildAllItems(
 			Title: title, Subtitle: strings.TrimSpace(pr.Workspace), Badge: badge,
 			Keywords: pr.ProjectID + " " + pr.ProjectName + " " + pr.Workspace + " " + pr.ConnectionID + " project 项目 工作空间",
 			Run: func() {
-				for _, s := range sessions {
+				for _, s := range allSessions {
 					if (pr.ProjectID != "" && s.ProjectID == pr.ProjectID) ||
 						(normWS != "" && normalizeOfficeWorkspacePath(s.Workspace) == normWS) {
 						wb.OpenSessionInChat(s.AgentID, s.ID)
@@ -1165,28 +1308,36 @@ func (h *hudState) buildAllItems(
 		})
 	}
 
-	// 6. Recent Meetings (up to 8)
-	maxMeet := len(meetings)
-	if maxMeet > 8 {
-		maxMeet = 8
-	}
-	for i := 0; i < maxMeet; i++ {
-		m := meetings[i]
-		sub := strings.TrimSpace(m.Summary)
-		if sub == "" {
-			sub = strings.TrimSpace(m.MeetingDate)
+	// 8. Meetings (untruncated before query filtering; clicking selects the specific meeting ID!)
+	if meetingsAllowed {
+		for _, m := range meetings {
+			m := m
+			sub := strings.TrimSpace(m.Summary)
+			if sub == "" {
+				sub = strings.TrimSpace(m.MeetingDate)
+			}
+			items = append(items, hudItem{
+				ID: "meeting-" + m.ID, Category: hudCatInbox, CatLabel: "会议", Icon: "mic",
+				Title: firstNonEmptyStr(m.Title, "会议记录"), Subtitle: sub, Badge: m.MeetingDate,
+				Keywords: m.ID + " meeting 会议 纪要",
+				Run: func() {
+					wb.OpenMeeting(m.ID)
+				},
+			})
 		}
-		items = append(items, hudItem{
-			ID: "meeting-" + m.ID, Category: hudCatInbox, CatLabel: "会议", Icon: "mic",
-			Title: firstNonEmptyStr(m.Title, "会议记录"), Subtitle: sub, Badge: m.MeetingDate,
-			Keywords: m.ID + " meeting 会议 纪要",
-			Run: func() {
-				wb.Navigate(state.RouteMeetings, "")
-			},
-		})
 	}
 
 	return items
+}
+
+func isHUDPluginAllowed(enabled map[string]bool, pluginID string) bool {
+	if pluginID == "" || len(enabled) == 0 {
+		return true
+	}
+	if v, explicit := enabled[pluginID]; explicit {
+		return v
+	}
+	return true
 }
 
 func mergeHUDPlugins(storeCatalog []api.PluginSummary, enabled map[string]bool) []api.PluginSummary {
@@ -1293,6 +1444,15 @@ func resolvePluginToRouteOrViewer(p api.PluginSummary) (route state.Route, subTa
 		spec.TargetURL = targetURL
 	}
 	return "", "", &spec
+}
+
+func isDevOnlyHUDRoute(id string) bool {
+	switch id {
+	case "rt-ops", "rt-ops-bastion", "rt-ops-colab", "rt-ops-gitlab", "rt-ops-accounts", "rt-ops-dbx":
+		return true
+	default:
+		return false
+	}
 }
 
 func firstNonEmptyStr(vals ...string) string {

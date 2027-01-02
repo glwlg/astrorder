@@ -13,16 +13,17 @@ import (
 )
 
 func TestQuickHUDNativeWindowFillsViewportZeroGutter(t *testing.T) {
+	ui.TakeTurn(t)
 	store := state.NewStore()
 	wb := NewWorkbench(store, nil, perf.NewCollector(32))
+	defer wb.Stop()
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		wb.hud.ViewWindow(c)
-	}, hudPanelWidth, hudPanelHeight)
+	tt := ui.NewTester(wb.hud.ViewWindow, hudPanelWidth, hudPanelHeight)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
 
-	if !tt.HasText("快捷指挥") || !tt.HasText("打开经典版（Wails WebView）") {
+	if !tt.HasText("快捷指挥") || !tt.HasText("新建会话") {
 		t.Fatalf("expected Quick HUD window items rendered, texts=%v", tt.Texts())
 	}
 
@@ -50,4 +51,5 @@ func TestQuickHUDNativeWindowFillsViewportZeroGutter(t *testing.T) {
 			_ = f.Close()
 		}
 	}
+	assertCleanShellReactivity(t, tt)
 }

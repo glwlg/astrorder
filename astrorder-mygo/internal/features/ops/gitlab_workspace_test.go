@@ -95,9 +95,10 @@ func TestGitLabAutoDetectsActiveSessionWorkspaceAndReloadsOnSwitch(t *testing.T)
 
 	client := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
 	page := NewPage(st, client, Callbacks{})
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newOpsTester(t, func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.ViewSidecarPanel(c, state.OpsTabGitLab)
+		page.ViewSidecarPanel(state.OpsTabGitLab)
 	}, 520, 820)
 
 	deadline := time.Now().Add(3 * time.Second)
@@ -140,12 +141,12 @@ func TestGitLabAutoDetectsActiveSessionWorkspaceAndReloadsOnSwitch(t *testing.T)
 
 func TestGitLabTwoPaneLayoutWatchPlayAndQuoteToComposer(t *testing.T) {
 	var (
-		mu             sync.Mutex
-		watchStarted   bool
-		watchCanceled  bool
-		playedJobID    bool
-		activeWatches  []api.GitLabPipelineWatch
-		recentWatches  []api.GitLabPipelineWatch
+		mu            sync.Mutex
+		watchStarted  bool
+		watchCanceled bool
+		playedJobID   bool
+		activeWatches []api.GitLabPipelineWatch
+		recentWatches []api.GitLabPipelineWatch
 	)
 	nowISO := time.Now().Add(-2 * time.Minute).Format(time.RFC3339)
 
@@ -285,9 +286,10 @@ func TestGitLabTwoPaneLayoutWatchPlayAndQuoteToComposer(t *testing.T) {
 	page := NewPage(st, client, Callbacks{})
 	defer page.Close()
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newOpsTester(t, func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.ViewSidecarPanel(c, state.OpsTabGitLab)
+		page.ViewSidecarPanel(state.OpsTabGitLab)
 	}, 940, 760)
 
 	waitUntil(t, tt, "gitlab 2-pane sidecar hydrated", func() bool {

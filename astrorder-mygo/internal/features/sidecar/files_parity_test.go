@@ -125,7 +125,7 @@ func TestFileExplorerToolbarCRUDAndUpload(t *testing.T) {
 		}, nil
 	}
 
-	tt := makePanelTester(store, panel, 980, 720)
+	tt := makePanelTester(t, store, panel, 980, 720)
 	waitUntil(t, tt, store, "initial tree and hidden .env loaded", func() bool {
 		return tt.HasText("src") && tt.HasText(".env") && tt.HasText("README.md")
 	})
@@ -166,10 +166,10 @@ func TestFileExplorerToolbarCRUDAndUpload(t *testing.T) {
 		t.Fatalf("click 新建文件夹: %v", err)
 	}
 	tt.Frame()
-	if !panel.fileModalOpen || panel.fileModalKind != "new-dir" {
-		t.Fatalf("expected new-dir modal open, got open=%v kind=%q", panel.fileModalOpen, panel.fileModalKind)
+	if !panel.fileModalOpenSig().Peek() || panel.fileModalKind != "new-dir" {
+		t.Fatalf("expected new-dir modal open, got open=%v kind=%q", panel.fileModalOpenSig().Peek(), panel.fileModalKind)
 	}
-	panel.fileModalInput = "components"
+	panel.fileModalInputSig().Set("components")
 	tt.Frame()
 	if err := tt.Click("确认新建文件夹"); err != nil {
 		t.Fatalf("click 确认新建文件夹: %v", err)
@@ -196,7 +196,7 @@ func TestFileExplorerToolbarCRUDAndUpload(t *testing.T) {
 		t.Fatalf("write drop file: %v", err)
 	}
 	if rect, ok := tt.Find("README.md"); ok {
-		tt.DropFiles(rect.X+10, rect.Y+10, tmpDrop)
+		tt.DropFiles(ui.Point{X: rect.X + 10, Y: rect.Y + 10}, tmpDrop)
 		waitUntil(t, tt, store, "drag-drop upload API called", func() bool {
 			mu.Lock()
 			defer mu.Unlock()
@@ -336,7 +336,7 @@ func TestFileExplorerContextMenuActionsAndModals(t *testing.T) {
 		return true, "/tmp/" + suggestedName, nil
 	}
 
-	tt := makePanelTester(store, panel, 980, 740)
+	tt := makePanelTester(t, store, panel, 980, 740)
 	waitUntil(t, tt, store, "tree loaded", func() bool {
 		return tt.HasText("src") && tt.HasText("notes.md")
 	})
@@ -393,8 +393,15 @@ func TestFileExplorerContextMenuActionsAndModals(t *testing.T) {
 	}
 	waitUntil(t, tt, store, "stage API called", func() bool {
 		mu.Lock()
-		defer mu.Unlock()
-		return len(stagedPaths) == 1 && stagedPaths[0] == "/ws/demo/src/main.go"
+		ok := len(stagedPaths) == 1 && stagedPaths[0] == "/ws/demo/src/main.go"
+		mu.Unlock()
+		if !ok {
+			return false
+		}
+		panel.mu.Lock()
+		busy := panel.fileMutating
+		panel.mu.Unlock()
+		return !busy
 	})
 
 	// 4. Right-click main.go -> 下载 / 另存为
@@ -431,19 +438,25 @@ func TestFileExplorerContextMenuActionsAndModals(t *testing.T) {
 		t.Fatalf("choose 重命名: %v", err)
 	}
 	tt.Frame()
-	if !panel.fileModalOpen || panel.fileModalKind != "rename" || panel.fileModalInput != "main.go" {
+	if !panel.fileModalOpenSig().Peek() || panel.fileModalKind != "rename" || panel.fileModalInputSig().Peek() != "main.go" {
 		t.Fatalf("expected rename modal prefilled with main.go, got open=%v kind=%q input=%q",
-			panel.fileModalOpen, panel.fileModalKind, panel.fileModalInput)
+			panel.fileModalOpenSig().Peek(), panel.fileModalKind, panel.fileModalInputSig().Peek())
 	}
-	panel.fileModalInput = "app.go"
+	panel.fileModalInputSig().Set("app.go")
 	tt.Frame()
 	if err := tt.Click("确认重命名"); err != nil {
 		t.Fatalf("click 确认重命名: %v", err)
 	}
 	waitUntil(t, tt, store, "rename API called", func() bool {
 		mu.Lock()
-		defer mu.Unlock()
-		return renamedFrom == "/ws/demo/src/main.go" && renamedTo == "/ws/demo/src/app.go"
+		done := renamedFrom == "/ws/demo/src/main.go" && renamedTo == "/ws/demo/src/app.go"
+		mu.Unlock()
+		if !done {
+			return false
+		}
+		var loading bool
+		store.Read(func(st *state.State) { loading = st.Sidecar.Loading })
+		return !loading
 	})
 
 	// 7. Right-click notes.md -> 删除 confirmation modal
@@ -454,16 +467,22 @@ func TestFileExplorerContextMenuActionsAndModals(t *testing.T) {
 		t.Fatalf("choose 删除: %v", err)
 	}
 	tt.Frame()
-	if !panel.fileModalOpen || panel.fileModalKind != "delete" {
-		t.Fatalf("expected delete modal open, got open=%v kind=%q", panel.fileModalOpen, panel.fileModalKind)
+	if !panel.fileModalOpenSig().Peek() || panel.fileModalKind != "delete" {
+		t.Fatalf("expected delete modal open, got open=%v kind=%q", panel.fileModalOpenSig().Peek(), panel.fileModalKind)
 	}
 	if err := tt.Click("确认删除"); err != nil {
 		t.Fatalf("click 确认删除: %v", err)
 	}
 	waitUntil(t, tt, store, "delete API called", func() bool {
 		mu.Lock()
-		defer mu.Unlock()
-		return deletedPath == "/ws/demo/notes.md"
+		done := deletedPath == "/ws/demo/notes.md"
+		mu.Unlock()
+		if !done {
+			return false
+		}
+		var loading bool
+		store.Read(func(st *state.State) { loading = st.Sidecar.Loading })
+		return !loading
 	})
 
 	// 8. Right-click SQL file -> 在 DBX 数据库中打开 (requires dbx-viewer enabled)
@@ -491,7 +510,7 @@ func TestFileExplorerContextMenuActionsAndModals(t *testing.T) {
 		t.Fatalf("choose 在此新建文件: %v (menu=%v)", err, tt.Menu())
 	}
 	tt.Frame()
-	panel.fileModalInput = "helper.go"
+	panel.fileModalInputSig().Set("helper.go")
 	tt.Frame()
 	if err := tt.Click("确认新建文件"); err != nil {
 		t.Fatalf("click 确认新建文件: %v", err)
@@ -540,7 +559,7 @@ func TestFileExplorerContentSearchAndLineJump(t *testing.T) {
 
 	client := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
 	panel := New(store, client)
-	tt := makePanelTester(store, panel, 980, 720)
+	tt := makePanelTester(t, store, panel, 980, 720)
 	waitUntil(t, tt, store, "tree loaded", func() bool {
 		return tt.HasText("service.go")
 	})
@@ -549,7 +568,7 @@ func TestFileExplorerContentSearchAndLineJump(t *testing.T) {
 	if err := tt.Click("内容"); err != nil {
 		t.Fatalf("click 内容 search mode: %v", err)
 	}
-	panel.fileQuery = "FindMeToken_42"
+	panel.fileQuerySig().Set("FindMeToken_42")
 	waitUntil(t, tt, store, "content search result shown", func() bool {
 		return tt.HasText("L4") && tt.HasText("找到 1 处内容匹配")
 	})
@@ -594,7 +613,7 @@ func TestCodeAndMarkdownViewerParityFeatures(t *testing.T) {
 	const goPath = "/ws/demo/src/greet.go"
 	panel.OpenFile(goPath)
 
-	tt := makePanelTester(store, panel, 1180, 760)
+	tt := makePanelTester(t, store, panel, 1180, 760)
 	waitUntil(t, tt, store, "greet.go loaded", func() bool {
 		return strings.Contains(panel.CodeContent(), "alpha")
 	})
@@ -605,12 +624,12 @@ func TestCodeAndMarkdownViewerParityFeatures(t *testing.T) {
 	}
 	tt.Frame()
 	doc := panel.fileDocs[goPath]
-	if doc == nil || !doc.findOpen {
+	if doc == nil || !doc.findOpen.Peek() {
 		t.Fatal("expected find bar open after clicking 查找")
 	}
 
 	// Case-insensitive search matches both "alpha" and "Alpha" (2 matches)
-	doc.findQuery = "alpha"
+	doc.findQuery.Set("alpha")
 	tt.Frame()
 	if !tt.HasText("1/2") {
 		t.Fatalf("expected 1/2 matches for 'alpha', got texts=%v", tt.Texts())
@@ -637,7 +656,7 @@ func TestCodeAndMarkdownViewerParityFeatures(t *testing.T) {
 		t.Fatalf("click 展开替换: %v", err)
 	}
 	tt.Frame()
-	doc.findReplaceText = "beta"
+	doc.findReplaceText.Set("beta")
 	tt.Frame()
 	if err := tt.Click("全部替换"); err != nil {
 		t.Fatalf("click 全部替换: %v", err)
@@ -655,25 +674,25 @@ func TestCodeAndMarkdownViewerParityFeatures(t *testing.T) {
 		t.Fatalf("click 关闭查找: %v", err)
 	}
 	tt.Frame()
-	if doc.findOpen {
+	if doc.findOpen.Peek() {
 		t.Fatal("expected find bar closed after 关闭查找")
 	}
 	tt.Key(ui.Cmd, ui.KeyF)
 	tt.Frame()
-	if !doc.findOpen {
+	if !doc.findOpen.Peek() {
 		t.Fatal("expected find bar reopened via Cmd/Ctrl+F shortcut")
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if doc.findOpen {
+	if doc.findOpen.Peek() {
 		t.Fatal("expected find bar closed via Escape key")
 	}
 	tt.Key(ui.Cmd, ui.KeyG)
 	tt.Frame()
-	if !doc.gotoLineOpen {
+	if !doc.gotoLineOpen.Peek() {
 		t.Fatal("expected goto-line bar opened via Cmd/Ctrl+G shortcut")
 	}
-	doc.gotoLineInput = "5"
+	doc.gotoLineInput.Set("5")
 	tt.Frame()
 	if err := tt.Click("跳转"); err != nil {
 		t.Fatalf("click 跳转: %v", err)
@@ -759,7 +778,7 @@ func TestCodeAndMarkdownViewerParityFeatures(t *testing.T) {
 	}
 	tt.Frame()
 	mdDoc := panel.fileDocs[mdPath]
-	mdDoc.findQuery = "target"
+	mdDoc.findQuery.Set("target")
 	tt.Frame()
 	if !tt.HasText("1/1") || !tt.HasText("定位源码") {
 		t.Fatalf("expected 1/1 match & 定位源码 in markdown reading find bar; texts=%v", tt.Texts())
@@ -768,8 +787,8 @@ func TestCodeAndMarkdownViewerParityFeatures(t *testing.T) {
 		t.Fatalf("click 定位源码: %v", err)
 	}
 	tt.Frame()
-	if mdDoc.mdMode != "source" {
-		t.Fatalf("expected mdMode=source after 定位源码, got %q", mdDoc.mdMode)
+	if mdDoc.mdMode.Peek() != "source" {
+		t.Fatalf("expected mdMode=source after 定位源码, got %q", mdDoc.mdMode.Peek())
 	}
 
 	// Switch to 分栏 (Split live editor + preview) and verify clean rendering in Light & Dark
@@ -777,8 +796,8 @@ func TestCodeAndMarkdownViewerParityFeatures(t *testing.T) {
 		t.Fatalf("click 分栏: %v", err)
 	}
 	tt.Frame()
-	if mdDoc.mdMode != "split" {
-		t.Fatalf("expected mdMode=split, got %q", mdDoc.mdMode)
+	if mdDoc.mdMode.Peek() != "split" {
+		t.Fatalf("expected mdMode=split, got %q", mdDoc.mdMode.Peek())
 	}
 	for _, dark := range []bool{false, true} {
 		store.SetDark(dark)
@@ -814,7 +833,7 @@ func TestSidecarTabStripContextMenuAndRecentFiles(t *testing.T) {
 	panel.OpenFile("/ws/demo/b.go")
 	panel.OpenFile("/ws/demo/c.go")
 
-	tt := makePanelTester(store, panel, 1080, 720)
+	tt := makePanelTester(t, store, panel, 1080, 720)
 	tt.Frame()
 
 	// Right-click b.go tab -> 关闭右侧标签页 closes c.go and records it in recentClosedFiles
@@ -907,12 +926,12 @@ func TestImageViewerRotateDownloadAndQuoteParity(t *testing.T) {
 
 	const imgPath = "/ws/demo/snapshots/shot.png"
 	panel.OpenFile(imgPath)
-	tt := makePanelTester(store, panel, 1280, 820)
+	tt := makePanelTester(t, store, panel, 1280, 820)
 	waitUntil(t, tt, store, "shot.png decoded", func() bool {
 		return tt.HasText("320×200")
 	})
 
-	// 1. Rotate 90° CW -> swaps bitmap dimensions & displays 旋转 90° in footer
+	// 1. Rotate 90° CW -> asynchronously swaps bitmap dimensions & displays 旋转 90° in footer
 	if err := tt.Click("向右旋转"); err != nil {
 		t.Fatalf("click 向右旋转: %v", err)
 	}
@@ -920,12 +939,12 @@ func TestImageViewerRotateDownloadAndQuoteParity(t *testing.T) {
 	if panel.imageRotMap[imgPath] != 90 || !tt.HasText("旋转 90°") {
 		t.Fatalf("expected 90 deg rotation, got deg=%d texts=%v", panel.imageRotMap[imgPath], tt.Texts())
 	}
-	panel.mu.Lock()
-	entry := panel.imageCache[imgPath]
-	panel.mu.Unlock()
-	if entry == nil || entry.rotatedDims[90] != [2]int{200, 320} {
-		t.Fatalf("expected rotated 90 deg bitmap dimensions [200 320], got %+v", entry.rotatedDims)
-	}
+	waitUntil(t, tt, store, "async 90 deg rotated bitmap ready", func() bool {
+		panel.mu.Lock()
+		defer panel.mu.Unlock()
+		entry := panel.imageCache[imgPath]
+		return entry != nil && entry.rotatedDims[90] == [2]int{200, 320} && entry.rotatedBmps[90] != nil
+	})
 
 	// Rotate 90° CCW -> back to 0°
 	if err := tt.Click("向左旋转"); err != nil {
@@ -989,7 +1008,7 @@ func TestFileTreeHoverMoreMenuStaysOpenAfterPointerLeavesRow(t *testing.T) {
 	store := newSeededStore()
 	client := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
 	panel := New(store, client)
-	tt := makePanelTester(store, panel, 980, 740)
+	tt := makePanelTester(t, store, panel, 980, 740)
 	waitUntil(t, tt, store, "tree loaded", func() bool {
 		return tt.HasText("notes.md")
 	})
@@ -998,7 +1017,7 @@ func TestFileTreeHoverMoreMenuStaysOpenAfterPointerLeavesRow(t *testing.T) {
 	if !ok {
 		t.Fatalf("notes.md row not found; texts=%v", tt.Texts())
 	}
-	tt.Move(rowRect.X+rowRect.W/2, rowRect.Y+rowRect.H/2)
+	tt.MoveTo(ui.Point{X: rowRect.X + rowRect.W/2, Y: rowRect.Y + rowRect.H/2})
 	tt.Frame()
 
 	if err := tt.Click("操作·notes.md"); err != nil {
@@ -1009,7 +1028,7 @@ func TestFileTreeHoverMoreMenuStaysOpenAfterPointerLeavesRow(t *testing.T) {
 	}
 
 	// Move pointer completely off the file tree row and pump frames.
-	tt.Move(10, 10)
+	tt.MoveTo(ui.Point{X: 10, Y: 10})
 	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
 

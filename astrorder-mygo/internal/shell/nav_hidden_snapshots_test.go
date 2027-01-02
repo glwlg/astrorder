@@ -231,7 +231,9 @@ func TestNavRailHiddenInteractionsSnapshots(t *testing.T) {
 	wb := shell.NewWorkbench(st, client, nil)
 	defer wb.Stop()
 
+	ui.TakeTurn(t)
 	tt := ui.NewTesterWith(wb.View, 1440, 900, ui.TesterOptions{Now: fixedNow})
+	t.Cleanup(tt.Close)
 
 	waitText := func(want string) {
 		t.Helper()
@@ -253,7 +255,7 @@ func TestNavRailHiddenInteractionsSnapshots(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing 统计 nav button")
 	}
-	tt.Move(statRect.X+statRect.W/2, statRect.Y+statRect.H/2)
+	tt.MoveTo(ui.Point{X: statRect.X + statRect.W/2, Y: statRect.Y + statRect.H/2})
 	tt.Advance(180 * time.Millisecond)
 	waitText("今日模型用量")
 	waitText("gemini-3-pro-high")
@@ -264,7 +266,7 @@ func TestNavRailHiddenInteractionsSnapshots(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing 账号 nav button")
 	}
-	tt.Move(accRect.X+accRect.W/2, accRect.Y+accRect.H/2)
+	tt.MoveTo(ui.Point{X: accRect.X + accRect.W/2, Y: accRect.Y + accRect.H/2})
 	tt.Advance(180 * time.Millisecond)
 	waitText("Antigravity 额度")
 	waitText("陆维 · 主力 Ultra")
@@ -272,7 +274,7 @@ func TestNavRailHiddenInteractionsSnapshots(t *testing.T) {
 	saveNavSnapPNG(t, filepath.Join(snapDir, "audit_nav_accounts_hover.png"), tt.Image())
 
 	// Dismiss hover card
-	tt.Move(900, 500)
+	tt.MoveTo(ui.Point{X: 900, Y: 500})
 	tt.Advance(260 * time.Millisecond)
 
 	// 3. Collapse sidebar & hover 会话 -> audit_nav_sidebar_peek.png
@@ -282,7 +284,7 @@ func TestNavRailHiddenInteractionsSnapshots(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing 会话 nav button")
 	}
-	tt.Move(chatRect.X+chatRect.W/2, chatRect.Y+chatRect.H/2)
+	tt.MoveTo(ui.Point{X: chatRect.X + chatRect.W/2, Y: chatRect.Y + chatRect.H/2})
 	tt.Advance(180 * time.Millisecond)
 	waitText("固定侧栏")
 	saveNavSnapPNG(t, filepath.Join(snapDir, "audit_nav_sidebar_peek.png"), tt.Image())
@@ -297,6 +299,16 @@ func TestNavRailHiddenInteractionsSnapshots(t *testing.T) {
 	waitText("120 记忆 · 42 准则")
 	waitText("梳理今天工作域最优先的三件事")
 	saveNavSnapPNG(t, filepath.Join(snapDir, "audit_nav_noosphere_chat_home.png"), tt.Image())
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked signal reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Fatalf("owned writes outside handlers: %v", ow)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("static effects: %v", se)
+	}
 }
 
 func saveNavSnapPNG(t *testing.T, path string, img image.Image) {

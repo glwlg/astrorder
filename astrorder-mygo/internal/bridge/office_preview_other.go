@@ -4,6 +4,7 @@ package bridge
 
 import (
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -31,9 +32,9 @@ func (h *OfficePreviewHost) State() OfficePreviewStageState {
 }
 
 // Render mounts a placeholder viewport box on non-Windows (callers fall back to native/WebView).
-func (h *OfficePreviewHost) Render(c *ui.Context, _ OfficePreviewRequest) OfficePreviewStageState {
-	if c != nil {
-		ui.Box(c).Fill()
+func (h *OfficePreviewHost) Render(_ OfficePreviewRequest) OfficePreviewStageState {
+	if ui.Current() != nil {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill))
 	}
 	return OfficePreviewStageState{Supported: false}
 }

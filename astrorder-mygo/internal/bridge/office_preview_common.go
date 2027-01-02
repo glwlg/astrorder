@@ -50,9 +50,19 @@ func isASCIIAlpha(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
-func isSSHConn(connID string) bool {
+// IsSSHConnection reports whether connID identifies a remote SSH target.
+// Empty, "local", "wsl", and "wsl:<distro>" are treated as local/WSL; all other
+// connection IDs (including UUIDs and custom connection names) are remote SSH.
+func IsSSHConnection(connID string) bool {
 	lc := strings.ToLower(strings.TrimSpace(connID))
-	return strings.HasPrefix(lc, "ssh:") || strings.HasPrefix(lc, "ssh-")
+	if lc == "" || lc == "local" || lc == "wsl" || strings.HasPrefix(lc, "wsl:") {
+		return false
+	}
+	return true
+}
+
+func isSSHConn(connID string) bool {
+	return IsSSHConnection(connID)
 }
 
 func extractWSLDistro(connID string) string {
@@ -190,6 +200,11 @@ func detectWindowsWSLDistro() string {
 	return cachedWSLDistro
 }
 
+type officeUISub struct {
+	ctx      *ui.Context
+	onChange func()
+}
+
 // OfficePreviewHost embeds Windows Shell IPreviewHandler (Microsoft Excel, Word,
 // PowerPoint, WPS, Edge PDF) directly inside the right Sidecar viewport bounds
 // via an owned borderless Win32 host HWND (compatible with MyGo DirectComposition).
@@ -197,7 +212,7 @@ func detectWindowsWSLDistro() string {
 type OfficePreviewHost struct {
 	mu           sync.Mutex
 	win          *mygo.Window
-	stageHandle  ui.Handle
+	stageEl      ui.Element
 	occluded     bool
 	dark         bool
 	activeKey    string
@@ -210,10 +225,53 @@ type OfficePreviewHost struct {
 	lastBounds   ui.Rect
 	hasBounds    bool
 	unsubs       []func()
+	nextSubID    uint64
+	uiSubs       map[uint64]officeUISub
 	platformImpl *officePreviewPlatform
 }
 
 // NewOfficePreviewHost constructs a lazy, zero-idle-cost native Office Preview Handler host.
 func NewOfficePreviewHost() *OfficePreviewHost {
 	return &OfficePreviewHost{}
+}
+
+// SubscribeUI registers onChange to run on the UI thread via c.Post whenever
+// the OfficePreviewHost loading/ready/error status changes.
+func (h *OfficePreviewHost) SubscribeUI(c *ui.Context, onChange func()) func() {
+	if h == nil || c == nil || onChange == nil {
+		return func() {}
+	}
+	h.mu.Lock()
+	if h.uiSubs == nil {
+		h.uiSubs = make(map[uint64]officeUISub)
+	}
+	h.nextSubID++
+	id := h.nextSubID
+	h.uiSubs[id] = officeUISub{ctx: c, onChange: onChange}
+	h.mu.Unlock()
+	return func() {
+		h.mu.Lock()
+		delete(h.uiSubs, id)
+		h.mu.Unlock()
+	}
+}
+
+func (h *OfficePreviewHost) notifyUI() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	if len(h.uiSubs) == 0 {
+		h.mu.Unlock()
+		return
+	}
+	list := make([]officeUISub, 0, len(h.uiSubs))
+	for _, sub := range h.uiSubs {
+		list = append(list, sub)
+	}
+	h.mu.Unlock()
+	for _, sub := range list {
+		sub := sub
+		sub.ctx.Post(sub.onChange)
+	}
 }

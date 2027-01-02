@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -149,192 +150,235 @@ func (m *MobileApp) syncMobileDraftShelfOpAsync(scope, op, removedID string) {
 
 // renderDraftShelfSheetBody renders the interactive iOS-style bottom sheet for the
 // project-scoped Draft Shelf synced with PC Desktop & Web.
-func (m *MobileApp) renderDraftShelfSheetBody(c *ui.Context, p theme.Palette, snap *mobileSnap) {
-	scope := snap.DraftScope
-	if scope == "" {
-		scope = state.ScopeForProject(snap.ProjectID)
-	}
-	title := "草稿箱"
-	if strings.TrimSpace(snap.DraftLabel) != "" {
-		title = "项目草稿箱 · " + strings.TrimSpace(snap.DraftLabel)
-	}
-	hasComposerContent := strings.TrimSpace(m.composerInput) != "" || len(snap.Composer.Attachments) > 0
-
-	// Header row
-	ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
-		mobSkeuoIcon(c, "inbox", "archive", 18, p.Orange)
-		ui.Text(c, title).FontSize(15).FontWeight(700).TextColor(p.Ink).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
-		if len(snap.Drafts) > 0 {
-			mobBadge(c, fmt.Sprintf("%d 条", len(snap.Drafts)), p.Orange, p.OrangeSoft)
+func (m *MobileApp) renderDraftShelfSheetBody(p theme.Palette, snap *mobileSnap) {
+	ui.Dynamic(func() {
+		m.sheetRev.Track()
+		m.uiRev.Track()
+		if m.composerInputSig != nil {
+			_ = m.composerInputSig.Get()
 		}
-		if len(snap.Drafts) > 0 {
-			clearBtn := ui.Box(c).Key("mob-draft-clear-all").Padding(4, 9).Radius(8).Background(p.RedSoft).Cursor(ui.CursorPointer).Label("清空草稿箱")
-			clearBtn.Children(func() {
-				ui.Text(c, "清空").FontSize(12).FontWeight(650).TextColor(p.Red).SingleLine()
+		curP := p
+		curSnap := snap
+		if m.store != nil {
+			_ = m.store.DraftsSig().Get()
+			_ = m.store.ComposerSig().Get()
+			_ = m.store.ActiveSessionSig().Get()
+			_ = m.store.DarkSig().Get()
+			curP = m.currentPalette()
+			captured, _ := m.peekSnapshot()
+			curSnap = &captured
+		}
+		if curSnap == nil {
+			return
+		}
+
+		scope := curSnap.DraftScope
+		if scope == "" {
+			scope = state.ScopeForProject(curSnap.ProjectID)
+		}
+		title := "草稿箱"
+		if strings.TrimSpace(curSnap.DraftLabel) != "" {
+			title = "项目草稿箱 · " + strings.TrimSpace(curSnap.DraftLabel)
+		}
+		hasComposerContent := strings.TrimSpace(m.composerText()) != "" || len(curSnap.Composer.Attachments) > 0
+
+		// Header row
+		ui.Row().Style(s.Width(s.Percent(100)), s.Align(s.Center), s.Gap(8)).Children(func() {
+			mobSkeuoIcon("inbox", "archive", 18, curP.Orange)
+			ui.Text(title).Style(s.FontSize(15), s.FontWeight(700), s.TextColor(curP.Ink), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0))
+			if len(curSnap.Drafts) > 0 {
+				mobBadge(fmt.Sprintf("%d 条", len(curSnap.Drafts)), curP.Orange, curP.OrangeSoft)
+			}
+			if len(curSnap.Drafts) > 0 {
+				clearBtn := ui.Box().Key("mob-draft-clear-all").
+					Style(
+						s.Padding(4, 9),
+						s.Radius(8),
+						s.Background(curP.RedSoft),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(curP.Red.Alpha(0.22))),
+						s.Pressed(s.Background(curP.Red.Alpha(0.22))),
+					).
+					Label("清空草稿箱")
+				clearBtn.Children(func() {
+					ui.Text("清空").Style(s.FontSize(12), s.FontWeight(650), s.TextColor(curP.Red), s.SingleLine(true))
+				})
+				clearBtn.OnClick(func() {
+					m.store.Update(func(st *state.State) {
+						if st.Drafts != nil {
+							st.Drafts.ClearProject(scope)
+						}
+					})
+					m.triggerHaptic()
+					m.pushToast("已清空项目草稿箱", state.ToastInfo)
+					m.syncMobileDraftShelfOpAsync(scope, "clear", "")
+					m.notifySheet()
+					m.Invalidate()
+				})
+			}
+		})
+
+		ui.Text("同项目 PC、Web 与手机实时同步；恢复时若输入框非空，将自动互换暂存。").
+			Style(s.FontSize(11.5), s.TextColor(curP.Subtle))
+
+		if hasComposerContent {
+			stashNow := ui.Row().Key("mob-draft-stash-now").
+				Style(
+					s.Width(s.Percent(100)),
+					s.Padding(9, 12),
+					s.Gap(8),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Radius(10),
+					s.Background(curP.OrangeSoft),
+					s.BorderWidth(1),
+					s.BorderColor(curP.Orange),
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(curP.Orange.Alpha(0.22))),
+					s.Pressed(s.Background(curP.Orange.Alpha(0.22))),
+				).
+				Label("暂存当前输入框内容")
+			stashNow.Children(func() {
+				mobSVGIcon("plus", 14, curP.Orange)
+				ui.Text("暂存当前输入框内容").Style(s.FontSize(13), s.FontWeight(650), s.TextColor(curP.Orange), s.SingleLine(true))
 			})
-			if clearBtn.Clicked() {
+			stashNow.OnClick(func() {
+				curInput := m.composerText()
+				var res state.DraftActionResult
 				m.store.Update(func(st *state.State) {
 					if st.Drafts != nil {
-						st.Drafts.ClearProject(scope)
+						res = st.Drafts.ClickStashOrToggleWithSession(scope, curSnap.Session.Title, curInput, st.Composer.Attachments)
+						if res.Action == "stashed" {
+							st.Composer.Input = res.NextText
+							st.Composer.Attachments = res.NextAttachments
+						}
 					}
 				})
-				m.triggerHaptic()
-				m.pushToast("已清空项目草稿箱", state.ToastInfo)
-				m.syncMobileDraftShelfOpAsync(scope, "clear", "")
-				m.Invalidate()
-			}
-		}
-	})
-
-	ui.Text(c, "同项目 PC、Web 与手机实时同步；恢复时若输入框非空，将自动互换暂存。").
-		FontSize(11.5).TextColor(p.Subtle).Wrap()
-
-	if hasComposerContent {
-		stashNow := ui.Row(c.Key("mob-draft-stash-now")).
-			WidthPercent(100).
-			Padding(9, 12).
-			Gap(8).
-			AlignItems(ui.Center).
-			Justify(ui.Center).
-			Radius(10).
-			Background(p.OrangeSoft).
-			Border(1, p.Orange).
-			Cursor(ui.CursorPointer).
-			Label("暂存当前输入框内容")
-		stashNow.Children(func() {
-			mobSVGIcon(c, "plus", 14, p.Orange)
-			ui.Text(c, "暂存当前输入框内容").FontSize(13).FontWeight(650).TextColor(p.Orange).SingleLine()
-		})
-		if stashNow.Clicked() {
-			var res state.DraftActionResult
-			m.store.Update(func(st *state.State) {
-				if st.Drafts != nil {
-					res = st.Drafts.ClickStashOrToggleWithSession(scope, snap.Session.Title, m.composerInput, st.Composer.Attachments)
-					if res.Action == "stashed" {
-						st.Composer.Input = res.NextText
-						st.Composer.Attachments = res.NextAttachments
-					}
+				if res.Action == "stashed" {
+					m.setComposerText("")
+					m.lastSyncedStoreInput = ""
+					m.triggerHaptic()
+					m.pushToast("已暂存并同步到项目草稿箱", state.ToastSuccess)
+					m.syncMobileDraftShelfOpAsync(scope, "stash", "")
+					m.notifySheet()
+					m.Invalidate()
 				}
 			})
-			if res.Action == "stashed" {
-				m.composerInput = ""
-				m.lastSyncedStoreInput = ""
-				m.triggerHaptic()
-				m.pushToast("已暂存并同步到项目草稿箱", state.ToastSuccess)
-				m.syncMobileDraftShelfOpAsync(scope, "stash", "")
-				m.Invalidate()
-			}
 		}
-	}
 
-	ui.Scroll(c).WidthPercent(100).MaxHeight(340).Children(func() {
-		ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
-			if len(snap.Drafts) == 0 {
-				ui.Column(c).WidthPercent(100).Padding(24, 12).AlignItems(ui.Center).Gap(6).Children(func() {
-					mobSkeuoIcon(c, "inbox", "archive", 26, p.Subtle)
-					ui.Text(c, "项目草稿箱为空").FontSize(13.5).FontWeight(600).TextColor(p.Muted)
-					ui.Text(c, "输入框有内容时，点击草稿箱图标即可一键暂存并同步到 PC").FontSize(11.5).TextColor(p.Subtle).Wrap()
-				})
-				return
-			}
-
-			for _, d := range snap.Drafts {
-				d := d
-				preview := strings.TrimSpace(d.Text)
-				if preview == "" && len(d.Attachments) > 0 {
-					names := make([]string, 0, len(d.Attachments))
-					for _, a := range d.Attachments {
-						names = append(names, mobNonEmpty(a.Attachment.Name, "附件"))
-					}
-					preview = "[附件] " + strings.Join(names, "、")
-				}
-				if preview == "" {
-					preview = "（空草稿）"
-				}
-
-				ui.Column(c.Key("mob-draft-item-"+d.ID)).
-					WidthPercent(100).
-					Padding(10, 12).
-					Gap(7).
-					Radius(11).
-					Background(p.CardActive).
-					Border(1, p.Border).
-					Children(func() {
-						ui.Text(c, preview).
-							FontSize(13.5).
-							LineHeight(1.42).
-							TextColor(p.Ink).
-							MaxLines(3).
-							Ellipsis("…").
-							Wrap()
-
-						ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Children(func() {
-							meta := mobFormatDraftTime(d.SavedAt)
-							if len(d.Attachments) > 0 {
-								meta += fmt.Sprintf(" · %d 个附件", len(d.Attachments))
-							}
-							if d.SourceSessionTitle != "" {
-								meta += " · " + d.SourceSessionTitle
-							}
-							ui.Text(c, meta).FontSize(11).TextColor(p.Subtle).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
-
-							restoreBtn := ui.Box(c).Key("mob-draft-restore-"+d.ID).
-								Padding(5, 11).
-								Radius(8).
-								Background(p.OrangeSoft).
-								Cursor(ui.CursorPointer).
-								Label("恢复草稿")
-							restoreBtn.Children(func() {
-								ui.Text(c, "恢复").FontSize(12).FontWeight(650).TextColor(p.Orange).SingleLine()
-							})
-							if restoreBtn.Clicked() {
-								var restored state.DraftActionResult
-								var ok bool
-								m.store.Update(func(st *state.State) {
-									if st.Drafts != nil {
-										restored, ok = st.Drafts.RestoreDraftWithSession(scope, d.ID, snap.Session.Title, m.composerInput, st.Composer.Attachments)
-										if ok {
-											st.Composer.Input = restored.NextText
-											st.Composer.Attachments = restored.NextAttachments
-										}
-									}
-								})
-								if ok {
-									m.composerInput = restored.NextText
-									m.lastSyncedStoreInput = restored.NextText
-									m.activeSessionSheet = ""
-									m.triggerHaptic()
-									m.pushToast(mobNonEmpty(restored.ToastMessage, "已恢复草稿"), state.ToastSuccess)
-									m.syncMobileDraftShelfOpAsync(scope, "delete", d.ID)
-									m.Invalidate()
-								}
-							}
-
-							delBtn := ui.Box(c).Key("mob-draft-del-"+d.ID).
-								Size(28, 28).
-								Radius(8).
-								Background(p.CardBg).
-								Border(1, p.Border).
-								Center().
-								Cursor(ui.CursorPointer).
-								Label("删除草稿")
-							delBtn.Children(func() {
-								mobSVGIcon(c, "trash", 13, p.Muted)
-							})
-							if delBtn.Clicked() {
-								m.store.Update(func(st *state.State) {
-									if st.Drafts != nil {
-										st.Drafts.DeleteDraft(scope, d.ID)
-									}
-								})
-								m.triggerHaptic()
-								m.pushToast("已删除草稿", state.ToastInfo)
-								m.syncMobileDraftShelfOpAsync(scope, "delete", d.ID)
-								m.Invalidate()
-							}
-						})
+		ui.ScrollView().Style(s.Width(s.Percent(100)), s.MaxHeight(340)).Children(func() {
+			ui.Column().Style(s.Width(s.Percent(100)), s.Gap(8)).Children(func() {
+				if len(curSnap.Drafts) == 0 {
+					ui.Column().Style(s.Width(s.Percent(100)), s.Padding(24, 12), s.Align(s.Center), s.Gap(6)).Children(func() {
+						mobSkeuoIcon("inbox", "archive", 26, curP.Subtle)
+						ui.Text("项目草稿箱为空").Style(s.FontSize(13.5), s.FontWeight(600), s.TextColor(curP.Muted))
+						ui.Text("输入框有内容时，点击草稿箱图标即可一键暂存并同步到 PC").Style(s.FontSize(11.5), s.TextColor(curP.Subtle))
 					})
-			}
+					return
+				}
+
+				for _, d := range curSnap.Drafts {
+					d := d
+					preview := strings.TrimSpace(d.Text)
+					if preview == "" && len(d.Attachments) > 0 {
+						names := make([]string, 0, len(d.Attachments))
+						for _, a := range d.Attachments {
+							names = append(names, mobNonEmpty(a.Attachment.Name, "附件"))
+						}
+						preview = "[附件] " + strings.Join(names, "、")
+					}
+					if preview == "" {
+						preview = "（空草稿）"
+					}
+
+					ui.Column().Key("mob-draft-item-"+d.ID).
+						Style(s.Width(s.Percent(100)), s.Padding(10, 12), s.Gap(7), s.Radius(11), s.Background(curP.CardActive), s.BorderWidth(1), s.BorderColor(curP.Border)).
+						Children(func() {
+							ui.Text(preview).
+								Style(s.FontSize(13.5), s.LineHeight(1.42), s.TextColor(curP.Ink), s.MaxLines(3), s.Ellipsis("…"))
+
+							ui.Row().Style(s.Width(s.Percent(100)), s.Align(s.Center), s.Gap(6)).Children(func() {
+								meta := mobFormatDraftTime(d.SavedAt)
+								if len(d.Attachments) > 0 {
+									meta += fmt.Sprintf(" · %d 个附件", len(d.Attachments))
+								}
+								if d.SourceSessionTitle != "" {
+									meta += " · " + d.SourceSessionTitle
+								}
+								ui.Text(meta).Style(s.FontSize(11), s.TextColor(curP.Subtle), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0))
+
+								restoreBtn := ui.Box().Key("mob-draft-restore-"+d.ID).
+									Style(
+										s.Padding(5, 11),
+										s.Radius(8),
+										s.Background(curP.OrangeSoft),
+										s.Cursor(s.CursorPointer),
+										s.Hover(s.Background(curP.Orange.Alpha(0.22))),
+										s.Pressed(s.Background(curP.Orange.Alpha(0.22))),
+									).
+									Label("恢复草稿")
+								restoreBtn.Children(func() {
+									ui.Text("恢复").Style(s.FontSize(12), s.FontWeight(650), s.TextColor(curP.Orange), s.SingleLine(true))
+								})
+								restoreBtn.OnClick(func() {
+									curInput := m.composerText()
+									var restored state.DraftActionResult
+									var ok bool
+									m.store.Update(func(st *state.State) {
+										if st.Drafts != nil {
+											restored, ok = st.Drafts.RestoreDraftWithSession(scope, d.ID, curSnap.Session.Title, curInput, st.Composer.Attachments)
+											if ok {
+												st.Composer.Input = restored.NextText
+												st.Composer.Attachments = restored.NextAttachments
+											}
+										}
+									})
+									if ok {
+										m.setComposerText(restored.NextText)
+										m.lastSyncedStoreInput = restored.NextText
+										m.activeSessionSheet = ""
+										m.triggerHaptic()
+										m.pushToast(mobNonEmpty(restored.ToastMessage, "已恢复草稿"), state.ToastSuccess)
+										m.syncMobileDraftShelfOpAsync(scope, "delete", d.ID)
+										m.notifySheet()
+										m.Invalidate()
+									}
+								})
+
+								delBtn := ui.Box().Key("mob-draft-del-"+d.ID).
+									Style(
+										s.Width(28),
+										s.Height(28),
+										s.Radius(8),
+										s.Background(curP.CardBg),
+										s.BorderWidth(1),
+										s.BorderColor(curP.Border),
+										s.Align(s.Center),
+										s.Justify(s.Center),
+										s.Cursor(s.CursorPointer),
+										s.Hover(s.Background(curP.CardHover)),
+										s.Pressed(s.Background(curP.CardHover)),
+									).
+									Label("删除草稿")
+								delBtn.Children(func() {
+									mobSVGIcon("trash", 13, curP.Muted)
+								})
+								delBtn.OnClick(func() {
+									m.store.Update(func(st *state.State) {
+										if st.Drafts != nil {
+											st.Drafts.DeleteDraft(scope, d.ID)
+										}
+									})
+									m.triggerHaptic()
+									m.pushToast("已删除草稿", state.ToastInfo)
+									m.syncMobileDraftShelfOpAsync(scope, "delete", d.ID)
+									m.notifySheet()
+									m.Invalidate()
+								})
+							})
+						})
+				}
+			})
 		})
 	})
 }
@@ -354,97 +398,113 @@ func mobFormatDraftTime(t time.Time) string {
 // renderMobileQueuedCommandsStrip renders live queued messages right above the
 // floating composer pill (1:1 parity with desktop chat composer queue strip),
 // synced bidirectionally with PC & Web via /api/v1/commands + command.upsert SSE.
-func (m *MobileApp) renderMobileQueuedCommandsStrip(c *ui.Context, p theme.Palette, snap *mobileSnap) {
-	if len(snap.QueuedCommands) == 0 {
-		return
-	}
-	ui.Column(c.Key("mob-queued-strip")).
-		WidthPercent(100).
-		Padding(8, 10).
-		Gap(6).
-		Radius(14).
-		Background(p.CardBg).
-		Border(1, p.BorderStrong).
-		Children(func() {
-			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Children(func() {
-				ui.Box(c).Size(7, 7).Radius(4).Background(p.Orange).Shrink(0)
-				ui.Text(c, fmt.Sprintf("待发送队列 · %d 条", len(snap.QueuedCommands))).
-					FontSize(11.5).FontWeight(700).TextColor(p.Ink).SingleLine()
-				ui.Spacer(c)
-				ui.Text(c, "空闲后自动发送").FontSize(10.5).TextColor(p.Subtle).SingleLine()
-			})
+func (m *MobileApp) renderMobileQueuedCommandsStrip(p theme.Palette, snap *mobileSnap) {
+	ui.Dynamic(func() {
+		m.chatUIRev.Track()
+		m.uiRev.Track()
+		curP := p
+		curSnap := snap
+		if m.store != nil {
+			_ = m.store.MessagesSig().Get()
+			_ = m.store.TasksSig().Get()
+			_ = m.store.ActiveSessionSig().Get()
+			_ = m.store.SessionsSig().Get()
+			_ = m.store.DarkSig().Get()
+			curP = m.currentPalette()
+			captured, _ := m.peekSnapshot()
+			curSnap = &captured
+		}
+		if curSnap == nil || len(curSnap.QueuedCommands) == 0 {
+			return
+		}
 
-			for _, cmd := range snap.QueuedCommands {
-				cmd := cmd
-				preview := strings.TrimSpace(cmd.Text)
-				if preview == "" && len(cmd.Attachments) > 0 {
-					preview = fmt.Sprintf("[附件 %d 个]", len(cmd.Attachments))
-				}
-				if preview == "" {
-					preview = "（空消息）"
-				}
+		ui.Column().Key("mob-queued-strip").
+			Style(s.Width(s.Percent(100)), s.Padding(8, 10), s.Gap(6), s.Radius(14), s.Background(curP.CardBg), s.BorderWidth(1), s.BorderColor(curP.BorderStrong)).
+			Children(func() {
+				ui.Row().Style(s.Width(s.Percent(100)), s.Align(s.Center), s.Gap(6)).Children(func() {
+					ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(curP.Orange), s.NoShrink(true))
+					ui.Textf("待发送队列 · %d 条", len(curSnap.QueuedCommands)).
+						Style(s.FontSize(11.5), s.FontWeight(700), s.TextColor(curP.Ink), s.SingleLine(true))
+					ui.Spacer()
+					ui.Text("空闲后自动发送").Style(s.FontSize(10.5), s.TextColor(curP.Subtle), s.SingleLine(true))
+				})
 
-				ui.Column(c.Key("mob-q-item-"+cmd.ID)).
-					WidthPercent(100).
-					Padding(7, 9).
-					Gap(6).
-					Radius(10).
-					Background(p.CardActive).
-					Border(1, p.Border).
-					Children(func() {
-						ui.Text(c, preview).
-							FontSize(12.5).
-							LineHeight(1.38).
-							TextColor(p.Ink).
-							MaxLines(2).
-							Ellipsis("…").
-							Wrap()
+				for _, cmd := range curSnap.QueuedCommands {
+					cmd := cmd
+					preview := strings.TrimSpace(cmd.Text)
+					if preview == "" && len(cmd.Attachments) > 0 {
+						preview = fmt.Sprintf("[附件 %d 个]", len(cmd.Attachments))
+					}
+					if preview == "" {
+						preview = "（空消息）"
+					}
 
-						ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Justify(ui.End).Gap(6).Children(func() {
-							steerBtn := ui.Box(c).Key("mob-q-send-"+cmd.ID).
-								Padding(4, 9).
-								Radius(7).
-								Background(p.OrangeSoft).
-								Cursor(ui.CursorPointer).
-								Label("立即引导")
-							steerBtn.Children(func() {
-								ui.Text(c, "立即引导").FontSize(11.5).FontWeight(650).TextColor(p.Orange).SingleLine()
+					ui.Column().Key("mob-q-item-"+cmd.ID).
+						Style(s.Width(s.Percent(100)), s.Padding(7, 9), s.Gap(6), s.Radius(10), s.Background(curP.CardActive), s.BorderWidth(1), s.BorderColor(curP.Border)).
+						Children(func() {
+							ui.Text(preview).
+								Style(s.FontSize(12.5), s.LineHeight(1.38), s.TextColor(curP.Ink), s.MaxLines(2), s.Ellipsis("…"))
+
+							ui.Row().Style(s.Width(s.Percent(100)), s.Align(s.Center), s.Justify(s.End), s.Gap(6)).Children(func() {
+								steerBtn := ui.Box().Key("mob-q-send-"+cmd.ID).
+									Style(
+										s.Padding(4, 9),
+										s.Radius(7),
+										s.Background(curP.OrangeSoft),
+										s.Cursor(s.CursorPointer),
+										s.Hover(s.Background(curP.Orange.Alpha(0.22))),
+										s.Pressed(s.Background(curP.Orange.Alpha(0.22))),
+									).
+									Label("立即引导")
+								steerBtn.Children(func() {
+									ui.Text("立即引导").Style(s.FontSize(11.5), s.FontWeight(650), s.TextColor(curP.Orange), s.SingleLine(true))
+								})
+								steerBtn.OnClick(func() {
+									m.sendMobileQueuedCommand(curSnap, cmd)
+								})
+
+								editBtn := ui.Box().Key("mob-q-edit-"+cmd.ID).
+									Style(
+										s.Padding(4, 9),
+										s.Radius(7),
+										s.Background(curP.CardBg),
+										s.BorderWidth(1),
+										s.BorderColor(curP.Border),
+										s.Cursor(s.CursorPointer),
+										s.Hover(s.Background(curP.CardHover)),
+										s.Pressed(s.Background(curP.CardHover)),
+									).
+									Label("编辑排队消息")
+								editBtn.Children(func() {
+									ui.Text("编辑").Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(curP.Ink), s.SingleLine(true))
+								})
+								editBtn.OnClick(func() {
+									m.editMobileQueuedCommand(curSnap, cmd)
+								})
+
+								delBtn := ui.Box().Key("mob-q-del-"+cmd.ID).
+									Style(
+										s.Padding(4, 8),
+										s.Radius(7),
+										s.Background(curP.CardBg),
+										s.BorderWidth(1),
+										s.BorderColor(curP.Border),
+										s.Cursor(s.CursorPointer),
+										s.Hover(s.Background(curP.CardHover)),
+										s.Pressed(s.Background(curP.CardHover)),
+									).
+									Label("删除排队消息")
+								delBtn.Children(func() {
+									ui.Text("删除").Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(curP.Muted), s.SingleLine(true))
+								})
+								delBtn.OnClick(func() {
+									m.deleteMobileQueuedCommand(curSnap, cmd)
+								})
 							})
-							if steerBtn.Clicked() {
-								m.sendMobileQueuedCommand(snap, cmd)
-							}
-
-							editBtn := ui.Box(c).Key("mob-q-edit-"+cmd.ID).
-								Padding(4, 9).
-								Radius(7).
-								Background(p.CardBg).
-								Border(1, p.Border).
-								Cursor(ui.CursorPointer).
-								Label("编辑排队消息")
-							editBtn.Children(func() {
-								ui.Text(c, "编辑").FontSize(11.5).FontWeight(600).TextColor(p.Ink).SingleLine()
-							})
-							if editBtn.Clicked() {
-								m.editMobileQueuedCommand(snap, cmd)
-							}
-
-							delBtn := ui.Box(c).Key("mob-q-del-"+cmd.ID).
-								Padding(4, 8).
-								Radius(7).
-								Background(p.CardBg).
-								Border(1, p.Border).
-								Cursor(ui.CursorPointer).
-								Label("删除排队消息")
-							delBtn.Children(func() {
-								ui.Text(c, "删除").FontSize(11.5).FontWeight(600).TextColor(p.Muted).SingleLine()
-							})
-							if delBtn.Clicked() {
-								m.deleteMobileQueuedCommand(snap, cmd)
-							}
 						})
-					})
-			}
-		})
+				}
+			})
+	})
 }
 
 func (m *MobileApp) sendMobileQueuedCommand(snap *mobileSnap, cmd api.Command) {
@@ -506,12 +566,12 @@ func (m *MobileApp) editMobileQueuedCommand(snap *mobileSnap, cmd api.Command) {
 	m.store.RemoveCommand(aid, sid, cmd.ID)
 
 	nextInput := strings.TrimSpace(cmd.Text)
-	if cur := strings.TrimSpace(m.composerInput); cur != "" && nextInput != "" {
+	if cur := strings.TrimSpace(m.composerText()); cur != "" && nextInput != "" {
 		nextInput = cur + "\n" + nextInput
 	} else if cur != "" {
 		nextInput = cur
 	}
-	m.composerInput = nextInput
+	m.setComposerText(nextInput)
 	m.lastSyncedStoreInput = nextInput
 	m.store.Update(func(st *state.State) {
 		st.Composer.Input = nextInput

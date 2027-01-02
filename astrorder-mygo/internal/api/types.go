@@ -104,6 +104,11 @@ type Session struct {
 	SelectedReasoningEffort string   `json:"selected_reasoning_effort,omitempty"`
 	ParentSessionID         string   `json:"parent_session_id,omitempty"`
 	ParentAgentID           string   `json:"parent_agent_id,omitempty"`
+	HandoffFromAgentID      string   `json:"handoff_from_agent_id,omitempty"`
+	HandoffFromSessionID    string   `json:"handoff_from_session_id,omitempty"`
+	HandoffContext          string   `json:"handoff_context,omitempty"`
+	HasHandoffContext       bool     `json:"has_handoff_context,omitempty"`
+	HandoffContextConsumed  bool     `json:"handoff_context_consumed,omitempty"`
 	WorktreeRootWorkspace   string   `json:"worktree_root_workspace,omitempty"`
 	WorktreeBranch          string   `json:"worktree_branch,omitempty"`
 	WorktreeManaged         bool     `json:"worktree_managed,omitempty"`
@@ -145,18 +150,22 @@ func (s *Session) UnmarshalJSON(data []byte) error {
 	type sessionAlias Session
 	aux := struct {
 		*sessionAlias
-		Live            flexBool `json:"live,omitempty"`
-		IsOpen          flexBool `json:"is_open,omitempty"`
-		Ephemeral       flexBool `json:"ephemeral,omitempty"`
-		WorktreeManaged flexBool `json:"worktree_managed,omitempty"`
-		Archived        flexBool `json:"archived,omitempty"`
+		Live                   flexBool `json:"live,omitempty"`
+		IsOpen                 flexBool `json:"is_open,omitempty"`
+		Ephemeral              flexBool `json:"ephemeral,omitempty"`
+		HasHandoffContext      flexBool `json:"has_handoff_context,omitempty"`
+		HandoffContextConsumed flexBool `json:"handoff_context_consumed,omitempty"`
+		WorktreeManaged        flexBool `json:"worktree_managed,omitempty"`
+		Archived               flexBool `json:"archived,omitempty"`
 	}{
-		sessionAlias:    (*sessionAlias)(s),
-		Live:            flexBool(s.Live),
-		IsOpen:          flexBool(s.IsOpen),
-		Ephemeral:       flexBool(s.Ephemeral),
-		WorktreeManaged: flexBool(s.WorktreeManaged),
-		Archived:        flexBool(s.Archived),
+		sessionAlias:           (*sessionAlias)(s),
+		Live:                   flexBool(s.Live),
+		IsOpen:                 flexBool(s.IsOpen),
+		Ephemeral:              flexBool(s.Ephemeral),
+		HasHandoffContext:      flexBool(s.HasHandoffContext),
+		HandoffContextConsumed: flexBool(s.HandoffContextConsumed),
+		WorktreeManaged:        flexBool(s.WorktreeManaged),
+		Archived:               flexBool(s.Archived),
 	}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
@@ -164,6 +173,8 @@ func (s *Session) UnmarshalJSON(data []byte) error {
 	s.Live = bool(aux.Live)
 	s.IsOpen = bool(aux.IsOpen)
 	s.Ephemeral = bool(aux.Ephemeral)
+	s.HasHandoffContext = bool(aux.HasHandoffContext)
+	s.HandoffContextConsumed = bool(aux.HandoffContextConsumed)
 	s.WorktreeManaged = bool(aux.WorktreeManaged)
 	s.Archived = bool(aux.Archived)
 	return nil
@@ -637,10 +648,19 @@ type DraftAttachment struct {
 	Attachment *Attachment      `json:"attachment,omitempty"`
 }
 
+// DraftSessionRef represents a quoted session reference saved inside a stashed draft.
+type DraftSessionRef struct {
+	Key     string `json:"key"`
+	AgentID string `json:"agent_id"`
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+}
+
 // DraftState is the content payload of a stashed draft.
 type DraftState struct {
 	Text        string            `json:"text"`
 	Attachments []DraftAttachment `json:"attachments"`
+	SessionRefs []DraftSessionRef `json:"sessionRefs,omitempty"`
 }
 
 // DraftShelfEntry matches one row stored in SQLite draft_shelves.

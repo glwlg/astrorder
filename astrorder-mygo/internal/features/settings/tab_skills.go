@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -89,6 +90,7 @@ type gwAccountDraft struct {
 	Enabled             bool
 	UpstreamURLOverride string
 	Headers             []gwHeaderKV
+	QueryParams         []gwHeaderKV
 }
 
 type skillsTabState struct {
@@ -193,135 +195,147 @@ type skillsTabState struct {
 	gwSnippetTab      string // antigravity | codex | grok | hermes | cursor
 	gwLogsOpen        bool
 	gwLogsFilterSvcID string
+
+	// Reactive search input signals (kept outside inner Dynamic panes so typing never drops focus).
+	skillSearchSig *ui.Signal[string]
+	mcpSearchSig   *ui.Signal[string]
+	marketQuerySig *ui.Signal[string]
+}
+
+func (p *Page) syncSearchSignal(slot **ui.Signal[string], val string) *ui.Signal[string] {
+	if *slot == nil {
+		*slot = ui.NewSignal(val).OwnedWrite()
+	}
+	return *slot
 }
 
 type capColors struct {
-	bg        ui.Color
-	surface   ui.Color
-	rail      ui.Color
-	elevated  ui.Color
-	trough    ui.Color
-	cardBg    ui.Color
-	cardHover ui.Color
-	border    ui.Color
-	rim       ui.Color
-	accent    ui.Color
-	accentBg  ui.Color
-	orange    ui.Color
-	orangeBg  ui.Color
-	orangeBdr ui.Color
-	green     ui.Color
-	greenBg   ui.Color
-	greenBdr  ui.Color
-	amber     ui.Color
-	amberBg   ui.Color
-	amberBdr  ui.Color
-	red       ui.Color
-	redBg     ui.Color
-	redBdr    ui.Color
-	cyan      ui.Color
-	codeBg    ui.Color
+	bg        style.Color
+	surface   style.Color
+	rail      style.Color
+	elevated  style.Color
+	trough    style.Color
+	cardBg    style.Color
+	cardHover style.Color
+	border    style.Color
+	rim       style.Color
+	accent    style.Color
+	accentBg  style.Color
+	orange    style.Color
+	orangeBg  style.Color
+	orangeBdr style.Color
+	green     style.Color
+	greenBg   style.Color
+	greenBdr  style.Color
+	amber     style.Color
+	amberBg   style.Color
+	amberBdr  style.Color
+	red       style.Color
+	redBg     style.Color
+	redBdr    style.Color
+	cyan      style.Color
+	codeBg    style.Color
 }
 
 func capColorsFor(pal theme.Palette) capColors {
 	if pal.Dark {
 		return capColors{
-			bg:        ui.Hex("#111215"),
-			surface:   ui.Hex("#1B1C20"),
-			rail:      ui.Hex("#16171B"),
-			elevated:  ui.Hex("#24262B"),
-			trough:    ui.Hex("#111216"),
-			cardBg:    ui.Hex("#1B1C20"),
-			cardHover: ui.Hex("#24262B"),
-			border:    ui.Hex("#32353D"),
-			rim:       ui.Hex("#2C2F37"),
-			accent:    ui.Hex("#BC92FF"),
-			accentBg:  ui.RGBA(188, 146, 255, 0.16),
-			orange:    ui.Hex("#EC753D"),
-			orangeBg:  ui.RGBA(236, 117, 61, 0.14),
-			orangeBdr: ui.RGBA(236, 117, 61, 0.42),
-			green:     ui.Hex("#74B88C"),
-			greenBg:   ui.RGBA(116, 184, 140, 0.15),
-			greenBdr:  ui.RGBA(116, 184, 140, 0.36),
-			amber:     ui.Hex("#E5B25D"),
-			amberBg:   ui.RGBA(229, 178, 93, 0.15),
-			amberBdr:  ui.RGBA(229, 178, 93, 0.36),
-			red:       ui.Hex("#F07D4B"),
-			redBg:     ui.RGBA(240, 125, 75, 0.15),
-			redBdr:    ui.RGBA(240, 125, 75, 0.36),
-			cyan:      ui.Hex("#7DBCA9"),
-			codeBg:    ui.Hex("#121317"),
+			bg:        style.Hex("#111215"),
+			surface:   style.Hex("#1B1C20"),
+			rail:      style.Hex("#16171B"),
+			elevated:  style.Hex("#24262B"),
+			trough:    style.Hex("#111216"),
+			cardBg:    style.Hex("#1B1C20"),
+			cardHover: style.Hex("#24262B"),
+			border:    style.Hex("#32353D"),
+			rim:       style.Hex("#2C2F37"),
+			accent:    style.Hex("#BC92FF"),
+			accentBg:  style.RGBA(188, 146, 255, 0.16),
+			orange:    style.Hex("#EC753D"),
+			orangeBg:  style.RGBA(236, 117, 61, 0.14),
+			orangeBdr: style.RGBA(236, 117, 61, 0.42),
+			green:     style.Hex("#74B88C"),
+			greenBg:   style.RGBA(116, 184, 140, 0.15),
+			greenBdr:  style.RGBA(116, 184, 140, 0.36),
+			amber:     style.Hex("#E5B25D"),
+			amberBg:   style.RGBA(229, 178, 93, 0.15),
+			amberBdr:  style.RGBA(229, 178, 93, 0.36),
+			red:       style.Hex("#F07D4B"),
+			redBg:     style.RGBA(240, 125, 75, 0.15),
+			redBdr:    style.RGBA(240, 125, 75, 0.36),
+			cyan:      style.Hex("#7DBCA9"),
+			codeBg:    style.Hex("#121317"),
 		}
 	}
 	return capColors{
-		bg:        ui.Hex("#F6F5F0"),
-		surface:   ui.Hex("#FBFAF7"),
-		rail:      ui.Hex("#ECEAE1"),
-		elevated:  ui.Hex("#F0EFE9"),
-		trough:    ui.Hex("#DEDCD2"),
-		cardBg:    ui.Hex("#FBFAF7"),
-		cardHover: ui.Hex("#F4F2EB"),
-		border:    ui.Hex("#DCDAD0"),
-		rim:       ui.Hex("#CBC8BC"),
-		accent:    ui.Hex("#7540BD"),
-		accentBg:  ui.RGBA(117, 64, 189, 0.12),
-		orange:    ui.Hex("#DC6028"),
-		orangeBg:  ui.RGBA(220, 96, 40, 0.10),
-		orangeBdr: ui.RGBA(220, 96, 40, 0.38),
-		green:     ui.Hex("#3F7D58"),
-		greenBg:   ui.RGBA(63, 125, 88, 0.12),
-		greenBdr:  ui.RGBA(63, 125, 88, 0.34),
-		amber:     ui.Hex("#B07419"),
-		amberBg:   ui.RGBA(176, 116, 25, 0.12),
-		amberBdr:  ui.RGBA(176, 116, 25, 0.34),
-		red:       ui.Hex("#C94C1D"),
-		redBg:     ui.RGBA(201, 76, 29, 0.11),
-		redBdr:    ui.RGBA(201, 76, 29, 0.34),
-		cyan:      ui.Hex("#2F6C66"),
-		codeBg:    ui.Hex("#F0EFE9"),
+		bg:        style.Hex("#F6F5F0"),
+		surface:   style.Hex("#FBFAF7"),
+		rail:      style.Hex("#ECEAE1"),
+		elevated:  style.Hex("#F0EFE9"),
+		trough:    style.Hex("#DEDCD2"),
+		cardBg:    style.Hex("#FBFAF7"),
+		cardHover: style.Hex("#F4F2EB"),
+		border:    style.Hex("#DCDAD0"),
+		rim:       style.Hex("#CBC8BC"),
+		accent:    style.Hex("#7540BD"),
+		accentBg:  style.RGBA(117, 64, 189, 0.12),
+		orange:    style.Hex("#DC6028"),
+		orangeBg:  style.RGBA(220, 96, 40, 0.10),
+		orangeBdr: style.RGBA(220, 96, 40, 0.38),
+		green:     style.Hex("#3F7D58"),
+		greenBg:   style.RGBA(63, 125, 88, 0.12),
+		greenBdr:  style.RGBA(63, 125, 88, 0.34),
+		amber:     style.Hex("#B07419"),
+		amberBg:   style.RGBA(176, 116, 25, 0.12),
+		amberBdr:  style.RGBA(176, 116, 25, 0.34),
+		red:       style.Hex("#C94C1D"),
+		redBg:     style.RGBA(201, 76, 29, 0.11),
+		redBdr:    style.RGBA(201, 76, 29, 0.34),
+		cyan:      style.Hex("#2F6C66"),
+		codeBg:    style.Hex("#F0EFE9"),
 	}
 }
 
 func (p *Page) initSkillsDefaults() {
 	p.skills = skillsTabState{
-		selectedTarget:     "local",
-		targets:            []api.CapabilityTarget{{ID: "local", Name: "本机", Kind: "local"}},
-		activeSubTab:       capSubTabSkills,
-		selectedAgent:      "all",
-		skillCategory:      "all",
-		installFilter:      "all",
-		inspectorTab:       "spec",
-		checkedSkillKeys:   make(map[string]bool),
-		mcpPingMap:         make(map[string]mcpPingState),
-		mcpTarget:          "local",
-		mcpAgent:           "codex",
-		mcpTransport:       "sse/http",
-		mcpHeaders:         "{}",
-		mcpEnv:             "{}",
-		mcpEnabled:         true,
-		pluginInstallMode:  "install",
-		pluginImportSource: "claude",
-		marketSourcesOpen:  true,
-		marketFormAgent:    "codex",
-		marketFormType:     "git",
-		installTargets:     map[string]bool{"local": true},
-		dispatchMatrix:     make(map[string]bool),
-		prevJobStatuses:    make(map[string]string),
-		gwProbeMap:         make(map[string]gatewayProbeState),
-		gwFormRequireAuth:  true,
-		gwFormAutoFailover: true,
-		gwFormAccounts:     []gwAccountDraft{makeEmptyGatewayAccount(0)},
-		gwImportMode:       "new",
+		selectedTarget:        "local",
+		targets:               []api.CapabilityTarget{{ID: "local", Name: "本机", Kind: "local"}},
+		activeSubTab:          capSubTabSkills,
+		selectedAgent:         "all",
+		skillCategory:         "all",
+		installFilter:         "all",
+		inspectorTab:          "spec",
+		checkedSkillKeys:      make(map[string]bool),
+		mcpPingMap:            make(map[string]mcpPingState),
+		mcpTarget:             "local",
+		mcpAgent:              "codex",
+		mcpTransport:          "sse/http",
+		mcpHeaders:            "{}",
+		mcpEnv:                "{}",
+		mcpEnabled:            true,
+		pluginInstallMode:     "install",
+		pluginImportSource:    "claude",
+		marketSourcesOpen:     true,
+		marketFormAgent:       "codex",
+		marketFormType:        "git",
+		installTargets:        map[string]bool{"local": true},
+		dispatchMatrix:        make(map[string]bool),
+		prevJobStatuses:       make(map[string]string),
+		gwProbeMap:            make(map[string]gatewayProbeState),
+		gwFormRequireAuth:     true,
+		gwFormAutoFailover:    true,
+		gwFormAccounts:        []gwAccountDraft{makeEmptyGatewayAccount(0)},
+		gwImportMode:          "new",
 		gwImportReplaceSource: true,
-		gwDispatchMatrix:   make(map[string]bool),
-		gwSnippetURLMode:   "lan",
-		gwSnippetTab:       "antigravity",
+		gwDispatchMatrix:      make(map[string]bool),
+		gwSnippetURLMode:      "lan",
+		gwSnippetTab:          "antigravity",
 	}
 }
 
 // --- Async Hydration & Drain ---
 
-func (p *Page) loadSkillsAsync(svc ui.Services) {
+func (p *Page) loadSkillsAsync() {
 	if p.client == nil {
 		p.mu.Lock()
 		p.inbox.tabBusy[state.SettingsTabSkills] = false
@@ -392,11 +406,11 @@ func (p *Page) loadSkillsAsync(svc ui.Services) {
 		}
 		_ = seq
 		p.mu.Unlock()
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) loadCapabilitySummaryAsync(targetID string, svc ui.Services) {
+func (p *Page) loadCapabilitySummaryAsync(targetID string) {
 	if p.client == nil {
 		return
 	}
@@ -421,11 +435,11 @@ func (p *Page) loadCapabilitySummaryAsync(targetID string, svc ui.Services) {
 			delete(p.inbox.tabErr, state.SettingsTabSkills)
 		}
 		p.mu.Unlock()
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) loadDispatchJobsAsync(svc ui.Services) {
+func (p *Page) loadDispatchJobsAsync() {
 	if p.client == nil {
 		return
 	}
@@ -440,11 +454,11 @@ func (p *Page) loadDispatchJobsAsync(svc ui.Services) {
 		p.inbox.dispatchJobs = jobs
 		p.inbox.hasDispatchJobs = true
 		p.mu.Unlock()
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) loadGatewayStateAsync(svc ui.Services) {
+func (p *Page) loadGatewayStateAsync() {
 	if p.client == nil {
 		return
 	}
@@ -460,11 +474,11 @@ func (p *Page) loadGatewayStateAsync(svc ui.Services) {
 			p.inbox.hasGatewayState = true
 		}
 		p.mu.Unlock()
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) searchMarketAsync(query string, svc ui.Services) {
+func (p *Page) searchMarketAsync(query string) {
 	q := strings.TrimSpace(query)
 	if q == "" {
 		p.setTabStatus(state.SettingsTabSkills, "请输入要搜索的关键词", "")
@@ -493,7 +507,7 @@ func (p *Page) searchMarketAsync(query string, svc ui.Services) {
 			}
 		}
 		p.mu.Unlock()
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
@@ -690,7 +704,7 @@ func dispatchCellKey(targetID, agent string) string {
 	return targetID + "|" + agent
 }
 
-func agentToneColors(pal theme.Palette, cp capColors, agent string) (bg, fg, border ui.Color) {
+func agentToneColors(pal theme.Palette, cp capColors, agent string) (bg, fg, border style.Color) {
 	switch strings.ToLower(strings.TrimSpace(agent)) {
 	case "codex":
 		return pal.BlueSoft, pal.Blue, pal.Blue
@@ -716,11 +730,29 @@ func makeEmptyGatewayAccount(idx int) gwAccountDraft {
 }
 
 func gatewayAccountToDraft(acc api.MCPGatewayAccount) gwAccountDraft {
-	headers := make([]gwHeaderKV, 0, len(acc.HeaderKeys))
-	for _, k := range acc.HeaderKeys {
+	headerKeys := append([]string(nil), acc.HeaderKeys...)
+	if len(headerKeys) == 0 && len(acc.MaskedHeaders) > 0 {
+		for k := range acc.MaskedHeaders {
+			headerKeys = append(headerKeys, k)
+		}
+		sort.Strings(headerKeys)
+	}
+	headers := make([]gwHeaderKV, 0, len(headerKeys))
+	for _, k := range headerKeys {
 		headers = append(headers, gwHeaderKV{Key: k, Value: gatewayRedactedSentinel})
 	}
-	if len(headers) == 0 {
+	queryKeys := append([]string(nil), acc.QueryParamKeys...)
+	if len(queryKeys) == 0 && len(acc.MaskedQueryParams) > 0 {
+		for k := range acc.MaskedQueryParams {
+			queryKeys = append(queryKeys, k)
+		}
+		sort.Strings(queryKeys)
+	}
+	queryParams := make([]gwHeaderKV, 0, len(queryKeys))
+	for _, k := range queryKeys {
+		queryParams = append(queryParams, gwHeaderKV{Key: k, Value: gatewayRedactedSentinel})
+	}
+	if len(headers) == 0 && len(queryParams) == 0 {
 		headers = append(headers, gwHeaderKV{Key: "Authorization", Value: ""})
 	}
 	return gwAccountDraft{
@@ -730,7 +762,45 @@ func gatewayAccountToDraft(acc api.MCPGatewayAccount) gwAccountDraft {
 		Enabled:             acc.Enabled,
 		UpstreamURLOverride: acc.UpstreamURLOverride,
 		Headers:             headers,
+		QueryParams:         queryParams,
 	}
+}
+
+func buildGatewayAccountInputs(drafts []gwAccountDraft) []api.MCPGatewayAccountInput {
+	accounts := make([]api.MCPGatewayAccountInput, 0, len(drafts))
+	for idx, a := range drafts {
+		en := a.Enabled
+		hdrs := make(map[string]string)
+		for _, kv := range a.Headers {
+			k := strings.TrimSpace(kv.Key)
+			v := strings.TrimSpace(kv.Value)
+			if k != "" && v != "" {
+				hdrs[k] = v
+			}
+		}
+		qps := make(map[string]string)
+		for _, kv := range a.QueryParams {
+			k := strings.TrimSpace(kv.Key)
+			v := strings.TrimSpace(kv.Value)
+			if k != "" && v != "" {
+				qps[k] = v
+			}
+		}
+		fallbackName := "主账号"
+		if idx > 0 {
+			fallbackName = fmt.Sprintf("备用账号 %d", idx)
+		}
+		accounts = append(accounts, api.MCPGatewayAccountInput{
+			ID:                  a.ID,
+			Name:                firstNonEmpty(a.Name, fallbackName),
+			Note:                strings.TrimSpace(a.Note),
+			Enabled:             &en,
+			UpstreamURLOverride: strings.TrimSpace(a.UpstreamURLOverride),
+			Headers:             hdrs,
+			QueryParams:         qps,
+		})
+	}
+	return accounts
 }
 
 func sanitizeGatewaySlug(name string) string {
@@ -776,30 +846,27 @@ func (p *Page) activeTargetName() string {
 
 // --- Shared Micro-Widgets for Capability Center ---
 
-func capCountBadge(c *ui.Context, bg, fg, border ui.Color, count int) {
-	b := ui.Row(c).
-		Height(18).
-		MinWidth(20).
-		Padding(0, 6).
-		Radius(99).
-		AlignItems(ui.Center).
-		Justify(ui.Center).
-		Background(bg).
-		Shrink(0)
-	if border != (ui.Color{}) {
-		b.Border(1, border)
-	}
-	b.Children(func() {
-		ui.Text(c, fmt.Sprintf("%d", count)).
-			Font("monospace").
-			FontSize(10.5).
-			FontWeight(700).
-			TextColor(fg).
-			NoWrap()
-	})
+func capCountBadge(bg, fg, border style.Color, count int) {
+	capCountBadgeValue(bg, fg, border, fmt.Sprintf("%d", count))
 }
 
-func capCheckbox(c *ui.Context, pal theme.Palette, cp capColors, key, accessLabel string, checked, disabled bool) bool {
+func capCountBadgeValue[V ui.StringValue](bg, fg, border style.Color, text V) {
+	attrs := []style.Attr{
+		style.Height(18), style.MinWidth(20), style.Padding(0, 6), style.Radius(99),
+		style.Align(style.Center), style.Justify(style.Center), style.Background(bg), style.NoShrink(true),
+	}
+	if border != (style.Color{}) {
+		attrs = append(attrs, style.BorderWidth(1), style.BorderColor(border))
+	}
+	ui.Row().
+		Style(attrs...).
+		Children(func() {
+			ui.Text(text).
+				Style(style.Font("monospace"), style.FontSize(10.5), style.FontWeight(700), style.TextColor(fg), style.NoWrap(true))
+		})
+}
+
+func capCheckbox(pal theme.Palette, cp capColors, key, accessLabel string, checked, disabled bool, onToggle func()) {
 	bg := cp.surface
 	bdr := pal.BorderStrong
 	if checked {
@@ -810,30 +877,32 @@ func capCheckbox(c *ui.Context, pal theme.Palette, cp capColors, key, accessLabe
 		bg = cp.elevated
 		bdr = cp.border
 	}
-	btn := ui.ButtonBase(c.Key(key)).
-		Size(16, 16).
-		Radius(4).
-		Background(bg).
-		Border(1, bdr).
-		Center().
+	attrs := []style.Attr{
+		style.Width(16), style.Height(16), style.Radius(4),
+		style.Background(bg), style.BorderWidth(1), style.BorderColor(bdr),
+		style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
+	}
+	if !disabled {
+		attrs = append(attrs, style.Cursor(style.CursorPointer))
+	}
+	btn := ui.ButtonBase().Key(key).
+		Style(attrs...).
 		Label(accessLabel).
 		Checked(checked).
-		Disabled(disabled).
-		Shrink(0)
-	if !disabled {
-		btn.Cursor(ui.CursorPointer)
-	}
+		Disabled(disabled)
 	btn.Children(func() {
 		if checked {
 			if svg := theme.Icon("check"); svg != nil {
-				ui.Icon(c, svg).FontSize(11).TextColor(ui.Hex("#FFFFFF"))
+				ui.Icon(svg).Style(style.FontSize(11), style.TextColor(style.Hex("#FFFFFF")))
 			}
 		}
 	})
-	return !disabled && btn.Clicked()
+	if !disabled && onToggle != nil {
+		btn.OnClick(onToggle)
+	}
 }
 
-func capCardGrid(c *ui.Context, key string, cols, count int, gap float32, renderItem func(idx int)) {
+func capCardGrid(key string, cols, count int, gap float32, renderItem func(idx int)) {
 	if cols <= 0 {
 		cols = 2
 	}
@@ -843,67 +912,69 @@ func capCardGrid(c *ui.Context, key string, cols, count int, gap float32, render
 			end = count
 		}
 		rowIdx := start / cols
-		ui.Row(c).
+		ui.Row().
 			Key(fmt.Sprintf("%s-row-%d", key, rowIdx)).
-			FillWidth().
-			Gap(gap).
-			AlignItems(ui.Stretch).
+			Style(style.Width(style.Fill), style.Gap(gap), style.Align(style.Stretch)).
 			Children(func() {
 				for idx := start; idx < end; idx++ {
-					ui.Column(c).
+					ui.Column().
 						Key(fmt.Sprintf("%s-cell-%d", key, idx)).
-						Grow(1).
-						MinWidth(0).
+						Style(style.Grow(1), style.MinWidth(0)).
 						Children(func() {
 							renderItem(idx)
 						})
 				}
 				for pad := end - start; pad < cols; pad++ {
-					ui.Box(c).Grow(1).MinWidth(0)
+					ui.Box().Style(style.Grow(1), style.MinWidth(0))
 				}
 			})
 	}
 }
 
-func capMiniActionBtn(c *ui.Context, pal theme.Palette, st settingsTokens, key, iconName, label, accessLabel string, fg ui.Color, disabled bool) bool {
-	btn := ui.ButtonBase(c.Key(key)).
-		Height(26).
-		Padding(0, 8).
-		Gap(4).
-		Radius(6).
-		AlignItems(ui.Center).
-		Justify(ui.Center).
-		Label(firstNonEmpty(accessLabel, label, key)).
-		Disabled(disabled).
-		Shrink(0)
+func capMiniActionBtn(pal theme.Palette, st settingsTokens, key, iconName, label, accessLabel string, fg style.Color, disabled bool, onClick func()) {
 	if disabled {
 		fg = pal.Subtle
-	} else {
-		btn.Cursor(ui.CursorPointer)
-		if btn.Hovered() {
-			btn.Background(st.inputBg).Border(1, pal.Border)
-		}
 	}
+	attrs := []style.Attr{
+		style.Height(26), style.Padding(0, 8), style.Gap(4), style.Radius(6),
+		style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
+		style.BorderWidth(1), style.BorderColor(style.Transparent), style.TextColor(fg),
+	}
+	if !disabled {
+		attrs = append(attrs,
+			style.Cursor(style.CursorPointer),
+			style.Hover(style.Background(st.inputBg), style.BorderColor(pal.Border)),
+		)
+	}
+	btn := ui.ButtonBase().Key(key).
+		Style(attrs...).
+		Label(firstNonEmpty(accessLabel, label, key)).
+		Disabled(disabled)
 	btn.Children(func() {
 		if iconName != "" {
 			if svg := theme.Icon(iconName); svg != nil {
-				ui.Icon(c, svg).FontSize(12.5).TextColor(fg).Shrink(0)
+				ui.Icon(svg).Style(style.FontSize(12.5), style.NoShrink(true))
 			}
 		}
 		if label != "" {
-			ui.Text(c, label).FontSize(11.5).FontWeight(600).TextColor(fg).NoWrap()
+			ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(600), style.NoWrap(true))
 		}
 	})
-	return !disabled && btn.Clicked()
+	if !disabled && onClick != nil {
+		btn.OnClick(onClick)
+	}
 }
 
 // --- Main Entry Point ---
 
-func (p *Page) renderSkillsTab(c *ui.Context, pal theme.Palette, svc ui.Services) {
+func (p *Page) renderSkillsTab(pal theme.Palette) {
 	busy, _, _ := p.tabMeta(state.SettingsTabSkills)
 	st := tokensFor(pal)
 	cp := capColorsFor(pal)
 	agents := p.availableCapabilityAgents()
+
+	skillSig := p.syncSearchSignal(&p.skills.skillSearchSig, p.skills.skillSearch)
+	mcpSig := p.syncSearchSignal(&p.skills.mcpSearchSig, p.skills.mcpSearch)
 
 	// Derive filtered slices across all 5 sub-tabs so topbar counts stay live & accurate.
 	allSkills := p.skills.summary.Skills
@@ -971,41 +1042,46 @@ func (p *Page) renderSkillsTab(c *ui.Context, pal theme.Palette, svc ui.Services
 	}
 	uninstalledCount := len(agentScopedSkills) - installedCount
 
-	qSkill := strings.ToLower(strings.TrimSpace(p.skills.skillSearch))
-	filteredSkills := make([]api.CapabilitySkill, 0, len(agentScopedSkills))
-	for _, sk := range agentScopedSkills {
-		inst := isSkillInstalledForView(sk, p.skills.selectedAgent)
-		if p.skills.installFilter == "installed" && !inst {
-			continue
-		}
-		if p.skills.installFilter == "partial" && !isPartial(sk) {
-			continue
-		}
-		if p.skills.installFilter == "uninstalled" && inst {
-			continue
-		}
-		if qSkill != "" {
-			title := strings.ToLower(getSkillDisplayTitle(sk))
-			if !strings.Contains(title, qSkill) &&
-				!strings.Contains(strings.ToLower(sk.Name), qSkill) &&
-				!strings.Contains(strings.ToLower(sk.Description), qSkill) {
+	filterSkills := func(rawQuery string) []api.CapabilitySkill {
+		qSkill := strings.ToLower(strings.TrimSpace(rawQuery))
+		out := make([]api.CapabilitySkill, 0, len(agentScopedSkills))
+		for _, sk := range agentScopedSkills {
+			inst := isSkillInstalledForView(sk, p.skills.selectedAgent)
+			if p.skills.installFilter == "installed" && !inst {
 				continue
 			}
+			if p.skills.installFilter == "partial" && !isPartial(sk) {
+				continue
+			}
+			if p.skills.installFilter == "uninstalled" && inst {
+				continue
+			}
+			if qSkill != "" {
+				title := strings.ToLower(getSkillDisplayTitle(sk))
+				if !strings.Contains(title, qSkill) &&
+					!strings.Contains(strings.ToLower(sk.Name), qSkill) &&
+					!strings.Contains(strings.ToLower(sk.Description), qSkill) {
+					continue
+				}
+			}
+			out = append(out, sk)
 		}
-		filteredSkills = append(filteredSkills, sk)
+		return out
 	}
 
-	// Resolve active skill for the Right Deep Inspector.
-	var activeSkill *api.CapabilitySkill
-	for i := range filteredSkills {
-		if getSkillKey(filteredSkills[i]) == p.skills.selectedSkillKey {
-			activeSkill = &filteredSkills[i]
-			break
+	resolveActiveSkill := func(filtered []api.CapabilitySkill) *api.CapabilitySkill {
+		for i := range filtered {
+			if getSkillKey(filtered[i]) == p.skills.selectedSkillKey {
+				return &filtered[i]
+			}
 		}
-	}
-	if activeSkill == nil && len(filteredSkills) > 0 {
-		activeSkill = &filteredSkills[0]
-		p.skills.selectedSkillKey = getSkillKey(filteredSkills[0])
+		if len(filtered) > 0 {
+			if p.skills.selectedSkillKey == "" {
+				p.skills.selectedSkillKey = getSkillKey(filtered[0])
+			}
+			return &filtered[0]
+		}
+		return nil
 	}
 
 	checkedSkills := make([]api.CapabilitySkill, 0, len(p.skills.checkedSkillKeys))
@@ -1015,19 +1091,22 @@ func (p *Page) renderSkillsTab(c *ui.Context, pal theme.Palette, svc ui.Services
 		}
 	}
 
-	qMCP := strings.ToLower(strings.TrimSpace(p.skills.mcpSearch))
-	filteredMCP := make([]api.CapabilityMCPServer, 0, len(p.skills.summary.MCPServers))
-	for _, srv := range p.skills.summary.MCPServers {
-		if p.skills.selectedAgent != "all" && !strings.EqualFold(srv.Agent, p.skills.selectedAgent) {
-			continue
-		}
-		if qMCP != "" {
-			hay := strings.ToLower(srv.Name + " " + srv.URL + " " + srv.Command + " " + srv.Agent)
-			if !strings.Contains(hay, qMCP) {
+	filterMCP := func(rawQuery string) []api.CapabilityMCPServer {
+		qMCP := strings.ToLower(strings.TrimSpace(rawQuery))
+		out := make([]api.CapabilityMCPServer, 0, len(p.skills.summary.MCPServers))
+		for _, srv := range p.skills.summary.MCPServers {
+			if p.skills.selectedAgent != "all" && !strings.EqualFold(srv.Agent, p.skills.selectedAgent) {
 				continue
 			}
+			if qMCP != "" {
+				hay := strings.ToLower(srv.Name + " " + srv.URL + " " + srv.Command + " " + srv.Agent)
+				if !strings.Contains(hay, qMCP) {
+					continue
+				}
+			}
+			out = append(out, srv)
 		}
-		filteredMCP = append(filteredMCP, srv)
+		return out
 	}
 
 	filteredPlugins := make([]api.CapabilityPlugin, 0, len(p.skills.summary.Plugins))
@@ -1084,7 +1163,7 @@ func (p *Page) renderSkillsTab(c *ui.Context, pal theme.Palette, svc ui.Services
 					p.inbox.dispatchJobs = jobs
 					p.inbox.hasDispatchJobs = true
 					p.mu.Unlock()
-					svc.Invalidate()
+					p.notifyAsync()
 					if !stillRunning {
 						return
 					}
@@ -1094,115 +1173,106 @@ func (p *Page) renderSkillsTab(c *ui.Context, pal theme.Palette, svc ui.Services
 	}
 
 	// --- Root Full-Bleed Capability Hub Container (.capabilities-hub-container) ---
-	ui.Column(c).
+	ui.Column().
 		Key("capabilities-hub-container").
-		Fill().
-		Background(cp.bg).
-		Clip().
+		Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(cp.bg), style.Overflow(style.Clip)).
 		Children(func() {
 			// 1. Two-Row Top Control Deck (.capabilities-topbar)
-			p.renderCapTopbar(c, pal, st, cp, svc, busy, agents, runningJobs, len(filteredSkills), len(filteredMCP), len(p.skills.gateway.Services), len(filteredPlugins), len(filteredMarkets))
+			p.renderCapTopbar(
+				pal, st, cp, busy, agents, runningJobs,
+				func() int { return len(filterSkills(skillSig.Get())) },
+				func() int { return len(filterMCP(mcpSig.Get())) },
+				len(p.skills.gateway.Services), len(filteredPlugins), len(filteredMarkets),
+			)
 
 			// Backend config warnings only (transient errors/notices use window-scoped floating toasts with zero layout shift).
 			if len(p.skills.summary.Warnings) > 0 {
-				ui.Column(c).FillWidth().Padding(8, 18, 0, 18).Gap(6).Shrink(0).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Padding(8, 18, 0, 18), style.Gap(6), style.NoShrink(true)).Children(func() {
 					for idx, warn := range p.skills.summary.Warnings {
-						braunBanner(c, pal, fmt.Sprintf("cap-warn-%d", idx), "warn", warn)
+						braunBanner(pal, fmt.Sprintf("cap-warn-%d", idx), "warn", warn)
 					}
 				})
 			}
 
 			// 2. Main Workbench Body (.capabilities-workbench)
-			ui.Column(c).
+			ui.Column().
 				Key("capabilities-workbench").
-				Grow(1).
-				FillWidth().
-				MinHeight(0).
-				Clip().
+				Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.Overflow(style.Clip)).
 				Children(func() {
 					switch p.skills.activeSubTab {
 					case capSubTabMCP:
-						p.renderCapMCPTab(c, pal, st, cp, svc, filteredMCP)
+						p.renderCapMCPTab(pal, st, cp, mcpSig, filterMCP)
 					case capSubTabMCPGateway:
-						p.renderCapMCPGatewayTab(c, pal, st, cp, svc)
+						p.renderCapMCPGatewayTab(pal, st, cp)
 					case capSubTabPlugins:
-						p.renderCapPluginsTab(c, pal, st, cp, svc, filteredPlugins)
+						p.renderCapPluginsTab(pal, st, cp, filteredPlugins)
 					case capSubTabMarketplaces:
-						p.renderCapMarketplacesTab(c, pal, st, cp, svc, filteredMarkets)
+						p.renderCapMarketplacesTab(pal, st, cp, filteredMarkets)
 					default:
 						p.renderCapSkillsWorkbench(
-							c, pal, st, cp, svc, busy, agents,
+							pal, st, cp, busy, agents,
 							len(allSkills), len(astrorderSkills), len(proprietarySkills), len(communitySkills),
 							len(agentScopedSkills), installedCount, partialCount, uninstalledCount,
-							filteredSkills, activeSkill, checkedSkills, needsInstall,
+							skillSig, filterSkills, resolveActiveSkill, checkedSkills, needsInstall,
 						)
 					}
 				})
 
 			// 3. Live Background Dispatch Progress Strip (.cap-live-job-bar)
 			if len(runningJobs) > 0 {
-				p.renderCapLiveJobBar(c, pal, st, cp, runningJobs[0])
+				p.renderCapLiveJobBar(pal, st, cp, runningJobs[0])
 			}
 
 			// 4. Bottom Footer Status Strip (.capabilities-footer-bar)
-			p.renderCapFooterBar(c, pal, st, cp, agents)
+			p.renderCapFooterBar(pal, st, cp, agents)
 		})
 
 	// 5. Floating Overlays (Modals & Right Drawers)
-	p.renderCapOverlays(c, pal, st, cp, svc, agents)
+	p.renderCapOverlays(pal, st, cp, agents)
 }
 
 // --- Two-Row Top Control Deck ---
 
 func (p *Page) renderCapTopbar(
-	c *ui.Context,
 	pal theme.Palette,
 	st settingsTokens,
 	cp capColors,
-	svc ui.Services,
 	busy bool,
 	agents []api.CapabilitySkillAgent,
 	runningJobs []api.CapabilityDispatchJob,
-	skillsCount, mcpCount, gatewayCount, pluginsCount, marketsCount int,
+	skillsCountFn, mcpCountFn func() int,
+	gatewayCount, pluginsCount, marketsCount int,
 ) {
-	topbar := ui.Column(c).
-		Key("capabilities-topbar").
-		FillWidth().
-		Background(cp.rail).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(cp.rim).
-		Shrink(0)
-	if !pal.Dark {
-		topbar.InsetShadow(0, 1, 0, 0, st.keyHighlight)
+	topbarAttrs := []style.Attr{
+		style.Width(style.Fill), style.Background(cp.rail), style.BorderColor(cp.rim),
+		style.NoShrink(true), style.BorderWidth(0, 0, 1, 0),
 	}
+	if !pal.Dark {
+		topbarAttrs = append(topbarAttrs, style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 0, Spread: 0, Color: st.keyHighlight, Inset: true}))
+	}
+	topbar := ui.Column().
+		Key("capabilities-topbar").
+		Style(topbarAttrs...)
 	topbar.Children(func() {
 		// Row 1: Title + Node Switcher (left) | Jobs Trigger + Refresh + Primary Action (right)
-		ui.Row(c).
+		ui.Row().
 			Key("capabilities-topbar-row1").
-			FillWidth().
-			Padding(11, 18, 7, 18).
-			Gap(12).
-			AlignItems(ui.Center).
-			Wrap().
+			Style(style.Width(style.Fill), style.Padding(11, 18, 7, 18), style.Gap(12), style.Align(style.Center), style.Wrap(true)).
 			Children(func() {
 				// Left: Title + Node Switcher
-				ui.Row(c).Gap(12).AlignItems(ui.Center).Wrap().Children(func() {
-					ui.Text(c, "能力分发中心").
-						FontSize(15).
-						FontWeight(700).
-						TextColor(pal.Ink).
-						NoWrap()
+				ui.Row().Style(style.Gap(12), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					ui.Text("能力分发中心").
+						Style(style.FontSize(15), style.FontWeight(700), style.TextColor(pal.Ink), style.NoWrap(true))
 
 					// Recessed target switcher (.cap-node-switcher)
-					trough := ui.Row(c).
+					trough := ui.Row().
 						Key("cap-node-switcher").
-						Padding(3).
-						Gap(2).
-						Radius(9).
-						Background(cp.trough).
-						Border(1, st.keyBorder).
-						AlignItems(ui.Center)
-					trough.InsetShadow(0, 1, 3, 0, st.wellShadow)
+						Style(
+							style.Padding(3), style.Gap(2), style.Radius(9),
+							style.Background(cp.trough), style.BorderWidth(1), style.BorderColor(st.keyBorder),
+							style.Align(style.Center),
+							style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: st.wellShadow, Inset: true}),
+						)
 					trough.Children(func() {
 						targets := p.skills.targets
 						if len(targets) == 0 {
@@ -1212,55 +1282,59 @@ func (p *Page) renderCapTopbar(
 							tgt := tgt
 							active := tgt.ID == p.skills.selectedTarget
 							lbl := firstNonEmpty(tgt.Name, tgt.ID)
-							btn := ui.ButtonBase(c.Key("cap-node-" + tgt.ID)).
-								Height(25).
-								Padding(0, 9).
-								Gap(5).
-								Radius(6).
-								AlignItems(ui.Center).
-								Cursor(ui.CursorPointer).
-								Label("切换目标环境 " + lbl).
-								Shrink(0)
-							fg := pal.Muted
-							if active {
-								btn.Background(st.keyBg).
-									BorderWidth(1, 1, 2, 1).
-									BorderColor(st.keyBorder).
-									InsetShadow(0, 1, 0, 0, st.keyHighlight).
-									Shadow(0, 1, 2, 0, st.keyShadow)
-								fg = pal.Ink
-							} else if btn.Hovered() {
-								fg = pal.Ink
+							btnAttrs := []style.Attr{
+								style.Height(25), style.Padding(0, 9), style.Gap(5), style.Radius(6),
+								style.Align(style.Center), style.Cursor(style.CursorPointer), style.NoShrink(true),
 							}
+							fw := style.Weight(550)
+							if active {
+								btnAttrs = append(btnAttrs,
+									style.Background(st.keyBg),
+									style.BorderWidth(1, 1, 2, 1),
+									style.BorderColor(st.keyBorder),
+									style.Shadow(
+										style.BoxShadow{X: 0, Y: 1, Blur: 0, Spread: 0, Color: st.keyHighlight, Inset: true},
+										style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: st.keyShadow},
+									),
+									style.TextColor(pal.Ink),
+								)
+								fw = 650
+							} else {
+								btnAttrs = append(btnAttrs,
+									style.TextColor(pal.Muted),
+									style.Hover(style.TextColor(pal.Ink)),
+								)
+							}
+							btn := ui.ButtonBase().Key("cap-node-" + tgt.ID).
+								Style(btnAttrs...).
+								Label("切换目标环境 " + lbl)
 							btn.Children(func() {
 								iconName := "server"
 								if tgt.Kind == "local" || tgt.ID == "local" {
 									iconName = "terminal"
 								}
 								if svg := theme.Icon(iconName); svg != nil {
-									ui.Icon(c, svg).FontSize(12).TextColor(fg).Shrink(0)
+									ui.Icon(svg).Style(style.FontSize(12), style.NoShrink(true))
 								}
-								t := ui.Text(c, lbl).FontSize(12).TextColor(fg).NoWrap()
-								if active {
-									t.FontWeight(650)
-								} else {
-									t.FontWeight(550)
-								}
+								ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(fw), style.NoWrap(true))
 							})
-							if btn.Clicked() && !active {
-								p.skills.selectedTarget = tgt.ID
-								p.skills.checkedSkillKeys = make(map[string]bool)
-								p.skills.selectedSkillKey = ""
-								p.loadCapabilitySummaryAsync(tgt.ID, svc)
+							if !active {
+								btn.OnClick(func() {
+									p.skills.selectedTarget = tgt.ID
+									p.skills.checkedSkillKeys = make(map[string]bool)
+									p.skills.selectedSkillKey = ""
+									p.loadCapabilitySummaryAsync(tgt.ID)
+									p.bumpUI()
+								})
 							}
 						}
 					})
 				})
 
-				ui.Box(c).Grow(1)
+				ui.Box().Style(style.Grow(1))
 
 				// Right: Jobs Trigger + Refresh + Primary Action
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 					// Dispatch Jobs Drawer trigger (.cap-jobs-trigger)
 					hasRunning := len(runningJobs) > 0
 					dotCol := pal.Subtle
@@ -1279,43 +1353,52 @@ func (p *Page) renderCapTopbar(
 							dotCol = cp.red
 						}
 					}
-					jBtn := ui.ButtonBase(c.Key("cap-jobs-trigger")).
-						Height(30).
-						Padding(0, 10).
-						Gap(6).
-						Radius(8).
-						AlignItems(ui.Center).
-						Cursor(ui.CursorPointer).
-						Label("后台分发任务")
 					jFg := pal.Ink
+					jAttrs := []style.Attr{
+						style.Height(30), style.Padding(0, 10), style.Gap(6), style.Radius(8),
+						style.Align(style.Center), style.Cursor(style.CursorPointer),
+					}
 					if hasRunning {
-						jBtn.Background(cp.orangeBg).Border(1, cp.orangeBdr)
 						jFg = cp.orange
+						jAttrs = append(jAttrs,
+							style.Background(cp.orangeBg),
+							style.BorderWidth(1),
+							style.BorderColor(cp.orangeBdr),
+							style.TextColor(jFg),
+						)
 					} else {
-						jBtn.Background(st.keyBg).
-							BorderWidth(1, 1, 2, 1).
-							BorderColor(st.keyBorder).
-							InsetShadow(0, 1, 0, 0, st.keyHighlight).
-							Shadow(0, 1, 2, 0, st.keyShadow)
+						jAttrs = append(jAttrs,
+							style.Background(st.keyBg),
+							style.BorderWidth(1, 1, 2, 1),
+							style.BorderColor(st.keyBorder),
+							style.Shadow(
+								style.BoxShadow{X: 0, Y: 1, Blur: 0, Spread: 0, Color: st.keyHighlight, Inset: true},
+								style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: st.keyShadow},
+							),
+							style.TextColor(jFg),
+						)
 					}
-					if jBtn.Hovered() {
-						jBtn.BorderColor(cp.orange)
-					}
+					jAttrs = append(jAttrs, style.Hover(style.BorderColor(cp.orange)))
+					jBtn := ui.ButtonBase().Key("cap-jobs-trigger").
+						Style(jAttrs...).
+						Label("后台分发任务")
 					jBtn.Children(func() {
-						theme.StatusDot(c, dotCol, 7)
+						theme.StatusDot(dotCol, 7)
 						if svg := theme.Icon("tasks"); svg != nil {
-							ui.Icon(c, svg).FontSize(13).TextColor(jFg).Shrink(0)
+							ui.Icon(svg).Style(style.FontSize(13), style.NoShrink(true))
 						}
-						ui.Text(c, jobLabel).FontSize(12).FontWeight(600).TextColor(jFg).NoWrap()
+						ui.Text(jobLabel).Style(style.FontSize(12), style.FontWeight(600), style.NoWrap(true))
 					})
-					if jBtn.Clicked() {
+					jBtn.OnClick(func() {
 						p.skills.jobsDrawerOpen = true
-						p.loadDispatchJobsAsync(svc)
-					}
+						p.loadDispatchJobsAsync()
+						p.bumpUI()
+					})
 
-					if braunButton(c, pal, "cap-refresh-btn", btnSecondary, "refresh", "刷新", busy).Clicked() {
-						p.ensureTabLoaded(state.SettingsTabSkills, svc, true)
-					}
+					braunButton(pal, "cap-refresh-btn", btnSecondary, "refresh", "刷新", busy).OnClick(func() {
+						p.ensureTabLoaded(state.SettingsTabSkills, true)
+						p.bumpUI()
+					})
 
 					// Contextual Primary Action Button
 					primaryLabel := "导入技能"
@@ -1329,7 +1412,7 @@ func (p *Page) renderCapTopbar(
 					case capSubTabMarketplaces:
 						primaryLabel = "新增市场源"
 					}
-					if braunButton(c, pal, "cap-primary-action-btn", btnAccent, "plus", primaryLabel, false).Clicked() {
+					braunButton(pal, "cap-primary-action-btn", btnAccent, "plus", primaryLabel, false).OnClick(func() {
 						switch p.skills.activeSubTab {
 						case capSubTabMCP:
 							p.openAddMCPModal()
@@ -1345,79 +1428,84 @@ func (p *Page) renderCapTopbar(
 							p.skills.installTargets = map[string]bool{firstNonEmpty(p.skills.selectedTarget, "local"): true}
 							p.skills.installModalOpen = true
 						}
-					}
+						p.bumpUI()
+					})
 				})
 			})
 
 		// Row 2: 5 Sub-Tabs with Live Counts (left) | Agent View Pills (right)
-		ui.Row(c).
+		ui.Row().
 			Key("capabilities-topbar-row2").
-			FillWidth().
-			Padding(0, 18, 10, 18).
-			Gap(12).
-			AlignItems(ui.Center).
-			Wrap().
+			Style(style.Width(style.Fill), style.Padding(0, 18, 10, 18), style.Gap(12), style.Align(style.Center), style.Wrap(true)).
 			Children(func() {
 				// 5 Sub-Tabs
-				ui.Row(c).Key("capabilities-nav-tabs").Gap(4).AlignItems(ui.Center).Wrap().Children(func() {
+				ui.Row().Key("capabilities-nav-tabs").Style(style.Gap(4), style.Align(style.Center), style.Wrap(true)).Children(func() {
 					type subTabSpec struct {
-						id    string
-						label string
-						icon  string
-						count int
+						id      string
+						label   string
+						icon    string
+						count   int
+						countFn func() int
 					}
 					tabs := []subTabSpec{
-						{capSubTabSkills, "技能", "code", skillsCount},
-						{capSubTabMCP, "MCP 服务器", "layers", mcpCount},
-						{capSubTabMCPGateway, "MCP 网关", "network", gatewayCount},
-						{capSubTabPlugins, "复合插件", "puzzle", pluginsCount},
-						{capSubTabMarketplaces, "能力市场", "globe", marketsCount},
+						{id: capSubTabSkills, label: "技能", icon: "code", countFn: skillsCountFn},
+						{id: capSubTabMCP, label: "MCP 服务器", icon: "layers", countFn: mcpCountFn},
+						{id: capSubTabMCPGateway, label: "MCP 网关", icon: "network", count: gatewayCount},
+						{id: capSubTabPlugins, label: "复合插件", icon: "puzzle", count: pluginsCount},
+						{id: capSubTabMarketplaces, label: "能力市场", icon: "globe", count: marketsCount},
 					}
 					for _, tb := range tabs {
 						tb := tb
 						active := p.skills.activeSubTab == tb.id
-						btn := ui.ButtonBase(c.Key("cap-subtab-" + tb.id)).
-							Height(30).
-							Padding(0, 11).
-							Gap(6).
-							Radius(8).
-							AlignItems(ui.Center).
-							Cursor(ui.CursorPointer).
-							Label(tb.label).
-							Shrink(0)
-						fg := pal.Muted
 						cntBg := cp.elevated
 						cntFg := pal.Muted
-						var cntBdr ui.Color
+						var cntBdr style.Color
+						btnAttrs := []style.Attr{
+							style.Height(30), style.Padding(0, 11), style.Gap(6), style.Radius(8),
+							style.Align(style.Center), style.Cursor(style.CursorPointer), style.NoShrink(true),
+						}
+						fw := style.Weight(550)
 						if active {
-							btn.Background(st.keyBg).
-								BorderWidth(1, 1, 2, 1).
-								BorderColor(st.keyBorder).
-								InsetShadow(0, 1, 0, 0, st.keyHighlight).
-								Shadow(0, 1, 2, 0, st.keyShadow)
-							fg = pal.Ink
+							btnAttrs = append(btnAttrs,
+								style.Background(st.keyBg),
+								style.BorderWidth(1, 1, 2, 1),
+								style.BorderColor(st.keyBorder),
+								style.Shadow(
+									style.BoxShadow{X: 0, Y: 1, Blur: 0, Spread: 0, Color: st.keyHighlight, Inset: true},
+									style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: st.keyShadow},
+								),
+								style.TextColor(pal.Ink),
+							)
+							fw = 650
 							cntBg = cp.orangeBg
 							cntFg = cp.orange
 							cntBdr = cp.orangeBdr
-						} else if btn.Hovered() {
-							btn.Background(cp.surface).Border(1, cp.border)
-							fg = pal.Ink
 						} else {
-							btn.Border(1, ui.Transparent)
+							btnAttrs = append(btnAttrs,
+								style.BorderWidth(1),
+								style.BorderColor(style.Transparent),
+								style.TextColor(pal.Muted),
+								style.Hover(style.Background(cp.surface), style.BorderColor(cp.border), style.TextColor(pal.Ink)),
+							)
 						}
+						btn := ui.ButtonBase().Key("cap-subtab-" + tb.id).
+							Style(btnAttrs...).
+							Label(tb.label)
 						btn.Children(func() {
 							if svg := theme.Icon(tb.icon); svg != nil {
-								ui.Icon(c, svg).FontSize(13.5).TextColor(fg).Shrink(0)
+								ui.Icon(svg).Style(style.FontSize(13.5), style.NoShrink(true))
 							}
-							t := ui.Text(c, tb.label).FontSize(12.5).TextColor(fg).NoWrap()
-							if active {
-								t.FontWeight(650)
+							ui.Text(tb.label).Style(style.FontSize(12.5), style.FontWeight(fw), style.NoWrap(true))
+							if tb.countFn != nil {
+								fn := tb.countFn
+								capCountBadgeValue(cntBg, cntFg, cntBdr, func() string {
+									return fmt.Sprintf("%d", fn())
+								})
 							} else {
-								t.FontWeight(550)
+								capCountBadge(cntBg, cntFg, cntBdr, tb.count)
 							}
-							capCountBadge(c, cntBg, cntFg, cntBdr, tb.count)
 						})
-						if btn.Clicked() {
+						btn.OnClick(func() {
 							if p.skills.activeSubTab != tb.id {
 								p.skills.activeSubTab = tb.id
 								p.mu.Lock()
@@ -1426,20 +1514,21 @@ func (p *Page) renderCapTopbar(
 							}
 							if tb.id == capSubTabMarketplaces && !p.skills.marketSearched && !p.skills.marketSearching {
 								q := firstNonEmpty(p.skills.marketQuery, "agent")
-								p.searchMarketAsync(q, svc)
+								p.searchMarketAsync(q)
 							}
 							if tb.id == capSubTabMCPGateway && !p.skills.gatewayLoaded {
-								p.loadGatewayStateAsync(svc)
+								p.loadGatewayStateAsync()
 							}
-						}
+							p.bumpUI()
+						})
 					}
 				})
 
-				ui.Box(c).Grow(1)
+				ui.Box().Style(style.Grow(1))
 
 				// Single top-level Agent 视点 filter pills (.cap-agent-view-pills)
-				ui.Row(c).Key("cap-agent-view-pills").Gap(5).AlignItems(ui.Center).Wrap().Children(func() {
-					ui.Text(c, "Agent 视点:").FontSize(11.5).FontWeight(600).TextColor(pal.Muted).NoWrap()
+				ui.Row().Key("cap-agent-view-pills").Style(style.Gap(5), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					ui.Text("Agent 视点:").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Muted), style.NoWrap(true))
 					pills := make([]api.CapabilitySkillAgent, 0, len(agents)+1)
 					pills = append(pills, api.CapabilitySkillAgent{ID: "all", Label: "全部 Agent"})
 					for _, ag := range agents {
@@ -1448,42 +1537,43 @@ func (p *Page) renderCapTopbar(
 					for _, ag := range pills {
 						ag := ag
 						active := strings.EqualFold(p.skills.selectedAgent, ag.ID)
-						pill := ui.ButtonBase(c.Key("cap-agent-pill-" + ag.ID)).
-							Height(25).
-							Padding(0, 10).
-							Radius(99).
-							AlignItems(ui.Center).
-							Justify(ui.Center).
-							Cursor(ui.CursorPointer).
-							Label("Agent 视点 " + ag.Label).
-							Shrink(0)
-						fg := pal.Muted
-						if active {
-							pill.Background(st.keyBg).
-								Border(1, cp.orange).
-								Shadow(0, 1, 2, 0, st.keyShadow)
-							fg = pal.Ink
-						} else {
-							pill.Background(cp.surface).Border(1, cp.border)
-							if pill.Hovered() {
-								pill.BorderColor(pal.BorderStrong)
-								fg = pal.Ink
-							}
+						pillAttrs := []style.Attr{
+							style.Height(25), style.Padding(0, 10), style.Radius(99),
+							style.Align(style.Center), style.Justify(style.Center),
+							style.Cursor(style.CursorPointer), style.NoShrink(true),
 						}
+						fw := style.Weight(550)
+						if active {
+							pillAttrs = append(pillAttrs,
+								style.Background(st.keyBg),
+								style.BorderWidth(1),
+								style.BorderColor(cp.orange),
+								style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: st.keyShadow}),
+								style.TextColor(pal.Ink),
+							)
+							fw = 650
+						} else {
+							pillAttrs = append(pillAttrs,
+								style.Background(cp.surface),
+								style.BorderWidth(1),
+								style.BorderColor(cp.border),
+								style.TextColor(pal.Muted),
+								style.Hover(style.BorderColor(pal.BorderStrong), style.TextColor(pal.Ink)),
+							)
+						}
+						pill := ui.ButtonBase().Key("cap-agent-pill-" + ag.ID).
+							Style(pillAttrs...).
+							Label("Agent 视点 " + ag.Label)
 						pill.Children(func() {
-							t := ui.Text(c, ag.Label).FontSize(11.5).TextColor(fg).NoWrap()
-							if active {
-								t.FontWeight(650)
-							} else {
-								t.FontWeight(550)
-							}
+							ui.Text(ag.Label).Style(style.FontSize(11.5), style.FontWeight(fw), style.NoWrap(true))
 						})
-						if pill.Clicked() {
+						pill.OnClick(func() {
 							p.skills.selectedAgent = ag.ID
 							if ag.ID != "all" && p.skills.installFilter == "partial" {
 								p.skills.installFilter = "all"
 							}
-						}
+							p.bumpUI()
+						})
 					}
 				})
 			})
@@ -1493,17 +1583,16 @@ func (p *Page) renderCapTopbar(
 // --- TAB 1: 技能三栏工作台 (Skills 3-Column Master-Detail Workbench) ---
 
 func (p *Page) renderCapSkillsWorkbench(
-	c *ui.Context,
 	pal theme.Palette,
 	st settingsTokens,
 	cp capColors,
-	svc ui.Services,
 	busy bool,
 	agents []api.CapabilitySkillAgent,
 	totalCount, astrorderCount, proprietaryCount, communityCount int,
 	scopedCount, installedCount, partialCount, uninstalledCount int,
-	filteredSkills []api.CapabilitySkill,
-	activeSkill *api.CapabilitySkill,
+	skillSig *ui.Signal[string],
+	filterSkills func(string) []api.CapabilitySkill,
+	resolveActiveSkill func([]api.CapabilitySkill) *api.CapabilitySkill,
 	checkedSkills []api.CapabilitySkill,
 	needsInstall func(api.CapabilitySkill) bool,
 ) {
@@ -1512,32 +1601,29 @@ func (p *Page) renderCapSkillsWorkbench(
 		activeAgentLabel = shortAgentLabel(p.skills.selectedAgent, p.skills.selectedAgent)
 	}
 
-	ui.Row(c).
+	ui.Row().
 		Key("cap-skills-3col").
-		Grow(1).
-		FillWidth().
-		MinHeight(0).
+		Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
 		Children(func() {
 			// Column 1: Left Filter Rail (196px)
 			p.renderCapFilterRail(
-				c, pal, st, cp, activeAgentLabel,
+				pal, st, cp, activeAgentLabel,
 				totalCount, astrorderCount, proprietaryCount, communityCount,
 				scopedCount, installedCount, partialCount, uninstalledCount,
 			)
 
 			// Column 2: Middle Scannable Skill Cards Pane (408px)
 			p.renderCapSkillListPane(
-				c, pal, st, cp, svc, busy, agents, activeAgentLabel,
-				filteredSkills, activeSkill, checkedSkills, needsInstall,
+				pal, st, cp, busy, agents, activeAgentLabel,
+				skillSig, filterSkills, resolveActiveSkill, checkedSkills, needsInstall,
 			)
 
 			// Column 3: Right Deep Inspector Pane (flex 1)
-			p.renderCapSkillInspector(c, pal, st, cp, svc, busy, agents, activeSkill)
+			p.renderCapSkillInspector(pal, st, cp, busy, agents, skillSig, filterSkills, resolveActiveSkill)
 		})
 }
 
 func (p *Page) renderCapFilterRail(
-	c *ui.Context,
 	pal theme.Palette,
 	st settingsTokens,
 	cp capColors,
@@ -1545,122 +1631,100 @@ func (p *Page) renderCapFilterRail(
 	totalCount, astrorderCount, proprietaryCount, communityCount int,
 	scopedCount, installedCount, partialCount, uninstalledCount int,
 ) {
-	renderFilterBtn := func(key, label string, count int, active bool, dotCol *ui.Color, iconName string, iconCol ui.Color, cntBg, cntFg, cntBdr ui.Color, onClick func()) {
-		btn := ui.ButtonBase(c.Key(key)).
-			FillWidth().
-			Height(32).
-			Padding(0, 10).
-			Gap(6).
-			Radius(8).
-			AlignItems(ui.Center).
-			Cursor(ui.CursorPointer).
-			Label(label)
-		fg := pal.Muted
-		if active {
-			btn.Background(st.keyBg).
-				BorderWidth(1, 1, 2, 1).
-				BorderColor(st.keyBorder).
-				InsetShadow(0, 1, 0, 0, st.keyHighlight).
-				Shadow(0, 1, 2, 0, st.keyShadow)
-			fg = pal.Ink
-		} else if btn.Hovered() {
-			btn.Background(cp.surface).Border(1, cp.border)
-			fg = pal.Ink
-		} else {
-			btn.Border(1, ui.Transparent)
+	renderFilterBtn := func(key, label string, count int, active bool, dotCol *style.Color, iconName string, iconCol style.Color, cntBg, cntFg, cntBdr style.Color, onClick func()) {
+		btnAttrs := []style.Attr{
+			style.Width(style.Fill), style.Height(32), style.Padding(0, 10), style.Gap(6),
+			style.Radius(8), style.Align(style.Center), style.Cursor(style.CursorPointer),
 		}
+		fw := style.Weight(500)
+		if active {
+			btnAttrs = append(btnAttrs,
+				style.Background(st.keyBg),
+				style.BorderWidth(1, 1, 2, 1),
+				style.BorderColor(st.keyBorder),
+				style.Shadow(
+					style.BoxShadow{X: 0, Y: 1, Blur: 0, Spread: 0, Color: st.keyHighlight, Inset: true},
+					style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: st.keyShadow},
+				),
+				style.TextColor(pal.Ink),
+			)
+			fw = 650
+		} else {
+			btnAttrs = append(btnAttrs,
+				style.BorderWidth(1),
+				style.BorderColor(style.Transparent),
+				style.TextColor(pal.Muted),
+				style.Hover(style.Background(cp.surface), style.BorderColor(cp.border), style.TextColor(pal.Ink)),
+			)
+		}
+		btn := ui.ButtonBase().Key(key).
+			Style(btnAttrs...).
+			Label(label)
 		btn.Children(func() {
 			if active {
-				ui.Box(c).
-					Absolute().
-					Left(0).
-					Top(6).
-					Width(3).
-					Height(18).
-					Radius(0, 3, 3, 0).
-					Background(cp.orange)
+				ui.Box().
+					Style(style.Position(style.Absolute), style.Left(0), style.Top(6), style.Width(3), style.Height(18), style.Background(cp.orange), style.Radius(0, 3, 3, 0))
 			}
 			if dotCol != nil {
-				theme.StatusDot(c, *dotCol, 7)
+				theme.StatusDot(*dotCol, 7)
 			} else if iconName != "" {
 				if svg := theme.Icon(iconName); svg != nil {
-					col := fg
-					if iconCol != (ui.Color{}) {
-						col = iconCol
+					if iconCol != (style.Color{}) {
+						ui.Icon(svg).Style(style.FontSize(13), style.TextColor(iconCol), style.NoShrink(true))
+					} else {
+						ui.Icon(svg).Style(style.FontSize(13), style.NoShrink(true))
 					}
-					ui.Icon(c, svg).FontSize(13).TextColor(col).Shrink(0)
 				}
 			}
-			t := ui.Text(c, label).FontSize(12.5).TextColor(fg).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-			if active {
-				t.FontWeight(650)
-			} else {
-				t.FontWeight(500)
-			}
-			capCountBadge(c, cntBg, cntFg, cntBdr, count)
+			ui.Text(label).Style(style.FontSize(12.5), style.FontWeight(fw), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+			capCountBadge(cntBg, cntFg, cntBdr, count)
 		})
-		if btn.Clicked() {
+		btn.OnClick(func() {
 			onClick()
-		}
+			p.bumpUI()
+		})
 	}
 
-	ui.Column(c).
+	ui.Column().
 		Key("capabilities-filter-rail").
-		Width(198).
-		FillHeight().
-		Shrink(0).
-		Background(cp.rail).
-		BorderWidth(0, 1, 0, 0).
-		BorderColor(cp.rim).
+		Style(style.Width(198), style.Height(style.Fill), style.NoShrink(true), style.Background(cp.rail), style.BorderColor(cp.rim), style.BorderWidth(0, 1, 0, 0)).
 		Children(func() {
-			ui.Scroll(c.Key("cap-filter-rail-scroll")).
-				Grow(1).
-				FillWidth().
-				MinHeight(0).
+			ui.ScrollView().Key("cap-filter-rail-scroll").
+				Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
 				Children(func() {
-					ui.Column(c).FillWidth().Padding(13, 10).Gap(3).Children(func() {
-						ui.Text(c, "安装状态 · "+activeAgentLabel).
-							Font("monospace").
-							FontSize(10).
-							FontWeight(700).
-							TextColor(pal.Subtle).
-							Padding(0, 6, 4, 6).
-							SingleLine().
-							Ellipsis("…")
+					ui.Column().Style(style.Width(style.Fill), style.Padding(13, 10), style.Gap(3)).Children(func() {
+						ui.Text("安装状态 · "+activeAgentLabel).
+							Style(style.Font("monospace"), style.FontSize(10), style.FontWeight(700), style.TextColor(pal.Subtle), style.Padding(0, 6, 4, 6), style.SingleLine(true), style.Ellipsis("…"))
 
 						renderFilterBtn("cap-flt-all", "全部状态", scopedCount, p.skills.installFilter == "all",
-							nil, "", ui.Color{}, cp.elevated, pal.Muted, cp.border, func() {
+							nil, "", style.Color{}, cp.elevated, pal.Muted, cp.border, func() {
 								p.skills.installFilter = "all"
 							})
 						green := cp.green
 						renderFilterBtn("cap-flt-installed", "已安装", installedCount, p.skills.installFilter == "installed",
-							&green, "", ui.Color{}, cp.greenBg, cp.green, cp.greenBdr, func() {
+							&green, "", style.Color{}, cp.greenBg, cp.green, cp.greenBdr, func() {
 								p.skills.installFilter = "installed"
 							})
 						if p.skills.selectedAgent == "all" && partialCount > 0 {
 							orange := cp.orange
 							renderFilterBtn("cap-flt-partial", "待补齐", partialCount, p.skills.installFilter == "partial",
-								&orange, "", ui.Color{}, cp.orangeBg, cp.orange, cp.orangeBdr, func() {
+								&orange, "", style.Color{}, cp.orangeBg, cp.orange, cp.orangeBdr, func() {
 									p.skills.installFilter = "partial"
 								})
 						}
 						amber := cp.amber
 						renderFilterBtn("cap-flt-uninstalled", "未安装", uninstalledCount, p.skills.installFilter == "uninstalled",
-							&amber, "", ui.Color{}, cp.amberBg, cp.amber, cp.amberBdr, func() {
+							&amber, "", style.Color{}, cp.amberBg, cp.amber, cp.amberBdr, func() {
 								p.skills.installFilter = "uninstalled"
 							})
 
-						ui.Box(c).FillWidth().Height(1).Margin(10, 4, 8, 4).Background(cp.border)
+						ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Margin(10, 4, 8, 4), style.Background(cp.border))
 
-						ui.Text(c, "能力来源").
-							Font("monospace").
-							FontSize(10).
-							FontWeight(700).
-							TextColor(pal.Subtle).
-							Padding(0, 6, 4, 6)
+						ui.Text("能力来源").
+							Style(style.Font("monospace"), style.FontSize(10), style.FontWeight(700), style.TextColor(pal.Subtle), style.Padding(0, 6, 4, 6))
 
 						renderFilterBtn("cap-cat-all", "全部技能", totalCount, p.skills.skillCategory == "all",
-							nil, "", ui.Color{}, cp.elevated, pal.Muted, cp.border, func() {
+							nil, "", style.Color{}, cp.elevated, pal.Muted, cp.border, func() {
 								p.skills.skillCategory = "all"
 							})
 						renderFilterBtn("cap-cat-astrorder", "星序技能", astrorderCount, p.skills.skillCategory == "astrorder",
@@ -1681,803 +1745,721 @@ func (p *Page) renderCapFilterRail(
 }
 
 func (p *Page) renderCapSkillListPane(
-	c *ui.Context,
 	pal theme.Palette,
 	st settingsTokens,
 	cp capColors,
-	svc ui.Services,
 	busy bool,
 	agents []api.CapabilitySkillAgent,
 	activeAgentLabel string,
-	filteredSkills []api.CapabilitySkill,
-	activeSkill *api.CapabilitySkill,
+	skillSig *ui.Signal[string],
+	filterSkills func(string) []api.CapabilitySkill,
+	resolveActiveSkill func([]api.CapabilitySkill) *api.CapabilitySkill,
 	checkedSkills []api.CapabilitySkill,
 	needsInstall func(api.CapabilitySkill) bool,
 ) {
-	ui.Column(c).
+	ui.Column().
 		Key("capabilities-list-pane").
-		Width(408).
-		FillHeight().
-		Shrink(0).
-		Background(cp.bg).
-		BorderWidth(0, 1, 0, 0).
-		BorderColor(cp.border).
+		Style(style.Width(408), style.Height(style.Fill), style.NoShrink(true), style.Background(cp.bg), style.BorderColor(cp.border), style.BorderWidth(0, 1, 0, 0)).
 		Children(func() {
 			// Sticky toolbar (.cap-list-toolbar)
-			ui.Column(c).
+			ui.Column().
 				Key("cap-list-toolbar").
-				FillWidth().
-				Padding(10, 12).
-				Gap(7).
-				Background(cp.surface).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(cp.border).
-				Shrink(0).
+				Style(style.Width(style.Fill), style.Padding(10, 12), style.Gap(7), style.Background(cp.surface), style.BorderColor(cp.border), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 				Children(func() {
-					// Search input
-					well := ui.Row(c).
-						FillWidth().
-						Height(30).
-						Padding(0, 9).
-						Gap(6).
-						AlignItems(ui.Center).
-						Radius(8).
-						Background(st.inputBg).
-						Border(1, pal.BorderStrong)
-					well.InsetShadow(0, 1, 2, 0, st.wellShadow)
+					// Search input (outside inner Dynamic so typing never loses focus)
+					well := ui.Row().
+						Style(
+							style.Width(style.Fill), style.Height(30), style.Padding(0, 9), style.Gap(6),
+							style.Align(style.Center), style.Radius(8), style.Background(st.inputBg),
+							style.BorderWidth(1), style.BorderColor(pal.BorderStrong),
+							style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: st.wellShadow, Inset: true}),
+						)
 					well.Children(func() {
 						if svg := theme.Icon("search"); svg != nil {
-							ui.Icon(c, svg).FontSize(13).TextColor(pal.Muted).Shrink(0)
+							ui.Icon(svg).Style(style.FontSize(13), style.TextColor(pal.Muted), style.NoShrink(true))
 						}
-						ui.TextInputBase(c.Key("cap-skill-search-in"), &p.skills.skillSearch).
-							Grow(1).
-							MinWidth(0).
-							Placeholder(fmt.Sprintf("在 %d 个技能中检索名称或描述...", len(filteredSkills))).
-							Label("搜索技能").
-							FontSize(12).
-							TextColor(pal.Ink).
-							PlaceholderColor(pal.Subtle)
-						if p.skills.skillSearch != "" {
-							if capMiniActionBtn(c, pal, st, "cap-skill-search-clr", "x", "", "清空技能搜索", pal.Muted, false) {
+						ti := ui.TextInputBase(skillSig).
+							Placeholder(func() string {
+								return fmt.Sprintf("在 %d 个技能中检索名称或描述...", len(filterSkills(skillSig.Get())))
+							}).
+							OnChange(func() {
+								p.skills.skillSearch = skillSig.Peek()
+							})
+						ti.Key("cap-skill-search-in").
+							Style(style.Grow(1), style.MinWidth(0), style.FontSize(12), style.TextColor(pal.Ink), style.PlaceholderColor(pal.Subtle)).
+							Label("搜索技能")
+
+						ui.Show(func() bool { return skillSig.Get() != "" }, func() {
+							capMiniActionBtn(pal, st, "cap-skill-search-clr", "x", "", "清空技能搜索", pal.Muted, false, func() {
 								p.skills.skillSearch = ""
-							}
-						}
+								skillSig.Set("")
+							})
+						})
 					})
 
-					// Selection helpers (.cap-select-bar)
-					anyNeedsInstall := false
-					for _, sk := range filteredSkills {
-						if needsInstall(sk) {
-							anyNeedsInstall = true
-							break
-						}
-					}
-					ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Wrap().Children(func() {
-						if capMiniActionBtn(c, pal, st, "cap-sel-all", "check-circle", fmt.Sprintf("全选当前 (%d)", len(filteredSkills)), "全选当前", pal.Muted, len(filteredSkills) == 0) {
-							for _, sk := range filteredSkills {
-								p.skills.checkedSkillKeys[getSkillKey(sk)] = true
+					ui.Dynamic(func() {
+						filteredSkills := filterSkills(skillSig.Get())
+						// Selection helpers (.cap-select-bar)
+						anyNeedsInstall := false
+						for _, sk := range filteredSkills {
+							if needsInstall(sk) {
+								anyNeedsInstall = true
+								break
 							}
 						}
-						if capMiniActionBtn(c, pal, st, "cap-sel-missing", "", "只选未安装", "只选未安装", pal.Muted, !anyNeedsInstall) {
-							p.skills.checkedSkillKeys = make(map[string]bool)
-							for _, sk := range filteredSkills {
-								if needsInstall(sk) {
+						ui.Row().Style(style.Width(style.Fill), style.Gap(4), style.Align(style.Center), style.Wrap(true)).Children(func() {
+							capMiniActionBtn(pal, st, "cap-sel-all", "check-circle", fmt.Sprintf("全选当前 (%d)", len(filteredSkills)), "全选当前", pal.Muted, len(filteredSkills) == 0, func() {
+								for _, sk := range filteredSkills {
 									p.skills.checkedSkillKeys[getSkillKey(sk)] = true
 								}
-							}
-						}
-						ui.Box(c).Grow(1)
-						if len(checkedSkills) > 0 {
-							if capMiniActionBtn(c, pal, st, "cap-sel-clear", "", "清空已选", "清空已选", pal.Muted, false) {
+								p.bumpUI()
+							})
+							capMiniActionBtn(pal, st, "cap-sel-missing", "", "只选未安装", "只选未安装", pal.Muted, !anyNeedsInstall, func() {
 								p.skills.checkedSkillKeys = make(map[string]bool)
+								for _, sk := range filteredSkills {
+									if needsInstall(sk) {
+										p.skills.checkedSkillKeys[getSkillKey(sk)] = true
+									}
+								}
+								p.bumpUI()
+							})
+							ui.Box().Style(style.Grow(1))
+							if len(checkedSkills) > 0 {
+								capMiniActionBtn(pal, st, "cap-sel-clear", "", "清空已选", "清空已选", pal.Muted, false, func() {
+									p.skills.checkedSkillKeys = make(map[string]bool)
+									p.bumpUI()
+								})
 							}
-						}
+						})
 					})
 
 					// Batch Dispatch Bar (.cap-batch-bar) when >= 1 item checked
 					if len(checkedSkills) > 0 {
-						ui.Row(c).
+						ui.Row().
 							Key("cap-batch-bar").
-							FillWidth().
-							Padding(7, 10).
-							Gap(8).
-							AlignItems(ui.Center).
-							Radius(8).
-							Background(cp.orangeBg).
-							Border(1, cp.orangeBdr).
+							Style(style.Width(style.Fill), style.Padding(7, 10), style.Gap(8), style.Align(style.Center), style.Radius(8), style.Background(cp.orangeBg), style.BorderWidth(1), style.BorderColor(cp.orangeBdr)).
 							Children(func() {
-								ui.Text(c, fmt.Sprintf("已勾选 %d 个技能", len(checkedSkills))).
-									FontSize(12).
-									FontWeight(650).
-									TextColor(pal.Ink).
-									Grow(1).
-									MinWidth(0)
-								if braunButton(c, pal, "cap-batch-dispatch-btn", btnAccent, "send", fmt.Sprintf("批量分发 (%d)", len(checkedSkills)), busy || len(agents) == 0).Clicked() {
+								ui.Textf("已勾选 %d 个技能", len(checkedSkills)).
+									Style(style.FontSize(12), style.FontWeight(650), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(0))
+								braunButton(pal, "cap-batch-dispatch-btn", btnAccent, "send", fmt.Sprintf("批量分发 (%d)", len(checkedSkills)), busy || len(agents) == 0).OnClick(func() {
 									p.openSkillDispatchModal(checkedSkills, false, agents)
-								}
+									p.bumpUI()
+								})
 							})
 					}
 				})
 
 			// Scrollable compact cards list
-			ui.Scroll(c.Key("cap-skills-list-scroll")).
-				Grow(1).
-				FillWidth().
-				MinHeight(0).
+			ui.ScrollView().Key("cap-skills-list-scroll").
+				Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
 				Children(func() {
-					ui.Column(c).FillWidth().Padding(8, 10, 14, 10).Gap(6).Children(func() {
-						if len(filteredSkills) == 0 {
-							ui.Column(c).FillWidth().Padding(40, 16).Center().Gap(6).Children(func() {
-								ui.Text(c, "无匹配的技能资产").FontSize(13).TextColor(pal.Subtle)
-								if p.skills.skillSearch != "" || p.skills.installFilter != "all" || p.skills.skillCategory != "all" {
-									if braunButton(c, pal, "cap-skills-reset-flt", btnSecondary, "refresh", "重置筛选条件", false).Clicked() {
-										p.skills.skillSearch = ""
-										p.skills.installFilter = "all"
-										p.skills.skillCategory = "all"
-									}
-								}
-							})
-							return
-						}
-
-						for i, sk := range filteredSkills {
-							sk := sk
-							key := getSkillKey(sk)
-							isSelected := activeSkill != nil && getSkillKey(*activeSkill) == key
-							isChecked := p.skills.checkedSkillKeys[key]
-							installedAgents := getSkillInstalledAgents(sk)
-							installedSet := make(map[string]bool, len(installedAgents))
-							for _, a := range installedAgents {
-								installedSet[a] = true
-							}
-							displayTitle := getSkillDisplayTitle(sk)
-							installedForView := isSkillInstalledForView(sk, p.skills.selectedAgent)
-
-							// Status pill
-							pillText := "未安装"
-							pillBg, pillFg, pillBdr := cp.elevated, pal.Subtle, cp.border
-							showCheck := false
-							if p.skills.selectedAgent != "all" {
-								if installedForView {
-									pillText = "已安装 · " + activeAgentLabel
-									pillBg, pillFg, pillBdr = cp.greenBg, cp.green, cp.greenBdr
-									showCheck = true
-								} else {
-									pillText = "未安装 · " + activeAgentLabel
-								}
-							} else if len(installedAgents) > 0 {
-								showCheck = true
-								if len(agents) > 0 && len(installedAgents) >= len(agents) {
-									pillText = fmt.Sprintf("已全装 %d/%d", len(installedAgents), len(agents))
-									pillBg, pillFg, pillBdr = cp.greenBg, cp.green, cp.greenBdr
-								} else if len(agents) > 0 {
-									pillText = fmt.Sprintf("已装 %d/%d", len(installedAgents), len(agents))
-									pillBg, pillFg, pillBdr = cp.orangeBg, cp.orange, cp.orangeBdr
-								} else {
-									pillText = fmt.Sprintf("已装 %d", len(installedAgents))
-									pillBg, pillFg, pillBdr = cp.orangeBg, cp.orange, cp.orangeBdr
-								}
-							}
-
-							cardBg := cp.cardBg
-							cardBdr := cp.border
-							if isChecked {
-								cardBg = cp.orangeBg
-								cardBdr = cp.orangeBdr
-							}
-							if isSelected {
-								cardBg = st.keyBg
-								cardBdr = st.keyBorder
-							}
-
-							card := ui.Column(c).
-								Key(fmt.Sprintf("cap-skill-card-%d-%s", i, sk.Name)).
-								FillWidth().
-								Padding(10, 12).
-								Gap(7).
-								Radius(10).
-								Background(cardBg)
-							if isSelected {
-								card.BorderWidth(1, 1, 2, 1).
-									BorderColor(cardBdr).
-									InsetShadow(0, 1, 0, 0, st.keyHighlight).
-									Shadow(0, 1, 2, 0, st.keyShadow)
-							} else {
-								card.Border(1, cardBdr).Shadow(0, 1, 2, 0, st.cardShadow)
-							}
-							card.Children(func() {
-								if isSelected {
-									ui.Box(c).
-										Absolute().
-										Left(0).
-										Top(10).
-										Bottom(10).
-										Width(3).
-										Radius(0, 3, 3, 0).
-										Background(cp.orange)
-								}
-
-								// Top row: Checkbox + Clickable Title/Desc/Status
-								ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Start).Children(func() {
-									ui.Box(c).Padding(2, 0, 0, 0).Shrink(0).Children(func() {
-										if capCheckbox(c, pal, cp, fmt.Sprintf("cap-sk-chk-%d-%s", i, sk.Name), "选择技能 "+displayTitle, isChecked, false) {
-											if isChecked {
-												delete(p.skills.checkedSkillKeys, key)
-											} else {
-												p.skills.checkedSkillKeys[key] = true
-											}
-										}
-									})
-
-									bodyBtn := ui.ButtonBase(c.Key(fmt.Sprintf("cap-sk-sel-%d-%s", i, sk.Name))).
-										Grow(1).
-										MinWidth(0).
-										Column().
-										Gap(3).
-										AlignItems(ui.Stretch).
-										Cursor(ui.CursorPointer).
-										Label("查看技能 " + displayTitle)
-									bodyBtn.Children(func() {
-										ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-											ui.Text(c, displayTitle).
-												FontSize(13).
-												FontWeight(700).
-												TextColor(pal.Ink).
-												SingleLine().
-												Ellipsis("…").
-												Grow(1).
-												MinWidth(0)
-
-											// Status pill
-											ui.Row(c).
-												Height(20).
-												Padding(0, 7).
-												Gap(3).
-												Radius(99).
-												AlignItems(ui.Center).
-												Background(pillBg).
-												Border(1, pillBdr).
-												Shrink(0).
-												Children(func() {
-													if showCheck {
-														if svg := theme.Icon("check"); svg != nil {
-															ui.Icon(c, svg).FontSize(10).TextColor(pillFg).Shrink(0)
-														}
-													}
-													ui.Text(c, pillText).FontSize(10.5).FontWeight(650).TextColor(pillFg).NoWrap()
-												})
+					ui.Dynamic(func() {
+						q := skillSig.Get()
+						filteredSkills := filterSkills(q)
+						activeSkill := resolveActiveSkill(filteredSkills)
+						ui.Column().Style(style.Width(style.Fill), style.Padding(8, 10, 14, 10), style.Gap(6)).Children(func() {
+							if len(filteredSkills) == 0 {
+								ui.Column().Style(style.Width(style.Fill), style.Padding(40, 16), style.Align(style.Center), style.Justify(style.Center), style.Gap(6)).Children(func() {
+									ui.Text("无匹配的技能资产").Style(style.FontSize(13), style.TextColor(pal.Subtle))
+									if q != "" || p.skills.installFilter != "all" || p.skills.skillCategory != "all" {
+										braunButton(pal, "cap-skills-reset-flt", btnSecondary, "refresh", "重置筛选条件", false).OnClick(func() {
+											p.skills.skillSearch = ""
+											skillSig.Set("")
+											p.skills.installFilter = "all"
+											p.skills.skillCategory = "all"
+											p.bumpUI()
 										})
-
-										if isAstrorderSkill(sk) && displayTitle != sk.Name {
-											ui.Text(c, sk.Name).
-												Font("monospace").
-												FontSize(10.5).
-												TextColor(pal.Subtle).
-												SingleLine().
-												Ellipsis("…")
-										}
-
-										desc := firstNonEmpty(sk.Description, "未提供描述")
-										ui.Text(c, desc).
-											FontSize(11.5).
-											LineHeight(1.42).
-											TextColor(pal.Muted).
-											MaxLines(2).
-											Ellipsis("…")
-									})
-									if bodyBtn.Clicked() {
-										p.skills.selectedSkillKey = key
 									}
 								})
+								return
+							}
 
-								// Bottom footer: compact Agent installation chips + source label
-								ui.Row(c).
-									FillWidth().
-									Padding(6, 0, 0, 0).
-									Gap(6).
-									AlignItems(ui.Center).
-									BorderWidth(1, 0, 0, 0).
-									BorderColor(cp.border).
-									Children(func() {
-										ui.Row(c).Grow(1).MinWidth(0).Wrap().Gap(4).AlignItems(ui.Center).Children(func() {
-											for _, ag := range agents {
-												has := installedSet[strings.ToLower(ag.ID)]
-												cBg, cFg, cBdr := ui.Transparent, pal.Subtle, cp.border
-												prefix := "○ "
-												if has {
-													cBg, cFg, cBdr = cp.greenBg, cp.green, cp.greenBdr
-													prefix = "✓ "
+							for i, sk := range filteredSkills {
+								sk := sk
+								key := getSkillKey(sk)
+								isSelected := activeSkill != nil && getSkillKey(*activeSkill) == key
+								isChecked := p.skills.checkedSkillKeys[key]
+								installedAgents := getSkillInstalledAgents(sk)
+								installedSet := make(map[string]bool, len(installedAgents))
+								for _, a := range installedAgents {
+									installedSet[a] = true
+								}
+								displayTitle := getSkillDisplayTitle(sk)
+								installedForView := isSkillInstalledForView(sk, p.skills.selectedAgent)
+
+								// Status pill
+								pillText := "未安装"
+								pillBg, pillFg, pillBdr := cp.elevated, pal.Subtle, cp.border
+								showCheck := false
+								if p.skills.selectedAgent != "all" {
+									if installedForView {
+										pillText = "已安装 · " + activeAgentLabel
+										pillBg, pillFg, pillBdr = cp.greenBg, cp.green, cp.greenBdr
+										showCheck = true
+									} else {
+										pillText = "未安装 · " + activeAgentLabel
+									}
+								} else if len(installedAgents) > 0 {
+									showCheck = true
+									if len(agents) > 0 && len(installedAgents) >= len(agents) {
+										pillText = fmt.Sprintf("已全装 %d/%d", len(installedAgents), len(agents))
+										pillBg, pillFg, pillBdr = cp.greenBg, cp.green, cp.greenBdr
+									} else if len(agents) > 0 {
+										pillText = fmt.Sprintf("已装 %d/%d", len(installedAgents), len(agents))
+										pillBg, pillFg, pillBdr = cp.orangeBg, cp.orange, cp.orangeBdr
+									} else {
+										pillText = fmt.Sprintf("已装 %d", len(installedAgents))
+										pillBg, pillFg, pillBdr = cp.orangeBg, cp.orange, cp.orangeBdr
+									}
+								}
+
+								cardBg := cp.cardBg
+								cardBdr := cp.border
+								if isChecked {
+									cardBg = cp.orangeBg
+									cardBdr = cp.orangeBdr
+								}
+								if isSelected {
+									cardBg = st.keyBg
+									cardBdr = st.keyBorder
+								}
+
+								cardAttrs := []style.Attr{
+									style.Width(style.Fill), style.Padding(10, 12), style.Gap(7),
+									style.Radius(10), style.Background(cardBg), style.BorderColor(cardBdr),
+								}
+								if isSelected {
+									cardAttrs = append(cardAttrs,
+										style.BorderWidth(1, 1, 2, 1),
+										style.Shadow(
+											style.BoxShadow{X: 0, Y: 1, Blur: 0, Spread: 0, Color: st.keyHighlight, Inset: true},
+											style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: st.keyShadow},
+										),
+									)
+								} else {
+									cardAttrs = append(cardAttrs,
+										style.BorderWidth(1),
+										style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: st.cardShadow}),
+									)
+								}
+								card := ui.Column().
+									Key(fmt.Sprintf("cap-skill-card-%d-%s", i, sk.Name)).
+									Style(cardAttrs...)
+								card.Children(func() {
+									if isSelected {
+										ui.Box().
+											Style(style.Position(style.Absolute), style.Left(0), style.Top(10), style.Bottom(10), style.Width(3), style.Background(cp.orange), style.Radius(0, 3, 3, 0))
+									}
+
+									// Top row: Checkbox + Clickable Title/Desc/Status
+									ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Start)).Children(func() {
+										ui.Box().Style(style.Padding(2, 0, 0, 0), style.NoShrink(true)).Children(func() {
+											capCheckbox(pal, cp, fmt.Sprintf("cap-sk-chk-%d-%s", i, sk.Name), "选择技能 "+displayTitle, isChecked, false, func() {
+												if p.skills.checkedSkillKeys[key] {
+													delete(p.skills.checkedSkillKeys, key)
+												} else {
+													p.skills.checkedSkillKeys[key] = true
 												}
-												ui.Row(c).
-													Height(18).
-													Padding(0, 6).
-													Radius(5).
-													AlignItems(ui.Center).
-													Background(cBg).
-													Border(1, cBdr).
-													Shrink(0).
-													Children(func() {
-														ui.Text(c, prefix+shortAgentLabel(ag.ID, ag.Label)).
-															FontSize(10).
-															FontWeight(600).
-															TextColor(cFg).
-															NoWrap()
-													})
-											}
+												p.bumpUI()
+											})
 										})
-										srcLbl := firstNonEmpty(sk.Source, "本地")
-										if isOfficialSkill(sk) {
-											srcLbl = "星序官方"
-										} else if isPluginSkill(sk) {
-											srcLbl = "星序插件"
-										}
-										ui.Text(c, srcLbl).FontSize(10.5).TextColor(pal.Subtle).NoWrap().Shrink(0)
+
+										bodyBtn := ui.ButtonBase().Key(fmt.Sprintf("cap-sk-sel-%d-%s", i, sk.Name)).
+											Style(style.Grow(1), style.MinWidth(0), style.Direction(style.Vertical), style.Gap(3), style.Align(style.Stretch), style.Cursor(style.CursorPointer)).
+											Label("查看技能 " + displayTitle)
+										bodyBtn.Children(func() {
+											ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+												ui.Text(displayTitle).
+													Style(style.FontSize(13), style.FontWeight(700), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+
+												// Status pill
+												ui.Row().
+													Style(style.Height(20), style.Padding(0, 7), style.Gap(3), style.Radius(99), style.Align(style.Center), style.Background(pillBg), style.BorderWidth(1), style.BorderColor(pillBdr), style.NoShrink(true)).
+													Children(func() {
+														if showCheck {
+															if svg := theme.Icon("check"); svg != nil {
+																ui.Icon(svg).Style(style.FontSize(10), style.TextColor(pillFg), style.NoShrink(true))
+															}
+														}
+														ui.Text(pillText).Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(pillFg), style.NoWrap(true))
+													})
+											})
+
+											if isAstrorderSkill(sk) && displayTitle != sk.Name {
+												ui.Text(sk.Name).
+													Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Subtle), style.SingleLine(true), style.Ellipsis("…"))
+											}
+
+											desc := firstNonEmpty(sk.Description, "未提供描述")
+											ui.Text(desc).
+												Style(style.FontSize(11.5), style.LineHeight(1.42), style.TextColor(pal.Muted), style.MaxLines(2), style.Ellipsis("…"))
+										})
+										bodyBtn.OnClick(func() {
+											p.skills.selectedSkillKey = key
+											p.bumpUI()
+										})
 									})
-							})
-						}
+
+									// Bottom footer: compact Agent installation chips + source label
+									ui.Row().
+										Style(style.Width(style.Fill), style.Padding(6, 0, 0, 0), style.Gap(6), style.Align(style.Center), style.BorderColor(cp.border), style.BorderWidth(1, 0, 0, 0)).
+										Children(func() {
+											ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Wrap(true), style.Gap(4), style.Align(style.Center)).Children(func() {
+												for _, ag := range agents {
+													has := installedSet[strings.ToLower(ag.ID)]
+													cBg, cFg, cBdr := style.Transparent, pal.Subtle, cp.border
+													prefix := "○ "
+													if has {
+														cBg, cFg, cBdr = cp.greenBg, cp.green, cp.greenBdr
+														prefix = "✓ "
+													}
+													ui.Row().
+														Style(style.Height(18), style.Padding(0, 6), style.Radius(5), style.Align(style.Center), style.Background(cBg), style.BorderWidth(1), style.BorderColor(cBdr), style.NoShrink(true)).
+														Children(func() {
+															ui.Text(prefix+shortAgentLabel(ag.ID, ag.Label)).
+																Style(style.FontSize(10), style.FontWeight(600), style.TextColor(cFg), style.NoWrap(true))
+														})
+												}
+											})
+											srcLbl := firstNonEmpty(sk.Source, "本地")
+											if isOfficialSkill(sk) {
+												srcLbl = "星序官方"
+											} else if isPluginSkill(sk) {
+												srcLbl = "星序插件"
+											}
+											ui.Text(srcLbl).Style(style.FontSize(10.5), style.TextColor(pal.Subtle), style.NoWrap(true), style.NoShrink(true))
+										})
+								})
+							}
+						})
 					})
 				})
 		})
 }
 
 func (p *Page) renderCapSkillInspector(
-	c *ui.Context,
 	pal theme.Palette,
 	st settingsTokens,
 	cp capColors,
-	svc ui.Services,
 	busy bool,
 	agents []api.CapabilitySkillAgent,
-	activeSkill *api.CapabilitySkill,
+	skillSig *ui.Signal[string],
+	filterSkills func(string) []api.CapabilitySkill,
+	resolveActiveSkill func([]api.CapabilitySkill) *api.CapabilitySkill,
 ) {
-	ui.Column(c).
+	ui.Column().
 		Key("capabilities-inspector-pane").
-		Grow(1).
-		MinWidth(0).
-		FillHeight().
-		Background(cp.surface).
+		Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(cp.surface)).
 		Children(func() {
-			if activeSkill == nil {
-				ui.Column(c).Fill().Center().Padding(24).Children(func() {
-					ui.Text(c, "请在左侧选择一个技能查看详情与安装状态").FontSize(13).TextColor(pal.Subtle)
-				})
-				return
-			}
-
-			sk := *activeSkill
-			installed := getSkillInstalledAgents(sk)
-			installedSet := make(map[string]bool, len(installed))
-			for _, a := range installed {
-				installedSet[a] = true
-			}
-			missingAgents := make([]api.CapabilitySkillAgent, 0, len(agents))
-			for _, ag := range agents {
-				if !installedSet[strings.ToLower(ag.ID)] {
-					missingAgents = append(missingAgents, ag)
+			ui.Dynamic(func() {
+				filteredSkills := filterSkills(skillSig.Get())
+				activeSkill := resolveActiveSkill(filteredSkills)
+				if activeSkill == nil {
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(24)).Children(func() {
+						ui.Text("请在左侧选择一个技能查看详情与安装状态").Style(style.FontSize(13), style.TextColor(pal.Subtle))
+					})
+					return
 				}
-			}
 
-			// Inspector top metadata header (.inspector-top-meta)
-			ui.Column(c).
-				Key("inspector-top-meta").
-				FillWidth().
-				Padding(15, 20, 13, 20).
-				Gap(10).
-				Background(cp.cardBg).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(cp.border).
-				Shrink(0).
-				Children(func() {
-					ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Start).Wrap().Children(func() {
-						ui.Column(c).Grow(1).MinWidth(200).Gap(4).Children(func() {
-							ui.Row(c).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, getSkillDisplayTitle(sk)).
-									FontSize(17).
-									FontWeight(700).
-									TextColor(pal.Ink)
-								srcBadgeText := firstNonEmpty(sk.Source, "本机技能源")
-								srcBg, srcFg, srcBdr := cp.elevated, pal.Muted, cp.border
-								if isOfficialSkill(sk) {
-									srcBadgeText = "星序官方源"
-									srcBg, srcFg, srcBdr = cp.accentBg, cp.accent, cp.accent
-								} else if isPluginSkill(sk) {
-									srcBadgeText = "星序插件源"
-									srcBg, srcFg, srcBdr = cp.greenBg, cp.green, cp.greenBdr
-								}
-								braunPill(c, srcBg, srcFg, srcBdr, nil, srcBadgeText)
-							})
-
-							metaLine := "路径: " + firstNonEmpty(sk.Path, "未提供路径")
-							if isOfficialSkill(sk) {
-								metaLine = "模块标识: " + sk.Name
-							} else if isPluginSkill(sk) {
-								metaLine = fmt.Sprintf("插件来源: %s · %s", firstNonEmpty(sk.PluginID, "plugin"), sk.Name)
-							}
-							ui.Text(c, metaLine).
-								Font("monospace").
-								FontSize(11).
-								TextColor(pal.Muted).
-								SingleLine().
-								TruncateMiddle()
-						})
-
-						// Action buttons
-						ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-							if len(missingAgents) > 0 {
-								if braunButton(c, pal, "cap-insp-dispatch-missing", btnAccent, "send", fmt.Sprintf("分发到未安装 (%d)", len(missingAgents)), busy || len(agents) == 0).Clicked() {
-									p.openSkillDispatchModal([]api.CapabilitySkill{sk}, true, agents)
-								}
-							}
-							if braunButton(c, pal, "cap-insp-dispatch-one", btnSecondary, "send", "分发到 Agent", busy || len(agents) == 0).Clicked() {
-								p.openSkillDispatchModal([]api.CapabilitySkill{sk}, false, agents)
-							}
-							if isPluginManagedSource(sk.Source) {
-								if braunButton(c, pal, "cap-insp-plugin-link", btnSoft, "puzzle", "插件: "+pluginSourceName(sk.Source), false).Clicked() {
-									p.skills.activeSubTab = capSubTabPlugins
-								}
-							} else if !isAstrorderSkill(sk) {
-								if braunButton(c, pal, "cap-insp-uninstall", btnDanger, "trash", "卸载", p.client == nil).Clicked() {
-									p.uninstallSkillAsync(p.skills.selectedTarget, sk.Name, svc)
-								}
-							}
-						})
-					})
-
-					// Current Node Installation Matrix Strip (.cap-inspector-matrix)
-					matrix := ui.Row(c).
-						Key("cap-inspector-matrix").
-						FillWidth().
-						Padding(7, 10).
-						Gap(7).
-						Wrap().
-						AlignItems(ui.Center).
-						Radius(8).
-						Background(cp.elevated).
-						Border(1, cp.border)
-					matrix.InsetShadow(0, 1, 2, 0, st.wellShadow)
-					matrix.Children(func() {
-						ui.Text(c, p.activeTargetName()+" 安装状态:").
-							FontSize(11.5).
-							FontWeight(650).
-							TextColor(pal.Muted).
-							NoWrap()
-						for _, ag := range agents {
-							ok := installedSet[strings.ToLower(ag.ID)]
-							cBg, cFg, cBdr := cp.surface, pal.Subtle, cp.border
-							txt := "○ 未安装 · " + shortAgentLabel(ag.ID, ag.Label)
-							if ok {
-								cBg, cFg, cBdr = cp.greenBg, cp.green, cp.greenBdr
-								txt = "✓ 已安装 · " + shortAgentLabel(ag.ID, ag.Label)
-							}
-							ui.Row(c).
-								Height(20).
-								Padding(0, 7).
-								Radius(5).
-								AlignItems(ui.Center).
-								Background(cBg).
-								Border(1, cBdr).
-								Shrink(0).
-								Children(func() {
-									ui.Text(c, txt).FontSize(10.5).FontWeight(600).TextColor(cFg).NoWrap()
-								})
-						}
-					})
-				})
-
-			// Inspector Sub-Tabs (.inspector-tabs-header)
-			ui.Row(c).
-				Key("inspector-tabs-header").
-				FillWidth().
-				Padding(0, 20).
-				Gap(18).
-				Background(cp.rail).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(cp.border).
-				Shrink(0).
-				Children(func() {
-					renderInspTab := func(id, label string) {
-						active := p.skills.inspectorTab == id
-						btn := ui.ButtonBase(c.Key("cap-insp-tab-" + id)).
-							Padding(9, 2).
-							Cursor(ui.CursorPointer).
-							Label(label)
-						fg := pal.Muted
-						bdr := ui.Transparent
-						if active {
-							fg = pal.Ink
-							bdr = cp.orange
-						} else if btn.Hovered() {
-							fg = pal.Ink
-						}
-						btn.BorderWidth(0, 0, 2, 0).BorderColor(bdr)
-						btn.Children(func() {
-							t := ui.Text(c, label).FontSize(12.5).TextColor(fg).NoWrap()
-							if active {
-								t.FontWeight(650)
-							} else {
-								t.FontWeight(550)
-							}
-						})
-						if btn.Clicked() {
-							p.skills.inspectorTab = id
-						}
+				sk := *activeSkill
+				installed := getSkillInstalledAgents(sk)
+				installedSet := make(map[string]bool, len(installed))
+				for _, a := range installed {
+					installedSet[a] = true
+				}
+				missingAgents := make([]api.CapabilitySkillAgent, 0, len(agents))
+				for _, ag := range agents {
+					if !installedSet[strings.ToLower(ag.ID)] {
+						missingAgents = append(missingAgents, ag)
 					}
-					renderInspTab("spec", "SKILL.md 规范与定义")
-					renderInspTab("install", "安装分布与来源")
-				})
+				}
 
-			// Scrollable Inspector Body
-			ui.Scroll(c.Key("cap-inspector-scroll")).
-				Grow(1).
-				FillWidth().
-				MinHeight(0).
-				Children(func() {
-					ui.Column(c).FillWidth().Padding(16, 20, 24, 20).Gap(12).Children(func() {
-						if p.skills.inspectorTab == "install" {
-							braunCard(c, pal, "cap-insp-agents-card", "节点「"+p.activeTargetName()+"」各 Agent 安装详情", "", nil, func() {
-								for _, ag := range agents {
-									ag := ag
-									ok := installedSet[strings.ToLower(ag.ID)]
-									ui.Row(c).
-										Key("cap-insp-ag-row-"+ag.ID).
-										FillWidth().
-										Padding(8, 10).
-										Gap(8).
-										AlignItems(ui.Center).
-										Radius(7).
-										Background(cp.elevated).
-										Border(1, cp.border).
-										Children(func() {
-											ui.Text(c, ag.Label).FontSize(12.5).FontWeight(600).TextColor(pal.Ink).Grow(1).MinWidth(0)
-											if ok {
-												braunPill(c, cp.greenBg, cp.green, cp.greenBdr, nil, "✓ 已安装")
-											} else {
-												braunPill(c, cp.surface, pal.Subtle, cp.border, nil, "未安装")
-												if braunAccessButton(c, pal, "cap-insp-quick-inst-"+ag.ID, btnSoft, "send", "安装", "安装到 "+ag.Label, p.client == nil).Clicked() {
-													p.startSingleSkillDirectDispatch(sk, p.skills.selectedTarget, ag.ID, svc)
-												}
-											}
-										})
-								}
-							})
+				// Inspector top metadata header (.inspector-top-meta)
+				ui.Column().
+					Key("inspector-top-meta").
+					Style(style.Width(style.Fill), style.Padding(15, 20, 13, 20), style.Gap(10), style.Background(cp.cardBg), style.BorderColor(cp.border), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
+					Children(func() {
+						ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Start), style.Wrap(true)).Children(func() {
+							ui.Column().Style(style.Grow(1), style.MinWidth(200), style.Gap(4)).Children(func() {
+								ui.Row().Style(style.Wrap(true), style.Gap(8), style.Align(style.Center)).Children(func() {
+									ui.Text(getSkillDisplayTitle(sk)).
+										Style(style.FontSize(17), style.FontWeight(700), style.TextColor(pal.Ink))
+									srcBadgeText := firstNonEmpty(sk.Source, "本机技能源")
+									srcBg, srcFg, srcBdr := cp.elevated, pal.Muted, cp.border
+									if isOfficialSkill(sk) {
+										srcBadgeText = "星序官方源"
+										srcBg, srcFg, srcBdr = cp.accentBg, cp.accent, cp.accent
+									} else if isPluginSkill(sk) {
+										srcBadgeText = "星序插件源"
+										srcBg, srcFg, srcBdr = cp.greenBg, cp.green, cp.greenBdr
+									}
+									braunPill(srcBg, srcFg, srcBdr, nil, srcBadgeText)
+								})
 
-							pathInfo := sk.Path
-							if pathInfo == "" {
+								metaLine := "路径: " + firstNonEmpty(sk.Path, "未提供路径")
 								if isOfficialSkill(sk) {
-									pathInfo = "星序内置官方技能目录（按目标 Agent 模板动态生成）"
+									metaLine = "模块标识: " + sk.Name
 								} else if isPluginSkill(sk) {
-									pathInfo = "星序已启用插件贡献技能（随插件开关自动同步）"
-								} else {
-									pathInfo = "未提供路径"
+									metaLine = fmt.Sprintf("插件来源: %s · %s", firstNonEmpty(sk.PluginID, "plugin"), sk.Name)
 								}
-							}
-							braunCard(c, pal, "cap-insp-source-card", "来源与路径", "", func() {
-								if sk.Scope != "" {
-									braunPill(c, cp.elevated, pal.Muted, cp.border, nil, "Scope: "+sk.Scope)
-								}
-							}, func() {
-								ui.Text(c, pathInfo).Font("monospace").FontSize(11.5).LineHeight(1.5).TextColor(pal.Ink)
+								ui.Text(metaLine).
+									Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true)).
+									TruncateMiddle()
 							})
-						} else {
-							if strings.TrimSpace(sk.Description) != "" {
-								braunCard(c, pal, "cap-insp-desc-card", "技能描述", "", nil, func() {
-									ui.Text(c, sk.Description).FontSize(13).LineHeight(1.6).TextColor(pal.Ink)
-								})
-							}
-							braunCard(c, pal, "cap-insp-code-card", "SKILL.md 原文", "", nil, func() {
-								rawContent := strings.TrimSpace(sk.Content)
-								if rawContent == "" {
-									rawContent = "当前来源未提供 SKILL.md 原文。"
+
+							// Action buttons
+							ui.Row().Style(style.Wrap(true), style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+								if len(missingAgents) > 0 {
+									braunButton(pal, "cap-insp-dispatch-missing", btnAccent, "send", fmt.Sprintf("分发到未安装 (%d)", len(missingAgents)), busy || len(agents) == 0).OnClick(func() {
+										p.openSkillDispatchModal([]api.CapabilitySkill{sk}, true, agents)
+										p.bumpUI()
+									})
 								}
-								well := ui.Box(c).
-									FillWidth().
-									Padding(12, 14).
-									Radius(8).
-									Background(cp.codeBg).
-									Border(1, cp.border)
-								well.InsetShadow(0, 1, 3, 0, st.wellShadow)
-								well.Children(func() {
-									ui.Text(c, rawContent).
-										Font("monospace").
-										FontSize(11.5).
-										LineHeight(1.6).
-										TextColor(pal.Ink)
+								braunButton(pal, "cap-insp-dispatch-one", btnSecondary, "send", "分发到 Agent", busy || len(agents) == 0).OnClick(func() {
+									p.openSkillDispatchModal([]api.CapabilitySkill{sk}, false, agents)
+									p.bumpUI()
 								})
+								if isPluginManagedSource(sk.Source) {
+									braunButton(pal, "cap-insp-plugin-link", btnSoft, "puzzle", "插件: "+pluginSourceName(sk.Source), false).OnClick(func() {
+										p.skills.activeSubTab = capSubTabPlugins
+										p.bumpUI()
+									})
+								} else if !isAstrorderSkill(sk) {
+									braunButton(pal, "cap-insp-uninstall", btnDanger, "trash", "卸载", p.client == nil).OnClick(func() {
+										p.uninstallSkillAsync(p.skills.selectedTarget, sk.Name)
+									})
+								}
+							})
+						})
+
+						// Current Node Installation Matrix Strip (.cap-inspector-matrix)
+						matrix := ui.Row().
+							Key("cap-inspector-matrix").
+							Style(
+								style.Width(style.Fill), style.Padding(7, 10), style.Gap(7), style.Wrap(true),
+								style.Align(style.Center), style.Radius(8), style.Background(cp.elevated),
+								style.BorderWidth(1), style.BorderColor(cp.border),
+								style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: st.wellShadow, Inset: true}),
+							)
+						matrix.Children(func() {
+							ui.Text(p.activeTargetName()+" 安装状态:").
+								Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(pal.Muted), style.NoWrap(true))
+							for _, ag := range agents {
+								ok := installedSet[strings.ToLower(ag.ID)]
+								cBg, cFg, cBdr := cp.surface, pal.Subtle, cp.border
+								txt := "○ 未安装 · " + shortAgentLabel(ag.ID, ag.Label)
+								if ok {
+									cBg, cFg, cBdr = cp.greenBg, cp.green, cp.greenBdr
+									txt = "✓ 已安装 · " + shortAgentLabel(ag.ID, ag.Label)
+								}
+								ui.Row().
+									Style(style.Height(20), style.Padding(0, 7), style.Radius(5), style.Align(style.Center), style.Background(cBg), style.BorderWidth(1), style.BorderColor(cBdr), style.NoShrink(true)).
+									Children(func() {
+										ui.Text(txt).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(cFg), style.NoWrap(true))
+									})
+							}
+						})
+					})
+
+				// Inspector Sub-Tabs (.inspector-tabs-header)
+				ui.Row().
+					Key("inspector-tabs-header").
+					Style(style.Width(style.Fill), style.Padding(0, 20), style.Gap(18), style.Background(cp.rail), style.BorderColor(cp.border), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
+					Children(func() {
+						renderInspTab := func(id, label string) {
+							active := p.skills.inspectorTab == id
+							btnAttrs := []style.Attr{
+								style.Padding(9, 2), style.Cursor(style.CursorPointer),
+								style.BorderWidth(0, 0, 2, 0),
+							}
+							fw := style.Weight(550)
+							if active {
+								btnAttrs = append(btnAttrs,
+									style.BorderColor(cp.orange),
+									style.TextColor(pal.Ink),
+								)
+								fw = 650
+							} else {
+								btnAttrs = append(btnAttrs,
+									style.BorderColor(style.Transparent),
+									style.TextColor(pal.Muted),
+									style.Hover(style.TextColor(pal.Ink)),
+								)
+							}
+							btn := ui.ButtonBase().Key("cap-insp-tab-" + id).
+								Style(btnAttrs...).
+								Label(label)
+							btn.Children(func() {
+								ui.Text(label).Style(style.FontSize(12.5), style.FontWeight(fw), style.NoWrap(true))
+							})
+							btn.OnClick(func() {
+								p.skills.inspectorTab = id
+								p.bumpUI()
 							})
 						}
+						renderInspTab("spec", "SKILL.md 规范与定义")
+						renderInspTab("install", "安装分布与来源")
 					})
-				})
+
+				// Scrollable Inspector Body
+				ui.ScrollView().Key("cap-inspector-scroll").
+					Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
+					Children(func() {
+						ui.Column().Style(style.Width(style.Fill), style.Padding(16, 20, 24, 20), style.Gap(12)).Children(func() {
+							if p.skills.inspectorTab == "install" {
+								braunCard(pal, "cap-insp-agents-card", "节点「"+p.activeTargetName()+"」各 Agent 安装详情", "", nil, func() {
+									for _, ag := range agents {
+										ag := ag
+										ok := installedSet[strings.ToLower(ag.ID)]
+										ui.Row().
+											Key("cap-insp-ag-row-"+ag.ID).
+											Style(style.Width(style.Fill), style.Padding(8, 10), style.Gap(8), style.Align(style.Center), style.Radius(7), style.Background(cp.elevated), style.BorderWidth(1), style.BorderColor(cp.border)).
+											Children(func() {
+												ui.Text(ag.Label).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(0))
+												if ok {
+													braunPill(cp.greenBg, cp.green, cp.greenBdr, nil, "✓ 已安装")
+												} else {
+													braunPill(cp.surface, pal.Subtle, cp.border, nil, "未安装")
+													braunAccessButton(pal, "cap-insp-quick-inst-"+ag.ID, btnSoft, "send", "安装", "安装到 "+ag.Label, p.client == nil).OnClick(func() {
+														p.startSingleSkillDirectDispatch(sk, p.skills.selectedTarget, ag.ID)
+													})
+												}
+											})
+									}
+								})
+
+								pathInfo := sk.Path
+								if pathInfo == "" {
+									if isOfficialSkill(sk) {
+										pathInfo = "星序内置官方技能目录（按目标 Agent 模板动态生成）"
+									} else if isPluginSkill(sk) {
+										pathInfo = "星序已启用插件贡献技能（随插件开关自动同步）"
+									} else {
+										pathInfo = "未提供路径"
+									}
+								}
+								braunCard(pal, "cap-insp-source-card", "来源与路径", "", func() {
+									if sk.Scope != "" {
+										braunPill(cp.elevated, pal.Muted, cp.border, nil, "Scope: "+sk.Scope)
+									}
+								}, func() {
+									ui.Text(pathInfo).Style(style.Font("monospace"), style.FontSize(11.5), style.LineHeight(1.5), style.TextColor(pal.Ink))
+								})
+							} else {
+								if strings.TrimSpace(sk.Description) != "" {
+									braunCard(pal, "cap-insp-desc-card", "技能描述", "", nil, func() {
+										ui.Text(sk.Description).Style(style.FontSize(13), style.LineHeight(1.6), style.TextColor(pal.Ink))
+									})
+								}
+								braunCard(pal, "cap-insp-code-card", "SKILL.md 原文", "", nil, func() {
+									rawContent := strings.TrimSpace(sk.Content)
+									if rawContent == "" {
+										rawContent = "当前来源未提供 SKILL.md 原文。"
+									}
+									well := ui.Box().
+										Style(
+											style.Width(style.Fill), style.Padding(12, 14), style.Radius(8),
+											style.Background(cp.codeBg), style.BorderWidth(1), style.BorderColor(cp.border),
+											style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: st.wellShadow, Inset: true}),
+										)
+									well.Children(func() {
+										ui.Text(rawContent).
+											Style(style.Font("monospace"), style.FontSize(11.5), style.LineHeight(1.6), style.TextColor(pal.Ink))
+									})
+								})
+							}
+						})
+					})
+			})
 		})
 }
 
 // --- TAB 2: MCP 服务器控制台 ---
 
 func (p *Page) renderCapMCPTab(
-	c *ui.Context,
 	pal theme.Palette,
 	st settingsTokens,
 	cp capColors,
-	svc ui.Services,
-	servers []api.CapabilityMCPServer,
+	mcpSig *ui.Signal[string],
+	filterMCP func(string) []api.CapabilityMCPServer,
 ) {
-	ui.Scroll(c.Key("cap-mcp-scroll")).
-		Grow(1).
-		FillWidth().
-		MinHeight(0).
+	ui.ScrollView().Key("cap-mcp-scroll").
+		Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
 		Children(func() {
-			ui.Column(c).FillWidth().Padding(18, 22, 28, 22).Gap(14).Children(func() {
-				// Header + search bar
-				ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Wrap().Children(func() {
-					ui.Column(c).Grow(1).MinWidth(220).Gap(2).Children(func() {
-						ui.Text(c, "MCP 服务器管理").FontSize(15).FontWeight(700).TextColor(pal.Ink)
-						ui.Text(c, fmt.Sprintf("在 [%s] 上注册的协议服务器。", p.activeTargetName())).FontSize(12).TextColor(pal.Muted)
+			ui.Column().Style(style.Width(style.Fill), style.Padding(18, 22, 28, 22), style.Gap(14)).Children(func() {
+				// Header + search bar (outside inner Dynamic so typing never loses focus)
+				ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					ui.Column().Style(style.Grow(1), style.MinWidth(220), style.Gap(2)).Children(func() {
+						ui.Text("MCP 服务器管理").Style(style.FontSize(15), style.FontWeight(700), style.TextColor(pal.Ink))
+						ui.Textf("在 [%s] 上注册的协议服务器。", p.activeTargetName()).Style(style.FontSize(12), style.TextColor(pal.Muted))
 					})
-					well := ui.Row(c).
-						Width(230).
-						Height(30).
-						Padding(0, 9).
-						Gap(6).
-						AlignItems(ui.Center).
-						Radius(8).
-						Background(st.inputBg).
-						Border(1, pal.BorderStrong)
-					well.InsetShadow(0, 1, 2, 0, st.wellShadow)
+					well := ui.Row().
+						Style(
+							style.Width(230), style.Height(30), style.Padding(0, 9), style.Gap(6),
+							style.Align(style.Center), style.Radius(8), style.Background(st.inputBg),
+							style.BorderWidth(1), style.BorderColor(pal.BorderStrong),
+							style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: st.wellShadow, Inset: true}),
+						)
 					well.Children(func() {
 						if svg := theme.Icon("search"); svg != nil {
-							ui.Icon(c, svg).FontSize(12.5).TextColor(pal.Muted).Shrink(0)
+							ui.Icon(svg).Style(style.FontSize(12.5), style.TextColor(pal.Muted), style.NoShrink(true))
 						}
-						ui.TextInputBase(c.Key("cap-mcp-search-in"), &p.skills.mcpSearch).
-							Grow(1).
-							MinWidth(0).
+						ti := ui.TextInputBase(mcpSig).
 							Placeholder("筛选 MCP 名称或端点...").
-							Label("搜索 MCP").
-							FontSize(12).
-							TextColor(pal.Ink).
-							PlaceholderColor(pal.Subtle)
+							OnChange(func() {
+								p.skills.mcpSearch = mcpSig.Peek()
+							})
+						ti.Key("cap-mcp-search-in").
+							Style(style.Grow(1), style.MinWidth(0), style.FontSize(12), style.TextColor(pal.Ink), style.PlaceholderColor(pal.Subtle)).
+							Label("搜索 MCP")
+						ui.Show(func() bool { return mcpSig.Get() != "" }, func() {
+							capMiniActionBtn(pal, st, "cap-mcp-search-clr", "x", "", "清空 MCP 搜索", pal.Muted, false, func() {
+								p.skills.mcpSearch = ""
+								mcpSig.Set("")
+							})
+						})
 					})
 				})
 
-				if len(servers) == 0 {
-					braunCard(c, pal, "cap-mcp-empty", "当前节点下暂无匹配的 MCP 服务器配置", "可点击右上角「新建 MCP」写入 Agent 配置文件。", nil, nil)
-					return
-				}
+				ui.Dynamic(func() {
+					servers := filterMCP(mcpSig.Get())
+					if len(servers) == 0 {
+						braunCard(pal, "cap-mcp-empty", "当前节点下暂无匹配的 MCP 服务器配置", "可点击右上角「新建 MCP」写入 Agent 配置文件。", nil, nil)
+						return
+					}
 
-				capCardGrid(c, "cap-mcp-grid", 2, len(servers), 12, func(idx int) {
-					srv := servers[idx]
-					key := mcpServerKey(srv.Agent, srv.Name)
-					pluginManaged := isPluginManagedSource(srv.Source)
-					ping := p.skills.mcpPingMap[key]
-					agBg, agFg, agBdr := agentToneColors(pal, cp, srv.Agent)
+					capCardGrid("cap-mcp-grid", 2, len(servers), 12, func(idx int) {
+						srv := servers[idx]
+						key := mcpServerKey(srv.Agent, srv.Name)
+						pluginManaged := isPluginManagedSource(srv.Source)
+						ping := p.skills.mcpPingMap[key]
+						agBg, agFg, agBdr := agentToneColors(pal, cp, srv.Agent)
 
-					card := ui.Column(c).
-						Key(fmt.Sprintf("cap-mcp-card-%d-%s", idx, key)).
-						FillWidth().
-						Grow(1).
-						Padding(14, 16).
-						Gap(10).
-						Radius(11).
-						Background(cp.cardBg).
-						Border(1, cp.border)
-					card.InsetShadow(0, 1, 0, 0, st.keyHighlight).Shadow(0, 1, 2, 0, st.cardShadow)
-					card.Children(func() {
-						// Top row: Name + Agent badge | Switch + Edit/Dispatch/Delete
-						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Start).Children(func() {
-							ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
-								ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-									if svg := theme.Icon("layers"); svg != nil {
-										ui.Icon(c, svg).FontSize(14).TextColor(pal.Muted).Shrink(0)
-									}
-									ui.Text(c, srv.Name).FontSize(13.5).FontWeight(700).TextColor(pal.Ink)
-									braunPill(c, agBg, agFg, agBdr, nil, shortAgentLabel(srv.Agent, srv.Agent))
+						card := ui.Column().
+							Key(fmt.Sprintf("cap-mcp-card-%d-%s", idx, key)).
+							Style(
+								style.Width(style.Fill), style.Grow(1), style.Padding(14, 16), style.Gap(10),
+								style.Radius(11), style.Background(cp.cardBg), style.BorderWidth(1), style.BorderColor(cp.border),
+								style.Shadow(
+									style.BoxShadow{X: 0, Y: 1, Blur: 0, Spread: 0, Color: st.keyHighlight, Inset: true},
+									style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: st.cardShadow},
+								),
+							)
+						card.Children(func() {
+							// Top row: Name + Agent badge | Switch + Edit/Dispatch/Delete
+							ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Start)).Children(func() {
+								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(6)).Children(func() {
+									ui.Row().Style(style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
+										if svg := theme.Icon("layers"); svg != nil {
+											ui.Icon(svg).Style(style.FontSize(14), style.TextColor(pal.Muted), style.NoShrink(true))
+										}
+										ui.Text(srv.Name).Style(style.FontSize(13.5), style.FontWeight(700), style.TextColor(pal.Ink))
+										braunPill(agBg, agFg, agBdr, nil, shortAgentLabel(srv.Agent, srv.Agent))
+									})
+									ui.Row().Style(style.Wrap(true), style.Gap(5), style.Align(style.Center)).Children(func() {
+										trBg, trFg := pal.BlueSoft, pal.Blue
+										if strings.EqualFold(srv.Transport, "stdio") {
+											trBg, trFg = cp.accentBg, cp.accent
+										}
+										braunPill(trBg, trFg, trFg, nil, strings.ToUpper(firstNonEmpty(srv.Transport, "stdio")))
+										if srv.Enabled {
+											g := cp.green
+											braunPill(cp.greenBg, cp.green, cp.greenBdr, &g, "已启用")
+										} else {
+											braunPill(cp.elevated, pal.Muted, cp.border, nil, "已停用")
+										}
+										if pluginManaged {
+											braunPill(cp.orangeBg, cp.orange, cp.orangeBdr, nil, "插件: "+pluginSourceName(srv.Source))
+										}
+										if strings.Contains(srv.URL, "/mcp/") {
+											braunPill(cp.accentBg, cp.accent, cp.accent, nil, "走星序网关")
+										}
+									})
 								})
-								ui.Row(c).Wrap().Gap(5).AlignItems(ui.Center).Children(func() {
-									trBg, trFg := pal.BlueSoft, pal.Blue
-									if strings.EqualFold(srv.Transport, "stdio") {
-										trBg, trFg = cp.accentBg, cp.accent
-									}
-									braunPill(c, trBg, trFg, trFg, nil, strings.ToUpper(firstNonEmpty(srv.Transport, "stdio")))
-									if srv.Enabled {
-										g := cp.green
-										braunPill(c, cp.greenBg, cp.green, cp.greenBdr, &g, "已启用")
-									} else {
-										braunPill(c, cp.elevated, pal.Muted, cp.border, nil, "已停用")
-									}
-									if pluginManaged {
-										braunPill(c, cp.orangeBg, cp.orange, cp.orangeBdr, nil, "插件: "+pluginSourceName(srv.Source))
-									}
-									if strings.Contains(srv.URL, "/mcp/") {
-										braunPill(c, cp.accentBg, cp.accent, cp.accent, nil, "走星序网关")
+
+								ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+									braunSwitch(pal, "cap-mcp-sw-"+key, "切换 MCP 服务 "+srv.Name, srv.Enabled, pluginManaged || p.client == nil, func() {
+										p.toggleMCPAsync(srv, !srv.Enabled)
+									})
+									if !pluginManaged {
+										capMiniActionBtn(pal, st, "cap-mcp-edit-"+key, "edit", "", "编辑 MCP "+srv.Name, pal.Muted, false, func() {
+											p.openEditMCPModal(srv)
+											p.bumpUI()
+										})
+										capMiniActionBtn(pal, st, "cap-mcp-disp-"+key, "send", "", "分发 MCP "+srv.Name, cp.accent, false, func() {
+											p.openSingleDispatchModal("mcp", srv.Name, srv.Agent, srv.Name, nil)
+											p.bumpUI()
+										})
+										capMiniActionBtn(pal, st, "cap-mcp-del-"+key, "trash", "", "删除 MCP "+srv.Name, cp.red, p.client == nil, func() {
+											p.deleteMCPAsync(srv)
+										})
 									}
 								})
 							})
 
-							ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-								if braunSwitch(c, pal, "cap-mcp-sw-"+key, "切换 MCP 服务 "+srv.Name, srv.Enabled, pluginManaged || p.client == nil) {
-									p.toggleMCPAsync(srv, !srv.Enabled, svc)
-								}
-								if !pluginManaged {
-									if capMiniActionBtn(c, pal, st, "cap-mcp-edit-"+key, "edit", "", "编辑 MCP "+srv.Name, pal.Muted, false) {
-										p.openEditMCPModal(srv)
+							// Endpoint URL or CLI
+							endpoint := "URL: " + srv.URL
+							if srv.URL == "" {
+								endpoint = "CLI: " + strings.TrimSpace(srv.Command+" "+strings.Join(srv.Args, " "))
+							}
+							ui.Box().
+								Style(style.Width(style.Fill), style.Padding(7, 9), style.Radius(7), style.Background(cp.elevated), style.BorderWidth(1), style.BorderColor(cp.border)).
+								Children(func() {
+									ui.Text(endpoint).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true)).TruncateMiddle()
+								})
+
+							// Tools list if present
+							if len(srv.Tools) > 0 {
+								ui.Column().Style(style.Width(style.Fill), style.Gap(4), style.Padding(6, 0, 0, 0), style.BorderColor(cp.border), style.BorderWidth(1, 0, 0, 0)).Children(func() {
+									ui.Textf("已暴露工具 (%d):", len(srv.Tools)).Style(style.FontSize(11), style.TextColor(pal.Muted))
+									ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(4)).Children(func() {
+										limit := len(srv.Tools)
+										if limit > 8 {
+											limit = 8
+										}
+										for _, tool := range srv.Tools[:limit] {
+											braunPill(cp.accentBg, cp.accent, style.Color{}, nil, tool)
+										}
+										if len(srv.Tools) > limit {
+											braunPill(cp.elevated, pal.Muted, cp.border, nil, fmt.Sprintf("+%d", len(srv.Tools)-limit))
+										}
+									})
+								})
+							}
+
+							ui.Box().Style(style.Grow(1))
+
+							// Card footer: Ping status + Import to Gateway + Ping button
+							ui.Row().
+								Style(style.Width(style.Fill), style.Padding(8, 0, 0, 0), style.Gap(6), style.Align(style.Center), style.BorderColor(cp.border), style.BorderWidth(1, 0, 0, 0)).
+								Children(func() {
+									statusTxt := "就绪"
+									statusCol := pal.Muted
+									if ping.Loading {
+										statusTxt = "正在探活..."
+									} else if ping.HasRes {
+										statusTxt = ping.Text
+										if ping.OK {
+											statusCol = cp.green
+										} else {
+											statusCol = cp.red
+										}
 									}
-									if capMiniActionBtn(c, pal, st, "cap-mcp-disp-"+key, "send", "", "分发 MCP "+srv.Name, cp.accent, false) {
-										p.openSingleDispatchModal("mcp", srv.Name, srv.Agent, srv.Name, nil)
+									ui.Text(statusTxt).Style(style.FontSize(11.5), style.TextColor(statusCol), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+
+									if !pluginManaged && srv.URL != "" && !strings.Contains(srv.URL, "/mcp/") {
+										capMiniActionBtn(pal, st, "cap-mcp-gw-imp-"+key, "network", "纳管到网关", "纳管到网关 "+srv.Name, cp.accent, false, func() {
+											sCopy := srv
+											p.openGatewayImportModal(&sCopy)
+											p.skills.activeSubTab = capSubTabMCPGateway
+											p.bumpUI()
+										})
 									}
-									if capMiniActionBtn(c, pal, st, "cap-mcp-del-"+key, "trash", "", "删除 MCP "+srv.Name, cp.red, p.client == nil) {
-										p.deleteMCPAsync(srv, svc)
-									}
-								}
-							})
+									capMiniActionBtn(pal, st, "cap-mcp-ping-"+key, "activity", "探活测试", "探活测试 "+srv.Name, cp.green, ping.Loading || p.client == nil, func() {
+										p.pingMCPAsync(srv)
+									})
+								})
 						})
-
-						// Endpoint URL or CLI
-						endpoint := "URL: " + srv.URL
-						if srv.URL == "" {
-							endpoint = "CLI: " + strings.TrimSpace(srv.Command+" "+strings.Join(srv.Args, " "))
-						}
-						ui.Box(c).
-							FillWidth().
-							Padding(7, 9).
-							Radius(7).
-							Background(cp.elevated).
-							Border(1, cp.border).
-							Children(func() {
-								ui.Text(c, endpoint).Font("monospace").FontSize(11).TextColor(pal.Muted).SingleLine().TruncateMiddle()
-							})
-
-						// Tools list if present
-						if len(srv.Tools) > 0 {
-							ui.Column(c).FillWidth().Gap(4).Padding(6, 0, 0, 0).BorderWidth(1, 0, 0, 0).BorderColor(cp.border).Children(func() {
-								ui.Text(c, fmt.Sprintf("已暴露工具 (%d):", len(srv.Tools))).FontSize(11).TextColor(pal.Muted)
-								ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
-									limit := len(srv.Tools)
-									if limit > 8 {
-										limit = 8
-									}
-									for _, tool := range srv.Tools[:limit] {
-										braunPill(c, cp.accentBg, cp.accent, ui.Color{}, nil, tool)
-									}
-									if len(srv.Tools) > limit {
-										braunPill(c, cp.elevated, pal.Muted, cp.border, nil, fmt.Sprintf("+%d", len(srv.Tools)-limit))
-									}
-								})
-							})
-						}
-
-						ui.Box(c).Grow(1)
-
-						// Card footer: Ping status + Import to Gateway + Ping button
-						ui.Row(c).
-							FillWidth().
-							Padding(8, 0, 0, 0).
-							Gap(6).
-							AlignItems(ui.Center).
-							BorderWidth(1, 0, 0, 0).
-							BorderColor(cp.border).
-							Children(func() {
-								statusTxt := "就绪"
-								statusCol := pal.Muted
-								if ping.Loading {
-									statusTxt = "正在探活..."
-								} else if ping.HasRes {
-									statusTxt = ping.Text
-									if ping.OK {
-										statusCol = cp.green
-									} else {
-										statusCol = cp.red
-									}
-								}
-								ui.Text(c, statusTxt).FontSize(11.5).TextColor(statusCol).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-
-								if !pluginManaged && srv.URL != "" && !strings.Contains(srv.URL, "/mcp/") {
-									if capMiniActionBtn(c, pal, st, "cap-mcp-gw-imp-"+key, "network", "纳管到网关", "纳管到网关 "+srv.Name, cp.accent, false) {
-										p.openGatewayImportModal(&srv)
-										p.skills.activeSubTab = capSubTabMCPGateway
-									}
-								}
-								if capMiniActionBtn(c, pal, st, "cap-mcp-ping-"+key, "activity", "探活测试", "探活测试 "+srv.Name, cp.green, ping.Loading || p.client == nil) {
-									p.pingMCPAsync(srv, svc)
-								}
-							})
 					})
 				})
 			})
@@ -2487,11 +2469,9 @@ func (p *Page) renderCapMCPTab(
 // --- TAB 3: 星序 MCP 网关 (1:1 MCPGatewayPanel.tsx) ---
 
 func (p *Page) renderCapMCPGatewayTab(
-	c *ui.Context,
 	pal theme.Palette,
 	st settingsTokens,
 	cp capColors,
-	svc ui.Services,
 ) {
 	netInfo := p.skills.gateway.Network
 	localBase := firstNonEmpty(netInfo.LocalBaseURL, "http://127.0.0.1:30001")
@@ -2499,113 +2479,120 @@ func (p *Page) renderCapMCPGatewayTab(
 	services := p.skills.gateway.Services
 	logs := p.skills.gateway.Logs
 
-	ui.Scroll(c.Key("cap-gw-scroll")).
-		Grow(1).
-		FillWidth().
-		MinHeight(0).
+	ui.ScrollView().Key("cap-gw-scroll").
+		Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
 		Children(func() {
-			ui.Column(c).FillWidth().Padding(18, 22, 28, 22).Gap(14).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(18, 22, 28, 22), style.Gap(14)).Children(func() {
 				// Top Gateway Info & Network Reachability Banner Card
-				banner := ui.Column(c).
+				banner := ui.Column().
 					Key("cap-gw-banner").
-					FillWidth().
-					Padding(15, 18).
-					Gap(10).
-					Radius(12).
-					Background(cp.cardBg).
-					Border(1, cp.border)
-				banner.InsetShadow(0, 1, 0, 0, st.keyHighlight).Shadow(0, 1, 2, 0, st.cardShadow)
+					Style(
+						style.Width(style.Fill), style.Padding(15, 18), style.Gap(10), style.Radius(12),
+						style.Background(cp.cardBg), style.BorderWidth(1), style.BorderColor(cp.border),
+						style.Shadow(
+							style.BoxShadow{X: 0, Y: 1, Blur: 0, Spread: 0, Color: st.keyHighlight, Inset: true},
+							style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: st.cardShadow},
+						),
+					)
 				banner.Children(func() {
-					ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Start).Wrap().Children(func() {
-						ui.Column(c).Grow(1).MinWidth(280).Gap(5).Children(func() {
-							ui.Row(c).Wrap().Gap(7).AlignItems(ui.Center).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Start), style.Wrap(true)).Children(func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(280), style.Gap(5)).Children(func() {
+							ui.Row().Style(style.Wrap(true), style.Gap(7), style.Align(style.Center)).Children(func() {
 								if svg := theme.Icon("network"); svg != nil {
-									ui.Icon(c, svg).FontSize(16).TextColor(cp.accent).Shrink(0)
+									ui.Icon(svg).Style(style.FontSize(16), style.TextColor(cp.accent), style.NoShrink(true))
 								}
-								ui.Text(c, "星序 MCP 网关").FontSize(15).FontWeight(700).TextColor(pal.Ink)
-								braunPill(c, cp.accentBg, cp.accent, cp.accent, nil, "统一代理 · 多账号 Key 热切")
+								ui.Text("星序 MCP 网关").Style(style.FontSize(15), style.FontWeight(700), style.TextColor(pal.Ink))
+								braunPill(cp.accentBg, cp.accent, cp.accent, nil, "统一代理 · 多账号 Key 热切")
 								if netInfo.LANAccessible {
 									g := cp.green
-									braunPill(c, cp.greenBg, cp.green, cp.greenBdr, &g, "局域网可达")
+									braunPill(cp.greenBg, cp.green, cp.greenBdr, &g, "局域网可达")
 								} else {
 									a := cp.amber
-									braunPill(c, cp.amberBg, cp.amber, cp.amberBdr, &a, "仅本机监听")
+									braunPill(cp.amberBg, cp.amber, cp.amberBdr, &a, "仅本机监听")
 								}
 							})
-							ui.Text(c, "各机器 Agent 只需一次性指向星序网关地址，上游真实 API Key 加密托管在星序内；换号或轮换 Key 时在此一键切换，所有机器下一次调用立即生效。").
-								FontSize(12).LineHeight(1.5).TextColor(pal.Muted)
+							ui.Text("各机器 Agent 只需一次性指向星序网关地址，上游真实 API Key 加密托管在星序内；换号或轮换 Key 时在此一键切换，所有机器下一次调用立即生效。").
+								Style(style.FontSize(12), style.LineHeight(1.5), style.TextColor(pal.Muted))
 						})
 
-						ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-							if braunButton(c, pal, "cap-gw-logs-btn", btnSecondary, "tasks", fmt.Sprintf("调用日志 (%d)", len(logs)), false).Clicked() {
+						ui.Row().Style(style.Wrap(true), style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+							braunButton(pal, "cap-gw-logs-btn", btnSecondary, "tasks", fmt.Sprintf("调用日志 (%d)", len(logs)), false).OnClick(func() {
 								p.skills.gwLogsOpen = true
-							}
-							if braunButton(c, pal, "cap-gw-import-btn", btnSoft, "download", "从现有 Agent 导入", false).Clicked() {
+								p.bumpUI()
+							})
+							braunButton(pal, "cap-gw-import-btn", btnSoft, "download", "从现有 Agent 导入", false).OnClick(func() {
 								p.openGatewayImportModal(nil)
-							}
-							if braunButton(c, pal, "cap-gw-create-btn", btnAccent, "plus", "新建网关 MCP", false).Clicked() {
+								p.bumpUI()
+							})
+							braunButton(pal, "cap-gw-create-btn", btnAccent, "plus", "新建网关 MCP", false).OnClick(func() {
 								p.openGatewayCreateModal()
-							}
+								p.bumpUI()
+							})
 						})
 					})
 
 					// Gateway URLs + Copy + Custom Base URL Editor
-					ui.Row(c).FillWidth().Wrap().Gap(10).AlignItems(ui.Center).Padding(8, 10).Radius(8).Background(cp.elevated).Border(1, cp.border).Children(func() {
-						ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, "本机入口:").FontSize(11.5).TextColor(pal.Muted)
-							ui.Text(c, localBase+"/mcp/<slug>").Font("monospace").FontSize(11.5).FontWeight(600).TextColor(pal.Ink)
-							if capMiniActionBtn(c, pal, st, "cap-gw-copy-local", "copy", "", "复制本机网关入口", pal.Muted, false) {
-								svc.WriteClipboard(localBase + "/mcp/")
+					ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(10), style.Align(style.Center), style.Padding(8, 10), style.Radius(8), style.Background(cp.elevated), style.BorderWidth(1), style.BorderColor(cp.border)).Children(func() {
+						ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+							ui.Text("本机入口:").Style(style.FontSize(11.5), style.TextColor(pal.Muted))
+							ui.Text(localBase+"/mcp/<slug>").Style(style.Font("monospace"), style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Ink))
+							capMiniActionBtn(pal, st, "cap-gw-copy-local", "copy", "", "复制本机网关入口", pal.Muted, false, func() {
+								copyToClipboard(localBase + "/mcp/")
 								p.setTabStatus(state.SettingsTabSkills, "", "已复制本机网关入口地址")
-							}
+							})
 						})
-						ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, "跨机入口:").FontSize(11.5).TextColor(pal.Muted)
-							ui.Text(c, effectiveBase+"/mcp/<slug>").Font("monospace").FontSize(11.5).FontWeight(600).TextColor(pal.Ink)
-							if capMiniActionBtn(c, pal, st, "cap-gw-copy-lan", "copy", "", "复制跨机网关入口", pal.Muted, false) {
-								svc.WriteClipboard(effectiveBase + "/mcp/")
+						ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+							ui.Text("跨机入口:").Style(style.FontSize(11.5), style.TextColor(pal.Muted))
+							ui.Text(effectiveBase+"/mcp/<slug>").Style(style.Font("monospace"), style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Ink))
+							capMiniActionBtn(pal, st, "cap-gw-copy-lan", "copy", "", "复制跨机网关入口", pal.Muted, false, func() {
+								copyToClipboard(effectiveBase + "/mcp/")
 								p.setTabStatus(state.SettingsTabSkills, "", "已复制跨机网关入口地址")
-							}
+							})
 						})
 						if !p.skills.gwEditingBase {
-							if capMiniActionBtn(c, pal, st, "cap-gw-edit-base-btn", "edit", "自定义跨机基地址", "自定义跨机基地址", pal.Muted, false) {
+							capMiniActionBtn(pal, st, "cap-gw-edit-base-btn", "edit", "自定义跨机基地址", "自定义跨机基地址", pal.Muted, false, func() {
 								p.skills.gwEditingBase = true
-							}
+								p.bumpUI()
+							})
 						} else {
-							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-								ui.Box(c).Width(220).Children(func() {
-									braunFieldInput(c, pal, "cap-gw-base-in", "", "http://192.168.1.50:30001", &p.skills.gwCustomBaseDraft, false)
+							ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+								ui.Box().Style(style.Width(220)).Children(func() {
+									braunFieldInput(pal, "cap-gw-base-in", "", "http://192.168.1.50:30001", &p.skills.gwCustomBaseDraft, false)
 								})
-								if braunButton(c, pal, "cap-gw-base-save", btnPrimary, "check", "保存", p.client == nil).Clicked() {
+								braunButton(pal, "cap-gw-base-save", btnPrimary, "check", "保存", p.client == nil).OnClick(func() {
 									base := strings.TrimSpace(p.skills.gwCustomBaseDraft)
 									p.skills.gwEditingBase = false
-									p.saveGatewayBaseAsync(base, svc)
-								}
-								if braunButton(c, pal, "cap-gw-base-cancel", btnSecondary, "", "取消", false).Clicked() {
+									p.saveGatewayBaseAsync(base)
+									p.bumpUI()
+								})
+								braunButton(pal, "cap-gw-base-cancel", btnSecondary, "", "取消", false).OnClick(func() {
 									p.skills.gwEditingBase = false
-								}
+									p.bumpUI()
+								})
 							})
 						}
 					})
 
 					if !netInfo.LANAccessible && netInfo.ListenAddr != "" {
-						braunBanner(c, pal, "cap-gw-lan-warn", "warn",
+						braunBanner(pal, "cap-gw-lan-warn", "warn",
 							fmt.Sprintf("当前星序仅监听 %s：本机与 WSL Agent 可直接访问；如需远端 SSH 机器直连，请在「设置 → 网络」开启局域网监听。", netInfo.ListenAddr))
 					}
 				})
 
 				// Managed Services List
 				if len(services) == 0 {
-					braunCard(c, pal, "cap-gw-empty", "尚未纳管任何 MCP 网关服务",
+					braunCard(pal, "cap-gw-empty", "尚未纳管任何 MCP 网关服务",
 						fmt.Sprintf("你可以直接从「%s」现有的 HTTP MCP 一键导入，或手动新建网关服务并添加多个账号 Key 档案。", p.activeTargetName()),
 						nil, func() {
-							ui.Row(c).Gap(8).Children(func() {
-								if braunButton(c, pal, "cap-gw-empty-imp", btnSoft, "download", "从现有 Agent 一键导入", false).Clicked() {
+							ui.Row().Style(style.Gap(8)).Children(func() {
+								braunButton(pal, "cap-gw-empty-imp", btnSoft, "download", "从现有 Agent 一键导入", false).OnClick(func() {
 									p.openGatewayImportModal(nil)
-								}
-								if braunButton(c, pal, "cap-gw-empty-new", btnAccent, "plus", "新建网关 MCP", false).Clicked() {
+									p.bumpUI()
+								})
+								braunButton(pal, "cap-gw-empty-new", btnAccent, "plus", "新建网关 MCP", false).OnClick(func() {
 									p.openGatewayCreateModal()
-								}
+									p.bumpUI()
+								})
 							})
 						})
 					return
@@ -2616,100 +2603,103 @@ func (p *Page) renderCapMCPGatewayTab(
 					gatewayURL := strings.TrimRight(effectiveBase, "/") + "/mcp/" + srv.Slug
 					activeProbe := p.skills.gwProbeMap[srv.ID+":active"]
 
-					card := ui.Column(c).
+					card := ui.Column().
 						Key(fmt.Sprintf("cap-gw-srv-%d-%s", sIdx, srv.ID)).
-						FillWidth().
-						Padding(15, 18).
-						Gap(11).
-						Radius(12).
-						Background(cp.cardBg).
-						Border(1, cp.border)
-					card.InsetShadow(0, 1, 0, 0, st.keyHighlight).Shadow(0, 1, 2, 0, st.cardShadow)
+						Style(
+							style.Width(style.Fill), style.Padding(15, 18), style.Gap(11), style.Radius(12),
+							style.Background(cp.cardBg), style.BorderWidth(1), style.BorderColor(cp.border),
+							style.Shadow(
+								style.BoxShadow{X: 0, Y: 1, Blur: 0, Spread: 0, Color: st.keyHighlight, Inset: true},
+								style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: st.cardShadow},
+							),
+						)
 					card.Children(func() {
 						// Service Header
-						ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Start).Wrap().Children(func() {
-							ui.Column(c).Grow(1).MinWidth(240).Gap(4).Children(func() {
-								ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Start), style.Wrap(true)).Children(func() {
+							ui.Column().Style(style.Grow(1), style.MinWidth(240), style.Gap(4)).Children(func() {
+								ui.Row().Style(style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
 									if svg := theme.Icon("network"); svg != nil {
-										ui.Icon(c, svg).FontSize(15).TextColor(cp.accent).Shrink(0)
+										ui.Icon(svg).Style(style.FontSize(15), style.TextColor(cp.accent), style.NoShrink(true))
 									}
-									ui.Text(c, firstNonEmpty(srv.DisplayName, srv.Slug)).FontSize(14).FontWeight(700).TextColor(pal.Ink)
-									braunPill(c, cp.elevated, pal.Ink, cp.border, nil, "/mcp/"+srv.Slug)
+									ui.Text(firstNonEmpty(srv.DisplayName, srv.Slug)).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(pal.Ink))
+									braunPill(cp.elevated, pal.Ink, cp.border, nil, "/mcp/"+srv.Slug)
 									if srv.ManagedByPlugin != "" {
-										braunPill(c, pal.VioletSoft, pal.Violet, pal.Border, nil, "插件托管 · "+srv.ManagedByPlugin)
+										braunPill(pal.VioletSoft, pal.Violet, pal.Border, nil, "插件托管 · "+srv.ManagedByPlugin)
 									}
 									if srv.Enabled {
 										g := cp.green
-										braunPill(c, cp.greenBg, cp.green, cp.greenBdr, &g, "运行中")
+										braunPill(cp.greenBg, cp.green, cp.greenBdr, &g, "运行中")
 									} else {
-										braunPill(c, cp.elevated, pal.Muted, cp.border, nil, "已停用")
+										braunPill(cp.elevated, pal.Muted, cp.border, nil, "已停用")
 									}
 									if srv.AutoFailover {
-										braunPill(c, cp.orangeBg, cp.orange, cp.orangeBdr, nil, "401/429 自动切号")
+										braunPill(cp.orangeBg, cp.orange, cp.orangeBdr, nil, "401/429 自动切号")
 									}
 									if srv.TotalCalls > 0 {
 										meta := fmt.Sprintf("%d 次调用", srv.TotalCalls)
 										if srv.LastLatencyMS > 0 {
 											meta += fmt.Sprintf(" · %dms", srv.LastLatencyMS)
 										}
-										braunPill(c, cp.elevated, pal.Muted, cp.border, nil, meta)
+										braunPill(cp.elevated, pal.Muted, cp.border, nil, meta)
 									}
 								})
 								if srv.Description != "" {
-									ui.Text(c, srv.Description).FontSize(12).TextColor(pal.Muted)
+									ui.Text(srv.Description).Style(style.FontSize(12), style.TextColor(pal.Muted))
 								}
 							})
 
-							ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-								ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-									ui.Text(c, "自动切号").FontSize(11.5).TextColor(pal.Muted).NoWrap()
-									if braunSwitch(c, pal, "cap-gw-fo-"+srv.ID, "自动切号 "+srv.Slug, srv.AutoFailover, p.client == nil) {
+							ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+								ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+									ui.Text("自动切号").Style(style.FontSize(11.5), style.TextColor(pal.Muted), style.NoWrap(true))
+									braunSwitch(pal, "cap-gw-fo-"+srv.ID, "自动切号 "+srv.Slug, srv.AutoFailover, p.client == nil, func() {
 										next := !srv.AutoFailover
-										p.patchGatewayServiceAsync(srv.ID, api.MCPGatewayUpdateRequest{AutoFailover: &next}, svc)
-									}
+										p.patchGatewayServiceAsync(srv.ID, api.MCPGatewayUpdateRequest{AutoFailover: &next})
+									})
 								})
-								if braunSwitch(c, pal, "cap-gw-en-"+srv.ID, "启停网关服务 "+srv.DisplayName, srv.Enabled, p.client == nil) {
+								braunSwitch(pal, "cap-gw-en-"+srv.ID, "启停网关服务 "+srv.DisplayName, srv.Enabled, p.client == nil, func() {
 									next := !srv.Enabled
-									p.patchGatewayServiceAsync(srv.ID, api.MCPGatewayUpdateRequest{Enabled: &next}, svc)
-								}
-								if capMiniActionBtn(c, pal, st, "cap-gw-edit-"+srv.ID, "edit", "", "编辑网关服务 "+srv.DisplayName, pal.Muted, false) {
+									p.patchGatewayServiceAsync(srv.ID, api.MCPGatewayUpdateRequest{Enabled: &next})
+								})
+								capMiniActionBtn(pal, st, "cap-gw-edit-"+srv.ID, "edit", "", "编辑网关服务 "+srv.DisplayName, pal.Muted, false, func() {
 									p.openGatewayEditModal(srv, false)
-								}
-								if capMiniActionBtn(c, pal, st, "cap-gw-del-"+srv.ID, "trash", "", "删除网关服务 "+srv.DisplayName, cp.red, p.client == nil) {
-									p.deleteGatewayServiceAsync(srv.ID, srv.DisplayName, svc)
-								}
+									p.bumpUI()
+								})
+								capMiniActionBtn(pal, st, "cap-gw-del-"+srv.ID, "trash", "", "删除网关服务 "+srv.DisplayName, cp.red, p.client == nil, func() {
+									p.deleteGatewayServiceAsync(srv.ID, srv.DisplayName)
+								})
 							})
 						})
 
 						// Endpoints Summary Strip
-						ui.Row(c).FillWidth().Wrap().Gap(12).AlignItems(ui.Center).Padding(7, 10).Radius(8).Background(cp.elevated).Border(1, cp.border).Children(func() {
-							ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, "网关地址:").FontSize(11.5).FontWeight(650).TextColor(pal.Muted)
-								ui.Text(c, gatewayURL).Font("monospace").FontSize(11.5).TextColor(pal.Ink)
-								if capMiniActionBtn(c, pal, st, "cap-gw-copy-url-"+srv.ID, "copy", "", "复制网关地址 "+srv.Slug, pal.Muted, false) {
-									svc.WriteClipboard(gatewayURL)
+						ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(12), style.Align(style.Center), style.Padding(7, 10), style.Radius(8), style.Background(cp.elevated), style.BorderWidth(1), style.BorderColor(cp.border)).Children(func() {
+							ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
+								ui.Text("网关地址:").Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(pal.Muted))
+								ui.Text(gatewayURL).Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(pal.Ink))
+								capMiniActionBtn(pal, st, "cap-gw-copy-url-"+srv.ID, "copy", "", "复制网关地址 "+srv.Slug, pal.Muted, false, func() {
+									copyToClipboard(gatewayURL)
 									p.setTabStatus(state.SettingsTabSkills, "", "已复制网关地址："+gatewayURL)
-								}
+								})
 							})
-							ui.Text(c, "上游: "+srv.UpstreamURL).Font("monospace").FontSize(11.5).TextColor(pal.Muted).SingleLine().TruncateMiddle()
-							ui.Text(c, "Token: "+firstNonEmpty(srv.GatewayTokenMasked, "—")).Font("monospace").FontSize(11.5).TextColor(pal.Muted)
+							ui.Text("上游: "+srv.UpstreamURL).Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(pal.Muted), style.SingleLine(true)).TruncateMiddle()
+							ui.Text("Token: "+firstNonEmpty(srv.GatewayTokenMasked, "—")).Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(pal.Muted))
 						})
 
 						// Multi-Account Key Hot-Switcher
-						ui.Column(c).FillWidth().Gap(8).Padding(10, 0, 0, 0).BorderWidth(1, 0, 0, 0).BorderColor(cp.border).Children(func() {
-							ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(10, 0, 0, 0), style.BorderColor(cp.border), style.BorderWidth(1, 0, 0, 0)).Children(func() {
+							ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 								if svg := theme.Icon("key"); svg != nil {
-									ui.Icon(c, svg).FontSize(13).TextColor(pal.Muted).Shrink(0)
+									ui.Icon(svg).Style(style.FontSize(13), style.TextColor(pal.Muted), style.NoShrink(true))
 								}
-								ui.Text(c, fmt.Sprintf("上游账号与 Key 档案 (%d)", len(srv.Accounts))).FontSize(12).FontWeight(700).TextColor(pal.Ink)
-								ui.Text(c, "点击切换即刻全网生效，无需改 Agent 配置").FontSize(11.5).TextColor(pal.Muted).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-								if capMiniActionBtn(c, pal, st, "cap-gw-add-acc-"+srv.ID, "plus", "添加账号", "添加账号 "+srv.DisplayName, cp.accent, false) {
+								ui.Textf("上游账号与 Key 档案 (%d)", len(srv.Accounts)).Style(style.FontSize(12), style.FontWeight(700), style.TextColor(pal.Ink))
+								ui.Text("点击切换即刻全网生效，无需改 Agent 配置").Style(style.FontSize(11.5), style.TextColor(pal.Muted), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+								capMiniActionBtn(pal, st, "cap-gw-add-acc-"+srv.ID, "plus", "添加账号", "添加账号 "+srv.DisplayName, cp.accent, false, func() {
 									p.openGatewayEditModal(srv, true)
-								}
+									p.bumpUI()
+								})
 							})
 
 							if len(srv.Accounts) > 0 {
-								capCardGrid(c, "cap-gw-accs-"+srv.ID, 2, len(srv.Accounts), 8, func(aIdx int) {
+								capCardGrid("cap-gw-accs-"+srv.ID, 2, len(srv.Accounts), 8, func(aIdx int) {
 									acc := srv.Accounts[aIdx]
 									isActive := acc.ID == srv.ActiveAccountID
 									pState := p.skills.gwProbeMap[srv.ID+":"+acc.ID]
@@ -2719,40 +2709,34 @@ func (p *Page) renderCapMCPGatewayTab(
 										accBg = cp.accentBg
 										accBdr = cp.accent
 									}
-									ui.Column(c).
+									ui.Column().
 										Key(fmt.Sprintf("cap-gw-acc-%s-%s", srv.ID, acc.ID)).
-										FillWidth().
-										Grow(1).
-										Padding(9, 11).
-										Gap(6).
-										Radius(9).
-										Background(accBg).
-										Border(1, accBdr).
+										Style(style.Width(style.Fill), style.Grow(1), style.Padding(9, 11), style.Gap(6), style.Radius(9), style.Background(accBg), style.BorderWidth(1), style.BorderColor(accBdr)).
 										Children(func() {
-											ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Start).Children(func() {
-												ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-													ui.Row(c).Wrap().Gap(5).AlignItems(ui.Center).Children(func() {
-														ui.Text(c, acc.Name).FontSize(12).FontWeight(700).TextColor(pal.Ink)
+											ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Start)).Children(func() {
+												ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+													ui.Row().Style(style.Wrap(true), style.Gap(5), style.Align(style.Center)).Children(func() {
+														ui.Text(acc.Name).Style(style.FontSize(12), style.FontWeight(700), style.TextColor(pal.Ink))
 														if isActive {
-															braunPill(c, cp.orange, ui.Hex("#FFFFFF"), cp.orange, nil, "当前生效")
+															braunPill(cp.orange, style.Hex("#FFFFFF"), cp.orange, nil, "当前生效")
 														}
 														if !acc.Enabled {
-															braunPill(c, cp.elevated, pal.Muted, cp.border, nil, "停用")
+															braunPill(cp.elevated, pal.Muted, cp.border, nil, "停用")
 														}
 													})
-													ui.Text(c, firstNonEmpty(acc.MaskedPreview, "未配置密钥")).Font("monospace").FontSize(11).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+													ui.Text(firstNonEmpty(acc.MaskedPreview, "未配置密钥")).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 													if acc.Note != "" {
-														ui.Text(c, acc.Note).FontSize(11).TextColor(pal.Subtle).SingleLine().Ellipsis("…")
+														ui.Text(acc.Note).Style(style.FontSize(11), style.TextColor(pal.Subtle), style.SingleLine(true), style.Ellipsis("…"))
 													}
 												})
 												if !isActive && acc.Enabled {
-													if braunAccessButton(c, pal, "cap-gw-sw-acc-"+srv.ID+"-"+acc.ID, btnSoft, "refresh", "切换", "切换到账号 "+acc.Name, p.client == nil).Clicked() {
-														p.switchGatewayAccountAsync(srv.ID, acc.ID, srv.DisplayName, acc.Name, svc)
-													}
+													braunAccessButton(pal, "cap-gw-sw-acc-"+srv.ID+"-"+acc.ID, btnSoft, "refresh", "切换", "切换到账号 "+acc.Name, p.client == nil).OnClick(func() {
+														p.switchGatewayAccountAsync(srv.ID, acc.ID, srv.DisplayName, acc.Name)
+													})
 												}
 											})
 
-											ui.Row(c).FillWidth().Padding(5, 0, 0, 0).Gap(6).AlignItems(ui.Center).BorderWidth(1, 0, 0, 0).BorderColor(cp.border).Children(func() {
+											ui.Row().Style(style.Width(style.Fill), style.Padding(5, 0, 0, 0), style.Gap(6), style.Align(style.Center), style.BorderColor(cp.border), style.BorderWidth(1, 0, 0, 0)).Children(func() {
 												txt := "未调用"
 												col := pal.Muted
 												if pState.Loading {
@@ -2774,10 +2758,10 @@ func (p *Page) renderCapMCPGatewayTab(
 													txt = acc.LastError
 													col = cp.red
 												}
-												ui.Text(c, txt).FontSize(11).TextColor(col).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-												if capMiniActionBtn(c, pal, st, "cap-gw-probe-acc-"+srv.ID+"-"+acc.ID, "", "测试", "测试账号 "+acc.Name, cp.green, pState.Loading || p.client == nil) {
-													p.probeGatewayAsync(srv.ID, acc.ID, svc)
-												}
+												ui.Text(txt).Style(style.FontSize(11), style.TextColor(col), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+												capMiniActionBtn(pal, st, "cap-gw-probe-acc-"+srv.ID+"-"+acc.ID, "", "测试", "测试账号 "+acc.Name, cp.green, pState.Loading || p.client == nil, func() {
+													p.probeGatewayAsync(srv.ID, acc.ID)
+												})
 											})
 										})
 								})
@@ -2785,14 +2769,8 @@ func (p *Page) renderCapMCPGatewayTab(
 						})
 
 						// Service Card Action Footer
-						ui.Row(c).
-							FillWidth().
-							Padding(10, 0, 0, 0).
-							Gap(8).
-							AlignItems(ui.Center).
-							Wrap().
-							BorderWidth(1, 0, 0, 0).
-							BorderColor(cp.border).
+						ui.Row().
+							Style(style.Width(style.Fill), style.Padding(10, 0, 0, 0), style.Gap(8), style.Align(style.Center), style.Wrap(true), style.BorderColor(cp.border), style.BorderWidth(1, 0, 0, 0)).
 							Children(func() {
 								footTxt := "就绪"
 								footCol := pal.Muted
@@ -2809,18 +2787,20 @@ func (p *Page) renderCapMCPGatewayTab(
 								} else if srv.LastCallAt != "" {
 									footTxt = fmt.Sprintf("最近调用 %s · HTTP %d", formatGatewayShortTime(srv.LastCallAt), srv.LastStatus)
 								}
-								ui.Text(c, footTxt).FontSize(11.5).TextColor(footCol).Grow(1).MinWidth(160).SingleLine().Ellipsis("…")
+								ui.Text(footTxt).Style(style.FontSize(11.5), style.TextColor(footCol), style.Grow(1), style.MinWidth(160), style.SingleLine(true), style.Ellipsis("…"))
 
-								ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-									if braunAccessButton(c, pal, "cap-gw-probe-"+srv.ID, btnSoft, "refresh", "连通测试", "连通测试 "+srv.DisplayName, activeProbe.Loading || p.client == nil).Clicked() {
-										p.probeGatewayAsync(srv.ID, "", svc)
-									}
-									if braunAccessButton(c, pal, "cap-gw-snip-"+srv.ID, btnSecondary, "code", "配置片段", "配置片段 "+srv.DisplayName, p.client == nil).Clicked() {
-										p.openGatewaySnippetsModal(srv, svc)
-									}
-									if braunAccessButton(c, pal, "cap-gw-disp-"+srv.ID, btnAccent, "send", "一键下发到 Agent", "一键下发到 Agent "+srv.DisplayName, false).Clicked() {
+								ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+									braunAccessButton(pal, "cap-gw-probe-"+srv.ID, btnSoft, "refresh", "连通测试", "连通测试 "+srv.DisplayName, activeProbe.Loading || p.client == nil).OnClick(func() {
+										p.probeGatewayAsync(srv.ID, "")
+									})
+									braunAccessButton(pal, "cap-gw-snip-"+srv.ID, btnSecondary, "code", "配置片段", "配置片段 "+srv.DisplayName, p.client == nil).OnClick(func() {
+										p.openGatewaySnippetsModal(srv)
+										p.bumpUI()
+									})
+									braunAccessButton(pal, "cap-gw-disp-"+srv.ID, btnAccent, "send", "一键下发到 Agent", "一键下发到 Agent "+srv.DisplayName, false).OnClick(func() {
 										p.openGatewayDispatchModal(srv)
-									}
+										p.bumpUI()
+									})
 								})
 							})
 					})
@@ -2832,37 +2812,34 @@ func (p *Page) renderCapMCPGatewayTab(
 // --- TAB 4: 复合插件包 (Agent Plugins) ---
 
 func (p *Page) renderCapPluginsTab(
-	c *ui.Context,
 	pal theme.Palette,
 	st settingsTokens,
 	cp capColors,
-	svc ui.Services,
 	plugins []api.CapabilityPlugin,
 ) {
-	ui.Scroll(c.Key("cap-plugins-scroll")).
-		Grow(1).
-		FillWidth().
-		MinHeight(0).
+	ui.ScrollView().Key("cap-plugins-scroll").
+		Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
 		Children(func() {
-			ui.Column(c).FillWidth().Padding(18, 22, 28, 22).Gap(14).Children(func() {
-				ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Wrap().Children(func() {
-					ui.Column(c).Grow(1).MinWidth(220).Gap(2).Children(func() {
-						ui.Text(c, "复合插件包 (Plugins)").FontSize(15).FontWeight(700).TextColor(pal.Ink)
-						ui.Text(c, "管理 Antigravity、Codex、Hermes 与 Grok 的多组件插件包。").FontSize(12).TextColor(pal.Muted)
+			ui.Column().Style(style.Width(style.Fill), style.Padding(18, 22, 28, 22), style.Gap(14)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					ui.Column().Style(style.Grow(1), style.MinWidth(220), style.Gap(2)).Children(func() {
+						ui.Text("复合插件包 (Plugins)").Style(style.FontSize(15), style.FontWeight(700), style.TextColor(pal.Ink))
+						ui.Text("管理 Antigravity、Codex、Hermes 与 Grok 的多组件插件包。").Style(style.FontSize(12), style.TextColor(pal.Muted))
 					})
-					if braunButton(c, pal, "cap-plg-install-agy", btnSoft, "plus", "安装 / 导入 Antigravity 插件", false).Clicked() {
+					braunButton(pal, "cap-plg-install-agy", btnSoft, "plus", "安装 / 导入 Antigravity 插件", false).OnClick(func() {
 						p.skills.pluginInstallMode = "install"
 						p.skills.pluginInstallSource = ""
 						p.skills.pluginInstallOpen = true
-					}
+						p.bumpUI()
+					})
 				})
 
 				if len(plugins) == 0 {
-					braunCard(c, pal, "cap-plg-empty", "当前节点下暂无匹配的插件包", "可通过上方按钮安装或导入 Antigravity 多组件插件包。", nil, nil)
+					braunCard(pal, "cap-plg-empty", "当前节点下暂无匹配的插件包", "可通过上方按钮安装或导入 Antigravity 多组件插件包。", nil, nil)
 					return
 				}
 
-				capCardGrid(c, "cap-plg-grid", 2, len(plugins), 12, func(idx int) {
+				capCardGrid("cap-plg-grid", 2, len(plugins), 12, func(idx int) {
 					plg := plugins[idx]
 					agBg, agFg, agBdr := agentToneColors(pal, cp, plg.Agent)
 					version := mapString(plg.Config, "version")
@@ -2871,78 +2848,73 @@ func (p *Page) renderCapPluginsTab(
 					bundledMCP := mapStringSlice(plg.Config, "mcp_servers")
 					hasHooks, _ := mapBool(plg.Config, "has_hooks")
 
-					card := ui.Column(c).
+					card := ui.Column().
 						Key(fmt.Sprintf("cap-plg-card-%d-%s", idx, plg.ID)).
-						FillWidth().
-						Grow(1).
-						Padding(14, 16).
-						Gap(9).
-						Radius(11).
-						Background(cp.cardBg).
-						Border(1, cp.border)
-					card.InsetShadow(0, 1, 0, 0, st.keyHighlight).Shadow(0, 1, 2, 0, st.cardShadow)
+						Style(
+							style.Width(style.Fill), style.Grow(1), style.Padding(14, 16), style.Gap(9),
+							style.Radius(11), style.Background(cp.cardBg), style.BorderWidth(1), style.BorderColor(cp.border),
+							style.Shadow(
+								style.BoxShadow{X: 0, Y: 1, Blur: 0, Spread: 0, Color: st.keyHighlight, Inset: true},
+								style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: st.cardShadow},
+							),
+						)
 					card.Children(func() {
-						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Start).Children(func() {
-							ui.Column(c).Grow(1).MinWidth(0).Gap(5).Children(func() {
-								ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Start)).Children(func() {
+							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(5)).Children(func() {
+								ui.Row().Style(style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
 									if svg := theme.Icon("puzzle"); svg != nil {
-										ui.Icon(c, svg).FontSize(14).TextColor(cp.amber).Shrink(0)
+										ui.Icon(svg).Style(style.FontSize(14), style.TextColor(cp.amber), style.NoShrink(true))
 									}
-									ui.Text(c, plg.Name).FontSize(13.5).FontWeight(700).TextColor(pal.Ink)
-									braunPill(c, agBg, agFg, agBdr, nil, shortAgentLabel(plg.Agent, plg.Agent))
+									ui.Text(plg.Name).Style(style.FontSize(13.5), style.FontWeight(700), style.TextColor(pal.Ink))
+									braunPill(agBg, agFg, agBdr, nil, shortAgentLabel(plg.Agent, plg.Agent))
 									if version != "" {
-										braunPill(c, cp.elevated, pal.Muted, cp.border, nil, "v"+version)
+										braunPill(cp.elevated, pal.Muted, cp.border, nil, "v"+version)
 									}
 								})
 								if plg.Marketplace != "" || hasHooks {
-									ui.Row(c).Wrap().Gap(5).AlignItems(ui.Center).Children(func() {
+									ui.Row().Style(style.Wrap(true), style.Gap(5), style.Align(style.Center)).Children(func() {
 										if plg.Marketplace != "" {
-											braunPill(c, cp.orangeBg, cp.orange, cp.orangeBdr, nil, "来源: "+plg.Marketplace)
+											braunPill(cp.orangeBg, cp.orange, cp.orangeBdr, nil, "来源: "+plg.Marketplace)
 										}
 										if hasHooks {
-											braunPill(c, cp.greenBg, cp.cyan, cp.greenBdr, nil, "含 Hooks")
+											braunPill(cp.greenBg, cp.cyan, cp.greenBdr, nil, "含 Hooks")
 										}
 									})
 								}
 							})
-							if braunSwitch(c, pal, "cap-plg-sw-"+plg.ID, "切换插件 "+plg.Name, plg.Enabled, p.client == nil) {
-								p.toggleAgentPluginAsync(plg, !plg.Enabled, svc)
-							}
+							braunSwitch(pal, "cap-plg-sw-"+plg.ID, "切换插件 "+plg.Name, plg.Enabled, p.client == nil, func() {
+								p.toggleAgentPluginAsync(plg, !plg.Enabled)
+							})
 						})
 
 						if desc != "" {
-							ui.Text(c, desc).FontSize(12).LineHeight(1.45).TextColor(pal.Muted).MaxLines(2).Ellipsis("…")
+							ui.Text(desc).Style(style.FontSize(12), style.LineHeight(1.45), style.TextColor(pal.Muted), style.MaxLines(2), style.Ellipsis("…"))
 						}
-						ui.Text(c, firstNonEmpty(plg.FullName, plg.ID)).Font("monospace").FontSize(11).TextColor(pal.Subtle).SingleLine().Ellipsis("…")
+						ui.Text(firstNonEmpty(plg.FullName, plg.ID)).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Subtle), style.SingleLine(true), style.Ellipsis("…"))
 
 						if len(bundledSkills) > 0 || len(bundledMCP) > 0 {
-							ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
+							ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(4)).Children(func() {
 								for _, sk := range bundledSkills {
-									braunPill(c, cp.accentBg, cp.accent, ui.Color{}, nil, "Skill: "+sk)
+									braunPill(cp.accentBg, cp.accent, style.Color{}, nil, "Skill: "+sk)
 								}
 								for _, mc := range bundledMCP {
-									braunPill(c, cp.greenBg, cp.green, ui.Color{}, nil, "MCP: "+mc)
+									braunPill(cp.greenBg, cp.green, style.Color{}, nil, "MCP: "+mc)
 								}
 							})
 						}
 
-						ui.Box(c).Grow(1)
+						ui.Box().Style(style.Grow(1))
 
-						ui.Row(c).
-							FillWidth().
-							Padding(8, 0, 0, 0).
-							Gap(6).
-							Justify(ui.End).
-							AlignItems(ui.Center).
-							BorderWidth(1, 0, 0, 0).
-							BorderColor(cp.border).
+						ui.Row().
+							Style(style.Width(style.Fill), style.Padding(8, 0, 0, 0), style.Gap(6), style.Justify(style.End), style.Align(style.Center), style.BorderColor(cp.border), style.BorderWidth(1, 0, 0, 0)).
 							Children(func() {
-								if capMiniActionBtn(c, pal, st, "cap-plg-disp-"+plg.ID, "send", "跨端分发", "跨端分发插件 "+plg.Name, cp.accent, false) {
+								capMiniActionBtn(pal, st, "cap-plg-disp-"+plg.ID, "send", "跨端分发", "跨端分发插件 "+plg.Name, cp.accent, false, func() {
 									p.openSingleDispatchModal("plugin", firstNonEmpty(plg.FullName, plg.Name, plg.ID), plg.Agent, plg.Name, map[string]any{"agent": plg.Agent})
-								}
-								if capMiniActionBtn(c, pal, st, "cap-plg-rm-"+plg.ID, "trash", "卸载", "卸载插件 "+plg.Name, cp.red, p.client == nil) {
-									p.uninstallAgentPluginAsync(plg, svc)
-								}
+									p.bumpUI()
+								})
+								capMiniActionBtn(pal, st, "cap-plg-rm-"+plg.ID, "trash", "卸载", "卸载插件 "+plg.Name, cp.red, p.client == nil, func() {
+									p.uninstallAgentPluginAsync(plg)
+								})
 							})
 					})
 				})
@@ -2953,49 +2925,44 @@ func (p *Page) renderCapPluginsTab(
 // --- TAB 5: 能力市场与订阅源 ---
 
 func (p *Page) renderCapMarketplacesTab(
-	c *ui.Context,
 	pal theme.Palette,
 	st settingsTokens,
 	cp capColors,
-	svc ui.Services,
 	markets []api.CapabilityMarketplace,
 ) {
-	ui.Scroll(c.Key("cap-market-scroll")).
-		Grow(1).
-		FillWidth().
-		MinHeight(0).
+	mktSig := p.syncSearchSignal(&p.skills.marketQuerySig, p.skills.marketQuery)
+
+	ui.ScrollView().Key("cap-market-scroll").
+		Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
 		Children(func() {
-			ui.Column(c).FillWidth().Padding(16, 22, 28, 22).Gap(14).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(16, 22, 28, 22), style.Gap(14)).Children(func() {
 				// 1. Collapsible Subscribed Marketplaces Card (.cap-market-sources)
-				srcCard := ui.Column(c).
+				srcCard := ui.Column().
 					Key("cap-market-sources").
-					FillWidth().
-					Radius(10).
-					Background(cp.surface).
-					Border(1, cp.border)
-				srcCard.Shadow(0, 1, 2, 0, st.cardShadow)
+					Style(
+						style.Width(style.Fill), style.Radius(10), style.Background(cp.surface),
+						style.BorderWidth(1), style.BorderColor(cp.border),
+						style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: st.cardShadow}),
+					)
 				srcCard.Children(func() {
 					// Summary header
-					hdrBtn := ui.ButtonBase(c.Key("cap-market-sources-toggle")).
-						FillWidth().
-						Padding(10, 14).
-						Gap(8).
-						AlignItems(ui.Center).
-						Cursor(ui.CursorPointer).
+					hdrBtn := ui.ButtonBase().Key("cap-market-sources-toggle").
+						Style(
+							style.Width(style.Fill), style.Padding(10, 14), style.Gap(8),
+							style.Align(style.Center), style.Cursor(style.CursorPointer),
+							style.Hover(style.Background(cp.elevated)),
+						).
 						Label("展开或收起能力订阅源")
-					if hdrBtn.Hovered() {
-						hdrBtn.Background(cp.elevated)
-					}
 					hdrBtn.Children(func() {
 						chName := "chevron-right"
 						if p.skills.marketSourcesOpen {
 							chName = "chevron-down"
 						}
 						if svg := theme.Icon(chName); svg != nil {
-							ui.Icon(c, svg).FontSize(14).TextColor(pal.Muted).Shrink(0)
+							ui.Icon(svg).Style(style.FontSize(14), style.TextColor(pal.Muted), style.NoShrink(true))
 						}
-						ui.Text(c, "已接入的能力订阅源 (Marketplaces)").FontSize(13).FontWeight(700).TextColor(pal.Ink).NoWrap()
-						capCountBadge(c, cp.elevated, pal.Muted, cp.border, len(markets))
+						ui.Text("已接入的能力订阅源 (Marketplaces)").Style(style.FontSize(13), style.FontWeight(700), style.TextColor(pal.Ink), style.NoWrap(true))
+						capCountBadge(cp.elevated, pal.Muted, cp.border, len(markets))
 						if !p.skills.marketSourcesOpen && len(markets) > 0 {
 							names := make([]string, 0, min(4, len(markets)))
 							for i := 0; i < len(markets) && i < 4; i++ {
@@ -3005,69 +2972,61 @@ func (p *Page) renderCapMarketplacesTab(
 							if len(markets) > 4 {
 								preview += fmt.Sprintf(" 等 %d 个", len(markets))
 							}
-							ui.Text(c, preview).FontSize(12).TextColor(pal.Subtle).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+							ui.Text(preview).Style(style.FontSize(12), style.TextColor(pal.Subtle), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 						} else {
-							ui.Box(c).Grow(1)
+							ui.Box().Style(style.Grow(1))
 						}
 						hint := "展开管理"
 						if p.skills.marketSourcesOpen {
 							hint = "收起"
 						}
-						ui.Text(c, hint).FontSize(12).TextColor(pal.Muted).NoWrap().Shrink(0)
+						ui.Text(hint).Style(style.FontSize(12), style.TextColor(pal.Muted), style.NoWrap(true), style.NoShrink(true))
 					})
-					if hdrBtn.Clicked() {
+					hdrBtn.OnClick(func() {
 						p.skills.marketSourcesOpen = !p.skills.marketSourcesOpen
-					}
+						p.bumpUI()
+					})
 
 					if p.skills.marketSourcesOpen {
-						ui.Column(c).
-							FillWidth().
-							Padding(12, 14, 14, 14).
-							Gap(10).
-							BorderWidth(1, 0, 0, 0).
-							BorderColor(cp.border).
+						ui.Column().
+							Style(style.Width(style.Fill), style.Padding(12, 14, 14, 14), style.Gap(10), style.BorderColor(cp.border), style.BorderWidth(1, 0, 0, 0)).
 							Children(func() {
-								ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-									ui.Text(c, "管理当前节点已订阅的本地目录、Git 仓库与全网技能源").FontSize(12).TextColor(pal.Muted).Grow(1).MinWidth(0)
-									if braunButton(c, pal, "cap-market-add-btn", btnSecondary, "plus", "添加订阅源", false).Clicked() {
+								ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+									ui.Text("管理当前节点已订阅的本地目录、Git 仓库与全网技能源").Style(style.FontSize(12), style.TextColor(pal.Muted), style.Grow(1), style.MinWidth(0))
+									braunButton(pal, "cap-market-add-btn", btnSecondary, "plus", "添加订阅源", false).OnClick(func() {
 										p.openAddMarketModal()
-									}
+										p.bumpUI()
+									})
 								})
 
 								if len(markets) == 0 {
-									ui.Text(c, "当前节点尚未接入能力订阅源").FontSize(12).TextColor(pal.Subtle).Padding(10, 0)
+									ui.Text("当前节点尚未接入能力订阅源").Style(style.FontSize(12), style.TextColor(pal.Subtle), style.Padding(10, 0))
 								} else {
-									capCardGrid(c, "cap-market-src-grid", 2, len(markets), 10, func(idx int) {
+									capCardGrid("cap-market-src-grid", 2, len(markets), 10, func(idx int) {
 										m := markets[idx]
-										ui.Column(c).
+										ui.Column().
 											Key(fmt.Sprintf("cap-mkt-src-%d-%s", idx, m.ID)).
-											FillWidth().
-											Grow(1).
-											Padding(10, 12).
-											Gap(6).
-											Radius(9).
-											Background(cp.cardBg).
-											Border(1, cp.border).
+											Style(style.Width(style.Fill), style.Grow(1), style.Padding(10, 12), style.Gap(6), style.Radius(9), style.Background(cp.cardBg), style.BorderWidth(1), style.BorderColor(cp.border)).
 											Children(func() {
-												ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-													ui.Text(c, m.Name).FontSize(12.5).FontWeight(700).TextColor(pal.Ink).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+												ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+													ui.Text(m.Name).Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 													if m.Agent != "" && m.Agent != "all" {
-														braunPill(c, cp.elevated, pal.Muted, cp.border, nil, m.Agent)
+														braunPill(cp.elevated, pal.Muted, cp.border, nil, m.Agent)
 													}
-													braunPill(c, cp.orangeBg, cp.orange, cp.orangeBdr, nil, firstNonEmpty(m.SourceType, "git"))
+													braunPill(cp.orangeBg, cp.orange, cp.orangeBdr, nil, firstNonEmpty(m.SourceType, "git"))
 												})
-												ui.Text(c, m.Source).Font("monospace").FontSize(11).TextColor(pal.Muted).SingleLine().TruncateMiddle()
+												ui.Text(m.Source).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true)).TruncateMiddle()
 												if m.LastUpdated != "" {
-													ui.Text(c, "最近同步: "+m.LastUpdated).FontSize(10.5).TextColor(pal.Subtle)
+													ui.Text("最近同步: "+m.LastUpdated).Style(style.FontSize(10.5), style.TextColor(pal.Subtle))
 												}
-												ui.Row(c).FillWidth().Gap(6).Justify(ui.End).AlignItems(ui.Center).Children(func() {
-													if capMiniActionBtn(c, pal, st, "cap-mkt-pull-"+m.ID, "refresh", "Pull 同步", "同步市场源 "+m.Name, cp.green, p.client == nil) {
-														p.pullMarketplaceAsync(m, svc)
-													}
+												ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Justify(style.End), style.Align(style.Center)).Children(func() {
+													capMiniActionBtn(pal, st, "cap-mkt-pull-"+m.ID, "refresh", "Pull 同步", "同步市场源 "+m.Name, cp.green, p.client == nil, func() {
+														p.pullMarketplaceAsync(m)
+													})
 													if m.ID != "global::skills.sh" {
-														if capMiniActionBtn(c, pal, st, "cap-mkt-del-"+m.ID, "trash", "删除", "删除市场源 "+m.Name, cp.red, p.client == nil) {
-															p.deleteMarketplaceAsync(m, svc)
-														}
+														capMiniActionBtn(pal, st, "cap-mkt-del-"+m.ID, "trash", "删除", "删除市场源 "+m.Name, cp.red, p.client == nil, func() {
+															p.deleteMarketplaceAsync(m)
+														})
 													}
 												})
 											})
@@ -3078,117 +3037,113 @@ func (p *Page) renderCapMarketplacesTab(
 				})
 
 				// 2. Global Market Search Bar + Hot Tags
-				ui.Column(c).Key("cap-market-search-section").FillWidth().Gap(8).Children(func() {
-					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-						well := ui.Row(c).
-							Grow(1).
-							MinWidth(0).
-							Height(34).
-							Padding(0, 10).
-							Gap(6).
-							AlignItems(ui.Center).
-							Radius(8).
-							Background(st.inputBg).
-							Border(1, pal.BorderStrong)
-						well.InsetShadow(0, 1, 2, 0, st.wellShadow)
+				ui.Column().Key("cap-market-search-section").Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+						well := ui.Row().
+							Style(
+								style.Grow(1), style.MinWidth(0), style.Height(34), style.Padding(0, 10), style.Gap(6),
+								style.Align(style.Center), style.Radius(8), style.Background(st.inputBg),
+								style.BorderWidth(1), style.BorderColor(pal.BorderStrong),
+								style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: st.wellShadow, Inset: true}),
+							)
 						well.Children(func() {
 							if svg := theme.Icon("search"); svg != nil {
-								ui.Icon(c, svg).FontSize(14).TextColor(pal.Muted).Shrink(0)
+								ui.Icon(svg).Style(style.FontSize(14), style.TextColor(pal.Muted), style.NoShrink(true))
 							}
-							in := ui.TextInputBase(c.Key("cap-market-search-in"), &p.skills.marketQuery).
-								Grow(1).
-								MinWidth(0).
+							in := ui.TextInputBase(mktSig).
 								Placeholder("搜索全网 Agent 技能与能力扩展（如: react, github, video, docker）...").
-								Label("搜索全网市场").
-								FontSize(12.5).
-								TextColor(pal.Ink).
-								PlaceholderColor(pal.Subtle)
-							if in.Submitted() {
-								p.searchMarketAsync(p.skills.marketQuery, svc)
-							}
-							if p.skills.marketQuery != "" {
-								if capMiniActionBtn(c, pal, st, "cap-mkt-clr", "x", "", "清空搜索关键词", pal.Muted, false) {
+								OnChange(func() {
+									p.skills.marketQuery = mktSig.Peek()
+								}).
+								OnSubmit(func() {
+									p.skills.marketQuery = mktSig.Peek()
+									p.searchMarketAsync(p.skills.marketQuery)
+									p.bumpUI()
+								})
+							in.Key("cap-market-search-in").
+								Style(style.Grow(1), style.MinWidth(0), style.FontSize(12.5), style.TextColor(pal.Ink), style.PlaceholderColor(pal.Subtle)).
+								Label("搜索全网市场")
+							ui.Show(func() bool { return mktSig.Get() != "" }, func() {
+								capMiniActionBtn(pal, st, "cap-mkt-clr", "x", "", "清空搜索关键词", pal.Muted, false, func() {
 									p.skills.marketQuery = ""
-								}
-							}
+									mktSig.Set("")
+								})
+							})
 						})
-						if braunButton(c, pal, "cap-mkt-search-btn", btnAccent, "search", "搜索全网", p.skills.marketSearching || p.client == nil).Clicked() {
-							p.searchMarketAsync(p.skills.marketQuery, svc)
-						}
+						braunButton(pal, "cap-mkt-search-btn", btnAccent, "search", "搜索全网", p.skills.marketSearching || p.client == nil).OnClick(func() {
+							p.skills.marketQuery = mktSig.Peek()
+							p.searchMarketAsync(p.skills.marketQuery)
+							p.bumpUI()
+						})
 					})
 
-					ui.Row(c).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "热门推荐:").FontSize(11.5).FontWeight(600).TextColor(pal.Muted)
+					ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
+						ui.Text("热门推荐:").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Muted))
 						for _, tag := range marketHotTags {
 							tag := tag
-							btn := ui.ButtonBase(c.Key("cap-mkt-tag-" + tag)).
-								Height(22).
-								Padding(0, 8).
-								Radius(99).
-								AlignItems(ui.Center).
-								Background(cp.accentBg).
-								Cursor(ui.CursorPointer).
+							btn := ui.ButtonBase().Key("cap-mkt-tag-"+tag).
+								Style(style.Height(22), style.Padding(0, 8), style.Radius(99), style.Align(style.Center), style.Background(cp.accentBg), style.Cursor(style.CursorPointer)).
 								Label("搜索标签 " + tag)
 							btn.Children(func() {
-								ui.Text(c, "#"+tag).FontSize(11).FontWeight(600).TextColor(cp.accent).NoWrap()
+								ui.Text("#"+tag).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(cp.accent), style.NoWrap(true))
 							})
-							if btn.Clicked() {
+							btn.OnClick(func() {
 								p.skills.marketQuery = tag
-								p.searchMarketAsync(tag, svc)
-							}
+								mktSig.Set(tag)
+								p.searchMarketAsync(tag)
+								p.bumpUI()
+							})
 						}
 						if !p.skills.marketSearching && len(p.skills.marketResults) > 0 {
-							ui.Box(c).Grow(1)
-							ui.Text(c, fmt.Sprintf("共 %d 项技能", len(p.skills.marketResults))).FontSize(11.5).TextColor(pal.Muted)
+							ui.Box().Style(style.Grow(1))
+							ui.Textf("共 %d 项技能", len(p.skills.marketResults)).Style(style.FontSize(11.5), style.TextColor(pal.Muted))
 						}
 					})
 				})
 
 				// 3. Market Search Results Grid
 				if p.skills.marketSearching {
-					ui.Row(c).FillWidth().Center().Padding(32, 0).Gap(8).Children(func() {
-						theme.LiveSpinner(c, pal, 16)
-						ui.Text(c, "正在检索全网能力市场...").FontSize(13).TextColor(pal.Muted)
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(32, 0), style.Gap(8)).Children(func() {
+						theme.LiveSpinner(pal, 16)
+						ui.Text("正在检索全网能力市场...").Style(style.FontSize(13), style.TextColor(pal.Muted))
 					})
 				} else if len(p.skills.marketResults) == 0 {
-					ui.Box(c).FillWidth().Center().Padding(36, 0).Children(func() {
-						ui.Text(c, "输入关键词搜索全球社区技能包").FontSize(13).TextColor(pal.Subtle)
+					ui.Box().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(36, 0)).Children(func() {
+						ui.Text("输入关键词搜索全球社区技能包").Style(style.FontSize(13), style.TextColor(pal.Subtle))
 					})
 				} else {
-					capCardGrid(c, "cap-mkt-results-grid", 2, len(p.skills.marketResults), 10, func(idx int) {
+					capCardGrid("cap-mkt-results-grid", 2, len(p.skills.marketResults), 10, func(idx int) {
 						item := p.skills.marketResults[idx]
-						card := ui.Column(c).
+						card := ui.Column().
 							Key(fmt.Sprintf("cap-mkt-res-%d-%s", idx, item.Pkg)).
-							FillWidth().
-							Grow(1).
-							Padding(12, 14).
-							Gap(10).
-							Radius(10).
-							Background(cp.cardBg).
-							Border(1, cp.border)
-						card.Shadow(0, 1, 2, 0, st.cardShadow)
+							Style(
+								style.Width(style.Fill), style.Grow(1), style.Padding(12, 14), style.Gap(10),
+								style.Radius(10), style.Background(cp.cardBg), style.BorderWidth(1), style.BorderColor(cp.border),
+								style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: st.cardShadow}),
+							)
 						card.Children(func() {
-							ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Start).Children(func() {
-								ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-									ui.Text(c, firstNonEmpty(item.Name, item.Pkg)).FontSize(13).FontWeight(700).TextColor(pal.Ink).SingleLine().Ellipsis("…")
-									ui.Text(c, item.Repo).Font("monospace").FontSize(11).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+							ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Start)).Children(func() {
+								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+									ui.Text(firstNonEmpty(item.Name, item.Pkg)).Style(style.FontSize(13), style.FontWeight(700), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"))
+									ui.Text(item.Repo).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 								})
 								if item.Installs != "" {
-									braunPill(c, cp.elevated, pal.Muted, cp.border, nil, item.Installs)
+									braunPill(cp.elevated, pal.Muted, cp.border, nil, item.Installs)
 								}
 							})
-							ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 								if item.URL != "" {
-									if capMiniActionBtn(c, pal, st, fmt.Sprintf("cap-mkt-open-%d", idx), "external-link", "查看主页 ↗", "查看主页 "+item.Name, cp.cyan, false) {
-										svc.OpenURL(item.URL)
-									}
+									capMiniActionBtn(pal, st, fmt.Sprintf("cap-mkt-open-%d", idx), "external-link", "查看主页 ↗", "查看主页 "+item.Name, cp.cyan, false, func() {
+										openExternalURL(item.URL)
+									})
 								}
-								ui.Box(c).Grow(1)
-								if braunAccessButton(c, pal, fmt.Sprintf("cap-mkt-inst-%d", idx), btnSoft, "download", "跨端分发安装", "跨端分发安装 "+item.Name, false).Clicked() {
+								ui.Box().Style(style.Grow(1))
+								braunAccessButton(pal, fmt.Sprintf("cap-mkt-inst-%d", idx), btnSoft, "download", "跨端分发安装", "跨端分发安装 "+item.Name, false).OnClick(func() {
 									p.skills.customPackage = item.Pkg
 									p.skills.installTargets = map[string]bool{firstNonEmpty(p.skills.selectedTarget, "local"): true}
 									p.skills.installModalOpen = true
-								}
+									p.bumpUI()
+								})
 							})
 						})
 					})
@@ -3199,65 +3154,43 @@ func (p *Page) renderCapMarketplacesTab(
 
 // --- Live Background Job Strip & Footer Status Bar ---
 
-func (p *Page) renderCapLiveJobBar(c *ui.Context, pal theme.Palette, st settingsTokens, cp capColors, job api.CapabilityDispatchJob) {
+func (p *Page) renderCapLiveJobBar(pal theme.Palette, st settingsTokens, cp capColors, job api.CapabilityDispatchJob) {
 	pct := 0.0
 	if job.TotalSteps > 0 {
 		pct = float64(job.CompletedSteps) / float64(job.TotalSteps)
 	}
-	ui.Row(c).
+	ui.Row().
 		Key("cap-live-job-bar").
-		FillWidth().
-		Padding(8, 18).
-		Gap(12).
-		AlignItems(ui.Center).
-		Background(cp.orangeBg).
-		BorderWidth(1, 0, 0, 0).
-		BorderColor(cp.orangeBdr).
-		Shrink(0).
+		Style(style.Width(style.Fill), style.Padding(8, 18), style.Gap(12), style.Align(style.Center), style.Background(cp.orangeBg), style.BorderColor(cp.orangeBdr), style.NoShrink(true), style.BorderWidth(1, 0, 0, 0)).
 		Children(func() {
-			theme.StatusDot(c, cp.orange, 7)
+			theme.StatusDot(cp.orange, 7)
 			meta := fmt.Sprintf("正在后台分发 %d 项能力", len(job.Items))
 			if job.CurrentLabel != "" {
 				meta += " · 当前：" + job.CurrentLabel
 			}
-			ui.Text(c, meta).FontSize(12).FontWeight(650).TextColor(pal.Ink).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-			ui.Text(c, fmt.Sprintf("%d / %d", job.CompletedSteps, job.TotalSteps)).Font("monospace").FontSize(11.5).TextColor(pal.Muted).NoWrap()
-			ui.Progress(c, pct).Width(130).Height(6).Radius(99).TextColor(cp.orange).Background(cp.trough).Label("后台分发进度")
-			if braunButton(c, pal, "cap-live-job-view", btnSoft, "", "查看进度", false).Clicked() {
+			ui.Text(meta).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+			ui.Textf("%d / %d", job.CompletedSteps, job.TotalSteps).Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(pal.Muted), style.NoWrap(true))
+			ui.ProgressBar(pct).Style(style.Width(130), style.Height(6), style.Radius(99), style.TextColor(cp.orange), style.Background(cp.trough)).Label("后台分发进度")
+			braunButton(pal, "cap-live-job-view", btnSoft, "", "查看进度", false).OnClick(func() {
 				p.skills.jobsDrawerOpen = true
-			}
+				p.bumpUI()
+			})
 		})
 }
 
-func (p *Page) renderCapFooterBar(c *ui.Context, pal theme.Palette, st settingsTokens, cp capColors, agents []api.CapabilitySkillAgent) {
+func (p *Page) renderCapFooterBar(pal theme.Palette, st settingsTokens, cp capColors, agents []api.CapabilitySkillAgent) {
 	agentNames := make([]string, 0, len(agents))
 	for _, ag := range agents {
 		agentNames = append(agentNames, shortAgentLabel(ag.ID, ag.Label))
 	}
-	ui.Row(c).
+	ui.Row().
 		Key("capabilities-footer-bar").
-		FillWidth().
-		Padding(6, 18).
-		Gap(12).
-		AlignItems(ui.Center).
-		Background(cp.rail).
-		BorderWidth(1, 0, 0, 0).
-		BorderColor(cp.rim).
-		Shrink(0).
+		Style(style.Width(style.Fill), style.Padding(6, 18), style.Gap(12), style.Align(style.Center), style.Background(cp.rail), style.BorderColor(cp.rim), style.NoShrink(true), style.BorderWidth(1, 0, 0, 0)).
 		Children(func() {
-			ui.Text(c, p.activeTargetName()+" · 分发以目标文件回读核验为准").
-				FontSize(11).
-				TextColor(pal.Muted).
-				Grow(1).
-				MinWidth(0).
-				SingleLine().
-				Ellipsis("…")
-			ui.Text(c, strings.Join(agentNames, " · ")).
-				Font("monospace").
-				FontSize(11).
-				TextColor(pal.Subtle).
-				NoWrap().
-				Shrink(0)
+			ui.Text(p.activeTargetName()+" · 分发以目标文件回读核验为准").
+				Style(style.FontSize(11), style.TextColor(pal.Muted), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+			ui.Text(strings.Join(agentNames, " · ")).
+				Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Subtle), style.NoWrap(true), style.NoShrink(true))
 		})
 }
 
@@ -3296,6 +3229,7 @@ func (p *Page) openSkillDispatchModal(skills []api.CapabilitySkill, preselectMis
 		p.skills.dispatchMatrix[dispatchCellKey(p.skills.selectedTarget, p.skills.selectedAgent)] = true
 	}
 	p.skills.dispatchModalOpen = true
+	p.notifyAsync()
 }
 
 func (p *Page) openSingleDispatchModal(kind, itemID, sourceAgent, label string, raw map[string]any) {
@@ -3308,6 +3242,7 @@ func (p *Page) openSingleDispatchModal(kind, itemID, sourceAgent, label string, 
 	}}
 	p.skills.dispatchMatrix = make(map[string]bool)
 	p.skills.dispatchModalOpen = true
+	p.notifyAsync()
 }
 
 func (p *Page) openAddMCPModal() {
@@ -3327,6 +3262,7 @@ func (p *Page) openAddMCPModal() {
 	p.skills.mcpEnv = "{}"
 	p.skills.mcpEnabled = true
 	p.skills.mcpModalOpen = true
+	p.notifyAsync()
 }
 
 func (p *Page) openEditMCPModal(srv api.CapabilityMCPServer) {
@@ -3354,6 +3290,7 @@ func (p *Page) openEditMCPModal(srv api.CapabilityMCPServer) {
 	p.skills.mcpEnv = string(envJSON)
 	p.skills.mcpEnabled = srv.Enabled
 	p.skills.mcpModalOpen = true
+	p.notifyAsync()
 }
 
 func (p *Page) openAddMarketModal() {
@@ -3366,6 +3303,7 @@ func (p *Page) openAddMarketModal() {
 	p.skills.marketFormType = "git"
 	p.skills.marketFormSource = ""
 	p.skills.marketModalOpen = true
+	p.notifyAsync()
 }
 
 func (p *Page) openGatewayCreateModal() {
@@ -3378,6 +3316,7 @@ func (p *Page) openGatewayCreateModal() {
 	p.skills.gwFormAutoFailover = true
 	p.skills.gwFormAccounts = []gwAccountDraft{makeEmptyGatewayAccount(0)}
 	p.skills.gwEditorOpen = true
+	p.notifyAsync()
 }
 
 func (p *Page) openGatewayEditModal(srv api.MCPGatewayService, appendAccount bool) {
@@ -3400,6 +3339,7 @@ func (p *Page) openGatewayEditModal(srv api.MCPGatewayService, appendAccount boo
 	}
 	p.skills.gwFormAccounts = drafts
 	p.skills.gwEditorOpen = true
+	p.notifyAsync()
 }
 
 func (p *Page) gatewayImportCandidates() []api.CapabilityMCPServer {
@@ -3448,6 +3388,7 @@ func (p *Page) openGatewayImportModal(preselect *api.CapabilityMCPServer) {
 	}
 	p.skills.gwImportReplaceSource = true
 	p.skills.gwImportOpen = true
+	p.notifyAsync()
 }
 
 func (p *Page) openGatewayDispatchModal(srv api.MCPGatewayService) {
@@ -3460,13 +3401,15 @@ func (p *Page) openGatewayDispatchModal(srv api.MCPGatewayService) {
 			p.skills.gwDispatchMatrix[dispatchCellKey(t.ID, "antigravity")] = true
 		}
 	}
+	p.notifyAsync()
 }
 
-func (p *Page) openGatewaySnippetsModal(srv api.MCPGatewayService, svc ui.Services) {
+func (p *Page) openGatewaySnippetsModal(srv api.MCPGatewayService) {
 	p.skills.gwSnippetSvcID = srv.ID
 	p.skills.gwSnippetInfo = nil
 	p.skills.gwSnippetURLMode = "lan"
 	p.skills.gwSnippetTab = "antigravity"
+	p.notifyAsync()
 	if p.client == nil {
 		return
 	}
@@ -3483,13 +3426,13 @@ func (p *Page) openGatewaySnippetsModal(srv api.MCPGatewayService, svc ui.Servic
 			p.inbox.hasGatewayToken = true
 		}
 		p.mu.Unlock()
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
 // --- Async Mutations ---
 
-func (p *Page) startBackgroundDispatchAsync(svc ui.Services) {
+func (p *Page) startBackgroundDispatchAsync() {
 	if p.client == nil {
 		return
 	}
@@ -3530,6 +3473,7 @@ func (p *Page) startBackgroundDispatchAsync(svc ui.Services) {
 	sourceTarget := firstNonEmpty(p.skills.selectedTarget, "local")
 	p.skills.dispatchModalOpen = false
 	p.skills.checkedSkillKeys = make(map[string]bool)
+	p.bumpUI()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -3564,9 +3508,9 @@ func (p *Page) startBackgroundDispatchAsync(svc ui.Services) {
 				p.setTabStatus(state.SettingsTabSkills, "提交分发失败："+lastErr.Error(), "")
 			} else {
 				p.setTabStatus(state.SettingsTabSkills, "", fmt.Sprintf("分发完成：成功 %d/%d", okCount, totalSteps))
-				p.loadCapabilitySummaryAsync(sourceTarget, svc)
+				p.loadCapabilitySummaryAsync(sourceTarget)
 			}
-			svc.Invalidate()
+			p.notifyAsync()
 			return
 		}
 		jobs, listErr := p.client.ListCapabilityDispatchJobs(ctx)
@@ -3584,13 +3528,13 @@ func (p *Page) startBackgroundDispatchAsync(svc ui.Services) {
 		delete(p.inbox.tabErr, state.SettingsTabSkills)
 		p.mu.Unlock()
 		if job.Status != "running" {
-			p.loadCapabilitySummaryAsync(sourceTarget, svc)
+			p.loadCapabilitySummaryAsync(sourceTarget)
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) startSingleSkillDirectDispatch(sk api.CapabilitySkill, targetID, agentID string, svc ui.Services) {
+func (p *Page) startSingleSkillDirectDispatch(sk api.CapabilitySkill, targetID, agentID string) {
 	if p.client == nil {
 		return
 	}
@@ -3623,14 +3567,14 @@ func (p *Page) startSingleSkillDirectDispatch(sk api.CapabilitySkill, targetID, 
 			delete(p.inbox.tabErr, state.SettingsTabSkills)
 			p.mu.Unlock()
 			if job.Status != "running" {
-				p.loadCapabilitySummaryAsync(sourceTarget, svc)
+				p.loadCapabilitySummaryAsync(sourceTarget)
 			}
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) retryFailedDispatchJobAsync(job api.CapabilityDispatchJob, svc ui.Services) {
+func (p *Page) retryFailedDispatchJobAsync(job api.CapabilityDispatchJob) {
 	if p.client == nil {
 		return
 	}
@@ -3689,11 +3633,11 @@ func (p *Page) retryFailedDispatchJobAsync(job api.CapabilityDispatchJob, svc ui
 			p.inbox.tabNotice[state.SettingsTabSkills] = fmt.Sprintf("已重新提交 %d 项失败能力到后台重试", len(retryItems))
 			p.mu.Unlock()
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) clearFinishedJobsAsync(svc ui.Services) {
+func (p *Page) clearFinishedJobsAsync() {
 	if p.client == nil {
 		return
 	}
@@ -3709,11 +3653,11 @@ func (p *Page) clearFinishedJobsAsync(svc ui.Services) {
 			p.inbox.hasDispatchJobs = true
 			p.mu.Unlock()
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) installSkillPkgAsync(pkg string, targetIDs []string, svc ui.Services) {
+func (p *Page) installSkillPkgAsync(pkg string, targetIDs []string) {
 	pkg = strings.TrimSpace(pkg)
 	if pkg == "" {
 		p.setTabStatus(state.SettingsTabSkills, "安装源不能为空", "")
@@ -3728,6 +3672,7 @@ func (p *Page) installSkillPkgAsync(pkg string, targetIDs []string, svc ui.Servi
 	curTarget := firstNonEmpty(p.skills.selectedTarget, "local")
 	p.skills.installModalOpen = false
 	p.skills.customPackage = ""
+	p.bumpUI()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -3738,7 +3683,7 @@ func (p *Page) installSkillPkgAsync(pkg string, targetIDs []string, svc ui.Servi
 		})
 		if err != nil {
 			p.setTabStatus(state.SettingsTabSkills, "安装技能失败："+err.Error(), "")
-			svc.Invalidate()
+			p.notifyAsync()
 			return
 		}
 		okN := 0
@@ -3752,15 +3697,15 @@ func (p *Page) installSkillPkgAsync(pkg string, targetIDs []string, svc ui.Servi
 		}
 		if okN > 0 {
 			p.setTabStatus(state.SettingsTabSkills, "", fmt.Sprintf("已成功安装 %s 到 %d 个目标环境", pkg, okN))
-			p.loadCapabilitySummaryAsync(curTarget, svc)
+			p.loadCapabilitySummaryAsync(curTarget)
 		} else {
 			p.setTabStatus(state.SettingsTabSkills, "安装未成功："+strings.Join(errs, "; "), "")
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) uninstallSkillAsync(targetID, skillName string, svc ui.Services) {
+func (p *Page) uninstallSkillAsync(targetID, skillName string) {
 	if p.client == nil {
 		return
 	}
@@ -3772,13 +3717,13 @@ func (p *Page) uninstallSkillAsync(targetID, skillName string, svc ui.Services) 
 			p.setTabStatus(state.SettingsTabSkills, "卸载技能失败："+err.Error(), "")
 		} else {
 			p.setTabStatus(state.SettingsTabSkills, "", "已卸载技能："+skillName)
-			p.loadCapabilitySummaryAsync(tid, svc)
+			p.loadCapabilitySummaryAsync(tid)
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) saveMCPAsync(svc ui.Services) {
+func (p *Page) saveMCPAsync() {
 	if p.client == nil {
 		return
 	}
@@ -3820,6 +3765,7 @@ func (p *Page) saveMCPAsync(svc ui.Services) {
 	agent := firstNonEmpty(p.skills.mcpAgent, "codex")
 	curTarget := firstNonEmpty(p.skills.selectedTarget, "local")
 	p.skills.mcpModalOpen = false
+	p.bumpUI()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -3828,13 +3774,13 @@ func (p *Page) saveMCPAsync(svc ui.Services) {
 			p.setTabStatus(state.SettingsTabSkills, "保存 MCP 失败："+err.Error(), "")
 		} else {
 			p.setTabStatus(state.SettingsTabSkills, "", fmt.Sprintf("MCP 服务 [%s] 已写入 %s 配置", name, agent))
-			p.loadCapabilitySummaryAsync(curTarget, svc)
+			p.loadCapabilitySummaryAsync(curTarget)
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) toggleMCPAsync(srv api.CapabilityMCPServer, enabled bool, svc ui.Services) {
+func (p *Page) toggleMCPAsync(srv api.CapabilityMCPServer, enabled bool) {
 	if p.client == nil {
 		return
 	}
@@ -3852,13 +3798,13 @@ func (p *Page) toggleMCPAsync(srv api.CapabilityMCPServer, enabled bool, svc ui.
 				verb = "已启用"
 			}
 			p.setTabStatus(state.SettingsTabSkills, "", fmt.Sprintf("MCP [%s] %s", name, verb))
-			p.loadCapabilitySummaryAsync(tid, svc)
+			p.loadCapabilitySummaryAsync(tid)
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) deleteMCPAsync(srv api.CapabilityMCPServer, svc ui.Services) {
+func (p *Page) deleteMCPAsync(srv api.CapabilityMCPServer) {
 	if p.client == nil {
 		return
 	}
@@ -3872,18 +3818,19 @@ func (p *Page) deleteMCPAsync(srv api.CapabilityMCPServer, svc ui.Services) {
 			p.setTabStatus(state.SettingsTabSkills, "删除 MCP 失败："+err.Error(), "")
 		} else {
 			p.setTabStatus(state.SettingsTabSkills, "", fmt.Sprintf("MCP 服务 [%s] 已移除", name))
-			p.loadCapabilitySummaryAsync(tid, svc)
+			p.loadCapabilitySummaryAsync(tid)
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) pingMCPAsync(srv api.CapabilityMCPServer, svc ui.Services) {
+func (p *Page) pingMCPAsync(srv api.CapabilityMCPServer) {
 	if p.client == nil {
 		return
 	}
 	key := mcpServerKey(srv.Agent, srv.Name)
 	p.skills.mcpPingMap[key] = mcpPingState{Loading: true}
+	p.bumpUI()
 	tid := firstNonEmpty(p.skills.selectedTarget, "local")
 	payload := map[string]any{
 		"name":      srv.Name,
@@ -3905,11 +3852,11 @@ func (p *Page) pingMCPAsync(srv api.CapabilityMCPServer, svc ui.Services) {
 			p.inbox.mcpPingResults[key] = mcpPingState{Loading: false, HasRes: true, OK: res.OK, Text: txt}
 		}
 		p.mu.Unlock()
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) toggleAgentPluginAsync(plg api.CapabilityPlugin, enabled bool, svc ui.Services) {
+func (p *Page) toggleAgentPluginAsync(plg api.CapabilityPlugin, enabled bool) {
 	if p.client == nil {
 		return
 	}
@@ -3930,13 +3877,13 @@ func (p *Page) toggleAgentPluginAsync(plg api.CapabilityPlugin, enabled bool, sv
 			p.setTabStatus(state.SettingsTabSkills, "更新插件状态失败："+err.Error(), "")
 		} else {
 			p.setTabStatus(state.SettingsTabSkills, "", fmt.Sprintf("插件 [%s] 状态已写回 %s 配置", plg.Name, ag))
-			p.loadCapabilitySummaryAsync(tid, svc)
+			p.loadCapabilitySummaryAsync(tid)
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) uninstallAgentPluginAsync(plg api.CapabilityPlugin, svc ui.Services) {
+func (p *Page) uninstallAgentPluginAsync(plg api.CapabilityPlugin) {
 	if p.client == nil {
 		return
 	}
@@ -3955,13 +3902,13 @@ func (p *Page) uninstallAgentPluginAsync(plg api.CapabilityPlugin, svc ui.Servic
 			p.setTabStatus(state.SettingsTabSkills, "卸载插件失败："+err.Error(), "")
 		} else {
 			p.setTabStatus(state.SettingsTabSkills, "", fmt.Sprintf("插件 [%s] 已卸载", plg.Name))
-			p.loadCapabilitySummaryAsync(tid, svc)
+			p.loadCapabilitySummaryAsync(tid)
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) installOrImportAgyPluginAsync(svc ui.Services) {
+func (p *Page) installOrImportAgyPluginAsync() {
 	if p.client == nil {
 		return
 	}
@@ -3980,6 +3927,7 @@ func (p *Page) installOrImportAgyPluginAsync(svc ui.Services) {
 	tid := firstNonEmpty(p.skills.selectedTarget, "local")
 	p.skills.pluginInstallOpen = false
 	p.skills.pluginInstallSource = ""
+	p.bumpUI()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
@@ -3993,13 +3941,13 @@ func (p *Page) installOrImportAgyPluginAsync(svc ui.Services) {
 			p.setTabStatus(state.SettingsTabSkills, "插件操作失败："+err.Error(), "")
 		} else {
 			p.setTabStatus(state.SettingsTabSkills, "", firstNonEmpty(res.Output, "已完成 Antigravity 插件操作"))
-			p.loadCapabilitySummaryAsync(tid, svc)
+			p.loadCapabilitySummaryAsync(tid)
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) saveMarketplaceAsync(svc ui.Services) {
+func (p *Page) saveMarketplaceAsync() {
 	if p.client == nil {
 		return
 	}
@@ -4013,6 +3961,7 @@ func (p *Page) saveMarketplaceAsync(svc ui.Services) {
 	ag := firstNonEmpty(p.skills.marketFormAgent, "codex")
 	srcType := firstNonEmpty(p.skills.marketFormType, "git")
 	p.skills.marketModalOpen = false
+	p.bumpUI()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -4025,13 +3974,13 @@ func (p *Page) saveMarketplaceAsync(svc ui.Services) {
 			p.setTabStatus(state.SettingsTabSkills, "订阅市场源失败："+err.Error(), "")
 		} else {
 			p.setTabStatus(state.SettingsTabSkills, "", fmt.Sprintf("市场源 [%s] 已订阅并写入 %s", name, ag))
-			p.loadCapabilitySummaryAsync(tid, svc)
+			p.loadCapabilitySummaryAsync(tid)
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) pullMarketplaceAsync(m api.CapabilityMarketplace, svc ui.Services) {
+func (p *Page) pullMarketplaceAsync(m api.CapabilityMarketplace) {
 	if p.client == nil {
 		return
 	}
@@ -4050,13 +3999,13 @@ func (p *Page) pullMarketplaceAsync(m api.CapabilityMarketplace, svc ui.Services
 			p.setTabStatus(state.SettingsTabSkills, "同步市场源失败："+err.Error(), "")
 		} else {
 			p.setTabStatus(state.SettingsTabSkills, "", fmt.Sprintf("市场源 [%s] 索引已刷新", name))
-			p.loadCapabilitySummaryAsync(tid, svc)
+			p.loadCapabilitySummaryAsync(tid)
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) deleteMarketplaceAsync(m api.CapabilityMarketplace, svc ui.Services) {
+func (p *Page) deleteMarketplaceAsync(m api.CapabilityMarketplace) {
 	if p.client == nil {
 		return
 	}
@@ -4075,15 +4024,15 @@ func (p *Page) deleteMarketplaceAsync(m api.CapabilityMarketplace, svc ui.Servic
 			p.setTabStatus(state.SettingsTabSkills, "删除市场源失败："+err.Error(), "")
 		} else {
 			p.setTabStatus(state.SettingsTabSkills, "", fmt.Sprintf("市场源 [%s] 已移除", name))
-			p.loadCapabilitySummaryAsync(tid, svc)
+			p.loadCapabilitySummaryAsync(tid)
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
 // --- MCP Gateway Async Operations ---
 
-func (p *Page) saveGatewayBaseAsync(baseURL string, svc ui.Services) {
+func (p *Page) saveGatewayBaseAsync(baseURL string) {
 	if p.client == nil {
 		return
 	}
@@ -4094,13 +4043,13 @@ func (p *Page) saveGatewayBaseAsync(baseURL string, svc ui.Services) {
 			p.setTabStatus(state.SettingsTabSkills, "保存跨机基地址失败："+err.Error(), "")
 		} else {
 			p.setTabStatus(state.SettingsTabSkills, "", "已保存 MCP 网关跨机访问基地址")
-			p.loadGatewayStateAsync(svc)
+			p.loadGatewayStateAsync()
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) saveGatewayServiceAsync(svc ui.Services) {
+func (p *Page) saveGatewayServiceAsync() {
 	if p.client == nil {
 		return
 	}
@@ -4114,32 +4063,10 @@ func (p *Page) saveGatewayServiceAsync(svc ui.Services) {
 	desc := strings.TrimSpace(p.skills.gwFormDescription)
 	reqAuth := p.skills.gwFormRequireAuth
 	autoFO := p.skills.gwFormAutoFailover
-	accounts := make([]api.MCPGatewayAccountInput, 0, len(p.skills.gwFormAccounts))
-	for idx, a := range p.skills.gwFormAccounts {
-		en := a.Enabled
-		hdrs := make(map[string]string)
-		for _, kv := range a.Headers {
-			k := strings.TrimSpace(kv.Key)
-			v := strings.TrimSpace(kv.Value)
-			if k != "" && v != "" {
-				hdrs[k] = v
-			}
-		}
-		fallbackName := "主账号"
-		if idx > 0 {
-			fallbackName = fmt.Sprintf("备用账号 %d", idx)
-		}
-		accounts = append(accounts, api.MCPGatewayAccountInput{
-			ID:                  a.ID,
-			Name:                firstNonEmpty(a.Name, fallbackName),
-			Note:                strings.TrimSpace(a.Note),
-			Enabled:             &en,
-			UpstreamURLOverride: strings.TrimSpace(a.UpstreamURLOverride),
-			Headers:             hdrs,
-		})
-	}
+	accounts := buildGatewayAccountInputs(p.skills.gwFormAccounts)
 	editID := p.skills.gwEditingServiceID
 	p.skills.gwEditorOpen = false
+	p.bumpUI()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -4170,13 +4097,13 @@ func (p *Page) saveGatewayServiceAsync(svc ui.Services) {
 			p.setTabStatus(state.SettingsTabSkills, "保存 MCP 网关服务失败："+err.Error(), "")
 		} else {
 			p.setTabStatus(state.SettingsTabSkills, "", "已保存 MCP 网关服务 /mcp/"+slug)
-			p.loadGatewayStateAsync(svc)
+			p.loadGatewayStateAsync()
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) patchGatewayServiceAsync(id string, patch api.MCPGatewayUpdateRequest, svc ui.Services) {
+func (p *Page) patchGatewayServiceAsync(id string, patch api.MCPGatewayUpdateRequest) {
 	if p.client == nil {
 		return
 	}
@@ -4186,13 +4113,13 @@ func (p *Page) patchGatewayServiceAsync(id string, patch api.MCPGatewayUpdateReq
 		if _, err := p.client.UpdateMCPGatewayService(ctx, id, patch); err != nil {
 			p.setTabStatus(state.SettingsTabSkills, "更新网关服务失败："+err.Error(), "")
 		} else {
-			p.loadGatewayStateAsync(svc)
+			p.loadGatewayStateAsync()
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) deleteGatewayServiceAsync(id, displayName string, svc ui.Services) {
+func (p *Page) deleteGatewayServiceAsync(id, displayName string) {
 	if p.client == nil {
 		return
 	}
@@ -4203,13 +4130,13 @@ func (p *Page) deleteGatewayServiceAsync(id, displayName string, svc ui.Services
 			p.setTabStatus(state.SettingsTabSkills, "删除网关服务失败："+err.Error(), "")
 		} else {
 			p.setTabStatus(state.SettingsTabSkills, "", "已删除 MCP 网关服务 "+displayName)
-			p.loadGatewayStateAsync(svc)
+			p.loadGatewayStateAsync()
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) switchGatewayAccountAsync(serviceID, accountID, serviceName, accountName string, svc ui.Services) {
+func (p *Page) switchGatewayAccountAsync(serviceID, accountID, serviceName, accountName string) {
 	if p.client == nil {
 		return
 	}
@@ -4220,18 +4147,19 @@ func (p *Page) switchGatewayAccountAsync(serviceID, accountID, serviceName, acco
 			p.setTabStatus(state.SettingsTabSkills, "热切账号失败："+err.Error(), "")
 		} else {
 			p.setTabStatus(state.SettingsTabSkills, "", fmt.Sprintf("%s 已热切至「%s」", serviceName, accountName))
-			p.loadGatewayStateAsync(svc)
+			p.loadGatewayStateAsync()
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) probeGatewayAsync(serviceID, accountID string, svc ui.Services) {
+func (p *Page) probeGatewayAsync(serviceID, accountID string) {
 	if p.client == nil {
 		return
 	}
 	key := serviceID + ":" + firstNonEmpty(accountID, "active")
 	p.skills.gwProbeMap[key] = gatewayProbeState{Loading: true}
+	p.bumpUI()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
@@ -4247,11 +4175,11 @@ func (p *Page) probeGatewayAsync(serviceID, accountID string, svc ui.Services) {
 			p.inbox.gatewayProbes[key] = gatewayProbeState{Loading: false, HasRes: true, Result: res}
 		}
 		p.mu.Unlock()
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) rotateGatewayTokenAsync(serviceID string, svc ui.Services) {
+func (p *Page) rotateGatewayTokenAsync(serviceID string) {
 	if p.client == nil {
 		return
 	}
@@ -4273,13 +4201,13 @@ func (p *Page) rotateGatewayTokenAsync(serviceID string, svc ui.Services) {
 			}
 			p.inbox.tabNotice[state.SettingsTabSkills] = "网关 Token 已轮换，请重新下发到 Agent"
 			p.mu.Unlock()
-			p.loadGatewayStateAsync(svc)
+			p.loadGatewayStateAsync()
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) dispatchGatewayServiceAsync(svc ui.Services) {
+func (p *Page) dispatchGatewayServiceAsync() {
 	if p.client == nil || p.skills.gwDispatchSvcID == "" {
 		return
 	}
@@ -4317,12 +4245,12 @@ func (p *Page) dispatchGatewayServiceAsync(svc ui.Services) {
 			p.inbox.tabNotice[state.SettingsTabSkills] = fmt.Sprintf("网关下发完成：成功 %d/%d", res.SuccessCount, res.TotalTargets)
 		}
 		p.mu.Unlock()
-		p.loadCapabilitySummaryAsync(curTarget, svc)
-		svc.Invalidate()
+		p.loadCapabilitySummaryAsync(curTarget)
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) importGatewayServiceAsync(svc ui.Services) {
+func (p *Page) importGatewayServiceAsync() {
 	if p.client == nil {
 		return
 	}
@@ -4353,6 +4281,7 @@ func (p *Page) importGatewayServiceAsync(svc ui.Services) {
 	}
 	curTarget := firstNonEmpty(p.skills.selectedTarget, "local")
 	p.skills.gwImportOpen = false
+	p.bumpUI()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -4366,16 +4295,16 @@ func (p *Page) importGatewayServiceAsync(svc ui.Services) {
 				msg = fmt.Sprintf("已导入「%s」并自动将源 Agent 切换至星序 MCP 网关", req.ServerName)
 			}
 			p.setTabStatus(state.SettingsTabSkills, "", msg)
-			p.loadGatewayStateAsync(svc)
+			p.loadGatewayStateAsync()
 			if res.ReplacedSource {
-				p.loadCapabilitySummaryAsync(curTarget, svc)
+				p.loadCapabilitySummaryAsync(curTarget)
 			}
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) clearGatewayLogsAsync(svc ui.Services) {
+func (p *Page) clearGatewayLogsAsync() {
 	if p.client == nil {
 		return
 	}
@@ -4387,184 +4316,163 @@ func (p *Page) clearGatewayLogsAsync(svc ui.Services) {
 			p.setTabStatus(state.SettingsTabSkills, "清空调用日志失败："+err.Error(), "")
 		} else {
 			p.setTabStatus(state.SettingsTabSkills, "", "已清空网关调用日志")
-			p.loadGatewayStateAsync(svc)
+			p.loadGatewayStateAsync()
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
 // --- Floating Overlays (Modals & Drawers) ---
 
 func (p *Page) renderCapOverlays(
-	c *ui.Context,
 	pal theme.Palette,
 	st settingsTokens,
 	cp capColors,
-	svc ui.Services,
 	agents []api.CapabilitySkillAgent,
 ) {
 	if p.skills.dispatchModalOpen {
-		p.renderCapDispatchModal(c, pal, st, cp, svc, agents)
+		p.renderCapDispatchModal(pal, st, cp, agents)
 	}
 	if p.skills.jobsDrawerOpen {
-		p.renderCapJobsDrawer(c, pal, st, cp, svc)
+		p.renderCapJobsDrawer(pal, st, cp)
 	}
 	if p.skills.installModalOpen {
-		p.renderCapInstallSkillModal(c, pal, st, cp, svc)
+		p.renderCapInstallSkillModal(pal, st, cp)
 	}
 	if p.skills.mcpModalOpen {
-		p.renderCapMCPModal(c, pal, st, cp, svc)
+		p.renderCapMCPModal(pal, st, cp)
 	}
 	if p.skills.pluginInstallOpen {
-		p.renderCapPluginInstallModal(c, pal, st, cp, svc)
+		p.renderCapPluginInstallModal(pal, st, cp)
 	}
 	if p.skills.marketModalOpen {
-		p.renderCapMarketModal(c, pal, st, cp, svc)
+		p.renderCapMarketModal(pal, st, cp)
 	}
 	if p.skills.gwEditorOpen {
-		p.renderGatewayEditorModal(c, pal, st, cp, svc)
+		p.renderGatewayEditorModal(pal, st, cp)
 	}
 	if p.skills.gwImportOpen {
-		p.renderGatewayImportModal(c, pal, st, cp, svc)
+		p.renderGatewayImportModal(pal, st, cp)
 	}
 	if p.skills.gwDispatchSvcID != "" {
-		p.renderGatewayDispatchModal(c, pal, st, cp, svc)
+		p.renderGatewayDispatchModal(pal, st, cp)
 	}
 	if p.skills.gwSnippetSvcID != "" {
-		p.renderGatewaySnippetsModal(c, pal, st, cp, svc)
+		p.renderGatewaySnippetsModal(pal, st, cp)
 	}
 	if p.skills.gwLogsOpen {
-		p.renderGatewayLogsDrawer(c, pal, st, cp, svc)
+		p.renderGatewayLogsDrawer(pal, st, cp)
 	}
 }
 
-func renderCapModalFrame(c *ui.Context, pal theme.Palette, st settingsTokens, key, title string, maxW float32, onClose func(), body func(), footer func()) {
-	winW, winH := c.Size()
-	w := maxW
-	if winW > 0 && winW-48 < w {
-		w = winW - 48
+func renderCapModalFrame(pal theme.Palette, st settingsTokens, key, title string, maxW float32, onClose func(), body func(), footer func()) {
+	c := ui.Current()
+	closeFn := func() {
+		if onClose != nil {
+			onClose()
+		}
 	}
-	maxH := float32(720)
-	if winH > 0 && winH-64 < maxH {
-		maxH = winH - 64
-	}
-	ui.Overlay(c, func() {
-		backdrop := ui.Column(c.Key(key + "-backdrop")).
-			Fill().
-			Center().
-			Padding(20).
-			Background(pal.OverlayBackdrop)
+	ui.Overlay(func() {
+		backdrop := ui.Column().Key(key+"-backdrop").
+			Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(20), style.Background(pal.OverlayBackdrop))
 		backdrop.Children(func() {
-			panel := ui.Column(c.Key(key + "-panel")).
-				Width(w).
-				MaxHeight(maxH).
-				Radius(12).
-				Background(st.paperBg).
-				Border(1, pal.BorderStrong).
-				Shadow(0, 16, 40, -6, ui.RGBA(0, 0, 0, 0.35)).
-				Clip()
+			panel := ui.Column().Key(key+"-panel").
+				Style(
+					style.Dynamic(func() style.Attr {
+						w := maxW
+						if c != nil {
+							if winW := c.Size().Get().Width; winW > 0 && winW-48 < w {
+								w = winW - 48
+							}
+						}
+						return style.Width(w)
+					}),
+					style.Dynamic(func() style.Attr {
+						maxH := float32(720)
+						if c != nil {
+							if winH := c.Size().Get().Height; winH > 0 && winH-64 < maxH {
+								maxH = winH - 64
+							}
+						}
+						return style.MaxHeight(maxH)
+					}),
+					style.Radius(12), style.Background(st.paperBg), style.BorderWidth(1), style.BorderColor(pal.BorderStrong), style.Shadow(style.BoxShadow{X: 0, Y: 16, Blur: 40, Spread: -6, Color: style.RGBA(0, 0, 0, 0.35)}), style.Overflow(style.Clip),
+				).
+				OverlayShortcut(0, ui.KeyEscape, closeFn).
+				OnPressOutside(closeFn)
 			panel.Children(func() {
 				// Modal Header
-				ui.Row(c).
-					FillWidth().
-					Padding(13, 18).
-					Gap(10).
-					AlignItems(ui.Center).
-					Background(st.railBg).
-					BorderWidth(0, 0, 1, 0).
-					BorderColor(st.rim).
-					Shrink(0).
+				ui.Row().
+					Style(style.Width(style.Fill), style.Padding(13, 18), style.Gap(10), style.Align(style.Center), style.Background(st.railBg), style.BorderColor(st.rim), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 					Children(func() {
-						ui.Text(c, title).FontSize(14).FontWeight(700).TextColor(pal.Ink).Grow(1).MinWidth(0)
-						if capMiniActionBtn(c, pal, st, key+"-x", "x", "", "关闭 "+title, pal.Muted, false) {
-							onClose()
-						}
+						ui.Text(title).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(0))
+						capMiniActionBtn(pal, st, key+"-x", "x", "", "关闭 "+title, pal.Muted, false, closeFn)
 					})
 				// Scrollable Body
-				ui.Scroll(c.Key(key + "-scroll")).
-					Grow(1).
-					FillWidth().
-					MinHeight(0).
+				ui.ScrollView().Key(key+"-scroll").
+					Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
 					Children(func() {
-						ui.Column(c).FillWidth().Padding(16, 18).Gap(12).Children(body)
+						ui.Column().Style(style.Width(style.Fill), style.Padding(16, 18), style.Gap(12)).Children(body)
 					})
 				// Footer
 				if footer != nil {
-					ui.Row(c).
-						FillWidth().
-						Padding(11, 18).
-						Gap(8).
-						AlignItems(ui.Center).
-						Background(st.railBg).
-						BorderWidth(1, 0, 0, 0).
-						BorderColor(st.rim).
-						Shrink(0).
+					ui.Row().
+						Style(style.Width(style.Fill), style.Padding(11, 18), style.Gap(8), style.Align(style.Center), style.Background(st.railBg), style.BorderColor(st.rim), style.NoShrink(true), style.BorderWidth(1, 0, 0, 0)).
 						Children(footer)
 				}
 			})
-			if panel.OverlayShortcut(0, ui.KeyEscape) || panel.PressedOutside() {
-				onClose()
-			}
 		})
 	})
 }
 
-func renderCapDrawerFrame(c *ui.Context, pal theme.Palette, st settingsTokens, key, title string, width float32, headerRight func(), onClose func(), body func()) {
-	winW, _ := c.Size()
-	w := width
-	if winW > 0 && winW-32 < w {
-		w = winW - 32
+func renderCapDrawerFrame(pal theme.Palette, st settingsTokens, key, title string, width float32, headerRight func(), onClose func(), body func()) {
+	c := ui.Current()
+	closeFn := func() {
+		if onClose != nil {
+			onClose()
+		}
 	}
-	ui.Overlay(c, func() {
-		backdrop := ui.Row(c.Key(key + "-backdrop")).
-			Fill().
-			Justify(ui.End).
-			Background(pal.OverlayBackdrop)
+	ui.Overlay(func() {
+		backdrop := ui.Row().Key(key+"-backdrop").
+			Style(style.Width(style.Fill), style.Height(style.Fill), style.Justify(style.End), style.Background(pal.OverlayBackdrop))
 		backdrop.Children(func() {
-			panel := ui.Column(c.Key(key + "-panel")).
-				Width(w).
-				FillHeight().
-				Background(st.paperBg).
-				BorderWidth(0, 0, 0, 1).
-				BorderColor(pal.BorderStrong).
-				Shadow(-12, 0, 36, -4, ui.RGBA(0, 0, 0, 0.30)).
-				Clip()
+			panel := ui.Column().Key(key+"-panel").
+				Style(
+					style.Dynamic(func() style.Attr {
+						w := width
+						if c != nil {
+							if winW := c.Size().Get().Width; winW > 0 && winW-32 < w {
+								w = winW - 32
+							}
+						}
+						return style.Width(w)
+					}),
+					style.Height(style.Fill), style.Background(st.paperBg), style.BorderColor(pal.BorderStrong), style.Shadow(style.BoxShadow{X: -12, Y: 0, Blur: 36, Spread: -4, Color: style.RGBA(0, 0, 0, 0.30)}), style.Overflow(style.Clip), style.BorderWidth(0, 0, 0, 1),
+				).
+				OverlayShortcut(0, ui.KeyEscape, closeFn).
+				OnPressOutside(closeFn)
 			panel.Children(func() {
-				ui.Row(c).
-					FillWidth().
-					Padding(14, 18).
-					Gap(8).
-					AlignItems(ui.Center).
-					Background(st.railBg).
-					BorderWidth(0, 0, 1, 0).
-					BorderColor(st.rim).
-					Shrink(0).
+				ui.Row().
+					Style(style.Width(style.Fill), style.Padding(14, 18), style.Gap(8), style.Align(style.Center), style.Background(st.railBg), style.BorderColor(st.rim), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 					Children(func() {
-						ui.Text(c, title).FontSize(14.5).FontWeight(700).TextColor(pal.Ink).Grow(1).MinWidth(0)
+						ui.Text(title).Style(style.FontSize(14.5), style.FontWeight(700), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(0))
 						if headerRight != nil {
 							headerRight()
 						}
-						if capMiniActionBtn(c, pal, st, key+"-x", "x", "", "关闭 "+title, pal.Muted, false) {
-							onClose()
-						}
+						capMiniActionBtn(pal, st, key+"-x", "x", "", "关闭 "+title, pal.Muted, false, closeFn)
 					})
-				ui.Scroll(c.Key(key + "-scroll")).
-					Grow(1).
-					FillWidth().
-					MinHeight(0).
+				ui.ScrollView().Key(key+"-scroll").
+					Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
 					Children(func() {
-						ui.Column(c).FillWidth().Padding(16, 18, 24, 18).Gap(12).Children(body)
+						ui.Column().Style(style.Width(style.Fill), style.Padding(16, 18, 24, 18), style.Gap(12)).Children(body)
 					})
 			})
-			if panel.OverlayShortcut(0, ui.KeyEscape) || panel.PressedOutside() {
-				onClose()
-			}
 		})
 	})
 }
 
 // Overlay 1: Batch / Single Dispatch Matrix Modal
-func (p *Page) renderCapDispatchModal(c *ui.Context, pal theme.Palette, st settingsTokens, cp capColors, svc ui.Services, agents []api.CapabilitySkillAgent) {
+func (p *Page) renderCapDispatchModal(pal theme.Palette, st settingsTokens, cp capColors, agents []api.CapabilitySkillAgent) {
 	title := "跨节点分发矩阵 (Background Dispatch)"
 	if len(p.skills.dispatchItems) > 1 {
 		title = fmt.Sprintf("批量分发矩阵（%d 项能力）", len(p.skills.dispatchItems))
@@ -4584,33 +4492,32 @@ func (p *Page) renderCapDispatchModal(c *ui.Context, pal theme.Palette, st setti
 		}
 	}
 
-	renderCapModalFrame(c, pal, st, "cap-dispatch-modal", title, 660, func() {
+	renderCapModalFrame(pal, st, "cap-dispatch-modal", title, 660, func() {
 		p.skills.dispatchModalOpen = false
+		p.bumpUI()
 	}, func() {
 		// Pending items chips
-		ui.Column(c).FillWidth().Padding(10, 12).Gap(8).Radius(9).Background(cp.cardBg).Border(1, cp.border).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				ui.Text(c, fmt.Sprintf("待分发清单（%d 项 %s）", len(p.skills.dispatchItems), strings.ToUpper(p.skills.dispatchType))).
-					FontSize(11.5).FontWeight(650).TextColor(pal.Muted).Grow(1)
-				braunPill(c, cp.accentBg, cp.accent, ui.Color{}, nil, "源节点: "+p.activeTargetName())
+		ui.Column().Style(style.Width(style.Fill), style.Padding(10, 12), style.Gap(8), style.Radius(9), style.Background(cp.cardBg), style.BorderWidth(1), style.BorderColor(cp.border)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+				ui.Textf("待分发清单（%d 项 %s）", len(p.skills.dispatchItems), strings.ToUpper(p.skills.dispatchType)).
+					Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(pal.Muted), style.Grow(1))
+				braunPill(cp.accentBg, cp.accent, style.Color{}, nil, "源节点: "+p.activeTargetName())
 			})
-			ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(6)).Children(func() {
 				for idx, draft := range p.skills.dispatchItems {
 					idx, draft := idx, draft
-					ui.Row(c).
+					ui.Row().
 						Key(fmt.Sprintf("cap-disp-chip-%d-%s", idx, draft.ItemID)).
-						Padding(3, 8).
-						Gap(5).
-						Radius(6).
-						AlignItems(ui.Center).
-						Background(cp.orangeBg).
-						Border(1, cp.orangeBdr).
+						Style(style.Padding(3, 8), style.Gap(5), style.Radius(6), style.Align(style.Center), style.Background(cp.orangeBg), style.BorderWidth(1), style.BorderColor(cp.orangeBdr)).
 						Children(func() {
-							ui.Text(c, draft.Label).FontSize(12).FontWeight(600).TextColor(pal.Ink)
+							ui.Text(draft.Label).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(pal.Ink))
 							if len(p.skills.dispatchItems) > 1 {
-								if capMiniActionBtn(c, pal, st, fmt.Sprintf("cap-disp-rm-%d", idx), "x", "", "移除 "+draft.Label, pal.Muted, false) {
-									p.skills.dispatchItems = append(p.skills.dispatchItems[:idx], p.skills.dispatchItems[idx+1:]...)
-								}
+								capMiniActionBtn(pal, st, fmt.Sprintf("cap-disp-rm-%d", idx), "x", "", "移除 "+draft.Label, pal.Muted, false, func() {
+									if idx < len(p.skills.dispatchItems) && len(p.skills.dispatchItems) > 1 {
+										p.skills.dispatchItems = append(p.skills.dispatchItems[:idx], p.skills.dispatchItems[idx+1:]...)
+										p.bumpUI()
+									}
+								})
 							}
 						})
 				}
@@ -4618,19 +4525,20 @@ func (p *Page) renderCapDispatchModal(c *ui.Context, pal theme.Palette, st setti
 		})
 
 		// Matrix controls
-		ui.Row(c).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "勾选目标「托管节点 × Agent 运行时」:").FontSize(12).FontWeight(700).TextColor(pal.Muted).Grow(1)
+		ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
+			ui.Text("勾选目标「托管节点 × Agent 运行时」:").Style(style.FontSize(12), style.FontWeight(700), style.TextColor(pal.Muted), style.Grow(1))
 			if singleInstSet != nil {
-				if capMiniActionBtn(c, pal, st, "cap-disp-only-missing", "", "仅选当前节点未安装", "仅选当前节点未安装", cp.green, false) {
+				capMiniActionBtn(pal, st, "cap-disp-only-missing", "", "仅选当前节点未安装", "仅选当前节点未安装", cp.green, false, func() {
 					p.skills.dispatchMatrix = make(map[string]bool)
 					for _, ag := range agents {
 						if !singleInstSet[strings.ToLower(ag.ID)] {
 							p.skills.dispatchMatrix[dispatchCellKey(p.skills.selectedTarget, ag.ID)] = true
 						}
 					}
-				}
+					p.bumpUI()
+				})
 			}
-			if capMiniActionBtn(c, pal, st, "cap-disp-sel-all", "", "全选全部", "全选全部目标", cp.accent, false) {
+			capMiniActionBtn(pal, st, "cap-disp-sel-all", "", "全选全部", "全选全部目标", cp.accent, false, func() {
 				p.skills.dispatchMatrix = make(map[string]bool)
 				for _, tgt := range p.skills.targets {
 					for _, ag := range agents {
@@ -4640,14 +4548,16 @@ func (p *Page) renderCapDispatchModal(c *ui.Context, pal theme.Palette, st setti
 						p.skills.dispatchMatrix[dispatchCellKey(tgt.ID, ag.ID)] = true
 					}
 				}
-			}
-			if capMiniActionBtn(c, pal, st, "cap-disp-clr-all", "", "清空", "清空分发目标", pal.Muted, false) {
+				p.bumpUI()
+			})
+			capMiniActionBtn(pal, st, "cap-disp-clr-all", "", "清空", "清空分发目标", pal.Muted, false, func() {
 				p.skills.dispatchMatrix = make(map[string]bool)
-			}
+				p.bumpUI()
+			})
 		})
 
 		// 2-Column target cards matrix
-		capCardGrid(c, "cap-disp-targets", 2, len(p.skills.targets), 10, func(tIdx int) {
+		capCardGrid("cap-disp-targets", 2, len(p.skills.targets), 10, func(tIdx int) {
 			tgt := p.skills.targets[tIdx]
 			eligibleCount := 0
 			selectedOnNode := 0
@@ -4662,25 +4572,19 @@ func (p *Page) renderCapDispatchModal(c *ui.Context, pal theme.Palette, st setti
 			}
 			allOnNode := eligibleCount > 0 && selectedOnNode == eligibleCount
 
-			ui.Column(c).
+			ui.Column().
 				Key("cap-disp-tgt-card-"+tgt.ID).
-				FillWidth().
-				Grow(1).
-				Padding(10, 12).
-				Gap(7).
-				Radius(9).
-				Background(cp.elevated).
-				Border(1, cp.border).
+				Style(style.Width(style.Fill), style.Grow(1), style.Padding(10, 12), style.Gap(7), style.Radius(9), style.Background(cp.elevated), style.BorderWidth(1), style.BorderColor(cp.border)).
 				Children(func() {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-						ui.Text(c, fmt.Sprintf("%s (%s)", firstNonEmpty(tgt.Name, tgt.ID), firstNonEmpty(tgt.Kind, "local"))).
-							FontSize(12).FontWeight(700).TextColor(pal.Ink).Grow(1).MinWidth(0)
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+						ui.Textf("%s (%s)", firstNonEmpty(tgt.Name, tgt.ID), firstNonEmpty(tgt.Kind, "local")).
+							Style(style.FontSize(12), style.FontWeight(700), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(0))
 						toggleLbl := "全选本节点"
 						if allOnNode {
 							toggleLbl = "取消全选"
 						}
 						if eligibleCount > 0 {
-							if capMiniActionBtn(c, pal, st, "cap-disp-node-all-"+tgt.ID, "", toggleLbl, toggleLbl+" "+tgt.Name, cp.accent, false) {
+							capMiniActionBtn(pal, st, "cap-disp-node-all-"+tgt.ID, "", toggleLbl, toggleLbl+" "+tgt.Name, cp.accent, false, func() {
 								for _, ag := range agents {
 									if p.isPluginDispatchIncompatible(ag.ID) {
 										continue
@@ -4692,7 +4596,8 @@ func (p *Page) renderCapDispatchModal(c *ui.Context, pal theme.Palette, st setti
 										p.skills.dispatchMatrix[k] = true
 									}
 								}
-							}
+								p.bumpUI()
+							})
 						}
 					})
 					for _, ag := range agents {
@@ -4706,19 +4611,20 @@ func (p *Page) renderCapDispatchModal(c *ui.Context, pal theme.Palette, st setti
 						} else if tgt.ID == p.skills.selectedTarget && singleInstSet != nil && singleInstSet[strings.ToLower(ag.ID)] {
 							lbl += "（已安装，将覆盖更新）"
 						}
-						ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Children(func() {
-							if capCheckbox(c, pal, cp, "cap-disp-cell-"+tgt.ID+"-"+ag.ID, fmt.Sprintf("分发目标 %s %s", tgt.Name, shortAgentLabel(ag.ID, ag.Label)), checked, incompat) {
-								if checked {
+						ui.Row().Style(style.Width(style.Fill), style.Gap(7), style.Align(style.Center)).Children(func() {
+							capCheckbox(pal, cp, "cap-disp-cell-"+tgt.ID+"-"+ag.ID, fmt.Sprintf("分发目标 %s %s", tgt.Name, shortAgentLabel(ag.ID, ag.Label)), checked, incompat, func() {
+								if p.skills.dispatchMatrix[k] {
 									delete(p.skills.dispatchMatrix, k)
 								} else {
 									p.skills.dispatchMatrix[k] = true
 								}
-							}
+								p.bumpUI()
+							})
 							col := pal.Ink
 							if incompat {
 								col = pal.Subtle
 							}
-							ui.Text(c, lbl).FontSize(12).TextColor(col).Grow(1).MinWidth(0)
+							ui.Text(lbl).Style(style.FontSize(12), style.TextColor(col), style.Grow(1), style.MinWidth(0))
 						})
 					}
 				})
@@ -4728,13 +4634,14 @@ func (p *Page) renderCapDispatchModal(c *ui.Context, pal theme.Palette, st setti
 		if totalSteps > 0 {
 			hint = fmt.Sprintf("共 %d 项 × %d 个目标 = %d 步（提交后转入后台执行）", len(p.skills.dispatchItems), selectedCells, totalSteps)
 		}
-		ui.Text(c, hint).FontSize(11.5).TextColor(pal.Muted).Grow(1).MinWidth(0)
-		if braunButton(c, pal, "cap-disp-cancel", btnSecondary, "", "取消", false).Clicked() {
+		ui.Text(hint).Style(style.FontSize(11.5), style.TextColor(pal.Muted), style.Grow(1), style.MinWidth(0))
+		braunButton(pal, "cap-disp-cancel", btnSecondary, "", "取消", false).OnClick(func() {
 			p.skills.dispatchModalOpen = false
-		}
-		if braunButton(c, pal, "cap-disp-submit", btnAccent, "send", "分发到目标环境", len(p.skills.dispatchItems) == 0 || selectedCells == 0 || p.client == nil).Clicked() {
-			p.startBackgroundDispatchAsync(svc)
-		}
+			p.bumpUI()
+		})
+		braunButton(pal, "cap-disp-submit", btnAccent, "send", "分发到目标环境", len(p.skills.dispatchItems) == 0 || selectedCells == 0 || p.client == nil).OnClick(func() {
+			p.startBackgroundDispatchAsync()
+		})
 	})
 }
 
@@ -4747,7 +4654,7 @@ func (p *Page) isPluginDispatchIncompatible(agentID string) bool {
 }
 
 // Overlay 2: Background Dispatch Jobs Drawer
-func (p *Page) renderCapJobsDrawer(c *ui.Context, pal theme.Palette, st settingsTokens, cp capColors, svc ui.Services) {
+func (p *Page) renderCapJobsDrawer(pal theme.Palette, st settingsTokens, cp capColors) {
 	hasFinished := false
 	for _, j := range p.skills.dispatchJobs {
 		if j.Status != "running" {
@@ -4755,22 +4662,23 @@ func (p *Page) renderCapJobsDrawer(c *ui.Context, pal theme.Palette, st settings
 			break
 		}
 	}
-	renderCapDrawerFrame(c, pal, st, "cap-jobs-drawer", "后台分发任务队列", 520, func() {
-		if capMiniActionBtn(c, pal, st, "cap-jobs-refresh", "refresh", "刷新", "刷新任务列表", pal.Muted, p.client == nil) {
-			p.loadDispatchJobsAsync(svc)
-		}
+	renderCapDrawerFrame(pal, st, "cap-jobs-drawer", "后台分发任务队列", 520, func() {
+		capMiniActionBtn(pal, st, "cap-jobs-refresh", "refresh", "刷新", "刷新任务列表", pal.Muted, p.client == nil, func() {
+			p.loadDispatchJobsAsync()
+		})
 		if hasFinished {
-			if capMiniActionBtn(c, pal, st, "cap-jobs-clear", "trash", "清理已完成", "清理已完成任务", pal.Muted, p.client == nil) {
-				p.clearFinishedJobsAsync(svc)
-			}
+			capMiniActionBtn(pal, st, "cap-jobs-clear", "trash", "清理已完成", "清理已完成任务", pal.Muted, p.client == nil, func() {
+				p.clearFinishedJobsAsync()
+			})
 		}
 	}, func() {
 		p.skills.jobsDrawerOpen = false
+		p.bumpUI()
 	}, func() {
-		ui.Text(c, "分发任务在服务端后台执行，切换或关闭设置窗口不会中断。").FontSize(12).TextColor(pal.Muted)
+		ui.Text("分发任务在服务端后台执行，切换或关闭设置窗口不会中断。").Style(style.FontSize(12), style.TextColor(pal.Muted))
 		if len(p.skills.dispatchJobs) == 0 {
-			ui.Box(c).FillWidth().Center().Padding(40, 0).Children(func() {
-				ui.Text(c, "暂无后台分发任务记录").FontSize(13).TextColor(pal.Subtle)
+			ui.Box().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(40, 0)).Children(func() {
+				ui.Text("暂无后台分发任务记录").Style(style.FontSize(13), style.TextColor(pal.Subtle))
 			})
 			return
 		}
@@ -4789,71 +4697,60 @@ func (p *Page) renderCapJobsDrawer(c *ui.Context, pal theme.Palette, st settings
 			case "partial":
 				sLbl, sBg, sFg, sBdr = "部分成功", cp.amberBg, cp.amber, cp.amberBdr
 			}
-			ui.Column(c).
+			ui.Column().
 				Key(fmt.Sprintf("cap-job-card-%d-%s", idx, job.ID)).
-				FillWidth().
-				Padding(12, 14).
-				Gap(8).
-				Radius(10).
-				Background(cp.cardBg).
-				Border(1, cp.border).
+				Style(style.Width(style.Fill), style.Padding(12, 14), style.Gap(8), style.Radius(10), style.Background(cp.cardBg), style.BorderWidth(1), style.BorderColor(cp.border)).
 				Children(func() {
-					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Start).Children(func() {
-						ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-							ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-								braunPill(c, sBg, sFg, sBdr, nil, sLbl)
-								ui.Text(c, fmt.Sprintf("%d 项 %s → %d 个目标", len(job.Items), strings.ToUpper(firstNonEmpty(job.CapabilityType, "skill")), len(job.TargetMatrix))).
-									FontSize(12).FontWeight(700).TextColor(pal.Ink)
+					ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Start)).Children(func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+							ui.Row().Style(style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
+								braunPill(sBg, sFg, sBdr, nil, sLbl)
+								ui.Textf("%d 项 %s → %d 个目标", len(job.Items), strings.ToUpper(firstNonEmpty(job.CapabilityType, "skill")), len(job.TargetMatrix)).
+									Style(style.FontSize(12), style.FontWeight(700), style.TextColor(pal.Ink))
 							})
 							meta := fmt.Sprintf("源节点: %s · 进度 %d/%d", firstNonEmpty(job.SourceTargetName, job.SourceTargetID), job.CompletedSteps, job.TotalSteps)
 							if job.Status != "running" {
 								meta += fmt.Sprintf("（成功 %d，失败 %d）", job.SuccessCount, job.FailedCount)
 							}
-							ui.Text(c, meta).FontSize(11.5).TextColor(pal.Muted)
+							ui.Text(meta).Style(style.FontSize(11.5), style.TextColor(pal.Muted))
 						})
 						if job.Status != "running" && job.FailedCount > 0 {
-							if braunAccessButton(c, pal, "cap-job-retry-"+job.ID, btnSoft, "refresh", fmt.Sprintf("重试失败项 (%d)", job.FailedCount), "重试失败项 "+job.ID, p.client == nil).Clicked() {
-								p.retryFailedDispatchJobAsync(job, svc)
-							}
+							braunAccessButton(pal, "cap-job-retry-"+job.ID, btnSoft, "refresh", fmt.Sprintf("重试失败项 (%d)", job.FailedCount), "重试失败项 "+job.ID, p.client == nil).OnClick(func() {
+								p.retryFailedDispatchJobAsync(job)
+							})
 						}
 					})
 
-					ui.Progress(c, pct).FillWidth().Height(5).Radius(99).TextColor(sFg).Background(cp.trough).Label("任务进度")
+					ui.ProgressBar(pct).Style(style.Width(style.Fill), style.Height(5), style.Radius(99), style.TextColor(sFg), style.Background(cp.trough)).Label("任务进度")
 
 					if len(job.Items) > 0 {
-						ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
+						ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(4)).Children(func() {
 							for _, it := range job.Items {
-								braunPill(c, cp.elevated, pal.Muted, cp.border, nil, firstNonEmpty(it.Label, it.ItemID))
+								braunPill(cp.elevated, pal.Muted, cp.border, nil, firstNonEmpty(it.Label, it.ItemID))
 							}
 						})
 					}
 
 					for rIdx, rep := range job.Reports {
-						ui.Row(c).
+						ui.Row().
 							Key(fmt.Sprintf("cap-job-rep-%s-%d", job.ID, rIdx)).
-							FillWidth().
-							Padding(6, 8).
-							Gap(6).
-							AlignItems(ui.Center).
-							Radius(6).
-							Background(cp.elevated).
-							Border(1, cp.border).
+							Style(style.Width(style.Fill), style.Padding(6, 8), style.Gap(6), style.Align(style.Center), style.Radius(6), style.Background(cp.elevated), style.BorderWidth(1), style.BorderColor(cp.border)).
 							Children(func() {
 								iconName, col := "x", cp.red
 								if rep.OK {
 									iconName, col = "check", cp.green
 								}
 								if svg := theme.Icon(iconName); svg != nil {
-									ui.Icon(c, svg).FontSize(12).TextColor(col).Shrink(0)
+									ui.Icon(svg).Style(style.FontSize(12), style.TextColor(col), style.NoShrink(true))
 								}
-								ui.Text(c, firstNonEmpty(rep.ItemLabel, rep.ItemID)).FontSize(11.5).FontWeight(650).TextColor(pal.Ink).NoWrap()
-								ui.Text(c, fmt.Sprintf("→ %s · %s", firstNonEmpty(rep.TargetName, rep.TargetID), shortAgentLabel(rep.Agent, rep.Agent))).
-									FontSize(11).TextColor(pal.Muted).NoWrap()
+								ui.Text(firstNonEmpty(rep.ItemLabel, rep.ItemID)).Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(pal.Ink), style.NoWrap(true))
+								ui.Textf("→ %s · %s", firstNonEmpty(rep.TargetName, rep.TargetID), shortAgentLabel(rep.Agent, rep.Agent)).
+									Style(style.FontSize(11), style.TextColor(pal.Muted), style.NoWrap(true))
 								msgCol := pal.Muted
 								if !rep.OK {
 									msgCol = cp.red
 								}
-								ui.Text(c, rep.Message).FontSize(11).TextColor(msgCol).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+								ui.Text(rep.Message).Style(style.FontSize(11), style.TextColor(msgCol), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 							})
 					}
 				})
@@ -4862,56 +4759,63 @@ func (p *Page) renderCapJobsDrawer(c *ui.Context, pal theme.Palette, st settings
 }
 
 // Overlay 3: Manual Import Skill Package Modal
-func (p *Page) renderCapInstallSkillModal(c *ui.Context, pal theme.Palette, st settingsTokens, cp capColors, svc ui.Services) {
-	renderCapModalFrame(c, pal, st, "cap-install-modal", "导入 Agent 能力包", 520, func() {
+func (p *Page) renderCapInstallSkillModal(pal theme.Palette, st settingsTokens, cp capColors) {
+	renderCapModalFrame(pal, st, "cap-install-modal", "导入 Agent 能力包", 520, func() {
 		p.skills.installModalOpen = false
+		p.bumpUI()
 	}, func() {
-		braunFieldInput(c, pal, "cap-inst-pkg-in", "能力包或仓库地址 (Package / Git / URI)", "例如: anthropics/anthropic-quickstarts 或 package@market", &p.skills.customPackage, false)
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			ui.Text(c, "选择安装目标节点:").FontSize(12).FontWeight(650).TextColor(pal.Muted)
+		braunFieldInput(pal, "cap-inst-pkg-in", "能力包或仓库地址 (Package / Git / URI)", "例如: anthropics/anthropic-quickstarts 或 package@market", &p.skills.customPackage, false, p.bumpInput)
+		ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+			ui.Text("选择安装目标节点:").Style(style.FontSize(12), style.FontWeight(650), style.TextColor(pal.Muted))
 			for _, tgt := range p.skills.targets {
 				tgt := tgt
 				checked := p.skills.installTargets[tgt.ID]
-				ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
-					if capCheckbox(c, pal, cp, "cap-inst-tgt-"+tgt.ID, "安装目标 "+tgt.Name, checked, false) {
-						if checked {
+				ui.Row().Style(style.Gap(7), style.Align(style.Center)).Children(func() {
+					capCheckbox(pal, cp, "cap-inst-tgt-"+tgt.ID, "安装目标 "+tgt.Name, checked, false, func() {
+						if p.skills.installTargets[tgt.ID] {
 							delete(p.skills.installTargets, tgt.ID)
 						} else {
 							p.skills.installTargets[tgt.ID] = true
 						}
-					}
-					ui.Text(c, fmt.Sprintf("%s (%s)", firstNonEmpty(tgt.Name, tgt.ID), firstNonEmpty(tgt.Kind, "local"))).FontSize(12.5).TextColor(pal.Ink)
+						p.bumpUI()
+					})
+					ui.Textf("%s (%s)", firstNonEmpty(tgt.Name, tgt.ID), firstNonEmpty(tgt.Kind, "local")).Style(style.FontSize(12.5), style.TextColor(pal.Ink))
 				})
 			}
 		})
 	}, func() {
-		ui.Box(c).Grow(1)
-		if braunButton(c, pal, "cap-inst-cancel", btnSecondary, "", "取消", false).Clicked() {
+		ui.Box().Style(style.Grow(1))
+		braunButton(pal, "cap-inst-cancel", btnSecondary, "", "取消", false).OnClick(func() {
 			p.skills.installModalOpen = false
-		}
-		if braunButton(c, pal, "cap-inst-local", btnSoft, "download", "直接安装到本地", strings.TrimSpace(p.skills.customPackage) == "" || p.client == nil).Clicked() {
-			p.installSkillPkgAsync(p.skills.customPackage, []string{"local"}, svc)
-		}
-		if braunButton(c, pal, "cap-inst-selected", btnAccent, "download", "安装到所选节点", strings.TrimSpace(p.skills.customPackage) == "" || p.client == nil).Clicked() {
+			p.bumpUI()
+		})
+		pkgDisabled := p.bindInputDisabled(func() bool {
+			return strings.TrimSpace(p.skills.customPackage) == "" || p.client == nil
+		})
+		braunButton(pal, "cap-inst-local", btnSoft, "download", "直接安装到本地", pkgDisabled).OnClick(func() {
+			p.installSkillPkgAsync(p.skills.customPackage, []string{"local"})
+		})
+		braunButton(pal, "cap-inst-selected", btnAccent, "download", "安装到所选节点", pkgDisabled).OnClick(func() {
 			tids := make([]string, 0, len(p.skills.installTargets))
 			for id, on := range p.skills.installTargets {
 				if on {
 					tids = append(tids, id)
 				}
 			}
-			p.installSkillPkgAsync(p.skills.customPackage, tids, svc)
-		}
+			p.installSkillPkgAsync(p.skills.customPackage, tids)
+		})
 	})
 }
 
 // Overlay 4: Add / Edit MCP Modal
-func (p *Page) renderCapMCPModal(c *ui.Context, pal theme.Palette, st settingsTokens, cp capColors, svc ui.Services) {
+func (p *Page) renderCapMCPModal(pal theme.Palette, st settingsTokens, cp capColors) {
 	title := "新建 / 配置 MCP 服务"
 	if p.skills.mcpEditing {
 		title = fmt.Sprintf("编辑 MCP 服务 (%s)", p.skills.mcpName)
 	}
-	renderCapModalFrame(c, pal, st, "cap-mcp-modal", title, 600, func() {
+	renderCapModalFrame(pal, st, "cap-mcp-modal", title, 600, func() {
 		p.skills.mcpModalOpen = false
+		p.bumpUI()
 	}, func() {
 		// Target & Agent selectors
 		if !p.skills.mcpEditing {
@@ -4920,256 +4824,309 @@ func (p *Page) renderCapMCPModal(c *ui.Context, pal theme.Palette, st settingsTo
 				tgtOpts = append(tgtOpts, segOption{Value: t.ID, Label: firstNonEmpty(t.Name, t.ID)})
 			}
 			if len(tgtOpts) > 0 {
-				ui.Column(c).FillWidth().Gap(4).Children(func() {
-					ui.Text(c, "目标主机环境").FontSize(11.5).FontWeight(600).TextColor(pal.Muted)
-					if next, changed := braunSegmented(c, pal, "cap-mcp-tgt-seg", tgtOpts, p.skills.mcpTarget); changed {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+					ui.Text("目标主机环境").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Muted))
+					braunSegmented(pal, "cap-mcp-tgt-seg", tgtOpts, p.skills.mcpTarget, func(next string) {
 						p.skills.mcpTarget = next
-					}
+						p.bumpUI()
+					})
 				})
 			}
-			ui.Column(c).FillWidth().Gap(4).Children(func() {
-				ui.Text(c, "归属 Agent").FontSize(11.5).FontWeight(600).TextColor(pal.Muted)
-				if next, changed := braunSegmented(c, pal, "cap-mcp-ag-seg", []segOption{
+			ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+				ui.Text("归属 Agent").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Muted))
+				braunSegmented(pal, "cap-mcp-ag-seg", []segOption{
 					{Value: "codex", Label: "Codex"},
 					{Value: "hermes", Label: "Hermes"},
 					{Value: "grok", Label: "Grok"},
 					{Value: "antigravity", Label: "Antigravity"},
-				}, p.skills.mcpAgent); changed {
+				}, p.skills.mcpAgent, func(next string) {
 					p.skills.mcpAgent = next
-				}
+					p.bumpUI()
+				})
 			})
 		} else {
-			braunRow(c, pal, "cap-mcp-locked", fmt.Sprintf("目标: %s · Agent: %s", p.skills.mcpTarget, p.skills.mcpAgent), "编辑已有 MCP 时目标与名称保持锁定", nil)
+			braunRow(pal, "cap-mcp-locked", fmt.Sprintf("目标: %s · Agent: %s", p.skills.mcpTarget, p.skills.mcpAgent), "编辑已有 MCP 时目标与名称保持锁定", nil)
 		}
 
 		if !p.skills.mcpEditing {
-			braunFieldInput(c, pal, "cap-mcp-name-in", "MCP 服务标识名称", "例如: devspace, custom-mcp", &p.skills.mcpName, false)
+			braunFieldInput(pal, "cap-mcp-name-in", "MCP 服务标识名称", "例如: devspace, custom-mcp", &p.skills.mcpName, false, p.bumpInput)
 		}
 
-		ui.Row(c).FillWidth().Gap(12).AlignItems(ui.End).Wrap().Children(func() {
-			ui.Column(c).Grow(1).Gap(4).Children(func() {
-				ui.Text(c, "传输协议模式").FontSize(11.5).FontWeight(600).TextColor(pal.Muted)
-				if next, changed := braunSegmented(c, pal, "cap-mcp-tr-seg", []segOption{
+		ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.End), style.Wrap(true)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.Gap(4)).Children(func() {
+				ui.Text("传输协议模式").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Muted))
+				braunSegmented(pal, "cap-mcp-tr-seg", []segOption{
 					{Value: "sse/http", Label: "Streamable HTTP / SSE"},
 					{Value: "stdio", Label: "Stdio 命令行"},
-				}, p.skills.mcpTransport); changed {
+				}, p.skills.mcpTransport, func(next string) {
 					p.skills.mcpTransport = next
-				}
+					p.bumpUI()
+				})
 			})
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(0, 0, 4, 0).Children(func() {
-				ui.Text(c, "启用该 MCP 服务").FontSize(12).TextColor(pal.Ink)
-				if braunSwitch(c, pal, "cap-mcp-en-sw", "启用 MCP 服务", p.skills.mcpEnabled, false) {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Padding(0, 0, 4, 0)).Children(func() {
+				ui.Text("启用该 MCP 服务").Style(style.FontSize(12), style.TextColor(pal.Ink))
+				braunSwitch(pal, "cap-mcp-en-sw", "启用 MCP 服务", p.skills.mcpEnabled, false, func() {
 					p.skills.mcpEnabled = !p.skills.mcpEnabled
-				}
+					p.bumpUI()
+				})
 			})
 		})
 
 		if p.skills.mcpTransport == "sse/http" {
-			braunFieldInput(c, pal, "cap-mcp-url-in", "服务端点 URL", "https://example.com/mcp", &p.skills.mcpURL, false)
-			braunTextArea(c, pal, "cap-mcp-hdr-in", "HTTP Headers 配置 (JSON 格式)", `{"Authorization": "Bearer xxx"}`, &p.skills.mcpHeaders, 66)
+			braunFieldInput(pal, "cap-mcp-url-in", "服务端点 URL", "https://example.com/mcp", &p.skills.mcpURL, false)
+			braunTextArea(pal, "cap-mcp-hdr-in", "HTTP Headers 配置 (JSON 格式)", `{"Authorization": "Bearer xxx"}`, &p.skills.mcpHeaders, 66)
 		} else {
-			ui.Row(c).FillWidth().Gap(8).Children(func() {
-				braunFieldInput(c, pal, "cap-mcp-cmd-in", "启动执行程序 (Command)", "python / npx / node", &p.skills.mcpCommand, false)
-				braunFieldInput(c, pal, "cap-mcp-args-in", "执行参数 (空格分隔)", "-m my_mcp_server", &p.skills.mcpArgs, false)
+			ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+				braunFieldInput(pal, "cap-mcp-cmd-in", "启动执行程序 (Command)", "python / npx / node", &p.skills.mcpCommand, false)
+				braunFieldInput(pal, "cap-mcp-args-in", "执行参数 (空格分隔)", "-m my_mcp_server", &p.skills.mcpArgs, false)
 			})
 		}
-		braunTextArea(c, pal, "cap-mcp-env-in", "环境变量 Env 配置 (JSON 格式)", `{"API_KEY": "xxx"}`, &p.skills.mcpEnv, 66)
+		braunTextArea(pal, "cap-mcp-env-in", "环境变量 Env 配置 (JSON 格式)", `{"API_KEY": "xxx"}`, &p.skills.mcpEnv, 66)
 	}, func() {
-		ui.Box(c).Grow(1)
-		if braunButton(c, pal, "cap-mcp-cancel", btnSecondary, "", "取消", false).Clicked() {
+		ui.Box().Style(style.Grow(1))
+		braunButton(pal, "cap-mcp-cancel", btnSecondary, "", "取消", false).OnClick(func() {
 			p.skills.mcpModalOpen = false
-		}
-		if braunButton(c, pal, "cap-mcp-save", btnAccent, "check", "保存并写入 Agent 配置", strings.TrimSpace(p.skills.mcpName) == "" || p.client == nil).Clicked() {
-			p.saveMCPAsync(svc)
-		}
+			p.bumpUI()
+		})
+		braunButton(pal, "cap-mcp-save", btnAccent, "check", "保存并写入 Agent 配置", p.bindInputDisabled(func() bool {
+			return strings.TrimSpace(p.skills.mcpName) == "" || p.client == nil
+		})).OnClick(func() {
+			p.saveMCPAsync()
+		})
 	})
 }
 
 // Overlay 5: Install / Import Antigravity Plugin Modal
-func (p *Page) renderCapPluginInstallModal(c *ui.Context, pal theme.Palette, st settingsTokens, cp capColors, svc ui.Services) {
-	renderCapModalFrame(c, pal, st, "cap-plg-install-modal", "安装 / 导入 Antigravity 插件", 520, func() {
+func (p *Page) renderCapPluginInstallModal(pal theme.Palette, st settingsTokens, cp capColors) {
+	renderCapModalFrame(pal, st, "cap-plg-install-modal", "安装 / 导入 Antigravity 插件", 520, func() {
 		p.skills.pluginInstallOpen = false
+		p.bumpUI()
 	}, func() {
-		ui.Column(c).FillWidth().Gap(4).Children(func() {
-			ui.Text(c, "操作模式").FontSize(11.5).FontWeight(600).TextColor(pal.Muted)
-			if next, changed := braunSegmented(c, pal, "cap-plg-mode-seg", []segOption{
+		ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+			ui.Text("操作模式").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Muted))
+			braunSegmented(pal, "cap-plg-mode-seg", []segOption{
 				{Value: "install", Label: "直接安装 (agy plugin install)"},
 				{Value: "import", Label: "从其他 Agent 导入"},
-			}, p.skills.pluginInstallMode); changed {
+			}, p.skills.pluginInstallMode, func(next string) {
 				p.skills.pluginInstallMode = next
-			}
+				p.bumpUI()
+			})
 		})
 		if p.skills.pluginInstallMode == "install" {
-			braunFieldInput(c, pal, "cap-plg-src-in", "插件来源 (目录路径 / .zip / URL / plugin@marketplace)", "例如: /path/to/my-plugin 或 my-plugin@marketplace", &p.skills.pluginInstallSource, false)
+			braunFieldInput(pal, "cap-plg-src-in", "插件来源 (目录路径 / .zip / URL / plugin@marketplace)", "例如: /path/to/my-plugin 或 my-plugin@marketplace", &p.skills.pluginInstallSource, false)
 		} else {
-			ui.Column(c).FillWidth().Gap(4).Children(func() {
-				ui.Text(c, "导入来源 Agent").FontSize(11.5).FontWeight(600).TextColor(pal.Muted)
-				if next, changed := braunSegmented(c, pal, "cap-plg-imp-seg", []segOption{
+			ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+				ui.Text("导入来源 Agent").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Muted))
+				braunSegmented(pal, "cap-plg-imp-seg", []segOption{
 					{Value: "claude", Label: "Claude Code"},
 					{Value: "gemini", Label: "Gemini CLI"},
 					{Value: "auto", Label: "自动检测"},
-				}, p.skills.pluginImportSource); changed {
+				}, p.skills.pluginImportSource, func(next string) {
 					p.skills.pluginImportSource = next
-				}
+					p.bumpUI()
+				})
 			})
 		}
-		ui.Text(c, fmt.Sprintf("将在当前选中节点 [%s] 上调用原生 agy plugin 命令执行。", p.activeTargetName())).FontSize(12).TextColor(pal.Muted)
+		ui.Textf("将在当前选中节点 [%s] 上调用原生 agy plugin 命令执行。", p.activeTargetName()).Style(style.FontSize(12), style.TextColor(pal.Muted))
 	}, func() {
-		ui.Box(c).Grow(1)
-		if braunButton(c, pal, "cap-plg-inst-cancel", btnSecondary, "", "取消", false).Clicked() {
+		ui.Box().Style(style.Grow(1))
+		braunButton(pal, "cap-plg-inst-cancel", btnSecondary, "", "取消", false).OnClick(func() {
 			p.skills.pluginInstallOpen = false
-		}
+			p.bumpUI()
+		})
 		submitLbl := "执行安装"
 		if p.skills.pluginInstallMode == "import" {
 			submitLbl = "执行导入"
 		}
-		if braunButton(c, pal, "cap-plg-inst-go", btnAccent, "download", submitLbl, p.client == nil).Clicked() {
-			p.installOrImportAgyPluginAsync(svc)
-		}
+		braunButton(pal, "cap-plg-inst-go", btnAccent, "download", submitLbl, p.client == nil).OnClick(func() {
+			p.installOrImportAgyPluginAsync()
+		})
 	})
 }
 
 // Overlay 6: Add Marketplace Source Modal
-func (p *Page) renderCapMarketModal(c *ui.Context, pal theme.Palette, st settingsTokens, cp capColors, svc ui.Services) {
-	renderCapModalFrame(c, pal, st, "cap-market-modal", "订阅新能力市场源 (Marketplace)", 520, func() {
+func (p *Page) renderCapMarketModal(pal theme.Palette, st settingsTokens, cp capColors) {
+	renderCapModalFrame(pal, st, "cap-market-modal", "订阅新能力市场源 (Marketplace)", 520, func() {
 		p.skills.marketModalOpen = false
+		p.bumpUI()
 	}, func() {
-		ui.Column(c).FillWidth().Gap(4).Children(func() {
-			ui.Text(c, "归属 Agent 运行时").FontSize(11.5).FontWeight(600).TextColor(pal.Muted)
-			if next, changed := braunSegmented(c, pal, "cap-mkt-ag-seg", []segOption{
+		ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+			ui.Text("归属 Agent 运行时").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Muted))
+			braunSegmented(pal, "cap-mkt-ag-seg", []segOption{
 				{Value: "codex", Label: "OpenAI Codex"},
 				{Value: "grok", Label: "xAI Grok"},
-			}, p.skills.marketFormAgent); changed {
+			}, p.skills.marketFormAgent, func(next string) {
 				p.skills.marketFormAgent = next
-			}
+				p.bumpUI()
+			})
 		})
-		braunFieldInput(c, pal, "cap-mkt-name-in", "市场标识名称", "例如: team-skills, custom-market", &p.skills.marketFormName, false)
-		braunFieldInput(c, pal, "cap-mkt-src-in", "Git 仓库地址 / Registry URL", "https://github.com/your-org/your-skills-repo.git", &p.skills.marketFormSource, false)
+		braunFieldInput(pal, "cap-mkt-name-in", "市场标识名称", "例如: team-skills, custom-market", &p.skills.marketFormName, false, p.bumpInput)
+		braunFieldInput(pal, "cap-mkt-src-in", "Git 仓库地址 / Registry URL", "https://github.com/your-org/your-skills-repo.git", &p.skills.marketFormSource, false, p.bumpInput)
 	}, func() {
-		ui.Box(c).Grow(1)
-		if braunButton(c, pal, "cap-mkt-cancel", btnSecondary, "", "取消", false).Clicked() {
+		ui.Box().Style(style.Grow(1))
+		braunButton(pal, "cap-mkt-cancel", btnSecondary, "", "取消", false).OnClick(func() {
 			p.skills.marketModalOpen = false
-		}
-		if braunButton(c, pal, "cap-mkt-save", btnAccent, "check", "订阅并同步", strings.TrimSpace(p.skills.marketFormName) == "" || strings.TrimSpace(p.skills.marketFormSource) == "" || p.client == nil).Clicked() {
-			p.saveMarketplaceAsync(svc)
-		}
+			p.bumpUI()
+		})
+		braunButton(pal, "cap-mkt-save", btnAccent, "check", "订阅并同步", p.bindInputDisabled(func() bool {
+			return strings.TrimSpace(p.skills.marketFormName) == "" || strings.TrimSpace(p.skills.marketFormSource) == "" || p.client == nil
+		})).OnClick(func() {
+			p.saveMarketplaceAsync()
+		})
 	})
 }
 
 // Overlay 7: Create / Edit MCP Gateway Service Modal
-func (p *Page) renderGatewayEditorModal(c *ui.Context, pal theme.Palette, st settingsTokens, cp capColors, svc ui.Services) {
+func (p *Page) renderGatewayEditorModal(pal theme.Palette, st settingsTokens, cp capColors) {
 	title := "新建 MCP 网关服务"
 	if p.skills.gwEditingServiceID != "" {
 		title = "编辑 MCP 网关服务 · " + firstNonEmpty(p.skills.gwFormDisplayName, p.skills.gwFormSlug)
 	}
-	renderCapModalFrame(c, pal, st, "cap-gw-editor-modal", title, 660, func() {
+	renderCapModalFrame(pal, st, "cap-gw-editor-modal", title, 660, func() {
 		p.skills.gwEditorOpen = false
+		p.bumpUI()
 	}, func() {
-		ui.Row(c).FillWidth().Gap(8).Children(func() {
-			braunFieldInput(c, pal, "cap-gw-slug-in", "服务标识 (Slug → /mcp/<slug>)", "stitch", &p.skills.gwFormSlug, false)
-			braunFieldInput(c, pal, "cap-gw-name-in", "显示名称", "Google Stitch", &p.skills.gwFormDisplayName, false)
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+			braunFieldInput(pal, "cap-gw-slug-in", "服务标识 (Slug → /mcp/<slug>)", "stitch", &p.skills.gwFormSlug, false, p.bumpInput)
+			braunFieldInput(pal, "cap-gw-name-in", "显示名称", "Google Stitch", &p.skills.gwFormDisplayName, false)
 		})
-		braunFieldInput(c, pal, "cap-gw-up-in", "上游 MCP 地址 (Streamable HTTP / SSE)", "https://stitch.googleapis.com/mcp", &p.skills.gwFormUpstreamURL, false)
-		braunFieldInput(c, pal, "cap-gw-desc-in", "备注说明（可选）", "支持多账号 Key 热切", &p.skills.gwFormDescription, false)
+		braunFieldInput(pal, "cap-gw-up-in", "上游 MCP 地址 (Streamable HTTP / SSE)", "https://stitch.googleapis.com/mcp", &p.skills.gwFormUpstreamURL, false, p.bumpInput)
+		braunFieldInput(pal, "cap-gw-desc-in", "备注说明（可选）", "支持多账号 Key 热切", &p.skills.gwFormDescription, false)
 
-		ui.Row(c).FillWidth().Wrap().Gap(16).AlignItems(ui.Center).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				if braunSwitch(c, pal, "cap-gw-auth-sw", "启用网关 Bearer Token 认证", p.skills.gwFormRequireAuth, false) {
+		ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(16), style.Align(style.Center)).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				braunSwitch(pal, "cap-gw-auth-sw", "启用网关 Bearer Token 认证", p.skills.gwFormRequireAuth, false, func() {
 					p.skills.gwFormRequireAuth = !p.skills.gwFormRequireAuth
-				}
-				ui.Text(c, "启用网关 Bearer Token 认证").FontSize(12).TextColor(pal.Ink)
+					p.bumpUI()
+				})
+				ui.Text("启用网关 Bearer Token 认证").Style(style.FontSize(12), style.TextColor(pal.Ink))
 			})
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				if braunSwitch(c, pal, "cap-gw-fo-sw", "401/429 自动切号", p.skills.gwFormAutoFailover, false) {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				braunSwitch(pal, "cap-gw-fo-sw", "401/429 自动切号", p.skills.gwFormAutoFailover, false, func() {
 					p.skills.gwFormAutoFailover = !p.skills.gwFormAutoFailover
-				}
-				ui.Text(c, "401 / 403 / 429 自动故障切换").FontSize(12).TextColor(pal.Ink)
+					p.bumpUI()
+				})
+				ui.Text("401 / 403 / 429 自动故障切换").Style(style.FontSize(12), style.TextColor(pal.Ink))
 			})
 		})
 
 		// Accounts editor
-		ui.Column(c).FillWidth().Gap(8).Padding(10, 0, 0, 0).BorderWidth(1, 0, 0, 0).BorderColor(cp.border).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "上游账号与 Key 档案").FontSize(13).FontWeight(700).TextColor(pal.Ink).Grow(1)
-				if braunButton(c, pal, "cap-gw-form-add-acc", btnSoft, "plus", "新增账号档案", false).Clicked() {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(10, 0, 0, 0), style.BorderColor(cp.border), style.BorderWidth(1, 0, 0, 0)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+				ui.Text("上游账号与 Key 档案").Style(style.FontSize(13), style.FontWeight(700), style.TextColor(pal.Ink), style.Grow(1))
+				braunButton(pal, "cap-gw-form-add-acc", btnSoft, "plus", "新增账号档案", false).OnClick(func() {
 					p.skills.gwFormAccounts = append(p.skills.gwFormAccounts, makeEmptyGatewayAccount(len(p.skills.gwFormAccounts)))
-				}
+					p.bumpUI()
+				})
 			})
-			removeAccIdx := -1
 			for i := range p.skills.gwFormAccounts {
+				i := i
 				acc := &p.skills.gwFormAccounts[i]
-				ui.Column(c).
+				ui.Column().
 					Key(fmt.Sprintf("cap-gw-form-acc-%d", i)).
-					FillWidth().
-					Padding(10, 12).
-					Gap(7).
-					Radius(9).
-					Background(cp.elevated).
-					Border(1, cp.border).
+					Style(style.Width(style.Fill), style.Padding(10, 12), style.Gap(7), style.Radius(9), style.Background(cp.elevated), style.BorderWidth(1), style.BorderColor(cp.border)).
 					Children(func() {
-						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.End).Children(func() {
-							braunFieldInput(c, pal, fmt.Sprintf("cap-gw-acc-name-%d", i), "账号名称", "主账号", &acc.Name, false)
-							braunFieldInput(c, pal, fmt.Sprintf("cap-gw-acc-note-%d", i), "备注（可选）", "个人主号 / 团队额度", &acc.Note, false)
-							if braunSwitch(c, pal, fmt.Sprintf("cap-gw-acc-en-%d", i), "启用账号", acc.Enabled, false) {
-								acc.Enabled = !acc.Enabled
-							}
-							if len(p.skills.gwFormAccounts) > 1 {
-								if capMiniActionBtn(c, pal, st, fmt.Sprintf("cap-gw-acc-del-%d", i), "trash", "", "删除账号", cp.red, false) {
-									removeAccIdx = i
-								}
-							}
-						})
-						ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-							ui.Text(c, "鉴权请求头 (保持 •••••••• 不变)").FontSize(11).TextColor(pal.Muted).Grow(1)
-							if capMiniActionBtn(c, pal, st, fmt.Sprintf("cap-gw-hdr-add-%d", i), "plus", "添加 Header", "添加 Header", cp.accent, false) {
-								acc.Headers = append(acc.Headers, gwHeaderKV{Key: "Authorization", Value: "Bearer "})
-							}
-						})
-						rmHdrIdx := -1
-						for hIdx := range acc.Headers {
-							row := &acc.Headers[hIdx]
-							ui.Row(c).Key(fmt.Sprintf("cap-gw-hdr-%d-%d", i, hIdx)).FillWidth().Gap(6).AlignItems(ui.End).Children(func() {
-								ui.Box(c).Width(160).Children(func() {
-									braunFieldInput(c, pal, fmt.Sprintf("cap-gw-hk-%d-%d", i, hIdx), "", "Header 名", &row.Key, false)
-								})
-								braunFieldInput(c, pal, fmt.Sprintf("cap-gw-hv-%d-%d", i, hIdx), "", "真实 API Key（加密保存）", &row.Value, false)
-								if capMiniActionBtn(c, pal, st, fmt.Sprintf("cap-gw-hdel-%d-%d", i, hIdx), "trash", "", "删除请求头", pal.Muted, false) {
-									rmHdrIdx = hIdx
+						ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.End)).Children(func() {
+							braunFieldInput(pal, fmt.Sprintf("cap-gw-acc-name-%d", i), "账号名称", "主账号", &acc.Name, false)
+							braunFieldInput(pal, fmt.Sprintf("cap-gw-acc-note-%d", i), "备注（可选）", "个人主号 / 团队额度", &acc.Note, false)
+							braunSwitch(pal, fmt.Sprintf("cap-gw-acc-en-%d", i), "启用账号", acc.Enabled, false, func() {
+								if i < len(p.skills.gwFormAccounts) {
+									p.skills.gwFormAccounts[i].Enabled = !p.skills.gwFormAccounts[i].Enabled
+									p.bumpUI()
 								}
 							})
+							if len(p.skills.gwFormAccounts) > 1 {
+								capMiniActionBtn(pal, st, fmt.Sprintf("cap-gw-acc-del-%d", i), "trash", "", "删除账号", cp.red, false, func() {
+									if i < len(p.skills.gwFormAccounts) && len(p.skills.gwFormAccounts) > 1 {
+										p.skills.gwFormAccounts = append(p.skills.gwFormAccounts[:i], p.skills.gwFormAccounts[i+1:]...)
+										p.bumpUI()
+									}
+								})
+							}
+						})
+						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+							ui.Text("鉴权请求头 (保持 •••••••• 不变)").Style(style.FontSize(11), style.TextColor(pal.Muted), style.Grow(1))
+							capMiniActionBtn(pal, st, fmt.Sprintf("cap-gw-hdr-add-%d", i), "plus", "添加 Header", "添加 Header", cp.accent, false, func() {
+								if i < len(p.skills.gwFormAccounts) {
+									p.skills.gwFormAccounts[i].Headers = append(p.skills.gwFormAccounts[i].Headers, gwHeaderKV{Key: "Authorization", Value: "Bearer "})
+									p.bumpUI()
+								}
+							})
+						})
+						for hIdx := range acc.Headers {
+							hIdx := hIdx
+							row := &acc.Headers[hIdx]
+							ui.Row().Key(fmt.Sprintf("cap-gw-hdr-%d-%d", i, hIdx)).Style(style.Width(style.Fill), style.Gap(6), style.Align(style.End)).Children(func() {
+								ui.Box().Style(style.Width(160)).Children(func() {
+									braunFieldInput(pal, fmt.Sprintf("cap-gw-hk-%d-%d", i, hIdx), "", "Header 名", &row.Key, false)
+								})
+								braunFieldInput(pal, fmt.Sprintf("cap-gw-hv-%d-%d", i, hIdx), "", "真实 API Key（加密保存）", &row.Value, false)
+								capMiniActionBtn(pal, st, fmt.Sprintf("cap-gw-hdel-%d-%d", i, hIdx), "trash", "", "删除请求头", pal.Muted, false, func() {
+									if i < len(p.skills.gwFormAccounts) && hIdx < len(p.skills.gwFormAccounts[i].Headers) {
+										hdrs := p.skills.gwFormAccounts[i].Headers
+										p.skills.gwFormAccounts[i].Headers = append(hdrs[:hIdx], hdrs[hIdx+1:]...)
+										p.bumpUI()
+									}
+								})
+							})
 						}
-						if rmHdrIdx >= 0 {
-							acc.Headers = append(acc.Headers[:rmHdrIdx], acc.Headers[rmHdrIdx+1:]...)
+
+						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+							ui.Text("URL 查询参数密钥 QueryParams (保持 •••••••• 不变)").Style(style.FontSize(11), style.TextColor(pal.Muted), style.Grow(1))
+							capMiniActionBtn(pal, st, fmt.Sprintf("cap-gw-qp-add-%d", i), "plus", "添加 Query 参数", "添加 Query 参数", cp.accent, false, func() {
+								if i < len(p.skills.gwFormAccounts) {
+									p.skills.gwFormAccounts[i].QueryParams = append(p.skills.gwFormAccounts[i].QueryParams, gwHeaderKV{Key: "api_key", Value: ""})
+									p.bumpUI()
+								}
+							})
+						})
+						for qIdx := range acc.QueryParams {
+							qIdx := qIdx
+							row := &acc.QueryParams[qIdx]
+							ui.Row().Key(fmt.Sprintf("cap-gw-qp-%d-%d", i, qIdx)).Style(style.Width(style.Fill), style.Gap(6), style.Align(style.End)).Children(func() {
+								ui.Box().Style(style.Width(160)).Children(func() {
+									braunFieldInput(pal, fmt.Sprintf("cap-gw-qk-%d-%d", i, qIdx), "", "参数名（如 api_key）", &row.Key, false)
+								})
+								braunFieldInput(pal, fmt.Sprintf("cap-gw-qv-%d-%d", i, qIdx), "", "参数值（加密保存）", &row.Value, false)
+								capMiniActionBtn(pal, st, fmt.Sprintf("cap-gw-qdel-%d-%d", i, qIdx), "trash", "", "删除查询参数", pal.Muted, false, func() {
+									if i < len(p.skills.gwFormAccounts) && qIdx < len(p.skills.gwFormAccounts[i].QueryParams) {
+										qps := p.skills.gwFormAccounts[i].QueryParams
+										p.skills.gwFormAccounts[i].QueryParams = append(qps[:qIdx], qps[qIdx+1:]...)
+										p.bumpUI()
+									}
+								})
+							})
 						}
 					})
 			}
-			if removeAccIdx >= 0 {
-				p.skills.gwFormAccounts = append(p.skills.gwFormAccounts[:removeAccIdx], p.skills.gwFormAccounts[removeAccIdx+1:]...)
-			}
 		})
 	}, func() {
-		ui.Box(c).Grow(1)
-		if braunButton(c, pal, "cap-gw-ed-cancel", btnSecondary, "", "取消", false).Clicked() {
+		ui.Box().Style(style.Grow(1))
+		braunButton(pal, "cap-gw-ed-cancel", btnSecondary, "", "取消", false).OnClick(func() {
 			p.skills.gwEditorOpen = false
-		}
+			p.bumpUI()
+		})
 		submitLbl := "创建网关服务"
 		if p.skills.gwEditingServiceID != "" {
 			submitLbl = "保存修改"
 		}
-		if braunButton(c, pal, "cap-gw-ed-save", btnAccent, "check", submitLbl, strings.TrimSpace(p.skills.gwFormSlug) == "" || strings.TrimSpace(p.skills.gwFormUpstreamURL) == "" || p.client == nil).Clicked() {
-			p.saveGatewayServiceAsync(svc)
-		}
+		braunButton(pal, "cap-gw-ed-save", btnAccent, "check", submitLbl, p.bindInputDisabled(func() bool {
+			return strings.TrimSpace(p.skills.gwFormSlug) == "" || strings.TrimSpace(p.skills.gwFormUpstreamURL) == "" || p.client == nil
+		})).OnClick(func() {
+			p.saveGatewayServiceAsync()
+		})
 	})
 }
 
 // Overlay 8: Import From Existing Agent MCP Modal
-func (p *Page) renderGatewayImportModal(c *ui.Context, pal theme.Palette, st settingsTokens, cp capColors, svc ui.Services) {
+func (p *Page) renderGatewayImportModal(pal theme.Palette, st settingsTokens, cp capColors) {
 	cands := p.gatewayImportCandidates()
-	renderCapModalFrame(c, pal, st, "cap-gw-import-modal", fmt.Sprintf("从「%s」现有 Agent 导入到 MCP 网关", p.activeTargetName()), 560, func() {
+	renderCapModalFrame(pal, st, "cap-gw-import-modal", fmt.Sprintf("从「%s」现有 Agent 导入到 MCP 网关", p.activeTargetName()), 560, func() {
 		p.skills.gwImportOpen = false
+		p.bumpUI()
 	}, func() {
 		if len(cands) == 0 {
-			ui.Text(c, fmt.Sprintf("当前节点「%s」下没有可导入的直连 HTTP/SSE MCP 服务器。", p.activeTargetName())).FontSize(12.5).TextColor(pal.Muted)
+			ui.Textf("当前节点「%s」下没有可导入的直连 HTTP/SSE MCP 服务器。", p.activeTargetName()).Style(style.FontSize(12.5), style.TextColor(pal.Muted))
 			return
 		}
 		opts := make([]segOption, 0, len(cands))
@@ -5179,9 +5136,9 @@ func (p *Page) renderGatewayImportModal(c *ui.Context, pal theme.Palette, st set
 				Label: fmt.Sprintf("%s (%s)", cand.Name, shortAgentLabel(cand.Agent, cand.Agent)),
 			})
 		}
-		ui.Column(c).FillWidth().Gap(4).Children(func() {
-			ui.Text(c, "选择要导入的 HTTP MCP").FontSize(11.5).FontWeight(600).TextColor(pal.Muted)
-			if next, changed := braunSegmented(c, pal, "cap-gw-imp-cand", opts, p.skills.gwImportCandidateKey); changed {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+			ui.Text("选择要导入的 HTTP MCP").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Muted))
+			braunSegmented(pal, "cap-gw-imp-cand", opts, p.skills.gwImportCandidateKey, func(next string) {
 				p.skills.gwImportCandidateKey = next
 				for _, cand := range cands {
 					if mcpServerKey(cand.Agent, cand.Name) == next {
@@ -5191,52 +5148,57 @@ func (p *Page) renderGatewayImportModal(c *ui.Context, pal theme.Palette, st set
 						break
 					}
 				}
-			}
+				p.bumpUI()
+			})
 		})
 		if len(p.skills.gateway.Services) > 0 {
-			if next, changed := braunSegmented(c, pal, "cap-gw-imp-mode", []segOption{
+			braunSegmented(pal, "cap-gw-imp-mode", []segOption{
 				{Value: "new", Label: "新建网关服务"},
 				{Value: "append", Label: "追加为已有服务备用账号"},
-			}, p.skills.gwImportMode); changed {
+			}, p.skills.gwImportMode, func(next string) {
 				p.skills.gwImportMode = next
-			}
+				p.bumpUI()
+			})
 		}
 		if p.skills.gwImportMode == "append" && len(p.skills.gateway.Services) > 0 {
 			sOpts := make([]segOption, 0, len(p.skills.gateway.Services))
 			for _, s := range p.skills.gateway.Services {
 				sOpts = append(sOpts, segOption{Value: s.ID, Label: s.DisplayName})
 			}
-			if next, changed := braunSegmented(c, pal, "cap-gw-imp-append", sOpts, p.skills.gwImportAppendID); changed {
+			braunSegmented(pal, "cap-gw-imp-append", sOpts, p.skills.gwImportAppendID, func(next string) {
 				p.skills.gwImportAppendID = next
-			}
+				p.bumpUI()
+			})
 		} else {
-			ui.Row(c).FillWidth().Gap(8).Children(func() {
-				braunFieldInput(c, pal, "cap-gw-imp-slug", "服务标识 (Slug)", "stitch", &p.skills.gwImportSlug, false)
-				braunFieldInput(c, pal, "cap-gw-imp-name", "显示名称", "Google Stitch", &p.skills.gwImportDisplayName, false)
+			ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+				braunFieldInput(pal, "cap-gw-imp-slug", "服务标识 (Slug)", "stitch", &p.skills.gwImportSlug, false)
+				braunFieldInput(pal, "cap-gw-imp-name", "显示名称", "Google Stitch", &p.skills.gwImportDisplayName, false)
 			})
 		}
-		braunFieldInput(c, pal, "cap-gw-imp-acc", "导入后的账号档案名称", "来自本机", &p.skills.gwImportAccountName, false)
-		ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Children(func() {
-			if capCheckbox(c, pal, cp, "cap-gw-imp-rep", "替换源 Agent 配置", p.skills.gwImportReplaceSource, false) {
+		braunFieldInput(pal, "cap-gw-imp-acc", "导入后的账号档案名称", "来自本机", &p.skills.gwImportAccountName, false)
+		ui.Row().Style(style.Width(style.Fill), style.Gap(7), style.Align(style.Center)).Children(func() {
+			capCheckbox(pal, cp, "cap-gw-imp-rep", "替换源 Agent 配置", p.skills.gwImportReplaceSource, false, func() {
 				p.skills.gwImportReplaceSource = !p.skills.gwImportReplaceSource
-			}
-			ui.Text(c, "导入成功后，立即将这个源 Agent 的配置切换为走星序 MCP 网关").FontSize(12).TextColor(pal.Ink)
+				p.bumpUI()
+			})
+			ui.Text("导入成功后，立即将这个源 Agent 的配置切换为走星序 MCP 网关").Style(style.FontSize(12), style.TextColor(pal.Ink))
 		})
 	}, func() {
-		ui.Box(c).Grow(1)
-		if braunButton(c, pal, "cap-gw-imp-cancel", btnSecondary, "", "取消", false).Clicked() {
+		ui.Box().Style(style.Grow(1))
+		braunButton(pal, "cap-gw-imp-cancel", btnSecondary, "", "取消", false).OnClick(func() {
 			p.skills.gwImportOpen = false
-		}
+			p.bumpUI()
+		})
 		if len(cands) > 0 {
-			if braunButton(c, pal, "cap-gw-imp-go", btnAccent, "check", "确认导入", p.client == nil).Clicked() {
-				p.importGatewayServiceAsync(svc)
-			}
+			braunButton(pal, "cap-gw-imp-go", btnAccent, "check", "确认导入", p.client == nil).OnClick(func() {
+				p.importGatewayServiceAsync()
+			})
 		}
 	})
 }
 
 // Overlay 9: One-Click Multi-Machine Gateway Dispatch Modal
-func (p *Page) renderGatewayDispatchModal(c *ui.Context, pal theme.Palette, st settingsTokens, cp capColors, svc ui.Services) {
+func (p *Page) renderGatewayDispatchModal(pal theme.Palette, st settingsTokens, cp capColors) {
 	srvName := p.skills.gwDispatchName
 	for _, s := range p.skills.gateway.Services {
 		if s.ID == p.skills.gwDispatchSvcID {
@@ -5244,41 +5206,44 @@ func (p *Page) renderGatewayDispatchModal(c *ui.Context, pal theme.Palette, st s
 			break
 		}
 	}
-	renderCapModalFrame(c, pal, st, "cap-gw-disp-modal", "一键下发到多机 Agent · "+srvName, 620, func() {
+	renderCapModalFrame(pal, st, "cap-gw-disp-modal", "一键下发到多机 Agent · "+srvName, 620, func() {
 		p.skills.gwDispatchSvcID = ""
+		p.bumpUI()
 	}, func() {
-		ui.Text(c, "星序会为每台机器自动计算可达的网关地址并写入稳定的网关 Token；后续在星序切换账号 Key 时不再需要重复下发。").
-			FontSize(12).LineHeight(1.45).TextColor(pal.Muted)
-		braunFieldInput(c, pal, "cap-gw-disp-name", "写入 Agent 配置的 MCP 名称", "stitch", &p.skills.gwDispatchName, false)
+		ui.Text("星序会为每台机器自动计算可达的网关地址并写入稳定的网关 Token；后续在星序切换账号 Key 时不再需要重复下发。").
+			Style(style.FontSize(12), style.LineHeight(1.45), style.TextColor(pal.Muted))
+		braunFieldInput(pal, "cap-gw-disp-name", "写入 Agent 配置的 MCP 名称", "stitch", &p.skills.gwDispatchName, false)
 
-		ui.Column(c).FillWidth().Padding(10, 12).Gap(8).Radius(9).Background(cp.elevated).Border(1, cp.border).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "选择目标机器 × Agent").FontSize(12).FontWeight(700).TextColor(pal.Ink).Grow(1)
-				if capMiniActionBtn(c, pal, st, "cap-gw-disp-all", "", "全选", "全选下发目标", cp.accent, false) {
+		ui.Column().Style(style.Width(style.Fill), style.Padding(10, 12), style.Gap(8), style.Radius(9), style.Background(cp.elevated), style.BorderWidth(1), style.BorderColor(cp.border)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+				ui.Text("选择目标机器 × Agent").Style(style.FontSize(12), style.FontWeight(700), style.TextColor(pal.Ink), style.Grow(1))
+				capMiniActionBtn(pal, st, "cap-gw-disp-all", "", "全选", "全选下发目标", cp.accent, false, func() {
 					for _, t := range p.skills.targets {
 						for _, ag := range defaultSkillAgents {
 							p.skills.gwDispatchMatrix[dispatchCellKey(t.ID, ag.ID)] = true
 						}
 					}
-				}
+					p.bumpUI()
+				})
 			})
 			for _, t := range p.skills.targets {
 				t := t
-				ui.Row(c).FillWidth().Wrap().Gap(10).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, firstNonEmpty(t.Name, t.ID)).FontSize(12).FontWeight(600).TextColor(pal.Ink).Width(140).SingleLine().Ellipsis("…")
+				ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(10), style.Align(style.Center)).Children(func() {
+					ui.Text(firstNonEmpty(t.Name, t.ID)).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(pal.Ink), style.Width(140), style.SingleLine(true), style.Ellipsis("…"))
 					for _, ag := range defaultSkillAgents {
 						ag := ag
 						k := dispatchCellKey(t.ID, ag.ID)
 						checked := p.skills.gwDispatchMatrix[k]
-						ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-							if capCheckbox(c, pal, cp, "cap-gw-d-"+t.ID+"-"+ag.ID, fmt.Sprintf("网关下发 %s %s", t.Name, shortAgentLabel(ag.ID, ag.Label)), checked, false) {
-								if checked {
+						ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+							capCheckbox(pal, cp, "cap-gw-d-"+t.ID+"-"+ag.ID, fmt.Sprintf("网关下发 %s %s", t.Name, shortAgentLabel(ag.ID, ag.Label)), checked, false, func() {
+								if p.skills.gwDispatchMatrix[k] {
 									delete(p.skills.gwDispatchMatrix, k)
 								} else {
 									p.skills.gwDispatchMatrix[k] = true
 								}
-							}
-							ui.Text(c, shortAgentLabel(ag.ID, ag.Label)).FontSize(12).TextColor(pal.Ink)
+								p.bumpUI()
+							})
+							ui.Text(shortAgentLabel(ag.ID, ag.Label)).Style(style.FontSize(12), style.TextColor(pal.Ink))
 						})
 					}
 				})
@@ -5287,38 +5252,39 @@ func (p *Page) renderGatewayDispatchModal(c *ui.Context, pal theme.Palette, st s
 
 		if p.skills.gwDispatchResult != nil {
 			res := p.skills.gwDispatchResult
-			braunCard(c, pal, "cap-gw-disp-res", fmt.Sprintf("下发结果（成功 %d / %d）", res.SuccessCount, res.TotalTargets), "", nil, func() {
+			braunCard(pal, "cap-gw-disp-res", fmt.Sprintf("下发结果（成功 %d / %d）", res.SuccessCount, res.TotalTargets), "", nil, func() {
 				for idx, rep := range res.Reports {
-					ui.Row(c).Key(fmt.Sprintf("cap-gw-dr-%d", idx)).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Row().Key(fmt.Sprintf("cap-gw-dr-%d", idx)).Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 						if rep.OK {
-							braunPill(c, cp.greenBg, cp.green, cp.greenBdr, nil, "成功")
+							braunPill(cp.greenBg, cp.green, cp.greenBdr, nil, "成功")
 						} else {
-							braunPill(c, cp.redBg, cp.red, cp.redBdr, nil, "失败")
+							braunPill(cp.redBg, cp.red, cp.redBdr, nil, "失败")
 						}
-						ui.Text(c, fmt.Sprintf("%s · %s", firstNonEmpty(rep.TargetName, rep.TargetID), rep.Agent)).FontSize(12).FontWeight(600).TextColor(pal.Ink)
-						ui.Box(c).Grow(1)
+						ui.Textf("%s · %s", firstNonEmpty(rep.TargetName, rep.TargetID), rep.Agent).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(pal.Ink))
+						ui.Box().Style(style.Grow(1))
 						detail := rep.Message
 						if rep.OK && rep.GatewayURL != "" {
 							detail = rep.GatewayURL
 						}
-						ui.Text(c, detail).Font("monospace").FontSize(11).TextColor(pal.Muted).SingleLine().TruncateMiddle()
+						ui.Text(detail).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true)).TruncateMiddle()
 					})
 				}
 			})
 		}
 	}, func() {
-		ui.Box(c).Grow(1)
-		if braunButton(c, pal, "cap-gw-disp-close", btnSecondary, "", "关闭", false).Clicked() {
+		ui.Box().Style(style.Grow(1))
+		braunButton(pal, "cap-gw-disp-close", btnSecondary, "", "关闭", false).OnClick(func() {
 			p.skills.gwDispatchSvcID = ""
-		}
-		if braunButton(c, pal, "cap-gw-disp-go", btnAccent, "send", "立即下发", p.client == nil).Clicked() {
-			p.dispatchGatewayServiceAsync(svc)
-		}
+			p.bumpUI()
+		})
+		braunButton(pal, "cap-gw-disp-go", btnAccent, "send", "立即下发", p.client == nil).OnClick(func() {
+			p.dispatchGatewayServiceAsync()
+		})
 	})
 }
 
 // Overlay 10: Client Config Snippets & Token Rotation Modal
-func (p *Page) renderGatewaySnippetsModal(c *ui.Context, pal theme.Palette, st settingsTokens, cp capColors, svc ui.Services) {
+func (p *Page) renderGatewaySnippetsModal(pal theme.Palette, st settingsTokens, cp capColors) {
 	srvTitle := p.skills.gwSnippetSvcID
 	for _, s := range p.skills.gateway.Services {
 		if s.ID == p.skills.gwSnippetSvcID {
@@ -5326,63 +5292,66 @@ func (p *Page) renderGatewaySnippetsModal(c *ui.Context, pal theme.Palette, st s
 			break
 		}
 	}
-	renderCapModalFrame(c, pal, st, "cap-gw-snip-modal", "客户端配置片段 · "+srvTitle, 640, func() {
+	renderCapModalFrame(pal, st, "cap-gw-snip-modal", "客户端配置片段 · "+srvTitle, 640, func() {
 		p.skills.gwSnippetSvcID = ""
+		p.bumpUI()
 	}, func() {
 		if p.skills.gwSnippetInfo == nil {
-			ui.Text(c, "正在读取配置片段...").FontSize(12.5).TextColor(pal.Muted)
+			ui.Text("正在读取配置片段...").Style(style.FontSize(12.5), style.TextColor(pal.Muted))
 			return
 		}
 		tok := p.skills.gwSnippetInfo
-		ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-			if next, changed := braunSegmented(c, pal, "cap-gw-snip-url-mode", []segOption{
+		ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(8), style.Align(style.Center)).Children(func() {
+			braunSegmented(pal, "cap-gw-snip-url-mode", []segOption{
 				{Value: "lan", Label: "跨机/局域网地址"},
 				{Value: "local", Label: "本机 127.0.0.1"},
-			}, p.skills.gwSnippetURLMode); changed {
+			}, p.skills.gwSnippetURLMode, func(next string) {
 				p.skills.gwSnippetURLMode = next
-			}
-			ui.Box(c).Grow(1)
-			if braunButton(c, pal, "cap-gw-rot-tok", btnSoft, "refresh", "轮换网关 Token", p.client == nil).Clicked() {
-				p.rotateGatewayTokenAsync(p.skills.gwSnippetSvcID, svc)
-			}
+				p.bumpUI()
+			})
+			ui.Box().Style(style.Grow(1))
+			braunButton(pal, "cap-gw-rot-tok", btnSoft, "refresh", "轮换网关 Token", p.client == nil).OnClick(func() {
+				p.rotateGatewayTokenAsync(p.skills.gwSnippetSvcID)
+			})
 		})
 
-		if next, changed := braunSegmented(c, pal, "cap-gw-snip-tab", []segOption{
+		braunSegmented(pal, "cap-gw-snip-tab", []segOption{
 			{Value: "antigravity", Label: "Antigravity"},
 			{Value: "codex", Label: "Codex"},
 			{Value: "grok", Label: "Grok"},
 			{Value: "hermes", Label: "Hermes"},
 			{Value: "cursor", Label: "Claude / Cursor"},
-		}, p.skills.gwSnippetTab); changed {
+		}, p.skills.gwSnippetTab, func(next string) {
 			p.skills.gwSnippetTab = next
-		}
+			p.bumpUI()
+		})
 
 		endpoint := tok.LANURL
 		if p.skills.gwSnippetURLMode == "local" {
 			endpoint = tok.LocalURL
 		}
 		snippet := buildGatewayClientSnippet(p.skills.gwSnippetTab, tok.Slug, endpoint, tok.GatewayToken, tok.RequireAuth)
-		well := ui.Box(c).
-			FillWidth().
-			Padding(12, 14).
-			Radius(8).
-			Background(cp.codeBg).
-			Border(1, cp.border)
-		well.InsetShadow(0, 1, 3, 0, st.wellShadow)
+		well := ui.Box().
+			Style(
+				style.Width(style.Fill), style.Padding(12, 14), style.Radius(8),
+				style.Background(cp.codeBg), style.BorderWidth(1), style.BorderColor(cp.border),
+				style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: st.wellShadow, Inset: true}),
+			)
 		well.Children(func() {
-			ui.Text(c, snippet).Font("monospace").FontSize(11.5).LineHeight(1.55).TextColor(pal.Ink)
+			ui.Text(snippet).Style(style.Font("monospace"), style.FontSize(11.5), style.LineHeight(1.55), style.TextColor(pal.Ink))
 		})
-		ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-			if braunButton(c, pal, "cap-gw-snip-copy", btnAccent, "copy", "复制配置片段", false).Clicked() {
-				svc.WriteClipboard(snippet)
+		ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
+			braunButton(pal, "cap-gw-snip-copy", btnAccent, "copy", "复制配置片段", false).OnClick(func() {
+				copyToClipboard(snippet)
 				p.setTabStatus(state.SettingsTabSkills, "", "已复制配置片段")
-			}
+			})
 		})
 	}, func() {
-		ui.Box(c).Grow(1)
-		if braunButton(c, pal, "cap-gw-snip-close", btnSecondary, "", "关闭", false).Clicked() {
+		ui.Box().Style(style.Grow(1))
+		braunButton(pal, "cap-gw-snip-close", btnSecondary, "", "关闭", false).OnClick(func() {
 			p.skills.gwSnippetSvcID = ""
-		}
+			p.bumpUI()
+		})
 	})
 }
 
@@ -5425,25 +5394,27 @@ func buildGatewayClientSnippet(kind, slug, endpoint, token string, requireAuth b
 }
 
 // Overlay 11: MCP Gateway Call Logs Drawer
-func (p *Page) renderGatewayLogsDrawer(c *ui.Context, pal theme.Palette, st settingsTokens, cp capColors, svc ui.Services) {
-	renderCapDrawerFrame(c, pal, st, "cap-gw-logs-drawer", "MCP 网关调用日志", 520, func() {
-		if capMiniActionBtn(c, pal, st, "cap-gw-logs-ref", "refresh", "刷新", "刷新网关日志", pal.Muted, p.client == nil) {
-			p.loadGatewayStateAsync(svc)
-		}
-		if capMiniActionBtn(c, pal, st, "cap-gw-logs-clr", "trash", "清空", "清空网关日志", cp.red, p.client == nil) {
-			p.clearGatewayLogsAsync(svc)
-		}
+func (p *Page) renderGatewayLogsDrawer(pal theme.Palette, st settingsTokens, cp capColors) {
+	renderCapDrawerFrame(pal, st, "cap-gw-logs-drawer", "MCP 网关调用日志", 520, func() {
+		capMiniActionBtn(pal, st, "cap-gw-logs-ref", "refresh", "刷新", "刷新网关日志", pal.Muted, p.client == nil, func() {
+			p.loadGatewayStateAsync()
+		})
+		capMiniActionBtn(pal, st, "cap-gw-logs-clr", "trash", "清空", "清空网关日志", cp.red, p.client == nil, func() {
+			p.clearGatewayLogsAsync()
+		})
 	}, func() {
 		p.skills.gwLogsOpen = false
+		p.bumpUI()
 	}, func() {
 		if len(p.skills.gateway.Services) > 0 {
 			opts := []segOption{{Value: "", Label: "全部服务"}}
 			for _, s := range p.skills.gateway.Services {
 				opts = append(opts, segOption{Value: s.ID, Label: s.DisplayName})
 			}
-			if next, changed := braunSegmented(c, pal, "cap-gw-logs-flt", opts, p.skills.gwLogsFilterSvcID); changed {
+			braunSegmented(pal, "cap-gw-logs-flt", opts, p.skills.gwLogsFilterSvcID, func(next string) {
 				p.skills.gwLogsFilterSvcID = next
-			}
+				p.bumpUI()
+			})
 		}
 		filtered := make([]api.MCPGatewayCallLog, 0, len(p.skills.gateway.Logs))
 		for _, item := range p.skills.gateway.Logs {
@@ -5453,8 +5424,8 @@ func (p *Page) renderGatewayLogsDrawer(c *ui.Context, pal theme.Palette, st sett
 			filtered = append(filtered, item)
 		}
 		if len(filtered) == 0 {
-			ui.Box(c).FillWidth().Center().Padding(40, 0).Children(func() {
-				ui.Text(c, "暂无网关调用记录").FontSize(13).TextColor(pal.Subtle)
+			ui.Box().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(40, 0)).Children(func() {
+				ui.Text("暂无网关调用记录").Style(style.FontSize(13), style.TextColor(pal.Subtle))
 			})
 			return
 		}
@@ -5468,42 +5439,37 @@ func (p *Page) renderGatewayLogsDrawer(c *ui.Context, pal theme.Palette, st sett
 			if item.StatusCode > 0 {
 				statusLbl = fmt.Sprintf("%d", item.StatusCode)
 			}
-			ui.Column(c).
+			ui.Column().
 				Key(fmt.Sprintf("cap-gw-log-%d-%s", idx, item.ID)).
-				FillWidth().
-				Padding(9, 11).
-				Gap(4).
-				Radius(8).
-				Background(cp.cardBg).
-				Border(1, cp.border).
+				Style(style.Width(style.Fill), style.Padding(9, 11), style.Gap(4), style.Radius(8), style.Background(cp.cardBg), style.BorderWidth(1), style.BorderColor(cp.border)).
 				Children(func() {
-					ui.Row(c).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-						braunPill(c, sBg, sFg, sBdr, nil, statusLbl)
-						ui.Text(c, "/mcp/"+item.ServiceSlug).Font("monospace").FontSize(11.5).FontWeight(650).TextColor(pal.Ink)
+					ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
+						braunPill(sBg, sFg, sBdr, nil, statusLbl)
+						ui.Text("/mcp/"+item.ServiceSlug).Style(style.Font("monospace"), style.FontSize(11.5), style.FontWeight(650), style.TextColor(pal.Ink))
 						if item.RPCMethod != "" {
-							braunPill(c, cp.accentBg, cp.accent, ui.Color{}, nil, item.RPCMethod)
+							braunPill(cp.accentBg, cp.accent, style.Color{}, nil, item.RPCMethod)
 						}
 						if item.Failover {
-							braunPill(c, cp.orangeBg, cp.orange, cp.orangeBdr, nil, "自动切号")
+							braunPill(cp.orangeBg, cp.orange, cp.orangeBdr, nil, "自动切号")
 						}
-						ui.Box(c).Grow(1)
-						ui.Text(c, fmt.Sprintf("%s · %dms", formatGatewayShortTime(item.Timestamp), item.LatencyMS)).FontSize(11).TextColor(pal.Muted)
+						ui.Box().Style(style.Grow(1))
+						ui.Textf("%s · %dms", formatGatewayShortTime(item.Timestamp), item.LatencyMS).Style(style.FontSize(11), style.TextColor(pal.Muted))
 					})
 					if item.AccountName != "" || item.ClientHint != "" {
-						ui.Row(c).Gap(10).Children(func() {
+						ui.Row().Style(style.Gap(10)).Children(func() {
 							if item.AccountName != "" {
-								ui.Text(c, "账号: "+item.AccountName).FontSize(11).TextColor(pal.Muted)
+								ui.Text("账号: "+item.AccountName).Style(style.FontSize(11), style.TextColor(pal.Muted))
 							}
 							if item.ClientHint != "" {
-								ui.Text(c, "来源: "+item.ClientHint).FontSize(11).TextColor(pal.Subtle)
+								ui.Text("来源: "+item.ClientHint).Style(style.FontSize(11), style.TextColor(pal.Subtle))
 							}
 						})
 					}
 					if item.FailoverDetail != "" {
-						ui.Text(c, item.FailoverDetail).FontSize(11).TextColor(cp.orange)
+						ui.Text(item.FailoverDetail).Style(style.FontSize(11), style.TextColor(cp.orange))
 					}
 					if item.Error != "" {
-						ui.Text(c, item.Error).FontSize(11).TextColor(cp.red)
+						ui.Text(item.Error).Style(style.FontSize(11), style.TextColor(cp.red))
 					}
 				})
 		}

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"mime"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -34,11 +36,17 @@ type Callbacks struct {
 	OnItemChanged   func()
 }
 
+type createdSessionCacheEntry struct {
+	session            api.Session
+	requestedWorkspace string
+}
+
 // Modal manages incoming external shares (Windows ShareTarget / WeChat forward / iOS Open-In-App)
 // and renders the floating Braun routing modal overlay.
 type Modal struct {
 	store *state.Store
 	cb    Callbacks
+	rev   *state.LocalRev
 
 	mu               sync.RWMutex
 	client           *api.Client
@@ -54,44 +62,99 @@ type Modal struct {
 	concierge        *api.ConciergeLiveState
 	noosphereLoading bool
 	noosphereLoaded  bool
+	// Tracks sessions already created per share inbox item so retrying a failed
+	// SendMessage reuses the session instead of leaking duplicate orphan sessions.
+	createdSessions map[string]createdSessionCacheEntry
 
 	// UI-thread interactive form state (synced whenever syncedItemID != activeItem.ID)
-	syncedItemID         string
-	destination          string // session | new_session | noosphere | todo
-	editedBody           string
-	selectedFileIDs      map[string]bool
-	sessionQuery         string
-	selectedSessionKey   string
-	instruction          string
-	newAgentID           string
-	newWorkspace         string
-	newSessionTitle      string
-	noosphereAction      string // session | archive
-	noosphereRealmID     string
-	noosphereMode        string // memory | knowledge
-	noosphereTitle       string
-	noosphereTags        string
-	noosphereInstruction string
-	todoText             string
-	todoPriority         string // high | medium | low
-	todoDueDate          string
-	todoNote             string
+	syncedItemID       string
+	destination        string // session | new_session | noosphere | todo
+	selectedFileIDs    map[string]bool
+	selectedSessionKey string
+	newAgentID         string
+	noosphereAction    string // session | archive
+	noosphereRealmID   string
+	noosphereMode      string // memory | knowledge
+	todoPriority       string // high | medium | low
+
+	// Reactive form text signals bound directly to ui.TextInput / ui.TextArea.
+	editedBodySig           *ui.Signal[string]
+	sessionQuerySig         *ui.Signal[string]
+	instructionSig          *ui.Signal[string]
+	newWorkspaceSig         *ui.Signal[string]
+	newSessionTitleSig      *ui.Signal[string]
+	noosphereInstructionSig *ui.Signal[string]
+	noosphereTitleSig       *ui.Signal[string]
+	noosphereTagsSig        *ui.Signal[string]
+	todoTextSig             *ui.Signal[string]
+	todoDueDateSig          *ui.Signal[string]
+	todoNoteSig             *ui.Signal[string]
 }
 
 // NewModal constructs a global ShareInboxModal bound to store, client, and host callbacks.
 func NewModal(store *state.Store, client *api.Client, cb Callbacks) *Modal {
-	return &Modal{
+	m := &Modal{
 		store:           store,
 		client:          client,
 		cb:              cb,
+		rev:             state.NewLocalRev(),
 		seenItemIDs:     make(map[string]struct{}),
 		shownNoticeIDs:  make(map[string]struct{}),
 		selectedFileIDs: make(map[string]bool),
+		createdSessions: make(map[string]createdSessionCacheEntry),
 		destination:     "session",
 		noosphereAction: "session",
 		noosphereMode:   "memory",
 		todoPriority:    "medium",
 	}
+	m.initFormSignals()
+	return m
+}
+
+func (m *Modal) initFormSignals() {
+	if m.editedBodySig == nil {
+		m.editedBodySig = ui.NewSignal("").OwnedWrite()
+	}
+	if m.sessionQuerySig == nil {
+		m.sessionQuerySig = ui.NewSignal("").OwnedWrite()
+	}
+	if m.instructionSig == nil {
+		m.instructionSig = ui.NewSignal("").OwnedWrite()
+	}
+	if m.newWorkspaceSig == nil {
+		m.newWorkspaceSig = ui.NewSignal("").OwnedWrite()
+	}
+	if m.newSessionTitleSig == nil {
+		m.newSessionTitleSig = ui.NewSignal("").OwnedWrite()
+	}
+	if m.noosphereInstructionSig == nil {
+		m.noosphereInstructionSig = ui.NewSignal("").OwnedWrite()
+	}
+	if m.noosphereTitleSig == nil {
+		m.noosphereTitleSig = ui.NewSignal("").OwnedWrite()
+	}
+	if m.noosphereTagsSig == nil {
+		m.noosphereTagsSig = ui.NewSignal("").OwnedWrite()
+	}
+	if m.todoTextSig == nil {
+		m.todoTextSig = ui.NewSignal("").OwnedWrite()
+	}
+	if m.todoDueDateSig == nil {
+		m.todoDueDateSig = ui.NewSignal("").OwnedWrite()
+	}
+	if m.todoNoteSig == nil {
+		m.todoNoteSig = ui.NewSignal("").OwnedWrite()
+	}
+}
+
+func (m *Modal) localRev() *state.LocalRev {
+	m.mu.Lock()
+	if m.rev == nil {
+		m.rev = state.NewLocalRev()
+	}
+	r := m.rev
+	m.mu.Unlock()
+	return r
 }
 
 // SetClient updates the API client used for share-inbox operations (e.g. after LAN/WAN route switch).
@@ -113,7 +176,11 @@ func (m *Modal) getClient() *api.Client {
 }
 
 func (m *Modal) invalidate() {
-	if m != nil && m.cb.OnInvalidate != nil {
+	if m == nil {
+		return
+	}
+	m.localRev().Notify()
+	if m.cb.OnInvalidate != nil {
 		m.cb.OnInvalidate()
 	}
 }
@@ -334,12 +401,42 @@ func (m *Modal) IngestFile(ctx context.Context, sourceApp, filePath string) {
 		return
 	}
 	go func() {
+		removeStaged := false
 		defer func() {
-			if strings.Contains(cleanPath, "astrorder-incoming-share") {
+			if removeStaged && strings.Contains(cleanPath, "astrorder-incoming-share") {
 				_ = os.Remove(cleanPath)
 			}
 		}()
-		data, err := os.ReadFile(cleanPath)
+		fi, statErr := os.Stat(cleanPath)
+		if statErr != nil || fi.IsDir() || !fi.Mode().IsRegular() {
+			if m.store != nil {
+				m.store.PushToast("无法读取待转发文件", state.ToastError, 3500*time.Millisecond)
+			}
+			return
+		}
+		if fi.Size() <= 0 {
+			removeStaged = true
+			if m.store != nil {
+				m.store.PushToast("待转发文件为空", state.ToastWarning, 3500*time.Millisecond)
+			}
+			return
+		}
+		if fi.Size() > maxIngestFileBytes {
+			removeStaged = true
+			if m.store != nil {
+				m.store.PushToast("文件超过 25MB 转发限制", state.ToastWarning, 3500*time.Millisecond)
+			}
+			return
+		}
+		f, openErr := os.Open(cleanPath)
+		if openErr != nil {
+			if m.store != nil {
+				m.store.PushToast("无法读取待转发文件", state.ToastError, 3500*time.Millisecond)
+			}
+			return
+		}
+		data, err := io.ReadAll(io.LimitReader(f, maxIngestFileBytes+1))
+		_ = f.Close()
 		if err != nil || len(data) == 0 {
 			if m.store != nil {
 				m.store.PushToast("无法读取待转发文件", state.ToastError, 3500*time.Millisecond)
@@ -347,6 +444,7 @@ func (m *Modal) IngestFile(ctx context.Context, sourceApp, filePath string) {
 			return
 		}
 		if len(data) > maxIngestFileBytes {
+			removeStaged = true
 			if m.store != nil {
 				m.store.PushToast("文件超过 25MB 转发限制", state.ToastWarning, 3500*time.Millisecond)
 			}
@@ -373,6 +471,7 @@ func (m *Modal) IngestFile(ctx context.Context, sourceApp, filePath string) {
 			}
 			return
 		}
+		removeStaged = true
 		if item.ID != "" {
 			m.EnqueueItem(item)
 		} else {
@@ -438,7 +537,9 @@ func (m *Modal) loadNoosphereMeta() {
 
 	m.mu.Lock()
 	m.noosphereLoading = false
-	m.noosphereLoaded = true
+	if ovErr == nil || csErr == nil {
+		m.noosphereLoaded = true
+	}
 	if ovErr == nil {
 		realms := make([]api.NoosphereRealm, 0, len(ov.Realms))
 		for _, r := range ov.Realms {
@@ -458,276 +559,427 @@ func (m *Modal) loadNoosphereMeta() {
 
 // View renders the global ShareInboxModal overlay when open.
 // Pass compact=true on iOS Mobile viewports and compact=false on Desktop viewports.
-func (m *Modal) View(c *ui.Context, pal theme.Palette, compact bool) {
-	if m == nil {
+func (m *Modal) View(pal theme.Palette, compact bool) {
+	c := ui.Current()
+	if m == nil || c == nil {
 		return
 	}
-	m.mu.RLock()
-	if !m.opened || len(m.queue) == 0 {
-		m.mu.RUnlock()
-		return
+	m.initFormSignals()
+	rev := m.localRev()
+	rev.BindUIContext(c)
+	if m.store != nil {
+		m.store.BindUIContext(c)
 	}
-	queue := append([]api.ShareInboxItem(nil), m.queue...)
-	idx := m.activeIndex
-	if idx < 0 || idx >= len(queue) {
-		idx = 0
-	}
-	submitting := m.submitting
-	lastErr := m.lastErr
-	realms := append([]api.NoosphereRealm(nil), m.realms...)
-	var concierge *api.ConciergeLiveState
-	if m.concierge != nil {
-		cp := *m.concierge
-		concierge = &cp
-	}
-	m.mu.RUnlock()
 
-	active := queue[idx]
-	m.syncFormForItem(active, realms, concierge)
+	isOpen := ui.NewMemo(func() bool {
+		_ = rev.Sig().Get()
+		return m.IsOpen()
+	})
 
-	// Collect sessions, agents, and projects from Store
-	sessions, agents, projects, liveLinks := m.collectStoreCatalog()
-	if len(realms) == 0 && m.store != nil {
-		m.store.Read(func(st *state.State) {
-			for _, r := range st.Noosphere.Glance.Realms {
-				if !r.Archived {
-					realms = append(realms, r)
-				}
-			}
+	ui.Show(isOpen, func() {
+		ui.Overlay(func() {
+			m.renderOverlay(c, rev, pal, compact)
 		})
-	}
-	if m.selectedSessionKey == "" && len(sessions) > 0 {
-		m.selectedSessionKey = sessions[0].Key()
-	}
-	if m.newAgentID == "" && len(agents) > 0 {
-		m.newAgentID = agents[0].ID
-	}
-	if m.newWorkspace == "" && len(projects) > 0 {
-		m.newWorkspace = projects[0].Workspace
-	}
-	if m.noosphereRealmID == "" && len(realms) > 0 {
-		m.noosphereRealmID = pickPreferredRealmID(realms, concierge)
-	}
+	})
+}
 
-	ui.Overlay(c, func() {
-		scrim := ui.Box(c.Key("share-modal-scrim")).
-			Fill().
-			Background(ui.RGBA(12, 13, 18, 0.46)).
-			Center()
-		if scrim.OverlayShortcut(0, ui.KeyEscape) || scrim.OverlayShortcut(0, ui.KeyBack) {
-			m.Close()
+func (m *Modal) renderOverlay(c *ui.Context, rev *state.LocalRev, basePal theme.Palette, compact bool) {
+	sizeReader := c.Size()
+	safeReader := c.SafeArea()
+
+	scrimInsets := func() (padTop, padRight, padBottom, padLeft float32, isCompact bool) {
+		sz := sizeReader.Get()
+		sa := safeReader.Get()
+		isCompact = compact || (sz.Width > 0 && sz.Width < 560)
+		if isCompact {
+			padTop = max(float32(10), sa.Top+8)
+			padBottom = max(float32(10), sa.Bottom+8)
+			padLeft = max(float32(10), sa.Left+10)
+			padRight = max(float32(10), sa.Right+10)
 			return
 		}
-		if compact {
-			scrim.Padding(12, 10)
-		} else {
-			scrim.Padding(24, 24)
-		}
-		scrim.Children(func() {
-			modalW := float32(660)
-			maxH := float32(720)
+		padTop = max(float32(24), sa.Top+16)
+		padBottom = max(float32(24), sa.Bottom+16)
+		padLeft = max(float32(24), sa.Left+16)
+		padRight = max(float32(24), sa.Right+16)
+		return
+	}
+
+	scrim := ui.Box().Key("share-modal-scrim").
+		Style(
+			style.Width(style.Fill),
+			style.Height(style.Fill),
+			style.Padding(func() style.Edges {
+				pt, pr, pb, pl, _ := scrimInsets()
+				return style.Pad(pt, pr, pb, pl)
+			}),
+			style.Background(style.RGBA(12, 13, 18, 0.46)),
+			style.Align(style.Center),
+			style.Justify(style.Center),
+		).
+		Modal().
+		OverlayShortcut(0, ui.KeyEscape, func() {
+			m.Close()
+		}).
+		OverlayShortcut(0, ui.KeyBack, func() {
+			m.Close()
+		})
+
+	modalWAttr := style.Width(func() float32 {
+		sz := sizeReader.Get()
+		_, pr, _, pl, isCompact := scrimInsets()
+		vw := sz.Width
+		if vw <= 0 {
 			if compact {
-				vw, vh := c.Size()
-				if vw > 0 {
-					modalW = vw - 20
-				} else {
-					modalW = 360
+				return 360
+			}
+			return 660
+		}
+		availW := max(float32(240), vw-pl-pr)
+		if isCompact {
+			return availW
+		}
+		return min(float32(660), availW)
+	})
+	maxHAttr := style.MaxHeight(func() float32 {
+		sz := sizeReader.Get()
+		pt, _, pb, _, isCompact := scrimInsets()
+		vh := sz.Height
+		if vh <= 0 {
+			if compact {
+				return 640
+			}
+			return 720
+		}
+		availH := vh - pt - pb
+		if availH < 180 {
+			sa := safeReader.Get()
+			availH = max(float32(160), vh-sa.Top-sa.Bottom-8)
+		}
+		if !isCompact && availH > 720 {
+			return 720
+		}
+		return availH
+	})
+
+	type shareSyncKey struct {
+		rev         uint64
+		sessionsVer uint64
+		nooVer      uint64
+	}
+	ui.Watch(func() shareSyncKey {
+		k := shareSyncKey{rev: rev.Sig().Get()}
+		if m.store != nil {
+			k.sessionsVer = m.store.SessionsSig().Get()
+			k.nooVer = m.store.NoosphereSig().Get()
+		}
+		return k
+	}, func(_, _ shareSyncKey) {
+		m.mu.RLock()
+		if !m.opened || len(m.queue) == 0 {
+			m.mu.RUnlock()
+			return
+		}
+		idx := m.activeIndex
+		if idx < 0 || idx >= len(m.queue) {
+			idx = 0
+		}
+		active := m.queue[idx]
+		realms := append([]api.NoosphereRealm(nil), m.realms...)
+		var concierge *api.ConciergeLiveState
+		if m.concierge != nil {
+			cp := *m.concierge
+			concierge = &cp
+		}
+		m.mu.RUnlock()
+
+		m.syncFormForItem(active, realms, concierge)
+		sessions, agents, projects, _ := m.collectStoreCatalog()
+		if len(realms) == 0 && m.store != nil {
+			m.store.Read(func(st *state.State) {
+				for _, r := range st.Noosphere.Glance.Realms {
+					if !r.Archived {
+						realms = append(realms, r)
+					}
 				}
-				if vh > 0 {
-					maxH = vh - 48
-				} else {
-					maxH = 640
-				}
+			})
+		}
+		if m.selectedSessionKey == "" && len(sessions) > 0 {
+			m.selectedSessionKey = sessions[0].Key()
+		}
+		if m.newAgentID == "" && len(agents) > 0 {
+			m.newAgentID = agents[0].ID
+		}
+		if m.newWorkspaceSig.Peek() == "" && len(projects) > 0 {
+			m.newWorkspaceSig.Set(projects[0].Workspace)
+		}
+		if m.noosphereRealmID == "" && len(realms) > 0 {
+			m.noosphereRealmID = pickPreferredRealmID(realms, concierge)
+		}
+	})
+
+	scrim.Children(func() {
+		ui.Dynamic(func() {
+			_ = rev.Sig().Get()
+			pal := basePal
+			if m.store != nil {
+				_ = m.store.SessionsSig().Get()
+				_ = m.store.NoosphereSig().Get()
+				pal = theme.For(m.store.DarkSig().Get())
 			}
 
-			card := ui.Column(c.Key("share-modal-card")).
-				Width(modalW).
-				MaxHeight(maxH).
-				Radius(14).
-				Background(pal.CardBg).
-				Border(1, pal.BorderStrong).
-				Shadow(0, 18, 42, -6, ui.RGBA(0, 0, 0, 0.34)).
+			m.mu.RLock()
+			if !m.opened || len(m.queue) == 0 {
+				m.mu.RUnlock()
+				return
+			}
+			queue := append([]api.ShareInboxItem(nil), m.queue...)
+			idx := m.activeIndex
+			if idx < 0 || idx >= len(queue) {
+				idx = 0
+			}
+			submitting := m.submitting
+			lastErr := m.lastErr
+			realms := append([]api.NoosphereRealm(nil), m.realms...)
+			var concierge *api.ConciergeLiveState
+			if m.concierge != nil {
+				cp := *m.concierge
+				concierge = &cp
+			}
+			m.mu.RUnlock()
+
+			active := queue[idx]
+
+			// Collect sessions, agents, and projects from Store
+			sessions, agents, projects, liveLinks := m.collectStoreCatalog()
+			if len(realms) == 0 && m.store != nil {
+				m.store.Read(func(st *state.State) {
+					for _, r := range st.Noosphere.Glance.Realms {
+						if !r.Archived {
+							realms = append(realms, r)
+						}
+					}
+				})
+			}
+			if m.selectedSessionKey == "" && len(sessions) > 0 {
+				m.selectedSessionKey = sessions[0].Key()
+			}
+			if m.newAgentID == "" && len(agents) > 0 {
+				m.newAgentID = agents[0].ID
+			}
+			if m.noosphereRealmID == "" && len(realms) > 0 {
+				m.noosphereRealmID = pickPreferredRealmID(realms, concierge)
+			}
+
+			card := ui.Column().Key("share-modal-card").
+				Style(
+					modalWAttr,
+					maxHAttr,
+					style.Radius(14),
+					style.Background(pal.CardBg),
+					style.BorderWidth(1),
+					style.BorderColor(pal.BorderStrong),
+					style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 42, Spread: -6, Color: style.RGBA(0, 0, 0, 0.34)}),
+				).
 				Role(ui.RoleDialog).
 				Label("外部转发内容")
 
 			card.Children(func() {
 				// 1. Header Bar
-				m.renderHeader(c, pal, active, idx, len(queue))
+				m.renderHeader(pal, rev, active, idx, len(queue))
 
 				// 2. Scrollable Body
-				ui.Scroll(c.Key("share-modal-scroll")).
-					Grow(1).
-					FillWidth().
-					MinHeight(0).
+				ui.ScrollView().Key("share-modal-scroll").
+					Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
 					Children(func() {
-						ui.Column(c).
-							FillWidth().
-							Padding(14, 16, 16, 16).
-							Gap(12).
+						ui.Column().
+							Style(style.Width(style.Fill), style.Padding(14, 16, 16, 16), style.Gap(12)).
 							Children(func() {
 								if lastErr != "" {
-									ui.Row(c).
-										FillWidth().
-										Padding(8, 10).
-										Radius(8).
-										Background(pal.RedSoft).
-										Border(1, pal.Red.Alpha(0.35)).
-										Gap(6).
-										AlignItems(ui.Center).
+									ui.Row().
+										Style(
+											style.Width(style.Fill),
+											style.Padding(8, 10),
+											style.Radius(8),
+											style.Background(pal.RedSoft),
+											style.BorderWidth(1),
+											style.BorderColor(pal.Red.Alpha(0.35)),
+											style.Gap(6),
+											style.Align(style.Center),
+										).
 										Children(func() {
 											if ic := theme.Icon("alert-triangle"); ic != nil {
-												ui.Icon(c, ic).FontSize(13).TextColor(pal.Red).Shrink(0)
+												ui.Icon(ic).Style(style.FontSize(13), style.TextColor(pal.Red), style.NoShrink(true))
 											}
-											ui.Text(c, lastErr).FontSize(12).TextColor(pal.Red).Grow(1)
+											ui.Text(lastErr).Style(style.FontSize(12), style.TextColor(pal.Red), style.Grow(1))
 										})
 								}
 
 								// Editable content preview
-								m.renderContentSection(c, pal, active)
+								m.renderContentSection(pal, rev, active)
 
 								// Destination segmented tabs
-								m.renderDestinationTabs(c, pal)
+								m.renderDestinationTabs(pal, rev)
 
 								// Destination-specific panel
 								switch m.destination {
 								case "new_session":
-									m.renderNewSessionPanel(c, pal, agents, projects)
+									m.renderNewSessionPanel(pal, rev, agents, projects)
 								case "noosphere":
-									m.renderNoospherePanel(c, pal, realms, concierge, sessions, liveLinks)
+									m.renderNoospherePanel(pal, rev, realms, concierge, sessions, liveLinks)
 								case "todo":
-									m.renderTodoPanel(c, pal)
+									m.renderTodoPanel(pal, rev)
 								default:
-									m.renderExistingSessionPanel(c, pal, sessions)
+									m.renderExistingSessionPanel(pal, rev, sessions)
 								}
 							})
 					})
 
 				// 3. Footer Action Bar
-				m.renderFooter(c, pal, active, submitting, realms, concierge, sessions, liveLinks)
+				m.renderFooter(pal, active, submitting, realms, concierge, sessions, liveLinks)
 			})
 		})
 	})
 }
 
-func (m *Modal) renderHeader(c *ui.Context, pal theme.Palette, active api.ShareInboxItem, idx, total int) {
+func (m *Modal) renderHeader(pal theme.Palette, rev *state.LocalRev, active api.ShareInboxItem, idx, total int) {
 	sourceLabel := strings.TrimSpace(active.SourceApp)
 	if sourceLabel == "" {
 		sourceLabel = "外部共享"
 	}
 	cleanedTitle := cleanShareTitle(active.Title)
 
-	ui.Row(c.Key("share-modal-header")).
-		FillWidth().
-		Padding(12, 16).
-		Gap(8).
-		AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.Border).
-		Shrink(0).
+	ui.Row().Key("share-modal-header").
+		Style(
+			style.Width(style.Fill),
+			style.Padding(12, 16),
+			style.Gap(8),
+			style.Align(style.Center),
+			style.BorderColor(pal.Border),
+			style.NoShrink(true),
+			style.BorderWidth(0, 0, 1, 0),
+		).
 		Children(func() {
 			if ic := theme.Icon("handoff"); ic != nil {
-				ui.Icon(c, ic).FontSize(16).TextColor(pal.Orange).Shrink(0)
+				ui.Icon(ic).Style(style.FontSize(16), style.TextColor(pal.Orange), style.NoShrink(true))
 			}
-			ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-				ui.Row(c).Gap(7).AlignItems(ui.Center).Wrap().Children(func() {
-					ui.Text(c, "收到外部转发").FontSize(14.5).FontWeight(700).TextColor(pal.Ink).SingleLine()
-					shareBadge(c, sourceLabel, pal.Orange, pal.OrangeSoft)
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+				ui.Row().Style(style.Gap(7), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					ui.Text("收到外部转发").Style(style.FontSize(14.5), style.FontWeight(700), style.TextColor(pal.Ink), style.SingleLine(true))
+					shareBadge(sourceLabel, pal.Orange, pal.OrangeSoft)
 					if len(active.Files) > 0 {
-						shareBadge(c, fmt.Sprintf("%d 个文件", len(active.Files)), pal.Blue, pal.BlueSoft)
+						shareBadge(fmt.Sprintf("%d 个文件", len(active.Files)), pal.Blue, pal.BlueSoft)
 					}
 				})
 				if cleanedTitle != "" {
-					ui.Text(c, cleanedTitle).FontSize(11.5).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+					ui.Text(cleanedTitle).Style(style.FontSize(11.5), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 				}
 			})
 
 			if total > 1 {
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-					if shareBtn(c, pal, "share-prev", "chevron-left", "", false, false, 26).Label("上一条转发").Clicked() {
+				ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+					shareBtn(pal, "share-prev", "chevron-left", "", false, false, 26).Label("上一条转发").OnClick(func() {
 						m.mu.Lock()
-						if m.activeIndex > 0 {
-							m.activeIndex--
-						} else {
-							m.activeIndex = len(m.queue) - 1
+						if len(m.queue) > 0 {
+							if m.activeIndex > 0 {
+								m.activeIndex--
+							} else {
+								m.activeIndex = len(m.queue) - 1
+							}
 						}
 						m.mu.Unlock()
-					}
-					ui.Text(c, fmt.Sprintf("%d/%d", idx+1, total)).Font("monospace").FontSize(11).FontWeight(650).TextColor(pal.Muted).SingleLine()
-					if shareBtn(c, pal, "share-next", "chevron-right", "", false, false, 26).Label("下一条转发").Clicked() {
+						rev.Bump()
+					})
+					ui.Textf("%d/%d", idx+1, total).Style(style.Font("monospace"), style.FontSize(11), style.FontWeight(650), style.TextColor(pal.Muted), style.SingleLine(true))
+					shareBtn(pal, "share-next", "chevron-right", "", false, false, 26).Label("下一条转发").OnClick(func() {
 						m.mu.Lock()
-						m.activeIndex = (m.activeIndex + 1) % len(m.queue)
+						if len(m.queue) > 0 {
+							m.activeIndex = (m.activeIndex + 1) % len(m.queue)
+						}
 						m.mu.Unlock()
-					}
+						rev.Bump()
+					})
 				})
 			}
 
-			closeBtn := shareBtn(c, pal, "share-close-x", "x", "", false, false, 26).Label("关闭转发弹窗")
-			if closeBtn.Clicked() {
+			closeBtn := shareBtn(pal, "share-close-x", "x", "", false, false, 26).Label("关闭转发弹窗")
+			closeBtn.OnClick(func() {
 				m.Close()
-			}
+			})
 		})
 }
 
-func (m *Modal) renderContentSection(c *ui.Context, pal theme.Palette, active api.ShareInboxItem) {
-	ui.Column(c.Key("share-content-sec")).FillWidth().Gap(8).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-			ui.Text(c, "转发正文").FontSize(12).FontWeight(650).TextColor(pal.Ink)
+func (m *Modal) renderContentSection(pal theme.Palette, rev *state.LocalRev, active api.ShareInboxItem) {
+	ui.Column().Key("share-content-sec").Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+			ui.Text("转发正文").Style(style.FontSize(12), style.FontWeight(650), style.TextColor(pal.Ink))
 			if strings.TrimSpace(active.ExtractedText) != "" {
-				shareBadge(c, "已自动提取压缩包聊天记录", pal.Emerald, pal.EmeraldSoft)
+				shareBadge("已自动提取压缩包聊天记录", pal.Emerald, pal.EmeraldSoft)
 			}
 		})
-		ui.TextArea(c.Key("share-body-input-"+active.ID), &m.editedBody).
+		ui.TextArea(m.editedBodySig).
 			Placeholder("可在此编辑或补充转发文本内容…").
-			PlaceholderColor(pal.Subtle).
-			Label("转发正文内容").
-			FillWidth().
-			Height(82).
-			Padding(8, 10).
-			Radius(8).
-			Background(pal.WellBg).
-			Border(1, pal.Border).
-			FontSize(12.5).
-			TextColor(pal.Ink)
+			Key("share-body-input-"+active.ID).
+			Style(
+				style.PlaceholderColor(pal.Subtle),
+				style.Width(style.Fill),
+				style.Height(82),
+				style.Padding(8, 10),
+				style.Radius(8),
+				style.Background(pal.WellBg),
+				style.BorderWidth(1),
+				style.BorderColor(pal.Border),
+				style.FontSize(12.5),
+				style.TextColor(pal.Ink),
+			).
+			Label("转发正文内容")
 
 		if len(active.Files) > 0 {
-			ui.Column(c).FillWidth().Gap(5).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
 				selCnt := 0
 				for _, f := range active.Files {
 					if m.selectedFileIDs[f.ID] {
 						selCnt++
 					}
 				}
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-					ui.Text(c, fmt.Sprintf("附带文件（已选 %d/%d）", selCnt, len(active.Files))).FontSize(12).FontWeight(640).TextColor(pal.Ink)
-					ui.Box(c).Grow(1)
-					if shareBtn(c, pal, "share-files-all", "", "全选", false, false, 22).Clicked() {
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+					ui.Textf("附带文件（已选 %d/%d）", selCnt, len(active.Files)).Style(style.FontSize(12), style.FontWeight(640), style.TextColor(pal.Ink))
+					ui.Box().Style(style.Grow(1))
+					shareBtn(pal, "share-files-all", "", "全选", false, false, 22).OnClick(func() {
 						for _, f := range active.Files {
 							m.selectedFileIDs[f.ID] = true
 						}
-					}
-					if shareBtn(c, pal, "share-files-none", "", "清空", false, false, 22).Clicked() {
+						rev.Bump()
+					})
+					shareBtn(pal, "share-files-none", "", "清空", false, false, 22).OnClick(func() {
 						for _, f := range active.Files {
 							m.selectedFileIDs[f.ID] = false
 						}
-					}
+						rev.Bump()
+					})
 				})
 
-				ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Wrap(true)).Children(func() {
 					for _, f := range active.Files {
 						f := f
 						checked := m.selectedFileIDs[f.ID]
-						chip := ui.ButtonBase(c.Key("share-file-" + f.ID)).
-							Padding(5, 9).
-							Gap(6).
-							Radius(8).
-							AlignItems(ui.Center).
-							Cursor(ui.CursorPointer).
-							Label("选择文件 " + f.Name)
+						bg, bd := pal.WellBg, pal.Border
 						if checked {
-							chip.Background(pal.OrangeSoft).Border(1, pal.Orange.Alpha(0.65))
-						} else {
-							chip.Background(pal.WellBg).Border(1, pal.Border)
+							bg, bd = pal.OrangeSoft, pal.Orange.Alpha(0.65)
 						}
+						chip := ui.ButtonBase().Key("share-file-"+f.ID).
+							Style(
+								style.Padding(5, 9),
+								style.Gap(6),
+								style.Radius(8),
+								style.Align(style.Center),
+								style.Background(bg),
+								style.BorderWidth(1),
+								style.BorderColor(bd),
+								style.Cursor(style.CursorPointer),
+								style.Hover(style.BorderColor(pal.BorderStrong)),
+							).
+							Label("选择文件 " + f.Name)
 						chip.Children(func() {
 							mark := "○"
 							markCol := pal.Subtle
@@ -735,18 +987,19 @@ func (m *Modal) renderContentSection(c *ui.Context, pal theme.Palette, active ap
 								mark = "✓"
 								markCol = pal.Orange
 							}
-							ui.Text(c, mark).FontSize(11).FontWeight(700).TextColor(markCol).SingleLine()
-							ui.Text(c, truncateRunes(f.Name, 32)).FontSize(11.5).FontWeight(580).TextColor(pal.Ink).SingleLine()
+							ui.Text(mark).Style(style.FontSize(11), style.FontWeight(700), style.TextColor(markCol), style.SingleLine(true))
+							ui.Text(truncateRunes(f.Name, 32)).Style(style.FontSize(11.5), style.FontWeight(580), style.TextColor(pal.Ink), style.SingleLine(true))
 							if f.Size > 0 {
-								ui.Text(c, formatFileSize(f.Size)).Font("monospace").FontSize(10).TextColor(pal.Subtle).SingleLine()
+								ui.Text(formatFileSize(f.Size)).Style(style.Font("monospace"), style.FontSize(10), style.TextColor(pal.Subtle), style.SingleLine(true))
 							}
 							if f.FromArchive {
-								shareBadge(c, "已解压", pal.Emerald, pal.EmeraldSoft)
+								shareBadge("已解压", pal.Emerald, pal.EmeraldSoft)
 							}
 						})
-						if chip.Clicked() {
+						chip.OnClick(func() {
 							m.selectedFileIDs[f.ID] = !checked
-						}
+							rev.Bump()
+						})
 					}
 				})
 			})
@@ -754,86 +1007,119 @@ func (m *Modal) renderContentSection(c *ui.Context, pal theme.Palette, active ap
 	})
 }
 
-func (m *Modal) renderDestinationTabs(c *ui.Context, pal theme.Palette) {
+func (m *Modal) renderDestinationTabs(pal theme.Palette, rev *state.LocalRev) {
 	tabs := []struct{ id, label string }{
 		{"session", "发给已有会话"},
 		{"new_session", "新建会话"},
 		{"noosphere", "转入识海"},
 		{"todo", "加入个人待办"},
 	}
-	ui.Row(c.Key("share-dest-tabs")).
-		FillWidth().
-		Padding(3, 3).
-		Gap(4).
-		Radius(9).
-		Background(pal.WellBg).
-		Border(1, pal.Border).
-		Wrap().
+	ui.Row().Key("share-dest-tabs").
+		Style(
+			style.Width(style.Fill),
+			style.Padding(3, 3),
+			style.Gap(4),
+			style.Radius(9),
+			style.Background(pal.WellBg),
+			style.BorderWidth(1),
+			style.BorderColor(pal.Border),
+			style.Wrap(true),
+		).
 		Children(func() {
 			for _, t := range tabs {
 				t := t
 				active := m.destination == t.id
-				btn := ui.ButtonBase(c.Key("share-dest-" + t.id)).
-					Grow(1).
-					Height(30).
-					Padding(0, 10).
-					Radius(7).
-					Center().
-					Cursor(ui.CursorPointer).
-					Role(ui.RoleTab).
-					Label(t.label)
 				fg := pal.Muted
 				w := 540
+				attrs := []style.Attr{
+					style.Grow(1),
+					style.Height(30),
+					style.Padding(0, 10),
+					style.Radius(7),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.Cursor(style.CursorPointer),
+				}
 				if active {
-					btn.Background(pal.CardBg).Border(1, pal.BorderStrong)
+					attrs = append(attrs,
+						style.Background(pal.CardBg),
+						style.BorderWidth(1),
+						style.BorderColor(pal.BorderStrong),
+					)
 					fg = pal.Ink
 					w = 660
-				} else if btn.Hovered() {
-					btn.Background(pal.CardHover)
-					fg = pal.Ink
+				} else {
+					attrs = append(attrs,
+						style.Hover(style.Background(pal.CardHover)),
+						style.Pressed(style.Background(pal.CardBg)),
+					)
 				}
+				btn := ui.ButtonBase().Key("share-dest-" + t.id).
+					Style(attrs...).
+					Role(ui.RoleTab).
+					Label(t.label)
 				btn.Children(func() {
-					ui.Text(c, t.label).FontSize(12).FontWeight(w).TextColor(fg).SingleLine()
+					ui.Text(t.label).Style(style.FontSize(12), style.FontWeight(style.Weight(w)), style.TextColor(fg), style.SingleLine(true))
 				})
-				if btn.Clicked() {
-					m.destination = t.id
-				}
+				btn.OnClick(func() {
+					if m.destination != t.id {
+						m.destination = t.id
+						rev.Bump()
+					}
+				})
 			}
 		})
 }
 
-func (m *Modal) renderExistingSessionPanel(c *ui.Context, pal theme.Palette, sessions []api.Session) {
-	q := strings.ToLower(strings.TrimSpace(m.sessionQuery))
-	filtered := make([]api.Session, 0, min(len(sessions), 20))
-	for _, s := range sessions {
-		if q != "" {
-			hay := strings.ToLower(s.Title + " " + s.ID + " " + s.Workspace + " " + s.AgentID + " " + s.ProjectName)
-			if !strings.Contains(hay, q) {
-				continue
+func (m *Modal) renderExistingSessionPanel(pal theme.Palette, rev *state.LocalRev, sessions []api.Session) {
+	ui.Column().Key("share-panel-session").Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+		shareInput(pal, "share-sess-search", m.sessionQuerySig, "搜索目标会话名称、项目或工作目录…")
+
+		// Only the filtered session list re-runs as the user types in the search box,
+		// keeping focus and caret steady in share-sess-search.
+		ui.Dynamic(func() {
+			q := strings.ToLower(strings.TrimSpace(m.sessionQuerySig.Get()))
+			filtered := make([]api.Session, 0, min(len(sessions), 20))
+			for _, s := range sessions {
+				if q != "" {
+					hay := strings.ToLower(s.Title + " " + s.ID + " " + s.Workspace + " " + s.AgentID + " " + s.ProjectName)
+					if !strings.Contains(hay, q) {
+						continue
+					}
+				}
+				filtered = append(filtered, s)
+				if len(filtered) >= 20 {
+					break
+				}
 			}
-		}
-		filtered = append(filtered, s)
-		if len(filtered) >= 20 {
-			break
-		}
-	}
 
-	ui.Column(c.Key("share-panel-session")).FillWidth().Gap(8).Children(func() {
-		shareInput(c, pal, "share-sess-search", &m.sessionQuery, "搜索目标会话名称、项目或工作目录…")
+			if len(filtered) == 0 {
+				ui.Box().Style(
+					style.Width(style.Fill),
+					style.Padding(14, 12),
+					style.Radius(8),
+					style.Background(pal.WellBg),
+					style.BorderWidth(1),
+					style.BorderColor(pal.Border),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+				).Children(func() {
+					ui.Text("没有匹配的活跃会话，可切换到「新建会话」").Style(style.FontSize(12), style.TextColor(pal.Subtle))
+				})
+				return
+			}
 
-		if len(filtered) == 0 {
-			ui.Box(c).FillWidth().Padding(14, 12).Radius(8).Background(pal.WellBg).Border(1, pal.Border).Center().Children(func() {
-				ui.Text(c, "没有匹配的活跃会话，可切换到「新建会话」").FontSize(12).TextColor(pal.Subtle)
-			})
-		} else {
-			ui.Scroll(c.Key("share-sess-list")).
-				FillWidth().
-				MaxHeight(168).
-				Radius(8).
-				Background(pal.WellBg).
-				Border(1, pal.Border).
+			ui.ScrollView().Key("share-sess-list").
+				Style(
+					style.Width(style.Fill),
+					style.MaxHeight(168),
+					style.Radius(8),
+					style.Background(pal.WellBg),
+					style.BorderWidth(1),
+					style.BorderColor(pal.Border),
+				).
 				Children(func() {
-					ui.Column(c).FillWidth().Padding(4).Gap(3).Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Padding(4), style.Gap(3)).Children(func() {
 						for _, s := range filtered {
 							s := s
 							key := s.Key()
@@ -842,19 +1128,29 @@ func (m *Modal) renderExistingSessionPanel(c *ui.Context, pal theme.Palette, ses
 							if title == "" {
 								title = s.ID
 							}
-							row := ui.ButtonBase(c.Key("share-sess-row-" + key)).
-								FillWidth().
-								Padding(7, 10).
-								Gap(8).
-								Radius(7).
-								AlignItems(ui.Center).
-								Cursor(ui.CursorPointer).
-								Label("选择会话 " + title)
-							if sel {
-								row.Background(pal.OrangeSoft).Border(1, pal.Orange.Alpha(0.6))
-							} else if row.Hovered() {
-								row.Background(pal.CardHover)
+							attrs := []style.Attr{
+								style.Width(style.Fill),
+								style.Padding(7, 10),
+								style.Gap(8),
+								style.Radius(7),
+								style.Align(style.Center),
+								style.Cursor(style.CursorPointer),
 							}
+							if sel {
+								attrs = append(attrs,
+									style.Background(pal.OrangeSoft),
+									style.BorderWidth(1),
+									style.BorderColor(pal.Orange.Alpha(0.6)),
+								)
+							} else {
+								attrs = append(attrs,
+									style.Hover(style.Background(pal.CardHover)),
+									style.Pressed(style.Background(pal.CardBg)),
+								)
+							}
+							row := ui.ButtonBase().Key("share-sess-row-" + key).
+								Style(attrs...).
+								Label("选择会话 " + title)
 							row.Children(func() {
 								dotCol := pal.Subtle
 								if sel {
@@ -862,9 +1158,9 @@ func (m *Modal) renderExistingSessionPanel(c *ui.Context, pal theme.Palette, ses
 								} else if s.Status == "running" {
 									dotCol = pal.Emerald
 								}
-								theme.StatusDot(c, dotCol, 6.5)
-								ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-									ui.Text(c, title).FontSize(12.5).FontWeight(620).TextColor(pal.Ink).SingleLine().Ellipsis("…")
+								theme.StatusDot(dotCol, 6.5)
+								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+									ui.Text(title).Style(style.FontSize(12.5), style.FontWeight(620), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"))
 									sub := strings.TrimSpace(s.ProjectName)
 									if sub == "" {
 										sub = strings.TrimSpace(s.Workspace)
@@ -877,170 +1173,203 @@ func (m *Modal) renderExistingSessionPanel(c *ui.Context, pal theme.Palette, ses
 										}
 									}
 									if sub != "" {
-										ui.Text(c, sub).FontSize(10.5).TextColor(pal.Subtle).SingleLine().Ellipsis("…")
+										ui.Text(sub).Style(style.FontSize(10.5), style.TextColor(pal.Subtle), style.SingleLine(true), style.Ellipsis("…"))
 									}
 								})
 							})
-							if row.Clicked() {
-								m.selectedSessionKey = key
-							}
+							row.OnClick(func() {
+								if m.selectedSessionKey != key {
+									m.selectedSessionKey = key
+									rev.Bump()
+								}
+							})
 						}
 					})
 				})
-		}
+		})
 
-		shareInput(c, pal, "share-sess-instr", &m.instruction, "附加处理要求（可选，如：帮我提炼要点并整理成待办）…")
+		shareInput(pal, "share-sess-instr", m.instructionSig, "附加处理要求（可选，如：帮我提炼要点并整理成待办）…")
 	})
 }
 
-func (m *Modal) renderNewSessionPanel(c *ui.Context, pal theme.Palette, agents []api.Agent, projects []api.Project) {
-	ui.Column(c.Key("share-panel-new-session")).FillWidth().Gap(8).Children(func() {
+func (m *Modal) renderNewSessionPanel(pal theme.Palette, rev *state.LocalRev, agents []api.Agent, projects []api.Project) {
+	ui.Column().Key("share-panel-new-session").Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 		if len(agents) > 0 {
-			ui.Column(c).FillWidth().Gap(4).Children(func() {
-				ui.Text(c, "选择智能体").FontSize(11.5).FontWeight(620).TextColor(pal.Muted)
-				ui.Row(c).FillWidth().Gap(5).Wrap().Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+				ui.Text("选择智能体").Style(style.FontSize(11.5), style.FontWeight(620), style.TextColor(pal.Muted))
+				ui.Row().Style(style.Width(style.Fill), style.Gap(5), style.Wrap(true)).Children(func() {
 					for _, ag := range agents {
 						ag := ag
 						name := strings.TrimSpace(ag.Name)
 						if name == "" {
 							name = ag.ID
 						}
-						if sharePill(c, pal, "share-ag-"+ag.ID, name, m.newAgentID == ag.ID).Clicked() {
-							m.newAgentID = ag.ID
-						}
+						sharePill(pal, "share-ag-"+ag.ID, name, m.newAgentID == ag.ID).OnClick(func() {
+							if m.newAgentID != ag.ID {
+								m.newAgentID = ag.ID
+								rev.Bump()
+							}
+						})
 					}
 				})
 			})
 		}
 
 		if len(projects) > 0 {
-			ui.Column(c).FillWidth().Gap(4).Children(func() {
-				ui.Text(c, "快捷选择工作区").FontSize(11.5).FontWeight(620).TextColor(pal.Muted)
-				ui.Row(c).FillWidth().Gap(5).Wrap().Children(func() {
-					for i, pr := range projects {
-						if i >= 6 {
-							break
+			ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+				ui.Text("快捷选择工作区").Style(style.FontSize(11.5), style.FontWeight(620), style.TextColor(pal.Muted))
+				ui.Dynamic(func() {
+					curWS := m.newWorkspaceSig.Get()
+					ui.Row().Style(style.Width(style.Fill), style.Gap(5), style.Wrap(true)).Children(func() {
+						for i, pr := range projects {
+							if i >= 6 {
+								break
+							}
+							pr := pr
+							lbl := strings.TrimSpace(pr.ProjectName)
+							if lbl == "" {
+								lbl = filepath.Base(strings.ReplaceAll(pr.Workspace, `\`, "/"))
+							}
+							sharePill(pal, fmt.Sprintf("share-proj-%d", i), lbl, curWS == pr.Workspace).OnClick(func() {
+								m.newWorkspaceSig.Set(pr.Workspace)
+							})
 						}
-						pr := pr
-						lbl := strings.TrimSpace(pr.ProjectName)
-						if lbl == "" {
-							lbl = filepath.Base(strings.ReplaceAll(pr.Workspace, `\`, "/"))
-						}
-						if sharePill(c, pal, fmt.Sprintf("share-proj-%d", i), lbl, m.newWorkspace == pr.Workspace).Clicked() {
-							m.newWorkspace = pr.Workspace
-						}
-					}
+					})
 				})
 			})
 		}
 
-		shareInput(c, pal, "share-new-ws", &m.newWorkspace, "工作目录路径（可选）")
-		shareInput(c, pal, "share-new-title", &m.newSessionTitle, "新会话标题")
-		shareInput(c, pal, "share-new-instr", &m.instruction, "附加处理要求（可选）…")
+		shareInput(pal, "share-new-ws", m.newWorkspaceSig, "工作目录路径（可选）")
+		shareInput(pal, "share-new-title", m.newSessionTitleSig, "新会话标题")
+		shareInput(pal, "share-new-instr", m.instructionSig, "附加处理要求（可选）…")
 	})
 }
 
 func (m *Modal) renderNoospherePanel(
-	c *ui.Context,
 	pal theme.Palette,
+	rev *state.LocalRev,
 	realms []api.NoosphereRealm,
 	concierge *api.ConciergeLiveState,
 	sessions []api.Session,
 	liveLinks []api.NoosphereLiveSessionLink,
 ) {
-	ui.Column(c.Key("share-panel-noosphere")).FillWidth().Gap(8).Children(func() {
+	ui.Column().Key("share-panel-noosphere").Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 		if len(realms) > 0 {
-			ui.Row(c).FillWidth().Gap(5).Wrap().AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "所属领域").FontSize(11.5).FontWeight(620).TextColor(pal.Muted)
+			ui.Row().Style(style.Width(style.Fill), style.Gap(5), style.Wrap(true), style.Align(style.Center)).Children(func() {
+				ui.Text("所属领域").Style(style.FontSize(11.5), style.FontWeight(620), style.TextColor(pal.Muted))
 				for _, rm := range realms {
 					rm := rm
-					if sharePill(c, pal, "share-rm-"+rm.ID, rm.Name, m.noosphereRealmID == rm.ID).Clicked() {
-						m.noosphereRealmID = rm.ID
-					}
+					sharePill(pal, "share-rm-"+rm.ID, rm.Name, m.noosphereRealmID == rm.ID).OnClick(func() {
+						if m.noosphereRealmID != rm.ID {
+							m.noosphereRealmID = rm.ID
+							rev.Bump()
+						}
+					})
 				}
 			})
 		}
 
-		ui.Row(c).FillWidth().Gap(6).Children(func() {
-			if sharePill(c, pal, "share-noo-act-sess", "发给本域识海会话", m.noosphereAction != "archive").Clicked() {
-				m.noosphereAction = "session"
-			}
-			if sharePill(c, pal, "share-noo-act-arch", "直接归档入库", m.noosphereAction == "archive").Clicked() {
-				m.noosphereAction = "archive"
-			}
+		ui.Row().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+			sharePill(pal, "share-noo-act-sess", "发给本域识海会话", m.noosphereAction != "archive").OnClick(func() {
+				if m.noosphereAction != "session" {
+					m.noosphereAction = "session"
+					rev.Bump()
+				}
+			})
+			sharePill(pal, "share-noo-act-arch", "直接归档入库", m.noosphereAction == "archive").OnClick(func() {
+				if m.noosphereAction != "archive" {
+					m.noosphereAction = "archive"
+					rev.Bump()
+				}
+			})
 		})
 
 		if m.noosphereAction != "archive" {
 			aid, sid, title := resolveBoundNoosphereSession(m.noosphereRealmID, realms, concierge, sessions, liveLinks)
-			ui.Row(c).
-				FillWidth().
-				Padding(8, 10).
-				Radius(8).
-				Background(pal.WellBg).
-				Border(1, pal.Border).
-				AlignItems(ui.Center).
-				Gap(8).
+			ui.Row().
+				Style(
+					style.Width(style.Fill),
+					style.Padding(8, 10),
+					style.Radius(8),
+					style.Background(pal.WellBg),
+					style.BorderWidth(1),
+					style.BorderColor(pal.Border),
+					style.Align(style.Center),
+					style.Gap(8),
+				).
 				Children(func() {
 					if aid != "" && sid != "" {
-						theme.StatusDot(c, pal.Emerald, 6.5)
-						ui.Text(c, "目标识海会话："+title).FontSize(12).FontWeight(620).TextColor(pal.Ink).Grow(1).SingleLine().Ellipsis("…")
+						theme.StatusDot(pal.Emerald, 6.5)
+						ui.Text("目标识海会话："+title).Style(style.FontSize(12), style.FontWeight(620), style.TextColor(pal.Ink), style.Grow(1), style.SingleLine(true), style.Ellipsis("…"))
 					} else {
-						theme.StatusDot(c, pal.Amber, 6.5)
-						ui.Text(c, "当前领域尚未绑定识海会话，可改用「直接归档入库」").FontSize(12).TextColor(pal.Muted).Grow(1)
+						theme.StatusDot(pal.Amber, 6.5)
+						ui.Text("当前领域尚未绑定识海会话，可改用「直接归档入库」").Style(style.FontSize(12), style.TextColor(pal.Muted), style.Grow(1))
 					}
 				})
-			shareInput(c, pal, "share-noo-instr", &m.noosphereInstruction, "对识海助手的补充说明（可选）…")
+			shareInput(pal, "share-noo-instr", m.noosphereInstructionSig, "对识海助手的补充说明（可选）…")
 		} else {
-			ui.Row(c).FillWidth().Gap(6).Children(func() {
-				if sharePill(c, pal, "share-noo-mem", "记入记忆 (L1)", m.noosphereMode != "knowledge").Clicked() {
-					m.noosphereMode = "memory"
-				}
-				if sharePill(c, pal, "share-noo-kn", "沉淀经验 (L2)", m.noosphereMode == "knowledge").Clicked() {
-					m.noosphereMode = "knowledge"
-				}
+			ui.Row().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+				sharePill(pal, "share-noo-mem", "记入记忆 (L1)", m.noosphereMode != "knowledge").OnClick(func() {
+					if m.noosphereMode != "memory" {
+						m.noosphereMode = "memory"
+						rev.Bump()
+					}
+				})
+				sharePill(pal, "share-noo-kn", "沉淀经验 (L2)", m.noosphereMode == "knowledge").OnClick(func() {
+					if m.noosphereMode != "knowledge" {
+						m.noosphereMode = "knowledge"
+						rev.Bump()
+					}
+				})
 			})
-			shareInput(c, pal, "share-noo-title", &m.noosphereTitle, "归档标题")
-			shareInput(c, pal, "share-noo-tags", &m.noosphereTags, "标签（逗号分隔，可选）")
+			shareInput(pal, "share-noo-title", m.noosphereTitleSig, "归档标题")
+			shareInput(pal, "share-noo-tags", m.noosphereTagsSig, "标签（逗号分隔，可选）")
 		}
 	})
 }
 
-func (m *Modal) renderTodoPanel(c *ui.Context, pal theme.Palette) {
-	ui.Column(c.Key("share-panel-todo")).FillWidth().Gap(8).Children(func() {
-		shareInput(c, pal, "share-todo-text", &m.todoText, "待办标题")
-		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "优先级").FontSize(11.5).FontWeight(620).TextColor(pal.Muted)
+func (m *Modal) renderTodoPanel(pal theme.Palette, rev *state.LocalRev) {
+	ui.Column().Key("share-panel-todo").Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+		shareInput(pal, "share-todo-text", m.todoTextSig, "待办标题")
+		ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+			ui.Text("优先级").Style(style.FontSize(11.5), style.FontWeight(620), style.TextColor(pal.Muted))
 			for _, pr := range []struct{ id, label string }{
 				{"high", "高"},
 				{"medium", "中"},
 				{"low", "低"},
 			} {
 				pr := pr
-				if sharePill(c, pal, "share-prio-"+pr.id, pr.label, m.todoPriority == pr.id).Clicked() {
-					m.todoPriority = pr.id
-				}
+				sharePill(pal, "share-prio-"+pr.id, pr.label, m.todoPriority == pr.id).OnClick(func() {
+					if m.todoPriority != pr.id {
+						m.todoPriority = pr.id
+						rev.Bump()
+					}
+				})
 			}
-			ui.Box(c).Width(138).Children(func() {
-				shareInput(c, pal, "share-todo-due", &m.todoDueDate, "截止 YYYY-MM-DD")
+			ui.Box().Style(style.Width(138)).Children(func() {
+				shareInput(pal, "share-todo-due", m.todoDueDateSig, "截止 YYYY-MM-DD")
 			})
 		})
-		ui.TextArea(c.Key("share-todo-note"), &m.todoNote).
+		ui.TextArea(m.todoNoteSig).
 			Placeholder("待办备注内容（可选）…").
-			PlaceholderColor(pal.Subtle).
-			Label("待办备注").
-			FillWidth().
-			Height(64).
-			Padding(8, 10).
-			Radius(8).
-			Background(pal.WellBg).
-			Border(1, pal.Border).
-			FontSize(12).
-			TextColor(pal.Ink)
+			Key("share-todo-note").
+			Style(
+				style.PlaceholderColor(pal.Subtle),
+				style.Width(style.Fill),
+				style.Height(64),
+				style.Padding(8, 10),
+				style.Radius(8),
+				style.Background(pal.WellBg),
+				style.BorderWidth(1),
+				style.BorderColor(pal.Border),
+				style.FontSize(12),
+				style.TextColor(pal.Ink),
+			).
+			Label("待办备注")
 	})
 }
 
 func (m *Modal) renderFooter(
-	c *ui.Context,
 	pal theme.Palette,
 	active api.ShareInboxItem,
 	submitting bool,
@@ -1049,23 +1378,29 @@ func (m *Modal) renderFooter(
 	sessions []api.Session,
 	liveLinks []api.NoosphereLiveSessionLink,
 ) {
-	ui.Row(c.Key("share-modal-footer")).
-		FillWidth().
-		Padding(10, 16).
-		Gap(8).
-		AlignItems(ui.Center).
-		BorderWidth(1, 0, 0, 0).
-		BorderColor(pal.Border).
-		Shrink(0).
-		Wrap().
+	ui.Row().Key("share-modal-footer").
+		Style(
+			style.Width(style.Fill),
+			style.Padding(10, 16),
+			style.Gap(8),
+			style.Align(style.Center),
+			style.BorderColor(pal.Border),
+			style.NoShrink(true),
+			style.Wrap(true),
+			style.BorderWidth(1, 0, 0, 0),
+		).
 		Children(func() {
-			if shareBtn(c, pal, "share-dismiss-item", "x", "忽略此条", false, submitting, 30).Clicked() && !submitting {
-				m.dismissActiveItem(active.ID)
-			}
-			if shareBtn(c, pal, "share-later", "", "稍后处理", false, submitting, 30).Clicked() && !submitting {
-				m.Close()
-			}
-			ui.Box(c).Grow(1)
+			shareBtn(pal, "share-dismiss-item", "x", "忽略此条", false, submitting, 30).OnClick(func() {
+				if !submitting {
+					m.dismissActiveItem(active.ID)
+				}
+			})
+			shareBtn(pal, "share-later", "", "稍后处理", false, submitting, 30).OnClick(func() {
+				if !submitting {
+					m.Close()
+				}
+			})
+			ui.Box().Style(style.Grow(1))
 
 			switch m.destination {
 			case "new_session":
@@ -1073,51 +1408,67 @@ func (m *Modal) renderFooter(
 				if submitting {
 					lbl = "发送中…"
 				}
-				if shareBtn(c, pal, "share-submit-new-sess", "paper-plane", lbl, true, submitting, 30).Clicked() && !submitting {
-					m.routeToNewSession(active)
-				}
+				shareBtn(pal, "share-submit-new-sess", "paper-plane", lbl, true, submitting, 30).OnClick(func() {
+					if !submitting {
+						m.routeToNewSession(active)
+					}
+				})
 			case "noosphere":
 				if m.noosphereAction == "archive" {
 					lbl := "归档入识海"
 					if submitting {
 						lbl = "保存中…"
 					}
-					if shareBtn(c, pal, "share-submit-noo-arch", "check", lbl, true, submitting, 30).Clicked() && !submitting {
-						m.routeToNoosphereArchive(active)
-					}
+					shareBtn(pal, "share-submit-noo-arch", "check", lbl, true, submitting, 30).OnClick(func() {
+						if !submitting {
+							m.routeToNoosphereArchive(active)
+						}
+					})
 				} else {
 					aid, sid, _ := resolveBoundNoosphereSession(m.noosphereRealmID, realms, concierge, sessions, liveLinks)
-					if shareBtn(c, pal, "share-fill-noo-sess", "", "填入输入框", false, submitting || aid == "", 30).Clicked() && !submitting && aid != "" {
-						m.routeToSession(active, aid, sid, m.noosphereInstruction, false)
-					}
+					disabled := submitting || aid == ""
+					shareBtn(pal, "share-fill-noo-sess", "", "填入输入框", false, disabled, 30).OnClick(func() {
+						if !disabled {
+							m.routeToSession(active, aid, sid, m.noosphereInstructionSig.Peek(), false)
+						}
+					})
 					lbl := "发给识海会话"
 					if submitting {
 						lbl = "发送中…"
 					}
-					if shareBtn(c, pal, "share-send-noo-sess", "paper-plane", lbl, true, submitting || aid == "", 30).Clicked() && !submitting && aid != "" {
-						m.routeToSession(active, aid, sid, m.noosphereInstruction, true)
-					}
+					shareBtn(pal, "share-send-noo-sess", "paper-plane", lbl, true, disabled, 30).OnClick(func() {
+						if !disabled {
+							m.routeToSession(active, aid, sid, m.noosphereInstructionSig.Peek(), true)
+						}
+					})
 				}
 			case "todo":
 				lbl := "加入待办"
 				if submitting {
 					lbl = "保存中…"
 				}
-				if shareBtn(c, pal, "share-submit-todo", "check", lbl, true, submitting, 30).Clicked() && !submitting {
-					m.routeToTodo(active)
-				}
+				shareBtn(pal, "share-submit-todo", "check", lbl, true, submitting, 30).OnClick(func() {
+					if !submitting {
+						m.routeToTodo(active)
+					}
+				})
 			default:
 				aid, sid := splitScopeKey(m.selectedSessionKey)
-				if shareBtn(c, pal, "share-fill-sess", "", "填入输入框", false, submitting || aid == "", 30).Clicked() && !submitting && aid != "" {
-					m.routeToSession(active, aid, sid, m.instruction, false)
-				}
+				disabled := submitting || aid == ""
+				shareBtn(pal, "share-fill-sess", "", "填入输入框", false, disabled, 30).OnClick(func() {
+					if !disabled {
+						m.routeToSession(active, aid, sid, m.instructionSig.Peek(), false)
+					}
+				})
 				lbl := "立即发送"
 				if submitting {
 					lbl = "发送中…"
 				}
-				if shareBtn(c, pal, "share-send-sess", "paper-plane", lbl, true, submitting || aid == "", 30).Clicked() && !submitting && aid != "" {
-					m.routeToSession(active, aid, sid, m.instruction, true)
-				}
+				shareBtn(pal, "share-send-sess", "paper-plane", lbl, true, disabled, 30).OnClick(func() {
+					if !disabled {
+						m.routeToSession(active, aid, sid, m.instructionSig.Peek(), true)
+					}
+				})
 			}
 		})
 }
@@ -1129,19 +1480,19 @@ func (m *Modal) syncFormForItem(item api.ShareInboxItem, realms []api.NoosphereR
 	m.syncedItemID = item.ID
 	body := buildInitialBody(item)
 	suggested := suggestTitle(item, body)
-	m.editedBody = body
+	m.editedBodySig.Set(body)
 	m.selectedFileIDs = make(map[string]bool, len(item.Files))
 	for _, id := range defaultSelectedFileIDs(item.Files) {
 		m.selectedFileIDs[id] = true
 	}
-	m.instruction = ""
-	m.noosphereInstruction = ""
-	m.newSessionTitle = suggested
-	m.noosphereTitle = suggested
-	m.todoText = suggested
-	m.todoNote = body
+	m.instructionSig.Set("")
+	m.noosphereInstructionSig.Set("")
+	m.newSessionTitleSig.Set(suggested)
+	m.noosphereTitleSig.Set(suggested)
+	m.todoTextSig.Set(suggested)
+	m.todoNoteSig.Set(body)
 	m.todoPriority = "medium"
-	m.todoDueDate = ""
+	m.todoDueDateSig.Set("")
 	if m.noosphereRealmID == "" && len(realms) > 0 {
 		m.noosphereRealmID = pickPreferredRealmID(realms, concierge)
 	}
@@ -1161,6 +1512,7 @@ func (m *Modal) finishItem(itemID, toastMsg string) {
 	m.mu.Lock()
 	m.submitting = false
 	m.lastErr = ""
+	delete(m.createdSessions, itemID)
 	next := make([]api.ShareInboxItem, 0, len(m.queue))
 	for _, q := range m.queue {
 		if q.ID != itemID {
@@ -1226,7 +1578,7 @@ func (m *Modal) routeToSession(item api.ShareInboxItem, agentID, sessionID, inst
 		return
 	}
 	fileIDs := m.selectedFiles(item)
-	text := composeSessionText(item, m.editedBody, instr)
+	text := composeSessionText(item, m.editedBodySig.Peek(), instr)
 
 	m.mu.Lock()
 	m.submitting = true
@@ -1272,25 +1624,30 @@ func (m *Modal) routeToSession(item api.ShareInboxItem, agentID, sessionID, inst
 			return
 		}
 
-		// Fill composer mode: navigate first so SetActiveSession runs, then append text & attachments to Composer.
-		_ = cl.DismissShareInboxItemWithStatus(ctx, item.ID, "routed", "session_draft:"+agentID+"::"+sessionID)
+		// Fill composer mode: navigate & write draft FIRST, and only dismiss on server afterwards
+		// so a failed write or missing store never silently drops the share inbox item.
+		if m.store == nil {
+			m.failSubmit("无法写入目标会话输入框")
+			return
+		}
 		if m.cb.OnOpenSession != nil {
 			m.cb.OnOpenSession(agentID, sessionID)
 		}
-		if m.store != nil {
-			m.store.Update(func(st *state.State) {
-				if strings.TrimSpace(st.Composer.Input) != "" && strings.TrimSpace(text) != "" {
-					st.Composer.Input = strings.TrimRight(st.Composer.Input, "\n") + "\n\n" + text
-				} else if text != "" {
-					st.Composer.Input = text
-				}
-				for _, att := range promoted {
-					st.Composer.Attachments = append(st.Composer.Attachments, state.ComposerAttachment{
-						Key:        "share-" + att.ID,
-						Attachment: att,
-					})
-				}
-			})
+		m.store.UpdateDomains(state.DomainComposer, func(st *state.State) {
+			if strings.TrimSpace(st.Composer.Input) != "" && strings.TrimSpace(text) != "" {
+				st.Composer.Input = strings.TrimRight(st.Composer.Input, "\n") + "\n\n" + text
+			} else if text != "" {
+				st.Composer.Input = text
+			}
+			for _, att := range promoted {
+				st.Composer.Attachments = append(st.Composer.Attachments, state.ComposerAttachment{
+					Key:        "share-" + att.ID,
+					Attachment: att,
+				})
+			}
+		})
+		if dErr := cl.DismissShareInboxItemWithStatus(ctx, item.ID, "routed", "session_draft:"+agentID+"::"+sessionID); dErr != nil {
+			m.store.PushToast("已填入输入框，但标记转发状态失败："+dErr.Error(), state.ToastWarning, 3500*time.Millisecond)
 		}
 		m.finishItem(item.ID, "已填入会话输入框")
 	}()
@@ -1307,10 +1664,10 @@ func (m *Modal) routeToNewSession(item api.ShareInboxItem) {
 		m.failSubmit("请先选择一个可用智能体")
 		return
 	}
-	ws := strings.TrimSpace(m.newWorkspace)
-	title := strings.TrimSpace(m.newSessionTitle)
+	ws := strings.TrimSpace(m.newWorkspaceSig.Peek())
+	title := strings.TrimSpace(m.newSessionTitleSig.Peek())
 	fileIDs := m.selectedFiles(item)
-	text := composeSessionText(item, m.editedBody, m.instruction)
+	text := composeSessionText(item, m.editedBodySig.Peek(), m.instructionSig.Peek())
 
 	m.mu.Lock()
 	m.submitting = true
@@ -1322,21 +1679,7 @@ func (m *Modal) routeToNewSession(item api.ShareInboxItem) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 
-		created, err := cl.CreateSession(ctx, api.CreateSessionRequest{
-			AgentID:   agentID,
-			Workspace: ws,
-			Title:     title,
-		})
-		if err != nil {
-			m.failSubmit("创建会话失败：" + err.Error())
-			return
-		}
-		if m.store != nil {
-			m.store.Update(func(st *state.State) {
-				st.Sessions[created.Key()] = created
-			})
-		}
-
+		// Promote attachments BEFORE creating a new session so promotion failures never leave orphan empty sessions.
 		var attIDs []string
 		if len(fileIDs) > 0 {
 			atts, pErr := cl.PromoteShareInboxAttachments(ctx, item.ID, fileIDs...)
@@ -1348,6 +1691,42 @@ func (m *Modal) routeToNewSession(item api.ShareInboxItem) {
 				if a.ID != "" {
 					attIDs = append(attIDs, a.ID)
 				}
+			}
+		}
+
+		// Reuse an already-created session for this item on retry (e.g. if SendMessage previously failed)
+		// to prevent leaking duplicate orphan sessions.
+		m.mu.RLock()
+		prevCreated, hasPrev := m.createdSessions[item.ID]
+		m.mu.RUnlock()
+		var created api.Session
+		if hasPrev && prevCreated.session.ID != "" && prevCreated.session.AgentID == agentID &&
+			(prevCreated.requestedWorkspace == ws || strings.TrimSpace(prevCreated.session.Workspace) == ws) {
+			created = prevCreated.session
+		} else {
+			var err error
+			created, err = cl.CreateSession(ctx, api.CreateSessionRequest{
+				AgentID:   agentID,
+				Workspace: ws,
+				Title:     title,
+			})
+			if err != nil {
+				m.failSubmit("创建会话失败：" + err.Error())
+				return
+			}
+			m.mu.Lock()
+			if m.createdSessions == nil {
+				m.createdSessions = make(map[string]createdSessionCacheEntry)
+			}
+			m.createdSessions[item.ID] = createdSessionCacheEntry{
+				session:            created,
+				requestedWorkspace: ws,
+			}
+			m.mu.Unlock()
+			if m.store != nil {
+				m.store.UpdateDomains(state.DomainSessions, func(st *state.State) {
+					st.Sessions[created.Key()] = created
+				})
 			}
 		}
 
@@ -1375,8 +1754,8 @@ func (m *Modal) routeToNoosphereArchive(item api.ShareInboxItem) {
 		return
 	}
 	realmID := strings.TrimSpace(m.noosphereRealmID)
-	title := strings.TrimSpace(m.noosphereTitle)
-	body := strings.TrimSpace(m.editedBody)
+	title := strings.TrimSpace(m.noosphereTitleSig.Peek())
+	body := strings.TrimSpace(m.editedBodySig.Peek())
 	if title == "" {
 		title = suggestTitle(item, body)
 	}
@@ -1385,7 +1764,7 @@ func (m *Modal) routeToNoosphereArchive(item api.ShareInboxItem) {
 	}
 	mode := m.noosphereMode
 	var tags []string
-	for _, t := range strings.FieldsFunc(m.noosphereTags, func(r rune) bool { return r == ',' || r == '，' || r == ';' }) {
+	for _, t := range strings.FieldsFunc(m.noosphereTagsSig.Peek(), func(r rune) bool { return r == ',' || r == '，' || r == ';' }) {
 		if s := strings.TrimSpace(t); s != "" {
 			tags = append(tags, s)
 		}
@@ -1443,16 +1822,16 @@ func (m *Modal) routeToTodo(item api.ShareInboxItem) {
 		m.failSubmit("未连接服务端")
 		return
 	}
-	text := strings.TrimSpace(m.todoText)
+	text := strings.TrimSpace(m.todoTextSig.Peek())
 	if text == "" {
-		text = suggestTitle(item, m.editedBody)
+		text = suggestTitle(item, m.editedBodySig.Peek())
 	}
 	prio := m.todoPriority
 	if prio == "" {
 		prio = "medium"
 	}
-	due := strings.TrimSpace(m.todoDueDate)
-	note := strings.TrimSpace(m.todoNote)
+	due := strings.TrimSpace(m.todoDueDateSig.Peek())
+	note := strings.TrimSpace(m.todoNoteSig.Peek())
 
 	m.mu.Lock()
 	m.submitting = true
@@ -1741,25 +2120,62 @@ func resolveBoundNoosphereSession(
 	realms []api.NoosphereRealm,
 	cs *api.ConciergeLiveState,
 	sessions []api.Session,
-	_ []api.NoosphereLiveSessionLink,
+	liveLinks []api.NoosphereLiveSessionLink,
 ) (agentID, sessionID, title string) {
 	found := api.ResolveNoosphereChatSession(sessions, realms, cs, realmID)
-	if found == nil || found.AgentID == "" || found.ID == "" {
-		return "", "", ""
-	}
-	t := strings.TrimSpace(found.Title)
-	if t == "" && cs != nil {
-		if realmID != "" && cs.RealmSessionTitles != nil {
-			t = strings.TrimSpace(cs.RealmSessionTitles[realmID])
+	if found != nil && found.AgentID != "" && found.ID != "" {
+		t := strings.TrimSpace(found.Title)
+		if t == "" && cs != nil {
+			if realmID != "" && cs.RealmSessionTitles != nil {
+				t = strings.TrimSpace(cs.RealmSessionTitles[realmID])
+			}
+			if t == "" {
+				t = strings.TrimSpace(cs.StewardSessionTitle)
+			}
 		}
 		if t == "" {
-			t = strings.TrimSpace(cs.StewardSessionTitle)
+			t = found.ID
+		}
+		return found.AgentID, found.ID, t
+	}
+
+	// Fallback to live Noosphere session links (matching target realm first).
+	wantRealm := strings.TrimSpace(realmID)
+	var fallback *api.NoosphereLiveSessionLink
+	for i := range liveLinks {
+		lk := liveLinks[i]
+		aid := strings.TrimSpace(lk.AgentID)
+		sid := strings.TrimSpace(lk.SessionID)
+		if aid == "" || sid == "" {
+			if a2, s2 := splitScopeKey(lk.Key); a2 != "" && s2 != "" {
+				aid, sid = a2, s2
+			}
+		}
+		if aid == "" || sid == "" {
+			continue
+		}
+		if wantRealm != "" && strings.TrimSpace(lk.RealmID) == wantRealm {
+			t := strings.TrimSpace(lk.Title)
+			if t == "" {
+				t = sid
+			}
+			return aid, sid, t
+		}
+		if fallback == nil {
+			lk.AgentID = aid
+			lk.SessionID = sid
+			cp := lk
+			fallback = &cp
 		}
 	}
-	if t == "" {
-		t = found.ID
+	if fallback != nil {
+		t := strings.TrimSpace(fallback.Title)
+		if t == "" {
+			t = fallback.SessionID
+		}
+		return fallback.AgentID, fallback.SessionID, t
 	}
-	return found.AgentID, found.ID, t
+	return "", "", ""
 }
 
 func formatFileSize(bytes int64) string {
@@ -1783,89 +2199,120 @@ func truncateRunes(s string, maxR int) string {
 	return string(runes[:maxR]) + "…"
 }
 
-func shareBadge(c *ui.Context, text string, fg, bg ui.Color) {
-	ui.Box(c).Padding(2, 7).Radius(99).Background(bg).Shrink(0).Children(func() {
-		ui.Text(c, text).FontSize(10.5).FontWeight(630).TextColor(fg).SingleLine()
+func shareBadge(text string, fg, bg style.Color) {
+	ui.Box().Style(style.Padding(2, 7), style.Radius(99), style.Background(bg), style.NoShrink(true)).Children(func() {
+		ui.Text(text).Style(style.FontSize(10.5), style.FontWeight(630), style.TextColor(fg), style.SingleLine(true))
 	})
 }
 
-func shareInput(c *ui.Context, pal theme.Palette, key string, val *string, placeholder string) ui.Element {
-	return ui.TextInput(c.Key(key), val).
+func shareInput(pal theme.Palette, key string, val *ui.Signal[string], placeholder string) ui.Element {
+	return ui.TextInput(val).
 		Placeholder(placeholder).
-		PlaceholderColor(pal.Subtle).
-		Label(placeholder).
-		FillWidth().
-		Height(32).
-		Padding(0, 10).
-		Radius(8).
-		Background(pal.WellBg).
-		Border(1, pal.Border).
-		FontSize(12.5).
-		TextColor(pal.Ink)
+		Key(key).
+		Style(
+			style.PlaceholderColor(pal.Subtle),
+			style.Width(style.Fill),
+			style.Height(32),
+			style.Padding(0, 10),
+			style.Radius(8),
+			style.Background(pal.WellBg),
+			style.BorderWidth(1),
+			style.BorderColor(pal.Border),
+			style.FontSize(12.5),
+			style.TextColor(pal.Ink),
+		).
+		Label(placeholder)
 }
 
-func sharePill(c *ui.Context, pal theme.Palette, key, label string, active bool) ui.Element {
-	btn := ui.ButtonBase(c.Key(key)).
-		Height(26).
-		Padding(0, 10).
-		Radius(99).
-		AlignItems(ui.Center).
-		Cursor(ui.CursorPointer).
-		Label(label).
-		Shrink(0)
+func sharePill(pal theme.Palette, key, label string, active bool) ui.Element {
 	fg := pal.Muted
 	w := 520
+	attrs := []style.Attr{
+		style.Height(26),
+		style.Padding(0, 10),
+		style.Radius(99),
+		style.Align(style.Center),
+		style.BorderWidth(1),
+		style.Cursor(style.CursorPointer),
+		style.NoShrink(true),
+	}
 	if active {
-		btn.Background(pal.OrangeSoft).Border(1, pal.Orange.Alpha(0.7))
+		attrs = append(attrs,
+			style.Background(pal.OrangeSoft),
+			style.BorderColor(pal.Orange.Alpha(0.7)),
+		)
 		fg = pal.Orange
 		w = 640
 	} else {
-		btn.Background(pal.WellBg).Border(1, pal.Border)
-		if btn.Hovered() {
-			btn.Background(pal.CardHover)
-			fg = pal.Ink
-		}
+		attrs = append(attrs,
+			style.Background(pal.WellBg),
+			style.BorderColor(pal.Border),
+			style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)),
+			style.Pressed(style.Background(pal.CardBg)),
+		)
 	}
+	btn := ui.ButtonBase().Key(key).
+		Style(attrs...).
+		Label(label)
 	btn.Children(func() {
-		ui.Text(c, label).FontSize(11.5).FontWeight(w).TextColor(fg).SingleLine()
+		ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(style.Weight(w)), style.TextColor(fg), style.SingleLine(true))
 	})
 	return btn
 }
 
-func shareBtn(c *ui.Context, pal theme.Palette, key, iconName, label string, primary, disabled bool, height float32) ui.Element {
+func shareBtn(pal theme.Palette, key, iconName, label string, primary, disabled bool, height float32) ui.Element {
 	if height <= 0 {
 		height = 28
 	}
-	btn := ui.ButtonBase(c.Key(key)).
-		Height(height).
-		Padding(0, 11).
-		Gap(5).
-		Radius(7).
-		AlignItems(ui.Center).
-		Cursor(ui.CursorPointer).
-		Role(ui.RoleButton).
-		Label(label).
-		Shrink(0)
 	fg := pal.Ink
+	attrs := []style.Attr{
+		style.Height(height),
+		style.Padding(0, 11),
+		style.Gap(5),
+		style.Radius(7),
+		style.Align(style.Center),
+		style.NoShrink(true),
+	}
+	if !disabled {
+		attrs = append(attrs, style.Cursor(style.CursorPointer))
+	}
 	if primary {
 		bg := pal.Orange
 		if disabled {
 			bg = pal.Orange.Alpha(0.45)
 		}
-		btn.Background(bg)
+		attrs = append(attrs, style.Background(bg))
+		if !disabled {
+			attrs = append(attrs,
+				style.Hover(style.Background(pal.Orange.Alpha(0.92))),
+				style.Pressed(style.Background(pal.Orange.Alpha(0.84))),
+			)
+		}
 		fg = pal.SubmitInk
 	} else {
-		btn.Background(pal.CardBg).Border(1, pal.Border)
+		attrs = append(attrs,
+			style.Background(pal.CardBg),
+			style.BorderWidth(1),
+			style.BorderColor(pal.Border),
+		)
 		if disabled {
 			fg = pal.Subtle
-		} else if btn.Hovered() {
-			btn.Background(pal.CardHover).Border(1, pal.BorderStrong)
+		} else {
+			attrs = append(attrs,
+				style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)),
+				style.Pressed(style.Background(pal.WellBg), style.BorderColor(pal.BorderStrong)),
+			)
 		}
 	}
+	btn := ui.ButtonBase().Key(key).
+		Style(attrs...).
+		Role(ui.RoleButton).
+		Label(label).
+		Disabled(disabled)
 	btn.Children(func() {
 		if iconName != "" {
 			if ic := theme.Icon(iconName); ic != nil {
-				ui.Icon(c, ic).FontSize(13).TextColor(fg).Shrink(0)
+				ui.Icon(ic).Style(style.FontSize(13), style.TextColor(fg), style.NoShrink(true))
 			}
 		}
 		if label != "" {
@@ -1873,7 +2320,7 @@ func shareBtn(c *ui.Context, pal theme.Palette, key, iconName, label string, pri
 			if primary {
 				w = 640
 			}
-			ui.Text(c, label).FontSize(12).FontWeight(w).TextColor(fg).SingleLine()
+			ui.Text(label).Style(style.FontSize(12), style.FontWeight(style.Weight(w)), style.TextColor(fg), style.SingleLine(true))
 		}
 	})
 	return btn

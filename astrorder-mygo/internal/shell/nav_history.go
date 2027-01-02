@@ -173,37 +173,42 @@ func (h *historyStack[T]) Snapshot() ([]T, int) {
 	return cp, h.index
 }
 
-// navShortcutTriggered registers and checks browser-like Back / Forward triggers:
+// registerNavShortcuts binds browser-like Back / Forward triggers for the lifetime
+// of the calling mounted component:
 //   - Mouse Back / Forward side buttons (Windows WM_XBUTTONUP / WM_APPCOMMAND,
 //     macOS buttons 3/4, Linux buttons 8/9 & XF86Back/Forward, WASM BrowserBack/Forward)
 //     which MyGo normalizes to ui.KeyBack and ui.KeyForward.
 //   - Keyboard equivalents: Alt+Left / Alt+Right (Windows/Linux/WASM) and
 //     Cmd+[ / Cmd+] (macOS).
-func navShortcutTriggered(c *ui.Context) (back, forward bool) {
-	if c == nil {
-		return false, false
-	}
-	rawBack := c.Shortcut(0, ui.KeyBack)
-	rawForward := c.Shortcut(0, ui.KeyForward)
-	if runtime.GOOS == "darwin" {
-		if c.Shortcut(ui.Cmd, ui.KeyBracketLeft) {
-			rawBack = true
+func registerNavShortcuts(onBack, onForward func()) {
+	if onBack != nil {
+		backFn := func() {
+			if c := ui.Current(); c != nil && c.ShortcutRepeated() {
+				return
+			}
+			onBack()
 		}
-		if c.Shortcut(ui.Cmd, ui.KeyBracketRight) {
-			rawForward = true
-		}
-	} else {
-		if c.Shortcut(ui.Alt, ui.KeyLeft) {
-			rawBack = true
-		}
-		if c.Shortcut(ui.Alt, ui.KeyRight) {
-			rawForward = true
+		ui.Shortcut(0, ui.KeyBack, backFn)
+		if runtime.GOOS == "darwin" {
+			ui.Shortcut(ui.Cmd, ui.KeyBracketLeft, backFn)
+		} else {
+			ui.Shortcut(ui.Alt, ui.KeyLeft, backFn)
 		}
 	}
-	if c.ShortcutRepeated() {
-		return false, false
+	if onForward != nil {
+		fwdFn := func() {
+			if c := ui.Current(); c != nil && c.ShortcutRepeated() {
+				return
+			}
+			onForward()
+		}
+		ui.Shortcut(0, ui.KeyForward, fwdFn)
+		if runtime.GOOS == "darwin" {
+			ui.Shortcut(ui.Cmd, ui.KeyBracketRight, fwdFn)
+		} else {
+			ui.Shortcut(ui.Alt, ui.KeyRight, fwdFn)
+		}
 	}
-	return rawBack, rawForward
 }
 
 func parseSessionScopeKey(key string) (agentID, sessionID string) {

@@ -27,22 +27,22 @@ type mockBackend struct {
 
 	calls map[string]int
 
-	identity     api.NoosphereIdentity
-	realms       []api.NoosphereRealm
-	entities     []api.NoosphereEntity
-	relations    []api.NoosphereRelation
-	memories     []api.NoosphereMemory
-	principles   []api.NoospherePrinciple
-	proposals    []api.NoosphereProposal
-	knowledge    []api.NoosphereKnowledgeItem
-	mounts       []api.NoosphereToolMount
-	selfMessages []api.NoosphereSelfMessage
-	decisions    []api.NoosphereDecisionRecord
-	briefings    []api.NoosphereBattleBriefing
-	loops        api.NoosphereOpenLoopsResponse
-	councilRuns  []api.NoosphereCouncilRun
-	dreamRuns    []api.NoosphereDreamRun
-	preflights   []api.NoospherePreFlightPack
+	identity       api.NoosphereIdentity
+	realms         []api.NoosphereRealm
+	entities       []api.NoosphereEntity
+	relations      []api.NoosphereRelation
+	memories       []api.NoosphereMemory
+	principles     []api.NoospherePrinciple
+	proposals      []api.NoosphereProposal
+	knowledge      []api.NoosphereKnowledgeItem
+	mounts         []api.NoosphereToolMount
+	selfMessages   []api.NoosphereSelfMessage
+	decisions      []api.NoosphereDecisionRecord
+	briefings      []api.NoosphereBattleBriefing
+	loops          api.NoosphereOpenLoopsResponse
+	councilRuns    []api.NoosphereCouncilRun
+	dreamRuns      []api.NoosphereDreamRun
+	preflights     []api.NoospherePreFlightPack
 	concierge      api.ConciergeLiveState
 	todos          []api.OfficeTodoItem
 	meetingActions []api.MeetingActionItem
@@ -1009,22 +1009,49 @@ func waitForCondition(t *testing.T, st *state.Store, tt *ui.Tester, desc string,
 	}
 }
 
-func makePageTester(st *state.Store, page *noosphere.Page, w, h int) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) {
-		var dark bool
-		st.Read(func(s *state.State) { dark = s.Dark })
-		c.SetTheme(theme.UITheme(dark))
-		page.View(c)
-	}, w, h)
+func assertCleanSignals(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked signal reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("unexpected owned writes: %v", ow)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("unexpected static effects: %v", se)
+	}
 }
 
-func makeInboxTester(st *state.Store, inbox *noosphere.InboxPage, w, h int) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) {
-		var dark bool
-		st.Read(func(s *state.State) { dark = s.Dark })
-		c.SetTheme(theme.UITheme(dark))
-		inbox.View(c)
+func makePageTester(t *testing.T, st *state.Store, page *noosphere.Page, w, h float32) *ui.Tester {
+	t.Helper()
+	ui.TakeTurn(t)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		st.BindUIContext(c)
+		theme.BindWindowTheme(c, st.DarkSig())
+		page.View()
 	}, w, h)
+	t.Cleanup(func() {
+		assertCleanSignals(t, tt)
+		tt.Close()
+	})
+	return tt
+}
+
+func makeInboxTester(t *testing.T, st *state.Store, inbox *noosphere.InboxPage, w, h float32) *ui.Tester {
+	t.Helper()
+	ui.TakeTurn(t)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		st.BindUIContext(c)
+		theme.BindWindowTheme(c, st.DarkSig())
+		inbox.View()
+	}, w, h)
+	t.Cleanup(func() {
+		assertCleanSignals(t, tt)
+		tt.Close()
+	})
+	return tt
 }
 
 func TestNoospherePagePulseAndAvatarLightDark(t *testing.T) {
@@ -1049,7 +1076,7 @@ func TestNoospherePagePulseAndAvatarLightDark(t *testing.T) {
 		OnBackToChat:  func() { backCalled = true },
 	})
 
-	tt := makePageTester(st, page, 1280, 1220)
+	tt := makePageTester(t, st, page, 1280, 1220)
 
 	// Wait for overview + schedule radar + loops + briefings to load
 	waitForCondition(t, st, tt, "pulse overview loaded", func() bool {
@@ -1153,7 +1180,7 @@ func TestNoospherePageConstellationCanvasAndInspector(t *testing.T) {
 	st.Navigate(state.RouteNoosphere, state.NoosphereTabConstellation)
 
 	page := noosphere.NewPage(st, client, noosphere.PageCallbacks{})
-	tt := makePageTester(st, page, 1280, 820)
+	tt := makePageTester(t, st, page, 1280, 820)
 
 	// Wait for entities to load in single-realm 4-semantic-layer mode
 	waitForCondition(t, st, tt, "constellation loaded", func() bool {
@@ -1197,7 +1224,7 @@ func TestNoospherePageConstellationCanvasAndInspector(t *testing.T) {
 	// Test wheel zoom & drag pan on canvas
 	cx := canvasRect.X + canvasRect.W/2
 	cy := canvasRect.Y + canvasRect.H/2
-	tt.Wheel(cx, cy, 0, -40)
+	tt.Wheel(ui.Point{X: cx, Y: cy}, 0, -40, false, 0)
 	tt.Frame()
 	if !tt.HasText("114%") {
 		t.Fatalf("expected wheel zoom to update zoom badge to 114%%; texts=%v", tt.Texts())
@@ -1211,7 +1238,7 @@ func TestNoospherePageConstellationCanvasAndInspector(t *testing.T) {
 	}
 
 	// Click directly on projected Self node at canvas center -> inspector opens with node details & relations!
-	tt.ClickAt(cx, cy)
+	tt.ClickAt(ui.Point{X: cx, Y: cy})
 	tt.Frame()
 	if !tt.HasText("概述") || !tt.HasText("核心锚点") || !tt.HasText("围绕此节点推演") {
 		t.Fatalf("expected canvas click to select 本人锚点 in inspector; texts=%v", tt.Texts())
@@ -1235,7 +1262,7 @@ func TestNoospherePageConstellationCanvasAndInspector(t *testing.T) {
 		t.Fatalf("click 建立连线: %v", err)
 	}
 	waitForCondition(t, st, tt, "relation created", func() bool {
-		return mb.count("POST /api/v1/noosphere/relations") >= 1 && tt.HasText("协作伙伴")
+		return mb.count("POST /api/v1/noosphere/relations") >= 1 && tt.HasText("删除关系 协作伙伴")
 	})
 	if err := tt.Click("删除关系 协作伙伴"); err != nil {
 		t.Fatalf("click 删除关系 协作伙伴: %v", err)
@@ -1245,9 +1272,9 @@ func TestNoospherePageConstellationCanvasAndInspector(t *testing.T) {
 	})
 
 	// Drag to pan canvas (must not panic and must shift view)
-	tt.Press(cx+80, cy+40)
-	tt.Move(cx+130, cy+70)
-	tt.Release(cx+130, cy+70)
+	tt.Press(ui.Point{X: cx + 80, Y: cy + 40}, 0)
+	tt.MoveTo(ui.Point{X: cx + 130, Y: cy + 70})
+	tt.Release(ui.Point{X: cx + 130, Y: cy + 70})
 	tt.Frame()
 
 	// Switch back to 3D stratified & toggle a layer
@@ -1281,7 +1308,7 @@ func TestNoospherePageConstellationCanvasAndInspector(t *testing.T) {
 		t.Fatalf("click 创建实体: %v", err)
 	}
 	waitForCondition(t, st, tt, "entity created", func() bool {
-		return mb.count("POST /api/v1/noosphere/entities") >= 1 && tt.HasText("新星节点")
+		return mb.count("POST /api/v1/noosphere/entities") >= 1 && tt.HasText("删除节点") && tt.HasText("新星节点")
 	})
 
 	// Delete the newly created (and auto-selected) entity
@@ -1303,7 +1330,7 @@ func TestNoospherePageCodexSplitView(t *testing.T) {
 	st.Navigate(state.RouteNoosphere, state.NoosphereTabCodex)
 
 	page := noosphere.NewPage(st, client, noosphere.PageCallbacks{})
-	tt := makePageTester(st, page, 1280, 900)
+	tt := makePageTester(t, st, page, 1280, 900)
 
 	waitForCondition(t, st, tt, "codex split view loaded", func() bool {
 		return tt.HasText("先跑通再扩面") && tt.HasText("Wave A 验收通过") && tt.HasText("MyGo 发布检查 SOP") && tt.HasText("财务采购单")
@@ -1410,7 +1437,7 @@ func TestNoospherePageSelfChamberCouncilAndDream(t *testing.T) {
 	st.Navigate(state.RouteNoosphere, state.NoosphereTabSelf)
 
 	page := noosphere.NewPage(st, client, noosphere.PageCallbacks{})
-	tt := makePageTester(st, page, 1280, 1100)
+	tt := makePageTester(t, st, page, 1280, 1100)
 
 	// 1. Flow / Self Digital Twin space (1:1 Mindstream 5 sub-tabs: 心流与惦记 / 梦境与游历 / 自我认识 / 私人书房 / 边界设置)
 	waitForCondition(t, st, tt, "flow digital twin loaded", func() bool {
@@ -1553,7 +1580,7 @@ func TestNoospherePagePreFlight(t *testing.T) {
 	st.Navigate(state.RouteNoosphere, state.NoosphereTabPreFlight)
 
 	page := noosphere.NewPage(st, client, noosphere.PageCallbacks{})
-	tt := makePageTester(st, page, 1280, 1220)
+	tt := makePageTester(t, st, page, 1280, 1220)
 
 	waitForCondition(t, st, tt, "preflight list loaded", func() bool {
 		return tt.HasText("批准生产集群扩容申请") && tt.HasText("触发红线：单次费用超过预算红线")
@@ -1626,7 +1653,7 @@ func TestActionInboxPageLightDarkAndTriage(t *testing.T) {
 		openedAgent, openedSession = agentID, sessionID
 	})
 
-	tt := makeInboxTester(st, inbox, 1280, 960)
+	tt := makeInboxTester(t, st, inbox, 1280, 960)
 
 	waitForCondition(t, st, tt, "inbox loaded", func() bool {
 		return tt.HasText("待办与决策中心") &&
@@ -1767,6 +1794,7 @@ func TestActionInboxPageLightDarkAndTriage(t *testing.T) {
 }
 
 func TestGlanceBarSubViewNavigation(t *testing.T) {
+	ui.TakeTurn(t)
 	st := state.NewStore()
 	st.Update(func(s *state.State) {
 		s.Connected = true
@@ -1783,6 +1811,7 @@ func TestGlanceBarSubViewNavigation(t *testing.T) {
 
 	bar := noosphere.NewGlanceBar(st, nil, nil)
 	tt := ui.NewTester(makeGlanceView(st, bar), 1020, 120)
+	t.Cleanup(tt.Close)
 
 	if err := tt.Click("识海·脉络"); err != nil {
 		t.Fatalf("click 识海·脉络: %v", err)
@@ -1912,7 +1941,7 @@ func TestNoosphereConstellationDense87NodeSnapshot(t *testing.T) {
 	})
 
 	page := noosphere.NewPage(st, nil, noosphere.PageCallbacks{})
-	tt := makePageTester(st, page, 1440, 900)
+	tt := makePageTester(t, st, page, 1440, 900)
 	tt.Frame()
 
 	for _, want := range []string{"核心锚点 (3)", "工作域 (71)", "个人投资域 (1)", "生活域 (12)"} {
@@ -1945,18 +1974,18 @@ func TestNoospherePulseDecisionCardAndToolMountCenter(t *testing.T) {
 	mb := newMockBackend()
 	mb.mounts = []api.NoosphereToolMount{
 		{
-			ID:                 "tm-ws-1",
-			RealmID:            "realm_work",
-			ConnectorID:        "web_sentinel",
-			ConnectorName:      "网页哨兵",
-			ResourceID:         "oa-pending",
-			ResourceName:       "待审批接口监听",
-			Enabled:            true,
-			ReasoningTier:      "hybrid",
-			AutonomyMode:       "confirm",
-			AutoMinConfidence:  0.90,
-			NotifyIM:           false,
-			Stats:              &api.NoosphereAgreementStats{Total: 119, Agreed: 97, AgreementRate: 0.815, ConsecutiveAgreed: 1},
+			ID:                "tm-ws-1",
+			RealmID:           "realm_work",
+			ConnectorID:       "web_sentinel",
+			ConnectorName:     "网页哨兵",
+			ResourceID:        "oa-pending",
+			ResourceName:      "待审批接口监听",
+			Enabled:           true,
+			ReasoningTier:     "hybrid",
+			AutonomyMode:      "confirm",
+			AutoMinConfidence: 0.90,
+			NotifyIM:          false,
+			Stats:             &api.NoosphereAgreementStats{Total: 119, Agreed: 97, AgreementRate: 0.815, ConsecutiveAgreed: 1},
 			SubtypeStats: map[string]api.NoosphereAgreementStats{
 				"sub_oa_change": {Total: 49, Agreed: 42, AgreementRate: 0.857},
 			},
@@ -1964,26 +1993,26 @@ func TestNoospherePulseDecisionCardAndToolMountCenter(t *testing.T) {
 	}
 	mb.preflights = []api.NoospherePreFlightPack{
 		{
-			ID:                     "pf-ws-1",
-			RealmID:                "realm_work",
-			Source:                 "web_sentinel",
-			ConnectorID:            "web_sentinel",
-			ConnectorName:          "网页哨兵",
-			ResourceID:             "oa-pending",
-			ResourceName:           "待审批接口监听",
-			SubtypeID:              "sub_oa_change",
-			SubtypeName:            "OA-系统（网络）变更",
-			ReasoningTier:          "escalated",
-			Status:                 "pending",
-			Title:                  "系统（网络）变更-滕宇-2026-12-25",
-			Summary:                "数据治理：业务协同平台与集团中台对接实现外部企业数据获取",
-			RecommendedAction:      "wait",
-			WaitCondition:          "需等待其他小组长（杨阳、华铭）在流转意见中同意后再放行",
-			Confidence:             0.85,
-			PrecedentSummary:       "系统（网络）变更-陈凌霄 → 同意",
-			DetailRefreshedAt:      "2026-12-29T08:57:00Z",
-			CreatedAt:              "2026-12-29T08:50:00Z",
-			AgreementStats:         &api.NoosphereAgreementStats{Total: 119, Agreed: 97, AgreementRate: 0.815},
+			ID:                "pf-ws-1",
+			RealmID:           "realm_work",
+			Source:            "web_sentinel",
+			ConnectorID:       "web_sentinel",
+			ConnectorName:     "网页哨兵",
+			ResourceID:        "oa-pending",
+			ResourceName:      "待审批接口监听",
+			SubtypeID:         "sub_oa_change",
+			SubtypeName:       "OA-系统（网络）变更",
+			ReasoningTier:     "escalated",
+			Status:            "pending",
+			Title:             "系统（网络）变更-滕宇-2026-12-25",
+			Summary:           "数据治理：业务协同平台与集团中台对接实现外部企业数据获取",
+			RecommendedAction: "wait",
+			WaitCondition:     "需等待其他小组长（杨阳、华铭）在流转意见中同意后再放行",
+			Confidence:        0.85,
+			PrecedentSummary:  "系统（网络）变更-陈凌霄 → 同意",
+			DetailRefreshedAt: "2026-12-29T08:57:00Z",
+			CreatedAt:         "2026-12-29T08:50:00Z",
+			AgreementStats:    &api.NoosphereAgreementStats{Total: 119, Agreed: 97, AgreementRate: 0.815},
 			DetailFields: map[string]string{
 				"申请人":  "滕宇",
 				"流转意见": "杨阳 · 同意 · 12-29 08:30\n华铭 · 同意 · 12-29 08:45",
@@ -2003,7 +2032,7 @@ func TestNoospherePulseDecisionCardAndToolMountCenter(t *testing.T) {
 	st.Update(func(s *state.State) { s.Connected = true })
 
 	page := noosphere.NewPage(st, client, noosphere.PageCallbacks{})
-	tt := makePageTester(st, page, 1520, 1400)
+	tt := makePageTester(t, st, page, 1520, 1400)
 
 	waitForCondition(t, st, tt, "pulse decision card and tool mount center loaded", func() bool {
 		return tt.HasText("系统（网络）变更-滕宇-2026-12-25") &&
@@ -2142,7 +2171,7 @@ func TestConstellationPanoramicMergesDuplicateSelfAnchors(t *testing.T) {
 	})
 
 	page := noosphere.NewPage(st, nil, noosphere.PageCallbacks{})
-	tt := makePageTester(st, page, 1280, 820)
+	tt := makePageTester(t, st, page, 1280, 820)
 	tt.Frame()
 
 	// Must merge all 3 per-realm self person anchors into a single 核心锚点 (1)!

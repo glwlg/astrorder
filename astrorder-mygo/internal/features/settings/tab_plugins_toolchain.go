@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -63,7 +64,7 @@ func defaultToolchainRuntimeState() toolchainRuntimeState {
 
 // OpenPluginsToolchain switches Settings directly to 功能与插件 → 本地运行时与工具链
 // and triggers toolchain detection for envID (defaults to "local").
-func (p *Page) OpenPluginsToolchain(envID string, svc ui.Services) {
+func (p *Page) OpenPluginsToolchain(envID string) {
 	if p == nil {
 		return
 	}
@@ -76,11 +77,12 @@ func (p *Page) OpenPluginsToolchain(envID string, svc ui.Services) {
 	p.plugins.category = PluginCatRuntime
 	p.plugins.showMarketplace = false
 	p.plugins.tc.envID = targetEnv
-	p.ensureTabLoaded(state.SettingsTabPlugins, svc, false)
-	p.loadToolchainAsync(targetEnv, false, svc)
+	p.ensureTabLoaded(state.SettingsTabPlugins, false)
+	p.loadToolchainAsync(targetEnv, false)
+	p.notifyAsync()
 }
 
-func (p *Page) loadToolchainAsync(envID string, forceRefresh bool, svc ui.Services) {
+func (p *Page) loadToolchainAsync(envID string, forceRefresh bool) {
 	if p == nil || p.client == nil {
 		return
 	}
@@ -91,12 +93,12 @@ func (p *Page) loadToolchainAsync(envID string, forceRefresh bool, svc ui.Servic
 	p.plugins.tc.loading = true
 	p.plugins.tc.loadErr = ""
 	p.plugins.tc.envID = targetEnv
-	go p.fetchToolchainInBackground(targetEnv, forceRefresh, svc)
+	go p.fetchToolchainInBackground(targetEnv, forceRefresh)
 }
 
 // fetchToolchainInBackground performs toolchain HTTP fetches strictly off the UI
 // thread and delivers results via p.inbox under p.mu (never mutates p.plugins.tc).
-func (p *Page) fetchToolchainInBackground(envID string, forceRefresh bool, svc ui.Services) {
+func (p *Page) fetchToolchainInBackground(envID string, forceRefresh bool) {
 	if p == nil || p.client == nil {
 		return
 	}
@@ -170,12 +172,12 @@ func (p *Page) fetchToolchainInBackground(envID string, forceRefresh bool, svc u
 	p.mu.Unlock()
 
 	if runningJob != nil {
-		p.startToolchainJobPoller(runningJob.ID, targetEnv, svc)
+		p.startToolchainJobPoller(runningJob.ID, targetEnv)
 	}
-	svc.Invalidate()
+	p.notifyAsync()
 }
 
-func (p *Page) startToolchainInstallAsync(toolIDs []string, title string, svc ui.Services) {
+func (p *Page) startToolchainInstallAsync(toolIDs []string, title string) {
 	if p == nil || len(toolIDs) == 0 {
 		return
 	}
@@ -215,18 +217,18 @@ func (p *Page) startToolchainInstallAsync(toolIDs []string, title string, svc ui
 
 		if err != nil {
 			p.pushToast("启动安装任务失败："+err.Error(), state.ToastError)
-			svc.Invalidate()
+			p.notifyAsync()
 			return
 		}
 		p.pushToast("已启动安装任务："+firstNonEmpty(job.Title, strings.Join(toolIDs, ", ")), state.ToastInfo)
-		svc.Invalidate()
+		p.notifyAsync()
 		if job.Status == "running" && job.ID != "" {
-			p.startToolchainJobPoller(job.ID, envID, svc)
+			p.startToolchainJobPoller(job.ID, envID)
 		}
 	}()
 }
 
-func (p *Page) startToolchainJobPoller(jobID, envID string, svc ui.Services) {
+func (p *Page) startToolchainJobPoller(jobID, envID string) {
 	if p == nil || p.client == nil || strings.TrimSpace(jobID) == "" {
 		return
 	}
@@ -256,7 +258,7 @@ func (p *Page) startToolchainJobPoller(jobID, envID string, svc ui.Services) {
 					p.inbox.toolchainJobErr = "轮询安装任务失败：" + err.Error()
 					p.inbox.hasToolchainJob = true
 					p.mu.Unlock()
-					svc.Invalidate()
+					p.notifyAsync()
 					return
 				}
 				continue
@@ -289,17 +291,17 @@ func (p *Page) startToolchainJobPoller(jobID, envID string, svc ui.Services) {
 					p.pushToast(firstNonEmpty(latest.Detail, "安装任务执行失败，请查看下方日志"), state.ToastError)
 				}
 				if latest.Report == nil {
-					go p.fetchToolchainInBackground(envID, true, svc)
+					go p.fetchToolchainInBackground(envID, true)
 				}
-				svc.Invalidate()
+				p.notifyAsync()
 				return
 			}
-			svc.Invalidate()
+			p.notifyAsync()
 		}
 	}()
 }
 
-func (p *Page) cancelToolchainInstallAsync(jobID string, svc ui.Services) {
+func (p *Page) cancelToolchainInstallAsync(jobID string) {
 	if p == nil || p.client == nil || strings.TrimSpace(jobID) == "" || p.plugins.tc.cancellingJob {
 		return
 	}
@@ -322,11 +324,11 @@ func (p *Page) cancelToolchainInstallAsync(jobID string, svc ui.Services) {
 		} else {
 			p.pushToast("已发送取消安装请求", state.ToastInfo)
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) validateToolchainPathAsync(envID, toolID, execPath string, svc ui.Services) {
+func (p *Page) validateToolchainPathAsync(envID, toolID, execPath string) {
 	if p == nil || p.client == nil {
 		return
 	}
@@ -346,11 +348,11 @@ func (p *Page) validateToolchainPathAsync(envID, toolID, execPath string, svc ui
 		}
 		p.inbox.hasToolchainVal = true
 		p.mu.Unlock()
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) saveToolchainPathAsync(envID, toolID, execPath string, svc ui.Services) {
+func (p *Page) saveToolchainPathAsync(envID, toolID, execPath string) {
 	if p == nil || p.client == nil {
 		return
 	}
@@ -375,13 +377,13 @@ func (p *Page) saveToolchainPathAsync(envID, toolID, execPath string, svc ui.Ser
 			p.pushToast("保存路径失败："+err.Error(), state.ToastError)
 		} else {
 			p.pushToast(firstNonEmpty(res.Message, "已保存可执行文件路径"), state.ToastSuccess)
-			go p.fetchToolchainInBackground(envID, true, svc)
+			go p.fetchToolchainInBackground(envID, true)
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) saveToolchainNetworkAsync(proxyURL, mirror string, svc ui.Services) {
+func (p *Page) saveToolchainNetworkAsync(proxyURL, mirror string) {
 	if p == nil || p.client == nil {
 		return
 	}
@@ -404,7 +406,7 @@ func (p *Page) saveToolchainNetworkAsync(proxyURL, mirror string, svc ui.Service
 		} else {
 			p.pushToast("已保存默认安装网络代理与镜像设置", state.ToastSuccess)
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
@@ -529,7 +531,7 @@ func (p *Page) openToolchainBootstrap() {
 	}
 }
 
-func (p *Page) renderPluginsToolchainSection(c *ui.Context, pal theme.Palette, svc ui.Services) {
+func (p *Page) renderPluginsToolchainSection(pal theme.Palette) {
 	st := tokensFor(pal)
 	tc := &p.plugins.tc
 	if tc.envID == "" {
@@ -542,7 +544,7 @@ func (p *Page) renderPluginsToolchainSection(c *ui.Context, pal theme.Palette, s
 		tc.groupFilter = "core"
 	}
 	if !tc.loaded && !tc.loading && p.client != nil {
-		p.loadToolchainAsync(tc.envID, false, svc)
+		p.loadToolchainAsync(tc.envID, false)
 	}
 
 	var agentItems, coreTools, extraTools []api.ToolchainItemStatus
@@ -589,63 +591,66 @@ func (p *Page) renderPluginsToolchainSection(c *ui.Context, pal theme.Palette, s
 	hasSavedNet := strings.TrimSpace(tc.network.Default.ProxyURL) != "" || strings.TrimSpace(tc.network.Default.Mirror) != ""
 
 	// 1. Top Control & Overview Card
-	braunCard(c, pal, "tc-overview-card",
+	braunCard(pal, "tc-overview-card",
 		"本地运行时与工具链",
 		"统一体检并一键安装 AI Agent 引擎（Codex / Hermes / Antigravity / Grok）及基础运行时（uv/uvx、Node.js/npm、Git、rg 等），支持自定义路径与国内镜像加速。",
 		func() {
-			if braunButton(c, pal, "tc-bootstrap-toggle", btnAccent, "lightning", "一键初始化", jobRunning || p.client == nil).Clicked() {
+			braunButton(pal, "tc-bootstrap-toggle", btnAccent, "lightning", "一键初始化", jobRunning || p.client == nil).OnClick(func() {
 				p.openToolchainBootstrap()
-			}
+				p.bumpUI()
+			})
 			netLbl := "代理 / 镜像"
 			if tc.networkOpen {
 				netLbl = "收起网络"
 			}
-			if braunButton(c, pal, "tc-network-toggle", btnSecondary, "globe", netLbl, false).Clicked() {
+			braunButton(pal, "tc-network-toggle", btnSecondary, "globe", netLbl, false).OnClick(func() {
 				tc.networkOpen = !tc.networkOpen
 				if tc.networkOpen {
 					tc.netProxyDraft = tc.network.Default.ProxyURL
 					tc.netMirrorDraft = tc.network.Default.Mirror
 				}
-			}
+				p.bumpUI()
+			})
 			refreshLbl := "重新体检"
 			if tc.loading {
 				refreshLbl = "体检中…"
 			}
-			if braunButton(c, pal, "tc-refresh-btn", btnSecondary, "refresh", refreshLbl, tc.loading || p.client == nil).Clicked() {
-				p.loadToolchainAsync(tc.envID, true, svc)
-			}
+			braunButton(pal, "tc-refresh-btn", btnSecondary, "refresh", refreshLbl, tc.loading || p.client == nil).OnClick(func() {
+				p.loadToolchainAsync(tc.envID, true)
+				p.bumpUI()
+			})
 		},
 		func() {
 			// Status pills + Target environment selector
-			ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
 				if len(agentItems) > 0 {
-					braunPill(c, st.inputBg, pal.Ink, pal.Border, nil, fmt.Sprintf("Agent 引擎 %d / %d", agentReady, len(agentItems)))
+					braunPill(st.inputBg, pal.Ink, pal.Border, nil, fmt.Sprintf("Agent 引擎 %d / %d", agentReady, len(agentItems)))
 				}
 				if totalTools > 0 {
-					braunPill(c, st.inputBg, pal.Ink, pal.Border, nil, fmt.Sprintf("工具链已就绪 %d / %d", toolReady, totalTools))
+					braunPill(st.inputBg, pal.Ink, pal.Border, nil, fmt.Sprintf("工具链已就绪 %d / %d", toolReady, totalTools))
 				}
 				if tc.report.OS != "" {
 					osTxt := tc.report.OS
 					if tc.report.Arch != "" {
 						osTxt += " · " + tc.report.Arch
 					}
-					braunPill(c, st.keyBg, pal.Muted, pal.Border, nil, osTxt)
+					braunPill(st.keyBg, pal.Muted, pal.Border, nil, osTxt)
 				}
 				if hasSavedNet {
 					dot := st.okFg
-					braunPill(c, st.okBg, st.okFg, st.okBorder, &dot, "已配默认代理/镜像")
+					braunPill(st.okBg, st.okFg, st.okBorder, &dot, "已配默认代理/镜像")
 				}
 				if tc.loading {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						theme.LiveSpinner(c, pal, 13)
-						ui.Text(c, "正在探测环境工具链…").FontSize(11.5).TextColor(pal.Muted)
+					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+						theme.LiveSpinner(pal, 13)
+						ui.Text("正在探测环境工具链…").Style(s.FontSize(11.5), s.TextColor(pal.Muted))
 					})
 				}
 			})
 
 			if len(tc.targets) > 1 {
-				ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "目标环境").FontSize(12).FontWeight(600).TextColor(pal.Muted)
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Text("目标环境").Style(s.FontSize(12), s.FontWeight(600), s.TextColor(pal.Muted))
 					segOpts := make([]segOption, 0, len(tc.targets))
 					for _, t := range tc.targets {
 						segOpts = append(segOpts, segOption{
@@ -653,53 +658,57 @@ func (p *Page) renderPluginsToolchainSection(c *ui.Context, pal theme.Palette, s
 							Label: firstNonEmpty(t.Name, t.ID),
 						})
 					}
-					if nextEnv, changed := braunSegmented(c, pal, "tc-env-selector", segOpts, tc.envID); changed {
+					braunSegmented(pal, "tc-env-selector", segOpts, tc.envID, func(nextEnv string) {
 						tc.envID = nextEnv
 						tc.pathTargetID = ""
 						tc.bootstrapOpen = false
-						p.loadToolchainAsync(nextEnv, false, svc)
-					}
+						p.loadToolchainAsync(nextEnv, false)
+						p.bumpUI()
+					})
 				})
 			}
 
 			if tc.loadErr != "" {
-				braunBanner(c, pal, "tc-load-err", "error", tc.loadErr)
+				braunBanner(pal, "tc-load-err", "error", tc.loadErr)
 			}
 		},
 	)
 
 	// 2. Inline Network Proxy / Mirror Panel
 	if tc.networkOpen {
-		braunCard(c, pal, "tc-network-card",
+		braunCard(pal, "tc-network-card",
 			"安装网络代理与包源镜像",
 			"保存后，所有后台安装任务（便携 Node.js / uv、npm / uv 包下载与批量初始化）将自动应用以下网络配置。",
 			func() {
-				if braunButton(c, pal, "tc-net-cancel", btnSecondary, "", "取消", false).Clicked() {
+				braunButton(pal, "tc-net-cancel", btnSecondary, "", "取消", false).OnClick(func() {
 					tc.networkOpen = false
-				}
+					p.bumpUI()
+				})
 				saveLbl := "保存默认设置"
 				if tc.savingNetwork {
 					saveLbl = "保存中…"
 				}
-				if braunButton(c, pal, "tc-net-save", btnPrimary, "check", saveLbl, tc.savingNetwork || p.client == nil).Clicked() {
-					p.saveToolchainNetworkAsync(tc.netProxyDraft, tc.netMirrorDraft, svc)
-				}
+				braunButton(pal, "tc-net-save", btnPrimary, "check", saveLbl, tc.savingNetwork || p.client == nil).OnClick(func() {
+					p.saveToolchainNetworkAsync(tc.netProxyDraft, tc.netMirrorDraft)
+					p.bumpUI()
+				})
 			},
 			func() {
-				braunFieldInput(c, pal, "tc-net-proxy", "默认 HTTP / HTTPS 代理", "例如 http://127.0.0.1:7890（留空不使用代理）", &tc.netProxyDraft, false)
-				ui.Column(c).FillWidth().Gap(5).Children(func() {
-					ui.Text(c, "默认包源镜像（npm / uv / 便携运行时）").FontSize(12).FontWeight(600).TextColor(pal.Ink)
+				braunFieldInput(pal, "tc-net-proxy", "默认 HTTP / HTTPS 代理", "例如 http://127.0.0.1:7890（留空不使用代理）", &tc.netProxyDraft, false)
+				ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+					ui.Text("默认包源镜像（npm / uv / 便携运行时）").Style(s.FontSize(12), s.FontWeight(600), s.TextColor(pal.Ink))
 					curMirror := strings.TrimSpace(tc.netMirrorDraft)
 					if curMirror != "cn" && curMirror != "official" {
 						curMirror = ""
 					}
-					if next, changed := braunSegmented(c, pal, "tc-net-mirror", []segOption{
+					braunSegmented(pal, "tc-net-mirror", []segOption{
 						{Value: "", Label: "自动（优先国内镜像并自动回退）"},
 						{Value: "cn", Label: "国内加速源（npmmirror / 清华 PyPI）"},
 						{Value: "official", Label: "官方源"},
-					}, curMirror); changed {
+					}, curMirror, func(next string) {
 						tc.netMirrorDraft = next
-					}
+						p.bumpUI()
+					})
 				})
 			},
 		)
@@ -713,45 +722,46 @@ func (p *Page) renderPluginsToolchainSection(c *ui.Context, pal theme.Palette, s
 				chosenIDs = append(chosenIDs, item.ID)
 			}
 		}
-		braunCard(c, pal, "tc-bootstrap-card",
+		braunCard(pal, "tc-bootstrap-card",
 			"一键环境初始化（"+p.toolchainEnvName(tc.envID)+"）",
 			"勾选要安装的运行环境与 Agent，系统将按前置依赖拓扑顺序自动完成安装与热注册。",
 			func() {
-				if braunButton(c, pal, "tc-boot-close", btnSecondary, "", "取消", false).Clicked() {
+				braunButton(pal, "tc-boot-close", btnSecondary, "", "取消", false).OnClick(func() {
 					tc.bootstrapOpen = false
-				}
+					p.bumpUI()
+				})
 				startLbl := fmt.Sprintf("开始批量安装 (%d)", len(chosenIDs))
-				if braunButton(c, pal, "tc-boot-start", btnAccent, "download", startLbl, len(chosenIDs) == 0 || jobRunning || p.client == nil).Clicked() {
+				braunButton(pal, "tc-boot-start", btnAccent, "download", startLbl, len(chosenIDs) == 0 || jobRunning || p.client == nil).OnClick(func() {
 					p.startToolchainInstallAsync(
 						chosenIDs,
 						fmt.Sprintf("环境初始化（%s · %d 项）", p.toolchainEnvName(tc.envID), len(chosenIDs)),
-						svc,
 					)
-				}
+					p.bumpUI()
+				})
 			},
 			func() {
 				if len(tc.report.Items) == 0 {
-					ui.Text(c, "尚未获取可安装清单，请先点击「重新体检」。").FontSize(12).TextColor(pal.Subtle)
+					ui.Text("尚未获取可安装清单，请先点击「重新体检」。").Style(s.FontSize(12), s.TextColor(pal.Subtle))
 					return
 				}
-				ui.Row(c).FillWidth().Wrap().Gap(8).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8)).Children(func() {
 					for _, item := range tc.report.Items {
 						item := item
 						checked := tc.bootstrapSelected[item.ID]
-						btn := ui.ButtonBase(c.Key("tc-boot-chk-" + item.ID)).
-							Padding(7, 10).
-							Gap(7).
-							Radius(8).
-							AlignItems(ui.Center).
-							Cursor(ui.CursorPointer).
-							Label("选择安装 " + item.Name)
-						if checked {
-							btn.Background(pal.OrangeSoft).Border(1, st.orangeBar)
-						} else if btn.Hovered() {
-							btn.Background(st.railHover).Border(1, pal.BorderStrong)
-						} else {
-							btn.Background(st.inputBg).Border(1, pal.Border)
+						btnAttrs := []s.Attr{
+							s.Padding(7, 10), s.Gap(7), s.Radius(8), s.Align(s.Center), s.Cursor(s.CursorPointer),
 						}
+						if checked {
+							btnAttrs = append(btnAttrs, s.Background(pal.OrangeSoft), s.BorderWidth(1), s.BorderColor(st.orangeBar))
+						} else {
+							btnAttrs = append(btnAttrs,
+								s.Background(st.inputBg), s.BorderWidth(1), s.BorderColor(pal.Border),
+								s.Hover(s.Background(st.railHover), s.BorderWidth(1), s.BorderColor(pal.BorderStrong)),
+							)
+						}
+						btn := ui.ButtonBase().Key("tc-boot-chk-" + item.ID).
+							Style(btnAttrs...).
+							Label("选择安装 " + item.Name)
 						btn.Children(func() {
 							mark := "☐"
 							markCol := pal.Subtle
@@ -759,20 +769,21 @@ func (p *Page) renderPluginsToolchainSection(c *ui.Context, pal theme.Palette, s
 								mark = "☑"
 								markCol = st.orangeBar
 							}
-							ui.Text(c, mark).FontSize(13).TextColor(markCol)
-							ui.Text(c, item.Name).FontSize(12).FontWeight(600).TextColor(pal.Ink)
+							ui.Text(mark).Style(s.FontSize(13), s.TextColor(markCol))
+							ui.Text(item.Name).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(pal.Ink))
 							if item.Installed {
-								braunPill(c, st.okBg, st.okFg, st.okBorder, nil, "已装")
+								braunPill(st.okBg, st.okFg, st.okBorder, nil, "已装")
 							} else {
-								braunPill(c, st.warnBg, st.warnFg, st.warnBorder, nil, "未安装")
+								braunPill(st.warnBg, st.warnFg, st.warnBorder, nil, "未安装")
 							}
 						})
-						if btn.Clicked() {
+						btn.OnClick(func() {
 							if tc.bootstrapSelected == nil {
 								tc.bootstrapSelected = map[string]bool{}
 							}
 							tc.bootstrapSelected[item.ID] = !checked
-						}
+							p.bumpUI()
+						})
 					}
 				})
 			},
@@ -800,23 +811,23 @@ func (p *Page) renderPluginsToolchainSection(c *ui.Context, pal theme.Palette, s
 			}
 		}
 
-		braunCard(c, pal, "tc-job-card", jobTitle, jobDetail, func() {
+		braunCard(pal, "tc-job-card", jobTitle, jobDetail, func() {
 			if progressLabel != "" {
-				braunPill(c, st.inputBg, pal.Muted, pal.Border, nil, progressLabel)
+				braunPill(st.inputBg, pal.Muted, pal.Border, nil, progressLabel)
 			}
 			switch jobStatus {
 			case "completed":
 				dot := st.okFg
-				braunPill(c, st.okBg, st.okFg, st.okBorder, &dot, "安装完成")
+				braunPill(st.okBg, st.okFg, st.okBorder, &dot, "安装完成")
 			case "failed":
 				dot := st.dangerFg
-				braunPill(c, st.dangerBg, st.dangerFg, st.dangerBorder, &dot, "安装失败")
+				braunPill(st.dangerBg, st.dangerFg, st.dangerBorder, &dot, "安装失败")
 			case "cancelled":
-				braunPill(c, st.warnBg, st.warnFg, st.warnBorder, nil, "已取消")
+				braunPill(st.warnBg, st.warnFg, st.warnBorder, nil, "已取消")
 			default:
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					theme.LiveSpinner(c, pal, 13)
-					braunPill(c, pal.OrangeSoft, st.orangeBar, st.orangeBar, nil, "安装中")
+				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+					theme.LiveSpinner(pal, 13)
+					braunPill(pal.OrangeSoft, st.orangeBar, st.orangeBar, nil, "安装中")
 				})
 			}
 			if jobStatus == "running" && tc.activeJob != nil && tc.activeJob.ID != "" {
@@ -824,13 +835,15 @@ func (p *Page) renderPluginsToolchainSection(c *ui.Context, pal theme.Palette, s
 				if tc.cancellingJob {
 					cancelLbl = "取消中…"
 				}
-				if braunButton(c, pal, "tc-job-cancel", btnDanger, "x", cancelLbl, tc.cancellingJob).Clicked() {
-					p.cancelToolchainInstallAsync(tc.activeJob.ID, svc)
-				}
+				braunButton(pal, "tc-job-cancel", btnDanger, "x", cancelLbl, tc.cancellingJob).OnClick(func() {
+					p.cancelToolchainInstallAsync(tc.activeJob.ID)
+					p.bumpUI()
+				})
 			} else if !tc.startingJob {
-				if braunButton(c, pal, "tc-job-dismiss", btnSecondary, "x", "关闭日志", false).Clicked() {
+				braunButton(pal, "tc-job-dismiss", btnSecondary, "x", "关闭日志", false).OnClick(func() {
 					tc.activeJob = nil
-				}
+					p.bumpUI()
+				})
 			}
 		}, func() {
 			displayLog := strings.TrimSpace(jobLog)
@@ -844,29 +857,20 @@ func (p *Page) renderPluginsToolchainSection(c *ui.Context, pal theme.Palette, s
 				displayLog = "...（已省略较早输出）\n" + displayLog[len(displayLog)-6000:]
 			}
 
-			logColor := ui.RGB(134, 239, 172)
+			logColor := s.RGB(134, 239, 172)
 			if jobStatus == "failed" {
-				logColor = ui.RGB(252, 165, 165)
+				logColor = s.RGB(252, 165, 165)
 			}
-			ui.Column(c).
+			ui.Column().
 				Key("tc-job-log-well").
-				FillWidth().
-				MaxHeight(260).
-				Radius(9).
-				Background(ui.RGB(12, 15, 22)).
-				Border(1, pal.BorderStrong).
-				Clip().
+				Style(s.Width(s.Fill), s.MaxHeight(260), s.Radius(9), s.Background(s.RGB(12, 15, 22)), s.BorderWidth(1), s.BorderColor(pal.BorderStrong), s.Overflow(s.Clip)).
 				Children(func() {
-					ui.Scroll(c.Key("tc-job-log-scroll")).
-						FillWidth().
-						MaxHeight(260).
+					ui.ScrollView().Key("tc-job-log-scroll").
+						Style(s.Width(s.Fill), s.MaxHeight(260)).
 						Children(func() {
-							ui.Box(c).FillWidth().Padding(10, 12).Children(func() {
-								ui.Text(c, displayLog).
-									Font("monospace").
-									FontSize(11.5).
-									LineHeight(1.5).
-									TextColor(logColor).
+							ui.Box().Style(s.Width(s.Fill), s.Padding(10, 12)).Children(func() {
+								ui.Text(displayLog).
+									Style(s.Font("monospace"), s.FontSize(11.5), s.LineHeight(1.5), s.TextColor(logColor)).
 									Selectable()
 							})
 						})
@@ -876,38 +880,43 @@ func (p *Page) renderPluginsToolchainSection(c *ui.Context, pal theme.Palette, s
 
 	// 5. Inline Custom Executable Path Editor
 	if tc.pathTargetID != "" {
-		braunCard(c, pal, "tc-path-editor-card",
+		braunCard(pal, "tc-path-editor-card",
 			fmt.Sprintf("指定 %s 可执行文件路径（%s）", firstNonEmpty(tc.pathTargetName, tc.pathTargetID), p.toolchainEnvName(tc.envID)),
 			"输入本机已安装可执行文件的绝对路径；留空并保存可恢复默认 PATH 自动探测。",
 			func() {
-				if braunButton(c, pal, "tc-path-cancel", btnSecondary, "", "取消", false).Clicked() {
+				braunButton(pal, "tc-path-cancel", btnSecondary, "", "取消", false).OnClick(func() {
 					tc.pathTargetID = ""
 					tc.pathTargetName = ""
 					tc.pathValidateMsg = ""
-				}
+					p.bumpUI()
+				})
 				valLbl := "校验路径"
 				if tc.validatingPath {
 					valLbl = "校验中…"
 				}
-				if braunButton(c, pal, "tc-path-validate", btnSecondary, "search", valLbl, tc.validatingPath || strings.TrimSpace(tc.pathDraft) == "" || p.client == nil).Clicked() {
-					p.validateToolchainPathAsync(tc.envID, tc.pathTargetID, tc.pathDraft, svc)
-				}
+				braunButton(pal, "tc-path-validate", btnSecondary, "search", valLbl, p.bindInputDisabled(func() bool {
+					return tc.validatingPath || strings.TrimSpace(tc.pathDraft) == "" || p.client == nil
+				})).OnClick(func() {
+					p.validateToolchainPathAsync(tc.envID, tc.pathTargetID, tc.pathDraft)
+					p.bumpUI()
+				})
 				saveLbl := "校验并保存"
 				if tc.savingPath {
 					saveLbl = "保存中…"
 				}
-				if braunButton(c, pal, "tc-path-save", btnPrimary, "check", saveLbl, tc.savingPath || p.client == nil).Clicked() {
-					p.saveToolchainPathAsync(tc.envID, tc.pathTargetID, tc.pathDraft, svc)
-				}
+				braunButton(pal, "tc-path-save", btnPrimary, "check", saveLbl, tc.savingPath || p.client == nil).OnClick(func() {
+					p.saveToolchainPathAsync(tc.envID, tc.pathTargetID, tc.pathDraft)
+					p.bumpUI()
+				})
 			},
 			func() {
-				braunFieldInput(c, pal, "tc-path-input", "可执行文件绝对路径", `例如 C:\Users\...\uv.exe 或 /usr/local/bin/codex`, &tc.pathDraft, false)
+				braunFieldInput(pal, "tc-path-input", "可执行文件绝对路径", `例如 C:\Users\...\uv.exe 或 /usr/local/bin/codex`, &tc.pathDraft, false, p.bumpInput)
 				if tc.pathValidateMsg != "" {
 					kind := "error"
 					if tc.pathValidateOK {
 						kind = "success"
 					}
-					braunBanner(c, pal, "tc-path-val-banner", kind, tc.pathValidateMsg)
+					braunBanner(pal, "tc-path-val-banner", kind, tc.pathValidateMsg)
 				}
 			},
 		)
@@ -921,14 +930,14 @@ func (p *Page) renderPluginsToolchainSection(c *ui.Context, pal theme.Palette, s
 		}
 	}
 	if len(visibleAgents) > 0 {
-		stSectionBlock(c, pal, "tc-agents-section",
+		stSectionBlock(pal, "tc-agents-section",
 			"AI Agent 引擎",
 			"一键安装或定位本机 Codex、Hermes、Antigravity、Grok 等原生 AI 引擎，安装完成后自动写入配置并热加载小内核。",
 			func() {
-				braunPill(c, st.inputBg, pal.Muted, pal.Border, nil, fmt.Sprintf("已装 %d / %d", agentReady, len(agentItems)))
+				braunPill(st.inputBg, pal.Muted, pal.Border, nil, fmt.Sprintf("已装 %d / %d", agentReady, len(agentItems)))
 			},
 			func() {
-				p.renderToolchainGrid(c, pal, st, "tc-agent", visibleAgents, jobRunning, svc)
+				p.renderToolchainGrid(pal, st, "tc-agent", visibleAgents, jobRunning)
 			},
 		)
 	}
@@ -958,39 +967,44 @@ func (p *Page) renderPluginsToolchainSection(c *ui.Context, pal theme.Palette, s
 		}
 	}
 
-	stSectionBlock(c, pal, "tc-tools-section",
+	stSectionBlock(pal, "tc-tools-section",
 		"常用开发工具链与基础运行时",
 		"核心工具（uv / uvx、Node.js / npm、Git、ripgrep）与扩展工具（gh、jq、fd、pnpm、uv Python）；Windows 免管理员权限自动安装便携版。",
 		func() {
-			if next, changed := braunSegmented(c, pal, "tc-tool-group", []segOption{
+			braunSegmented(pal, "tc-tool-group", []segOption{
 				{Value: "core", Label: fmt.Sprintf("核心工具 (%d)", len(coreTools))},
 				{Value: "extra", Label: fmt.Sprintf("扩展工具 (%d)", len(extraTools))},
 				{Value: "all", Label: fmt.Sprintf("全部 (%d)", len(allTools))},
-			}, tc.groupFilter); changed {
+			}, tc.groupFilter, func(next string) {
 				tc.groupFilter = next
-			}
+				p.bumpUI()
+			})
 		},
 		func() {
 			if len(visibleTools) == 0 {
 				if tc.loading {
-					ui.Text(c, "正在检测工具链状态…").FontSize(12).TextColor(pal.Muted)
+					ui.Text("正在检测工具链状态…").Style(s.FontSize(12), s.TextColor(pal.Muted))
 				} else {
-					ui.Text(c, "暂无匹配的工具链项目，可切换筛选标签或点击上方「重新体检」。").FontSize(12).TextColor(pal.Subtle)
+					ui.Text("暂无匹配的工具链项目，可切换筛选标签或点击上方「重新体检」。").Style(s.FontSize(12), s.TextColor(pal.Subtle))
 				}
 				return
 			}
-			p.renderToolchainGrid(c, pal, st, "tc-tool", visibleTools, jobRunning, svc)
+			p.renderToolchainGrid(pal, st, "tc-tool", visibleTools, jobRunning)
 		},
 	)
 }
 
-func (p *Page) renderToolchainGrid(c *ui.Context, pal theme.Palette, st settingsTokens, keyPrefix string, items []api.ToolchainItemStatus, jobRunning bool, svc ui.Services) {
-	winW, _ := c.Size()
+func (p *Page) renderToolchainGrid(pal theme.Palette, st settingsTokens, keyPrefix string, items []api.ToolchainItemStatus, jobRunning bool) {
+	c := ui.Current()
+	var winW float32
+	if c != nil {
+		winW = c.Size().Get().Width
+	}
 	twoCol := winW == 0 || winW >= 820
-	ui.Column(c).Key(keyPrefix + "-grid").FillWidth().Gap(10).Children(func() {
+	ui.Column().Key(keyPrefix+"-grid").Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 		if !twoCol {
 			for i, item := range items {
-				p.renderToolchainItemCard(c, pal, st, fmt.Sprintf("%s-%d-%s", keyPrefix, i, item.ID), item, jobRunning, svc)
+				p.renderToolchainItemCard(pal, st, fmt.Sprintf("%s-%d-%s", keyPrefix, i, item.ID), item, jobRunning)
 			}
 			return
 		}
@@ -1001,29 +1015,27 @@ func (p *Page) renderToolchainGrid(c *ui.Context, pal theme.Palette, st settings
 			if hasRight {
 				right = items[i+1]
 			}
-			ui.Row(c).
+			ui.Row().
 				Key(fmt.Sprintf("%s-row-%d", keyPrefix, i/2)).
-				FillWidth().
-				Gap(10).
-				AlignItems(ui.Stretch).
+				Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Stretch)).
 				Children(func() {
-					p.renderToolchainItemCard(c, pal, st, fmt.Sprintf("%s-%d-%s", keyPrefix, i, left.ID), left, jobRunning, svc)
+					p.renderToolchainItemCard(pal, st, fmt.Sprintf("%s-%d-%s", keyPrefix, i, left.ID), left, jobRunning)
 					if hasRight {
-						p.renderToolchainItemCard(c, pal, st, fmt.Sprintf("%s-%d-%s", keyPrefix, i+1, right.ID), right, jobRunning, svc)
+						p.renderToolchainItemCard(pal, st, fmt.Sprintf("%s-%d-%s", keyPrefix, i+1, right.ID), right, jobRunning)
 					} else {
-						ui.Box(c).Grow(1).MinWidth(0)
+						ui.Box().Style(s.Grow(1), s.MinWidth(0))
 					}
 				})
 		}
 	})
 }
 
-func (p *Page) renderToolchainItemCard(c *ui.Context, pal theme.Palette, st settingsTokens, key string, item api.ToolchainItemStatus, jobRunning bool, svc ui.Services) {
+func (p *Page) renderToolchainItemCard(pal theme.Palette, st settingsTokens, key string, item api.ToolchainItemStatus, jobRunning bool) {
 	isBroken := !item.Installed && (item.Readiness == "broken" || strings.TrimSpace(item.Executable) != "")
 
 	badgeBg, badgeFg, badgeBdr := st.warnBg, st.warnFg, st.warnBorder
 	badgeTxt := "未安装"
-	var badgeDot *ui.Color
+	var badgeDot *s.Color
 	switch {
 	case item.Installed && item.Readiness == "ready":
 		badgeBg, badgeFg, badgeBdr = st.okBg, st.okFg, st.okBorder
@@ -1050,29 +1062,18 @@ func (p *Page) renderToolchainItemCard(c *ui.Context, pal theme.Palette, st sett
 		badgeTxt = "安装损坏"
 	}
 
-	card := ui.Column(c).
+	card := ui.Column().
 		Key(key).
-		Grow(1).
-		MinWidth(0).
-		Padding(12, 14).
-		Gap(8).
-		Radius(10).
-		Background(st.inputBg).
-		Border(1, pal.Border)
+		Style(s.Grow(1), s.MinWidth(0), s.Padding(12, 14), s.Gap(8), s.Radius(10), s.Background(st.inputBg), s.BorderWidth(1), s.BorderColor(pal.Border))
 	card.Children(func() {
-		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Start).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Start)).Children(func() {
 			// Icon well
-			ui.Box(c).
-				Size(32, 32).
-				Radius(8).
-				Background(st.paperBg).
-				Border(1, pal.Border).
-				Center().
-				Shrink(0).
+			ui.Box().
+				Style(s.Width(32), s.Height(32), s.Radius(8), s.Background(st.paperBg), s.BorderWidth(1), s.BorderColor(pal.Border), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).
 				Children(func() {
 					if item.Kind == "agent" {
 						if bmp := theme.AgentBrandBitmap(item.ID, pal.Dark); bmp != nil {
-							ui.Image(c, bmp).Size(20, 20).Fit(ui.Contain)
+							ui.Image(bmp).Fit(ui.Contain).Style(s.Width(20), s.Height(20))
 							return
 						}
 					}
@@ -1085,7 +1086,7 @@ func (p *Page) renderToolchainItemCard(c *ui.Context, pal theme.Palette, st sett
 						iconName = "cpu"
 					}
 					if svg := theme.Icon(iconName); svg != nil {
-						ui.Icon(c, svg).FontSize(15).TextColor(pal.Ink)
+						ui.Icon(svg).Style(s.FontSize(15), s.TextColor(pal.Ink))
 					}
 				})
 
@@ -1098,78 +1099,67 @@ func (p *Page) renderToolchainItemCard(c *ui.Context, pal theme.Palette, st sett
 				}
 			}
 
-			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-				ui.Row(c).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, firstNonEmpty(item.Name, item.ID)).FontSize(13).FontWeight(650).TextColor(pal.Ink)
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.Text(firstNonEmpty(item.Name, item.ID)).Style(s.FontSize(13), s.FontWeight(650), s.TextColor(pal.Ink))
 					if agentPluginID != "" {
 						if agentEnabled {
 							dot := st.okFg
-							braunPill(c, st.okBg, st.okFg, st.okBorder, &dot, "已启用")
+							braunPill(st.okBg, st.okFg, st.okBorder, &dot, "已启用")
 						} else {
-							braunPill(c, st.keyBg, pal.Subtle, pal.Border, nil, "已停用")
+							braunPill(st.keyBg, pal.Subtle, pal.Border, nil, "已停用")
 						}
 					}
-					braunPill(c, badgeBg, badgeFg, badgeBdr, badgeDot, badgeTxt)
+					braunPill(badgeBg, badgeFg, badgeBdr, badgeDot, badgeTxt)
 					if item.Installed && !item.InPath {
-						braunPill(c, st.warnBg, st.warnFg, st.warnBorder, nil, "托管目录")
+						braunPill(st.warnBg, st.warnFg, st.warnBorder, nil, "托管目录")
 					}
 					if item.Kind == "agent" && item.Installed && item.RegisteredInDaemon != nil && !*item.RegisteredInDaemon {
-						braunPill(c, st.warnBg, st.warnFg, st.warnBorder, nil, "待接入小内核")
+						braunPill(st.warnBg, st.warnFg, st.warnBorder, nil, "待接入小内核")
 					}
 				})
 				if item.Description != "" {
-					ui.Text(c, item.Description).FontSize(11.5).LineHeight(1.45).TextColor(pal.Muted)
+					ui.Text(item.Description).Style(s.FontSize(11.5), s.LineHeight(1.45), s.TextColor(pal.Muted))
 				}
 			})
 
 			if agentPluginID != "" {
-				if braunSwitch(c, pal, key+"-agent-sw-"+agentPluginID, "开关插件 "+agentPluginID, agentEnabled, false) {
+				braunSwitch(pal, key+"-agent-sw-"+agentPluginID, "开关插件 "+agentPluginID, agentEnabled, false, func() {
 					p.requestTogglePlugin(api.PluginSummary{
 						ID:     agentPluginID,
 						Name:   firstNonEmpty(item.Name, item.ID),
 						Source: "builtin",
-					}, !agentEnabled, svc)
-				}
+					}, !agentEnabled)
+					p.bumpUI()
+				})
 			}
 		})
 
 		if item.Executable != "" {
-			ui.Text(c, item.Executable).
-				Font("monospace").
-				FontSize(10.5).
-				TextColor(pal.Subtle).
-				SingleLine().
-				Ellipsis("…")
+			ui.Text(item.Executable).
+				Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(pal.Subtle), s.SingleLine(true), s.Ellipsis("…"))
 		}
 		if len(item.MissingDependencies) > 0 && !item.Installed {
-			ui.Text(c, "将自动补齐前置依赖："+strings.Join(item.MissingDependencies, "、")).
-				FontSize(11).
-				TextColor(st.orangeBar)
+			ui.Text("将自动补齐前置依赖："+strings.Join(item.MissingDependencies, "、")).
+				Style(s.FontSize(11), s.TextColor(st.orangeBar))
 		}
 		if hint := firstNonEmpty(item.ReadinessDetail, item.Detail, item.PathHint); hint != "" {
 			hintCol := pal.Muted
 			if isBroken || (!item.Installed && item.PathHint != "") {
 				hintCol = st.warnFg
 			}
-			ui.Text(c, hint).FontSize(11).LineHeight(1.4).TextColor(hintCol)
+			ui.Text(hint).Style(s.FontSize(11), s.LineHeight(1.4), s.TextColor(hintCol))
 		}
 		if item.RequiresDaemonRestart {
-			ui.Text(c, "已写入小内核配置；如尚未生效可通过托盘刷新或重启小内核。").
-				FontSize(11).
-				TextColor(st.warnFg)
+			ui.Text("已写入小内核配置；如尚未生效可通过托盘刷新或重启小内核。").
+				Style(s.FontSize(11), s.TextColor(st.warnFg))
 		}
 
-		ui.Box(c).Grow(1)
+		ui.Box().Style(s.Grow(1))
 
 		// Action footer
-		ui.Row(c).
-			FillWidth().
-			Padding(8, 0, 0, 0).
-			BorderWidth(1, 0, 0, 0).
-			BorderColor(pal.Border).
-			Gap(8).
-			AlignItems(ui.Center).
-			Wrap().
+		ui.Row().
+			Style(s.Width(s.Fill), s.Padding(8, 0, 0, 0), s.BorderColor(pal.Border), s.Gap(8), s.Align(s.Center), s.Wrap(true), s.BorderWidth(1, 0, 0, 0)).
 			Children(func() {
 				installTone := btnAccent
 				installLbl := "一键安装"
@@ -1180,20 +1170,21 @@ func (p *Page) renderToolchainItemCard(c *ui.Context, pal theme.Palette, st sett
 					installLbl = "重装 / 升级"
 				}
 				canAutoInstall := len(item.Recipes) > 0
-				if braunAccessButton(c, pal, key+"-install", installTone, "download", installLbl, installLbl+" "+item.Name, jobRunning || p.client == nil || !canAutoInstall).Clicked() {
+				braunAccessButton(pal, key+"-install", installTone, "download", installLbl, installLbl+" "+item.Name, jobRunning || p.client == nil || !canAutoInstall).OnClick(func() {
 					p.startToolchainInstallAsync(
 						[]string{item.ID},
 						fmt.Sprintf("安装 %s（%s）", firstNonEmpty(item.Name, item.ID), p.toolchainEnvName(p.plugins.tc.envID)),
-						svc,
 					)
-				}
-				if braunAccessButton(c, pal, key+"-path", btnSoft, "sliders", "指定路径", "指定路径 "+item.Name, p.client == nil).Clicked() {
+					p.bumpUI()
+				})
+				braunAccessButton(pal, key+"-path", btnSoft, "sliders", "指定路径", "指定路径 "+item.Name, p.client == nil).OnClick(func() {
 					p.plugins.tc.pathTargetID = item.ID
 					p.plugins.tc.pathTargetName = firstNonEmpty(item.Name, item.ID)
 					p.plugins.tc.pathDraft = firstNonEmpty(item.CustomExecutable, item.Executable)
 					p.plugins.tc.pathValidateMsg = ""
 					p.plugins.tc.pathValidateOK = false
-				}
+					p.bumpUI()
+				})
 			})
 	})
 }

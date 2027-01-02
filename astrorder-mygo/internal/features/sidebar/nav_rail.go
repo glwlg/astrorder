@@ -7,11 +7,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
+	"sync/atomic"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
+	"astrorder.dev/mygo/internal/bridge"
 	"astrorder.dev/mygo/internal/features/plugins_host"
 	"astrorder.dev/mygo/internal/state"
 	"astrorder.dev/mygo/internal/theme"
@@ -68,13 +70,22 @@ type cachedIntegrationIcon struct {
 // direct workspace destinations (with fold/expand toggle), external integrations
 // with "+" add button, and bottom 3 labeled tools (conditional 收起/展开, 主题, 设置).
 type NavRail struct {
-	store     *state.Store
-	client    *api.Client
-	cb        Callbacks
-	navFolded bool
+	store      *state.Store
+	client     *api.Client
+	cb         Callbacks
+	navFolded  bool
+	officeMode atomic.Bool
+
+	rev      *state.LocalRev
+	hoverRev *state.LocalRev
 
 	iconMu    sync.Mutex
 	iconCache map[string]cachedIntegrationIcon
+
+	// Primary nav trigger anchors updated on nav list rebuild for floating hover cards.
+	analyticsBtn ui.Element
+	accountsBtn  ui.Element
+	chatBtn      ui.Element
 
 	// Hover cards & collapsed sidebar peek state (UI-thread state + async cache guarded by hoverMu)
 	hover         navHoverState
@@ -96,12 +107,60 @@ func NewNavRail(store *state.Store, client *api.Client, cb Callbacks) *NavRail {
 		client:    client,
 		cb:        cb,
 		navFolded: navFolded,
+		rev:       state.NewLocalRev(),
+		hoverRev:  state.NewLocalRev(),
 		iconCache: make(map[string]cachedIntegrationIcon),
 	}
 }
 
+func (n *NavRail) localRev() *state.LocalRev {
+	if n.rev == nil {
+		n.rev = state.NewLocalRev()
+	}
+	return n.rev
+}
+
+func (n *NavRail) hoverLocalRev() *state.LocalRev {
+	if n.hoverRev == nil {
+		n.hoverRev = state.NewLocalRev()
+	}
+	return n.hoverRev
+}
+
+func (n *NavRail) bumpHover() {
+	if n == nil {
+		return
+	}
+	n.hoverLocalRev().Bump()
+}
+
+func (n *NavRail) notifyHover() {
+	if n == nil {
+		return
+	}
+	n.hoverLocalRev().Notify()
+}
+
+// SetAppProfile synchronizes the global work profile ("developer" | "office") into NavRail.
+func (n *NavRail) SetAppProfile(mode string) {
+	if n == nil {
+		return
+	}
+	n.officeMode.Store(strings.EqualFold(strings.TrimSpace(mode), "office"))
+	n.localRev().Notify()
+}
+
+// AppProfile returns the canonical global work profile ("developer" or "office").
+func (n *NavRail) AppProfile() string {
+	if n != nil && n.officeMode.Load() {
+		return "office"
+	}
+	return "developer"
+}
+
 type navRailSnapshot struct {
 	Dark                bool
+	OfficeProfile       bool
 	Connected           bool
 	ConnectionError     string
 	SidebarCollapsed    bool
@@ -131,6 +190,9 @@ type navRailSnapshot struct {
 
 func (n *NavRail) snapshot() navRailSnapshot {
 	var snap navRailSnapshot
+	if n != nil {
+		snap.OfficeProfile = n.officeMode.Load()
+	}
 	if n == nil || n.store == nil {
 		snap.ActiveRoute = state.RouteChat
 		return snap
@@ -218,7 +280,21 @@ func (n *NavRail) snapshot() navRailSnapshot {
 	return snap
 }
 
+// isDevOnlyNavDest matches DEV_ONLY_PRIMARY_NAV_IDS in frontend/src/features/office/appProfile.ts
+// so global Office Profile hides engineering-only ops destinations (矩阵、统计、账号).
+func isDevOnlyNavDest(id string) bool {
+	switch id {
+	case "monitor", "analytics", "accounts":
+		return true
+	default:
+		return false
+	}
+}
+
 func isNavDestVisible(snap navRailSnapshot, dest navDestination) bool {
+	if snap.OfficeProfile && isDevOnlyNavDest(dest.id) {
+		return false
+	}
 	if dest.pluginID == "" {
 		return true
 	}
@@ -279,283 +355,262 @@ func resolveNavIcon(name string) *ui.SVG {
 }
 
 // View renders the fixed-width Braun vertical navigation rail matching real Astrorder 1:1.
-func (n *NavRail) View(c *ui.Context) {
-	now := c.Now()
-	if now.IsZero() {
-		now = time.Now()
+func (n *NavRail) View() {
+	c := ui.Current()
+	if n.store != nil {
+		n.store.BindUIContext(c)
 	}
-	snap := n.snapshot()
-	if n.store != nil && n.navFolded != snap.NavFolded {
-		n.navFolded = snap.NavFolded
-	}
-	p := theme.For(snap.Dark)
+	n.localRev().BindUIContext(c)
+	n.hoverLocalRev().BindUIContext(c)
 
-	visible := make([]navDestination, 0, len(primaryNavDestinations))
-	for _, dest := range primaryNavDestinations {
-		if isNavDestVisible(snap, dest) {
-			visible = append(visible, dest)
-		}
-	}
-	canFold := len(visible) > collapsedPrimaryNavLimit
-	displayed := visible
-	if canFold && n.navFolded {
-		displayed = make([]navDestination, 0, collapsedPrimaryNavLimit+1)
-		for i, dest := range visible {
-			if i < collapsedPrimaryNavLimit || isNavDestActive(snap, dest) {
-				displayed = append(displayed, dest)
-			}
-		}
-	}
-	hiddenCount := len(visible) - len(displayed)
-	if hiddenCount < 0 {
-		hiddenCount = 0
-	}
-
-	isInChatSession := snap.ActiveRoute == state.RouteChat && snap.ActiveSessionKey != "" && !snap.ChatHomeActive
-	canPeek := snap.SidebarCollapsed && hasSecondarySidebarPanel(snap) && n.cb.RenderPeekContent != nil
-
-	var (
-		analyticsBtn ui.Element
-		accountsBtn  ui.Element
-		chatBtn      ui.Element
-	)
-
-	ui.Column(c).
-		Width(theme.NavRailWidth).
-		FillHeight().
-		Shrink(0).
-		Background(p.NavRailBg).
-		BorderWidth(0, 1, 0, 0).
-		BorderColor(p.Border).
-		AlignItems(ui.Center).
-		Padding(10, 0, 10, 0).
-		Gap(3).
+	ui.Column().
+		Style(
+			style.Width(theme.NavRailWidth),
+			style.Height(style.Fill),
+			style.NoShrink(true),
+			style.Background(theme.ColorNavRailBg),
+			style.BorderColor(theme.ColorBorder),
+			style.Align(style.Center),
+			style.Padding(10, 0, 10, 0),
+			style.Gap(3),
+			style.BorderWidth(0, 1, 0, 0),
+		).
 		Role(ui.RoleNavigation).
 		Label("主导航栏").
 		Children(func() {
 			// Scrollable primary workspace destinations starting right at top (1:1 Sidebar.tsx)
-			ui.Scroll(c).
+			ui.ScrollView().
 				Key("nav-rail-scroll").
 				Scrollbars(false).
-				Grow(1).
-				FillWidth().
-				MinHeight(0).
+				Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
 				Children(func() {
-					ui.Column(c).
-						FillWidth().
-						AlignItems(ui.Center).
-						Gap(3).
-						Padding(0, 0, 8, 0).
+					ui.Column().
+						Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(3), style.Padding(0, 0, 8, 0)).
 						Children(func() {
-							for _, dest := range displayed {
-								active := isNavDestActive(snap, dest)
-								tip := dest.tooltip
-								badgeCount := 0
-								showBlueDot := false
-								showRecDot := false
-								showBusyDot := false
+							ui.Dynamic(func() {
+								n.localRev().Track()
+								if n.store != nil {
+									_ = n.store.DarkSig().Get()
+									_ = n.store.RouteSig().Get()
+									_ = n.store.PluginsSig().Get()
+									_ = n.store.SidebarSig().Get()
+									_ = n.store.ActiveSessionSig().Get()
+									_ = n.store.NoosphereSig().Get()
+								}
+								snap := n.snapshot()
+								if n.store != nil && n.navFolded != snap.NavFolded {
+									n.navFolded = snap.NavFolded
+								}
+								p := theme.For(snap.Dark)
 
-								switch dest.id {
-								case "chat":
-									showBlueDot = snap.UnreadCount > 0 && !active
-									if isInChatSession {
-										if snap.ConciergeBound || snap.NoosphereEnabled {
-											tip = "回到识海对话"
-										} else {
-											tip = "回到欢迎页"
+								visible := make([]navDestination, 0, len(primaryNavDestinations))
+								for _, dest := range primaryNavDestinations {
+									if isNavDestVisible(snap, dest) {
+										visible = append(visible, dest)
+									}
+								}
+								canFold := len(visible) > collapsedPrimaryNavLimit
+								displayed := visible
+								if canFold && n.navFolded {
+									displayed = make([]navDestination, 0, collapsedPrimaryNavLimit+1)
+									for i, dest := range visible {
+										if i < collapsedPrimaryNavLimit || isNavDestActive(snap, dest) {
+											displayed = append(displayed, dest)
 										}
 									}
-								case "noosphere":
-									badgeCount = snap.PendingNoosphere
-									if badgeCount > 0 {
-										tip = fmt.Sprintf("%s（%d 项待处理）", dest.tooltip, badgeCount)
-									}
-								case "inbox":
-									badgeCount = snap.PendingInboxCount
-									if badgeCount > 0 {
-										tip = fmt.Sprintf("待办收件箱（%d 项待处理）", badgeCount)
-									}
-								case "meetings":
-									if snap.MeetingRecording {
-										showRecDot = true
-										tip = "会议（实时录制中）"
-									}
-								case "groups":
-									if snap.GroupsBusy && !active {
-										showBusyDot = true
-										tip = "群聊有任务进行中"
-									}
-								case "analytics", "accounts":
-									// Rich floating HoverCard replaces simple tooltip on hover (1:1 Sidebar.tsx)
-									tip = ""
+								}
+								hiddenCount := len(visible) - len(displayed)
+								if hiddenCount < 0 {
+									hiddenCount = 0
 								}
 
-								btn := n.renderNavButton(c, p, snap, now, dest, tip, active, isInChatSession, badgeCount, showBlueDot, showRecDot, showBusyDot)
-								switch dest.id {
-								case "analytics":
-									analyticsBtn = btn
-								case "accounts":
-									accountsBtn = btn
-								case "chat":
-									chatBtn = btn
-								}
-							}
+								canPeek := snap.SidebarCollapsed && hasSecondarySidebarPanel(snap) && n.cb.RenderPeekContent != nil
+								n.setCanPeek(canPeek)
 
-							// Fold / Expand button ("^ 收起" / "v 更多") matching Sidebar.tsx
-							if canFold {
-								foldIcon := "chevron-up"
-								foldLabel := "收起"
-								foldAria := "收起导航按钮"
-								foldTip := "收起部分导航项"
-								if n.navFolded {
-									foldIcon = "chevron-down"
-									foldLabel = "更多"
-									foldAria = fmt.Sprintf("展开更多导航（%d项）", hiddenCount)
-									foldTip = fmt.Sprintf("展开其余 %d 项导航", hiddenCount)
-								}
-								foldBtn := ui.ButtonBase(c).
-									Key("nav-primary-fold").
-									Size(54, 34).
-									Radius(8).
-									Column().
-									AlignItems(ui.Center).
-									Justify(ui.Center).
-									Gap(1.5).
-									Cursor(ui.CursorPointer).
-									Label(foldAria).
-									Tooltip(foldTip).
-									Shrink(0)
-								if foldBtn.Hovered() {
-									foldBtn.Background(p.CardHover)
-								}
-								foldBtn.Children(func() {
-									if ic := resolveNavIcon(foldIcon); ic != nil {
-										ui.Icon(c, ic).FontSize(13).TextColor(p.Muted)
-									}
-									ui.Text(c, foldLabel).FontSize(10.5).TextColor(p.Muted).SingleLine()
-								})
-								if foldBtn.Clicked() {
-									nextFolded := !n.navFolded
-									n.navFolded = nextFolded
-									if n.store != nil {
-										n.store.Update(func(st *state.State) {
-											st.Sidebar.NavFolded = nextFolded
-										})
-										_ = n.store.SaveUIPrefs()
-									}
-								}
-							}
+								n.analyticsBtn = ui.Element{}
+								n.accountsBtn = ui.Element{}
+								n.chatBtn = ui.Element{}
 
-							// External Integrations section (1:1 Sidebar.tsx): subtle hairline divider,
-							// visible integrations (data:image/... or globe/builtin icon), and "+" add button.
-							if snap.IntegrationsEnabled {
-								ui.Box(c).
-									Key("nav-integrations-divider").
-									Width(30).
-									Height(1).
-									Margin(4, 0, 4, 0).
-									Background(p.Border).
-									Shrink(0)
-
-								for _, item := range snap.Integrations {
-									if !item.Visible {
-										continue
+								for _, dest := range displayed {
+									active := isNavDestActive(snap, dest)
+									btn := n.renderNavButton(c, p, snap, dest, active)
+									switch dest.id {
+									case "analytics":
+										n.analyticsBtn = btn
+									case "accounts":
+										n.accountsBtn = btn
+									case "chat":
+										n.chatBtn = btn
 									}
-									n.renderIntegrationButton(c, p, snap, item)
 								}
 
-								addBtn := ui.ButtonBase(c).
-									Key("nav-integration-add").
-									Size(46, 34).
-									Radius(8).
-									AlignItems(ui.Center).
-									Justify(ui.Center).
-									Cursor(ui.CursorPointer).
-									Label("添加集成").
-									Tooltip("添加集成外链").
-									Shrink(0)
-								if addBtn.Hovered() {
-									addBtn.Background(p.CardHover).Border(1, p.Border)
-								} else {
-									addBtn.Border(1, ui.Transparent)
-								}
-								addBtn.Children(func() {
-									icCol := p.Muted
-									if addBtn.Hovered() {
-										icCol = p.Ink
+								// Fold / Expand button ("^ 收起" / "v 更多") matching Sidebar.tsx
+								if canFold {
+									foldIcon := "chevron-up"
+									foldLabel := "收起"
+									foldAria := "收起导航按钮"
+									foldTip := "收起部分导航项"
+									if n.navFolded {
+										foldIcon = "chevron-down"
+										foldLabel = "更多"
+										foldAria = fmt.Sprintf("展开更多导航（%d项）", hiddenCount)
+										foldTip = fmt.Sprintf("展开其余 %d 项导航", hiddenCount)
 									}
-									if ic := resolveNavIcon("plus"); ic != nil {
-										ui.Icon(c, ic).FontSize(16).TextColor(icCol)
-									} else {
-										ui.Text(c, "+").FontSize(17).FontWeight(600).TextColor(icCol).NoWrap()
-									}
-								})
-								if addBtn.Clicked() {
-									n.openSettingsTab(state.SettingsTabIntegrations)
+									foldBtn := ui.ButtonBase().
+										Key("nav-primary-fold").
+										Style(
+											style.Width(54),
+											style.Height(34),
+											style.Radius(8),
+											style.Direction(style.Vertical),
+											style.Align(style.Center),
+											style.Justify(style.Center),
+											style.Gap(1.5),
+											style.Cursor(style.CursorPointer),
+											style.NoShrink(true),
+											style.Hover(style.Background(p.CardHover)),
+										).
+										Label(foldAria).
+										Tooltip(foldTip)
+
+									foldBtn.Children(func() {
+										if ic := resolveNavIcon(foldIcon); ic != nil {
+											ui.Icon(ic).Style(style.FontSize(13), style.TextColor(p.Muted))
+										}
+										ui.Text(foldLabel).Style(style.FontSize(10.5), style.TextColor(p.Muted), style.SingleLine(true))
+									})
+									foldBtn.OnClick(func() {
+										nextFolded := !n.navFolded
+										n.navFolded = nextFolded
+										if n.store != nil {
+											n.store.Update(func(st *state.State) {
+												st.Sidebar.NavFolded = nextFolded
+											})
+											_ = n.store.SaveUIPrefs()
+										}
+										n.localRev().Bump()
+									})
 								}
-							}
+
+								// External Integrations section (1:1 Sidebar.tsx): subtle hairline divider,
+								// visible integrations (data:image/... or globe/builtin icon), and "+" add button.
+								if snap.IntegrationsEnabled {
+									ui.Box().
+										Key("nav-integrations-divider").
+										Style(style.Width(30), style.Height(1), style.Margin(4, 0, 4, 0), style.Background(p.Border), style.NoShrink(true))
+
+									for _, item := range snap.Integrations {
+										if !item.Visible {
+											continue
+										}
+										n.renderIntegrationButton(c, p, snap, item)
+									}
+
+									addBtn := ui.ButtonBase().
+										Key("nav-integration-add").
+										Style(
+											style.Width(46),
+											style.Height(34),
+											style.Radius(8),
+											style.Align(style.Center),
+											style.Justify(style.Center),
+											style.Cursor(style.CursorPointer),
+											style.NoShrink(true),
+											style.BorderWidth(1),
+											style.BorderColor(style.Transparent),
+											style.TextColor(p.Muted),
+											style.Hover(
+												style.Background(p.CardHover),
+												style.BorderColor(p.Border),
+												style.TextColor(p.Ink),
+											),
+										).
+										Label("添加集成").
+										Tooltip("添加集成外链")
+
+									addBtn.Children(func() {
+										if ic := resolveNavIcon("plus"); ic != nil {
+											ui.Icon(ic).Style(style.FontSize(16))
+										} else {
+											ui.Text("+").Style(style.FontSize(17), style.FontWeight(600), style.NoWrap(true))
+										}
+									})
+									addBtn.OnClick(func() {
+										n.openSettingsTab(state.SettingsTabIntegrations)
+									})
+								}
+							})
 						})
 				})
 
 			// Bottom utility tools (exact 3 labeled icon-above-text tools from Sidebar.tsx: 收起/展开, 主题, 设置)
-			ui.Column(c).
-				FillWidth().
-				BorderWidth(1, 0, 0, 0).
-				BorderColor(p.Border).
-				Padding(6, 0, 0, 0).
-				Gap(3).
-				AlignItems(ui.Center).
-				Shrink(0).
+			ui.Column().
+				Style(
+					style.Width(style.Fill),
+					style.BorderColor(theme.ColorBorder),
+					style.Padding(6, 0, 0, 0),
+					style.Gap(3),
+					style.Align(style.Center),
+					style.NoShrink(true),
+					style.BorderWidth(1, 0, 0, 0),
+				).
 				Children(func() {
-					if hasSecondarySidebarPanel(snap) {
-						collapseIcon := "sidebar-collapse"
-						collapseText := "收起"
-						collapseAria := "收起侧边栏"
-						collapseTip := "收起侧栏 (Ctrl+B)"
-						if snap.SidebarCollapsed {
-							collapseIcon = "sidebar-expand"
-							collapseText = "展开"
-							collapseAria = "展开侧边栏"
-							collapseTip = "展开并固定侧栏 (Ctrl+B)"
+					ui.Dynamic(func() {
+						n.localRev().Track()
+						if n.store != nil {
+							_ = n.store.DarkSig().Get()
+							_ = n.store.RouteSig().Get()
+							_ = n.store.SidebarSig().Get()
 						}
-						if n.renderToolItem(c, p, collapseIcon, collapseIcon, collapseText, collapseAria, collapseTip, false) {
-							if n.store != nil {
-								n.store.Update(func(st *state.State) {
-									st.Sidebar.Collapsed = !st.Sidebar.Collapsed
-								})
-								_ = n.store.SaveUIPrefs()
+						snap := n.snapshot()
+						p := theme.For(snap.Dark)
+
+						if hasSecondarySidebarPanel(snap) {
+							collapseIcon := "sidebar-collapse"
+							collapseText := "收起"
+							collapseAria := "收起侧边栏"
+							collapseTip := "收起侧栏 (Ctrl+B)"
+							if snap.SidebarCollapsed {
+								collapseIcon = "sidebar-expand"
+								collapseText = "展开"
+								collapseAria = "展开侧边栏"
+								collapseTip = "展开并固定侧栏 (Ctrl+B)"
 							}
+							n.renderToolItem(p, collapseIcon, collapseIcon, collapseText, collapseAria, collapseTip, false, func() {
+								if n.store != nil {
+									n.store.Update(func(st *state.State) {
+										st.Sidebar.Collapsed = !st.Sidebar.Collapsed
+									})
+									_ = n.store.SaveUIPrefs()
+								}
+							})
 						}
-					}
 
-					themeIcon := "theme-moon"
-					themeTip := "切换到深色模式"
-					if snap.Dark {
-						themeIcon = "theme-sun"
-						themeTip = "切换到浅色模式"
-					}
-					if n.renderToolItem(c, p, themeIcon, themeIcon, "主题", "切换主题", themeTip, false) {
-						if n.cb.OnToggleTheme != nil {
-							n.cb.OnToggleTheme()
-						} else {
-							n.store.ToggleTheme()
+						themeIcon := "theme-moon"
+						themeTip := "切换到深色模式"
+						if snap.Dark {
+							themeIcon = "theme-sun"
+							themeTip = "切换到浅色模式"
 						}
-					}
+						n.renderToolItem(p, themeIcon, themeIcon, "主题", "切换主题", themeTip, false, func() {
+							if n.cb.OnToggleTheme != nil {
+								n.cb.OnToggleTheme()
+							} else if n.store != nil {
+								n.store.ToggleTheme()
+							}
+						})
 
-					settingsActive := snap.ActiveRoute == state.RouteSettings
-					if n.renderToolItem(c, p, "settings", "settings", "设置", "设置", "设置 (Ctrl+,)", settingsActive) {
-						n.CloseHoverCards()
-						n.openSettings()
-					}
+						settingsActive := snap.ActiveRoute == state.RouteSettings
+						n.renderToolItem(p, "settings", "settings", "设置", "设置", "设置 (Ctrl+,)", settingsActive, func() {
+							n.CloseHoverCards()
+							n.openSettings()
+						})
+					})
 				})
 		})
 
-	// Update NavRail hover-card state machine & render unclipped floating overlays (统计 / 账号 / Collapsed Sidebar Peek).
-	analyticsHovered := analyticsBtn != (ui.Element{}) && analyticsBtn.Hovered()
-	accountsHovered := accountsBtn != (ui.Element{}) && accountsBtn.Hovered()
-	chatHovered := chatBtn != (ui.Element{}) && chatBtn.Hovered()
-	n.updateHoverMachine(c, now, analyticsHovered, accountsHovered, chatHovered, canPeek)
-	n.renderHoverOverlays(c, p, snap, now, analyticsBtn, accountsBtn, chatBtn, canPeek)
+	// Reactive host for unclipped floating overlays (统计 / 账号 / Collapsed Sidebar Peek).
+	n.renderHoverOverlaysHost(c)
 }
 
 func (n *NavRail) navigate(route state.Route, subTab string) {
@@ -768,40 +823,52 @@ func (n *NavRail) renderIntegrationButton(c *ui.Context, p theme.Palette, snap n
 		keyID = ariaLabel
 	}
 
-	btn := ui.ButtonBase(c).
-		Key("nav-integration:"+keyID).
-		Size(54, btnH).
-		Radius(10).
-		Column().
-		AlignItems(ui.Center).
-		Justify(ui.Center).
-		Gap(2.5).
-		Cursor(ui.CursorPointer).
+	btnAttrs := []style.Attr{
+		style.Width(54),
+		style.Height(btnH),
+		style.Radius(10),
+		style.Direction(style.Vertical),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.Gap(2.5),
+		style.Cursor(style.CursorPointer),
+		style.NoShrink(true),
+		style.BorderWidth(1),
+	}
+	if active {
+		btnAttrs = append(btnAttrs,
+			style.Background(p.CardBg),
+			style.BorderColor(p.BorderStrong),
+			style.TextColor(p.Ink),
+		)
+		if !p.Dark {
+			btnAttrs = append(btnAttrs, style.Shadow(
+				style.BoxShadow{X: 0, Y: 1, Blur: 0, Spread: 0, Color: style.RGBA(255, 255, 255, 0.85), Inset: true},
+				style.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: style.RGBA(24, 23, 19, 0.09)},
+			))
+		} else {
+			btnAttrs = append(btnAttrs, style.Shadow(
+				style.BoxShadow{X: 0, Y: 1, Blur: 0, Spread: 0, Color: style.RGBA(255, 255, 255, 0.08), Inset: true},
+			))
+		}
+	} else {
+		btnAttrs = append(btnAttrs,
+			style.BorderColor(style.Transparent),
+			style.TextColor(p.Muted),
+			style.Hover(
+				style.Background(p.CardHover),
+				style.BorderColor(p.Border),
+				style.TextColor(p.Ink),
+			),
+		)
+	}
+
+	btn := ui.ButtonBase().
+		Key("nav-integration:" + keyID).
+		Style(btnAttrs...).
 		Label(ariaLabel).
 		Tooltip(tip).
-		Checked(active).
-		Shrink(0)
-
-	if active {
-		btn.Background(p.CardBg).
-			Border(1, p.BorderStrong)
-		if !p.Dark {
-			btn.InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.85)).
-				Shadow(0, 1, 3, 0, ui.RGBA(24, 23, 19, 0.09))
-		} else {
-			btn.InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.08))
-		}
-	} else if btn.Hovered() {
-		btn.Background(p.CardHover).
-			Border(1, p.Border)
-	} else {
-		btn.Border(1, ui.Transparent)
-	}
-
-	fg := p.Muted
-	if active || btn.Hovered() {
-		fg = p.Ink
-	}
+		Checked(active)
 
 	// Resolve icon source: decoded data:image/... -> builtin SVG -> emoji -> crisp globe SVG.
 	iconType := strings.ToLower(strings.TrimSpace(item.IconType))
@@ -823,14 +890,8 @@ func (n *NavRail) renderIntegrationButton(c *ui.Context, p theme.Palette, snap n
 				barTop = 10
 				barH = 20
 			}
-			ui.Box(c).
-				Absolute().
-				Left(0).
-				Top(barTop).
-				Width(3).
-				Height(barH).
-				Radius(0, 3, 3, 0).
-				Background(p.Orange)
+			ui.Box().
+				Style(style.Position(style.Absolute), style.Left(0), style.Top(barTop), style.Width(3), style.Height(barH), style.Background(p.Orange), style.Radius(0, 3, 3, 0))
 		}
 
 		iconSz := float32(22)
@@ -842,54 +903,62 @@ func (n *NavRail) renderIntegrationButton(c *ui.Context, p theme.Palette, snap n
 
 		switch {
 		case dataSVG != nil:
-			icCol := p.Ink
-			if !active && !btn.Hovered() {
-				icCol = p.Ink.Alpha(0.85)
-			}
-			ui.Icon(c, dataSVG).FontSize(svgSz).TextColor(icCol)
-		case imgSrc != nil:
-			ui.Image(c, imgSrc).Size(iconSz, iconSz).Fit(ui.Contain).Radius(4).Shrink(0)
-		case iconType == "emoji" && rawIconVal != "":
-			ui.Text(c, rawIconVal).FontSize(15).SingleLine()
-		case iconType == "builtin":
-			icCol := fg
+			svgAttrs := []style.Attr{style.FontSize(svgSz)}
 			if active {
-				icCol = p.Orange
+				svgAttrs = append(svgAttrs, style.TextColor(p.Ink))
+			} else {
+				svgAttrs = append(svgAttrs, style.TextColor(p.Ink.Alpha(0.85)))
 			}
+			ui.Icon(dataSVG).Style(svgAttrs...)
+		case imgSrc != nil:
+			switch src := imgSrc.(type) {
+			case *ui.Bitmap:
+				ui.Image(src).Fit(ui.Contain).Style(style.Width(iconSz), style.Height(iconSz), style.Radius(4), style.NoShrink(true))
+			case *ui.SVG:
+				ui.Image(src).Fit(ui.Contain).Style(style.Width(iconSz), style.Height(iconSz), style.Radius(4), style.NoShrink(true))
+			}
+		case iconType == "emoji" && rawIconVal != "":
+			ui.Text(rawIconVal).Style(style.FontSize(15), style.SingleLine(true))
+		case iconType == "builtin":
 			if ic := builtinIntegrationSVG(rawIconVal); ic != nil {
-				ui.Icon(c, ic).FontSize(svgSz).TextColor(icCol)
+				attrs := []style.Attr{style.FontSize(svgSz)}
+				if active {
+					attrs = append(attrs, style.TextColor(p.Orange))
+				}
+				ui.Icon(ic).Style(attrs...)
 			}
 		default:
-			icCol := fg
-			if active {
-				icCol = p.Orange
-			}
 			if ic := theme.Icon("globe"); ic != nil {
-				ui.Icon(c, ic).FontSize(svgSz).TextColor(icCol)
+				attrs := []style.Attr{style.FontSize(svgSz)}
+				if active {
+					attrs = append(attrs, style.TextColor(p.Orange))
+				}
+				ui.Icon(ic).Style(attrs...)
 			}
 		}
 
 		if !iconOnly {
-			txt := ui.Text(c, trimmedName).
-				FontSize(10.5).
-				TextColor(fg).
-				MaxWidth(50).
-				SingleLine().
-				Ellipsis("…")
-			if active {
-				txt.FontWeight(650)
+			txtAttrs := []style.Attr{
+				style.FontSize(10.5),
+				style.MaxWidth(50),
+				style.SingleLine(true),
+				style.Ellipsis("…"),
 			}
+			if active {
+				txtAttrs = append(txtAttrs, style.FontWeight(650))
+			}
+			ui.Text(trimmedName).Style(txtAttrs...)
 		}
 	})
 
-	if btn.Clicked() {
+	btn.OnClick(func() {
 		if n.cb.OnOpenIntegration != nil {
 			n.cb.OnOpenIntegration(item)
 			return
 		}
 		if isExternal {
 			if u := strings.TrimSpace(item.URL); u != "" {
-				c.Services().OpenURL(u)
+				_ = bridge.OpenExternal(u, c)
 			}
 			return
 		}
@@ -898,161 +967,239 @@ func (n *NavRail) renderIntegrationButton(c *ui.Context, p theme.Palette, snap n
 			id = ariaLabel
 		}
 		n.store.OpenPluginPage("integration-"+id, id, ariaLabel, strings.TrimSpace(item.URL))
-	}
+	})
 }
 
 func (n *NavRail) renderNavButton(
 	c *ui.Context,
 	p theme.Palette,
 	snap navRailSnapshot,
-	now time.Time,
 	dest navDestination,
-	tooltip string,
 	active bool,
-	isInChatSession bool,
-	orangeBadgeCount int,
-	showBlueDot bool,
-	showRecDot bool,
-	showBusyDot bool,
 ) ui.Element {
-	btn := ui.ButtonBase(c).
-		Key("nav-dest:"+dest.id).
-		Size(54, 48).
-		Radius(10).
-		Column().
-		AlignItems(ui.Center).
-		Justify(ui.Center).
-		Gap(2.5).
-		Cursor(ui.CursorPointer).
-		Label(dest.label).
-		Checked(active).
-		Shrink(0)
-	if tooltip != "" {
-		btn.Tooltip(tooltip)
+	btnAttrs := []style.Attr{
+		style.Width(54),
+		style.Height(48),
+		style.Radius(10),
+		style.Direction(style.Vertical),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.Gap(2.5),
+		style.Cursor(style.CursorPointer),
+		style.NoShrink(true),
+		style.BorderWidth(1),
 	}
-
 	if active {
-		btn.Background(p.CardBg).
-			Border(1, p.BorderStrong)
+		btnAttrs = append(btnAttrs,
+			style.Background(p.CardBg),
+			style.BorderColor(p.BorderStrong),
+			style.TextColor(p.Ink),
+		)
 		if !p.Dark {
-			btn.InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.85)).
-				Shadow(0, 1, 3, 0, ui.RGBA(24, 23, 19, 0.09))
+			btnAttrs = append(btnAttrs, style.Shadow(
+				style.BoxShadow{X: 0, Y: 1, Blur: 0, Spread: 0, Color: style.RGBA(255, 255, 255, 0.85), Inset: true},
+				style.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: style.RGBA(24, 23, 19, 0.09)},
+			))
 		} else {
-			btn.InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.08))
+			btnAttrs = append(btnAttrs, style.Shadow(
+				style.BoxShadow{X: 0, Y: 1, Blur: 0, Spread: 0, Color: style.RGBA(255, 255, 255, 0.08), Inset: true},
+			))
 		}
-	} else if btn.Hovered() {
-		btn.Background(p.CardHover).
-			Border(1, p.Border)
 	} else {
-		btn.Border(1, ui.Transparent)
+		btnAttrs = append(btnAttrs,
+			style.BorderColor(style.Transparent),
+			style.TextColor(p.Muted),
+			style.Hover(
+				style.Background(p.CardHover),
+				style.BorderColor(p.Border),
+				style.TextColor(p.Ink),
+			),
+		)
 	}
 
-	fg := p.Muted
-	if active || btn.Hovered() {
-		fg = p.Ink
+	btn := ui.ButtonBase().
+		Key("nav-dest:" + dest.id).
+		Style(btnAttrs...).
+		Label(dest.label).
+		Checked(active)
+
+	// Rich floating HoverCard replaces simple tooltip on hover for analytics & accounts (1:1 Sidebar.tsx).
+	if dest.id != "analytics" && dest.id != "accounts" {
+		btn.Tooltip(func() string {
+			if n.store != nil {
+				switch dest.id {
+				case "chat":
+					_ = n.store.ActiveSessionSig().Get()
+					_ = n.store.NoosphereSig().Get()
+					_ = n.store.PluginsSig().Get()
+				case "noosphere":
+					_ = n.store.NoosphereSig().Get()
+				case "inbox":
+					_ = n.store.ApprovalsSig().Get()
+					_ = n.store.OverlaySig().Get()
+				case "meetings":
+					_ = n.store.MeetingsSig().Get()
+				case "groups":
+					_ = n.store.CollabSig().Get()
+				}
+			}
+			curSnap := n.snapshot()
+			tip := dest.tooltip
+			switch dest.id {
+			case "chat":
+				inChat := curSnap.ActiveRoute == state.RouteChat && curSnap.ActiveSessionKey != "" && !curSnap.ChatHomeActive
+				if inChat {
+					if curSnap.ConciergeBound || curSnap.NoosphereEnabled {
+						tip = "回到识海对话"
+					} else {
+						tip = "回到欢迎页"
+					}
+				}
+			case "noosphere":
+				if curSnap.PendingNoosphere > 0 {
+					tip = fmt.Sprintf("%s（%d 项待处理）", dest.tooltip, curSnap.PendingNoosphere)
+				}
+			case "inbox":
+				if curSnap.PendingInboxCount > 0 {
+					tip = fmt.Sprintf("待办收件箱（%d 项待处理）", curSnap.PendingInboxCount)
+				}
+			case "meetings":
+				if curSnap.MeetingRecording {
+					tip = "会议（实时录制中）"
+				}
+			case "groups":
+				if curSnap.GroupsBusy && !active {
+					tip = "群聊有任务进行中"
+				}
+			}
+			return tip
+		})
+	}
+
+	switch dest.id {
+	case "analytics":
+		btn.OnHover(func(in bool) {
+			n.onHoverTriggerChange(c, hoverKindAnalytics, in)
+		})
+	case "accounts":
+		btn.OnHover(func(in bool) {
+			n.onHoverTriggerChange(c, hoverKindAccounts, in)
+		})
+	case "chat":
+		btn.OnHover(func(in bool) {
+			n.onHoverTriggerChange(c, hoverKindPeek, in)
+		})
 	}
 
 	btn.Children(func() {
 		if active {
 			// Crisp Braun ET66 orange left indicator bar
-			ui.Box(c).
-				Absolute().
-				Left(0).
-				Top(12).
-				Width(3).
-				Height(24).
-				Radius(0, 3, 3, 0).
-				Background(p.Orange)
+			ui.Box().
+				Style(style.Position(style.Absolute), style.Left(0), style.Top(12), style.Width(3), style.Height(24), style.Background(p.Orange), style.Radius(0, 3, 3, 0))
 		}
-		if orangeBadgeCount > 0 {
-			badgeText := strconv.Itoa(orangeBadgeCount)
-			if orangeBadgeCount > 99 {
-				badgeText = "99+"
-			}
-			ui.Box(c).
-				Absolute().
-				Top(2).
-				Right(2).
-				MinWidth(16).
-				Height(15).
-				Padding(0, 4).
-				Radius(7.5).
-				Background(p.Orange).
-				Border(1, p.NavRailBg).
-				Center().
-				Children(func() {
-					ui.Text(c, badgeText).
-						FontSize(9).
-						FontWeight(700).
-						TextColor(ui.Hex("#FFFFFF")).
-						NoWrap()
-				})
-		} else if showRecDot {
-			// Pulsing red meeting recording dot matching Sidebar.tsx .sidebar-meeting-rec-dot
-			pulsePhase := (now.UnixMilli() / 600) % 2
-			haloAlpha := float32(0.28)
-			if pulsePhase == 1 {
-				haloAlpha = 0.52
-			}
-			c.After(600 * time.Millisecond)
-			ui.Box(c).
-				Absolute().
-				Top(3).
-				Right(4).
-				Size(11, 11).
-				Radius(6).
-				Background(ui.RGBA(239, 68, 68, haloAlpha)).
-				Center().
-				Children(func() {
-					ui.Box(c).
-						Size(7, 7).
-						Radius(4).
-						Background(ui.Hex("#EF4444")).
-						Border(1, p.NavRailBg)
-				})
-		} else if showBusyDot {
-			// Active bot-group task indicator matching Sidebar.tsx GroupTaskIndicator
-			ui.Box(c).
-				Absolute().
-				Top(4).
-				Right(5).
-				Size(8, 8).
-				Radius(4).
-				Background(p.Emerald).
-				Border(1.5, p.NavRailBg)
-		} else if showBlueDot {
-			ui.Box(c).
-				Absolute().
-				Top(5).
-				Right(6).
-				Size(6.5, 6.5).
-				Radius(3.5).
-				Background(p.Blue).
-				Border(1, p.NavRailBg)
+
+		// Live badge / status dot slot (fine-grained reactive scope so Sessions/Approvals/Meetings ticks never unmount hover anchors).
+		switch dest.id {
+		case "chat", "noosphere", "inbox", "meetings", "groups":
+			ui.Dynamic(func() {
+				if n.store != nil {
+					switch dest.id {
+					case "chat":
+						_ = n.store.SessionsSig().Get()
+					case "noosphere":
+						_ = n.store.NoosphereSig().Get()
+					case "inbox":
+						_ = n.store.ApprovalsSig().Get()
+						_ = n.store.OverlaySig().Get()
+					case "meetings":
+						_ = n.store.MeetingsSig().Get()
+					case "groups":
+						_ = n.store.CollabSig().Get()
+					}
+				}
+				curSnap := n.snapshot()
+				orangeBadgeCount := 0
+				showBlueDot := false
+				showRecDot := false
+				showBusyDot := false
+
+				switch dest.id {
+				case "chat":
+					showBlueDot = curSnap.UnreadCount > 0 && !active
+				case "noosphere":
+					orangeBadgeCount = curSnap.PendingNoosphere
+				case "inbox":
+					orangeBadgeCount = curSnap.PendingInboxCount
+				case "meetings":
+					showRecDot = curSnap.MeetingRecording
+				case "groups":
+					showBusyDot = curSnap.GroupsBusy && !active
+				}
+
+				if orangeBadgeCount > 0 {
+					badgeText := strconv.Itoa(orangeBadgeCount)
+					if orangeBadgeCount > 99 {
+						badgeText = "99+"
+					}
+					ui.Box().
+						Style(style.Position(style.Absolute), style.Top(2), style.Right(2), style.MinWidth(16), style.Height(15), style.Padding(0, 4), style.Radius(7.5), style.Background(p.Orange), style.BorderWidth(1), style.BorderColor(p.NavRailBg), style.Align(style.Center), style.Justify(style.Center)).
+						Children(func() {
+							ui.Text(badgeText).
+								Style(style.FontSize(9), style.FontWeight(700), style.TextColor(style.Hex("#FFFFFF")), style.NoWrap(true))
+						})
+				} else if showRecDot {
+					// Pulsing red meeting recording dot drawn directly on GPU (zero view rebuilds).
+					ui.Box().
+						Style(style.Position(style.Absolute), style.Top(3), style.Right(4), style.Width(11), style.Height(11), style.Align(style.Center), style.Justify(style.Center)).
+						Draw(func(painter *ui.Painter, r ui.Rect) {
+							haloAlpha := float32(0.28)
+							if (painter.Now().UnixMilli()/600)%2 == 1 {
+								haloAlpha = 0.52
+							}
+							painter.Fill(r, style.RGBA(239, 68, 68, haloAlpha), 6)
+							painter.AnimationFrameRate(2)
+						}).
+						Children(func() {
+							ui.Box().
+								Style(style.Width(7), style.Height(7), style.Radius(4), style.Background(style.Hex("#EF4444")), style.BorderWidth(1), style.BorderColor(p.NavRailBg))
+						})
+				} else if showBusyDot {
+					// Active bot-group task indicator matching Sidebar.tsx GroupTaskIndicator
+					ui.Box().
+						Style(style.Position(style.Absolute), style.Top(4), style.Right(5), style.Width(8), style.Height(8), style.Radius(4), style.Background(p.Emerald), style.BorderWidth(1.5), style.BorderColor(p.NavRailBg))
+				} else if showBlueDot {
+					ui.Box().
+						Style(style.Position(style.Absolute), style.Top(5), style.Right(6), style.Width(6.5), style.Height(6.5), style.Radius(3.5), style.Background(p.Blue), style.BorderWidth(1), style.BorderColor(p.NavRailBg))
+				}
+			})
 		}
+
 		if bmp := theme.UIIconBitmap(dest.skeuoIcon); bmp != nil {
-			ui.Image(c, bmp).Size(26, 26).Fit(ui.Contain).Shrink(0)
+			ui.Image(bmp).Fit(ui.Contain).Style(style.Width(26), style.Height(26), style.NoShrink(true))
 		} else if ic := resolveNavIcon(dest.fallbackSVG); ic != nil {
-			iconColor := fg
+			attrs := []style.Attr{style.FontSize(19)}
 			if active {
-				iconColor = p.Orange
+				attrs = append(attrs, style.TextColor(p.Orange))
 			}
-			ui.Icon(c, ic).FontSize(19).TextColor(iconColor)
+			ui.Icon(ic).Style(attrs...)
 		}
-		txt := ui.Text(c, dest.label).FontSize(11).TextColor(fg).SingleLine()
+		txtAttrs := []style.Attr{style.FontSize(11), style.SingleLine(true)}
 		if active {
-			txt.FontWeight(650)
+			txtAttrs = append(txtAttrs, style.FontWeight(650))
 		}
+		ui.Text(dest.label).Style(txtAttrs...)
 	})
 
-	if btn.Clicked() {
+	btn.OnClick(func() {
 		n.CloseHoverCards()
+		liveSnap := n.snapshot()
+		liveInChat := liveSnap.ActiveRoute == state.RouteChat && liveSnap.ActiveSessionKey != "" && !liveSnap.ChatHomeActive
 		switch {
-		case dest.id == "chat" && isInChatSession:
+		case dest.id == "chat" && liveInChat:
 			if n.cb.OnReturnChatHome != nil {
 				n.cb.OnReturnChatHome()
 			} else if n.store != nil {
-				if snap.ConciergeBound || snap.NoosphereEnabled {
+				if liveSnap.ConciergeBound || liveSnap.NoosphereEnabled {
 					n.store.Update(func(st *state.State) {
 						st.Noosphere.ChatHomeActive = true
 					})
@@ -1063,7 +1210,7 @@ func (n *NavRail) renderNavButton(
 				}
 			}
 		case dest.id == "accounts":
-			if target := resolveSessionAccountTarget(snap); target.valid && n.cb.OnOpenAccountTarget != nil {
+			if target := resolveSessionAccountTarget(liveSnap); target.valid && n.cb.OnOpenAccountTarget != nil {
 				n.cb.OnOpenAccountTarget(target.apiPlatform, target.envID)
 			}
 			n.navigate(dest.route, dest.subTab)
@@ -1085,54 +1232,62 @@ func (n *NavRail) renderNavButton(
 		default:
 			n.navigate(dest.route, dest.subTab)
 		}
-	}
+	})
 	return btn
 }
 
-func (n *NavRail) renderToolItem(c *ui.Context, p theme.Palette, skeuoIcon, fallbackSVG, caption, ariaLabel, tip string, active bool) bool {
-	btn := ui.ButtonBase(c).
-		Key("nav-tool:"+ariaLabel).
-		Size(54, 44).
-		Radius(9).
-		Column().
-		AlignItems(ui.Center).
-		Justify(ui.Center).
-		Gap(2.5).
-		Cursor(ui.CursorPointer).
+func (n *NavRail) renderToolItem(p theme.Palette, skeuoIcon, fallbackSVG, caption, ariaLabel, tip string, active bool, onClick func()) {
+	btnAttrs := []style.Attr{
+		style.Width(54),
+		style.Height(44),
+		style.Radius(9),
+		style.Direction(style.Vertical),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.Gap(2.5),
+		style.Cursor(style.CursorPointer),
+		style.NoShrink(true),
+		style.BorderWidth(1),
+	}
+	if active {
+		btnAttrs = append(btnAttrs,
+			style.Background(p.CardBg),
+			style.BorderColor(p.BorderStrong),
+			style.TextColor(p.Ink),
+		)
+	} else {
+		btnAttrs = append(btnAttrs,
+			style.BorderColor(style.Transparent),
+			style.TextColor(p.Muted),
+			style.Hover(
+				style.Background(p.CardHover),
+				style.BorderColor(p.Border),
+				style.TextColor(p.Ink),
+			),
+		)
+	}
+
+	btn := ui.ButtonBase().
+		Key("nav-tool:" + ariaLabel).
+		Style(btnAttrs...).
 		Label(ariaLabel).
 		Tooltip(tip).
-		Checked(active).
-		Shrink(0)
-
-	fg := p.Muted
-	if active {
-		btn.Background(p.CardBg).Border(1, p.BorderStrong)
-		fg = p.Ink
-	} else if btn.Hovered() {
-		btn.Background(p.CardHover).Border(1, p.Border)
-		fg = p.Ink
-	} else {
-		btn.Border(1, ui.Transparent)
-	}
+		Checked(active)
 
 	btn.Children(func() {
 		if active {
-			ui.Box(c).
-				Absolute().
-				Left(0).
-				Top(10).
-				Width(3).
-				Height(24).
-				Radius(0, 3, 3, 0).
-				Background(p.Orange)
+			ui.Box().
+				Style(style.Position(style.Absolute), style.Left(0), style.Top(10), style.Width(3), style.Height(24), style.Background(p.Orange), style.Radius(0, 3, 3, 0))
 		}
 		if bmp := theme.UIIconBitmap(skeuoIcon); bmp != nil {
-			ui.Image(c, bmp).Size(22, 22).Fit(ui.Contain).Shrink(0)
+			ui.Image(bmp).Fit(ui.Contain).Style(style.Width(22), style.Height(22), style.NoShrink(true))
 		} else if ic := resolveNavIcon(fallbackSVG); ic != nil {
-			ui.Icon(c, ic).FontSize(18).TextColor(fg)
+			ui.Icon(ic).Style(style.FontSize(18))
 		}
-		ui.Text(c, caption).FontSize(10.5).TextColor(fg).SingleLine()
+		ui.Text(caption).Style(style.FontSize(10.5), style.SingleLine(true))
 	})
 
-	return btn.Clicked()
+	if onClick != nil {
+		btn.OnClick(onClick)
+	}
 }

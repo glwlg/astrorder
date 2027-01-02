@@ -827,6 +827,12 @@ func (c *Client) ListAgyAccounts(ctx context.Context) ([]AgyAccount, error) {
 
 // GetAgyQuota fetches Antigravity account quota via GET /api/v1/agy-accounts?environment_id=...&account_id=...
 func (c *Client) GetAgyQuota(ctx context.Context, environmentID, accountID string, fresh bool) (AgyQuota, error) {
+	return c.GetAgyQuotaManual(ctx, environmentID, accountID, fresh, false)
+}
+
+// GetAgyQuotaManual fetches Antigravity account quota, passing manual=1 when explicitly requested
+// so isolated non-active account queries are permitted by the backend.
+func (c *Client) GetAgyQuotaManual(ctx context.Context, environmentID, accountID string, fresh, manual bool) (AgyQuota, error) {
 	q := url.Values{}
 	if environmentID != "" {
 		q.Set("environment_id", environmentID)
@@ -836,6 +842,9 @@ func (c *Client) GetAgyQuota(ctx context.Context, environmentID, accountID strin
 	}
 	if fresh {
 		q.Set("fresh", "1")
+	}
+	if manual {
+		q.Set("manual", "1")
 	}
 	var res AgyQuota
 	err := c.doJSON(ctx, http.MethodGet, "/api/v1/agy-accounts?"+q.Encode(), nil, &res)
@@ -1375,17 +1384,72 @@ func (c *Client) DeleteBlackboard(ctx context.Context, namespace, key string) er
 	}, nil)
 }
 
-// SessionCheckpoint matches items returned by GET /api/v1/sessions/{id}/checkpoints.
+// SessionCheckpointFile describes one file delta inside a checkpoint or checkpoint diff.
+type SessionCheckpointFile struct {
+	Path       string `json:"path"`
+	Status     string `json:"status"`
+	Insertions int    `json:"insertions"`
+	Deletions  int    `json:"deletions"`
+}
+
+// SessionCheckpoint matches items returned by GET/POST /api/v1/sessions/{id}/checkpoints.
 type SessionCheckpoint struct {
-	ID           string `json:"id"`
-	TurnNumber   int    `json:"turn_number,omitempty"`
-	Label        string `json:"label,omitempty"`
-	Kind         string `json:"kind,omitempty"`
-	FilesChanged int    `json:"files_changed,omitempty"`
-	Insertions   int    `json:"insertions,omitempty"`
-	Deletions    int    `json:"deletions,omitempty"`
-	CreatedAt    string `json:"created_at,omitempty"`
-	Summary      string `json:"summary,omitempty"`
+	ID           string                  `json:"id"`
+	AgentID      string                  `json:"agent_id,omitempty"`
+	SessionID    string                  `json:"session_id,omitempty"`
+	TurnNumber   int                     `json:"turn_number,omitempty"`
+	Kind         string                  `json:"kind,omitempty"`
+	CommandID    string                  `json:"command_id,omitempty"`
+	Label        string                  `json:"label,omitempty"`
+	Workspace    string                  `json:"workspace,omitempty"`
+	RepoRoot     string                  `json:"repo_root,omitempty"`
+	Branch       string                  `json:"branch,omitempty"`
+	HeadSHA      string                  `json:"head_sha,omitempty"`
+	TreeSHA      string                  `json:"tree_sha,omitempty"`
+	CommitSHA    string                  `json:"commit_sha,omitempty"`
+	RefName      string                  `json:"ref_name,omitempty"`
+	PrevTreeSHA  string                  `json:"prev_tree_sha,omitempty"`
+	FilesChanged int                     `json:"files_changed,omitempty"`
+	Insertions   int                     `json:"insertions,omitempty"`
+	Deletions    int                     `json:"deletions,omitempty"`
+	Files        []SessionCheckpointFile `json:"files,omitempty"`
+	CreatedAt    string                  `json:"created_at,omitempty"`
+	Summary      string                  `json:"summary,omitempty"`
+}
+
+// CreateSessionCheckpointRequest matches POST /api/v1/sessions/{id}/checkpoints.
+type CreateSessionCheckpointRequest struct {
+	AgentID   string `json:"agent_id"`
+	Label     string `json:"label,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	CommandID string `json:"command_id,omitempty"`
+}
+
+// CreateSessionCheckpointResponse matches POST /api/v1/sessions/{id}/checkpoints response.
+type CreateSessionCheckpointResponse struct {
+	Checkpoint SessionCheckpoint `json:"checkpoint"`
+	Created    bool              `json:"created"`
+}
+
+// SessionCheckpointDiff matches GET /api/v1/sessions/{id}/checkpoints/diff response.
+type SessionCheckpointDiff struct {
+	FromTree     string                  `json:"from_tree"`
+	ToTree       string                  `json:"to_tree"`
+	FilesChanged int                     `json:"files_changed"`
+	Insertions   int                     `json:"insertions"`
+	Deletions    int                     `json:"deletions"`
+	Files        []SessionCheckpointFile `json:"files"`
+	Diff         string                  `json:"diff"`
+	Truncated    bool                    `json:"truncated,omitempty"`
+}
+
+// SessionCheckpointRestoreResponse matches POST /api/v1/sessions/{id}/checkpoints/{checkpoint_id}/restore.
+type SessionCheckpointRestoreResponse struct {
+	OK           bool               `json:"ok"`
+	Restored     SessionCheckpoint  `json:"restored"`
+	RestoredPath string             `json:"restored_path,omitempty"`
+	RemovedFiles int                `json:"removed_files,omitempty"`
+	Backup       *SessionCheckpoint `json:"backup,omitempty"`
 }
 
 // ListSessionCheckpoints fetches code checkpoints via GET /api/v1/sessions/{id}/checkpoints.
@@ -1401,6 +1465,284 @@ func (c *Client) ListSessionCheckpoints(ctx context.Context, sessionID, agentID 
 		return nil, err
 	}
 	return res.Items, nil
+}
+
+// CreateSessionCheckpoint captures a checkpoint via POST /api/v1/sessions/{id}/checkpoints.
+func (c *Client) CreateSessionCheckpoint(ctx context.Context, sessionID string, req CreateSessionCheckpointRequest) (CreateSessionCheckpointResponse, error) {
+	pathStr := "/api/v1/sessions/" + url.PathEscape(sessionID) + "/checkpoints"
+	var res CreateSessionCheckpointResponse
+	err := c.doJSON(ctx, http.MethodPost, pathStr, req, &res)
+	return res, err
+}
+
+// DiffSessionCheckpoint compares two checkpoint trees (or a checkpoint vs working tree when toTree is "" or "working")
+// via GET /api/v1/sessions/{id}/checkpoints/diff.
+func (c *Client) DiffSessionCheckpoint(ctx context.Context, sessionID, agentID, fromTree, toTree, filePath string) (SessionCheckpointDiff, error) {
+	q := url.Values{}
+	if strings.TrimSpace(agentID) != "" {
+		q.Set("agent_id", strings.TrimSpace(agentID))
+	}
+	q.Set("from", strings.TrimSpace(fromTree))
+	if strings.TrimSpace(toTree) != "" {
+		q.Set("to", strings.TrimSpace(toTree))
+	}
+	if strings.TrimSpace(filePath) != "" {
+		q.Set("path", strings.TrimSpace(filePath))
+	}
+	pathStr := "/api/v1/sessions/" + url.PathEscape(sessionID) + "/checkpoints/diff?" + q.Encode()
+	var res SessionCheckpointDiff
+	err := c.doJSON(ctx, http.MethodGet, pathStr, nil, &res)
+	return res, err
+}
+
+// RestoreSessionCheckpoint restores the workspace (or a single file when filePath != "") to checkpointID
+// via POST /api/v1/sessions/{id}/checkpoints/{checkpoint_id}/restore.
+func (c *Client) RestoreSessionCheckpoint(ctx context.Context, sessionID, checkpointID, agentID, filePath string) (SessionCheckpointRestoreResponse, error) {
+	pathStr := "/api/v1/sessions/" + url.PathEscape(sessionID) + "/checkpoints/" + url.PathEscape(checkpointID) + "/restore"
+	payload := map[string]any{}
+	if aid := strings.TrimSpace(agentID); aid != "" {
+		payload["agent_id"] = aid
+	}
+	if fp := strings.TrimSpace(filePath); fp != "" {
+		payload["path"] = fp
+	}
+	var res SessionCheckpointRestoreResponse
+	err := c.doJSON(ctx, http.MethodPost, pathStr, payload, &res)
+	return res, err
+}
+
+// DeleteSessionCheckpoint deletes a checkpoint via DELETE /api/v1/sessions/{id}/checkpoints/{checkpoint_id}.
+func (c *Client) DeleteSessionCheckpoint(ctx context.Context, sessionID, checkpointID, agentID string) error {
+	pathStr := "/api/v1/sessions/" + url.PathEscape(sessionID) + "/checkpoints/" + url.PathEscape(checkpointID)
+	if aid := strings.TrimSpace(agentID); aid != "" {
+		pathStr += "?agent_id=" + url.QueryEscape(aid)
+	}
+	return c.doJSON(ctx, http.MethodDelete, pathStr, nil, nil)
+}
+
+// SessionHandoffContext matches GET /api/v1/sessions/{id}/handoff-context.
+type SessionHandoffContext struct {
+	Available          bool   `json:"available"`
+	Mode               string `json:"mode,omitempty"`
+	Summary            string `json:"summary,omitempty"`
+	Consumed           bool   `json:"consumed,omitempty"`
+	SourceAgentID      string `json:"source_agent_id,omitempty"`
+	SourceAgentKind    string `json:"source_agent_kind,omitempty"`
+	SourceAgentName    string `json:"source_agent_name,omitempty"`
+	SourceSessionID    string `json:"source_session_id,omitempty"`
+	SourceSessionTitle string `json:"source_session_title,omitempty"`
+	Workspace          string `json:"workspace,omitempty"`
+}
+
+// GetSessionHandoffContext fetches the lazy-loaded handoff context for a handed-off session
+// via GET /api/v1/sessions/{id}/handoff-context?agent_id=...
+func (c *Client) GetSessionHandoffContext(ctx context.Context, sessionID, agentID string) (SessionHandoffContext, error) {
+	pathStr := "/api/v1/sessions/" + url.PathEscape(sessionID) + "/handoff-context"
+	if aid := strings.TrimSpace(agentID); aid != "" {
+		pathStr += "?agent_id=" + url.QueryEscape(aid)
+	}
+	var res SessionHandoffContext
+	err := c.doJSON(ctx, http.MethodGet, pathStr, nil, &res)
+	return res, err
+}
+
+// QRLoginInspectResponse matches POST /api/v1/auth/qr/inspect.
+type QRLoginInspectResponse struct {
+	Status           string `json:"status"`
+	ExpiresAt        string `json:"expires_at,omitempty"`
+	ConfirmationCode string `json:"confirmation_code,omitempty"`
+	Device           string `json:"device,omitempty"`
+}
+
+// InspectQRLogin inspects a desktop QR login challenge via POST /api/v1/auth/qr/inspect.
+func (c *Client) InspectQRLogin(ctx context.Context, id, scanSecret string) (QRLoginInspectResponse, error) {
+	var res QRLoginInspectResponse
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/auth/qr/inspect", struct {
+		ID         string `json:"id"`
+		ScanSecret string `json:"scan_secret"`
+	}{
+		ID:         strings.TrimSpace(id),
+		ScanSecret: strings.TrimSpace(scanSecret),
+	}, &res)
+	return res, err
+}
+
+// ApproveQRLogin approves or rejects a desktop QR login challenge via POST /api/v1/auth/qr/approve.
+func (c *Client) ApproveQRLogin(ctx context.Context, id, scanSecret, decision string) (string, error) {
+	var res struct {
+		Status string `json:"status"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/auth/qr/approve", struct {
+		ID         string `json:"id"`
+		ScanSecret string `json:"scan_secret"`
+		Decision   string `json:"decision"`
+	}{
+		ID:         strings.TrimSpace(id),
+		ScanSecret: strings.TrimSpace(scanSecret),
+		Decision:   strings.TrimSpace(decision),
+	}, &res)
+	return res.Status, err
+}
+
+// BrowserTab represents an open browser tab in Browser Mirror responses.
+type BrowserTab struct {
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	URL     string `json:"url"`
+	Active  bool   `json:"active"`
+	Adopted bool   `json:"adopted,omitempty"`
+}
+
+// BrowserSnapshot represents a captured browser mirror frame from /api/v1/browser/*.
+type BrowserSnapshot struct {
+	URL               string       `json:"url"`
+	Title             string       `json:"title"`
+	Screenshot        string       `json:"screenshot"`
+	MimeType          string       `json:"mime_type"`
+	Revision          int64        `json:"revision"`
+	CapturedAt        float64      `json:"captured_at"`
+	SessionKey        string       `json:"session_key"`
+	TargetID          string       `json:"target_id,omitempty"`
+	ActiveTargetID    string       `json:"active_target_id,omitempty"`
+	Tabs              []BrowserTab `json:"tabs"`
+	ErrorCount        int          `json:"error_count"`
+	Adopted           bool         `json:"adopted,omitempty"`
+	SkippedNavigation bool         `json:"skipped_navigation,omitempty"`
+}
+
+// BrowserInteractRequest matches POST /api/v1/browser/interact.
+type BrowserInteractRequest struct {
+	AgentID   string   `json:"agent_id"`
+	SessionID string   `json:"session_id"`
+	Action    string   `json:"action"` // click | wheel | text | back | forward
+	TargetID  *string  `json:"target_id,omitempty"`
+	X         *float64 `json:"x,omitempty"`
+	Y         *float64 `json:"y,omitempty"`
+	RatioX    *float64 `json:"ratio_x,omitempty"`
+	RatioY    *float64 `json:"ratio_y,omitempty"`
+	DeltaY    *float64 `json:"delta_y,omitempty"`
+	Text      *string  `json:"text,omitempty"`
+}
+
+// BrowserLogEntry represents one console/network diagnostic entry in Browser Mirror.
+type BrowserLogEntry struct {
+	Type string  `json:"type"`
+	Text string  `json:"text"`
+	Time float64 `json:"time"`
+}
+
+// BrowserDiagnostics matches GET /api/v1/browser/diagnostics.
+type BrowserDiagnostics struct {
+	SessionKey string            `json:"session_key"`
+	TargetID   string            `json:"target_id"`
+	Logs       []BrowserLogEntry `json:"logs"`
+}
+
+// GetBrowserScreenshot fetches the latest or refreshed browser screenshot via GET /api/v1/browser/screenshot.
+func (c *Client) GetBrowserScreenshot(ctx context.Context, agentID, sessionID string, refresh bool, targetID string) (BrowserSnapshot, error) {
+	q := url.Values{}
+	q.Set("agent_id", strings.TrimSpace(agentID))
+	q.Set("session_id", strings.TrimSpace(sessionID))
+	if refresh {
+		q.Set("refresh", "true")
+	}
+	if tid := strings.TrimSpace(targetID); tid != "" {
+		q.Set("target_id", tid)
+	}
+	var res BrowserSnapshot
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/browser/screenshot?"+q.Encode(), nil, &res)
+	return res, err
+}
+
+// NavigateBrowser navigates the session's browser mirror to targetURL via POST /api/v1/browser/navigate.
+func (c *Client) NavigateBrowser(ctx context.Context, agentID, sessionID, targetURL, targetID string) (BrowserSnapshot, error) {
+	payload := map[string]any{
+		"agent_id":   strings.TrimSpace(agentID),
+		"session_id": strings.TrimSpace(sessionID),
+		"url":        strings.TrimSpace(targetURL),
+	}
+	if tid := strings.TrimSpace(targetID); tid != "" {
+		payload["target_id"] = tid
+	}
+	var res BrowserSnapshot
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/browser/navigate", payload, &res)
+	return res, err
+}
+
+// InteractBrowser dispatches a click/wheel/text/back/forward interaction via POST /api/v1/browser/interact.
+func (c *Client) InteractBrowser(ctx context.Context, req BrowserInteractRequest) (BrowserSnapshot, error) {
+	var res BrowserSnapshot
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/browser/interact", req, &res)
+	return res, err
+}
+
+// SelectBrowserTab switches the active browser mirror tab via POST /api/v1/browser/tabs/select.
+func (c *Client) SelectBrowserTab(ctx context.Context, agentID, sessionID, targetID string) (BrowserSnapshot, error) {
+	var res BrowserSnapshot
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/browser/tabs/select", map[string]any{
+		"agent_id":   strings.TrimSpace(agentID),
+		"session_id": strings.TrimSpace(sessionID),
+		"target_id":  strings.TrimSpace(targetID),
+	}, &res)
+	return res, err
+}
+
+// NewBrowserTab opens a new browser mirror tab via POST /api/v1/browser/tabs/new.
+func (c *Client) NewBrowserTab(ctx context.Context, agentID, sessionID, targetURL string) (BrowserSnapshot, error) {
+	payload := map[string]any{
+		"agent_id":   strings.TrimSpace(agentID),
+		"session_id": strings.TrimSpace(sessionID),
+	}
+	if u := strings.TrimSpace(targetURL); u != "" {
+		payload["url"] = u
+	}
+	var res BrowserSnapshot
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/browser/tabs/new", payload, &res)
+	return res, err
+}
+
+// CloseBrowserTab closes a browser mirror tab via POST /api/v1/browser/tabs/close.
+func (c *Client) CloseBrowserTab(ctx context.Context, agentID, sessionID, targetID string) (BrowserSnapshot, error) {
+	var res BrowserSnapshot
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/browser/tabs/close", map[string]any{
+		"agent_id":   strings.TrimSpace(agentID),
+		"session_id": strings.TrimSpace(sessionID),
+		"target_id":  strings.TrimSpace(targetID),
+	}, &res)
+	return res, err
+}
+
+// ListUnownedBrowserTabs lists browser tabs not yet owned by a session via GET /api/v1/browser/tabs/unowned.
+func (c *Client) ListUnownedBrowserTabs(ctx context.Context) ([]BrowserTab, error) {
+	var res struct {
+		Tabs []BrowserTab `json:"tabs"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/browser/tabs/unowned", nil, &res)
+	return res.Tabs, err
+}
+
+// AdoptBrowserTab adopts an unowned browser tab into a session via POST /api/v1/browser/tabs/adopt.
+func (c *Client) AdoptBrowserTab(ctx context.Context, agentID, sessionID, targetID string) (BrowserSnapshot, error) {
+	var res BrowserSnapshot
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/browser/tabs/adopt", map[string]any{
+		"agent_id":   strings.TrimSpace(agentID),
+		"session_id": strings.TrimSpace(sessionID),
+		"target_id":  strings.TrimSpace(targetID),
+	}, &res)
+	return res, err
+}
+
+// GetBrowserDiagnostics fetches browser console/network logs via GET /api/v1/browser/diagnostics.
+func (c *Client) GetBrowserDiagnostics(ctx context.Context, agentID, sessionID, targetID string) (BrowserDiagnostics, error) {
+	q := url.Values{}
+	q.Set("agent_id", strings.TrimSpace(agentID))
+	q.Set("session_id", strings.TrimSpace(sessionID))
+	if tid := strings.TrimSpace(targetID); tid != "" {
+		q.Set("target_id", tid)
+	}
+	var res BrowserDiagnostics
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/browser/diagnostics?"+q.Encode(), nil, &res)
+	return res, err
 }
 
 // HandoffSession transfers a session to another agent via POST /api/v1/sessions/{id}/handoff.

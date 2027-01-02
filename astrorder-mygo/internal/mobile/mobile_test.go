@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -74,6 +75,25 @@ func newMobileMockBackend(t *testing.T) *mobileMockBackend {
 			Size:      128,
 			URL:       "/api/v1/attachments/att-ios-1",
 		})
+	})
+
+	mux.HandleFunc("/api/v1/audio/local-stream", func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"ready"}`))
+		for {
+			mt, data, rErr := conn.Read(r.Context())
+			if rErr != nil {
+				return
+			}
+			if mt == websocket.MessageText && strings.Contains(string(data), `"stop"`) {
+				_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"done","text":"语音测试消息"}`))
+				return
+			}
+		}
 	})
 
 	mux.HandleFunc("/api/v1/commands", func(w http.ResponseWriter, r *http.Request) {
@@ -497,6 +517,17 @@ func newMobileMockBackend(t *testing.T) *mobileMockBackend {
 		writeJSON(w, map[string]any{"ok": true})
 	})
 
+	mux.HandleFunc("/api/v1/plugins/settings", func(w http.ResponseWriter, r *http.Request) {
+		enabled := make(map[string]bool, len(state.DefaultDisabledPluginIDs))
+		for id := range state.DefaultDisabledPluginIDs {
+			enabled[id] = true
+		}
+		writeJSON(w, api.PluginSettingsView{
+			Enabled: enabled,
+			Configs: map[string]map[string]any{},
+		})
+	})
+
 	mux.HandleFunc("/api/v1/services/kernels/status", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{
 			"app_server": map[string]any{"label": "大内核 app-server", "status": "running", "version": "2.4.0", "pid": "54988"},
@@ -646,6 +677,14 @@ func sampleNoosphereOverview() api.NoosphereOverview {
 func makeSeededMobileApp(t *testing.T, backend *mobileMockBackend) (*MobileApp, *state.Store) {
 	t.Helper()
 	st := state.NewStore()
+	// Enable all built-in/official plugins in the seeded panorama fixture so full-workbench
+	// tests exercise Noosphere, Groups, Apps Nav, and overflow sheets while production fresh
+	// installs continue respecting DefaultDisabledPluginIDs.
+	allEnabled := make(map[string]bool, len(state.DefaultDisabledPluginIDs))
+	for id := range state.DefaultDisabledPluginIDs {
+		allEnabled[id] = true
+	}
+	st.SetEnabledPlugins(allEnabled)
 	now := time.Date(2026, 12, 28, 20, 50, 0, 0, time.UTC)
 
 	sess1 := api.Session{
@@ -785,12 +824,15 @@ func makeSeededMobileApp(t *testing.T, backend *mobileMockBackend) (*MobileApp, 
 	return app, st
 }
 
-func newIPhone15ProTester(app *MobileApp) *ui.Tester {
+func newIPhone15ProTester(t testing.TB, app *MobileApp) *ui.Tester {
+	t.Helper()
+	ui.TakeTurn(t)
 	fixedNow := time.Date(2026, 12, 28, 20, 55, 0, 0, time.UTC)
 	tt := ui.NewTesterWith(app.View, 390, 844, ui.TesterOptions{
 		Now:         fixedNow,
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
+	t.Cleanup(tt.Close)
 	tt.SetInsets(59, 0, 34, 0)
 	app.SetInvalidate(func() {})
 	tt.Frame()
@@ -806,9 +848,9 @@ func fingerTap(t *testing.T, tt *ui.Tester, target string) {
 	}
 	cx := r.X + r.W/2
 	cy := r.Y + r.H/2
-	tt.FingerDown(cx, cy)
+	tt.FingerDown(ui.Point{X: cx, Y: cy})
 	tt.Frame()
-	tt.FingerUp(cx, cy)
+	tt.FingerUp(ui.Point{X: cx, Y: cy})
 	tt.Frame()
 }
 
@@ -861,7 +903,7 @@ func waitUntil(t *testing.T, tt *ui.Tester, timeout time.Duration, pred func() b
 func TestMobileChatSendApprovalModelSheetAndVoiceHold(t *testing.T) {
 	backend := newMobileMockBackend(t)
 	app, st := makeSeededMobileApp(t, backend)
-	tt := newIPhone15ProTester(app)
+	tt := newIPhone15ProTester(t, app)
 
 	// 1. Verify Chat view renders transcript, timeline strip, inline approval card, telemetry pills
 	if !tt.HasText("140k / 1049k") {
@@ -918,7 +960,7 @@ func TestMobileChatSendApprovalModelSheetAndVoiceHold(t *testing.T) {
 	}
 
 	// 5. Type message & tap Send button
-	app.composerInput = "继续验证真机触控反馈"
+	app.setComposerText("继续验证真机触控反馈")
 	tt.Frame()
 	fingerTap(t, tt, "发送消息")
 	waitUntil(t, tt, 2*time.Second, func() bool {
@@ -935,7 +977,14 @@ func TestMobileChatSendApprovalModelSheetAndVoiceHold(t *testing.T) {
 		t.Fatalf("expected sent user bubble rendered in chat stream")
 	}
 
-	// 6. Toggle Voice Hold bar & verify Pressed() tactile feedback
+	// 6. Toggle Voice Hold bar & verify real press-and-hold live STT overlay + release
+	restoreCap := setTestVoiceCaptureFactory(func(cb voiceCaptureCallbacks) (func(), error) {
+		if cb.onRecording != nil {
+			cb.onRecording()
+		}
+		return func() {}, nil
+	})
+	defer restoreCap()
 	fingerTap(t, tt, "按住说话")
 	if !app.voiceHolding {
 		t.Fatalf("expected voiceHolding=true after tapping voice toggle")
@@ -944,15 +993,15 @@ func TestMobileChatSendApprovalModelSheetAndVoiceHold(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected full-width 按住说话 hold bar, texts=%v", tt.Texts())
 	}
-	tt.FingerDown(r.X+r.W/2, r.Y+r.H/2)
+	tt.FingerDown(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
-	if !tt.HasText("正在聆听 · 松手完成") {
-		t.Fatalf("expected active recording state while finger held, texts=%v", tt.Texts())
+	if !tt.HasText("松手发送") {
+		t.Fatalf("expected active voice hold overlay while finger held, texts=%v", tt.Texts())
 	}
-	tt.FingerUp(r.X+r.W/2, r.Y+r.H/2)
+	tt.FingerUp(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
-	if app.voiceStatus != "captured" {
-		t.Fatalf("expected voiceStatus=captured on release, got %q", app.voiceStatus)
+	if active, _, _, _, _ := app.voiceHoldSnapshot(); active {
+		t.Fatalf("expected voice hold overlay dismissed on finger release")
 	}
 }
 
@@ -964,7 +1013,7 @@ func TestMobileDrawerSessionSelectionAndCollapsedProjectsPersistence(t *testing.
 	backend := newMobileMockBackend(t)
 	app, st := makeSeededMobileApp(t, backend)
 	st.EnableUIPrefsPersistence(true)
-	tt := newIPhone15ProTester(app)
+	tt := newIPhone15ProTester(t, app)
 
 	// Open Mobile Session Drawer
 	app.OpenDrawer()
@@ -1006,7 +1055,7 @@ func TestMobileDrawerSessionSelectionAndCollapsedProjectsPersistence(t *testing.
 func TestMobileNoosphereInboxMoreAccountsAndSetup(t *testing.T) {
 	backend := newMobileMockBackend(t)
 	app, _ := makeSeededMobileApp(t, backend)
-	tt := newIPhone15ProTester(app)
+	tt := newIPhone15ProTester(t, app)
 
 	// 1. Switch to Noosphere tab -> verify realms, pulse card, proposals/preflights, save snapshot
 	app.SetTab(TabNoosphere)
@@ -1032,7 +1081,8 @@ func TestMobileNoosphereInboxMoreAccountsAndSetup(t *testing.T) {
 	})
 
 	// Quick-add a todo
-	app.todoDraft = "检查 App Store 图标圆角"
+	app.todoDraftSig.Set("检查 App Store 图标圆角")
+	app.notifyUI()
 	tt.Frame()
 	fingerTap(t, tt, "添加")
 	waitUntil(t, tt, 2*time.Second, func() bool {
@@ -1076,16 +1126,19 @@ func TestMobileNoosphereInboxMoreAccountsAndSetup(t *testing.T) {
 
 	// 4. Verify Analytics / Meetings / Bots subpages load cleanly
 	app.moreSubPage = "analytics"
+	app.notifyUI()
 	waitUntil(t, tt, 2*time.Second, func() bool {
 		return tt.HasText("1.48M") && tt.HasText("gemini-neon-xhigh")
 	})
 
 	app.moreSubPage = "meetings"
+	app.notifyUI()
 	waitUntil(t, tt, 2*time.Second, func() bool {
 		return tt.HasText("星序 iOS 原生架构评审")
 	})
 
 	app.moreSubPage = "bots"
+	app.notifyUI()
 	waitUntil(t, tt, 2*time.Second, func() bool {
 		return tt.HasText("iOS 原生攻坚群") && tt.HasText("发布护航 Bot")
 	})
@@ -1147,7 +1200,7 @@ func TestLoadServerConfigMigratesLegacySwiftIOSFiles(t *testing.T) {
 func TestMobileImageAttachmentStageThumbnailAndSend(t *testing.T) {
 	backend := newMobileMockBackend(t)
 	app, st := makeSeededMobileApp(t, backend)
-	tt := newIPhone15ProTester(app)
+	tt := newIPhone15ProTester(t, app)
 
 	// Build a real 16x16 PNG image simulating a pasted iOS screenshot.
 	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
@@ -1207,7 +1260,7 @@ func TestMobileImageAttachmentStageThumbnailAndSend(t *testing.T) {
 func TestMobileLoadingSkeletonAndPullToLoadEarlierMessages(t *testing.T) {
 	backend := newMobileMockBackend(t)
 	app, st := makeSeededMobileApp(t, backend)
-	tt := newIPhone15ProTester(app)
+	tt := newIPhone15ProTester(t, app)
 
 	// 1. Switch to an uncached session -> verify animated loading skeleton renders (NOT empty welcome starter chips!).
 	var activeKey string
@@ -1242,7 +1295,7 @@ func TestMobileLoadingSkeletonAndPullToLoadEarlierMessages(t *testing.T) {
 	if _, ok := tt.Find("加载更早消息"); ok {
 		fingerTap(t, tt, "加载更早消息")
 	} else {
-		snap, _ := app.captureSnapshot(&ui.Context{})
+		snap, _ := app.peekSnapshot()
 		app.loadOlderMessages(&snap)
 	}
 	waitUntil(t, tt, 2*time.Second, func() bool {
@@ -1265,14 +1318,14 @@ func TestMobileLoadingSkeletonAndPullToLoadEarlierMessages(t *testing.T) {
 func TestMobileSwipeDrawerComposerAutoHeightAndMediaSheet(t *testing.T) {
 	backend := newMobileMockBackend(t)
 	app, _ := makeSeededMobileApp(t, backend)
-	tt := newIPhone15ProTester(app)
+	tt := newIPhone15ProTester(t, app)
 
 	// 1. Measure single-line composer height, then enter 3-line CJK text -> verify real auto-growth & expand chip!
 	r1, ok := tt.Find("消息输入框")
 	if !ok {
 		t.Fatalf("expected composer textarea")
 	}
-	app.composerInput = "第一行测试自适应输入框高度表现\n第二行包含中英文混合 Auto-Grow\n第三行检查按钮贴底对齐效果"
+	app.setComposerText("第一行测试自适应输入框高度表现\n第二行包含中英文混合 Auto-Grow\n第三行检查按钮贴底对齐效果")
 	tt.Frame()
 	tt.Frame()
 	r3, ok := tt.Find("消息输入框")
@@ -1302,16 +1355,17 @@ func TestMobileSwipeDrawerComposerAutoHeightAndMediaSheet(t *testing.T) {
 	}
 	saveIOSSnapshot(t, tt, "ios_08_attach_sheet.png")
 	app.attachSheetOpen = false
+	app.notifySheet()
 	tt.Frame()
 
-	// 3. Swipe horizontally rightward across chat stream -> verify Session Drawer opens!
-	tt.FingerDown(20, 400)
+	// 3. Swipe horizontally rightward from the 14pt bezel edge -> verify Session Drawer opens!
+	tt.FingerDown(ui.Point{X: 10, Y: 400})
 	tt.Frame()
-	for x := float32(36); x <= 180; x += 24 {
-		tt.FingerMove(x, 400)
+	for x := float32(24); x <= 180; x += 24 {
+		tt.FingerMove(ui.Point{X: x, Y: 400})
 		tt.Frame()
 	}
-	tt.FingerUp(180, 400)
+	tt.FingerUp(ui.Point{X: 180, Y: 400})
 	tt.Frame()
 	if !app.drawerOpen {
 		t.Fatalf("expected rightward swipe on chat stream to open Session Drawer")
@@ -1321,7 +1375,7 @@ func TestMobileSwipeDrawerComposerAutoHeightAndMediaSheet(t *testing.T) {
 func TestMobileBothOverflowMenusAndSessionDetailSheets(t *testing.T) {
 	backend := newMobileMockBackend(t)
 	app, _ := makeSeededMobileApp(t, backend)
-	tt := newIPhone15ProTester(app)
+	tt := newIPhone15ProTester(t, app)
 
 	// 1. Open top header "..." (应用设置) menu -> verify ALL 17 1:1 MobileWorkspace.tsx items!
 	fingerTap(t, tt, "应用设置")
@@ -1343,6 +1397,7 @@ func TestMobileBothOverflowMenusAndSessionDetailSheets(t *testing.T) {
 		return tt.HasText("大内核 app-server") && tt.HasText("小内核 sessiond")
 	})
 	app.activeSessionSheet = ""
+	app.notifySheet()
 	tt.Frame()
 
 	fingerTap(t, tt, "应用设置")
@@ -1352,6 +1407,7 @@ func TestMobileBothOverflowMenusAndSessionDetailSheets(t *testing.T) {
 		return tt.HasText("识海认知记忆") && tt.HasText("共享黑板")
 	})
 	app.activeSessionSheet = ""
+	app.notifySheet()
 	tt.Frame()
 
 	// 2. Open session sub-bar "..." (会话操作) menu -> verify ALL 18 1:1 MobileWorkspace.tsx items!
@@ -1375,6 +1431,7 @@ func TestMobileBothOverflowMenusAndSessionDetailSheets(t *testing.T) {
 		t.Fatalf("expected outline sheet with #1 turn, sheet=%q texts=%v", app.activeSessionSheet, tt.Texts())
 	}
 	app.activeSessionSheet = ""
+	app.notifySheet()
 	tt.Frame()
 
 	// 4. Open Swarm, Schedules, Workbench, Checkpoints & Blackboard sheets -> verify live API hydration!
@@ -1385,6 +1442,7 @@ func TestMobileBothOverflowMenusAndSessionDetailSheets(t *testing.T) {
 		return tt.HasText("ios-host") && tt.HasText("编译 arm64 IPA")
 	})
 	app.activeSessionSheet = ""
+	app.notifySheet()
 	tt.Frame()
 
 	fingerTap(t, tt, "会话操作")
@@ -1394,6 +1452,7 @@ func TestMobileBothOverflowMenusAndSessionDetailSheets(t *testing.T) {
 		return tt.HasText("每日巡检") && tt.HasText("立即执行")
 	})
 	app.activeSessionSheet = ""
+	app.notifySheet()
 	tt.Frame()
 
 	fingerTap(t, tt, "会话操作")
@@ -1403,6 +1462,7 @@ func TestMobileBothOverflowMenusAndSessionDetailSheets(t *testing.T) {
 		return tt.HasText("master") && tt.HasText("astrorder-mygo/internal/mobile/menus.go")
 	})
 	app.activeSessionSheet = ""
+	app.notifySheet()
 	tt.Frame()
 
 	fingerTap(t, tt, "会话操作")
@@ -1412,6 +1472,7 @@ func TestMobileBothOverflowMenusAndSessionDetailSheets(t *testing.T) {
 		return tt.HasText("对齐移动端两处菜单与纯附件弹窗")
 	})
 	app.activeSessionSheet = ""
+	app.notifySheet()
 	tt.Frame()
 
 	fingerTap(t, tt, "会话操作")
@@ -1425,7 +1486,7 @@ func TestMobileBothOverflowMenusAndSessionDetailSheets(t *testing.T) {
 func TestMobileSessionApprovalModeSelectorAndReadOnlyGuard(t *testing.T) {
 	backend := newMobileMockBackend(t)
 	app, st := makeSeededMobileApp(t, backend)
-	tt := newIPhone15ProTester(app)
+	tt := newIPhone15ProTester(t, app)
 
 	// 1. Open Model & Permission sheet via the sub-bar permission pill -> fetches GET /approval-mode ("manual")
 	fingerTap(t, tt, "会话权限：未读取")
@@ -1523,7 +1584,7 @@ func TestMobileNewSessionForAnyProjectWithoutPreOpening(t *testing.T) {
 		s.Sessions[eg.Key()] = eg
 	})
 
-	tt := newIPhone15ProTester(app)
+	tt := newIPhone15ProTester(t, app)
 
 	// Active session is currently sess-ios-1 (astrorder / agy-local).
 	// Scenario A: Open drawer and tap '+' directly on project "infra-ops" WITHOUT opening any infra-ops session!
@@ -1535,8 +1596,8 @@ func TestMobileNewSessionForAnyProjectWithoutPreOpening(t *testing.T) {
 	if app.activeSessionSheet != "new-session" {
 		t.Fatalf("expected new-session sheet open, got %q", app.activeSessionSheet)
 	}
-	if app.newSessProjectID != "proj-infra" || app.newSessWorkspace != "/workspace/infra-ops" {
-		t.Fatalf("expected infra-ops pre-selected, got projectID=%q ws=%q", app.newSessProjectID, app.newSessWorkspace)
+	if app.newSessProjectID != "proj-infra" || app.newSessWorkspaceSig.Peek() != "/workspace/infra-ops" {
+		t.Fatalf("expected infra-ops pre-selected, got projectID=%q ws=%q", app.newSessProjectID, app.newSessWorkspaceSig.Peek())
 	}
 	if app.newSessAgentID != "codex-ssh" {
 		t.Fatalf("expected compatible agent codex-ssh auto-selected for infra-ops, got %q", app.newSessAgentID)
@@ -1547,8 +1608,9 @@ func TestMobileNewSessionForAnyProjectWithoutPreOpening(t *testing.T) {
 	fingerTap(t, tt, "创建会话")
 
 	waitUntil(t, tt, 2*time.Second, func() bool {
-		return st.ActiveSessionID() == "sess-created-1"
+		return st.ActiveSessionID() == "sess-created-1" && app.activeSessionSheet == "" && tt.HasText("新建会话")
 	})
+	tt.Frame()
 	backend.mu.Lock()
 	if len(backend.createdSessions) != 1 {
 		backend.mu.Unlock()
@@ -1579,13 +1641,14 @@ func TestMobileNewSessionForAnyProjectWithoutPreOpening(t *testing.T) {
 
 	fingerTap(t, tt, "选择项目 edge-gateway")
 	tt.Frame()
-	if app.newSessWorkspace != "/workspace/edge-gateway" || app.newSessProjectName != "edge-gateway" {
-		t.Fatalf("expected edge-gateway selected, got name=%q ws=%q", app.newSessProjectName, app.newSessWorkspace)
+	if app.newSessWorkspaceSig.Peek() != "/workspace/edge-gateway" || app.newSessProjectName != "edge-gateway" {
+		t.Fatalf("expected edge-gateway selected, got name=%q ws=%q", app.newSessProjectName, app.newSessWorkspaceSig.Peek())
 	}
 	if app.newSessAgentID != "agy-local" {
 		t.Fatalf("expected local agent agy-local auto-selected for edge-gateway, got %q", app.newSessAgentID)
 	}
-	app.newSessTitle = "网关熔断排查"
+	app.newSessTitleSig.Set("网关熔断排查")
+	app.notifySheet()
 	tt.Frame()
 	fingerTap(t, tt, "创建会话")
 
@@ -1664,7 +1727,7 @@ func TestMobileAppsNavGridNoosphereRealmsAndAvatar(t *testing.T) {
 		}
 	})
 
-	tt := newIPhone15ProTester(app)
+	tt := newIPhone15ProTester(t, app)
 
 	// 1. Open 工作台导航 -> verify ALL expanded workspace + plugin entries render
 	fingerTap(t, tt, "工作台导航")
@@ -1713,21 +1776,22 @@ func TestMobileAppsNavGridNoosphereRealmsAndAvatar(t *testing.T) {
 	// Switch to 生活 realm directly from the 识海会话 realm strip!
 	fingerTap(t, tt, "识海域 生活")
 	waitUntil(t, tt, 2*time.Second, func() bool {
-		return st.ActiveSessionID() == "sess-noo-life" && tt.HasText("识海 · 生活") && tt.HasText("这里是生活域的识海常驻会话。")
+		return st.ActiveSessionID() == "sess-noo-life" && tt.HasText("识海 · 生活") && tt.HasText("这里是生活域的识海常驻会话。") && tt.HasText("新建识海对话")
 	})
+	tt.Frame()
 
 	// Open 新建识海对话 sheet -> choose 个人投资 realm + 帮我批准 -> create!
 	fingerTap(t, tt, "新建识海对话")
-	tt.Frame()
-	if app.activeSessionSheet != "new-noosphere-session" {
-		t.Fatalf("expected new-noosphere-session sheet, got %q", app.activeSessionSheet)
-	}
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		return app.activeSessionSheet == "new-noosphere-session"
+	})
 	fingerTap(t, tt, "选择域 个人投资")
 	fingerTap(t, tt, "识海初始权限 帮我批准")
 	fingerTap(t, tt, "开启识海新对话")
 	waitUntil(t, tt, 2*time.Second, func() bool {
-		return st.ActiveSessionID() == "sess-created-1"
+		return st.ActiveSessionID() == "sess-created-1" && app.activeSessionSheet == "" && tt.HasText("识海化身")
 	})
+	tt.Frame()
 	backend.mu.Lock()
 	if len(backend.createdSessions) != 1 {
 		backend.mu.Unlock()
@@ -1753,5 +1817,106 @@ func TestMobileAppsNavGridNoosphereRealmsAndAvatar(t *testing.T) {
 	tt.Frame()
 	if app.WebOverlayOpen() {
 		t.Fatalf("expected noosphere-avatar to self-collapse on TriggerCloseRequest")
+	}
+}
+
+func TestMobileReactiveHygieneAndMarkdownStreamLiveDeltas(t *testing.T) {
+	backend := newMobileMockBackend(t)
+	app, st := makeSeededMobileApp(t, backend)
+	tt := newIPhone15ProTester(t, app)
+
+	// 1. Stream incremental deltas into a running assistant message via markdown.Stream
+	//    and verify live text updates + completion without remounting or reactive errors.
+	st.Update(func(s *state.State) {
+		sess := s.Sessions[s.ActiveSessionKey]
+		sess.Status = "running"
+		s.Sessions[s.ActiveSessionKey] = sess
+		s.Messages[s.ActiveSessionKey] = append(s.Messages[s.ActiveSessionKey], api.Message{
+			ID:        "m-stream-live",
+			AgentID:   sess.AgentID,
+			SessionID: sess.ID,
+			Role:      "assistant",
+			Kind:      "message",
+			Text:      "正在增量输出第一段",
+			CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		})
+	})
+	tt.Frame()
+	for i := 0; i < 12; i++ {
+		tt.Advance(40 * time.Millisecond)
+		tt.Frame()
+	}
+	if !tt.HasText("正在增量输出第一段") {
+		t.Fatalf("expected initial streaming delta rendered, texts=%v", tt.Texts())
+	}
+
+	st.Update(func(s *state.State) {
+		msgs := s.Messages[s.ActiveSessionKey]
+		msgs[len(msgs)-1].Text = "正在增量输出第一段\n\n- **第二段要点**：`markdown.Stream` 零重建增量排版"
+		s.Messages[s.ActiveSessionKey] = msgs
+	})
+	tt.Frame()
+	for i := 0; i < 12; i++ {
+		tt.Advance(40 * time.Millisecond)
+		tt.Frame()
+	}
+	if !tt.HasText("第二段要点") {
+		t.Fatalf("expected second streaming delta rendered, texts=%v", tt.Texts())
+	}
+
+	// Mark session idle -> doneFn transitions false -> true cleanly
+	st.Update(func(s *state.State) {
+		sess := s.Sessions[s.ActiveSessionKey]
+		sess.Status = "idle"
+		s.Sessions[s.ActiveSessionKey] = sess
+	})
+	tt.Frame()
+
+	// 2. Exercise Drawer, Noosphere, Inbox, More, Setup, and Dark mode toggle
+	app.OpenDrawer()
+	tt.Frame()
+	app.CloseDrawer()
+	tt.Frame()
+
+	app.SetTab(TabNoosphere)
+	tt.Frame()
+	app.SetTab(TabInbox)
+	tt.Frame()
+	app.SetTab(TabMore)
+	tt.Frame()
+	st.SetDark(true)
+	tt.Frame()
+	st.SetDark(false)
+	tt.Frame()
+	app.SetTab(TabChat)
+	tt.Frame()
+
+	// Exercise Global Overflow menu, Session Overflow menu, Model sheet, and Setup view
+	fingerTap(t, tt, "应用设置")
+	tt.Frame()
+	app.globalMenuOpen = false
+	app.notifySheet()
+	tt.Frame()
+
+	fingerTap(t, tt, "会话操作")
+	tt.Frame()
+	app.sessionMenuOpen = false
+	app.notifySheet()
+	tt.Frame()
+
+	app.OpenSetup()
+	tt.Frame()
+	app.setupOpen = false
+	app.notifyUI()
+	tt.Frame()
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected Untracked reads (%d): %v", len(u), u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("unexpected OwnedWrites (%d): %v", len(w), w)
+	}
+	if e := tt.StaticEffects(); len(e) > 0 {
+		t.Fatalf("unexpected StaticEffects (%d): %v", len(e), e)
 	}
 }

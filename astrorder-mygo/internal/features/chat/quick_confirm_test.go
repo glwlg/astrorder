@@ -66,6 +66,7 @@ Run /swarm board (default shortcut alt+s) to open the live board.`
 }
 
 func TestChatLoadingSkeletonPreventsEmptyWelcomeFlash(t *testing.T) {
+	ui.TakeTurn(t)
 	st := state.NewStore()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -87,10 +88,12 @@ func TestChatLoadingSkeletonPreventsEmptyWelcomeFlash(t *testing.T) {
 	st.SetMessagesLoading("agy", "s-stock", true)
 
 	v := New(st, client, Callbacks{})
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		v.Render(c)
+		v.Render()
 	}, 1100, 760)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
 
@@ -123,6 +126,7 @@ func TestChatLoadingSkeletonPreventsEmptyWelcomeFlash(t *testing.T) {
 }
 
 func TestQuickConfirmBarRenderFillAndSend(t *testing.T) {
+	ui.TakeTurn(t)
 	var sentText atomic.Value
 	var sentID atomic.Value
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -175,10 +179,12 @@ func TestQuickConfirmBarRenderFillAndSend(t *testing.T) {
 	}, "")
 
 	v := New(st, client, Callbacks{})
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		v.Render(c)
+		v.Render()
 	}, 1100, 760)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
 

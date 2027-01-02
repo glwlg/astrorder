@@ -19,6 +19,7 @@ import (
 	"unsafe"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -431,20 +432,33 @@ func (h *OfficePreviewHost) State() OfficePreviewStageState {
 // Render allocates the layout box for the native Office preview, tracks its
 // DIP bounds, lazily initializes the Windows IPreviewHandler on the dedicated
 // COM STA thread, and keeps the owned Win32 container HWND locked to the box.
-func (h *OfficePreviewHost) Render(c *ui.Context, req OfficePreviewRequest) OfficePreviewStageState {
+func (h *OfficePreviewHost) Render(req OfficePreviewRequest) OfficePreviewStageState {
+	c := ui.Current()
 	if c == nil {
 		return h.State()
 	}
-	box := ui.Box(c).
+	var stageEl ui.Element
+	box := ui.Box().
 		Key("office-preview-native-stage").
-		Bind(&h.stageHandle).
-		Fill()
+		Ref(&stageEl).
+		Style(style.Width(style.Fill), style.Height(style.Fill)).
+		Draw(func(_ *ui.Painter, r ui.Rect) {
+			h.syncDrawRect(r)
+		})
 
 	if h == nil || !h.Supported() {
 		return OfficePreviewStageState{Supported: false}
 	}
 
-	b := h.stageHandle.Bounds(c)
+	h.mu.Lock()
+	prevEl := h.stageEl
+	h.stageEl = stageEl
+	h.mu.Unlock()
+
+	var b ui.Rect
+	if prevEl.Valid() {
+		b = prevEl.Bounds()
+	}
 	if b.W <= 0 || b.H <= 0 {
 		b = box.Bounds()
 	}
@@ -503,9 +517,6 @@ func (h *OfficePreviewHost) Render(c *ui.Context, req OfficePreviewRequest) Offi
 		useBounds := b
 		if useBounds.W <= 2 || useBounds.H <= 2 {
 			useBounds = ui.Rect{X: 340, Y: 80, W: 640, H: 600}
-			// Request an immediate follow-up frame so stageHandle.Bounds(c) locks in
-			// exact DIP coordinates before the async COM previewer finishes mounting.
-			c.Services().Invalidate()
 		}
 		go h.loadDocumentAsync(gen, parentHWND, win, p, info, req, useBounds)
 	} else if ready && b.W > 2 && b.H > 2 && (!hasPrev || rectChanged(prevBounds, b) || darkChanged) {
@@ -525,6 +536,38 @@ func (h *OfficePreviewHost) Render(c *ui.Context, req OfficePreviewRequest) Offi
 		HandlerName: info.name,
 		ActivePath:  req.FilePath,
 		Error:       lastErr,
+	}
+}
+
+func (h *OfficePreviewHost) syncDrawRect(b ui.Rect) {
+	if h == nil || b.W <= 2 || b.H <= 2 {
+		return
+	}
+	h.mu.Lock()
+	changed := !h.hasBounds || rectChanged(h.lastBounds, b)
+	if changed {
+		h.lastBounds = b
+		h.hasBounds = true
+	}
+	win := h.win
+	p := h.platformImpl
+	ready := h.ready
+	occluded := h.occluded
+	dark := h.dark
+	h.mu.Unlock()
+	if !changed || !ready || win == nil || win.IsDestroyed() || p == nil {
+		return
+	}
+	parentHWND := win.NativeHandle()
+	if parentHWND == 0 {
+		return
+	}
+	if scrX, scrY, pxW, pxH, ok := computeScreenRect(parentHWND, b); ok {
+		bgColor := officePreviewBGRColor(dark)
+		p.post(func() {
+			p.bgColor = bgColor
+			p.repositionLocked(parentHWND, scrX, scrY, pxW, pxH, !occluded && !p.winHidden)
+		})
 	}
 }
 
@@ -683,6 +726,7 @@ func (h *OfficePreviewHost) loadDocumentAsync(
 			})
 		}
 	}
+	h.notifyUI()
 	if win != nil && !win.IsDestroyed() {
 		win.Invalidate()
 	}
@@ -696,6 +740,7 @@ func (h *OfficePreviewHost) finishLoadError(gen uint64, win *mygo.Window, msg st
 		h.lastErr = msg
 	}
 	h.mu.Unlock()
+	h.notifyUI()
 	if win != nil && !win.IsDestroyed() {
 		win.Invalidate()
 	}
@@ -710,6 +755,7 @@ func (h *OfficePreviewHost) Reload() {
 	h.activeKey = ""
 	win := h.win
 	h.mu.Unlock()
+	h.notifyUI()
 	if win != nil && !win.IsDestroyed() {
 		win.Invalidate()
 	}

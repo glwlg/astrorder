@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -18,16 +19,17 @@ type monitorState struct {
 	subTab string // "matrix" (default) | "swarm"
 
 	// Multi-Session Matrix state
-	layoutCols    int    // 2 (default) | 3 | 1 (focus)
-	viewMode      string // "grid" (default) | "list"
-	focusedKey    string
-	manualManaged bool
-	manualKeys    []string
-	excludedKeys  map[string]bool
-	pickerOpen    bool
-	pickerSearch  string
-	cardInputs    map[string]string
-	sendingKey    string
+	layoutCols      int    // 2 (default) | 3 | 1 (focus)
+	viewMode        string // "grid" (default) | "list"
+	focusedKey      string
+	manualManaged   bool
+	manualKeys      []string
+	excludedKeys    map[string]bool
+	pickerOpen      bool
+	pickerSearch    string
+	pickerSearchSig *ui.Signal[string]
+	cardInputs      map[string]string
+	sendingKey      string
 
 	// Lazy per-session message loading for Matrix cards
 	msgFetching map[string]bool
@@ -48,7 +50,7 @@ type monitorState struct {
 	resolveNote  string
 }
 
-func (p *Page) refreshMonitor(svc ui.Services) {
+func (p *Page) refreshMonitor() {
 	p.mu.Lock()
 	subTab := nonEmpty(p.monitor.subTab, "matrix")
 	// Clear msgFetched so visible matrix cards pull fresh messages on explicit refresh.
@@ -58,10 +60,10 @@ func (p *Page) refreshMonitor(svc ui.Services) {
 	keyFilter := strings.TrimSpace(p.monitor.keyFilterBuf)
 	p.mu.Unlock()
 
-	p.loadMonitor(keyFilter, svc)
+	p.loadMonitor(keyFilter)
 }
 
-func (p *Page) loadMonitor(telemetryKey string, svc ui.Services) {
+func (p *Page) loadMonitor(telemetryKey string) {
 	if p.client == nil {
 		return
 	}
@@ -69,7 +71,7 @@ func (p *Page) loadMonitor(telemetryKey string, svc ui.Services) {
 	p.monitor.loading = true
 	p.monitor.err = ""
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func(key string) {
 		ctx, cancel := opsCtx()
@@ -115,11 +117,11 @@ func (p *Page) loadMonitor(telemetryKey string, svc ui.Services) {
 			p.monitor.err = ""
 		}
 		p.mu.Unlock()
-		invalidateSafe(svc)
+		p.notify()
 	}(telemetryKey)
 }
 
-func (p *Page) fetchMatrixSessionMessages(sess api.Session, svc ui.Services) {
+func (p *Page) fetchMatrixSessionMessages(sess api.Session) {
 	if p.client == nil || sess.ID == "" {
 		return
 	}
@@ -157,11 +159,11 @@ func (p *Page) fetchMatrixSessionMessages(sess api.Session, svc ui.Services) {
 			p.monitor.localMsgs[sKey] = append([]api.Message(nil), msgs...)
 		}
 		p.mu.Unlock()
-		invalidateSafe(svc)
+		p.notify()
 	}(sess, key)
 }
 
-func (p *Page) resolveMonitorSOS(id, note string, svc ui.Services) {
+func (p *Page) resolveMonitorSOS(id, note string) {
 	if p.client == nil || strings.TrimSpace(id) == "" {
 		return
 	}
@@ -169,7 +171,7 @@ func (p *Page) resolveMonitorSOS(id, note string, svc ui.Services) {
 	p.monitor.resolvingID = id
 	p.monitor.err = ""
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func(sosID, resNote string) {
 		ctx, cancel := opsCtx()
@@ -199,11 +201,11 @@ func (p *Page) resolveMonitorSOS(id, note string, svc ui.Services) {
 		if err == nil {
 			p.pushToast("已处理 SOS 告警", state.ToastSuccess)
 		}
-		invalidateSafe(svc)
+		p.notify()
 	}(id, note)
 }
 
-func (p *Page) sendMatrixCommand(sess api.Session, action, text string, svc ui.Services) {
+func (p *Page) sendMatrixCommand(sess api.Session, action, text string) {
 	if p.client == nil || sess.ID == "" {
 		return
 	}
@@ -212,7 +214,7 @@ func (p *Page) sendMatrixCommand(sess api.Session, action, text string, svc ui.S
 	p.monitor.sendingKey = sKey
 	p.monitor.err = ""
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func() {
 		ctx, cancel := opsCtx()
@@ -251,7 +253,7 @@ func (p *Page) sendMatrixCommand(sess api.Session, action, text string, svc ui.S
 				p.pushToast("快捷指令已发出", state.ToastSuccess)
 			}
 		}
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
@@ -279,28 +281,23 @@ func (p *Page) pruneStaleMatrixSessions(currentVisible []api.Session) int {
 	return pruned
 }
 
-func (p *Page) renderMonitor(c *ui.Context, pal theme.Palette, svc ui.Services) {
+func (p *Page) renderMonitor(pal theme.Palette) {
 	p.mu.RLock()
 	subTab := nonEmpty(p.monitor.subTab, "matrix")
 	sosCount := p.badgeSOS
 	p.mu.RUnlock()
 
 	// Top Swiss Editorial Underline Switcher inside 矩阵: 多会话矩阵 (default) | Swarm 遥测与告警
-	ui.Row(c).
+	ui.Row().
 		Key("mon-subtabs").
-		WidthPercent(100).
-		Padding(0, 4, 0, 4).
-		Gap(18).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.Border).
-		AlignItems(ui.Center).
+		Style(style.Width(style.Percent(100)), style.Padding(0, 4, 0, 4), style.Gap(18), style.BorderColor(pal.Border), style.Align(style.Center), style.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
 			if !p.inUnifiedView && !p.compactMode {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(0, 8, 8, 0).Shrink(0).Children(func() {
-					opsSkeuoIcon(c, "monitor", "activity", 22, pal.Orange)
-					ui.Text(c, "矩阵监控").FontSize(14).Bold().TextColor(pal.Ink).SingleLine()
+				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Padding(0, 8, 8, 0), style.NoShrink(true)).Children(func() {
+					opsSkeuoIcon("monitor", "activity", 22, pal.Orange)
+					ui.Text("矩阵监控").Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.SingleLine(true))
 				})
-				ui.Box(c).Width(1).Height(18).Margin(0, 0, 8, 0).Background(pal.Border).Shrink(0)
+				ui.Box().Style(style.Width(1), style.Height(18), style.Margin(0, 0, 8, 0), style.Background(pal.Border), style.NoShrink(true))
 			}
 			for _, tab := range []struct {
 				id    string
@@ -317,35 +314,37 @@ func (p *Page) renderMonitor(c *ui.Context, pal theme.Palette, svc ui.Services) 
 				if active {
 					fg = pal.Ink
 				}
-				el := ui.Column(c).
+				el := ui.Column().
 					Key("mon-tab-"+tab.id).
-					Gap(6).
-					Padding(2, 4, 0, 4).
-					Label(tab.label).
-					Cursor(ui.CursorPointer).
-					Shrink(0)
-				if !active && el.Hovered() {
-					fg = pal.Ink
-				}
+					Style(style.Gap(6), style.Padding(2, 4, 0, 4), style.Cursor(style.CursorPointer), style.NoShrink(true)).Label(tab.label)
+
 				el.Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						opsIcon(c, tab.icon, 13, condColor(active, pal.Orange, fg))
-						ui.Text(c, tab.label).
-							FontSize(13).
-							FontWeight(condWeight(active, 700, 500)).
-							TextColor(fg).
-							SingleLine()
+					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+						opsIcon(tab.icon, 13, condColor(active, pal.Orange, fg))
+						txtAttrs := []style.Attr{
+							style.FontSize(13),
+							style.FontWeight(style.Weight(condWeight(active, 700, 500))),
+							style.TextColor(fg),
+							style.SingleLine(true),
+						}
+						if !active {
+							txtAttrs = append(txtAttrs, style.Hover(style.TextColor(pal.Ink)))
+						}
+						ui.Text(tab.label).Style(txtAttrs...)
 						if tab.badge > 0 {
-							opsPill(c, pal, fmt.Sprintf("%d", tab.badge), pal.RedSoft, pal.Red)
+							opsPill(pal, fmt.Sprintf("%d", tab.badge), pal.RedSoft, pal.Red)
 						}
 					})
-					barCol := ui.Color{}
+					barCol := style.Color{}
 					if active {
 						barCol = pal.Orange
 					}
-					ui.Box(c).WidthPercent(100).Height(2.5).Radius(2).Background(barCol)
+					ui.Box().Style(style.Width(style.Percent(100)), style.Height(2.5), style.Radius(2), style.Background(barCol))
 				})
-				if el.Clicked() && !active {
+				el.OnClick(func() {
+					if active {
+						return
+					}
 					p.mu.Lock()
 					p.monitor.subTab = tab.id
 					p.mu.Unlock()
@@ -354,27 +353,27 @@ func (p *Page) renderMonitor(c *ui.Context, pal theme.Palette, svc ui.Services) 
 						ready := p.monitor.loaded || p.monitor.loading
 						p.mu.RUnlock()
 						if !ready {
-							p.loadMonitor("", svc)
+							p.loadMonitor("")
 						}
 					}
-					svc.Invalidate()
-				}
+					p.bump()
+				})
 			}
 		})
 
 	if subTab == "swarm" {
-		p.renderMonitorSwarm(c, pal, svc)
+		p.renderMonitorSwarm(pal)
 		return
 	}
-	p.renderMonitorMatrix(c, pal, svc)
+	p.renderMonitorMatrix(pal)
 }
 
 type matrixStoreSnap struct {
-	sessions        map[string]api.Session
-	agents          map[string]api.Agent
-	pins            map[string]bool
-	messages        map[string][]api.Message
-	pendingByKey    map[string]int
+	sessions     map[string]api.Session
+	agents       map[string]api.Agent
+	pins         map[string]bool
+	messages     map[string][]api.Message
+	pendingByKey map[string]int
 }
 
 func (p *Page) snapshotMatrixStore() matrixStoreSnap {
@@ -549,7 +548,8 @@ func (p *Page) removeMatrixSession(key string, currentVisible []api.Session) {
 	p.mu.Unlock()
 }
 
-func (p *Page) renderMonitorMatrix(c *ui.Context, pal theme.Palette, svc ui.Services) {
+func (p *Page) renderMonitorMatrix(pal theme.Palette) {
+	c := ui.Current()
 	snap := p.snapshotMatrixStore()
 	visible, candidates := p.resolveMatrixSlots(snap)
 
@@ -577,8 +577,8 @@ func (p *Page) renderMonitorMatrix(c *ui.Context, pal theme.Palette, svc ui.Serv
 	}
 	p.mu.RUnlock()
 
-	opsErrorBanner(c, pal, errMsg, func() { p.refreshMonitor(svc) })
-	opsStatusBanner(c, pal, statusMsg)
+	opsErrorBanner(pal, errMsg, func() { p.refreshMonitor() })
+	opsStatusBanner(pal, statusMsg)
 
 	// Count live statuses across visible slots
 	runningCnt, waitingCnt, idleCnt := 0, 0, 0
@@ -594,66 +594,72 @@ func (p *Page) renderMonitorMatrix(c *ui.Context, pal theme.Palette, svc ui.Serv
 	}
 
 	// Top Action Bar matching MonitorPage.tsx
-	opsCard(c, pal, "mon-matrix-toolbar", func() {
-		ui.Row(c).WidthPercent(100).Wrap().Gap(10).AlignItems(ui.Center).Children(func() {
+	opsCard(pal, "mon-matrix-toolbar", func() {
+		ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(10), style.Align(style.Center)).Children(func() {
 			// Left: title & live status summary strip
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-				ui.Text(c, "矩阵").FontSize(15).Bold().TextColor(pal.Ink).SingleLine()
-				opsPill(c, pal, fmt.Sprintf("%d 个会话", len(visible)), pal.WellBg, pal.Ink)
+			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				ui.Text("矩阵").Style(style.FontSize(15), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.SingleLine(true))
+				opsPill(pal, fmt.Sprintf("%d 个会话", len(visible)), pal.WellBg, pal.Ink)
 				if runningCnt > 0 {
-					ui.Row(c).Padding(2, 8).Gap(5).Radius(99).Background(pal.BlueSoft).AlignItems(ui.Center).Shrink(0).Children(func() {
-						theme.StatusDot(c, pal.Blue, 6)
-						ui.Text(c, fmt.Sprintf("%d 进行中", runningCnt)).FontSize(11).Bold().TextColor(pal.Blue).SingleLine()
+					ui.Row().Style(style.Padding(2, 8), style.Gap(5), style.Radius(99), style.Background(pal.BlueSoft), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+						theme.StatusDot(pal.Blue, 6)
+						ui.Textf("%d 进行中", runningCnt).Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(pal.Blue), style.SingleLine(true))
 					})
 				}
 				if waitingCnt > 0 {
-					ui.Row(c).Padding(2, 8).Gap(5).Radius(99).Background(pal.AmberSoft).AlignItems(ui.Center).Shrink(0).Children(func() {
-						theme.StatusDot(c, pal.Amber, 6)
-						ui.Text(c, fmt.Sprintf("%d 待批准", waitingCnt)).FontSize(11).Bold().TextColor(pal.Amber).SingleLine()
+					ui.Row().Style(style.Padding(2, 8), style.Gap(5), style.Radius(99), style.Background(pal.AmberSoft), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+						theme.StatusDot(pal.Amber, 6)
+						ui.Textf("%d 待批准", waitingCnt).Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(pal.Amber), style.SingleLine(true))
 					})
 				}
 			})
 
-			ui.Box(c).Grow(1)
+			ui.Box().Style(style.Grow(1))
 
 			// Right: + 加入会话, 清理过时, 网格/列表 toggle, 2列/3列/单列聚焦, 刷新
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-				addBtn := opsButton(c, pal, "mon-matrix-add-btn", "", "+ 加入会话", p.monitor.pickerOpen, false)
-				if addBtn.Clicked() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				addBtn := opsButton(pal, "mon-matrix-add-btn", "", "+ 加入会话", p.monitor.pickerOpen, false)
+				addBtn.OnClick(func() {
 					p.monitor.pickerOpen = !p.monitor.pickerOpen
 					if !p.monitor.pickerOpen {
 						p.monitor.pickerSearch = ""
+						if p.monitor.pickerSearchSig != nil {
+							p.monitor.pickerSearchSig.Set("")
+						}
 					}
-					svc.Invalidate()
-				}
+					p.bump()
+				})
 
 				if idleCnt > 0 {
-					pruneBtn := opsButton(c, pal, "mon-matrix-prune", "trash", "清理过时", false, false)
-					if pruneBtn.Clicked() {
+					pruneBtn := opsButton(pal, "mon-matrix-prune", "trash", "清理过时", false, false)
+					pruneBtn.OnClick(func() {
 						p.pruneStaleMatrixSessions(visible)
-						svc.Invalidate()
-					}
+						p.bump()
+					})
 				}
 
 				// View mode toggle: 网格 | 列表
-				opsSegmentedWell(c, pal, "mon-viewmode-well", func() {
+				opsSegmentedWell(pal, "mon-viewmode-well", func() {
 					for _, vm := range []struct{ id, label string }{
 						{"grid", "网格"},
 						{"list", "列表"},
 					} {
 						vm := vm
-						seg := opsSegItem(c, pal, "mon-vm-"+vm.id, vm.label, viewMode == vm.id)
-						if seg.Clicked() && viewMode != vm.id {
+						seg := opsSegItem(pal, "mon-vm-"+vm.id, vm.label, viewMode == vm.id)
+						seg.OnClick(func() {
+							if viewMode == vm.id {
+								return
+							}
 							p.mu.Lock()
 							p.monitor.viewMode = vm.id
 							p.mu.Unlock()
-							svc.Invalidate()
-						}
+							p.bump()
+						})
 					}
 				})
 
 				if viewMode == "grid" {
-					opsSegmentedWell(c, pal, "mon-layout-well", func() {
+					opsSegmentedWell(pal, "mon-layout-well", func() {
 						for _, lo := range []struct {
 							c     int
 							label string
@@ -663,113 +669,122 @@ func (p *Page) renderMonitorMatrix(c *ui.Context, pal theme.Palette, svc ui.Serv
 							{1, "单列聚焦"},
 						} {
 							lo := lo
-							seg := opsSegItem(c, pal, fmt.Sprintf("mon-layout-%d", lo.c), lo.label, cols == lo.c)
-							if seg.Clicked() {
+							seg := opsSegItem(pal, fmt.Sprintf("mon-layout-%d", lo.c), lo.label, cols == lo.c)
+							seg.OnClick(func() {
 								p.mu.Lock()
 								p.monitor.layoutCols = lo.c
 								if lo.c != 1 {
 									p.monitor.focusedKey = ""
 								}
 								p.mu.Unlock()
-								svc.Invalidate()
-							}
+								p.bump()
+							})
 						}
 					})
 				}
 
-				refBtn := opsButton(c, pal, "mon-matrix-refresh", "refresh", "刷新", false, len(fetchingMap) > 0)
-				if refBtn.Clicked() {
-					p.refreshMonitor(svc)
-				}
+				refBtn := opsButton(pal, "mon-matrix-refresh", "refresh", "刷新", false, len(fetchingMap) > 0)
+				refBtn.OnClick(func() {
+					p.refreshMonitor()
+				})
 			})
 		})
 	})
 
 	// Inline "+ 加入会话" Picker Drawer
 	if p.monitor.pickerOpen {
-		opsCard(c, pal, "mon-matrix-picker", func() {
-			opsSectionHeader(c, pal, "plus", "加入会话到监控矩阵", fmt.Sprintf("可选 %d 个未展示会话", len(candidates)), func() {
-				closeBtn := opsButton(c, pal, "mon-picker-close", "x", "关闭", false, false)
-				if closeBtn.Clicked() {
+		opsCard(pal, "mon-matrix-picker", func() {
+			opsSectionHeader(pal, "plus", "加入会话到监控矩阵", fmt.Sprintf("可选 %d 个未展示会话", len(candidates)), func() {
+				closeBtn := opsButton(pal, "mon-picker-close", "x", "关闭", false, false)
+				closeBtn.OnClick(func() {
 					p.monitor.pickerOpen = false
 					p.monitor.pickerSearch = ""
-				}
+					if p.monitor.pickerSearchSig != nil {
+						p.monitor.pickerSearchSig.Set("")
+					}
+					p.bump()
+				})
 			})
 
-			opsTextInput(c, pal, "mon-picker-search", &p.monitor.pickerSearch, "搜索会话标题、工作区或 Agent…").WidthPercent(100)
-
-			q := strings.ToLower(strings.TrimSpace(p.monitor.pickerSearch))
-			filtered := make([]api.Session, 0, len(candidates))
-			for _, s := range candidates {
-				if q != "" {
-					agName := snap.agents[s.AgentID].Name
-					hay := strings.ToLower(s.Title + " " + s.Workspace + " " + agName + " " + s.AgentID + " " + s.ID)
-					if !strings.Contains(hay, q) {
-						continue
-					}
-				}
-				filtered = append(filtered, s)
+			if p.monitor.pickerSearchSig == nil {
+				p.monitor.pickerSearchSig = ui.NewSignal(p.monitor.pickerSearch).OwnedWrite()
+			} else if p.monitor.pickerSearchSig.Peek() != p.monitor.pickerSearch {
+				p.monitor.pickerSearchSig.Set(p.monitor.pickerSearch)
 			}
+			searchSig := p.monitor.pickerSearchSig
+			opsTextInputSig(pal, "mon-picker-search", searchSig, &p.monitor.pickerSearch, "搜索会话标题、工作区或 Agent…", nil, nil).Style(style.Width(style.Percent(100)))
 
-			if len(filtered) == 0 {
-				opsEmptyState(c, pal, "check-circle", "没有可加入的会话", "所有可用会话均已在矩阵中，或未命中当前搜索条件")
-			} else {
-				limit := len(filtered)
-				if limit > 12 {
-					limit = 12
+			ui.Dynamic(func() {
+				q := strings.ToLower(strings.TrimSpace(searchSig.Get()))
+				filtered := make([]api.Session, 0, len(candidates))
+				for _, s := range candidates {
+					if q != "" {
+						agName := snap.agents[s.AgentID].Name
+						hay := strings.ToLower(s.Title + " " + s.Workspace + " " + agName + " " + s.AgentID + " " + s.ID)
+						if !strings.Contains(hay, q) {
+							continue
+						}
+					}
+					filtered = append(filtered, s)
 				}
-				ui.Column(c).WidthPercent(100).Gap(5).Children(func() {
-					for i := 0; i < limit; i++ {
-						s := filtered[i]
-						sKey := s.Key()
-						ag := snap.agents[s.AgentID]
-						title := displayMatrixSessionTitle(s)
-						ui.Row(c).
-							Key("mon-pick-row-"+sKey).
-							WidthPercent(100).
-							Padding(8, 10).
-							Radius(8).
-							Background(pal.CardActive).
-							Border(1, pal.Border).
-							Gap(8).
-							AlignItems(ui.Center).
-							Children(func() {
-								if bmp := theme.AgentBrandBitmap(ag.Kind, pal.Dark); bmp != nil {
-									ui.Image(c, bmp).Size(16, 16).Radius(4).Shrink(0)
-								}
-								ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-									ui.Text(c, title).FontSize(12.5).Bold().TextColor(pal.Ink).SingleLine().Ellipsis("…")
-									if s.Workspace != "" {
-										ui.Text(c, shortWorkspacePath(s.Workspace)).Font("monospace").FontSize(10.5).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+
+				if len(filtered) == 0 {
+					opsEmptyState(pal, "check-circle", "没有可加入的会话", "所有可用会话均已在矩阵中，或未命中当前搜索条件")
+				} else {
+					limit := len(filtered)
+					if limit > 12 {
+						limit = 12
+					}
+					ui.Column().Style(style.Width(style.Percent(100)), style.Gap(5)).Children(func() {
+						for i := 0; i < limit; i++ {
+							s := filtered[i]
+							sKey := s.Key()
+							ag := snap.agents[s.AgentID]
+							title := displayMatrixSessionTitle(s)
+							ui.Row().
+								Key("mon-pick-row-"+sKey).
+								Style(style.Width(style.Percent(100)), style.Padding(8, 10), style.Radius(8), style.Background(pal.CardActive), style.BorderWidth(1), style.BorderColor(pal.Border), style.Gap(8), style.Align(style.Center)).
+								Children(func() {
+									if bmp := theme.AgentBrandBitmap(ag.Kind, pal.Dark); bmp != nil {
+										ui.Image(bmp).Style(style.Width(16), style.Height(16), style.Radius(4), style.NoShrink(true))
 									}
+									ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+										ui.Text(title).Style(style.FontSize(12.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"))
+										if s.Workspace != "" {
+											ui.Text(shortWorkspacePath(s.Workspace)).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
+										}
+									})
+									opsPill(pal, nonEmpty(ag.Name, s.AgentID), pal.WellBg, pal.Muted)
+									addRowBtn := opsButton(pal, "mon-pick-add-"+sKey, "plus", "加入", true, false)
+									addRowBtn.OnClick(func() {
+										p.addMatrixSession(sKey, visible)
+										p.monitor.pickerOpen = false
+										p.monitor.pickerSearch = ""
+										if p.monitor.pickerSearchSig != nil {
+											p.monitor.pickerSearchSig.Set("")
+										}
+										p.bump()
+									})
 								})
-								opsPill(c, pal, nonEmpty(ag.Name, s.AgentID), pal.WellBg, pal.Muted)
-								addRowBtn := opsButton(c, pal, "mon-pick-add-"+sKey, "plus", "加入", true, false)
-								if addRowBtn.Clicked() {
-									p.addMatrixSession(sKey, visible)
-									p.monitor.pickerOpen = false
-									p.monitor.pickerSearch = ""
-									svc.Invalidate()
-								}
-							})
-					}
-				})
-			}
+						}
+					})
+				}
+			})
 		})
 	}
 
 	// Empty Matrix State
 	if len(visible) == 0 {
-		opsCard(c, pal, "mon-matrix-empty-card", func() {
-			opsEmptyState(c, pal, "layout-dashboard", "矩阵暂无会话", "运行中或置顶的会话会自动加入，也可以点击「+ 加入会话」手动添加。")
+		opsCard(pal, "mon-matrix-empty-card", func() {
+			opsEmptyState(pal, "layout-dashboard", "矩阵暂无会话", "运行中或置顶的会话会自动加入，也可以点击「+ 加入会话」手动添加。")
 		})
 		return
 	}
 
 	// Compact List View Mode (matching MonitorListRow in MonitorPage.tsx)
 	if viewMode == "list" {
-		opsCard(c, pal, "mon-matrix-list", func() {
-			ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
+		opsCard(pal, "mon-matrix-list", func() {
+			ui.Column().Style(style.Width(style.Percent(100)), style.Gap(6)).Children(func() {
 				for _, sess := range visible {
 					sess := sess
 					sKey := sess.Key()
@@ -778,7 +793,7 @@ func (p *Page) renderMonitorMatrix(c *ui.Context, pal theme.Palette, svc ui.Serv
 						msgs = localMsgs[sKey]
 					}
 					if len(msgs) == 0 && p.client != nil && !fetchingMap[sKey] && !fetchedMap[sKey] {
-						p.fetchMatrixSessionMessages(sess, svc)
+						p.fetchMatrixSessionMessages(sess)
 					}
 					ag := snap.agents[sess.AgentID]
 					status := effectiveMatrixStatus(sess)
@@ -787,43 +802,39 @@ func (p *Page) renderMonitorMatrix(c *ui.Context, pal theme.Palette, svc ui.Serv
 					if latest := latestMatrixMessages(msgs, 1); len(latest) > 0 {
 						lastText = compactMatrixMessageSnippet(latest[0])
 					}
-					ui.Row(c).
+					ui.Row().
 						Key("mon-list-row-"+sKey).
-						WidthPercent(100).
-						Radius(8).
-						Background(pal.CardActive).
-						Border(1, pal.Border).
-						Padding(9, 12).
-						Gap(10).
-						AlignItems(ui.Center).
+						Style(style.Width(style.Percent(100)), style.Radius(8), style.Background(pal.CardActive), style.BorderWidth(1), style.BorderColor(pal.Border), style.Padding(9, 12), style.Gap(10), style.Align(style.Center)).
 						Children(func() {
-							theme.StatusDot(c, dotCol, 8)
+							theme.StatusDot(dotCol, 8)
 							if bmp := theme.AgentBrandBitmap(ag.Kind, pal.Dark); bmp != nil {
-								ui.Image(c, bmp).Size(18, 18).Radius(4).Shrink(0)
+								ui.Image(bmp).Style(style.Width(18), style.Height(18), style.Radius(4), style.NoShrink(true))
 							}
-							ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-								ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-									ui.Text(c, displayMatrixSessionTitle(sess)).FontSize(13).Bold().TextColor(pal.Ink).SingleLine().Ellipsis("…")
-									opsPill(c, pal, statusLabel, statusBg, dotCol)
+							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+								ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+									ui.Text(displayMatrixSessionTitle(sess)).Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"))
+									opsPill(pal, statusLabel, statusBg, dotCol)
 									if snap.pendingByKey[sKey] > 0 {
-										opsPill(c, pal, fmt.Sprintf("%d 待审批", snap.pendingByKey[sKey]), pal.AmberSoft, pal.Amber)
+										opsPill(pal, fmt.Sprintf("%d 待审批", snap.pendingByKey[sKey]), pal.AmberSoft, pal.Amber)
 									}
 									if sess.SelectedModel != "" {
-										opsPill(c, pal, sess.SelectedModel, pal.WellBg, pal.Muted)
+										opsPill(pal, sess.SelectedModel, pal.WellBg, pal.Muted)
 									}
 								})
-								ui.Text(c, lastText).FontSize(11.5).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+								ui.Text(lastText).Style(style.FontSize(11.5), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 							})
-							ui.Text(c, formatCompactTime(sess.UpdatedAt)).Font("monospace").FontSize(10.5).TextColor(pal.Subtle).Shrink(0)
-							openBtn := opsButton(c, pal, "mon-list-open-"+sKey, "chat", "打开会话", false, false)
-							if openBtn.Clicked() && p.cb.OnOpenSession != nil {
-								p.cb.OnOpenSession(sess.AgentID, sess.ID)
-							}
-							rmBtn := opsButton(c, pal, "mon-list-rm-"+sKey, "x", "移出", false, false)
-							if rmBtn.Clicked() {
+							ui.Text(formatCompactTime(sess.UpdatedAt)).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Subtle), style.NoShrink(true))
+							openBtn := opsButton(pal, "mon-list-open-"+sKey, "chat", "打开会话", false, false)
+							openBtn.OnClick(func() {
+								if p.cb.OnOpenSession != nil {
+									p.cb.OnOpenSession(sess.AgentID, sess.ID)
+								}
+							})
+							rmBtn := opsButton(pal, "mon-list-rm-"+sKey, "x", "移出", false, false)
+							rmBtn.OnClick(func() {
 								p.removeMatrixSession(sKey, visible)
-								svc.Invalidate()
-							}
+								p.bump()
+							})
 						})
 				}
 			})
@@ -844,28 +855,26 @@ func (p *Page) renderMonitorMatrix(c *ui.Context, pal theme.Palette, svc ui.Serv
 
 	// Responsive Multi-Column Grid (clamp cols on narrow viewports)
 	effectiveCols := cols
-	if p.isCompact(c) {
+	if p.isCompact() {
 		effectiveCols = 1
 	} else if c != nil {
-		if w, _ := c.Size(); w > 0 && w < 880 && effectiveCols > 2 {
-			effectiveCols = 2
-		} else if w > 0 && w < 640 {
+		if w := c.Size().Peek().Width; w > 0 && w < 640 {
 			effectiveCols = 1
+		} else if w > 0 && w < 880 && effectiveCols > 2 {
+			effectiveCols = 2
 		}
 	}
 
-	ui.Column(c).Key("mon-matrix-grid").WidthPercent(100).Gap(12).Children(func() {
+	ui.Column().Key("mon-matrix-grid").Style(style.Width(style.Percent(100)), style.Gap(12)).Children(func() {
 		for rowStart := 0; rowStart < len(displaySlots); rowStart += effectiveCols {
 			rowEnd := rowStart + effectiveCols
 			if rowEnd > len(displaySlots) {
 				rowEnd = len(displaySlots)
 			}
 			rowSessions := displaySlots[rowStart:rowEnd]
-			ui.Row(c).
+			ui.Row().
 				Key(fmt.Sprintf("mon-matrix-row-%d", rowStart)).
-				WidthPercent(100).
-				Gap(12).
-				AlignItems(ui.Stretch).
+				Style(style.Width(style.Percent(100)), style.Gap(12), style.Align(style.Stretch)).
 				Children(func() {
 					for _, sess := range rowSessions {
 						sess := sess
@@ -875,10 +884,10 @@ func (p *Page) renderMonitorMatrix(c *ui.Context, pal theme.Palette, svc ui.Serv
 							msgs = localMsgs[sKey]
 						}
 						if len(msgs) == 0 && p.client != nil && !fetchingMap[sKey] && !fetchedMap[sKey] {
-							p.fetchMatrixSessionMessages(sess, svc)
+							p.fetchMatrixSessionMessages(sess)
 						}
 						p.renderMonitorSessionCard(
-							c, pal, svc,
+							pal,
 							sess,
 							snap.agents[sess.AgentID],
 							msgs,
@@ -891,7 +900,7 @@ func (p *Page) renderMonitorMatrix(c *ui.Context, pal theme.Palette, svc ui.Serv
 					}
 					// Pad incomplete final row so cards maintain exact column width.
 					for pad := len(rowSessions); pad < effectiveCols; pad++ {
-						ui.Box(c).Grow(1).MinWidth(0)
+						ui.Box().Style(style.Grow(1), style.MinWidth(0))
 					}
 				})
 		}
@@ -899,9 +908,7 @@ func (p *Page) renderMonitorMatrix(c *ui.Context, pal theme.Palette, svc ui.Serv
 }
 
 func (p *Page) renderMonitorSessionCard(
-	c *ui.Context,
 	pal theme.Palette,
-	svc ui.Services,
 	sess api.Session,
 	ag api.Agent,
 	msgs []api.Message,
@@ -932,53 +939,42 @@ func (p *Page) renderMonitorSessionCard(
 
 	previewMsgs := latestMatrixMessages(msgs, 3)
 
-	ui.Column(c).
+	ui.Column().
 		Key("mon-card-"+sKey).
-		Grow(1).
-		MinWidth(0).
-		Radius(10).
-		Background(pal.CardBg).
-		Border(1, borderCol).
-		Padding(12, 14).
-		Gap(10).
+		Style(style.Grow(1), style.MinWidth(0), style.Radius(10), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(borderCol), style.Padding(12, 14), style.Gap(10)).
 		Children(func() {
 			// 1. Card Header: Brand icon + Session Title + Status Pill + Pending Approval Badge + Remove button
-			ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row().Style(style.Width(style.Percent(100)), style.Gap(8), style.Align(style.Center)).Children(func() {
 				if bmp := theme.AgentBrandBitmap(ag.Kind, pal.Dark); bmp != nil {
-					ui.Image(c, bmp).Size(18, 18).Radius(4).Shrink(0)
+					ui.Image(bmp).Style(style.Width(18), style.Height(18), style.Radius(4), style.NoShrink(true))
 				} else {
-					opsIcon(c, "bot", 15, pal.Muted)
+					opsIcon("bot", 15, pal.Muted)
 				}
 
-				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					ui.Text(c, title).FontSize(13.5).Bold().TextColor(pal.Ink).SingleLine().Ellipsis("…")
-					ui.Row(c).Gap(5).AlignItems(ui.Center).Wrap().Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"))
+					ui.Row().Style(style.Gap(5), style.Align(style.Center), style.Wrap(true)).Children(func() {
 						if agentName != "" {
-							opsPill(c, pal, agentName, pal.WellBg, pal.Muted)
+							opsPill(pal, agentName, pal.WellBg, pal.Muted)
 						}
-						opsPill(c, pal, connLabel, pal.WellBg, pal.Subtle)
+						opsPill(pal, connLabel, pal.WellBg, pal.Subtle)
 						if sess.SelectedModel != "" {
-							opsPill(c, pal, sess.SelectedModel, pal.BlueSoft, pal.Blue)
+							opsPill(pal, sess.SelectedModel, pal.BlueSoft, pal.Blue)
 						}
 					})
 				})
 
 				// Live Status Pill
-				ui.Row(c).
-					Padding(2, 8).
-					Gap(5).
-					Radius(99).
-					Background(statusBg).
-					AlignItems(ui.Center).
-					Shrink(0).
+				ui.Row().
+					Style(style.Padding(2, 8), style.Gap(5), style.Radius(99), style.Background(statusBg), style.Align(style.Center), style.NoShrink(true)).
 					Children(func() {
-						theme.StatusDot(c, dotCol, 7)
-						ui.Text(c, statusLabel).FontSize(11).Bold().TextColor(dotCol).SingleLine()
+						theme.StatusDot(dotCol, 7)
+						ui.Text(statusLabel).Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(dotCol), style.SingleLine(true))
 					})
 
 				// Pending Approvals Badge
 				if pendingApprovals > 0 {
-					opsPill(c, pal, fmt.Sprintf("%d 待审批", pendingApprovals), pal.AmberSoft, pal.Amber)
+					opsPill(pal, fmt.Sprintf("%d 待审批", pendingApprovals), pal.AmberSoft, pal.Amber)
 				}
 
 				// Focus Toggle button (matching MonitorPage.tsx per-card maximize/restore)
@@ -986,23 +982,22 @@ func (p *Page) renderMonitorSessionCard(
 				if focused {
 					focLabel = "还原"
 				}
-				focBtn := ui.Row(c).
+				focBtn := ui.Row().
 					Key("mon-card-focus-"+sKey).
-					Height(24).
-					Padding(0, 7).
-					Radius(6).
-					AlignItems(ui.Center).
-					Justify(ui.Center).
-					Label(focLabel).
-					Cursor(ui.CursorPointer).
-					Shrink(0)
-				if focBtn.Hovered() {
-					focBtn.Background(pal.CardHover)
-				}
+					Style(
+						style.Height(24),
+						style.Padding(0, 7),
+						style.Radius(6),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Cursor(style.CursorPointer),
+						style.NoShrink(true),
+						style.Hover(style.Background(pal.CardHover)),
+					).Label(focLabel)
 				focBtn.Children(func() {
-					ui.Text(c, focLabel).FontSize(10.5).FontWeight(600).TextColor(condColor(focused, pal.Orange, pal.Muted)).SingleLine()
+					ui.Text(focLabel).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(condColor(focused, pal.Orange, pal.Muted)), style.SingleLine(true))
 				})
-				if focBtn.Clicked() {
+				focBtn.OnClick(func() {
 					p.mu.Lock()
 					if focused {
 						p.monitor.layoutCols = 2
@@ -1012,115 +1007,145 @@ func (p *Page) renderMonitorSessionCard(
 						p.monitor.focusedKey = sKey
 					}
 					p.mu.Unlock()
-					svc.Invalidate()
-				}
+					p.bump()
+				})
 
 				// Remove (×) button
-				rmBtn := ui.Row(c).
+				rmBtn := ui.Row().
 					Key("mon-card-rm-"+sKey).
-					Size(24, 24).
-					Radius(6).
-					AlignItems(ui.Center).
-					Justify(ui.Center).
-					Label("移出").
-					Cursor(ui.CursorPointer).
-					Shrink(0)
-				if rmBtn.Hovered() {
-					rmBtn.Background(pal.RedSoft)
-				}
+					Style(
+						style.Width(24),
+						style.Height(24),
+						style.Radius(6),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Cursor(style.CursorPointer),
+						style.NoShrink(true),
+						style.Hover(style.Background(pal.RedSoft)),
+					).Label("移出")
 				rmBtn.Children(func() {
-					ui.Text(c, "×").FontSize(14).Bold().TextColor(condColor(rmBtn.Hovered(), pal.Red, pal.Muted)).SingleLine()
+					ui.Text("×").Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.Hover(style.TextColor(pal.Red)), style.SingleLine(true))
 				})
-				if rmBtn.Clicked() {
+				rmBtn.OnClick(func() {
 					p.removeMatrixSession(sKey, currentVisible)
-					svc.Invalidate()
-				}
+					p.bump()
+				})
 			})
 
 			// 2. Workspace Path Line
 			if strings.TrimSpace(sess.Workspace) != "" {
-				ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
-					opsIcon(c, "folder", 12, pal.Subtle)
+				ui.Row().Style(style.Width(style.Percent(100)), style.Gap(6), style.Align(style.Center)).Children(func() {
+					opsIcon("folder", 12, pal.Subtle)
 					wsText := shortWorkspacePath(sess.Workspace)
 					if focused {
 						wsText = sess.Workspace
 					}
-					ui.Text(c, wsText).Font("monospace").FontSize(11).TextColor(pal.Muted).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+					ui.Text(wsText).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 				})
 			}
 
 			// 3. Latest 3 Messages Preview Deck
-			ui.Column(c).
+			ui.Column().
 				Key("mon-card-msgs-"+sKey).
-				WidthPercent(100).
-				MinHeight(condFloat(focused, 168, 128)).
-				Radius(8).
-				Background(pal.WellBg).
-				Border(1, pal.Border).
-				Padding(9, 10).
-				Gap(7).
+				Style(style.Width(style.Percent(100)), style.MinHeight(condFloat(focused, 168, 128)), style.Radius(8), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Padding(9, 10), style.Gap(7)).
 				Children(func() {
 					if msgLoading && len(previewMsgs) == 0 {
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							theme.LiveSpinner(c, pal, 13)
-							ui.Text(c, "正在同步会话记录…").FontSize(11.5).TextColor(pal.Muted)
+						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+							theme.LiveSpinner(pal, 13)
+							ui.Text("正在同步会话记录…").Style(style.FontSize(11.5), style.TextColor(pal.Muted))
 						})
 					} else if len(previewMsgs) == 0 {
-						ui.Text(c, "暂无可显示的会话记录").FontSize(11.5).TextColor(pal.Subtle)
+						ui.Text("暂无可显示的会话记录").Style(style.FontSize(11.5), style.TextColor(pal.Subtle))
 					} else {
 						for idx, m := range previewMsgs {
 							m := m
 							roleLabel, roleBg, roleFg := matrixMsgRoleBadge(pal, m)
 							snippet := compactMatrixMessageSnippet(m)
-							ui.Row(c).
+							ui.Row().
 								Key(fmt.Sprintf("mon-msg-%s-%d-%s", sKey, idx, m.ID)).
-								WidthPercent(100).
-								Gap(7).
-								AlignItems(ui.Start).
-								Padding(5, 7).
-								Radius(6).
-								Background(pal.CardBg).
-								Border(1, pal.Border).
+								Style(style.Width(style.Percent(100)), style.Gap(7), style.Align(style.Start), style.Padding(5, 7), style.Radius(6), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 								Children(func() {
-									opsPill(c, pal, roleLabel, roleBg, roleFg)
-									ui.Text(c, snippet).
-										FontSize(11.5).
-										TextColor(pal.Ink).
-										Wrap().
-										Grow(1).
-										MinWidth(0)
+									opsPill(pal, roleLabel, roleBg, roleFg)
+									ui.Text(snippet).
+										Style(style.FontSize(11.5), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(0))
 								})
 						}
 					}
 				})
 
 			// 4. Mini Quick-Command Composer + Footer Actions (matching MonitorPage.tsx)
+			p.mu.Lock()
 			if p.monitor.cardInputs == nil {
 				p.monitor.cardInputs = make(map[string]string)
 			}
 			inputVal := p.monitor.cardInputs[sKey]
-			ui.Row(c).WidthPercent(100).MinWidth(0).Gap(6).AlignItems(ui.Center).Children(func() {
-				in := opsTextInput(c, pal, "mon-card-input-"+sKey, &inputVal, "向此会话发送快捷指令 (Enter)…").Grow(1).MinWidth(0)
-				p.monitor.cardInputs[sKey] = inputVal
+			p.mu.Unlock()
+			cardSig := ui.NewSignal(inputVal).OwnedWrite()
+
+			submitQuickCmd := func() {
+				if sending {
+					return
+				}
+				p.mu.RLock()
+				cur := p.monitor.cardInputs[sKey]
+				p.mu.RUnlock()
+				txt := strings.TrimSpace(cur)
+				if txt == "" {
+					txt = strings.TrimSpace(cardSig.Peek())
+				}
+				if txt == "" {
+					return
+				}
+				p.mu.Lock()
+				if p.monitor.cardInputs == nil {
+					p.monitor.cardInputs = make(map[string]string)
+				}
+				p.monitor.cardInputs[sKey] = ""
+				p.mu.Unlock()
+				cardSig.Set("")
+				p.sendMatrixCommand(sess, "send", txt)
+			}
+
+			ui.Row().Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Gap(6), style.Align(style.Center)).Children(func() {
+				opsTextInputSig(
+					pal,
+					"mon-card-input-"+sKey,
+					cardSig,
+					nil,
+					"向此会话发送快捷指令 (Enter)…",
+					func(next string) {
+						p.mu.Lock()
+						if p.monitor.cardInputs == nil {
+							p.monitor.cardInputs = make(map[string]string)
+						}
+						p.monitor.cardInputs[sKey] = next
+						p.mu.Unlock()
+					},
+					func(string) {
+						submitQuickCmd()
+					},
+				).Style(style.Grow(1), style.MinWidth(0))
 				if status == "running" {
-					stopBtn := opsDangerButton(c, pal, "mon-card-stop-"+sKey, "stop", "停止", sending)
-					if stopBtn.Clicked() {
-						p.sendMatrixCommand(sess, "stop", "", svc)
-					}
+					stopBtn := opsDangerButton(pal, "mon-card-stop-"+sKey, "stop", "停止", sending)
+					stopBtn.OnClick(func() {
+						p.sendMatrixCommand(sess, "stop", "")
+					})
 				}
-				sendBtn := opsButton(c, pal, "mon-card-send-"+sKey, "send", "发送", strings.TrimSpace(inputVal) != "", sending || strings.TrimSpace(inputVal) == "")
-				if (sendBtn.Clicked() || in.Submitted()) && strings.TrimSpace(inputVal) != "" {
-					p.sendMatrixCommand(sess, "send", strings.TrimSpace(inputVal), svc)
-					p.monitor.cardInputs[sKey] = ""
-				}
+				ui.Dynamic(func() {
+					hasText := strings.TrimSpace(cardSig.Get()) != ""
+					sendBtn := opsButton(pal, "mon-card-send-"+sKey, "send", "发送", hasText, sending || !hasText)
+					sendBtn.OnClick(submitQuickCmd)
+				})
 			})
 
-			ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, formatCompactTime(sess.UpdatedAt)).Font("monospace").FontSize(11).TextColor(pal.Subtle).Grow(1).SingleLine()
-				openBtn := opsButton(c, pal, "mon-card-open-"+sKey, "chat", "打开会话", false, false)
-				if openBtn.Clicked() && p.cb.OnOpenSession != nil {
-					p.cb.OnOpenSession(sess.AgentID, sess.ID)
-				}
+			ui.Row().Style(style.Width(style.Percent(100)), style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Text(formatCompactTime(sess.UpdatedAt)).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Subtle), style.Grow(1), style.SingleLine(true))
+				openBtn := opsButton(pal, "mon-card-open-"+sKey, "chat", "打开会话", false, false)
+				openBtn.OnClick(func() {
+					if p.cb.OnOpenSession != nil {
+						p.cb.OnOpenSession(sess.AgentID, sess.ID)
+					}
+				})
 			})
 		})
 }
@@ -1150,7 +1175,7 @@ func shortWorkspacePath(ws string) string {
 	return clean[len(clean)-2] + "/" + clean[len(clean)-1]
 }
 
-func matrixStatusStyle(pal theme.Palette, status string) (dot ui.Color, label string, bg ui.Color) {
+func matrixStatusStyle(pal theme.Palette, status string) (dot style.Color, label string, bg style.Color) {
 	switch status {
 	case "running":
 		return pal.Blue, "运行中", pal.BlueSoft
@@ -1179,7 +1204,7 @@ func latestMatrixMessages(msgs []api.Message, limit int) []api.Message {
 	return filtered
 }
 
-func matrixMsgRoleBadge(pal theme.Palette, m api.Message) (label string, bg, fg ui.Color) {
+func matrixMsgRoleBadge(pal theme.Palette, m api.Message) (label string, bg, fg style.Color) {
 	if m.Kind == "tool" || m.Role == "tool" {
 		return "工具", pal.VioletSoft, pal.Violet
 	}
@@ -1225,7 +1250,7 @@ func condFloat(cond bool, a, b float32) float32 {
 
 // --- Swarm 遥测与告警 (existing Swarm Telemetry / SOS / Workspace Watch cards preserved intact) ---
 
-func (p *Page) renderMonitorSwarm(c *ui.Context, pal theme.Palette, svc ui.Services) {
+func (p *Page) renderMonitorSwarm(pal theme.Palette) {
 	p.mu.RLock()
 	loading := p.monitor.loading
 	errMsg := p.monitor.err
@@ -1236,10 +1261,10 @@ func (p *Page) renderMonitorSwarm(c *ui.Context, pal theme.Palette, svc ui.Servi
 	resolvingID := p.monitor.resolvingID
 	p.mu.RUnlock()
 
-	opsErrorBanner(c, pal, errMsg, func() {
-		p.loadMonitor(strings.TrimSpace(p.monitor.keyFilterBuf), svc)
+	opsErrorBanner(pal, errMsg, func() {
+		p.loadMonitor(strings.TrimSpace(p.monitor.keyFilterBuf))
 	})
-	opsStatusBanner(c, pal, statusMsg)
+	opsStatusBanner(pal, statusMsg)
 
 	// Derive summary KPIs
 	activeWorkers := "-"
@@ -1268,82 +1293,84 @@ func (p *Page) renderMonitorSwarm(c *ui.Context, pal theme.Palette, svc ui.Servi
 	}
 
 	// KPI Strip
-	ui.Row(c).WidthPercent(100).Wrap().Gap(10).Children(func() {
-		opsStatTile(c, pal, "mon-kpi-workers", "Swarm 遥测指标", activeWorkers, "实时集群运行状态", pal.Blue)
-		opsStatTile(c, pal, "mon-kpi-sos", "待处理 SOS 告警", fmt.Sprintf("%d", openSOS), fmt.Sprintf("总计 %d 条记录", len(sosItems)), sosAccent)
-		opsStatTile(c, pal, "mon-kpi-watches", "启用 Watch 规则", fmt.Sprintf("%d / %d", enabledWatches, len(watches)), "工作区文件与事件哨兵", pal.Orange)
+	ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(10)).Children(func() {
+		opsStatTile(pal, "mon-kpi-workers", "Swarm 遥测指标", activeWorkers, "实时集群运行状态", pal.Blue)
+		opsStatTile(pal, "mon-kpi-sos", "待处理 SOS 告警", fmt.Sprintf("%d", openSOS), fmt.Sprintf("总计 %d 条记录", len(sosItems)), sosAccent)
+		opsStatTile(pal, "mon-kpi-watches", "启用 Watch 规则", fmt.Sprintf("%d / %d", enabledWatches, len(watches)), "工作区文件与事件哨兵", pal.Orange)
 		stateLabel := "在线"
 		if loading {
 			stateLabel = "同步中…"
 		} else if errMsg != "" {
 			stateLabel = "告警"
 		}
-		opsStatTile(c, pal, "mon-kpi-health", "监控引擎", stateLabel, "workspace-monitor", pal.Emerald)
+		opsStatTile(pal, "mon-kpi-health", "监控引擎", stateLabel, "workspace-monitor", pal.Emerald)
 	})
 
 	// 1. Swarm Telemetry Card
-	opsCard(c, pal, "mon-telemetry-card", func() {
-		opsSectionHeader(c, pal, "activity", "Swarm 集群遥测", "调用 swarm.telemetry.get 获取实时运行快照", func() {
+	opsCard(pal, "mon-telemetry-card", func() {
+		opsSectionHeader(pal, "activity", "Swarm 集群遥测", "调用 swarm.telemetry.get 获取实时运行快照", func() {
 			toggleLabel := "原始 JSON"
 			if p.monitor.showRawJSON {
 				toggleLabel = "隐藏 JSON"
 			}
-			rawBtn := opsChipButton(c, pal, "mon-raw-toggle", toggleLabel, p.monitor.showRawJSON)
-			if rawBtn.Clicked() {
+			rawBtn := opsChipButton(pal, "mon-raw-toggle", toggleLabel, p.monitor.showRawJSON)
+			rawBtn.OnClick(func() {
 				p.monitor.showRawJSON = !p.monitor.showRawJSON
-			}
+				p.bump()
+			})
 		})
 
-		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
-			in := opsTextInput(c, pal, "mon-tel-key", &p.monitor.keyFilterBuf, "可选遥测 Key（留空查询全部）").Grow(1)
-			qBtn := opsButton(c, pal, "mon-tel-query", "search", "查询遥测", true, loading)
-			if qBtn.Clicked() || in.Submitted() {
-				p.loadMonitor(strings.TrimSpace(p.monitor.keyFilterBuf), svc)
+		ui.Row().Style(style.Width(style.Percent(100)), style.Gap(8), style.Align(style.Center)).Children(func() {
+			submitTelemetry := func() {
+				if loading {
+					return
+				}
+				p.loadMonitor(strings.TrimSpace(p.monitor.keyFilterBuf))
 			}
+			opsTextInputOpts(pal, "mon-tel-key", &p.monitor.keyFilterBuf, "可选遥测 Key（留空查询全部）", nil, func(string) {
+				submitTelemetry()
+			}).Style(style.Grow(1))
+			qBtn := opsButton(pal, "mon-tel-query", "search", "查询遥测", true, loading)
+			qBtn.OnClick(submitTelemetry)
 		})
 
 		if len(tel) == 0 {
-			opsEmptyState(c, pal, "activity", "暂无 Swarm 遥测数据", "点击「查询遥测」或等待后台 Swarm 上报指标")
+			opsEmptyState(pal, "activity", "暂无 Swarm 遥测数据", "点击「查询遥测」或等待后台 Swarm 上报指标")
 		} else {
 			metrics := flattenTelemetryMetrics(tel)
-			ui.Row(c).WidthPercent(100).Wrap().Gap(8).Children(func() {
+			ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(8)).Children(func() {
 				for _, kv := range metrics {
 					kv := kv
-					ui.Column(c).
+					ui.Column().
 						Key("mon-metric-"+kv.k).
-						MinWidth(155).
-						Grow(1).
-						Radius(8).
-						Background(pal.WellBg).
-						Padding(8, 10).
-						Gap(2).
+						Style(style.MinWidth(155), style.Grow(1), style.Radius(8), style.Background(pal.WellBg), style.Padding(8, 10), style.Gap(2)).
 						Children(func() {
-							ui.Text(c, kv.k).Font("monospace").FontSize(10.5).TextColor(pal.Muted).SingleLine().Ellipsis("…")
-							ui.Text(c, kv.v).Font("monospace").FontSize(13.5).Bold().TextColor(pal.Ink).SingleLine().Ellipsis("…")
+							ui.Text(kv.k).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
+							ui.Text(kv.v).Style(style.Font("monospace"), style.FontSize(13.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"))
 						})
 				}
 			})
 			if p.monitor.showRawJSON {
-				opsMonoBlock(c, pal, "mon-tel-json", prettyJSON(tel), 200, false)
+				opsMonoBlock(pal, "mon-tel-json", prettyJSON(tel), 200, false)
 			}
 		}
 	})
 
 	// 2. SOS Alerts Card
-	opsCard(c, pal, "mon-sos-card", func() {
-		opsSectionHeader(c, pal, "alert-triangle", "SOS 升级告警列表", "需人工介入确认的异常升级事件", func() {
-			opsPill(c, pal, fmt.Sprintf("%d 待处理", openSOS), pal.RedSoft, pal.Red)
+	opsCard(pal, "mon-sos-card", func() {
+		opsSectionHeader(pal, "alert-triangle", "SOS 升级告警列表", "需人工介入确认的异常升级事件", func() {
+			opsPill(pal, fmt.Sprintf("%d 待处理", openSOS), pal.RedSoft, pal.Red)
 		})
 
-		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "处理备注:").FontSize(12).TextColor(pal.Muted).Shrink(0)
-			opsTextInput(c, pal, "mon-sos-note", &p.monitor.resolveNote, "输入确认/处置说明（可选）").Grow(1)
+		ui.Row().Style(style.Width(style.Percent(100)), style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Text("处理备注:").Style(style.FontSize(12), style.TextColor(pal.Muted), style.NoShrink(true))
+			opsTextInput(pal, "mon-sos-note", &p.monitor.resolveNote, "输入确认/处置说明（可选）").Style(style.Grow(1))
 		})
 
 		if len(sosItems) == 0 {
-			opsEmptyState(c, pal, "check-circle", "当前无 SOS 紧急告警", "所有 Swarm 协作节点运行平稳")
+			opsEmptyState(pal, "check-circle", "当前无 SOS 紧急告警", "所有 Swarm 协作节点运行平稳")
 		} else {
-			ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
+			ui.Column().Style(style.Width(style.Percent(100)), style.Gap(8)).Children(func() {
 				for _, item := range sosItems {
 					item := item
 					resolved := strings.EqualFold(item.Status, "resolved") || strings.EqualFold(item.Status, "closed")
@@ -1351,59 +1378,59 @@ func (p *Page) renderMonitorSwarm(c *ui.Context, pal theme.Palette, svc ui.Servi
 					if !resolved && (strings.EqualFold(item.Severity, "high") || strings.EqualFold(item.Severity, "critical")) {
 						borderCol = pal.Red
 					}
-					title := strings.TrimSpace(item.Title)
-					if title == "" {
-						title = "SOS #" + item.ID
-					}
+					title := nonEmpty(strings.TrimSpace(item.Reason), strings.TrimSpace(item.Title), "SOS #"+item.ID)
+					detail := nonEmpty(strings.TrimSpace(item.Context), strings.TrimSpace(item.Message))
+					workerKey := nonEmpty(strings.TrimSpace(item.WorkerKey), strings.TrimSpace(item.Key))
+					targetKey := strings.TrimSpace(item.TargetKey)
+					sessionKey := nonEmpty(strings.TrimSpace(item.WorkerKey), strings.TrimSpace(item.SessionKey), targetKey)
 
-					ui.Column(c).
+					ui.Column().
 						Key("mon-sos-"+item.ID).
-						WidthPercent(100).
-						Radius(8).
-						Background(pal.CardActive).
-						Border(1, borderCol).
-						Padding(10, 12).
-						Gap(6).
+						Style(style.Width(style.Percent(100)), style.Radius(8), style.Background(pal.CardActive), style.BorderWidth(1), style.BorderColor(borderCol), style.Padding(10, 12), style.Gap(6)).
 						Children(func() {
-							ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
-								opsStatusBadge(c, pal, item.Severity)
+							ui.Row().Style(style.Width(style.Percent(100)), style.Gap(8), style.Align(style.Center)).Children(func() {
+								if item.Severity != "" {
+									opsStatusBadge(pal, item.Severity)
+								}
 								statusText := item.Status
 								if statusText == "" {
-									statusText = "open"
+									statusText = "active"
 								}
-								opsStatusBadge(c, pal, statusText)
-								ui.Text(c, title).FontSize(13).Bold().TextColor(pal.Ink).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-								ui.Text(c, formatCompactTime(item.CreatedAt)).Font("monospace").FontSize(11).TextColor(pal.Subtle).Shrink(0)
+								opsStatusBadge(pal, statusText)
+								ui.Text(title).Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+								ui.Text(formatCompactTime(item.CreatedAt)).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Subtle), style.NoShrink(true))
 							})
 
-							if strings.TrimSpace(item.Message) != "" {
-								ui.Text(c, item.Message).FontSize(12).TextColor(pal.Muted).Wrap()
+							if detail != "" {
+								ui.Text(detail).Style(style.FontSize(12), style.TextColor(pal.Muted))
 							}
 
-							ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-								if item.Key != "" {
-									opsPill(c, pal, "key: "+item.Key, pal.WellBg, pal.Muted)
+							ui.Row().Style(style.Width(style.Percent(100)), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+								if workerKey != "" {
+									opsPill(pal, "节点: "+workerKey, pal.WellBg, pal.Muted)
 								}
-								if item.SessionKey != "" {
-									opsPill(c, pal, item.SessionKey, pal.BlueSoft, pal.Blue)
+								if targetKey != "" && targetKey != workerKey {
+									opsPill(pal, "上报至: "+targetKey, pal.BlueSoft, pal.Blue)
+								} else if sessionKey != "" && sessionKey != workerKey {
+									opsPill(pal, sessionKey, pal.BlueSoft, pal.Blue)
 								}
-								ui.Box(c).Grow(1)
-								if item.SessionKey != "" && p.cb.OnOpenSession != nil {
-									jumpBtn := opsButton(c, pal, "mon-sos-jump-"+item.ID, "chat", "打开会话", false, false)
-									if jumpBtn.Clicked() {
-										p.openSessionKey(item.SessionKey)
-									}
+								ui.Box().Style(style.Grow(1))
+								if sessionKey != "" && p.cb.OnOpenSession != nil {
+									jumpBtn := opsButton(pal, "mon-sos-jump-"+item.ID, "chat", "打开会话", false, false)
+									jumpBtn.OnClick(func() {
+										p.openSessionKey(sessionKey)
+									})
 								}
 								if !resolved {
 									busy := resolvingID == item.ID
-									resBtn := opsButton(c, pal, "mon-sos-resolve-"+item.ID, "check", "确认处理", true, busy)
-									if resBtn.Clicked() {
+									resBtn := opsButton(pal, "mon-sos-resolve-"+item.ID, "check", "确认处理", true, busy)
+									resBtn.OnClick(func() {
 										note := strings.TrimSpace(p.monitor.resolveNote)
 										if note == "" {
 											note = "resolved from MyGo Ops"
 										}
-										p.resolveMonitorSOS(item.ID, note, svc)
-									}
+										p.resolveMonitorSOS(item.ID, note)
+									})
 								}
 							})
 						})
@@ -1413,28 +1440,22 @@ func (p *Page) renderMonitorSwarm(c *ui.Context, pal theme.Palette, svc ui.Servi
 	})
 
 	// 3. Workspace Watch Rules Card
-	opsCard(c, pal, "mon-watches-card", func() {
-		opsSectionHeader(c, pal, "eye", "工作区 Watch 监控规则", "文件变更监听与自动触发策略 (/api/v1/workspace-watches)", nil)
+	opsCard(pal, "mon-watches-card", func() {
+		opsSectionHeader(pal, "eye", "工作区 Watch 监控规则", "文件变更监听与自动触发策略 (/api/v1/workspace-watches)", nil)
 
 		if len(watches) == 0 {
-			opsEmptyState(c, pal, "eye", "暂无 Watch 监控规则", "当前尚未配置工作区监听规则")
+			opsEmptyState(pal, "eye", "暂无 Watch 监控规则", "当前尚未配置工作区监听规则")
 		} else {
-			ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
+			ui.Column().Style(style.Width(style.Percent(100)), style.Gap(6)).Children(func() {
 				for _, w := range watches {
 					w := w
 					name := strings.TrimSpace(w.Name)
 					if name == "" {
 						name = w.ID
 					}
-					ui.Row(c).
+					ui.Row().
 						Key("mon-watch-"+w.ID).
-						WidthPercent(100).
-						Radius(8).
-						Background(pal.CardActive).
-						Border(1, pal.Border).
-						Padding(9, 12).
-						Gap(10).
-						AlignItems(ui.Center).
+						Style(style.Width(style.Percent(100)), style.Radius(8), style.Background(pal.CardActive), style.BorderWidth(1), style.BorderColor(pal.Border), style.Padding(9, 12), style.Gap(10), style.Align(style.Center)).
 						Children(func() {
 							dotCol := pal.Subtle
 							stateLabel := "disabled"
@@ -1442,23 +1463,23 @@ func (p *Page) renderMonitorSwarm(c *ui.Context, pal theme.Palette, svc ui.Servi
 								dotCol = pal.Emerald
 								stateLabel = "enabled"
 							}
-							theme.StatusDot(c, dotCol, 8)
-							ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-								ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-									ui.Text(c, name).FontSize(12.5).Bold().TextColor(pal.Ink).SingleLine()
-									opsStatusBadge(c, pal, stateLabel)
+							theme.StatusDot(dotCol, 8)
+							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+								ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+									ui.Text(name).Style(style.FontSize(12.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.SingleLine(true))
+									opsStatusBadge(pal, stateLabel)
 									if w.Action != "" {
-										opsPill(c, pal, w.Action, pal.BlueSoft, pal.Blue)
+										opsPill(pal, w.Action, pal.BlueSoft, pal.Blue)
 									}
 									if w.ConnectionID != "" {
-										opsPill(c, pal, w.ConnectionID, pal.WellBg, pal.Muted)
+										opsPill(pal, w.ConnectionID, pal.WellBg, pal.Muted)
 									}
 								})
-								ui.Text(c, w.Workspace).Font("monospace").FontSize(11).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+								ui.Text(w.Workspace).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 								if len(w.Patterns) > 0 {
-									ui.Row(c).Wrap().Gap(4).Children(func() {
+									ui.Row().Style(style.Wrap(true), style.Gap(4)).Children(func() {
 										for i, pat := range w.Patterns {
-											opsPill(c, pal, pat, pal.WellBg, pal.Ink)
+											opsPill(pal, pat, pal.WellBg, pal.Ink)
 											if i >= 5 {
 												break
 											}
@@ -1467,10 +1488,10 @@ func (p *Page) renderMonitorSwarm(c *ui.Context, pal theme.Palette, svc ui.Servi
 								}
 							})
 							if w.SessionKey != "" && p.cb.OnOpenSession != nil {
-								btn := opsButton(c, pal, "mon-watch-sess-"+w.ID, "chat", "关联会话", false, false)
-								if btn.Clicked() {
+								btn := opsButton(pal, "mon-watch-sess-"+w.ID, "chat", "关联会话", false, false)
+								btn.OnClick(func() {
 									p.openSessionKey(w.SessionKey)
-								}
+								})
 							}
 						})
 				}

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -67,27 +68,35 @@ type gitlabState struct {
 	// Measured layout width of the GitLab container (for real responsive 2-pane split)
 	panelWidth float32
 
+	// Concurrency guards to discard stale async responses
+	reqSeq    uint64
+	detailSeq uint64
+
 	// Background polling state for active pipelines
 	lastLoadedAt time.Time
 	lastPollAt   time.Time
 	pollInFlight bool
 	pollTimer    *time.Timer
 
-	// UI-thread buffers
+	// UI-thread buffers & focus-preserving signals
 	projectPathBuf string
 	refBuf         string
+	projectPathSig *ui.Signal[string]
+	refSig         *ui.Signal[string]
 }
 
-func (p *Page) recordGitLabPanelWidth(w float32, svc ui.Services) {
+func (p *Page) recordGitLabPanelWidth(w float32) {
 	if p == nil || w <= 0 {
 		return
 	}
+	p.mu.Lock()
 	prev := p.gitlab.panelWidth
 	p.gitlab.panelWidth = w
+	p.mu.Unlock()
 	prevTwoPane := prev >= gitlabTwoPaneBreakpoint
 	nextTwoPane := w >= gitlabTwoPaneBreakpoint
 	if prev == 0 || prevTwoPane != nextTwoPane {
-		invalidateSafe(svc)
+		p.notify()
 	}
 }
 
@@ -205,11 +214,11 @@ func findRecentGitLabWatch(recent []api.GitLabPipelineWatch, pipelineID int64) *
 	return nil
 }
 
-func (p *Page) loadGitLab(svc ui.Services) {
-	p.loadGitLabInternal(svc, false)
+func (p *Page) loadGitLab() {
+	p.loadGitLabInternal(false)
 }
 
-func (p *Page) loadGitLabInternal(svc ui.Services, silent bool) {
+func (p *Page) loadGitLabInternal(silent bool) {
 	if p.client == nil {
 		return
 	}
@@ -230,14 +239,16 @@ func (p *Page) loadGitLabInternal(svc ui.Services, silent bool) {
 		p.gitlab.loading = true
 		p.gitlab.err = ""
 	}
+	p.gitlab.reqSeq++
+	seq := p.gitlab.reqSeq
 	projPath := strings.TrimSpace(p.gitlab.projectPathBuf)
 	ref := strings.TrimSpace(p.gitlab.refBuf)
 	p.mu.Unlock()
 	if !silent {
-		invalidateSafe(svc)
+		p.notify()
 	}
 
-	go func(instID string, instPinned bool, pp, rf, workspace, connectionID, agID, sessionID string, isSilent bool) {
+	go func(reqID uint64, instID string, instPinned bool, pp, rf, workspace, connectionID, agID, sessionID string, isSilent bool) {
 		ctx, cancel := opsCtx()
 		defer cancel()
 
@@ -316,6 +327,7 @@ func (p *Page) loadGitLabInternal(svc ui.Services, silent bool) {
 		}
 
 		var det *api.GitLabPipelineDetailResponse
+		var detailErrStr string
 		detParams := params
 		if detParams.InstanceID == "" && resolvedInstID != "" {
 			detParams.InstanceID = resolvedInstID
@@ -323,6 +335,8 @@ func (p *Page) loadGitLabInternal(svc ui.Services, silent bool) {
 		if selPipID > 0 {
 			if d, dErr := p.client.GetGitLabPipelineDetail(ctx, selPipID, detParams); dErr == nil {
 				det = &d
+			} else if !isSilent {
+				detailErrStr = "加载流水线详情失败: " + dErr.Error()
 			}
 		}
 
@@ -352,6 +366,13 @@ func (p *Page) loadGitLabInternal(svc ui.Services, silent bool) {
 
 		now := time.Now()
 		p.mu.Lock()
+		if p.gitlab.reqSeq != reqID {
+			if isSilent {
+				p.gitlab.pollInFlight = false
+			}
+			p.mu.Unlock()
+			return
+		}
 		if isSilent {
 			p.gitlab.pollInFlight = false
 			p.gitlab.lastPollAt = now
@@ -386,6 +407,7 @@ func (p *Page) loadGitLabInternal(svc ui.Services, silent bool) {
 			}
 		} else if !isSilent {
 			p.gitlab.detail = nil
+			p.gitlab.detailErr = detailErrStr
 			p.gitlab.selectedJobID = 0
 			p.gitlab.selectedJob = nil
 			p.gitlab.trace = nil
@@ -403,15 +425,17 @@ func (p *Page) loadGitLabInternal(svc ui.Services, silent bool) {
 			p.gitlab.err = strings.Join(errs, " | ")
 		}
 		p.mu.Unlock()
-		invalidateSafe(svc)
-	}(selInst, pinned, projPath, ref, ws, connID, agentID, sessID, silent)
+		p.notify()
+	}(seq, selInst, pinned, projPath, ref, ws, connID, agentID, sessID, silent)
 }
 
-func (p *Page) loadGitLabPipelineDetail(pipelineID int64, params api.GitLabQueryParams, svc ui.Services) {
+func (p *Page) loadGitLabPipelineDetail(pipelineID int64, params api.GitLabQueryParams) {
 	if p.client == nil || pipelineID <= 0 {
 		return
 	}
 	p.mu.Lock()
+	p.gitlab.detailSeq++
+	dSeq := p.gitlab.detailSeq
 	p.gitlab.selectedPipelineID = pipelineID
 	p.gitlab.detailLoading = true
 	p.gitlab.detailErr = ""
@@ -423,13 +447,17 @@ func (p *Page) loadGitLabPipelineDetail(pipelineID int64, params api.GitLabQuery
 	p.gitlab.traceExpanded = false
 	p.gitlab.commitMsgExpanded = false
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
-	go func() {
+	go func(seq uint64) {
 		ctx, cancel := opsCtx()
 		defer cancel()
 		det, err := p.client.GetGitLabPipelineDetail(ctx, pipelineID, params)
 		p.mu.Lock()
+		if p.gitlab.detailSeq != seq {
+			p.mu.Unlock()
+			return
+		}
 		p.gitlab.detailLoading = false
 		if err != nil {
 			p.gitlab.detailErr = "加载流水线详情失败: " + err.Error()
@@ -438,11 +466,11 @@ func (p *Page) loadGitLabPipelineDetail(pipelineID int64, params api.GitLabQuery
 			p.gitlab.detailErr = ""
 		}
 		p.mu.Unlock()
-		invalidateSafe(svc)
-	}()
+		p.notify()
+	}(dSeq)
 }
 
-func (p *Page) fetchGitLabJobTrace(jobID int64, tailLines int, params api.GitLabQueryParams, svc ui.Services) {
+func (p *Page) fetchGitLabJobTrace(jobID int64, tailLines int, params api.GitLabQueryParams) {
 	if p.client == nil || jobID <= 0 {
 		return
 	}
@@ -460,7 +488,7 @@ func (p *Page) fetchGitLabJobTrace(jobID int64, tailLines int, params api.GitLab
 	p.gitlab.traceErr = ""
 	p.gitlab.err = ""
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func(tail int) {
 		ctx, cancel := opsCtx()
@@ -475,11 +503,11 @@ func (p *Page) fetchGitLabJobTrace(jobID int64, tailLines int, params api.GitLab
 			p.gitlab.traceErr = ""
 		}
 		p.mu.Unlock()
-		invalidateSafe(svc)
+		p.notify()
 	}(tailLines)
 }
 
-func (p *Page) openGitLabJobLog(job api.GitLabJobSummary, tailLines int, params api.GitLabQueryParams, svc ui.Services) {
+func (p *Page) openGitLabJobLog(job api.GitLabJobSummary, tailLines int, params api.GitLabQueryParams) {
 	if job.IsBridge || job.ID <= 0 {
 		return
 	}
@@ -488,10 +516,10 @@ func (p *Page) openGitLabJobLog(job api.GitLabJobSummary, tailLines int, params 
 	p.gitlab.selectedJob = &jCopy
 	p.gitlab.logOpen = true
 	p.mu.Unlock()
-	p.fetchGitLabJobTrace(job.ID, tailLines, params, svc)
+	p.fetchGitLabJobTrace(job.ID, tailLines, params)
 }
 
-func (p *Page) retryGitLabPipeline(pipelineID int64, params api.GitLabQueryParams, svc ui.Services) {
+func (p *Page) retryGitLabPipeline(pipelineID int64, params api.GitLabQueryParams) {
 	if p.client == nil || pipelineID <= 0 {
 		return
 	}
@@ -499,7 +527,7 @@ func (p *Page) retryGitLabPipeline(pipelineID int64, params api.GitLabQueryParam
 	p.gitlab.busy = true
 	p.gitlab.err = ""
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func() {
 		ctx, cancel := opsCtx()
@@ -515,13 +543,13 @@ func (p *Page) retryGitLabPipeline(pipelineID int64, params api.GitLabQueryParam
 		p.mu.Unlock()
 		if err == nil {
 			p.pushToast(fmt.Sprintf("已重新触发流水线 #%d", pipelineID), state.ToastSuccess)
-			p.loadGitLabInternal(svc, true)
+			p.loadGitLabInternal(true)
 		}
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
-func (p *Page) cancelGitLabPipeline(pipelineID int64, params api.GitLabQueryParams, svc ui.Services) {
+func (p *Page) cancelGitLabPipeline(pipelineID int64, params api.GitLabQueryParams) {
 	if p.client == nil || pipelineID <= 0 {
 		return
 	}
@@ -529,7 +557,7 @@ func (p *Page) cancelGitLabPipeline(pipelineID int64, params api.GitLabQueryPara
 	p.gitlab.busy = true
 	p.gitlab.err = ""
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func() {
 		ctx, cancel := opsCtx()
@@ -545,13 +573,13 @@ func (p *Page) cancelGitLabPipeline(pipelineID int64, params api.GitLabQueryPara
 		p.mu.Unlock()
 		if err == nil {
 			p.pushToast(fmt.Sprintf("已取消流水线 #%d", pipelineID), state.ToastInfo)
-			p.loadGitLabInternal(svc, true)
+			p.loadGitLabInternal(true)
 		}
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
-func (p *Page) retryGitLabJob(jobID int64, jobName string, params api.GitLabQueryParams, svc ui.Services) {
+func (p *Page) retryGitLabJob(jobID int64, jobName string, params api.GitLabQueryParams) {
 	if p.client == nil || jobID <= 0 {
 		return
 	}
@@ -559,7 +587,7 @@ func (p *Page) retryGitLabJob(jobID int64, jobName string, params api.GitLabQuer
 	p.gitlab.busy = true
 	p.gitlab.err = ""
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func() {
 		ctx, cancel := opsCtx()
@@ -576,13 +604,13 @@ func (p *Page) retryGitLabJob(jobID int64, jobName string, params api.GitLabQuer
 		p.mu.Unlock()
 		if err == nil {
 			p.pushToast(fmt.Sprintf("已重试作业「%s」", nonEmpty(jobName, fmt.Sprintf("#%d", jobID))), state.ToastSuccess)
-			p.loadGitLabInternal(svc, true)
+			p.loadGitLabInternal(true)
 		}
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
-func (p *Page) playGitLabJob(job api.GitLabJobSummary, tailLines int, params api.GitLabQueryParams, svc ui.Services) {
+func (p *Page) playGitLabJob(job api.GitLabJobSummary, tailLines int, params api.GitLabQueryParams) {
 	if p.client == nil || job.ID <= 0 {
 		return
 	}
@@ -590,7 +618,7 @@ func (p *Page) playGitLabJob(job api.GitLabJobSummary, tailLines int, params api
 	p.gitlab.busy = true
 	p.gitlab.err = ""
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func() {
 		ctx, cancel := opsCtx()
@@ -610,14 +638,14 @@ func (p *Page) playGitLabJob(job api.GitLabJobSummary, tailLines int, params api
 			if played.ID > 0 {
 				target = played
 			}
-			p.openGitLabJobLog(target, tailLines, params, svc)
-			p.loadGitLabInternal(svc, true)
+			p.openGitLabJobLog(target, tailLines, params)
+			p.loadGitLabInternal(true)
 		}
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
-func (p *Page) startGitLabWatch(pipelineID int64, params api.GitLabQueryParams, svc ui.Services) {
+func (p *Page) startGitLabWatch(pipelineID int64, params api.GitLabQueryParams) {
 	if p.client == nil || pipelineID <= 0 {
 		return
 	}
@@ -626,7 +654,7 @@ func (p *Page) startGitLabWatch(pipelineID int64, params api.GitLabQueryParams, 
 	p.gitlab.watchBusy = true
 	p.gitlab.err = ""
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func() {
 		ctx, cancel := opsCtx()
@@ -682,11 +710,11 @@ func (p *Page) startGitLabWatch(pipelineID int64, params api.GitLabQueryParams, 
 			}
 		}
 		p.mu.Unlock()
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
-func (p *Page) cancelGitLabWatch(watchID string, pipelineID int64, svc ui.Services) {
+func (p *Page) cancelGitLabWatch(watchID string, pipelineID int64) {
 	if p.client == nil || strings.TrimSpace(watchID) == "" {
 		return
 	}
@@ -695,7 +723,7 @@ func (p *Page) cancelGitLabWatch(watchID string, pipelineID int64, svc ui.Servic
 	p.gitlab.watchBusy = true
 	p.gitlab.err = ""
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func() {
 		ctx, cancel := opsCtx()
@@ -730,7 +758,7 @@ func (p *Page) cancelGitLabWatch(watchID string, pipelineID int64, svc ui.Servic
 			p.gitlab.status = fmt.Sprintf("已取消流水线 #%d 的完成通知监控", pipelineID)
 		}
 		p.mu.Unlock()
-		invalidateSafe(svc)
+		p.notify()
 	}()
 }
 
@@ -803,7 +831,7 @@ func (p *Page) quoteGitLabLogToComposer(repoPath, workspace string, pip *api.Git
 	p.pushToast(fmt.Sprintf("已将作业「%s」日志发送到对话框", jobLabel), state.ToastInfo)
 }
 
-func (p *Page) openGitLabURL(title, targetURL string, svc ui.Services) {
+func (p *Page) openGitLabURL(title, targetURL string) {
 	targetURL = strings.TrimSpace(targetURL)
 	if targetURL == "" {
 		return
@@ -812,10 +840,10 @@ func (p *Page) openGitLabURL(title, targetURL string, svc ui.Services) {
 		p.openWebViewer(title, targetURL)
 		return
 	}
-	_ = bridge.OpenExternal(targetURL, svc)
+	_ = bridge.OpenExternal(targetURL, ui.Current())
 }
 
-func (p *Page) maybeScheduleGitLabPoll(active bool, svc ui.Services) {
+func (p *Page) maybeScheduleGitLabPoll(active bool) {
 	if p.client == nil || !active {
 		p.stopGitLabPollTimer()
 		return
@@ -829,7 +857,7 @@ func (p *Page) maybeScheduleGitLabPoll(active bool, svc ui.Services) {
 	elapsed := now.Sub(p.gitlab.lastPollAt)
 	if !p.gitlab.lastPollAt.IsZero() && elapsed >= gitlabPollInterval {
 		p.mu.Unlock()
-		p.loadGitLabInternal(svc, true)
+		p.loadGitLabInternal(true)
 		return
 	}
 	if p.gitlab.pollTimer == nil {
@@ -841,15 +869,19 @@ func (p *Page) maybeScheduleGitLabPoll(active bool, svc ui.Services) {
 			p.mu.Lock()
 			p.gitlab.pollTimer = nil
 			p.mu.Unlock()
-			invalidateSafe(svc)
+			p.notify()
 		})
 	}
 	p.mu.Unlock()
 }
 
-func (p *Page) effectiveGitLabWidth(c *ui.Context) float32 {
-	if p.gitlab.panelWidth > 0 {
-		return p.gitlab.panelWidth
+func (p *Page) effectiveGitLabWidth() float32 {
+	c := ui.Current()
+	p.mu.RLock()
+	pw := p.gitlab.panelWidth
+	p.mu.RUnlock()
+	if pw > 0 {
+		return pw
 	}
 	if p.compactMode && p.store != nil {
 		var sw float32
@@ -863,14 +895,14 @@ func (p *Page) effectiveGitLabWidth(c *ui.Context) float32 {
 		}
 	}
 	if c != nil {
-		if w, _ := c.Size(); w > 0 {
+		if w := c.Size().Peek().Width; w > 0 {
 			return w
 		}
 	}
 	return 820
 }
 
-func (p *Page) renderGitLab(c *ui.Context, pal theme.Palette, svc ui.Services) {
+func (p *Page) renderGitLab(pal theme.Palette) {
 	ws, connID, _, sessID, _ := p.gitlabActiveSessionTarget()
 	curWSKey := sessID + "|" + ws + "|" + connID
 
@@ -922,14 +954,27 @@ func (p *Page) renderGitLab(c *ui.Context, pal theme.Palette, svc ui.Services) {
 	logExpanded := p.gitlab.traceExpanded
 	scopeOpen := p.gitlab.scopeOpen
 	commitExpanded := p.gitlab.commitMsgExpanded
+	projBuf := p.gitlab.projectPathBuf
+	refBuf := p.gitlab.refBuf
 	p.mu.Unlock()
 
-	if wsChanged && p.client != nil {
-		p.loadGitLab(svc)
+	if p.gitlab.projectPathSig == nil {
+		p.gitlab.projectPathSig = ui.NewSignal(projBuf).OwnedWrite()
+	} else if p.gitlab.projectPathSig.Peek() != projBuf {
+		p.gitlab.projectPathSig.Set(projBuf)
+	}
+	if p.gitlab.refSig == nil {
+		p.gitlab.refSig = ui.NewSignal(refBuf).OwnedWrite()
+	} else if p.gitlab.refSig.Peek() != refBuf {
+		p.gitlab.refSig.Set(refBuf)
 	}
 
-	curParams := p.gitlabQueryParams(selInstID, strings.TrimSpace(p.gitlab.projectPathBuf), strings.TrimSpace(p.gitlab.refBuf))
-	panelW := p.effectiveGitLabWidth(c)
+	if wsChanged && p.client != nil {
+		p.loadGitLab()
+	}
+
+	curParams := p.gitlabQueryParams(selInstID, strings.TrimSpace(projBuf), strings.TrimSpace(refBuf))
+	panelW := p.effectiveGitLabWidth()
 	twoPane := panelW >= gitlabTwoPaneBreakpoint
 
 	// Resolve effective active pipeline by merging detail + list summary (1:1 GitLabCIViewer.tsx:455-465).
@@ -996,7 +1041,7 @@ func (p *Page) renderGitLab(c *ui.Context, pal theme.Palette, svc ui.Services) {
 	}
 
 	// Live background polling while selected pipeline is running/pending.
-	p.maybeScheduleGitLabPoll(activePip != nil && isActiveGitLabStatus(activePip.Status), svc)
+	p.maybeScheduleGitLabPoll(activePip != nil && isActiveGitLabStatus(activePip.Status))
 
 	// Resolve header repo & instance metadata.
 	repo := pipsResp.Repo
@@ -1043,96 +1088,83 @@ func (p *Page) renderGitLab(c *ui.Context, pal theme.Palette, svc ui.Services) {
 	}
 
 	// 1. Sleek Single-Row Repo Header (.gitlab-ci-header)
-	ui.Row(c).
+	ui.Row().
 		Key("gl-repo-header").
-		FillWidth().
-		Padding(9, 14).
-		Gap(10).
-		AlignItems(ui.Center).
-		Background(pal.CardBg).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.Border).
-		Shrink(0).
+		Style(style.Width(style.Fill), style.Padding(9, 14), style.Gap(10), style.Align(style.Center), style.Background(pal.CardBg), style.BorderColor(pal.Border), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
 			// GitLab fox mark
-			ui.Box(c).Size(22, 22).Center().Shrink(0).Children(func() {
-				ui.Icon(c, gitlabFoxSVG).FontSize(18).TextColor(ui.Hex("#E24329"))
+			ui.Box().Style(style.Width(22), style.Height(22), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+				ui.Icon(gitlabFoxSVG).Style(style.FontSize(18), style.TextColor(style.Hex("#E24329")))
 			})
 
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, repoTitle).
-					FontSize(13.5).
-					FontWeight(650).
-					TextColor(pal.Ink).
-					SingleLine().
-					Ellipsis("…")
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+				ui.Text(repoTitle).
+					Style(style.FontSize(13.5), style.FontWeight(650), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"))
 
 				if instName != "" || branchLabel != "" || headLabel != "" {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+					ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
 						if instName != "" {
-							ui.Text(c, instName).FontSize(11).TextColor(pal.Muted).SingleLine()
+							ui.Text(instName).Style(style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true))
 						}
 						if branchLabel != "" {
-							ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(0).Children(func() {
-								opsIcon(c, "git-branch", 11, pal.Muted)
-								ui.Text(c, branchLabel).Font("monospace").FontSize(11).TextColor(pal.Muted).SingleLine()
+							ui.Row().Style(style.Gap(3), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+								opsIcon("git-branch", 11, pal.Muted)
+								ui.Text(branchLabel).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true))
 							})
 						}
 						if headLabel != "" {
-							ui.Text(c, headLabel).Font("monospace").FontSize(11).TextColor(pal.Muted).SingleLine()
+							ui.Text(headLabel).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true))
 						}
 					})
 				}
 			})
 
 			// Right header utility icon buttons matching Screenshot 2: [↗] [↻] [⚙]
-			ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				if activePip != nil && strings.TrimSpace(activePip.WebURL) != "" {
-					openBtn := gitlabIconButton(c, pal, "gl-hdr-open", theme.Icon("external-link"), "在 GitLab 打开", "在 GitLab 网页中打开", pal.Muted, false, false)
-					if openBtn.Clicked() {
-						p.openGitLabURL(fmt.Sprintf("GitLab Pipeline #%d", activePip.ID), activePip.WebURL, svc)
-					}
+					openBtn := gitlabIconButton(pal, "gl-hdr-open", theme.Icon("external-link"), "在 GitLab 打开", "在 GitLab 网页中打开", pal.Muted, false, false)
+					openBtn.OnClick(func() {
+						p.openGitLabURL(fmt.Sprintf("GitLab Pipeline #%d", activePip.ID), activePip.WebURL)
+					})
 				}
 				if loading {
-					ui.Box(c).Size(26, 26).Center().Shrink(0).Children(func() {
-						theme.LiveSpinner(c, pal, 14)
+					ui.Box().Style(style.Width(26), style.Height(26), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+						theme.LiveSpinner(pal, 14)
 					})
 				} else {
-					refBtn := gitlabIconButton(c, pal, "gl-hdr-refresh", theme.Icon("refresh"), "刷新", "刷新 GitLab CI 流水线", pal.Muted, false, false)
-					if refBtn.Clicked() {
-						p.loadGitLab(svc)
-					}
+					refBtn := gitlabIconButton(pal, "gl-hdr-refresh", theme.Icon("refresh"), "刷新", "刷新 GitLab CI 流水线", pal.Muted, false, false)
+					refBtn.OnClick(func() {
+						p.loadGitLab()
+					})
 				}
-				cfgBtn := gitlabIconButton(c, pal, "gl-hdr-scope", theme.Icon("settings"), "筛选与实例", "切换 GitLab 实例 / 手动筛选项目与分支", condColor(scopeOpen, pal.Orange, pal.Muted), scopeOpen, false)
-				if cfgBtn.Clicked() {
+				cfgBtn := gitlabIconButton(pal, "gl-hdr-scope", theme.Icon("settings"), "筛选与实例", "切换 GitLab 实例 / 手动筛选项目与分支", condColor(scopeOpen, pal.Orange, pal.Muted), scopeOpen, false)
+				cfgBtn.OnClick(func() {
 					p.mu.Lock()
 					p.gitlab.scopeOpen = !p.gitlab.scopeOpen
 					p.mu.Unlock()
-				}
+					p.bump()
+				})
 			})
 		})
 
 	// 2. Collapsible Instance & Manual Filter Strip (hidden by default for clean 1:1 header)
 	if scopeOpen {
-		ui.Column(c).
+		ui.Column().
 			Key("gl-scope-drawer").
-			FillWidth().
-			Padding(8, 14).
-			Gap(7).
-			Background(pal.WellBg).
-			BorderWidth(0, 0, 1, 0).
-			BorderColor(pal.Border).
-			Shrink(0).
+			Style(style.Width(style.Fill), style.Padding(8, 14), style.Gap(7), style.Background(pal.WellBg), style.BorderColor(pal.Border), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 			Children(func() {
-				ui.Row(c).WidthPercent(100).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "实例:").FontSize(11).Bold().TextColor(pal.Muted).Shrink(0)
+				ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
+					ui.Text("实例:").Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.NoShrink(true))
 					if len(instances) == 0 {
-						opsPill(c, pal, "未检测到实例", pal.CardBg, pal.Muted)
+						opsPill(pal, "未检测到实例", pal.CardBg, pal.Muted)
 					} else {
 						for _, in := range instances {
 							in := in
-							chip := opsChipButton(c, pal, "gl-inst-"+in.ID, nonEmpty(in.Name, in.Host, in.ID), in.ID == selInstID)
-							if chip.Clicked() && in.ID != selInstID {
+							chip := opsChipButton(pal, "gl-inst-"+in.ID, nonEmpty(in.Name, in.Host, in.ID), in.ID == selInstID)
+							chip.OnClick(func() {
+								if in.ID == selInstID {
+									return
+								}
 								p.mu.Lock()
 								p.gitlab.selectedInstanceID = in.ID
 								p.gitlab.instancePinned = true
@@ -1143,50 +1175,61 @@ func (p *Page) renderGitLab(c *ui.Context, pal theme.Palette, svc ui.Services) {
 								p.gitlab.trace = nil
 								p.gitlab.logOpen = false
 								p.mu.Unlock()
-								p.loadGitLab(svc)
-							}
+								p.bump()
+								p.loadGitLab()
+							})
 						}
 					}
 				})
-				ui.Row(c).WidthPercent(100).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-					pIn := opsTextInput(c, pal, "gl-project", &p.gitlab.projectPathBuf, "项目路径（如 group/project）").Grow(2).MinWidth(150)
-					rIn := opsTextInput(c, pal, "gl-ref", &p.gitlab.refBuf, "分支 / Ref").Grow(1).MinWidth(110)
-					qBtn := opsButton(c, pal, "gl-query-btn", "search", "查询流水线", true, loading)
-					if qBtn.Clicked() || pIn.Submitted() || rIn.Submitted() {
-						p.loadGitLab(svc)
+				ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
+					submitQuery := func() {
+						if loading {
+							return
+						}
+						p.loadGitLab()
 					}
+					opsTextInputSig(pal, "gl-project", p.gitlab.projectPathSig, nil, "项目路径（如 group/project）", func(next string) {
+						p.mu.Lock()
+						p.gitlab.projectPathBuf = next
+						p.mu.Unlock()
+					}, func(string) {
+						submitQuery()
+					}).Style(style.Grow(2), style.MinWidth(150))
+					opsTextInputSig(pal, "gl-ref", p.gitlab.refSig, nil, "分支 / Ref", func(next string) {
+						p.mu.Lock()
+						p.gitlab.refBuf = next
+						p.mu.Unlock()
+					}, func(string) {
+						submitQuery()
+					}).Style(style.Grow(1), style.MinWidth(110))
+					qBtn := opsButton(pal, "gl-query-btn", "search", "查询流水线", true, loading)
+					qBtn.OnClick(submitQuery)
 				})
 			})
 	}
 
 	if strings.TrimSpace(errMsg) != "" {
-		ui.Box(c).FillWidth().Padding(8, 14, 0, 14).Shrink(0).Children(func() {
-			opsErrorBanner(c, pal, errMsg, func() { p.loadGitLab(svc) })
+		ui.Box().Style(style.Width(style.Fill), style.Padding(8, 14, 0, 14), style.NoShrink(true)).Children(func() {
+			opsErrorBanner(pal, errMsg, func() { p.loadGitLab() })
 		})
 	}
 
 	// 3. Loading / Empty States (centered card matching .gitlab-ci-empty)
 	if loading && !loaded && len(pipsResp.Pipelines) == 0 {
-		ui.Column(c).Key("gl-loading-state").Grow(1).FillWidth().Center().Gap(8).Padding(24).Children(func() {
-			theme.LiveSpinner(c, pal, 18)
-			ui.Text(c, "正在检测 GitLab 仓库并加载流水线…").FontSize(12).TextColor(pal.Muted)
+		ui.Column().Key("gl-loading-state").Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(24)).Children(func() {
+			theme.LiveSpinner(pal, 18)
+			ui.Text("正在检测 GitLab 仓库并加载流水线…").Style(style.FontSize(12), style.TextColor(pal.Muted))
 		})
 		return
 	}
 
 	if len(pipsResp.Pipelines) == 0 {
-		ui.Column(c).Key("gl-empty-state").Grow(1).FillWidth().Center().Padding(24).Children(func() {
-			ui.Column(c).
-				MaxWidth(440).
-				WidthPercent(100).
-				Radius(12).
-				Background(pal.CardBg).
-				Border(1, pal.Border).
-				Padding(22, 20).
-				Gap(8).
-				AlignItems(ui.Center).
+		ui.Column().Key("gl-empty-state").Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(24)).Children(func() {
+			ui.Column().
+				Style(style.MaxWidth(440), style.Width(style.Percent(
+					100)), style.Radius(12), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Padding(22, 20), style.Gap(8), style.Align(style.Center)).
 				Children(func() {
-					ui.Icon(c, gitlabFoxSVG).FontSize(28).TextColor(ui.Hex("#E24329"))
+					ui.Icon(gitlabFoxSVG).Style(style.FontSize(28), style.TextColor(style.Hex("#E24329")))
 					title := "暂无 CI 流水线记录"
 					if loaded && !pipsResp.Matched {
 						if pipsResp.Configured {
@@ -1195,23 +1238,24 @@ func (p *Page) renderGitLab(c *ui.Context, pal theme.Palette, svc ui.Services) {
 							title = "尚未配置 GitLab 实例"
 						}
 					}
-					ui.Text(c, title).FontSize(13.5).Bold().TextColor(pal.Ink)
+					ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink))
 					reason := nonEmpty(pipsResp.Reason, "当前会话未检测到关联的 GitLab 仓库，可点击右上角设置图标手动输入项目路径。")
-					ui.Text(c, reason).FontSize(12).TextColor(pal.Muted).Wrap()
+					ui.Text(reason).Style(style.FontSize(12), style.TextColor(pal.Muted))
 					if repo != nil && strings.TrimSpace(repo.RemoteURL) != "" {
-						ui.Text(c, "检测到 Remote："+repo.RemoteURL).Font("monospace").FontSize(11).TextColor(pal.Subtle).Wrap()
+						ui.Text("检测到 Remote："+repo.RemoteURL).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Subtle))
 					}
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(4, 0, 0, 0).Children(func() {
-						refBtn := opsButton(c, pal, "gl-empty-refresh", "refresh", "重新检测", false, loading)
-						if refBtn.Clicked() {
-							p.loadGitLab(svc)
-						}
-						filterBtn := opsButton(c, pal, "gl-empty-filter", "settings", "手动指定项目", true, false)
-						if filterBtn.Clicked() {
+					ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Padding(4, 0, 0, 0)).Children(func() {
+						refBtn := opsButton(pal, "gl-empty-refresh", "refresh", "重新检测", false, loading)
+						refBtn.OnClick(func() {
+							p.loadGitLab()
+						})
+						filterBtn := opsButton(pal, "gl-empty-filter", "settings", "手动指定项目", true, false)
+						filterBtn.OnClick(func() {
 							p.mu.Lock()
 							p.gitlab.scopeOpen = true
 							p.mu.Unlock()
-						}
+							p.bump()
+						})
 					})
 				})
 		})
@@ -1230,33 +1274,21 @@ func (p *Page) renderGitLab(c *ui.Context, pal theme.Palette, svc ui.Services) {
 	}
 
 	renderListPane := func() {
-		pane := ui.Column(c).
-			Key("gl-list-pane").
-			Background(pal.CardBg).
-			MinHeight(0).
-			Shrink(0)
+		paneAttrs := []style.Attr{style.Background(pal.CardBg), style.MinHeight(0), style.NoShrink(true)}
 		if twoPane {
-			pane.Width(listPaneW).
-				FillHeight().
-				BorderWidth(0, 1, 0, 0).
-				BorderColor(pal.Border)
+			paneAttrs = append(paneAttrs, style.Width(listPaneW), style.Height(style.Fill), style.BorderWidth(0, 1, 0, 0), style.BorderColor(pal.Border))
 		} else {
-			pane.FillWidth().
-				Height(172).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(pal.Border)
+			paneAttrs = append(paneAttrs, style.Width(style.Fill), style.Height(172), style.BorderWidth(0, 0, 1, 0), style.BorderColor(pal.Border))
 		}
+		pane := ui.Column().
+			Key("gl-list-pane").
+			Style(paneAttrs...)
 		pane.Children(func() {
-			ui.Scroll(c.Key("gl-list-scroll")).
-				Grow(1).
-				FillWidth().
-				MinHeight(0).
+			ui.ScrollView().Key("gl-list-scroll").
+				Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
 				Children(func() {
-					ui.Column(c).
-						WidthPercent(100).
-						MinWidth(0).
-						Padding(8).
-						Gap(5).
+					ui.Column().
+						Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Padding(8), style.Gap(5)).
 						Children(func() {
 							for _, pip := range pipsResp.Pipelines {
 								pip := pip
@@ -1264,85 +1296,67 @@ func (p *Page) renderGitLab(c *ui.Context, pal theme.Palette, svc ui.Services) {
 								stDot, _, _, stLabel := gitlabStatusVisual(pal, pip.Status)
 								isWatched := findActiveGitLabWatch(watches, pip.ID) != nil
 
-								rowBg := ui.Transparent
-								rowBorder := ui.Transparent
+								rowBg := style.Transparent
+								rowBorder := style.Transparent
 								if isSel {
 									rowBg = pal.WellBg
 									rowBorder = pal.BorderStrong
 								}
-								card := ui.Column(c).
-									Key(fmt.Sprintf("gl-pip-%d", pip.ID)).
-									WidthPercent(100).
-									MinWidth(0).
-									Radius(8).
-									Background(rowBg).
-									Border(1, rowBorder).
-									Padding(8, 10).
-									Gap(4).
-									Cursor(ui.CursorPointer)
-								if !isSel && card.Hovered() {
-									card.Background(pal.WellBg.Alpha(0.65))
+								cardAttrs := []style.Attr{
+									style.Width(style.Percent(100)),
+									style.MinWidth(0),
+									style.Radius(8),
+									style.Background(rowBg),
+									style.BorderWidth(1),
+									style.BorderColor(rowBorder),
+									style.Padding(8, 10),
+									style.Gap(4),
+									style.Cursor(style.CursorPointer),
 								}
+								if !isSel {
+									cardAttrs = append(cardAttrs, style.Hover(style.Background(pal.WellBg.Alpha(0.65))))
+								}
+								card := ui.Column().
+									Key(fmt.Sprintf("gl-pip-%d", pip.ID)).
+									Style(cardAttrs...)
 								card.Children(func() {
 									// Line 1: [dot #3437 bell?]  ...  [HEAD] [运行中]
-									ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
-										ui.Row(c).Gap(6).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-											theme.StatusDot(c, stDot, 7.5)
-											ui.Text(c, fmt.Sprintf("#%d", pip.ID)).
-												Font("monospace").
-												FontSize(12).
-												FontWeight(650).
-												TextColor(pal.Ink).
-												SingleLine()
+									ui.Row().Style(style.Width(style.Percent(100)), style.Gap(6), style.Align(style.Center)).Children(func() {
+										ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
+											theme.StatusDot(stDot, 7.5)
+											ui.Textf("#%d", pip.ID).
+												Style(style.Font("monospace"), style.FontSize(12), style.FontWeight(650), style.TextColor(pal.Ink), style.SingleLine(true))
 											if isWatched {
-												ui.Icon(c, gitlabBellRingSVG).FontSize(11.5).TextColor(pal.Blue)
+												ui.Icon(gitlabBellRingSVG).Style(style.FontSize(11.5), style.TextColor(pal.Blue))
 											}
 										})
-										ui.Row(c).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
+										ui.Row().Style(style.Gap(5), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 											if pip.MatchesHead {
-												ui.Box(c).
-													Padding(1, 5).
-													Radius(4).
-													Background(pal.BlueSoft).
-													Shrink(0).
+												ui.Box().
+													Style(style.Padding(1, 5), style.Radius(4), style.Background(pal.BlueSoft), style.NoShrink(true)).
 													Children(func() {
-														ui.Text(c, "HEAD").FontSize(10).FontWeight(650).TextColor(pal.Blue).SingleLine()
+														ui.Text("HEAD").Style(style.FontSize(10), style.FontWeight(650), style.TextColor(pal.Blue), style.SingleLine(true))
 													})
 											}
-											ui.Text(c, stLabel).FontSize(11.5).FontWeight(550).TextColor(stDot).SingleLine()
+											ui.Text(stLabel).Style(style.FontSize(11.5), style.FontWeight(550), style.TextColor(stDot), style.SingleLine(true))
 										})
 									})
 
 									// Line 2: 2-line commit title
 									if strings.TrimSpace(pip.CommitTitle) != "" {
-										ui.Text(c, strings.TrimSpace(pip.CommitTitle)).
-											FontSize(12).
-											FontWeight(500).
-											LineHeight(1.38).
-											TextColor(pal.Ink).
-											MaxLines(2).
-											Ellipsis("…")
+										ui.Text(strings.TrimSpace(pip.CommitTitle)).
+											Style(style.FontSize(12), style.FontWeight(500), style.LineHeight(1.38), style.TextColor(pal.Ink), style.MaxLines(2), style.Ellipsis("…"))
 									}
 
 									// Line 3: branch (left) + short SHA (right)
 									shaText := nonEmpty(pip.ShortSHA, shortSHA(pip.SHA))
 									if pip.Ref != "" || shaText != "" {
-										ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
-											ui.Text(c, pip.Ref).
-												Font("monospace").
-												FontSize(11).
-												TextColor(pal.Muted).
-												SingleLine().
-												Ellipsis("…").
-												Grow(1).
-												MinWidth(0)
+										ui.Row().Style(style.Width(style.Percent(100)), style.Gap(6), style.Align(style.Center)).Children(func() {
+											ui.Text(pip.Ref).
+												Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 											if shaText != "" {
-												ui.Text(c, shaText).
-													Font("monospace").
-													FontSize(11).
-													TextColor(pal.Muted).
-													SingleLine().
-													Shrink(0)
+												ui.Text(shaText).
+													Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true), style.NoShrink(true))
 											}
 										})
 									}
@@ -1356,28 +1370,21 @@ func (p *Page) renderGitLab(c *ui.Context, pal theme.Palette, svc ui.Services) {
 										authorTime = append(authorTime, rel)
 									}
 									if len(authorTime) > 0 || pip.Duration > 0 {
-										ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
-											ui.Text(c, strings.Join(authorTime, " · ")).
-												FontSize(11).
-												TextColor(pal.Subtle).
-												SingleLine().
-												Ellipsis("…").
-												Grow(1).
-												MinWidth(0)
+										ui.Row().Style(style.Width(style.Percent(100)), style.Gap(6), style.Align(style.Center)).Children(func() {
+											ui.Text(strings.Join(authorTime, " · ")).
+												Style(style.FontSize(11), style.TextColor(pal.Subtle), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 											if pip.Duration > 0 {
-												ui.Text(c, formatGitLabDuration(pip.Duration)).
-													Font("monospace").
-													FontSize(11).
-													TextColor(pal.Subtle).
-													SingleLine().
-													Shrink(0)
+												ui.Text(formatGitLabDuration(pip.Duration)).
+													Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Subtle), style.SingleLine(true), style.NoShrink(true))
 											}
 										})
 									}
 								})
-								if card.Clicked() && pip.ID != selPipID {
-									p.loadGitLabPipelineDetail(pip.ID, curParams, svc)
-								}
+								card.OnClick(func() {
+									if pip.ID != selPipID {
+										p.loadGitLabPipelineDetail(pip.ID, curParams)
+									}
+								})
 							}
 						})
 				})
@@ -1385,48 +1392,38 @@ func (p *Page) renderGitLab(c *ui.Context, pal theme.Palette, svc ui.Services) {
 	}
 
 	renderDetailPane := func() {
-		ui.Column(c).
+		ui.Column().
 			Key("gl-detail-pane").
-			Grow(1).
-			MinWidth(0).
-			FillHeight().
-			MinHeight(0).
-			Background(pal.CanvasBg).
-			Clip().
+			Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.MinHeight(0), style.Background(pal.CanvasBg), style.Overflow(style.Clip)).
 			Children(func() {
 				// Top scrollable summary + stages (hidden only when log dock is maximized)
 				if !(logOpen && logExpanded && selJob != nil && !selJob.IsBridge) {
-					ui.Scroll(c.Key("gl-detail-scroll")).
-						Grow(1).
-						FillWidth().
-						MinHeight(0).
+					ui.ScrollView().Key("gl-detail-scroll").
+						Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
 						Children(func() {
-							ui.Column(c).
-								WidthPercent(100).
-								MinWidth(0).
-								Padding(12, 14, 16, 14).
-								Gap(12).
+							ui.Column().
+								Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Padding(12, 14, 16, 14), style.Gap(12)).
 								Children(func() {
 									if detailLoading && detail == nil {
-										ui.Column(c).WidthPercent(100).Padding(32, 16).Center().Gap(8).Children(func() {
-											theme.LiveSpinner(c, pal, 16)
-											ui.Text(c, "正在加载阶段与作业详情…").FontSize(12).TextColor(pal.Muted)
+										ui.Column().Style(style.Width(style.Percent(100)), style.Padding(32, 16), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
+											theme.LiveSpinner(pal, 16)
+											ui.Text("正在加载阶段与作业详情…").Style(style.FontSize(12), style.TextColor(pal.Muted))
 										})
 										return
 									}
 									if detailErr != "" && detail == nil {
-										opsErrorBanner(c, pal, detailErr, func() {
-											p.loadGitLabPipelineDetail(selPipID, curParams, svc)
+										opsErrorBanner(pal, detailErr, func() {
+											p.loadGitLabPipelineDetail(selPipID, curParams)
 										})
 										return
 									}
 									if activePip == nil {
-										opsEmptyState(c, pal, "git-branch", "请选择流水线查看 Stage 与 Job 详情", "点击左侧任意流水线加载阶段任务与作业日志")
+										opsEmptyState(pal, "git-branch", "请选择流水线查看 Stage 与 Job 详情", "点击左侧任意流水线加载阶段任务与作业日志")
 										return
 									}
 
 									// 4a. Pipeline Summary Card (.gitlab-ci-summary-card)
-									p.renderGitLabSummaryCard(c, pal, svc, activePip, watches, recentWatches, sessID, busy, watchBusy, commitExpanded, curParams)
+									p.renderGitLabSummaryCard(pal, activePip, watches, recentWatches, sessID, busy, watchBusy, commitExpanded, curParams)
 
 									// 4b. Stages & Jobs Cards (.gitlab-ci-stages-grid)
 									var stages []api.GitLabStageGroup
@@ -1438,48 +1435,40 @@ func (p *Page) renderGitLab(c *ui.Context, pal theme.Palette, svc ui.Services) {
 									}
 									if len(stages) == 0 {
 										if detailLoading {
-											ui.Column(c).WidthPercent(100).Padding(20).Center().Gap(6).Children(func() {
-												theme.LiveSpinner(c, pal, 15)
-												ui.Text(c, "正在加载作业阶段…").FontSize(11.5).TextColor(pal.Muted)
+											ui.Column().Style(style.Width(style.Percent(100)), style.Padding(20), style.Align(style.Center), style.Justify(style.Center), style.Gap(6)).Children(func() {
+												theme.LiveSpinner(pal, 15)
+												ui.Text("正在加载作业阶段…").Style(style.FontSize(11.5), style.TextColor(pal.Muted))
 											})
 										} else {
-											opsEmptyState(c, pal, "tasks", "该流水线暂无 Job 信息", "")
+											opsEmptyState(pal, "tasks", "该流水线暂无 Job 信息", "")
 										}
 										return
 									}
 
-									p.renderGitLabStages(c, pal, svc, stages, selJobID, logOpen, busy, tailLines, curParams)
+									p.renderGitLabStages(pal, stages, selJobID, logOpen, busy, tailLines, curParams)
 								})
 						})
 				}
 
 				// 4c. Collapsible Bottom Job Log Dock (.gitlab-ci-log-dock)
 				if activePip != nil && logOpen && selJob != nil && !selJob.IsBridge {
-					p.renderGitLabLogDock(c, pal, svc, repoTitle, ws, activePip, selJob, trace, traceLoading, traceErr, tailLines, logExpanded, twoPane, curParams)
+					p.renderGitLabLogDock(pal, repoTitle, ws, activePip, selJob, trace, traceLoading, traceErr, tailLines, logExpanded, twoPane, curParams)
 				}
 			})
 	}
 
 	if twoPane {
-		ui.Row(c).
+		ui.Row().
 			Key("gl-body-split").
-			Grow(1).
-			FillWidth().
-			MinWidth(0).
-			MinHeight(0).
-			Clip().
+			Style(style.Grow(1), style.Width(style.Fill), style.MinWidth(0), style.MinHeight(0), style.Overflow(style.Clip)).
 			Children(func() {
 				renderListPane()
 				renderDetailPane()
 			})
 	} else {
-		ui.Column(c).
+		ui.Column().
 			Key("gl-body-stacked").
-			Grow(1).
-			FillWidth().
-			MinWidth(0).
-			MinHeight(0).
-			Clip().
+			Style(style.Grow(1), style.Width(style.Fill), style.MinWidth(0), style.MinHeight(0), style.Overflow(style.Clip)).
 			Children(func() {
 				renderListPane()
 				renderDetailPane()
@@ -1488,9 +1477,7 @@ func (p *Page) renderGitLab(c *ui.Context, pal theme.Palette, svc ui.Services) {
 }
 
 func (p *Page) renderGitLabSummaryCard(
-	c *ui.Context,
 	pal theme.Palette,
-	svc ui.Services,
 	activePip *api.GitLabPipelineSummary,
 	watches []api.GitLabPipelineWatch,
 	recentWatches []api.GitLabPipelineWatch,
@@ -1506,57 +1493,39 @@ func (p *Page) renderGitLabSummaryCard(
 	recentWatch := findRecentGitLabWatch(recentWatches, activePip.ID)
 	commitBody := extractGitLabCommitBody(activePip.CommitMessage, activePip.CommitTitle)
 
-	ui.Column(c).
+	ui.Column().
 		Key(fmt.Sprintf("gl-summary-%d", activePip.ID)).
-		WidthPercent(100).
-		MinWidth(0).
-		Radius(10).
-		Background(pal.CardBg).
-		Border(1, pal.Border).
-		Padding(12, 14).
-		Gap(8).
+		Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Radius(10), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Padding(12, 14), style.Gap(8)).
 		Children(func() {
 			// Header row: Pipeline ID + badges + commit on left, action buttons on right
-			ui.Row(c).
-				WidthPercent(100).
-				MinWidth(0).
-				Wrap().
-				Gap(10).
-				AlignItems(ui.Start).
-				Justify(ui.SpaceBetween).
+			ui.Row().
+				Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Wrap(true), style.Gap(10), style.Align(style.Start), style.Justify(style.SpaceBetween)).
 				Children(func() {
 					// Left meta stack
-					ui.Column(c).Grow(1).MinWidth(200).Gap(5).Children(func() {
-						ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-							theme.StatusDot(c, stDot, 8)
-							ui.Text(c, fmt.Sprintf("Pipeline #%d", activePip.ID)).
-								Font("monospace").
-								FontSize(13.5).
-								FontWeight(650).
-								TextColor(pal.Ink).
-								SingleLine()
-							ui.Box(c).Padding(1.5, 7).Radius(99).Background(pal.WellBg).Shrink(0).Children(func() {
-								ui.Text(c, stLabel).FontSize(11).FontWeight(550).TextColor(pal.Muted).SingleLine()
+					ui.Column().Style(style.Grow(1), style.MinWidth(200), style.Gap(5)).Children(func() {
+						ui.Row().Style(style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
+							theme.StatusDot(stDot, 8)
+							ui.Textf("Pipeline #%d", activePip.ID).
+								Style(style.Font("monospace"), style.FontSize(13.5), style.FontWeight(650), style.TextColor(pal.Ink), style.SingleLine(true))
+							ui.Box().Style(style.Padding(1.5, 7), style.Radius(99), style.Background(pal.WellBg), style.NoShrink(true)).Children(func() {
+								ui.Text(stLabel).Style(style.FontSize(11), style.FontWeight(550), style.TextColor(pal.Muted), style.SingleLine(true))
 							})
 							if activePip.MatchesHead {
-								ui.Box(c).Padding(1.5, 7).Radius(99).Background(pal.BlueSoft).Shrink(0).Children(func() {
-									ui.Text(c, "当前 HEAD").FontSize(10.5).FontWeight(600).TextColor(pal.Blue).SingleLine()
+								ui.Box().Style(style.Padding(1.5, 7), style.Radius(99), style.Background(pal.BlueSoft), style.NoShrink(true)).Children(func() {
+									ui.Text("当前 HEAD").Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(pal.Blue), style.SingleLine(true))
 								})
 							}
 							if strings.TrimSpace(activePip.Source) != "" {
-								ui.Box(c).Padding(1, 7).Radius(99).Border(1, pal.Border).Shrink(0).Children(func() {
-									ui.Text(c, activePip.Source).FontSize(10.5).TextColor(pal.Muted).SingleLine()
+								ui.Box().Style(style.Padding(1, 7), style.Radius(99), style.BorderWidth(1), style.BorderColor(pal.Border), style.NoShrink(true)).Children(func() {
+									ui.Text(activePip.Source).Style(style.FontSize(10.5), style.TextColor(pal.Muted), style.SingleLine(true))
 								})
 							}
 						})
 
 						if strings.TrimSpace(activePip.CommitTitle) != "" {
-							ui.Text(c, strings.TrimSpace(activePip.CommitTitle)).
-								FontSize(13).
-								FontWeight(550).
-								LineHeight(1.45).
-								TextColor(pal.Ink).
-								Wrap()
+							ui.Text(strings.TrimSpace(activePip.CommitTitle)).
+								Style(style.FontSize(13), style.FontWeight(550), style.LineHeight(1.45), style.TextColor(pal.Ink))
+
 						}
 
 						if commitBody != "" {
@@ -1564,30 +1533,25 @@ func (p *Page) renderGitLabSummaryCard(
 							if commitExpanded {
 								toggleLabel = "▾ 收起完整提交说明"
 							}
-							tog := ui.Row(c).
+							tog := ui.Row().
 								Key("gl-commit-body-toggle").
-								Gap(4).
-								AlignItems(ui.Center).
-								Cursor(ui.CursorPointer).
+								Style(style.Gap(4), style.Align(style.Center), style.Cursor(style.CursorPointer)).
 								Label(toggleLabel).
 								Children(func() {
-									ui.Text(c, toggleLabel).FontSize(11.5).TextColor(pal.Muted).SingleLine()
+									ui.Text(toggleLabel).Style(style.FontSize(11.5), style.TextColor(pal.Muted), style.SingleLine(true))
 								})
-							if tog.Clicked() {
+							tog.OnClick(func() {
 								p.mu.Lock()
 								p.gitlab.commitMsgExpanded = !p.gitlab.commitMsgExpanded
 								p.mu.Unlock()
-							}
+								p.bump()
+							})
 							if commitExpanded {
-								ui.Box(c).
-									WidthPercent(100).
-									Radius(6).
-									Background(pal.WellBg).
-									Border(1, pal.Border).
-									Padding(8, 10).
+								ui.Box().
+									Style(style.Width(style.Percent(100)), style.Radius(6), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Padding(8, 10)).
 									Children(func() {
-										ui.Scroll(c.Key("gl-commit-body-scroll")).MaxHeight(150).WidthPercent(100).Children(func() {
-											ui.Text(c, commitBody).Font("monospace").FontSize(11.5).LineHeight(1.5).TextColor(pal.Ink).Wrap()
+										ui.ScrollView().Key("gl-commit-body-scroll").Style(style.MaxHeight(150), style.Width(style.Percent(100))).Children(func() {
+											ui.Text(commitBody).Style(style.Font("monospace"), style.FontSize(11.5), style.LineHeight(1.5), style.TextColor(pal.Ink))
 										})
 									})
 							}
@@ -1610,16 +1574,14 @@ func (p *Page) renderGitLabSummaryCard(
 							metaParts = append(metaParts, rel)
 						}
 						if len(metaParts) > 0 {
-							ui.Text(c, strings.Join(metaParts, " · ")).
-								Font("monospace").
-								FontSize(11).
-								TextColor(pal.Muted).
-								Wrap()
+							ui.Text(strings.Join(metaParts, " · ")).
+								Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted))
+
 						}
 					})
 
 					// Right actions: Watch + Cancel (when active) OR Retry Pipeline (when terminal)
-					ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Shrink(0).Children(func() {
+					ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 						if isActive {
 							if activeWatch == nil {
 								watchDisabled := strings.TrimSpace(sessID) == "" || watchBusy
@@ -1631,120 +1593,126 @@ func (p *Page) renderGitLabSummaryCard(
 									wFg = pal.Subtle
 									wBorder = pal.Border
 								}
-								wBtn := ui.Row(c).
-									Key("gl-watch-start-btn").
-									Height(29).
-									Padding(0, 10).
-									Gap(5).
-									AlignItems(ui.Center).
-									Radius(7).
-									Background(wBg).
-									Border(1, wBorder).
-									Disabled(watchDisabled).
-									Label("完成后通知会话 / 失败自动拉日志").
-									Tooltip(condString(strings.TrimSpace(sessID) != "", "后台轮询直至结束：通过时唤醒本会话，失败时自动拉取失败作业尾部日志送入会话排查", "需在关联会话中打开 CI 面板以开启会话唤醒通知")).
-									Shrink(0)
+								wAttrs := []style.Attr{
+									style.Height(29),
+									style.Padding(0, 10),
+									style.Gap(5),
+									style.Align(style.Center),
+									style.Radius(7),
+									style.Background(wBg),
+									style.BorderWidth(1),
+									style.BorderColor(wBorder),
+									style.NoShrink(true),
+								}
 								if !watchDisabled {
-									wBtn.Cursor(ui.CursorPointer)
-									if wBtn.Hovered() {
-										wBtn.Background(pal.Blue.Alpha(0.18)).Border(1, pal.Blue.Alpha(0.45))
-									}
+									wAttrs = append(wAttrs,
+										style.Cursor(style.CursorPointer),
+										style.Hover(style.Background(pal.Blue.Alpha(0.18)), style.BorderColor(pal.Blue.Alpha(0.45))),
+									)
 								}
+								wBtn := ui.Row().
+									Key("gl-watch-start-btn").
+									Style(wAttrs...).Disabled(watchDisabled).
+									Label("完成后通知会话 / 失败自动拉日志").
+									Tooltip(condString(strings.TrimSpace(sessID) != "", "后台轮询直至结束：通过时唤醒本会话，失败时自动拉取失败作业尾部日志送入会话排查", "需在关联会话中打开 CI 面板以开启会话唤醒通知"))
 								wBtn.Children(func() {
-									ui.Icon(c, gitlabBellSVG).FontSize(13).TextColor(wFg)
-									ui.Text(c, "完成后通知会话 / 失败自动拉日志").FontSize(11.5).FontWeight(600).TextColor(wFg).SingleLine()
+									ui.Icon(gitlabBellSVG).Style(style.FontSize(13), style.TextColor(wFg))
+									ui.Text("完成后通知会话 / 失败自动拉日志").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(wFg), style.SingleLine(true))
 								})
-								if wBtn.Clicked() {
-									p.startGitLabWatch(activePip.ID, curParams, svc)
-								}
+								wBtn.OnClick(func() {
+									p.startGitLabWatch(activePip.ID, curParams)
+								})
 							}
 
-							cancelBtn := ui.Row(c).
-								Key("gl-pip-cancel").
-								Height(29).
-								Padding(0, 10).
-								Gap(5).
-								AlignItems(ui.Center).
-								Radius(7).
-								Background(pal.CardBg).
-								Border(1, pal.Border).
-								Disabled(busy).
-								Label("取消流水线").
-								Tooltip("取消运行中的流水线").
-								Shrink(0)
 							cancelFg := pal.Ink
+							cancelAttrs := []style.Attr{
+								style.Height(29),
+								style.Padding(0, 10),
+								style.Gap(5),
+								style.Align(style.Center),
+								style.Radius(7),
+								style.Background(pal.CardBg),
+								style.BorderWidth(1),
+								style.BorderColor(pal.Border),
+								style.NoShrink(true),
+							}
 							if busy {
 								cancelFg = pal.Subtle
 							} else {
-								cancelBtn.Cursor(ui.CursorPointer)
-								if cancelBtn.Hovered() {
-									cancelBtn.Background(pal.RedSoft).Border(1, pal.Red.Alpha(0.45))
-									cancelFg = pal.Red
-								}
+								cancelAttrs = append(cancelAttrs,
+									style.Cursor(style.CursorPointer),
+									style.Hover(style.Background(pal.RedSoft), style.BorderColor(pal.Red.Alpha(0.45))),
+								)
 							}
+							cancelBtn := ui.Row().
+								Key("gl-pip-cancel").
+								Style(cancelAttrs...).Disabled(busy).
+								Label("取消流水线").
+								Tooltip("取消运行中的流水线")
 							cancelBtn.Children(func() {
-								ui.Icon(c, gitlabStopSVG).FontSize(12.5).TextColor(cancelFg)
-								ui.Text(c, "取消").FontSize(12).FontWeight(550).TextColor(cancelFg).SingleLine()
+								ui.Icon(gitlabStopSVG).Style(style.FontSize(12.5), style.TextColor(cancelFg))
+								cancelTxtAttrs := []style.Attr{style.FontSize(12), style.FontWeight(550), style.TextColor(cancelFg), style.SingleLine(true)}
+								if !busy {
+									cancelTxtAttrs = append(cancelTxtAttrs, style.Hover(style.TextColor(pal.Red)))
+								}
+								ui.Text("取消").Style(cancelTxtAttrs...)
 							})
-							if cancelBtn.Clicked() {
-								p.cancelGitLabPipeline(activePip.ID, curParams, svc)
-							}
+							cancelBtn.OnClick(func() {
+								p.cancelGitLabPipeline(activePip.ID, curParams)
+							})
 						} else {
-							retryBtn := opsButton(c, pal, "gl-pip-retry", "refresh", "重试流水线", false, busy)
-							if retryBtn.Clicked() {
-								p.retryGitLabPipeline(activePip.ID, curParams, svc)
-							}
+							retryBtn := opsButton(pal, "gl-pip-retry", "refresh", "重试流水线", false, busy)
+							retryBtn.OnClick(func() {
+								p.retryGitLabPipeline(activePip.ID, curParams)
+							})
 						}
 					})
 				})
 
 			// Active watch status bar
 			if isActive && activeWatch != nil {
-				ui.Row(c).
+				ui.Row().
 					Key("gl-watch-active-bar").
-					WidthPercent(100).
-					Wrap().
-					Padding(6, 10).
-					Gap(8).
-					AlignItems(ui.Center).
-					Justify(ui.SpaceBetween).
-					Radius(7).
-					Background(pal.BlueSoft).
-					Border(1, pal.Blue.Alpha(0.35)).
+					Style(style.Width(style.Percent(100)), style.Wrap(true), style.Padding(6, 10), style.Gap(8), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Radius(7), style.Background(pal.BlueSoft), style.BorderWidth(1), style.BorderColor(pal.Blue.Alpha(0.35))).
 					Children(func() {
-						ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-							ui.Icon(c, gitlabBellRingSVG).FontSize(13.5).TextColor(pal.Blue)
-							ui.Text(c, "监控中 · 完成后通知会话").FontSize(11.5).FontWeight(600).TextColor(pal.Ink).SingleLine()
+						ui.Row().Style(style.Wrap(true), style.Gap(6), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
+							ui.Icon(gitlabBellRingSVG).Style(style.FontSize(13.5), style.TextColor(pal.Blue))
+							ui.Text("监控中 · 完成后通知会话").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Ink), style.SingleLine(true))
 							if activeWatch.AutoFetchFailedLogs {
-								opsPill(c, pal, "失败自动拉日志", pal.CardBg, pal.Blue)
+								opsPill(pal, "失败自动拉日志", pal.CardBg, pal.Blue)
 							}
 							if activeWatch.PollCount > 0 {
-								ui.Text(c, fmt.Sprintf("已轮询 %d 次", activeWatch.PollCount)).Font("monospace").FontSize(11).TextColor(pal.Muted).SingleLine()
+								ui.Textf("已轮询 %d 次", activeWatch.PollCount).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true))
 							}
 						})
-						cancelWatchBtn := ui.Row(c).
+						cwAttrs := []style.Attr{
+							style.Height(24),
+							style.Padding(0, 8),
+							style.Gap(4),
+							style.Align(style.Center),
+							style.Radius(6),
+							style.Background(pal.CardBg),
+							style.BorderWidth(1),
+							style.BorderColor(pal.Border),
+							style.NoShrink(true),
+						}
+						if !watchBusy {
+							cwAttrs = append(cwAttrs,
+								style.Cursor(style.CursorPointer),
+								style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)),
+							)
+						}
+						cancelWatchBtn := ui.Row().
 							Key("gl-watch-cancel-btn").
-							Height(24).
-							Padding(0, 8).
-							Gap(4).
-							AlignItems(ui.Center).
-							Radius(6).
-							Background(pal.CardBg).
-							Border(1, pal.Border).
-							Disabled(watchBusy).
-							Cursor(ui.CursorPointer).
-							Label("取消监控").
-							Shrink(0)
-						if cancelWatchBtn.Hovered() {
-							cancelWatchBtn.Background(pal.CardHover).Border(1, pal.BorderStrong)
-						}
+							Style(cwAttrs...).Disabled(watchBusy).
+							Label("取消监控")
 						cancelWatchBtn.Children(func() {
-							ui.Icon(c, gitlabBellOffSVG).FontSize(12).TextColor(pal.Muted)
-							ui.Text(c, "取消监控").FontSize(11).FontWeight(550).TextColor(pal.Muted).SingleLine()
+							ui.Icon(gitlabBellOffSVG).Style(style.FontSize(12), style.TextColor(pal.Muted))
+							ui.Text("取消监控").Style(style.FontSize(11), style.FontWeight(550), style.TextColor(pal.Muted), style.SingleLine(true))
 						})
-						if cancelWatchBtn.Clicked() {
-							p.cancelGitLabWatch(activeWatch.ID, activePip.ID, svc)
-						}
+						cancelWatchBtn.OnClick(func() {
+							p.cancelGitLabWatch(activeWatch.ID, activePip.ID)
+						})
 					})
 			}
 
@@ -1767,27 +1735,19 @@ func (p *Page) renderGitLabSummaryCard(
 						noticeText = "流水线已结束并已自动通知本会话"
 					}
 				}
-				ui.Row(c).
+				ui.Row().
 					Key("gl-watch-recent-bar").
-					WidthPercent(100).
-					Padding(6, 10).
-					Gap(6).
-					AlignItems(ui.Center).
-					Radius(7).
-					Background(pal.WellBg).
-					Border(1, pal.Border).
+					Style(style.Width(style.Percent(100)), style.Padding(6, 10), style.Gap(6), style.Align(style.Center), style.Radius(7), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 					Children(func() {
-						ui.Icon(c, gitlabBellSVG).FontSize(12.5).TextColor(noticeColor)
-						ui.Text(c, noticeText).FontSize(11.5).TextColor(noticeColor).Wrap().Grow(1).MinWidth(0)
+						ui.Icon(gitlabBellSVG).Style(style.FontSize(12.5), style.TextColor(noticeColor))
+						ui.Text(noticeText).Style(style.FontSize(11.5), style.TextColor(noticeColor), style.Grow(1), style.MinWidth(0))
 					})
 			}
 		})
 }
 
 func (p *Page) renderGitLabStages(
-	c *ui.Context,
 	pal theme.Palette,
-	svc ui.Services,
 	stages []api.GitLabStageGroup,
 	selJobID int64,
 	logOpen bool,
@@ -1795,43 +1755,23 @@ func (p *Page) renderGitLabStages(
 	tailLines int,
 	curParams api.GitLabQueryParams,
 ) {
-	ui.Column(c).WidthPercent(100).MinWidth(0).Gap(10).Children(func() {
+	ui.Column().Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Gap(10)).Children(func() {
 		for si, stg := range stages {
 			stg := stg
 			stgDot, _, _, stgLabel := gitlabStatusVisual(pal, stg.Status)
-			ui.Column(c).
+			ui.Column().
 				Key(fmt.Sprintf("gl-stage-%d-%s", si, stg.Name)).
-				WidthPercent(100).
-				MinWidth(0).
-				Radius(10).
-				Background(pal.CardBg).
-				Border(1, pal.Border).
-				Clip().
+				Style(style.Width(style.Percent(100)), style.MinWidth(0), style.Radius(10), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Overflow(style.Clip)).
 				Children(func() {
 					// Stage Header (.gitlab-ci-stage-header)
-					ui.Row(c).
-						FillWidth().
-						Padding(8, 12).
-						Gap(8).
-						AlignItems(ui.Center).
-						Background(pal.WellBg).
-						BorderWidth(0, 0, 1, 0).
-						BorderColor(pal.Border).
+					ui.Row().
+						Style(style.Width(style.Fill), style.Padding(8, 12), style.Gap(8), style.Align(style.Center), style.Background(pal.WellBg), style.BorderColor(pal.Border), style.BorderWidth(0, 0, 1, 0)).
 						Children(func() {
-							theme.StatusDot(c, stgDot, 7.5)
-							ui.Text(c, nonEmpty(stg.Name, "default")).
-								FontSize(12).
-								FontWeight(650).
-								TextColor(pal.Ink).
-								SingleLine().
-								Ellipsis("…").
-								Grow(1).
-								MinWidth(0)
-							ui.Text(c, fmt.Sprintf("%d 个作业 · %s", len(stg.Jobs), stgLabel)).
-								FontSize(11.5).
-								TextColor(pal.Muted).
-								SingleLine().
-								Shrink(0)
+							theme.StatusDot(stgDot, 7.5)
+							ui.Text(nonEmpty(stg.Name, "default")).
+								Style(style.FontSize(12), style.FontWeight(650), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+							ui.Textf("%d 个作业 · %s", len(stg.Jobs), stgLabel).
+								Style(style.FontSize(11.5), style.TextColor(pal.Muted), style.SingleLine(true), style.NoShrink(true))
 						})
 
 					// Stage Job Rows (.gitlab-ci-job-row)
@@ -1841,7 +1781,7 @@ func (p *Page) renderGitLabStages(
 						jDot, _, _, jLabel := gitlabStatusVisual(pal, job.Status)
 						jStatusLower := strings.ToLower(strings.TrimSpace(job.Status))
 
-						rowBg := ui.Transparent
+						rowBg := style.Transparent
 						if isSel {
 							rowBg = pal.BlueSoft.Alpha(0.7)
 						}
@@ -1850,55 +1790,44 @@ func (p *Page) renderGitLabStages(
 							borderBottom = 0
 						}
 
-						row := ui.Row(c).
-							Key(fmt.Sprintf("gl-job-%d", job.ID)).
-							FillWidth().
-							MinWidth(0).
-							Background(rowBg).
-							BorderWidth(0, 0, borderBottom, 0).
-							BorderColor(pal.Border.Alpha(0.6)).
-							AlignItems(ui.Center)
-						if !isSel && row.Hovered() {
-							row.Background(pal.WellBg.Alpha(0.75))
+						rowAttrs := []style.Attr{
+							style.Width(style.Fill),
+							style.MinWidth(0),
+							style.Background(rowBg),
+							style.BorderColor(pal.Border.Alpha(0.6)),
+							style.Align(style.Center),
+							style.BorderWidth(0, 0, borderBottom, 0),
 						}
+						if !isSel {
+							rowAttrs = append(rowAttrs, style.Hover(style.Background(pal.WellBg.Alpha(0.75))))
+						}
+						row := ui.Row().
+							Key(fmt.Sprintf("gl-job-%d", job.ID)).
+							Style(rowAttrs...)
 
 						row.Children(func() {
 							// 3px left accent stripe when selected (matching .gitlab-ci-job-row.is-selected)
 							if isSel {
-								ui.Box(c).Width(3).FillHeight().Background(pal.Blue).Shrink(0)
+								ui.Box().Style(style.Width(3), style.Height(style.Fill), style.Background(pal.Blue), style.NoShrink(true))
 							}
-							ui.Row(c).
-								Grow(1).
-								MinWidth(0).
-								Padding(8, 12).
-								Gap(8).
-								AlignItems(ui.Center).
+							ui.Row().
+								Style(style.Grow(1), style.MinWidth(0), style.Padding(8, 12), style.Gap(8), style.Align(style.Center)).
 								Children(func() {
 									// Clickable main area: dot + job name + tags + failure/runner subline
-									mainEl := ui.Row(c).
+									mainEl := ui.Row().
 										Key(fmt.Sprintf("gl-job-main-%d", job.ID)).
-										Grow(1).
-										MinWidth(0).
-										Gap(8).
-										AlignItems(ui.Center).
-										Cursor(condCursor(!job.IsBridge, ui.CursorPointer, ui.CursorDefault))
+										Style(style.Grow(1), style.MinWidth(0), style.Gap(8), style.Align(style.Center), style.Cursor(condCursor(!job.IsBridge, style.CursorPointer, style.CursorDefault)))
 									mainEl.Children(func() {
-										theme.StatusDot(c, jDot, 7.5)
-										ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-											ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-												ui.Text(c, nonEmpty(job.Name, fmt.Sprintf("job-%d", job.ID))).
-													FontSize(12).
-													FontWeight(600).
-													TextColor(pal.Ink).
-													SingleLine().
-													Ellipsis("…").
-													Shrink(1).
-													MinWidth(0)
+										theme.StatusDot(jDot, 7.5)
+										ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+											ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+												ui.Text(nonEmpty(job.Name, fmt.Sprintf("job-%d", job.ID))).
+													Style(style.FontSize(12), style.FontWeight(600), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
 												if job.IsBridge {
-													opsPill(c, pal, "下游触发", pal.VioletSoft, pal.Violet)
+													opsPill(pal, "下游触发", pal.VioletSoft, pal.Violet)
 												}
 												if job.AllowFailure && jStatusLower == "failed" {
-													opsPill(c, pal, "允许失败", pal.AmberSoft, pal.Amber)
+													opsPill(pal, "允许失败", pal.AmberSoft, pal.Amber)
 												}
 											})
 											if job.FailureReason != "" || job.RunnerName != "" {
@@ -1909,41 +1838,32 @@ func (p *Page) renderGitLabStages(
 												if job.RunnerName != "" {
 													subParts = append(subParts, "Runner: "+job.RunnerName)
 												}
-												ui.Text(c, strings.Join(subParts, " · ")).
-													FontSize(11).
-													TextColor(pal.Muted).
-													SingleLine().
-													Ellipsis("…")
+												ui.Text(strings.Join(subParts, " · ")).
+													Style(style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 											}
 										})
 									})
-									if !job.IsBridge && mainEl.Clicked() {
-										p.openGitLabJobLog(job, tailLines, curParams, svc)
+									if !job.IsBridge {
+										mainEl.OnClick(func() {
+											p.openGitLabJobLog(job, tailLines, curParams)
+										})
 									}
 
 									// Right status + compact icon actions matching Screenshot 2
-									ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+									ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 										durLabel := "--"
 										if job.Duration > 0 {
 											durLabel = formatGitLabDuration(job.Duration)
 										}
-										ui.Text(c, durLabel).
-											Font("monospace").
-											FontSize(11.5).
-											TextColor(pal.Muted).
-											SingleLine().
-											Shrink(0)
+										ui.Text(durLabel).
+											Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(pal.Muted), style.SingleLine(true), style.NoShrink(true))
 
-										ui.Text(c, jLabel).
-											FontSize(11.5).
-											FontWeight(550).
-											TextColor(jDot).
-											SingleLine().
-											Shrink(0)
+										ui.Text(jLabel).
+											Style(style.FontSize(11.5), style.FontWeight(550), style.TextColor(jDot), style.SingleLine(true), style.NoShrink(true))
 
 										if !job.IsBridge {
 											logBtn := gitlabIconButton(
-												c, pal,
+												pal,
 												fmt.Sprintf("gl-job-log-%d", job.ID),
 												gitlabFileTextSVG,
 												"查看日志",
@@ -1952,13 +1872,13 @@ func (p *Page) renderGitLabStages(
 												isSel,
 												false,
 											)
-											if logBtn.Clicked() {
-												p.openGitLabJobLog(job, tailLines, curParams, svc)
-											}
+											logBtn.OnClick(func() {
+												p.openGitLabJobLog(job, tailLines, curParams)
+											})
 										}
 										if !job.IsBridge && jStatusLower == "manual" {
 											playBtn := gitlabIconButton(
-												c, pal,
+												pal,
 												fmt.Sprintf("gl-job-play-%d", job.ID),
 												gitlabPlaySVG,
 												"触发 "+job.Name,
@@ -1967,13 +1887,13 @@ func (p *Page) renderGitLabStages(
 												false,
 												busy,
 											)
-											if playBtn.Clicked() {
-												p.playGitLabJob(job, tailLines, curParams, svc)
-											}
+											playBtn.OnClick(func() {
+												p.playGitLabJob(job, tailLines, curParams)
+											})
 										}
 										if !job.IsBridge && (jStatusLower == "failed" || jStatusLower == "canceled" || jStatusLower == "success") {
 											retryBtn := gitlabIconButton(
-												c, pal,
+												pal,
 												fmt.Sprintf("gl-job-retry-%d", job.ID),
 												theme.Icon("refresh"),
 												"重试 Job",
@@ -1982,13 +1902,13 @@ func (p *Page) renderGitLabStages(
 												false,
 												busy,
 											)
-											if retryBtn.Clicked() {
-												p.retryGitLabJob(job.ID, job.Name, curParams, svc)
-											}
+											retryBtn.OnClick(func() {
+												p.retryGitLabJob(job.ID, job.Name, curParams)
+											})
 										}
 										if strings.TrimSpace(job.WebURL) != "" {
 											extBtn := gitlabIconButton(
-												c, pal,
+												pal,
 												fmt.Sprintf("gl-job-ext-%d", job.ID),
 												theme.Icon("external-link"),
 												"在 GitLab 打开 "+job.Name,
@@ -1997,9 +1917,9 @@ func (p *Page) renderGitLabStages(
 												false,
 												false,
 											)
-											if extBtn.Clicked() {
-												p.openGitLabURL(fmt.Sprintf("GitLab Job %s", job.Name), job.WebURL, svc)
-											}
+											extBtn.OnClick(func() {
+												p.openGitLabURL(fmt.Sprintf("GitLab Job %s", job.Name), job.WebURL)
+											})
 										}
 									})
 								})
@@ -2011,9 +1931,7 @@ func (p *Page) renderGitLabStages(
 }
 
 func (p *Page) renderGitLabLogDock(
-	c *ui.Context,
 	pal theme.Palette,
-	svc ui.Services,
 	repoPath string,
 	workspace string,
 	activePip *api.GitLabPipelineSummary,
@@ -2027,65 +1945,55 @@ func (p *Page) renderGitLabLogDock(
 	curParams api.GitLabQueryParams,
 ) {
 	jDot, _, _, _ := gitlabStatusVisual(pal, job.Status)
-	dock := ui.Column(c).
-		Key("gl-log-dock").
-		FillWidth().
-		MinWidth(0).
-		MinHeight(0).
-		Background(pal.CardBg).
-		Clip()
+	dockAttrs := []style.Attr{
+		style.Width(style.Fill),
+		style.MinWidth(0),
+		style.MinHeight(0),
+		style.Background(pal.CardBg),
+		style.Overflow(style.Clip),
+	}
 	if logExpanded {
-		dock.Grow(1)
+		dockAttrs = append(dockAttrs, style.Grow(1))
 	} else {
 		dockH := float32(250)
 		if !twoPane {
 			dockH = 210
 		}
-		dock.Height(dockH).
-			Shrink(0).
-			BorderWidth(2, 0, 0, 0).
-			BorderColor(pal.Border)
+		dockAttrs = append(dockAttrs,
+			style.Height(dockH),
+			style.Shrink(0),
+			style.BorderWidth(2, 0, 0, 0),
+			style.BorderColor(pal.Border),
+		)
 	}
+	dock := ui.Column().
+		Key("gl-log-dock").
+		Style(dockAttrs...)
 
 	dock.Children(func() {
 		// Log Dock Header (.gitlab-ci-log-header)
-		ui.Row(c).
+		ui.Row().
 			Key("gl-log-header").
-			FillWidth().
-			Wrap().
-			Padding(7, 12).
-			Gap(6).
-			AlignItems(ui.Center).
-			Justify(ui.SpaceBetween).
-			Background(pal.WellBg).
-			BorderWidth(0, 0, 1, 0).
-			BorderColor(pal.Border).
-			Shrink(0).
+			Style(style.Width(style.Fill), style.Wrap(true), style.Padding(7, 12), style.Gap(6), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Background(pal.WellBg), style.BorderColor(pal.Border), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 			Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Grow(1).MinWidth(140).Children(func() {
-					theme.StatusDot(c, jDot, 7.5)
-					ui.Icon(c, gitlabFileTextSVG).FontSize(13).TextColor(pal.Muted)
-					ui.Text(c, fmt.Sprintf("作业日志 · %s (#%d)", nonEmpty(job.Name, fmt.Sprintf("job-%d", job.ID)), job.ID)).
-						FontSize(12).
-						FontWeight(650).
-						TextColor(pal.Ink).
-						SingleLine().
-						Ellipsis("…").
-						Shrink(1).
-						MinWidth(0)
+				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Grow(1), style.MinWidth(140)).Children(func() {
+					theme.StatusDot(jDot, 7.5)
+					ui.Icon(gitlabFileTextSVG).Style(style.FontSize(13), style.TextColor(pal.Muted))
+					ui.Textf("作业日志 · %s (#%d)", nonEmpty(job.Name, fmt.Sprintf("job-%d", job.ID)), job.ID).
+						Style(style.FontSize(12), style.FontWeight(650), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
 					if trace != nil {
 						lineMeta := fmt.Sprintf("共 %d 行", trace.TotalLines)
 						if trace.Truncated {
 							lineMeta = fmt.Sprintf("末 %d / 共 %d 行", trace.TailLines, trace.TotalLines)
 						}
-						ui.Text(c, lineMeta).FontSize(11).TextColor(pal.Muted).SingleLine().Shrink(0)
+						ui.Text(lineMeta).Style(style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true), style.NoShrink(true))
 					}
 				})
 
-				ui.Row(c).Gap(5).Wrap().AlignItems(ui.Center).Shrink(0).Children(func() {
+				ui.Row().Style(style.Gap(5), style.Wrap(true), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 					hasTrace := trace != nil && strings.TrimSpace(trace.Trace) != ""
 					quoteBtn := gitlabIconButton(
-						c, pal,
+						pal,
 						"gl-log-quote",
 						gitlabQuoteSVG,
 						"引用日志到对话框",
@@ -2094,36 +2002,45 @@ func (p *Page) renderGitLabLogDock(
 						false,
 						!hasTrace,
 					)
-					if quoteBtn.Clicked() && hasTrace {
-						p.quoteGitLabLogToComposer(repoPath, workspace, activePip, job, trace.Trace)
-					}
+					quoteBtn.OnClick(func() {
+						if hasTrace {
+							p.quoteGitLabLogToComposer(repoPath, workspace, activePip, job, trace.Trace)
+						}
+					})
 
-					opsSegmentedWell(c, pal, "gl-tail-well", func() {
+					opsSegmentedWell(pal, "gl-tail-well", func() {
 						for _, n := range []int{100, 200, 500} {
 							n := n
-							seg := opsSegItem(c, pal, fmt.Sprintf("gl-tail-%d", n), fmt.Sprintf("%d行", n), tailLines == n)
-							if seg.Clicked() && tailLines != n {
-								p.fetchGitLabJobTrace(job.ID, n, curParams, svc)
-							}
+							seg := opsSegItem(pal, fmt.Sprintf("gl-tail-%d", n), fmt.Sprintf("%d行", n), tailLines == n)
+							seg.OnClick(func() {
+								if tailLines != n {
+									p.fetchGitLabJobTrace(job.ID, n, curParams)
+								}
+							})
 						}
 					})
 
 					if traceLoading {
-						ui.Box(c).Size(24, 24).Center().Shrink(0).Children(func() {
-							theme.LiveSpinner(c, pal, 12.5)
+						ui.Box().Style(style.Width(24), style.Height(24), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+							theme.LiveSpinner(pal, 12.5)
 						})
 					} else {
-						refLogBtn := gitlabIconButton(c, pal, "gl-log-refresh", theme.Icon("refresh"), "刷新日志", "刷新作业日志", pal.Muted, false, false)
-						if refLogBtn.Clicked() {
-							p.fetchGitLabJobTrace(job.ID, tailLines, curParams, svc)
-						}
+						refLogBtn := gitlabIconButton(pal, "gl-log-refresh", theme.Icon("refresh"), "刷新日志", "刷新作业日志", pal.Muted, false, false)
+						refLogBtn.OnClick(func() {
+							p.fetchGitLabJobTrace(job.ID, tailLines, curParams)
+						})
 					}
 
-					copyBtn := gitlabIconButton(c, pal, "gl-log-copy", theme.Icon("copy"), "复制日志", "复制作业日志", condColor(hasTrace, pal.Muted, pal.Subtle), false, !hasTrace)
-					if copyBtn.Clicked() && hasTrace {
-						svc.WriteClipboard(trace.Trace)
+					copyBtn := gitlabIconButton(pal, "gl-log-copy", theme.Icon("copy"), "复制日志", "复制作业日志", condColor(hasTrace, pal.Muted, pal.Subtle), false, !hasTrace)
+					copyBtn.OnClick(func() {
+						if !hasTrace {
+							return
+						}
+						if c := ui.Current(); c != nil {
+							c.Clipboard().SetText(trace.Trace)
+						}
 						p.pushToast("已复制作业日志", state.ToastInfo)
-					}
+					})
 
 					expIcon := theme.Icon("maximize")
 					expLabel := "最大化日志"
@@ -2131,45 +2048,43 @@ func (p *Page) renderGitLabLogDock(
 						expIcon = gitlabMinimizeSVG
 						expLabel = "还原分屏"
 					}
-					expBtn := gitlabIconButton(c, pal, "gl-log-expand", expIcon, expLabel, expLabel, pal.Muted, logExpanded, false)
-					if expBtn.Clicked() {
+					expBtn := gitlabIconButton(pal, "gl-log-expand", expIcon, expLabel, expLabel, pal.Muted, logExpanded, false)
+					expBtn.OnClick(func() {
 						p.mu.Lock()
 						p.gitlab.traceExpanded = !p.gitlab.traceExpanded
 						p.mu.Unlock()
-					}
+						p.bump()
+					})
 
-					closeBtn := gitlabIconButton(c, pal, "gl-log-close", theme.Icon("x"), "关闭日志面板", "关闭日志面板", pal.Muted, false, false)
-					if closeBtn.Clicked() {
+					closeBtn := gitlabIconButton(pal, "gl-log-close", theme.Icon("x"), "关闭日志面板", "关闭日志面板", pal.Muted, false, false)
+					closeBtn.OnClick(func() {
 						p.mu.Lock()
 						p.gitlab.logOpen = false
 						p.gitlab.traceExpanded = false
 						p.mu.Unlock()
-					}
+						p.bump()
+					})
 				})
 			})
 
 		// Log Body (.gitlab-ci-log-body) — Dark monospace scrollable terminal
-		ui.Column(c).
+		ui.Column().
 			Key("gl-trace-body").
-			Grow(1).
-			FillWidth().
-			MinHeight(0).
-			Background(pal.LCDBg).
-			Clip().
+			Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.Background(pal.LCDBg), style.Overflow(style.Clip)).
 			Children(func() {
 				switch {
 				case traceLoading && trace == nil:
-					ui.Column(c).Grow(1).FillWidth().Center().Gap(6).Padding(16).Children(func() {
-						theme.LiveSpinner(c, pal, 15)
-						ui.Text(c, fmt.Sprintf("正在读取「%s」作业输出…", job.Name)).FontSize(11.5).TextColor(pal.LCDMuted)
+					ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(6), style.Padding(16)).Children(func() {
+						theme.LiveSpinner(pal, 15)
+						ui.Textf("正在读取「%s」作业输出…", job.Name).Style(style.FontSize(11.5), style.TextColor(pal.LCDMuted))
 					})
 				case traceErr != "":
-					ui.Column(c).Grow(1).FillWidth().Center().Gap(8).Padding(16).Children(func() {
-						ui.Text(c, traceErr).FontSize(12).TextColor(pal.Red).Wrap()
-						retryBtn := opsButton(c, pal, "gl-trace-retry", "refresh", "重试加载日志", false, false)
-						if retryBtn.Clicked() {
-							p.fetchGitLabJobTrace(job.ID, tailLines, curParams, svc)
-						}
+					ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(16)).Children(func() {
+						ui.Text(traceErr).Style(style.FontSize(12), style.TextColor(pal.Red))
+						retryBtn := opsButton(pal, "gl-trace-retry", "refresh", "重试加载日志", false, false)
+						retryBtn.OnClick(func() {
+							p.fetchGitLabJobTrace(job.ID, tailLines, curParams)
+						})
 					})
 				default:
 					traceText := "（暂无日志输出）"
@@ -2178,18 +2093,13 @@ func (p *Page) renderGitLabLogDock(
 						traceText = trace.Trace
 						textColor = pal.LCDInk
 					}
-					ui.Scroll(c.Key("gl-trace-scroll")).
-						Grow(1).
-						FillWidth().
-						MinHeight(0).
+					ui.ScrollView().Key("gl-trace-scroll").
+						Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
 						Children(func() {
-							ui.Box(c).WidthPercent(100).Padding(10, 14).Children(func() {
-								ui.Text(c, traceText).
-									Font("monospace").
-									FontSize(11.5).
-									LineHeight(1.52).
-									TextColor(textColor).
-									Wrap()
+							ui.Box().Style(style.Width(style.Percent(100)), style.Padding(10, 14)).Children(func() {
+								ui.Text(traceText).
+									Style(style.Font("monospace"), style.FontSize(11.5), style.LineHeight(1.52), style.TextColor(textColor))
+
 							})
 						})
 				}
@@ -2197,9 +2107,9 @@ func (p *Page) renderGitLabLogDock(
 	})
 }
 
-func gitlabIconButton(c *ui.Context, pal theme.Palette, key string, svg *ui.SVG, label, tooltip string, tint ui.Color, active, disabled bool) ui.Element {
-	bg := ui.Transparent
-	border := ui.Transparent
+func gitlabIconButton(pal theme.Palette, key string, svg *ui.SVG, label, tooltip string, tint style.Color, active, disabled bool) ui.Element {
+	bg := style.Transparent
+	border := style.Transparent
 	fg := tint
 	if active {
 		bg = pal.Blue
@@ -2209,36 +2119,40 @@ func gitlabIconButton(c *ui.Context, pal theme.Palette, key string, svg *ui.SVG,
 	if disabled {
 		fg = pal.Subtle
 	}
-	btn := ui.ButtonBase(c).
+	btnAttrs := []style.Attr{
+		style.Width(24),
+		style.Height(24),
+		style.Radius(6),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.Background(bg),
+		style.BorderWidth(1),
+		style.BorderColor(border),
+		style.NoShrink(true),
+	}
+	if !disabled {
+		btnAttrs = append(btnAttrs, style.Cursor(style.CursorPointer))
+		if !active {
+			btnAttrs = append(btnAttrs, style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.Border)))
+		}
+	}
+	btn := ui.ButtonBase().
 		Key(key).
-		Size(24, 24).
-		Radius(6).
-		AlignItems(ui.Center).
-		Justify(ui.Center).
-		Background(bg).
-		Border(1, border).
-		Disabled(disabled).
-		Label(label).
-		Shrink(0)
+		Style(btnAttrs...).Disabled(disabled).
+		Label(label)
+
 	if tooltip != "" {
 		btn.Tooltip(tooltip)
 	}
-	if !disabled {
-		btn.Cursor(ui.CursorPointer)
-		if !active && btn.Hovered() {
-			btn.Background(pal.CardHover).Border(1, pal.Border)
-			fg = pal.Ink
-		}
-	}
 	btn.Children(func() {
 		if svg != nil {
-			ui.Icon(c, svg).FontSize(13.5).TextColor(fg)
+			ui.Icon(svg).Style(style.FontSize(13.5), style.TextColor(fg))
 		}
 	})
 	return btn
 }
 
-func condCursor(cond bool, a, b ui.Cursor) ui.Cursor {
+func condCursor(cond bool, a, b style.CursorShape) style.CursorShape {
 	if cond {
 		return a
 	}
@@ -2277,7 +2191,7 @@ func extractGitLabCommitBody(message, title string) string {
 }
 
 // gitlabStatusVisual matches plugins/official/gitlab-ci-viewer/src/useGitLabCI.ts gitLabStatusMeta 1:1.
-func gitlabStatusVisual(pal theme.Palette, status string) (dot, bg, fg ui.Color, label string) {
+func gitlabStatusVisual(pal theme.Palette, status string) (dot, bg, fg style.Color, label string) {
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "success", "passed":
 		return pal.Emerald, pal.EmeraldSoft, pal.Emerald, "通过"

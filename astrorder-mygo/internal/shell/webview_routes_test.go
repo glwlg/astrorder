@@ -29,6 +29,7 @@ import (
 //  5. Core native workspaces (识海 Pulse/Flow/Self/Council/Constellation/Codex, 矩阵, 账号,
 //     统计, 会议, 群聊, Bot) stay 100% native.
 func TestWebViewFivePluginRoutesAndZeroIdleRelease(t *testing.T) {
+	ui.TakeTurn(t)
 	st, pc, _ := makeRichWorkbenchStore(t)
 	st.Update(func(s *state.State) {
 		s.Dark = false
@@ -44,6 +45,7 @@ func TestWebViewFivePluginRoutesAndZeroIdleRelease(t *testing.T) {
 	defer wb.Stop()
 
 	tt := ui.NewTesterWith(wb.View, 1440, 900, ui.TesterOptions{Now: fixedSnapshotNow})
+	t.Cleanup(tt.Close)
 	settleFrames(tt, 0, 2)
 
 	// Task #15: Left NavRail MUST NOT contain 化身 even when workspace-noosphere-avatar is enabled!
@@ -244,6 +246,7 @@ func TestWebViewFivePluginRoutesAndZeroIdleRelease(t *testing.T) {
 	}
 
 	_ = filepath.Join("", "")
+	assertCleanShellReactivity(t, tt)
 }
 
 // TestTask15FullscreenAvatarFromNoosphereChatHomeAndSelfCollapse verifies Task #15 end-to-end:
@@ -254,6 +257,7 @@ func TestWebViewFivePluginRoutesAndZeroIdleRelease(t *testing.T) {
 //     (b) direct JS->Go `WebHost.TriggerCloseRequest()`, (c) `Esc`, and (d) Mouse Back (`ui.KeyBack`),
 //     immediately releasing WebHost and returning smoothly to 识海会话页!
 func TestTask15FullscreenAvatarFromNoosphereChatHomeAndSelfCollapse(t *testing.T) {
+	ui.TakeTurn(t)
 	st, pc, _ := makeRichWorkbenchStore(t)
 	st.Update(func(s *state.State) {
 		s.Dark = false
@@ -280,6 +284,7 @@ func TestTask15FullscreenAvatarFromNoosphereChatHomeAndSelfCollapse(t *testing.T
 	defer wb.Stop()
 
 	tt := ui.NewTesterWith(wb.View, 1440, 900, ui.TesterOptions{Now: fixedSnapshotNow})
+	t.Cleanup(tt.Close)
 	settleFrames(tt, 0, 2)
 
 	// Verify 化身 is NOT in Left NavRail (x < 60), while 识海会话页 header DOES show `识海化身` (x > 200)!
@@ -320,8 +325,8 @@ func TestTask15FullscreenAvatarFromNoosphereChatHomeAndSelfCollapse(t *testing.T
 		parsed.Query().Get("fullscreen") != "1" ||
 		parsed.Query().Get("theme") != "light" ||
 		parsed.Query().Get("realm") != "realm_work" ||
-		parsed.Query().Get("token") != "avatar-tok" {
-		t.Fatalf("unexpected fullscreen Avatar URL: %q", avatarURL)
+		parsed.Query().Get("token") != "" {
+		t.Fatalf("unexpected fullscreen Avatar URL (must NOT carry plaintext ?token=): %q", avatarURL)
 	}
 
 	// Fullscreen overlay MUST fill 100% of window (1440x900) with ZERO NavRail / Sidebar / PluginHost toolbar!
@@ -348,6 +353,14 @@ func TestTask15FullscreenAvatarFromNoosphereChatHomeAndSelfCollapse(t *testing.T
 	if err := tt.Click("收起化身"); err != nil {
 		t.Fatalf("click 收起化身: %v", err)
 	}
+	settleFrames(tt, 0, 2)
+	// NS-13: Disabling workspace-noosphere-avatar plugin blocks OpenNoosphereAvatar cleanly.
+	st.SetPluginEnabled("workspace-noosphere-avatar", false)
+	wb.OpenNoosphereAvatar("realm_work")
+	if wb.NoosphereAvatarOpen() {
+		t.Fatalf("OpenNoosphereAvatar MUST be blocked when workspace-noosphere-avatar plugin is disabled")
+	}
+	st.SetPluginEnabled("workspace-noosphere-avatar", true)
 	settleFrames(tt, 0, 2)
 	if wb.NoosphereAvatarOpen() {
 		t.Fatalf("expected Avatar collapsed after clicking 收起化身")
@@ -387,6 +400,7 @@ func TestTask15FullscreenAvatarFromNoosphereChatHomeAndSelfCollapse(t *testing.T
 	if wb.NoosphereAvatarOpen() {
 		t.Fatalf("expected ui.KeyBack to collapse Avatar immediately")
 	}
+	assertCleanShellReactivity(t, tt)
 }
 
 // TestTask16NoosphereNewChatPreservesHistoryAndConfiguresAgentModelEffortPermission verifies Task #16 end-to-end:
@@ -397,6 +411,7 @@ func TestTask15FullscreenAvatarFromNoosphereChatHomeAndSelfCollapse(t *testing.T
 //  3. Old conversation turns from the previous realm session stay visible in-page above a crisp
 //     `"── 以上为上一轮识海对话记录 ──"` divider — NEVER replaced by a blank `New Session` view!
 func TestTask16NoosphereNewChatPreservesHistoryAndConfiguresAgentModelEffortPermission(t *testing.T) {
+	ui.TakeTurn(t)
 	var (
 		mu             sync.Mutex
 		gotCreateReq   api.CreateSessionRequest
@@ -573,6 +588,7 @@ func TestTask16NoosphereNewChatPreservesHistoryAndConfiguresAgentModelEffortPerm
 	defer wb.Stop()
 
 	tt := ui.NewTesterWith(wb.View, 1440, 900, ui.TesterOptions{Now: fixedSnapshotNow})
+	t.Cleanup(tt.Close)
 	settleFrames(tt, 0, 2)
 
 	// Open `+ 新对话` configurator popover
@@ -680,4 +696,5 @@ func TestTask16NoosphereNewChatPreservesHistoryAndConfiguresAgentModelEffortPerm
 	if snapDir != "" {
 		saveSnapshotPNG(t, snapDir, "task16_preserved_history_after_new_chat.png", tt.Image())
 	}
+	assertCleanShellReactivity(t, tt)
 }

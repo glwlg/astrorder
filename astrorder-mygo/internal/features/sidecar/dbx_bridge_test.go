@@ -75,7 +75,7 @@ func TestSidecarDBXSQLAutoInjectRetryAndRepeatHandoff(t *testing.T) {
 	})
 	panel.OpenTab(SidecarDBX)
 
-	tt := makePanelTester(store, panel, 980, 720)
+	tt := makePanelTester(t, store, panel, 980, 720)
 	waitUntil(t, tt, store, "DBX SQL injected via Pinia bridge", func() bool {
 		return tt.HasText("已写入") && evalCalls.Load() >= 3
 	})
@@ -139,7 +139,7 @@ func TestSidecarDBXSQLInjectTimeoutShowsFailedStatus(t *testing.T) {
 	defer panel.Release()
 
 	panel.OpenDBXWithSQL("locked.sql", "SELECT 1;")
-	tt := makePanelTester(store, panel, 980, 720)
+	tt := makePanelTester(t, store, panel, 980, 720)
 	waitUntil(t, tt, store, "DBX SQL timeout surfaces 待写入 status", func() bool {
 		return tt.HasText("待写入") && tt.HasText("写入 DBX")
 	})

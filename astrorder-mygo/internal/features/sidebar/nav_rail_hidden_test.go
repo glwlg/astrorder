@@ -30,6 +30,7 @@ func waitForTesterText(t *testing.T, tt *ui.Tester, want string, timeout time.Du
 }
 
 func TestNavRailHiddenClickChatEntersNoosphereChatHome(t *testing.T) {
+	ui.TakeTurn(t)
 	st := seedWorkbenchStore()
 	st.Update(func(s *state.State) {
 		s.ActiveRoute = state.RouteChat
@@ -57,6 +58,7 @@ func TestNavRailHiddenClickChatEntersNoosphereChatHome(t *testing.T) {
 		"workspace-analytics-gateway": true,
 	})
 	tt := ui.NewTesterWith(makeCombinedView(st, rail, sb), 900, 760, ui.TesterOptions{Now: fixedNow})
+	t.Cleanup(tt.Close)
 
 	// 1. Clicking 会话 while already inside an active chat session invokes OnReturnChatHome.
 	if err := tt.Click("会话"); err != nil {
@@ -90,6 +92,7 @@ func TestNavRailHiddenClickChatEntersNoosphereChatHome(t *testing.T) {
 }
 
 func TestNavRailHiddenAnalyticsHoverCard(t *testing.T) {
+	ui.TakeTurn(t)
 	st := seedWorkbenchStore()
 	st.SetPluginEnabled("workspace-analytics-gateway", true)
 
@@ -125,6 +128,7 @@ func TestNavRailHiddenAnalyticsHoverCard(t *testing.T) {
 	rail := sidebar.NewNavRail(st, client, cb)
 	sb := sidebar.NewSidebar(st, client, cb)
 	tt := ui.NewTesterWith(makeCombinedView(st, rail, sb), 960, 760, ui.TesterOptions{Now: fixedNow})
+	t.Cleanup(tt.Close)
 
 	rect, ok := tt.Find("统计")
 	if !ok {
@@ -132,7 +136,7 @@ func TestNavRailHiddenAnalyticsHoverCard(t *testing.T) {
 	}
 
 	// Hover over 统计 and advance past openDelay (140ms).
-	tt.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
+	tt.MoveTo(ui.Point{X: rect.X + rect.W/2, Y: rect.Y + rect.H/2})
 	tt.Advance(180 * time.Millisecond)
 
 	waitForTesterText(t, tt, "今日模型用量", 3*time.Second)
@@ -149,14 +153,14 @@ func TestNavRailHiddenAnalyticsHoverCard(t *testing.T) {
 	if !ok {
 		t.Fatalf("could not locate 今日模型用量 inside hover card")
 	}
-	tt.Move(cardRect.X+20, cardRect.Y+20)
+	tt.MoveTo(ui.Point{X: cardRect.X + 20, Y: cardRect.Y + 20})
 	tt.Advance(500 * time.Millisecond)
 	if !tt.HasText("今日模型用量") {
 		t.Fatalf("analytics hover card closed unexpectedly while pointer hovered inside card")
 	}
 
 	// Move pointer far away and advance past closeDelay (200ms): card must dismiss cleanly.
-	tt.Move(820, 680)
+	tt.MoveTo(ui.Point{X: 820, Y: 680})
 	tt.Advance(260 * time.Millisecond)
 	if tt.HasText("今日模型用量") {
 		t.Fatalf("analytics hover card should dismiss after pointer leaves")
@@ -168,9 +172,11 @@ func TestNavRailHiddenAnalyticsHoverCard(t *testing.T) {
 	if hits < 1 {
 		t.Fatalf("expected GET /api/v1/analytics/usage?range=today to be called")
 	}
+	assertCleanReactivity(t, tt)
 }
 
 func TestNavRailHiddenAccountsHoverCardAndSwitch(t *testing.T) {
+	ui.TakeTurn(t)
 	st := seedWorkbenchStore()
 
 	var (
@@ -278,6 +284,7 @@ func TestNavRailHiddenAccountsHoverCardAndSwitch(t *testing.T) {
 	rail := sidebar.NewNavRail(st, client, cb)
 	sb := sidebar.NewSidebar(st, client, cb)
 	tt := ui.NewTesterWith(makeCombinedView(st, rail, sb), 1024, 780, ui.TesterOptions{Now: fixedNow})
+	t.Cleanup(tt.Close)
 
 	rect, ok := tt.Find("账号")
 	if !ok {
@@ -285,7 +292,7 @@ func TestNavRailHiddenAccountsHoverCardAndSwitch(t *testing.T) {
 	}
 
 	// Hover 账号 and advance past openDelay.
-	tt.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
+	tt.MoveTo(ui.Point{X: rect.X + rect.W/2, Y: rect.Y + rect.H/2})
 	tt.Advance(180 * time.Millisecond)
 
 	waitForTesterText(t, tt, "Antigravity 额度", 3*time.Second)
@@ -303,12 +310,12 @@ func TestNavRailHiddenAccountsHoverCardAndSwitch(t *testing.T) {
 	if !ok {
 		t.Fatalf("could not locate 切换 button inside accounts hover card")
 	}
-	tt.Move(swRect.X+swRect.W/2, swRect.Y+swRect.H/2)
+	tt.MoveTo(ui.Point{X: swRect.X + swRect.W/2, Y: swRect.Y + swRect.H/2})
 	tt.Advance(240 * time.Millisecond)
 	if !tt.HasText("Antigravity 额度") {
 		t.Fatalf("accounts hover card dismissed while hovering 切换 button")
 	}
-	tt.ClickAt(swRect.X+swRect.W/2, swRect.Y+swRect.H/2)
+	tt.ClickAt(ui.Point{X: swRect.X + swRect.W/2, Y: swRect.Y + swRect.H/2})
 	tt.Frame()
 
 	if !tt.HasText("确认切换") {
@@ -343,9 +350,11 @@ func TestNavRailHiddenAccountsHoverCardAndSwitch(t *testing.T) {
 	if jumpedPlatform != "agy" || jumpedEnv != "local" {
 		t.Fatalf("expected OnOpenAccountTarget(agy, local), got (%q, %q)", jumpedPlatform, jumpedEnv)
 	}
+	assertCleanReactivity(t, tt)
 }
 
 func TestNavRailHiddenCollapsedSidebarPeekAndLiveDots(t *testing.T) {
+	ui.TakeTurn(t)
 	st := seedWorkbenchStore()
 	st.Update(func(s *state.State) {
 		s.Sidebar.Collapsed = true
@@ -355,15 +364,16 @@ func TestNavRailHiddenCollapsedSidebarPeekAndLiveDots(t *testing.T) {
 	cb := sidebar.Callbacks{
 		IsMeetingRecording: func() bool { return true },
 		IsGroupsBusy:       func() bool { return true },
-		RenderPeekContent: func(c *ui.Context) {
+		RenderPeekContent: func() {
 			if sb != nil {
-				sb.ViewPeekContent(c)
+				sb.ViewPeekContent()
 			}
 		},
 	}
 	rail := sidebar.NewNavRail(st, nil, cb)
 	sb = sidebar.NewSidebar(st, nil, cb)
 	tt := ui.NewTesterWith(makeCombinedView(st, rail, sb), 960, 760, ui.TesterOptions{Now: fixedNow})
+	t.Cleanup(tt.Close)
 	tt.Advance(220 * time.Millisecond) // finish sidebar collapse animation
 
 	if tt.HasText("Astrorder Core") {
@@ -375,7 +385,7 @@ func TestNavRailHiddenCollapsedSidebarPeekAndLiveDots(t *testing.T) {
 	if !ok {
 		t.Fatalf("could not find 会话 button")
 	}
-	tt.Move(chatRect.X+chatRect.W/2, chatRect.Y+chatRect.H/2)
+	tt.MoveTo(ui.Point{X: chatRect.X + chatRect.W/2, Y: chatRect.Y + chatRect.H/2})
 	tt.Advance(180 * time.Millisecond)
 
 	for _, want := range []string{"项目会话", "固定侧栏", "Astrorder Core", "会话 Alpha"} {
@@ -410,4 +420,5 @@ func TestNavRailHiddenCollapsedSidebarPeekAndLiveDots(t *testing.T) {
 	if !foundMeetingRec || !foundGroupsBusy {
 		t.Fatalf("expected 会议 and 群聊 accessible buttons with live status indicators")
 	}
+	assertCleanReactivity(t, tt)
 }

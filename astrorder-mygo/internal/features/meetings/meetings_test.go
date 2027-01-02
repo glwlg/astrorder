@@ -56,10 +56,10 @@ type mockMeetingsBackend struct {
 	settings   api.MeetingSettings
 	localVoice api.AudioPluginStatus
 	voiceprint api.AudioPluginStatus
-	localTTS    api.AudioPluginStatus
-	profiles    []api.SpeakerProfile
-	providers   []api.AIProviderPublic
-	whispers    []api.NoosphereMeetingWhisper
+	localTTS   api.AudioPluginStatus
+	profiles   []api.SpeakerProfile
+	providers  []api.AIProviderPublic
+	whispers   []api.NoosphereMeetingWhisper
 
 	startCalls         int
 	pauseCalls         int
@@ -84,8 +84,11 @@ type mockMeetingsBackend struct {
 	uploadAttCalls     int
 	fetchModelsCalls   int
 	captureMemCalls    int
+	prefVoiceCompCalls int
 	lastTrackInInbox   *bool
 	failDiarizedTransc bool
+	failSummarize      bool
+	lastSummarizeReq   api.MeetingSummarizeRequest
 }
 
 func newMockMeetingsBackend(t *testing.T) (*mockMeetingsBackend, *httptest.Server) {
@@ -290,6 +293,11 @@ func newMockMeetingsBackend(t *testing.T) (*mockMeetingsBackend, *httptest.Serve
 			mb.summarizeCalls++
 			var req api.MeetingSummarizeRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)
+			mb.lastSummarizeReq = req
+			if mb.failSummarize {
+				http.Error(w, `{"detail":"upstream LLM timeout"}`, http.StatusGatewayTimeout)
+				return
+			}
 			writeJSON(api.MeetingSummarizeResponse{
 				OK:              true,
 				Mode:            "llm",
@@ -454,13 +462,27 @@ func newMockMeetingsBackend(t *testing.T) (*mockMeetingsBackend, *httptest.Serve
 		case "/api/v1/audio/companions":
 			writeJSON(mb.companions)
 
+		case "/api/v1/audio/companions/preference":
+			mb.prefVoiceCompCalls++
+			var body struct {
+				CompanionID string `json:"companion_id"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mb.companions.PreferredVoiceCompanionID = strings.TrimSpace(body.CompanionID)
+			writeJSON(map[string]any{
+				"ok":                           true,
+				"preferred_voice_companion_id": mb.companions.PreferredVoiceCompanionID,
+			})
+
 		case "/api/v1/network/config":
 			writeJSON(mb.networkCfg)
 
 		case "/api/v1/audio/local-plugin":
 			if r.Method == http.MethodPut {
 				mb.pluginPutCalls["local-voice"]++
-				var body struct{ Enabled bool `json:"enabled"` }
+				var body struct {
+					Enabled bool `json:"enabled"`
+				}
 				_ = json.NewDecoder(r.Body).Decode(&body)
 				mb.localVoice.Enabled = body.Enabled
 				if body.Enabled {
@@ -474,7 +496,9 @@ func newMockMeetingsBackend(t *testing.T) (*mockMeetingsBackend, *httptest.Serve
 		case "/api/v1/audio/voiceprint-plugin":
 			if r.Method == http.MethodPut {
 				mb.pluginPutCalls["voiceprint"]++
-				var body struct{ Enabled bool `json:"enabled"` }
+				var body struct {
+					Enabled bool `json:"enabled"`
+				}
 				_ = json.NewDecoder(r.Body).Decode(&body)
 				mb.voiceprint.Enabled = body.Enabled
 				if body.Enabled {
@@ -488,7 +512,9 @@ func newMockMeetingsBackend(t *testing.T) (*mockMeetingsBackend, *httptest.Serve
 		case "/api/v1/audio/tts-plugin":
 			if r.Method == http.MethodPut {
 				mb.pluginPutCalls["local-tts"]++
-				var body struct{ Enabled bool `json:"enabled"` }
+				var body struct {
+					Enabled bool `json:"enabled"`
+				}
 				_ = json.NewDecoder(r.Body).Decode(&body)
 				mb.localTTS.Enabled = body.Enabled
 				if body.Enabled {
@@ -637,7 +663,21 @@ func waitUntil(t *testing.T, tt *ui.Tester, timeout time.Duration, desc string, 
 	}
 }
 
+func assertCleanReactivity(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked signal reads: %+v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("unexpected non-owner signal writes: %+v", w)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("unexpected static effects (read no signals): %+v", se)
+	}
+}
+
 func TestBlankNewPageAndAudioCompanionModal(t *testing.T) {
+	ui.TakeTurn(t)
 	for _, dark := range []bool{false, true} {
 		mode := "light"
 		if dark {
@@ -654,15 +694,17 @@ func TestBlankNewPageAndAudioCompanionModal(t *testing.T) {
 			defer page.Close()
 
 			var openedExternal string
-			page.openExternalFn = func(u string, _ ui.Services) error {
+			page.openExternalFn = func(u string, _ *ui.Context) error {
 				openedExternal = u
 				return nil
 			}
 
-			tt := ui.NewTester(func(c *ui.Context) {
+			tt := ui.NewTester(func() {
+				c := ui.Current()
 				c.SetTheme(theme.UITheme(dark))
-				page.View(c)
+				page.View()
 			}, 1280, 820)
+			t.Cleanup(tt.Close)
 
 			// Wait for initial async fetch of meetings & companions
 			waitUntil(t, tt, 3*time.Second, "meetings and companions loaded", func() bool {
@@ -726,11 +768,13 @@ func TestBlankNewPageAndAudioCompanionModal(t *testing.T) {
 			if page.companionModalOpen {
 				t.Fatalf("[%s] expected companion modal closed", mode)
 			}
+			assertCleanReactivity(t, tt)
 		})
 	}
 }
 
 func TestLiveRecordingControlsAndQuickRecord(t *testing.T) {
+	ui.TakeTurn(t)
 	for _, dark := range []bool{false, true} {
 		mode := "light"
 		if dark {
@@ -746,10 +790,12 @@ func TestLiveRecordingControlsAndQuickRecord(t *testing.T) {
 			page := NewPage(store, client)
 			defer page.Close()
 
-			tt := ui.NewTester(func(c *ui.Context) {
+			tt := ui.NewTester(func() {
+				c := ui.Current()
 				c.SetTheme(theme.UITheme(dark))
-				page.View(c)
+				page.View()
 			}, 1280, 820)
+			t.Cleanup(tt.Close)
 
 			waitUntil(t, tt, 3*time.Second, "initial load", func() bool {
 				return tt.HasText("开始录音")
@@ -791,17 +837,21 @@ func TestLiveRecordingControlsAndQuickRecord(t *testing.T) {
 			})
 
 			// Stop via TriggerQuickRecord (Ctrl+Alt+R stops when recording!)
+			// Clear debounce timestamp to simulate deliberate user hotkey press after bookmarking.
+			page.lastQuickRecordNano.Store(0)
 			page.TriggerQuickRecord()
 			waitUntil(t, tt, 3*time.Second, "recording stopped via TriggerQuickRecord", func() bool {
 				mb.mu.Lock()
 				defer mb.mu.Unlock()
 				return mb.stopCalls == 1 && !page.IsRecordingActive() && (tt.HasText("开始新会议录制") || tt.HasText("开始录音"))
 			})
+			assertCleanReactivity(t, tt)
 		})
 	}
 }
 
 func TestMeetingDetailAllTabsAndActions(t *testing.T) {
+	ui.TakeTurn(t)
 	for _, dark := range []bool{false, true} {
 		mode := "light"
 		if dark {
@@ -817,10 +867,12 @@ func TestMeetingDetailAllTabsAndActions(t *testing.T) {
 			page := NewPage(store, client)
 			defer page.Close()
 
-			tt := ui.NewTester(func(c *ui.Context) {
+			tt := ui.NewTester(func() {
+				c := ui.Current()
 				c.SetTheme(theme.UITheme(dark))
-				page.View(c)
+				page.View()
 			}, 1280, 900)
+			t.Cleanup(tt.Close)
 
 			waitUntil(t, tt, 3*time.Second, "meeting list loaded", func() bool {
 				return tt.HasText("Q4 架构评审与音频路线图")
@@ -840,7 +892,7 @@ func TestMeetingDetailAllTabsAndActions(t *testing.T) {
 			}
 
 			// Editing title triggers dirty state -> manual save ("待保存" / "保存纪要") or debounced auto-save
-			page.editTitle = "Q4 架构评审与音频路线图（修订）"
+			page.editTitleSig.Set("Q4 架构评审与音频路线图（修订）")
 			page.markEditDirty()
 			tt.Frame()
 			if err := tt.Click("保存纪要"); err != nil {
@@ -867,6 +919,9 @@ func TestMeetingDetailAllTabsAndActions(t *testing.T) {
 				t.Fatalf("[%s] click Markdown 原文 tab: %v", mode, err)
 			}
 			tt.Frame()
+			if page.mdOpts.ShareSelection {
+				t.Fatalf("[%s] expected standalone minutes markdown view to keep ShareSelection=false for native selection/copy", mode)
+			}
 			if !tt.HasText("AI 最新纪要") {
 				t.Fatalf("[%s] expected AI 最新纪要 inside Markdown 原文 tab; texts=%v", mode, tt.Texts())
 			}
@@ -1012,11 +1067,13 @@ func TestMeetingDetailAllTabsAndActions(t *testing.T) {
 				defer mb.mu.Unlock()
 				return mb.deleteProfCalls == 1
 			})
+			assertCleanReactivity(t, tt)
 		})
 	}
 }
 
 func TestWaveformPlayerPeaksCanvasSpeedScrubAndFallbacks(t *testing.T) {
+	ui.TakeTurn(t)
 	for _, dark := range []bool{false, true} {
 		mode := "light"
 		if dark {
@@ -1032,10 +1089,12 @@ func TestWaveformPlayerPeaksCanvasSpeedScrubAndFallbacks(t *testing.T) {
 			page := NewPage(store, client)
 			defer page.Close()
 
-			tt := ui.NewTester(func(c *ui.Context) {
+			tt := ui.NewTester(func() {
+				c := ui.Current()
 				c.SetTheme(theme.UITheme(dark))
-				page.View(c)
+				page.View()
 			}, 1280, 820)
+			t.Cleanup(tt.Close)
 
 			waitUntil(t, tt, 3*time.Second, "meetings loaded", func() bool {
 				return tt.HasText("Q4 架构评审与音频路线图")
@@ -1088,7 +1147,7 @@ func TestWaveformPlayerPeaksCanvasSpeedScrubAndFallbacks(t *testing.T) {
 			}
 
 			// Click at 50% width of waveform canvas -> should scrub position near ~1s
-			tt.ClickAt(rect.X+rect.W*0.5, rect.Y+rect.H*0.5)
+			tt.ClickAt(ui.Point{X: rect.X + rect.W*0.5, Y: rect.Y + rect.H*0.5})
 			tt.Frame()
 			scrubbed := page.player.snapshot().Position
 			if scrubbed < 500*time.Millisecond || scrubbed > 1500*time.Millisecond {
@@ -1125,11 +1184,13 @@ func TestWaveformPlayerPeaksCanvasSpeedScrubAndFallbacks(t *testing.T) {
 					t.Fatalf("expected error for malformed/empty audio input %q", string(raw))
 				}
 			}
+			assertCleanReactivity(t, tt)
 		})
 	}
 }
 
 func TestSidebarFiltersAndDeleteConfirmation(t *testing.T) {
+	ui.TakeTurn(t)
 	mb, srv := newMockMeetingsBackend(t)
 	defer srv.Close()
 
@@ -1138,10 +1199,12 @@ func TestSidebarFiltersAndDeleteConfirmation(t *testing.T) {
 	page := NewPage(store, client)
 	defer page.Close()
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.View(c)
+		page.View()
 	}, 1200, 760)
+	t.Cleanup(tt.Close)
 
 	waitUntil(t, tt, 3*time.Second, "meetings loaded", func() bool {
 		return tt.HasText("Q4 架构评审与音频路线图") && tt.HasText("客户需求访谈（待整理）")
@@ -1176,7 +1239,7 @@ func TestSidebarFiltersAndDeleteConfirmation(t *testing.T) {
 	if !ok {
 		t.Fatalf("could not find mtg-2 row rect")
 	}
-	tt.Move(rowRect.X+rowRect.W/2, rowRect.Y+rowRect.H/2)
+	tt.MoveTo(ui.Point{X: rowRect.X + rowRect.W/2, Y: rowRect.Y + rowRect.H/2})
 	tt.Frame()
 	if err := tt.Click("删除会议 客户需求访谈（待整理）"); err != nil {
 		t.Fatalf("click delete trigger: %v", err)
@@ -1194,6 +1257,7 @@ func TestSidebarFiltersAndDeleteConfirmation(t *testing.T) {
 		mb.mu.Unlock()
 		return calls == 1 && !tt.HasText("客户需求访谈（待整理）")
 	})
+	assertCleanReactivity(t, tt)
 }
 
 func TestFormatHelpersAndPairingCode(t *testing.T) {
@@ -1226,6 +1290,7 @@ func TestAuditMeetingSnapshot1440x900(t *testing.T) {
 	if outDir == "" {
 		return
 	}
+	ui.TakeTurn(t)
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		t.Fatalf("mkdir %s: %v", outDir, err)
 	}
@@ -1238,10 +1303,12 @@ func TestAuditMeetingSnapshot1440x900(t *testing.T) {
 	page := NewPage(store, client)
 	defer page.Close()
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.View(c)
+		page.View()
 	}, 1440, 900)
+	t.Cleanup(tt.Close)
 
 	waitUntil(t, tt, 3*time.Second, "meetings loaded", func() bool {
 		return tt.HasText("Q4 架构评审与音频路线图") && tt.HasText("远程音频伴侣")
@@ -1291,6 +1358,7 @@ func TestAuditMeetingSnapshot1440x900(t *testing.T) {
 		Completed: &doneFlag,
 	}}, page.meetings...)
 	page.mu.Unlock()
+	page.invalidate()
 	tt.Frame()
 	if err := tt.Click("季度实施准备与里程碑计划沟通会"); err != nil {
 		t.Fatalf("select no-audio meeting: %v", err)
@@ -1344,10 +1412,12 @@ func TestAuditMeetingSnapshot1440x900(t *testing.T) {
 	// Capture Dark Mode Minutes Studio snapshot
 	store.SetDark(true)
 	page.SetTab(TabMinutes)
-	ttDark := ui.NewTester(func(c *ui.Context) {
+	ttDark := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(true))
-		page.View(c)
+		page.View()
 	}, 1440, 900)
+	t.Cleanup(ttDark.Close)
 	ttDark.Frame()
 	if df, err := os.Create(filepath.Join(outDir, "audit_meetings_dark.png")); err == nil {
 		_ = png.Encode(df, ttDark.Image())
@@ -1356,6 +1426,7 @@ func TestAuditMeetingSnapshot1440x900(t *testing.T) {
 }
 
 func TestParityImportAudioRetranscribeAndWaveformExtras(t *testing.T) {
+	ui.TakeTurn(t)
 	mb, srv := newMockMeetingsBackend(t)
 	defer srv.Close()
 
@@ -1367,18 +1438,25 @@ func TestParityImportAudioRetranscribeAndWaveformExtras(t *testing.T) {
 	page.pickAudioFileFn = func() (pickedFile, error) {
 		return pickedFile{Name: "sync-review.wav", Data: mb.wavBytes}, nil
 	}
-	var savedFileName string
-	var savedBytesLen int
+	var (
+		saveMu        sync.Mutex
+		savedFileName string
+		savedBytesLen int
+	)
 	page.saveFileFn = func(_, suggestedName, _ string, data []byte) (bool, string, error) {
+		saveMu.Lock()
 		savedFileName = suggestedName
 		savedBytesLen = len(data)
+		saveMu.Unlock()
 		return true, "/tmp/" + suggestedName, nil
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.View(c)
+		page.View()
 	}, 1440, 900)
+	t.Cleanup(tt.Close)
 
 	waitUntil(t, tt, 3*time.Second, "meetings loaded", func() bool {
 		return tt.HasText("Q4 架构评审与音频路线图") && tt.HasText("导入音频")
@@ -1410,8 +1488,12 @@ func TestParityImportAudioRetranscribeAndWaveformExtras(t *testing.T) {
 		mb.mu.Lock()
 		rc := mb.transcribeRawCalls
 		mb.mu.Unlock()
-		return rc == 1
+		page.mu.RLock()
+		selected := page.selectedMeetingID
+		page.mu.RUnlock()
+		return rc == 1 && selected != "mtg-1" && tt.HasText("fallback-call")
 	})
+	tt.Frame()
 
 	// 3. Select mtg-1 -> verify 0.75x speed, +15s/-15s skip, download audio, and re-transcribe
 	mb.mu.Lock()
@@ -1445,6 +1527,8 @@ func TestParityImportAudioRetranscribeAndWaveformExtras(t *testing.T) {
 		t.Fatalf("click 下载音频: %v", err)
 	}
 	waitUntil(t, tt, 3*time.Second, "audio saved via dialog hook", func() bool {
+		saveMu.Lock()
+		defer saveMu.Unlock()
 		return savedFileName == "review-session.wav" && savedBytesLen > 0
 	})
 
@@ -1456,9 +1540,11 @@ func TestParityImportAudioRetranscribeAndWaveformExtras(t *testing.T) {
 		defer mb.mu.Unlock()
 		return mb.transcribeMtgCalls >= 3
 	})
+	assertCleanReactivity(t, tt)
 }
 
 func TestParityTranscriptSpeakerRenameEditBookmarkAndWhispers(t *testing.T) {
+	ui.TakeTurn(t)
 	mb, srv := newMockMeetingsBackend(t)
 	defer srv.Close()
 
@@ -1467,10 +1553,12 @@ func TestParityTranscriptSpeakerRenameEditBookmarkAndWhispers(t *testing.T) {
 	page := NewPage(store, client)
 	defer page.Close()
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.View(c)
+		page.View()
 	}, 1440, 900)
+	t.Cleanup(tt.Close)
 
 	waitUntil(t, tt, 3*time.Second, "meetings loaded", func() bool {
 		return tt.HasText("Q4 架构评审与音频路线图")
@@ -1512,12 +1600,14 @@ func TestParityTranscriptSpeakerRenameEditBookmarkAndWhispers(t *testing.T) {
 	page.mu.Lock()
 	page.diarizationSessionID = "diar-sess-1"
 	page.mu.Unlock()
+	page.invalidate()
+	tt.Frame()
 	if err := tt.Click("修改发言人 王工"); err != nil {
 		t.Fatalf("click 修改发言人 王工: %v", err)
 	}
 	tt.Frame()
-	page.editingSpeakerText = "王总"
-	page.editingSpeakerSaveVp = true
+	page.editingSpeakerTextSig.Set("王总")
+	page.editingSpeakerSaveVpSig.Set(true)
 	tt.Frame()
 	if err := tt.Click("确定发言人"); err != nil {
 		t.Fatalf("click 确定发言人: %v", err)
@@ -1534,7 +1624,7 @@ func TestParityTranscriptSpeakerRenameEditBookmarkAndWhispers(t *testing.T) {
 		t.Fatalf("click 编辑片段 00:45: %v", err)
 	}
 	tt.Frame()
-	page.editingSegText = "WSOLA 开启后 2.0x 人声依然自然。"
+	page.editingSegTextSig.Set("WSOLA 开启后 2.0x 人声依然自然。")
 	tt.Frame()
 	if err := tt.Click("保存转写"); err != nil {
 		t.Fatalf("click 保存转写: %v", err)
@@ -1556,7 +1646,7 @@ func TestParityTranscriptSpeakerRenameEditBookmarkAndWhispers(t *testing.T) {
 		t.Fatalf("click speaker filter pill: %v", err)
 	}
 	tt.Frame()
-	page.speakerBatchRename = "王首席"
+	page.speakerBatchRenameSig.Set("王首席")
 	tt.Frame()
 	if err := tt.Click("改名 (1)"); err != nil {
 		t.Fatalf("click 改名 (1): %v", err)
@@ -1564,9 +1654,11 @@ func TestParityTranscriptSpeakerRenameEditBookmarkAndWhispers(t *testing.T) {
 	waitUntil(t, tt, 3*time.Second, "batch speaker rename applied", func() bool {
 		return tt.HasText("王首席")
 	})
+	assertCleanReactivity(t, tt)
 }
 
 func TestParityMinutesAttachmentsWorkspaceExportAndShareToChat(t *testing.T) {
+	ui.TakeTurn(t)
 	mb, srv := newMockMeetingsBackend(t)
 	defer srv.Close()
 
@@ -1599,10 +1691,12 @@ func TestParityMinutesAttachmentsWorkspaceExportAndShareToChat(t *testing.T) {
 		return true, "/tmp/export.md", nil
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.View(c)
+		page.View()
 	}, 1440, 1280)
+	t.Cleanup(tt.Close)
 
 	waitUntil(t, tt, 3*time.Second, "meetings loaded", func() bool {
 		return tt.HasText("Q4 架构评审与音频路线图")
@@ -1677,9 +1771,11 @@ func TestParityMinutesAttachmentsWorkspaceExportAndShareToChat(t *testing.T) {
 	if route != state.RouteChat || !strings.Contains(composerIn, "Q4 架构评审与音频路线图") {
 		t.Fatalf("expected navigation to RouteChat with meeting prompt, got route=%q input=%q", route, composerIn)
 	}
+	assertCleanReactivity(t, tt)
 }
 
 func TestParityActionsInboxSyncAndQuickModelConfigModal(t *testing.T) {
+	ui.TakeTurn(t)
 	mb, srv := newMockMeetingsBackend(t)
 	defer srv.Close()
 
@@ -1692,10 +1788,12 @@ func TestParityActionsInboxSyncAndQuickModelConfigModal(t *testing.T) {
 		return pickedFile{Name: "zhangsan.wav", Data: mb.wavBytes}, nil
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.View(c)
+		page.View()
 	}, 1440, 900)
+	t.Cleanup(tt.Close)
 
 	waitUntil(t, tt, 3*time.Second, "meetings loaded", func() bool {
 		return tt.HasText("Q4 架构评审与音频路线图") && tt.HasText("总结模型设置")
@@ -1714,13 +1812,13 @@ func TestParityActionsInboxSyncAndQuickModelConfigModal(t *testing.T) {
 	if !ok {
 		t.Fatalf("could not find mtg-2 row rect")
 	}
-	tt.Move(mtg2Rect.X+mtg2Rect.W/2, mtg2Rect.Y+mtg2Rect.H/2)
+	tt.MoveTo(ui.Point{X: mtg2Rect.X + mtg2Rect.W/2, Y: mtg2Rect.Y + mtg2Rect.H/2})
 	tt.Frame()
 	if err := tt.Click("重命名会议 客户需求访谈（待整理）"); err != nil {
 		t.Fatalf("click sidebar rename: %v", err)
 	}
 	tt.Frame()
-	page.renameMeetingDraft = "客户深度需求访谈"
+	page.renameMeetingDraftSig.Set("客户深度需求访谈")
 	tt.Frame()
 	if err := tt.Click("保存标题"); err != nil {
 		t.Fatalf("click 保存标题: %v", err)
@@ -1795,7 +1893,7 @@ func TestParityActionsInboxSyncAndQuickModelConfigModal(t *testing.T) {
 		t.Fatalf("click 录音设置与声纹: %v", err)
 	}
 	tt.Frame()
-	page.enrollSpeakerName = "张三"
+	page.enrollSpeakerNameSig.Set("张三")
 	tt.Frame()
 	if err := tt.Click("上传声纹样本"); err != nil {
 		t.Fatalf("click 上传声纹样本: %v", err)
@@ -1805,9 +1903,11 @@ func TestParityActionsInboxSyncAndQuickModelConfigModal(t *testing.T) {
 		defer mb.mu.Unlock()
 		return mb.enrollAudioCalls == 1 && tt.HasText("张三")
 	})
+	assertCleanReactivity(t, tt)
 }
 
 func TestDualPaneSpeakerRenameVoiceprintAndCapsuleCallbacks(t *testing.T) {
+	ui.TakeTurn(t)
 	mb, srv := newMockMeetingsBackend(t)
 	defer srv.Close()
 
@@ -1849,10 +1949,12 @@ func TestDualPaneSpeakerRenameVoiceprintAndCapsuleCallbacks(t *testing.T) {
 		},
 	})
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.View(c)
+		page.View()
 	}, 1440, 900)
+	t.Cleanup(tt.Close)
 
 	waitUntil(t, tt, 3*time.Second, "meetings loaded", func() bool {
 		return tt.HasText("Q4 架构评审与音频路线图")
@@ -1870,6 +1972,7 @@ func TestDualPaneSpeakerRenameVoiceprintAndCapsuleCallbacks(t *testing.T) {
 	page.mu.Lock()
 	page.diarizationSessionID = "diar-dual-1"
 	page.mu.Unlock()
+	page.invalidate()
 	tt.Frame()
 
 	// 2. Click speaker badge RIGHT IN Dual-Pane Minutes left transcript column (WITHOUT switching to Transcript tab!)
@@ -1882,8 +1985,8 @@ func TestDualPaneSpeakerRenameVoiceprintAndCapsuleCallbacks(t *testing.T) {
 	}
 
 	// Type new speaker name & toggle 记住声纹 checkbox
-	page.editingSpeakerText = "王总"
-	page.editingSpeakerSaveVp = true
+	page.editingSpeakerTextSig.Set("王总")
+	page.editingSpeakerSaveVpSig.Set(true)
 	tt.Frame()
 
 	// Capture full-window 1440x900 verification screenshot of Dual-Pane Minutes with Speaker Rename + 记住声纹 open!
@@ -1912,7 +2015,7 @@ func TestDualPaneSpeakerRenameVoiceprintAndCapsuleCallbacks(t *testing.T) {
 		t.Fatalf("click dual-pane speaker filter chip: %v", err)
 	}
 	tt.Frame()
-	page.speakerBatchRename = "王架构师"
+	page.speakerBatchRenameSig.Set("王架构师")
 	tt.Frame()
 	if err := tt.Click("改名 (1)"); err != nil {
 		t.Fatalf("click dual-pane batch rename 改名 (1): %v", err)
@@ -1951,16 +2054,40 @@ func TestDualPaneSpeakerRenameVoiceprintAndCapsuleCallbacks(t *testing.T) {
 	// 5. Historical meeting without diarizationSessionID still surfaces discoverable voiceprint actions
 	page.StopRecording()
 	waitUntil(t, tt, 3*time.Second, "recording stopped and newly recorded meeting saved", func() bool {
-		return !page.IsRecordingActive()
+		if page.IsRecordingActive() {
+			return false
+		}
+		mb.mu.Lock()
+		n := len(mb.meetings)
+		mb.mu.Unlock()
+		page.mu.RLock()
+		selected := page.selectedMeetingID
+		selectedTitle := ""
+		for _, rec := range page.meetings {
+			if rec.ID == selected {
+				selectedTitle = strings.TrimSpace(rec.Title)
+				break
+			}
+		}
+		page.mu.RUnlock()
+		return n >= 2 && selected != "mtg-1" && selectedTitle != "" && tt.HasText(selectedTitle)
 	})
+	tt.Frame()
 	// Switch back to historical meeting mtg-1 (since StopRecording now saves & auto-selects the new recording).
 	if err := tt.Click("Q4 架构评审与音频路线图"); err != nil {
 		t.Fatalf("re-select historical meeting mtg-1: %v", err)
 	}
+	waitUntil(t, tt, 2*time.Second, "historical meeting mtg-1 selected", func() bool {
+		page.mu.RLock()
+		defer page.mu.RUnlock()
+		return page.selectedMeetingID == "mtg-1"
+	})
 	tt.Frame()
 	page.mu.Lock()
 	page.diarizationSessionID = ""
 	page.mu.Unlock()
+	page.invalidate()
+	tt.Frame()
 	if err := tt.Click("修改发言人 王架构师"); err != nil {
 		t.Fatalf("click speaker on historical meeting: %v", err)
 	}
@@ -1969,8 +2096,8 @@ func TestDualPaneSpeakerRenameVoiceprintAndCapsuleCallbacks(t *testing.T) {
 		t.Fatalf("expected discoverable voiceprint enrollment actions on historical meeting; texts=%v", tt.Texts())
 	}
 	// Rename without enrolling voiceprint -> stale ProfileID must NOT stick to unrelated new speaker name
-	page.editingSpeakerText = "赵明"
-	page.editingSpeakerSaveVp = false
+	page.editingSpeakerTextSig.Set("赵明")
+	page.editingSpeakerSaveVpSig.Set(false)
 	tt.Frame()
 	if err := tt.Click("确定发言人"); err != nil {
 		t.Fatalf("click 确定发言人 to rename to 赵明: %v", err)
@@ -1989,9 +2116,11 @@ func TestDualPaneSpeakerRenameVoiceprintAndCapsuleCallbacks(t *testing.T) {
 		}
 		return false
 	})
+	assertCleanReactivity(t, tt)
 }
 
 func TestHotkeyRecordingWithoutMeetingIDSavesFullTranscriptWithoutDuplicates(t *testing.T) {
+	ui.TakeTurn(t)
 	var mu sync.Mutex
 	nextID := 0
 	var savedMeetings []api.MeetingRecord
@@ -2124,10 +2253,12 @@ func TestHotkeyRecordingWithoutMeetingIDSavesFullTranscriptWithoutDuplicates(t *
 	page := NewPage(st, client)
 	defer page.Close()
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.View(c)
+		page.View()
 	}, 1280, 820)
+	t.Cleanup(tt.Close)
 
 	waitUntil(t, tt, 3*time.Second, "initial load", func() bool {
 		return tt.HasText("开始录音")
@@ -2143,11 +2274,16 @@ func TestHotkeyRecordingWithoutMeetingIDSavesFullTranscriptWithoutDuplicates(t *
 	page.mu.Lock()
 	page.lastAutoSumAt = time.Now().Add(-60 * time.Second)
 	page.mu.Unlock()
+	page.invalidate()
 	tt.Frame()
 	waitUntil(t, tt, 3*time.Second, "first incremental auto-summarize saved meeting", func() bool {
 		mu.Lock()
-		defer mu.Unlock()
-		return len(savedMeetings) == 1 && savedMeetings[0].DurationSeconds == 120
+		ok := len(savedMeetings) == 1 && savedMeetings[0].DurationSeconds == 120
+		mu.Unlock()
+		page.mu.RLock()
+		sumBusy := page.summarizing
+		page.mu.RUnlock()
+		return ok && !sumBusy
 	})
 
 	// 3. Second incremental live auto-summarize starts while recording continues, then user stops mid-summary!
@@ -2162,6 +2298,7 @@ func TestHotkeyRecordingWithoutMeetingIDSavesFullTranscriptWithoutDuplicates(t *
 	page.recording = recState
 	page.lastAutoSumAt = time.Now().Add(-60 * time.Second)
 	page.mu.Unlock()
+	page.invalidate()
 	tt.Frame()
 
 	select {
@@ -2199,9 +2336,11 @@ func TestHotkeyRecordingWithoutMeetingIDSavesFullTranscriptWithoutDuplicates(t *
 	if savedMeetings[0].DurationSeconds != 2520 {
 		t.Fatalf("expected full DurationSeconds=2520, got %d", savedMeetings[0].DurationSeconds)
 	}
+	assertCleanReactivity(t, tt)
 }
 
 func TestUnrecoveredCompletedRecordingBannerRecoversFullMeeting(t *testing.T) {
+	ui.TakeTurn(t)
 	mb, srv := newMockMeetingsBackend(t)
 	defer srv.Close()
 
@@ -2228,10 +2367,12 @@ func TestUnrecoveredCompletedRecordingBannerRecoversFullMeeting(t *testing.T) {
 	page := NewPage(st, client)
 	defer page.Close()
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		page.View(c)
+		page.View()
 	}, 1280, 820)
+	t.Cleanup(tt.Close)
 
 	waitUntil(t, tt, 3*time.Second, "unrecovered recording banner visible", func() bool {
 		return tt.HasText("恢复并保存会议") && tt.HasText("42:00")
@@ -2251,4 +2392,257 @@ func TestUnrecoveredCompletedRecordingBannerRecoversFullMeeting(t *testing.T) {
 		}
 		return false
 	})
+	assertCleanReactivity(t, tt)
+}
+
+// [MT-04] Verify TriggerQuickRecord atomic 600ms debounce blocks double-trigger even across state flip.
+func TestQuickRecordDebounceBlocksDoubleTriggerAcrossStateFlip(t *testing.T) {
+	ui.TakeTurn(t)
+	mb, srv := newMockMeetingsBackend(t)
+	defer srv.Close()
+
+	st := state.NewStore()
+	client := api.NewClientWithHTTP(srv.URL, "test-token", srv.Client())
+	page := NewPage(st, client)
+	defer page.Close()
+	page.quickRecordDebounce = 200 * time.Millisecond
+
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		c.SetTheme(theme.UITheme(false))
+		page.View()
+	}, 1280, 820)
+	t.Cleanup(tt.Close)
+	waitUntil(t, tt, 3*time.Second, "loaded", func() bool { return tt.HasText("开始录音") })
+
+	// First Ctrl+Alt+R starts recording.
+	page.TriggerQuickRecord()
+	waitUntil(t, tt, 3*time.Second, "started", func() bool { return page.IsRecordingActive() })
+
+	// Duplicate Ctrl+Alt+R firing within debounce window (even though state flipped idle->recording)
+	// MUST be ignored and NEVER immediately stop the just-started recording!
+	page.TriggerQuickRecord()
+	time.Sleep(40 * time.Millisecond)
+	mb.mu.Lock()
+	starts := mb.startCalls
+	stops := mb.stopCalls
+	mb.mu.Unlock()
+	if starts != 1 || stops != 0 || !page.IsRecordingActive() {
+		t.Fatalf("duplicate Ctrl+Alt+R bypassed debounce: starts=%d stops=%d active=%v", starts, stops, page.IsRecordingActive())
+	}
+
+	// After debounce window passes, deliberate Ctrl+Alt+R stops cleanly.
+	time.Sleep(220 * time.Millisecond)
+	page.TriggerQuickRecord()
+	waitUntil(t, tt, 3*time.Second, "stopped after debounce", func() bool {
+		mb.mu.Lock()
+		defer mb.mu.Unlock()
+		return mb.stopCalls == 1 && !page.IsRecordingActive()
+	})
+	assertCleanReactivity(t, tt)
+}
+
+// [MT-07 / MT-02] Verify ApplyRecordingEvent consumes real-time whisper & alert SSE events and surfaces them in UI.
+func TestApplyRecordingEventConsumesWhisperAndAlertSSE(t *testing.T) {
+	ui.TakeTurn(t)
+	mb, srv := newMockMeetingsBackend(t)
+	defer srv.Close()
+
+	st := state.NewStore()
+	client := api.NewClientWithHTTP(srv.URL, "test-token", srv.Client())
+	page := NewPage(st, client)
+	defer page.Close()
+
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		c.SetTheme(theme.UITheme(false))
+		page.View()
+	}, 1280, 820)
+	t.Cleanup(tt.Close)
+	waitUntil(t, tt, 3*time.Second, "loaded", func() bool { return tt.HasText("开始录音") })
+
+	// Start live recording state via SSE
+	stateRaw, _ := json.Marshal(api.NativeRecordingStatus{
+		State:     "recording",
+		SessionID: "dsess-live-1",
+		MeetingID: "mtg-live-whisper",
+		Title:     "红线实时演练",
+	})
+	page.ApplyRecordingEvent(api.EventEnvelope{Type: "audio.native_recording.state", Data: stateRaw})
+	tt.Frame()
+
+	// Deliver live whisper SSE event with canonical meeting_id
+	whisperRaw, _ := json.Marshal(map[string]any{
+		"meeting_id": "mtg-live-whisper",
+		"session_id": "dsess-live-1",
+		"segment_id": "seg-1",
+		"whispers": []api.NoosphereMeetingWhisper{
+			{
+				ID:       "wh-sse-1",
+				Kind:     "redline_alert",
+				Severity: "high",
+				Headline: "红线警告：不得跳过安全评审",
+				Detail:   "命中《发布安全准则》第 3 条",
+			},
+		},
+	})
+	page.ApplyRecordingEvent(api.EventEnvelope{Type: "audio.native_recording.whisper", Data: whisperRaw})
+	tt.Frame()
+	if !tt.HasText("红线警告：不得跳过安全评审") {
+		t.Fatalf("expected SSE whisper redline card rendered in live studio; texts=%v", tt.Texts())
+	}
+
+	// Deliver capture_lost alert + auto-stop state SSE (MT-02)
+	alertRaw, _ := json.Marshal(map[string]any{
+		"code":     "companion_disconnected",
+		"severity": "error",
+		"message":  "远程音频伴侣中断，已自动结束并保存已录内容",
+	})
+	page.ApplyRecordingEvent(api.EventEnvelope{Type: "audio.native_recording.alert", Data: alertRaw})
+	idleRaw, _ := json.Marshal(api.NativeRecordingStatus{
+		State:     "idle",
+		SessionID: "dsess-live-1",
+		MeetingID: "mtg-live-whisper",
+		Completed: true,
+		LastError: "远程音频伴侣中断，已自动结束并保存已录内容",
+	})
+	page.ApplyRecordingEvent(api.EventEnvelope{Type: "audio.native_recording.state", Data: idleRaw})
+	tt.Frame()
+	if page.IsRecordingActive() {
+		t.Fatalf("expected recording inactive after auto-stop SSE")
+	}
+	if !tt.HasText("远程音频伴侣中断，已自动结束并保存已录内容") {
+		t.Fatalf("expected disconnect error banner rendered; texts=%v", tt.Texts())
+	}
+	assertCleanReactivity(t, tt)
+	_ = mb
+}
+
+// [MT-08] Verify clicking "设为语音输入麦" persists to backend PUT /api/v1/audio/companions/preference.
+func TestCompanionPreferredVoicePersistsViaBackendAPI(t *testing.T) {
+	ui.TakeTurn(t)
+	mb, srv := newMockMeetingsBackend(t)
+	defer srv.Close()
+
+	st := state.NewStore()
+	client := api.NewClientWithHTTP(srv.URL, "test-token", srv.Client())
+	page := NewPage(st, client)
+	defer page.Close()
+
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		c.SetTheme(theme.UITheme(false))
+		page.View()
+	}, 1280, 820)
+	t.Cleanup(tt.Close)
+	waitUntil(t, tt, 3*time.Second, "loaded", func() bool { return tt.HasText("远程音频伴侣") })
+
+	page.OpenCompanionModal()
+	waitUntil(t, tt, 3*time.Second, "companion modal open", func() bool {
+		return tt.HasText("公司笔记本-Win11") && tt.HasText("设为语音输入麦")
+	})
+
+	if err := tt.Click("设为语音输入麦"); err != nil {
+		t.Fatalf("click 设为语音输入麦: %v", err)
+	}
+	waitUntil(t, tt, 3*time.Second, "preferred voice persisted", func() bool {
+		mb.mu.Lock()
+		calls := mb.prefVoiceCompCalls
+		persisted := mb.companions.PreferredVoiceCompanionID
+		mb.mu.Unlock()
+		return calls == 1 && persisted == "comp-laptop-1" && tt.HasText("语音输入优先 ✓")
+	})
+	assertCleanReactivity(t, tt)
+}
+
+// [MT-03 / MT-09] Verify imported audio attaches file onto meeting, failed final summary marks
+// meeting Completed=true with retry banner, and incremental summary sends delta transcript only.
+func TestImportAudioAttachmentFailedSummaryRetryAndIncrementalDelta(t *testing.T) {
+	ui.TakeTurn(t)
+	mb, srv := newMockMeetingsBackend(t)
+	defer srv.Close()
+
+	st := state.NewStore()
+	client := api.NewClientWithHTTP(srv.URL, "test-token", srv.Client())
+	page := NewPage(st, client)
+	defer page.Close()
+
+	// Make backend fail final summary first so we verify MT-09 decoupling + retry banner.
+	mb.mu.Lock()
+	mb.failSummarize = true
+	mb.mu.Unlock()
+
+	page.pickAudioFileFn = func() (pickedFile, error) {
+		return pickedFile{Name: "client-sync.wav", Data: mb.wavBytes}, nil
+	}
+
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		c.SetTheme(theme.UITheme(false))
+		page.View()
+	}, 1440, 900)
+	t.Cleanup(tt.Close)
+	waitUntil(t, tt, 3*time.Second, "loaded", func() bool { return tt.HasText("导入音频") })
+
+	if err := tt.Click("导入音频"); err != nil {
+		t.Fatalf("click 导入音频: %v", err)
+	}
+	waitUntil(t, tt, 4*time.Second, "import saved attachment and failed summary shows retry", func() bool {
+		return tt.HasText("重试生成纪要") && tt.HasText("client-sync")
+	})
+
+	// Verify MT-03: uploaded audio attachment is linked on the imported meeting record.
+	mb.mu.Lock()
+	var imported *api.MeetingRecord
+	for i := range mb.meetings {
+		if mb.meetings[i].Title == "client-sync" {
+			cp := mb.meetings[i]
+			imported = &cp
+			break
+		}
+	}
+	uploadCnt := mb.uploadAttCalls
+	mb.mu.Unlock()
+	if imported == nil || len(imported.Attachments) == 0 || uploadCnt == 0 {
+		t.Fatalf("expected imported audio persisted as attachment, uploadCnt=%d imported=%+v", uploadCnt, imported)
+	}
+	// Verify MT-09: even though final summary failed, Completed is true so action items sync to Inbox.
+	if imported.Completed == nil || !*imported.Completed {
+		t.Fatalf("expected imported meeting marked Completed=true even when final summary failed, got %v", imported.Completed)
+	}
+
+	// Retry summary now succeeds and clears the retry banner!
+	mb.mu.Lock()
+	mb.failSummarize = false
+	mb.mu.Unlock()
+	if err := tt.Click("重试生成纪要"); err != nil {
+		t.Fatalf("click 重试生成纪要: %v", err)
+	}
+	waitUntil(t, tt, 4*time.Second, "retry summary succeeded", func() bool {
+		return !tt.HasText("重试生成纪要") && tt.HasText("AI 提炼完成")
+	})
+
+	// Verify MT-09 incremental delta: when PreviousSummary is non-empty, NewTranscript contains ONLY delta.
+	baseWithPrior := api.MeetingRecord{
+		ID:      "mtg-delta-1",
+		Title:   "增量测试",
+		Summary: "前期已讨论架构选型。",
+		Segments: []api.MeetingTranscriptSegment{
+			{ID: "s1", Timestamp: "00:05", Seconds: 5, Text: "第一段历史转写内容"},
+			{ID: "s2", Timestamp: "01:00", Seconds: 60, Text: "第二段最新增量内容"},
+		},
+	}
+	page.summarizeMeetingDeltaOptsAsync(baseWithPrior, true, false, false, "[01:00] 第二段最新增量内容")
+	waitUntil(t, tt, 3*time.Second, "delta summarize sent", func() bool {
+		mb.mu.Lock()
+		defer mb.mu.Unlock()
+		return mb.lastSummarizeReq.Incremental && strings.Contains(mb.lastSummarizeReq.NewTranscript, "第二段最新增量内容")
+	})
+	mb.mu.Lock()
+	lastNew := mb.lastSummarizeReq.NewTranscript
+	mb.mu.Unlock()
+	if strings.Contains(lastNew, "第一段历史转写内容") {
+		t.Fatalf("incremental summarize leaked full historical transcript instead of delta: %q", lastNew)
+	}
+	assertCleanReactivity(t, tt)
 }

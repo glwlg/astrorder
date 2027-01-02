@@ -12,7 +12,7 @@ const maxSeenEvents = 2048
 
 // ApplyBootstrap hydrates the Store from GET /api/v1/bootstrap.
 func (s *Store) ApplyBootstrap(b api.BootstrapPayload) {
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainAll&^(DomainTheme|DomainToasts|DomainOverlay), func(st *State) {
 		if b.Cursor > st.Cursor {
 			st.Cursor = b.Cursor
 		}
@@ -116,21 +116,26 @@ func (s *Store) ApplyBootstrap(b api.BootstrapPayload) {
 				bySession[key] = mergeCommandInSlice(bySession[key], cmd)
 			}
 			st.Commands = bySession
-		}
 
-		if len(b.Tasks) > 0 {
-			bySession := make(map[string][]api.Task)
+			// Authoritatively rebuild Tasks & ProcessSteps even when server returns an empty slice
+			// so completed/cleared tasks never linger as zombie entries after reconnect (CHAT-P0-05).
+			affectedTaskKeys := make(map[string]struct{}, len(st.Tasks)+len(b.Tasks))
+			for k := range st.Tasks {
+				affectedTaskKeys[k] = struct{}{}
+			}
+			bySessionTasks := make(map[string][]api.Task)
 			for _, task := range b.Tasks {
 				key := api.ScopeKey(task.AgentID, task.SessionID)
-				bySession[key] = append(bySession[key], task)
+				bySessionTasks[key] = append(bySessionTasks[key], task)
+				affectedTaskKeys[key] = struct{}{}
 			}
-			st.Tasks = bySession
-			for key, tasks := range bySession {
-				st.ProcessSteps[key] = deriveProcessSteps(st.Messages[key], tasks)
+			st.Tasks = bySessionTasks
+			for key := range affectedTaskKeys {
+				st.ProcessSteps[key] = deriveProcessSteps(st.Messages[key], bySessionTasks[key])
 			}
-		}
 
-		if len(b.Approvals) > 0 {
+			// Authoritatively rebuild Approvals even when server returns an empty slice so approvals
+			// resolved on another device are cleared immediately on reconnect (CHAT-P0-05).
 			st.Approvals = make(map[string]api.Approval, len(b.Approvals))
 			for _, ap := range b.Approvals {
 				if ap.ID != "" {
@@ -171,7 +176,7 @@ func isNotificationReadLocked(markers map[string]api.SessionReadMarker, key stri
 
 // ApplyPreferences merges server WorkspacePreferences (pins, project order, project appearances).
 func (s *Store) ApplyPreferences(p api.WorkspacePreferences) {
-	s.Update(func(st *State) {
+	s.updateWithDomains(DomainSessions|DomainSidebar, func(st *State) {
 		if p.Appearance != nil {
 			st.ProjectAppearances = make(map[string]api.ProjectAppearance, len(p.Appearance))
 			for k, v := range p.Appearance {
@@ -201,18 +206,19 @@ func (s *Store) ApplyEvent(ev api.EventEnvelope) bool {
 		return false
 	}
 	s.mu.Lock()
-	changed := reduceEventLocked(&s.state, ev)
+	domains, changed := reduceEventLocked(&s.state, ev)
 	if !changed {
 		s.mu.Unlock()
 		return false
 	}
-	cbs := s.notifyLocked()
+	cbs, toPost := s.notifyDomainsLocked(domains)
 	s.mu.Unlock()
+	scheduleSignalFlushes(s, toPost)
 	fireListeners(cbs)
 	return true
 }
 
-func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
+func reduceEventLocked(st *State, ev api.EventEnvelope) (SignalDomain, bool) {
 	// Deduplicate persisted events (ev.Cursor > 0) by (agent_id, id).
 	// Transient live events (ev.Cursor == 0, e.g. message.delta / message.upsert /
 	// task.live / codex.notification) are never replayed from the cursor log, and
@@ -221,7 +227,7 @@ func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
 	if ev.ID != "" && ev.Cursor > 0 {
 		dedupKey := ev.AgentID + "\x00" + ev.ID
 		if _, dup := st.seenEventSet[dedupKey]; dup {
-			return false
+			return 0, false
 		}
 		st.seenEventSet[dedupKey] = struct{}{}
 		st.seenEventOrder = append(st.seenEventOrder, dedupKey)
@@ -239,39 +245,39 @@ func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
 	switch ev.Type {
 	case "resync_required":
 		st.ResyncRequired = true
-		return true
+		return DomainConnection, true
 
 	case "concierge.state":
 		var cs api.ConciergeLiveState
 		if json.Unmarshal(ev.Data, &cs) != nil {
-			return false
+			return 0, false
 		}
 		cp := cs
 		st.Noosphere.Concierge = &cp
 		st.Noosphere.ConciergeBound = cs.BoundMode
-		return true
+		return DomainNoosphere, true
 
 	case "agent.upsert":
 		var ag api.Agent
 		if json.Unmarshal(ev.Data, &ag) != nil || ag.ID == "" {
-			return false
+			return 0, false
 		}
 		st.Agents[ag.ID] = ag
-		return true
+		return DomainSessions | DomainSidebar, true
 
 	case "project.upsert":
 		var proj api.Project
 		if json.Unmarshal(ev.Data, &proj) != nil || proj.ID == "" {
-			return false
+			return 0, false
 		}
 		for i, existing := range st.Projects {
 			if existing.ID == proj.ID {
 				st.Projects[i] = proj
-				return true
+				return DomainSessions | DomainSidebar, true
 			}
 		}
 		st.Projects = append(st.Projects, proj)
-		return true
+		return DomainSessions | DomainSidebar, true
 
 	case "project.delete":
 		var data struct {
@@ -285,7 +291,7 @@ func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
 			} `json:"deleted_sessions"`
 		}
 		if json.Unmarshal(ev.Data, &data) != nil {
-			return false
+			return 0, false
 		}
 		next := make([]api.Project, 0, len(st.Projects))
 		for _, p := range st.Projects {
@@ -298,17 +304,21 @@ func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
 			next = append(next, p)
 		}
 		st.Projects = next
+		domains := DomainSessions | DomainSidebar
 		for _, ds := range data.DeletedSessions {
 			key := api.ScopeKey(ds.AgentID, ds.ID)
 			delete(st.Sessions, key)
 			delete(st.SessionLastMessageAt, key)
+			if key == st.ActiveSessionKey {
+				domains |= DomainActiveSession | DomainMessages
+			}
 		}
-		return true
+		return domains, true
 
 	case "session.upsert":
 		sess, ok := decodeSessionEvent(ev)
 		if !ok {
-			return false
+			return 0, false
 		}
 		key := sess.Key()
 		prev, hadPrev := st.Sessions[key]
@@ -334,8 +344,15 @@ func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
 				delete(st.SessionLastMessageAt, key)
 			}
 		}
+		domains := DomainSessions | DomainSidebar
 		if sess.Status != "running" {
+			if len(st.StreamingMessageIDs[key]) > 0 {
+				domains |= DomainMessages
+			}
 			delete(st.StreamingMessageIDs, key)
+		}
+		if key == st.ActiveSessionKey {
+			domains |= DomainActiveSession
 		}
 		// Mark unread when a non-active session finishes a run or transitions to error/waiting_approval.
 		if key != st.ActiveSessionKey && hadPrev && prev.Status != sess.Status {
@@ -343,7 +360,7 @@ func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
 				st.UnreadSessions[key] = true
 			}
 		}
-		return true
+		return domains, true
 
 	case "session.delete":
 		var data struct {
@@ -354,7 +371,7 @@ func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
 		sid := firstNonEmptyStr(data.ID, ev.SessionID)
 		aid := firstNonEmptyStr(data.AgentID, ev.AgentID)
 		if sid == "" || aid == "" {
-			return false
+			return 0, false
 		}
 		key := api.ScopeKey(aid, sid)
 		delete(st.Sessions, key)
@@ -362,15 +379,17 @@ func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
 		delete(st.SessionLastMessageAt, key)
 		delete(st.UnreadSessions, key)
 		delete(st.ProcessSteps, key)
+		domains := DomainSessions | DomainSidebar | DomainMessages | DomainTasks
 		if st.ActiveSessionKey == key {
 			st.ActiveSessionKey = ""
+			domains |= DomainActiveSession | DomainSidecar | DomainComposer | DomainDrafts
 		}
-		return true
+		return domains, true
 
 	case "notification.created":
 		var notice api.EventNotification
 		if json.Unmarshal(ev.Data, &notice) != nil {
-			return false
+			return 0, false
 		}
 		if notice.Cursor == 0 && ev.Cursor > 0 {
 			notice.Cursor = ev.Cursor
@@ -382,7 +401,7 @@ func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
 			notice.SessionID = ev.SessionID
 		}
 		if notice.SilentInApp || strings.TrimSpace(notice.GroupID) != "" || notice.AgentID == "" || notice.SessionID == "" {
-			return false
+			return 0, false
 		}
 		key := api.ScopeKey(notice.AgentID, notice.SessionID)
 		if st.LatestNotifications == nil {
@@ -392,21 +411,21 @@ func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
 			st.LatestNotifications[key] = notice
 		}
 		if sess, ok := st.Sessions[key]; ok && (sess.Archived || IsHiddenRailSession(sess)) {
-			return true
+			return DomainSessions | DomainSidebar, true
 		}
 		if key != st.ActiveSessionKey || st.Noosphere.ChatHomeActive {
 			if !isNotificationReadLocked(st.ReadMarkers, key, notice) {
 				st.UnreadSessions[key] = true
 			}
 		}
-		return true
+		return DomainSessions | DomainSidebar, true
 
 	case "session.read_markers":
 		var data struct {
 			Markers map[string]json.RawMessage `json:"markers"`
 		}
 		if json.Unmarshal(ev.Data, &data) != nil {
-			return false
+			return 0, false
 		}
 		for k, raw := range data.Markers {
 			if m, ok := api.DecodeReadMarker(raw); ok {
@@ -414,7 +433,7 @@ func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
 				delete(st.UnreadSessions, k)
 			}
 		}
-		return true
+		return DomainSessions | DomainSidebar, true
 
 	case "message.delta", "message.upsert":
 		return reduceMessageLocked(st, ev)
@@ -422,35 +441,54 @@ func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
 	case "command.upsert":
 		cmd, ok := decodeCommandEvent(ev)
 		if !ok {
-			return false
+			return 0, false
 		}
 		key := api.ScopeKey(cmd.AgentID, cmd.SessionID)
 		next, changed := upsertCommandInSlice(st.Commands[key], cmd)
 		if !changed {
-			return false
+			return 0, false
 		}
 		st.Commands[key] = next
-		return true
+		return DomainMessages | DomainTasks, true
 
 	case "draft_shelf.updated":
 		if st.Drafts == nil || len(ev.Data) == 0 {
-			return false
+			return 0, false
 		}
 		var payload struct {
-			Scope    string                `json:"scope"`
-			Revision int64                 `json:"revision"`
-			Entries  []api.DraftShelfEntry `json:"entries"`
+			Scope    string                 `json:"scope"`
+			ScopeKey string                 `json:"scope_key"`
+			Revision int64                  `json:"revision"`
+			Version  int64                  `json:"version"`
+			Entries  *[]api.DraftShelfEntry `json:"entries"`
 		}
-		if json.Unmarshal(ev.Data, &payload) != nil || strings.TrimSpace(payload.Scope) == "" {
-			return false
+		if json.Unmarshal(ev.Data, &payload) != nil {
+			return 0, false
 		}
-		st.Drafts.Load(payload.Scope, payload.Revision, payload.Entries)
-		return true
+		scope := strings.TrimSpace(payload.Scope)
+		if scope == "" {
+			scope = strings.TrimSpace(payload.ScopeKey)
+		}
+		if scope == "" {
+			return 0, false
+		}
+		rev := payload.Revision
+		if rev == 0 && payload.Version > 0 {
+			rev = payload.Version
+		}
+		// Full payload (legacy / direct hydration): apply entries directly.
+		// Lightweight metadata-only event (entries omitted): preserve current drafts
+		// and let the client event loop fetch GET /api/v1/draft-shelf on demand.
+		if payload.Entries != nil {
+			st.Drafts.Load(scope, rev, *payload.Entries)
+			return DomainDrafts | DomainComposer, true
+		}
+		return 0, false
 
 	case "task.upsert", "task.live":
 		var task api.Task
 		if json.Unmarshal(ev.Data, &task) != nil || task.ID == "" {
-			return false
+			return 0, false
 		}
 		if task.SessionID == "" {
 			task.SessionID = ev.SessionID
@@ -459,7 +497,7 @@ func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
 			task.AgentID = ev.AgentID
 		}
 		if task.SessionID == "" || task.AgentID == "" {
-			return false
+			return 0, false
 		}
 		key := api.ScopeKey(task.AgentID, task.SessionID)
 		list := st.Tasks[key]
@@ -476,12 +514,12 @@ func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
 		}
 		st.Tasks[key] = list
 		st.ProcessSteps[key] = deriveProcessSteps(st.Messages[key], list)
-		return true
+		return DomainTasks | DomainMessages, true
 
 	case "approval.upsert":
 		var ap api.Approval
 		if json.Unmarshal(ev.Data, &ap) != nil || ap.ID == "" {
-			return false
+			return 0, false
 		}
 		if ap.AgentID == "" {
 			ap.AgentID = ev.AgentID
@@ -490,18 +528,20 @@ func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
 			ap.SessionID = ev.SessionID
 		}
 		st.Approvals[ap.ID] = ap
+		domains := DomainApprovals
 		if ap.AgentID != "" && ap.SessionID != "" {
 			key := api.ScopeKey(ap.AgentID, ap.SessionID)
 			if ap.State == "pending" && key != st.ActiveSessionKey {
 				st.UnreadSessions[key] = true
+				domains |= DomainSessions | DomainSidebar
 			}
 		}
-		return true
+		return domains, true
 
 	case "bot_group.upsert", "group.upsert":
 		var grp api.BotGroup
 		if json.Unmarshal(ev.Data, &grp) != nil || strings.TrimSpace(grp.ID) == "" {
-			return false
+			return 0, false
 		}
 		if st.BotGroups == nil {
 			st.BotGroups = make(map[string]api.BotGroup)
@@ -521,7 +561,7 @@ func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
 			delete(st.BotGroupCoordination, grp.ID)
 		}
 		recomputeGroupsBusyLocked(st)
-		return true
+		return DomainCollab | DomainSidebar, true
 
 	case "bot_group.delete", "group.delete":
 		var data struct {
@@ -529,22 +569,22 @@ func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
 			GroupID string `json:"group_id"`
 		}
 		if json.Unmarshal(ev.Data, &data) != nil {
-			return false
+			return 0, false
 		}
 		gid := firstNonEmptyStr(data.ID, data.GroupID)
 		if gid == "" {
-			return false
+			return 0, false
 		}
 		delete(st.BotGroups, gid)
 		delete(st.BotGroupCoordination, gid)
 		delete(st.BotGroupMessages, gid)
 		recomputeGroupsBusyLocked(st)
-		return true
+		return DomainCollab | DomainSidebar, true
 
 	case "bot_group.message", "group.message":
 		var msg api.BotGroupMessage
 		if json.Unmarshal(ev.Data, &msg) != nil || strings.TrimSpace(msg.ID) == "" || strings.TrimSpace(msg.GroupID) == "" {
-			return false
+			return 0, false
 		}
 		if st.BotGroupMessages == nil {
 			st.BotGroupMessages = make(map[string][]api.BotGroupMessage)
@@ -554,11 +594,11 @@ func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
 			if existing[i].ID == msg.ID {
 				existing[i] = msg
 				st.BotGroupMessages[msg.GroupID] = existing
-				return true
+				return DomainCollab, true
 			}
 		}
 		st.BotGroupMessages[msg.GroupID] = append(existing, msg)
-		return true
+		return DomainCollab, true
 
 	case "git.branch.changed":
 		var data struct {
@@ -566,7 +606,7 @@ func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
 			Branch    string `json:"branch"`
 		}
 		if json.Unmarshal(ev.Data, &data) != nil || data.Branch == "" {
-			return false
+			return 0, false
 		}
 		if st.Sidecar.GitStatus.Workspace == "" || st.Sidecar.GitStatus.Workspace == data.Workspace {
 			st.Sidecar.GitStatus.CurrentBranch = data.Branch
@@ -575,17 +615,17 @@ func reduceEventLocked(st *State, ev api.EventEnvelope) bool {
 		if st.Composer.WorktreePath == "" || st.Composer.WorktreePath == data.Workspace {
 			st.Composer.WorktreeBranch = data.Branch
 		}
-		return true
+		return DomainSidecar | DomainComposer, true
 
 	default:
-		return false
+		return 0, false
 	}
 }
 
-func reduceMessageLocked(st *State, ev api.EventEnvelope) bool {
+func reduceMessageLocked(st *State, ev api.EventEnvelope) (SignalDomain, bool) {
 	var msg api.Message
 	if json.Unmarshal(ev.Data, &msg) != nil || msg.ID == "" {
-		return false
+		return 0, false
 	}
 	if msg.SessionID == "" {
 		msg.SessionID = ev.SessionID
@@ -594,7 +634,7 @@ func reduceMessageLocked(st *State, ev api.EventEnvelope) bool {
 		msg.AgentID = ev.AgentID
 	}
 	if msg.SessionID == "" || msg.AgentID == "" {
-		return false
+		return 0, false
 	}
 
 	key := api.ScopeKey(msg.AgentID, msg.SessionID)
@@ -716,6 +756,8 @@ func reduceMessageLocked(st *State, ev api.EventEnvelope) bool {
 	}
 	st.Messages[key] = list
 
+	domains := DomainMessages
+
 	// Advance session latest-message activity time when a live user/assistant message carries a valid timestamp.
 	if msg.Role == "user" || msg.Role == "assistant" {
 		if msgAt, ok := latestMessageTime([]api.Message{msg}); ok {
@@ -724,10 +766,12 @@ func reduceMessageLocked(st *State, ev api.EventEnvelope) bool {
 			}
 			if CompareSessionTime(msgAt, st.SessionLastMessageAt[key]) > 0 {
 				st.SessionLastMessageAt[key] = msgAt
+				domains |= DomainSessions | DomainSidebar
 			}
 			if sess, okSess := st.Sessions[key]; okSess && CompareSessionTime(msgAt, sess.UpdatedAt) > 0 {
 				sess.UpdatedAt = msgAt
 				st.Sessions[key] = sess
+				domains |= DomainSessions | DomainSidebar
 			}
 		}
 	}
@@ -736,6 +780,7 @@ func reduceMessageLocked(st *State, ev api.EventEnvelope) bool {
 	// so dispatched messages never linger in "排队中".
 	if msg.Role == "user" && !strings.HasPrefix(msg.ID, "optimistic-") {
 		reconcileQueuedCommandsForUserMessageLocked(st, key, msg)
+		domains |= DomainTasks
 	}
 
 	// Track live streaming status strictly on streaming assistant text deltas (never thinking/tool upserts).
@@ -758,13 +803,15 @@ func reduceMessageLocked(st *State, ev api.EventEnvelope) bool {
 	// Rebuild ProcessStep timeline whenever thinking or tool activity arrives.
 	if msg.Kind == "thinking" || msg.Kind == "tool" || msg.Role == "tool" || len(msg.Tool) > 0 {
 		st.ProcessSteps[key] = deriveProcessSteps(list, st.Tasks[key])
+		domains |= DomainTasks
 	}
 
 	// Mark unread dot on non-active sessions when new assistant content lands.
 	if key != st.ActiveSessionKey && msg.Role == "assistant" && msg.Kind != "thinking" && msg.EffectiveText() != "" {
 		st.UnreadSessions[key] = true
+		domains |= DomainSessions | DomainSidebar
 	}
-	return true
+	return domains, true
 }
 
 func isTerminalCommandState(state string) bool {

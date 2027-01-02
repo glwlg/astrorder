@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -55,7 +56,7 @@ func (p *Page) initConnectionsDefaults() {
 	}
 }
 
-func (p *Page) loadConnectionsAsync(svc ui.Services) {
+func (p *Page) loadConnectionsAsync() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
@@ -113,9 +114,9 @@ func (p *Page) loadConnectionsAsync(svc ui.Services) {
 		}
 		p.mu.Unlock()
 		if activeJob != nil {
-			p.pollAgentUpgradeJobAsync(activeJob.ID, svc)
+			p.pollAgentUpgradeJobAsync(activeJob.ID)
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
@@ -200,7 +201,7 @@ func (p *Page) filteredUpgradeTargets() []api.AgentUpgradeTarget {
 	return out
 }
 
-func (p *Page) openAgentUpgradePanel(mode string, svc ui.Services) {
+func (p *Page) openAgentUpgradePanel(mode string) {
 	if mode != "node" {
 		mode = "all"
 	}
@@ -213,10 +214,10 @@ func (p *Page) openAgentUpgradePanel(mode string, svc ui.Services) {
 	if p.isUpgradeJobRunning() {
 		return
 	}
-	p.fetchUpgradeTargetsAsync(svc)
+	p.fetchUpgradeTargetsAsync()
 }
 
-func (p *Page) fetchUpgradeTargetsAsync(svc ui.Services) {
+func (p *Page) fetchUpgradeTargetsAsync() {
 	if p.client == nil {
 		p.connections.upgradeLoading = false
 		p.connections.upgradeTargetsErr = "离线模式无法检测 Agent 版本"
@@ -240,11 +241,11 @@ func (p *Page) fetchUpgradeTargetsAsync(svc ui.Services) {
 		if err != nil {
 			p.pushToast("读取 Agent 版本列表失败："+err.Error(), state.ToastError)
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) startAgentBatchUpgradeAsync(svc ui.Services) {
+func (p *Page) startAgentBatchUpgradeAsync() {
 	if p.isUpgradeJobRunning() {
 		return
 	}
@@ -281,7 +282,7 @@ func (p *Page) startAgentBatchUpgradeAsync(svc ui.Services) {
 			p.inbox.hasUpgradeJob = true
 			p.mu.Unlock()
 			p.pushToast("启动批量升级失败："+err.Error(), state.ToastError)
-			svc.Invalidate()
+			p.notifyAsync()
 			return
 		}
 		cp := job
@@ -291,16 +292,16 @@ func (p *Page) startAgentBatchUpgradeAsync(svc ui.Services) {
 		p.inbox.hasUpgradeJob = true
 		p.mu.Unlock()
 		p.pushToast("已启动 "+title, state.ToastInfo)
-		svc.Invalidate()
+		p.notifyAsync()
 		if job.Status == "running" {
-			p.pollAgentUpgradeJobAsync(job.ID, svc)
+			p.pollAgentUpgradeJobAsync(job.ID)
 		} else {
-			p.loadConnectionsAsync(svc)
+			p.loadConnectionsAsync()
 		}
 	}()
 }
 
-func (p *Page) pollAgentUpgradeJobAsync(jobID string, svc ui.Services) {
+func (p *Page) pollAgentUpgradeJobAsync(jobID string) {
 	if p == nil || p.client == nil || strings.TrimSpace(jobID) == "" {
 		return
 	}
@@ -330,7 +331,7 @@ func (p *Page) pollAgentUpgradeJobAsync(jobID string, svc ui.Services) {
 					p.inbox.upgradeJobErr = "轮询升级进度失败：" + err.Error()
 					p.inbox.hasUpgradeJob = true
 					p.mu.Unlock()
-					svc.Invalidate()
+					p.notifyAsync()
 					return
 				}
 				continue
@@ -363,16 +364,16 @@ func (p *Page) pollAgentUpgradeJobAsync(jobID string, svc ui.Services) {
 				default:
 					p.pushToast(firstNonEmpty(matched.Detail, "部分 Agent 升级失败，请查看日志"), state.ToastError)
 				}
-				p.loadConnectionsAsync(svc)
-				svc.Invalidate()
+				p.loadConnectionsAsync()
+				p.notifyAsync()
 				return
 			}
-			svc.Invalidate()
+			p.notifyAsync()
 		}
 	}()
 }
 
-func (p *Page) cancelAgentUpgradeJobAsync(jobID string, svc ui.Services) {
+func (p *Page) cancelAgentUpgradeJobAsync(jobID string) {
 	if p == nil || p.client == nil || strings.TrimSpace(jobID) == "" || p.connections.upgradeCancelling {
 		return
 	}
@@ -389,8 +390,21 @@ func (p *Page) cancelAgentUpgradeJobAsync(jobID string, svc ui.Services) {
 		} else {
 			p.pushToast("已发送中止升级请求", state.ToastInfo)
 		}
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
+}
+
+// canonicalToolchainEnvID preserves local, wsl:<distro>, and ssh:<id> prefixes
+// verbatim while prefixing bare SSH connection IDs with "ssh:".
+func canonicalToolchainEnvID(envID string) string {
+	clean := strings.TrimSpace(envID)
+	if clean == "" || clean == "local" {
+		return "local"
+	}
+	if strings.HasPrefix(clean, "wsl:") || strings.HasPrefix(clean, "ssh:") {
+		return clean
+	}
+	return "ssh:" + clean
 }
 
 func (p *Page) envDisplayName(connID string) string {
@@ -430,7 +444,7 @@ func (p *Page) sshEditorPayload() map[string]any {
 	return payload
 }
 
-func (p *Page) saveSSHConnAsync(connID string, payload map[string]any, svc ui.Services) {
+func (p *Page) saveSSHConnAsync(connID string, payload map[string]any) {
 	if p.client == nil {
 		id := firstNonEmpty(connID, fmt.Sprintf("ssh-local-%d", len(p.connections.snap.SSH)+1))
 		port, _ := payload["port"].(int)
@@ -470,17 +484,16 @@ func (p *Page) saveSSHConnAsync(connID string, payload map[string]any, svc ui.Se
 			p.inbox.tabBusy[state.SettingsTabConnections] = false
 			p.inbox.tabErr[state.SettingsTabConnections] = "保存 SSH 连接失败：" + err.Error()
 			p.mu.Unlock()
-			svc.Invalidate()
+			p.notifyAsync()
 			return
 		}
 		p.setTabStatus(state.SettingsTabConnections, "", "SSH 连接已保存")
-		p.pushToast("SSH 连接已保存", state.ToastSuccess)
-		p.loadConnectionsAsync(svc)
+		p.loadConnectionsAsync()
 	}()
 }
 
-func (p *Page) testSSHConnAsync(connID string, payload map[string]any, svc ui.Services) {
-	key := firstNonEmpty(connID, "__editor__")
+func (p *Page) testSSHConnAsync(connID, resultKey string, payload map[string]any) {
+	key := firstNonEmpty(resultKey, connID, "__editor__")
 	if p.client == nil {
 		p.connections.testResults[key] = "离线模式：配置参数校验通过"
 		return
@@ -494,38 +507,42 @@ func (p *Page) testSSHConnAsync(connID string, payload map[string]any, svc ui.Se
 			msg = "SSH 测试失败：" + err.Error()
 		} else if ok, found := mapBool(res, "ok"); found && !ok {
 			msg = "SSH 未连通：" + firstNonEmpty(mapString(res, "error", "detail"), "请检查主机/密钥")
+		} else if detail := mapString(res, "detail"); detail != "" {
+			msg = detail
 		}
 		p.mu.Lock()
 		p.inbox.connTestMsg[key] = msg
 		p.mu.Unlock()
-		svc.Invalidate()
+		p.notifyAsync()
 	}()
 }
 
-func (p *Page) renderConnectionsTab(c *ui.Context, pal theme.Palette, svc ui.Services) {
+func (p *Page) renderConnectionsTab(pal theme.Palette) {
 	busy, _, _ := p.tabMeta(state.SettingsTabConnections)
 	st := tokensFor(pal)
 
 	// 1:1 WebView heading (AgentsPage.tsx + EnvironmentConnections.tsx)
 	upgradeRunning := p.isUpgradeJobRunning()
-	settingsPageHeading(c, pal, "环境与 Agent 连接", "管理本机、WSL 与 SSH 远程运行环境及各托管 AI Agent 引擎的在线连接状态", busy, func() {
+	settingsPageHeading(pal, "环境与 Agent 连接", "管理本机、WSL 与 SSH 远程运行环境及各托管 AI Agent 引擎的在线连接状态", busy, func() {
 		allUpgradeLbl := "全节点升级"
 		allUpgradeTone := btnSoft
 		if upgradeRunning {
 			allUpgradeLbl = "升级进行中…"
 			allUpgradeTone = btnAccent
 		}
-		if braunAccessButton(c, pal, "conn-upgrade-all-top", allUpgradeTone, "trending-up", allUpgradeLbl, "全节点升级", p.client == nil).Clicked() {
-			p.openAgentUpgradePanel("all", svc)
-		}
-		if braunButton(c, pal, "conn-refresh-btn", btnSecondary, "refresh", "刷新", busy).Clicked() {
-			p.ensureTabLoaded(state.SettingsTabConnections, svc, true)
-		}
+		braunAccessButton(pal, "conn-upgrade-all-top", allUpgradeTone, "trending-up", allUpgradeLbl, "全节点升级", p.client == nil).OnClick(func() {
+			p.openAgentUpgradePanel("all")
+			p.bumpUI()
+		})
+		braunButton(pal, "conn-refresh-btn", btnSecondary, "refresh", "刷新", busy).OnClick(func() {
+			p.ensureTabLoaded(state.SettingsTabConnections, true)
+			p.bumpUI()
+		})
 		lbl := "添加 SSH 连接"
 		if p.connections.editorOpen {
 			lbl = "收起表单"
 		}
-		if braunButton(c, pal, "conn-toggle-editor", btnAccent, "plus", lbl, false).Clicked() {
+		braunButton(pal, "conn-toggle-editor", btnAccent, "plus", lbl, false).OnClick(func() {
 			if p.connections.editorOpen {
 				p.connections.editorOpen = false
 			} else {
@@ -537,16 +554,18 @@ func (p *Page) renderConnectionsTab(c *ui.Context, pal theme.Palette, svc ui.Ser
 				p.connections.editUser = ""
 				p.connections.editKeyPath = ""
 				p.connections.editWork = ""
+				delete(p.connections.testResults, "__editor__")
 			}
-		}
+			p.bumpUI()
+		})
 	})
 
 	if p.connections.upgradeOpen {
-		p.renderAgentUpgradePanel(c, pal, svc)
+		p.renderAgentUpgradePanel(pal)
 	}
 
 	if p.connections.editorOpen {
-		p.renderSSHEditor(c, pal, svc)
+		p.renderSSHEditor(pal)
 	}
 
 	// 1. Split Host List (220px) + Host Detail Pane matching EnvironmentConnections.tsx
@@ -558,24 +577,14 @@ func (p *Page) renderConnectionsTab(c *ui.Context, pal theme.Palette, svc ui.Ser
 		}
 	}
 
-	ui.Row(c).Key("conn-split-layout").FillWidth().Gap(14).AlignItems(ui.Start).Children(func() {
+	ui.Row().Key("conn-split-layout").Style(s.Width(s.Fill), s.Gap(14), s.Align(s.Start)).Children(func() {
 		// Left Host-List Pane (220px)
-		leftPane := ui.Column(c).
+		leftPane := ui.Column().
 			Key("conn-host-list").
-			Width(220).
-			Shrink(0).
-			Padding(12).
-			Gap(6).
-			Radius(12).
-			Background(st.railBg).
-			Border(1, pal.Border)
+			Style(s.Width(220), s.NoShrink(true), s.Padding(12), s.Gap(6), s.Radius(12), s.Background(st.railBg), s.BorderWidth(1), s.BorderColor(pal.Border))
 		leftPane.Children(func() {
-			ui.Text(c, fmt.Sprintf("主机节点 (%d)", len(p.connections.envs))).
-				Font("monospace").
-				FontSize(10.5).
-				FontWeight(650).
-				TextColor(pal.Subtle).
-				Padding(2, 6, 4, 6)
+			ui.Textf("主机节点 (%d)", len(p.connections.envs)).
+				Style(s.Font("monospace"), s.FontSize(10.5), s.FontWeight(650), s.TextColor(pal.Subtle), s.Padding(2, 6, 4, 6))
 
 			for i, env := range p.connections.envs {
 				env := env
@@ -584,67 +593,74 @@ func (p *Page) renderConnectionsTab(c *ui.Context, pal theme.Palette, svc ui.Ser
 				if env.State != "" && env.State != "connected" && env.State != "ready" && env.State != "online" {
 					dot = st.warnFg
 				}
-				btn := ui.ButtonBase(c.Key("conn-host-item-" + env.ID)).
-					FillWidth().
-					Padding(8, 10, 8, 13).
-					Gap(8).
-					Radius(9).
-					AlignItems(ui.Center).
-					Cursor(ui.CursorPointer).
-					Label("选择主机 " + firstNonEmpty(env.Name, env.ID))
-				if active {
-					btn.Background(st.keyBg).
-						BorderWidth(1, 1, 2, 1).
-						BorderColor(st.keyBorder).
-						InsetShadow(0, 1, 0, 0, st.keyHighlight).
-						Shadow(0, 1, 2, 0, st.keyShadow)
-				} else if btn.Hovered() {
-					btn.Background(st.railHover).Border(1, pal.Border)
-				} else {
-					btn.Border(1, ui.Transparent)
+				btnAttrs := []s.Attr{
+					s.Width(s.Fill), s.Padding(8, 10, 8, 13), s.Gap(8), s.Radius(9),
+					s.Align(s.Center), s.Cursor(s.CursorPointer),
 				}
+				if active {
+					btnAttrs = append(btnAttrs,
+						s.Background(st.keyBg),
+						s.BorderWidth(1, 1, 2, 1),
+						s.BorderColor(st.keyBorder),
+						s.Shadow(
+							s.BoxShadow{X: 0, Y: 1, Blur: 0, Spread: 0, Color: st.keyHighlight, Inset: true},
+							s.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: st.keyShadow},
+						),
+					)
+				} else {
+					btnAttrs = append(btnAttrs,
+						s.BorderWidth(1),
+						s.BorderColor(s.Transparent),
+						s.Hover(s.Background(st.railHover), s.BorderWidth(1), s.BorderColor(pal.Border)),
+					)
+				}
+				btn := ui.ButtonBase().Key("conn-host-item-" + env.ID).
+					Style(btnAttrs...).
+					Label("选择主机 " + firstNonEmpty(env.Name, env.ID))
 				btn.Children(func() {
 					if active {
-						ui.Box(c).Absolute().Left(0).Top(7).Width(3).Height(20).Radius(0, 3, 3, 0).Background(st.orangeBar)
+						ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(7), s.Width(3), s.Height(20), s.Background(st.orangeBar), s.Radius(0, 3, 3, 0))
 					}
-					theme.StatusDot(c, dot, 7)
-					ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-						ui.Text(c, firstNonEmpty(env.Name, env.ID)).FontSize(12.5).FontWeight(600).TextColor(pal.Ink).SingleLine().Ellipsis("…")
-						ui.Text(c, strings.ToUpper(firstNonEmpty(env.Kind, "local"))).Font("monospace").FontSize(10).TextColor(pal.Muted)
+					theme.StatusDot(dot, 7)
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+						ui.Text(firstNonEmpty(env.Name, env.ID)).Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(pal.Ink), s.SingleLine(true), s.Ellipsis("…"))
+						ui.Text(strings.ToUpper(firstNonEmpty(env.Kind, "local"))).Style(s.Font("monospace"), s.FontSize(10), s.TextColor(pal.Muted))
 					})
 				})
-				if btn.Clicked() {
+				btn.OnClick(func() {
 					p.connections.selectedHostID = env.ID
-				}
+					p.bumpUI()
+				})
 			}
 
 			// WSL Distros summary
 			if len(p.connections.snap.WSL) > 0 {
-				ui.Box(c).FillWidth().Height(1).Margin(6, 2).Background(st.rim)
-				ui.Text(c, "已检测 WSL 发行版").FontSize(10.5).FontWeight(600).TextColor(pal.Subtle).Padding(0, 4)
-				ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
+				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Margin(6, 2), s.Background(st.rim))
+				ui.Text("已检测 WSL 发行版").Style(s.FontSize(10.5), s.FontWeight(600), s.TextColor(pal.Subtle), s.Padding(0, 4))
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4)).Children(func() {
 					for _, w := range p.connections.snap.WSL {
 						name := firstNonEmpty(mapString(w, "name", "distro", "id"), "WSL")
-						braunPill(c, pal.BlueSoft, pal.Blue, pal.Blue, nil, name)
+						braunPill(pal.BlueSoft, pal.Blue, pal.Blue, nil, name)
 					}
 				})
 			}
 
 			// Bottom rail quick batch upgrade entry (1:1 EnvironmentConnections.tsx)
-			ui.Box(c).FillWidth().Height(1).Margin(6, 2).Background(st.rim)
+			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Margin(6, 2), s.Background(st.rim))
 			railUpgradeLbl := "全节点一键升级"
 			if upgradeRunning {
 				railUpgradeLbl = "查看升级进度…"
 			}
-			if braunAccessButton(c, pal, "conn-upgrade-all-rail", btnSoft, "trending-up", railUpgradeLbl, "全节点一键升级", p.client == nil).Clicked() {
-				p.openAgentUpgradePanel("all", svc)
-			}
+			braunAccessButton(pal, "conn-upgrade-all-rail", btnSoft, "trending-up", railUpgradeLbl, "全节点一键升级", p.client == nil).OnClick(func() {
+				p.openAgentUpgradePanel("all")
+				p.bumpUI()
+			})
 		})
 
 		// Right Host-Detail Pane
-		ui.Column(c).Key("conn-host-detail").Grow(1).MinWidth(0).Gap(12).Children(func() {
+		ui.Column().Key("conn-host-detail").Style(s.Grow(1), s.MinWidth(0), s.Gap(12)).Children(func() {
 			if len(p.connections.envs) == 0 {
-				braunCard(c, pal, "conn-no-envs", "暂无可用运行环境", "点击右上角「刷新」探测本机或远程主机环境。", nil, nil)
+				braunCard(pal, "conn-no-envs", "暂无可用运行环境", "点击右上角「刷新」探测本机或远程主机环境。", nil, nil)
 				return
 			}
 			env := p.connections.envs[selectedIdx]
@@ -652,30 +668,29 @@ func (p *Page) renderConnectionsTab(c *ui.Context, pal theme.Palette, svc ui.Ser
 			if env.State != "" && env.State != "connected" && env.State != "ready" && env.State != "online" {
 				dot = st.warnFg
 			}
-			braunCard(c, pal, "conn-env-detail-"+env.ID, firstNonEmpty(env.Name, env.ID), firstNonEmpty(env.Detail, "管理此运行环境上已安装的 AI Agent 守护进程与工作目录"), func() {
-				braunPill(c, st.inputBg, pal.Muted, pal.Border, nil, strings.ToUpper(firstNonEmpty(env.Kind, "local")))
+			braunCard(pal, "conn-env-detail-"+env.ID, firstNonEmpty(env.Name, env.ID), firstNonEmpty(env.Detail, "管理此运行环境上已安装的 AI Agent 守护进程与工作目录"), func() {
+				braunPill(st.inputBg, pal.Muted, pal.Border, nil, strings.ToUpper(firstNonEmpty(env.Kind, "local")))
 				if env.OS != "" {
-					braunPill(c, st.inputBg, pal.Subtle, pal.Border, nil, env.OS)
+					braunPill(st.inputBg, pal.Subtle, pal.Border, nil, env.OS)
 				}
-				braunPill(c, st.inputBg, dot, pal.Border, &dot, firstNonEmpty(env.State, "connected"))
+				braunPill(st.inputBg, dot, pal.Border, &dot, firstNonEmpty(env.State, "connected"))
 			}, func() {
 				// Dedicated non-cramped node action bar (1:1 EnvironmentConnections.tsx header actions)
-				ui.Row(c).Key("env-actions-" + env.ID).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-					tcEnvID := env.ID
-					if tcEnvID != "local" && !strings.HasPrefix(tcEnvID, "ssh:") {
-						tcEnvID = "ssh:" + tcEnvID
-					}
-					if braunAccessButton(c, pal, "env-init-"+env.ID, btnSoft, "rocket", "初始化环境", "初始化环境 "+env.Name, false).Clicked() {
-						p.OpenPluginsToolchain(tcEnvID, svc)
-					}
+				ui.Row().Key("env-actions-"+env.ID).Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
+					tcEnvID := canonicalToolchainEnvID(env.ID)
+					braunAccessButton(pal, "env-init-"+env.ID, btnSoft, "rocket", "初始化环境", "初始化环境 "+env.Name, false).OnClick(func() {
+						p.OpenPluginsToolchain(tcEnvID)
+						p.bumpUI()
+					})
 					nodeUpLbl := "升级本节点 Agent"
 					if upgradeRunning {
 						nodeUpLbl = "查看升级进度"
 					}
-					if braunAccessButton(c, pal, "env-upgrade-"+env.ID, btnSoft, "trending-up", nodeUpLbl, "升级本节点 Agent", p.client == nil).Clicked() {
-						p.openAgentUpgradePanel("node", svc)
-					}
-					if braunAccessButton(c, pal, "env-disc-"+env.ID, btnSecondary, "search", "探测 Agent", "探测环境 "+env.Name, p.client == nil).Clicked() {
+					braunAccessButton(pal, "env-upgrade-"+env.ID, btnSoft, "trending-up", nodeUpLbl, "升级本节点 Agent", p.client == nil).OnClick(func() {
+						p.openAgentUpgradePanel("node")
+						p.bumpUI()
+					})
+					braunAccessButton(pal, "env-disc-"+env.ID, btnSecondary, "search", "探测 Agent", "探测环境 "+env.Name, p.client == nil).OnClick(func() {
 						go func() {
 							ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 							defer cancel()
@@ -683,11 +698,11 @@ func (p *Page) renderConnectionsTab(c *ui.Context, pal theme.Palette, svc ui.Ser
 								p.setTabStatus(state.SettingsTabConnections, "环境探测失败："+err.Error(), "")
 							} else {
 								p.setTabStatus(state.SettingsTabConnections, "", "已完成环境 Agent 探测："+env.Name)
-								p.loadConnectionsAsync(svc)
+								p.loadConnectionsAsync()
 							}
-							svc.Invalidate()
+							p.notifyAsync()
 						}()
-					}
+					})
 				})
 				visibleAgents := make([]map[string]any, 0, len(env.Agents))
 				for ai, ag := range env.Agents {
@@ -698,22 +713,23 @@ func (p *Page) renderConnectionsTab(c *ui.Context, pal theme.Palette, svc ui.Ser
 					visibleAgents = append(visibleAgents, ag)
 				}
 				if len(env.Agents) == 0 {
-					ui.Text(c, "点击右上角「探测 Agent」检查此环境中已安装的 Antigravity / Codex / Hermes / Grok。").
-						FontSize(12).TextColor(pal.Subtle)
+					ui.Text("点击右上角「探测 Agent」检查此环境中已安装的 Antigravity / Codex / Hermes / Grok。").
+						Style(s.FontSize(12), s.TextColor(pal.Subtle))
 					return
 				}
 				if len(visibleAgents) == 0 {
-					ui.Column(c).FillWidth().Gap(8).AlignItems(ui.Start).Children(func() {
-						ui.Text(c, "当前没有已启用的 Agent 引擎插件，可在「功能与插件 → Agent 引擎」中按需启用。").
-							FontSize(12).TextColor(pal.Subtle)
-						if braunButton(c, pal, "env-goto-plugins-"+env.ID, btnSoft, "puzzle", "前往插件管理启用 Agent", false).Clicked() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Start)).Children(func() {
+						ui.Text("当前没有已启用的 Agent 引擎插件，可在「功能与插件 → Agent 引擎」中按需启用。").
+							Style(s.FontSize(12), s.TextColor(pal.Subtle))
+						braunButton(pal, "env-goto-plugins-"+env.ID, btnSoft, "puzzle", "前往插件管理启用 Agent", false).OnClick(func() {
 							p.SetTab(state.SettingsTabPlugins)
 							p.plugins.category = PluginCatAgent
-						}
+							p.bumpUI()
+						})
 					})
 					return
 				}
-				ui.Row(c).FillWidth().Wrap().Gap(10).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(10)).Children(func() {
 					for ai, ag := range visibleAgents {
 						kind := firstNonEmpty(mapString(ag, "kind", "id", "name"), fmt.Sprintf("agent-%d", ai))
 						agState := firstNonEmpty(mapString(ag, "status", "state"), "idle")
@@ -728,60 +744,49 @@ func (p *Page) renderConnectionsTab(c *ui.Context, pal theme.Palette, svc ui.Ser
 							action = "disconnect"
 							actionLbl = "断开"
 						}
-						ui.Row(c).
+						ui.Row().
 							Key(fmt.Sprintf("env-%s-ag-%d-%s", env.ID, ai, kind)).
-							Grow(1).
-							MinWidth(240).
-							Padding(10, 12).
-							Gap(10).
-							AlignItems(ui.Center).
-							Radius(10).
-							Background(st.inputBg).
-							Border(1, pal.Border).
+							Style(s.Grow(1), s.MinWidth(240), s.Padding(10, 12), s.Gap(10), s.Align(s.Center), s.Radius(10), s.Background(st.inputBg), s.BorderWidth(1), s.BorderColor(pal.Border)).
 							Children(func() {
-								ui.Box(c).
-									Size(30, 30).
-									Radius(8).
-									Background(st.keyBg).
-									Border(1, pal.Border).
-									Center().
-									Shrink(0).
+								ui.Box().
+									Style(s.Width(30), s.Height(30), s.Radius(8), s.Background(st.keyBg), s.BorderWidth(1), s.BorderColor(pal.Border), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).
 									Children(func() {
 										if bmp := theme.AgentBrandBitmap(kind, pal.Dark); bmp != nil {
-											ui.Image(c, bmp).Size(20, 20).Fit(ui.Contain)
+											ui.Image(bmp).Fit(ui.Contain).Style(s.Width(20), s.Height(20))
 										} else if svg := theme.Icon("bot"); svg != nil {
-											ui.Icon(c, svg).FontSize(15).TextColor(pal.Ink)
+											ui.Icon(svg).Style(s.FontSize(15), s.TextColor(pal.Ink))
 										}
 									})
-								ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-									ui.Text(c, kind).FontSize(13).FontWeight(650).TextColor(pal.Ink)
-									ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-										theme.StatusDot(c, dotCol, 6)
-										ui.Text(c, agState).Font("monospace").FontSize(11).TextColor(pal.Muted)
+								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+									ui.Text(kind).Style(s.FontSize(13), s.FontWeight(650), s.TextColor(pal.Ink))
+									ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
+										theme.StatusDot(dotCol, 6)
+										ui.Text(agState).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(pal.Muted))
 									})
 									if detail := mapString(ag, "detail"); detail != "" {
-										ui.Text(c, detail).FontSize(11).TextColor(pal.Subtle).SingleLine().Ellipsis("…")
+										ui.Text(detail).Style(s.FontSize(11), s.TextColor(pal.Subtle), s.SingleLine(true), s.Ellipsis("…"))
 									}
 								})
 								available, hasAvail := mapBool(ag, "available")
-								ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+								ui.Row().Style(s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 									if !connected && hasAvail && !available {
-										if braunAccessButton(c, pal, fmt.Sprintf("env-ag-inst-%s-%s", env.ID, kind), btnAccent, "download", "一键安装", "一键安装 "+kind, p.client == nil).Clicked() {
-											p.OpenPluginsToolchain(env.ID, svc)
-										}
+										braunAccessButton(pal, fmt.Sprintf("env-ag-inst-%s-%s", env.ID, kind), btnAccent, "download", "一键安装", "一键安装 "+kind, p.client == nil).OnClick(func() {
+											p.OpenPluginsToolchain(canonicalToolchainEnvID(env.ID))
+											p.bumpUI()
+										})
 									}
-									if braunAccessButton(c, pal, fmt.Sprintf("env-ag-act-%s-%s", env.ID, kind), btnSecondary, "", actionLbl, actionLbl+" "+kind, p.client == nil).Clicked() {
+									braunAccessButton(pal, fmt.Sprintf("env-ag-act-%s-%s", env.ID, kind), btnSecondary, "", actionLbl, actionLbl+" "+kind, p.client == nil).OnClick(func() {
 										go func() {
 											ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 											defer cancel()
 											if _, err := p.client.EnvironmentAgentAction(ctx, env.ID, kind, action, false); err != nil {
 												p.setTabStatus(state.SettingsTabConnections, "切换 Agent 状态失败："+err.Error(), "")
 											} else {
-												p.loadConnectionsAsync(svc)
+												p.loadConnectionsAsync()
 											}
-											svc.Invalidate()
+											p.notifyAsync()
 										}()
-									}
+									})
 								})
 							})
 					}
@@ -791,10 +796,10 @@ func (p *Page) renderConnectionsTab(c *ui.Context, pal theme.Palette, svc ui.Ser
 	})
 
 	// 2. SSH 远程主机连接 CRUD
-	braunCard(c, pal, "conn-ssh-card", "SSH 远程主机连接", "配置远程开发机与 GPU 服务器，支持测试连通、一键连接 / 断开与编辑删除（/api/v1/connections/ssh）", nil, func() {
+	braunCard(pal, "conn-ssh-card", "SSH 远程主机连接", "配置远程开发机与 GPU 服务器，支持测试连通、一键连接 / 断开与编辑删除（/api/v1/connections/ssh）", nil, func() {
 		if len(p.connections.snap.SSH) == 0 {
-			ui.Text(c, "尚未配置 SSH 远程连接。点击页面右上角「添加 SSH 连接」添加远程服务器。").
-				FontSize(12.5).TextColor(pal.Subtle).Padding(4, 2)
+			ui.Text("尚未配置 SSH 远程连接。点击页面右上角「添加 SSH 连接」添加远程服务器。").
+				Style(s.FontSize(12.5), s.TextColor(pal.Subtle), s.Padding(4, 2))
 			return
 		}
 
@@ -808,44 +813,47 @@ func (p *Page) renderConnectionsTab(c *ui.Context, pal theme.Palette, svc ui.Ser
 			addr := fmt.Sprintf("%s@%s:%d", user, rec.Host, port)
 			online := rec.Connected || strings.EqualFold(rec.State, "connected")
 
-			ui.Column(c).
+			ui.Column().
 				Key(fmt.Sprintf("conn-ssh-%d-%s", i, rec.ID)).
-				FillWidth().
-				Padding(12, 14).
-				Gap(8).
-				Radius(10).
-				Background(st.inputBg).
-				Border(1, pal.Border).
+				Style(s.Width(s.Fill), s.Padding(12, 14), s.Gap(8), s.Radius(10), s.Background(st.inputBg), s.BorderWidth(1), s.BorderColor(pal.Border)).
 				Children(func() {
-					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 						dot := pal.Subtle
 						stLbl := "未连接"
 						if online {
 							dot = st.okFg
 							stLbl = "已连接"
 						}
-						theme.StatusDot(c, dot, 8)
-						ui.Text(c, firstNonEmpty(rec.DisplayName, rec.ProfileName, rec.Host, rec.ID)).FontSize(13.5).Bold().TextColor(pal.Ink)
-						braunPill(c, st.keyBg, pal.Muted, pal.Border, &dot, stLbl)
-						ui.Box(c).Grow(1)
-						if braunAccessButton(c, pal, "ssh-test-"+rec.ID, btnSecondary, "bolt", "测试", "测试 SSH "+rec.Host, false).Clicked() {
-							p.testSSHConnAsync(rec.ID, map[string]any{"host": rec.Host, "port": port, "user": user}, svc)
-						}
+						theme.StatusDot(dot, 8)
+						ui.Text(firstNonEmpty(rec.DisplayName, rec.ProfileName, rec.Host, rec.ID)).Style(s.FontSize(13.5), s.FontWeight(s.Bold), s.TextColor(pal.Ink))
+						braunPill(st.keyBg, pal.Muted, pal.Border, &dot, stLbl)
+						ui.Box().Style(s.Grow(1))
+						braunAccessButton(pal, "ssh-test-"+rec.ID, btnSecondary, "bolt", "测试", "测试 SSH "+rec.Host, false).OnClick(func() {
+							payload := map[string]any{"host": rec.Host, "port": port, "user": user}
+							if rec.KeyPath != "" {
+								payload["identity_file"] = rec.KeyPath
+							}
+							if rec.Workspace != "" {
+								payload["workspace"] = rec.Workspace
+							}
+							p.testSSHConnAsync(rec.ID, rec.ID, payload)
+							p.bumpUI()
+						})
 						if online {
-							if braunAccessButton(c, pal, "ssh-disc-"+rec.ID, btnSecondary, "wifi-off", "断开", "断开 SSH "+rec.Host, p.client == nil).Clicked() {
+							braunAccessButton(pal, "ssh-disc-"+rec.ID, btnSecondary, "wifi-off", "断开", "断开 SSH "+rec.Host, p.client == nil).OnClick(func() {
 								go func() {
 									ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 									defer cancel()
 									if _, err := p.client.DisconnectSSHConnection(ctx, rec.ID); err != nil {
 										p.setTabStatus(state.SettingsTabConnections, "断开 SSH 失败："+err.Error(), "")
 									} else {
-										p.loadConnectionsAsync(svc)
+										p.loadConnectionsAsync()
 									}
-									svc.Invalidate()
+									p.notifyAsync()
 								}()
-							}
+							})
 						} else {
-							if braunAccessButton(c, pal, "ssh-conn-"+rec.ID, btnPrimary, "wifi", "连接", "连接 SSH "+rec.Host, p.client == nil).Clicked() {
+							braunAccessButton(pal, "ssh-conn-"+rec.ID, btnPrimary, "wifi", "连接", "连接 SSH "+rec.Host, p.client == nil).OnClick(func() {
 								go func() {
 									ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 									defer cancel()
@@ -853,13 +861,13 @@ func (p *Page) renderConnectionsTab(c *ui.Context, pal theme.Palette, svc ui.Ser
 										p.setTabStatus(state.SettingsTabConnections, "连接 SSH 失败："+err.Error(), "")
 									} else {
 										p.setTabStatus(state.SettingsTabConnections, "", "已连接 SSH："+rec.Host)
-										p.loadConnectionsAsync(svc)
+										p.loadConnectionsAsync()
 									}
-									svc.Invalidate()
+									p.notifyAsync()
 								}()
-							}
+							})
 						}
-						if braunAccessButton(c, pal, "ssh-edit-"+rec.ID, btnSecondary, "edit", "编辑", "编辑 SSH "+rec.Host, false).Clicked() {
+						braunAccessButton(pal, "ssh-edit-"+rec.ID, btnSecondary, "edit", "编辑", "编辑 SSH "+rec.Host, false).OnClick(func() {
 							p.connections.editorOpen = true
 							p.connections.editID = rec.ID
 							p.connections.editName = firstNonEmpty(rec.DisplayName, rec.ProfileName)
@@ -868,8 +876,10 @@ func (p *Page) renderConnectionsTab(c *ui.Context, pal theme.Palette, svc ui.Ser
 							p.connections.editUser = user
 							p.connections.editKeyPath = rec.KeyPath
 							p.connections.editWork = rec.Workspace
-						}
-						if braunAccessButton(c, pal, "ssh-del-"+rec.ID, btnDanger, "trash", "删除", "删除 SSH "+rec.Host, false).Clicked() {
+							delete(p.connections.testResults, "__editor__")
+							p.bumpUI()
+						})
+						braunAccessButton(pal, "ssh-del-"+rec.ID, btnDanger, "trash", "删除", "删除 SSH "+rec.Host, false).OnClick(func() {
 							if p.client == nil {
 								next := make([]api.SSHConnectionRecord, 0, len(p.connections.snap.SSH))
 								for _, item := range p.connections.snap.SSH {
@@ -878,6 +888,7 @@ func (p *Page) renderConnectionsTab(c *ui.Context, pal theme.Palette, svc ui.Ser
 									}
 								}
 								p.connections.snap.SSH = next
+								p.bumpUI()
 							} else {
 								go func() {
 									ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -885,77 +896,79 @@ func (p *Page) renderConnectionsTab(c *ui.Context, pal theme.Palette, svc ui.Ser
 									if err := p.client.DeleteSSHConnection(ctx, rec.ID); err != nil {
 										p.setTabStatus(state.SettingsTabConnections, "删除 SSH 失败："+err.Error(), "")
 									} else {
-										p.loadConnectionsAsync(svc)
+										p.loadConnectionsAsync()
 									}
-									svc.Invalidate()
+									p.notifyAsync()
 								}()
 							}
-						}
+						})
 					})
 
-					ui.Row(c).FillWidth().Wrap().Gap(10).Children(func() {
-						ui.Text(c, addr).Font("monospace").FontSize(11.5).TextColor(pal.Muted)
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(10)).Children(func() {
+						ui.Text(addr).Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(pal.Muted))
 						if rec.Workspace != "" {
-							ui.Text(c, "工作区: "+rec.Workspace).Font("monospace").FontSize(11.5).TextColor(pal.Subtle)
+							ui.Text("工作区: "+rec.Workspace).Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(pal.Subtle))
 						}
 					})
 					if rec.Error != "" {
-						braunBanner(c, pal, "ssh-err-"+rec.ID, "error", rec.Error)
+						braunBanner(pal, "ssh-err-"+rec.ID, "error", rec.Error)
 					}
 					if msg := p.connections.testResults[rec.ID]; msg != "" {
-						braunBanner(c, pal, "ssh-test-res-"+rec.ID, "info", msg)
+						braunBanner(pal, "ssh-test-res-"+rec.ID, "info", msg)
 					}
 				})
 		}
 	})
 }
 
-func (p *Page) renderSSHEditor(c *ui.Context, pal theme.Palette, svc ui.Services) {
+func (p *Page) renderSSHEditor(pal theme.Palette) {
 	st := tokensFor(pal)
 	heading := "新增 SSH 连接"
 	if p.connections.editID != "" {
 		heading = "编辑 SSH 连接 · " + p.connections.editID
 	}
-	ui.Column(c).
+	ui.Column().
 		Key("conn-ssh-editor").
-		FillWidth().
-		Padding(14, 16).
-		Gap(10).
-		Radius(11).
-		Background(st.inputBg).
-		Border(1, st.orangeBar).
+		Style(s.Width(s.Fill), s.Padding(14, 16), s.Gap(10), s.Radius(11), s.Background(st.inputBg), s.BorderWidth(1), s.BorderColor(st.orangeBar)).
 		Children(func() {
-			ui.Text(c, heading).FontSize(13.5).Bold().TextColor(pal.Ink)
-			ui.Row(c).FillWidth().Wrap().Gap(10).Children(func() {
-				braunFieldInput(c, pal, "ssh-ed-name", "显示名称", "如：GPU Lab Server", &p.connections.editName, false)
-				braunFieldInput(c, pal, "ssh-ed-host", "主机 IP / 域名", "10.0.0.2", &p.connections.editHost, false)
+			ui.Text(heading).Style(s.FontSize(13.5), s.FontWeight(s.Bold), s.TextColor(pal.Ink))
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(10)).Children(func() {
+				braunFieldInput(pal, "ssh-ed-name", "显示名称", "如：GPU Lab Server", &p.connections.editName, false)
+				braunFieldInput(pal, "ssh-ed-host", "主机 IP / 域名", "10.0.0.2", &p.connections.editHost, false, p.bumpInput)
 			})
-			ui.Row(c).FillWidth().Wrap().Gap(10).Children(func() {
-				braunFieldInput(c, pal, "ssh-ed-port", "端口", "22", &p.connections.editPort, false)
-				braunFieldInput(c, pal, "ssh-ed-user", "用户名", "ubuntu / root", &p.connections.editUser, false)
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(10)).Children(func() {
+				braunFieldInput(pal, "ssh-ed-port", "端口", "22", &p.connections.editPort, false)
+				braunFieldInput(pal, "ssh-ed-user", "用户名", "ubuntu / root", &p.connections.editUser, false)
 			})
-			ui.Row(c).FillWidth().Wrap().Gap(10).Children(func() {
-				braunFieldInput(c, pal, "ssh-ed-key", "私钥路径（可选）", "~/.ssh/id_ed25519", &p.connections.editKeyPath, false)
-				braunFieldInput(c, pal, "ssh-ed-work", "默认远程工作区", "/home/ubuntu/workspace", &p.connections.editWork, false)
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(10)).Children(func() {
+				braunFieldInput(pal, "ssh-ed-key", "私钥绝对路径（可选）", "/home/ubuntu/.ssh/id_ed25519", &p.connections.editKeyPath, false)
+				braunFieldInput(pal, "ssh-ed-work", "默认远程工作区", "/home/ubuntu/workspace", &p.connections.editWork, false)
 			})
 			if msg := p.connections.testResults["__editor__"]; msg != "" {
-				braunBanner(c, pal, "ssh-ed-test-msg", "info", msg)
+				braunBanner(pal, "ssh-ed-test-msg", "info", msg)
 			}
-			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-				if braunButton(c, pal, "ssh-ed-test", btnSecondary, "bolt", "测试连接", strings.TrimSpace(p.connections.editHost) == "").Clicked() {
-					p.testSSHConnAsync(p.connections.editID, p.sshEditorPayload(), svc)
-				}
-				if braunButton(c, pal, "ssh-ed-cancel", btnSecondary, "", "取消", false).Clicked() {
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
+				braunButton(pal, "ssh-ed-test", btnSecondary, "bolt", "测试连接", p.bindInputDisabled(func() bool {
+					return strings.TrimSpace(p.connections.editHost) == ""
+				})).OnClick(func() {
+					p.testSSHConnAsync(p.connections.editID, "__editor__", p.sshEditorPayload())
+					p.bumpUI()
+				})
+				braunButton(pal, "ssh-ed-cancel", btnSecondary, "", "取消", false).OnClick(func() {
 					p.connections.editorOpen = false
-				}
-				if braunButton(c, pal, "ssh-ed-save", btnPrimary, "check", "保存连接", strings.TrimSpace(p.connections.editHost) == "").Clicked() {
-					p.saveSSHConnAsync(p.connections.editID, p.sshEditorPayload(), svc)
-				}
+					p.bumpUI()
+				})
+				braunButton(pal, "ssh-ed-save", btnPrimary, "check", "保存连接", p.bindInputDisabled(func() bool {
+					return strings.TrimSpace(p.connections.editHost) == ""
+				})).OnClick(func() {
+					p.saveSSHConnAsync(p.connections.editID, p.sshEditorPayload())
+					p.bumpUI()
+				})
 			})
 		})
 }
 
-func (p *Page) renderAgentUpgradePanel(c *ui.Context, pal theme.Palette, svc ui.Services) {
+func (p *Page) renderAgentUpgradePanel(pal theme.Palette) {
 	st := tokensFor(pal)
 	running := p.isUpgradeJobRunning()
 	job := p.connections.upgradeJob
@@ -971,12 +984,12 @@ func (p *Page) renderAgentUpgradePanel(c *ui.Context, pal theme.Palette, svc ui.
 		subtitle = firstNonEmpty(job.Detail, "批量升级任务已结束。")
 	}
 
-	braunCard(c, pal, "conn-agent-upgrade-panel", title, subtitle, func() {
+	braunCard(pal, "conn-agent-upgrade-panel", title, subtitle, func() {
 		if !showJobView {
-			if nextMode, changed := braunSegmented(c, pal, "conn-upgrade-scope", []segOption{
+			braunSegmented(pal, "conn-upgrade-scope", []segOption{
 				{Value: "all", Label: "全部节点"},
 				{Value: "node", Label: "当前节点 (" + p.envDisplayName(p.connections.selectedHostID) + ")"},
-			}, p.connections.upgradeMode); changed {
+			}, p.connections.upgradeMode, func(nextMode string) {
 				p.connections.upgradeMode = nextMode
 				sel := make(map[string]bool)
 				for _, t := range p.filteredUpgradeTargets() {
@@ -985,34 +998,36 @@ func (p *Page) renderAgentUpgradePanel(c *ui.Context, pal theme.Palette, svc ui.
 					}
 				}
 				p.connections.upgradeSelected = sel
-			}
+				p.bumpUI()
+			})
 		} else if running {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				theme.LiveSpinner(c, pal, 13)
-				braunPill(c, pal.OrangeSoft, st.orangeBar, st.orangeBar, nil, "升级进行中")
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				theme.LiveSpinner(pal, 13)
+				braunPill(pal.OrangeSoft, st.orangeBar, st.orangeBar, nil, "升级进行中")
 			})
 		} else if job != nil {
 			switch job.Status {
 			case "completed":
 				dot := st.okFg
-				braunPill(c, st.okBg, st.okFg, st.okBorder, &dot, "升级完成")
+				braunPill(st.okBg, st.okFg, st.okBorder, &dot, "升级完成")
 			case "cancelled":
-				braunPill(c, st.warnBg, st.warnFg, st.warnBorder, nil, "已取消")
+				braunPill(st.warnBg, st.warnFg, st.warnBorder, nil, "已取消")
 			default:
 				dot := st.dangerFg
-				braunPill(c, st.dangerBg, st.dangerFg, st.dangerBorder, &dot, "部分失败")
+				braunPill(st.dangerBg, st.dangerFg, st.dangerBorder, &dot, "部分失败")
 			}
 		}
 		closeLbl := "关闭"
 		if running {
 			closeLbl = "放入后台运行"
 		}
-		if braunButton(c, pal, "conn-upgrade-close", btnSecondary, "x", closeLbl, false).Clicked() {
+		braunButton(pal, "conn-upgrade-close", btnSecondary, "x", closeLbl, false).OnClick(func() {
 			p.connections.upgradeOpen = false
-		}
+			p.bumpUI()
+		})
 	}, func() {
 		if p.connections.upgradeJobErr != "" {
-			braunBanner(c, pal, "conn-upgrade-job-err", "error", p.connections.upgradeJobErr)
+			braunBanner(pal, "conn-upgrade-job-err", "error", p.connections.upgradeJobErr)
 		}
 
 		// Phase 2: Live Progress & Streaming Terminal Log
@@ -1050,19 +1065,14 @@ func (p *Page) renderAgentUpgradePanel(c *ui.Context, pal theme.Palette, svc ui.
 				barCol = st.dangerFg
 			}
 
-			ui.Column(c).
+			ui.Column().
 				Key("conn-upgrade-progress-box").
-				FillWidth().
-				Padding(10, 12).
-				Gap(8).
-				Radius(9).
-				Background(st.inputBg).
-				Border(1, pal.Border).
+				Style(s.Width(s.Fill), s.Padding(10, 12), s.Gap(8), s.Radius(9), s.Background(st.inputBg), s.BorderWidth(1), s.BorderColor(pal.Border)).
 				Children(func() {
-					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, fmt.Sprintf("总进度：%d / %d", cur, total)).
-							FontSize(12.5).FontWeight(650).TextColor(pal.Ink)
-						ui.Box(c).Grow(1)
+					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+						ui.Textf("总进度：%d / %d", cur, total).
+							Style(s.FontSize(12.5), s.FontWeight(650), s.TextColor(pal.Ink))
+						ui.Box().Style(s.Grow(1))
 						statusLine := jobDetail
 						if running {
 							if targetName != "" {
@@ -1071,15 +1081,11 @@ func (p *Page) renderAgentUpgradePanel(c *ui.Context, pal theme.Palette, svc ui.
 								statusLine = "正在准备升级队列…"
 							}
 						}
-						ui.Text(c, statusLine).FontSize(12).TextColor(pal.Muted)
+						ui.Text(statusLine).Style(s.FontSize(12), s.TextColor(pal.Muted))
 					})
 					// Braun proportional progress rail
-					ui.Row(c).
-						FillWidth().
-						Height(6).
-						Radius(3).
-						Background(st.keyBg).
-						Clip().
+					ui.Row().
+						Style(s.Width(s.Fill), s.Height(6), s.Radius(3), s.Background(st.keyBg), s.Overflow(s.Clip)).
 						Children(func() {
 							fillPct := pct * 100
 							if running && fillPct < 8 {
@@ -1089,10 +1095,10 @@ func (p *Page) renderAgentUpgradePanel(c *ui.Context, pal theme.Palette, svc ui.
 								fillPct = 100
 							}
 							if fillPct > 0 {
-								ui.Box(c).Grow(fillPct).FillHeight().Radius(3).Background(barCol)
+								ui.Box().Style(s.Grow(fillPct), s.Height(s.Fill), s.Radius(3), s.Background(barCol))
 							}
 							if rem := 100 - fillPct; rem > 0 {
-								ui.Box(c).Grow(rem).FillHeight()
+								ui.Box().Style(s.Grow(rem), s.Height(s.Fill))
 							}
 						})
 				})
@@ -1108,55 +1114,48 @@ func (p *Page) renderAgentUpgradePanel(c *ui.Context, pal theme.Palette, svc ui.
 				displayLog = "...（已省略较早输出）\n" + displayLog[len(displayLog)-8000:]
 			}
 
-			logColor := ui.RGB(134, 239, 172)
+			logColor := s.RGB(134, 239, 172)
 			if jobStatus == "failed" {
-				logColor = ui.RGB(252, 165, 165)
+				logColor = s.RGB(252, 165, 165)
 			}
-			ui.Column(c).
+			ui.Column().
 				Key("conn-upgrade-log-well").
-				FillWidth().
-				MaxHeight(280).
-				Radius(9).
-				Background(ui.RGB(12, 15, 22)).
-				Border(1, pal.BorderStrong).
-				Clip().
+				Style(s.Width(s.Fill), s.MaxHeight(280), s.Radius(9), s.Background(s.RGB(12, 15, 22)), s.BorderWidth(1), s.BorderColor(pal.BorderStrong), s.Overflow(s.Clip)).
 				Children(func() {
-					ui.Scroll(c.Key("conn-upgrade-log-scroll")).
-						FillWidth().
-						MaxHeight(280).
+					ui.ScrollView().Key("conn-upgrade-log-scroll").
+						Style(s.Width(s.Fill), s.MaxHeight(280)).
 						Children(func() {
-							ui.Box(c).FillWidth().Padding(10, 12).Children(func() {
-								ui.Text(c, displayLog).
-									Font("monospace").
-									FontSize(11.5).
-									LineHeight(1.5).
-									TextColor(logColor).
+							ui.Box().Style(s.Width(s.Fill), s.Padding(10, 12)).Children(func() {
+								ui.Text(displayLog).
+									Style(s.Font("monospace"), s.FontSize(11.5), s.LineHeight(1.5), s.TextColor(logColor)).
 									Selectable()
 							})
 						})
 				})
 
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 				if running {
-					ui.Text(c, "关闭此面板后任务将继续在后台执行，随时可点「查看升级进度」返回。").
-						FontSize(11.5).TextColor(pal.Subtle)
+					ui.Text("关闭此面板后任务将继续在后台执行，随时可点「查看升级进度」返回。").
+						Style(s.FontSize(11.5), s.TextColor(pal.Subtle))
 				}
-				ui.Box(c).Grow(1)
+				ui.Box().Style(s.Grow(1))
 				if running && job != nil && job.ID != "" {
 					cancelLbl := "中止升级"
 					if p.connections.upgradeCancelling {
 						cancelLbl = "中止中…"
 					}
-					if braunButton(c, pal, "conn-upgrade-cancel-job", btnDanger, "x", cancelLbl, p.connections.upgradeCancelling).Clicked() {
-						p.cancelAgentUpgradeJobAsync(job.ID, svc)
-					}
+					braunButton(pal, "conn-upgrade-cancel-job", btnDanger, "x", cancelLbl, p.connections.upgradeCancelling).OnClick(func() {
+						p.cancelAgentUpgradeJobAsync(job.ID)
+						p.bumpUI()
+					})
 				}
 				if !running {
-					if braunButton(c, pal, "conn-upgrade-back", btnSecondary, "refresh", "返回列表", false).Clicked() {
+					braunButton(pal, "conn-upgrade-back", btnSecondary, "refresh", "返回列表", false).OnClick(func() {
 						p.connections.upgradeJob = nil
 						p.connections.upgradeJobErr = ""
-						p.fetchUpgradeTargetsAsync(svc)
-					}
+						p.fetchUpgradeTargetsAsync()
+						p.bumpUI()
+					})
 				}
 			})
 			return
@@ -1164,16 +1163,16 @@ func (p *Page) renderAgentUpgradePanel(c *ui.Context, pal theme.Palette, svc ui.
 
 		// Phase 1: Version Inspection & Selection Table
 		if p.connections.upgradeLoading {
-			ui.Row(c).FillWidth().Padding(18, 12).Gap(10).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-				theme.LiveSpinner(c, pal, 16)
-				ui.Text(c, "正在探测各环境节点的 Agent 当前版本与最新发布版本…").
-					FontSize(12.5).TextColor(pal.Muted)
+			ui.Row().Style(s.Width(s.Fill), s.Padding(18, 12), s.Gap(10), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				theme.LiveSpinner(pal, 16)
+				ui.Text("正在探测各环境节点的 Agent 当前版本与最新发布版本…").
+					Style(s.FontSize(12.5), s.TextColor(pal.Muted))
 			})
 			return
 		}
 
 		if p.connections.upgradeTargetsErr != "" {
-			braunBanner(c, pal, "conn-upgrade-targets-err", "error", p.connections.upgradeTargetsErr)
+			braunBanner(pal, "conn-upgrade-targets-err", "error", p.connections.upgradeTargetsErr)
 		}
 
 		targets := p.filteredUpgradeTargets()
@@ -1190,22 +1189,15 @@ func (p *Page) renderAgentUpgradePanel(c *ui.Context, pal theme.Palette, svc ui.
 		allSelected := len(targets) > 0 && selectedCount == len(targets)
 
 		// Selection toolbar
-		ui.Row(c).
+		ui.Row().
 			Key("conn-upgrade-toolbar").
-			FillWidth().
-			Padding(8, 10).
-			Gap(8).
-			Radius(8).
-			Background(st.inputBg).
-			Border(1, pal.Border).
-			AlignItems(ui.Center).
-			Wrap().
+			Style(s.Width(s.Fill), s.Padding(8, 10), s.Gap(8), s.Radius(8), s.Background(st.inputBg), s.BorderWidth(1), s.BorderColor(pal.Border), s.Align(s.Center), s.Wrap(true)).
 			Children(func() {
 				allLbl := "全选所有 Agent"
 				if allSelected {
 					allLbl = "取消全选"
 				}
-				if braunButton(c, pal, "conn-upgrade-select-all", btnSecondary, "check", allLbl, len(targets) == 0).Clicked() {
+				braunButton(pal, "conn-upgrade-select-all", btnSecondary, "check", allLbl, len(targets) == 0).OnClick(func() {
 					if p.connections.upgradeSelected == nil {
 						p.connections.upgradeSelected = map[string]bool{}
 					}
@@ -1213,8 +1205,9 @@ func (p *Page) renderAgentUpgradePanel(c *ui.Context, pal theme.Palette, svc ui.
 					for _, t := range targets {
 						p.connections.upgradeSelected[t.ID] = nextVal
 					}
-				}
-				if braunButton(c, pal, "conn-upgrade-select-updates", btnSoft, "trending-up", fmt.Sprintf("仅选有新版本 (%d)", updatableCount), len(targets) == 0).Clicked() {
+					p.bumpUI()
+				})
+				braunButton(pal, "conn-upgrade-select-updates", btnSoft, "trending-up", fmt.Sprintf("仅选有新版本 (%d)", updatableCount), len(targets) == 0).OnClick(func() {
 					next := make(map[string]bool)
 					for _, t := range targets {
 						if t.HasUpdate {
@@ -1222,50 +1215,45 @@ func (p *Page) renderAgentUpgradePanel(c *ui.Context, pal theme.Palette, svc ui.
 						}
 					}
 					p.connections.upgradeSelected = next
-				}
-				ui.Box(c).Grow(1)
-				braunPill(c, st.keyBg, pal.Muted, pal.Border, nil, fmt.Sprintf("已选中 %d / %d 个 Agent", selectedCount, len(targets)))
+					p.bumpUI()
+				})
+				ui.Box().Style(s.Grow(1))
+				braunPill(st.keyBg, pal.Muted, pal.Border, nil, fmt.Sprintf("已选中 %d / %d 个 Agent", selectedCount, len(targets)))
 			})
 
 		// Target rows list
 		if len(targets) == 0 {
-			ui.Box(c).FillWidth().Padding(16, 12).Radius(9).Background(st.inputBg).Border(1, pal.Border).Center().Children(func() {
-				ui.Text(c, "未发现符合条件的已注册 Agent（请先在各节点点击「探测 Agent」或切换到「全部节点」）。").
-					FontSize(12).TextColor(pal.Subtle)
+			ui.Box().Style(s.Width(s.Fill), s.Padding(16, 12), s.Radius(9), s.Background(st.inputBg), s.BorderWidth(1), s.BorderColor(pal.Border), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Text("未发现符合条件的已注册 Agent（请先在各节点点击「探测 Agent」或切换到「全部节点」）。").
+					Style(s.FontSize(12), s.TextColor(pal.Subtle))
 			})
 		} else {
-			ui.Column(c).
+			ui.Column().
 				Key("conn-upgrade-target-list").
-				FillWidth().
-				MaxHeight(320).
-				Radius(9).
-				Background(st.inputBg).
-				Border(1, pal.Border).
-				Clip().
+				Style(s.Width(s.Fill), s.MaxHeight(320), s.Radius(9), s.Background(st.inputBg), s.BorderWidth(1), s.BorderColor(pal.Border), s.Overflow(s.Clip)).
 				Children(func() {
-					ui.Scroll(c.Key("conn-upgrade-target-scroll")).
-						FillWidth().
-						MaxHeight(320).
+					ui.ScrollView().Key("conn-upgrade-target-scroll").
+						Style(s.Width(s.Fill), s.MaxHeight(320)).
 						Children(func() {
-							ui.Column(c).FillWidth().Padding(6).Gap(5).Children(func() {
+							ui.Column().Style(s.Width(s.Fill), s.Padding(6), s.Gap(5)).Children(func() {
 								for _, target := range targets {
 									target := target
 									checked := p.connections.upgradeSelected[target.ID]
-									rowBtn := ui.ButtonBase(c.Key("conn-up-row-" + target.ID)).
-										FillWidth().
-										Padding(8, 10).
-										Gap(10).
-										Radius(8).
-										AlignItems(ui.Center).
-										Cursor(ui.CursorPointer).
-										Label("选择升级 " + target.ID)
-									if checked {
-										rowBtn.Background(pal.OrangeSoft).Border(1, st.orangeBar)
-									} else if rowBtn.Hovered() {
-										rowBtn.Background(st.railHover).Border(1, pal.BorderStrong)
-									} else {
-										rowBtn.Background(st.paperBg).Border(1, pal.Border)
+									rowAttrs := []s.Attr{
+										s.Width(s.Fill), s.Padding(8, 10), s.Gap(10), s.Radius(8),
+										s.Align(s.Center), s.Cursor(s.CursorPointer),
 									}
+									if checked {
+										rowAttrs = append(rowAttrs, s.Background(pal.OrangeSoft), s.BorderWidth(1), s.BorderColor(st.orangeBar))
+									} else {
+										rowAttrs = append(rowAttrs,
+											s.Background(st.paperBg), s.BorderWidth(1), s.BorderColor(pal.Border),
+											s.Hover(s.Background(st.railHover), s.BorderWidth(1), s.BorderColor(pal.BorderStrong)),
+										)
+									}
+									rowBtn := ui.ButtonBase().Key("conn-up-row-" + target.ID).
+										Style(rowAttrs...).
+										Label("选择升级 " + target.ID)
 									rowBtn.Children(func() {
 										mark := "☐"
 										markCol := pal.Subtle
@@ -1273,60 +1261,61 @@ func (p *Page) renderAgentUpgradePanel(c *ui.Context, pal theme.Palette, svc ui.
 											mark = "☑"
 											markCol = st.orangeBar
 										}
-										ui.Text(c, mark).FontSize(14).TextColor(markCol).Shrink(0)
+										ui.Text(mark).Style(s.FontSize(14), s.TextColor(markCol), s.NoShrink(true))
 
 										// Brand icon
-										ui.Box(c).Size(24, 24).Radius(6).Background(st.keyBg).Border(1, pal.Border).Center().Shrink(0).Children(func() {
+										ui.Box().Style(s.Width(24), s.Height(24), s.Radius(6), s.Background(st.keyBg), s.BorderWidth(1), s.BorderColor(pal.Border), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
 											if bmp := theme.AgentBrandBitmap(target.Kind, pal.Dark); bmp != nil {
-												ui.Image(c, bmp).Size(16, 16).Fit(ui.Contain)
+												ui.Image(bmp).Fit(ui.Contain).Style(s.Width(16), s.Height(16))
 											} else if svg := theme.Icon("bot"); svg != nil {
-												ui.Icon(c, svg).FontSize(13).TextColor(pal.Ink)
+												ui.Icon(svg).Style(s.FontSize(13), s.TextColor(pal.Ink))
 											}
 										})
 
 										// Name + Environment + optional version check error
-										ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-											ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-												ui.Text(c, firstNonEmpty(target.Name, target.ID)).
-													FontSize(12.5).FontWeight(650).TextColor(pal.Ink)
-												braunPill(c, st.keyBg, pal.Subtle, pal.Border, nil, p.envDisplayName(target.ConnectionID))
+										ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+											ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+												ui.Text(firstNonEmpty(target.Name, target.ID)).
+													Style(s.FontSize(12.5), s.FontWeight(650), s.TextColor(pal.Ink))
+												braunPill(st.keyBg, pal.Subtle, pal.Border, nil, p.envDisplayName(target.ConnectionID))
 											})
 											if target.VersionError != "" {
-												ui.Text(c, target.VersionError).FontSize(11).TextColor(st.warnFg).SingleLine().Ellipsis("…")
+												ui.Text(target.VersionError).Style(s.FontSize(11), s.TextColor(st.warnFg), s.SingleLine(true), s.Ellipsis("…"))
 											}
 										})
 
 										// Version comparison: current -> latest
 										curVer := firstNonEmpty(target.CurrentVersion, "未知")
 										latVer := firstNonEmpty(target.LatestVersion, "未知")
-										ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-											ui.Text(c, curVer).Font("monospace").FontSize(11.5).TextColor(pal.Muted)
-											ui.Text(c, "→").FontSize(11).TextColor(pal.Subtle)
+										ui.Row().Style(s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+											ui.Text(curVer).Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(pal.Muted))
+											ui.Text("→").Style(s.FontSize(11), s.TextColor(pal.Subtle))
 											latCol := pal.Muted
 											if target.HasUpdate {
 												latCol = st.okFg
 											}
-											ui.Text(c, latVer).Font("monospace").FontSize(11.5).FontWeight(600).TextColor(latCol)
+											ui.Text(latVer).Style(s.Font("monospace"), s.FontSize(11.5), s.FontWeight(600), s.TextColor(latCol))
 										})
 
 										// Status badge
 										if target.VersionError != "" {
-											braunPill(c, st.warnBg, st.warnFg, st.warnBorder, nil, "检查失败")
+											braunPill(st.warnBg, st.warnFg, st.warnBorder, nil, "检查失败")
 										} else if target.HasUpdate {
 											dot := st.okFg
-											braunPill(c, st.okBg, st.okFg, st.okBorder, &dot, "可升级")
+											braunPill(st.okBg, st.okFg, st.okBorder, &dot, "可升级")
 										} else if curVer == "未知" {
-											braunPill(c, st.keyBg, pal.Subtle, pal.Border, nil, "版本未知")
+											braunPill(st.keyBg, pal.Subtle, pal.Border, nil, "版本未知")
 										} else {
-											braunPill(c, st.keyBg, pal.Muted, pal.Border, nil, "已是最新")
+											braunPill(st.keyBg, pal.Muted, pal.Border, nil, "已是最新")
 										}
 									})
-									if rowBtn.Clicked() {
+									rowBtn.OnClick(func() {
 										if p.connections.upgradeSelected == nil {
 											p.connections.upgradeSelected = map[string]bool{}
 										}
 										p.connections.upgradeSelected[target.ID] = !checked
-									}
+										p.bumpUI()
+									})
 								}
 							})
 						})
@@ -1334,18 +1323,21 @@ func (p *Page) renderAgentUpgradePanel(c *ui.Context, pal theme.Palette, svc ui.
 		}
 
 		// Action footer
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			if braunButton(c, pal, "conn-upgrade-recheck", btnSecondary, "refresh", "重新检测", p.client == nil).Clicked() {
-				p.fetchUpgradeTargetsAsync(svc)
-			}
-			ui.Box(c).Grow(1)
-			if braunButton(c, pal, "conn-upgrade-cancel", btnSecondary, "", "取消", false).Clicked() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+			braunButton(pal, "conn-upgrade-recheck", btnSecondary, "refresh", "重新检测", p.client == nil).OnClick(func() {
+				p.fetchUpgradeTargetsAsync()
+				p.bumpUI()
+			})
+			ui.Box().Style(s.Grow(1))
+			braunButton(pal, "conn-upgrade-cancel", btnSecondary, "", "取消", false).OnClick(func() {
 				p.connections.upgradeOpen = false
-			}
+				p.bumpUI()
+			})
 			startLbl := fmt.Sprintf("开始升级选中 Agent (%d)", selectedCount)
-			if braunButton(c, pal, "conn-upgrade-start", btnAccent, "trending-up", startLbl, selectedCount == 0 || p.connections.upgradeStarting || p.client == nil).Clicked() {
-				p.startAgentBatchUpgradeAsync(svc)
-			}
+			braunButton(pal, "conn-upgrade-start", btnAccent, "trending-up", startLbl, selectedCount == 0 || p.connections.upgradeStarting || p.client == nil).OnClick(func() {
+				p.startAgentBatchUpgradeAsync()
+				p.bumpUI()
+			})
 		})
 	})
 }

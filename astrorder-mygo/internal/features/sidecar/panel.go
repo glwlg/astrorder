@@ -3,15 +3,19 @@
 package sidecar
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"image"
 	"path"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
@@ -32,6 +36,9 @@ type Panel struct {
 	store  *state.Store
 	client *api.Client
 
+	revMu sync.Mutex
+	rev   *state.LocalRev
+
 	// Platform action hooks (default to mygo.Shell / api.Client; overridable in unit tests).
 	openPathFn         func(string) error
 	writeFileFn        func(ctx context.Context, path, content, sessionID, connectionID string) error
@@ -46,25 +53,27 @@ type Panel struct {
 	contentSearchSeq atomic.Uint64
 	gitStatusSeq     atomic.Uint64
 	gitDiffSeq       atomic.Uint64
+	worktreeSeq      atomic.Uint64
 	blackboardSeq    atomic.Uint64
 	bastionSeq       atomic.Uint64
-	codeSaveShortcut atomic.Bool
-	codeFindShortcut atomic.Bool
-	codeGotoShortcut atomic.Bool
 
 	// Async loading & shared plugin/terminal state (protected by mu).
-	mu               sync.Mutex
-	lastSessionKey   string
-	lastWorkspace    string
-	loadedFilesFor   string
-	loadedChangesFor string
-	loadedBBFor      string
-	fileLoading      bool
-	codeSaving       bool
-	codeHasSavedRes  bool
-	codeSavedPath    string
-	codeSavedContent string
-	diffLoading      bool
+	mu                   sync.Mutex
+	lastSessionKey       string
+	lastWorkspace        string
+	loadedFilesFor       string
+	loadedChangesFor     string
+	loadedBBFor          string
+	fileLoading          bool
+	codeSaving           bool
+	codeSavingPaths      map[string]bool
+	fileSaveSeqByPath    map[string]uint64
+	pendingSavedDocs     map[string]savedDocResult
+	fileMtimeCache       map[string]int64
+	codeHasSavedRes      bool
+	codeSavedPath        string
+	codeSavedContent     string
+	diffLoading          bool
 	searchLoading        bool
 	searchQuerySent      string
 	searchResults        []api.FileTreeEntry
@@ -74,6 +83,20 @@ type Panel struct {
 	contentSearchResults []fileContentMatch
 	fileMutating         bool
 	dirLoading           map[string]bool
+
+	// Git / Worktree management state (protected by mu where mutated from goroutines).
+	gitMutating        bool
+	gitFileMetaMap     map[string]gitFileMeta
+	worktreesLoadedFor string
+	worktreesLoading   bool
+	worktreesMutating  bool
+	worktreesErr       string
+	worktreesData      api.GitWorktreesResponse
+
+	// WebAI provider & pending ask handoff state (protected by mu).
+	webAIProviderID     string
+	webAIPendingAskSeq  uint64
+	webAIPendingAskText string
 
 	// Developer plugins host & workbench navigation hook (protected by mu).
 	opsPage        *ops.Page
@@ -127,26 +150,26 @@ type Panel struct {
 	bastionErr        string
 	termCmdRunning    bool
 	termLogs          []terminalLogEntry
-	termCmdInput      string
+	termCmdInput      *ui.Signal[string]
 
 	// Platform-specific native terminal state (terminal_desktop.go / terminal_other.go).
 	termState platformTerminalState
 
 	// Files tab & per-file independent viewer tabs UI state (main thread + mu-protected cache).
-	fileQuery            string
+	fileQuery            *ui.Signal[string]
 	lastFileQuery        string
 	fileSearchMode       string // "name" | "content"
 	hideHiddenFiles      bool
 	openFileTreeMenuPath string
 	selectedTreePath     string
 	allDirsExpanded      bool
-	newFileOpen          bool
-	newFilePath          string
+	newFileOpen          *ui.Signal[bool]
+	newFilePath          *ui.Signal[string]
 	fileModalKind        string // "" | "new-file" | "new-dir" | "rename" | "delete"
-	fileModalOpen        bool
+	fileModalOpen        *ui.Signal[bool]
 	fileModalParentDir   string
 	fileModalTarget      api.FileTreeEntry
-	fileModalInput       string
+	fileModalInput       *ui.Signal[string]
 	fileModalEpoch       uint64
 	fileModalSnap        panelSnapshot
 	expandedDirs         map[string]bool
@@ -170,23 +193,37 @@ type Panel struct {
 	imageZoomMap         map[string]float32
 	imageFitMap          map[string]bool
 	imageRotMap          map[string]int
-	imageStageHandles    map[string]*ui.Handle
 
-	// Changes tab UI state (main thread).
-	changesCollapsed bool
-	diffLayout       editor.DiffLayout
-	diffWrap         bool
-	diffState        *editor.DiffState
-	diffRawFallback  *editor.State
-	diffPath         string
-	diffRaw          string
-	diffKind         diffViewKind
-	diffMetaNote     string
-	diffHunkCount    int
+	// Changes & Worktree tab UI state (main thread).
+	changesSubTab        string // "changes" | "worktrees"
+	diffScope            string // "all" | "staged" | "unstaged"
+	changesCollapsed     bool
+	diffLayout           editor.DiffLayout
+	diffWrap             bool
+	diffState            *editor.DiffState
+	diffRawFallback      *editor.State
+	diffPath             string
+	diffRaw              string
+	diffKind             diffViewKind
+	diffMetaNote         string
+	diffHunkCount        int
+	gitDiscardPath       string
+	gitDiscardUntracked  bool
+	wtBaseRefInput       *ui.Signal[string]
+	wtLayout             string
+	wtModalTarget        api.GitWorktreeEntry
+	wtRemoveForce        bool
+	wtRemoveDeleteBranch bool
+
+	// Save conflict & dirty reload confirmation modal state (conflict handoff guarded by mu).
+	pendingSaveConflict bool
+	saveConflictSnap    panelSnapshot
+	saveConflictPath    string
+	saveConflictContent string
+	reloadConfirmPath   string
 
 	// Blackboard tab UI state (main thread).
 	bbScope string // "session" | "global"
-	mdOpts  markdown.Options
 
 	// Cached Braun editor themes.
 	editorThemeLight *editor.Theme
@@ -198,13 +235,23 @@ func New(store *state.Store, client *api.Client) *Panel {
 	return &Panel{
 		store:              store,
 		client:             client,
-		openPathFn:         defaultOpenPath,
-		pickUploadFilesFn:  defaultPickUploadFiles,
-		saveDownloadFileFn: defaultSaveDownloadFile,
+		rev:                state.NewLocalRev(),
+		termCmdInput:       ui.NewSignal("").OwnedWrite(),
+		fileQuery:          ui.NewSignal("").OwnedWrite(),
+		newFileOpen:        ui.NewSignal(false).OwnedWrite(),
+		newFilePath:        ui.NewSignal("").OwnedWrite(),
+		fileModalOpen:      ui.NewSignal(false).OwnedWrite(),
+		fileModalInput:     ui.NewSignal("").OwnedWrite(),
+		wtBaseRefInput:     ui.NewSignal("").OwnedWrite(),
 		expandedDirs:       make(map[string]bool),
 		dirLoading:         make(map[string]bool),
 		codeFontSize:       12.5,
 		codeLineNumbers:    editor.LineNumbersOn,
+		codeSavingPaths:    make(map[string]bool),
+		fileSaveSeqByPath:  make(map[string]uint64),
+		pendingSavedDocs:   make(map[string]savedDocResult),
+		fileMtimeCache:     make(map[string]int64),
+		gitFileMetaMap:     make(map[string]gitFileMeta),
 		fileDocs:           make(map[string]*openFileDoc),
 		fileContentCache:   make(map[string]string),
 		fileLoadingMap:     make(map[string]bool),
@@ -216,7 +263,6 @@ func New(store *state.Store, client *api.Client) *Panel {
 		imageZoomMap:       make(map[string]float32),
 		imageFitMap:        make(map[string]bool),
 		imageRotMap:        make(map[string]int),
-		imageStageHandles:  make(map[string]*ui.Handle),
 		sheetCache:         make(map[string]*sidecarSheetEntry),
 		sheetLoadingMap:    make(map[string]bool),
 		sheetRequested:     make(map[string]bool),
@@ -224,8 +270,155 @@ func New(store *state.Store, client *api.Client) *Panel {
 		sheetStates:        make(map[string]*sheetViewState),
 		officePreviewMode:  make(map[string]string),
 		diffLayout:         editor.DiffUnified,
+		diffScope:          "all",
+		changesSubTab:      "changes",
+		wtLayout:           "sibling",
 		bbScope:            "session",
 	}
+}
+
+func (p *Panel) localRev() *state.LocalRev {
+	p.revMu.Lock()
+	defer p.revMu.Unlock()
+	if p.rev == nil {
+		p.rev = state.NewLocalRev()
+	}
+	return p.rev
+}
+
+func (p *Panel) fileQuerySig() *ui.Signal[string] {
+	if p.fileQuery == nil {
+		p.fileQuery = ui.NewSignal("").OwnedWrite()
+	}
+	return p.fileQuery
+}
+
+func (p *Panel) newFileOpenSig() *ui.Signal[bool] {
+	if p.newFileOpen == nil {
+		p.newFileOpen = ui.NewSignal(false).OwnedWrite()
+	}
+	return p.newFileOpen
+}
+
+func (p *Panel) newFilePathSig() *ui.Signal[string] {
+	if p.newFilePath == nil {
+		p.newFilePath = ui.NewSignal("").OwnedWrite()
+	}
+	return p.newFilePath
+}
+
+func (p *Panel) fileModalOpenSig() *ui.Signal[bool] {
+	if p.fileModalOpen == nil {
+		p.fileModalOpen = ui.NewSignal(false).OwnedWrite()
+	}
+	return p.fileModalOpen
+}
+
+func (p *Panel) fileModalInputSig() *ui.Signal[string] {
+	if p.fileModalInput == nil {
+		p.fileModalInput = ui.NewSignal("").OwnedWrite()
+	}
+	return p.fileModalInput
+}
+
+func (p *Panel) termCmdInputSig() *ui.Signal[string] {
+	if p.termCmdInput == nil {
+		p.termCmdInput = ui.NewSignal("").OwnedWrite()
+	}
+	return p.termCmdInput
+}
+
+func (p *Panel) wtBaseRefInputSig() *ui.Signal[string] {
+	if p.wtBaseRefInput == nil {
+		p.wtBaseRefInput = ui.NewSignal("").OwnedWrite()
+	}
+	return p.wtBaseRefInput
+}
+
+func writeClipboard(c *ui.Context, text string) {
+	if runtime.GOOS == "js" {
+		if err := bridge.WriteClipboardText(text); err == nil {
+			return
+		}
+	}
+	if c != nil {
+		c.WriteClipboard(text)
+	}
+}
+
+// newMarkdownOptions constructs MyGo 1.0 markdown.Options with Braun theming,
+// collapsible frontmatter, FileImages (with remote workspace API fallback),
+// and OnLink routing (native #anchor scroll, external URLs, or workspace file open).
+func (p *Panel) newMarkdownOptions(pal theme.Palette, snap panelSnapshot, filePath string, c *ui.Context) *markdown.Options {
+	opts := &markdown.Options{
+		Theme:    theme.MarkdownTheme(pal),
+		WrapCode: true,
+	}
+	opts.EnableFrontmatter()
+
+	baseDir := strings.TrimSpace(snap.workspace)
+	if strings.TrimSpace(filePath) != "" {
+		full := resolveFullPath(snap.workspace, filePath)
+		if dir := filepath.Dir(full); dir != "" && dir != "." {
+			baseDir = dir
+		}
+	}
+
+	var localLoader func(context.Context, string) (ui.ImageSource, error)
+	if baseDir != "" {
+		localLoader = markdown.FileImages(baseDir)
+	}
+	opts.LoadImage = func(ctx context.Context, rawURL string) (ui.ImageSource, error) {
+		if localLoader != nil {
+			if src, err := localLoader(ctx, rawURL); err == nil && src != nil {
+				return src, nil
+			}
+		}
+		trimmed := strings.TrimSpace(rawURL)
+		if trimmed == "" || strings.Contains(trimmed, "://") || strings.HasPrefix(trimmed, "data:") {
+			return nil, fmt.Errorf("unsupported markdown image url: %s", trimmed)
+		}
+		if !p.canFetch() || baseDir == "" {
+			return nil, fmt.Errorf("markdown image unavailable: %s", trimmed)
+		}
+		cleaned := path.Clean(strings.ReplaceAll(trimmed, `\`, "/"))
+		if strings.HasPrefix(cleaned, "../") || cleaned == ".." {
+			return nil, fmt.Errorf("markdown image escapes base directory: %s", trimmed)
+		}
+		target := resolveFullPath(baseDir, cleaned)
+		raw, _, err := p.client.ReadFileBytes(ctx, target, snap.sessionID, snap.connectionID, sidecarImageMaxBytes)
+		if err != nil {
+			return nil, err
+		}
+		img, _, err := image.Decode(bytes.NewReader(raw))
+		if err != nil {
+			return nil, err
+		}
+		bmp := ui.NewBitmap(img)
+		if bmp == nil {
+			return nil, fmt.Errorf("failed to create bitmap for %s", trimmed)
+		}
+		return bmp, nil
+	}
+
+	opts.OnLink = func(u string) bool {
+		u = strings.TrimSpace(u)
+		if u == "" || strings.HasPrefix(u, "#") {
+			return false
+		}
+		lower := strings.ToLower(u)
+		if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "mailto:") {
+			_ = bridge.OpenExternal(u, c)
+			return true
+		}
+		target := u
+		if baseDir != "" && !strings.HasPrefix(u, "/") && !(len(u) >= 2 && u[1] == ':') {
+			target = resolveFullPath(baseDir, u)
+		}
+		p.OpenFile(target)
+		return true
+	}
+	return opts
 }
 
 // SetViewportSplitBounds supplies the live Chat+Sidecar split width and dynamic
@@ -236,9 +429,13 @@ func (p *Panel) SetViewportSplitBounds(splitW, maxW float32) {
 		return
 	}
 	p.mu.Lock()
+	changed := p.viewportSplitW != splitW || p.viewportMaxW != maxW
 	p.viewportSplitW = splitW
 	p.viewportMaxW = maxW
 	p.mu.Unlock()
+	if changed {
+		p.localRev().Notify()
+	}
 }
 
 func (p *Panel) effectiveSplitLimits(winW float32) (splitW, maxW float32) {
@@ -262,6 +459,19 @@ func (p *Panel) effectiveSplitLimits(winW float32) (splitW, maxW float32) {
 		return winW, maxW
 	}
 	return winW, theme.SidecarMaxWidth
+}
+
+func clampedSidecarWidth(w, maxW float32) float32 {
+	if w <= 0 {
+		w = theme.SidecarDefaultWidth
+	}
+	if w > maxW {
+		w = maxW
+	}
+	if w < theme.SidecarMinWidth {
+		w = theme.SidecarMinWidth
+	}
+	return w
 }
 
 type panelSnapshot struct {
@@ -352,124 +562,238 @@ func (p *Panel) isFileTabDirty(tab state.SidecarTab) bool {
 	return false
 }
 
-// View builds the resizable right Sidecar panel into c.
+func (p *Panel) trackedSidecar() state.SidecarState {
+	_ = p.store.SidecarSig().Get()
+	var sc state.SidecarState
+	p.store.Read(func(st *state.State) {
+		sc = st.Sidecar
+	})
+	return sc
+}
+
+func (p *Panel) trackedSessionMeta() (key, id, workspace, connectionID string) {
+	_ = p.store.ActiveSessionSig().Get()
+	p.store.Read(func(st *state.State) {
+		key = st.ActiveSessionKey
+		if sess, ok := st.Sessions[st.ActiveSessionKey]; ok {
+			id = sess.ID
+			workspace = sess.Workspace
+			connectionID = sess.ConnectionID
+		}
+	})
+	return
+}
+
+func (p *Panel) isFileTabDirtyReactive(tab state.SidecarTab) bool {
+	p.localRev().Track()
+	if fp, ok := SidecarFilePath(tab); ok {
+		if doc := p.fileDocs[fp]; doc != nil {
+			if doc.editorState != nil {
+				_ = doc.editorState.Version()
+			}
+			return doc.isDirty()
+		}
+		if p.codePath == fp {
+			if p.codeState != nil {
+				_ = p.codeState.Version()
+			}
+			return p.IsCodeDirty()
+		}
+	}
+	return false
+}
+
+type sidecarAutoLoadKey struct {
+	open         bool
+	tab          state.SidecarTab
+	sessionKey   string
+	workspace    string
+	bbScope      string
+	selFilePath  string
+	selDiffPath  string
+	emptyFiles   bool
+	emptyChanges bool
+	emptyBB      bool
+}
+
+// View builds the resizable right Sidecar panel into the current UI context.
 // Renders nothing (0px layout impact) when store.Sidecar.Open is false,
-// immediately releasing any active embedded WebView2 preview.
-func (p *Panel) View(c *ui.Context) {
+// immediately releasing any active embedded WebView2 or native Office preview.
+func (p *Panel) View() {
+	c := ui.Current()
 	if p == nil || p.store == nil {
 		return
 	}
-	snap := p.snapshot()
-	if !snap.open {
-		p.releasePreviewIfActive()
-		p.releaseOfficePreviewIfActive()
-		return
-	}
-	if !isWebEmbeddedTab(snap.tab) {
-		p.releasePreviewIfActive()
-		p.releaseOfficePreviewIfActive()
-	}
+	p.store.BindUIContext(c)
+	p.localRev().BindUIContext(c)
 
-	pal := theme.For(snap.dark)
-	svc := c.Services()
-	winW, _ := c.Size()
-	splitW, maxW := p.effectiveSplitLimits(winW)
-	if snap.width > maxW {
-		snap.width = maxW
-	}
-	if snap.width < theme.SidecarMinWidth {
-		snap.width = theme.SidecarMinWidth
-	}
+	// Synchronize open/tab lifecycle releases and trigger initial tab fetches off-build.
+	ui.Watch(func() sidecarAutoLoadKey {
+		sc := p.trackedSidecar()
+		sessKey, _, sessWS, _ := p.trackedSessionMeta()
+		p.localRev().Track()
+		return sidecarAutoLoadKey{
+			open:         sc.Open,
+			tab:          sc.Tab,
+			sessionKey:   sessKey,
+			workspace:    sessWS,
+			bbScope:      p.bbScope,
+			selFilePath:  sc.SelectedFilePath,
+			selDiffPath:  sc.SelectedDiffPath,
+			emptyFiles:   len(sc.FileTree.Items) == 0,
+			emptyChanges: len(sc.GitStatus.Files) == 0 && sc.GitStatus.EffectiveBranch() == "",
+			emptyBB:      len(sc.Blackboard) == 0,
+		}
+	}, func(cur, _ sidecarAutoLoadKey) {
+		if !cur.open {
+			p.releasePreviewIfActive()
+			p.releaseOfficePreviewIfActive()
+			return
+		}
+		if !isWebEmbeddedTab(cur.tab) {
+			p.releasePreviewIfActive()
+			p.releaseOfficePreviewIfActive()
+		}
+		p.maybeAutoLoad(p.snapshot())
+	})
 
-	// Synchronize session/workspace changes and trigger initial tab fetches if needed.
-	p.maybeAutoLoad(snap, svc)
-
-	ui.Row(c).
-		Key("sidecar-root").
-		Width(snap.width).
-		FillHeight().
-		Shrink(0).
-		Background(pal.SidebarBg).
-		Clip().
-		Children(func() {
-			// Draggable left splitter handle for resizing the right Sidecar panel.
-			p.renderSplitter(c, pal, snap.width, maxW, splitW)
-
-			// Main sidecar vertical chassis.
-			ui.Column(c).
-				Grow(1).
-				FillHeight().
-				MinWidth(0).
-				Background(pal.SidebarBg).
-				Children(func() {
-					p.renderHeader(c, pal, snap, svc, maxW, splitW)
-					// Sync latest Sidecar tab/open state in case a header tab click or close mutated store this frame.
-					p.store.Read(func(st *state.State) {
-						snap.open = st.Sidecar.Open
-						snap.tab = st.Sidecar.Tab
-						snap.sidecar.Error = st.Sidecar.Error
-					})
-					if !snap.open {
-						return
-					}
-					if snap.sidecar.Error != "" {
-						p.renderErrorBanner(c, pal, snap.sidecar.Error)
-					}
-					switch {
-					case snap.tab == state.SidecarWelcome:
-						p.renderWelcomeMenu(c, pal, snap)
-					case snap.tab == SidecarDBX:
-						p.renderDBXTab(c, pal, snap, svc)
-					case IsDevPluginTab(snap.tab):
-						p.renderDevPluginTab(c, pal, snap)
-					case snap.tab == state.SidecarChanges:
-						p.renderChangesTab(c, pal, snap, svc)
-					case snap.tab == state.SidecarBlackboard:
-						p.renderBlackboardTab(c, pal, snap, svc)
-					case snap.tab == state.SidecarPreview:
-						p.renderPreviewTab(c, pal, snap, svc)
-					case snap.tab == state.SidecarTerminal:
-						p.renderTerminalTab(c, pal, snap, svc)
-					default:
-						if fp, isFile := SidecarFilePath(snap.tab); isFile {
-							p.renderFileViewerTab(c, pal, snap, fp, svc)
-						} else {
-							p.renderFilesTab(c, pal, snap, svc)
-						}
-					}
-				})
-		})
+	openMemo := ui.NewMemo(func() bool {
+		return p.trackedSidecar().Open
+	})
+	ui.Show(openMemo, func() {
+		p.renderOpenSidecar(c)
+	})
 
 	// Inline Braun modals (New File, New Folder, Rename, Delete) rendered via ui.DialogBase.
-	p.renderFileModals(c, pal, svc)
+	p.renderFileModals(c)
 }
 
-func (p *Panel) renderSplitter(c *ui.Context, pal theme.Palette, curWidth, maxW, splitW float32) {
-	splitter := ui.Box(c).
+func (p *Panel) renderOpenSidecar(c *ui.Context) {
+	winSize := c.Size()
+	widthFn := func() s.Length {
+		sc := p.trackedSidecar()
+		p.localRev().Track()
+		_, maxW := p.effectiveSplitLimits(winSize.Get().Width)
+		return s.Px(clampedSidecarWidth(sc.Width, maxW))
+	}
+	sidebarBgFn := func() s.Color {
+		return theme.For(p.store.DarkSig().Get()).SidebarBg
+	}
+
+	ui.Row().
+		Key("sidecar-root").
+		Style(s.Width(widthFn), s.Height(s.Fill), s.NoShrink(true), s.Background(sidebarBgFn), s.Overflow(s.Clip)).
+		Children(func() {
+			// Draggable left splitter handle for resizing the right Sidecar panel.
+			p.renderSplitter(c)
+
+			// Main sidecar vertical chassis.
+			ui.Column().
+				Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0), s.Background(sidebarBgFn)).
+				Children(func() {
+					p.renderHeader(c)
+					p.renderErrorBannerReactive()
+
+					activeTabMemo := ui.NewMemo(func() state.SidecarTab {
+						return p.trackedSidecar().Tab
+					})
+					ui.DynamicOn(activeTabMemo.Get, func(tab state.SidecarTab) {
+						switch {
+						case tab == state.SidecarWelcome:
+							p.renderWelcomeMenu(c)
+						case tab == SidecarDBX:
+							p.renderDBXTab(c)
+						case IsDevPluginTab(tab):
+							p.renderDevPluginTab(tab)
+						case tab == state.SidecarChanges:
+							p.renderChangesTab(c)
+						case tab == state.SidecarBlackboard:
+							p.renderBlackboardTab(c)
+						case tab == state.SidecarPreview:
+							p.renderPreviewTab(c)
+						case tab == state.SidecarWebAI:
+							p.renderWebAITab(c)
+						case tab == state.SidecarTerminal:
+							p.renderTerminalTab(c)
+						default:
+							if fp, isFile := SidecarFilePath(tab); isFile {
+								p.renderFileViewerTab(fp, c)
+							} else {
+								p.renderFilesTab(c)
+							}
+						}
+					})
+				})
+		})
+}
+
+func (p *Panel) renderSplitter(c *ui.Context) {
+	winSize := c.Size()
+	hovered := ui.NewSignal(false).OwnedWrite()
+	dragging := ui.NewSignal(false).OwnedWrite()
+
+	var dragActive bool
+	var startWinX float32
+	var startWidth float32
+
+	splitter := ui.Box().
 		Key("sidecar-splitter").
-		Width(8).
-		FillHeight().
-		Shrink(0).
-		Cursor(ui.CursorResizeColumn).
+		Style(s.Width(8), s.Height(s.Fill), s.NoShrink(true), s.Cursor(s.CursorResizeColumn)).
 		Label("调整侧边栏宽度")
 
-	dx, _, dragging := splitter.Dragged()
-	if dragging && dx != 0 {
-		next := curWidth - dx
-		if next < theme.SidecarMinWidth {
-			next = theme.SidecarMinWidth
-		}
-		if next > maxW {
-			next = maxW
-		}
-		p.store.SetSidecarWidth(next)
-	}
-	if splitter.DoubleClicked() {
-		p.toggleSidecarWideSplit(curWidth, maxW, splitW)
-	}
+	splitter.OnHover(func(in bool) {
+		hovered.Set(in)
+	})
 
-	active := dragging || splitter.Hovered()
+	splitter.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button != 0 {
+				return
+			}
+			splitW, maxW := p.effectiveSplitLimits(winSize.Peek().Width)
+			curW := clampedSidecarWidth(p.snapshot().width, maxW)
+			if ev.Clicks == 2 {
+				dragActive = false
+				dragging.Set(false)
+				p.toggleSidecarWideSplit(curW, maxW, splitW)
+				return
+			}
+			dragActive = true
+			startWinX = ev.Window.X
+			startWidth = curW
+			dragging.Set(true)
+		case ui.PointerMove:
+			if !dragActive {
+				return
+			}
+			_, maxW := p.effectiveSplitLimits(winSize.Peek().Width)
+			next := startWidth - (ev.Window.X - startWinX)
+			if next < theme.SidecarMinWidth {
+				next = theme.SidecarMinWidth
+			}
+			if next > maxW {
+				next = maxW
+			}
+			p.store.SetSidecarWidth(next)
+		case ui.PointerRelease, ui.PointerCancel:
+			if dragActive {
+				dragActive = false
+				dragging.Set(false)
+			}
+		}
+	})
+
+	ui.Effect(func() {
+		_ = hovered.Get()
+		_ = dragging.Get()
+		_ = p.store.DarkSig().Get()
+		splitter.Repaint()
+	})
+
 	splitter.Draw(func(painter *ui.Painter, r ui.Rect) {
+		pal := theme.For(p.store.DarkSig().Peek())
+		active := dragging.Peek() || hovered.Peek()
 		lineColor := pal.Border
 		lineW := float32(1)
 		if active {
@@ -527,242 +851,229 @@ func (p *Panel) toggleSidecarWideSplit(curWidth, maxW, splitW float32) {
 	}
 }
 
-func (p *Panel) renderHeader(c *ui.Context, pal theme.Palette, snap panelSnapshot, svc ui.Services, maxW, splitW float32) {
-	openTabs := effectiveOpenTabs(snap)
-	changedCount := len(snap.sidecar.GitStatus.Files)
-	if changedCount == 0 && snap.sidecar.GitStatus.ChangedFiles > 0 {
-		changedCount = snap.sidecar.GitStatus.ChangedFiles
-	}
+func (p *Panel) renderHeader(c *ui.Context) {
+	winSize := c.Size()
+	ui.Dynamic(func() {
+		_ = p.store.SidecarSig().Get()
+		_ = p.store.ActiveSessionSig().Get()
+		dark := p.store.DarkSig().Get()
+		p.localRev().Track()
+		winW := winSize.Get().Width
 
-	ui.Row(c).
-		Key("sidecar-header").
-		Height(40).
-		FillWidth().
-		Padding(0, 8).
-		Gap(5).
-		AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.Border).
-		Background(pal.SidebarBg).
-		Shrink(0).
-		Children(func() {
-			// Dynamic open tabs (horizontally scrollable) + pinned "+" button right beside them.
-			ui.Row(c).
-				Key("sidecar-tabs-left").
-				Grow(1).
-				MinWidth(0).
-				Height(32).
-				Gap(4).
-				AlignItems(ui.Center).
-				Children(func() {
-					if len(openTabs) > 0 {
-						ui.ScrollHorizontal(c).
-							Key("sidecar-tabs-scroll").
-							Scrollbars(false).
-							Shrink(1).
-							MinWidth(0).
-							Height(32).
-							Children(func() {
-								ui.Row(c).
-									Height(32).
-									Gap(4).
-									AlignItems(ui.Center).
-									Children(func() {
-										for idx, tab := range openTabs {
-											meta := p.tabDisplayMeta(tab, snap)
-											badge := 0
-											accentBadge := false
-											if tab == state.SidecarChanges && changedCount > 0 {
-												badge = changedCount
-												accentBadge = true
+		pal := theme.For(dark)
+		snap := p.snapshot()
+		splitW, maxW := p.effectiveSplitLimits(winW)
+		snap.width = clampedSidecarWidth(snap.width, maxW)
+
+		openTabs := effectiveOpenTabs(snap)
+		changedCount := len(snap.sidecar.GitStatus.Files)
+		if changedCount == 0 && snap.sidecar.GitStatus.ChangedFiles > 0 {
+			changedCount = snap.sidecar.GitStatus.ChangedFiles
+		}
+
+		ui.Row().
+			Key("sidecar-header").
+			Style(s.Height(40), s.Width(s.Fill), s.Padding(0, 8), s.Gap(5), s.Align(s.Center), s.BorderColor(pal.Border), s.Background(pal.SidebarBg), s.NoShrink(true), s.BorderWidth(0, 0, 1, 0)).
+			Children(func() {
+				// Dynamic open tabs (horizontally scrollable) + pinned "+" button right beside them.
+				ui.Row().
+					Key("sidecar-tabs-left").
+					Style(s.Grow(1), s.MinWidth(0), s.Height(32), s.Gap(4), s.Align(s.Center)).
+					Children(func() {
+						if len(openTabs) > 0 {
+							ui.ScrollView().
+								Key("sidecar-tabs-scroll").
+								Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Shrink(1), s.MinWidth(0), s.Height(32)).
+								Scrollbars(false).
+								Children(func() {
+									ui.Row().
+										Style(s.Height(32), s.Gap(4), s.Align(s.Center)).
+										Children(func() {
+											for idx, tab := range openTabs {
+												meta := p.tabDisplayMeta(tab, snap)
+												badge := 0
+												accentBadge := false
+												if tab == state.SidecarChanges && changedCount > 0 {
+													badge = changedCount
+													accentBadge = true
+												}
+												p.renderOpenTabPill(pal, snap, openTabs, idx, meta, snap.tab == tab, badge, accentBadge, c)
 											}
-											dirty := p.isFileTabDirty(tab)
-											p.renderOpenTabPill(c, pal, snap, openTabs, idx, meta, snap.tab == tab, dirty, badge, accentBadge, svc)
-										}
-									})
-							})
-					}
-
-					// "+" New panel button — always visible right next to open tabs (far left when 0 tabs).
-					onWelcome := snap.tab == state.SidecarWelcome
-					plusBg := ui.Color{}
-					plusBorder := ui.Transparent
-					plusInk := pal.Muted
-					if onWelcome && len(openTabs) > 0 {
-						plusBg = pal.CardBg
-						plusBorder = pal.BorderStrong
-						plusInk = pal.Orange
-					}
-					plusBtn := ui.ButtonBase(c).
-						Key("sidecar-new-tab-btn").
-						Size(26, 26).
-						Radius(6).
-						AlignItems(ui.Center).
-						Justify(ui.Center).
-						Background(plusBg).
-						Border(1, plusBorder).
-						Cursor(ui.CursorPointer).
-						Label("新建面板").
-						Tooltip("新建面板 / 工作台启动页").
-						Shrink(0)
-					if plusBtn.Hovered() && !onWelcome {
-						plusBtn.Background(pal.CardHover).Border(1, pal.Border)
-						plusInk = pal.Ink
-					}
-					plusBtn.Children(func() {
-						if svg := theme.Icon("plus"); svg != nil {
-							ui.Icon(c, svg).FontSize(13.5).TextColor(plusInk)
-						} else {
-							ui.Text(c, "+").FontSize(15).FontWeight(600).TextColor(plusInk).NoWrap()
+										})
+								})
 						}
-					})
-					if plusBtn.Clicked() {
-						p.ShowWelcome()
-					}
 
-					// Open tabs & recently closed files quick switcher dropdown
-					if len(openTabs) > 1 || len(p.recentClosedFiles) > 0 {
-						listBtn := ui.ButtonBase(c).
-							Key("sidecar-tabs-switcher-btn").
-							Size(22, 26).
-							Radius(6).
-							AlignItems(ui.Center).
-							Justify(ui.Center).
-							Cursor(ui.CursorPointer).
-							Label("标签页列表").
-							Tooltip("切换已打开标签页或重新打开最近关闭的文件").
-							Shrink(0)
-						listInk := pal.Muted
-						if listBtn.Hovered() {
-							listBtn.Background(pal.CardHover).Border(1, pal.Border)
-							listInk = pal.Ink
-						} else {
-							listBtn.Border(1, ui.Transparent)
+						// "+" New panel button — always visible right next to open tabs (far left when 0 tabs).
+						onWelcome := snap.tab == state.SidecarWelcome
+						plusBg := s.Transparent
+						plusBorder := s.Transparent
+						plusInk := pal.Muted
+						if onWelcome && len(openTabs) > 0 {
+							plusBg = pal.CardBg
+							plusBorder = pal.BorderStrong
+							plusInk = pal.Orange
 						}
-						listBtn.Children(func() {
-							if svg := theme.Icon("chevron-down"); svg != nil {
-								ui.Icon(c, svg).FontSize(12).TextColor(listInk)
+						plusStyle := []s.Attr{
+							s.Width(26), s.Height(26), s.Radius(6),
+							s.Align(s.Center), s.Justify(s.Center),
+							s.Background(plusBg), s.BorderWidth(1), s.BorderColor(plusBorder),
+							s.Cursor(s.CursorPointer), s.NoShrink(true),
+						}
+						if !onWelcome {
+							plusStyle = append(plusStyle, s.Hover(s.Background(pal.CardHover), s.BorderColor(pal.Border)))
+						}
+						plusBtn := ui.ButtonBase().
+							Key("sidecar-new-tab-btn").
+							Style(plusStyle...).
+							Label("新建面板").
+							Tooltip("新建面板 / 工作台启动页")
+
+						plusBtn.Children(func() {
+							if svg := theme.Icon("plus"); svg != nil {
+								ui.Icon(svg).Style(s.FontSize(13.5), s.TextColor(plusInk))
+							} else {
+								ui.Text("+").Style(s.FontSize(15), s.FontWeight(600), s.TextColor(plusInk), s.NoWrap(true))
 							}
 						})
-						listBtn.PopoverMenuButton(func(m *ui.Menu) {
-							for _, t := range openTabs {
-								tabItem := t
-								tm := p.tabDisplayMeta(tabItem, snap)
-								title := tm.Title
-								if p.isFileTabDirty(tabItem) {
-									title += " ●"
+						plusBtn.OnClick(func() {
+							p.ShowWelcome()
+						})
+
+						// Open tabs & recently closed files quick switcher dropdown
+						if len(openTabs) > 1 || len(p.recentClosedFiles) > 0 {
+							listBtn := ui.ButtonBase().
+								Key("sidecar-tabs-switcher-btn").
+								Style(
+									s.Width(22), s.Height(26), s.Radius(6),
+									s.Align(s.Center), s.Justify(s.Center),
+									s.BorderWidth(1), s.BorderColor(s.Transparent),
+									s.Hover(s.Background(pal.CardHover), s.BorderColor(pal.Border)),
+									s.Cursor(s.CursorPointer), s.NoShrink(true),
+								).
+								Label("标签页列表").
+								Tooltip("切换已打开标签页或重新打开最近关闭的文件")
+
+							listBtn.Children(func() {
+								if svg := theme.Icon("chevron-down"); svg != nil {
+									ui.Icon(svg).Style(s.FontSize(12), s.TextColor(pal.Muted))
 								}
-								if m.Item(title).Checked(snap.tab == tabItem).Chosen() {
-									p.OpenTab(tabItem)
+							})
+							listBtn.PopoverMenuButton(func(m *ui.Menu) {
+								for _, t := range openTabs {
+									tabItem := t
+									tm := p.tabDisplayMeta(tabItem, snap)
+									title := tm.Title
+									if p.isFileTabDirty(tabItem) {
+										title += " ●"
+									}
+									m.Item(title).Checked(snap.tab == tabItem).OnClick(func() {
+										p.OpenTab(tabItem)
+									})
 								}
-							}
-							if len(p.recentClosedFiles) > 0 {
-								m.Separator()
-								m.Submenu("最近关闭的文件", func(sub *ui.Menu) {
-									for _, recent := range append([]string(nil), p.recentClosedFiles...) {
-										rp := recent
-										if sub.Item(pathBase(rp)).Subtitle(displayRelPath(snap.workspace, rp)).Chosen() {
-											p.OpenFile(rp)
+								if len(p.recentClosedFiles) > 0 {
+									m.Separator()
+									m.Submenu("最近关闭的文件", func(sub *ui.Menu) {
+										for _, recent := range append([]string(nil), p.recentClosedFiles...) {
+											rp := recent
+											sub.Item(pathBase(rp)).Subtitle(displayRelPath(snap.workspace, rp)).OnClick(func() {
+												p.OpenFile(rp)
+											})
 										}
-									}
-									sub.Separator()
-									if sub.Item("清空历史记录").Chosen() {
-										p.recentClosedFiles = nil
-									}
-								})
-							}
-							if len(openTabs) > 0 {
-								m.Separator()
-								if m.Item("关闭全部标签页").Danger().Chosen() {
-									p.CloseAllTabs()
+										sub.Separator()
+										sub.Item("清空历史记录").OnClick(func() {
+											p.recentClosedFiles = nil
+											p.localRev().Bump()
+										})
+									})
 								}
-							}
-						}, sidecarPopoverMenuButtonOptions(pal))
+								if len(openTabs) > 0 {
+									m.Separator()
+									m.Item("关闭全部标签页").Danger().OnClick(func() {
+										p.CloseAllTabs()
+									})
+								}
+							}, sidecarPopoverMenuButtonOptions(pal))
+						}
+					})
+
+				// Context-aware preview utility icons integrated directly into the single 40px header
+				// (zero extra stacked toolbars for HTML, Excel WebView escalation, DOCX/PPTX/PDF, or inline previews!).
+				if snap.tab == state.SidecarPreview {
+					p.renderPreviewHeaderActions(pal, snap, c)
+				}
+
+				// Loading indicator or Refresh button (when a non-file content tab is active;
+				// dedicated file tabs expose their own reload button in the file toolbar).
+				if snap.tab != state.SidecarWelcome {
+					if snap.sidecar.Loading {
+						theme.LiveSpinner(pal, 14)
+					}
+					_, isFileTab := SidecarFilePath(snap.tab)
+					if !isFileTab && (!IsDevPluginTab(snap.tab) || snap.tab == SidecarDBX) {
+						refreshBtn := iconKeycapSized(pal, "refresh", "刷新", "刷新当前标签页", false, 26)
+						refreshBtn.OnClick(func() {
+							p.refreshTab(snap, snap.tab)
+						})
+					}
+				}
+
+				// Wide / Balanced split toggle button when viewport allows expanding Sidecar.
+				if maxW >= theme.SidecarDefaultWidth+100 {
+					isWide := p.isSidecarWide(snap.width, maxW, splitW)
+					wideTip := "展开宽屏视图（双击分割线也可切换）"
+					if isWide {
+						wideTip = "恢复均衡分栏宽度（双击分割线也可切换）"
+					}
+					wideBtn := iconKeycapSized(pal, "maximize", "切换侧边栏宽屏", wideTip, isWide, 26)
+					wideBtn.OnClick(func() {
+						p.toggleSidecarWideSplit(snap.width, maxW, splitW)
+					})
+				}
+
+				// Collapse Sidecar button matching SidecarHeader.tsx top-right control.
+				collapseBtn := ui.ButtonBase().
+					Key("sidecar-collapse-btn").
+					Style(
+						s.Width(26), s.Height(26), s.Radius(6),
+						s.Align(s.Center), s.Justify(s.Center),
+						s.BorderWidth(1), s.BorderColor(s.Transparent),
+						s.Hover(s.Background(pal.CardHover), s.BorderColor(pal.Border)),
+						s.Cursor(s.CursorPointer), s.NoShrink(true),
+					).
+					Label("收起工作台").
+					Tooltip("收起工作台侧边栏")
+
+				collapseBtn.Children(func() {
+					if bmp := theme.UIIconBitmap("sidebar-collapse"); bmp != nil {
+						ui.Image(bmp).Fit(ui.Contain).Style(s.Width(16), s.Height(16))
+					} else if svg := theme.Icon("panel-right-close"); svg != nil {
+						ui.Icon(svg).Style(s.FontSize(14), s.TextColor(pal.Muted))
 					}
 				})
-
-			// Context-aware preview utility icons integrated directly into the single 40px header
-			// (zero extra stacked toolbars for HTML, Excel WebView escalation, DOCX/PPTX/PDF, or inline previews!).
-			if snap.tab == state.SidecarPreview {
-				p.renderPreviewHeaderActions(c, pal, snap, svc)
-			}
-
-			// Loading indicator or Refresh button (when a non-file content tab is active;
-			// dedicated file tabs expose their own reload button in the file toolbar).
-			if snap.tab != state.SidecarWelcome {
-				if snap.sidecar.Loading {
-					theme.LiveSpinner(c, pal, 14)
-				}
-				_, isFileTab := SidecarFilePath(snap.tab)
-				if !isFileTab && (!IsDevPluginTab(snap.tab) || snap.tab == SidecarDBX) {
-					refreshBtn := iconKeycapSized(c, pal, "refresh", "刷新", "刷新当前标签页", false, 26)
-					if refreshBtn.Clicked() {
-						p.refreshTab(snap, snap.tab, svc)
-					}
-				}
-			}
-
-			// Wide / Balanced split toggle button when viewport allows expanding Sidecar.
-			if maxW >= theme.SidecarDefaultWidth+100 {
-				isWide := p.isSidecarWide(snap.width, maxW, splitW)
-				wideTip := "展开宽屏视图（双击分割线也可切换）"
-				if isWide {
-					wideTip = "恢复均衡分栏宽度（双击分割线也可切换）"
-				}
-				wideBtn := iconKeycapSized(c, pal, "maximize", "切换侧边栏宽屏", wideTip, isWide, 26)
-				if wideBtn.Clicked() {
-					p.toggleSidecarWideSplit(snap.width, maxW, splitW)
-				}
-			}
-
-			// Collapse Sidecar button matching SidecarHeader.tsx top-right control.
-			collapseBtn := ui.ButtonBase(c).
-				Key("sidecar-collapse-btn").
-				Size(26, 26).
-				Radius(6).
-				AlignItems(ui.Center).
-				Justify(ui.Center).
-				Cursor(ui.CursorPointer).
-				Label("收起工作台").
-				Tooltip("收起工作台侧边栏").
-				Shrink(0)
-			if collapseBtn.Hovered() {
-				collapseBtn.Background(pal.CardHover).Border(1, pal.Border)
-			} else {
-				collapseBtn.Border(1, ui.Transparent)
-			}
-			collapseBtn.Children(func() {
-				if bmp := theme.UIIconBitmap("sidebar-collapse"); bmp != nil {
-					ui.Image(c, bmp).Size(16, 16).Fit(ui.Contain)
-				} else if svg := theme.Icon("panel-right-close"); svg != nil {
-					ui.Icon(c, svg).FontSize(14).TextColor(pal.Muted)
-				}
+				collapseBtn.OnClick(func() {
+					p.releasePreviewIfActive()
+					p.releaseOfficePreviewIfActive()
+					p.store.Update(func(st *state.State) {
+						st.Sidecar.Open = false
+					})
+				})
 			})
-			if collapseBtn.Clicked() {
-				p.releasePreviewIfActive()
-				p.releaseOfficePreviewIfActive()
-				p.store.Update(func(st *state.State) {
-					st.Sidecar.Open = false
-				})
-			}
-		})
+	})
 }
 
 func (p *Panel) renderOpenTabPill(
-	c *ui.Context,
 	pal theme.Palette,
 	snap panelSnapshot,
 	openTabs []state.SidecarTab,
 	tabIdx int,
 	meta sidecarTabMeta,
 	active bool,
-	dirty bool,
 	badge int,
 	accentBadge bool,
-	svc ui.Services,
+	c *ui.Context,
 ) {
-	bg := ui.Color{}
-	border := ui.Transparent
+	bg := s.Transparent
+	border := s.Transparent
 	textCol := pal.Muted
 	weight := 500
 	if active {
@@ -773,89 +1084,80 @@ func (p *Panel) renderOpenTabPill(
 	}
 
 	tabContextMenu := func(m *ui.Menu) {
+		applySidecarMenuStyle(m, pal)
 		if fp, isFile := SidecarFilePath(meta.Tab); isFile {
 			fullPath := resolveFullPath(snap.workspace, fp)
-			if m.Item("在文件树中定位").Chosen() {
+			m.Item("在文件树中定位").OnClick(func() {
 				p.revealFileInTree(snap, fp)
-			}
-			if m.Item("引用到对话").Chosen() {
+			})
+			m.Item("引用到对话").OnClick(func() {
 				p.quoteFilePathToComposer(snap, fullPath)
-			}
-			if m.Item("复制路径").Chosen() {
-				svc.WriteClipboard(fullPath)
+			})
+			m.Item("复制路径").OnClick(func() {
+				writeClipboard(c, fullPath)
 				p.store.PushToast("已复制路径: "+pathBase(fullPath), state.ToastSuccess, 2*time.Second)
-			}
-			if m.Item("用系统默认应用打开").Chosen() {
+			})
+			m.Item("用系统默认应用打开").OnClick(func() {
 				p.openFileViaSystemAPI(snap, fullPath, "open")
-			}
+			})
 			m.Separator()
 		}
-		if m.Item("关闭标签页").Chosen() {
+		m.Item("关闭标签页").OnClick(func() {
 			p.CloseTab(meta.Tab)
-		}
-		if m.Item("关闭其他标签页").Disabled(len(openTabs) <= 1).Chosen() {
+		})
+		m.Item("关闭其他标签页").Disabled(len(openTabs) <= 1).OnClick(func() {
 			p.CloseOtherTabs(meta.Tab)
-		}
-		if m.Item("关闭左侧标签页").Disabled(tabIdx <= 0).Chosen() {
+		})
+		m.Item("关闭左侧标签页").Disabled(tabIdx <= 0).OnClick(func() {
 			p.CloseTabsBefore(meta.Tab)
-		}
-		if m.Item("关闭右侧标签页").Disabled(tabIdx < 0 || tabIdx >= len(openTabs)-1).Chosen() {
+		})
+		m.Item("关闭右侧标签页").Disabled(tabIdx < 0 || tabIdx >= len(openTabs)-1).OnClick(func() {
 			p.CloseTabsAfter(meta.Tab)
-		}
+		})
 		m.Separator()
-		if m.Item("关闭全部标签页").Danger().Chosen() {
+		m.Item("关闭全部标签页").Danger().OnClick(func() {
 			p.CloseAllTabs()
-		}
+		})
 	}
 
-	pill := ui.Column(c).
-		Key("sidecar-open-tab-"+string(meta.Tab)).
-		Height(30).
-		Radius(7).
-		Background(bg).
-		Border(1, border).
-		Clip().
-		Shrink(0).
-		PopoverMenu(tabContextMenu, sidecarPopoverMenuOptions(pal))
-	if active {
-		pill.ScrollIntoView()
+	pillStyle := []s.Attr{
+		s.Height(30), s.Radius(7),
+		s.Background(bg), s.BorderWidth(1), s.BorderColor(border),
+		s.Overflow(s.Clip), s.NoShrink(true),
 	}
-	if !active && pill.Hovered() {
-		pill.Background(pal.CardHover).Border(1, pal.Border)
-		textCol = pal.Ink
+	if !active {
+		pillStyle = append(pillStyle, s.Hover(s.Background(pal.CardHover), s.BorderColor(pal.Border)))
+	}
+
+	pill := ui.Column().
+		Key("sidecar-open-tab-" + string(meta.Tab)).
+		Style(pillStyle...).
+		PopoverMenu(tabContextMenu)
+	if active {
+		pill.ScrollIntoView(ui.ScrollIntoViewOptions{})
 	}
 
 	pill.Children(func() {
 		if active {
-			ui.Box(c).
-				FillWidth().
-				Height(2).
-				Background(pal.Blue).
-				Shrink(0)
+			ui.Box().
+				Style(s.Width(s.Fill), s.Height(2), s.Background(pal.Blue), s.NoShrink(true))
 		}
-		ui.Row(c).
-			Grow(1).
-			Padding(0, 5, 0, 7).
-			Gap(4).
-			AlignItems(ui.Center).
+		ui.Row().
+			Style(s.Grow(1), s.Padding(0, 5, 0, 7), s.Gap(4), s.Align(s.Center)).
 			Children(func() {
 				// Main clickable tab selector
-				sel := ui.Row(c).
+				sel := ui.Row().
 					Key("sidecar-tab-"+string(meta.Tab)).
-					Height(24).
-					Gap(5).
-					AlignItems(ui.Center).
-					Cursor(ui.CursorPointer).
+					Style(s.Height(24), s.Gap(5), s.Align(s.Center), s.Cursor(s.CursorPointer), s.NoShrink(true)).
 					Role(ui.RoleTab).
 					Label(meta.Title).
-					Shrink(0).
-					PopoverMenu(tabContextMenu, sidecarPopoverMenuOptions(pal))
+					PopoverMenu(tabContextMenu)
 				if meta.Tooltip != "" {
 					sel.Tooltip(meta.Tooltip)
 				}
 				sel.Children(func() {
 					if bmp := theme.UIIconBitmap(meta.SkeuoIcon); bmp != nil {
-						ui.Image(c, bmp).Size(14, 14).Fit(ui.Contain).Shrink(0)
+						ui.Image(bmp).Fit(ui.Contain).Style(s.Width(14), s.Height(14), s.NoShrink(true))
 					} else if svg := theme.Icon(meta.FallbackSVG); svg != nil {
 						icCol := pal.Muted
 						if active {
@@ -865,21 +1167,20 @@ func (p *Panel) renderOpenTabPill(
 								icCol = pal.Orange
 							}
 						}
-						ui.Icon(c, svg).FontSize(12.5).TextColor(icCol)
+						ui.Icon(svg).Style(s.FontSize(12.5), s.TextColor(icCol))
 					}
 
-					ui.Text(c, meta.Title).
-						FontSize(12).
-						FontWeight(weight).
-						TextColor(textCol).
-						NoWrap()
+					ui.Text(meta.Title).
+						Style(s.FontSize(12), s.FontWeight(s.Weight(weight)), s.TextColor(textCol), s.NoWrap(true))
 
-					if dirty {
-						ui.Box(c).
-							Size(6, 6).
-							Radius(3).
-							Background(pal.Orange).
-							Shrink(0)
+					if _, isFile := SidecarFilePath(meta.Tab); isFile {
+						tabForDirty := meta.Tab
+						ui.Show(func() bool {
+							return p.isFileTabDirtyReactive(tabForDirty)
+						}, func() {
+							ui.Box().
+								Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(pal.Orange), s.NoShrink(true))
+						})
 					}
 					if badge > 0 {
 						badgeBg := pal.SelectedBg
@@ -888,93 +1189,88 @@ func (p *Panel) renderOpenTabPill(
 							badgeBg = pal.OrangeSoft
 							badgeInk = pal.Orange
 						}
-						ui.Box(c).
-							Padding(0.5, 4).
-							Radius(99).
-							Background(badgeBg).
+						ui.Box().
+							Style(s.Padding(0.5, 4), s.Radius(99), s.Background(badgeBg)).
 							Children(func() {
-								ui.Text(c, fmt.Sprintf("%d", badge)).
-									Font("monospace").
-									FontSize(10).
-									FontWeight(650).
-									TextColor(badgeInk).
-									NoWrap()
+								ui.Textf("%d", badge).
+									Style(s.Font("monospace"), s.FontSize(10), s.FontWeight(650), s.TextColor(badgeInk), s.NoWrap(true))
 							})
 					}
 				})
-				if sel.Clicked() {
+				sel.OnClick(func() {
 					p.OpenTab(meta.Tab)
-				}
+				})
 
 				// Close single tab "×" button
-				closeBtn := ui.ButtonBase(c).
+				closeBtn := ui.ButtonBase().
 					Key("sidecar-tab-close-"+string(meta.Tab)).
-					Size(16, 16).
-					Radius(4).
-					AlignItems(ui.Center).
-					Justify(ui.Center).
-					Cursor(ui.CursorPointer).
-					Label("关闭标签·"+meta.Title).
-					Tooltip("关闭 "+meta.Title).
-					Shrink(0)
-				if closeBtn.Hovered() {
-					closeBtn.Background(pal.SelectedBg)
-				}
+					Style(
+						s.Width(16), s.Height(16), s.Radius(4),
+						s.Align(s.Center), s.Justify(s.Center),
+						s.Hover(s.Background(pal.SelectedBg)),
+						s.Cursor(s.CursorPointer), s.NoShrink(true),
+					).
+					Label("关闭标签·" + meta.Title).
+					Tooltip("关闭 " + meta.Title)
+
 				closeBtn.Children(func() {
 					if svg := theme.Icon("x"); svg != nil {
-						icCol := pal.Subtle
-						if closeBtn.Hovered() {
-							icCol = pal.Ink
-						}
-						ui.Icon(c, svg).FontSize(10).TextColor(icCol)
+						ui.Icon(svg).Style(s.FontSize(10), s.TextColor(pal.Subtle))
 					}
 				})
-				if closeBtn.Clicked() {
+				closeBtn.OnClick(func() {
 					p.CloseTab(meta.Tab)
-				}
+				})
 			})
 	})
 }
 
-func (p *Panel) renderErrorBanner(c *ui.Context, pal theme.Palette, errMsg string) {
-	ui.Row(c).
+func (p *Panel) renderErrorBannerReactive() {
+	hasErrMemo := ui.NewMemo(func() bool {
+		return p.trackedSidecar().Error != ""
+	})
+	ui.Show(hasErrMemo, func() {
+		ui.Dynamic(func() {
+			errMsg := p.trackedSidecar().Error
+			if errMsg == "" {
+				return
+			}
+			pal := theme.For(p.store.DarkSig().Get())
+			p.renderErrorBanner(pal, errMsg)
+		})
+	})
+}
+
+func (p *Panel) renderErrorBanner(pal theme.Palette, errMsg string) {
+	ui.Row().
 		Key("sidecar-error-banner").
-		FillWidth().
-		Padding(6, 10).
-		Gap(6).
-		AlignItems(ui.Center).
-		Background(pal.RedSoft).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.Red.Alpha(0.35)).
-		Shrink(0).
+		Style(s.Width(s.Fill), s.Padding(6, 10), s.Gap(6), s.Align(s.Center), s.Background(pal.RedSoft), s.BorderColor(pal.Red.Alpha(0.35)), s.NoShrink(true), s.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
 			if svg := theme.Icon("alert-triangle"); svg != nil {
-				ui.Icon(c, svg).FontSize(13).TextColor(pal.Red)
+				ui.Icon(svg).Style(s.FontSize(13), s.TextColor(pal.Red))
 			}
-			ui.Text(c, errMsg).FontSize(12).TextColor(pal.Red).Grow(1).Ellipsis("…")
-			dismiss := ui.Box(c).
-				Padding(2, 4).
-				Radius(4).
-				Cursor(ui.CursorPointer).
+			ui.Text(errMsg).Style(s.FontSize(12), s.TextColor(pal.Red), s.Grow(1), s.Ellipsis("…"))
+			dismiss := ui.Box().
+				Style(s.Padding(2, 4), s.Radius(4), s.Cursor(s.CursorPointer)).
 				Label("关闭错误提示").
 				Children(func() {
 					if svg := theme.Icon("x"); svg != nil {
-						ui.Icon(c, svg).FontSize(11).TextColor(pal.Red)
+						ui.Icon(svg).Style(s.FontSize(11), s.TextColor(pal.Red))
 					}
 				})
-			if dismiss.Clicked() {
+			dismiss.OnClick(func() {
 				p.store.Update(func(st *state.State) {
 					st.Sidecar.Error = ""
 				})
-			}
+			})
 		})
 }
 
-func iconKeycap(c *ui.Context, pal theme.Palette, iconName, label, tooltip string, active bool) ui.Element {
-	return iconKeycapSized(c, pal, iconName, label, tooltip, active, 28)
+func iconKeycap(pal theme.Palette, iconName, label, tooltip string, active bool) ui.Element {
+	return iconKeycapSized(pal, iconName, label, tooltip, active, 28)
 }
 
-func iconKeycapSized(c *ui.Context, pal theme.Palette, iconName, label, tooltip string, active bool, size float32) ui.Element {
+func iconKeycapSized(pal theme.Palette, iconName, label, tooltip string, active bool, size float32) ui.Element {
 	bg := pal.CardBg
 	border := pal.Border
 	ink := pal.Muted
@@ -983,22 +1279,22 @@ func iconKeycapSized(c *ui.Context, pal theme.Palette, iconName, label, tooltip 
 		border = pal.Orange
 		ink = pal.Orange
 	}
-	btn := ui.Box(c).
-		Size(size, size).
-		Center().
-		Radius(7).
-		Background(bg).
-		Border(1, border).
-		Cursor(ui.CursorPointer).
+	attrs := []s.Attr{
+		s.Width(size), s.Height(size),
+		s.Align(s.Center), s.Justify(s.Center), s.Radius(7),
+		s.Background(bg), s.BorderWidth(1), s.BorderColor(border),
+		s.Cursor(s.CursorPointer), s.NoShrink(true),
+	}
+	if !active {
+		attrs = append(attrs, s.Hover(s.Background(pal.CardHover)))
+	}
+	btn := ui.Box().
+		Style(attrs...).
 		Role(ui.RoleButton).
-		Label(label).
-		Shrink(0)
+		Label(label)
+
 	if tooltip != "" {
 		btn.Tooltip(tooltip)
-	}
-	if btn.Hovered() && !active {
-		btn.Background(pal.CardHover)
-		ink = pal.Ink
 	}
 	iconSz := float32(13.5)
 	if size < 26 {
@@ -1006,13 +1302,13 @@ func iconKeycapSized(c *ui.Context, pal theme.Palette, iconName, label, tooltip 
 	}
 	btn.Children(func() {
 		if svg := theme.Icon(iconName); svg != nil {
-			ui.Icon(c, svg).FontSize(iconSz).TextColor(ink)
+			ui.Icon(svg).Style(s.FontSize(iconSz), s.TextColor(ink))
 		}
 	})
 	return btn
 }
 
-func compactKeycap(c *ui.Context, pal theme.Palette, iconName, text, tooltip string, active bool) ui.Element {
+func compactKeycap(pal theme.Palette, iconName, text, tooltip string, active bool) ui.Element {
 	bg := pal.CardBg
 	border := pal.Border
 	ink := pal.Muted
@@ -1021,33 +1317,31 @@ func compactKeycap(c *ui.Context, pal theme.Palette, iconName, text, tooltip str
 		border = pal.Orange
 		ink = pal.Orange
 	}
-	btn := ui.Row(c).
-		Height(24).
-		Padding(0, 7).
-		Gap(4).
-		AlignItems(ui.Center).
-		Radius(6).
-		Background(bg).
-		Border(1, border).
-		Cursor(ui.CursorPointer).
+	attrs := []s.Attr{
+		s.Height(24), s.Padding(0, 7), s.Gap(4),
+		s.Align(s.Center), s.Radius(6),
+		s.Background(bg), s.BorderWidth(1), s.BorderColor(border),
+		s.Cursor(s.CursorPointer), s.NoShrink(true),
+	}
+	if !active {
+		attrs = append(attrs, s.Hover(s.Background(pal.CardHover)))
+	}
+	btn := ui.Row().
+		Style(attrs...).
 		Role(ui.RoleButton).
-		Label(text).
-		Shrink(0)
+		Label(text)
+
 	if tooltip != "" {
 		btn.Tooltip(tooltip)
-	}
-	if btn.Hovered() && !active {
-		btn.Background(pal.CardHover)
-		ink = pal.Ink
 	}
 	btn.Children(func() {
 		if iconName != "" {
 			if svg := theme.Icon(iconName); svg != nil {
-				ui.Icon(c, svg).FontSize(12).TextColor(ink)
+				ui.Icon(svg).Style(s.FontSize(12), s.TextColor(ink))
 			}
 		}
 		if text != "" {
-			ui.Text(c, text).FontSize(11.5).FontWeight(550).TextColor(ink).NoWrap()
+			ui.Text(text).Style(s.FontSize(11.5), s.FontWeight(550), s.TextColor(ink), s.NoWrap(true))
 		}
 	})
 	return btn
@@ -1061,7 +1355,7 @@ func (p *Panel) canFetch() bool {
 	return base != "" || runtime.GOOS == "js"
 }
 
-func (p *Panel) maybeAutoLoad(snap panelSnapshot, svc ui.Services) {
+func (p *Panel) maybeAutoLoad(snap panelSnapshot) {
 	if !p.canFetch() {
 		return
 	}
@@ -1085,8 +1379,13 @@ func (p *Panel) maybeAutoLoad(snap panelSnapshot, svc ui.Services) {
 		p.contentSearchResults = nil
 		p.fileMutating = false
 		p.fileContentCache = make(map[string]string)
+		p.fileMtimeCache = make(map[string]int64)
 		p.fileLoadingMap = make(map[string]bool)
 		p.fileRequested = make(map[string]bool)
+		p.gitFileMetaMap = make(map[string]gitFileMeta)
+		p.worktreesLoadedFor = ""
+		p.worktreesErr = ""
+		p.worktreesData = api.GitWorktreesResponse{}
 		p.imageCache = make(map[string]*sidecarImageEntry)
 		p.imageLoadingMap = make(map[string]bool)
 		p.imageRequested = make(map[string]bool)
@@ -1114,21 +1413,16 @@ func (p *Panel) maybeAutoLoad(snap panelSnapshot, svc ui.Services) {
 			p.pendingLineJumps = make(map[string]fileLineTarget)
 		}
 	}
-	if sessionChanged {
-		p.fileQuery = ""
-		p.lastFileQuery = ""
-		p.fileSearchMode = ""
-		p.selectedTreePath = ""
-		p.allDirsExpanded = false
-		p.newFileOpen = false
-		p.newFilePath = ""
-		p.fileModalOpen = false
-		p.fileModalKind = ""
-		p.changesCollapsed = false
-	}
 	var needFilePath string
 	var needImagePath string
+	var canonicalizeTabFrom, canonicalizeTabTo string
 	if fp, isFile := SidecarFilePath(snap.tab); isFile {
+		canonFP := canonicalSidecarFilePath(snap.workspace, fp)
+		if canonFP != "" && canonFP != fp {
+			canonicalizeTabFrom = fp
+			canonicalizeTabTo = canonFP
+			fp = canonFP
+		}
 		if isImageFile(fp) {
 			if _, hasImg := p.imageCache[fp]; !hasImg && !p.imageRequested[fp] {
 				p.imageRequested[fp] = true
@@ -1160,27 +1454,68 @@ func (p *Panel) maybeAutoLoad(snap panelSnapshot, svc ui.Services) {
 	}
 	p.mu.Unlock()
 
+	if sessionChanged {
+		p.fileQuerySig().Set("")
+		p.lastFileQuery = ""
+		p.fileSearchMode = ""
+		p.selectedTreePath = ""
+		p.allDirsExpanded = false
+		p.newFileOpenSig().Set(false)
+		p.newFilePathSig().Set("")
+		p.fileModalOpenSig().Set(false)
+		p.fileModalKind = ""
+		p.changesCollapsed = false
+	}
+
+	if canonicalizeTabFrom != "" && canonicalizeTabTo != "" {
+		oldTab := SidecarFileTab(canonicalizeTabFrom)
+		newTab := SidecarFileTab(canonicalizeTabTo)
+		p.store.Update(func(st *state.State) {
+			seenNew := false
+			next := make([]state.SidecarTab, 0, len(st.Sidecar.OpenTabs))
+			for _, t := range st.Sidecar.OpenTabs {
+				if t == oldTab {
+					t = newTab
+				}
+				if t == newTab {
+					if seenNew {
+						continue
+					}
+					seenNew = true
+				}
+				next = append(next, t)
+			}
+			st.Sidecar.OpenTabs = next
+			if st.Sidecar.Tab == oldTab {
+				st.Sidecar.Tab = newTab
+			}
+			if st.Sidecar.SelectedFilePath == canonicalizeTabFrom {
+				st.Sidecar.SelectedFilePath = canonicalizeTabTo
+			}
+		})
+	}
+
 	if needImagePath != "" {
-		p.fetchImageFile(snap, needImagePath, svc)
+		p.fetchImageFile(snap, needImagePath)
 	}
 	if needFilePath != "" {
-		p.fetchFileContent(snap, needFilePath, svc)
+		p.fetchFileContent(snap, needFilePath)
 	}
 	if needFiles {
-		p.fetchFileTree(snap, svc)
+		p.fetchFileTree(snap)
 		if len(snap.sidecar.GitStatus.Files) == 0 && snap.sidecar.GitStatus.EffectiveBranch() == "" {
-			p.fetchGitStatusSilent(snap, svc)
+			p.fetchGitStatusSilent(snap)
 		}
 	}
 	if needChanges {
-		p.fetchGitStatus(snap, false, svc)
+		p.fetchGitStatus(snap, false)
 	}
 	if needBB {
-		p.fetchBlackboard(snap.sessionKey, bbNS, svc)
+		p.fetchBlackboard(snap.sessionKey, bbNS)
 	}
 }
 
-func (p *Panel) refreshTab(snap panelSnapshot, tab state.SidecarTab, svc ui.Services) {
+func (p *Panel) refreshTab(snap panelSnapshot, tab state.SidecarTab) {
 	scopeID := snap.sessionKey + "|" + snap.workspace
 	if fp, isFile := SidecarFilePath(tab); isFile {
 		if isImageFile(fp) {
@@ -1188,11 +1523,11 @@ func (p *Panel) refreshTab(snap panelSnapshot, tab state.SidecarTab, svc ui.Serv
 			delete(p.imageCache, fp)
 			delete(p.imageRequested, fp)
 			p.mu.Unlock()
-			p.fetchImageFile(snap, fp, svc)
+			p.fetchImageFile(snap, fp)
 			return
 		}
 		if isNativeSheetFile(fp) && !p.isSheetWebViewForced(fp) {
-			p.reloadSheetPreview(snap, fp, svc)
+			p.reloadSheetPreview(snap, fp)
 			return
 		}
 		if isKnownBinaryFile(fp) {
@@ -1205,7 +1540,7 @@ func (p *Panel) refreshTab(snap panelSnapshot, tab state.SidecarTab, svc ui.Serv
 			doc.forceReload = true
 		}
 		p.codeForceReload = true
-		p.fetchFileContent(snap, fp, svc)
+		p.fetchFileContent(snap, fp)
 		return
 	}
 	switch tab {
@@ -1216,7 +1551,7 @@ func (p *Panel) refreshTab(snap panelSnapshot, tab state.SidecarTab, svc ui.Serv
 		p.mu.Lock()
 		p.loadedFilesFor = scopeID
 		p.mu.Unlock()
-		p.fetchFileTree(snap, svc)
+		p.fetchFileTree(snap)
 	case state.SidecarChanges:
 		if !p.canFetch() {
 			return
@@ -1224,9 +1559,9 @@ func (p *Panel) refreshTab(snap panelSnapshot, tab state.SidecarTab, svc ui.Serv
 		p.mu.Lock()
 		p.loadedChangesFor = scopeID
 		p.mu.Unlock()
-		p.fetchGitStatus(snap, true, svc)
+		p.fetchGitStatus(snap, true)
 		if snap.sidecar.SelectedDiffPath != "" {
-			p.fetchGitDiff(snap, snap.sidecar.SelectedDiffPath, svc)
+			p.fetchGitDiff(snap, snap.sidecar.SelectedDiffPath)
 		}
 	case state.SidecarBlackboard:
 		if !p.canFetch() {
@@ -1236,7 +1571,7 @@ func (p *Panel) refreshTab(snap panelSnapshot, tab state.SidecarTab, svc ui.Serv
 		p.mu.Lock()
 		p.loadedBBFor = scopeID + "|" + ns
 		p.mu.Unlock()
-		p.fetchBlackboard(snap.sessionKey, ns, svc)
+		p.fetchBlackboard(snap.sessionKey, ns)
 	case state.SidecarPreview:
 		selPath := strings.TrimSpace(snap.sidecar.SelectedFilePath)
 		if selPath != "" && p.effectiveOfficeMode(selPath) == officeModeEmbed {
@@ -1246,29 +1581,29 @@ func (p *Panel) refreshTab(snap panelSnapshot, tab state.SidecarTab, svc ui.Serv
 			if oh != nil && oh.Supported() {
 				oh.Reload()
 			}
-			svc.Invalidate()
+			p.localRev().Notify()
 			return
 		}
 		if selPath != "" && isNativeSheetFile(selPath) && p.effectiveOfficeMode(selPath) == officeModeSheet {
-			p.reloadSheetPreview(snap, selPath, svc)
+			p.reloadSheetPreview(snap, selPath)
 			return
 		}
 		if h := p.getPluginHost(); h != nil && h.WebHost() != nil && h.WebHost().Supported() {
 			_ = h.WebHost().Reload()
 		}
-		svc.Invalidate()
-	case SidecarDBX:
+		p.localRev().Notify()
+	case SidecarDBX, state.SidecarWebAI:
 		if h := p.getPluginHost(); h != nil && h.WebHost() != nil && h.WebHost().Supported() {
 			_ = h.WebHost().Reload()
 		}
-		svc.Invalidate()
+		p.localRev().Notify()
 	case state.SidecarTerminal:
-		p.refreshTerminalTab(snap, svc)
+		p.refreshTerminalTab(snap)
 	}
 }
 
 // editorTheme returns a cached Braun ET66 *editor.Theme matched to the current palette.
-func (p *Panel) editorTheme(_ *ui.Context, pal theme.Palette) *editor.Theme {
+func (p *Panel) editorTheme(pal theme.Palette) *editor.Theme {
 	if pal.Dark {
 		if p.editorThemeDark == nil {
 			ct := editor.DefaultTheme(theme.UITheme(true))
@@ -1327,9 +1662,13 @@ func (p *Panel) openInDefaultAppForSnap(snap panelSnapshot, fullPath string) {
 		return
 	}
 	// On Windows, translate WSL /mnt/<drive> and Linux POSIX paths into Windows paths;
-	// for SSH remote files, stage bytes into local %TEMP% before launching desktop Office.
-	if runtime.GOOS == "windows" {
-		winPath, isRemote := bridge.ResolveWindowsOpenPath(fullPath, snap.connectionID, "")
+	// for SSH remote files, stage bytes into local %TEMP% before launching desktop apps.
+	if runtime.GOOS == "windows" || bridge.IsSSHConnection(snap.connectionID) {
+		isRemote := bridge.IsSSHConnection(snap.connectionID)
+		winPath := ""
+		if runtime.GOOS == "windows" {
+			winPath, isRemote = bridge.ResolveWindowsOpenPath(fullPath, snap.connectionID, "")
+		}
 		if isRemote {
 			if !p.canFetch() {
 				p.store.PushToast("远端文件需连接服务后才能在本机应用打开", state.ToastWarning, 3*time.Second)
@@ -1349,7 +1688,7 @@ func (p *Panel) openInDefaultAppForSnap(snap panelSnapshot, fullPath string) {
 					p.store.PushToast("暂存本地文件失败: "+err.Error(), state.ToastWarning, 3500*time.Millisecond)
 					return
 				}
-				if err := defaultOpenPath(staged); err != nil {
+				if err := defaultOpenPathWithConn(staged, ""); err != nil {
 					p.store.PushToast("无法打开文件: "+err.Error(), state.ToastWarning, 3500*time.Millisecond)
 				}
 			}()
@@ -1359,12 +1698,16 @@ func (p *Panel) openInDefaultAppForSnap(snap panelSnapshot, fullPath string) {
 			fullPath = winPath
 		}
 	}
-	if err := defaultOpenPath(fullPath); err != nil {
+	if err := defaultOpenPathWithConn(fullPath, snap.connectionID); err != nil {
 		p.store.PushToast("无法打开文件: "+err.Error(), state.ToastWarning, 3*time.Second)
 	}
 }
 
 func defaultOpenPath(fullPath string) (err error) {
+	return defaultOpenPathWithConn(fullPath, "")
+}
+
+func defaultOpenPathWithConn(fullPath, connectionID string) (err error) {
 	if runtime.GOOS == "js" {
 		return fmt.Errorf("浏览器模式不支持直接打开本地路径")
 	}
@@ -1373,7 +1716,24 @@ func defaultOpenPath(fullPath string) (err error) {
 			err = fmt.Errorf("%v", r)
 		}
 	}()
-	return bridge.OpenPathSmart(fullPath, "")
+	return bridge.OpenPathSmart(fullPath, connectionID)
+}
+
+// canonicalSidecarFilePath normalizes workspace-relative and full file paths to one
+// canonical key so Chat links and FileTree clicks share the exact same tab and edit buffer.
+func canonicalSidecarFilePath(workspace, rawPath string) string {
+	clean := strings.TrimSpace(rawPath)
+	if clean == "" ||
+		strings.HasPrefix(clean, InlinePreviewPrefix) ||
+		strings.HasPrefix(clean, DBXSQLHandoffPrefix) ||
+		strings.HasPrefix(clean, "/api/v1/attachments/") {
+		return clean
+	}
+	full := resolveFullPath(workspace, clean)
+	if strings.HasPrefix(full, "/") {
+		return path.Clean(strings.ReplaceAll(full, `\`, "/"))
+	}
+	return full
 }
 
 func resolveFullPath(workspace, relOrFull string) string {

@@ -17,6 +17,7 @@ import (
 )
 
 func TestFlexibleWideSidecarAndNativeExcelWorkbenchLayout(t *testing.T) {
+	ui.TakeTurn(t)
 	sheetResp := api.SheetPreviewResponse{
 		Path:     "/mnt/c/Users/luwei/OneDrive/桌面/工作项目/中后台架构/平台能力组_灾备建设项目事项计划_20261229.xlsx",
 		Name:     "平台能力组_灾备建设项目事项计划_20261229.xlsx",
@@ -89,11 +90,8 @@ func TestFlexibleWideSidecarAndNativeExcelWorkbenchLayout(t *testing.T) {
 	wb.Sidecar().OpenTab(state.SidecarPreview)
 	st.SetSidecarWidth(1080) // Well beyond the old 860px ceiling!
 
-	var compRect ui.Rect
-	tt := ui.NewTesterWith(func(c *ui.Context) {
-		wb.View(c)
-		compRect = wb.ChatView().ComposerBounds(c)
-	}, 1920, 1080, ui.TesterOptions{Now: fixedSnapshotNow})
+	tt := ui.NewTesterWith(wb.View, 1920, 1080, ui.TesterOptions{Now: fixedSnapshotNow})
+	t.Cleanup(tt.Close)
 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
@@ -115,6 +113,7 @@ func TestFlexibleWideSidecarAndNativeExcelWorkbenchLayout(t *testing.T) {
 	}
 
 	// 2. Verify Sidecar actually expanded to 1080px AND Noosphere Chat + Composer stayed cleanly inside bounds!
+	compRect := wb.ChatView().ComposerBounds()
 	if compRect.W < 420 || compRect.X+compRect.W > 1920-1080+2 {
 		t.Fatalf("unexpected fluid chat composer bounds beside 1080px Sidecar: %+v", compRect)
 	}
@@ -132,12 +131,14 @@ func TestFlexibleWideSidecarAndNativeExcelWorkbenchLayout(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
+	compRect = wb.ChatView().ComposerBounds()
 	if compRect.W < 340 || compRect.X+compRect.W > 1920-1200+2 {
 		t.Fatalf("unexpected narrow chat composer bounds beside 1200px Sidecar: %+v", compRect)
 	}
 	if snapDir != "" {
 		writeFlexiblePNG(t, snapDir, "02_chat_narrow_wide_sidecar.png", tt)
 	}
+	assertCleanShellReactivity(t, tt)
 }
 
 func writeFlexiblePNG(t *testing.T, dir, name string, tt *ui.Tester) {

@@ -24,6 +24,7 @@ func makeTinyBMP() []byte {
 }
 
 func TestComposerDropHandleDroppedFilesMixedAndDedup(t *testing.T) {
+	ui.TakeTurn(t)
 	st, _ := makeSeededStore()
 	v := New(st, nil, Callbacks{})
 
@@ -117,6 +118,7 @@ func TestComposerDropHandleDroppedFilesMixedAndDedup(t *testing.T) {
 }
 
 func TestComposerDropInvalidEmptyOversizeAndDirectoryToasts(t *testing.T) {
+	ui.TakeTurn(t)
 	dir := t.TempDir()
 	emptyPath := filepath.Join(dir, "empty.txt")
 	if err := os.WriteFile(emptyPath, nil, 0o600); err != nil {
@@ -207,17 +209,18 @@ func TestComposerDropElementDropzoneHighlightAndFocus(t *testing.T) {
 			mode = "dark"
 		}
 		t.Run(mode, func(t *testing.T) {
+			ui.TakeTurn(t)
 			st, _ := makeSeededStore()
 			st.SetDark(dark)
 			v := New(st, nil, Callbacks{})
 
-			var composerFocused bool
-			tt := ui.NewTester(func(c *ui.Context) {
+			tt := ui.NewTester(func() {
+				c := ui.Current()
 				c.SetTheme(theme.UITheme(dark))
-				v.Render(c)
-				v.RenderOverlays(c)
-				composerFocused = v.composerInputHandle.Focused(c)
+				v.Render()
+				v.RenderOverlays()
 			}, 1280, 820)
+			t.Cleanup(tt.Close)
 			tt.Frame()
 			tt.Frame()
 
@@ -232,7 +235,7 @@ func TestComposerDropElementDropzoneHighlightAndFocus(t *testing.T) {
 			_ = os.MkdirAll(subDir, 0o755)
 
 			// 1. Dragging files over chat workspace stream area highlights workspace Braun dropzone.
-			if !tt.DragFiles(640, 220) {
+			if !tt.DragFiles(ui.Point{X: 640, Y: 220}) {
 				t.Fatalf("[%s] expected workspace stream area to accept dragged files", mode)
 			}
 			tt.Frame()
@@ -254,7 +257,7 @@ func TestComposerDropElementDropzoneHighlightAndFocus(t *testing.T) {
 			}
 			dropX := compRect.X + 40
 			dropY := compRect.Y - 24
-			if !tt.DragFiles(dropX, dropY) {
+			if !tt.DragFiles(ui.Point{X: dropX, Y: dropY}) {
 				t.Fatalf("[%s] expected composer card to accept dragged files at (%.0f, %.0f)", mode, dropX, dropY)
 			}
 			tt.Frame()
@@ -263,7 +266,7 @@ func TestComposerDropElementDropzoneHighlightAndFocus(t *testing.T) {
 			}
 
 			// 3. Dropping PNG + Go + directory onto composer stages 2 files, focuses composer, clears overlay, shows toast.
-			if !tt.DropFiles(dropX, dropY, pngPath, goPath, subDir) {
+			if !tt.DropFiles(ui.Point{X: dropX, Y: dropY}, pngPath, goPath, subDir) {
 				t.Fatalf("[%s] expected composer DropFiles to consume dropped files", mode)
 			}
 			tt.Frame()
@@ -274,7 +277,7 @@ func TestComposerDropElementDropzoneHighlightAndFocus(t *testing.T) {
 			if !tt.HasText("drop-shot.png") || !tt.HasText("main.go") {
 				t.Fatalf("[%s] expected dropped attachment chips visible, texts=%v", mode, tt.Texts())
 			}
-			if !composerFocused {
+			if !v.isComposerInputFocused() {
 				t.Fatalf("[%s] expected composer textarea to receive focus after dropping files", mode)
 			}
 			if !tt.HasText("已添加 2 个拖放文件") {
@@ -282,7 +285,7 @@ func TestComposerDropElementDropzoneHighlightAndFocus(t *testing.T) {
 			}
 
 			// 4. Dropping onto workspace stream area also stages into composer cleanly.
-			if !tt.DropFiles(640, 220, mdPath) {
+			if !tt.DropFiles(ui.Point{X: 640, Y: 220}, mdPath) {
 				t.Fatalf("[%s] expected workspace stream DropFiles to consume dropped file", mode)
 			}
 			tt.Frame()

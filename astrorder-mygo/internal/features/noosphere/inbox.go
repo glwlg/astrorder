@@ -9,11 +9,27 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
 	"astrorder.dev/mygo/internal/state"
 	"astrorder.dev/mygo/internal/theme"
+)
+
+// Stable UI-thread text input signal keys for InboxPage forms & live search.
+const (
+	sigInboxSearch          = "search"
+	sigInboxNewTodoText     = "new-todo-text"
+	sigInboxNewTodoDue      = "new-todo-due"
+	sigInboxEditTodoText    = "edit-todo-text"
+	sigInboxEditTodoNote    = "edit-todo-note"
+	sigInboxEditTodoDue     = "edit-todo-due"
+	sigInboxEditMtgText     = "edit-mtg-text"
+	sigInboxEditMtgNote     = "edit-mtg-note"
+	sigInboxEditMtgOwner    = "edit-mtg-owner"
+	sigInboxEditMtgDue      = "edit-mtg-due"
+	sigInboxCalibrationNote = "calibration-note"
 )
 
 // InboxPage renders the native MyGo Action Inbox (RouteInbox), matching
@@ -30,6 +46,11 @@ type InboxPage struct {
 	store         *state.Store
 	client        *api.Client
 	onOpenSession func(agentID, sessionID string)
+	onOpenMeeting func(meetingID string)
+	rev           *state.LocalRev
+
+	// UI-thread signal registry for form & search inputs (created lazily with OwnedWrite).
+	textSigs map[string]*ui.Signal[string]
 
 	loadSeq       atomic.Uint64
 	initialLoaded atomic.Bool
@@ -46,30 +67,15 @@ type InboxPage struct {
 	preflights      []api.NoospherePreFlightPack
 	clearNewTodoBuf bool
 
-	// UI-thread-only form, filter & inline editor state
-	activeFilter string // all | today | todo | meeting | schedule | approvals | done
-	prioFilter   string // all | high | medium | low
-	searchQuery  string
-
-	newTodoText string
-	newTodoPrio string // high | medium | low
-	newTodoDue  string
-
+	// UI-thread-only filter & inline editor selection state
+	activeFilter    string // all | today | todo | meeting | schedule | approvals | done
+	prioFilter      string // all | high | medium | low
+	newTodoPrio     string // high | medium | low
 	editingTodoID   string
-	editTodoTextBuf string
-	editTodoNoteBuf string
-	editTodoDueBuf  string
 	editTodoPrioBuf string
-
 	editingMtgID    string
-	editMtgTextBuf  string
-	editMtgNoteBuf  string
-	editMtgOwnerBuf string
-	editMtgDueBuf   string
 	editMtgPrioBuf  string
-
 	calibratingKey  string // "todo:<id>" | "mtg:<id>"
-	calibrationNote string
 	expandedNotes   map[string]bool
 }
 
@@ -79,11 +85,72 @@ func NewInboxPage(store *state.Store, client *api.Client, onOpenSession func(age
 		store:         store,
 		client:        client,
 		onOpenSession: onOpenSession,
+		rev:           state.NewLocalRev(),
+		textSigs:      make(map[string]*ui.Signal[string]),
 		activeFilter:  "all",
 		prioFilter:    "all",
 		newTodoPrio:   "medium",
 		expandedNotes: make(map[string]bool),
 	}
+}
+
+// SetOnOpenMeeting registers an optional callback invoked when jumping to a specific meeting ID.
+func (p *InboxPage) SetOnOpenMeeting(fn func(meetingID string)) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.onOpenMeeting = fn
+	p.mu.Unlock()
+}
+
+func (p *InboxPage) localRev() *state.LocalRev {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	if p.rev == nil {
+		p.rev = state.NewLocalRev()
+	}
+	r := p.rev
+	p.mu.Unlock()
+	return r
+}
+
+func (p *InboxPage) bump() {
+	if p == nil {
+		return
+	}
+	p.localRev().Bump()
+}
+
+func (p *InboxPage) textSig(key string) *ui.Signal[string] {
+	if p.textSigs == nil {
+		p.textSigs = make(map[string]*ui.Signal[string])
+	}
+	if sig, ok := p.textSigs[key]; ok {
+		return sig
+	}
+	sig := ui.NewSignal("").OwnedWrite()
+	p.textSigs[key] = sig
+	return sig
+}
+
+func (p *InboxPage) textVal(key string) string {
+	if p == nil || p.textSigs == nil {
+		return ""
+	}
+	if sig, ok := p.textSigs[key]; ok {
+		return sig.Peek()
+	}
+	return ""
+}
+
+func (p *InboxPage) setTextVal(key, val string) {
+	if p == nil {
+		return
+	}
+	p.textSig(key).Set(val)
 }
 
 type inboxSnapshot struct {
@@ -169,11 +236,14 @@ func (p *InboxPage) snapshot() inboxSnapshot {
 	return snap
 }
 
-func (p *InboxPage) notifyUI(svc ui.Services) {
+func (p *InboxPage) notifyUI() {
+	if p == nil {
+		return
+	}
+	p.localRev().Notify()
 	if p.store != nil {
 		p.store.Update(func(st *state.State) {})
 	}
-	svc.Invalidate()
 }
 
 func (p *InboxPage) syncPendingBadge() {
@@ -193,18 +263,33 @@ func (p *InboxPage) syncPendingBadge() {
 			openMtgs++
 		}
 	}
+	patrolAlerts := 0
+	for _, sch := range p.schedules {
+		if !sch.SessionArchived && isPatrolAlertSchedule(sch) {
+			patrolAlerts++
+		}
+	}
+	pendingDecisions := len(p.concierge.PendingDecisions)
+	pendingPreFlights := 0
+	for _, pf := range p.preflights {
+		if pf.Status == "" || pf.Status == "pending" {
+			pendingPreFlights++
+		}
+	}
 	p.mu.RUnlock()
+	// PendingApprovals is added by nav_rail/mobile on top of PendingInboxCount,
+	// so keep PendingInboxCount strictly to non-approval inbox items to avoid double counting.
 	p.store.Update(func(st *state.State) {
-		st.PendingInboxCount = openTodos + openMtgs
+		st.PendingInboxCount = openTodos + openMtgs + patrolAlerts + pendingDecisions + pendingPreFlights
 	})
 }
 
 // Refresh reloads todos, meeting action items, scheduled tasks, concierge decisions, and preflights.
 func (p *InboxPage) Refresh() {
-	p.fetchAll(ui.Services{})
+	p.fetchAll()
 }
 
-func (p *InboxPage) fetchAll(svc ui.Services) {
+func (p *InboxPage) fetchAll() {
 	if !canFetchClient(p.client) {
 		return
 	}
@@ -217,6 +302,7 @@ func (p *InboxPage) fetchAll(svc ui.Services) {
 	p.loading = true
 	p.lastErr = ""
 	p.mu.Unlock()
+	p.localRev().Notify()
 
 	go func() {
 		ctx, cancel := apiCtx()
@@ -281,21 +367,21 @@ func (p *InboxPage) fetchAll(svc ui.Services) {
 			return
 		}
 
+		var errs []string
 		p.mu.Lock()
 		p.loading = false
 		if tErr == nil {
 			p.todos = todos
 			p.openTodoCount = openCnt
 		} else {
-			p.lastErr = "加载待办失败: " + tErr.Error()
-			if p.store != nil {
-				p.store.PushToast(p.lastErr, state.ToastError, 3*time.Second)
-			}
+			errs = append(errs, "待办: "+tErr.Error())
 		}
 		if mFetched {
 			if mErr == nil {
 				p.meetingActions = mtgs
 				p.openMeetingCnt = openMtgs
+			} else {
+				errs = append(errs, "会议行动项: "+mErr.Error())
 			}
 		} else {
 			p.meetingActions = nil
@@ -303,10 +389,14 @@ func (p *InboxPage) fetchAll(svc ui.Services) {
 		}
 		if sErr == nil {
 			p.schedules = scheds
+		} else {
+			errs = append(errs, "定时提醒: "+sErr.Error())
 		}
 		if cFetched {
 			if cErr == nil {
 				p.concierge = cs
+			} else {
+				errs = append(errs, "分身决策: "+cErr.Error())
 			}
 		} else {
 			p.concierge = api.ConciergeLiveState{}
@@ -314,586 +404,642 @@ func (p *InboxPage) fetchAll(svc ui.Services) {
 		if pfFetched {
 			if pfErr == nil {
 				p.preflights = pfs.Items
+			} else {
+				errs = append(errs, "预检单: "+pfErr.Error())
 			}
 		} else {
 			p.preflights = nil
 		}
+		if len(errs) > 0 {
+			p.lastErr = "部分收件箱数据加载失败：" + strings.Join(errs, " · ")
+			if tErr != nil && p.store != nil {
+				p.store.PushToast("加载待办失败: "+tErr.Error(), state.ToastError, 3*time.Second)
+			}
+		} else {
+			p.lastErr = ""
+		}
 		p.mu.Unlock()
 
-		if tErr == nil || (mFetched && mErr == nil) {
+		if tErr == nil || (mFetched && mErr == nil) || sErr == nil || (cFetched && cErr == nil) || (pfFetched && pfErr == nil) {
 			p.syncPendingBadge()
 		}
-		p.notifyUI(svc)
+		p.notifyUI()
 	}()
 }
 
 // View renders the complete Braun ET66 Action Inbox workbench matching ActionInboxView.tsx.
-func (p *InboxPage) View(c *ui.Context) {
+func (p *InboxPage) View() {
+	c := ui.Current()
 	if p == nil {
 		return
 	}
-	p.mu.Lock()
-	if p.clearNewTodoBuf {
-		p.clearNewTodoBuf = false
-		p.newTodoText = ""
-		p.newTodoDue = ""
+	if p.store != nil {
+		p.store.BindUIContext(c)
 	}
-	p.mu.Unlock()
+	rev := p.localRev()
+	rev.BindUIContext(c)
 
-	snap := p.snapshot()
-	pal := theme.For(snap.dark)
-	svc := c.Services()
-
-	if canFetchClient(p.client) && p.initialLoaded.CompareAndSwap(false, true) {
-		p.fetchAll(svc)
-	}
-
-	now := c.Now()
-	if now.IsZero() {
-		now = time.Now()
-	}
-
-	// Partition open vs done todos & meeting action items (strict 1:1 with ActionInboxView.tsx).
-	var openTodos, doneTodos []api.OfficeTodoItem
-	for _, td := range snap.todos {
-		if td.Status == "done" {
-			doneTodos = append(doneTodos, td)
-		} else {
-			openTodos = append(openTodos, td)
-		}
-	}
-	var openMeetings, doneMeetings []api.MeetingActionItem
-	for _, act := range snap.meetingActions {
-		if act.Status == "done" {
-			doneMeetings = append(doneMeetings, act)
-		} else {
-			openMeetings = append(openMeetings, act)
-		}
-	}
-
-	// Active schedules (exclude archived-session schedules matching useActionInbox.ts).
-	var activeSchedules []api.SessionSchedule
-	var patrolAlertSchedules []api.SessionSchedule
-	enabledScheduleCount := 0
-	for _, sch := range snap.schedules {
-		if sch.SessionArchived {
-			continue
-		}
-		activeSchedules = append(activeSchedules, sch)
-		if sch.Enabled {
-			enabledScheduleCount++
-		}
-		if isPatrolAlertSchedule(sch) {
-			patrolAlertSchedules = append(patrolAlertSchedules, sch)
-		}
-	}
-
-	// Today / Overdue / High-priority count (matching ActionInboxView.tsx:263-267).
-	todayCount := 0
-	for _, td := range openTodos {
-		if isInboxTodayOrHigh(td.DueDate, td.Priority, now) {
-			todayCount++
-		}
-	}
-	for _, act := range openMeetings {
-		if isInboxTodayOrHigh(act.DueDate, act.Priority, now) {
-			todayCount++
-		}
-	}
-
-	pendingPFCount := 0
-	for _, pf := range snap.preflights {
-		if pf.Status == "" || pf.Status == "pending" {
-			pendingPFCount++
-		}
-	}
-	triageTotal := len(snap.approvals) + len(snap.decisions) + pendingPFCount
-	// "全部" count = open personal todos + open meeting action items + pending approvals/decisions + patrol alerts.
-	// NEVER includes completed items or normal recurring schedules!
-	allCount := len(openTodos) + len(openMeetings) + triageTotal + len(patrolAlertSchedules)
-	doneCount := len(doneTodos) + len(doneMeetings)
-
-	if p.activeFilter == "meeting" && !snap.meetingsEnabled && len(snap.meetingActions) == 0 {
-		p.activeFilter = "all"
-	}
-
-	searchQ := strings.ToLower(strings.TrimSpace(p.searchQuery))
-
-	matchesSearchAndPrio := func(text, extra, prio string) bool {
-		effPrio := strings.ToLower(strings.TrimSpace(prio))
-		if effPrio == "" {
-			effPrio = "medium"
-		}
-		if p.prioFilter != "all" && effPrio != p.prioFilter {
-			return false
-		}
-		if searchQ == "" {
-			return true
-		}
-		return strings.Contains(strings.ToLower(text), searchQ) ||
-			strings.Contains(strings.ToLower(extra), searchQ)
-	}
-
-	projectLabel := func(key string) string {
-		if key == "" {
-			return ""
-		}
-		if lbl := snap.projectNames[key]; lbl != "" {
-			return lbl
-		}
-		return key
-	}
-
-	// Build strictly-scoped visible slices per active filter (1:1 ActionInboxView.tsx:324-398).
-	var visiblePatrolAlerts []api.SessionSchedule
-	if p.activeFilter == "all" {
-		for _, sch := range patrolAlertSchedules {
-			if searchQ != "" {
-				hay := strings.ToLower(sch.DisplayName() + " " + sch.LastPatrolSummary + " " + sch.Prompt + " " + sch.SessionTitle)
-				if !strings.Contains(hay, searchQ) {
-					continue
-				}
-			}
-			visiblePatrolAlerts = append(visiblePatrolAlerts, sch)
-		}
-	}
-
-	var visibleOpenTodos []api.OfficeTodoItem
-	if p.activeFilter == "all" || p.activeFilter == "today" || p.activeFilter == "todo" {
-		for _, td := range openTodos {
-			if p.activeFilter == "today" && !isInboxTodayOrHigh(td.DueDate, td.Priority, now) {
-				continue
-			}
-			extra := td.Note + " " + projectLabel(td.ProjectKey) + " " + td.Owner
-			if !matchesSearchAndPrio(td.Text, extra, td.Priority) {
-				continue
-			}
-			visibleOpenTodos = append(visibleOpenTodos, td)
-		}
-	}
-
-	var visibleOpenMeetings []api.MeetingActionItem
-	if p.activeFilter == "all" || p.activeFilter == "today" || p.activeFilter == "meeting" {
-		for _, act := range openMeetings {
-			if p.activeFilter == "today" && !isInboxTodayOrHigh(act.DueDate, act.Priority, now) {
-				continue
-			}
-			extra := act.Note + " " + act.MeetingTitle + " " + act.Owner + " " + projectLabel(act.ProjectKey)
-			if !matchesSearchAndPrio(act.Text, extra, act.Priority) {
-				continue
-			}
-			visibleOpenMeetings = append(visibleOpenMeetings, act)
-		}
-	}
-
-	var visibleApprovals []api.Approval
-	var visibleDecisions []api.ConciergePendingDecision
-	var visiblePreFlights []api.NoospherePreFlightPack
-	if p.activeFilter == "all" || p.activeFilter == "approvals" {
-		for _, ap := range snap.approvals {
-			if searchQ != "" && !strings.Contains(strings.ToLower(ap.Title+" "+ap.Detail+" "+ap.AgentID), searchQ) {
-				continue
-			}
-			visibleApprovals = append(visibleApprovals, ap)
-		}
-		for _, d := range snap.decisions {
-			if searchQ != "" && !strings.Contains(strings.ToLower(d.Title+" "+d.Summary+" "+d.Detail+" "+d.RealmName), searchQ) {
-				continue
-			}
-			visibleDecisions = append(visibleDecisions, d)
-		}
-		for _, pf := range snap.preflights {
-			if pf.Status != "" && pf.Status != "pending" {
-				continue
-			}
-			if searchQ != "" && !strings.Contains(strings.ToLower(pf.Title+" "+pf.Summary), searchQ) {
-				continue
-			}
-			visiblePreFlights = append(visiblePreFlights, pf)
-		}
-	}
-
-	var visibleSchedules []api.SessionSchedule
-	if p.activeFilter == "schedule" {
-		sorted := sortSchedulesForInbox(activeSchedules)
-		for _, sch := range sorted {
-			if searchQ != "" {
-				hay := strings.ToLower(sch.DisplayName() + " " + sch.Prompt + " " + sch.EffectiveCron() + " " + sch.SessionTitle + " " + sch.LastPatrolSummary)
-				if !strings.Contains(hay, searchQ) {
-					continue
-				}
-			}
-			visibleSchedules = append(visibleSchedules, sch)
-		}
-	}
-
-	var visibleDoneTodos []api.OfficeTodoItem
-	var visibleDoneMeetings []api.MeetingActionItem
-	if p.activeFilter == "done" {
-		for _, td := range doneTodos {
-			extra := td.Note + " " + projectLabel(td.ProjectKey) + " " + td.Owner
-			if !matchesSearchAndPrio(td.Text, extra, td.Priority) {
-				continue
-			}
-			visibleDoneTodos = append(visibleDoneTodos, td)
-		}
-		for _, act := range doneMeetings {
-			extra := act.Note + " " + act.MeetingTitle + " " + act.Owner + " " + projectLabel(act.ProjectKey)
-			if !matchesSearchAndPrio(act.Text, extra, act.Priority) {
-				continue
-			}
-			visibleDoneMeetings = append(visibleDoneMeetings, act)
-		}
-	}
-
-	isEmptyView := len(visiblePatrolAlerts) == 0 &&
-		len(visibleOpenTodos) == 0 &&
-		len(visibleOpenMeetings) == 0 &&
-		len(visibleApprovals) == 0 &&
-		len(visibleDecisions) == 0 &&
-		len(visiblePreFlights) == 0 &&
-		len(visibleSchedules) == 0 &&
-		len(visibleDoneTodos) == 0 &&
-		len(visibleDoneMeetings) == 0
-
-	ui.Column(c).
+	ui.Column().
 		Key("action-inbox-root").
-		Fill().
-		Background(pal.CanvasBg).
+		Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.ColorCanvasBg)).
 		Children(func() {
-			ui.Scroll(c).Key("inbox-scroll").Grow(1).FillWidth().Children(func() {
-				ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(24, 28, 44, 28).Children(func() {
-					ui.Column(c).FillWidth().MaxWidth(880).Gap(14).Children(func() {
-						// 1. Editorial Page Header (1:1 ActionInboxView.tsx .action-inbox-header)
-						p.renderHeader(c, pal, snap, allCount, svc)
+			ui.Dynamic(func() {
+				rev.Track()
+				if p.store != nil {
+					_ = p.store.DarkSig().Get()
+					_ = p.store.SessionsSig().Get()
+					_ = p.store.ApprovalsSig().Get()
+					_ = p.store.PluginsSig().Get()
+					_ = p.store.NoosphereSig().Get()
+					_ = p.store.OverlaySig().Get()
+				}
 
-						// 2. Quick-Add Personal Todo Bar (1:1 ActionInboxView.tsx .action-inbox-add-bar)
-						p.renderQuickAddBar(c, pal, svc)
+				p.mu.Lock()
+				clearNew := p.clearNewTodoBuf
+				p.clearNewTodoBuf = false
+				p.mu.Unlock()
+				if clearNew {
+					p.setTextVal(sigInboxNewTodoText, "")
+					p.setTextVal(sigInboxNewTodoDue, "")
+				}
 
-						// 3. Toolbar: Segmented Filter Tabs + Search + Priority Filter
-						tabs := []struct {
-							id, lbl string
-							cnt     int
-						}{
-							{"all", "全部", allCount},
-							{"today", "今天 / 逾期", todayCount},
-							{"todo", "个人待办", len(openTodos)},
-						}
-						if snap.meetingsEnabled || len(snap.meetingActions) > 0 {
-							tabs = append(tabs, struct {
-								id, lbl string
-								cnt     int
-							}{"meeting", "会议行动项", len(openMeetings)})
-						}
-						tabs = append(tabs,
-							struct {
-								id, lbl string
-								cnt     int
-							}{"schedule", "定时提醒", enabledScheduleCount},
-							struct {
-								id, lbl string
-								cnt     int
-							}{"approvals", "待审批与决策", triageTotal},
-							struct {
-								id, lbl string
-								cnt     int
-							}{"done", "已完成", doneCount},
-						)
-						p.renderToolbar(c, pal, tabs)
+				snap := p.snapshot()
+				pal := theme.For(snap.dark)
 
-						// 4. Schedule Sub-header Banner (ONLY on "定时提醒" tab)
-						if p.activeFilter == "schedule" {
-							ui.Row(c).
-								Key("inbox-schedule-banner").
-								FillWidth().
-								Padding(10, 14).
-								Radius(10).
-								Background(pal.WellBg.Alpha(0.65)).
-								Border(1, pal.Border).
-								AlignItems(ui.Center).
-								Justify(ui.SpaceBetween).
-								Gap(10).
-								Wrap().
-								Children(func() {
-									ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
-										ui.Text(c, "定时提醒与巡检").FontSize(13).FontWeight(650).TextColor(pal.Ink).SingleLine()
-										ui.Text(c, "巡检正常静默归档，异常自动置顶强提醒；可在任意会话右侧「定时任务」面板创建新提醒。").FontSize(11.5).TextColor(pal.Muted)
+				if canFetchClient(p.client) && p.initialLoaded.CompareAndSwap(false, true) {
+					p.fetchAll()
+				}
+
+				now := c.Now()
+				if now.IsZero() {
+					now = time.Now()
+				}
+
+				// Partition open vs done todos & meeting action items (strict 1:1 with ActionInboxView.tsx).
+				var openTodos, doneTodos []api.OfficeTodoItem
+				for _, td := range snap.todos {
+					if td.Status == "done" {
+						doneTodos = append(doneTodos, td)
+					} else {
+						openTodos = append(openTodos, td)
+					}
+				}
+				var openMeetings, doneMeetings []api.MeetingActionItem
+				for _, act := range snap.meetingActions {
+					if act.Status == "done" {
+						doneMeetings = append(doneMeetings, act)
+					} else {
+						openMeetings = append(openMeetings, act)
+					}
+				}
+
+				// Active schedules (exclude archived-session schedules matching useActionInbox.ts).
+				var activeSchedules []api.SessionSchedule
+				var patrolAlertSchedules []api.SessionSchedule
+				enabledScheduleCount := 0
+				for _, sch := range snap.schedules {
+					if sch.SessionArchived {
+						continue
+					}
+					activeSchedules = append(activeSchedules, sch)
+					if sch.Enabled {
+						enabledScheduleCount++
+					}
+					if isPatrolAlertSchedule(sch) {
+						patrolAlertSchedules = append(patrolAlertSchedules, sch)
+					}
+				}
+
+				// Today / Overdue / High-priority count (matching ActionInboxView.tsx:263-267).
+				todayCount := 0
+				for _, td := range openTodos {
+					if isInboxTodayOrHigh(td.DueDate, td.Priority, now) {
+						todayCount++
+					}
+				}
+				for _, act := range openMeetings {
+					if isInboxTodayOrHigh(act.DueDate, act.Priority, now) {
+						todayCount++
+					}
+				}
+
+				pendingPFCount := 0
+				for _, pf := range snap.preflights {
+					if pf.Status == "" || pf.Status == "pending" {
+						pendingPFCount++
+					}
+				}
+				triageTotal := len(snap.approvals) + len(snap.decisions) + pendingPFCount
+				// "全部" count = open personal todos + open meeting action items + pending approvals/decisions + patrol alerts.
+				// NEVER includes completed items or normal recurring schedules!
+				allCount := len(openTodos) + len(openMeetings) + triageTotal + len(patrolAlertSchedules)
+				doneCount := len(doneTodos) + len(doneMeetings)
+
+				if p.activeFilter == "meeting" && !snap.meetingsEnabled && len(snap.meetingActions) == 0 {
+					p.activeFilter = "all"
+				}
+				activeFilter := p.activeFilter
+				prioFilter := p.prioFilter
+
+				projectLabel := func(key string) string {
+					if key == "" {
+						return ""
+					}
+					if lbl := snap.projectNames[key]; lbl != "" {
+						return lbl
+					}
+					return key
+				}
+
+				ui.ScrollView().
+					Key("inbox-scroll").
+					Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.Background(pal.CanvasBg)).
+					Children(func() {
+						ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(24, 28, 44, 28)).Children(func() {
+							ui.Column().Style(style.Width(style.Fill), style.MaxWidth(880), style.Gap(14)).Children(func() {
+								// 1. Editorial Page Header (1:1 ActionInboxView.tsx .action-inbox-header)
+								p.renderHeader(pal, snap, allCount)
+
+								if strings.TrimSpace(snap.lastErr) != "" {
+									ui.Row().
+										Key("inbox-error-banner").
+										Style(style.Width(style.Fill), style.Padding(9, 12), style.Gap(10), style.Radius(10), style.Background(pal.RedSoft), style.BorderWidth(1), style.BorderColor(pal.Red), style.Align(style.Center)).
+										Children(func() {
+											if ic := theme.Icon("alert-triangle"); ic != nil {
+												ui.Icon(ic).Style(style.FontSize(14), style.TextColor(pal.Red), style.NoShrink(true))
+											}
+											ui.Text(snap.lastErr).Style(style.FontSize(12), style.TextColor(pal.Red), style.Grow(1), style.MinWidth(0))
+											retryErrBtn := braunBtn(pal, "inbox-err-retry", "refresh", "重试", toneNeutral, 26)
+											retryErrBtn.OnClick(func() {
+												p.fetchAll()
+											})
+										})
+								}
+
+								// 2. Quick-Add Personal Todo Bar (1:1 ActionInboxView.tsx .action-inbox-add-bar)
+								p.renderQuickAddBar(pal)
+
+								// 3. Toolbar: Segmented Filter Tabs + Search + Priority Filter
+								tabs := []struct {
+									id, lbl string
+									cnt     int
+								}{
+									{"all", "全部", allCount},
+									{"today", "今天 / 逾期", todayCount},
+									{"todo", "个人待办", len(openTodos)},
+								}
+								if snap.meetingsEnabled || len(snap.meetingActions) > 0 {
+									tabs = append(tabs, struct {
+										id, lbl string
+										cnt     int
+									}{"meeting", "会议行动项", len(openMeetings)})
+								}
+								tabs = append(tabs,
+									struct {
+										id, lbl string
+										cnt     int
+									}{"schedule", "定时提醒", enabledScheduleCount},
+									struct {
+										id, lbl string
+										cnt     int
+									}{"approvals", "待审批与决策", triageTotal},
+									struct {
+										id, lbl string
+										cnt     int
+									}{"done", "已完成", doneCount},
+								)
+								p.renderToolbar(pal, tabs)
+
+								// 4. Schedule Sub-header Banner (ONLY on "定时提醒" tab)
+								if activeFilter == "schedule" {
+									ui.Row().
+										Key("inbox-schedule-banner").
+										Style(style.Width(style.Fill), style.Padding(10, 14), style.Radius(10), style.Background(pal.WellBg.Alpha(0.65)), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(10), style.Wrap(true)).
+										Children(func() {
+											ui.Column().Style(style.Gap(2), style.Grow(1), style.MinWidth(0)).Children(func() {
+												ui.Text("定时提醒与巡检").Style(style.FontSize(13), style.FontWeight(650), style.TextColor(pal.Ink), style.SingleLine(true))
+												ui.Text("巡检正常静默归档，异常自动置顶强提醒；可在任意会话右侧「定时任务」面板创建新提醒。").Style(style.FontSize(11.5), style.TextColor(pal.Muted))
+											})
+										})
+								}
+
+								// 5. Flat Card Stream OR Clean Unified Empty State.
+								// Wrapped in a child ui.Dynamic subscribed to search so live filtering
+								// never remounts the toolbar or drops focus from the search input.
+								ui.Dynamic(func() {
+									searchQ := strings.ToLower(strings.TrimSpace(p.textSig(sigInboxSearch).Get()))
+
+									matchesSearchAndPrio := func(text, extra, prio string) bool {
+										effPrio := strings.ToLower(strings.TrimSpace(prio))
+										if effPrio == "" {
+											effPrio = "medium"
+										}
+										if prioFilter != "all" && effPrio != prioFilter {
+											return false
+										}
+										if searchQ == "" {
+											return true
+										}
+										return strings.Contains(strings.ToLower(text), searchQ) ||
+											strings.Contains(strings.ToLower(extra), searchQ)
+									}
+
+									// Build strictly-scoped visible slices per active filter (1:1 ActionInboxView.tsx:324-398).
+									var visiblePatrolAlerts []api.SessionSchedule
+									if activeFilter == "all" {
+										for _, sch := range patrolAlertSchedules {
+											if searchQ != "" {
+												hay := strings.ToLower(sch.DisplayName() + " " + sch.LastPatrolSummary + " " + sch.Prompt + " " + sch.SessionTitle)
+												if !strings.Contains(hay, searchQ) {
+													continue
+												}
+											}
+											visiblePatrolAlerts = append(visiblePatrolAlerts, sch)
+										}
+									}
+
+									var visibleOpenTodos []api.OfficeTodoItem
+									if activeFilter == "all" || activeFilter == "today" || activeFilter == "todo" {
+										for _, td := range openTodos {
+											if activeFilter == "today" && !isInboxTodayOrHigh(td.DueDate, td.Priority, now) {
+												continue
+											}
+											extra := td.Note + " " + projectLabel(td.ProjectKey) + " " + td.Owner
+											if !matchesSearchAndPrio(td.Text, extra, td.Priority) {
+												continue
+											}
+											visibleOpenTodos = append(visibleOpenTodos, td)
+										}
+									}
+
+									var visibleOpenMeetings []api.MeetingActionItem
+									if activeFilter == "all" || activeFilter == "today" || activeFilter == "meeting" {
+										for _, act := range openMeetings {
+											if activeFilter == "today" && !isInboxTodayOrHigh(act.DueDate, act.Priority, now) {
+												continue
+											}
+											extra := act.Note + " " + act.MeetingTitle + " " + act.Owner + " " + projectLabel(act.ProjectKey)
+											if !matchesSearchAndPrio(act.Text, extra, act.Priority) {
+												continue
+											}
+											visibleOpenMeetings = append(visibleOpenMeetings, act)
+										}
+									}
+
+									var visibleApprovals []api.Approval
+									var visibleDecisions []api.ConciergePendingDecision
+									var visiblePreFlights []api.NoospherePreFlightPack
+									if activeFilter == "all" || activeFilter == "approvals" {
+										for _, ap := range snap.approvals {
+											if searchQ != "" && !strings.Contains(strings.ToLower(ap.Title+" "+ap.Detail+" "+ap.AgentID), searchQ) {
+												continue
+											}
+											visibleApprovals = append(visibleApprovals, ap)
+										}
+										for _, d := range snap.decisions {
+											if searchQ != "" && !strings.Contains(strings.ToLower(d.Title+" "+d.Summary+" "+d.Detail+" "+d.RealmName), searchQ) {
+												continue
+											}
+											visibleDecisions = append(visibleDecisions, d)
+										}
+										for _, pf := range snap.preflights {
+											if pf.Status != "" && pf.Status != "pending" {
+												continue
+											}
+											if searchQ != "" && !strings.Contains(strings.ToLower(pf.Title+" "+pf.Summary), searchQ) {
+												continue
+											}
+											visiblePreFlights = append(visiblePreFlights, pf)
+										}
+									}
+
+									var visibleSchedules []api.SessionSchedule
+									if activeFilter == "schedule" {
+										sorted := sortSchedulesForInbox(activeSchedules)
+										for _, sch := range sorted {
+											if searchQ != "" {
+												hay := strings.ToLower(sch.DisplayName() + " " + sch.Prompt + " " + sch.EffectiveCron() + " " + sch.SessionTitle + " " + sch.LastPatrolSummary)
+												if !strings.Contains(hay, searchQ) {
+													continue
+												}
+											}
+											visibleSchedules = append(visibleSchedules, sch)
+										}
+									}
+
+									var visibleDoneTodos []api.OfficeTodoItem
+									var visibleDoneMeetings []api.MeetingActionItem
+									if activeFilter == "done" {
+										for _, td := range doneTodos {
+											extra := td.Note + " " + projectLabel(td.ProjectKey) + " " + td.Owner
+											if !matchesSearchAndPrio(td.Text, extra, td.Priority) {
+												continue
+											}
+											visibleDoneTodos = append(visibleDoneTodos, td)
+										}
+										for _, act := range doneMeetings {
+											extra := act.Note + " " + act.MeetingTitle + " " + act.Owner + " " + projectLabel(act.ProjectKey)
+											if !matchesSearchAndPrio(act.Text, extra, act.Priority) {
+												continue
+											}
+											visibleDoneMeetings = append(visibleDoneMeetings, act)
+										}
+									}
+
+									isEmptyView := len(visiblePatrolAlerts) == 0 &&
+										len(visibleOpenTodos) == 0 &&
+										len(visibleOpenMeetings) == 0 &&
+										len(visibleApprovals) == 0 &&
+										len(visibleDecisions) == 0 &&
+										len(visiblePreFlights) == 0 &&
+										len(visibleSchedules) == 0 &&
+										len(visibleDoneTodos) == 0 &&
+										len(visibleDoneMeetings) == 0
+
+									if isEmptyView {
+										p.renderEmptyState(pal, snap.runningSessions)
+										return
+									}
+
+									ui.Column().Key("inbox-list").Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+										// 5a. Pinned Patrol Anomaly Alerts (at top of "全部" tab)
+										for _, sch := range visiblePatrolAlerts {
+											p.renderPinnedPatrolAlertCard(pal, sch)
+										}
+
+										// 5b. Open Personal Todos (all / today / todo)
+										for _, td := range visibleOpenTodos {
+											p.renderOpenTodoCard(pal, snap, td, now, projectLabel(td.ProjectKey))
+										}
+
+										// 5c. Open Meeting Action Items (all / today / meeting)
+										for _, act := range visibleOpenMeetings {
+											p.renderOpenMeetingActionCard(pal, snap, act, now, projectLabel(act.ProjectKey))
+										}
+
+										// 5d. Pending Approvals, Concierge Decisions, & Noosphere PreFlights (all / approvals)
+										for _, ap := range visibleApprovals {
+											p.renderApprovalCard(pal, ap)
+										}
+										for _, d := range visibleDecisions {
+											p.renderConciergeDecisionCard(pal, d)
+										}
+										for _, pf := range visiblePreFlights {
+											p.renderPreFlightCard(pal, pf)
+										}
+
+										// 5e. Scheduled Tasks (ONLY on "定时提醒" tab)
+										for _, sch := range visibleSchedules {
+											p.renderScheduleCard(pal, sch)
+										}
+
+										// 5f. Completed Items (ONLY on "已完成" tab)
+										for _, td := range visibleDoneTodos {
+											p.renderDoneTodoCard(pal, snap, td, projectLabel(td.ProjectKey))
+										}
+										for _, act := range visibleDoneMeetings {
+											p.renderDoneMeetingActionCard(pal, snap, act, projectLabel(act.ProjectKey))
+										}
 									})
 								})
-						}
-
-						// 5. Flat Card Stream OR Clean Unified Empty State
-						if isEmptyView {
-							p.renderEmptyState(c, pal, snap.runningSessions)
-							return
-						}
-
-						ui.Column(c).Key("inbox-list").FillWidth().Gap(8).Children(func() {
-							// 5a. Pinned Patrol Anomaly Alerts (at top of "全部" tab)
-							for _, sch := range visiblePatrolAlerts {
-								p.renderPinnedPatrolAlertCard(c, pal, sch)
-							}
-
-							// 5b. Open Personal Todos (all / today / todo)
-							for _, td := range visibleOpenTodos {
-								p.renderOpenTodoCard(c, pal, snap, td, now, projectLabel(td.ProjectKey), svc)
-							}
-
-							// 5c. Open Meeting Action Items (all / today / meeting)
-							for _, act := range visibleOpenMeetings {
-								p.renderOpenMeetingActionCard(c, pal, snap, act, now, projectLabel(act.ProjectKey), svc)
-							}
-
-							// 5d. Pending Approvals, Concierge Decisions, & Noosphere PreFlights (all / approvals)
-							for _, ap := range visibleApprovals {
-								p.renderApprovalCard(c, pal, ap, svc)
-							}
-							for _, d := range visibleDecisions {
-								p.renderConciergeDecisionCard(c, pal, d, svc)
-							}
-							for _, pf := range visiblePreFlights {
-								p.renderPreFlightCard(c, pal, pf, svc)
-							}
-
-							// 5e. Scheduled Tasks (ONLY on "定时提醒" tab)
-							for _, sch := range visibleSchedules {
-								p.renderScheduleCard(c, pal, sch, svc)
-							}
-
-							// 5f. Completed Items (ONLY on "已完成" tab)
-							for _, td := range visibleDoneTodos {
-								p.renderDoneTodoCard(c, pal, snap, td, projectLabel(td.ProjectKey), svc)
-							}
-							for _, act := range visibleDoneMeetings {
-								p.renderDoneMeetingActionCard(c, pal, snap, act, projectLabel(act.ProjectKey), svc)
-							}
+							})
 						})
 					})
-				})
 			})
 		})
 }
 
-func (p *InboxPage) renderHeader(c *ui.Context, pal theme.Palette, snap inboxSnapshot, allCount int, svc ui.Services) {
-	ui.Row(c).
+func (p *InboxPage) renderHeader(pal theme.Palette, snap inboxSnapshot, allCount int) {
+	ui.Row().
 		Key("inbox-header").
-		FillWidth().
-		AlignItems(ui.Start).
-		Justify(ui.SpaceBetween).
-		Gap(14).
-		Wrap().
+		Style(style.Width(style.Fill), style.Align(style.Start), style.Justify(style.SpaceBetween), style.Gap(14), style.Wrap(true)).
 		Role(ui.RoleRegion).
 		Label("行动收件箱顶栏").
 		Children(func() {
-			ui.Column(c).Gap(4).Grow(1).MinWidth(220).Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Column().Style(style.Gap(4), style.Grow(1), style.MinWidth(220)).Children(func() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					if bmp := theme.UIIconBitmap("inbox"); bmp != nil {
-						ui.Image(c, bmp).Size(22, 22).Fit(ui.Contain).Shrink(0)
+						ui.Image(bmp).Fit(ui.Contain).Style(style.Width(22), style.Height(22), style.NoShrink(true))
 					} else if ic := theme.Icon("tasks"); ic != nil {
-						ui.Icon(c, ic).FontSize(18).TextColor(pal.Ink).Shrink(0)
+						ui.Icon(ic).Style(style.FontSize(18), style.TextColor(pal.Ink), style.NoShrink(true))
 					}
-					ui.Text(c, "待办与决策中心").FontSize(19.5).FontWeight(700).TextColor(pal.Ink).SingleLine()
+					ui.Text("待办与决策中心").Style(style.FontSize(19.5), style.FontWeight(700), style.TextColor(pal.Ink), style.SingleLine(true))
 					if allCount > 0 {
-						ui.Box(c).
-							Padding(2, 8).
-							Radius(99).
-							Background(pal.WellBg).
-							Border(1, pal.Border).
-							Shrink(0).
+						ui.Box().
+							Style(style.Padding(2, 8), style.Radius(99), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.NoShrink(true)).
 							Children(func() {
-								ui.Text(c, fmt.Sprintf("%d", allCount)).Font("monospace").FontSize(11.5).FontWeight(650).TextColor(pal.Ink).SingleLine()
+								ui.Textf("%d", allCount).Style(style.Font("monospace"), style.FontSize(11.5), style.FontWeight(650), style.TextColor(pal.Ink), style.SingleLine(true))
 							})
 					}
 				})
-				ui.Text(c, "聚合个人待办、会议行动项、定时提醒与跨会话待审批及待决策。").FontSize(12).TextColor(pal.Muted)
+				ui.Text("聚合个人待办、会议行动项、定时提醒与跨会话待审批及待决策。").Style(style.FontSize(12), style.TextColor(pal.Muted))
 			})
 
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				if snap.runningSessions > 0 {
-					ui.Row(c).
-						Padding(4, 10).
-						Gap(5).
-						Radius(99).
-						Background(pal.WellBg).
-						Border(1, pal.Border).
-						AlignItems(ui.Center).
-						Shrink(0).
+					ui.Row().
+						Style(style.Padding(4, 10), style.Gap(5), style.Radius(99), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center), style.NoShrink(true)).
 						Children(func() {
 							if ic := theme.Icon("bolt"); ic != nil {
-								ui.Icon(c, ic).FontSize(12).TextColor(pal.Orange).Shrink(0)
+								ui.Icon(ic).Style(style.FontSize(12), style.TextColor(pal.Orange), style.NoShrink(true))
 							}
-							ui.Text(c, fmt.Sprintf("%d 个后台运行中", snap.runningSessions)).FontSize(11.5).FontWeight(550).TextColor(pal.Ink).SingleLine()
+							ui.Textf("%d 个后台运行中", snap.runningSessions).Style(style.FontSize(11.5), style.FontWeight(550), style.TextColor(pal.Ink), style.SingleLine(true))
 						})
 				}
 				if snap.loading {
-					theme.LiveSpinner(c, pal, 14)
+					theme.LiveSpinner(pal, 14)
 				}
-				refBtn := braunBtn(c, pal, "inbox-refresh", "refresh", "刷新", toneNeutral, 28)
-				if refBtn.Clicked() {
-					p.fetchAll(svc)
-				}
+				refBtn := braunBtn(pal, "inbox-refresh", "refresh", "刷新", toneNeutral, 28)
+				refBtn.OnClick(func() {
+					p.fetchAll()
+				})
 			})
 		})
 }
 
-func (p *InboxPage) renderQuickAddBar(c *ui.Context, pal theme.Palette, svc ui.Services) {
-	ui.Row(c).
+func (p *InboxPage) renderQuickAddBar(pal theme.Palette) {
+	submitFn := func() {
+		txt := strings.TrimSpace(p.textVal(sigInboxNewTodoText))
+		if txt != "" {
+			p.createTodo(api.OfficeTodoItem{
+				Text:     txt,
+				Status:   "open",
+				Priority: p.newTodoPrio,
+				DueDate:  strings.TrimSpace(p.textVal(sigInboxNewTodoDue)),
+			})
+		}
+	}
+
+	ui.Row().
 		Key("inbox-todo-quick-add").
-		FillWidth().
-		Padding(7, 10).
-		Radius(11).
-		Background(pal.CardBg).
-		Border(1, pal.Border).
-		Gap(8).
-		AlignItems(ui.Center).
-		Wrap().
+		Style(style.Width(style.Fill), style.Padding(7, 10), style.Radius(11), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Gap(8), style.Align(style.Center), style.Wrap(true)).
 		Children(func() {
 			if ic := theme.Icon("plus"); ic != nil {
-				ui.Icon(c, ic).FontSize(14).TextColor(pal.Subtle).Shrink(0)
+				ui.Icon(ic).Style(style.FontSize(14), style.TextColor(pal.Subtle), style.NoShrink(true))
 			}
-			in := ui.TextInput(c.Key("todo-new-text"), &p.newTodoText).
+			ui.TextInput(p.textSig(sigInboxNewTodoText)).
 				Placeholder("输入待办事项，按 Enter 快速添加…").
-				PlaceholderColor(pal.Subtle).
-				Label("新增个人待办").
-				Height(28).
-				Padding(0, 6).
-				Background(pal.CardBg).
-				Border(0, ui.Color{}).
-				FontSize(13).
-				TextColor(pal.Ink).
-				Grow(1).
-				MinWidth(200)
+				OnSubmit(submitFn).
+				Key("todo-new-text").
+				Style(
+					style.PlaceholderColor(pal.Subtle),
+					style.Height(28),
+					style.Padding(0, 6),
+					style.Background(pal.CardBg),
+					style.BorderWidth(0),
+					style.BorderColor(style.Transparent),
+					style.FontSize(13),
+					style.TextColor(pal.Ink),
+					style.Grow(1),
+					style.MinWidth(200),
+				).
+				Label("新增个人待办")
 
-			ui.Row(c).Padding(2, 2).Gap(2).Radius(7).Background(pal.WellBg).Border(1, pal.Border).Shrink(0).Children(func() {
+			ui.Row().Style(style.Padding(2, 2), style.Gap(2), style.Radius(7), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.NoShrink(true)).Children(func() {
 				for _, pr := range []struct{ id, lbl string }{
 					{"high", "高"},
 					{"medium", "中"},
 					{"low", "低"},
 				} {
-					btn := braunFilterPill(c, pal, "todo-new-prio-"+pr.id, pr.lbl, p.newTodoPrio == pr.id)
-					if btn.Clicked() {
+					pr := pr
+					btn := braunFilterPill(pal, "todo-new-prio-"+pr.id, pr.lbl, p.newTodoPrio == pr.id)
+					btn.OnClick(func() {
 						p.newTodoPrio = pr.id
-					}
+						p.bump()
+					})
 				}
 			})
 
-			ui.TextInput(c.Key("todo-new-due"), &p.newTodoDue).
+			ui.TextInput(p.textSig(sigInboxNewTodoDue)).
 				Placeholder("YYYY-MM-DD").
-				PlaceholderColor(pal.Subtle).
-				Label("待办截止日期").
-				Width(112).
-				Height(28).
-				Padding(0, 8).
-				Radius(7).
-				Background(pal.WellBg).
-				Border(1, pal.Border).
-				FontSize(11.5).
-				TextColor(pal.Ink)
+				OnSubmit(submitFn).
+				Key("todo-new-due").
+				Style(
+					style.PlaceholderColor(pal.Subtle),
+					style.Width(112),
+					style.Height(28),
+					style.Padding(0, 8),
+					style.Radius(7),
+					style.Background(pal.WellBg),
+					style.BorderWidth(1),
+					style.BorderColor(pal.Border),
+					style.FontSize(11.5),
+					style.TextColor(pal.Ink),
+				).
+				Label("待办截止日期")
 
-			addBtn := braunBtn(c, pal, "todo-add-btn", "", "添加", tonePrimary, 28)
-			if addBtn.Clicked() || in.Submitted() {
-				txt := strings.TrimSpace(p.newTodoText)
-				if txt != "" {
-					p.createTodo(api.OfficeTodoItem{
-						Text:     txt,
-						Status:   "open",
-						Priority: p.newTodoPrio,
-						DueDate:  strings.TrimSpace(p.newTodoDue),
-					}, svc)
-				}
-			}
+			addBtn := braunBtn(pal, "todo-add-btn", "", "添加", tonePrimary, 28)
+			addBtn.OnClick(submitFn)
 		})
 }
 
-func (p *InboxPage) renderToolbar(c *ui.Context, pal theme.Palette, tabs []struct {
+func (p *InboxPage) renderToolbar(pal theme.Palette, tabs []struct {
 	id, lbl string
 	cnt     int
 }) {
-	ui.Column(c).
+	searchSig := p.textSig(sigInboxSearch)
+
+	ui.Column().
 		Key("inbox-toolbar").
-		FillWidth().
-		Padding(0, 0, 10, 0).
-		Gap(8).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.Border).
+		Style(style.Width(style.Fill), style.Padding(0, 0, 10, 0), style.Gap(8), style.BorderColor(pal.Border), style.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8), style.Wrap(true)).Children(func() {
 				// Braun segmented filter trough (1:1 .action-inbox-filters)
-				trough := ui.Row(c).Padding(3, 3).Gap(2).Radius(9).Background(pal.WellBg).Border(1, pal.Border).Wrap().Shrink(0)
-				if !pal.Dark {
-					trough.InsetShadow(0, 1, 2, 0, ui.RGBA(24, 23, 19, 0.06))
+				troughAttrs := []style.Attr{
+					style.Padding(3, 3),
+					style.Gap(2),
+					style.Radius(9),
+					style.Background(pal.WellBg),
+					style.BorderWidth(1),
+					style.BorderColor(pal.Border),
+					style.Wrap(true),
+					style.NoShrink(true),
 				}
-				trough.Children(func() {
+				if !pal.Dark {
+					troughAttrs = append(troughAttrs, style.Shadow(style.BoxShadow{
+						X:     0,
+						Y:     1,
+						Blur:  2,
+						Color: style.RGBA(24, 23, 19, 0.06),
+						Inset: true,
+					}))
+				}
+				ui.Row().Style(troughAttrs...).Children(func() {
 					for _, f := range tabs {
+						f := f
 						active := p.activeFilter == f.id
 						lbl := f.lbl
 						if f.cnt > 0 {
 							lbl = fmt.Sprintf("%s (%d)", f.lbl, f.cnt)
 						}
-						btn := braunFilterPill(c, pal, "inbox-flt-"+f.id, lbl, active)
-						if btn.Clicked() {
+						btn := braunFilterPill(pal, "inbox-flt-"+f.id, lbl, active)
+						btn.OnClick(func() {
 							p.activeFilter = f.id
-						}
+							p.bump()
+						})
 					}
 				})
 
 				// Right: compact search + priority filter
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-					ui.Row(c).
-						Height(28).
-						Padding(0, 8).
-						Gap(5).
-						Radius(7).
-						Background(pal.CardBg).
-						Border(1, pal.Border).
-						AlignItems(ui.Center).
+				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+					ui.Row().
+						Style(style.Height(28), style.Padding(0, 8), style.Gap(5), style.Radius(7), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center)).
 						Children(func() {
 							if ic := theme.Icon("search"); ic != nil {
-								ui.Icon(c, ic).FontSize(12).TextColor(pal.Subtle).Shrink(0)
+								ui.Icon(ic).Style(style.FontSize(12), style.TextColor(pal.Subtle), style.NoShrink(true))
 							}
-							ui.TextInput(c.Key("inbox-search-in"), &p.searchQuery).
+							ui.TextInput(searchSig).
 								Placeholder("搜索…").
-								PlaceholderColor(pal.Subtle).
-								Label("搜索待办").
-								Width(124).
-								Height(24).
-								Background(pal.CardBg).
-								Border(0, ui.Color{}).
-								FontSize(12).
-								TextColor(pal.Ink)
-							if p.searchQuery != "" {
-								clr := ui.ButtonBase(c.Key("inbox-search-clear")).
-									Size(18, 18).
-									Center().
-									Radius(4).
-									Cursor(ui.CursorPointer).
+								Key("inbox-search-in").
+								Style(
+									style.PlaceholderColor(pal.Subtle),
+									style.Width(124),
+									style.Height(24),
+									style.Background(pal.CardBg),
+									style.BorderWidth(0),
+									style.BorderColor(style.Transparent),
+									style.FontSize(12),
+									style.TextColor(pal.Ink),
+								).
+								Label("搜索待办")
+
+							ui.Show(func() bool { return searchSig.Get() != "" }, func() {
+								clr := ui.ButtonBase().Key("inbox-search-clear").
+									Style(
+										style.Width(18),
+										style.Height(18),
+										style.Hover(style.Background(pal.WellBg)),
+										style.Align(style.Center),
+										style.Justify(style.Center),
+										style.Radius(4),
+										style.Cursor(style.CursorPointer),
+									).
 									Label("清空搜索")
-								if clr.Hovered() {
-									clr.Background(pal.WellBg)
-								}
 								clr.Children(func() {
 									if ic := theme.Icon("x"); ic != nil {
-										ui.Icon(c, ic).FontSize(11).TextColor(pal.Muted)
+										ui.Icon(ic).Style(style.FontSize(11), style.TextColor(pal.Muted))
 									}
 								})
-								if clr.Clicked() {
-									p.searchQuery = ""
-								}
-							}
+								clr.OnClick(func() {
+									searchSig.Set("")
+								})
+							})
 						})
 
 					if p.activeFilter != "schedule" && p.activeFilter != "approvals" {
-						ui.Row(c).Padding(2, 2).Gap(1).Radius(7).Background(pal.WellBg).Border(1, pal.Border).Shrink(0).Children(func() {
+						ui.Row().Style(style.Padding(2, 2), style.Gap(1), style.Radius(7), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.NoShrink(true)).Children(func() {
 							for _, pf := range []struct{ id, lbl string }{
 								{"all", "全部"},
 								{"high", "高"},
 								{"medium", "中"},
 								{"low", "低"},
 							} {
-								btn := braunFilterPill(c, pal, "todo-prio-flt-"+pf.id, pf.lbl, p.prioFilter == pf.id)
-								if btn.Clicked() {
+								pf := pf
+								btn := braunFilterPill(pal, "todo-prio-flt-"+pf.id, pf.lbl, p.prioFilter == pf.id)
+								btn.OnClick(func() {
 									p.prioFilter = pf.id
-								}
+									p.bump()
+								})
 							}
 						})
 					}
@@ -902,7 +1048,7 @@ func (p *InboxPage) renderToolbar(c *ui.Context, pal theme.Palette, tabs []struc
 		})
 }
 
-func (p *InboxPage) renderEmptyState(c *ui.Context, pal theme.Palette, runningSessions int) {
+func (p *InboxPage) renderEmptyState(pal theme.Palette, runningSessions int) {
 	title := "当前分类暂无条目"
 	if p.activeFilter == "all" {
 		title = "全部处理完毕"
@@ -925,70 +1071,56 @@ func (p *InboxPage) renderEmptyState(c *ui.Context, pal theme.Palette, runningSe
 		}
 	}
 
-	ui.Column(c).
+	ui.Column().
 		Key("inbox-empty-state").
-		FillWidth().
-		Padding(36, 20).
-		Gap(8).
-		Center().
-		Radius(12).
-		Background(pal.WellBg.Alpha(0.5)).
-		Border(1, pal.Border).
+		Style(style.Width(style.Fill), style.Padding(36, 20), style.Gap(8), style.Align(style.Center), style.Justify(style.Center), style.Radius(12), style.Background(pal.WellBg.Alpha(0.5)), style.BorderWidth(1), style.BorderColor(pal.Border)).
 		Children(func() {
-			ui.Box(c).
-				Size(42, 42).
-				Radius(21).
-				Background(pal.CardBg).
-				Border(1, pal.Border).
-				Center().
+			ui.Box().
+				Style(style.Width(42), style.Height(42), style.Radius(21), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Align(style.Center), style.Justify(style.Center)).
 				Children(func() {
 					if ic := theme.Icon("check"); ic != nil {
-						ui.Icon(c, ic).FontSize(20).TextColor(pal.Ink)
+						ui.Icon(ic).Style(style.FontSize(20), style.TextColor(pal.Ink))
 					}
 				})
-			ui.Text(c, title).FontSize(14.5).FontWeight(650).TextColor(pal.Ink)
-			ui.Text(c, subtitle).FontSize(12.5).TextColor(pal.Muted)
+			ui.Text(title).Style(style.FontSize(14.5), style.FontWeight(650), style.TextColor(pal.Ink))
+			ui.Text(subtitle).Style(style.FontSize(12.5), style.TextColor(pal.Muted))
 		})
 }
 
 // inboxItemCard renders a flat clean Braun ET66 item card matching .action-inbox-card.
-func inboxItemCard(c *ui.Context, pal theme.Palette, key string, accent ui.Color, bg ui.Color, border ui.Color, fn func()) {
-	if bg.A == 0 {
+func inboxItemCard(pal theme.Palette, key string, accent style.Color, bg style.Color, border style.Color, fn func()) {
+	if !bg.IsSet() || bg.A == 0 {
 		bg = pal.CardBg
 	}
-	if border.A == 0 {
+	if !border.IsSet() || border.A == 0 {
 		border = pal.Border
 	}
 	padLeft := float32(14)
-	if accent.A > 0 {
+	if accent.IsSet() && accent.A > 0 {
 		padLeft = 16
 	}
-	el := ui.Column(c)
+	el := ui.Column()
 	if key != "" {
 		el.Key(key)
 	}
-	el.FillWidth().
-		Radius(10).
-		Background(bg).
-		Border(1, border).
-		Padding(11, 14, 11, padLeft).
-		Gap(7).
-		Children(func() {
-			if accent.A > 0 {
-				ui.Box(c).
-					Absolute().
-					Left(0).
-					Top(0).
-					Bottom(0).
-					Width(3).
-					Radius(10, 0, 0, 10).
-					Background(accent)
-			}
-			fn()
-		})
+	el.Style(
+		style.Width(style.Fill),
+		style.Radius(10),
+		style.Background(bg),
+		style.BorderWidth(1),
+		style.BorderColor(border),
+		style.Padding(11, 14, 11, padLeft),
+		style.Gap(7),
+	).Children(func() {
+		if accent.IsSet() && accent.A > 0 {
+			ui.Box().
+				Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Bottom(0), style.Width(3), style.Background(accent), style.Radius(10, 0, 0, 10))
+		}
+		fn()
+	})
 }
 
-func (p *InboxPage) renderPinnedPatrolAlertCard(c *ui.Context, pal theme.Palette, sch api.SessionSchedule) {
+func (p *InboxPage) renderPinnedPatrolAlertCard(pal theme.Palette, sch api.SessionSchedule) {
 	name := sch.DisplayName()
 	if name == "" {
 		name = "定时巡检"
@@ -1000,44 +1132,44 @@ func (p *InboxPage) renderPinnedPatrolAlertCard(c *ui.Context, pal theme.Palette
 	if summary == "" {
 		summary = strings.TrimSpace(sch.Prompt)
 	}
-	inboxItemCard(c, pal, "patrol-alert-"+sch.ID, pal.Red, pal.RedSoft.Alpha(0.35), pal.Red.Alpha(0.42), func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Grow(1).MinWidth(0).Children(func() {
+	inboxItemCard(pal, "patrol-alert-"+sch.ID, pal.Red, pal.RedSoft.Alpha(0.35), pal.Red.Alpha(0.42), func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8), style.Wrap(true)).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true), style.Grow(1), style.MinWidth(0)).Children(func() {
 				if ic := theme.Icon("alert-triangle"); ic != nil {
-					ui.Icon(c, ic).FontSize(14).TextColor(pal.Red).Shrink(0)
+					ui.Icon(ic).Style(style.FontSize(14), style.TextColor(pal.Red), style.NoShrink(true))
 				}
-				ui.Text(c, name).FontSize(13.5).FontWeight(650).TextColor(pal.Ink)
-				braunBadge(c, "巡检异常", pal.SubmitInk, pal.Red)
+				ui.Text(name).Style(style.FontSize(13.5), style.FontWeight(650), style.TextColor(pal.Ink))
+				braunBadge("巡检异常", pal.SubmitInk, pal.Red)
 				if cad := formatScheduleCadence(sch); cad != "" {
-					braunBadge(c, cad, pal.Red, pal.RedSoft)
+					braunBadge(cad, pal.Red, pal.RedSoft)
 				}
 				if sch.SessionTitle != "" {
-					braunBadge(c, sch.SessionTitle, pal.Muted, pal.WellBg)
+					braunBadge(sch.SessionTitle, pal.Muted, pal.WellBg)
 				}
 			})
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				if sch.LastRunAt != "" {
-					ui.Text(c, formatCompactTime(sch.LastRunAt)).Font("monospace").FontSize(10.5).TextColor(pal.Muted).SingleLine()
+					ui.Text(formatCompactTime(sch.LastRunAt)).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Muted), style.SingleLine(true))
 				}
 				if sch.AgentID != "" && sch.SessionID != "" {
-					btn := braunBtn(c, pal, "patrol-open-"+sch.ID, "chat", "进入排查", toneDanger, 26)
-					if btn.Clicked() {
+					btn := braunBtn(pal, "patrol-open-"+sch.ID, "chat", "进入排查", toneDanger, 26)
+					btn.OnClick(func() {
 						p.openSession(sch.AgentID, sch.SessionID)
-					}
+					})
 				}
 			})
 		})
 		if summary != "" {
-			ui.Box(c).FillWidth().Padding(6, 9).Radius(7).Background(pal.RedSoft.Alpha(0.7)).Children(func() {
-				ui.Text(c, truncateRunes(summary, 220)).FontSize(12).FontWeight(550).TextColor(pal.Red)
+			ui.Box().Style(style.Width(style.Fill), style.Padding(6, 9), style.Radius(7), style.Background(pal.RedSoft.Alpha(0.7))).Children(func() {
+				ui.Text(truncateRunes(summary, 220)).Style(style.FontSize(12), style.FontWeight(550), style.TextColor(pal.Red))
 			})
 		}
 	})
 }
 
-func (p *InboxPage) renderOpenTodoCard(c *ui.Context, pal theme.Palette, snap inboxSnapshot, td api.OfficeTodoItem, now time.Time, projLabel string, svc ui.Services) {
+func (p *InboxPage) renderOpenTodoCard(pal theme.Palette, snap inboxSnapshot, td api.OfficeTodoItem, now time.Time, projLabel string) {
 	overdue := isOverdueDate(td.DueDate, now)
-	var acc ui.Color
+	var acc style.Color
 	if overdue {
 		acc = pal.Red
 	} else if strings.EqualFold(td.Priority, "high") {
@@ -1045,55 +1177,54 @@ func (p *InboxPage) renderOpenTodoCard(c *ui.Context, pal theme.Palette, snap in
 	}
 	calKey := "todo:" + td.ID
 
-	inboxItemCard(c, pal, "todo-row-"+td.ID, acc, ui.Color{}, ui.Color{}, func() {
+	inboxItemCard(pal, "todo-row-"+td.ID, acc, style.Color{}, style.Color{}, func() {
 		if p.editingTodoID == td.ID {
-			p.renderTodoInlineEditor(c, pal, td, svc)
+			p.renderTodoInlineEditor(pal, td)
 			return
 		}
 
-		ui.Row(c).FillWidth().AlignItems(ui.Start).Gap(10).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Start), style.Gap(10)).Children(func() {
 			// Circular completion checkbox
-			chk := ui.ButtonBase(c.Key("todo-chk-"+td.ID)).
-				Size(19, 19).
-				Margin(2, 0, 0, 0).
-				Center().
-				Radius(10).
-				Cursor(ui.CursorPointer).
-				Label("完成待办 " + td.Text).
-				Shrink(0)
-			if chk.Hovered() {
-				chk.Background(pal.EmeraldSoft).Border(1.5, pal.Emerald)
-			} else {
-				chk.Background(pal.CardBg).Border(1.5, pal.BorderStrong)
-			}
-			if chk.Clicked() {
+			chk := ui.ButtonBase().Key("todo-chk-"+td.ID).
+				Style(
+					style.Width(19),
+					style.Height(19),
+					style.Margin(2, 0, 0, 0),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.Radius(10),
+					style.Background(pal.CardBg),
+					style.BorderWidth(1.5),
+					style.BorderColor(pal.BorderStrong),
+					style.Hover(style.Background(pal.EmeraldSoft), style.BorderColor(pal.Emerald)),
+					style.Cursor(style.CursorPointer),
+					style.NoShrink(true),
+				).
+				Label("完成待办 " + td.Text)
+			chk.OnClick(func() {
 				nextStatus := "done"
-				p.patchTodo(td.ID, api.OfficeTodoPatchRequest{Status: &nextStatus}, svc)
-			}
+				p.patchTodo(td.ID, api.OfficeTodoPatchRequest{Status: &nextStatus})
+			})
 
 			// Main column: Title -> Clamped Note -> Metadata chips
-			ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-				ui.Text(c, td.Text).FontSize(13.5).FontWeight(580).TextColor(pal.Ink)
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+				ui.Text(td.Text).Style(style.FontSize(13.5), style.FontWeight(580), style.TextColor(pal.Ink))
 				if strings.TrimSpace(td.Note) != "" {
-					p.renderExpandableNote(c, pal, "todo-note-"+td.ID, td.Note)
+					p.renderExpandableNote(pal, "todo-note-"+td.ID, td.Note)
 				}
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
 					// Priority chip (click to cycle high -> medium -> low)
 					fg, bg := priorityColors(pal, td.Priority)
-					prioBtn := ui.ButtonBase(c.Key("todo-prio-"+td.ID)).
-						Padding(2, 7).
-						Radius(99).
-						Background(bg).
-						Cursor(ui.CursorPointer).
-						Label("切换优先级 " + td.ID).
-						Shrink(0)
+					prioBtn := ui.ButtonBase().Key("todo-prio-"+td.ID).
+						Style(style.Padding(2, 7), style.Radius(99), style.Background(bg), style.Cursor(style.CursorPointer), style.NoShrink(true)).
+						Label("切换优先级 " + td.ID)
 					prioBtn.Children(func() {
-						ui.Text(c, priorityLabel(td.Priority)+"优先级").FontSize(10.5).FontWeight(620).TextColor(fg).SingleLine()
+						ui.Text(priorityLabel(td.Priority)+"优先级").Style(style.FontSize(10.5), style.FontWeight(620), style.TextColor(fg), style.SingleLine(true))
 					})
-					if prioBtn.Clicked() {
+					prioBtn.OnClick(func() {
 						nextP := nextPriority(td.Priority)
-						p.patchTodo(td.ID, api.OfficeTodoPatchRequest{Priority: &nextP}, svc)
-					}
+						p.patchTodo(td.ID, api.OfficeTodoPatchRequest{Priority: &nextP})
+					})
 
 					if td.DueDate != "" {
 						dueLbl := td.DueDate
@@ -1105,136 +1236,142 @@ func (p *InboxPage) renderOpenTodoCard(c *ui.Context, pal theme.Palette, snap in
 							dueLbl = "今天 " + td.DueDate
 							dueFg, dueBg = pal.Orange, pal.OrangeSoft
 						}
-						braunMonoBadge(c, dueLbl, dueFg, dueBg)
+						braunMonoBadge(dueLbl, dueFg, dueBg)
 					}
 					if recLbl := formatRecurrenceLabel(td.Recurrence); recLbl != "" {
-						braunBadge(c, recLbl, pal.Violet, pal.VioletSoft)
+						braunBadge(recLbl, pal.Violet, pal.VioletSoft)
 					}
 					if td.ReminderAt != "" {
 						remFg, remBg := pal.Orange, pal.OrangeSoft
 						if td.ReminderSentAt != "" {
 							remFg, remBg = pal.Subtle, pal.WellBg
 						}
-						braunMonoBadge(c, "提醒 "+formatCompactTime(td.ReminderAt), remFg, remBg)
+						braunMonoBadge("提醒 "+formatCompactTime(td.ReminderAt), remFg, remBg)
 					}
 					if projLabel != "" {
-						braunBadge(c, projLabel, pal.Muted, pal.WellBg)
+						braunBadge(projLabel, pal.Muted, pal.WellBg)
 					}
 					if td.Owner != "" {
-						braunBadge(c, td.Owner, pal.Blue, pal.BlueSoft)
+						braunBadge(td.Owner, pal.Blue, pal.BlueSoft)
 					}
 					if decLbl := formatDecisionCalibrationLabel(td.LastDecision); decLbl != "" {
-						braunBadge(c, decLbl, pal.Violet, pal.VioletSoft)
+						braunBadge(decLbl, pal.Violet, pal.VioletSoft)
 					}
 					if aid, sid, ok := parseScopeSessionKey(td.LinkedSessionKey); ok {
 						sessLbl := snap.sessionTitles[td.LinkedSessionKey]
 						if sessLbl == "" {
 							sessLbl = "跳转关联会话"
 						}
-						jumpBtn := braunBtn(c, pal, "todo-sess-"+td.ID, "chat", truncateRunes(sessLbl, 18), toneNeutral, 22)
-						if jumpBtn.Clicked() {
+						jumpBtn := braunBtn(pal, "todo-sess-"+td.ID, "chat", truncateRunes(sessLbl, 18), toneNeutral, 22)
+						jumpBtn.OnClick(func() {
 							p.openSession(aid, sid)
-						}
+						})
 					}
 				})
 			})
 
 			// Right compact action buttons
-			ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				calTone := toneGhost
 				if p.calibratingKey == calKey {
 					calTone = toneAccentSoft
 				}
-				calBtn := braunBtn(c, pal, "todo-cal-"+td.ID, "shield-check", "", calTone, 24).
+				calBtn := braunBtn(pal, "todo-cal-"+td.ID, "shield-check", "", calTone, 24).
 					Tooltip("决策校准反馈").
 					Label("决策校准 " + td.Text)
-				if calBtn.Clicked() {
+				calBtn.OnClick(func() {
 					if p.calibratingKey == calKey {
 						p.calibratingKey = ""
-						p.calibrationNote = ""
 					} else {
 						p.calibratingKey = calKey
-						p.calibrationNote = ""
 					}
-				}
-				editBtn := braunBtn(c, pal, "todo-edit-"+td.ID, "edit", "", toneGhost, 24).
+					p.setTextVal(sigInboxCalibrationNote, "")
+					p.bump()
+				})
+				editBtn := braunBtn(pal, "todo-edit-"+td.ID, "edit", "", toneGhost, 24).
 					Tooltip("编辑待办").
 					Label("编辑待办 " + td.Text)
-				if editBtn.Clicked() {
+				editBtn.OnClick(func() {
 					p.editingMtgID = ""
 					p.editingTodoID = td.ID
-					p.editTodoTextBuf = td.Text
-					p.editTodoNoteBuf = td.Note
-					p.editTodoDueBuf = td.DueDate
+					p.setTextVal(sigInboxEditTodoText, td.Text)
+					p.setTextVal(sigInboxEditTodoNote, td.Note)
+					p.setTextVal(sigInboxEditTodoDue, td.DueDate)
 					p.editTodoPrioBuf = normalizePrio(td.Priority)
-				}
-				delBtn := braunBtn(c, pal, "todo-del-"+td.ID, "trash", "", toneGhost, 24).
+					p.bump()
+				})
+				delBtn := braunBtn(pal, "todo-del-"+td.ID, "trash", "", toneGhost, 24).
 					Tooltip("删除待办").
 					Label("删除待办 " + td.Text)
-				if delBtn.Clicked() {
-					p.deleteTodo(td.ID, svc)
-				}
+				delBtn.OnClick(func() {
+					p.deleteTodo(td.ID)
+				})
 			})
 		})
 
 		if p.calibratingKey == calKey {
-			p.renderCalibrationTray(c, pal, calKey, func(decision string) {
-				note := strings.TrimSpace(p.calibrationNote)
+			p.renderCalibrationTray(pal, calKey, func(decision string) {
+				note := strings.TrimSpace(p.textVal(sigInboxCalibrationNote))
 				p.calibratingKey = ""
-				p.calibrationNote = ""
-				p.submitTodoFeedback(td.ID, decision, note, svc)
+				p.setTextVal(sigInboxCalibrationNote, "")
+				p.bump()
+				p.submitTodoFeedback(td.ID, decision, note)
 			})
 		}
 	})
 }
 
-func (p *InboxPage) renderTodoInlineEditor(c *ui.Context, pal theme.Palette, td api.OfficeTodoItem, svc ui.Services) {
-	ui.Column(c).FillWidth().Gap(8).Children(func() {
-		braunInput(c, pal, "todo-edit-text-"+td.ID, &p.editTodoTextBuf, "待办标题").FillWidth()
-		braunTextArea(c, pal, "todo-edit-note-"+td.ID, &p.editTodoNoteBuf, "详情 / 备注（可选）", 62)
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-				ui.Row(c).Padding(2, 2).Gap(2).Radius(7).Background(pal.WellBg).Border(1, pal.Border).Shrink(0).Children(func() {
+func (p *InboxPage) renderTodoInlineEditor(pal theme.Palette, td api.OfficeTodoItem) {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+		braunInput(pal, "todo-edit-text-"+td.ID, p.textSig(sigInboxEditTodoText), "待办标题").Style(style.Width(style.Fill))
+		braunTextArea(pal, "todo-edit-note-"+td.ID, p.textSig(sigInboxEditTodoNote), "详情 / 备注（可选）", 62)
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8), style.Wrap(true)).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				ui.Row().Style(style.Padding(2, 2), style.Gap(2), style.Radius(7), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.NoShrink(true)).Children(func() {
 					for _, pr := range []struct{ id, lbl string }{
 						{"high", "高"},
 						{"medium", "中"},
 						{"low", "低"},
 					} {
-						btn := braunFilterPill(c, pal, "todo-edit-prio-"+td.ID+"-"+pr.id, pr.lbl, p.editTodoPrioBuf == pr.id)
-						if btn.Clicked() {
+						pr := pr
+						btn := braunFilterPill(pal, "todo-edit-prio-"+td.ID+"-"+pr.id, pr.lbl, p.editTodoPrioBuf == pr.id)
+						btn.OnClick(func() {
 							p.editTodoPrioBuf = pr.id
-						}
+							p.bump()
+						})
 					}
 				})
-				braunInput(c, pal, "todo-edit-due-"+td.ID, &p.editTodoDueBuf, "截止 YYYY-MM-DD").Width(136)
+				braunInput(pal, "todo-edit-due-"+td.ID, p.textSig(sigInboxEditTodoDue), "截止 YYYY-MM-DD").Style(style.Width(136))
 			})
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				cancel := braunBtn(c, pal, "todo-edit-cancel-"+td.ID, "", "取消", toneNeutral, 26)
-				if cancel.Clicked() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				cancel := braunBtn(pal, "todo-edit-cancel-"+td.ID, "", "取消", toneNeutral, 26)
+				cancel.OnClick(func() {
 					p.editingTodoID = ""
-				}
-				save := braunBtn(c, pal, "todo-edit-save-"+td.ID, "check", "保存", tonePrimary, 26)
-				if save.Clicked() {
-					txt := strings.TrimSpace(p.editTodoTextBuf)
-					note := strings.TrimSpace(p.editTodoNoteBuf)
-					due := strings.TrimSpace(p.editTodoDueBuf)
+					p.bump()
+				})
+				save := braunBtn(pal, "todo-edit-save-"+td.ID, "check", "保存", tonePrimary, 26)
+				save.OnClick(func() {
+					txt := strings.TrimSpace(p.textVal(sigInboxEditTodoText))
+					note := strings.TrimSpace(p.textVal(sigInboxEditTodoNote))
+					due := strings.TrimSpace(p.textVal(sigInboxEditTodoDue))
 					prio := normalizePrio(p.editTodoPrioBuf)
 					p.editingTodoID = ""
+					p.bump()
 					if txt != "" {
 						p.patchTodo(td.ID, api.OfficeTodoPatchRequest{
 							Text:     &txt,
 							Note:     &note,
 							DueDate:  &due,
 							Priority: &prio,
-						}, svc)
+						})
 					}
-				}
+				})
 			})
 		})
 	})
 }
 
-func (p *InboxPage) renderOpenMeetingActionCard(c *ui.Context, pal theme.Palette, snap inboxSnapshot, act api.MeetingActionItem, now time.Time, projLabel string, svc ui.Services) {
+func (p *InboxPage) renderOpenMeetingActionCard(pal theme.Palette, snap inboxSnapshot, act api.MeetingActionItem, now time.Time, projLabel string) {
 	overdue := isOverdueDate(act.DueDate, now)
 	acc := pal.Orange
 	if overdue {
@@ -1242,82 +1379,74 @@ func (p *InboxPage) renderOpenMeetingActionCard(c *ui.Context, pal theme.Palette
 	}
 	calKey := "mtg:" + act.ID
 
-	inboxItemCard(c, pal, "mtg-row-"+act.ID, acc, ui.Color{}, ui.Color{}, func() {
+	inboxItemCard(pal, "mtg-row-"+act.ID, acc, style.Color{}, style.Color{}, func() {
 		if p.editingMtgID == act.ID {
-			p.renderMeetingActionInlineEditor(c, pal, act, svc)
+			p.renderMeetingActionInlineEditor(pal, act)
 			return
 		}
 
-		ui.Row(c).FillWidth().AlignItems(ui.Start).Gap(10).Children(func() {
-			chk := ui.ButtonBase(c.Key("mtg-chk-"+act.ID)).
-				Size(19, 19).
-				Margin(2, 0, 0, 0).
-				Center().
-				Radius(10).
-				Cursor(ui.CursorPointer).
-				Label("完成会议行动项 " + act.Text).
-				Shrink(0)
-			if chk.Hovered() {
-				chk.Background(pal.EmeraldSoft).Border(1.5, pal.Emerald)
-			} else {
-				chk.Background(pal.CardBg).Border(1.5, pal.BorderStrong)
-			}
-			if chk.Clicked() {
-				p.toggleMeetingAction(act, true, svc)
-			}
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Start), style.Gap(10)).Children(func() {
+			chk := ui.ButtonBase().Key("mtg-chk-"+act.ID).
+				Style(
+					style.Width(19),
+					style.Height(19),
+					style.Margin(2, 0, 0, 0),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.Radius(10),
+					style.Background(pal.CardBg),
+					style.BorderWidth(1.5),
+					style.BorderColor(pal.BorderStrong),
+					style.Hover(style.Background(pal.EmeraldSoft), style.BorderColor(pal.Emerald)),
+					style.Cursor(style.CursorPointer),
+					style.NoShrink(true),
+				).
+				Label("完成会议行动项 " + act.Text)
+			chk.OnClick(func() {
+				p.toggleMeetingAction(act, true)
+			})
 
-			ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-				ui.Text(c, act.Text).FontSize(13.5).FontWeight(580).TextColor(pal.Ink)
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+				ui.Text(act.Text).Style(style.FontSize(13.5), style.FontWeight(580), style.TextColor(pal.Ink))
 				if strings.TrimSpace(act.Note) != "" {
-					p.renderExpandableNote(c, pal, "mtg-note-"+act.ID, act.Note)
+					p.renderExpandableNote(pal, "mtg-note-"+act.ID, act.Note)
 				}
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
 					// Priority chip (click to cycle)
 					fg, bg := priorityColors(pal, act.Priority)
-					prioBtn := ui.ButtonBase(c.Key("mtg-prio-"+act.ID)).
-						Padding(2, 7).
-						Radius(99).
-						Background(bg).
-						Cursor(ui.CursorPointer).
-						Label("切换会议行动项优先级 " + act.ID).
-						Shrink(0)
+					prioBtn := ui.ButtonBase().Key("mtg-prio-"+act.ID).
+						Style(style.Padding(2, 7), style.Radius(99), style.Background(bg), style.Cursor(style.CursorPointer), style.NoShrink(true)).
+						Label("切换会议行动项优先级 " + act.ID)
 					prioBtn.Children(func() {
-						ui.Text(c, priorityLabel(act.Priority)+"优先级").FontSize(10.5).FontWeight(620).TextColor(fg).SingleLine()
+						ui.Text(priorityLabel(act.Priority)+"优先级").Style(style.FontSize(10.5), style.FontWeight(620), style.TextColor(fg), style.SingleLine(true))
 					})
-					if prioBtn.Clicked() {
+					prioBtn.OnClick(func() {
 						nextP := nextPriority(act.Priority)
 						p.patchMeetingAction(api.MeetingActionItemPatchRequest{
 							MeetingID: act.MeetingID,
 							ItemID:    act.ID,
 							Priority:  &nextP,
-						}, svc)
-					}
+						})
+					})
 
 					// Clickable Meeting source chip -> jumps to RouteMeetings
 					mtgTitle := strings.TrimSpace(act.MeetingTitle)
 					if mtgTitle == "" {
 						mtgTitle = "会议纪要"
 					}
-					mtgChip := ui.ButtonBase(c.Key("mtg-src-"+act.ID)).
-						Padding(2, 8).
-						Gap(4).
-						Radius(99).
-						Background(pal.OrangeSoft).
-						Border(1, pal.Orange.Alpha(0.3)).
-						AlignItems(ui.Center).
-						Cursor(ui.CursorPointer).
+					mtgChip := ui.ButtonBase().Key("mtg-src-"+act.ID).
+						Style(style.Padding(2, 8), style.Gap(4), style.Radius(99), style.Background(pal.OrangeSoft), style.BorderWidth(1), style.BorderColor(pal.Orange.Alpha(0.3)), style.Align(style.Center), style.Cursor(style.CursorPointer), style.NoShrink(true)).
 						Tooltip("查看会议纪要：" + mtgTitle).
-						Label("打开会议 " + mtgTitle).
-						Shrink(0)
+						Label("打开会议 " + mtgTitle)
 					mtgChip.Children(func() {
 						if ic := theme.Icon("mic"); ic != nil {
-							ui.Icon(c, ic).FontSize(11).TextColor(pal.Orange).Shrink(0)
+							ui.Icon(ic).Style(style.FontSize(11), style.TextColor(pal.Orange), style.NoShrink(true))
 						}
-						ui.Text(c, truncateRunes(mtgTitle, 24)).FontSize(10.5).FontWeight(600).TextColor(pal.Orange).SingleLine()
+						ui.Text(truncateRunes(mtgTitle, 24)).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(pal.Orange), style.SingleLine(true))
 					})
-					if mtgChip.Clicked() {
+					mtgChip.OnClick(func() {
 						p.openMeeting(act.MeetingID)
-					}
+					})
 
 					if act.DueDate != "" {
 						dueLbl := act.DueDate
@@ -1329,123 +1458,129 @@ func (p *InboxPage) renderOpenMeetingActionCard(c *ui.Context, pal theme.Palette
 							dueLbl = "今天 " + act.DueDate
 							dueFg, dueBg = pal.Orange, pal.OrangeSoft
 						}
-						braunMonoBadge(c, dueLbl, dueFg, dueBg)
+						braunMonoBadge(dueLbl, dueFg, dueBg)
 					}
 					if act.Owner != "" {
-						braunBadge(c, act.Owner, pal.Blue, pal.BlueSoft)
+						braunBadge(act.Owner, pal.Blue, pal.BlueSoft)
 					}
 					if recLbl := formatRecurrenceLabel(act.Recurrence); recLbl != "" {
-						braunBadge(c, recLbl, pal.Violet, pal.VioletSoft)
+						braunBadge(recLbl, pal.Violet, pal.VioletSoft)
 					}
 					if act.ReminderAt != "" {
 						remFg, remBg := pal.Orange, pal.OrangeSoft
 						if act.ReminderSentAt != "" {
 							remFg, remBg = pal.Subtle, pal.WellBg
 						}
-						braunMonoBadge(c, "提醒 "+formatCompactTime(act.ReminderAt), remFg, remBg)
+						braunMonoBadge("提醒 "+formatCompactTime(act.ReminderAt), remFg, remBg)
 					}
 					if projLabel != "" {
-						braunBadge(c, projLabel, pal.Muted, pal.WellBg)
+						braunBadge(projLabel, pal.Muted, pal.WellBg)
 					}
 					if decLbl := formatDecisionCalibrationLabel(act.LastDecision); decLbl != "" {
-						braunBadge(c, decLbl, pal.Violet, pal.VioletSoft)
+						braunBadge(decLbl, pal.Violet, pal.VioletSoft)
 					}
 					if aid, sid, ok := parseScopeSessionKey(act.LinkedSessionKey); ok {
 						sessLbl := snap.sessionTitles[act.LinkedSessionKey]
 						if sessLbl == "" {
 							sessLbl = "跳转关联会话"
 						}
-						jumpBtn := braunBtn(c, pal, "mtg-sess-"+act.ID, "chat", truncateRunes(sessLbl, 18), toneNeutral, 22)
-						if jumpBtn.Clicked() {
+						jumpBtn := braunBtn(pal, "mtg-sess-"+act.ID, "chat", truncateRunes(sessLbl, 18), toneNeutral, 22)
+						jumpBtn.OnClick(func() {
 							p.openSession(aid, sid)
-						}
+						})
 					}
 				})
 			})
 
-			ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				calTone := toneGhost
 				if p.calibratingKey == calKey {
 					calTone = toneAccentSoft
 				}
-				calBtn := braunBtn(c, pal, "mtg-cal-"+act.ID, "shield-check", "", calTone, 24).
+				calBtn := braunBtn(pal, "mtg-cal-"+act.ID, "shield-check", "", calTone, 24).
 					Tooltip("决策校准反馈").
 					Label("决策校准 " + act.Text)
-				if calBtn.Clicked() {
+				calBtn.OnClick(func() {
 					if p.calibratingKey == calKey {
 						p.calibratingKey = ""
-						p.calibrationNote = ""
 					} else {
 						p.calibratingKey = calKey
-						p.calibrationNote = ""
 					}
-				}
-				editBtn := braunBtn(c, pal, "mtg-edit-"+act.ID, "edit", "", toneGhost, 24).
+					p.setTextVal(sigInboxCalibrationNote, "")
+					p.bump()
+				})
+				editBtn := braunBtn(pal, "mtg-edit-"+act.ID, "edit", "", toneGhost, 24).
 					Tooltip("编辑会议行动项").
 					Label("编辑会议行动项 " + act.Text)
-				if editBtn.Clicked() {
+				editBtn.OnClick(func() {
 					p.editingTodoID = ""
 					p.editingMtgID = act.ID
-					p.editMtgTextBuf = act.Text
-					p.editMtgNoteBuf = act.Note
-					p.editMtgOwnerBuf = act.Owner
-					p.editMtgDueBuf = act.DueDate
+					p.setTextVal(sigInboxEditMtgText, act.Text)
+					p.setTextVal(sigInboxEditMtgNote, act.Note)
+					p.setTextVal(sigInboxEditMtgOwner, act.Owner)
+					p.setTextVal(sigInboxEditMtgDue, act.DueDate)
 					p.editMtgPrioBuf = normalizePrio(act.Priority)
-				}
-				delBtn := braunBtn(c, pal, "mtg-del-"+act.ID, "trash", "", toneGhost, 24).
+					p.bump()
+				})
+				delBtn := braunBtn(pal, "mtg-del-"+act.ID, "trash", "", toneGhost, 24).
 					Tooltip("删除会议行动项").
 					Label("删除会议行动项 " + act.Text)
-				if delBtn.Clicked() {
-					p.deleteMeetingAction(act.MeetingID, act.ID, svc)
-				}
+				delBtn.OnClick(func() {
+					p.deleteMeetingAction(act.MeetingID, act.ID)
+				})
 			})
 		})
 
 		if p.calibratingKey == calKey {
-			p.renderCalibrationTray(c, pal, calKey, func(decision string) {
-				note := strings.TrimSpace(p.calibrationNote)
+			p.renderCalibrationTray(pal, calKey, func(decision string) {
+				note := strings.TrimSpace(p.textVal(sigInboxCalibrationNote))
 				p.calibratingKey = ""
-				p.calibrationNote = ""
-				p.submitMeetingActionFeedback(act.MeetingID, act.ID, decision, note, svc)
+				p.setTextVal(sigInboxCalibrationNote, "")
+				p.bump()
+				p.submitMeetingActionFeedback(act.MeetingID, act.ID, decision, note)
 			})
 		}
 	})
 }
 
-func (p *InboxPage) renderMeetingActionInlineEditor(c *ui.Context, pal theme.Palette, act api.MeetingActionItem, svc ui.Services) {
-	ui.Column(c).FillWidth().Gap(8).Children(func() {
-		braunInput(c, pal, "mtg-edit-text-"+act.ID, &p.editMtgTextBuf, "行动项内容").FillWidth()
-		braunTextArea(c, pal, "mtg-edit-note-"+act.ID, &p.editMtgNoteBuf, "详情 / 备注（可选）", 62)
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-				braunInput(c, pal, "mtg-edit-owner-"+act.ID, &p.editMtgOwnerBuf, "负责人").Width(104)
-				ui.Row(c).Padding(2, 2).Gap(2).Radius(7).Background(pal.WellBg).Border(1, pal.Border).Shrink(0).Children(func() {
+func (p *InboxPage) renderMeetingActionInlineEditor(pal theme.Palette, act api.MeetingActionItem) {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+		braunInput(pal, "mtg-edit-text-"+act.ID, p.textSig(sigInboxEditMtgText), "行动项内容").Style(style.Width(style.Fill))
+		braunTextArea(pal, "mtg-edit-note-"+act.ID, p.textSig(sigInboxEditMtgNote), "详情 / 备注（可选）", 62)
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8), style.Wrap(true)).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				braunInput(pal, "mtg-edit-owner-"+act.ID, p.textSig(sigInboxEditMtgOwner), "负责人").Style(style.Width(104))
+				ui.Row().Style(style.Padding(2, 2), style.Gap(2), style.Radius(7), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.NoShrink(true)).Children(func() {
 					for _, pr := range []struct{ id, lbl string }{
 						{"high", "高"},
 						{"medium", "中"},
 						{"low", "低"},
 					} {
-						btn := braunFilterPill(c, pal, "mtg-edit-prio-"+act.ID+"-"+pr.id, pr.lbl, p.editMtgPrioBuf == pr.id)
-						if btn.Clicked() {
+						pr := pr
+						btn := braunFilterPill(pal, "mtg-edit-prio-"+act.ID+"-"+pr.id, pr.lbl, p.editMtgPrioBuf == pr.id)
+						btn.OnClick(func() {
 							p.editMtgPrioBuf = pr.id
-						}
+							p.bump()
+						})
 					}
 				})
-				braunInput(c, pal, "mtg-edit-due-"+act.ID, &p.editMtgDueBuf, "截止 YYYY-MM-DD").Width(136)
+				braunInput(pal, "mtg-edit-due-"+act.ID, p.textSig(sigInboxEditMtgDue), "截止 YYYY-MM-DD").Style(style.Width(136))
 			})
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				cancel := braunBtn(c, pal, "mtg-edit-cancel-"+act.ID, "", "取消", toneNeutral, 26)
-				if cancel.Clicked() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				cancel := braunBtn(pal, "mtg-edit-cancel-"+act.ID, "", "取消", toneNeutral, 26)
+				cancel.OnClick(func() {
 					p.editingMtgID = ""
-				}
-				save := braunBtn(c, pal, "mtg-edit-save-"+act.ID, "check", "保存", tonePrimary, 26)
-				if save.Clicked() {
-					txt := strings.TrimSpace(p.editMtgTextBuf)
-					note := strings.TrimSpace(p.editMtgNoteBuf)
-					owner := strings.TrimSpace(p.editMtgOwnerBuf)
-					due := strings.TrimSpace(p.editMtgDueBuf)
+					p.bump()
+				})
+				save := braunBtn(pal, "mtg-edit-save-"+act.ID, "check", "保存", tonePrimary, 26)
+				save.OnClick(func() {
+					txt := strings.TrimSpace(p.textVal(sigInboxEditMtgText))
+					note := strings.TrimSpace(p.textVal(sigInboxEditMtgNote))
+					owner := strings.TrimSpace(p.textVal(sigInboxEditMtgOwner))
+					due := strings.TrimSpace(p.textVal(sigInboxEditMtgDue))
 					prio := normalizePrio(p.editMtgPrioBuf)
 					p.editingMtgID = ""
+					p.bump()
 					if txt != "" {
 						p.patchMeetingAction(api.MeetingActionItemPatchRequest{
 							MeetingID: act.MeetingID,
@@ -1455,208 +1590,212 @@ func (p *InboxPage) renderMeetingActionInlineEditor(c *ui.Context, pal theme.Pal
 							Owner:     &owner,
 							DueDate:   &due,
 							Priority:  &prio,
-						}, svc)
+						})
 					}
-				}
+				})
 			})
 		})
 	})
 }
 
-func (p *InboxPage) renderDoneTodoCard(c *ui.Context, pal theme.Palette, snap inboxSnapshot, td api.OfficeTodoItem, projLabel string, svc ui.Services) {
-	inboxItemCard(c, pal, "done-todo-"+td.ID, ui.Color{}, pal.WellBg.Alpha(0.55), pal.Border, func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Start).Gap(10).Children(func() {
-			chk := ui.ButtonBase(c.Key("done-todo-chk-"+td.ID)).
-				Size(19, 19).
-				Margin(2, 0, 0, 0).
-				Center().
-				Radius(10).
-				Background(pal.Ink.Alpha(0.75)).
-				Border(1, pal.Ink.Alpha(0.75)).
-				Cursor(ui.CursorPointer).
-				Label("恢复待办 " + td.Text).
-				Shrink(0)
+func (p *InboxPage) renderDoneTodoCard(pal theme.Palette, snap inboxSnapshot, td api.OfficeTodoItem, projLabel string) {
+	inboxItemCard(pal, "done-todo-"+td.ID, style.Color{}, pal.WellBg.Alpha(0.55), pal.Border, func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Start), style.Gap(10)).Children(func() {
+			chk := ui.ButtonBase().Key("done-todo-chk-"+td.ID).
+				Style(
+					style.Width(19),
+					style.Height(19),
+					style.Margin(2, 0, 0, 0),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.Radius(10),
+					style.Background(pal.Ink.Alpha(0.75)),
+					style.BorderWidth(1),
+					style.BorderColor(pal.Ink.Alpha(0.75)),
+					style.Cursor(style.CursorPointer),
+					style.NoShrink(true),
+				).
+				Label("恢复待办 " + td.Text)
 			chk.Children(func() {
 				if ic := theme.Icon("check"); ic != nil {
-					ui.Icon(c, ic).FontSize(11).TextColor(pal.SubmitInk)
+					ui.Icon(ic).Style(style.FontSize(11), style.TextColor(pal.SubmitInk))
 				}
 			})
-			if chk.Clicked() {
+			chk.OnClick(func() {
 				openStatus := "open"
-				p.patchTodo(td.ID, api.OfficeTodoPatchRequest{Status: &openStatus}, svc)
-			}
+				p.patchTodo(td.ID, api.OfficeTodoPatchRequest{Status: &openStatus})
+			})
 
-			ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-				ui.Text(c, td.Text).FontSize(13.2).FontWeight(520).TextColor(pal.Subtle)
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
-					braunBadge(c, "个人待办", pal.Subtle, pal.CardBg)
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+				ui.Text(td.Text).Style(style.FontSize(13.2), style.FontWeight(520), style.TextColor(pal.Subtle))
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
+					braunBadge("个人待办", pal.Subtle, pal.CardBg)
 					if recLbl := formatRecurrenceLabel(td.Recurrence); recLbl != "" {
-						braunBadge(c, recLbl, pal.Subtle, pal.CardBg)
+						braunBadge(recLbl, pal.Subtle, pal.CardBg)
 					}
 					if projLabel != "" {
-						braunBadge(c, projLabel, pal.Subtle, pal.CardBg)
+						braunBadge(projLabel, pal.Subtle, pal.CardBg)
 					}
 					if aid, sid, ok := parseScopeSessionKey(td.LinkedSessionKey); ok {
 						sessLbl := snap.sessionTitles[td.LinkedSessionKey]
 						if sessLbl == "" {
 							sessLbl = "跳转关联会话"
 						}
-						jumpBtn := braunBtn(c, pal, "done-todo-sess-"+td.ID, "chat", truncateRunes(sessLbl, 18), toneNeutral, 22)
-						if jumpBtn.Clicked() {
+						jumpBtn := braunBtn(pal, "done-todo-sess-"+td.ID, "chat", truncateRunes(sessLbl, 18), toneNeutral, 22)
+						jumpBtn.OnClick(func() {
 							p.openSession(aid, sid)
-						}
+						})
 					}
 				})
 			})
 
-			ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-				restoreBtn := braunBtn(c, pal, "done-todo-restore-"+td.ID, "refresh", "恢复未完成", toneGhost, 24).
+			ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				restoreBtn := braunBtn(pal, "done-todo-restore-"+td.ID, "refresh", "恢复未完成", toneGhost, 24).
 					Label("恢复未完成 " + td.Text)
-				if restoreBtn.Clicked() {
+				restoreBtn.OnClick(func() {
 					openStatus := "open"
-					p.patchTodo(td.ID, api.OfficeTodoPatchRequest{Status: &openStatus}, svc)
-				}
-				delBtn := braunBtn(c, pal, "done-todo-del-"+td.ID, "trash", "", toneGhost, 24).
+					p.patchTodo(td.ID, api.OfficeTodoPatchRequest{Status: &openStatus})
+				})
+				delBtn := braunBtn(pal, "done-todo-del-"+td.ID, "trash", "", toneGhost, 24).
 					Tooltip("删除已完成待办").
 					Label("删除已完成待办 " + td.Text)
-				if delBtn.Clicked() {
-					p.deleteTodo(td.ID, svc)
-				}
+				delBtn.OnClick(func() {
+					p.deleteTodo(td.ID)
+				})
 			})
 		})
 	})
 }
 
-func (p *InboxPage) renderDoneMeetingActionCard(c *ui.Context, pal theme.Palette, snap inboxSnapshot, act api.MeetingActionItem, projLabel string, svc ui.Services) {
-	inboxItemCard(c, pal, "done-mtg-"+act.ID, pal.Orange.Alpha(0.45), pal.WellBg.Alpha(0.55), pal.Border, func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Start).Gap(10).Children(func() {
-			chk := ui.ButtonBase(c.Key("done-mtg-chk-"+act.ID)).
-				Size(19, 19).
-				Margin(2, 0, 0, 0).
-				Center().
-				Radius(10).
-				Background(pal.Ink.Alpha(0.75)).
-				Border(1, pal.Ink.Alpha(0.75)).
-				Cursor(ui.CursorPointer).
-				Label("恢复会议行动项 " + act.Text).
-				Shrink(0)
+func (p *InboxPage) renderDoneMeetingActionCard(pal theme.Palette, snap inboxSnapshot, act api.MeetingActionItem, projLabel string) {
+	inboxItemCard(pal, "done-mtg-"+act.ID, pal.Orange.Alpha(0.45), pal.WellBg.Alpha(0.55), pal.Border, func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Start), style.Gap(10)).Children(func() {
+			chk := ui.ButtonBase().Key("done-mtg-chk-"+act.ID).
+				Style(
+					style.Width(19),
+					style.Height(19),
+					style.Margin(2, 0, 0, 0),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.Radius(10),
+					style.Background(pal.Ink.Alpha(0.75)),
+					style.BorderWidth(1),
+					style.BorderColor(pal.Ink.Alpha(0.75)),
+					style.Cursor(style.CursorPointer),
+					style.NoShrink(true),
+				).
+				Label("恢复会议行动项 " + act.Text)
 			chk.Children(func() {
 				if ic := theme.Icon("check"); ic != nil {
-					ui.Icon(c, ic).FontSize(11).TextColor(pal.SubmitInk)
+					ui.Icon(ic).Style(style.FontSize(11), style.TextColor(pal.SubmitInk))
 				}
 			})
-			if chk.Clicked() {
-				p.toggleMeetingAction(act, false, svc)
-			}
+			chk.OnClick(func() {
+				p.toggleMeetingAction(act, false)
+			})
 
-			ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-				ui.Text(c, act.Text).FontSize(13.2).FontWeight(520).TextColor(pal.Subtle)
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+				ui.Text(act.Text).Style(style.FontSize(13.2), style.FontWeight(520), style.TextColor(pal.Subtle))
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
 					mtgTitle := strings.TrimSpace(act.MeetingTitle)
 					if mtgTitle == "" {
 						mtgTitle = "会议纪要"
 					}
-					mtgChip := ui.ButtonBase(c.Key("done-mtg-src-"+act.ID)).
-						Padding(2, 8).
-						Gap(4).
-						Radius(99).
-						Background(pal.OrangeSoft.Alpha(0.7)).
-						AlignItems(ui.Center).
-						Cursor(ui.CursorPointer).
-						Label("打开会议 " + mtgTitle).
-						Shrink(0)
+					mtgChip := ui.ButtonBase().Key("done-mtg-src-"+act.ID).
+						Style(style.Padding(2, 8), style.Gap(4), style.Radius(99), style.Background(pal.OrangeSoft.Alpha(0.7)), style.Align(style.Center), style.Cursor(style.CursorPointer), style.NoShrink(true)).
+						Label("打开会议 " + mtgTitle)
 					mtgChip.Children(func() {
 						if ic := theme.Icon("mic"); ic != nil {
-							ui.Icon(c, ic).FontSize(11).TextColor(pal.Orange).Shrink(0)
+							ui.Icon(ic).Style(style.FontSize(11), style.TextColor(pal.Orange), style.NoShrink(true))
 						}
-						ui.Text(c, truncateRunes(mtgTitle, 24)).FontSize(10.5).FontWeight(580).TextColor(pal.Orange).SingleLine()
+						ui.Text(truncateRunes(mtgTitle, 24)).Style(style.FontSize(10.5), style.FontWeight(580), style.TextColor(pal.Orange), style.SingleLine(true))
 					})
-					if mtgChip.Clicked() {
+					mtgChip.OnClick(func() {
 						p.openMeeting(act.MeetingID)
-					}
+					})
 					if act.Owner != "" {
-						braunBadge(c, act.Owner, pal.Subtle, pal.CardBg)
+						braunBadge(act.Owner, pal.Subtle, pal.CardBg)
 					}
 					if projLabel != "" {
-						braunBadge(c, projLabel, pal.Subtle, pal.CardBg)
+						braunBadge(projLabel, pal.Subtle, pal.CardBg)
 					}
 					if aid, sid, ok := parseScopeSessionKey(act.LinkedSessionKey); ok {
 						sessLbl := snap.sessionTitles[act.LinkedSessionKey]
 						if sessLbl == "" {
 							sessLbl = "跳转关联会话"
 						}
-						jumpBtn := braunBtn(c, pal, "done-mtg-sess-"+act.ID, "chat", truncateRunes(sessLbl, 18), toneNeutral, 22)
-						if jumpBtn.Clicked() {
+						jumpBtn := braunBtn(pal, "done-mtg-sess-"+act.ID, "chat", truncateRunes(sessLbl, 18), toneNeutral, 22)
+						jumpBtn.OnClick(func() {
 							p.openSession(aid, sid)
-						}
+						})
 					}
 				})
 			})
 
-			ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-				restoreBtn := braunBtn(c, pal, "done-mtg-restore-"+act.ID, "refresh", "恢复未完成", toneGhost, 24).
+			ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				restoreBtn := braunBtn(pal, "done-mtg-restore-"+act.ID, "refresh", "恢复未完成", toneGhost, 24).
 					Label("恢复未完成 " + act.Text)
-				if restoreBtn.Clicked() {
-					p.toggleMeetingAction(act, false, svc)
-				}
-				delBtn := braunBtn(c, pal, "done-mtg-del-"+act.ID, "trash", "", toneGhost, 24).
+				restoreBtn.OnClick(func() {
+					p.toggleMeetingAction(act, false)
+				})
+				delBtn := braunBtn(pal, "done-mtg-del-"+act.ID, "trash", "", toneGhost, 24).
 					Tooltip("删除已完成会议行动项").
 					Label("删除已完成会议行动项 " + act.Text)
-				if delBtn.Clicked() {
-					p.deleteMeetingAction(act.MeetingID, act.ID, svc)
-				}
+				delBtn.OnClick(func() {
+					p.deleteMeetingAction(act.MeetingID, act.ID)
+				})
 			})
 		})
 	})
 }
 
-func (p *InboxPage) renderApprovalCard(c *ui.Context, pal theme.Palette, ap api.Approval, svc ui.Services) {
-	inboxItemCard(c, pal, "inbox-ap-"+ap.ID, pal.Amber, ui.Color{}, ui.Color{}, func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Grow(1).MinWidth(0).Children(func() {
-				braunBadge(c, "待审批", pal.Amber, pal.AmberSoft)
+func (p *InboxPage) renderApprovalCard(pal theme.Palette, ap api.Approval) {
+	inboxItemCard(pal, "inbox-ap-"+ap.ID, pal.Amber, style.Color{}, style.Color{}, func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8), style.Wrap(true)).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true), style.Grow(1), style.MinWidth(0)).Children(func() {
+				braunBadge("待审批", pal.Amber, pal.AmberSoft)
 				if ap.AgentID != "" {
-					braunMonoBadge(c, ap.AgentID, pal.Muted, pal.WellBg)
+					braunMonoBadge(ap.AgentID, pal.Muted, pal.WellBg)
 				}
-				ui.Text(c, ap.Title).FontSize(13.5).FontWeight(620).TextColor(pal.Ink)
+				ui.Text(ap.Title).Style(style.FontSize(13.5), style.FontWeight(620), style.TextColor(pal.Ink))
 			})
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				if ap.AgentID != "" && ap.SessionID != "" {
-					openBtn := braunBtn(c, pal, "ap-open-"+ap.ID, "chat", "查看会话", toneNeutral, 26)
-					if openBtn.Clicked() {
+					openBtn := braunBtn(pal, "ap-open-"+ap.ID, "chat", "查看会话", toneNeutral, 26)
+					openBtn.OnClick(func() {
 						p.openSession(ap.AgentID, ap.SessionID)
-					}
+					})
 				}
-				rejBtn := braunBtn(c, pal, "ap-reject-"+ap.ID, "x", "拒绝", toneDanger, 26)
-				if rejBtn.Clicked() {
-					p.decideApproval(ap, false, svc)
-				}
-				okBtn := braunBtn(c, pal, "ap-approve-"+ap.ID, "check", "允许执行", toneSuccess, 26)
-				if okBtn.Clicked() {
-					p.decideApproval(ap, true, svc)
-				}
+				rejBtn := braunBtn(pal, "ap-reject-"+ap.ID, "x", "拒绝", toneDanger, 26)
+				rejBtn.OnClick(func() {
+					p.decideApproval(ap, false)
+				})
+				okBtn := braunBtn(pal, "ap-approve-"+ap.ID, "check", "允许执行", toneSuccess, 26)
+				okBtn.OnClick(func() {
+					p.decideApproval(ap, true)
+				})
 			})
 		})
 		if ap.Detail != "" {
-			ui.Text(c, truncateRunes(ap.Detail, 260)).FontSize(12).TextColor(pal.Muted)
+			ui.Text(truncateRunes(ap.Detail, 260)).Style(style.FontSize(12), style.TextColor(pal.Muted))
 		}
 	})
 }
 
-func (p *InboxPage) renderConciergeDecisionCard(c *ui.Context, pal theme.Palette, d api.ConciergePendingDecision, svc ui.Services) {
-	inboxItemCard(c, pal, "inbox-dec-"+d.ID, pal.Violet, ui.Color{}, ui.Color{}, func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Grow(1).MinWidth(0).Children(func() {
-				braunBadge(c, "分身待决", pal.Violet, pal.VioletSoft)
+func (p *InboxPage) renderConciergeDecisionCard(pal theme.Palette, d api.ConciergePendingDecision) {
+	inboxItemCard(pal, "inbox-dec-"+d.ID, pal.Violet, style.Color{}, style.Color{}, func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8), style.Wrap(true)).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true), style.Grow(1), style.MinWidth(0)).Children(func() {
+				braunBadge("分身待决", pal.Violet, pal.VioletSoft)
 				if d.Level != "" {
-					braunMonoBadge(c, d.Level, pal.Orange, pal.OrangeSoft)
+					braunMonoBadge(d.Level, pal.Orange, pal.OrangeSoft)
 				}
 				if d.RealmName != "" {
-					braunBadge(c, d.RealmName, pal.Blue, pal.BlueSoft)
+					braunBadge(d.RealmName, pal.Blue, pal.BlueSoft)
 				}
-				ui.Text(c, d.Title).FontSize(13.5).FontWeight(620).TextColor(pal.Ink)
+				ui.Text(d.Title).Style(style.FontSize(13.5), style.FontWeight(620), style.TextColor(pal.Ink))
 			})
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				aid, sid := d.AgentID, d.SessionID
 				if aid == "" || sid == "" {
 					if a, s, ok := parseScopeSessionKey(d.SessionKey); ok {
@@ -1664,62 +1803,62 @@ func (p *InboxPage) renderConciergeDecisionCard(c *ui.Context, pal theme.Palette
 					}
 				}
 				if aid != "" && sid != "" {
-					openBtn := braunBtn(c, pal, "cdec-open-"+d.ID, "chat", "跳转会话", toneNeutral, 26)
-					if openBtn.Clicked() {
+					openBtn := braunBtn(pal, "cdec-open-"+d.ID, "chat", "跳转会话", toneNeutral, 26)
+					openBtn.OnClick(func() {
 						p.openSession(aid, sid)
-					}
+					})
 				}
-				rejBtn := braunBtn(c, pal, "cdec-reject-"+d.ID, "x", "驳回", toneDanger, 26)
-				if rejBtn.Clicked() {
-					p.resolveConciergeDecision(d.ID, "reject", svc)
-				}
-				okBtn := braunBtn(c, pal, "cdec-approve-"+d.ID, "check", "批准", toneSuccess, 26)
-				if okBtn.Clicked() {
-					p.resolveConciergeDecision(d.ID, "approve", svc)
-				}
+				rejBtn := braunBtn(pal, "cdec-reject-"+d.ID, "x", "驳回", toneDanger, 26)
+				rejBtn.OnClick(func() {
+					p.resolveConciergeDecision(d.ID, "reject")
+				})
+				okBtn := braunBtn(pal, "cdec-approve-"+d.ID, "check", "批准", toneSuccess, 26)
+				okBtn.OnClick(func() {
+					p.resolveConciergeDecision(d.ID, "approve")
+				})
 			})
 		})
 		if d.Summary != "" {
-			ui.Text(c, truncateRunes(d.Summary, 240)).FontSize(12).TextColor(pal.Muted)
+			ui.Text(truncateRunes(d.Summary, 240)).Style(style.FontSize(12), style.TextColor(pal.Muted))
 		}
 	})
 }
 
-func (p *InboxPage) renderPreFlightCard(c *ui.Context, pal theme.Palette, pf api.NoospherePreFlightPack, svc ui.Services) {
+func (p *InboxPage) renderPreFlightCard(pal theme.Palette, pf api.NoospherePreFlightPack) {
 	pfAcc := pal.Orange
 	if len(pf.TriggeredRedlines) > 0 || pf.AutonomyLevel == "L3" {
 		pfAcc = pal.Red
 	}
-	inboxItemCard(c, pal, "inbox-pf-"+pf.ID, pfAcc, ui.Color{}, ui.Color{}, func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Grow(1).MinWidth(0).Children(func() {
-				braunBadge(c, "识海预审", pal.Orange, pal.OrangeSoft)
+	inboxItemCard(pal, "inbox-pf-"+pf.ID, pfAcc, style.Color{}, style.Color{}, func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8), style.Wrap(true)).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true), style.Grow(1), style.MinWidth(0)).Children(func() {
+				braunBadge("识海预审", pal.Orange, pal.OrangeSoft)
 				if pf.AutonomyLevel != "" {
-					braunMonoBadge(c, pf.AutonomyLevel, pal.Violet, pal.VioletSoft)
+					braunMonoBadge(pf.AutonomyLevel, pal.Violet, pal.VioletSoft)
 				}
 				if len(pf.TriggeredRedlines) > 0 {
-					braunBadge(c, fmt.Sprintf("红线 %d", len(pf.TriggeredRedlines)), pal.Red, pal.RedSoft)
+					braunBadge(fmt.Sprintf("红线 %d", len(pf.TriggeredRedlines)), pal.Red, pal.RedSoft)
 				}
-				ui.Text(c, pf.Title).FontSize(13.5).FontWeight(620).TextColor(pal.Ink)
+				ui.Text(pf.Title).Style(style.FontSize(13.5), style.FontWeight(620), style.TextColor(pal.Ink))
 			})
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-				rejBtn := braunBtn(c, pal, "ipf-reject-"+pf.ID, "x", "预审驳回", toneDanger, 26)
-				if rejBtn.Clicked() {
-					p.actInboxPreFlight(pf.ID, "reject", svc)
-				}
-				okBtn := braunBtn(c, pal, "ipf-approve-"+pf.ID, "check", "预审通过", toneSuccess, 26)
-				if okBtn.Clicked() {
-					p.actInboxPreFlight(pf.ID, "approve", svc)
-				}
+			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				rejBtn := braunBtn(pal, "ipf-reject-"+pf.ID, "x", "预审驳回", toneDanger, 26)
+				rejBtn.OnClick(func() {
+					p.actInboxPreFlight(pf.ID, "reject")
+				})
+				okBtn := braunBtn(pal, "ipf-approve-"+pf.ID, "check", "预审通过", toneSuccess, 26)
+				okBtn.OnClick(func() {
+					p.actInboxPreFlight(pf.ID, "approve")
+				})
 			})
 		})
 		if pf.Summary != "" {
-			ui.Text(c, truncateRunes(pf.Summary, 240)).FontSize(12).TextColor(pal.Muted)
+			ui.Text(truncateRunes(pf.Summary, 240)).Style(style.FontSize(12), style.TextColor(pal.Muted))
 		}
 	})
 }
 
-func (p *InboxPage) renderScheduleCard(c *ui.Context, pal theme.Palette, sch api.SessionSchedule, svc ui.Services) {
+func (p *InboxPage) renderScheduleCard(pal theme.Palette, sch api.SessionSchedule) {
 	isAlert := isPatrolAlertSchedule(sch)
 	isOk := isPatrolOkSchedule(sch)
 
@@ -1746,27 +1885,27 @@ func (p *InboxPage) renderScheduleCard(c *ui.Context, pal theme.Palette, sch api
 	}
 	cadence := formatScheduleCadence(sch)
 
-	inboxItemCard(c, pal, "sched-"+sch.ID, acc, bg, border, func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Grow(1).MinWidth(0).Children(func() {
+	inboxItemCard(pal, "sched-"+sch.ID, acc, bg, border, func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8), style.Wrap(true)).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true), style.Grow(1), style.MinWidth(0)).Children(func() {
 				if isAlert {
 					if ic := theme.Icon("alert-triangle"); ic != nil {
-						ui.Icon(c, ic).FontSize(14).TextColor(pal.Red).Shrink(0)
+						ui.Icon(ic).Style(style.FontSize(14), style.TextColor(pal.Red), style.NoShrink(true))
 					}
 				} else if isOk {
 					if ic := theme.Icon("shield-check"); ic != nil {
-						ui.Icon(c, ic).FontSize(14).TextColor(pal.Emerald).Shrink(0)
+						ui.Icon(ic).Style(style.FontSize(14), style.TextColor(pal.Emerald), style.NoShrink(true))
 					}
 				} else if ic := theme.Icon("clock"); ic != nil {
-					ui.Icon(c, ic).FontSize(14).TextColor(pal.Muted).Shrink(0)
+					ui.Icon(ic).Style(style.FontSize(14), style.TextColor(pal.Muted), style.NoShrink(true))
 				}
-				ui.Text(c, title).FontSize(13.5).FontWeight(620).TextColor(pal.Ink)
+				ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(620), style.TextColor(pal.Ink))
 				if isAlert {
-					braunBadge(c, "巡检异常", pal.SubmitInk, pal.Red)
+					braunBadge("巡检异常", pal.SubmitInk, pal.Red)
 				} else if isOk {
-					braunBadge(c, "巡检正常", pal.Emerald, pal.EmeraldSoft)
+					braunBadge("巡检正常", pal.Emerald, pal.EmeraldSoft)
 				} else if sch.PatrolMode {
-					braunBadge(c, "巡检模式", pal.Muted, pal.WellBg)
+					braunBadge("巡检模式", pal.Muted, pal.WellBg)
 				}
 				if cadence != "" {
 					cFg, cBg := pal.Muted, pal.WellBg
@@ -1775,16 +1914,16 @@ func (p *InboxPage) renderScheduleCard(c *ui.Context, pal theme.Palette, sch api
 					} else if sch.Enabled {
 						cFg, cBg = pal.Emerald, pal.EmeraldSoft
 					}
-					braunMonoBadge(c, cadence, cFg, cBg)
+					braunMonoBadge(cadence, cFg, cBg)
 				}
 				if sch.SessionTitle != "" {
-					braunBadge(c, sch.SessionTitle, pal.Muted, pal.WellBg)
+					braunBadge(sch.SessionTitle, pal.Muted, pal.WellBg)
 				}
 			})
 
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				if sch.NextRunAt != "" {
-					ui.Text(c, "下次 "+formatCompactTime(sch.NextRunAt)).Font("monospace").FontSize(10.5).TextColor(pal.Subtle).SingleLine()
+					ui.Text("下次 "+formatCompactTime(sch.NextRunAt)).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Subtle), style.SingleLine(true))
 				}
 				toggleLbl := "已暂停"
 				toggleTone := toneNeutral
@@ -1792,31 +1931,31 @@ func (p *InboxPage) renderScheduleCard(c *ui.Context, pal theme.Palette, sch api
 					toggleLbl = "已启用"
 					toggleTone = toneSuccess
 				}
-				togBtn := braunBtn(c, pal, "sched-toggle-"+sch.ID, "", toggleLbl, toggleTone, 24).
+				togBtn := braunBtn(pal, "sched-toggle-"+sch.ID, "", toggleLbl, toggleTone, 24).
 					Label("开关定时提醒 " + title)
-				if togBtn.Clicked() {
-					p.toggleSchedule(sch, !sch.Enabled, svc)
-				}
-				runBtn := braunBtn(c, pal, "sched-run-"+sch.ID, "bolt", "立即执行", toneAccentSoft, 24)
-				if runBtn.Clicked() {
-					p.runScheduleNow(sch.ID, svc)
-				}
+				togBtn.OnClick(func() {
+					p.toggleSchedule(sch, !sch.Enabled)
+				})
+				runBtn := braunBtn(pal, "sched-run-"+sch.ID, "bolt", "立即执行", toneAccentSoft, 24)
+				runBtn.OnClick(func() {
+					p.runScheduleNow(sch.ID)
+				})
 				if sch.AgentID != "" && sch.SessionID != "" {
 					openLbl := "进入对话"
 					if isAlert {
 						openLbl = "进入排查"
 					}
-					sessBtn := braunBtn(c, pal, "sched-open-"+sch.ID, "chat", openLbl, toneNeutral, 24)
-					if sessBtn.Clicked() {
+					sessBtn := braunBtn(pal, "sched-open-"+sch.ID, "chat", openLbl, toneNeutral, 24)
+					sessBtn.OnClick(func() {
 						p.openSession(sch.AgentID, sch.SessionID)
-					}
+					})
 				}
-				delBtn := braunBtn(c, pal, "sched-del-"+sch.ID, "trash", "", toneGhost, 24).
+				delBtn := braunBtn(pal, "sched-del-"+sch.ID, "trash", "", toneGhost, 24).
 					Tooltip("删除定时提醒").
 					Label("删除任务 " + title)
-				if delBtn.Clicked() {
-					p.deleteSchedule(sch.ID, svc)
-				}
+				delBtn.OnClick(func() {
+					p.deleteSchedule(sch.ID)
+				})
 			})
 		})
 
@@ -1825,72 +1964,69 @@ func (p *InboxPage) renderScheduleCard(c *ui.Context, pal theme.Palette, sch api
 			if msg == "" {
 				msg = strings.TrimSpace(sch.LastError)
 			}
-			ui.Box(c).FillWidth().Padding(6, 9).Radius(7).Background(pal.RedSoft.Alpha(0.7)).Children(func() {
-				ui.Text(c, truncateRunes(msg, 220)).FontSize(12).FontWeight(550).TextColor(pal.Red)
+			ui.Box().Style(style.Width(style.Fill), style.Padding(6, 9), style.Radius(7), style.Background(pal.RedSoft.Alpha(0.7))).Children(func() {
+				ui.Text(truncateRunes(msg, 220)).Style(style.FontSize(12), style.FontWeight(550), style.TextColor(pal.Red))
 			})
 		} else if isOk {
 			summary := strings.TrimSpace(sch.LastPatrolSummary)
 			if summary == "" {
 				summary = "巡检正常，已静默归档"
 			}
-			ui.Text(c, truncateRunes(summary, 180)).FontSize(12).TextColor(pal.Muted)
+			ui.Text(truncateRunes(summary, 180)).Style(style.FontSize(12), style.TextColor(pal.Muted))
 		} else if strings.TrimSpace(sch.Prompt) != "" && strings.TrimSpace(sch.Prompt) != title {
-			ui.Text(c, truncateRunes(strings.TrimSpace(sch.Prompt), 150)).FontSize(12).TextColor(pal.Muted)
+			ui.Text(truncateRunes(strings.TrimSpace(sch.Prompt), 150)).Style(style.FontSize(12), style.TextColor(pal.Muted))
 		}
 	})
 }
 
-func (p *InboxPage) renderExpandableNote(c *ui.Context, pal theme.Palette, key, rawNote string) {
+func (p *InboxPage) renderExpandableNote(pal theme.Palette, key, rawNote string) {
 	expanded := p.expandedNotes[key]
 	if expanded {
-		ui.Text(c, strings.TrimSpace(rawNote)).FontSize(12).TextColor(pal.Muted)
-		btn := ui.ButtonBase(c.Key(key + "-fold")).Padding(1, 0).Cursor(ui.CursorPointer).Label("收起详情")
+		ui.Text(strings.TrimSpace(rawNote)).Style(style.FontSize(12), style.TextColor(pal.Muted))
+		btn := ui.ButtonBase().Key(key+"-fold").Style(style.Padding(1, 0), style.Cursor(style.CursorPointer)).Label("收起详情")
 		btn.Children(func() {
-			ui.Text(c, "收起").FontSize(11).FontWeight(600).TextColor(pal.Blue).SingleLine()
+			ui.Text("收起").Style(style.FontSize(11), style.FontWeight(600), style.TextColor(pal.Blue), style.SingleLine(true))
 		})
-		if btn.Clicked() {
+		btn.OnClick(func() {
 			p.expandedNotes[key] = false
-		}
+			p.bump()
+		})
 		return
 	}
 
 	preview, truncated := formatInboxNotePreview(rawNote)
-	ui.Text(c, preview).FontSize(12).TextColor(pal.Muted)
+	ui.Text(preview).Style(style.FontSize(12), style.TextColor(pal.Muted))
 	if truncated {
-		btn := ui.ButtonBase(c.Key(key + "-expand")).Padding(1, 0).Cursor(ui.CursorPointer).Label("展开详情")
+		btn := ui.ButtonBase().Key(key+"-expand").Style(style.Padding(1, 0), style.Cursor(style.CursorPointer)).Label("展开详情")
 		btn.Children(func() {
-			ui.Text(c, "展开详情").FontSize(11).FontWeight(600).TextColor(pal.Blue).SingleLine()
+			ui.Text("展开详情").Style(style.FontSize(11), style.FontWeight(600), style.TextColor(pal.Blue), style.SingleLine(true))
 		})
-		if btn.Clicked() {
+		btn.OnClick(func() {
 			p.expandedNotes[key] = true
-		}
+			p.bump()
+		})
 	}
 }
 
-func (p *InboxPage) renderCalibrationTray(c *ui.Context, pal theme.Palette, key string, onDecide func(decision string)) {
-	ui.Column(c).
+func (p *InboxPage) renderCalibrationTray(pal theme.Palette, key string, onDecide func(decision string)) {
+	ui.Column().
 		Key("cal-tray-"+key).
-		FillWidth().
-		Padding(8, 10).
-		Gap(7).
-		Radius(8).
-		Background(pal.WellBg).
-		Border(1, pal.Border).
+		Style(style.Width(style.Fill), style.Padding(8, 10), style.Gap(7), style.Radius(8), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 		Children(func() {
-			braunInput(c, pal, "cal-note-"+key, &p.calibrationNote, "可选一句批注（如：该项属于落地调优 / 不在我职责范围）…").FillWidth()
-			ui.Row(c).FillWidth().Justify(ui.End).Gap(6).Wrap().Children(func() {
-				b1 := braunBtn(c, pal, "cal-acc-"+key, "check", "采纳执行", toneSuccess, 24)
-				if b1.Clicked() {
+			braunInput(pal, "cal-note-"+key, p.textSig(sigInboxCalibrationNote), "可选一句批注（如：该项属于落地调优 / 不在我职责范围）…").Style(style.Width(style.Fill))
+			ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(6), style.Wrap(true)).Children(func() {
+				b1 := braunBtn(pal, "cal-acc-"+key, "check", "采纳执行", toneSuccess, 24)
+				b1.OnClick(func() {
 					onDecide("accepted")
-				}
-				b2 := braunBtn(c, pal, "cal-fix-"+key, "", "降级落地调", toneAccentSoft, 24)
-				if b2.Clicked() {
+				})
+				b2 := braunBtn(pal, "cal-fix-"+key, "", "降级落地调", toneAccentSoft, 24)
+				b2.OnClick(func() {
 					onDecide("fix_in_execution")
-				}
-				b3 := braunBtn(c, pal, "cal-oos-"+key, "", "非我职责", toneDanger, 24)
-				if b3.Clicked() {
+				})
+				b3 := braunBtn(pal, "cal-oos-"+key, "", "非我职责", toneDanger, 24)
+				b3.OnClick(func() {
 					onDecide("out_of_scope")
-				}
+				})
 			})
 		})
 }
@@ -2058,15 +2194,21 @@ func (p *InboxPage) openSession(agentID, sessionID string) {
 }
 
 func (p *InboxPage) openMeeting(meetingID string) {
+	id := strings.TrimSpace(meetingID)
 	if p.store != nil {
-		p.store.Navigate(state.RouteMeetings, "")
+		p.store.Navigate(state.RouteMeetings, id)
 	}
-	_ = meetingID
+	p.mu.RLock()
+	fn := p.onOpenMeeting
+	p.mu.RUnlock()
+	if fn != nil {
+		fn(id)
+	}
 }
 
 // --- Async Action Inbox Mutations ---
 
-func (p *InboxPage) createTodo(item api.OfficeTodoItem, svc ui.Services) {
+func (p *InboxPage) createTodo(item api.OfficeTodoItem) {
 	if !canFetchClient(p.client) {
 		item.ID = fmt.Sprintf("td-local-%d", time.Now().UnixNano())
 		p.mu.Lock()
@@ -2075,7 +2217,7 @@ func (p *InboxPage) createTodo(item api.OfficeTodoItem, svc ui.Services) {
 		p.clearNewTodoBuf = true
 		p.mu.Unlock()
 		p.syncPendingBadge()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -2086,7 +2228,7 @@ func (p *InboxPage) createTodo(item api.OfficeTodoItem, svc ui.Services) {
 			if p.store != nil {
 				p.store.PushToast("新增待办失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
@@ -2097,11 +2239,11 @@ func (p *InboxPage) createTodo(item api.OfficeTodoItem, svc ui.Services) {
 		if p.store != nil {
 			p.store.PushToast("已添加个人待办: "+created.Text, state.ToastSuccess, 2*time.Second)
 		}
-		p.fetchAll(svc)
+		p.fetchAll()
 	}()
 }
 
-func (p *InboxPage) patchTodo(id string, patch api.OfficeTodoPatchRequest, svc ui.Services) {
+func (p *InboxPage) patchTodo(id string, patch api.OfficeTodoPatchRequest) {
 	if !canFetchClient(p.client) {
 		p.mu.Lock()
 		for i := range p.todos {
@@ -2125,7 +2267,7 @@ func (p *InboxPage) patchTodo(id string, patch api.OfficeTodoPatchRequest, svc u
 		}
 		p.mu.Unlock()
 		p.syncPendingBadge()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -2136,7 +2278,7 @@ func (p *InboxPage) patchTodo(id string, patch api.OfficeTodoPatchRequest, svc u
 			if p.store != nil {
 				p.store.PushToast("更新待办失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
@@ -2147,11 +2289,11 @@ func (p *InboxPage) patchTodo(id string, patch api.OfficeTodoPatchRequest, svc u
 		}
 		p.mu.Unlock()
 		p.syncPendingBadge()
-		p.fetchAll(svc)
+		p.fetchAll()
 	}()
 }
 
-func (p *InboxPage) deleteTodo(id string, svc ui.Services) {
+func (p *InboxPage) deleteTodo(id string) {
 	if !canFetchClient(p.client) {
 		p.mu.Lock()
 		next := make([]api.OfficeTodoItem, 0, len(p.todos))
@@ -2163,7 +2305,7 @@ func (p *InboxPage) deleteTodo(id string, svc ui.Services) {
 		p.todos = next
 		p.mu.Unlock()
 		p.syncPendingBadge()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -2173,7 +2315,7 @@ func (p *InboxPage) deleteTodo(id string, svc ui.Services) {
 			if p.store != nil {
 				p.store.PushToast("删除待办失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
@@ -2189,11 +2331,11 @@ func (p *InboxPage) deleteTodo(id string, svc ui.Services) {
 		if p.store != nil {
 			p.store.PushToast("已删除待办", state.ToastSuccess, 2*time.Second)
 		}
-		p.fetchAll(svc)
+		p.fetchAll()
 	}()
 }
 
-func (p *InboxPage) submitTodoFeedback(id, decision, note string, svc ui.Services) {
+func (p *InboxPage) submitTodoFeedback(id, decision, note string) {
 	if !canFetchClient(p.client) {
 		return
 	}
@@ -2210,7 +2352,7 @@ func (p *InboxPage) submitTodoFeedback(id, decision, note string, svc ui.Service
 			if p.store != nil {
 				p.store.PushToast("提交校准失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
@@ -2223,11 +2365,11 @@ func (p *InboxPage) submitTodoFeedback(id, decision, note string, svc ui.Service
 		if p.store != nil {
 			p.store.PushToast("已记录决策校准反馈", state.ToastSuccess, 2*time.Second)
 		}
-		p.fetchAll(svc)
+		p.fetchAll()
 	}()
 }
 
-func (p *InboxPage) toggleMeetingAction(act api.MeetingActionItem, done bool, svc ui.Services) {
+func (p *InboxPage) toggleMeetingAction(act api.MeetingActionItem, done bool) {
 	nextStatus := "open"
 	if done {
 		nextStatus = "done"
@@ -2241,7 +2383,7 @@ func (p *InboxPage) toggleMeetingAction(act api.MeetingActionItem, done bool, sv
 		}
 		p.mu.Unlock()
 		p.syncPendingBadge()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -2252,7 +2394,7 @@ func (p *InboxPage) toggleMeetingAction(act api.MeetingActionItem, done bool, sv
 			if p.store != nil {
 				p.store.PushToast("更新会议行动项失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
@@ -2263,11 +2405,11 @@ func (p *InboxPage) toggleMeetingAction(act api.MeetingActionItem, done bool, sv
 		}
 		p.mu.Unlock()
 		p.syncPendingBadge()
-		p.fetchAll(svc)
+		p.fetchAll()
 	}()
 }
 
-func (p *InboxPage) patchMeetingAction(req api.MeetingActionItemPatchRequest, svc ui.Services) {
+func (p *InboxPage) patchMeetingAction(req api.MeetingActionItemPatchRequest) {
 	if !canFetchClient(p.client) {
 		return
 	}
@@ -2279,7 +2421,7 @@ func (p *InboxPage) patchMeetingAction(req api.MeetingActionItemPatchRequest, sv
 			if p.store != nil {
 				p.store.PushToast("更新会议行动项失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
@@ -2290,11 +2432,11 @@ func (p *InboxPage) patchMeetingAction(req api.MeetingActionItemPatchRequest, sv
 		}
 		p.mu.Unlock()
 		p.syncPendingBadge()
-		p.fetchAll(svc)
+		p.fetchAll()
 	}()
 }
 
-func (p *InboxPage) deleteMeetingAction(meetingID, itemID string, svc ui.Services) {
+func (p *InboxPage) deleteMeetingAction(meetingID, itemID string) {
 	if !canFetchClient(p.client) {
 		p.mu.Lock()
 		next := make([]api.MeetingActionItem, 0, len(p.meetingActions))
@@ -2306,7 +2448,7 @@ func (p *InboxPage) deleteMeetingAction(meetingID, itemID string, svc ui.Service
 		p.meetingActions = next
 		p.mu.Unlock()
 		p.syncPendingBadge()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -2316,7 +2458,7 @@ func (p *InboxPage) deleteMeetingAction(meetingID, itemID string, svc ui.Service
 			if p.store != nil {
 				p.store.PushToast("删除会议行动项失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
@@ -2332,11 +2474,11 @@ func (p *InboxPage) deleteMeetingAction(meetingID, itemID string, svc ui.Service
 		if p.store != nil {
 			p.store.PushToast("已删除会议行动项", state.ToastSuccess, 2*time.Second)
 		}
-		p.fetchAll(svc)
+		p.fetchAll()
 	}()
 }
 
-func (p *InboxPage) submitMeetingActionFeedback(meetingID, itemID, decision, note string, svc ui.Services) {
+func (p *InboxPage) submitMeetingActionFeedback(meetingID, itemID, decision, note string) {
 	if !canFetchClient(p.client) {
 		return
 	}
@@ -2355,7 +2497,7 @@ func (p *InboxPage) submitMeetingActionFeedback(meetingID, itemID, decision, not
 			if p.store != nil {
 				p.store.PushToast("提交校准失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
@@ -2368,11 +2510,11 @@ func (p *InboxPage) submitMeetingActionFeedback(meetingID, itemID, decision, not
 		if p.store != nil {
 			p.store.PushToast("已记录决策校准反馈", state.ToastSuccess, 2*time.Second)
 		}
-		p.fetchAll(svc)
+		p.fetchAll()
 	}()
 }
 
-func (p *InboxPage) toggleSchedule(sch api.SessionSchedule, enabled bool, svc ui.Services) {
+func (p *InboxPage) toggleSchedule(sch api.SessionSchedule, enabled bool) {
 	if !canFetchClient(p.client) {
 		p.mu.Lock()
 		for i := range p.schedules {
@@ -2381,7 +2523,7 @@ func (p *InboxPage) toggleSchedule(sch api.SessionSchedule, enabled bool, svc ui
 			}
 		}
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -2392,7 +2534,7 @@ func (p *InboxPage) toggleSchedule(sch api.SessionSchedule, enabled bool, svc ui
 			if p.store != nil {
 				p.store.PushToast("更新定时任务失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
@@ -2402,11 +2544,11 @@ func (p *InboxPage) toggleSchedule(sch api.SessionSchedule, enabled bool, svc ui
 			}
 		}
 		p.mu.Unlock()
-		p.fetchAll(svc)
+		p.fetchAll()
 	}()
 }
 
-func (p *InboxPage) runScheduleNow(scheduleID string, svc ui.Services) {
+func (p *InboxPage) runScheduleNow(scheduleID string) {
 	if !canFetchClient(p.client) {
 		return
 	}
@@ -2417,17 +2559,17 @@ func (p *InboxPage) runScheduleNow(scheduleID string, svc ui.Services) {
 			if p.store != nil {
 				p.store.PushToast("触发定时任务失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		if p.store != nil {
 			p.store.PushToast("已触发定时任务执行", state.ToastSuccess, 2500*time.Millisecond)
 		}
-		p.fetchAll(svc)
+		p.fetchAll()
 	}()
 }
 
-func (p *InboxPage) deleteSchedule(scheduleID string, svc ui.Services) {
+func (p *InboxPage) deleteSchedule(scheduleID string) {
 	if !canFetchClient(p.client) {
 		p.mu.Lock()
 		next := make([]api.SessionSchedule, 0, len(p.schedules))
@@ -2438,7 +2580,7 @@ func (p *InboxPage) deleteSchedule(scheduleID string, svc ui.Services) {
 		}
 		p.schedules = next
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -2448,7 +2590,7 @@ func (p *InboxPage) deleteSchedule(scheduleID string, svc ui.Services) {
 			if p.store != nil {
 				p.store.PushToast("删除定时任务失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
@@ -2463,11 +2605,11 @@ func (p *InboxPage) deleteSchedule(scheduleID string, svc ui.Services) {
 		if p.store != nil {
 			p.store.PushToast("已删除定时任务", state.ToastSuccess, 2*time.Second)
 		}
-		p.fetchAll(svc)
+		p.fetchAll()
 	}()
 }
 
-func (p *InboxPage) decideApproval(ap api.Approval, approve bool, svc ui.Services) {
+func (p *InboxPage) decideApproval(ap api.Approval, approve bool) {
 	targetID := ap.TargetID
 	if targetID == "" {
 		targetID = ap.ID
@@ -2489,7 +2631,7 @@ func (p *InboxPage) decideApproval(ap api.Approval, approve bool, svc ui.Service
 	}
 	setLocalState(nextState)
 	if !canFetchClient(p.client) {
-		svc.Invalidate()
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -2506,7 +2648,7 @@ func (p *InboxPage) decideApproval(ap api.Approval, approve bool, svc ui.Service
 			if p.store != nil {
 				p.store.PushToast("审批操作失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		if p.store != nil {
@@ -2516,11 +2658,11 @@ func (p *InboxPage) decideApproval(ap api.Approval, approve bool, svc ui.Service
 			}
 			p.store.PushToast(msg, state.ToastSuccess, 2*time.Second)
 		}
-		svc.Invalidate()
+		p.notifyUI()
 	}()
 }
 
-func (p *InboxPage) resolveConciergeDecision(decisionID, action string, svc ui.Services) {
+func (p *InboxPage) resolveConciergeDecision(decisionID, action string) {
 	if !canFetchClient(p.client) {
 		p.mu.Lock()
 		next := make([]api.ConciergePendingDecision, 0, len(p.concierge.PendingDecisions))
@@ -2531,7 +2673,7 @@ func (p *InboxPage) resolveConciergeDecision(decisionID, action string, svc ui.S
 		}
 		p.concierge.PendingDecisions = next
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -2542,7 +2684,7 @@ func (p *InboxPage) resolveConciergeDecision(decisionID, action string, svc ui.S
 			if p.store != nil {
 				p.store.PushToast("处理分身决策失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		p.mu.Lock()
@@ -2551,11 +2693,11 @@ func (p *InboxPage) resolveConciergeDecision(decisionID, action string, svc ui.S
 		if p.store != nil {
 			p.store.PushToast("已处理分身决策", state.ToastSuccess, 2*time.Second)
 		}
-		p.notifyUI(svc)
+		p.notifyUI()
 	}()
 }
 
-func (p *InboxPage) actInboxPreFlight(id, action string, svc ui.Services) {
+func (p *InboxPage) actInboxPreFlight(id, action string) {
 	if !canFetchClient(p.client) {
 		p.mu.Lock()
 		next := make([]api.NoospherePreFlightPack, 0, len(p.preflights))
@@ -2566,7 +2708,7 @@ func (p *InboxPage) actInboxPreFlight(id, action string, svc ui.Services) {
 		}
 		p.preflights = next
 		p.mu.Unlock()
-		p.notifyUI(svc)
+		p.notifyUI()
 		return
 	}
 	go func() {
@@ -2577,12 +2719,12 @@ func (p *InboxPage) actInboxPreFlight(id, action string, svc ui.Services) {
 			if p.store != nil {
 				p.store.PushToast("处理预审单失败: "+err.Error(), state.ToastError, 3*time.Second)
 			}
-			svc.Invalidate()
+			p.notifyUI()
 			return
 		}
 		if p.store != nil {
 			p.store.PushToast("已处理预审单", state.ToastSuccess, 2*time.Second)
 		}
-		p.fetchAll(svc)
+		p.fetchAll()
 	}()
 }

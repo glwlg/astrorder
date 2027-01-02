@@ -18,7 +18,8 @@ const HybridBuild = false
 // WebHost implements the zero-WebView2 stub of the hybrid bridge with the exact
 // same exported API as webview_hybrid.go and zero WebView2 references.
 type WebHost struct {
-	mu sync.Mutex
+	mu    sync.Mutex
+	uiHub uiSubHub
 
 	win               *mygo.Window
 	currentURL        string
@@ -30,11 +31,15 @@ type WebHost struct {
 	fallbackSubtitle  string
 	fallbackLocalPath string
 
-	openExternalFn  func(string, ui.Services) error
+	openExternalFn  func(string, *ui.Context) error
 	openPathFn      func(string) error
 	evalJSFn        func(context.Context, string) (any, error)
 	onCloseRequest  func()
 	onOpenNoosphere func(string)
+	onNavigate      func(string)
+	onOpenSettings  func(string, string)
+	onEscape        func()
+	overlayOccluded bool
 }
 
 // NewWebHost creates a stub WebHost with zero WebView2 references.
@@ -88,6 +93,56 @@ func (h *WebHost) SetOnOpenNoosphere(fn func(path string)) {
 	h.mu.Unlock()
 }
 
+// SetOnNavigate registers an optional callback for navigating the host shell.
+func (h *WebHost) SetOnNavigate(fn func(path string)) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.onNavigate = fn
+	h.mu.Unlock()
+}
+
+// SetOnOpenSettings registers an optional callback for opening host settings tabs.
+func (h *WebHost) SetOnOpenSettings(fn func(tab, pluginID string)) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.onOpenSettings = fn
+	h.mu.Unlock()
+}
+
+// SetOnEscape registers an optional callback for Escape forwarding from embedded views.
+func (h *WebHost) SetOnEscape(fn func()) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.onEscape = fn
+	h.mu.Unlock()
+}
+
+// SetOverlayOccluded records overlay occlusion state (no-op in stub builds).
+func (h *WebHost) SetOverlayOccluded(occluded bool) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.overlayOccluded = occluded
+	h.mu.Unlock()
+}
+
+// OverlayOccluded reports the last recorded overlay occlusion state.
+func (h *WebHost) OverlayOccluded() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.overlayOccluded
+}
+
 // TriggerCloseRequest invokes the registered onCloseRequest callback, if any.
 func (h *WebHost) TriggerCloseRequest() {
 	if h == nil {
@@ -111,6 +166,7 @@ func (h *WebHost) SetFallbackMeta(title, subtitle, localPath string) {
 	h.fallbackSubtitle = strings.TrimSpace(subtitle)
 	h.fallbackLocalPath = strings.TrimSpace(localPath)
 	h.mu.Unlock()
+	h.uiHub.notify()
 }
 
 // Supported always returns false in js and mygo_nowebview builds.
@@ -189,44 +245,55 @@ func (h *WebHost) Release() {
 	h.currentBG = ""
 	h.lastErr = ""
 	h.mu.Unlock()
+	h.uiHub.notify()
 }
 
 // Render displays the crisp Braun ET66 fallback card with "在浏览器中打开"
 // (mygo.Shell.OpenExternal) and "用系统默认应用打开" (mygo.Shell.OpenPath) buttons.
-func (h *WebHost) Render(c *ui.Context, targetURL, _ string) {
+func (h *WebHost) Render(targetURL, _ string) {
+	c := ui.Current()
 	if c == nil {
 		return
 	}
-	dark := false
-	if th := c.Theme(); th != nil {
-		dark = th.Dark
-	}
-	svc := c.Services()
-
-	var title, subtitle, localPath string
-	openURLFn := OpenExternal
-	openPathFn := OpenPath
+	rev := ui.NewSignal[uint64](0)
 	if h != nil {
-		h.mu.Lock()
-		title = h.fallbackTitle
-		subtitle = h.fallbackSubtitle
-		localPath = h.fallbackLocalPath
-		if h.openExternalFn != nil {
-			openURLFn = h.openExternalFn
-		}
-		if h.openPathFn != nil {
-			openPathFn = h.openPathFn
-		}
-		h.mu.Unlock()
+		unsub := h.uiHub.subscribe(c, rev)
+		ui.OnCleanup(unsub)
 	}
+	cleanURL := strings.TrimSpace(targetURL)
 
-	RenderFallbackCard(c, FallbackOptions{
-		Title:      title,
-		Subtitle:   subtitle,
-		URL:        strings.TrimSpace(targetURL),
-		LocalPath:  localPath,
-		Dark:       dark,
-		OnOpenURL:  func(u string) { _ = openURLFn(u, svc) },
-		OnOpenPath: func(p string) { _ = openPathFn(p) },
+	ui.Dynamic(func() {
+		_ = rev.Get()
+		dark := false
+		if th := c.Theme(); th != nil {
+			dark = th.Dark
+		}
+
+		var title, subtitle, localPath string
+		openURLFn := OpenExternal
+		openPathFn := OpenPath
+		if h != nil {
+			h.mu.Lock()
+			title = h.fallbackTitle
+			subtitle = h.fallbackSubtitle
+			localPath = h.fallbackLocalPath
+			if h.openExternalFn != nil {
+				openURLFn = h.openExternalFn
+			}
+			if h.openPathFn != nil {
+				openPathFn = h.openPathFn
+			}
+			h.mu.Unlock()
+		}
+
+		RenderFallbackCard(FallbackOptions{
+			Title:      title,
+			Subtitle:   subtitle,
+			URL:        cleanURL,
+			LocalPath:  localPath,
+			Dark:       dark,
+			OnOpenURL:  func(u string) { _ = openURLFn(u, c) },
+			OnOpenPath: func(p string) { _ = openPathFn(p) },
+		})
 	})
 }

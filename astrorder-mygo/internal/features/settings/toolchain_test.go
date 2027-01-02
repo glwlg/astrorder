@@ -18,6 +18,7 @@ import (
 )
 
 func TestPluginsToolchainFullFlow(t *testing.T) {
+	ui.TakeTurn(t)
 	var (
 		mu             sync.Mutex
 		uvInstalled    bool
@@ -254,10 +255,12 @@ func TestPluginsToolchainFullFlow(t *testing.T) {
 	pg.SetSettingsMode(SettingsModeAdvanced)
 	pg.SetTab(state.SettingsTabConnections)
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(theme.UITheme(false))
-		pg.View(c)
+		pg.View()
 	}, 1160, 1400)
+	t.Cleanup(tt.Close)
 
 	// 1. Connections tab shows 一键安装 for unavailable local Codex -> clicking jumps to 本地运行时与工具链.
 	waitUntil(t, tt, 2*time.Second, func() bool {
@@ -326,6 +329,7 @@ func TestPluginsToolchainFullFlow(t *testing.T) {
 	}
 	tt.Frame()
 	pg.plugins.tc.pathDraft = `C:\Tools\uv.exe`
+	pg.bumpUI()
 	tt.Frame()
 	if err := tt.Click("校验路径"); err != nil {
 		t.Fatalf("click 校验路径: %v", err)
@@ -350,6 +354,7 @@ func TestPluginsToolchainFullFlow(t *testing.T) {
 	tt.Frame()
 	pg.plugins.tc.netProxyDraft = "http://127.0.0.1:7890"
 	pg.plugins.tc.netMirrorDraft = "cn"
+	pg.bumpUI()
 	tt.Frame()
 	if err := tt.Click("保存默认设置"); err != nil {
 		t.Fatalf("click 保存默认设置: %v", err)
@@ -375,6 +380,7 @@ func TestPluginsToolchainFullFlow(t *testing.T) {
 	pg.plugins.drawerPlugin = api.PluginSummary{ID: "desktop-control", Name: "电脑控制"}
 	pg.plugins.drawerTestOK = false
 	pg.plugins.drawerTestMsg = `未找到 uvx 命令（"uvx"）；请先在「设置 → 功能与插件 → 本地运行时与工具链」安装 uv`
+	pg.bumpUI()
 	tt.Frame()
 	if !tt.HasText("前往安装 uv / 本地运行时") {
 		t.Fatalf("expected quick jump button in drawer for uvx missing error")
@@ -386,4 +392,5 @@ func TestPluginsToolchainFullFlow(t *testing.T) {
 	if pg.plugins.drawerOpen || pg.plugins.category != PluginCatRuntime || !strings.EqualFold(pg.ActiveTab(), state.SettingsTabPlugins) {
 		t.Fatalf("expected drawer closed and switched to PluginCatRuntime; drawerOpen=%v cat=%q tab=%q", pg.plugins.drawerOpen, pg.plugins.category, pg.ActiveTab())
 	}
+	assertCleanUI(t, tt)
 }

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -36,7 +37,7 @@ type analyticsState struct {
 	agentReqSeq  uint64
 }
 
-func (p *Page) ensureAnalyticsLoaded(svc ui.Services) {
+func (p *Page) ensureAnalyticsLoaded() {
 	if p.client == nil {
 		return
 	}
@@ -48,27 +49,27 @@ func (p *Page) ensureAnalyticsLoaded(svc ui.Services) {
 
 	if tab == "agent" {
 		if !agentReady {
-			p.loadAgentUsage(svc)
+			p.loadAgentUsage()
 		}
 		return
 	}
 	if !directReady {
-		p.loadDirectUsage(svc)
+		p.loadDirectUsage()
 	}
 }
 
-func (p *Page) refreshAnalytics(svc ui.Services) {
+func (p *Page) refreshAnalytics() {
 	p.mu.RLock()
 	tab := p.analytics.subTab
 	p.mu.RUnlock()
 	if tab == "agent" {
-		p.loadAgentUsage(svc)
+		p.loadAgentUsage()
 		return
 	}
-	p.loadDirectUsage(svc)
+	p.loadDirectUsage()
 }
 
-func (p *Page) loadDirectUsage(svc ui.Services) {
+func (p *Page) loadDirectUsage() {
 	if p.client == nil {
 		return
 	}
@@ -81,7 +82,7 @@ func (p *Page) loadDirectUsage(svc ui.Services) {
 	p.analytics.directErr = ""
 	p.analytics.directReqSeq = seq
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func(rStr, surf, cid string, mySeq uint64) {
 		ctx, cancel := opsCtx()
@@ -107,11 +108,11 @@ func (p *Page) loadDirectUsage(svc ui.Services) {
 			}
 		}
 		p.mu.Unlock()
-		invalidateSafe(svc)
+		p.notify()
 	}(rangeStr, surface, connID, seq)
 }
 
-func (p *Page) loadAgentUsage(svc ui.Services) {
+func (p *Page) loadAgentUsage() {
 	if p.client == nil {
 		return
 	}
@@ -122,7 +123,7 @@ func (p *Page) loadAgentUsage(svc ui.Services) {
 	p.analytics.agentErr = ""
 	p.analytics.agentReqSeq = seq
 	p.mu.Unlock()
-	invalidateSafe(svc)
+	p.notify()
 
 	go func(rStr string, mySeq uint64) {
 		ctx, cancel := opsCtx()
@@ -145,31 +146,26 @@ func (p *Page) loadAgentUsage(svc ui.Services) {
 			p.analytics.agentErr = ""
 		}
 		p.mu.Unlock()
-		invalidateSafe(svc)
+		p.notify()
 	}(rangeStr, seq)
 }
 
-func (p *Page) renderAnalytics(c *ui.Context, pal theme.Palette, svc ui.Services) {
+func (p *Page) renderAnalytics(pal theme.Palette) {
 	p.mu.RLock()
 	subTab := nonEmpty(p.analytics.subTab, "direct")
 	p.mu.RUnlock()
 
 	// Swiss Editorial Top Underline Tab Bar matching AnalyticsPage.tsx (会话 Token | CLI 使用)
-	ui.Row(c).
+	ui.Row().
 		Key("ana-subtabs").
-		WidthPercent(100).
-		Padding(0, 4, 0, 4).
-		Gap(18).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(pal.Border).
-		AlignItems(ui.Center).
+		Style(style.Width(style.Percent(100)), style.Padding(0, 4, 0, 4), style.Gap(18), style.BorderColor(pal.Border), style.Align(style.Center), style.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
 			if !p.inUnifiedView && !p.compactMode {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(0, 8, 8, 0).Shrink(0).Children(func() {
-					opsSkeuoIcon(c, "analytics", "bolt", 22, pal.Orange)
-					ui.Text(c, "用量统计").FontSize(14).Bold().TextColor(pal.Ink).SingleLine()
+				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Padding(0, 8, 8, 0), style.NoShrink(true)).Children(func() {
+					opsSkeuoIcon("analytics", "bolt", 22, pal.Orange)
+					ui.Text("用量统计").Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.SingleLine(true))
 				})
-				ui.Box(c).Width(1).Height(18).Margin(0, 0, 8, 0).Background(pal.Border).Shrink(0)
+				ui.Box().Style(style.Width(1), style.Height(18), style.Margin(0, 0, 8, 0), style.Background(pal.Border), style.NoShrink(true))
 			}
 			for _, tab := range []struct {
 				id    string
@@ -185,49 +181,51 @@ func (p *Page) renderAnalytics(c *ui.Context, pal theme.Palette, svc ui.Services
 				if active {
 					fg = pal.Ink
 				}
-				el := ui.Column(c).
+				el := ui.Column().
 					Key("ana-tab-"+tab.id).
-					Gap(6).
-					Padding(2, 4, 0, 4).
-					Label(tab.label).
-					Cursor(ui.CursorPointer).
-					Shrink(0)
-				if !active && el.Hovered() {
-					fg = pal.Ink
-				}
+					Style(style.Gap(6), style.Padding(2, 4, 0, 4), style.Cursor(style.CursorPointer), style.NoShrink(true)).Label(tab.label)
+
 				el.Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						opsIcon(c, tab.icon, 13, condColor(active, pal.Orange, fg))
-						ui.Text(c, tab.label).
-							FontSize(13).
-							FontWeight(condWeight(active, 700, 500)).
-							TextColor(fg).
-							SingleLine()
+					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+						opsIcon(tab.icon, 13, condColor(active, pal.Orange, fg))
+						txtAttrs := []style.Attr{
+							style.FontSize(13),
+							style.FontWeight(style.Weight(condWeight(active, 700, 500))),
+							style.TextColor(fg),
+							style.SingleLine(true),
+						}
+						if !active {
+							txtAttrs = append(txtAttrs, style.Hover(style.TextColor(pal.Ink)))
+						}
+						ui.Text(tab.label).Style(txtAttrs...)
 					})
-					barCol := ui.Color{}
+					barCol := style.Color{}
 					if active {
 						barCol = pal.Orange
 					}
-					ui.Box(c).WidthPercent(100).Height(2.5).Radius(2).Background(barCol)
+					ui.Box().Style(style.Width(style.Percent(100)), style.Height(2.5), style.Radius(2), style.Background(barCol))
 				})
-				if el.Clicked() && !active {
+				el.OnClick(func() {
+					if active {
+						return
+					}
 					p.mu.Lock()
 					p.analytics.subTab = tab.id
 					p.mu.Unlock()
-					p.ensureAnalyticsLoaded(svc)
-					svc.Invalidate()
-				}
+					p.ensureAnalyticsLoaded()
+					p.bump()
+				})
 			}
 		})
 
 	if subTab == "agent" {
-		p.renderAgentUsageView(c, pal, svc)
+		p.renderAgentUsageView(pal)
 		return
 	}
-	p.renderDirectTokenUsageView(c, pal, svc)
+	p.renderDirectTokenUsageView(pal)
 }
 
-func (p *Page) renderDirectTokenUsageView(c *ui.Context, pal theme.Palette, svc ui.Services) {
+func (p *Page) renderDirectTokenUsageView(pal theme.Palette) {
 	p.mu.RLock()
 	rangeStr := nonEmpty(p.analytics.directRange, "7d")
 	surface := nonEmpty(p.analytics.directSurface, "all")
@@ -245,37 +243,34 @@ func (p *Page) renderDirectTokenUsageView(c *ui.Context, pal theme.Palette, svc 
 		p.mu.Lock()
 		p.analytics.directConnectionID = next
 		p.mu.Unlock()
-		p.loadDirectUsage(svc)
+		p.bump()
+		p.loadDirectUsage()
 	}
 
 	// Header: 会话 Token 统计 + subtitle + 刷新
-	ui.Row(c).
+	ui.Row().
 		Key("ana-direct-header").
-		WidthPercent(100).
-		Gap(12).
-		AlignItems(ui.Center).
-		Wrap().
+		Style(style.Width(style.Percent(100)), style.Gap(12), style.Align(style.Center), style.Wrap(true)).
 		Children(func() {
-			ui.Column(c).Grow(1).MinWidth(220).Gap(3).Children(func() {
-				ui.Text(c, "会话 Token 统计").FontSize(18).Bold().TextColor(pal.Ink).SingleLine()
-				ui.Text(c, "汇总本机与各 SSH 服务器的 Agent 会话 Token 消耗（含原生步骤级统计），支持查看全部服务器总和或按单台服务器筛选。").
-					FontSize(12).
-					TextColor(pal.Muted).
-					Wrap()
+			ui.Column().Style(style.Grow(1), style.MinWidth(220), style.Gap(3)).Children(func() {
+				ui.Text("会话 Token 统计").Style(style.FontSize(18), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.SingleLine(true))
+				ui.Text("汇总本机与各 SSH 服务器的 Agent 会话 Token 消耗（含原生步骤级统计），支持查看全部服务器总和或按单台服务器筛选。").
+					Style(style.FontSize(12), style.TextColor(pal.Muted))
+
 			})
-			refBtn := opsButton(c, pal, "ana-direct-refresh", "refresh", "刷新", false, loading)
-			if refBtn.Clicked() {
-				p.loadDirectUsage(svc)
-			}
+			refBtn := opsButton(pal, "ana-direct-refresh", "refresh", "刷新", false, loading)
+			refBtn.OnClick(func() {
+				p.loadDirectUsage()
+			})
 		})
 
 	// Filter Bar (时间 + 服务器 + Agent in Braun recessed segmented troughs)
-	opsCard(c, pal, "ana-direct-filters", func() {
-		ui.Row(c).WidthPercent(100).Wrap().Gap(14).AlignItems(ui.Center).Children(func() {
+	opsCard(pal, "ana-direct-filters", func() {
+		ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(14), style.Align(style.Center)).Children(func() {
 			// 时间
-			ui.Row(c).Gap(7).AlignItems(ui.Center).Wrap().Children(func() {
-				ui.Text(c, "时间").FontSize(11.5).Bold().TextColor(pal.Muted).Shrink(0)
-				opsSegmentedWell(c, pal, "ana-range-well", func() {
+			ui.Row().Style(style.Gap(7), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				ui.Text("时间").Style(style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.NoShrink(true))
+				opsSegmentedWell(pal, "ana-range-well", func() {
 					for _, opt := range []struct {
 						val   string
 						label string
@@ -286,41 +281,45 @@ func (p *Page) renderDirectTokenUsageView(c *ui.Context, pal theme.Palette, svc 
 						{"all", "全部"},
 					} {
 						opt := opt
-						seg := opsSegItem(c, pal, "ana-range-"+opt.val, opt.label, rangeStr == opt.val)
-						if seg.Clicked() && rangeStr != opt.val {
+						seg := opsSegItem(pal, "ana-range-"+opt.val, opt.label, rangeStr == opt.val)
+						seg.OnClick(func() {
+							if rangeStr == opt.val {
+								return
+							}
 							p.mu.Lock()
 							p.analytics.directRange = opt.val
 							p.mu.Unlock()
-							p.loadDirectUsage(svc)
-						}
+							p.bump()
+							p.loadDirectUsage()
+						})
 					}
 				})
 			})
 
 			// 服务器 (only when len(servers) > 0)
 			if len(knownServers) > 0 {
-				ui.Row(c).Gap(7).AlignItems(ui.Center).Wrap().Children(func() {
-					ui.Text(c, "服务器").FontSize(11.5).Bold().TextColor(pal.Muted).Shrink(0)
-					opsSegmentedWell(c, pal, "ana-srv-well", func() {
-						allSeg := opsSegItem(c, pal, "ana-srv-all", "全部服务器", connID == "all")
-						if allSeg.Clicked() {
+				ui.Row().Style(style.Gap(7), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					ui.Text("服务器").Style(style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.NoShrink(true))
+					opsSegmentedWell(pal, "ana-srv-well", func() {
+						allSeg := opsSegItem(pal, "ana-srv-all", "全部服务器", connID == "all")
+						allSeg.OnClick(func() {
 							selectServer("all")
-						}
+						})
 						for _, s := range knownServers {
 							s := s
-							seg := opsSegItem(c, pal, "ana-srv-"+s.ID, nonEmpty(s.Name, s.ID), connID == s.ID)
-							if seg.Clicked() {
+							seg := opsSegItem(pal, "ana-srv-"+s.ID, nonEmpty(s.Name, s.ID), connID == s.ID)
+							seg.OnClick(func() {
 								selectServer(s.ID)
-							}
+							})
 						}
 					})
 				})
 			}
 
 			// Agent
-			ui.Row(c).Gap(7).AlignItems(ui.Center).Wrap().Children(func() {
-				ui.Text(c, "Agent").FontSize(11.5).Bold().TextColor(pal.Muted).Shrink(0)
-				opsSegmentedWell(c, pal, "ana-surf-well", func() {
+			ui.Row().Style(style.Gap(7), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				ui.Text("Agent").Style(style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.NoShrink(true))
+				opsSegmentedWell(pal, "ana-surf-well", func() {
 					for _, opt := range []struct {
 						val   string
 						label string
@@ -332,13 +331,17 @@ func (p *Page) renderDirectTokenUsageView(c *ui.Context, pal theme.Palette, svc 
 						{"hermes", "Hermes"},
 					} {
 						opt := opt
-						seg := opsSegItem(c, pal, "ana-surf-"+opt.val, opt.label, surface == opt.val)
-						if seg.Clicked() && surface != opt.val {
+						seg := opsSegItem(pal, "ana-surf-"+opt.val, opt.label, surface == opt.val)
+						seg.OnClick(func() {
+							if surface == opt.val {
+								return
+							}
 							p.mu.Lock()
 							p.analytics.directSurface = opt.val
 							p.mu.Unlock()
-							p.loadDirectUsage(svc)
-						}
+							p.bump()
+							p.loadDirectUsage()
+						})
 					}
 				})
 			})
@@ -346,53 +349,36 @@ func (p *Page) renderDirectTokenUsageView(c *ui.Context, pal theme.Palette, svc 
 	})
 
 	if data != nil && data.DaemonUpgradeRequired {
-		ui.Row(c).
+		ui.Row().
 			Key("ana-daemon-upgrade-alert").
-			WidthPercent(100).
-			Padding(10, 12).
-			Gap(8).
-			AlignItems(ui.Center).
-			Radius(8).
-			Background(pal.AmberSoft).
-			Border(1, pal.Amber).
+			Style(style.Width(style.Percent(100)), style.Padding(10, 12), style.Gap(8), style.Align(style.Center), style.Radius(8), style.Background(pal.AmberSoft), style.BorderWidth(1), style.BorderColor(pal.Amber)).
 			Children(func() {
-				opsIcon(c, "alert-triangle", 14, pal.Amber)
-				ui.Text(c, "当前运行的小内核尚未支持原生会话聚合查询，请在系统托盘点击“小内核 → 更新小内核”以加载完整的 Antigravity 步骤级历史统计。").
-					FontSize(12).
-					TextColor(pal.Amber).
-					Wrap().
-					Grow(1).
-					MinWidth(0)
+				opsIcon("alert-triangle", 14, pal.Amber)
+				ui.Text("当前运行的小内核尚未支持原生会话聚合查询，请在系统托盘点击“小内核 → 更新小内核”以加载完整的 Antigravity 步骤级历史统计。").
+					Style(style.FontSize(12), style.TextColor(pal.Amber), style.Grow(1), style.MinWidth(0))
 			})
 	}
 
 	if loading && data == nil {
-		ui.Row(c).
+		ui.Row().
 			Key("ana-direct-loading").
-			WidthPercent(100).
-			Padding(28, 16).
-			Gap(10).
-			Justify(ui.Center).
-			AlignItems(ui.Center).
-			Radius(10).
-			Background(pal.CardBg).
-			Border(1, pal.Border).
+			Style(style.Width(style.Percent(100)), style.Padding(28, 16), style.Gap(10), style.Justify(style.Center), style.Align(style.Center), style.Radius(10), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 			Children(func() {
-				theme.LiveSpinner(c, pal, 16)
-				ui.Text(c, "正在读取会话 Token 统计…").FontSize(13).TextColor(pal.Muted)
+				theme.LiveSpinner(pal, 16)
+				ui.Text("正在读取会话 Token 统计…").Style(style.FontSize(13), style.TextColor(pal.Muted))
 			})
 		return
 	}
 
 	if errMsg != "" {
-		opsErrorBanner(c, pal, errMsg, func() { p.loadDirectUsage(svc) })
+		opsErrorBanner(pal, errMsg, func() { p.loadDirectUsage() })
 		if data == nil {
 			return
 		}
 	}
 
 	if data == nil {
-		opsEmptyState(c, pal, "bolt", "所选时间与筛选范围内暂无会话 Token 消耗", "连接后端后点击「刷新」加载实时会话用量统计")
+		opsEmptyState(pal, "bolt", "所选时间与筛选范围内暂无会话 Token 消耗", "连接后端后点击「刷新」加载实时会话用量统计")
 		return
 	}
 
@@ -441,33 +427,22 @@ func (p *Page) renderDirectTokenUsageView(c *ui.Context, pal theme.Palette, svc 
 	}
 
 	// 4-Column KPI Ledger
-	ui.Row(c).
+	ui.Row().
 		Key("ana-direct-kpi-ledger").
-		WidthPercent(100).
-		Wrap().
-		Gap(10).
-		AlignItems(ui.Stretch).
+		Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(10), style.Align(style.Stretch)).
 		Children(func() {
 			// Cell 1 (Hero): 总消耗 Token + 3-segment composition bar
-			ui.Column(c).
+			ui.Column().
 				Key("ana-kpi-total").
-				Grow(1).
-				MinWidth(220).
-				Radius(10).
-				Background(pal.CardBg).
-				Border(1, pal.Border).
-				Clip().
+				Style(style.Grow(1), style.MinWidth(220), style.Radius(10), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Overflow(style.Clip)).
 				Children(func() {
-					ui.Box(c).WidthPercent(100).Height(3).Background(pal.Orange)
-					ui.Column(c).WidthPercent(100).Padding(13, 16, 14, 16).Gap(8).Children(func() {
-						ui.Text(c, "总消耗 Token").FontSize(11.5).FontWeight(600).TextColor(pal.Muted).SingleLine()
-						ui.Text(c, formatTokens(totalTokens)).Font("monospace").FontSize(24).Bold().TextColor(pal.Ink).SingleLine()
-						renderTokenCompositionBar(c, pal, cacheReadTokens, inputTokens, outputTokens, 6)
-						ui.Text(c, fmt.Sprintf("未缓存输入 %s · 输出 %s", formatTokens(inputTokens), formatTokens(outputTokens))).
-							FontSize(11).
-							TextColor(pal.Muted).
-							SingleLine().
-							Ellipsis("…")
+					ui.Box().Style(style.Width(style.Percent(100)), style.Height(3), style.Background(pal.Orange))
+					ui.Column().Style(style.Width(style.Percent(100)), style.Padding(13, 16, 14, 16), style.Gap(8)).Children(func() {
+						ui.Text("总消耗 Token").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Muted), style.SingleLine(true))
+						ui.Text(formatTokens(totalTokens)).Style(style.Font("monospace"), style.FontSize(24), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.SingleLine(true))
+						renderTokenCompositionBar(pal, cacheReadTokens, inputTokens, outputTokens, 6)
+						ui.Textf("未缓存输入 %s · 输出 %s", formatTokens(inputTokens), formatTokens(outputTokens)).
+							Style(style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 					})
 				})
 
@@ -482,28 +457,19 @@ func (p *Page) renderDirectTokenUsageView(c *ui.Context, pal theme.Palette, svc 
 					cacheValCol = pal.Emerald
 				}
 			}
-			ui.Column(c).
+			ui.Column().
 				Key("ana-kpi-cache").
-				Grow(1).
-				MinWidth(210).
-				Radius(10).
-				Background(pal.CardBg).
-				Border(1, pal.Border).
-				Padding(16, 16, 14, 16).
-				Gap(8).
+				Style(style.Grow(1), style.MinWidth(210), style.Radius(10), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Padding(16, 16, 14, 16), style.Gap(8)).
 				Children(func() {
-					ui.Row(c).WidthPercent(100).Gap(10).AlignItems(ui.Center).Children(func() {
-						ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-							ui.Text(c, "缓存命中率").FontSize(11.5).FontWeight(600).TextColor(pal.Muted).SingleLine()
-							ui.Text(c, cacheValStr).Font("monospace").FontSize(24).Bold().TextColor(cacheValCol).SingleLine()
+					ui.Row().Style(style.Width(style.Percent(100)), style.Gap(10), style.Align(style.Center)).Children(func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+							ui.Text("缓存命中率").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Muted), style.SingleLine(true))
+							ui.Text(cacheValStr).Style(style.Font("monospace"), style.FontSize(24), style.FontWeight(style.Bold), style.TextColor(cacheValCol), style.SingleLine(true))
 						})
-						renderRingGauge(c, pal, "ana-cache-ring", ringRatio, pal.Emerald, 40)
+						renderRingGauge(pal, "ana-cache-ring", ringRatio, pal.Emerald, 40)
 					})
-					ui.Text(c, fmt.Sprintf("缓存读取 %s", formatTokens(cacheReadTokens))).
-						FontSize(11).
-						TextColor(pal.Muted).
-						SingleLine().
-						Ellipsis("…")
+					ui.Textf("缓存读取 %s", formatTokens(cacheReadTokens)).
+						Style(style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 				})
 
 			// Cell 3: 推理步数 / 请求
@@ -517,21 +483,15 @@ func (p *Page) renderDirectTokenUsageView(c *ui.Context, pal theme.Palette, svc 
 			} else if avgPerStep > 0 {
 				reqSub = fmt.Sprintf("平均每步 %s", formatTokens(avgPerStep))
 			}
-			ui.Column(c).
+			ui.Column().
 				Key("ana-kpi-reqs").
-				Grow(1).
-				MinWidth(200).
-				Radius(10).
-				Background(pal.CardBg).
-				Border(1, pal.Border).
-				Padding(16, 16, 14, 16).
-				Gap(8).
+				Style(style.Grow(1), style.MinWidth(200), style.Radius(10), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Padding(16, 16, 14, 16), style.Gap(8)).
 				Children(func() {
-					ui.Column(c).Gap(4).Children(func() {
-						ui.Text(c, "推理步数 / 请求").FontSize(11.5).FontWeight(600).TextColor(pal.Muted).SingleLine()
-						ui.Text(c, formatCommaInt(requests)).Font("monospace").FontSize(24).Bold().TextColor(pal.Ink).SingleLine()
+					ui.Column().Style(style.Gap(4)).Children(func() {
+						ui.Text("推理步数 / 请求").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Muted), style.SingleLine(true))
+						ui.Text(formatCommaInt(requests)).Style(style.Font("monospace"), style.FontSize(24), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.SingleLine(true))
 					})
-					ui.Text(c, reqSub).FontSize(11).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+					ui.Text(reqSub).Style(style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 				})
 
 			// Cell 4: 活跃会话
@@ -545,82 +505,64 @@ func (p *Page) renderDirectTokenUsageView(c *ui.Context, pal theme.Palette, svc 
 			} else {
 				sessSub = fmt.Sprintf("%s · %s 个 Agent", selectedServerName, formatCommaInt(int64(activeAgents)))
 			}
-			ui.Column(c).
+			ui.Column().
 				Key("ana-kpi-sessions").
-				Grow(1).
-				MinWidth(190).
-				Radius(10).
-				Background(pal.CardBg).
-				Border(1, pal.Border).
-				Padding(16, 16, 14, 16).
-				Gap(8).
+				Style(style.Grow(1), style.MinWidth(190), style.Radius(10), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Padding(16, 16, 14, 16), style.Gap(8)).
 				Children(func() {
-					ui.Column(c).Gap(4).Children(func() {
-						ui.Text(c, "活跃会话").FontSize(11.5).FontWeight(600).TextColor(pal.Muted).SingleLine()
-						ui.Text(c, formatCommaInt(int64(activeSessions))).Font("monospace").FontSize(24).Bold().TextColor(pal.Ink).SingleLine()
+					ui.Column().Style(style.Gap(4)).Children(func() {
+						ui.Text("活跃会话").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Muted), style.SingleLine(true))
+						ui.Text(formatCommaInt(int64(activeSessions))).Style(style.Font("monospace"), style.FontSize(24), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.SingleLine(true))
 					})
-					ui.Text(c, sessSub).FontSize(11).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+					ui.Text(sessSub).Style(style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 				})
 		})
 
 	if totalTokens == 0 && requests == 0 {
-		opsEmptyState(c, pal, "bolt", "所选时间与筛选范围内暂无会话 Token 消耗", "尝试切换更长的时间范围或选择「全部服务器」")
+		opsEmptyState(pal, "bolt", "所选时间与筛选范围内暂无会话 Token 消耗", "尝试切换更长的时间范围或选择「全部服务器」")
 		return
 	}
 
 	// Daily Trend Chart (每日消耗趋势)
 	if len(data.Days) > 0 {
-		opsCard(c, pal, "ana-trend-card", func() {
+		opsCard(pal, "ana-trend-card", func() {
 			var peakDay api.DirectUsageDay
 			for _, d := range data.Days {
 				if d.TotalTokens > peakDay.TotalTokens {
 					peakDay = d
 				}
 			}
-			ui.Row(c).
-				WidthPercent(100).
-				AlignItems(ui.Center).
-				Padding(0, 0, 8, 0).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(pal.Border).
-				Gap(8).
+			ui.Row().
+				Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Padding(0, 0, 8, 0), style.BorderColor(pal.Border), style.Gap(8), style.BorderWidth(0, 0, 1, 0)).
 				Children(func() {
-					ui.Text(c, "每日消耗趋势").FontSize(13.5).Bold().TextColor(pal.Ink).Grow(1)
+					ui.Text("每日消耗趋势").Style(style.FontSize(13.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.Grow(1))
 					if len(data.Days) > 1 && peakDay.TotalTokens > 0 {
-						opsPill(c, pal, fmt.Sprintf("峰值 %s · %s", shortDateLabel(peakDay.Date), formatTokens(peakDay.TotalTokens)), pal.OrangeSoft, pal.Orange)
+						opsPill(pal, fmt.Sprintf("峰值 %s · %s", shortDateLabel(peakDay.Date), formatTokens(peakDay.TotalTokens)), pal.OrangeSoft, pal.Orange)
 					}
-					ui.Text(c, fmt.Sprintf("共 %d 天有活跃记录", len(data.Days))).Font("monospace").FontSize(11.5).TextColor(pal.Muted).Shrink(0)
+					ui.Textf("共 %d 天有活跃记录", len(data.Days)).Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(pal.Muted), style.NoShrink(true))
 				})
-			renderDailyTrendChart(c, pal, data.Days, totalTokens, inputTokens, cacheReadTokens, outputTokens)
+			renderDailyTrendChart(pal, data.Days, totalTokens, inputTokens, cacheReadTokens, outputTokens)
 		})
 	}
 
 	// 2-Column Distribution Grid (模型消耗分布 | 服务器 / Agent 分布)
-	ui.Row(c).
+	ui.Row().
 		Key("ana-dist-grid").
-		WidthPercent(100).
-		Wrap().
-		Gap(14).
-		AlignItems(ui.Stretch).
+		Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(14), style.Align(style.Stretch)).
 		Children(func() {
 			// Left card: 模型消耗分布
-			ui.Column(c).Grow(1).MinWidth(320).Children(func() {
-				opsCard(c, pal, "ana-models-dist-card", func() {
-					ui.Row(c).
-						WidthPercent(100).
-						AlignItems(ui.Center).
-						Padding(0, 0, 8, 0).
-						BorderWidth(0, 0, 1, 0).
-						BorderColor(pal.Border).
+			ui.Column().Style(style.Grow(1), style.MinWidth(320)).Children(func() {
+				opsCard(pal, "ana-models-dist-card", func() {
+					ui.Row().
+						Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Padding(0, 0, 8, 0), style.BorderColor(pal.Border), style.BorderWidth(0, 0, 1, 0)).
 						Children(func() {
-							ui.Text(c, "模型消耗分布").FontSize(13.5).Bold().TextColor(pal.Ink).Grow(1)
-							ui.Text(c, fmt.Sprintf("%d 个模型", len(data.Models))).Font("monospace").FontSize(11.5).TextColor(pal.Muted)
+							ui.Text("模型消耗分布").Style(style.FontSize(13.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.Grow(1))
+							ui.Textf("%d 个模型", len(data.Models)).Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(pal.Muted))
 						})
 
 					if len(data.Models) == 0 {
-						opsEmptyState(c, pal, "bolt", "暂无模型分布数据", "")
+						opsEmptyState(pal, "bolt", "暂无模型分布数据", "")
 					} else {
-						ui.Column(c).WidthPercent(100).Gap(12).Children(func() {
+						ui.Column().Style(style.Width(style.Percent(100)), style.Gap(12)).Children(func() {
 							for idx, m := range data.Models {
 								m := m
 								share := clamp01(m.ShareRatio) * 100
@@ -636,23 +578,23 @@ func (p *Page) renderDirectTokenUsageView(c *ui.Context, pal theme.Palette, svc 
 								if mCache == 0 {
 									mCache = m.CachedInputTokens
 								}
-								ui.Column(c).Key(fmt.Sprintf("ana-model-%d-%s", idx, m.Model)).WidthPercent(100).Gap(5).Children(func() {
-									ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
-										theme.StatusDot(c, dotCol, 8)
-										ui.Text(c, nonEmpty(m.Model, "unknown")).FontSize(13).Bold().TextColor(pal.Ink).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+								ui.Column().Key(fmt.Sprintf("ana-model-%d-%s", idx, m.Model)).Style(style.Width(style.Percent(100)), style.Gap(5)).Children(func() {
+									ui.Row().Style(style.Width(style.Percent(100)), style.Gap(8), style.Align(style.Center)).Children(func() {
+										theme.StatusDot(dotCol, 8)
+										ui.Text(nonEmpty(m.Model, "unknown")).Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 										if m.Provider != "" {
-											opsPill(c, pal, m.Provider, pal.WellBg, pal.Muted)
+											opsPill(pal, m.Provider, pal.WellBg, pal.Muted)
 										}
-										ui.Text(c, formatTokens(m.TotalTokens)).Font("monospace").FontSize(13).Bold().TextColor(pal.Ink).Shrink(0)
-										ui.Text(c, fmt.Sprintf("%.1f%%", share)).Font("monospace").FontSize(11.5).TextColor(pal.Muted).Shrink(0)
+										ui.Text(formatTokens(m.TotalTokens)).Style(style.Font("monospace"), style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.NoShrink(true))
+										ui.Textf("%.1f%%", share).Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(pal.Muted), style.NoShrink(true))
 									})
-									opsProgressBar(c, pal, share, barCol)
-									ui.Text(c, fmt.Sprintf("%s 步 · 输入 %s · 缓存 %s · 输出 %s",
+									opsProgressBar(pal, share, barCol)
+									ui.Textf("%s 步 · 输入 %s · 缓存 %s · 输出 %s",
 										formatCommaInt(m.Requests),
 										formatTokens(m.InputTokens),
 										formatTokens(mCache),
 										formatTokens(m.OutputTokens),
-									)).Font("monospace").FontSize(11).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+									).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 								})
 							}
 						})
@@ -661,23 +603,19 @@ func (p *Page) renderDirectTokenUsageView(c *ui.Context, pal theme.Palette, svc 
 			})
 
 			// Right card: 服务器 / Agent 分布
-			ui.Column(c).Grow(1).MinWidth(320).Children(func() {
-				opsCard(c, pal, "ana-agents-dist-card", func() {
-					ui.Row(c).
-						WidthPercent(100).
-						AlignItems(ui.Center).
-						Padding(0, 0, 8, 0).
-						BorderWidth(0, 0, 1, 0).
-						BorderColor(pal.Border).
+			ui.Column().Style(style.Grow(1), style.MinWidth(320)).Children(func() {
+				opsCard(pal, "ana-agents-dist-card", func() {
+					ui.Row().
+						Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Padding(0, 0, 8, 0), style.BorderColor(pal.Border), style.BorderWidth(0, 0, 1, 0)).
 						Children(func() {
-							ui.Text(c, "服务器 / Agent 分布").FontSize(13.5).Bold().TextColor(pal.Ink).Grow(1)
-							ui.Text(c, fmt.Sprintf("%d 个节点", len(data.DirectAgents))).Font("monospace").FontSize(11.5).TextColor(pal.Muted)
+							ui.Text("服务器 / Agent 分布").Style(style.FontSize(13.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.Grow(1))
+							ui.Textf("%d 个节点", len(data.DirectAgents)).Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(pal.Muted))
 						})
 
 					if len(data.DirectAgents) == 0 {
-						opsEmptyState(c, pal, "server", "暂无 Agent 节点统计", "")
+						opsEmptyState(pal, "server", "暂无 Agent 节点统计", "")
 					} else {
-						ui.Column(c).WidthPercent(100).Gap(12).Children(func() {
+						ui.Column().Style(style.Width(style.Percent(100)), style.Gap(12)).Children(func() {
 							for idx, ag := range data.DirectAgents {
 								ag := ag
 								share := clamp01(ag.ShareRatio) * 100
@@ -689,31 +627,31 @@ func (p *Page) renderDirectTokenUsageView(c *ui.Context, pal theme.Palette, svc 
 								if idx == 0 {
 									barCol = pal.Ink
 								}
-								ui.Column(c).Key(fmt.Sprintf("ana-ag-%d-%s", idx, ag.AgentID)).WidthPercent(100).Gap(5).Children(func() {
-									ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
-										ui.Text(c, nonEmpty(ag.Name, ag.AgentID)).FontSize(13).Bold().TextColor(pal.Ink).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+								ui.Column().Key(fmt.Sprintf("ana-ag-%d-%s", idx, ag.AgentID)).Style(style.Width(style.Percent(100)), style.Gap(5)).Children(func() {
+									ui.Row().Style(style.Width(style.Percent(100)), style.Gap(8), style.Align(style.Center)).Children(func() {
+										ui.Text(nonEmpty(ag.Name, ag.AgentID)).Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 										connLabel := nonEmpty(ag.ConnectionName, ag.ConnectionID)
 										if ag.ConnectionID != "" && connLabel != "" {
-											srvChip := opsChipButton(c, pal, fmt.Sprintf("ana-ag-srv-%d-%s", idx, ag.ConnectionID), connLabel, isFilteredServer)
-											if srvChip.Clicked() {
+											srvChip := opsChipButton(pal, fmt.Sprintf("ana-ag-srv-%d-%s", idx, ag.ConnectionID), connLabel, isFilteredServer)
+											srvChip.OnClick(func() {
 												if isFilteredServer {
 													selectServer("all")
 												} else {
 													selectServer(ag.ConnectionID)
 												}
-											}
+											})
 										} else if connLabel != "" {
-											opsPill(c, pal, connLabel, pal.WellBg, pal.Muted)
+											opsPill(pal, connLabel, pal.WellBg, pal.Muted)
 										}
-										ui.Text(c, formatTokens(ag.TotalTokens)).Font("monospace").FontSize(13).Bold().TextColor(pal.Ink).Shrink(0)
-										ui.Text(c, fmt.Sprintf("%.1f%%", share)).Font("monospace").FontSize(11.5).TextColor(pal.Muted).Shrink(0)
+										ui.Text(formatTokens(ag.TotalTokens)).Style(style.Font("monospace"), style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.NoShrink(true))
+										ui.Textf("%.1f%%", share).Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(pal.Muted), style.NoShrink(true))
 									})
-									opsProgressBar(c, pal, share, barCol)
-									ui.Text(c, fmt.Sprintf("%s 个会话 · %s 步 · 缓存命中 %.1f%%",
+									opsProgressBar(pal, share, barCol)
+									ui.Textf("%s 个会话 · %s 步 · 缓存命中 %.1f%%",
 										formatCommaInt(int64(ag.Sessions)),
 										formatCommaInt(ag.Requests),
 										clamp01(ag.CacheHitRate)*100,
-									)).Font("monospace").FontSize(11).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+									).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 								})
 							}
 						})
@@ -743,37 +681,28 @@ func (p *Page) renderDirectTokenUsageView(c *ui.Context, pal theme.Palette, svc 
 			})
 		}
 
-		opsCard(c, pal, "ana-sessions-rank-card", func() {
-			ui.Row(c).
-				WidthPercent(100).
-				AlignItems(ui.Center).
-				Padding(0, 0, 8, 0).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(pal.Border).
+		opsCard(pal, "ana-sessions-rank-card", func() {
+			ui.Row().
+				Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Padding(0, 0, 8, 0), style.BorderColor(pal.Border), style.BorderWidth(0, 0, 1, 0)).
 				Children(func() {
-					ui.Text(c, "会话消耗排行").FontSize(13.5).Bold().TextColor(pal.Ink).Grow(1)
-					ui.Text(c, fmt.Sprintf("前 %d 个高消耗会话", len(data.DirectSessions))).Font("monospace").FontSize(11.5).TextColor(pal.Muted)
+					ui.Text("会话消耗排行").Style(style.FontSize(13.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.Grow(1))
+					ui.Textf("前 %d 个高消耗会话", len(data.DirectSessions)).Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(pal.Muted))
 				})
 
 			// Table Header
-			ui.Row(c).
-				WidthPercent(100).
-				Padding(7, 10).
-				Radius(6).
-				Background(pal.WellBg).
-				Gap(8).
-				AlignItems(ui.Center).
+			ui.Row().
+				Style(style.Width(style.Percent(100)), style.Padding(7, 10), style.Radius(6), style.Background(pal.WellBg), style.Gap(8), style.Align(style.Center)).
 				Children(func() {
-					ui.Text(c, "会话").FontSize(11).Bold().TextColor(pal.Muted).Grow(3).MinWidth(180)
-					ui.Text(c, "服务器 / Agent").FontSize(11).Bold().TextColor(pal.Muted).Width(155).Shrink(0)
-					ui.Text(c, "模型").FontSize(11).Bold().TextColor(pal.Muted).Width(135).Shrink(0)
-					ui.Text(c, "步数").FontSize(11).Bold().TextColor(pal.Muted).Width(62).Shrink(0)
-					ui.Text(c, "输入 / 缓存 / 输出").FontSize(11).Bold().TextColor(pal.Muted).Width(155).Shrink(0)
-					ui.Text(c, "总消耗").FontSize(11).Bold().TextColor(pal.Muted).Width(92).Shrink(0)
+					ui.Text("会话").Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.Grow(3), style.MinWidth(180))
+					ui.Text("服务器 / Agent").Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.Width(155), style.NoShrink(true))
+					ui.Text("模型").Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.Width(135), style.NoShrink(true))
+					ui.Text("步数").Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.Width(62), style.NoShrink(true))
+					ui.Text("输入 / 缓存 / 输出").Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.Width(155), style.NoShrink(true))
+					ui.Text("总消耗").Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.Width(92), style.NoShrink(true))
 				})
 
 			// Table Rows
-			ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
+			ui.Column().Style(style.Width(style.Percent(100)), style.Gap(4)).Children(func() {
 				for idx, row := range data.DirectSessions {
 					row := row
 					title := strings.TrimSpace(storeTitles[api.ScopeKey(row.AgentID, row.SessionID)])
@@ -790,71 +719,59 @@ func (p *Page) renderDirectTokenUsageView(c *ui.Context, pal theme.Palette, svc 
 					}
 					barPct := math.Max(3, float64(row.TotalTokens)/float64(maxSessionTokens)*100)
 
-					ui.Row(c).
+					ui.Row().
 						Key(fmt.Sprintf("ana-sess-%d-%s", idx, row.SessionID)).
-						WidthPercent(100).
-						Padding(8, 10).
-						Radius(7).
-						Background(condColor(idx%2 == 0, pal.CardActive, pal.CardBg)).
-						Border(1, pal.Border).
-						Gap(8).
-						AlignItems(ui.Center).
+						Style(style.Width(style.Percent(100)), style.Padding(8, 10), style.Radius(7), style.Background(condColor(idx%2 == 0, pal.CardActive, pal.CardBg)), style.BorderWidth(1), style.BorderColor(pal.Border), style.Gap(8), style.Align(style.Center)).
 						Children(func() {
 							// Session column: rank badge + clickable title & workspace
-							sessCell := ui.Row(c).
+							sessCell := ui.Row().
 								Key(fmt.Sprintf("ana-sess-open-%d-%s", idx, row.SessionID)).
-								Grow(3).
-								MinWidth(180).
-								Gap(8).
-								AlignItems(ui.Center).
-								Label(title).
-								Cursor(ui.CursorPointer)
+								Style(style.Grow(3), style.MinWidth(180), style.Gap(8), style.Align(style.Center), style.Cursor(style.CursorPointer)).Label(title)
+
 							sessCell.Children(func() {
-								ui.Text(c, rankStr).Font("monospace").FontSize(11.5).Bold().TextColor(rankCol).Width(22).Shrink(0)
-								ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-									titleCol := pal.Ink
-									if sessCell.Hovered() {
-										titleCol = pal.Orange
-									}
-									ui.Text(c, title).FontSize(12.5).FontWeight(600).TextColor(titleCol).SingleLine().Ellipsis("…")
+								ui.Text(rankStr).Style(style.Font("monospace"), style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(rankCol), style.Width(22), style.NoShrink(true))
+								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+									ui.Text(title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(pal.Ink), style.Hover(style.TextColor(pal.Orange)), style.SingleLine(true), style.Ellipsis("…"))
 									if strings.TrimSpace(row.Workspace) != "" {
-										ui.Text(c, row.Workspace).Font("monospace").FontSize(10.5).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+										ui.Text(row.Workspace).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 									}
 								})
 							})
-							if sessCell.Clicked() && p.cb.OnOpenSession != nil {
-								p.cb.OnOpenSession(row.AgentID, row.SessionID)
-							}
+							sessCell.OnClick(func() {
+								if p.cb.OnOpenSession != nil {
+									p.cb.OnOpenSession(row.AgentID, row.SessionID)
+								}
+							})
 
 							// 服务器 / Agent
-							ui.Row(c).Width(155).Shrink(0).Gap(5).AlignItems(ui.Center).Clip().Children(func() {
-								ui.Text(c, nonEmpty(row.AgentName, row.AgentID)).FontSize(12).TextColor(pal.Ink).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+							ui.Row().Style(style.Width(155), style.NoShrink(true), style.Gap(5), style.Align(style.Center), style.Overflow(style.Clip)).Children(func() {
+								ui.Text(nonEmpty(row.AgentName, row.AgentID)).Style(style.FontSize(12), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 								if row.ConnectionName != "" {
-									opsPill(c, pal, row.ConnectionName, pal.WellBg, pal.Muted)
+									opsPill(pal, row.ConnectionName, pal.WellBg, pal.Muted)
 								}
 							})
 
 							// 模型
-							ui.Row(c).Width(135).Shrink(0).AlignItems(ui.Center).Clip().Children(func() {
-								ui.Box(c).Padding(2, 6).Radius(5).Background(pal.WellBg).Border(1, pal.Border).Children(func() {
-									ui.Text(c, nonEmpty(row.Model, "—")).Font("monospace").FontSize(10.5).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+							ui.Row().Style(style.Width(135), style.NoShrink(true), style.Align(style.Center), style.Overflow(style.Clip)).Children(func() {
+								ui.Box().Style(style.Padding(2, 6), style.Radius(5), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border)).Children(func() {
+									ui.Text(nonEmpty(row.Model, "—")).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 								})
 							})
 
 							// 步数
-							ui.Text(c, formatCommaInt(row.Requests)).Font("monospace").FontSize(12).TextColor(pal.Ink).Width(62).Shrink(0).SingleLine()
+							ui.Text(formatCommaInt(row.Requests)).Style(style.Font("monospace"), style.FontSize(12), style.TextColor(pal.Ink), style.Width(62), style.NoShrink(true), style.SingleLine(true))
 
 							// 输入 / 缓存 / 输出
-							ui.Text(c, fmt.Sprintf("%s / %s / %s",
+							ui.Textf("%s / %s / %s",
 								formatTokens(row.InputTokens),
 								formatTokens(row.CacheReadInputTokens),
 								formatTokens(row.OutputTokens),
-							)).Font("monospace").FontSize(11).TextColor(pal.Muted).Width(155).Shrink(0).SingleLine().Ellipsis("…")
+							).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(pal.Muted), style.Width(155), style.NoShrink(true), style.SingleLine(true), style.Ellipsis("…"))
 
 							// 总消耗 + mini bar
-							ui.Column(c).Width(92).Shrink(0).Gap(4).Children(func() {
-								ui.Text(c, formatTokens(row.TotalTokens)).Font("monospace").FontSize(12.5).Bold().TextColor(pal.Ink).SingleLine()
-								opsProgressBar(c, pal, barPct, pal.Orange)
+							ui.Column().Style(style.Width(92), style.NoShrink(true), style.Gap(4)).Children(func() {
+								ui.Text(formatTokens(row.TotalTokens)).Style(style.Font("monospace"), style.FontSize(12.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.SingleLine(true))
+								opsProgressBar(pal, barPct, pal.Orange)
 							})
 						})
 				}
@@ -863,7 +780,7 @@ func (p *Page) renderDirectTokenUsageView(c *ui.Context, pal theme.Palette, svc 
 	}
 }
 
-func (p *Page) renderAgentUsageView(c *ui.Context, pal theme.Palette, svc ui.Services) {
+func (p *Page) renderAgentUsageView(pal theme.Palette) {
 	p.mu.RLock()
 	rangeStr := nonEmpty(p.analytics.agentRange, "7d")
 	loading := p.analytics.agentLoading
@@ -872,31 +789,27 @@ func (p *Page) renderAgentUsageView(c *ui.Context, pal theme.Palette, svc ui.Ser
 	p.mu.RUnlock()
 
 	// Header: 星序 CLI 使用统计 + subtitle + 刷新
-	ui.Row(c).
+	ui.Row().
 		Key("ana-agent-header").
-		WidthPercent(100).
-		Gap(12).
-		AlignItems(ui.Center).
-		Wrap().
+		Style(style.Width(style.Percent(100)), style.Gap(12), style.Align(style.Center), style.Wrap(true)).
 		Children(func() {
-			ui.Column(c).Grow(1).MinWidth(220).Gap(3).Children(func() {
-				ui.Text(c, "星序 CLI 使用统计").FontSize(18).Bold().TextColor(pal.Ink).SingleLine()
-				ui.Text(c, "统计 CLI 和其他非浏览器 Agent API 调用，启用后开始记录。未识别身份的调用单独列出。").
-					FontSize(12).
-					TextColor(pal.Muted).
-					Wrap()
+			ui.Column().Style(style.Grow(1), style.MinWidth(220), style.Gap(3)).Children(func() {
+				ui.Text("星序 CLI 使用统计").Style(style.FontSize(18), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.SingleLine(true))
+				ui.Text("统计 CLI 和其他非浏览器 Agent API 调用，启用后开始记录。未识别身份的调用单独列出。").
+					Style(style.FontSize(12), style.TextColor(pal.Muted))
+
 			})
-			refBtn := opsButton(c, pal, "ana-agent-refresh", "refresh", "刷新", false, loading)
-			if refBtn.Clicked() {
-				p.loadAgentUsage(svc)
-			}
+			refBtn := opsButton(pal, "ana-agent-refresh", "refresh", "刷新", false, loading)
+			refBtn.OnClick(func() {
+				p.loadAgentUsage()
+			})
 		})
 
 	// Filter Bar (时间: 近 24 小时 | 近 7 天 | 近 30 天 | 全部 in Braun recessed segmented trough)
-	opsCard(c, pal, "ana-agent-filters", func() {
-		ui.Row(c).WidthPercent(100).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "时间").FontSize(11.5).Bold().TextColor(pal.Muted).Shrink(0)
-			opsSegmentedWell(c, pal, "ana-cli-range-well", func() {
+	opsCard(pal, "ana-agent-filters", func() {
+		ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Text("时间").Style(style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.NoShrink(true))
+			opsSegmentedWell(pal, "ana-cli-range-well", func() {
 				for _, opt := range []struct {
 					val   string
 					label string
@@ -907,45 +820,42 @@ func (p *Page) renderAgentUsageView(c *ui.Context, pal theme.Palette, svc ui.Ser
 					{"all", "全部"},
 				} {
 					opt := opt
-					seg := opsSegItem(c, pal, "ana-cli-range-"+opt.val, opt.label, rangeStr == opt.val)
-					if seg.Clicked() && rangeStr != opt.val {
+					seg := opsSegItem(pal, "ana-cli-range-"+opt.val, opt.label, rangeStr == opt.val)
+					seg.OnClick(func() {
+						if rangeStr == opt.val {
+							return
+						}
 						p.mu.Lock()
 						p.analytics.agentRange = opt.val
 						p.mu.Unlock()
-						p.loadAgentUsage(svc)
-					}
+						p.bump()
+						p.loadAgentUsage()
+					})
 				}
 			})
 		})
 	})
 
 	if loading && data == nil {
-		ui.Row(c).
+		ui.Row().
 			Key("ana-agent-loading").
-			WidthPercent(100).
-			Padding(28, 16).
-			Gap(10).
-			Justify(ui.Center).
-			AlignItems(ui.Center).
-			Radius(10).
-			Background(pal.CardBg).
-			Border(1, pal.Border).
+			Style(style.Width(style.Percent(100)), style.Padding(28, 16), style.Gap(10), style.Justify(style.Center), style.Align(style.Center), style.Radius(10), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 			Children(func() {
-				theme.LiveSpinner(c, pal, 16)
-				ui.Text(c, "正在读取使用统计…").FontSize(13).TextColor(pal.Muted)
+				theme.LiveSpinner(pal, 16)
+				ui.Text("正在读取使用统计…").Style(style.FontSize(13), style.TextColor(pal.Muted))
 			})
 		return
 	}
 
 	if errMsg != "" {
-		opsErrorBanner(c, pal, errMsg, func() { p.loadAgentUsage(svc) })
+		opsErrorBanner(pal, errMsg, func() { p.loadAgentUsage() })
 		if data == nil {
 			return
 		}
 	}
 
 	if data == nil {
-		opsEmptyState(c, pal, "terminal", "此时间范围内暂无调用记录", "点击「刷新」同步 CLI 调用统计")
+		opsEmptyState(pal, "terminal", "此时间范围内暂无调用记录", "点击「刷新」同步 CLI 调用统计")
 		return
 	}
 
@@ -959,28 +869,20 @@ func (p *Page) renderAgentUsageView(c *ui.Context, pal theme.Palette, svc ui.Ser
 	}
 
 	// 4-Column KPI Ledger
-	ui.Row(c).
+	ui.Row().
 		Key("ana-agent-kpi-ledger").
-		WidthPercent(100).
-		Wrap().
-		Gap(10).
-		AlignItems(ui.Stretch).
+		Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(10), style.Align(style.Stretch)).
 		Children(func() {
 			// Cell 1: 调用次数
-			ui.Column(c).
+			ui.Column().
 				Key("ana-cli-kpi-calls").
-				Grow(1).
-				MinWidth(200).
-				Radius(10).
-				Background(pal.CardBg).
-				Border(1, pal.Border).
-				Clip().
+				Style(style.Grow(1), style.MinWidth(200), style.Radius(10), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Overflow(style.Clip)).
 				Children(func() {
-					ui.Box(c).WidthPercent(100).Height(3).Background(pal.Orange)
-					ui.Column(c).WidthPercent(100).Padding(13, 16, 14, 16).Gap(8).Children(func() {
-						ui.Text(c, "调用次数").FontSize(11.5).FontWeight(600).TextColor(pal.Muted).SingleLine()
-						ui.Text(c, formatCommaInt(calls)).Font("monospace").FontSize(24).Bold().TextColor(pal.Ink).SingleLine()
-						ui.Text(c, fmt.Sprintf("成功 %s 次", formatCommaInt(succeeded))).FontSize(11).TextColor(pal.Muted).SingleLine()
+					ui.Box().Style(style.Width(style.Percent(100)), style.Height(3), style.Background(pal.Orange))
+					ui.Column().Style(style.Width(style.Percent(100)), style.Padding(13, 16, 14, 16), style.Gap(8)).Children(func() {
+						ui.Text("调用次数").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Muted), style.SingleLine(true))
+						ui.Text(formatCommaInt(calls)).Style(style.Font("monospace"), style.FontSize(24), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.SingleLine(true))
+						ui.Textf("成功 %s 次", formatCommaInt(succeeded)).Style(style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true))
 					})
 				})
 
@@ -999,42 +901,30 @@ func (p *Page) renderAgentUsageView(c *ui.Context, pal theme.Palette, svc ui.Ser
 					ringCol = pal.Orange
 				}
 			}
-			ui.Column(c).
+			ui.Column().
 				Key("ana-cli-kpi-rate").
-				Grow(1).
-				MinWidth(210).
-				Radius(10).
-				Background(pal.CardBg).
-				Border(1, pal.Border).
-				Padding(16, 16, 14, 16).
-				Gap(8).
+				Style(style.Grow(1), style.MinWidth(210), style.Radius(10), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Padding(16, 16, 14, 16), style.Gap(8)).
 				Children(func() {
-					ui.Row(c).WidthPercent(100).Gap(10).AlignItems(ui.Center).Children(func() {
-						ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-							ui.Text(c, "请求成功率").FontSize(11.5).FontWeight(600).TextColor(pal.Muted).SingleLine()
-							ui.Text(c, rateStr).Font("monospace").FontSize(24).Bold().TextColor(rateCol).SingleLine()
+					ui.Row().Style(style.Width(style.Percent(100)), style.Gap(10), style.Align(style.Center)).Children(func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+							ui.Text("请求成功率").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Muted), style.SingleLine(true))
+							ui.Text(rateStr).Style(style.Font("monospace"), style.FontSize(24), style.FontWeight(style.Bold), style.TextColor(rateCol), style.SingleLine(true))
 						})
-						renderRingGauge(c, pal, "ana-cli-success-ring", successRatio, ringCol, 40)
+						renderRingGauge(pal, "ana-cli-success-ring", successRatio, ringCol, 40)
 					})
-					ui.Text(c, rateSub).FontSize(11).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+					ui.Text(rateSub).Style(style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 				})
 
 			// Cell 3: 活跃 Agent
-			ui.Column(c).
+			ui.Column().
 				Key("ana-cli-kpi-agents").
-				Grow(1).
-				MinWidth(190).
-				Radius(10).
-				Background(pal.CardBg).
-				Border(1, pal.Border).
-				Padding(16, 16, 14, 16).
-				Gap(8).
+				Style(style.Grow(1), style.MinWidth(190), style.Radius(10), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Padding(16, 16, 14, 16), style.Gap(8)).
 				Children(func() {
-					ui.Column(c).Gap(4).Children(func() {
-						ui.Text(c, "活跃 Agent").FontSize(11.5).FontWeight(600).TextColor(pal.Muted).SingleLine()
-						ui.Text(c, formatCommaInt(activeAgents)).Font("monospace").FontSize(24).Bold().TextColor(pal.Ink).SingleLine()
+					ui.Column().Style(style.Gap(4)).Children(func() {
+						ui.Text("活跃 Agent").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Muted), style.SingleLine(true))
+						ui.Text(formatCommaInt(activeAgents)).Style(style.Font("monospace"), style.FontSize(24), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.SingleLine(true))
 					})
-					ui.Text(c, fmt.Sprintf("覆盖 %s 项能力", formatCommaInt(int64(len(data.Capabilities))))).FontSize(11).TextColor(pal.Muted).SingleLine()
+					ui.Textf("覆盖 %s 项能力", formatCommaInt(int64(len(data.Capabilities)))).Style(style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true))
 				})
 
 			// Cell 4: 失败次数
@@ -1046,26 +936,20 @@ func (p *Page) renderAgentUsageView(c *ui.Context, pal theme.Palette, svc ui.Ser
 					failSub = fmt.Sprintf("失败率 %.1f%%", float64(failed)*100/float64(calls))
 				}
 			}
-			ui.Column(c).
+			ui.Column().
 				Key("ana-cli-kpi-failed").
-				Grow(1).
-				MinWidth(190).
-				Radius(10).
-				Background(pal.CardBg).
-				Border(1, pal.Border).
-				Padding(16, 16, 14, 16).
-				Gap(8).
+				Style(style.Grow(1), style.MinWidth(190), style.Radius(10), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.Padding(16, 16, 14, 16), style.Gap(8)).
 				Children(func() {
-					ui.Column(c).Gap(4).Children(func() {
-						ui.Text(c, "失败次数").FontSize(11.5).FontWeight(600).TextColor(pal.Muted).SingleLine()
-						ui.Text(c, formatCommaInt(failed)).Font("monospace").FontSize(24).Bold().TextColor(failCol).SingleLine()
+					ui.Column().Style(style.Gap(4)).Children(func() {
+						ui.Text("失败次数").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.Muted), style.SingleLine(true))
+						ui.Text(formatCommaInt(failed)).Style(style.Font("monospace"), style.FontSize(24), style.FontWeight(style.Bold), style.TextColor(failCol), style.SingleLine(true))
 					})
-					ui.Text(c, failSub).FontSize(11).TextColor(pal.Muted).SingleLine()
+					ui.Text(failSub).Style(style.FontSize(11), style.TextColor(pal.Muted), style.SingleLine(true))
 				})
 		})
 
 	if calls == 0 {
-		opsEmptyState(c, pal, "terminal", "此时间范围内暂无调用记录", "CLI 或外部 Agent 调用星序 API 后将自动在此汇总")
+		opsEmptyState(pal, "terminal", "此时间范围内暂无调用记录", "CLI 或外部 Agent 调用星序 API 后将自动在此汇总")
 		return
 	}
 
@@ -1083,34 +967,27 @@ func (p *Page) renderAgentUsageView(c *ui.Context, pal theme.Palette, svc ui.Ser
 	}
 
 	// 2-Column Breakdown: Agent 调用 | 能力调用
-	ui.Row(c).
+	ui.Row().
 		Key("ana-cli-grid-2").
-		WidthPercent(100).
-		Wrap().
-		Gap(14).
-		AlignItems(ui.Stretch).
+		Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(14), style.Align(style.Stretch)).
 		Children(func() {
 			// Left: Agent 调用
-			ui.Column(c).Grow(1).MinWidth(320).Children(func() {
-				opsCard(c, pal, "ana-cli-agents-card", func() {
-					ui.Row(c).
-						WidthPercent(100).
-						AlignItems(ui.Center).
-						Padding(0, 0, 8, 0).
-						BorderWidth(0, 0, 1, 0).
-						BorderColor(pal.Border).
+			ui.Column().Style(style.Grow(1), style.MinWidth(320)).Children(func() {
+				opsCard(pal, "ana-cli-agents-card", func() {
+					ui.Row().
+						Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Padding(0, 0, 8, 0), style.BorderColor(pal.Border), style.BorderWidth(0, 0, 1, 0)).
 						Children(func() {
-							ui.Text(c, "Agent 调用").FontSize(13.5).Bold().TextColor(pal.Ink).Grow(1)
-							ui.Text(c, fmt.Sprintf("%d 个来源", len(data.Agents))).Font("monospace").FontSize(11.5).TextColor(pal.Muted)
+							ui.Text("Agent 调用").Style(style.FontSize(13.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.Grow(1))
+							ui.Textf("%d 个来源", len(data.Agents)).Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(pal.Muted))
 						})
 
-					ui.Row(c).WidthPercent(100).Padding(6, 10).Radius(6).Background(pal.WellBg).Gap(8).Children(func() {
-						ui.Text(c, "Agent").FontSize(11).Bold().TextColor(pal.Muted).Grow(1)
-						ui.Text(c, "调用").FontSize(11).Bold().TextColor(pal.Muted).Width(68).Shrink(0)
-						ui.Text(c, "失败").FontSize(11).Bold().TextColor(pal.Muted).Width(56).Shrink(0)
+					ui.Row().Style(style.Width(style.Percent(100)), style.Padding(6, 10), style.Radius(6), style.Background(pal.WellBg), style.Gap(8)).Children(func() {
+						ui.Text("Agent").Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.Grow(1))
+						ui.Text("调用").Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.Width(68), style.NoShrink(true))
+						ui.Text("失败").Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.Width(56), style.NoShrink(true))
 					})
 
-					ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
+					ui.Column().Style(style.Width(style.Percent(100)), style.Gap(6)).Children(func() {
 						for idx, ag := range data.Agents {
 							ag := ag
 							pct := math.Max(4, float64(ag.Calls)/float64(maxAgentCalls)*100)
@@ -1119,25 +996,19 @@ func (p *Page) renderAgentUsageView(c *ui.Context, pal theme.Palette, svc ui.Ser
 							if ag.Failed > 0 {
 								failCol = pal.Red
 							}
-							ui.Row(c).
+							ui.Row().
 								Key(fmt.Sprintf("ana-cli-ag-%d-%s", idx, ag.AgentID)).
-								WidthPercent(100).
-								Padding(7, 10).
-								Radius(7).
-								Background(condColor(idx%2 == 0, pal.CardActive, pal.CardBg)).
-								Border(1, pal.Border).
-								Gap(8).
-								AlignItems(ui.Center).
+								Style(style.Width(style.Percent(100)), style.Padding(7, 10), style.Radius(7), style.Background(condColor(idx%2 == 0, pal.CardActive, pal.CardBg)), style.BorderWidth(1), style.BorderColor(pal.Border), style.Gap(8), style.Align(style.Center)).
 								Children(func() {
-									ui.Column(c).Grow(1).MinWidth(0).Gap(5).Children(func() {
-										ui.Text(c, label).FontSize(12.5).Bold().TextColor(pal.Ink).SingleLine().Ellipsis("…")
+									ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(5)).Children(func() {
+										ui.Text(label).Style(style.FontSize(12.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"))
 										if ag.AgentID != "" && ag.Name != "" && ag.Name != ag.AgentID {
-											ui.Text(c, ag.AgentID).Font("monospace").FontSize(10.5).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+											ui.Text(ag.AgentID).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(pal.Muted), style.SingleLine(true), style.Ellipsis("…"))
 										}
-										opsProgressBar(c, pal, pct, pal.Orange)
+										opsProgressBar(pal, pct, pal.Orange)
 									})
-									ui.Text(c, formatCommaInt(ag.Calls)).Font("monospace").FontSize(12.5).Bold().TextColor(pal.Ink).Width(68).Shrink(0)
-									ui.Text(c, formatCommaInt(ag.Failed)).Font("monospace").FontSize(12.5).Bold().TextColor(failCol).Width(56).Shrink(0)
+									ui.Text(formatCommaInt(ag.Calls)).Style(style.Font("monospace"), style.FontSize(12.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.Width(68), style.NoShrink(true))
+									ui.Text(formatCommaInt(ag.Failed)).Style(style.Font("monospace"), style.FontSize(12.5), style.FontWeight(style.Bold), style.TextColor(failCol), style.Width(56), style.NoShrink(true))
 								})
 						}
 					})
@@ -1145,26 +1016,22 @@ func (p *Page) renderAgentUsageView(c *ui.Context, pal theme.Palette, svc ui.Ser
 			})
 
 			// Right: 能力调用
-			ui.Column(c).Grow(1).MinWidth(320).Children(func() {
-				opsCard(c, pal, "ana-cli-caps-card", func() {
-					ui.Row(c).
-						WidthPercent(100).
-						AlignItems(ui.Center).
-						Padding(0, 0, 8, 0).
-						BorderWidth(0, 0, 1, 0).
-						BorderColor(pal.Border).
+			ui.Column().Style(style.Grow(1), style.MinWidth(320)).Children(func() {
+				opsCard(pal, "ana-cli-caps-card", func() {
+					ui.Row().
+						Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Padding(0, 0, 8, 0), style.BorderColor(pal.Border), style.BorderWidth(0, 0, 1, 0)).
 						Children(func() {
-							ui.Text(c, "能力调用").FontSize(13.5).Bold().TextColor(pal.Ink).Grow(1)
-							ui.Text(c, fmt.Sprintf("%d 项能力", len(data.Capabilities))).Font("monospace").FontSize(11.5).TextColor(pal.Muted)
+							ui.Text("能力调用").Style(style.FontSize(13.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.Grow(1))
+							ui.Textf("%d 项能力", len(data.Capabilities)).Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(pal.Muted))
 						})
 
-					ui.Row(c).WidthPercent(100).Padding(6, 10).Radius(6).Background(pal.WellBg).Gap(8).Children(func() {
-						ui.Text(c, "能力").FontSize(11).Bold().TextColor(pal.Muted).Grow(1)
-						ui.Text(c, "调用").FontSize(11).Bold().TextColor(pal.Muted).Width(68).Shrink(0)
-						ui.Text(c, "失败").FontSize(11).Bold().TextColor(pal.Muted).Width(56).Shrink(0)
+					ui.Row().Style(style.Width(style.Percent(100)), style.Padding(6, 10), style.Radius(6), style.Background(pal.WellBg), style.Gap(8)).Children(func() {
+						ui.Text("能力").Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.Grow(1))
+						ui.Text("调用").Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.Width(68), style.NoShrink(true))
+						ui.Text("失败").Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.Width(56), style.NoShrink(true))
 					})
 
-					ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
+					ui.Column().Style(style.Width(style.Percent(100)), style.Gap(6)).Children(func() {
 						for idx, item := range data.Capabilities {
 							item := item
 							pct := math.Max(4, float64(item.Calls)/float64(maxCapCalls)*100)
@@ -1176,26 +1043,20 @@ func (p *Page) renderAgentUsageView(c *ui.Context, pal theme.Palette, svc ui.Ser
 							if item.Failed > 0 {
 								failCol = pal.Red
 							}
-							ui.Row(c).
+							ui.Row().
 								Key(fmt.Sprintf("ana-cli-cap-%d-%s", idx, item.Capability)).
-								WidthPercent(100).
-								Padding(7, 10).
-								Radius(7).
-								Background(condColor(idx%2 == 0, pal.CardActive, pal.CardBg)).
-								Border(1, pal.Border).
-								Gap(8).
-								AlignItems(ui.Center).
+								Style(style.Width(style.Percent(100)), style.Padding(7, 10), style.Radius(7), style.Background(condColor(idx%2 == 0, pal.CardActive, pal.CardBg)), style.BorderWidth(1), style.BorderColor(pal.Border), style.Gap(8), style.Align(style.Center)).
 								Children(func() {
-									ui.Column(c).Grow(1).MinWidth(0).Gap(5).Children(func() {
-										ui.Row(c).Children(func() {
-											ui.Box(c).Padding(2, 7).Radius(5).Background(pal.WellBg).Border(1, pal.Border).Children(func() {
-												ui.Text(c, capText).Font("monospace").FontSize(11.5).TextColor(pal.Ink).SingleLine().Ellipsis("…")
+									ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(5)).Children(func() {
+										ui.Row().Children(func() {
+											ui.Box().Style(style.Padding(2, 7), style.Radius(5), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border)).Children(func() {
+												ui.Text(capText).Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"))
 											})
 										})
-										opsProgressBar(c, pal, pct, pal.Ink)
+										opsProgressBar(pal, pct, pal.Ink)
 									})
-									ui.Text(c, formatCommaInt(item.Calls)).Font("monospace").FontSize(12.5).Bold().TextColor(pal.Ink).Width(68).Shrink(0)
-									ui.Text(c, formatCommaInt(item.Failed)).Font("monospace").FontSize(12.5).Bold().TextColor(failCol).Width(56).Shrink(0)
+									ui.Text(formatCommaInt(item.Calls)).Style(style.Font("monospace"), style.FontSize(12.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.Width(68), style.NoShrink(true))
+									ui.Text(formatCommaInt(item.Failed)).Style(style.Font("monospace"), style.FontSize(12.5), style.FontWeight(style.Bold), style.TextColor(failCol), style.Width(56), style.NoShrink(true))
 								})
 						}
 					})
@@ -1205,27 +1066,23 @@ func (p *Page) renderAgentUsageView(c *ui.Context, pal theme.Palette, svc ui.Ser
 
 	// 最近调用 (recent[] table)
 	if len(data.Recent) > 0 {
-		opsCard(c, pal, "ana-cli-recent-card", func() {
-			ui.Row(c).
-				WidthPercent(100).
-				AlignItems(ui.Center).
-				Padding(0, 0, 8, 0).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(pal.Border).
+		opsCard(pal, "ana-cli-recent-card", func() {
+			ui.Row().
+				Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Padding(0, 0, 8, 0), style.BorderColor(pal.Border), style.BorderWidth(0, 0, 1, 0)).
 				Children(func() {
-					ui.Text(c, "最近调用").FontSize(13.5).Bold().TextColor(pal.Ink).Grow(1)
-					ui.Text(c, fmt.Sprintf("最近 %d 条", len(data.Recent))).Font("monospace").FontSize(11.5).TextColor(pal.Muted)
+					ui.Text("最近调用").Style(style.FontSize(13.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.Grow(1))
+					ui.Textf("最近 %d 条", len(data.Recent)).Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(pal.Muted))
 				})
 
-			ui.Row(c).WidthPercent(100).Padding(7, 10).Radius(6).Background(pal.WellBg).Gap(8).Children(func() {
-				ui.Text(c, "时间").FontSize(11).Bold().TextColor(pal.Muted).Width(122).Shrink(0)
-				ui.Text(c, "Agent").FontSize(11).Bold().TextColor(pal.Muted).Grow(1).MinWidth(110)
-				ui.Text(c, "能力").FontSize(11).Bold().TextColor(pal.Muted).Grow(2).MinWidth(140)
-				ui.Text(c, "结果").FontSize(11).Bold().TextColor(pal.Muted).Width(74).Shrink(0)
-				ui.Text(c, "耗时").FontSize(11).Bold().TextColor(pal.Muted).Width(74).Shrink(0)
+			ui.Row().Style(style.Width(style.Percent(100)), style.Padding(7, 10), style.Radius(6), style.Background(pal.WellBg), style.Gap(8)).Children(func() {
+				ui.Text("时间").Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.Width(122), style.NoShrink(true))
+				ui.Text("Agent").Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.Grow(1), style.MinWidth(110))
+				ui.Text("能力").Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.Grow(2), style.MinWidth(140))
+				ui.Text("结果").Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.Width(74), style.NoShrink(true))
+				ui.Text("耗时").Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(pal.Muted), style.Width(74), style.NoShrink(true))
 			})
 
-			ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
+			ui.Column().Style(style.Width(style.Percent(100)), style.Gap(4)).Children(func() {
 				for idx, item := range data.Recent {
 					item := item
 					capText := item.Capability
@@ -1243,30 +1100,24 @@ func (p *Page) renderAgentUsageView(c *ui.Context, pal theme.Palette, svc ui.Ser
 						durStr = fmt.Sprintf("%.1f s", float64(item.DurationMS)/1000.0)
 					}
 
-					ui.Row(c).
+					ui.Row().
 						Key(fmt.Sprintf("ana-cli-rec-%d-%s", idx, item.OccurredAt)).
-						WidthPercent(100).
-						Padding(7, 10).
-						Radius(7).
-						Background(condColor(idx%2 == 0, pal.CardActive, pal.CardBg)).
-						Border(1, pal.Border).
-						Gap(8).
-						AlignItems(ui.Center).
+						Style(style.Width(style.Percent(100)), style.Padding(7, 10), style.Radius(7), style.Background(condColor(idx%2 == 0, pal.CardActive, pal.CardBg)), style.BorderWidth(1), style.BorderColor(pal.Border), style.Gap(8), style.Align(style.Center)).
 						Children(func() {
-							ui.Text(c, formatDateTimeSec(item.OccurredAt)).Font("monospace").FontSize(11.5).TextColor(pal.Muted).Width(122).Shrink(0).SingleLine()
-							ui.Text(c, cliAgentLabel(item.AgentID, item.Name)).FontSize(12).FontWeight(550).TextColor(pal.Ink).Grow(1).MinWidth(110).SingleLine().Ellipsis("…")
-							ui.Row(c).Grow(2).MinWidth(140).Clip().Children(func() {
-								ui.Box(c).Padding(2, 7).Radius(5).Background(pal.WellBg).Border(1, pal.Border).Children(func() {
-									ui.Text(c, capText).Font("monospace").FontSize(11.5).TextColor(pal.Ink).SingleLine().Ellipsis("…")
+							ui.Text(formatDateTimeSec(item.OccurredAt)).Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(pal.Muted), style.Width(122), style.NoShrink(true), style.SingleLine(true))
+							ui.Text(cliAgentLabel(item.AgentID, item.Name)).Style(style.FontSize(12), style.FontWeight(550), style.TextColor(pal.Ink), style.Grow(1), style.MinWidth(110), style.SingleLine(true), style.Ellipsis("…"))
+							ui.Row().Style(style.Grow(2), style.MinWidth(140), style.Overflow(style.Clip)).Children(func() {
+								ui.Box().Style(style.Padding(2, 7), style.Radius(5), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border)).Children(func() {
+									ui.Text(capText).Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(pal.Ink), style.SingleLine(true), style.Ellipsis("…"))
 								})
 							})
-							ui.Row(c).Width(74).Shrink(0).AlignItems(ui.Center).Children(func() {
-								ui.Row(c).Padding(2, 8).Gap(5).Radius(99).Background(resBg).AlignItems(ui.Center).Shrink(0).Children(func() {
-									theme.StatusDot(c, resFg, 6)
-									ui.Text(c, resLabel).FontSize(11).Bold().TextColor(resFg).SingleLine()
+							ui.Row().Style(style.Width(74), style.NoShrink(true), style.Align(style.Center)).Children(func() {
+								ui.Row().Style(style.Padding(2, 8), style.Gap(5), style.Radius(99), style.Background(resBg), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+									theme.StatusDot(resFg, 6)
+									ui.Text(resLabel).Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(resFg), style.SingleLine(true))
 								})
 							})
-							ui.Text(c, durStr).Font("monospace").FontSize(11.5).TextColor(durCol).Width(74).Shrink(0).SingleLine()
+							ui.Text(durStr).Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(durCol), style.Width(74), style.NoShrink(true), style.SingleLine(true))
 						})
 				}
 			})
@@ -1278,46 +1129,40 @@ func (p *Page) renderAgentUsageView(c *ui.Context, pal theme.Palette, svc ui.Ser
 
 // renderTokenCompositionBar draws the 3-segment stacked bar:
 // Cache Read (emerald) + Uncached Input (blue) + Output (orange).
-func renderTokenCompositionBar(c *ui.Context, pal theme.Palette, cacheRead, input, output int64, height float32) {
+func renderTokenCompositionBar(pal theme.Palette, cacheRead, input, output int64, height float32) {
 	denom := cacheRead + input + output
 	if denom <= 0 {
-		ui.Box(c).WidthPercent(100).Height(height).Radius(99).Background(pal.WellBg)
+		ui.Box().Style(style.Width(style.Percent(100)), style.Height(height), style.Radius(99), style.Background(pal.WellBg))
 		return
 	}
 	cachePct := float32(cacheRead) / float32(denom) * 100
 	inputPct := float32(input) / float32(denom) * 100
 	outputPct := float32(output) / float32(denom) * 100
 
-	ui.Row(c).
-		WidthPercent(100).
-		Height(height).
-		Radius(99).
-		Background(pal.WellBg).
-		Gap(1).
-		Clip().
+	ui.Row().
+		Style(style.Width(style.Percent(100)), style.Height(height), style.Radius(99), style.Background(pal.WellBg), style.Gap(1), style.Overflow(style.Clip)).
 		Children(func() {
 			if cacheRead > 0 {
-				ui.Box(c).WidthPercent(cachePct).Height(height).Background(pal.Emerald)
+				ui.Box().Style(style.Width(style.Percent(cachePct)), style.Height(height), style.Background(pal.Emerald))
 			}
 			if input > 0 {
-				ui.Box(c).WidthPercent(inputPct).Height(height).Background(pal.Blue)
+				ui.Box().Style(style.Width(style.Percent(inputPct)), style.Height(height), style.Background(pal.Blue))
 			}
 			if output > 0 {
-				ui.Box(c).WidthPercent(outputPct).Height(height).Background(pal.Orange)
+				ui.Box().Style(style.Width(style.Percent(outputPct)), style.Height(height), style.Background(pal.Orange))
 			}
 		})
 }
 
 // renderRingGauge renders a GPU-accelerated circular ring gauge via ui.Painter:
 // circular track ring + smooth arc polyline starting at 12 o'clock.
-func renderRingGauge(c *ui.Context, pal theme.Palette, key string, ratio float64, arcColor ui.Color, size float32) {
+func renderRingGauge(pal theme.Palette, key string, ratio float64, arcColor style.Color, size float32) {
 	clamped := clamp01(ratio)
-	if arcColor == (ui.Color{}) {
+	if arcColor == (style.Color{}) {
 		arcColor = pal.Emerald
 	}
-	ui.Box(c.Key(key)).
-		Size(size, size).
-		Shrink(0).
+	ui.Box().Key(key).
+		Style(style.Width(size), style.Height(size), style.NoShrink(true)).
 		Label(fmt.Sprintf("%.1f%%", clamped*100)).
 		Draw(func(painter *ui.Painter, r ui.Rect) {
 			if r.W <= 4 || r.H <= 4 {
@@ -1331,11 +1176,11 @@ func renderRingGauge(c *ui.Context, pal theme.Palette, key string, ratio float64
 				return
 			}
 			// Circular background track
-			painter.Stroke(
+			painter.Border(
 				ui.Rect{X: cx - rad, Y: cy - rad, W: rad * 2, H: rad * 2},
 				pal.WellBg,
-				rad,
-				strokeW,
+
+				strokeW, rad,
 			)
 			if clamped <= 0.001 {
 				return
@@ -1369,7 +1214,7 @@ func renderRingGauge(c *ui.Context, pal theme.Palette, key string, ratio float64
 // renderDailyTrendChart renders the single-day stacked bar (when len(days)==1) or
 // the GPU-drawn vertical bar chart via ui.Painter (Height 196, when len(days)>1).
 func renderDailyTrendChart(
-	c *ui.Context,
+
 	pal theme.Palette,
 	days []api.DirectUsageDay,
 	totalTokens, inputTokens, cacheReadTokens, outputTokens int64,
@@ -1384,27 +1229,22 @@ func renderDailyTrendChart(
 		inputPct := float64(inputTokens) / float64(denom) * 100
 		outputPct := float64(outputTokens) / float64(denom) * 100
 
-		ui.Column(c).Key("ana-trend-single").WidthPercent(100).Gap(10).Children(func() {
-			ui.Row(c).WidthPercent(100).Gap(12).AlignItems(ui.Center).Children(func() {
-				ui.Box(c).Padding(3, 9).Radius(6).Background(pal.WellBg).Border(1, pal.Border).Shrink(0).Children(func() {
-					ui.Text(c, day.Date).Font("monospace").FontSize(12).Bold().TextColor(pal.Ink).SingleLine()
+		ui.Column().Key("ana-trend-single").Style(style.Width(style.Percent(100)), style.Gap(10)).Children(func() {
+			ui.Row().Style(style.Width(style.Percent(100)), style.Gap(12), style.Align(style.Center)).Children(func() {
+				ui.Box().Style(style.Padding(3, 9), style.Radius(6), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border), style.NoShrink(true)).Children(func() {
+					ui.Text(day.Date).Style(style.Font("monospace"), style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.SingleLine(true))
 				})
-				ui.Box(c).Grow(1).MinWidth(80).Children(func() {
-					renderTokenCompositionBar(c, pal, cacheReadTokens, inputTokens, outputTokens, 14)
+				ui.Box().Style(style.Grow(1), style.MinWidth(80)).Children(func() {
+					renderTokenCompositionBar(pal, cacheReadTokens, inputTokens, outputTokens, 14)
 				})
-				ui.Text(c, fmt.Sprintf("%s · %s 步", formatTokens(day.TotalTokens), formatCommaInt(day.Requests))).
-					Font("monospace").
-					FontSize(12.5).
-					Bold().
-					TextColor(pal.Ink).
-					Shrink(0).
-					SingleLine()
+				ui.Textf("%s · %s 步", formatTokens(day.TotalTokens), formatCommaInt(day.Requests)).
+					Style(style.Font("monospace"), style.FontSize(12.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.NoShrink(true), style.SingleLine(true))
 			})
 
-			ui.Row(c).WidthPercent(100).Wrap().Gap(16).AlignItems(ui.Center).Children(func() {
-				renderTrendLegendItem(c, pal, pal.Emerald, fmt.Sprintf("缓存读取 %s (%s)", formatTokens(cacheReadTokens), pctText(totalTokens, cachePct)))
-				renderTrendLegendItem(c, pal, pal.Blue, fmt.Sprintf("未缓存输入 %s (%s)", formatTokens(inputTokens), pctText(totalTokens, inputPct)))
-				renderTrendLegendItem(c, pal, pal.Orange, fmt.Sprintf("输出 %s (%s)", formatTokens(outputTokens), pctText(totalTokens, outputPct)))
+			ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(16), style.Align(style.Center)).Children(func() {
+				renderTrendLegendItem(pal, pal.Emerald, fmt.Sprintf("缓存读取 %s (%s)", formatTokens(cacheReadTokens), pctText(totalTokens, cachePct)))
+				renderTrendLegendItem(pal, pal.Blue, fmt.Sprintf("未缓存输入 %s (%s)", formatTokens(inputTokens), pctText(totalTokens, inputPct)))
+				renderTrendLegendItem(pal, pal.Orange, fmt.Sprintf("输出 %s (%s)", formatTokens(outputTokens), pctText(totalTokens, outputPct)))
 			})
 		})
 		return
@@ -1412,9 +1252,8 @@ func renderDailyTrendChart(
 
 	// Multi-day GPU vertical bar chart via ui.Painter
 	daysCopy := append([]api.DirectUsageDay(nil), days...)
-	ui.Box(c.Key("ana-daily-bar-chart")).
-		WidthPercent(100).
-		Height(196).
+	ui.Box().Key("ana-daily-bar-chart").
+		Style(style.Width(style.Percent(100)), style.Height(196)).
 		Label("每日消耗趋势柱状图").
 		Draw(func(painter *ui.Painter, r ui.Rect) {
 			if r.W <= 80 || r.H <= 50 || len(daysCopy) == 0 {
@@ -1447,12 +1286,12 @@ func renderDailyTrendChart(
 				if tick > 0 {
 					lbl = formatTokens(int64(math.Round(float64(maxTok) * float64(tick))))
 				}
-				estW := float32(len(lbl)) * axisSize * 0.62
-				tx := r.X + padL - 8 - estW
+				l := painter.ShapeText(lbl, style.FontSize(axisSize), 0)
+				tx := r.X + padL - 8 - l.Width
 				if tx < r.X+2 {
 					tx = r.X + 2
 				}
-				painter.Text(tx, y-axisSize*0.62, lbl, axisSize, pal.Muted)
+				painter.Text(l, tx, y-axisSize*0.62, pal.Muted)
 			}
 
 			n := len(daysCopy)
@@ -1499,50 +1338,50 @@ func renderDailyTrendChart(
 				}
 				if isPeak {
 					peakLbl := formatTokens(val)
-					pw := float32(len(peakLbl)) * 10 * 0.6
-					px := bx + barW/2 - pw/2
+					pl := painter.ShapeText(peakLbl, style.FontSize(10), 0)
+					px := bx + barW/2 - pl.Width/2
 					if px < r.X+padL {
 						px = r.X + padL
 					}
-					if px+pw > r.X+r.W-padR {
-						px = r.X + r.W - padR - pw
+					if px+pl.Width > r.X+r.W-padR {
+						px = r.X + r.W - padR - pl.Width
 					}
-					painter.Text(px, by-14, peakLbl, 10, pal.Orange)
+					painter.Text(pl, px, by-14, pal.Orange)
 				}
 
 				showLabel := idx == 0 || idx == n-1 || idx%labelStride == 0
 				if showLabel {
 					dl := shortDateLabel(day.Date)
-					dw := float32(len(dl)) * axisSize * 0.6
-					dx := bx + barW/2 - dw/2
+					dlLayout := painter.ShapeText(dl, style.FontSize(axisSize), 0)
+					dx := bx + barW/2 - dlLayout.Width/2
 					if dx < r.X+padL {
 						dx = r.X + padL
 					}
-					if dx+dw > r.X+r.W-4 {
-						dx = r.X + r.W - 4 - dw
+					if dx+dlLayout.Width > r.X+r.W-4 {
+						dx = r.X + r.W - 4 - dlLayout.Width
 					}
-					painter.Text(dx, r.Y+padT+plotH+8, dl, axisSize, pal.Muted)
+					painter.Text(dlLayout, dx, r.Y+padT+plotH+8, pal.Muted)
 				}
 			}
 		})
 
 	// Multi-day legend bar matching DirectTokenUsageView.tsx
-	ui.Row(c).WidthPercent(100).Wrap().Gap(16).AlignItems(ui.Center).Children(func() {
-		renderTrendLegendItem(c, pal, pal.Orange, "峰值日消耗")
+	ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(16), style.Align(style.Center)).Children(func() {
+		renderTrendLegendItem(pal, pal.Orange, "峰值日消耗")
 		barSwatch := pal.Ink.Alpha(0.78)
 		if pal.Dark {
 			barSwatch = pal.Blue.Alpha(0.75)
 		}
-		renderTrendLegendItem(c, pal, barSwatch, "日总 Token")
-		renderTrendLegendItem(c, pal, pal.Emerald, fmt.Sprintf("缓存读取 %s", formatTokens(cacheReadTokens)))
-		renderTrendLegendItem(c, pal, pal.Blue, fmt.Sprintf("未缓存输入 %s", formatTokens(inputTokens)))
+		renderTrendLegendItem(pal, barSwatch, "日总 Token")
+		renderTrendLegendItem(pal, pal.Emerald, fmt.Sprintf("缓存读取 %s", formatTokens(cacheReadTokens)))
+		renderTrendLegendItem(pal, pal.Blue, fmt.Sprintf("未缓存输入 %s", formatTokens(inputTokens)))
 	})
 }
 
-func renderTrendLegendItem(c *ui.Context, pal theme.Palette, swatch ui.Color, label string) {
-	ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-		ui.Box(c).Size(9, 9).Radius(2).Background(swatch).Shrink(0)
-		ui.Text(c, label).Font("monospace").FontSize(11.5).TextColor(pal.Muted).SingleLine()
+func renderTrendLegendItem(pal theme.Palette, swatch style.Color, label string) {
+	ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		ui.Box().Style(style.Width(9), style.Height(9), style.Radius(2), style.Background(swatch), style.NoShrink(true))
+		ui.Text(label).Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(pal.Muted), style.SingleLine(true))
 	})
 }
 
@@ -1598,29 +1437,29 @@ func formatDateTimeSec(ts string) string {
 }
 
 // modelAccentColor mirrors frontend/src/features/analytics/usageFormat.ts getModelColor.
-func modelAccentColor(model, provider string) ui.Color {
+func modelAccentColor(model, provider string) style.Color {
 	m := strings.ToLower(strings.TrimSpace(model))
 	switch {
 	case strings.Contains(m, "gpt-5.6-sol") || m == "sol":
-		return ui.Hex("#EF4444")
+		return style.Hex("#EF4444")
 	case strings.Contains(m, "gpt-5.6-luna") || m == "luna":
-		return ui.Hex("#10B981")
+		return style.Hex("#10B981")
 	case strings.Contains(m, "deepseek"):
-		return ui.Hex("#3B82F6")
+		return style.Hex("#3B82F6")
 	case strings.Contains(m, "gemini"):
-		return ui.Hex("#2563EB")
+		return style.Hex("#2563EB")
 	case strings.Contains(m, "guolian"):
-		return ui.Hex("#8B5CF6")
+		return style.Hex("#8B5CF6")
 	case strings.Contains(m, "terra"):
-		return ui.Hex("#38BDF8")
+		return style.Hex("#38BDF8")
 	case strings.Contains(m, "grok"):
-		return ui.Hex("#06B6D4")
+		return style.Hex("#06B6D4")
 	case strings.Contains(m, "claude"):
-		return ui.Hex("#F97316")
+		return style.Hex("#F97316")
 	case strings.Contains(m, "astra"):
-		return ui.Hex("#A855F7")
+		return style.Hex("#A855F7")
 	case m == "unknown":
-		return ui.Hex("#14B8A6")
+		return style.Hex("#14B8A6")
 	}
 	// Deterministic vibrant fallback palette
 	key := provider + "/" + model
@@ -1632,5 +1471,5 @@ func modelAccentColor(model, provider string) ui.Color {
 		"#2563EB", "#D9531E", "#10B981", "#8B5CF6", "#06B6D4",
 		"#F59E0B", "#EC4899", "#14B8A6", "#6366F1", "#E11D48",
 	}
-	return ui.Hex(fallbacks[int(h)%len(fallbacks)])
+	return style.Hex(fallbacks[int(h)%len(fallbacks)])
 }

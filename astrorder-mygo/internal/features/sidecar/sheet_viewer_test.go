@@ -68,7 +68,7 @@ func TestSidecarNativeSheetViewerAndWebViewEscalation(t *testing.T) {
 	})
 	panel.OpenTab(state.SidecarPreview)
 
-	tt := makePanelTester(store, panel, 980, 760)
+	tt := makePanelTester(t, store, panel, 980, 760)
 	waitUntil(t, tt, store, "native sheet viewer rendered", func() bool {
 		return tt.HasText("灾备计划.xlsx") && tt.HasText("容器管理平台") && tt.HasText("事项计划 (3)")
 	})
@@ -189,7 +189,7 @@ func TestSidecarWideSplitToggleAndHTMLSourceMode(t *testing.T) {
 	})
 	panel.OpenTab(state.SidecarPreview)
 
-	tt := makePanelTester(store, panel, 1584, 900)
+	tt := makePanelTester(t, store, panel, 1584, 900)
 	tt.Frame()
 
 	// 1. HTML spec points directly to /api/v1/files/raw (zero React SPA, zero double iframe) & shows filename.
@@ -263,7 +263,7 @@ func TestSidecarKnownBinaryExeNeverRendersStaleCodeOrFetchesText(t *testing.T) {
 	// Now open an .exe binary — must NEVER show stale App.test.tsx text AND must NEVER fetch raw text!
 	panel.OpenFile("/ws/astrorder-mygo/dist/Astrorder.exe")
 
-	tt := makePanelTester(store, panel, 900, 700)
+	tt := makePanelTester(t, store, panel, 900, 700)
 	tt.Frame()
 	tt.Frame()
 
@@ -330,5 +330,3 @@ func TestSidecarOfficePreviewModeSwitchingAndLifecycle(t *testing.T) {
 	panel.ClearPreviewActive()
 	panel.ReleasePreview()
 }
-
-

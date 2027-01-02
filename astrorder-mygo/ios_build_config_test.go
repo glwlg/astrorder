@@ -153,7 +153,15 @@ func TestIOSUnsignedBuildScript(t *testing.T) {
 		"-framework PhotosUI",
 		"-framework Network",
 		"-framework AVFoundation",
+		"-framework AVKit",
+		"-framework Vision",
+		"-framework LocalAuthentication",
+		"mygo-plugin.json",
+		"PluginRegistry.swift",
+		"PluginHost.register",
+		"PLUGIN_FW_ARGS",
 		"AstrorderMediaPicker.swift",
+		"AstrorderVoiceCapture.swift",
 		"patch-mygo-host.py",
 		"PrivacyInfo.xcprivacy",
 		"Info.plist",
@@ -227,6 +235,14 @@ func TestIOSEntrypointBuildTags(t *testing.T) {
 				`mygo.App.SetName("星序")`,
 				"mygo.App.OnOpenURL(",
 				"app.HandleOpenURL(",
+				"mygo.App.OnOpenFile(",
+				"app.HandleOpenFile(",
+				"mygo.App.OnMemoryWarning(",
+				"app.HandleMemoryWarning(",
+				"mygo.App.OnNotificationClick(",
+				"app.HandleNotificationClick(",
+				"mygo.Network.OnChanged(",
+				"app.HandleNetworkChanged(",
 				"mygo.App.OnQuit(",
 				"mygo.App.WhenReady(",
 				"ui.View(app.View)",
@@ -286,17 +302,24 @@ func TestIOSHostPatchAppliesCleanly(t *testing.T) {
 	if patchOut, pErr := exec.Command(pyPath, patchScript, stage).CombinedOutput(); pErr != nil {
 		t.Fatalf("patch-mygo-host.py failed: %v\n%s", pErr, string(patchOut))
 	}
+	// Idempotency check: re-running patch-mygo-host.py on an already-patched staging dir must succeed.
+	if patchOut, pErr := exec.Command(pyPath, patchScript, stage).CombinedOutput(); pErr != nil {
+		t.Fatalf("patch-mygo-host.py second (idempotent) run failed: %v\n%s", pErr, string(patchOut))
+	}
 
 	checks := map[string][]string{
 		"SurfaceWindow.swift": {
 			"userDismissedKeyboard",
+			"noteKeyboardWillShow()",
 			"noteKeyboardWillHide()",
+			"override func becomeFirstResponder() -> Bool",
 			"wantShow",
 			"frameWanted",
-			"displayLinkHoldTicks",
-			"CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)",
+			"idleTicks",
+			"CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)",
+			"Go.send(Event.frame(id: id, time: l.targetTimestamp))",
 		},
-		"App.swift":  {"noteKeyboardWillHide()", "stageIncomingURLIfNeeded"},
+		"App.swift":  {"noteKeyboardWillShow()", "noteKeyboardWillHide()", "stageIncomingURLIfNeeded"},
 		"Host.swift": {"astrorder-photo-library", "astrorder-camera", "AstrorderMediaPicker.shared.openPhotoLibrary"},
 	}
 	for name, needles := range checks {
@@ -315,9 +338,192 @@ func TestIOSHostPatchAppliesCleanly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read AstrorderMediaPicker.swift: %v", err)
 	}
-	for _, needle := range []string{"import PhotosUI", "PHPickerViewController", "UIImagePickerController", "openPhotoLibrary", "openCamera"} {
-		if !strings.Contains(string(pickerRaw), needle) {
+	pickerRawStr := string(pickerRaw)
+	for _, needle := range []string{
+		"import PhotosUI",
+		"import AVFoundation",
+		"import ImageIO",
+		"PHPickerViewController",
+		"UIImagePickerController",
+		"openPhotoLibrary",
+		"openCamera",
+		"AVCaptureDevice.authorizationStatus(for: .video)",
+		"streamCopyFile",
+		"CGImageSourceCreateThumbnailAtIndex",
+		"encodeQueue",
+		"cleanupStaleTempDirectoriesAsync",
+	} {
+		if !strings.Contains(pickerRawStr, needle) {
 			t.Errorf("AstrorderMediaPicker.swift missing %q", needle)
+		}
+	}
+}
+
+func TestIOSPluginWeavingIncludesBiometricsPlugin(t *testing.T) {
+	pyPath, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not available")
+	}
+	// Resolve real Go module dir for github.com/egoist/mygo and verify biometrics
+	// plugin manifest is woven into PluginRegistry.swift with LocalAuthentication.
+	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/egoist/mygo").CombinedOutput()
+	if err != nil {
+		t.Fatalf("resolve mygo module dir: %v (%s)", err, string(out))
+	}
+	mygoDir := strings.TrimSpace(string(out))
+	bioDir := filepath.Join(mygoDir, "plugins", "biometrics")
+	if _, err := os.Stat(filepath.Join(bioDir, "mygo-plugin.json")); err != nil {
+		t.Fatalf("expected mygo biometrics mygo-plugin.json in %s: %v", bioDir, err)
+	}
+
+	// Verify internal/mobile actually imports github.com/egoist/mygo/plugins/biometrics.
+	depsOut, err := exec.Command("go", "list", "-deps", "./internal/mobile").CombinedOutput()
+	if err != nil {
+		t.Fatalf("go list -deps ./internal/mobile failed: %v\n%s", err, string(depsOut))
+	}
+	if !strings.Contains(string(depsOut), "github.com/egoist/mygo/plugins/biometrics") {
+		t.Fatalf("expected ./internal/mobile to import github.com/egoist/mygo/plugins/biometrics")
+	}
+
+	// Extract and execute the exact Python plugin-weaver from scripts/build-ios-unsigned.sh
+	// against a read-only staged PluginRegistry.swift to guarantee CI safety on macOS.
+	scriptBytes, err := os.ReadFile(filepath.Join("scripts", "build-ios-unsigned.sh"))
+	if err != nil {
+		t.Fatalf("read build-ios-unsigned.sh: %v", err)
+	}
+	scriptStr := string(scriptBytes)
+	startMarker := "<<'PYEOF'\n"
+	endMarker := "\nPYEOF"
+	sIdx := strings.Index(scriptStr, startMarker)
+	eIdx := strings.Index(scriptStr[sIdx+len(startMarker):], endMarker)
+	if sIdx < 0 || eIdx < 0 {
+		t.Fatalf("could not locate embedded plugin weaver python block in build-ios-unsigned.sh")
+	}
+	pyCode := scriptStr[sIdx+len(startMarker) : sIdx+len(startMarker)+eIdx]
+
+	tmp := t.TempDir()
+	hostSrc := filepath.Join(tmp, "MyGoHost")
+	if err := os.MkdirAll(hostSrc, 0o755); err != nil {
+		t.Fatalf("mkdir hostSrc: %v", err)
+	}
+	// Stage read-only empty PluginRegistry.swift (mirrors go/pkg/mod 0444 permissions).
+	if err := os.WriteFile(filepath.Join(hostSrc, "PluginRegistry.swift"), []byte("func registerPlugins() {}\n"), 0o444); err != nil {
+		t.Fatalf("stage read-only PluginRegistry.swift: %v", err)
+	}
+	depsFile := filepath.Join(tmp, "deps.txt")
+	if err := os.WriteFile(depsFile, []byte(bioDir+"\n"), 0o644); err != nil {
+		t.Fatalf("write deps.txt: %v", err)
+	}
+	fwFile := filepath.Join(tmp, "fw.txt")
+
+	cmd := exec.Command(pyPath, "-c", pyCode, depsFile, hostSrc, fwFile)
+	if runOut, rErr := cmd.CombinedOutput(); rErr != nil {
+		t.Fatalf("embedded plugin weaver failed: %v\n%s", rErr, string(runOut))
+	}
+
+	regBytes, err := os.ReadFile(filepath.Join(hostSrc, "PluginRegistry.swift"))
+	if err != nil {
+		t.Fatalf("read generated PluginRegistry.swift: %v", err)
+	}
+	if !strings.Contains(string(regBytes), `PluginHost.register("biometrics", BiometricsPlugin())`) {
+		t.Fatalf("PluginRegistry.swift missing BiometricsPlugin registration:\n%s", string(regBytes))
+	}
+	matches, _ := filepath.Glob(filepath.Join(hostSrc, "Plugin_biometrics_*.swift"))
+	if len(matches) == 0 {
+		t.Fatalf("expected copied Plugin_biometrics_*.swift in %s", hostSrc)
+	}
+	fwBytes, err := os.ReadFile(fwFile)
+	if err != nil {
+		t.Fatalf("read generated fw.txt: %v", err)
+	}
+	if !strings.Contains(string(fwBytes), "LocalAuthentication") {
+		t.Fatalf("expected LocalAuthentication in frameworks file, got %q", string(fwBytes))
+	}
+}
+
+func TestIOSVoiceCaptureCgoBridgeConsistency(t *testing.T) {
+	iosGoPath := filepath.Join("internal", "mobile", "voice_capture_ios.go")
+	rawGo, err := os.ReadFile(iosGoPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", iosGoPath, err)
+	}
+	src := string(rawGo)
+
+	// Extract the cgo C preamble block immediately preceding `import "C"`.
+	importIdx := strings.Index(src, "\nimport \"C\"")
+	if importIdx < 0 {
+		t.Fatalf("%s missing import \"C\"", iosGoPath)
+	}
+	beforeImport := src[:importIdx]
+	startComment := strings.LastIndex(beforeImport, "/*")
+	endComment := strings.LastIndex(beforeImport, "*/")
+	if startComment < 0 || endComment <= startComment {
+		t.Fatalf("%s missing cgo C preamble block before import \"C\"", iosGoPath)
+	}
+	preamble := beforeImport[startComment+2 : endComment]
+
+	// Guard against P0-1 regression: //export functions generate non-const C prototypes
+	// in _cgo_export.h; preamble declarations must match without `const` qualifiers.
+	if strings.Contains(preamble, "const uint8_t") || strings.Contains(preamble, "const char") {
+		t.Fatalf("%s cgo preamble contains const qualifier conflicting with //export _cgo_export.h prototypes:\n%s", iosGoPath, preamble)
+	}
+	for _, wantDecl := range []string{
+		"extern void astrorderGoVoicePCMBridge(uint8_t *data, int32_t len);",
+		"extern void astrorderGoVoiceStateBridge(int32_t code, char *msg);",
+	} {
+		if !strings.Contains(preamble, wantDecl) {
+			t.Errorf("%s cgo preamble missing expected non-const prototype %q", iosGoPath, wantDecl)
+		}
+	}
+
+	// Guard against P0-4 Go-side cross-session kill regression.
+	if !strings.Contains(src, "if isOwner {\n\t\t\t\tC.astrorder_ios_voice_stop()") {
+		t.Errorf("%s must guard C.astrorder_ios_voice_stop() with active session ownership check", iosGoPath)
+	}
+
+	// Synthesize the exact _cgo_export.h footer generated by cgo for //export functions
+	// and validate zero prototype conflict with a real C compiler when available.
+	cgoExportUnit := preamble + "\n" +
+		"/* Simulated _cgo_export.h generated by cgo for //export functions */\n" +
+		"extern void astrorderGoVoicePCMBridge(uint8_t* data, int32_t length);\n" +
+		"extern void astrorderGoVoiceStateBridge(int32_t code, char* msg);\n"
+
+	var ccPath string
+	for _, candidate := range []string{"cc", "clang", "gcc"} {
+		if p, lookErr := exec.LookPath(candidate); lookErr == nil {
+			ccPath = p
+			break
+		}
+	}
+	if ccPath != "" {
+		cmd := exec.Command(ccPath, "-x", "c", "-fsyntax-only", "-Wall", "-Wextra", "-Werror", "-")
+		cmd.Stdin = strings.NewReader(cgoExportUnit)
+		if out, cErr := cmd.CombinedOutput(); cErr != nil {
+			t.Fatalf("%s -x c -fsyntax-only detected cgo prototype conflict: %v\n%s", ccPath, cErr, string(out))
+		}
+	}
+
+	// Verify Swift bridge hardening (P0-1 ABI alignment + P0-4 lifecycle/interruption guards).
+	swiftPath := filepath.Join("scripts", "ios-host-patches", "AstrorderVoiceCapture.swift")
+	rawSwift, err := os.ReadFile(swiftPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", swiftPath, err)
+	}
+	swiftSrc := string(rawSwift)
+	for _, needle := range []string{
+		"UnsafeMutablePointer<UInt8>?",
+		"UnsafeMutablePointer<CChar>?",
+		`DispatchQueue(label: "com.astrorder.voice.capture"`,
+		"AVAudioSession.interruptionNotification",
+		"AVAudioSession.routeChangeNotification",
+		"AVAudioEngineConfigurationChange",
+		"UIApplication.shared.isIdleTimerDisabled = true",
+		"UIApplication.shared.isIdleTimerDisabled = false",
+		`@_cdecl("astrorder_ios_voice_start")`,
+		`@_cdecl("astrorder_ios_voice_stop")`,
+	} {
+		if !strings.Contains(swiftSrc, needle) {
+			t.Errorf("%s missing required token %q", swiftPath, needle)
 		}
 	}
 }

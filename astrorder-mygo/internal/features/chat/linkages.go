@@ -20,7 +20,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
@@ -81,44 +81,21 @@ type linkageRuntime struct {
 	mermaidShowSource map[string]bool
 
 	// Quick capture to Noosphere inline bar
-	captureMsgID   string
-	captureTitle   string
-	captureKind    string
-	captureRealmID string
-	captureSaving  bool
+	captureMsgID          string
+	captureTitle          string
+	captureTitleSig       *ui.Signal[string]
+	captureKind           string
+	captureRealmID        string
+	captureSaving         bool
+	captureRealms         []api.NoosphereRealm
+	captureRealmsFetching bool
 
 	// Per-message parsed linkages cache (zero regex work while scrolling!)
 	msgCache map[string]extractedMessageLinkages
-	hasSvc   bool
-	lastSvc  ui.Services
 }
 
-func (rt *linkageRuntime) rememberServices(c *ui.Context) {
-	if c == nil {
-		return
-	}
-	rt.mu.Lock()
-	rt.lastSvc = c.Services()
-	rt.hasSvc = true
-	rt.mu.Unlock()
-}
-
-func writeLinkageClipboard(c *ui.Context, rt *linkageRuntime, text string) {
-	if c != nil {
-		c.Services().WriteClipboard(text)
-		return
-	}
-	if rt != nil {
-		rt.mu.RLock()
-		has := rt.hasSvc
-		svc := rt.lastSvc
-		rt.mu.RUnlock()
-		if has {
-			svc.WriteClipboard(text)
-			return
-		}
-	}
-	go mygo.Clipboard.WriteText(text)
+func writeLinkageClipboard(_ *linkageRuntime, text string) {
+	writeClipboardText(text)
 }
 
 type sqlRunState struct {
@@ -227,6 +204,7 @@ func newLinkageRuntime() *linkageRuntime {
 		bastionPendingConfirm: make(map[string]*bastionConfirmState),
 		codeWrapOverrides:     make(map[string]bool),
 		mermaidShowSource:     make(map[string]bool),
+		captureTitleSig:       ui.NewSignal("").OwnedWrite(),
 		msgCache:              make(map[string]extractedMessageLinkages),
 	}
 }
@@ -1463,7 +1441,7 @@ func (v *View) triggerDBXSQLFileRun(rt *linkageRuntime, snap viewSnapshot, fileP
 	}()
 }
 
-func (v *View) openSQLInDBX(_ *ui.Context, title, sqlText string) {
+func (v *View) openSQLInDBX(title, sqlText string) {
 	t := strings.TrimSpace(title)
 	if t == "" {
 		t = buildSQLSnippetFilename(sqlText, shortHashHex(sqlText))
@@ -1482,7 +1460,7 @@ func (v *View) openSQLFileInDBX(snap viewSnapshot, fullPath, fileName string) {
 		name = baseNameOfPath(fullPath)
 	}
 	if v.client == nil {
-		v.openSQLInDBX(nil, name, "-- SQL 文件："+fullPath)
+		v.openSQLInDBX(name, "-- SQL 文件："+fullPath)
 		return
 	}
 	v.store.PushToast("正在读取 "+name+" 并写入右侧 DBX…", state.ToastInfo, 1600*time.Millisecond)
@@ -1500,7 +1478,7 @@ func (v *View) openSQLFileInDBX(snap viewSnapshot, fullPath, fileName string) {
 			v.invalidate()
 			return
 		}
-		v.openSQLInDBX(nil, name, sqlText)
+		v.openSQLInDBX(name, sqlText)
 		v.invalidate()
 	}()
 }
@@ -1649,14 +1627,14 @@ func (v *View) triggerBastionShellRun(rt *linkageRuntime, blockKey string, sess 
 	}()
 }
 
-func (v *View) fillBastionTerminal(c *ui.Context, sess api.BastionSessionSummary, rawCode string) {
+func (v *View) fillBastionTerminal(sess api.BastionSessionSummary, rawCode string) {
 	cmd := StripShellPromptPrefix(rawCode)
 	if cmd == "" {
 		return
 	}
 	v.openSidecar(sidecarTabBastion)
 	if v.client == nil {
-		writeLinkageClipboard(c, linkagesFor(v), cmd)
+		writeLinkageClipboard(linkagesFor(v), cmd)
 		v.store.PushToast("已打开 SSH 桥接并复制命令", state.ToastInfo, 2200*time.Millisecond)
 		return
 	}
@@ -1680,7 +1658,7 @@ func (v *View) fillBastionTerminal(c *ui.Context, sess api.BastionSessionSummary
 
 // --- Navigation & Composer Quote Helpers ---
 
-func (v *View) appendQuoteToComposer(c *ui.Context, text string) {
+func (v *View) appendQuoteToComposer(text string) {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
 		return
@@ -1692,22 +1670,13 @@ func (v *View) appendQuoteToComposer(c *ui.Context, text string) {
 			st.Composer.Input = strings.TrimRight(st.Composer.Input, "\n") + "\n\n" + trimmed + "\n"
 		}
 	})
-	if c != nil {
-		v.composerInputHandle.Focus(c)
-	}
+	v.focusComposerInput()
 	v.store.PushToast("已引用到输入框", state.ToastInfo, 2*time.Second)
 	v.invalidate()
 }
 
 func (v *View) sendTextDirectlyToSession(text string) {
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" {
-		return
-	}
-	v.store.Update(func(st *state.State) {
-		st.Composer.Input = trimmed
-	})
-	v.submitComposer(false)
+	v.submitDirectText(text)
 }
 
 func (v *View) openInlineArtifactInSidecar(kind, title, code string) {
@@ -1832,25 +1801,27 @@ func (v *View) configureMarkdownLinkages() {
 		return "", false
 	}
 
-	v.mdOpts.OnLink = func(dest string) {
-		if !isSafeMarkdownLinkURL(dest) {
-			return
-		}
-		if v.handleInAppLink(dest) {
-			return
-		}
+	v.mdOpts.OnLink = func(dest string) bool {
 		trimmed := strings.TrimSpace(dest)
+		if strings.HasPrefix(trimmed, "#") {
+			// Let MyGo 1.0 ui/markdown scroll natively to heading/HTML anchors.
+			return false
+		}
+		if !isSafeMarkdownLinkURL(trimmed) {
+			return true
+		}
+		if v.handleInAppLink(trimmed) {
+			return true
+		}
 		lower := strings.ToLower(trimmed)
 		if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "mailto:") {
-			go func(u string) {
-				_ = mygo.Shell.OpenExternal(u)
-			}(trimmed)
-			return
+			v.openExternalURLWithFeedback(trimmed)
+			return true
 		}
 		cleanPath, line, endLine := parseLocalFileHrefWithLine(trimmed)
 		if cleanPath == "" {
 			v.openSidecar(state.SidecarFiles)
-			return
+			return true
 		}
 		curSnap := v.snapshot()
 		if isInlineImagePath(cleanPath) {
@@ -1871,12 +1842,13 @@ func (v *View) configureMarkdownLinkages() {
 					Caption: fullPath,
 					Bytes:   raw,
 				}}, 0)
-				return
+				return true
 			}
 			v.openSidecarForPathAtLine(fullPath, 0, 0)
-			return
+			return true
 		}
 		v.openSidecarForPathAtLine(cleanPath, line, endLine)
+		return true
 	}
 
 	v.mdOpts.LinkMenu = func(m *ui.Menu, dest string) {
@@ -1888,17 +1860,17 @@ func (v *View) configureMarkdownLinkages() {
 		lower := strings.ToLower(trimmed)
 		if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "mailto:") {
 			if isGitLabCIURL(trimmed) && v.store.IsPluginEnabled("gitlab-ci-viewer") {
-				if m.Item("在侧栏 GitLab CI 打开").Chosen() {
+				m.Item("在侧栏 GitLab CI 打开").OnClick(func() {
 					v.openSidecar(sidecarTabGitLab)
-				}
+				})
 			}
-			if m.Item("在默认浏览器中打开").Chosen() {
-				go func(u string) { _ = mygo.Shell.OpenExternal(u) }(trimmed)
-			}
-			if m.Item("复制链接").Chosen() {
-				writeLinkageClipboard(nil, linkagesFor(v), trimmed)
+			m.Item("在默认浏览器中打开").OnClick(func() {
+				v.openExternalURLWithFeedback(trimmed)
+			})
+			m.Item("复制链接").OnClick(func() {
+				writeLinkageClipboard(linkagesFor(v), trimmed)
 				v.store.PushToast("已复制链接", state.ToastSuccess, 2*time.Second)
-			}
+			})
 			m.EditItems()
 			return
 		}
@@ -1907,24 +1879,24 @@ func (v *View) configureMarkdownLinkages() {
 			curSnap := v.snapshot()
 			fullPath := resolveInlinePathWithWorkspace(cleanPath, curSnap.Session.Workspace)
 			if IsSQLFilePath(fullPath) && v.store.IsPluginEnabled("dbx-viewer") {
-				if m.Item("原地执行 SQL").Chosen() {
+				m.Item("原地执行 SQL").OnClick(func() {
 					rt := linkagesFor(v)
 					v.triggerDBXSQLFileRun(rt, curSnap, fullPath, cleanPath)
-				}
-				if m.Item("在 DBX 数据库工具中打开").Chosen() {
+				})
+				m.Item("在 DBX 数据库工具中打开").OnClick(func() {
 					v.openSQLFileInDBX(curSnap, fullPath, baseNameOfPath(fullPath))
-				}
+				})
 			}
 			meta := classifyFileChip(baseNameOfPath(fullPath), "")
 			if meta.SidecarTab == state.SidecarPreview {
-				if m.Item("在侧栏预览打开").Chosen() {
+				m.Item("在侧栏预览打开").OnClick(func() {
 					v.openSidecarForPathAtLine(fullPath, 0, 0)
-				}
+				})
 			}
-			if m.Item("复制文件").Chosen() {
+			m.Item("复制文件").OnClick(func() {
 				v.copyFileLinkToClipboard(curSnap, fullPath)
-			}
-			if m.Item("在右侧代码编辑器打开").Chosen() {
+			})
+			m.Item("在右侧代码编辑器打开").OnClick(func() {
 				if line > 0 {
 					sidecar.QueuePendingLineJump(cleanPath, line, endLine)
 					if fullPath != "" && fullPath != cleanPath {
@@ -1939,380 +1911,502 @@ func (v *View) configureMarkdownLinkages() {
 					st.Sidecar.Error = ""
 				})
 				v.openSidecar(state.SidecarFiles)
-			}
-			if m.Item("用系统默认应用打开").Chosen() {
+			})
+			m.Item("用系统默认应用打开").OnClick(func() {
 				v.openFileLinkWithSystemApp(curSnap, fullPath, "open")
-			}
-			if m.Item("在文件管理器中显示").Chosen() {
+			})
+			m.Item("在文件管理器中显示").OnClick(func() {
 				v.openFileLinkWithSystemApp(curSnap, fullPath, "reveal")
-			}
-			if m.Item("下载到本地").Chosen() {
+			})
+			m.Item("下载到本地").OnClick(func() {
 				v.downloadFileLink(curSnap, fullPath)
-			}
-			if m.Item("复制文件路径").Chosen() {
-				writeLinkageClipboard(nil, linkagesFor(v), fullPath)
+			})
+			m.Item("复制文件路径").OnClick(func() {
+				writeLinkageClipboard(linkagesFor(v), fullPath)
 				v.store.PushToast("已复制路径", state.ToastSuccess, 2*time.Second)
-			}
+			})
 			m.Separator()
 		}
 		m.EditItems()
 	}
 
-	v.mdOpts.CodeBlock = func(c *ui.Context, b *markdown.CodeBlockView) {
-		v.renderMarkdownCodeBlock(c, b)
+	v.mdOpts.CodeBlock = func(b *markdown.CodeBlockView) {
+		v.renderMarkdownCodeBlock(b)
 	}
 }
 
 // --- Braun ET66 Enhanced Code Block Renderer (SQL / Bastion / Mermaid / Artifacts / Diff) ---
 
-func (v *View) renderMarkdownCodeBlock(c *ui.Context, b *markdown.CodeBlockView) {
+func (v *View) renderMarkdownCodeBlock(b *markdown.CodeBlockView) {
 	if b == nil {
 		return
 	}
-	code := b.Code()
 	lang := strings.ToLower(strings.TrimSpace(b.Language))
-	p := theme.For(v.mdDark)
-	snap := v.snapshot()
+	sourceLine := b.SourceLine()
+	seq := v.codeBlockSeq.Add(1)
+	mountKey := fmt.Sprintf("cb-%d-%d", sourceLine, seq)
 	rt := linkagesFor(v)
-	rt.rememberServices(c)
-	blockHash := shortHashHex(lang + "\x00" + code)
-	blockKey := fmt.Sprintf("cb-%s-%d", blockHash, b.Index)
 
-	// 1. Mermaid diagram block gets its own Braun Diagram Card (preview summary + source toggle + Sidecar preview).
-	if IsMermaidBlock(lang, code) && !b.Open {
-		v.renderMermaidCodeCard(c, p, rt, blockKey, code, b)
+	computeKeys := func(code string) (blockHash, stableKey, sqlRunKey string) {
+		blockHash = shortHashHex(lang + "\x00" + code)
+		stableKey = fmt.Sprintf("cb-%s-%d", blockHash, sourceLine)
+		sqlRunKey = "snippet:" + shortHashHex(strings.TrimSpace(strings.ReplaceAll(code, "\r\n", "\n")))
 		return
 	}
 
-	isSQL := IsSQLLanguage(lang) && v.store.IsPluginEnabled("dbx-viewer")
-	isShell := IsShellLanguage(lang) && v.store.IsPluginEnabled("bastion-ssh")
-	artKind, artTitle, isArtifact := ArtifactBlockKind(lang, code)
-	isDiff := lang == "diff" || lang == "patch"
-
-	if isSQL && !b.Open {
-		v.ensureDBXHydrated(rt, false)
-	}
-	if isShell && !b.Open {
-		v.ensureBastionHydrated(rt)
-	}
-
-	sqlRunKey := "snippet:" + shortHashHex(strings.TrimSpace(strings.ReplaceAll(code, "\r\n", "\n")))
-	var sqlRun *sqlRunState
-	var sqlConfirm *sqlConfirmState
-	var bastionRun *bastionRunState
-	var bastionConfirm *bastionConfirmState
-	rt.mu.RLock()
-	if r := rt.dbxRuns[sqlRunKey]; r != nil {
-		cp := *r
-		sqlRun = &cp
-	}
-	if cf := rt.dbxPendingConfirm[sqlRunKey]; cf != nil {
-		cp := *cf
-		sqlConfirm = &cp
-	}
-	sqlPickerOpen := rt.dbxSelectorOpenKey == sqlRunKey
-	if br := rt.bastionRuns[blockKey]; br != nil {
-		cp := *br
-		bastionRun = &cp
-	}
-	if bc := rt.bastionPendingConfirm[blockKey]; bc != nil {
-		cp := *bc
-		bastionConfirm = &cp
-	}
-	bastionSelID := rt.bastionSelected[blockKey]
-	wrapped := rt.codeWrapOverrides[blockKey]
-	rt.mu.RUnlock()
-
-	var dbxTargets []api.DBXProjectTarget
-	var activeDBX *api.DBXProjectTarget
-	var dbxBound bool
-	if isSQL {
-		dbxTargets, activeDBX, dbxBound = resolveDBXTargets(rt, snap)
-	}
-
-	var bastionSessions []api.BastionSessionSummary
-	var activeBastion *api.BastionSessionSummary
-	if isShell {
-		bastionSessions = resolveBastionSessionsForChat(rt, snap)
-		if len(bastionSessions) > 0 {
-			chosen := bastionSessions[0]
-			for _, bs := range bastionSessions {
-				if bs.ID == bastionSelID {
-					chosen = bs
-					break
-				}
-			}
-			activeBastion = &chosen
+	// Lazily hydrate DBX / Bastion metadata once the code fence closes.
+	ui.Watch(func() bool {
+		_ = v.store.PluginsSig().Get()
+		return !b.Open()
+	}, func(closed, _ bool) {
+		if !closed {
+			return
 		}
-	}
+		if IsSQLLanguage(lang) && v.store.IsPluginEnabled("dbx-viewer") {
+			v.ensureDBXHydrated(rt, false)
+		}
+		if IsShellLanguage(lang) && v.store.IsPluginEnabled("bastion-ssh") {
+			v.ensureBastionHydrated(rt)
+		}
+	})
 
-	langBadge := strings.ToUpper(lang)
-	if langBadge == "" {
-		langBadge = "CODE"
-	}
+	wrappedSig := ui.NewSignal(false).OwnedWrite()
+	mermaidShowSourceSig := ui.NewSignal(false).OwnedWrite()
+	isMermaidMemo := ui.NewMemo(func() bool {
+		if b.Open() {
+			return false
+		}
+		return IsMermaidBlock(lang, b.Code())
+	})
 
-	ui.Column(c.Key("code-card-"+blockKey)).
-		WidthPercent(100).
-		Radius(10).
-		Background(p.CodeBg).
-		Border(1, p.CodeBorder).
-		Clip().
-		Children(func() {
-			// Braun ET66 Header Toolbar
-			ui.Row(c.Key("code-hdr-"+blockKey)).
-				WidthPercent(100).
-				Padding(6, 10).
-				Gap(6).
-				AlignItems(ui.Center).
-				Wrap().
-				Background(p.CardActive).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(p.CodeBorder).
-				Children(func() {
-					// Language badge
-					ui.Row(c).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
-						if isSQL {
-							svgIcon(c, "database", 12.5, p.Emerald)
-						} else if isShell {
-							svgIcon(c, "terminal", 12.5, p.Orange)
-						} else if isArtifact {
-							svgIcon(c, "eye", 12.5, p.Violet)
-						} else if isDiff {
-							svgIcon(c, "file-diff", 12.5, p.Amber)
-						}
-						ui.Text(c, langBadge).
-							Font("monospace").
-							FontSize(10.5).
-							FontWeight(700).
-							TextColor(p.Muted).
-							SingleLine()
-					})
+	// 1. Mermaid diagram block gets its own Braun Diagram Card once its closing fence arrives;
+	// while streaming (or for all non-Mermaid languages), show the enhanced Braun Code Card.
+	ui.Show(isMermaidMemo, func() {
+		v.renderMermaidCodeCard(rt, mountKey, b, mermaidShowSourceSig, computeKeys)
+	}, func() {
+		langBadge := strings.ToUpper(lang)
+		if langBadge == "" {
+			langBadge = "CODE"
+		}
+		isDiff := lang == "diff" || lang == "patch"
 
-					ui.Spacer(c)
+		ui.Column().Key("code-card-"+mountKey).
+			Style(
+				style.Width(style.Percent(100)),
+				style.Radius(10),
+				style.Background(func() style.Color { return theme.For(v.store.DarkSig().Get()).CodeBg }),
+				style.BorderWidth(1),
+				style.BorderColor(func() style.Color { return theme.For(v.store.DarkSig().Get()).CodeBorder }),
+				style.Overflow(style.Clip),
+			).
+			Children(func() {
+				// Braun ET66 Header Toolbar
+				ui.Row().Key("code-hdr-"+mountKey).
+					Style(
+						style.Width(style.Percent(100)),
+						style.Padding(6, 10),
+						style.Gap(6),
+						style.Align(style.Center),
+						style.Wrap(true),
+						style.Background(func() style.Color { return theme.For(v.store.DarkSig().Get()).CardActive }),
+						style.BorderColor(func() style.Color { return theme.For(v.store.DarkSig().Get()).CodeBorder }),
+						style.BorderWidth(0, 0, 1, 0),
+					).
+					Children(func() {
+						// Language badge (reacts to theme, plugins & closed artifact detection)
+						ui.Dynamic(func() {
+							p := theme.For(v.store.DarkSig().Get())
+							_ = v.store.PluginsSig().Get()
+							open := b.Open()
+							code := ""
+							if !open && (lang == "xml" || lang == "json" || lang == "html" || lang == "htm" || lang == "svg" || lang == "drawio" || lang == "mxfile" || lang == "excalidraw") {
+								code = b.Code()
+							}
+							isSQL := IsSQLLanguage(lang) && v.store.IsPluginEnabled("dbx-viewer")
+							isShell := IsShellLanguage(lang) && v.store.IsPluginEnabled("bastion-ssh")
+							_, _, isArtifact := ArtifactBlockKind(lang, code)
 
-					// --- DBX SQL Direct Execution Controls ---
-					if isSQL {
-						targetLabel := "关联数据库"
-						isProd := false
-						if activeDBX != nil {
-							targetLabel = activeDBX.FormatLabel()
-							isProd = activeDBX.IsProd
-						}
-						tBg, tBorder, tInk := p.CardBg, p.Border, p.Ink
-						if isProd {
-							tBg, tBorder, tInk = p.RedSoft, p.Red.Alpha(0.5), p.Red
-						} else if sqlPickerOpen {
-							tBg, tBorder, tInk = p.OrangeSoft, p.Orange, p.Orange
-						}
-						targetBtn := ui.Row(c.Key("sql-target-"+blockKey)).
-							Height(24).
-							Padding(0, 8).
-							Gap(5).
-							AlignItems(ui.Center).
-							Radius(6).
-							Background(tBg).
-							Border(1, tBorder).
-							Cursor(ui.CursorPointer).
-							Tooltip("切换或绑定 DBX 目标数据库").
-							Label("目标数据库 " + targetLabel).
-							Shrink(0)
-						if targetBtn.Hovered() && !isProd && !sqlPickerOpen {
-							targetBtn.Background(p.CardHover).Border(1, p.BorderStrong)
-						}
-						targetBtn.Children(func() {
-							svgIcon(c, "database", 11.5, tInk)
-							ui.Text(c, targetLabel).FontSize(11).FontWeight(600).TextColor(tInk).SingleLine().MaxWidth(240).Ellipsis("…")
-							if isProd {
-								ui.Box(c).Padding(0.5, 4).Radius(4).Background(p.Red).Shrink(0).Children(func() {
-									ui.Text(c, "PROD").Font("monospace").FontSize(9).FontWeight(700).TextColor(ui.Hex("#FFFFFF")).SingleLine()
+							ui.Row().Style(style.Gap(5), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+								if isSQL {
+									svgIcon("database", 12.5, p.Emerald)
+								} else if isShell {
+									svgIcon("terminal", 12.5, p.Orange)
+								} else if isArtifact {
+									svgIcon("eye", 12.5, p.Violet)
+								} else if isDiff {
+									svgIcon("file-diff", 12.5, p.Amber)
+								}
+								ui.Text(langBadge).
+									Style(style.Font("monospace"), style.FontSize(10.5), style.FontWeight(700), style.TextColor(p.Muted), style.SingleLine(true))
+							})
+						})
+
+						ui.Spacer()
+
+						// Context-sensitive DBX SQL / Bastion SSH / Artifact / Diff action chips
+						ui.Dynamic(func() {
+							p := theme.For(v.store.DarkSig().Get())
+							_ = v.store.PluginsSig().Get()
+							_ = v.store.ActiveSessionSig().Get()
+							v.linkagesRev.Track()
+
+							open := b.Open()
+							if open {
+								return
+							}
+							code := b.Code()
+							snap := v.snapshot()
+							blockHash, stableKey, sqlRunKey := computeKeys(code)
+
+							isSQL := IsSQLLanguage(lang) && v.store.IsPluginEnabled("dbx-viewer")
+							isShell := IsShellLanguage(lang) && v.store.IsPluginEnabled("bastion-ssh")
+							artKind, artTitle, isArtifact := ArtifactBlockKind(lang, code)
+
+							var sqlRun *sqlRunState
+							var bastionRun *bastionRunState
+							rt.mu.RLock()
+							if r := rt.dbxRuns[sqlRunKey]; r != nil {
+								cp := *r
+								sqlRun = &cp
+							}
+							sqlPickerOpen := rt.dbxSelectorOpenKey == sqlRunKey
+							if br := rt.bastionRuns[stableKey]; br != nil {
+								cp := *br
+								bastionRun = &cp
+							}
+							bastionSelID := rt.bastionSelected[stableKey]
+							rt.mu.RUnlock()
+
+							var dbxTargets []api.DBXProjectTarget
+							var activeDBX *api.DBXProjectTarget
+							var dbxBound bool
+							if isSQL {
+								dbxTargets, activeDBX, dbxBound = resolveDBXTargets(rt, snap)
+							}
+
+							var activeBastion *api.BastionSessionSummary
+							if isShell {
+								bastionSessions := resolveBastionSessionsForChat(rt, snap)
+								if len(bastionSessions) > 0 {
+									chosen := bastionSessions[0]
+									for _, bs := range bastionSessions {
+										if bs.ID == bastionSelID {
+											chosen = bs
+											break
+										}
+									}
+									activeBastion = &chosen
+								}
+							}
+
+							// --- DBX SQL Direct Execution Controls ---
+							if isSQL {
+								targetLabel := "关联数据库"
+								isProd := false
+								if activeDBX != nil {
+									targetLabel = activeDBX.FormatLabel()
+									isProd = activeDBX.IsProd
+								}
+								tBg, tBorder, tInk := p.CardBg, p.Border, p.Ink
+								if isProd {
+									tBg, tBorder, tInk = p.RedSoft, p.Red.Alpha(0.5), p.Red
+								} else if sqlPickerOpen {
+									tBg, tBorder, tInk = p.OrangeSoft, p.Orange, p.Orange
+								}
+								targetAttrs := []style.Attr{
+									style.Height(24),
+									style.Padding(0, 8),
+									style.Gap(5),
+									style.Align(style.Center),
+									style.Radius(6),
+									style.Background(tBg),
+									style.BorderWidth(1),
+									style.BorderColor(tBorder),
+									style.Cursor(style.CursorPointer),
+									style.NoShrink(true),
+								}
+								if !isProd && !sqlPickerOpen {
+									targetAttrs = append(targetAttrs, style.Hover(style.Background(p.CardHover), style.BorderColor(p.BorderStrong)))
+								}
+								targetBtn := ui.Row().Key("sql-target-" + mountKey).
+									Style(targetAttrs...).Tooltip("切换或绑定 DBX 目标数据库").
+									Label("目标数据库 " + targetLabel)
+								targetBtn.Children(func() {
+									svgIcon("database", 11.5, tInk)
+									ui.Text(targetLabel).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(tInk), style.SingleLine(true), style.MaxWidth(240), style.Ellipsis("…"))
+									if isProd {
+										ui.Box().Style(style.Padding(0.5, 4), style.Radius(4), style.Background(p.Red), style.NoShrink(true)).Children(func() {
+											ui.Text("PROD").Style(style.Font("monospace"), style.FontSize(9), style.FontWeight(700), style.TextColor(style.Hex("#FFFFFF")), style.SingleLine(true))
+										})
+									}
+									svgIcon("chevron-down", 10.5, p.Muted)
+								})
+								targetBtn.OnClick(func() {
+									v.ensureDBXHydrated(rt, !dbxBound && len(dbxTargets) == 0)
+									rt.mu.Lock()
+									if rt.dbxSelectorOpenKey == sqlRunKey {
+										rt.dbxSelectorOpenKey = ""
+									} else {
+										rt.dbxSelectorOpenKey = sqlRunKey
+									}
+									rt.mu.Unlock()
+									v.linkagesRev.Bump()
+								})
+
+								if sqlRun != nil && sqlRun.Running {
+									cancelBtn := linkageChipBtn("sql-cancel-"+mountKey, p, "stop", "取消", "取消正在执行的 SQL 查询", p.RedSoft, p.Red, p.Red)
+									cancelBtn.OnClick(func() {
+										v.cancelDBXSQLRun(rt, sqlRunKey)
+									})
+								} else {
+									runBg, runBorder, runInk := p.Orange, p.Orange, style.Hex("#FFFFFF")
+									if isProd {
+										runBg, runBorder = p.Red, p.Red
+									}
+									runBtn := linkageChipBtn("sql-run-"+mountKey, p, "play", "执行 SQL", "通过 DBX 原地执行此 SQL（只读一键直出，写入/DDL 自动二次确认）", runBg, runBorder, runInk)
+									runBtn.OnClick(func() {
+										v.triggerDBXSQLRun(rt, snap, sqlRunKey, code, "snippet", buildSQLSnippetFilename(code, blockHash), "", activeDBX, false)
+									})
+								}
+
+								dbxOpenBtn := linkageChipBtn("sql-open-dbx-"+mountKey, p, "database", "在 DBX 打开", "在右侧 DBX 数据库工作台打开此 SQL", p.CardBg, p.Border, p.Ink)
+								dbxOpenBtn.OnClick(func() {
+									v.openSQLInDBX(buildSQLSnippetFilename(code, blockHash), code)
 								})
 							}
-							svgIcon(c, "chevron-down", 10.5, p.Muted)
+
+							// --- Bastion SSH Shell Execution Controls ---
+							if isShell {
+								if activeBastion != nil {
+									dangerous := IsDangerousShellCommand(StripShellPromptPrefix(code))
+									if bastionRun != nil && bastionRun.Running {
+										stopBtn := linkageChipBtn("bastion-stop-"+mountKey, p, "stop", "停止 (Ctrl+C)", "发送 Ctrl+C 中断远程命令", p.RedSoft, p.Red, p.Red)
+										sid := activeBastion.ID
+										stopBtn.OnClick(func() {
+											if v.client == nil {
+												return
+											}
+											go func() {
+												ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+												defer cancel()
+												_ = v.client.InterruptBastionSession(ctx, sid)
+											}()
+										})
+									} else {
+										lbl := "执行 (" + truncateRunesEllipsis(activeBastion.Title, 18) + ")"
+										bg, bd, ink := p.EmeraldSoft, p.Emerald.Alpha(0.45), p.Emerald
+										if dangerous {
+											lbl = "确认执行 (" + truncateRunesEllipsis(activeBastion.Title, 16) + ")"
+											bg, bd, ink = p.RedSoft, p.Red.Alpha(0.5), p.Red
+										}
+										execBtn := linkageChipBtn("bastion-exec-"+mountKey, p, "play", lbl, "在 SSH 桥接终端执行并捕获输出", bg, bd, ink)
+										bsCopy := *activeBastion
+										execBtn.OnClick(func() {
+											v.triggerBastionShellRun(rt, stableKey, bsCopy, code, false)
+										})
+									}
+									fillBtn := linkageChipBtn("bastion-fill-"+mountKey, p, "terminal", "填到终端", "仅填入右侧 SSH 桥接终端输入框，不自动回车", p.CardBg, p.Border, p.Muted)
+									bsCopy := *activeBastion
+									fillBtn.OnClick(func() {
+										v.fillBastionTerminal(bsCopy, code)
+									})
+								} else {
+									openSSHBtn := linkageChipBtn("bastion-open-"+mountKey, p, "terminal", "SSH 桥接", "打开右侧 SSH 桥接终端", p.CardBg, p.Border, p.Muted)
+									openSSHBtn.OnClick(func() {
+										v.openSidecar(sidecarTabBastion)
+									})
+								}
+							}
+
+							// --- Inline Artifact Preview (HTML / SVG / Draw.io / Excalidraw) ---
+							if isArtifact {
+								lbl := "预览"
+								if artKind == "drawio" || artKind == "excalidraw" {
+									lbl = "打开编辑器"
+								}
+								prevBtn := linkageChipBtn("art-prev-"+mountKey, p, "eye", lbl, "在右侧工作台预览/编辑 "+artTitle, p.VioletSoft, p.Violet.Alpha(0.4), p.Violet)
+								prevBtn.OnClick(func() {
+									v.openInlineArtifactInSidecar(artKind, artTitle, code)
+								})
+							}
+
+							// --- Diff / Patch Sidecar Changes ---
+							if isDiff {
+								chgBtn := linkageChipBtn("diff-changes-"+mountKey, p, "file-diff", "工作区变更", "在右侧变更面板查看 Git Diff", p.AmberSoft, p.Amber.Alpha(0.4), p.Amber)
+								chgBtn.OnClick(func() {
+									v.openSidecar(state.SidecarChanges)
+								})
+							}
 						})
-						if targetBtn.Clicked() {
-							v.ensureDBXHydrated(rt, !dbxBound && len(dbxTargets) == 0)
-							rt.mu.Lock()
-							if rt.dbxSelectorOpenKey == sqlRunKey {
-								rt.dbxSelectorOpenKey = ""
-							} else {
-								rt.dbxSelectorOpenKey = sqlRunKey
-							}
-							rt.mu.Unlock()
-						}
 
-						if sqlRun != nil && sqlRun.Running {
-							cancelBtn := linkageChipBtn(c, "sql-cancel-"+blockKey, p, "stop", "取消", "取消正在执行的 SQL 查询", p.RedSoft, p.Red, p.Red)
-							if cancelBtn.Clicked() {
-								v.cancelDBXSQLRun(rt, sqlRunKey)
-							}
-						} else {
-							runBg, runBorder, runInk := p.Orange, p.Orange, ui.Hex("#FFFFFF")
-							if isProd {
-								runBg, runBorder = p.Red, p.Red
-							}
-							runBtn := linkageChipBtn(c, "sql-run-"+blockKey, p, "play", "执行 SQL", "通过 DBX 原地执行此 SQL（只读一键直出，写入/DDL 自动二次确认）", runBg, runBorder, runInk)
-							if runBtn.Clicked() {
-								v.triggerDBXSQLRun(rt, snap, sqlRunKey, code, "snippet", buildSQLSnippetFilename(code, blockHash), "", activeDBX, false)
-							}
-						}
+						// Universal Quote + Wrap/Scroll toggle (never rebuilt by DBX/Bastion/streaming updates)
+						ui.Dynamic(func() {
+							p := theme.For(v.store.DarkSig().Get())
+							wrapped := wrappedSig.Get()
 
-						dbxOpenBtn := linkageChipBtn(c, "sql-open-dbx-"+blockKey, p, "database", "在 DBX 打开", "在右侧 DBX 数据库工作台打开此 SQL", p.CardBg, p.Border, p.Ink)
-						if dbxOpenBtn.Clicked() {
-							v.openSQLInDBX(c, buildSQLSnippetFilename(code, blockHash), code)
-						}
+							quoteBtn := linkageChipBtn("cb-quote-"+mountKey, p, "chat", "引用", "引用此代码块到输入框", p.CardBg, p.Border, p.Muted)
+							quoteBtn.OnClick(func() {
+								curCode := ui.Untrack(b.Code)
+								v.appendQuoteToComposer(fmt.Sprintf("```%s\n%s\n```", lang, strings.TrimSpace(curCode)))
+							})
+
+							wrapLbl := "换行"
+							if wrapped {
+								wrapLbl = "滚动"
+							}
+							wrapBtn := linkageChipBtn("cb-wrap-"+mountKey, p, "", wrapLbl, "切换代码换行/横向滚动", p.CardBg, p.Border, p.Muted)
+							wrapBtn.OnClick(func() {
+								next := !wrappedSig.Peek()
+								wrappedSig.Set(next)
+								curCode := ui.Untrack(b.Code)
+								_, stableKey, _ := computeKeys(curCode)
+								rt.mu.Lock()
+								rt.codeWrapOverrides[stableKey] = next
+								rt.mu.Unlock()
+							})
+						})
+
+						// Native MyGo 1.0 CopyButton (automatically disables while b.Open() and shows 2s feedback)
+						b.CopyButton()
+					})
+
+				// Dynamic Top Panels: DBX Target Selector / SQL Confirm Banner / Bastion Confirm Banner
+				ui.Dynamic(func() {
+					p := theme.For(v.store.DarkSig().Get())
+					_ = v.store.PluginsSig().Get()
+					_ = v.store.ActiveSessionSig().Get()
+					v.linkagesRev.Track()
+
+					if b.Open() {
+						return
+					}
+					code := b.Code()
+					snap := v.snapshot()
+					_, stableKey, sqlRunKey := computeKeys(code)
+
+					isSQL := IsSQLLanguage(lang) && v.store.IsPluginEnabled("dbx-viewer")
+					isShell := IsShellLanguage(lang) && v.store.IsPluginEnabled("bastion-ssh")
+
+					var sqlConfirm *sqlConfirmState
+					var bastionConfirm *bastionConfirmState
+					var singleActive bool
+					rt.mu.RLock()
+					sqlPickerOpen := rt.dbxSelectorOpenKey == sqlRunKey
+					if cf := rt.dbxPendingConfirm[sqlRunKey]; cf != nil {
+						cp := *cf
+						sqlConfirm = &cp
+						singleActive = rt.activeSingleModal != nil && rt.activeSingleModal.RunKey == cf.RunKey
+					}
+					if bc := rt.bastionPendingConfirm[stableKey]; bc != nil {
+						cp := *bc
+						bastionConfirm = &cp
+					}
+					rt.mu.RUnlock()
+
+					if isSQL && sqlPickerOpen {
+						dbxTargets, activeDBX, dbxBound := resolveDBXTargets(rt, snap)
+						v.renderDBXTargetSelectorPanel(p, rt, snap, sqlRunKey, dbxTargets, activeDBX, dbxBound)
 					}
 
-					// --- Bastion SSH Shell Execution Controls ---
-					if isShell {
-						if activeBastion != nil {
-							dangerous := IsDangerousShellCommand(StripShellPromptPrefix(code))
-							if bastionRun != nil && bastionRun.Running {
-								stopBtn := linkageChipBtn(c, "bastion-stop-"+blockKey, p, "stop", "停止 (Ctrl+C)", "发送 Ctrl+C 中断远程命令", p.RedSoft, p.Red, p.Red)
-								if stopBtn.Clicked() && v.client != nil {
-									sid := activeBastion.ID
-									go func() {
-										ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-										defer cancel()
-										_ = v.client.InterruptBastionSession(ctx, sid)
-									}()
-								}
-							} else {
-								lbl := "执行 (" + truncateRunesEllipsis(activeBastion.Title, 18) + ")"
-								bg, bd, ink := p.EmeraldSoft, p.Emerald.Alpha(0.45), p.Emerald
-								if dangerous {
-									lbl = "确认执行 (" + truncateRunesEllipsis(activeBastion.Title, 16) + ")"
-									bg, bd, ink = p.RedSoft, p.Red.Alpha(0.5), p.Red
-								}
-								execBtn := linkageChipBtn(c, "bastion-exec-"+blockKey, p, "play", lbl, "在 SSH 桥接终端执行并捕获输出", bg, bd, ink)
-								if execBtn.Clicked() {
-									v.triggerBastionShellRun(rt, blockKey, *activeBastion, code, false)
-								}
-							}
-							fillBtn := linkageChipBtn(c, "bastion-fill-"+blockKey, p, "terminal", "填到终端", "仅填入右侧 SSH 桥接终端输入框，不自动回车", p.CardBg, p.Border, p.Muted)
-							if fillBtn.Clicked() {
-								v.fillBastionTerminal(c, *activeBastion, code)
-							}
-						} else {
-							openSSHBtn := linkageChipBtn(c, "bastion-open-"+blockKey, p, "terminal", "SSH 桥接", "打开右侧 SSH 桥接终端", p.CardBg, p.Border, p.Muted)
-							if openSSHBtn.Clicked() {
-								v.openSidecar(sidecarTabBastion)
-							}
-						}
+					// SQL Write/DDL/PROD Safety Confirmation now opens as centered SqlExecuteConfirmModal
+					// on ui.Overlay; suppress duplicate inline banner while the modal is active.
+					if isSQL && sqlConfirm != nil && !singleActive {
+						v.renderSQLConfirmBanner(p, rt, snap, sqlConfirm)
 					}
 
-					// --- Inline Artifact Preview (HTML / SVG / Draw.io / Excalidraw) ---
-					if isArtifact {
-						lbl := "预览"
-						if artKind == "drawio" || artKind == "excalidraw" {
-							lbl = "打开编辑器"
-						}
-						prevBtn := linkageChipBtn(c, "art-prev-"+blockKey, p, "eye", lbl, "在右侧工作台预览/编辑 "+artTitle, p.VioletSoft, p.Violet.Alpha(0.4), p.Violet)
-						if prevBtn.Clicked() {
-							v.openInlineArtifactInSidecar(artKind, artTitle, code)
-						}
-					}
-
-					// --- Diff / Patch Sidecar Changes ---
-					if isDiff {
-						chgBtn := linkageChipBtn(c, "diff-changes-"+blockKey, p, "file-diff", "工作区变更", "在右侧变更面板查看 Git Diff", p.AmberSoft, p.Amber.Alpha(0.4), p.Amber)
-						if chgBtn.Clicked() {
-							v.openSidecar(state.SidecarChanges)
-						}
-					}
-
-					// Universal Quote-to-Composer button
-					quoteBtn := linkageChipBtn(c, "cb-quote-"+blockKey, p, "chat", "引用", "引用此代码块到输入框", p.CardBg, p.Border, p.Muted)
-					if quoteBtn.Clicked() {
-						v.appendQuoteToComposer(c, fmt.Sprintf("```%s\n%s\n```", lang, strings.TrimSpace(code)))
-					}
-
-					// Universal Wrap toggle
-					wrapLbl := "换行"
-					if wrapped {
-						wrapLbl = "滚动"
-					}
-					wrapBtn := linkageChipBtn(c, "cb-wrap-"+blockKey, p, "", wrapLbl, "切换代码换行/横向滚动", p.CardBg, p.Border, p.Muted)
-					if wrapBtn.Clicked() {
-						rt.mu.Lock()
-						rt.codeWrapOverrides[blockKey] = !wrapped
-						rt.mu.Unlock()
-					}
-
-					// Universal Copy button
-					copyBtn := linkageChipBtn(c, "cb-copy-"+blockKey, p, "copy", "复制", "复制代码内容", p.CardBg, p.Border, p.Muted)
-					if copyBtn.Clicked() {
-						writeLinkageClipboard(c, rt, code)
-						v.store.PushToast("已复制代码", state.ToastSuccess, 1800*time.Millisecond)
+					// Inline Bastion Dangerous Command Confirmation Guard
+					if isShell && bastionConfirm != nil {
+						v.renderBastionConfirmBanner(p, rt, bastionConfirm)
 					}
 				})
 
-			// Inline DBX Target Selector Dropdown (when opened)
-			if isSQL && sqlPickerOpen {
-				v.renderDBXTargetSelectorPanel(c, p, rt, snap, sqlRunKey, dbxTargets, activeDBX, dbxBound)
-			}
+				// Syntax-highlighted Code Body from MyGo markdown engine.
+				// Switching wrappedSig swaps WrapCode around b.Body() so BOTH wrap and horizontal-scroll
+				// modes preserve syntax highlighting and ShareSelection + markdown.CopyData compatibility.
+				ui.Column().Key("code-body-"+mountKey).Style(style.Width(style.Percent(100)), style.Padding(4, 6)).Children(func() {
+					ui.Show(wrappedSig, func() {
+						prev := v.mdOpts.WrapCode
+						v.mdOpts.WrapCode = true
+						b.Body()
+						v.mdOpts.WrapCode = prev
+					}, func() {
+						prev := v.mdOpts.WrapCode
+						v.mdOpts.WrapCode = false
+						b.Body()
+						v.mdOpts.WrapCode = prev
+					})
+				})
 
-			// SQL Write/DDL/PROD Safety Confirmation now opens as centered SqlExecuteConfirmModal
-			// on ui.Overlay; suppress duplicate inline banner while the modal is active.
-			if isSQL && sqlConfirm != nil {
-				rt.mu.RLock()
-				singleActive := rt.activeSingleModal != nil && rt.activeSingleModal.RunKey == sqlConfirm.RunKey
-				rt.mu.RUnlock()
-				if !singleActive {
-					v.renderSQLConfirmBanner(c, p, rt, snap, sqlConfirm)
-				}
-			}
+				// Dynamic Bottom Panels: Inline DBX SQL Result Card / Bastion SSH Output Card
+				ui.Dynamic(func() {
+					p := theme.For(v.store.DarkSig().Get())
+					_ = v.store.PluginsSig().Get()
+					_ = v.store.ActiveSessionSig().Get()
+					v.linkagesRev.Track()
 
-			// Inline Bastion Dangerous Command Confirmation Guard
-			if isShell && bastionConfirm != nil {
-				v.renderBastionConfirmBanner(c, p, rt, bastionConfirm)
-			}
+					if b.Open() {
+						return
+					}
+					code := b.Code()
+					snap := v.snapshot()
+					_, stableKey, sqlRunKey := computeKeys(code)
 
-			// Syntax-highlighted Code Body from MyGo markdown engine
-			ui.Box(c.Key("code-body-"+blockKey)).WidthPercent(100).Padding(8, 12).Children(func() {
-				b.Body(c)
+					isSQL := IsSQLLanguage(lang) && v.store.IsPluginEnabled("dbx-viewer")
+					isShell := IsShellLanguage(lang) && v.store.IsPluginEnabled("bastion-ssh")
+
+					var sqlRun *sqlRunState
+					var bastionRun *bastionRunState
+					rt.mu.RLock()
+					if r := rt.dbxRuns[sqlRunKey]; r != nil {
+						cp := *r
+						sqlRun = &cp
+					}
+					if br := rt.bastionRuns[stableKey]; br != nil {
+						cp := *br
+						bastionRun = &cp
+					}
+					rt.mu.RUnlock()
+
+					if isSQL && sqlRun != nil {
+						v.renderInlineSQLResultCard(p, rt, snap, sqlRun)
+					}
+					if isShell && bastionRun != nil {
+						v.renderBastionResultCard(p, rt, bastionRun)
+					}
+				})
 			})
-
-			// Inline DBX SQL Tabular Execution Result Card
-			if isSQL && sqlRun != nil {
-				v.renderInlineSQLResultCard(c, p, rt, snap, sqlRun)
-			}
-
-			// Inline Bastion SSH Output Card
-			if isShell && bastionRun != nil {
-				v.renderBastionResultCard(c, p, rt, bastionRun)
-			}
-		})
+	})
 }
 
-func linkageChipBtn(c *ui.Context, key string, p theme.Palette, iconName, label, tip string, bg, border, ink ui.Color) ui.Element {
-	btn := ui.Row(c.Key(key)).
-		Height(24).
-		Padding(0, 7).
-		Gap(4).
-		AlignItems(ui.Center).
-		Radius(6).
-		Background(bg).
-		Border(1, border).
-		Cursor(ui.CursorPointer).
-		Tooltip(tip).
-		Label(label).
-		Shrink(0)
-	if btn.Hovered() && bg == p.CardBg {
-		btn.Background(p.CardHover).Border(1, p.BorderStrong)
+func linkageChipBtn(key string, p theme.Palette, iconName, label, tip string, bg, border, ink style.Color) ui.Element {
+	attrs := []style.Attr{
+		style.Height(24),
+		style.Padding(0, 7),
+		style.Gap(4),
+		style.Align(style.Center),
+		style.Radius(6),
+		style.Background(bg),
+		style.BorderWidth(1),
+		style.BorderColor(border),
+		style.Cursor(style.CursorPointer),
+		style.NoShrink(true),
 	}
+	if bg == p.CardBg {
+		attrs = append(attrs, style.Hover(style.Background(p.CardHover), style.BorderColor(p.BorderStrong)))
+	}
+	btn := ui.Row().Key(key).Style(attrs...).Tooltip(tip).Label(label)
 	btn.Children(func() {
 		if iconName != "" {
-			svgIcon(c, iconName, 11.5, ink)
+			svgIcon(iconName, 11.5, ink)
 		}
 		if label != "" {
-			ui.Text(c, label).FontSize(11).FontWeight(600).TextColor(ink).SingleLine()
+			ui.Text(label).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(ink), style.SingleLine(true))
 		}
 	})
 	return btn
 }
 
 func (v *View) renderDBXTargetSelectorPanel(
-	c *ui.Context,
 	p theme.Palette,
 	rt *linkageRuntime,
 	snap viewSnapshot,
@@ -2326,40 +2420,36 @@ func (v *View) renderDBXTargetSelectorPanel(
 	lastErr := rt.dbxLastErr
 	rt.mu.RUnlock()
 
-	ui.Column(c.Key("dbx-picker-"+runKey)).
-		WidthPercent(100).
-		Padding(8, 10).
-		Gap(6).
-		Background(p.CardBg).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(p.Border).
+	ui.Column().Key("dbx-picker-"+runKey).
+		Style(style.Width(style.Percent(100)), style.Padding(8, 10), style.Gap(6), style.Background(p.CardBg), style.BorderColor(p.Border), style.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
-			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Children(func() {
+			ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(6)).Children(func() {
 				hdr := "本项目已绑定数据库"
 				if !fromBinding {
 					hdr = "可用 DBX 连接（未绑定项目默认库，可直接选用或一键绑定）"
 				}
-				ui.Text(c, hdr).FontSize(11).FontWeight(650).TextColor(p.Muted).SingleLine().Grow(1).MinWidth(0)
+				ui.Text(hdr).Style(style.FontSize(11), style.FontWeight(650), style.TextColor(p.Muted), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 				if loading {
-					theme.LiveSpinner(c, p, 11)
+					theme.LiveSpinner(p, 11)
 				}
-				refBtn := linkageChipBtn(c, "dbx-ref-"+runKey, p, "refresh", "刷新", "重新拉取 DBX 绑定与连接列表", p.CardBg, p.Border, p.Muted)
-				if refBtn.Clicked() {
+				refBtn := linkageChipBtn("dbx-ref-"+runKey, p, "refresh", "刷新", "重新拉取 DBX 绑定与连接列表", p.CardBg, p.Border, p.Muted)
+				refBtn.OnClick(func() {
 					v.ensureDBXHydrated(rt, true)
-				}
-				closeBtn := linkageChipBtn(c, "dbx-pick-close-"+runKey, p, "x", "", "关闭选择面板", p.CardBg, p.Border, p.Muted)
-				if closeBtn.Clicked() {
+				})
+				closeBtn := linkageChipBtn("dbx-pick-close-"+runKey, p, "x", "", "关闭选择面板", p.CardBg, p.Border, p.Muted)
+				closeBtn.OnClick(func() {
 					rt.mu.Lock()
 					rt.dbxSelectorOpenKey = ""
 					rt.mu.Unlock()
-				}
+					v.linkagesRev.Bump()
+				})
 			})
 
 			if lastErr != "" {
-				ui.Text(c, "连接 DBX 失败："+lastErr).FontSize(11).TextColor(p.Red).Wrap()
+				ui.Text("连接 DBX 失败："+lastErr).Style(style.FontSize(11), style.TextColor(p.Red))
 			}
 			if len(targets) == 0 && !loading {
-				ui.Text(c, "暂未检测到 DBX 数据库连接，请先在右侧「数据库」工作台配置连接后点击刷新。").FontSize(11.5).TextColor(p.Subtle).Wrap()
+				ui.Text("暂未检测到 DBX 数据库连接，请先在右侧「数据库」工作台配置连接后点击刷新。").Style(style.FontSize(11.5), style.TextColor(p.Subtle))
 			}
 
 			for idx, t := range targets {
@@ -2369,54 +2459,59 @@ func (v *View) renderDBXTargetSelectorPanel(
 				if isSel {
 					rowBg = p.OrangeSoft
 				}
-				row := ui.Row(c.Key(fmt.Sprintf("dbx-opt-%s-%d", runKey, idx))).
-					WidthPercent(100).
-					Padding(5, 8).
-					Gap(6).
-					AlignItems(ui.Center).
-					Radius(6).
-					Background(rowBg).
-					Border(1, p.Border).
-					Cursor(ui.CursorPointer).
-					Label("选择目标 " + t.FormatLabel())
-				if row.Hovered() && !isSel {
-					row.Background(p.CardHover)
+				rowAttrs := []style.Attr{
+					style.Width(style.Percent(100)),
+					style.Padding(5, 8),
+					style.Gap(6),
+					style.Align(style.Center),
+					style.Radius(6),
+					style.Background(rowBg),
+					style.BorderWidth(1),
+					style.BorderColor(p.Border),
+					style.Cursor(style.CursorPointer),
 				}
+				if !isSel {
+					rowAttrs = append(rowAttrs, style.Hover(style.Background(p.CardHover)))
+				}
+				row := ui.Row().Key(fmt.Sprintf("dbx-opt-%s-%d", runKey, idx)).
+					Style(rowAttrs...).
+					Label("选择目标 " + t.FormatLabel())
 				row.Children(func() {
 					if isSel {
-						svgIcon(c, "check", 12, p.Orange)
+						svgIcon("check", 12, p.Orange)
 					} else {
-						svgIcon(c, "database", 12, p.Muted)
+						svgIcon("database", 12, p.Muted)
 					}
-					ui.Text(c, t.FormatLabel()).FontSize(11.5).FontWeight(600).TextColor(p.Ink).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+					ui.Text(t.FormatLabel()).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 					if t.DBType != "" {
-						ui.Box(c).Padding(1, 5).Radius(4).Background(p.WellBg).Shrink(0).Children(func() {
-							ui.Text(c, strings.ToUpper(t.DBType)).Font("monospace").FontSize(9.5).TextColor(p.Muted).SingleLine()
+						ui.Box().Style(style.Padding(1, 5), style.Radius(4), style.Background(p.WellBg), style.NoShrink(true)).Children(func() {
+							ui.Text(strings.ToUpper(t.DBType)).Style(style.Font("monospace"), style.FontSize(9.5), style.TextColor(p.Muted), style.SingleLine(true))
 						})
 					}
 					if t.IsProd {
-						ui.Box(c).Padding(1, 5).Radius(4).Background(p.Red).Shrink(0).Children(func() {
-							ui.Text(c, "PROD").Font("monospace").FontSize(9.5).FontWeight(700).TextColor(ui.Hex("#FFFFFF")).SingleLine()
+						ui.Box().Style(style.Padding(1, 5), style.Radius(4), style.Background(p.Red), style.NoShrink(true)).Children(func() {
+							ui.Text("PROD").Style(style.Font("monospace"), style.FontSize(9.5), style.FontWeight(700), style.TextColor(style.Hex("#FFFFFF")), style.SingleLine(true))
 						})
 					}
 					if !fromBinding && v.client != nil {
-						bindBtn := linkageChipBtn(c, fmt.Sprintf("dbx-bind-%s-%d", runKey, idx), p, "", "设为项目默认", "保存为当前项目的默认 DBX 数据库绑定", p.CardBg, p.Border, p.Blue)
-						if bindBtn.Clicked() {
+						bindBtn := linkageChipBtn(fmt.Sprintf("dbx-bind-%s-%d", runKey, idx), p, "", "设为项目默认", "保存为当前项目的默认 DBX 数据库绑定", p.CardBg, p.Border, p.Blue)
+						bindBtn.OnClick(func() {
 							v.bindDBXTargetToProject(rt, snap, t)
-						}
+						})
 					}
 				})
-				if row.Clicked() {
+				row.OnClick(func() {
 					rt.mu.Lock()
 					rt.dbxTargetOverride[snap.SessionKey] = t.ID
 					rt.dbxSelectorOpenKey = ""
 					rt.mu.Unlock()
-				}
+					v.linkagesRev.Bump()
+				})
 			}
 		})
 }
 
-func (v *View) renderSQLConfirmBanner(c *ui.Context, p theme.Palette, rt *linkageRuntime, snap viewSnapshot, conf *sqlConfirmState) {
+func (v *View) renderSQLConfirmBanner(p theme.Palette, rt *linkageRuntime, snap viewSnapshot, conf *sqlConfirmState) {
 	isHigh := conf.Target.IsProd || conf.Classification.RiskLevel == "destructive"
 	bg, border, accent := p.AmberSoft, p.Amber.Alpha(0.55), p.Amber
 	if isHigh {
@@ -2427,56 +2522,52 @@ func (v *View) renderSQLConfirmBanner(c *ui.Context, p theme.Palette, rt *linkag
 		riskBadge = "DESTRUCTIVE"
 	}
 
-	ui.Column(c.Key("sql-confirm-"+conf.RunKey)).
-		WidthPercent(100).
-		Padding(9, 12).
-		Gap(6).
-		Background(bg).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(border).
+	ui.Column().Key("sql-confirm-"+conf.RunKey).
+		Style(style.Width(style.Percent(100)), style.Padding(9, 12), style.Gap(6), style.Background(bg), style.BorderColor(border), style.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
-			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
-				svgIcon(c, "alert-triangle", 14, accent)
-				ui.Text(c, "安全确认：写入 / DDL SQL 执行保护").FontSize(12).FontWeight(700).TextColor(accent).SingleLine()
-				ui.Box(c).Padding(1, 6).Radius(4).Background(accent).Shrink(0).Children(func() {
-					ui.Text(c, riskBadge).Font("monospace").FontSize(9.5).FontWeight(700).TextColor(ui.Hex("#FFFFFF")).SingleLine()
+			ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
+				svgIcon("alert-triangle", 14, accent)
+				ui.Text("安全确认：写入 / DDL SQL 执行保护").Style(style.FontSize(12), style.FontWeight(700), style.TextColor(accent), style.SingleLine(true))
+				ui.Box().Style(style.Padding(1, 6), style.Radius(4), style.Background(accent), style.NoShrink(true)).Children(func() {
+					ui.Text(riskBadge).Style(style.Font("monospace"), style.FontSize(9.5), style.FontWeight(700), style.TextColor(style.Hex("#FFFFFF")), style.SingleLine(true))
 				})
 				if conf.Target.IsProd {
-					ui.Box(c).Padding(1, 6).Radius(4).Background(p.Red).Shrink(0).Children(func() {
-						ui.Text(c, "PROD").Font("monospace").FontSize(9.5).FontWeight(700).TextColor(ui.Hex("#FFFFFF")).SingleLine()
+					ui.Box().Style(style.Padding(1, 6), style.Radius(4), style.Background(p.Red), style.NoShrink(true)).Children(func() {
+						ui.Text("PROD").Style(style.Font("monospace"), style.FontSize(9.5), style.FontWeight(700), style.TextColor(style.Hex("#FFFFFF")), style.SingleLine(true))
 					})
 				}
-				ui.Text(c, "目标："+conf.Target.FormatLabel()).Font("monospace").FontSize(11).TextColor(p.Ink).SingleLine()
+				ui.Text("目标："+conf.Target.FormatLabel()).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(p.Ink), style.SingleLine(true))
 			})
 
 			if conf.Detail != "" {
-				ui.Text(c, conf.Detail).FontSize(11.5).TextColor(p.Ink).Wrap()
+				ui.Text(conf.Detail).Style(style.FontSize(11.5), style.TextColor(p.Ink))
 			}
 			for _, warn := range conf.Classification.Warnings {
-				ui.Text(c, "• "+warn).FontSize(11).TextColor(accent).Wrap()
+				ui.Text("• "+warn).Style(style.FontSize(11), style.TextColor(accent))
 			}
 
-			ui.Row(c).Gap(8).AlignItems(ui.Center).PaddingTop(2).Children(func() {
-				cancelBtn := linkageChipBtn(c, "sql-conf-cancel-"+conf.RunKey, p, "x", "取消", "放弃本次执行", p.CardBg, p.Border, p.Ink)
-				if cancelBtn.Clicked() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Padding(2, 0, 0, 0)).Children(func() {
+				cancelBtn := linkageChipBtn("sql-conf-cancel-"+conf.RunKey, p, "x", "取消", "放弃本次执行", p.CardBg, p.Border, p.Ink)
+				cancelBtn.OnClick(func() {
 					rt.mu.Lock()
 					delete(rt.dbxPendingConfirm, conf.RunKey)
 					rt.mu.Unlock()
-				}
-				confirmBtn := linkageChipBtn(c, "sql-conf-go-"+conf.RunKey, p, "play", "确认执行", "已核对 SQL 与目标库，立即执行", accent, accent, ui.Hex("#FFFFFF"))
-				if confirmBtn.Clicked() {
+					v.linkagesRev.Bump()
+				})
+				confirmBtn := linkageChipBtn("sql-conf-go-"+conf.RunKey, p, "play", "确认执行", "已核对 SQL 与目标库，立即执行", accent, accent, style.Hex("#FFFFFF"))
+				confirmBtn.OnClick(func() {
 					tCopy := conf.Target
 					v.triggerDBXSQLRun(rt, snap, conf.RunKey, conf.SQL, conf.SourceKind, conf.SourceLabel, conf.SourcePath, &tCopy, true)
-				}
-				dbxBtn := linkageChipBtn(c, "sql-conf-dbx-"+conf.RunKey, p, "database", "改在 DBX 检查", "打开右侧 DBX 数据库工作台手动检查", p.CardBg, p.Border, p.Muted)
-				if dbxBtn.Clicked() {
-					v.openSQLInDBX(c, conf.SourceLabel, conf.SQL)
-				}
+				})
+				dbxBtn := linkageChipBtn("sql-conf-dbx-"+conf.RunKey, p, "database", "改在 DBX 检查", "打开右侧 DBX 数据库工作台手动检查", p.CardBg, p.Border, p.Muted)
+				dbxBtn.OnClick(func() {
+					v.openSQLInDBX(conf.SourceLabel, conf.SQL)
+				})
 			})
 		})
 }
 
-func (v *View) renderInlineSQLResultCard(c *ui.Context, p theme.Palette, rt *linkageRuntime, snap viewSnapshot, run *sqlRunState) {
+func (v *View) renderInlineSQLResultCard(p theme.Palette, rt *linkageRuntime, snap viewSnapshot, run *sqlRunState) {
 	res := run.Result
 	var stmts []api.DBXStatementResult
 	if res != nil {
@@ -2504,82 +2595,73 @@ func (v *View) renderInlineSQLResultCard(c *ui.Context, p theme.Palette, rt *lin
 		return fmt.Sprintf("SQL 执行失败（`%s`）：\n```text\n%s\n```", run.Target.FormatLabel(), run.Err)
 	}
 
-	ui.Column(c.Key("sql-res-"+run.ID)).
-		WidthPercent(100).
-		Background(p.CardBg).
-		BorderWidth(1, 0, 0, 0).
-		BorderColor(p.Border).
+	ui.Column().Key("sql-res-"+run.ID).
+		Style(style.Width(style.Percent(100)), style.Background(p.CardBg), style.BorderColor(p.Border), style.BorderWidth(1, 0, 0, 0)).
 		Children(func() {
 			// Result status header
-			ui.Row(c).
-				WidthPercent(100).
-				Padding(6, 10).
-				Gap(7).
-				AlignItems(ui.Center).
-				Wrap().
-				Background(p.CardActive).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(p.Border).
+			ui.Row().
+				Style(style.Width(style.Percent(100)), style.Padding(6, 10), style.Gap(7), style.Align(style.Center), style.Wrap(true), style.Background(p.CardActive), style.BorderColor(p.Border), style.BorderWidth(0, 0, 1, 0)).
 				Children(func() {
 					switch {
 					case run.Running:
-						ui.Row(c).Padding(1.5, 7).Gap(5).Radius(99).Background(p.BlueSoft).AlignItems(ui.Center).Shrink(0).Children(func() {
-							theme.LiveSpinner(c, p, 10.5)
-							ui.Text(c, "执行中…").FontSize(10.5).FontWeight(650).TextColor(p.Blue).SingleLine()
+						ui.Row().Style(style.Padding(1.5, 7), style.Gap(5), style.Radius(99), style.Background(p.BlueSoft), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+							theme.LiveSpinner(p, 10.5)
+							ui.Text("执行中…").Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(p.Blue), style.SingleLine(true))
 						})
 					case isErr:
-						ui.Row(c).Padding(1.5, 7).Gap(4).Radius(99).Background(p.RedSoft).AlignItems(ui.Center).Shrink(0).Children(func() {
-							svgIcon(c, "x-circle", 11, p.Red)
-							ui.Text(c, "执行失败").FontSize(10.5).FontWeight(650).TextColor(p.Red).SingleLine()
+						ui.Row().Style(style.Padding(1.5, 7), style.Gap(4), style.Radius(99), style.Background(p.RedSoft), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+							svgIcon("x-circle", 11, p.Red)
+							ui.Text("执行失败").Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(p.Red), style.SingleLine(true))
 						})
 					default:
-						ui.Row(c).Padding(1.5, 7).Gap(4).Radius(99).Background(p.EmeraldSoft).AlignItems(ui.Center).Shrink(0).Children(func() {
-							svgIcon(c, "check", 11, p.Emerald)
-							ui.Text(c, "执行成功").FontSize(10.5).FontWeight(650).TextColor(p.Emerald).SingleLine()
+						ui.Row().Style(style.Padding(1.5, 7), style.Gap(4), style.Radius(99), style.Background(p.EmeraldSoft), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+							svgIcon("check", 11, p.Emerald)
+							ui.Text("执行成功").Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(p.Emerald), style.SingleLine(true))
 						})
 					}
 
-					ui.Text(c, run.Target.FormatLabel()).Font("monospace").FontSize(11).TextColor(p.Muted).SingleLine()
+					ui.Text(run.Target.FormatLabel()).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(p.Muted), style.SingleLine(true))
 					if isProd {
-						ui.Box(c).Padding(0.5, 4).Radius(4).Background(p.Red).Shrink(0).Children(func() {
-							ui.Text(c, "PROD").Font("monospace").FontSize(9).FontWeight(700).TextColor(ui.Hex("#FFFFFF")).SingleLine()
+						ui.Box().Style(style.Padding(0.5, 4), style.Radius(4), style.Background(p.Red), style.NoShrink(true)).Children(func() {
+							ui.Text("PROD").Style(style.Font("monospace"), style.FontSize(9), style.FontWeight(700), style.TextColor(style.Hex("#FFFFFF")), style.SingleLine(true))
 						})
 					}
 					if res != nil && !run.Running {
-						ui.Text(c, "·").FontSize(11).TextColor(p.Subtle).SingleLine()
-						ui.Text(c, fmt.Sprintf("%d ms", res.TotalElapsedMs)).Font("monospace").FontSize(11).TextColor(p.Subtle).SingleLine()
+						ui.Text("·").Style(style.FontSize(11), style.TextColor(p.Subtle), style.SingleLine(true))
+						ui.Textf("%d ms", res.TotalElapsedMs).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(p.Subtle), style.SingleLine(true))
 						if len(stmts) > 0 {
-							ui.Text(c, "·").FontSize(11).TextColor(p.Subtle).SingleLine()
+							ui.Text("·").Style(style.FontSize(11), style.TextColor(p.Subtle), style.SingleLine(true))
 							rowText := fmt.Sprintf("%d 行", totalRows)
 							if res.Truncated {
 								rowText += "（已截断）"
 							}
-							ui.Text(c, rowText).Font("monospace").FontSize(11).TextColor(p.Subtle).SingleLine()
+							ui.Text(rowText).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(p.Subtle), style.SingleLine(true))
 						}
 					}
 
-					ui.Spacer(c)
+					ui.Spacer()
 
 					if run.Running {
-						cBtn := linkageChipBtn(c, "sql-res-cancel-"+run.ID, p, "stop", "取消", "取消执行", p.RedSoft, p.Red, p.Red)
-						if cBtn.Clicked() {
+						cBtn := linkageChipBtn("sql-res-cancel-"+run.ID, p, "stop", "取消", "取消执行", p.RedSoft, p.Red, p.Red)
+						cBtn.OnClick(func() {
 							v.cancelDBXSQLRun(rt, run.ID)
-						}
+						})
 					}
 					foldLbl := "收起"
 					if run.Collapsed {
 						foldLbl = "展开"
 					}
-					fBtn := linkageChipBtn(c, "sql-res-fold-"+run.ID, p, "", foldLbl, "展开或收起执行结果", p.CardBg, p.Border, p.Muted)
-					if fBtn.Clicked() {
+					fBtn := linkageChipBtn("sql-res-fold-"+run.ID, p, "", foldLbl, "展开或收起执行结果", p.CardBg, p.Border, p.Muted)
+					fBtn.OnClick(func() {
 						rt.mu.Lock()
 						if cur := rt.dbxRuns[run.ID]; cur != nil {
 							cur.Collapsed = !cur.Collapsed
 						}
 						rt.mu.Unlock()
-					}
-					xBtn := linkageChipBtn(c, "sql-res-close-"+run.ID, p, "x", "", "关闭结果卡片", p.CardBg, p.Border, p.Muted)
-					if xBtn.Clicked() {
+						v.linkagesRev.Bump()
+					})
+					xBtn := linkageChipBtn("sql-res-close-"+run.ID, p, "x", "", "关闭结果卡片", p.CardBg, p.Border, p.Muted)
+					xBtn.OnClick(func() {
 						var cancelFn context.CancelFunc
 						rt.mu.Lock()
 						if cur := rt.dbxRuns[run.ID]; cur != nil {
@@ -2590,7 +2672,8 @@ func (v *View) renderInlineSQLResultCard(c *ui.Context, p theme.Palette, rt *lin
 						if cancelFn != nil {
 							cancelFn()
 						}
-					}
+						v.linkagesRev.Bump()
+					})
 				})
 
 			if run.Collapsed {
@@ -2598,15 +2681,15 @@ func (v *View) renderInlineSQLResultCard(c *ui.Context, p theme.Palette, rt *lin
 			}
 
 			if run.Running {
-				ui.Box(c).WidthPercent(100).Padding(12, 14).Children(func() {
-					ui.Text(c, "正在通过 DBX 执行查询，请稍候…").FontSize(12).TextColor(p.Muted)
+				ui.Box().Style(style.Width(style.Percent(100)), style.Padding(12, 14)).Children(func() {
+					ui.Text("正在通过 DBX 执行查询，请稍候…").Style(style.FontSize(12), style.TextColor(p.Muted))
 				})
 				return
 			}
 
 			// Multi-statement tab selector
 			if len(stmts) > 1 {
-				ui.Row(c).WidthPercent(100).Padding(5, 10).Gap(5).Wrap().BorderWidth(0, 0, 1, 0).BorderColor(p.Border).Children(func() {
+				ui.Row().Style(style.Width(style.Percent(100)), style.Padding(5, 10), style.Gap(5), style.Wrap(true), style.BorderColor(p.Border), style.BorderWidth(0, 0, 1, 0)).Children(func() {
 					for idx, st := range stmts {
 						idx := idx
 						lbl := fmt.Sprintf("语句 %d", idx+1)
@@ -2621,14 +2704,15 @@ func (v *View) renderInlineSQLResultCard(c *ui.Context, p theme.Palette, rt *lin
 						if idx == safeIdx {
 							bg, bd, ink = p.OrangeSoft, p.Orange, p.Orange
 						}
-						tb := linkageChipBtn(c, fmt.Sprintf("sql-stmt-%s-%d", run.ID, idx), p, "", lbl, "", bg, bd, ink)
-						if tb.Clicked() {
+						tb := linkageChipBtn(fmt.Sprintf("sql-stmt-%s-%d", run.ID, idx), p, "", lbl, "", bg, bd, ink)
+						tb.OnClick(func() {
 							rt.mu.Lock()
 							if cur := rt.dbxRuns[run.ID]; cur != nil {
 								cur.ActiveStmt = idx
 							}
 							rt.mu.Unlock()
-						}
+							v.linkagesRev.Bump()
+						})
 					}
 				})
 			}
@@ -2636,22 +2720,22 @@ func (v *View) renderInlineSQLResultCard(c *ui.Context, p theme.Palette, rt *lin
 			// Body: error banner OR tabular grid OR affected rows summary
 			switch {
 			case run.Err != "":
-				ui.Row(c).WidthPercent(100).Padding(10, 12).Gap(8).Background(p.RedSoft).AlignItems(ui.Start).Children(func() {
-					svgIcon(c, "alert-triangle", 14, p.Red)
-					ui.Text(c, run.Err).Font("monospace").FontSize(11.5).LineHeight(1.45).TextColor(p.Red).Selectable().Wrap().Grow(1)
+				ui.Row().Style(style.Width(style.Percent(100)), style.Padding(10, 12), style.Gap(8), style.Background(p.RedSoft), style.Align(style.Start)).Children(func() {
+					svgIcon("alert-triangle", 14, p.Red)
+					ui.Text(run.Err).Style(style.Font("monospace"), style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(p.Red), style.Grow(1)).Selectable()
 				})
 			case curStmt != nil && curStmt.Error != "":
-				ui.Row(c).WidthPercent(100).Padding(10, 12).Gap(8).Background(p.RedSoft).AlignItems(ui.Start).Children(func() {
-					svgIcon(c, "alert-triangle", 14, p.Red)
-					ui.Text(c, curStmt.Error).Font("monospace").FontSize(11.5).LineHeight(1.45).TextColor(p.Red).Selectable().Wrap().Grow(1)
+				ui.Row().Style(style.Width(style.Percent(100)), style.Padding(10, 12), style.Gap(8), style.Background(p.RedSoft), style.Align(style.Start)).Children(func() {
+					svgIcon("alert-triangle", 14, p.Red)
+					ui.Text(curStmt.Error).Style(style.Font("monospace"), style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(p.Red), style.Grow(1)).Selectable()
 				})
 			case res != nil && !res.OK && res.Error != "":
-				ui.Row(c).WidthPercent(100).Padding(10, 12).Gap(8).Background(p.RedSoft).AlignItems(ui.Start).Children(func() {
-					svgIcon(c, "alert-triangle", 14, p.Red)
-					ui.Text(c, res.Error).Font("monospace").FontSize(11.5).LineHeight(1.45).TextColor(p.Red).Selectable().Wrap().Grow(1)
+				ui.Row().Style(style.Width(style.Percent(100)), style.Padding(10, 12), style.Gap(8), style.Background(p.RedSoft), style.Align(style.Start)).Children(func() {
+					svgIcon("alert-triangle", 14, p.Red)
+					ui.Text(res.Error).Style(style.Font("monospace"), style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(p.Red), style.Grow(1)).Selectable()
 				})
 			case curStmt != nil && len(curStmt.Columns) > 0:
-				v.renderSQLTabularGrid(c, p, run.ID, *curStmt)
+				v.renderSQLTabularGrid(p, run.ID, *curStmt)
 			default:
 				summary := "执行成功，无返回结果集。"
 				if curStmt != nil && curStmt.AffectedRows != nil {
@@ -2659,63 +2743,56 @@ func (v *View) renderInlineSQLResultCard(c *ui.Context, p theme.Palette, rt *lin
 				} else if curStmt != nil && curStmt.Message != "" {
 					summary = curStmt.Message
 				}
-				ui.Box(c).WidthPercent(100).Padding(10, 12).Children(func() {
-					ui.Text(c, summary).FontSize(12).TextColor(p.Muted)
+				ui.Box().Style(style.Width(style.Percent(100)), style.Padding(10, 12)).Children(func() {
+					ui.Text(summary).Style(style.FontSize(12), style.TextColor(p.Muted))
 				})
 			}
 
 			// Footer actions: Copy CSV / Copy JSON / Copy Markdown / Quote to Composer / Send to Session / Open in DBX
-			ui.Row(c).
-				WidthPercent(100).
-				Padding(6, 10).
-				Gap(6).
-				AlignItems(ui.Center).
-				Wrap().
-				Background(p.CardActive).
-				BorderWidth(1, 0, 0, 0).
-				BorderColor(p.Border).
+			ui.Row().
+				Style(style.Width(style.Percent(100)), style.Padding(6, 10), style.Gap(6), style.Align(style.Center), style.Wrap(true), style.Background(p.CardActive), style.BorderColor(p.Border), style.BorderWidth(1, 0, 0, 0)).
 				Children(func() {
 					if res != nil && curStmt != nil && len(curStmt.Columns) > 0 {
-						csvBtn := linkageChipBtn(c, "sql-csv-"+run.ID, p, "copy", "复制 CSV", "复制当前结果集为 CSV", p.CardBg, p.Border, p.Ink)
-						if csvBtn.Clicked() {
-							writeLinkageClipboard(c, rt, FormatSQLResultCSV(*res, safeIdx))
+						csvBtn := linkageChipBtn("sql-csv-"+run.ID, p, "copy", "复制 CSV", "复制当前结果集为 CSV", p.CardBg, p.Border, p.Ink)
+						csvBtn.OnClick(func() {
+							writeLinkageClipboard(rt, FormatSQLResultCSV(*res, safeIdx))
 							v.store.PushToast("已复制 CSV 结果", state.ToastSuccess, 1800*time.Millisecond)
-						}
+						})
 					}
 					if res != nil {
-						jsonBtn := linkageChipBtn(c, "sql-json-"+run.ID, p, "code", "复制 JSON", "复制结果为 JSON", p.CardBg, p.Border, p.Ink)
-						if jsonBtn.Clicked() {
-							writeLinkageClipboard(c, rt, FormatSQLResultJSON(*res))
+						jsonBtn := linkageChipBtn("sql-json-"+run.ID, p, "code", "复制 JSON", "复制结果为 JSON", p.CardBg, p.Border, p.Ink)
+						jsonBtn.OnClick(func() {
+							writeLinkageClipboard(rt, FormatSQLResultJSON(*res))
 							v.store.PushToast("已复制 JSON 结果", state.ToastSuccess, 1800*time.Millisecond)
-						}
+						})
 					}
-					mdBtn := linkageChipBtn(c, "sql-md-"+run.ID, p, "copy", "复制 Markdown", "复制结果为 Markdown 表格", p.CardBg, p.Border, p.Muted)
-					if mdBtn.Clicked() {
-						writeLinkageClipboard(c, rt, buildResultMarkdown())
+					mdBtn := linkageChipBtn("sql-md-"+run.ID, p, "copy", "复制 Markdown", "复制结果为 Markdown 表格", p.CardBg, p.Border, p.Muted)
+					mdBtn.OnClick(func() {
+						writeLinkageClipboard(rt, buildResultMarkdown())
 						v.store.PushToast("已复制 Markdown 结果", state.ToastSuccess, 1800*time.Millisecond)
-					}
+					})
 
-					ui.Spacer(c)
+					ui.Spacer()
 
-					quoteBtn := linkageChipBtn(c, "sql-quote-"+run.ID, p, "chat", "引用结果到输入框", "将 SQL 执行结果填入输入框以便继续对话", p.CardBg, p.Border, p.Ink)
-					if quoteBtn.Clicked() {
-						v.appendQuoteToComposer(c, buildResultMarkdown())
-					}
+					quoteBtn := linkageChipBtn("sql-quote-"+run.ID, p, "chat", "引用结果到输入框", "将 SQL 执行结果填入输入框以便继续对话", p.CardBg, p.Border, p.Ink)
+					quoteBtn.OnClick(func() {
+						v.appendQuoteToComposer(buildResultMarkdown())
+					})
 					if snap.HasSession {
-						sendBtn := linkageChipBtn(c, "sql-send-"+run.ID, p, "send", "发给当前会话", "直接将执行结果发送给当前会话 Agent", p.Blue, p.Blue, ui.Hex("#FFFFFF"))
-						if sendBtn.Clicked() {
+						sendBtn := linkageChipBtn("sql-send-"+run.ID, p, "send", "发给当前会话", "直接将执行结果发送给当前会话 Agent", p.Blue, p.Blue, style.Hex("#FFFFFF"))
+						sendBtn.OnClick(func() {
 							v.sendTextDirectlyToSession(buildResultMarkdown())
-						}
+						})
 					}
-					dbxBtn := linkageChipBtn(c, "sql-res-dbx-"+run.ID, p, "database", "在 DBX 打开", "在右侧 DBX 工作台查看完整结果与表结构", p.CardBg, p.Border, p.Muted)
-					if dbxBtn.Clicked() {
-						v.openSQLInDBX(c, run.SourceLabel, run.SQL)
-					}
+					dbxBtn := linkageChipBtn("sql-res-dbx-"+run.ID, p, "database", "在 DBX 打开", "在右侧 DBX 工作台查看完整结果与表结构", p.CardBg, p.Border, p.Muted)
+					dbxBtn.OnClick(func() {
+						v.openSQLInDBX(run.SourceLabel, run.SQL)
+					})
 				})
 		})
 }
 
-func (v *View) renderSQLTabularGrid(c *ui.Context, p theme.Palette, runID string, stmt api.DBXStatementResult) {
+func (v *View) renderSQLTabularGrid(p theme.Palette, runID string, stmt api.DBXStatementResult) {
 	cols := stmt.Columns
 	truncatedCols := false
 	if len(cols) > maxInlineTableCols {
@@ -2752,43 +2829,30 @@ func (v *View) renderSQLTabularGrid(c *ui.Context, p theme.Palette, runID string
 		colWidths[ci] = w
 	}
 
-	ui.ScrollHorizontal(c.Key("sql-tbl-scroll-"+runID)).
-		WidthPercent(100).
+	ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(style.Percent(100))).Key("sql-tbl-scroll-" + runID).
 		Children(func() {
-			ui.Column(c).Children(func() {
+			ui.Column().Children(func() {
 				// Header row
-				ui.Row(c).
-					Background(p.WellBg).
-					BorderWidth(0, 0, 1, 0).
-					BorderColor(p.Border).
+				ui.Row().
+					Style(style.Background(p.WellBg), style.BorderColor(p.Border), style.BorderWidth(0, 0, 1, 0)).
 					Children(func() {
 						for ci, col := range cols {
 							tip := col.Name
 							if col.DataType != "" {
 								tip += " (" + col.DataType + ")"
 							}
-							ui.Box(c.Key(fmt.Sprintf("sql-th-%s-%d", runID, ci))).
-								Width(colWidths[ci]).
-								Padding(5, 8).
-								BorderWidth(0, 1, 0, 0).
-								BorderColor(p.Border).
-								Tooltip(tip).
-								Shrink(0).
+							ui.Box().Key(fmt.Sprintf("sql-th-%s-%d", runID, ci)).
+								Style(style.Width(colWidths[ci]), style.Padding(5, 8), style.BorderColor(p.Border), style.NoShrink(true), style.BorderWidth(0, 1, 0, 0)).Tooltip(tip).
 								Children(func() {
-									ui.Text(c, col.Name).
-										Font("monospace").
-										FontSize(11).
-										FontWeight(700).
-										TextColor(p.Ink).
-										SingleLine().
-										Ellipsis("…")
+									ui.Text(col.Name).
+										Style(style.Font("monospace"), style.FontSize(11), style.FontWeight(700), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…"))
 								})
 						}
 					})
 
 				if len(rows) == 0 {
-					ui.Box(c).Padding(10, 12).Children(func() {
-						ui.Text(c, "（0 行结果）").Font("monospace").FontSize(11.5).TextColor(p.Subtle)
+					ui.Box().Style(style.Padding(10, 12)).Children(func() {
+						ui.Text("（0 行结果）").Style(style.Font("monospace"), style.FontSize(11.5), style.TextColor(p.Subtle))
 					})
 					return
 				}
@@ -2799,10 +2863,8 @@ func (v *View) renderSQLTabularGrid(c *ui.Context, p theme.Palette, runID string
 					if ri%2 == 1 {
 						rowBg = p.CardActive
 					}
-					ui.Row(c.Key(fmt.Sprintf("sql-tr-%s-%d", runID, ri))).
-						Background(rowBg).
-						BorderWidth(0, 0, 1, 0).
-						BorderColor(p.Border.Alpha(0.55)).
+					ui.Row().Key(fmt.Sprintf("sql-tr-%s-%d", runID, ri)).
+						Style(style.Background(rowBg), style.BorderColor(p.Border.Alpha(0.55)), style.BorderWidth(0, 0, 1, 0)).
 						Children(func() {
 							for ci := range cols {
 								var cellVal any
@@ -2815,33 +2877,28 @@ func (v *View) renderSQLTabularGrid(c *ui.Context, p theme.Palette, runID string
 								if isNull {
 									txtCol = p.Subtle
 								}
-								cell := ui.Box(c.Key(fmt.Sprintf("sql-td-%s-%d-%d", runID, ri, ci))).
-									Width(colWidths[ci]).
-									Padding(4.5, 8).
-									BorderWidth(0, 1, 0, 0).
-									BorderColor(p.Border.Alpha(0.4)).
-									Cursor(ui.CursorPointer).
-									Tooltip(disp + "\n（点击复制单元格）").
-									Shrink(0)
-								if cell.Hovered() {
-									cell.Background(p.BlueSoft)
-								}
+								cell := ui.Box().Key(fmt.Sprintf("sql-td-%s-%d-%d", runID, ri, ci)).
+									Style(
+										style.Width(colWidths[ci]),
+										style.Padding(4.5, 8),
+										style.BorderColor(p.Border.Alpha(0.4)),
+										style.Cursor(style.CursorPointer),
+										style.NoShrink(true),
+										style.BorderWidth(0, 1, 0, 0),
+										style.Hover(style.Background(p.BlueSoft)),
+									).Tooltip(disp + "\n（点击复制单元格）")
 								cell.Children(func() {
-									ui.Text(c, disp).
-										Font("monospace").
-										FontSize(11).
-										TextColor(txtCol).
-										SingleLine().
-										Ellipsis("…")
+									ui.Text(disp).
+										Style(style.Font("monospace"), style.FontSize(11), style.TextColor(txtCol), style.SingleLine(true), style.Ellipsis("…"))
 								})
-								if cell.Clicked() {
+								cell.OnClick(func() {
 									rawVal := formatCellRaw(cellVal)
 									if isNull {
 										rawVal = "NULL"
 									}
-									writeLinkageClipboard(c, linkagesFor(v), rawVal)
+									writeLinkageClipboard(linkagesFor(v), rawVal)
 									v.store.PushToast("已复制单元格内容", state.ToastSuccess, 1600*time.Millisecond)
-								}
+								})
 							}
 						})
 				}
@@ -2852,42 +2909,38 @@ func (v *View) renderSQLTabularGrid(c *ui.Context, p theme.Palette, runID string
 						note += fmt.Sprintf(" · %d / %d 列", len(cols), len(stmt.Columns))
 					}
 					note += "（复制 CSV/JSON 或在 DBX 打开查看完整结果）"
-					ui.Box(c).Padding(5, 10).Children(func() {
-						ui.Text(c, note).FontSize(10.5).TextColor(p.Subtle).SingleLine()
+					ui.Box().Style(style.Padding(5, 10)).Children(func() {
+						ui.Text(note).Style(style.FontSize(10.5), style.TextColor(p.Subtle), style.SingleLine(true))
 					})
 				}
 			})
 		})
 }
 
-func (v *View) renderBastionConfirmBanner(c *ui.Context, p theme.Palette, rt *linkageRuntime, conf *bastionConfirmState) {
-	ui.Column(c.Key("bastion-conf-"+conf.BlockKey)).
-		WidthPercent(100).
-		Padding(9, 12).
-		Gap(6).
-		Background(p.RedSoft).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(p.Red.Alpha(0.55)).
+func (v *View) renderBastionConfirmBanner(p theme.Palette, rt *linkageRuntime, conf *bastionConfirmState) {
+	ui.Column().Key("bastion-conf-"+conf.BlockKey).
+		Style(style.Width(style.Percent(100)), style.Padding(9, 12), style.Gap(6), style.Background(p.RedSoft), style.BorderColor(p.Red.Alpha(0.55)), style.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
-				svgIcon(c, "alert-triangle", 14, p.Red)
-				ui.Text(c, "高危 Shell 命令确认").FontSize(12).FontWeight(700).TextColor(p.Red).SingleLine()
+			ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
+				svgIcon("alert-triangle", 14, p.Red)
+				ui.Text("高危 Shell 命令确认").Style(style.FontSize(12), style.FontWeight(700), style.TextColor(p.Red), style.SingleLine(true))
 				hostDesc := conf.SessionTitle
 				if conf.Host != "" {
 					hostDesc = fmt.Sprintf("%s (%s@%s:%d)", conf.SessionTitle, conf.Username, conf.Host, conf.Port)
 				}
-				ui.Text(c, hostDesc).Font("monospace").FontSize(11).TextColor(p.Ink).SingleLine()
+				ui.Text(hostDesc).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(p.Ink), style.SingleLine(true))
 			})
-			ui.Text(c, "该命令包含删除、权限或服务变更操作，请确认无误后继续执行。").FontSize(11.5).TextColor(p.Ink).Wrap()
-			ui.Row(c).Gap(8).Children(func() {
-				cancelBtn := linkageChipBtn(c, "bsh-conf-cancel-"+conf.BlockKey, p, "x", "取消", "取消执行", p.CardBg, p.Border, p.Ink)
-				if cancelBtn.Clicked() {
+			ui.Text("该命令包含删除、权限或服务变更操作，请确认无误后继续执行。").Style(style.FontSize(11.5), style.TextColor(p.Ink))
+			ui.Row().Style(style.Gap(8)).Children(func() {
+				cancelBtn := linkageChipBtn("bsh-conf-cancel-"+conf.BlockKey, p, "x", "取消", "取消执行", p.CardBg, p.Border, p.Ink)
+				cancelBtn.OnClick(func() {
 					rt.mu.Lock()
 					delete(rt.bastionPendingConfirm, conf.BlockKey)
 					rt.mu.Unlock()
-				}
-				okBtn := linkageChipBtn(c, "bsh-conf-go-"+conf.BlockKey, p, "play", "确认执行", "在远程 SSH 终端执行命令", p.Red, p.Red, ui.Hex("#FFFFFF"))
-				if okBtn.Clicked() {
+					v.linkagesRev.Bump()
+				})
+				okBtn := linkageChipBtn("bsh-conf-go-"+conf.BlockKey, p, "play", "确认执行", "在远程 SSH 终端执行命令", p.Red, p.Red, style.Hex("#FFFFFF"))
+				okBtn.OnClick(func() {
 					v.triggerBastionShellRun(rt, conf.BlockKey, api.BastionSessionSummary{
 						ID:       conf.SessionID,
 						Title:    conf.SessionTitle,
@@ -2895,49 +2948,46 @@ func (v *View) renderBastionConfirmBanner(c *ui.Context, p theme.Palette, rt *li
 						Port:     conf.Port,
 						Username: conf.Username,
 					}, conf.Command, true)
-				}
+				})
 			})
 		})
 }
 
-func (v *View) renderBastionResultCard(c *ui.Context, p theme.Palette, rt *linkageRuntime, run *bastionRunState) {
-	ui.Column(c.Key("bastion-res-"+run.BlockKey)).
-		WidthPercent(100).
-		Background(p.CardBg).
-		BorderWidth(1, 0, 0, 0).
-		BorderColor(p.Border).
+func (v *View) renderBastionResultCard(p theme.Palette, rt *linkageRuntime, run *bastionRunState) {
+	ui.Column().Key("bastion-res-"+run.BlockKey).
+		Style(style.Width(style.Percent(100)), style.Background(p.CardBg), style.BorderColor(p.Border), style.BorderWidth(1, 0, 0, 0)).
 		Children(func() {
-			ui.Row(c).WidthPercent(100).Padding(6, 10).Gap(6).AlignItems(ui.Center).Background(p.CardActive).BorderWidth(0, 0, 1, 0).BorderColor(p.Border).Children(func() {
+			ui.Row().Style(style.Width(style.Percent(100)), style.Padding(6, 10), style.Gap(6), style.Align(style.Center), style.Background(p.CardActive), style.BorderColor(p.Border), style.BorderWidth(0, 0, 1, 0)).Children(func() {
 				switch {
 				case run.Running:
-					theme.LiveSpinner(c, p, 11)
-					ui.Text(c, "正在远程终端执行…").FontSize(11).FontWeight(650).TextColor(p.Blue).SingleLine()
+					theme.LiveSpinner(p, 11)
+					ui.Text("正在远程终端执行…").Style(style.FontSize(11), style.FontWeight(650), style.TextColor(p.Blue), style.SingleLine(true))
 				case run.Err != "":
-					svgIcon(c, "x-circle", 12, p.Red)
-					ui.Text(c, "执行失败").FontSize(11).FontWeight(650).TextColor(p.Red).SingleLine()
+					svgIcon("x-circle", 12, p.Red)
+					ui.Text("执行失败").Style(style.FontSize(11), style.FontWeight(650), style.TextColor(p.Red), style.SingleLine(true))
 				case run.Result != nil && run.Result.TimedOut:
-					svgIcon(c, "alert-triangle", 12, p.Amber)
-					ui.Text(c, "已超时（部分输出）").FontSize(11).FontWeight(650).TextColor(p.Amber).SingleLine()
+					svgIcon("alert-triangle", 12, p.Amber)
+					ui.Text("已超时（部分输出）").Style(style.FontSize(11), style.FontWeight(650), style.TextColor(p.Amber), style.SingleLine(true))
 				case run.Result != nil && run.Result.OK:
-					svgIcon(c, "check", 12, p.Emerald)
-					ui.Text(c, fmt.Sprintf("exit %d", run.Result.ExitCode)).Font("monospace").FontSize(11).FontWeight(650).TextColor(p.Emerald).SingleLine()
+					svgIcon("check", 12, p.Emerald)
+					ui.Textf("exit %d", run.Result.ExitCode).Style(style.Font("monospace"), style.FontSize(11), style.FontWeight(650), style.TextColor(p.Emerald), style.SingleLine(true))
 				default:
-					svgIcon(c, "x-circle", 12, p.Red)
+					svgIcon("x-circle", 12, p.Red)
 					code := -1
 					if run.Result != nil {
 						code = run.Result.ExitCode
 					}
-					ui.Text(c, fmt.Sprintf("exit %d", code)).Font("monospace").FontSize(11).FontWeight(650).TextColor(p.Red).SingleLine()
+					ui.Textf("exit %d", code).Style(style.Font("monospace"), style.FontSize(11), style.FontWeight(650), style.TextColor(p.Red), style.SingleLine(true))
 				}
 				meta := run.SessionTitle
 				if run.Result != nil && run.Result.DurationMS > 0 {
 					meta += fmt.Sprintf(" · %d ms", run.Result.DurationMS)
 				}
-				ui.Text(c, meta).Font("monospace").FontSize(11).TextColor(p.Subtle).SingleLine()
-				ui.Spacer(c)
+				ui.Text(meta).Style(style.Font("monospace"), style.FontSize(11), style.TextColor(p.Subtle), style.SingleLine(true))
+				ui.Spacer()
 				if !run.Running {
-					sendBtn := linkageChipBtn(c, "bsh-quote-"+run.BlockKey, p, "chat", "发给 Agent 继续排查", "将远程命令输出填入输入框", p.EmeraldSoft, p.Emerald.Alpha(0.45), p.Emerald)
-					if sendBtn.Clicked() {
+					sendBtn := linkageChipBtn("bsh-quote-"+run.BlockKey, p, "chat", "发给 Agent 继续排查", "将远程命令输出填入输入框", p.EmeraldSoft, p.Emerald.Alpha(0.45), p.Emerald)
+					sendBtn.OnClick(func() {
 						body := ""
 						if run.Result != nil {
 							body = fmt.Sprintf("我已在「%s」执行命令（exit=%d）：\n```bash\n%s\n```\n输出如下，请继续协助排查：\n```text\n%s\n```",
@@ -2945,19 +2995,20 @@ func (v *View) renderBastionResultCard(c *ui.Context, p theme.Palette, rt *linka
 						} else {
 							body = fmt.Sprintf("在「%s」执行命令失败：%s", run.SessionTitle, run.Err)
 						}
-						v.appendQuoteToComposer(c, body)
-					}
+						v.appendQuoteToComposer(body)
+					})
 				}
-				termBtn := linkageChipBtn(c, "bsh-term-"+run.BlockKey, p, "terminal", "查看终端", "打开右侧 SSH 桥接面板", p.CardBg, p.Border, p.Muted)
-				if termBtn.Clicked() {
+				termBtn := linkageChipBtn("bsh-term-"+run.BlockKey, p, "terminal", "查看终端", "打开右侧 SSH 桥接面板", p.CardBg, p.Border, p.Muted)
+				termBtn.OnClick(func() {
 					v.openSidecar(sidecarTabBastion)
-				}
-				closeBtn := linkageChipBtn(c, "bsh-close-"+run.BlockKey, p, "x", "", "关闭输出", p.CardBg, p.Border, p.Muted)
-				if closeBtn.Clicked() {
+				})
+				closeBtn := linkageChipBtn("bsh-close-"+run.BlockKey, p, "x", "", "关闭输出", p.CardBg, p.Border, p.Muted)
+				closeBtn.OnClick(func() {
 					rt.mu.Lock()
 					delete(rt.bastionRuns, run.BlockKey)
 					rt.mu.Unlock()
-				}
+					v.linkagesRev.Bump()
+				})
 			})
 
 			outText := run.Err
@@ -2965,14 +3016,10 @@ func (v *View) renderBastionResultCard(c *ui.Context, p theme.Palette, rt *linka
 				outText = run.Result.Output
 			}
 			if !run.Running && strings.TrimSpace(outText) != "" {
-				ui.Box(c).WidthPercent(100).Padding(8, 12).Background(p.CodeBg).Children(func() {
-					ui.Text(c, truncateRunesEllipsis(strings.TrimSpace(outText), 1600)).
-						Font("monospace").
-						FontSize(11.5).
-						LineHeight(1.45).
-						TextColor(p.Ink).
-						Selectable().
-						Wrap()
+				ui.Box().Style(style.Width(style.Percent(100)), style.Padding(8, 12), style.Background(p.CodeBg)).Children(func() {
+					ui.Text(truncateRunesEllipsis(strings.TrimSpace(outText), 1600)).
+						Style(style.Font("monospace"), style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(p.Ink)).
+						Selectable()
 				})
 			}
 		})
@@ -3013,80 +3060,97 @@ func ParseMermaidSummary(code string) mermaidSummary {
 	return sum
 }
 
-func (v *View) renderMermaidCodeCard(c *ui.Context, p theme.Palette, rt *linkageRuntime, blockKey, code string, b *markdown.CodeBlockView) {
-	rt.mu.RLock()
-	showSource := rt.mermaidShowSource[blockKey]
-	rt.mu.RUnlock()
-	sum := ParseMermaidSummary(code)
-
-	ui.Column(c.Key("mermaid-card-"+blockKey)).
-		WidthPercent(100).
-		Radius(10).
-		Background(p.CardBg).
-		Border(1, p.Border).
-		Clip().
+func (v *View) renderMermaidCodeCard(
+	rt *linkageRuntime,
+	mountKey string,
+	b *markdown.CodeBlockView,
+	showSourceSig *ui.Signal[bool],
+	computeKeys func(string) (string, string, string),
+) {
+	ui.Column().Key("mermaid-card-"+mountKey).
+		Style(
+			style.Width(style.Percent(100)),
+			style.Radius(10),
+			style.Background(func() style.Color { return theme.For(v.store.DarkSig().Get()).CardBg }),
+			style.BorderWidth(1),
+			style.BorderColor(func() style.Color { return theme.For(v.store.DarkSig().Get()).Border }),
+			style.Overflow(style.Clip),
+		).
 		Children(func() {
-			ui.Row(c).
-				WidthPercent(100).
-				Padding(6, 10).
-				Gap(6).
-				AlignItems(ui.Center).
-				Background(p.CardActive).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(p.Border).
+			ui.Row().
+				Style(
+					style.Width(style.Percent(100)),
+					style.Padding(6, 10),
+					style.Gap(6),
+					style.Align(style.Center),
+					style.Background(func() style.Color { return theme.For(v.store.DarkSig().Get()).CardActive }),
+					style.BorderColor(func() style.Color { return theme.For(v.store.DarkSig().Get()).Border }),
+					style.BorderWidth(0, 0, 1, 0),
+				).
 				Children(func() {
-					svgIcon(c, "prism", 13, p.Violet)
-					ui.Text(c, "Mermaid 图表").FontSize(11.5).FontWeight(650).TextColor(p.Ink).SingleLine()
-					ui.Box(c).Padding(1, 6).Radius(4).Background(p.VioletSoft).Shrink(0).Children(func() {
-						ui.Text(c, sum.DiagramKind).Font("monospace").FontSize(9.5).FontWeight(700).TextColor(p.Violet).SingleLine()
+					ui.Dynamic(func() {
+						p := theme.For(v.store.DarkSig().Get())
+						sum := ParseMermaidSummary(b.Code())
+						svgIcon("prism", 13, p.Violet)
+						ui.Text("Mermaid 图表").Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(p.Ink), style.SingleLine(true))
+						ui.Box().Style(style.Padding(1, 6), style.Radius(4), style.Background(p.VioletSoft), style.NoShrink(true)).Children(func() {
+							ui.Text(sum.DiagramKind).Style(style.Font("monospace"), style.FontSize(9.5), style.FontWeight(700), style.TextColor(p.Violet), style.SingleLine(true))
+						})
+						if sum.EdgeCount > 0 {
+							ui.Textf("%d 条关系 · %d 行", sum.EdgeCount, sum.LineCount).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(p.Subtle), style.SingleLine(true))
+						}
 					})
-					if sum.EdgeCount > 0 {
-						ui.Text(c, fmt.Sprintf("%d 条关系 · %d 行", sum.EdgeCount, sum.LineCount)).Font("monospace").FontSize(10.5).TextColor(p.Subtle).SingleLine()
-					}
-					ui.Spacer(c)
-					srcLbl := "查看源码"
-					if showSource {
-						srcLbl = "结构概览"
-					}
-					srcBtn := linkageChipBtn(c, "mmd-src-"+blockKey, p, "code", srcLbl, "切换 Mermaid 结构概览与源码", p.CardBg, p.Border, p.Muted)
-					if srcBtn.Clicked() {
-						rt.mu.Lock()
-						rt.mermaidShowSource[blockKey] = !showSource
-						rt.mu.Unlock()
-					}
-					prevBtn := linkageChipBtn(c, "mmd-sidecar-"+blockKey, p, "eye", "侧栏预览", "在右侧工作台展开预览 Mermaid 图表", p.VioletSoft, p.Violet.Alpha(0.4), p.Violet)
-					if prevBtn.Clicked() {
-						v.openInlineArtifactInSidecar("mermaid", "Mermaid 架构图.mmd", code)
-					}
-					cpBtn := linkageChipBtn(c, "mmd-copy-"+blockKey, p, "copy", "复制", "复制 Mermaid 源码", p.CardBg, p.Border, p.Muted)
-					if cpBtn.Clicked() {
-						writeLinkageClipboard(c, rt, code)
-						v.store.PushToast("已复制 Mermaid 图表源码", state.ToastSuccess, 1800*time.Millisecond)
-					}
+
+					ui.Spacer()
+
+					ui.Dynamic(func() {
+						p := theme.For(v.store.DarkSig().Get())
+						showSource := showSourceSig.Get()
+						srcLbl := "查看源码"
+						if showSource {
+							srcLbl = "结构概览"
+						}
+						srcBtn := linkageChipBtn("mmd-src-"+mountKey, p, "code", srcLbl, "切换 Mermaid 结构概览与源码", p.CardBg, p.Border, p.Muted)
+						srcBtn.OnClick(func() {
+							next := !showSourceSig.Peek()
+							showSourceSig.Set(next)
+							_, stableKey, _ := computeKeys(ui.Untrack(b.Code))
+							rt.mu.Lock()
+							rt.mermaidShowSource[stableKey] = next
+							rt.mu.Unlock()
+						})
+						prevBtn := linkageChipBtn("mmd-sidecar-"+mountKey, p, "eye", "侧栏预览", "在右侧工作台展开预览 Mermaid 图表", p.VioletSoft, p.Violet.Alpha(0.4), p.Violet)
+						prevBtn.OnClick(func() {
+							v.openInlineArtifactInSidecar("mermaid", "Mermaid 架构图.mmd", ui.Untrack(b.Code))
+						})
+					})
+
+					b.CopyButton()
 				})
 
-			if showSource {
-				ui.Box(c).WidthPercent(100).Padding(8, 12).Background(p.CodeBg).Children(func() {
-					b.Body(c)
+			ui.Show(showSourceSig, func() {
+				ui.Column().Style(
+					style.Width(style.Percent(100)),
+					style.Padding(4, 6),
+					style.Background(func() style.Color { return theme.For(v.store.DarkSig().Get()).CodeBg }),
+				).Children(func() {
+					b.Body()
 				})
-				return
-			}
-
-			ui.Column(c).WidthPercent(100).Padding(10, 14).Gap(4).Background(p.CodeBg).Children(func() {
-				for idx, line := range sum.Preview {
-					ui.Text(c.Key(fmt.Sprintf("mmd-ln-%s-%d", blockKey, idx)), line).
-						Font("monospace").
-						FontSize(11.5).
-						LineHeight(1.45).
-						TextColor(p.Ink).
-						SingleLine().
-						Ellipsis("…")
-				}
-				if sum.LineCount > len(sum.Preview)+1 {
-					ui.Text(c, fmt.Sprintf("… 其余 %d 行，点击「侧栏预览」或「查看源码」展开", sum.LineCount-len(sum.Preview)-1)).
-						FontSize(11).
-						TextColor(p.Subtle)
-				}
+			}, func() {
+				ui.Dynamic(func() {
+					p := theme.For(v.store.DarkSig().Get())
+					sum := ParseMermaidSummary(b.Code())
+					ui.Column().Style(style.Width(style.Percent(100)), style.Padding(10, 14), style.Gap(4), style.Background(p.CodeBg)).Children(func() {
+						for idx, line := range sum.Preview {
+							ui.Text(line).Key(fmt.Sprintf("mmd-ln-%s-%d", mountKey, idx)).
+								Style(style.Font("monospace"), style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…"))
+						}
+						if sum.LineCount > len(sum.Preview)+1 {
+							ui.Textf("… 其余 %d 行，点击「侧栏预览」或「查看源码」展开", sum.LineCount-len(sum.Preview)-1).
+								Style(style.FontSize(11), style.TextColor(p.Subtle))
+						}
+					})
+				})
 			})
 		})
 }
@@ -3326,39 +3390,32 @@ func (v *View) cachedMessageLinkages(rt *linkageRuntime, msgID, text, workspace 
 //   - Linked .sql workspace file execution / multi-step SQL Runbook card
 //   - GitLab CI / Noosphere / Meetings / Todo entity chips
 //   - Inline Quick Capture to Noosphere form when toggled open
-func (v *View) renderMessageLinkages(c *ui.Context, p theme.Palette, snapPtr *viewSnapshot, msg api.Message, parsed parsedMessageBody) {
+func (v *View) renderMessageLinkages(p theme.Palette, snapPtr *viewSnapshot, msg api.Message, parsed parsedMessageBody) {
 	if snapPtr == nil {
 		return
 	}
 	snap := *snapPtr
 	rt := linkagesFor(v)
-	rt.rememberServices(c)
 	ext := v.cachedMessageLinkages(rt, msg.ID, parsed.CleanText, snap.Session.Workspace)
 
 	// 1. Codex HTML Visualization cards
 	if len(parsed.Visualizations) > 0 {
-		ui.Column(c.Key("vis-list-"+msg.ID)).WidthPercent(100).Gap(6).Children(func() {
+		ui.Column().Key("vis-list-"+msg.ID).Style(style.Width(style.Percent(100)), style.Gap(6)).Children(func() {
 			for idx, visPath := range parsed.Visualizations {
 				visPath := visPath
 				name := baseNameOfPath(visPath)
-				card := ui.Row(c.Key(fmt.Sprintf("vis-%s-%d", msg.ID, idx))).
-					WidthPercent(100).
-					Padding(8, 12).
-					Gap(8).
-					AlignItems(ui.Center).
-					Radius(9).
-					Background(p.CardBg).
-					Border(1, p.Border)
+				card := ui.Row().Key(fmt.Sprintf("vis-%s-%d", msg.ID, idx)).
+					Style(style.Width(style.Percent(100)), style.Padding(8, 12), style.Gap(8), style.Align(style.Center), style.Radius(9), style.Background(p.CardBg), style.BorderWidth(1), style.BorderColor(p.Border))
 				card.Children(func() {
-					svgIcon(c, "globe", 15, p.Blue)
-					ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-						ui.Text(c, "交互可视化预览 · "+name).FontSize(12).FontWeight(650).TextColor(p.Ink).SingleLine().Ellipsis("…")
-						ui.Text(c, visPath).Font("monospace").FontSize(10.5).TextColor(p.Subtle).SingleLine().Ellipsis("…")
+					svgIcon("globe", 15, p.Blue)
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+						ui.Text("交互可视化预览 · "+name).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…"))
+						ui.Text(visPath).Style(style.Font("monospace"), style.FontSize(10.5), style.TextColor(p.Subtle), style.SingleLine(true), style.Ellipsis("…"))
 					})
-					openBtn := linkageChipBtn(c, fmt.Sprintf("vis-open-%s-%d", msg.ID, idx), p, "eye", "侧栏预览", "在右侧预览交互 HTML 页面", p.BlueSoft, p.Blue.Alpha(0.45), p.Blue)
-					if openBtn.Clicked() {
+					openBtn := linkageChipBtn(fmt.Sprintf("vis-open-%s-%d", msg.ID, idx), p, "eye", "侧栏预览", "在右侧预览交互 HTML 页面", p.BlueSoft, p.Blue.Alpha(0.45), p.Blue)
+					openBtn.OnClick(func() {
 						v.openSidecarForPath(visPath)
-					}
+					})
 				})
 			}
 		})
@@ -3368,12 +3425,12 @@ func (v *View) renderMessageLinkages(c *ui.Context, p theme.Palette, snapPtr *vi
 	showRunbook := len(ext.SQLRunbookSteps) >= 2 || (len(ext.SQLRunbookSteps) == 1 && ext.SQLRunbookSteps[0].Kind == "file")
 	if showRunbook && v.store.IsPluginEnabled("dbx-viewer") {
 		v.ensureDBXHydrated(rt, false)
-		v.renderSQLRunbookCard(c, p, rt, snap, msg.ID, ext.SQLRunbookSteps)
+		v.renderSQLRunbookCard(p, rt, snap, msg.ID, ext.SQLRunbookSteps)
 	}
 
 	// 3. Entity & Plugin Linkage Chips (GitLab CI / Noosphere / Meetings / Todo)
 	if len(ext.EntityChips) > 0 {
-		ui.Row(c.Key("entity-chips-"+msg.ID)).WidthPercent(100).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Row().Key("entity-chips-"+msg.ID).Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
 			for idx, ch := range ext.EntityChips {
 				ch := ch
 				if ch.SidecarTo == sidecarTabGitLab && !v.store.IsPluginEnabled("gitlab-ci-viewer") {
@@ -3394,8 +3451,8 @@ func (v *View) renderMessageLinkages(c *ui.Context, p theme.Palette, snapPtr *vi
 				if tip == "" {
 					tip = ch.Label
 				}
-				chip := linkageChipBtn(c, fmt.Sprintf("ent-chip-%s-%d", msg.ID, idx), p, icon, ch.Label, tip, bg, bd, ink)
-				if chip.Clicked() {
+				chip := linkageChipBtn(fmt.Sprintf("ent-chip-%s-%d", msg.ID, idx), p, icon, ch.Label, tip, bg, bd, ink)
+				chip.OnClick(func() {
 					if ch.SidecarTo != "" {
 						v.openSidecar(ch.SidecarTo)
 					} else if ch.Route == state.RouteNoosphere {
@@ -3404,7 +3461,7 @@ func (v *View) renderMessageLinkages(c *ui.Context, p theme.Palette, snapPtr *vi
 						v.store.Navigate(ch.Route, ch.SubTab)
 						v.invalidate()
 					}
-				}
+				})
 			}
 		})
 	}
@@ -3414,13 +3471,13 @@ func (v *View) renderMessageLinkages(c *ui.Context, p theme.Palette, snapPtr *vi
 	captureOpen := rt.captureMsgID == msg.ID
 	rt.mu.RUnlock()
 	if captureOpen {
-		v.renderQuickNoosphereCaptureBar(c, p, rt, msg.ID, parsed.CleanText)
+		v.renderQuickNoosphereCaptureBar(p, rt, msg.ID, parsed.CleanText)
 	}
 }
 
 // renderFooterLinkageActions renders optional linkage icons in the assistant footer toolbar
 // (e.g., Quick Capture to Noosphere). Safe to call as a 1-line hook in chat/stream.go.
-func (v *View) renderFooterLinkageActions(c *ui.Context, p theme.Palette, msgID, body string) {
+func (v *View) renderFooterLinkageActions(p theme.Palette, msgID, body string) {
 	if strings.TrimSpace(body) == "" {
 		return
 	}
@@ -3429,28 +3486,31 @@ func (v *View) renderFooterLinkageActions(c *ui.Context, p theme.Palette, msgID,
 	active := rt.captureMsgID == msgID
 	rt.mu.RUnlock()
 
-	btn := ui.Box(c.Key("noo-cap-btn-"+msgID)).
-		Size(24, 24).
-		Center().
-		Radius(6).
-		Cursor(ui.CursorPointer).
-		Tooltip("记入识海记忆").
-		Label("记入识海").
-		Shrink(0)
+	attrs := []style.Attr{
+		style.Width(24),
+		style.Height(24),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.Radius(6),
+		style.Cursor(style.CursorPointer),
+		style.NoShrink(true),
+	}
 	icCol := p.Subtle
 	if active {
-		btn.Background(p.VioletSoft)
+		attrs = append(attrs, style.Background(p.VioletSoft))
 		icCol = p.Violet
-	} else if btn.Hovered() {
-		btn.Background(p.CardHover)
-		icCol = p.Violet
+	} else {
+		attrs = append(attrs, style.Hover(style.Background(p.CardHover)))
 	}
+	btn := ui.Box().Key("noo-cap-btn-" + msgID).
+		Style(attrs...).Tooltip("记入识海记忆").
+		Label("记入识海")
 	btn.Children(func() {
-		svgIcon(c, "noosphere", 13, icCol)
+		svgIcon("noosphere", 13, icCol)
 	})
-	if btn.Clicked() {
+	btn.OnClick(func() {
 		v.toggleNoosphereCapture(msgID, body)
-	}
+	})
 }
 
 func visualRuneWidth(s string) int {
@@ -3465,16 +3525,39 @@ func visualRuneWidth(s string) int {
 	return n
 }
 
-// toggleNoosphereCapture opens or closes the inline Quick Capture to Noosphere form for msgID.
+// toggleNoosphereCapture opens or closes the inline Quick Capture to Noosphere form for msgID,
+// hydrating available realms dynamically rather than hardcoding realm/kind (CHAT-P1-22).
 func (v *View) toggleNoosphereCapture(msgID, text string) {
 	rt := linkagesFor(v)
+	snap := v.snapshotPtr()
+	realms := snap.NoosphereRealms
+	activeRealm := strings.TrimSpace(snap.NoosphereActiveRealmID)
+
+	var nextTitle string
+	var syncTitle bool
+	var needFetchRealms bool
 	rt.mu.Lock()
 	if rt.captureMsgID == msgID {
 		rt.captureMsgID = ""
 	} else {
 		rt.captureMsgID = msgID
-		rt.captureKind = "insight"
-		rt.captureRealmID = "realm_work"
+		if rt.captureKind == "" {
+			rt.captureKind = "insight"
+		}
+		if len(realms) > 0 {
+			rt.captureRealms = append([]api.NoosphereRealm(nil), realms...)
+		}
+		if len(rt.captureRealms) == 0 && !rt.captureRealmsFetching && v.client != nil {
+			rt.captureRealmsFetching = true
+			needFetchRealms = true
+		}
+		if activeRealm != "" {
+			rt.captureRealmID = activeRealm
+		} else if len(rt.captureRealms) > 0 {
+			rt.captureRealmID = rt.captureRealms[0].ID
+		} else if rt.captureRealmID == "" {
+			rt.captureRealmID = "realm_work"
+		}
 		first := strings.TrimSpace(text)
 		if idx := strings.IndexByte(first, '\n'); idx > 0 {
 			first = first[:idx]
@@ -3483,86 +3566,223 @@ func (v *View) toggleNoosphereCapture(msgID, text string) {
 		if first == "" {
 			first = "对话摘录"
 		}
-		rt.captureTitle = truncateRunesEllipsis(first, 48)
+		nextTitle = truncateRunesEllipsis(first, 48)
+		rt.captureTitle = nextTitle
+		syncTitle = true
 	}
 	rt.mu.Unlock()
-	v.invalidate()
+	if syncTitle {
+		if rt.captureTitleSig == nil {
+			rt.captureTitleSig = ui.NewSignal(nextTitle).OwnedWrite()
+		} else {
+			rt.captureTitleSig.Set(nextTitle)
+		}
+	}
+	if needFetchRealms {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			defer cancel()
+			fetched, err := v.client.ListNoosphereRealms(ctx)
+			rt.mu.Lock()
+			rt.captureRealmsFetching = false
+			if err == nil && len(fetched) > 0 {
+				rt.captureRealms = fetched
+				found := false
+				for _, r := range fetched {
+					if r.ID == rt.captureRealmID {
+						found = true
+						break
+					}
+				}
+				if !found {
+					rt.captureRealmID = fetched[0].ID
+				}
+			}
+			rt.mu.Unlock()
+			v.linkagesRev.Notify()
+		}()
+	}
+	v.linkagesRev.Bump()
 }
 
-func (v *View) renderQuickNoosphereCaptureBar(c *ui.Context, p theme.Palette, rt *linkageRuntime, msgID, body string) {
-	rt.mu.Lock()
+func quickCaptureRealmOptions(storeRealms, cachedRealms []api.NoosphereRealm) []api.NoosphereRealm {
+	if len(storeRealms) > 0 {
+		return storeRealms
+	}
+	if len(cachedRealms) > 0 {
+		return cachedRealms
+	}
+	return []api.NoosphereRealm{
+		{ID: "realm_work", Name: "工作"},
+		{ID: "realm_personal", Name: "个人"},
+		{ID: "realm_learning", Name: "研学"},
+	}
+}
+
+func (v *View) renderQuickNoosphereCaptureBar(p theme.Palette, rt *linkageRuntime, msgID, body string) {
+	snap := v.snapshotPtr()
+	rt.mu.RLock()
 	title := rt.captureTitle
 	kind := rt.captureKind
 	realmID := rt.captureRealmID
 	saving := rt.captureSaving
-	rt.mu.Unlock()
+	cachedRealms := append([]api.NoosphereRealm(nil), rt.captureRealms...)
+	rt.mu.RUnlock()
 
-	ui.Row(c.Key("noo-cap-"+msgID)).
-		WidthPercent(100).
-		Padding(7, 10).
-		Gap(6).
-		AlignItems(ui.Center).
-		Radius(9).
-		Background(p.CardActive).
-		Border(1, p.Violet.Alpha(0.45)).
+	if kind == "" {
+		kind = "insight"
+	}
+	realms := quickCaptureRealmOptions(snap.NoosphereRealms, cachedRealms)
+	if realmID == "" && len(realms) > 0 {
+		realmID = realms[0].ID
+	}
+
+	if rt.captureTitleSig == nil {
+		rt.captureTitleSig = ui.NewSignal(title).OwnedWrite()
+	}
+
+	kinds := []struct{ id, label string }{
+		{"insight", "洞察"},
+		{"decision", "决策"},
+		{"reference", "参考"},
+		{"fact", "事实"},
+	}
+
+	ui.Column().Key("noo-cap-"+msgID).
+		Style(style.Width(style.Percent(100)), style.Padding(8, 10), style.Gap(7), style.Radius(9), style.Background(p.CardActive), style.BorderWidth(1), style.BorderColor(p.Violet.Alpha(0.45))).
 		Children(func() {
-			svgIcon(c, "noosphere", 13.5, p.Violet)
-			ui.Text(c, "记入识海").FontSize(11.5).FontWeight(650).TextColor(p.Violet).SingleLine().Shrink(0)
-			ui.TextInputBase(c.Key("noo-cap-title-"+msgID), &title).
-				Grow(1).
-				MinWidth(120).
-				FontSize(12).
-				TextColor(p.Ink).
-				Placeholder("输入简短标题…").
-				PlaceholderColor(p.Subtle)
-			rt.mu.Lock()
-			rt.captureTitle = title
-			rt.mu.Unlock()
+			// Row 1: Title input + Save / Cancel
+			ui.Row().Style(style.Width(style.Percent(100)), style.Gap(6), style.Align(style.Center)).Children(func() {
+				svgIcon("noosphere", 13.5, p.Violet)
+				ui.Text("记入识海").Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(p.Violet), style.SingleLine(true), style.NoShrink(true))
+				ui.TextInputBase(rt.captureTitleSig).
+					Placeholder("输入简短标题…").
+					OnChange(func() {
+						rt.mu.Lock()
+						rt.captureTitle = rt.captureTitleSig.Peek()
+						rt.mu.Unlock()
+					}).
+					Key("noo-cap-title-"+msgID).
+					Style(style.Grow(1), style.MinWidth(120), style.FontSize(12), style.TextColor(p.Ink), style.PlaceholderColor(p.Subtle))
 
-			saveLbl := "保存"
-			if saving {
-				saveLbl = "保存中…"
-			}
-			saveBtn := linkageChipBtn(c, "noo-cap-save-"+msgID, p, "check", saveLbl, "保存到识海记忆", p.Violet, p.Violet, ui.Hex("#FFFFFF"))
-			if saveBtn.Clicked() && !saving {
-				if v.client == nil {
-					v.store.PushToast("离线模式下无法写入识海", state.ToastWarning, 2500*time.Millisecond)
-					return
+				saveLbl := "保存"
+				if saving {
+					saveLbl = "保存中…"
 				}
-				rt.mu.Lock()
-				rt.captureSaving = true
-				rt.mu.Unlock()
-				go func(ttl, kd, rm, content string) {
-					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-					defer cancel()
-					if len([]rune(content)) > 4000 {
-						content = string([]rune(content)[:4000])
-					}
-					_, err := v.client.CaptureNoosphereMemory(ctx, api.NoosphereCaptureRequest{
-						RealmID: rm,
-						Kind:    kd,
-						Title:   ttl,
-						Content: content,
-					})
+				saveBtn := linkageChipBtn("noo-cap-save-"+msgID, p, "check", saveLbl, "保存到识海记忆", p.Violet, p.Violet, style.Hex("#FFFFFF"))
+				saveBtn.OnClick(func() {
 					rt.mu.Lock()
-					rt.captureSaving = false
-					if err == nil {
-						rt.captureMsgID = ""
+					if rt.captureSaving {
+						rt.mu.Unlock()
+						return
 					}
+					if v.client == nil {
+						rt.mu.Unlock()
+						v.store.PushToast("离线模式下无法写入识海", state.ToastWarning, 2500*time.Millisecond)
+						return
+					}
+					ttl := strings.TrimSpace(rt.captureTitleSig.Peek())
+					if ttl == "" {
+						ttl = strings.TrimSpace(rt.captureTitle)
+					}
+					kd := rt.captureKind
+					if kd == "" {
+						kd = kind
+					}
+					rm := rt.captureRealmID
+					if rm == "" {
+						rm = realmID
+					}
+					rt.captureSaving = true
 					rt.mu.Unlock()
-					if err != nil {
-						v.store.PushToast("记入识海失败："+err.Error(), state.ToastError, 3*time.Second)
-					} else {
-						v.store.PushToast("已记入识海："+ttl, state.ToastSuccess, 2500*time.Millisecond)
+					v.linkagesRev.Bump()
+
+					go func(ttl, kd, rm, content string) {
+						ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+						defer cancel()
+						if len([]rune(content)) > 4000 {
+							content = string([]rune(content)[:4000])
+						}
+						_, err := v.client.CaptureNoosphereMemory(ctx, api.NoosphereCaptureRequest{
+							RealmID: rm,
+							Kind:    kd,
+							Title:   ttl,
+							Content: content,
+						})
+						rt.mu.Lock()
+						rt.captureSaving = false
+						if err == nil {
+							rt.captureMsgID = ""
+						}
+						rt.mu.Unlock()
+						if err != nil {
+							v.store.PushToast("记入识海失败："+err.Error(), state.ToastError, 3*time.Second)
+						} else {
+							v.store.PushToast("已记入识海："+ttl, state.ToastSuccess, 2500*time.Millisecond)
+						}
+						v.invalidate()
+					}(ttl, kd, rm, strings.TrimSpace(body))
+				})
+				cancelBtn := linkageChipBtn("noo-cap-cancel-"+msgID, p, "x", "取消", "取消", p.CardBg, p.Border, p.Muted)
+				cancelBtn.OnClick(func() {
+					rt.mu.Lock()
+					rt.captureMsgID = ""
+					rt.mu.Unlock()
+					v.linkagesRev.Bump()
+				})
+			})
+
+			// Row 2: Selectable Target Realm & Entry Kind chips (CHAT-P1-22)
+			ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Text("目标领域").Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(p.Subtle), style.SingleLine(true))
+				for _, r := range realms {
+					r := r
+					rName := strings.TrimSpace(r.Name)
+					if rName == "" {
+						rName = r.ID
 					}
-					v.invalidate()
-				}(title, kind, realmID, strings.TrimSpace(body))
-			}
-			cancelBtn := linkageChipBtn(c, "noo-cap-cancel-"+msgID, p, "x", "取消", "取消", p.CardBg, p.Border, p.Muted)
-			if cancelBtn.Clicked() {
-				rt.mu.Lock()
-				rt.captureMsgID = ""
-				rt.mu.Unlock()
-			}
+					selected := r.ID == realmID
+					bg, bd, fg := p.CardBg, p.Border, p.Muted
+					if selected {
+						bg, bd, fg = p.VioletSoft, p.Violet, p.Violet
+					}
+					chip := ui.Row().Key("noo-cap-realm-"+msgID+"-"+r.ID).
+						Style(style.Height(22), style.Padding(0, 7), style.Align(style.Center), style.Radius(6), style.Background(bg), style.BorderWidth(1), style.BorderColor(bd), style.Cursor(style.CursorPointer)).
+						Label("选择领域 " + rName)
+					chip.Children(func() {
+						ui.Text(rName).Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(fg), style.SingleLine(true))
+					})
+					chip.OnClick(func() {
+						rt.mu.Lock()
+						rt.captureRealmID = r.ID
+						rt.mu.Unlock()
+						v.linkagesRev.Bump()
+					})
+				}
+
+				ui.Box().Style(style.Width(1), style.Height(14), style.Background(p.Border))
+
+				ui.Text("类型").Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(p.Subtle), style.SingleLine(true))
+				for _, kd := range kinds {
+					kd := kd
+					selected := kd.id == kind
+					bg, bd, fg := p.CardBg, p.Border, p.Muted
+					if selected {
+						bg, bd, fg = p.OrangeSoft, p.Orange, p.Orange
+					}
+					chip := ui.Row().Key("noo-cap-kind-"+msgID+"-"+kd.id).
+						Style(style.Height(22), style.Padding(0, 7), style.Align(style.Center), style.Radius(6), style.Background(bg), style.BorderWidth(1), style.BorderColor(bd), style.Cursor(style.CursorPointer)).
+						Label("选择类型 " + kd.label)
+					chip.Children(func() {
+						ui.Text(kd.label).Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(fg), style.SingleLine(true))
+					})
+					chip.OnClick(func() {
+						rt.mu.Lock()
+						rt.captureKind = kd.id
+						rt.mu.Unlock()
+						v.linkagesRev.Bump()
+					})
+				}
+			})
 		})
 }

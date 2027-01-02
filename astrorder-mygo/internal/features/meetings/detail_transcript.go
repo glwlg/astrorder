@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
@@ -102,14 +103,15 @@ func (p *Page) speakerSuggestionsFor(snap pageSnapshot, selected *api.MeetingRec
 			add(part)
 		}
 	}
-	for _, part := range parseParticipantsCSV(p.editParticipants) {
+	for _, part := range parseParticipantsCSV(p.editParticipantsSig.Peek()) {
 		add(part)
 	}
 	add(snap.Settings.OwnerName)
 	return out
 }
 
-func (p *Page) renderTranscriptTab(c *ui.Context, pal theme.Palette, snap pageSnapshot, selected *api.MeetingRecord) {
+func (p *Page) renderTranscriptTab(pal theme.Palette, snap pageSnapshot, selected *api.MeetingRecord) {
+	c := ui.Current()
 	segs, rawFallback, showLive := p.combinedSegmentsFor(snap, selected)
 	buckets := buildSpeakerBuckets(segs)
 
@@ -141,106 +143,96 @@ func (p *Page) renderTranscriptTab(c *ui.Context, pal theme.Palette, snap pageSn
 		}
 	}
 
-	// Filter segments by search & active speaker bucket
-	q := strings.ToLower(strings.TrimSpace(p.transcriptSearch))
-	filtered := make([]api.MeetingTranscriptSegment, 0, len(segs))
-	for _, s := range segs {
-		if activeBucket != nil {
-			if s.Kind == "note" {
-				continue
-			}
-			spk := strings.TrimSpace(s.Speaker)
-			if activeBucket.IsEmpty && spk != "" {
-				continue
-			}
-			if !activeBucket.IsEmpty && spk != activeBucket.Key {
-				continue
-			}
-		}
-		if q != "" {
-			hay := strings.ToLower(s.Text + " " + s.Speaker + " " + s.Timestamp)
-			if !strings.Contains(hay, q) {
-				continue
-			}
-		}
-		filtered = append(filtered, s)
-	}
-
 	liveText := ""
 	liveStartSec := 0
 	if showLive {
 		liveText = snap.Recording.LiveText
 		liveStartSec = snap.Recording.LiveStartSec
 	}
-	plainText := segmentsToPlainTranscript(filtered, liveText)
-	if plainText == "" {
-		plainText = rawFallback
+
+	filterForQuery := func(rawQuery string) (filtered []api.MeetingTranscriptSegment, plainText string, charCount int) {
+		q := strings.ToLower(strings.TrimSpace(rawQuery))
+		filtered = make([]api.MeetingTranscriptSegment, 0, len(segs))
+		for _, s := range segs {
+			if activeBucket != nil {
+				if s.Kind == "note" {
+					continue
+				}
+				spk := strings.TrimSpace(s.Speaker)
+				if activeBucket.IsEmpty && spk != "" {
+					continue
+				}
+				if !activeBucket.IsEmpty && spk != activeBucket.Key {
+					continue
+				}
+			}
+			if q != "" {
+				hay := strings.ToLower(s.Text + " " + s.Speaker + " " + s.Timestamp)
+				if !strings.Contains(hay, q) {
+					continue
+				}
+			}
+			filtered = append(filtered, s)
+		}
+		plainText = segmentsToPlainTranscript(filtered, liveText)
+		if plainText == "" {
+			plainText = rawFallback
+		}
+		return filtered, plainText, countVisibleChars(plainText)
 	}
-	charCount := countVisibleChars(plainText)
 
 	// 1. Toolbar Card: search + segment/char counts + format switch + copy + re-transcribe + speaker filter/batch bar
-	ui.Column(c.Key("meetings-transcript-toolbar")).
-		FillWidth().
-		Padding(12, 14).
-		Gap(10).
-		Radius(10).
-		Background(pal.CardBg).
-		Border(1, pal.Border).
+	ui.Column().Key("meetings-transcript-toolbar").
+		Style(style.Width(style.Fill), style.Padding(12, 14), style.Gap(10), style.Radius(10), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 		Children(func() {
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-				// Search box
-				ui.Row(c.Key("transcript-search-box")).
-					Grow(1).
-					MinWidth(200).
-					Height(32).
-					Padding(0, 10).
-					Gap(6).
-					AlignItems(ui.Center).
-					Radius(7).
-					Background(pal.CardActive).
-					Border(1, pal.Border).
+			ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				// Stably mounted search box so typing never loses focus
+				ui.Row().Key("transcript-search-box").
+					Style(style.Grow(1), style.MinWidth(200), style.Height(32), style.Padding(0, 10), style.Gap(6), style.Align(style.Center), style.Radius(7), style.Background(pal.CardActive), style.BorderWidth(1), style.BorderColor(pal.Border)).
 					Children(func() {
 						if svg := theme.Icon("search"); svg != nil {
-							ui.Icon(c, svg).FontSize(13).TextColor(pal.Subtle).Shrink(0)
+							ui.Icon(svg).Style(style.FontSize(13), style.TextColor(pal.Subtle), style.NoShrink(true))
 						}
-						ui.TextInput(c.Key("transcript-search-input"), &p.transcriptSearch).
+						ui.TextInput(p.transcriptSearchSig).
 							Placeholder("搜索转写内容或发言人…").
-							FontSize(12).
-							TextColor(pal.Ink).
-							PlaceholderColor(pal.Subtle).
-							Background(ui.Transparent).
-							Border(0, ui.Transparent).
-							Grow(1).
-							MinWidth(0)
-						if p.transcriptSearch != "" {
-							clr := smallGhostButton(c, pal, "transcript-search-clear", "x", "清空").Height(22).Padding(0, 6)
-							if clr.Clicked() {
-								p.transcriptSearch = ""
-							}
-						}
+							Key("transcript-search-input").
+							Style(style.FontSize(12), style.TextColor(pal.Ink), style.PlaceholderColor(pal.Subtle), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent), style.Grow(1), style.MinWidth(0))
+						ui.Show(func() bool { return p.transcriptSearchSig.Get() != "" }, func() {
+							clr := smallGhostButton(pal, "transcript-search-clear", "x", "清空").Style(style.Height(22), style.Padding(0, 6))
+							clr.OnClick(func() {
+								p.transcriptSearchSig.Set("")
+							})
+						})
 					})
 
-				badgePill(c, pal, fmt.Sprintf("共 %d 段 · %d 字", len(filtered), charCount), pal.WellBg, pal.Muted)
+				ui.Dynamic(func() {
+					filtered, _, charCount := filterForQuery(p.transcriptSearchSig.Get())
+					badgePill(pal, fmt.Sprintf("共 %d 段 · %d 字", len(filtered), charCount), pal.WellBg, pal.Muted)
+				})
 
 				// View mode switch: 带时间戳 / 连续纯文本 (1:1 MeetingsPage.tsx:2135)
-				tsModeBtn := segmentedChip(c, pal, "transcript-mode-ts", "带时间戳", p.transcriptViewMode != "plain")
-				if tsModeBtn.Clicked() {
+				tsModeBtn := segmentedChip(pal, "transcript-mode-ts", "带时间戳", p.transcriptViewMode != "plain")
+				tsModeBtn.OnClick(func() {
 					p.transcriptViewMode = "timestamped"
-				}
-				plainModeBtn := segmentedChip(c, pal, "transcript-mode-plain", "连续纯文本", p.transcriptViewMode == "plain")
-				if plainModeBtn.Clicked() {
+					p.bump()
+				})
+				plainModeBtn := segmentedChip(pal, "transcript-mode-plain", "连续纯文本", p.transcriptViewMode == "plain")
+				plainModeBtn.OnClick(func() {
 					p.transcriptViewMode = "plain"
-				}
+					p.bump()
+				})
 
 				if showLive {
-					followChip := segmentedChip(c, pal, "transcript-follow-toggle", "跟随最新", p.followScroll)
-					if followChip.Clicked() {
+					followChip := segmentedChip(pal, "transcript-follow-toggle", "跟随最新", p.followScroll)
+					followChip.OnClick(func() {
 						p.followScroll = !p.followScroll
-					}
+						p.bump()
+					})
 				}
 
-				copyBtn := smallGhostButton(c, pal, "transcript-copy-btn", "copy", "复制转写")
-				if copyBtn.Clicked() {
+				copyBtn := smallGhostButton(pal, "transcript-copy-btn", "copy", "复制转写")
+				copyBtn.OnClick(func() {
+					filtered, plainText, _ := filterForQuery(p.transcriptSearchSig.Peek())
 					var txt string
 					if p.transcriptViewMode == "plain" {
 						txt = plainText
@@ -254,44 +246,51 @@ func (p *Page) renderTranscriptTab(c *ui.Context, pal theme.Palette, snap pageSn
 						c.WriteClipboard(txt)
 						p.pushToast("已复制转写原文到剪贴板", state.ToastSuccess)
 					}
-				}
+				})
 
 				if selected != nil {
-					audioAtts := audioAttachmentsOf(*selected)
+					selCopy := *selected
+					audioAtts := audioAttachmentsOf(selCopy)
 					if len(audioAtts) > 0 {
 						idx := p.selectedAudioIdx
 						if idx < 0 || idx >= len(audioAtts) {
 							idx = 0
 						}
+						targetAtt := audioAtts[idx]
 						reLabel := "重新转写"
 						if snap.TranscribingFile {
 							reLabel = "转写中…"
 						}
-						reBtn := smallGhostButton(c, pal, "transcript-retranscribe-btn", "refresh", reLabel).
+						reBtn := smallGhostButton(pal, "transcript-retranscribe-btn", "refresh", reLabel).
 							Disabled(snap.TranscribingFile)
-						if !snap.TranscribingFile && reBtn.Clicked() {
-							p.retranscribeAttachmentAsync(*selected, audioAtts[idx])
-						}
+						reBtn.OnClick(func() {
+							if !snap.TranscribingFile {
+								p.retranscribeAttachmentAsync(selCopy, targetAtt)
+							}
+						})
 					} else {
-						impBtn := smallGhostButton(c, pal, "transcript-import-audio-btn", "upload", "导入音频").
+						impBtn := smallGhostButton(pal, "transcript-import-audio-btn", "upload", "导入音频").
 							Disabled(snap.TranscribingFile)
-						if !snap.TranscribingFile && impBtn.Clicked() {
-							p.importAudioFileAsync(selected)
-						}
+						impBtn.OnClick(func() {
+							if !snap.TranscribingFile {
+								p.importAudioFileAsync(&selCopy)
+							}
+						})
 					}
 				}
 			})
 
 			// Speaker Filter & Batch Rename/Anonymize Bar (1:1 MeetingsPage.tsx:1093-1207)
 			if len(buckets) > 0 {
-				ui.Column(c.Key("transcript-speaker-bar")).FillWidth().Gap(8).Children(func() {
-					ui.Row(c.Key("transcript-speaker-filters")).FillWidth().Gap(5).Wrap().AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "发言人：").FontSize(11).TextColor(pal.Muted).NoWrap()
-						allChip := segmentedChip(c, pal, "spk-filter-all", fmt.Sprintf("全部 · %d", len(segs)), p.transcriptSpeakerFilt == "")
-						if allChip.Clicked() {
+				ui.Column().Key("transcript-speaker-bar").Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+					ui.Row().Key("transcript-speaker-filters").Style(style.Width(style.Fill), style.Gap(5), style.Wrap(true), style.Align(style.Center)).Children(func() {
+						ui.Text("发言人：").Style(style.FontSize(11), style.TextColor(pal.Muted), style.NoWrap(true))
+						allChip := segmentedChip(pal, "spk-filter-all", fmt.Sprintf("全部 · %d", len(segs)), p.transcriptSpeakerFilt == "")
+						allChip.OnClick(func() {
 							p.transcriptSpeakerFilt = ""
-							p.speakerBatchRename = ""
-						}
+							p.speakerBatchRenameSig.Set("")
+							p.bump()
+						})
 						for i, b := range visibleBuckets {
 							b := b
 							isActive := p.transcriptSpeakerFilt == b.Key
@@ -299,92 +298,93 @@ func (p *Page) renderTranscriptTab(c *ui.Context, pal theme.Palette, snap pageSn
 							if b.HasVP {
 								lbl = "● " + lbl
 							}
-							chip := segmentedChip(c, pal, fmt.Sprintf("spk-filter-%d", i), lbl, isActive).
+							chip := segmentedChip(pal, fmt.Sprintf("spk-filter-%d", i), lbl, isActive).
 								Tooltip("点击仅看该发言人内容，或批量改名/转为匿名说话人")
-							if chip.Clicked() {
+							chip.OnClick(func() {
 								if isActive {
 									p.transcriptSpeakerFilt = ""
-									p.speakerBatchRename = ""
+									p.speakerBatchRenameSig.Set("")
 								} else {
 									p.transcriptSpeakerFilt = b.Key
 									if b.IsEmpty {
-										p.speakerBatchRename = ""
+										p.speakerBatchRenameSig.Set("")
 									} else {
-										p.speakerBatchRename = b.Label
+										p.speakerBatchRenameSig.Set(b.Label)
 									}
 								}
-							}
+								p.bump()
+							})
 						}
 						if hiddenSingletons > 0 || p.showAllSingletons {
 							toggleLbl := fmt.Sprintf("+%d 个单句匿名", hiddenSingletons)
 							if p.showAllSingletons {
 								toggleLbl = "收起零散片段"
 							}
-							singBtn := segmentedChip(c, pal, "spk-toggle-singletons", toggleLbl, p.showAllSingletons)
-							if singBtn.Clicked() {
+							singBtn := segmentedChip(pal, "spk-toggle-singletons", toggleLbl, p.showAllSingletons)
+							singBtn.OnClick(func() {
 								p.showAllSingletons = !p.showAllSingletons
-							}
+								p.bump()
+							})
 						}
 					})
 
 					// Inline Batch Rename & Anonymize Bar when a speaker filter is active
 					if activeBucket != nil && (selected != nil || showLive) {
+						bucketCopy := *activeBucket
 						vpReady := strings.EqualFold(strings.TrimSpace(snap.VoiceprintPlugin.State), "ready")
-						firstSegID, hasNonMic := p.bucketHasNonMicSegment(segs, *activeBucket)
+						firstSegID, hasNonMic := p.bucketHasNonMicSegment(segs, bucketCopy)
 						canBatchVp := snap.DiarizationSessionID != "" && vpReady && hasNonMic
-						ui.Row(c.Key("transcript-speaker-batch-bar")).
-							FillWidth().
-							Padding(8, 10).
-							Gap(8).
-							AlignItems(ui.Center).
-							Wrap().
-							Radius(8).
-							Background(pal.WellBg).
-							Border(1, pal.Border).
+						submitBatch := func() {
+							nextName := strings.TrimSpace(p.speakerBatchRenameSig.Peek())
+							if nextName == "" || nextName == bucketCopy.Label {
+								return
+							}
+							saveVp := canBatchVp && p.speakerBatchSaveVpSig.Peek()
+							p.batchReplaceSpeakerInMeeting(selected, bucketCopy, nextName, saveVp, firstSegID)
+							p.transcriptSpeakerFilt = nextName
+							p.speakerBatchSaveVpSig.Set(false)
+							p.bump()
+						}
+						ui.Row().Key("transcript-speaker-batch-bar").
+							Style(style.Width(style.Fill), style.Padding(8, 10), style.Gap(8), style.Align(style.Center), style.Wrap(true), style.Radius(8), style.Background(pal.WellBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 							Children(func() {
-								ui.Text(c, fmt.Sprintf("批量纠错「%s」:", activeBucket.Label)).
-									FontSize(11.5).Bold().TextColor(pal.Ink).NoWrap()
-								batchIn := ui.TextInput(c.Key("transcript-batch-rename-input"), &p.speakerBatchRename).
+								ui.Textf("批量纠错「%s」:", bucketCopy.Label).
+									Style(style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(pal.Ink), style.NoWrap(true))
+								ui.TextInput(p.speakerBatchRenameSig).
 									Placeholder("输入新发言人名称…").
-									FontSize(12).
-									Height(28).
-									Grow(1).
-									MinWidth(140)
+									OnSubmit(submitBatch).
+									Key("transcript-batch-rename-input").
+									Style(style.FontSize(12), style.Height(28), style.Grow(1), style.MinWidth(140))
 
 								if canBatchVp {
-									ui.Checkbox(c.Key("transcript-batch-savevp"), &p.speakerBatchSaveVp, "记住声纹")
+									ui.Checkbox(p.speakerBatchSaveVpSig, "记住声纹").Key("transcript-batch-savevp")
 								}
 
-								canRename := strings.TrimSpace(p.speakerBatchRename) != "" &&
-									strings.TrimSpace(p.speakerBatchRename) != activeBucket.Label
-								renBtn := primaryAccentButton(
-									c,
+								renBtn := primaryAccentButtonReactive(
 									pal,
 									"transcript-batch-rename-btn",
 									"check",
-									fmt.Sprintf("改名 (%d)", activeBucket.Count),
-									!canRename,
-								).Height(28)
-								if canRename && (renBtn.Clicked() || batchIn.Submitted()) {
-									nextName := strings.TrimSpace(p.speakerBatchRename)
-									saveVp := canBatchVp && p.speakerBatchSaveVp
-									p.batchReplaceSpeakerInMeeting(selected, *activeBucket, nextName, saveVp, firstSegID)
-									p.transcriptSpeakerFilt = nextName
-									p.speakerBatchSaveVp = false
-								}
+									fmt.Sprintf("改名 (%d)", bucketCopy.Count),
+									func() bool {
+										v := strings.TrimSpace(p.speakerBatchRenameSig.Get())
+										return v == "" || v == bucketCopy.Label
+									},
+								).Style(style.Height(28))
+								renBtn.OnClick(submitBatch)
 
-								if !activeBucket.IsEmpty && !activeBucket.IsGeneric {
-									anonLabel := fmt.Sprintf("转为匿名说话人 (%d)", activeBucket.Count)
-									if activeBucket.HasVP {
-										anonLabel = fmt.Sprintf("改匿名并本场屏蔽 (%d)", activeBucket.Count)
+								if !bucketCopy.IsEmpty && !bucketCopy.IsGeneric {
+									anonLabel := fmt.Sprintf("转为匿名说话人 (%d)", bucketCopy.Count)
+									if bucketCopy.HasVP {
+										anonLabel = fmt.Sprintf("改匿名并本场屏蔽 (%d)", bucketCopy.Count)
 									}
-									anonBtn := smallGhostButton(c, pal, "transcript-batch-anon-btn", "x", anonLabel).Height(28)
-									if anonBtn.Clicked() {
-										p.batchReplaceSpeakerInMeeting(selected, *activeBucket, "", false, "")
+									anonBtn := smallGhostButton(pal, "transcript-batch-anon-btn", "x", anonLabel).Style(style.Height(28))
+									anonBtn.OnClick(func() {
+										p.batchReplaceSpeakerInMeeting(selected, bucketCopy, "", false, "")
 										p.transcriptSpeakerFilt = ""
-										p.speakerBatchRename = ""
-										p.speakerBatchSaveVp = false
-									}
+										p.speakerBatchRenameSig.Set("")
+										p.speakerBatchSaveVpSig.Set(false)
+										p.bump()
+									})
 								}
 							})
 					}
@@ -394,89 +394,75 @@ func (p *Page) renderTranscriptTab(c *ui.Context, pal theme.Palette, snap pageSn
 
 	// 2. Live Noosphere Redline Co-Pilot Whispers (if any)
 	if len(snap.Whispers) > 0 {
-		p.renderWhispersCard(c, pal, snap.Whispers, selected)
+		p.renderWhispersCard(pal, snap.Whispers, selected)
 	}
 
 	// 3. Transcript Segments Timeline OR Plain Text View Card
 	suggestions := p.speakerSuggestionsFor(snap, selected, segs)
-	ui.Column(c.Key("meetings-transcript-list")).
-		FillWidth().
-		Padding(14, 16).
-		Gap(8).
-		Radius(10).
-		Background(pal.CardBg).
-		Border(1, pal.Border).
+	ui.Column().Key("meetings-transcript-list").
+		Style(style.Width(style.Fill), style.Padding(14, 16), style.Gap(8), style.Radius(10), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 		Children(func() {
-			if len(filtered) == 0 && (!showLive || strings.TrimSpace(snap.Recording.LiveText) == "") {
-				if rawFallback != "" && (q == "" || strings.Contains(strings.ToLower(rawFallback), q)) {
-					ui.Text(c, rawFallback).FontSize(13).LineHeight(1.65).TextColor(pal.Ink).Selectable()
-				} else {
-					emptyMsg := "暂无转写片段。开始录音、导入音频或选择包含转写记录的会议后，点击任意片段即可定位音频播放进度。"
-					if q != "" || p.transcriptSpeakerFilt != "" {
-						emptyMsg = "未找到匹配的转写片段。"
+			ui.Dynamic(func() {
+				q := strings.ToLower(strings.TrimSpace(p.transcriptSearchSig.Get()))
+				filtered, plainText, _ := filterForQuery(q)
+
+				if len(filtered) == 0 && (!showLive || strings.TrimSpace(snap.Recording.LiveText) == "") {
+					if rawFallback != "" && (q == "" || strings.Contains(strings.ToLower(rawFallback), q)) {
+						ui.Text(rawFallback).Style(style.FontSize(13), style.LineHeight(1.65), style.TextColor(pal.Ink)).Selectable()
+					} else {
+						emptyMsg := "暂无转写片段。开始录音、导入音频或选择包含转写记录的会议后，点击任意片段即可定位音频播放进度。"
+						if q != "" || p.transcriptSpeakerFilt != "" {
+							emptyMsg = "未找到匹配的转写片段。"
+						}
+						ui.Column().Style(style.Width(style.Fill), style.Padding(20, 12), style.Align(style.Center)).Children(func() {
+							ui.Text(emptyMsg).Style(style.FontSize(12.5), style.TextColor(pal.Muted))
+						})
 					}
-					ui.Column(c).FillWidth().Padding(20, 12).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, emptyMsg).FontSize(12.5).TextColor(pal.Muted)
-					})
+				} else if p.transcriptViewMode == "plain" {
+					// Continuous plain text selectable pane (1:1 MeetingsPage.tsx:2166)
+					ui.Column().Key("transcript-plain-view").
+						Style(style.Width(style.Fill), style.Padding(10, 12), style.Radius(8), style.Background(pal.CardActive), style.BorderWidth(1), style.BorderColor(pal.Border)).
+						Selectable().
+						Children(func() {
+							ui.Text(plainText).Style(style.FontSize(13), style.LineHeight(1.75), style.TextColor(pal.Ink))
+						})
+				} else {
+					for idx, seg := range filtered {
+						seg := seg
+						p.renderTranscriptSegmentRow(pal, snap, selected, suggestions, idx, seg)
+					}
 				}
-			} else if p.transcriptViewMode == "plain" {
-				// Continuous plain text selectable pane (1:1 MeetingsPage.tsx:2166)
-				ui.Column(c.Key("transcript-plain-view")).
-					FillWidth().
-					Padding(10, 12).
-					Radius(8).
-					Background(pal.CardActive).
-					Border(1, pal.Border).
-					Selectable().
-					Children(func() {
-						ui.Text(c, plainText).FontSize(13).LineHeight(1.75).TextColor(pal.Ink).Wrap()
-					})
-			} else {
-				for idx, seg := range filtered {
-					seg := seg
-					p.renderTranscriptSegmentRow(c, pal, snap, selected, suggestions, idx, seg)
-				}
-			}
+			})
 
 			// Live partial utterance row while recording
 			if showLive && strings.TrimSpace(snap.Recording.LiveText) != "" {
-				ui.Row(c.Key("transcript-live-row")).
-					FillWidth().
-					Padding(9, 12).
-					Gap(10).
-					AlignItems(ui.Start).
-					Radius(8).
-					Background(pal.OrangeSoft).
-					Border(1, pal.Orange).
+				ui.Row().Key("transcript-live-row").
+					Style(style.Width(style.Fill), style.Padding(9, 12), style.Gap(10), style.Align(style.Start), style.Radius(8), style.Background(pal.OrangeSoft), style.BorderWidth(1), style.BorderColor(pal.Orange)).
 					Children(func() {
-						ui.Text(c, formatClock(snap.Recording.LiveStartSec)).
-							Font("monospace").
-							FontSize(11.5).
-							Bold().
-							TextColor(pal.Orange).
-							NoWrap()
-						ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-							badgePill(c, pal, "实时识别中…", pal.Orange, ui.Hex("#FFFFFF"))
-							ui.Text(c, snap.Recording.LiveText).FontSize(13).LineHeight(1.55).TextColor(pal.Ink)
+						ui.Text(formatClock(snap.Recording.LiveStartSec)).
+							Style(style.Font("monospace"), style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(pal.Orange), style.NoWrap(true))
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+							badgePill(pal, "实时识别中…", pal.Orange, style.Hex("#FFFFFF"))
+							ui.Text(snap.Recording.LiveText).Style(style.FontSize(13), style.LineHeight(1.55), style.TextColor(pal.Ink))
 						})
 					})
 			}
 
 			// Quick inline note composer when a meeting is selected
 			if selected != nil {
-				ui.Divider(c).Background(pal.Border)
-				p.renderQuickNoteComposer(c, pal, snap, *selected, "transcript")
+				ui.Divider().Style(style.Background(pal.Border))
+				p.renderQuickNoteComposer(pal, snap, *selected, "transcript")
 			}
 		})
 }
 
-func (p *Page) renderQuickNoteComposer(c *ui.Context, pal theme.Palette, snap pageSnapshot, selected api.MeetingRecord, keyPrefix string) {
+func (p *Page) renderQuickNoteComposer(pal theme.Palette, snap pageSnapshot, selected api.MeetingRecord, keyPrefix string) {
 	submitNote := func() {
-		noteText := strings.TrimSpace(p.quickNoteDraft)
+		noteText := strings.TrimSpace(p.quickNoteDraftSig.Peek())
 		if noteText == "" {
 			return
 		}
-		p.quickNoteDraft = ""
+		p.quickNoteDraftSig.Set("")
 		sec := int(p.player.snapshot().Position / time.Second)
 		if isRecordingState(snap.Recording.State) && snap.Recording.ElapsedSeconds > sec {
 			sec = snap.Recording.ElapsedSeconds
@@ -495,60 +481,52 @@ func (p *Page) renderQuickNoteComposer(c *ui.Context, pal theme.Palette, snap pa
 		p.saveCurrentMeetingAsync(next)
 	}
 
-	ui.Row(c.Key(keyPrefix+"-quick-note-row")).
-		FillWidth().
-		Height(34).
-		Padding(0, 6, 0, 10).
-		Gap(6).
-		AlignItems(ui.Center).
-		Radius(8).
-		Background(pal.CardBg).
-		Border(1, pal.Border).
+	ui.Row().Key(keyPrefix+"-quick-note-row").
+		Style(style.Width(style.Fill), style.Height(34), style.Padding(0, 6, 0, 10), style.Gap(6), style.Align(style.Center), style.Radius(8), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border)).
 		Children(func() {
-			noteIn := ui.TextInput(c.Key(keyPrefix+"-quick-note-input"), &p.quickNoteDraft).
+			ui.TextInput(p.quickNoteDraftSig).
 				Placeholder("记一句会议笔记，按 Enter 插入时间轴…").
-				FontSize(12).
-				TextColor(pal.Ink).
-				PlaceholderColor(pal.Subtle).
-				Background(ui.Transparent).
-				Border(0, ui.Transparent).
-				Grow(1).
-				MinWidth(0)
-			if noteIn.Submitted() {
-				submitNote()
-				return
-			}
-			empty := strings.TrimSpace(p.quickNoteDraft) == ""
-			addNoteBtn := ui.Row(c.Key(keyPrefix+"-add-note-btn")).
-				Height(24).
-				Padding(0, 8).
-				AlignItems(ui.Center).
-				Radius(5).
-				Background(func() ui.Color {
-					if empty {
-						return ui.Transparent
-					}
-					return pal.Orange
-				}()).
-				Cursor(ui.CursorPointer).
-				Disabled(empty).
-				Label("添加笔记").
-				Shrink(0)
+				OnSubmit(submitNote).
+				Key(keyPrefix+"-quick-note-input").
+				Style(style.FontSize(12), style.TextColor(pal.Ink), style.PlaceholderColor(pal.Subtle), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent), style.Grow(1), style.MinWidth(0))
+
+			isEmpty := func() bool { return strings.TrimSpace(p.quickNoteDraftSig.Get()) == "" }
+			addNoteBtn := ui.Row().Key(keyPrefix+"-add-note-btn").
+				Style(
+					style.Height(24), style.Padding(0, 8), style.Align(style.Center), style.Radius(5),
+					style.Background(func() style.Color {
+						if isEmpty() {
+							return style.Transparent
+						}
+						return pal.Orange
+					}),
+					style.Cursor(func() style.CursorShape {
+						if isEmpty() {
+							return style.CursorDefault
+						}
+						return style.CursorPointer
+					}),
+					style.NoShrink(true),
+				).
+				Disabled(isEmpty).
+				Label("添加笔记")
 			addNoteBtn.Children(func() {
-				fg := pal.Subtle
-				if !empty {
-					fg = ui.Hex("#FFFFFF")
-				}
-				ui.Text(c, "添加").FontSize(11).Bold().TextColor(fg).NoWrap()
+				ui.Text("添加").Style(
+					style.FontSize(11), style.FontWeight(style.Bold),
+					style.TextColor(func() style.Color {
+						if isEmpty() {
+							return pal.Subtle
+						}
+						return style.Hex("#FFFFFF")
+					}),
+					style.NoWrap(true),
+				)
 			})
-			if !empty && addNoteBtn.Clicked() {
-				submitNote()
-			}
+			addNoteBtn.OnClick(submitNote)
 		})
 }
 
 func (p *Page) renderTranscriptSegmentRow(
-	c *ui.Context,
 	pal theme.Palette,
 	snap pageSnapshot,
 	selected *api.MeetingRecord,
@@ -556,6 +534,7 @@ func (p *Page) renderTranscriptSegmentRow(
 	idx int,
 	seg api.MeetingTranscriptSegment,
 ) {
+	c := ui.Current()
 	ts := strings.TrimSpace(seg.Timestamp)
 	if ts == "" {
 		ts = formatClock(seg.Seconds)
@@ -579,54 +558,46 @@ func (p *Page) renderTranscriptSegmentRow(
 	if key == "" {
 		key = fmt.Sprintf("seg-%d", idx)
 	}
-	row := ui.Row(c.Key("transcript-seg-"+key)).
-		FillWidth().
-		Padding(9, 12).
-		Gap(10).
-		AlignItems(ui.Start).
-		Radius(8).
-		Background(bg).
-		Border(1, border)
-	if !highlighted && !isEditingSpeaker && !isEditingText && row.Hovered() {
-		row.Background(pal.CardHover).Border(1, pal.BorderStrong)
+	rowAttrs := []style.Attr{
+		style.Width(style.Fill), style.Padding(9, 12), style.Gap(10), style.Align(style.Start),
+		style.Radius(8), style.Background(bg), style.BorderWidth(1), style.BorderColor(border),
 	}
+	if !highlighted && !isEditingSpeaker && !isEditingText {
+		rowAttrs = append(rowAttrs, style.Hover(style.Background(pal.CardHover), style.BorderColor(pal.BorderStrong)))
+	}
+	row := ui.Row().Key("transcript-seg-" + key).Style(rowAttrs...)
 	row.Children(func() {
 		// Clickable timestamp pill -> seeks audio & highlights segment (preserves "定位到 00:45" label!)
-		tsHit := ui.Row(c.Key("transcript-ts-"+key)).
-			Height(24).
-			Padding(0, 7).
-			Gap(4).
-			AlignItems(ui.Center).
-			Radius(5).
-			Background(pal.LCDBg).
-			Cursor(ui.CursorPointer).
+		tsHit := ui.Row().Key("transcript-ts-"+key).
+			Style(style.Height(24), style.Padding(0, 7), style.Gap(4), style.Align(style.Center), style.Radius(5), style.Background(pal.LCDBg), style.Cursor(style.CursorPointer), style.NoShrink(true)).
 			Label("定位到 " + ts).
-			Tooltip("点击定位音频进度至 " + ts).
-			Shrink(0)
+			Tooltip("点击定位音频进度至 " + ts)
 		tsHit.Children(func() {
-			ui.Text(c, ts).Font("monospace").FontSize(11).Bold().TextColor(pal.LCDInk).NoWrap()
+			ui.Text(ts).Style(style.Font("monospace"), style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(pal.LCDInk), style.NoWrap(true))
 			if seg.Bookmarked {
-				ui.Text(c, "★").FontSize(10).TextColor(pal.Orange).NoWrap()
+				ui.Text("★").Style(style.FontSize(10), style.TextColor(pal.Orange), style.NoWrap(true))
 			}
 		})
 		hasAudio := selected != nil && len(audioAttachmentsOf(*selected)) > 0
-		if tsHit.Clicked() {
+		tsHit.OnClick(func() {
 			p.highlightedSegmentID = seg.ID
 			if hasAudio {
 				p.player.seekSeconds(seg.Seconds)
+				p.waveLocalRev().Notify()
 				p.pushToast("已定位音频至 "+ts, state.ToastInfo)
 			}
-		}
+			p.bump()
+		})
 
 		// Segment body: speaker badge / inline speaker editor + text / inline text editor
-		ui.Column(c).Grow(1).MinWidth(0).Gap(5).Children(func() {
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(5)).Children(func() {
 			// Header row: speaker badge or inline speaker editor
 			if isEditingSpeaker && (selected != nil || isRecordingState(snap.Recording.State)) {
-				p.renderInlineSpeakerEditor(c, pal, snap, selected, seg, suggestions, vpReady, key)
+				p.renderInlineSpeakerEditor(pal, snap, selected, seg, suggestions, vpReady, key)
 			} else {
-				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
 					if seg.Kind == "note" {
-						badgePill(c, pal, "笔记", pal.VioletSoft, pal.Violet)
+						badgePill(pal, "笔记", pal.VioletSoft, pal.Violet)
 					} else {
 						spk := strings.TrimSpace(seg.Speaker)
 						displaySpk := spk
@@ -641,156 +612,163 @@ func (p *Page) renderTranscriptSegmentRow(
 						if seg.ProfileID != "" {
 							spkTip = "已匹配本地声纹库 · 点击可修改发言人或批量替换"
 						}
-						spkBtn := ui.Row(c.Key("seg-spk-btn-"+key)).
-							Height(22).
-							Padding(0, 7).
-							Gap(4).
-							AlignItems(ui.Center).
-							Radius(5).
-							Background(pal.CardBg).
-							Border(1, pal.Border).
-							Cursor(ui.CursorPointer).
+						spkHover := ui.NewSignal(false).OwnedWrite()
+						spkBtn := ui.Row().Key("seg-spk-btn-"+key).
+							Style(
+								style.Height(22), style.Padding(0, 7), style.Gap(4), style.Align(style.Center),
+								style.Radius(5), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Border),
+								style.Hover(style.BorderColor(pal.Orange)),
+								style.Cursor(style.CursorPointer), style.NoShrink(true),
+							).
 							Label("修改发言人 " + displaySpk).
 							Tooltip(spkTip).
-							Shrink(0)
-						if spkBtn.Hovered() {
-							spkBtn.Border(1, pal.Orange)
-						}
+							OnHover(func(in bool) { spkHover.Set(in) })
 						spkBtn.Children(func() {
 							if seg.ProfileID != "" {
-								theme.StatusDot(c, pal.Emerald, 6)
+								theme.StatusDot(pal.Emerald, 6)
 							}
-							ui.Text(c, displaySpk).FontSize(11.5).Bold().TextColor(spkCol).NoWrap()
-							if spkBtn.Hovered() {
+							ui.Text(displaySpk).Style(style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(spkCol), style.NoWrap(true))
+							ui.Show(spkHover.Get, func() {
 								if svg := theme.Icon("edit"); svg != nil {
-									ui.Icon(c, svg).FontSize(10).TextColor(pal.Orange)
+									ui.Icon(svg).Style(style.FontSize(10), style.TextColor(pal.Orange))
 								}
+							})
+						})
+						canEditSpk := selected != nil || isRecordingState(snap.Recording.State)
+						spkBtn.OnClick(func() {
+							if canEditSpk {
+								p.startEditingSpeaker(seg)
+								p.bump()
 							}
 						})
-						if spkBtn.Clicked() && (selected != nil || isRecordingState(snap.Recording.State)) {
-							p.startEditingSpeaker(seg)
-						}
 					}
 					if seg.Bookmarked {
-						badgePill(c, pal, "重点标记", pal.AmberSoft, pal.Amber)
+						badgePill(pal, "重点标记", pal.AmberSoft, pal.Amber)
 					}
 					if seg.Track == "mic" {
-						badgePill(c, pal, "本机麦", pal.WellBg, pal.Subtle)
+						badgePill(pal, "本机麦", pal.WellBg, pal.Subtle)
 					}
-					ui.Spacer(c)
+					ui.Spacer()
 
 					// Segment quick actions: Edit text, Toggle Bookmark, Copy
 					if selected != nil && !isEditingText {
-						editTxtBtn := ui.Box(c.Key("seg-edit-txt-"+key)).
-							Size(24, 22).
-							Radius(5).
-							Center().
-							Cursor(ui.CursorPointer).
+						selCopy := *selected
+						editTxtBtn := ui.Box().Key("seg-edit-txt-"+key).
+							Style(
+								style.Width(24), style.Height(22), style.Radius(5),
+								style.Align(style.Center), style.Justify(style.Center),
+								style.Hover(style.Background(pal.WellBg)),
+								style.Cursor(style.CursorPointer),
+							).
 							Label("编辑片段 " + ts).
 							Tooltip("修正转写错字")
-						if editTxtBtn.Hovered() {
-							editTxtBtn.Background(pal.WellBg)
-						}
 						editTxtBtn.Children(func() {
 							if svg := theme.Icon("edit"); svg != nil {
-								ui.Icon(c, svg).FontSize(11.5).TextColor(pal.Muted)
+								ui.Icon(svg).Style(style.FontSize(11.5), style.TextColor(pal.Muted))
 							}
 						})
-						if editTxtBtn.Clicked() {
+						editTxtBtn.OnClick(func() {
 							p.editingSegID = seg.ID
-							p.editingSegText = seg.Text
+							p.editingSegTextSig.Set(seg.Text)
 							p.editingSpeakerSegID = ""
-						}
+							p.bump()
+						})
 
 						bmLabel := "标记片段重点 " + ts
 						if seg.Bookmarked {
 							bmLabel = "取消片段重点 " + ts
 						}
-						bmBtn := ui.Box(c.Key("seg-bm-btn-"+key)).
-							Size(24, 22).
-							Radius(5).
-							Center().
-							Cursor(ui.CursorPointer).
+						bmBtn := ui.Box().Key("seg-bm-btn-"+key).
+							Style(
+								style.Width(24), style.Height(22), style.Radius(5),
+								style.Align(style.Center), style.Justify(style.Center),
+								style.Hover(style.Background(pal.AmberSoft)),
+								style.Cursor(style.CursorPointer),
+							).
 							Label(bmLabel).
 							Tooltip(bmLabel)
-						if bmBtn.Hovered() {
-							bmBtn.Background(pal.AmberSoft)
-						}
 						bmBtn.Children(func() {
 							icCol := pal.Muted
 							if seg.Bookmarked {
 								icCol = pal.Amber
 							}
 							if svg := theme.Icon("pin"); svg != nil {
-								ui.Icon(c, svg).FontSize(11.5).TextColor(icCol)
+								ui.Icon(svg).Style(style.FontSize(11.5), style.TextColor(icCol))
 							}
 						})
-						if bmBtn.Clicked() {
-							p.toggleSegmentBookmark(*selected, seg.ID)
-						}
+						bmBtn.OnClick(func() {
+							p.toggleSegmentBookmark(selCopy, seg.ID)
+						})
 
-						cpBtn := ui.Box(c.Key("seg-copy-btn-"+key)).
-							Size(24, 22).
-							Radius(5).
-							Center().
-							Cursor(ui.CursorPointer).
+						cpBtn := ui.Box().Key("seg-copy-btn-"+key).
+							Style(
+								style.Width(24), style.Height(22), style.Radius(5),
+								style.Align(style.Center), style.Justify(style.Center),
+								style.Hover(style.Background(pal.WellBg)),
+								style.Cursor(style.CursorPointer),
+							).
 							Label("复制片段 " + ts).
 							Tooltip("复制该段文字")
-						if cpBtn.Hovered() {
-							cpBtn.Background(pal.WellBg)
-						}
 						cpBtn.Children(func() {
 							if svg := theme.Icon("copy"); svg != nil {
-								ui.Icon(c, svg).FontSize(11.5).TextColor(pal.Muted)
+								ui.Icon(svg).Style(style.FontSize(11.5), style.TextColor(pal.Muted))
 							}
 						})
-						if cpBtn.Clicked() {
+						cpBtn.OnClick(func() {
 							c.WriteClipboard(seg.Text)
 							p.pushToast("已复制该片段转写", state.ToastSuccess)
-						}
+						})
 					}
 				})
 			}
 
 			// Text body or inline text correction editor
 			if isEditingText && selected != nil {
-				ui.Column(c.Key("seg-edit-box-"+key)).FillWidth().Gap(6).Children(func() {
-					ui.TextArea(c.Key("seg-edit-input-"+key), &p.editingSegText).
+				selCopy := *selected
+				ui.Column().Key("seg-edit-box-"+key).Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+					ui.TextArea(p.editingSegTextSig).
 						Lines(2, 5).
-						FontSize(12.5).
-						FillWidth()
-					ui.Row(c).FillWidth().Gap(6).Justify(ui.End).Children(func() {
-						cancelBtn := smallGhostButton(c, pal, "seg-edit-cancel-"+key, "", "取消").Height(26)
-						if cancelBtn.Clicked() {
+						Key("seg-edit-input-"+key).
+						Style(style.FontSize(12.5), style.Width(style.Fill))
+					ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Justify(style.End)).Children(func() {
+						cancelBtn := smallGhostButton(pal, "seg-edit-cancel-"+key, "", "取消").Style(style.Height(26))
+						cancelBtn.OnClick(func() {
 							p.editingSegID = ""
-						}
-						saveBtn := primaryAccentButton(c, pal, "seg-edit-save-"+key, "check", "保存转写", strings.TrimSpace(p.editingSegText) == "").Height(26)
-						if strings.TrimSpace(p.editingSegText) != "" && saveBtn.Clicked() {
-							nextTxt := strings.TrimSpace(p.editingSegText)
+							p.bump()
+						})
+						saveBtn := primaryAccentButtonReactive(pal, "seg-edit-save-"+key, "check", "保存转写", func() bool {
+							return strings.TrimSpace(p.editingSegTextSig.Get()) == ""
+						}).Style(style.Height(26))
+						saveBtn.OnClick(func() {
+							nextTxt := strings.TrimSpace(p.editingSegTextSig.Peek())
+							if nextTxt == "" {
+								return
+							}
 							p.editingSegID = ""
-							p.updateSegmentText(*selected, seg.ID, nextTxt)
-						}
+							p.bump()
+							p.updateSegmentText(selCopy, seg.ID, nextTxt)
+						})
 					})
 				})
 			} else {
-				ui.Text(c, seg.Text).FontSize(13).LineHeight(1.55).TextColor(pal.Ink).Wrap()
+				ui.Text(seg.Text).Style(style.FontSize(13), style.LineHeight(1.55), style.TextColor(pal.Ink))
 			}
 		})
 	})
 }
 
 func (p *Page) startEditingSpeaker(seg api.MeetingTranscriptSegment) {
+	p.initFormSignals()
 	spk := strings.TrimSpace(seg.Speaker)
 	p.editingSpeakerSegID = seg.ID
 	p.editingSpeakerOrig = spk
-	p.editingSpeakerText = spk
-	p.editingSpeakerBatch = seg.ClusterID != "" || spk != ""
-	p.editingSpeakerSaveVp = false
+	p.editingSpeakerTextSig.Set(spk)
+	p.editingSpeakerBatchSig.Set(seg.ClusterID != "" || spk != "")
+	p.editingSpeakerSaveVpSig.Set(false)
 	p.editingSegID = ""
 }
 
 func (p *Page) renderInlineSpeakerEditor(
-	c *ui.Context,
 	pal theme.Palette,
 	snap pageSnapshot,
 	selected *api.MeetingRecord,
@@ -802,114 +780,105 @@ func (p *Page) renderInlineSpeakerEditor(
 	canSessionEnroll := snap.DiarizationSessionID != "" && vpReady && seg.Track != "mic"
 	vpNames := p.voiceprintNameSet(snap)
 
-	if c.Shortcut(0, ui.KeyEscape) {
+	ui.Shortcut(0, ui.KeyEscape, func() {
 		p.editingSpeakerSegID = ""
-		return
-	}
+		p.bump()
+	})
 
 	commit := func(name string) {
-		batch := p.editingSpeakerBatch
-		saveVp := canSessionEnroll && p.editingSpeakerSaveVp
+		batch := p.editingSpeakerBatchSig.Peek()
+		saveVp := canSessionEnroll && p.editingSpeakerSaveVpSig.Peek()
 		p.editingSpeakerSegID = ""
+		p.bump()
 		p.renameSpeakerInMeetingAsync(selected, seg, name, batch, saveVp)
 	}
 
-	ui.Column(c.Key("seg-spk-editor-"+key)).
-		FillWidth().
-		Padding(8, 10).
-		Gap(7).
-		Radius(8).
-		Background(pal.CardBg).
-		Border(1, pal.Orange).
+	ui.Column().Key("seg-spk-editor-"+key).
+		Style(style.Width(style.Fill), style.Padding(8, 10), style.Gap(7), style.Radius(8), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(pal.Orange)).
 		Children(func() {
-			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-				spkIn := ui.TextInput(c.Key("seg-spk-input-"+key), &p.editingSpeakerText).
+			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				ui.TextInput(p.editingSpeakerTextSig).
 					Placeholder("输入或选择发言人姓名…").
-					FontSize(12).
-					Height(28).
-					Grow(1).
-					MinWidth(120)
-				if spkIn.Submitted() {
-					commit(strings.TrimSpace(p.editingSpeakerText))
-					return
-				}
-				okBtn := primaryAccentButton(c, pal, "seg-spk-ok-"+key, "check", "确定发言人", false).Height(28)
-				if okBtn.Clicked() {
-					commit(strings.TrimSpace(p.editingSpeakerText))
-					return
-				}
+					OnSubmit(func() {
+						commit(strings.TrimSpace(p.editingSpeakerTextSig.Peek()))
+					}).
+					Key("seg-spk-input-"+key).
+					Style(style.FontSize(12), style.Height(28), style.Grow(1), style.MinWidth(120))
+				okBtn := primaryAccentButton(pal, "seg-spk-ok-"+key, "check", "确定发言人", false).Style(style.Height(28))
+				okBtn.OnClick(func() {
+					commit(strings.TrimSpace(p.editingSpeakerTextSig.Peek()))
+				})
 				if p.editingSpeakerOrig != "" && !isGenericSpeakerLabel(p.editingSpeakerOrig) {
-					anonBtn := smallGhostButton(c, pal, "seg-spk-anon-"+key, "", "改匿名").Height(28)
-					if anonBtn.Clicked() {
-						batch := p.editingSpeakerBatch
+					anonBtn := smallGhostButton(pal, "seg-spk-anon-"+key, "", "改匿名").Style(style.Height(28))
+					anonBtn.OnClick(func() {
+						batch := p.editingSpeakerBatchSig.Peek()
 						p.editingSpeakerSegID = ""
+						p.bump()
 						p.renameSpeakerInMeetingAsync(selected, seg, "", batch, false)
-						return
-					}
+					})
 				}
-				cancelBtn := smallGhostButton(c, pal, "seg-spk-cancel-"+key, "", "取消").Height(28)
-				if cancelBtn.Clicked() {
+				cancelBtn := smallGhostButton(pal, "seg-spk-cancel-"+key, "", "取消").Style(style.Height(28))
+				cancelBtn.OnClick(func() {
 					p.editingSpeakerSegID = ""
-					return
-				}
+					p.bump()
+				})
 			})
 
 			// Options: batch replace + save to voiceprint (or clear discoverable action when voiceprint session isn't active)
-			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Wrap().Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center), style.Wrap(true)).Children(func() {
 				if seg.ClusterID != "" || strings.TrimSpace(seg.Speaker) != "" {
-					ui.Checkbox(c.Key("seg-spk-batch-"+key), &p.editingSpeakerBatch, "同步替换同发言人")
+					ui.Checkbox(p.editingSpeakerBatchSig, "同步替换同发言人").Key("seg-spk-batch-" + key)
 				}
 				switch {
 				case canSessionEnroll:
-					ui.Checkbox(c.Key("seg-spk-savevp-"+key), &p.editingSpeakerSaveVp, "记住声纹").
+					ui.Checkbox(p.editingSpeakerSaveVpSig, "记住声纹").
+						Key("seg-spk-savevp-" + key).
 						Tooltip("将此发言人的声纹特征存入本地声纹库，本次及后续开会自动认出")
 				case !vpReady && p.client != nil:
 					vpState := strings.ToLower(strings.TrimSpace(snap.VoiceprintPlugin.State))
 					if vpState == "installing" || vpState == "starting" {
-						badgePill(c, pal, "声纹引擎加载中…", pal.AmberSoft, pal.Amber)
+						badgePill(pal, "声纹引擎加载中…", pal.AmberSoft, pal.Amber)
 					} else {
-						enBtn := smallGhostButton(c, pal, "seg-spk-enable-vp-"+key, "mic", "启用声纹以记住发言人").
-							Height(22).
-							Padding(0, 7).
+						enBtn := smallGhostButton(pal, "seg-spk-enable-vp-"+key, "mic", "启用声纹以记住发言人").
+							Style(style.Height(22), style.Padding(0, 7)).
 							Tooltip("开启本地声纹分离插件后，即可在转写中一键「记住声纹」")
-						if enBtn.Clicked() {
+						enBtn.OnClick(func() {
 							p.togglePluginAsync("voiceprint", true)
-						}
+						})
 					}
 				case vpReady && seg.Track == "mic":
-					badgePill(c, pal, "本机麦 · 自动归属「我」", pal.WellBg, pal.Muted)
+					badgePill(pal, "本机麦 · 自动归属「我」", pal.WellBg, pal.Muted)
 				case vpReady && snap.DiarizationSessionID == "":
 					// Historical meeting without active ephemeral diarization session: offer direct audio enrollment or re-diarize
-					sampleName := strings.TrimSpace(p.editingSpeakerText)
-					if sampleName == "" || isGenericSpeakerLabel(sampleName) {
-						sampleName = strings.TrimSpace(seg.Speaker)
-					}
 					if p.client != nil {
-						upBtn := smallGhostButton(c, pal, "seg-spk-upload-vp-"+key, "upload", "上传样本记声纹").
-							Height(22).
-							Padding(0, 7).
+						upBtn := smallGhostButton(pal, "seg-spk-upload-vp-"+key, "upload", "上传样本记声纹").
+							Style(style.Height(22), style.Padding(0, 7)).
 							Tooltip("历史会议实时声纹缓存已过期，可上传 3~15 秒人声样本直接录入声纹库")
-						if upBtn.Clicked() {
+						upBtn.OnClick(func() {
+							sampleName := strings.TrimSpace(p.editingSpeakerTextSig.Peek())
+							if sampleName == "" || isGenericSpeakerLabel(sampleName) {
+								sampleName = strings.TrimSpace(seg.Speaker)
+							}
 							if sampleName != "" && !isGenericSpeakerLabel(sampleName) {
 								p.enrollSpeakerAudioAsync(sampleName)
 							} else {
 								p.editingSpeakerSegID = ""
 								p.SetTab(TabSettings)
 							}
-						}
+						})
 						if selected != nil {
-							if audioAtts := audioAttachmentsOf(*selected); len(audioAtts) > 0 && !snap.TranscribingFile {
-								reBtn := smallGhostButton(c, pal, "seg-spk-rediarize-"+key, "refresh", "重转写提声纹").
-									Height(22).
-									Padding(0, 7).
+							selCopy := *selected
+							if audioAtts := audioAttachmentsOf(selCopy); len(audioAtts) > 0 && !snap.TranscribingFile {
+								reBtn := smallGhostButton(pal, "seg-spk-rediarize-"+key, "refresh", "重转写提声纹").
+									Style(style.Height(22), style.Padding(0, 7)).
 									Tooltip("重新转写会议音频以提取说话人声纹特征并支持一键「记住声纹」")
-								if reBtn.Clicked() {
+								reBtn.OnClick(func() {
 									idx := p.selectedAudioIdx
 									if idx < 0 || idx >= len(audioAtts) {
 										idx = 0
 									}
-									p.retranscribeAttachmentAsync(*selected, audioAtts[idx])
-								}
+									p.retranscribeAttachmentAsync(selCopy, audioAtts[idx])
+								})
 							}
 						}
 					}
@@ -918,8 +887,8 @@ func (p *Page) renderInlineSpeakerEditor(
 
 			// Candidate suggestions chips (from meeting speakers, voiceprint profiles, participants)
 			if len(suggestions) > 0 {
-				ui.Row(c).FillWidth().Gap(4).Wrap().AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "候选：").FontSize(11).TextColor(pal.Muted).NoWrap()
+				ui.Row().Style(style.Width(style.Fill), style.Gap(4), style.Wrap(true), style.Align(style.Center)).Children(func() {
+					ui.Text("候选：").Style(style.FontSize(11), style.TextColor(pal.Muted), style.NoWrap(true))
 					for i, cand := range suggestions {
 						cand := cand
 						if i >= 10 {
@@ -929,11 +898,12 @@ func (p *Page) renderInlineSpeakerEditor(
 						if _, hasVp := vpNames[cand]; hasVp {
 							lbl = "● " + cand
 						}
-						chip := segmentedChip(c, pal, fmt.Sprintf("seg-spk-cand-%s-%d", key, i), lbl, strings.TrimSpace(p.editingSpeakerText) == cand).Height(22)
-						if chip.Clicked() {
+						chip := segmentedChipReactive(pal, fmt.Sprintf("seg-spk-cand-%s-%d", key, i), lbl, func() bool {
+							return strings.TrimSpace(p.editingSpeakerTextSig.Get()) == cand
+						}).Style(style.Height(22))
+						chip.OnClick(func() {
 							commit(cand)
-							return
-						}
+						})
 					}
 				})
 			}
@@ -941,29 +911,25 @@ func (p *Page) renderInlineSpeakerEditor(
 }
 
 // renderWhispersCard renders V4 Engine 1 Live Noosphere Redline Co-Pilot whispers (1:1 MeetingsPage.tsx:1524-1611).
-func (p *Page) renderWhispersCard(c *ui.Context, pal theme.Palette, whispers []api.NoosphereMeetingWhisper, selected *api.MeetingRecord) {
+func (p *Page) renderWhispersCard(pal theme.Palette, whispers []api.NoosphereMeetingWhisper, selected *api.MeetingRecord) {
 	if len(whispers) == 0 {
 		return
 	}
-	ui.Column(c.Key("meetings-noosphere-whispers")).
-		FillWidth().
-		Padding(10, 14).
-		Gap(8).
-		Radius(10).
-		Background(pal.OrangeSoft).
-		Border(1, pal.Orange).
+	ui.Column().Key("meetings-noosphere-whispers").
+		Style(style.Width(style.Fill), style.Padding(10, 14), style.Gap(8), style.Radius(10), style.Background(pal.OrangeSoft), style.BorderWidth(1), style.BorderColor(pal.Orange)).
 		Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
 				if svg := theme.Icon("sparkle"); svg != nil {
-					ui.Icon(c, svg).FontSize(13).TextColor(pal.Orange).Shrink(0)
+					ui.Icon(svg).Style(style.FontSize(13), style.TextColor(pal.Orange), style.NoShrink(true))
 				}
-				ui.Text(c, fmt.Sprintf("识海实时提示 (%d)", len(whispers))).FontSize(12).Bold().TextColor(pal.Orange).Grow(1)
-				clrBtn := smallGhostButton(c, pal, "whispers-clear-all", "x", "清空提示").Height(22).Padding(0, 7)
-				if clrBtn.Clicked() {
+				ui.Textf("识海实时提示 (%d)", len(whispers)).Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(pal.Orange), style.Grow(1))
+				clrBtn := smallGhostButton(pal, "whispers-clear-all", "x", "清空提示").Style(style.Height(22), style.Padding(0, 7))
+				clrBtn.OnClick(func() {
 					p.mu.Lock()
 					p.whispers = nil
 					p.mu.Unlock()
-				}
+					p.bump()
+				})
 			})
 
 			limit := len(whispers)
@@ -978,40 +944,37 @@ func (p *Page) renderWhispersCard(c *ui.Context, pal theme.Palette, whispers []a
 					borderCol = pal.Orange
 					headCol = pal.Orange
 				}
-				ui.Column(c.Key("whisper-card-"+w.ID)).
-					FillWidth().
-					Padding(8, 10).
-					Gap(4).
-					Radius(8).
-					Background(pal.CardBg).
-					Border(1, borderCol).
+				ui.Column().Key("whisper-card-"+w.ID).
+					Style(style.Width(style.Fill), style.Padding(8, 10), style.Gap(4), style.Radius(8), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(borderCol)).
 					Children(func() {
-						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, w.Headline).FontSize(12).Bold().TextColor(headCol).Grow(1).MinWidth(0)
-							disBtn := ui.Box(c.Key("whisper-dismiss-"+w.ID)).
-								Size(20, 20).
-								Radius(4).
-								Center().
-								Cursor(ui.CursorPointer).
+						ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+							ui.Text(w.Headline).Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(headCol), style.Grow(1), style.MinWidth(0))
+							disBtn := ui.Box().Key("whisper-dismiss-"+w.ID).
+								Style(
+									style.Width(20), style.Height(20), style.Radius(4),
+									style.Align(style.Center), style.Justify(style.Center),
+									style.Hover(style.Background(pal.CardHover)),
+									style.Cursor(style.CursorPointer),
+								).
 								Label("忽略提示 " + w.Headline)
 							disBtn.Children(func() {
 								if svg := theme.Icon("x"); svg != nil {
-									ui.Icon(c, svg).FontSize(11).TextColor(pal.Muted)
+									ui.Icon(svg).Style(style.FontSize(11), style.TextColor(pal.Muted))
 								}
 							})
-							if disBtn.Clicked() {
+							disBtn.OnClick(func() {
 								p.dismissWhisper(w.ID)
-							}
+							})
 						})
 						if strings.TrimSpace(w.Detail) != "" {
-							ui.Text(c, w.Detail).FontSize(11.5).LineHeight(1.45).TextColor(pal.Muted).Wrap()
+							ui.Text(w.Detail).Style(style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(pal.Muted))
 						}
 						if w.Kind == "commitment_detected" && strings.TrimSpace(w.DetectedCommitment) != "" {
-							ui.Row(c).FillWidth().Gap(6).Children(func() {
-								recBtn := primaryAccentButton(c, pal, "whisper-record-commit-"+w.ID, "check", "记录为承诺", false).Height(24).Padding(0, 10)
-								if recBtn.Clicked() {
+							ui.Row().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+								recBtn := primaryAccentButton(pal, "whisper-record-commit-"+w.ID, "check", "记录为承诺", false).Style(style.Height(24), style.Padding(0, 10))
+								recBtn.OnClick(func() {
 									p.recordWhisperCommitmentAsync(w, selected)
-								}
+								})
 							})
 						}
 					})
@@ -1174,10 +1137,9 @@ func (p *Page) applyLiveRecordingSpeakerMutationLocked(
 	for i := range p.recording.Segments {
 		seg := &p.recording.Segments[i]
 		isTarget := seg.ID != "" && seg.ID == target.ID
-		sameGroup := applyToAll && (
-			(target.ProfileID != "" && seg.ProfileID == target.ProfileID) ||
-				(matchCluster != "" && seg.ClusterID == matchCluster) ||
-				(matchCluster == "" && matchOld != "" && strings.TrimSpace(seg.Speaker) == matchOld))
+		sameGroup := applyToAll && ((target.ProfileID != "" && seg.ProfileID == target.ProfileID) ||
+			(matchCluster != "" && seg.ClusterID == matchCluster) ||
+			(matchCluster == "" && matchOld != "" && strings.TrimSpace(seg.Speaker) == matchOld))
 		if !isTarget && !sameGroup {
 			continue
 		}
@@ -1261,10 +1223,9 @@ func (p *Page) renameSpeakerInMeetingAsync(rec *api.MeetingRecord, target api.Me
 		for i := range nextSegs {
 			seg := nextSegs[i]
 			isTarget := seg.ID == target.ID
-			sameGroup := applyToAll && (
-				(target.ProfileID != "" && seg.ProfileID == target.ProfileID) ||
-					(matchCluster != "" && seg.ClusterID == matchCluster) ||
-					(matchCluster == "" && matchOld != "" && strings.TrimSpace(seg.Speaker) == matchOld))
+			sameGroup := applyToAll && ((target.ProfileID != "" && seg.ProfileID == target.ProfileID) ||
+				(matchCluster != "" && seg.ClusterID == matchCluster) ||
+				(matchCluster == "" && matchOld != "" && strings.TrimSpace(seg.Speaker) == matchOld))
 			if !isTarget && !sameGroup {
 				continue
 			}

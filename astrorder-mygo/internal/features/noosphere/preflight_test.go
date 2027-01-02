@@ -18,13 +18,28 @@ import (
 	"astrorder.dev/mygo/internal/theme"
 )
 
-func makePreFlightTester(st *state.Store, p *Page, w, h int) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) {
-		var dark bool
-		st.Read(func(s *state.State) { dark = s.Dark })
-		c.SetTheme(theme.UITheme(dark))
-		p.View(c)
+func makePreFlightTester(t *testing.T, st *state.Store, p *Page, w, h float32) *ui.Tester {
+	t.Helper()
+	ui.TakeTurn(t)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		st.BindUIContext(c)
+		theme.BindWindowTheme(c, st.DarkSig())
+		p.View()
 	}, w, h)
+	t.Cleanup(func() {
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Errorf("unexpected untracked signal reads: %v", u)
+		}
+		if ow := tt.OwnedWrites(); len(ow) > 0 {
+			t.Errorf("unexpected owned writes: %v", ow)
+		}
+		if se := tt.StaticEffects(); len(se) > 0 {
+			t.Errorf("unexpected static effects: %v", se)
+		}
+		tt.Close()
+	})
+	return tt
 }
 
 func waitPreFlightCond(t *testing.T, st *state.Store, tt *ui.Tester, desc string, cond func() bool) {
@@ -182,9 +197,9 @@ func TestPreFlightActExceedsDefaultHTTPClientTimeoutAndOmitsNoteForDynamicOption
 			p := pack
 			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(api.NoosphereOverview{
-				OK:            true,
-				ActiveRealmID: "realm_work",
-				Realms:        []api.NoosphereRealm{{ID: "realm_work", Slug: "work", Name: "工作域"}},
+				OK:             true,
+				ActiveRealmID:  "realm_work",
+				Realms:         []api.NoosphereRealm{{ID: "realm_work", Slug: "work", Name: "工作域"}},
 				PreFlightPacks: []api.NoospherePreFlightPack{p},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/noosphere/preflight":
@@ -243,7 +258,7 @@ func TestPreFlightActExceedsDefaultHTTPClientTimeoutAndOmitsNoteForDynamicOption
 	})
 
 	page := NewPage(st, client, PageCallbacks{})
-	tt := makePreFlightTester(st, page, 1280, 960)
+	tt := makePreFlightTester(t, st, page, 1280, 960)
 
 	waitPreFlightCond(t, st, tt, "preflight card loaded", func() bool {
 		return tt.HasText("系统（网络）变更-陈巧云-2026-12-29（标题:信创OA系统版本升级）") &&
@@ -256,8 +271,12 @@ func TestPreFlightActExceedsDefaultHTTPClientTimeoutAndOmitsNoteForDynamicOption
 	}
 	waitPreFlightCond(t, st, tt, "slow refresh_detail succeeded", func() bool {
 		mu.Lock()
-		defer mu.Unlock()
-		return gotReevals == 1 && page.pfBusyByID["pfp_3596c642bb1a"] == ""
+		reevals := gotReevals
+		mu.Unlock()
+		page.mu.RLock()
+		busy := page.pfBusyByID["pfp_3596c642bb1a"]
+		page.mu.RUnlock()
+		return reevals == 1 && busy == ""
 	})
 
 	// 2. Add optional teaching rationale (user_reason) and click dynamic option "同意 · 推荐".
@@ -375,7 +394,7 @@ func TestPreFlightActTimeoutShowsFriendlyErrorAndRetryReplaysOriginalRequest(t *
 	})
 
 	page := NewPage(st, client, PageCallbacks{})
-	tt := makePreFlightTester(st, page, 1280, 960)
+	tt := makePreFlightTester(t, st, page, 1280, 960)
 
 	waitPreFlightCond(t, st, tt, "card loaded", func() bool {
 		return tt.HasText("系统（网络）变更-陈巧云-2026-12-29（标题:信创OA系统版本升级）")
@@ -494,7 +513,7 @@ func TestPreFlightActServerExtensionOfflineAndRetryOnlyRecovery(t *testing.T) {
 	})
 
 	page := NewPage(st, client, PageCallbacks{})
-	tt := makePreFlightTester(st, page, 1280, 960)
+	tt := makePreFlightTester(t, st, page, 1280, 960)
 
 	waitPreFlightCond(t, st, tt, "card loaded", func() bool {
 		return tt.HasText("系统（网络）变更-陈巧云-2026-12-29（标题:信创OA系统版本升级）")
