@@ -44,6 +44,10 @@ export function HtmlViewer({ artifact, toolbarAction }: ViewerContext) {
   // 计算最终给 iframe 的 src 地址
   const effectiveIframeSrc = useMemo(() => {
     if (!currentUrl || currentUrl === 'about:blank') return 'about:blank'
+    const lower = currentUrl.trim().toLowerCase()
+    if (lower.startsWith('javascript:') || lower.startsWith('vbscript:')) {
+      return 'about:blank'
+    }
     // 如果是内部路由或本地相对地址，直接渲染
     if (currentUrl.startsWith('/') || currentUrl.startsWith('blob:') || currentUrl.startsWith('data:')) {
       return currentUrl
@@ -182,7 +186,11 @@ export function HtmlViewer({ artifact, toolbarAction }: ViewerContext) {
                 variant="subtle"
                 size="sm"
                 title="新标签页打开"
-                onClick={() => window.open(currentUrl, '_blank')}
+                onClick={() => {
+                  const trimmed = currentUrl.trim()
+                  if (!trimmed || /^(javascript|vbscript):/i.test(trimmed)) return
+                  window.open(trimmed, '_blank', 'noopener,noreferrer')
+                }}
               >
                 <IconExternalLink size={14} />
               </ActionIcon>
@@ -198,7 +206,7 @@ export function HtmlViewer({ artifact, toolbarAction }: ViewerContext) {
           src={effectiveIframeSrc}
           style={{ width: '100%', height: '100%', border: 'none' }}
           onLoad={() => setLoading(false)}
-          sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
+          sandbox="allow-scripts allow-forms allow-popups allow-modals"
           title={artifact.name || '内置浏览器'}
         />
       </div>

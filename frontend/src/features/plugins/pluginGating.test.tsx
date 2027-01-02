@@ -1,3 +1,5 @@
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MantineProvider } from '@mantine/core'
@@ -21,7 +23,7 @@ import {
   WORKSPACE_NOOSPHERE_PLUGIN_ID,
   XTERM_VIEWER_PLUGIN_ID,
 } from './builtinPlugins'
-import { usePluginSettingsStore } from './pluginSettingsStore'
+import { DEFAULT_DISABLED_PLUGIN_IDS, usePluginSettingsStore } from './pluginSettingsStore'
 import { artifactViewerRegistry } from '../sidecar/registry'
 import { useSidecarStore } from '../sidecar/sidecarStore'
 import { createEsmPluginLoader } from '../extensions/esmPluginLoader'
@@ -397,5 +399,56 @@ describe('Plugin gating across Sidecar, SessionToolsMenu, and ModelGatewaySettin
     })
     store.togglePlugin(WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID)
     expect(usePluginSettingsStore.getState().isPluginEnabled(WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID)).toBe(true)
+  })
+
+  it('keeps curated-v2 DEFAULT_DISABLED_PLUGIN_IDS (31 items) 100% aligned across React, Go backend, MyGo, and official manifests', () => {
+    const repoRoot = resolve(process.cwd(), '..')
+
+    const parseGoDefaultDisabled = (relPath: string): Set<string> => {
+      const src = readFileSync(resolve(repoRoot, relPath), 'utf8')
+      const match = src.match(/DefaultDisabledPluginIDs\s*=\s*map\[string\]bool\{([\s\S]*?)\}/)
+      expect(match, `DefaultDisabledPluginIDs map missing in ${relPath}`).toBeTruthy()
+      const ids = new Set<string>()
+      for (const m of match![1].matchAll(/"([^"]+)"\s*:\s*true/g)) {
+        ids.add(m[1])
+      }
+      return ids
+    }
+
+    const goSet = parseGoDefaultDisabled('app-server-go/internal/store/plugin_settings.go')
+    const mygoSet = parseGoDefaultDisabled('astrorder-mygo/internal/state/m2_nav.go')
+
+    // Explicitly verify the 2 Noosphere opt-in IDs and exact 31-item cardinality across all 3 ends
+    expect(DEFAULT_DISABLED_PLUGIN_IDS.has(WORKSPACE_NOOSPHERE_PLUGIN_ID)).toBe(true)
+    expect(DEFAULT_DISABLED_PLUGIN_IDS.has(WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID)).toBe(true)
+    expect(DEFAULT_DISABLED_PLUGIN_IDS.size).toBe(31)
+    expect(Array.from(DEFAULT_DISABLED_PLUGIN_IDS).sort()).toEqual(Array.from(goSet).sort())
+    expect(Array.from(mygoSet).sort()).toEqual(Array.from(goSet).sort())
+
+    // Every official manifest with default_enabled: false must be in DEFAULT_DISABLED_PLUGIN_IDS,
+    // and none with default_enabled: true may appear in it.
+    const officialDir = resolve(repoRoot, 'plugins/official')
+    let checkedOfficial = 0
+    for (const dir of readdirSync(officialDir)) {
+      const manifestPath = resolve(officialDir, dir, 'plugin.json')
+      if (!existsSync(manifestPath)) continue
+      checkedOfficial++
+      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+        id: string
+        default_enabled?: boolean
+      }
+      if (manifest.default_enabled === false) {
+        expect(
+          DEFAULT_DISABLED_PLUGIN_IDS.has(manifest.id),
+          `official manifest ${manifest.id} has default_enabled=false but is missing from DEFAULT_DISABLED_PLUGIN_IDS`,
+        ).toBe(true)
+      } else {
+        expect(
+          DEFAULT_DISABLED_PLUGIN_IDS.has(manifest.id),
+          `official manifest ${manifest.id} has default_enabled!=false but appears in DEFAULT_DISABLED_PLUGIN_IDS`,
+        ).toBe(false)
+      }
+    }
+    expect(checkedOfficial).toBeGreaterThanOrEqual(21)
   })
 })

@@ -63,7 +63,18 @@ const CHANNEL_LABELS: Record<string, string> = {
   'browser.visual_guard': '视觉守卫',
   'browser.run': '自主浏览',
   'browser.page_content': '页面正文',
-  'file.sandbox': '文档沙箱',
+  'browser.external': '外部通道',
+  'websentinel.event': '网页哨兵',
+  'websentinel.agent': '网页哨兵',
+  'websentinel.im': '网页哨兵',
+  'websentinel.office_hub': '网页哨兵',
+  'websentinel.scrape': '网页哨兵',
+  'websentinel.ai_copilot': '网页哨兵',
+  'websentinel.sniff': '网页哨兵',
+  'websentinel.action': '网页哨兵',
+  'websentinel.refresh': '网页哨兵',
+  'websentinel.series': '网页哨兵',
+  'file.sandbox': '历史文档沙箱（已下线）',
 }
 
 function formatCompactCount(n: number): string {

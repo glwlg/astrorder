@@ -128,13 +128,30 @@ const isEmbeddedWebView = (() => {
   return false
 })()
 
-if (import.meta.env.PROD && (isNativeIOSShell || isEmbeddedWebView) && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-  // Native iOS shell and embedded desktop/iframe views must never keep a Workbox PWA SW
-  // (otherwise navigateFallback('/index.html') can hijack ?embed=1 routes into recursive nesting).
-  void navigator.serviceWorker
-    .getRegistrations()
-    .then((regs) => Promise.all(regs.map((r) => r.unregister())))
-    .catch(() => {})
+const isNonPwaStandaloneRoute = (() => {
+  if (typeof window === 'undefined') return false
+  const p = window.location.pathname || ''
+  return (
+    p === '/auth/qr' ||
+    p.startsWith('/auth/qr/') ||
+    p === '/qr-login' ||
+    p.startsWith('/qr-login/') ||
+    p === '/ext-page' ||
+    p.startsWith('/ext-page/') ||
+    p === '/sidecar-preview' ||
+    p.startsWith('/sidecar-preview/') ||
+    p === '/noosphere/voice' ||
+    p.startsWith('/noosphere/voice/')
+  )
+})()
+
+const cleanupLegacyServiceWorkers = () => {
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    void navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+      .catch(() => {})
+  }
   if (typeof caches !== 'undefined') {
     void caches
       .keys()
@@ -149,87 +166,124 @@ if (import.meta.env.PROD && (isNativeIOSShell || isEmbeddedWebView) && typeof na
   }
 }
 
-if (import.meta.env.PROD && !isDesktopShell && !isNativeIOSShell && !isEmbeddedWebView) {
-  const hadController = typeof navigator !== 'undefined' && Boolean(navigator.serviceWorker?.controller)
-  let updateNotified = false
-  let updateDeferredNoticeShown = false
-  let reloading = false
-  const reloadOnce = () => {
-    if (reloading) return
-    reloading = true
-    window.location.reload()
-  }
-  const showUpdateNotification = (reloadAction: () => void, deferredByRecording = false) => {
-    if (updateNotified && (!deferredByRecording || updateDeferredNoticeShown)) return
-    const payload = {
-      id: 'astrorder-pwa-update',
-      color: deferredByRecording ? 'orange' : 'violet',
-      autoClose: false as const,
-      title: deferredByRecording ? '发现新版本（已暂停自动刷新）' : '发现新版本',
-      message: (
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginTop: 4 }}>
-          <span>
-            {deferredByRecording
-              ? '检测到当前有进行中的录音，已跳过自动刷新，录音结束后可手动刷新生效'
-              : '新版本已就绪，刷新即可生效'}
-          </span>
-          <button
-            type="button"
-            onClick={reloadAction}
-            style={{
-              flex: 'none',
-              border: 0,
-              borderRadius: 8,
-              padding: '5px 11px',
-              fontSize: 12,
-              fontWeight: 600,
-              cursor: 'pointer',
-              background: 'var(--astr-accent, #7540bd)',
-              color: 'var(--astr-accent-contrast, #ffffff)',
-            }}
-          >
-            立即刷新
-          </button>
-        </div>
-      ),
-    }
-    if (updateNotified) {
-      notifications.update(payload)
-    } else {
-      notifications.show(payload)
-    }
-    updateNotified = true
-    if (deferredByRecording) {
-      updateDeferredNoticeShown = true
-    }
-  }
+if (import.meta.env.PROD && (isNativeIOSShell || isEmbeddedWebView || isNonPwaStandaloneRoute)) {
+  // Native iOS shell, embedded desktop/iframe views, and standalone QR/plugin routes
+  // must never keep a Workbox PWA SW (otherwise navigateFallback('/index.html') can
+  // hijack ?embed=1 routes into recursive nesting or clash with the primary Web cleanup worker).
+  cleanupLegacyServiceWorkers()
+}
 
-  let updateSW: (reloadPage?: boolean) => Promise<void> = async () => {}
-  const pwaHandlers = createPwaUpdateHandlers({
-    reload: reloadOnce,
-    triggerUpdateSW: () => {
-      void updateSW(true)
-    },
-    notifyUpdate: showUpdateNotification,
-  })
-
-  if (hadController && navigator.serviceWorker) {
-    navigator.serviceWorker.addEventListener('controllerchange', pwaHandlers.handleControllerChange)
-  }
-  updateSW = registerSW({
-    immediate: true,
-    onNeedReload: pwaHandlers.handleNeedReload,
-    onNeedRefresh: pwaHandlers.handleNeedRefresh,
-    onRegisteredSW(_url, registration) {
-      const checkUpdate = () => pwaHandlers.checkForUpdate(registration)
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') checkUpdate()
+if (import.meta.env.PROD && !isDesktopShell && !isNativeIOSShell && !isEmbeddedWebView && !isNonPwaStandaloneRoute) {
+  const probeAndRegisterSW = async () => {
+    // In primary Web WASM mode the server disables /sw-astrorder.js (returning
+    // X-Astrorder-SW-Disabled: 1 and a self-unregistering cleanup worker). Skip
+    // registerSW() in that mode so /mobile and standalone React pages never
+    // trigger a self-unregister reload loop or disrupt open desktop WASM tabs.
+    try {
+      const resp = await fetch('/sw-astrorder.js', {
+        cache: 'no-store',
+        credentials: 'same-origin',
       })
-      window.addEventListener('focus', checkUpdate)
-      window.addEventListener('online', checkUpdate)
-    },
-  })
-  registerPwaUpdateTrigger(updateSW)
+      if (!resp.ok || resp.headers.get('X-Astrorder-SW-Disabled') === '1') {
+        cleanupLegacyServiceWorkers()
+        return
+      }
+      const scriptText = await resp.text()
+      if (scriptText.includes('self.registration.unregister()')) {
+        cleanupLegacyServiceWorkers()
+        return
+      }
+    } catch {
+      return
+    }
+
+    const hadController = typeof navigator !== 'undefined' && Boolean(navigator.serviceWorker?.controller)
+    let updateNotified = false
+    let updateDeferredNoticeShown = false
+    let reloading = false
+    const reloadOnce = () => {
+      if (reloading) return
+      reloading = true
+      window.location.reload()
+    }
+    const showUpdateNotification = (reloadAction: () => void, deferredByRecording = false) => {
+      if (updateNotified && (!deferredByRecording || updateDeferredNoticeShown)) return
+      const payload = {
+        id: 'astrorder-pwa-update',
+        color: deferredByRecording ? 'orange' : 'violet',
+        autoClose: false as const,
+        title: deferredByRecording ? '发现新版本（已暂停自动刷新）' : '发现新版本',
+        message: (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginTop: 4 }}>
+            <span>
+              {deferredByRecording
+                ? '检测到当前有进行中的录音，已跳过自动刷新，录音结束后可手动刷新生效'
+                : '新版本已就绪，刷新即可生效'}
+            </span>
+            <button
+              type="button"
+              onClick={reloadAction}
+              style={{
+                flex: 'none',
+                border: 0,
+                borderRadius: 8,
+                padding: '5px 11px',
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: 'pointer',
+                background: 'var(--astr-accent, #7540bd)',
+                color: 'var(--astr-accent-contrast, #ffffff)',
+              }}
+            >
+              立即刷新
+            </button>
+          </div>
+        ),
+      }
+      if (updateNotified) {
+        notifications.update(payload)
+      } else {
+        notifications.show(payload)
+      }
+      updateNotified = true
+      if (deferredByRecording) {
+        updateDeferredNoticeShown = true
+      }
+    }
+
+    let updateSW: (reloadPage?: boolean) => Promise<void> = async () => {}
+    const pwaHandlers = createPwaUpdateHandlers({
+      reload: reloadOnce,
+      triggerUpdateSW: () => {
+        void updateSW(true)
+      },
+      notifyUpdate: showUpdateNotification,
+    })
+
+    if (hadController && navigator.serviceWorker) {
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        // Ignore transitions to null caused by unregistering a stale SW.
+        if (!navigator.serviceWorker?.controller) return
+        pwaHandlers.handleControllerChange()
+      })
+    }
+    updateSW = registerSW({
+      immediate: true,
+      onNeedReload: pwaHandlers.handleNeedReload,
+      onNeedRefresh: pwaHandlers.handleNeedRefresh,
+      onRegisteredSW(_url, registration) {
+        const checkUpdate = () => pwaHandlers.checkForUpdate(registration)
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') checkUpdate()
+        })
+        window.addEventListener('focus', checkUpdate)
+        window.addEventListener('online', checkUpdate)
+      },
+    })
+    registerPwaUpdateTrigger(updateSW)
+  }
+
+  void probeAndRegisterSW()
 }
 
 

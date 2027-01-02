@@ -507,14 +507,28 @@ function buildWasmIndexHtml({ appVersion: ver, hasIcon, wasmVersion = '', wasmRa
 ${iconTag}    <style>
       :root {
         color-scheme: light dark;
-        --bg: light-dark(#F5F4F0, #131416);
-        --surface: light-dark(#FFFFFF, #1B1C20);
-        --well: light-dark(#F0EEE8, #141519);
-        --border: light-dark(#E2DFD7, #2A2C31);
-        --ink: light-dark(#1C1917, #ECEBE7);
-        --muted: light-dark(#78716C, #9A9893);
-        --accent: light-dark(#E85D04, #F97316);
-        --danger: light-dark(#B91C1C, #F87171);
+        --bg: #F5F4F0;
+        --surface: #FFFFFF;
+        --well: #F0EEE8;
+        --border: #E2DFD7;
+        --ink: #1C1917;
+        --muted: #78716C;
+        --accent: #E85D04;
+        --danger: #B91C1C;
+        --danger-border: rgba(185, 28, 28, 0.35);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #131416;
+          --surface: #1B1C20;
+          --well: #141519;
+          --border: #2A2C31;
+          --ink: #ECEBE7;
+          --muted: #9A9893;
+          --accent: #F97316;
+          --danger: #F87171;
+          --danger-border: rgba(248, 113, 113, 0.35);
+        }
       }
       * { box-sizing: border-box; }
       html, body {
@@ -643,7 +657,7 @@ ${iconTag}    <style>
         margin: 0;
         padding: 10px 12px;
         border-radius: 6px;
-        border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+        border: 1px solid var(--danger-border);
         color: var(--danger);
         font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         white-space: pre-wrap;
@@ -820,10 +834,67 @@ ${iconTag}    <style>
         const wasmUrl = "/astrorder.wasm${verQuery}"
         const wasmRawBytes = ${safeRawBytes}
 
+        // Guard against dropping huge files (>100MB) into MyGo's browser virtual FS
+        // before Go-side validation runs, preventing tab OOM crashes.
+        const MAX_DROP_BYTES = 100 * 1024 * 1024
+        window.addEventListener("drop", (ev) => {
+          try {
+            const files = ev.dataTransfer && ev.dataTransfer.files
+            if (!files || !files.length) return
+            for (let i = 0; i < files.length; i++) {
+              if (files[i] && typeof files[i].size === "number" && files[i].size > MAX_DROP_BYTES) {
+                ev.preventDefault()
+                ev.stopImmediatePropagation()
+                window.alert("文件「" + (files[i].name || "未命名") + "」超过 100MB 浏览器拖放安全上限，请分卷或通过桌面端上传。")
+                return
+              }
+            }
+          } catch (_) {}
+        }, true)
+
+        function isLoopbackHost(hostname) {
+          const h = String(hostname || "").toLowerCase().replace(/^\\[|\\]$/g, "")
+          return h === "localhost" || h === "::1" || /^127(?:\\.\\d{1,3}){3}$/.test(h)
+        }
+
+        // Honor ?api= / ?backend= with the exact same origin/loopback whitelist
+        // enforced by Go's api.ValidateBrowserAPIURL.
+        function resolveApiTarget() {
+          const raw = (bootParams.get("api") || bootParams.get("backend") || "").trim()
+          if (!raw || raw === "/") {
+            return { base: "", credentials: "same-origin" }
+          }
+          if (/[\\r\\n\\x00\\\\]/.test(raw) || raw.startsWith("//")) {
+            return { base: "", credentials: "same-origin" }
+          }
+          try {
+            const u = new URL(raw)
+            if (u.username || u.password) return { base: "", credentials: "same-origin" }
+            if (u.protocol !== "http:" && u.protocol !== "https:") return { base: "", credentials: "same-origin" }
+            const sameOrigin = u.origin === window.location.origin
+            if (!sameOrigin && !isLoopbackHost(u.hostname)) {
+              return { base: "", credentials: "same-origin" }
+            }
+            const cleanPath = u.pathname.replace(/\\/+$/, "")
+            if (sameOrigin && !cleanPath) {
+              return { base: "", credentials: "same-origin" }
+            }
+            return {
+              base: u.origin + cleanPath,
+              credentials: sameOrigin ? "same-origin" : "include",
+            }
+          } catch (_) {
+            return { base: "", credentials: "same-origin" }
+          }
+        }
+
+        const apiTarget = resolveApiTarget()
+        const authSessionUrl = apiTarget.base + "/api/v1/auth/session"
+
         async function exchangeToken(token) {
-          const res = await fetch("/api/v1/auth/session", {
+          const res = await fetch(authSessionUrl, {
             method: "POST",
-            credentials: "same-origin",
+            credentials: apiTarget.credentials,
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ token: String(token || "").trim() }),
           })
@@ -848,7 +919,7 @@ ${iconTag}    <style>
             }
           }
           try {
-            const res = await fetch("/api/v1/auth/session", { credentials: "same-origin", cache: "no-store" })
+            const res = await fetch(authSessionUrl, { credentials: apiTarget.credentials, cache: "no-store" })
             if (res.status === 404) return true
             if (res.ok) {
               const data = await res.json().catch(() => null)
@@ -904,6 +975,18 @@ ${iconTag}    <style>
           return new Response(stream, { status: resp.status, statusText: resp.statusText, headers })
         }
 
+        function assertWasmMagic(bytes) {
+          const view = new Uint8Array(bytes, 0, Math.min(4, bytes.byteLength))
+          const isWasm = view.length === 4 && view[0] === 0x00 && view[1] === 0x61 && view[2] === 0x73 && view[3] === 0x6d
+          if (!isWasm) {
+            const head = new TextDecoder("utf-8", { fatal: false }).decode(new Uint8Array(bytes, 0, Math.min(64, bytes.byteLength))).trimStart().toLowerCase()
+            if (head.startsWith("<!doctype") || head.startsWith("<html") || head.startsWith("<head") || head.startsWith("<body")) {
+              throw new Error("检测到反向代理或认证网关拦截了资源请求（返回了 HTML 页面），请先完成网关登录后再刷新。")
+            }
+            throw new Error("加载到的星序 Web 运行包格式异常（非合法 WASM 二进制），请刷新或清理浏览器缓存后重试。")
+          }
+        }
+
         async function instantiateAndRun() {
           if (cardEl) cardEl.classList.remove("is-auth")
           if (labelEl) labelEl.textContent = "正在加载星序工作台…"
@@ -912,20 +995,28 @@ ${iconTag}    <style>
             throw new Error("HTTP " + resp.status + " " + resp.statusText + " (" + wasmUrl + ")")
           }
           const ct = (resp.headers.get("content-type") || "").toLowerCase()
+          if (ct.includes("text/html")) {
+            throw new Error("检测到反向代理或认证网关拦截了资源请求（返回了 HTML 页面），请先完成网关登录后再刷新。")
+          }
           let result
           if (typeof WebAssembly.instantiateStreaming === "function" && ct.includes("application/wasm")) {
+            // Clone the single fetched Response so a streaming failure never
+            // triggers a silent second 10-50MB network download.
+            const fallbackClone = typeof resp.clone === "function" ? resp.clone() : null
             try {
               result = await WebAssembly.instantiateStreaming(wrapProgressResponse(resp), go.importObject)
-            } catch (_streamErr) {
-              const fallbackResp = await fetch(wasmUrl)
-              if (!fallbackResp.ok) {
-                throw new Error("HTTP " + fallbackResp.status + " " + fallbackResp.statusText + " (" + wasmUrl + ")")
+              if (fallbackClone && fallbackClone.body) {
+                void fallbackClone.body.cancel().catch(() => {})
               }
-              const bytes = await fallbackResp.arrayBuffer()
+            } catch (streamErr) {
+              if (!fallbackClone) throw streamErr
+              const bytes = await fallbackClone.arrayBuffer()
+              assertWasmMagic(bytes)
               result = await WebAssembly.instantiate(bytes, go.importObject)
             }
           } else {
             const bytes = await wrapProgressResponse(resp).arrayBuffer()
+            assertWasmMagic(bytes)
             result = await WebAssembly.instantiate(bytes, go.importObject)
           }
           return go.run(result.instance)

@@ -9,6 +9,13 @@ import { isDesktopEnvironment } from '../desktop/adapter'
 import { DesktopTitleBar } from '../components/DesktopTitleBar'
 import { ErrorBoundary } from '../components/ErrorBoundary'
 import { AppShellLayout } from './AppShellLayout'
+import {
+  postEmbedEscapeToHost,
+  postEmbedNavigateToHost,
+  postEmbedOpenSettingsToHost,
+  resolveParentTargetOrigin,
+  shouldDelegateEmbedNavigationToHost,
+} from './embedBridge'
 import './embedShell.css'
 import { useAuthSession, useBootstrap } from '../hooks/useAstrorderData'
 import { useServerOutboxSync } from '../hooks/useServerOutboxSync'
@@ -194,7 +201,19 @@ function DynamicExtensionPageRoute() {
               : `未找到插件「${pluginId}」注册的页面「${pageId}」，可能已停用或卸载。`}
           </Text>
           <Group gap="xs" mt={4}>
-            <Button size="xs" variant="light" onClick={() => navigate('/chat')}>
+            <Button
+              size="xs"
+              variant="light"
+              onClick={() => {
+                if (
+                  document.documentElement.classList.contains('is-embed-mode') &&
+                  postEmbedNavigateToHost('/chat')
+                ) {
+                  return
+                }
+                navigate('/chat')
+              }}
+            >
               返回会话
             </Button>
             <Button
@@ -392,12 +411,37 @@ function AuthenticatedApp({ isEmbed = false }: { isEmbed?: boolean }) {
     const onNavigate = (event: Event) => {
       const to = (event as CustomEvent<{ to?: string }>).detail?.to
       if (typeof to === 'string' && to.startsWith('/') && !to.startsWith('//')) {
+        if (isEmbed && shouldDelegateEmbedNavigationToHost(to, location.pathname)) {
+          if (postEmbedNavigateToHost(to)) {
+            return
+          }
+        }
         navigate(to)
       }
     }
     window.addEventListener('astrorder:navigate', onNavigate)
     return () => window.removeEventListener('astrorder:navigate', onNavigate)
-  }, [isStandaloneWindow, navigate])
+  }, [isEmbed, isStandaloneWindow, location.pathname, navigate])
+  useEffect(() => {
+    if (!isEmbed || isStandaloneSettings) return
+    const onOpenSettings = (event: Event) => {
+      const detail = (event as CustomEvent<{ tab?: string; pluginId?: string }>).detail
+      postEmbedOpenSettingsToHost(detail)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      const target = event.target as HTMLElement | null
+      const tag = target?.tagName?.toUpperCase()
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable) return
+      postEmbedEscapeToHost()
+    }
+    window.addEventListener('astrorder:open-settings', onOpenSettings)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('astrorder:open-settings', onOpenSettings)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [isEmbed, isStandaloneSettings])
   useEffect(() => {
     clientPerf.setAuthenticated(true)
     return () => clientPerf.setAuthenticated(false)
@@ -477,7 +521,7 @@ function AuthenticatedApp({ isEmbed = false }: { isEmbed?: boolean }) {
         }
         if (window.parent && window.parent !== window) {
           try {
-            window.parent.postMessage({ type: 'astrorder:close-avatar' }, '*')
+            window.parent.postMessage({ type: 'astrorder:close-avatar' }, resolveParentTargetOrigin())
             return
           } catch {
             // ignore cross-origin postMessage errors
@@ -502,7 +546,7 @@ function AuthenticatedApp({ isEmbed = false }: { isEmbed?: boolean }) {
         }
         if (window.parent && window.parent !== window) {
           try {
-            window.parent.postMessage({ type: 'astrorder:open-noosphere', path: targetPath }, '*')
+            window.parent.postMessage({ type: 'astrorder:open-noosphere', path: targetPath }, resolveParentTargetOrigin())
             return
           } catch {
             // ignore cross-origin postMessage errors

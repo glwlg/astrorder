@@ -476,4 +476,53 @@ describe('isolated browser API fixture scope — not production Agent data', () 
     await userEvent.click(btn)
     expect(await screen.findByText(/欢迎使用星序/, {}, { timeout: 4000 })).toBeInTheDocument()
   })
+
+  it('forwards astrorder:open-settings and cross-module astrorder:navigate to parent in ?embed=1 without nesting React Chat', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (url.endsWith('/auth/session')) return json({ authenticated: true })
+      if (url.endsWith('/bootstrap')) return json({ protocol_version: 1, agents: [], sessions: [], cursor: 0 })
+      if (url.endsWith('/preferences')) return json(emptyPreferences)
+      return json({ items: [] })
+    })
+    vi.stubGlobal('WebSocket', class { close() {} })
+
+    const postMessage = vi.fn()
+    vi.spyOn(window, 'parent', 'get').mockReturnValue({ postMessage } as unknown as Window)
+
+    const reg = extensionRegistry.registerPage({
+      pluginId: 'web-sentinel',
+      id: 'webSentinel',
+      title: '网页哨兵',
+      path: '/web-sentinel',
+      component: () => <div data-testid="embed-bridge-sentinel">Embed Sentinel Host Test</div>,
+      source: 'esm',
+    })
+
+    try {
+      renderApp(['/web-sentinel?embed=1&theme=light'])
+      expect(await screen.findByTestId('embed-bridge-sentinel', {}, { timeout: 3000 })).toBeInTheDocument()
+
+      act(() => {
+        window.dispatchEvent(new CustomEvent('astrorder:open-settings', { detail: { tab: 'plugins', pluginId: 'web-sentinel' } }))
+        window.dispatchEvent(new CustomEvent('astrorder:navigate', { detail: { to: '/chat/sess-77?agent_id=codex' } }))
+      })
+
+      expect(postMessage).toHaveBeenCalledWith(
+        { type: 'astrorder:open-settings', tab: 'plugins', pluginId: 'web-sentinel' },
+        window.location.origin,
+      )
+      expect(postMessage).toHaveBeenCalledWith(
+        { type: 'astrorder:navigate', path: '/chat/sess-77?agent_id=codex', to: '/chat/sess-77?agent_id=codex' },
+        window.location.origin,
+      )
+      // Must remain on the embedded plugin view rather than nesting legacy React ChatPage inside the iframe.
+      expect(screen.getByTestId('embed-bridge-sentinel')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: '一键配置 AI 助手' })).not.toBeInTheDocument()
+    } finally {
+      reg.dispose()
+      document.documentElement.removeAttribute('data-mantine-color-scheme')
+    }
+  })
 })

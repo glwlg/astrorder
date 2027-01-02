@@ -20,6 +20,50 @@ const KIND_TO_MEDIA_TYPE: Record<string, string> = {
   pdf: 'application/pdf',
   video: 'video/mp4',
   audio: 'audio/mpeg',
+  mermaid: 'text/vnd.mermaid',
+  drawio: 'application/vnd.jgraph.mxfile',
+  excalidraw: 'application/vnd.excalidraw+json',
+  three: 'model/gltf-binary',
+}
+
+function inferThreeMediaType(pathOrName: string): string {
+  const lower = pathOrName.trim().toLowerCase().split(/[?#]/)[0]
+  if (lower.endsWith('.obj')) return 'model/obj'
+  if (lower.endsWith('.stl')) return 'model/stl'
+  if (lower.endsWith('.gltf')) return 'model/gltf+json'
+  return 'model/gltf-binary'
+}
+
+function expectedEsmViewerId(kind: string, rawPath: string, explicitName: string): string {
+  if (kind === 'drawio') return 'drawio-viewer'
+  if (kind === 'excalidraw') return 'excalidraw-viewer'
+  if (kind === 'three') return 'three-viewer'
+  const lower = (explicitName || rawPath).trim().toLowerCase().split(/[?#]/)[0]
+  if (
+    lower.endsWith('.drawio') ||
+    lower.endsWith('.drawio.xml') ||
+    lower.endsWith('.drawio.svg') ||
+    lower.endsWith('.drawio.png') ||
+    lower.endsWith('.dio')
+  ) {
+    return 'drawio-viewer'
+  }
+  if (
+    lower.endsWith('.excalidraw') ||
+    lower.endsWith('.excalidraw.json') ||
+    lower.endsWith('.excalidraw.svg')
+  ) {
+    return 'excalidraw-viewer'
+  }
+  if (
+    lower.endsWith('.obj') ||
+    lower.endsWith('.stl') ||
+    lower.endsWith('.gltf') ||
+    lower.endsWith('.glb')
+  ) {
+    return 'three-viewer'
+  }
+  return ''
 }
 
 /**
@@ -72,7 +116,10 @@ export function SidecarPreviewPage() {
 
   const artifact = useMemo(() => {
     if (!rawPath) return null
-    const inferredMedia = explicitMediaType || KIND_TO_MEDIA_TYPE[kind]
+    let inferredMedia = explicitMediaType || KIND_TO_MEDIA_TYPE[kind]
+    if (!explicitMediaType && kind === 'three') {
+      inferredMedia = inferThreeMediaType(explicitName || rawPath)
+    }
     return resolveArtifactFromLocalPath(rawPath, resolvedSession, {
       name: explicitName || undefined,
       mediaType: inferredMedia || undefined,
@@ -85,7 +132,13 @@ export function SidecarPreviewPage() {
   useEffect(() => {
     setViewerOverrideId('')
     setIsDirty(false)
+    extensionHydrateAttemptedRef.current = false
   }, [rawPath, kind])
+
+  const targetEsmViewerId = useMemo(
+    () => expectedEsmViewerId(kind, rawPath, explicitName),
+    [kind, rawPath, explicitName],
+  )
 
   const tab = useMemo<SidecarTab | null>(() => {
     if (!artifact) return null
@@ -101,9 +154,14 @@ export function SidecarPreviewPage() {
     }
   }, [artifact, viewerOverrideId, viewerRegistryVersion])
 
-  // Only hydrate dynamic ESM viewers on demand when a file has no built-in viewer yet
-  // (e.g. drawio / excalidraw / three-viewer), and at most once per mount to prevent retry loops.
-  const needsEsmViewer = Boolean(tab && !tab.viewerId)
+  // Hydrate dynamic ESM viewers on demand whenever a file has no built-in viewer OR
+  // expects a dynamic ESM viewer (drawio / excalidraw / three-viewer) that fell back
+  // to monaco-viewer before extension hydration completed.
+  const needsEsmViewer = Boolean(
+    tab &&
+      (!tab.viewerId ||
+        (targetEsmViewerId && tab.viewerId !== targetEsmViewerId)),
+  )
   useEffect(() => {
     if (!needsEsmViewer || extensionHydrated || extensionLoading || extensionHydrateAttemptedRef.current) {
       return
@@ -137,7 +195,7 @@ export function SidecarPreviewPage() {
     )
   }
 
-  if (needsEsmViewer && extensionLoading) {
+  if (needsEsmViewer && (extensionLoading || (!extensionHydrated && !extensionHydrateAttemptedRef.current))) {
     return (
       <Center style={{ height: '100%', minHeight: 240 }}>
         <Loader size="sm" color="violet" />
